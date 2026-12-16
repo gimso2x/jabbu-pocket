@@ -9,7 +9,6 @@ import type { InboundRecord } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
 import type { EditMessageArgs } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { approvalActionId } from "../src/safety/approval";
 import { injectTargetLine } from "../src/safety/inject-target";
@@ -27,6 +26,7 @@ import {
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("channel-routing", () => {
 	const ESCALATION = "300000000000000002";

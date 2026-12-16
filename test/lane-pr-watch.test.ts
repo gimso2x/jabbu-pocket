@@ -18,7 +18,6 @@ import {
 import { prWatchLine } from "../src/lanes/pr-watch-line";
 import { parsePrWatchCommand } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { LanePrWatch } from "../src/store/lane-meta";
 import {
@@ -33,6 +32,7 @@ import {
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

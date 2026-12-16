@@ -18,7 +18,6 @@ import {
 	type OmpFinal,
 } from "../src/omp/driver";
 import { buildChildEnv } from "../src/omp/env";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import { RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
 import { buildRpcArgs, leafIdViaCursor } from "../src/omp/rpc-helpers";
@@ -27,6 +26,7 @@ import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { openStore, type Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";

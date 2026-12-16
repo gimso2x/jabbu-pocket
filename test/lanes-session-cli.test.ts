@@ -9,13 +9,13 @@ import { openBotStore, sessionDirFor } from "../src/core/origin";
 import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { listSubAgents, renderSubAgentLines } from "../src/ops/subagents";
 import { redact } from "../src/redact";
 import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 // AC-1 of the lane `omp-작업-세션-신호-중계`: `jabbu-pocket lanes agents <lane|origin>` lists the sub-agents the
 // session has now, read from its transcript folder (no omp RPC, no child, daemon not required).

@@ -52,7 +52,6 @@ import {
 import { bootRuntime, overlayHash } from "../src/lanes/runtime";
 import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
 import { createLogger, type Logger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { byteLength, redact } from "../src/redact";
 import type { LaneRow } from "../src/store/lane-rows";
@@ -69,6 +68,7 @@ import {
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

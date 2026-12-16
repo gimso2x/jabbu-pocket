@@ -15,7 +15,6 @@ import { type FenceStore, fenceUncertain, uncertainCount } from "../src/lanes/se
 import type { VerifyResult } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { collectGates, LANE_STUCK_MS, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import type { InboundRow } from "../src/store/db-rows";
@@ -31,6 +30,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

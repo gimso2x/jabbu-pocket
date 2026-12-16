@@ -10,11 +10,11 @@ import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { createLogger } from "../src/log";
 import type { OmpEvent } from "../src/omp/driver";
-import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { ListeningDriver } from "./helpers/listening-driver";
 
 const T = (text: string) => expect.objectContaining({ text, state: "running" });

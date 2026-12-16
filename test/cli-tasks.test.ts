@@ -15,7 +15,6 @@ import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { dispatchEnv } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { readStatusFromDb } from "../src/ops/status";
 import { redact } from "../src/redact";
 import type { TaskJudgement } from "../src/tasks/checker";
@@ -27,6 +26,7 @@ import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
 import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("cli-tasks-land", () => {
 	const CHANNEL = "111111111111111111";

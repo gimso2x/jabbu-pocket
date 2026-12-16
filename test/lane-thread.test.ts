@@ -10,7 +10,6 @@ import { buildWorkStartTool } from "../src/lanes/tools";
 import { isClosedLaneQuestion } from "../src/lanes/trigger";
 import { laneTriggerRefusal } from "../src/lanes/trigger-format";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { LaneRow } from "../src/store/lane-rows";
 import {
@@ -26,6 +25,7 @@ import {
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

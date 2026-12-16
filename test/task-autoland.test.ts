@@ -14,7 +14,6 @@ import { receiptNowOf } from "../src/lanes/land";
 import { createGateSlot } from "../src/lanes/qa";
 import { bootRuntime } from "../src/lanes/runtime";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
@@ -33,6 +32,7 @@ import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTr
 import { registryOf } from "./helpers/channels";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 describe("task-autoland", () => {

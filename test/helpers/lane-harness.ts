@@ -9,13 +9,13 @@ import type { LaneManagerDeps } from "../../src/lanes/manager-types";
 import { defaultGit } from "../../src/lanes/verify";
 import { createLogger } from "../../src/log";
 import type { OmpSessionDriver } from "../../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
 import { redact } from "../../src/redact";
 import type { Store } from "../../src/store/db";
 import { IDLE_HOST_LOAD } from "../../src/turn/host-resources";
 import { OWNER, WaitingDiscordTransport } from "./bot-home";
 import { registryOf } from "./channels";
 import { ROOMY_STATFS } from "./disk";
+import { FakeOmpDriver, FakeSessionStore } from "./fake-driver";
 
 /** 2027-01-15 KST: lane ids of a harness lane read `L-20270115-NN`. */
 export const LANE_START = 1_800_000_000_000;

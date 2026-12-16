@@ -11,7 +11,6 @@ import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { interimOf, turnAnswerParts } from "../src/omp/answers";
 import type { OmpEntry } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import {
 	extractMessageChannels,
 	guardRunawayAnswer,
@@ -25,6 +24,7 @@ import {
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { ListeningDriver } from "./helpers/listening-driver";
 import { within } from "./helpers/within";
 

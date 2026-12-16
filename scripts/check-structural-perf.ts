@@ -9,7 +9,7 @@ import { callDaemon } from "../src/daemon/ipc";
 import { updateCostLedger } from "../src/dashboard/cost-ledger";
 import { createLogger } from "../src/log";
 import "../src/monitors/store-ledgers";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import { FakeOmpDriver, FakeSessionStore } from "../test/helpers/fake-driver";
 import { redact } from "../src/redact";
 import { discordBinding, makeHome, OWNER_DM, WaitingDiscordTransport } from "../test/helpers/bot-home";
 import { testDaemonOptions } from "../test/helpers/disk";

@@ -24,7 +24,6 @@ import {
 } from "../src/daemon/restart";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { detachedApplyCommand, isReportOrigin, reportThreadPattern } from "../src/ops/apply";
 import { APPLY_LOCK_FILE } from "../src/ops/apply-lock";
 import { CONTINUE_PROMPT } from "../src/ops/recovery-restart-cut";
@@ -40,6 +39,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 // `!restart`: the launcher's guards, preflight and unit, the report target, and
 // the daemon paths around it (drain, IPC `notify`, the ⏳ status of a running turn). No real systemd-run: a fake runner.

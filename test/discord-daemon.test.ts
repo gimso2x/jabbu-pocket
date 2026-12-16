@@ -7,13 +7,13 @@ import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { DiscordGatewayFatalError, type DiscordHandlers } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ApplyReceipt } from "../src/ops/apply";
 import { sendApplyReport } from "../src/ops/apply-report";
 import { readSweepHeartbeat } from "../src/ops/heartbeat";
 import { redact } from "../src/redact";
 import { makeHome, OWNER, PendingDiscordTransport, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { echoes } from "./helpers/turn-prompt";
 
 // One daemon on Discord: a question is answered on Discord, the ledger keeps its

@@ -8,12 +8,12 @@ import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
 import { ledgerDay } from "../src/turn/cost-cap";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { echoes } from "./helpers/turn-prompt";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)

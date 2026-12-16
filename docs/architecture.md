@@ -246,7 +246,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 넣는 것 | 건드리는 곳 | 같이 맞출 것 | 하지 않는 것 |
 | --- | --- | --- | --- |
 | 채널 어댑터 | `ChannelAdapter`(`src/channel/adapter.ts`)·`ChannelPort`(`src/channel/port.ts`) 구현. 전달은 공용 펌프(`src/channel/pump.ts`)에 플랫폼별 보내기 함수만 넘긴다 | origin 키의 플랫폼(`src/core/origin-key.ts`), 테스트 전송 | 어댑터에서 장부 상태 직접 바꾸기, 자기만의 재시도 루프 |
-| 에이전트 드라이버 | `OmpSessionDriver`(`src/omp/driver.ts`) 구현, 팩토리 `src/daemon/bot-driver.ts` | 가짜 드라이버(`src/omp/fake-driver.ts`)와 같은 계약 시험 | 메일박스가 드라이버 종류를 알게 하기 |
+| 에이전트 드라이버 | `OmpSessionDriver`(`src/omp/driver.ts`) 구현, 팩토리 `src/daemon/bot-driver.ts` | 가짜 드라이버(`test/helpers/fake-driver.ts`)와 같은 계약 시험 | 메일박스가 드라이버 종류를 알게 하기 |
 | 모델 공급자 | jabbu에 공급자 코드는 없다. omp 설정으로 더한다. jabbu는 캐시 TTL(`src/turn/cache-monitor.ts`)·쿼터 게이트(`src/ops/quota-gate.ts`)에서만 공급자 이름을 안다 | 그 두 곳 | 공급자 API 직접 호출 |
 | 호스트 도구 | `HostToolDef`(`src/safety/host-tools.ts`), 대화 종류별 선택은 `src/daemon/daemon-host-tools.ts` | 피어가 건드린 대화의 축소 목록, 사용 설명서, §8 `host-tools` | 바닥글과 같은 규칙을 설명에 적기(I26), 승인 없이 밖으로 나가는 도구 |
 | 모니터 트리거 | `src/monitors/spec.ts`, `src/monitors/scheduler.ts` | 슬롯 한 번(I20), 동결(I18) | 모델 없이 끝낼 트리거에 턴 끼우기(I27) |

@@ -21,7 +21,6 @@ import { fatalHandler } from "../src/daemon/run";
 import { createShutdown, stopBounded } from "../src/daemon/shutdown";
 import { renderStatusText } from "../src/daemon/status-render";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { type BackupResult, runBackup } from "../src/ops/backup";
 import { createAggregatingLogger } from "../src/ops/log-hygiene";
 import type { StatusReport } from "../src/ops/status";
@@ -38,6 +37,7 @@ import {
 } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { isRoot } from "./helpers/privileges";

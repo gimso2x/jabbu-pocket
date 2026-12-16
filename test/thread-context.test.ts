@@ -19,7 +19,6 @@ import type { Daemon } from "../src/daemon/daemon";
 import { recoverDispatched } from "../src/daemon/recovery";
 import type { DiscordInteraction, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { gcSessions } from "../src/ops/gc";
 import { redact } from "../src/redact";
 import { approvalActionId } from "../src/safety/approval";
@@ -38,6 +37,7 @@ import {
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 

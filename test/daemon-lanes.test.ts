@@ -10,7 +10,6 @@ import { buildOpenThreadTool } from "../src/daemon/daemon-thread-handoff";
 import type { DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import type { OmpSessionDriver } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt } from "../src/safety/prompt";
 import { openStore } from "../src/store/db";
@@ -26,6 +25,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { echoes } from "./helpers/turn-prompt";

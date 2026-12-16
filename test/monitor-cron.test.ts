@@ -18,7 +18,6 @@ import { createLogger } from "../src/log";
 import { type MonitorLedger, openMonitorLedger } from "../src/monitors/ledger";
 import { buildMonitorTools } from "../src/monitors/tools";
 import { zonedToUtc } from "../src/monitors/zoned-time";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { readStatusFromDb, summarizeMonitors } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt } from "../src/safety/prompt";
@@ -33,6 +32,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 const utc = (iso: string): number => Date.parse(iso);
 const iso = (ms: number | undefined): string | undefined => (ms === undefined ? undefined : new Date(ms).toISOString());

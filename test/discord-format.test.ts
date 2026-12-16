@@ -22,7 +22,6 @@ import { MESSAGE_CONTENT_LIMIT } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import type { OmpFinal, OmpSessionDriver } from "../src/omp/driver";
-import { FakeOmpDriver } from "../src/omp/fake-driver";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { PICKER_TTL_MS, parsePickerActionId, pickerActionId, renderPickerMessage } from "../src/ops/picker";
 import { ProviderQuotaGate, readQuotaLifts, writeQuotaLift } from "../src/ops/quota-gate";
@@ -32,6 +31,7 @@ import { redact } from "../src/redact";
 import { discordBinding, GUILD, makeHome, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver } from "./helpers/fake-driver";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { echoes } from "./helpers/turn-prompt";
 

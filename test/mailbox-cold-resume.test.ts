@@ -16,12 +16,12 @@ import { laneOriginKey, monitorOrigin, taskOriginKey } from "../src/core/origin-
 import { type InboundRecord, parseCommand } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import { recordSpawnPrompt } from "../src/turn/cache-miss-cause";
 import { ColdResumeHarness, MIN, MODEL, ORIGIN, usageEvent } from "./helpers/cold-resume-harness";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("mailbox-cold-resume", () => {
 	let h: ColdResumeHarness;

@@ -6,11 +6,11 @@ import { OriginRouter, openBotStore, sessionDirFor } from "../../src/core/origin
 import type { InboundRecord } from "../../src/core/types";
 import { createLogger } from "../../src/log";
 import type { OmpEvent, OmpTurnUsage } from "../../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
 import { redact } from "../../src/redact";
 import type { Store } from "../../src/store/db";
 import { recordSpawnPrompt } from "../../src/turn/cache-miss-cause";
 import { FakeClock } from "./fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./fake-driver";
 
 export const MIN = 60_000;
 export const ORIGIN = "discord/dm/200000000000000001";

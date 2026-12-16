@@ -34,12 +34,12 @@ import { CATCHUP_MAX_SLOTS, MAX_SKIPPED_RECORDED_PER_TICK, MonitorScheduler } fr
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
 import { MONITOR_BACKLOG_MAX, MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
 import { OmpDriverError } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { gcSessions, LEDGER_RETENTION_DAYS } from "../src/ops/gc";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { OWNER, OWNER_DM } from "./helpers/bot-home";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { type MonitorRig, makeMonitorRig } from "./helpers/monitor-rig";
 import { writeExecScript } from "./helpers/write-exec-script";
 

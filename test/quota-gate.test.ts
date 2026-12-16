@@ -13,7 +13,6 @@ import { LaneManager } from "../src/lanes/manager";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { createLogger } from "../src/log";
 import type { LaneModelTiers } from "../src/model-tiers";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { parseUsageResponse, type UsageLimit, type UsageReport, type UsageResponse } from "../src/omp/usage-json";
 import {
@@ -54,6 +53,7 @@ import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from
 import { registryOf } from "./helpers/channels";
 import { runCliCapture } from "./helpers/daemon-process";
 import { ROOMY_STATFS } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";

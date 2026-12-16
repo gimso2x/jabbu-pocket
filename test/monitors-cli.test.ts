@@ -4,7 +4,6 @@ import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync }
 import { join } from "node:path";
 import { createLogger } from "../src/log";
 import { openMonitorLedger } from "../src/monitors/ledger";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearFreeze, writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import {
@@ -18,6 +17,7 @@ import {
 import { runBounded } from "./helpers/bounded-child";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { writeExecScript } from "./helpers/write-exec-script";
 

@@ -31,13 +31,13 @@ import { AgyPrintDriver, type AgyPrintDriverOptions } from "../src/omp/agy-print
 import { allAccountsExhaustedError } from "../src/omp/agy-quota";
 import { keepTail, readTail } from "../src/omp/agy-stderr-tail";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal, type OmpOpenResult } from "../src/omp/driver";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { spawnSystemPrompt } from "../src/safety/prompt";
 import type { Store } from "../src/store/db";
 import { agySettings } from "../src/tasks/worker-tier";
 import { makeHome } from "./helpers/bot-home";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { until } from "./helpers/process-wait";
 
 describe("agy-print-driver", () => {

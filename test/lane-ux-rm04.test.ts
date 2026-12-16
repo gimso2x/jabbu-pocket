@@ -22,7 +22,6 @@ import { clipOwnerWords, formatLaneOwnerAlert } from "../src/lanes/owner-alerts"
 import { laneStopActionId } from "../src/lanes/proof-card-guard";
 import { evaluateUnreportedLaneTurn, lastTurnUtterance } from "../src/lanes/turn-utterance";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { LaneRow } from "../src/store/lane-rows";
 import { TASK_STOP_NOTE, taskStopActionId } from "../src/tasks/card-buttons";
@@ -31,6 +30,7 @@ import { buildAcceptedCard } from "../src/tasks/notify";
 import { CHANNEL, GUILD, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemonOptions } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";

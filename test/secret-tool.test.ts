@@ -17,7 +17,6 @@ import { AUTONOMOUS_SECRET_DENIED } from "../src/daemon/host-tool-run";
 import { SECRET_MODAL_FIELD_ID } from "../src/discord/secret-modal";
 import type { CreateMessageArgs, DiscordInteraction } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearSecretIndex, indexSecretValue, REDACTED, redact } from "../src/redact";
 import { ApprovalBroker, type ApprovalStore, RESTART_CUT_CARD_TEXT } from "../src/safety/approval";
 import { PEER_TOOL_DENIED } from "../src/safety/host-tools";
@@ -26,6 +25,7 @@ import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscor
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { until } from "./helpers/process-wait";
 import { within } from "./helpers/within";
 

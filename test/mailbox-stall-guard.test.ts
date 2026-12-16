@@ -34,7 +34,6 @@ import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrAgentStatusResult } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { OmpEntry, OmpEvent, OmpState } from "../src/omp/driver";
-import { type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
@@ -48,6 +47,7 @@ import { OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { FakeClock } from "./helpers/fake-clock";
+import { type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { ListeningDriver } from "./helpers/listening-driver";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 

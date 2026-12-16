@@ -12,7 +12,7 @@ import {
 	type OmpState,
 	type OmpTurnUsage,
 	type TodoPhase,
-} from "./driver";
+} from "../../src/omp/driver";
 
 export const FAKE_COMMANDS: readonly OmpCommand[] =
 	"super superstack super-graph super-plan super-loop super-run super-research"

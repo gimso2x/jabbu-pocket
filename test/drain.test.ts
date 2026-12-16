@@ -15,7 +15,6 @@ import {
 import { renderStatusText } from "../src/daemon/status-render";
 import { IpcNoResponse } from "../src/ipc-errors";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { CONTINUE_NOTICE, CONTINUE_PROMPT, RESTART_CUT_FILE, type RestartCut } from "../src/ops/recovery-restart-cut";
 import { redact } from "../src/redact";
 import { RESTART_CUT_CARD_TEXT } from "../src/safety/approval";
@@ -32,6 +31,7 @@ import {
 } from "./helpers/bot-home";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { echoes, turnPrompt } from "./helpers/turn-prompt";
 
 describe("drain", () => {

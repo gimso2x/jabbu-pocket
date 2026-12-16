@@ -28,7 +28,6 @@ import { createLogger } from "../src/log";
 import type { LaneModelTiers } from "../src/model-tiers";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
 import { OmpDriverError } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { collectGates } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
@@ -46,6 +45,7 @@ import {
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

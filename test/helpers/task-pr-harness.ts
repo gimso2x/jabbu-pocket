@@ -6,7 +6,6 @@ import type { Daemon } from "../../src/daemon/daemon";
 import type { PrLandCrashPoint } from "../../src/lanes/pr-land-steps";
 import { defaultGit, type GitRunner } from "../../src/lanes/verify";
 import { createLogger } from "../../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
 import type { ProcessRunner } from "../../src/omp/process-runner-types";
 import { redact } from "../../src/redact";
 import { checkLeaks } from "../../src/release/leak-check";
@@ -17,6 +16,7 @@ import { landTask } from "../../src/tasks/land";
 import type { TaskRow } from "../../src/tasks/ledger";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./bot-home";
 import { testDaemon } from "./disk";
+import { FakeOmpDriver, FakeSessionStore } from "./fake-driver";
 import { FakeGh } from "./fake-gh";
 import { git } from "./git-fixtures";
 

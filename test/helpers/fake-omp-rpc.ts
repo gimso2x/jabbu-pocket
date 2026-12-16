@@ -1,8 +1,8 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FAKE_COMMANDS } from "../../src/omp/fake-driver";
 import type { RpcChild, RpcSpawnOptions } from "../../src/omp/rpc-child";
 import { MAX_RPC_FRAME_BYTES, MAX_RPC_REASSEMBLED_BYTES } from "../../src/omp/rpc-client";
+import { FAKE_COMMANDS } from "./fake-driver";
 
 /** A command the client wrote, as parsed from its stdin line. */
 export type Command = Record<string, unknown> & { type: string; id?: string };
