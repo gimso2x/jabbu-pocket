@@ -10,13 +10,13 @@ import { openBotStore, sessionDirFor } from "../src/core/origin";
 import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import { openMonitorLedger } from "../src/monitors/ledger";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { openDeliveryLedger, openStore, type Store } from "../src/store/db";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 // `jabbu-pocket deliveries ack|resend` is a second process on the daemon's ledger. Its resolve must not fail with
 // SQLITE_BUSY when the daemon commits between its read and its write: the transaction takes the write lock up front.

@@ -1,5 +1,5 @@
 import { OmpDriverError } from "../../src/omp/driver";
-import { FakeOmpDriver } from "../../src/omp/fake-driver";
+import { FakeOmpDriver } from "./fake-driver";
 
 /**
  * FakeOmpDriver with send faults around a real (fake) delivery, for the mailbox's `sending` write-ahead:

@@ -39,7 +39,6 @@ import { openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, exportMonitors } from "../src/monitors/portable";
 import { PortableUsageError } from "../src/monitors/portable-files";
 import { parseMonitorSpec } from "../src/monitors/spec";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import { installSkill, rollbackSkill, type SkillProposal } from "../src/review/skills";
@@ -64,6 +63,7 @@ import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { ROOMY_STATFS } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { fakeMailbox, LOCAL_TASK_NOW, localTask } from "./helpers/local-task";

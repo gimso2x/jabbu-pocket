@@ -17,13 +17,13 @@ import {
 } from "../src/core/recall";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { byteLength, redact } from "../src/redact";
 import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import { injectionWarning, scanForInjection } from "../src/safety/injection";
 import { openStore, type Store } from "../src/store/db";
 import type { RecallCandidate } from "../src/store/db-rows";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("recall", () => {
 	const DAY = 24 * 60 * 60_000;

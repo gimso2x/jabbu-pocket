@@ -41,13 +41,13 @@ import {
 	SCRIPT_TIMEOUT_MS,
 } from "../src/monitors/spec";
 import { OmpDriverError } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { gcSessions, LEDGER_RETENTION_DAYS } from "../src/ops/gc";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { ManualTimers } from "./helpers/approval-timers";
 import { OWNER, OWNER_DM } from "./helpers/bot-home";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { type MonitorRig, makeMonitorRig } from "./helpers/monitor-rig";
 import { within } from "./helpers/within";
 import { writeExecScript } from "./helpers/write-exec-script";

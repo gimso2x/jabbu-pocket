@@ -6,7 +6,6 @@ import { callDaemon } from "../src/daemon/ipc";
 import type { DiscordInteraction } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import type { OmpDialogResponse } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { approvalActionId } from "../src/safety/approval";
 import { INJECT_TARGET_HEAD, injectTargetLine } from "../src/safety/inject-target";
 import {
@@ -20,6 +19,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { until } from "./helpers/process-wait";
 import { echoes } from "./helpers/turn-prompt";
 

@@ -13,7 +13,6 @@ import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import type { CreateMessageArgs, DiscordChannelInfo } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import {
@@ -27,6 +26,7 @@ import {
 } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 // Owner-thread follow-up timers: the `followup arm --in/--at/--cron` input checks, the ledger's claim, the sweep's
 // fire / expiry / restart / drain / failure paths against a real daemon on a fake Discord and a fake clock, the

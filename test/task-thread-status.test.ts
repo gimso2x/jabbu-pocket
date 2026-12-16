@@ -9,12 +9,12 @@ import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { threadPlace, workingThreadName } from "../src/discord/thread-status";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { acceptanceItems } from "../src/tasks/docs";
 import type { TaskLedger, TaskRow } from "../src/tasks/ledger";
 import { GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("task-thread-status", () => {
 	const CHANNEL = "111111111111111111";

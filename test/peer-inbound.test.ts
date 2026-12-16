@@ -13,7 +13,6 @@ import type { Daemon } from "../src/daemon/daemon";
 import type { DiscordMessageEvent } from "../src/discord/transport";
 import { BOARD_NOTICE_HEAD } from "../src/lanes/board-notice";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearFreeze, writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import { type HostToolDef, PEER_TOOL_DENIED } from "../src/safety/host-tools";
@@ -32,6 +31,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 
 // Peer bot input: fenced text, no owner authority, per-thread hop cap, lane threads off

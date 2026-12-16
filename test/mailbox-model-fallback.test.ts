@@ -12,11 +12,11 @@ import { presetCursorKey } from "../src/core/presets";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger, type Logger } from "../src/log";
 import { OmpDriverError, type OmpOpenResult, type OmpState } from "../src/omp/driver";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 describe("mailbox-fallback", () => {

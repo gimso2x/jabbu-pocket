@@ -17,7 +17,6 @@ import {
 } from "../src/daemon/gate-summary-cache";
 import { currentBootId } from "../src/lock";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { RunProcessResult } from "../src/omp/process-runner-types";
 import { checkOmpRuntime, checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { isTransientSpawnError } from "../src/omp/runtime-problem";
@@ -49,6 +48,7 @@ import { localDay } from "../src/time";
 import { type HostLoadReader, IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { gateOf, seedLedger, writeStampAt } from "./helpers/gates-ledger";
 
 describe("gates", () => {

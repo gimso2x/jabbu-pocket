@@ -13,7 +13,6 @@ import type {
 } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { stateOf } from "../src/omp/rpc-helpers";
 import { readStatusFromDb } from "../src/ops/status";
 import { REDACTED, redact } from "../src/redact";
@@ -22,6 +21,7 @@ import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runMain } from "./helpers/daemon-process";
 import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { emptyStatus } from "./helpers/status-report";
 import { turnPrompt } from "./helpers/turn-prompt";
 

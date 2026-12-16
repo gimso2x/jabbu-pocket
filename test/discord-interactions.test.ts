@@ -17,7 +17,6 @@ import { APPLICATION_COMMAND, ESSENTIAL_SLASH_COMMANDS, syncGuildSlashCommands }
 import type { DiscordInteraction, EditMessageArgs } from "../src/discord/transport";
 import { lanePauseActionId } from "../src/lanes/card";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { approvalActionId, choiceActionId } from "../src/safety/approval";
 import { askText } from "../src/safety/choice-ask";
@@ -35,6 +34,7 @@ import {
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 // Discord button clicks: INTERACTION_CREATE type 3 is acknowledged (type 6) before
 // the core's onAction runs, strangers get an ephemeral denial, a replayed interaction counts once, and a button's

@@ -41,12 +41,12 @@ import {
 	readAgyFallbackUsage,
 	readAgyModelStepsAfter,
 } from "../src/omp/agy-usage-db";
-import { FakeOmpDriver } from "../src/omp/fake-driver";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { StatusReport } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { makeHome } from "./helpers/bot-home";
+import { FakeOmpDriver } from "./helpers/fake-driver";
 import { emptyStatus } from "./helpers/status-report";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 

@@ -59,12 +59,6 @@ import {
 	type OmpState,
 	type TodoPhase,
 } from "../src/omp/driver";
-import {
-	FakeOmpDriver,
-	type FakeOmpDriverOptions,
-	FakeSessionStore,
-	type FakeTurnMessage,
-} from "../src/omp/fake-driver";
 import { healSessionModelFile } from "../src/omp/session-heal";
 import { TOOLCALL_LEAK_NOTICE } from "../src/omp/tool-markup";
 import { redact } from "../src/redact";
@@ -78,6 +72,12 @@ import { formatChargedCursor } from "../src/turn/cost-cap";
 import type { GitRunner } from "../src/turn/turn-heads";
 import { registryOf } from "./helpers/channels";
 import { FakeClock } from "./helpers/fake-clock";
+import {
+	FakeOmpDriver,
+	type FakeOmpDriverOptions,
+	FakeSessionStore,
+	type FakeTurnMessage,
+} from "./helpers/fake-driver";
 import { ListeningDriver } from "./helpers/listening-driver";
 import { within } from "./helpers/within";
 

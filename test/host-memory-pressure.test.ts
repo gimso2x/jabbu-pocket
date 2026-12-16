@@ -9,11 +9,11 @@ import { IDLE_STOP_MS, type InboundRecord, MONITOR_IDLE_STOP_MS } from "../src/c
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { sampleCgroupMemory } from "../src/turn/cgroup-memory";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

@@ -27,7 +27,6 @@ import { OWNER_ACCEPTED } from "../src/lanes/status";
 import { notDoneLaneCommand, parsePrCommand } from "../src/lanes/trigger";
 import { defaultGit } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { ApprovalResult } from "../src/safety/approval";
 import type { LaneMeta } from "../src/store/lane-meta";
@@ -44,6 +43,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";

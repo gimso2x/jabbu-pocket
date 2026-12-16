@@ -8,7 +8,6 @@ import { callDaemon } from "../src/daemon/ipc";
 import { parseLaneActionId } from "../src/lanes/card";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
-import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { newestSessionFile } from "../src/omp/session-heal";
 import { DEFAULT_SWEEP_MS } from "../src/ops/heartbeat";
 import { redact } from "../src/redact";
@@ -24,6 +23,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 

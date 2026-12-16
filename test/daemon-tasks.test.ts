@@ -6,13 +6,13 @@ import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonTaskLanding } from "../src/daemon/daemon-task-land";
 import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
 import type { TaskRow } from "../src/tasks/ledger";
 import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 const CHANNEL = "111111111111111111";

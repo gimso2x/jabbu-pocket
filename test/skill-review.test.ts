@@ -20,7 +20,6 @@ import { skillmapCommand } from "../src/cli/skillmap";
 import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import type { OmpFinal, OmpSessionDriver } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { writeFreeze } from "../src/ops/freeze";
 import { aggregateSkillRuns, buildSkillMap, refreshSkillMapIfDue, type SkillRun } from "../src/ops/skill-map";
 import { redact } from "../src/redact";
@@ -49,6 +48,7 @@ import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { isRoot } from "./helpers/privileges";
 
 describe("skill-review", () => {

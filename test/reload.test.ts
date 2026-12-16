@@ -23,7 +23,6 @@ import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { acceptanceItems } from "../src/tasks/docs";
 import {
@@ -40,6 +39,7 @@ import {
 } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { echoes } from "./helpers/turn-prompt";
 

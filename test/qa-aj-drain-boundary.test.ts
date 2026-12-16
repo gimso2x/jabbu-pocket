@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Daemon } from "../src/daemon/daemon";
 import { DRAIN_CONTROL_REFUSED_TEXT, DRAIN_DEFERRED_COMMAND_TEXT } from "../src/daemon/daemon-constants";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import {
 	CHANNEL,
@@ -14,6 +13,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { until } from "./helpers/process-wait";

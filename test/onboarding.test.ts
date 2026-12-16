@@ -13,7 +13,6 @@ import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
 import type { OmpAskQuestion } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import {
 	ONBOARDING_CURSOR,
 	ONBOARDING_TOOL_DENIED,
@@ -38,6 +37,7 @@ import { ManualTimers } from "./helpers/approval-timers";
 import { CHANNEL, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 // First-run onboarding: the state machine and its owner-words check (store + tool), the daemon's read-only guard and
 // prompt line on a real daemon ledger, the owner notes append, the CLI reset and the Cataly marker gate.

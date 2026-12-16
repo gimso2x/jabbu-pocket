@@ -6,11 +6,11 @@ import { OriginRouter, openBotStore } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { InboundState, Store } from "../src/store/db";
 import { assertInboundTransition, INBOUND_TRANSITIONS, StoreError } from "../src/store/transitions";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 describe("inbound-sending", () => {
 	const STATES: InboundState[] = [

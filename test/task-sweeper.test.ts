@@ -9,7 +9,6 @@ import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { DiscordChannel } from "../src/discord/channel";
 import { setLocalHerdrBin } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { LastAnswer } from "../src/omp/session-tail";
 import { redact } from "../src/redact";
 import { HERDR_PROMPT_PREVIEW_CHARS } from "../src/store/db";
@@ -40,6 +39,7 @@ import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscor
 import { registryOf } from "./helpers/channels";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import {
 	added,
 	blocked,
