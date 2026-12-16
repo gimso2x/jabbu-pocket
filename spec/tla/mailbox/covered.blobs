@@ -1,12 +1,12 @@
 # bun scripts/tla-covered.ts --record 가 쓴다. 이 파일들이 바뀌면 TLA+ 모델을 다시 본다.
-1fb9fe640e4a8f83df2bede107311bf55bbaabfe  src/core/mailbox.ts
+0fd47e883646be75b7efcc9b755b72af37735506  src/core/mailbox.ts
 6fb69ed98081d0dc509fc528c698c160caf89191  src/core/mailbox-active-turn.ts
-b61b7509b1f5799ea042d5e903ae53db6d23131a  src/core/mailbox-types.ts
+9a5969c449ad26b36eb36a4caba6c18b162cf5a9  src/core/mailbox-types.ts
 87436d999a80445d1467756370af8f00abb809e6  src/core/mailbox-commands.ts
 13343c5ed4d735b1f7c3d155245448cd2181b1a3  src/core/mailbox-sending.ts
 e5dfee035bec5cf5d509868be8a58d684809e370  src/core/mailbox-park.ts
 f042361635f2069145e4392eac2c1665eb05e89b  src/core/mailbox-model-hold.ts
 4e2bccfa97b687760795a721eb67cee7cd55d674  src/store/transitions.ts
 95300eee5df480df27b525a01b31940fe684699d  src/store/db.ts
-ec86a8497a810244f63ae34598904f97a790f2ba  src/daemon/recovery.ts
+347d39c79c50e5c3fd895208173b6bb3c9c7a5f6  src/daemon/recovery.ts
 17b02d8d01986761bf18caa3ac036ae40fa93a4e  src/channel/pump.ts

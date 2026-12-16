@@ -106,19 +106,23 @@ export async function openOriginWithBudget(
 	const { store, originKey, driverFactory, clock, log } = deps;
 	assertSessionCreateAllowed(store, originKey, log);
 	// 재개할 세션 파일이 있을 때만 점유를 묻는다. 여기서 던지면 생성 실패 예산에 기록되지 않는다.
+	let leaseFree = false;
 	if (expected !== undefined) {
 		const lease = await deps.checkSessionLease?.(originKey, expected);
 		if (lease !== undefined && lease.status !== "free") {
 			log.warn("session_lease_held", { origin: originKey, status: lease.status, detail: lease.detail });
 			throw new SessionLeaseHeldError(lease.status, lease.detail);
 		}
+		leaseFree = lease?.status === "free";
 	}
 	const driver = driverFactory(originKey, origin.sessionDir);
 	let started = false;
 	try {
 		await driver.start();
 		started = true;
-		const check = await openOriginSession(driver, origin, expected);
+		const check = await openOriginSession(driver, origin, expected, { leaseFree });
+		if (check.healed === true && check.skipped !== undefined)
+			log.info("session_resume_healed", { origin: originKey, expected: check.expected, skipped: check.skipped });
 		clearSessionCreateBudget(store, originKey);
 		return { driver, check };
 	} catch (error) {

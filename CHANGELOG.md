@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 재시작·세션: `apply` drain 잘림 기본값을 5분→15분으로 올리고, omp가 기대 세션 대신 디스크에 없는 새 세션을 열면 점유가 `free`일 때 기대 세션으로 한 번 되돌립니다(`session_resume_healed`). `switch_session`이 취소·실패하면 빈 세션 저장 플래그를 유지합니다.
+
 ## 0.2.24 — 2026-12-16
 
 > ⚠️ DB 스키마 변동 없음(23). 설정 최상위 키 `releaseNotice`(기본 `true`)가 추가되었고(#1906), 호스트 도구 `jabbu_request_secret`(#1892)과 CLI `omp embedding setup|status|backfill`(#1905)이 추가되었습니다.

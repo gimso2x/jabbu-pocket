@@ -41,7 +41,7 @@ export const READY_TIMEOUT_MS = 120_000;
 const READY_POLL_MS = 1_000;
 export const DEFAULT_DRAIN_TIMEOUT_MIN = 60;
 /** `apply --cut-after` default: a drain still busy after this many minutes restarts anyway (the cut turns resume). */
-export const DEFAULT_DRAIN_CUT_MIN = 5;
+export const DEFAULT_DRAIN_CUT_MIN = 15;
 export const SYSTEMD_UNIT = "jabbu";
 
 /** The apply report goes to a Discord DM or channel origin (`discord/ch/<id>`, `discord/dm/<id>`), never a thread
