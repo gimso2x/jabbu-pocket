@@ -435,6 +435,20 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 					);
 				return result.stdout.trim();
 			};
+			// One call reads both: porcelain-v2 `--branch` heads the status with `# branch.oid <HEAD>`. An unborn HEAD,
+			// or a host git without these options, takes the two reads below (their errors are the ones reported).
+			const both = await exec(
+				["git", "-C", worktree, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all"],
+				GIT_TIMEOUT_MS,
+			);
+			if (unreachable(both)) throw new Error(`cannot read HEAD of ${worktree}: host unreachable`);
+			const lines = both.stdout.split("\n").filter((line) => line !== "");
+			const oid = lines.find((line) => line.startsWith("# branch.oid "))?.slice("# branch.oid ".length);
+			if (both.code === 0 && oid !== undefined && FULL_HASH.test(oid)) {
+				// Anything but the `# branch.*` headers (a change, or a warning folded in from stderr) is not clean.
+				const dirty = lines.some((line) => !line.startsWith("# branch."));
+				return { sha: oid, clean: !dirty && !(await hiddenOnHost(exec, worktree, GIT_TIMEOUT_MS)) };
+			}
 			const sha = await git("rev-parse", "HEAD");
 			if (!FULL_HASH.test(sha)) throw new Error(`cannot read HEAD of ${worktree}: ${redactThenClip(sha, 80)}`);
 			const status = await git("status", "--porcelain", "--untracked-files=all");

@@ -2,10 +2,10 @@ import {
 	type ClaimEvidence,
 	COMMIT_ARG,
 	checkRepoPath,
+	claimedTopLevel,
 	defaultGit,
 	type GitRunner,
-	SHA_PATTERN,
-	topLevel,
+	revParseBatch,
 } from "./verify";
 
 /**
@@ -21,11 +21,12 @@ export async function resolveClaimSha(
 	const claimed = checkRepoPath(evidence.repo);
 	if ("problem" in claimed || !COMMIT_ARG.test(evidence.commit)) return undefined;
 	try {
-		const top = await topLevel(laneCwd, git);
-		if (top === undefined || (await topLevel(claimed.real, git)) !== top) return undefined;
-		const resolved = await git(["-C", top, "rev-parse", `${evidence.commit}^{commit}`]);
-		const sha = resolved.stdout.trim();
-		return resolved.code === 0 && SHA_PATTERN.test(sha) ? sha : undefined;
+		// The top level and the commit in one call: either one missing leaves the claim's own text.
+		const commitRev = `${evidence.commit}^{commit}`;
+		const batch = await revParseBatch(git, laneCwd, [commitRev], true);
+		const top = batch?.top;
+		if (top === undefined || (await claimedTopLevel(claimed.real, laneCwd, top, git)) !== top) return undefined;
+		return batch?.ids.get(commitRev);
 	} catch {
 		return undefined;
 	}

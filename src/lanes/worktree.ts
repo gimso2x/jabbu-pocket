@@ -62,22 +62,23 @@ export interface LaneRepo {
  * least one commit. Git that cannot run at all rejects (`VerifyUnavailableError`).
  */
 export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit): Promise<LaneCheck<LaneRepo>> {
-	const top = await git(["-C", cwd, "rev-parse", "--show-toplevel"]);
+	// One call: the top level, then — inside a submodule only — the superproject's work tree on a second line.
+	const top = await git(["-C", cwd, "rev-parse", "--show-toplevel", "--show-superproject-working-tree"]);
 	if (top.code !== 0) {
 		return { ok: false, problem: `git 저장소가 아닙니다: ${cwd} — 레인은 git 저장소 안에서만 시작합니다.` };
 	}
+	const [topLine = "", superproject = ""] = top.stdout.split("\n").map((line) => line.trim());
 	let repo: string;
 	try {
-		repo = realpathSync(top.stdout.trim());
+		repo = realpathSync(topLine);
 	} catch {
-		return { ok: false, problem: `저장소 경로를 확인하지 못했습니다: ${top.stdout.trim()}` };
+		return { ok: false, problem: `저장소 경로를 확인하지 못했습니다: ${topLine}` };
 	}
 	// A submodule's sibling worktree path would land inside the superproject's work tree.
-	const superproject = await git(["-C", repo, "rev-parse", "--show-superproject-working-tree"]);
-	if (superproject.code === 0 && superproject.stdout.trim() !== "") {
+	if (superproject !== "") {
 		return {
 			ok: false,
-			problem: `서브모듈 안에서는 레인을 시작할 수 없습니다: ${repo} (상위 저장소 ${superproject.stdout.trim()}) — 상위 저장소나 따로 clone한 경로에서 시작하세요.`,
+			problem: `서브모듈 안에서는 레인을 시작할 수 없습니다: ${repo} (상위 저장소 ${superproject}) — 상위 저장소나 따로 clone한 경로에서 시작하세요.`,
 		};
 	}
 	// A repository nested in another work tree: its sibling worktree path lands inside the outer one and leaves it dirty

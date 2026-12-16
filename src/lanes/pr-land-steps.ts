@@ -8,7 +8,7 @@ import { checkoutOf, type LanderDeps, statusOf, type worktreeDrift } from "./lan
 import { mergeClaimPatched } from "./merge-claim";
 import type { ProcResult, PrTools } from "./pr";
 import type { CiRead } from "./pr-ci";
-import type { GitRunner } from "./verify";
+import { failureLine, type GitRunner } from "./verify";
 
 /** What a PR landing is given (a lane's `meta` and the repository's `lanes.land` entry) and what it may use. */
 export interface PrLandInput {
@@ -115,15 +115,8 @@ const REASON_MAX = 300;
 
 export const shortSha = (sha: string): string => sha.slice(0, 12);
 
-/** The line of a failed call worth showing: the one that says rejected/error/fatal, else the first. */
-export function failureOf(result: ProcResult): string {
-	const lines = `${result.stderr}\n${result.stdout}`
-		.split("\n")
-		.map((line) => line.trim())
-		.filter((line) => line !== "");
-	const telling = lines.find((line) => /rejected|error|fatal|denied/i.test(line));
-	return (telling ?? lines[0] ?? `exit ${result.code}`).slice(0, REASON_MAX);
-}
+/** `failureLine` of a failed call, kept to a landing reason's length. */
+export const failureOf = (result: ProcResult): string => failureLine(result, { max: REASON_MAX });
 
 export function newRun(input: PrLandInput, deps: PrLandDeps): PrRun {
 	return {
