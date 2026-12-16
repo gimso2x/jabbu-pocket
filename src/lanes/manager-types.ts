@@ -71,7 +71,8 @@ export interface LaneManagerDeps {
 	pidAlive?: (pid: number) => boolean;
 	/** Start time of the attaching CLI process, for the pid-reuse check (test seam; default the `/proc` read). */
 	attachStartedAt?: (pid: number) => number | undefined;
-	maxLanes?: number;
+	/** Concurrent open lanes, read at every start (config `lanes.maxConcurrent`, live on reload); absent or `undefined` → `DEFAULT_MAX_LANES`. */
+	maxLanes?: () => number | undefined;
 	/** Freeze switch (`<home>/FROZEN`): while it returns a state no lane starts. */
 	frozen?: () => FreezeState | undefined;
 	/** `<jabbu home>/lanes`: a closing lane's file evidence is copied to `<lanes>/<lane>/artifacts/<sha256>` before its worktree goes. */

@@ -102,7 +102,7 @@ interface Harness {
 }
 
 interface HarnessOptions {
-	maxLanes?: number;
+	maxLanes?: LaneManagerDeps["maxLanes"];
 	verify?: (e: never, cwd: string, baseSha?: string, baseBranch?: string) => Promise<VerifyResult>;
 	frozen?: () => { since: string; reason: string; by: string } | undefined;
 	/** The manager's channel registry; default: the harness transport's Discord channel. */
@@ -836,7 +836,7 @@ describe("concurrent lane cap", () => {
 	test("simultaneous starts cannot exceed the cap, and a closed lane frees its slot", async () => {
 		// Three repositories, so the cap is the only thing that can refuse the third start.
 		const reposForStarts = [makeRepo(repos), makeRepo(repos), makeRepo(repos)];
-		const h = harness({ maxLanes: 2 });
+		const h = harness({ maxLanes: () => 2 });
 		const results = await Promise.allSettled(
 			reposForStarts.map((repo, n) => h.manager.start({ title: `p${n + 1}`, cwd: repo, channel: CHANNEL })),
 		);
@@ -851,6 +851,21 @@ describe("concurrent lane cap", () => {
 		await h.manager.start({ title: "after", cwd: first.meta.repo ?? "", channel: CHANNEL });
 		expect(h.store.countOpenLanes()).toBe(2);
 		await h.settle();
+	});
+
+	test("the cap is read at every start: raising it (config reload) admits the next lane without a restart", async () => {
+		let cap: number | undefined = 1;
+		const h = harness({ maxLanes: () => cap });
+		await startLane(h, "first", { cwd: makeRepo(repos) });
+		const refused = await startLane(h, "second", { cwd: makeRepo(repos) }).catch((e: unknown) => e);
+		expect(String((refused as Error).message)).toContain("상한(1개)");
+		cap = 2;
+		await startLane(h, "second", { cwd: makeRepo(repos) });
+		expect(h.store.countOpenLanes()).toBe(2);
+		// Unset falls back to the default.
+		cap = undefined;
+		await startLane(h, "third", { cwd: makeRepo(repos) });
+		expect(h.store.countOpenLanes()).toBe(3);
 	});
 });
 
