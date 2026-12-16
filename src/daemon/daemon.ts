@@ -59,13 +59,13 @@ import { BootBackupStep } from "./daemon-boot-backup";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import { adapterOfThread, type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
 import { deliverySources } from "./daemon-delivery-sources";
-import { DaemonExperimentsSweep } from "./daemon-experiments-sweep";
+import type * as DaemonExperimentsSweepModule from "./daemon-experiments-sweep";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { injectPreview } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
 import { createLaneManager } from "./daemon-lanes";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
-import { DaemonMorningBrief } from "./daemon-morning-brief";
+import type * as DaemonMorningBriefModule from "./daemon-morning-brief";
 import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon-notify";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
@@ -75,7 +75,7 @@ import { refreshPresetBoard } from "./daemon-preset-board";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
-import { DaemonSkillReview } from "./daemon-review";
+import type * as DaemonReviewModule from "./daemon-review";
 import type { SecretService } from "./daemon-secret";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
@@ -167,7 +167,17 @@ export class Daemon {
 	readonly #channels: ChannelRegistry; // outbound core posts (cards, lanes, tasks, uploads), redacted on the way
 	readonly #ctx: DaemonContext; // live view of this daemon's state read by the sibling daemon-*.ts parts
 	readonly #inbound: DaemonInbound;
-	readonly #review: DaemonSkillReview;
+	#reviewValue: DaemonReviewModule.DaemonSkillReview | undefined;
+	/** 스킬 리뷰 모듈은 첫 사용(status·스윕) 때 불러온다: 부팅 import 그래프에서 `review/*`를 뺀다. */
+	get #review(): DaemonReviewModule.DaemonSkillReview {
+		if (this.#reviewValue === undefined) {
+			const { DaemonSkillReview } = require("./daemon-review") as typeof DaemonReviewModule;
+			this.#reviewValue = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) =>
+				this.#makeDriver(originKey, sessionDir),
+			);
+		}
+		return this.#reviewValue;
+	}
 	#council: CouncilService | undefined;
 	#repair: RepairService | undefined;
 	#secret: SecretService | undefined;
@@ -177,11 +187,27 @@ export class Daemon {
 	readonly #featureHealth = new FeatureHealth({ ctx: () => this.#ctx, detached: () => this.#detachedAdapters });
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
-	readonly #morningBrief: DaemonMorningBrief;
+	#morningBriefValue: DaemonMorningBriefModule.DaemonMorningBrief | undefined;
+	/** 아침 요약 모듈은 첫 스윕/종료 때 불러온다. */
+	get #morningBrief(): DaemonMorningBriefModule.DaemonMorningBrief {
+		if (this.#morningBriefValue === undefined) {
+			const { DaemonMorningBrief } = require("./daemon-morning-brief") as typeof DaemonMorningBriefModule;
+			this.#morningBriefValue = new DaemonMorningBrief(this.#ctx);
+		}
+		return this.#morningBriefValue;
+	}
 	readonly #releaseNotice: DaemonReleaseNotice;
 	readonly #media: DaemonMediaSweep;
 	readonly #threadArchive: DaemonThreadArchiveSweep;
-	readonly #experiments: DaemonExperimentsSweep;
+	#experimentsValue: DaemonExperimentsSweepModule.DaemonExperimentsSweep | undefined;
+	/** 실험 회전 모듈은 첫 스윕 때 불러온다: 부팅 import 그래프에서 `review/experiments-rotate`를 뺀다. */
+	get #experiments(): DaemonExperimentsSweepModule.DaemonExperimentsSweep {
+		if (this.#experimentsValue === undefined) {
+			const { DaemonExperimentsSweep } = require("./daemon-experiments-sweep") as typeof DaemonExperimentsSweepModule;
+			this.#experimentsValue = new DaemonExperimentsSweep(this.#ctx);
+		}
+		return this.#experimentsValue;
+	}
 	readonly #orphans: DaemonOrphanSweep;
 	readonly #picker: DaemonCommandPicker;
 	constructor(options: DaemonOptions) {
@@ -250,16 +276,13 @@ export class Daemon {
 			onQuotaError: (info) => daemon.#quota.noteQuotaError(info),
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
-		this.#review = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#gates = new GateSweep(this.#ctx);
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
 		this.#quota.setAgyPool(options.agyPool);
-		this.#morningBrief = new DaemonMorningBrief(this.#ctx);
 		this.#releaseNotice = new DaemonReleaseNotice(this.#ctx, options.releaseCheck);
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#threadArchive = new DaemonThreadArchiveSweep(this.#ctx);
-		this.#experiments = new DaemonExperimentsSweep(this.#ctx);
 		this.#orphans = new DaemonOrphanSweep(this.#ctx);
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
@@ -764,14 +787,15 @@ export class Daemon {
 		if (this.#stopped) return;
 		// The step a failure is attributed to: the outer catch cannot tell pump from the media sweep from the beat.
 		let step = "pump";
+		const run = async (name: string, work: () => unknown) => {
+			step = name;
+			await work();
+		};
 		try {
-			await this.pump();
-			step = "delivery_sweep";
-			sweepDeliveries(this.#store, this.#log);
-			step = "sweep_stalls";
-			this.#router?.sweepStalls();
-			step = "lane_tick";
-			this.#startLaneTick();
+			await run("pump", () => this.pump());
+			await run("delivery_sweep", () => sweepDeliveries(this.#store, this.#log));
+			await run("sweep_stalls", () => this.#router?.sweepStalls());
+			await run("lane_tick", () => this.#startLaneTick());
 			try {
 				// A restart drain fires no monitor: due slots are claimed by the next process's catch-up.
 				step = "monitor_tick";
@@ -779,26 +803,16 @@ export class Daemon {
 			} catch (error) {
 				this.#log.error("monitor_tick_failed", { ...errorFields(error) });
 			}
-			step = "followup_sweep";
-			await sweepFollowups(this.#ctx);
-			step = "idle_sweep";
-			this.#startIdleSweep();
-			step = "task_sweep";
-			this.#maybeSweepTasks();
-			step = "wiki_turns";
-			this.#maybeFlushWikiTurns();
-			step = "pending_sweep";
-			this.#pending.sweep();
-			step = "quota_poll";
-			this.#quota.maybePoll();
-			step = "morning_brief_tick";
-			this.#morningBrief.maybeTick();
-			step = "release_notice";
-			this.#releaseNotice.maybeTick();
-			step = "picker_prune";
-			this.#picker.pruneExpired();
-			step = "feature_health";
-			await this.#featureHealth.sweep();
+			await run("followup_sweep", () => sweepFollowups(this.#ctx));
+			await run("idle_sweep", () => this.#startIdleSweep());
+			await run("task_sweep", () => this.#maybeSweepTasks());
+			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
+			await run("pending_sweep", () => this.#pending.sweep());
+			await run("quota_poll", () => this.#quota.maybePoll());
+			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
+			await run("release_notice", () => this.#releaseNotice.maybeTick());
+			await run("picker_prune", () => this.#picker.pruneExpired());
+			await run("feature_health", () => this.#featureHealth.sweep());
 			step = "gate_sweep";
 			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
 				this.#log.error("gate_sweep_failed", { ...errorFields(error) });
@@ -815,18 +829,12 @@ export class Daemon {
 			const broker = this.#broker;
 			if (broker !== undefined)
 				this.#runBgSweep("approval", () => broker.expireStale(), "approval_expire_failed", "warn", true);
-			step = "media_sweep";
-			this.#media.maybeSweep();
-			step = "thread_archive";
-			await this.#threadArchive.maybeSweep();
-			step = "orphan_reap";
-			this.#orphans.maybeSweep();
-			step = "experiments_rotate";
-			this.#experiments.maybeSweep();
-			step = "review_candidates";
-			this.#review.maybeProposeCandidates();
-			step = "beat";
-			this.#beat();
+			await run("media_sweep", () => this.#media.maybeSweep());
+			await run("thread_archive", () => this.#threadArchive.maybeSweep());
+			await run("orphan_reap", () => this.#orphans.maybeSweep());
+			await run("experiments_rotate", () => this.#experiments.maybeSweep());
+			await run("review_candidates", () => this.#review.maybeProposeCandidates());
+			await run("beat", () => this.#beat());
 		} catch (error) {
 			this.#featureHealth.recordFailure(step, error, this.#clock.now());
 			this.#log.error("sweep_failed", { step, ...errorFields(error) });
