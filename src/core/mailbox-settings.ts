@@ -114,6 +114,38 @@ export function originDefaultModel(
 	return resolveOriginPreset(deps.store, deps.presets?.(), deps.originKey)?.preset.model ?? deps.defaultModel;
 }
 
+/** The preset thinking in force for `originKey`, else the config default thinking. */
+export function originDefaultThinking(
+	deps: Pick<MailboxDeps, "store" | "originKey" | "presets" | "defaultThinking">,
+): string | undefined {
+	return resolveOriginPreset(deps.store, deps.presets?.(), deps.originKey)?.preset.thinking ?? deps.defaultThinking;
+}
+
+/**
+ * The model and thinking a conversation expects before a turn: a pinned `!model`/`!thinking` (the origin's, else its
+ * parent channel's) beats the preset in force (thread, else channel), which beats the config defaults.
+ */
+export function expectedOriginSettings(
+	deps: Pick<MailboxDeps, "store" | "originKey" | "presets" | "defaultModel" | "defaultThinking">,
+	origin: OriginRow,
+): {
+	pinnedModel: string | null;
+	pinnedThinking: string | null;
+	model: string | undefined;
+	thinking: string | undefined;
+} {
+	const effective = effectiveOriginSettings(deps.store, deps.originKey, origin);
+	return {
+		pinnedModel: effective.model,
+		pinnedThinking: effective.thinking,
+		model:
+			effective.model ??
+			resolveOriginPreset(deps.store, deps.presets?.(), deps.originKey)?.preset.model ??
+			deps.defaultModel,
+		thinking: effective.thinking ?? originDefaultThinking(deps),
+	};
+}
+
 /** Switches a restored session away from a vanished model to the chat-chosen or config default fallback. */
 export async function healStaleSessionModel(input: {
 	driver: OmpSessionDriver;

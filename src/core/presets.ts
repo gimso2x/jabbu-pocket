@@ -5,6 +5,7 @@
 import type { JabbuConfig } from "../config";
 import type { PresetConfig } from "../config-presets";
 import type { Store } from "../store/db";
+import { clearPresetFailure } from "./mailbox-session-guard";
 import type { MailboxHost } from "./mailbox-types";
 import { splitModel } from "./model-id";
 import { chatOriginKey, parseChatOrigin } from "./origin-key";
@@ -108,6 +109,8 @@ export function applyOriginPreset(store: PresetStore, originKey: string, pick: P
 	else if (pick.kind === "preset") store.setCursor(presetCursorKey(originKey), pick.name);
 	else return;
 	if (store.getOrigin(originKey) !== undefined) store.setOriginSettings(originKey, { model: null, thinking: null });
+	clearPresetFailure(store, originKey, "model");
+	clearPresetFailure(store, originKey, "thinking");
 }
 
 /** The omp settings a preset block overrides in lists: model, profile, and whether it changes the lane tiers. */

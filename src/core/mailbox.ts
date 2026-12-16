@@ -46,7 +46,7 @@ import { RefusalFallbackTracker } from "./mailbox-fallback";
 import { resolveSessionContextBlock, spendTurnContextCursors } from "./mailbox-handoff";
 import { toolActivityText } from "./mailbox-helpers";
 import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
-import { healSessionFileFor, ModelHold } from "./mailbox-model-hold";
+import { healSessionFileFor, ModelHold, planTurnModelSync, syncOriginSettingsBeforeTurn } from "./mailbox-model-hold";
 import {
 	failedNotice,
 	NO_MODEL_NOTICE,
@@ -1159,6 +1159,50 @@ export class OriginMailbox {
 		return rotation.row;
 	}
 
+	/** Whether a turn-start sync has anything to match; checked synchronously so a no-op turn adds no await. */
+	#turnSyncPlanned(): boolean {
+		const { store, originKey } = this.#deps;
+		const origin = store.getOrigin(originKey);
+		if (origin === undefined) return false;
+		return (
+			planTurnModelSync({
+				store,
+				originKey,
+				origin,
+				presets: this.#deps.presets?.(),
+				defaultModel: originDefaultModel(this.#deps),
+				defaultThinking: this.#deps.defaultThinking,
+				alternativeActive: this.#modelHold.alternativeActive(),
+			}) !== undefined
+		);
+	}
+
+	/** Brings a live child to the conversation's expected preset/default settings before its prompt (no pinned model). */
+	async #syncTurnSettings(driver: OmpSessionDriver): Promise<void> {
+		const { store, originKey } = this.#deps;
+		const origin = store.getOrigin(originKey);
+		if (origin === undefined) return;
+		const sync = await syncOriginSettingsBeforeTurn({
+			driver,
+			store,
+			originKey,
+			origin,
+			presets: this.#deps.presets?.(),
+			defaultModel: originDefaultModel(this.#deps),
+			defaultThinking: this.#deps.defaultThinking,
+			alternativeActive: this.#modelHold.alternativeActive(),
+			log: this.#deps.log,
+		});
+		if (sync === undefined) return;
+		if (sync.applied !== undefined) {
+			this.#activeModel = sync.applied;
+			this.#modelHold.observeApplied(sync.applied);
+		} else if (sync.active !== undefined) {
+			this.#activeModel = sync.active;
+			this.#modelHold.observeActive(sync.active);
+		}
+	}
+
 	async #openTurn(startRow: InboundRow, text: string): Promise<boolean | "taken"> {
 		const { store, log, originKey } = this.#deps;
 		const row = await this.#coldResumeRotate(startRow);
@@ -1168,6 +1212,7 @@ export class OriginMailbox {
 			this.#activeModel = restored.restored;
 			this.#modelHold.observeApplied(restored.restored);
 		} else if (restored !== undefined) this.#modelHold.observeRestoreAbandoned();
+		if (this.#turnSyncPlanned()) await this.#syncTurnSettings(driver);
 		// Held: nothing sent (no write-ahead yet), the row stays pending until the owner settles the model.
 		if (this.#modelHold.check(row.threadRef, this.#pinnedModel())) return false;
 		await this.#compaction.runIfPending(

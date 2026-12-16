@@ -4,7 +4,7 @@ import {
 	PRESET_MAX_NON_TRANSIENT_FAILURES,
 	PRESET_MAX_TRANSIENT_FAILURES,
 } from "./mailbox-session-guard";
-import { effectiveOriginSettings, originDefaultModel } from "./mailbox-settings";
+import { effectiveOriginSettings, originDefaultModel, originDefaultThinking } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
@@ -99,7 +99,7 @@ export class RefusalFallbackTracker {
 	/** Restores the pre-refusal model and thinking before a new turn: `restored` (applied model), `abandoned` (gave up, the fallback stays), or undefined (nothing restored this time). */
 	async restoreBeforeTurn(
 		driver: OmpSessionDriver,
-		deps: Pick<MailboxDeps, "log" | "originKey" | "store" | "defaultThinking">,
+		deps: Pick<MailboxDeps, "log" | "originKey" | "store" | "presets" | "defaultThinking">,
 	): Promise<{ restored: string } | { abandoned: true } | undefined> {
 		const pending = this.#pending;
 		if (pending === undefined) return undefined;
@@ -131,7 +131,7 @@ export class RefusalFallbackTracker {
 		this.#pending = undefined;
 		const origin = deps.store.getOrigin(deps.originKey);
 		const effective = origin === undefined ? undefined : effectiveOriginSettings(deps.store, deps.originKey, origin);
-		const thinking = effective?.thinking ?? deps.defaultThinking ?? pending.fromThinking;
+		const thinking = effective?.thinking ?? originDefaultThinking(deps) ?? pending.fromThinking;
 		let appliedThinking: string | undefined;
 		if (thinking !== undefined) {
 			try {
