@@ -676,6 +676,7 @@ export class Daemon {
 			config,
 			now: () => this.#clock.now(),
 			...(this.#options.bootBackup === undefined ? {} : { run: this.#options.bootBackup }),
+			...(this.#options.bootBackupTarBin === undefined ? {} : { tarBin: this.#options.bootBackupTarBin }),
 			log,
 		});
 		if (this.#bootBackup.start()) this.#phase = "boot_backup";

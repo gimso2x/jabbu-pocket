@@ -7,8 +7,8 @@ import { percentile } from "../scripts/bench/harness-stats";
 const FIELDS = ["rssMb", "cpuPct", "statusP50Ms", "statusP95Ms", "dispatchP50Ms", "dispatchP95Ms"] as const;
 
 describe("bench harness", () => {
-	test("--seconds 1 prints one JSON line whose measurements are all finite numbers", async () => {
-		const proc = Bun.spawn(["bun", "run", "bench", "--", "--seconds", "1"], { stdout: "pipe", stderr: "ignore" });
+	test("a short --seconds window prints one JSON line whose measurements are all finite numbers", async () => {
+		const proc = Bun.spawn(["bun", "run", "bench", "--", "--seconds", "0.05"], { stdout: "pipe", stderr: "ignore" });
 		const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
 		expect(code).toBe(0);
 		const lines = stdout.trimEnd().split("\n");
@@ -19,7 +19,7 @@ describe("bench harness", () => {
 			expect(Number.isFinite(result[field]), field).toBe(true);
 		}
 		expect(result.rssMb as number).toBeGreaterThan(0);
-		expect(result.seconds).toBe(1);
+		expect(result.seconds).toBe(0.05);
 		expect(result.statusSamples).toBeGreaterThan(0);
 		expect(result.dispatchSamples).toBe(20);
 	}, 15_000);
@@ -64,7 +64,7 @@ describe("bench report", () => {
 const SCRIPT = join(resolve(import.meta.dir, ".."), "scripts", "bench", "dashboard-idle.ts");
 
 test("AC-A1: a short run prints one JSON line whose tick fields are finite and total adds up", async () => {
-	const child = Bun.spawn([process.execPath, SCRIPT, "--seconds", "1", "--warmup", "2"], {
+	const child = Bun.spawn([process.execPath, SCRIPT, "--seconds", "0.05", "--warmup", "0"], {
 		stdout: "pipe",
 		stderr: "pipe",
 	});

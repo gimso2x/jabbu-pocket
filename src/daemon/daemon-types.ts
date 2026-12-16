@@ -41,6 +41,8 @@ export interface DaemonOptions {
 	statfs?: StatfsReader;
 	/** `start()` first-install backup runner; default {@link runBackup}. */
 	bootBackup?: (options: BackupOptions) => BackupResult | Promise<BackupResult>;
+	/** Test seam: the tar the default (worker) boot backup runs, so a test can hold it mid-run (default `tar` on PATH). */
+	bootBackupTarBin?: string;
 	/** [TASK] sweep cadence (default 1 minute); 0 disables it (tests call `sweepTasks()` directly). */
 	taskSweepMs?: number;
 	/** Sweep retry cadence for stranded pending rows (default {@link PENDING_RETRY_MS}); 0 disables it. */

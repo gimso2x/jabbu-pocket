@@ -9,6 +9,8 @@ export interface BootBackupStepOptions {
 	config: Pick<JabbuConfig, "homeDir" | "maxBundleBytes">;
 	now: () => number;
 	run?: (options: BackupOptions) => BackupResult | Promise<BackupResult>;
+	/** The tar the worker backup runs (tests); default `tar` on PATH. */
+	tarBin?: string;
 	log: Logger;
 }
 
@@ -29,7 +31,8 @@ export class BootBackupStep {
 	/** Starts the worker; `false` when a stamp already proves a backup, so nothing will be awaited. */
 	start(): boolean {
 		if (readStamp(join(this.#options.config.homeDir, "backups")) !== undefined) return false;
-		this.#worker = startBootBackup(this.#options.config, new Date(this.#options.now()), this.#options.run);
+		const { config, now, run, tarBin } = this.#options;
+		this.#worker = startBootBackup(config, new Date(now()), run, tarBin);
 		return true;
 	}
 

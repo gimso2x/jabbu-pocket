@@ -1,13 +1,14 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
 import {
-	appendFileSync,
 	chmodSync,
+	closeSync,
+	constants,
 	existsSync,
 	lutimesSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
@@ -17,6 +18,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import { type FileHandle, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { STALL_STATUS_TEXT } from "../src/channel/text";
@@ -77,6 +79,8 @@ import { writeStampAt } from "./helpers/gates-ledger";
 import { ListeningDriver } from "./helpers/listening-driver";
 import { isRoot } from "./helpers/privileges";
 import { echoes } from "./helpers/turn-prompt";
+import { within } from "./helpers/within";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const T = (text: string) => expect.objectContaining({ text, state: "running" });
 const ORIGIN = `discord/dm/${OWNER_DM}`;
@@ -1061,8 +1065,8 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			/** Fake omp options: `holdTurns` (no final, so the mailbox can stall), `events` every turn emits. */
 			driver?: FakeOmpDriverOptions;
 			bootBackup?: DaemonOptions["bootBackup"];
-			/** Pass the default backup through: the worker path, not an injected runner. */
-			defaultBootBackup?: boolean;
+			/** Pass the default backup through (the worker path, not an injected runner), running this tar. */
+			workerBackupTar?: string;
 		} = {},
 	): void {
 		const failPrompts = options.failPrompts ?? 0;
@@ -1080,13 +1084,15 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 				// The fake clock is wall and mono at once: without this the gate sweep would read the real
 				// performance.now(), and a fake-clock advance would look like a clock jump (r48 F1/F2).
 				monoNow: () => clock.now(),
-				bootBackup:
-					options.defaultBootBackup === true
-						? undefined
-						: (options.bootBackup ??
-							(() => {
-								throw new BackupError("vacuum_failed", "boot backup off in this test");
-							})),
+				...(options.workerBackupTar === undefined
+					? {
+							bootBackup:
+								options.bootBackup ??
+								(() => {
+									throw new BackupError("vacuum_failed", "boot backup off in this test");
+								}),
+						}
+					: { bootBackupTarBin: options.workerBackupTar }),
 				...(options.gateSweepMs === undefined ? {} : { gateSweepMs: options.gateSweepMs }),
 			},
 		});
@@ -1214,72 +1220,88 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(true);
 	});
 
-	/** A bundle source big enough that tarring it takes seconds: incompressible, so gzip cannot shortcut it. */
-	function writeBigBundleSource(): void {
+	/**
+	 * A session file (so the backup takes the worker path) and a tar that blocks on a FIFO before its first run: the
+	 * worker backup stays mid-run until `release`, for as long as the test needs, instead of tarring a bundle big
+	 * enough to take seconds. `held` settles once the backup's tar is blocked on the gate (its read end opened).
+	 */
+	function gatedBootBackup(): { tar: string; held: Promise<FileHandle>; release(): Promise<void> } {
 		mkdirSync(join(home.dir, "sessions"), { recursive: true });
-		const chunk = randomBytes(1024 * 1024);
-		const big = join(home.dir, "sessions", "big.bin");
-		writeFileSync(big, chunk);
-		for (let i = 1; i < 120; i++) appendFileSync(big, chunk);
+		writeFileSync(join(home.dir, "sessions", "s.jsonl"), "{}\n");
+		const dir = join(home.dir, "gated-tar");
+		mkdirSync(dir);
+		const fifo = join(dir, "gate");
+		expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+		const realTar = Bun.which("tar");
+		if (realTar === null) throw new Error("tar not on PATH");
+		const passed = join(dir, "passed");
+		const tar = writeExecScript(
+			dir,
+			"tar",
+			`#!/bin/sh\nif [ ! -e '${passed}' ]; then read _ < '${fifo}'; : > '${passed}'; fi\nexec '${realTar}' "$@"\n`,
+		);
+		const held = open(fifo, "w");
+		return {
+			tar,
+			held,
+			async release() {
+				// A read end of our own completes the writer's open even when the tar never came, so none stays pending.
+				const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+				try {
+					const writer = await held;
+					await writer.write("go\n");
+					await writer.close();
+				} finally {
+					closeSync(reader);
+				}
+			},
+		};
 	}
 
 	test("boot without a stamp: a slow backup runs off the event loop, so the daemon stays live while it runs", async () => {
 		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
-		writeBigBundleSource();
-		let beats = 0;
-		// sleep-ok: a liveness probe, not a wait — it only fires while the event loop is free during the backup.
-		const timer = setInterval(() => {
-			beats += 1;
-		}, 50);
+		const backup = gatedBootBackup();
+		buildDaemon({ gateSweepMs: 5_000, workerBackupTar: backup.tar });
+		const starting = daemon.start();
 		try {
-			await startDaemon({ gateSweepMs: 5_000, defaultBootBackup: true });
+			// The backup's tar is now blocked in the worker until the release below: a synchronous backup would block
+			// this loop with it, so neither this continuation nor the timer after it could run until the gate opened.
+			await within(backup.held, 10_000, "the boot backup's tar to reach the gate");
+			const tick = Promise.withResolvers<void>();
+			setTimeout(tick.resolve, 0);
+			await within(tick.promise, 10_000, "a timer while the boot backup is held");
+			expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(false);
 		} finally {
-			clearInterval(timer);
+			await backup.release();
+			await starting;
 		}
+		daemon.store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
 		expect(readStamp(join(home.dir, "backups"))).toBeDefined();
 		expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(true);
-		// The backup took seconds; a synchronous backup would have blocked the loop for all of it (0 beats).
-		expect(beats).toBeGreaterThan(10);
-	}, 60_000);
+	});
 
 	test("boot without a stamp: IPC answers while the boot backup is still running (r34 F2)", async () => {
 		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
-		writeBigBundleSource();
-		buildDaemon({ gateSweepMs: 5_000, defaultBootBackup: true });
-		let started = false;
-		const starting = daemon.start().then(() => {
-			started = true;
-		});
+		const backup = gatedBootBackup();
+		buildDaemon({ gateSweepMs: 5_000, workerBackupTar: backup.tar });
+		const starting = daemon.start();
 		let answer: unknown;
 		try {
-			// Poll IPC until it answers; the answer must land while the backup is still running, or `apply`'s
-			// 120 s ready wait cannot see the daemon at all while the boot backup runs. The check runs the
-			// moment an answer arrives: on the old code IPC starts only after the backup, and
-			// `boot_backup_done` is logged first in that path, so a late answer fails here deterministically.
-			for (let attempt = 0; ; attempt++) {
-				let answered = false;
-				try {
-					answer = await callDaemon(daemon.socketPath, { op: "status" }, 2_000);
-					answered = true;
-				} catch {
-					if (started) throw new Error("IPC never answered before start() finished");
-					if (attempt > 3000) throw new Error("IPC never answered during the boot backup");
-					// sleep-ok: poll interval between IPC probes while the boot backup runs; bounded by the attempt cap.
-					await Bun.sleep(100);
-				}
-				if (answered) {
-					expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(false);
-					break;
-				}
-			}
+			// The backup is held mid-run until the release below, so this answer lands while it is still running, or
+			// `apply`'s 120 s ready wait cannot see the daemon at all while the boot backup runs: on the old code IPC
+			// starts only after the backup, so the call fails here deterministically.
+			await within(backup.held, 10_000, "the boot backup's tar to reach the gate");
+			answer = await callDaemon(daemon.socketPath, { op: "status" }, 2_000);
+			expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(false);
 		} finally {
+			await backup.release();
 			await starting;
 		}
 		expect(answer).toMatchObject({ ok: true });
 		expect(readStamp(join(home.dir, "backups"))).toBeDefined();
 		expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(true);
 		daemon.store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
-	}, 120_000);
+	});
 
 	test("a failed boot backup is logged and backup_age still opens and DMs the owner", async () => {
 		await startDaemon({ gateSweepMs: 5_000 }); // the helper's boot backup fails

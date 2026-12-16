@@ -121,7 +121,11 @@ describe("drain", () => {
 
 			const draining = untilLog("drain_started");
 			// Smoke: a real `bun src/main.ts drain` process over the socket; the other drain calls run in-process.
-			const cli = runMain(home.dir, ["drain", "--wait", "--timeout", "1"]);
+			// Its count poll is 10 ms instead of 1 s, so the turn's end shows up without a wall-clock second.
+			const cli = runMain(home.dir, ["drain", "--wait", "--timeout", "1"], {
+				JABBU_TEST_HOOKS: "1",
+				JABBU_TEST_DRAIN_POLL_MS: "10",
+			});
 			await draining;
 
 			const deferred = untilLog("drain_deferred");
