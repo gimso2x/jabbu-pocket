@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Glob } from "bun";
@@ -42,13 +42,10 @@ describe("discord-rest", () => {
 	}
 
 	let server: Server | undefined;
-	let tmp: string | undefined;
 
 	afterEach(() => {
 		server?.stop();
 		server = undefined;
-		if (tmp !== undefined) rmSync(tmp, { recursive: true, force: true });
-		tmp = undefined;
 	});
 
 	function startServer(respond: (req: SeenRequest) => Response = () => Response.json({ id: "900" })): Server {
@@ -599,12 +596,10 @@ describe("discord-rest", () => {
 
 		test("upload sends files[0] and payload_json with the attachment entry", async () => {
 			server = startServer(() => Response.json({ id: "901" }));
-			tmp = mkdtempSync(join(tmpdir(), "discord-rest-"));
-			const filePath = join(tmp, "report.md");
-			writeFileSync(filePath, "# 보고서\n");
 			const result = await rest(server.base).uploadFile({
 				channelId: CHANNEL,
-				filePath,
+				filename: "report.md",
+				bytes: new TextEncoder().encode("# 보고서\n"),
 				content: "보고서입니다",
 				messageReference: { messageId: "222222222222222222" },
 				allowedMentions: { parse: [] },
@@ -625,9 +620,7 @@ describe("discord-rest", () => {
 		});
 
 		test("a large upload outlives the default timeout while bytes are flowing", async () => {
-			tmp = mkdtempSync(join(tmpdir(), "discord-rest-"));
-			const filePath = join(tmp, "slow.bin");
-			writeFileSync(filePath, Buffer.alloc(128 * 1024, 1));
+			const bytes = new Uint8Array(128 * 1024).fill(1);
 			let seenSignal: AbortSignal | undefined;
 			const fetchImpl = ((_url: string, init: { signal: AbortSignal }) => {
 				seenSignal = init.signal;
@@ -641,7 +634,7 @@ describe("discord-rest", () => {
 			}) as unknown as typeof fetch;
 			// A 50 ms base deadline with a 128 KiB file: the size-proportional deadline is 500 ms.
 			const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, timeoutMs: 50 });
-			const uploading = client.uploadFile({ channelId: CHANNEL, filePath });
+			const uploading = client.uploadFile({ channelId: CHANNEL, filename: "slow.bin", bytes });
 			// sleep-ok: the wait proves the 50 ms base deadline did not fire for this upload.
 			await Bun.sleep(120);
 			expect(seenSignal?.aborted).toBe(false);
@@ -652,11 +645,8 @@ describe("discord-rest", () => {
 
 		test("a file over 25 MiB fails before any request", async () => {
 			server = startServer();
-			tmp = mkdtempSync(join(tmpdir(), "discord-rest-"));
-			const filePath = join(tmp, "big.bin");
-			writeFileSync(filePath, "");
-			truncateSync(filePath, UPLOAD_LIMIT_BYTES + 1);
-			const error = await caught(rest(server.base).uploadFile({ channelId: CHANNEL, filePath }));
+			const bytes = new Uint8Array(UPLOAD_LIMIT_BYTES + 1);
+			const error = await caught(rest(server.base).uploadFile({ channelId: CHANNEL, filename: "big.bin", bytes }));
 			expect(error).toBeInstanceOf(DiscordCallError);
 			expect((error as DiscordCallError).kind).toBe("definitive");
 			expect(String(error)).toContain("25 MiB");
@@ -702,10 +692,14 @@ describe("discord-rest", () => {
 
 		test("upload carries the nonce in payload_json inside the multipart body", async () => {
 			server = startServer(() => Response.json({ id: "902" }));
-			tmp = mkdtempSync(join(tmpdir(), "discord-rest-"));
-			const filePath = join(tmp, "a.txt");
-			writeFileSync(filePath, "x");
-			await rest(server.base).uploadFile({ channelId: CHANNEL, filePath, content: "c", nonce: "def456" });
+			const bytes = new TextEncoder().encode("x");
+			await rest(server.base).uploadFile({
+				channelId: CHANNEL,
+				filename: "a.txt",
+				bytes,
+				content: "c",
+				nonce: "def456",
+			});
 			const payload = JSON.parse(String(server.seen[0]?.parts?.get("payload_json")));
 			expect(payload).toEqual({
 				content: "c",
@@ -769,7 +763,12 @@ describe("discord-fake-transport", () => {
 			expect(started).toEqual({ botUserId: "500000000000000001", applicationId: "600000000000000001" });
 			const a = await fake.createMessage({ channelId: CHANNEL, content: "one" });
 			const b = await fake.createMessage({ channelId: CHANNEL, content: "two" });
-			const c = await fake.uploadFile({ channelId: CHANNEL, filePath: "/tmp/x.txt", content: "file" });
+			const c = await fake.uploadFile({
+				channelId: CHANNEL,
+				filename: "x.txt",
+				bytes: new Uint8Array(),
+				content: "file",
+			});
 			for (const id of [a.id, b.id, c.id]) expect(id).toMatch(/^[0-9]+$/);
 			expect(a.id).toBe("900000000000000001");
 			expect(BigInt(b.id)).toBeGreaterThan(BigInt(a.id));
@@ -789,7 +788,12 @@ describe("discord-fake-transport", () => {
 			await fake.addReaction({ channelId: CHANNEL, messageId: posted.id, emoji: "👀" });
 			await fake.removeReaction({ channelId: CHANNEL, messageId: posted.id, emoji: "👀" });
 			const thread = await fake.startThread({ channelId: CHANNEL, messageId: posted.id, name: "질문" });
-			await fake.uploadFile({ channelId: thread.id, filePath: "/tmp/report.md", content: "보고서" });
+			await fake.uploadFile({
+				channelId: thread.id,
+				filename: "report.md",
+				bytes: new TextEncoder().encode("r"),
+				content: "보고서",
+			});
 			await fake.deleteMessage({ channelId: CHANNEL, messageId: posted.id });
 			await fake.respondInteraction({ interactionId: "1", token: "tok", response: { type: 6 } });
 
@@ -818,7 +822,7 @@ describe("discord-fake-transport", () => {
 				components: [],
 			});
 			expect(fake.calls[2]).toMatchObject({ method: "addReaction", messageId: posted.id, emoji: "👀" });
-			expect(fake.calls[5]).toMatchObject({ method: "uploadFile", channelId: thread.id, filePath: "/tmp/report.md" });
+			expect(fake.calls[5]).toMatchObject({ method: "uploadFile", channelId: thread.id, filename: "report.md" });
 			expect(fake.count("createMessage")).toBe(1);
 		});
 

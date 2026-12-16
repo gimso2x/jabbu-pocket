@@ -1,4 +1,15 @@
-import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type Stats, statSync } from "node:fs";
+import {
+	closeSync,
+	constants,
+	fstatSync,
+	lstatSync,
+	openSync,
+	readdirSync,
+	readSync,
+	realpathSync,
+	type Stats,
+	statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import type { ChannelRegistry } from "../channel/registry";
@@ -127,47 +138,84 @@ export type DispatchApprove = (
 	signal?: AbortSignal,
 ) => Promise<ApprovalResult>;
 
-/** Throws with a reason when the file must not be uploaded; returns the resolved real path otherwise. */
-export function checkUploadable(
-	rawPath: string,
-	deps: Pick<HostToolDeps, "homeDir" | "workspaceDir" | "userHome" | "extraForbiddenPaths">,
-): string {
-	const userHome = deps.userHome ?? homedir();
-	const absolute = isAbsolute(rawPath) ? rawPath : resolve(deps.workspaceDir, rawPath);
-	let real: string;
-	try {
-		real = realpathSync(absolute);
-	} catch {
-		throw new Error(`file not found: ${absolute}`);
-	}
-	const forbidden = protectedDirs(deps.homeDir, userHome, deps.extraForbiddenPaths?.() ?? [], deps.workspaceDir);
-	if (forbidden.some((dir) => isInside(real, dir))) throw new Error("upload refused: path is in a protected directory");
-	const stat = statSync(real);
+/** A file cleared for upload: its real path and the very bytes that were checked. Uploads send `bytes`, never reopen. */
+export interface UploadableFile {
+	path: string;
+	bytes: Uint8Array;
+}
+
+/** Final component never followed; a FIFO swapped in after the stat does not block the open. Absent flags (Windows): 0. */
+const UPLOAD_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+function refuseIrregular(stat: Stats): void {
 	if (!stat.isFile()) throw new Error("upload refused: not a regular file");
 	if (stat.size > MAX_UPLOAD_BYTES) throw new Error(`upload refused: file larger than ${MAX_UPLOAD_BYTES} bytes`);
-	// A hard link has no path in the protected directory, so compare inodes — only for linked files (link count 1 costs
-	// nothing), and never refuse on the count alone (pnpm stores and other tools hard-link ordinary files).
-	if (stat.nlink > 1 && forbidden.some((dir) => protectedInodeMatches(dir, stat))) {
-		throw new Error("upload refused: hard link to a file in a protected directory");
-	}
-	const fd = openSync(real, "r");
+}
+
+/**
+ * Throws with a reason when the file must not be uploaded; otherwise returns it read. Every verdict after the open is
+ * made on one descriptor and the returned bytes are the scanned bytes, so a file renamed, rewritten or reached through
+ * a swapped parent directory between the check and the send never goes out unchecked (#1909).
+ */
+export function readUploadable(
+	rawPath: string,
+	deps: Pick<HostToolDeps, "homeDir" | "workspaceDir" | "userHome" | "extraForbiddenPaths">,
+): UploadableFile {
+	const userHome = deps.userHome ?? homedir();
+	const absolute = isAbsolute(rawPath) ? rawPath : resolve(deps.workspaceDir, rawPath);
+	const forbidden = protectedDirs(deps.homeDir, userHome, deps.extraForbiddenPaths?.() ?? [], deps.workspaceDir);
+	const allowedRealPath = (): string => {
+		let real: string;
+		try {
+			real = realpathSync(absolute);
+		} catch {
+			throw new Error(`file not found: ${absolute}`);
+		}
+		if (forbidden.some((dir) => isInside(real, dir)))
+			throw new Error("upload refused: path is in a protected directory");
+		return real;
+	};
+	// Stat before the open as well: opening a FIFO or a device could block or have side effects.
+	refuseIrregular(statSync(allowedRealPath()));
+	const fd = openSync(allowedRealPath(), UPLOAD_OPEN_FLAGS);
 	try {
+		const opened = fstatSync(fd);
+		refuseIrregular(opened);
+		// A hard link has no path in the protected directory, so compare inodes — only for linked files (link count 1
+		// costs nothing), and never refuse on the count alone (pnpm stores and other tools hard-link ordinary files).
+		if (opened.nlink > 1 && forbidden.some((dir) => protectedInodeMatches(dir, opened))) {
+			throw new Error("upload refused: hard link to a file in a protected directory");
+		}
+		// Resolve the path again now the file is open: it must still be allowed and name this very inode. A descriptor
+		// opened through a parent swapped for a symlink fails here — the same inode at an allowed path would be a hard
+		// link, which the check above already ran on.
+		const real = allowedRealPath();
+		const named = statSync(real);
+		if (named.dev !== opened.dev || named.ino !== opened.ino) {
+			throw new Error("upload refused: file changed while it was being checked");
+		}
 		const decoder = new TextDecoder();
-		const chunk = new Uint8Array(UPLOAD_SCAN_CHUNK_BYTES);
+		const chunks: Uint8Array[] = [];
+		let total = 0;
 		let carry = "";
 		for (;;) {
+			const chunk = new Uint8Array(UPLOAD_SCAN_CHUNK_BYTES);
 			const read = readSync(fd, chunk, 0, chunk.length, null);
+			total += read;
+			// A file that grew after the stat is refused on the bytes actually read.
+			if (total > MAX_UPLOAD_BYTES) throw new Error(`upload refused: file larger than ${MAX_UPLOAD_BYTES} bytes`);
 			// Lone NULs are stripped before scanning (and before the carry is cut); NUL runs still separate binary fields.
 			const text = (carry + decoder.decode(chunk.subarray(0, read), { stream: read > 0 })).replace(LONE_NUL, "");
 			if (hasUploadSecret(text, carry.length > UPLOAD_SCAN_CARRY_CHARS ? 1 : 0))
 				throw new Error("upload refused: file contains a token-like secret");
 			if (read === 0) break;
+			chunks.push(chunk.subarray(0, read));
 			carry = text.slice(-(UPLOAD_SCAN_CARRY_CHARS + 1)); // one more character, as the cut's left edge
 		}
+		return { path: real, bytes: Buffer.concat(chunks, total) };
 	} finally {
 		closeSync(fd);
 	}
-	return real;
 }
 
 function stringParam(params: Record<string, unknown>, key: string): string | undefined {
@@ -227,14 +275,16 @@ export function buildHostTools(deps: HostToolDeps): HostToolDef[] {
 							const target = needChannel();
 							const path = stringParam(params, "path");
 							if (path === undefined) throw new Error("path is required");
-							const real = checkUploadable(path, deps);
+							const file = readUploadable(path, deps);
+							const real = file.path;
 							const comment = stringParam(params, "comment");
 							const title = stringParam(params, "title");
 							const threadTs = deps.threadTs?.();
 							const { fileId } = await deps.channels.portFor(target).uploadFile(
 								{ conversationId: target, ...(threadTs === undefined ? {} : { threadId: threadTs }) },
 								{
-									path: real,
+									name: basename(real),
+									bytes: file.bytes,
 									...(title === undefined ? {} : { title }),
 									...(comment === undefined ? {} : { comment: redact(comment) }),
 								},
