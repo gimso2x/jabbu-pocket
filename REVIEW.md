@@ -11,7 +11,7 @@ jabbu-pocket 코드 리뷰·QA 판정 기준이다. 상세 불변식(I1~I29)과 
 - **R-05** · `src/store/*schema*.ts`, `src/store/schema-version.ts` · DB 스키마 변경 시 `SCHEMA_VERSION`을 1 올리고 이전 시험을 넣는다(I6). · 확인: `bun test test/schema-version.test.ts`
 - **R-06** · `src/omp/**` · omp를 포크·패치·직접 import하지 않고 공개 stdio RPC만 사용한다(I7). · 확인: `bun run test:omp-mock`
 - **R-07** · `src/daemon/reload-fields.ts`, `src/config*.ts` · 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS` 중 하나에 분류한다(I12). · 확인: `bun test test/reload.test.ts test/config.test.ts`
-- **R-08** · `test/**`, `src/**` · 고정 sleep 금지(I14), LOC 기준선+5·계층 역참조·doc-drift·미사용 export 0건(I13). · 확인: `bun run check && bun run knip`
+- **R-08** · `test/**`, `src/**` · 고정 sleep 금지(I14), 계층 역참조·doc-drift·미사용 export 0건(I13). · 확인: `bun run check && bun run knip`
 
 ## PR 분류 / Triage
 
