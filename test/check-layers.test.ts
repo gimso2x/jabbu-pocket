@@ -185,7 +185,7 @@ const loader = () => import("../flow/i");
 			.map((entry) => entry.name);
 		const layered = new Set(LAYER_ROWS.flat());
 		expect(dirs.filter((name) => !layered.has(name))).toEqual([]);
-		for (const name of ["brief", "onboarding", "pr"]) expect(layered.has(name)).toBe(true);
+		for (const name of ["brief", "onboarding"]) expect(layered.has(name)).toBe(true);
 
 		const dir = makeTempRepo();
 		mkdirSync(path.join(dir, "src", "newlayer"), { recursive: true });

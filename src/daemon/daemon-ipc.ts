@@ -24,7 +24,6 @@ export interface DaemonIpcHost {
 		stamp?: string | undefined;
 	}): { ok: true; opRef: string } | { ok: false; error: string };
 	controlTask(taskId: string, control: "pause" | "resume"): Promise<{ ok: boolean; text: string }>;
-	routineRun(name: unknown): Promise<{ ok: boolean; text: string }>;
 }
 
 /** `jabbu-pocket lanes attach`: hand a lane session to terminal omp (`lane_attach`) and back (`lane_detach`). */
@@ -94,7 +93,6 @@ export async function handleIpc(
 		if (typeof id !== "string" || ctx.store?.tasks.get(id) === undefined) return { ok: false, error: "task not found" };
 		return daemon.controlTask(id, request.op === "tasks_pause" ? "pause" : "resume");
 	}
-	if (request.op === "routine_run") return daemon.routineRun("name" in request ? request.name : undefined);
 	if (request.op === "tasks_land") return landing.landFromCli("id" in request ? String(request.id) : "");
 	if (request.op === "tasks_check" || request.op === "tasks_sync") {
 		const row = "id" in request && typeof request.id === "string" ? ctx.store?.tasks.get(request.id) : undefined;

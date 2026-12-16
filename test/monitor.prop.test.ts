@@ -5,8 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
 import { type CronSchedule, nextFire, parseCron, wallClock } from "../src/cron";
-import type { PortableContext } from "../src/monitors/portable";
-import { parseMonitorSpec } from "../src/monitors/spec";
+import { parseMonitorSpec, type SpecContext } from "../src/monitors/spec";
 import { redact } from "../src/redact";
 import { MONITOR_CHECK_ERROR_OP_PREFIX, MONITOR_NOTICE_OP_PREFIX, openStore } from "../src/store/db";
 import { incidentSignature } from "../src/store/incidents";
@@ -23,7 +22,7 @@ function setup() {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-monitor-notice-aggregate-prop-"));
 	mkdirSync(join(dir, "scripts"));
 	mkdirSync(join(dir, "workspace"));
-	const ctx: PortableContext = {
+	const ctx: SpecContext = {
 		scriptsRoot: join(dir, "scripts"),
 		workspaceDir: join(dir, "workspace"),
 		defaultTimezone: "Asia/Seoul",

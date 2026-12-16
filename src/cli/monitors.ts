@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig } from "../config";
@@ -9,21 +9,16 @@ import {
 	type MonitorRow,
 	monitorOptionSuffixes,
 	nextFireOf,
+	specBaseOfRow,
+	specOfRow,
 } from "../monitors/ledger";
 import { maskCheckErrorMessage } from "../monitors/monitor-text";
-import { PortableApplyError, type PortableContext, specBaseOfRow, specOfRow } from "../monitors/portable";
-import { PortableUsageError } from "../monitors/portable-files";
 import { runScript } from "../monitors/script";
 import { MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../monitors/spec";
 import { readFreeze } from "../ops/freeze";
 import { formatLocal, hostTimezone } from "../time";
 import { reportUnreadableDatabase } from "./db-error";
-import {
-	applyPortableMonitors,
-	exportPortableMonitors,
-	MonitorsLedgerMissingError,
-	monitorsLedger,
-} from "./monitors-ledger";
+import { monitorsLedger } from "./monitors-ledger";
 import { MONITORS_USAGE } from "./usage";
 
 type Schedule = { effectiveTimezone: string; nextFireAt: string | null };
@@ -77,63 +72,6 @@ function configOf(homeDir: string): JabbuConfig | undefined {
 	}
 }
 
-/** `monitors export|apply`: portable monitor files for an instance repository. Usage errors and invalid files exit 2. */
-function portableCommand(sub: "export" | "apply", args: string[], homeDir: string, ctx: PortableContext): number {
-	let values: { dir?: string; "with-files"?: boolean; prune?: boolean; "dry-run"?: boolean };
-	try {
-		({ values } = parseArgs({
-			args,
-			options:
-				sub === "export"
-					? { dir: { type: "string" }, "with-files": { type: "boolean" } }
-					: { dir: { type: "string" }, prune: { type: "boolean" }, "dry-run": { type: "boolean" } },
-		}));
-	} catch (error) {
-		process.stderr.write(
-			`monitors ${sub}: ${error instanceof Error ? error.message : String(error)}\n${MONITORS_USAGE}`,
-		);
-		return 2;
-	}
-	if (values.dir === undefined || values.dir === "") {
-		process.stderr.write(`monitors ${sub}: --dir <dir> is required\n${MONITORS_USAGE}`);
-		return 2;
-	}
-	const dir = resolve(values.dir);
-	try {
-		if (sub === "export") {
-			const result = exportPortableMonitors(dir, homeDir, ctx, { withFiles: values["with-files"] === true });
-			for (const warning of result.warnings) process.stderr.write(`monitors export: warning: ${warning}\n`);
-			const failed = result.failed > 0 ? ` failed=${result.failed}` : "";
-			process.stdout.write(`exported=${result.written} removed=${result.removed}${failed}\n`);
-			return result.failed > 0 ? 1 : 0;
-		}
-		const result = applyPortableMonitors(dir, homeDir, ctx, {
-			prune: values.prune === true,
-			dryRun: values["dry-run"] === true,
-		});
-		for (const warning of result.warnings) process.stderr.write(`monitors apply: warning: ${warning}\n`);
-		process.stdout.write(
-			`added=${result.added} updated=${result.updated} unchanged=${result.unchanged} removed=${result.removed}\n`,
-		);
-		return 0;
-	} catch (error) {
-		// A corrupt jabbu.db throws a raw SQLiteError from the ledger open; name the file (r26 F7).
-		if (reportUnreadableDatabase(error, `monitors ${sub}`)) return 1;
-		if (error instanceof MonitorsLedgerMissingError) {
-			process.stderr.write(`monitors ${sub}: ${error.message}\n`);
-			return 1;
-		}
-		if (error instanceof PortableUsageError) {
-			process.stderr.write(`monitors ${sub}: ${error.message}\n`);
-			return 2;
-		}
-		if (!(error instanceof PortableApplyError)) throw error;
-		for (const problem of error.problems) process.stderr.write(`monitors apply: ${problem}\n`);
-		process.stderr.write(`monitors apply: ${error.message}; nothing was changed\n`);
-		return 2;
-	}
-}
-
 /** `jabbu-pocket monitors ...` against the ledger file directly; the running daemon picks changes up on its next sweep. */
 export async function monitorsCommand(args: string[], homeDir: string): Promise<number> {
 	const [sub, ...rest] = args;
@@ -147,7 +85,7 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 		// A home without a usable config takes the zone a config without `timezone` gets.
 		defaultTimezone: config?.timezone ?? hostTimezone(),
 	};
-	if (!["export", "apply", "add", "list", "show", "update", "remove", "test"].includes(sub ?? "")) {
+	if (!["add", "list", "show", "update", "remove", "test"].includes(sub ?? "")) {
 		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
 		process.stderr.write(
 			sub === undefined
@@ -160,14 +98,6 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 	if (!existsSync(homeDir)) {
 		process.stderr.write("monitors: home not initialized\n");
 		return 1;
-	}
-	if (sub === "export" || sub === "apply") {
-		// Without the config there is no workspace to anchor `@WORKSPACE@` to; the home itself would put `secrets/` under it.
-		if (config === undefined) {
-			process.stderr.write(`monitors ${sub}: config.json을 읽지 못했습니다 — 설정을 고친 뒤 다시 실행하세요\n`);
-			return 2;
-		}
-		return portableCommand(sub, rest, homeDir, ctx);
 	}
 	// `list --json` is a flag, every other subcommand takes the JSON text; a `--json=<v>` spelling would fall into the string option and silently print text, so read it here first.
 	const jsonArg = sub === "list" ? rest.find((arg) => arg === "--json" || arg.startsWith("--json=")) : undefined;

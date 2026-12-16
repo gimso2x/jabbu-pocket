@@ -11,32 +11,6 @@
 
 `<홈>`은 `JABBU_HOME`(기본 `~/.jabbu`)이다. 두 스크립트의 사용법·종료 코드는 파일 맨 위 docstring에 있다.
 
-## jabbu-pocket 내장 루틴으로 쓰기
-
-jabbu-pocket은 이 모니터가 하던 일을 `memoryAudit` 내장 루틴으로도 돌립니다. 위 스크립트를 설치하지 않고 `config.json`의 `routines` 블록만 켜면 됩니다.
-
-```json
-{
-  "routines": {
-    "memoryAudit": { "cron": "0 5 * * 0", "limit": 30, "keepSnapshots": 4 }
-  }
-}
-```
-
-```sh
-jabbu-pocket routine collect memoryAudit --limit 30
-jabbu-pocket routine snapshot memoryAudit
-jabbu-pocket routine check memoryAudit
-jabbu-pocket routine find memoryAudit --since 2026-11-15T05:02:00+09:00
-jabbu-pocket routine verify memoryAudit --record
-```
-
-- 스냅샷은 `<홈>/backups/memory-audit/<은행>-<YYYYmmdd-HHMMSS>.db`에 남고, 같은 은행의 최신 `keepSnapshots`(기본 4)개만 유지합니다.
-- 판정 파일은 `<워크스페이스>/memory-audit/<YYYY-MM-DD>.md`, 검사 이력은 `<워크스페이스>/memory-audit/state.json`(`{id: {audited_at, sha256, verdict}}`, 같은 id·같은 내용 30일 쿨다운)입니다.
-- 은행은 `--bank`로 지정하거나 `--banks-root`(기본 `~/.omp/agent/memories/mnemopi/banks`) 아래 `*/mnemopi.db` 가운데 `working_memory.metadata_json`의 cwd가 설정 `workspaceDir`과 같은 행이 가장 많은 은행을 자동으로 고릅니다.
-- 위 수동 모니터와 같은 일을 하는 내장 루틴을 함께 켜 두면 `jabbu-pocket doctor`가 `routine_manual_monitor_overlap`을 경고합니다. 경고일 뿐 수동 모니터를 자동으로 지우지는 않으니 한쪽만 남기세요.
-- 은행을 못 찾거나 검사·검증이 실패하면 기억을 하나도 고치지 않고, claim `무효`+`교체`가 0이면 답을 `[SILENT]`로 끝냅니다.
-
 ## 설치
 
 저장소 체크아웃에서(`HOME_DIR`·`REPO_DIR`은 자기 경로):

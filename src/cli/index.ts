@@ -112,8 +112,6 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return await (await import("./update")).updateCommand(rest, homeDir, env);
 			case "omp":
 				return await (await import("./omp")).ompCommand(rest, homeDir, env);
-			case "pr-intake":
-				return await (await import("./pr-intake")).prIntakeCommand(rest, homeDir);
 			case "quota":
 				return (await import("./quota")).quotaCommand(rest, homeDir);
 			case "restore":
@@ -132,8 +130,6 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return (await import("./skillmap")).skillmapCommand(rest, homeDir);
 			case "brief":
 				return (await import("./brief")).briefCommand(rest, homeDir, await hostLoadDeps(env));
-			case "routine":
-				return await (await import("./routines")).routineCommand(rest, homeDir);
 			case "dashboard":
 				return await (await import("./dashboard")).dashboardCommand(rest, homeDir);
 			default:

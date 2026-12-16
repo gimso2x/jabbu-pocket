@@ -76,7 +76,6 @@ import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
-import { DaemonRoutines } from "./daemon-routines";
 import type { SecretService } from "./daemon-secret";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
@@ -180,7 +179,6 @@ export class Daemon {
 	readonly #quota: DaemonQuotaGate;
 	readonly #morningBrief: DaemonMorningBrief;
 	readonly #releaseNotice: DaemonReleaseNotice;
-	readonly #routines: DaemonRoutines;
 	readonly #media: DaemonMediaSweep;
 	readonly #threadArchive: DaemonThreadArchiveSweep;
 	readonly #experiments: DaemonExperimentsSweep;
@@ -259,7 +257,6 @@ export class Daemon {
 		this.#quota.setAgyPool(options.agyPool);
 		this.#morningBrief = new DaemonMorningBrief(this.#ctx);
 		this.#releaseNotice = new DaemonReleaseNotice(this.#ctx, options.releaseCheck);
-		this.#routines = new DaemonRoutines(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#threadArchive = new DaemonThreadArchiveSweep(this.#ctx);
 		this.#experiments = new DaemonExperimentsSweep(this.#ctx);
@@ -306,10 +303,6 @@ export class Daemon {
 	}
 	controlTask(taskId: string, control: "pause" | "resume"): Promise<{ ok: boolean; text: string }> {
 		return this.#inbound.controlTask(taskId, control);
-	}
-
-	routineRun(name: unknown): Promise<{ ok: boolean; text: string }> {
-		return this.#routines.runNow(name);
 	}
 
 	autoLand(row: TaskRow, gate?: TaskGateHooks): Promise<TaskLandOutcome> {
@@ -782,7 +775,6 @@ export class Daemon {
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("release_notice", () => this.#releaseNotice.maybeTick());
-			await run("routine_tick", () => this.#routines.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
 			await run("feature_health", () => this.#featureHealth.sweep());
 			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
@@ -926,7 +918,7 @@ export class Daemon {
 	/** Unfinished work a restart drain waits for (a running skill review counts as a turn). */
 	drainCounts() {
 		return {
-			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0) + this.#routines.runningCount,
+			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0),
 			hostTools: this.#router?.hostToolsRunning() ?? 0,
 			approvals: this.#broker?.pendingCount ?? 0,
 		};
@@ -1108,7 +1100,6 @@ export class Daemon {
 		if (this.#stopPromise === undefined) {
 			this.#stopped = true;
 			this.#review.stop();
-			this.#routines.stop();
 			this.#council?.stop();
 			this.#repair?.stop();
 			this.#secret?.stop();
@@ -1121,7 +1112,6 @@ export class Daemon {
 	async #shutdown(): Promise<void> {
 		this.#bootBackup?.terminate();
 		clearInterval(this.#timer);
-		await this.#boundedIdle(this.#inbound.idle(), "stop_away_timeout");
 		await Promise.all([this.#ipc?.stop(), this.#hostMcp?.stop()]);
 		this.#lanesValue?.stop();
 		await this.#tasks?.stop();
@@ -1140,7 +1130,6 @@ export class Daemon {
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#morningBrief.idle();
 		await this.#releaseNotice.idle();
-		await this.#routines.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();

@@ -15,8 +15,8 @@ import { DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
 import type { DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { type MonitorRow, openMonitorLedger } from "../src/monitors/ledger";
-import { exportMonitors, type PortableContext } from "../src/monitors/portable";
+import type { MonitorRow } from "../src/monitors/ledger";
+import type { SpecContext } from "../src/monitors/spec";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { pruneSessionBackups } from "../src/ops/session-backups";
 import { redact } from "../src/redact";
@@ -385,7 +385,7 @@ describe("qaaf-ops", () => {
 		return h;
 	}
 
-	function ctxOf(h: TestHome): PortableContext {
+	function ctxOf(h: TestHome): SpecContext {
 		return { scriptsRoot: join(h.dir, "scripts"), workspaceDir: h.config.workspaceDir, defaultTimezone: "Asia/Seoul" };
 	}
 
@@ -658,38 +658,6 @@ describe("qaaf-ops", () => {
 			const proc = diskHeadroom("/proc");
 			expect(proc.totalBytes).toBe(0);
 			expect(diskLow(proc)).toBe(false);
-		});
-	});
-
-	describe("stale export cleanup deletes only a file an export could have written", () => {
-		test("an owner's JSON whose keys merely are spec keys, or which is empty, stays", () => {
-			const dir = tempDir("qaaf-stale-");
-			const owner: Record<string, string> = {
-				"empty.json": "{}\n",
-				"named.json": JSON.stringify({ name: "notes" }),
-				"toggle.json": JSON.stringify({ enabled: true }),
-				"trigger-only.json": JSON.stringify({ trigger: { kind: "cron", schedule: "30 9 * * *" } }),
-			};
-			for (const [name, text] of Object.entries(owner)) writeFileSync(join(dir, name), text);
-			const stale = join(dir, "gone.json");
-			writeFileSync(
-				stale,
-				JSON.stringify({ name: "gone", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "x" }),
-			);
-			const home = tempDir("qaaf-stale-home-");
-			const ledger = openMonitorLedger(join(home, "jabbu.db"));
-			try {
-				const res = exportMonitors(ledger, dir, {
-					scriptsRoot: join(home, "scripts"),
-					workspaceDir: join(home, "workspace"),
-					defaultTimezone: "Asia/Seoul",
-				});
-				expect(res.removed).toBe(1);
-				expect(existsSync(stale)).toBe(false);
-				for (const name of Object.keys(owner)) expect(existsSync(join(dir, name))).toBe(true);
-			} finally {
-				ledger.close();
-			}
 		});
 	});
 

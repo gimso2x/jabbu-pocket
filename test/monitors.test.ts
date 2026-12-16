@@ -29,8 +29,8 @@ import {
 	type MonitorEventRow,
 	nextFireOf,
 	openMonitorLedger,
+	specOfRow,
 } from "../src/monitors/ledger";
-import { specOfRow } from "../src/monitors/portable";
 import { CATCHUP_MAX_SLOTS, MAX_SKIPPED_RECORDED_PER_TICK, MonitorScheduler } from "../src/monitors/scheduler";
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
 import {

@@ -29,7 +29,6 @@ import type { InboundRow } from "../store/db-rows";
 import type { LaneRow } from "../store/lane-rows";
 import { isTaskButtonActionId } from "../tasks/card-buttons";
 import type { TaskRow } from "../tasks/ledger";
-import { DaemonAway } from "./daemon-away";
 import {
 	DRAIN_CONTROL_NOTICE_KEY,
 	DRAIN_CONTROL_REFUSED_TEXT,
@@ -69,16 +68,9 @@ export class DaemonInbound {
 	readonly #ctx: DaemonContext;
 	/** Held-notice keys whose post is still in flight (the cursor is spent only once it lands). */
 	readonly #heldNoticePending = new Set<string>();
-	readonly #away: DaemonAway;
 
 	constructor(ctx: DaemonContext) {
 		this.#ctx = ctx;
-		this.#away = new DaemonAway(ctx);
-	}
-
-	/** 진행 중인 자리비움 다이제스트가 끝날 때까지 대기한다(종료가 진행 중 다이제스트를 버리지 않게). */
-	idle(): Promise<void> {
-		return this.#away.idle();
 	}
 
 	get #lanes(): LaneManager | undefined {
@@ -112,7 +104,6 @@ export class DaemonInbound {
 					injected: message.injected === true,
 				});
 				if (!inserted) return { duplicate: true };
-				this.#away.noteOwner(row);
 				// An owner message lets a peer-capped thread continue (the cap counts peer rows after it).
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));

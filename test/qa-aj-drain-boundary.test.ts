@@ -19,9 +19,7 @@ import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { until } from "./helpers/process-wait";
 import { echoes } from "./helpers/turn-prompt";
 
-const DRAIN_REFUSED_ROUTINE = "재시작 대기(drain) 중이라 실행하지 않았습니다.";
-
-// qa-aj: a restart drain neither starts routines nor lets lane/[TASK] controls change state or reach omp after the restart.
+// qa-aj: a restart drain does not let lane/[TASK] controls change state or reach omp after the restart.
 describe("qa-aj drain boundary", () => {
 	const DM_ORIGIN = `discord/dm/${OWNER_DM}`;
 	const CH_ORIGIN = `discord/ch/${CHANNEL}`;
@@ -29,33 +27,26 @@ describe("qa-aj drain boundary", () => {
 	let repos: string[];
 	let daemon: Daemon | undefined;
 	let transport: WaitingDiscordTransport;
-	let routineDrivers: FakeOmpDriver[];
 	let logCount: Map<string, number>;
 
 	beforeEach(() => {
 		home = makeHome("jabbu-qa-aj-drain-");
 		repos = [];
 		transport = new WaitingDiscordTransport();
-		routineDrivers = [];
 		logCount = new Map();
 		daemon = undefined;
 	});
 
 	afterEach(async () => {
-		for (const driver of routineDrivers) driver.release();
 		await daemon?.stop();
 		home.remove();
 		for (const repo of repos) removeRepoAndWorktrees(repo);
 	});
 
-	async function startDaemon(withRoutine = false): Promise<Daemon> {
+	async function startDaemon(): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => Date.now() };
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		if (withRoutine)
-			(home.config as { routines?: unknown }).routines = {
-				selfRetro: { enabled: true, cron: "0 0 1 1 *", channel: CHANNEL },
-			};
 		const started: Daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
@@ -69,10 +60,7 @@ describe("qa-aj drain boundary", () => {
 			}),
 			driverFactory: (originKey, sessionDir) => {
 				started.cwdFor(originKey);
-				const routine = originKey.startsWith("jabbu/routine/");
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: routine });
-				if (routine) routineDrivers.push(driver);
-				return driver;
+				return new FakeOmpDriver({ sessionDir, store: sessions });
 			},
 		});
 		daemon = started;
@@ -98,29 +86,6 @@ describe("qa-aj drain boundary", () => {
 			.listInbound({})
 			.reverse()
 			.find((row) => row.textRef === text)?.state;
-
-	describe("routine run (#27)", () => {
-		test("is refused while draining; a running routine counts into drainCounts().turns", async () => {
-			const d = await startDaemon(true);
-			const running = d.routineRun("selfRetro");
-			await until(() => d.drainCounts().turns === 1, "the held routine turn is counted");
-			d.setDraining(true);
-			expect(await d.routineRun("selfRetro")).toEqual({ ok: false, text: DRAIN_REFUSED_ROUTINE });
-			expect(d.drainCounts().turns).toBe(1);
-			for (const driver of routineDrivers) driver.release();
-			expect((await running).ok).toBe(true);
-			expect(d.drainCounts().turns).toBe(0);
-		});
-
-		test("control: outside a drain the routine starts", async () => {
-			const d = await startDaemon(true);
-			const running = d.routineRun("selfRetro");
-			await until(() => routineDrivers.length === 1, "the routine driver exists");
-			expect(d.drainCounts().turns).toBe(1);
-			for (const driver of routineDrivers) driver.release();
-			expect((await running).ok).toBe(true);
-		});
-	});
 
 	describe("lane and [TASK] controls during a drain (#28)", () => {
 		test("a working lane's 멈춰 and !prwatch are discarded at once, say so once, and never reach omp after the release", async () => {

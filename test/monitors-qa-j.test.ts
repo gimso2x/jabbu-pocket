@@ -1,10 +1,9 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { monitorOrigin } from "../src/core/origin-prefixes";
 import { openMonitorLedger } from "../src/monitors/ledger";
-import { applyMonitors, exportMonitors, type PortableContext } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { redact } from "../src/redact";
 import { openStore } from "../src/store/db";
@@ -17,7 +16,7 @@ const tempDir = useTempDirs();
 const DM_ORIGIN = `discord/dm/${OWNER_DM}`;
 
 let dir: string;
-let ctx: PortableContext;
+let ctx: { scriptsRoot: string; workspaceDir: string; defaultTimezone: string };
 
 beforeEach(() => {
 	dir = tempDir("jabbu-monitors-qa-j-");
@@ -30,10 +29,6 @@ afterEach(() => {
 	killSpawned();
 });
 
-function ledger() {
-	return openMonitorLedger(join(dir, "jabbu.db"));
-}
-
 function scriptSpec(name: string, command: string[]) {
 	for (const arg of command) {
 		if (arg.startsWith(ctx.scriptsRoot)) {
@@ -43,88 +38,6 @@ function scriptSpec(name: string, command: string[]) {
 	}
 	return parseMonitorSpec({ name, trigger: { kind: "script", command, intervalMs: 60_000 }, instruction: "i" }, ctx);
 }
-
-describe("portable apply/export (qa-j)", () => {
-	// qa n63/n123: a FIFO or directory named `*.json` hides its monitor's name, so --prune must not delete anything.
-	test("--prune is held while a non-regular *.json entry was skipped", () => {
-		const l = ledger();
-		l.addMonitor(scriptSpec("keepme", [join(dir, "scripts", "s.sh")]));
-		const apply = join(dir, "apply");
-		mkdirSync(join(apply, "diry.json"), { recursive: true });
-		const result = applyMonitors(l, apply, ctx, { prune: true });
-		expect(result.removed).toBe(0);
-		expect(result.warnings.join("\n")).toContain("--prune held");
-		expect(l.listMonitors().map((m) => m.name)).toEqual(["keepme"]);
-		l.close();
-	});
-
-	// qa n124: a relative argument spelled `@SCRIPTS@/…` must survive export -> apply unchanged.
-	test("a relative argument spelled like a placeholder round-trips", () => {
-		const l = ledger();
-		const script = join(dir, "scripts", "s.sh");
-		l.addMonitor(scriptSpec("lit", [script, "@SCRIPTS@/data.txt", "--out=@WORKSPACE@/x"]));
-		const out = join(dir, "out");
-		exportMonitors(l, out, ctx);
-		const file = JSON.parse(readFileSync(join(out, "lit.json"), "utf8")) as { trigger: { command: string[] } };
-		expect(file.trigger.command[0]).toBe("@SCRIPTS@/s.sh");
-		const other = openMonitorLedger(join(dir, "other.db"));
-		const home2 = join(dir, "h2");
-		const ctx2 = { ...ctx, scriptsRoot: join(home2, "scripts"), workspaceDir: join(home2, "ws") };
-		mkdirSync(ctx2.scriptsRoot, { recursive: true });
-		writeFileSync(join(ctx2.scriptsRoot, "s.sh"), "#!/bin/sh\n", { mode: 0o755 });
-		applyMonitors(other, out, ctx2);
-		const stored = other.listMonitors()[0]?.trigger as { command: string[] };
-		expect(stored.command).toEqual([join(home2, "scripts", "s.sh"), "@SCRIPTS@/data.txt", "--out=@WORKSPACE@/x"]);
-		other.close();
-		l.close();
-	});
-
-	// qa n125: an absolute path glued to an option is mapped (or warned about) like a whole-argument path.
-	test("an absolute path glued to --opt= becomes a placeholder, an outside one warns", () => {
-		const l = ledger();
-		l.addMonitor(
-			scriptSpec("opt", [
-				join(dir, "scripts", "o.sh"),
-				`--out=${join(dir, "workspace", "report.txt")}`,
-				"--tmp=/var/elsewhere/x",
-			]),
-		);
-		const result = exportMonitors(l, join(dir, "out"), ctx);
-		const file = JSON.parse(readFileSync(join(dir, "out", "opt.json"), "utf8")) as { trigger: { command: string[] } };
-		expect(file.trigger.command).toEqual(["@SCRIPTS@/o.sh", "--out=@WORKSPACE@/report.txt", "--tmp=/var/elsewhere/x"]);
-		expect(result.warnings.join("\n")).toContain("/var/elsewhere/x");
-		l.close();
-	});
-
-	// qa n64: a workspace-relative procedure file that leads into the scripts dir is exported as a placeholder.
-	test("a relative procedureFile pointing into the scripts dir is folded to @SCRIPTS@", () => {
-		const l = ledger();
-		writeFileSync(join(dir, "scripts", "steps.md"), "steps\n");
-		l.addMonitor(
-			parseMonitorSpec(
-				{
-					name: "proc",
-					trigger: { kind: "cron", schedule: "0 9 * * *" },
-					instruction: "i",
-					procedureFiles: ["../scripts/steps.md"],
-				},
-				ctx,
-			),
-		);
-		const out = join(dir, "out");
-		exportMonitors(l, out, ctx, { withFiles: true });
-		const file = JSON.parse(readFileSync(join(out, "proc.json"), "utf8")) as { procedureFiles: string[] };
-		expect(file.procedureFiles).toEqual(["@SCRIPTS@/steps.md"]);
-		const other = openMonitorLedger(join(dir, "other.db"));
-		const ctx2 = { ...ctx, scriptsRoot: join(dir, "h2", "scripts"), workspaceDir: join(dir, "h2", "data", "cwd") };
-		mkdirSync(ctx2.scriptsRoot, { recursive: true });
-		mkdirSync(ctx2.workspaceDir, { recursive: true });
-		writeFileSync(join(ctx2.scriptsRoot, "steps.md"), "steps\n");
-		expect(applyMonitors(other, out, ctx2).added).toBe(1);
-		other.close();
-		l.close();
-	});
-});
 
 describe("monitors test wake gate (qa-j)", () => {
 	let home: TestHome;

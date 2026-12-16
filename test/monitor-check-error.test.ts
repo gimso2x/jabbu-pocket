@@ -5,8 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MonitorRow } from "../src/monitors/ledger";
 import { maskCheckErrorMessage } from "../src/monitors/monitor-text";
-import type { PortableContext } from "../src/monitors/portable";
-import { parseMonitorSpec } from "../src/monitors/spec";
+import { parseMonitorSpec, type SpecContext } from "../src/monitors/spec";
 import { redact } from "../src/redact";
 import { MONITOR_CHECK_ERROR_OP_PREFIX, MONITOR_NOTICE_OP_PREFIX, openStore } from "../src/store/db";
 import type { DeliveryRow } from "../src/store/db-rows";
@@ -21,7 +20,7 @@ describe("monitor-notice-aggregate", () => {
 	const OTHER_TERMINAL_ERROR = "[turn failed] crash";
 
 	let dir: string;
-	let ctx: PortableContext;
+	let ctx: SpecContext;
 	const cleanups: Array<() => void> = [];
 
 	beforeEach(() => {

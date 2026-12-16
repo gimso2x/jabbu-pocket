@@ -1,16 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import {
-	chmodSync,
-	existsSync,
-	linkSync,
-	mkdirSync,
-	mkdtempSync,
-	rmSync,
-	symlinkSync,
-	unlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDispatchAudit } from "../src/dispatch/audit";
@@ -21,9 +11,6 @@ import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { RESERVATION_TTL_MS } from "../src/lanes/reservations";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
-import { openMonitorLedger } from "../src/monitors/ledger";
-import { exportMonitors } from "../src/monitors/portable";
-import { parseMonitorSpec } from "../src/monitors/spec";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { questionOf } from "../src/omp/session-tail";
 import { redact } from "../src/redact";
@@ -1551,41 +1538,6 @@ describe("qa-tuv-secrets", () => {
 			const card = buildReachedCard(row(), judgement as Partial<TaskJudgement> as TaskJudgement, OWNER);
 			expectMasked(card.text);
 			expectMasked(card.body ?? "");
-		});
-
-		test("export --with-files never copies a file from the home's secrets directory", () => {
-			const home = tempDir("jabbu-qatuv-export-");
-			const scriptsRoot = join(home, "scripts");
-			const secrets = join(home, "secrets");
-			mkdirSync(scriptsRoot, { recursive: true });
-			mkdirSync(secrets, { recursive: true });
-			const script = join(scriptsRoot, "check.sh");
-			writeFileSync(script, "#!/bin/sh\nexit 0\n");
-			chmodSync(script, 0o755);
-			const token = join(secrets, "discord-bot-token");
-			writeFileSync(token, `${SK}\n`, { mode: 0o600 });
-			// No usable config: the workspace falls back to the home itself (src/cli/monitors.ts).
-			const ctx = { scriptsRoot, workspaceDir: home, defaultTimezone: "Asia/Seoul" };
-			const ledger = openMonitorLedger(join(home, "jabbu.db"));
-			try {
-				ledger.addMonitor(
-					parseMonitorSpec(
-						{
-							name: "token check",
-							trigger: { kind: "script", command: [script, "--token-file", token], intervalMs: 300_000 },
-							instruction: "x",
-						},
-						ctx,
-					),
-				);
-				const dir = join(home, "export");
-				const result = exportMonitors(ledger, dir, ctx, { withFiles: true });
-				expect(existsSync(join(dir, "files", "workspace", "secrets", "discord-bot-token"))).toBe(false);
-				expect(result.warnings.some((warning) => warning.includes("secrets directory"))).toBe(true);
-				expect(existsSync(join(dir, "files", "scripts", "check.sh"))).toBe(true);
-			} finally {
-				ledger.close();
-			}
 		});
 	});
 });

@@ -12,7 +12,6 @@ import { buildChildEnv, withOmpProfile } from "../omp/env";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime, type OmpRuntimeProblem } from "../omp/runtime-check";
-import { ompEmbeddingCommand } from "./omp-embedding";
 import { lastSyncText, profileAgentDir, runProfileSync, sourceAgentDir, syncProfile, userHomeOf } from "./omp-sync";
 import { ompUpdateCommand } from "./omp-update";
 import { OMP_USAGE } from "./usage";
@@ -214,16 +213,6 @@ export async function ompCommand(
 	};
 	// `omp update` owns its flags: dispatch before this command's strict parse would reject --target/--dry-run/--rollback.
 	if (args[0] === "update") return ompUpdateCommand(args.slice(1), deps, ompTrial);
-	if (args[0] === "embedding")
-		return ompEmbeddingCommand(args.slice(1), {
-			...(deps.config === undefined ? {} : { config: deps.config }),
-			env: deps.env,
-			run: deps.run,
-			out: deps.out,
-			fetch: (input, init) => fetch(input, init),
-			sleep: (ms) => Bun.sleep(ms),
-			which: (name) => Bun.which(name, { PATH: deps.env.PATH ?? "" }) ?? undefined,
-		});
 	const { positionals, values } = parseArgs({
 		args,
 		allowPositionals: true,

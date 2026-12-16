@@ -83,6 +83,28 @@ export interface MonitorRow {
 	updatedAt: number;
 }
 
+/** The stored spec of a row without its trigger; a row whose trigger kind is no longer supported has only this. */
+export function specBaseOfRow(row: MonitorRow): Omit<MonitorSpec, "trigger"> {
+	return {
+		name: row.name,
+		instruction: row.instruction,
+		overlap: row.overlap,
+		enabled: row.enabled,
+		...(row.channel === null ? {} : { channel: row.channel }),
+		...(row.copyChannel === null ? {} : { copyChannel: row.copyChannel }),
+		...(row.model === null ? {} : { model: row.model }),
+		...(row.thinking === null ? {} : { thinking: row.thinking }),
+		...(row.deliver === "turn" ? {} : { deliver: row.deliver }),
+		...(row.procedureFiles.length === 0 ? {} : { procedureFiles: row.procedureFiles }),
+	};
+}
+
+/** The stored spec of a row, in the shape `parseMonitorSpec` returns; a row of an unsupported trigger kind has none. */
+export function specOfRow(row: MonitorRow): MonitorSpec {
+	if (row.trigger.kind === "unsupported") throw new Error(`monitor ${row.id} has an unsupported trigger`);
+	return { ...specBaseOfRow(row), trigger: row.trigger };
+}
+
 export interface MonitorEventRow {
 	eventId: number;
 	monitorId: string;

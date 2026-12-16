@@ -17,7 +17,6 @@ import {
 	QUOTA_USAGE,
 	RELOAD_USAGE,
 	RESTORE_USAGE,
-	ROUTINE_USAGE,
 	SKILLMAP_USAGE,
 	SKILLS_USAGE,
 	STATUS_USAGE,
@@ -61,7 +60,6 @@ const COMMAND_USAGE: Readonly<Record<string, string>> = {
 	skillmap: SKILLMAP_USAGE,
 	dashboard: DASHBOARD_USAGE,
 	brief: BRIEF_USAGE,
-	routine: ROUTINE_USAGE,
 	units: UNITS_USAGE,
 	upload: UPLOAD_USAGE,
 };

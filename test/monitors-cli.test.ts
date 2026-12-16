@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../src/log";
 import { openMonitorLedger } from "../src/monitors/ledger";
@@ -14,14 +14,10 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { runBounded } from "./helpers/bounded-child";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
-import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { writeExecScript } from "./helpers/write-exec-script";
-
-const tempDir = useTempDirs();
 
 const clock = { now: () => Date.now() };
 let home: TestHome;
@@ -599,51 +595,6 @@ describe("jabbu-pocket monitors (CLI)", () => {
 	});
 });
 
-describe("jabbu-pocket monitors export: odd targets", () => {
-	const MAIN = join(import.meta.dir, "..", "src", "main.ts");
-
-	/** The real CLI in a child of a bounded child: a hang kills the inner run after 10 s and the outer after 20 s. */
-	async function exportBounded(dir: string): Promise<{ code: number | null; stderr: string; timedOut: boolean }> {
-		const code = `const r = Bun.spawnSync(["bun", ${JSON.stringify(MAIN)}, "monitors", "export", "--dir", ${JSON.stringify(dir)}], { env: { ...process.env, JABBU_HOME: ${JSON.stringify(home.dir)} }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 10000 });
-console.log(JSON.stringify({ code: r.exitCode, stderr: r.stderr.toString() }));`;
-		const result = await runBounded(code);
-		if (result.timedOut) return { code: null, stderr: result.stderr, timedOut: true };
-		return { ...(JSON.parse(result.stdout) as { code: number | null; stderr: string }), timedOut: false };
-	}
-
-	const addMorning = () =>
-		monitors(
-			"add",
-			"--json",
-			JSON.stringify({ name: "morning", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "hi" }),
-		);
-
-	test("a FIFO where a monitor file goes is left alone; the export lands under the next name with a warning", async () => {
-		expect((await addMorning()).code).toBe(0);
-		const dir = join(home.dir, "export");
-		mkdirSync(dir);
-		const fifo = join(dir, "morning.json");
-		expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
-		const run = await exportBounded(dir);
-		expect(run.timedOut).toBe(false);
-		// qa-z #114: a partial write is a warning, not a failure — the owner's FIFO is never deleted or written through.
-		expect(run.code).toBe(0);
-		expect(run.stderr).toContain(
-			"monitors export: warning: morning: morning.json belongs to the owner (not a monitor file), exported as morning-2.json",
-		);
-		expect(statSync(fifo).isFIFO()).toBe(true);
-		expect(statSync(join(dir, "morning-2.json")).isFile()).toBe(true);
-	});
-
-	test("--dir naming a regular file exits 2 with `monitors export: … not a directory`", async () => {
-		const file = join(home.dir, "plain.txt");
-		writeFileSync(file, "x");
-		const run = await monitors("export", "--dir", file);
-		expect(run.code).toBe(2);
-		expect(run.stderr).toMatch(/^monitors export: .*not a directory/m);
-	});
-});
-
 describe("daemon with monitors", () => {
 	test("an at monitor that is due posts exactly one top-level ⏰ message", async () => {
 		const transport = new WaitingDiscordTransport();
@@ -689,7 +640,7 @@ describe("daemon with monitors", () => {
 describe("a monitors read on a home with no ledger", () => {
 	const ledgerPath = () => join(home.dir, "jabbu.db");
 
-	test("list, show, update, remove, test and export answer without creating jabbu.db", async () => {
+	test("list, show, update, remove and test answer without creating jabbu.db", async () => {
 		// A ledger holding only the monitor tables makes `gates`·`status` report `ledger_unreadable` and breaks
 		// `deliveries list` with a raw `no such table`: a read must not leave one (`cli/tasks.ts` follows the same rule).
 		const listed = await monitors("list");
@@ -704,10 +655,6 @@ describe("a monitors read on a home with no ledger", () => {
 		);
 		expect((await monitors("remove", "morning")).code).toBe(1);
 		expect((await monitors("test", "morning")).code).toBe(1);
-		const dir = tempDir("jabbu-monitors-export-");
-		const exported = await monitors("export", "--dir", dir);
-		expect(exported.code).toBe(1);
-		expect(exported.stderr).toContain("장부가 없습니다");
 		expect(existsSync(ledgerPath())).toBe(false);
 		// What the created ledger broke: the sibling command's own answer and the health gates.
 		const deliveries = await runCliCapture(home.dir, ["deliveries", "list"]);
@@ -716,50 +663,13 @@ describe("a monitors read on a home with no ledger", () => {
 		expect(`${status.stdout}${status.stderr}`).toContain(`no database at ${ledgerPath()}`);
 	});
 
-	test("apply --dry-run reads without creating it; add and a writing apply still create it", async () => {
-		const dir = tempDir("jabbu-monitors-spec-");
-		// A cron trigger needs no script, so the spec applies on a home without a config-editing step.
-		writeFileSync(
-			join(dir, "morning.json"),
-			JSON.stringify({ name: "morning", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "hi" }),
-		);
-		const dry = await monitors("apply", "--dir", dir, "--dry-run");
-		expect([dry.code, dry.stdout]).toEqual([0, "added=1 updated=0 unchanged=0 removed=0\n"]);
-		expect(existsSync(ledgerPath())).toBe(false);
-		expect((await monitors("apply", "--dir", dir)).code).toBe(0);
-		expect(parse((await monitors("list", "--json")).stdout).monitors).toHaveLength(1);
-	});
-
-	test("a failing add or a failing/empty apply never leaves an empty jabbu.db", async () => {
+	test("a failing add never leaves an empty jabbu.db", async () => {
 		const missing = await monitors("add");
 		expect(missing.code).toBe(1);
 		const badJson = await monitors("add", "--json", "{invalid");
 		expect(badJson.code).toBe(1);
 		const badSpec = await monitors("add", "--json", JSON.stringify({ name: "only-name" }));
 		expect(badSpec.code).toBe(1);
-		expect(existsSync(ledgerPath())).toBe(false);
-
-		const emptyDir = tempDir("jabbu-monitors-empty-");
-		const badDir = tempDir("jabbu-monitors-bad-");
-		writeFileSync(join(badDir, "broken.json"), "{not-json");
-		const emptyApply = await monitors("apply", "--dir", emptyDir);
-		expect([emptyApply.code, emptyApply.stdout]).toEqual([0, "added=0 updated=0 unchanged=0 removed=0\n"]);
-		expect(existsSync(ledgerPath())).toBe(false);
-
-		const badApply = await monitors("apply", "--dir", badDir);
-		expect(badApply.code).toBe(2);
-		expect(existsSync(ledgerPath())).toBe(false);
-	});
-
-	test("apply rejects a spec with the removed trigger kind (unsupported fswatch) and creates nothing", async () => {
-		const dir = tempDir("jabbu-monitors-removed-");
-		writeFileSync(
-			join(dir, "w.json"),
-			JSON.stringify({ name: "w", trigger: { kind: "fswatch", root: dir, debounceMs: 5000 }, instruction: "i" }), // unsupported kind
-		);
-		const res = await monitors("apply", "--dir", dir);
-		expect(res.code).not.toBe(0);
-		expect(res.stderr).toContain('trigger.kind must be "cron", "at" or "script"');
 		expect(existsSync(ledgerPath())).toBe(false);
 	});
 });

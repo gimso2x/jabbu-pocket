@@ -4,10 +4,8 @@ import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	linkSync,
-	lstatSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -35,10 +33,6 @@ import { laneTriggerRefusal, normalizeLaneTitle } from "../src/lanes/trigger-for
 import { defaultGit } from "../src/lanes/verify";
 import { parseLaneAcceptance, resolveLaneRepo } from "../src/lanes/worktree";
 import { createLogger } from "../src/log";
-import { openMonitorLedger } from "../src/monitors/ledger";
-import { applyMonitors, exportMonitors } from "../src/monitors/portable";
-import { PortableUsageError } from "../src/monitors/portable-files";
-import { parseMonitorSpec } from "../src/monitors/spec";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import { installSkill, rollbackSkill, type SkillProposal } from "../src/review/skills";
@@ -355,85 +349,6 @@ describe("qa-ac-lanes-tasks-ops", () => {
 			expect(rollbackSkill(okSkill)).toBe(rev);
 			expect(readFileSync(outside, "utf8")).toBe("TOP_SECRET");
 			expect(readFileSync(join(okSkill, "SKILL.md"), "utf8")).toContain("# create body");
-		});
-
-		test("#24/#46/#48: export --with-files는 files 심링크·파일을 사전 거부하고, 심링크 scriptsRoot의 실경로를 @SCRIPTS@로 쓴다", () => {
-			const base = tempDir("jabbu-qa-ac-mon-");
-			const realScripts = join(base, "real-scripts");
-			const linkedScripts = join(base, "home-a", "scripts");
-			const workspaceA = join(base, "home-a", "workspace");
-			mkdirSync(realScripts, { recursive: true });
-			mkdirSync(join(base, "home-a"), { recursive: true });
-			mkdirSync(workspaceA, { recursive: true });
-			symlinkSync(realScripts, linkedScripts);
-
-			const scriptReal = join(realScripts, "check.sh");
-			writeFileSync(scriptReal, "#!/bin/sh\nexit 0\n");
-			chmodSync(scriptReal, 0o755);
-
-			const dbPath = join(base, "jabbu.db");
-			const ledger = openMonitorLedger(dbPath);
-			const ctxA = { scriptsRoot: linkedScripts, workspaceDir: workspaceA, defaultTimezone: "Asia/Seoul" };
-			ledger.addMonitor(
-				parseMonitorSpec(
-					{ name: "symroot", trigger: { kind: "script", command: [scriptReal], intervalMs: 60_000 }, instruction: "x" },
-					ctxA,
-				),
-			);
-
-			// #24: symlinked <dir>/files or <dir>/files/scripts refuses before deleting victim or writing JSON.
-			const victim = join(base, "victim");
-			mkdirSync(victim, { recursive: true });
-			writeFileSync(join(victim, "keep.txt"), "safe\n");
-			const dirSymlink = join(base, "out-sym");
-			mkdirSync(dirSymlink, { recursive: true });
-			symlinkSync(victim, join(dirSymlink, "files"));
-			expect(() => exportMonitors(ledger, dirSymlink, ctxA, { withFiles: true })).toThrow(PortableUsageError);
-			expect(readFileSync(join(victim, "keep.txt"), "utf8")).toBe("safe\n");
-			expect(readdirSync(dirSymlink)).toEqual(["files"]);
-
-			const dirSubSymlink = join(base, "out-sub-sym");
-			mkdirSync(join(dirSubSymlink, "files"), { recursive: true });
-			symlinkSync(victim, join(dirSubSymlink, "files", "scripts"));
-			expect(() => exportMonitors(ledger, dirSubSymlink, ctxA, { withFiles: true })).toThrow(PortableUsageError);
-			expect(readFileSync(join(victim, "keep.txt"), "utf8")).toBe("safe\n");
-			expect(readdirSync(dirSubSymlink)).toEqual(["files"]);
-
-			// #48: regular file at <dir>/files throws PortableUsageError cleanly with no partial JSON.
-			const dirFile = join(base, "out-file");
-			mkdirSync(dirFile, { recursive: true });
-			writeFileSync(join(dirFile, "files"), "not-a-dir\n");
-			expect(() => exportMonitors(ledger, dirFile, ctxA, { withFiles: true })).toThrow(PortableUsageError);
-			expect(readdirSync(dirFile)).toEqual(["files"]);
-
-			// #46: symlinked scriptsRoot maps realpath script to @SCRIPTS@/check.sh and copies into files/scripts/.
-			const outOk = join(base, "out-ok");
-			const exported = exportMonitors(ledger, outOk, ctxA, { withFiles: true });
-			expect(exported.written).toBe(1);
-			expect(exported.warnings).toEqual([]);
-			const specJson = JSON.parse(readFileSync(join(outOk, "symroot.json"), "utf8")) as {
-				trigger: { command: string[] };
-			};
-			expect(specJson.trigger.command).toEqual(["@SCRIPTS@/check.sh"]);
-			expect(readFileSync(join(outOk, "files", "scripts", "check.sh"), "utf8")).toBe("#!/bin/sh\nexit 0\n");
-			expect(lstatSync(join(outOk, "files", "scripts", "check.sh")).isFile()).toBe(true);
-
-			// Applying back onto home-b with its own symlinked scriptsRoot works and re-apply stays unchanged.
-			const workspaceB = join(base, "home-b", "workspace");
-			const realScriptsB = join(base, "real-b");
-			const linkedScriptsB = join(base, "home-b", "scripts");
-			mkdirSync(workspaceB, { recursive: true });
-			mkdirSync(realScriptsB, { recursive: true });
-			writeFileSync(join(realScriptsB, "check.sh"), "#!/bin/sh\nexit 0\n");
-			chmodSync(join(realScriptsB, "check.sh"), 0o755);
-			symlinkSync(realScriptsB, linkedScriptsB);
-			const ledgerB = openMonitorLedger(join(base, "jabbu-b.db"));
-			const ctxB = { scriptsRoot: linkedScriptsB, workspaceDir: workspaceB, defaultTimezone: "Asia/Seoul" };
-			expect(applyMonitors(ledgerB, outOk, ctxB).added).toBe(1);
-			expect(applyMonitors(ledgerB, outOk, ctxB).unchanged).toBe(1);
-
-			ledgerB.close();
-			ledger.close();
 		});
 	});
 });

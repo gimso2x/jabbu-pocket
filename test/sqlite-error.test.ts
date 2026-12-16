@@ -272,13 +272,6 @@ describe("r36-cli-f1", () => {
 			expect(run.stderr).toBe("monitors show: jabbu.db cannot be opened: file is not a database\n");
 			expect(run.stderr).not.toContain("SQLiteError");
 		});
-
-		test("monitors export names the file instead of a raw SQLiteError", async () => {
-			const run = await runMain(home.dir, ["monitors", "export", "--dir", join(home.dir, "out")]);
-			expect(run.code, run.stderr).toBe(1);
-			expect(run.stderr).toBe("monitors export: jabbu.db cannot be opened: file is not a database\n");
-			expect(run.stderr).not.toContain("SQLiteError");
-		});
 	});
 });
 

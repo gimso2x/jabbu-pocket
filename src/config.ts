@@ -13,7 +13,6 @@ import {
 	type WorkerAgyConfig,
 	workerAgyOf,
 } from "./config-agy";
-import { type AwayConfig, awayOf, isAwayKey } from "./config-away";
 import { type CouncilConfig, councilOf } from "./config-council";
 import { validateDashboardExtras } from "./config-dashboard";
 import {
@@ -33,7 +32,6 @@ import { type PresetConfig, presetsOf } from "./config-presets";
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
-import { type RoutinesConfig, routinesOf } from "./config-routines";
 import {
 	asRecord,
 	ConfigError,
@@ -73,7 +71,7 @@ export interface IdleThreadArchiveConfig {
 }
 
 /** `channels.discord`: present → the daemon also talks on Discord (Gateway + REST with the bot token). */
-export interface DiscordChannelConfig extends AwayConfig {
+export interface DiscordChannelConfig {
 	/** The owner's Discord user id (snowflake); only this user's messages are taken. */
 	ownerUserId: string;
 	/** Absolute, resolved against the config directory; one line, mode 0600. */
@@ -207,7 +205,6 @@ export interface JabbuConfig {
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
 	council?: CouncilConfig;
-	routines?: RoutinesConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
 	/** Extra arguments for the local herdr worker omp (`herdr agent start … -- <args>`), e.g. `["--prewalk"]`. Not applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`). */
@@ -377,7 +374,7 @@ function parseChannels(
 		else if (key !== "discord") invalid(configPath, `channels.${key}`);
 	}
 	if (channels.discord === undefined) invalid(configPath, "channels");
-	return { discord: parseDiscordChannel(configPath, channels.discord, home) };
+	return { discord: parseDiscordChannel(configPath, channels.discord, home, warnings) };
 }
 
 /** A Discord id (snowflake): 17–20 digits. */
@@ -416,11 +413,21 @@ function parseIdleThreadArchive(configPath: string, value: unknown): IdleThreadA
 	return { hours, ...(dryRun === undefined ? {} : { dryRun }) };
 }
 
-function parseDiscordChannel(configPath: string, value: unknown, home: string): DiscordChannelConfig {
+function parseDiscordChannel(
+	configPath: string,
+	value: unknown,
+	home: string,
+	warnings: ConfigWarning[],
+): DiscordChannelConfig {
 	const record = asRecord(value);
 	if (record === undefined) invalid(configPath, "channels.discord");
 	for (const key of Object.keys(record)) {
-		if (!Object.hasOwn(DISCORD_KEYS, key) && !isAwayKey(key)) invalid(configPath, `channels.discord.${key}`);
+		if (key === "awayAfter" || key === "awayChannelIds") {
+			// 제거된 자리비움 다이제스트 설정: 옛 파일이 남아 있으면 경고만 남기고 무시한다.
+			warnings.push({ field: `channels.discord.${key}`, reason: "config_key_ignored" });
+			continue;
+		}
+		if (!Object.hasOwn(DISCORD_KEYS, key)) invalid(configPath, `channels.discord.${key}`);
 	}
 	const snowflake = (key: string): string => {
 		const id = record[key];
@@ -489,7 +496,6 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 		...(laneForumId === undefined ? {} : { laneForumId }),
 		...(displayName === undefined ? {} : { displayName }),
 		...(peerBots === undefined ? {} : { peerBots }),
-		...awayOf(configPath, record),
 	};
 }
 
@@ -680,7 +686,10 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	// 최상위 `runtime` 키는 제거된 에이전트 런타임의 설정이다: 남아 있으면 조용히 무시하지 않고 거부한다(I12).
 	if (root.runtime !== undefined) invalid(configPath, "runtime (제거된 에이전트 런타임 설정: agent는 omp·agy만)");
 	const warnings: ConfigWarning[] = [];
-	for (const key of Object.keys(root)) if (!ROOT_KEYS.has(key)) warnings.push({ field: key, reason: "unknown_key" });
+	for (const key of Object.keys(root)) {
+		if (key === "routines") warnings.push({ field: key, reason: "config_key_ignored" });
+		else if (!ROOT_KEYS.has(key)) warnings.push({ field: key, reason: "unknown_key" });
+	}
 
 	const ompExecutable = requiredString(configPath, root, "ompExecutable");
 	if (!isAbsolute(ompExecutable)) invalid(configPath, "ompExecutable");
@@ -1076,7 +1085,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		quotaGate,
 		morningBrief,
 		council,
-		routines: routinesOf(configPath, root.routines),
 	}))
 		if (value !== undefined) Object.assign(config, { [key]: value });
 	if (hostTools !== undefined) config.hostTools = hostTools;
