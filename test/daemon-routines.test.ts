@@ -233,4 +233,7 @@ test("config checks read the ledger and spot overlaps and inverted order", () =>
 	expect(routineOrderInverted(rc)).toBe("ownerDistill");
 	const titles = routineDoctorWarnings({ homeDir: home, routines: rc }).map((w) => w.title);
 	expect(titles).toEqual(["routine_manual_monitor_overlap", "routine_order_inverted"]);
+	// `*/2` 날짜는 매일이 아니다: 같은 날 발화한다고 볼 수 없으니 순서 판정을 하지 않는다. `1-31`은 매일이다.
+	expect(routineOrderInverted({ ...rc, ownerDistill: { enabled: true, cron: "0 5 */2 * *" } })).toBeUndefined();
+	expect(routineOrderInverted({ ...rc, ownerDistill: { enabled: true, cron: "0 5 1-31 * *" } })).toBe("ownerDistill");
 });

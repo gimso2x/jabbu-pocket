@@ -175,7 +175,10 @@ function matches(cron: CronSchedule, zone: string, ms: number): boolean {
 	const w = wallClock(ms, zone);
 	const dom = cron.daysOfMonth.has(w.day);
 	const dow = cron.daysOfWeek.has(w.weekday);
-	const day = cron.domWild || cron.dowWild ? dom && dow : dom || dow;
+	// Vixie cron: a day field written starting with `*` (`*`, `*/N`) makes it AND. Read from the source text, not from
+	// the parser's own flags, so a wrong flag fails this oracle.
+	const [, , domText = "", , dowText = ""] = cron.source.split(" ");
+	const day = domText.startsWith("*") || dowText.startsWith("*") ? dom && dow : dom || dow;
 	return cron.months.has(w.month) && day && cron.hours.has(w.hour) && cron.minutes.has(w.minute);
 }
 
