@@ -54,10 +54,10 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 
 ## 모델 범위와 줄인 것
 
-- 크기: origin 2개, 행 3개, 계획 재시작 1회, steer 상한 1, delivery 1개. `Mailbox.cfg`의 고유 상태는 187,965개다(liveness 포함 WSL2에서 약 12초).
+- 크기: origin 2개, 행 3개, 계획 재시작 1회, steer 상한 1, delivery 1개. `Mailbox.cfg`의 고유 상태는 172,315개다(liveness 포함 WSL2에서 약 11초).
   - 1·2행은 o1이다. 3행은 Init에서 o1(steer 상한 이월)이나 o2(다른 origin과의 끼어들기)를 고른다.
   - 1행은 owner·auto·waiter를 다 고르고, 2행은 owner(1행 뒤의 FIFO 짝·steer 대상), 3행은 auto(동결 보류·상한 이월)다.
-- 동작: 도착(`#handle`), drain(`#drain`의 건너뛰기·첫 행 dispatch), steer 경로(leafId 뒤 턴 끝 확인, `sending` write-ahead와 steer, steer 던짐, 턴 끝 뒤 기록, 원장 실패), 새 턴 경로(`sending` write-ahead와 prompt, 받지 않은 prompt 실패, 닿은 뒤 `request_timeout`, 원장 실패 시 child 정지), final 도착과 `#onFinal`/`#onExit` 정리, 동결·해제, `!queue retry`(`mailbox-commands.ts` `retryUncertain`), 계획 재시작(drain 모드 → 아무 단계에서나 끊김: busyTurns 0, cut, 전송 뒤 기록 전의 cut·kill -9 → `recoverDispatched`가 `sending` 행을 세션 증거로 가름: 닿음(`sends > 0`)→`dispatched`, 닿지 않음(`sends = 0`, 재전송 표시 없음)→`retried`를 남기고 `pending`, 그 밖→`uncertain` → `resumePending`), delivery 전이(`store/transitions.ts` `transitionDelivery`, `channel/pump.ts`의 claim·confirm·fail·defer, 재시작 `recover`, 오너 `ack`·`resend`).
+- 동작: 도착(`#handle`), drain(`#drain`의 건너뛰기·첫 행 dispatch), steer 경로(leafId 뒤 턴 끝 확인, `sending` write-ahead와 steer, steer 던짐, 턴 끝 뒤 기록, 원장 실패), 새 턴 경로(`sending` write-ahead와 prompt, 받지 않은 prompt 실패, 닿은 뒤 `request_timeout`, 원장 실패 시 child 정지), final 도착과 `#onFinal`/`#onExit` 정리, 동결·해제, `!queue retry`(`mailbox-commands.ts` `retryUncertain`), 계획 재시작(drain 모드 → 아무 단계에서나 끊김: busyTurns 0, cut, 전송 뒤 기록 전의 cut·kill -9 → `recoverDispatched`가 `sending` 행을 세션 증거로 가름: 닿음(`sends > 0`)→`dispatched`를 거쳐 같은 복구가 닫으므로 `closed`, 닿지 않음(`sends = 0`, 재전송 표시 없음)→`retried`를 남기고 `pending`, 그 밖→`uncertain` → `resumePending`), delivery 전이(`store/transitions.ts` `transitionDelivery`, `channel/pump.ts`의 claim·confirm·fail·defer, 재시작 `recover`, 오너 `ack`·`resend`).
 - 한 origin의 일은 직렬 체인에서 돈다. await 사이(leafId·steer·prompt 대기)만 단계로 나눠 다른 동작이 끼어들게 했다.
 - 상태 수를 줄이려고 묶은 것(규칙 판정은 바뀌지 않는다):
   - peer 행과 `!followup` 행은 `waiter` 하나로 묶었다. 둘 다 steer되지 않고 턴이 없을 때까지 기다린다.

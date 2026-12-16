@@ -301,9 +301,10 @@ Shutdown ==
 (* recoverDispatched: 죽은 프로세스의 dispatched 행은 답이나 끊김 공지 하나로  *)
 (* 닫는다(closed). sending 행은 세션 파일 증거로 가른다(settleBootToolFreeRows  *)
 (* 와 settleBootSendingRows). 도구 미호출 실패가 증명된 행은 closed, 닿았음이   *)
-(* 증명된 행(sends > 0)은 dispatched로 두어 같은 복구가 답이나 끊김 공지로 정리 *)
-(* 하고, 닿지 않았음이 증명된 행(sends = 0)은 아직 재전송 표시(retried)가 없을  *)
-(* 때만 표시를 남기고 pending으로 돌려 한 번 자동 재전송한다. 증거가 없으면    *)
+(* 증명된 행(sends > 0)은 dispatched로 옮겨 같은 복구가 답이나 끊김 공지로    *)
+(* 닫으므로 closed, 닿지 않았음이 증명된 행(sends = 0)은 아직 재전송 표시     *)
+(* (retried)가 없을 때만 표시를 남기고 pending으로 돌려 한 번 자동 재전송한다. *)
+(* 증거가 없으면                                                              *)
 (* uncertain이다. 증거는 소스의 판정이라 모델에서는 sends가 곧 사실이고, 틀린   *)
 (* 판정은 BugBootResendReached가 켠다.                                        *)
 Boot ==
@@ -318,7 +319,7 @@ Boot ==
         /\ reachedSends \cap resendSends = {}
         /\ rstate' = [r \in Rows |-> CASE rstate[r] = "dispatched" -> "closed"
                                        [] r \in closedSends -> "closed"
-                                       [] r \in reachedSends -> "dispatched"
+                                       [] r \in reachedSends -> "closed"
                                        [] r \in resendSends -> "pending"
                                        [] rstate[r] = "sending" -> "uncertain"
                                        [] OTHER -> rstate[r]]
