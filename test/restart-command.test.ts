@@ -27,12 +27,14 @@ import { OmpDriverError } from "../src/omp/driver";
 import { detachedApplyCommand, isReportOrigin, reportThreadPattern } from "../src/ops/apply";
 import { APPLY_LOCK_FILE } from "../src/ops/apply-lock";
 import { CONTINUE_PROMPT } from "../src/ops/recovery-restart-cut";
+import { RELEASE_UPDATE_ACTION } from "../src/ops/release-notice";
 import type { RunResult } from "../src/ops/run-types";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import {
 	discordBinding,
 	makeHome,
+	OWNER,
 	OWNER_DM,
 	ownerMessage,
 	type TestHome,
@@ -180,6 +182,7 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 		const answer = await launcher().request(
 			`discord/ch/${DISCORD_CH}/t/${DISCORD_ROOT}`,
 			`${DISCORD_CH}:${DISCORD_ROOT}`,
+			"restart",
 		);
 		expect(answer).toBe("🔄 재시작을 접수했습니다(apply-20261114-191500). 결과는 이 스레드에 알립니다.");
 		const [argv] = spawns(host);
@@ -205,24 +208,58 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 		expect(argv).toEqual(built.argv.map((arg) => (arg === `--unit=${built.unit}` ? `--unit=${unit}` : arg)));
 	});
 
+	test("!update launches update (not apply) with the same report flags; the checkout checks are update's own", async () => {
+		// Off main: `!restart` refuses up front, `!update` leaves it to `update` (which also handles a rollback checkout).
+		host.branch = "task/x";
+		const answer = await launcher().request(DM_ORIGIN, dmRef(1), "update");
+		expect(answer).toBe(
+			"🔄 업데이트를 접수했습니다(update-20261114-191500). 가장 새 안정 릴리즈로 옮긴 뒤 재시작합니다. 결과는 이 스레드에 알립니다.",
+		);
+		expect(host.commands.filter((cmd) => cmd[0] === "git")).toEqual([]);
+		const [argv] = spawns(host);
+		expect(argv?.slice(-9)).toEqual([
+			join("/r", "src", "main.ts"),
+			"update",
+			"--stamp",
+			"20261114-191500",
+			"--report-origin",
+			DM_ORIGIN,
+			"--report-thread",
+			ts(1),
+			"--report-plain",
+		]);
+		expect(argv?.[3]).toMatch(/^--unit=jabbu-apply-20261114-191500-[0-9a-f]{4}$/);
+	});
+
+	test("!update: a refusal names the update, not the restart", async () => {
+		host.systemdRunRc = 1;
+		expect(await launcher().request(DM_ORIGIN, dmRef(1), "update")).toStartWith("⚠️ 업데이트를 시작하지 못했습니다");
+		expect(await launcher().request("jabbu/work/fix-a", "garbage", "update")).toStartWith(
+			"⚠️ 업데이트하지 않았습니다: 결과를 알릴 곳",
+		);
+	});
+
 	test("while a turn runs the answer says the drain waits and how not to wait (!stop)", async () => {
 		turns = true;
-		const answer = await launcher().request(DM_ORIGIN, dmRef(1));
+		const answer = await launcher().request(DM_ORIGIN, dmRef(1), "restart");
 		expect(answer).toContain("돌고 있는 턴은 최대 5분 기다린 뒤 끊고 재시작 뒤 이어갑니다.");
 		expect(answer).toContain("기다리지 않으려면 먼저 `!stop`을 보내세요.");
 	});
 
 	test("this process's own launch: a second !restart (also two at once) spawns nothing more", async () => {
 		const restart = launcher();
-		const [a, b] = await Promise.all([restart.request(DM_ORIGIN, dmRef(1)), restart.request(DM_ORIGIN, dmRef(2))]);
+		const [a, b] = await Promise.all([
+			restart.request(DM_ORIGIN, dmRef(1), "restart"),
+			restart.request(DM_ORIGIN, dmRef(2), "restart"),
+		]);
 		expect(a).toStartWith("🔄 재시작을 접수했습니다");
 		expect(b).toBe("이미 재시작이 진행 중입니다(접수 중)");
-		const again = await restart.request(DM_ORIGIN, dmRef(3));
+		const again = await restart.request(DM_ORIGIN, dmRef(3), "restart");
 		expect(again).toMatch(/^이미 재시작이 진행 중입니다\(jabbu-apply-20261114-191500-[0-9a-f]{4}\)$/);
 		expect(spawns(host)).toHaveLength(1);
 		// Past the guard the unit list and the apply lock speak for a restart still going; none here, so it launches.
 		now += RESTART_LAUNCH_GUARD_MS;
-		expect(await restart.request(DM_ORIGIN, dmRef(4))).toStartWith("🔄 재시작을 접수했습니다");
+		expect(await restart.request(DM_ORIGIN, dmRef(4), "restart")).toStartWith("🔄 재시작을 접수했습니다");
 		expect(spawns(host)).toHaveLength(2);
 	});
 
@@ -231,15 +268,17 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 			join(home, APPLY_LOCK_FILE),
 			JSON.stringify({ pid: 4242, stamp: "20261114-190000", startedAt: "2026-11-14T10:00:00.000Z" }),
 		);
-		expect(await launcher().request(DM_ORIGIN, dmRef(1))).toBe("이미 재시작이 진행 중입니다(apply-20261114-190000)");
+		expect(await launcher().request(DM_ORIGIN, dmRef(1), "restart")).toBe(
+			"이미 재시작이 진행 중입니다(apply-20261114-190000)",
+		);
 		expect(spawns(host)).toHaveLength(0);
 		alive = false;
-		expect(await launcher().request(DM_ORIGIN, dmRef(1))).toStartWith("🔄 재시작을 접수했습니다");
+		expect(await launcher().request(DM_ORIGIN, dmRef(1), "restart")).toStartWith("🔄 재시작을 접수했습니다");
 	});
 
 	test("an active jabbu-apply-* unit answers in progress with its name", async () => {
 		host.listUnits = "jabbu-apply-20261114-190000-ab12.service loaded active running /h/.bun/bin/bun …\n";
-		expect(await launcher().request(DM_ORIGIN, dmRef(1))).toBe(
+		expect(await launcher().request(DM_ORIGIN, dmRef(1), "restart")).toBe(
 			"이미 재시작이 진행 중입니다(jabbu-apply-20261114-190000-ab12)",
 		);
 		const list = host.commands.find((cmd) => cmd[2] === "list-units");
@@ -249,17 +288,19 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 
 	test("a checkout apply would SKIP is refused up front with the reason and what to do by hand", async () => {
 		host.branch = "task/x";
-		const notMain = await launcher().request(DM_ORIGIN, dmRef(1));
+		const notMain = await launcher().request(DM_ORIGIN, dmRef(1), "restart");
 		expect(notMain).toStartWith('⚠️ 재시작하지 않았습니다: checkout is on branch "task/x", not main');
 		expect(notMain).toContain("다시 `!restart`");
 		host.branch = "main";
 		host.srcStatus = " M src/daemon/daemon.ts\n";
-		expect(await launcher().request(DM_ORIGIN, dmRef(1))).toContain("uncommitted changes under src: 1 file(s)");
+		expect(await launcher().request(DM_ORIGIN, dmRef(1), "restart")).toContain(
+			"uncommitted changes under src: 1 file(s)",
+		);
 		expect(spawns(host)).toHaveLength(0);
 	});
 
 	test("an origin with no report target is refused without a spawn", async () => {
-		const answer = await launcher().request("jabbu/work/fix-a", "garbage");
+		const answer = await launcher().request("jabbu/work/fix-a", "garbage", "restart");
 		expect(answer).toStartWith("⚠️ 재시작하지 않았습니다: 결과를 알릴 곳");
 		expect(spawns(host)).toHaveLength(0);
 	});
@@ -267,18 +308,18 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 	test("a failed systemd-run answers the reason and leaves the next !restart free to try", async () => {
 		host.systemdRunRc = 1;
 		const restart = launcher();
-		expect(await restart.request(DM_ORIGIN, dmRef(1))).toBe(
+		expect(await restart.request(DM_ORIGIN, dmRef(1), "restart")).toBe(
 			"⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=1 Unit already exists",
 		);
 		host.systemdRunRc = 0;
-		expect(await restart.request(DM_ORIGIN, dmRef(1))).toStartWith("🔄 재시작을 접수했습니다");
+		expect(await restart.request(DM_ORIGIN, dmRef(1), "restart")).toStartWith("🔄 재시작을 접수했습니다");
 		expect(spawns(host)).toHaveLength(2);
 	});
 
 	test("a failed systemd-run on a host with no systemd user session says to restart by hand", async () => {
 		host.systemdRunRc = 1;
 		host.userSession = false;
-		const answer = await launcher().request(DM_ORIGIN, dmRef(1));
+		const answer = await launcher().request(DM_ORIGIN, dmRef(1), "restart");
 		expect(answer).toStartWith("⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=1");
 		expect(answer).toContain("systemd user 세션이 없습니다");
 		expect(answer).toContain("docs/install.md#systemd-없는-호스트");
@@ -287,7 +328,7 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 	test("a failed list-units with no systemd user session names the missing session", async () => {
 		host.listUnitsRc = 1;
 		host.userSession = false;
-		const answer = await launcher().request(DM_ORIGIN, dmRef(1));
+		const answer = await launcher().request(DM_ORIGIN, dmRef(1), "restart");
 		expect(answer).toStartWith("⚠️ 재시작하지 않았습니다: systemctl --user list-units rc=1");
 		expect(answer).toContain("systemd user 세션이 없습니다");
 		expect(spawns(host)).toHaveLength(0);
@@ -295,7 +336,7 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 
 	test("a failed list-units with a user session carries no session hint", async () => {
 		host.listUnitsRc = 1;
-		const answer = await launcher().request(DM_ORIGIN, dmRef(1));
+		const answer = await launcher().request(DM_ORIGIN, dmRef(1), "restart");
 		expect(answer).not.toContain("systemd user 세션이 없습니다");
 	});
 });
@@ -373,6 +414,37 @@ describe("!restart through the daemon", () => {
 			DM_ORIGIN,
 			"--report-thread",
 			ts(1),
+		]);
+		expect(drivers).toHaveLength(0);
+	});
+
+	test("the release notice's update button launches one update unit reporting under the notice; nobody else can press it", async () => {
+		daemon = await boot();
+		const press = (userId: string, id: string) =>
+			discord.emitInteraction({
+				id,
+				application_id: "600000000000000000",
+				type: 3,
+				token: `tok-${id}`,
+				channel_id: OWNER_DM,
+				user: { id: userId },
+				data: { custom_id: RELEASE_UPDATE_ACTION, component_type: 2 },
+				message: { id: ts(7), channel_id: OWNER_DM },
+			});
+		await press("100000000000000099", "850000000000000001");
+		expect(spawns(host)).toHaveLength(0);
+		await press(OWNER, "850000000000000002");
+		const [argv] = spawns(host);
+		const at = argv?.indexOf("update") ?? -1;
+		expect(argv?.slice(at, at + 8)).toEqual([
+			"update",
+			"--stamp",
+			argv?.[at + 2] ?? "",
+			"--report-origin",
+			`discord/ch/${OWNER_DM}`,
+			"--report-thread",
+			ts(7),
+			"--report-plain",
 		]);
 		expect(drivers).toHaveLength(0);
 	});

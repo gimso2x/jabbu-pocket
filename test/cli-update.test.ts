@@ -23,6 +23,8 @@ describe("cli-update", () => {
 		err: string[];
 		applyRc: number;
 		applyStdout: string;
+		/** IPC requests `update` sent to the daemon (the `notify` line of a run that ran no apply). */
+		notified: unknown[];
 		/** Runs `update` with the fakes; resolves with its exit code. */
 		run(...args: string[]): Promise<number>;
 		/** A commit on `dev` (file `name`), optionally tagged (annotated), pushed to origin. */
@@ -55,6 +57,7 @@ describe("cli-update", () => {
 			err: [],
 			applyRc: 0,
 			applyStdout: "",
+			notified: [],
 			run: async (...args) => {
 				const deps: UpdateDeps = {
 					repoDir: repo,
@@ -70,6 +73,11 @@ describe("cli-update", () => {
 						return { code: h.applyRc, stdout: capture ? h.applyStdout : "" };
 					},
 					isAlive: () => true,
+					callDaemon: async (request) => {
+						h.notified.push(request);
+						return { ok: true };
+					},
+					sleep: async () => undefined,
 					out: (text) => void h.out.push(text),
 					err: (text) => void h.err.push(text),
 				};
@@ -337,6 +345,51 @@ describe("cli-update", () => {
 			h.release("four", "v0.0.4");
 			expect(await h.run("--json")).toBe(3);
 			expect(parse()).toMatchObject({ result: "refused", apply: "skipped", rc: 3 });
+		});
+	});
+
+	describe("update --report-origin (!update)", () => {
+		const REPORT = ["--report-origin", "discord/dm/100000000000000001", "--report-thread", "700000000000000001"];
+		const STAMP = ["--stamp", "20261216-090000"];
+
+		test("an end without an apply posts one notify line; an apply that ran reports itself", async () => {
+			const h = harness;
+			checkout(h, "v0.0.1");
+			expect(await h.run(...REPORT, ...STAMP)).toBe(0);
+			expect(h.notified).toEqual([
+				{
+					op: "notify",
+					origin: "discord/dm/100000000000000001",
+					thread: "700000000000000001",
+					stamp: "20261216-090000",
+					text: "✅ 업데이트할 것이 없습니다: 이미 최신 v0.0.1",
+				},
+			]);
+
+			h.notified.length = 0;
+			writeFileSync(join(h.repo, "one"), "dirty");
+			h.release("two", "v0.0.2");
+			expect(await h.run(...REPORT)).toBe(3);
+			expect(h.notified).toHaveLength(1);
+			expect(h.notified[0]).toMatchObject({
+				op: "notify",
+				stamp: undefined,
+				text: expect.stringMatching(/^⚠️ 업데이트하지 않았습니다: 커밋하지 않은 tracked 변경 1개/),
+			});
+
+			h.notified.length = 0;
+			git(h.repo, "checkout", "--", "one");
+			expect(await h.run(...REPORT, ...STAMP)).toBe(0);
+			expect(h.applied).toHaveLength(1);
+			expect(h.applied[0]).toContain("--report-origin");
+			expect(h.notified).toEqual([]);
+		});
+
+		test("without --report-origin nothing is sent", async () => {
+			const h = harness;
+			checkout(h, "v0.0.1");
+			expect(await h.run()).toBe(0);
+			expect(h.notified).toEqual([]);
 		});
 	});
 

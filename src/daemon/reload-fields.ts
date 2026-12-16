@@ -22,6 +22,8 @@ export const LIVE_FIELDS = [
 	"herdrBoard",
 	"taskAutoLand",
 	"restartNotice",
+	// The release notice reads it on every sweep before it asks the remote (`DaemonReleaseNotice`).
+	"releaseNotice",
 	"recallEnabled",
 	"peerHopLimit",
 	// The peer silence sweep and the call recording read it after every reload.
