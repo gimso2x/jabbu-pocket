@@ -138,7 +138,7 @@ export class Daemon {
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
 	/** Background lane tick / mailbox idle sweep in flight: the shutdown awaits them, and the sweep never overlaps them. */
-	readonly #bgSweeps = new Map<"lane" | "idle", Promise<unknown>>();
+	readonly #bgSweeps = new Map<"lane" | "idle" | "approval", Promise<unknown>>();
 	#peerSilenceArmed = false; // the silence sweep waits until startup recovery fed in missed posts
 	#pumping: Promise<void> = Promise.resolve();
 	#sweeping: Promise<void> = Promise.resolve(); // shutdown waits on it; no step starts after the idle-waits
@@ -764,69 +764,112 @@ export class Daemon {
 		if (this.#stopped) return;
 		// The step a failure is attributed to: the outer catch cannot tell pump from the media sweep from the beat.
 		let step = "pump";
-		const run = async (name: string, work: () => unknown) => {
-			step = name;
-			await work();
-		};
 		try {
-			await run("pump", () => this.pump());
-			await run("delivery_sweep", () => sweepDeliveries(this.#store, this.#log));
-			await run("sweep_stalls", () => this.#router?.sweepStalls());
-			await run("lane_tick", () => this.#startLaneTick());
+			await this.pump();
+			step = "delivery_sweep";
+			sweepDeliveries(this.#store, this.#log);
+			step = "sweep_stalls";
+			this.#router?.sweepStalls();
+			step = "lane_tick";
+			this.#startLaneTick();
 			try {
 				// A restart drain fires no monitor: due slots are claimed by the next process's catch-up.
+				step = "monitor_tick";
 				if (this.#router?.draining !== true) await this.#monitors?.tick();
 			} catch (error) {
 				this.#log.error("monitor_tick_failed", { ...errorFields(error) });
 			}
-			await run("followup_sweep", () => sweepFollowups(this.#ctx));
-			await run("idle_sweep", () => this.#startIdleSweep());
-			await run("task_sweep", () => this.#maybeSweepTasks());
-			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
-			await run("pending_sweep", () => this.#pending.sweep());
-			await run("quota_poll", () => this.#quota.maybePoll());
-			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
-			await run("release_notice", () => this.#releaseNotice.maybeTick());
-			await run("picker_prune", () => this.#picker.pruneExpired());
-			await run("feature_health", () => this.#featureHealth.sweep());
+			step = "followup_sweep";
+			await sweepFollowups(this.#ctx);
+			step = "idle_sweep";
+			this.#startIdleSweep();
+			step = "task_sweep";
+			this.#maybeSweepTasks();
+			step = "wiki_turns";
+			this.#maybeFlushWikiTurns();
+			step = "pending_sweep";
+			this.#pending.sweep();
+			step = "quota_poll";
+			this.#quota.maybePoll();
+			step = "morning_brief_tick";
+			this.#morningBrief.maybeTick();
+			step = "release_notice";
+			this.#releaseNotice.maybeTick();
+			step = "picker_prune";
+			this.#picker.pruneExpired();
+			step = "feature_health";
+			await this.#featureHealth.sweep();
+			step = "gate_sweep";
 			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
 				this.#log.error("gate_sweep_failed", { ...errorFields(error) });
 				return undefined;
 			});
 			if (evaluated !== undefined) this.#gateCache.record(evaluated);
+			step = "peer_silence";
 			try {
 				this.#sweepPeerSilence();
 			} catch (error) {
 				this.#log.warn("peer_silence_sweep_failed", { error: String(error) });
 			}
 			step = "approval_expire";
-			void this.#broker?.expireStale().catch((e) => this.#log.warn("approval_expire_failed", { error: String(e) }));
-			await run("media_sweep", () => this.#media.maybeSweep());
-			await run("thread_archive", () => this.#threadArchive.maybeSweep());
-			await run("orphan_reap", () => this.#orphans.maybeSweep());
-			await run("experiments_rotate", () => this.#experiments.maybeSweep());
-			await run("review_candidates", () => this.#review.maybeProposeCandidates());
-			await run("beat", () => this.#beat());
+			const broker = this.#broker;
+			if (broker !== undefined)
+				this.#runBgSweep("approval", () => broker.expireStale(), "approval_expire_failed", "warn", true);
+			step = "media_sweep";
+			this.#media.maybeSweep();
+			step = "thread_archive";
+			await this.#threadArchive.maybeSweep();
+			step = "orphan_reap";
+			this.#orphans.maybeSweep();
+			step = "experiments_rotate";
+			this.#experiments.maybeSweep();
+			step = "review_candidates";
+			this.#review.maybeProposeCandidates();
+			step = "beat";
+			this.#beat();
 		} catch (error) {
 			this.#featureHealth.recordFailure(step, error, this.#clock.now());
 			this.#log.error("sweep_failed", { step, ...errorFields(error) });
 		}
 	}
 
-	/** Run lane tick / idle sweep in the background without awaiting or overlapping them. */
-	#runBgSweep(kind: "lane" | "idle", work: () => Promise<unknown>, errEvent: string): void {
+	/** Run lane tick / idle sweep / approval expiry in the background without awaiting or overlapping them. */
+	#runBgSweep(
+		kind: "lane" | "idle" | "approval",
+		work: () => Promise<unknown>,
+		errEvent: string,
+		level: "error" | "warn" = "error",
+		deferred = false,
+	): void {
 		if (this.#bgSweeps.has(kind) || this.#stopped) return;
-		const run = work()
-			.catch((error: unknown) => this.#log.error(errEvent, { ...errorFields(error) }))
+		const pending = deferred
+			? (() => {
+					const { promise, resolve } = Promise.withResolvers<void>();
+					setImmediate(resolve);
+					return promise.then(work);
+				})()
+			: work();
+		const run = pending
+			.catch((error: unknown) => {
+				if (level === "warn") this.#log.warn(errEvent, { ...errorFields(error) });
+				else this.#log.error(errEvent, { ...errorFields(error) });
+			})
 			.finally(() => this.#bgSweeps.delete(kind));
 		this.#bgSweeps.set(kind, run);
 	}
 
 	#startLaneTick(): void {
-		// A built manager, or lanes a previous process left open: only then is there anything to tick (a home that
-		// never ran a lane must not build the manager just for the tick).
-		const lanes = this.#lanesValue ?? (this.#store?.countOpenLanes() ? this.#lanes : undefined);
-		if (lanes !== undefined) this.#runBgSweep("lane", () => lanes.tick(), "lane_tick_failed");
+		if (this.#lanesValue === undefined && this.#store === undefined) return;
+		this.#runBgSweep(
+			"lane",
+			() => {
+				// A built manager, or lanes a previous process left open: only then is there anything to tick (a home
+				// that never ran a lane must not build the manager just for the tick).
+				const lanes = this.#lanesValue ?? (this.#store?.countOpenLanes() ? this.#lanes : undefined);
+				return lanes === undefined ? Promise.resolve() : lanes.tick();
+			},
+			"lane_tick_failed",
+		);
 	}
 	#startIdleSweep(): void {
 		const router = this.#router;
