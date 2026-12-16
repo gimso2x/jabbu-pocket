@@ -9,7 +9,14 @@
 - Linux + systemd user 세션. 재부팅 뒤 자동 시작은 `loginctl enable-linger $USER`.
   - WSL2: `/etc/wsl.conf`의 `[boot]`에 `systemd=true`, Windows에서 `wsl --shutdown` 뒤 `systemctl --user status`가 응답해야 합니다. 마지막 창을 닫으면 멈출 수 있어 상시 운영은 Linux 서버가 낫습니다.
   - systemd user 세션이 없어도 돕니다: [systemd 없는 호스트](#systemd-없는-호스트).
-- [Bun](https://bun.sh) 1.4.4 이상(`package.json`의 `engines.bun`). 낮으면 `bun upgrade`하고, `jb doctor`의 `bun` 줄이 `(needs bun >=1.4.4)`로 알려 줍니다.
+- `git`, `curl`, [Bun](https://bun.sh) 1.4.4 이상(`package.json`의 `engines.bun`). 낮으면 `bun upgrade`하고, `jb doctor`의 `bun` 줄이 `(needs bun >=1.4.4)`로 알려 줍니다.
+  - 아무것도 없는 터미널(새 VM·컨테이너): bun 설치기는 `unzip`이 있어야 하고, 설치기를 돌린 그 셸에는 `~/.bun/bin`이 아직 `PATH`에 없습니다(설치기가 `~/.bashrc`에 넣은 줄은 새 셸부터). `install.sh`는 `~/.bun/bin/bun`이 있으면 그대로 쓰고, `git`·`bun`(과 `unzip`)이 없으면 설치 명령을 한꺼번에 보여 주고 아무것도 받지 않고 멈춥니다.
+
+    ```sh
+    sudo apt-get update && sudo apt-get install -y git curl unzip ca-certificates   # Debian·Ubuntu
+    curl -fsSL https://bun.sh/install | bash
+    export PATH="$HOME/.bun/bin:$PATH"
+    ```
 - omp(oh-my-pi)를 설치하고 로그인합니다(기존 `~/.omp/agent` 설정을 그대로 씀). bun 패키지(`dist/cli.js`)를 권합니다.
 
   ```sh
@@ -23,6 +30,7 @@
   `omp --version`이 `omp/<버전>`을 내면 launcher든 단독 실행 파일이든 됩니다([건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)). 모델 목록이 비면 봇의 모든 턴이 실패하고 `jb doctor`의 `omp models` 줄이 `available=0`으로 실패합니다.
 - (선택) agy 대화(`"agent": "agy"`): omp도 설치해 두고 [agy 에이전트](usage.md#agy-에이전트)의 전제(`agy --version`·Google 로그인)를 채웁니다.
 - Discord 봇을 만들고 서버에 초대할 권한.
+- (선택) [메모리 임베딩](#8-메모리-임베딩선택): 이 호스트에 서버를 띄우려면 docker(이 사용자가 `docker info`를 돌릴 수 있어야 함)와 디스크 약 1GB(모델 640MB와 이미지), 이미 있는 서버에 붙이려면 그 주소와 키.
 - (선택) 원격 위임: 대상 호스트로의 ssh(`BatchMode`). herdr 실행 파일은 `runtime: "herdr"` 호스트·`herdrBoard`·herdr 폴백 agy 워커에만 필요하고 `runtime: "ssh-omp"`·로컬 `[TASK]`·헤드리스 agy 워커는 없이 돕니다. 다만 config에 `"herdr": {}`가 없으면 `herdrBoard`·`workerOmpArgs`·`workerAgy`·비어 있거나 `ssh-omp`가 아닌 호스트가 섞인 `dispatchHosts`는 `config_invalid field=herdr`로 거부됩니다([herdr(선택)](delegation.md#herdr선택)).
 
 ## 코어와 설치본
@@ -375,6 +383,24 @@ jb update --no-restart && jb drain --wait --timeout 60 \
 - 루프를 멈출 때는 `sh -c` 루프 프로세스를 먼저 끝낸 뒤 데몬에 SIGTERM을 보냅니다. 재부팅하면 루프도 사라지므로 호스트 시작 스크립트에 루프 명령을 넣습니다.
 - `doctor`는 이런 호스트에서 `warn supervisor: no systemd user session …`, user 세션은 있는데 이 홈의 데몬 유닛이 없으면 `warn supervisor: no active systemd user unit …`, 타이머가 꺼져 있으면 `warn timers: <타이머> inactive …`를 냅니다(모두 경고).
 
+### 8. 메모리 임베딩(선택)
+
+봇의 omp 기억(mnemopi)은 임베딩 없이도 낱말 검색으로 돕니다. 임베딩을 켜면 뜻이 비슷한 기억도 찾습니다. omp 설정은 jabbu가 직접 고치지 않고 omp 공개 명령(`omp config set`)으로 씁니다. 대상은 봇 설정(`config.json`)의 `ompProfile`이 있으면 그 프로필, 없으면 사람의 `~/.omp/agent`입니다. `install.sh`는 `init` 전에 돌아 봇 설정이 아직 없으므로 사람 쪽 `~/.omp/agent`에 쓰고, `ompProfile`을 정한 봇은 `init` 뒤에 `jb omp embedding setup`을 다시 돌려야 프로필에 들어갑니다. 프로필은 `omp sync`·`apply`가 `config.yml`을 사람 쪽으로 다시 쓰므로 [봇 전용 omp](operations.md#봇-전용-omp-프로필과-업데이트-시험)의 주의를 봅니다.
+
+`install.sh`는 끝에서 설치할지 묻습니다(터미널이 있을 때, 기본 아니요). 터미널이 없거나 묻지 않게 하려면 `JABBU_MEMORY_EMBEDDING`으로 정합니다: `local`(아래 로컬 서버), `off`(건너뜀), `http(s)://…/v1`(이미 있는 서버, 키 파일은 `JABBU_MEMORY_EMBEDDING_KEY_FILE`). 모르는 값이면 아무것도 받기 전에 멈춥니다. 설정이 실패해도 설치는 끝난 상태로 남고 다시 돌릴 명령을 보여 줍니다. 나중에 켜려면 아래 명령을 씁니다.
+
+```sh
+jb omp embedding setup --local                                    # docker로 이 호스트에 서버(기본 포트 8318)
+jb omp embedding setup --url http://127.0.0.1:8318/v1 --key-file ~/.config/embed-key   # 이미 있는 OpenAI 호환 서버
+jb omp embedding status                                           # 설정·컨테이너·서버 응답·기억별 임베딩 수
+jb omp embedding backfill                                         # 아직 벡터가 없는 기억을 다시 임베딩
+```
+
+- `--local`: harrier-oss-v1-0.6b(Q8_0 GGUF, 약 640MB)를 `~/.local/share/jabbu-pocket/embedding/models`(`XDG_DATA_HOME`이 있으면 그 밑)에 받고 sha256이 고정값과 같을 때만 씁니다. 이미지는 digest를 고정한 llama.cpp 서버(`ghcr.io/ggml-org/llama.cpp:server`)이고, 컨테이너 `jabbu-embed`를 `--restart unless-stopped`로 `127.0.0.1:<port>`에만 엽니다. API 키는 처음 한 번 만들어 `~/.local/share/jabbu-pocket/embedding/secrets/api-key`(`XDG_DATA_HOME`이 있으면 그 밑, 0600이 아니면 0600으로 고침)에 두고 다시 돌려도 그대로 씁니다. 같은 이름의 컨테이너가 이미 있으면 고정 이미지·`127.0.0.1:<port>` 한 곳에만 열림·모델과 키 폴더 읽기 전용 마운트·서버 플래그가 모두 같을 때만 다시 쓰고, 하나라도 다르면 바꾸지 않고 이유를 알리며 멈춥니다(`docker rm -f jabbu-embed` 뒤 다시). CPU 서버라 긴 기억 하나에 수십 초가 걸릴 수 있습니다(mnemopi가 8192자까지 자르므로 서버도 문맥 8192, 슬롯 1개로 띄웁니다).
+- `--url`: 주소는 `/v1`로 끝나야 하고 사용자 정보·쿼리가 있으면 사용법 오류(2)입니다. `--model`은 비울 수 없고 기본 `harrier-oss-v1-0.6b`, 키는 `--key-file`의 내용(앞뒤 공백 제외)으로 읽습니다(인자로 받지 않음, 빈 파일이면 실패). 키가 없으면 omp의 키 설정을 지웁니다.
+- `setup`은 ① 서버에 한 번 임베딩을 보내 응답을 확인하고 ② `memory.backend=mnemopi`, `mnemopi.noEmbeddings=false`, `mnemopi.embeddingModel`, `mnemopi.embeddingApiUrl`, `mnemopi.embeddingApiKey`를 쓰고 ③ omp로 다시 읽어 같은지 봅니다(덮어쓰는 overlay가 있으면 실패). 쓰기나 확인이 실패하면 쓰기 전 값(사람이든 프로필이든 그 층에 적혀 있던 값, 없던 키는 지움)으로 되돌리고 결과를 알립니다. omp에는 값을 stdin·파일로 받는 길이 없어 API 키는 그 `omp config set` 호출 한 번의 인자로 들어가므로 그 순간 같은 호스트의 다른 사용자가 `ps`로 볼 수 있습니다(공유 호스트에서는 이 서버 전용 키만 쓰세요) ④ `--no-backfill`이 아니면 backfill합니다. 출력은 `embedding_probe`·`omp_config`·`backfill …` 줄이고 키는 `key=set`으로만 보입니다. 종료 코드는 0 성공, 1 실패(`embedding_failed <이유>`), 2 사용법 오류입니다.
+- `backfill`: 본 DB와 `banks/*/mnemopi.db`에서 살아 있는(대체되지 않은) 기억 중 지금 모델의 벡터가 없는 것을 몇 개씩 보내 배치마다 저장합니다. 중간에 멈춰도 다시 돌리면 이어서 합니다. 보내는 사이 바뀌거나 대체된 기억은 저장하지 않고 `skipped`로 따로 셉니다. 서버가 "너무 길다"고 거절한 글만 짧게 잘라 한 건씩 다시 보내고, 인증 오류(401·403)나 시간 초과는 재시도 없이 그 pass를 멈춥니다. 실패와 건너뜀이 모두 0건일 때만 옛 모델의 벡터를 지웁니다. 하나라도 있으면 1이고 옛 벡터는 남으니 다시 돌립니다. `status`는 기억 DB를 읽지 못하면 1입니다. 돌고 있는 봇은 멈추지 않아도 됩니다(새 기억은 omp가 저장할 때 임베딩합니다). 모델을 바꾼 뒤 omp 세션은 다음에 뜨는 자식부터 새 설정을 읽습니다.
+
 ### AI 에이전트에게 설치 맡기기
 
 사람 몫은 Discord 봇 만들기, 토큰 붙여넣기, `omp login` 브라우저 인증뿐이고 나머지는 저장소를 읽고 셸을 실행하는 코딩 에이전트(Claude Code, Codex, omp 등)에게 맡길 수 있습니다. `init`·`doctor`·`units render`·`gates`는 종료 코드로 결과를 알립니다. 아래를 그대로 붙여넣으세요.
@@ -397,5 +423,6 @@ If any other line fails, report that line and its cause, then stop.
 9. Run `bun src/main.ts units render`, then `systemctl --user daemon-reload`, then `systemctl --user enable --now jabbu jabbu-backup.timer jabbu-gc.timer`. Confirm daemon_ready appears in `journalctl --user -u jabbu -n 50`.
 Check `loginctl show-user "$USER" -p Linger`; if it says `Linger=no`, tell me the bot stops when I log out and that `loginctl enable-linger "$USER"` keeps it running after logout and reboot.
 10. Confirm `boot_backup_done` appears in `journalctl --user -u jabbu -n 50`, then run `bun src/main.ts doctor` again; this time every line must be ok, except `warn omp judge` while the judge role is still unset. On a host without a systemd user session, read `daemon_ready` and `boot_backup_done` from `~/.jabbu/logs/jabbu.log` instead of journalctl, and the `warn supervisor: no systemd user session` line is expected.
-11. Finally, ask me to send the bot any DM. At every step, report the actual output and any failure verbatim; never claim a success you did not verify.
+11. Ask me whether I want the optional memory embedding (section "8. 메모리 임베딩(선택)" of docs/install.md). If yes, run `bun src/main.ts omp embedding setup --local` (needs docker) or `bun src/main.ts omp embedding setup --url <address> --key-file <path>` (I write the key file myself; never read or print it), and confirm it exits 0.
+12. Finally, ask me to send the bot any DM. At every step, report the actual output and any failure verbatim; never claim a success you did not verify.
 ```
