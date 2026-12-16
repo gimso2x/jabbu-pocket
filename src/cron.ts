@@ -18,7 +18,8 @@ export interface CronSchedule {
 	readonly months: ReadonlySet<number>;
 	/** 0 = Sunday .. 6 = Saturday (a written 7 is folded onto 0). */
 	readonly daysOfWeek: ReadonlySet<number>;
-	/** The field was `*` (or a step of 1 over `*`): standard cron ORs day-of-month and day-of-week only when both are restricted. */
+	// The field text starts with `*` (`*`, `*/N`): like Vixie cron, day-of-month and day-of-week are ORed only when
+	// neither starts with `*`, otherwise ANDed. The value sets above still apply the step.
 	readonly domWild: boolean;
 	readonly dowWild: boolean;
 }
@@ -44,7 +45,8 @@ function parseValue(token: string, field: FieldSpec): number {
 
 function parseField(text: string, field: FieldSpec): { values: Set<number>; wild: boolean } {
 	const values = new Set<number>();
-	let wild = false;
+	// Vixie cron's DOM_STAR/DOW_STAR: decided by the field's first character, so `*/2` counts as a star field.
+	const wild = text.startsWith("*");
 	for (const item of text.split(",")) {
 		if (item === "") throw new CronError(`${field.label}: empty list item`);
 		const [range = "", stepText, extra] = item.split("/");
@@ -56,7 +58,6 @@ function parseField(text: string, field: FieldSpec): { values: Set<number>; wild
 		let to: number;
 		if (range === "*") {
 			[from, to] = [field.min, field.max];
-			if (stepText === undefined || step === 1) wild = true;
 		} else if (range.includes("-")) {
 			const [a = "", b = "", more] = range.split("-");
 			if (more !== undefined) throw new CronError(`${field.label}: invalid range "${range}"`);
