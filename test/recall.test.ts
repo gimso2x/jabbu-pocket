@@ -8,15 +8,18 @@ import { OriginRouter, openBotStore } from "../src/core/origin";
 import {
 	buildRecallBlock,
 	pointsAtPast,
+	RECALL_DEDUP_LIMIT,
 	RECALL_EMPTY,
 	RECALL_HEADER,
 	rankRecall,
 	recallEntities,
 	recallLogFields,
 	recallTokens,
+	SeenRecallBlocks,
 } from "../src/core/recall";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
+import { OmpDriverError } from "../src/omp/driver";
 import { byteLength, redact } from "../src/redact";
 import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import { injectionWarning, scanForInjection } from "../src/safety/injection";
@@ -913,6 +916,7 @@ describe("recall-wiring", () => {
 	let drivers: Map<string, FakeOmpDriver>;
 	let logs: string[];
 	let recallSetting: { enabled: boolean };
+	let failNextPrompt: unknown;
 	let seq = 0;
 
 	function makeRouter(options: { recall?: boolean; holdTurns?: boolean } = {}): OriginRouter {
@@ -927,6 +931,16 @@ describe("recall-wiring", () => {
 			...(options.recall === false ? {} : { recallEnabled: () => recallSetting.enabled }),
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessionStore, holdTurns: options.holdTurns ?? false });
+				if (failNextPrompt !== undefined) {
+					// Only the driver created next fails its first prompt; the mailbox's retry gets a fresh one.
+					const error = failNextPrompt;
+					failNextPrompt = undefined;
+					const prompt = driver.prompt.bind(driver);
+					driver.prompt = async (_text: string): Promise<string> => {
+						driver.prompt = prompt;
+						throw error;
+					};
+				}
 				drivers.set(origin, driver);
 				return driver;
 			},
@@ -940,6 +954,7 @@ describe("recall-wiring", () => {
 		drivers = new Map();
 		logs = [];
 		recallSetting = { enabled: true };
+		failNextPrompt = undefined;
 		router = makeRouter();
 	});
 
@@ -1204,6 +1219,168 @@ describe("recall-wiring", () => {
 			expect(injected[0]).not.toContain("비밀메모");
 			expect(injected[0]).not.toContain("src/core/recall.ts");
 		});
+	});
+
+	describe("duplicate recall blocks in one session", () => {
+		const BACKUP_ROW = "백업 경로는 /srv/backup 으로 정했어";
+		const seedBackup = (): void =>
+			pastInbound("discord/ch/300000000000000001/t/1000001", "300000000000000001:1000001", BACKUP_ROW);
+
+		/** Finishes the held turn of `originKey` and lets the mailbox settle it. */
+		async function settle(originKey: string): Promise<void> {
+			const driver = drivers.get(originKey);
+			if (driver === undefined) throw new Error("no driver");
+			const { promise, resolve } = Promise.withResolvers<void>();
+			const off = driver.onFinal(() => {
+				off();
+				resolve();
+			});
+			driver.release();
+			await promise;
+			await router.mailbox(originKey).sweepIdle();
+		}
+
+		const assistantUsage = (usage: Record<string, unknown>): Parameters<FakeOmpDriver["emitTestEvent"]>[0] => ({
+			type: "message_end",
+			message: { role: "assistant", provider: "anthropic", model: "claude-opus-5-5", usage },
+		});
+
+		test("the same block twice in a session is sent once; the repeat logs recall_deduped", async () => {
+			seedBackup();
+			const first = await ask(THREAD, THREAD_REF, PAST);
+			expect(first.startsWith(`${RECALL_HEADER}\n`)).toBe(true);
+			expect(events("recall_injected")).toHaveLength(1);
+			expect(await ask(THREAD, THREAD_REF, PAST)).toBe(plain(PAST));
+			expect(events("recall_injected")).toHaveLength(1);
+			const deduped = events("recall_deduped");
+			expect(deduped).toHaveLength(1);
+			expect(deduped[0]).toContain(`origin=${THREAD}`);
+			expect(deduped[0]).toContain("trigger=past");
+			expect(deduped[0]).toContain("hits=1");
+		});
+
+		test("a different recall block still injects, and both stay deduped afterwards", async () => {
+			seedBackup();
+			pastInbound(
+				"discord/ch/300000000000000001/t/1000002",
+				"300000000000000001:1000002",
+				"배포 서버 주소는 10.0.0.5 로 확정",
+			);
+			await ask(THREAD, THREAD_REF, PAST);
+			const other = await ask(THREAD, THREAD_REF, "저번에 말한 배포 서버 주소");
+			expect(other.startsWith(`${RECALL_HEADER}\n`)).toBe(true);
+			expect(other).toContain("10.0.0.5");
+			expect(await ask(THREAD, THREAD_REF, PAST)).toBe(plain(PAST));
+			expect(await ask(THREAD, THREAD_REF, "저번에 말한 배포 서버 주소")).toBe(plain("저번에 말한 배포 서버 주소"));
+		});
+
+		test("the not-found block is never deduped", async () => {
+			const origin = "discord/ch/300000000000000003/t/1001";
+			const ref = "300000000000000003:1001";
+			const expected = `${RECALL_EMPTY}\n\n[현재 요청]\n${PAST}`;
+			expect(await ask(origin, ref, PAST)).toBe(expected);
+			expect(await ask(origin, ref, PAST)).toBe(expected);
+			expect(events("recall_injected")).toHaveLength(2);
+			expect(events("recall_deduped")).toEqual([]);
+		});
+
+		test("a prompt that failed is not remembered: the retry still carries the recall block", async () => {
+			seedBackup();
+			failNextPrompt = new OmpDriverError("not_started", "driver not started");
+			const retried = await ask(THREAD, THREAD_REF, PAST);
+			expect(retried.startsWith(`${RECALL_HEADER}\n`)).toBe(true);
+			expect(retried).toContain("/srv/backup");
+			expect(events("recall_deduped")).toEqual([]);
+			// The retried prompt went through, so now the block counts as sent.
+			expect(await ask(THREAD, THREAD_REF, PAST)).toBe(plain(PAST));
+		});
+
+		test("/new-jabbu starts a session: the block is sent again", async () => {
+			seedBackup();
+			await ask(THREAD, THREAD_REF, PAST);
+			expect(await ask(THREAD, THREAD_REF, PAST)).toBe(plain(PAST));
+			await router.route(msg(THREAD, THREAD_REF, "/new-jabbu"));
+			const again = await ask(THREAD, THREAD_REF, PAST);
+			// A fresh epoch's first turn also carries the thread context block, so the recall block is not at the start.
+			expect(again).toContain(`${RECALL_HEADER}\n`);
+			expect(again).toContain("/srv/backup");
+			expect(events("recall_deduped")).toHaveLength(1);
+		});
+
+		test("a compaction that ends with a result clears the sent blocks", async () => {
+			await router.close();
+			router = makeRouter({ holdTurns: true });
+			seedBackup();
+			expect((await ask(THREAD, THREAD_REF, PAST)).startsWith(`${RECALL_HEADER}\n`)).toBe(true);
+			await settle(THREAD);
+			expect(await ask(THREAD, THREAD_REF, PAST)).toBe(plain(PAST));
+			drivers
+				.get(THREAD)
+				?.emitTestEvent({ type: "auto_compaction_end", result: { summary: "s", tokensBefore: 1 }, aborted: false });
+			await settle(THREAD);
+			expect((await ask(THREAD, THREAD_REF, PAST)).startsWith(`${RECALL_HEADER}\n`)).toBe(true);
+			await settle(THREAD);
+		});
+
+		test("a cache miss judged as a compaction (prompt shrank) clears the sent blocks", async () => {
+			await router.close();
+			router = makeRouter({ holdTurns: true });
+			seedBackup();
+			await ask(THREAD, THREAD_REF, PAST);
+			drivers
+				.get(THREAD)
+				?.emitTestEvent(
+					assistantUsage({ input: 12, cacheRead: 300_000, cacheWrite: 5_000, cost: { cacheWrite: 0.03 } }),
+				);
+			await settle(THREAD);
+			expect(await ask(THREAD, THREAD_REF, PAST)).toBe(plain(PAST));
+			// 4 + 0 + 1000 + 20000 <= 305000 prefix: the history was rewritten, not just evicted.
+			drivers.get(THREAD)?.emitTestEvent(assistantUsage({ input: 4, cacheRead: 0, cacheWrite: 1_000 }));
+			expect(events("cache_miss").some((l) => l.includes("reason=compaction"))).toBe(true);
+			await settle(THREAD);
+			expect((await ask(THREAD, THREAD_REF, PAST)).startsWith(`${RECALL_HEADER}\n`)).toBe(true);
+			await settle(THREAD);
+		});
+	});
+});
+
+describe("SeenRecallBlocks", () => {
+	const block = (i: number): string => `${RECALL_HEADER}\n블록 ${i}`;
+
+	test("keeps RECALL_DEDUP_LIMIT distinct blocks and evicts the oldest first", () => {
+		const seen = new SeenRecallBlocks();
+		for (let i = 0; i < RECALL_DEDUP_LIMIT; i++) seen.add(block(i));
+		expect(seen.size).toBe(RECALL_DEDUP_LIMIT);
+		expect(seen.has(block(0))).toBe(true);
+		seen.add(block(RECALL_DEDUP_LIMIT));
+		expect(seen.size).toBe(RECALL_DEDUP_LIMIT);
+		expect(seen.has(block(0))).toBe(false);
+		expect(seen.has(block(1))).toBe(true);
+		expect(seen.has(block(RECALL_DEDUP_LIMIT))).toBe(true);
+	});
+
+	test("adding a block already held neither grows the set nor refreshes its age", () => {
+		const seen = new SeenRecallBlocks();
+		for (let i = 0; i < RECALL_DEDUP_LIMIT; i++) seen.add(block(i));
+		seen.add(block(0));
+		expect(seen.size).toBe(RECALL_DEDUP_LIMIT);
+		seen.add(block(RECALL_DEDUP_LIMIT));
+		expect(seen.has(block(0))).toBe(false);
+	});
+
+	test("the not-found block is never stored", () => {
+		const seen = new SeenRecallBlocks();
+		seen.add(RECALL_EMPTY);
+		expect(seen.has(RECALL_EMPTY)).toBe(false);
+		expect(seen.size).toBe(0);
+	});
+
+	test("clear empties the set", () => {
+		const seen = new SeenRecallBlocks();
+		seen.add(block(1));
+		seen.clear();
+		expect(seen.size).toBe(0);
+		expect(seen.has(block(1))).toBe(false);
 	});
 });
 
