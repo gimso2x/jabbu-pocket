@@ -110,6 +110,7 @@ journalctl --user -u jabbu -f
   - ① 현재 설치점·링크 타깃·버전을 `<홈>/omp-update.json`(0600)에 기록 → ② 후보를 `omp trial`로 검증(실패하면 교체 없이 끝) → ③ 링크를 후보로 원자적 교체(예측할 수 없는 임시 이름으로 링크를 만들어 rename) → ④ 설치점 확인(런타임 점검·`--version`). 실패하면 링크를 직전 타깃으로 즉시 되돌리고 원복 성패까지 보고합니다.
   - `--dry-run`은 아무것도 바꾸지 않고 현재·후보 경로와 버전, 수행할 단계만 보입니다. `--rollback`은 저장된 스냅샷의 직전 타깃으로 수동 원복하고 스냅샷을 지웁니다(스냅샷이 없으면 1).
   - 링크가 이미 후보를 가리키면 교체 없이 trial만 돌립니다. 종료 코드는 0 성공, 1 실패, 2 사용법 오류입니다.
+- `jabbu-pocket omp embedding setup|status|backfill`: 봇 omp 기억(mnemopi)의 선택형 임베딩을 켜고(로컬 docker 서버 또는 이미 있는 주소), 상태를 보고, 벡터가 없는 기억을 다시 임베딩합니다. 봇과 같은 env의 omp 설정에 `omp config set`으로 씁니다([메모리 임베딩(선택)](install.md#8-메모리-임베딩선택)). `ompProfile`을 쓰면 `omp sync`(와 sync를 돌리는 `apply`)가 프로필 `config.yml`을 사람 쪽 원본으로 다시 쓰므로, 임베딩 설정이 사라지지 않게 사람 쪽 `~/.omp/agent`에도 같은 `mnemopi.*` 값을 두거나 sync 뒤에 `setup --url … --no-backfill`을 다시 돌립니다.
 - `jabbu-pocket apply`는 `ompProfile`이 있으면 drain 전에 sync를 돌려 영수증 `omp_sync` 단계에 `changed=<n>`을 남깁니다. sync가 실패하면 drain·재시작 없이 멈춥니다(돌고 있는 봇은 그대로).
 - 데몬은 기동마다 `ompExecutable --version` 출력을 `<홈>/omp-version`(0600)에 기록하고, 이전 값과 다르면 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 `omp update`가 다음 기동에 닿았다는 신호이니 그때 `jabbu-pocket omp trial`을 돌립니다.
 

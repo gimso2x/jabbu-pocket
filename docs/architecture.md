@@ -34,7 +34,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 ### 1.1 시스템 경계
 
 - **안:** 데몬 한 개(홈마다 하나)와 그 omp·agy 자식, 장부 `jabbu.db`, 세션 디렉터리, 루프백 현황판, 같은 유닉스 사용자의 `jabbu-pocket` 명령.
-- **밖:** Discord, 모델 공급자(omp가 부른다. jabbu는 직접 부르지 않는다), 원격 위임 호스트(ssh), GitHub(`gh`), 위키 클라이언트.
+- **밖:** Discord, 모델 공급자(omp가 부른다. jabbu는 직접 부르지 않는다), 원격 위임 호스트(ssh), GitHub(`gh`), 위키 클라이언트, (선택) 메모리 임베딩 서버(`jabbu-pocket omp embedding`이 설정·검사·backfill 때만 부른다. 평소 임베딩은 omp가 부른다).
 - jabbu는 omp 위의 **운영 계층**이다. 추론·도구 실행·압축·모델 폴백은 omp의 일이고, jabbu는 결과를 장부로 받아 전달·승인·위임·감시를 한다.
 
 ### 1.2 신뢰 경계
@@ -51,6 +51,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖 HTTP, 허용 안 한 `Host`, 웹 쓰기 요청 | `src/daemon/ipc.ts`, `src/dashboard/host-guard.ts` |
 | 데몬 → Discord 포럼 | 오너가 설정한 `channels.discord.laneForumId`가 요청 대화와 같은 서버의 포럼 | 다른 서버·포럼 아닌 채널(레인 채널로 넘어가지 않고 거부), 태그 추측, 모호하게 실패한 글 생성의 재시도. `POST /channels/{forum}/threads`는 멘션을 달지 않고, `ChannelPort.openForumThread`는 redacting 래퍼가 이름·시작 글을 마스킹한다 | `src/discord/forum-post.ts`, `src/discord/forum-tags.ts`, `src/config-lane-forum.ts`, `src/channel/registry.ts` |
 | 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다) | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
+| CLI → 메모리 임베딩 서버(선택) | 오너가 고른 주소(`--url`) 또는 루프백 `127.0.0.1:<port>`의 `jabbu-embed` 컨테이너. 내려받은 모델은 고정 sha256과 같을 때만, 이미지는 digest 고정 | 입력마다 하나·같은 길이의 유한 수가 아닌 응답(저장하지 않음), 그 사이 바뀌거나 대체된 기억(옛 글의 벡터를 쓰지 않음). API 키는 omp 설정에만 쓰고 출력·로그에 내지 않는다 | `src/cli/omp-embedding-backfill.ts`(`embedTexts`), `src/cli/omp-embedding-local.ts`(`ensureModel`), `src/cli/omp-embedding.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
 
 ### 1.3 입력 계보
