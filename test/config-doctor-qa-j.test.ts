@@ -75,18 +75,17 @@ describe("secret and journal reads refuse a FIFO (qa-j #2 #10)", () => {
 
 describe("gate stamps (qa-j #17 #18)", () => {
 	test(
-		"#17 a FIFO in the place of a heartbeat, herdr-health, unfrozen-at or FROZEN never blocks",
+		"#17 a FIFO in the place of a heartbeat, unfrozen-at or FROZEN never blocks",
 		async () => {
-			for (const name of ["sweep-heartbeat", "herdr-health", "unfrozen-at", "FROZEN"]) mkfifo(join(dir, name));
+			for (const name of ["sweep-heartbeat", "unfrozen-at", "FROZEN"]) mkfifo(join(dir, name));
 			const result = await runBounded(
 				`const { readSweepHeartbeat } = await import(${mod("ops/heartbeat.ts")});
-			 const { readHerdrHealth } = await import(${mod("ops/herdr-health.ts")});
 			 const { readUnfrozenAt, readFreeze } = await import(${mod("ops/freeze.ts")});
 			 const home = ${JSON.stringify(dir)};
-			 console.log(JSON.stringify([readSweepHeartbeat(home) ?? null, readHerdrHealth(home) ?? null, readUnfrozenAt(home) ?? null, readFreeze(home)?.reason]));`,
+			 console.log(JSON.stringify([readSweepHeartbeat(home) ?? null, readUnfrozenAt(home) ?? null, readFreeze(home)?.reason]));`,
 			);
 			expect(result.timedOut).toBe(false);
-			expect(JSON.parse(result.stdout.trim())).toEqual([null, null, null, "FROZEN unreadable"]);
+			expect(JSON.parse(result.stdout.trim())).toEqual([null, null, "FROZEN unreadable"]);
 		},
 		CHILD_TEST_MS,
 	);
@@ -128,8 +127,8 @@ describe("doctor (qa-j #11 #12 #13 #107)", () => {
 		expect(loadConfig(home.dir).dispatchHosts?.h?.herdrBin).toBe("/opt/herdr");
 	});
 
-	test("#12 doctor's ssh and herdr children get no Slack, bot or git variables", async () => {
-		writeHosts({});
+	test("#12 doctor's ssh children get no Slack, bot or git variables", async () => {
+		writeHosts({ runtime: "ssh-omp" });
 		const seen: Array<Record<string, string> | undefined> = [];
 		const run: ProcessRunner = async (_cmd, opts) => {
 			seen.push(opts.env);
@@ -146,7 +145,7 @@ describe("doctor (qa-j #11 #12 #13 #107)", () => {
 				else process.env[key] = value;
 			}
 		}
-		expect(seen.length).toBeGreaterThanOrEqual(3);
+		expect(seen).toHaveLength(2);
 		for (const env of seen) {
 			expect(env).toBeDefined();
 			expect(Object.keys(env ?? {}).filter((key) => /^(SLACK_|JABBU_|GIT_)/.test(key))).toEqual([]);

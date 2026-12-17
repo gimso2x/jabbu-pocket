@@ -12,7 +12,6 @@ import type * as MissingModule from "../lanes/worktree-missing";
 import type { LaneWorktreeMissingInfo } from "../lanes/worktree-missing";
 import type { Logger } from "../log";
 import type { ProcessRunner } from "../omp/process-runner-types";
-import type { HerdrHealthProbe } from "../ops/herdr-health";
 import type { TaskCheckRunner } from "../tasks/check-runner";
 import type * as GateModule from "../tasks/gate";
 import type { TaskGateHooks, TaskGateRunner } from "../tasks/gate";
@@ -31,7 +30,6 @@ import type * as TaskSweepModule from "./daemon-task-sweep";
 
 /** `createTaskSweep`가 만드는 것들. */
 export interface TaskSweepBundle {
-	herdrHealth: HerdrHealthProbe | undefined;
 	checkRunner: TaskCheckRunner;
 	remoteCheckRunner: TaskCheckRunner;
 	taskSweeper: TaskSweeper;
@@ -184,10 +182,6 @@ export class LazyTaskRuntime {
 
 	get remoteCheckRunner(): TaskCheckRunner {
 		return this.sweep.remoteCheckRunner;
-	}
-
-	get herdrHealth(): HerdrHealthProbe | undefined {
-		return this.sweep.herdrHealth;
 	}
 
 	/** 레인 워크트리가 사라진 디스패치 실패의 안내(`worktree-missing`). */

@@ -4,7 +4,6 @@ import { readRemoteLastAssistant } from "../dispatch/remote-session-tail";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { lastAnswerOf, readLastAssistant } from "../omp/session-tail";
 import { readAutoLandHold } from "../ops/apply";
-import { HerdrHealthProbe } from "../ops/herdr-health";
 import { OWNER_SILENCE_MINUTES } from "../owner-silence";
 import type { TaskCheckRunner } from "../tasks/check-runner";
 import { evaluateTask } from "../tasks/evaluate";
@@ -38,12 +37,11 @@ export interface TaskSweepDeps {
 	retryPrLand: (row: TaskRow) => Promise<void>;
 }
 
-/** The herdr reachability probe (herdr on only), the local `[check: …]` queue and the [TASK] sweeper. */
+/** The local `[check: …]` queue and the [TASK] sweeper. */
 export function createTaskSweep(
 	ctx: DaemonContext,
 	deps: TaskSweepDeps,
 ): {
-	herdrHealth: HerdrHealthProbe | undefined;
 	checkRunner: TaskCheckRunner;
 	remoteCheckRunner: TaskCheckRunner;
 	taskSweeper: TaskSweeper;
@@ -57,15 +55,6 @@ export function createTaskSweep(
 		skipSeen.add(key);
 		return undefined;
 	};
-	const herdrHealth =
-		deps.herdr === undefined
-			? undefined
-			: new HerdrHealthProbe({
-					homeDir: config.homeDir,
-					bin: deps.herdr.bin ?? "herdr",
-					run: hostRun ?? realProcessRunner,
-					now: () => ctx.clock.now(),
-				});
 	// `deps.config` is the boot snapshot: reloadable fields (dispatchHosts, recordsRepo, taskAutoLand) are read live from `ctx.options.config`.
 	const hostOf = (host: string | null) => taskHostOf(ctx.options.config, host);
 	const recordTask = recordsTicker(ctx, (row) => hostOf(row.host));
@@ -147,5 +136,5 @@ export function createTaskSweep(
 		now: () => ctx.clock.now(),
 		log,
 	});
-	return { herdrHealth, checkRunner, remoteCheckRunner, taskSweeper };
+	return { checkRunner, remoteCheckRunner, taskSweeper };
 }

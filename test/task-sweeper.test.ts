@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { previewLine } from "../src/core/preview-line";
 import type { Daemon } from "../src/daemon/daemon";
@@ -709,25 +709,6 @@ describe("daemon: herdr off (config without herdr)", () => {
 		await first.daemon.sweepTasks();
 		expect(first.herdrCalls.length).toBeGreaterThan(0);
 		expect(first.lines.filter((l) => l.includes("event=tasks_orphaned"))).toEqual([]);
-	});
-
-	test("herdr health: on, each check asks the local herdr server and writes the stamp; off writes nothing", async () => {
-		const off = await boot(home.config);
-		await off.daemon.checkHerdrHealth();
-		expect(off.herdrCalls).toEqual([]);
-		expect(existsSync(join(home.dir, "herdr-health"))).toBe(false);
-		await off.daemon.stop();
-
-		const on = await boot({ ...home.config, herdr: {} });
-		await on.daemon.checkHerdrHealth(); // the fake herdr prints no `status: running` line
-		await on.daemon.checkHerdrHealth();
-		expect(on.herdrCalls).toEqual([
-			["herdr", "status", "server"],
-			["herdr", "status", "server"],
-		]);
-		expect(readFileSync(join(home.dir, "herdr-health"), "utf8")).toMatch(/^ts=\S+ ok=0 fails=2 since=\S+ error=\S+\n$/);
-		// The stamp counts both failures; the log line is once per cause (D6 of the completeness fixes).
-		expect(on.lines.filter((l) => l.includes("event=herdr_health_failed"))).toHaveLength(1);
 	});
 
 	test("chat host tools: without herdr the dispatch tool still has taskSpec (headless workers), the same schema as herdr on", async () => {
