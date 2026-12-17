@@ -9,12 +9,12 @@ import type { TaskCheckRunner } from "../tasks/check-runner";
 import { evaluateTask } from "../tasks/evaluate";
 import type { TaskGateHooks } from "../tasks/gate";
 import type { TaskLandOutcome } from "../tasks/land";
-import { landKindOf } from "../tasks/land-remote";
+import { hostOpsOf, landKindOf } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
 import { integrityBaseOf } from "../tasks/pr-land-task";
 import { cachedChangedPaths, taskProgressEvidence } from "../tasks/progress-evidence";
 import { notePrompt } from "../tasks/prompt-notes";
-import { recordClosedTasks, recordsTicker, taskHostOf } from "../tasks/records";
+import { recordClosedTasks, recordsTicker } from "../tasks/records";
 import { TaskSweeper } from "../tasks/sweeper";
 import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
@@ -54,7 +54,8 @@ export function createTaskSweep(
 		return undefined;
 	};
 	// `deps.config` is the boot snapshot: reloadable fields (dispatchHosts, recordsRepo, taskAutoLand) are read live from `ctx.options.config`.
-	const hostOf = (host: string | null) => taskHostOf(ctx.options.config, host);
+	// A remote task's reads go through `hostRun` like the land and retry paths (`hostOpsOf`), not a bare `ssh` from PATH.
+	const hostOf = (host: string | null) => hostOpsOf(ctx.options.config, host, hostRun);
 	const recordTask = recordsTicker(ctx, (row) => hostOf(row.host));
 	const skippedAt = new Map<string, number>();
 	const closedOpts = () => ({ recordsRepo: ctx.options.config.recordsRepo, skippedAt, log: ctx.log });
