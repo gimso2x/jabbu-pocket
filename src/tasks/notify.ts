@@ -512,7 +512,7 @@ export const formatStaleNotice = (row: TaskRow, minutes: number, askedOwner?: st
 /** The line a notice carries when the latest `updated` rewrite moved nothing else. */
 export const NO_EVIDENCE_LINE = "PROGRESS.md 시각만 바뀌고 내용·커밋·파일 변화가 없습니다.";
 
-/** The worker is herdr-working but PROGRESS.md has not moved for `minutes`: told once, with the screen tail. */
+/** The worker is working but PROGRESS.md has not moved for `minutes`: told once, with the screen tail. */
 export const formatWorkingSilentNotice = (
 	row: TaskRow,
 	minutes: number,
@@ -520,16 +520,16 @@ export const formatWorkingSilentNotice = (
 	noEvidence?: boolean,
 ): string =>
 	[
-		`⏳ ${row.title}: 워커는 작업 중(herdr working)인데 PROGRESS.md가 ${minutes}분째 그대로입니다 — 긴 실행이거나 같은 일을 되풀이하고 있을 수 있습니다. (${ownerTag(row)})`,
+		`⏳ ${row.title}: 워커는 작업 중인데 PROGRESS.md가 ${minutes}분째 그대로입니다 — 긴 실행이거나 같은 일을 되풀이하고 있을 수 있습니다. (${ownerTag(row)})`,
 		...(noEvidence ? [NO_EVIDENCE_LINE] : []),
 		...(screen.ok
 			? ["*화면 끝부분*:", "```", ...cardTailLines(screen.output ?? ""), "```"]
 			: [`*화면*: 읽지 못함 (${redactThenClip(screen.error ?? "unknown", 120)})`]),
 	].join("\n");
 
-/** The task's herdr agent vanished (dori `[LOST]`): the owner hears it once per progress base, with the resume call. */
+/** The task's worker agent vanished (dori `[LOST]`): the owner hears it once per progress base, with the resume call. */
 export function buildLostCard(row: TaskRow, ownerUserId: string): TaskCard {
-	const rt = row.runtime === "headless" ? "데몬 Mailbox" : row.runtime === "ssh-omp" ? "원격 ssh-omp" : "herdr";
+	const rt = row.runtime === "headless" ? "데몬 Mailbox" : "원격 ssh-omp";
 	const missing = `${rt}에 \`${row.agent}\` 에이전트가 없습니다.`;
 	const resume = `*재개*: \`jabbu_dispatch {mode:"worker", taskSpec:{id:"${row.taskId}"}}\` — 같은 워크트리에서 에이전트를 다시 띄웁니다.`;
 	return {
@@ -542,73 +542,17 @@ export function buildLostCard(row: TaskRow, ownerUserId: string): TaskCard {
 	};
 }
 
-/** Screen lines a wait notice carries (the last non-empty ones), and the length each is cut to. */
+/** Screen lines a notice carries (the last non-empty ones), and the length each is cut to. */
 const WAIT_SCREEN_LINES = 12;
 const WAIT_SCREEN_LINE_MAX = 200;
 /** A cut inside a surrogate pair leaves its high half last; drop just that half (everything else keeps the raw cut). */
 const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
 
-/**
- * A provider refusal on the screen tail: rate or usage limit, 429, quota, overload. Phrased as errors, so a bare
- * `429` or the word `overloaded` in the work on screen does not count. Gaps are `\s+` because a narrow pane wraps the
- * error line (omp at 80 columns breaks `… will reset at` / `2026-11-09 18:00:46]` over two lines).
- */
-const PROVIDER_LIMIT_PATTERN =
-	/\b429\b[\s\S]{0,40}(?:error|limit|too\s+many)|rate.?limit(?:ed|_error|\s+exceeded|\s+reached)|usage\s+limit|too\s+many\s+requests|quota\s+exceeded|exceeded\s+(?:your\s+)?(?:current\s+)?quota|overloaded_error|is\s+overloaded/i;
-/** The reset time a usage-limit message names (`… will reset at 2026-11-09 18:00:46`). */
-const LIMIT_RESET_PATTERN = /reset\s+at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)/i;
-
-/**
- * The task's herdr agent waits on a question or an approval, or stopped on an error (herdr `blocked`): herdr refuses
- * new prompts to it (`agent_blocked`), so only the owner answering in the herdr pane unblocks it. Carries the screen
- * tail (masked, fences neutralized) so the owner sees what it waits on. A tail that shows a provider limit says so:
- * omp has used up its retries and fallbacks there, and the worker stays stopped until someone types in its pane.
- */
-export function buildAgentWaitingCard(
-	row: TaskRow,
-	screen: { ok: boolean; output?: string; error?: string },
-	ownerUserId: string,
-): TaskCard {
-	const lines = cardTailLines(screen.output ?? "");
-	const tail = lines.join("\n");
-	const limited = screen.ok && PROVIDER_LIMIT_PATTERN.test(tail);
-	const resetAt = limited ? LIMIT_RESET_PATTERN.exec(tail)?.[1] : undefined;
-	const waiting = limited
-		? `herdr 에이전트 \`${row.agent}\`가 공급자 한도(요청 제한·사용량)로 멈췄습니다. 재시도와 폴백을 다 써서 저절로 이어지지 않습니다.`
-		: `herdr 에이전트 \`${row.agent}\`가 입력을 기다리거나 오류로 멈췄습니다.`;
-	const howTo = limited
-		? `*이어가는 법*: ${resetAt === undefined ? "한도가 풀린 뒤" : `한도가 풀리는 ${resetAt} 뒤`} 작업 보드의 herdr 화면에 \`이어서\`라고 입력합니다. 멈춘 동안은 herdr가 새 프롬프트를 거부합니다(agent_blocked).`
-		: "*답하는 법*: 작업 보드의 herdr 화면에서 직접 답합니다. 대기 중인 에이전트는 herdr가 새 프롬프트를 거부합니다(agent_blocked).";
-	const details = [
-		...(screen.ok
-			? ["*화면 끝부분*:", "```", ...lines, "```"]
-			: [`*화면*: 읽지 못함 (${redactThenClip(screen.error ?? "unknown", 120)})`]),
-		howTo,
-	];
-	return {
-		text: [`⚠️ 워커 대기 · ${row.title} — ${waiting} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`, ...details].join(
-			"\n",
-		),
-		title: `⏸ 워커 대기 · ${row.title}`,
-		body: [`${waiting} ${mentionToken(ownerUserId)}`, ...details].join("\n"),
-		fields: [branchField(row), workerField(row)],
-	};
-}
-
-/** agy's limit refusals: matched on the screen tail only, case-insensitive. */
-const AGY_LIMIT_PATTERN = /RESOURCE_EXHAUSTED|quota|rate limit/i;
-
-/** The screen tail line (as a card shows it) where an agy worker hit its limit; `undefined` when none does. */
-export function agyLimitLine(screen: string): string | undefined {
-	return cardTailLines(screen).find((line) => AGY_LIMIT_PATTERN.test(line));
-}
-
 /** The agy worker stopped on its (free, shared) limit: the task is blocked, unprompted until the owner resumes it. */
 export function buildAgyLimitCard(row: TaskRow, line: string, ownerUserId: string): TaskCard {
-	const who = row.runtime === "herdr" ? `herdr 에이전트 \`${row.agent}\`` : `헤드리스 agy 워커 \`${row.agent}\``;
-	const stopped = `agy 한도: ${who}가 agy 사용 한도에 걸려 멈췄습니다. 이 작업을 blocked로 두고 독촉을 멈췄습니다.`;
+	const stopped = `agy 한도: 헤드리스 agy 워커 \`${row.agent}\`가 agy 사용 한도에 걸려 멈췄습니다. 이 작업을 blocked로 두고 독촉을 멈췄습니다.`;
 	const details = [
-		row.runtime === "herdr" ? "*화면*:" : "*턴 오류*:",
+		"*턴 오류*:",
 		"```",
 		line,
 		"```",
@@ -638,11 +582,11 @@ function cardTailLines(text: string): string[] {
 }
 
 /**
- * The task's herdr agent ended its turn on a question in prose (herdr idle/done, no `ask` tool): the owner sees the
+ * The task's worker ended its turn on a question in prose (idle, no `ask` tool): the owner sees the
  * end of its last answer. The answer goes through the bot, which hands a thread reply to the idle agent.
  */
 export function buildAgentQuestionCard(row: TaskRow, question: string, ownerUserId: string): TaskCard {
-	const asked = `herdr 에이전트 \`${row.agent}\`가 질문하고 멈췄습니다`;
+	const asked = `워커 에이전트 \`${row.agent}\`가 질문하고 멈췄습니다`;
 	const howTo = "*답하는 법*: 이 스레드에 답을 적어 주시면 그 답을 담당 에이전트에 넘겨 재개합니다.";
 	const details = ["*마지막 답 끝부분*:", "```", ...cardTailLines(question), "```", howTo];
 	return {

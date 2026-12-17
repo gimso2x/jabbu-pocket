@@ -3,7 +3,6 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
-import { herdrAgentStatus } from "../dispatch/omp";
 import { heavyRunPaths, readHeavyRunStates } from "../heavy-run";
 import { IpcNoResponse } from "../ipc-errors";
 import { pidAlive } from "../lock";
@@ -69,9 +68,6 @@ import { withAgyBlockedOverlay } from "./usage-limits-agy";
 import type { FlowChainInfo, LaneInfo, TaskInfo, WorkerState } from "./work-types";
 
 const IPC_TIMEOUT_MS = 10_000;
-/** A worker's `herdr agent status` read: the local binary, or the same over ssh. */
-const HERDR_LOCAL_TIMEOUT_MS = 10_000;
-const HERDR_SSH_TIMEOUT_MS = 15_000;
 const TASK_EVAL_TIMEOUT_MS = 15_000;
 const GIT_TIMEOUT_MS = 5_000;
 const CLOSED_TASK_DAYS = 7;
@@ -207,7 +203,6 @@ export type DashboardConfig = Partial<
 		| "ompExecutable"
 		| "ompProfile"
 		| "offsite"
-		| "herdr"
 		| "dispatchPool"
 		| "dispatchHosts"
 		| "costCap"
@@ -235,13 +230,13 @@ export interface SnapshotDeps {
 	homeDir: string;
 	/** Checkout whose short HEAD is shown. */
 	repoDir: string;
-	/** Absent for a home without config.json: no herdr, local tasks only. */
+	/** Absent for a home without config.json: local tasks only. */
 	config: DashboardConfig | undefined;
 	/** The bot's zone (`config.timezone`; the host zone for a home without config.json): every time is written in it. */
 	timezone: string;
 	now(): number;
 	callDaemon(socketPath: string, request: unknown, timeoutMs: number): Promise<unknown>;
-	/** herdr, ssh and git calls. */
+	/** ssh and git calls. */
 	run: ProcessRunner;
 	/** omp version line for the database fallback (the daemon reports its own). */
 	ompVersion(): Promise<string>;
@@ -261,7 +256,7 @@ export interface SnapshotDeps {
 
 const sharedSessionModel = createSessionModelReader();
 
-/** Identical commands inside one snapshot share one process (one `herdr agent list` or `ps` per host). */
+/** Identical commands inside one snapshot share one process (one `ps` per host). */
 function sharedRunner(run: ProcessRunner): ProcessRunner {
 	const calls = new Map<string, Promise<RunProcessResult>>();
 	return (cmd, opts) => {
@@ -405,20 +400,11 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			readEditOverlaps({ db, now, peers: deps.peers ?? [], threads: t.ok ? t.threads : [] }),
 		);
 
-		const workerStateOf = async (row: TaskRow): Promise<WorkerState> => {
+		/** A legacy `herdr` row has no runtime to ask: it shows without a live worker state. */
+		const workerStateOf = async (row: TaskRow): Promise<WorkerState | undefined> => {
 			if (row.runtime === "headless") return { ok: true, status: headlessStatusFromLedger(needDb(), row) };
 			if (row.runtime === "ssh-omp") return sshOmpAgentStatus(config?.dispatchHosts, row, run);
-			if (config?.herdr === undefined) return { ok: false, error: "herdr is not configured" };
-			const herdr = config.herdr;
-			const host = row.host ?? "local";
-			const entry = host === "local" ? undefined : config?.dispatchHosts?.[host];
-			if (host !== "local" && entry === undefined) return { ok: false, error: `unknown host: ${row.host}` };
-			return herdrAgentStatus(row.agent, {
-				herdrBin: (entry === undefined ? herdr.bin : entry.herdrBin) ?? "herdr",
-				timeoutMs: entry === undefined ? HERDR_LOCAL_TIMEOUT_MS : HERDR_SSH_TIMEOUT_MS,
-				run,
-				...(entry === undefined ? {} : { sshTarget: entry.ssh }),
-			});
+			return undefined;
 		};
 
 		/** `typical` and `elapsedMs` of a `working` TASK; neither for another status or under 10 samples. */
@@ -449,7 +435,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 				info.acceptance = j.acceptance.map((item) => ({ ...item, text: redact(item.text) }));
 				info.steps = j.steps.map((step) => ({ ...step, text: redact(step.text) }));
 			} else info.error = [info.error ?? [], message(evaluation.error)].flat().join(" · ");
-			info.worker = worker.ok ? worker : { ok: false, error: message(worker.error) };
+			if (worker !== undefined) info.worker = worker.ok ? worker : { ok: false, error: message(worker.error) };
 			return Object.assign(info, taskTurnFields(row, evaluation.ok ? evaluation.judgement : undefined));
 		};
 

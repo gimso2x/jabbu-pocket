@@ -32,7 +32,7 @@ bun scripts/bench/dashboard-idle.ts [--seconds 60] [--warmup 30] [--repo <체크
 bun scripts/bench/dashboard-idle.ts --compare-base <sha> [--runs 3] [--max-ratio 0.5] [--max-spread 0.25]
 ```
 
-임시 홈에 현황판을 띄우고 탭 두 개(각각 실시간 스트림을 쥐고 15초마다 `api/snapshot`을 읽음, 둘째는 7.5초 늦게)를 흉내 내, 워밍업(기본 30초) 뒤 측정 구간의 자기 CPU 틱·자식(herdr·systemctl·git) 틱·합계·RSS를 JSON 한 줄로 낸다. `--compare-base`는 기준 커밋과 이 체크아웃을 번갈아(기준, 작업, 기준, 작업, …) 재서, 작업 중앙값이 기준 중앙값의 `--max-ratio`배를 넘거나 한 커밋의 반복값 퍼짐이 `--max-spread`보다 크면 종료 코드 1로 끝난다.
+임시 홈에 현황판을 띄우고 탭 두 개(각각 실시간 스트림을 쥐고 15초마다 `api/snapshot`을 읽음, 둘째는 7.5초 늦게)를 흉내 내, 워밍업(기본 30초) 뒤 측정 구간의 자기 CPU 틱·자식(systemctl·git) 틱·합계·RSS를 JSON 한 줄로 낸다. `--compare-base`는 기준 커밋과 이 체크아웃을 번갈아(기준, 작업, 기준, 작업, …) 재서, 작업 중앙값이 기준 중앙값의 `--max-ratio`배를 넘거나 한 커밋의 반복값 퍼짐이 `--max-spread`보다 크면 종료 코드 1로 끝난다.
 
 ## 첫 값
 

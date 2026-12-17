@@ -21,8 +21,10 @@ export async function pauseTaskAndInterrupt(
 	let worker: string;
 	let stopped = false;
 	const hostGone = row.runtime !== "headless" && !taskHostConfigured(ctx, row);
-	if ((row.runtime === "herdr" && ctx.options.config.herdr === undefined) || hostGone) {
-		worker = hostGone ? "호스트를 찾을 수 없어 Esc를 보내지 않았습니다" : "herdr가 꺼져 있어 Esc를 보내지 않았습니다";
+	if (row.runtime === "herdr" || hostGone) {
+		worker = hostGone
+			? "호스트를 찾을 수 없어 Esc를 보내지 않았습니다"
+			: "제거된 herdr 런타임 작업이라 Esc를 보내지 않았습니다";
 	} else {
 		const interrupted = await taskRuntimeOf(ctx, row, SWEEP_WORKER_TIMEOUT_MS).interrupt(row);
 		ctx.log.info("task_interrupt", { task: taskId, confirmed: interrupted.confirmed, status: interrupted.status });

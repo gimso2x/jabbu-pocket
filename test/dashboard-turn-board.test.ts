@@ -562,8 +562,8 @@ describe("dashboard-turn-board", () => {
 		});
 	});
 
-	/** A herdr conversation (no \`running\` fields) drawn before the running badge existed. */
-	const HERDR_BODY = {
+	/** An old conversation (no \`running\` fields) drawn before the running badge existed. */
+	const OLD_BODY = {
 		turns: [
 			{ role: "user", ts: 1793872680000, parts: [{ kind: "text", text: "고쳐 줘" }] },
 			{
@@ -579,7 +579,7 @@ describe("dashboard-turn-board", () => {
 		],
 		cursor: "c1",
 	};
-	const HERDR_HTML =
+	const OLD_HTML =
 		'<h3 class="h2">대화</h3><button class="more" type="button" data-before="c1">이전 대화 더 보기</button><article class="turn is-user"><p class="turn-head"><b>나</b><span>2분 전</span></p><div class="md"><p>고쳐 줘</p></div></article><article class="turn"><p class="turn-head"><b>omp</b><span>1분 전</span></p><details class="fold"><summary>생각</summary><div class="md"><p>생각 중</p></div></details><details class="fold tool-call"><summary><code class="mono"><b>bash</b></code> <span>ls</span> <span class="badge is-success">완료</span></summary><pre class="md-code"><code>a\nb</code></pre></details><details class="fold tool-call"><summary><code class="mono"><b>read</b></code> <span>x</span> <span class="badge is-danger">실패</span></summary><p class="turn-note">출력 없음</p></details><div class="md"><p><strong>끝</strong></p></div></article>';
 
 	describe("conversation renderer", () => {
@@ -599,7 +599,7 @@ describe("dashboard-turn-board", () => {
 			expect(render(`${"x".repeat(3_998)}😀 끝`)).toContain(`<code>${"x".repeat(3_998)}😀</code>`);
 		});
 
-		test("AC-9: a tool part without its result reads 진행 중; herdr conversations draw exactly as before", () => {
+		test("AC-9: a tool part without its result reads 진행 중; conversations without running fields draw exactly as before", () => {
 			const running = renderConversation(
 				{
 					turns: [
@@ -616,12 +616,12 @@ describe("dashboard-turn-board", () => {
 			);
 			expect(running).toContain('<span class="badge is-info">진행 중</span>');
 			expect(running).not.toContain(">완료<");
-			expect(renderConversation(HERDR_BODY, "omp", renderMarkdown, NOW)).toBe(HERDR_HTML);
+			expect(renderConversation(OLD_BODY, "omp", renderMarkdown, NOW)).toBe(OLD_HTML);
 		});
 
 		test("a failed older-page read keeps the read turns: only the first read wipes, the retry stays (r67 F2)", () => {
 			// The renderer puts the retry affordance on the page (the button the client disables while it reads).
-			expect(HERDR_HTML).toContain('<button class="more" type="button" data-before="c1">이전 대화 더 보기</button>');
+			expect(OLD_HTML).toContain('<button class="more" type="button" data-before="c1">이전 대화 더 보기</button>');
 			// boot() has no DOM harness in-repo (it needs a real browser), so the shipped failure path is pinned by
 			// its shape, the same way the fetch-timeout test pins its call sites: an older-page failure must not
 			// replace the read turns with one line — it re-enables the button and toasts, and only the first read

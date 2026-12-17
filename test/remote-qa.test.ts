@@ -243,7 +243,6 @@ describe("remote-qa-simple-offload", () => {
 			workerKind: undefined,
 			task: "실행",
 			force: false,
-			herdrOn: false,
 			hosts: o.hosts,
 			dispatchPool: { defaultAuto: true },
 			laneLand: undefined,
@@ -253,7 +252,6 @@ describe("remote-qa-simple-offload", () => {
 			run: o.run,
 			homeDir: "/tmp/jabbu-test",
 			originKey: "discord/ch/100",
-			herdrOffMessage: "herdr off",
 			taskDeps: {
 				originKey: "discord/ch/100",
 				workspaceDir: "/tmp/ws",
@@ -671,7 +669,6 @@ describe("remote-qa-simple-offload", () => {
 			const second = await pickTaskHost({
 				requestedHost: "auto",
 				specRepo: repo,
-				herdrOn: false,
 				localRunnable: false,
 				dispatchPool: { qaOffload: true, qaFallbackLocal: false },
 				dispatchHosts: hosts,

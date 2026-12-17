@@ -126,15 +126,15 @@ describe("dispatch audit", () => {
 			"ConnectTimeout=8",
 			"me@box",
 			"--",
-			"'herdr'",
+			"'git'",
 			"'agent'",
 			"'list'",
 		]);
-		expect(ssh).toEqual({ host: "me@box", argv0: "ssh", text: "'herdr' 'agent' 'list'" });
-		expect(describeCall(["herdr", "agent", "list"])).toEqual({
+		expect(ssh).toEqual({ host: "me@box", argv0: "ssh", text: "'git' 'agent' 'list'" });
+		expect(describeCall(["git", "agent", "list"])).toEqual({
 			host: "local",
-			argv0: "herdr",
-			text: "herdr agent list",
+			argv0: "git",
+			text: "git agent list",
 		});
 	});
 
@@ -163,7 +163,7 @@ describe("dispatch audit", () => {
 				42,
 			),
 		);
-		audit.record(["herdr", "agent", "list"], { code: null, timedOut: true }, 5);
+		audit.record(["git", "agent", "list"], { code: null, timedOut: true }, 5);
 		const first = JSON.parse(lines[0] as string);
 		expect(first).toMatchObject({
 			ts: "2026-10-30T01:02:03.000Z",
@@ -178,7 +178,7 @@ describe("dispatch audit", () => {
 		expect(first.cmd.length).toBeLessThanOrEqual(301);
 		expect(first.cmdSha256).toMatch(/^[0-9a-f]{16}$/);
 		const second = JSON.parse(lines[1] as string);
-		expect(second).toMatchObject({ host: "local", argv0: "herdr", rc: null, timedOut: true });
+		expect(second).toMatchObject({ host: "local", argv0: "git", rc: null, timedOut: true });
 		expect(second.origin).toBeUndefined();
 		expect(second.turn).toBeUndefined();
 	});
@@ -214,7 +214,6 @@ describe("jabbu_dispatch under freeze", () => {
 			homeDir: dir,
 			workspaceDir: dir,
 			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh" } }),
-			herdr: {},
 			frozen,
 			run: async (cmd) => {
 				calls.push(cmd);

@@ -7,7 +7,7 @@ import {
 	type HostHealthProblem,
 } from "../ops/host-health";
 import type { SshOmpRow } from "../tasks/ssh-omp-runtime";
-import { dispatchEnv, herdrRemoteStart, realProcessRunner, remoteShellQuote } from "./omp";
+import { dispatchEnv, realProcessRunner, remoteShellQuote } from "./omp";
 import { secretsCwdProblem } from "./secrets-cwd";
 
 type StartResult = { ok: true; paneId: string } | { ok: false; error: string };
@@ -15,21 +15,18 @@ type StartResult = { ok: true; paneId: string } | { ok: false; error: string };
 export interface PreflightedStart {
 	host: string;
 	entry: DispatchHostConfig;
-	name: string;
 	task: string;
 	/** The requested directory, as given (`~`, `~/…` or absolute); the host resolves it. */
 	cwd: string;
-	signal: AbortSignal;
 	workspaceDir: string;
 	/** The bot's `ompProfile`: the health check verifies the host profile, else this one. */
 	botOmpProfile?: string;
 	run?: ProcessRunner | undefined;
 	now?: (() => number) | undefined;
 	cache?: HostHealthCache;
-	/** The `ssh-omp` runtime of an `ssh-omp` host (absent: herdr). */
-	sshRt?: { start(row: SshOmpRow, prompt: string): Promise<StartResult> } | undefined;
+	/** The host's `ssh-omp` runtime. */
+	sshRt: { start(row: SshOmpRow, prompt: string): Promise<StartResult> };
 	sshRow: SshOmpRow;
-	herdrOptions: NonNullable<Parameters<typeof herdrRemoteStart>[0]["options"]>;
 }
 
 export interface RemoteStartCheck {
@@ -44,9 +41,6 @@ export interface RemoteStartCheck {
 	now?: (() => number) | undefined;
 	cache?: HostHealthCache;
 }
-
-/** A herdr host only starts a pane in `cwd`: omp, systemd-run and profile are the `ssh-omp` runner's business. */
-const HERDR_PROBLEMS: readonly HostHealthProblem[] = ["ssh", "cwd_missing", "cwd_not_dir"];
 
 function problemText(
 	problem: Exclude<HostHealthProblem, "unparsable">,
@@ -113,25 +107,18 @@ export async function checkRemoteStart(
 	input: RemoteStartCheck,
 ): Promise<{ ok: true; cwd: string } | { ok: false; error: string }> {
 	const { host, entry, cwd } = input;
-	const sshOmp = entry.runtime === "ssh-omp";
 	const effectiveProfile = entry.ompProfile ?? input.botOmpProfile;
 	const profiled = { ...entry, ...(effectiveProfile === undefined ? {} : { ompProfile: effectiveProfile }) };
-	const health = await (input.cache ?? defaultHostHealthCache).read(
-		host,
-		sshOmp ? profiled : { ssh: entry.ssh, ...(entry.runtime === undefined ? {} : { runtime: entry.runtime }) },
-		{
-			cwd,
-			...(input.run === undefined ? {} : { run: input.run }),
-			...(input.now === undefined ? {} : { now: input.now }),
-		},
-	);
+	const health = await (input.cache ?? defaultHostHealthCache).read(host, profiled, {
+		cwd,
+		...(input.run === undefined ? {} : { run: input.run }),
+		...(input.now === undefined ? {} : { now: input.now }),
+	});
 	// An answer the check cannot read (`unparsable`) is no evidence against the host, but it is also no resolved
 	// path to trust: resolve the typed path on the host before starting (a missing/non-directory cwd already
 	// refused above, so this runs only on the garbled-answer path).
 	const reasons = health.problems.flatMap((problem) =>
-		problem === "unparsable" || !(sshOmp || HERDR_PROBLEMS.includes(problem))
-			? []
-			: [problemText(problem, health, profiled, cwd)],
+		problem === "unparsable" ? [] : [problemText(problem, health, profiled, cwd)],
 	);
 	let resolved = health.resolvedCwd ?? cwd;
 	if (health.resolvedCwd === null && health.problems.includes("unparsable") && reasons.length === 0) {
@@ -167,17 +154,7 @@ export async function preflightedStart(
 	});
 	if (!checked.ok) return checked;
 	const resolved = checked.cwd;
-	const start = input.sshRt
-		? await input.sshRt.start({ ...input.sshRow, worktree: resolved }, input.task)
-		: await herdrRemoteStart({
-				sshTarget: entry.ssh,
-				name: input.name,
-				task: input.task,
-				cwd: resolved,
-				...(entry.ompArgs === undefined ? {} : { agentArgs: entry.ompArgs }),
-				closeOnPromptFailure: true,
-				options: input.herdrOptions,
-			});
+	const start = await input.sshRt.start({ ...input.sshRow, worktree: resolved }, input.task);
 	return start.ok
 		? { ok: true, paneId: start.paneId, cwd: resolved }
 		: { ok: false, error: `시작 실패: ${start.error}` };

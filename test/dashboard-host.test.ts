@@ -609,7 +609,7 @@ describe("dashboard-p0-upgrade", () => {
 							status: "review",
 							host: "local",
 							agent: "a1",
-							runtime: "herdr",
+							runtime: "headless",
 							branch: "task/T-20261127-04",
 							open: true,
 							updatedAt: "2026-11-27T13:55:00+09:00",
@@ -1319,7 +1319,7 @@ describe("dashboard-host-checks", () => {
 		calls: Array<{ cmd: string[]; opts: RunProcessOptions }>;
 	}
 
-	/** Answers the ops-status command with `result`; every other command (git, herdr) fails like a bare test home. */
+	/** Answers the ops-status command with `result`; every other command (git) fails like a bare test home. */
 	function fakeRun(result: Partial<RunProcessResult> | (() => Partial<RunProcessResult>)): FakeRun {
 		const calls: FakeRun["calls"] = [];
 		const run: ProcessRunner = async (cmd, opts) => {

@@ -173,7 +173,7 @@ describe("AC-4: invalid branchRules are config errors", () => {
 	function write(branchRules: unknown): void {
 		const path = join(home.dir, "config.json");
 		const config = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(path, JSON.stringify({ ...config, herdr: {}, dispatchHosts: { h: { ssh: "h", branchRules } } }), {
+		writeFileSync(path, JSON.stringify({ ...config, dispatchHosts: { h: { ssh: "h", branchRules } } }), {
 			mode: 0o600,
 		});
 	}
@@ -453,7 +453,7 @@ describe("AC-5: branchRules[].base in the config", () => {
 	function write(branchRules: unknown): void {
 		const path = join(home.dir, "config.json");
 		const config = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(path, JSON.stringify({ ...config, herdr: {}, dispatchHosts: { h: { ssh: "h", branchRules } } }), {
+		writeFileSync(path, JSON.stringify({ ...config, dispatchHosts: { h: { ssh: "h", branchRules } } }), {
 			mode: 0o600,
 		});
 	}

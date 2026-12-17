@@ -2,7 +2,6 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildDispatchTool } from "../src/dispatch/tool";
-import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger } from "../src/tasks/ledger";
 import { diskHeadroom, IDLE_HOST_LOAD } from "../src/turn/host-resources";
@@ -10,6 +9,7 @@ import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { ROOMY_STATFS } from "./helpers/disk";
+import { fakeMailbox } from "./helpers/local-task";
 
 const NOW = Date.parse("2026-11-13T06:00:00Z");
 const SPEC = {
@@ -22,7 +22,7 @@ const SPEC = {
 	repo: "/r/repo",
 };
 
-/** A taskSpec intake against an in-memory ledger, a fake host and a fake herdr; returns the reply and the stored risk. */
+/** A taskSpec intake against an in-memory ledger, a fake host and a fake headless mailbox; returns the reply and the stored risk. */
 async function intake(spec: Record<string, unknown>): Promise<{ reply: string; risk: string; logs: string[] }> {
 	const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
 		timezone: "Asia/Seoul",
@@ -52,19 +52,6 @@ async function intake(spec: Record<string, unknown>): Promise<{ reply: string; r
 		headOf: async () => ({ sha: "e".repeat(40), clean: true }),
 		branchDiff: unused,
 	};
-	const run: ProcessRunner = async (cmd) => {
-		if (cmd[1] === "agent" && cmd[2] === "list") {
-			return { code: 0, stdout: '{"result":{"agents":[]}}', timedOut: false };
-		}
-		if (cmd[1] === "workspace" && cmd[2] === "list") {
-			return { code: 0, stdout: '{"result":{"workspaces":[]}}', timedOut: false };
-		}
-		if (cmd[2] === "create") {
-			const result = { workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } };
-			return { code: 0, stdout: JSON.stringify({ result }), timedOut: false };
-		}
-		return { code: 0, stdout: "{}", timedOut: false };
-	};
 	const logs: string[] = [];
 	const record = (event: string) => logs.push(event);
 	const tool = buildDispatchTool({
@@ -72,10 +59,9 @@ async function intake(spec: Record<string, unknown>): Promise<{ reply: string; r
 		ompExecutable: "omp",
 		homeDir: "/home",
 		workspaceDir: "/ws",
-		herdr: {},
-		run,
 		log: { info: record, warn: record },
 		tasks: {
+			headless: fakeMailbox().port,
 			ledger,
 			timezone: "Asia/Seoul",
 			threadRef: () => "300000000000000001:100000000000000001",

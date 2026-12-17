@@ -57,20 +57,19 @@ describe("dashboard-snapshot-cache", () => {
 			const cached = cacheSlowCommands(run, () => clock.t);
 			for (const cmd of [
 				["git", "rev-parse"],
-				["/opt/bin/herdr", "agent", "list"],
 				["ssh", "h", "herdr"],
 				["systemctl", "show"],
 			]) {
 				await cached(cmd, { timeoutMs: 1 });
 				await cached(cmd, { timeoutMs: 1 });
 			}
-			expect(calls).toHaveLength(4);
+			expect(calls).toHaveLength(3);
 			await cached(["echo", "a"], { timeoutMs: 1 });
 			await cached(["echo", "a"], { timeoutMs: 1 });
-			expect(calls).toHaveLength(6);
+			expect(calls).toHaveLength(5);
 			clock.t += SLOW_COMMAND_TTL_MS;
 			await cached(["git", "rev-parse"], { timeoutMs: 1 });
-			expect(calls).toHaveLength(7);
+			expect(calls).toHaveLength(6);
 		});
 
 		test("a failed run is reused too, and a different argument runs on its own", async () => {

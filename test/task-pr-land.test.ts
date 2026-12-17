@@ -332,11 +332,7 @@ describe("task-pr-land", () => {
 	});
 
 	/** The resume prompts the worker got for a PR landing sent back to it (a sweep's own reminders are not these). */
-	const prompts = () =>
-		w.herdr
-			.filter((cmd) => cmd[2] === "prompt")
-			.map((cmd) => cmd[4] ?? "")
-			.filter((text) => text.includes("PR 반영을 마치지 못했습니다"));
+	const prompts = () => w.workerPrompts().filter((text) => text.includes("PR 반영을 마치지 못했습니다"));
 
 	/** The worker's next move: a new commit on the same branch and the task reaches review again. */
 	function workerFixes(row: TaskRow, file: string, content?: string): string {
@@ -450,7 +446,7 @@ describe("task-pr-land", () => {
 			expect(outcome).toMatchObject({ state: "rework", reason: expect.stringContaining("충돌") });
 			expect(w.mergeInbounds()).toHaveLength(0);
 			expect(w.transport.calls.some((call) => JSON.stringify(call).includes("🤖 자동 머지"))).toBe(false);
-			expect(w.daemon.store.listInbound()).toHaveLength(0);
+			expect(w.chatInbounds()).toHaveLength(0);
 			const all = [...w.gitCalls, ...w.fake.calls.map((call) => call.argv)];
 			expect(all.some((argv) => argv.includes("rebase"))).toBe(false);
 			expect(all.some((argv) => argv.includes("merge") && argv.includes("origin/main"))).toBe(true);

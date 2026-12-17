@@ -17,7 +17,7 @@ export interface LocalTask {
 	tasks: NonNullable<DispatchToolDeps["tasks"]>;
 }
 
-export function localTask(runtime: TaskRow["runtime"] = "herdr", headless?: TaskMailboxPort): LocalTask {
+export function localTask(runtime: TaskRow["runtime"] = "headless", headless?: TaskMailboxPort): LocalTask {
 	const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
 		timezone: "Asia/Seoul",
 		clock: { now: () => LOCAL_TASK_NOW },

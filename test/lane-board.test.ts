@@ -681,7 +681,7 @@ describe("lane-board", () => {
 			await expect(post?.execute({ text: "x" }, { signal })).rejects.toThrow(PEER_TOOL_DENIED);
 
 			expect(peerTouchedTurnNotice(OWNER_DM)).toContain("게시판 도구(`jabbu_board_post`·`jabbu_board_read`)");
-			expect(buildFloorsPrompt("/secrets", OWNER_DM, false, false, true)).toContain(
+			expect(buildFloorsPrompt("/secrets", OWNER_DM, false, true)).toContain(
 				"게시판 도구(`jabbu_board_post`·`jabbu_board_read`)는 없다",
 			);
 		});

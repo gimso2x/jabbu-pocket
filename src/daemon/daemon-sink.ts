@@ -501,7 +501,7 @@ export class DaemonInbound {
 	/**
 	 * Owner pause/resume of one [TASK] (thread phrase or `jabbu-pocket tasks pause|resume`). A pause marks the ledger first
 	 * (the sweep holds its prompts, stale notice and auto-merge from then on), then sends the worker an Esc and reports
-	 * only what herdr re-read. A resume lifts the sweep hold only; it never prompts the worker. `ok: false` = nothing
+	 * only what the runtime re-read. A resume lifts the sweep hold only; it never prompts the worker. `ok: false` = nothing
 	 * was applied.
 	 */
 	async controlTask(taskId: string, control: "pause" | "resume"): Promise<{ ok: boolean; text: string }> {
@@ -512,7 +512,7 @@ export class DaemonInbound {
 			if (!tasks.isPaused(row)) return { ok: true, text: `${taskId}는 멈춘 상태가 아닙니다.` };
 			const after = tasks.unpauseTask(taskId);
 			if (tasks.isPaused(after)) return { ok: false, text: `⚠️ ${taskId} 재개를 확인하지 못했습니다.` };
-			// A headless task's rows the pause held go in now (a herdr task's worker is never prompted here).
+			// A headless task's rows the pause held go in now (no other worker is prompted here).
 			if (row.runtime === "headless") await taskMailboxPort(this.#ctx).resumePending(taskOriginKey(row.agent));
 			this.#ctx.log.info("task_resumed", { task: taskId });
 			return {

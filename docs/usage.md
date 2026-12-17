@@ -152,7 +152,7 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
   | 파일 | 붙는 곳 |
   | --- | --- |
   | `souls/lane.md` | 작업 레인 시스템 프롬프트(안전 바닥글 뒤) |
-  | `souls/task.md` | `[TASK]` 워커의 첫·재개 프롬프트 본문(로컬 RPC 자식·로컬/원격 herdr·agy 워커 모두, 원격에도 내용이 실림) |
+  | `souls/task.md` | `[TASK]` 워커의 첫·재개 프롬프트 본문(로컬 RPC 자식·원격 ssh-omp·agy 워커 모두, 원격에도 내용이 실림) |
   | `souls/review.md` | 레인·[TASK] 독립 리뷰(`omp -p`) 시스템 프롬프트(리뷰마다 새로 읽음) |
   | `souls/monitor.md` | 모니터 세션. 있으면 기본 `soul.md` 절 대신 붙고 `owner.md`는 그대로 |
 
@@ -164,7 +164,7 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
 - **`omp_spawn_prompt` 로그**: 자식을 띄울 때마다 한 줄. 필드 `origin`, `epoch`, `floors_static`(런타임에 바뀌는 줄을 뺀 바닥글), `floors_dynamic`(들어간 줄 이름: `inlineChannel`·`noLaneChannel`·`onboarding`·`peerTouched`·`peers`·`timezone`), `owner_docs`(오너 문서 부분), `pinned`(고정본 사용 여부), `pin`(`mac`·`owner`·`none`), `prompt`(붙인 전체); 해시는 sha256 앞 16자(원문 없음). 재시작 뒤 `cache_miss reason=child_restart`가 jabbu-pocket 변경 탓인지 omp(스킬 목록·RULES·확장) 탓인지는 같은 오리진 앞뒤 줄을 비교해 가립니다.
 - `owner.md`에는 오너만 있는 채널에 그대로 보여도 되는 내용만 씁니다(피어 봇이 든 세션에도 실려 다른 봇·인용 글이 채널로 옮길 수 있음).
 - **답변 형식 규율**(대화 세션 `discord/*`): 첫 줄은 결론 한 문장, 길이는 질문 무게에 맞추고 끝난 일은 `바뀐 것`·`확인한 것`·`남은 것`만. 근거는 항목 아래 `-# ` 작은 글씨 한 줄, 복사할 명령·ID·전달용 문장은 `copy` 코드 펜스. 15줄을 넘을 분석·긴 표는 파일로 올립니다(호스트 도구가 없으면 `jabbu-pocket upload`).
-  - 결정 요청은 `ask`가 되는 세션이면 `ask` 버튼 카드 하나, 아니면 루트 `tone`(`ok`·`warn`·`danger`)을 넣은 `card` 펜스 결정 카드(제목=질문, `✅ 추천`·`선택지`). herdr를 켜면 위임 접수는 [접수 카드](delegation.md#task-상태-문서)(`맡았습니다`), 위임 결과는 `워커가 한 일`·`내가 한 일`·`오너가 할 일`(없으면 '없음').
+  - 결정 요청은 `ask`가 되는 세션이면 `ask` 버튼 카드 하나, 아니면 루트 `tone`(`ok`·`warn`·`danger`)을 넣은 `card` 펜스 결정 카드(제목=질문, `✅ 추천`·`선택지`).
   - 숫자 비교·추이·요약은 `card` 펜스(답당 3개, 차트 제목 50자·라벨 20자 등 [대화](#대화)의 카드). 링크는 끝에 `[표시명](URL)` 한 줄(`file://` 로컬 링크 금지). 표는 모바일 stacked 목록으로 나가니 셀을 짧게. 모니터·작업 레인·스킬 리뷰 세션에는 안 실립니다(답 모양을 기계가 읽음).
 - 모니터 도구 안내는 오너 DM 세션(Discord)에만, 구조·흐름·비교를 mermaid·SVG·HTML 파일로 만들어 `discord_send_file`로 올리라는 권고는 대화 세션(모니터 제외)에만 실립니다.
 
@@ -249,7 +249,7 @@ omp와의 차이:
 - **자식 교체**: `!new`는 이전 agy 프로세스가 끝나길 기다렸다 새로 띄워 두 프로세스가 같은 세션을 동시에 열지 않게 하고 그때 돌던 턴은 `agy restarted (<사유>)`로 마감됩니다. `!resume`은 agy 세션(`agy-conversation.json`이 있는 대화)에서 "저장된 세션 목록·이어가기를 지원하지 않습니다"로 거절합니다.
 - **세션 교체(로테이션)**: agy 세션은 압축할 수 없어 턴이 끝났을 때 컨텍스트가 창의 70% 이상이면 포인터·자식을 내리고 다음 턴을 새 세션으로 시작합니다(`agy_conversation_rotated`).
 - **설정 오버레이**: `ompConfigOverlay`는 omp RPC 자식(`jabbu_dispatch` 단순 위임·레인 리뷰·omp 모니터)에만 붙고 agy 자식에는 적용되지 않습니다([설정 파일](install.md#5-설정-파일-jabbuconfigjson)).
-- **호스트 도구**: omp 대화와 같은 목록(`discord_send_file`·`jabbu_dispatch`·승인 카드·모니터·레인 등)을 데몬 루프백 MCP 서버로 받습니다(세션을 열 때 ACP `mcpServers`로 엔드포인트와 대화별 1회용 Bearer 토큰을 넘기고 자식이 멈추면 폐기). MCP 등록이 없으면 프롬프트에 "호스트 도구 없음" 한 줄이 들어가고 승인 바닥글은 도구 없는 형태(하기 전에 답으로 묻기)이며, 승인 카드가 없어 하위 에이전트용 바닥글 한 줄(`- 오너가 시키지 않은 push·머지·배포·서비스·데몬 재시작·데이터 삭제·지출(결제·구독·유료 호출)은 하지 않는다…`)이 같이 들어갑니다(워커([TASK]·herdr·원격)도 같은 줄).
+- **호스트 도구**: omp 대화와 같은 목록(`discord_send_file`·`jabbu_dispatch`·승인 카드·모니터·레인 등)을 데몬 루프백 MCP 서버로 받습니다(세션을 열 때 ACP `mcpServers`로 엔드포인트와 대화별 1회용 Bearer 토큰을 넘기고 자식이 멈추면 폐기). MCP 등록이 없으면 프롬프트에 "호스트 도구 없음" 한 줄이 들어가고 승인 바닥글은 도구 없는 형태(하기 전에 답으로 묻기)이며, 승인 카드가 없어 하위 에이전트용 바닥글 한 줄(`- 오너가 시키지 않은 push·머지·배포·서비스·데몬 재시작·데이터 삭제·지출(결제·구독·유료 호출)은 하지 않는다…`)이 같이 들어갑니다(워커([TASK]·원격)도 같은 줄).
 - **미지원**: 위 표의 안 됨 항목(`!compact`는 거절 안내).
 
 ## Discord

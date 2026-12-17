@@ -25,7 +25,7 @@ export interface PoolNodeInfo {
 	host: string;
 	/** Display name of the local node (`dispatchPool.localLabel`); remote nodes have none. */
 	label?: string;
-	runtime: "local" | "herdr" | "ssh-omp";
+	runtime: "local" | "ssh-omp";
 	reachable: boolean;
 	enabled: boolean;
 	weight: number;
@@ -95,13 +95,11 @@ const hmOf = (n: PoolNodeInfo): HostMetricsBodyView => ({
 	...(n.browsers === undefined ? {} : { browsers: n.browsers }),
 });
 
-const isPoolHost = (entry: DispatchHostConfig): boolean => entry.pool?.enabled === true || entry.runtime === "ssh-omp";
-
 /** Whether multi-node pool metrics should be probed and rendered for this config. */
 export function hasPoolView(
 	config: { dispatchPool?: DispatchPoolConfig; dispatchHosts?: Record<string, DispatchHostConfig> } | undefined,
 ): boolean {
-	return config?.dispatchPool !== undefined || Object.values(config?.dispatchHosts ?? {}).some(isPoolHost);
+	return config?.dispatchPool !== undefined || Object.keys(config?.dispatchHosts ?? {}).length > 0;
 }
 
 /** Counts open local `[TASK]` rows from a readonly database handle (0 when unavailable). */
@@ -176,7 +174,7 @@ async function buildLocalNode(
 function toRemotePoolNode(host: string, entry: DispatchHostConfig, probe: RemoteHostProbe): PoolNodeInfo {
 	const node: PoolNodeInfo = {
 		host,
-		runtime: entry.runtime === "ssh-omp" ? "ssh-omp" : "herdr",
+		runtime: "ssh-omp",
 		reachable: probe.reachable,
 		enabled: entry.pool?.enabled ?? false,
 		weight: entry.pool?.weight ?? 0,
@@ -223,7 +221,7 @@ export async function readDispatchPool(
 ): Promise<Section<DispatchPoolInfo>> {
 	// Local workers are fresh per call, from the ledger; remote workers come from the probe.
 	const localWorkers = countLocalActiveTasks(db) + countWorkingLanes(db);
-	const remoteEntries = Object.entries(config.dispatchHosts ?? {}).filter(([, entry]) => isPoolHost(entry));
+	const remoteEntries = Object.entries(config.dispatchHosts ?? {});
 	const cacheKey = `${homeDir}|${JSON.stringify(remoteEntries)}`;
 	const timeoutMs = config.dispatchPool?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
 	const ttlMs = config.dispatchPool?.probeTtlMs ?? POOL_CACHE_TTL_MS;

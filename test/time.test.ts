@@ -209,7 +209,7 @@ describe("timezone-config", () => {
 		});
 
 		test("floors MONITOR line of a persona session", () => {
-			const floors = buildFloorsPrompt("/home/x/.jabbu/secrets", persona, false, false, false, {
+			const floors = buildFloorsPrompt("/home/x/.jabbu/secrets", persona, false, false, {
 				timezone: { name: NY, offset: "-05:00" },
 			});
 			// The static line names the zone; the offset daylight saving moves sits in the dynamic block (I25).

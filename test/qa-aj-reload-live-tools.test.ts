@@ -9,7 +9,6 @@ import { buildPresetTool } from "../src/daemon/daemon-preset-tool";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { createLogger } from "../src/log";
-import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import type { TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger } from "../src/tasks/ledger";
@@ -18,6 +17,7 @@ import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { ROOMY_STATFS } from "./helpers/disk";
+import { fakeMailbox } from "./helpers/local-task";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 // A host tool is built once per omp child, but a config reload can change `recordsRepo` and `presets` afterwards:
@@ -112,15 +112,6 @@ describe("reloaded config reaches host tools built before the reload", () => {
 			headOf: async () => ({ sha: "e".repeat(40), clean: true }),
 			branchDiff: unused,
 		});
-		const run: ProcessRunner = async (cmd) => {
-			if (cmd[2] === "create") {
-				const result = { workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } };
-				return { code: 0, stdout: JSON.stringify({ result }), timedOut: false };
-			}
-			const list = cmd[2] === "list" ? (cmd[1] === "agent" ? { agents: [] } : { workspaces: [] }) : {};
-			return { code: 0, stdout: JSON.stringify({ result: list }), timedOut: false };
-		};
-
 		test("a getter is read per call, so a reload moves the next task's records root", async () => {
 			const ledger = ledgerOf();
 			let recordsRepo: string | undefined = "/rec/one";
@@ -130,8 +121,6 @@ describe("reloaded config reaches host tools built before the reload", () => {
 				ompExecutable: "omp",
 				homeDir: "/home",
 				workspaceDir: "/ws",
-				herdr: {},
-				run,
 				log: { info: () => {}, warn: () => {} },
 				tasks: {
 					ledger,
@@ -143,6 +132,7 @@ describe("reloaded config reaches host tools built before the reload", () => {
 					hostOps,
 					hostLoad: IDLE_HOST_LOAD,
 					diskHeadroom: (path) => diskHeadroom(path, ROOMY_STATFS),
+					headless: fakeMailbox().port,
 					recordsRepo: () => {
 						reads += 1;
 						return recordsRepo;
@@ -171,7 +161,6 @@ describe("reloaded config reaches host tools built before the reload", () => {
 				workspaceDir: join(dir, "ws"),
 				ompExecutable: "omp",
 				timezone: "Asia/Seoul",
-				herdr: {},
 				dispatchHosts: { far: { ssh: "far.invalid" } },
 			};
 			const ctx = {

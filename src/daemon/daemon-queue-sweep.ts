@@ -42,10 +42,6 @@ function taskDepsOf(ctx: DaemonContext, row: QueueRow, threadRef: string): TaskD
 		...(ctx.quotaRefusal === undefined ? {} : { quotaRefusal: ctx.quotaRefusal }),
 		workspaceDir: config.workspaceDir,
 		...(config.dispatchHosts === undefined ? {} : { dispatchHosts: config.dispatchHosts }),
-		...(config.workerOmpArgs === undefined ? {} : { workerOmpArgs: config.workerOmpArgs }),
-		...(config.hostTools?.extraDenyCommands === undefined
-			? {}
-			: { extraDenyCommands: config.hostTools.extraDenyCommands }),
 		secretsDir: join(config.homeDir, "secrets"),
 		soulFiles: soulFilesOf(config.homeDir),
 		contextMap: contextMapFile(config.homeDir),
@@ -71,7 +67,6 @@ async function dispatchRow(
 		workerKind: row.spec.workerKind,
 		task: row.spec.task,
 		force: false,
-		herdrOn: config.herdr !== undefined,
 		hosts: config.dispatchHosts,
 		dispatchPool: config.dispatchPool,
 		laneLand: config.lanes?.land,
@@ -84,7 +79,6 @@ async function dispatchRow(
 		run: undefined,
 		homeDir: config.homeDir,
 		originKey: row.originKey,
-		herdrOffMessage: "herdr가 꺼져 있어 원격·agy 워커를 시작할 수 없습니다",
 		taskDeps: { ...taskDeps, gateBrief: async (brief) => gate(brief) },
 		gateWork: async (text) => gate(text),
 		signal,

@@ -461,7 +461,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 						: `<a href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}" data-conversation="${esc(chain.originKey)}">${esc(chain.title)}</a>`,
 				],
 			])}${chain.discordHref !== "" || chain.originKey !== "" ? `<div class="detail-actions">${chain.discordHref === "" ? "" : `<a class="button" href="${esc(chain.discordHref)}" target="_blank" rel="noopener noreferrer">디스코드에서 보기</a>`}${chain.originKey === "" ? "" : `<a class="button is-ghost" href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}" data-conversation="${esc(chain.originKey)}">대화 보기</a>`}</div>` : ""}${
-				// An open TASK on this machine: its herdr worker's session (a remote one is watched on its host).
+				// An open TASK on this machine: its worker's session (a remote one is watched on its host).
 				step.host === "local" && !step.taskId.includes(":") && step.status !== "done" && step.status !== "cancelled"
 					? terminal([["lanes", "watch", step.taskId]])
 					: ""

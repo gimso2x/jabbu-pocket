@@ -16,7 +16,7 @@ const EXIT_GRACE_MS = 250;
 const TERM_GRACE_MS = 5_000;
 
 const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/; // a head cut never keeps the high half of a split pair
-/** A tail cut never starts on its low half (also the `herdr agent read` tail in `omp.ts`). */
+/** A tail cut never starts on its low half. */
 export const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
 /** "deadline" when an abort reason is a timeout (an `AbortSignal.timeout` deadline), else "caller". */
@@ -136,7 +136,7 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	});
 };
 
-/** One process with a hard timeout: the whole process tree is killed, stdout is capped by the collector. Every external call of the bot passes here (herdr, ssh, task git), so this is where the dispatch audit line is written. */
+/** One process with a hard timeout: the whole process tree is killed, stdout is capped by the collector. Every external call of the bot passes here (ssh, task git), so this is where the dispatch audit line is written. */
 export const realProcessRunner: ProcessRunner = async (cmd, opts) => {
 	const startedAt = Date.now();
 	const result = await spawnProcess(cmd, opts);

@@ -756,7 +756,7 @@ describe("task-land-remote-ff", () => {
 				baseSha: null,
 				docsDir: join(root, "docs"),
 				land: null,
-				runtime: "herdr",
+				runtime: "ssh-omp",
 			},
 			deps: {
 				mode: "auto",

@@ -98,13 +98,6 @@ export const peerTouchedToolsLine = (fileTool: string | undefined): Bilingual =>
 		`A peer bot has written in this conversation: the only jabbu tools now are ${peerTools(fileTool).en}; jabbu_work_start, lane, monitor and lane board tools are gone even if an earlier session notice listed them.`,
 	);
 
-/** Chat surfaces with herdr on (config `herdr`): how a herdr dispatch intake and its results are reported. */
-const HERDR_INTAKE_LINE = koBoth(
-	"- 워커 위임(`jabbu_dispatch`) 접수는 첫 줄 '`<호스트>`에서 `<에이전트>`(<제목>)가 맡았습니다…', 다음 줄 '진행 보기: <링크>', 그 아래 `[목표]`·`[가정]` 두 줄이다(카드가 있으면 생략). 결과는 `워커가 한 일`·`내가 한 일`·`오너가 할 일`로 나눈다(없으면 '없음').",
-	"Dispatch intake: who took it, the progress link, then [목표]/[가정]; results split by actor, the owner's part always present.",
-	"- A worker dispatch (`jabbu_dispatch`) intake report has the first line '`<호스트>`에서 `<에이전트>`(<제목>)가 맡았습니다…' (host, agent, title), the next line '진행 보기: <링크>' (progress link), and below it the two lines `[목표]` (goal) and `[가정]` (assumption). If jabbu already posted the intake card, do not repeat it. When you report a dispatch result, split it into `워커가 한 일` (what the worker did), `내가 한 일` (what I did) and `오너가 할 일` (what the owner must do); write '없음' (none) under `오너가 할 일` when there is nothing.",
-);
-
 /**
  * One-line json-render specs the prompt offers to copy: Fields summary, Table (the card line) and the decision card
  * (the decision line; root `tone`). Each passes `parseCard`.
@@ -157,7 +150,7 @@ const readabilityLine = (hostTools: boolean): Bilingual =>
  * Answer-format discipline for chat sessions (owner DM, channels, threads). Monitor sessions must keep machine-parsed answers (`NO_REPORT` / `[SILENT]` are matched on the exact
  * first/last line) and lane sessions report their own way, so those origins never see this section.
  */
-export const formatSection = (herdr: boolean, askable: boolean, hostTools: boolean, language: PromptLanguage): string =>
+export const formatSection = (askable: boolean, hostTools: boolean, language: PromptLanguage): string =>
 	[
 		heading("## ", "답변 형식", "Answer format"),
 		koBoth(
@@ -175,7 +168,6 @@ export const formatSection = (herdr: boolean, askable: boolean, hostTools: boole
 		readabilityLine(hostTools),
 		COPY_BLOCK_LINE,
 		askable ? ASK_DECISION_LINE : CARD_DECISION_LINE,
-		...(herdr ? [HERDR_INTAKE_LINE] : []),
 		CARD_LINE,
 		DISCORD_LINK_LINE,
 	]
@@ -195,7 +187,7 @@ export const NO_TOOLS_APPROVAL_FLOOR = bi(
 );
 
 /**
- * The action floor of a subagent — a worker ([TASK], herdr, ssh, agy) and a headless child (reviewer, council, `omp -p`
+ * The action floor of a subagent — a worker ([TASK], ssh, agy) and a headless child (reviewer, council, `omp -p`
  * dispatch) — which gets no owner dialog: the four things nobody may do on its own initiative are named, since an
  * unattended run cannot ask the owner first. It stands in for the approval floor's own card there (I26: one wording).
  */

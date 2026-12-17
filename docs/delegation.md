@@ -1,29 +1,22 @@
 # 작업 위임
 [← 사용 설명서](guide.md)
 
-## herdr(선택)
-herdr는 `runtime: "herdr"`(기본) 원격 호스트, `workerOmpArgs`, `workerAgy`(agy 워커)에만 필요합니다. 없어도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp -p`), 로컬 `[TASK]`(데몬 Mailbox의 omp RPC 자식), `runtime: "ssh-omp"` 호스트·`dispatchPool`은 돕니다. herdr로 돌던 `[TASK]`는 끝까지 herdr로 돕니다(행의 `tasks.runtime`).
-
-- 켜기: config에 `"herdr": {}`(PATH의 `herdr`) 또는 `"herdr": {"bin": "/절대경로/herdr"}`. 자동 감지하지 않고, 바꾸면 `reload`가 `restart_required=herdr`를 알리니 재시작합니다. `daemon_ready` 로그가 `herdr=on`/`herdr=off`를 보입니다.
-- 꺼짐: `runtime: "herdr"` 호스트로의 `host` 위임은 오류이고, `workerAgy`를 못 넣으니 `worker: "agy"` 요청은 omp 등급 워커로 뜹니다. 기동 때 herdr로 돌던 `working`·`blocked` 작업이 있으면 `tasks_orphaned count=N` 경고를 한 번 남기고 그 행은 건드리지 않습니다(`jabbu-pocket tasks` list·close는 그대로).
-- `herdr` 없이 `workerOmpArgs`·`workerAgy`, 비어 있는 `dispatchHosts`, `ssh-omp`가 아닌 호스트가 섞인 `dispatchHosts`를 넣으면 `config_invalid field=herdr`입니다(`ssh-omp` 호스트만이면 통과). `herdr.bin`은 절대경로여야 하고 `bin` 말고 다른 키는 거부됩니다.
-
 ## `jabbu_dispatch`
-채팅 세션의 host tool `jabbu_dispatch(task, mode?, name?, host?, cwd?, taskSpec?, force?, enqueueOnFull?)`(레인·모니터 세션엔 없음). `host`는 herdr가 켜졌거나 `ssh-omp` 호스트가 설정됐을 때 `dispatchHosts` 키 또는 `auto`·`local`.
+채팅 세션의 host tool `jabbu_dispatch(task, mode?, name?, host?, cwd?, taskSpec?, force?, enqueueOnFull?)`(레인·모니터 세션엔 없음). `host`는 `ssh-omp` 호스트가 설정됐을 때 `dispatchHosts` 키 또는 `auto`·`local`.
 
 - `mode`는 `simple`·`worker` 둘입니다. `mode=simple`(기본): `omp -p` 한 번, 최종 출력만 반환(10분 상한, 출력 8천자). `mode`를 생략해도 `name`·`cwd`가 있으면 worker로 보고, 명시한 `mode=simple`에 `name`·`cwd`·`taskSpec`·`host`(`local` 제외)를 같이 주면 오류입니다.
 - `mode=worker`: 여러 단계·하루 넘는 작업. 답은 채팅에 가지 않고 카드·알림만 올라옵니다.
   - `taskSpec`을 채우면 [TASK] 등록(재개 포함). `name`(`t-YYYYMMDD-NN`)만 주면 진행 조회, `name`+`task`는 후속 지시입니다.
-  - `taskSpec` 없는 로컬 시작은 오류입니다(`host`를 주면 원격 herdr 자유 형식 시작은 됨).
-  - 로컬 [TASK]는(`taskSpec`에 `host` 없음) herdr 없이 데몬이 Mailbox origin `jabbu/task/<에이전트>`의 omp RPC 자식으로 돌리며 레인처럼 재시작 뒤 이어 돕니다.
-- `host`(예: `host=wsl`·`host=auto`·`host=local`): `dispatchHosts` 호스트에서 ssh로 띄웁니다. `runtime: "ssh-omp"`는 원격 `omp`, 기본 `"herdr"`는 원격 herdr. `auto`는 `taskSpec` 신규 등록에서만 쓸 수 있고(재개엔 오류, 원래 호스트에서 이어 감) `dispatchPool` 정책으로 로컬·원격 여유 자원을 비교합니다. `local`은 `taskSpec`이 없으면 `host`를 안 준 것과 같습니다.
-  - 원격 인자(herdr 경로·cwd·지시문)는 하나씩 작은따옴표로 감싸 보냅니다. cwd는 정확히 `~`만 원격 홈으로 풀리고 `~/…`는 글자 그대로이니 절대경로를 줍니다.
+  - `taskSpec` 없는 로컬 시작은 오류입니다(`host`를 주면 원격 자유 형식 시작은 됨).
+  - 로컬 [TASK]는(`taskSpec`에 `host` 없음) 데몬이 Mailbox origin `jabbu/task/<에이전트>`의 omp RPC 자식으로 돌리며 레인처럼 재시작 뒤 이어 돕니다.
+- `host`(예: `host=wsl`·`host=auto`·`host=local`): `dispatchHosts` 호스트에서 ssh로 띄웁니다. `runtime`은 `"ssh-omp"`(원격 `omp`)뿐이고 생략하면 같은 값입니다. `auto`는 `taskSpec` 신규 등록에서만 쓸 수 있고(재개엔 오류, 원래 호스트에서 이어 감) `dispatchPool` 정책으로 로컬·원격 여유 자원을 비교합니다. `local`은 `taskSpec`이 없으면 `host`를 안 준 것과 같습니다.
+  - 원격 인자(cwd·지시문)는 하나씩 작은따옴표로 감싸 보냅니다. cwd는 정확히 `~`만 원격 홈으로 풀리고 `~/…`는 글자 그대로이니 절대경로를 줍니다.
   - 새 원격 시작 전에 `cwd`(없으면 호스트 `workDir`, 그것도 없으면 `~`)를 호스트에서 `realpath`로 확인합니다(후속·읽기는 점검 없음). 없거나 파일이면 `시작 거부: <호스트> <사유>`이며 `$HOME`으로 대신하지 않습니다. 통과하면 호스트가 돌려준 실제 경로에서 시작하고(비밀 디렉터리 규칙 재적용) 결과의 `cwd`도 그 경로입니다.
 - `force: true`: `taskSpec` 신규 등록이 `시작 거부: 호스트 여유`(메모리·디스크)나 프로바이더 쿼터 보류로 거부된 뒤 오너가 강행을 명시했을 때만 줍니다. 오너 승인 카드를 거치고 거부·시간 초과면 시작하지 않습니다.
 - **동결**: `jabbu-pocket freeze` 중에는 "동결 중" 오류([동결(킬스위치)](operations.md#동결킬스위치)).
 
 #### 감사 로그와 외부 호출 타임아웃
-데몬의 외부 호출(원격 ssh, 로컬 herdr·git·`omp -p`, tasks 스윕의 원격 읽기)은 `realProcessRunner` 한 지점에서 `~/.jabbu/logs/dispatch-audit.jsonl`에 남습니다(0600, 5MB×최대 4개 회전).
+데몬의 외부 호출(원격 ssh, 로컬 git·`omp -p`, tasks 스윕의 원격 읽기)은 `realProcessRunner` 한 지점에서 `~/.jabbu/logs/dispatch-audit.jsonl`에 남습니다(0600, 5MB×최대 4개 회전).
 - 필드: `ts`, `host`(로컬이면 `local`), `argv0`, `cmd`(마스킹 후 300자), `cmdSha256`(마스킹 전체 명령 해시 앞 16자), `rc`(타임아웃 `null`), `ms`, `timedOut`, `origin`(`jabbu_dispatch` 호출일 때).
 - 기록 실패는 호출을 막지 않고 `dispatch_audit_write_failed`를 한 번 남깁니다. 데몬에서만 켜져 CLI의 `jabbu-pocket backup`·`tasks` ssh/scp는 안 남습니다.
 - 타임아웃·중단으로 프로세스 그룹을 죽이면 `setsid`로 빠진 자식이 파이프를 쥐어도 그 프로세스가 끝나거나 2초 뒤 결과(`timedOut`)를 냅니다. 그래서 레인 `[check:]` 하나가 공용 검사 슬롯을 붙잡지 않습니다.
@@ -85,7 +78,7 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `workerOmpArgs`, `workerAg
 
 #### 카드와 머지 버튼
 위 문구는 알림 미리보기·현황판·로그의 `text`이고 Discord에는 같은 알림이 embed 카드로 보입니다.
-- 카드: 접수 `🚀 접수 · <제목>`, 도달 `🔍 머지 대기 · <제목>`(수락기준 n/m·재실행 검사 p/q·브랜치·워커·요약·경고·오너 멘션), 막힘 `🚧 막힘 · <제목>`, 리뷰 대기 `⏳ 리뷰 대기 · <제목>`, 에이전트 없음 `👻`·워커 대기 `⏸`·nudge 상한 `🔁`. 머지 대기·리뷰 대기 카드에는 `머지` 버튼(primary)과 `머지 = close → ff merge → push → 정리 · 재시작은 포함 안 됨` 줄이 붙습니다.
+- 카드: 접수 `🚀 접수 · <제목>`, 도달 `🔍 머지 대기 · <제목>`(수락기준 n/m·재실행 검사 p/q·브랜치·워커·요약·경고·오너 멘션), 막힘 `🚧 막힘 · <제목>`, 리뷰 대기 `⏳ 리뷰 대기 · <제목>`, 에이전트 없음 `👻`·nudge 상한 `🔁`. 머지 대기·리뷰 대기 카드에는 `머지` 버튼(primary)과 `머지 = close → ff merge → push → 정리 · 재시작은 포함 안 됨` 줄이 붙습니다.
 - `머지` 버튼은 스레드에 "머지해"라고 답한 것과 같습니다. `🔘 머지 (버튼)` 글과 오너 글 `머지해`가 들어가 세션이 오너 승인 규칙대로 close·머지·push하고(새 권한 없음) 카드는 `▶ 머지 요청됨 · HH:MM`이 됩니다. 재클릭 `task_merge_ignored reason=duplicate`, review가 아니거나 없는 작업 `task_merge_ignored`+카드에 이유, 스레드에 못 넣으면 `task_merge_inject_rejected`+`⚠️ 머지 요청을 넣지 못함 — 스레드에 "머지해"라고 답해 주세요`. 오너가 아닌 클릭은 거부됩니다.
 - **`추천대로` 버튼**: `recommend`가 있는 막힘 카드에만 붙고(`추천대로 = 위 추천 그대로 진행 · 다른 결정은 이 스레드에 답장`), 누르면 "추천대로"라고 답한 것과 같습니다. `🔘 추천대로 (버튼)` 글과 오너 글 `추천대로 (추천: <카드의 추천 300자>)`가 들어가고 카드는 `▶ 추천대로 진행 요청됨 · HH:MM — 추천: <120자>`가 됩니다. 재클릭 `task_recommend_ignored reason=duplicate`, 막힘 아님·없는 작업 `task_recommend_ignored`+`이미 처리됐거나 막힌 상태가 아님 (…)`, 못 넣음 `task_recommend_inject_rejected`+`⚠️ 추천을 넣지 못함 — 스레드에 "추천대로"라고 답해 주세요`.
 
@@ -93,20 +86,16 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `workerOmpArgs`, `workerAg
 
 #### 막힘과 재도전
 막히면 에이전트가 PROGRESS.md에 `status: blocked`·`blocked_reason`·`question`·`recommend`·`impact`를 적고, 스윕이 `🚧 멈춤 · <제목> — 결정이 필요합니다.`(오너 멘션, `*사유*`·`*질문*`·`*추천*`·`*영향*`·`*지금 단계*`)로 올립니다.
-- **재도전**: 처음 blocked를 보면 카드 전에 워커에게 "다른 접근을 한 번 더 시도하고 그래도 막히면 시도한 2가지를 `blocked_reason`에 적어라"를 보냅니다(막힘마다 1회, 등록·마지막 재개 뒤 3회까지). 그 뒤에도 막혀 있으면 카드가 올라가며 `*사유*` 끝에 `(재도전 1회 뒤)`가 붙고, 재도전 중 `status: working`으로 돌리면 카드는 없습니다. 카드 시점은 워커가 PROGRESS를 고치고 herdr에서 멈췄을 때, herdr가 쉬는·대기·사라짐 상태일 때, 30분 지난 첫 스윕 중 하나라 최대 30분(+스윕 1분, 원격 5분) 늦을 수 있습니다.
+- **재도전**: 처음 blocked를 보면 카드 전에 워커에게 "다른 접근을 한 번 더 시도하고 그래도 막히면 시도한 2가지를 `blocked_reason`에 적어라"를 보냅니다(막힘마다 1회, 등록·마지막 재개 뒤 3회까지). 그 뒤에도 막혀 있으면 카드가 올라가며 `*사유*` 끝에 `(재도전 1회 뒤)`가 붙고, 재도전 중 `status: working`으로 돌리면 카드는 없습니다. 카드 시점은 워커가 PROGRESS를 고치고 멈췄을 때, 에이전트가 쉬는·대기·사라짐 상태일 때, 30분 지난 첫 스윕 중 하나라 최대 30분(+스윕 1분, 원격 5분) 늦을 수 있습니다.
 - 재도전 없이 바로 카드: 오너 몫인 막힘(승인·자격증명·실계정·오너만 정할 범위, 워커가 `needs_owner: yes`), 동결·멈춤 중 TASK, 재도전 전송 실패, 재개 구간 3회를 다 쓴 막힘.
 - 막힌 TASK의 `[check: …]`가 모두 통과하면 워커에게 "검사 통과"를 보냅니다. 동결·멈춤 중엔 보내지도 기록하지도 않고(`checks pass while blocked, held (frozen|paused)`) 해제 뒤 첫 스윕에서 같은 HEAD로 한 번 보냅니다.
 
 #### 알림·리마인더·재촉
-- 키당 한 번 알림: spec 변경 경고, 갱신 30분 넘으면 에이전트 리마인더(30분에 한 번), herdr가 `working`으로 보는 워커가 45분 넘게 갱신이 없으면 화면 끝을 붙인 스레드 알림, 2시간 넘으면 스레드 알림, 상태 문서를 처음 못 읽은 때부터 15분 넘게 못 읽으면 읽기 실패 알림.
-- 리마인더는 herdr 상태가 `working`·`blocked`면 미뤘다가(`task_remind_deferred`) 쉬는 상태가 된 첫 스윕에 보내고, 상태를 못 묻거나 `unknown`이면 그대로 보냅니다.
-- 에이전트가 턴을 끝내(`idle`·`done`) 미도달이면 30분을 안 기다리고 다음 스윕에 재촉합니다. 재촉·30분 리마인더에는 미충족 이유 목록(앞 8개, 줄마다 200자)이 붙고, 같은 이유 묶음은 한 번만, 한 스윕에 에이전트로 가는 프롬프트는 최대 1회입니다.
-- 재촉은 등록(또는 마지막 재개) 뒤 4회까지입니다. 5번째부터 `⚠️ nudge 상한`(오너 멘션, 남은 조건)을 재개 전까지 한 번, 동결 중에도 올립니다. `taskSpec:{id}` 재개로 다시 4회를 세며 30분 리마인더는 그대로입니다. herdr에 에이전트가 없으면 `👻 에이전트 없음`(오너 멘션, 재개 안내)을 한 번, 재개 뒤 다시 사라지면 한 번 더.
-- `review`로 24시간이 지나면 `🔍 리뷰 대기 <N>시간`(오너 멘션, 머지·취소 안내)을 24시간마다 한 번, 동결 중에도 올립니다. review 작업은 재판정·herdr 조회를 안 합니다. PROGRESS `updated`가 미래면 지금 시각으로 보고 `task_updated_future` 경고를 남깁니다.
-- **워커 대기 알림**(herdr): herdr가 에이전트를 `blocked`(질문·승인 창 대기, 오류 정지)로 보면 다음 스윕(최대 1분)에 `⚠️ 워커 대기 · <제목>`(오너 멘션, 화면 끝 12줄 코드 펜스·비밀값 가림·못 읽으면 `읽지 못함`)을 한 번 올립니다. 대기 중인 에이전트는 새 프롬프트를 거부하므로(`agent_blocked`) herdr 화면에서 직접 답합니다. 같은 대기에는 반복하지 않고 `working`·`idle` 등을 거쳐 다시 대기하면 한 번 더 올립니다. 상태를 못 묻은 스윕은 대기 종료로 안 보고, 동결 중에도 올라가며, 재시작하면 한 번 더 올라올 수 있습니다.
-- **전달 확인**(herdr; headless는 Mailbox에 바로 넣음): 후속 지시·재개·리마인더는 `herdr agent prompt --wait --until working --until blocked --timeout 15000`으로 보냅니다.
-  - 시작이 관측되지 않으면(`agent_prompt_stalled`·`timeout`) 후속 지시는 "전달은 했지만 작업 시작이 확인되지 않았습니다(<코드>)", 재개는 "(시작 확인 안 됨)"으로 알리고 스윕 리마인더는 보낸 것으로 쳐 30분 안에 다시 안 보냅니다(`task_remind_unconfirmed`).
-  - `--wait`를 모르는 옛 herdr에는 플래그 없이 한 번 더 보내고, 로컬 시작에서 `agent start`가 실패하면 그 시작이 만든 워크스페이스를 닫습니다.
+- 키당 한 번 알림: spec 변경 경고, 갱신 30분 넘으면 에이전트 리마인더(30분에 한 번), 2시간 넘으면 스레드 알림, 상태 문서를 처음 못 읽은 때부터 15분 넘게 못 읽으면 읽기 실패 알림.
+- 리마인더는 에이전트가 `working`이거나 오너에게 묻는 질문이 열려 있으면 미뤘다가(`task_remind_deferred`) 쉬는 상태가 된 첫 스윕에 보내고, 상태를 못 물으면 그대로 보냅니다.
+- 에이전트가 턴을 끝내(`idle`) 미도달이면 30분을 안 기다리고 다음 스윕에 재촉합니다. 재촉·30분 리마인더에는 미충족 이유 목록(앞 8개, 줄마다 200자)이 붙고, 같은 이유 묶음은 한 번만, 한 스윕에 에이전트로 가는 프롬프트는 최대 1회입니다.
+- 재촉은 등록(또는 마지막 재개) 뒤 4회까지입니다. 5번째부터 `⚠️ nudge 상한`(오너 멘션, 남은 조건)을 재개 전까지 한 번, 동결 중에도 올립니다. `taskSpec:{id}` 재개로 다시 4회를 세며 30분 리마인더는 그대로입니다. 에이전트가 없으면(데몬 Mailbox·원격 ssh-omp) `👻 에이전트 없음`(오너 멘션, 재개 안내)을 한 번, 재개 뒤 다시 사라지면 한 번 더.
+- `review`로 24시간이 지나면 `🔍 리뷰 대기 <N>시간`(오너 멘션, 머지·취소 안내)을 24시간마다 한 번, 동결 중에도 올립니다. review 작업은 재판정·상태 조회를 안 합니다. PROGRESS `updated`가 미래면 지금 시각으로 보고 `task_updated_future` 경고를 남깁니다.
 
 #### 재개 점검과 재개 이해
 - **재개 점검**: `taskSpec:{id}` 재개 때 PROGRESS.md와 워크트리 git을 대조해 `재개 전 점검: …. 저장소 상태를 믿고 PROGRESS.md를 먼저 고친 뒤 잇는다.`로 프롬프트·도구 결과에 싣습니다: PROGRESS.md 마지막 커밋 뒤 쌓인 코드 커밋(`docs/tasks/` 밖), 빈 `next`, 단계 목록에 없는 `current`, 증거 없는 완료 단계(5개까지, 나머지 `외 N개`). 미커밋 변경은 지시 없는 `참고: ….`(`task_resume_check` 로그). 못 읽어도 재개는 막지 않고 `점검 읽기 실패: <오류>`.
@@ -164,13 +153,13 @@ jabbu-pocket tasks queue resume                      # 서킷 브레이커를 �
 - 바뀐 파일이 보호 구역(`src/tasks/protected-paths.ts`, [설계 코어 §4](architecture.md#4-보호-구역))에 닿으면 등록 위험등급이 그 경로 하한(L3·L4) 이상이어야 하고(`보호 구역 변경: 등록 위험 L2 < 경로 하한 L3`), PROGRESS.md 단계가 모두 완료여야 합니다.
 - 무결성 경고와 "같은 커밋 증거" 경고가 없고, 봇이 동결(`jabbu-pocket freeze`) 상태가 아님.
 
-못 채우면 `머지` 버튼 카드에 `자동 머지 안 함: <이유>`, 자동 투입이 실패하면 `⚠️ 자동 머지를 시작하지 못해 직접 정해 주세요.`가 붙습니다. `jabbu-pocket reload`로 바로 켜고 끕니다([재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)). `herdr` 없이도 씁니다.
+못 채우면 `머지` 버튼 카드에 `자동 머지 안 함: <이유>`, 자동 투입이 실패하면 `⚠️ 자동 머지를 시작하지 못해 직접 정해 주세요.`가 붙습니다. `jabbu-pocket reload`로 바로 켜고 끕니다([재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)).
 
 #### `[check:]` 재실행 검사
 수락기준 끝의 `[check: …]`이며 명령은 JSON argv입니다. `[check: command ["bun","run","check"]]`는 받고 `[check: bun run check]`는 TASK 등록 때 거부됩니다. 화면·시각 산출물은 `[check: file <캡처 경로>]`나 `[check: command ["bun","run","ui-smoke"]]`를 붙여 호스트가 캡처 증거를 직접 확인하게 합니다. 작업 레인의 `acceptance`도 같은 형식입니다.
 
 #### 코어 반영 절차
-로컬 `[TASK]`(자동 머지와 `머지` 버튼)는 코어가 모델 없이 반영합니다: ① 기준 브랜치가 앞서면 task worktree에서 rebase ② outcome.md·PROGRESS.md의 옛 증거 해시를 patch-id로 짝지어 바꾼 커밋 추가 ③ 끝을 SHA로 고정해 재판정(재실행 검사·무결성) ④ 레인과 같은 lander로 ff 머지·push·worktree/브랜치·워커(herdr 행이면 워크스페이스) 정리·`done`(actor `core-land`). push 거부 시 머지·`done`은 두고 "손으로 push" 경고 카드만 올립니다.
+로컬 `[TASK]`(자동 머지와 `머지` 버튼)는 코어가 모델 없이 반영합니다: ① 기준 브랜치가 앞서면 task worktree에서 rebase ② outcome.md·PROGRESS.md의 옛 증거 해시를 patch-id로 짝지어 바꾼 커밋 추가 ③ 끝을 SHA로 고정해 재판정(재실행 검사·무결성) ④ 레인과 같은 lander로 ff 머지·push·worktree/브랜치·워커 정리·`done`(actor `core-land`). push 거부 시 머지·`done`은 두고 "손으로 push" 경고 카드만 올립니다.
 
 #### 모델 턴으로 넘기는 경우(handoff)
 판단이 필요하면 봇이 스레드에 "머지해"를 넣어 모델 턴으로 넘깁니다: rebase 충돌, 짝 없는 증거 해시, rebase 뒤 변경 유실, worktree의 커밋 안 된 변경(추적 안 된 파일 포함), 재판정 문제·무결성 경고·판정 오류, 검증 뒤 브랜치 이동, 저장소가 이 머신의 복제본에 매핑되지 않은 원격 호스트 `[TASK]`, 실제 라이브 체크아웃일 수 있는 `origin`(`host:path`인데 `.git`으로 끝나지 않는 원격, 또는 `receive.denyCurrentBranch`가 `ignore`·`updateInstead`인 로컬 체크아웃; 평범한 로컬 경로·bare 저장소는 해당 없음).
@@ -254,7 +243,7 @@ jabbu-pocket tasks queue resume                      # 서킷 브레이커를 �
 - 다른 오리진의 불확실 행은 영향 없고 멈춤(paused) 보류(`lane_send_held_paused`)가 앞섭니다.
 
 #### 레인 관찰·넘겨받기 CLI
-- **지켜보기**: `jabbu-pocket lanes watch <레인 ID|origin> [--lines N]`은 omp 세션을 읽기 전용으로 따라갑니다(사용자 글·답 글·도구 호출 한 줄씩 최근 N개, 기본 10, 새 항목 이어 붙임, Ctrl-C로 멈춤; 돌고 있으면 그 세션 파일, 아니면 다음에 이어 갈 파일). `jabbu-pocket lanes watch <T-YYYYMMDD-NN>`은 로컬 herdr `[TASK]` 워커(그 worktree의 가장 새 omp 세션)에 같은 일을 합니다.
+- **지켜보기**: `jabbu-pocket lanes watch <레인 ID|origin> [--lines N]`은 omp 세션을 읽기 전용으로 따라갑니다(사용자 글·답 글·도구 호출 한 줄씩 최근 N개, 기본 10, 새 항목 이어 붙임, Ctrl-C로 멈춤; 돌고 있으면 그 세션 파일, 아니면 다음에 이어 갈 파일). `jabbu-pocket lanes watch <T-YYYYMMDD-NN>`은 로컬 `[TASK]` 워커(그 worktree의 가장 새 omp 세션)에 같은 일을 합니다.
 - **하위 에이전트**: `jabbu-pocket lanes agents <레인 ID|origin>`은 세션 파일 옆 `<세션 이름>/`의 하위 에이전트 트랜스크립트를 이름·마지막 기록 시각·크기로 최신순 표시(파일만 읽음, 데몬 불필요).
 - **넘겨받기**: `jabbu-pocket lanes attach <레인 ID> [--wait] [--keep-paused]`. 데몬이 그 레인의 턴(`--wait`: 끝날 때까지 기다림)과 omp 자식을 멈추면 `omp --resume`이 worktree에서 같은 세션 파일을 엽니다. omp를 끝내면 레인을 돌려주고 이어 갑니다(`--keep-paused`: 멈춘 채). 그동안 스레드 메시지는 기다리고, 데몬이 돌고 있어야 하며, 이 프로세스가 죽으면 데몬이 1분 안에 되찾습니다.
 

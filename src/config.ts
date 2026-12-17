@@ -22,7 +22,6 @@ import {
 	type DispatchPoolConfig,
 	dispatchHostsOf,
 	dispatchPoolOf,
-	herdrOf,
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
 import { parseLaneForumId } from "./config-lane-forum";
@@ -30,7 +29,7 @@ import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief"
 import { type PeerBotConfig, parsePeerBots } from "./config-peer-bots";
 import { type PresetConfig, presetsOf } from "./config-presets";
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
-import { HERDR_BOARD_REMOVED, SLACK_KEYS } from "./config-removed-keys";
+import { HERDR_BOARD_REMOVED, HERDR_RUNTIME_REMOVED, SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
 import {
 	asRecord,
@@ -205,15 +204,13 @@ export interface JabbuConfig {
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
 	council?: CouncilConfig;
-	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
-	herdr?: { bin?: string };
-	/** Extra arguments for the local herdr worker omp (`herdr agent start … -- <args>`), e.g. `["--prewalk"]`. Not applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`). */
+	/** Extra arguments for the local headless worker omp, e.g. `["--prewalk"]`. Not applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`). */
 	workerOmpArgs?: string[];
 	/** The agy (Antigravity CLI) [TASK] worker trial (`taskSpec.worker: "agy"`): `model` is the agy model id, `args` extra agy arguments after the bot's own. Absent → `worker: "agy"` runs on omp instead. */
 	workerAgy?: WorkerAgyConfig;
 	/** 3-node auto-dispatch pool policy (`defaultAuto`, `probeTimeoutMs`, `probeTtlMs`, `localPenalty`, offload flags). */
 	dispatchPool?: DispatchPoolConfig;
-	/** Remote dispatch targets for `jabbu_dispatch host=…`: herdr runs on that host over ssh. Needs `herdr`. `ompArgs`: extra arguments for that host's herdr worker omp, resolved by that host's omp settings. */
+	/** Remote dispatch targets for `jabbu_dispatch host=…`: the worker omp runs on that host over ssh (`runtime: "ssh-omp"`, the default). `ompArgs`: extra arguments for that host's worker omp, resolved by that host's omp settings. */
 	dispatchHosts?: Record<string, DispatchHostConfig>;
 	/** Records checkout (absolute): [TASK] records go to its `docs/tasks/<id>` (remote: the host's plain `recordsDir`). */
 	recordsRepo?: string;
@@ -222,8 +219,7 @@ export interface JabbuConfig {
 	 * repository shares its git common directory with one of `repos` (absolute, trailing slash dropped), whose risk is
 	 * at most `maxRisk` (default L2), and whose outcome stands on at least one passing re-run check without warnings
 	 * is merged without a question — a task gets "머지해" from the bot, a lane is landed by the core
-	 * (`src/lanes/land.ts`). Unset → every reached task and closed lane waits for the owner. Works without `herdr`
-	 * (lanes); the [TASK] sweep itself only runs with it. `review` (lanes, and [TASK]s in the `confident` band): before an auto-merge a fresh read-only
+	 * (`src/lanes/land.ts`). Unset → every reached task and closed lane waits for the owner. `review` (lanes, and [TASK]s in the `confident` band): before an auto-merge a fresh read-only
 	 * `omp -p --model <model>` reviews the claim commit's diff against the lane's spec, and only its `CLEAR` receipt
 	 * for that commit lets the lane merge unasked (`timeoutMs` default 600000, at most 1800000). Unset → no review.
 	 * `review.confident` (`{ maxRisk, minConfidence }`): a lane whose explicit risk is above `maxRisk` and at most
@@ -683,6 +679,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (root.runtime !== undefined) invalid(configPath, "runtime (제거된 에이전트 런타임 설정: agent는 omp·agy만)");
 	// herdr 에이전트 보드 키도 제거됨: 조용히 무시하지 않고 거부한다(I12).
 	if (root.herdrBoard !== undefined) invalid(configPath, `herdrBoard (${HERDR_BOARD_REMOVED})`);
+	// herdr 워커 런타임 키도 제거됨(I12).
+	if (root.herdr !== undefined) invalid(configPath, `herdr (${HERDR_RUNTIME_REMOVED})`);
 	const warnings: ConfigWarning[] = [];
 	for (const key of Object.keys(root)) {
 		if (key === "routines") warnings.push({ field: key, reason: "config_key_ignored" });
@@ -915,8 +913,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		};
 	}
 
-	const herdr = herdrOf(configPath, root.herdr, dispatchHosts, workerOmpArgs, workerAgy);
-
 	const restartNotice = optionalBool(configPath, root, "restartNotice");
 	const recallEnabled = optionalBool(configPath, root, "recallEnabled");
 	const releaseNotice = optionalBool(configPath, root, "releaseNotice");
@@ -1075,7 +1071,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		const dash = dashboard as NonNullable<JabbuConfig["dashboard"]>;
 		config.dashboard = dashboardUsageLimits === undefined ? dash : { ...dash, usageLimits: dashboardUsageLimits };
 	}
-	if (herdr !== undefined) config.herdr = herdr;
 	if (dispatchPool !== undefined) config.dispatchPool = dispatchPool;
 	if (dispatchHosts !== undefined) config.dispatchHosts = dispatchHosts;
 	if (presets !== undefined) config.presets = presets;

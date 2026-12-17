@@ -74,19 +74,13 @@ export function turnOf(entry: InboxEntry): Turn {
 	}
 	const pane = worker?.ok ? worker.status : undefined;
 	const fail =
-		open?.error ??
-		(worker !== undefined && !worker.ok && worker.error !== "herdr is not configured"
-			? worker.error
-			: pane === "gone"
-				? "워커 사라짐"
-				: undefined);
+		open?.error ?? (worker !== undefined && !worker.ok ? worker.error : pane === "gone" ? "워커 사라짐" : undefined);
 	if (fail !== undefined) return turn("mine", "확인 필요", fail);
 	if (open?.judge === "diff") return turn("mine", "판정 막힘", "변경이 커서 무결성 판정 불가 · 커밋 단위 확인 필요");
 	if (open?.judge === "nudgecap") return turn("mine", "판정 막힘", "고칠 수 없는 미충족이 반복돼 재시도 한도 도달");
 	const asked = open?.status === "blocked" ? open.decision?.question : "";
 	if (asked) return turn("mine", "질문", open?.progress?.blockedReason || "답을 기다림", asked);
-	const paneStuck = pane !== undefined && !["working", "idle", "done"].includes(pane);
-	if (open?.status === "blocked" || (open !== undefined && paneStuck)) {
+	if (open?.status === "blocked") {
 		return turn("mine", "막힘", open?.progress?.blockedReason || "에이전트 입력 대기");
 	}
 	if (open?.status === "review") {
