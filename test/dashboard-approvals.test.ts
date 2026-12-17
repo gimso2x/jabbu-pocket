@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { ApprovalInfo } from "../src/dashboard/snapshot-approvals";
-import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { openSeeded } from "./helpers/dashboard-db";
+import { anchorRow, textOf } from "./helpers/dashboard-html";
+import { useDashboardServers } from "./helpers/dashboard-server";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 afterEach(closeReadDbs);
 
@@ -24,6 +26,7 @@ const FULL_SUMMARY =
 	"T-20261102-04 워크트리와 브랜치를 정리합니다. 리뷰가 끝난 TASK라 /home/user/work/jabbu-t-20261102-04 워크트리와 task/T-20261102-04 브랜치를 지웁니다.";
 const LONG_SUMMARY = `원격 저장소 ${"가나다라마".repeat(40)} 강제 push`;
 
+const serve = useDashboardServers();
 let home: TestHome;
 let dbPath: string;
 
@@ -33,26 +36,17 @@ beforeEach(() => {
 });
 afterEach(() => home.remove());
 
-function deps(): SnapshotDeps {
-	return {
+const deps = (): SnapshotDeps =>
+	stubSnapshotDeps({
 		homeDir: home.dir,
 		repoDir: home.dir,
-		timezone: "Asia/Seoul",
-		config: undefined,
 		now: () => NOW,
-		callDaemon: async () => Promise.reject(new Error("no daemon")),
 		run: async () => ({ code: 0, stdout: "", timedOut: false }),
-		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: () => {
-			throw new Error("no host ops");
-		},
-	};
-}
+	});
 
 /** Four pending rows: full detail and links, a broken row, a bare channel row and a lane row. */
 function seed(): void {
-	openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-	const db = new Database(dbPath, { strict: true });
+	const db = openSeeded(dbPath, NOW);
 	const insert = db.query(
 		`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, origin_key, detail_json, card_url, origin_url)
 		 VALUES (?, 'C0123456789', ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
@@ -103,6 +97,10 @@ function approvalsOf(snapshot: DashboardSnapshot): ApprovalInfo[] {
 	if (!snapshot.approvals.ok) throw new Error(`approvals failed: ${snapshot.approvals.error}`);
 	return snapshot.approvals.items;
 }
+
+/** The list row of one approval, looked up in the rows part of the approvals view. */
+const approvalRow = (html: string) => (id: string) =>
+	anchorRow(html.slice(html.indexOf('<div class="rows">')), id, "data-item");
 
 const byId = (items: ApprovalInfo[], id: string): ApprovalInfo => {
 	const item = items.find((candidate) => candidate.approvalId === id);
@@ -181,31 +179,25 @@ describe("dashboard approvals", () => {
 			[FULL, NOW - MINUTE, NOW + 3 * MINUTE],
 		);
 		db.close();
-		const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot: () => buildSnapshot(deps()) });
-		try {
-			const response = await fetch(`http://127.0.0.1:${server.port}/api/snapshot`);
-			expect(response.status).toBe(200);
-			const snapshot = (await response.json()) as DashboardSnapshot;
-			expect(snapshot.approvals.ok).toBe(true);
-			expect(approvalsOf(snapshot)).toEqual([
-				expect.objectContaining({
-					approvalId: FULL,
-					title: "push to main",
-					detail: null,
-					cardUrl: null,
-					originUrl: null,
-					remainingMs: 3 * MINUTE,
-					originLabel: "DM",
-				}),
-			]);
-		} finally {
-			server.stop(true);
-		}
+		const response = await fetch(`${serve({ snapshot: () => buildSnapshot(deps()) }).base}/api/snapshot`);
+		expect(response.status).toBe(200);
+		const snapshot = (await response.json()) as DashboardSnapshot;
+		expect(snapshot.approvals.ok).toBe(true);
+		expect(approvalsOf(snapshot)).toEqual([
+			expect.objectContaining({
+				approvalId: FULL,
+				title: "push to main",
+				detail: null,
+				cardUrl: null,
+				originUrl: null,
+				remainingMs: 3 * MINUTE,
+				originLabel: "DM",
+			}),
+		]);
 	});
 
 	test("an ask-form card without an intro is titled by its first question, not the generic header", async () => {
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-		const db = new Database(dbPath, { strict: true });
+		const db = openSeeded(dbPath, NOW);
 		const insert = db.query(
 			`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, origin_key)
 			 VALUES (?, 'C0123456789', ?, ?, 'pending', ?, ?, 'discord/dm/200000000000000001')`,
@@ -256,12 +248,7 @@ describe("dashboard approvals", () => {
 		seed();
 		const snapshot = await buildSnapshot(deps());
 		const html = renderDashboardMain(snapshot, undefined, NOW, { view: "approvals" });
-		const rows = html.slice(html.indexOf('<div class="rows">'));
-		const rowOf = (id: string): string => {
-			const start = rows.indexOf(`data-item="${id}"`);
-			if (start < 0) throw new Error(`no row ${id}`);
-			return rows.slice(rows.lastIndexOf("<a ", start), rows.indexOf("</a>", start));
-		};
+		const rowOf = approvalRow(html);
 		const full = rowOf(FULL);
 		expect(full).toContain('<p class="row-title">T-20261102-04 워크트리와 브랜치를 정리합니다.</p>');
 		expect(full).not.toContain("/home/user/work/jabbu-t-20261102-04");
@@ -275,14 +262,13 @@ describe("dashboard approvals", () => {
 		expect(broken).not.toContain("되돌릴 수 없음");
 		expect(rowOf(BARE)).toMatch(/is-warning[^>]*>[\s\S]*5분 남음/);
 		// Visible text only: tags and attributes (row ids in hrefs and data-item) dropped.
-		const text = html.replace(/<[^>]*>/g, " ");
+		const text = textOf(html, " ");
 		for (const id of [FULL, BROKEN, BARE, LANE]) expect(text).not.toContain(id);
 		expect(text).not.toContain("discord/ch/300000000000000002/t/1793768647644509");
 	});
 
 	test("AC-2: the irreversible badge follows the rollback wording, not its presence", async () => {
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-		const db = new Database(dbPath, { strict: true });
+		const db = openSeeded(dbPath, NOW);
 		const insert = db.query(
 			`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, origin_key, detail_json)
 			 VALUES (?, 'C0123456789', ?, ?, 'pending', ?, ?, 'discord/dm/200000000000000001', ?)`,
@@ -304,14 +290,9 @@ describe("dashboard approvals", () => {
 			);
 		db.close();
 		const html = renderDashboardMain(await buildSnapshot(deps()), undefined, NOW, { view: "approvals" });
-		const out = html.slice(html.indexOf('<div class="rows">'));
-		const rowOf = (id: string): string => {
-			const start = out.indexOf(`data-item="C0123456789:${id}"`);
-			if (start < 0) throw new Error(`no row ${id}`);
-			return out.slice(out.lastIndexOf("<a ", start), out.indexOf("</a>", start));
-		};
-		for (const id of ["reversible", "close-pr"]) expect(rowOf(id)).not.toContain("되돌릴 수 없음");
-		for (const id of ["cannot", "reflog"]) expect(rowOf(id)).toContain("되돌릴 수 없음");
+		const rowOf = approvalRow(html);
+		for (const id of ["reversible", "close-pr"]) expect(rowOf(`C0123456789:${id}`)).not.toContain("되돌릴 수 없음");
+		for (const id of ["cannot", "reflog"]) expect(rowOf(`C0123456789:${id}`)).toContain("되돌릴 수 없음");
 	});
 
 	test("AC-7: the detail lists what, why, impact and rollback with card and thread links; ids sit in <details>", async () => {
@@ -365,8 +346,7 @@ describe("dashboard approvals", () => {
 	});
 
 	test("AC-8: settled approvals list newest first with outcome and answer time; 7-day counts and median; their panel", async () => {
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-		const db = new Database(dbPath, { strict: true });
+		const db = openSeeded(dbPath, NOW);
 		const insert = db.query(
 			`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, decided_at, origin_key, detail_json, card_url)
 			 VALUES (?, 'C0123456789', ?, ?, ?, ?, ?, ?, 'discord/dm/200000000000000001', ?, ?)`,
@@ -421,7 +401,7 @@ describe("dashboard approvals", () => {
 		});
 
 		const html = renderDashboardMain(snapshot, undefined, NOW, { view: "approvals" });
-		const text = html.replace(/<[^>]*>/g, " ");
+		const text = textOf(html, " ");
 		expect(text).toContain("기다리는 승인이 없어요");
 		for (const word of ["최근 7일", "승인 1", "거절 1", "답장 1", "만료 1", "응답 중앙값 2분 0초", "최근 결정"]) {
 			expect(text).toContain(word);

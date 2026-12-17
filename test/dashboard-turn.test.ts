@@ -12,45 +12,17 @@ import type { OmpEvent } from "../src/omp/driver";
 import { type CommitCheck, checkTask, digest } from "../src/tasks/checker";
 import { acceptanceItems, renderSpec } from "../src/tasks/docs";
 import type { TaskRow } from "../src/tasks/ledger";
+import { boardViewOf, cardMaker, offSnapshot, taskMaker } from "./helpers/dashboard-fixtures";
 import { within } from "./helpers/within";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");
 
-const task = (taskId: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
-	taskId,
-	title: `title ${taskId}`,
+const task = taskMaker({
 	risk: "L3",
-	status: "working",
-	host: "local",
-	agent: taskId.toLowerCase(),
-	runtime: "herdr",
-	branch: `task/${taskId}`,
-	open: true,
 	updatedAt: "2026-11-25T11:00:00+09:00",
-	acTotal: 3,
 	herdr: { ok: true, status: "working" },
-	...extra,
 });
-
-const card = (key: string, status: string, column: BoardCard["column"], extra: Partial<BoardCard> = {}): BoardCard => ({
-	key,
-	local: true,
-	machineId: "local",
-	machineName: "oci",
-	paneId: key,
-	workspaceId: "w1",
-	workspaceLabel: "main",
-	tabLabel: "tab",
-	paneLabel: `pane ${key}`,
-	name: `agent-${key}`,
-	agent: "omp",
-	status,
-	column,
-	unknown: false,
-	since: NOW - 60_000,
-	cwd: "/srv/work",
-	...extra,
-});
+const card = cardMaker(NOW - 60_000);
 
 const lone = (info: TaskInfo): InboxEntry => ({
 	id: info.taskId,
@@ -86,37 +58,45 @@ describe("turnOf: one group per fixed snapshot", () => {
 		expect(`${turn.line} ${turn.reason}`).not.toContain("diff too large");
 	});
 
-	test("판정 막힘 nudgecap (judge=nudgecap) → 내 차례", () => {
-		expect(turnOf(lone(task("T-2", { judge: "nudgecap" }))).group).toBe("mine");
-	});
-
-	test("질문 멈춤 (blocked + PROGRESS question) → 내 차례, the question is the first line", () => {
-		const turn = turnOf(
+	test.each([
+		[
+			"판정 막힘 nudgecap (judge=nudgecap) → 내 차례",
+			lone(task("T-2", { judge: "nudgecap" })),
+			false,
+			{ group: "mine" },
+		],
+		[
+			"질문 멈춤 (blocked + PROGRESS question) → 내 차례, the question is the first line",
 			lone(task("T-3", { status: "blocked", decision: { question: "A안과 B안 중 무엇으로 갈까요?" } })),
-		);
-		expect(turn).toMatchObject({ group: "mine", word: "질문", line: "A안과 B안 중 무엇으로 갈까요?" });
-	});
-
-	test("질문 멈춤 (pane blocked on an ask question) → 내 차례", () => {
-		const pane = card("p1", "blocked", "attention", { question: "계속할까요?" });
-		expect(turnOf(paned(pane, task("T-4", { status: "working" })))).toMatchObject({
-			group: "mine",
-			word: "질문",
-			line: "계속할까요?",
-		});
-	});
-
-	test("오너 결정 review (status review, no land, no gate) → 내 차례", () => {
-		expect(turnOf(lone(task("T-5", { status: "review" })))).toMatchObject({ group: "mine", word: "결정 대기" });
-	});
-
-	test("PR 착지 중 review (land.state=active) → 진행 중", () => {
-		const turn = turnOf(lone(task("T-6", { status: "review", land: "active" })));
-		expect(turn).toMatchObject({ group: "working", word: "머지 중", mark: "spin" });
-	});
-
-	test("게이트 진행 중 review (gate=running) → 진행 중", () => {
-		expect(turnOf(lone(task("T-7", { status: "review", gate: "running" }))).group).toBe("working");
+			false,
+			{ group: "mine", word: "질문", line: "A안과 B안 중 무엇으로 갈까요?" },
+		],
+		[
+			"질문 멈춤 (pane blocked on an ask question) → 내 차례",
+			paned(card("p1", "blocked", "attention", { question: "계속할까요?" }), task("T-4")),
+			false,
+			{ group: "mine", word: "질문", line: "계속할까요?" },
+		],
+		[
+			"오너 결정 review (status review, no land, no gate) → 내 차례",
+			lone(task("T-5", { status: "review" })),
+			false,
+			{ group: "mine", word: "결정 대기" },
+		],
+		[
+			"PR 착지 중 review (land.state=active) → 진행 중",
+			lone(task("T-6", { status: "review", land: "active" })),
+			false,
+			{ group: "working", word: "머지 중", mark: "spin" },
+		],
+		[
+			"게이트 진행 중 review (gate=running) → 진행 중",
+			lone(task("T-7", { status: "review", gate: "running" })),
+			false,
+			{ group: "working" },
+		],
+	])("%s", (_title, entry, unread, want) => {
+		expect(turnOf(entry, unread)).toMatchObject(want);
 	});
 
 	test("PR 착지 멈춤 review (land=blocked|held, stale gate=running) → 내 차례", () => {
@@ -130,14 +110,21 @@ describe("turnOf: one group per fixed snapshot", () => {
 		}
 	});
 
-	test("판정 대기 pendingChecks (judge=pending) → 진행 중", () => {
-		const turn = turnOf(lone(task("T-8", { judge: "pending", herdr: { ok: true, status: "done" } })));
-		expect(turn).toMatchObject({ group: "working", word: "판정 대기" });
-	});
-
-	test("완료 + 안 읽음 (pane done, unread) → 읽을 것", () => {
-		const entry = paned(card("p2", "done", "done", { lastSay: "끝났습니다" }));
-		expect(turnOf(entry, true)).toMatchObject({ group: "read", mark: "dot", word: "완료", reason: "끝났습니다" });
+	test.each([
+		[
+			"판정 대기 pendingChecks (judge=pending) → 진행 중",
+			lone(task("T-8", { judge: "pending", herdr: { ok: true, status: "done" } })),
+			false,
+			{ group: "working", word: "판정 대기" },
+		],
+		[
+			"완료 + 안 읽음 (pane done, unread) → 읽을 것",
+			paned(card("p2", "done", "done", { lastSay: "끝났습니다" })),
+			true,
+			{ group: "read", mark: "dot", word: "완료", reason: "끝났습니다" },
+		],
+	])("%s", (_title, entry, unread, want) => {
+		expect(turnOf(entry, unread)).toMatchObject(want);
 	});
 
 	test("그 밖 (pane done and read, or idle) → 확인함", () => {
@@ -163,28 +150,9 @@ describe("turnOf: one group per fixed snapshot", () => {
 	});
 });
 
-const off = { ok: false as const, error: "not in this test" };
-const snapshotOf = (items: TaskInfo[]): DashboardSnapshot => ({
-	generatedAt: "2026-11-25T12:00:00+09:00",
-	timezone: "Asia/Seoul",
-	daemon: off,
-	turns: off,
-	tasks: { ok: true, items },
-	lanes: off,
-	herdr: { ok: true, hosts: [] },
-	approvals: off,
-	monitors: off,
-	alerts: off,
-	gates: off,
-	backup: off,
-	jobs: off,
-});
-const boardOf = (cards: BoardCard[]): BoardView => ({
-	ok: true,
-	generatedAt: NOW,
-	machines: [{ id: "local", name: "oci", connected: true }],
-	cards,
-});
+const snapshotOf = (items: TaskInfo[]): DashboardSnapshot =>
+	offSnapshot({ generatedAt: "2026-11-25T12:00:00+09:00", tasks: { ok: true, items } });
+const boardOf = (cards: BoardCard[]): BoardView => boardViewOf(NOW, cards);
 /** One `<a …>` row of the inbox by its `data-row`. */
 const rowHtml = (html: string, id: string): string => {
 	const at = html.indexOf(`data-row="${id}"`);
@@ -346,14 +314,8 @@ describe("taskTurnFields: the ledger values behind judge, land and gate", () => 
 			decision: { question: "머지할까요?" },
 			gate: "running",
 		});
-		const landing = row({
-			status: "review",
-			land: { state: "active" } as TaskRow["land"],
-		});
-		expect(taskTurnFields(landing, undefined)).toEqual({
-			repo: "demo-repo",
-			land: "active",
-		});
+		const landing = row({ status: "review", land: { state: "active" } as TaskRow["land"] });
+		expect(taskTurnFields(landing, undefined)).toEqual({ repo: "demo-repo", land: "active" });
 		const done = row({
 			status: "review",
 			notices: { "gate:abc123:rt0:review:1": NOW - 10 },
@@ -400,14 +362,8 @@ describe("taskTurnFields: the ledger values behind judge, land and gate", () => 
 			).gate,
 		).toBe("running");
 		expect(
-			taskTurnFields(
-				row({
-					status: "review",
-					land: null,
-					notices: { "gate:abc123:rt0:review:1": NOW },
-				}),
-				undefined,
-			).gate,
+			taskTurnFields(row({ status: "review", land: null, notices: { "gate:abc123:rt0:review:1": NOW } }), undefined)
+				.gate,
 		).toBe("running");
 	});
 });

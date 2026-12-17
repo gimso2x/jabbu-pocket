@@ -5,14 +5,13 @@ import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
 import type { Daemon } from "../src/daemon/daemon";
 import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
-import { DiscordChannel } from "../src/discord/channel";
-import { HERDR_INTERRUPT_WAIT_MS, type HerdrAgentStatusResult, herdrInterruptAgent } from "../src/dispatch/omp";
+import { HERDR_INTERRUPT_WAIT_MS, herdrInterruptAgent } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import type { TaskJudgement } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, renderOutcome, renderProgress, renderSpec } from "../src/tasks/docs";
-import { evaluateTask, type TaskEvaluation } from "../src/tasks/evaluate";
+import { evaluateTask } from "../src/tasks/evaluate";
 import { createTaskHostOps } from "../src/tasks/host";
 import {
 	openTaskLedger,
@@ -25,8 +24,7 @@ import {
 } from "../src/tasks/ledger";
 import { migrateTaskSchema, TASK_SCHEMA, type TaskLandRecord } from "../src/tasks/ledger-schema";
 import { REMOTE_READ_PROGRAM, REMOTE_WRITE_PROGRAM } from "../src/tasks/remote-file-io";
-import { STALE_NOTICE_MS, type TaskSweepDeps, TaskSweeper } from "../src/tasks/sweeper";
-import { localIso } from "../src/time";
+import { STALE_NOTICE_MS, type TaskSweepDeps } from "../src/tasks/sweeper";
 import {
 	BOT,
 	discordBinding,
@@ -36,35 +34,71 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
 import { killSpawned, runMain } from "./helpers/daemon-process";
-import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { unquoteRemote } from "./helpers/ssh-words";
+import {
+	CH,
+	HANDOFF,
+	judgement,
+	MIN,
+	PASSED,
+	POLICY,
+	posts,
+	type Rig,
+	reachedJudgement,
+	registerTask,
+	rig,
+	T0,
+	T1,
+	T2,
+	T3,
+	UNMET,
+} from "./helpers/task-sweeper-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const base = {
+	title: "로그 정리",
+	risk: "L2" as const,
+	originKey: "discord/ch/111111111111111111",
+	threadRef: "111111111111111111:700000000000000001",
+	host: null,
+	repo: "/r/repo",
+	acceptance: acceptanceItems(["하나", "둘"]),
+};
+
+const ledgerAt = (now: { ms: number }): TaskLedger =>
+	new TaskLedger(new Database(":memory:", { strict: true }), { timezone: "Asia/Seoul", clock: { now: () => now.ms } });
+
+/** The `tasks` table as it was before the worker tier columns. */
+const PRE_TIER_TASKS = `CREATE TABLE tasks (
+task_id TEXT PRIMARY KEY, title TEXT NOT NULL, risk TEXT NOT NULL, origin_key TEXT NOT NULL, thread_ref TEXT NOT NULL,
+host TEXT, repo TEXT NOT NULL, worktree TEXT NOT NULL, branch TEXT NOT NULL, agent TEXT NOT NULL,
+status TEXT NOT NULL CHECK (status IN ('working','blocked','review','done','cancelled')),
+acceptance_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, progress_at INTEGER,
+reminded_at INTEGER, notices_json TEXT NOT NULL DEFAULT '{}', closed_at INTEGER
+)`;
+const OLD_ROW = `INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
+acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '111111111111111111:700000000000000001', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`;
+const columnsOf = (db: Database): string[] =>
+	(db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>).map((c) => c.name);
+/** A ledger database at the current schema minus the dropped columns, holding one review row. */
+const oldDb = (...drops: string[]): Database => {
+	const db = new Database(":memory:", { strict: true });
+	db.run(TASK_SCHEMA);
+	for (const column of drops) db.run(`ALTER TABLE tasks DROP COLUMN ${column}`);
+	db.run(OLD_ROW);
+	return db;
+};
+const ledgerOn = (db: Database, ms = 7): TaskLedger =>
+	new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => ms } });
 
 describe("task-ledger", () => {
 	const tempDir = useTempDirs();
-
-	const base = {
-		title: "로그 정리",
-		risk: "L2" as const,
-		originKey: "discord/ch/111111111111111111",
-		threadRef: "111111111111111111:700000000000000001",
-		host: null,
-		repo: "/r/repo",
-		acceptance: acceptanceItems(["하나", "둘"]),
-	};
-
-	function ledgerAt(now: { ms: number }): TaskLedger {
-		return new TaskLedger(new Database(":memory:", { strict: true }), {
-			timezone: "Asia/Seoul",
-			clock: { now: () => now.ms },
-		});
-	}
 
 	describe("TaskLedger", () => {
 		test("AC-1/AC-2: idStart sets the day's first number; an existing larger maximum wins; none keeps -01", () => {
@@ -246,32 +280,18 @@ describe("task-ledger", () => {
 		});
 
 		test("migration adds the tier_confidence column to a database without it, leaving task rows alone", () => {
-			const db = new Database(":memory:", { strict: true });
-			db.run(TASK_SCHEMA);
-			db.run("ALTER TABLE tasks DROP COLUMN tier_confidence");
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '111111111111111111:700000000000000001', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`,
-			);
-			const columns = () => (db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>).map((c) => c.name);
-			expect(columns()).not.toContain("tier_confidence");
+			const db = oldDb("tier_confidence");
+			expect(columnsOf(db)).not.toContain("tier_confidence");
 			const before = db.query("SELECT * FROM tasks").all();
 			migrateTaskSchema(db);
-			expect(columns()).toContain("tier_confidence");
+			expect(columnsOf(db)).toContain("tier_confidence");
 			expect(db.query("SELECT * FROM tasks").all()).toEqual(
 				before.map((row) => ({ ...(row as object), tier_confidence: null, docs_dir: "/r-t/docs/tasks/T-20261001-01" })),
 			);
 		});
 
 		test("docs_dir: migration fills old rows with <worktree>/docs/tasks/<id>, leaves base_sha NULL, and is idempotent", () => {
-			const db = new Database(":memory:", { strict: true });
-			db.run(TASK_SCHEMA);
-			db.run("ALTER TABLE tasks DROP COLUMN base_sha");
-			db.run("ALTER TABLE tasks DROP COLUMN docs_dir");
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '111111111111111111:700000000000000001', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`,
-			);
+			const db = oldDb("base_sha", "docs_dir");
 			migrateTaskSchema(db);
 			const once = db.query("SELECT base_sha, docs_dir FROM tasks").all();
 			expect(once).toEqual([{ base_sha: null, docs_dir: "/r-t/docs/tasks/T-20261001-01" }]);
@@ -283,17 +303,7 @@ describe("task-ledger", () => {
 		});
 
 		test("docs_dir: register puts the documents under recordsRoot when given, else the worktree; setBaseSha stores the base", () => {
-			const db = new Database(":memory:", { strict: true });
-			const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => Date.UTC(2026, 10, 24) } });
-			const base = {
-				title: "t",
-				risk: "L2" as const,
-				originKey: "o",
-				threadRef: "111111111111111111:700000000000000001",
-				host: null,
-				repo: "/r",
-				acceptance: [],
-			};
+			const ledger = ledgerAt({ ms: Date.UTC(2026, 10, 24) });
 			const plain = ledger.register(base);
 			expect(plain.docsDir).toBe(`${plain.worktree}/docs/tasks/${plain.taskId}`);
 			expect(plain.baseSha).toBeNull();
@@ -304,19 +314,11 @@ describe("task-ledger", () => {
 		});
 
 		test("AC-1: migration adds check_json to a database without it; existing rows read checks: null", () => {
-			const db = new Database(":memory:", { strict: true });
-			db.run(TASK_SCHEMA);
-			db.run("ALTER TABLE tasks DROP COLUMN check_json");
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '111111111111111111:700000000000000001', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`,
-			);
-			const columns = () => (db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>).map((c) => c.name);
-			expect(columns()).not.toContain("check_json");
+			const db = oldDb("check_json");
+			expect(columnsOf(db)).not.toContain("check_json");
 			migrateTaskSchema(db);
-			expect(columns()).toContain("check_json");
-			const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => 7 } });
-			expect(ledger.require("T-20261001-01").checks).toBeNull();
+			expect(columnsOf(db)).toContain("check_json");
+			expect(ledgerOn(db).require("T-20261001-01").checks).toBeNull();
 		});
 
 		test("check_json round-trips; AC-3/AC-8: any malformed part reads as no results", () => {
@@ -349,10 +351,7 @@ describe("task-ledger", () => {
 		test("migration adds the history table to a database that predates it, leaving task rows alone", () => {
 			const db = new Database(":memory:", { strict: true });
 			db.run(TASK_SCHEMA.slice(0, TASK_SCHEMA.indexOf("CREATE TABLE IF NOT EXISTS task_transitions")));
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '111111111111111111:700000000000000001', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`,
-			);
+			db.run(OLD_ROW);
 			const before = db.query("SELECT * FROM tasks").all();
 			migrateTaskSchema(db);
 			expect(db.query("SELECT * FROM tasks").all()).toEqual(
@@ -389,10 +388,7 @@ describe("task-ledger", () => {
 			const db = new Database(":memory:", { strict: true });
 			db.run("PRAGMA foreign_keys = ON");
 			db.run(TASK_SCHEMA.replace("'bot','human','core-land'", "'bot','human'"));
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '111111111111111111:700000000000000001', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`,
-			);
+			db.run(OLD_ROW);
 			db.run(
 				`INSERT INTO task_transitions (task_id, from_status, to_status, actor, reason, at) VALUES
 				('T-20261001-01', NULL, 'working', 'bot', 'registered', 5), ('T-20261001-01', 'working', 'review', 'bot', 'reached', 6)`,
@@ -423,10 +419,7 @@ describe("task-ledger", () => {
 			const db = new Database(":memory:", { strict: true });
 			db.run("PRAGMA foreign_keys = ON");
 			db.run(TASK_SCHEMA.replace("'bot','human','core-land'", "'bot','human'"));
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '111111111111111111:700000000000000001', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`,
-			);
+			db.run(OLD_ROW);
 			db.run(
 				`INSERT INTO task_transitions (task_id, from_status, to_status, actor, reason, at) VALUES
 				('T-20261001-01', NULL, 'working', 'bot', 'registered', 5),
@@ -540,17 +533,6 @@ describe("task-ledger", () => {
 		});
 	});
 
-	/** The `tasks` table as it was before the worker tier columns. */
-	const PRE_TIER_TASKS = `CREATE TABLE tasks (
-	task_id TEXT PRIMARY KEY, title TEXT NOT NULL, risk TEXT NOT NULL, origin_key TEXT NOT NULL, thread_ref TEXT NOT NULL,
-	host TEXT, repo TEXT NOT NULL, worktree TEXT NOT NULL, branch TEXT NOT NULL, agent TEXT NOT NULL,
-	status TEXT NOT NULL CHECK (status IN ('working','blocked','review','done','cancelled')),
-	acceptance_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, progress_at INTEGER,
-	reminded_at INTEGER, notices_json TEXT NOT NULL DEFAULT '{}', closed_at INTEGER
-)`;
-	const OLD_ROW = `INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-	acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '111111111111111111:700000000000000001', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`;
-
 	describe("host ops (fake runner)", () => {
 		function recorder(respond: (cmd: string[]) => { code: number | null; stdout?: string; timedOut?: boolean }) {
 			const commands: string[][] = [];
@@ -563,6 +545,9 @@ describe("task-ledger", () => {
 			};
 			return { commands, run };
 		}
+		const words = (line: string) => line.split(" ");
+		const wslOps = (respond: Parameters<typeof recorder>[0]) =>
+			createTaskHostOps({ sshTarget: "wsl", run: recorder(respond).run });
 		const BASE = "b".repeat(40);
 		const commitInput = { worktree: "/r/wt", branch: "task/T-20261026-01", baseSha: BASE, hash: "abc1234" };
 
@@ -622,43 +607,25 @@ describe("task-ledger", () => {
 			await ops.readFile("/r/x/spec.md");
 			await ops.removeWorktree({ repo: "/r/repo", worktree: "/r/wt", branch: "task/T-20261026-01" });
 			const ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "wsl"];
-			expect(commands[0]?.slice(7)).toEqual([
-				"git",
-				"-C",
-				"/r/repo",
-				"rev-parse",
-				"--verify",
-				"--quiet",
-				"HEAD^{commit}",
-				"2>&1",
-			]);
+			expect(commands[0]?.slice(7)).toEqual(words("git -C /r/repo rev-parse --verify --quiet HEAD^{commit} 2>&1"));
 			expect(commands[1]).toEqual([
 				...ssh,
-				"git",
-				"-C",
-				"/r/repo",
-				"worktree",
-				"add",
-				"--no-track",
-				"-b",
-				"task/T-20261026-01",
-				"/r/repo-t-20261026-01",
+				...words("git -C /r/repo worktree add --no-track -b task/T-20261026-01 /r/repo-t-20261026-01"),
 				BASE,
 				"2>&1",
 			]);
 			expect(commands[2]).toEqual([...ssh, "test", "-e", "/r/repo-t-20261026-01"]);
 			expect(commands[3]).toEqual([
 				...ssh,
-				"python3",
-				"-c",
+				...words("python3 -c"),
 				REMOTE_WRITE_PROGRAM,
 				"/r/repo-t-20261026-01/docs/tasks/T/spec.md",
 				Buffer.from("안녕").toString("base64"),
 			]);
 			expect(commands[4]).toEqual([...ssh, "python3", "-c", REMOTE_READ_PROGRAM, "/r/x/spec.md"]);
-			expect(commands[5]?.slice(7)).toEqual(["chmod", "-R", "u+w", "--", "/r/wt", "2>&1"]);
-			expect(commands[6]?.slice(7, 12)).toEqual(["git", "-C", "/r/repo", "worktree", "remove"]);
-			expect(commands[7]?.slice(7)).toEqual(["git", "-C", "/r/repo", "branch", "-D", "task/T-20261026-01", "2>&1"]);
+			expect(commands[5]?.slice(7)).toEqual(words("chmod -R u+w -- /r/wt 2>&1"));
+			expect(commands[6]?.slice(7, 12)).toEqual(words("git -C /r/repo worktree remove"));
+			expect(commands[7]?.slice(7)).toEqual(words("git -C /r/repo branch -D task/T-20261026-01 2>&1"));
 		});
 
 		test("remote: the docs commit message reaches the remote shell as one word", async () => {
@@ -674,12 +641,7 @@ describe("task-ledger", () => {
 			expect(commands.map((cmd) => cmd.slice(7))).toEqual([
 				["git", "-C", "/r/wt", "add", "--", "docs/tasks/T-20261026-01", "2>&1"],
 				[
-					"git",
-					"-C",
-					"/r/wt",
-					"commit",
-					"-q",
-					"-m",
+					...words("git -C /r/wt commit -q -m"),
 					"docs(task): T-20261026-01 4문서",
 					"--",
 					"docs/tasks/T-20261026-01",
@@ -687,10 +649,7 @@ describe("task-ledger", () => {
 				],
 				["git", "-C", "/r/wt", "rev-parse", "HEAD", "2>&1"],
 			]);
-			const refused = createTaskHostOps({
-				sshTarget: "wsl",
-				run: recorder(() => ({ code: 1, stdout: "nothing to commit" })).run,
-			});
+			const refused = wslOps(() => ({ code: 1, stdout: "nothing to commit" }));
 			expect(await refused.commitDocs({ worktree: "/r/wt", taskId: "T-20261026-01" })).toEqual({
 				ok: false,
 				error: "git add failed: nothing to commit",
@@ -698,23 +657,14 @@ describe("task-ledger", () => {
 		});
 
 		test("remote: unreachable hosts are failures, not 'missing' or 'no such commit'", async () => {
-			const down = createTaskHostOps({
-				sshTarget: "wsl",
-				run: recorder(() => ({ code: 255, stdout: "ssh: no route" })).run,
-			});
+			const down = wslOps(() => ({ code: 255, stdout: "ssh: no route" }));
 			expect((await down.readFile("/r/a")).ok).toBe(false);
 			expect((await down.pathExists("/r/a")).ok).toBe(false);
 			await expect(down.commitOnTaskBranch(commitInput)).rejects.toThrow("unreachable");
-			const timedOut = createTaskHostOps({
-				sshTarget: "wsl",
-				run: recorder(() => ({ code: null, timedOut: true })).run,
-			});
+			const timedOut = wslOps(() => ({ code: null, timedOut: true }));
 			expect((await timedOut.readFile("/r/a")).ok).toBe(false);
 			// The python read answers MISSING for a gone file, so the read is missing (not unreadable).
-			const missing = createTaskHostOps({
-				sshTarget: "wsl",
-				run: recorder((cmd) => (cmd.includes("python3") ? { code: 0, stdout: "MISSING\n" } : { code: 1 })).run,
-			});
+			const missing = wslOps((cmd) => (cmd.includes("python3") ? { code: 0, stdout: "MISSING\n" } : { code: 1 }));
 			expect(await missing.readFile("/r/a")).toEqual({ ok: true, value: undefined });
 			expect(await missing.commitOnTaskBranch(commitInput)).toBe("missing");
 		});
@@ -855,10 +805,7 @@ describe("task-ledger", () => {
 
 	describe("evaluateTask", () => {
 		test("reads the three docs through the host; an unreadable host is a failed evaluation", async () => {
-			const row = new TaskLedger(new Database(":memory:", { strict: true }), {
-				timezone: "Asia/Seoul",
-				clock: { now: () => 1 },
-			}).register(base);
+			const row = ledgerAt({ ms: 1 }).register(base);
 			const dir = docsDirOf(row);
 			const meta = {
 				taskId: row.taskId,
@@ -1086,23 +1033,10 @@ describe("task-ledger-parse", () => {
 });
 
 describe("task-seq", () => {
-	const base = {
-		title: "번호",
-		risk: "L2" as const,
-		originKey: "discord/ch/111111111111111111",
-		threadRef: "111111111111111111:700000000000000001",
-		host: null,
-		repo: "/r/repo",
-		acceptance: acceptanceItems(["하나"]),
-	};
-
 	describe("TaskLedger day sequence past 99", () => {
 		test("101 tasks on one KST day all register, numbered -99, -100, -101; the next day starts at -01", () => {
 			const now = { ms: Date.parse("2026-11-04T01:00:00Z") };
-			const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-				timezone: "Asia/Seoul",
-				clock: { now: () => now.ms },
-			});
+			const ledger = ledgerAt(now);
 			const ids = Array.from({ length: 101 }, () => ledger.register(base).taskId);
 			expect(ids.slice(-3)).toEqual(["T-20261104-99", "T-20261104-100", "T-20261104-101"]);
 			now.ms = Date.parse("2026-11-04T15:00:00Z"); // 00:00 KST of the next day
@@ -1111,10 +1045,7 @@ describe("task-seq", () => {
 
 		test("list and listActive order by day, then the numeric tail", () => {
 			const now = { ms: Date.parse("2026-11-04T01:00:00Z") };
-			const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-				timezone: "Asia/Seoul",
-				clock: { now: () => now.ms },
-			});
+			const ledger = ledgerAt(now);
 			for (let i = 0; i < 101; i++) ledger.register(base);
 			now.ms = Date.parse("2026-11-04T15:00:00Z");
 			ledger.register(base);
@@ -1131,114 +1062,17 @@ describe("task-seq", () => {
 // `unpause:<ms>` marks, the sweep holds every prompt and the stale notice of a paused task (judging goes on), the
 // worker gets an Esc and only a re-read herdr state reports it stopped.
 
-const T0 = Date.parse("2026-11-10T06:00:00Z");
-const MIN = 60_000;
-
-function judgement(over: Partial<TaskJudgement> = {}): TaskJudgement {
-	return {
-		reached: false,
-		acChecked: 0,
-		acTotal: 2,
-		stepsDone: 0,
-		stepsTotal: 1,
-		status: "working",
-		updatedAt: localIso(T0, "Asia/Seoul"),
-		updatedAtMs: T0,
-		specChanged: false,
-		specKey: "spec1",
-		blocked: false,
-		needsOwner: false,
-		blockedReason: "",
-		decision: { question: "", recommend: "", impact: "", fallbackOk: false },
-		current: "S1",
-		restated: "",
-		evidence: {},
-		summary: [],
-		checks: [],
-		integrityWarnings: [],
-		reachKey: "k1",
-		acceptance: [],
-		steps: [],
-		problems: [],
-		...over,
-	};
-}
-
-const PASSED = [{ id: "AC-2", signal: 'command ["bun","test"]', ok: true, detail: "exit 0" }];
-const reached = (): TaskJudgement =>
-	judgement({
-		reached: true,
-		acChecked: 2,
-		evidence: { "AC-1": ["commit abc1234 feat"], "AC-2": ["test bun test → 5 pass"] },
-		summary: ["로그 회전", "bun test 5 pass"],
-		checks: PASSED,
-	});
-
-interface Rig {
-	sweeper: TaskSweeper;
-	ledger: TaskLedger;
-	transport: FakeDiscordTransport;
-	clock: { ms: number };
-	row: TaskRow;
-	next: { value: TaskEvaluation };
-	reminders: string[];
-	agent: { value: HerdrAgentStatusResult };
-	autoLands: { count: number };
-	infos: string[];
-}
-
-function rig(over: Partial<TaskSweepDeps> = {}): Rig {
-	const clock = { ms: T0 };
-	const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-		timezone: "Asia/Seoul",
-		clock: { now: () => clock.ms },
-	});
-	const row = ledger.register({
-		title: "로그 회전",
-		risk: "L2",
-		originKey: "discord/ch/111111111111111111/t/222222222222222222",
-		threadRef: "111111111111111111:222222222222222222",
-		host: null,
-		repo: "/r/repo",
-		acceptance: acceptanceItems(["하나", "둘"]),
-	});
-	const transport = new FakeDiscordTransport();
-	const next: { value: TaskEvaluation } = { value: { ok: true, judgement: judgement() } };
-	const reminders: string[] = [];
-	const agent: { value: HerdrAgentStatusResult } = { value: { ok: true, status: "idle" } };
-	const autoLands = { count: 0 };
-	const infos: string[] = [];
-	const deps: TaskSweepDeps = {
-		ledger,
-		evaluate: async () => next.value,
-		remind: async (_row, text) => {
-			reminders.push(text);
-			return { ok: true };
-		},
-		agentStatus: async () => agent.value,
-		readAgent: async () => ({ ok: true, output: "" }),
-		channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
-		ownerUserId: OWNER,
-		now: () => clock.ms,
-		log: { info: (event) => infos.push(event), warn() {} },
-		...over,
-	};
-	return {
-		sweeper: new TaskSweeper(deps),
-		ledger,
-		transport,
-		clock,
-		row,
-		next,
-		reminders,
-		agent,
-		autoLands,
-		infos,
-	};
-}
-
-const posts = (r: Rig) => r.transport.calls.filter((c) => c.method === "createMessage");
+const reached = (): TaskJudgement => reachedJudgement({ checks: PASSED });
 const postText = (post: FakeDiscordCall | undefined): string => JSON.stringify(post ?? null);
+const sweepsOf = (r: Rig, text: string) => posts(r).filter((post) => postText(post).includes(text));
+const policyDeps = (autoLands: { count: number }): Partial<TaskSweepDeps> => ({
+	autoLandPolicy: () => POLICY,
+	repoMatches: async () => true,
+	autoLand: async () => {
+		autoLands.count += 1;
+		return HANDOFF;
+	},
+});
 
 describe("ledger pause marks", () => {
 	test("pause/unpause write notice marks; the larger mark wins, also within one millisecond", () => {
@@ -1262,23 +1096,12 @@ describe("ledger pause marks", () => {
 		const r = rig();
 		r.ledger.transition(r.row.taskId, "review", "bot");
 		expect(() => r.ledger.pauseTask(r.row.taskId)).toThrow();
-		const other = r.ledger.register({
-			title: "둘째",
-			risk: "L1",
-			originKey: "discord/ch/111111111111111111/t/222222222222222222",
-			threadRef: "111111111111111111:222222222222222222",
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["x"]),
-		});
+		const other = registerTask(r.ledger, T1, { title: "둘째", risk: "L1", acceptance: acceptanceItems(["x"]) });
 		r.ledger.transition(other.taskId, "blocked", "bot");
 		r.ledger.pauseTask(other.taskId);
 		expect(r.ledger.isPaused(r.ledger.require(other.taskId))).toBe(true);
-		expect(r.ledger.getByThread("111111111111111111:222222222222222222").map((row) => row.taskId)).toEqual([
-			r.row.taskId,
-			other.taskId,
-		]);
-		expect(r.ledger.getByThread("111111111111111111:222222222222222229")).toEqual([]);
+		expect(r.ledger.getByThread(`${CH}:${T1}`).map((row) => row.taskId)).toEqual([r.row.taskId, other.taskId]);
+		expect(r.ledger.getByThread(`${CH}:${T1.slice(0, -1)}9`)).toEqual([]);
 	});
 });
 
@@ -1291,7 +1114,7 @@ describe("the sweep holds a paused task (AC-1)", () => {
 		await r.sweeper.sweep();
 		expect(r.reminders).toEqual([]);
 		expect(posts(r)).toHaveLength(0);
-		expect(r.infos.filter((event) => event === "task_remind_paused")).toHaveLength(1);
+		expect(r.infos.filter((info) => info.event === "task_remind_paused")).toHaveLength(1);
 		// Judging went on.
 		expect(r.ledger.require(r.row.taskId).progressAt).toBe(T0);
 
@@ -1299,12 +1122,12 @@ describe("the sweep holds a paused task (AC-1)", () => {
 		await r.sweeper.sweep();
 		expect(r.reminders).toHaveLength(1);
 		expect(r.reminders[0]).toContain("PROGRESS.md가");
-		expect(posts(r).filter((post) => postText(post).includes("갱신"))).toHaveLength(1);
+		expect(sweepsOf(r, "갱신")).toHaveLength(1);
 	});
 
 	test("unmet-condition nudge: none while paused; after unpause it goes out", async () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: judgement({ problems: ["AC-1: outcome.md에 절이 없습니다"] }) };
+		r.next.value = { ok: true, judgement: judgement({ problems: UNMET }) };
 		r.ledger.pauseTask(r.row.taskId);
 		await r.sweeper.sweep();
 		expect(r.reminders).toEqual([]);
@@ -1315,16 +1138,8 @@ describe("the sweep holds a paused task (AC-1)", () => {
 	});
 
 	test("a reach while paused: no auto-merge, the 머지 card names `멈춤 중`; unpaused the same reach auto-merges", async () => {
-		const policyDeps = (r: { autoLands: { count: number } }): Partial<TaskSweepDeps> => ({
-			autoLandPolicy: () => ({ repos: ["/r/repo"], maxRisk: "L2" }),
-			repoMatches: async () => true,
-			autoLand: async () => {
-				r.autoLands.count += 1;
-				return { state: "handoff", reason: "재판정 문제" };
-			},
-		});
 		const autoLands = { count: 0 };
-		const paused = rig(policyDeps({ autoLands }));
+		const paused = rig(policyDeps(autoLands));
 		paused.next.value = { ok: true, judgement: reached() };
 		paused.ledger.pauseTask(paused.row.taskId);
 		await paused.sweeper.sweep();
@@ -1337,7 +1152,7 @@ describe("the sweep holds a paused task (AC-1)", () => {
 		// Paused while this very sweep judged it (the checks can take minutes): still held.
 		const pauseDuringJudging: { ledger?: TaskLedger } = {};
 		const late = rig({
-			...policyDeps({ autoLands }),
+			...policyDeps(autoLands),
 			evaluate: async (row) => {
 				pauseDuringJudging.ledger?.pauseTask(row.taskId);
 				return { ok: true, judgement: reached() };
@@ -1348,7 +1163,7 @@ describe("the sweep holds a paused task (AC-1)", () => {
 		expect(autoLands.count).toBe(0);
 		expect(postText(posts(late)[0])).toContain("멈춤 중");
 
-		const free = rig(policyDeps({ autoLands }));
+		const free = rig(policyDeps(autoLands));
 		free.next.value = { ok: true, judgement: reached() };
 		await free.sweeper.sweep();
 		expect(autoLands.count).toBe(1);
@@ -1365,20 +1180,12 @@ describe("the file-overlap prompt skips a paused task", () => {
 				prompted.push(row.taskId);
 				return { ok: true };
 			},
-		});
-		const other = r.ledger.register({
-			title: "둘째",
-			risk: "L2",
-			originKey: "discord/ch/111111111111111111/t/222222222222222223",
-			threadRef: "111111111111111111:222222222222222223",
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["x"]),
-		});
+		} as Parameters<typeof rig>[0]);
+		const other = registerTask(r.ledger, T2, { acceptance: acceptanceItems(["x"]) });
 		r.ledger.pauseTask(r.row.taskId);
 		await r.sweeper.sweep();
 		expect(prompted).toEqual([other.taskId]);
-		expect(posts(r).filter((post) => postText(post).includes("파일 겹침"))).toHaveLength(2);
+		expect(sweepsOf(r, "파일 겹침")).toHaveLength(2);
 	});
 });
 
@@ -1387,7 +1194,7 @@ describe("WORKING-WHILE-PAUSED (AC-4)", () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "working" };
 		r.ledger.pauseTask(r.row.taskId);
-		const warnings = () => posts(r).filter((post) => postText(post).includes("멈춘 TASK"));
+		const warnings = () => sweepsOf(r, "멈춘 TASK");
 		// The pause's own Esc may still be waiting for the agent: no warning yet.
 		r.clock.ms += HERDR_INTERRUPT_WAIT_MS;
 		await r.sweeper.sweep();
@@ -1414,7 +1221,7 @@ describe("WORKING-WHILE-PAUSED (AC-4)", () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "working" };
 		await r.sweeper.sweep();
-		expect(posts(r).filter((post) => postText(post).includes("멈춘 TASK"))).toHaveLength(0);
+		expect(sweepsOf(r, "멈춘 TASK")).toHaveLength(0);
 	});
 });
 
@@ -1514,12 +1321,7 @@ describe("herdrInterruptAgent (AC-3)", () => {
 	});
 });
 
-// Task threads on a Discord server: the channel, two task threads, and the ids of the owner's messages.
-const CH = "111111111111111111";
-const T1 = "222222222222222201";
-const T2 = "222222222222222202";
-/** A thread with no task, where the owner asks for a lane. */
-const T3 = "222222222222222203";
+// Task threads on a Discord server (harness CH, T1, T2; T3 has no task, the owner asks for a lane there) and the owner's message ids.
 const M0 = "333333333333333300";
 const M1 = "333333333333333301";
 const M2 = "333333333333333302";
@@ -1579,15 +1381,7 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 	});
 
 	const seed = (thread: string, title = "로그 회전"): TaskRow => {
-		const row = daemon.store.tasks.register({
-			title,
-			risk: "L2",
-			originKey: `discord/ch/${CH}/t/${thread}`,
-			threadRef: `${CH}:${thread}`,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나"]),
-		});
+		const row = registerTask(daemon.store.tasks, thread, { title, acceptance: acceptanceItems(["하나"]) });
 		agentStatus.set(row.agent, "idle");
 		return row;
 	};

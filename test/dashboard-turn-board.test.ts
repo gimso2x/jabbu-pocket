@@ -6,17 +6,18 @@ import { snowflakeAt } from "../src/channel/discord-ids";
 import { BOOT_CLIENT } from "../src/dashboard/boot-client";
 import { buildUrlState, parseUrlState } from "../src/dashboard/client-ui-helpers";
 import { renderConversation, renderItemDetail } from "../src/dashboard/detail";
-import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
+import { renderDashboardPage } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderMarkdown } from "../src/dashboard/markdown";
 import { resolvePeers } from "../src/dashboard/peers";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { readThreadConversation } from "../src/dashboard/thread-conversation";
 import { buildTurnsSection, type TurnsSectionDeps } from "../src/dashboard/turn-board";
-import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
+import { openSeeded } from "./helpers/dashboard-db";
+import { shipped } from "./helpers/dashboard-fixtures";
+import { useDashboardServers } from "./helpers/dashboard-server";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -34,13 +35,10 @@ describe("dashboard-turn-board", () => {
 	beforeEach(() => {
 		home = tempDir("jabbu-turn-board-");
 	});
+	/** A turn created and dispatched at the same moment. */
+	const issued = (at: number) => ({ createdAt: at, dispatchedAt: at });
 	/** A home with only a database: the turns section is under test, the other sections may fail. */
-	function deps(): SnapshotDeps {
-		return stubSnapshotDeps({
-			homeDir: home,
-			now: () => NOW,
-		});
-	}
+	const deps = (): SnapshotDeps => stubSnapshotDeps({ homeDir: home, now: () => NOW });
 
 	interface Row {
 		origin: string;
@@ -57,8 +55,7 @@ describe("dashboard-turn-board", () => {
 	/** Origins and their inbound rows, written through raw SQL after the schema exists. */
 	function seed(rows: Row[], dir = home): void {
 		const dbPath = join(dir, "jabbu.db");
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-		const db = new Database(dbPath, { strict: true });
+		const db = openSeeded(dbPath, NOW);
 		for (const origin of new Set(rows.map((row) => row.origin))) {
 			db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
 				origin,
@@ -96,46 +93,40 @@ describe("dashboard-turn-board", () => {
 			origin: "discord/ch/300000000000000001/t/100000000000000001",
 			text: "A 요청",
 			state: "dispatched",
-			createdAt: NOW - 5 * MINUTE,
-			dispatchedAt: NOW - 5 * MINUTE,
+			...issued(NOW - 5 * MINUTE),
 			lastEventAt: NOW - MINUTE,
 		},
 		{
 			origin: "discord/ch/300000000000000002/t/100000000000000001",
 			text: "B 첫 요청",
 			state: "answered",
-			createdAt: NOW - 3 * HOUR,
-			dispatchedAt: NOW - 3 * HOUR,
+			...issued(NOW - 3 * HOUR),
 		},
 		{
 			origin: "discord/ch/300000000000000002/t/100000000000000001",
 			text: "B 실패",
 			state: "failed_notified",
-			createdAt: NOW - HOUR,
-			dispatchedAt: NOW - HOUR,
+			...issued(NOW - HOUR),
 		},
 		{
 			origin: "discord/ch/300000000000000003/t/100000000000000001",
 			text: "C 오래됨",
 			state: "answered",
-			createdAt: NOW - 31 * HOUR,
-			dispatchedAt: NOW - 31 * HOUR,
+			...issued(NOW - 31 * HOUR),
 			lastEventAt: NOW - 30 * HOUR,
 		},
 		{
 			origin: "discord/ch/300000000000000004/t/100000000000000001",
 			text: "D 끝남",
 			state: "answered",
-			createdAt: NOW - 3 * HOUR,
-			dispatchedAt: NOW - 3 * HOUR,
+			...issued(NOW - 3 * HOUR),
 			lastEventAt: NOW - 2 * HOUR,
 		},
 		{
 			origin: "discord/ch/300000000000000005/t/100000000000000001",
 			text: "E 긴 턴",
 			state: "answered",
-			createdAt: NOW - 25 * HOUR,
-			dispatchedAt: NOW - 25 * HOUR,
+			...issued(NOW - 25 * HOUR),
 			lastEventAt: NOW - HOUR,
 		},
 		{
@@ -207,8 +198,7 @@ describe("dashboard-turn-board", () => {
 					origin: chat,
 					text: "늦게 읽힌 요청",
 					state: "dispatched",
-					createdAt: NOW,
-					dispatchedAt: NOW,
+					...issued(NOW),
 					id: `300000000000000001:${snowflakeAt(NOW - 3 * HOUR)}`,
 				},
 			]);
@@ -253,16 +243,14 @@ describe("dashboard-turn-board", () => {
 					origin: closed,
 					text: "폐기된 레인",
 					state: "failed_notified",
-					createdAt: NOW - HOUR,
-					dispatchedAt: NOW - HOUR,
+					...issued(NOW - HOUR),
 				},
 				{ origin: open, text: "열린 레인", state: "failed_notified", createdAt: NOW - HOUR, dispatchedAt: NOW - HOUR },
 				{
 					origin: claimed,
 					text: "판정 대기",
 					state: "dispatched",
-					createdAt: NOW - 40 * MINUTE,
-					dispatchedAt: NOW - 40 * MINUTE,
+					...issued(NOW - 40 * MINUTE),
 				},
 			]);
 			const db = new Database(join(home, "jabbu.db"), { strict: true });
@@ -329,8 +317,7 @@ describe("dashboard-turn-board", () => {
 				origin,
 				text,
 				state: "dispatched",
-				createdAt: NOW - ago,
-				dispatchedAt: NOW - ago,
+				...issued(NOW - ago),
 				lastEventAt: NOW - MINUTE,
 				opRef,
 			});
@@ -357,22 +344,19 @@ describe("dashboard-turn-board", () => {
 					origin: "discord/ch/300000000000000008/t/100000000000000001",
 					text: body(1),
 					state: "answered",
-					createdAt: NOW - 3 * HOUR,
-					dispatchedAt: NOW - 3 * HOUR,
+					...issued(NOW - 3 * HOUR),
 				},
 				{
 					origin: "discord/ch/300000000000000008/t/100000000000000001",
 					text: body(2),
 					state: "failed_notified",
-					createdAt: NOW - 2 * HOUR,
-					dispatchedAt: NOW - 2 * HOUR,
+					...issued(NOW - 2 * HOUR),
 				},
 				{
 					origin: "discord/ch/300000000000000008/t/100000000000000001",
 					text: body(3),
 					state: "dispatched",
-					createdAt: NOW - HOUR,
-					dispatchedAt: NOW - HOUR,
+					...issued(NOW - HOUR),
 					lastEventAt: NOW - MINUTE,
 				},
 				{
@@ -385,8 +369,7 @@ describe("dashboard-turn-board", () => {
 					origin: "discord/dm/200000000000000001",
 					text: body(5),
 					state: "answered",
-					createdAt: NOW - HOUR,
-					dispatchedAt: NOW - HOUR,
+					...issued(NOW - HOUR),
 				},
 			]);
 			const snapshot = await buildSnapshot(deps());
@@ -411,8 +394,7 @@ describe("dashboard-turn-board", () => {
 					origin: main,
 					text: "디스코드 채널 메인",
 					state: "answered",
-					createdAt: NOW - HOUR,
-					dispatchedAt: NOW - HOUR,
+					...issued(NOW - HOUR),
 				},
 				{ origin: "slack/dm/UY", text: "슬랙 DM", state: "answered", createdAt: NOW - HOUR, dispatchedAt: NOW - HOUR },
 			]);
@@ -500,16 +482,17 @@ describe("dashboard-turn-board", () => {
 	});
 
 	describe("turn board page", () => {
-		let stop: (() => void) | undefined;
-		afterEach(() => stop?.());
+		const serve = useDashboardServers();
+		/** `query` fetched from a dashboard that serves `snapshot`, as page text. */
+		const pagesOf = (snapshot: DashboardSnapshot) => {
+			const { base } = serve({ snapshot: async () => snapshot });
+			return async (query: string): Promise<string> => await (await fetch(`${base}/${query}`)).text();
+		};
 
 		test("AC-8: ?view=turns draws three columns of cards; the thread detail has 개요·대화·트레이스 tabs, 대화 chosen", async () => {
 			seed(SIX);
 			const snapshot = await buildSnapshot(deps());
-			const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot: async () => snapshot });
-			stop = () => server.stop(true);
-			const base = `http://127.0.0.1:${server.port}`;
-			const page = async (query: string): Promise<string> => await (await fetch(`${base}/${query}`)).text();
+			const page = pagesOf(snapshot);
 
 			const board = await page("?view=turns");
 			for (const label of ["확인 필요", "진행 중", "완료"]) {
@@ -540,10 +523,7 @@ describe("dashboard-turn-board", () => {
 		test("AC-9: ?q=/?sort=/?desc= filter and sort the first paint; an unknown sort falls back (r67 F3)", async () => {
 			seed(SIX);
 			const snapshot = await buildSnapshot(deps());
-			const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot: async () => snapshot });
-			stop = () => server.stop(true);
-			const base = `http://127.0.0.1:${server.port}`;
-			const page = async (query: string): Promise<string> => await (await fetch(`${base}/${query}`)).text();
+			const page = pagesOf(snapshot);
 
 			// q filters the first paint: only the A thread matches, before any client refresh.
 			const filtered = await page("?view=turns&q=A%20%EC%9A%94%EC%B2%AD");
@@ -672,24 +652,16 @@ describe("dashboard-turn-board", () => {
 	type Body = { turns: Array<{ role: string; parts: Array<Record<string, unknown>> }>; cursor?: string };
 
 	describe("api/thread/conversation", () => {
-		let stop: (() => void) | undefined;
-		afterEach(() => stop?.());
-
-		function serve(withReader = true): string {
-			const snapshot = async (): Promise<DashboardSnapshot> => {
-				throw new Error("not asked");
-			};
-			const server = startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
-				snapshot,
+		const start = useDashboardServers();
+		const serve = (withReader = true): string =>
+			start({
+				snapshot: async () => {
+					throw new Error("not asked");
+				},
 				...(withReader
 					? { conversation: (origin: string, before?: string) => readThreadConversation(home, origin, before) }
 					: {}),
-			});
-			stop = () => server.stop(true);
-			return `http://127.0.0.1:${server.port}`;
-		}
+			}).base;
 		const ask = async (base: string, query: string): Promise<[number, unknown]> => {
 			const response = await fetch(`${base}/x/api/thread/conversation?${query}`);
 			return [response.status, await response.json()];
@@ -777,7 +749,6 @@ describe("dashboard-turn-board", () => {
 			const base = serve();
 			expect(await ask(base, "origin=discord%2Fch%2F300000000000000099")).toEqual([404, { error: "unknown_origin" }]);
 			expect(await ask(base, `origin=${encodeURIComponent(ORIGIN)}`)).toEqual([404, { error: "no_session" }]);
-			stop?.();
 			expect(await ask(serve(false), `origin=${encodeURIComponent(ORIGIN)}`)).toEqual([
 				404,
 				{ error: "conversation_disabled" },
@@ -905,11 +876,7 @@ describe("dashboard-turn-board", () => {
 			expect(ran.some((argv) => argv.some((word) => word === "lanes" || word.endsWith("main.ts")))).toBe(false);
 
 			// The shipped client renderer draws the same panels.
-			const script = SCRIPT;
-			const client = new Function("document", "setInterval", `${script}\nreturn { renderItemDetail };`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as { renderItemDetail: typeof renderItemDetail };
+			const client = shipped<{ renderItemDetail: typeof renderItemDetail }>("renderItemDetail");
 			expect(client.renderItemDetail(snapshot, "lanes", "fix-login")).toBe(lane);
 			expect(client.renderItemDetail(snapshot, "turns", "discord/ch/300000000000000001/t/100000000000000001")).toBe(
 				chat,
@@ -930,8 +897,7 @@ describe("dashboard-turn-board", () => {
 						origin: THREAD,
 						text: "bot-a WSL 작업",
 						state: "dispatched",
-						createdAt: NOW - 3 * MINUTE,
-						dispatchedAt: NOW - 3 * MINUTE,
+						...issued(NOW - 3 * MINUTE),
 					},
 					{
 						origin: "discord/ch/300000000000000002/t/100000000000000002",
@@ -1187,8 +1153,7 @@ describe("dashboard-turn-rows", () => {
 	/** One origin per distinct key and its inbound rows, written through raw SQL after the schema exists. */
 	function seed(rows: Array<{ origin: string; text: string; state: string; createdAt: number }>): void {
 		const dbPath = join(home, "jabbu.db");
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-		const db = new Database(dbPath, { strict: true });
+		const db = openSeeded(dbPath, NOW);
 		for (const origin of new Set(rows.map((row) => row.origin))) {
 			db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
 				origin,
@@ -1222,12 +1187,7 @@ describe("dashboard-turn-rows", () => {
 			{ origin: short, text: "기다리는 요청", state: "pending", createdAt: NOW - 8 * MINUTE },
 			{ origin: short, text: "보내는 중인 요청", state: "sending", createdAt: NOW - 7 * MINUTE },
 		]);
-		const snapshot = await buildSnapshot(
-			stubSnapshotDeps({
-				homeDir: home,
-				now: () => NOW,
-			}),
-		);
+		const snapshot = await buildSnapshot(stubSnapshotDeps({ homeDir: home, now: () => NOW }));
 		if (!snapshot.turns.ok) throw new Error(`turns section failed: ${snapshot.turns.error}`);
 		const a = snapshot.turns.threads.find((item) => item.originKey === long);
 		const b = snapshot.turns.threads.find((item) => item.originKey === short);

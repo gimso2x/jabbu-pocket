@@ -1,16 +1,15 @@
-import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import * as fc from "fast-check";
-import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrAgentStatusResult } from "../src/dispatch/omp";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { TaskJudgement } from "../src/tasks/checker";
 import { resumeTask } from "../src/tasks/dispatch";
 import { acceptanceItems, parseProgress } from "../src/tasks/docs";
-import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
+import type { TaskEvaluation } from "../src/tasks/evaluate";
+import type { TaskLedger } from "../src/tasks/ledger";
 import { NO_EVIDENCE_LINE, NUDGE_MAX } from "../src/tasks/notify";
 import { progressWithoutUpdated, taskChangedPaths, taskProgressEvidence } from "../src/tasks/progress-evidence";
 import {
@@ -25,10 +24,9 @@ import {
 import { blockedNoticeKey, silenceNoticeKey } from "../src/tasks/sweeper-notices";
 import { localIso } from "../src/time";
 import { OWNER } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
-import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { assertAsyncProp } from "./helpers/prop";
+import { evaluation, realRun, sweepWorld, trackedRepos } from "./helpers/task-fixtures-b";
 import {
 	added,
 	CH,
@@ -40,6 +38,7 @@ import {
 	MIN,
 	posts,
 	reachedJudgement,
+	registerTask,
 	resumeDeps,
 	rig,
 	T0,
@@ -810,87 +809,25 @@ describe("TaskSweeper: nudges, lost agents and review re-alerts", () => {
 // T-20261122-06: a [TASK] block with `needs_owner: yes`,
 // `fallback_ok: yes` and a `recommend` goes ahead on the recommendation once after `OWNER_SILENCE_MINUTES`.
 describe("task-owner-silence", () => {
-	const CH = "300000000000000001";
-	const T1 = "400000000000000001";
-	const T0 = Date.parse("2026-10-26T06:00:00Z");
-	const MIN = 60_000;
 	const SILENCE = "[오너 무응답 30분] 추천안(A로 진행)으로 범위를 좁혀 진행. 보고에 무응답 진행이라고 적을 것";
 
-	function judgement(over: Partial<TaskJudgement> = {}): TaskJudgement {
-		return {
-			reached: false,
-			acChecked: 0,
-			acTotal: 2,
-			stepsDone: 0,
-			stepsTotal: 1,
+	const blocked = (over: Partial<TaskJudgement> = {}): TaskJudgement =>
+		judgement({
 			status: "blocked",
-			updatedAt: localIso(T0, "Asia/Seoul"),
-			updatedAtMs: T0,
-			specChanged: false,
-			specKey: "spec1",
 			blocked: true,
 			needsOwner: true,
 			blockedReason: "A·B 중 하나",
 			decision: { question: "어느 쪽?", recommend: "A로 진행", impact: "없음", fallbackOk: true },
-			current: "S1",
-			restated: "",
-			evidence: {},
-			summary: [],
-			checks: [],
-			integrityWarnings: [],
-			reachKey: "k1",
-			acceptance: [],
-			steps: [],
-			problems: [],
 			...over,
-		};
-	}
+		});
 
 	function rig(minutes: () => number, frozen?: TaskSweepDeps["frozen"]) {
-		const clock = { ms: T0 };
-		const db = new Database(":memory:", { strict: true });
-		const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => clock.ms } });
-		const row = ledger.register({
-			title: "로그 회전",
-			risk: "L2",
-			originKey: `discord/ch/${CH}/t/${T1}`,
-			threadRef: `${CH}:${T1}`,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나", "둘"]),
-		});
-		const transport = new FakeDiscordTransport();
-		const next = { value: judgement() };
-		const reminders: string[] = [];
-		const remindOk = { value: true };
-		const deps: TaskSweepDeps = {
-			ledger,
-			evaluate: async () => ({ ok: true, judgement: next.value }),
-			remind: async (_row, text) => {
-				if (!remindOk.value) return { ok: false, error: "no agent" };
-				reminders.push(text);
-				return { ok: true };
-			},
-			agentStatus: async () => ({ ok: true, status: "idle" }),
-			readAgent: async () => ({ ok: true, output: "" }),
-			channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
-			ownerUserId: OWNER,
-			ownerSilenceMinutes: () => minutes(),
-			...(frozen === undefined ? {} : { frozen }),
-			now: () => clock.ms,
-			log: { info() {}, warn() {} },
-		};
+		const w = sweepWorld({ ownerSilenceMinutes: minutes, ...(frozen && { frozen }) }, blocked());
 		return {
-			deps,
-			ledger,
-			row,
-			clock,
-			next,
-			reminders,
-			remindOk,
-			sweeper: new TaskSweeper(deps),
+			...w,
+			row: registerTask(w.ledger, T1),
 			posts: () =>
-				transport.calls.flatMap((call) =>
+				w.transport.calls.flatMap((call) =>
 					call.method === "createMessage" ? [JSON.stringify(call.content ?? "")] : [],
 				),
 		};
@@ -958,7 +895,7 @@ describe("task-owner-silence", () => {
 				[{}, 0],
 			] as const) {
 				const r = rig(() => minutes);
-				r.next.value = judgement(over);
+				r.next.value = evaluation(blocked(over));
 				await r.sweeper.sweep();
 				r.clock.ms = T0 + 600 * MIN;
 				await r.sweeper.sweep();
@@ -987,10 +924,12 @@ describe("task-owner-silence", () => {
 			r.clock.ms = T0 + 31 * MIN;
 			await r.sweeper.sweep();
 			expect(silenceReminders(r.reminders)).toHaveLength(1);
-			r.next.value = judgement({
-				blockedReason: "다른 질문",
-				decision: { question: "q", recommend: "B로 진행", impact: "", fallbackOk: true },
-			});
+			r.next.value = evaluation(
+				blocked({
+					blockedReason: "다른 질문",
+					decision: { question: "q", recommend: "B로 진행", impact: "", fallbackOk: true },
+				}),
+			);
 			await r.sweeper.sweep();
 			r.clock.ms = T0 + 62 * MIN;
 			await r.sweeper.sweep();
@@ -1014,10 +953,7 @@ describe("task-owner-silence", () => {
 });
 
 describe("task-progress-evidence", () => {
-	const repos: string[] = [];
-	afterEach(() => {
-		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
+	const repos = trackedRepos();
 
 	const TASK = "T-20261120-04";
 	const PROGRESS = `docs/tasks/${TASK}/PROGRESS.md`;
@@ -1036,7 +972,7 @@ describe("task-progress-evidence", () => {
 		].join("\n");
 
 	/** A repo with the task's docs committed; the PROGRESS.md text is `body`. */
-	function taskRepo(body: string): string {
+	function taskRepo(body = PROGRESS_TEXT("2026-11-20T10:00:00+09:00", "S1")): string {
 		const dir = makeRepo(repos);
 		mkdirSync(join(dir, "docs/tasks", TASK), { recursive: true });
 		writeFileSync(join(dir, "src.txt"), "v1\n");
@@ -1046,34 +982,29 @@ describe("task-progress-evidence", () => {
 		return dir;
 	}
 
-	const keyOf = async (dir: string): Promise<string> => {
-		const evidence = await taskProgressEvidence({ worktree: dir, docsDir: join(dir, "docs/tasks", TASK) }, realRun);
+	const keyOf = async (dir: string, docsDir = join(dir, "docs/tasks", TASK)): Promise<string> => {
+		const evidence = await taskProgressEvidence({ worktree: dir, docsDir }, realRun);
 		if (!evidence.ok) throw new Error(`evidence failed: ${evidence.reason}`);
 		return evidence.key;
 	};
 
-	const realRun: ProcessRunner = async (cmd, opts) => {
-		const run = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", cwd: opts?.cwd });
-		return { code: run.exitCode ?? 1, stdout: run.stdout.toString(), timedOut: false };
-	};
-
 	describe("taskProgressEvidence", () => {
 		test("a rewritten `updated` line leaves the key as it was", async () => {
-			const dir = taskRepo(PROGRESS_TEXT("2026-11-20T10:00:00+09:00", "S1"));
+			const dir = taskRepo();
 			const before = await keyOf(dir);
 			writeFileSync(join(dir, PROGRESS), PROGRESS_TEXT("2026-11-20T10:20:00+09:00", "S1"));
 			expect(await keyOf(dir)).toBe(before);
 		});
 
 		test("PROGRESS.md current·next moving is progress", async () => {
-			const dir = taskRepo(PROGRESS_TEXT("2026-11-20T10:00:00+09:00", "S1"));
+			const dir = taskRepo();
 			const before = await keyOf(dir);
 			writeFileSync(join(dir, PROGRESS), PROGRESS_TEXT("2026-11-20T10:20:00+09:00", "S2"));
 			expect(await keyOf(dir)).not.toBe(before);
 		});
 
 		test("a commit is progress", async () => {
-			const dir = taskRepo(PROGRESS_TEXT("2026-11-20T10:00:00+09:00", "S1"));
+			const dir = taskRepo();
 			const before = await keyOf(dir);
 			writeFileSync(join(dir, "src.txt"), "v2\n");
 			git(dir, "commit", "-q", "-am", "work");
@@ -1081,7 +1012,7 @@ describe("task-progress-evidence", () => {
 		});
 
 		test("an uncommitted change to the same path's content is progress, and so is the next one", async () => {
-			const dir = taskRepo(PROGRESS_TEXT("2026-11-20T10:00:00+09:00", "S1"));
+			const dir = taskRepo();
 			const before = await keyOf(dir);
 			writeFileSync(join(dir, "src.txt"), "v2\n");
 			const changed = await keyOf(dir);
@@ -1091,7 +1022,7 @@ describe("task-progress-evidence", () => {
 		});
 
 		test("a new untracked file is progress", async () => {
-			const dir = taskRepo(PROGRESS_TEXT("2026-11-20T10:00:00+09:00", "S1"));
+			const dir = taskRepo();
 			const before = await keyOf(dir);
 			writeFileSync(join(dir, "new.txt"), "x\n");
 			expect(await keyOf(dir)).not.toBe(before);
@@ -1104,7 +1035,7 @@ describe("task-progress-evidence", () => {
 		});
 
 		test("a capped (truncated) git output is not evidence: ok: false, never a key hashed from a prefix", async () => {
-			const dir = taskRepo(PROGRESS_TEXT("2026-11-20T10:00:00+09:00", "S1"));
+			const dir = taskRepo();
 			const capped: ProcessRunner = async (cmd, opts) => {
 				const result = await realRun(cmd, opts);
 				return cmd.includes("diff") ? { ...result, truncated: true } : result;
@@ -1119,17 +1050,13 @@ describe("task-progress-evidence", () => {
 		});
 
 		test("records mode: PROGRESS.md outside the worktree still counts by content, `updated` alone does not move the key", async () => {
-			const dir = taskRepo(PROGRESS_TEXT("2026-11-20T10:00:00+09:00", "S1"));
+			const dir = taskRepo();
 			const records = join(dir, "..", `${basename(dir)}-records`, "docs/tasks", TASK);
 			repos.push(join(records, "..", "..", ".."));
 			mkdirSync(records, { recursive: true });
 			const progress = join(records, "PROGRESS.md");
 			writeFileSync(progress, PROGRESS_TEXT("2026-11-20T10:00:00+09:00", "S1"));
-			const key = async (): Promise<string> => {
-				const evidence = await taskProgressEvidence({ worktree: dir, docsDir: records }, realRun);
-				if (!evidence.ok) throw new Error(`evidence failed: ${evidence.reason}`);
-				return evidence.key;
-			};
+			const key = () => keyOf(dir, records);
 			const before = await key();
 			writeFileSync(progress, PROGRESS_TEXT("2026-11-20T10:20:00+09:00", "S1"));
 			expect(await key()).toBe(before);
@@ -1145,86 +1072,14 @@ describe("task-progress-evidence", () => {
 	});
 
 	const T0 = Date.parse("2026-11-20T01:00:00Z");
-	const MIN = 60_000;
+	/** The evaluation of a PROGRESS.md last written at `ms`. */
+	const stamp = (ms: number): TaskEvaluation =>
+		evaluation({ acTotal: 1, updatedAt: localIso(ms, "Asia/Seoul"), updatedAtMs: ms });
 
-	function judgement(over: Partial<TaskJudgement> = {}): TaskJudgement {
-		return {
-			reached: false,
-			acChecked: 0,
-			acTotal: 1,
-			stepsDone: 0,
-			stepsTotal: 1,
-			status: "working",
-			updatedAt: localIso(T0, "Asia/Seoul"),
-			updatedAtMs: T0,
-			specChanged: false,
-			specKey: "spec1",
-			blocked: false,
-			needsOwner: false,
-			blockedReason: "",
-			decision: { question: "", recommend: "", impact: "", fallbackOk: false },
-			current: "S1",
-			restated: "",
-			evidence: {},
-			summary: [],
-			checks: [],
-			integrityWarnings: [],
-			reachKey: "k1",
-			acceptance: [],
-			steps: [],
-			problems: [],
-			...over,
-		};
-	}
-
-	interface Rig {
-		sweeper: TaskSweeper;
-		ledger: TaskLedger;
-		row: TaskRow;
-		clock: { ms: number };
-		next: { value: TaskJudgement };
-		reminders: string[];
-		evidence: { value: string | undefined; throws?: boolean; calls: number };
-		infos: Array<{ event: string; fields?: Record<string, unknown> }>;
-		warnings: Array<{ event: string; fields?: Record<string, unknown> }>;
-	}
-
-	function rig(withEvidence = true): Rig {
-		const clock = { ms: T0 };
-		const db = new Database(":memory:", { strict: true });
-		const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => clock.ms } });
-		const row = ledger.register({
-			title: "정체 시계",
-			risk: "L2",
-			originKey: "discord/ch/1/t/2",
-			threadRef: "1:2",
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나"]),
-		});
-		const reminders: string[] = [];
-		const next: Rig["next"] = { value: judgement() };
-		const evidence: Rig["evidence"] = { value: "e1", calls: 0 };
-		const infos: Rig["infos"] = [];
-		const warnings: Rig["warnings"] = [];
-		const agent: HerdrAgentStatusResult = { ok: true, status: "idle" };
-		const deps: TaskSweepDeps = {
-			ledger,
-			evaluate: async () => ({ ok: true, judgement: next.value }),
-			remind: async (_row, text) => {
-				reminders.push(text);
-				return { ok: true };
-			},
-			agentStatus: async () => agent,
-			readAgent: async () => ({ ok: true, output: "" }),
-			channels: registryOf(new DiscordChannel(new FakeDiscordTransport(), { ownerUserId: "1" })),
-			ownerUserId: "1",
-			now: () => clock.ms,
-			log: {
-				info: (event, fields) => infos.push({ event, fields }),
-				warn: (event, fields) => warnings.push({ event, fields }),
-			},
-			...(withEvidence
+	function rig(withEvidence = true) {
+		const evidence: { value: string | undefined; throws?: boolean; calls: number } = { value: "e1", calls: 0 };
+		const w = sweepWorld(
+			withEvidence
 				? {
 						progressEvidence: async () => {
 							evidence.calls += 1;
@@ -1232,12 +1087,14 @@ describe("task-progress-evidence", () => {
 							return evidence.value;
 						},
 					}
-				: {}),
-		};
-		return { sweeper: new TaskSweeper(deps), ledger, row, clock, next, reminders, evidence, infos, warnings };
+				: {},
+		);
+		w.clock.ms = T0;
+		w.next.value = stamp(T0);
+		return { ...w, row: registerTask(w.ledger, T1, { acceptance: acceptanceItems(["하나"]) }), evidence };
 	}
 
-	const progressAt = (r: Rig): number => r.ledger.require(r.row.taskId).progressAt ?? 0;
+	const progressAt = (r: ReturnType<typeof rig>): number => r.ledger.require(r.row.taskId).progressAt ?? 0;
 
 	describe("TaskSweeper progress evidence", () => {
 		test("a new `updated` with unchanged evidence keeps progressAt, reminds, and says the clock alone moved", async () => {
@@ -1246,7 +1103,7 @@ describe("task-progress-evidence", () => {
 			expect(progressAt(r)).toBe(T0);
 
 			r.clock.ms = T0 + 40 * MIN;
-			r.next.value = judgement({ updatedAt: localIso(T0 + 35 * MIN, "Asia/Seoul"), updatedAtMs: T0 + 35 * MIN });
+			r.next.value = stamp(T0 + 35 * MIN);
 			const [result] = await r.sweeper.sweep();
 			expect(progressAt(r)).toBe(T0);
 			expect(result?.actions).toContain("stale reminder to agent");
@@ -1261,7 +1118,7 @@ describe("task-progress-evidence", () => {
 			await r.sweeper.sweep();
 			r.evidence.value = "e2";
 			r.clock.ms = T0 + 10 * MIN;
-			r.next.value = judgement({ updatedAt: localIso(T0 + 10 * MIN, "Asia/Seoul"), updatedAtMs: T0 + 10 * MIN });
+			r.next.value = stamp(T0 + 10 * MIN);
 			await r.sweeper.sweep();
 			expect(progressAt(r)).toBe(T0 + 10 * MIN);
 			expect(r.reminders).toEqual([]);
@@ -1276,7 +1133,7 @@ describe("task-progress-evidence", () => {
 			await r.sweeper.sweep();
 			r.evidence.value = undefined; // remote task, missing worktree, git failure
 			r.clock.ms = T0 + 10 * MIN;
-			r.next.value = judgement({ updatedAt: localIso(T0 + 10 * MIN, "Asia/Seoul"), updatedAtMs: T0 + 10 * MIN });
+			r.next.value = stamp(T0 + 10 * MIN);
 			await r.sweeper.sweep();
 			expect(progressAt(r)).toBe(T0 + 10 * MIN);
 		});
@@ -1287,10 +1144,7 @@ describe("task-progress-evidence", () => {
 			r.evidence.throws = true;
 			for (const minutes of [10, 20]) {
 				r.clock.ms = T0 + minutes * MIN;
-				r.next.value = judgement({
-					updatedAt: localIso(T0 + minutes * MIN, "Asia/Seoul"),
-					updatedAtMs: T0 + minutes * MIN,
-				});
+				r.next.value = stamp(T0 + minutes * MIN);
 				await r.sweeper.sweep();
 			}
 			expect(progressAt(r)).toBe(T0 + 20 * MIN);
@@ -1301,7 +1155,7 @@ describe("task-progress-evidence", () => {
 			const r = rig(false);
 			await r.sweeper.sweep();
 			r.clock.ms = T0 + 10 * MIN;
-			r.next.value = judgement({ updatedAt: localIso(T0 + 10 * MIN, "Asia/Seoul"), updatedAtMs: T0 + 10 * MIN });
+			r.next.value = stamp(T0 + 10 * MIN);
 			await r.sweeper.sweep();
 			expect(progressAt(r)).toBe(T0 + 10 * MIN);
 			expect(r.evidence.calls).toBe(0);

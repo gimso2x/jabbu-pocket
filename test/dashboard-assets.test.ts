@@ -5,39 +5,17 @@ import { FETCH_TIMEOUT_CLIENT } from "../src/dashboard/client-ui-helpers";
 import { SCRIPT } from "../src/dashboard/html";
 import { proxyPaneGet } from "../src/dashboard/proxy";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { SCRIPT_GZIP_BUDGET } from "./helpers/dashboard-budget";
+import { offSnapshot, runningDaemon } from "./helpers/dashboard-fixtures";
 import { within } from "./helpers/within";
 
 describe("dashboard-assets", () => {
 	const KIB = 1024;
-	const off = { ok: false as const, error: "not in this test" };
-	const SNAPSHOT: DashboardSnapshot = {
+	// Long enough that the JSON clears the 1 KB gzip floor.
+	const SNAPSHOT = offSnapshot({
 		generatedAt: "2026-11-25T10:00:00+09:00",
-		timezone: "Asia/Seoul",
-		daemon: {
-			ok: true,
-			running: true,
-			// Long enough that the JSON clears the 1 KB gzip floor.
-			ompVersion: "v".repeat(3000),
-			origins: 1,
-			busy: 0,
-			ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-			inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-			monitors: { count: 0, next: null },
-			openGates: [],
-		},
-		turns: off,
-		tasks: { ok: true, items: [] },
-		lanes: off,
-		herdr: { ok: true, hosts: [] },
-		approvals: off,
-		monitors: off,
-		alerts: off,
-		gates: off,
-		backup: off,
-		jobs: off,
-	};
+		daemon: runningDaemon({ ompVersion: "v".repeat(3000) }),
+	});
 
 	const heard: string[] = [];
 	let base = "";
@@ -207,11 +185,7 @@ describe("dashboard-proxy", () => {
 
 	/** A loopback server answering with `respond`; its stop is registered for cleanup. */
 	function serve(respond: (req: Request) => Response | Promise<Response>): string {
-		const server = Bun.serve({
-			port: 0,
-			hostname: "127.0.0.1",
-			fetch: respond,
-		});
+		const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: respond });
 		servers.push(() => server.stop(true));
 		return `http://127.0.0.1:${server.port}`;
 	}

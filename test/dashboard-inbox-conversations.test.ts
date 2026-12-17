@@ -15,88 +15,50 @@ import {
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { stackHtml } from "../src/dashboard/motion";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { HerdrAgentInfo } from "../src/dashboard/snapshot-herdr";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import {
+	boardViewOf,
+	cardMaker,
+	OFF,
+	offSnapshot,
+	runningDaemon,
+	taskMaker,
+	threadMaker,
+} from "./helpers/dashboard-fixtures";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
 
 describe("dashboard-inbox-conversations", () => {
 	const NOW = Date.parse("2026-12-04T02:00:00Z");
-	const off = { ok: false as const, error: "not in this test" };
 
-	const thread = (originKey: string, column: ThreadInfo["column"], extra: Partial<ThreadInfo> = {}): ThreadInfo => ({
-		originKey,
+	const makeThread = threadMaker({
 		threadRef: null,
-		kind: "message",
-		title: `title ${originKey}`,
-		column,
-		latest: {
-			inboundId: 1,
-			state: "dispatched",
-			createdAt: "2026-12-04T01:50:00Z",
-			preview: null,
-			ageMs: 0,
-			silentMs: 0,
-			stalled: false,
-			waitReason: null,
-		},
-		turnCount: 1,
-		openCount: 1,
-		runCount: 1,
-		pendingCount: 0,
-		stalledCount: 0,
 		updatedAt: "2026-12-04T01:55:00Z",
-		recent: [],
-		...extra,
+		latest: { createdAt: "2026-12-04T01:50:00Z", preview: null, ageMs: 0, silentMs: 0 },
 	});
+	const thread = (originKey: string, column: ThreadInfo["column"], extra: Partial<ThreadInfo> = {}): ThreadInfo =>
+		makeThread({ originKey, column, title: `title ${originKey}`, ...extra });
 
-	const task: TaskInfo = {
-		taskId: "T-20261204-01",
-		title: "a task",
-		risk: "L2",
-		status: "working",
-		host: "local",
-		agent: "t",
-		runtime: "herdr",
-		branch: "task/x",
-		open: true,
+	const task = taskMaker({
 		updatedAt: "2026-12-04T10:00:00+09:00",
 		acTotal: 1,
 		herdr: { ok: true, status: "working" },
 		progress: { status: "working", updated: "2026-12-04T10:00:00+09:00", current: "S1", blockedReason: "" },
-	};
+	})("T-20261204-01", { title: "a task", agent: "t", branch: "task/x" });
 
 	const snap = (threads: ThreadInfo[] | null): DashboardSnapshot =>
-		({
+		offSnapshot({
 			generatedAt: "2026-12-04T11:00:00+09:00",
-			timezone: "Asia/Seoul",
-			daemon: {
-				ok: true,
-				running: true,
-				ompVersion: "1",
-				timezone: "Asia/Seoul",
-				origins: 1,
-				busy: 0,
-				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-				monitors: { count: 0, next: null },
-				openGates: [],
-			},
-			turns: threads === null ? off : { ok: true, items: [], threads },
+			daemon: runningDaemon(),
+			turns: threads === null ? OFF : { ok: true, items: [], threads },
 			tasks: { ok: true, items: [task] },
-			lanes: off,
-			herdr: { ok: true, hosts: [] },
-			approvals: off,
-			monitors: off,
-			alerts: off,
-			gates: off,
-			backup: off,
-			jobs: off,
-		}) as DashboardSnapshot;
+		});
 
 	const storeOf = (initial: string | null = null): UnreadStorage & { value: string | null } => {
 		const store = {
@@ -294,40 +256,23 @@ describe("dashboard-inbox-question", () => {
 		return { run, calls };
 	}
 
-	const deps = (run: ProcessRunner, board?: BoardState): SnapshotDeps => ({
-		homeDir: home.dir,
-		repoDir: "/srv/jabbu",
-		timezone: "Asia/Seoul",
-		config: { herdr: {}, dispatchHosts: { wsl: { ssh: "wsl-alias" } } },
-		now: () => NOW,
-		callDaemon: async () => Promise.reject(new Error("no daemon")),
-		run,
-		ompVersion: async () => "omp 0",
-		hostOps: () => {
-			throw new Error("unused");
-		},
-		...(board === undefined ? {} : { board: () => board }),
-	});
+	const deps = (run: ProcessRunner, board?: BoardState): SnapshotDeps =>
+		stubSnapshotDeps({
+			homeDir: home.dir,
+			now: () => NOW,
+			config: { herdr: {}, dispatchHosts: { wsl: { ssh: "wsl-alias" } } },
+			run,
+			ompVersion: async () => "omp 0",
+			...(board === undefined ? {} : { board: () => board }),
+		});
 
-	const card = (paneId: string, status: string, extra: Partial<BoardCard> = {}): BoardCard => ({
-		key: paneId,
-		local: true,
-		machineId: "local",
-		machineName: "oci",
-		paneId,
-		workspaceId: "w1",
-		workspaceLabel: "main",
-		tabLabel: "tab",
-		paneLabel: `pane ${paneId}`,
-		name: `agent-${paneId}`,
-		agent: "omp",
-		status,
-		column: status === "blocked" ? "attention" : status === "working" ? "working" : status === "done" ? "done" : "idle",
-		unknown: false,
-		since: NOW - 5 * 60_000,
-		cwd: "/srv/work",
-		...extra,
-	});
+	const card = (paneId: string, status: string, extra: Partial<BoardCard> = {}): BoardCard =>
+		cardMaker(NOW - 5 * 60_000)(
+			paneId,
+			status,
+			status === "blocked" ? "attention" : status === "working" || status === "done" ? status : "idle",
+			extra,
+		);
 	const stateOf = (cards: BoardCard[]): BoardState => ({
 		machines: [
 			{ id: "local", name: "oci", connected: true },
@@ -335,7 +280,14 @@ describe("dashboard-inbox-question", () => {
 		],
 		cards,
 	});
-	const viewOf = (state: BoardState): BoardView => ({ ok: true, generatedAt: NOW, ...state });
+	const viewOf = (state: BoardState): BoardView => boardViewOf(NOW, state.cards, state.machines);
+	/** A blocked omp pane `p1` whose session is `path`. */
+	const blockedP1 = (path: string): Agent => ({
+		name: "a1",
+		status: "blocked",
+		pane: "p1",
+		session: pathSession(path),
+	});
 
 	const hostAgents = (snapshot: DashboardSnapshot, host: string): HerdrAgentInfo[] => {
 		if (!snapshot.herdr.ok) throw new Error(`herdr section failed: ${snapshot.herdr.error}`);
@@ -364,7 +316,7 @@ describe("dashboard-inbox-question", () => {
 		test("AC-1: a pending ask is the row's first line under 질문; its three choices, escaped, are in the detail panel", async () => {
 			const path = pendingAsk("ask.jsonl");
 			const state = stateOf([card("p1", "blocked")]);
-			const fake = runner([{ name: "a1", status: "blocked", pane: "p1", session: pathSession(path) }]);
+			const fake = runner([blockedP1(path)]);
 			const snapshot = await buildSnapshot(deps(fake.run, state));
 			const html = renderDashboardMain(snapshot, viewOf(state), NOW);
 			const one = cardHtml(html, "p1");
@@ -391,7 +343,7 @@ describe("dashboard-inbox-question", () => {
 				toolResult("call-1", "ask"),
 			]);
 			const state = stateOf([card("p1", "blocked")]);
-			const fake = runner([{ name: "a1", status: "blocked", pane: "p1", session: pathSession(path) }]);
+			const fake = runner([blockedP1(path)]);
 			const snapshot = await buildSnapshot(deps(fake.run, state));
 			const html = renderDashboardMain(snapshot, viewOf(state), NOW);
 			expect(html).not.toContain("묻는 말");
@@ -404,7 +356,7 @@ describe("dashboard-inbox-question", () => {
 				user("시작"),
 				assistant([{ type: "thinking", thinking: big }, askCall("call-9", [{ question: QUESTION, options: OPTIONS }])]),
 			]);
-			const fake = runner([{ name: "a1", status: "blocked", pane: "p1", session: pathSession(path) }]);
+			const fake = runner([blockedP1(path)]);
 			const snapshot = await buildSnapshot(deps(fake.run));
 			const agent = agentOf(snapshot, "p1");
 			expect(agent.question).toBe(QUESTION);
@@ -420,7 +372,7 @@ describe("dashboard-inbox-question", () => {
 					]),
 				]),
 			]);
-			const fake = runner([{ name: "a1", status: "blocked", pane: "p1", session: pathSession(path) }]);
+			const fake = runner([blockedP1(path)]);
 			const agent = agentOf(await buildSnapshot(deps(fake.run)), "p1");
 			expect(agent.question).toBe("첫 질문? 외 1개");
 			expect(agent.asks).toEqual([
@@ -441,9 +393,7 @@ describe("dashboard-inbox-question", () => {
 						{ type: "thinking", thinking: "음" },
 						{ type: "text", text: "배포를 마쳤습니다. 로그는 깨끗합니다.\n다음은 없음." },
 					],
-					{
-						stopReason: "stop",
-					},
+					{ stopReason: "stop" },
 				),
 			]);
 			const state = stateOf([card("p2", "done")]);
@@ -543,7 +493,7 @@ describe("dashboard-inbox-question", () => {
 			const path = session("ask-empty.jsonl", [
 				assistant([{ type: "toolCall", id: "c1", name: "ask", arguments: {} }]),
 			]);
-			const fake = runner([{ name: "a1", status: "blocked", pane: "p1", session: pathSession(path) }]);
+			const fake = runner([blockedP1(path)]);
 			const agent = agentOf(await buildSnapshot(deps(fake.run)), "p1");
 			expect(agent.question).toBeUndefined();
 			expect(agent.blocked).toBe("도구 실행 승인 대기: ask");

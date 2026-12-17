@@ -3,22 +3,24 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderItemDetail, renderMonitorDetail } from "../src/dashboard/detail";
-import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { readMonitorDetail } from "../src/dashboard/monitor-detail";
 import { resolvePeers } from "../src/dashboard/peers";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
-import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
+import { createStore } from "./helpers/dashboard-db";
+import { shipped } from "./helpers/dashboard-fixtures";
+import { anchorRow, textOf } from "./helpers/dashboard-html";
+import { useDashboardServers } from "./helpers/dashboard-server";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
 
 const tempDir = useTempDirs();
+const serve = useDashboardServers();
 
 /** 2026-11-06 01:00 KST (a Friday). */
 const NOW = Date.parse("2026-11-05T16:00:00Z");
@@ -37,12 +39,7 @@ const cron = (schedule: string, timezone = "Asia/Seoul") => ({ kind: "cron", sch
 let home: string;
 beforeEach(() => {
 	home = tempDir("jabbu-dash-monitors-");
-	openStore({
-		timezone: "Asia/Seoul",
-		path: join(home, "jabbu.db"),
-		clock: { now: () => NOW },
-		redact: (text) => text,
-	}).close();
+	createStore(join(home, "jabbu.db"), NOW);
 });
 interface Mon {
 	id: string;
@@ -142,16 +139,6 @@ const byName = (items: MonitorInfo[], name: string): MonitorInfo => {
 
 const monitorsHtml = (snapshot: DashboardSnapshot): string =>
 	renderDashboardMain(snapshot, undefined, NOW, { view: "monitors" });
-
-/** The `<a class="row …">` of one monitor in the monitors view. */
-function rowHtml(html: string, id: string): string {
-	const start = html.indexOf(`data-row="${id}"`);
-	if (start < 0) throw new Error(`no row ${id}`);
-	const from = html.lastIndexOf("<a ", start);
-	return html.slice(from, html.indexOf("</a>", start) + 4);
-}
-
-const textOf = (html: string): string => html.replace(/<[^>]*>/g, "");
 
 describe("dashboard monitors snapshot", () => {
 	test("AC-1: cron in words in its time zone; at and script lines, and a stored webhook row as unsupported", async () => {
@@ -303,9 +290,9 @@ describe("dashboard monitors snapshot", () => {
 			expect(json).not.toContain(leak);
 		}
 		const html = monitorsHtml(snapshot);
-		expect(rowHtml(html, "late")).toContain("+ 사본 로그 채널");
-		expect(rowHtml(html, "mid")).toContain("+ 사본 에스컬레이션 채널");
-		expect(rowHtml(html, "early")).not.toContain("+ 사본");
+		expect(anchorRow(html, "late")).toContain("+ 사본 로그 채널");
+		expect(anchorRow(html, "mid")).toContain("+ 사본 에스컬레이션 채널");
+		expect(anchorRow(html, "early")).not.toContain("+ 사본");
 	});
 
 	test("AC-4: last 7 events oldest first; lastRun duration and attempts; 지연 포함", async () => {
@@ -348,11 +335,11 @@ describe("dashboard monitors snapshot", () => {
 		expect(byName(items, "대기 중").lastRun).toMatchObject({ stage: "admitted", durationMs: null, attempts: 0 });
 		expect(byName(items, "시계").lastRun).toMatchObject({ stage: "no_report", durationMs: 0, manual: true });
 		const html = monitorsHtml(snapshot);
-		const retried = textOf(rowHtml(html, "mon"));
+		const retried = textOf(anchorRow(html, "mon"));
 		expect(retried).toContain("재시도 3회");
 		expect(retried).toContain("지연 포함 6시간 15분");
-		expect(textOf(rowHtml(html, "run"))).toContain("진행 중 · 시작 후 5분");
-		expect(textOf(rowHtml(html, "skew"))).not.toContain("재시도");
+		expect(textOf(anchorRow(html, "run"))).toContain("진행 중 · 시작 후 5분");
+		expect(textOf(anchorRow(html, "skew"))).not.toContain("재시도");
 	});
 });
 
@@ -403,7 +390,7 @@ describe("dashboard monitors view", () => {
 		]);
 		const { snapshot } = await monitorsOf();
 		const html = monitorsHtml(snapshot);
-		const quiet = rowHtml(html, "quiet");
+		const quiet = anchorRow(html, "quiet");
 		const words = {
 			quiet: [
 				"오너 관찰지를 증류한다.",
@@ -416,12 +403,12 @@ describe("dashboard monitors view", () => {
 			greet: ["오너에게 아침 인사를 한다.", "매일 07:30", "→ 로그 채널", "기본 모델", "수동", "정기 실행 아직 없음"],
 		};
 		for (const [id, list] of Object.entries(words))
-			for (const word of list) expect(textOf(rowHtml(html, id))).toContain(word);
-		const greet = rowHtml(html, "greet");
-		const busy = textOf(rowHtml(html, "busy"));
+			for (const word of list) expect(textOf(anchorRow(html, id))).toContain(word);
+		const greet = anchorRow(html, "greet");
+		const busy = textOf(anchorRow(html, "busy"));
 		expect(busy).toContain("수동");
 		expect(busy).not.toContain("정기 실행 아직 없음");
-		const wiki = textOf(rowHtml(html, "wiki"));
+		const wiki = textOf(anchorRow(html, "wiki"));
 		expect(wiki).toContain("턴 없음");
 		expect(wiki).not.toContain("glm-5.3-flash");
 		expect(textOf(html)).not.toContain("no_report");
@@ -502,9 +489,7 @@ describe("dashboard monitors view", () => {
 
 		const { snapshot } = await monitorsOf();
 		const errors: unknown[] = [];
-		const server = startDashboardServer({
-			port: 0,
-			hostname: "127.0.0.1",
+		const { base } = serve({
 			snapshot: async () => snapshot,
 			monitorDetail: (id) => {
 				if (id === "explode") throw new Error("boom");
@@ -512,39 +497,33 @@ describe("dashboard monitors view", () => {
 			},
 			onError: (error) => errors.push(error),
 		});
-		const bare = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot: async () => snapshot });
-		try {
-			const base = `http://127.0.0.1:${server.port}`;
-			const get = async (path: string, init?: RequestInit) => {
-				const response = await fetch(`${base}${path}`, init);
-				return { status: response.status, body: await response.text() };
-			};
-			const ok = await get("/api/monitor/detail?id=mon-a");
-			expect(ok.status).toBe(200);
-			expect(JSON.parse(ok.body)).toEqual(JSON.parse(JSON.stringify(detail)));
-			for (const leak of ["ANSWER-LEAK", "PAYLOAD-LEAK", TOKEN]) expect(ok.body).not.toContain(leak);
-			expect((await get("/task/api/monitor/detail?id=mon-a")).status).toBe(200);
-			for (const [id, status, error] of [
-				["", 400, "invalid_id"],
-				["nope", 404, "unknown_monitor"],
-				["no-db", 404, "no_database"],
-				["explode", 500, "monitor_detail_failed"],
-			] as const) {
-				expect(await get(`/api/monitor/detail?id=${id}`)).toEqual({ status, body: JSON.stringify({ error }) });
-			}
-			expect(errors).toHaveLength(1);
-			expect((await get("/api/monitor/detail?id=mon-a", { method: "POST" })).status).toBe(405);
-			const disabled = await fetch(`http://127.0.0.1:${bare.port}/api/monitor/detail?id=mon-a`);
-			expect(disabled.status).toBe(404);
-			expect(await disabled.text()).toBe('{"error":"monitor_detail_disabled"}');
-		} finally {
-			server.stop(true);
-			bare.stop(true);
+		const bare = serve({ snapshot: async () => snapshot });
+		const get = async (path: string, init?: RequestInit) => {
+			const response = await fetch(`${base}${path}`, init);
+			return { status: response.status, body: await response.text() };
+		};
+		const ok = await get("/api/monitor/detail?id=mon-a");
+		expect(ok.status).toBe(200);
+		expect(JSON.parse(ok.body)).toEqual(JSON.parse(JSON.stringify(detail)));
+		for (const leak of ["ANSWER-LEAK", "PAYLOAD-LEAK", TOKEN]) expect(ok.body).not.toContain(leak);
+		expect((await get("/task/api/monitor/detail?id=mon-a")).status).toBe(200);
+		for (const [id, status, error] of [
+			["", 400, "invalid_id"],
+			["nope", 404, "unknown_monitor"],
+			["no-db", 404, "no_database"],
+			["explode", 500, "monitor_detail_failed"],
+		] as const) {
+			expect(await get(`/api/monitor/detail?id=${id}`)).toEqual({ status, body: JSON.stringify({ error }) });
 		}
+		expect(errors).toHaveLength(1);
+		expect((await get("/api/monitor/detail?id=mon-a", { method: "POST" })).status).toBe(405);
+		const disabled = await fetch(`${bare.base}/api/monitor/detail?id=mon-a`);
+		expect(disabled.status).toBe(404);
+		expect(await disabled.text()).toBe('{"error":"monitor_detail_disabled"}');
 
 		// The row links by id; an old link by name opens the same panel.
 		const html = monitorsHtml(snapshot);
-		expect(rowHtml(html, "mon-a")).toContain('href="?view=monitors&amp;item=mon-a"');
+		expect(anchorRow(html, "mon-a")).toContain('href="?view=monitors&amp;item=mon-a"');
 		const byId = renderItemDetail(snapshot, "monitors", "mon-a");
 		expect(byId).toContain("점검");
 		expect(byId).toContain("하는 일");
@@ -679,9 +658,9 @@ describe("dashboard monitors view", () => {
 		for (const word of ["오늘 남은 실행 1", "최근 30일 전달 3", "보고 없음 1", "건너뜀 1", "지금 실행 중 있음"]) {
 			expect(textOf(lead)).toContain(word);
 		}
-		expect(textOf(rowHtml(html, "bad"))).toContain("연속 실패 2회");
-		expect(textOf(rowHtml(html, "run"))).toContain("실행 중");
-		expect(rowHtml(html, "ok")).not.toContain('class="badges"');
+		expect(textOf(anchorRow(html, "bad"))).toContain("연속 실패 2회");
+		expect(textOf(anchorRow(html, "run"))).toContain("실행 중");
+		expect(anchorRow(html, "ok")).not.toContain('class="badges"');
 		expect(html).toMatch(/data-view="monitors"[^>]*><span>모니터<\/span><span class="nav-count is-warn">3</);
 		const found = renderDashboardMain(snapshot, undefined, NOW, { view: "monitors", q: "glm-5.3" });
 		expect(found).toContain('data-row="ok"');
@@ -721,19 +700,11 @@ describe("dashboard peer monitors", () => {
 	let peer: string;
 	beforeEach(() => {
 		peer = tempDir("jabbu-dash-peer-");
-		openStore({
-			timezone: "Asia/Seoul",
-			path: join(peer, "jabbu.db"),
-			clock: { now: () => NOW },
-			redact: (text) => text,
-		}).close();
+		createStore(join(peer, "jabbu.db"), NOW);
 	});
 	const peerDeps = (
 		peers = resolvePeers({ port: 1, peerHomes: [{ name: "bot-b", home: peer }] }, "Asia/Seoul"),
-	): SnapshotDeps => ({
-		...deps(),
-		peers,
-	});
+	): SnapshotDeps => ({ ...deps(), peers });
 	const peerSnapshot = async (peers?: ReturnType<typeof resolvePeers>) => {
 		const snapshot = await buildSnapshot(peerDeps(peers));
 		if (!snapshot.monitors.ok) throw new Error(snapshot.monitors.error);
@@ -786,12 +757,7 @@ describe("dashboard peer monitors", () => {
 		expect(broken.monitors.peerErrors).toHaveLength(1);
 		expect(broken.monitors.peerErrors?.[0]?.error.includes("\n")).toBe(false);
 		rmSync(join(peer, "jabbu.db"));
-		openStore({
-			timezone: "Asia/Seoul",
-			path: join(peer, "jabbu.db"),
-			clock: { now: () => NOW },
-			redact: (t) => t,
-		}).close();
+		createStore(join(peer, "jabbu.db"), NOW);
 		const fine = await peerSnapshot([
 			{ name: "bot-b", home: peer, workspaceDir: join(peer, "workspace"), timezone: "Asia/Seoul" },
 		]);
@@ -849,7 +815,7 @@ describe("dashboard peer monitors", () => {
 		]);
 		const { snapshot } = await peerSnapshot();
 		const list = monitorsHtml(snapshot);
-		expect(textOf(rowHtml(list, "bot-b:same"))).toContain("bot-b · 후속 장부 정리");
+		expect(textOf(anchorRow(list, "bot-b:same"))).toContain("bot-b · 후속 장부 정리");
 		expect(textOf(list)).toContain("bot-b 모니터를 읽지 못함(config.json이 없음)");
 		expect(renderItemDetail(snapshot, "monitors", "same")).toContain("이 모니터의 대화 보기");
 		expect(renderItemDetail(snapshot, "monitors", "bot-b:same")).not.toContain("이 모니터의 대화 보기");
@@ -857,21 +823,13 @@ describe("dashboard peer monitors", () => {
 	});
 
 	test("the server answers 404 for an unknown install", async () => {
-		const server = startDashboardServer({
-			port: 0,
-			hostname: "127.0.0.1",
+		const { base } = serve({
 			snapshot: async () => buildSnapshot(deps()),
 			monitorDetail: (id) =>
 				readMonitorDetail(home, { workspaceDir: undefined, scriptsRoot: home, timezone: "Asia/Seoul" }, id),
 		});
-		try {
-			const response = await fetch(
-				`http://127.0.0.1:${server.port}/api/monitor/detail?id=${encodeURIComponent("bot-c:x")}`,
-			);
-			expect(response.status).toBe(404);
-		} finally {
-			server.stop(true);
-		}
+		const response = await fetch(`${base}/api/monitor/detail?id=${encodeURIComponent("bot-c:x")}`);
+		expect(response.status).toBe(404);
 	});
 
 	test("UX-001: page SCRIPT evaluates monitor renderItemDetail without monitorModelDetail ReferenceError", async () => {
@@ -885,11 +843,11 @@ describe("dashboard peer monitors", () => {
 			},
 		]);
 		const snapshot = await buildSnapshot(deps());
-		const clientDetail = new Function("document", "setInterval", `${SCRIPT}\nreturn renderItemDetail;`)(
-			{ getElementById: () => ({}) },
-			() => 0,
-		) as typeof renderItemDetail;
-		const html = clientDetail(snapshot, "monitors", "m1");
+		const html = shipped<{ renderItemDetail: typeof renderItemDetail }>("renderItemDetail").renderItemDetail(
+			snapshot,
+			"monitors",
+			"m1",
+		);
 		expect(html).toContain("정기 점검");
 		expect(html).toContain("openai-codex/gpt-5.4 · thinking medium");
 	});

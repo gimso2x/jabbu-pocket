@@ -1,11 +1,9 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LiveView } from "../src/core/live-turn";
 import { agyTranscriptFile, readAgyConversation, readThreadLive } from "../src/dashboard/agy-conversation";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { startDashboardServer } from "../src/dashboard/server";
 import {
 	type ChunkReader,
 	createSessionModelReader,
@@ -14,13 +12,24 @@ import {
 } from "../src/dashboard/session-model";
 import { readSessionConversation, readThreadConversation } from "../src/dashboard/thread-conversation";
 import { readSessionTrace } from "../src/dashboard/trace";
-import { openStore } from "../src/store/db";
+import { openSeeded } from "./helpers/dashboard-db";
+import { useDashboardServers } from "./helpers/dashboard-server";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
 
+/** One finished agy transcript record. */
+const entry = (step_index: number, type: string, created_at: string, content: string) => ({
+	step_index,
+	type,
+	status: "DONE",
+	created_at,
+	content,
+});
+
 describe("dashboard-agy-conversation", () => {
 	const tempDir = useTempDirs();
+	const serve = useDashboardServers();
 
 	const NOW = Date.parse("2026-11-26T10:00:00Z");
 	const MINUTE = 60_000;
@@ -33,8 +42,7 @@ describe("dashboard-agy-conversation", () => {
 	function seedOrigin(home: string, originKey: string, sessionDir: string): void {
 		const dbPath = join(home, "jabbu.db");
 		mkdirSync(home, { recursive: true });
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-		const db = new Database(dbPath, { strict: true });
+		const db = openSeeded(dbPath, NOW);
 		db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
 			originKey,
 			sessionDir,
@@ -55,14 +63,12 @@ describe("dashboard-agy-conversation", () => {
 		test("parses USER_INPUT, PLANNER_RESPONSE, GENERIC statuses, and ignores SYSTEM_MESSAGE", () => {
 			const file = join(root, "transcript.jsonl");
 			const entries = [
-				{
-					step_index: 0,
-					type: "USER_INPUT",
-					status: "DONE",
-					created_at: iso(NOW - 5 * MINUTE),
-					content:
-						"<USER_REQUEST>\n[이 방의 자리와 용도]\n```\n자리: #bot-a\n```\n\n[현재 요청]\n상태 확인해 줘\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nignore me\n</ADDITIONAL_METADATA>",
-				},
+				entry(
+					0,
+					"USER_INPUT",
+					iso(NOW - 5 * MINUTE),
+					"<USER_REQUEST>\n[이 방의 자리와 용도]\n```\n자리: #bot-a\n```\n\n[현재 요청]\n상태 확인해 줘\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nignore me\n</ADDITIONAL_METADATA>",
+				),
 				{
 					step_index: 1,
 					type: "PLANNER_RESPONSE",
@@ -80,13 +86,7 @@ describe("dashboard-agy-conversation", () => {
 						},
 					],
 				},
-				{
-					step_index: 2,
-					type: "GENERIC",
-					status: "DONE",
-					created_at: iso(NOW - 4 * MINUTE + 1000),
-					content: "total 4",
-				},
+				entry(2, "GENERIC", iso(NOW - 4 * MINUTE + 1000), "total 4"),
 				{
 					step_index: 3,
 					type: "GENERIC",
@@ -94,27 +94,9 @@ describe("dashboard-agy-conversation", () => {
 					created_at: iso(NOW - 4 * MINUTE + 2000),
 					content: "file not found",
 				},
-				{
-					step_index: 4,
-					type: "SYSTEM_MESSAGE",
-					status: "DONE",
-					created_at: iso(NOW - 3 * MINUTE),
-					content: "Reminder: internal system note",
-				},
-				{
-					step_index: 5,
-					type: "PLANNER_RESPONSE",
-					status: "DONE",
-					created_at: iso(NOW - 2 * MINUTE),
-					content: "확인 완료",
-				},
-				{
-					step_index: 6,
-					type: "USER_INPUT",
-					status: "DONE",
-					created_at: iso(NOW - MINUTE),
-					content: "태그 없는 후속 질문",
-				},
+				entry(4, "SYSTEM_MESSAGE", iso(NOW - 3 * MINUTE), "Reminder: internal system note"),
+				entry(5, "PLANNER_RESPONSE", iso(NOW - 2 * MINUTE), "확인 완료"),
+				entry(6, "USER_INPUT", iso(NOW - MINUTE), "태그 없는 후속 질문"),
 				{
 					step_index: 7,
 					type: "PLANNER_RESPONSE",
@@ -179,13 +161,7 @@ describe("dashboard-agy-conversation", () => {
 			const file = join(root, "transcript.jsonl");
 			const at = iso(NOW);
 			const records = [
-				{
-					step_index: 0,
-					type: "USER_INPUT",
-					status: "DONE",
-					created_at: at,
-					content: "<USER_REQUEST>\n[현재 요청]\nx\n</USER_REQUEST>",
-				},
+				entry(0, "USER_INPUT", at, "<USER_REQUEST>\n[현재 요청]\nx\n</USER_REQUEST>"),
 				{
 					step_index: 1,
 					type: "PLANNER_RESPONSE",
@@ -193,7 +169,7 @@ describe("dashboard-agy-conversation", () => {
 					created_at: at,
 					tool_calls: [{ name: "run_command", args: { CommandLine: `"${"a".repeat(119)}😀tail"` } }],
 				},
-				{ step_index: 2, type: "GENERIC", status: "DONE", created_at: at, content: `${"b".repeat(3999)}😀tail` },
+				entry(2, "GENERIC", at, `${"b".repeat(3999)}😀tail`),
 			];
 			writeFileSync(file, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
 			const result = readAgyConversation(file);
@@ -210,23 +186,11 @@ describe("dashboard-agy-conversation", () => {
 			for (let n = 1; n <= 25; n += 1) {
 				appendFileSync(
 					file,
-					`${JSON.stringify({
-						step_index: step++,
-						type: "USER_INPUT",
-						status: "DONE",
-						created_at: iso(NOW - (60 - n) * MINUTE),
-						content: `<USER_REQUEST>질문 ${n}</USER_REQUEST>`,
-					})}\n`,
+					`${JSON.stringify(entry(step++, "USER_INPUT", iso(NOW - (60 - n) * MINUTE), `<USER_REQUEST>질문 ${n}</USER_REQUEST>`))}\n`,
 				);
 				appendFileSync(
 					file,
-					`${JSON.stringify({
-						step_index: step++,
-						type: "PLANNER_RESPONSE",
-						status: "DONE",
-						created_at: iso(NOW - (60 - n) * MINUTE + 1000),
-						content: `답 ${n}`,
-					})}\n`,
+					`${JSON.stringify(entry(step++, "PLANNER_RESPONSE", iso(NOW - (60 - n) * MINUTE + 1000), `답 ${n}`))}\n`,
 				);
 			}
 			const first = readAgyConversation(file);
@@ -255,13 +219,7 @@ describe("dashboard-agy-conversation", () => {
 			const longSummary = `${"A".repeat(115)}${token}`;
 			const longOutput = `${"B".repeat(3995)}${token}`;
 			const entries = [
-				{
-					step_index: 0,
-					type: "USER_INPUT",
-					status: "DONE",
-					created_at: iso(NOW - 2 * MINUTE),
-					content: `<USER_REQUEST>질문 ${token} ${email} ${phone}</USER_REQUEST>`,
-				},
+				entry(0, "USER_INPUT", iso(NOW - 2 * MINUTE), `<USER_REQUEST>질문 ${token} ${email} ${phone}</USER_REQUEST>`),
 				{
 					step_index: 1,
 					type: "PLANNER_RESPONSE",
@@ -374,14 +332,8 @@ describe("dashboard-agy-conversation", () => {
 				JSON.stringify({ conversationId: "conv-abcd1234", account: "acc" }),
 			);
 			writeTranscript(geminiDir, "antigravity-cli-acct-acc", "conv-abcd1234", [
-				{
-					step_index: 0,
-					type: "USER_INPUT",
-					status: "DONE",
-					created_at: iso(NOW - MINUTE),
-					content: "<USER_REQUEST>bot-a 질문</USER_REQUEST>",
-				},
-				{ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(NOW), content: "bot-a 답변" },
+				entry(0, "USER_INPUT", iso(NOW - MINUTE), "<USER_REQUEST>bot-a 질문</USER_REQUEST>"),
+				entry(1, "PLANNER_RESPONSE", iso(NOW), "bot-a 답변"),
 			]);
 
 			const ompSess = join(peerOmp, "sessions", "o1");
@@ -511,14 +463,8 @@ describe("dashboard-agy-conversation", () => {
 				JSON.stringify({ conversationId: "conv-http1234", account: "acc" }),
 			);
 			writeTranscript(geminiDir, "antigravity-cli-acct-acc", "conv-http1234", [
-				{
-					step_index: 0,
-					type: "USER_INPUT",
-					status: "DONE",
-					created_at: iso(NOW - MINUTE),
-					content: "<USER_REQUEST>웹 확인</USER_REQUEST>",
-				},
-				{ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(NOW), content: "웹 응답" },
+				entry(0, "USER_INPUT", iso(NOW - MINUTE), "<USER_REQUEST>웹 확인</USER_REQUEST>"),
+				entry(1, "PLANNER_RESPONSE", iso(NOW), "웹 응답"),
 			]);
 			const peers = [{ name: "bot-a", home: peerAgy }];
 			const liveView: LiveView = {
@@ -531,67 +477,60 @@ describe("dashboard-agy-conversation", () => {
 				running: [],
 				done: [],
 			};
-			const server = startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
+			const { base } = serve({
 				snapshot: async () => {
 					throw new Error("unused");
 				},
 				conversation: (origin, before) => readThreadConversation(mainHome, origin, before, { peers, geminiDir }),
 				live: (origin) => readThreadLive(mainHome, origin, async () => ({ ok: true, live: liveView }), peers),
 			});
-			try {
-				const base = `http://127.0.0.1:${server.port}`;
-				const convRes = await fetch(`${base}/api/thread/conversation?origin=${encodeURIComponent(`bot-a:${ORIGIN}`)}`);
-				expect(convRes.status).toBe(200);
-				const convBody = (await convRes.json()) as { turns: Array<{ role: string; parts: Array<{ text?: string }> }> };
-				expect(convBody.turns.map((t) => [t.role, t.parts[0]?.text])).toEqual([
-					["user", "웹 확인"],
-					["assistant", "웹 응답"],
-				]);
+			const convRes = await fetch(`${base}/api/thread/conversation?origin=${encodeURIComponent(`bot-a:${ORIGIN}`)}`);
+			expect(convRes.status).toBe(200);
+			const convBody = (await convRes.json()) as { turns: Array<{ role: string; parts: Array<{ text?: string }> }> };
+			expect(convBody.turns.map((t) => [t.role, t.parts[0]?.text])).toEqual([
+				["user", "웹 확인"],
+				["assistant", "웹 응답"],
+			]);
 
-				const liveRes = await fetch(`${base}/api/thread/live?origin=${encodeURIComponent(`bot-a:${ORIGIN}`)}`);
-				expect(liveRes.status).toBe(200);
-				expect(await liveRes.json()).toEqual({ live: liveView });
+			const liveRes = await fetch(`${base}/api/thread/live?origin=${encodeURIComponent(`bot-a:${ORIGIN}`)}`);
+			expect(liveRes.status).toBe(200);
+			expect(await liveRes.json()).toEqual({ live: liveView });
 
-				const eventsRes = await fetch(`${base}/api/thread/live/events?origin=${encodeURIComponent(`bot-a:${ORIGIN}`)}`);
-				expect(eventsRes.status).toBe(200);
-				expect(eventsRes.headers.get("content-type")).toStartWith("text/event-stream");
-				const reader = eventsRes.body?.getReader();
-				expect(reader).toBeDefined();
-				let sseText = "";
-				const decoder = new TextDecoder();
-				while (reader !== undefined && !sseText.includes("event: live")) {
-					const chunk = await reader.read();
-					if (chunk.done) break;
-					sseText += decoder.decode(chunk.value, { stream: true });
-				}
-				expect(sseText).toContain("event: live");
-				expect(sseText).toContain(JSON.stringify({ live: liveView }));
-				await reader?.cancel();
+			const eventsRes = await fetch(`${base}/api/thread/live/events?origin=${encodeURIComponent(`bot-a:${ORIGIN}`)}`);
+			expect(eventsRes.status).toBe(200);
+			expect(eventsRes.headers.get("content-type")).toStartWith("text/event-stream");
+			const reader = eventsRes.body?.getReader();
+			expect(reader).toBeDefined();
+			let sseText = "";
+			const decoder = new TextDecoder();
+			while (reader !== undefined && !sseText.includes("event: live")) {
+				const chunk = await reader.read();
+				if (chunk.done) break;
+				sseText += decoder.decode(chunk.value, { stream: true });
+			}
+			expect(sseText).toContain("event: live");
+			expect(sseText).toContain(JSON.stringify({ live: liveView }));
+			await reader?.cancel();
 
-				const peerMonitorRes = await fetch(
-					`${base}/api/thread/live/events?origin=${encodeURIComponent("bot-a:monitor/m1")}`,
-				);
-				expect(peerMonitorRes.status).toBe(200);
-				expect(peerMonitorRes.headers.get("content-type")).toStartWith("text/event-stream");
-				await peerMonitorRes.body?.cancel();
+			const peerMonitorRes = await fetch(
+				`${base}/api/thread/live/events?origin=${encodeURIComponent("bot-a:monitor/m1")}`,
+			);
+			expect(peerMonitorRes.status).toBe(200);
+			expect(peerMonitorRes.headers.get("content-type")).toStartWith("text/event-stream");
+			await peerMonitorRes.body?.cancel();
 
-				for (const bad of [
-					":discord/ch/100",
-					"bot-a:discord/ch/abc",
-					"a b:discord/ch/100",
-					"a/b:discord/ch/100",
-					"a:b:discord/ch/100",
-					`${"a".repeat(21)}:discord/ch/100`,
-					"bot-a:",
-				]) {
-					const badRes = await fetch(`${base}/api/thread/live/events?origin=${encodeURIComponent(bad)}`);
-					expect(badRes.status).toBe(400);
-					expect(await badRes.json()).toEqual({ error: "invalid_origin" });
-				}
-			} finally {
-				server.stop(true);
+			for (const bad of [
+				":discord/ch/100",
+				"bot-a:discord/ch/abc",
+				"a b:discord/ch/100",
+				"a/b:discord/ch/100",
+				"a:b:discord/ch/100",
+				`${"a".repeat(21)}:discord/ch/100`,
+				"bot-a:",
+			]) {
+				const badRes = await fetch(`${base}/api/thread/live/events?origin=${encodeURIComponent(bad)}`);
+				expect(badRes.status).toBe(400);
+				expect(await badRes.json()).toEqual({ error: "invalid_origin" });
 			}
 		});
 	});
@@ -690,23 +629,9 @@ describe("dashboard-tail-reads", () => {
 			let step = 0;
 			for (let n = 1; n <= 60; n += 1) {
 				lines.push(
-					JSON.stringify({
-						step_index: step++,
-						type: "USER_INPUT",
-						status: "DONE",
-						created_at: iso(n * 1000),
-						content: `<USER_REQUEST>질문 ${n} ${PAD}</USER_REQUEST>`,
-					}),
+					JSON.stringify(entry(step++, "USER_INPUT", iso(n * 1000), `<USER_REQUEST>질문 ${n} ${PAD}</USER_REQUEST>`)),
 				);
-				lines.push(
-					JSON.stringify({
-						step_index: step++,
-						type: "PLANNER_RESPONSE",
-						status: "DONE",
-						created_at: iso(n * 1000 + 10),
-						content: `답 ${n}`,
-					}),
-				);
+				lines.push(JSON.stringify(entry(step++, "PLANNER_RESPONSE", iso(n * 1000 + 10), `답 ${n}`)));
 			}
 			writeFileSync(file, lines.join("\n"));
 			const first = readAgyConversation(file);
@@ -793,10 +718,7 @@ describe("dashboard-tail-reads", () => {
 
 		test("a session file that is gone reads as no_session, not a throw (r34 F8)", () => {
 			dir = tempDir("jabbu-tail-reads-");
-			expect(readSessionTrace(join(dir, "gone.jsonl"), T0 + 1000, false)).toEqual({
-				ok: false,
-				error: "no_session",
-			});
+			expect(readSessionTrace(join(dir, "gone.jsonl"), T0 + 1000, false)).toEqual({ ok: false, error: "no_session" });
 		});
 	});
 });
@@ -805,8 +727,10 @@ describe("dashboard-session-model", () => {
 	const tempDir = useTempDirs();
 
 	let dir: string;
+	let read: ReturnType<typeof createSessionModelReader>;
 	beforeEach(() => {
 		dir = tempDir("jabbu-session-model-");
+		read = createSessionModelReader();
 	});
 	const line = (value: unknown): string => `${JSON.stringify(value)}\n`;
 	const modelChange = (model: string, fallback: boolean, role?: string): string =>
@@ -838,26 +762,29 @@ describe("dashboard-session-model", () => {
 		assistant("anthropic", "claude-opus-5-5");
 
 	describe("session model", () => {
-		test("AC-1: model, thinking and fallback from model_change, thinking_level_change and the last assistant", () => {
-			const read = createSessionModelReader();
-			session("a.jsonl", BASE);
-			expect(read(origin())).toEqual({ model: "anthropic/claude-opus-5-5", thinking: "high", fallback: false });
-		});
-
-		test("AC-1: a later fallback model_change makes it a fallback", () => {
-			const read = createSessionModelReader();
-			session("a.jsonl", BASE + modelChange("zai/glm-5.3", true, "fallback") + assistant("zai", "glm-5.3"));
-			expect(read(origin())).toEqual({ model: "zai/glm-5.3", thinking: "high", fallback: true });
-		});
-
-		test("AC-1: a !model change before any new assistant reply is not a fallback", () => {
-			const read = createSessionModelReader();
-			session("a.jsonl", BASE + modelChange("zai/glm-5.3", false));
-			expect(read(origin())).toEqual({ model: "anthropic/claude-opus-5-5", thinking: "high", fallback: false });
+		const OPUS = { model: "anthropic/claude-opus-5-5", thinking: "high", fallback: false };
+		test.each([
+			[
+				"AC-1: model, thinking and fallback from model_change, thinking_level_change and the last assistant",
+				BASE,
+				OPUS,
+			],
+			[
+				"AC-1: a later fallback model_change makes it a fallback",
+				BASE + modelChange("zai/glm-5.3", true, "fallback") + assistant("zai", "glm-5.3"),
+				{ model: "zai/glm-5.3", thinking: "high", fallback: true },
+			],
+			[
+				"AC-1: a !model change before any new assistant reply is not a fallback",
+				BASE + modelChange("zai/glm-5.3", false),
+				OPUS,
+			],
+		])("%s", (_name, body, expected) => {
+			session("a.jsonl", body);
+			expect(read(origin())).toEqual(expected);
 		});
 
 		test("AC-2: a file past 300KB with model_change at the start and the assistant at the end", () => {
-			const read = createSessionModelReader();
 			const filler = user("x".repeat(1000)).repeat(320);
 			const body =
 				modelChange("anthropic/claude-opus-5-5", false) +
@@ -870,7 +797,6 @@ describe("dashboard-session-model", () => {
 		});
 
 		test("AC-2: a file of at most 256KB keeps its first-line model_change", () => {
-			const read = createSessionModelReader();
 			const body =
 				modelChange("anthropic/claude-opus-5-5", false) + thinking("high") + user("y".repeat(1000)).repeat(200);
 			expect(body.length).toBeLessThanOrEqual(TAIL_BYTES);
@@ -880,7 +806,6 @@ describe("dashboard-session-model", () => {
 		});
 
 		test("AC-2: the origin's !model and !thinking win when not on a fallback", () => {
-			const read = createSessionModelReader();
 			session("a.jsonl", BASE);
 			expect(read(origin({ model: "zai/glm-5.3", thinking: "low" }))).toEqual({
 				model: "zai/glm-5.3",
@@ -897,7 +822,6 @@ describe("dashboard-session-model", () => {
 		});
 
 		test("AC-2: session_file is preferred over the newest file of session_dir; sub-agent directories are not read", () => {
-			const read = createSessionModelReader();
 			const own = session("own.jsonl", BASE);
 			session("newer.jsonl", modelChange("zai/glm-5.3", false));
 			utimesSync(join(dir, "newer.jsonl"), new Date(), new Date(Date.now() + 60_000));
@@ -908,7 +832,6 @@ describe("dashboard-session-model", () => {
 		});
 
 		test("AC-2: broken lines, a missing file and an empty directory are undefined without a throw", () => {
-			const read = createSessionModelReader();
 			expect(read(origin())).toBeUndefined();
 			expect(read(origin({ sessionDir: join(dir, "absent"), sessionFile: join(dir, "absent.jsonl") }))).toBeUndefined();
 			session("broken.jsonl", '{"type":"model_change","model":\n{not json\n');

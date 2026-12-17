@@ -4,8 +4,8 @@ import { join, resolve } from "node:path";
 import { runCli } from "../src/cli";
 import { boardSourceFor } from "../src/cli/dashboard";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { createStore } from "./helpers/dashboard-db";
 
 afterEach(closeReadDbs);
 
@@ -38,12 +38,7 @@ let proc: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
 
 beforeEach(() => {
 	home = makeHome("jabbu-dash-cli-");
-	openStore({
-		timezone: "Asia/Seoul",
-		path: join(home.dir, "jabbu.db"),
-		clock: { now: () => Date.now() },
-		redact: (text) => text,
-	}).close();
+	createStore(join(home.dir, "jabbu.db"), Date.now());
 });
 afterEach(async () => {
 	if (proc !== undefined) {
@@ -96,6 +91,15 @@ async function startDashboard(args: string[]): Promise<string> {
 	return match[1] as string;
 }
 
+/** SIGTERMs the dashboard started by `startDashboard`, expects a clean exit, and returns its stderr. */
+async function stopDashboard(): Promise<string> {
+	const child = proc as Bun.Subprocess<"ignore", "pipe", "pipe">;
+	child.kill("SIGTERM");
+	expect(await child.exited).toBe(0);
+	proc = undefined;
+	return await new Response(child.stderr).text();
+}
+
 describe("jabbu-pocket dashboard", () => {
 	test("AC-1: --port <p> serves HTML at / and the snapshot JSON at /api/snapshot and /x/api/snapshot", async () => {
 		const port = freePort();
@@ -116,9 +120,7 @@ describe("jabbu-pocket dashboard", () => {
 			expect(body.daemon).toMatchObject({ ok: true, running: false });
 		}
 
-		proc?.kill("SIGTERM");
-		expect(await proc?.exited).toBe(0);
-		proc = undefined;
+		await stopDashboard();
 	});
 
 	test("config dashboard.port is used when no --port is given", async () => {
@@ -142,10 +144,7 @@ describe("jabbu-pocket dashboard", () => {
 		]) {
 			await (await fetch(`${url}${path}`)).arrayBuffer();
 		}
-		proc?.kill("SIGTERM");
-		expect(await proc?.exited).toBe(0);
-		const stderr = await new Response(proc?.stderr).text();
-		proc = undefined;
+		const stderr = await stopDashboard();
 		const lines = stderr.split("\n").filter((line) => line.startsWith("dashboard_request"));
 		expect(lines.slice(0, -1)).toEqual([
 			"dashboard_request kind=page view=turns",
@@ -163,10 +162,7 @@ describe("jabbu-pocket dashboard", () => {
 		const response = await fetch(`${url}api/diff?lane=nope`);
 		expect(response.status).toBe(404);
 		expect(await response.json()).toEqual({ error: "unknown_lane" });
-		proc?.kill("SIGTERM");
-		expect(await proc?.exited).toBe(0);
-		expect(await new Response(proc?.stderr).text()).toContain("dashboard_request kind=diff");
-		proc = undefined;
+		expect(await stopDashboard()).toContain("dashboard_request kind=diff");
 	});
 
 	test("AC-9: without herdrBoard no board source starts; the page keeps the herdr agent list block", async () => {

@@ -16,16 +16,18 @@ import {
 } from "../src/dashboard/board";
 import { renderConversation, renderDetailHead, renderDetailTabs, renderPlan } from "../src/dashboard/detail";
 import { eventStream } from "../src/dashboard/event-stream";
-import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderMarkdown } from "../src/dashboard/markdown";
 import { closeReadDbs, readDb } from "../src/dashboard/read-db";
-import { type DashboardBoardOptions, startDashboardServer } from "../src/dashboard/server";
+import type { DashboardBoardOptions } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, readBoardPrompts, readBoardTasks } from "../src/dashboard/snapshot";
 import { readCardTrace, type TurnTrace } from "../src/dashboard/trace";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { openSeeded } from "./helpers/dashboard-db";
+import { shipped } from "./helpers/dashboard-fixtures";
+import { useDashboardServers } from "./helpers/dashboard-server";
 import { assertAsyncProp } from "./helpers/prop";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -252,15 +254,13 @@ describe("dashboard-board", () => {
 
 	let upstream: FakeHerdrWeb | undefined;
 	let source: BoardSource | undefined;
-	let dashboard: ReturnType<typeof startDashboardServer> | undefined;
 	let home: TestHome | undefined;
+	const serve = useDashboardServers();
 
 	afterEach(() => {
-		dashboard?.stop(true);
 		source?.stop();
 		upstream?.stop();
 		home?.remove();
-		dashboard = undefined;
 		source = undefined;
 		upstream = undefined;
 		home = undefined;
@@ -288,9 +288,7 @@ describe("dashboard-board", () => {
 			...(options.prompts === undefined ? {} : { prompts: () => options.prompts ?? [] }),
 			...(options.herdrWebUrl === undefined ? {} : { herdrWebUrl: options.herdrWebUrl }),
 		};
-		dashboard = startDashboardServer({
-			port: 0,
-			hostname: "127.0.0.1",
+		const { base } = serve({
 			snapshot: async () => SNAPSHOT,
 			board: boardOptions,
 			...(options.cardTrace === undefined ? {} : { cardTrace: options.cardTrace }),
@@ -301,7 +299,7 @@ describe("dashboard-board", () => {
 			fake.send({ type: "machines", machines: MACHINES });
 			await boardWhen(board, () => board.current() !== undefined, "the first machines list");
 		}
-		return { base: `http://127.0.0.1:${dashboard.port}`, upstream: fake, source: board };
+		return { base, upstream: fake, source: board };
 	}
 
 	/** Reads `api/board/events` until a snapshot event satisfies `check`; bounded by WAIT_MS. */
@@ -555,7 +553,6 @@ describe("dashboard-board", () => {
 			const closed = await (await fetch(`${base}/`)).text();
 			expect(closed).toContain('<aside id="detail" class="detail" aria-label="카드 상세" hidden>');
 
-			dashboard?.stop(true);
 			source?.stop();
 			upstream?.stop();
 			const bare = await setup();
@@ -570,8 +567,7 @@ describe("dashboard-board", () => {
 		test("AC-7: a card gets the TASK whose agent is its name or whose worktree is its cwd", async () => {
 			home = makeHome("jabbu-board-");
 			const dbPath = join(home.dir, "jabbu.db");
-			openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => 0 }, redact: (text) => text }).close();
-			const db = new Database(dbPath, { strict: true });
+			const db = openSeeded(dbPath, 0);
 			const task = (id: string, agent: string, worktree: string, status: string) =>
 				db.run(
 					`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
@@ -674,9 +670,7 @@ describe("dashboard-board", () => {
 			const html = renderDashboardMain(SNAPSHOT);
 			expect(html).toContain("herdr 에이전트");
 			expect(html).not.toContain("에이전트 보드");
-			const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot: async () => SNAPSHOT });
-			dashboard = server;
-			const base = `http://127.0.0.1:${server.port}`;
+			const { base } = serve({ snapshot: async () => SNAPSHOT });
 			expect((await fetch(`${base}/api/board`)).status).toBe(404);
 			expect(await (await fetch(`${base}/`)).text()).toContain('data-board="0"');
 			// buildSnapshot without a board source runs `herdr agent list` as before.
@@ -1101,18 +1095,13 @@ describe("dashboard-board", () => {
 		test("the page's inline script ships the same renderers the server uses", async () => {
 			const { base } = await setup({ herdrWebUrl: "https://herdr.example.test/" });
 			const view = (await (await fetch(`${base}/api/board`)).json()) as BoardView;
-			const script = SCRIPT;
-			const client = new Function(
-				"document",
-				"setInterval",
-				`${script}\nreturn { renderDashboardMain, renderDetailHead, renderConversation, renderPlan, renderMarkdown };`,
-			)({ getElementById: () => ({}) }, () => 0) as {
+			const client = shipped<{
 				renderDashboardMain: typeof renderDashboardMain;
 				renderDetailHead: typeof renderDetailHead;
 				renderConversation: typeof renderConversation;
 				renderPlan: typeof renderPlan;
 				renderMarkdown: typeof renderMarkdown;
-			};
+			}>("renderDashboardMain, renderDetailHead, renderConversation, renderPlan, renderMarkdown");
 			expect(client.renderDashboardMain(SNAPSHOT, view, 0)).toBe(renderDashboardMain(SNAPSHOT, view, 0));
 			const card = view.cards[0];
 			expect(client.renderDetailHead("w1:p1", card, undefined, 0)).toBe(renderDetailHead("w1:p1", card, undefined, 0));
@@ -1251,6 +1240,7 @@ describe("dashboard-sse-fanout", () => {
 	}
 
 	const stops: Array<() => void> = [];
+	const serve = useDashboardServers();
 
 	afterEach(() => {
 		for (const stop of stops.splice(0)) stop();
@@ -1279,9 +1269,7 @@ describe("dashboard-sse-fanout", () => {
 		source.set("board" in options ? options.board : boardNamed("v1"));
 		let calls = 0;
 		const readTasks = options.tasks ?? (() => []);
-		const dashboard = startDashboardServer({
-			port: 0,
-			hostname: "127.0.0.1",
+		const { base } = serve({
 			snapshot: async () => {
 				throw new Error("the page is not under test here");
 			},
@@ -1295,8 +1283,7 @@ describe("dashboard-sse-fanout", () => {
 				...(options.keepAliveMs === undefined ? {} : { keepAliveMs: options.keepAliveMs }),
 			},
 		});
-		stops.unshift(() => dashboard.stop(true));
-		return { base: `http://127.0.0.1:${dashboard.port}`, source, tasksCalls: () => calls };
+		return { base, source, tasksCalls: () => calls };
 	}
 
 	describe("board event fan-out", () => {
@@ -1329,15 +1316,11 @@ describe("dashboard-sse-fanout", () => {
 			expect(await head.text()).toBe("");
 			expect(tasksCalls()).toBe(0);
 
-			const bare = startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
+			const bareBase = serve({
 				snapshot: async () => {
 					throw new Error("unused");
 				},
-			});
-			stops.push(() => bare.stop(true));
-			const bareBase = `http://127.0.0.1:${bare.port}`;
+			}).base;
 			for (const path of ["api/pane/conversation?card=w1:p1", "api/pane/plan?card=w1:p1", "api/board/events"]) {
 				const disabled = await fetch(`${bareBase}/${path}`);
 				expect(disabled.status).toBe(404);

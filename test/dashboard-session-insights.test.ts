@@ -20,22 +20,16 @@ import {
 	readWrites,
 	shownOverlaps,
 } from "../src/dashboard/edit-overlap";
-import { SCRIPT } from "../src/dashboard/html";
 import { inboxAttention } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import {
-	buildSnapshot,
-	type DashboardSnapshot,
-	type SnapshotDeps,
-	type TaskInfo,
-	type ThreadInfo as ThreadInfoFromSnapshot,
-} from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { STYLE } from "../src/dashboard/style";
 import { turnOf } from "../src/dashboard/turn";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { OmpState } from "../src/omp/driver";
 import { openStore } from "../src/store/db";
+import { clientRender, OFF, offSnapshot, taskMaker, threadMaker } from "./helpers/dashboard-fixtures";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -175,10 +169,7 @@ describe("dashboard-context-load", () => {
 			expect(turnsOf(snapshot)[0]?.context).toEqual({ tokens: 90_000, percent: 90 });
 			const server = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
 			expect(barOf(server)).toBe("");
-			const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
+			const client = clientRender();
 			expect(barOf(client(snapshot, undefined, NOW, { view: "turns" }))).toBe("");
 		});
 
@@ -233,10 +224,7 @@ describe("dashboard-context-load", () => {
 			seed("dispatched", 1000);
 			const snapshot = await buildSnapshot(deps(view(context(260_000, 1_000_000, 91))));
 			const server = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
-			const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
+			const client = clientRender();
 			expect(() => client(snapshot, undefined, NOW, { view: "turns" })).not.toThrow();
 			expect(barOf(server)).toContain("200k+");
 			expect(client(snapshot, undefined, NOW, { view: "turns" })).toBe(server);
@@ -274,30 +262,15 @@ describe("dashboard-context-load", () => {
 			]);
 			db.close();
 
-			const mkThread = (originKey: string, openCount: number): ThreadInfo => ({
-				originKey,
-				threadRef: "ch:1",
-				kind: "message",
-				title: "t",
-				column: openCount > 0 ? "working" : "done",
-				latest: {
-					inboundId: 1,
-					state: openCount > 0 ? "dispatched" : "answered",
-					createdAt: "2026-11-25T03:00:00Z",
-					preview: "x",
-					ageMs: 1_000,
-					silentMs: 1_000,
-					stalled: false,
-					waitReason: null,
-				},
-				turnCount: 1,
-				openCount,
-				runCount: openCount,
-				pendingCount: 0,
-				stalledCount: 0,
-				updatedAt: "2026-11-25T03:00:00Z",
-				recent: [],
-			});
+			const makeThread = threadMaker({ threadRef: "ch:1", title: "t" });
+			const mkThread = (originKey: string, openCount: number): ThreadInfo =>
+				makeThread({
+					originKey,
+					column: openCount > 0 ? "working" : "done",
+					openCount,
+					runCount: openCount,
+					latest: { state: openCount > 0 ? "dispatched" : "answered" },
+				});
 
 			const ro = new Database(dbPath, { readonly: true, strict: true });
 			try {
@@ -608,41 +581,21 @@ describe("dashboard-edit-overlap", () => {
 	});
 
 	describe("display", () => {
-		const thread = (originKey: string, title: string): ThreadInfoFromSnapshot => ({
-			originKey,
+		const makeThread = threadMaker({
 			threadRef: null,
-			kind: "message",
-			title,
-			column: "working",
-			latest: {
-				inboundId: 1,
-				state: "dispatched",
-				createdAt: "2026-11-25T11:50:00+09:00",
-				preview: title,
-				ageMs: 1000,
-				silentMs: 1000,
-				stalled: false,
-				waitReason: null,
-			},
-			turnCount: 1,
-			openCount: 1,
-			runCount: 1,
-			pendingCount: 0,
-			stalledCount: 0,
 			updatedAt: "2026-11-25T11:59:00+09:00",
-			recent: [],
+			latest: { createdAt: "2026-11-25T11:50:00+09:00" },
 		});
-		const off = { ok: false as const, error: "not in this test" };
-		const snapshot: DashboardSnapshot = {
+		const thread = (originKey: string, title: string): ThreadInfo =>
+			makeThread({ originKey, title, latest: { preview: title } });
+		const snapshot: DashboardSnapshot = offSnapshot({
 			generatedAt: "2026-11-25T12:00:00+09:00",
-			timezone: "Asia/Seoul",
-			daemon: off,
+			tasks: OFF,
 			turns: {
 				ok: true,
 				items: [],
 				threads: [thread("k1", "겹치는 턴"), thread("k2", "agy 턴"), thread("k3", "조용한 턴")],
 			},
-			tasks: off,
 			lanes: {
 				ok: true,
 				items: [
@@ -657,23 +610,14 @@ describe("dashboard-edit-overlap", () => {
 					},
 				],
 			},
-			herdr: { ok: true, hosts: [] },
-			approvals: off,
-			monitors: off,
 			alerts: { ok: true, items: [] },
-			gates: off,
-			backup: off,
-			jobs: off,
 			overlaps: {
 				hints: { k1: "파일 겹침 /r/a.ts ↔ 레인 x", "lane/x": "파일 겹침 /r/a.ts ↔ 겹치는 턴" },
 				lines: ["파일 겹침 /r/a.ts · 겹치는 턴 ↔ 레인 x"],
 				agy: ["k2"],
 			},
-		};
-		const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-			{ getElementById: () => ({}) },
-			() => 0,
-		) as typeof renderDashboardMain;
+		});
+		const client = clientRender();
 
 		test("turn cards and lane rows carry the badge and hover; agy cards say they are not checked", () => {
 			const turns = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
@@ -689,9 +633,7 @@ describe("dashboard-edit-overlap", () => {
 				{ ...snapshot, overlaps: { hints: {}, lines: [], agy: ["lane/x"] } },
 				undefined,
 				NOW,
-				{
-					view: "lanes",
-				},
+				{ view: "lanes" },
 			);
 			expect(agyLanes).toContain('<span title="agy 세션은 검사 안 함">/w/x</span>');
 			const alerts = renderDashboardMain(snapshot, undefined, NOW, { view: "alerts" });
@@ -708,21 +650,19 @@ describe("dashboard-edit-overlap", () => {
 		});
 
 		test("a TASK's inbox reason gets the overlap line; nothing else is added to the inbox", () => {
-			const task: TaskInfo = {
-				taskId: "T-1",
-				title: "t",
-				risk: "L2",
-				status: "blocked",
-				host: "local",
-				agent: "w1",
-				runtime: "herdr",
-				branch: "task/T-1",
-				open: true,
-				updatedAt: "2026-11-25T11:59:00+09:00",
-				acTotal: 1,
-				progress: { status: "blocked", updated: "2026-11-25T11:59:00+09:00", current: "", blockedReason: "입력 필요" },
-				overlap: "파일 겹침 /r/a.ts ↔ 레인 x",
-			};
+			const task = taskMaker({ status: "blocked", agent: "w1", acTotal: 1, updatedAt: "2026-11-25T11:59:00+09:00" })(
+				"T-1",
+				{
+					title: "t",
+					progress: {
+						status: "blocked",
+						updated: "2026-11-25T11:59:00+09:00",
+						current: "",
+						blockedReason: "입력 필요",
+					},
+					overlap: "파일 겹침 /r/a.ts ↔ 레인 x",
+				},
+			);
 			const withTask = { ...snapshot, tasks: { ok: true as const, items: [task] } };
 			const [entry, ...rest] = inboxAttention(withTask);
 			expect(rest).toEqual([]);
@@ -928,10 +868,7 @@ describe("dashboard-cost-ledger", () => {
 			);
 			expect(card).toContain('<span class="gate-word">레인</span><span class="gate-label">ui-fix</span>');
 			expect(card).toContain("7일 합계 $8.00 · 캐시 쓰기 38% · 이 기기 세션만 집계 (원격 호스트 제외)");
-			const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
+			const client = clientRender();
 			expect(client(snapshot, undefined, NOW, { view: "system" })).toBe(server);
 		});
 

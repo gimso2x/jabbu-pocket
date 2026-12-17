@@ -34,6 +34,17 @@ const T0 = Date.parse("2026-11-08T00:00:00Z");
 const min = (m: number) => T0 + m * 60_000;
 type Move = [TaskStatus | null, TaskStatus, TaskActor, string, number];
 
+/** The task `T-1`'s transitions: its registration, then `moves`. */
+const historyOf = (moves: Move[]) =>
+	[[null, "working", "bot", "registered", 0] as Move, ...moves].map(([fromStatus, toStatus, actor, reason, m]) => ({
+		taskId: "T-1",
+		fromStatus,
+		toStatus,
+		actor,
+		reason,
+		at: min(m),
+	}));
+
 /** Node → "status msg" of one task whose history is `moves` after registration; minutes are offsets from T0. */
 function flow(
 	status: TaskStatus,
@@ -41,9 +52,7 @@ function flow(
 	moves: Move[],
 	review = true,
 ): Record<string, string> {
-	const transitions = [[null, "working", "bot", "registered", 0] as Move, ...moves].map(
-		([fromStatus, toStatus, actor, reason, m]) => ({ taskId: "T-1", fromStatus, toStatus, actor, reason, at: min(m) }),
-	);
+	const transitions = historyOf(moves);
 	const out = taskFlowStatus(
 		[{ taskId: "T-1", status, createdAt: min(0), progressAt: min(1), notices }],
 		transitions,
@@ -275,9 +284,7 @@ describe("taskFlowStatus", () => {
 
 /** `taskStage` of one task whose history is `moves` after registration (progress at minute 1, KST = T0 + 9h). */
 function stageOf(status: TaskStatus, notices: Record<string, number>, moves: Move[], closedAt: number | null = null) {
-	const transitions = [[null, "working", "bot", "registered", 0] as Move, ...moves].map(
-		([fromStatus, toStatus, actor, reason, m]) => ({ taskId: "T-1", fromStatus, toStatus, actor, reason, at: min(m) }),
-	);
+	const transitions = historyOf(moves);
 	const task = { taskId: "T-1", status, createdAt: min(0), progressAt: min(1), notices, closedAt };
 	// A status line of another task must not leak into this one's stage.
 	const other = taskFlowStatus(
@@ -331,11 +338,7 @@ describe("taskStage", () => {
 			notices: { "silent45:1": min(50) },
 			closedAt: null,
 		};
-		const statuses = taskFlowStatus(
-			[task],
-			[{ taskId: "T-1", fromStatus: null, toStatus: "working", actor: "bot", reason: "registered", at: min(0) }],
-			true,
-		);
+		const statuses = taskFlowStatus([task], historyOf([]), true);
 		expect(taskStage(task, statuses, "Asia/Seoul")).toEqual({ label: "구현 중", msg: "", tone: "run" });
 	});
 

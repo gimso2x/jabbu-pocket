@@ -7,16 +7,13 @@ import { DiscordCallError } from "../src/channel/discord-errors";
 import { TOP_LEVEL_TS } from "../src/core/normalize";
 import type { Daemon } from "../src/daemon/daemon";
 import { reworkRecord, stoppedRecord } from "../src/daemon/daemon-task-pr-rework";
-import { DiscordChannel } from "../src/discord/channel";
+import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { dispatchEnv } from "../src/dispatch/omp";
 import type { TaskCheck } from "../src/lane-meta-deps";
 import { receiptNowOf } from "../src/lanes/land";
 import { createGateSlot } from "../src/lanes/qa";
 import { bootRuntime } from "../src/lanes/runtime";
-import { createLogger } from "../src/log";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
-import { redact } from "../src/redact";
-import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import { type TaskJudgement, taskChecksOf } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
 import type { TaskEvaluation } from "../src/tasks/evaluate";
@@ -26,63 +23,57 @@ import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { migrateTaskSchema, type TaskLandRecord } from "../src/tasks/ledger-schema";
 import { autoLandBlockers, buildReachedCard } from "../src/tasks/notify";
 import { PrLandRetry } from "../src/tasks/pr-land-retry";
-import { STALE_REMIND_MS, type TaskSweepDeps, TaskSweeper } from "../src/tasks/sweeper";
-import { localIso } from "../src/time";
-import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
-import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { testDaemon } from "./helpers/disk";
+import { STALE_REMIND_MS, type TaskSweepDeps } from "../src/tasks/sweeper";
+import { discordBinding, makeHome, OWNER, type TestHome, type WaitingDiscordTransport } from "./helpers/bot-home";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import {
+	TASK_CHANNEL as CHANNEL,
+	pressButton,
+	registerIn,
+	seedStatus,
+	TASK_THREAD as THREAD,
+	taskDaemon,
+	threadTransport,
+} from "./helpers/task-fixtures-a";
+import {
+	HANDOFF,
+	PASSED,
+	POLICY,
+	posts,
+	reachedJudgement,
+	registerTask,
+	rig,
+	T0,
+	T2,
+} from "./helpers/task-sweeper-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 describe("task-autoland", () => {
 	const tempDir = useTempDirs();
 
-	const CHANNEL = "111111111111111111";
-	const THREAD = "222222222222222222";
-
-	/** A Discord transport that knows the task's server channel and its thread. */
-	function threadTransport(): WaitingDiscordTransport {
-		const discord = new WaitingDiscordTransport();
-		discord.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		discord.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
-		return discord;
-	}
-
-	let interactionSeq = 0n;
-	/** The owner presses the button `customId` of the card `card` in the task thread. */
-	function click(discord: WaitingDiscordTransport, customId: string, card: string): Promise<void> {
-		interactionSeq += 1n;
-		return discord.emitInteraction({
-			id: String(800_000_000_000_000_000n + interactionSeq),
-			application_id: "600000000000000000",
-			type: 3,
-			token: `token-${interactionSeq}`,
-			channel_id: THREAD,
-			guild_id: GUILD,
-			member: { user: { id: OWNER } },
-			data: { custom_id: customId, component_type: 2 },
-			message: { id: card, channel_id: THREAD },
-		});
-	}
 	const clock = { now: () => Date.now() };
+	const pass: TaskCheck = { id: "AC-1", signal: 'command ["true"]', ok: true, detail: "exit 0" };
+	const bootDaemon = (home: TestHome, discord: WaitingDiscordTransport, over: Partial<DaemonOptions> = {}): Daemon =>
+		taskDaemon(home, discordBinding(discord), over);
+	/** The judgement fields `autoLandBlockers` reads, with clean evidence unless `over` says otherwise. */
+	const judged = (over: Partial<TaskJudgement> = {}): TaskJudgement =>
+		({ checks: [], problems: [], integrityWarnings: [], evidence: {}, steps: [], ...over }) as unknown as TaskJudgement;
+	const inboundsOf = (d: Daemon) => d.store.listInbound().filter((row) => row.textRef.trim().startsWith("머지해"));
+	/** The owner presses 머지 on a fresh card in the thread; returns the card's id. */
+	async function clickMerge(discord: WaitingDiscordTransport, taskId: string): Promise<string> {
+		const card = await discord.createMessage({ channelId: THREAD, content: "🔍 머지 대기 카드" });
+		await pressButton(discord, `jabbu:task:merge:${taskId}`, card.id);
+		return card.id;
+	}
 
 	let home: TestHome;
 	let daemon: Daemon;
 	let transport: WaitingDiscordTransport;
-	let logs: string[];
 
 	beforeEach(async () => {
 		home = makeHome("jabbu-autoland-");
-		logs = [];
 		transport = threadTransport();
-		const sessions = new FakeSessionStore();
-		daemon = testDaemon({
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		daemon = bootDaemon(home, transport);
 		await daemon.start();
 	});
 
@@ -92,23 +83,10 @@ describe("task-autoland", () => {
 	});
 
 	/** A [TASK] in review on `repo`, its thread `threadRef`. */
-	function seedTask(over: { threadRef?: string; repo?: string } = {}): TaskRow {
-		const tasks = daemon.store.tasks;
-		const row = tasks.register({
-			title: "로그 회전",
-			risk: "L2",
-			originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
-			threadRef: over.threadRef ?? `${CHANNEL}:${THREAD}`,
-			host: null,
-			repo: over.repo ?? "/r/repo",
-			acceptance: acceptanceItems(["하나", "둘"]),
-		});
-		tasks.transition(row.taskId, "review", "bot");
-		return tasks.require(row.taskId);
-	}
+	const seedTask = (over: { threadRef?: string; repo?: string } = {}): TaskRow => seedStatus(daemon, "review", over);
 
 	const markers = () => transport.posts((text: string) => text === "🤖 자동 머지");
-	const mergeInbounds = () => daemon.store.listInbound().filter((row) => row.textRef.trim().startsWith("머지해"));
+	const mergeInbounds = () => inboundsOf(daemon);
 
 	describe("daemon repoMatches (git common directory)", () => {
 		let root: string;
@@ -220,10 +198,7 @@ describe("task-autoland", () => {
 			gate = undefined;
 			entered = Promise.withResolvers<void>();
 			const sessions = new FakeSessionStore();
-			gated = testDaemon({
-				config: gatedHome.config,
-				channels: [discordBinding(gatedTransport)],
-				log: createLogger({ sink: () => {}, clock, redact }),
+			gated = bootDaemon(gatedHome, gatedTransport, {
 				// Every turn stays running: a handed-off "머지해" turn is still going while the test calls again.
 				driverFactory: (_origin, sessionDir) => {
 					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
@@ -246,28 +221,8 @@ describe("task-autoland", () => {
 			gatedHome.remove();
 		});
 
-		function seed(host: string | null = null): TaskRow {
-			const tasks = gated.store.tasks;
-			const row = tasks.register({
-				title: "로그 회전",
-				risk: "L2",
-				originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
-				threadRef: `${CHANNEL}:${THREAD}`,
-				host,
-				repo: "/r/repo",
-				acceptance: acceptanceItems(["하나", "둘"]),
-			});
-			tasks.transition(row.taskId, "review", "bot");
-			return tasks.require(row.taskId);
-		}
-
-		const inbounds = () => gated.store.listInbound().filter((row) => row.textRef.trim().startsWith("머지해"));
-
-		async function clickMerge(taskId: string): Promise<string> {
-			const card = await gatedTransport.createMessage({ channelId: THREAD, content: "🔍 머지 대기 카드" });
-			await click(gatedTransport, `jabbu:task:merge:${taskId}`, card.id);
-			return card.id;
-		}
+		const seed = (host: string | null = null): TaskRow => seedStatus(gated, "review", { host });
+		const inbounds = () => inboundsOf(gated);
 
 		const editsOf = (ts: string): string[] =>
 			gatedTransport.calls.flatMap((call) =>
@@ -288,7 +243,7 @@ describe("task-autoland", () => {
 			answer = { state: "landed", baseBranch: "main", sha: "a".repeat(40), notes: [] };
 			const auto = gated.autoLand(row);
 			await entered.promise;
-			const ts = await clickMerge(row.taskId);
+			const ts = await clickMerge(gatedTransport, row.taskId);
 			release.resolve();
 			expect(await auto).toMatchObject({ state: "landed" });
 			expect(landCalls).toHaveLength(1);
@@ -303,7 +258,7 @@ describe("task-autoland", () => {
 			expect(await gated.autoLand(row)).toMatchObject({ state: "handoff" });
 			expect(inbounds()).toHaveLength(1);
 			expect(await gated.autoLand(row)).toEqual({ state: "in_flight" });
-			const ts = await clickMerge(row.taskId);
+			const ts = await clickMerge(gatedTransport, row.taskId);
 			expect(editsOf(ts)).toEqual([expect.stringContaining("이미 반영 중")]);
 			expect(landCalls).toHaveLength(1);
 			expect(inbounds()).toHaveLength(1);
@@ -312,7 +267,7 @@ describe("task-autoland", () => {
 		test("AC-6: a 머지 click lands through the core: one card edit per stage, the result line last, no '머지해'", async () => {
 			const row = seed();
 			answer = { state: "merged-not-pushed", baseBranch: "main", sha: "b".repeat(40), reason: "rejected", notes: [] };
-			const ts = await clickMerge(row.taskId);
+			const ts = await clickMerge(gatedTransport, row.taskId);
 			const edits = editsOf(ts);
 			expect(edits).toHaveLength(2);
 			expect(edits[0]).toContain("코어 반영 중");
@@ -323,11 +278,8 @@ describe("task-autoland", () => {
 	});
 
 	describe("autoLandBlockers: re-run checks", () => {
-		/** The judgement fields `autoLandBlockers` reads, with clean evidence: only the checks can hold the merge. */
-		const judgementWith = (checks: TaskCheck[]): TaskJudgement =>
-			({ checks, integrityWarnings: [], evidence: {}, steps: [] }) as Partial<TaskJudgement> as TaskJudgement;
+		const judgementWith = (checks: TaskCheck[]): TaskJudgement => judged({ checks });
 		const policy = { repos: ["/r/repo"], maxRisk: "L2" as const };
-		const pass: TaskCheck = { id: "AC-1", signal: 'command ["true"]', ok: true, detail: "exit 0" };
 		const fail: TaskCheck = { id: "AC-2", signal: 'command ["false"]', ok: false, detail: "exit 1" };
 		const timedOut: TaskCheck = {
 			id: "AC-3",
@@ -386,15 +338,7 @@ describe("task-autoland", () => {
 		const g = (dir: string, ...args: string[]): string =>
 			execFileSync("git", ["-C", dir, ...args], { env: dispatchEnv(process.env), encoding: "utf8" }).trim();
 		const ok = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
-		const clean = (checks: TaskCheck[]): TaskJudgement =>
-			({
-				checks,
-				problems: [],
-				integrityWarnings: [],
-				evidence: {},
-				steps: [],
-				summary: ["요약"],
-			}) as Partial<TaskJudgement> as TaskJudgement;
+		const clean = (checks: TaskCheck[]): TaskJudgement => judged({ checks, summary: ["요약"] });
 
 		beforeEach(async () => {
 			root = tempDir("jabbu-gate-");
@@ -429,7 +373,7 @@ describe("task-autoland", () => {
 				}
 				return answers.qa;
 			};
-			gd = testDaemon({
+			gd = bootDaemon(gh, gt, {
 				config: {
 					...gh.config,
 					taskAutoLand: {
@@ -438,9 +382,6 @@ describe("task-autoland", () => {
 						qa: { overlay, model: QA_MODEL },
 					},
 				},
-				channels: [discordBinding(gt)],
-				log: createLogger({ sink: () => {}, clock, redact }),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
 				laneReviewRun: run,
 				taskLand: async (row, deps) => {
 					order.push("land");
@@ -462,15 +403,7 @@ describe("task-autoland", () => {
 		/** A reached local task at `risk` with one commit on its branch, in review. */
 		function seedGated(risk: "L2" | "L3"): TaskRow {
 			const tasks = gd.store.tasks;
-			const row = tasks.register({
-				title: "게이트",
-				risk,
-				originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
-				threadRef: `${CHANNEL}:${THREAD}`,
-				host: null,
-				repo,
-				acceptance: acceptanceItems(["하나"]),
-			});
+			const row = registerIn(gd, { title: "게이트", risk, repo, acceptance: acceptanceItems(["하나"]) });
 			g(repo, "worktree", "add", "-q", "-b", row.branch, row.worktree, "main");
 			writeFileSync(join(row.worktree, "a.txt"), "a\n");
 			g(row.worktree, "add", "a.txt");
@@ -484,7 +417,7 @@ describe("task-autoland", () => {
 			const ended = Promise.withResolvers<TaskGateEnd>();
 			let calls = 0;
 			const gate: TaskGateHooks = {
-				judgement: clean([{ id: "AC-1", signal: 'command ["true"]', ok: true, detail: "exit 0" }]),
+				judgement: clean([pass]),
 				gating: async () => undefined,
 				ended: async (end) => {
 					calls += 1;
@@ -608,10 +541,10 @@ describe("task-autoland", () => {
 				review: { model: "m", timeoutMs: 1, confident: { maxRisk: "L3" as const, minConfidence: 0.8 } },
 				qa: { minRisk: "L3" as const, overlay: "/o", model: QA_MODEL, timeoutMs: 1 },
 			};
-			const judged = clean([{ id: "AC-1", signal: 'command ["true"]', ok: true, detail: "exit 0" }]);
-			expect(autoLandBlockers({ ...row, risk: "L4" }, judged, policy, true)).toEqual(["위험 L4 > L2"]);
-			expect(autoLandBlockers({ ...row, risk: "L2" }, judged, policy, true)).toEqual([]);
-			expect(autoLandBlockers({ ...row, risk: "L3" }, judged, policy, true)).toEqual([
+			const cleared = clean([pass]);
+			expect(autoLandBlockers({ ...row, risk: "L4" }, cleared, policy, true)).toEqual(["위험 L4 > L2"]);
+			expect(autoLandBlockers({ ...row, risk: "L2" }, cleared, policy, true)).toEqual([]);
+			expect(autoLandBlockers({ ...row, risk: "L3" }, cleared, policy, true)).toEqual([
 				"독립 리뷰 없음",
 				"실행 QA 없음",
 			]);
@@ -624,8 +557,7 @@ describe("task-autoland", () => {
 			const h = hooks();
 			await gd.autoLand(row, h.gate);
 			await qaEntered.promise;
-			const card = await gt.createMessage({ channelId: THREAD, content: "🔍 머지 대기 카드" });
-			await click(gt, `jabbu:task:merge:${row.taskId}`, card.id);
+			await clickMerge(gt, row.taskId);
 			release.resolve();
 			expect(order).toEqual(["review", "qa", "land"]);
 			const after = gd.store.tasks.require(row.taskId);
@@ -731,13 +663,7 @@ describe("task-autoland", () => {
 	});
 
 	describe("원격 pr 자동 머지 게이트 — autoLandBlockers(AC-11a·11f)", () => {
-		const judgementWith = (): TaskJudgement =>
-			({
-				checks: [{ id: "AC-1", signal: 'command ["true"]', ok: true, detail: "exit 0" }],
-				integrityWarnings: [],
-				evidence: {},
-				steps: [],
-			}) as Partial<TaskJudgement> as TaskJudgement;
+		const judgementWith = (): TaskJudgement => judged({ checks: [pass] });
 		const policy = { repos: ["/r/repo"], maxRisk: "L2" as const };
 		const remote = (): TaskRow => ({ ...seedTask(), host: "wsl" });
 
@@ -786,7 +712,7 @@ describe("task-autoland", () => {
 			ghCalls = [];
 			gitCalls = [];
 			gateCalls = [];
-			rd = testDaemon({
+			rd = bootDaemon(rh, rt, {
 				config: {
 					...rh.config,
 					dispatchHosts: { wsl: { ssh: "wsl-ssh", workDir: "/w" } },
@@ -797,9 +723,6 @@ describe("task-autoland", () => {
 						qa: { overlay: QA_OVERLAY, model: "zai/test-qa:high" },
 					},
 				},
-				channels: [discordBinding(rt)],
-				log: createLogger({ sink: () => {}, clock, redact }),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
 				taskLand: async (row) => {
 					landCalls.push(row);
 					return { state: "pr-open", url: "https://github.com/acme/widgets/pull/7" };
@@ -825,29 +748,11 @@ describe("task-autoland", () => {
 			rh.remove();
 		});
 
-		function seedRemote(risk: "L2" | "L3"): TaskRow {
-			const tasks = rd.store.tasks;
-			const row = tasks.register({
-				title: "원격 로그 회전",
-				risk,
-				originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
-				threadRef: `${CHANNEL}:${THREAD}`,
-				host: "wsl",
-				repo: "/r/repo",
-				acceptance: acceptanceItems(["하나"]),
-			});
-			tasks.transition(row.taskId, "review", "bot");
-			return tasks.require(row.taskId);
-		}
+		const seedRemote = (risk: "L2" | "L3"): TaskRow =>
+			seedStatus(rd, "review", { title: "원격 로그 회전", risk, host: "wsl", acceptance: acceptanceItems(["하나"]) });
 
 		const gateHooks = (): TaskGateHooks => ({
-			judgement: {
-				checks: [],
-				problems: [],
-				integrityWarnings: [],
-				evidence: {},
-				steps: [],
-			} as Partial<TaskJudgement> as TaskJudgement,
+			judgement: judged(),
 			gating: async () => {
 				gateCalls.push("gating");
 				return undefined;
@@ -863,7 +768,7 @@ describe("task-autoland", () => {
 			expect(gitCalls).toHaveLength(0);
 			expect(gateCalls).toHaveLength(0);
 			expect(rd.store.tasks.require(row.taskId).status).toBe("review");
-			expect(rd.store.listInbound().filter((entry) => entry.textRef.trim().startsWith("머지해"))).toHaveLength(0);
+			expect(inboundsOf(rd)).toHaveLength(0);
 		};
 
 		test("원격 pr 밴드(L3): 게이트 훅이 있어도 게이트·landTask·gh 0회로 held", async () => {
@@ -887,16 +792,15 @@ describe("task-autoland", () => {
 			const row = seedRemote("L2");
 			expect(await rd.autoLand(row)).toMatchObject({ state: "pr-open" });
 			expect(landCalls.map((call) => [call.taskId, call.host])).toEqual([[row.taskId, "wsl"]]);
-			expect(rd.store.listInbound().filter((entry) => entry.textRef.trim().startsWith("머지해"))).toHaveLength(0);
+			expect(inboundsOf(rd)).toHaveLength(0);
 		});
 
 		test("원격 pr: 오너의 머지 버튼은 밴드 위험(L3)이어도 코어 착지로 간다 — landTask 1회, '머지해' 없음", async () => {
 			const row = seedRemote("L3");
-			const card = await rt.createMessage({ channelId: THREAD, content: "🔍 머지 대기 카드" });
-			await click(rt, `jabbu:task:merge:${row.taskId}`, card.id);
+			await clickMerge(rt, row.taskId);
 			expect(landCalls.map((call) => call.taskId)).toEqual([row.taskId]);
 			expect(landCalls[0]?.host).toBe("wsl");
-			expect(rd.store.listInbound().filter((entry) => entry.textRef.trim().startsWith("머지해"))).toHaveLength(0);
+			expect(inboundsOf(rd)).toHaveLength(0);
 			expect(ghCalls).toHaveLength(0);
 		});
 	});
@@ -937,12 +841,7 @@ describe("task-autoland", () => {
 			evaluations = [];
 			home = makeHome("jabbu-autoland-cache-home-");
 			transport = threadTransport();
-			const sessions = new FakeSessionStore();
-			daemon = testDaemon({
-				config: home.config,
-				channels: [discordBinding(transport)],
-				log: createLogger({ sink: () => {}, clock, redact }),
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			daemon = bootDaemon(home, transport, {
 				taskLand: async (_row, deps) => {
 					evaluations.push(await deps.judge(_row));
 					return { state: "blocked", reason: "seam" };
@@ -963,12 +862,7 @@ describe("task-autoland", () => {
 		 */
 		function seed(marker: string): { row: TaskRow; head: string } {
 			const tasks = daemon.store.tasks;
-			const registered = tasks.register({
-				title: "로그 회전",
-				risk: "L2",
-				originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
-				threadRef: `${CHANNEL}:${THREAD}`,
-				host: null,
+			const registered = registerIn(daemon, {
 				repo,
 				acceptance: acceptanceItems([`하나 [check: command ["touch", "${marker}"]]`]),
 			});
@@ -1047,81 +941,30 @@ describe("task-autoland", () => {
 const TIP_A = "a".repeat(40);
 const TIP_B = "b".repeat(40);
 const TIP_C = "c".repeat(40);
-const T0 = Date.parse("2026-12-02T01:00:00Z");
-const POLICY: AutoLandPolicy = { repos: ["/r/repo"], maxRisk: "L2" };
-const PASSED = [{ id: "AC-2", signal: 'command ["bun","test"]', ok: true, detail: "exit 0" }];
 
-const reached = (): TaskJudgement => ({
-	reached: true,
-	acChecked: 2,
-	acTotal: 2,
-	stepsDone: 1,
-	stepsTotal: 1,
-	status: "working",
-	updatedAt: localIso(T0, "Asia/Seoul"),
-	updatedAtMs: T0,
-	specChanged: false,
-	specKey: "spec1",
-	blocked: false,
-	needsOwner: false,
-	blockedReason: "",
-	decision: { question: "", recommend: "", impact: "", fallbackOk: false },
-	current: "S1",
-	restated: "",
-	evidence: { "AC-1": ["commit abc1234 feat"] },
-	summary: ["회전합니다."],
-	checks: PASSED,
-	integrityWarnings: [],
-	reachKey: "same-key",
-	acceptance: [],
-	steps: [],
-	problems: [],
-});
-
-type Post = Extract<FakeDiscordCall, { method: "createMessage" }>;
+const reached = (): TaskJudgement =>
+	reachedJudgement({
+		stepsDone: 1,
+		evidence: { "AC-1": ["commit abc1234 feat"] },
+		summary: ["회전합니다."],
+		checks: PASSED,
+		reachKey: "same-key",
+	});
 
 function sweepRig(landed: TaskLandOutcome[], over: Partial<TaskSweepDeps> = {}) {
-	const clock = { ms: T0 };
-	const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-		timezone: "Asia/Seoul",
-		clock: { now: () => clock.ms },
-	});
-	const row = ledger.register({
-		title: "로그 회전",
-		risk: "L2",
-		originKey: "discord/ch/300000000000000001/t/400000000000000001",
-		threadRef: "300000000000000001:400000000000000001",
-		host: null,
-		repo: "/r/repo",
-		acceptance: acceptanceItems(["하나", "둘"]),
-	});
-	const transport = new FakeDiscordTransport();
-	const infos: Array<{ event: string; fields?: Record<string, unknown> | undefined }> = [];
-	const reminders: string[] = [];
-	const state = { judgement: reached(), autoLands: 0 };
-	const sweeper = new TaskSweeper({
-		ledger,
-		evaluate: async () => ({ ok: true, judgement: state.judgement }),
-		remind: async (_row, text) => {
-			reminders.push(text);
-			return { ok: true };
-		},
-		agentStatus: async () => ({ ok: true, status: "idle" }),
-		readAgent: async () => ({ ok: true, output: "" }),
-		channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
-		ownerUserId: OWNER,
+	const state = { autoLands: 0 };
+	const r = rig({
 		autoLandPolicy: () => POLICY,
 		repoMatches: async () => true,
 		autoLand: async () => {
 			state.autoLands += 1;
-			return landed[state.autoLands - 1] ?? { state: "handoff", reason: "재판정 문제" };
+			return landed[state.autoLands - 1] ?? HANDOFF;
 		},
-		now: () => clock.ms,
-		log: { info: (event, fields) => void infos.push({ event, fields }), warn() {} },
 		...over,
-	});
-	const posts = () => transport.calls.filter((call): call is Post => call.method === "createMessage");
-	const deferred = () => infos.filter((entry) => entry.event === "task_reach_deferred").map((e) => e.fields?.reason);
+	} as Parameters<typeof rig>[0]);
+	r.next.value = { ok: true, judgement: reached() };
+	const { ledger, row } = r;
+	const deferred = () => r.infos.filter((entry) => entry.event === "task_reach_deferred").map((e) => e.fields?.reason);
 	const sendBack = (sha: string): void => {
 		const record: TaskLandRecord = {
 			mode: "pr",
@@ -1137,7 +980,7 @@ function sweepRig(landed: TaskLandOutcome[], over: Partial<TaskSweepDeps> = {}) 
 			ledger.transition(row.taskId, "working", "bot", "resume dispatch");
 	};
 	const checksAt = (head: string) => ledger.recordChecks(row.taskId, { head, results: PASSED });
-	return { ledger, row, clock, state, sweeper, posts, reminders, deferred, sendBack, checksAt };
+	return { ...r, state, posts: () => posts(r), deferred, sendBack, checksAt };
 }
 
 describe("rework 뒤 도달: 같은 팁은 보류, 새 깨끗한 팁은 한 번 착지", () => {
@@ -1199,7 +1042,7 @@ describe("rework 뒤 도달: 같은 팁은 보류, 새 깨끗한 팁은 한 번 
 		];
 		for (const [index, head] of heads.entries()) {
 			const r = sweepRig([], { headOf: head });
-			r.state.judgement = { ...reached(), checks: [] };
+			r.next.value = { ok: true, judgement: { ...reached(), checks: [] } };
 			r.sendBack(TIP_A);
 			r.clock.ms = T0 + STALE_REMIND_MS;
 			await r.sweeper.sweep();
@@ -1281,19 +1124,8 @@ describe("멈춘 착지 기록의 판정 팁 sha", () => {
 	});
 
 	test("AC-3: 그 blocked 기록에서 새 팁이 생기면 PrLandRetry가 한 번 재시도한다", async () => {
-		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-			timezone: "Asia/Seoul",
-			clock: { now: () => T0 },
-		});
-		const registered = ledger.register({
-			title: "로그 회전",
-			risk: "L2",
-			originKey: "discord/ch/1/t/2",
-			threadRef: "1:2",
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나"]),
-		});
+		const { ledger } = rig();
+		const registered = registerTask(ledger, T2, { acceptance: acceptanceItems(["하나"]) });
 		ledger.transition(registered.taskId, "review", "bot");
 		const { ctx, git } = reads({ gitCode: 128 });
 		const stopped = await stoppedRecord(ctx, { ...localRow, taskId: registered.taskId }, record(), "누출", git, TIP_A);

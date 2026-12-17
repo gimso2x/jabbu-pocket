@@ -14,18 +14,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
-import { parseThreadRef } from "../src/core/normalize";
-import type { Daemon } from "../src/daemon/daemon";
+import type { JabbuConfig } from "../src/config";
 import type { TaskRisk } from "../src/lane-meta-deps";
-import {
-	createLaneLander,
-	type LandLane,
-	type LandRequest,
-	laneLandBlockers,
-	QA_FAIL,
-	QA_MISSING,
-} from "../src/lanes/land";
+import { type LandLane, laneLandBlockers, QA_FAIL, QA_MISSING } from "../src/lanes/land";
 import { parseQaVerdict } from "../src/lanes/qa";
 import {
 	cleanQaWorktrees,
@@ -56,50 +47,30 @@ import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/
 import { byteLength, redact } from "../src/redact";
 import type { LaneRow } from "../src/store/lane-rows";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
-import { createTaskHostOps } from "../src/tasks/host";
-import {
-	CHANNEL,
-	discordBinding,
-	GUILD,
-	makeHome,
-	OWNER_DM,
-	type TestHome,
-	WaitingDiscordTransport,
-} from "./helpers/bot-home";
-import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
+import { CHANNEL, discordBinding, GUILD, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
+import {
+	CHECK_A,
+	cardPosts,
+	countingLand,
+	laneConfig,
+	requireLane,
+	rootIdOf,
+	useLaneWorld,
+} from "./helpers/lane-fixtures-a";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 describe("lane-review", () => {
 	// The independent review before a lane's auto-merge. Git is real (temp
 	// repositories); the reviewer's `omp -p` is a fake process runner.
 
-	const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
 	const MODEL = "test/reviewer";
 	const REVIEW = { model: MODEL, timeoutMs: 60_000 };
 
-	type Post = Extract<FakeDiscordCall, { method: "createMessage" }>;
-
-	let home: TestHome;
-	let repos: string[];
-	let daemons: Daemon[];
-	let harnesses: LaneHarness[];
-
-	beforeEach(() => {
-		home = makeHome("jabbu-lane-review-home-");
-		repos = [];
-		daemons = [];
-		harnesses = [];
-	});
-
-	afterEach(async () => {
-		for (const daemon of daemons) await daemon.stop();
-		for (const h of harnesses) h.close();
-		home.remove();
-		for (const repo of repos) removeRepoAndWorktrees(repo);
-	});
+	const world = useLaneWorld("jabbu-lane-review-home-");
+	const { home, repos, daemons } = world;
 
 	interface ReviewCall {
 		cmd: string[];
@@ -125,19 +96,6 @@ describe("lane-review", () => {
 	const says = (stdout: string, over: Partial<RunProcessResult> = {}) =>
 		fakeRunner(() => ({ code: 0, stdout, timedOut: false, ...over }));
 
-	/** The real landing, every call counted. */
-	function countingLand(): { land: LandLane; calls: LandRequest[] } {
-		const real = createLaneLander({ removeWorktree: (input) => createTaskHostOps().removeWorktree(input) });
-		const calls: LandRequest[] = [];
-		return {
-			calls,
-			land: (request, hooks) => {
-				calls.push(request);
-				return real(request, hooks);
-			},
-		};
-	}
-
 	const reviewsDir = (): string => join(home.dir, "reviews");
 	const qaDir = (): string => join(home.dir, "qa-worktrees");
 
@@ -147,7 +105,7 @@ describe("lane-review", () => {
 		policy: AutoLandPolicy | undefined,
 		extra: { git?: GitRunner; land?: LandLane; qa?: boolean; laneBusy?: () => boolean } = {},
 	): LaneHarness {
-		const h = laneHarness(home.dir, {
+		const h = world.harness({
 			...(extra.land === undefined ? {} : { land: extra.land }),
 			...(extra.laneBusy === undefined ? {} : { laneBusy: extra.laneBusy }),
 			...(policy === undefined ? {} : { autoLandPolicy: () => policy }),
@@ -160,7 +118,6 @@ describe("lane-review", () => {
 			},
 			...(extra.qa === true ? { qaWorktreesDir: qaDir() } : {}),
 		});
-		harnesses.push(h);
 		return h;
 	}
 
@@ -188,20 +145,6 @@ describe("lane-review", () => {
 		};
 	}
 
-	/** The test home's config with lanes opening in the server channel `CHANNEL` (the DM has no lane channel of its own). */
-	function laneConfig(): JabbuConfig {
-		return {
-			...home.config,
-			channels: { discord: { ...(home.config.channels.discord as DiscordChannelConfig), laneChannelId: CHANNEL } },
-		};
-	}
-
-	function requireLane(h: LaneHarness, name: string): LaneRow {
-		const lane = h.store.getLane(name);
-		if (lane === undefined) throw new Error(`no lane ${name}`);
-		return lane;
-	}
-
 	/** Starts a lane, commits `a.txt` and claims it; `settle` false leaves the background work (the review) running. */
 	async function closeLane(
 		h: LaneHarness,
@@ -227,9 +170,6 @@ describe("lane-review", () => {
 		return { lane: requireLane(h, started.name), sha };
 	}
 
-	const rootIdOf = (lane: LaneRow): string => parseThreadRef(lane.threadRef)?.threadTs ?? "";
-	const cardPosts = (transport: WaitingDiscordTransport, lane: LaneRow): Post[] =>
-		transport.posts().filter((post) => post.channelId === rootIdOf(lane) && post.id !== lane.meta.statusTs);
 	const diffFiles = (lane: LaneRow): string[] =>
 		existsSync(reviewsDir())
 			? readdirSync(reviewsDir()).filter((entry) => entry.startsWith(`${lane.meta.laneId}-`))
@@ -1210,7 +1150,7 @@ describe("lane-review", () => {
 			const sessions = new FakeSessionStore();
 			const clock = { now: () => Date.now() };
 			const daemon = testDaemon({
-				config: { ...laneConfig(), taskAutoLand: { repos: [repo], review } },
+				config: { ...laneConfig(home), taskAutoLand: { repos: [repo], review } },
 				channels: [discordBinding(transport)],
 				log: createLogger({ sink: () => {}, clock, redact }),
 				landLane: async () => ({ state: "landed", preSha: "unknown" }),
@@ -1309,25 +1249,13 @@ describe("lane-qa-abort", () => {
 
 	const QA_MODEL = "zai/test-qa:high";
 	const CLEAR = "스펙 충족\nCONFIDENCE: 0.90\nVERDICT: CLEAR";
-	const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
 	const PASS: RunProcessResult = {
 		code: 0,
 		stdout: `실행함\n${JSON.stringify({ verdict: "PASS", findings: ["bun test 통과"] })}`,
 		timedOut: false,
 	};
 
-	let home: TestHome;
-	let repos: string[];
-
-	beforeEach(() => {
-		home = makeHome("jabbu-lane-qa-abort-");
-		repos = [];
-	});
-
-	afterEach(() => {
-		home.remove();
-		for (const repo of repos) removeRepoAndWorktrees(repo);
-	});
+	const { home, repos } = useLaneWorld("jabbu-lane-qa-abort-");
 
 	/** One macrotask turn: every microtask queued before it (an `await` continuation) has run. */
 	async function nextTurn(): Promise<void> {
@@ -1355,9 +1283,7 @@ describe("lane-qa-abort", () => {
 		writeFileSync(join(started.cwd, "a.txt"), "a.txt\n");
 		git(started.cwd, "add", "--", "a.txt");
 		git(started.cwd, "commit", "-q", "-m", "add a.txt");
-		const lane = h.store.getLane(started.name);
-		if (lane === undefined) throw new Error(`no lane ${started.name}`);
-		return lane;
+		return requireLane(h, started.name);
 	}
 
 	/** Claims the lane's commit; the review and QA the claim starts keep running in the background. */
