@@ -13,7 +13,6 @@ import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWork
 import { trackedRealTempDir } from "./tracked-temp-dir";
 
 export const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
-export const CHECK_B = 'b.txt가 있다 [check: command ["sh","-c","test -f b.txt"]]';
 
 export type Post = Extract<FakeDiscordCall, { method: "createMessage" }>;
 
