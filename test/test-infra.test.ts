@@ -17,10 +17,11 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { renderUnit, unitsCommand } from "../src/cli/units";
+import { unitsCommand } from "../src/cli/units";
 import { remoteSshArgv } from "../src/core/remote-shell";
 import { dispatchEnv, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
+import { renderUnit } from "../src/ops/units-render";
 import { createTaskHostOps } from "../src/tasks/host";
 import { FakeClock } from "./helpers/fake-clock";
 import { git, makeRepo } from "./helpers/git-fixtures";

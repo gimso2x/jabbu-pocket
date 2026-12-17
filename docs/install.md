@@ -333,6 +333,7 @@ systemctl --user status jabbu
 `jabbu.service`는 `Restart=on-failure`(5초 뒤)이지만 Discord가 시작을 영구 거절해 종료 코드 78이면(토큰·intents 오류) 같은 거절만 되풀이하므로 다시 띄우지 않습니다(`RestartPreventExitStatus=78`).
 유닛은 `KillMode=mixed`로 정지 때 데몬 본체에만 SIGTERM을 보냅니다(기본값이면 omp 자식이 cgroup SIGTERM을 먼저 받아 `omp_exit expected=false`가 찍히고 drain이 턴을 마무리할 시간이 없음). 데몬이 끝나면 남은 프로세스는 바로 SIGKILL되고, `TimeoutStopSec=90` 안에 안 끝나면 함께 SIGKILL됩니다.
 이미 설치한 호스트는 `jabbu.service`를 `units render --dry-run` 출력과 맞추거나(옮겨 두고 `units render`로 다시 쓰기) `KillMode=mixed`·`TimeoutStopSec=90` 두 줄을 고치고 `systemctl --user daemon-reload` 하면 다음 재시작부터 적용됩니다.
+템플릿이 바뀌었는데 설치 유닛이 그대로면 `doctor`가 이 홈의 유닛 묶음 가운데 `units render`가 지금 쓸 내용과 다른 파일마다 `warn units: <유닛> differs from packaging/ (compare: … --dry-run; replace: …)`를 내고, `apply`가 결과 알림에 그 이름을 붙입니다. 비교는 유닛 파일만 보고 drop-in(`<유닛>.d/*.conf`)은 오너의 덮어쓰기로 둡니다.
 
 봇에게 DM을 보내 👀와 답이 오면 설치가 끝난 것입니다(매일 백업·세션 정리 타이머도 위 명령으로 켰음, [백업](operations.md#백업)).
 

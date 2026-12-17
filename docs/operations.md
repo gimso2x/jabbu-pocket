@@ -168,7 +168,7 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
    - **3b. 의존성** — `package.json`·`bun.lock`의 sha256이 설치 마커 `node_modules/.jabbu-deps`와 다르거나 마커가 없으면 마커를 지우고 `bun install --frozen-lockfile`(5분 상한)을 돌려 성공했을 때만 마커를 새로 씁니다. 같은 체크아웃의 설치본은 `<git dir>/jabbu-install.lock`으로 한 번에 하나만 설치하고 먼저 끝난 설치본이 설치했으면 건너뜁니다. 영수증 `deps` 단계는 설치했거나 실패했을 때만 남고, 실패하면 drain을 풀고 재시작 없이 실패(1)하며 출력 끝 20줄과 손으로 할 명령을 남깁니다.
 4. **재시작** — `systemctl --user restart <유닛>`. 유닛은 활성 `jabbu*.service` 중 ExecStart가 이 체크아웃의 `src/main.ts daemon`이고 `JABBU_HOME`(없으면 `~/.jabbu`)이 이 홈인 것입니다(못 찾으면 `jabbu`).
 5. **준비 대기** — `ready`: 최대 2분. IPC `status`가 응답하고 `jabbu.lock`의 `startedAt`이 재시작 요청 시각보다 뒤인 새 프로세스일 때만 통과합니다. 이어 `transports`: 재시작 뒤에 쓴 스윕 하트비트가 나오고 Discord 연결이 `down`이 아닐 때까지 최대 2분(IPC `status`의 `phase`가 `boot_backup`이면 부팅 백업 시간만큼 마감이 밀림) 기다립니다.
-6. **기록** — `collectGates` 결과와 `doctor` 요약을 영수증에 적습니다(열린 게이트·doctor 실패는 보고만, 되돌리지 않음).
+6. **기록** — `collectGates` 결과와 `doctor` 요약을 영수증에 적습니다(열린 게이트·doctor 실패는 보고만, 되돌리지 않음). `doctor`의 `warn units` 줄(설치 유닛이 `packaging/`과 다름)은 영수증 `doctor.units`·`verify` 단계의 `units_differ=`·결과 알림의 `⚠️ 설치 유닛이 저장소 판과 다름` 줄로 나가고, 경고라서 `head.last-good` 기록을 막지 않습니다.
 7. **실패 시 롤백** — 재시작 이후 실패하면 `config.json.last-good`에서 `config.json`을 복원하고 한 번 더 재시작합니다.
    - `config.json.last-good`(0600)은 데몬이 `daemon_ready`를 찍은 직후·`reload`가 전부 적용된 직후·apply가 새 데몬 준비를 확인한 뒤에 원자적으로 남습니다. 부팅 때는 `loadConfig` 직전에 읽은 텍스트가 기준이라 그사이 파일이 바뀌었거나(`config_changed_since_boot`) 못 읽었거나(`config_unreadable`) `restart_required`가 있으면 `last_good_config_skipped`만 남깁니다. last-good이 없으면 영수증에 "복원할 정상 config 없음"만 적습니다.
    - 새 데몬을 확인하지 못하고 끝나면 IPC `drain_cancel`을 시도해 결과를 영수증에 남깁니다.
