@@ -257,12 +257,12 @@ describe("reload", () => {
 		test("r47 C-F7: reordering keys reports no change and no restart, live or restart-bound", () => {
 			const current = {
 				...home.config,
-				dashboard: { port: 8080, herdrWebUrl: "https://board.example.com" },
+				dashboard: { port: 8080, bind: "::1" as const },
 				dispatchHosts: { wsl: { ssh: "wsl", workDir: "/srv/w" } },
 			};
 			const fresh = {
 				...home.config,
-				dashboard: { herdrWebUrl: "https://board.example.com", port: 8080 },
+				dashboard: { bind: "::1" as const, port: 8080 },
 				dispatchHosts: { wsl: { workDir: "/srv/w", ssh: "wsl" } },
 			};
 			const plan = planReload(current, fresh);

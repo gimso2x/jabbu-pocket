@@ -87,7 +87,6 @@ describe("qa-x-ops-config", () => {
 				"dispatchHosts.wsl.workdir",
 			],
 			["offsite", { offsite: { ssh: "box", remoteDir: "~/b", keepp: 3 } }, "offsite.keepp"],
-			["herdrBoard", { herdr: {}, herdrBoard: { url: "https://x.test/", apii: "https://x.test/" } }, "herdrBoard.apii"],
 			["herdr", { herdr: { binn: "/usr/bin/herdr" } }, "herdr.binn"],
 		];
 		for (const [name, overrides, field] of cases) {
@@ -105,7 +104,6 @@ describe("qa-x-ops-config", () => {
 					herdr: { bin: "/usr/bin/herdr" },
 					dispatchHosts: { wsl: { ssh: "wsl", workDir: "/x", herdrBin: "/b/herdr", ompArgs: ["--x"] } },
 					offsite: { ssh: "box", remoteDir: "~/b", keep: 3 },
-					herdrBoard: { url: "https://x.test/", api: "https://x.test/api" },
 				}),
 			);
 			expect(loadConfig(home).dispatchHosts?.wsl?.workDir).toBe("/x");

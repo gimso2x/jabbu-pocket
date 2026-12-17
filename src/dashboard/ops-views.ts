@@ -1,50 +1,6 @@
 import { type HostChecksInfo, hostChecksLevel, repoCountsText } from "./host-checks";
 import type { Section } from "./section";
-import type { DashboardSnapshot } from "./snapshot";
 import { esc } from "./text";
-
-/** Fallback `herdr 에이전트` section rendered in `인박스` when the live board stream is absent. */
-export function renderHerdrAgentsBlock(
-	herdr: DashboardSnapshot["herdr"],
-	head: (title: string, count: number | string | undefined, extra?: string) => string,
-	badge: (text: string, tone: string) => string,
-	state: (name: string) => string,
-): string {
-	// An install without herdr (config.herdr unset) is not a failed host: hide it like the machines card does.
-	const hosts = herdr.ok ? herdr.hosts.filter((host) => host.ok || host.error !== "herdr is not configured") : [];
-	if (herdr.ok && hosts.length === 0) return "";
-	const body = herdr.ok
-		? hosts
-				.map(
-					(host) =>
-						`<p class="group">${esc(host.host)}</p>${
-							!host.ok
-								? `<div class="notice is-danger">${badge("호스트 연결 실패", "is-danger")}<span>${esc(host.error)}</span><span class="notice-next">다음 행동: <code>jabbu-pocket doctor</code>로 해당 호스트의 SSH 및 herdr 경로를 점검하세요.</span></div>`
-								: host.agents.length === 0
-									? '<div class="empty-box"><p class="note">실행 중인 에이전트가 없어요</p><p class="note-sub">새 작업을 위임하면 이 호스트의 에이전트 목록에 나타나요.</p></div>'
-									: `<div class="rows">${host.agents
-											.map(
-												(agent) =>
-													`<div class="row"><div class="row-main"><div class="badges">${state(agent.agentStatus)}</div><p class="row-title">${esc(agent.name)}</p>${
-														agent.terminalTitle ? `<p class="row-sub">${esc(agent.terminalTitle)}</p>` : ""
-													}${
-														agent.question
-															? `<p class="row-sub">묻는 말: ${esc(agent.question)}</p>`
-															: agent.blocked || agent.lastSay
-																? `<p class="row-sub">${esc(agent.blocked || agent.lastSay)}</p>`
-																: ""
-													}<p class="row-sub">${agent.taskId ? `${esc(agent.taskId)} · ` : ""}${esc(agent.cwd)}</p></div></div>`,
-											)
-											.join("")}</div>`
-						}`,
-				)
-				.join("")
-		: `<div class="notice is-danger">${badge("herdr 조회 실패", "is-danger")}<span>${esc(herdr.error)}</span><span class="notice-next">다음 행동: 로컬 herdr 실행 파일과 데몬 설정을 확인하세요(<code>jabbu-pocket doctor</code>).</span></div>`;
-	return `<section class="rows-block" aria-label="herdr 에이전트">${head(
-		"herdr 에이전트",
-		herdr.ok ? herdr.hosts.reduce((sum, host) => sum + (host.ok ? host.agents.length : 0), 0) : undefined,
-	)}${body}</section>`;
-}
 
 /** `호스트 점검` card in the `시스템` view; self-contained for `SCRIPT` (`html.ts`). */
 export function renderHostChecksCard(

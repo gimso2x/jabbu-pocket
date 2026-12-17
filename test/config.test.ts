@@ -1088,20 +1088,17 @@ describe("config", () => {
 
 	describe("herdr", () => {
 		const hosts = { wsl: { ssh: "wsl" } };
-		const board = { url: "https://board.example.com/task/" };
 
 		test("is optional (absent = off); {} and an absolute bin are accepted", () => {
 			expect(loadConfig(home).herdr).toBeUndefined();
 			expect(load(baseConfig({ herdr: {} })).herdr).toEqual({});
-			const cfg = load(baseConfig({ herdr: { bin: "/opt/herdr/bin/herdr" }, dispatchHosts: hosts, herdrBoard: board }));
+			const cfg = load(baseConfig({ herdr: { bin: "/opt/herdr/bin/herdr" }, dispatchHosts: hosts }));
 			expect(cfg.herdr).toEqual({ bin: "/opt/herdr/bin/herdr" });
 			expect(cfg.dispatchHosts).toEqual(hosts);
-			expect(cfg.herdrBoard).toEqual(board);
 		});
 
 		test.each([
 			["dispatchHosts without herdr", baseConfig({ dispatchHosts: hosts }), "(field=herdr)"],
-			["herdrBoard without herdr", baseConfig({ herdrBoard: board }), "(field=herdr)"],
 			["workerOmpArgs without herdr", baseConfig({ workerOmpArgs: ["--prewalk"] }), "(field=herdr)"],
 			["workerAgy without herdr", baseConfig({ workerAgy: { model: "gemini-4-hydrogen-high" } }), "(field=herdr)"],
 			["relative herdr.bin", baseConfig({ herdr: { bin: "bin/herdr" } }), "(field=herdr.bin)"],
@@ -1110,6 +1107,23 @@ describe("config", () => {
 			["non-object herdr", baseConfig({ herdr: true }), "(field=herdr)"],
 		])("%s is rejected", (_name, cfg, field) => {
 			expectInvalid(cfg, field);
+		});
+
+		test.each([
+			["with herdr", baseConfig({ herdr: {}, herdrBoard: { url: "https://board.example.com/task/" } })],
+			["without herdr", baseConfig({ herdrBoard: { url: "https://board.example.com/task/" } })],
+			["empty object", baseConfig({ herdr: {}, herdrBoard: {} })],
+		])("the removed herdrBoard key is refused as config_invalid naming it (%s)", (_name, cfg) => {
+			const err = expectInvalid(cfg, "herdrBoard");
+			expect(err.message).toContain("제거된 herdr 에이전트 보드 설정");
+		});
+
+		test("the removed dashboard.herdrWebUrl key is refused as config_invalid naming it", () => {
+			const err = expectInvalid(
+				baseConfig({ dashboard: { port: 7331, herdrWebUrl: "https://herdr.example.test/" } }),
+				"dashboard.herdrWebUrl",
+			);
+			expect(err.message).toContain("제거된 herdr 에이전트 보드 설정");
 		});
 
 		test("workerOmpArgs and dispatchHosts.<h>.ompArgs load as given; absent stays absent", () => {
@@ -1263,12 +1277,12 @@ describe("config", () => {
 			expect(cfg.taskAutoLand).toEqual({ repos: [repo], maxRisk: "L1" });
 		});
 
-		test.each([
-			["dispatchHosts", { dispatchHosts: { wsl: { ssh: "wsl" } } }],
-			["herdrBoard", { herdrBoard: { url: "https://board.example.com/task/" } }],
-		])("lane parity AC-15: %s beside taskAutoLand still needs herdr (field=herdr)", (_name, extra) => {
-			expectInvalid(baseConfig({ taskAutoLand: { repos: [makeRepo(repoDirs)] }, ...extra }), "(field=herdr)");
-		});
+		test.each([["dispatchHosts", { dispatchHosts: { wsl: { ssh: "wsl" } } }]])(
+			"lane parity AC-15: %s beside taskAutoLand still needs herdr (field=herdr)",
+			(_name, extra) => {
+				expectInvalid(baseConfig({ taskAutoLand: { repos: [makeRepo(repoDirs)] }, ...extra }), "(field=herdr)");
+			},
+		);
 
 		test("a removed taskAutoLand gate key is rejected like any unknown key", () => {
 			// Assembled so the repository keeps no trace of the removed gate's name (the removal's grep check).
@@ -1431,8 +1445,6 @@ describe("config", () => {
 				port: 7331,
 				bind: "::1",
 			});
-			writeConfig(baseConfig({ dashboard: { port: 7331, herdrWebUrl: "https://herdr.example.test/" } }));
-			expect(loadConfig(home).dashboard).toEqual({ port: 7331, herdrWebUrl: "https://herdr.example.test/" });
 			writeConfig(baseConfig({ dashboard: { port: 7331, allowedHosts: ["jabbu.example.com"] } }));
 			expect(loadConfig(home).dashboard).toEqual({ port: 7331, allowedHosts: ["jabbu.example.com"] });
 		});
@@ -1446,7 +1458,7 @@ describe("config", () => {
 			[{ port: 7331, allowedHosts: ["bad host"] }, "dashboard.allowedHosts"],
 			[{ port: 7331, allowedHosts: "jabbu.example.com" }, "dashboard.allowedHosts"],
 			[{ port: 7331, allowedHosts: ["https://jabbu.example.com/"] }, "dashboard.allowedHosts"],
-			[{ port: 7331, herdrWebUrl: "javascript:alert(1)" }, "dashboard.herdrWebUrl"],
+			[{ port: 7331, herdrWebUrl: "https://herdr.example.test/" }, "dashboard.herdrWebUrl"],
 			[{ port: 7331, herdrWebUrl: 7317 }, "dashboard.herdrWebUrl"],
 			["7331", "field=dashboard"],
 		])("AC-8: %j is a ConfigError naming %s", (dashboard, field) => {

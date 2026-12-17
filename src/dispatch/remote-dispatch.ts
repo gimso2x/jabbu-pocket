@@ -24,7 +24,6 @@ import {
 	sshOmpRuntime,
 } from "../tasks/ssh-omp-runtime";
 import { resolveAgyWorker, resolveWorkerTier } from "../tasks/worker-tier";
-import type { BoardLinkResolver } from "./board";
 import { herdrAgentExists, herdrPromptExisting, herdrReadAgent, OWNER_NAME_PATTERN } from "./omp";
 import { preflightedStart } from "./remote-preflight";
 import { secretsCwdProblem } from "./secrets-cwd";
@@ -44,7 +43,6 @@ export interface RemoteHostDispatchInput {
 	/** The bot's `ompProfile`: an ssh-omp host without its own profile runs under this one. */
 	botOmpProfile?: string;
 	run?: ProcessRunner;
-	boardLink?: BoardLinkResolver;
 	recordPrompt?: (input: WorkerPromptInput) => void;
 	gateWork: (text: string, signal: AbortSignal) => Promise<{ suffix: string }>;
 	taskNameStartRefusal: (name: string) => string;
@@ -115,12 +113,10 @@ export async function remoteHostDispatch(input: RemoteHostDispatchInput): Promis
 	if (!start.ok) return start.error;
 	notePrompt(noteDeps, { host, agent: name, kind: "start", text: task, originKey });
 	log.info("dispatch_remote_started", { host, agent: name, cwd: start.cwd });
-	const link = sshRt || input.boardLink === undefined ? undefined : await input.boardLink(host, start.paneId);
 	return (
 		[
 			`${host}에서 ${name} 에이전트를 시작했습니다 (cwd ${start.cwd}${sshRt ? ", ssh-omp" : `, pane ${start.paneId}`}).`,
-			...(link === undefined ? [] : [`진행 보기: ${link}`]),
-			`오너에게는 이 모양으로 접수를 알린다: 첫 줄 '\`${host}\`에서 \`${name}\`(<제목>)가 맡았습니다. 결정이 필요하거나 끝나면 이 스레드로 알려 드립니다.'${link === undefined ? "" : ", 다음 줄 '진행 보기: <위 링크>'"}, 빈 줄 뒤 '[목표] <한 문장>'과 '[가정] <오너 대신 정한 해석, 없으면 없음>'. 그 밖의 과정은 쓰지 않는다.`,
+			`오너에게는 이 모양으로 접수를 알린다: 첫 줄 '\`${host}\`에서 \`${name}\`(<제목>)가 맡았습니다. 결정이 필요하거나 끝나면 이 스레드로 알려 드립니다.', 빈 줄 뒤 '[목표] <한 문장>'과 '[가정] <오너 대신 정한 해석, 없으면 없음>'. 그 밖의 과정은 쓰지 않는다.`,
 			`후속 지시·진행 확인은 jabbu_dispatch {host:"${host}", name:"${name}"} 로.`,
 		].join("\n") + gate.suffix
 	);

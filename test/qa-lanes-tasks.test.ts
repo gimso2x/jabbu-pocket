@@ -20,7 +20,6 @@ import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { DiscordChannel } from "../src/discord/channel";
-import { boardCardLink } from "../src/dispatch/board";
 import { secretsCwdProblem } from "../src/dispatch/secrets-cwd";
 import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
 import { guardCode } from "../src/lanes/guard-code";
@@ -64,29 +63,6 @@ import { fakeMailbox, LOCAL_TASK_NOW, localTask } from "./helpers/local-task";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 describe("qa-ab dispatch·ops·lanes·tasks 수정", () => {
-	test("#18: boardCardLink URL-encodes card parts while preserving colons", async () => {
-		const server = Bun.serve({
-			port: 0,
-			hostname: "127.0.0.1",
-			fetch: () =>
-				Response.json({
-					machines: [
-						{ id: "local", name: "dev", kind: "local" },
-						{ id: "m#1&x=y", name: "remote", kind: "ssh" },
-					],
-				}),
-		});
-		try {
-			const board = { url: "https://board.test/task/", api: `http://127.0.0.1:${server.port}/` };
-			expect(await boardCardLink(board, null, "w2V:p?a=1#frag 2")).toBe(
-				"https://board.test/task/?card=w2V:p%3Fa%3D1%23frag%202",
-			);
-			expect(await boardCardLink(board, "remote", "w1:p3")).toBe("https://board.test/task/?card=m%231%26x%3Dy:w1:p3");
-		} finally {
-			server.stop(true);
-		}
-	});
-
 	test("#36: jabbu_dispatch worker follow-up rejects done and cancelled tasks", async () => {
 		const signal = new AbortController().signal;
 		for (const status of ["done", "cancelled"] as const) {
@@ -280,20 +256,19 @@ describe("qa-ac-lanes-tasks-ops", () => {
 					ledger,
 					evaluate: async () => ({ ok: true, judgement: baseJudgement }),
 					remind: async () => ({ ok: true }),
-					agentStatus: async () => ({ ok: true, status: "working" }),
+					agentStatus: async () => {
+						if (scenario === "stale2h" && !pauseInjected) {
+							pauseInjected = true;
+							ledger.pauseTask(row.taskId);
+						}
+						return { ok: true, status: "working" };
+					},
 					readAgent: async () => {
 						if (scenario === "silent45" && !pauseInjected) {
 							pauseInjected = true;
 							ledger.pauseTask(row.taskId);
 						}
 						return { ok: true, output: "running" };
-					},
-					boardLink: async () => {
-						if (scenario === "stale2h" && !pauseInjected) {
-							pauseInjected = true;
-							ledger.pauseTask(row.taskId);
-						}
-						return "https://board.test/x";
 					},
 					lastAnswer: async () => undefined,
 					channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),

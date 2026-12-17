@@ -199,7 +199,7 @@ describe("TaskSweeper: Outcome and blocked cards", () => {
 	});
 
 	test("Outcome card post: header 🔍 머지 대기 · <title>, criteria and branch fields, primary 머지 and danger 취소 buttons with the task id", async () => {
-		const r = rig({ boardLink: async () => "https://board.test/c/1" });
+		const r = rig();
 		await r.sweep({ judgement: reachedJudgement() });
 		const post = posts(r)[0];
 		const embed = embedOf(post);
@@ -220,7 +220,7 @@ describe("TaskSweeper: Outcome and blocked cards", () => {
 		]);
 		// The button's note is the card's last line, as a Discord subtext.
 		expect(embed?.description?.split("\n").at(-1)).toBe(
-			"-# 머지 = close → ff merge → push → 정리 · 재시작은 포함 안 됨 · 취소 = 작업 중단(워크트리·브랜치 보존) · 작업 보드: https://board.test/c/1",
+			"-# 머지 = close → ff merge → push → 정리 · 재시작은 포함 안 됨 · 취소 = 작업 중단(워크트리·브랜치 보존)",
 		);
 		expect(embed?.description).toContain("로그 파일이 10MB를 넘으면 회전합니다.");
 		expect(embed?.description).toContain("<@100000000000000001>");
@@ -339,17 +339,8 @@ describe("TaskSweeper: Outcome and blocked cards", () => {
 		});
 	});
 
-	test("the reached card links the diff view only when the board address is configured", async () => {
-		const r = rig({ diffLink: (row) => `https://board.test/?diff=task%3A${row.taskId}` });
-		await r.sweep({ judgement: reachedJudgement() });
-		expect(textOf(posts(r)[0]).split("\n")).toContain(`변경 보기: https://board.test/?diff=task%3A${r.row.taskId}`);
-		const bare = rig();
-		await bare.sweep({ judgement: reachedJudgement() });
-		expect(textOf(posts(bare)[0])).not.toContain("변경 보기");
-	});
-
-	test("blocked with a decision request: question, recommendation and impact, then the board card", async () => {
-		const r = rig({ boardLink: async () => "https://board.test/task/?card=w1:p2" });
+	test("blocked with a decision request: question, recommendation and impact", async () => {
+		const r = rig();
 		await r.sweep({
 			next: blocked({
 				needsOwner: true,
@@ -367,19 +358,7 @@ describe("TaskSweeper: Outcome and blocked cards", () => {
 		expect(lines).toContain("**질문**: origin에 push할까요?");
 		expect(lines).toContain("**추천**: push 후 CI 확인");
 		expect(lines).toContain("**영향**: CI가 처음 돈다");
-		expect(lines.slice(-3)).toEqual(["", "작업 보드", "https://board.test/task/?card=w1:p2"]);
-	});
-
-	test("a failing board lookup still posts the notice, without the footer", async () => {
-		const r = rig({
-			boardLink: async () => {
-				throw new Error("herdr down");
-			},
-		});
-		await r.sweep({ judgement: reachedJudgement() });
-		expect(posts(r)).toHaveLength(1);
 		expect(textOf(posts(r)[0])).not.toContain("작업 보드");
-		expect(r.warnings.map((w) => w.event)).toContain("task_board_link_failed");
 	});
 
 	test("a changed spec warns once without an owner mention and never reaches", async () => {
@@ -614,18 +593,6 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		expect(during.length).toBeGreaterThan(0);
 		expect(during.every((timeoutMs) => timeoutMs === SWEEP_WORKER_TIMEOUT_MS)).toBe(true);
 		expect(SWEEP_WORKER_TIMEOUT_MS).toBe(20_000);
-	});
-
-	test("with herdrBoard.url the daemon's Outcome card links the dashboard diff view of the task", async () => {
-		await daemon.stop();
-		await start({
-			hostRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
-			config: { ...home.config, herdr: {}, herdrBoard: { url: "https://board.test/", api: "http://127.0.0.1:9" } },
-		});
-		const row = registerWithDocs(true);
-		await daemon.sweepTasks();
-		const [card] = transport.posts((t) => t.includes("Outcome 도달"));
-		expect(textOf(card)).toContain(`변경 보기: https://board.test/?diff=task%3A${row.taskId}`);
 	});
 
 	test("AC-5: a stale task's reminder that herdr took is kept as a remind prompt of its agent", async () => {

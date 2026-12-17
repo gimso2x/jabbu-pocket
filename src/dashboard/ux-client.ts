@@ -87,16 +87,6 @@ function uxShowToast(el, text, action, arm) {
 	return action && typeof action.run === "function" ? action.run : null;
 }
 function uxEnhanceDetail() {}
-function uxSelectSayOption(opt, helpers) {
-	const text = (opt.textContent || "").trim();
-	const box = opt.closest(".detail-say");
-	const replyUrl = box ? box.getAttribute("data-reply-url") : "";
-	helpers.copyText(text, "선택지", replyUrl ? {
-		label: "herdr에서 답하기 ↗",
-		ms: 4500,
-		run: () => window.open(replyUrl, "_blank", "noopener,noreferrer"),
-	} : undefined);
-}
 function uxHandleClick(target, event, doc, helpers) {
 	if (target.closest("[data-toast-act]") && helpers && helpers.runToastAct) {
 		event.preventDefault();
@@ -172,12 +162,6 @@ function uxHandleClick(target, event, doc, helpers) {
 		event.preventDefault();
 		const day = costRow.getAttribute("data-day");
 		selectCostDay(costRow.closest('[data-card="cost"]'), costRow.classList.contains("is-active") ? null : day);
-		return true;
-	}
-	const opt = target.closest(".say-options button");
-	if (opt && helpers) {
-		event.preventDefault();
-		uxSelectSayOption(opt, helpers);
 		return true;
 	}
 	if (!target.closest(".sidenav") && !target.closest("[data-nav-more]")) setNavMore(doc, false);

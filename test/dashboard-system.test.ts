@@ -460,7 +460,7 @@ describe("dashboard-usage-limits", () => {
 				}),
 			);
 			expect(snapshot.usageLimits).toBeUndefined();
-			expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).not.toContain("limits-pop");
+			expect(renderDashboardMain(snapshot, NOW, { view: "system" })).not.toContain("limits-pop");
 			expect(fake.calls).toHaveLength(0);
 		});
 	});
@@ -494,11 +494,11 @@ describe("dashboard-usage-limits", () => {
 				agy: { stdout: AGY.replace("65%", "15%").replace("28%", "3%") },
 			});
 			for (const view of ["inbox", "turns", "system"]) {
-				const main = renderDashboardMain(snapshot, undefined, NOW, { view });
+				const main = renderDashboardMain(snapshot, NOW, { view });
 				expect(main, view).toMatch(/<header class="topbar">[\s\S]*<div class="limits-pop">[\s\S]*<\/header>/);
 				expect(main, view).not.toMatch(/<main [^>]*>[\s\S]*limit-tile/);
 			}
-			const html = strip(renderDashboardMain(snapshot, undefined, NOW, { view: "system" }));
+			const html = strip(renderDashboardMain(snapshot, NOW, { view: "system" }));
 			expect(rowOf(html, "5시간")).toMatch(/is-ok/);
 			expect(rowOf(html, "Gemini 주간")).toMatch(/is-warn[\s\S]*15%/);
 			expect(rowOf(html, "Gemini 5시간")).toMatch(/is-danger[\s\S]*3%/);
@@ -521,12 +521,12 @@ describe("dashboard-usage-limits", () => {
 				'<span class="limit-sum limit-chip is-danger"><i class="dot is-ok" aria-hidden="true"></i><i class="dot is-muted" aria-hidden="true"></i><i class="dot is-danger" aria-hidden="true"></i>AG 3%</span></button>',
 			);
 			expect(html).not.toContain(EMAIL);
-			expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).not.toContain('data-card="usage"');
+			expect(renderDashboardMain(snapshot, NOW, { view: "system" })).not.toContain('data-card="usage"');
 		});
 
 		test("Claude rows: five-hour first, the Fable weekly window grouped by its parenthesis; other windows left out", async () => {
 			const snapshot = await snapshotWith(healthy);
-			const html = strip(renderDashboardMain(snapshot, undefined, NOW, { view: "inbox" }));
+			const html = strip(renderDashboardMain(snapshot, NOW, { view: "inbox" }));
 			const claude =
 				/<div class="limit-tile[^"]*" data-source="Claude"[\s\S]*?(?=<div class="limit-tile|$)/.exec(html)?.[0] ?? "";
 			expect([...claude.matchAll(/class="limit-name">([^<]+)</g)].map((m) => m[1])).toEqual([
@@ -546,7 +546,7 @@ describe("dashboard-usage-limits", () => {
 				s.name === "Antigravity" ? { ...s, account: "setall" } : s,
 			);
 			const html = strip(
-				renderDashboardMain({ ...snapshot, usageLimits: { ...snapshot.usageLimits, sources } }, undefined, NOW, {
+				renderDashboardMain({ ...snapshot, usageLimits: { ...snapshot.usageLimits, sources } }, NOW, {
 					view: "system",
 				}),
 			);
@@ -559,7 +559,7 @@ describe("dashboard-usage-limits", () => {
 		test("an unreadable section is one muted chip and one failed tile", async () => {
 			const snapshot = await snapshotWith(healthy);
 			const html = strip(
-				renderDashboardMain({ ...snapshot, usageLimits: { ok: false, error: "boom" } }, undefined, NOW, {
+				renderDashboardMain({ ...snapshot, usageLimits: { ok: false, error: "boom" } }, NOW, {
 					view: "inbox",
 				}),
 			);
@@ -573,20 +573,20 @@ describe("dashboard-usage-limits", () => {
 				zai: { code: 1 },
 				agy: { stdout: AGY.replace("28%", "3%") },
 			});
-			const server = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
+			const server = renderDashboardMain(snapshot, NOW, { view: "system" });
 			const script = SCRIPT;
 			const client = new Function("document", "setInterval", `${script}\nreturn renderDashboardMain;`)(
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(() => client(snapshot, undefined, NOW, { view: "system" })).not.toThrow();
+			expect(() => client(snapshot, NOW, { view: "system" })).not.toThrow();
 			expect(strip(server)).not.toBe("");
 			// Trend lines are removed; popover uses explicit toggle state and hover/focus-within is desktop-only.
 			expect(strip(server)).not.toContain("limit-trend");
 			expect(strip(server)).toContain('aria-expanded="false"');
 			expect(STYLE).toContain(".limits-pop.is-open .limits-panel");
 			expect(STYLE).toContain("@media (hover: hover) and (min-width: 641px)");
-			expect(strip(client(snapshot, undefined, NOW, { view: "system" }))).toBe(strip(server));
+			expect(strip(client(snapshot, NOW, { view: "system" }))).toBe(strip(server));
 		});
 
 		test("multi-account popover shows all accounts while keeping active account on the chip and matches client script", async () => {
@@ -630,7 +630,7 @@ describe("dashboard-usage-limits", () => {
 						},
 			);
 			const multiSnap = { ...snapshot, usageLimits: { ...snapshot.usageLimits, sources: multiSources } };
-			const server = renderDashboardMain(multiSnap, undefined, NOW, { view: "system" });
+			const server = renderDashboardMain(multiSnap, NOW, { view: "system" });
 			const html = strip(server);
 			const shares = (chip: string): string => chip.replace(/<span class="roll-n"[^>]*>(\d+)<\/span>/g, "$1");
 			expect(shares(chipOf(html, "Antigravity"))).toMatch(
@@ -649,7 +649,7 @@ describe("dashboard-usage-limits", () => {
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(strip(client(multiSnap, undefined, NOW, { view: "system" }))).toBe(html);
+			expect(strip(client(multiSnap, NOW, { view: "system" }))).toBe(html);
 
 			// When the active account itself fails, the chip shows ? and the tile still lists the other accounts.
 			const failedActiveSources = multiSources.map((s) =>
@@ -667,11 +667,11 @@ describe("dashboard-usage-limits", () => {
 						},
 			);
 			const failedActiveSnap = { ...snapshot, usageLimits: { ...snapshot.usageLimits, sources: failedActiveSources } };
-			const failedServer = strip(renderDashboardMain(failedActiveSnap, undefined, NOW, { view: "system" }));
+			const failedServer = strip(renderDashboardMain(failedActiveSnap, NOW, { view: "system" }));
 			expect(chipOf(failedServer, "Antigravity")).toContain("Antigravity ?");
 			expect(failedServer).toContain("20초 안에 끝나지 않음");
 			expect(failedServer).toContain('data-account="sgkim"');
-			expect(strip(client(failedActiveSnap, undefined, NOW, { view: "system" }))).toBe(failedServer);
+			expect(strip(client(failedActiveSnap, NOW, { view: "system" }))).toBe(failedServer);
 		});
 
 		test("disabled 5h row shows 0% and falls back to weekly reset time across SSR and client script", async () => {
@@ -724,7 +724,7 @@ describe("dashboard-usage-limits", () => {
 						},
 			);
 			const snap = { ...snapshot, usageLimits: { ...snapshot.usageLimits, sources } };
-			const server = renderDashboardMain(snap, undefined, NOW, { view: "system" });
+			const server = renderDashboardMain(snap, NOW, { view: "system" });
 			const html = strip(server);
 			expect(html).toMatch(
 				/limit-acct-row is-danger" data-account="sgkim"[\s\S]*?<b class="limit-pct is-danger">0%<\/b><b class="limit-pct is-danger">0%<\/b><span class="limit-reset">5d0h<\/span>/,
@@ -736,7 +736,7 @@ describe("dashboard-usage-limits", () => {
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(strip(client(snap, undefined, NOW, { view: "system" }))).toBe(html);
+			expect(strip(client(snap, NOW, { view: "system" }))).toBe(html);
 		});
 	});
 
@@ -1017,7 +1017,6 @@ describe("dashboard-alerts", () => {
 				"turns",
 				"tasks",
 				"lanes",
-				"herdr",
 				"approvals",
 				"monitors",
 				"alerts",
@@ -1102,7 +1101,7 @@ describe("dashboard-alerts", () => {
 				expect(body.gates).toEqual({ ok: false, error: "gates exploded [REDACTED]" });
 				expect([body.daemon.ok, body.alerts.ok, body.backup.ok, body.turns.ok]).toEqual([true, true, true, true]);
 				expect(alertOf(body, "gate:turns_failing").gateState).toBe("unknown");
-				const html = renderDashboardMain(body, undefined, NOW, { view: "alerts" });
+				const html = renderDashboardMain(body, NOW, { view: "alerts" });
 				expect(html).toContain("상태 모름");
 				expect(html).not.toContain("지금 열림");
 			} finally {
@@ -1139,24 +1138,24 @@ describe("dashboard-alerts", () => {
 			if (!snapshot.daemon.ok) throw new Error(`daemon section failed: ${snapshot.daemon.error}`);
 			expect(snapshot.daemon.running).toBe(false);
 			expect(snapshot.daemon.noAnswer).toBe(true);
-			expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).toContain("응답 없음");
+			expect(renderDashboardMain(snapshot, NOW, { view: "system" })).toContain("응답 없음");
 			const down = await buildSnapshot(deps({ callDaemon: async () => Promise.reject(new Error("no daemon")) }));
 			if (!down.daemon.ok) throw new Error(`daemon section failed: ${down.daemon.error}`);
 			expect(down.daemon.noAnswer).toBeUndefined();
-			expect(renderDashboardMain(down, undefined, NOW, { view: "system" })).toContain("꺼짐 · DB에서 읽음");
+			expect(renderDashboardMain(down, NOW, { view: "system" })).toContain("꺼짐 · DB에서 읽음");
 			const bad = await buildSnapshot(deps({ callDaemon: async () => ({ ok: false, error: "boom" }) }));
 			if (!bad.daemon.ok) throw new Error(`daemon section failed: ${bad.daemon.error}`);
 			expect(bad.daemon.running).toBe(false);
 			expect(bad.daemon.noAnswer).toBeUndefined();
 			expect(bad.daemon.badAnswer).toBe(true);
-			expect(renderDashboardMain(bad, undefined, NOW, { view: "system" })).toContain("응답 오류");
+			expect(renderDashboardMain(bad, NOW, { view: "system" })).toContain("응답 오류");
 		});
 	});
 
 	describe("dashboard alerts & system screens", () => {
 		test("AC-3: the hash is only in the detail panel; gate cards are titled from the gate constants", async () => {
 			const snapshot = await buildSnapshot(deps());
-			const main = renderDashboardMain(snapshot, undefined, NOW, { view: "alerts" });
+			const main = renderDashboardMain(snapshot, NOW, { view: "alerts" });
 			expect(main).not.toContain(SIG);
 			expect(main).toContain(`최근 ${TURNS_FAILING_WINDOW_MS / HOUR}시간 턴 실패가 ${TURNS_FAILING_THRESHOLD}회 이상`);
 			expect(main).toContain(`레인이 ${LANE_STUCK_MS / HOUR}시간 넘게 멈춤`);
@@ -1177,7 +1176,7 @@ describe("dashboard-alerts", () => {
 
 		test("AC-4: open gates first with 지금 열림; closed ones read as records; zero open shows the notice, grey chip", async () => {
 			const snapshot = await buildSnapshot(deps());
-			const main = renderDashboardMain(snapshot, undefined, NOW, { view: "alerts" });
+			const main = renderDashboardMain(snapshot, NOW, { view: "alerts" });
 			const lanes = main.indexOf("레인이");
 			const turns = main.indexOf("최근 1시간");
 			expect(lanes).toBeGreaterThan(0);
@@ -1188,7 +1187,7 @@ describe("dashboard-alerts", () => {
 			expect(navChip(main, "alerts")).toBe("nav-count is-warn");
 
 			const quiet = await buildSnapshot(deps({ collectGates: () => gatesWith() }));
-			const calm = renderDashboardMain(quiet, undefined, NOW, { view: "alerts" });
+			const calm = renderDashboardMain(quiet, NOW, { view: "alerts" });
 			expect(calm).toContain("지금 열린 알림은 없어요. 아래는 아직 정리되지 않은 기록이에요");
 			expect(calm).not.toContain("지금 열림");
 			// No open alert: the badge carries no number (the records stay in the list).
@@ -1201,12 +1200,9 @@ describe("dashboard-alerts", () => {
 			const record = quiet.alerts.items.find((alert) => alert.gateState === "closed");
 			if (record === undefined) throw new Error("no closed alert record");
 			const badgeOf = (gateState: "open" | "closed"): string => {
-				const html = renderDashboardMain(
-					{ ...quiet, alerts: { ok: true, items: [{ ...record, gateState }] } },
-					undefined,
-					NOW,
-					{ view: "alerts" },
-				);
+				const html = renderDashboardMain({ ...quiet, alerts: { ok: true, items: [{ ...record, gateState }] } }, NOW, {
+					view: "alerts",
+				});
 				return (
 					/data-view="alerts"[^>]*><span>[^<]*<\/span>(<span class="nav-count[^"]*">[^<]*<\/span>)?/.exec(html)?.[1] ??
 					""
@@ -1215,7 +1211,7 @@ describe("dashboard-alerts", () => {
 			expect(badgeOf("closed")).toBe("");
 			expect(badgeOf("open")).toBe('<span class="nav-count is-warn">1</span>');
 			// The closed record stays in the tab's list.
-			const calm = renderDashboardMain({ ...quiet, alerts: { ok: true, items: [record] } }, undefined, NOW, {
+			const calm = renderDashboardMain({ ...quiet, alerts: { ok: true, items: [record] } }, NOW, {
 				view: "alerts",
 			});
 			expect(calm).toContain("지금은 닫힘 · 기록만 남음");
@@ -1230,7 +1226,7 @@ describe("dashboard-alerts", () => {
 				...realGates,
 				config: { ompExecutable: home.config.ompExecutable, ...offsite },
 			});
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "system" });
 			const cards = [...html.matchAll(/class="sys-card[^"]*" data-card="([a-z]+)"/g)].map((match) => match[1]);
 			expect(cards).toEqual(["daemon", "sweep", "ledger", "backup", "gates", "monitors"]);
 			expect(html.match(/class="gate-row/g)).toHaveLength(16);
@@ -1241,7 +1237,7 @@ describe("dashboard-alerts", () => {
 			expect(sysCard(html, "gates").indexOf('data-gate="backup_age" data-state="open"')).toBeGreaterThan(0);
 
 			stamp(STAMP_FILE, HOUR);
-			const fresh = renderDashboardMain(await buildSnapshot(deps()), undefined, NOW, { view: "system" });
+			const fresh = renderDashboardMain(await buildSnapshot(deps()), NOW, { view: "system" });
 			expect(sysCard(fresh, "backup")).toContain("정상");
 			expect(sysCard(fresh, "backup")).not.toContain("is-warning");
 		});
@@ -1260,9 +1256,7 @@ describe("dashboard-alerts", () => {
 				renderItemDetail: typeof renderItemDetail;
 			};
 			for (const view of ["alerts", "system"]) {
-				expect(client.renderDashboardMain(snapshot, undefined, NOW, { view })).toBe(
-					renderDashboardMain(snapshot, undefined, NOW, { view }),
-				);
+				expect(client.renderDashboardMain(snapshot, NOW, { view })).toBe(renderDashboardMain(snapshot, NOW, { view }));
 			}
 			const id = String(alertOf(snapshot, "gate:turns_failing").incidentId);
 			expect(client.renderItemDetail(snapshot, "alerts", id)).toBe(renderItemDetail(snapshot, "alerts", id));

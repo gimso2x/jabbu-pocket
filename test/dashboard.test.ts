@@ -269,7 +269,6 @@ current: S2
 				ompExecutable: home.config.ompExecutable,
 				herdr: {},
 				dispatchHosts: { remote: { ssh: "remote-alias" } },
-				herdrBoard: { url: "https://board.example.test/task/", api: "http://127.0.0.1:9" },
 			},
 			now: clock.now,
 			async callDaemon() {
@@ -279,13 +278,6 @@ current: S2
 			run: fakeRunner().run,
 			ompVersion: async () => "omp-stub 0.0.0",
 			hostOps: () => fakeHostOps(),
-			fetch: (async () =>
-				Response.json({
-					machines: [
-						{ id: "local-1", kind: "local" },
-						{ id: "m-remote", name: "remote" },
-					],
-				})) as unknown as typeof fetch,
 			...overrides,
 		};
 		return result;
@@ -383,7 +375,7 @@ current: S2
 				expect(removedTurns.map((turn) => turn.preview).sort()).toEqual(
 					[`old ${name} ${dm}`, `old ${name} ${thread}`].sort(),
 				);
-				const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+				const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 				expect(html).toContain(`old ${name} ${dm}`);
 				expect(html).not.toContain(`href="${name}://`);
 			},
@@ -407,7 +399,7 @@ current: S2
 			expect(states()).toEqual(before);
 		});
 
-		test("AC-5: open task rows carry AC n/m, PROGRESS status·updated, herdr state, gone and card links", async () => {
+		test("AC-5: open task rows carry AC n/m, PROGRESS status·updated, herdr state and gone", async () => {
 			const snapshot = await buildSnapshot(deps());
 			const first = taskOf(snapshot, "T-20261104-01");
 			expect(first).toMatchObject({
@@ -417,23 +409,13 @@ current: S2
 				stepsTotal: 2,
 				progress: { status: "working", updated: "2026-11-04T08:30:00+09:00", current: "S2" },
 				worker: { ok: true, status: "working" },
-				link: "https://board.example.test/task/?card=p7",
 			});
-			// Not in the fake list → gone; the board root is linked when the pane is unknown.
-			expect(taskOf(snapshot, "T-20261104-02")).toMatchObject({
-				worker: { ok: true, status: "gone" },
-				link: "https://board.example.test/task/",
-			});
-			expect(taskOf(snapshot, "T-20261104-03")).toMatchObject({
-				worker: { ok: true, status: "idle" },
-				link: "https://board.example.test/task/?card=m-remote:r9",
-			});
+			// Not in the fake list → gone.
+			expect(taskOf(snapshot, "T-20261104-02")).toMatchObject({ worker: { ok: true, status: "gone" } });
+			expect(taskOf(snapshot, "T-20261104-03")).toMatchObject({ worker: { ok: true, status: "idle" } });
 			const closed = taskOf(snapshot, "T-20261103-01");
 			expect(closed.open).toBe(false);
 			expect(closed.worker).toBeUndefined();
-
-			const noBoard = await buildSnapshot(deps({ config: { ompExecutable: home.config.ompExecutable, herdr: {} } }));
-			expect(taskOf(noBoard, "T-20261104-01").link).toBeUndefined();
 		});
 
 		test("open tasks list their acceptance items and PROGRESS steps, redacted; existing fields unchanged", async () => {
@@ -467,53 +449,12 @@ current: S2
 			expect(taskOf(snapshot, "T-20261104-03").worker).toEqual({ ok: true, status: "idle" });
 		});
 
-		test("AC-6: a failing herdr host is only that host's ok:false; tasks and daemon stay ok", async () => {
+		test("AC-6: a failing remote host is only that row's worker ok:false; tasks and daemon stay ok", async () => {
 			const snapshot = await buildSnapshot(deps({ run: fakeRunner({ remoteFails: true }).run }));
-			if (!snapshot.herdr.ok) throw new Error(snapshot.herdr.error);
-			const hosts = Object.fromEntries(snapshot.herdr.hosts.map((host) => [host.host, host]));
-			expect(hosts.local?.ok).toBe(true);
-			expect(hosts.remote).toMatchObject({ ok: false });
 			expect(snapshot.tasks.ok).toBe(true);
 			expect(snapshot.daemon.ok).toBe(true);
 			expect(taskOf(snapshot, "T-20261104-03").worker?.ok).toBe(false);
-			if (hosts.local?.ok !== true) throw new Error("local host failed");
-			expect(hosts.local.agents.find((agent) => agent.name === "t-20261104-01")).toMatchObject({
-				taskId: "T-20261104-01",
-				paneId: "p7",
-				terminalTitle: "token [REDACTED] here",
-			});
-		});
-
-		test("a herdr pane never takes the id of a closed TASK that reused its agent name", async () => {
-			const db = new Database(dbPath, { strict: true });
-			// The closed row keeps the agent's oldest rowid: without the open-only
-			// filter the pane below would read its id.
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at, closed_at)
-			 VALUES ('T-20261103-02', 'closed reuse', 'L2', 'discord/dm/200000000000000001', '300000000000000001:T-20261103-02',
-			 NULL, '/srv/work/repo', '/srv/work/repo-t-20261103-02', 'task/t-20261103-02', 't-20261104-01', 'done',
-			 '[]', ?, ?, ?)`,
-				[NOW - 2 * 3_600_000, NOW - 2 * 3_600_000, NOW - 24 * 3_600_000],
-			);
-			db.run("DELETE FROM tasks WHERE task_id = 'T-20261104-01'");
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at, closed_at)
-			 VALUES ('T-20261104-01', 'xoxb-TEST-0 title', 'L2', 'discord/dm/200000000000000001', '300000000000000001:T-20261104-01',
-			 NULL, '/srv/work/repo', ?, 'task/t-20261104-01', 't-20261104-01', 'working',
-			 '[]', ?, ?, NULL)`,
-				[WORKTREE, NOW - 3_600_000, NOW - 3_600_000],
-			);
-			db.close();
-
-			const snapshot = await buildSnapshot(deps());
-			if (!snapshot.herdr.ok) throw new Error(snapshot.herdr.error);
-			const hosts = Object.fromEntries(snapshot.herdr.hosts.map((host) => [host.host, host]));
-			if (hosts.local?.ok !== true) throw new Error("local host failed");
-			expect(hosts.local.agents.find((agent) => agent.name === "t-20261104-01")).toMatchObject({
-				taskId: "T-20261104-01",
-			});
+			expect(taskOf(snapshot, "T-20261104-01").worker).toMatchObject({ ok: true, status: "working" });
 		});
 
 		test("AC-7: message bodies past the request line, approval replies, monitor payloads and instruction tails never reach the JSON", async () => {
@@ -741,7 +682,7 @@ current: S2
 			expect(long).toBe(`${"A".repeat(79)}…`);
 			expect([...(turns.get(1)?.preview ?? "")]).toHaveLength(80);
 			const html = [
-				renderDashboardMain(snapshot, undefined, NOW, { view: "turns" }),
+				renderDashboardMain(snapshot, NOW, { view: "turns" }),
 				renderItemDetail(snapshot, "turns", "9"),
 			].join("");
 			const json = JSON.stringify(snapshot);
@@ -797,9 +738,7 @@ current: S2
 			const snapshot = await buildSnapshot(deps());
 			expect(snapshot.daemon.ok).toBe(true);
 			if (snapshot.daemon.ok) expect(snapshot.daemon.heartbeat).toBeUndefined();
-			expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).toContain(
-				"하트비트 기록이 아직 없어요",
-			);
+			expect(renderDashboardMain(snapshot, NOW, { view: "system" })).toContain("하트비트 기록이 아직 없어요");
 		});
 
 		test("a sweep heartbeat a few minutes in the future still counts", async () => {
@@ -819,7 +758,7 @@ current: S2
 				state: "open",
 				detail: "ts_in_future",
 			});
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "system" });
 			expect(html).toContain('class="sys-card is-bad" data-card="backup"');
 			expect(html).toContain(">기록 없음<");
 		});
@@ -878,7 +817,7 @@ current: S2
 
 		test("AC-6: thread cards show the first request as title, kind·place, the last turn's wait reason, and the drain line only while draining", async () => {
 			const draining = await buildSnapshot(deps(withStatus(DRAIN)));
-			const html = renderDashboardMain(draining, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(draining, NOW, { view: "turns" });
 			expect(html).toContain('<p class="card-title">/new-jabbu</p>');
 			expect(html).toContain('<p class="card-title">첫 줄 둘째 줄 [REDACTED] [REDACTED] [첨부] 끝</p>');
 			expect(html).toContain('<p class="card-title">nightly</p>');
@@ -900,11 +839,11 @@ current: S2
 				expect(detail).toContain(fact);
 
 			const calm = await buildSnapshot(deps());
-			const plain = renderDashboardMain(calm, undefined, NOW, { view: "turns" });
+			const plain = renderDashboardMain(calm, NOW, { view: "turns" });
 			expect(plain).not.toContain("재시작 준비 중");
 			expect(plain).not.toContain("재시작이 기다리는 턴");
 			for (const label of ["앞 턴 대기", "전달 대기", "팔로업 대기"]) expect(plain).toContain(`>${label}<`);
-			const frozen = renderDashboardMain(await buildSnapshot(deps(withStatus(FROZEN))), undefined, NOW, {
+			const frozen = renderDashboardMain(await buildSnapshot(deps(withStatus(FROZEN))), NOW, {
 				view: "turns",
 			});
 			expect(frozen).toContain(">동결 중<");
@@ -915,7 +854,7 @@ current: S2
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(clientRender(draining, undefined, NOW, { view: "turns" })).toBe(html);
+			expect(clientRender(draining, NOW, { view: "turns" })).toBe(html);
 		});
 	});
 
@@ -1023,16 +962,14 @@ current: S2
 			).toBe(200);
 		});
 
-		test("AC-6: /api/snapshot is 200 while one herdr host fails", async () => {
+		test("AC-6: /api/snapshot is 200 while one remote host fails", async () => {
 			const base = await serve(() => buildSnapshot(deps({ run: fakeRunner({ remoteFails: true }).run })));
 			const response = await fetch(`${base}/api/snapshot`);
 			expect(response.status).toBe(200);
 			const body = (await response.json()) as DashboardSnapshot;
-			expect(body.herdr.ok && body.herdr.hosts.map((host) => [host.host, host.ok])).toEqual([
-				["local", true],
-				["remote", false],
-			]);
 			expect([body.tasks.ok, body.daemon.ok]).toEqual([true, true]);
+			if (!body.tasks.ok) throw new Error(body.tasks.error);
+			expect(body.tasks.items.find((item) => item.taskId === "T-20261104-03")?.worker?.ok).toBe(false);
 		});
 
 		test("AC-7: a <script> task title is escaped in the page; the client renderer draws the same markup", async () => {
@@ -1201,38 +1138,6 @@ current: S2
 			expect(taskOf(later, "T-20261103-01").error).toContain("notices_json");
 		});
 
-		test("one /api/machines fetch per snapshot serves every open TASK's card link", async () => {
-			let fetches = 0;
-			const base = fakeRunner();
-			const run: ProcessRunner = async (cmd, opts) => {
-				const result = await base.run(cmd, opts);
-				if (cmd.join(" ") !== "herdr agent list") return result;
-				const parsed = JSON.parse(result.stdout) as { result: { agents: unknown[] } };
-				parsed.result.agents.push({ name: "t-20261104-02", agent: "omp", agent_status: "idle", pane_id: "p9" });
-				return { ...result, stdout: JSON.stringify(parsed) };
-			};
-			const snapshot = await buildSnapshot(
-				deps({
-					run,
-					fetch: (async () => {
-						fetches += 1;
-						return Response.json({
-							machines: [
-								{ id: "local-1", kind: "local" },
-								{ id: "m-remote", name: "remote" },
-							],
-						});
-					}) as unknown as typeof fetch,
-				}),
-			);
-			expect(["T-20261104-01", "T-20261104-02", "T-20261104-03"].map((id) => [id, taskOf(snapshot, id).link])).toEqual([
-				["T-20261104-01", "https://board.example.test/task/?card=p7"],
-				["T-20261104-02", "https://board.example.test/task/?card=p9"],
-				["T-20261104-03", "https://board.example.test/task/?card=m-remote:r9"],
-			]);
-			expect(fetches).toBe(1);
-		});
-
 		test("stalled follows inbound_starved: COALESCE(last_event_at, dispatched_at) past 10 min, not on a live approval", async () => {
 			const ids = seedStalls();
 			const turns = turnsOf(await buildSnapshot(deps()));
@@ -1262,7 +1167,7 @@ current: S2
 		test("only the stalled thread gets 정체; the page script has copy failure, refresh→sync and the modal Tab trap", async () => {
 			seedStalls();
 			const snapshot = await buildSnapshot(deps());
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			const stalledCards = html
 				.split('<article class="card')
 				.slice(1)
@@ -1284,7 +1189,7 @@ current: S2
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(clientRender(snapshot, undefined, NOW, { view: "turns" })).toBe(html);
+			expect(clientRender(snapshot, NOW, { view: "turns" })).toBe(html);
 		});
 	});
 

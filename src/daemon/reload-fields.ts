@@ -19,7 +19,6 @@ export const LIVE_FIELDS = [
 	"workerAgy",
 	// Account pool order/dir for `agent: "agy"`; read on each child spawn or turn-start check.
 	"agyAccounts",
-	"herdrBoard",
 	"taskAutoLand",
 	"restartNotice",
 	// The release notice reads it on every sweep before it asks the remote (`DaemonReleaseNotice`).

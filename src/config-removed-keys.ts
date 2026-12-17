@@ -10,3 +10,6 @@ export const SLACK_KEYS = [
 	"escalationChannel",
 	"logChannel",
 ] as const;
+
+/** Note on the removed herdr agent board (`herdrBoard`, `dashboard.herdrWebUrl`): a config that still has either is refused. */
+export const HERDR_BOARD_REMOVED = "제거된 herdr 에이전트 보드 설정: 키를 지운다";

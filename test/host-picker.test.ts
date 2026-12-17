@@ -1054,7 +1054,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 			]);
 		}
 
-		const html = renderDashboardMain(multiSnap, undefined, NOW, { view: "system" });
+		const html = renderDashboardMain(multiSnap, NOW, { view: "system" });
 		expect(html).toContain('data-card="pool"');
 		expect(html).toContain("워커 풀 · 자동");
 		expect(html).toContain("node2");
@@ -1062,7 +1062,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		expect(html).toContain("node3");
 		expect(html).toContain("연결 불가");
 
-		const inboxHtml = renderDashboardMain(multiSnap, undefined, NOW, { view: "inbox" });
+		const inboxHtml = renderDashboardMain(multiSnap, NOW, { view: "inbox" });
 		expect(inboxHtml).toContain('class="dash-rail"');
 		// Multi-node rail: one equal card per host instead of the single-host system card.
 		expect(inboxHtml).toContain('aria-label="local"');
@@ -1075,18 +1075,15 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		expect(inboxHtml).toContain('aria-label="워커 풀"');
 		expect(inboxHtml).toContain("워커 풀 · 자동 · 20초 주기");
 
-		const singleInbox = renderDashboardMain({ ...multiSnap, dispatchPool: undefined }, undefined, NOW, {
+		const singleInbox = renderDashboardMain({ ...multiSnap, dispatchPool: undefined }, NOW, {
 			view: "inbox",
 		});
 		expect(singleInbox).toContain("시스템 · 30초 주기");
 		expect(singleInbox).not.toContain('aria-label="워커 풀"');
 
-		const errInbox = renderDashboardMain(
-			{ ...multiSnap, dispatchPool: { ok: false, error: "probe failed" } },
-			undefined,
-			NOW,
-			{ view: "inbox" },
-		);
+		const errInbox = renderDashboardMain({ ...multiSnap, dispatchPool: { ok: false, error: "probe failed" } }, NOW, {
+			view: "inbox",
+		});
 		expect(errInbox).toContain('aria-label="워커 풀"');
 		expect(errInbox).toContain("probe failed");
 	});
@@ -1176,7 +1173,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 			expect(node2?.reachable).toBe(true);
 			expect(node2?.hm).toBeUndefined();
 		}
-		const inboxHtml = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+		const inboxHtml = renderDashboardMain(snap, NOW, { view: "inbox" });
 		expect(inboxHtml).toContain("리소스 데이터 없음");
 		expect(inboxHtml).not.toContain("가용 0.0 GB");
 		expect(inboxHtml).not.toContain("0.00 / 4코어");

@@ -34,7 +34,6 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 			laneModels: () => presetOf()?.laneModels ?? ctx.options.config.lanes?.models,
 			workerAgy: () => ctx.options.config.workerAgy,
 			extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
-			...(config.herdrBoard === undefined ? {} : { herdrBoard: config.herdrBoard }),
 			...(config.herdr === undefined ? {} : { herdr: config.herdr }),
 			frozen: ctx.frozen,
 			...(ctx.store === undefined

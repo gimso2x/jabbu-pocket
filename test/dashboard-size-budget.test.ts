@@ -3,9 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PAGE_CSS } from "../src/dashboard/assets";
-import type { BoardView } from "../src/dashboard/board";
 import { updateCostLedger } from "../src/dashboard/cost-ledger";
-import { renderDetailHead, renderDiffDetail, renderItemDetail } from "../src/dashboard/detail";
+import { renderDiffDetail, renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { costCardBody } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
@@ -64,7 +63,6 @@ describe("dashboard-ux-benchmark", () => {
 		turns: off,
 		tasks: { ok: true, items: [] },
 		lanes: off,
-		herdr: { ok: true, hosts: [] },
 		approvals: off,
 		monitors: off,
 		alerts: off,
@@ -72,13 +70,6 @@ describe("dashboard-ux-benchmark", () => {
 		backup: { ok: true, local: { at: "2026-11-26T11:30:00+09:00", ageMs: 1_800_000 }, offsite: null },
 		jobs: off,
 		...extra,
-	});
-
-	const boardOf = (cards: BoardView["cards"] = []): BoardView => ({
-		ok: true,
-		generatedAt: NOW,
-		machines: [{ id: "local", name: "oci", connected: true }],
-		cards,
 	});
 
 	const flowChain = (ref: string, here: string | null, taskId: string): FlowChainInfo => ({
@@ -137,7 +128,7 @@ describe("dashboard-ux-benchmark", () => {
 					],
 				},
 			});
-			const html = renderDashboardMain(snap, boardOf(), NOW, { view: "inbox" });
+			const html = renderDashboardMain(snap, NOW, { view: "inbox" });
 			expect(html).toContain('<details class="status-pop"><summary class="status-summary">');
 			expect(html).toContain("data-nav-more");
 			expect(html).not.toContain('class="nav-count is-warn">!<');
@@ -172,7 +163,7 @@ describe("dashboard-ux-benchmark", () => {
 				flowChain("closed-2", null, "T-C2"),
 			];
 			const snap = baseSnap({ flows: { ok: true, items: chains } });
-			const html = renderDashboardMain(snap, undefined, NOW, { view: "flow" });
+			const html = renderDashboardMain(snap, NOW, { view: "flow" });
 			expect(html).not.toContain("flow-lead");
 			expect(html).toContain('class="flow-bar"');
 			expect(html).toContain("진행 중 <b>1</b> · 완료 <b>2</b>");
@@ -182,7 +173,7 @@ describe("dashboard-ux-benchmark", () => {
 			// A folded chain names what it did: its TASK titles, not only the request title every chain repeats.
 			expect(html).toContain('<span class="flow-tasks" title="작업 T-C1">작업 T-C1</span>');
 			expect(html).not.toContain('<span class="flow-tasks" title="작업 T-OPEN">');
-			const withSel = renderDashboardMain(snap, undefined, NOW, { view: "flow", selected: "T-C2" });
+			const withSel = renderDashboardMain(snap, NOW, { view: "flow", selected: "T-C2" });
 			expect(withSel).toContain('<details class="flow-fold" id="flow-closed-2" open>');
 			expect(withSel).toContain('<details class="flow-fold" id="flow-closed-1">');
 		});
@@ -244,36 +235,6 @@ describe("dashboard-ux-benchmark", () => {
 				"A-NULL",
 			);
 			expect(nullAppr.split("세부 내용 없음(요약만 받은 요청)").length - 1).toBe(1);
-			const head = renderDetailHead(
-				"p1",
-				{
-					key: "p1",
-					local: true,
-					machineId: "local",
-					machineName: "oci",
-					paneId: "p1",
-					workspaceId: "w",
-					workspaceLabel: "main",
-					tabLabel: "tab",
-					paneLabel: "pane",
-					name: "agent",
-					agent: "omp",
-					status: "blocked",
-					column: "attention",
-					unknown: false,
-					since: NOW,
-					cwd: "/w",
-					asks: [{ question: "어떤 안?", options: ["1안", "2안"] }],
-					replyUrl: "https://herdr.test/r/1",
-				},
-				undefined,
-				NOW,
-			);
-			expect(head).toContain('data-reply-url="https://herdr.test/r/1"');
-			expect(head).toContain(
-				'<li><button type="button" title="눌러서 답변 복사">1안</button></li><li><button type="button" title="눌러서 답변 복사">2안</button></li>',
-			);
-			expect(head).toContain("say-hint");
 		});
 
 		test("P1 client helpers: restoreUxOpenState stays shipped while removed shortcut helpers are omitted", () => {
@@ -497,7 +458,6 @@ return { restoreUxOpenState };`,
 			};
 			const calm = renderDashboardMain(
 				baseSnap({ daemon: okDaemon, monitors: { ok: true, items: [] }, costLedger: { ok: true, ...info } }),
-				undefined,
 				NOW,
 				{ view: "system" },
 			);
@@ -510,7 +470,7 @@ return { restoreUxOpenState };`,
 				monitors: { ok: true, items: [] },
 				costLedger: { ok: true, ...info },
 			});
-			const warn = renderDashboardMain(warnSnap, undefined, NOW, { view: "system" });
+			const warn = renderDashboardMain(warnSnap, NOW, { view: "system" });
 			expect(warn).toContain("확인 필요 1건 · 정상 6/7");
 			expect(warn).toContain("has-issue is-compact-ok");
 			expect(warn).toContain('class="sys-card is-wide is-warn" data-card="gates"');
@@ -519,7 +479,7 @@ return { restoreUxOpenState };`,
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(client(warnSnap, undefined, NOW, { view: "system" })).toBe(warn);
+			expect(client(warnSnap, NOW, { view: "system" })).toBe(warn);
 		});
 
 		test("Remorswarm UX QA regressions: contrast, labels, detail focus fallback, coarse targets, and reflow", () => {
@@ -531,7 +491,7 @@ return { restoreUxOpenState };`,
 			expect(PAGE_CSS).toContain(".card-sum{display:block;-webkit-line-clamp:unset;overflow:visible}");
 			expect(PAGE_CSS).toMatch(/@media \(pointer:coarse\)\{\.detail-close,[^{]*\{min-height:40px\}/);
 			expect(SCRIPT).toContain("(title && !head.hidden ? title : closer).focus({ preventScroll: true })");
-			const html = renderDashboardMain(baseSnap(), undefined, NOW, { view: "inbox" });
+			const html = renderDashboardMain(baseSnap(), NOW, { view: "inbox" });
 			expect(html).not.toContain("data-cmd-open");
 			expect(html).not.toContain('aria-label="모델 한도 자세히"');
 		});
@@ -557,7 +517,6 @@ describe("dashboard-motion", () => {
 		turns: off,
 		tasks: { ok: true, items: [] },
 		lanes: off,
-		herdr: { ok: true, hosts: [] },
 		approvals: off,
 		monitors: off,
 		alerts: off,
@@ -596,7 +555,7 @@ describe("dashboard-motion", () => {
 	});
 
 	describe("event stack", () => {
-		const row = (id: string, col: string) => ({ id, kind: "card" as const, col, title: `제목 ${id}` });
+		const row = (id: string, col: string) => ({ id, kind: "task" as const, col, title: `제목 ${id}` });
 
 		test("AC-2: the first draw and the read marks' first visit give no card; later draws give rows that came into 내 차례", () => {
 			expect(freshCards(new Map(), [row("a", "mine")], false).cards).toEqual([]);
@@ -644,17 +603,17 @@ describe("dashboard-motion", () => {
 		});
 
 		test("AC-2: a card title is escaped and links to its detail", () => {
-			const out = stackHtml([{ id: "k/1", kind: "card", title: "<img src=x>", at: 1 }]);
+			const out = stackHtml([{ id: "k/1", kind: "task", title: "<img src=x>", at: 1 }]);
 			expect(out.html).not.toContain("<img");
-			expect(out.html).toContain('href="?card=k%2F1"');
-			expect(out.html).toContain('data-card="k/1"');
+			expect(out.html).toContain('href="?task=k%2F1"');
+			expect(out.html).toContain('data-task="k/1"');
 			expect(stackHtml([]).html).toBe("");
 		});
 
 		test("AC-2: the oldest card goes after 6 s untouched, one at a time; touch delays it", () => {
 			const list: StackCard[] = [
-				{ id: "new", kind: "card", title: "n", at: 10_000 },
-				{ id: "old", kind: "card", title: "o", at: 1_000 },
+				{ id: "new", kind: "task", title: "n", at: 10_000 },
+				{ id: "old", kind: "task", title: "o", at: 1_000 },
 			];
 			expect(expireStack(list, 6_999, 0, 6_000, false)).toBe(list);
 			expect(expireStack(list, 7_000, 0, 6_000, false).map((card) => card.id)).toEqual(["new"]);
@@ -662,7 +621,7 @@ describe("dashboard-motion", () => {
 		});
 
 		test("AC-3: with reduced motion the cards stay until they are closed", () => {
-			const list: StackCard[] = [{ id: "a", kind: "card", title: "a", at: 0 }];
+			const list: StackCard[] = [{ id: "a", kind: "task", title: "a", at: 0 }];
 			expect(expireStack(list, 999_999, 0, 6_000, true)).toBe(list);
 		});
 

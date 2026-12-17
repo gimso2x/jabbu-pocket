@@ -143,8 +143,6 @@ export function rig(
 	over: Partial<
 		Pick<
 			TaskSweepDeps,
-			| "boardLink"
-			| "diffLink"
 			| "log"
 			| "frozen"
 			| "remind"

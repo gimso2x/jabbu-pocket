@@ -2,7 +2,6 @@ import { dirname } from "node:path";
 import type { ChannelRegistry } from "../channel/registry";
 import type { DispatchHostConfig } from "../config";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
-import type { BoardLinkResolver } from "../dispatch/board";
 import { checkRemoteStart } from "../dispatch/remote-preflight";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import type { HostHealthCache } from "../ops/host-health";
@@ -17,7 +16,7 @@ import { startCapacity } from "../turn/start-capacity";
 import { agyOccupant, startAgyChecked } from "./agy-start";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
-import { cardLink, herdrOptionsFor, herdrPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
+import { herdrOptionsFor, herdrPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
 import {
 	acceptanceItems,
 	docsDirOf,
@@ -96,8 +95,6 @@ export interface TaskDispatchDeps {
 	confirmForce?: (reasons: readonly string[]) => Promise<boolean>;
 	/** The daemon's Mailbox port: present → a new local non-agy task runs headless (`runtime='headless'`), else on herdr. */
 	headless?: TaskMailboxPort;
-	/** herdr board card link of a started agent (`config.herdrBoard`); absent → the card carries no link. */
-	boardLink?: BoardLinkResolver;
 	/** Keeps a prompt a worker took for the dashboard's 마지막 지시 (`Store.recordWorkerPrompt`); absent → nothing kept. */
 	recordPrompt?: (input: WorkerPromptInput) => void;
 	/** Gate a resume handoff brief before a worker switch starts it (absent → the brief goes unscanned). */
@@ -312,8 +309,7 @@ export async function startTask(taskDeps: TaskDispatchDeps, input: TaskStartInpu
 	}
 
 	deps.log.info("task_started", { task: row.taskId, host: row.host, agent: row.agent });
-	const link = await cardLink(deps, row, started?.ok === true ? started.paneId : "");
-	const posted = await postToThread(deps.channels, deps.log, threadRef, buildAcceptedCard(row, spec, link, base));
+	const posted = await postToThread(deps.channels, deps.log, threadRef, buildAcceptedCard(row, spec, base));
 	await setStatusReaction(deps.channels, deps.log, threadRef, "working", []);
 	const where = `${row.host ?? "local"}:${row.worktree}`;
 	const workerText = workerLine(row);
@@ -322,10 +318,9 @@ export async function startTask(taskDeps: TaskDispatchDeps, input: TaskStartInpu
 		...(workerText === undefined ? [] : [workerText]),
 		...(worker.note === undefined ? [] : [worker.note]),
 		...(capacity?.warning === undefined ? [] : [capacity.warning]),
-		...(link === undefined ? [] : [`진행 보기: ${link}`]),
 		posted
-			? "접수 카드(맡았습니다·진행 보기·[목표]·[가정])를 이 스레드에 이미 올렸습니다. 답에서 카드 내용을 되풀이하지 말고, 카드에 없는 것(오너가 지금 알아야 할 위험·확인 못 한 것)만 한두 줄로 씁니다."
-			: "접수 카드를 스레드에 올리지 못했습니다. 답 첫 줄에 '`<호스트>`에서 `<에이전트>`(<제목>)가 맡았습니다', 다음 줄에 진행 보기 링크, 그 아래 [목표]·[가정] 두 줄을 직접 씁니다.",
+			? "접수 카드(맡았습니다·[목표]·[가정])를 이 스레드에 이미 올렸습니다. 답에서 카드 내용을 되풀이하지 말고, 카드에 없는 것(오너가 지금 알아야 할 위험·확인 못 한 것)만 한두 줄로 씁니다."
+			: "접수 카드를 스레드에 올리지 못했습니다. 답 첫 줄에 '`<호스트>`에서 `<에이전트>`(<제목>)가 맡았습니다', 다음 줄에 [목표]·[가정] 두 줄을 직접 씁니다.",
 		`진행 확인: jabbu_dispatch ${row.host === null ? '{mode:"worker"' : `{host:"${row.host}"`}, name:"${row.agent}"}. 재개·오너 결정 전달: jabbu_dispatch {taskSpec:{id:"${row.taskId}"}, task:<오너 답 원문>}. 완료 처리는 오너만 합니다.`,
 	].join("\n");
 }
@@ -382,13 +377,13 @@ async function resumeTaskRun(deps: PinnedDeps, input: TaskResumeInput): Promise<
 			...promptClockOf(deps),
 		});
 	const fail = releaseHold(deps.ledger, row); // lift the owner hold before the send; a throw below puts it back
-	let how: string, link: string | undefined, switched: string | undefined;
+	let how: string, switched: string | undefined;
 	let suffix = "";
 	try {
 		if (switchTo !== undefined && (switchTo.model !== row.workerModel || switchTo.tier !== row.tier)) {
 			const outcome = await resumeOnOtherWorker(deps, { row, ops, runtime, alive, switchTo, promptFor }, resumeNote);
 			if (typeof outcome === "string") return fail(outcome);
-			({ how, link, switched, suffix } = outcome);
+			({ how, switched, suffix } = outcome);
 		} else if (alive.exists) {
 			const prompt = promptFor();
 			// A live agent's resume prompt has no cap and bypasses `taskTextProblem`; it rides as one argv
@@ -414,7 +409,6 @@ async function resumeTaskRun(deps: PinnedDeps, input: TaskResumeInput): Promise<
 			const started = await startAgyChecked(deps.ledger, row, () => startAgent(deps, row, promptFor(), resumeNote));
 			if (!started.ok && started.unconfirmed !== true) return fail(`재개 실패: ${started.error}`);
 			how = `같은 워크트리에서 새 에이전트를 시작했습니다${!started.ok ? "(시작 확인 안 됨)" : ""}`;
-			link = await cardLink(deps, row, started.ok ? started.paneId : "");
 		}
 	} catch (error) {
 		throw new Error(fail(String(error)), { cause: error });
@@ -438,7 +432,7 @@ async function resumeTaskRun(deps: PinnedDeps, input: TaskResumeInput): Promise<
 	if (restated !== undefined) deps.ledger.recordNotice(row.taskId, `restated-before:${now}:${restatedHash(restated)}`);
 	deps.log.info("task_resumed", { task: row.taskId, alive: alive.exists });
 	return [
-		`${row.taskId}: ${how} (${row.status} → working).${link === undefined ? "" : ` 진행 보기: ${link}.`} 진행 확인: jabbu_dispatch ${row.host === null ? '{mode:"worker"' : `{host:"${row.host}"`}, name:"${row.agent}"}`,
+		`${row.taskId}: ${how} (${row.status} → working). 진행 확인: jabbu_dispatch ${row.host === null ? '{mode:"worker"' : `{host:"${row.host}"`}, name:"${row.agent}"}`,
 		...[switched, suffix === "" ? undefined : suffix.replace(/^\n/, "")].filter((line) => line !== undefined),
 		...resumeCheckLines(check.findings, check.notes),
 	].join("\n");
@@ -458,7 +452,7 @@ async function resumeOnOtherWorker(
 		promptFor(handoff: string): string;
 	},
 	note: string | undefined,
-): Promise<string | { how: string; link: string | undefined; switched: string; suffix: string }> {
+): Promise<string | { how: string; switched: string; suffix: string }> {
 	const { row, ops, runtime, switchTo, alive } = input;
 	const busy = agyModelOf(switchTo.model) === undefined ? undefined : agyOccupant(deps.ledger, row.taskId);
 	if (busy !== undefined) return `재개 안 함: agy 워커는 동시 1개만 — ${busy}가 점유 중입니다(working·blocked).`;
@@ -496,7 +490,6 @@ async function resumeOnOtherWorker(
 	deps.log.info("task_resume_model_switched", { task: row.taskId, from, to });
 	return {
 		how: `워커를 ${from} → ${to}로 바꿔 새 에이전트를 시작했습니다(인계 브리프 포함)${!started.ok ? "(시작 확인 안 됨)" : ""}`,
-		link: await cardLink(deps, next, started.ok ? started.paneId : ""),
 		switched: workerLine(next) ?? `워커: ${to}`,
 		suffix: gate?.suffix ?? "",
 	};
