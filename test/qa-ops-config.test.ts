@@ -81,13 +81,8 @@ describe("qa-x-ops-config", () => {
 
 	describe("qa-x #1: nested config blocks refuse unknown keys", () => {
 		const cases: Array<[string, Record<string, unknown>, string]> = [
-			[
-				"dispatchHosts.<h>",
-				{ herdr: {}, dispatchHosts: { wsl: { ssh: "wsl", workdir: "/x" } } },
-				"dispatchHosts.wsl.workdir",
-			],
+			["dispatchHosts.<h>", { dispatchHosts: { wsl: { ssh: "wsl", workdir: "/x" } } }, "dispatchHosts.wsl.workdir"],
 			["offsite", { offsite: { ssh: "box", remoteDir: "~/b", keepp: 3 } }, "offsite.keepp"],
-			["herdr", { herdr: { binn: "/usr/bin/herdr" } }, "herdr.binn"],
 		];
 		for (const [name, overrides, field] of cases) {
 			test(`${name}: a typo is config_invalid`, () => {
@@ -101,8 +96,7 @@ describe("qa-x-ops-config", () => {
 		test("the known keys of every block still load", () => {
 			writeConfig(
 				baseConfig({
-					herdr: { bin: "/usr/bin/herdr" },
-					dispatchHosts: { wsl: { ssh: "wsl", workDir: "/x", herdrBin: "/b/herdr", ompArgs: ["--x"] } },
+					dispatchHosts: { wsl: { ssh: "wsl", workDir: "/x", ompArgs: ["--x"] } },
 					offsite: { ssh: "box", remoteDir: "~/b", keep: 3 },
 				}),
 			);
@@ -339,9 +333,9 @@ describe("qa-z-ops-config", () => {
 
 	describe("qa-z #3: workerAgy unknown keys", () => {
 		test("an unknown workerAgy key is config_invalid", () => {
-			writeConfig({ herdr: {}, workerAgy: { model: "gemini-3", modle: "x" } });
+			writeConfig({ workerAgy: { model: "gemini-3", modle: "x" } });
 			expect(invalidField()).toContain("field=workerAgy.modle");
-			writeConfig({ herdr: {}, workerAgy: { model: "gemini-3" } });
+			writeConfig({ workerAgy: { model: "gemini-3" } });
 			expect(loadConfig(home).workerAgy).toEqual({ model: "gemini-3" });
 		});
 	});

@@ -39,6 +39,7 @@ import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { fakeMailbox } from "./helpers/local-task";
 
 // T-20261121-06: a start-time host-capacity gate over `startCapacity` — memory
 // (host MemAvailable and the visible cgroup budgets) and disk refuse a new lane, reservation or [TASK] with the
@@ -238,7 +239,7 @@ describe("host-capacity-start", () => {
 		};
 		const WORKER: WorkerTier = { tier: "low", tierReason: "시작", model: null };
 
-		/** `startTask` deps over an in-memory ledger, a fake host, a fake herdr runner and the given host readers. */
+		/** `startTask` deps over an in-memory ledger, a fake host, a recording process runner and the given host readers. */
 		function taskHarness(
 			hostLoad: Partial<HostLoadReader>,
 			hostSessions?: SessionCeilingGate,
@@ -250,7 +251,7 @@ describe("host-capacity-start", () => {
 			deps: TaskDispatchDeps;
 			ledger: TaskLedger;
 			opsCalls: string[];
-			herdr: string[][];
+			runnerCalls: string[][];
 			logs: string[];
 		} {
 			const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
@@ -260,8 +261,7 @@ describe("host-capacity-start", () => {
 			const transport = new FakeDiscordTransport();
 			const logs: string[] = [];
 			const opsCalls: string[] = [];
-			const herdr: string[][] = [];
-			const agents = new Set<string>();
+			const runnerCalls: string[][] = [];
 			const ops: TaskHostOps & TaskResumeOps = {
 				pathExists: async (path) => {
 					opsCalls.push(`exists ${path}`);
@@ -302,19 +302,8 @@ describe("host-capacity-start", () => {
 					overrides?.headOf !== undefined ? overrides.headOf(worktree) : { sha: "e".repeat(40), clean: true },
 			};
 			const run: ProcessRunner = async (cmd) => {
-				herdr.push(cmd);
-				const ok = (stdout = "{}") => ({ code: 0, stdout, timedOut: false });
-				if (cmd[1] === "agent" && cmd[2] === "list")
-					return ok(JSON.stringify({ result: { agents: [...agents].map((name) => ({ name })) } }));
-				if (cmd[1] === "workspace" && cmd[2] === "list") return ok(JSON.stringify({ result: { workspaces: [] } }));
-				if ((cmd[1] === "workspace" || cmd[1] === "tab") && cmd[2] === "create")
-					return ok(
-						JSON.stringify({
-							result: { workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } },
-						}),
-					);
-				if (cmd[1] === "agent" && cmd[2] === "start") agents.add(cmd[3] as string);
-				return ok();
+				runnerCalls.push(cmd);
+				return { code: 0, stdout: "{}", timedOut: false };
 			};
 			const deps: TaskDispatchDeps = {
 				ledger,
@@ -326,6 +315,7 @@ describe("host-capacity-start", () => {
 				timezone: "Asia/Seoul",
 				workspaceDir: "/ws",
 				secretsDir: "/secrets",
+				headless: fakeMailbox().port,
 				hostOps: () => ops,
 				diskHeadroom: (path) => ({ path, freeBytes: 80 * GIB, totalBytes: 100 * GIB }),
 				hostLoad,
@@ -339,15 +329,15 @@ describe("host-capacity-start", () => {
 					warn: (event, fields) => logs.push(JSON.stringify({ event, fields })),
 				},
 			};
-			return { deps, ledger, opsCalls, herdr, logs };
+			return { deps, ledger, opsCalls, runnerCalls, logs };
 		}
 
 		test("a tight host refuses before anything is registered, created or started", async () => {
-			const { deps, ledger, opsCalls, herdr } = taskHarness(tighteningHost({ value: true }));
+			const { deps, ledger, opsCalls, runnerCalls } = taskHarness(tighteningHost({ value: true }));
 			const out = await startTask(deps, { spec: SPEC, task: "회전을 구현해", host: null, worker: WORKER });
 			expect(out).toBe("시작 거부: cgroup v2 high 여유 5.0% (기준 10%)");
 			expect(ledger.list()).toEqual([]);
-			expect([opsCalls, herdr]).toEqual([[], []]);
+			expect([opsCalls, runnerCalls]).toEqual([[], []]);
 		});
 
 		test("the owner's explicit force registers and starts the task", async () => {
@@ -386,14 +376,14 @@ describe("host-capacity-start", () => {
 		});
 
 		test("a host omp session at its ceiling refuses before anything is registered", async () => {
-			const { deps, ledger, opsCalls, herdr } = taskHarness(tighteningHost({ value: false }), {
+			const { deps, ledger, opsCalls, runnerCalls } = taskHarness(tighteningHost({ value: false }), {
 				ceiling: 1,
 				list: oneSession,
 			});
 			const out = await startTask(deps, { spec: SPEC, task: "회전을 구현해", host: null, worker: WORKER });
 			expect(out).toBe("시작 거부: 호스트 omp 세션 1개 (상한 1)");
 			expect(ledger.list()).toEqual([]);
-			expect([opsCalls, herdr]).toEqual([[], []]);
+			expect([opsCalls, runnerCalls]).toEqual([[], []]);
 		});
 	});
 

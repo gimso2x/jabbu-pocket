@@ -10,7 +10,6 @@ import { redactThenClip } from "../redact";
 import type { LaneQa, ReceiptRuntime, RuntimeIdentity } from "../store/lane-meta";
 import { FULL_HASH, SSH_FAILURE, sshCommand } from "../tasks/host";
 import { pickTaskHost } from "../tasks/host-picker";
-import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import type { GateQaInput, LaneQaDeps } from "./qa";
 import { sweepStaleRemoteQa } from "./qa-remote-sweep";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "./review";
@@ -244,7 +243,6 @@ export async function runRemoteQa(
 		const picked = await pickTaskHost({
 			requestedHost: "auto",
 			specRepo: repo,
-			herdrOn: false,
 			localRunnable: false,
 			dispatchPool: pool,
 			dispatchHosts: hosts,
@@ -263,7 +261,7 @@ export async function runRemoteQa(
 		const hostName = picked.host;
 		const entry = hosts !== undefined && Object.hasOwn(hosts, hostName) ? hosts[hostName] : undefined;
 		const remoteRepo = picked.repo;
-		if (entry === undefined || !isSshOmpHost(entry) || entry.ssh.startsWith("-")) {
+		if (entry === undefined || entry.ssh.startsWith("-")) {
 			return inconclusive(`안전하지 않은 원격 QA 호스트: ${hostName}`);
 		}
 		reservedHost = hostName;

@@ -17,7 +17,6 @@ import { discordSentAt } from "../discord/backfill";
 import { escapeDiscordMarkdown } from "../discord/format";
 import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
 import type { CouncilService } from "../dispatch/council-run";
-import { setLocalHerdrBin } from "../dispatch/omp";
 import type { RepairService } from "../dispatch/repair";
 import type { LaneManager } from "../lanes/manager";
 import { pidAlive } from "../lock";
@@ -610,7 +609,6 @@ export class Daemon {
 			laneReviewRun: this.#options.laneReviewRun,
 			landLane: this.#options.landLane,
 			qaWorktreesDir,
-			herdr: config.herdr,
 			hostRun: this.#options.hostRun,
 			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
 			repoMatches: (row, repos) => this.repoMatches(row, repos),
@@ -696,9 +694,8 @@ export class Daemon {
 			log.info("peer_silence_armed");
 		});
 
-		setLocalHerdrBin(config.herdr?.bin);
-		// herdr off: the sweep leaves the herdr rows alone (never read or reminded); say so once. Headless rows need no herdr.
-		const orphaned = config.herdr === undefined ? store.tasks.listActive().filter((r) => r.runtime === "herdr") : [];
+		// Legacy `herdr` rows have no runtime any more: the sweep leaves them alone (never read or reminded); say so once.
+		const orphaned = store.tasks.listActive().filter((r) => r.runtime === "herdr");
 		if (orphaned.length > 0) log.warn("tasks_orphaned", { count: orphaned.length });
 		this.#ipc = startIpcServer(this.socketPath, (request) =>
 			handleIpc(this.#ctx, this, this.#runtime.landingRef, request),
@@ -737,7 +734,6 @@ export class Daemon {
 		log.info("daemon_ready", {
 			socket: this.socketPath,
 			driver: config.agent ?? "omp",
-			herdr: config.herdr === undefined ? "off" : "on",
 			discord: this.#adapters.has("discord") ? "on" : "off",
 		});
 		if (bootConfigText === undefined) log.warn("last_good_config_skipped", { reason: "config_unreadable" });

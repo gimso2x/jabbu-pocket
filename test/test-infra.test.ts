@@ -113,14 +113,14 @@ describe("test-infra", () => {
 			expect(shellSideEffects(dir)).toEqual([]);
 		});
 
-		test("the herdr ssh delegation hands the pane a hostile word as one argument", () => {
+		test("the ssh delegation hands the remote command a hostile word as one argument", () => {
 			const dir = scratch();
 			const bin = recordingChild(dir);
-			const argv = remoteSshArgv("some-host", bin, ["agent", "prompt", "worker", HOSTILE_PATH]);
+			const argv = remoteSshArgv("some-host", bin, ["-p", "worker", HOSTILE_PATH]);
 			// `ssh` joins its trailing words into one remote shell line: run exactly that line here, with this shell.
 			execFileSync("sh", ["-c", argv.slice(7).join(" ")], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
 			const [run] = readRecording(dir);
-			expect(run?.argv).toEqual([bin, "agent", "prompt", "worker", HOSTILE_PATH]);
+			expect(run?.argv).toEqual([bin, "-p", "worker", HOSTILE_PATH]);
 			expect(shellSideEffects(dir)).toEqual([]);
 		});
 

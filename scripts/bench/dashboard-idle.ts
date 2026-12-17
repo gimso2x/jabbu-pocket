@@ -2,7 +2,7 @@
  * Idle CPU of the dashboard with two open tabs.
  *
  * Starts `jabbu-pocket dashboard` on a throwaway home, plays two browser tabs against it (each holds a live event stream and reads `api/snapshot` every 15 seconds, the page's own poll)
- * and reports, as one JSON line, the process's own CPU ticks, the ticks of the children it ran and waited for (herdr, systemctl, git), and its RSS.
+ * and reports, as one JSON line, the process's own CPU ticks, the ticks of the children it ran and waited for (ssh, systemctl, git), and its RSS.
  *
  *   bun scripts/bench/dashboard-idle.ts [--seconds 60] [--repo <checkout>]
  *   bun scripts/bench/dashboard-idle.ts --compare-base <sha> [--runs 3] [--max-ratio 0.5] [--max-spread 0.25]
@@ -56,14 +56,14 @@ function freePort(): number {
 	return port;
 }
 
-/** A script that prints fixed `output` and exits 0: the stand-in for herdr, ssh and git. */
+/** A script that prints fixed `output` and exits 0: the stand-in for ssh and git. */
 function writeStub(path: string, output: string): void {
 	writeFileSync(path, `#!/bin/sh\necho '${output}'\n`, { mode: 0o755 });
 }
 
 /**
- * A home that makes the snapshot work as in operation: herdr on the local host and on one ssh host, a second install
- * as a peer, and an ops-status command. `bin` holds fixed-output `herdr`, `ssh` and `git`
+ * A home that makes the snapshot work as in operation: one ssh dispatch host, a second install
+ * as a peer, and an ops-status command. `bin` holds fixed-output `ssh` and `git`
  * stand-ins that the caller puts first on PATH. Everything lives under the OS temp directory.
  */
 function seedHome(repo: string, port: number): { home: string; bin: string; remove: () => void } {
@@ -72,7 +72,6 @@ function seedHome(repo: string, port: number): { home: string; bin: string; remo
 	for (const dir of ["secrets", "workspace", "bin", "peer"]) mkdirSync(join(home, dir), { mode: 0o700 });
 	writeFileSync(join(home, "secrets", "discord-bot-token"), "TEST-discord-0\n", { mode: 0o600 });
 	const bin = join(home, "bin");
-	writeStub(join(bin, "herdr"), '{"agents":[]}');
 	writeStub(join(bin, "ssh"), '{"agents":[]}');
 	writeStub(join(bin, "git"), "0123abc");
 	const omp = join(home, "omp-stub");
@@ -93,8 +92,7 @@ function seedHome(repo: string, port: number): { home: string; bin: string; remo
 			ompExecutable: omp,
 			workspaceDir: "workspace",
 			timezone: "Asia/Seoul",
-			herdr: { bin: join(bin, "herdr") },
-			dispatchHosts: { remote: { ssh: "bench-remote", workDir: "/tmp", herdrBin: "herdr" } },
+			dispatchHosts: { remote: { ssh: "bench-remote", workDir: "/tmp", runtime: "ssh-omp" } },
 			dashboard: {
 				port,
 				opsStatus: { command: [opsStatus] },

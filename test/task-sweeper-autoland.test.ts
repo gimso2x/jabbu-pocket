@@ -1009,7 +1009,6 @@ describe("task-pr-land-recovery", () => {
 		const sessions = new FakeSessionStore();
 		const config = {
 			...home.config,
-			herdr: {},
 			recordsRepo,
 			lanes: { land: { [repo]: { mode: "pr" as const } } },
 		};

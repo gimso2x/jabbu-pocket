@@ -29,12 +29,10 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 			dispatchPool: () => ctx.options.config.dispatchPool,
 			dispatchHosts: () => ctx.options.config.dispatchHosts,
 			laneLand: () => ctx.options.config.lanes?.land,
-			...(config.workerOmpArgs === undefined ? {} : { workerOmpArgs: config.workerOmpArgs }),
 			// A live setting like the lane manager's: each new [TASK] reads the config the last reload left.
 			laneModels: () => presetOf()?.laneModels ?? ctx.options.config.lanes?.models,
 			workerAgy: () => ctx.options.config.workerAgy,
 			extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
-			...(config.herdr === undefined ? {} : { herdr: config.herdr }),
 			frozen: ctx.frozen,
 			...(ctx.store === undefined
 				? {}

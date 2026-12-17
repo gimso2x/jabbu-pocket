@@ -4,8 +4,8 @@ import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-type
 /** How long a slow command's answer is reused. Numbers and listings may be this late; state changes ride other paths. */
 export const SLOW_COMMAND_TTL_MS = 60_000;
 
-/** The commands whose answers change slowly and cost a process each: the checkout's HEAD, user units, herdr (local or over ssh). */
-const SLOW_COMMANDS = new Set(["git", "systemctl", "herdr", "ssh"]);
+/** The commands whose answers change slowly and cost a process each: the checkout's HEAD, user units, ssh. */
+const SLOW_COMMANDS = new Set(["git", "systemctl", "ssh"]);
 
 interface Entry {
 	at: number;
@@ -14,7 +14,7 @@ interface Entry {
 
 /**
  * Wraps `run` so a slow command runs at most once per {@link SLOW_COMMAND_TTL_MS}: the snapshot is rebuilt on every
- * poll, and each rebuild used to start herdr, ssh, systemctl and git again. A failed or timed-out run is reused too, so
+ * poll, and each rebuild used to start ssh, systemctl and git again. A failed or timed-out run is reused too, so
  * an unreachable host is asked once a minute, not once per poll. Other commands pass through.
  */
 export function cacheSlowCommands(run: ProcessRunner, now: () => number): ProcessRunner {

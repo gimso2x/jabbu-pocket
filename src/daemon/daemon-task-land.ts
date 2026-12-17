@@ -253,22 +253,22 @@ export class DaemonTaskLanding {
 		return result;
 	}
 
-	/** After a core landing closed the task: the reaction follows the ledger, the herdr agent is closed; a failure is a card line. */
+	/** After a core landing closed the task: the reaction follows the ledger, the worker is closed; a failure is a card line. */
 	async #afterTaskLanded(row: TaskRow): Promise<string[]> {
 		const status = this.#ctx.store?.tasks.get(row.taskId)?.status ?? "done";
 		await setStatusReaction(this.#ctx.channels, this.#ctx.log, row.threadRef, status);
 		const failed = await this.closeTaskAgent(row);
-		return failed === undefined ? [] : [`herdr 워커 정리 실패: ${failed.slice(0, 160)}`];
+		return failed === undefined ? [] : [`워커 정리 실패: ${failed.slice(0, 160)}`];
 	}
 
-	/** Ends a closed task's herdr agent (`herdrCloseTaskAgent`, over ssh if remote). Logged and returned on failure. */
+	/** Ends a closed task's worker (its runtime's `close`; a legacy `herdr` row has none). Logged and returned on failure. */
 	async closeTaskAgent(row: TaskRow): Promise<string | undefined> {
 		const config = this.#ctx.options.config; // live: dispatchHosts and recordsRepo are reloadable
 		if (row.host !== null && !Object.hasOwn(config.dispatchHosts ?? {}, row.host)) return undefined; // removed host: the commit below throws for it, so skip first
 		await recordWithConfig(config, row, this.#ctx.log, this.#ctx.store?.tasks);
 		const hosts = config.dispatchHosts;
 		const entry = row.host !== null && hosts && Object.hasOwn(hosts, row.host) ? hosts[row.host] : undefined;
-		if (row.runtime === "herdr" && (row.host === null ? !config.herdr : !entry)) return undefined;
+		if (row.runtime === "herdr") return undefined;
 		if (row.runtime === "ssh-omp" && !entry) return undefined;
 		const closed = await taskRuntimeOf(this.#ctx, row, SWEEP_WORKER_TIMEOUT_MS).close(row);
 		if (closed.ok) return undefined;

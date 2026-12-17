@@ -129,7 +129,7 @@ jabbu-pocket apply                          # sync → drain → 재시작
 2. 링크 설치였다면 `bun install -g --no-cache --minimum-release-age=0 @oh-my-pi/pi-coding-agent@<v> @oh-my-pi/pi-natives@<n> @oh-my-pi/pi-natives-linux-arm64@<n>`(전역 `package.json`의 이전 버전)을 실행합니다.
 3. `jabbu-pocket omp trial`로 확인합니다.
 
-herdr 워커·agy 드라이버는 이 설정을 쓰지 않습니다.
+agy 드라이버는 이 설정을 쓰지 않습니다.
 
 ## 동결(킬스위치)
 
@@ -257,8 +257,8 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`.
   - `dispatchHosts`·`workerOmpArgs`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
-  - 키: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `herdr`, `dashboard`.
-  - `herdr`는 도구 스키마와 `[TASK]` 스윕을 시작 때 정하고, `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
+  - 키: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.
+  - `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
 - **CLI 전용(`cli`)**: `sessionRetentionDays`, `maxBundleBytes`는 `gc`·`backup`이 실행할 때마다 읽습니다(데몬은 `maxBundleBytes`를 첫 부팅 백업 때 한 번만 읽어 바뀐 값은 재시작 뒤 그 백업에 닿음). `apply`도 실행할 때마다 읽습니다.
 - 파일이 없거나 JSON·검증 오류가 있으면 변경 없이 `config_reload_failed`를 남기며 `reload`는 1로 끝납니다. 반영 중 일부만 적용됐으면 `reload partially applied`와 1이고, 경고가 있으면 `config_reloaded` 줄 뒤에 `config_warnings: <필드> (<이유>)` 줄이 붙습니다.
 

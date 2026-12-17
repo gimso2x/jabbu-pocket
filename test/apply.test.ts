@@ -869,7 +869,7 @@ describe("apply", () => {
 			for (let day = 10; day < 20; day++) {
 				writeFileSync(join(home, `config.json.bak-202610${day}-090000-apply`), `{"v":"${day}"}`, { mode: 0o600 });
 			}
-			const manual = ["config.json.bak-20261001-hub-parity", "config.json.bak-20261001-101854-herdr-report"];
+			const manual = ["config.json.bak-20261001-hub-parity", "config.json.bak-20261001-101854-report"];
 			for (const name of manual) writeFileSync(join(home, name), "{}", { mode: 0o600 });
 			const { receipt } = await runApply(base, makeDeps(makeWorld()));
 			expect(receipt.configBackup).toBe(join(home, "config.json.bak-20261030-140000-apply"));

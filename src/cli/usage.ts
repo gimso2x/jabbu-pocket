@@ -216,7 +216,7 @@ export const TASKS_USAGE = `  tasks list [--json]            [TASK] registry
 export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a lane's or conversation's omp session read-only: user text, assistant
                                  text and tool calls, one line each (last N, default 10, then new entries); the file is the
                                  one the daemon's running child has open, else the one the next child would resume; Ctrl-C stops
-  lanes watch <T-YYYYMMDD-NN>    the same for a local herdr TASK worker: the newest omp session of its worktree
+  lanes watch <T-YYYYMMDD-NN>    the same for a local TASK worker: the newest omp session of its worktree
   lanes agents <lane|origin>     the sub-agents the lane's session has now: its transcript folder beside the session
                                  file (name, last write, size), newest first; read-only, the daemon need not be running
   lanes attach <lane> [--wait] [--keep-paused]

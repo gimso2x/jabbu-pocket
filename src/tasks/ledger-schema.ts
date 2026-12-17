@@ -91,7 +91,7 @@ export function migrateTaskSchema(db: Database): void {
 		for (const column of LATER_TASK_COLUMNS) {
 			if (!columns.some((existing) => existing.name === column)) db.run(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
 		}
-		// Every task from before `runtime` ran on herdr and keeps doing so to its end (`src/tasks/runtime.ts`).
+		// Every task from before `runtime` ran on herdr (a legacy value since the herdr runtime was removed; the DDL default stays, D15).
 		if (!columns.some((existing) => existing.name === "runtime"))
 			db.run("ALTER TABLE tasks ADD COLUMN runtime TEXT NOT NULL DEFAULT 'herdr'");
 	});

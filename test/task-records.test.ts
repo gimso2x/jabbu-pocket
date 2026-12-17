@@ -24,19 +24,21 @@ import {
 	taskHostOf,
 } from "../src/tasks/records";
 import { remoteReadArgv } from "../src/tasks/remote-file-io";
+import type { TaskMailboxPort } from "../src/tasks/runtime";
 import type { WorkerTier } from "../src/tasks/worker-tier";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { git } from "./helpers/git-fixtures";
+import { fakeMailbox } from "./helpers/local-task";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const tempDir = useTempDirs();
 
 // 기록 분리: with `recordsRepo` the four task documents live in the records checkout,
 // never on the task branch, and `base_sha` (the worktree's HEAD at creation) is the start of the task's own commits.
-// Real git throughout; the herdr side is a fake process runner and a remote host is a fake `TaskHostOps`.
+// Real git throughout; a local worker is a fake Mailbox port, a remote worker (ssh-omp) a fake process runner, and a remote host is a fake `TaskHostOps`.
 
 const NOW = Date.parse("2026-11-24T06:00:00Z");
 const DAY = "20261124";
@@ -99,11 +101,11 @@ interface Rig {
 	ledger: TaskLedger;
 	deps: TaskDispatchDeps;
 	logs: { event: string; fields?: Record<string, unknown> }[];
-	/** The herdr `agent start` fails (after the documents were written and recorded). */
+	/** The worker start fails (after the documents were written and recorded): the local Mailbox origin or the remote ssh-omp start script. */
 	failAgentStart: { value: boolean };
 }
 
-/** `startTask` deps over an in-memory ledger, a fake herdr runner and `ops` for the task's host. */
+/** `startTask` deps over an in-memory ledger, a fake Mailbox port, a fake ssh runner and `ops` for the task's host. */
 function rig(ops: TaskHostOps & TaskResumeOps, over: Partial<TaskDispatchDeps> = {}): Rig {
 	const ledger = memoryLedger();
 	const logs: Rig["logs"] = [];
@@ -119,16 +121,18 @@ function rig(ops: TaskHostOps & TaskResumeOps, over: Partial<TaskDispatchDeps> =
 		// unparsable answer falls back to a direct `realpath`, which this fake also cannot answer.
 		if (args[0] === "bash" && args[2] !== undefined && args[2].includes("PROFILE"))
 			return ok("OMP /bin/omp\nVER 1.0\nSDRUN ok\nCWD /r/repo\nPROFILE skip\n");
-		if (args[1] === "agent" && args[2] === "list") return ok(JSON.stringify({ result: { agents: [] } }));
-		if (args[1] === "workspace" && args[2] === "list") return ok(JSON.stringify({ result: { workspaces: [] } }));
-		if ((args[1] === "workspace" || args[1] === "tab") && args[2] === "create") {
-			const result = { workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } };
-			return ok(JSON.stringify({ result }));
-		}
-		if (args[1] === "agent" && args[2] === "start" && failAgentStart.value) {
+		// The ssh-omp start script is the only one carrying the runner heredoc.
+		if (args.join(" ").includes("__JABBU_RUNNER__") && failAgentStart.value)
 			return { code: 1, stdout: "boom", timedOut: false };
-		}
 		return ok();
+	};
+	const mailbox = fakeMailbox();
+	const headless: TaskMailboxPort = {
+		...mailbox.port,
+		ensureOrigin: (origin, dir) => {
+			if (failAgentStart.value) throw new Error("boom");
+			mailbox.port.ensureOrigin(origin, dir);
+		},
 	};
 	const deps: TaskDispatchDeps = {
 		ledger,
@@ -141,6 +145,7 @@ function rig(ops: TaskHostOps & TaskResumeOps, over: Partial<TaskDispatchDeps> =
 		workspaceDir: root,
 		secretsDir: join(root, "secrets"),
 		run,
+		headless,
 		hostOps: () => ops,
 		hostLoad: IDLE_HOST_LOAD,
 		diskHeadroom: (path) => ({ path, freeBytes: 1e12, totalBytes: 1e12 }),
@@ -689,10 +694,13 @@ describe("TASK 기록 분리: 시작 실패 되돌림 (AC-14)", () => {
 	test("시작 실패: 제거 커밋이 실패하면 fail()이 records_rollback_failed를 경고한다 (r35 F2)", async () => {
 		const r = rig(createTaskHostOps({ recordsRepo }), { recordsRepo });
 		r.failAgentStart.value = true;
-		const run = r.deps.run as ProcessRunner;
-		r.deps.run = async (cmd, opts) => {
-			if (cmd[1] === "agent" && cmd[2] === "start") git(recordsRepo, "checkout", "-q", "-b", "other"); // the removal commit below runs off main
-			return run(cmd, opts);
+		const headless = r.deps.headless as TaskMailboxPort;
+		r.deps.headless = {
+			...headless,
+			ensureOrigin: (origin, dir) => {
+				git(recordsRepo, "checkout", "-q", "-b", "other"); // the removal commit below runs off main
+				headless.ensureOrigin(origin, dir);
+			},
 		};
 		const out = await startTask(r.deps, { spec: { ...SPEC, repo }, task: "go", host: null, worker: WORKER });
 		expect(out).toContain("시작 실패");

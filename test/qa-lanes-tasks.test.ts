@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import { taskOriginKey } from "../src/core/origin-prefixes";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { DiscordChannel } from "../src/discord/channel";
@@ -74,7 +75,6 @@ describe("qa-ab dispatch·ops·lanes·tasks 수정", () => {
 				ompExecutable: "omp",
 				homeDir: "/h",
 				workspaceDir: "/h/workspace",
-				herdr: {},
 				tasks,
 				log: { info() {}, warn() {} },
 			});
@@ -148,7 +148,7 @@ describe("qa-ac-lanes-tasks-ops", () => {
 					host: "wsl",
 					repo: "/remote/repo",
 					acceptance: [],
-					runtime: "herdr",
+					runtime: "ssh-omp",
 				});
 				ledger.transition(row.taskId, status, "human", "close");
 
@@ -164,12 +164,11 @@ describe("qa-ac-lanes-tasks-ops", () => {
 					ompExecutable: "omp",
 					homeDir: "/h",
 					workspaceDir: "/h/workspace",
-					herdr: {},
 					dispatchHosts: () => ({ wsl: { ssh: "wsl-host", workDir: "/remote" } }),
 					tasks,
 					run: async (cmd) => {
 						runs.push(cmd);
-						return { code: 0, stdout: "last screen output", timedOut: false };
+						return { code: 0, stdout: "STATE inactive\nSESS-PATH \nTEXT\nlast screen output", timedOut: false };
 					},
 					log: { info() {}, warn() {} },
 				});
@@ -683,7 +682,7 @@ describe("qa-ad-lanes-tasks", () => {
 			expect(badCheck.ok).toBe(false);
 		});
 
-		test("#64: releaseHold와 herdr resumeTask가 일시정지된 작업의 pause 표시를 해제한다", async () => {
+		test("#64: releaseHold와 headless resumeTask가 일시정지된 작업의 pause 표시를 해제한다", async () => {
 			const home = makeHome("jabbu-qa64-");
 			const repo = makeRepo([]);
 			const now = 1_795_500_000_000;
@@ -696,14 +695,14 @@ describe("qa-ad-lanes-tasks", () => {
 			});
 
 			const row = ledger.register({
-				title: "herdr 일시정지 해제",
+				title: "headless 일시정지 해제",
 				risk: "L1",
 				originKey: `discord/ch/${CHANNEL}/t/2001`,
 				threadRef: `${CHANNEL}:2001`,
 				host: null,
 				repo,
 				acceptance: acceptanceItems(["하나"]),
-				runtime: "herdr",
+				runtime: "headless",
 			});
 			ledger.pauseTask(row.taskId);
 			expect(ledger.isPaused(ledger.require(row.taskId))).toBe(true);
@@ -715,6 +714,8 @@ describe("qa-ad-lanes-tasks", () => {
 			const blocked = ledger.transition(row.taskId, "blocked", "bot", "waiting");
 			mkdirSync(blocked.worktree, { recursive: true });
 			const transport = new FakeDiscordTransport();
+			const mb = fakeMailbox();
+			mb.port.ensureOrigin(taskOriginKey(row.agent), `/sessions/${row.agent}`);
 			const deps: TaskDispatchDeps = {
 				ledger,
 				originKey: `discord/ch/${CHANNEL}`,
@@ -726,16 +727,7 @@ describe("qa-ad-lanes-tasks", () => {
 				workspaceDir: home.config.workspaceDir,
 				secretsDir: join(home.dir, "secrets"),
 				log: { info: () => undefined, warn: () => undefined },
-				run: async (cmd) => {
-					if (cmd.includes("list")) {
-						return {
-							code: 0,
-							stdout: JSON.stringify({ result: { agents: [{ name: row.agent, status: "idle", pane_id: "pane-1" }] } }),
-							timedOut: false,
-						};
-					}
-					return { code: 0, stdout: "{}", timedOut: false };
-				},
+				headless: mb.port,
 			};
 			const reply = await resumeTask(deps, { id: blocked.taskId, task: "재개 진행", host: null });
 			expect(reply).toContain("working");

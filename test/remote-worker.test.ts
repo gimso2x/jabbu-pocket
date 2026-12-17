@@ -336,12 +336,11 @@ describe("remote-worker-profile", () => {
 		const entries = {
 			up: { ssh: "up-box", runtime: "ssh-omp" as const, workDir: "/srv/w", pool: { enabled: true } },
 			down: { ssh: "down-box", runtime: "ssh-omp" as const, pool: { enabled: true } },
-			hd: { ssh: "hd-box", pool: { enabled: true } },
 		};
 		const probe = "MEM MemTotal: 1000000\nMEM MemAvailable: 500000\nLOAD 0.1\nCPUS 2\nDISK 1000 2000\nWORKERS 0\n";
 		const health = "OMP /bin/omp\nVER omp/3\nSDRUN ok\nCWD /srv/w\nPROFILE skip\n";
 
-		test("reachable ssh-omp nodes carry health; unreachable and herdr nodes do not, and the checker is not called for them", async () => {
+		test("reachable ssh-omp nodes carry health; unreachable nodes do not, and the checker is not called for them", async () => {
 			const healthTargets: string[] = [];
 			const run: ProcessRunner = async (cmd) => {
 				const script = cmd.at(-1) ?? "";
@@ -358,7 +357,6 @@ describe("remote-worker-profile", () => {
 			const by = Object.fromEntries(nodes.map((n) => [n.host, n]));
 			expect(by.up?.health).toEqual({ checkedAt: 1_000, ok: true, problems: [], ompVersion: "omp/3" });
 			expect(by.down?.health).toBeUndefined();
-			expect(by.hd?.health).toBeUndefined();
 			expect(by.local?.health).toBeUndefined();
 			expect(healthTargets).toEqual(["up-box"]);
 		});

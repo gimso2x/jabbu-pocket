@@ -28,13 +28,13 @@ import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { git, makeRepo } from "./helpers/git-fixtures";
+import { fakeMailbox } from "./helpers/local-task";
 import { assertAsyncProp } from "./helpers/prop";
 import {
 	added,
 	CH,
 	FREEZE,
 	type Freeze,
-	formatAgentWaitingNotice,
 	inThread,
 	judgement,
 	MIN,
@@ -70,8 +70,8 @@ describe("TaskSweeper: freezes, stale PROGRESS and reminders", () => {
 		expect(held()).toHaveLength(2);
 	});
 
-	// qa-l low B #86: an owner pause or freeze that arrives while the sweep waits on herdr holds the prompt.
-	test("a pause or freeze that lands during the herdr status lookup sends no reminder and marks none", async () => {
+	// qa-l low B #86: an owner pause or freeze that arrives while the sweep waits on the worker status holds the prompt.
+	test("a pause or freeze that lands during the worker status lookup sends no reminder and marks none", async () => {
 		const paused = { ledger: undefined as TaskLedger | undefined, id: "" };
 		const frozen: { value: Freeze } = { value: undefined };
 		const r = rig({
@@ -211,7 +211,7 @@ describe("TaskSweeper: freezes, stale PROGRESS and reminders", () => {
 		expect(r.evaluations.count).toBe(2);
 		r.agent.value = { ok: true, status: "working" };
 		await r.sweep({ after: MIN });
-		r.agent.value = { ok: true, status: "done" };
+		r.agent.value = { ok: true, status: "idle" };
 		await r.sweep({ after: MIN });
 		expect(r.evaluations.count).toBe(3);
 	});
@@ -257,155 +257,6 @@ describe("TaskSweeper: freezes, stale PROGRESS and reminders", () => {
 		expect(r.reminders).toHaveLength(1);
 	});
 
-	test("an agent waiting for input (blocked in herdr) gets no reminder either; the owner is told instead", async () => {
-		const r = rig();
-		r.agent.value = { ok: true, status: "blocked" };
-		const [result] = await r.sweep({ at: T0 + STALE_REMIND_MS });
-		expect(r.reminders).toEqual([]);
-		expect(r.ledger.require(r.row.taskId).remindedAt).toBeNull();
-		expect(result?.actions).toEqual(["agent waiting notice", "reminder deferred (blocked)"]);
-		expect(posts(r)).toHaveLength(1);
-	});
-
-	test("a herdr-blocked worker: one owner notice with the screen tail per wait; working or idle then blocked again tells once more", async () => {
-		const r = rig();
-		r.screen.value = { ok: true, output: "작업 중…\n\n› 이 파일을 지울까요? [y/n]\n" };
-		const waitNotices = () => posts(r).filter((post) => textOf(post).includes("워커 대기"));
-		r.agent.value = { ok: true, status: "blocked" };
-		const [first] = await r.sweep({ at: T0 + 5 * MIN });
-		expect(first?.actions).toContain("agent waiting notice");
-		expect(waitNotices()).toHaveLength(1);
-		expect(waitNotices()[0]).toMatchObject(inThread(T1));
-		const text = textOf(waitNotices()[0]);
-		expect(text.split("\n")[0]).toBe(
-			"⚠️ 워커 대기 · 로그 회전 — herdr 에이전트 `t-20261026-01`가 입력을 기다리거나 오류로 멈췄습니다. (local/t-20261026-01 · T-20261026-01) <@100000000000000001>",
-		);
-		expect(text).toContain("**화면 끝부분**:\n```\n작업 중…\n› 이 파일을 지울까요? [y/n]\n```");
-		expect(text).toContain("agent_blocked");
-
-		for (let i = 0; i < 2; i++) await r.sweep({ after: 5 * MIN });
-		expect(waitNotices()).toHaveLength(1);
-
-		for (const between of ["working", "idle"] as const) {
-			r.agent.value = { ok: true, status: between };
-			await r.sweep({ after: 5 * MIN });
-			r.agent.value = { ok: true, status: "blocked" };
-			await r.sweep({ after: 5 * MIN });
-			await r.sweep({ after: 5 * MIN });
-		}
-		expect(waitNotices()).toHaveLength(3);
-	});
-
-	test("the wait notice goes out while frozen, says when the screen cannot be read, and masks secret shapes", async () => {
-		const r = rig({ frozen: () => FREEZE });
-		r.agent.value = { ok: true, status: "blocked" };
-		r.screen.value = { ok: false, error: `agent read failed: ${"x".repeat(200)}` };
-		await r.sweeper.sweep();
-		expect(posts(r)).toHaveLength(1);
-		const text = textOf(posts(r)[0]);
-		expect(text).toContain("워커 대기");
-		expect(text).toContain(
-			`**화면**: 읽지 못함 (agent read failed: ${"x".repeat(120 - "agent read failed: ".length)})`,
-		);
-		expect(text).not.toContain("```");
-		expect(r.reminders).toEqual([]);
-
-		const row = r.ledger.require(r.row.taskId);
-		const masked = formatAgentWaitingNotice(
-			row,
-			{ ok: true, output: `토큰은 xoxb-TEST-0 입니다\n${"가".repeat(250)}\n펜스 \`\`\` 안` },
-			OWNER,
-		);
-		expect(masked).not.toContain("xoxb-TEST-0");
-		expect(masked).toContain("토큰은 [REDACTED] 입니다");
-		expect(masked).toContain(`\n${"가".repeat(200)}\n`);
-		expect(masked).toContain("펜스 ʼʼʼ 안");
-		const tail = formatAgentWaitingNotice(
-			row,
-			{ ok: true, output: Array.from({ length: 20 }, (_, i) => `줄${i + 1}`).join("\n") },
-			OWNER,
-		);
-		expect(tail).toContain("```\n줄9\n");
-		expect(tail).not.toContain("줄8\n");
-	});
-
-	test("a wait notice whose screen shows a provider limit says the worker will not resume by itself, with the reset time", async () => {
-		const r = rig();
-		const row = r.ledger.require(r.row.taskId);
-		const limited = formatAgentWaitingNotice(
-			row,
-			{
-				ok: true,
-				output:
-					"edit src/a.ts\nError: 429 Usage limit reached for 5 hour. Your limit will reset at 2026-11-09 18:00:46 (type=1308)\n",
-			},
-			OWNER,
-		);
-		expect(limited.split("\n")[0]).toContain("공급자 한도(요청 제한·사용량)로 멈췄습니다");
-		expect(limited).toContain(
-			"*이어가는 법*: 한도가 풀리는 2026-11-09 18:00:46 뒤 작업 보드의 herdr 화면에 `이어서`라고 입력합니다.",
-		);
-		expect(limited).not.toContain("*답하는 법*");
-
-		// omp 18.18.7 at 80 columns, captured from tmux against a provider that answers 429.
-		const wrapped = formatAgentWaitingNotice(
-			row,
-			{
-				ok: true,
-				output: [
-					" hello",
-					"─".repeat(80),
-					" ✘ 429 [1308][Usage limit reached for 5 hour. Your limit will reset at",
-					"   2026-11-09 18:00:46] (type=rate_limit_error param=1308)",
-					" Dismissed when you send your next message.",
-					"─".repeat(80),
-				].join("\n"),
-			},
-			OWNER,
-		);
-		expect(wrapped).toContain("*이어가는 법*: 한도가 풀리는 2026-11-09 18:00:46 뒤");
-
-		const noReset = formatAgentWaitingNotice(
-			row,
-			{ ok: true, output: '{"type":"error","error":{"type":"rate_limit_error","message":"Please try again later."}}' },
-			OWNER,
-		);
-		expect(noReset).toContain("*이어가는 법*: 한도가 풀린 뒤 작업 보드의 herdr 화면에");
-
-		for (const output of ["› 429줄짜리 파일을 지울까요? [y/n]", "overloaded 함수 시그니처를 고칠까요?"]) {
-			const question = formatAgentWaitingNotice(row, { ok: true, output }, OWNER);
-			expect(question).toContain("입력을 기다리거나 오류로 멈췄습니다");
-			expect(question).toContain("*답하는 법*: 작업 보드의 herdr 화면에서 직접 답합니다.");
-		}
-	});
-
-	test("an unanswerable herdr keeps the wait: blocked, failed lookup, blocked again posts nothing new", async () => {
-		const r = rig();
-		r.agent.value = { ok: true, status: "blocked" };
-		await r.sweeper.sweep();
-		r.agent.value = { ok: false, error: "agent list failed: server not running" };
-		await r.sweep({ after: 5 * MIN });
-		r.agent.value = { ok: true, status: "blocked" };
-		await r.sweep({ after: 5 * MIN });
-		expect(posts(r).filter((post) => textOf(post).includes("워커 대기"))).toHaveLength(1);
-	});
-
-	test("one status question per working task per sweep; the screen is read only by the sweep that posts", async () => {
-		const r = rig();
-		r.agent.value = { ok: true, status: "blocked" };
-		for (let i = 1; i <= 3; i++) {
-			await r.sweep({ after: 5 * MIN });
-			expect(r.statusCalls.count).toBe(i);
-			expect(r.readCalls.count).toBe(1);
-		}
-		r.agent.value = { ok: true, status: "idle" };
-		await r.sweep({ after: 5 * MIN });
-		r.agent.value = { ok: true, status: "blocked" };
-		await r.sweep({ after: 5 * MIN });
-		expect(r.statusCalls.count).toBe(5);
-		expect(r.readCalls.count).toBe(2);
-	});
-
 	test("an unconfirmed reminder or nudge counts as sent: warned once, not repeated on the next sweep", async () => {
 		const sent: string[] = [];
 		const r = rig({
@@ -443,7 +294,7 @@ describe("TaskSweeper: freezes, stale PROGRESS and reminders", () => {
 		expect(posts(r)[0]).toMatchObject(inThread(T1));
 		const text = textOf(posts(r)[0]);
 		expect(text.split("\n")[0]).toBe(
-			"👻 에이전트 없음 · 로그 회전 — herdr에 `t-20261026-01` 에이전트가 없습니다. (local/t-20261026-01 · T-20261026-01) <@100000000000000001>",
+			"👻 에이전트 없음 · 로그 회전 — 데몬 Mailbox에 `t-20261026-01` 에이전트가 없습니다. (local/t-20261026-01 · T-20261026-01) <@100000000000000001>",
 		);
 		expect(text).toContain('taskSpec:{id:"T-20261026-01"}');
 
@@ -468,7 +319,7 @@ describe("TaskSweeper: freezes, stale PROGRESS and reminders", () => {
 		expect(textOf(posts(r)[0])).toContain("👻 에이전트 없음");
 	});
 
-	test("an unanswerable herdr or an unknown status leaves the reminder as before", async () => {
+	test("an unanswerable worker status leaves the reminder as before", async () => {
 		const r = rig();
 		r.agent.value = { ok: false, error: "agent list failed: server not running" };
 		await r.sweep({ at: T0 + STALE_REMIND_MS });
@@ -477,10 +328,6 @@ describe("TaskSweeper: freezes, stale PROGRESS and reminders", () => {
 			event: "task_agent_status_failed",
 			fields: { task: r.row.taskId, error: "agent list failed: server not running" },
 		});
-
-		r.agent.value = { ok: true, status: "unknown" };
-		await r.sweep({ after: STALE_REMIND_MS });
-		expect(r.reminders).toHaveLength(2);
 		expect(posts(r)).toHaveLength(0);
 	});
 
@@ -537,7 +384,7 @@ describe("TaskSweeper: nudges, lost agents and review re-alerts", () => {
 		expect(posts(idle).filter((post) => textOf(post).includes("그대로입니다"))).toEqual([]);
 	});
 
-	test("herdr is asked once per working task per sweep, never for a blocked or reached one", async () => {
+	test("the worker is asked once per working task per sweep, never for a blocked or reached one", async () => {
 		const r = rig();
 		// The reminder is due: the LOST check and the reminder share one answer.
 		await r.sweep({ at: T0 + STALE_REMIND_MS });
@@ -566,11 +413,10 @@ describe("TaskSweeper: nudges, lost agents and review re-alerts", () => {
 		expect(r.reminders).toHaveLength(1);
 	});
 
-	test("changed unmet conditions nudge an idle or done agent once more", async () => {
+	test("changed unmet conditions nudge an idle agent once more", async () => {
 		const r = rig();
 		await r.sweep({ at: T0 + MIN, judgement: judgement({ problems: UNMET }) });
-		r.agent.value = { ok: true, status: "done" };
-		await r.sweep({ after: 5 * MIN }); // same problems while done: nothing
+		await r.sweep({ after: 5 * MIN }); // same problems while idle: nothing
 		expect(r.reminders).toHaveLength(1);
 		const other = judgement({ problems: ["AC-2: commit 또는 test 증거가 없습니다"] });
 		const [changed] = await r.sweep({ after: 5 * MIN, judgement: other });
@@ -581,13 +427,11 @@ describe("TaskSweeper: nudges, lost agents and review re-alerts", () => {
 		expect(r.reminders).toHaveLength(2);
 	});
 
-	test("no nudge for a busy, waiting, vanished, unknown or unanswerable agent, nor while frozen", async () => {
+	test("no nudge for a busy, vanished or unanswerable agent, nor while frozen", async () => {
 		const unmet = judgement({ problems: ["AC-1: spec.md 체크박스가 [x]가 아닙니다"] });
 		const statuses: WorkerAgentStatusResult[] = [
 			{ ok: true, status: "working" },
-			{ ok: true, status: "blocked" },
 			{ ok: true, status: "gone" },
-			{ ok: true, status: "unknown" },
 			{ ok: false, error: "agent list failed" },
 		];
 		for (const value of statuses) {
@@ -647,7 +491,7 @@ describe("TaskSweeper: nudges, lost agents and review re-alerts", () => {
 
 	test("AC-4: ever-changing unmet conditions get exactly NUDGE_MAX nudges, then one owner notice; a resume counts anew", async () => {
 		const r = rig();
-		const herdr: string[][] = [];
+		const mailbox = fakeMailbox();
 		const sweepWith = async (n: number) =>
 			(await r.sweep({ after: MIN, judgement: judgement({ problems: [`AC-1: 조건 ${n}`] }) }))[0]?.actions ?? [];
 		const limitNotices = () => posts(r).filter((p) => textOf(p).includes("nudge 상한"));
@@ -669,10 +513,10 @@ describe("TaskSweeper: nudges, lost agents and review re-alerts", () => {
 		expect(notice).toMatchObject(inThread(T1));
 
 		r.clock.ms += MIN;
-		expect(await resumeTask(resumeDeps(r, herdr), { id: r.row.taskId, task: "다시 해", host: undefined })).toContain(
-			"살아 있는 에이전트에 재개 프롬프트를 보냈습니다",
-		);
-		expect(herdr.some((cmd) => cmd.includes("prompt"))).toBe(true);
+		expect(
+			await resumeTask(resumeDeps(r, mailbox.port), { id: r.row.taskId, task: "다시 해", host: undefined }),
+		).toContain("살아 있는 에이전트에 재개 프롬프트를 보냈습니다");
+		expect(mailbox.calls.routed.some((record) => record.text.includes("다시 해"))).toBe(true);
 		for (let n = 8; n < 8 + NUDGE_MAX; n++) expect(await sweepWith(n)).toEqual(["unmet nudge to agent"]);
 		expect(r.reminders).toHaveLength(8);
 		expect(await sweepWith(99)).toEqual(["nudge limit notice"]);

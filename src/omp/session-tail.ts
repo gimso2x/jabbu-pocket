@@ -1,10 +1,10 @@
 /**
- * The end of an omp session jsonl (herdr `agent_session` path): the last assistant message and the lines after it,
+ * The end of an omp session jsonl (a worker's session file): the last assistant message and the lines after it,
  * read backwards line by line on this machine or, through {@link LAST_ASSISTANT_PY}, on a remote one. Shared by the
  * dashboard (what a pane says) and the task sweeper (did the worker stop on a question).
  */
 import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { isAbsolute, sep } from "node:path";
+import { sep } from "node:path";
 import { redact, redactThenClip } from "../redact";
 import { scanLinesBackward, splitLines, TAIL_SCAN_CHUNK_BYTES } from "./tail-scan";
 import { isRecord } from "./type-guards";
@@ -19,14 +19,6 @@ export interface AssistantTail {
 
 /** A session file is read back no further than this many bytes from its end (in {@link TAIL_SCAN_CHUNK_BYTES} steps). */
 export const SESSION_TAIL_MAX_BYTES = 4 * 1024 * 1024;
-
-/** herdr's `agent_session` (outside-controlled JSON): `{kind: "path", value}` with an absolute `.jsonl` path, else none. */
-export function sessionPathOf(value: unknown): string | undefined {
-	if (value === null || typeof value !== "object") return undefined;
-	const session = value as { kind?: unknown; value?: unknown };
-	if (session.kind !== "path" || typeof session.value !== "string") return undefined;
-	return isAbsolute(session.value) && session.value.endsWith(".jsonl") ? session.value : undefined;
-}
 
 /** `file`'s real path stays inside `dir`'s real path; false when either vanished mid-scan, so a scan never throws. */
 export function staysInDir(file: string, dir: string): boolean {
@@ -213,7 +205,7 @@ export interface LastAnswer {
 	text: string;
 	/** It ended on an error (`stopReason: "error"` or an `errorMessage`). */
 	errored: boolean;
-	/** It has a tool call with no result yet (herdr `blocked`: an `ask` or a tool approval). */
+	/** It has a tool call with no result yet (an `ask` or a tool approval). */
 	pendingTool: boolean;
 	/** A `user` message came after it (an answer or a prompt is already in). */
 	userAfter: boolean;

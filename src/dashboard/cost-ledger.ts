@@ -13,7 +13,7 @@ import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
 
 /**
- * The system view's "7일 비용" card (from herdr-modulor `modulor-cost`): model cost per day, the five costliest
+ * The system view's "7일 비용" card (from modulor `modulor-cost`): model cost per day, the five costliest
  * sessions and the cache-write share, from the session files under `<home>/sessions` (the `/usage-jabbu` reading,
  * `turn/usage.ts` `usageOf`). A byte offset per file lives in this process only (a `Map` keyed by home) so a refresh
  * reads only the lines appended since; a file that shrank or got a new inode is read again from the start. The card

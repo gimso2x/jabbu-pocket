@@ -255,7 +255,6 @@ describe("dashboard-diff", () => {
 		turns: off,
 		tasks: { ok: true, items: [] },
 		lanes: off,
-		herdr: { ok: true, hosts: [] },
 		approvals: off,
 		monitors: off,
 		alerts: off,

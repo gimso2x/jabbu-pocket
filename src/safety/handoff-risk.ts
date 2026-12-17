@@ -1,5 +1,5 @@
 /**
- * Handoff risk scan: before a brief goes to an unattended herdr worker, look for irreversible commands in it.
+ * Handoff risk scan: before a brief goes to an unattended worker, look for irreversible commands in it.
  * Pure — reads no files, git or network. A command in a clause that forbids it ("…은 하지 않는다", "never …") is a
  * normal worker instruction and only counts as advisory; a marker in another clause or parenthesis does not count.
  */

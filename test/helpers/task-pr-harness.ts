@@ -2,11 +2,11 @@ import { setSystemTime } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isTaskOrigin, taskOriginKey } from "../../src/core/origin-prefixes";
 import type { Daemon } from "../../src/daemon/daemon";
 import type { PrLandCrashPoint } from "../../src/lanes/pr-land-steps";
 import { defaultGit, type GitRunner } from "../../src/lanes/verify";
 import { createLogger } from "../../src/log";
-import type { ProcessRunner } from "../../src/omp/process-runner-types";
 import { redact } from "../../src/redact";
 import { checkLeaks } from "../../src/release/leak-check";
 import type { TaskJudgement } from "../../src/tasks/checker";
@@ -121,9 +121,6 @@ export class TaskPrWorld {
 	readonly home: TestHome;
 	readonly transport: WaitingDiscordTransport;
 	readonly fake: FakeGh;
-	/** `herdr` commands the daemon ran (the fake herdr knows every agent in `agents`). */
-	readonly herdr: string[][] = [];
-	readonly agents = new Set<string>();
 	/** Every git call of the core's own landing steps (`deps.git`). */
 	readonly gitCalls: string[][] = [];
 	readonly leakInputs: Parameters<typeof checkLeaks>[0][] = [];
@@ -184,20 +181,9 @@ export class TaskPrWorld {
 			this.beforeGit?.(args);
 			return defaultGit(args);
 		};
-		const hostRun: ProcessRunner = async (cmd) => {
-			this.herdr.push(cmd);
-			const agents = [...this.agents].map((name) => ({
-				name,
-				agent_status: "idle",
-				workspace_id: `ws-${name}`,
-				tab_id: `tab-${name}`,
-			}));
-			return { code: 0, stdout: cmd.includes("list") ? JSON.stringify({ result: { agents } }) : "{}", timedOut: false };
-		};
 		this.daemon = testDaemon({
 			config: {
 				...this.home.config,
-				herdr: { bin: "herdr" },
 				recordsRepo: this.records,
 				lanes: {
 					land: {
@@ -214,7 +200,6 @@ export class TaskPrWorld {
 			log: createLogger({ sink: (line) => this.logLines.push(line), clock: this.clock, redact }),
 			clock: this.clock,
 			taskSweepMs: 0,
-			hostRun,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: this.#sessions }),
 			taskLand: (row, deps) =>
 				landTask(row, {
@@ -280,7 +265,11 @@ export class TaskPrWorld {
 		else options.commits(worktree);
 		const docs = docsDirOf(registered);
 		mkdirSync(docs, { recursive: true });
-		this.agents.add(registered.agent);
+		// The worker is alive: a headless task worker exists once its origin does.
+		this.daemon.store.ensureOrigin(
+			taskOriginKey(registered.agent),
+			join(this.root, "worker-sessions", registered.agent),
+		);
 		if ((options.status ?? "review") === "review") tasks.transition(taskId, "review", "bot");
 		return { row: tasks.require(taskId), sha: git(worktree, "rev-parse", "HEAD") };
 	}
@@ -314,6 +303,19 @@ export class TaskPrWorld {
 		return this.transport.calls.flatMap((call) =>
 			call.method === "createMessage" ? [JSON.stringify(call.embeds ?? call.content ?? "")] : [],
 		);
+	}
+
+	/** The texts the daemon queued for the tasks' headless workers (resume prompts, reminders), oldest first. */
+	workerPrompts(): string[] {
+		return this.daemon.store
+			.listInbound()
+			.filter((row) => isTaskOrigin(row.originKey))
+			.map((row) => row.textRef);
+	}
+
+	/** Inbound rows of the chat side (no model turn was started for the owner); the workers' own prompts are not these. */
+	chatInbounds() {
+		return this.daemon.store.listInbound().filter((row) => !isTaskOrigin(row.originKey));
 	}
 
 	/** `머지해` inbound rows (a handed-off merge turn). */

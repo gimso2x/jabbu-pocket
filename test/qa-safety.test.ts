@@ -472,16 +472,14 @@ describe("qa-z-safety", () => {
 				ompExecutable: "omp",
 				homeDir: home,
 				workspaceDir: join(home, "workspace"),
-				herdr: {},
 				dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 				tasks: {} as NonNullable<DispatchToolDeps["tasks"]>,
 				log: { info() {}, warn() {} },
 				run: async (cmd) => {
 					const line = cmd.join(" ");
 					calls.push(line);
-					const stdout = /\blist\b/.test(line)
-						? JSON.stringify({ result: { agents: agents.map((name) => ({ name })) } })
-						: "{}";
+					// ssh-omp's `exists` script prints YES when the agent's dir or unit is there.
+					const stdout = line.includes("echo YES") ? (agents.some((name) => line.includes(name)) ? "YES" : "NO") : "{}";
 					return { code: 0, stdout, timedOut: false };
 				},
 			});
@@ -533,7 +531,7 @@ describe("qa-z-safety", () => {
 			}
 		});
 
-		test("#98 a remote new start with a TASKID-shaped name is refused before herdr starts anything", async () => {
+		test("#98 a remote new start with a TASKID-shaped name is refused before anything starts", async () => {
 			const { built, calls } = tool([]);
 			await expect(built.execute({ host: "wsl", name: "t-20261112-01", task: "시작" }, { signal })).rejects.toThrow(
 				"TASKID",
@@ -630,7 +628,7 @@ describe("2. dispatch: a taskSpec task may start with `-` (qa-x #36)", () => {
 		ompExecutable: "omp",
 		homeDir: "/home",
 		workspaceDir: "/ws",
-		herdr: {},
+		dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 		run: async (cmd) => {
 			runs.push(cmd);
 			return { code: 0, stdout: "{}", timedOut: false };
@@ -647,14 +645,6 @@ describe("2. dispatch: a taskSpec task may start with `-` (qa-x #36)", () => {
 		await expect(call({ mode: "worker", taskSpec: { id: "T-20261026-01" }, task: "-v 옵션도 고려해" })).rejects.toThrow(
 			"이 세션에서는 taskSpec을 쓸 수 없습니다",
 		);
-	});
-
-	// qa-j n106: herdr's prompt has no `--`, so a task that starts with `-` would be an option.
-	test("a herdr or host task starting with `-` is still refused, and nothing is run", async () => {
-		await expect(call({ mode: "worker", name: "a1", task: "-v" })).rejects.toThrow("`-`로 시작할 수 없습니다");
-		await expect(call({ mode: "worker", name: "w", task: "--help" })).rejects.toThrow("`-`로 시작할 수 없습니다");
-		await expect(call({ host: "wsl", name: "a1", task: "-v" })).rejects.toThrow("`-`로 시작할 수 없습니다");
-		expect(runs).toEqual([]);
 	});
 });
 
@@ -1174,7 +1164,7 @@ describe("qa-tuv-secrets", () => {
 		branch: "task/T-20261120-01",
 		agent: "t-20261120-01",
 		status: "review",
-		runtime: "herdr",
+		runtime: "headless",
 		acceptance: [],
 		createdAt: 0,
 		updatedAt: 0,
@@ -1245,7 +1235,7 @@ describe("qa-tuv-secrets", () => {
 
 		test("an ssh remote argument holding access_token='…' is written masked", () => {
 			const [line] = recorded(
-				remoteSshArgv("wsl", "herdr", ["agent", "prompt", "x", `curl -d access_token='${BODY.repeat(6)}' https://a`]),
+				remoteSshArgv("wsl", "omp", ["-p", "x", `curl -d access_token='${BODY.repeat(6)}' https://a`]),
 			);
 			expect(line).toBeDefined();
 			expect(line).not.toContain(BODY);
@@ -1253,8 +1243,8 @@ describe("qa-tuv-secrets", () => {
 		});
 
 		test("a remote argument without a secret keeps its quoting", () => {
-			const [line] = recorded(remoteSshArgv("wsl", "herdr", ["agent", "prompt", "x", "it's fine"]));
-			expect(JSON.parse(line as string).cmd).toBe(`'herdr' 'agent' 'prompt' 'x' 'it'\\''s fine'`);
+			const [line] = recorded(remoteSshArgv("wsl", "omp", ["-p", "x", "it's fine"]));
+			expect(JSON.parse(line as string).cmd).toBe(`'omp' '-p' 'x' 'it'\\''s fine'`);
 		});
 	});
 
@@ -1272,7 +1262,6 @@ describe("qa-tuv-secrets", () => {
 				ompExecutable: "omp",
 				homeDir: home,
 				workspaceDir: join(home, "workspace"),
-				herdr: {},
 				dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 				log: { info() {}, warn() {} },
 				run: async (cmd) => {

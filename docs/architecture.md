@@ -289,14 +289,14 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 예산은 상한이다. "기준선"은 적힌 날짜에 잰 참고값이다. **id가 있는 행은 `bun run check`가 지금 값을 세어 예산 칸과 견주고 같아야 통과한다**(`src/dev/check-doc-drift-skeleton.ts`, 여유분 없음, D12). 늘리는 PR은 줄이거나 같은 PR에서 예산을 올리고 이유를 본문에 적고, 줄이는 PR은 예산을 같이 내린다.
 
-`prompt-tokens`만 다르다. 예산 칸은 상한(`src/dev/prompt-size-baseline.json` 합계 5,175 × `check`의 `--max-ratio` 0.6, 내림)과 같아야 하고, 지금 값은 상한 이하면 통과한다(지금은 같아 여유 0). 프롬프트를 줄여도 상한은 저절로 내려가지 않으므로 줄인 PR이 `--max-ratio`와 이 칸을 같이 내린다. 기준값 파일은 다시 쓰지 않는다. 합계에는 바닥글과 회상 블록만 든다(오너 문서·도구 스키마 픽스처를 고쳐도 그대로). 측정 픽스처(`scripts/prompt-size-measure.ts`)의 바닥글 입력(피어 이름·시간대 등)을 고치면 합계가 바뀌고 같은 규칙을 따른다.
+`prompt-tokens`만 다르다. 예산 칸은 상한(`src/dev/prompt-size-baseline.json` 합계 5,175 × `check`의 `--max-ratio` 0.5257, 내림)과 같아야 하고, 지금 값은 상한 이하면 통과한다(지금은 같아 여유 0). 프롬프트를 줄여도 상한은 저절로 내려가지 않으므로 줄인 PR이 `--max-ratio`와 이 칸을 같이 내린다. 기준값 파일은 다시 쓰지 않는다. 합계에는 바닥글과 회상 블록만 든다(오너 문서·도구 스키마 픽스처를 고쳐도 그대로). 측정 픽스처(`scripts/prompt-size-measure.ts`)의 바닥글 입력(피어 이름·시간대 등)을 고치면 합계가 바뀌고 같은 규칙을 따른다.
 
 기준선 날짜는 2026-12-06이다.
 
 | 지표 | 기준선 | 예산 | 재는 법 | 게이트 |
 | --- | ---: | ---: | --- | --- |
 | **토큰** | | | | |
-| 픽스처 첫 호출의 jabbu 추가분, 추정 토큰 (`prompt-tokens`) | 3,105 | 3,105 | `bun run prompt-size` | `bun run check`(지금 값 ≤ 상한, 예산 칸 = 상한) |
+| 픽스처 첫 호출의 jabbu 추가분, 추정 토큰 (`prompt-tokens`) | 2,720 | 2,720 | `bun run prompt-size` | `bun run check`(지금 값 ≤ 상한, 예산 칸 = 상한) |
 | 운영: 새 Discord 대화 세션의 첫 호출 토큰(입력+캐시 읽기+캐시 쓰기) 중앙값 | 58,070 | 38,000(목표) | 세션 기록의 첫 usage 합, 7일 | 없음(설치본 목표. `bun src/dev/prompt-size.ts --home`) |
 | 운영: 세션 전체에서 캐시로 읽은 비율 | 0.954 | 0.95 이상 | `bun src/dev/prompt-size.ts --home <홈> --min-cache-rate 95` | 없음(릴리스 지표. 하한 미만이면 rc 1) |
 | 운영: 새 Discord 대화 세션 가운데 첫 호출이 캐시를 읽은 세션 비율 | 55%(2026-12-07, 77세션 중 42) | 내려가지 않게 본다 | `bun src/dev/prompt-size.ts --home <홈> --days 7`의 "캐시 읽은 세션" | 없음(관찰) |
@@ -312,7 +312,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 31 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 16 | 20 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 45 | 45 | `ROOT_KEYS`의 원소 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 44 | 44 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 13 | 14 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 20 | 20 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 3 | `package.json`의 `dependencies` 수 | `bun run check` |

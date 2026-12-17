@@ -112,19 +112,19 @@ describe("doctor (qa-j #11 #12 #13 #107)", () => {
 	function writeHosts(entry: Record<string, unknown>): void {
 		const path = join(home.dir, "config.json");
 		const config = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(path, JSON.stringify({ ...config, herdr: {}, dispatchHosts: { h: { ssh: "h", ...entry } } }), {
+		writeFileSync(path, JSON.stringify({ ...config, dispatchHosts: { h: { ssh: "h", ...entry } } }), {
 			mode: 0o600,
 		});
 	}
 
-	test("#11 #107 an empty or control-character herdrBin / workDir fails config validation", () => {
-		for (const entry of [{ herdrBin: "" }, { workDir: "" }, { herdrBin: "he\u0000rdr" }, { workDir: "/a\u0000b" }]) {
+	test("#11 #107 an empty or control-character workDir fails config validation", () => {
+		for (const entry of [{ workDir: "" }, { workDir: "/a\u0000b" }]) {
 			writeHosts(entry);
 			const field = Object.keys(entry)[0];
 			expect(() => loadConfig(home.dir), JSON.stringify(entry)).toThrow(`dispatchHosts.h.${field}`);
 		}
-		writeHosts({ herdrBin: "/opt/herdr", workDir: "~/w" });
-		expect(loadConfig(home.dir).dispatchHosts?.h?.herdrBin).toBe("/opt/herdr");
+		writeHosts({ workDir: "~/w" });
+		expect(loadConfig(home.dir).dispatchHosts?.h?.workDir).toBe("~/w");
 	});
 
 	test("#12 doctor's ssh children get no Slack, bot or git variables", async () => {

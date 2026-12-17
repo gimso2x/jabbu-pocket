@@ -44,7 +44,6 @@ export interface TaskRuntimeDeps {
 	/** `DaemonOptions.landLane`: a test seam replacing the real lander. */
 	landLane: LandLane | undefined;
 	qaWorktreesDir: string;
-	herdr: JabbuConfig["herdr"];
 	hostRun: ProcessRunner | undefined;
 	requestTaskSweep: (taskId: string) => void;
 	repoMatches: (row: TaskRow, repos: readonly string[]) => Promise<boolean>;
@@ -159,7 +158,6 @@ export class LazyTaskRuntime {
 			this.#sweep = createTaskSweep(this.#ctx, {
 				store: this.#deps.store,
 				config: this.#deps.config,
-				herdr: this.#deps.herdr,
 				hostRun: this.#deps.hostRun,
 				requestTaskSweep: this.#deps.requestTaskSweep,
 				repoMatches: this.#deps.repoMatches,

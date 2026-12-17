@@ -120,7 +120,7 @@ export function renderPeerBotsCard(
 	return { level, html: `<div class="peer-list">${rows}</div>` };
 }
 
-/** Rich live pulse shown in `인박스` when no herdr board cards or open TASKs occupy the 4 columns. */
+/** Rich live pulse shown in `인박스` when no open TASKs occupy the 4 columns. */
 export function renderInboxPulse(
 	s: DashboardSnapshot,
 	closedTasks: Array<{ taskId: string; title: string; statusLabel: string; closedAt: string }>,

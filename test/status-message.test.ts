@@ -343,11 +343,11 @@ describe("status-finish", () => {
 	const CONFIG_FIELDS = {
 		configDigest: CONFIG_DIGEST,
 		configError: "store closed",
-		restartRequired: ["model", "herdr"],
+		restartRequired: ["model", "ompConfigOverlay"],
 	};
 	test("the config line renders the digest prefix with its error and keys, and --json carries the three fields", async () => {
 		const text = renderStatusText(emptyStatus(CONFIG_FIELDS));
-		expect(text).toContain("설정 적용 0123456789ab · 리로드 오류 store closed · 재시작 필요 model,herdr");
+		expect(text).toContain("설정 적용 0123456789ab · 리로드 오류 store closed · 재시작 필요 model,ompConfigOverlay");
 		expect(text).not.toContain(CONFIG_DIGEST);
 		expect(renderStatusText(emptyStatus())).not.toContain("설정 적용");
 		const status = emptyStatus(CONFIG_FIELDS);
@@ -357,7 +357,7 @@ describe("status-finish", () => {
 			const json = JSON.parse(run.stdout);
 			expect({ code: run.code, digest: json.configDigest }).toEqual({ code: 0, digest: CONFIG_DIGEST });
 			expect(json.configError).toBe("store closed");
-			expect(json.restartRequired).toEqual(["model", "herdr"]);
+			expect(json.restartRequired).toEqual(["model", "ompConfigOverlay"]);
 		} finally {
 			server.stop();
 		}

@@ -103,7 +103,6 @@ const healthyDisk = (path = "/home/worker/work") => ({
 const pickInput = (run: ProcessRunner, over: Partial<PickTaskHostInput> = {}): PickTaskHostInput => ({
 	requestedHost: undefined,
 	specRepo: "/home/worker/work/jabbu-pocket",
-	herdrOn: false,
 	localRunnable: true,
 	hostLoad: idleHostLoad(),
 	diskHeadroom: () => healthyDisk(),
@@ -175,7 +174,7 @@ describe("dispatchPool config & live reload", () => {
 		return home.dir;
 	}
 
-	test("loads dispatchPool without herdr, accepts pool.memoryMax fallback, and live-reloads", () => {
+	test("loads dispatchPool, accepts pool.memoryMax fallback, and live-reloads", () => {
 		const dir = writeRawConfig({
 			dispatchPool: {
 				defaultAuto: true,
@@ -198,7 +197,6 @@ describe("dispatchPool config & live reload", () => {
 			},
 		});
 		const loaded = loadConfig(dir);
-		expect(loaded.herdr).toBeUndefined();
 		expect(loaded.dispatchPool).toEqual({
 			defaultAuto: true,
 			probeTimeoutMs: 3000,
@@ -534,7 +532,7 @@ describe("host-picker invariants", () => {
 			host: "node9",
 			repo: "/home/worker/work/jabbu-pocket",
 		});
-		// A registered host with no `repos` at all keeps the same-path convention (the documented herdr
+		// A registered host with no `repos` at all keeps the same-path convention (the documented
 		// setup): the local path is the remote path, so the start proceeds unmapped.
 		await expect(
 			pick("node3", { node3: { ssh: "node3", runtime: "ssh-omp", pool: { enabled: true, weight: 25 } } }),
@@ -689,7 +687,6 @@ describe("host-picker invariants", () => {
 		const res = await pickTaskHost(
 			pickInput(run, {
 				requestedHost: "auto",
-				herdrOn: true,
 				dispatchPool: { defaultAuto: true },
 				dispatchHosts: baseHosts,
 				hostLoad: idleHostLoad(1.5, 0.5), // 1.5/24 = 6.25% < 10%
@@ -739,37 +736,18 @@ describe("host-picker invariants", () => {
 	const evalNodeH = (entry: DispatchHostConfig, probe: RemoteHostProbe) =>
 		evaluateRemote("nodeH", entry, "/remote/repo", probe, 20).eval;
 
-	test("herdr host: omp rpc sessions count as workers, so a busy herdr host trips maxWorkers (r72 F2)", () => {
+	test("ssh-omp hosts, with or without an explicit runtime, do not count omp sessions as workers", () => {
 		const probe = nodeHProbe(3);
 		expect(probe.activeWorkers).toBe(0);
 		expect(probe.ompSessions).toBe(3);
-		const ev = evalNodeH({ ssh: "nodeH", runtime: "herdr", pool: nodeHPool }, probe);
-		expect(ev.activeWorkers).toBe(3);
-		expect(ev.passed).toBe(false);
-		expect(ev.reason).toContain("activeWorkers 3/3");
-	});
-
-	test("herdr host below the cap still passes, and ssh-omp hosts do not count sessions (r72 F2)", () => {
-		const probe = nodeHProbe(2);
-		const herdrEntry: DispatchHostConfig = { ssh: "nodeH", runtime: "herdr", pool: nodeHPool };
-		const herdr = evalNodeH(herdrEntry, probe);
-		expect(herdr.activeWorkers).toBe(2);
-		expect(herdr.passed).toBe(true);
-		// The same probe without sessions scores 50 points higher (2 workers × 25): sessions penalise the score.
-		const idle = evalNodeH(herdrEntry, nodeHProbe());
-		expect(idle.score ?? 0).toBeCloseTo((herdr.score ?? 0) + 50, 5);
-		// ssh-omp hosts run their workers as units: sessions are not workers there.
-		const ssh = evalNodeH({ ...herdrEntry, runtime: "ssh-omp" }, probe);
-		expect(ssh.activeWorkers).toBe(0);
-		expect(ssh.passed).toBe(true);
-	});
-
-	test("herdr host without a runtime still counts omp sessions (r73 F1)", () => {
-		// No `runtime` key: the guide's default is herdr, so the #1672 fold must apply here too.
-		const ev = evalNodeH({ ssh: "nodeH", pool: nodeHPool }, nodeHProbe(3));
-		expect(ev.activeWorkers).toBe(3);
-		expect(ev.passed).toBe(false);
-		expect(ev.reason).toContain("activeWorkers 3/3");
+		for (const entry of [
+			{ ssh: "nodeH", runtime: "ssh-omp" as const, pool: nodeHPool },
+			{ ssh: "nodeH", pool: nodeHPool },
+		]) {
+			const ev = evalNodeH(entry, probe);
+			expect(ev.activeWorkers).toBe(0);
+			expect(ev.passed).toBe(true);
+		}
 	});
 });
 

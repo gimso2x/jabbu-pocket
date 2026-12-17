@@ -194,19 +194,19 @@ describe("config-reload-qa-i-low", () => {
 
 	describe("dispatchHosts.<h>.ssh", () => {
 		test.each(["-oProxyCommand=x", "a\0b", "ho st", "wsl\n", ""])("%j is config_invalid", (ssh) => {
-			writeConfig({ herdr: {}, dispatchHosts: { wsl: { ssh } } });
+			writeConfig({ dispatchHosts: { wsl: { ssh } } });
 			expect(configError(() => load(home.dir)).message).toContain("dispatchHosts.wsl.ssh");
 		});
 
 		test("an alias, user@host and an IPv6 literal pass", () => {
 			for (const ssh of ["wsl", "ubuntu@10.0.0.5", "::1"]) {
-				writeConfig({ herdr: {}, dispatchHosts: { wsl: { ssh } } });
+				writeConfig({ dispatchHosts: { wsl: { ssh } } });
 				expect(load(home.dir).dispatchHosts?.wsl?.ssh).toBe(ssh);
 			}
 		});
 
 		test("every ssh argv puts -- before the target", () => {
-			for (const argv of [remoteSshArgv("wsl", "herdr", ["x"]), sshCommand("wsl", ["true"])]) {
+			for (const argv of [remoteSshArgv("wsl", "omp", ["x"]), sshCommand("wsl", ["true"])]) {
 				expect(argv.indexOf("--")).toBe(argv.indexOf("wsl") - 1);
 			}
 		});

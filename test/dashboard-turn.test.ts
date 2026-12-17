@@ -22,7 +22,7 @@ const task = (taskId: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
 	status: "working",
 	host: "local",
 	agent: taskId.toLowerCase(),
-	runtime: "herdr",
+	runtime: "headless",
 	branch: `task/${taskId}`,
 	open: true,
 	updatedAt: "2026-11-25T11:00:00+09:00",
@@ -89,7 +89,7 @@ describe("turnOf: one group per fixed snapshot", () => {
 	});
 
 	test("판정 대기 pendingChecks (judge=pending) → 진행 중", () => {
-		const turn = turnOf(lone(task("T-8", { judge: "pending", worker: { ok: true, status: "done" } })));
+		const turn = turnOf(lone(task("T-8", { judge: "pending", worker: { ok: true, status: "idle" } })));
 		expect(turn).toMatchObject({ group: "working", word: "판정 대기" });
 	});
 

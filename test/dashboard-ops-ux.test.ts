@@ -225,7 +225,7 @@ describe("dashboard operational UX and config", () => {
 					status: "done" as const,
 					host: "local",
 					agent: "a",
-					runtime: "herdr" as const,
+					runtime: "headless" as const,
 					branch: `task/T-${10 + i}`,
 					open: false,
 					updatedAt: "2026-11-26T10:00:00+09:00",

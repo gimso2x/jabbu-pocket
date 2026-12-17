@@ -74,8 +74,6 @@ export const RESTART_FIELDS = [
 	"hostSessionCeiling",
 	// The daemon reads it only to decide whether the `offsite_age` gate exists; the CLI re-reads it on every run.
 	"offsite",
-	// The dispatch tool schema and the [TASK] sweeper are decided when the daemon starts.
-	"herdr",
 	// Read only when the `jabbu-pocket dashboard` service starts.
 	"dashboard",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;

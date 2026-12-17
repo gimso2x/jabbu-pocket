@@ -1043,7 +1043,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	}
 	uxEnhanceDetail(head);
 	refresh();
-	// A hidden tab skips the poll (each snapshot can run herdr over ssh) and catches up the moment it shows again.
+	// A hidden tab skips the poll (each snapshot can run ssh) and catches up the moment it shows again.
 	setInterval(() => {
 		if (document.visibilityState === "visible") refresh();
 	}, 15000);

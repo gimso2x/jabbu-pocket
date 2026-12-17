@@ -20,31 +20,25 @@ const failReason = (result: RunProcessResult): string =>
 
 /**
  * Reach check per `dispatchHosts` entry, run together: one `ok`/`fail <ssh's first stderr line>` line each, in config
- * order, each ssh-omp host followed by its ssh-omp runtime line.
+ * order, each host followed by its ssh-omp runtime line.
  */
 async function checkDispatchHosts(config: JabbuConfig, run: ProcessRunner): Promise<string[]> {
 	const perHost = await Promise.all(
 		Object.entries(config.dispatchHosts ?? {}).map(async ([key, host]) => {
 			// config only warns about a control character in a host name; on a doctor line it must not start a new line.
 			const name = escapeControl(key);
-			const isSshOmp = host.runtime === "ssh-omp";
 			const [result, integration] = await Promise.all([
 				run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host.ssh, "true"], {
 					timeoutMs: DISPATCH_HOST_CHECK_MS,
 					env: dispatchEnv(process.env),
 				}),
-				isSshOmp
-					? // the remote's stdout is the detail: escaped here, once
-						sshOmpCheckHost(host.ssh, host.ompBin ?? "omp", run, DISPATCH_HOST_CHECK_MS).then((check) => ({
-							...check,
-							detail: escapeControl(check.detail),
-						}))
-					: undefined,
+				// the remote's stdout is the detail: escaped here, once
+				sshOmpCheckHost(host.ssh, host.ompBin ?? "omp", run, DISPATCH_HOST_CHECK_MS).then((check) => ({
+					...check,
+					detail: escapeControl(check.detail),
+				})),
 			]);
-			const hostLines =
-				integration === undefined
-					? []
-					: [`${integration.ok ? "ok" : "fail"} ssh-omp runtime on ${name}: ${integration.detail}`];
+			const hostLines = [`${integration.ok ? "ok" : "fail"} ssh-omp runtime on ${name}: ${integration.detail}`];
 			if (result.code === 0 && !result.timedOut)
 				return [`ok dispatch host ${name}: ssh ${escapeControl(host.ssh)}`, ...hostLines];
 			const reason = failReason(result);

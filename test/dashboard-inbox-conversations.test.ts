@@ -53,7 +53,7 @@ describe("dashboard-inbox-conversations", () => {
 		status: "working",
 		host: "local",
 		agent: "t",
-		runtime: "herdr",
+		runtime: "headless",
 		branch: "task/x",
 		open: true,
 		updatedAt: "2026-12-04T10:00:00+09:00",

@@ -16,7 +16,6 @@ import { startCapacity } from "../turn/start-capacity";
 import { agyOccupant, startAgyChecked } from "./agy-start";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
-import { herdrOptionsFor, herdrPromptTooLong, startHerdrAgent } from "./dispatch-herdr";
 import {
 	acceptanceItems,
 	docsDirOf,
@@ -73,10 +72,6 @@ export interface TaskDispatchDeps {
 	 * A getter reads the live config; each start/resume/summary reads it once on entry, so one task sees one value.
 	 */
 	recordsRepo?: string | (() => string | undefined);
-	/** Config `workerOmpArgs`: extra omp arguments of a local task agent (a remote one takes its host's `ompArgs`). */
-	workerOmpArgs?: string[];
-	/** Config `hostTools.extraDenyCommands`: propagated to agy worker `--settings` `permissions.deny`. */
-	extraDenyCommands?: readonly string[];
 	/** This bot home's secrets directory: the agy worker's floors name it and its `read_file` deny rule covers it. */
 	secretsDir: string;
 	/** The role soul files (`soulFilesOf(homeDir)`): `souls/task.md` goes into every worker prompt; absent → none. */
@@ -93,7 +88,7 @@ export interface TaskDispatchDeps {
 	quotaRefusal?: QuotaRefusalCheck;
 	/** Owner confirmation for a forced start past a capacity/quota refusal: asked with the refusal lines; absent → force is refused. */
 	confirmForce?: (reasons: readonly string[]) => Promise<boolean>;
-	/** The daemon's Mailbox port: present → a new local non-agy task runs headless (`runtime='headless'`), else on herdr. */
+	/** The daemon's Mailbox port: present → a new local non-agy task runs headless (`runtime='headless'`), else (a remote host) on ssh-omp. */
 	headless?: TaskMailboxPort;
 	/** Keeps a prompt a worker took for the dashboard's 마지막 지시 (`Store.recordWorkerPrompt`); absent → nothing kept. */
 	recordPrompt?: (input: WorkerPromptInput) => void;
@@ -126,11 +121,9 @@ function opsFor(deps: PinnedDeps, host: string | null): TaskHostOps & TaskResume
 	return resolveTaskHost(host, deps.dispatchHosts, deps.run === undefined ? records : { ...records, run: deps.run });
 }
 
-/** The worker of a row by its recorded runtime (herdr: the row host's options; headless: the daemon's port). */
+/** The worker of a row by its recorded runtime (ssh-omp: the row host's options; headless: the daemon's port). */
 function runtimeOf(deps: PinnedDeps, row: TaskRow): TaskRuntime {
 	return runtimeFor(row, {
-		herdr: (r) => herdrOptionsFor(deps, hostEntryOf(deps, r.host)),
-		startHerdr: (r, prompt, close) => startHerdrAgent(deps, r, prompt, close, hostEntryOf(deps, r.host)),
 		headless: deps.headless,
 		sshOmp: (r) =>
 			sshOmpOptionsFromHost(
@@ -155,8 +148,7 @@ async function startAgent(
 	closeOnPromptFailure = false,
 ): Promise<TaskStartResult> {
 	// A hosted [TASK] start gets the same preflight as a free-form remote start: a deleted worktree or a missing
-	// omp/profile refuses here instead of failing deep inside the start script. A herdr row only refuses on the
-	// herdr problems (never omp/profile); the worktree is already absolute, so only the refusal matters.
+	// omp/profile refuses here instead of failing deep inside the start script.
 	if (row.host !== null) {
 		const entry = hostEntryOf(deps, row.host);
 		if (entry === undefined) return { ok: false, error: `알 수 없는 호스트: ${row.host}` };
@@ -232,7 +224,7 @@ export async function startTask(taskDeps: TaskDispatchDeps, input: TaskStartInpu
 		host,
 		repo: spec.repo,
 		...(spec.branch === undefined ? {} : { branch: spec.branch }),
-		runtime: resolveRemoteRuntime(host, hostEntryOf(deps, host), deps.headless !== undefined),
+		runtime: resolveRemoteRuntime(host),
 		acceptance: acceptanceItems(spec.acceptance),
 		worker: { ...worker, ...(spec.tierConfidence === undefined ? {} : { tierConfidence: spec.tierConfidence }) },
 	});
@@ -386,13 +378,8 @@ async function resumeTaskRun(deps: PinnedDeps, input: TaskResumeInput): Promise<
 			({ how, switched, suffix } = outcome);
 		} else if (alive.exists) {
 			const prompt = promptFor();
-			// A live agent's resume prompt has no cap and bypasses `taskTextProblem`; it rides as one argv
-			// element — quoted over ssh (the ssh budget), raw locally (the kernel's 128 KiB single-arg cap) —
-			// so refuse before sending. An ssh-omp prompt rides stdin, so only herdr rows are refused here.
-			const tooLong = row.runtime === "herdr" ? herdrPromptTooLong(prompt, row.host) : undefined;
-			if (tooLong !== undefined) return fail(`재개 실패: ${tooLong}`);
 			const sent = await runtime.prompt(row, prompt);
-			// Unconfirmed: herdr took the text but saw no start; the resume goes on (the sweep watches what follows).
+			// Unconfirmed: the runtime took the text but saw no start; the resume goes on (the sweep watches what follows).
 			if (!sent.ok && sent.unconfirmed !== true) return fail(`재개 실패: ${sent.error ?? "unknown"}`);
 			noteInstruction(deps, row, "followup", resumeNote, prompt);
 			how = `살아 있는 에이전트에 재개 프롬프트를 보냈습니다${sent.ok ? "" : "(시작 확인 안 됨)"}`;

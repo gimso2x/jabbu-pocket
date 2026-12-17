@@ -6,7 +6,7 @@ import { withTimeout } from "./peer-work";
 import { cleanError } from "./section-cache";
 import type { DashboardSnapshot } from "./snapshot";
 
-/** A snapshot is reused this long: IPC, herdr, ssh and git are not asked again inside it. */
+/** A snapshot is reused this long: IPC, ssh and git are not asked again inside it. */
 export const SNAPSHOT_TTL_MS = 10_000;
 /** A snapshot build still running after this is given up (answered as a failed snapshot). */
 const SNAPSHOT_BUILD_TIMEOUT_MS = 30_000;

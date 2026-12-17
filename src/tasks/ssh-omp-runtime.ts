@@ -40,12 +40,9 @@ export interface SshOmpOptions {
 	run?: ProcessRunner;
 }
 
-export const isSshOmpHost = (entry: DispatchHostConfig | undefined): boolean => entry?.runtime === "ssh-omp";
-
 /**
  * Appends `--append-system-prompt <floors>`; when the args already carry flags, the floors join the last one's
- * value instead of dropping them — a herdr start always applies the floors (#1445), so an ssh-omp
- * start must too. Joining the last flag is safe under either omp duplicate-flag semantic (concatenate or last-wins):
+ * value instead of dropping them, so an ssh-omp start never loses the floors. Joining the last flag is safe under either omp duplicate-flag semantic (concatenate or last-wins):
  * under last-wins the winning flag carries the floors, under concatenate they are still present.
  * A flag with no usable value (last, or followed by another flag) keeps its place and the floors ride a second
  * flag: the config is malformed there, and omp will say so.
@@ -67,17 +64,13 @@ export function withWorkerFloors(args: readonly string[] | undefined, floors: st
 	return combined;
 }
 
+/** Every configured `dispatchHosts` entry is an ssh-omp host. */
 export const hasSshOmpHost = (hosts: Record<string, DispatchHostConfig> | undefined): boolean =>
-	Object.values(hosts ?? {}).some(isSshOmpHost);
+	Object.keys(hosts ?? {}).length > 0;
 
-/** Picks a new [TASK]'s fixed `runtime` from host config and local headless availability. */
-export function resolveRemoteRuntime(
-	host: string | null,
-	entry: DispatchHostConfig | undefined,
-	headless: boolean,
-): TaskRow["runtime"] {
-	if (host === null) return headless ? "headless" : "herdr";
-	return isSshOmpHost(entry) ? "ssh-omp" : "herdr";
+/** A new [TASK]'s fixed `runtime`: `headless` locally (the daemon's Mailbox), `ssh-omp` on a dispatch host. */
+export function resolveRemoteRuntime(host: string | null): TaskRow["runtime"] {
+	return host === null ? "headless" : "ssh-omp";
 }
 
 export function sshOmpHostOptions(
@@ -178,14 +171,14 @@ export function sshOmpAgentStatus(
 	return sshOmpRuntime(() => sshOmpOptionsFromHost(hosts, row.host, run)).status(row);
 }
 
-/** `TaskRuntime` backed by `ssh` + `systemd-run --user` + `omp -p --mode json --session-dir --continue` (no `herdr`). */
+/** `TaskRuntime` backed by `ssh` + `systemd-run --user` + `omp -p --mode json --session-dir --continue`. */
 export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: Row) => SshOmpOptions) {
 	/** The per-call setup every method starts with: resolved options plus the safe unit and directory. */
 	const setupRow = (row: Row) => ({ opts: optionsOf(row), ...assertSafeAgent(row.agent) });
 	return {
 		async start(row: Row, prompt: string): Promise<{ ok: true; paneId: string } | { ok: false; error: string }> {
 			const { opts, unit, dirExpr } = setupRow(row);
-			// The ssh-omp worker gets the same floors as a herdr omp worker, via `--append-system-prompt`;
+			// The ssh-omp worker gets the worker floors via `--append-system-prompt`;
 			// without `secretsDir` (status-only callers) or a branch (a plain dispatch, not a [TASK]) there
 			// is nothing to name, so no flag.
 			const modeled = withWorkerModel(opts.ompArgs, row.workerModel) ?? [];

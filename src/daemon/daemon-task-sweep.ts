@@ -15,11 +15,10 @@ import { integrityBaseOf } from "../tasks/pr-land-task";
 import { cachedChangedPaths, taskProgressEvidence } from "../tasks/progress-evidence";
 import { notePrompt } from "../tasks/prompt-notes";
 import { recordClosedTasks, recordsTicker, taskHostOf } from "../tasks/records";
-import { batchAgentStatuses } from "../tasks/runtime";
 import { TaskSweeper } from "../tasks/sweeper";
 import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
-import { herdrOptionsOf, SWEEP_WORKER_TIMEOUT_MS, taskRuntimeOf, taskTurnWorkAt } from "./daemon-task-resume";
+import { SWEEP_WORKER_TIMEOUT_MS, taskRuntimeOf, taskTurnWorkAt } from "./daemon-task-resume";
 import { createTaskCheckRunners } from "./task-check-runners";
 import { createAfterSweep, sweepLedgerOf } from "./task-host-removed";
 
@@ -27,7 +26,6 @@ import { createAfterSweep, sweepLedgerOf } from "./task-host-removed";
 export interface TaskSweepDeps {
 	store: DaemonStore;
 	config: JabbuConfig;
-	herdr: JabbuConfig["herdr"];
 	hostRun: ProcessRunner | undefined;
 	requestTaskSweep: (taskId: string) => void;
 	repoMatches: (row: TaskRow, repos: readonly string[]) => Promise<boolean>;
@@ -69,7 +67,7 @@ export function createTaskSweep(
 		extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
 	});
 	const taskSweeper = new TaskSweeper({
-		ledger: sweepLedgerOf(store.tasks, deps.herdr === undefined, ctx),
+		ledger: sweepLedgerOf(store.tasks, ctx),
 		frozen: ctx.frozen,
 		checkRunner,
 		evaluate: async (row, checks) => {
@@ -101,7 +99,6 @@ export function createTaskSweep(
 			return sent;
 		},
 		agentStatus: (row) => taskRuntimeOf(ctx, row, SWEEP_WORKER_TIMEOUT_MS).status(row),
-		agentStatuses: (rows) => batchAgentStatuses(rows, (row) => herdrOptionsOf(ctx, row, SWEEP_WORKER_TIMEOUT_MS)),
 		readAgent: (row) => taskRuntimeOf(ctx, row, SWEEP_WORKER_TIMEOUT_MS).read(row),
 		lastAnswer: async (row, sessionPath) => {
 			if (row.host === null) {

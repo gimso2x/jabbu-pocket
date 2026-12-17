@@ -10,13 +10,13 @@ import { taskThreadStatusSync } from "./task-thread-status";
 export type LogOnce = (event: string, row: TaskRow, reason: string) => void;
 
 /**
- * The sweep's ledger: the herdr-off filter of `ledgerOf`, plus removed-host rows — their host is gone, so every
+ * The sweep's ledger: legacy `herdr` rows (their runtime is gone: never probed or reminded) and removed-host rows — their host is gone, so every
  * probe of such a row would throw (`taskRuntimeOf`); the sweep skips them instead (their one owner notice is
  * `notifyRemovedHosts` below). The host check reads the live config, so a re-added host's rows return to the
  * sweep on the next pass.
  */
-export function sweepLedgerOf(ledger: TaskLedger, herdrOff: boolean, ctx: DaemonContext): TaskLedger {
-	return ledgerOf(ledger, (row) => (!herdrOff || row.runtime !== "herdr") && taskHostConfigured(ctx, row));
+export function sweepLedgerOf(ledger: TaskLedger, ctx: DaemonContext): TaskLedger {
+	return ledgerOf(ledger, (row) => row.runtime !== "herdr" && taskHostConfigured(ctx, row));
 }
 
 /**

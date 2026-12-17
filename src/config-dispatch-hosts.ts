@@ -1,5 +1,5 @@
 // `dispatchHosts` 및 `lanes.land.*.remotes` 설정 검증기: `config-validate.ts` 줄 수 상한을 지키기 위해 분리한다.
-import { isAbsolute } from "node:path";
+import { HERDR_RUNTIME_REMOVED } from "./config-removed-keys";
 import {
 	asRecord,
 	type ConfigWarning,
@@ -13,7 +13,7 @@ import {
 } from "./config-validate";
 import { baseProblem } from "./ref-safety";
 
-export type DispatchHostRuntime = "herdr" | "ssh-omp";
+export type DispatchHostRuntime = "ssh-omp";
 
 /** Pool scheduling metadata for a `dispatchHosts` entry (`M2` host picker + `config` validation). */
 export interface DispatchHostPoolConfig {
@@ -44,7 +44,6 @@ export interface DispatchPoolConfig {
 export interface DispatchHostConfig {
 	ssh: string;
 	workDir?: string;
-	herdrBin?: string;
 	runtime?: DispatchHostRuntime;
 	ompBin?: string;
 	ompProfile?: string;
@@ -75,7 +74,6 @@ export interface BranchRule {
 const DISPATCH_HOST_KEYS = new Set([
 	"ssh",
 	"workDir",
-	"herdrBin",
 	"runtime",
 	"ompBin",
 	"ompProfile",
@@ -112,7 +110,6 @@ const isHostPath = (value: unknown): boolean => typeof value === "string" && /^[
 export const MEMORY_LIMIT = /^[1-9]\d*[KMG]$/;
 const HOST_STRING_RULES: Record<string, (value: unknown) => boolean> = {
 	workDir: isHostPath,
-	herdrBin: isHostPath,
 	ompBin: isHostPath,
 	ompProfile: (value) => typeof value === "string" && OMP_PROFILE_PATTERN.test(value),
 	recordsDir: isRecordsPath,
@@ -222,36 +219,6 @@ function checkHostRepos(configPath: string, value: unknown, field: string): Reco
 	return out;
 }
 
-/** Whether `herdr` is required (extra herdr-only fields, empty `dispatchHosts`, or any non-`ssh-omp` host). */
-export function requiresHerdrForHosts(
-	hosts: Record<string, DispatchHostConfig> | undefined,
-	...extras: unknown[]
-): boolean {
-	if (extras.some((value) => value !== undefined)) return true;
-	if (hosts === undefined) return false;
-	const entries = Object.values(hosts);
-	return entries.length === 0 || entries.some((entry) => entry.runtime !== "ssh-omp");
-}
-
-/** `herdr` switch validation: `ssh-omp`-only `dispatchHosts` and `taskAutoLand` work without `herdr`. */
-export function herdrOf(
-	configPath: string,
-	herdrRaw: unknown,
-	dispatchHosts: Record<string, DispatchHostConfig> | undefined,
-	...herdrOnlyFields: unknown[]
-): { bin?: string } | undefined {
-	if (herdrRaw !== undefined) {
-		const record = asRecord(herdrRaw);
-		if (record === undefined) invalid(configPath, "herdr");
-		for (const key of Object.keys(record)) if (key !== "bin") invalid(configPath, `herdr.${key}`);
-		const bin = optionalString(configPath, record, "bin", "herdr.bin");
-		if (bin !== undefined && !isAbsolute(bin)) invalid(configPath, "herdr.bin");
-		return bin === undefined ? {} : { bin };
-	}
-	if (requiresHerdrForHosts(dispatchHosts, ...herdrOnlyFields)) invalid(configPath, "herdr");
-	return undefined;
-}
-
 /**
  * `lanes.land.<repo>.remotes` against `dispatchHosts` (parsed apart from `lanes`, so the file's key order does not
  * matter): every host must be configured, and one (host, path) may belong to one repository only.
@@ -289,8 +256,9 @@ export function dispatchHostsOf(
 		if (record === undefined || typeof record.ssh !== "string" || !SSH_TARGET.test(record.ssh))
 			invalid(configPath, `dispatchHosts.${name}.ssh`);
 		const runtime = record.runtime;
-		if (runtime !== undefined && runtime !== "herdr" && runtime !== "ssh-omp")
-			invalid(configPath, `dispatchHosts.${name}.runtime`);
+		if (runtime === "herdr") invalid(configPath, `dispatchHosts.${name}.runtime (${HERDR_RUNTIME_REMOVED})`);
+		if (record.herdrBin !== undefined) invalid(configPath, `dispatchHosts.${name}.herdrBin (${HERDR_RUNTIME_REMOVED})`);
+		if (runtime !== undefined && runtime !== "ssh-omp") invalid(configPath, `dispatchHosts.${name}.runtime`);
 		for (const [key, valid] of Object.entries(HOST_STRING_RULES)) {
 			if (record[key] !== undefined && !valid(record[key])) invalid(configPath, `dispatchHosts.${name}.${key}`);
 		}

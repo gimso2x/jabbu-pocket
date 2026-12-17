@@ -59,6 +59,9 @@ describe("task-thread-status", () => {
 			host: null,
 			repo: "/r/repo",
 			acceptance: acceptanceItems(["하나"]),
+			// A legacy row of the removed herdr runtime: the sweep never judges it, so the statuses this test sets stay
+			// as set and only the thread word sync acts on them.
+			runtime: "herdr",
 		});
 		if (status !== "working") tasks.transition(row.taskId, status, "bot");
 		return row.taskId;

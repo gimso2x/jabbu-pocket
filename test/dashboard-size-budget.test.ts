@@ -119,7 +119,7 @@ describe("dashboard-ux-benchmark", () => {
 							status: "review",
 							host: "local",
 							agent: "a1",
-							runtime: "herdr",
+							runtime: "headless",
 							branch: "task/T-1",
 							open: true,
 							updatedAt: "2026-11-26T11:50:00+09:00",

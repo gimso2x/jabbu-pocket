@@ -28,7 +28,7 @@ import type { turnOf } from "../src/dashboard/turn";
 
 describe("dashboard-inbox", () => {
 	const NOW = Date.parse("2026-11-04T01:00:00Z");
-	/** The dashboard's own public address: `herdrBoard.url` points here, so TASK card links carry this origin. */
+	/** The dashboard's own public address: links back to it open in the page, never in a new tab. */
 	const SELF = "https://dash.example.test";
 
 	const task = (taskId: string, extra: Partial<TaskInfo>): TaskInfo => ({
@@ -38,7 +38,7 @@ describe("dashboard-inbox", () => {
 		status: "working",
 		host: "local",
 		agent: taskId.toLowerCase(),
-		runtime: "herdr",
+		runtime: "headless",
 		branch: `task/${taskId}`,
 		open: true,
 		updatedAt: "2026-11-04T09:30:00+09:00",
@@ -375,7 +375,7 @@ describe("dashboard-inbox", () => {
 				...SNAPSHOT,
 				tasks: {
 					ok: true,
-					items: [task("T-20261104-50", { worker: { ok: true, status: "done" } })],
+					items: [task("T-20261104-50", { worker: { ok: true, status: "idle" } })],
 				},
 			};
 			const merged = anchor(column(renderDashboardMain(snapshot, NOW), "working"), 'data-task="T-20261104-50"');
@@ -700,7 +700,7 @@ describe("dashboard-inbox-unread", () => {
 		status: "working",
 		host: "local",
 		agent: taskId.toLowerCase(),
-		runtime: "herdr",
+		runtime: "headless",
 		branch: `task/${taskId}`,
 		open: true,
 		updatedAt: "2026-11-04T09:30:00+09:00",
@@ -1085,7 +1085,7 @@ describe("dashboard-inbox-next", () => {
 		status: "working",
 		host: "local",
 		agent: taskId.toLowerCase(),
-		runtime: "herdr",
+		runtime: "headless",
 		branch: `task/${taskId}`,
 		open: true,
 		updatedAt: "2026-11-04T09:30:00+09:00",

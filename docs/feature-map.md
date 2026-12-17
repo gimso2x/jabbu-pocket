@@ -61,7 +61,7 @@
 | `approvals` | 승인 대기 | 열린 승인 카드, 최근 결정, 최근 자동 선택(`.list-section`) |
 | `monitors` | 모니터 | 모니터별 다음 실행·실패 연속·열린 인시던트, 아래 `예약` 칸에 열린 대화 타이머(문제 있는 모니터도 예약도 없으면 탭 숨김) |
 | `alerts` | 알림 | 열린 알림(탭 숫자는 열린 것만), 닫힌 게이트 기록 |
-| `system` | 시스템 | `section.sys-card[data-card]`: `daemon`, `discord`, `peers`, `sweep`, `ledger`, `backup`, `cost`, `resources`, `pool`, `quota`, `gates`, `monitors`, `hosts`(호스트 점검)(일부는 설정·데이터가 있을 때만이고 `hosts`는 `dashboard.opsStatus`를 설정했을 때만. herdr 호스트 상태는 `monitors` 카드). 카드 머리에 점과 정상/주의/문제 낱말, `.sys-expand`(펼치기) |
+| `system` | 시스템 | `section.sys-card[data-card]`: `daemon`, `discord`, `peers`, `sweep`, `ledger`, `backup`, `cost`, `resources`, `pool`, `quota`, `gates`, `monitors`, `hosts`(호스트 점검)(일부는 설정·데이터가 있을 때만이고 `hosts`는 `dashboard.opsStatus`를 설정했을 때만). 카드 머리에 점과 정상/주의/문제 낱말, `.sys-expand`(펼치기) |
 
 ### 주요 상태
 

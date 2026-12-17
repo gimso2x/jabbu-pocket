@@ -117,8 +117,8 @@ describe("dashboard", () => {
 		const task = (id: string, title: string, status: string, host: string | null, closedAt: number | null) =>
 			db.run(
 				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at, closed_at)
-			 VALUES (?, ?, 'L2', 'discord/dm/200000000000000001', ?, ?, '/srv/work/repo', ?, ?, ?, ?, ?, ?, ?, ?)`,
+				acceptance_json, created_at, updated_at, closed_at, runtime)
+			 VALUES (?, ?, 'L2', 'discord/dm/200000000000000001', ?, ?, '/srv/work/repo', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				[
 					id,
 					title,
@@ -132,13 +132,30 @@ describe("dashboard", () => {
 					NOW - hour,
 					NOW - hour,
 					closedAt,
+					host === null ? "headless" : "ssh-omp",
 				],
 			);
 		task("T-20261104-01", XSS_TITLE, "working", null, null);
 		task("T-20261104-02", "gone worker", "blocked", null, null);
 		task("T-20261104-03", "remote worker", "working", "remote", null);
 		task("T-20261103-01", "closed yesterday", "done", null, NOW - 24 * hour);
+		// T-01's headless worker has a session origin (idle until `markWorkerWorking`); T-02's origin never existed → gone.
+		db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, '/s/w', ?)", [
+			taskOriginKey("t-20261104-01"),
+			NOW,
+		]);
 		task("T-20261020-01", "closed long ago", "done", null, NOW - 15 * 24 * hour);
+		db.close();
+	}
+
+	/** A dispatched inbound on T-01's worker origin: its headless worker is mid-turn. Kept out of the seed so the turn board stays as seeded. */
+	function markWorkerWorking(): void {
+		const db = new Database(dbPath, { strict: true });
+		db.run(
+			`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at)
+		 VALUES ('w1', ?, 1, 'work', 'dispatched', ?, ?)`,
+			[taskOriginKey("t-20261104-01"), NOW - 1_000, NOW - 1_000],
+		);
 		db.close();
 	}
 
@@ -198,54 +215,24 @@ current: S2
 	interface FakeRunner {
 		run: ProcessRunner;
 		calls: string[][];
-		/** `agent list` calls only. */
-		herdrCalls(): number;
-		/** The `stdoutCap` of each `agent list` call. */
-		herdrCaps(): Array<number | undefined>;
+		/** The remote host's worker status probes (`ssh …`) only; git answers come separately. */
+		sshCalls(): number;
 	}
 
-	/** herdr answers for the local host; the remote host answers too unless `remoteFails`; git answers a short hash. */
+	/** The remote host's unit is inactive with a session dir (idle) unless `remoteFails`; git answers a short hash. */
 	function fakeRunner(options: { remoteFails?: boolean } = {}): FakeRunner {
 		const calls: string[][] = [];
-		const caps: Array<number | undefined> = [];
 		const ok = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
-		const isAgentList = (cmd: string[]): boolean =>
-			(cmd.includes("agent") || cmd.some((word) => word.includes("'agent'"))) &&
-			(cmd.includes("list") || cmd.some((word) => word.includes("'list'")));
-		const run: ProcessRunner = async (cmd, opts) => {
+		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			if (isAgentList(cmd)) caps.push(opts?.stdoutCap);
 			if (cmd[0] === "git") return ok("abc1234\n");
 			if (cmd[0] === "ssh") {
 				if (options.remoteFails) return { code: 255, stdout: "", stderr: "ssh: connect refused", timedOut: false };
-				return ok(
-					JSON.stringify({ result: { agents: [{ name: "t-20261104-03", agent_status: "idle", pane_id: "r9" }] } }),
-				);
+				return ok("inactive\nyes\n\n");
 			}
-			return ok(
-				JSON.stringify({
-					result: {
-						agents: [
-							{
-								name: "t-20261104-01",
-								agent: "omp",
-								agent_status: "working",
-								cwd: WORKTREE,
-								pane_id: "p7",
-								terminal_title: "token xoxb-TEST-0 here",
-							},
-							{ name: "other", agent: "omp", agent_status: "idle", cwd: "/srv", pane_id: "p8", terminal_title: "" },
-						],
-					},
-				}),
-			);
+			return ok("");
 		};
-		return {
-			run,
-			calls,
-			herdrCalls: () => calls.filter((cmd) => cmd.includes("agent") || cmd.some((w) => w.includes("'agent'"))).length,
-			herdrCaps: () => [...caps],
-		};
+		return { run, calls, sshCalls: () => calls.filter((cmd) => cmd[0] === "ssh").length };
 	}
 
 	const STATUS: StatusReport = emptyStatus({
@@ -267,7 +254,6 @@ current: S2
 			timezone: "Asia/Seoul",
 			config: {
 				ompExecutable: home.config.ompExecutable,
-				herdr: {},
 				dispatchHosts: { remote: { ssh: "remote-alias" } },
 			},
 			now: clock.now,
@@ -399,7 +385,8 @@ current: S2
 			expect(states()).toEqual(before);
 		});
 
-		test("AC-5: open task rows carry AC n/m, PROGRESS status·updated, herdr state and gone", async () => {
+		test("AC-5: open task rows carry AC n/m, PROGRESS status·updated, worker state and gone", async () => {
+			markWorkerWorking();
 			const snapshot = await buildSnapshot(deps());
 			const first = taskOf(snapshot, "T-20261104-01");
 			expect(first).toMatchObject({
@@ -436,20 +423,22 @@ current: S2
 			expect([closed.acceptance, closed.steps]).toEqual([undefined, undefined]);
 		});
 
-		// qa-l low B #81: a herdr state lookup that throws costs that row its state, never the whole tasks section.
-		test("a throwing herdr lookup degrades the rows' herdr state; the tasks section stays ok", async () => {
+		// qa-l low B #81: a worker state lookup that throws costs that row its state, never the whole tasks section.
+		test("a throwing worker lookup degrades that row's worker state; the tasks section stays ok", async () => {
+			markWorkerWorking();
 			const healthy = fakeRunner().run;
 			const run: ProcessRunner = (cmd, opts) => {
-				if (cmd[0] === "herdr") throw new Error("herdr exploded");
+				if (cmd[0] === "ssh") throw new Error("ssh exploded");
 				return healthy(cmd, opts);
 			};
 			const snapshot = await buildSnapshot(deps({ run }));
 			expect(snapshot.tasks.ok).toBe(true);
-			expect(taskOf(snapshot, "T-20261104-01").worker).toMatchObject({ ok: false });
-			expect(taskOf(snapshot, "T-20261104-03").worker).toEqual({ ok: true, status: "idle" });
+			expect(taskOf(snapshot, "T-20261104-03").worker).toMatchObject({ ok: false });
+			expect(taskOf(snapshot, "T-20261104-01").worker).toEqual({ ok: true, status: "working" });
 		});
 
 		test("AC-6: a failing remote host is only that row's worker ok:false; tasks and daemon stay ok", async () => {
+			markWorkerWorking();
 			const snapshot = await buildSnapshot(deps({ run: fakeRunner({ remoteFails: true }).run }));
 			expect(snapshot.tasks.ok).toBe(true);
 			expect(snapshot.daemon.ok).toBe(true);
@@ -519,29 +508,25 @@ current: S2
 			]);
 		});
 
-		test("AC-9: within 10 s one IPC and one herdr list per host; after 10 s they are asked again", async () => {
+		test("AC-9: within 10 s one IPC and one remote status probe; after 10 s they are asked again", async () => {
 			const runner = fakeRunner();
-			const d = deps({ run: runner.run, config: { ompExecutable: home.config.ompExecutable, herdr: {} } });
+			const d = deps({
+				run: runner.run,
+				config: { ompExecutable: home.config.ompExecutable, dispatchHosts: { remote: { ssh: "remote-alias" } } },
+			});
 			const snapshot = createSnapshotCache(() => buildSnapshot(d), clock.now);
 			const [a, b] = await Promise.all([snapshot(), snapshot()]);
 			expect(a).toBe(b);
 			expect(d.ipcCalls).toBe(1);
-			expect(runner.herdrCalls()).toBe(1);
+			expect(runner.sshCalls()).toBe(1);
 			clock.t += 9_999;
 			await snapshot();
 			expect(d.ipcCalls).toBe(1);
-			expect(runner.herdrCalls()).toBe(1);
+			expect(runner.sshCalls()).toBe(1);
 			clock.t += 1;
 			await snapshot();
 			expect(d.ipcCalls).toBe(2);
-			expect(runner.herdrCalls()).toBe(2);
-		});
-
-		test("the dashboard's agent list is collected with the 1 MB cap", async () => {
-			const runner = fakeRunner();
-			const d = deps({ run: runner.run, config: { ompExecutable: home.config.ompExecutable, herdr: {} } });
-			await buildSnapshot(d);
-			expect(runner.herdrCaps()).toEqual([1_000_000]); // must match HERDR_LIST_STDOUT_CAP in dispatch/omp.ts
+			expect(runner.sshCalls()).toBe(2);
 		});
 	});
 
