@@ -109,7 +109,8 @@ interface HarnessOptions {
 	frozen?: () => { since: string; reason: string; by: string } | undefined;
 	/** The manager's channel registry; default: the harness transport's Discord channel. */
 	channels?: ChannelRegistry;
-	laneModels?: LaneModelTiers;
+	/** Fixed tiers, or the manager's per-origin lookup itself. */
+	laneModels?: LaneModelTiers | LaneManagerDeps["laneModels"];
 	idStart?: () => number | undefined;
 	/** Owner-card answers for the lane brief's handoff gate (and forced starts); absent: no approver. */
 	requestApproval?: LaneManagerDeps["requestApproval"];
@@ -172,7 +173,9 @@ function harness(options: HarnessOptions = {}): Harness {
 		statfs: ROOMY_STATFS,
 		...deps,
 		...(verify === undefined ? {} : { verify: verify as never }),
-		...(laneModels === undefined ? {} : { laneModels: () => laneModels }),
+		...(laneModels === undefined
+			? {}
+			: { laneModels: typeof laneModels === "function" ? laneModels : () => laneModels }),
 	});
 	return {
 		manager,
@@ -619,6 +622,22 @@ describe("lane start and registry", () => {
 		const set = calls.indexOf("setModel:fake/beta");
 		expect(set).toBeGreaterThanOrEqual(0);
 		expect(set).toBeLessThan(calls.findIndex((call) => call.startsWith("prompt:")));
+	});
+
+	test("the tiers come from the starting conversation: each parentOrigin gets its own lookup", async () => {
+		const asked: (string | undefined)[] = [];
+		const h = harness({
+			laneModels: (origin) => {
+				asked.push(origin);
+				return origin === "discord/ch/1/t/2" ? { high: "fake/beta" } : { high: "fake/alpha" };
+			},
+		});
+		const fromPreset = await startLane(h, "From preset", { parentOrigin: "discord/ch/1/t/2" });
+		const plain = await startLane(h, "Plain one");
+		expect(fromPreset.meta.workerModel).toBe("fake/beta");
+		expect(plain.meta.workerModel).toBe("fake/alpha");
+		expect(asked).toEqual(["discord/ch/1/t/2", undefined]);
+		await h.settle();
 	});
 
 	test("no model: the risk picks the tier (L1 low, none high); meta keeps tier and reason; the card has a worker line", async () => {

@@ -427,7 +427,8 @@ export class LaneManager {
 		}
 		const { title, titleHash } = normalizeLaneTitle(input.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
-		const parsed = parseStartArgs(input, this.#deps.laneModels?.());
+		const models = this.#deps.laneModels?.(input.parentOrigin);
+		const parsed = parseStartArgs(input, models);
 		const { risk, acceptance, scope, requestedTier, tierConfidence, tierReason, externalPrInput, workflow } = parsed;
 		const { brief, briefCut, fullBrief } = parsed;
 		const givenReason = tierReason === undefined ? "" : redact(oneLine(tierReason));
@@ -439,7 +440,6 @@ export class LaneManager {
 			tier: requestedTier,
 			tierReason: givenReason !== "" ? givenReason : requestedTier === undefined ? `위험 ${floored.risk} 기본` : "요청",
 		};
-		const models = this.#deps.laneModels?.();
 		const worker = skipExhaustedWorkerTier(resolveWorkerTier(floored.risk, requested, models), {
 			risk: floored.risk,
 			explicit: requestedTier !== undefined,
