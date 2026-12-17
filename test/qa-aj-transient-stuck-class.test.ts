@@ -44,10 +44,10 @@ describe("classifyFailure: transient vs stuck-loop", () => {
 		expect(classifyFailure("processed 500 items").kind).toBe("unknown");
 	});
 
-	test("stuck-loop reasons stay unknown even when the tool name looks like a limit", () => {
-		expect(classifyFailure(stuckCancelReason("quota_check", 6))).toEqual({ kind: "unknown" });
-		expect(classifyFailure(stuckCancelReason("rate_limit_status", 7))).toEqual({ kind: "unknown" });
-		expect(classifyFailure(stuckCancelReason("timeout_probe", 6))).toEqual({ kind: "unknown" });
+	test("stuck-loop reasons classify as stuck_loop even when the tool name looks like a limit", () => {
+		expect(classifyFailure(stuckCancelReason("quota_check", 6))).toEqual({ kind: "stuck_loop" });
+		expect(classifyFailure(stuckCancelReason("rate_limit_status", 7))).toEqual({ kind: "stuck_loop" });
+		expect(classifyFailure(stuckCancelReason("timeout_probe", 6))).toEqual({ kind: "stuck_loop" });
 		expect(stuckCancelReason("quota_check", 6).startsWith(STUCK_LOOP_PREFIX)).toBe(true);
 	});
 

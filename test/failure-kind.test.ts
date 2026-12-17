@@ -30,7 +30,7 @@ import {
 	formatTurnEscalationNotice,
 	NO_BACKUP_YET_HINT,
 } from "../src/daemon/notices";
-import { ownerFailureSummary } from "../src/lanes/owner-alerts";
+import { formatLaneOwnerAlert, ownerFailureSummary } from "../src/lanes/owner-alerts";
 import { createLogger } from "../src/log";
 import type { Gate } from "../src/ops/gates";
 import { parseResetAtMs } from "../src/ops/quota-recovery";
@@ -243,6 +243,11 @@ describe("classifyFailure", () => {
 		}
 	});
 
+	test("stuck_loop: the daemon's repeat-loop reason classifies as its own kind", () => {
+		expect(classifyFailure("stuck-loop: 같은 bash 호출 6번, 결과 그대로")).toEqual({ kind: "stuck_loop" });
+		expect(classifyFailure("stuck-loop: 같은 quota_check 호출 6번")).toEqual({ kind: "stuck_loop" });
+	});
+
 	test("unknown: unrelated messages fall back to unknown", () => {
 		for (const msg of [
 			"boom",
@@ -273,6 +278,15 @@ describe("failure notices", () => {
 			"세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `/new-jabbu`로 새 세션을 연 뒤 다시 보내 주세요",
 		);
 		expect(ownerFailureTail("HTTP 403 (reset after 2m)")).toBe("일시적 요청 속도 제한입니다. 2m 뒤 다시 보내 주세요");
+	});
+
+	test("stuck_loop: the failure notice tail, owner summary and lane alert carry the repeat-loop wording", () => {
+		const reason = "stuck-loop: 같은 bash 호출 6번, 결과 그대로";
+		expect(ownerFailureTail(reason)).toBe("같은 도구 호출이 반복돼 턴을 멈췄습니다. 지시를 바꿔 다시 보내 주세요");
+		expect(ownerFailureSummary(reason)).toBe("같은 도구 호출이 반복돼 턴을 멈췄습니다");
+		const alert = formatLaneOwnerAlert({ kind: "turn_failures", title: "작업", detail: reason });
+		expect(alert).toContain("같은 도구 호출이 반복돼 턴을 멈췄습니다");
+		expect(alert).not.toContain("stuck-loop:");
 	});
 
 	test("omp_silent_exit: only a no-stderr omp_exited reason classifies as silent; signal deaths and bare codes do not", () => {
