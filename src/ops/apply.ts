@@ -34,6 +34,7 @@ import type { Gate } from "./gates";
 import { restoreLastGoodDetail } from "./last-good";
 import type { Runner, RunOptions, RunResult } from "./run-types";
 import { UnitHomeUnreadableError, unitJabbuHomeLenient } from "./unit-home";
+import { UNITS_WARN } from "./units-render";
 import { noUserSessionHint } from "./user-session";
 
 /** How long the restarted daemon gets to answer IPC `status` from a fresh start. */
@@ -283,7 +284,8 @@ export interface ApplyReceipt {
 	backupFile: string | undefined;
 	steps: StepRecord[];
 	gates: { open: number; total: number; opened: string[] } | undefined;
-	doctor: { code: number; failed: string[] } | undefined;
+	/** `units`: installed systemd units that differ from packaging/ (doctor `warn units` lines); set only when some do. */
+	doctor: { code: number; failed: string[]; units?: string[] } | undefined;
 	report: { origin: string; thread: string | undefined; ok: boolean; detail: string } | undefined;
 	receiptPath: string;
 	receiptWriteFailed?: string; // the receipt file could not be written; the outcome still stands
@@ -1228,13 +1230,22 @@ async function applyUnderLock(
 		const open = gates.filter((g) => g.state === "open");
 		receipt.gates = { open: open.length, total: gates.length, opened: open.map((g) => `${g.name}(${g.detail})`) };
 		const doctor = await deps.doctor();
-		receipt.doctor = { code: doctor.code, failed: doctor.lines.filter((l) => l.startsWith("fail ")) };
+		// A unit that differs from packaging/ is a warning, not a failure: it is reported, it does not block last-good.
+		const unitsPrefix = `warn ${UNITS_WARN}: `;
+		const units = doctor.lines
+			.filter((l) => l.startsWith(unitsPrefix))
+			.map((l) => l.slice(unitsPrefix.length).split(" ")[0] ?? "");
+		receipt.doctor = {
+			code: doctor.code,
+			failed: doctor.lines.filter((l) => l.startsWith("fail ")),
+			...(units.length > 0 ? { units } : {}),
+		};
 		if (doctor.code !== 0) unverified.push(`doctor rc=${doctor.code}`);
 		for (const g of open) if (LAST_GOOD_BLOCKING_GATES.includes(g.name)) unverified.push(`gate ${g.name} open`);
 		verified = true;
 		return {
 			ok: true,
-			detail: `gates open=${open.length}/${gates.length} doctor rc=${doctor.code} failed=${receipt.doctor.failed.length}`,
+			detail: `gates open=${open.length}/${gates.length} doctor rc=${doctor.code} failed=${receipt.doctor.failed.length}${units.length > 0 ? ` units_differ=${units.join(",")}` : ""}`,
 		};
 	});
 	// The daemon came up on this config: remember it as the rollback target of the next failed apply. Its code becomes

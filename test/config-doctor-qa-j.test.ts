@@ -4,12 +4,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
-import { renderUnit, unitsCommand } from "../src/cli/units";
+import { unitsCommand } from "../src/cli/units";
 import { loadConfig } from "../src/config";
 import { checkBackupBundle } from "../src/daemon/doctor";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { runBackup, STAMP_FILE } from "../src/ops/backup";
 import { collectGates } from "../src/ops/gates";
+import { renderUnit } from "../src/ops/units-render";
 import { seedDb } from "./helpers/backup-fixtures";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";

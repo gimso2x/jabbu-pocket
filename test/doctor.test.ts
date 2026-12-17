@@ -14,6 +14,7 @@ import { SWEEP_STALLED_MS } from "../src/ops/gates";
 import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { readVersion } from "../src/ops/read-version";
 import type { RunResult } from "../src/ops/run-types";
+import { renderUnits } from "../src/ops/units-render";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
@@ -1010,8 +1011,17 @@ interface Host {
 	brokenUnit?: boolean;
 }
 
+/** Unit files under `dir` rendered from `repo`'s packaging/ with bun `/b/bun` and HOME `/h`. */
+interface UnitFiles {
+	dir: string;
+	repo: string;
+}
+
+/** No installed unit files and a checkout without packaging/: no `units` line can come out. */
+const NO_UNIT_FILES: UnitFiles = { dir: "/h/.config/systemd/user", repo: REPO };
+
 /** One run of `checkSupervisor` against a fake systemctl; returns the warn lines `name: detail`. */
-async function warnings(host: Host, unit = "jabbu"): Promise<string[]> {
+async function warnings(host: Host, unit = "jabbu", files: UnitFiles = NO_UNIT_FILES): Promise<string[]> {
 	const out = (stdout = "", code = 0): RunResult => ({ code, stdout, stderr: "" });
 	const run = async (cmd: string[]): Promise<RunResult> => {
 		if (cmd[2] === "show-environment") return out("", host.session ? 0 : 1);
@@ -1024,7 +1034,7 @@ async function warnings(host: Host, unit = "jabbu"): Promise<string[]> {
 		if (cmd[2] === "show") {
 			const block = (name: string, environment: string) =>
 				[
-					`ExecStart={ path=/b/bun ; argv[]=/b/bun ${REPO}/src/main.ts daemon ; ignore_errors=no }`,
+					`ExecStart={ path=/b/bun ; argv[]=/b/bun ${files.repo}/src/main.ts daemon ; ignore_errors=no }`,
 					`Environment=${environment}`,
 					"ActiveEnterTimestamp=@0",
 					`Id=${name}.service`,
@@ -1040,7 +1050,14 @@ async function warnings(host: Host, unit = "jabbu"): Promise<string[]> {
 	};
 	const lines: string[] = [];
 	await checkSupervisor(
-		{ run, pathEnv: "/usr/bin", homeDir: HOME, repoDir: REPO, defaultHome: "/h/.jabbu" },
+		{
+			run,
+			pathEnv: "/usr/bin",
+			homeDir: HOME,
+			repoDir: files.repo,
+			defaultHome: "/h/.jabbu",
+			unitFiles: { dir: files.dir, home: "/h", bun: "/b/bun" },
+		},
 		(name, detail) => lines.push(`${name}: ${detail}`),
 	);
 	return lines;
@@ -1088,6 +1105,66 @@ describe("checkSupervisor", () => {
 		expect(lines[1]).toStartWith(
 			"supervisor: no active systemd user unit runs this home's daemon: fix the unreadable unit file first (jabbu-broken)",
 		);
+	});
+});
+
+describe("checkSupervisor: installed unit files against packaging/", () => {
+	const CHECKOUT = join(import.meta.dir, "..");
+	const healthy: Host = { session: true, unitHome: HOME, inactiveTimers: [] };
+	const dirs: string[] = [];
+	afterEach(() => {
+		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+	/** A unit dir holding what `units render` writes for the set, each file passed through its `edit` (undefined = not installed). */
+	const install = (
+		instance: string | undefined,
+		jabbuHome: string | undefined,
+		edit: Record<string, (text: string) => string | undefined> = {},
+	): string => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-unit-files-"));
+		dirs.push(dir);
+		const values = { bun: "/b/bun", repoDir: CHECKOUT, home: "/h", ...(jabbuHome === undefined ? {} : { jabbuHome }) };
+		for (const unit of renderUnits(values, instance)) {
+			const text = edit[unit.name] === undefined ? unit.text : edit[unit.name]?.(unit.text);
+			if (text !== undefined) writeFileSync(join(dir, unit.name), text);
+		}
+		return dir;
+	};
+
+	test("installed units equal to the rendered ones: no units line", async () => {
+		expect(await warnings(healthy, "jabbu-x", { dir: install("x", HOME), repo: CHECKOUT })).toEqual([]);
+	});
+
+	test("a daemon unit without the packaged OOMPolicy=continue is named with its set's render command", async () => {
+		let packaged = "";
+		const dir = install("x", HOME, {
+			"jabbu-x.service": (text) => {
+				packaged = text;
+				return text.replace("OOMPolicy=continue\n", "");
+			},
+		});
+		expect(packaged).toContain("OOMPolicy=continue\n");
+		const render = `JABBU_HOME=${HOME} jabbu-pocket units render --instance x`;
+		expect(await warnings(healthy, "jabbu-x", { dir, repo: CHECKOUT })).toEqual([
+			`units: jabbu-x.service differs from packaging/ (compare: ${render} --dry-run; replace: move it away, ${render}, systemctl --user daemon-reload)`,
+		]);
+	});
+
+	test("a default install's differing gc unit: the render command has no JABBU_HOME and no --instance", async () => {
+		const dir = install(undefined, undefined, { "jabbu-gc.service": (text) => `${text}# local edit\n` });
+		expect(await warnings(healthy, "jabbu", { dir, repo: CHECKOUT })).toEqual([
+			"units: jabbu-gc.service differs from packaging/ (compare: jabbu-pocket units render --dry-run; replace: move it away, jabbu-pocket units render, systemctl --user daemon-reload)",
+		]);
+	});
+
+	test("a unit of the set that is not installed is not named; an installed differing one still is", async () => {
+		const dir = install("x", HOME, {
+			"jabbu-x-backup.service": () => undefined,
+			"jabbu-x-gc.service": () => undefined,
+			"jabbu-x-gc.timer": (text) => `${text}# local edit\n`,
+		});
+		const lines = await warnings(healthy, "jabbu-x", { dir, repo: CHECKOUT });
+		expect(lines.map((line) => line.split(" ")[1])).toEqual(["jabbu-x-gc.timer"]);
 	});
 });
 

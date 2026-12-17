@@ -15,14 +15,16 @@ const isConnectFailure = (error: unknown): boolean => {
 };
 
 /**
- * The model-free apply report: one line with the outcome and the loaded commit, the failed steps, the code rollback
- * line of the model report, then the receipt path. Redacted: it is posted as is.
+ * The model-free apply report: one line with the outcome and the loaded commit, the failed steps and the code
+ * rollback line of the model report, a line naming the installed systemd units that differ from packaging/, then the
+ * receipt path. Redacted: it is posted as is.
  */
 function plainReportText(input: {
 	status: ApplyReceipt["status"];
 	head: string | undefined;
 	steps: readonly { name: string; ok: boolean; detail: string }[];
 	gates: ApplyReceipt["gates"];
+	units: readonly string[];
 	reverted: string;
 	receiptPath: string;
 }): string {
@@ -37,7 +39,11 @@ function plainReportText(input: {
 				: `gates 열림 ${gates.open}/${gates.total} (${gates.opened.join(", ")})`;
 		first = `✅ 재시작 ${input.status === "ok" ? "완료" : "이미 반영됨"} · ${head} · ${health}`;
 	} else first = `⚠️ 재시작 ${input.status} · ${head}${failed.length > 0 ? ` · ${failed.join("; ")}` : ""}`;
-	return redact(`${first}${input.reverted}\n영수증 ${input.receiptPath}`);
+	const units =
+		input.units.length > 0
+			? `\n⚠️ 설치 유닛이 저장소 판과 다름: ${input.units.join(", ")} (jabbu-pocket doctor의 warn units 줄대로 교체)`
+			: "";
+	return redact(`${first}${input.reverted}${units}\n영수증 ${input.receiptPath}`);
 }
 
 /**
@@ -97,7 +103,15 @@ export async function sendApplyReport(
 		origin,
 		thread,
 		stamp,
-		text: plainReportText({ status, head: receipt.head, steps, gates: receipt.gates, reverted, receiptPath }),
+		text: plainReportText({
+			status,
+			head: receipt.head,
+			steps,
+			gates: receipt.gates,
+			units: receipt.doctor?.units ?? [],
+			reverted,
+			receiptPath,
+		}),
 	});
 	if (input.plain || status === "ok" || status === "already_applied") return notify;
 	const lead = `[자동 후속] apply 결과 ${status}`;

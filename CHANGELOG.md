@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 운영: 설치된 systemd 유닛이 `packaging/` 템플릿과 다르면 `doctor`가 유닛마다 `warn units` 줄(비교·교체 명령 포함)을 내고, `apply`가 영수증(`doctor.units`)·`verify` 단계·결과 알림에 그 이름을 붙입니다. 템플릿 수정(예: `OOMPolicy=continue`)이 운영 유닛에 조용히 빠지는 일을 막습니다. 경고라서 `head.last-good` 기록은 그대로입니다.
+
 ## 0.2.28 — 2026-12-17
 
 - 메모리 임베딩(#1948): `omp embedding backfill --main-only`가 본 mnemopi DB만 채우고 `banks/`는 건드리지 않습니다. `scoping: global`로 합친 뒤 남은 옛 은행까지 임베딩 서버에 보내지 않으려는 옵션입니다. 다른 하위 명령에 붙이면 사용법 오류(2)입니다.

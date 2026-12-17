@@ -13,9 +13,9 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { initCommand } from "../src/cli/init";
-import { renderUnit } from "../src/cli/units";
 import { loadConfig } from "../src/config";
 import { EXIT_START_REFUSED } from "../src/discord/app-check";
+import { renderUnit } from "../src/ops/units-render";
 import { runCliCapture } from "./helpers/daemon-process";
 import { isRoot } from "./helpers/privileges";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
@@ -731,8 +731,14 @@ describe("units", () => {
 			mkdirSync(dir, { recursive: true });
 			const copy = join(dir, "units.ts");
 			writeFileSync(copy, readFileSync(join(REPO, "src", "cli", "units.ts"), "utf8"));
-			// The module names its usage line from the leaf `usage.ts` beside it: the copy needs that one too.
+			// The module names its usage line from the leaf `usage.ts` beside it and renders through `ops/units-render.ts`:
+			// the copy needs both.
 			writeFileSync(join(dir, "usage.ts"), readFileSync(join(REPO, "src", "cli", "usage.ts"), "utf8"));
+			mkdirSync(join(dir, "..", "ops"));
+			writeFileSync(
+				join(dir, "..", "ops", "units-render.ts"),
+				readFileSync(join(REPO, "src", "ops", "units-render.ts"), "utf8"),
+			);
 			const mod = (await import(copy)) as typeof import("../src/cli/units");
 			let err = "";
 			const write = process.stderr.write.bind(process.stderr);

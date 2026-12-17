@@ -1,7 +1,8 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { renderUnits } from "../ops/units-render";
 import { UNITS_USAGE } from "./usage";
 
 const CONTROL_CHARS = /\p{Cc}/u;
@@ -9,97 +10,6 @@ const INSTANCE_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 
 /** The checkout this file belongs to: src/cli/units.ts → repo root. */
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
-const PACKAGING_DIR = join(REPO_DIR, "packaging");
-
-interface UnitValues {
-	bun: string;
-	repoDir: string;
-	home: string;
-	/** Absolute; set only when the caller's environment has JABBU_HOME. */
-	jabbuHome?: string;
-}
-
-type RenderedUnit = { name: string; text: string };
-
-/** Characters that need no quoting in a unit file word. */
-const PLAIN_WORD = /^[\w/.,:@+=-]+$/;
-
-/** Fills `@BUN@`, `@REPO_DIR@`, `@HOME@`, `@PATH@`; `.service` units also get `Environment=JABBU_HOME=` when set. */
-export function renderUnit(name: string, template: string, values: UnitValues): string {
-	const path = [
-		...new Set([
-			dirname(values.bun),
-			join(values.home, ".local", "bin"),
-			join(values.home, ".bun", "bin"),
-			"/usr/local/bin",
-			"/usr/bin",
-			"/bin",
-		]),
-	].join(":");
-	// systemd expands `%` specifiers in ExecStart= and Environment=; `$` only on command lines, where `$$` is literal.
-	// A word with anything but plain characters goes out double-quoted; only ExecStart words are `$`-doubled (Environment= takes `$` literally).
-	const dollar = (value: string): string => value.replace(/\$/g, () => "$$");
-	const word = (value: string) => (PLAIN_WORD.test(value) ? value : `"${value.replace(/[\\"]/g, "\\$&")}"`);
-	const plain: Record<string, string> = {
-		BUN: values.bun,
-		REPO_DIR: values.repoDir,
-		HOME: values.home,
-		PATH: path,
-	};
-	// One pass over the template: a substituted value is never scanned again, so a placeholder-looking path stays literal.
-	// `ExecStart=` keeps whatever flags the template puts between the bun and the checkout (`--no-env-file`): they are the
-	// template author's words, so they go out as written, only the two paths are quoted and `%`-escaped.
-	let text = template.replace(
-		/^Environment=PATH=@PATH@$|^(ExecStart=)@BUN@((?: +\S+)*) @REPO_DIR@(\S*)|@(BUN|REPO_DIR|HOME|PATH)@/gm,
-		(
-			_match,
-			key: string | undefined,
-			flags: string | undefined,
-			rest: string | undefined,
-			name: string | undefined,
-		) => {
-			if (name !== undefined) return (plain[name] as string).replaceAll("%", "%%");
-			if (key !== undefined) {
-				return `${key}${dollar(word(values.bun)).replaceAll("%", "%%")}${flags ?? ""} ${dollar(word(`${values.repoDir}${rest ?? ""}`)).replaceAll("%", "%%")}`;
-			}
-			return `Environment=${word(`PATH=${path}`).replaceAll("%", "%%")}`;
-		},
-	);
-	if (values.jabbuHome !== undefined && name.endsWith(".service")) {
-		// systemd splits an unquoted value at spaces and expands `%`; a plain path stays unquoted so installed units match.
-		const line = `Environment=${word(`JABBU_HOME=${values.jabbuHome}`).replaceAll("%", "%%")}`;
-		text = text.replace(/^\[Service\]\n/m, () => `[Service]\n${line}\n`);
-	}
-	return text;
-}
-
-/** `jabbu.service` → `jabbu-<instance>.service`, `jabbu-gc.timer` → `jabbu-<instance>-gc.timer`. */
-const instanceUnitName = (name: string, instance: string): string =>
-	name.replace(/^jabbu(?=[-.])/, `jabbu-${instance}`);
-
-/**
- * Every unit template under packaging/, rendered, in file-name order. With `instance` the units are renamed
- * (file names, the `After=`/`Requires=`/`Description=` references) and the dashboard unit is left out.
- */
-function renderUnits(values: UnitValues, instance?: string): RenderedUnit[] {
-	return readdirSync(PACKAGING_DIR)
-		.filter((name) => name.endsWith(".service") || name.endsWith(".timer"))
-		.filter((name) => instance === undefined || name !== "jabbu-dashboard.service")
-		.sort()
-		.map((name) => {
-			const text = renderUnit(name, readFileSync(join(PACKAGING_DIR, name), "utf8"), values);
-			if (instance === undefined) return { name, text };
-			return {
-				name: instanceUnitName(name, instance),
-				text: text
-					.replace(/^Description=jabbu(?=[ :])/m, `Description=jabbu-${instance}`)
-					.replace(
-						/^(After=|Requires=|Unit=)(jabbu-\S+)$/gm,
-						(_m, key: string, unit: string) => `${key}${instanceUnitName(unit, instance)}`,
-					),
-			};
-		});
-}
 
 /** A symlink whose target is missing: `existsSync` says false, yet a write through it creates the target. */
 function isDanglingLink(path: string): boolean {
