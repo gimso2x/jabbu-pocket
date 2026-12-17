@@ -5,8 +5,9 @@ import { cardReason } from "../redact";
 import type { LaneQa, LaneReview, RuntimeIdentity } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { type AutoLandPolicy, checkBlockers } from "../tasks/auto-land-policy";
-import { keptIgnoredNote } from "../tasks/host-sync";
+import { keptIgnoredPaths, keptReason } from "../tasks/host-sync";
 import { hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
+import type { ProgressArchiveResult } from "./lane-artifacts";
 import { laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
@@ -56,6 +57,11 @@ export interface LandHooks {
 	/** Awaited right before the worktree is removed (not when the cleanup is refused); must not throw. `preserveEvidence` is the refused-cleanup twin: awaited before a refused cleanup returns (drift, kept ignored files), so the lane's recorded evidence is preserved even when the worktree is left. */
 	beforeCleanup?(): Promise<void>;
 	preserveEvidence?(): Promise<void>;
+	/**
+	 * Lane paths only: keeps a lone root `PROGRESS.md` before the worktree goes; a failure refuses the cleanup with its
+	 * reason. Absent for [TASK] landings, which keep refusing the ignored file as before.
+	 */
+	archiveProgress?(): Promise<ProgressArchiveResult>;
 }
 
 export type LandLane = (request: LandRequest, hooks?: LandHooks) => Promise<LandResult>;
@@ -122,16 +128,30 @@ export async function cleanUp(
 ): Promise<string | undefined> {
 	const { repo, worktree, branch, sha } = request;
 	const drift = await worktreeDrift(git, worktree, sha);
-	const kept = drift === undefined ? await keptIgnoredNote(git, worktree) : undefined;
-	if (drift !== undefined || kept !== undefined) {
+	if (drift !== undefined) {
 		await hooks.preserveEvidence?.();
-		if (drift !== undefined) {
-			if ("failed" in drift)
-				return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
-			const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
-			return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
+		if ("failed" in drift)
+			return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
+		const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
+		return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
+	}
+	const ignored = await keptIgnoredPaths(git, worktree);
+	if (!ignored.ok) {
+		await hooks.preserveEvidence?.();
+		return ignored.reason;
+	}
+	const kept = ignored.paths;
+	if (kept.length > 0) {
+		const archive = kept.length === 1 && kept[0] === "PROGRESS.md" ? hooks.archiveProgress : undefined;
+		if (archive === undefined) {
+			await hooks.preserveEvidence?.();
+			return keptReason(kept, worktree);
 		}
-		return kept;
+		const archived = await archive();
+		if (!archived.ok) {
+			await hooks.preserveEvidence?.();
+			return `${keptReason(kept, worktree)} (보관 실패: ${archived.reason})`;
+		}
 	}
 	await hooks.beforeCleanup?.();
 	await deps.removeWorktree({ repo, worktree, branch });

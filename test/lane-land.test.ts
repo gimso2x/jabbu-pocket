@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DiscordCallError } from "../src/channel/discord-errors";
@@ -20,14 +30,15 @@ import {
 	REVIEW_MISSING,
 } from "../src/lanes/land";
 import { LAND_PROBE_BACKSTOP_MS, LandProbeCache } from "../src/lanes/land-outside";
+import { archiveLaneProgress } from "../src/lanes/lane-artifacts";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
-import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
+import { CLAIM_GRACE_MS, MAX_EVIDENCE_FILE_BYTES } from "../src/lanes/manager-constants";
 import { resetRunMeta } from "../src/lanes/proof-card-guard";
 import { appendFollowups } from "../src/lanes/scope";
 import { INCONCLUSIVE_APPROVED } from "../src/lanes/status";
 import { classifyClosedLaneMessage } from "../src/lanes/trigger";
 import { defaultGit, type GitResult, type GitRunner, verifyClaim } from "../src/lanes/verify";
-import { createLogger } from "../src/log";
+import { createLogger, type Logger } from "../src/log";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import type { LaneChanges, LaneLand, LaneQa, LaneReview } from "../src/store/lane-meta";
@@ -1371,6 +1382,290 @@ describe("lane-land", () => {
 			expect(s.removals).toEqual([s.worktree]);
 			expect(existsSync(s.worktree)).toBe(false);
 			expect(git(s.repo, "branch", "--list", s.branch)).toBe("");
+		});
+	});
+
+	describe("cleanUp: lone root PROGRESS.md is archived before the worktree goes (L-20261217-104)", () => {
+		const sha256 = (text: string): string => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+		const removeWorktree = (input: { repo: string; worktree: string; branch: string }) =>
+			createTaskHostOps().removeWorktree(input);
+
+		/** A lane worktree ignoring root `PROGRESS.md` and `extraIgnored`, with `content` written at its root. */
+		async function progressLane(content: string | Uint8Array, extraIgnored: string[] = []) {
+			const repo = makeRepo(repos);
+			writeFileSync(join(repo, ".git", "info", "exclude"), ["/PROGRESS.md", ...extraIgnored].join("\n") + "\n");
+			const lanes = join(home.dir, "lanes");
+			const h = harness({ lanesDir: lanes });
+			const started = await startLandLane(h, repo);
+			const row = requireLane(h, started.name);
+			const worktree = row.meta.worktree ?? started.cwd;
+			const branch = row.meta.branch ?? "";
+			writeFileSync(join(worktree, "PROGRESS.md"), content);
+			const request: LandRequest = { repo, worktree, branch, sha: headOf(worktree), baseBranch: "main", push: false };
+			const logs: string[] = [];
+			const log = createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact });
+			return { repo, h, lane: row, row, worktree, branch, request, lanes, logs, log };
+		}
+
+		/** Hooks with the real archive function and a recording log; `lanesDir` defaults to the lane's `<home>/lanes`. */
+		function archiveHooks(
+			t: { h: LaneHarness; lane: LaneRow; worktree: string; lanes: string; log: Logger },
+			lanesDir: string | null = t.lanes,
+		) {
+			const calls: string[] = [];
+			const hooks: LandHooks = {
+				beforeCleanup: async () => {
+					calls.push("beforeCleanup");
+				},
+				preserveEvidence: async () => {
+					calls.push("preserveEvidence");
+				},
+				archiveProgress: () =>
+					archiveLaneProgress(
+						{ store: t.h.store, log: t.log, lanesDir: lanesDir ?? undefined },
+						t.lane.name,
+						t.worktree,
+					),
+			};
+			return { hooks, calls };
+		}
+
+		test("AC-1: lone root PROGRESS.md is kept at artifacts/<sha256>, the worktree and branch go, evidence recorded", async () => {
+			const t = await progressLane("진행 기록\n");
+			const { hooks, calls } = archiveHooks(t);
+
+			const note = await cleanUp(defaultGit, t.request, { removeWorktree }, hooks);
+
+			const sha = sha256("진행 기록\n");
+			expect(note).toBeUndefined();
+			expect(existsSync(t.worktree)).toBe(false);
+			expect(git(t.repo, "branch", "--list", t.branch)).toBe("");
+			expect(readFileSync(join(t.lanes, t.lane.name, "artifacts", sha), "utf8")).toBe("진행 기록\n");
+			const archived = t.logs.filter((line) => line.includes("event=lane_progress_archived"));
+			expect(archived).toHaveLength(1);
+			expect(archived[0]).toContain(`lane=${t.lane.name}`);
+			expect(archived[0]).toContain(`sha256=${sha}`);
+			expect(requireLane(t.h, t.lane.name).meta.evidence).toContainEqual({
+				file: "PROGRESS.md",
+				sha256: sha,
+				preserved: true,
+			});
+			expect(calls).toEqual(["beforeCleanup"]);
+		});
+
+		test("AC-2: an existing archive with the same sha is not rewritten (inode and mtime stay)", async () => {
+			const t = await progressLane("그대로\n");
+			const sha = sha256("그대로\n");
+			const target = join(t.lanes, t.lane.name, "artifacts", sha);
+			mkdirSync(dirname(target), { recursive: true });
+			writeFileSync(target, "그대로\n");
+			const past = new Date(Date.now() - 60_000);
+			utimesSync(target, past, past);
+			const before = lstatSync(target);
+			const { hooks } = archiveHooks(t);
+
+			const note = await cleanUp(defaultGit, t.request, { removeWorktree }, hooks);
+
+			expect(note).toBeUndefined();
+			const after = lstatSync(target);
+			expect(after.ino).toBe(before.ino);
+			expect(after.mtimeMs).toBe(before.mtimeMs);
+			expect(existsSync(t.worktree)).toBe(false);
+			expect(git(t.repo, "branch", "--list", t.branch)).toBe("");
+		});
+
+		test("AC-3: evidence sha differs from the current file: new artifact kept, old kept, evidence updated", async () => {
+			const t = await progressLane("새 내용\n");
+			const oldSha = sha256("옛 내용\n");
+			const newSha = sha256("새 내용\n");
+			const oldArtifact = join(t.lanes, t.lane.name, "artifacts", oldSha);
+			mkdirSync(dirname(oldArtifact), { recursive: true });
+			writeFileSync(oldArtifact, "옛 내용\n");
+			t.h.store.patchLane(t.lane.name, undefined, {
+				evidence: [{ file: "PROGRESS.md", sha256: oldSha, preserved: true }],
+			});
+			const { hooks } = archiveHooks(t);
+
+			const note = await cleanUp(defaultGit, t.request, { removeWorktree }, hooks);
+
+			expect(note).toBeUndefined();
+			expect(readdirSync(join(t.lanes, t.lane.name, "artifacts")).sort()).toEqual([newSha, oldSha].sort());
+			expect(readFileSync(join(t.lanes, t.lane.name, "artifacts", newSha), "utf8")).toBe("새 내용\n");
+			expect(readFileSync(oldArtifact, "utf8")).toBe("옛 내용\n");
+			expect(requireLane(t.h, t.lane.name).meta.evidence).toEqual([
+				{ file: "PROGRESS.md", sha256: newSha, preserved: true },
+			]);
+			expect(existsSync(t.worktree)).toBe(false);
+		});
+
+		test("AC-4: PROGRESS.md beside another ignored file refuses, names it, and never calls the archive hook", async () => {
+			const t = await progressLane("진행\n", ["/.env"]);
+			writeFileSync(join(t.worktree, ".env"), "LOCAL=1\n");
+			let archived = 0;
+			const note = await cleanUp(
+				defaultGit,
+				t.request,
+				{ removeWorktree },
+				{
+					preserveEvidence: async () => {},
+					archiveProgress: async () => {
+						archived += 1;
+						return { ok: true, sha256: "never" };
+					},
+				},
+			);
+
+			expect(note).toContain(".env");
+			expect(note).not.toContain("보관 실패");
+			expect(archived).toBe(0);
+			expect(existsSync(t.worktree)).toBe(true);
+			expect(git(t.repo, "branch", "--list", t.branch)).not.toBe("");
+		});
+
+		test("AC-5(a): unwritable archive directory refuses and logs lane_progress_archive_failed once", async () => {
+			const t = await progressLane("진행\n");
+			const blocker = join(home.dir, "lanes-blocker");
+			writeFileSync(blocker, "not a directory\n");
+			const { hooks } = archiveHooks(t, blocker);
+
+			const note = await cleanUp(defaultGit, t.request, { removeWorktree }, hooks);
+
+			expect(note).toStartWith("git이 무시하는 파일 1건(PROGRESS.md)");
+			expect(note).toContain("보관 실패:");
+			expect(existsSync(t.worktree)).toBe(true);
+			expect(git(t.repo, "branch", "--list", t.branch)).not.toBe("");
+			expect(t.logs.filter((line) => line.includes("event=lane_progress_archive_failed"))).toHaveLength(1);
+			expect(t.logs.filter((line) => line.includes("event=lane_progress_archived"))).toHaveLength(0);
+		});
+
+		test("AC-5(b): absent lanesDir refuses and logs lane_progress_archive_failed once", async () => {
+			const t = await progressLane("진행\n");
+			const { hooks } = archiveHooks(t, null);
+
+			const note = await cleanUp(defaultGit, t.request, { removeWorktree }, hooks);
+
+			expect(note).toStartWith("git이 무시하는 파일 1건(PROGRESS.md)");
+			expect(note).toContain("보관 실패:");
+			expect(existsSync(t.worktree)).toBe(true);
+			expect(git(t.repo, "branch", "--list", t.branch)).not.toBe("");
+			expect(t.logs.filter((line) => line.includes("event=lane_progress_archive_failed"))).toHaveLength(1);
+		});
+
+		test("AC-5(c): PROGRESS.md past MAX_EVIDENCE_FILE_BYTES refuses and logs lane_progress_archive_failed once", async () => {
+			const t = await progressLane(Buffer.alloc(MAX_EVIDENCE_FILE_BYTES + 1, 0x61));
+			const { hooks } = archiveHooks(t);
+
+			const note = await cleanUp(defaultGit, t.request, { removeWorktree }, hooks);
+
+			expect(note).toStartWith("git이 무시하는 파일 1건(PROGRESS.md)");
+			expect(note).toContain("보관 실패:");
+			expect(existsSync(t.worktree)).toBe(true);
+			expect(git(t.repo, "branch", "--list", t.branch)).not.toBe("");
+			expect(t.logs.filter((line) => line.includes("event=lane_progress_archive_failed"))).toHaveLength(1);
+		});
+
+		test("AC-5(d): symbolic link PROGRESS.md refuses and logs lane_progress_archive_failed once", async () => {
+			const t = await progressLane("임시\n");
+			const outside = join(home.dir, "outside.md");
+			writeFileSync(outside, "바깥\n");
+			rmSync(join(t.worktree, "PROGRESS.md"));
+			symlinkSync(outside, join(t.worktree, "PROGRESS.md"));
+			const { hooks } = archiveHooks(t);
+
+			const note = await cleanUp(defaultGit, t.request, { removeWorktree }, hooks);
+
+			expect(note).toStartWith("git이 무시하는 파일 1건(PROGRESS.md)");
+			expect(note).toContain("보관 실패:");
+			expect(existsSync(t.worktree)).toBe(true);
+			expect(git(t.repo, "branch", "--list", t.branch)).not.toBe("");
+			expect(t.logs.filter((line) => line.includes("event=lane_progress_archive_failed"))).toHaveLength(1);
+		});
+
+		test("AC-7: sub/PROGRESS.md (tracked file in sub/) is refused by name and the archive hook is not called", async () => {
+			const repo = makeRepo(repos);
+			writeFileSync(join(repo, ".git", "info", "exclude"), "sub/PROGRESS.md\n");
+			const worktree = join(tempDir("jabbu-sub-progress-wt-"), "wt");
+			const branch = "lane-sub-progress";
+			git(repo, "worktree", "add", "-q", worktree, "-b", branch);
+			mkdirSync(join(worktree, "sub"), { recursive: true });
+			writeFileSync(join(worktree, "sub", "keep.txt"), "keep\n");
+			git(worktree, "add", "--", "sub/keep.txt");
+			git(worktree, "commit", "-q", "-m", "tracked in sub");
+			writeFileSync(join(worktree, "sub", "PROGRESS.md"), "sub progress\n");
+			expect(git(worktree, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")).toContain(
+				"sub/PROGRESS.md",
+			);
+			const request: LandRequest = { repo, worktree, branch, sha: headOf(worktree), baseBranch: "main", push: false };
+			let archived = 0;
+
+			const note = await cleanUp(
+				defaultGit,
+				request,
+				{ removeWorktree },
+				{
+					archiveProgress: async () => {
+						archived += 1;
+						return { ok: true, sha256: "never" };
+					},
+				},
+			);
+
+			expect(note).toContain("sub/PROGRESS.md");
+			expect(note).not.toContain("보관 실패");
+			expect(archived).toBe(0);
+			expect(existsSync(worktree)).toBe(true);
+			expect(git(repo, "branch", "--list", branch)).not.toBe("");
+		});
+
+		test("AC-8: git ls-files failure refuses as before and never calls the archive hook", async () => {
+			const t = await progressLane("진행\n");
+			const failingGit: GitRunner = async (args) =>
+				args.includes("ls-files") && args.includes("--others") && args.includes("--ignored")
+					? { code: 1, stdout: "", stderr: "ls-files blew up\n" }
+					: defaultGit(args);
+			let archived = 0;
+			let preserved = 0;
+
+			const note = await cleanUp(
+				failingGit,
+				t.request,
+				{ removeWorktree },
+				{
+					preserveEvidence: async () => {
+						preserved += 1;
+					},
+					archiveProgress: async () => {
+						archived += 1;
+						return { ok: true, sha256: "never" };
+					},
+				},
+			);
+
+			expect(note).toBe(
+				`git ls-files 실패(${t.worktree}): ls-files blew up — worktree를 지우지 않았습니다. 확인 뒤 손으로 지우세요`,
+			);
+			expect(archived).toBe(0);
+			expect(preserved).toBe(1);
+			expect(existsSync(t.worktree)).toBe(true);
+			expect(git(t.repo, "branch", "--list", t.branch)).not.toBe("");
+		});
+
+		test("AC-6 direct landing wiring: lone root PROGRESS.md is archived and the worktree and branch go", async () => {
+			const { repo } = repoWithOrigin();
+			writeFileSync(join(repo, ".git", "info", "exclude"), "/PROGRESS.md\n");
+			const lanes = join(home.dir, "lanes");
+			const h = harness({ lanesDir: lanes });
+			const lane = await startLandLane(h, repo);
+			commitIn(lane.cwd, "a.txt");
+			writeFileSync(join(lane.cwd, "PROGRESS.md"), "진행 기록\n");
+			expect(await claim(h, lane, "a.txt 추가")).toContain("검증 통과");
+			await ownerLand(h, lane.name);
+			const row = requireLane(h, lane.name);
+			expect(row.meta.land?.state).toBe("landed");
+			expect(row.meta.land?.cleanup).toBeUndefined();
+			expect(existsSync(lane.cwd)).toBe(false);
+			expect(git(repo, "branch", "--list", row.meta.branch ?? "")).toBe("");
+			expect(existsSync(join(lanes, lane.name, "artifacts", sha256("진행 기록\n")))).toBe(true);
 		});
 	});
 

@@ -6,7 +6,7 @@ import { type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
 import { type LaneTree, laneTreeLeft } from "./lane-tree";
 import { defaultGit } from "./verify";
 
-export { type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
+export { archiveLaneProgress, type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
 
 /** A leftover worktree directory already occupies `laneId` on the local filesystem. */
 export function laneWorktreeDirTaken(repo: string, laneId: string): boolean {

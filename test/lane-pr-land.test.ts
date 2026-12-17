@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
 import type { LanePrLand, PrStep } from "../src/lane-meta-deps";
@@ -582,6 +582,29 @@ describe("lane-pr-land", () => {
 		});
 	});
 
+	describe("AC-6 PR landing wiring: lone root PROGRESS.md is archived (L-20261217-104)", () => {
+		test("PR landing archives a lone root PROGRESS.md and removes the worktree and branch", async () => {
+			const fx = fixture();
+			writeFileSync(join(fx.repo, ".git", "info", "exclude"), "/PROGRESS.md\n");
+			const lanes = join(home.dir, "lanes");
+			const h = prHarness(fx, { lanesDir: lanes });
+			const lane = await closeLane(h, fx.repo);
+			writeFileSync(join(lane.cwd, "PROGRESS.md"), "PR 진행 기록\n");
+			await land(h, lane.name);
+			expect(landOf(h, lane.name)?.state).toBe("pr-open");
+			fx.fake.setCi(lane.sha, "success");
+			await poll(h);
+			const landed = landOf(h, lane.name);
+			expect(landed).toMatchObject({ state: "landed" });
+			expect(landed?.cleanup).toBeUndefined();
+			expect(existsSync(lane.cwd)).toBe(false);
+			expect(git(fx.repo, "branch", "--list", lane.branch)).toBe("");
+			const sha = new Bun.CryptoHasher("sha256").update("PR 진행 기록\n").digest("hex");
+			expect(readFileSync(join(lanes, lane.name, "artifacts", sha), "utf8")).toBe("PR 진행 기록\n");
+			h.close();
+		});
+	});
+
 	describe("r57 F1 손으로 닫은 PR", () => {
 		test("닫힌 PR은 held 뒤 번호·URL·step을 잊고, 재개가 새 PR을 만든다", async () => {
 			const { fx, h, lane } = await opened();
@@ -992,6 +1015,7 @@ describe("lane-pr-land", () => {
 					return lane;
 				},
 				preserve: async () => {},
+				archiveProgress: async () => ({ ok: false, reason: "unused" }),
 				sync: async (row) => row,
 				showResult: async () => {},
 				editCard: async () => {},

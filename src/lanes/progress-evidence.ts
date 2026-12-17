@@ -128,6 +128,19 @@ export async function preserveFileEvidence(
 			continue;
 		}
 		const target = join(artifactsDir, entry.sha256);
+		// An intact copy at the content-addressed target is left untouched (same inode and mtime): a retry of an
+		// interrupted removal, or an evidence report recorded after the same bytes were kept, does not rewrite it.
+		let present = false;
+		try {
+			const existing = await lstat(target);
+			present = existing.isFile() && !existing.isSymbolicLink() && (await hashFile(target)) === entry.sha256;
+		} catch {
+			// An absent target is copied below; an unreadable one fails the copy there with its own reason.
+		}
+		if (present) {
+			kept.push({ ...entry, preserved: true });
+			continue;
+		}
 		// An unpredictable temp name: a link or FIFO planted at a guessed `<sha256>.tmp` is never opened, and
 		// the rename still replaces a symlink standing at the target instead of following it.
 		const temp = `${target}.tmp-${randomUUID()}`;

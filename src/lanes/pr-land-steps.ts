@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { LanePrLand, PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
-import { checkoutOf, type LanderDeps, statusOf, type worktreeDrift } from "./land";
+import { checkoutOf, type LanderDeps, type LandHooks, statusOf, type worktreeDrift } from "./land";
 import { mergeClaimPatched } from "./merge-claim";
 import type { ProcResult, PrTools } from "./pr";
 import type { CiRead } from "./pr-ci";
@@ -80,6 +80,8 @@ export interface PrLandDeps {
 	};
 	/** Awaited right before the lane's worktree is removed. */
 	beforeCleanup?: () => Promise<void>;
+	/** Lane PR landings keep a lone root `PROGRESS.md` before the worktree goes (see `LandHooks`). */
+	archiveProgress?: LandHooks["archiveProgress"];
 	now(): number;
 	save(prLand: LanePrLand): void;
 	crash?: (point: PrLandCrashPoint) => void;
