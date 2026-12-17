@@ -236,6 +236,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/channel/adapter.ts`, `src/channel/port.ts`, `src/channel/types.ts` | 어댑터 계약(선택 메서드 `openForumThread` 포함): Discord 어댑터와 테스트 전송(`src/discord/test-transport.ts`)을 같은 PR에서 맞춘다 |
 | `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`, `src/lanes/land.ts`, `src/lanes/land-outside.ts`, `src/tasks/pr-land-task.ts`, `src/tasks/base-rewrite.ts` | I19. `Land.tla`가 덮는 파일(`LAND_COVERED`). 첫 행과 같은 절차로 모델을 확인하고, 머지가 두 번 일어나거나 빨간 기준에 머지되는 경우의 시험을 같이 넣는다 |
 | `spec/tla/**`, `scripts/tla-covered.ts`, `src/tasks/protected-paths.ts` | 게이트 자신이다. 모델·덮는 목록·보호 목록을 줄이는 변경은 이유를 PR 본문에 적는다 |
+| 저장소 CI·에이전트 메타데이터: `.github/workflows/**`, `.husky/**`, `.omp/**`, `.claude/**`, `.codex/**`, `.agents/**`, `.gitmodules`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `**/AGENTS.md`, `**/GEMINI.md`, `**/CLAUDE.md` | 프롬프트 인젝션·CI 우회 방지. L0~L2 워커의 자동 머지를 막고 오너 확인을 거친다 |
 
 ## 5. 확장점
 

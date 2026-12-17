@@ -531,6 +531,45 @@ describe("qa-ad-lanes-tasks", () => {
 			}
 		});
 
+		test("secretsCwdProblem blocks home credential stores, symlink bypasses, and extraForbiddenPaths locally and remotely", () => {
+			const root = tempDir("jabbu-creds-cwd-");
+			const fakeUserHome = join(root, "user-home");
+			const botHome = join(root, "bot-home");
+			const ws = join(root, "ws");
+			mkdirSync(join(fakeUserHome, ".ssh"), { recursive: true });
+			mkdirSync(join(fakeUserHome, ".aws"), { recursive: true });
+			mkdirSync(join(fakeUserHome, ".config", "gh"), { recursive: true });
+			mkdirSync(join(ws, "vault"), { recursive: true });
+			mkdirSync(join(ws, "safe"), { recursive: true });
+			const linkToSsh = join(ws, "ssh-link");
+			symlinkSync(join(fakeUserHome, ".ssh"), linkToSsh);
+
+			const opts = {
+				userHome: fakeUserHome,
+				workspaceDir: ws,
+				extraForbiddenPaths: ["~/custom-secrets", "vault"],
+			};
+			expect(secretsCwdProblem(join(fakeUserHome, ".ssh"), false, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem(join(fakeUserHome, ".aws", "sub"), false, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem(join(fakeUserHome, ".config", "gh"), false, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem(join(linkToSsh, "missing"), false, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem(join(fakeUserHome, "custom-secrets", "repo"), false, botHome, opts)).toContain(
+				"비밀 디렉터리",
+			);
+			expect(secretsCwdProblem(join(ws, "vault"), false, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem(join(ws, "safe"), false, botHome, opts)).toBeUndefined();
+			expect(secretsCwdProblem(join(ws, "safe"), false, botHome, { extraForbiddenPaths: ["/bad\0path"] })).toContain(
+				"NUL",
+			);
+
+			expect(secretsCwdProblem("~/.ssh", true, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem("/home/u/.aws/keys", true, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem("/home/u/.config/gh", true, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem("/home/u/work/foo/../../.ssh", true, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem("/home/u/custom-secrets/repo", true, botHome, opts)).toContain("비밀 디렉터리");
+			expect(secretsCwdProblem("/home/u/work/safe", true, botHome, opts)).toBeUndefined();
+		});
+
 		test("#59: MAX_TITLE_CHARS 이상 긴 제목이 reuseOpen에서 titleHash로 구별된다", async () => {
 			const prefix = "a".repeat(120);
 			const nA = normalizeLaneTitle(`${prefix}-A`);

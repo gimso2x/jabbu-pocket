@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { WorkerAgyConfig } from "../config";
 import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import type { LaneModelTier, LaneModelTiers } from "../model-tiers";
+import { AGY_PROTECTED_HOME_DIRS, anchorProtectedPath, realOrSelf } from "../safety/forbidden-paths";
 
 /** The worker tier a new [TASK] runs on, fixed in its row for the task's life. */
 export interface WorkerTier {
@@ -125,13 +126,22 @@ export function agySettings(
 }
 
 /**
- * The secrets directories an agy worker's `read_file` is refused: this bot home's and the default `~/.jabbu/secrets`.
- * Concrete paths only — agy 1.5.9 does not expand a `*` in a `read_file(…)` rule (measured). A shell read (`cat`) is
- * not a `read_file` and passes; the worker floors forbid it.
+ * The secrets and credential directories an agy worker's `read_file` is refused: this bot home's,
+ * `AGY_PROTECTED_HOME_DIRS`, and `hostTools.extraForbiddenPaths`. Concrete paths only — agy 1.5.9 does not expand
+ * a `*` in a `read_file(…)` rule (measured). A shell read (`cat`) is not a `read_file` and passes; the worker floors forbid it.
  */
-export function agySecretsDirs(secretsDir: string): string[] {
-	const fallback = join(homedir(), ".jabbu", "secrets");
-	return fallback === secretsDir ? [secretsDir] : [secretsDir, fallback];
+export function agySecretsDirs(
+	secretsDir: string,
+	extraForbiddenPaths: readonly string[] = [],
+	userHome = homedir(),
+	workspaceDir?: string,
+): string[] {
+	const paths = [
+		secretsDir,
+		...AGY_PROTECTED_HOME_DIRS.map((rel) => join(userHome, rel)),
+		...extraForbiddenPaths.map((path) => anchorProtectedPath(path, userHome, workspaceDir)),
+	].map(realOrSelf);
+	return [...new Set(paths)];
 }
 
 interface AgyAsk {

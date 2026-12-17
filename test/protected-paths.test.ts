@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { COVERED, LAND_COVERED } from "../scripts/tla-covered";
-import { diffFiles, pathFloorBlockers, pathRiskFloor, raisedLaneRisk } from "../src/tasks/protected-paths";
+import {
+	diffFiles,
+	pathFloorBlockers,
+	pathRiskFloor,
+	raisedLaneRisk,
+	scopeRiskFloor,
+} from "../src/tasks/protected-paths";
 import { applyRiskFloor, riskFloor } from "../src/tasks/risk-floor";
 
 const ROOT = join(import.meta.dir, "..");
@@ -100,5 +106,59 @@ describe("applyRiskFloor", () => {
 		expect(applyRiskFloor("L4", ["결제"])).toEqual({ risk: "L4" });
 		expect(applyRiskFloor("L3", ["결제"])).toEqual({ risk: "L3" });
 		expect(applyRiskFloor("L2", ["오타"])).toEqual({ risk: "L2" });
+	});
+});
+
+describe("CI and agent metadata protected paths", () => {
+	test("CI workflows and agent metadata paths stay in L3", () => {
+		const metadataPaths = [
+			".github/workflows/ci.yml",
+			".husky/pre-commit",
+			".omp/agent/config.yml",
+			".claude/settings.json",
+			".codex/config.toml",
+			".agents/skills/x/SKILL.md",
+			".gitmodules",
+			"AGENTS.md",
+			"sub/AGENTS.md",
+			"GEMINI.md",
+			"sub/GEMINI.md",
+			"CLAUDE.md",
+			"nested/dir/CLAUDE.md",
+		];
+		for (const file of metadataPaths) {
+			expect(pathRiskFloor([file])).toEqual({ floor: "L3", hits: [file] });
+		}
+		expect(pathFloorBlockers("L2", pathRiskFloor([".github/workflows/ci.yml"]))).toEqual([
+			"보호 구역 변경: 등록 위험 L2 < 경로 하한 L3 (.github/workflows/ci.yml)",
+		]);
+		expect(pathRiskFloor([".github/ISSUE_TEMPLATE/bug.md"])).toEqual({ floor: "L0", hits: [] });
+	});
+});
+
+describe("scopeRiskFloor", () => {
+	test("raises root metadata files, dot-directories, and nested agent instruction paths to L3", () => {
+		expect(scopeRiskFloor([".github/workflows/ci.yml"])).toEqual({
+			floor: "L3",
+			hits: [".github/workflows/ci.yml"],
+		});
+		expect(scopeRiskFloor([".github/"])).toEqual({ floor: "L3", hits: [".github/"] });
+		expect(scopeRiskFloor([".omp/ 설정"])).toEqual({ floor: "L3", hits: [".omp/ 설정"] });
+		expect(scopeRiskFloor([".gitmodules", "AGENTS.md", "GEMINI.md", "CLAUDE.md"])).toEqual({
+			floor: "L3",
+			hits: [".gitmodules", "AGENTS.md", "GEMINI.md", "CLAUDE.md"],
+		});
+		expect(scopeRiskFloor(["sub/AGENTS.md", "**/CLAUDE.md"])).toEqual({
+			floor: "L3",
+			hits: ["sub/AGENTS.md", "**/CLAUDE.md"],
+		});
+	});
+
+	test("does not false-trigger on ordinary words or unrelated github/docs files", () => {
+		expect(scopeRiskFloor(["README.md", "agents 설명 수정", "src/lanes/card.ts"])).toEqual({
+			floor: "L0",
+			hits: [],
+		});
+		expect(scopeRiskFloor([".github/ISSUE_TEMPLATE/bug.md"])).toEqual({ floor: "L0", hits: [] });
 	});
 });

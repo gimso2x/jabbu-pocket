@@ -21,6 +21,7 @@ export interface PreflightedStart {
 	workspaceDir: string;
 	/** The bot's `ompProfile`: the health check verifies the host profile, else this one. */
 	botOmpProfile?: string;
+	extraForbiddenPaths?: readonly string[] | undefined;
 	run?: ProcessRunner | undefined;
 	now?: (() => number) | undefined;
 	cache?: HostHealthCache;
@@ -37,6 +38,7 @@ export interface RemoteStartCheck {
 	workspaceDir: string;
 	/** The bot's `ompProfile`: the health check verifies the host profile, else this one. */
 	botOmpProfile?: string;
+	extraForbiddenPaths?: readonly string[] | undefined;
 	run?: ProcessRunner | undefined;
 	now?: (() => number) | undefined;
 	cache?: HostHealthCache;
@@ -127,7 +129,10 @@ export async function checkRemoteStart(
 			return { ok: false, error: `시작 거부: ${host} 작업 디렉터리를 확인할 수 없습니다: ${cwd}` };
 		resolved = real;
 	}
-	const secret = secretsCwdProblem(resolved, true, input.workspaceDir);
+	const secret = secretsCwdProblem(resolved, true, input.workspaceDir, {
+		extraForbiddenPaths: input.extraForbiddenPaths,
+		workspaceDir: input.workspaceDir,
+	});
 	if (secret !== undefined) reasons.push(secret);
 	if (reasons.length > 0) return { ok: false, error: `시작 거부: ${host} ${reasons.join(", ")}` };
 	return { ok: true, cwd: resolved };
@@ -148,6 +153,7 @@ export async function preflightedStart(
 		cwd: input.cwd,
 		workspaceDir: input.workspaceDir,
 		...(input.botOmpProfile === undefined ? {} : { botOmpProfile: input.botOmpProfile }),
+		...(input.extraForbiddenPaths === undefined ? {} : { extraForbiddenPaths: input.extraForbiddenPaths }),
 		...(input.run === undefined ? {} : { run: input.run }),
 		...(input.now === undefined ? {} : { now: input.now }),
 		...(input.cache === undefined ? {} : { cache: input.cache }),

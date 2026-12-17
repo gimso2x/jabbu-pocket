@@ -375,6 +375,48 @@ describe("owner-deny-floor", () => {
 				home.remove();
 			}
 		});
+
+		test("CLI tasks queue add enforces hostTools.extraForbiddenPaths on repo", async () => {
+			const home = makeHome();
+			try {
+				openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul").close();
+				const vault = tempDir("jabbu-cli-forbidden-vault-");
+				const specPath = join(home.dir, "spec-forbidden.json");
+				writeFileSync(
+					specPath,
+					JSON.stringify({
+						title: "금지 경로 시험",
+						risk: "L1",
+						goal: "테스트",
+						scope: [],
+						exclusions: [],
+						acceptance: ["AC-1: 동작"],
+						repo: vault,
+					}),
+				);
+				const raw = JSON.parse(readFileSync(home.config.configPath, "utf8")) as Record<string, unknown>;
+				writeFileSync(home.config.configPath, JSON.stringify({ ...raw, hostTools: { extraForbiddenPaths: [vault] } }));
+				const out: string[] = [];
+				const origWrite = process.stdout.write;
+				process.stdout.write = ((chunk: string | Uint8Array) => {
+					out.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+					return true;
+				}) as typeof process.stdout.write;
+				let code: number;
+				try {
+					code = await tasksQueueCommand(
+						["add", "--origin", "discord/ch/1", "--spec", specPath, "--task", "safe echo"],
+						home.dir,
+					);
+				} finally {
+					process.stdout.write = origWrite;
+				}
+				expect(code).toBe(1);
+				expect(JSON.parse(out.join("")).kind).toBe("refused");
+			} finally {
+				home.remove();
+			}
+		});
 	});
 
 	describe("agySettings propagation", () => {
@@ -392,6 +434,19 @@ describe("owner-deny-floor", () => {
 			expect(parsed.permissions.deny.slice(0, AGY_DENIED_COMMANDS.length)).toEqual(
 				AGY_DENIED_COMMANDS.map((c) => `command(${c})`),
 			);
+		});
+
+		test("agySecretsDirs includes credential stores and extraForbiddenPaths without blocking .gemini or .omp/agent wholesale", () => {
+			const dirs = agySecretsDirs("/w/secrets", ["~/vault", "local-secret"], "/home/tester", "/w/ws");
+			expect(dirs).toContain("/w/secrets");
+			expect(dirs).toContain("/home/tester/.ssh");
+			expect(dirs).toContain("/home/tester/.aws");
+			expect(dirs).toContain("/home/tester/.config/gh");
+			expect(dirs).toContain("/home/tester/.gemini/oauth_creds.json");
+			expect(dirs).toContain("/home/tester/vault");
+			expect(dirs).toContain("/w/ws/local-secret");
+			expect(dirs).not.toContain("/home/tester/.gemini");
+			expect(dirs).not.toContain("/home/tester/.omp/agent");
 		});
 	});
 });

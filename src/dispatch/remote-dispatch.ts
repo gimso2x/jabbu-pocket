@@ -35,6 +35,7 @@ export interface RemoteHostDispatchInput {
 	signal: AbortSignal;
 	/** The bot's `ompProfile`: an ssh-omp host without its own profile runs under this one. */
 	botOmpProfile?: string;
+	extraForbiddenPaths?: readonly string[];
 	run?: ProcessRunner;
 	recordPrompt?: (input: WorkerPromptInput) => void;
 	gateWork: (text: string, signal: AbortSignal) => Promise<{ suffix: string }>;
@@ -89,6 +90,7 @@ export async function remoteHostDispatch(input: RemoteHostDispatchInput): Promis
 		...{ host, entry: hostEntry, task, cwd, sshRt, sshRow },
 		workspaceDir: input.workspaceDir,
 		...(input.botOmpProfile === undefined ? {} : { botOmpProfile: input.botOmpProfile }),
+		...(input.extraForbiddenPaths === undefined ? {} : { extraForbiddenPaths: input.extraForbiddenPaths }),
 		run: input.run,
 		now: taskDeps?.now,
 	});
@@ -116,6 +118,7 @@ export interface NewTaskSpecDispatchInput {
 	laneModels: LaneModelTiers | undefined;
 	workerAgy: WorkerAgyConfig | undefined;
 	extraDenyCommands?: readonly string[];
+	extraForbiddenPaths?: readonly string[];
 	probeCache: RemoteProbeCache | undefined;
 	run: ProcessRunner | undefined;
 	homeDir: string;
@@ -184,7 +187,10 @@ export async function dispatchTaskSpecCore(
 	});
 	const resolvedHost = picked.kind === "picked" ? picked.host : picked.fallback.host;
 	const resolvedRepo = picked.kind === "picked" ? picked.repo : picked.fallback.repo;
-	const mappedProblem = secretsCwdProblem(resolvedRepo, resolvedHost !== null, input.homeDir);
+	const mappedProblem = secretsCwdProblem(resolvedRepo, resolvedHost !== null, input.homeDir, {
+		extraForbiddenPaths: input.extraForbiddenPaths,
+		workspaceDir: taskDeps.workspaceDir,
+	});
 	if (mappedProblem !== undefined) throw new Error(mappedProblem);
 	const resolvedHostEntry =
 		resolvedHost !== null && Object.hasOwn(hosts ?? {}, resolvedHost) ? hosts?.[resolvedHost] : undefined;
@@ -266,10 +272,14 @@ export async function dispatchTaskSpecCore(
 						},
 						{
 							homeDir: input.homeDir,
+							workspaceDir: taskDeps.workspaceDir,
 							...(resolvedHostEntry?.branchRules === undefined ? {} : { branchRules: resolvedHostEntry.branchRules }),
 							...(input.extraDenyCommands === undefined || input.extraDenyCommands.length === 0
 								? {}
 								: { extraDenyCommands: input.extraDenyCommands }),
+							...(input.extraForbiddenPaths === undefined || input.extraForbiddenPaths.length === 0
+								? {}
+								: { extraForbiddenPaths: input.extraForbiddenPaths }),
 						},
 					);
 					text += queueLine(result);

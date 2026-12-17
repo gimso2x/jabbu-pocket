@@ -1204,8 +1204,15 @@ describe("qa-tuv-secrets", () => {
 			}
 		});
 
-		test("a remote cwd with a `secrets` path component is refused before any process", async () => {
-			for (const cwd of ["~/.jabbu/secrets", "/home/u/.jabbu-x/secrets/a"]) {
+		test("a remote cwd with a `secrets` path component or home credential store is refused before any process", async () => {
+			for (const cwd of [
+				"~/.jabbu/secrets",
+				"/home/u/.jabbu-x/secrets/a",
+				"~/.ssh",
+				"/home/u/.aws/keys",
+				"/home/u/.config/gh",
+				"/home/u/.omp/agent",
+			]) {
 				const { built, calls } = tool();
 				await expect(built.execute({ host: "wsl", name: "x", task: "t", cwd }, { signal })).rejects.toThrow(
 					"비밀 디렉터리",

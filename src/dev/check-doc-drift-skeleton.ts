@@ -241,7 +241,10 @@ export function checkFragmentCaps(arch: SkeletonDoc, readSrc: (rel: string) => s
 /** `src/tasks/protected-paths.ts`의 경로 글롭은 문서에 백틱으로 그대로 나와야 한다. */
 export function checkProtectedZones(arch: SkeletonDoc, source: string): Finding[] {
 	const named = new Set(arch.lines.flatMap((l) => ticked(l.text)));
-	return [...new Set([...source.matchAll(/"((?:src|spec|scripts)\/[^"\n]+)"/g)].map((m) => m[1] ?? ""))]
+	const globs = source.matchAll(
+		/"((?:src|spec|scripts|\.[A-Za-z0-9_-]+)\/[^"\n]+|\.gitmodules|(?:\*\*\/)?(?:AGENTS|GEMINI|CLAUDE)\.md)"/g,
+	);
+	return [...new Set([...globs].map((m) => m[1] ?? ""))]
 		.filter((glob) => !named.has(glob))
 		.map((glob) => finding("protected", 0, glob, "protected-paths.ts의 보호 경로가 문서에 없음"));
 }
