@@ -26,7 +26,7 @@ import { herdrOptionsOf, taskRuntimeOf } from "../src/daemon/daemon-task-resume"
 import { checkDiscord, runDoctor } from "../src/daemon/doctor";
 import { checkOmpVersion } from "../src/daemon/omp-boot";
 import { RestartLauncher } from "../src/daemon/restart";
-import { START_HERDR_TIMEOUT_MS } from "../src/dispatch/omp";
+import { WORKER_CALL_TIMEOUT_MS } from "../src/dispatch/worker-status";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
@@ -304,7 +304,7 @@ describe("qa-ac-cli-ops", () => {
 				return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
 			};
 			const ctx = {
-				options: { config: { workspaceDir: "/tmp", dispatchHosts: {} }, herdrRun: run },
+				options: { config: { workspaceDir: "/tmp", dispatchHosts: {} }, hostRun: run },
 			} as unknown as Parameters<typeof taskRuntimeOf>[0];
 			const row = { taskId: "T-1", host: null, agent: "t-1", runtime: "herdr" } as unknown as Parameters<
 				typeof taskRuntimeOf
@@ -312,7 +312,7 @@ describe("qa-ac-cli-ops", () => {
 			await expect(taskRuntimeOf(ctx, row, 20_000).status(row)).resolves.toEqual({ ok: true, status: "gone" });
 			expect(timeouts).toEqual([20_000]);
 			await taskRuntimeOf(ctx, row).status(row);
-			expect(timeouts).toEqual([20_000, START_HERDR_TIMEOUT_MS]); // no explicit timeout: the start-path bound, not herdrRun's 120 s default
+			expect(timeouts).toEqual([20_000, WORKER_CALL_TIMEOUT_MS]); // no explicit timeout: the start-path bound, not herdrRun's 120 s default
 		});
 
 		test("#2: sessionRetentionDays 정수 옵션에 상한(100_000)을 적용한다", () => {

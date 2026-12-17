@@ -7,9 +7,6 @@ import { parseHerdrAgents } from "../dispatch/herdr-output";
 import {
 	HERDR_LIST_STDOUT_CAP,
 	type HerdrAgentEntry,
-	type HerdrAgentStatusResult,
-	type HerdrInterruptResult,
-	type HerdrPromptResult,
 	type HerdrRunnerOptions,
 	herdrAgentExists,
 	herdrAgentStatus,
@@ -19,8 +16,13 @@ import {
 	herdrReadAgent,
 	herdrRun,
 	isReportedStatus,
-	START_HERDR_TIMEOUT_MS,
 } from "../dispatch/omp";
+import {
+	WORKER_CALL_TIMEOUT_MS,
+	type WorkerAgentStatusResult,
+	type WorkerInterruptResult,
+	type WorkerPromptResult,
+} from "../dispatch/worker-status";
 import type { LogFields } from "../log";
 import { lastAnswerOf, readLastAssistant, sessionPathOf } from "../omp/session-tail";
 import { redact } from "../redact";
@@ -68,13 +70,13 @@ export interface TaskRuntime {
 	/** Whether the worker exists; a runtime that cannot be asked is an error, not "no". */
 	exists(row: TaskRow): Promise<{ ok: true; exists: boolean } | { ok: false; error: string }>;
 	/** working / idle / gone (+ herdr's blocked·done·unknown) and the session file, when known. */
-	status(row: TaskRow): Promise<HerdrAgentStatusResult>;
+	status(row: TaskRow): Promise<WorkerAgentStatusResult>;
 	/** Delivers a follow-up or reminder to the live worker. */
-	prompt(row: TaskRow, text: string): Promise<HerdrPromptResult>;
+	prompt(row: TaskRow, text: string): Promise<WorkerPromptResult>;
 	/** The worker's latest output, redacted and cut to its last 4000 characters. */
 	read(row: TaskRow): Promise<{ ok: boolean; output?: string; error?: string }>;
 	/** Stops the turn in progress. */
-	interrupt(row: TaskRow): Promise<HerdrInterruptResult>;
+	interrupt(row: TaskRow): Promise<WorkerInterruptResult>;
 	/** Ends the worker (the row and the session stay). */
 	close(row: TaskRow): Promise<TaskCloseResult>;
 }
@@ -86,7 +88,7 @@ export function herdrRuntime(optionsOf: (row: TaskRow) => HerdrRunnerOptions, st
 	// Non-start calls carry the start-path bound unless the caller set its own (the sweep's 20 s).
 	const options = (row: TaskRow): HerdrRunnerOptions => {
 		const base = optionsOf(row);
-		return base.timeoutMs === undefined ? { ...base, timeoutMs: START_HERDR_TIMEOUT_MS } : base;
+		return base.timeoutMs === undefined ? { ...base, timeoutMs: WORKER_CALL_TIMEOUT_MS } : base;
 	};
 	return {
 		start: (row, prompt, closeOnPromptFailure = false) =>
@@ -113,7 +115,7 @@ const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on the low h
 export async function batchAgentStatuses(
 	rows: readonly TaskRow[],
 	optionsOf: (row: TaskRow) => HerdrRunnerOptions,
-): Promise<Map<string, HerdrAgentStatusResult>> {
+): Promise<Map<string, WorkerAgentStatusResult>> {
 	const groups = new Map<string, { options: HerdrRunnerOptions; rows: TaskRow[] }>();
 	for (const row of rows) {
 		if (row.runtime !== "herdr") continue;
@@ -122,7 +124,7 @@ export async function batchAgentStatuses(
 		group.rows.push(row);
 		groups.set(key, group);
 	}
-	const statuses = new Map<string, HerdrAgentStatusResult>();
+	const statuses = new Map<string, WorkerAgentStatusResult>();
 	for (const { options, rows: grouped } of groups.values()) {
 		const list = await herdrRun(["agent", "list"], { ...options, stdoutCap: HERDR_LIST_STDOUT_CAP });
 		if (list.code !== 0) continue;
@@ -134,8 +136,8 @@ export async function batchAgentStatuses(
 	return statuses;
 }
 
-/** `HerdrAgentStatusResult` for one list entry (`gone` when the entry is missing). */
-function statusOfEntry(agent: HerdrAgentEntry | undefined): HerdrAgentStatusResult {
+/** `WorkerAgentStatusResult` for one list entry (`gone` when the entry is missing). */
+function statusOfEntry(agent: HerdrAgentEntry | undefined): WorkerAgentStatusResult {
 	if (agent === undefined) return { ok: true, status: "gone" };
 	const status = isReportedStatus(agent.agent_status) ? agent.agent_status : "unknown";
 	const sessionPath = sessionPathOf(agent.agent_session);

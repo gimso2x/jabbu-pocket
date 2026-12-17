@@ -1,19 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { type DispatchHostConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
-// ssh-omp failures read like herdr failures; the JSON-error parse is a no-op on raw ssh stderr.
-import { herdrFailure as sshFailure } from "../dispatch/herdr-output";
+import { commandFailure } from "../dispatch/command-failure";
+import { CUT_LOW_HALF, dispatchEnv, OWNER_NAME_PATTERN, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { readRemoteLastAssistant } from "../dispatch/remote-session-tail";
 import {
-	CUT_LOW_HALF,
-	dispatchEnv,
-	type HerdrAgentStatusResult,
-	type HerdrInterruptResult,
-	type HerdrPromptResult,
-	OWNER_NAME_PATTERN,
-	readRemoteLastAssistant,
-	realProcessRunner,
-	remoteShellQuote,
-	START_HERDR_TIMEOUT_MS,
-} from "../dispatch/omp";
+	WORKER_CALL_TIMEOUT_MS,
+	type WorkerAgentStatusResult,
+	type WorkerInterruptResult,
+	type WorkerPromptResult,
+} from "../dispatch/worker-status";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { lastAnswerOf } from "../omp/session-tail";
 import type { PromptLanguage } from "../prompt-language";
@@ -139,7 +134,7 @@ function assertSafeAgent(agent: string): { unit: string; dirExpr: string } {
 
 async function runRemoteBash(opts: SshOmpOptions, script: string, stdin?: string): Promise<RunProcessResult> {
 	return (opts.run ?? realProcessRunner)(sshCommand(opts.sshTarget, ["bash", "-lc", remoteShellQuote(script)]), {
-		timeoutMs: opts.timeoutMs ?? START_HERDR_TIMEOUT_MS,
+		timeoutMs: opts.timeoutMs ?? WORKER_CALL_TIMEOUT_MS,
 		env: dispatchEnv(process.env),
 		...(stdin === undefined ? {} : { stdin }),
 	});
@@ -171,7 +166,7 @@ export async function sshOmpCheckHost(
 	].join("; ");
 	const res = await runRemoteBash({ sshTarget, timeoutMs, run }, script);
 	if (res.code === 0 && !res.timedOut) return { ok: true, detail: res.stdout.trim() || "omp+systemd-run ready" };
-	return { ok: false, detail: `${sshFailure(res)} (warning only)` };
+	return { ok: false, detail: `${commandFailure(res)} (warning only)` };
 }
 
 /** Dashboard/status convenience wrapper for reading a `ssh-omp` row's live unit status. */
@@ -179,7 +174,7 @@ export function sshOmpAgentStatus(
 	hosts: Record<string, DispatchHostConfig> | undefined,
 	row: TaskRow,
 	run?: ProcessRunner,
-): Promise<HerdrAgentStatusResult> {
+): Promise<WorkerAgentStatusResult> {
 	return sshOmpRuntime(() => sshOmpOptionsFromHost(hosts, row.host, run)).status(row);
 }
 
@@ -225,18 +220,18 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 			].join("\n");
 			const res = await runRemoteBash(opts, script, prompt);
 			if (res.code === 0 && !res.timedOut) return { ok: true, paneId: "" };
-			return { ok: false, error: `ssh-omp start failed: ${sshFailure(res)}` };
+			return { ok: false, error: `ssh-omp start failed: ${commandFailure(res)}` };
 		},
 
 		async exists(row: Row): Promise<{ ok: true; exists: boolean } | { ok: false; error: string }> {
 			const { opts, unit, dirExpr } = setupRow(row);
 			const script = `if [ -d "${dirExpr}/session" ] || systemctl --user is-active -q "${unit}"; then echo YES; else echo NO; fi`;
 			const res = await runRemoteBash(opts, script);
-			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp exists failed: ${sshFailure(res)}` };
+			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp exists failed: ${commandFailure(res)}` };
 			return { ok: true, exists: res.stdout.trim().split("\n").at(-1) === "YES" };
 		},
 
-		async status(row: Row): Promise<HerdrAgentStatusResult> {
+		async status(row: Row): Promise<WorkerAgentStatusResult> {
 			const { opts, unit, dirExpr } = setupRow(row);
 			const script = [
 				`DIR="${dirExpr}"`,
@@ -247,7 +242,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 				'printf "%s\\n%s\\n%s\\n" "$STATE" "$HAS_SESS" "$LATEST"',
 			].join("\n");
 			const res = await runRemoteBash(opts, script);
-			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp status failed: ${sshFailure(res)}` };
+			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp status failed: ${commandFailure(res)}` };
 			const [state = "inactive", hasSess = "no", latest = ""] = res.stdout.trimEnd().split("\n");
 			const running = state === "active" || state === "activating" || state === "reloading";
 			const status = running ? "working" : hasSess === "yes" ? "idle" : "gone";
@@ -256,7 +251,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 				: { ok: true, status };
 		},
 
-		async prompt(row: Row, text: string): Promise<HerdrPromptResult> {
+		async prompt(row: Row, text: string): Promise<WorkerPromptResult> {
 			const { opts, unit, dirExpr } = setupRow(row);
 			const fname = `${Date.now()}-${randomUUID().slice(0, 8)}.txt`;
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
@@ -280,10 +275,10 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 			if (res.stdout.includes("QUEUED"))
 				return {
 					ok: false,
-					error: `ssh-omp prompt queued but relaunch failed: ${sshFailure(res)}`,
+					error: `ssh-omp prompt queued but relaunch failed: ${commandFailure(res)}`,
 					unconfirmed: true,
 				};
-			return { ok: false, error: `ssh-omp prompt failed: ${sshFailure(res)}` };
+			return { ok: false, error: `ssh-omp prompt failed: ${commandFailure(res)}` };
 		},
 
 		async read(row: Row): Promise<{ ok: boolean; output?: string; error?: string }> {
@@ -302,7 +297,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 				"fi",
 			].join("\n");
 			const res = await runRemoteBash(opts, script);
-			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp read failed: ${sshFailure(res)}` };
+			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp read failed: ${commandFailure(res)}` };
 			const lines = res.stdout.split("\n");
 			const state = (lines[0] ?? "").startsWith("STATE ") ? (lines[0] ?? "").slice("STATE ".length).trim() : "inactive";
 			const running = state === "active" || state === "activating" || state === "reloading";
@@ -327,7 +322,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 			}
 		},
 
-		async interrupt(row: Row): Promise<HerdrInterruptResult> {
+		async interrupt(row: Row): Promise<WorkerInterruptResult> {
 			const { opts, unit, dirExpr } = setupRow(row);
 			const script = [
 				`DIR="${dirExpr}"`,
@@ -346,7 +341,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 			].join("\n");
 			const res = await runRemoteBash(opts, script);
 			if (res.code !== 0 || res.timedOut)
-				return { confirmed: false, text: `중단 요청 실패(ssh-omp): ${sshFailure(res)}` };
+				return { confirmed: false, text: `중단 요청 실패(ssh-omp): ${commandFailure(res)}` };
 			const state = res.stdout.trim().split("\n").at(-1) ?? "inactive";
 			const active = state === "active" || state === "activating" || state === "deactivating" || state === "reloading";
 			return {
@@ -371,7 +366,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 				`systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive`,
 			].join("\n");
 			const res = await runRemoteBash(opts, script);
-			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp close failed: ${sshFailure(res)}` };
+			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp close failed: ${commandFailure(res)}` };
 			const state = res.stdout.trim().split("\n").at(-1) ?? "inactive";
 			const active = state === "active" || state === "activating" || state === "deactivating" || state === "reloading";
 			return active ? { ok: false, error: `ssh-omp close failed: still ${state}` } : { ok: true };

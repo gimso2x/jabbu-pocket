@@ -35,7 +35,7 @@ export function renderTaskWork(task: TaskInfo): string {
 	// `taskOriginKey` of src/lanes/status.ts, spelled out: this function runs in the page too.
 	const raw = task.install ? `${task.install}:jabbu/task/${task.agent}` : `jabbu/task/${task.agent}`;
 	const origin = encodeURIComponent(raw);
-	const running = task.herdr?.ok === true && task.herdr.status === "working";
+	const running = task.worker?.ok === true && task.worker.status === "working";
 	return `<section class="task-work" aria-label="작업 내역" data-task-work="${esc(task.taskId)}" data-conversation="api/thread/conversation?origin=${origin}" data-live="api/thread/live/events?origin=${origin}" data-running="${running ? "1" : ""}"><h3 class="h3">작업 내역</h3><div class="task-work-conv" data-task-work-conv><p class="block-note">대화를 불러오는 중이에요</p></div><div class="live-slot" data-task-work-live></div></section>`;
 }
 

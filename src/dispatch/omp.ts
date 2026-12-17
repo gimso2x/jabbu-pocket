@@ -1,8 +1,8 @@
-import { remoteShellQuote } from "../core/remote-shell";
+import { remoteShellQuote, remoteSshArgv } from "../core/remote-shell";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { withHostedBaseOverlay } from "../omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
-import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
+import { sessionPathOf } from "../omp/session-tail";
 import { withSystemPromptFile } from "../omp/system-prompt-file";
 import { redact, redactThenClip } from "../redact";
 import {
@@ -16,6 +16,14 @@ import {
 	parseHerdrJson,
 } from "./herdr-output";
 import { CUT_LOW_HALF, realProcessRunner } from "./process-runner";
+import {
+	WORKER_CALL_TIMEOUT_MS,
+	WORKER_INTERRUPT_WAIT_MS,
+	type WorkerAgentStatus,
+	type WorkerAgentStatusResult,
+	type WorkerInterruptResult,
+	type WorkerPromptResult,
+} from "./worker-status";
 
 export { CUT_LOW_HALF, DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
 export { remoteShellQuote };
@@ -132,8 +140,7 @@ export interface HerdrRunnerOptions {
 	signal?: AbortSignal;
 }
 
-/** A start-path herdr call tops out here; a whole start (local or remote) tops out at the deadline below. */
-export const START_HERDR_TIMEOUT_MS = 60_000;
+/** A whole herdr start (local or remote) tops out at this deadline; its per-call bound is `WORKER_CALL_TIMEOUT_MS`. */
 export const START_HERDR_DEADLINE_MS = 180_000;
 
 /** One argv element tops out at 128KB: a task above this (UTF-8 bytes, after any ssh quoting) would make the spawn throw E2BIG. */
@@ -147,15 +154,6 @@ function withStartDeadline(options: HerdrRunnerOptions, timeoutMs?: number): Her
 	const { timeoutMs: _perCall, signal, ...rest } = options;
 	const deadline = AbortSignal.timeout(timeoutMs ?? START_HERDR_DEADLINE_MS);
 	return { ...rest, signal: signal === undefined ? deadline : AbortSignal.any([signal, deadline]) };
-}
-
-/** The ssh argv for running `bin args…` on a remote host. Every remote word is quoted; the only exception is a `--cwd` value of exactly `~`, left bare so the remote shell expands it (the `workDir ?? "~"` fallback). */
-export function herdrSshArgv(sshTarget: string, bin: string, args: string[]): string[] {
-	const remote = [remoteShellQuote(bin)];
-	args.forEach((arg, index) => {
-		remote.push(arg === "~" && args[index - 1] === "--cwd" ? arg : remoteShellQuote(arg));
-	});
-	return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", sshTarget, ...remote];
 }
 
 /** `stderr` that reads like ssh's own failure (connection/auth), not the remote command's output: only then is a 255 an ssh failure. The remote command's stderr shares the stream, so this is a heuristic. */
@@ -173,7 +171,7 @@ export function setLocalHerdrBin(bin: string | undefined): void {
 
 export async function herdrRun(args: string[], options: HerdrRunnerOptions): Promise<RunProcessResult> {
 	const bin = options.herdrBin ?? (options.sshTarget === undefined ? localHerdrBin : undefined) ?? "herdr";
-	const cmd = options.sshTarget === undefined ? [bin, ...args] : herdrSshArgv(options.sshTarget, bin, args);
+	const cmd = options.sshTarget === undefined ? [bin, ...args] : remoteSshArgv(options.sshTarget, bin, args);
 	return (options.run ?? realProcessRunner)(cmd, {
 		timeoutMs: options.timeoutMs ?? 120_000,
 		stdoutCap: options.stdoutCap,
@@ -478,15 +476,7 @@ export async function herdrCloseTaskAgent(
 	return closed.code === 0 ? { ok: true } : { ok: false, error: `${scope} close failed: ${herdrFailure(closed, 120)}` };
 }
 
-/** herdr's `agent_status` values (`herdr agent wait --until`), plus `gone` for a name the list does not have. */
-export type HerdrAgentStatus = "idle" | "working" | "blocked" | "done" | "unknown" | "gone";
-
-/** `sessionPath`: the agent's omp session jsonl (`agent_session` kind `path`, absolute, `.jsonl`), when herdr names one. */
-export type HerdrAgentStatusResult =
-	| { ok: true; status: HerdrAgentStatus; sessionPath?: string }
-	| { ok: false; error: string };
-
-type ReportedHerdrStatus = Exclude<HerdrAgentStatus, "gone">;
+type ReportedHerdrStatus = Exclude<WorkerAgentStatus, "gone">;
 const HERDR_REPORTED_STATUSES = new Set(["idle", "working", "blocked", "done", "unknown"]);
 
 export const isReportedStatus = (value: unknown): value is ReportedHerdrStatus =>
@@ -496,7 +486,7 @@ export const isReportedStatus = (value: unknown): value is ReportedHerdrStatus =
 export async function herdrAgentStatus(
 	name: string,
 	options: HerdrRunnerOptions = {},
-): Promise<HerdrAgentStatusResult> {
+): Promise<WorkerAgentStatusResult> {
 	const found = await herdrAgentEntry(name, options);
 	if (!found.ok) return found;
 	const { agent } = found;
@@ -506,44 +496,8 @@ export async function herdrAgentStatus(
 	return sessionPath === undefined ? { ok: true, status } : { ok: true, status, sessionPath };
 }
 
-/** A remote session tail read: at most this long, and this much stdout kept (an assistant line reaches 1.5MB). */
-export const SESSION_TAIL_TIMEOUT_MS = 20_000;
-export const SESSION_TAIL_STDOUT_CAP = 5_000_000;
-
-/**
- * {@link readLastAssistant} on a `dispatchHosts` machine: one ssh running `python3 -` with the reader program (and
- * the path inside it) on stdin. Undefined when no assistant message is within the byte cap; throws when ssh or the
- * read fails.
- */
-export async function readRemoteLastAssistant(
-	sshTarget: string,
-	path: string,
-	run: ProcessRunner = realProcessRunner,
-): Promise<AssistantTail | undefined> {
-	const result = await run(herdrSshArgv(sshTarget, "python3", ["-"]), {
-		stdin: lastAssistantProgram(path),
-		stdoutCap: SESSION_TAIL_STDOUT_CAP,
-		timeoutMs: SESSION_TAIL_TIMEOUT_MS,
-	});
-	if (result.timedOut) throw new Error("session read timed out");
-	if (result.code !== 0) throw new Error(`session read failed: ${herdrFailure(result, 120)}`);
-	return parseLastAssistantOutput(result.stdout);
-}
-
-/** How long an interrupt waits for herdr to see the agent stop after the Esc. */
-export const HERDR_INTERRUPT_WAIT_MS = 15_000;
-
 /** herdr states that count as a stopped agent after an Esc. */
-const STOPPED_STATUSES: Partial<Record<HerdrAgentStatus, true>> = { idle: true, done: true, blocked: true };
-
-export interface HerdrInterruptResult {
-	/** True only when the re-read state after the Esc is idle, done or blocked. */
-	confirmed: boolean;
-	/** The re-read state; absent when the Esc was refused or the re-read failed. */
-	status?: HerdrAgentStatus;
-	/** The owner-facing line: confirmed, or what kept it from being confirmed. */
-	text: string;
-}
+const STOPPED_STATUSES: Partial<Record<WorkerAgentStatus, true>> = { idle: true, done: true, blocked: true };
 
 /**
  * Stops a herdr agent's turn as far as the herdr CLI allows (it has no pause command): `agent send-keys <name> esc`,
@@ -553,9 +507,9 @@ export interface HerdrInterruptResult {
 export async function herdrInterruptAgent(
 	name: string,
 	options: HerdrRunnerOptions = {},
-): Promise<HerdrInterruptResult> {
+): Promise<WorkerInterruptResult> {
 	// One total budget for the three sequential calls (per-call bounds stay).
-	const deadline = AbortSignal.timeout(options.timeoutMs ?? START_HERDR_TIMEOUT_MS);
+	const deadline = AbortSignal.timeout(options.timeoutMs ?? WORKER_CALL_TIMEOUT_MS);
 	const signal = options.signal === undefined ? deadline : AbortSignal.any([options.signal, deadline]);
 	const bounded = { ...options, signal };
 	const sent = await herdrRun(["agent", "send-keys", name, "esc"], bounded);
@@ -574,7 +528,7 @@ export async function herdrInterruptAgent(
 			"--until",
 			"blocked",
 			"--timeout",
-			String(HERDR_INTERRUPT_WAIT_MS),
+			String(WORKER_INTERRUPT_WAIT_MS),
 		],
 		bounded,
 	);
@@ -601,9 +555,6 @@ const PROMPT_CONFIRM_TIMEOUT_MS = 15_000;
 /** herdr error codes after which the prompt may have landed although no start was seen. */
 const UNCONFIRMED_CODES: Record<string, true> = { agent_prompt_stalled: true, timeout: true };
 
-/** A delivered prompt; `unconfirmed`: herdr took the text but saw no start — the text may or may not be in. */
-export type HerdrPromptResult = { ok: true } | { ok: false; error: string; unconfirmed?: true };
-
 /**
  * Delivers a follow-up prompt to an already-running herdr agent and waits (bounded) until herdr sees it working or
  * blocked. A herdr without `--wait` (usage error naming it) gets the plain prompt once instead.
@@ -612,7 +563,7 @@ export async function herdrPromptExisting(
 	name: string,
 	task: string,
 	options: HerdrRunnerOptions = {},
-): Promise<HerdrPromptResult> {
+): Promise<WorkerPromptResult> {
 	const waited = await herdrRun(
 		[
 			"agent",

@@ -184,7 +184,7 @@ export class TaskPrWorld {
 			this.beforeGit?.(args);
 			return defaultGit(args);
 		};
-		const herdrRun: ProcessRunner = async (cmd) => {
+		const hostRun: ProcessRunner = async (cmd) => {
 			this.herdr.push(cmd);
 			const agents = [...this.agents].map((name) => ({
 				name,
@@ -214,7 +214,7 @@ export class TaskPrWorld {
 			log: createLogger({ sink: (line) => this.logLines.push(line), clock: this.clock, redact }),
 			clock: this.clock,
 			taskSweepMs: 0,
-			herdrRun,
+			hostRun,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: this.#sessions }),
 			taskLand: (row, deps) =>
 				landTask(row, {

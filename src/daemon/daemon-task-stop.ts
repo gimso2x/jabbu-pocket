@@ -2,7 +2,7 @@ import { parseTaskStopAction, taskRunId } from "../tasks/card-buttons";
 import { postToThread } from "../tasks/notify";
 import { type DaemonContext, startedStore } from "./daemon-context";
 import type { TaskCardButtonHost } from "./daemon-task-cancel";
-import { SWEEP_HERDR_TIMEOUT_MS, taskHostConfigured, taskRuntimeOf } from "./daemon-task-resume";
+import { SWEEP_WORKER_TIMEOUT_MS, taskHostConfigured, taskRuntimeOf } from "./daemon-task-resume";
 
 /** Shared pause + worker interrupt implementation for CLI/web `controlTask("pause")` and one-shot Stop buttons. */
 export async function pauseTaskAndInterrupt(
@@ -24,7 +24,7 @@ export async function pauseTaskAndInterrupt(
 	if ((row.runtime === "herdr" && ctx.options.config.herdr === undefined) || hostGone) {
 		worker = hostGone ? "호스트를 찾을 수 없어 Esc를 보내지 않았습니다" : "herdr가 꺼져 있어 Esc를 보내지 않았습니다";
 	} else {
-		const interrupted = await taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).interrupt(row);
+		const interrupted = await taskRuntimeOf(ctx, row, SWEEP_WORKER_TIMEOUT_MS).interrupt(row);
 		ctx.log.info("task_interrupt", { task: taskId, confirmed: interrupted.confirmed, status: interrupted.status });
 		worker = interrupted.text;
 		stopped = interrupted.confirmed;

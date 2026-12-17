@@ -8,6 +8,7 @@ import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../moni
 import { maskCheckErrorMessage } from "../monitors/monitor-text";
 import type { MonitorDeliver, MonitorOverlap } from "../monitors/spec";
 import { redact } from "../redact";
+import { FollowupTimerLedger } from "../store/followup-timers";
 import { formatLocal } from "../time";
 import type { PeerInstall } from "./peers";
 import { rows } from "./read-db";
@@ -85,6 +86,21 @@ export interface MonitorInfo {
 	/** Masked last check/watch error when present; absent when the last check succeeded. */
 	checkError?: { message: string; streak: number; at: string } | null;
 	stats: MonitorStats;
+}
+
+/** One open owner-thread timer (`followup arm --in/--at/--cron`). Of its wake text only {@link TimerInfo.summary}. */
+export interface TimerInfo {
+	/** `#<followup id>`, `<install> #<id>` for a peer install's. */
+	id: string;
+	/** The masked `--label`. */
+	label: string;
+	/** `한 번 · 01-16 10:00` or the cron in words like a monitor's. */
+	schedule: string;
+	nextAt: string | null;
+	/** The wake text's first line, masked, as a `previewLine`. */
+	summary: string;
+	/** Occurrences already fired (a cron timer keeps counting). */
+	fired: number;
 }
 
 const MONITOR_RECENT = 7;
@@ -306,6 +322,21 @@ function monitorInfos(
 	});
 }
 
+/** An install's open timers, next first (the ledger's order); `install` marks a peer's. */
+function timerInfos(handle: Database, timezone: string, iso: (ms: number) => string, install?: string): TimerInfo[] {
+	return new FollowupTimerLedger(handle).open().map((timer) => ({
+		id: install === undefined ? `#${timer.id}` : `${install} #${timer.id}`,
+		label: redact(timer.label),
+		schedule:
+			timer.cron === null
+				? `한 번 · ${timer.dueAt === null ? "-" : formatLocal(timer.dueAt, timezone).slice(5, 16)}`
+				: cronWords(timer.cron, timer.zone ?? timezone, timezone),
+		nextAt: timer.dueAt === null ? null : iso(timer.dueAt),
+		summary: previewLine(redact(timer.note).trim().split("\n")[0] ?? ""),
+		fired: timer.fired,
+	}));
+}
+
 export function readMonitorsSection(
 	handle: Database,
 	opts: {
@@ -315,9 +346,10 @@ export function readMonitorsSection(
 		now: number;
 		peers?: readonly PeerInstall[];
 	},
-): { items: MonitorInfo[]; peerErrors?: Array<{ install: string; error: string }> } {
+): { items: MonitorInfo[]; timers?: TimerInfo[]; peerErrors?: Array<{ install: string; error: string }> } {
 	const { timezone, config, iso, now, peers } = opts;
 	const listed = monitorInfos(handle, { timezone, config, iso, now });
+	const timers = timerInfos(handle, timezone, iso);
 	const peerErrors: Array<{ install: string; error: string }> = [];
 	for (const peer of peers ?? []) {
 		// A remote peer's jabbu.db is not on this host's filesystem; its monitors arrive through the ssh peer view.
@@ -331,6 +363,7 @@ export function readMonitorsSection(
 				listed.push(
 					...monitorInfos(peerDb, { timezone: peer.timezone, config: undefined, iso, now, install: peer.name }),
 				);
+				timers.push(...timerInfos(peerDb, peer.timezone, iso, peer.name));
 			} catch (error) {
 				problems.push(`db를 읽지 못함: ${message(error)}`);
 			} finally {
@@ -346,5 +379,12 @@ export function readMonitorsSection(
 			(a.next ?? Number.POSITIVE_INFINITY) - (b.next ?? Number.POSITIVE_INFINITY) ||
 			a.info.name.localeCompare(b.info.name, "ko"),
 	);
-	return { items: listed.map(({ info }) => info), ...(peerErrors.length === 0 ? {} : { peerErrors }) };
+	const nextOf = (timer: TimerInfo): number =>
+		timer.nextAt === null ? Number.POSITIVE_INFINITY : Date.parse(timer.nextAt);
+	timers.sort((a, b) => nextOf(a) - nextOf(b));
+	return {
+		items: listed.map(({ info }) => info),
+		...(timers.length === 0 ? {} : { timers }),
+		...(peerErrors.length === 0 ? {} : { peerErrors }),
+	};
 }

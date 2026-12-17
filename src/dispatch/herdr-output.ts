@@ -1,7 +1,8 @@
 /** Shapes of herdr's JSON outputs (outside-controlled data, read at one boundary). */
 
 import type { RunProcessResult } from "../omp/process-runner-types";
-import { redactThenClip } from "../redact";
+import { commandFailure } from "./command-failure";
+
 export type HerdrAgentList = {
 	result?: {
 		agents?: Array<{
@@ -91,17 +92,12 @@ export function parseHerdrError(stderr: string): { error?: { code?: unknown; mes
 	return undefined;
 }
 
-/** Why a herdr call failed, at most `max` chars: herdr's stderr `{"error":{code,message}}` as `code: message` (e.g. `agent_blocked` when the agent waits on an approval), else the raw stderr/stdout, else the exit code. A deadline-aborted run is "deadline exceeded", a caller-aborted one "aborted" — never "exit null". */
+/** Why a herdr call failed, at most `max` chars: herdr's stderr `{"error":{code,message}}` as `code: message` (e.g. `agent_blocked` when the agent waits on an approval), else {@link commandFailure}'s reading of the raw output. */
 export function herdrFailure(result: RunProcessResult, max = 160): string {
-	if (result.timedOut) return "timed out";
-	if (result.aborted === "deadline") return "deadline exceeded";
-	if (result.aborted === "caller") return "aborted";
-	const stderr = result.stderr?.trim() ?? "";
-	const error = parseHerdrError(stderr)?.error;
-	const detail =
+	const error = parseHerdrError(result.stderr?.trim() ?? "")?.error;
+	const coded =
 		typeof error?.code === "string"
 			? `${error.code}${typeof error.message === "string" ? `: ${error.message}` : ""}`
-			: stderr || result.stdout.trim() || `exit ${result.code}`;
-	// Masked before the cut, like every other output of these runs: a secret cut short no longer matches its shape.
-	return redactThenClip(detail, max);
+			: undefined;
+	return commandFailure(result, max, coded);
 }

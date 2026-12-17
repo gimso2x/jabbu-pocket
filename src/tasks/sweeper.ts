@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ChannelRegistry } from "../channel/registry";
-import { HERDR_INTERRUPT_WAIT_MS, type HerdrAgentStatusResult } from "../dispatch/omp";
+import { WORKER_INTERRUPT_WAIT_MS, type WorkerAgentStatusResult } from "../dispatch/worker-status";
 import { confidentBand } from "../lanes/land";
 import { type LastAnswer, questionOf } from "../omp/session-tail";
 import type { FreezeState } from "../ops/freeze";
@@ -102,9 +102,9 @@ export interface TaskSweepDeps extends ReworkTipDeps {
 	 */
 	remind(row: TaskRow, text: string): Promise<{ ok: boolean; error?: string; unconfirmed?: boolean }>;
 	/** What herdr says the task's agent is doing: working/blocked defer the reminder, gone posts the LOST notice. */
-	agentStatus(row: TaskRow): Promise<HerdrAgentStatusResult>;
+	agentStatus(row: TaskRow): Promise<WorkerAgentStatusResult>;
 	/** One shared `herdr agent list` per sweep (a failed batch falls back to `agentStatus` per task). */
-	agentStatuses?(rows: readonly TaskRow[]): Promise<ReadonlyMap<string, HerdrAgentStatusResult>>;
+	agentStatuses?(rows: readonly TaskRow[]): Promise<ReadonlyMap<string, WorkerAgentStatusResult>>;
 	/** The agent's screen tail (`herdr agent read`), read only for a wait notice that is about to be posted. */
 	readAgent(row: TaskRow): Promise<{ ok: boolean; output?: string; error?: string }>;
 	/**
@@ -213,7 +213,7 @@ export class TaskSweeper {
 	/** Tasks whose agent was sent a prompt in the current sweep: at most one prompt per agent per sweep. */
 	readonly #prompted = new Set<string>();
 	/** herdr status read for each task in the current sweep, shared by the reminder and the overlap prompt. */
-	readonly #sweepAgents = new Map<string, HerdrAgentStatusResult>();
+	readonly #sweepAgents = new Map<string, WorkerAgentStatusResult>();
 	/** The prose question each task's idle/done agent stopped on in the current sweep (no entry: none, or unknown). */
 	readonly #sweepQuestions = new Map<string, string>();
 	/** Tasks whose last session read failed (in memory): one `task_question_read_failed` per run of failures. */
@@ -504,7 +504,7 @@ export class TaskSweeper {
 	}
 
 	/** Herdr agy limit: reads screen tail when stopped/unknown; a limit line blocks and stops prompts (true). */
-	async #agyLimit(row: TaskRow, agent: HerdrAgentStatusResult, actions: string[]): Promise<boolean> {
+	async #agyLimit(row: TaskRow, agent: WorkerAgentStatusResult, actions: string[]): Promise<boolean> {
 		const { log } = this.#deps;
 		const status = agent.ok ? agent.status : undefined;
 		if (status === "working" || status === "blocked" || status === "gone") return false;
@@ -778,7 +778,7 @@ export class TaskSweeper {
 		now: number,
 		actions: string[],
 		judgement: TaskJudgement,
-		known?: HerdrAgentStatusResult,
+		known?: WorkerAgentStatusResult,
 	): Promise<void> {
 		const { ledger } = this.#deps;
 		const fresh = ledger.require(row.taskId);
@@ -817,7 +817,7 @@ export class TaskSweeper {
 			}
 		} else if (agent.ok) this.#waitingSince.delete(row.taskId);
 		// Paused task worker is herdr-working past interrupt grace: told once per pause.
-		if (pausedAt !== undefined && now - pausedAt > HERDR_INTERRUPT_WAIT_MS && status === "working") {
+		if (pausedAt !== undefined && now - pausedAt > WORKER_INTERRUPT_WAIT_MS && status === "working") {
 			const notice = `⚠️ 멈춘 TASK ${row.taskId}의 워커가 작업 중입니다(herdr working) — Esc가 듣지 않았을 수 있습니다. 스레드에 \`멈춰\`라고 다시 쓰거나 \`jabbu-pocket tasks pause ${row.taskId}\`로 Esc를 다시 보내세요.`;
 			await this.#notice(row, `pausework:${pausedAt}`, notice, "working-while-paused notice", actions);
 		}
@@ -1029,7 +1029,7 @@ export class TaskSweeper {
 	 * reader, no session path, a session file not written yet, nothing within the byte cap, a failed read — is no
 	 * question, and the flow stays as it was; a failed read is logged once per run of failures.
 	 */
-	async #question(row: TaskRow, agent: HerdrAgentStatusResult): Promise<string | undefined> {
+	async #question(row: TaskRow, agent: WorkerAgentStatusResult): Promise<string | undefined> {
 		const read = this.#deps.lastAnswer;
 		if (read === undefined || !agent.ok || agent.sessionPath === undefined) return undefined;
 		let answer: LastAnswer | undefined;
@@ -1052,16 +1052,16 @@ export class TaskSweeper {
 	}
 
 	/** herdr's view of the task's agent, read once per sweep. */
-	async #sweepAgent(row: TaskRow): Promise<HerdrAgentStatusResult> {
+	async #sweepAgent(row: TaskRow): Promise<WorkerAgentStatusResult> {
 		const agent = this.#sweepAgents.get(row.taskId) ?? (await this.#agentStatus(row));
 		this.#sweepAgents.set(row.taskId, agent);
 		return agent;
 	}
 
 	/** herdr's view of the task's agent; a failed or throwing lookup is logged and leaves the reminder as before. */
-	async #agentStatus(row: TaskRow): Promise<HerdrAgentStatusResult> {
+	async #agentStatus(row: TaskRow): Promise<WorkerAgentStatusResult> {
 		const result = await this.#deps.agentStatus(row).catch(
-			(error: unknown): HerdrAgentStatusResult => ({
+			(error: unknown): WorkerAgentStatusResult => ({
 				ok: false,
 				error: error instanceof Error ? error.message : String(error),
 			}),

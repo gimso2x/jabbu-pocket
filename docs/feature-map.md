@@ -43,7 +43,7 @@
 ### 화면 골격 (`src/dashboard/html.ts`)
 
 - `.topbar`: 위치 `nav.crumbs`, 상태 팝업 `.status-pop`, 모델 한도 팝업 `.limits-pop`. 전체 테스트가 돌거나 대기하면 `.heavy-pop`(🧪 칩).
-- `nav.sidenav`: `a.nav-item[data-view]`. 주 보기는 인박스·턴·흐름·승인 대기, 나머지(레인·모니터·알림·시스템)는 보조 줄. 레인이 0개면 레인 항목을, 문제 있는 모니터(연속 실패·열린 사건)가 없으면 모니터 항목을 숨긴다(그 보기를 연 동안은 보인다). 개수 `.nav-count`(경고면 `.is-warn`).
+- `nav.sidenav`: `a.nav-item[data-view]`. 주 보기는 인박스·턴·흐름·승인 대기, 나머지(레인·모니터·알림·시스템)는 보조 줄. 레인이 0개면 레인 항목을, 문제 있는 모니터(연속 실패·열린 사건)도 열린 예약도 없으면 모니터 항목을 숨긴다(그 보기를 연 동안은 보인다). 개수 `.nav-count`(경고면 `.is-warn`).
 - `main#view`: 선택한 보기 본문. 제목 줄 `.view-head`(`h1.view-title`, 개수 `.count-chip`).
 - `#search`: 제목·TASK·머신 검색. 일치하지 않는 행은 `.is-dim`으로 흐려질 뿐 사라지지 않는다.
 - `aside#detail`: 상세 패널(`?card=`·`?task=`·`?item=`·`?diff=`로 열림, 닫기 `[data-close]`/`Esc`). 탭 `#detail-tabs`(개요 `#detail-head`, 계획 `#detail-plan`, 대화 `#detail-conv`, 트레이스 `#detail-trace`), 디스코드 답하기 링크 `#detail-discord`.
@@ -60,7 +60,7 @@
 | `flow` | 흐름 | 열린 TASK가 있는 요청의 TASK 사슬. 열린 카드 제목에 진행률 막대 `.meter`와 `완료 수/전체`. 막힌(blocked) TASK가 있으면 탭 경고 |
 | `lanes` | 레인 | 레인 목록(없으면 탭 숨김) |
 | `approvals` | 승인 대기 | 열린 승인 카드, 최근 결정, 최근 자동 선택(`.list-section`) |
-| `monitors` | 모니터 | 모니터별 다음 실행·실패 연속·열린 인시던트(문제 있는 모니터가 없으면 탭 숨김) |
+| `monitors` | 모니터 | 모니터별 다음 실행·실패 연속·열린 인시던트, 아래 `예약` 칸에 열린 대화 타이머(문제 있는 모니터도 예약도 없으면 탭 숨김) |
 | `alerts` | 알림 | 열린 알림(탭 숫자는 열린 것만), 닫힌 게이트 기록 |
 | `system` | 시스템 | `section.sys-card[data-card]`: `daemon`, `discord`, `peers`, `sweep`, `ledger`, `backup`, `cost`, `resources`, `pool`, `quota`, `gates`, `monitors`, `hosts`(호스트 점검)(일부는 설정·데이터가 있을 때만이고 `hosts`는 `dashboard.opsStatus`를 설정했을 때만. herdr 호스트 상태는 `monitors` 카드). 카드 머리에 점과 정상/주의/문제 낱말, `.sys-expand`(펼치기) |
 

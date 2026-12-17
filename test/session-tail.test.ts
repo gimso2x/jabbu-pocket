@@ -21,13 +21,12 @@ import {
 	readTailJsonlRecords,
 } from "../src/dashboard/jsonl";
 import { iterJsonlRecords, readBrief, readJsonlRecords } from "../src/dashboard/trace-transcript";
+import { herdrAgentStatus, realProcessRunner } from "../src/dispatch/omp";
 import {
-	herdrAgentStatus,
 	readRemoteLastAssistant,
-	realProcessRunner,
 	SESSION_TAIL_STDOUT_CAP,
 	SESSION_TAIL_TIMEOUT_MS,
-} from "../src/dispatch/omp";
+} from "../src/dispatch/remote-session-tail";
 import type { RunProcessOptions } from "../src/omp/process-runner-types";
 import { healSessionModelFile, newestSessionFile } from "../src/omp/session-heal";
 import { LINE_GATE_MIN_BYTES, rawNeedle, skipsLine } from "../src/omp/session-line-gate";

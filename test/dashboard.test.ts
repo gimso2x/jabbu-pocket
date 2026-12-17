@@ -420,21 +420,21 @@ current: S2
 				stepsDone: 1,
 				stepsTotal: 2,
 				progress: { status: "working", updated: "2026-11-04T08:30:00+09:00", current: "S2" },
-				herdr: { ok: true, status: "working" },
+				worker: { ok: true, status: "working" },
 				link: "https://board.example.test/task/?card=p7",
 			});
 			// Not in the fake list → gone; the board root is linked when the pane is unknown.
 			expect(taskOf(snapshot, "T-20261104-02")).toMatchObject({
-				herdr: { ok: true, status: "gone" },
+				worker: { ok: true, status: "gone" },
 				link: "https://board.example.test/task/",
 			});
 			expect(taskOf(snapshot, "T-20261104-03")).toMatchObject({
-				herdr: { ok: true, status: "idle" },
+				worker: { ok: true, status: "idle" },
 				link: "https://board.example.test/task/?card=m-remote:r9",
 			});
 			const closed = taskOf(snapshot, "T-20261103-01");
 			expect(closed.open).toBe(false);
-			expect(closed.herdr).toBeUndefined();
+			expect(closed.worker).toBeUndefined();
 
 			const noBoard = await buildSnapshot(deps({ config: { ompExecutable: home.config.ompExecutable, herdr: {} } }));
 			expect(taskOf(noBoard, "T-20261104-01").link).toBeUndefined();
@@ -467,8 +467,8 @@ current: S2
 			};
 			const snapshot = await buildSnapshot(deps({ run }));
 			expect(snapshot.tasks.ok).toBe(true);
-			expect(taskOf(snapshot, "T-20261104-01").herdr).toMatchObject({ ok: false });
-			expect(taskOf(snapshot, "T-20261104-03").herdr).toEqual({ ok: true, status: "idle" });
+			expect(taskOf(snapshot, "T-20261104-01").worker).toMatchObject({ ok: false });
+			expect(taskOf(snapshot, "T-20261104-03").worker).toEqual({ ok: true, status: "idle" });
 		});
 
 		test("AC-6: a failing herdr host is only that host's ok:false; tasks and daemon stay ok", async () => {
@@ -479,7 +479,7 @@ current: S2
 			expect(hosts.remote).toMatchObject({ ok: false });
 			expect(snapshot.tasks.ok).toBe(true);
 			expect(snapshot.daemon.ok).toBe(true);
-			expect(taskOf(snapshot, "T-20261104-03").herdr?.ok).toBe(false);
+			expect(taskOf(snapshot, "T-20261104-03").worker?.ok).toBe(false);
 			if (hosts.local?.ok !== true) throw new Error("local host failed");
 			expect(hosts.local.agents.find((agent) => agent.name === "t-20261104-01")).toMatchObject({
 				taskId: "T-20261104-01",
@@ -1414,7 +1414,7 @@ describe("dashboard-task-work", () => {
 		open: true,
 		updatedAt: "2026-11-26T09:00:00+09:00",
 		acTotal: 8,
-		herdr: { ok: true, status: "working" },
+		worker: { ok: true, status: "working" },
 		...extra,
 	});
 
@@ -1483,7 +1483,7 @@ describe("dashboard-task-work", () => {
 		});
 
 		test("a closed headless TASK keeps its conversation; an idle one opens no live stream", () => {
-			const closed = renderTaskWork(task({ status: "done", open: false, herdr: { ok: true, status: "idle" } }));
+			const closed = renderTaskWork(task({ status: "done", open: false, worker: { ok: true, status: "idle" } }));
 			expect(closed).toContain(addresses(AGENT).conversation);
 			expect(closed).toContain('data-running=""');
 		});

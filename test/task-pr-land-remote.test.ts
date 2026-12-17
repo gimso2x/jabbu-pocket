@@ -135,7 +135,7 @@ describe("task-pr-land-remote", () => {
 		}
 
 		/** The fake ssh: the remote words run in a local shell (as ssh's remote shell would); herdr answers like the harness's. */
-		#herdrRun(): ProcessRunner {
+		#hostRun(): ProcessRunner {
 			return async (cmd) => {
 				if (cmd[0] !== "ssh") return { code: 0, stdout: "{}", timedOut: false };
 				expect(cmd.slice(0, 7)).toEqual(SSH_HEAD);
@@ -188,7 +188,7 @@ describe("task-pr-land-remote", () => {
 				log: createLogger({ sink: () => {}, clock: this.clock, redact }),
 				clock: this.clock,
 				taskSweepMs: 0,
-				herdrRun: this.#herdrRun(),
+				hostRun: this.#hostRun(),
 				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: this.#sessions }),
 				taskLand: (row, deps) =>
 					landTask(row, {
@@ -959,7 +959,7 @@ describe("task-pr-land-remote-recovery", () => {
 				if (death?.at === "git-before" && death.match(args)) die(death.label);
 				return defaultGit(args);
 			};
-			const herdrRun: ProcessRunner = async (cmd) => {
+			const hostRun: ProcessRunner = async (cmd) => {
 				if (cmd[0] !== "ssh") return { code: 0, stdout: "{}", timedOut: false };
 				const words = cmd.slice(7).map(unquote);
 				if (words[0] === "herdr") {
@@ -998,7 +998,7 @@ describe("task-pr-land-remote-recovery", () => {
 				log: createLogger({ sink: () => undefined, clock, redact }),
 				taskSweepMs: 0,
 				gateSweepMs: 0,
-				herdrRun,
+				hostRun,
 				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 				// The re-judgement is counted: a recovery must never run it.
 				taskLand: (row, deps) =>

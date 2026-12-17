@@ -48,7 +48,7 @@ describe("dashboard-stale", () => {
 	const HOUR = 3_600_000;
 
 	const card = cardMaker(NOW - 5 * 60_000, "w3");
-	const task = taskMaker({ herdr: { ok: true, status: "idle" } });
+	const task = taskMaker({ worker: { ok: true, status: "idle" } });
 	const snapshotOf = (tasks: DashboardSnapshot["tasks"] = { ok: true, items: [] }): DashboardSnapshot =>
 		offSnapshot({ tasks });
 	const boardOf = (cards: BoardCard[]): BoardView => boardViewOf(NOW, cards);

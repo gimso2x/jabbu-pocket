@@ -917,3 +917,57 @@ describe("dashboard monitor checkError", () => {
 		expect(sysHtml).toContain("· 인시던트 2");
 	});
 });
+
+describe("dashboard owner-thread timers", () => {
+	const timer = (row: Record<string, string | number | null>) => ({
+		origin: "discord/ch/1",
+		thread_ref: "1:2",
+		armed_at: NOW - HOUR,
+		expires_at: NOW + 40 * 24 * HOUR,
+		set_at: NOW - HOUR,
+		...row,
+	});
+
+	test("open timers list next first in the monitors view, masked; closed timers and wait rows stay out", async () => {
+		insert("followups", [
+			timer({
+				label: "도메인 등록",
+				note: `쿠폰 확인 ${TOKEN}\n둘째 줄`,
+				cron: "0 10 16 1 *",
+				zone: "Asia/Seoul",
+				due_at: Date.parse("2027-01-16T01:00:00Z"),
+				fired: 1,
+			}),
+			timer({ label: "빌드 확인", note: "빌드 끝났나 본다", due_at: NOW + 30 * MINUTE }),
+			timer({ label: "닫힌 예약", note: "x", due_at: NOW + HOUR, closed_at: NOW - MINUTE, close_reason: "disarmed" }),
+			// A turn wait mark (no set_at) is not a timer.
+			{ origin: "discord/ch/1", thread_ref: "1:3", label: "대기 표시", armed_at: NOW, expires_at: NOW + HOUR },
+		]);
+		const { snapshot, json } = await monitorsOf();
+		if (!snapshot.monitors.ok) throw new Error("monitors");
+		expect(snapshot.monitors.timers).toEqual([
+			{
+				id: "#2",
+				label: "빌드 확인",
+				schedule: "한 번 · 11-06 01:30",
+				nextAt: localIso(NOW + 30 * MINUTE, "Asia/Seoul"),
+				summary: "빌드 끝났나 본다",
+				fired: 0,
+			},
+			expect.objectContaining({ id: "#1", label: "도메인 등록", schedule: "cron 0 10 16 1 *", fired: 1 }),
+		]);
+		expect(json).not.toContain(TOKEN);
+		expect(json).not.toContain("둘째 줄");
+
+		const html = monitorsHtml(snapshot);
+		expect(textOf(html.slice(html.indexOf('data-row="timer:#2"')))).toContain("#2 빌드 확인");
+		expect(html.indexOf('data-row="timer:#2"')).toBeLessThan(html.indexOf('data-row="timer:#1"'));
+		expect(textOf(html)).toContain("다음 01-16 10:00");
+		expect(textOf(html)).toContain("1회 울림");
+		expect(html).not.toContain("닫힌 예약");
+		// No monitor needs attention, yet the tab stays in the nav while a timer is open.
+		const inbox = renderDashboardMain(snapshot, undefined, NOW, {});
+		expect(inbox).toMatch(/data-view="monitors"[^>]*><span>모니터<\/span><span class="nav-count">2</);
+		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "monitors", q: "도메인" })).not.toContain("timer:#2");
+	});
+});

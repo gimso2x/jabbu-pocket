@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { remoteSshArgv } from "../src/core/remote-shell";
 import { herdrFailure } from "../src/dispatch/herdr-output";
 import {
 	dispatchEnv,
@@ -14,7 +15,6 @@ import {
 	herdrPromptExisting,
 	herdrReadAgent,
 	herdrRemoteStart,
-	herdrSshArgv,
 	herdrStartAgent,
 	realProcessRunner,
 	remoteShellQuote,
@@ -612,7 +612,7 @@ describe("remote dispatch (host qualifier)", () => {
 			"~",
 			"~/x",
 		];
-		const argv = herdrSshArgv("host", "herdr", args);
+		const argv = remoteSshArgv("host", "herdr", args);
 		const remoteWords = argv.slice(argv.indexOf("--") + 2);
 		// ssh joins the remote argv with spaces and hands the line to the login shell.
 		const proc = Bun.spawnSync(["sh", "-c", `printf '%s\\0' ${remoteWords.join(" ")}`], {
@@ -628,9 +628,9 @@ describe("remote dispatch (host qualifier)", () => {
 		expect(got).toEqual(want);
 	});
 
-	test("remoteShellQuote escapes single quotes; herdrSshArgv leaves only a bare --cwd ~ unquoted", () => {
+	test("remoteShellQuote escapes single quotes; remoteSshArgv leaves only a bare --cwd ~ unquoted", () => {
 		expect(remoteShellQuote("it's")).toBe("'it'\\''s'");
-		expect(herdrSshArgv("wsl", "herdr", ["x", "--cwd", "~", "--cwd", "~/x"]).slice(7)).toEqual([
+		expect(remoteSshArgv("wsl", "herdr", ["x", "--cwd", "~", "--cwd", "~/x"]).slice(7)).toEqual([
 			"'herdr'",
 			"'x'",
 			"'--cwd'",
@@ -638,7 +638,7 @@ describe("remote dispatch (host qualifier)", () => {
 			"'--cwd'",
 			"'~/x'",
 		]);
-		expect(herdrSshArgv("wsl", "herdr", ["~"]).slice(7)).toEqual(["'herdr'", "'~'"]);
+		expect(remoteSshArgv("wsl", "herdr", ["~"]).slice(7)).toEqual(["'herdr'", "'~'"]);
 	});
 });
 
@@ -1300,7 +1300,7 @@ describe("herdrAgentStatus", () => {
 		}
 	});
 
-	test("with sshTarget the list runs as the herdrSshArgv ssh command", async () => {
+	test("with sshTarget the list runs as the remoteSshArgv ssh command", async () => {
 		const seen: string[][] = [];
 		const result = await herdrAgentStatus("t-1", {
 			sshTarget: "wsl",
@@ -1311,7 +1311,7 @@ describe("herdrAgentStatus", () => {
 			},
 		});
 		expect(result).toEqual({ ok: true, status: "blocked" });
-		expect(seen).toEqual([herdrSshArgv("wsl", "/home/dev/.local/bin/herdr", ["agent", "list"])]);
+		expect(seen).toEqual([remoteSshArgv("wsl", "/home/dev/.local/bin/herdr", ["agent", "list"])]);
 		expect(seen[0]?.slice(0, 7)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "wsl"]);
 	});
 });
@@ -1347,8 +1347,8 @@ describe("herdrCloseTaskAgent", () => {
 		const options = { sshTarget: "wsl", herdrBin: "/home/dev/.local/bin/herdr", run };
 		expect(await herdrCloseTaskAgent("t-1", options)).toEqual({ ok: true });
 		expect(seen).toEqual([
-			herdrSshArgv("wsl", "/home/dev/.local/bin/herdr", ["agent", "list"]),
-			herdrSshArgv("wsl", "/home/dev/.local/bin/herdr", ["tab", "close", "w1:t2"]),
+			remoteSshArgv("wsl", "/home/dev/.local/bin/herdr", ["agent", "list"]),
+			remoteSshArgv("wsl", "/home/dev/.local/bin/herdr", ["tab", "close", "w1:t2"]),
 		]);
 	});
 
@@ -1720,7 +1720,7 @@ describe("herdr prompts kept for the dashboard (herdr_prompts)", () => {
 			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 			tasks,
 			run,
-			recordPrompt: (input) => store.recordHerdrPrompt(input),
+			recordPrompt: (input) => store.recordWorkerPrompt(input),
 		});
 		const rows = () => {
 			const db = new Database(path, { readonly: true });
@@ -1804,9 +1804,9 @@ describe("herdr prompts kept for the dashboard (herdr_prompts)", () => {
 			redact: (text) => text,
 		});
 		for (let index = 1; index <= 21; index += 1) {
-			store.recordHerdrPrompt({ host: null, agent: "a", kind: "followup", text: `지시 ${index}`, originKey: null });
+			store.recordWorkerPrompt({ host: null, agent: "a", kind: "followup", text: `지시 ${index}`, originKey: null });
 		}
-		store.recordHerdrPrompt({ host: null, agent: "b", kind: "start", text: "b 시작", originKey: null });
+		store.recordWorkerPrompt({ host: null, agent: "b", kind: "start", text: "b 시작", originKey: null });
 		const db = new Database(join(dir, "jabbu.db"), { readonly: true });
 		const previews = (agent: string) =>
 			(
@@ -1818,7 +1818,7 @@ describe("herdr prompts kept for the dashboard (herdr_prompts)", () => {
 		expect(previews("a")[0]).toBe("지시 2");
 		expect(previews("b")).toEqual(["b 시작"]);
 		now += 31 * 24 * 60 * 60_000;
-		store.recordHerdrPrompt({ host: null, agent: "c", kind: "start", text: "c 시작", originKey: null });
+		store.recordWorkerPrompt({ host: null, agent: "c", kind: "start", text: "c 시작", originKey: null });
 		expect([previews("a"), previews("b"), previews("c")]).toEqual([[], [], ["c 시작"]]);
 		db.close();
 		store.close();

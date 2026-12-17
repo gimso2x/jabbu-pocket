@@ -1,11 +1,11 @@
 import { type PersonaFiles, roleSoulPrompt } from "../safety/prompt-files";
-import type { HerdrPromptInput } from "../store/db-rows";
+import type { WorkerPromptInput } from "../store/db-rows";
 import type { TaskChatLog } from "./notify";
 
-/** Keeps a prompt herdr took; a failed write is only logged, the dispatch result stays as it is. */
+/** Keeps a prompt a worker took; a failed write is only logged, the dispatch result stays as it is. */
 export function notePrompt(
-	deps: { recordPrompt?: (input: HerdrPromptInput) => void; log: TaskChatLog },
-	input: HerdrPromptInput,
+	deps: { recordPrompt?: (input: WorkerPromptInput) => void; log: TaskChatLog },
+	input: WorkerPromptInput,
 ): void {
 	if (deps.recordPrompt === undefined) return;
 	try {
@@ -21,9 +21,9 @@ export function notePrompt(
  * ~3.9 KB header puts the instruction last) would show boilerplate instead of the instruction (#1451's gap).
  */
 export function noteInstruction(
-	deps: { recordPrompt?: (input: HerdrPromptInput) => void; log: TaskChatLog; originKey: string },
+	deps: { recordPrompt?: (input: WorkerPromptInput) => void; log: TaskChatLog; originKey: string },
 	row: { host: string | null; agent: string },
-	kind: HerdrPromptInput["kind"],
+	kind: WorkerPromptInput["kind"],
 	instruction: string | undefined,
 	prompt: string,
 ): void {

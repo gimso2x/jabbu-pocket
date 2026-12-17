@@ -332,6 +332,7 @@ function findWorkers(
 ): { workers: Worker[]; skippedLanes: number } {
 	const { from, to } = window;
 	const workers: Worker[] = [];
+	// `herdr_prompts` is a historical table name (D15): it holds the prompts of every worker runtime.
 	const startPreview = db.query<{ preview: string }, [string, string, number]>(
 		"SELECT preview FROM herdr_prompts WHERE origin_key = ? AND agent = ? AND kind = 'start' AND at >= ? ORDER BY at LIMIT 1",
 	);

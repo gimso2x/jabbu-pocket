@@ -25,7 +25,7 @@ import {
 import { renderHerdrAgentsBlock, renderHostChecksCard } from "./ops-views";
 import * as p0 from "./p0-renderers";
 import type { DashboardSnapshot } from "./snapshot";
-import type { MonitorInfo } from "./snapshot-monitors";
+import type { MonitorInfo, TimerInfo } from "./snapshot-monitors";
 import { alertText, esc, MONITOR_STAGES, monitorTook } from "./text";
 import { type Turn, type TurnGroup, turnOf } from "./turn";
 import { renderFlowCards, renderNavExtras, renderStatusPop, renderSysStrip } from "./ux-renderers";
@@ -690,10 +690,28 @@ export function renderDashboardMain(
 							...group.map(monitorRow),
 						];
 			});
+			const timers = (monitors.timers ?? []).filter((timer) =>
+				hit(timer.id, timer.label, timer.summary, timer.schedule),
+			);
+			const timerRow = (timer: TimerInfo): string => {
+				const next = timer.nextAt === null ? "-" : timer.nextAt.slice(5, 16).replace("T", " ");
+				return `<div class="row mon-row" data-row="timer:${esc(timer.id)}"><div class="mon-when"><span class="mon-time">${esc(
+					timer.nextAt?.slice(0, 10) === today ? next.slice(6) : next.slice(0, 5),
+				)}</span><span class="mon-sched">${esc(timer.schedule)}</span></div><div class="row-main"><p class="row-title">${esc(
+					`${timer.id} ${timer.label}`,
+				)}</p><p class="row-sub">${esc(timer.summary)}</p></div><div class="mon-side"><span class="mon-last">다음 ${esc(next)}</span>${
+					timer.fired > 0 ? `<span class="mon-last">${timer.fired}회 울림</span>` : ""
+				}</div></div>`;
+			};
+			if (timers.length > 0)
+				rows.push(
+					`<h3 class="mon-group">예약 <span class="count-chip">${timers.length}</span></h3>`,
+					...timers.map(timerRow),
+				);
 			return listOf(
 				"모니터",
 				rows,
-				monitors.items.length,
+				monitors.items.length + (monitors.timers?.length ?? 0),
 				"켜진 모니터가 없어요",
 				"jabbu-pocket monitors add로 등록한 정기·조건 모니터가 여기에 표시돼요.",
 				lead,
@@ -1035,7 +1053,10 @@ export function renderDashboardMain(
 		],
 		lanes: [count(s.lanes), !s.lanes.ok],
 		approvals: [count(s.approvals), warnOf(s.approvals, count(s.approvals) > 0)],
-		monitors: [count(s.monitors), warnOf(s.monitors, s.monitors.ok && s.monitors.items.some(isMonitorTroubled))],
+		monitors: [
+			count(s.monitors) + (s.monitors.ok ? (s.monitors.timers?.length ?? 0) : 0),
+			warnOf(s.monitors, s.monitors.ok && s.monitors.items.some(isMonitorTroubled)),
+		],
 		// Only open alerts count; closed-gate records stay in the tab's list without a number on the tab.
 		alerts: [openAlerts, openAlerts > 0 || !s.alerts.ok],
 		system: [
@@ -1054,7 +1075,11 @@ export function renderDashboardMain(
 	const primary = new Set(["inbox", "turns", "flow", "approvals"]);
 	const hideNav = (id: string): boolean =>
 		(id === "lanes" && view !== "lanes" && s.lanes.ok && s.lanes.items.length === 0) ||
-		(id === "monitors" && view !== "monitors" && s.monitors.ok && !s.monitors.items.some(isMonitorTroubled));
+		(id === "monitors" &&
+			view !== "monitors" &&
+			s.monitors.ok &&
+			!s.monitors.items.some(isMonitorTroubled) &&
+			s.monitors.timers === undefined);
 	const navOf = (want: boolean) =>
 		VIEWS.filter(([id]) => primary.has(id) === want && !hideNav(id))
 			.map(navItem)

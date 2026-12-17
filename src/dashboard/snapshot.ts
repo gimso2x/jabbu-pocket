@@ -69,7 +69,7 @@ import {
 	localSays,
 } from "./snapshot-herdr";
 import { JOB_LIMIT, type JobInfo, jobAllowedRoots, readJobs } from "./snapshot-jobs";
-import { type MonitorInfo, readMonitorsSection } from "./snapshot-monitors";
+import { type MonitorInfo, readMonitorsSection, type TimerInfo } from "./snapshot-monitors";
 import { readUnitJobs } from "./snapshot-unit-jobs";
 import { sharedTaskEvalMemo } from "./task-eval-memo";
 import { withoutTaskThreads } from "./task-work-client";
@@ -77,7 +77,7 @@ import { taskTurnFields } from "./turn";
 import { buildTurnsSection, type PeerTurnError, type ThreadInfo, type TurnInfo } from "./turn-board";
 import { readUsageLimits, type UsageLimitsInfo } from "./usage-limits";
 import { withAgyBlockedOverlay } from "./usage-limits-agy";
-import type { FlowChainInfo, HerdrState, LaneInfo, TaskInfo } from "./work-types";
+import type { FlowChainInfo, LaneInfo, TaskInfo, WorkerState } from "./work-types";
 
 const IPC_TIMEOUT_MS = 10_000;
 const TASK_EVAL_TIMEOUT_MS = 15_000;
@@ -173,8 +173,12 @@ export interface DashboardSnapshot {
 	approvals: Section<{ items: ApprovalInfo[]; recent: ApprovalDecision[]; stats: ApprovalStats }>;
 	/** The `ask` questions the deadline answered; optional so hand-made snapshots still type. */
 	autoChoices?: Section<AutoChoices>;
-	/** `peerErrors`: one line per peer install whose monitors could not be read in full; absent without any. */
-	monitors: Section<{ items: MonitorInfo[]; peerErrors?: Array<{ install: string; error: string }> }>;
+	/** `timers`: open owner-thread timers, next first; `peerErrors`: one line per peer install whose monitors could not be read in full; both absent without any. */
+	monitors: Section<{
+		items: MonitorInfo[];
+		timers?: TimerInfo[];
+		peerErrors?: Array<{ install: string; error: string }>;
+	}>;
 	alerts: Section<{ items: AlertInfo[] }>;
 	/** Every health gate, as `jabbu-pocket gates` lists them. */
 	gates: Section<{ items: Gate[] }>;
@@ -430,7 +434,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			readEditOverlaps({ db, now, peers: deps.peers ?? [], threads: t.ok ? t.threads : [], listing: listingOf }),
 		);
 
-		const herdrStateOf = async (row: TaskRow): Promise<HerdrState> => {
+		const workerStateOf = async (row: TaskRow): Promise<WorkerState> => {
 			if (row.runtime === "headless") return { ok: true, status: headlessStatusFromLedger(needDb(), row) };
 			if (row.runtime === "ssh-omp") return sshOmpAgentStatus(config?.dispatchHosts, row, run);
 			if (config?.herdr === undefined) return { ok: false, error: "herdr is not configured" };
@@ -457,14 +461,14 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 
 		const describeOpen = async ({ row, broken }: ReadTask): Promise<TaskInfo> => {
 			const info: TaskInfo = { ...baseTask({ row, broken }, timezone), ...durationOf(row) };
-			const [evaluation, herdr, link] = await Promise.all([
+			const [evaluation, worker, link] = await Promise.all([
 				withTimeout(
 					(async () => sharedTaskEvalMemo.evaluate(row, deps.hostOps(row.host)))(),
 					TASK_EVAL_TIMEOUT_MS,
 					`${row.taskId} evaluation`,
 				).catch((error: unknown) => ({ ok: false as const, error: message(error) })),
-				// One row's herdr failure shows as that row's herdr error, never as a missing tasks section.
-				herdrStateOf(row).catch((error: unknown): HerdrState => ({ ok: false, error: message(error) })),
+				// One row's worker failure shows as that row's worker error, never as a missing tasks section.
+				workerStateOf(row).catch((error: unknown): WorkerState => ({ ok: false, error: message(error) })),
 				linkOf(row),
 			]);
 			if (evaluation.ok) {
@@ -481,7 +485,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 				info.acceptance = j.acceptance.map((item) => ({ ...item, text: redact(item.text) }));
 				info.steps = j.steps.map((step) => ({ ...step, text: redact(step.text) }));
 			} else info.error = [info.error ?? [], message(evaluation.error)].flat().join(" · ");
-			info.herdr = herdr.ok ? herdr : { ok: false, error: message(herdr.error) };
+			info.worker = worker.ok ? worker : { ok: false, error: message(worker.error) };
 			if (link !== undefined) info.link = link;
 			info.overlap = (await editOverlaps).overlaps?.hints[`task:${row.taskId}`];
 			return Object.assign(info, taskTurnFields(row, evaluation.ok ? evaluation.judgement : undefined));
@@ -668,6 +672,7 @@ export function readBoardPrompts(homeDir: string): BoardPromptRef[] {
 	const dbPath = join(homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) return [];
 	const db = readDb(dbPath);
+	// `herdr_prompts` is a historical table name (D15): it holds the prompts of every worker runtime.
 	const table = rows<{ n: number }>(
 		db,
 		"SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'herdr_prompts'",

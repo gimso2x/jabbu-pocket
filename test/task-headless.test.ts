@@ -142,7 +142,7 @@ describe("task-headless-daemon", () => {
 			let skew = 0;
 			const clock = { now: () => Date.now() + skew };
 			const daemon = testDaemon({
-				herdrRun: async (cmd) => {
+				hostRun: async (cmd) => {
 					herdrCalls.push(cmd);
 					throw new Error(`herdr must not run: ${cmd.join(" ")}`);
 				},

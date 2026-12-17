@@ -4,8 +4,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
 import type { Daemon } from "../src/daemon/daemon";
-import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
-import { HERDR_INTERRUPT_WAIT_MS, herdrInterruptAgent } from "../src/dispatch/omp";
+import { SWEEP_WORKER_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
+import { herdrInterruptAgent } from "../src/dispatch/omp";
+import { WORKER_INTERRUPT_WAIT_MS } from "../src/dispatch/worker-status";
 import { createLogger } from "../src/log";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
@@ -1196,7 +1197,7 @@ describe("WORKING-WHILE-PAUSED (AC-4)", () => {
 		r.ledger.pauseTask(r.row.taskId);
 		const warnings = () => sweepsOf(r, "멈춘 TASK");
 		// The pause's own Esc may still be waiting for the agent: no warning yet.
-		r.clock.ms += HERDR_INTERRUPT_WAIT_MS;
+		r.clock.ms += WORKER_INTERRUPT_WAIT_MS;
 		await r.sweeper.sweep();
 		expect(warnings()).toHaveLength(0);
 		r.clock.ms += 1;
@@ -1349,7 +1350,7 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
 			config: { ...home.config, herdr: {} },
-			herdrRun: async (cmd, opts) => {
+			hostRun: async (cmd, opts) => {
 				herdrCalls.push(cmd);
 				herdrTimeouts.push(opts?.timeoutMs);
 				if (cmd[1] === "agent" && cmd[2] === "list") {
@@ -1453,7 +1454,7 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 		// The pause's Esc/wait/re-read all carry the lifecycle bound, not herdrRun's 120 s default.
 		expect(sentKeys()).toHaveLength(1);
 		expect(herdrTimeouts.length).toBeGreaterThan(0);
-		expect(herdrTimeouts.every((timeoutMs) => timeoutMs === SWEEP_HERDR_TIMEOUT_MS)).toBe(true);
+		expect(herdrTimeouts.every((timeoutMs) => timeoutMs === SWEEP_WORKER_TIMEOUT_MS)).toBe(true);
 	});
 
 	test("`jabbu-pocket tasks pause|resume <id>` does the same through the daemon", async () => {

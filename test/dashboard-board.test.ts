@@ -611,7 +611,7 @@ describe("dashboard-board", () => {
 				redact: (text) => text,
 			});
 			const record = (host: string | null, agent: string, kind: "start" | "followup" | "remind", text: string) => {
-				store.recordHerdrPrompt({ host, agent, kind, text, originKey: null });
+				store.recordWorkerPrompt({ host, agent, kind, text, originKey: null });
 				now += 60_000;
 			};
 			record(null, "t-20261104-07", "start", "첫 지시");

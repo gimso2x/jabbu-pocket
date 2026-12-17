@@ -30,7 +30,7 @@ interface LandOptions {
 	/** Test seam for the local core landing (`landTask`); the remote fast-forward one has none. */
 	taskLand?: (row: TaskRow, deps: TaskLandDeps) => Promise<TaskLandResult>;
 	config: Pick<JabbuConfig, "dispatchHosts" | "recordsRepo">;
-	herdrRun?: ProcessRunner | undefined;
+	hostRun?: ProcessRunner | undefined;
 	prLand?: { tools?: PrTools; seams?: { address?: ((ssh: string, repo: string) => string) | undefined } };
 }
 
@@ -48,7 +48,7 @@ export async function landTaskFor(
 		return (options.taskLand ?? landTask)(row, deps);
 	const env: RemoteLandEnv = {
 		config: options.config,
-		run: options.herdrRun,
+		run: options.hostRun,
 		tools: options.prLand?.tools ?? defaultPrTools,
 		git: deps.git ?? defaultGit,
 		address: options.prLand?.seams?.address,

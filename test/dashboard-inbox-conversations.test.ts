@@ -48,7 +48,7 @@ describe("dashboard-inbox-conversations", () => {
 	const task = taskMaker({
 		updatedAt: "2026-12-04T10:00:00+09:00",
 		acTotal: 1,
-		herdr: { ok: true, status: "working" },
+		worker: { ok: true, status: "working" },
 		progress: { status: "working", updated: "2026-12-04T10:00:00+09:00", current: "S1", blockedReason: "" },
 	})("T-20261204-01", { title: "a task", agent: "t", branch: "task/x" });
 
