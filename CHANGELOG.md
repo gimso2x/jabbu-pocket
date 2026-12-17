@@ -4,7 +4,9 @@
 
 ## Unreleased
 
-- 운영: 설치된 systemd 유닛이 `packaging/` 템플릿과 다르면 `doctor`가 유닛마다 `warn units` 줄(비교·교체 명령 포함)을 내고, `apply`가 영수증(`doctor.units`)·`verify` 단계·결과 알림에 그 이름을 붙입니다. 템플릿 수정(예: `OOMPolicy=continue`)이 운영 유닛에 조용히 빠지는 일을 막습니다. 경고라서 `head.last-good` 기록은 그대로입니다.
+## 0.2.29 — 2026-12-17
+
+- 운영(#1951): 설치된 systemd 유닛이 `packaging/` 템플릿과 다르면 `doctor`가 유닛마다 `warn units` 줄(비교·교체 명령 포함)을 내고, `apply`가 영수증(`doctor.units`)·`verify` 단계·결과 알림에 그 이름을 붙입니다. 템플릿 수정(예: `OOMPolicy=continue`)이 운영 유닛에 조용히 빠지는 일을 막습니다. 경고라서 `head.last-good` 기록은 그대로입니다.
 
 ## 0.2.28 — 2026-12-17
 
