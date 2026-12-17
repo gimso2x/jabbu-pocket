@@ -44,9 +44,7 @@ describe("PrLandHost.settle waiting (r39 B-F2)", () => {
 				return lane;
 			},
 		} as unknown as PrLandCtx;
-		const host = new PrLandHost(ctx);
-		const text = await host.settle(lane, { kind: "waiting" }, false);
-		expect(text).toContain("CI를 기다리는");
+		expect(await new PrLandHost(ctx).settle(lane, { kind: "waiting" }, false)).toContain("CI를 기다리는");
 		expect(patches).toHaveLength(1);
 		const patch = patches[0];
 		if (patch === undefined) throw new Error("no patch recorded");
@@ -55,6 +53,11 @@ describe("PrLandHost.settle waiting (r39 B-F2)", () => {
 		expect(patch.prLand).toMatchObject({ ...saved, lastPolledAt: 10 });
 	});
 });
+
+const tick = async () => {
+	await Promise.resolve();
+	await Promise.resolve();
+};
 
 /** A gate that stays shut until `release()` is called. */
 function gate(): { closed: Promise<void>; release: () => void } {
@@ -78,8 +81,7 @@ describe("runPrLandSerialized (r55 F2)", () => {
 			order.push("b-start");
 		});
 		// Let the queued work settle: `a` started, `b` is still queued behind it.
-		await Promise.resolve();
-		await Promise.resolve();
+		await tick();
 		expect(order).toEqual(["a-start"]);
 		first.release();
 		await Promise.all([a, b]);
@@ -98,8 +100,7 @@ describe("runPrLandSerialized (r55 F2)", () => {
 			order.push("b-start");
 			await second.closed;
 		});
-		await Promise.resolve();
-		await Promise.resolve();
+		await tick();
 		expect(order).toEqual(["a-start", "b-start"]);
 		first.release();
 		second.release();
@@ -147,8 +148,7 @@ describe("pr-land-remerge", () => {
 
 	/** The landing went back to the worker with the gate's own "base ahead" rework, the branch left at `tip`. */
 	async function expectAheadRework(row: TaskRow, tip: string): Promise<void> {
-		const outcome = await w.daemon.autoLand(row);
-		expect(outcome).toMatchObject({ state: "rework", reason: expect.stringContaining(AHEAD) });
+		expect(await w.daemon.autoLand(row)).toMatchObject({ state: "rework", reason: expect.stringContaining(AHEAD) });
 		expect(w.row(row.taskId).status).toBe("working");
 		expect(w.record(row.taskId)).toMatchObject({ state: "rework" });
 		expect(tipOf(row)).toBe(tip);
@@ -157,75 +157,68 @@ describe("pr-land-remerge", () => {
 		expect(remerged()).toHaveLength(0);
 	}
 
-	describe("재merge: 겹치지 않는 기준 이동 + 필수 검사 있음", () => {
-		test("rework 없이 PR이 열리고 land_json.sha·push한 커밋이 재merge한 새 tip이다", async () => {
-			w = await TaskPrWorld.start({ requiredChecks: ["ci"] });
-			const { row, sha } = w.seed();
-			const judge = moveDuringJudge(["b.txt"]);
-			const outcome = await w.daemon.autoLand(row);
-			expect(outcome).toMatchObject({ state: "pr-open" });
-			const tip = tipOf(row);
-			expect(tip).not.toBe(sha);
-			expect(git(row.worktree, "rev-parse", "HEAD^1")).toBe(sha);
-			expect(git(row.worktree, "rev-parse", "HEAD^2")).toBe(judge.moved() ?? "");
-			expect(w.judgeCalls).toHaveLength(1);
-			expect(merges()).toHaveLength(1);
-			const record = w.record(row.taskId);
-			expect(record).toMatchObject({ state: "active", sha: tip, prLand: { pushedSha: tip } });
-			expect(w.row(row.taskId).status).toBe("review");
-			expect(git(w.bare, "rev-parse", `refs/heads/${row.branch}`)).toBe(tip);
-			expect(remerged()).toHaveLength(1);
-			expect(remerged()[0]).toContain(`from=${sha}`);
-			expect(remerged()[0]).toContain(`to=${tip}`);
-			expect(remerged()[0]).toContain("rounds=1");
-		});
+	test("rework 없이 PR이 열리고 land_json.sha·push한 커밋이 재merge한 새 tip이다", async () => {
+		w = await TaskPrWorld.start({ requiredChecks: ["ci"] });
+		const { row, sha } = w.seed();
+		const judge = moveDuringJudge(["b.txt"]);
+		expect(await w.daemon.autoLand(row)).toMatchObject({ state: "pr-open" });
+		const tip = tipOf(row);
+		expect(tip).not.toBe(sha);
+		expect(git(row.worktree, "rev-parse", "HEAD^1")).toBe(sha);
+		expect(git(row.worktree, "rev-parse", "HEAD^2")).toBe(judge.moved() ?? "");
+		expect(w.judgeCalls).toHaveLength(1);
+		expect(merges()).toHaveLength(1);
+		expect(w.record(row.taskId)).toMatchObject({ state: "active", sha: tip, prLand: { pushedSha: tip } });
+		expect(w.row(row.taskId).status).toBe("review");
+		expect(git(w.bare, "rev-parse", `refs/heads/${row.branch}`)).toBe(tip);
+		expect(remerged()).toHaveLength(1);
+		expect(remerged()[0]).toContain(`from=${sha}`);
+		expect(remerged()[0]).toContain(`to=${tip}`);
+		expect(remerged()[0]).toContain("rounds=1");
 	});
 
-	describe("재merge 안 함: 지금과 같은 rework", () => {
-		test("기준이 task 파일을 바꿨으면(겹침) merge 없이 rework", async () => {
-			w = await TaskPrWorld.start({ requiredChecks: ["ci"] });
-			const { row, sha } = w.seed();
-			moveDuringJudge(["a.txt"], "base a\n");
-			await expectAheadRework(row, sha);
-			expect(merges()).toHaveLength(0);
-		});
+	test("기준이 task 파일을 바꿨으면(겹침) merge 없이 rework", async () => {
+		w = await TaskPrWorld.start({ requiredChecks: ["ci"] });
+		const { row, sha } = w.seed();
+		moveDuringJudge(["a.txt"], "base a\n");
+		await expectAheadRework(row, sha);
+		expect(merges()).toHaveLength(0);
+	});
 
-		test("merge 충돌이면 abort 뒤 rework, 워크트리는 merge 전 끝 그대로", async () => {
-			w = await TaskPrWorld.start({ requiredChecks: ["ci"] });
-			// A file/directory conflict: the names differ (`d` vs `d/f.txt`), the merge still cannot be made.
-			const { row, sha } = w.seed({ commits: (wt) => w.commit(wt, ["d/f.txt"]) });
-			moveDuringJudge(["d"]);
-			await expectAheadRework(row, sha);
-			expect(merges()).toHaveLength(1);
-			expect(git(row.worktree, "rev-parse", "HEAD")).toBe(sha);
-			expect(existsSync(join(git(row.worktree, "rev-parse", "--absolute-git-dir"), "MERGE_HEAD"))).toBe(false);
-		});
+	test("merge 충돌이면 abort 뒤 rework, 워크트리는 merge 전 끝 그대로", async () => {
+		w = await TaskPrWorld.start({ requiredChecks: ["ci"] });
+		// A file/directory conflict: the names differ (`d` vs `d/f.txt`), the merge still cannot be made.
+		const { row, sha } = w.seed({ commits: (wt) => w.commit(wt, ["d/f.txt"]) });
+		moveDuringJudge(["d"]);
+		await expectAheadRework(row, sha);
+		expect(merges()).toHaveLength(1);
+		expect(git(row.worktree, "rev-parse", "HEAD")).toBe(sha);
+		expect(existsSync(join(git(row.worktree, "rev-parse", "--absolute-git-dir"), "MERGE_HEAD"))).toBe(false);
+	});
 
-		test("필수 검사가 없는 저장소는 merge 없이 rework", async () => {
-			w = await TaskPrWorld.start();
-			const { row, sha } = w.seed();
-			moveDuringJudge(["b.txt"]);
-			await expectAheadRework(row, sha);
-			expect(merges()).toHaveLength(0);
-		});
+	test("필수 검사가 없는 저장소는 merge 없이 rework", async () => {
+		w = await TaskPrWorld.start();
+		const { row, sha } = w.seed();
+		moveDuringJudge(["b.txt"]);
+		await expectAheadRework(row, sha);
+		expect(merges()).toHaveLength(0);
+	});
 
-		test("재merge 2회 뒤에도 기준이 또 앞서면 rework(전체 재판정은 다시 돌지 않는다)", async () => {
-			w = await TaskPrWorld.start({ requiredChecks: ["ci"] });
-			const { row } = w.seed();
-			moveDuringJudge(["b0.txt"]);
-			let round = 0;
-			// Every core merge is followed by yet another commit on the remote base branch.
-			w.beforeGit = (argv) => {
-				if (argv.includes("merge") && argv.includes("--no-edit")) w.moveBaseAhead([`b${++round}.txt`]);
-			};
-			const outcome = await w.daemon.autoLand(row);
-			expect(outcome).toMatchObject({ state: "rework", reason: expect.stringContaining(AHEAD) });
-			expect(merges()).toHaveLength(2);
-			expect(w.judgeCalls).toHaveLength(1);
-			expect(w.fake.callsOf("git", "push")).toHaveLength(0);
-			expect(w.row(row.taskId).status).toBe("working");
-			expect(git(row.worktree, "status", "--porcelain")).toBe("");
-		});
+	test("재merge 2회 뒤에도 기준이 또 앞서면 rework(전체 재판정은 다시 돌지 않는다)", async () => {
+		w = await TaskPrWorld.start({ requiredChecks: ["ci"] });
+		const { row } = w.seed();
+		moveDuringJudge(["b0.txt"]);
+		let round = 0;
+		// Every core merge is followed by yet another commit on the remote base branch.
+		w.beforeGit = (argv) => {
+			if (argv.includes("merge") && argv.includes("--no-edit")) w.moveBaseAhead([`b${++round}.txt`]);
+		};
+		expect(await w.daemon.autoLand(row)).toMatchObject({ state: "rework", reason: expect.stringContaining(AHEAD) });
+		expect(merges()).toHaveLength(2);
+		expect(w.judgeCalls).toHaveLength(1);
+		expect(w.fake.callsOf("git", "push")).toHaveLength(0);
+		expect(w.row(row.taskId).status).toBe("working");
+		expect(git(row.worktree, "status", "--porcelain")).toBe("");
 	});
 });
 
@@ -359,64 +352,70 @@ describe("autoMerge 게이트 (AC-2·AC-3, stubbed deps)", () => {
 	});
 
 	const reasonOf = (outcome: PrLandOutcome): string => ("reason" in outcome ? outcome.reason : "");
+	const poll = (world: Landing, over: Partial<PrLandInput>) =>
+		pollPrLanding({ ...inputOf(world), ...over }, world.deps);
+	const NO_CHECKS = { requiredChecks: [] };
 
-	test("AC-2 autoMerge:false — 누출 검사·push·PR 생성은 그대로 하고 ci-green에서 머지 없이 held", async () => {
-		const world = landing({ config: { autoMerge: false, requiredChecks: [] } });
-		const outcome = await openPrLanding(inputOf(world), world.deps);
-		expect(outcome).toMatchObject({ kind: "pr-open", autoMerge: false });
-		expect(world.leaks).toHaveLength(1);
-		expect(world.git.some((argv) => argv.includes("push"))).toBe(true);
-		expect(world.gh.some((argv) => argv[0] === "pr" && argv[1] === "create")).toBe(true);
-		const saved = world.saves.at(-1);
-		expect(saved).toMatchObject({ number: 7, url: URL, slug: SLUG, pushedSha: SHA, step: "pr-created" });
-
-		const polled = await pollPrLanding({ ...inputOf(world), prLand: saved }, world.deps);
-		expect(polled).toMatchObject({ kind: "held" });
-		expect(reasonOf(polled)).toContain("PR 생성 완료 — 자동 머지 꺼짐");
-		expect(reasonOf(polled)).toContain(URL);
-		expect(world.gh.filter((argv) => argv[1] === "view")).toHaveLength(1);
-		expect(world.api).toBe(0);
-		expect(world.merges).toHaveLength(0);
-	});
-
-	test("AC-2 step merging 재개는 차단되지 않는다: 누출 재검사 뒤 gh pr merge 1회로 병합·sync·landed", async () => {
-		const world = landing({ config: { autoMerge: false, requiredChecks: [] } });
-		const outcome = await pollPrLanding({ ...inputOf(world), prLand: opened({ step: "merging" }) }, world.deps);
-		expect(outcome).toMatchObject({ kind: "landed", mergedSha: MERGED_SHA, pushed: "origin/main" });
-		expect(world.leaks).toHaveLength(1);
-		expect(world.merges).toHaveLength(1);
-		expect(world.merges[0]).toEqual(expect.arrayContaining(["--squash", "--match-head-commit", SHA]));
-		expect(world.saves.some((saved) => saved.step === "merged")).toBe(true);
-		expect(world.saves.at(-1)).toMatchObject({ step: "synced", mergedSha: MERGED_SHA });
-	});
-
-	test("AC-2 GitHub에서 이미 MERGED된 PR은 머지 0회로 merged→synced→landed로 정리한다", async () => {
-		const world = landing({ config: { autoMerge: false, requiredChecks: [] } });
-		world.state = "MERGED";
-		const outcome = await pollPrLanding({ ...inputOf(world), prLand: opened() }, world.deps);
-		expect(outcome).toMatchObject({ kind: "landed", mergedSha: MERGED_SHA });
-		expect(world.merges).toHaveLength(0);
-		// The judged commit is the merged head: no cherry/merge-base probe of the base branch.
-		expect(world.git.some((argv) => argv.includes("cherry"))).toBe(false);
-		expect(world.saves.some((saved) => saved.step === "merged")).toBe(true);
-		expect(world.saves.at(-1)).toMatchObject({ step: "synced", mergedSha: MERGED_SHA });
-	});
-
-	test("AC-3 requiredChecks: [] + allowMerge false — viewPr 뒤 CI를 읽지 않고(gh api 0) 바로 held", async () => {
-		const world = landing({ config: { requiredChecks: [] } });
-		const outcome = await pollPrLanding({ ...inputOf(world), prLand: opened(), allowMerge: false }, world.deps);
+	function expectHeldNoMerge(world: Landing, outcome: PrLandOutcome): void {
 		expect(outcome).toMatchObject({ kind: "held" });
 		expect(reasonOf(outcome)).toContain("PR 생성 완료 — 자동 머지 꺼짐");
 		expect(reasonOf(outcome)).toContain(URL);
 		expect(world.gh.filter((argv) => argv[1] === "view")).toHaveLength(1);
 		expect(world.api).toBe(0);
 		expect(world.merges).toHaveLength(0);
+	}
+
+	function expectSynced(world: Landing): void {
+		expect(world.saves.some((saved) => saved.step === "merged")).toBe(true);
+		expect(world.saves.at(-1)).toMatchObject({ step: "synced", mergedSha: MERGED_SHA });
+	}
+
+	test("AC-2 autoMerge:false — 누출 검사·push·PR 생성은 그대로 하고 ci-green에서 머지 없이 held", async () => {
+		const world = landing({ config: { autoMerge: false, ...NO_CHECKS } });
+		expect(await openPrLanding(inputOf(world), world.deps)).toMatchObject({ kind: "pr-open", autoMerge: false });
+		expect(world.leaks).toHaveLength(1);
+		expect(world.git.some((argv) => argv.includes("push"))).toBe(true);
+		expect(world.gh.some((argv) => argv[0] === "pr" && argv[1] === "create")).toBe(true);
+		const saved = world.saves.at(-1);
+		expect(saved).toMatchObject({ number: 7, url: URL, slug: SLUG, pushedSha: SHA, step: "pr-created" });
+
+		expectHeldNoMerge(world, await poll(world, { prLand: saved }));
+	});
+
+	test("AC-2 step merging 재개는 차단되지 않는다: 누출 재검사 뒤 gh pr merge 1회로 병합·sync·landed", async () => {
+		const world = landing({ config: { autoMerge: false, ...NO_CHECKS } });
+		expect(await poll(world, { prLand: opened({ step: "merging" }) })).toMatchObject({
+			kind: "landed",
+			mergedSha: MERGED_SHA,
+			pushed: "origin/main",
+		});
+		expect(world.leaks).toHaveLength(1);
+		expect(world.merges).toHaveLength(1);
+		expect(world.merges[0]).toEqual(expect.arrayContaining(["--squash", "--match-head-commit", SHA]));
+		expectSynced(world);
+	});
+
+	test("AC-2 GitHub에서 이미 MERGED된 PR은 머지 0회로 merged→synced→landed로 정리한다", async () => {
+		const world = landing({ config: { autoMerge: false, ...NO_CHECKS } });
+		world.state = "MERGED";
+		expect(await poll(world, { prLand: opened() })).toMatchObject({ kind: "landed", mergedSha: MERGED_SHA });
+		expect(world.merges).toHaveLength(0);
+		// The judged commit is the merged head: no cherry/merge-base probe of the base branch.
+		expect(world.git.some((argv) => argv.includes("cherry"))).toBe(false);
+		expectSynced(world);
+	});
+
+	test("AC-3 requiredChecks: [] + allowMerge false — viewPr 뒤 CI를 읽지 않고(gh api 0) 바로 held", async () => {
+		const world = landing({ config: NO_CHECKS });
+		expectHeldNoMerge(world, await poll(world, { prLand: opened(), allowMerge: false }));
 	});
 
 	test("AC-3 requiredChecks: [] + allowMerge owner — ci-green을 거쳐 누출 재검사·--match-head-commit로 머지한다", async () => {
-		const world = landing({ config: { requiredChecks: [] } });
-		const outcome = await pollPrLanding({ ...inputOf(world), prLand: opened(), allowMerge: "owner" }, world.deps);
-		expect(outcome).toMatchObject({ kind: "landed", mergedSha: MERGED_SHA });
+		const world = landing({ config: NO_CHECKS });
+		expect(await poll(world, { prLand: opened(), allowMerge: "owner" })).toMatchObject({
+			kind: "landed",
+			mergedSha: MERGED_SHA,
+		});
 		expect(world.api).toBe(0);
 		// The pre-merge leak check on the PR's own title/body, once.
 		expect(world.leaks).toHaveLength(1);
@@ -426,25 +425,23 @@ describe("autoMerge 게이트 (AC-2·AC-3, stubbed deps)", () => {
 	});
 
 	test("AC-3 requiredChecks: [] + allowMerge auto — CI 없음은 ciGraceMs까지 기다리고 그 뒤 held", async () => {
-		const world = landing({ config: { requiredChecks: [], ciGraceMs: 10 * 60_000 } });
-		const first = await pollPrLanding(
-			{ ...inputOf(world), prLand: opened({ pushedAt: world.now }), allowMerge: "auto" },
-			world.deps,
-		);
-		expect(first).toMatchObject({ kind: "waiting" });
+		const world = landing({ config: { ...NO_CHECKS, ciGraceMs: 10 * 60_000 } });
+		expect(await poll(world, { prLand: opened({ pushedAt: world.now }), allowMerge: "auto" })).toMatchObject({
+			kind: "waiting",
+		});
 		// The auto path still reads the CI (the shortcut is only for the two owner paths).
 		expect(world.api).toBeGreaterThan(0);
 		const kept = world.saves.at(-1);
 		expect(kept).toMatchObject({ ci: { verdict: "none", sha: SHA } });
 		world.now += 10 * 60_000;
-		const second = await pollPrLanding({ ...inputOf(world), prLand: kept, allowMerge: "auto" }, world.deps);
+		const second = await poll(world, { prLand: kept, allowMerge: "auto" });
 		expect(second).toMatchObject({ kind: "held" });
 		expect(reasonOf(second)).toContain("CI가 돌지 않음");
 		expect(world.merges).toHaveLength(0);
 	});
 
 	test("AC-5 b 머지 직전 검사(checkBeforeMerge) 중에 동결되면 ci-green에 머물고 merging·gh pr merge 없이 waiting", async () => {
-		const world = landing({ config: { requiredChecks: [] } });
+		const world = landing({ config: NO_CHECKS });
 		const frozen = { value: false };
 		world.deps.checkLeaks = async () => {
 			// The freeze comes while the pre-merge checks run.
@@ -459,45 +456,43 @@ describe("autoMerge 게이트 (AC-2·AC-3, stubbed deps)", () => {
 	});
 
 	test("AC-5 b control: 동결 없이 같은 반영은 merging을 거쳐 gh pr merge를 한 번 한다", async () => {
-		const world = landing({ config: { requiredChecks: [] } });
-		await pollPrLanding({ ...inputOf(world), prLand: opened(), allowMerge: "owner" }, world.deps);
+		const world = landing({ config: NO_CHECKS });
+		await poll(world, { prLand: opened(), allowMerge: "owner" });
 		expect(world.saves.map((saved) => saved.step)).toContain("merging");
 		expect(world.merges).toHaveLength(1);
 	});
 
-	describe("해석 규칙", () => {
-		test("isFrozen reads a getter each time and a boolean as it is", () => {
-			let on = false;
-			const getter = { frozen: () => on };
-			expect(isFrozen(getter)).toBe(false);
-			on = true;
-			expect(isFrozen(getter)).toBe(true);
-			expect(isFrozen({ frozen: true })).toBe(true);
-			expect(isFrozen({ frozen: false })).toBe(false);
-		});
+	test("isFrozen reads a getter each time and a boolean as it is", () => {
+		let on = false;
+		const getter = { frozen: () => on };
+		expect(isFrozen(getter)).toBe(false);
+		on = true;
+		expect(isFrozen(getter)).toBe(true);
+		expect(isFrozen({ frozen: true })).toBe(true);
+		expect(isFrozen({ frozen: false })).toBe(false);
+	});
 
-		test("allowMergeOf: 입력 > mergeApproved > config.autoMerge", () => {
-			expect(allowMergeOf({ config: { mode: "pr" } })).toBe("auto");
-			expect(allowMergeOf({ config: { mode: "pr", autoMerge: false } })).toBe(false);
-			expect(
-				allowMergeOf({ config: { mode: "pr", autoMerge: false }, prLand: { branch: "b", mergeApproved: true } }),
-			).toBe("owner");
-			// An explicit input wins over both: a `merging` re-entry keeps going, a fresh open with autoMerge off does not.
-			expect(
-				allowMergeOf({
-					config: { mode: "pr", autoMerge: false },
-					prLand: { branch: "b", mergeApproved: true },
-					allowMerge: false,
-				}),
-			).toBe(false);
-			expect(allowMergeOf({ config: { mode: "pr" }, allowMerge: "owner" })).toBe("owner");
-		});
+	test("allowMergeOf: 입력 > mergeApproved > config.autoMerge", () => {
+		expect(allowMergeOf({ config: { mode: "pr" } })).toBe("auto");
+		expect(allowMergeOf({ config: { mode: "pr", autoMerge: false } })).toBe(false);
+		expect(
+			allowMergeOf({ config: { mode: "pr", autoMerge: false }, prLand: { branch: "b", mergeApproved: true } }),
+		).toBe("owner");
+		// An explicit input wins over both: a `merging` re-entry keeps going, a fresh open with autoMerge off does not.
+		expect(
+			allowMergeOf({
+				config: { mode: "pr", autoMerge: false },
+				prLand: { branch: "b", mergeApproved: true },
+				allowMerge: false,
+			}),
+		).toBe(false);
+		expect(allowMergeOf({ config: { mode: "pr" }, allowMerge: "owner" })).toBe("owner");
+	});
 
-		test("prOpenedText: autoMerge false는 오너 확인 문구, 그 밖에는 코어 머지 문구", () => {
-			expect(prOpenedText(URL, false)).toBe(`🔄 PR을 열었습니다 — 자동 머지 꺼짐(확인 후 머지 대기): ${URL}`);
-			expect(prOpenedText(URL, true)).toBe(`🔄 PR을 열었습니다 — CI가 초록이면 코어가 squash 머지합니다: ${URL}`);
-			expect(prOpenedText(undefined, false)).toContain("자동 머지 꺼짐");
-			expect(prOpenedText(undefined, true)).toContain("squash 머지합니다");
-		});
+	test("prOpenedText: autoMerge false는 오너 확인 문구, 그 밖에는 코어 머지 문구", () => {
+		expect(prOpenedText(URL, false)).toBe(`🔄 PR을 열었습니다 — 자동 머지 꺼짐(확인 후 머지 대기): ${URL}`);
+		expect(prOpenedText(URL, true)).toBe(`🔄 PR을 열었습니다 — CI가 초록이면 코어가 squash 머지합니다: ${URL}`);
+		expect(prOpenedText(undefined, false)).toContain("자동 머지 꺼짐");
+		expect(prOpenedText(undefined, true)).toContain("squash 머지합니다");
 	});
 });

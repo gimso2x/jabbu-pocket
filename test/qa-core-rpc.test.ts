@@ -45,80 +45,78 @@ afterEach(async () => {
 describe("qa-x-core-rpc", () => {
 	const root = tempDir("jabbu-qa-x-core-rpc-");
 
-	describe("rpc client", () => {
-		test("#1 a request the child never answers fails with request_timeout, the code the mailbox replaces the child on", async () => {
-			const peer = new FakeOmpPeer();
-			peer.replies.set("get_state", () => "hold");
-			const client = new OmpRpcClient({
-				executable: "omp",
-				args: [],
-				cwd: root,
-				env: {},
-				spawn: peer.spawn,
-				requestTimeoutMs: 20,
-			});
-			await client.start();
-			cleanups.push(() => client.stop());
-			const error = await client.getState().catch((e: unknown) => e);
-			expect(error).toBeInstanceOf(OmpDriverError);
-			expect(error).toMatchObject({ code: "request_timeout" });
-			expect((error as Error).message).toContain("no response to get_state");
+	test("#1 a request the child never answers fails with request_timeout, the code the mailbox replaces the child on", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("get_state", () => "hold");
+		const client = new OmpRpcClient({
+			executable: "omp",
+			args: [],
+			cwd: root,
+			env: {},
+			spawn: peer.spawn,
+			requestTimeoutMs: 20,
 		});
+		await client.start();
+		cleanups.push(() => client.stop());
+		const error = await client.getState().catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OmpDriverError);
+		expect(error).toMatchObject({ code: "request_timeout" });
+		expect((error as Error).message).toContain("no response to get_state");
+	});
 
-		test("#2 a prompt_result without a valid status ends the turn as an error final, never an undefined status", async () => {
-			const peer = new FakeOmpPeer();
-			const dir = tempDir("jabbu-qa-x-rpc-");
-			const driver = new RpcOmpDriver({
-				ompExecutable: fakeOmpExecutable(dir),
-				cwd: join(dir, "ws"),
-				sessionDir: join(dir, "s"),
-				spawn: peer.spawn,
-			});
-			await driver.start();
-			cleanups.push(() => driver.stop());
-			const finals: OmpFinal[] = [];
-			const ended = Promise.withResolvers<void>();
-			driver.onFinal((final) => {
-				finals.push(final);
-				ended.resolve();
-			});
-			const opRef = await driver.prompt("hi");
-			peer.push({ type: "prompt_result", id: opRef, agentInvoked: true });
-			await within(ended.promise, 2000, "error final");
-			expect(finals).toEqual([{ opRef, status: "error", text: "", error: expect.stringContaining("status") }]);
+	test("#2 a prompt_result without a valid status ends the turn as an error final, never an undefined status", async () => {
+		const peer = new FakeOmpPeer();
+		const dir = tempDir("jabbu-qa-x-rpc-");
+		const driver = new RpcOmpDriver({
+			ompExecutable: fakeOmpExecutable(dir),
+			cwd: join(dir, "ws"),
+			sessionDir: join(dir, "s"),
+			spawn: peer.spawn,
 		});
+		await driver.start();
+		cleanups.push(() => driver.stop());
+		const finals: OmpFinal[] = [];
+		const ended = Promise.withResolvers<void>();
+		driver.onFinal((final) => {
+			finals.push(final);
+			ended.resolve();
+		});
+		const opRef = await driver.prompt("hi");
+		peer.push({ type: "prompt_result", id: opRef, agentInvoked: true });
+		await within(ended.promise, 2000, "error final");
+		expect(finals).toEqual([{ opRef, status: "error", text: "", error: expect.stringContaining("status") }]);
+	});
 
-		test("#3 a line past the 1 MiB frame limit without a newline is a protocol error, not unbounded buffering", async () => {
-			const piece = new Uint8Array(256 * 1024).fill(97);
-			const stream = new ReadableStream<Uint8Array>({
-				start(controller) {
-					for (let sent = 0; sent <= MAX_RPC_FRAME_BYTES; sent += piece.byteLength) controller.enqueue(piece);
-					controller.close();
-				},
-			});
-			await expect(
-				(async () => {
-					for await (const _line of readLines(stream)) {
-						// the oversized line must never be yielded
-					}
-				})(),
-			).rejects.toBeInstanceOf(RpcProtocolError);
+	test("#3 a line past the 1 MiB frame limit without a newline is a protocol error, not unbounded buffering", async () => {
+		const piece = new Uint8Array(256 * 1024).fill(97);
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				for (let sent = 0; sent <= MAX_RPC_FRAME_BYTES; sent += piece.byteLength) controller.enqueue(piece);
+				controller.close();
+			},
 		});
+		await expect(
+			(async () => {
+				for await (const _line of readLines(stream)) {
+					// the oversized line must never be yielded
+				}
+			})(),
+		).rejects.toBeInstanceOf(RpcProtocolError);
+	});
 
-		test("#3 a frame exactly at the limit still passes", async () => {
-			const body = `${"b".repeat(MAX_RPC_FRAME_BYTES - 1)}\n`;
-			const stream = new ReadableStream<Uint8Array>({
-				start(controller) {
-					controller.enqueue(new TextEncoder().encode(body.slice(0, 1000)));
-					controller.enqueue(new TextEncoder().encode(body.slice(1000)));
-					controller.close();
-				},
-			});
-			const lines: string[] = [];
-			for await (const line of readLines(stream)) lines.push(line);
-			expect(lines).toHaveLength(1);
-			expect(lines[0]?.length).toBe(MAX_RPC_FRAME_BYTES - 1);
+	test("#3 a frame exactly at the limit still passes", async () => {
+		const body = `${"b".repeat(MAX_RPC_FRAME_BYTES - 1)}\n`;
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode(body.slice(0, 1000)));
+				controller.enqueue(new TextEncoder().encode(body.slice(1000)));
+				controller.close();
+			},
 		});
+		const lines: string[] = [];
+		for await (const line of readLines(stream)) lines.push(line);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.length).toBe(MAX_RPC_FRAME_BYTES - 1);
 	});
 
 	/** Runs one select frame through omp's dialog tap and the real `answerDialog` card text, with a recording broker. */
@@ -147,34 +145,32 @@ describe("qa-x-core-rpc", () => {
 		return { request: seen, text };
 	}
 
-	describe("select cards", () => {
-		test("#4 optionDetails descriptions are listed on the card as `번호. 라벨 — 설명`", async () => {
-			const { text } = await cardTextOf({
-				options: ["배포", "취소"],
-				optionDetails: [{ description: "운영에 올린다" }, {}],
-			});
-			expect(text).toContain("1. 배포 — 운영에 올린다");
-			expect(text).toContain("2. 취소");
-			expect(text).not.toContain("2. 취소 —");
+	test("#4 optionDetails descriptions are listed on the card as `번호. 라벨 — 설명`", async () => {
+		const { text } = await cardTextOf({
+			options: ["배포", "취소"],
+			optionDetails: [{ description: "운영에 올린다" }, {}],
 		});
+		expect(text).toContain("1. 배포 — 운영에 올린다");
+		expect(text).toContain("2. 취소");
+		expect(text).not.toContain("2. 취소 —");
+	});
 
-		test("#4 a select without descriptions keeps its plain card (no number list under buttons)", async () => {
-			const { text } = await cardTextOf({ options: ["a", "b"] });
-			expect(text).not.toContain("1. a");
-		});
+	test("#4 a select without descriptions keeps its plain card (no number list under buttons)", async () => {
+		const { text } = await cardTextOf({ options: ["a", "b"] });
+		expect(text).not.toContain("1. a");
+	});
 
-		test("#5 checkedIndices and markableCount mark the checked rows and the action rows", async () => {
-			const { request, text } = await cardTextOf({
-				options: ["빌드", "테스트", "Done"],
-				selectionMarker: "checkbox",
-				checkedIndices: [1],
-				markableCount: 2,
-			});
-			expect(request).toMatchObject({ checkedIndices: [1], markableCount: 2 });
-			expect(text).toContain("1. ☐ 빌드");
-			expect(text).toContain("2. ☑ 테스트");
-			expect(text).toContain("3. ▶ Done");
+	test("#5 checkedIndices and markableCount mark the checked rows and the action rows", async () => {
+		const { request, text } = await cardTextOf({
+			options: ["빌드", "테스트", "Done"],
+			selectionMarker: "checkbox",
+			checkedIndices: [1],
+			markableCount: 2,
 		});
+		expect(request).toMatchObject({ checkedIndices: [1], markableCount: 2 });
+		expect(text).toContain("1. ☐ 빌드");
+		expect(text).toContain("2. ☑ 테스트");
+		expect(text).toContain("3. ▶ Done");
 	});
 });
 
@@ -185,50 +181,46 @@ describe("qa-z-core-rpc", () => {
 	const fingerprint = (text: string): string =>
 		toolFingerprint("read", { path: "x" }, { content: [{ type: "text", text }] }, false);
 
-	describe("qa-z #75 omp repeat note", () => {
-		test("a mark in the middle of a result no longer cuts the rest: different results keep different fingerprints", () => {
-			const note = "[You have received this identical output 3 times. zzz]";
-			expect(fingerprint(`AAA${note}BBB]`)).not.toBe(fingerprint(`AAA${note}CCC]`));
-			expect(fingerprint(`AAA\n${note}\nBBB]`)).not.toBe(fingerprint(`AAA\n${note}\nCCC]`));
-		});
+	test("a mark in the middle of a result no longer cuts the rest: different results keep different fingerprints", () => {
+		const note = "[You have received this identical output 3 times. zzz]";
+		expect(fingerprint(`AAA${note}BBB]`)).not.toBe(fingerprint(`AAA${note}CCC]`));
+		expect(fingerprint(`AAA\n${note}\nBBB]`)).not.toBe(fingerprint(`AAA\n${note}\nCCC]`));
+	});
 
-		test("the real trailing note is still stripped", () => {
-			const note = (n: number) =>
-				`\n\n[You have received this identical output ${n} times. Re-reading 'x' will not change it.]`;
-			expect(fingerprint(`body${note(3)}`)).toBe(fingerprint("body"));
-			expect(fingerprint(`body${note(4)}`)).toBe(fingerprint(`body${note(5)}`));
-		});
+	test("the real trailing note is still stripped", () => {
+		const note = (n: number) =>
+			`\n\n[You have received this identical output ${n} times. Re-reading 'x' will not change it.]`;
+		expect(fingerprint(`body${note(3)}`)).toBe(fingerprint("body"));
+		expect(fingerprint(`body${note(4)}`)).toBe(fingerprint(`body${note(5)}`));
 	});
 
 	/** Quadratic parsing of 64 KiB takes seconds; 500 ms stays far above the ~20 ms solo run, so load alone cannot trip it. */
 	const PARSE_FORM_CEILING_MS = 500;
 
-	describe("omp ask form HTML", () => {
-		test("qa-z #90: 64 KiB of unclosed tags parses within the ceiling", () => {
-			const worst = [
-				"<a".repeat(32 * 1024),
-				`<form><input name="a"></form>${"<a".repeat(32 * 1024 - 14)}`,
-				`${"<a".repeat(32 * 1024 - 1)}>`,
-			];
-			for (const html of worst) {
-				const started = performance.now();
-				parseForm(html);
-				expect(performance.now() - started).toBeLessThan(PARSE_FORM_CEILING_MS);
-			}
-		});
-
-		test("qa-z #90: a well-formed form keeps parsing, one past the length limit is refused", () => {
-			const form = '<form><input type="text" name="a"></form>';
-			expect(parseForm(form)?.fields).toHaveLength(1);
-			expect(parseForm(`${form}${" ".repeat(64 * 1024)}`)).toBeUndefined();
-		});
-
-		test("qa-z #88: 20000 nested divs neither throw nor take long", () => {
-			const html = `<form>${"<div>".repeat(20_000)}<input name="a">${"</div>".repeat(20_000)}</form>`;
+	test("qa-z #90: 64 KiB of unclosed tags parses within the ceiling", () => {
+		const worst = [
+			"<a".repeat(32 * 1024),
+			`<form><input name="a"></form>${"<a".repeat(32 * 1024 - 14)}`,
+			`${"<a".repeat(32 * 1024 - 1)}>`,
+		];
+		for (const html of worst) {
 			const started = performance.now();
-			expect(() => parseForm(html)).not.toThrow();
+			parseForm(html);
 			expect(performance.now() - started).toBeLessThan(PARSE_FORM_CEILING_MS);
-		});
+		}
+	});
+
+	test("qa-z #90: a well-formed form keeps parsing, one past the length limit is refused", () => {
+		const form = '<form><input type="text" name="a"></form>';
+		expect(parseForm(form)?.fields).toHaveLength(1);
+		expect(parseForm(`${form}${" ".repeat(64 * 1024)}`)).toBeUndefined();
+	});
+
+	test("qa-z #88: 20000 nested divs neither throw nor take long", () => {
+		const html = `<form>${"<div>".repeat(20_000)}<input name="a">${"</div>".repeat(20_000)}</form>`;
+		const started = performance.now();
+		expect(() => parseForm(html)).not.toThrow();
+		expect(performance.now() - started).toBeLessThan(PARSE_FORM_CEILING_MS);
 	});
 
 	describe("session list and heal", () => {
@@ -314,7 +306,8 @@ describe("qa-z-core-rpc", () => {
 			store.close();
 		});
 
-		test("busyTurns is 1 while the child spawns, before the first prompt went through", async () => {
+		/** Routes one message and waits until its child is starting (`#turn` not yet set). */
+		async function routeSpawning() {
 			const origin = "discord/dm/200000000000000001";
 			const record: InboundRecord = {
 				platformMessageId: "q1",
@@ -325,6 +318,11 @@ describe("qa-z-core-rpc", () => {
 			};
 			const routed = router.route(record);
 			await within(entered.promise, 2000, "driver start");
+			return { origin, routed };
+		}
+
+		test("busyTurns is 1 while the child spawns, before the first prompt went through", async () => {
+			const { origin, routed } = await routeSpawning();
 			expect(router.mailbox(origin).state.busy).toBe(false);
 			expect(router.busyTurns()).toBe(1);
 			// The shutdown drain waits on the same set: a spawning turn counts as busy, so `drainRunning`
@@ -338,16 +336,7 @@ describe("qa-z-core-rpc", () => {
 		});
 
 		test("r50 clock F8: a forward wall jump does not cut the drain short", async () => {
-			const origin = "discord/dm/200000000000000001";
-			const record: InboundRecord = {
-				platformMessageId: "q1",
-				originKey: origin,
-				ownerVerified: true,
-				text: "hi",
-				threadRef: "t-q1",
-			};
-			const routed = router.route(record);
-			await within(entered.promise, 2000, "driver start");
+			const { origin, routed } = await routeSpawning();
 			expect(router.busyOrigins()).toEqual([origin]);
 			// The wall clock steps +60 s on the second read: the first read computes the
 			// deadline, every later read is past it, so a wall-clock drain would return the
@@ -369,16 +358,7 @@ describe("qa-z-core-rpc", () => {
 		});
 
 		test("r50 clock F8: a frozen wall clock does not stall the drain past its bound", async () => {
-			const origin = "discord/dm/200000000000000001";
-			const record: InboundRecord = {
-				platformMessageId: "q1",
-				originKey: origin,
-				ownerVerified: true,
-				text: "hi",
-				threadRef: "t-q1",
-			};
-			const routed = router.route(record);
-			await within(entered.promise, 2000, "driver start");
+			const { origin, routed } = await routeSpawning();
 			expect(router.busyOrigins()).toEqual([origin]);
 			// The wall clock never advances, so a wall-clock deadline is never reached and the
 			// drain would wait forever; the monotonic deadline returns the still-busy origin
@@ -512,103 +492,93 @@ describe("qa-x-core-session", () => {
 		JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text }] } });
 	const sessionFile = (id: string, text: string) => `${sessionLine(id)}\n${userLine(text)}\n`;
 
-	describe("listSavedSessions (/resume-jabbu)", () => {
-		function origin(): { originDir: string; epoch: string } {
-			const originDir = join(dir, "origin");
-			const epoch = join(originDir, "e1");
-			mkdirSync(epoch, { recursive: true });
-			return { originDir, epoch };
-		}
+	/** An origin with one epoch, holding a listable `good.jsonl` unless `withGood` is false. */
+	function origin(withGood = true): { originDir: string; epoch: string } {
+		const originDir = join(dir, "origin");
+		const epoch = join(originDir, "e1");
+		mkdirSync(epoch, { recursive: true });
+		if (withGood) writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
+		return { originDir, epoch };
+	}
 
-		test("#1 a FIFO named *.jsonl is skipped instead of blocking the process", async () => {
-			const { originDir, epoch } = origin();
-			writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
-			const made = Bun.spawnSync(["mkfifo", join(epoch, "fifo.jsonl")]);
-			expect(made.exitCode).toBe(0);
-			// The unfixed code blocks in a synchronous open(): run it in a child the test can kill.
-			const script = `import { listSavedSessions } from ${JSON.stringify(join(import.meta.dir, "../src/core/sessions"))};
+	test("#1 a FIFO named *.jsonl is skipped instead of blocking the process", async () => {
+		const { originDir, epoch } = origin();
+		expect(Bun.spawnSync(["mkfifo", join(epoch, "fifo.jsonl")]).exitCode).toBe(0);
+		// The unfixed code blocks in a synchronous open(): run it in a child the test can kill.
+		const script = `import { listSavedSessions } from ${JSON.stringify(join(import.meta.dir, "../src/core/sessions"))};
 console.log(JSON.stringify(listSavedSessions(${JSON.stringify(originDir)}).map((s) => s.id)));`;
-			const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe", timeout: 15_000 });
-			const out = await new Response(child.stdout).text();
-			await child.exited;
-			expect(JSON.parse(out)).toEqual(["good0000"]);
-		}, 30_000);
+		const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+		const out = await new Response(child.stdout).text();
+		await child.exited;
+		expect(JSON.parse(out)).toEqual(["good0000"]);
+	}, 30_000);
 
-		test("#2 a directory and a dangling symlink named *.jsonl are skipped, the command does not throw", () => {
-			const { originDir, epoch } = origin();
-			writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
-			mkdirSync(join(epoch, "dir.jsonl"));
-			symlinkSync(join(dir, "missing"), join(epoch, "dangling.jsonl"));
-			expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
-		});
-
-		test("#3 an unreadable session file is skipped instead of blocking the listing", () => {
-			if (isRoot) return; // root reads a 0o000 file
-			const { originDir, epoch } = origin();
-			writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
-			const locked = join(epoch, "locked.jsonl");
-			writeFileSync(locked, sessionFile("locked00", "잠김"));
-			try {
-				chmodSync(locked, 0o000);
-				expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
-			} finally {
-				chmodSync(locked, 0o600);
-			}
-		});
-
-		test("#6 an unreadable epoch directory is skipped, the other epochs still list", () => {
-			if (isRoot) return; // root reads a 0o000 directory
-			const { originDir, epoch } = origin();
-			writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
-			const lockedDir = join(originDir, "e2");
-			mkdirSync(lockedDir);
-			writeFileSync(join(lockedDir, "locked.jsonl"), sessionFile("locked00", "잠김"));
-			try {
-				chmodSync(lockedDir, 0o000);
-				expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
-			} finally {
-				chmodSync(lockedDir, 0o700);
-			}
-		});
-
-		test("#7 a symlink loop named *.jsonl is skipped instead of throwing mid-scan", () => {
-			const { originDir, epoch } = origin();
-			writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
-			symlinkSync(join(epoch, "loop2.jsonl"), join(epoch, "loop1.jsonl"));
-			symlinkSync(join(epoch, "loop1.jsonl"), join(epoch, "loop2.jsonl"));
-			expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
-		});
-
-		test("#4 the preview of a session whose first prompt carries context blocks is the owner's request", () => {
-			const { originDir, epoch } = origin();
-			const prompt = `[스레드 맥락 — 머리말]\n- 앞부분\n\n${CURRENT_REQUEST_MARKER}\n배포 상태 알려줘`;
-			writeFileSync(join(epoch, "blocks.jsonl"), sessionFile("blocks00", prompt));
-			expect(listSavedSessions(originDir)[0]?.preview).toBe("배포 상태 알려줘");
-		});
+	test("#2 a directory and a dangling symlink named *.jsonl are skipped, the command does not throw", () => {
+		const { originDir, epoch } = origin();
+		mkdirSync(join(epoch, "dir.jsonl"));
+		symlinkSync(join(dir, "missing"), join(epoch, "dangling.jsonl"));
+		expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
 	});
 
-	describe("#5 epochDirIsFresh", () => {
-		test("an agy conversation pointer counts as an existing session", () => {
-			const sessionDir = join(dir, "e1");
-			mkdirSync(sessionDir);
-			expect(epochDirIsFresh(sessionDir)).toBe(true);
-			writeFileSync(join(sessionDir, "agy-conversation.json"), "{}");
-			expect(epochDirIsFresh(sessionDir)).toBe(false);
-		});
+	test("#3 an unreadable session file is skipped instead of blocking the listing", () => {
+		if (isRoot) return; // root reads a 0o000 file
+		const { originDir, epoch } = origin();
+		const locked = join(epoch, "locked.jsonl");
+		writeFileSync(locked, sessionFile("locked00", "잠김"));
+		try {
+			chmodSync(locked, 0o000);
+			expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
+		} finally {
+			chmodSync(locked, 0o600);
+		}
 	});
 
-	describe("#8 toolFingerprint on deeply nested args", () => {
-		test("20000 levels of nesting neither throw nor drop the equality of equal calls", () => {
-			const nest = (depth: number): unknown => {
-				let value: unknown = "leaf";
-				for (let level = 0; level < depth; level++) value = [value];
-				return value;
-			};
-			const result = { content: [{ type: "text", text: "ok" }] };
-			const a = toolFingerprint("bash", nest(20_000), result, false);
-			expect(a).toBe(toolFingerprint("bash", nest(20_000), result, false));
-			expect(a).not.toBe(toolFingerprint("bash", nest(3), result, false));
-		});
+	test("#6 an unreadable epoch directory is skipped, the other epochs still list", () => {
+		if (isRoot) return; // root reads a 0o000 directory
+		const { originDir } = origin();
+		const lockedDir = join(originDir, "e2");
+		mkdirSync(lockedDir);
+		writeFileSync(join(lockedDir, "locked.jsonl"), sessionFile("locked00", "잠김"));
+		try {
+			chmodSync(lockedDir, 0o000);
+			expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
+		} finally {
+			chmodSync(lockedDir, 0o700);
+		}
+	});
+
+	test("#7 a symlink loop named *.jsonl is skipped instead of throwing mid-scan", () => {
+		const { originDir, epoch } = origin();
+		symlinkSync(join(epoch, "loop2.jsonl"), join(epoch, "loop1.jsonl"));
+		symlinkSync(join(epoch, "loop1.jsonl"), join(epoch, "loop2.jsonl"));
+		expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
+	});
+
+	test("#4 the preview of a session whose first prompt carries context blocks is the owner's request", () => {
+		const { originDir, epoch } = origin(false);
+		const prompt = `[스레드 맥락 — 머리말]\n- 앞부분\n\n${CURRENT_REQUEST_MARKER}\n배포 상태 알려줘`;
+		writeFileSync(join(epoch, "blocks.jsonl"), sessionFile("blocks00", prompt));
+		expect(listSavedSessions(originDir)[0]?.preview).toBe("배포 상태 알려줘");
+	});
+
+	test("an agy conversation pointer counts as an existing session", () => {
+		const sessionDir = join(dir, "e1");
+		mkdirSync(sessionDir);
+		expect(epochDirIsFresh(sessionDir)).toBe(true);
+		writeFileSync(join(sessionDir, "agy-conversation.json"), "{}");
+		expect(epochDirIsFresh(sessionDir)).toBe(false);
+	});
+
+	test("20000 levels of nesting neither throw nor drop the equality of equal calls", () => {
+		const nest = (depth: number): unknown => {
+			let value: unknown = "leaf";
+			for (let level = 0; level < depth; level++) value = [value];
+			return value;
+		};
+		const result = { content: [{ type: "text", text: "ok" }] };
+		const a = toolFingerprint("bash", nest(20_000), result, false);
+		expect(a).toBe(toolFingerprint("bash", nest(20_000), result, false));
+		expect(a).not.toBe(toolFingerprint("bash", nest(3), result, false));
 	});
 
 	const ORIGIN = "discord/dm/200000000000000001";
@@ -703,47 +673,43 @@ console.log(JSON.stringify(listSavedSessions(${JSON.stringify(originDir)}).map((
 		});
 	});
 
-	describe("#10 dispatchEnv environment", () => {
-		test("dispatchEnv strips Slack/bot credentials", () => {
-			expect(dispatchEnv({ SLACK_BOT_TOKEN: "x" }).SLACK_BOT_TOKEN).toBeUndefined();
-		});
+	test("dispatchEnv strips Slack/bot credentials", () => {
+		expect(dispatchEnv({ SLACK_BOT_TOKEN: "x" }).SLACK_BOT_TOKEN).toBeUndefined();
 	});
 
-	describe("#11 turn trace worker tierReason", () => {
-		test("an email and a phone number in a task's tier reason come out masked", () => {
-			const T0 = Date.parse("2026-11-05T10:00:00Z");
-			const dbPath = join(dir, "jabbu.db");
-			openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => T0 }, redact: (text) => text }).close();
-			const sessionDir = join(dir, "sessions", "o", "e1");
-			mkdirSync(sessionDir, { recursive: true });
-			const file = join(sessionDir, "s.jsonl");
-			appendFileSync(file, `${JSON.stringify({ type: "session", timestamp: new Date(T0 - 60_000).toISOString() })}\n`);
-			const db = new Database(dbPath, { strict: true });
-			db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
-				ORIGIN,
-				sessionDir,
-				T0,
-			]);
-			db.run(
-				`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, op_ref, entry_cursor)
-			 VALUES ('m1', ?, 1, 'x', 'answered', ?, ?, 'op-m1', 'cursor-m1')`,
-				[ORIGIN, T0 - 1000, T0],
-			);
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-			   acceptance_json, created_at, updated_at, worker_model, tier, tier_reason)
-			 VALUES ('T-PII', 't', 'L2', ?, 'D1:1', NULL, '/r', ?, 'b', 'agent-pii', 'working', '[]', ?, ?, 'zai/glm-5.3', 'middle', ?)`,
-				[ORIGIN, join(dir, "wt"), T0 + 1000, T0 + 1000, "문의 hong@example.com 010-1234-5678 때문에"],
-			);
-			db.close();
-			const trace: TurnTrace = readTurnTrace(dir, 1, T0 + 60_000, {
-				userHome: join(dir, "user"),
-				sessionsRoot: join(dir, "omp-sessions"),
-			});
-			if (!trace.ok) throw new Error(trace.error);
-			const reason = trace.root.children?.find((span) => span.id === "T-PII")?.worker?.tierReason ?? "";
-			expect(reason).not.toContain("hong@example.com");
-			expect(reason).not.toContain("010-1234-5678");
+	test("an email and a phone number in a task's tier reason come out masked", () => {
+		const T0 = Date.parse("2026-11-05T10:00:00Z");
+		const dbPath = join(dir, "jabbu.db");
+		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => T0 }, redact: (text) => text }).close();
+		const sessionDir = join(dir, "sessions", "o", "e1");
+		mkdirSync(sessionDir, { recursive: true });
+		const file = join(sessionDir, "s.jsonl");
+		appendFileSync(file, `${JSON.stringify({ type: "session", timestamp: new Date(T0 - 60_000).toISOString() })}\n`);
+		const db = new Database(dbPath, { strict: true });
+		db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
+			ORIGIN,
+			sessionDir,
+			T0,
+		]);
+		db.run(
+			`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, op_ref, entry_cursor)
+		 VALUES ('m1', ?, 1, 'x', 'answered', ?, ?, 'op-m1', 'cursor-m1')`,
+			[ORIGIN, T0 - 1000, T0],
+		);
+		db.run(
+			`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
+		   acceptance_json, created_at, updated_at, worker_model, tier, tier_reason)
+		 VALUES ('T-PII', 't', 'L2', ?, 'D1:1', NULL, '/r', ?, 'b', 'agent-pii', 'working', '[]', ?, ?, 'zai/glm-5.3', 'middle', ?)`,
+			[ORIGIN, join(dir, "wt"), T0 + 1000, T0 + 1000, "문의 hong@example.com 010-1234-5678 때문에"],
+		);
+		db.close();
+		const trace: TurnTrace = readTurnTrace(dir, 1, T0 + 60_000, {
+			userHome: join(dir, "user"),
+			sessionsRoot: join(dir, "omp-sessions"),
 		});
+		if (!trace.ok) throw new Error(trace.error);
+		const reason = trace.root.children?.find((span) => span.id === "T-PII")?.worker?.tierReason ?? "";
+		expect(reason).not.toContain("hong@example.com");
+		expect(reason).not.toContain("010-1234-5678");
 	});
 });

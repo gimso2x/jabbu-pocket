@@ -50,6 +50,10 @@ const call = (over: Partial<CacheCall> = {}): CacheCall => ({
 
 const NO_FLAGS = { childRestarted: false, compacted: false };
 const RESTARTED = { childRestarted: true, compacted: false };
+const reasonOf = (base: CacheBaseline | undefined, c: CacheCall, flags = NO_FLAGS) =>
+	classifyCacheMiss(base, c, flags)?.reason;
+const econ = (over: Partial<CacheCall>, opts?: { missReason: string }) =>
+	classifyCacheEconomics(baseline(), call({ input: 10, ...over }), opts);
 
 describe("classifyCacheMiss", () => {
 	test("same model, 10 minutes later, reading the whole previous prefix: no miss", () => {
@@ -57,8 +61,7 @@ describe("classifyCacheMiss", () => {
 	});
 
 	test("a restarted child that reads 28k of a 330k prefix: child_restart, 302k missed", () => {
-		const miss = classifyCacheMiss(baseline(), call({ cacheRead: 28_000, cacheWrite: 302_000 }), RESTARTED);
-		expect(miss).toMatchObject({
+		expect(classifyCacheMiss(baseline(), call({ cacheRead: 28_000, cacheWrite: 302_000 }), RESTARTED)).toMatchObject({
 			reason: "child_restart",
 			missedTokens: 302_000,
 			cacheWrite: 302_000,
@@ -70,20 +73,18 @@ describe("classifyCacheMiss", () => {
 	test("another model: model_switch, even after a restart", () => {
 		const miss = classifyCacheMiss(baseline(), call({ model: "claude-haiku-5-5", cacheRead: 0 }), RESTARTED);
 		expect(miss?.reason).toBe("model_switch");
-		expect(classifyCacheMiss(baseline(), call({ provider: "openai", cacheRead: 0 }), NO_FLAGS)?.reason).toBe(
-			"model_switch",
-		);
+		expect(reasonOf(baseline(), call({ provider: "openai", cacheRead: 0 }))).toBe("model_switch");
 	});
 
 	test("anthropic 61 minutes later: expired, before child_restart", () => {
 		const late = call({ at: T0 + 61 * MIN, cacheRead: 28_000 });
-		expect(classifyCacheMiss(baseline(), late, RESTARTED)?.reason).toBe("expired");
-		expect(classifyCacheMiss(baseline(), late, NO_FLAGS)?.reason).toBe("expired");
+		expect(reasonOf(baseline(), late, RESTARTED)).toBe("expired");
+		expect(reasonOf(baseline(), late)).toBe("expired");
 	});
 
 	test("a provider with an unknown TTL is never expired", () => {
 		const late = call({ at: T0 + 300 * MIN, provider: "zai", cacheRead: 28_000, cacheWrite: 302_000 });
-		expect(classifyCacheMiss(baseline({ provider: "zai" }), late, NO_FLAGS)?.reason).toBe("unexplained");
+		expect(reasonOf(baseline({ provider: "zai" }), late)).toBe("unexplained");
 	});
 
 	test("the same restart conditions without the flag: unexplained", () => {
@@ -94,26 +95,25 @@ describe("classifyCacheMiss", () => {
 
 	test("a compaction outranks expiry and restart", () => {
 		const late = call({ at: T0 + 61 * MIN, cacheRead: 28_000 });
-		expect(classifyCacheMiss(baseline(), late, { childRestarted: true, compacted: true })?.reason).toBe("compaction");
+		expect(reasonOf(baseline(), late, { childRestarted: true, compacted: true })).toBe("compaction");
 	});
 
 	test("a prompt 20k+ shorter than the baseline prefix is a compaction even without the flag, also after a restart", () => {
 		// Live record 12-08: 199,944 prefix, then the call after a mid-turn compaction read 34,654 and wrote 44,064.
 		const after = call({ input: 4, cacheRead: 34_654, cacheWrite: 44_064 });
-		expect(classifyCacheMiss(baseline({ prefix: 199_944 }), after, NO_FLAGS)?.reason).toBe("compaction");
-		expect(classifyCacheMiss(baseline({ prefix: 199_944 }), after, RESTARTED)?.reason).toBe("compaction");
+		expect(reasonOf(baseline({ prefix: 199_944 }), after)).toBe("compaction");
+		expect(reasonOf(baseline({ prefix: 199_944 }), after, RESTARTED)).toBe("compaction");
 		// A provider without cache writes (glm): 77k sent uncached against a 199k prefix.
 		const glm = { provider: "zai", model: "glm-5.4" };
 		const uncached = call({ ...glm, input: 77_479, cacheRead: 448, cacheWrite: 0 });
-		expect(classifyCacheMiss(baseline({ ...glm, prefix: 199_040 }), uncached, NO_FLAGS)?.reason).toBe("compaction");
+		expect(reasonOf(baseline({ ...glm, prefix: 199_040 }), uncached)).toBe("compaction");
 	});
 
 	test("a prompt about as long as the prefix is no compaction; expiry outranks a shrink", () => {
 		// Live record 12-09: a restart that rewrote the same 96.5k (12,705 read + 83,811 written).
 		const rewritten = call({ input: 4, cacheRead: 12_705, cacheWrite: 83_811 });
-		expect(classifyCacheMiss(baseline({ prefix: 96_504 }), rewritten, RESTARTED)?.reason).toBe("child_restart");
-		const lateAndShort = call({ at: T0 + 61 * MIN, cacheRead: 30_000, cacheWrite: 50_000 });
-		expect(classifyCacheMiss(baseline(), lateAndShort, NO_FLAGS)?.reason).toBe("expired");
+		expect(reasonOf(baseline({ prefix: 96_504 }), rewritten, RESTARTED)).toBe("child_restart");
+		expect(reasonOf(baseline(), call({ at: T0 + 61 * MIN, cacheRead: 30_000, cacheWrite: 50_000 }))).toBe("expired");
 	});
 
 	test("a 15k previous prefix is never a miss", () => {
@@ -204,9 +204,8 @@ describe("cacheCallOf", () => {
 	test("an aborted or failed message with every count at zero is no call; one non-zero count still is", () => {
 		const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { cacheWrite: 0 } };
 		for (const stopReason of ["aborted", "error"]) {
-			expect(
-				cacheCallOf({ role: "assistant", provider: "anthropic", model: MODEL, stopReason, usage: zero }, T0),
-			).toBeUndefined();
+			const aborted = { role: "assistant", provider: "anthropic", model: MODEL, stopReason, usage: zero };
+			expect(cacheCallOf(aborted, T0)).toBeUndefined();
 		}
 		const one = { role: "assistant", provider: "anthropic", model: MODEL, usage: { ...zero, input: 1 } };
 		expect(cacheCallOf(one, T0)?.input).toBe(1);
@@ -225,20 +224,12 @@ describe("cacheCallOf", () => {
 
 describe("notices", () => {
 	test("cache miss line names tokens, cost and reason", () => {
-		expect(
-			formatCacheMissNotice({
-				reason: "child_restart",
-				cacheWrite: 312_000,
-				costCacheWrite: 2.51,
-				missedTokens: 302_000,
-			}),
-		).toBe("⚠️ 프롬프트 캐시 재작성 312k 토큰(≈$2.51) — 원인 child_restart");
-		expect(
-			formatCacheMissNotice({ reason: "unexplained", cacheWrite: 312_000, costCacheWrite: 0, missedTokens: 302_000 }),
-		).toBe("⚠️ 프롬프트 캐시 재작성 312k 토큰 — 원인 unexplained");
-		expect(
-			formatCacheMissNotice({ reason: "unexplained", cacheWrite: 0, costCacheWrite: 0, missedTokens: 302_000 }),
-		).toBe("⚠️ 프롬프트 캐시 미스 302k 토큰 — 원인 unexplained");
+		const miss = { reason: "unexplained", cacheWrite: 312_000, costCacheWrite: 0, missedTokens: 302_000 };
+		expect(formatCacheMissNotice({ ...miss, reason: "child_restart", costCacheWrite: 2.51 })).toBe(
+			"⚠️ 프롬프트 캐시 재작성 312k 토큰(≈$2.51) — 원인 child_restart",
+		);
+		expect(formatCacheMissNotice(miss)).toBe("⚠️ 프롬프트 캐시 재작성 312k 토큰 — 원인 unexplained");
+		expect(formatCacheMissNotice({ ...miss, cacheWrite: 0 })).toBe("⚠️ 프롬프트 캐시 미스 302k 토큰 — 원인 unexplained");
 	});
 
 	test("cold cache line: context size, idle hours, estimated cost when known", () => {
@@ -260,26 +251,20 @@ describe("notices", () => {
 
 describe("classifyCacheEconomics", () => {
 	test("no baseline: no alert", () => {
-		expect(
-			classifyCacheEconomics(undefined, call({ input: 10, cacheRead: 0, cacheWrite: 302_000, costCacheWrite: 2 })),
-		).toBeUndefined();
+		const cold = call({ input: 10, cacheRead: 0, cacheWrite: 302_000, costCacheWrite: 2 });
+		expect(classifyCacheEconomics(undefined, cold)).toBeUndefined();
 	});
 
 	test("a cold start with a known cause is normal", () => {
-		const expensive = call({ input: 10, cacheRead: 0, cacheWrite: 302_000, costCacheWrite: 2 });
+		const expensive = { cacheRead: 0, cacheWrite: 302_000, costCacheWrite: 2 };
 		for (const missReason of ["compaction", "model_switch", "expired"]) {
-			expect(classifyCacheEconomics(baseline(), expensive, { missReason })).toBeUndefined();
+			expect(econ(expensive, { missReason })).toBeUndefined();
 		}
-		expect(classifyCacheEconomics(baseline(), expensive, { missReason: "unexplained" })?.kind).toBe(
-			"expensive_cache_miss",
-		);
+		expect(econ(expensive, { missReason: "unexplained" })?.kind).toBe("expensive_cache_miss");
 	});
 
 	test("a costly cache write at a low hit rate is an expensive miss", () => {
-		const alert = classifyCacheEconomics(
-			baseline(),
-			call({ input: 10, cacheRead: 1_000, cacheWrite: 30_000, costCacheWrite: 0.5 }),
-		);
+		const alert = econ({ cacheRead: 1_000, cacheWrite: 30_000, costCacheWrite: 0.5 });
 		expect(alert).toMatchObject({
 			kind: "expensive_cache_miss",
 			cacheWrite: 30_000,
@@ -290,12 +275,9 @@ describe("classifyCacheEconomics", () => {
 	});
 
 	test("a large write read back less than written, below the price threshold, is a write spike", () => {
-		const alert = classifyCacheEconomics(
-			baseline(),
-			call({ input: 10, cacheRead: 40_000, cacheWrite: 60_000, costCacheWrite: 0.01 }),
-		);
+		const alert = econ({ cacheRead: 40_000, cacheWrite: 60_000, costCacheWrite: 0.01 });
 		expect(alert).toMatchObject({
-			kind: "cache_write_spike",
+			kind: "cache_write_spike" as const,
 			cacheWrite: 60_000,
 			cacheRead: 40_000,
 			costCacheWrite: 0.01,
@@ -304,38 +286,30 @@ describe("classifyCacheEconomics", () => {
 	});
 
 	test("a high hit rate or a small write raises nothing", () => {
-		expect(
-			classifyCacheEconomics(
-				baseline(),
-				call({ input: 10, cacheRead: 330_000, cacheWrite: 1_000, costCacheWrite: 0.2 }),
-			),
-		).toBeUndefined();
-		expect(
-			classifyCacheEconomics(baseline(), call({ input: 10, cacheRead: 0, cacheWrite: 10_000, costCacheWrite: 0.01 })),
-		).toBeUndefined();
+		expect(econ({ cacheRead: 330_000, cacheWrite: 1_000, costCacheWrite: 0.2 })).toBeUndefined();
+		expect(econ({ cacheRead: 0, cacheWrite: 10_000, costCacheWrite: 0.01 })).toBeUndefined();
 		// Large write but read back more than written: warm cache growing, not a spike.
-		expect(
-			classifyCacheEconomics(
-				baseline(),
-				call({ input: 10, cacheRead: 300_000, cacheWrite: 30_000, costCacheWrite: 0.01 }),
-			),
-		).toBeUndefined();
+		expect(econ({ cacheRead: 300_000, cacheWrite: 30_000, costCacheWrite: 0.01 })).toBeUndefined();
 	});
 
 	test("a NaN or empty prompt total raises nothing", () => {
-		expect(
-			classifyCacheEconomics(baseline(), call({ cacheRead: Number.NaN, cacheWrite: 50_000, costCacheWrite: 1 })),
-		).toBeUndefined();
-		expect(
-			classifyCacheEconomics(baseline(), call({ input: 0, cacheRead: 0, cacheWrite: 0, costCacheWrite: 1 })),
-		).toBeUndefined();
+		expect(econ({ input: 12, cacheRead: Number.NaN, cacheWrite: 50_000, costCacheWrite: 1 })).toBeUndefined();
+		expect(econ({ input: 0, cacheRead: 0, cacheWrite: 0, costCacheWrite: 1 })).toBeUndefined();
 	});
 });
 
 describe("formatCacheEconomicsNotice", () => {
 	test("both kinds: label, tokens, hit rate and cost", () => {
+		const alert = {
+			kind: "cache_write_spike" as const,
+			cacheWrite: 60_000,
+			cacheRead: 40_000,
+			costCacheWrite: 0,
+			hitRate: 0.4,
+		};
 		expect(
 			formatCacheEconomicsNotice({
+				...alert,
 				kind: "expensive_cache_miss",
 				cacheWrite: 302_000,
 				cacheRead: 0,
@@ -343,15 +317,9 @@ describe("formatCacheEconomicsNotice", () => {
 				hitRate: 0,
 			}),
 		).toBe("⚠️ 캐시 경제성 비싼 캐시 미스 — 쓰기 302k 토큰, 읽기 0k 토큰, 적중률 0%, ≈$2.00");
-		expect(
-			formatCacheEconomicsNotice({
-				kind: "cache_write_spike",
-				cacheWrite: 60_000,
-				cacheRead: 40_000,
-				costCacheWrite: 0,
-				hitRate: 0.4,
-			}),
-		).toBe("⚠️ 캐시 경제성 캐시 쓰기 급증 — 쓰기 60k 토큰, 읽기 40k 토큰, 적중률 40%");
+		expect(formatCacheEconomicsNotice(alert)).toBe(
+			"⚠️ 캐시 경제성 캐시 쓰기 급증 — 쓰기 60k 토큰, 읽기 40k 토큰, 적중률 40%",
+		);
 	});
 
 	test("NaN, Infinity and negative figures are left out", () => {
@@ -377,12 +345,12 @@ describe("formatCacheEconomicsNotice", () => {
 
 describe("shouldRotateOnColdResume", () => {
 	test("rotates only past the token threshold and the provider's cache TTL, and never for an unknown-TTL provider", () => {
-		expect(shouldRotateOnColdResume(baseline({ prefix: 101_000 }), T0 + 61 * MIN, 100_000)).toBe(true);
-		expect(shouldRotateOnColdResume(baseline({ prefix: 99_000 }), T0 + 61 * MIN, 100_000)).toBe(false);
-		expect(shouldRotateOnColdResume(baseline({ prefix: 101_000 }), T0 + 59 * MIN, 100_000)).toBe(false);
-		expect(shouldRotateOnColdResume(baseline({ prefix: 101_000, provider: "zai" }), T0 + 600 * MIN, 100_000)).toBe(
-			false,
-		);
+		const rotate = (over: Partial<CacheBaseline>, min: number) =>
+			shouldRotateOnColdResume(baseline(over), T0 + min * MIN, 100_000);
+		expect(rotate({ prefix: 101_000 }, 61)).toBe(true);
+		expect(rotate({ prefix: 99_000 }, 61)).toBe(false);
+		expect(rotate({ prefix: 101_000 }, 59)).toBe(false);
+		expect(rotate({ prefix: 101_000, provider: "zai" }, 600)).toBe(false);
 	});
 });
 
@@ -468,8 +436,7 @@ describe("childRestartCause", () => {
 		expect(childRestartCause(snapshot).omp_digest_changed).toBe("unknown");
 
 		const grown = spawnSnapshot(dir, file);
-		const moved = join(dir, "moved.jsonl");
-		renameSync(file, moved);
+		renameSync(file, join(dir, "moved.jsonl"));
 		writeFileSync(file, `${digestLine("aaa")}${digestLine("ccc")}${digestLine("ddd")}`);
 		expect(statSync(file).ino).not.toBe(grown.ino);
 		expect(childRestartCause(grown).omp_digest_changed).toBe("unknown");
@@ -565,91 +532,72 @@ describe("cache-seed", () => {
 		return path;
 	}
 
-	describe("cache economics alert", () => {
-		const usageMessage = (usage: { input: number; cacheRead: number; cacheWrite: number; cost: number }) => ({
-			role: "assistant",
-			provider: "anthropic",
-			model: MODEL,
-			usage: {
-				input: usage.input,
-				cacheRead: usage.cacheRead,
-				cacheWrite: usage.cacheWrite,
-				cost: { cacheWrite: usage.cost },
-			},
-		});
+	const usageMessage = (usage: { input: number; cacheRead: number; cacheWrite: number; cost: number }) => ({
+		role: "assistant",
+		provider: "anthropic",
+		model: MODEL,
+		usage: {
+			input: usage.input,
+			cacheRead: usage.cacheRead,
+			cacheWrite: usage.cacheWrite,
+			cost: { cacheWrite: usage.cost },
+		},
+	});
+	const emitUsage = (usage: Parameters<typeof usageMessage>[0]) =>
+		drivers[0]?.emitTestEvent({ type: "message_end", message: usageMessage(usage) });
 
-		test("an expensive miss after a baseline call is logged as cache_economics_alert", async () => {
-			const mailbox = router.mailbox(ORIGIN);
-			await turn(mailbox, 0, async () => {
-				await router.route(msg(REF, "C1:111.222", "첫 질문"));
-				drivers[0]?.emitTestEvent({
-					type: "message_end",
-					message: usageMessage({ input: 12, cacheRead: 300_000, cacheWrite: 5_000, cost: 0.03 }),
-				});
-			});
-			expect(logs.filter((line) => line.includes("event=cache_economics_alert"))).toHaveLength(0);
-
-			await turn(mailbox, 0, async () => {
-				await router.route(msg(REF, "C1:111.333", "둘째 질문"));
-				drivers[0]?.emitTestEvent({
-					type: "message_end",
-					message: usageMessage({ input: 10, cacheRead: 0, cacheWrite: 302_000, cost: 2 }),
-				});
-			});
-			const alerts = logs.filter((line) => line.includes("event=cache_economics_alert"));
-			expect(alerts).toHaveLength(1);
-			const line = alerts[0] ?? "";
-			expect(line).toContain(`origin=${ORIGIN}`);
-			expect(line).toContain("kind=expensive_cache_miss");
-			expect(line).toContain(`model=${MODEL}`);
-			expect(line).toMatch(/hitRate=0(\s|$)/);
-			expect(line).toContain("cacheWrite=302000");
-			expect(line).toContain("cacheRead=0");
-			expect(line).toContain("costCacheWrite=2");
+	test("an expensive miss after a baseline call is logged as cache_economics_alert", async () => {
+		const mailbox = router.mailbox(ORIGIN);
+		await turn(mailbox, 0, async () => {
+			await router.route(msg(REF, "C1:111.222", "첫 질문"));
+			emitUsage({ input: 12, cacheRead: 300_000, cacheWrite: 5_000, cost: 0.03 });
 		});
+		expect(logs.filter((line) => line.includes("event=cache_economics_alert"))).toHaveLength(0);
+
+		await turn(mailbox, 0, async () => {
+			await router.route(msg(REF, "C1:111.333", "둘째 질문"));
+			emitUsage({ input: 10, cacheRead: 0, cacheWrite: 302_000, cost: 2 });
+		});
+		const alerts = logs.filter((line) => line.includes("event=cache_economics_alert"));
+		expect(alerts).toHaveLength(1);
+		const line = alerts[0] ?? "";
+		expect(line).toContain(`origin=${ORIGIN}`);
+		expect(line).toContain("kind=expensive_cache_miss");
+		expect(line).toContain(`model=${MODEL}`);
+		expect(line).toMatch(/hitRate=0(\s|$)/);
+		expect(line).toContain("cacheWrite=302000");
+		expect(line).toContain("cacheRead=0");
+		expect(line).toContain("costCacheWrite=2");
 	});
 
-	describe("cache seeding from the session file tail", () => {
-		test("a restart seeds the baseline from the session file and warns about the cold cache", async () => {
-			const mailbox = router.mailbox(ORIGIN);
-			await turn(mailbox, 0, () => router.route(msg(REF, "C1:111.222", "첫 질문")));
-			expect(coldCaches).toHaveLength(0);
+	test("a restart seeds the baseline from the session file and warns about the cold cache", async () => {
+		await turn(router.mailbox(ORIGIN), 0, () => router.route(msg(REF, "C1:111.222", "첫 질문")));
+		expect(coldCaches).toHaveLength(0);
 
-			// A previous turn left a large cached prefix two hours ago; the fake driver's entries carry no usage,
-			// so only the session file can seed the baseline.
-			const then = clock.now() - 2 * 60 * 60_000;
-			writeFileSync(
-				join(epochDir(), "11111111-aaaa.jsonl"),
-				[
-					JSON.stringify({
-						id: "e1",
-						parentId: null,
-						type: "model_change",
-						timestamp: new Date(then - 60_000).toISOString(),
-					}),
-					JSON.stringify({
-						id: "e2",
-						parentId: "e1",
-						type: "message",
-						timestamp: new Date(then).toISOString(),
-						message: {
-							role: "assistant",
-							content: [{ type: "text", text: "old answer" }],
-							usage: { input: 1000, cacheRead: 300000, cacheWrite: 5000, cost: { cacheWrite: 0.5 } },
-							provider: "anthropic",
-							model: "claude-sonnet-4",
-						},
-					}),
-				].join("\n"),
-			);
+		// A previous turn left a large cached prefix two hours ago; the fake driver's entries carry no usage,
+		// so only the session file can seed the baseline.
+		const then = clock.now() - 2 * 60 * 60_000;
+		const entry = (id: string, parentId: string | null, type: string, at: number, extra = {}) =>
+			JSON.stringify({ id, parentId, type, timestamp: new Date(at).toISOString(), ...extra });
+		const answer = {
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "old answer" }],
+				usage: { input: 1000, cacheRead: 300000, cacheWrite: 5000, cost: { cacheWrite: 0.5 } },
+				provider: "anthropic",
+				model: "claude-sonnet-4",
+			},
+		};
+		writeFileSync(
+			join(epochDir(), "11111111-aaaa.jsonl"),
+			[entry("e1", null, "model_change", then - 60_000), entry("e2", "e1", "message", then, answer)].join("\n"),
+		);
 
-			await router.close();
-			router = buildRouter();
-			const restarted = router.mailbox(ORIGIN);
-			await turn(restarted, 1, () => router.route(msg(REF, "C1:111.333", "다시 질문")));
-			expect(coldCaches).toHaveLength(1);
-			expect(coldCaches[0]).toMatchObject({ originKey: ORIGIN, prefixTokens: 305000 });
-			expect(coldCaches[0]?.idleMs).toBeGreaterThan(60 * 60_000);
-		});
+		await router.close();
+		router = buildRouter();
+		await turn(router.mailbox(ORIGIN), 1, () => router.route(msg(REF, "C1:111.333", "다시 질문")));
+		expect(coldCaches).toHaveLength(1);
+		expect(coldCaches[0]).toMatchObject({ originKey: ORIGIN, prefixTokens: 305000 });
+		expect(coldCaches[0]?.idleMs).toBeGreaterThan(60 * 60_000);
 	});
 });

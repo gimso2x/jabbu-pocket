@@ -54,6 +54,22 @@ function newHome(prefix: string): TestHome {
 	return home;
 }
 
+/** `secretInodes(secrets)` throws BackupError(bundle_failed) naming `path` and EACCES. */
+function expectBundleFailed(secrets: string, path: string): void {
+	const caught = thrown(() => secretInodes(secrets));
+	expect(caught).toBeInstanceOf(BackupError);
+	expect((caught as BackupError).code).toBe("bundle_failed");
+	expect((caught as BackupError).message).toContain(path);
+	expect((caught as BackupError).message).toContain("EACCES");
+}
+
+/** A lane harness over a fresh bot home, closed after the test. */
+function newLaneHarness() {
+	const h = laneHarness(newHome("jabbu-lane-m-home-").dir);
+	cleanups.push(() => h.close());
+	return h;
+}
+
 /** What `run` throws, or undefined. */
 function thrown(run: () => unknown): unknown {
 	try {
@@ -64,215 +80,203 @@ function thrown(run: () => unknown): unknown {
 	return undefined;
 }
 
-describe("qa12-dispatch-ops", () => {
-	describe("qa12 items 1-7 & 9: dispatch, ops, card, signals, dashboard and monitors", () => {
-		test("item 1 (v36): realProcessRunner never spawns when signal is already aborted (40 runs)", async () => {
-			const dir = tempDir("qa12-v36-");
-			for (let i = 0; i < 40; i++) {
-				const marker = join(dir, `ran-${i}`);
-				const ac = new AbortController();
-				ac.abort();
-				const res = await realProcessRunner(["/bin/sh", "-c", 'touch "$1"', "_", marker], {
-					cwd: dir,
-					signal: ac.signal,
-				});
-				expect(res).toEqual({ code: null, stdout: "", stderr: "", timedOut: false, aborted: "caller" });
-				expect(existsSync(marker)).toBe(false);
-			}
-		});
-
-		test("item 2 (y-53): secretInodes wraps EACCES on mode 0000 subdir into BackupError(bundle_failed)", () => {
-			if (isRoot) return;
-			const secrets = join(tempDir("qa12-y53-0000-"), "secrets");
-			const locked = join(secrets, "locked");
-			mkdirSync(locked, { recursive: true, mode: 0o700 });
-			writeFileSync(join(locked, "tok"), "x");
-			chmodSync(locked, 0o000);
-			cleanups.push(() => chmodSync(locked, 0o700));
-			const caught = thrown(() => secretInodes(secrets));
-			expect(caught).toBeInstanceOf(BackupError);
-			expect((caught as BackupError).code).toBe("bundle_failed");
-			expect((caught as BackupError).message).toContain(locked);
-			expect((caught as BackupError).message).toContain("EACCES");
-		});
-
-		test("item 2 (y-53): secretInodes wraps EACCES on mode 0400 subdir item lstat into BackupError(bundle_failed)", () => {
-			if (isRoot) return;
-			const secrets = join(tempDir("qa12-y53-0400-"), "secrets");
-			const noexec = join(secrets, "noexec");
-			const token = join(noexec, "tok");
-			mkdirSync(noexec, { recursive: true, mode: 0o700 });
-			writeFileSync(token, "x");
-			chmodSync(noexec, 0o400);
-			cleanups.push(() => chmodSync(noexec, 0o700));
-			const caught = thrown(() => secretInodes(secrets));
-			expect(caught).toBeInstanceOf(BackupError);
-			expect((caught as BackupError).code).toBe("bundle_failed");
-			expect((caught as BackupError).message).toContain(token);
-			expect((caught as BackupError).message).toContain("EACCES");
-		});
-
-		test("item 3 (aa-12): openLogSink names jabbu.log when a directory stands at the log file path", () => {
-			const home = tempDir("qa12-aa12-");
-			const logFileSlot = join(home, "logs", "jabbu.log");
-			mkdirSync(logFileSlot, { recursive: true });
-			const caught = thrown(() => openLogSink(home));
-			expect(caught).toBeInstanceOf(LogDirError);
-			expect((caught as LogDirError).message).toContain(logFileSlot);
-			expect((caught as LogDirError).message).toContain("EISDIR");
-		});
-
-		test("item 4 (aa-17): cardUrlIssues refuses spaces, newlines and control characters in URLs", () => {
-			const badSpace = "https://a.example/a bhttps://b.example/y";
-			const badNewline = "https://a.example/a\nb";
-			const badControl = "https://a.example/a\x00b";
-			expect(cardUrlIssues({ type: "card", children: [{ type: "link", url: badSpace, label: "x" }] }).length).toBe(1);
-			expect(cardUrlIssues({ type: "card", children: [{ type: "image", url: badNewline, alt: "x" }] }).length).toBe(1);
-			expect(cardUrlIssues({ type: "card", imageUrl: badControl, children: [] }).length).toBe(1);
-		});
-
-		test("item 4 (aa-17): cardUrlIssues allows valid http(s) URLs without whitespace or control chars", () => {
-			expect(
-				cardUrlIssues({
-					type: "card",
-					imageUrl: "https://a.example/img.png?v=1",
-					children: [{ type: "link", url: "http://b.example/ok#sec", label: "open" }],
-				}),
-			).toEqual([]);
-		});
-
-		test("item 5 (v85): parseSignal refuses empty stdout regex and omitted json value", () => {
-			expect(() => parseSignal('command ["echo"] stdout~""')).toThrow(SignalSyntaxError);
-			expect(() => parseSignal("file out.json json:.x=")).toThrow(SignalSyntaxError);
-		});
-
-		test('item 5 (v85): parseSignal still accepts explicitly quoted empty string json:.x=""', () => {
-			expect(parseSignal('file out.json json:.x=""')).toEqual({
-				kind: "file",
-				path: "out.json",
-				json: { path: ["x"], value: "" },
+describe("qa12 items 1-7 & 9: dispatch, ops, card, signals, dashboard and monitors", () => {
+	test("item 1 (v36): realProcessRunner never spawns when signal is already aborted (40 runs)", async () => {
+		const dir = tempDir("qa12-v36-");
+		for (let i = 0; i < 40; i++) {
+			const marker = join(dir, `ran-${i}`);
+			const ac = new AbortController();
+			ac.abort();
+			const res = await realProcessRunner(["/bin/sh", "-c", 'touch "$1"', "_", marker], {
+				cwd: dir,
+				signal: ac.signal,
 			});
-		});
+			expect(res).toEqual({ code: null, stdout: "", stderr: "", timedOut: false, aborted: "caller" });
+			expect(existsSync(marker)).toBe(false);
+		}
+	});
 
-		test("item 6: parseOmp accepts empty limits in a report as valid zero rows", () => {
-			expect(parseOmp({ reports: [{ limits: [] }] })).toEqual([]);
-		});
+	test("item 2 (y-53): secretInodes wraps EACCES on mode 0000 subdir into BackupError(bundle_failed)", () => {
+		if (isRoot) return;
+		const secrets = join(tempDir("qa12-y53-0000-"), "secrets");
+		const locked = join(secrets, "locked");
+		mkdirSync(locked, { recursive: true, mode: 0o700 });
+		writeFileSync(join(locked, "tok"), "x");
+		chmodSync(locked, 0o000);
+		cleanups.push(() => chmodSync(locked, 0o700));
+		expectBundleFailed(secrets, locked);
+	});
 
-		test("item 6: parseOmp returns 'reports' when reports itself is empty or invalid", () => {
-			expect(parseOmp({ reports: [] })).toBe("reports");
-			expect(parseOmp({})).toBe("reports");
-		});
+	test("item 2 (y-53): secretInodes wraps EACCES on mode 0400 subdir item lstat into BackupError(bundle_failed)", () => {
+		if (isRoot) return;
+		const secrets = join(tempDir("qa12-y53-0400-"), "secrets");
+		const noexec = join(secrets, "noexec");
+		const token = join(noexec, "tok");
+		mkdirSync(noexec, { recursive: true, mode: 0o700 });
+		writeFileSync(token, "x");
+		chmodSync(noexec, 0o400);
+		cleanups.push(() => chmodSync(noexec, 0o700));
+		expectBundleFailed(secrets, token);
+	});
 
-		test("item 7: readTurnTrace returns unknown_turn on a DB without an inbound table", () => {
-			const home = tempDir("qa12-trace-no-inbound-");
-			const db = new Database(join(home, "jabbu.db"), { create: true, strict: true });
-			db.exec("CREATE TABLE monitors (monitor_id TEXT PRIMARY KEY);");
-			db.close();
-			const where = { userHome: join(home, "user"), sessionsRoot: join(home, "sessions") };
-			expect(readTurnTrace(home, 1, Date.now(), where)).toEqual({ ok: false, error: "unknown_turn" });
+	test("item 3 (aa-12): openLogSink names jabbu.log when a directory stands at the log file path", () => {
+		const home = tempDir("qa12-aa12-");
+		const logFileSlot = join(home, "logs", "jabbu.log");
+		mkdirSync(logFileSlot, { recursive: true });
+		const caught = thrown(() => openLogSink(home));
+		expect(caught).toBeInstanceOf(LogDirError);
+		expect((caught as LogDirError).message).toContain(logFileSlot);
+		expect((caught as LogDirError).message).toContain("EISDIR");
+	});
+
+	test("item 4 (aa-17): cardUrlIssues refuses spaces, newlines and control characters in URLs", () => {
+		const badSpace = "https://a.example/a bhttps://b.example/y";
+		const badNewline = "https://a.example/a\nb";
+		const badControl = "https://a.example/a\x00b";
+		expect(cardUrlIssues({ type: "card", children: [{ type: "link", url: badSpace, label: "x" }] }).length).toBe(1);
+		expect(cardUrlIssues({ type: "card", children: [{ type: "image", url: badNewline, alt: "x" }] }).length).toBe(1);
+		expect(cardUrlIssues({ type: "card", imageUrl: badControl, children: [] }).length).toBe(1);
+	});
+
+	test("item 4 (aa-17): cardUrlIssues allows valid http(s) URLs without whitespace or control chars", () => {
+		expect(
+			cardUrlIssues({
+				type: "card",
+				imageUrl: "https://a.example/img.png?v=1",
+				children: [{ type: "link", url: "http://b.example/ok#sec", label: "open" }],
+			}),
+		).toEqual([]);
+	});
+
+	test("item 5 (v85): parseSignal refuses empty stdout regex and omitted json value", () => {
+		expect(() => parseSignal('command ["echo"] stdout~""')).toThrow(SignalSyntaxError);
+		expect(() => parseSignal("file out.json json:.x=")).toThrow(SignalSyntaxError);
+	});
+
+	test('item 5 (v85): parseSignal still accepts explicitly quoted empty string json:.x=""', () => {
+		expect(parseSignal('file out.json json:.x=""')).toEqual({
+			kind: "file",
+			path: "out.json",
+			json: { path: ["x"], value: "" },
 		});
+	});
+
+	test("item 6: parseOmp accepts empty limits in a report as valid zero rows", () => {
+		expect(parseOmp({ reports: [{ limits: [] }] })).toEqual([]);
+	});
+
+	test("item 6: parseOmp returns 'reports' when reports itself is empty or invalid", () => {
+		expect(parseOmp({ reports: [] })).toBe("reports");
+		expect(parseOmp({})).toBe("reports");
+	});
+
+	test("item 7: readTurnTrace returns unknown_turn on a DB without an inbound table", () => {
+		const home = tempDir("qa12-trace-no-inbound-");
+		const db = new Database(join(home, "jabbu.db"), { create: true, strict: true });
+		db.exec("CREATE TABLE monitors (monitor_id TEXT PRIMARY KEY);");
+		db.close();
+		const where = { userHome: join(home, "user"), sessionsRoot: join(home, "sessions") };
+		expect(readTurnTrace(home, 1, Date.now(), where)).toEqual({ ok: false, error: "unknown_turn" });
 	});
 });
 
 describe("qa50b-lane-l", () => {
 	const root = tempDir("jabbu-qa50b-lane-l-");
 
-	describe("qa50b-low lane L", () => {
-		test("L-6 an ompExecutable that is a directory is a runtime problem, not an exception", async () => {
-			const dir = join(root, "omp-dir");
-			mkdirSync(dir);
-			expect(await checkOmpRuntime(dir)).toMatchObject({
-				code: "omp_executable_missing",
-				detail: expect.stringContaining(`path=${dir}`),
-			});
+	test("L-6 an ompExecutable that is a directory is a runtime problem, not an exception", async () => {
+		const dir = join(root, "omp-dir");
+		mkdirSync(dir);
+		expect(await checkOmpRuntime(dir)).toMatchObject({
+			code: "omp_executable_missing",
+			detail: expect.stringContaining(`path=${dir}`),
 		});
+	});
 
-		test("a grandchild holding stdout open cannot outlast the version timeout", async () => {
-			const script = join(root, "omp-grandchild.sh");
-			writeFileSync(script, "#!/bin/sh\necho omp/19.0.0\nsetsid sleep 20 &\nsleep 20\n", { mode: 0o755 });
-			const started = performance.now();
-			const found = await checkOmpRuntime(script, { PATH: process.env.PATH }, 300);
-			expect(performance.now() - started).toBeLessThan(5000);
-			expect(found).toMatchObject({ code: "omp_executable_missing", detail: expect.stringContaining("error=timeout") });
-		});
+	test("a grandchild holding stdout open cannot outlast the version timeout", async () => {
+		const script = join(root, "omp-grandchild.sh");
+		writeFileSync(script, "#!/bin/sh\necho omp/19.0.0\nsetsid sleep 20 &\nsleep 20\n", { mode: 0o755 });
+		const started = performance.now();
+		const found = await checkOmpRuntime(script, { PATH: process.env.PATH }, 300);
+		expect(performance.now() - started).toBeLessThan(5000);
+		expect(found).toMatchObject({ code: "omp_executable_missing", detail: expect.stringContaining("error=timeout") });
+	});
 
-		test("a plain file named like an epoch directory is skipped by listSavedSessions", () => {
-			const origin = join(root, "origin-plain-file");
-			mkdirSync(join(origin, "e1"), { recursive: true });
-			writeFileSync(join(origin, "e1", "a.jsonl"), "");
-			writeFileSync(join(origin, "e2"), "not a directory");
-			expect(listSavedSessions(origin).map((session) => session.epochDir)).toEqual(["e1"]);
-		});
+	test("a plain file named like an epoch directory is skipped by listSavedSessions", () => {
+		const origin = join(root, "origin-plain-file");
+		mkdirSync(join(origin, "e1"), { recursive: true });
+		writeFileSync(join(origin, "e1", "a.jsonl"), "");
+		writeFileSync(join(origin, "e2"), "not a directory");
+		expect(listSavedSessions(origin).map((session) => session.epochDir)).toEqual(["e1"]);
+	});
 
-		test("a dangling .jsonl symlink is skipped by newestSessionFile", () => {
-			const dir = join(root, "heal-dangling");
-			mkdirSync(dir);
-			writeFileSync(join(dir, "b.jsonl"), '{"type":"session","id":"b"}\n');
-			symlinkSync(join(dir, "gone"), join(dir, "a.jsonl"));
-			expect(newestSessionFile(dir)).toBe(join(dir, "b.jsonl"));
-		});
+	test("a dangling .jsonl symlink is skipped by newestSessionFile", () => {
+		const dir = join(root, "heal-dangling");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "b.jsonl"), '{"type":"session","id":"b"}\n');
+		symlinkSync(join(dir, "gone"), join(dir, "a.jsonl"));
+		expect(newestSessionFile(dir)).toBe(join(dir, "b.jsonl"));
+	});
 
-		test("an empty .jsonl is skipped by newestSessionFile (omp resumes the first non-empty session)", () => {
-			const dir = join(root, "heal-empty");
-			mkdirSync(dir);
-			const older = join(dir, "a.jsonl");
-			const empty = join(dir, "b.jsonl");
-			writeFileSync(older, '{"type":"session","id":"a"}\n');
-			writeFileSync(empty, "");
-			utimesSync(older, new Date(1_000_000), new Date(1_000_000));
-			utimesSync(empty, new Date(2_000_000), new Date(2_000_000));
-			expect(newestSessionFile(dir)).toBe(older);
-			const onlyEmpty = join(root, "heal-empty-only");
-			mkdirSync(onlyEmpty);
-			writeFileSync(join(onlyEmpty, "only.jsonl"), "");
-			expect(newestSessionFile(onlyEmpty)).toBeUndefined();
-		});
+	test("an empty .jsonl is skipped by newestSessionFile (omp resumes the first non-empty session)", () => {
+		const dir = join(root, "heal-empty");
+		mkdirSync(dir);
+		const older = join(dir, "a.jsonl");
+		const empty = join(dir, "b.jsonl");
+		writeFileSync(older, '{"type":"session","id":"a"}\n');
+		writeFileSync(empty, "");
+		utimesSync(older, new Date(1_000_000), new Date(1_000_000));
+		utimesSync(empty, new Date(2_000_000), new Date(2_000_000));
+		expect(newestSessionFile(dir)).toBe(older);
+		const onlyEmpty = join(root, "heal-empty-only");
+		mkdirSync(onlyEmpty);
+		writeFileSync(join(onlyEmpty, "only.jsonl"), "");
+		expect(newestSessionFile(onlyEmpty)).toBeUndefined();
+	});
 
-		test("L-7 a full tie lists the later path first, as omp's own listing does", () => {
-			const at = { mtimeMs: 1000, createdMs: 900 };
-			const a = { ...at, name: "2026-11-12_a.jsonl" };
-			const b = { ...at, name: "2026-11-12_b.jsonl" };
-			expect(listsBefore(b, a)).toBe(true);
-			expect(listsBefore(a, b)).toBe(false);
-			// mtime, then creation time, still decide first.
-			expect(listsBefore({ ...a, mtimeMs: 1001 }, b)).toBe(true);
-			expect(listsBefore({ ...a, createdMs: 901 }, b)).toBe(true);
-		});
+	test("L-7 a full tie lists the later path first, as omp's own listing does", () => {
+		const at = { mtimeMs: 1000, createdMs: 900 };
+		const a = { ...at, name: "2026-11-12_a.jsonl" };
+		const b = { ...at, name: "2026-11-12_b.jsonl" };
+		expect(listsBefore(b, a)).toBe(true);
+		expect(listsBefore(a, b)).toBe(false);
+		// mtime, then creation time, still decide first.
+		expect(listsBefore({ ...a, mtimeMs: 1001 }, b)).toBe(true);
+		expect(listsBefore({ ...a, createdMs: 901 }, b)).toBe(true);
+	});
 
-		test("L-이관2 a 0-byte or non-database jabbu.db gives a status report with ledger_unreadable, not an SQLiteError", () => {
-			for (const [name, bytes] of [
-				["empty", ""],
-				["garbage", "this is not a sqlite database at all, just text padding the header out. ".repeat(4)],
-			] as const) {
-				const home = join(root, `status-${name}`);
-				mkdirSync(home);
-				const dbPath = join(home, "jabbu.db");
-				writeFileSync(dbPath, bytes);
-				const report = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul", {}, IDLE_HOST_LOAD, ROOMY_STATFS);
-				expect(report.daemonRunning).toBe(false);
-				expect(report.origins).toEqual([]);
-				expect(report.openGates.map((gate) => gate.name)).toContain("ledger_unreadable");
-				expect(JSON.parse(JSON.stringify(report))).toMatchObject({ openGates: expect.any(Array) });
-				expect(renderStatusText(report)).toContain("ledger_unreadable");
-			}
-		});
-
-		test("an unreadable ledger still reports hostSessions when a ceiling is set: it reads /proc, not the ledger (r36 F2)", () => {
-			const home = join(root, "status-empty-sessions");
+	test("L-이관2 a 0-byte or non-database jabbu.db gives a status report with ledger_unreadable, not an SQLiteError", () => {
+		for (const [name, bytes] of [
+			["empty", ""],
+			["garbage", "this is not a sqlite database at all, just text padding the header out. ".repeat(4)],
+		] as const) {
+			const home = join(root, `status-${name}`);
 			mkdirSync(home);
 			const dbPath = join(home, "jabbu.db");
-			writeFileSync(dbPath, "");
-			const report = readStatusFromDb(
-				dbPath,
-				"omp-test 0",
-				"Asia/Seoul",
-				{ hostSessionCeiling: 8 },
-				IDLE_HOST_LOAD,
-				ROOMY_STATFS,
-			);
+			writeFileSync(dbPath, bytes);
+			const report = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul", {}, IDLE_HOST_LOAD, ROOMY_STATFS);
+			expect(report.daemonRunning).toBe(false);
+			expect(report.origins).toEqual([]);
 			expect(report.openGates.map((gate) => gate.name)).toContain("ledger_unreadable");
-			expect(report.hostSessions).toEqual({ count: expect.any(Number), ceiling: 8 });
-		});
+			expect(JSON.parse(JSON.stringify(report))).toMatchObject({ openGates: expect.any(Array) });
+			expect(renderStatusText(report)).toContain("ledger_unreadable");
+		}
+	});
+
+	test("an unreadable ledger still reports hostSessions when a ceiling is set: it reads /proc, not the ledger (r36 F2)", () => {
+		const home = join(root, "status-empty-sessions");
+		mkdirSync(home);
+		const dbPath = join(home, "jabbu.db");
+		writeFileSync(dbPath, "");
+		const report = readStatusFromDb(
+			dbPath,
+			"omp-test 0",
+			"Asia/Seoul",
+			{ hostSessionCeiling: 8 },
+			IDLE_HOST_LOAD,
+			ROOMY_STATFS,
+		);
+		expect(report.openGates.map((gate) => gate.name)).toContain("ledger_unreadable");
+		expect(report.hostSessions).toEqual({ count: expect.any(Number), ceiling: 8 });
 	});
 });
 
@@ -283,184 +287,167 @@ describe("qa50b-lane-m", () => {
 
 	const realTempDir = (prefix: string): string => realpathSync(tempDir(prefix));
 
-	describe("M-1: dispatchHosts lookups take only the config's own keys", () => {
-		test("constructor, __proto__ and toString are unknown hosts, a configured one resolves", () => {
-			const hosts = { wsl: { ssh: "wsl-host" } };
-			for (const name of ["constructor", "__proto__", "toString", "nope"]) {
-				expect(() => resolveTaskHost(name, hosts)).toThrow("알 수 없는 호스트");
-			}
-			expect(() => resolveTaskHost("wsl", hosts)).not.toThrow();
-		});
+	test("constructor, __proto__ and toString are unknown hosts, a configured one resolves", () => {
+		const hosts = { wsl: { ssh: "wsl-host" } };
+		for (const name of ["constructor", "__proto__", "toString", "nope"]) {
+			expect(() => resolveTaskHost(name, hosts)).toThrow("알 수 없는 호스트");
+		}
+		expect(() => resolveTaskHost("wsl", hosts)).not.toThrow();
 	});
 
-	describe("M-3·M-5: lane root and status messages", () => {
-		test("M-3: a title with mention syntax stays text in the root and the status and pings no one", async () => {
-			const h = laneHarness(newHome("jabbu-lane-m-home-").dir);
-			cleanups.push(() => h.close());
-			const lane = await h.manager.start({
-				title: "<!channel> <@700000000000000001> 알림",
-				cwd: makeRepo(repos),
-				channel: OWNER_DM,
-			});
-			await h.settle();
-			const sent = h.transport.calls.flatMap((call) =>
-				call.method === "createMessage" || call.method === "editMessage" ? [call] : [],
-			);
-			const titled = sent.filter((call) => call.content?.includes("알림") === true);
-			expect(titled.length).toBeGreaterThan(0);
-			// The special mention stays as typed (never the bare `channel` word Discord would turn into a ping) and no
-			// user or role is allowed to be pinged by it.
-			expect(titled.every((call) => call.content?.includes("<!channel>") === true)).toBe(true);
-			expect(titled.every((call) => call.allowedMentions?.users === undefined)).toBe(true);
-			expect(titled.every((call) => call.allowedMentions?.parse?.length === 0)).toBe(true);
-			// The stored title stays as the model wrote it (the lane prompt and the dashboard read it).
-			expect(lane.title).toBe("<!channel> <@700000000000000001> 알림");
+	test("M-3: a title with mention syntax stays text in the root and the status and pings no one", async () => {
+		const h = newLaneHarness();
+		const lane = await h.manager.start({
+			title: "<!channel> <@700000000000000001> 알림",
+			cwd: makeRepo(repos),
+			channel: OWNER_DM,
 		});
-
-		test("M-5: a failed status post leaves the root reading ❌, not 🔄", async () => {
-			const h = laneHarness(newHome("jabbu-lane-m-home-").dir);
-			cleanups.push(() => h.close());
-			const original = h.transport.createMessage.bind(h.transport);
-			let posted = 0;
-			h.transport.createMessage = async (args) => {
-				posted += 1;
-				if (posted === 2) throw new Error("status post failed");
-				return original(args);
-			};
-			await expect(h.manager.start({ title: "root-left", cwd: makeRepo(repos), channel: OWNER_DM })).rejects.toThrow(
-				"status post failed",
-			);
-			const rootId = h.transport.posts()[0]?.id;
-			expect(h.transport.posts()[0]?.content).toBe("🔄 root-left");
-			const edits = h.transport.calls.flatMap((call) =>
-				call.method === "editMessage" && call.messageId === rootId ? [call.content] : [],
-			);
-			expect(edits.at(-1)).toBe("❌ root-left");
-			expect(h.store.listLanes()).toHaveLength(0);
-		});
+		await h.settle();
+		const sent = h.transport.calls.flatMap((call) =>
+			call.method === "createMessage" || call.method === "editMessage" ? [call] : [],
+		);
+		const titled = sent.filter((call) => call.content?.includes("알림") === true);
+		expect(titled.length).toBeGreaterThan(0);
+		// The special mention stays as typed (never the bare `channel` word Discord would turn into a ping) and no
+		// user or role is allowed to be pinged by it.
+		expect(titled.every((call) => call.content?.includes("<!channel>") === true)).toBe(true);
+		expect(titled.every((call) => call.allowedMentions?.users === undefined)).toBe(true);
+		expect(titled.every((call) => call.allowedMentions?.parse?.length === 0)).toBe(true);
+		// The stored title stays as the model wrote it (the lane prompt and the dashboard read it).
+		expect(lane.title).toBe("<!channel> <@700000000000000001> 알림");
 	});
 
-	describe("M-4: a lane does not start inside a submodule", () => {
-		test("resolveLaneRepo refuses a work tree that has a superproject", async () => {
-			const top = realTempDir("jabbu-lane-m-sub-");
-			const git: GitRunner = async (args) => {
-				const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
-				// `--show-toplevel --show-superproject-working-tree`: the submodule's top, then its superproject.
-				if (args.includes("--show-toplevel") && args.includes("--show-superproject-working-tree"))
-					return ok(`${top}\n/srv/parent\n`);
-				if (args.includes("symbolic-ref")) return ok("main\n");
-				if (args.includes("--verify")) return ok(`${"a".repeat(40)}\n`);
-				return { code: 1, stdout: "", stderr: "unexpected" };
-			};
-			const found = await resolveLaneRepo(top, git);
-			expect(found.ok).toBe(false);
-			expect(found.ok === false && found.problem).toContain("서브모듈");
-		});
-	});
-
-	describe("M-6: a guard removed by a rename to a non-code name is still judged", () => {
-		test("guard.ts → guard.ts.bak dropping a throw line is a guard deletion", () => {
-			const diff = [
-				"diff --git a/src/guard.ts b/src/guard.ts.bak",
-				"similarity index 80%",
-				"rename from src/guard.ts",
-				"rename to src/guard.ts.bak",
-				"--- a/src/guard.ts",
-				"+++ b/src/guard.ts.bak",
-				"@@ -2 +1,0 @@",
-				'-\tif (!allowed) throw new Error("permission denied");',
-				"",
-			].join("\n");
-			const refusals = classifyLaneCompletion({ summary: "", diff });
-			expect(refusals.map((r) => r.category)).toContain("guard_deletion_without_adversarial_regression");
-		});
-
-		test("lines added to the non-code new name are still exempt", () => {
-			const diff = [
-				"diff --git a/notes.ts b/notes.md",
-				"rename from notes.ts",
-				"rename to notes.md",
-				"--- a/notes.ts",
-				"+++ b/notes.md",
-				"@@ -1,0 +2 @@",
-				"+TODO: write more",
-				"",
-			].join("\n");
-			expect(classifyLaneCompletion({ summary: "", diff })).toEqual([]);
-		});
-	});
-
-	describe("M-7: a check block's secret is refused also when JSON-escaped", () => {
-		const spec = {
-			title: "t",
-			risk: "L2",
-			goal: "g",
-			scope: ["s"],
-			exclusions: ["e"],
-			repo: "/home/u/repo",
-			background: "b",
+	test("M-5: a failed status post leaves the root reading ❌, not 🔄", async () => {
+		const h = newLaneHarness();
+		const original = h.transport.createMessage.bind(h.transport);
+		let posted = 0;
+		h.transport.createMessage = async (args) => {
+			posted += 1;
+			if (posted === 2) throw new Error("status post failed");
+			return original(args);
 		};
-		test("\\u escapes decoding to a token are refused like the literal token", () => {
-			const literal = `확인 [check: command ["echo","${FAKE_BOT_TOKEN}"]]`;
-			const escaped = `확인 [check: command ["echo","\\u0078${FAKE_BOT_TOKEN.slice(1)}"]]`;
-			expect(() => parseTaskSpecInput({ ...spec, acceptance: [literal] })).toThrow(TaskSpecError);
-			expect(() => parseTaskSpecInput({ ...spec, acceptance: [escaped] })).toThrow(TaskSpecError);
-			expect(() =>
-				parseTaskSpecInput({ ...spec, acceptance: ['확인 [check: command ["echo","\\u0068i"]]'] }),
-			).not.toThrow();
-		});
+		await expect(h.manager.start({ title: "root-left", cwd: makeRepo(repos), channel: OWNER_DM })).rejects.toThrow(
+			"status post failed",
+		);
+		const rootId = h.transport.posts()[0]?.id;
+		expect(h.transport.posts()[0]?.content).toBe("🔄 root-left");
+		const edits = h.transport.calls.flatMap((call) =>
+			call.method === "editMessage" && call.messageId === rootId ? [call.content] : [],
+		);
+		expect(edits.at(-1)).toBe("❌ root-left");
+		expect(h.store.listLanes()).toHaveLength(0);
 	});
 
-	describe("M-8: json: signals see only the file's own fields", () => {
-		test("__proto__ and constructor are missing fields, a real field still matches", async () => {
-			const io = {
-				runCheck: async () => {
-					throw new Error("not run");
-				},
-				readBytes: async () => Buffer.from('{"a": {"b": 1}}'),
-			};
-			expect(await runSignal("file x.json json:.__proto__={}", io)).toMatchObject({ ok: false });
-			expect(await runSignal("file x.json json:.a.constructor={}", io)).toMatchObject({ ok: false });
-			expect(await runSignal("file x.json json:.a.b=1", io)).toMatchObject({ ok: true });
-		});
+	test("resolveLaneRepo refuses a work tree that has a superproject", async () => {
+		const top = realTempDir("jabbu-lane-m-sub-");
+		const git: GitRunner = async (args) => {
+			const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+			// `--show-toplevel --show-superproject-working-tree`: the submodule's top, then its superproject.
+			if (args.includes("--show-toplevel") && args.includes("--show-superproject-working-tree"))
+				return ok(`${top}\n/srv/parent\n`);
+			if (args.includes("symbolic-ref")) return ok("main\n");
+			if (args.includes("--verify")) return ok(`${"a".repeat(40)}\n`);
+			return { code: 1, stdout: "", stderr: "unexpected" };
+		};
+		const found = await resolveLaneRepo(top, git);
+		expect(found.ok).toBe(false);
+		expect(found.ok === false && found.problem).toContain("서브모듈");
 	});
 
-	describe("M-16·M-17: dashboard masking", () => {
-		test("M-16: a tool call name holding a token is masked in the conversation", () => {
-			const dir = realTempDir("jabbu-lane-m-conv-");
-			const file = join(dir, "s.jsonl");
-			const at = (n: number) => new Date(1_800_000_000_000 + n * 1000).toISOString();
-			const records = [
-				{
-					type: "message",
-					id: "u1",
-					timestamp: at(0),
-					message: { role: "user", content: [{ type: "text", text: "q" }] },
+	test("guard.ts → guard.ts.bak dropping a throw line is a guard deletion", () => {
+		const diff = [
+			"diff --git a/src/guard.ts b/src/guard.ts.bak",
+			"similarity index 80%",
+			"rename from src/guard.ts",
+			"rename to src/guard.ts.bak",
+			"--- a/src/guard.ts",
+			"+++ b/src/guard.ts.bak",
+			"@@ -2 +1,0 @@",
+			'-\tif (!allowed) throw new Error("permission denied");',
+			"",
+		].join("\n");
+		const refusals = classifyLaneCompletion({ summary: "", diff });
+		expect(refusals.map((r) => r.category)).toContain("guard_deletion_without_adversarial_regression");
+	});
+
+	test("lines added to the non-code new name are still exempt", () => {
+		const diff = [
+			"diff --git a/notes.ts b/notes.md",
+			"rename from notes.ts",
+			"rename to notes.md",
+			"--- a/notes.ts",
+			"+++ b/notes.md",
+			"@@ -1,0 +2 @@",
+			"+TODO: write more",
+			"",
+		].join("\n");
+		expect(classifyLaneCompletion({ summary: "", diff })).toEqual([]);
+	});
+
+	const spec = {
+		title: "t",
+		risk: "L2",
+		goal: "g",
+		scope: ["s"],
+		exclusions: ["e"],
+		repo: "/home/u/repo",
+		background: "b",
+	};
+	test("\\u escapes decoding to a token are refused like the literal token", () => {
+		const literal = `확인 [check: command ["echo","${FAKE_BOT_TOKEN}"]]`;
+		const escaped = `확인 [check: command ["echo","\\u0078${FAKE_BOT_TOKEN.slice(1)}"]]`;
+		expect(() => parseTaskSpecInput({ ...spec, acceptance: [literal] })).toThrow(TaskSpecError);
+		expect(() => parseTaskSpecInput({ ...spec, acceptance: [escaped] })).toThrow(TaskSpecError);
+		expect(() =>
+			parseTaskSpecInput({ ...spec, acceptance: ['확인 [check: command ["echo","\\u0068i"]]'] }),
+		).not.toThrow();
+	});
+
+	test("__proto__ and constructor are missing fields, a real field still matches", async () => {
+		const io = {
+			runCheck: async () => {
+				throw new Error("not run");
+			},
+			readBytes: async () => Buffer.from('{"a": {"b": 1}}'),
+		};
+		expect(await runSignal("file x.json json:.__proto__={}", io)).toMatchObject({ ok: false });
+		expect(await runSignal("file x.json json:.a.constructor={}", io)).toMatchObject({ ok: false });
+		expect(await runSignal("file x.json json:.a.b=1", io)).toMatchObject({ ok: true });
+	});
+
+	test("M-16: a tool call name holding a token is masked in the conversation", () => {
+		const file = join(realTempDir("jabbu-lane-m-conv-"), "s.jsonl");
+		const at = (n: number) => new Date(1_800_000_000_000 + n * 1000).toISOString();
+		const records = [
+			{
+				type: "message",
+				id: "u1",
+				timestamp: at(0),
+				message: { role: "user", content: [{ type: "text", text: "q" }] },
+			},
+			{
+				type: "message",
+				id: "a1",
+				timestamp: at(1),
+				message: {
+					role: "assistant",
+					content: [
+						{ type: "toolCall", id: "c1", name: `run_${FAKE_GH}`, arguments: { i: "x" } },
+						{ type: "toolCall", id: "c2", name: `pending_${FAKE_GH}`, arguments: { i: "y" } },
+					],
 				},
-				{
-					type: "message",
-					id: "a1",
-					timestamp: at(1),
-					message: {
-						role: "assistant",
-						content: [
-							{ type: "toolCall", id: "c1", name: `run_${FAKE_GH}`, arguments: { i: "x" } },
-							{ type: "toolCall", id: "c2", name: `pending_${FAKE_GH}`, arguments: { i: "y" } },
-						],
-					},
-				},
-				{
-					type: "message",
-					id: "r1",
-					timestamp: at(2),
-					message: { role: "toolResult", toolCallId: "c1", toolName: "x", content: [{ type: "text", text: "ok" }] },
-				},
-			];
-			writeFileSync(file, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
-			const json = JSON.stringify(readSessionConversation(file));
-			expect(json).toContain('"kind":"tool"');
-			expect(json).not.toContain(FAKE_GH);
-		});
+			},
+			{
+				type: "message",
+				id: "r1",
+				timestamp: at(2),
+				message: { role: "toolResult", toolCallId: "c1", toolName: "x", content: [{ type: "text", text: "ok" }] },
+			},
+		];
+		writeFileSync(file, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+		const json = JSON.stringify(readSessionConversation(file));
+		expect(json).toContain('"kind":"tool"');
+		expect(json).not.toContain(FAKE_GH);
 	});
 });
 
@@ -477,72 +464,67 @@ describe("medium-qa-j", () => {
 		return { root, home };
 	}
 
-	describe("qa-j #6/#1 workspace overlap", () => {
-		test("a workspace symlinked onto secrets/ overlaps the home", () => {
-			const { root, home } = layout();
-			const link = join(root, "ws-link");
-			symlinkSync(join(home, "secrets"), link);
-			expect(workspaceOverlapsHome(home, link)).toBe(true);
-		});
-
-		test("a workspace that is an ancestor of the home overlaps it", () => {
-			const { root, home } = layout();
-			expect(workspaceOverlapsHome(home, root)).toBe(true);
-		});
-
-		test("a home reached through a symlink still matches its real workspace", () => {
-			const { root, home } = layout();
-			const homeLink = join(root, "home-link");
-			symlinkSync(home, homeLink);
-			expect(workspaceOverlapsHome(homeLink, join(home, "secrets", "x"))).toBe(true);
-		});
-
-		test("a separate or not-yet-created workspace is fine", () => {
-			const { root, home } = layout();
-			expect(workspaceOverlapsHome(home, join(home, "workspace"))).toBe(false);
-			expect(workspaceOverlapsHome(home, join(root, "elsewhere", "ws"))).toBe(false);
-		});
-
-		test("a procedure file under secrets/ is refused even when the workspace contains it", () => {
-			const { root, home } = layout();
-			expect(() => resolveProcedureFile("home/secrets/discord-bot-token", root, join(home, "scripts"))).toThrow(
-				/secrets/,
-			);
-			writeFileSync(join(root, "notes.md"), "ok\n");
-			expect(resolveProcedureFile("notes.md", root, join(home, "scripts"))).toBe(join(root, "notes.md"));
-		});
+	test("a workspace symlinked onto secrets/ overlaps the home", () => {
+		const { root, home } = layout();
+		const link = join(root, "ws-link");
+		symlinkSync(join(home, "secrets"), link);
+		expect(workspaceOverlapsHome(home, link)).toBe(true);
 	});
 
-	describe("qa-j #70/#22/#23 turn snapshot git", () => {
-		test("a clean filter whose child holds the pipes cannot push the call past its deadline", async () => {
-			const repo = makeRepo(repos);
-			git(repo, "config", "filter.slow.clean", "sleep 20");
-			writeFileSync(join(repo, ".gitattributes"), "*.txt filter=slow\n");
-			writeFileSync(join(repo, "a.txt"), "x\n");
-			const started = performance.now();
-			// The deadline itself is the behavior under test: the filter sleeps 20s, the call must come back near 300ms.
-			const outcome = await runGit(repo, ["add", "-A", "--", "."], { timeoutMs: 300 });
-			expect(outcome.code).not.toBe(0);
-			// Far under the filter's 20s, with room for a loaded machine running the full suite in parallel.
-			expect(performance.now() - started).toBeLessThan(10_000);
-		}, 30_000);
+	test("a workspace that is an ancestor of the home overlaps it", () => {
+		const { root, home } = layout();
+		expect(workspaceOverlapsHome(home, root)).toBe(true);
+	});
 
-		test("an inherited GIT_DIR does not redirect the call to another repository", async () => {
-			const mine = makeRepo(repos);
-			const other = makeRepo(repos);
-			writeFileSync(join(other, "b.md"), "b\n");
-			git(other, "add", "b.md");
-			git(other, "commit", "-q", "-m", "other");
-			const saved = process.env.GIT_DIR;
-			process.env.GIT_DIR = join(other, ".git");
-			try {
-				const outcome = await runGit(mine, ["rev-parse", "HEAD"]);
-				expect(outcome.stdout.trim()).toBe(git(mine, "--git-dir", join(mine, ".git"), "rev-parse", "HEAD"));
-			} finally {
-				if (saved === undefined) delete process.env.GIT_DIR;
-				else process.env.GIT_DIR = saved;
-			}
-		});
+	test("a home reached through a symlink still matches its real workspace", () => {
+		const { root, home } = layout();
+		const homeLink = join(root, "home-link");
+		symlinkSync(home, homeLink);
+		expect(workspaceOverlapsHome(homeLink, join(home, "secrets", "x"))).toBe(true);
+	});
+
+	test("a separate or not-yet-created workspace is fine", () => {
+		const { root, home } = layout();
+		expect(workspaceOverlapsHome(home, join(home, "workspace"))).toBe(false);
+		expect(workspaceOverlapsHome(home, join(root, "elsewhere", "ws"))).toBe(false);
+	});
+
+	test("a procedure file under secrets/ is refused even when the workspace contains it", () => {
+		const { root, home } = layout();
+		expect(() => resolveProcedureFile("home/secrets/discord-bot-token", root, join(home, "scripts"))).toThrow(
+			/secrets/,
+		);
+		writeFileSync(join(root, "notes.md"), "ok\n");
+		expect(resolveProcedureFile("notes.md", root, join(home, "scripts"))).toBe(join(root, "notes.md"));
+	});
+
+	test("a clean filter whose child holds the pipes cannot push the call past its deadline", async () => {
+		const repo = makeRepo(repos);
+		git(repo, "config", "filter.slow.clean", "sleep 20");
+		writeFileSync(join(repo, ".gitattributes"), "*.txt filter=slow\n");
+		writeFileSync(join(repo, "a.txt"), "x\n");
+		const started = performance.now();
+		// The deadline itself is the behavior under test: the filter sleeps 20s, the call must come back near 300ms.
+		expect((await runGit(repo, ["add", "-A", "--", "."], { timeoutMs: 300 })).code).not.toBe(0);
+		// Far under the filter's 20s, with room for a loaded machine running the full suite in parallel.
+		expect(performance.now() - started).toBeLessThan(10_000);
+	}, 30_000);
+
+	test("an inherited GIT_DIR does not redirect the call to another repository", async () => {
+		const mine = makeRepo(repos);
+		const other = makeRepo(repos);
+		writeFileSync(join(other, "b.md"), "b\n");
+		git(other, "add", "b.md");
+		git(other, "commit", "-q", "-m", "other");
+		const saved = process.env.GIT_DIR;
+		process.env.GIT_DIR = join(other, ".git");
+		try {
+			const outcome = await runGit(mine, ["rev-parse", "HEAD"]);
+			expect(outcome.stdout.trim()).toBe(git(mine, "--git-dir", join(mine, ".git"), "rev-parse", "HEAD"));
+		} finally {
+			if (saved === undefined) delete process.env.GIT_DIR;
+			else process.env.GIT_DIR = saved;
+		}
 	});
 });
 
@@ -553,178 +535,160 @@ const issues = (json: string): string[] => {
 	return checked.ok ? [] : checked.issues;
 };
 
-describe("validateCard reference graph (qa-i 34, 78, 79)", () => {
-	test("a cycle is refused", () => {
-		const json = spec({
-			c: el("Card", { title: "t" }, ["a"]),
-			a: el("Section", {}, ["b"]),
-			b: el("Section", {}, ["a"]),
-		});
-		expect(issues(json)).toEqual([expect.stringContaining('"a" is referenced more than once')]);
+test("a cycle is refused", () => {
+	const json = spec({
+		c: el("Card", { title: "t" }, ["a"]),
+		a: el("Section", {}, ["b"]),
+		b: el("Section", {}, ["a"]),
 	});
-
-	test("a root self reference is refused", () => {
-		expect(issues(spec({ c: el("Card", { title: "t" }, ["c"]) }))).toEqual([
-			expect.stringContaining('"c" is referenced more than once'),
-		]);
-	});
-
-	test("a child referenced twice is refused", () => {
-		const json = spec({
-			c: el("Card", { title: "t" }, ["s", "s"]),
-			s: el("Section", {}, []),
-		});
-		expect(issues(json)).toEqual([expect.stringContaining('"s" is referenced more than once')]);
-	});
-
-	test("a tree passes", () => {
-		const json = spec({
-			c: el("Card", { title: "t" }, ["a", "b"]),
-			a: el("Section", {}, []),
-			b: el("Section", {}, []),
-		});
-		expect(validateCard(json).ok).toBe(true);
-	});
-
-	test("an element id with # is refused", () => {
-		const json = spec({
-			c: el("Card", { title: "t" }, ["leaf#0"]),
-			"leaf#0": el("Text", { text: "고유 항목" }),
-		});
-		expect(issues(json)).toEqual([expect.stringContaining('"leaf#0" must not contain "#"')]);
-	});
+	expect(issues(json)).toEqual([expect.stringContaining('"a" is referenced more than once')]);
 });
 
-describe("chart category limit (qa-i 80)", () => {
-	const chart = (count: number): string =>
-		spec({
-			c: el("Card", { title: "t" }, ["g"]),
-			g: el("Chart", {
-				title: "일별",
-				chart: {
-					type: "bar",
-					categories: Array.from({ length: count }, (_, i) => `d${i}`),
-					series: [{ name: "n", values: Array.from({ length: count }, (_, i) => i) }],
-				},
-			}),
-		});
-
-	test("more categories than CARD_LIMITS.chartPoints are refused", () => {
-		expect(validateCard(chart(CARD_LIMITS.chartPoints)).ok).toBe(true);
-		expect(issues(chart(CARD_LIMITS.chartPoints + 1))).toEqual([expect.stringContaining("categories")]);
-	});
-
-	test("chartToAscii draws each category with its series value", () => {
-		const checked = validateCard(chart(2));
-		if (!checked.ok) throw new Error("expected a card");
-		const child = checked.card.children[0];
-		if (child?.type !== "chart" || child.chart.type === "pie") throw new Error("expected a chart");
-		expect(chartToAscii(child).split("\n").slice(1)).toEqual(["   | n", "d0 | 0", "d1 | 1"]);
-	});
+test("a root self reference is refused", () => {
+	expect(issues(spec({ c: el("Card", { title: "t" }, ["c"]) }))).toEqual([
+		expect.stringContaining('"c" is referenced more than once'),
+	]);
 });
 
-describe("validateCard on a huge child list (qa-q #5)", () => {
-	test("a million children are judged without throwing", () => {
-		const children = Array.from({ length: 1_000_000 }, (_, i) => `k${i}`);
-		const json = spec({ c: el("Card", { title: "t" }, children) });
-		expect(() => validateCard(json)).not.toThrow();
-		expect(validateCard(json).ok).toBe(false);
-	}, 30_000);
+test("a child referenced twice is refused", () => {
+	const json = spec({ c: el("Card", { title: "t" }, ["s", "s"]), s: el("Section", {}, []) });
+	expect(issues(json)).toEqual([expect.stringContaining('"s" is referenced more than once')]);
 });
 
-describe("Link urls (qa-r #21)", () => {
-	// json-render's catalog has no Link element (LinkButton only lives in the removed Actions), so no spec reaches
-	// validateCard with one today; the check validateCard runs on the converted card is tested on a card of its own.
-	const card = (children: unknown[]) => ({ type: "card", children }) as unknown as Parameters<typeof cardUrlIssues>[0];
-	const link = (url: string) => ({ type: "link", label: "x", url });
-
-	test.each(["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd"])("a Link url %s is refused", (url) => {
-		expect(cardUrlIssues(card([link(url)]))).toEqual([expect.stringContaining("must be an http(s) URL")]);
-		expect(cardUrlIssues(card([{ type: "section", children: [link(url)] }]))).toEqual([
-			expect.stringContaining("must be an http(s) URL"),
-		]);
+test("a tree passes", () => {
+	const json = spec({
+		c: el("Card", { title: "t" }, ["a", "b"]),
+		a: el("Section", {}, []),
+		b: el("Section", {}, []),
 	});
-
-	test("an https Link url passes, at the top and inside a Section", () => {
-		expect(
-			cardUrlIssues(card([link("https://x.test/a"), { type: "section", children: [link("http://x.test")] }])),
-		).toEqual([]);
-	});
+	expect(validateCard(json).ok).toBe(true);
 });
 
-describe("repeat shares a child (qa-z #36)", () => {
-	const rep = { repeat: { statePath: "/items", key: "id" } };
-	const withState = (elements: Record<string, unknown>): string =>
-		JSON.stringify({
-			root: "c",
-			state: {
-				items: [
-					{ id: "1", n: "하나" },
-					{ id: "2", n: "둘" },
-				],
+test("an element id with # is refused", () => {
+	const json = spec({ c: el("Card", { title: "t" }, ["leaf#0"]), "leaf#0": el("Text", { text: "고유 항목" }) });
+	expect(issues(json)).toEqual([expect.stringContaining('"leaf#0" must not contain "#"')]);
+});
+
+const chart = (count: number): string =>
+	spec({
+		c: el("Card", { title: "t" }, ["g"]),
+		g: el("Chart", {
+			title: "일별",
+			chart: {
+				type: "bar",
+				categories: Array.from({ length: count }, (_, i) => `d${i}`),
+				series: [{ name: "n", values: Array.from({ length: count }, (_, i) => i) }],
 			},
-			elements,
-		});
-	const item = el("Text", { content: { $item: "n" } });
-
-	test("a child shared by a repeat parent and a plain parent passes and keeps every copy", () => {
-		const checked = validateCard(
-			withState({
-				c: el("Card", { title: "t" }, ["a", "y"]),
-				a: { ...el("Section", {}, ["x", "y"]), ...rep },
-				x: item,
-				y: el("Text", { content: "고정" }),
-			}),
-		);
-		expect(checked.ok).toBe(true);
-		expect(JSON.stringify(checked)).toContain("하나");
-		expect(JSON.stringify(checked).match(/고정/g)).toHaveLength(3);
+		}),
 	});
 
-	test("two repeat parents sharing a child are still refused: their id#n keys collide and a copy would vanish", () => {
-		const json = withState({
-			c: el("Card", { title: "t" }, ["a", "b"]),
-			a: { ...el("Section", {}, ["x"]), ...rep },
-			b: { ...el("Section", {}, ["x"]), ...rep },
+test("more categories than CARD_LIMITS.chartPoints are refused", () => {
+	expect(validateCard(chart(CARD_LIMITS.chartPoints)).ok).toBe(true);
+	expect(issues(chart(CARD_LIMITS.chartPoints + 1))).toEqual([expect.stringContaining("categories")]);
+});
+
+test("chartToAscii draws each category with its series value", () => {
+	const checked = validateCard(chart(2));
+	if (!checked.ok) throw new Error("expected a card");
+	const child = checked.card.children[0];
+	if (child?.type !== "chart" || child.chart.type === "pie") throw new Error("expected a chart");
+	expect(chartToAscii(child).split("\n").slice(1)).toEqual(["   | n", "d0 | 0", "d1 | 1"]);
+});
+
+test("a million children are judged without throwing", () => {
+	const children = Array.from({ length: 1_000_000 }, (_, i) => `k${i}`);
+	const json = spec({ c: el("Card", { title: "t" }, children) });
+	expect(() => validateCard(json)).not.toThrow();
+	expect(validateCard(json).ok).toBe(false);
+}, 30_000);
+
+// json-render's catalog has no Link element (LinkButton only lives in the removed Actions), so no spec reaches
+// validateCard with one today; the check validateCard runs on the converted card is tested on a card of its own.
+const card = (children: unknown[]) => ({ type: "card", children }) as unknown as Parameters<typeof cardUrlIssues>[0];
+const link = (url: string) => ({ type: "link", label: "x", url });
+
+test.each(["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd"])("a Link url %s is refused", (url) => {
+	expect(cardUrlIssues(card([link(url)]))).toEqual([expect.stringContaining("must be an http(s) URL")]);
+	expect(cardUrlIssues(card([{ type: "section", children: [link(url)] }]))).toEqual([
+		expect.stringContaining("must be an http(s) URL"),
+	]);
+});
+
+test("an https Link url passes, at the top and inside a Section", () => {
+	expect(
+		cardUrlIssues(card([link("https://x.test/a"), { type: "section", children: [link("http://x.test")] }])),
+	).toEqual([]);
+});
+
+const rep = { repeat: { statePath: "/items", key: "id" } };
+const withState = (elements: Record<string, unknown>): string =>
+	JSON.stringify({
+		root: "c",
+		state: {
+			items: [
+				{ id: "1", n: "하나" },
+				{ id: "2", n: "둘" },
+			],
+		},
+		elements,
+	});
+const item = el("Text", { content: { $item: "n" } });
+
+test("a child shared by a repeat parent and a plain parent passes and keeps every copy", () => {
+	const checked = validateCard(
+		withState({
+			c: el("Card", { title: "t" }, ["a", "y"]),
+			a: { ...el("Section", {}, ["x", "y"]), ...rep },
 			x: item,
-		});
-		expect(issues(json)).toEqual([expect.stringContaining('"x" is referenced more than once')]);
-	});
+			y: el("Text", { content: "고정" }),
+		}),
+	);
+	expect(checked.ok).toBe(true);
+	expect(JSON.stringify(checked)).toContain("하나");
+	expect(JSON.stringify(checked).match(/고정/g)).toHaveLength(3);
 });
 
-describe("repeat validation (qa-ae B2)", () => {
-	const build = (repeat: unknown, state: unknown = { items: [{ n: "하나" }, { n: "둘" }] }): string =>
-		JSON.stringify({
-			root: "c",
-			state,
-			elements: {
-				c: el("Card", { title: "t" }, ["s"]),
-				s: { ...el("Section", {}, ["x"]), repeat },
-				x: el("Text", { content: { $item: "n" } }),
-			},
-		});
+test("two repeat parents sharing a child are still refused: their id#n keys collide and a copy would vanish", () => {
+	const json = withState({
+		c: el("Card", { title: "t" }, ["a", "b"]),
+		a: { ...el("Section", {}, ["x"]), ...rep },
+		b: { ...el("Section", {}, ["x"]), ...rep },
+		x: item,
+	});
+	expect(issues(json)).toEqual([expect.stringContaining('"x" is referenced more than once')]);
+});
 
-	test("a malformed repeat is refused", () => {
-		const bad: unknown[] = [
-			"yes",
-			true,
-			false,
-			null,
-			[],
-			{},
-			{ itemVar: "x" },
-			{ statePath: "/nope" },
-			{ statePath: "/title" },
-			{ statePath: 3 },
-		];
-		for (const repeat of bad) expect(validateCard(build(repeat, { items: [{ n: "a" }], title: "x" })).ok).toBe(false);
+const build = (repeat: unknown, state: unknown = { items: [{ n: "하나" }, { n: "둘" }] }): string =>
+	JSON.stringify({
+		root: "c",
+		state,
+		elements: {
+			c: el("Card", { title: "t" }, ["s"]),
+			s: { ...el("Section", {}, ["x"]), repeat },
+			x: el("Text", { content: { $item: "n" } }),
+		},
 	});
 
-	test("a well-formed repeat still renders its children", () => {
-		const checked = validateCard(build({ statePath: "/items", key: "n" }));
-		expect(checked.ok).toBe(true);
-		expect(JSON.stringify(checked)).toContain("둘");
-	});
+test("a malformed repeat is refused", () => {
+	const bad: unknown[] = [
+		"yes",
+		true,
+		false,
+		null,
+		[],
+		{},
+		{ itemVar: "x" },
+		{ statePath: "/nope" },
+		{ statePath: "/title" },
+		{ statePath: 3 },
+	];
+	for (const repeat of bad) expect(validateCard(build(repeat, { items: [{ n: "a" }], title: "x" })).ok).toBe(false);
+});
+
+test("a well-formed repeat still renders its children", () => {
+	const checked = validateCard(build({ statePath: "/items", key: "n" }));
+	expect(checked.ok).toBe(true);
+	expect(JSON.stringify(checked)).toContain("둘");
 });
 
 describe("r43-status-f1", () => {
@@ -758,48 +722,42 @@ describe("r43-status-f1", () => {
 	/** Corrupts one stored column of the named monitor row, the way a crashed write or disk corruption would. */
 	function corruptRow(name: string, column: string, value: string): void {
 		const db = new Database(join(home.dir, "jabbu.db"));
-		try {
-			db.query(`UPDATE monitors SET ${column} = ? WHERE name = ?`).run(value, name);
-		} finally {
-			db.close();
-		}
+		db.query(`UPDATE monitors SET ${column} = ? WHERE name = ?`).run(value, name);
+		db.close();
 	}
 
 	function liveStatus() {
 		return buildStatus(store, "omp/0.0.0-stub", "Asia/Seoul", () => ({ ompPid: null, busy: false }));
 	}
 
-	describe("r43 F1: one corrupt monitor row must not kill live !status", () => {
-		test("a bad trigger_json row still counts, without next fire; the good row still schedules", async () => {
-			await addMonitor("good", AT);
-			await addMonitor("bad", AT);
-			corruptRow("bad", "trigger_json", "garbage{");
-			const report = liveStatus();
-			expect(report.monitors).toEqual({ count: 2, next: { name: "good", at: "2026-10-19T06:05:00.000Z" } });
-		});
+	test("a bad trigger_json row still counts, without next fire; the good row still schedules", async () => {
+		await addMonitor("good", AT);
+		await addMonitor("bad", AT);
+		corruptRow("bad", "trigger_json", "garbage{");
+		expect(liveStatus().monitors).toEqual({ count: 2, next: { name: "good", at: "2026-10-19T06:05:00.000Z" } });
+	});
 
-		test("a bad procedure_files row still counts, without next fire", async () => {
-			await addMonitor("good", AT);
-			await addMonitor("bad", AT);
-			corruptRow("bad", "procedure_files", "not-json[");
-			expect(liveStatus().monitors).toEqual({ count: 2, next: { name: "good", at: "2026-10-19T06:05:00.000Z" } });
-		});
+	test("a bad procedure_files row still counts, without next fire", async () => {
+		await addMonitor("good", AT);
+		await addMonitor("bad", AT);
+		corruptRow("bad", "procedure_files", "not-json[");
+		expect(liveStatus().monitors).toEqual({ count: 2, next: { name: "good", at: "2026-10-19T06:05:00.000Z" } });
+	});
 
-		test("an unparsable cron schedule still counts, without next fire", async () => {
-			await addMonitor("good", AT);
-			await addMonitor("bad", AT);
-			corruptRow("bad", "trigger_json", '{"kind":"cron","schedule":"61 * * * *","timezone":"UTC"}');
-			expect(liveStatus().monitors).toEqual({ count: 2, next: { name: "good", at: "2026-10-19T06:05:00.000Z" } });
-		});
+	test("an unparsable cron schedule still counts, without next fire", async () => {
+		await addMonitor("good", AT);
+		await addMonitor("bad", AT);
+		corruptRow("bad", "trigger_json", '{"kind":"cron","schedule":"61 * * * *","timezone":"UTC"}');
+		expect(liveStatus().monitors).toEqual({ count: 2, next: { name: "good", at: "2026-10-19T06:05:00.000Z" } });
+	});
 
-		test("every row bad: the report still comes back with no next fire, matching the DB fallback", async () => {
-			await addMonitor("bad", AT);
-			corruptRow("bad", "trigger_json", "garbage{");
-			expect(liveStatus().monitors).toEqual({ count: 1, next: null });
-			expect(readStatusFromDb(join(home.dir, "jabbu.db"), "omp/0.0.0-stub", "Asia/Seoul").monitors).toEqual({
-				count: 1,
-				next: null,
-			});
+	test("every row bad: the report still comes back with no next fire, matching the DB fallback", async () => {
+		await addMonitor("bad", AT);
+		corruptRow("bad", "trigger_json", "garbage{");
+		expect(liveStatus().monitors).toEqual({ count: 1, next: null });
+		expect(readStatusFromDb(join(home.dir, "jabbu.db"), "omp/0.0.0-stub", "Asia/Seoul").monitors).toEqual({
+			count: 1,
+			next: null,
 		});
 	});
 });
@@ -819,78 +777,72 @@ describe("r27-i18n-f2", () => {
 		expect(result.stderr).not.toContain("TypeError");
 	}
 
-	describe("r27 i18n F2: unknown-option errors are one line (guide.md CLI 입력 오류)", () => {
-		test("allowPositionals commands no longer print Node's positional hint with mangled quoting", async () => {
-			const cases: Array<{ args: string[]; command: string }> = [
-				{ args: ["skills", "lock", "--help"], command: "skills" },
-				{ args: ["omp", "status", "--help"], command: "omp" },
-				{ args: ["monitors", "list", "--help"], command: "monitors" },
-				{ args: ["tasks", "list", "--help"], command: "tasks" },
-				{ args: ["quota", "status", "--help"], command: "quota" },
-				{ args: ["quota", "lift", "--help"], command: "quota" },
-				{ args: ["lanes", "watch", "--help"], command: "lanes" },
-			];
-			const runs = cases.map(({ args, command }) => runMain(home.dir, args).then((run) => ({ args, command, run })));
-			for (const { args, command, run } of await Promise.all(runs)) {
-				expectUsageLine(run, command);
-				expect(run.stderr, args.join(" ")).toBe(`${command}: Unknown option '--help' (jabbu-pocket --help)\n`);
-				expect(run.stderr).not.toContain("To specify a positional");
-				expect(run.stderr).not.toContain('\'-- "--help"');
-			}
+	test("allowPositionals commands no longer print Node's positional hint with mangled quoting", async () => {
+		const cases = [
+			"skills lock",
+			"omp status",
+			"monitors list",
+			"tasks list",
+			"quota status",
+			"quota lift",
+			"lanes watch",
+		];
+		const runs = cases.map((c) => {
+			const args = [...c.split(" "), "--help"];
+			return runMain(home.dir, args).then((run) => ({ args, command: args[0] ?? "", run }));
 		});
+		for (const { args, command, run } of await Promise.all(runs)) {
+			expectUsageLine(run, command);
+			expect(run.stderr, args.join(" ")).toBe(`${command}: Unknown option '--help' (jabbu-pocket --help)\n`);
+			expect(run.stderr).not.toContain("To specify a positional");
+			expect(run.stderr).not.toContain('\'-- "--help"');
+		}
+	});
 
-		test("a bare --help after these commands prints their usage (exit 0) instead of an unknown-option line", async () => {
-			const commands = ["skills", "omp", "restore", "unfreeze", "units"];
-			const runs = commands.map((command) => runMain(home.dir, [command, "--help"]).then((run) => ({ command, run })));
-			for (const { command, run } of await Promise.all(runs)) {
-				expect(run.code, command).toBe(0);
-				expect(run.stdout.startsWith("usage:\n"), command).toBe(true);
-				expect(run.stderr, command).toBe("");
-			}
-		});
+	test("a bare --help after these commands prints their usage (exit 0) instead of an unknown-option line", async () => {
+		const commands = ["skills", "omp", "restore", "unfreeze", "units"];
+		const runs = commands.map((command) => runMain(home.dir, [command, "--help"]).then((run) => ({ command, run })));
+		for (const { command, run } of await Promise.all(runs)) {
+			expect(run.code, command).toBe(0);
+			expect(run.stdout.startsWith("usage:\n"), command).toBe(true);
+			expect(run.stderr, command).toBe("");
+		}
+	});
 
-		test("unknown group subcommands are one line instead of a usage dump", async () => {
-			const cases: Array<{ args: string[]; expected: string }> = [
-				{ args: ["quota", "--bogus"], expected: "quota: unknown subcommand --bogus (jabbu-pocket --help)\n" },
-				{ args: ["tasks", "--bogus"], expected: "tasks: unknown subcommand --bogus (jabbu-pocket --help)\n" },
-				{ args: ["monitors", "--bogus"], expected: "monitors: unknown subcommand --bogus (jabbu-pocket --help)\n" },
-				{ args: ["lanes", "--bogus"], expected: "lanes: unknown subcommand --bogus (jabbu-pocket --help)\n" },
-				{
-					args: ["deliveries", "--bogus"],
-					expected: "deliveries: unknown subcommand --bogus (jabbu-pocket --help)\n",
-				},
-				{ args: ["units", "--bogus"], expected: "units: unknown subcommand --bogus (jabbu-pocket --help)\n" },
-			];
-			const runs = cases.map(({ args, expected }) => runMain(home.dir, args).then((run) => ({ args, expected, run })));
-			for (const { args, expected, run } of await Promise.all(runs)) {
-				expect(run.code, run.stderr).toBe(2);
-				expect(run.stdout).toBe("");
-				expect(run.stderr, args.join(" ")).toBe(expected);
-			}
+	test("unknown group subcommands are one line instead of a usage dump", async () => {
+		const groups = ["quota", "tasks", "monitors", "lanes", "deliveries", "units"];
+		const runs = groups.map((group) => {
+			const expected = `${group}: unknown subcommand --bogus (jabbu-pocket --help)\n`;
+			return runMain(home.dir, [group, "--bogus"]).then((run) => ({ args: [group, "--bogus"], expected, run }));
 		});
+		for (const { args, expected, run } of await Promise.all(runs)) {
+			expect(run.code, run.stderr).toBe(2);
+			expect(run.stdout).toBe("");
+			expect(run.stderr, args.join(" ")).toBe(expected);
+		}
+	});
 
-		test("the clean one-liner shape is unchanged", async () => {
-			const run = await runMain(home.dir, ["gc", "--bogus"]);
-			expectUsageLine(run, "gc");
-			expect(run.stderr).toBe("gc: Unknown option '--bogus' (jabbu-pocket --help)\n");
-		});
+	test("the clean one-liner shape is unchanged", async () => {
+		const run = await runMain(home.dir, ["gc", "--bogus"]);
+		expectUsageLine(run, "gc");
+		expect(run.stderr).toBe("gc: Unknown option '--bogus' (jabbu-pocket --help)\n");
+	});
 
-		test("a bare group with no subcommand still prints usage", async () => {
-			const cases = [
-				[["quota"], "usage: jabbu-pocket quota", 2],
-				[["tasks"], "usage: jabbu-pocket tasks", 2],
-				[["monitors"], "usage: jabbu-pocket monitors", 2],
-				[["lanes"], "usage: jabbu-pocket lanes", 0],
-				[["deliveries"], "usage: jabbu-pocket deliveries", 2],
-				[["units"], "units: missing subcommand", 2],
-			] as Array<[string[], string, number]>;
-			const runs = cases.map(([args, prefix, code]) =>
-				runMain(home.dir, args).then((run) => ({ args, prefix, code, run })),
-			);
-			for (const { prefix, code, run } of await Promise.all(runs)) {
-				expect(run.code, run.stderr).toBe(code);
-				expect(run.stderr.startsWith(prefix), run.stderr).toBe(true);
-			}
-		});
+	test("a bare group with no subcommand still prints usage", async () => {
+		const cases: Array<[string, string, number]> = [
+			["quota", "usage: jabbu-pocket quota", 2],
+			["tasks", "usage: jabbu-pocket tasks", 2],
+			["monitors", "usage: jabbu-pocket monitors", 2],
+			["lanes", "usage: jabbu-pocket lanes", 0],
+			["deliveries", "usage: jabbu-pocket deliveries", 2],
+			["units", "units: missing subcommand", 2],
+		];
+		const runs = cases.map(([group, prefix, code]) =>
+			runMain(home.dir, [group]).then((run) => ({ prefix, code, run })),
+		);
+		for (const { prefix, code, run } of await Promise.all(runs)) {
+			expect(run.code, run.stderr).toBe(code);
+			expect(run.stderr.startsWith(prefix), run.stderr).toBe(true);
+		}
 	});
 });
