@@ -1474,6 +1474,19 @@ describe("council no-tool material reads: protected home dirs", () => {
 		expect(out.map((m) => m.label)).not.toContain(l.omp);
 	});
 
+	test("readReferencedFiles expands ~/ paths against homeDir and still blocks protected dirs", () => {
+		const l = layout();
+		const spec = join(l.homeDir, "work", "spec.md");
+		mkdirSync(dirname(spec), { recursive: true });
+		writeFileSync(spec, "TILDE-SPEC");
+		expect(extractReferencedPaths("~/work/spec.md를 읽고 ~/.kube/config 도")).toEqual([
+			"~/work/spec.md",
+			"~/.kube/config",
+		]);
+		const out = readReferencedFiles("~/work/spec.md를 읽고 ~/.kube/config 도", l.secretsDir, {}, l.homeDir);
+		expect(out).toEqual([{ label: "~/work/spec.md", content: "TILDE-SPEC" }]);
+	});
+
 	test.each([true, false])(
 		"runNoToolCall strips the lane snapshot section before reading files (context %p)",
 		async (withContext) => {
