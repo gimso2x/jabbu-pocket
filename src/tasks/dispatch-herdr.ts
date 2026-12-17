@@ -109,8 +109,3 @@ export async function startHerdrAgent(
 	// recording here would only see the built prompt (header first, instruction last).
 	return started.ok ? { ok: true, paneId: started.paneId } : started;
 }
-
-/** The board card of a just-started agent; `undefined` when no board is configured. */
-export async function cardLink(deps: TaskDispatchDeps, row: TaskRow, paneId: string): Promise<string | undefined> {
-	return deps.boardLink === undefined || row.runtime !== "herdr" ? undefined : deps.boardLink(row.host, paneId);
-}

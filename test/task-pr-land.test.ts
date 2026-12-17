@@ -1317,15 +1317,7 @@ describe("task-pr-land-retry", () => {
 			const row = rig().row();
 			const judgement = { summary: [], problems: [], integrityWarnings: [], checks: [], evidence: {} };
 			const reached = (prMode: boolean) =>
-				buildReachedCard(
-					row,
-					judgement as Partial<TaskJudgement> as TaskJudgement,
-					"U1",
-					undefined,
-					undefined,
-					undefined,
-					prMode,
-				);
+				buildReachedCard(row, judgement as Partial<TaskJudgement> as TaskJudgement, "U1", undefined, prMode);
 			const pr = reached(true);
 			expect(pr.buttons?.map((b) => [b.actionId, b.label])).toEqual([
 				[`jabbu:task:merge:${row.taskId}`, "PR 올리기"],

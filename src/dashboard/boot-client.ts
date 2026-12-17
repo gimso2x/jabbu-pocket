@@ -9,7 +9,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	const detail = document.getElementById("detail");
 	const tabs = document.getElementById("detail-tabs");
 	const head = document.getElementById("detail-head");
-	const plan = document.getElementById("detail-plan");
 	const conv = document.getElementById("detail-conv");
 	const traceHost = document.getElementById("detail-trace");
 	const trace = traceController(traceHost);
@@ -18,21 +17,15 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	const stackEl = document.getElementById("event-stack");
 	const stackBody = document.getElementById("es-body");
 	const stackSay = document.getElementById("es-say");
-	const boardOn = main.getAttribute("data-board") === "1";
-	const LABELS = { card: "카드 상세", task: "TASK 상세", item: "항목 상세", diff: "변경 보기" };
+	const LABELS = { task: "TASK 상세", item: "항목 상세", diff: "변경 보기" };
 	let snapshot = null, snapshotEtag = "";
-	// The board the server drew the page with, so the first snapshot refresh does not redraw without it.
-	const seeded = boardOn ? document.getElementById("board-data") : null;
-	let board = seeded && seeded.textContent ? JSON.parse(seeded.textContent) : null;
-	const ui = { view: "inbox", q: "", sort: "", desc: false, theme: "system", layout: "", stale: false, bot: "" };
+	const ui = { view: "inbox", q: "", sort: "", desc: false, theme: "system", layout: "", bot: "" };
 	// The OpenBoard layer: the space, the pins, the density, the layout and the collapsed sidebar, kept for this browser.
 	const openboard = openboardClient({ ui: ui, target: () => open, go: setView, reveal: (t) => show(t, "push"), toast: (text) => showToast(text), redraw: () => drawMain(false) });
 	let open = null;
 	let tab = "head";
 	// The turn the 트레이스 tab shows when not the thread's last one (a 최근 턴 row, or the old one-turn address).
 	let traceTurn = null;
-	// Whether the open card's tab strip has the 트레이스 tab (only a local omp worker's does).
-	let cardTrace = false;
 	// The open thread's updatedAt and last turn as the snapshot last told them: a change reads its conversation again.
 	let threadSeen = "";
 	// The open monitor's \`api/monitor/detail\` answer as drawn by renderMonitorDetail; null while it is being read.
@@ -167,24 +160,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		syncUrl();
 		drawMain(top);
 	};
-	const cardOf = (key) => {
-		const card = board && board.ok ? board.cards.find((item) => item.key === key) : undefined;
-		return card ? cardWithSay(snapshot, card) : undefined;
-	};
-	/** The open card runs omp on this machine: the only kind with a trace (the server answers the rest 404). */
-	const traceableCard = () => {
-		const card = !!open && open.kind === "card" ? cardOf(open.id) : undefined;
-		return !!card && card.local === true && card.agent === "omp";
-	};
-	/** A card's tab strip follows its board entry: the 트레이스 tab appears or goes with it. */
-	function syncCardTabs() {
-		if (!open || open.kind !== "card") return;
-		const want = traceableCard();
-		if (want === cardTrace) return;
-		cardTrace = want;
-		tabs.innerHTML = renderDetailTabs("card", tab, want);
-		if (!want && tab === "trace") setTab("head");
-	}
 	/** A turn-board conversation is open (any turns-view item but a background job). */
 	const threadOpen = () => !!open && open.kind === "item" && ui.view === "turns" && !open.id.startsWith("job:");
 	const peerThreadOpen = () => {
@@ -365,7 +340,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	}
 	/** New inbox cards and cards that changed column go on the event stack; \`quiet\` is the read marks' first visit. */
 	function syncStack(quiet) {
-		const entries = inboxEntries(snapshot, board === null ? undefined : board).map((entry) => ({
+		const entries = inboxEntries(snapshot).map((entry) => ({
 			id: entry.id,
 			kind: entry.kind,
 			col: entry.col,
@@ -379,12 +354,12 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		drawStack();
 	}
 	/**
-	 * Tab title, tab icon and the quiet next line from the last snapshot and board; \`failed\` (or #stale showing) marks
+	 * Tab title, tab icon and the quiet next line from the last snapshot; \`failed\` (or #stale showing) marks
 	 * the last refresh as failed. Every view, also while the tab is hidden.
 	 */
 	function updateTabSignal(failed) {
 		if (!snapshot) return;
-		const signal = tabSignal(snapshot, board, failed === true || !stale.hidden);
+		const signal = tabSignal(snapshot, failed === true || !stale.hidden);
 		document.title = signal.title;
 		const icon = document.getElementById("favicon");
 		if (icon) icon.setAttribute("href", signal.favicon);
@@ -413,10 +388,9 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	function syncUnread(now) {
 		const store = unreadStore;
 		if (!store) return [];
-		const boardArg = boardOn ? board : undefined;
-		seedStore(store, snapshot, boardArg, now);
-		pruneStore(store, snapshot, boardArg, now);
-		const entries = inboxEntries(snapshot, board === null ? undefined : board);
+		seedStore(store, snapshot, now);
+		pruneStore(store, snapshot, now);
+		const entries = inboxEntries(snapshot);
 		const ids = unreadIds(entries, store, now);
 		const opened = open ? entries.find((entry) => entry.id === open.id && (entry.kind === open.kind || (entry.kind === "conversation" && open.kind === "item"))) : undefined;
 		if (!opened) return ids;
@@ -432,7 +406,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const firstVisit = unreadStore !== null && !readUnread(unreadStore).seeded;
 		const unread = syncUnread(now);
 		syncStack(firstVisit);
-		const html = renderDashboardMain(snapshot, board === null ? undefined : board, now, { ...ui, selected: open ? open.id : "", unread: unread });
+		const html = renderDashboardMain(snapshot, now, { ...ui, selected: open ? open.id : "", unread: unread });
 		if (html === drawnMain) return;
 		const view = document.getElementById("view");
 		const scroll = top || !view ? 0 : view.scrollTop;
@@ -473,16 +447,16 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			if (end > row.clientWidth) row.scrollLeft = end - row.clientWidth + 4;
 		}
 	}
-	/** The flow chain holding TASK \`id\`, for the TASK and card panels. */
+	/** The flow chain holding TASK \`id\`, for the TASK panel. */
 	function chainOf(id) {
 		if (!snapshot || !snapshot.flows || !snapshot.flows.ok) return undefined;
 		return snapshot.flows.items.find((chain) => chain.tasks.some((step) => step.taskId === id));
 	}
-	/** The bar's Discord link follows the open conversation, flow step, TASK, or card's TASK, on every tab. */
+	/** The bar's Discord link follows the open conversation, flow step, TASK, on every tab. */
 	function syncReplyLink() {
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
-		const flowOpen = open && (open.kind === "task" || open.kind === "card" || (open.kind === "item" && ui.view === "flow"));
-		const chain = !thread && flowOpen ? chainOf(open.kind === "card" ? cardOf(open.id)?.taskId : open.id) : undefined;
+		const flowOpen = open && (open.kind === "task" || (open.kind === "item" && ui.view === "flow"));
+		const chain = !thread && flowOpen ? chainOf(open.id) : undefined;
 		const link = document.getElementById("detail-discord");
 		if (!link) return;
 		const href = thread && snapshot ? discordThreadHref(snapshot.discordGuild, thread.originKey, thread.threadRef) : chain ? chain.discordHref : "";
@@ -503,7 +477,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const bot = thread ? thread.install || (snapshot && snapshot.botName) || "" : "";
 		const stateWord = thread ? (TURN_STATE_LABELS[thread.latest.state] ?? thread.latest.state) : "";
 		const text = thread && raw ? (bot ? bot + " · " : "") + raw + " · " + stateWord : raw;
-		const tabbed = !!open && (open.kind === "card" || threadOpen() || jobOpen());
+		const tabbed = !!open && (threadOpen() || jobOpen());
 		barTitle.textContent = text;
 		barTitle.hidden = !tabbed || tab === "head" || text === "";
 	}
@@ -514,23 +488,11 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			return;
 		}
 		let html = null;
-		if (open.kind === "card") {
-			if (board === null) return;
-			syncCardTabs();
-			const card = cardOf(open.id);
-			html = renderDetailHead(
-				open.id,
-				card,
-				card && card.taskId ? taskById(card.taskId) : undefined,
-				Date.now(),
-				card && card.taskId ? chainOf(card.taskId) : undefined,
-			);
-		} else if (open.kind === "diff") {
+		if (open.kind === "diff") {
 			html = diffHtml === null ? renderDiffDetail(open.id) : diffHtml;
 		} else if (snapshot) {
 			if (open.kind === "task") {
-				const card = board && board.ok ? board.cards.find((item) => item.taskId === open.id) : undefined;
-				html = renderTaskDetail(open.id, taskById(open.id), card ? card.key : undefined, chainOf(open.id));
+				html = renderTaskDetail(open.id, taskById(open.id), chainOf(open.id));
 			} else html = renderItemDetail(snapshot, ui.view, open.id, monitorHtml === null ? undefined : monitorHtml);
 		}
 		if (html === null || html === drawnHead) {
@@ -547,27 +509,23 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	}
 	function setTab(name) {
 		tab = name;
-		const card = !!open && open.kind === "card";
 		const thread = threadOpen();
-		const tabbed = card || thread || jobOpen();
+		const tabbed = thread || jobOpen();
 		for (const button of tabs.querySelectorAll("[data-tab]")) {
 			button.setAttribute("aria-selected", String(button.getAttribute("data-tab") === name));
 		}
 		head.hidden = tabbed && name !== "head";
-		conv.hidden = !(card || thread) || name !== "conv";
-		plan.hidden = !card || name !== "plan";
+		conv.hidden = !thread || name !== "conv";
 		detail.scrollTop = name === "conv" ? detail.scrollHeight : 0;
 		syncBarTitle();
 		syncTrace();
 		syncLive();
 	}
-	/** A herdr card's pane answer (\`api/pane/*\`), or a conversation's omp session (\`api/thread/conversation\`). */
-	async function readPane(kind, before) {
-		const thread = threadOpen();
-		const query = new URLSearchParams(thread ? { origin: open.id } : { card: open.id });
+	/** A conversation's omp session (\`api/thread/conversation\`). */
+	async function readConversation(before) {
+		const query = new URLSearchParams({ origin: open.id });
 		if (before) query.set("before", before);
-		const path = thread ? "api/thread/conversation" : "api/pane/" + kind;
-		const response = await fetchTimeout(path + "?" + query.toString(), { cache: "no-store" }, 8000);
+		const response = await fetchTimeout("api/thread/conversation?" + query.toString(), { cache: "no-store" }, 8000);
 		if (!response.ok)
 			throw new Error("HTTP " + response.status, { cause: (await response.json().catch(() => null))?.error });
 		return response.json();
@@ -581,17 +539,16 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const mine = generation;
 		const ticket = ++loadTicket;
 		try {
-			const body = await readPane("conversation", mode === "older" ? cursor : undefined);
+			const body = await readConversation(mode === "older" ? cursor : undefined);
 			if (mine !== generation) return;
 			const page = Array.isArray(body.turns) ? body.turns : [];
 			turns = mode === "older" ? page.concat(turns) : page;
 			cursor = body.cursor;
 			if (mode === "older") paged = true;
-			const card = cardOf(open.id);
 			const nearEnd = detail.scrollHeight - detail.scrollTop - detail.clientHeight < 40;
 			const height = detail.scrollHeight;
-			const cur = threadOpen() ? threadOf(open.id) : undefined;
-			const agent = threadOpen() ? (cur && cur.install) || "omp" : card ? card.agent : "agent";
+			const cur = threadOf(open.id);
+			const agent = (cur && cur.install) || "omp";
 			// The read that ends "확정 중" swaps the kept block for the final text in this one DOM update.
 			if (ticket >= settleTicket) {
 				liveKept = null;
@@ -601,7 +558,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			drawnLive = liveHtml();
 			conv.innerHTML =
 				renderConversation({ turns: turns, cursor: cursor }, agent, renderMarkdown, Date.now()) +
-				(threadOpen() ? '<div class="live-slot" data-live>' + drawnLive + "</div>" : "");
+				'<div class="live-slot" data-live>' + drawnLive + "</div>";
 			if (tab !== "conv") return;
 			if (mode === "older") detail.scrollTop += detail.scrollHeight - height;
 			else if (mode === "first" || nearEnd) detail.scrollTop = detail.scrollHeight;
@@ -728,18 +685,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		liveSource = new EventSource("api/thread/live/events?origin=" + encodeURIComponent(want));
 		liveSource.addEventListener("live", (event) => onLive(JSON.parse(event.data)));
 	}
-	async function loadPlan() {
-		const mine = generation;
-		try {
-			const body = await readPane("plan");
-			if (mine !== generation) return;
-			const html = renderPlan(body);
-			if (html === "") note(plan, "이 패널에는 plan이 없어요");
-			else plan.innerHTML = html;
-		} catch (error) {
-			if (mine === generation) note(plan, failedLine(error, "plan을 읽지 못했어요. 다시 시도해 주세요"));
-		}
-	}
 	/** Reads the open monitor's instruction, procedure files and runs (\`api/monitor/detail\`) into its panel. */
 	async function loadMonitor(id) {
 		const mine = generation;
@@ -775,7 +720,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		diffHtml = renderDiffDetail(id, body);
 		drawDetail();
 	}
-	/** Starts reading the open card's pane once the board has it, the open conversation's session, or a monitor's detail. */
+	/** Starts reading the open conversation's session, a monitor's detail or a change. */
 	function sync() {
 		if (!open || loadedKey === open.id) return;
 		if (open.kind === "diff") {
@@ -800,12 +745,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			loadMonitor(monitor.id);
 			return;
 		}
-		if (open.kind !== "card" || !cardOf(open.id)) return;
-		loadedKey = open.id;
-		shimmer(conv, "대화를 불러오는 중…");
-		shimmer(plan, "plan을 불러오는 중…");
-		loadPlan();
-		loadConversation("first");
 	}
 	/**
 	 * The one path from a snapshot to the open conversation: when its thread's updatedAt or last turn moved, the 대화
@@ -860,18 +799,12 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		adoptOldTurn();
 		detail.hidden = !open;
 		detail.classList.toggle("is-open", !!open);
-		detail.setAttribute("aria-label", LABELS[open ? open.kind : "card"]);
+		detail.setAttribute("aria-label", LABELS[open ? open.kind : "item"]);
 		document.body.classList.toggle("detail-open", !!open);
-		tabs.hidden = !open || (open.kind !== "card" && !thread && !job);
-		cardTrace = traceableCard();
-		tabs.innerHTML = renderDetailTabs(
-			thread ? "thread" : job ? "job" : "card",
-			thread ? (traceTurn ? "trace" : "conv") : "head",
-			thread ? local : cardTrace,
-		);
+		tabs.hidden = !open || (!thread && !job);
+		tabs.innerHTML = renderDetailTabs(thread ? "thread" : "job", thread ? (traceTurn ? "trace" : "conv") : "head", local);
 		const back = toUrl(null);
 		closer.setAttribute("href", back.search || "./");
-		plan.replaceChildren();
 		conv.replaceChildren();
 		setTab(thread ? (traceTurn ? "trace" : "conv") : "head");
 		drawMain(false);
@@ -886,30 +819,14 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		const title = document.getElementById("detail-title");
 		(title && !head.hidden ? title : closer).focus({ preventScroll: true });
 	}
-	const CARD_TRACE_NOTES = {
-		no_session: "이 워커의 omp 세션을 찾지 못했어요",
-		unsupported_card: "이 카드는 트레이스를 지원하지 않아요",
-		unknown_pane: "이 카드는 더 이상 보드에 없어요",
-		trace_disabled: "이 현황판에서는 트레이스가 꺼져 있어요",
-		board_disabled: "이 현황판에서는 에이전트 보드가 꺼져 있어요",
-	};
 	const JOB_TRACE_NOTES = {
 		no_session: "이 작업의 omp 세션을 찾지 못했어요",
 		unknown_job: "이 작업은 더 이상 목록에 없어요",
 		invalid_name: "작업 이름이 올바르지 않아요",
 		trace_disabled: "이 현황판에서는 트레이스가 꺼져 있어요",
 	};
-	/** A conversation's 트레이스 tab carries the waterfall of its last (or chosen) turn and widens the panel; a local omp worker card's or job's, its last turn. */
+	/** A conversation's 트레이스 tab carries the waterfall of its last (or chosen) turn and widens the panel; a job's, its last turn. */
 	function syncTrace() {
-		const onCard = !!open && open.kind === "card" && tab === "trace" && cardTrace;
-		if (onCard) {
-			document.body.classList.add("detail-trace");
-			const card = cardOf(open.id);
-			return trace.open("card:" + open.id, card ? card.paneLabel : "", {
-				url: "api/pane/trace?card=" + encodeURIComponent(open.id),
-				notes: CARD_TRACE_NOTES,
-			});
-		}
 		if (jobOpen() && tab === "trace") {
 			document.body.classList.add("detail-trace");
 			const job = jobOf(open.id);
@@ -933,8 +850,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		else show(null, "push");
 	}
 	function setView(view) {
-		// The 방치 filter follows a move between the inbox and the list; any other view drops it.
-		if (view !== "inbox" && view !== "list") ui.stale = false;
 		ui.view = view;
 		ui.layout = "";
 		ui.sort = "";
@@ -1002,21 +917,14 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			search.focus();
 			return;
 		}
-		const staleToggle = target.closest("[data-stale], [data-stale-off]");
-		if (staleToggle) {
-			event.preventDefault();
-			ui.stale = staleToggle.hasAttribute("data-stale") ? !ui.stale : false;
-			history.pushState(history.state, "", toUrl(open));
-			return drawMain(true);
-		}
 		const markRead = target.closest("button[data-mark-read]");
 		if (markRead) {
 			event.preventDefault();
 			const store = unreadStore;
 			const column = document.getElementById("col-" + markRead.getAttribute("data-mark-read"));
 			if (!store || !snapshot || !column) return;
-			// Every card of the column on screen (after the search and the 방치 filter), not the folded 최근 닫힘 rows.
-			const entries = inboxEntries(snapshot, board === null ? undefined : board);
+			// Every card of the column on screen (after the search), not the folded 최근 닫힘 rows.
+			const entries = inboxEntries(snapshot);
 			const now = Date.now();
 			for (const row of column.querySelectorAll(".card[data-row]")) {
 				const read = entries.find((item) => item.id === row.getAttribute("data-row"));
@@ -1024,10 +932,10 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			}
 			return drawMain(false);
 		}
-		const entry = target.closest("a[data-card], a[data-task], a[data-item], a[data-conversation]");
+		const entry = target.closest("a[data-task], a[data-item], a[data-conversation]");
 		if (entry && plain(event)) {
 			event.preventDefault();
-			for (const kind of ["card", "task", "item", "conversation"]) {
+			for (const kind of ["task", "item", "conversation"]) {
 				const id = entry.getAttribute("data-" + kind);
 				if (id) return show({ kind: kind, id: id }, "push");
 			}
@@ -1110,8 +1018,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			if (next !== null) { snapshot = next;
 				adoptOldTurn();
 				drawMain(false);
-				// Without the board stream this is the only redraw: a ?card= deep link loads its conversation here too.
-				drawDetail();
+								drawDetail();
 				sync();
 				followThread();
 				syncLive();
@@ -1153,34 +1060,11 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			})
 			.catch(() => updateTabSignal(true));
 	}, 60000);
-	setInterval(() => {
-		if (open && open.kind === "card" && loadedKey === open.id && !paged && document.visibilityState === "visible") {
-			loadConversation("refresh");
-		}
-	}, 10000);
 	// One clock for the waterfall and the live block's tool ages (no timer of its own).
 	setInterval(() => {
 		trace.tick();
 		if (liveView && liveView.running.length > 0) drawLive();
 	}, 1000);
-	if (boardOn) {
-		const events = new EventSource("api/board/events");
-		events.addEventListener("snapshot", (event) => {
-			const before = open && open.kind === "card" ? cardOf(open.id) : undefined;
-			board = JSON.parse(event.data);
-			drawMain(false);
-			drawDetail();
-			// A status move (working → done) ends the live trace: read it once more so no span stays running.
-			const after = open && open.kind === "card" ? cardOf(open.id) : undefined;
-			if (before && after && before.status !== after.status && tab === "trace" && cardTrace) trace.reload();
-			sync();
-			updateTabSignal();
-		});
-		events.onerror = () => {
-			stale.textContent = "보드 연결이 끊겼어요 · 새로고침해 주세요";
-			stale.hidden = false;
-		};
-	}
 }
 if (typeof window !== "undefined") boot();
 `;

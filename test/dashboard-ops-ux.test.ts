@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { previewLine } from "../src/core/preview-line";
 import { extractPeerPreview } from "../src/core/preview-peer";
-import type { BoardView } from "../src/dashboard/board";
 import { renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
 import { contextBar } from "../src/dashboard/load-view";
@@ -44,7 +43,6 @@ const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot => 
 	turns: { ok: true, items: [], threads: [] },
 	tasks: { ok: true, items: [] },
 	lanes: { ok: true, items: [] },
-	herdr: { ok: true, hosts: [] },
 	approvals: {
 		ok: true,
 		stats: { days: 7, approved: 0, denied: 0, expired: 0, replied: 0, medianAnswerMs: null },
@@ -57,16 +55,6 @@ const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot => 
 	backup: { ok: true, local: { at: "2026-11-26T11:30:00+09:00", ageMs: 1_800_000 }, offsite: null },
 	jobs: { ok: true, items: [] },
 	...extra,
-});
-
-const boardOf = (
-	machines: BoardView["machines"] = [{ id: "local", name: "main-host", connected: true }],
-	cards: BoardView["cards"] = [],
-): BoardView => ({
-	ok: true,
-	generatedAt: NOW,
-	machines,
-	cards,
 });
 
 let tempDir: string;
@@ -170,7 +158,7 @@ describe("dashboard operational UX and config", () => {
 		expect(snapshot.monitors.items[0]?.schedule).toBe("매일 09:00·21:00");
 		expect(snapshot.flows.items[0]?.place).toBe("#테스트루트 스레드");
 		expect(snapshot.approvals.items[0]?.originLabel).toBe("#테스트루트 스레드");
-		const turnsHtml = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+		const turnsHtml = renderDashboardMain(snapshot, NOW, { view: "turns" });
 		expect(turnsHtml).toContain("#테스트루트");
 		expect(turnsHtml).not.toContain(`Discord ${ch}`);
 	});
@@ -246,55 +234,14 @@ describe("dashboard operational UX and config", () => {
 				})),
 			},
 		});
-		const html = renderDashboardMain(snap, boardOf(), NOW, { view: "inbox" });
+		const html = renderDashboardMain(snap, NOW, { view: "inbox" });
 		expect(html).toContain('class="inbox-pulse"');
 		expect(html).toContain('class="groups is-idle-inbox"');
 		expect(html).toContain("$42.50");
 		expect(html).toContain("09:15 아침 브리핑");
 		expect(html).not.toContain("00:15 아침 브리핑");
 		expect(html.split('id="closed"').length - 1).toBe(1);
-		expect(renderDashboardMain(snap, boardOf(), NOW, { view: "inbox", q: "검색" })).not.toContain(
-			'class="inbox-pulse"',
-		);
-	});
-
-	test("offline herdr machines fold quietly unless carrying an open TASK", () => {
-		const brd = boardOf([
-			{ id: "local", name: "main-host", connected: true },
-			{ id: "m2", name: "laptop-a", connected: false },
-			{ id: "m3", name: "phone-b", connected: false },
-		]);
-		const idleInbox = renderDashboardMain(baseSnap(), brd, NOW, { view: "inbox" });
-		expect(idleInbox).toContain('class="host-off" title="오프라인: laptop-a, phone-b">오프라인 2</span>');
-		expect(idleInbox).not.toContain("laptop-a · 끊김");
-		const idleSys = renderDashboardMain(baseSnap(), brd, NOW, { view: "system" });
-		expect(idleSys).toContain('<section class="sys-card is-ok" data-card="monitors"');
-		expect(idleSys).toContain("오프라인 2");
-
-		const busySnap = baseSnap({
-			tasks: {
-				ok: true,
-				items: [
-					{
-						taskId: "T-2",
-						title: "원격 작업",
-						risk: "L1",
-						status: "working",
-						host: "laptop-a",
-						agent: "a",
-						runtime: "herdr",
-						branch: "task/T-2",
-						open: true,
-						updatedAt: "2026-11-26T11:50:00+09:00",
-						acTotal: 1,
-					},
-				],
-			},
-		});
-		const busySys = renderDashboardMain(busySnap, brd, NOW, { view: "system" });
-		expect(busySys).toContain('<section class="sys-card is-warn" data-card="monitors"');
-		expect(busySys).toContain("laptop-a · 끊김");
-		expect(busySys).toContain("오프라인 1");
+		expect(renderDashboardMain(snap, NOW, { view: "inbox", q: "검색" })).not.toContain('class="inbox-pulse"');
 	});
 
 	test("readPeerHealth, readPeerAlerts, 피어 봇 card, and peer alert detail", () => {
@@ -407,12 +354,12 @@ describe("dashboard operational UX and config", () => {
 			peerHealth: { ok: true, items: health },
 			alerts: { ok: true, items: peerAlerts },
 		});
-		const sysHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "system" });
+		const sysHtml = renderDashboardMain(snap, NOW, { view: "system" });
 		expect(sysHtml).toContain("봇 4");
 		expect(sysHtml).toContain("AGY acct-a (차단 1)");
 		expect(sysHtml).toContain("jabbu.db가 없음");
 		// The inbox head carries one pill per bot: dot by the 시스템 card level, in-flight turns, link to that card.
-		const inboxHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "inbox" });
+		const inboxHtml = renderDashboardMain(snap, NOW, { view: "inbox" });
 		const pills = [...inboxHtml.matchAll(/<a class="host-ok bot-pill"[^>]*>.*?<\/a>/g)].map((m) => m[0]);
 		expect(pills).toHaveLength(4);
 		expect(pills[0]).toContain('href="?view=system" data-view="system"');
@@ -423,9 +370,9 @@ describe("dashboard operational UX and config", () => {
 			{ getElementById: () => ({}) },
 			() => 0,
 		) as { renderDashboardMain: typeof renderDashboardMain };
-		expect(client.renderDashboardMain(snap, boardOf(), NOW, { view: "inbox" })).toBe(inboxHtml);
-		expect(renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" })).not.toContain("bot-pill");
-		const alertsHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "alerts" });
+		expect(client.renderDashboardMain(snap, NOW, { view: "inbox" })).toBe(inboxHtml);
+		expect(renderDashboardMain(baseSnap(), NOW, { view: "inbox" })).not.toContain("bot-pill");
+		const alertsHtml = renderDashboardMain(snap, NOW, { view: "alerts" });
 		expect(alertsHtml).toContain('data-item="bot-a:1"');
 		expect(renderItemDetail(snap, "alerts", "bot-a:1")).toContain("<dt>봇</dt><dd>bot-a</dd>");
 	});
@@ -508,18 +455,18 @@ describe("dashboard operational UX and config", () => {
 			},
 		});
 
-		const turnsAll = renderDashboardMain(snap, undefined, NOW, { view: "turns" });
+		const turnsAll = renderDashboardMain(snap, NOW, { view: "turns" });
 		expect(turnsAll).toContain('data-turn-bot="own"');
 		expect(turnsAll).toContain('data-turn-bot="bot-a"');
 		expect(turnsAll).toContain('data-turn-bot="attention"');
 		expect(turnsAll).toContain("250k");
 		expect(contextBar({ percent: 35, tokens: 350_000 }, "done")).toContain("is-danger ctx-hi");
 
-		const turnsPeerOnly = renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "bot-a", layout: "list" });
+		const turnsPeerOnly = renderDashboardMain(snap, NOW, { view: "turns", bot: "bot-a", layout: "list" });
 		expect(turnsPeerOnly).toContain("bot-a · 완료 스레드");
 		expect(turnsPeerOnly).not.toContain("본체 확인 스레드");
 
-		const monitorsHtml = renderDashboardMain(snap, undefined, NOW, { view: "monitors" });
+		const monitorsHtml = renderDashboardMain(snap, NOW, { view: "monitors" });
 		expect(monitorsHtml).toContain('<span class="mon-chip is-danger">최근 실패 2</span>');
 
 		const client = new Function(
@@ -530,11 +477,11 @@ describe("dashboard operational UX and config", () => {
 			renderDashboardMain: typeof renderDashboardMain;
 			renderItemDetail: typeof renderItemDetail;
 		};
-		expect(client.renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "bot-a" })).toBe(
-			renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "bot-a" }),
+		expect(client.renderDashboardMain(snap, NOW, { view: "turns", bot: "bot-a" })).toBe(
+			renderDashboardMain(snap, NOW, { view: "turns", bot: "bot-a" }),
 		);
-		expect(client.renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" })).toBe(
-			renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" }),
+		expect(client.renderDashboardMain(baseSnap(), NOW, { view: "inbox" })).toBe(
+			renderDashboardMain(baseSnap(), NOW, { view: "inbox" }),
 		);
 	});
 
@@ -568,17 +515,12 @@ describe("dashboard operational UX and config", () => {
 			threadOf("discord/ch/300000000000000001/t/1", "본체 확인 스레드"),
 			threadOf("bot-a:discord/ch/300000000000000001/t/2", "bot-a 스레드", "bot-a"),
 		];
-		const namedHtml = renderDashboardMain(
-			baseSnap({ botName: "송박", turns: { ok: true, items: [], threads } }),
-			undefined,
-			NOW,
-			{
-				view: "turns",
-			},
-		);
+		const namedHtml = renderDashboardMain(baseSnap({ botName: "송박", turns: { ok: true, items: [], threads } }), NOW, {
+			view: "turns",
+		});
 		expect(namedHtml).toContain('data-turn-bot="own" aria-pressed="false">송박 <b>1</b></button>');
 		expect(namedHtml).not.toContain(">본체 <b>");
-		const fallbackHtml = renderDashboardMain(baseSnap({ turns: { ok: true, items: [], threads } }), undefined, NOW, {
+		const fallbackHtml = renderDashboardMain(baseSnap({ turns: { ok: true, items: [], threads } }), NOW, {
 			view: "turns",
 		});
 		expect(fallbackHtml).toContain('data-turn-bot="own" aria-pressed="false">본체 <b>1</b></button>');

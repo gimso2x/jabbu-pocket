@@ -17,67 +17,6 @@ export {
  * Keep every function free of module-level imports other than `esc` (already shipped in `SCRIPT`).
  */
 
-/** Header herdr machines: connected ok, offline WITH an open TASK stays red, idle offline machines fold into one quiet pill. */
-export function renderInboxMachines(
-	machines: Array<{ id: string; name: string; connected: boolean }>,
-	openTaskHosts: string[],
-	badge: (text: string, tone: string) => string,
-): string {
-	const out: string[] = [];
-	const idleOff: string[] = [];
-	for (const m of machines) {
-		if (m.connected) {
-			out.push(`<span class="host-ok"><i class="sys-dot is-success" aria-hidden="true"></i>${esc(m.name)}</span>`);
-			continue;
-		}
-		const busy =
-			openTaskHosts.includes(m.name) ||
-			openTaskHosts.includes(m.id) ||
-			(m.id === "local" && openTaskHosts.includes("local"));
-		if (busy) out.push(badge(`${m.name} · 끊김`, "is-danger"));
-		else idleOff.push(m.name);
-	}
-	if (idleOff.length > 0) {
-		out.push(
-			`<span class="host-off" title="${esc(`오프라인: ${idleOff.join(", ")}`)}">오프라인 ${idleOff.length}</span>`,
-		);
-	}
-	return out.length === 0 ? "" : `<div class="badges">${out.join("")}</div>`;
-}
-
-/** Formats herdr machines for the `시스템` card: idle offline devices fold quietly without triggering a warning. */
-export function renderSystemMachines(
-	machines: Array<{ id: string; name: string; connected: boolean }>,
-	openTaskHosts: string[],
-	badge: (text: string, tone: string) => string,
-): { html: string; busyDown: boolean } {
-	const out: string[] = [];
-	const idleOff: string[] = [];
-	let busyDown = false;
-	for (const m of machines) {
-		if (m.connected) {
-			out.push(badge(`${m.name} · 연결`, ""));
-			continue;
-		}
-		const busy =
-			openTaskHosts.includes(m.name) ||
-			openTaskHosts.includes(m.id) ||
-			(m.id === "local" && openTaskHosts.includes("local"));
-		if (busy) {
-			busyDown = true;
-			out.push(badge(`${m.name} · 끊김`, "is-danger"));
-		} else {
-			idleOff.push(m.name);
-		}
-	}
-	if (idleOff.length > 0) {
-		out.push(
-			`<span class="host-off" title="${esc(`오프라인: ${idleOff.join(", ")}`)}">오프라인 ${idleOff.length}</span>`,
-		);
-	}
-	return { html: out.join(" ") || "머신 없음", busyDown };
-}
-
 /** Quick bot & attention filter strip at the top of the `턴` view when peer installs or attention items exist. */
 export function renderTurnBotFilters(
 	threads: Array<{ column: string; install?: string }>,

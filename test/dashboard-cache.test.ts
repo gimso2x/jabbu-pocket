@@ -952,7 +952,7 @@ describe("dashboard-session-dir-scan", () => {
 			db.run("INSERT INTO origins VALUES ('ob', ?, NULL, 1)", [b]);
 			const snapshot = async () => {
 				for (const d of [a, b]) settle(d);
-				return (await readEditOverlaps({ db, now: NOW, peers: [], threads: [], listing: () => undefined })).overlaps;
+				return (await readEditOverlaps({ db, now: NOW, peers: [], threads: [] })).overlaps;
 			};
 			try {
 				expect((await snapshot())?.lines).toEqual(["파일 겹침 /r/shared.ts · oa ↔ ob"]);

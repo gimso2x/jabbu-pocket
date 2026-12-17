@@ -33,7 +33,6 @@ export function emptySnapshot(overrides: Partial<DashboardSnapshot> = {}): Dashb
 		turns: { ok: false, error: "no_db" },
 		tasks: { ok: false, error: "no_db" },
 		lanes: { ok: false, error: "no_db" },
-		herdr: { ok: false, error: "off" },
 		approvals: { ok: false, error: "no_db" },
 		monitors: { ok: false, error: "no_db" },
 		alerts: { ok: false, error: "no_db" },

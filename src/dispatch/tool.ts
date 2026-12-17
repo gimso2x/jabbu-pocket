@@ -20,7 +20,6 @@ import { runtimeFor } from "../tasks/runtime";
 import { hasSshOmpHost, isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import { resolveAgyWorker, resolveWorkerTier, type WorkerTier } from "../tasks/worker-tier";
 import { skipExhaustedSpecTier } from "../tasks/worker-tier-quota";
-import { type BoardLinkResolver, boardCardLink, type HerdrBoardConfig } from "./board";
 import { MAX_TASK_BYTES, OWNER_NAME_PATTERN } from "./omp";
 import { dispatchNewTaskSpec, remoteHostDispatch } from "./remote-dispatch";
 import { secretsCwdProblem } from "./secrets-cwd";
@@ -56,8 +55,6 @@ export interface DispatchToolDeps {
 	extraDenyCommands?: () => readonly string[] | undefined;
 	/** Test seam: process runner override. */
 	run?: import("../omp/process-runner-types").ProcessRunner;
-	/** herdr-web-ui task board (`config.herdrBoard`): started agents get a card link; absent → no links. */
-	herdrBoard?: HerdrBoardConfig;
 	/** [TASK] state docs (`taskSpec`); absent → `taskSpec` is refused and dispatch is exactly the plain flow. */
 	tasks?: Omit<
 		TaskDispatchDeps,
@@ -70,14 +67,13 @@ export interface DispatchToolDeps {
 		| "secretsDir"
 		| "run"
 		| "log"
-		| "boardLink"
 		| "recordPrompt"
 	>;
 	/** Freeze switch (`<home>/FROZEN`): while it returns a state every call is refused before any command runs. */
 	frozen?: () => FreezeState | undefined;
 	/** Config `herdr`: present → remote hosts and agy workers work (herdr is optional); local [TASK] workers run headless (`tasks.headless`). */
 	herdr?: { bin?: string };
-	/** Keeps every prompt a worker took for the dashboard's 마지막 지시 (`Store.recordWorkerPrompt`); absent → nothing kept. */
+	/** Keeps every prompt a worker took for the dashboard trace's brief preview (`Store.recordWorkerPrompt`); absent → nothing kept. */
 	recordPrompt?: (input: WorkerPromptInput) => void;
 	/** Owner approval card for a high_risk brief (herdr or simple); absent → such a brief is refused (`no_approver`). */
 	approve?: (summary: string, detail: ApprovalDetail, signal?: AbortSignal) => Promise<ApprovalResult>;
@@ -185,19 +181,10 @@ export async function gateHandoff(
 const FORCE_START_SUMMARY = "시작 거부 사유를 무시하고 [TASK]를 강행 시작합니다";
 const FORCE_START_IMPACT = "승인하면 거부 사유를 무시하고 워크트리와 워커를 시작합니다(중간에 실패할 수 있음)";
 
-/** Board card link failures only warn: the start reply still goes out without the link. */
-const boardLinkError = (log: DispatchToolDeps["log"], host: string | null) => (error: string) =>
-	log.warn("dispatch_board_link_failed", { host: host ?? "local", error });
-
 /** The `jabbu_dispatch` host tool for chat origins; `undefined` when the omp binary is not provided. */
 export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 	const herdrOn = deps.herdr !== undefined;
 	const workerOn = herdrOn || deps.tasks?.headless !== undefined || hasSshOmpHost(deps.dispatchHosts?.());
-	const board = deps.herdrBoard;
-	const boardLink: BoardLinkResolver | undefined =
-		board === undefined
-			? undefined
-			: (host, paneId) => boardCardLink(board, host, paneId, { onError: boardLinkError(deps.log, host) });
 	const tool: HostToolDef = {
 		name: "jabbu_dispatch",
 		label: "Dispatch work",
@@ -352,7 +339,6 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 						soulFiles: soulFilesOf(deps.homeDir),
 						contextMap: contextMapFile(deps.homeDir),
 						...(deps.run === undefined ? {} : { run: deps.run }),
-						...(boardLink === undefined ? {} : { boardLink }),
 						...(deps.recordPrompt === undefined ? {} : { recordPrompt: deps.recordPrompt }),
 						...(deps.approve === undefined
 							? {}
@@ -438,7 +424,6 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				signal,
 				...(deps.ompProfile === undefined ? {} : { botOmpProfile: deps.ompProfile }),
 				...(deps.run === undefined ? {} : { run: deps.run }),
-				...(boardLink === undefined ? {} : { boardLink }),
 				...(deps.recordPrompt === undefined ? {} : { recordPrompt: deps.recordPrompt }),
 				gateWork,
 				taskNameStartRefusal,

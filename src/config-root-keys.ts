@@ -36,7 +36,6 @@ export const ROOT_KEYS = new Set([
 	"dispatchPool",
 	"dispatchHosts",
 	"recordsRepo",
-	"herdrBoard",
 	"taskAutoLand",
 	"restartNotice",
 	"releaseNotice",

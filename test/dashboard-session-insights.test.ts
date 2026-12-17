@@ -21,18 +21,15 @@ import {
 	shownOverlaps,
 } from "../src/dashboard/edit-overlap";
 import { SCRIPT } from "../src/dashboard/html";
-import { inboxAttention } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import {
 	buildSnapshot,
 	type DashboardSnapshot,
 	type SnapshotDeps,
-	type TaskInfo,
 	type ThreadInfo as ThreadInfoFromSnapshot,
 } from "../src/dashboard/snapshot";
 import { STYLE } from "../src/dashboard/style";
-import { turnOf } from "../src/dashboard/turn";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { OmpState } from "../src/omp/driver";
 import { openStore } from "../src/store/db";
@@ -127,7 +124,7 @@ describe("dashboard-context-load", () => {
 				seed("dispatched", 1000);
 				const snapshot = await buildSnapshot(deps(view(context((percent * WINDOW) / 100, WINDOW, percent))));
 				expect(turnsOf(snapshot)[0]?.context?.percent).toBe(percent);
-				const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+				const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 				expect(tone(html)).toBe(expected);
 				expect(barOf(html)).toContain(`aria-label="컨텍스트 ${percent}%"`);
 				expect(barOf(html)).toContain(`style="width:${percent}%"`);
@@ -147,7 +144,7 @@ describe("dashboard-context-load", () => {
 				finish("failed_notified");
 				const snapshot = await buildSnapshot(deps(undefined));
 				expect(turnsOf(snapshot)[0]?.context).toEqual({ tokens, percent: (tokens / WINDOW) * 100 });
-				expect(tone(renderDashboardMain(snapshot, undefined, NOW, { view: "turns" }))).toBe(expected);
+				expect(tone(renderDashboardMain(snapshot, NOW, { view: "turns" }))).toBe(expected);
 			}
 		});
 
@@ -173,13 +170,13 @@ describe("dashboard-context-load", () => {
 			const snapshot = await buildSnapshot(deps(undefined));
 			expect(turnsOf(snapshot)[0]?.column).toBe("done");
 			expect(turnsOf(snapshot)[0]?.context).toEqual({ tokens: 90_000, percent: 90 });
-			const server = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const server = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(barOf(server)).toBe("");
 			const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(barOf(client(snapshot, undefined, NOW, { view: "turns" }))).toBe("");
+			expect(barOf(client(snapshot, NOW, { view: "turns" }))).toBe("");
 		});
 
 		test("card-meta overrides .limit-row's 4-column grid so the context bar stays inside the card", () => {
@@ -191,7 +188,7 @@ describe("dashboard-context-load", () => {
 			seed("answered", 90_000);
 			const noWindow = await buildSnapshot(deps(undefined));
 			expect(turnsOf(noWindow)[0]?.context).toBeUndefined();
-			expect(barOf(renderDashboardMain(noWindow, undefined, NOW, { view: "turns" }))).toBe("");
+			expect(barOf(renderDashboardMain(noWindow, NOW, { view: "turns" }))).toBe("");
 
 			rmSync(join(home, "jabbu.db"), { force: true });
 			seed("dispatched", 90_000);
@@ -222,24 +219,24 @@ describe("dashboard-context-load", () => {
 		test("past 200k tokens the share carries `200k+`", async () => {
 			seed("dispatched", 1000);
 			const snapshot = await buildSnapshot(deps(view(context(250_000, 1_000_000, 25))));
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(barOf(html)).toContain("25% · 200k+</b>");
 			expect(tone(html)).toBe("none");
 			const small = await buildSnapshot(deps(view(context(200_000, 1_000_000, 20))));
-			expect(barOf(renderDashboardMain(small, undefined, NOW, { view: "turns" }))).toContain("20%</b>");
+			expect(barOf(renderDashboardMain(small, NOW, { view: "turns" }))).toContain("20%</b>");
 		});
 
 		test("the page script draws the same bar without an exception", async () => {
 			seed("dispatched", 1000);
 			const snapshot = await buildSnapshot(deps(view(context(260_000, 1_000_000, 91))));
-			const server = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const server = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(() => client(snapshot, undefined, NOW, { view: "turns" })).not.toThrow();
+			expect(() => client(snapshot, NOW, { view: "turns" })).not.toThrow();
 			expect(barOf(server)).toContain("200k+");
-			expect(client(snapshot, undefined, NOW, { view: "turns" })).toBe(server);
+			expect(client(snapshot, NOW, { view: "turns" })).toBe(server);
 		});
 
 		test("windows cache evicts the oldest origin past 1000 entries", async () => {
@@ -494,7 +491,7 @@ describe("dashboard-edit-overlap", () => {
 			expect(found[0]?.sessions.map((s) => s.id)).toEqual(["a", "b"]);
 		});
 
-		test("bash and relative paths are not counted; a group of TASKs only is left to the sweeper", () => {
+		test("bash and relative paths are not counted; ", () => {
 			const repo = checkout("repo", false);
 			const path = join(repo, "src/a.ts");
 			const a = session("a", [
@@ -504,8 +501,7 @@ describe("dashboard-edit-overlap", () => {
 			const b = session("b", [{ tool: "edit", at: NOW - MIN, path }]);
 			const c = session("c", [{ tool: "edit", at: NOW - MIN, path }]);
 			expect(findOverlaps([turn("a", a), turn("b", b)], NOW)).toEqual([]);
-			expect(findOverlaps([turn("t1", b, "task"), turn("t2", c, "task")], NOW)).toEqual([]);
-			expect(findOverlaps([turn("t1", b, "task"), turn("l", c, "lane")], NOW).length).toBeGreaterThan(0);
+			expect(findOverlaps([turn("t1", b), turn("l", c, "lane")], NOW).length).toBeGreaterThan(0);
 		});
 
 		test("the git calls are injectable", () => {
@@ -527,8 +523,8 @@ describe("dashboard-edit-overlap", () => {
 	});
 
 	describe("overlapView", () => {
-		test("hover lists the path and the others; a TASK keeps one line; agy ids are carried", () => {
-			const s = [turn("a", "/a"), turn("t", "/t", "task"), turn("b", "/b", "lane")];
+		test("hover lists the path and the others for each kind of session; agy ids are carried", () => {
+			const s = [turn("a", "/a"), turn("t", "/t", "peer"), turn("b", "/b", "lane")];
 			const view = overlapView(
 				[
 					{ kind: "file", key: "/r/f.ts", sessions: s },
@@ -537,7 +533,7 @@ describe("dashboard-edit-overlap", () => {
 				["agy1"],
 			);
 			expect(view?.hints.a).toBe("파일 겹침 /r/f.ts ↔ n-t, n-b\n저장소 겹침 /r ↔ n-t, n-b");
-			expect(view?.hints.t).toBe("파일 겹침 /r/f.ts ↔ n-a, n-b");
+			expect(view?.hints.t).toBe("파일 겹침 /r/f.ts ↔ n-a, n-b\n저장소 겹침 /r ↔ n-a, n-b");
 			expect(view?.lines).toEqual(["파일 겹침 /r/f.ts · n-a ↔ n-t ↔ n-b", "저장소 겹침 /r · n-a ↔ n-t ↔ n-b"]);
 			expect(view?.agy).toEqual(["agy1"]);
 			expect(overlapView([], [])).toBeUndefined();
@@ -561,38 +557,31 @@ describe("dashboard-edit-overlap", () => {
 	});
 
 	describe("readEditOverlaps", () => {
-		test("maps origins, lanes, agy sessions and TASK workers to sessions", async () => {
+		test("maps origins, lanes and agy sessions to sessions", async () => {
 			const repo = checkout("repo", false);
 			const path = join(repo, "src/a.ts");
 			const lane = session("lane", [{ tool: "edit", at: NOW - MIN, path }]);
 			const chat = session("chat", [{ tool: "edit", at: NOW - 2 * MIN, path }]);
-			const worker = session("worker", [{ tool: "write", at: NOW - 3 * MIN, path }]);
 			const agyDir = join(root, "agy-dir");
 			mkdirSync(agyDir);
 			writeFileSync(join(agyDir, "agy-conversation.json"), "{}");
 			const db = new Database(join(root, "jabbu.db"), { strict: true });
 			db.run("CREATE TABLE origins (origin_key TEXT, session_dir TEXT, session_file TEXT, updated_at INTEGER)");
 			db.run("CREATE TABLE lanes (origin_key TEXT, name TEXT, status TEXT)");
-			db.run("CREATE TABLE tasks (task_id TEXT, agent TEXT, host TEXT, status TEXT)");
 			db.run("INSERT INTO origins VALUES ('slack/dm/1', ?, ?, 2)", [root, chat]);
 			db.run("INSERT INTO origins VALUES ('lane/x', ?, ?, 3)", [root, lane]);
 			db.run("INSERT INTO origins VALUES ('slack/dm/agy', ?, NULL, 1)", [agyDir]);
 			db.run("INSERT INTO lanes VALUES ('lane/x', 'x', 'working')");
-			db.run("INSERT INTO tasks VALUES ('T-1', 'w1', NULL, 'working')");
 			try {
 				const { overlaps } = await readEditOverlaps({
 					db,
 					now: NOW,
 					peers: [],
 					threads: [{ originKey: "slack/dm/1", title: "고쳐 줘" }],
-					listing: async (host) =>
-						host === "local" ? { ok: true, agents: [{ name: "w1", sessionPath: worker }] } : { ok: false },
 				});
 				expect(overlaps?.agy).toEqual(["slack/dm/agy"]);
 				expect(overlaps?.hints["lane/x"]).toContain(`파일 겹침 ${path}`);
 				expect(overlaps?.hints["lane/x"]).toContain("고쳐 줘");
-				expect(overlaps?.hints["lane/x"]).toContain("TASK T-1");
-				expect(overlaps?.hints["task:T-1"]).toContain("레인 x");
 				expect(overlaps?.hints["slack/dm/1"]).toContain("레인 x");
 				expect(overlaps?.lines.some((line) => line.startsWith(`저장소 겹침 ${repo} `))).toBe(true);
 			} finally {
@@ -601,9 +590,7 @@ describe("dashboard-edit-overlap", () => {
 		});
 
 		test("without a database there is nothing to show", async () => {
-			expect(
-				await readEditOverlaps({ db: undefined, now: NOW, peers: [], threads: [], listing: () => undefined }),
-			).toEqual({});
+			expect(await readEditOverlaps({ db: undefined, now: NOW, peers: [], threads: [] })).toEqual({});
 		});
 	});
 
@@ -657,7 +644,6 @@ describe("dashboard-edit-overlap", () => {
 					},
 				],
 			},
-			herdr: { ok: true, hosts: [] },
 			approvals: off,
 			monitors: off,
 			alerts: { ok: true, items: [] },
@@ -676,25 +662,20 @@ describe("dashboard-edit-overlap", () => {
 		) as typeof renderDashboardMain;
 
 		test("turn cards and lane rows carry the badge and hover; agy cards say they are not checked", () => {
-			const turns = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const turns = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			const card = (key: string): string =>
 				new RegExp(`<article[^>]*data-row="${key}"[\\s\\S]*?</article>`).exec(turns)?.[0] ?? "";
 			expect(card("k1")).toContain('<span title="파일 겹침 /r/a.ts ↔ 레인 x">겹침</span>');
 			expect(card("k2")).toContain(' title="agy 세션은 검사 안 함"');
 			expect(card("k2")).not.toContain("겹침</span>");
 			expect(card("k3")).not.toContain("겹침");
-			const lanes = renderDashboardMain(snapshot, undefined, NOW, { view: "lanes" });
+			const lanes = renderDashboardMain(snapshot, NOW, { view: "lanes" });
 			expect(lanes).toContain('<span title="파일 겹침 /r/a.ts ↔ 겹치는 턴">겹침</span>');
-			const agyLanes = renderDashboardMain(
-				{ ...snapshot, overlaps: { hints: {}, lines: [], agy: ["lane/x"] } },
-				undefined,
-				NOW,
-				{
-					view: "lanes",
-				},
-			);
+			const agyLanes = renderDashboardMain({ ...snapshot, overlaps: { hints: {}, lines: [], agy: ["lane/x"] } }, NOW, {
+				view: "lanes",
+			});
 			expect(agyLanes).toContain('<span title="agy 세션은 검사 안 함">/w/x</span>');
-			const alerts = renderDashboardMain(snapshot, undefined, NOW, { view: "alerts" });
+			const alerts = renderDashboardMain(snapshot, NOW, { view: "alerts" });
 			expect(alerts).toContain("파일 겹침 /r/a.ts · 겹치는 턴 ↔ 레인 x");
 			expect(alerts).not.toContain("열린 알림이 없어요");
 		});
@@ -702,34 +683,9 @@ describe("dashboard-edit-overlap", () => {
 		test("the page script renders the same marks without an exception", () => {
 			for (const view of ["turns", "lanes", "alerts"]) {
 				const ui = { view };
-				expect(() => client(snapshot, undefined, NOW, ui)).not.toThrow();
-				expect(client(snapshot, undefined, NOW, ui)).toBe(renderDashboardMain(snapshot, undefined, NOW, ui));
+				expect(() => client(snapshot, NOW, ui)).not.toThrow();
+				expect(client(snapshot, NOW, ui)).toBe(renderDashboardMain(snapshot, NOW, ui));
 			}
-		});
-
-		test("a TASK's inbox reason gets the overlap line; nothing else is added to the inbox", () => {
-			const task: TaskInfo = {
-				taskId: "T-1",
-				title: "t",
-				risk: "L2",
-				status: "blocked",
-				host: "local",
-				agent: "w1",
-				runtime: "herdr",
-				branch: "task/T-1",
-				open: true,
-				updatedAt: "2026-11-25T11:59:00+09:00",
-				acTotal: 1,
-				progress: { status: "blocked", updated: "2026-11-25T11:59:00+09:00", current: "", blockedReason: "입력 필요" },
-				overlap: "파일 겹침 /r/a.ts ↔ 레인 x",
-			};
-			const withTask = { ...snapshot, tasks: { ok: true as const, items: [task] } };
-			const [entry, ...rest] = inboxAttention(withTask);
-			expect(rest).toEqual([]);
-			expect(entry && turnOf(entry).reason).toBe("입력 필요");
-			expect(renderDashboardMain(withTask, undefined, NOW)).toContain(
-				'<span class="next-why">입력 필요 · 파일 겹침 /r/a.ts ↔ 레인 x · local · task/T-1</span>',
-			);
 		});
 	});
 });
@@ -918,7 +874,7 @@ describe("dashboard-cost-ledger", () => {
 			writeFileSync(session("discord/ch/1/t/2"), user("배포 점검") + call(NOW - DAY, 4, 2) + call(NOW, 1));
 			writeFileSync(session("jabbu/work/ui-fix"), call(NOW, 3, 1));
 			const snapshot = await snapshotOf(true);
-			const server = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
+			const server = renderDashboardMain(snapshot, NOW, { view: "system" });
 			const card = cardOf(server);
 			expect(card.match(/<button type="button" class="limit-row" data-day=/g)).toHaveLength(7);
 			expect(card).toContain('data-day="11-24" aria-pressed="false"><span class="limit-name">11-24</span>');
@@ -932,15 +888,15 @@ describe("dashboard-cost-ledger", () => {
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(client(snapshot, undefined, NOW, { view: "system" })).toBe(server);
+			expect(client(snapshot, NOW, { view: "system" })).toBe(server);
 		});
 
 		test("a failed read is the card's note; without the dashboard flag there is no card and no ledger file", async () => {
 			const snapshot = await snapshotOf(false);
 			expect(snapshot.costLedger).toBeUndefined();
-			expect(cardOf(renderDashboardMain(snapshot, undefined, NOW, { view: "system" }))).toBe("");
+			expect(cardOf(renderDashboardMain(snapshot, NOW, { view: "system" }))).toBe("");
 			const failed = { ...snapshot, costLedger: { ok: false as const, error: "boom" } };
-			expect(cardOf(renderDashboardMain(failed, undefined, NOW, { view: "system" }))).toContain("읽지 못했어요: boom");
+			expect(cardOf(renderDashboardMain(failed, NOW, { view: "system" }))).toContain("읽지 못했어요: boom");
 		});
 
 		test("UX-005: strips Discord channel context header before [현재 요청] and keeps cost values unwrapped", async () => {

@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
-import type { BoardPanel } from "../src/dashboard/board";
 import { clearContextLoad, withContextLoad } from "../src/dashboard/context-load";
 import {
 	clearHostChecksCache,
@@ -23,7 +22,6 @@ import {
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { contextBar, renderLimitsPop } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
-import { renderHerdrAgentsBlock } from "../src/dashboard/ops-views";
 import { fmtContextRatio, renderActiveCards, renderQuotaGrid, renderQuotaSysCard } from "../src/dashboard/p0-renderers";
 import { type PeerHealthInfo, readPeerAlerts } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
@@ -96,7 +94,6 @@ describe("dashboard-p0-upgrade", () => {
 		turns: { ok: true, items: [], threads: [] },
 		tasks: { ok: true, items: [] },
 		lanes: { ok: true, items: [] },
-		herdr: { ok: true, hosts: [] },
 		approvals: {
 			ok: true,
 			stats: { days: 7, approved: 0, denied: 0, expired: 0, replied: 0, medianAnswerMs: null },
@@ -163,8 +160,7 @@ describe("dashboard-p0-upgrade", () => {
 		resetsAt,
 	});
 
-	const render = (snap: DashboardSnapshot, view = "inbox", board?: BoardPanel): string =>
-		renderDashboardMain(snap, board, NOW, { view });
+	const render = (snap: DashboardSnapshot, view = "inbox"): string => renderDashboardMain(snap, NOW, { view });
 
 	/** The page's inline SCRIPT evaluated as the browser runs it: its renderDashboardMain must match the server's. */
 	const clientRender = (): typeof renderDashboardMain =>
@@ -647,56 +643,7 @@ describe("dashboard-p0-upgrade", () => {
 			// Nothing blocked or low: the inbox drops the quota line (the grid stays in 시스템).
 			expect(render({ ...snap, usageLimits: { ok: true, sources: [claude] } })).not.toContain("quota-sec");
 
-			// With a live board the working threads are 진행 중 rows: the active section keeps only the background jobs.
-			const jobSnap = {
-				...snap,
-				jobs: {
-					ok: true,
-					items: [
-						{
-							name: "backup",
-							title: "백업",
-							state: "running",
-							updatedAt: "2026-11-27T13:59:00+09:00",
-							ageMs: MINUTE,
-							health: "ok",
-						},
-					],
-				},
-			} satisfies DashboardSnapshot;
-			const liveBoard = {
-				ok: true,
-				generatedAt: NOW,
-				machines: [],
-				cards: [
-					{
-						key: "w1",
-						local: true,
-						machineId: "local",
-						machineName: "oci",
-						paneId: "w1",
-						workspaceId: "w",
-						workspaceLabel: "main",
-						tabLabel: "t",
-						paneLabel: "본체 작업",
-						name: "agent-w1",
-						agent: "omp",
-						status: "working",
-						column: "working",
-						unknown: false,
-						since: NOW - MINUTE,
-						cwd: null,
-					},
-				],
-			} satisfies BoardPanel;
-			const liveHtml = render(jobSnap, "inbox", liveBoard);
-			const jobsBlock = /<section class="active-sec"[^>]*>[\s\S]*?<\/section>/.exec(liveHtml)?.[0] ?? "";
-			expect(jobsBlock).toContain("백그라운드 작업");
-			expect(jobsBlock).toContain("백업");
-			expect(jobsBlock).not.toContain("본체 작업");
-			expect(jobsBlock).not.toContain("data-row=");
-
-			const searched = renderDashboardMain(snap, undefined, NOW, { view: "inbox", q: "T-20261127-04" });
+			const searched = renderDashboardMain(snap, NOW, { view: "inbox", q: "T-20261127-04" });
 			expect(searched).not.toContain('class="dash-rail"');
 			expect(searched).not.toContain('class="active-sec"');
 			expect(searched).not.toContain("quota-sec");
@@ -712,7 +659,7 @@ describe("dashboard-p0-upgrade", () => {
 
 			const client = clientRender();
 			for (const view of ["inbox", "turns", "system"]) {
-				expect(client(snap, undefined, NOW, { view })).toBe(render(snap, view));
+				expect(client(snap, NOW, { view })).toBe(render(snap, view));
 			}
 		});
 
@@ -1277,7 +1224,7 @@ describe("dashboard-p0-upgrade", () => {
 		});
 
 		test("multi-host rail renders identically on server and client", () => {
-			expect(clientRender()(multiHost, undefined, NOW, { view: "inbox" })).toBe(render(multiHost));
+			expect(clientRender()(multiHost, NOW, { view: "inbox" })).toBe(render(multiHost));
 		});
 	});
 });
@@ -1398,8 +1345,7 @@ describe("dashboard-host-checks", () => {
 		});
 	}
 
-	const system = (snapshot: DashboardSnapshot): string =>
-		renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
+	const system = (snapshot: DashboardSnapshot): string => renderDashboardMain(snapshot, NOW, { view: "system" });
 
 	/** The `data-card="hosts"` section of the system view, or undefined. */
 	function hostsCard(html: string): string | undefined {
@@ -1468,7 +1414,7 @@ describe("dashboard-host-checks", () => {
 				{ getElementById: () => ({}) },
 				() => 0,
 			) as typeof renderDashboardMain;
-			expect(hostsCard(client(snapshot, undefined, NOW, { view: "system" }))).toBe(hostsCard(system(snapshot)));
+			expect(hostsCard(client(snapshot, NOW, { view: "system" }))).toBe(hostsCard(system(snapshot)));
 		});
 	});
 
@@ -1624,25 +1570,6 @@ describe("dashboard-host-checks", () => {
 			expect(one.hostChecks?.ok).toBe(true);
 			expect(two.hostChecks).toEqual(one.hostChecks as Section<HostChecksInfo>);
 			expect(fake.calls).toHaveLength(1);
-		});
-	});
-});
-
-describe("dashboard-herdr-agents-block", () => {
-	const head = (title: string, count: number | string | undefined) => `<h>${title}:${count ?? "-"}</h>`;
-	const badge = (text: string) => `<b>${text}</b>`;
-	const state = (name: string) => `<s>${name}</s>`;
-	const render = (herdr: DashboardSnapshot["herdr"]) => renderHerdrAgentsBlock(herdr, head, badge, state);
-
-	describe("renderHerdrAgentsBlock", () => {
-		test("an install without herdr renders nothing instead of a failed host", () => {
-			expect(render({ ok: true, hosts: [{ host: "local", ok: false, error: "herdr is not configured" }] })).toBe("");
-		});
-
-		test("a real host failure is still shown", () => {
-			const html = render({ ok: true, hosts: [{ host: "wsl", ok: false, error: "ssh: connect refused" }] });
-			expect(html).toContain("호스트 연결 실패");
-			expect(html).toContain("ssh: connect refused");
 		});
 	});
 });

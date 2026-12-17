@@ -243,10 +243,7 @@ export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
                                  /api/thread/conversation?origin=<key>, a lane's or [TASK]'s change at /api/diff?lane=<name>|task=<id>, what its running turn
                                  is writing at /api/thread/live?origin=<key> (stream: /api/thread/live/events) (also
                                  under a prefix like /task/); --port/--bind override config
-                                 dashboard {port, bind?, herdrWebUrl?, allowedHosts?, opsStatus?, usageLimits?, peerHomes?}; no port in either → exit 2. With config
-                                 herdrBoard it also shows the herdr agent board (api/board, api/board/events,
-                                 ?card=<key> detail with the pane's conversation, plan and, for a local omp worker, its last turn's waterfall at
-                                 /api/pane/trace?card=<key>)
+                                 dashboard {port, bind?, allowedHosts?, opsStatus?, usageLimits?, peerHomes?}; no port in either → exit 2
 `;
 
 export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]

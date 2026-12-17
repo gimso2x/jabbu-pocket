@@ -18,7 +18,7 @@ import {
 export interface GateCardEnv {
 	channels: ChannelRegistry;
 	log: TaskChatLog & { info(event: string, fields?: Record<string, unknown>): void };
-	/** The task's reached card with `note` (the sweeper's own: diff link and PR mode included). */
+	/** The task's reached card with `note` (the sweeper's own: PR mode included). */
 	reached(note?: ReachedAutoLandNote): TaskCard;
 	post(card: TaskCard): Promise<boolean>;
 }
@@ -34,7 +34,6 @@ export function gateCardHooks(
 	env: GateCardEnv,
 	row: TaskRow,
 	judgement: TaskJudgement,
-	link: string | undefined,
 	onReach: boolean,
 ): TaskGateHooks {
 	const { channels, log } = env;
@@ -68,7 +67,7 @@ export function gateCardHooks(
 				open?.state === "in_flight" ||
 				open?.state === "pr-open"
 			) {
-				const done = buildAutoLandCard(row, judgement, open, link, end.gate);
+				const done = buildAutoLandCard(row, judgement, open, end.gate);
 				if (card === undefined || !(await editThreadCard(channels, log, card, { ...done, buttons: [] })))
 					await env.post(done);
 				return;

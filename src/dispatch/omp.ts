@@ -448,13 +448,6 @@ export async function herdrAgentExists(
 	return found.ok ? { ok: true, exists: found.agent !== undefined } : found;
 }
 
-/** The pane an agent runs in (its board card key); `undefined` when herdr cannot be asked or has no such agent. */
-export async function herdrAgentPane(name: string, options: HerdrRunnerOptions = {}): Promise<string | undefined> {
-	const found = await herdrAgentEntry(name, options);
-	const pane = found.ok ? found.agent?.pane_id : undefined;
-	return typeof pane === "string" && pane !== "" ? pane : undefined;
-}
-
 /**
  * Ends a closed task's herdr agent. A local task owns its workspace (`herdrCreateWorkspace`), so the workspace is
  * closed; a remote task is one tab of the host's shared owners workspace ({@link herdrRemoteStart}), so only its tab

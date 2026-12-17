@@ -241,9 +241,9 @@ describe("dashboard-turn-board", () => {
 			expect([thread?.column, thread?.openCount, thread?.latest.state]).toEqual(["attention", 1, "uncertain"]);
 			if (!snapshot.lanes.ok) throw new Error(`lanes section failed: ${snapshot.lanes.error}`);
 			expect(snapshot.lanes.items.map((lane) => [lane.name, lane.uncertainCount])).toEqual([["fix-login", 2]]);
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(html).toContain("전달 불확실");
-			expect(renderDashboardMain(snapshot, undefined, NOW, { view: "lanes" })).toContain("보류 2건");
+			expect(renderDashboardMain(snapshot, NOW, { view: "lanes" })).toContain("보류 2건");
 		});
 
 		test("a closed lane's last failure leaves 확인 필요; a done-claimed lane's silent turn is not stalled", async () => {
@@ -318,7 +318,7 @@ describe("dashboard-turn-board", () => {
 				["with-proof", "logs/run.txt"],
 				["no-proof", undefined],
 			]);
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "lanes" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "lanes" });
 			expect(html).toContain(`<span title="진행 증거: logs/run.txt sha256 ${"ab".repeat(32)}">with-proof`);
 			expect(html.match(/진행 증거/g)).toHaveLength(1);
 		});
@@ -343,7 +343,7 @@ describe("dashboard-turn-board", () => {
 			const snapshot = await buildSnapshot(deps());
 			const [thread] = threadsOf(snapshot);
 			expect([thread?.openCount, thread?.runCount, thread?.pendingCount]).toEqual([4, 1, 1]);
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(html).toContain("<span>실행 1 · 합쳐진 메시지 3 · 대기 1</span>");
 			expect(renderItemDetail(snapshot, "turns", origin)).toContain(
 				"<dt>턴</dt><dd>4 · 실행 1 · 합쳐진 메시지 3 · 대기 1</dd>",
@@ -422,7 +422,7 @@ describe("dashboard-turn-board", () => {
 					.map((t) => t.originKey)
 					.sort(),
 			).toEqual([dm, main, thread, "slack/dm/UY"].sort());
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			const eyebrow = (key: string): string => {
 				const at = html.indexOf(`data-row="${key}"`);
 				if (at < 0) throw new Error(`no card ${key}`);
@@ -482,7 +482,7 @@ describe("dashboard-turn-board", () => {
 			});
 			const cardOf = (html: string, key: string): string =>
 				new RegExp(`<article class="card[^"]*"[^>]*data-row="${key}"[\\s\\S]*?</article>`).exec(html)?.[0] ?? "";
-			const board = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const board = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(cardOf(board, "discord/ch/300000000000000001/t/100000000000000001")).toContain(
 				'<span class="badge model-chip" title="anthropic/claude-opus-5-5">claude-opus-5-5 · high</span>',
 			);
@@ -525,9 +525,6 @@ describe("dashboard-turn-board", () => {
 			expect(thread).toContain('<aside id="detail" class="detail is-open"');
 			expect(tabsOf(thread)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["대화"] });
 			expect(thread).not.toMatch(/<body class="[^"]*detail-trace/);
-
-			const card = await page("?card=w1%3Ap1");
-			expect(tabsOf(card)).toEqual({ hidden: false, words: ["개요", "대화", "plan"], selected: ["개요"] });
 
 			// The old address of one turn: that turn's conversation, on the trace tab, with the wide panel.
 			const old = await page("?view=turns&item=1");
@@ -974,7 +971,7 @@ describe("dashboard-turn-board", () => {
 			);
 			expect(snapshot.turns.peerErrors?.map((error) => error.install)).toEqual(["bot-b"]);
 
-			const page = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const page = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(page).toContain("bot-a · bot-a WSL 작업");
 			expect(page).toContain("Discord 300000000000000001");
 			// r67 F1: a peer whose turns could not be read is named on the turns view, not silently dropped.
@@ -991,11 +988,11 @@ describe("dashboard-turn-board", () => {
 			expect(tabsOf(ownHtml)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["대화"] });
 
 			// UX-007: search updates view-sum count and URL helpers round-trip q, sort, and desc.
-			const missed = renderDashboardMain(snapshot, undefined, NOW, { view: "turns", q: "없는검색어" });
+			const missed = renderDashboardMain(snapshot, NOW, { view: "turns", q: "없는검색어" });
 			expect(missed).toContain('<span class="view-sum">검색 결과 <b>0</b>건</span>');
 			const built = buildUrlState(
 				"http://127.0.0.1:7331/",
-				{ view: "turns", layout: "list", stale: false, q: "bot-a", sort: "turns", desc: true, bot: "bot-a" },
+				{ view: "turns", layout: "list", q: "bot-a", sort: "turns", desc: true, bot: "bot-a" },
 				null,
 			);
 			expect(parseUrlState(built.search)).toMatchObject({
@@ -1010,7 +1007,7 @@ describe("dashboard-turn-board", () => {
 			expect(
 				buildUrlState(
 					"http://127.0.0.1:7331/",
-					{ view: "inbox", layout: "", stale: false, q: "", sort: "", desc: false, bot: "bot-a" },
+					{ view: "inbox", layout: "", q: "", sort: "", desc: false, bot: "bot-a" },
 					null,
 				).search,
 			).not.toContain("bot=");

@@ -7,7 +7,6 @@ import * as fc from "fast-check";
 import type { BranchRule, WorkerAgyConfig } from "../src/config";
 import type { DispatchPoolConfig } from "../src/config-dispatch-hosts";
 import { DiscordChannel } from "../src/discord/channel";
-import type { HerdrBoardConfig } from "../src/dispatch/board";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { WORKER_CALL_TIMEOUT_MS } from "../src/dispatch/worker-status";
 import type { TaskRisk } from "../src/lane-meta-deps";
@@ -178,7 +177,6 @@ describe("task-dispatch", () => {
 		options: {
 			threadRef?: string | undefined;
 			withTasks?: boolean;
-			board?: HerdrBoardConfig;
 			/** What the owner's approval card answers; absent → the tool has no approver. */
 			approval?: ApprovalResult;
 			/** Free space the start sees under the repo's parent; absent → the real filesystem (`/r` does not exist). */
@@ -296,7 +294,6 @@ describe("task-dispatch", () => {
 			run,
 			log: { info: record, warn: record },
 			recordPrompt: (input) => prompts.push(input),
-			...(options.board === undefined ? {} : { herdrBoard: options.board }),
 			...(options.approval === undefined
 				? {}
 				: {
@@ -415,45 +412,11 @@ describe("task-dispatch", () => {
 			expect(card[0]).toStartWith(`\`${hostname()}\`에서 \`t-20261026-01\`(로그 회전)가 맡았습니다.`);
 			expect(card).toContain("[목표] 로그 회전을 넣는다");
 			expect(card).toContain("[가정] 없음");
-			expect(card.some((line) => line.startsWith("진행 보기"))).toBe(false); // no board configured
+			expect(card.some((line) => line.startsWith("진행 보기"))).toBe(false);
 			expect(result).toContain("접수 카드");
 			expect(h.transport.calls.filter((c) => c.method === "addReaction")).toEqual([
 				{ method: "addReaction", channelId: "111111111111111111", messageId: "222222222222222222", emoji: "⏳" },
 			]);
-		});
-
-		test("with a board: the card and the tool result carry the card link of the started pane", async () => {
-			const server = Bun.serve({
-				port: 0,
-				hostname: "127.0.0.1",
-				fetch: () =>
-					Response.json({
-						machines: [
-							{ id: "local", name: "oci", kind: "local" },
-							{ id: "m-wsl", name: "wsl", kind: "ssh" },
-						],
-					}),
-			});
-			try {
-				const board = { url: "https://board.test/task/", api: `http://127.0.0.1:${server.port}` };
-				const local = harness({ board });
-				const result = await call(local, {
-					taskSpec: { ...GOOD_SPEC, assumptions: "로그는 앱 로그만으로 봤다" },
-					task: "go",
-				});
-				const post = local.transport.calls.find((c) => c.method === "createMessage");
-				const card = contentOf(post).split("\n");
-				expect(card[1]).toBe("진행 보기: https://board.test/task/?card=P1");
-				expect(card).toContain("[가정] 로그는 앱 로그만으로 봤다");
-				expect(result).toContain("진행 보기: https://board.test/task/?card=P1");
-
-				const remote = harness({ board });
-				await call(remote, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-				const remotePost = remote.transport.calls.find((c) => c.method === "createMessage");
-				expect(contentOf(remotePost)).toContain("진행 보기: https://board.test/task/?card=m-wsl:P1");
-			} finally {
-				server.stop(true);
-			}
 		});
 
 		test("AC-7: a local start on a low disk is refused before anything is registered, created or started", async () => {

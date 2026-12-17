@@ -2,11 +2,11 @@
 [← 사용 설명서](guide.md)
 
 ## herdr(선택)
-herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, `workerOmpArgs`, `workerAgy`(agy 워커)에만 필요합니다. 없어도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp -p`), 로컬 `[TASK]`(데몬 Mailbox의 omp RPC 자식), `runtime: "ssh-omp"` 호스트·`dispatchPool`은 돕니다. herdr로 돌던 `[TASK]`는 끝까지 herdr로 돕니다(행의 `tasks.runtime`).
+herdr는 `runtime: "herdr"`(기본) 원격 호스트, `workerOmpArgs`, `workerAgy`(agy 워커)에만 필요합니다. 없어도 데몬·대화·모니터·백업, `jabbu_dispatch` simple(`omp -p`), 로컬 `[TASK]`(데몬 Mailbox의 omp RPC 자식), `runtime: "ssh-omp"` 호스트·`dispatchPool`은 돕니다. herdr로 돌던 `[TASK]`는 끝까지 herdr로 돕니다(행의 `tasks.runtime`).
 
 - 켜기: config에 `"herdr": {}`(PATH의 `herdr`) 또는 `"herdr": {"bin": "/절대경로/herdr"}`. 자동 감지하지 않고, 바꾸면 `reload`가 `restart_required=herdr`를 알리니 재시작합니다. `daemon_ready` 로그가 `herdr=on`/`herdr=off`를 보입니다.
 - 꺼짐: `runtime: "herdr"` 호스트로의 `host` 위임은 오류이고, `workerAgy`를 못 넣으니 `worker: "agy"` 요청은 omp 등급 워커로 뜹니다. 기동 때 herdr로 돌던 `working`·`blocked` 작업이 있으면 `tasks_orphaned count=N` 경고를 한 번 남기고 그 행은 건드리지 않습니다(`jabbu-pocket tasks` list·close는 그대로).
-- `herdr` 없이 `herdrBoard`·`workerOmpArgs`·`workerAgy`, 비어 있는 `dispatchHosts`, `ssh-omp`가 아닌 호스트가 섞인 `dispatchHosts`를 넣으면 `config_invalid field=herdr`입니다(`ssh-omp` 호스트만이면 통과). `herdr.bin`은 절대경로여야 하고 `bin` 말고 다른 키는 거부됩니다.
+- `herdr` 없이 `workerOmpArgs`·`workerAgy`, 비어 있는 `dispatchHosts`, `ssh-omp`가 아닌 호스트가 섞인 `dispatchHosts`를 넣으면 `config_invalid field=herdr`입니다(`ssh-omp` 호스트만이면 통과). `herdr.bin`은 절대경로여야 하고 `bin` 말고 다른 키는 거부됩니다.
 - herdr 워커의 대기 알림에는 `herdr integration install omp`가 필요합니다. `doctor`는 `herdr integration status`의 `omp:` 줄이 `current`면 `ok herdr omp integration`, 아니면 `fail herdr omp integration … (warning only)`을 냅니다(dispatchHosts는 ssh로 같은 점검, 종료 코드 불변).
 
 ## `jabbu_dispatch`
@@ -72,7 +72,7 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, `workerOmpAr
 
 작업 스레드에 접수 카드 1개, 루트 메시지에 상태 반응 하나(⏳ 진행 · 🔍 리뷰 · 🚧 blocked · ✅ 완료 · ❌ 취소)가 붙습니다. [TASK] 루트에는 턴 종료 반응(✅·⚠️·❌)을 달지 않고 👀만 거둡니다.
 
-접수 카드: 첫 줄 `<호스트>에서 t-…(<제목>)가 맡았습니다. 결정이 필요하거나 끝나면 이 스레드로 알려 드립니다.`, `진행 보기: <보드 카드 링크>`(`herdrBoard` 설정 시), 빈 줄 뒤 `[목표]`(spec goal)·`[가정]`(`assumptions`, 없으면 "없음")·`[작업]`(TASKID·위험등급·브랜치·수락기준 수·워크트리). 도구 결과는 카드를 올렸으면 세션에 "카드를 되풀이하지 말라"고, 못 올렸으면 같은 모양으로 직접 쓰라고 알립니다. `taskSpec` 없이 `host`로 띄운 원격 에이전트도 도구 결과에 진행 보기 링크와 접수 모양이 실립니다.
+접수 카드: 첫 줄 `<호스트>에서 t-…(<제목>)가 맡았습니다. 결정이 필요하거나 끝나면 이 스레드로 알려 드립니다.`, 빈 줄 뒤 `[목표]`(spec goal)·`[가정]`(`assumptions`, 없으면 "없음")·`[작업]`(TASKID·위험등급·브랜치·수락기준 수·워크트리). 도구 결과는 카드를 올렸으면 세션에 "카드를 되풀이하지 말라"고, 못 올렸으면 같은 모양으로 직접 쓰라고 알립니다. `taskSpec` 없이 `host`로 띄운 원격 에이전트도 도구 결과에 접수 모양이 실립니다.
 
 #### Outcome 판정(스윕)
 1분마다 스윕이 파일과 git만 읽어(LLM 없음) 판정합니다. 원격 호스트 TASK는 5분마다, `[check: …]`가 방금 끝났으면 바로.
@@ -82,7 +82,7 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, `workerOmpAr
   - 도달을 막고 재촉되는 항목(`무결성 <분류>: …`): 추가 코드 줄의 TODO·FIXME, `it.skip`·`test.only`, `not implemented` 같은 스텁, `doc/boulder.json` 같은 작업 조정 파일의 추적 변경(`coordination_file_change`).
   - 막지 않고 카드의 `*⚠️ 무결성 경고*`로만 나오는 항목: 테스트 없는 가드 삭제, 밝히지 않은 export 삭제·기능 끄기(`undeclared_feature_removal`), 명령 없는 "통과" 주장.
   - 4문서 커밋이 없거나 git 실패·diff 512KB 초과면 `diff를 읽지 못해 무결성 검사를 미룹니다`로 도달을 미룹니다(`tasks show`·현황판은 diff를 안 읽음).
-- 도달 알림은 첫 줄(제목·AC n/m·오너 멘션) 뒤 순서대로: ① outcome.md `## 요약` 2~3줄을 `• `로(줄마다 200자; 없으면 `⚠️ 요약 없음 — docs/tasks/<ID>/outcome.md를 직접 봐 주세요.`, 판정엔 무관) ② 둘 이상의 AC가 같은 커밋 증거만 댔으면 `⚠️ 증거 약함: …` ③ `*질문*`(머지 여부) ④ `*답하는 법*` ⑤ `*근거*`(`docs/tasks/<ID>/outcome.md`, `git -C <worktree> log --oneline main..<branch>`) ⑥ `작업 보드`. AC 목록·증거는 outcome.md에만 남고, 보드 링크는 알림마다 herdr `agent list`의 현재 pane으로 다시 구합니다.
+- 도달 알림은 첫 줄(제목·AC n/m·오너 멘션) 뒤 순서대로: ① outcome.md `## 요약` 2~3줄을 `• `로(줄마다 200자; 없으면 `⚠️ 요약 없음 — docs/tasks/<ID>/outcome.md를 직접 봐 주세요.`, 판정엔 무관) ② 둘 이상의 AC가 같은 커밋 증거만 댔으면 `⚠️ 증거 약함: …` ③ `*질문*`(머지 여부) ④ `*답하는 법*` ⑤ `*근거*`(`docs/tasks/<ID>/outcome.md`, `git -C <worktree> log --oneline main..<branch>`). AC 목록·증거는 outcome.md에만 남습니다.
 
 #### 카드와 머지 버튼
 위 문구는 알림 미리보기·현황판·로그의 `text`이고 Discord에는 같은 알림이 embed 카드로 보입니다.
@@ -93,7 +93,7 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, `workerOmpAr
 - **`취소`·`⏹ 중지`·`워커가 고치기` 버튼**(오너만): 접수 카드의 `⏹ 중지`는 워커의 현재 실행을 한 번만 중지합니다(`⏹ 버튼은 현재 실행을 한 번만 중지합니다(오너 전용)`). 머지 대기·막힘 카드의 `취소`는 확인 카드(`⚠️ 취소 확인`)에서 `취소 확정`(`cancelled`로 닫음·워커 종료·워크트리와 브랜치는 보존·되돌릴 수 없음)이나 `유지`(원래 카드로)를 고르게 하고, 반영 중이거나 재시작 준비 중이면 받지 않습니다. 저장소가 PR로 반영되면(`lanes.land` `mode: "pr"`) 머지 버튼 이름이 `PR 올리기`입니다. PR 반영이 `blocked`·`held`로 멈추면 `⛔ PR 반영 멈춤: <사유>`(보류는 `보류`) 카드에 `워커가 고치기`(멈춘 사유를 "머지해" 대신 워커에게 넘겨 고치게 함)·`PR 다시 올리기`·`취소`가 붙습니다.
 
 #### 막힘과 재도전
-막히면 에이전트가 PROGRESS.md에 `status: blocked`·`blocked_reason`·`question`·`recommend`·`impact`를 적고, 스윕이 `🚧 멈춤 · <제목> — 결정이 필요합니다.`(오너 멘션, `*사유*`·`*질문*`·`*추천*`·`*영향*`·`*지금 단계*`, `작업 보드`)로 올립니다.
+막히면 에이전트가 PROGRESS.md에 `status: blocked`·`blocked_reason`·`question`·`recommend`·`impact`를 적고, 스윕이 `🚧 멈춤 · <제목> — 결정이 필요합니다.`(오너 멘션, `*사유*`·`*질문*`·`*추천*`·`*영향*`·`*지금 단계*`)로 올립니다.
 - **재도전**: 처음 blocked를 보면 카드 전에 워커에게 "다른 접근을 한 번 더 시도하고 그래도 막히면 시도한 2가지를 `blocked_reason`에 적어라"를 보냅니다(막힘마다 1회, 등록·마지막 재개 뒤 3회까지). 그 뒤에도 막혀 있으면 카드가 올라가며 `*사유*` 끝에 `(재도전 1회 뒤)`가 붙고, 재도전 중 `status: working`으로 돌리면 카드는 없습니다. 카드 시점은 워커가 PROGRESS를 고치고 herdr에서 멈췄을 때, herdr가 쉬는·대기·사라짐 상태일 때, 30분 지난 첫 스윕 중 하나라 최대 30분(+스윕 1분, 원격 5분) 늦을 수 있습니다.
 - 재도전 없이 바로 카드: 오너 몫인 막힘(승인·자격증명·실계정·오너만 정할 범위, 워커가 `needs_owner: yes`), 동결·멈춤 중 TASK, 재도전 전송 실패, 재개 구간 3회를 다 쓴 막힘.
 - 막힌 TASK의 `[check: …]`가 모두 통과하면 워커에게 "검사 통과"를 보냅니다. 동결·멈춤 중엔 보내지도 기록하지도 않고(`checks pass while blocked, held (frozen|paused)`) 해제 뒤 첫 스윕에서 같은 HEAD로 한 번 보냅니다.
@@ -104,7 +104,7 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `herdrBoard`, `workerOmpAr
 - 에이전트가 턴을 끝내(`idle`·`done`) 미도달이면 30분을 안 기다리고 다음 스윕에 재촉합니다. 재촉·30분 리마인더에는 미충족 이유 목록(앞 8개, 줄마다 200자)이 붙고, 같은 이유 묶음은 한 번만, 한 스윕에 에이전트로 가는 프롬프트는 최대 1회입니다.
 - 재촉은 등록(또는 마지막 재개) 뒤 4회까지입니다. 5번째부터 `⚠️ nudge 상한`(오너 멘션, 남은 조건)을 재개 전까지 한 번, 동결 중에도 올립니다. `taskSpec:{id}` 재개로 다시 4회를 세며 30분 리마인더는 그대로입니다. herdr에 에이전트가 없으면 `👻 에이전트 없음`(오너 멘션, 재개 안내)을 한 번, 재개 뒤 다시 사라지면 한 번 더.
 - `review`로 24시간이 지나면 `🔍 리뷰 대기 <N>시간`(오너 멘션, 머지·취소 안내)을 24시간마다 한 번, 동결 중에도 올립니다. review 작업은 재판정·herdr 조회를 안 합니다. PROGRESS `updated`가 미래면 지금 시각으로 보고 `task_updated_future` 경고를 남깁니다.
-- **워커 대기 알림**(herdr): herdr가 에이전트를 `blocked`(질문·승인 창 대기, 오류 정지)로 보면 다음 스윕(최대 1분)에 `⚠️ 워커 대기 · <제목>`(오너 멘션, 화면 끝 12줄 코드 펜스·비밀값 가림·못 읽으면 `읽지 못함`, `작업 보드`)을 한 번 올립니다. 대기 중인 에이전트는 새 프롬프트를 거부하므로(`agent_blocked`) herdr 화면에서 직접 답합니다. 같은 대기에는 반복하지 않고 `working`·`idle` 등을 거쳐 다시 대기하면 한 번 더 올립니다. 상태를 못 묻은 스윕은 대기 종료로 안 보고, 동결 중에도 올라가며, 재시작하면 한 번 더 올라올 수 있습니다.
+- **워커 대기 알림**(herdr): herdr가 에이전트를 `blocked`(질문·승인 창 대기, 오류 정지)로 보면 다음 스윕(최대 1분)에 `⚠️ 워커 대기 · <제목>`(오너 멘션, 화면 끝 12줄 코드 펜스·비밀값 가림·못 읽으면 `읽지 못함`)을 한 번 올립니다. 대기 중인 에이전트는 새 프롬프트를 거부하므로(`agent_blocked`) herdr 화면에서 직접 답합니다. 같은 대기에는 반복하지 않고 `working`·`idle` 등을 거쳐 다시 대기하면 한 번 더 올립니다. 상태를 못 묻은 스윕은 대기 종료로 안 보고, 동결 중에도 올라가며, 재시작하면 한 번 더 올라올 수 있습니다.
 - **전달 확인**(herdr; headless는 Mailbox에 바로 넣음): 후속 지시·재개·리마인더는 `herdr agent prompt --wait --until working --until blocked --timeout 15000`으로 보냅니다.
   - 시작이 관측되지 않으면(`agent_prompt_stalled`·`timeout`) 후속 지시는 "전달은 했지만 작업 시작이 확인되지 않았습니다(<코드>)", 재개는 "(시작 확인 안 됨)"으로 알리고 스윕 리마인더는 보낸 것으로 쳐 30분 안에 다시 안 보냅니다(`task_remind_unconfirmed`).
   - `--wait`를 모르는 옛 herdr에는 플래그 없이 한 번 더 보내고, 로컬 시작에서 `agent start`가 실패하면 그 시작이 만든 워크스페이스를 닫습니다.

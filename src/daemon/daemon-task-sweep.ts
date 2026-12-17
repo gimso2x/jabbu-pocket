@@ -1,6 +1,5 @@
 import { type JabbuConfig, primaryOwnerUserId } from "../config";
-import { boardCardLink, diffViewLink } from "../dispatch/board";
-import { herdrAgentPane, realProcessRunner } from "../dispatch/omp";
+import { realProcessRunner } from "../dispatch/omp";
 import { readRemoteLastAssistant } from "../dispatch/remote-session-tail";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { lastAnswerOf, readLastAssistant } from "../omp/session-tail";
@@ -67,7 +66,7 @@ export function createTaskSweep(
 					run: hostRun ?? realProcessRunner,
 					now: () => ctx.clock.now(),
 				});
-	// `deps.config` is the boot snapshot: reloadable fields (dispatchHosts, recordsRepo, herdrBoard, taskAutoLand) are read live from `ctx.options.config`.
+	// `deps.config` is the boot snapshot: reloadable fields (dispatchHosts, recordsRepo, taskAutoLand) are read live from `ctx.options.config`.
 	const hostOf = (host: string | null) => taskHostOf(ctx.options.config, host);
 	const recordTask = recordsTicker(ctx, (row) => hostOf(row.host));
 	const skippedAt = new Map<string, number>();
@@ -125,17 +124,6 @@ export function createTaskSweep(
 			if (entry === undefined) throw new Error(`dispatchHosts has no ${row.host}`);
 			const found = await readRemoteLastAssistant(entry.ssh, sessionPath, hostRun ?? realProcessRunner);
 			return found === undefined ? undefined : lastAnswerOf(found);
-		},
-		boardLink: async (row) => {
-			if (ctx.options.config.herdrBoard === undefined || row.runtime !== "herdr") return undefined;
-			const pane = await herdrAgentPane(row.agent, herdrOptionsOf(ctx, row, SWEEP_WORKER_TIMEOUT_MS));
-			return boardCardLink(ctx.options.config.herdrBoard, row.host, pane, {
-				onError: (error) => log.warn("task_board_link_failed", { task: row.taskId, error }),
-			});
-		},
-		diffLink: (row) => {
-			const board = ctx.options.config.herdrBoard;
-			return board === undefined || row.host !== null ? undefined : diffViewLink(board, `task:${row.taskId}`);
 		},
 		autoLandPolicy: () => autoLandPolicy(ctx),
 		repoMatches: (row, repos) => deps.repoMatches(row, repos),

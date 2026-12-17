@@ -1,9 +1,8 @@
 /**
  * Idle CPU of the dashboard with two open tabs.
  *
- * Starts `jabbu-pocket dashboard` on a throwaway home, plays two browser tabs against it (each holds a board and a
- * live event stream and reads `api/snapshot` every 15 seconds, the page's own poll) and reports, as one JSON line, the
- * process's own CPU ticks, the ticks of the children it ran and waited for (herdr, systemctl, git), and its RSS.
+ * Starts `jabbu-pocket dashboard` on a throwaway home, plays two browser tabs against it (each holds a live event stream and reads `api/snapshot` every 15 seconds, the page's own poll)
+ * and reports, as one JSON line, the process's own CPU ticks, the ticks of the children it ran and waited for (herdr, systemctl, git), and its RSS.
  *
  *   bun scripts/bench/dashboard-idle.ts [--seconds 60] [--repo <checkout>]
  *   bun scripts/bench/dashboard-idle.ts --compare-base <sha> [--runs 3] [--max-ratio 0.5] [--max-spread 0.25]
@@ -57,30 +56,6 @@ function freePort(): number {
 	return port;
 }
 
-/** A herdr-web-ui that sends one empty machines list and then only keep-alive comments. */
-function startFakeBoard(): { port: number; stop: () => void } {
-	const server = Bun.serve({
-		port: 0,
-		hostname: "127.0.0.1",
-		idleTimeout: 0,
-		fetch: () => {
-			const encoder = new TextEncoder();
-			let timer: ReturnType<typeof setInterval> | undefined;
-			const body = new ReadableStream<Uint8Array>({
-				start(controller) {
-					controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "machines", machines: [] })}\n\n`));
-					timer = setInterval(() => controller.enqueue(encoder.encode(": keep-alive\n\n")), 15_000);
-				},
-				cancel() {
-					clearInterval(timer);
-				},
-			});
-			return new Response(body, { headers: { "content-type": "text/event-stream" } });
-		},
-	});
-	return { port: server.port as number, stop: () => server.stop(true) };
-}
-
 /** A script that prints fixed `output` and exits 0: the stand-in for herdr, ssh and git. */
 function writeStub(path: string, output: string): void {
 	writeFileSync(path, `#!/bin/sh\necho '${output}'\n`, { mode: 0o755 });
@@ -88,10 +63,10 @@ function writeStub(path: string, output: string): void {
 
 /**
  * A home that makes the snapshot work as in operation: herdr on the local host and on one ssh host, a second install
- * as a peer, an ops-status command and a board at `boardPort`. `bin` holds fixed-output `herdr`, `ssh` and `git`
+ * as a peer, and an ops-status command. `bin` holds fixed-output `herdr`, `ssh` and `git`
  * stand-ins that the caller puts first on PATH. Everything lives under the OS temp directory.
  */
-function seedHome(repo: string, boardPort: number, port: number): { home: string; bin: string; remove: () => void } {
+function seedHome(repo: string, port: number): { home: string; bin: string; remove: () => void } {
 	const home = mkdtempSync(join(tmpdir(), "jabbu-bench-dash-"));
 	chmodSync(home, 0o700);
 	for (const dir of ["secrets", "workspace", "bin", "peer"]) mkdirSync(join(home, dir), { mode: 0o700 });
@@ -120,7 +95,6 @@ function seedHome(repo: string, boardPort: number, port: number): { home: string
 			timezone: "Asia/Seoul",
 			herdr: { bin: join(bin, "herdr") },
 			dispatchHosts: { remote: { ssh: "bench-remote", workDir: "/tmp", herdrBin: "herdr" } },
-			herdrBoard: { url: `http://127.0.0.1:${boardPort}`, api: `http://127.0.0.1:${boardPort}` },
 			dashboard: {
 				port,
 				opsStatus: { command: [opsStatus] },
@@ -190,9 +164,8 @@ async function readSnapshot(base: string): Promise<void> {
 
 /** One measurement of the checkout `repo`: `seconds` of two open tabs after the first snapshot is in. */
 export async function measureIdle(repo: string, seconds: number, warmupSeconds = DEFAULT_WARMUP_SECONDS): Promise<IdleResult> {
-	const board = startFakeBoard();
 	const port = freePort();
-	const seed = seedHome(repo, board.port, port);
+	const seed = seedHome(repo, port);
 	const child = Bun.spawn([process.execPath, join(repo, "src", "main.ts"), "dashboard"], {
 		env: { JABBU_HOME: seed.home, HOME: seed.home, PATH: `${seed.bin}:${process.env.PATH ?? "/usr/bin:/bin"}` },
 		stdin: "ignore",
@@ -204,7 +177,6 @@ export async function measureIdle(repo: string, seconds: number, warmupSeconds =
 	try {
 		const base = await waitListening(child);
 		for (const _tab of [0, 1]) {
-			holdStream(`${base}api/board/events`, abort.signal);
 			holdStream(`${base}api/thread/live/events?origin=${encodeURIComponent(LIVE_ORIGIN)}`, abort.signal);
 		}
 		await readSnapshot(base);
@@ -232,7 +204,6 @@ export async function measureIdle(repo: string, seconds: number, warmupSeconds =
 		abort.abort();
 		child.kill("SIGKILL");
 		await child.exited;
-		board.stop();
 		seed.remove();
 	}
 }
