@@ -244,15 +244,28 @@ async function probe(deps: EmbeddingDeps, endpoint: EmbeddingEndpoint): Promise<
 const expandHome = (path: string, home: string): string =>
 	path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path;
 
-/** The banks to backfill: omp's `mnemopi.dbPath` when set, else `<agent dir>/memories/mnemopi/mnemopi.db`, with its banks. */
-async function banks(deps: EmbeddingDeps, omp: OmpTarget, settings: OmpEmbeddingSettings): Promise<string[] | string> {
-	if (settings.dbPath !== undefined) return mnemopiDbs(expandHome(settings.dbPath, deps.env.HOME ?? ""));
-	const dir = await agentDir(deps, omp);
-	if (dir === undefined) return "omp config path printed no agent dir";
-	return mnemopiDbs(join(dir, "memories", "mnemopi", "mnemopi.db"));
+/**
+ * The banks to backfill: omp's `mnemopi.dbPath` when set, else `<agent dir>/memories/mnemopi/mnemopi.db`, with its banks.
+ * `mainOnly` keeps just that main db (banks/ left as they are).
+ */
+async function banks(
+	deps: EmbeddingDeps,
+	omp: OmpTarget,
+	settings: OmpEmbeddingSettings,
+	mainOnly = false,
+): Promise<string[] | string> {
+	let main: string;
+	if (settings.dbPath !== undefined) main = expandHome(settings.dbPath, deps.env.HOME ?? "");
+	else {
+		const dir = await agentDir(deps, omp);
+		if (dir === undefined) return "omp config path printed no agent dir";
+		main = join(dir, "memories", "mnemopi", "mnemopi.db");
+	}
+	const dbs = mnemopiDbs(main);
+	return mainOnly ? dbs.filter((db) => db === main) : dbs;
 }
 
-async function backfill(deps: EmbeddingDeps, omp: OmpTarget): Promise<number> {
+async function backfill(deps: EmbeddingDeps, omp: OmpTarget, mainOnly = false): Promise<number> {
 	const settings = await readSettings(deps, omp);
 	if (typeof settings === "string") return fail(deps.out, settings);
 	if (settings.model === undefined || settings.url === undefined)
@@ -264,7 +277,7 @@ async function backfill(deps: EmbeddingDeps, omp: OmpTarget): Promise<number> {
 	};
 	const probeError = await probe(deps, endpoint);
 	if (probeError !== undefined) return fail(deps.out, probeError);
-	const dbs = await banks(deps, omp, settings);
+	const dbs = await banks(deps, omp, settings, mainOnly);
 	if (typeof dbs === "string") return fail(deps.out, dbs);
 	if (dbs.length === 0) deps.out("backfill none: no mnemopi bank yet (new memories are embedded as they are stored)");
 	let failed = 0;
@@ -330,7 +343,7 @@ async function status(deps: EmbeddingDeps, omp: OmpTarget): Promise<number> {
 	return reasons.length === 0 ? 0 : fail(deps.out, reasons.join("; "));
 }
 
-/** The flags of `omp embedding setup` (the other subcommands take none). */
+/** The flags of `omp embedding setup`, and `--main-only` of `backfill` (status takes none). */
 interface EmbeddingOptions {
 	local?: boolean;
 	url?: string;
@@ -338,6 +351,7 @@ interface EmbeddingOptions {
 	"key-file"?: string;
 	port?: string;
 	"no-backfill"?: boolean;
+	"main-only"?: boolean;
 }
 
 async function setup(deps: EmbeddingDeps, omp: OmpTarget, values: EmbeddingOptions): Promise<number> {
@@ -398,6 +412,7 @@ export async function ompEmbeddingCommand(args: string[], deps: EmbeddingDeps): 
 	const setupOnly = ["local", "url", "model", "key-file", "port", "no-backfill"] as const;
 	if (sub !== "setup" && setupOnly.some((k) => values[k] !== undefined))
 		return usage(`${sub ?? "(none)"} takes no options`);
+	if (sub !== "backfill" && values["main-only"] !== undefined) return usage("--main-only goes with backfill");
 	if (sub === "setup") {
 		if ((values.local === true) === (values.url !== undefined))
 			return usage("setup needs exactly one of --local and --url");
@@ -417,7 +432,7 @@ export async function ompEmbeddingCommand(args: string[], deps: EmbeddingDeps): 
 	const omp = ompTarget(deps);
 	if (typeof omp === "string") return fail(deps.out, omp);
 	if (sub === "status") return await status(deps, omp);
-	if (sub === "backfill") return await backfill(deps, omp);
+	if (sub === "backfill") return await backfill(deps, omp, values["main-only"] === true);
 	return await setup(deps, omp, values);
 }
 
@@ -433,6 +448,7 @@ function parseEmbeddingArgs(args: string[]): { positionals: string[]; values: Em
 			"key-file": { type: "string" },
 			port: { type: "string" },
 			"no-backfill": { type: "boolean" },
+			"main-only": { type: "boolean" },
 		},
 	});
 }

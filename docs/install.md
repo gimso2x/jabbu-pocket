@@ -386,6 +386,7 @@ jb omp embedding setup --local                                    # docker로 �
 jb omp embedding setup --url http://127.0.0.1:8318/v1 --key-file ~/.config/embed-key   # 이미 있는 OpenAI 호환 서버
 jb omp embedding status                                           # 설정·컨테이너·서버 응답·기억별 임베딩 수
 jb omp embedding backfill                                         # 아직 벡터가 없는 기억을 다시 임베딩
+jb omp embedding backfill --main-only                             # 본 DB만(banks/는 그대로)
 ```
 
 - `--local`: harrier-oss-v1-0.6b(Q8_0 GGUF, 약 640MB)를 `~/.local/share/jabbu-pocket/embedding/models`(`XDG_DATA_HOME`이 있으면 그 밑)에 받고 sha256이 고정값과 같을 때만 씁니다. 이미지는 digest를 고정한 llama.cpp 서버(`ghcr.io/ggml-org/llama.cpp:server`)이고, 컨테이너 `jabbu-embed`를 `--restart unless-stopped`로 `127.0.0.1:<port>`에만 엽니다. API 키는 처음 한 번 만들어 `~/.local/share/jabbu-pocket/embedding/secrets/api-key`(`XDG_DATA_HOME`이 있으면 그 밑, 0600이 아니면 0600으로 고침)에 두고 다시 돌려도 그대로 씁니다. 같은 이름의 컨테이너가 이미 있으면 고정 이미지·`127.0.0.1:<port>` 한 곳에만 열림·모델과 키 폴더 읽기 전용 마운트·서버 플래그가 모두 같을 때만 다시 쓰고, 하나라도 다르면 바꾸지 않고 이유를 알리며 멈춥니다(`docker rm -f jabbu-embed` 뒤 다시). CPU 서버라 긴 기억 하나에 수십 초가 걸릴 수 있습니다(mnemopi가 8192자까지 자르므로 서버도 문맥 8192, 슬롯 1개로 띄웁니다).
