@@ -37,50 +37,73 @@ import {
 	threadTransport,
 } from "./helpers/task-fixtures-a";
 
-describe("task-cancel-button", () => {
-	const RECOMMEND = "A안: 캐시를 끄고 다시 측정";
+const RECOMMEND = "A안: 캐시를 끄고 다시 측정";
 
-	let home: TestHome;
-	let daemon: Daemon;
-	let transport: WaitingDiscordTransport;
-	let port: DiscordChannel;
-	let logs: string[];
-	let customLand: ((row: TaskRow, deps: TaskLandDeps) => Promise<TaskLandResult>) | undefined;
-	let landCalls: number;
+let home: TestHome;
+let daemon: Daemon;
+let transport: WaitingDiscordTransport;
+let port: DiscordChannel;
+let logs: string[];
+/** What the core landing answers when a test sets it (the real `landTask` otherwise). */
+let landAnswer: TaskLandResult | undefined;
+/** A custom core landing a test sets when `landAnswer` is not enough (the real `landTask` otherwise). */
+let customLand: ((row: TaskRow, deps: TaskLandDeps) => Promise<TaskLandResult>) | undefined;
+/** How often the core landing was asked. */
+let landCalls: number;
 
-	beforeEach(async () => {
-		home = makeHome("jabbu-cancel-button-");
-		logs = [];
-		customLand = undefined;
-		landCalls = 0;
-		transport = threadTransport();
-		port = new DiscordChannel(transport, { ownerUserId: OWNER });
-		daemon = taskDaemon(
-			home,
-			new DiscordBinding(port),
-			{
-				taskLand: async (row, deps) => {
-					landCalls += 1;
-					return customLand !== undefined ? customLand(row, deps) : landTask(row, deps);
-				},
+beforeEach(async () => {
+	home = makeHome("jabbu-task-button-");
+	logs = [];
+	landAnswer = undefined;
+	customLand = undefined;
+	landCalls = 0;
+	transport = threadTransport();
+	port = new DiscordChannel(transport, { ownerUserId: OWNER });
+	daemon = taskDaemon(
+		home,
+		new DiscordBinding(port),
+		{
+			taskLand: async (row, deps) => {
+				landCalls += 1;
+				return landAnswer ?? (customLand ?? landTask)(row, deps);
 			},
-			logs,
-		);
-		await daemon.start();
-	});
+		},
+		logs,
+	);
+	await daemon.start();
+});
 
-	afterEach(async () => {
-		await daemon.stop();
-		home.remove();
-	});
+afterEach(async () => {
+	await daemon.stop();
+	home.remove();
+});
 
-	const blockedJudgement = (recommend: string) =>
-		({
-			blockedReason: "DB 경로를 정해야 함",
-			decision: { question: "어느 경로?", recommend, impact: "재시작 필요" },
-			current: "S2",
-		}) as unknown as TaskJudgement;
+const judged = (recommend: string) =>
+	({
+		blockedReason: "DB 경로를 정해야 함",
+		decision: { question: "어느 경로?", recommend, impact: "재시작 필요" },
+		current: "S2",
+	}) as unknown as TaskJudgement;
 
+const seedRow = (status: TaskRow["status"], threadRef?: string): TaskRow =>
+	seedStatus(daemon, status, threadRef === undefined ? {} : { threadRef });
+
+/** Posts `card` in the task thread and returns its message id. */
+async function postTaskCard(card: ReturnType<typeof buildBlockedCard>): Promise<string> {
+	const posted = await port.post({ conversationId: CHANNEL, threadId: THREAD }, cardMessage(card, port));
+	return posted.messageId;
+}
+
+const pressButton = (customId: string, cardId: string) => press(transport, customId, cardId);
+const cardEdits = (ts: string) => editsOf(transport, ts);
+const button = (actionId: string, label: string, value: string, style: "primary" | "danger") => ({
+	actionId,
+	label,
+	value,
+	style,
+});
+
+describe("task-cancel-button", () => {
 	const reachedJudgement = () =>
 		({
 			acChecked: 2,
@@ -91,17 +114,8 @@ describe("task-cancel-button", () => {
 			evidence: {},
 		}) as unknown as TaskJudgement;
 
-	const seedTask = (status: TaskRow["status"], threadRef?: string): TaskRow =>
-		seedStatus(daemon, status, threadRef === undefined ? {} : { threadRef });
+	const seedTask = seedRow;
 
-	async function postTaskCard(card: ReturnType<typeof buildBlockedCard>): Promise<string> {
-		const posted = await port.post({ conversationId: CHANNEL, threadId: THREAD }, cardMessage(card, port));
-		return posted.messageId;
-	}
-
-	const pressButton = (customId: string, cardId: string) => press(transport, customId, cardId);
-
-	const cardEdits = (ts: string) => editsOf(transport, ts);
 	const customIdsOf = (edit: CardEdit | undefined): string[] =>
 		(edit?.components ?? []).flatMap((row) =>
 			((row as { components?: Array<{ custom_id?: string }> }).components ?? []).flatMap((c) =>
@@ -150,14 +164,14 @@ describe("task-cancel-button", () => {
 				acceptance: acceptanceItems(["하나", "둘"]),
 			} as unknown as TaskRow;
 
-			const blockedWithRec = buildBlockedCard(row, blockedJudgement("A안 xoxb-TEST-0"), OWNER);
+			const blockedWithRec = buildBlockedCard(row, judged("A안 xoxb-TEST-0"), OWNER);
 			expect(blockedWithRec.buttons).toEqual([
 				{ actionId: taskRecommendActionId(row.taskId), label: "추천대로", value: "A안 [REDACTED]", style: "primary" },
 				{ actionId: taskCancelActionId(row.taskId), label: "취소", value: "blocked:A안 [REDACTED]", style: "danger" },
 			]);
 			expect(blockedWithRec.note).toBe(`${RECOMMEND_NOTE} · ${CANCEL_NOTE}`);
 
-			const blockedWithoutRec = buildBlockedCard(row, blockedJudgement(""), OWNER);
+			const blockedWithoutRec = buildBlockedCard(row, judged(""), OWNER);
 			expect(blockedWithoutRec.buttons).toEqual([
 				{ actionId: taskCancelActionId(row.taskId), label: "취소", value: "blocked:", style: "danger" },
 			]);
@@ -190,7 +204,7 @@ describe("task-cancel-button", () => {
 		test("blocked card (with recommendation): 취소 -> 확인 카드 -> 유지 -> 원래 버튼·추천값 복원 -> 추천대로 정상 동작", async () => {
 			const row = seedTask("blocked");
 			const secretRec = `${RECOMMEND} xoxb-TEST-0`;
-			const cardTs = await postTaskCard(buildBlockedCard(row, blockedJudgement(secretRec), OWNER));
+			const cardTs = await postTaskCard(buildBlockedCard(row, judged(secretRec), OWNER));
 
 			await pressButton(taskCancelActionId(row.taskId), cardTs);
 			const confirmEdit = cardEdits(cardTs).at(-1);
@@ -219,7 +233,7 @@ describe("task-cancel-button", () => {
 
 		test("blocked card (without recommendation): 취소 -> 유지 시 취소 버튼만 복원된다", async () => {
 			const row = seedTask("blocked");
-			const cardTs = await postTaskCard(buildBlockedCard(row, blockedJudgement(""), OWNER));
+			const cardTs = await postTaskCard(buildBlockedCard(row, judged(""), OWNER));
 
 			await pressButton(taskCancelActionId(row.taskId), cardTs);
 			await pressButton(taskCancelKeepActionId(row.taskId), cardTs);
@@ -230,7 +244,7 @@ describe("task-cancel-button", () => {
 
 		test("blocked card: 취소 -> 취소 확정 시 human 전이·❌ 리액션·버튼 제거가 일어난다", async () => {
 			const row = seedTask("blocked");
-			const cardTs = await postTaskCard(buildBlockedCard(row, blockedJudgement(RECOMMEND), OWNER));
+			const cardTs = await postTaskCard(buildBlockedCard(row, judged(RECOMMEND), OWNER));
 
 			await pressButton(taskCancelActionId(row.taskId), cardTs);
 			await pressButton(taskCancelConfirmActionId(row.taskId), cardTs);
@@ -288,7 +302,7 @@ describe("task-cancel-button", () => {
 
 		test("edge cases: concurrent confirm duplicate, closed/missing task, in-flight landing, and draining daemon", async () => {
 			const row1 = seedTask("blocked");
-			const card1 = await postTaskCard(buildBlockedCard(row1, blockedJudgement(RECOMMEND), OWNER));
+			const card1 = await postTaskCard(buildBlockedCard(row1, judged(RECOMMEND), OWNER));
 			await pressButton(taskCancelActionId(row1.taskId), card1);
 			await Promise.all([
 				pressButton(taskCancelConfirmActionId(row1.taskId), card1),
@@ -347,7 +361,7 @@ describe("task-cancel-button", () => {
 
 			// Draining refuses confirm without marking card permanently settled.
 			const drainRow = seedTask("blocked");
-			const drainCard = await postTaskCard(buildBlockedCard(drainRow, blockedJudgement(""), OWNER));
+			const drainCard = await postTaskCard(buildBlockedCard(drainRow, judged(""), OWNER));
 			await pressButton(taskCancelActionId(drainRow.taskId), drainCard);
 			daemon.setDraining(true);
 			await pressButton(taskCancelConfirmActionId(drainRow.taskId), drainCard);
@@ -360,68 +374,19 @@ describe("task-cancel-button", () => {
 });
 
 describe("task-merge-button", () => {
-	const RECOMMEND = "A안: 캐시를 끄고 다시 측정";
-
-	let home: TestHome;
-	let daemon: Daemon;
-	let transport: WaitingDiscordTransport;
-	let port: DiscordChannel;
-	let logs: string[];
-	/** What the core landing answers when a test sets it (the real `landTask` otherwise). */
-	let landAnswer: TaskLandResult | undefined;
-	/** How often the core landing was asked. */
-	let landCalls: number;
-
-	beforeEach(async () => {
-		home = makeHome("jabbu-merge-button-");
-		logs = [];
-		landAnswer = undefined;
-		landCalls = 0;
-		transport = threadTransport();
-		port = new DiscordChannel(transport, { ownerUserId: OWNER });
-		daemon = taskDaemon(
-			home,
-			new DiscordBinding(port),
-			{
-				taskLand: async (row, deps) => {
-					landCalls += 1;
-					return landAnswer ?? landTask(row, deps);
-				},
-			},
-			logs,
-		);
-		await daemon.start();
-	});
-
-	afterEach(async () => {
-		await daemon.stop();
-		home.remove();
-	});
-
-	const judged = (recommend: string) =>
-		({
-			blockedReason: "DB 경로를 정해야 함",
-			decision: { question: "어느 경로?", recommend, impact: "재시작 필요" },
-			current: "S2",
-		}) as unknown as TaskJudgement;
-
 	/** The ledger row's card as the bot posts it in the task thread: a blocked task's carries 추천대로, any other 머지. */
-	async function postCard(row: TaskRow): Promise<string> {
-		const card =
+	const postCard = (row: TaskRow): Promise<string> =>
+		postTaskCard(
 			row.status === "blocked"
 				? buildBlockedCard(row, judged(RECOMMEND), OWNER)
-				: buildReviewWaitingCard(row, 24, OWNER);
-		const posted = await port.post({ conversationId: CHANNEL, threadId: THREAD }, cardMessage(card, port));
-		return posted.messageId;
-	}
+				: buildReviewWaitingCard(row, 24, OWNER),
+		);
 
 	/** A registered [TASK] in `status`, its thread `threadRef`, and the id of its card posted in that thread. */
 	async function seedTask(status: TaskRow["status"], threadRef?: string) {
-		const row = seedStatus(daemon, status, threadRef === undefined ? {} : { threadRef });
+		const row = seedRow(status, threadRef);
 		return { taskId: row.taskId, cardTs: await postCard(row) };
 	}
-
-	const pressButton = (customId: string, cardId: string) => press(transport, customId, cardId);
 
 	const click = (taskId: string, cardTs: string): Promise<void> => pressButton(`jabbu:task:merge:${taskId}`, cardTs);
 
@@ -429,7 +394,6 @@ describe("task-merge-button", () => {
 
 	const markers = () => transport.posts((text: string) => text === "🔘 머지 (버튼)");
 	const mergeInbounds = () => daemon.store.listInbound().filter((row) => row.textRef.trim() === "머지해");
-	const cardEdits = (ts: string) => editsOf(transport, ts);
 
 	describe("TASK merge button", () => {
 		test("a click on a review task's card: one 🔘 marker and one owner '머지해' in the task thread; the card keeps header and fields, loses the button", async () => {
@@ -645,18 +609,8 @@ describe("task-merge-button", () => {
 		test("a recommendation gives primary 추천대로 and danger 취소 buttons; without recommendation only 취소 appears", () => {
 			const card = buildBlockedCard(row, judged("A안: /var/lib xoxb-TEST-0"), OWNER);
 			expect(card.buttons).toEqual([
-				{
-					actionId: "jabbu:task:recommend:T-20261109-07",
-					label: "추천대로",
-					value: "A안: /var/lib [REDACTED]",
-					style: "primary",
-				},
-				{
-					actionId: "jabbu:task:cancel:T-20261109-07",
-					label: "취소",
-					value: "blocked:A안: /var/lib [REDACTED]",
-					style: "danger",
-				},
+				button("jabbu:task:recommend:T-20261109-07", "추천대로", "A안: /var/lib [REDACTED]", "primary"),
+				button("jabbu:task:cancel:T-20261109-07", "취소", "blocked:A안: /var/lib [REDACTED]", "danger"),
 			]);
 			expect(card.note).toBe(
 				"추천대로 = 위 추천 그대로 진행 · 다른 결정은 이 스레드에 답장 · 취소 = 작업 중단(워크트리·브랜치 보존)",
@@ -664,14 +618,7 @@ describe("task-merge-button", () => {
 			expect(parseTaskRecommendActionId("jabbu:task:recommend:T-20261109-07")).toBe("T-20261109-07");
 			expect(parseTaskRecommendActionId("jabbu:task:merge:T-20261109-07")).toBeUndefined();
 			const without = buildBlockedCard(row, judged(""), OWNER);
-			expect(without.buttons).toEqual([
-				{
-					actionId: "jabbu:task:cancel:T-20261109-07",
-					label: "취소",
-					value: "blocked:",
-					style: "danger",
-				},
-			]);
+			expect(without.buttons).toEqual([button("jabbu:task:cancel:T-20261109-07", "취소", "blocked:", "danger")]);
 			expect(without.note).toBe("취소 = 작업 중단(워크트리·브랜치 보존)");
 		});
 

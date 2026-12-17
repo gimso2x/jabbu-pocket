@@ -21,26 +21,22 @@ import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 // notice is rejected by JSON consumers downstream (a provider answers 400 "no low surrogate").
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
-describe("caps never split a surrogate pair", () => {
-	test("oneLine cuts before the emoji that straddles the cap", () => {
-		const out = oneLine(`${"a".repeat(9)}😀tail`, 10);
-		expect(out).toBe("a".repeat(9));
-		expect(LONE_SURROGATE.test(out)).toBe(false);
-		expect(oneLine(`${"a".repeat(8)}😀tail`, 10)).toBe(`${"a".repeat(8)}😀`);
-	});
+test("oneLine cuts before the emoji that straddles the cap", () => {
+	const out = oneLine(`${"a".repeat(9)}😀tail`, 10);
+	expect(out).toBe("a".repeat(9));
+	expect(LONE_SURROGATE.test(out)).toBe(false);
+	expect(oneLine(`${"a".repeat(8)}😀tail`, 10)).toBe(`${"a".repeat(8)}😀`);
 });
 
-const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-
 test("a display cut that lands inside an emoji drops the whole emoji, not half of it", () => {
-	expect(maskCheckErrorMessage(`${"x".repeat(119)}😀tail`)).not.toMatch(LONE);
-	expect(peerThreadTitle(`${"a".repeat(99)}😀😀`)).not.toMatch(LONE);
+	expect(maskCheckErrorMessage(`${"x".repeat(119)}😀tail`)).not.toMatch(LONE_SURROGATE);
+	expect(peerThreadTitle(`${"a".repeat(99)}😀😀`)).not.toMatch(LONE_SURROGATE);
 	const line = summarizeEntry(
 		{ type: "message", message: { role: "user", content: `${"x".repeat(198)}😀tail` } },
 		"UTC",
 	);
-	expect(line.join("\n")).not.toMatch(LONE);
-	expect(critiquePrompt("q", "A", [{ label: "B", text: `${"x".repeat(5_999)}😀tail` }])).not.toMatch(LONE);
+	expect(line.join("\n")).not.toMatch(LONE_SURROGATE);
+	expect(critiquePrompt("q", "A", [{ label: "B", text: `${"x".repeat(5_999)}😀tail` }])).not.toMatch(LONE_SURROGATE);
 });
 
 test("a clipped audit command never ends in a lone surrogate", () => {
@@ -79,14 +75,12 @@ describe("surrogate-inject-preview", () => {
 		home.remove();
 	});
 
-	describe("inject preview clip", () => {
-		test("an emoji across the 120-unit cut is dropped whole, not split", async () => {
-			const text = `${"a".repeat(119)}😀 끝`;
-			const { nonce } = await daemon.inject({ origin: `discord/dm/${DISCORD_DM}`, asOwner: true, text });
-			const marker = discord.posts((body) => body.startsWith(`🧪 inject ${nonce}`))[0];
-			expect(marker?.content).toBe(`🧪 inject ${nonce}\n> ${"a".repeat(119)}…`);
-			expect((marker?.content ?? "").isWellFormed()).toBe(true);
-		});
+	test("an emoji across the 120-unit cut is dropped whole, not split", async () => {
+		const text = `${"a".repeat(119)}😀 끝`;
+		const { nonce } = await daemon.inject({ origin: `discord/dm/${DISCORD_DM}`, asOwner: true, text });
+		const marker = discord.posts((body) => body.startsWith(`🧪 inject ${nonce}`))[0];
+		expect(marker?.content).toBe(`🧪 inject ${nonce}\n> ${"a".repeat(119)}…`);
+		expect((marker?.content ?? "").isWellFormed()).toBe(true);
 	});
 });
 

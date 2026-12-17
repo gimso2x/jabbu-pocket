@@ -242,6 +242,13 @@ async function startRemote(spec = remoteSpec, remote = fakeRemote()) {
 	return { remote, r, out, row, input, mirror };
 }
 
+/** `startRemote` followed by a first mirror, which must find nothing to commit. */
+async function cleanRemote(spec = remoteSpec, remote = fakeRemote()) {
+	const started = await startRemote(spec, remote);
+	expect(await started.mirror()).toEqual({ state: "clean" });
+	return started;
+}
+
 /** The local mirror's copy of the task's document `name`, and its text. */
 const localDoc = (name: string): string => join(docsDirUnder(recordsRepo, TASK_ID), name);
 const localText = (name: string): string => readFileSync(localDoc(name), "utf8");
@@ -311,8 +318,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 	});
 
 	test("원격: records.mirror overwrites the local copy with the host's newer text and commits only what changed", async () => {
-		const { remote, row, input, mirror } = await startRemote();
-		expect(await mirror()).toEqual({ state: "clean" });
+		const { remote, row, input, mirror } = await cleanRemote();
 		const progress = `${row.docsDir}/PROGRESS.md`;
 		remote.files.set(progress, `${remote.files.get(progress)}\n- [x] S1: 끝\n`);
 		expect(await mirror()).toMatchObject({ state: "committed" });
@@ -322,8 +328,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 	});
 
 	test("원격: a document deleted on the host is deleted from the local mirror and committed as a deletion", async () => {
-		const { remote, row, input, mirror } = await startRemote();
-		expect(await mirror()).toEqual({ state: "clean" });
+		const { remote, row, input, mirror } = await cleanRemote();
 		remote.files.delete(`${row.docsDir}/outcome.md`);
 		expect(await mirror()).toMatchObject({ state: "committed" });
 		expect(existsSync(localDoc("outcome.md"))).toBe(false);
@@ -334,8 +339,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 	});
 
 	test("원격: all four docs gone with the host dir gone skips the mirror and keeps the local copy (r35 F6)", async () => {
-		const { remote, row, mirror } = await startRemote();
-		expect(await mirror()).toEqual({ state: "clean" });
+		const { remote, row, mirror } = await cleanRemote();
 		for (const name of TASK_DOC_NAMES) remote.files.delete(`${row.docsDir}/${name}`);
 		// The fake remote's `pathExists` always answers false: the host directory itself is gone.
 		expect(await mirror()).toEqual({ state: "skipped", error: `host records dir gone: ${row.docsDir}` });
@@ -344,8 +348,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 	});
 
 	test("원격: all four docs deleted while the host dir stands are still deleted from the mirror (r35 F6)", async () => {
-		const { remote, row, input, mirror } = await startRemote();
-		expect(await mirror()).toEqual({ state: "clean" });
+		const { remote, row, input, mirror } = await cleanRemote();
 		for (const name of TASK_DOC_NAMES) remote.files.delete(`${row.docsDir}/${name}`);
 		const dirPresent = { ...remote, pathExists: async () => ({ ok: true as const, value: true }) };
 		expect(await mirror(dirPresent)).toMatchObject({ state: "committed" });
@@ -354,8 +357,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 	});
 
 	test("원격: a write failure mid-mirror leaves the local copy byte-identical (r35 F3)", async () => {
-		const { remote, row, mirror } = await startRemote();
-		expect(await mirror()).toEqual({ state: "clean" });
+		const { remote, row, mirror } = await cleanRemote();
 		const before = TASK_DOC_NAMES.map(localText);
 		for (const name of TASK_DOC_NAMES) remote.files.set(`${row.docsDir}/${name}`, `${name} v2\n`);
 		// Simulate the disk filling up on the third staged write.
@@ -379,8 +381,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 	});
 
 	test("원격: a document past the 64 KiB read cap is mirrored as a one-line note naming it, and the mirror no longer stalls (r68 F4)", async () => {
-		const { remote, row, mirror } = await startRemote();
-		expect(await mirror()).toEqual({ state: "clean" });
+		const { remote, row, mirror } = await cleanRemote();
 		const progress = `${row.docsDir}/PROGRESS.md`;
 		const oversized = {
 			...remote,
@@ -400,7 +401,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 	});
 
 	test("원격: two concurrent mirrors never commit a mixed snapshot (r35 F3)", async () => {
-		const { remote, row, input, mirror } = await startRemote();
+		const { remote, row, input, mirror } = await cleanRemote();
 		expect(await mirror()).toEqual({ state: "clean" });
 		for (const name of TASK_DOC_NAMES) remote.files.set(`${row.docsDir}/${name}`, `${name} A\n`);
 		// The first mirror's `git add` waits until the second mirror has read B and staged/written it.
@@ -465,40 +466,33 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		expect(headFiles()).toContain(`docs/tasks/${TASK_ID}/plans/x.md`);
 	});
 
-	test("원격: a plan deleted on the host is deleted from the local mirror (r44 F4)", async () => {
+	/** A plan-bearing remote task whose mirror is clean; `change` edits the host's copy, then the mirror must delete the plan. */
+	async function planDeletedBy(change: (remote: ReturnType<typeof fakeRemote>, docsDir: string) => void) {
 		commitPlan();
-		const { remote, row, mirror } = await startRemote({ ...remoteSpec, goal: PLAN_GOAL });
-		expect(await mirror()).toEqual({ state: "clean" });
-		remote.files.delete(`${row.docsDir}/plans/x.md`);
+		const { remote, row, mirror } = await cleanRemote({ ...remoteSpec, goal: PLAN_GOAL });
+		change(remote, row.docsDir);
 		expect(await mirror()).toMatchObject({ state: "committed" });
 		expect(existsSync(localDoc("plans/x.md"))).toBe(false);
+	}
+
+	test("원격: a plan deleted on the host is deleted from the local mirror (r44 F4)", async () => {
+		await planDeletedBy((remote, dir) => remote.files.delete(`${dir}/plans/x.md`));
 		expect(headFiles()).toBe(`docs/tasks/${TASK_ID}/plans/x.md`);
 	});
 
 	test("원격: a plan the spec no longer names is deleted from the local mirror (r49 F6)", async () => {
-		commitPlan();
-		const { remote, row, mirror } = await startRemote({ ...remoteSpec, goal: PLAN_GOAL });
-		expect(await mirror()).toEqual({ state: "clean" });
 		// The host file stays; only the spec drops the reference (so the commit also rewrites spec.md).
-		remote.files.set(`${row.docsDir}/spec.md`, "# 목표\n로그 회전을 넣는다.\n");
-		expect(await mirror()).toMatchObject({ state: "committed" });
-		expect(existsSync(localDoc("plans/x.md"))).toBe(false);
+		await planDeletedBy((remote, dir) => remote.files.set(`${dir}/spec.md`, "# 목표\n로그 회전을 넣는다.\n"));
 		expect(headFiles()).toContain(`docs/tasks/${TASK_ID}/plans/x.md`);
 	});
 
 	test("원격: an absent spec deletes every local plan from the mirror (r49 F6)", async () => {
-		commitPlan();
-		const { remote, row, mirror } = await startRemote({ ...remoteSpec, goal: PLAN_GOAL });
-		expect(await mirror()).toEqual({ state: "clean" });
-		remote.files.delete(`${row.docsDir}/spec.md`);
-		expect(await mirror()).toMatchObject({ state: "committed" });
-		expect(existsSync(localDoc("plans/x.md"))).toBe(false);
+		await planDeletedBy((remote, dir) => remote.files.delete(`${dir}/spec.md`));
 		expect(headFiles()).toContain(`docs/tasks/${TASK_ID}/plans/x.md`);
 	});
 
 	test("원격 호스트 불통: a down host never deletes from the local mirror — unreadable is not absent", async () => {
-		const { remote, mirror } = await startRemote();
-		expect(await mirror()).toEqual({ state: "clean" });
+		const { remote, mirror } = await cleanRemote();
 		remote.down.error = "host unreachable: ssh: no route";
 		expect(await mirror()).toEqual({ state: "skipped", error: "host unreachable: ssh: no route" });
 		for (const name of TASK_DOC_NAMES) expect(existsSync(localDoc(name))).toBe(true);
@@ -627,8 +621,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 	});
 
 	test("원격: a host doc that exists but cannot be read skips the mirror and keeps the local copy (r35 F1)", async () => {
-		const { remote, mirror } = await startRemote();
-		expect(await mirror()).toEqual({ state: "clean" });
+		const { remote, mirror } = await cleanRemote();
 		const unreadable = {
 			...remote,
 			readFile: async (path: string): Promise<HostResult<string | undefined>> =>

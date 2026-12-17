@@ -34,6 +34,10 @@ const T0 = Date.parse("2026-11-08T00:00:00Z");
 const min = (m: number) => T0 + m * 60_000;
 type Move = [TaskStatus | null, TaskStatus, TaskActor, string, number];
 
+const REACHED_3: Move = ["working", "review", "bot", "reached", 3];
+const REJECTED_5: Move = ["review", "working", "bot", "resume", 5];
+const REACHED_7: Move = ["working", "review", "bot", "reached", 7];
+
 /** The task `T-1`'s transitions: its registration, then `moves`. */
 const historyOf = (moves: Move[]) =>
 	[[null, "working", "bot", "registered", 0] as Move, ...moves].map(([fromStatus, toStatus, actor, reason, m]) => ({
@@ -86,18 +90,13 @@ describe("taskFlowStatus", () => {
 		expect(flow("review", { "reached:abc": min(5) }, moves, true).review).toBe("pass 등록 전 단계 · 기록 없음");
 	});
 
-	test("② blocked on an integrity reason fails integrity with the first 120 characters", () => {
-		const n = flow("blocked", { [`blocked:91:${LONG}`]: min(4) }, [["working", "blocked", "bot", LONG, 4]]);
-		expect(n.integrity).toBe(`fail ${LONG.slice(0, 120)}`);
+	test.each<[string, number, string]>([
+		["② blocked on an integrity reason fails integrity with the first 120 characters", 91, LONG],
+		['④″ a capitalised "Diff" still fails integrity (r24 F4)', 3, "Diff in checkout is too big to fetch"],
+	])("%s", (_name, line, reason) => {
+		const n = flow("blocked", { [`blocked:${line}:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
+		expect(n.integrity).toBe(`fail ${reason.slice(0, 120)}`);
 		expect(n.build ?? "").not.toStartWith("fail");
-	});
-
-	test("②′ a hashed blocked reason keeps the transition's message instead of showing the digest (r38 F5)", () => {
-		const reason = "AC-5는 제외 파일(snapshot.ts 데이터 계약)을 고쳐야만 맞출 수 있다";
-		const n = flow("blocked", { "blocked:3:a1b2c3d4e5f6": min(4) }, [["working", "blocked", "bot", reason, 4]]);
-		expect(n.build).toBe(`fail ${reason}`);
-		expect(n.build).not.toContain("a1b2c3d4e5f6");
-		expect(n.integrity).toBeUndefined();
 	});
 
 	test("②″ a block reason cut at an astral character keeps the whole character (r24 F6)", () => {
@@ -107,49 +106,38 @@ describe("taskFlowStatus", () => {
 		expect(n.build?.endsWith("😀")).toBe(true);
 	});
 
-	test("②′ agy-limit block without a blocked: notice still fails build (r24 F2)", () => {
+	const AC5 = "AC-5는 제외 파일(snapshot.ts 데이터 계약)을 고쳐야만 맞출 수 있다";
+	test.each<[string, string, string]>([
+		[
+			"②′ a hashed blocked reason keeps the transition's message instead of showing the digest (r38 F5)",
+			"blocked:3:a1b2c3d4e5f6",
+			AC5,
+		],
 		// `blockOnAgyLimit` (sweeper) writes only the transition + an `agylimit:` notice, so the flow must
 		// derive the fail from the transition itself; a later `blocked:` notice refines the same node.
-		const n = flow("blocked", { "agylimit:deadbeef": min(4) }, [["working", "blocked", "bot", "agy 한도", 4]]);
-		expect(n.build).toBe("fail agy 한도");
-		expect(n.integrity).toBeUndefined();
-	});
-
-	test("③ blocked on any other reason fails build", () => {
-		const reason = "AC-5는 제외 파일(snapshot.ts 데이터 계약)을 고쳐야만 맞출 수 있다";
-		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
-		expect(n.build).toBe(`fail ${reason}`);
-		expect(n.integrity).toBeUndefined();
-	});
-
-	test('④′ "diff" inside another word fails build, not integrity (r24 F4)', () => {
-		const reason = "difficult test setup, cannot proceed";
-		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
-		expect(n.build).toBe(`fail ${reason}`);
-		expect(n.integrity).toBeUndefined();
-	});
-
-	test('④″ a capitalised "Diff" still fails integrity (r24 F4)', () => {
-		const reason = "Diff in checkout is too big to fetch";
-		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
-		expect(n.integrity).toBe(`fail ${reason}`);
-		expect(n.build ?? "").not.toStartWith("fail");
-	});
-
-	test('④‴ "too large" inside another word fails build (r24 F4)', () => {
-		const reason = "checkout is too largely scoped to fetch";
-		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
-		expect(n.build).toBe(`fail ${reason}`);
-		expect(n.integrity).toBeUndefined();
-	});
-
-	test("③′ a blocked: notice with an empty reason keeps the fail message (r24 F3)", () => {
+		["②′ agy-limit block without a blocked: notice still fails build (r24 F2)", "agylimit:deadbeef", "agy 한도"],
+		["③ blocked on any other reason fails build", `blocked:3:${AC5}`, AC5],
+		[
+			'④′ "diff" inside another word fails build, not integrity (r24 F4)',
+			"blocked:3:difficult test setup, cannot proceed",
+			"difficult test setup, cannot proceed",
+		],
+		[
+			'④‴ "too large" inside another word fails build (r24 F4)',
+			"blocked:3:checkout is too largely scoped to fetch",
+			"checkout is too largely scoped to fetch",
+		],
 		// Sweeper writes the transition reason with the "PROGRESS status: blocked" fallback but puts the raw
 		// (empty) `blockedReason` in the notice key (`blocked:91:`); the stage must still name the reason.
-		const n = flow("blocked", { "blocked:91:": min(4) }, [
-			["working", "blocked", "bot", "PROGRESS status: blocked", 4],
-		]);
-		expect(n.build).toBe("fail PROGRESS status: blocked");
+		[
+			"③′ a blocked: notice with an empty reason keeps the fail message (r24 F3)",
+			"blocked:91:",
+			"PROGRESS status: blocked",
+		],
+	])("%s", (_name, notice, reason) => {
+		const n = flow("blocked", { [notice]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
+		expect(n.build).toBe(`fail ${reason}`);
+		expect(n.integrity).toBeUndefined();
 	});
 
 	test("③″ an empty blocked: notice after a resume keeps the earlier fail message (r24 F3)", () => {
@@ -193,44 +181,31 @@ describe("taskFlowStatus", () => {
 	});
 
 	test("⑤ review rejected, then reviewed again: ownerReview is fixed", () => {
-		const n = flow("review", { "reached:a": min(3), "reached:b": min(7) }, [
-			["working", "review", "bot", "reached", 3],
-			["review", "working", "bot", "resume", 5],
-			["working", "review", "bot", "reached", 7],
-		]);
+		const n = flow("review", { "reached:a": min(3), "reached:b": min(7) }, [REACHED_3, REJECTED_5, REACHED_7]);
 		expect(n.ownerReview).toStartWith("fixed");
 		for (const id of JUDGE) expect(n[id]).toStartWith("pass");
 		expect(n.land).toBeUndefined();
 	});
 
 	test("⑤′ review rejected and not yet back: ownerReview fails", () => {
-		const n = flow("working", { "reached:a": min(3) }, [
-			["working", "review", "bot", "reached", 3],
-			["review", "working", "bot", "resume", 5],
-		]);
+		const n = flow("working", { "reached:a": min(3) }, [REACHED_3, REJECTED_5]);
 		expect(n.ownerReview).toBe("fail 리뷰 반려");
 	});
 
 	test("⑤″ review rejected then resumed: ownerReview stays failed until re-review (r24 F1)", () => {
 		// `resumeTask` writes the `review → working` transition and the `resume:` notice in one call, so at base
 		// the rejection is fixed in the same replay; the sweeper unblock path clears it the same way.
-		const rejected = flow("working", { "reached:a": min(3), "resume:1": min(6) }, [
-			["working", "review", "bot", "reached", 3],
-			["review", "working", "bot", "resume", 5],
-		]);
+		const rejected = flow("working", { "reached:a": min(3), "resume:1": min(6) }, [REACHED_3, REJECTED_5]);
 		expect(rejected.ownerReview).toBe("fail 리뷰 반려");
-		const reReviewed = flow("review", { "reached:a": min(3), "resume:1": min(6), "reached:b": min(7) }, [
-			["working", "review", "bot", "reached", 3],
-			["review", "working", "bot", "resume", 5],
-			["working", "review", "bot", "reached", 7],
-		]);
+		const notices = { "reached:a": min(3), "resume:1": min(6), "reached:b": min(7) };
+		const reReviewed = flow("review", notices, [REACHED_3, REJECTED_5, REACHED_7]);
 		expect(reReviewed.ownerReview).toStartWith("fixed");
 	});
 
 	test("⑤‴ review rejected then blocked and unblocked: ownerReview stays failed (r24 F1)", () => {
 		const n = flow("working", { "reached:a": min(3), "blocked:91:x": min(6) }, [
-			["working", "review", "bot", "reached", 3],
-			["review", "working", "bot", "resume", 5],
+			REACHED_3,
+			REJECTED_5,
 			["working", "blocked", "bot", "x", 6],
 			["blocked", "working", "bot", "resume dispatch", 7],
 		]);
@@ -315,15 +290,12 @@ describe("taskStage", () => {
 	});
 
 	test("review rejected then resumed: 오너 리뷰에서 막힘 until re-review (r24 F1)", () => {
-		const stage = stageOf("working", { "reached:a": min(3), "resume:1": min(6) }, [
-			["working", "review", "bot", "reached", 3],
-			["review", "working", "bot", "resume", 5],
-		]);
+		const stage = stageOf("working", { "reached:a": min(3), "resume:1": min(6) }, [REACHED_3, REJECTED_5]);
 		expect(stage).toEqual({ label: "오너 리뷰에서 막힘", msg: "리뷰 반려", tone: "fail" });
 	});
 
 	test("review: 오너 리뷰 차례, wait", () => {
-		const stage = stageOf("review", { "reached:a": min(3) }, [["working", "review", "bot", "reached", 3]]);
+		const stage = stageOf("review", { "reached:a": min(3) }, [REACHED_3]);
 		expect(stage).toEqual({ label: "오너 리뷰 차례", msg: "완료 조건 충족 · 머지 대기", tone: "wait" });
 	});
 
@@ -471,27 +443,28 @@ describe("TaskGateRunner second-kind exhaustion (r42 F7)", () => {
 		rig.cleanup();
 	});
 
-	test("both QA starts used: the run records the exhausted notice, ends with the exhausted reason, and pending() is false", async () => {
-		const { runner, decideResult, end, rt } = await runGateWithQaStarts(rig, 2);
+	test.each<[string, number, string, "FAIL" | "PASS" | "inconclusive" | undefined]>([
+		[
+			"both QA starts used: the run records the exhausted notice, ends with the exhausted reason, and pending() is false",
+			2,
+			gateQaExhaustedReason(),
+			undefined,
+		],
+		[
+			"one QA start left: the run claims it, records no exhausted notice, and pending() is false on the QA receipt",
+			1,
+			"실행 QA 확인 불가(QA 실행기 없음)",
+			"inconclusive",
+		],
+	])("%s", async (_name, starts, blocker, qaVerdict) => {
+		const { runner, decideResult, end, rt } = await runGateWithQaStarts(rig, starts);
 		expect(decideResult).toEqual({ state: "gating" });
-		expect(end.blockers).toEqual([gateQaExhaustedReason()]);
+		expect(end.blockers).toEqual([blocker]);
 		expect(end.landed).toBeUndefined();
 		expect(end.gate).toMatchObject({ review: { verdict: "CLEAR", confidence: 0.9 } });
-		expect(end.gate?.qa).toBeUndefined();
+		expect(end.gate?.qa?.verdict).toBe(qaVerdict);
 		const notices = rig.ledger.require(rig.row.taskId).notices;
-		expect(`gate:${rig.tip}:${rt}:exhausted` in notices).toBe(true);
-		expect(await runner.pending(rig.ledger.require(rig.row.taskId), rig.policy)).toBe(false);
-		expect(runner.has(rig.row.taskId)).toBe(false);
-	});
-
-	test("one QA start left: the run claims it, records no exhausted notice, and pending() is false on the QA receipt", async () => {
-		const { runner, decideResult, end, rt } = await runGateWithQaStarts(rig, 1);
-		expect(decideResult).toEqual({ state: "gating" });
-		expect(end.blockers).toEqual(["실행 QA 확인 불가(QA 실행기 없음)"]);
-		expect(end.landed).toBeUndefined();
-		expect(end.gate).toMatchObject({ review: { verdict: "CLEAR", confidence: 0.9 }, qa: { verdict: "inconclusive" } });
-		const notices = rig.ledger.require(rig.row.taskId).notices;
-		expect(`gate:${rig.tip}:${rt}:exhausted` in notices).toBe(false);
+		expect(`gate:${rig.tip}:${rt}:exhausted` in notices).toBe(qaVerdict === undefined);
 		expect(await runner.pending(rig.ledger.require(rig.row.taskId), rig.policy)).toBe(false);
 		expect(runner.has(rig.row.taskId)).toBe(false);
 	});

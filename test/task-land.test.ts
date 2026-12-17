@@ -10,7 +10,6 @@ import { defaultGit } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
-import type { TaskJudgement } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf } from "../src/tasks/docs";
 import type { TaskEvaluation } from "../src/tasks/evaluate";
 import { createTaskHostOps } from "../src/tasks/host";
@@ -32,15 +31,6 @@ describe("task-land", () => {
 	const THREAD = "222222222222222222";
 	const GUILD = "300000000000000001";
 	const clock = { now: () => Date.now() };
-
-	const git = (dir: string, ...args: string[]): string =>
-		execFileSync("git", ["-C", dir, ...args], { env: dispatchEnv(process.env), encoding: "utf8" }).trim();
-
-	/** A clean judgement: the re-judgement lets the tip through unless a test says otherwise. */
-	const passed = (over: Partial<TaskJudgement> = {}): TaskEvaluation => ({
-		ok: true,
-		judgement: { problems: [], integrityWarnings: [], ...over } as Partial<TaskJudgement> as TaskJudgement,
-	});
 
 	let root: string;
 	let origin: string;
@@ -206,8 +196,9 @@ describe("task-land", () => {
 		});
 
 		describe("AC-3: handoff — main does not move, exactly one '머지해'", () => {
-			/** Lands, then checks: handoff naming `reason`, main at `mainBefore`, one "머지해", the task still in review. */
-			async function expectHandoff(row: TaskRow, reason: string, mainBefore: string) {
+			/** Lands, then checks: handoff naming `reason`, main where it was, one "머지해", the task still in review. */
+			async function expectHandoff(row: TaskRow, reason: string) {
+				const mainBefore = git(repo, "rev-parse", "main");
 				const result = await daemon.autoLand(row);
 				expect(result).toMatchObject({ state: "handoff", reason: expect.stringContaining(reason) });
 				expect(git(repo, "rev-parse", "main")).toBe(mainBefore);
@@ -217,12 +208,17 @@ describe("task-land", () => {
 				return result;
 			}
 
+			/** `expectHandoff` where the worktree branch must also end at the tip it had before. */
+			async function expectHandoffAtOld(row: TaskRow, reason: string) {
+				const old = tipOf(row);
+				await expectHandoff(row, reason);
+				expect(tipOf(row)).toBe(old);
+			}
+
 			test("rebase conflict: worktree branch back at OLD", async () => {
 				const { row } = seed();
-				const old = tipOf(row);
-				const main = commitFile(repo, "a.txt", "main a\n", "feat: other a on main");
-				await expectHandoff(row, "rebase 실패(충돌)", main);
-				expect(tipOf(row)).toBe(old);
+				commitFile(repo, "a.txt", "main a\n", "feat: other a on main");
+				await expectHandoffAtOld(row, "rebase 실패(충돌)");
 				expect(git(row.worktree, "status", "--porcelain")).toBe("");
 			});
 
@@ -231,53 +227,39 @@ describe("task-land", () => {
 				const side = commitFile(repo, "s.txt", "side\n", "feat: side");
 				git(repo, "checkout", "-q", "main");
 				const { row } = seed(`- commit: ${side.slice(0, 10)} side\n`);
-				const old = tipOf(row);
-				const main = moveMainAhead();
-				await expectHandoff(row, `해시 짝 없음: ${side.slice(0, 10)}`, main);
-				expect(tipOf(row)).toBe(old);
+				moveMainAhead();
+				await expectHandoffAtOld(row, `해시 짝 없음: ${side.slice(0, 10)}`);
 			});
 
 			test("change lost in the rebase: worktree branch back at OLD", async () => {
 				const { row } = seed();
-				const old = tipOf(row);
 				// main already has the task's a.txt change: the rebase drops the feature commit, a.txt leaves the branch diff.
-				const main = commitFile(repo, "a.txt", "task a\n", "feat: same a on main");
-				await expectHandoff(row, "rebase 뒤 변경 유실: a.txt", main);
-				expect(tipOf(row)).toBe(old);
+				commitFile(repo, "a.txt", "task a\n", "feat: same a on main");
+				await expectHandoffAtOld(row, "rebase 뒤 변경 유실: a.txt");
 			});
 
 			test("dirty worktree (an untracked file): worktree branch at OLD", async () => {
 				const { row } = seed();
-				const old = tipOf(row);
 				writeFileSync(join(row.worktree, "scratch.txt"), "x\n");
-				await expectHandoff(row, "worktree에 커밋 안 된 변경 1건: ?? scratch.txt", git(repo, "rev-parse", "main"));
-				expect(tipOf(row)).toBe(old);
+				await expectHandoffAtOld(row, "worktree에 커밋 안 된 변경 1건: ?? scratch.txt");
 			});
 
 			test("hidden change (--assume-unchanged): refused up front, the edit survives", async () => {
 				const { row } = seed();
-				const old = tipOf(row);
 				git(row.worktree, "update-index", "--assume-unchanged", "a.txt");
 				writeFileSync(join(row.worktree, "a.txt"), "hidden edit\n");
 				expect(git(row.worktree, "status", "--porcelain")).toBe("");
-				await expectHandoff(
-					row,
-					"worktree에 커밋 안 된 변경 1건: a.txt (status가 숨긴 변경)",
-					git(repo, "rev-parse", "main"),
-				);
-				expect(tipOf(row)).toBe(old);
+				await expectHandoffAtOld(row, "worktree에 커밋 안 된 변경 1건: a.txt (status가 숨긴 변경)");
 				expect(readFileSync(join(row.worktree, "a.txt"), "utf8")).toBe("hidden edit\n");
 			});
 
 			test("a live-checkout origin (receive.denyCurrentBranch=ignore) is refused up front: worktree branch at OLD", async () => {
 				const { row } = seed();
-				const old = tipOf(row);
 				const live = join(root, "live-checkout");
 				execFileSync("git", ["clone", "-q", origin, live], { env: dispatchEnv(process.env) });
 				git(live, "config", "receive.denyCurrentBranch", "ignore");
 				git(repo, "remote", "set-url", "origin", live);
-				await expectHandoff(row, "비베어 원격 가능성", git(repo, "rev-parse", "main"));
-				expect(tipOf(row)).toBe(old);
+				await expectHandoffAtOld(row, "비베어 원격 가능성");
 			});
 
 			test("a plain local origin (a normal checkout, denyCurrentBranch at its default) lands without a handoff", async () => {
@@ -297,7 +279,7 @@ describe("task-land", () => {
 				const old = tipOf(row);
 				const main = moveMainAhead();
 				judge = async () => passed({ problems: ["check AC-1 실패: exit 1"] });
-				const result = await expectHandoff(row, "재판정 문제: check AC-1 실패", main);
+				const result = await expectHandoff(row, "재판정 문제: check AC-1 실패");
 				expect(result).toMatchObject({ rebase: { oldSha: old, newSha: tipOf(row) } });
 				expect(tipOf(row)).not.toBe(old);
 				expect(git(repo, "merge-base", "--is-ancestor", main, tipOf(row))).toBe("");
@@ -306,13 +288,13 @@ describe("task-land", () => {
 			test("integrity warning", async () => {
 				const { row } = seed();
 				judge = async () => passed({ integrityWarnings: ["무결성 guard_deletion: 검사 삭제"] });
-				await expectHandoff(row, "무결성 경고: 무결성 guard_deletion", git(repo, "rev-parse", "main"));
+				await expectHandoff(row, "무결성 경고: 무결성 guard_deletion");
 			});
 
 			test("judgement error (failed evaluation, and a throwing judge)", async () => {
 				const { row } = seed();
 				judge = async () => ({ ok: false, error: "spec.md read failed" });
-				await expectHandoff(row, "판정 오류: spec.md read failed", git(repo, "rev-parse", "main"));
+				await expectHandoff(row, "판정 오류: spec.md read failed");
 			});
 
 			test("judgement that throws", async () => {
@@ -320,7 +302,7 @@ describe("task-land", () => {
 				judge = async () => {
 					throw new Error("check runner died");
 				};
-				await expectHandoff(row, "판정 오류: check runner died", git(repo, "rev-parse", "main"));
+				await expectHandoff(row, "판정 오류: check runner died");
 			});
 
 			test("branch moved after the re-judgement", async () => {
@@ -329,7 +311,7 @@ describe("task-land", () => {
 					commitFile(task.worktree, "late.txt", "late\n", "feat: late");
 					return passed();
 				};
-				await expectHandoff(row, "검증 뒤 브랜치가 움직임", git(repo, "rev-parse", "main"));
+				await expectHandoff(row, "검증 뒤 브랜치가 움직임");
 			});
 		});
 

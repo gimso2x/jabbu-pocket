@@ -11,7 +11,7 @@ import type { TaskCheckRequest } from "../src/lane-meta-deps";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { runCheckJob } from "../src/tasks/check-job";
 import type { TaskCheckRunner } from "../src/tasks/check-runner";
-import { type CheckInput, type CommitCheck, checkTask, digest } from "../src/tasks/checker";
+import { type CheckInput, type CommitCheck, checkTask, digest, type TaskJudgement } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, parseSpec, renderProgress, renderSpec } from "../src/tasks/docs";
 import {
 	evaluateTask,
@@ -186,6 +186,8 @@ const ROTATE_REMOVAL = [
 	"@@ -3 +2,0 @@",
 	"-export function rotate() {",
 ].join("\n");
+/** The integrity warning `ROTATE_REMOVAL` raises when no document declares the removal. */
+const UNDECLARED_REMOVAL = "무결성 undeclared_feature_removal: src/rotate.ts: export function rotate() {";
 
 /** A `diff` answer of `fakeHost`: the task branch's diff reads as `value`. */
 const diffHost = (files: Record<string, string>, value: string): FakeHost =>
@@ -263,6 +265,23 @@ function sweeperFor(
 	return { sweeper, transport };
 }
 
+/** One sweep of `t` over `host`: the sweep's result, the sweeper itself and the Discord fake it posted to. */
+async function sweepOnce(t: Task, host: Pick<FakeHost, "ops">, reminders: string[] = []) {
+	const { sweeper, transport } = sweeperFor(t, host, reminders);
+	return { sweeper, transport, result: await sweeper.check(t.row) };
+}
+
+/** `evaluateTask` over `host`: the judgement; a failed evaluation throws its error. */
+async function judgeOn(
+	row: TaskRow,
+	host: TaskHostOps | Pick<FakeHost, "ops">,
+	checks = cache(),
+): Promise<TaskJudgement> {
+	const judged = await evaluateTask(row, "ops" in host ? host.ops : host, checks);
+	if (!judged.ok) throw new Error(judged.error);
+	return judged.judgement;
+}
+
 const posted = (transport: FakeDiscordTransport): string[] =>
 	transport.calls.flatMap((call) =>
 		call.method === "createMessage" && call.content !== undefined ? [call.content] : [],
@@ -276,21 +295,17 @@ describe("[check: …] signals in the judgement", () => {
 		const { row, files } = task([`bun test가 통과한다 ${BUN_TEST}`, "README가 있다"]);
 
 		const exit1 = fakeHost(files, { run: () => ({ code: 1, output: "3 pass\n 2 fail\n" }) });
-		const failed = await evaluateTask(row, exit1.ops, cache());
-		expect(failed.ok && failed.judgement.reached).toBe(false);
-		const failedProblems = failed.ok ? failed.judgement.problems : [];
-		expect(failedProblems).toHaveLength(1);
-		expect(failedProblems[0]).toStartWith("check AC-1 실패: ");
+		const failed = await judgeOn(row, exit1);
+		expect(failed.reached).toBe(false);
+		expect(failed.problems).toHaveLength(1);
+		expect(failed.problems[0]).toStartWith("check AC-1 실패: ");
 		expect(exit1.runs).toEqual([{ worktree: row.worktree, argv: ["bun", "test"], timeoutMs: 900_000 }]);
 
-		const mismatch = fakeHost(files, { run: () => ({ code: 0, output: "3 pass\n 2 fail\n" }) });
-		const unmatched = await evaluateTask(row, mismatch.ops, cache());
-		expect(unmatched.ok && unmatched.judgement.reached).toBe(false);
-		expect(unmatched.ok ? unmatched.judgement.problems : []).toEqual([expect.stringMatching(/^check AC-1 실패: /)]);
+		const unmatched = await judgeOn(row, fakeHost(files, { run: () => ({ code: 0, output: "3 pass\n 2 fail\n" }) }));
+		expect(unmatched.reached).toBe(false);
+		expect(unmatched.problems).toEqual([expect.stringMatching(/^check AC-1 실패: /)]);
 
-		const passing = fakeHost(files);
-		const passed = await evaluateTask(row, passing.ops, cache());
-		expect(passed.ok && passed.judgement).toMatchObject({
+		expect(await judgeOn(row, fakeHost(files))).toMatchObject({
 			reached: true,
 			problems: [],
 			checks: [{ id: "AC-1", signal: 'command ["bun","test"] stdout~" 0 fail"', ok: true }],
@@ -299,25 +314,24 @@ describe("[check: …] signals in the judgement", () => {
 
 	test("a failed check's detail is capped at 120 units without leaving half an emoji at the cut", async () => {
 		const t = task(['파일이 있다 [check: command ["true"]]']);
-		const judge = (detail: string) =>
-			checkTask({
-				...docsInput(t),
-				runChecks: async () => ({
-					head: HEAD_A,
-					results: [{ id: "AC-1", signal: 'command ["true"]', ok: false, detail }],
-				}),
-			});
+		const problemsOf = async (detail: string) =>
+			(
+				await checkTask({
+					...docsInput(t),
+					runChecks: async () => ({
+						head: HEAD_A,
+						results: [{ id: "AC-1", signal: 'command ["true"]', ok: false, detail }],
+					}),
+				})
+			).problems;
 		const prefix = "check AC-1 실패: ";
 		// The pair's HIGH half sits exactly at the cut index: only that orphan goes.
-		const split = (await judge(`${"A".repeat(119)}😀tail`)).problems;
-		expect(split).toEqual([`${prefix}${"A".repeat(119)}`]);
+		expect(await problemsOf(`${"A".repeat(119)}😀tail`)).toEqual([`${prefix}${"A".repeat(119)}`]);
 		// The whole pair fits under the cap: kept.
-		const fits = (await judge(`${"A".repeat(118)}😀tail`)).problems;
-		expect(fits).toEqual([`${prefix}${"A".repeat(118)}😀`]);
+		expect(await problemsOf(`${"A".repeat(118)}😀tail`)).toEqual([`${prefix}${"A".repeat(118)}😀`]);
 		// A detail under the cap is untouched.
-		expect((await judge("exit 1: boom")).problems).toEqual([`${prefix}exit 1: boom`]);
+		expect(await problemsOf("exit 1: boom")).toEqual([`${prefix}exit 1: boom`]);
 	});
-
 	test("r61 F5: commitCheck runs in a pool of 4 and reports the same problems as one by one", async () => {
 		const t = task(["하나", "둘"]);
 		const hashes = ["a", "b", "d", "e", "f", "1"].map((c) => c.repeat(40));
@@ -420,8 +434,7 @@ describe("[check: …] signals in the judgement", () => {
 		const dir = docsDirOf(t.row);
 		const unchecked = { ...t.files, [`${dir}/spec.md`]: t.files[`${dir}/spec.md`]?.replace("- [x]", "- [ ]") ?? "" };
 		const early = fakeHost(unchecked);
-		const judged = await evaluateTask(t.row, early.ops, cache());
-		expect(judged.ok ? judged.judgement.problems : []).toEqual(["AC-1: spec.md 체크박스가 [x]가 아닙니다"]);
+		expect((await judgeOn(t.row, early)).problems).toEqual(["AC-1: spec.md 체크박스가 [x]가 아닙니다"]);
 		expect([early.runs.length, early.heads.count]).toEqual([0, 0]);
 
 		let head = HEAD_A;
@@ -456,6 +469,9 @@ describe("[check: …] signals in the judgement", () => {
 		return { t, checks, host: fakeHost(t.files, { head: movingHead() }) };
 	}
 
+	/** The problem a judgement over a cached verdict reports when HEAD moves while it is read. */
+	const MOVED = ["판정 도중 worktree가 바뀌었습니다 — 다음 스윕에서 다시 봅니다"];
+
 	test("r53 F2: a commit between the queued HEAD read and the run does not rerun cached checks in place", async () => {
 		const { t, checks, host } = cachedThenMoved();
 		const runner = {
@@ -468,20 +484,16 @@ describe("[check: …] signals in the judgement", () => {
 		// in-place rerun — the move is caught by the after-read instead and the judgement defers.
 		expect(host.runs).toHaveLength(0);
 		expect(judged.ok && judged.judgement.reached).toBe(false);
-		expect(judged.ok && judged.judgement.problems).toEqual([
-			"판정 도중 worktree가 바뀌었습니다 — 다음 스윕에서 다시 봅니다",
-		]);
+		expect(judged.ok && judged.judgement.problems).toEqual(MOVED);
 	});
 
 	test("r53 F3: a fully cached judgement defers instead of reaching when HEAD moves during it", async () => {
 		const { t, checks, host } = cachedThenMoved();
-		const judged = await evaluateTask(t.row, host.ops, checks);
+		const judged = await judgeOn(t.row, host, checks);
 		expect(host.runs).toHaveLength(0);
 		expect(host.heads.count).toBe(2);
-		expect(judged.ok && judged.judgement.reached).toBe(false);
-		expect(judged.ok && judged.judgement.problems).toEqual([
-			"판정 도중 worktree가 바뀌었습니다 — 다음 스윕에서 다시 봅니다",
-		]);
+		expect(judged.reached).toBe(false);
+		expect(judged.problems).toEqual(MOVED);
 	});
 
 	test("blocked with nothing else unmet: checks still run; all passing marks the HEAD, the worker hears it once", async () => {
@@ -490,14 +502,14 @@ describe("[check: …] signals in the judgement", () => {
 		const blocked = blockedFiles(t);
 
 		const failing = fakeHost(blocked, { run: () => ({ code: 127, output: "npm: command not found" }) });
-		const stillBad = await evaluateTask(t.row, failing.ops, cache());
+		const stillBad = await judgeOn(t.row, failing);
 		expect(failing.runs).toHaveLength(1);
-		expect(stillBad.ok && stillBad.judgement).toMatchObject({ reached: false, blocked: true, checks: [] });
-		expect(stillBad.ok && stillBad.judgement.blockedChecksPassHead).toBeUndefined();
+		expect(stillBad).toMatchObject({ reached: false, blocked: true, checks: [] });
+		expect(stillBad.blockedChecksPassHead).toBeUndefined();
 
 		const unchecked = { ...blocked, [`${dir}/spec.md`]: blocked[`${dir}/spec.md`]?.replace("- [x]", "- [ ]") ?? "" };
 		const incomplete = fakeHost(unchecked);
-		await evaluateTask(t.row, incomplete.ops, cache());
+		await judgeOn(t.row, incomplete);
 		expect(incomplete.runs).toHaveLength(0);
 
 		const host = fakeHost(blocked);
@@ -505,8 +517,7 @@ describe("[check: …] signals in the judgement", () => {
 		const { sweeper } = sweeperFor(t, host, reminders);
 		// Sweep 1 sends the one retry prompt and holds; sweep 2 reports the block and tells the worker the checks pass.
 		for (let i = 0; i < 3; i += 1) await sweeper.check(t.ledger.require(t.row.taskId));
-		const judged = await evaluateTask(t.row, host.ops, cache());
-		expect(judged.ok && judged.judgement).toMatchObject({
+		expect(await judgeOn(t.row, host)).toMatchObject({
 			reached: false,
 			blocked: true,
 			blockedChecksPassHead: HEAD_A,
@@ -518,11 +529,25 @@ describe("[check: …] signals in the judgement", () => {
 	test("r42 F3: a blocked-only task with a stub diff gets no blockedChecksPassHead; a clean diff still sets it", async () => {
 		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
 		const blocked = blockedFiles(t);
-		const held = await evaluateTask(t.row, diffHost(blocked, STUB_DIFF).ops, cache());
-		expect(held.ok && held.judgement.blockedChecksPassHead).toBeUndefined();
-		expect(held.ok && held.judgement.problems).toContainEqual(expect.stringMatching(/^무결성 stub_implementation: /));
-		const freed = await evaluateTask(t.row, diffHost(blocked, CLEAN_DIFF).ops, cache());
-		expect(freed.ok && freed.judgement).toMatchObject({ blocked: true, blockedChecksPassHead: HEAD_A });
+		const held = await judgeOn(t.row, diffHost(blocked, STUB_DIFF));
+		expect(held.blockedChecksPassHead).toBeUndefined();
+		expect(held.problems).toContainEqual(expect.stringMatching(/^무결성 stub_implementation: /));
+		expect(await judgeOn(t.row, diffHost(blocked, CLEAN_DIFF))).toMatchObject({
+			blocked: true,
+			blockedChecksPassHead: HEAD_A,
+		});
+	});
+
+	/** The `[check:]` requests of `commands` as AC-1, AC-2, …: each runs `command ["<name>"]`. */
+	const requestsOf = (...commands: string[]) =>
+		commands.map((name, i) => ({ id: `AC-${i + 1}`, signal: `command ["${name}"]` }));
+	/** A check that ran past its time: not ok and inconclusive, with the reason `detail`. */
+	const timedOutCheck = (id: string, signal: string, detail = "900초 안에 끝나지 않았습니다(확인 불가)") => ({
+		id,
+		signal,
+		ok: false as const,
+		detail,
+		inconclusive: true as const,
 	});
 
 	test("a timed-out check is inconclusive and never reused: the next call runs it again, other results stay", async () => {
@@ -539,24 +564,14 @@ describe("[check: …] signals in the judgement", () => {
 			},
 		);
 		const known = new Map<string, SignalCheck>();
-		const requests = [
-			{ id: "AC-1", signal: 'command ["true"]' },
-			{ id: "AC-2", signal: 'command ["false"]' },
-			{ id: "AC-3", signal: 'command ["slow"]' },
-		];
+		const requests = requestsOf("true", "false", "slow");
 		const first = await runWorktreeChecks(host.ops, "/r/wt", () => known, requests);
 		expect(first).toEqual({
 			head: HEAD_A,
 			results: [
 				{ id: "AC-1", signal: 'command ["true"]', ok: true, detail: "exit 0" },
 				{ id: "AC-2", signal: 'command ["false"]', ok: false, detail: "exit 1: boom" },
-				{
-					id: "AC-3",
-					signal: 'command ["slow"]',
-					ok: false,
-					detail: "900초 안에 끝나지 않았습니다(확인 불가)",
-					inconclusive: true,
-				},
+				timedOutCheck("AC-3", 'command ["slow"]'),
 			],
 		});
 		expect([...known.keys()]).toEqual(['command ["true"]', 'command ["false"]']);
@@ -606,19 +621,16 @@ describe("[check: …] signals in the judgement", () => {
 	});
 
 	test("r31 F3: a deferred run carries the HEAD it ran at", async () => {
+		const requests = requestsOf("true");
 		// Uncommitted changes at the start: the deferred run names the dirty HEAD.
 		const dirty = fakeHost({}, { head: () => ({ sha: HEAD_A, clean: false }) });
-		const uncommitted = await runWorktreeChecks(dirty.ops, "/r/wt", () => new Map(), [
-			{ id: "AC-1", signal: 'command ["true"]' },
-		]);
+		const uncommitted = await runWorktreeChecks(dirty.ops, "/r/wt", () => new Map(), requests);
 		expect(uncommitted).toEqual({ deferred: "미커밋 변경이 있어 check를 미룹니다", head: HEAD_A });
 		expect(dirty.runs).toHaveLength(0);
 
 		// The worktree changed while the checks ran: the deferred run names the HEAD they started at.
 		const moved = fakeHost({}, { head: movingHead() });
-		const changed = await runWorktreeChecks(moved.ops, "/r/wt", () => new Map(), [
-			{ id: "AC-1", signal: 'command ["true"]' },
-		]);
+		const changed = await runWorktreeChecks(moved.ops, "/r/wt", () => new Map(), requests);
 		expect(changed).toMatchObject({ head: HEAD_A });
 		expect("deferred" in changed && changed.deferred).toMatch(/worktree를 변경했습니다/);
 	});
@@ -641,30 +653,13 @@ describe("[check: …] signals in the judgement", () => {
 				},
 			);
 			const known = new Map<string, SignalCheck>();
-			const requests = [
-				{ id: "AC-1", signal: 'command ["fast"]' },
-				{ id: "AC-2", signal: 'command ["slow"]' },
-				{ id: "AC-3", signal: 'command ["never"]' },
-			];
-			const run = await runWorktreeChecks(host.ops, "/r/wt", () => known, requests);
+			const run = await runWorktreeChecks(host.ops, "/r/wt", () => known, requestsOf("fast", "slow", "never"));
 			expect(run).toEqual({
 				head: HEAD_A,
 				results: [
 					{ id: "AC-1", signal: 'command ["fast"]', ok: true, detail: "exit 0" },
-					{
-						id: "AC-2",
-						signal: 'command ["slow"]',
-						ok: false,
-						detail: "900초 안에 끝나지 않았습니다(확인 불가)",
-						inconclusive: true,
-					},
-					{
-						id: "AC-3",
-						signal: 'command ["never"]',
-						ok: false,
-						detail: JOB_TIMEOUT_DETAIL,
-						inconclusive: true,
-					},
+					timedOutCheck("AC-2", 'command ["slow"]'),
+					timedOutCheck("AC-3", 'command ["never"]', JOB_TIMEOUT_DETAIL),
 				],
 			});
 			expect(host.runs.map((run) => run.argv[0])).toEqual(["fast", "slow"]);
@@ -678,44 +673,47 @@ describe("[check: …] signals in the judgement", () => {
 		expect(CHECK_JOB_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * CHECK_TIMEOUT_MS);
 	});
 
-	test("r36 F1: a runCheckJob that throws while its checks run carries the HEAD it started at on the error", async () => {
-		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
-		const host = fakeHost(t.files, {
-			run: () => {
-				throw new Error("host down");
+	test.each([
+		[
+			"a runCheckJob that throws while its checks run carries the HEAD it started at on the error",
+			() => ({
+				run: (): never => {
+					throw new Error("host down");
+				},
+			}),
+			"host down",
+			HEAD_A,
+		],
+		[
+			"a runCheckJob whose final HEAD read throws carries the run's HEAD on the error",
+			() => {
+				let reads = 0;
+				return {
+					head: () => {
+						reads += 1;
+						if (reads === 4) throw new Error("head gone");
+						return { sha: reads === 1 ? HEAD_A : HEAD_B, clean: true };
+					},
+				};
 			},
-		});
+			"head gone",
+			HEAD_B,
+		],
+	])("r36 F1: %s", async (_name, overOf, message, head) => {
+		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
+		const host = fakeHost(t.files, overOf());
 		const caught = await runCheckJob(t.row, host.ops, cache(), new AbortController().signal).then(
 			() => undefined,
 			(error: unknown) => error,
 		);
-		expect(caught instanceof Error && caught.message).toBe("host down");
-		expect((caught as { head?: unknown }).head).toBe(HEAD_A);
-	});
-
-	test("r36 F1: a runCheckJob whose final HEAD read throws carries the run's HEAD on the error", async () => {
-		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
-		let reads = 0;
-		const host = fakeHost(t.files, {
-			head: () => {
-				reads += 1;
-				if (reads === 4) throw new Error("head gone");
-				return { sha: reads === 1 ? HEAD_A : HEAD_B, clean: true };
-			},
-		});
-		const caught = await runCheckJob(t.row, host.ops, cache(), new AbortController().signal).then(
-			() => undefined,
-			(error: unknown) => error,
-		);
-		expect(caught instanceof Error && caught.message).toBe("head gone");
-		expect((caught as { head?: unknown }).head).toBe(HEAD_B);
+		expect(caught instanceof Error && caught.message).toBe(message);
+		expect((caught as { head?: unknown }).head).toBe(head);
 	});
 
 	test("AC-5: uncommitted changes in the worktree defer the checks and hold the outcome", async () => {
 		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
 		const host = fakeHost(t.files, { head: () => ({ sha: HEAD_A, clean: false }) });
-		const { sweeper, transport } = sweeperFor(t, host);
-		const result = await sweeper.check(t.row);
+		const { result, transport } = await sweepOnce(t, host);
 		expect(host.runs).toHaveLength(0);
 		expect(result.status).toBe("working");
 		expect(result.judgement).toMatchObject({
@@ -726,39 +724,47 @@ describe("[check: …] signals in the judgement", () => {
 		expect(posted(transport).some((text) => text.includes("Outcome 도달"))).toBe(false);
 	});
 
-	test("AC-7: file checks compare sha256 and a JSON field against the worktree file", async () => {
+	describe("AC-7: file checks compare sha256 and a JSON field against the worktree file", () => {
 		const body = '{"version":"1.2.0","nested":{"list":[1,{"ok":true}]}}';
 		const sha = createHash("sha256").update(body).digest("hex");
-		const judge = async (signal: string, content: string | undefined) => {
+		const judge = (signal: string, content: string | undefined) => {
 			const t = task([`패키지 버전 [check: ${signal}]`]);
 			const files = { ...t.files, ...(content === undefined ? {} : { [`${t.row.worktree}/pkg/a.json`]: content }) };
-			const result = await evaluateTask(t.row, fakeHost(files).ops, cache());
-			if (!result.ok) throw new Error(result.error);
-			return result.judgement;
+			return judgeOn(t.row, fakeHost(files));
 		};
-		const pass = await judge(`file pkg/a.json sha256=${sha} json:.nested.list.1.ok=true`, body);
-		expect(pass).toMatchObject({ reached: true, checks: [{ id: "AC-1", ok: true }] });
-		expect((await judge('file pkg/a.json json:.version="1.2.0"', body)).reached).toBe(true);
 
-		const wrongSha = await judge(`file pkg/a.json sha256=${"0".repeat(64)}`, body);
-		expect(wrongSha.reached).toBe(false);
-		expect(wrongSha.problems).toEqual([expect.stringMatching(/^check AC-1 실패: sha256 /)]);
-		const wrongField = await judge('file pkg/a.json json:.version="2.0.0"', body);
-		expect(wrongField.problems).toEqual(['check AC-1 실패: .version가 "1.2.0"입니다(기대 "2.0.0")']);
-		const noField = await judge("file pkg/a.json json:.missing=1", body);
-		expect(noField.problems).toEqual(["check AC-1 실패: .missing 필드가 없습니다"]);
-		const notJson = await judge("file pkg/a.json json:.version=1", "not json");
-		expect(notJson.problems).toEqual(["check AC-1 실패: JSON이 아닙니다: pkg/a.json"]);
-		const missing = await judge("file pkg/a.json", undefined);
-		expect(missing.problems).toEqual(["check AC-1 실패: 파일이 없습니다: pkg/a.json"]);
+		test("a matching sha256 and JSON field pass", async () => {
+			const pass = await judge(`file pkg/a.json sha256=${sha} json:.nested.list.1.ok=true`, body);
+			expect(pass).toMatchObject({ reached: true, checks: [{ id: "AC-1", ok: true }] });
+			expect((await judge('file pkg/a.json json:.version="1.2.0"', body)).reached).toBe(true);
+		});
+
+		test("a wrong sha256 fails the check", async () => {
+			const wrongSha = await judge(`file pkg/a.json sha256=${"0".repeat(64)}`, body);
+			expect(wrongSha.reached).toBe(false);
+			expect(wrongSha.problems).toEqual([expect.stringMatching(/^check AC-1 실패: sha256 /)]);
+		});
+
+		test.each([
+			[
+				"a wrong JSON field value",
+				'file pkg/a.json json:.version="2.0.0"',
+				body,
+				'.version가 "1.2.0"입니다(기대 "2.0.0")',
+			],
+			["a missing JSON field", "file pkg/a.json json:.missing=1", body, ".missing 필드가 없습니다"],
+			["a file that is not JSON", "file pkg/a.json json:.version=1", "not json", "JSON이 아닙니다: pkg/a.json"],
+			["a missing file", "file pkg/a.json", undefined, "파일이 없습니다: pkg/a.json"],
+		])("%s fails the check", async (_name, signal, content, detail) => {
+			expect((await judge(signal, content)).problems).toEqual([`check AC-1 실패: ${detail}`]);
+		});
 	});
 
 	test("AC-8: the Outcome card says check n/n passed and carries none of the command output", async () => {
 		const t = task([`bun test가 통과한다 ${BUN_TEST}`, 'README [check: file README.md; command ["true"]]']);
 		const files = { ...t.files, [`${t.row.worktree}/README.md`]: "# readme\n" };
 		const host = fakeHost(files, { run: () => ({ code: 0, output: "OUTPUT-MARKER 12 pass\n 0 fail\n" }) });
-		const { sweeper, transport } = sweeperFor(t, host);
-		const result = await sweeper.check(t.row);
+		const { result, transport } = await sweepOnce(t, host);
 		expect(result.status).toBe("review");
 		const card = reachedCard(transport);
 		expect(card).toContain("check 3/3 통과");
@@ -941,8 +947,7 @@ describe("diff integrity of the task branch", () => {
 	test("AC-1: an it.skip( added to a .test.ts holds the sweep short of the outcome; the commit removing it reaches", async () => {
 		await withGitTask({}, async (g) => {
 			g.commit("test/rotate.test.ts", 'it.skip("rotates", () => {});\n', "test: rotate (skipped)");
-			const { sweeper, transport } = sweeperFor(g, g);
-			const held = await sweeper.check(g.row);
+			const { sweeper, transport, result: held } = await sweepOnce(g, g);
 			expect(held.status).toBe("working");
 			expect(held.judgement?.reached).toBe(false);
 			expect(held.judgement?.problems).toContainEqual(
@@ -959,8 +964,7 @@ describe("diff integrity of the task branch", () => {
 
 	test("AC-2: TODO markers and stub bodies hold the outcome too, one problem line per refusal", async () => {
 		const t = task(["하나"]);
-		const judged = await evaluateTask(t.row, diffHost(t.files, STUB_DIFF).ops, cache());
-		expect(judged.ok && judged.judgement).toMatchObject({
+		expect(await judgeOn(t.row, diffHost(t.files, STUB_DIFF))).toMatchObject({
 			reached: false,
 			integrityWarnings: [],
 			problems: [
@@ -979,8 +983,7 @@ describe("diff integrity of the task branch", () => {
 			"@@ -1 +1,2 @@",
 			'+{"claimed": true}',
 		].join("\n");
-		const { sweeper } = sweeperFor(t, diffHost(t.files, diff));
-		const result = await sweeper.check(t.row);
+		const { result } = await sweepOnce(t, diffHost(t.files, diff));
 		expect(result.status).toBe("working");
 		expect(result.judgement).toMatchObject({ reached: false, integrityWarnings: [] });
 		expect(result.judgement?.problems).toContainEqual(
@@ -1004,15 +1007,13 @@ describe("diff integrity of the task branch", () => {
 			"@@ -3 +2,0 @@",
 			'-\tif (size < 0) throw new Error("refuse negative size");',
 		].join("\n");
-		const { sweeper, transport } = sweeperFor(t, diffHost(files, diff));
-		const result = await sweeper.check(t.row);
+		const { result, transport } = await sweepOnce(t, diffHost(files, diff));
 		expect(result.status).toBe("review");
 		const warnings = [
 			'무결성 guard_deletion_without_adversarial_regression: src/rotate.ts: if (size < 0) throw new Error("refuse negative size");',
 		];
 		expect(result.judgement).toMatchObject({ reached: true, problems: [], integrityWarnings: warnings });
-		const card = reachedCard(transport);
-		const lines = card.split("\n");
+		const lines = reachedCard(transport).split("\n");
 		const head = lines.indexOf("**⚠️ 무결성 경고**");
 		// Right after the summary line, one bullet per warning.
 		expect(lines[head - 1]).toBe("• 회전을 고쳤고 모두 통과했습니다.");
@@ -1021,13 +1022,12 @@ describe("diff integrity of the task branch", () => {
 
 	test("AC-2: an undeclared feature removal only warns; the outcome is still reached", async () => {
 		const t = task(["하나"]);
-		const { sweeper } = sweeperFor(t, diffHost(t.files, ROTATE_REMOVAL));
-		const result = await sweeper.check(t.row);
+		const { result } = await sweepOnce(t, diffHost(t.files, ROTATE_REMOVAL));
 		expect(result.status).toBe("review");
 		expect(result.judgement).toMatchObject({
 			reached: true,
 			problems: [],
-			integrityWarnings: ["무결성 undeclared_feature_removal: src/rotate.ts: export function rotate() {"],
+			integrityWarnings: [UNDECLARED_REMOVAL],
 		});
 	});
 
@@ -1040,26 +1040,22 @@ describe("diff integrity of the task branch", () => {
 				t.files[`${dir}/context.md`] = "# 컨텍스트\n## 배경\n스펙 doc/plans/spin.md\n";
 				t.files[`${t.row.worktree}/doc/plans/spin.md`] = docs.plan;
 			}
-			const { sweeper } = sweeperFor(t, diffHost(t.files, ROTATE_REMOVAL));
-			return (await sweeper.check(t.row)).judgement?.integrityWarnings;
+			return (await sweepOnce(t, diffHost(t.files, ROTATE_REMOVAL))).result.judgement?.integrityWarnings;
 		};
 		expect(await judge({ outcome: "## 지운 export\n- rotate\n" })).toEqual([]);
 		expect(await judge({ plan: "- `rotate` 삭제\n" })).toEqual([]);
 		// The plan is named but does not name the export: still a warning.
-		expect(await judge({ plan: "- 회전 정리\n" })).toEqual([
-			"무결성 undeclared_feature_removal: src/rotate.ts: export function rotate() {",
-		]);
+		expect(await judge({ plan: "- 회전 정리\n" })).toEqual([UNDECLARED_REMOVAL]);
 	});
 
 	test("AC-2: a clean diff leaves the judgement and the card exactly as without the integrity read", async () => {
 		const t = task(["하나"]);
 		const host = diffHost(t.files, CLEAN_DIFF);
-		const withDiff = await evaluateTask(t.row, host.ops, cache());
+		const withDiff = await judgeOn(t.row, host);
 		expect(host.diffs.count).toBe(1);
 		const without = await checkTask(docsInput(t));
-		expect(withDiff.ok && withDiff.judgement).toEqual(without);
-		const { sweeper, transport } = sweeperFor(t, host);
-		await sweeper.check(t.row);
+		expect(withDiff).toEqual(without);
+		const { transport } = await sweepOnce(t, host);
 		const card = reachedCard(transport);
 		expect(card).toBe(
 			mrkdwnToDiscord(buildReachedCard(t.row, without, OWNER).text.replace(`{{mention:${OWNER}}}`, `<@${OWNER}>`)),
@@ -1077,8 +1073,10 @@ describe("diff integrity of the task branch", () => {
 			"-export const approve = 1;",
 			"+export const approve = 2;",
 		].join("\n");
-		const withDiff = await evaluateTask(t.row, diffHost(t.files, diff).ops, cache());
-		expect(withDiff.ok && withDiff.judgement.pathRisk).toEqual({ floor: "L3", hits: ["src/safety/approval.ts"] });
+		expect((await judgeOn(t.row, diffHost(t.files, diff))).pathRisk).toEqual({
+			floor: "L3",
+			hits: ["src/safety/approval.ts"],
+		});
 	});
 
 	test("AC-3: the diff starts at the base sha — a TODO main committed before it is not judged", async () => {
@@ -1090,8 +1088,7 @@ describe("diff integrity of the task branch", () => {
 			expect(text).toContain("+export const rotate");
 			expect(text).not.toContain("TODO from main");
 			expect(text).not.toContain("docs/tasks/");
-			const judged = await evaluateTask(g.row, g.ops, cache());
-			expect(judged.ok && judged.judgement).toMatchObject({ reached: true, problems: [] });
+			expect(await judgeOn(g.row, g.ops)).toMatchObject({ reached: true, problems: [] });
 		});
 	});
 
@@ -1122,11 +1119,11 @@ describe("diff integrity of the task branch", () => {
 
 	test("AC-3: no base sha or a failing git defers the integrity check and holds the outcome", async () => {
 		await withGitTask({}, async (g) => {
-			const noBase = await evaluateTask({ ...g.row, baseSha: null }, g.ops, cache());
-			expect(noBase.ok && noBase.judgement).toMatchObject({
+			const deferred = (reason: string) => ({
 				reached: false,
-				problems: ["diff를 읽지 못해 무결성 검사를 미룹니다: no_base"],
+				problems: [`diff를 읽지 못해 무결성 검사를 미룹니다: ${reason}`],
 			});
+			expect(await judgeOn({ ...g.row, baseSha: null }, g.ops)).toMatchObject(deferred("no_base"));
 
 			const failing = createTaskHostOps({
 				run: async () => ({ code: 128, stdout: "fatal: bad revision", timedOut: false }),
@@ -1135,11 +1132,7 @@ describe("diff integrity of the task branch", () => {
 				ok: false,
 				error: "git diff failed: fatal: bad revision",
 			});
-			const failed = await evaluateTask(g.row, failing, cache());
-			expect(failed.ok && failed.judgement).toMatchObject({
-				reached: false,
-				problems: ["diff를 읽지 못해 무결성 검사를 미룹니다: git diff failed: fatal: bad revision"],
-			});
+			expect(await judgeOn(g.row, failing)).toMatchObject(deferred("git diff failed: fatal: bad revision"));
 		});
 	});
 
@@ -1170,13 +1163,9 @@ describe("diff integrity of the task branch", () => {
 			};
 			const ops = createTaskHostOps({ sshTarget: "wsl", recordsRepo, run });
 
-			const undeclared = await evaluateTask(t.row, ops, cache());
-			expect(undeclared.ok && undeclared.judgement.integrityWarnings).toEqual([
-				"무결성 undeclared_feature_removal: src/rotate.ts: export function rotate() {",
-			]);
+			expect((await judgeOn(t.row, ops)).integrityWarnings).toEqual([UNDECLARED_REMOVAL]);
 			writeFileSync(join(recordsRepo, "doc/plans/spin.md"), "- `rotate` 삭제\n");
-			const declared = await evaluateTask(t.row, ops, cache());
-			expect(declared.ok && declared.judgement).toMatchObject({ reached: true, integrityWarnings: [] });
+			expect(await judgeOn(t.row, ops)).toMatchObject({ reached: true, integrityWarnings: [] });
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -1196,8 +1185,7 @@ describe("diff integrity of the task branch", () => {
 			const judged = await evaluateTask(g.row, counted);
 			expect(judged.ok && judged.judgement).toMatchObject({ reached: true, integrityWarnings: [] });
 			expect(reads).toBe(0);
-			const swept = await evaluateTask(g.row, counted, cache());
-			expect(swept.ok && swept.judgement.reached).toBe(false);
+			expect((await judgeOn(g.row, counted)).reached).toBe(false);
 			expect(reads).toBe(1);
 		});
 	});

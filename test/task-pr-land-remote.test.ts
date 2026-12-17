@@ -1,13 +1,7 @@
+// biome-ignore-all format: compact test file
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from "bun:test";
 import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
+	chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -44,8 +38,7 @@ import { useTempDirs } from "./helpers/tracked-temp-dir";
  * health check, by what the script does; they never reach a shell. `undefined`: not a worker call.
  */
 function workerCall(
-	words: string[],
-	stdin: string | undefined,
+	words: string[], stdin: string | undefined,
 ): { kind: string; stdin: string | undefined; result: RunProcessResult } | undefined {
 	if (words[0] !== "bash" || words[1] !== "-lc") return undefined;
 	const script = words[2] ?? "";
@@ -73,68 +66,49 @@ describe("task-pr-land-remote", () => {
 	// a second clone with the task's worktree), a local bare repository as GitHub's copy, a fake `gh` and an ssh that runs the
 	// remote command line in a local shell. Nothing here reaches a network.
 
-	const HOST = "h1";
-	const SSH_TARGET = "fakehost";
+	const HOST = "h1"; const SSH_TARGET = "fakehost";
 	const SSH_HEAD = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", SSH_TARGET];
 	const unquote = (word: string): string => (word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word);
 	/** Remote verbs that change a worktree or its repository: the core never runs them on a host before the merge. */
 	const WRITES = ["merge", "rebase", "commit", "checkout", "reset", "add", "push", "cherry-pick", "stash", "worktree"];
 
 	interface RemoteCall {
-		words: string[];
-		code: number | null;
-		stdout: string;
+		words: string[]; code: number | null; stdout: string;
 	}
 
 	type LandEntry = LaneLandRepoConfig;
 	type Judge = (row: TaskRow, options?: { integrityBase?: string }) => Promise<TaskEvaluation>;
 
 	class RemoteWorld {
-		readonly home: TestHome;
-		readonly transport = new WaitingDiscordTransport();
-		readonly fake: FakeGh;
+		readonly home: TestHome; readonly transport = new WaitingDiscordTransport(); readonly fake: FakeGh;
 		/** Remote command lines the fake ssh ran (the ssh-omp worker calls apart), with their answers. */
 		readonly remote: RemoteCall[] = [];
 		/** The ssh-omp worker calls: the ssh head and the text sent on stdin (the prompt of a `prompt`/`start`). */
 		readonly workers: { kind: string; ssh: string[]; stdin: string | undefined }[] = [];
 		/** `ssh:`, `git:` and `judge` in the order they happened. */
-		readonly events: string[] = [];
-		readonly addresses: [string, string][] = [];
-		readonly crashes: PrLandCrashPoint[] = [];
-		readonly gitCalls: string[][] = [];
+		readonly events: string[] = []; readonly addresses: [string, string][] = [];
+		readonly crashes: PrLandCrashPoint[] = []; readonly gitCalls: string[][] = [];
 		readonly leakInputs: Parameters<typeof checkLeaks>[0][] = [];
 		readonly judgeCalls: { row: TaskRow; options: { integrityBase?: string } | undefined }[] = [];
 		/** The judgement of the re-judge; `undefined` = the real one (the documents read over ssh). */
 		judge: Judge | undefined = async () => passed();
 		/** A hook run at each crash point, besides recording it (a test's way to break the world mid-landing). */
-		onCrash: ((point: PrLandCrashPoint) => void) | undefined;
-		daemon!: Daemon;
-		readonly clock = { now: () => this.#base + this.#offset };
-		readonly #sessions = new FakeSessionStore();
-		readonly #base = Date.now();
-		readonly #path = process.env.PATH;
-		readonly #env: Record<string, string>;
+		onCrash: ((point: PrLandCrashPoint) => void) | undefined; daemon!: Daemon;
+		readonly clock = { now: () => this.#base + this.#offset }; readonly #sessions = new FakeSessionStore();
+		readonly #base = Date.now(); readonly #path = process.env.PATH; readonly #env: Record<string, string>;
 		#offset = 0;
 
 		private constructor(
-			readonly root: string,
-			readonly repo: string,
-			readonly bare: string,
-			readonly hostRepo: string,
+			readonly root: string, readonly repo: string, readonly bare: string, readonly hostRepo: string,
 			readonly records: string,
 		) {
-			this.home = makeHome("jabbu-task-pr-remote-home-");
-			this.fake = new FakeGh({ slug: SLUG, bare });
+			this.home = makeHome("jabbu-task-pr-remote-home-"); this.fake = new FakeGh({ slug: SLUG, bare });
 			this.transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 			this.transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
-			const gitconfig = join(root, "gitconfig");
-			writeFileSync(gitconfig, "[init]\n\tdefaultBranch = main\n");
+			const gitconfig = join(root, "gitconfig"); writeFileSync(gitconfig, "[init]\n\tdefaultBranch = main\n");
 			this.#env = {
-				PATH: join(root, "bin") + (this.#path === undefined ? "" : `:${this.#path}`),
-				HOME: root,
-				GIT_CONFIG_GLOBAL: gitconfig,
-				GIT_CONFIG_NOSYSTEM: "1",
-				LC_ALL: "C.UTF-8",
+				PATH: join(root, "bin") + (this.#path === undefined ? "" : `:${this.#path}`), HOME: root,
+				GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C.UTF-8",
 			};
 		}
 
@@ -143,20 +117,16 @@ describe("task-pr-land-remote", () => {
 			const root = realpathSync(tempDir("jabbu-task-pr-remote-"));
 			const { bare, repo, records } = initRepoOf(root);
 			// The host's own clone of the repository: the task's worktree and branch live here.
-			git(root, "clone", "-q", bare, "hostrepo");
-			const hostRepo = join(root, "hostrepo");
+			git(root, "clone", "-q", bare, "hostrepo"); const hostRepo = join(root, "hostrepo");
 			// The sweep's own reads of a remote task (`taskHostOf`) run the real `ssh` from PATH: this one logs the call and runs the command line locally.
-			mkdirSync(join(root, "bin"));
-			const guard = join(root, "bin", "ssh");
+			mkdirSync(join(root, "bin")); const guard = join(root, "bin", "ssh");
 			writeFileSync(
 				guard,
 				`#!/bin/sh\necho "$@" >> ${join(root, "path-ssh.log")}\nwhile [ "$1" != "--" ]; do shift; done\nshift 2\nexec sh -c "$*"\n`,
 			);
-			chmodSync(guard, 0o755);
-			const world = new RemoteWorld(root, repo, bare, hostRepo, records);
+			chmodSync(guard, 0o755); const world = new RemoteWorld(root, repo, bare, hostRepo, records);
 			process.env.PATH = world.#env.PATH ?? "";
-			await world.#boot(entry?.(hostRepo) ?? { mode: "pr", remotes: { [HOST]: hostRepo } });
-			return world;
+			await world.#boot(entry?.(hostRepo) ?? { mode: "pr", remotes: { [HOST]: hostRepo } }); return world;
 		}
 
 		/** The fake ssh: the remote words run in a local shell (as ssh's remote shell would); the ssh-omp worker calls are answered by `workerCall`. */
@@ -164,8 +134,7 @@ describe("task-pr-land-remote", () => {
 			return async (cmd, opts) => {
 				if (cmd[0] !== "ssh") return { code: 0, stdout: "{}", timedOut: false };
 				expect(cmd.slice(0, 7)).toEqual(SSH_HEAD);
-				const words = cmd.slice(7).map(unquote);
-				const worker = workerCall(words, opts?.stdin);
+				const words = cmd.slice(7).map(unquote); const worker = workerCall(words, opts?.stdin);
 				if (worker !== undefined) {
 					this.workers.push({ kind: worker.kind, ssh: cmd.slice(0, 7), stdin: worker.stdin });
 					return worker.result;
@@ -182,39 +151,30 @@ describe("task-pr-land-remote", () => {
 
 		async #boot(entry: LandEntry): Promise<void> {
 			const gitSeam: GitRunner = async (args) => {
-				this.gitCalls.push(args);
-				return defaultGit(args);
+				this.gitCalls.push(args); return defaultGit(args);
 			};
 			const tools: PrTools = {
 				...this.fake.tools,
 				git: (argv, opts) => {
-					this.events.push(`git:${argv.join(" ")}`);
-					return this.fake.tools.git(argv, opts);
+					this.events.push(`git:${argv.join(" ")}`); return this.fake.tools.git(argv, opts);
 				},
 			};
-			const gitleaks = join(this.root, "gitleaks");
-			writeFileSync(gitleaks, "#!/bin/sh\nexit 0\n");
+			const gitleaks = join(this.root, "gitleaks"); writeFileSync(gitleaks, "#!/bin/sh\nexit 0\n");
 			chmodSync(gitleaks, 0o755);
 			this.daemon = testDaemon({
 				config: {
-					...this.home.config,
-					recordsRepo: this.records,
+					...this.home.config, recordsRepo: this.records,
 					dispatchHosts: { [HOST]: { ssh: SSH_TARGET, workDir: this.root } },
 					lanes: { land: { [this.repo]: entry } },
-				},
-				channels: [discordBinding(this.transport)],
-				log: createLogger({ sink: () => {}, clock: this.clock, redact }),
-				clock: this.clock,
-				taskSweepMs: 0,
+				}, channels: [discordBinding(this.transport)],
+				log: createLogger({ sink: () => {}, clock: this.clock, redact }), clock: this.clock, taskSweepMs: 0,
 				hostRun: this.#hostRun(),
 				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: this.#sessions }),
 				taskLand: (row, deps) =>
 					landTask(row, {
-						...deps,
-						git: gitSeam,
+						...deps, git: gitSeam,
 						judge: (task, options) => {
-							this.events.push("judge");
-							this.judgeCalls.push({ row: task, options });
+							this.events.push("judge"); this.judgeCalls.push({ row: task, options });
 							return this.judge === undefined ? deps.judge(task, options) : this.judge(task, options);
 						},
 					}),
@@ -224,17 +184,13 @@ describe("task-pr-land-remote", () => {
 						git: gitSeam,
 						// The host's repository is a local path here.
 						address: (ssh, repo) => {
-							this.addresses.push([ssh, repo]);
-							return repo;
-						},
-						gitleaks,
+							this.addresses.push([ssh, repo]); return repo;
+						}, gitleaks,
 						checkLeaks: (input) => {
-							this.leakInputs.push(input);
-							return checkLeaks(input);
+							this.leakInputs.push(input); return checkLeaks(input);
 						},
 						crash: (point) => {
-							this.crashes.push(point);
-							this.onCrash?.(point);
+							this.crashes.push(point); this.onCrash?.(point);
 						},
 					},
 				},
@@ -250,22 +206,16 @@ describe("task-pr-land-remote", () => {
 		seed(options: { commits?: (worktree: string) => void; acceptance?: string[]; status?: "working" | "review" } = {}) {
 			const tasks = this.daemon.store.tasks;
 			const registered = tasks.register({
-				title: "로그 회전",
-				risk: "L2",
-				originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
-				threadRef: `${CHANNEL}:${THREAD}`,
-				host: HOST,
-				repo: this.hostRepo,
-				acceptance: acceptanceItems(options.acceptance ?? ["하나", "둘"]),
-				recordsRoot: this.records,
+				title: "로그 회전", risk: "L2", originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
+				threadRef: `${CHANNEL}:${THREAD}`, host: HOST, repo: this.hostRepo,
+				acceptance: acceptanceItems(options.acceptance ?? ["하나", "둘"]), recordsRoot: this.records,
 				runtime: "ssh-omp",
 			});
 			const { worktree, branch, taskId } = registered;
 			git(this.hostRepo, "worktree", "add", "-q", "-b", branch, worktree, "main");
 			tasks.setBaseSha(taskId, git(worktree, "rev-parse", "HEAD"));
 			if (options.commits === undefined) this.commit(worktree, ["a.txt"]);
-			else options.commits(worktree);
-			mkdirSync(docsDirOf(registered), { recursive: true });
+			else options.commits(worktree); mkdirSync(docsDirOf(registered), { recursive: true });
 			if ((options.status ?? "review") === "review") tasks.transition(taskId, "review", "bot");
 			return { row: tasks.require(taskId), sha: git(worktree, "rev-parse", "HEAD") };
 		}
@@ -282,8 +232,7 @@ describe("task-pr-land-remote", () => {
 		/** The worker's next move: a new commit on the same branch and the task reaches review again. */
 		workerFixes(row: TaskRow, file: string): string {
 			const sha = this.commit(row.worktree, [file]);
-			this.daemon.store.tasks.transition(row.taskId, "review", "bot");
-			return sha;
+			this.daemon.store.tasks.transition(row.taskId, "review", "bot"); return sha;
 		}
 
 		row(taskId: string): TaskRow {
@@ -295,8 +244,7 @@ describe("task-pr-land-remote", () => {
 		}
 
 		async poll(ms = 60_001): Promise<void> {
-			this.advance(ms);
-			await this.daemon.sweepTasks();
+			this.advance(ms); await this.daemon.sweepTasks();
 		}
 
 		/** `머지해` inbound rows (a handed-off merge turn). */
@@ -328,9 +276,7 @@ describe("task-pr-land-remote", () => {
 
 		async close(): Promise<void> {
 			if (this.#path === undefined) delete process.env.PATH;
-			else process.env.PATH = this.#path;
-			await this.daemon.stop();
-			this.home.remove();
+			else process.env.PATH = this.#path; await this.daemon.stop(); this.home.remove();
 			for (const entry of this.fake.bodyDirs) rmSync(entry, { recursive: true, force: true });
 			rmSync(this.root, { recursive: true, force: true });
 		}
@@ -343,9 +289,7 @@ describe("task-pr-land-remote", () => {
 	});
 
 	async function start(entry?: (hostRepo: string) => LandEntry): Promise<RemoteWorld> {
-		const world = await RemoteWorld.start(entry);
-		worlds.push(world);
-		return world;
+		const world = await RemoteWorld.start(entry); worlds.push(world); return world;
 	}
 
 	const pushes = (w: RemoteWorld) => w.fake.callsOf("git", "push");
@@ -370,19 +314,11 @@ describe("task-pr-land-remote", () => {
 	/** The three documents of a finished task whose one acceptance item is proven by commit `sha`. */
 	function writeDocs(w: RemoteWorld, row: TaskRow, sha: string): void {
 		const meta = {
-			taskId: row.taskId,
-			hostLabel: HOST,
-			repo: row.repo,
-			worktree: row.worktree,
-			branch: row.branch,
-			agent: row.agent,
-			threadLink: "x",
-			registeredAt: w.clock.now(),
-			timezone: "Asia/Seoul",
+			taskId: row.taskId, hostLabel: HOST, repo: row.repo, worktree: row.worktree, branch: row.branch,
+			agent: row.agent, threadLink: "x", registeredAt: w.clock.now(), timezone: "Asia/Seoul",
 		};
 		const spec = renderSpec(
-			meta,
-			{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: row.repo },
+			meta, { title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: row.repo },
 			row.acceptance,
 		).replaceAll("- [ ] AC-", "- [x] AC-");
 		writeFileSync(join(row.docsDir, "spec.md"), spec);
@@ -395,8 +331,7 @@ describe("task-pr-land-remote", () => {
 
 	describe("원격 AC-11: handoff 대신 원격 PR 착지", () => {
 		test("원격 AC-11(b): remotes[host]가 row.repo와 맞고 mode가 pr이면 fetch → PR을 시작하고 '머지해' 인바운드는 0이다", async () => {
-			const w = await start();
-			const { row } = w.seed();
+			const w = await start(); const { row } = w.seed();
 			expect(await w.daemon.autoLand(row)).toMatchObject({ state: "pr-open" });
 			expect(branchFetches(w)).toHaveLength(1);
 			expect(w.fake.callsOf("gh", "pr", "create")).toHaveLength(1);
@@ -408,8 +343,7 @@ describe("task-pr-land-remote", () => {
 
 		test("원격 AC-11(c): mode가 ff인 매핑이면 '원격 호스트' handoff 없이 로컬 클론에서 ff 머지·push하고 원격 worktree를 정리한다(AC-2)", async () => {
 			const w = await start((hostRepo) => ({ mode: "ff", remotes: { [HOST]: hostRepo } }));
-			const { row, sha } = w.seed({ acceptance: ["하나"] });
-			writeDocs(w, row, sha);
+			const { row, sha } = w.seed({ acceptance: ["하나"] }); writeDocs(w, row, sha);
 			expect(await w.daemon.autoLand(row)).toMatchObject({ state: "landed", baseBranch: "main", sha });
 			expect(git(w.repo, "rev-parse", "main")).toBe(sha);
 			expect(git(w.bare, "rev-parse", "main")).toBe(sha);
@@ -425,9 +359,7 @@ describe("task-pr-land-remote", () => {
 		];
 		for (const [name, entry] of cases) {
 			test(`원격 AC-11(a): ${name}이면 handoff이고 원격 호스트 사유이며 fetch·push·gh는 0회다`, async () => {
-				const w = await start(entry);
-				const { row } = w.seed();
-				const outcome = await w.daemon.autoLand(row);
+				const w = await start(entry); const { row } = w.seed(); const outcome = await w.daemon.autoLand(row);
 				expect(outcome).toMatchObject({ state: "handoff", reason: expect.stringContaining(`원격 호스트(${HOST})`) });
 				expect(branchFetches(w)).toHaveLength(0);
 				expect(w.fake.callsOf("git", "fetch")).toHaveLength(0);
@@ -443,17 +375,13 @@ describe("task-pr-land-remote", () => {
 
 	describe("원격 fetch: 임시 ref로 가져와 재판정하고 그 sha로 PR을 연다", () => {
 		test("원격 fetch: headOf(깨끗함) → `fetch -- <주소> +refs/heads/<branch>:refs/jabbu/task/<id>` → 원격 재판정 → headOf 재확인 순서로 돌고 로컬 저장소에 임시 ref가 생긴다", async () => {
-			const w = await start();
-			const { row, sha } = w.seed();
+			const w = await start(); const { row, sha } = w.seed();
 			expect(w.fake.callsOf("git", "fetch")).toHaveLength(0);
 			expect(await w.daemon.autoLand(row)).toMatchObject({ state: "pr-open" });
 			const fetches = branchFetches(w);
 			expect(fetches).toHaveLength(1);
 			expect(fetches[0]?.argv.slice(-4)).toEqual([
-				"fetch",
-				"--",
-				w.hostRepo,
-				`+refs/heads/${row.branch}:${tempRef(row)}`,
+				"fetch", "--", w.hostRepo, `+refs/heads/${row.branch}:${tempRef(row)}`,
 			]);
 			expect(fetches[0]?.argv).toContain(`core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=8`);
 			expect(w.addresses[0]).toEqual([SSH_TARGET, w.hostRepo]);
@@ -467,23 +395,18 @@ describe("task-pr-land-remote", () => {
 			// headOf reads HEAD and the tree in one `status --porcelain=v2 --branch` (or `rev-parse HEAD` then status).
 			const headOf = (e: string) =>
 				e.startsWith("ssh:git -C") && (e.endsWith(" rev-parse HEAD") || e.includes(" status --porcelain=v2 --branch "));
-			const headRead = at(headOf);
-			const status = at((e) => e.includes("status --porcelain"), headRead);
+			const headRead = at(headOf); const status = at((e) => e.includes("status --porcelain"), headRead);
 			const fetched = at(
-				(e) => e.startsWith("git:") && e.includes(`+refs/heads/${row.branch}:${tempRef(row)}`),
-				status,
+				(e) => e.startsWith("git:") && e.includes(`+refs/heads/${row.branch}:${tempRef(row)}`), status,
 			);
-			const judged = at((e) => e === "judge", fetched);
-			const reread = at(headOf, judged);
+			const judged = at((e) => e === "judge", fetched); const reread = at(headOf, judged);
 			const pushed = at((e) => e.startsWith("git:") && e.includes(" push "), reread);
 			expect(headRead).toBeLessThan(fetched);
 			expect(reread).toBeLessThan(pushed);
 		});
 
 		test("원격 fetch: 원격 재판정은 host=row.host로 돌고 integrityBase는 로컬 저장소의 merge-base, row.baseSha는 그대로다", async () => {
-			const w = await start();
-			const { row, sha } = w.seed();
-			const ahead = w.moveBaseAhead(["elsewhere.txt"]);
+			const w = await start(); const { row, sha } = w.seed(); const ahead = w.moveBaseAhead(["elsewhere.txt"]);
 			// The base moved on but the branch is not built on it: the gate sends the worker back, after the re-judgement.
 			expect(await w.daemon.autoLand(row)).toMatchObject({ state: "rework" });
 			expect(w.judgeCalls).toHaveLength(1);
@@ -497,8 +420,7 @@ describe("task-pr-land-remote", () => {
 		});
 
 		test("원격 fetch: origin에 직접 push(force·+refs 없음, 포크 0회)하고 로컬 task 브랜치 없이 PR이 임시 ref의 sha로 열린다", async () => {
-			const w = await start();
-			const { row, sha } = await open(w);
+			const w = await start(); const { row, sha } = await open(w);
 			expect(git(w.repo, "branch", "--list", row.branch)).toBe("");
 			expect(git(w.repo, "rev-parse", tempRef(row))).toBe(sha);
 			const pushed = pushes(w);
@@ -510,10 +432,7 @@ describe("task-pr-land-remote", () => {
 			expect(w.fake.callsOf("gh", "repo")).toHaveLength(0);
 			expect(w.fake.callsOf("gh", "pr", "create")).toHaveLength(1);
 			expect(w.record(row.taskId)).toMatchObject({
-				mode: "pr",
-				state: "active",
-				sha,
-				baseBranch: "main",
+				mode: "pr", state: "active", sha, baseBranch: "main",
 				prLand: { number: 1, step: "pr-created", pushedSha: sha },
 			});
 		});
@@ -533,13 +452,11 @@ describe("task-pr-land-remote", () => {
 			const w = await start();
 			const { row } = w.seed({
 				commits: (wt) => {
-					w.commit(wt, ["a.txt"]);
-					w.commit(wt, ["b.txt"]);
+					w.commit(wt, ["a.txt"]); w.commit(wt, ["b.txt"]);
 				},
 			});
 			// The worktree sits one commit behind its branch, clean: HEAD ≠ what the fetch brings.
-			git(row.worktree, "checkout", "-q", "--detach", "HEAD~1");
-			await expectStopped(w, row, "브랜치 끝이 아님");
+			git(row.worktree, "checkout", "-q", "--detach", "HEAD~1"); await expectStopped(w, row, "브랜치 끝이 아님");
 			expect(branchFetches(w)).toHaveLength(1);
 			expect(w.judgeCalls).toHaveLength(0);
 		});
@@ -548,18 +465,15 @@ describe("task-pr-land-remote", () => {
 			const w = await start();
 			const { row } = w.seed({
 				commits: (wt) => {
-					w.commit(wt, ["a.txt"]);
-					w.commit(wt, ["b.txt"]);
+					w.commit(wt, ["a.txt"]); w.commit(wt, ["b.txt"]);
 				},
 			});
-			git(row.worktree, "checkout", "-q", "--detach", "HEAD~1");
-			await expectStopped(w, row, "브랜치 끝이 아님");
+			git(row.worktree, "checkout", "-q", "--detach", "HEAD~1"); await expectStopped(w, row, "브랜치 끝이 아님");
 			expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
 		});
 
 		test("원격 fetch: 착지가 던지면(게이트 뒤 원격이 사라짐) 첫 오류에도 임시 ref가 지워진다", async () => {
-			const w = await start();
-			const { row } = w.seed();
+			const w = await start(); const { row } = w.seed();
 			// The gate passed and the fetch brought the branch in; the remote then disappears, so `ls-remote` in
 			// `pushBranch` throws and `#land`'s catch calls `#failed` with the first error (count 1 < 3).
 			w.onCrash = (point) => {
@@ -571,28 +485,22 @@ describe("task-pr-land-remote", () => {
 		});
 
 		test("원격 fetch: 재판정 중 원격 HEAD가 움직이면 push·gh 0회로 blocked", async () => {
-			const w = await start();
-			const { row } = w.seed();
+			const w = await start(); const { row } = w.seed();
 			w.judge = async () => {
-				w.commit(row.worktree, ["moved.txt"]);
-				return passed();
+				w.commit(row.worktree, ["moved.txt"]); return passed();
 			};
 			await expectStopped(w, row, "검증 뒤 브랜치가 움직임");
 			expect(w.judgeCalls).toHaveLength(1);
 		});
 
 		test("원격 fetch: 게이트가 반송으로 끝나면 임시 ref도 지워진다", async () => {
-			const w = await start();
-			const { row } = w.seed();
-			w.moveBaseAhead(["elsewhere.txt"]);
+			const w = await start(); const { row } = w.seed(); w.moveBaseAhead(["elsewhere.txt"]);
 			expect(await w.daemon.autoLand(row)).toMatchObject({ state: "rework" });
 			expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
 		});
 
 		test("원격 fetch: 원격 worktree가 dirty면 fetch 전에 blocked", async () => {
-			const w = await start();
-			const { row } = w.seed();
-			writeFileSync(join(row.worktree, "wip.txt"), "wip\n");
+			const w = await start(); const { row } = w.seed(); writeFileSync(join(row.worktree, "wip.txt"), "wip\n");
 			await expectStopped(w, row, "커밋 안 된 변경");
 			expect(w.fake.callsOf("git", "fetch")).toHaveLength(0);
 			expect(w.judgeCalls).toHaveLength(0);
@@ -602,16 +510,12 @@ describe("task-pr-land-remote", () => {
 	describe("원격 반송: CI 빨강·base 앞섬은 원격 워커로, 코어는 원격 worktree를 쓰지 않는다", () => {
 		/** Opens the PR and turns its CI red (`test` and `lint` fail). */
 		async function red(w: RemoteWorld) {
-			const seeded = await open(w);
-			const sha = w.record(seeded.row.taskId)?.sha ?? "";
-			w.fake.setCi(sha, "failure", ["test", "lint"]);
-			await w.poll();
-			return { ...seeded, sha };
+			const seeded = await open(w); const sha = w.record(seeded.row.taskId)?.sha ?? "";
+			w.fake.setCi(sha, "failure", ["test", "lint"]); await w.poll(); return { ...seeded, sha };
 		}
 
 		test("원격 반송: CI 빨강은 resumeTask(host=row.host)로 ssh-omp 워커 프롬프트가 되고, TASK는 working, '머지해'는 0회다", async () => {
-			const w = await start();
-			const { row } = await red(w);
+			const w = await start(); const { row } = await red(w);
 			expect(w.row(row.taskId).status).toBe("working");
 			expect(w.record(row.taskId)).toMatchObject({ mode: "pr", state: "rework", prLand: { number: 1, bounces: 1 } });
 			expect(w.record(row.taskId)?.prLand.step).toBeUndefined();
@@ -626,9 +530,7 @@ describe("task-pr-land-remote", () => {
 		});
 
 		test("원격 반송: base 앞섬도 같은 길로 워커에 반송되고 코어는 원격 worktree에 merge·rebase를 하지 않는다", async () => {
-			const w = await start();
-			const { row, sha } = w.seed();
-			w.moveBaseAhead(["elsewhere.txt"]);
+			const w = await start(); const { row, sha } = w.seed(); w.moveBaseAhead(["elsewhere.txt"]);
 			const outcome = await w.daemon.autoLand(row);
 			expect(outcome).toMatchObject({ state: "rework", reason: expect.stringContaining("앞서") });
 			const all = [...w.gitCalls, ...w.fake.calls.map((call) => call.argv), ...w.remoteWords()];
@@ -650,9 +552,7 @@ describe("task-pr-land-remote", () => {
 		});
 
 		test("원격 반송: 스위퍼는 rework 레코드를 폴링·재개하지 않는다", async () => {
-			const w = await start();
-			const { row } = await red(w);
-			const gh = ghCalls(w).length;
+			const w = await start(); const { row } = await red(w); const gh = ghCalls(w).length;
 			const sent = w.prompts().length;
 			for (let tick = 0; tick < 3; tick++) await w.poll();
 			expect(ghCalls(w)).toHaveLength(gh);
@@ -661,15 +561,11 @@ describe("task-pr-land-remote", () => {
 		});
 
 		test("원격 반송: 새 커밋으로 다시 도달하면 다시 fetch하고, pushedSha와 다르면 step을 비워 게이트부터 돌며 낡은 sha로 머지하지 않는다", async () => {
-			const w = await start();
-			const { row, sha: old } = await red(w);
-			const record = w.record(row.taskId);
+			const w = await start(); const { row, sha: old } = await red(w); const record = w.record(row.taskId);
 			if (record === null) throw new Error("no record");
 			w.daemon.store.tasks.setLand(row.taskId, { ...record, baseBranch: "stale-base" });
-			const fetched = branchFetches(w).length;
-			const checked = w.leakInputs.length;
-			const fresh = w.workerFixes(w.row(row.taskId), "b.txt");
-			w.crashes.length = 0;
+			const fetched = branchFetches(w).length; const checked = w.leakInputs.length;
+			const fresh = w.workerFixes(w.row(row.taskId), "b.txt"); w.crashes.length = 0;
 			expect(await w.daemon.autoLand(w.row(row.taskId))).toMatchObject({ state: "pr-open" });
 			expect(branchFetches(w)).toHaveLength(fetched + 1);
 			expect(git(w.repo, "rev-parse", tempRef(row))).toBe(fresh);
@@ -677,20 +573,15 @@ describe("task-pr-land-remote", () => {
 			expect(w.leakInputs).toHaveLength(checked + 1);
 			expect(w.leakInputs.at(-1)?.sha).toBe(fresh);
 			expect(w.record(row.taskId)).toMatchObject({
-				state: "active",
-				sha: fresh,
-				baseBranch: "main",
+				state: "active", sha: fresh, baseBranch: "main",
 				prLand: { number: 1, step: "pr-created", pushedSha: fresh },
 			});
 			expect(w.fake.callsOf("gh", "pr", "create")).toHaveLength(1);
 			expect(git(w.bare, "rev-parse", `refs/heads/${row.branch}`)).toBe(fresh);
 			// The old commit's green CI does not merge the new one.
-			w.fake.setCi(old, "success");
-			await w.poll();
+			w.fake.setCi(old, "success"); await w.poll();
 			expect(w.fake.callsOf("gh", "merge")).toHaveLength(0);
-			w.fake.setCi(fresh, "success");
-			await w.poll();
-			const merges = w.fake.callsOf("gh", "merge");
+			w.fake.setCi(fresh, "success"); await w.poll(); const merges = w.fake.callsOf("gh", "merge");
 			expect(merges).toHaveLength(1);
 			expect(merges[0]?.argv).toContain(fresh);
 			expect(merges[0]?.argv).not.toContain(old);
@@ -703,8 +594,7 @@ describe("task-pr-land-remote", () => {
 
 		/** The base branch's own commit (an unfinished-work marker line in a code file) and the task branch with it merged in by its remote worker. */
 		function mergedTask(w: RemoteWorld) {
-			const { row, sha } = w.seed({ acceptance: ["하나"] });
-			writeDocs(w, row, sha);
+			const { row, sha } = w.seed({ acceptance: ["하나"] }); writeDocs(w, row, sha);
 			const baseSide = w.moveBaseAhead([TODO_FILE], "// TODO base side\nexport const x = 1;\n");
 			git(w.hostRepo, "fetch", "-q", "origin", "main");
 			git(row.worktree, "merge", "-q", "--no-edit", "origin/main");
@@ -713,22 +603,16 @@ describe("task-pr-land-remote", () => {
 
 		const prConfig = (w: RemoteWorld) => ({
 			lanes: { land: { [w.repo]: { mode: "pr" as const, remotes: { [HOST]: w.hostRepo } } } },
-			recordsRepo: w.records,
-			dispatchHosts: { [HOST]: { ssh: SSH_TARGET } },
+			recordsRepo: w.records, dispatchHosts: { [HOST]: { ssh: SSH_TARGET } },
 		});
 		const env = (w: RemoteWorld) => ({
-			config: prConfig(w),
-			run: undefined,
-			tools: w.fake.tools,
-			git: defaultGit,
+			config: prConfig(w), run: undefined, tools: w.fake.tools, git: defaultGit,
 			address: (_ssh: string, repo: string) => repo,
 		});
 
 		test("원격 merge-base: 재판정의 branchDiff 기준은 merge-base sha이고 base 쪽 파일은 diff에 없으며 증거 해시는 not_on_branch가 아니다", async () => {
-			const w = await start();
-			const { row, feature, baseSide, tip } = mergedTask(w);
-			const original = row.baseSha;
-			w.judge = undefined;
+			const w = await start(); const { row, feature, baseSide, tip } = mergedTask(w);
+			const original = row.baseSha; w.judge = undefined;
 			expect(await w.daemon.autoLand(row)).toMatchObject({ state: "pr-open" });
 			expect(baseSide).toBe(git(w.repo, "merge-base", "refs/remotes/origin/main", tip));
 			expect(baseSide).not.toBe(original);
@@ -753,9 +637,7 @@ describe("task-pr-land-remote", () => {
 		});
 
 		test("원격 merge-base: merge가 없는 브랜치와 baseSha의 후손이 아닌 브랜치는 기준을 바꾸지 않는다", async () => {
-			const w = await start();
-			const { row } = w.seed();
-			w.moveBaseAhead([TODO_FILE]);
+			const w = await start(); const { row } = w.seed(); w.moveBaseAhead([TODO_FILE]);
 			expect(await remoteIntegrityBase(env(w), row)).toBeUndefined();
 			const merged = mergedTask(w);
 			expect(await remoteIntegrityBase(env(w), merged.row)).toBe(merged.baseSide);
@@ -765,15 +647,13 @@ describe("task-pr-land-remote", () => {
 		});
 
 		test("원격 merge-base: integrityBase 탐침은 임시 ref를 남기지 않는다", async () => {
-			const w = await start();
-			const merged = mergedTask(w);
+			const w = await start(); const merged = mergedTask(w);
 			expect(await remoteIntegrityBase(env(w), merged.row)).toBe(merged.baseSide);
 			expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
 		});
 
 		test("원격 merge-base: fetch는 됐는데 rev-parse가 실패해도 임시 ref를 남기지 않는다 (r70 F6)", async () => {
-			const w = await start();
-			const merged = mergedTask(w);
+			const w = await start(); const merged = mergedTask(w);
 			// The fetch lands the temp ref, then its rev-parse reads nothing back: the probe fails, and the ref
 			// it already wrote must still be dropped instead of pinning the fetched objects against gc.
 			const failingRevParse: GitRunner = async (args) =>
@@ -785,8 +665,7 @@ describe("task-pr-land-remote", () => {
 		});
 
 		test("원격 merge-base: problems가 남은 판정에서는 지연 함수를 부르지 않아 fetch가 0회이고, 없으면 한 번 부른다", async () => {
-			const w = await start();
-			const { row, feature, baseSide } = mergedTask(w);
+			const w = await start(); const { row, feature, baseSide } = mergedTask(w);
 			const ops = createTaskHostOps({
 				sshTarget: SSH_TARGET,
 				run: async (cmd) => {
@@ -796,17 +675,13 @@ describe("task-pr-land-remote", () => {
 					});
 					w.remote.push({ words, code: done.exitCode, stdout: done.stdout.toString() });
 					return {
-						code: done.exitCode,
-						stdout: done.stdout.toString(),
-						stderr: done.stderr.toString(),
-						timedOut: false,
+						code: done.exitCode, stdout: done.stdout.toString(), stderr: done.stderr.toString(), timedOut: false,
 					};
 				},
 			});
 			let lazyCalls = 0;
 			const lazy = async () => {
-				lazyCalls += 1;
-				return integrityBaseOf(prConfig(w), row, w.fake.tools, (_ssh, repo) => repo);
+				lazyCalls += 1; return integrityBaseOf(prConfig(w), row, w.fake.tools, (_ssh, repo) => repo);
 			};
 			writeFileSync(join(row.docsDir, "outcome.md"), "");
 			const failing = await evaluateTask(row, ops, memoryTaskChecks(), undefined, lazy);
@@ -831,11 +706,8 @@ describe("task-pr-land-remote-recovery", () => {
 	// The host is a second non-bare clone on this machine; "ssh" is a fake runner that runs the remote command line in a
 	// local shell, so every git command of the cleanup is real.
 
-	const SLUG = "acme/widgets";
-	const GITHUB_URL = `https://github.com/${SLUG}.git`;
-	const CHANNEL = "111111111111111111";
-	const THREAD = "222222222222222222";
-	const SSH_TARGET = "wsl-ssh";
+	const SLUG = "acme/widgets"; const GITHUB_URL = `https://github.com/${SLUG}.git`;
+	const CHANNEL = "111111111111111111"; const THREAD = "222222222222222222"; const SSH_TARGET = "wsl-ssh";
 	const HOST = "wsl";
 
 	/** The process death: a distinct error so a test can tell it from a real failure. */
@@ -857,23 +729,15 @@ describe("task-pr-land-remote-recovery", () => {
 
 	const has = (words: readonly string[], ...needle: string[]) => needle.every((word) => words.includes(word));
 
-	let scratch: string[];
-	let repos: string[];
-	let homes: TestHome[];
-	let daemons: Daemon[];
+	let scratch: string[]; let repos: string[]; let homes: TestHome[]; let daemons: Daemon[];
 	let savedPath: string | undefined;
 
 	beforeEach(() => {
-		scratch = [];
-		repos = [];
-		homes = [];
-		daemons = [];
+		scratch = []; repos = []; homes = []; daemons = [];
 		// A real `ssh` must never run in this file: the first one on PATH refuses.
-		const bin = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-no-ssh-")));
-		scratch.push(bin);
+		const bin = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-no-ssh-"))); scratch.push(bin);
 		writeFileSync(join(bin, "ssh"), "#!/bin/sh\necho 'ssh disabled in tests' >&2\nexit 255\n");
-		chmodSync(join(bin, "ssh"), 0o755);
-		savedPath = process.env.PATH;
+		chmodSync(join(bin, "ssh"), 0o755); savedPath = process.env.PATH;
 		process.env.PATH = `${bin}${delimiter}${savedPath ?? ""}`;
 	});
 
@@ -885,86 +749,59 @@ describe("task-pr-land-remote-recovery", () => {
 	});
 
 	function tempDir(prefix: string): string {
-		const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-		scratch.push(dir);
-		return dir;
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix))); scratch.push(dir); return dir;
 	}
 
-	const clockState = { skew: 0 };
-	const clock = { now: () => Date.now() + clockState.skew };
+	const clockState = { skew: 0 }; const clock = { now: () => Date.now() + clockState.skew };
 
 	interface World {
 		home: TestHome;
 		/** The bot's own clone (`lanes.land` key). */
 		local: string;
 		/** The host's repository (`remotes.wsl`, the task row's `repo`). */
-		remote: string;
-		bare: string;
-		fake: FakeGh;
-		taskId: string;
-		worktree: string;
-		branch: string;
-		agent: string;
+		remote: string; bare: string; fake: FakeGh; taskId: string; worktree: string; branch: string; agent: string;
 		sha: string;
 		/** Every observable step in the order it happened: local git ff/ref deletion, host commands, worker calls. */
-		events: string[];
-		deaths: string[];
+		events: string[]; deaths: string[];
 		/** The thread posts the bot made, as text. */
 		posts: () => string[];
 		/** Replies to a host command instead of running it (`undefined`: run it). */
 		sshReply: { value: ((words: string[]) => RunProcessResult | undefined) | undefined };
-		judged: { calls: number };
-		start: (death?: Death) => Promise<Daemon>;
+		judged: { calls: number }; start: (death?: Death) => Promise<Daemon>;
 	}
 
 	/** The bot's clone, the host's clone, one reached [TASK] on the host's repository, a fake GitHub (bare repository + fake `gh`). */
 	async function build(): Promise<World> {
-		clockState.skew = 0;
-		const home = makeHome("jabbu-remote-recovery-");
-		homes.push(home);
+		clockState.skew = 0; const home = makeHome("jabbu-remote-recovery-"); homes.push(home);
 		const root = tempDir("jabbu-remote-world-");
 		// The bare repository's name ends in `.git`: the core refuses an origin that may be a live checkout.
-		const bare = join(root, "origin.git");
-		mkdirSync(bare);
-		git(bare, "init", "-q", "--bare");
-		const local = makeRepo(repos, "jabbu-remote-local-");
-		git(local, "remote", "add", "origin", GITHUB_URL);
-		git(local, "config", `url.${bare}.insteadOf`, GITHUB_URL);
-		git(local, "push", "-q", "origin", "main");
-		git(root, "clone", "-q", bare, "remote");
-		const remote = join(root, "remote");
+		const bare = join(root, "origin.git"); mkdirSync(bare); git(bare, "init", "-q", "--bare");
+		const local = makeRepo(repos, "jabbu-remote-local-"); git(local, "remote", "add", "origin", GITHUB_URL);
+		git(local, "config", `url.${bare}.insteadOf`, GITHUB_URL); git(local, "push", "-q", "origin", "main");
+		git(root, "clone", "-q", bare, "remote"); const remote = join(root, "remote");
 		// The host's origin answers with the GitHub address (a `url.<bare>.insteadOf` would be expanded by `remote get-url`);
 		// the fake ssh applies that rewrite to the host's `fetch` only.
 		git(remote, "remote", "set-url", "origin", GITHUB_URL);
-		const records = makeRepo(repos, "jabbu-remote-records-");
-		mkdirSync(join(records, "release"));
+		const records = makeRepo(repos, "jabbu-remote-records-"); mkdirSync(join(records, "release"));
 		writeFileSync(join(records, "release", "denylist.txt"), "# none\nplanted-owner-marker-7310\n");
 		const gitleaks = join(tempDir("jabbu-remote-gitleaks-"), "gitleaks");
-		writeFileSync(gitleaks, "#!/bin/sh\nexit 0\n");
-		chmodSync(gitleaks, 0o755);
+		writeFileSync(gitleaks, "#!/bin/sh\nexit 0\n"); chmodSync(gitleaks, 0o755);
 
-		const fake = new FakeGh({ slug: SLUG, bare });
-		const sessions = new FakeSessionStore();
-		const events: string[] = [];
-		const deaths: string[] = [];
-		const judged = { calls: 0 };
-		const sshReply: World["sshReply"] = { value: undefined };
-		const transport = new WaitingDiscordTransport();
+		const fake = new FakeGh({ slug: SLUG, bare }); const sessions = new FakeSessionStore();
+		const events: string[] = []; const deaths: string[] = []; const judged = { calls: 0 };
+		const sshReply: World["sshReply"] = { value: undefined }; const transport = new WaitingDiscordTransport();
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
 
 		const config = {
-			...home.config,
-			recordsRepo: records,
-			dispatchHosts: { [HOST]: { ssh: SSH_TARGET, workDir: root } },
+			...home.config, recordsRepo: records, dispatchHosts: { [HOST]: { ssh: SSH_TARGET, workDir: root } },
 			lanes: { land: { [local]: { mode: "pr" as const, remotes: { [HOST]: remote } } } },
 		};
 
 		const start = async (death?: Death): Promise<Daemon> => {
 			const die = (label: string) => {
 				if (deaths.length > 0) return;
-				deaths.push(label);
-				throw new Died(label);
+				deaths.push(label); throw new Died(label);
 			};
 			const gitSeam: GitRunner = async (args) => {
 				if (args.includes("--ff-only") || has(args, "update-ref", "-d")) events.push(`git ${args.join(" ")}`);
@@ -973,44 +810,32 @@ describe("task-pr-land-remote-recovery", () => {
 			};
 			const hostRun: ProcessRunner = async (cmd, opts) => {
 				if (cmd[0] !== "ssh") return { code: 0, stdout: "{}", timedOut: false };
-				const words = cmd.slice(7).map(unquote);
-				const worker = workerCall(words, opts?.stdin);
+				const words = cmd.slice(7).map(unquote); const worker = workerCall(words, opts?.stdin);
 				if (worker !== undefined) {
-					events.push(`worker ${worker.kind}`);
-					return worker.result;
+					events.push(`worker ${worker.kind}`); return worker.result;
 				}
-				events.push(`ssh ${words.slice(0, -1).join(" ")}`);
-				const replied = sshReply.value?.(words);
+				events.push(`ssh ${words.slice(0, -1).join(" ")}`); const replied = sshReply.value?.(words);
 				if (replied !== undefined) return replied;
 				const env: Record<string, string> = { ...dispatchEnv(process.env), GIT_CONFIG_GLOBAL: "/dev/null" };
 				if (words.includes("fetch")) {
-					env.GIT_CONFIG_COUNT = "1";
-					env.GIT_CONFIG_KEY_0 = `url.${bare}.insteadOf`;
+					env.GIT_CONFIG_COUNT = "1"; env.GIT_CONFIG_KEY_0 = `url.${bare}.insteadOf`;
 					env.GIT_CONFIG_VALUE_0 = GITHUB_URL;
 				}
 				const child = Bun.spawn(["sh", "-c", cmd.slice(7).join(" ")], { stdout: "pipe", stderr: "pipe", env });
 				const [stdout, stderr, code] = await Promise.all([
-					new Response(child.stdout).text(),
-					new Response(child.stderr).text(),
-					child.exited,
+					new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
 				]);
 				if (death?.at === "ssh-after" && death.match(words)) die(death.label);
 				return { code, stdout, stderr, timedOut: false };
 			};
 			const daemon = testDaemon({
-				config,
-				channels: [discordBinding(transport)],
-				clock,
-				log: createLogger({ sink: () => undefined, clock, redact }),
-				taskSweepMs: 0,
-				gateSweepMs: 0,
-				hostRun,
+				config, channels: [discordBinding(transport)], clock,
+				log: createLogger({ sink: () => undefined, clock, redact }), taskSweepMs: 0, gateSweepMs: 0, hostRun,
 				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 				// The re-judgement is counted: a recovery must never run it.
 				taskLand: (row, deps) =>
 					landTask(row, {
-						...deps,
-						git: gitSeam,
+						...deps, git: gitSeam,
 						judge: async () => {
 							judged.calls += 1;
 							return {
@@ -1022,72 +847,44 @@ describe("task-pr-land-remote-recovery", () => {
 				prLand: {
 					tools: fake.tools,
 					seams: {
-						git: gitSeam,
-						address: (_ssh, repo) => repo,
-						checkLeaks,
-						gitleaks,
+						git: gitSeam, address: (_ssh, repo) => repo, checkLeaks, gitleaks,
 						crash: (point) => {
 							if (death?.at === "seam" && death.point === point) die(point);
 						},
 					},
 				},
 			});
-			daemons.push(daemon);
-			await daemon.start();
-			return daemon;
+			daemons.push(daemon); await daemon.start(); return daemon;
 		};
 
 		const first = await start();
 		const row = first.store.tasks.register({
-			title: "원격 로그 회전",
-			risk: "L2",
-			originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
-			threadRef: `${CHANNEL}:${THREAD}`,
-			host: HOST,
-			repo: remote,
-			acceptance: acceptanceItems(["하나", "둘"]),
+			title: "원격 로그 회전", risk: "L2", originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
+			threadRef: `${CHANNEL}:${THREAD}`, host: HOST, repo: remote, acceptance: acceptanceItems(["하나", "둘"]),
 			runtime: "ssh-omp",
 		});
 		// The worker's side: a worktree on the host with one commit on the task branch.
 		git(remote, "worktree", "add", "-q", "-b", row.branch, row.worktree, "main");
-		writeFileSync(join(row.worktree, "a.txt"), "a\n");
-		git(row.worktree, "add", "--", "a.txt");
-		git(row.worktree, "commit", "-q", "-m", "add a.txt");
-		const sha = git(row.worktree, "rev-parse", "HEAD");
+		writeFileSync(join(row.worktree, "a.txt"), "a\n"); git(row.worktree, "add", "--", "a.txt");
+		git(row.worktree, "commit", "-q", "-m", "add a.txt"); const sha = git(row.worktree, "rev-parse", "HEAD");
 		first.store.tasks.setBaseSha(row.taskId, git(remote, "rev-parse", "main"));
-		first.store.tasks.transition(row.taskId, "review", "bot");
-		fake.setCi(sha, "success");
-		scratch.push(row.worktree);
-		await first.stop();
-		daemons.splice(daemons.indexOf(first), 1);
+		first.store.tasks.transition(row.taskId, "review", "bot"); fake.setCi(sha, "success");
+		scratch.push(row.worktree); await first.stop(); daemons.splice(daemons.indexOf(first), 1);
 		return {
-			home,
-			local,
-			remote,
-			bare,
-			fake,
-			taskId: row.taskId,
-			worktree: row.worktree,
-			branch: row.branch,
-			agent: row.agent,
-			sha,
-			events,
-			deaths,
+			home, local, remote, bare, fake, taskId: row.taskId, worktree: row.worktree, branch: row.branch,
+			agent: row.agent, sha, events, deaths,
 			posts: () =>
 				transport.calls.flatMap((call) =>
 					call.method === "createMessage" ? [JSON.stringify(call.embeds ?? call.content ?? "")] : [],
 				),
-			sshReply,
-			judged,
-			start,
+			sshReply, judged, start,
 		};
 	}
 
 	/** Ticks the sweep with the clock past the poll interval each time, until `done` or the bound. */
 	async function sweepUntil(daemon: Daemon, done: () => boolean, max = 8): Promise<number> {
 		for (let ticks = 1; ticks <= max; ticks++) {
-			clockState.skew += PR_LAND_POLL_MS * 2;
-			await daemon.sweepTasks();
+			clockState.skew += PR_LAND_POLL_MS * 2; await daemon.sweepTasks();
 			if (done()) return ticks;
 		}
 		return max;
@@ -1115,10 +912,8 @@ describe("task-pr-land-remote-recovery", () => {
 
 	describe("AC-11e 원격 정리의 순서와 결과", () => {
 		test("원격 정리 순서: 로컬 base ff → 로컬 임시 ref 삭제 → 원격 worktree·branch 제거 → 원격 base ff → 워커 닫기, 끝은 done", async () => {
-			const w = await build();
-			const daemon = await w.start();
-			const baseBefore = git(w.bare, "rev-parse", "main");
-			await landToEnd(w, daemon);
+			const w = await build(); const daemon = await w.start();
+			const baseBefore = git(w.bare, "rev-parse", "main"); await landToEnd(w, daemon);
 
 			const order = [
 				indexOfEvent(w, /^git -C \S+ merge --ff-only origin\/main$/),
@@ -1127,8 +922,7 @@ describe("task-pr-land-remote-recovery", () => {
 				indexOfEvent(w, /^ssh git -C \S+ branch -D task\/T-/),
 				indexOfEvent(w, /^ssh git -C \S+ remote get-url origin$/),
 				indexOfEvent(w, /^ssh git -C \S+ fetch origin main$/),
-				indexOfEvent(w, /^ssh git -C \S+ merge --ff-only origin\/main$/),
-				indexOfEvent(w, /^worker close$/),
+				indexOfEvent(w, /^ssh git -C \S+ merge --ff-only origin\/main$/), indexOfEvent(w, /^worker close$/),
 			];
 			expect(order.every((index) => index >= 0)).toBe(true);
 			expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -1149,10 +943,8 @@ describe("task-pr-land-remote-recovery", () => {
 		});
 
 		test("원격 정리: 원격 base 체크아웃이 더러우면 merged-not-synced 메모만 남기고 base를 옮기지 않으며 머지·착지·done은 유지된다", async () => {
-			const w = await build();
-			const daemon = await w.start();
-			const remoteBefore = git(w.remote, "rev-parse", "main");
-			writeFileSync(join(w.remote, "wip.txt"), "wip\n");
+			const w = await build(); const daemon = await w.start();
+			const remoteBefore = git(w.remote, "rev-parse", "main"); writeFileSync(join(w.remote, "wip.txt"), "wip\n");
 			await landToEnd(w, daemon);
 
 			expect(daemon.store.tasks.require(w.taskId).status).toBe("done");
@@ -1171,11 +963,9 @@ describe("task-pr-land-remote-recovery", () => {
 		});
 
 		test("원격 정리: 원격 origin이 다른 저장소(다른 slug)면 fetch도 ff도 하지 않고 메모만 남기며 착지는 done", async () => {
-			const w = await build();
-			const daemon = await w.start();
+			const w = await build(); const daemon = await w.start();
 			git(w.remote, "remote", "set-url", "origin", "https://github.com/other/thing.git");
-			const remoteBefore = git(w.remote, "rev-parse", "main");
-			await landToEnd(w, daemon);
+			const remoteBefore = git(w.remote, "rev-parse", "main"); await landToEnd(w, daemon);
 
 			expect(daemon.store.tasks.require(w.taskId).status).toBe("done");
 			const shown = w.posts().join("\n");
@@ -1190,10 +980,8 @@ describe("task-pr-land-remote-recovery", () => {
 		});
 
 		test("원격 정리 실패: worktree가 잠겨 제거가 실패해도 cleanup 문구에만 남고 착지는 landed·done이며 base 갱신은 계속된다", async () => {
-			const w = await build();
-			const daemon = await w.start();
-			git(w.remote, "worktree", "lock", "--reason", "worker busy", w.worktree);
-			await landToEnd(w, daemon);
+			const w = await build(); const daemon = await w.start();
+			git(w.remote, "worktree", "lock", "--reason", "worker busy", w.worktree); await landToEnd(w, daemon);
 
 			expect(daemon.store.tasks.require(w.taskId).status).toBe("done");
 			const shown = w.posts().join("\n");
@@ -1209,14 +997,11 @@ describe("task-pr-land-remote-recovery", () => {
 		});
 
 		test("원격 정리 실패: 머지 뒤 ssh가 255(호스트 불가)여도 cleanup 문구에만 남고 착지는 done, 로컬 정리는 끝난다", async () => {
-			const w = await build();
-			const daemon = await w.start();
+			const w = await build(); const daemon = await w.start();
 			w.sshReply.value = () =>
 				w.fake.prs.some((pr) => pr.state === "MERGED")
 					? {
-							code: 255,
-							stdout: "",
-							stderr: "ssh: connect to host wsl-ssh port 22: Connection refused",
+							code: 255, stdout: "", stderr: "ssh: connect to host wsl-ssh port 22: Connection refused",
 							timedOut: false,
 						}
 					: undefined;
@@ -1259,8 +1044,7 @@ describe("task-pr-land-remote-recovery", () => {
 			{
 				moment: "원격 base ff 직후, done 전",
 				death: {
-					at: "ssh-after",
-					label: "after-remote-ff",
+					at: "ssh-after", label: "after-remote-ff",
 					match: (words) => has(words, "merge", "--ff-only", "origin/main"),
 				},
 			},
@@ -1268,15 +1052,13 @@ describe("task-pr-land-remote-recovery", () => {
 
 		for (const { moment, death } of POINTS) {
 			test(`${moment}: PR·머지 중복 0, 재판정 0, 최종 done`, async () => {
-				const w = await build();
-				const baseBefore = git(w.bare, "rev-parse", "main");
+				const w = await build(); const baseBefore = git(w.bare, "rev-parse", "main");
 				const label = death.at === "seam" ? death.point : death.label;
 
 				const doomed = await w.start(death);
 				expect(await doomed.autoLand(doomed.store.tasks.require(w.taskId))).toMatchObject({ state: "pr-open" });
 				for (let ticks = 0; ticks < 8 && w.deaths.length === 0; ticks++) {
-					clockState.skew += PR_LAND_POLL_MS * 2;
-					await doomed.sweepTasks();
+					clockState.skew += PR_LAND_POLL_MS * 2; await doomed.sweepTasks();
 				}
 				expect(w.deaths).toEqual([label]);
 				// The merge is on GitHub, the record says `synced` and the task is still in review.
@@ -1285,12 +1067,10 @@ describe("task-pr-land-remote-recovery", () => {
 				expect(record?.prLand.step).toBe("synced");
 				expect(doomed.store.tasks.require(w.taskId).status).toBe("review");
 				expect(w.fake.prs.filter((pr) => pr.state === "MERGED")).toHaveLength(1);
-				await doomed.stop();
-				daemons.splice(daemons.indexOf(doomed), 1);
+				await doomed.stop(); daemons.splice(daemons.indexOf(doomed), 1);
 
 				// The next process: only the sweep tick.
-				const judgedBefore = w.judged.calls;
-				const revived = await w.start();
+				const judgedBefore = w.judged.calls; const revived = await w.start();
 				const ticks = await sweepUntil(revived, () => revived.store.tasks.require(w.taskId).status === "done");
 				expect(ticks).toBeLessThan(8);
 				expect(revived.store.tasks.require(w.taskId).status).toBe("done");
@@ -1326,18 +1106,12 @@ describe("task-pr-land-remote-recovery", () => {
 
 		test("syncRemoteBase는 baseBranch·remote·repo에 공백·;·$(·..가 있으면 아무것도 돌리지 않고 거절한다", async () => {
 			const bad: [string, Partial<typeof SYNC>][] = [
-				["baseBranch 공백", { baseBranch: "main branch" }],
-				["baseBranch ;", { baseBranch: "main;id" }],
-				["baseBranch $(", { baseBranch: "ma$(id)" }],
-				["baseBranch ..", { baseBranch: "a..b" }],
-				["remote 공백", { remote: "ori gin" }],
-				["remote ;", { remote: "origin;id" }],
-				["remote $(", { remote: "$(id)" }],
-				["remote ..", { remote: "or..gin" }],
-				["repo 공백", { repo: "/home/u/my app" }],
-				["repo ;", { repo: "/home/u/app;id" }],
-				["repo $(", { repo: "/home/u/$(id)" }],
-				["repo ..", { repo: "/home/u/../etc" }],
+				["baseBranch 공백", { baseBranch: "main branch" }], ["baseBranch ;", { baseBranch: "main;id" }],
+				["baseBranch $(", { baseBranch: "ma$(id)" }], ["baseBranch ..", { baseBranch: "a..b" }],
+				["remote 공백", { remote: "ori gin" }], ["remote ;", { remote: "origin;id" }],
+				["remote $(", { remote: "$(id)" }], ["remote ..", { remote: "or..gin" }],
+				["repo 공백", { repo: "/home/u/my app" }], ["repo ;", { repo: "/home/u/app;id" }],
+				["repo $(", { repo: "/home/u/$(id)" }], ["repo ..", { repo: "/home/u/../etc" }],
 			];
 			for (const [, over] of bad) {
 				const { run, calls } = recorder();
@@ -1350,14 +1124,10 @@ describe("task-pr-land-remote-recovery", () => {
 
 		test("removeRemoteWorktree도 repo·worktree·branch의 위험 문자는 거절하고 아무것도 돌리지 않는다", async () => {
 			const bad = [
-				{ ...REMOVE, repo: "/home/u/my app" },
-				{ ...REMOVE, repo: "/home/u/app;id" },
-				{ ...REMOVE, worktree: "/home/u/$(id)" },
-				{ ...REMOVE, worktree: "/home/u/../x" },
-				{ ...REMOVE, branch: "task/a b" },
-				{ ...REMOVE, branch: "task/a;id" },
-				{ ...REMOVE, branch: "task/$(id)" },
-				{ ...REMOVE, branch: "task/../main" },
+				{ ...REMOVE, repo: "/home/u/my app" }, { ...REMOVE, repo: "/home/u/app;id" },
+				{ ...REMOVE, worktree: "/home/u/$(id)" }, { ...REMOVE, worktree: "/home/u/../x" },
+				{ ...REMOVE, branch: "task/a b" }, { ...REMOVE, branch: "task/a;id" },
+				{ ...REMOVE, branch: "task/$(id)" }, { ...REMOVE, branch: "task/../main" },
 			];
 			for (const input of bad) {
 				const { run, calls } = recorder();
@@ -1369,8 +1139,7 @@ describe("task-pr-land-remote-recovery", () => {
 		test("허용된 입력의 모든 원격 인자는 remoteShellQuote로 한 단어씩 인용되어 나간다(두 함수 모두)", async () => {
 			const sync = recorder();
 			await syncRemoteBase(sync.run, SSH_TARGET, { ...SYNC, baseBranch: "release/1.0", remote: "up-stream.1" });
-			const remove = recorder();
-			await removeRemoteWorktree(remove.run, SSH_TARGET, REMOVE);
+			const remove = recorder(); await removeRemoteWorktree(remove.run, SSH_TARGET, REMOVE);
 			expect(sync.calls.length).toBeGreaterThan(0);
 			expect(remove.calls).toHaveLength(3);
 			for (const call of [...sync.calls, ...remove.calls]) expect(call.raw).toEqual(call.words.map(remoteShellQuote));
@@ -1389,8 +1158,7 @@ describe("task-pr-land-remote-recovery", () => {
 		test("removeWorktree는 실패한 단계 뒤 남았는지 다시 확인한다: 아무것도 남아 있지 않으면 세 단계를 돌리고 던지지 않는다", async () => {
 			const seen: string[][] = [];
 			const run: ProcessRunner = async (cmd) => {
-				seen.push(cmd.slice(7, -1).map(unquote));
-				return { code: 1, stdout: "fatal: nope", timedOut: false };
+				seen.push(cmd.slice(7, -1).map(unquote)); return { code: 1, stdout: "fatal: nope", timedOut: false };
 			};
 			const ops = createTaskHostOps({ sshTarget: SSH_TARGET, run });
 			const input = { repo: "/home/u/work/app", worktree: "/home/u/work/app-t-1", branch: "task/T-20261124-13" };
@@ -1413,9 +1181,7 @@ describe("task-pr-land-remote-recovery", () => {
 			const ops = createTaskHostOps({ sshTarget: SSH_TARGET, run });
 			await expect(
 				ops.removeWorktree({
-					repo: "/home/u/work/app",
-					worktree: "/home/u/work/app-t-1",
-					branch: "task/T-20261124-13",
+					repo: "/home/u/work/app", worktree: "/home/u/work/app-t-1", branch: "task/T-20261124-13",
 				}),
 			).rejects.toThrow("/home/u/work/app-t-1 제거 실패");
 		});
@@ -1427,42 +1193,16 @@ describe("task-pr-land-remote-recovery", () => {
 // The host is a stubbed ssh: the answers are matched on the joined remote line (`remoteShellQuote` single-quotes
 // every argument, so the verbs survive as substrings).
 
-const SHA = "a".repeat(40);
-const OTHER_SHA = "b".repeat(40);
-const WORKTREE = "/tmp/r46-host/wt";
-const REPO = "/tmp/r46-host/repo";
-const LOCAL = "/tmp/r46-local";
+const SHA = "a".repeat(40); const OTHER_SHA = "b".repeat(40); const WORKTREE = "/tmp/r46-host/wt";
+const REPO = "/tmp/r46-host/repo"; const LOCAL = "/tmp/r46-local";
 
 function row(): TaskRow {
 	return {
-		taskId: "T-20261203-01",
-		title: "r46 F1",
-		risk: "L2",
-		originKey: "test",
-		threadRef: "test",
-		host: "h1",
-		repo: REPO,
-		worktree: WORKTREE,
-		branch: "task/T-20261203-01",
-		agent: "test",
-		status: "review",
-		acceptance: [],
-		createdAt: 0,
-		updatedAt: 0,
-		progressAt: null,
-		remindedAt: null,
-		notices: {},
-		closedAt: null,
-		workerModel: null,
-		tier: null,
-		tierReason: null,
-		tierConfidence: null,
-		gate: null,
-		checks: null,
-		baseSha: null,
-		docsDir: "/tmp/r46-host/docs",
-		land: null,
-		runtime: "ssh-omp",
+		taskId: "T-20261203-01", title: "r46 F1", risk: "L2", originKey: "test", threadRef: "test", host: "h1",
+		repo: REPO, worktree: WORKTREE, branch: "task/T-20261203-01", agent: "test", status: "review",
+		acceptance: [], createdAt: 0, updatedAt: 0, progressAt: null, remindedAt: null, notices: {}, closedAt: null,
+		workerModel: null, tier: null, tierReason: null, tierConfidence: null, gate: null, checks: null,
+		baseSha: null, docsDir: "/tmp/r46-host/docs", land: null, runtime: "ssh-omp",
 	};
 }
 
@@ -1470,11 +1210,10 @@ function mode(): RemoteLandMode {
 	return { mode: "pr", localRepo: LOCAL, remoteRepo: REPO, ssh: "fakehost", config: { mode: "pr" } };
 }
 
+type Host = { headSha: string; status: string; failHead?: boolean; badHead?: boolean; down?: boolean };
+
 /** A stub ssh that answers the host's git reads and records any removal attempt. */
-function fakeHost(host: { headSha: string; status: string; failHead?: boolean; badHead?: boolean; down?: boolean }): {
-	run: ProcessRunner;
-	removals: string[];
-} {
+function fakeHost(host: Host): { run: ProcessRunner; removals: string[] } {
 	const removals: string[] = [];
 	const ok = (stdout = ""): RunProcessResult => ({ code: 0, stdout, stderr: "", timedOut: false });
 	const run: ProcessRunner = async (argv) => {
@@ -1482,14 +1221,11 @@ function fakeHost(host: { headSha: string; status: string; failHead?: boolean; b
 		// Host down (ssh 255): every remote command fails the way the real ssh does.
 		if (host.down === true)
 			return {
-				code: 255,
-				stdout: "",
-				stderr: "ssh: connect to host fakehost port 22: Connection refused",
+				code: 255, stdout: "", stderr: "ssh: connect to host fakehost port 22: Connection refused",
 				timedOut: false,
 			};
 		if (line.includes("worktree remove") || line.includes("branch -D")) {
-			removals.push(line);
-			return ok();
+			removals.push(line); return ok();
 		}
 		if (line.includes("remote get-url")) return ok("https://github.com/o/r\n");
 		if (line.includes("fetch")) return ok();
@@ -1513,10 +1249,7 @@ function fakeHost(host: { headSha: string; status: string; failHead?: boolean; b
 	return { run, removals };
 }
 
-function env(host: { headSha: string; status: string; failHead?: boolean; badHead?: boolean; down?: boolean }): {
-	env: RemoteLandEnv;
-	removals: string[];
-} {
+function env(host: Host): { env: RemoteLandEnv; removals: string[] } {
 	const { run, removals } = fakeHost(host);
 	const git: GitRunner = async () => ({ code: 0, stdout: "", stderr: "" });
 	const tools: PrTools = {
@@ -1529,6 +1262,29 @@ function env(host: { headSha: string; status: string; failHead?: boolean; badHea
 	};
 }
 
+/** Runs one cleanup on the stub host with fresh counters. */
+interface CleanupResult {
+	note: string | undefined; removals: string[]; counters: { cleaned: number; preserved: number };
+}
+
+async function cleanupOf(host: Host, opts: { row?: TaskRow } = {}): Promise<CleanupResult> {
+	const { env: e, removals } = env(host); const counters = { cleaned: 0, preserved: 0 };
+	const note = await makeWt(e, { ...opts, counters }).cleanUp(); return { note, removals, counters };
+}
+
+function expectDraftRefusal(r: CleanupResult, noteText: string, cleaned?: number): void {
+	expect(r.note).toContain(noteText);
+	expect(r.removals).toHaveLength(0);
+	expect(r.counters.preserved).toBe(1);
+	if (cleaned !== undefined) expect(r.counters.cleaned).toBe(cleaned);
+}
+
+function expectLeftAlone(r: CleanupResult, texts: string[], cleaned?: number): void {
+	for (const text of texts) expect(r.note).toContain(text);
+	expect(r.removals).toHaveLength(0);
+	if (cleaned !== undefined) expect(r.counters.cleaned).toBe(cleaned);
+}
+
 /** A `remoteWorktree` on the stub host with the common fixture options; `counters` counts cleanup hooks. */
 function makeWt(
 	e: RemoteLandEnv,
@@ -1536,9 +1292,7 @@ function makeWt(
 ) {
 	const c = opts.counters;
 	return remoteWorktree(e, opts.row ?? row(), mode(), {
-		sha: opts.sha ?? SHA,
-		baseBranch: "main",
-		slug: "o/r",
+		sha: opts.sha ?? SHA, baseBranch: "main", slug: "o/r",
 		...(c === undefined
 			? {}
 			: {
@@ -1554,46 +1308,26 @@ function makeWt(
 
 describe("r72 F4: remoteWorktree.cleanUp preserves evidence on refusal", () => {
 	test("a dirty host worktree collects the draft and does not run beforeCleanup", async () => {
-		const { env: e, removals } = env({ headSha: SHA, status: " M a.txt\n" });
-		const counters = { cleaned: 0, preserved: 0 };
-		const note = await makeWt(e, { counters }).cleanUp();
-		expect(note).toContain("지우지 않았습니다");
-		expect(removals).toHaveLength(0);
-		expect(counters.preserved).toBe(1);
-		expect(counters.cleaned).toBe(0);
+		expectDraftRefusal(await cleanupOf({ headSha: SHA, status: " M a.txt\n" }), "지우지 않았습니다", 0);
 	});
 
 	test("a moved host HEAD collects the draft", async () => {
-		const { env: e, removals } = env({ headSha: OTHER_SHA, status: "" });
-		const counters = { cleaned: 0, preserved: 0 };
-		const note = await makeWt(e, { counters }).cleanUp();
-		expect(note).toContain("지우지 않았습니다");
-		expect(removals).toHaveLength(0);
-		expect(counters.preserved).toBe(1);
+		expectDraftRefusal(await cleanupOf({ headSha: OTHER_SHA, status: "" }), "지우지 않았습니다");
 	});
 
 	test("an unreadable HEAD collects the draft, like the local twin", async () => {
-		const { env: e, removals } = env({ headSha: SHA, status: "", badHead: true });
-		const counters = { cleaned: 0, preserved: 0 };
-		const note = await makeWt(e, { counters }).cleanUp();
-		expect(note).toContain("지우지 않았습니다");
-		expect(removals).toHaveLength(0);
-		expect(counters.preserved).toBe(1);
-		expect(counters.cleaned).toBe(0);
+		expectDraftRefusal(await cleanupOf({ headSha: SHA, status: "", badHead: true }), "지우지 않았습니다", 0);
 	});
 
 	test("a clean host worktree runs beforeCleanup and not preserveEvidence", async () => {
-		const { env: e } = env({ headSha: SHA, status: "" });
-		const counters = { cleaned: 0, preserved: 0 };
-		expect(await makeWt(e, { counters }).cleanUp()).toBeUndefined();
+		const { note, counters } = await cleanupOf({ headSha: SHA, status: "" });
+		expect(note).toBeUndefined();
 		expect(counters.cleaned).toBe(1);
 		expect(counters.preserved).toBe(0);
 	});
 
 	test("an unreachable host passes through: no draft collection, beforeCleanup runs", async () => {
-		const { env: e } = env({ headSha: SHA, status: "", down: true });
-		const counters = { cleaned: 0, preserved: 0 };
-		const note = await makeWt(e, { counters }).cleanUp();
+		const { note, counters } = await cleanupOf({ headSha: SHA, status: "", down: true });
 		expect(note).toContain("원격 호스트에 닿지 못함");
 		expect(counters.cleaned).toBe(1);
 		expect(counters.preserved).toBe(0);
@@ -1602,27 +1336,18 @@ describe("r72 F4: remoteWorktree.cleanUp preserves evidence on refusal", () => {
 
 describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 	test("a dirty host worktree is left alone: note, no removal, beforeCleanup not run", async () => {
-		const { env: e, removals } = env({ headSha: SHA, status: " M a.txt\n" });
-		const counters = { cleaned: 0, preserved: 0 };
-		const note = await makeWt(e, { counters }).cleanUp();
-		expect(note).toContain("미커밋 변경");
-		expect(note).toContain("지우지 않았습니다");
-		expect(removals).toHaveLength(0);
-		expect(counters.cleaned).toBe(0);
+		expectLeftAlone(await cleanupOf({ headSha: SHA, status: " M a.txt\n" }), ["미커밋 변경", "지우지 않았습니다"], 0);
 	});
 
 	test("a moved host HEAD is left alone: note names the HEAD, no removal", async () => {
-		const { env: e, removals } = env({ headSha: OTHER_SHA, status: "" });
-		const note = await makeWt(e).cleanUp();
-		expect(note).toContain(`HEAD(${OTHER_SHA.slice(0, 12)})`);
-		expect(note).toContain("지우지 않았습니다");
-		expect(removals).toHaveLength(0);
+		expectLeftAlone(await cleanupOf({ headSha: OTHER_SHA, status: "" }), [
+			`HEAD(${OTHER_SHA.slice(0, 12)})`, "지우지 않았습니다",
+		]);
 	});
 
 	test("a clean host worktree at the claim is removed and synced: no note", async () => {
-		const { env: e, removals } = env({ headSha: SHA, status: "" });
-		const counters = { cleaned: 0, preserved: 0 };
-		expect(await makeWt(e, { counters }).cleanUp()).toBeUndefined();
+		const { note, removals, counters } = await cleanupOf({ headSha: SHA, status: "" });
+		expect(note).toBeUndefined();
 		expect(counters.cleaned).toBe(1);
 		expect(removals).toHaveLength(2);
 		expect(removals[0]).toContain("worktree remove");
@@ -1630,13 +1355,10 @@ describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 	});
 
 	test("an unreachable host does not stop the cleanup: the removal reports it in its own note (r67 F2)", async () => {
-		const { env: e, removals } = env({ headSha: SHA, status: "", down: true });
-		const counters = { cleaned: 0, preserved: 0 };
-		const note = await makeWt(e, { counters }).cleanUp();
-		expect(note).toContain("원격 호스트에 닿지 못함");
-		expect(note).toContain("원격 h1 정리 필요");
-		expect(counters.cleaned).toBe(1);
-		expect(removals).toHaveLength(0);
+		expectLeftAlone(
+			await cleanupOf({ headSha: SHA, status: "", down: true }),
+			["원격 호스트에 닿지 못함", "원격 h1 정리 필요"], 1,
+		);
 	});
 
 	test("a worktree already gone still gets its branch deleted: the removal runs (r67 F2)", async () => {
@@ -1654,13 +1376,9 @@ describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 	});
 
 	test("a worktree whose HEAD cannot be read is left alone, like the local twin (r67 F2)", async () => {
-		const { env: e, removals } = env({ headSha: SHA, status: "", badHead: true });
-		const counters = { cleaned: 0, preserved: 0 };
-		const note = await makeWt(e, { counters }).cleanUp();
-		expect(note).toContain("HEAD를 읽지 못했습니다");
-		expect(note).toContain("지우지 않았습니다");
-		expect(note).toContain("손으로 지우세요");
-		expect(counters.cleaned).toBe(0);
-		expect(removals).toHaveLength(0);
+		expectLeftAlone(
+			await cleanupOf({ headSha: SHA, status: "", badHead: true }),
+			["HEAD를 읽지 못했습니다", "지우지 않았습니다", "손으로 지우세요"], 0,
+		);
 	});
 });

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,230 +35,211 @@ async function startPeerDriver(peer: FakeOmpPeer, extra: Partial<RpcOmpDriverOpt
 	drivers.push(driver);
 	await driver.start();
 	const finals: OmpFinal[] = [];
-	const waiters: Array<{ count: number; resolve: () => void }> = [];
+	const firstFinal = Promise.withResolvers<void>();
 	driver.onFinal((final) => {
 		finals.push(final);
-		for (const waiter of waiters.filter((w) => finals.length >= w.count)) waiter.resolve();
+		firstFinal.resolve();
 	});
-	const untilFinals = (count: number): Promise<void> => {
-		if (finals.length >= count) return Promise.resolve();
-		const reached = Promise.withResolvers<void>();
-		waiters.push({ count, resolve: reached.resolve });
-		return reached.promise;
-	};
+	const untilFinals = (_count: number): Promise<void> => firstFinal.promise;
 	return { driver, peer, finals, untilFinals, logs };
 }
 
-const completed = (id: string) => ({
-	type: "prompt_result",
-	id,
-	agentInvoked: true,
-	status: "completed",
-	sessionSettled: true,
-});
+const DONE_BASE = { type: "prompt_result", agentInvoked: true, status: "completed", sessionSettled: true } as const;
+const completed = (id: string) => ({ ...DONE_BASE, id });
+const noExit = { isExited: () => false, isStopped: () => false };
 
-function startClient(peer: FakeOmpPeer): OmpRpcClient {
-	return new OmpRpcClient({ executable: "omp", args: [], cwd: tmpdir(), env: {}, spawn: peer.spawn });
+const startClient = (peer: FakeOmpPeer): OmpRpcClient =>
+	new OmpRpcClient({ executable: "omp", args: [], cwd: tmpdir(), env: {}, spawn: peer.spawn });
+
+async function withClient(data: unknown, check: (client: OmpRpcClient) => Promise<void>): Promise<void> {
+	const peer = new FakeOmpPeer();
+	peer.replies.set("get_last_assistant_text", () => ({ data }));
+	const client = startClient(peer);
+	await client.start();
+	try {
+		await check(client);
+	} finally {
+		await client.stop();
+	}
 }
 
-describe("get_last_assistant_text response validation (AC-4)", () => {
-	test("the client rejects a malformed response with rpc_error", async () => {
-		for (const data of [{ text: 123 }, { text: { bad: true } }, {}, "x"]) {
-			const peer = new FakeOmpPeer();
-			peer.replies.set("get_last_assistant_text", () => ({ data }));
-			const client = startClient(peer);
-			await client.start();
-			try {
-				const error = await client.getLastAssistantText().catch((e: unknown) => e);
-				expect(error).toBeInstanceOf(OmpDriverError);
-				expect(error).toMatchObject({ code: "rpc_error", message: "invalid get_last_assistant_text response" });
-			} finally {
-				await client.stop();
-			}
-		}
-	});
-
-	test("the client passes null and string text through", async () => {
-		const peer = new FakeOmpPeer();
-		peer.replies.set("get_last_assistant_text", () => ({ data: { text: null } }));
-		const client = startClient(peer);
-		await client.start();
-		try {
-			expect(await client.getLastAssistantText()).toBeNull();
-		} finally {
-			await client.stop();
-		}
-	});
-
-	for (const data of [{ text: 123 }, { text: { bad: true } }]) {
-		test(`a driver turn with ${JSON.stringify(data)} ends in exactly one error final`, async () => {
-			const peer = new FakeOmpPeer();
-			peer.replies.set("get_last_assistant_text", () => ({ data }));
-			const { driver, finals, untilFinals } = await startPeerDriver(peer);
-			const opRef = await driver.prompt("go");
-			peer.push(completed(opRef));
-			await untilFinals(1);
-			expect(finals).toEqual([
-				{
-					opRef,
-					status: "error",
-					text: "",
-					error: expect.stringContaining("invalid get_last_assistant_text response"),
-				},
-			]);
-			expect(peer.commands.filter((c) => c.type === "get_last_assistant_text")).toHaveLength(1);
+test("the client rejects a malformed response with rpc_error", async () => {
+	for (const data of [{ text: 123 }, { text: { bad: true } }, {}, "x"]) {
+		await withClient(data, async (client) => {
+			const error = await client.getLastAssistantText().catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(OmpDriverError);
+			expect(error).toMatchObject({ code: "rpc_error", message: "invalid get_last_assistant_text response" });
 		});
 	}
 });
 
-describe("settlement read stops on a broken stream or a hung read (AC-5)", () => {
-	test("a protocol error during a held read ends the turn with one 'omp stream broken' final", async () => {
-		const peer = new FakeOmpPeer();
-		peer.replies.set("get_last_assistant_text", () => "hold");
-		const { driver, finals, untilFinals } = await startPeerDriver(peer);
-		const opRef = await driver.prompt("go");
-		peer.push(completed(opRef));
-		await peer.command((c) => c.type === "get_last_assistant_text");
-		expect(finals).toEqual([]);
-		peer.push({ type: "rpc_chunk", chunkId: "c", index: 0, count: 300, byteLength: 65 * 1024 * 1024, data: "AAAA" });
-		await untilFinals(1);
-		expect(finals).toEqual([{ opRef, status: "error", text: "", error: expect.stringContaining("omp stream broken") }]);
-		expect(peer.commands.filter((c) => c.type === "get_last_assistant_text")).toHaveLength(1);
-	});
-
-	test("a never-answering read ends with an error final within the injected request timeout", async () => {
-		const timeouts: Array<number | undefined> = [];
-		const final: OmpFinal = { opRef: "op", status: "completed", text: "" };
-		const started = performance.now();
-		await applySettlementTextRead(final, {
-			opRef: "op",
-			readText: (timeoutMs) => {
-				timeouts.push(timeoutMs);
-				return new Promise<string | null>(() => {});
-			},
-			isExited: () => false,
-			isStopped: () => false,
-			retryDelaysMs: [],
-			requestTimeoutMs: 20,
-			totalTimeoutMs: 100,
-			now: () => 0,
-		});
-		expect(performance.now() - started).toBeLessThan(500);
-		expect(timeouts).toEqual([20]);
-		expect(final.status).toBe("error");
-		expect(final.error).toContain("get_last_assistant_text failed");
-		expect(final.error).toContain("no response to get_last_assistant_text");
-	});
-
-	test("retries stop once the total budget is spent, for fatal and non-fatal failures alike", async () => {
-		let clock = 0;
-		const advance = async () => {
-			clock += 1_000;
-		};
-		let hangs = 0;
-		const hung = await readSettlementText({
-			readText: () => {
-				hangs += 1;
-				return new Promise<string | null>(() => {});
-			},
-			isExited: () => false,
-			isStopped: () => false,
-			retryDelaysMs: [5, 5],
-			requestTimeoutMs: 20,
-			totalTimeoutMs: 100,
-			now: () => clock,
-			wait: advance,
-		});
-		expect(hung).toMatchObject({ ok: false, exited: false, fatal: true, attempts: 1 });
-		expect(hangs).toBe(1);
-
-		clock = 0;
-		const plain = await readSettlementText({
-			readText: async () => {
-				throw new Error("boom");
-			},
-			isExited: () => false,
-			isStopped: () => false,
-			retryDelaysMs: [5, 5],
-			totalTimeoutMs: 100,
-			now: () => clock,
-			wait: advance,
-		});
-		expect(plain).toEqual({
-			ok: false,
-			exited: false,
-			error: "settlement read timed out after 100ms: boom",
-			attempts: 1,
-			fatal: true,
-		});
-	});
-
-	test("a protocol error beats the stopped state and is fatal", async () => {
-		const res = await readSettlementText({
-			readText: async () => {
-				throw new Error("rpc client stopped");
-			},
-			isExited: () => false,
-			isStopped: () => true,
-			protocolError: () => "omp stream broken: bad chunk",
-		});
-		expect(res).toEqual({
-			ok: false,
-			exited: false,
-			error: "omp stream broken: bad chunk",
-			attempts: 1,
-			fatal: true,
-			protocol: true,
-		});
-	});
-
-	test("a command error with a live child keeps the turn completed with empty text", async () => {
-		const peer = new FakeOmpPeer();
-		peer.replies.set("get_last_assistant_text", () => ({ error: "timed out" }));
-		const { driver, finals, untilFinals, logs } = await startPeerDriver(peer);
-		const opRef = await driver.prompt("go");
-		peer.push(completed(opRef));
-		await untilFinals(1);
-		expect(finals).toEqual([{ opRef, status: "completed", text: "" }]);
-		expect(logs.some((line) => line.includes("event=get_last_assistant_text_failed"))).toBe(true);
+test("the client passes null and string text through", async () => {
+	await withClient({ text: null }, async (client) => {
+		expect(await client.getLastAssistantText()).toBeNull();
 	});
 });
 
-describe("client rejections are OmpDriverErrors (AC-6)", () => {
-	test("a child exiting before ready rejects start() with not_started and the exit cause", async () => {
+for (const data of [{ text: 123 }, { text: { bad: true } }]) {
+	test(`a driver turn with ${JSON.stringify(data)} ends in exactly one error final`, async () => {
 		const peer = new FakeOmpPeer();
-		peer.ready = undefined;
-		const client = startClient(peer);
-		const started = client.start().catch((e: unknown) => e);
-		queueMicrotask(() => peer.exit(3));
-		const error = await started;
-		expect(error).toBeInstanceOf(OmpDriverError);
-		expect(error).toMatchObject({ code: "not_started", message: expect.stringContaining("omp exited (code 3)") });
+		peer.replies.set("get_last_assistant_text", () => ({ data }));
+		const { driver, finals, untilFinals } = await startPeerDriver(peer);
+		const opRef = await driver.prompt("go");
+		peer.push(completed(opRef));
+		await untilFinals(1);
+		expect(finals).toEqual([
+			{
+				opRef,
+				status: "error",
+				text: "",
+				error: expect.stringContaining("invalid get_last_assistant_text response"),
+			},
+		]);
+		expect(peer.commands.filter((c) => c.type === "get_last_assistant_text")).toHaveLength(1);
 	});
+}
 
-	test("stop() rejects an in-flight prompt with rpc_error 'rpc client stopped'", async () => {
-		const peer = new FakeOmpPeer();
-		peer.replies.set("prompt", () => "hold");
-		const { driver } = await startPeerDriver(peer);
-		const pending = driver.prompt("go").catch((e: unknown) => e);
-		await peer.command((c) => c.type === "prompt");
-		await driver.stop();
-		const error = await pending;
-		expect(error).toBeInstanceOf(OmpDriverError);
-		expect(error).toMatchObject({ code: "rpc_error", message: expect.stringContaining("rpc client stopped") });
-	});
+test("a protocol error during a held read ends the turn with one 'omp stream broken' final", async () => {
+	const peer = new FakeOmpPeer();
+	peer.replies.set("get_last_assistant_text", () => "hold");
+	const { driver, finals, untilFinals } = await startPeerDriver(peer);
+	const opRef = await driver.prompt("go");
+	peer.push(completed(opRef));
+	await peer.command((c) => c.type === "get_last_assistant_text");
+	expect(finals).toEqual([]);
+	peer.push({ type: "rpc_chunk", chunkId: "c", index: 0, count: 300, byteLength: 65 * 1024 * 1024, data: "AAAA" });
+	await untilFinals(1);
+	expect(finals).toEqual([{ opRef, status: "error", text: "", error: expect.stringContaining("omp stream broken") }]);
+	expect(peer.commands.filter((c) => c.type === "get_last_assistant_text")).toHaveLength(1);
+});
 
-	test("a child exit rejects an in-flight prompt with rpc_error and sends no second prompt", async () => {
-		const peer = new FakeOmpPeer();
-		peer.replies.set("prompt", () => "hold");
-		const { driver } = await startPeerDriver(peer);
-		const pending = driver.prompt("go").catch((e: unknown) => e);
-		await peer.command((c) => c.type === "prompt");
-		peer.exit(5);
-		const error = await pending;
-		expect(error).toBeInstanceOf(OmpDriverError);
-		expect(error).toMatchObject({ code: "rpc_error", message: expect.stringContaining("omp exited (code 5)") });
-		expect((error as Error).cause).toBeInstanceOf(Error);
-		expect(peer.commands.filter((c) => c.type === "prompt")).toHaveLength(1);
+test("a never-answering read ends with an error final within the injected request timeout", async () => {
+	const timeouts: Array<number | undefined> = [];
+	const final: OmpFinal = { opRef: "op", status: "completed", text: "" };
+	const started = performance.now();
+	await applySettlementTextRead(final, {
+		opRef: "op",
+		readText: (timeoutMs) => {
+			timeouts.push(timeoutMs);
+			return new Promise<string | null>(() => {});
+		},
+		...noExit,
+		retryDelaysMs: [],
+		requestTimeoutMs: 20,
+		totalTimeoutMs: 100,
+		now: () => 0,
 	});
+	expect(performance.now() - started).toBeLessThan(500);
+	expect(timeouts).toEqual([20]);
+	expect(final.status).toBe("error");
+	expect(final.error).toContain("get_last_assistant_text failed");
+	expect(final.error).toContain("no response to get_last_assistant_text");
+});
+
+test("retries stop once the total budget is spent, for fatal and non-fatal failures alike", async () => {
+	let clock = 0;
+	const advance = async () => {
+		clock += 1_000;
+	};
+	let hangs = 0;
+	const hung = await readSettlementText({
+		readText: () => {
+			hangs += 1;
+			return new Promise<string | null>(() => {});
+		},
+		...noExit,
+		retryDelaysMs: [5, 5],
+		requestTimeoutMs: 20,
+		totalTimeoutMs: 100,
+		now: () => clock,
+		wait: advance,
+	});
+	expect(hung).toMatchObject({ ok: false, exited: false, fatal: true, attempts: 1 });
+	expect(hangs).toBe(1);
+
+	clock = 0;
+	const plain = await readSettlementText({
+		readText: async () => {
+			throw new Error("boom");
+		},
+		...noExit,
+		retryDelaysMs: [5, 5],
+		totalTimeoutMs: 100,
+		now: () => clock,
+		wait: advance,
+	});
+	expect(plain).toEqual({
+		ok: false,
+		exited: false,
+		error: "settlement read timed out after 100ms: boom",
+		attempts: 1,
+		fatal: true,
+	});
+});
+
+test("a protocol error beats the stopped state and is fatal", async () => {
+	const res = await readSettlementText({
+		readText: async () => {
+			throw new Error("rpc client stopped");
+		},
+		...noExit,
+		isStopped: () => true,
+		protocolError: () => "omp stream broken: bad chunk",
+	});
+	expect(res).toEqual({
+		ok: false,
+		exited: false,
+		error: "omp stream broken: bad chunk",
+		attempts: 1,
+		fatal: true,
+		protocol: true,
+	});
+});
+
+test("a command error with a live child keeps the turn completed with empty text", async () => {
+	const peer = new FakeOmpPeer();
+	peer.replies.set("get_last_assistant_text", () => ({ error: "timed out" }));
+	const { driver, finals, untilFinals, logs } = await startPeerDriver(peer);
+	const opRef = await driver.prompt("go");
+	peer.push(completed(opRef));
+	await untilFinals(1);
+	expect(finals).toEqual([{ opRef, status: "completed", text: "" }]);
+	expect(logs.some((line) => line.includes("event=get_last_assistant_text_failed"))).toBe(true);
+});
+
+test("a child exiting before ready rejects start() with not_started and the exit cause", async () => {
+	const peer = new FakeOmpPeer();
+	peer.ready = undefined;
+	const client = startClient(peer);
+	const started = client.start().catch((e: unknown) => e);
+	queueMicrotask(() => peer.exit(3));
+	const error = await started;
+	expect(error).toBeInstanceOf(OmpDriverError);
+	expect(error).toMatchObject({ code: "not_started", message: expect.stringContaining("omp exited (code 3)") });
+});
+
+test("stop() rejects an in-flight prompt with rpc_error 'rpc client stopped'", async () => {
+	const peer = new FakeOmpPeer();
+	peer.replies.set("prompt", () => "hold");
+	const { driver } = await startPeerDriver(peer);
+	const pending = driver.prompt("go").catch((e: unknown) => e);
+	await peer.command((c) => c.type === "prompt");
+	await driver.stop();
+	const error = await pending;
+	expect(error).toBeInstanceOf(OmpDriverError);
+	expect(error).toMatchObject({ code: "rpc_error", message: expect.stringContaining("rpc client stopped") });
+});
+
+test("a child exit rejects an in-flight prompt with rpc_error and sends no second prompt", async () => {
+	const peer = new FakeOmpPeer();
+	peer.replies.set("prompt", () => "hold");
+	const { driver } = await startPeerDriver(peer);
+	const pending = driver.prompt("go").catch((e: unknown) => e);
+	await peer.command((c) => c.type === "prompt");
+	peer.exit(5);
+	const error = await pending;
+	expect(error).toBeInstanceOf(OmpDriverError);
+	expect(error).toMatchObject({ code: "rpc_error", message: expect.stringContaining("omp exited (code 5)") });
+	expect((error as Error).cause).toBeInstanceOf(Error);
+	expect(peer.commands.filter((c) => c.type === "prompt")).toHaveLength(1);
 });

@@ -52,51 +52,51 @@ import {
 	textOf,
 } from "./helpers/task-sweeper-harness";
 
-describe("TaskSweeper: auto-land (taskAutoLand)", () => {
-	const hasMergeButton = (post: Post | undefined): boolean =>
-		JSON.stringify(post?.components ?? []).includes('"custom_id":"jabbu:task:merge:');
+const hasMergeButton = (post: Post | undefined): boolean =>
+	JSON.stringify(post?.components ?? []).includes('"custom_id":"jabbu:task:merge:');
 
-	/** A rig with the policy on, `repoMatches` answering `matched`, and `autoLand` answering `landed`. */
-	function autoRig(
-		opts: { matched?: boolean; landed?: (row: TaskRow) => Promise<TaskLandOutcome>; frozen?: boolean } = {},
-		task: Partial<Pick<TaskRow, "host" | "risk">> = {},
-	) {
-		const calls = { autoLand: 0, repoMatches: 0, postsAtAutoLand: [] as number[], repos: [] as string[][] };
-		const r: Rig = rig(
-			{
-				frozen: opts.frozen === true ? () => FREEZE : undefined,
-				autoLandPolicy: () => POLICY,
-				repoMatches: async (_row, repos) => {
-					calls.repoMatches += 1;
-					calls.repos.push([...repos]);
-					return opts.matched ?? true;
-				},
-				autoLand: async (row) => {
-					calls.autoLand += 1;
-					calls.postsAtAutoLand.push(posts(r).length);
-					return opts.landed === undefined ? HANDOFF : opts.landed(row);
-				},
+/**
+ * A rig with the policy on (`policy`), `repoMatches` answering `matched`, and `autoLand` answering `landed` (a hand-off
+ * unless said otherwise), recording what it was given; `over` replaces any dependency.
+ */
+function autoRig(
+	opts: {
+		matched?: boolean;
+		landed?: (row: TaskRow) => Promise<TaskLandOutcome>;
+		frozen?: boolean;
+		policy?: AutoLandPolicy;
+	} = {},
+	task: Partial<Pick<TaskRow, "host" | "risk">> = {},
+	over: Parameters<typeof rig>[0] = {},
+) {
+	const calls = { autoLand: 0, repoMatches: 0, postsAtAutoLand: [] as number[], repos: [] as string[][] };
+	const gates: Array<TaskGateHooks | undefined> = [];
+	const r: Rig = rig(
+		{
+			frozen: opts.frozen === true ? () => FREEZE : undefined,
+			autoLandPolicy: () => opts.policy ?? POLICY,
+			repoMatches: async (_row, repos) => {
+				calls.repoMatches += 1;
+				calls.repos.push([...repos]);
+				return opts.matched ?? true;
 			},
-			task,
-		);
-		return { r, calls };
-	}
+			autoLand: async (row, gate) => {
+				calls.autoLand += 1;
+				gates.push(gate);
+				calls.postsAtAutoLand.push(posts(r).length);
+				return opts.landed === undefined ? HANDOFF : opts.landed(row);
+			},
+			...over,
+		},
+		task,
+	);
+	return { r, calls, gates };
+}
 
+describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 	test("AC-1: without taskAutoLand a task meeting every condition gets today's card and side effects, autoLand never called", async () => {
 		const reached = reachedJudgement({ checks: PASSED });
-		let autoLands = 0;
-		let matches = 0;
-		const off = rig({
-			autoLandPolicy: () => undefined,
-			repoMatches: async () => {
-				matches += 1;
-				return true;
-			},
-			autoLand: async () => {
-				autoLands += 1;
-				return HANDOFF;
-			},
-		});
+		const { r: off, calls } = autoRig({}, {}, { autoLandPolicy: () => undefined });
 		await off.sweep({ judgement: reached });
 		// Today's sweeper: no auto-land dependencies at all.
 		const today = rig();
@@ -109,11 +109,11 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 		expect(posts(off)).toEqual(posts(today));
 		expect(hasMergeButton(posts(off)[0])).toBe(true);
 		expect(textOf(posts(off)[0])).not.toContain("자동 머지");
-		expect(autoLands).toBe(0);
-		expect(matches).toBe(0);
+		expect(calls.autoLand).toBe(0);
+		expect(calls.repoMatches).toBe(0);
 		await off.sweeper.sweep();
 		expect(posts(off)).toHaveLength(1);
-		expect(autoLands).toBe(0);
+		expect(calls.autoLand).toBe(0);
 	});
 
 	test("AC-2: a local task meeting every condition: autoLand once, then one buttonless 🚚 card; the same reachKey again adds nothing", async () => {
@@ -141,24 +141,15 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 
 	test("a reach while the daemon cannot land waits for the next sweep: no card, no transition, then lands once", async () => {
 		let ready = false;
-		let autoLands = 0;
-		const r = rig({
-			autoLandPolicy: () => POLICY,
-			repoMatches: async () => true,
-			autoLandReady: () => ready,
-			autoLand: async () => {
-				autoLands += 1;
-				return HANDOFF;
-			},
-		});
+		const { r, calls } = autoRig({}, {}, { autoLandReady: () => ready });
 		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(r.ledger.require(r.row.taskId).status).toBe("working");
 		expect(posts(r)).toHaveLength(0);
-		expect(autoLands).toBe(0);
+		expect(calls.autoLand).toBe(0);
 		ready = true;
 		await r.sweeper.sweep();
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
-		expect(autoLands).toBe(1);
+		expect(calls.autoLand).toBe(1);
 		expect(posts(r)).toHaveLength(1);
 	});
 
@@ -310,18 +301,9 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 	// T-20261113-08 AC-5: after an apply code rollback `<home>/autoland.hold` stops auto-merge until the next good apply.
 	test("autoland.hold: no autoLand, task_autoland_held logged, the 머지 card names the hold", async () => {
 		let hold: string | undefined = "코드 롤백(apply 20261113-070000): revert 1234567";
-		let autoLands = 0;
-		const r: Rig = rig({
-			autoLandPolicy: () => POLICY,
-			repoMatches: async () => true,
-			autoLandHold: () => hold,
-			autoLand: async () => {
-				autoLands += 1;
-				return HANDOFF;
-			},
-		});
+		const { r, calls } = autoRig({}, {}, { autoLandHold: () => hold });
 		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
-		expect(autoLands).toBe(0);
+		expect(calls.autoLand).toBe(0);
 		expect(r.infos.find((info) => info.event === "task_autoland_held")?.fields).toMatchObject({
 			task: r.row.taskId,
 			reason: hold,
@@ -331,7 +313,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 		expect(textOf(posts(r)[0])).toContain(`자동 머지 안 함: autoland.hold: ${hold}`);
 		hold = undefined;
 		await r.sweeper.sweep();
-		expect(autoLands).toBe(0); // the reach was already reported; the owner's 머지 is not blocked by the hold
+		expect(calls.autoLand).toBe(0); // the reach was already reported; the owner's 머지 is not blocked by the hold
 	});
 });
 
@@ -351,24 +333,12 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 	}
 
 	/** A rig with the band policy on, `repoMatches` answering matched, and `autoLand` recording the gate it was given. */
-	function bandRig(opts: BandOpts = {}, outcome: TaskLandOutcome = HANDOFF) {
-		const gates: Array<TaskGateHooks | undefined> = [];
-		const r: Rig = rig(
-			{
-				autoLandPolicy: () => opts.policy ?? BAND_POLICY,
-				repoMatches: async () => true,
-				gatePending: opts.gatePending,
-				autoLandHold: opts.hold === undefined ? undefined : () => opts.hold,
-				frozen: opts.frozen === true ? () => FREEZE : undefined,
-				autoLand: async (_row, gate) => {
-					gates.push(gate);
-					return outcome;
-				},
-			},
+	const bandRig = (opts: BandOpts = {}, outcome: TaskLandOutcome = HANDOFF) =>
+		autoRig(
+			{ policy: opts.policy ?? BAND_POLICY, landed: async () => outcome, frozen: opts.frozen },
 			{ risk: opts.risk, host: opts.host },
+			{ gatePending: opts.gatePending, autoLandHold: opts.hold === undefined ? undefined : () => opts.hold },
 		);
-		return { r, gates };
-	}
 
 	/** Puts the rig's fresh task straight into review, as a reach whose gate a restart cut off leaves it. */
 	const inReview = (r: Rig): void => {
@@ -486,54 +456,43 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 });
 
 describe("TaskSweeper: r53 F1 — a manually resumed task announces its re-reach", () => {
-	function resumedRig() {
-		let autoLands = 0;
-		const r = rig({
-			autoLandPolicy: () => POLICY,
-			repoMatches: async () => true,
-			autoLand: async () => {
-				autoLands += 1;
-				return { state: "handoff", reason: "첫 도달" };
-			},
-		});
-		const resume = () => {
-			// What resumeTask does on a manual resume: review → working, plus a `resume:` mark.
-			r.ledger.transition(r.row.taskId, "working", "bot", "resume dispatch");
-			r.ledger.recordNotice(r.row.taskId, `resume:${r.clock.ms}`);
-		};
-		return { r, resume, autoLands: () => autoLands };
-	}
+	const resumedRig = () => autoRig({ landed: async () => ({ state: "handoff", reason: "첫 도달" }) });
+	/** What resumeTask does on a manual resume: review → working, plus a `resume:` mark. */
+	const resume = (r: Rig) => {
+		r.ledger.transition(r.row.taskId, "working", "bot", "resume dispatch");
+		r.ledger.recordNotice(r.row.taskId, `resume:${r.clock.ms}`);
+	};
 
 	test("수동 재개(review → working) 뒤 같은 reachKey로 다시 도달하면 reached 카드가 다시 나가고 autoLand가 다시 불린다", async () => {
 		// The auto-land gate refuses a check-less judgement ("재실행 검사 없음"), so the autoLand call is observed
 		// with one passing check; the resume escape itself is key-agnostic — the same key re-reaches either way.
-		const { r, resume, autoLands } = resumedRig();
+		const { r, calls } = resumedRig();
 		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
-		expect(autoLands()).toBe(1);
+		expect(calls.autoLand).toBe(1);
 		const cards = posts(r).length;
-		resume();
+		resume(r);
 		await r.sweeper.sweep();
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
-		expect(autoLands()).toBe(2);
+		expect(calls.autoLand).toBe(2);
 		expect(posts(r)).toHaveLength(cards + 1);
 		// A further sweep over the reviewed task announces nothing more.
 		await r.sweeper.sweep();
-		expect(autoLands()).toBe(2);
+		expect(calls.autoLand).toBe(2);
 		expect(posts(r)).toHaveLength(cards + 1);
 	});
 
 	test("검사 없는 TASK도 같다: 재개 뒤 같은 키 재도달에 reached 카드가 다시 나간다(autoLand는 설계상 0회)", async () => {
-		const { r, resume, autoLands } = resumedRig();
+		const { r, calls } = resumedRig();
 		await r.sweep({ judgement: reachedJudgement() });
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(1);
-		expect(autoLands()).toBe(0);
-		resume();
+		expect(calls.autoLand).toBe(0);
+		resume(r);
 		await r.sweeper.sweep();
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(2);
-		expect(autoLands()).toBe(0);
+		expect(calls.autoLand).toBe(0);
 	});
 });
 
@@ -544,18 +503,10 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 	const hasButton = (post: Post | undefined): boolean => JSON.stringify(post?.components ?? []).includes("custom_id");
 	const everyText = (post: Post | undefined): string => `${textOf(post)}\n${JSON.stringify(post?.embeds ?? [])}`;
 
-	function autoRig(landed: TaskLandOutcome) {
-		const calls = { autoLand: 0 };
-		const r = rig({
-			autoLandPolicy: () => POLICY,
-			repoMatches: async () => true,
-			autoLand: async () => {
-				calls.autoLand += 1;
-				return landed;
-			},
-		});
-		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
-		return { r, calls };
+	function prRig(landed: TaskLandOutcome) {
+		const rigged = autoRig({ landed: async () => landed });
+		rigged.r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
+		return rigged;
 	}
 
 	test("AC-18 taskLandNote는 pr-open·rework를 포함한 모든 결과 상태에 문구를 돌려주고, pr 상태 문구는 ff 머지·push origin을 말하지 않는다", () => {
@@ -593,7 +544,7 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 	});
 
 	test("AC-18 pr-open: 자동 머지 카드(🔄 자동 머지 · PR 열림) 한 번, 버튼·질문 없음, 다음 틱은 카드를 더 올리지 않는다", async () => {
-		const { r, calls } = autoRig(PR_OPEN);
+		const { r, calls } = prRig(PR_OPEN);
 		await r.sweeper.sweep();
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(1);
@@ -609,7 +560,7 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 	});
 
 	test("AC-18 rework: 스위퍼 #reachedNotice는 스레드에 카드를 올리지 않는다(워커 반송은 코어가 알린다)", async () => {
-		const { r, calls } = autoRig(REWORK);
+		const { r, calls } = prRig(REWORK);
 		const [result] = await r.sweeper.sweep();
 		expect(result?.actions).toContain("auto-merge rework");
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
@@ -738,7 +689,10 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 			const { r, gates, polls } = landed(
 				state,
 				{ risk: "L3" },
-				{ autoLandPolicy: () => BAND_POLICY, repoMatches: async () => true },
+				{
+					autoLandPolicy: () => BAND_POLICY,
+					repoMatches: async () => true,
+				},
 			);
 			await r.sweeper.sweep();
 			r.clock.ms = T0 + REVIEW_REALERT_MS + 3 * MIN;
@@ -754,7 +708,10 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 		const { r, gates } = landed(
 			"active",
 			{ risk: "L3" },
-			{ autoLandPolicy: () => BAND_POLICY, repoMatches: async () => true },
+			{
+				autoLandPolicy: () => BAND_POLICY,
+				repoMatches: async () => true,
+			},
 		);
 		r.ledger.setLand(r.row.taskId, null);
 		await r.sweeper.sweep();
@@ -823,101 +780,90 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 	const REPO_OUTSIDE = "저장소가 taskAutoLand.repos 밖";
 	const REMOTE_HOST = "원격 호스트";
 
-	type Case = [
-		string,
-		"pr" | "ff",
-		"local" | "other" | "remotePath",
-		{ risk?: TaskRow["risk"]; band?: boolean; mapping?: "remotes" | "repos" | "reposOnly" | "none" },
-		number,
-		string[],
-		string[],
-		number?,
-	];
+	interface Case {
+		name: string;
+		mode: "pr" | "ff";
+		repos: "local" | "other" | "remotePath";
+		extra?: { risk?: TaskRow["risk"]; band?: boolean; mapping?: "remotes" | "repos" | "reposOnly" | "none" };
+		autoLand: number;
+		contains?: string[];
+		absent?: string[];
+		postCount?: number;
+	}
+	const HOST_TASK = "원격 호스트(wsl) TASK";
 	test.each<Case>([
-		[
-			"원격 pr: repos 안의 localRepo면 스위퍼 카드에 '저장소가 taskAutoLand.repos 밖'도 '원격 호스트'도 없고 autoLand가 불린다",
-			"pr",
-			"local",
-			{},
-			1,
-			[],
-			[REPO_OUTSIDE, REMOTE_HOST],
-		],
-		[
-			"원격 pr: repos 밖의 localRepo면 스위퍼 카드가 '저장소가 taskAutoLand.repos 밖'으로 막고 autoLand는 0회",
-			"pr",
-			"other",
-			{},
-			0,
-			[REPO_OUTSIDE],
-			[REMOTE_HOST],
-		],
-		[
-			"원격 pr: 비교 대상은 원격 경로(/r/repo)가 아니라 localRepo다 — 원격 경로가 repos에 있어도 localRepo가 밖이면 막힌다",
-			"pr",
-			"remotePath",
-			{},
-			0,
-			[REPO_OUTSIDE],
-			[],
-		],
-		[
-			"원격 ff: repos 안의 localRepo면 '원격 호스트' 사유 없이 autoLand가 불린다(AC-2)",
-			"ff",
-			"local",
-			{},
-			1,
-			[],
-			[REMOTE_HOST, REPO_OUTSIDE],
-		],
-		[
-			"원격 ff: dispatchHosts.repos만 있는 매핑(remotes 없음)도 '원격 호스트' 없이 autoLand가 불린다(AC-1)",
-			"ff",
-			"local",
-			{ mapping: "repos" },
-			1,
-			[],
-			[REMOTE_HOST],
-		],
-		[
-			"원격 ff: localRepo가 repos 밖이면 '저장소가 taskAutoLand.repos 밖'으로 막고 autoLand는 0회",
-			"ff",
-			"other",
-			{},
-			0,
-			[REPO_OUTSIDE],
-			[REMOTE_HOST],
-		],
-		[
-			"원격 pr 밴드(L3): 확신도 밴드 위험이면 repos 안·pr 모드여도 스위퍼 카드는 '원격 호스트' 사유로 막고 autoLand는 0회",
-			"pr",
-			"local",
-			{ risk: "L3", band: true },
-			0,
-			["원격 호스트(wsl) TASK"],
-			[REPO_OUTSIDE],
-			1,
-		],
-		[
-			"원격 ff: lanes.land 없이 dispatchHosts.repos만 매핑돼도 autoLand가 불린다(AC-2)",
-			"ff",
-			"local",
-			{ mapping: "reposOnly" },
-			1,
-			[],
-			[REMOTE_HOST],
-		],
-		[
-			"원격 미매핑 거부: remotes·repos 모두 없는 원격 TASK는 '원격 호스트' 사유로 거부하고 autoLand는 0회",
-			"pr",
-			"local",
-			{ mapping: "none" },
-			0,
-			["원격 호스트(wsl) TASK"],
-			[],
-		],
-	])("%s", async (...args: Case) => {
-		const [_name, mode, repos, extra, autoLand, contains, absent, postCount] = args;
+		{
+			name: "원격 pr: repos 안의 localRepo면 스위퍼 카드에 '저장소가 taskAutoLand.repos 밖'도 '원격 호스트'도 없고 autoLand가 불린다",
+			mode: "pr",
+			repos: "local",
+			autoLand: 1,
+			absent: [REPO_OUTSIDE, REMOTE_HOST],
+		},
+		{
+			name: "원격 pr: repos 밖의 localRepo면 스위퍼 카드가 '저장소가 taskAutoLand.repos 밖'으로 막고 autoLand는 0회",
+			mode: "pr",
+			repos: "other",
+			autoLand: 0,
+			contains: [REPO_OUTSIDE],
+			absent: [REMOTE_HOST],
+		},
+		{
+			name: "원격 pr: 비교 대상은 원격 경로(/r/repo)가 아니라 localRepo다 — 원격 경로가 repos에 있어도 localRepo가 밖이면 막힌다",
+			mode: "pr",
+			repos: "remotePath",
+			autoLand: 0,
+			contains: [REPO_OUTSIDE],
+		},
+		{
+			name: "원격 ff: repos 안의 localRepo면 '원격 호스트' 사유 없이 autoLand가 불린다(AC-2)",
+			mode: "ff",
+			repos: "local",
+			autoLand: 1,
+			absent: [REMOTE_HOST, REPO_OUTSIDE],
+		},
+		{
+			name: "원격 ff: dispatchHosts.repos만 있는 매핑(remotes 없음)도 '원격 호스트' 없이 autoLand가 불린다(AC-1)",
+			mode: "ff",
+			repos: "local",
+			extra: { mapping: "repos" },
+			autoLand: 1,
+			absent: [REMOTE_HOST],
+		},
+		{
+			name: "원격 ff: localRepo가 repos 밖이면 '저장소가 taskAutoLand.repos 밖'으로 막고 autoLand는 0회",
+			mode: "ff",
+			repos: "other",
+			autoLand: 0,
+			contains: [REPO_OUTSIDE],
+			absent: [REMOTE_HOST],
+		},
+		{
+			name: "원격 pr 밴드(L3): 확신도 밴드 위험이면 repos 안·pr 모드여도 스위퍼 카드는 '원격 호스트' 사유로 막고 autoLand는 0회",
+			mode: "pr",
+			repos: "local",
+			extra: { risk: "L3", band: true },
+			autoLand: 0,
+			contains: [HOST_TASK],
+			absent: [REPO_OUTSIDE],
+			postCount: 1,
+		},
+		{
+			name: "원격 ff: lanes.land 없이 dispatchHosts.repos만 매핑돼도 autoLand가 불린다(AC-2)",
+			mode: "ff",
+			repos: "local",
+			extra: { mapping: "reposOnly" },
+			autoLand: 1,
+			absent: [REMOTE_HOST],
+		},
+		{
+			name: "원격 미매핑 거부: remotes·repos 모두 없는 원격 TASK는 '원격 호스트' 사유로 거부하고 autoLand는 0회",
+			mode: "pr",
+			repos: "local",
+			extra: { mapping: "none" },
+			autoLand: 0,
+			contains: [HOST_TASK],
+		},
+	])("$name", async ({ mode, repos, extra = {}, autoLand, contains = [], absent = [], postCount }) => {
 		const local = repoDir();
 		const list = repos === "local" ? [local] : repos === "other" ? [repoDir()] : ["/r/repo"];
 		const risk = extra.risk === undefined ? {} : { risk: extra.risk };
