@@ -130,9 +130,20 @@ describe("check-doc-drift-skeleton", () => {
 
 	describe("보호 구역·check 단계·표면", () => {
 		test("protected-paths.ts의 글롭이 문서에 백틱으로 없으면 잡는다", () => {
-			const source = 'globs: ["src/core/mailbox*.ts", "src/safety/**"]';
-			expect(checkProtectedZones(arch("`src/core/mailbox*.ts` `src/safety/**`"), source)).toEqual([]);
-			expect(tokens(checkProtectedZones(arch("`src/core/mailbox*.ts`"), source))).toEqual(["protected src/safety/**"]);
+			const source =
+				'globs: ["src/core/mailbox*.ts", "src/safety/**", ".github/workflows/**", ".gitmodules", "**/AGENTS.md"]';
+			expect(
+				checkProtectedZones(
+					arch("`src/core/mailbox*.ts` `src/safety/**` `.github/workflows/**` `.gitmodules` `**/AGENTS.md`"),
+					source,
+				),
+			).toEqual([]);
+			expect(tokens(checkProtectedZones(arch("`src/core/mailbox*.ts`"), source))).toEqual([
+				"protected src/safety/**",
+				"protected .github/workflows/**",
+				"protected .gitmodules",
+				"protected **/AGENTS.md",
+			]);
 		});
 
 		test("check 스크립트의 검사 파일이 문서에 없으면 잡는다", () => {

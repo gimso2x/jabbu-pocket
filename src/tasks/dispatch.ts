@@ -67,6 +67,7 @@ export interface TaskDispatchDeps {
 	workspaceDir: string;
 	contextMap?: string;
 	dispatchHosts?: Record<string, HostEntry>;
+	extraForbiddenPaths?: readonly string[] | undefined;
 	/**
 	 * Config `recordsRepo`: the task records go there (a remote task's to its host's `recordsDir`), never on the branch.
 	 * A getter reads the live config; each start/resume/summary reads it once on entry, so one task sees one value.
@@ -158,6 +159,7 @@ async function startAgent(
 			cwd: row.worktree,
 			workspaceDir: deps.workspaceDir,
 			...(deps.ompProfile === undefined ? {} : { botOmpProfile: deps.ompProfile }),
+			...(deps.extraForbiddenPaths === undefined ? {} : { extraForbiddenPaths: deps.extraForbiddenPaths }),
 			...(deps.run === undefined ? {} : { run: deps.run }),
 			now: deps.now,
 			...(deps.healthCache === undefined ? {} : { cache: deps.healthCache }),

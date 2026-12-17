@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 /** Credential stores under the user's home no upload may come from (the bot home's `secrets` is added per call). */
-const PROTECTED_HOME_DIRS = [
+export const PROTECTED_HOME_DIRS = [
 	".jabbu/secrets",
 	".ssh",
 	".gnupg",
@@ -17,7 +17,28 @@ const PROTECTED_HOME_DIRS = [
 	".npmrc",
 	".kube",
 	".docker",
-];
+] as const;
+
+/**
+ * Subset of {@link PROTECTED_HOME_DIRS} safe for `agy` `read_file(...)` deny rules: narrows `.gemini` and drops
+ * `.omp/agent` so `agy` can still read skills and rules under `~/.gemini/` and `~/.omp/agent/`.
+ */
+export const AGY_PROTECTED_HOME_DIRS = [
+	".jabbu/secrets",
+	".ssh",
+	".gnupg",
+	".aws",
+	".agy-accounts",
+	".git-credentials",
+	".netrc",
+	".config/gh",
+	".config/gcloud",
+	".npmrc",
+	".kube",
+	".docker",
+	".gemini/oauth_creds.json",
+	".gemini/antigravity-cli",
+] as const;
 
 /** The real path of `path`; a path that is not there stays as given. */
 export function realOrSelf(path: string): string {
@@ -26,6 +47,14 @@ export function realOrSelf(path: string): string {
 	} catch {
 		return path;
 	}
+}
+
+/** Resolves `~/…` against `userHome`, relative entries against `workspaceDir` (or cwd), and keeps absolute paths. */
+export function anchorProtectedPath(path: string, userHome: string, workspaceDir?: string): string {
+	if (path === "~") return userHome;
+	if (path.startsWith("~/")) return join(userHome, path.slice(2));
+	if (isAbsolute(path) || workspaceDir === undefined) return path;
+	return join(workspaceDir, path);
 }
 
 /**
@@ -40,12 +69,9 @@ export function protectedDirs(
 	extra: readonly string[] = [],
 	workspaceDir?: string,
 ): string[] {
-	const anchor = (path: string): string => {
-		if (path.startsWith("~/")) return join(userHome, path.slice(2));
-		if (isAbsolute(path) || workspaceDir === undefined) return path;
-		return join(workspaceDir, path);
-	};
-	return [join(homeDir, "secrets"), ...PROTECTED_HOME_DIRS.map((rel) => join(userHome, rel)), ...extra.map(anchor)].map(
-		realOrSelf,
-	);
+	return [
+		join(homeDir, "secrets"),
+		...PROTECTED_HOME_DIRS.map((rel) => join(userHome, rel)),
+		...extra.map((path) => anchorProtectedPath(path, userHome, workspaceDir)),
+	].map(realOrSelf);
 }

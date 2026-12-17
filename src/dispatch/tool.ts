@@ -50,6 +50,8 @@ export interface DispatchToolDeps {
 	workerAgy?: () => WorkerAgyConfig | undefined;
 	/** Config `hostTools.extraDenyCommands`, read at every call (live on reload); fail-closed ahead of approval cards. */
 	extraDenyCommands?: () => readonly string[] | undefined;
+	/** Config `hostTools.extraForbiddenPaths`, read at every call (live on reload); refused as worker cwd/repo. */
+	extraForbiddenPaths?: () => readonly string[] | undefined;
 	/** Test seam: process runner override. */
 	run?: import("../omp/process-runner-types").ProcessRunner;
 	/** [TASK] state docs (`taskSpec`); absent → `taskSpec` is refused and dispatch is exactly the plain flow. */
@@ -288,8 +290,14 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			throw new Error("simple 모드는 name·cwd·taskSpec·host를 받지 않습니다. 워커는 mode=worker로 부르세요");
 		const mode = params.mode === "worker" || name !== undefined || givenCwd !== undefined ? "worker" : "simple";
 		// The brief's risk scan never sees the cwd: a worker opened in a secrets directory is refused here, before any process.
+		const extraForbidden = deps.extraForbiddenPaths?.();
 		const cwdProblem =
-			givenCwd === undefined ? undefined : secretsCwdProblem(givenCwd, host !== undefined, deps.homeDir);
+			givenCwd === undefined
+				? undefined
+				: secretsCwdProblem(givenCwd, host !== undefined, deps.homeDir, {
+						extraForbiddenPaths: extraForbidden,
+						workspaceDir: deps.workspaceDir,
+					});
 		if (cwdProblem !== undefined) throw new Error(cwdProblem);
 		if (task !== undefined) {
 			const problem = taskTextProblem(task);
@@ -305,6 +313,9 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 						workspaceDir: deps.workspaceDir,
 						...(hosts === undefined ? {} : { dispatchHosts: hosts }),
 						secretsDir: join(deps.homeDir, "secrets"),
+						...(extraForbidden === undefined || extraForbidden.length === 0
+							? {}
+							: { extraForbiddenPaths: extraForbidden }),
 						soulFiles: soulFilesOf(deps.homeDir),
 						contextMap: contextMapFile(deps.homeDir),
 						...(deps.run === undefined ? {} : { run: deps.run }),
@@ -332,7 +343,12 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			// The repo is the worker's working tree: it is refused inside a secrets directory like a `cwd` (qa-z #7).
 			const remoteHost = rawHost !== undefined && rawHost !== "local" && rawHost !== "auto";
 			const repoProblem =
-				input.kind === "resume" ? undefined : secretsCwdProblem(input.spec.repo, remoteHost, deps.homeDir);
+				input.kind === "resume"
+					? undefined
+					: secretsCwdProblem(input.spec.repo, remoteHost, deps.homeDir, {
+							extraForbiddenPaths: extraForbidden,
+							workspaceDir: deps.workspaceDir,
+						});
 			if (repoProblem !== undefined) throw new Error(repoProblem);
 			if (input.kind === "resume") {
 				if (rawHost === "auto")
@@ -361,6 +377,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				laneModels: deps.laneModels?.(),
 				workerAgy: deps.workerAgy?.(),
 				...(extraDeny === undefined || extraDeny.length === 0 ? {} : { extraDenyCommands: extraDeny }),
+				...(extraForbidden === undefined || extraForbidden.length === 0 ? {} : { extraForbiddenPaths: extraForbidden }),
 				probeCache: deps.probeCache,
 				run: deps.run,
 				homeDir: deps.homeDir,
@@ -383,6 +400,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				originKey: deps.originKey,
 				signal,
 				...(deps.ompProfile === undefined ? {} : { botOmpProfile: deps.ompProfile }),
+				...(extraForbidden === undefined || extraForbidden.length === 0 ? {} : { extraForbiddenPaths: extraForbidden }),
 				...(deps.run === undefined ? {} : { run: deps.run }),
 				...(deps.recordPrompt === undefined ? {} : { recordPrompt: deps.recordPrompt }),
 				gateWork,
@@ -454,6 +472,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				diskHeadroom: taskDeps?.diskHeadroom,
 				hostSessions: taskDeps?.hostSessions,
 				probeCache: deps.probeCache,
+				...(extraForbidden === undefined || extraForbidden.length === 0 ? {} : { extraForbiddenPaths: extraForbidden }),
 				now: taskDeps?.now,
 				log: deps.log,
 			},

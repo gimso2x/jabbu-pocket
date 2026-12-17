@@ -73,9 +73,11 @@ export interface QueueEnqueueInput {
 /** `homeDir` judges the repo's secrets path; `ownerApproved` means the owner asked for this exact work in this turn. */
 export interface QueueEnqueueDeps {
 	homeDir: string;
+	workspaceDir?: string;
 	branchRules?: readonly BranchRule[];
 	ownerApproved?: boolean;
 	extraDenyCommands?: readonly string[];
+	extraForbiddenPaths?: readonly string[];
 }
 
 export type QueueEnqueueResult =

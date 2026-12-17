@@ -71,13 +71,22 @@ describe("omp-driver", () => {
 		return promise;
 	}
 
-	test("buildChildEnv strips SLACK_/JABBU_ and adds extras", () => {
+	test("buildChildEnv strips SLACK_/DISCORD_/JABBU_ and adds extras", () => {
 		const env = buildChildEnv(
 			{ OMP_WIKI_NOTE_DISABLE: "1" },
-			{ PATH: "/bin", SLACK_BOT_TOKEN: "x", JABBU_HOME: "y", JABBU: "keep-not-prefixed", HOME: "/h", GONE: undefined },
+			{
+				PATH: "/bin",
+				SLACK_BOT_TOKEN: "x",
+				DISCORD_BOT_TOKEN: "d",
+				JABBU_HOME: "y",
+				JABBU: "keep-not-prefixed",
+				HOME: "/h",
+				GONE: undefined,
+			},
 		);
 		expect(env).toEqual({ PATH: "/bin", JABBU: "keep-not-prefixed", HOME: "/h", OMP_WIKI_NOTE_DISABLE: "1" });
 		expect(() => buildChildEnv({ SLACK_X: "1" }, {})).toThrow(OmpDriverError);
+		expect(() => buildChildEnv({ DISCORD_BOT_TOKEN: "1" }, {})).toThrow(OmpDriverError);
 		expect(buildChildEnv({}, { LD_PRELOAD: "/x.so", DYLD_INSERT_LIBRARIES: "/y", KEEP: "1" })).toEqual({ KEEP: "1" });
 		expect(() => buildChildEnv({ LD_PRELOAD: "/x.so" }, {})).toThrow(OmpDriverError);
 	});

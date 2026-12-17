@@ -51,6 +51,19 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 			"spec/tla/**",
 			"scripts/tla-covered.ts",
 			"src/tasks/protected-paths.ts",
+			".github/workflows/**",
+			".husky/**",
+			".omp/**",
+			".claude/**",
+			".codex/**",
+			".agents/**",
+			".gitmodules",
+			"AGENTS.md",
+			"GEMINI.md",
+			"CLAUDE.md",
+			"**/AGENTS.md",
+			"**/GEMINI.md",
+			"**/CLAUDE.md",
 		],
 	},
 ];
@@ -113,8 +126,21 @@ export function pathFloorBlockers(risk: TaskRisk, pathRisk: { floor: TaskRisk; h
 	return [`보호 구역 변경: 등록 위험 ${risk} < 경로 하한 ${pathRisk.floor} (${shownHits(pathRisk.hits)})`];
 }
 
-/** A path-shaped word of a scope line: letters, digits and `_ . @ + -` in slash-separated segments (a glob may hold `*`). */
-const SCOPE_TOKEN = /^[A-Za-z0-9_.@+-]+(?:\/[A-Za-z0-9_.@+*-]+)*$/;
+// A path-shaped word of a scope line: letters, digits and `_ . @ + -` in slash-separated segments (a glob may hold `*`, including a leading `**/`).
+const SCOPE_TOKEN = /^(?:\*\*\/)?[A-Za-z0-9_.@+-]+(?:\/[A-Za-z0-9_.@+*-]+)*$/;
+/** Root-level metadata files and dot-directories (after trailing `/` is stripped) that lack `/` in `scope` tokens. */
+const ROOT_PROTECTED_NAMES = new Set([
+	".github",
+	".husky",
+	".omp",
+	".claude",
+	".codex",
+	".agents",
+	".gitmodules",
+	"AGENTS.md",
+	"GEMINI.md",
+	"CLAUDE.md",
+]);
 /** What separates one path candidate of a scope line from the next: blanks, `, ; ( ) （ ）`, backticks and quotes. */
 const SCOPE_SPLIT = /[\s,;()（）`"']+/;
 
@@ -123,6 +149,7 @@ const globPrefix = (glob: string): string => glob.slice(0, glob.indexOf("*") ===
 
 /** Whether a scope candidate and a zone glob may name the same files: a literal is matched by the glob, holds a file the glob names, or is a directory the glob starts under; a glob overlaps when their literal prefixes prefix each other and neither is empty. */
 function zoneOverlap(candidate: string, pattern: string, matcher: Bun.Glob): boolean {
+	if (candidate === pattern) return true;
 	const zone = globPrefix(pattern);
 	if (!candidate.includes("*")) {
 		if (matcher.match(candidate) || matcher.match(`${candidate}/x`)) return true;
@@ -142,7 +169,11 @@ export function scopeRiskFloor(scope: readonly string[]): { floor: TaskRisk; hit
 		const floors = new Set<TaskRisk>();
 		for (const word of line.split(SCOPE_SPLIT)) {
 			const candidate = word.replace(/\/+$/, "");
-			if (!SCOPE_TOKEN.test(candidate) || !(candidate.includes("/") || candidate.endsWith("**"))) continue;
+			if (
+				!SCOPE_TOKEN.test(candidate) ||
+				!(candidate.includes("/") || candidate.endsWith("**") || ROOT_PROTECTED_NAMES.has(candidate))
+			)
+				continue;
 			for (const zone of MATCHERS)
 				if (zone.globs.some((matcher, index) => zoneOverlap(candidate, zone.patterns[index] ?? "", matcher)))
 					floors.add(zone.floor);
