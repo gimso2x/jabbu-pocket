@@ -4,14 +4,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { previewLine } from "../src/core/preview-line";
 import type { Daemon } from "../src/daemon/daemon";
-import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
+import { SWEEP_WORKER_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { DiscordChannel } from "../src/discord/channel";
 import { setLocalHerdrBin } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { LastAnswer } from "../src/omp/session-tail";
 import { redact } from "../src/redact";
-import { HERDR_PROMPT_PREVIEW_CHARS } from "../src/store/db";
+import { WORKER_PROMPT_PREVIEW_CHARS } from "../src/store/db";
 import { checkTask, type TaskJudgement } from "../src/tasks/checker";
 import { resumeTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
 import {
@@ -479,7 +479,7 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 	const clock = { now: () => Date.now() + skew };
 
 	/** Starts the daemon on the test's transport and clock; it sweeps only when a test asks. */
-	async function start(over: Pick<DaemonOptions, "herdrRun" | "config">): Promise<void> {
+	async function start(over: Pick<DaemonOptions, "hostRun" | "config">): Promise<void> {
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
 			...over,
@@ -502,7 +502,7 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		herdrTimeouts = [];
 		herdrAgents = [];
 		await start({
-			herdrRun: async (cmd, opts) => {
+			hostRun: async (cmd, opts) => {
 				herdrCalls.push(cmd);
 				herdrTimeouts.push(opts.timeoutMs);
 				const agents = herdrAgents.map((name) => ({ name, pane_id: `p-${name}`, agent_status: "idle" }));
@@ -612,14 +612,14 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		await daemon.sweepTasks();
 		const during = herdrTimeouts.slice(before);
 		expect(during.length).toBeGreaterThan(0);
-		expect(during.every((timeoutMs) => timeoutMs === SWEEP_HERDR_TIMEOUT_MS)).toBe(true);
-		expect(SWEEP_HERDR_TIMEOUT_MS).toBe(20_000);
+		expect(during.every((timeoutMs) => timeoutMs === SWEEP_WORKER_TIMEOUT_MS)).toBe(true);
+		expect(SWEEP_WORKER_TIMEOUT_MS).toBe(20_000);
 	});
 
 	test("with herdrBoard.url the daemon's Outcome card links the dashboard diff view of the task", async () => {
 		await daemon.stop();
 		await start({
-			herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
+			hostRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
 			config: { ...home.config, herdr: {}, herdrBoard: { url: "https://board.test/", api: "http://127.0.0.1:9" } },
 		});
 		const row = registerWithDocs(true);
@@ -642,7 +642,7 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 					host: "",
 					agent: row.agent,
 					kind: "remind",
-					preview: previewLine(sent ?? "", undefined, HERDR_PROMPT_PREVIEW_CHARS),
+					preview: previewLine(sent ?? "", undefined, WORKER_PROMPT_PREVIEW_CHARS),
 					originKey: `discord/ch/${CH}`,
 				},
 			]);
@@ -689,7 +689,7 @@ describe("daemon: herdr off (config without herdr)", () => {
 		const herdrCalls: string[][] = [];
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
-			herdrRun: async (cmd) => {
+			hostRun: async (cmd) => {
 				herdrCalls.push(cmd);
 				return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
 			},

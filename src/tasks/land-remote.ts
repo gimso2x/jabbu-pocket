@@ -26,7 +26,7 @@ import { repoMatchesCommonDir } from "./repo-match";
 /** What a landing takes from the daemon: the host ops' process runner, the local git and the network tools. */
 export interface RemoteLandEnv {
 	config: Pick<JabbuConfig, "dispatchHosts" | "recordsRepo">;
-	/** Runs the ssh commands of the host ops and of the cleanup (`herdrRun` in the daemon); absent = real processes. */
+	/** Runs the ssh commands of the host ops and of the cleanup (`hostRun` in the daemon); absent = real processes. */
 	run: ProcessRunner | undefined;
 	tools: PrTools;
 	git: GitRunner;

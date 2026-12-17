@@ -242,7 +242,7 @@ export async function readPeerTasks(
 			const described = await Promise.all(
 				openRows.map(async ({ row, broken }): Promise<TaskInfo> => {
 					const info: TaskInfo = { ...baseTask({ row, broken }, opts.timezone, peer.name), ...durationOf(row) };
-					if (row.runtime === "headless") info.herdr = { ok: true, status: headlessStatusFromLedger(db, row) };
+					if (row.runtime === "headless") info.worker = { ok: true, status: headlessStatusFromLedger(db, row) };
 					const evalRes =
 						row.host === null
 							? await withTimeout(

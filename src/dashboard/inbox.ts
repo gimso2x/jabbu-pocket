@@ -224,9 +224,9 @@ export function entrySig(entry: InboxEntry): string {
 	const taskPart = task === undefined ? "-" : `${task.status}/${task.error === undefined ? "" : "error"}`;
 	if (entry.kind === "conversation") return `conversation|${entry.thread?.latest.inboundId ?? ""}|${entry.col}`;
 	if (entry.kind === "card") return `card|${entry.card?.status ?? ""}|${taskPart}|${entry.col}${cardSay(entry.card)}`;
-	const herdr = task?.herdr;
-	const herdrPart = herdr === undefined ? "-" : herdr.ok ? `ok/${herdr.status}` : "fail";
-	return `task|${taskPart}|${herdrPart}|${entry.col}`;
+	const worker = task?.worker;
+	const workerPart = worker === undefined ? "-" : worker.ok ? `ok/${worker.status}` : "fail";
+	return `task|${taskPart}|${workerPart}|${entry.col}`;
 }
 
 /**

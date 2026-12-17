@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import type { JabbuConfig } from "../config";
+import { remoteSshArgv } from "../core/remote-shell";
 import { runDoctor } from "../daemon/doctor";
-import { dispatchEnv, herdrSshArgv, realProcessRunner } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
 import { escapeControl } from "../escape-control";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { sshOmpCheckHost } from "../tasks/ssh-omp-runtime";
@@ -40,7 +41,7 @@ async function checkDispatchHosts(config: JabbuConfig, run: ProcessRunner): Prom
 							...check,
 							detail: escapeControl(check.detail),
 						}))
-					: checkHerdrIntegration(herdrSshArgv(host.ssh, host.herdrBin ?? "herdr", ["integration", "status"]), run),
+					: checkHerdrIntegration(remoteSshArgv(host.ssh, host.herdrBin ?? "herdr", ["integration", "status"]), run),
 			]);
 			const label = isSshOmp ? "ssh-omp runtime" : "herdr omp integration";
 			const integrationLine = `${integration.ok ? "ok" : "fail"} ${label} on ${name}: ${integration.detail}`;

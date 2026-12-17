@@ -47,7 +47,7 @@ export interface TaskRuntimeDeps {
 	landLane: LandLane | undefined;
 	qaWorktreesDir: string;
 	herdr: JabbuConfig["herdr"];
-	herdrRun: ProcessRunner | undefined;
+	hostRun: ProcessRunner | undefined;
 	requestTaskSweep: (taskId: string) => void;
 	repoMatches: (row: TaskRow, repos: readonly string[]) => Promise<boolean>;
 	autoLand: (row: TaskRow, gate?: TaskGateHooks) => Promise<TaskLandOutcome>;
@@ -162,7 +162,7 @@ export class LazyTaskRuntime {
 				store: this.#deps.store,
 				config: this.#deps.config,
 				herdr: this.#deps.herdr,
-				herdrRun: this.#deps.herdrRun,
+				hostRun: this.#deps.hostRun,
 				requestTaskSweep: this.#deps.requestTaskSweep,
 				repoMatches: this.#deps.repoMatches,
 				autoLand: this.#deps.autoLand,

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { DiscordChannel } from "../../src/discord/channel";
-import type { HerdrAgentStatusResult } from "../../src/dispatch/omp";
+import type { WorkerAgentStatusResult } from "../../src/dispatch/worker-status";
 import type { LastAnswer } from "../../src/omp/session-tail";
 import type { AutoLandPolicy } from "../../src/tasks/auto-land-policy";
 import type { TaskJudgement } from "../../src/tasks/checker";
@@ -127,7 +127,7 @@ export interface Rig {
 	remindOk: { value: boolean };
 	evaluations: { count: number };
 	/** What the fake herdr answers for the task's agent (idle unless a test says otherwise). */
-	agent: { value: HerdrAgentStatusResult };
+	agent: { value: WorkerAgentStatusResult };
 	statusCalls: { count: number };
 	/** What the fake `herdr agent read` answers, and how often the sweeper asked. */
 	screen: { value: { ok: boolean; output?: string; error?: string } };
@@ -179,7 +179,7 @@ export function rig(
 	const reminders: string[] = [];
 	const remindOk = { value: true };
 	const evaluations = { count: 0 };
-	const agent: { value: HerdrAgentStatusResult } = { value: { ok: true, status: "idle" } };
+	const agent: { value: WorkerAgentStatusResult } = { value: { ok: true, status: "idle" } };
 	const statusCalls = { count: 0 };
 	const screen: Rig["screen"] = { value: { ok: true, output: "› 승인할까요? [y/n]" } };
 	const readCalls = { count: 0 };

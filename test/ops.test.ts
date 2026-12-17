@@ -27,6 +27,7 @@ import { isProviderLimit, type ProviderLimitInfo, type StallEscalation, type Tur
 import { toolActivityText } from "../src/core/mailbox-helpers";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import { remoteSshArgv } from "../src/core/remote-shell";
 import {
 	FIRST_EVENT_STALL_MS,
 	type InboundRecord,
@@ -43,7 +44,6 @@ import { checkBackupBundle, runDoctor } from "../src/daemon/doctor";
 import { callDaemon } from "../src/daemon/ipc";
 import { renderStatusText } from "../src/daemon/status-render";
 import type { EditMessageArgs } from "../src/discord/transport";
-import { herdrSshArgv } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { MONITOR_SCHEMA } from "../src/monitors/ledger";
 import type { MonitorSpec } from "../src/monitors/spec";
@@ -1892,7 +1892,7 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 			expect(current.code).toBe(doctorCode);
 			expect(current.lines[2]).toBe("ok herdr omp integration: omp: current (v10)");
 			expect(current.calls).toContainEqual(["/opt/herdr/bin/herdr", "integration", "status"]);
-			expect(current.calls).toContainEqual(herdrSshArgv("wsl", "/home/u/.local/bin/herdr", ["integration", "status"]));
+			expect(current.calls).toContainEqual(remoteSshArgv("wsl", "/home/u/.local/bin/herdr", ["integration", "status"]));
 		}
 	});
 

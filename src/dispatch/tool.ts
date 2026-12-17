@@ -11,7 +11,7 @@ import { scanHandoffBrief } from "../safety/handoff-risk";
 import type { HostToolDef } from "../safety/host-tools";
 import { headlessFloorsPrompt } from "../safety/prompt";
 import { contextMapFile, skillMapNote, soulFilesOf } from "../safety/prompt-files";
-import type { HerdrPromptInput } from "../store/db-rows";
+import type { WorkerPromptInput } from "../store/db-rows";
 import { agyOccupant, resumeTask, type TaskDispatchDeps, taskSummaryLine } from "../tasks/dispatch";
 import { parseTaskSpecInput, TASK_ID_PATTERN } from "../tasks/docs";
 import { followupTask } from "../tasks/followup";
@@ -21,11 +21,12 @@ import { hasSshOmpHost, isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import { resolveAgyWorker, resolveWorkerTier, type WorkerTier } from "../tasks/worker-tier";
 import { skipExhaustedSpecTier } from "../tasks/worker-tier-quota";
 import { type BoardLinkResolver, boardCardLink, type HerdrBoardConfig } from "./board";
-import { MAX_TASK_BYTES, OWNER_NAME_PATTERN, START_HERDR_TIMEOUT_MS } from "./omp";
+import { MAX_TASK_BYTES, OWNER_NAME_PATTERN } from "./omp";
 import { dispatchNewTaskSpec, remoteHostDispatch } from "./remote-dispatch";
 import { secretsCwdProblem } from "./secrets-cwd";
 import { runSimpleWithOffload } from "./simple-remote";
 import { ENQUEUE_ON_FULL_SCHEMA, TASK_SPEC_SCHEMA } from "./task-spec-schema";
+import { WORKER_CALL_TIMEOUT_MS } from "./worker-status";
 
 export interface DispatchToolDeps {
 	originKey: string;
@@ -76,8 +77,8 @@ export interface DispatchToolDeps {
 	frozen?: () => FreezeState | undefined;
 	/** Config `herdr`: present → remote hosts and agy workers work (herdr is optional); local [TASK] workers run headless (`tasks.headless`). */
 	herdr?: { bin?: string };
-	/** Keeps every prompt herdr took for the dashboard's 마지막 지시 (`Store.recordHerdrPrompt`); absent → nothing kept. */
-	recordPrompt?: (input: HerdrPromptInput) => void;
+	/** Keeps every prompt a worker took for the dashboard's 마지막 지시 (`Store.recordWorkerPrompt`); absent → nothing kept. */
+	recordPrompt?: (input: WorkerPromptInput) => void;
 	/** Owner approval card for a high_risk brief (herdr or simple); absent → such a brief is refused (`no_approver`). */
 	approve?: (summary: string, detail: ApprovalDetail, signal?: AbortSignal) => Promise<ApprovalResult>;
 	log: {
@@ -418,7 +419,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		}
 		const herdrOptions = {
 			cwd: deps.workspaceDir,
-			timeoutMs: START_HERDR_TIMEOUT_MS,
+			timeoutMs: WORKER_CALL_TIMEOUT_MS,
 			...(deps.run === undefined ? {} : { run: deps.run }),
 			...(hostEntry?.herdrBin === undefined ? {} : { herdrBin: hostEntry.herdrBin }),
 		};

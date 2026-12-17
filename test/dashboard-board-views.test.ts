@@ -75,7 +75,7 @@ describe("dashboard-stale", () => {
 		open: true,
 		updatedAt: "2026-11-04T09:30:00+09:00",
 		acTotal: 3,
-		herdr: { ok: true, status: "idle" },
+		worker: { ok: true, status: "idle" },
 		...extra,
 	});
 

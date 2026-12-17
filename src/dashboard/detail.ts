@@ -57,10 +57,10 @@ export function renderTaskFacts(task: TaskInfo): string {
 		]);
 	}
 	if (task.progress?.blockedReason) rows.push(["막힌 이유", esc(task.progress.blockedReason)]);
-	if (task.herdr !== undefined) {
+	if (task.worker !== undefined) {
 		rows.push([
 			"워커",
-			task.herdr.ok ? esc(task.herdr.status) : `<span class="is-error">${esc(task.herdr.error)}</span>`,
+			task.worker.ok ? esc(task.worker.status) : `<span class="is-error">${esc(task.worker.error)}</span>`,
 		]);
 	}
 	if (task.error) rows.push(["판정 오류", `<span class="is-error">${esc(task.error)}</span>`]);

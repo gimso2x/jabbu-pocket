@@ -626,7 +626,7 @@ describe("D6 herdr_health_failed logs once per cause", () => {
 		const clock = { ms: Date.UTC(2026, 11, 14) };
 		let next: D6Result = D6_MISSING;
 		daemon = testDaemon({
-			herdrRun: async () => next,
+			hostRun: async () => next,
 			config: { ...home.config, herdr: {} },
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock: { now: () => clock.ms },
