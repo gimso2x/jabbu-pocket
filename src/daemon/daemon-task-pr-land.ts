@@ -100,7 +100,7 @@ export class DaemonTaskPrLand {
 		const { options } = this.#ctx;
 		return {
 			config: options.config,
-			run: options.herdrRun,
+			run: options.hostRun,
 			tools: this.#tools(),
 			git,
 			address: options.prLand?.seams?.address,

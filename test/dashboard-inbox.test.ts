@@ -158,7 +158,7 @@ describe("dashboard-inbox", () => {
 						current: "S3 셸 구현",
 						blockedReason: "",
 					},
-					herdr: { ok: true, status: "working" },
+					worker: { ok: true, status: "working" },
 					link: `${SELF}/?card=w1%3Ap1`,
 				}),
 				task("T-20261104-51", {
@@ -183,7 +183,7 @@ describe("dashboard-inbox", () => {
 						{ id: "S2", text: "구현", done: false },
 						{ id: "S3", text: "검증", done: false },
 					],
-					herdr: { ok: true, status: "gone" },
+					worker: { ok: true, status: "gone" },
 					link: `${SELF}/`,
 				}),
 				task("T-20261104-52", {
@@ -193,7 +193,7 @@ describe("dashboard-inbox", () => {
 					acTotal: 2,
 					stepsDone: 4,
 					stepsTotal: 4,
-					herdr: { ok: true, status: "idle" },
+					worker: { ok: true, status: "idle" },
 					link: `${SELF}/?card=m-ssh%3Aw9%3Ap7`,
 				}),
 				task("T-20261103-09", {
@@ -828,7 +828,7 @@ describe("dashboard-inbox-unread", () => {
 		open: true,
 		updatedAt: "2026-11-04T09:30:00+09:00",
 		acTotal: 3,
-		herdr: { ok: true, status: "working" },
+		worker: { ok: true, status: "working" },
 		progress: { status: "working", updated: "2026-11-04T09:40:00+09:00", current: "S1", blockedReason: "" },
 		...extra,
 	});
@@ -930,10 +930,10 @@ describe("dashboard-inbox-unread", () => {
 
 		test("a lone TASK's status, error, worker check and column each make it unread", () => {
 			const before = loneTask();
-			expect(unreadAfter(before, loneTask({ status: "review", herdr: { ok: true, status: "working" } }))).toBe(true);
+			expect(unreadAfter(before, loneTask({ status: "review", worker: { ok: true, status: "working" } }))).toBe(true);
 			expect(unreadAfter(before, loneTask({ error: "문서 판정 실패" }))).toBe(true);
-			expect(unreadAfter(before, loneTask({ herdr: { ok: false, error: "ssh down" } }))).toBe(true);
-			expect(unreadAfter(before, loneTask({ herdr: { ok: true, status: "gone" } }))).toBe(true);
+			expect(unreadAfter(before, loneTask({ worker: { ok: false, error: "ssh down" } }))).toBe(true);
+			expect(unreadAfter(before, loneTask({ worker: { ok: true, status: "gone" } }))).toBe(true);
 			// The same TASK seen while the board is live (no pane for it) sits under 내 차례: a group change.
 			const live = entryOf(snapshotOf([task("T-20261104-70")]), boardOf([]), "T-20261104-70");
 			expect(live.col).toBe("mine");
@@ -1318,7 +1318,7 @@ describe("dashboard-inbox-next", () => {
 		open: true,
 		updatedAt: "2026-11-04T09:30:00+09:00",
 		acTotal: 3,
-		herdr: { ok: true, status: "working" },
+		worker: { ok: true, status: "working" },
 		...extra,
 	});
 

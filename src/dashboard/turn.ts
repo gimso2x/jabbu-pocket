@@ -72,7 +72,7 @@ export function cardSay(card: BoardCard | undefined): string {
  */
 export function turnOf(entry: InboxEntry, unread = false): Turn {
 	const { task, card } = entry;
-	const herdr = task?.herdr;
+	const worker = task?.worker;
 	const one = (text: string | undefined): string => {
 		const flat = (text ?? "")
 			.replace(/\s+/g, " ")
@@ -94,16 +94,16 @@ export function turnOf(entry: InboxEntry, unread = false): Turn {
 		if (thread.column === "attention") return turn("mine", "대화 확인", doubt ?? "마지막 턴 실패");
 		return thread.column === "working" ? turn("working", "대화 중", doubt) : turn("done", "쉬는 중");
 	}
-	const pane = herdr?.ok ? herdr.status : undefined;
-	// A pane on the board speaks for itself; the TASK's own herdr read only counts for a TASK no card carries.
+	const pane = worker?.ok ? worker.status : undefined;
+	// A pane on the board speaks for itself; the TASK's own worker read only counts for a TASK no card carries.
 	const fail =
 		open?.error ??
 		(card !== undefined
 			? card.unknown
 				? `알 수 없는 상태 ${card.status || "?"}`
 				: undefined
-			: herdr !== undefined && !herdr.ok && herdr.error !== "herdr is not configured"
-				? herdr.error
+			: worker !== undefined && !worker.ok && worker.error !== "herdr is not configured"
+				? worker.error
 				: pane === "gone"
 					? "워커 사라짐"
 					: undefined);

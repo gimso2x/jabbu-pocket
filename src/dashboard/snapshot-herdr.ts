@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { herdrSshArgv } from "../dispatch/omp";
+import { remoteSshArgv } from "../core/remote-shell";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { type AssistantTail, pendingToolCall, readLastAssistant, sessionPathOf } from "../omp/session-tail";
 import { isRecord } from "../omp/type-guards";
@@ -83,7 +83,9 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 export async function listHerdrAgents(target: HerdrTarget, run: ProcessRunner): Promise<HerdrListing> {
 	const args = ["agent", "list"];
 	const cmd =
-		target.sshTarget === undefined ? [target.herdrBin, ...args] : herdrSshArgv(target.sshTarget, target.herdrBin, args);
+		target.sshTarget === undefined
+			? [target.herdrBin, ...args]
+			: remoteSshArgv(target.sshTarget, target.herdrBin, args);
 	const result = await run(cmd, { timeoutMs: target.timeoutMs, stdoutCap: HERDR_LIST_STDOUT_CAP });
 	if (result.code !== 0 || result.timedOut) {
 		const detail = result.timedOut

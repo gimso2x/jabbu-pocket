@@ -23,7 +23,7 @@ import {
 	landReviewed,
 } from "./daemon-task-land-entry";
 import { DaemonTaskPrLand } from "./daemon-task-pr-land";
-import { SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf } from "./daemon-task-resume";
+import { SWEEP_WORKER_TIMEOUT_MS, taskRuntimeOf } from "./daemon-task-resume";
 import { createPrLandRetry } from "./daemon-task-retry";
 import { routeTaskStopAction } from "./daemon-task-stop";
 
@@ -202,7 +202,7 @@ export class DaemonTaskLanding {
 		const land = this.#ctx.lander;
 		if (store === undefined || land === undefined) throw new Error("daemon not started");
 		const wikiNotes = this.#ctx.wikiNotes;
-		const hostOps = hostOpsOf(config, row.host, this.#ctx.options.herdrRun);
+		const hostOps = hostOpsOf(config, row.host, this.#ctx.options.hostRun);
 		const result = await landTaskFor(row, landMode, this.#ctx.options, {
 			mode,
 			...(landMode?.config.mode === "pr" ? { pr: this.#prLand.hook(mode, landMode) } : {}),
@@ -270,7 +270,7 @@ export class DaemonTaskLanding {
 		const entry = row.host !== null && hosts && Object.hasOwn(hosts, row.host) ? hosts[row.host] : undefined;
 		if (row.runtime === "herdr" && (row.host === null ? !config.herdr : !entry)) return undefined;
 		if (row.runtime === "ssh-omp" && !entry) return undefined;
-		const closed = await taskRuntimeOf(this.#ctx, row, SWEEP_HERDR_TIMEOUT_MS).close(row);
+		const closed = await taskRuntimeOf(this.#ctx, row, SWEEP_WORKER_TIMEOUT_MS).close(row);
 		if (closed.ok) return undefined;
 		this.#ctx.log.warn("task_agent_close_failed", {
 			task: row.taskId,

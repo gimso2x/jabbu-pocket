@@ -120,13 +120,13 @@ export const toWikiTurn = (r: WikiTurnSql): WikiTurnRow => ({
 });
 
 /** start: a new agent (a resume that starts one too) · followup: a prompt to a running one · remind: the sweep's nudge. */
-type HerdrPromptKind = "start" | "followup" | "remind";
+type WorkerPromptKind = "start" | "followup" | "remind";
 
-/** One prompt herdr took; `host` null = local herdr. */
-export interface HerdrPromptInput {
+/** One prompt a worker took; `host` null = the local machine. */
+export interface WorkerPromptInput {
 	host: string | null;
 	agent: string;
-	kind: HerdrPromptKind;
+	kind: WorkerPromptKind;
 	/** The prompt as sent; only its masked preview is stored. */
 	text: string;
 	originKey: string | null;

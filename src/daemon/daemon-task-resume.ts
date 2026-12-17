@@ -199,9 +199,9 @@ export function taskResumeDeps(ctx: DaemonContext, ledger: TaskLedger, row: Task
 			: { extraDenyCommands: config.hostTools.extraDenyCommands }),
 		secretsDir: join(config.homeDir, "secrets"),
 		soulFiles: soulFilesOf(config.homeDir),
-		...(options.herdrRun === undefined ? {} : { run: options.herdrRun }),
+		...(options.hostRun === undefined ? {} : { run: options.hostRun }),
 		headless: taskMailboxPort(ctx),
-		recordPrompt: (input) => store?.recordHerdrPrompt(input),
+		recordPrompt: (input) => store?.recordWorkerPrompt(input),
 		log,
 	};
 }
@@ -236,8 +236,8 @@ export function ledgerOf(ledger: TaskLedger, keep: (row: TaskRow) => boolean): T
 	});
 }
 
-/** The sweep's bound on one herdr call: a wedged remote herdr stalls one row, not the sweep. */
-export const SWEEP_HERDR_TIMEOUT_MS = 20_000;
+/** The sweep's bound on one worker-runtime call: a wedged remote host stalls one row, not the sweep. */
+export const SWEEP_WORKER_TIMEOUT_MS = 20_000;
 
 /** The herdr call options of a task's host: a dispatch host's ssh target and herdr binary, the local ones otherwise. */
 export function herdrOptionsOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: number): HerdrRunnerOptions {
@@ -245,7 +245,7 @@ export function herdrOptionsOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: num
 		row.host !== null && Object.hasOwn(ctx.options.config.dispatchHosts ?? {}, row.host)
 			? ctx.options.config.dispatchHosts?.[row.host]
 			: undefined;
-	const run = ctx.options.herdrRun;
+	const run = ctx.options.hostRun;
 	return {
 		cwd: ctx.options.config.workspaceDir,
 		...(entry === undefined ? {} : { sshTarget: entry.ssh }),
@@ -274,7 +274,7 @@ export function taskRuntimeOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: numb
 			sshOmpOptionsFromHost(
 				ctx.options.config.dispatchHosts,
 				r.host,
-				ctx.options.herdrRun,
+				ctx.options.hostRun,
 				join(ctx.options.config.homeDir, "secrets"),
 				ctx.options.config.promptLanguage,
 				timeoutMs,

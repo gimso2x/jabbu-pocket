@@ -15,3 +15,12 @@ export function remoteShellQuote(arg: string): string {
  */
 export const profileExportLines = (ompProfile: string | undefined): string[] =>
 	ompProfile === undefined ? [] : ["unset PI_CODING_AGENT_DIR", `export OMP_PROFILE=${remoteShellQuote(ompProfile)}`];
+
+/** The ssh argv for running `bin args…` on a remote host. Every remote word is quoted; the only exception is a `--cwd` value of exactly `~`, left bare so the remote shell expands it (the `workDir ?? "~"` fallback). */
+export function remoteSshArgv(sshTarget: string, bin: string, args: string[]): string[] {
+	const remote = [remoteShellQuote(bin)];
+	args.forEach((arg, index) => {
+		remote.push(arg === "~" && args[index - 1] === "--cwd" ? arg : remoteShellQuote(arg));
+	});
+	return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", sshTarget, ...remote];
+}

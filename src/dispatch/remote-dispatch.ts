@@ -6,7 +6,7 @@ import type { LaneModelTiers } from "../model-tiers";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { DEFAULT_MAX_WORKERS, defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redact } from "../redact";
-import type { HerdrPromptInput } from "../store/db-rows";
+import type { WorkerPromptInput } from "../store/db-rows";
 import { resolveTaskBase } from "../tasks/base-ref";
 import { resolveTaskBranch } from "../tasks/branch";
 import { agyOccupant, pinRecordsRepo, startTask, type TaskDispatchDeps, taskSummaryLine } from "../tasks/dispatch";
@@ -25,15 +25,10 @@ import {
 } from "../tasks/ssh-omp-runtime";
 import { resolveAgyWorker, resolveWorkerTier } from "../tasks/worker-tier";
 import type { BoardLinkResolver } from "./board";
-import {
-	herdrAgentExists,
-	herdrPromptExisting,
-	herdrReadAgent,
-	OWNER_NAME_PATTERN,
-	START_HERDR_TIMEOUT_MS,
-} from "./omp";
+import { herdrAgentExists, herdrPromptExisting, herdrReadAgent, OWNER_NAME_PATTERN } from "./omp";
 import { preflightedStart } from "./remote-preflight";
 import { secretsCwdProblem } from "./secrets-cwd";
+import { WORKER_CALL_TIMEOUT_MS } from "./worker-status";
 
 export interface RemoteHostDispatchInput {
 	host: string;
@@ -50,7 +45,7 @@ export interface RemoteHostDispatchInput {
 	botOmpProfile?: string;
 	run?: ProcessRunner;
 	boardLink?: BoardLinkResolver;
-	recordPrompt?: (input: HerdrPromptInput) => void;
+	recordPrompt?: (input: WorkerPromptInput) => void;
 	gateWork: (text: string, signal: AbortSignal) => Promise<{ suffix: string }>;
 	taskNameStartRefusal: (name: string) => string;
 	isTaskAgentName: (name: string) => boolean;
@@ -77,7 +72,7 @@ export async function remoteHostDispatch(input: RemoteHostDispatchInput): Promis
 		: undefined;
 	const sshOptions = {
 		cwd: input.workspaceDir,
-		timeoutMs: START_HERDR_TIMEOUT_MS,
+		timeoutMs: WORKER_CALL_TIMEOUT_MS,
 		sshTarget: hostEntry.ssh,
 		...(input.run === undefined ? {} : { run: input.run }),
 		...(hostEntry.herdrBin === undefined ? {} : { herdrBin: hostEntry.herdrBin }),

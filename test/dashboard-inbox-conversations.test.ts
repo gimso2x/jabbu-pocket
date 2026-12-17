@@ -66,7 +66,7 @@ describe("dashboard-inbox-conversations", () => {
 		open: true,
 		updatedAt: "2026-12-04T10:00:00+09:00",
 		acTotal: 1,
-		herdr: { ok: true, status: "working" },
+		worker: { ok: true, status: "working" },
 		progress: { status: "working", updated: "2026-12-04T10:00:00+09:00", current: "S1", blockedReason: "" },
 	};
 

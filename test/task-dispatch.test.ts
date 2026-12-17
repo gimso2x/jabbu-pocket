@@ -8,15 +8,15 @@ import type { BranchRule, WorkerAgyConfig } from "../src/config";
 import type { DispatchPoolConfig } from "../src/config-dispatch-hosts";
 import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrBoardConfig } from "../src/dispatch/board";
-import { START_HERDR_TIMEOUT_MS } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
+import { WORKER_CALL_TIMEOUT_MS } from "../src/dispatch/worker-status";
 import type { TaskRisk } from "../src/lane-meta-deps";
 import type { LaneModelTiers } from "../src/model-tiers";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { ApprovalDetail, ApprovalResult } from "../src/safety/approval";
 import type { HostToolDef } from "../src/safety/host-tools";
-import type { HerdrPromptInput } from "../src/store/db-rows";
+import type { WorkerPromptInput } from "../src/store/db-rows";
 import { type TaskJudgement, taskChecksOf } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, docsDirUnder } from "../src/tasks/docs";
 import {
@@ -169,7 +169,7 @@ describe("task-dispatch", () => {
 		/** Every log line the tool wrote (event and fields, JSON). */
 		logs: string[];
 		/** Every prompt the tool handed to `recordPrompt` (dashboard 마지막 지시). */
-		prompts: HerdrPromptInput[];
+		prompts: WorkerPromptInput[];
 		/** The `timeoutMs` each process run was given. */
 		timeouts: Array<number | undefined>;
 	}
@@ -225,7 +225,7 @@ describe("task-dispatch", () => {
 		const failAgentStart = { value: false };
 		const failFirstPrompt = { value: false };
 		const promptStalled = { value: false };
-		const prompts: HerdrPromptInput[] = [];
+		const prompts: WorkerPromptInput[] = [];
 		const timeouts: Array<number | undefined> = [];
 		const run: ProcessRunner = async (cmd, opts) => {
 			timeouts.push(opts?.timeoutMs);
@@ -858,22 +858,22 @@ describe("task-dispatch", () => {
 			);
 		});
 
-		test("non-start herdr calls are bounded at START_HERDR_TIMEOUT_MS (local resume, remote follow-up)", async () => {
+		test("non-start herdr calls are bounded at WORKER_CALL_TIMEOUT_MS (local resume, remote follow-up)", async () => {
 			const h = await started();
 			const beforeResume = h.timeouts.length;
 			await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
 			const resumeTimeouts = h.timeouts.slice(beforeResume);
 			expect(resumeTimeouts.length).toBeGreaterThan(0);
-			expect(resumeTimeouts.every((timeoutMs) => timeoutMs === START_HERDR_TIMEOUT_MS)).toBe(true);
+			expect(resumeTimeouts.every((timeoutMs) => timeoutMs === WORKER_CALL_TIMEOUT_MS)).toBe(true);
 			h.agents.add("remote1");
 			const beforeRemote = h.timeouts.length;
 			await call(h, { host: "wsl", name: "remote1", task: "후속" });
 			const remoteTimeouts = h.timeouts.slice(beforeRemote);
 			expect(remoteTimeouts.length).toBeGreaterThan(0);
-			expect(remoteTimeouts.every((timeoutMs) => timeoutMs === START_HERDR_TIMEOUT_MS)).toBe(true);
+			expect(remoteTimeouts.every((timeoutMs) => timeoutMs === WORKER_CALL_TIMEOUT_MS)).toBe(true);
 		});
 
-		test("herdrRuntime: no caller timeout → START_HERDR_TIMEOUT_MS; an explicit timeout is kept", async () => {
+		test("herdrRuntime: no caller timeout → WORKER_CALL_TIMEOUT_MS; an explicit timeout is kept", async () => {
 			const timeouts: Array<number | undefined> = [];
 			const run: ProcessRunner = async (_cmd, opts) => {
 				timeouts.push(opts?.timeoutMs);
@@ -881,9 +881,9 @@ describe("task-dispatch", () => {
 			};
 			const row = { taskId: "T-1", host: null, agent: "t-1", runtime: "herdr" } as unknown as TaskRow;
 			await herdrRuntime(() => ({ run })).status(row);
-			expect(timeouts).toEqual([START_HERDR_TIMEOUT_MS]);
+			expect(timeouts).toEqual([WORKER_CALL_TIMEOUT_MS]);
 			await herdrRuntime(() => ({ run, timeoutMs: 20_000 })).status(row);
-			expect(timeouts).toEqual([START_HERDR_TIMEOUT_MS, 20_000]);
+			expect(timeouts).toEqual([WORKER_CALL_TIMEOUT_MS, 20_000]);
 		});
 
 		test("a missing agent is started again in the same worktree", async () => {

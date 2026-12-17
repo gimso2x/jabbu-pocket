@@ -615,7 +615,7 @@ export class Daemon {
 			landLane: this.#options.landLane,
 			qaWorktreesDir,
 			herdr: config.herdr,
-			herdrRun: this.#options.herdrRun,
+			hostRun: this.#options.hostRun,
 			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
 			repoMatches: (row, repos) => this.repoMatches(row, repos),
 			autoLand: (row, gate) => this.autoLand(row, gate),

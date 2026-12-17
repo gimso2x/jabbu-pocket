@@ -5,7 +5,7 @@ import { parseChatOrigin } from "../core/origin-key";
 import { dispatchTaskSpecCore } from "../dispatch/remote-dispatch";
 import { readAutoLandHold } from "../ops/apply";
 import { contextMapFile, soulFilesOf } from "../safety/prompt-files";
-import type { HerdrPromptInput } from "../store/db-rows";
+import type { WorkerPromptInput } from "../store/db-rows";
 import type { TaskDispatchDeps } from "../tasks/dispatch";
 import type { QueueRow } from "../tasks/queue-records";
 import { QueueSweep, type QueueSweepDeps, type QueueSweepDispatchResult } from "../tasks/queue-sweep";
@@ -49,7 +49,7 @@ function taskDepsOf(ctx: DaemonContext, row: QueueRow, threadRef: string): TaskD
 		secretsDir: join(config.homeDir, "secrets"),
 		soulFiles: soulFilesOf(config.homeDir),
 		contextMap: contextMapFile(config.homeDir),
-		recordPrompt: (input: HerdrPromptInput) => ctx.store?.recordHerdrPrompt(input),
+		recordPrompt: (input: WorkerPromptInput) => ctx.store?.recordWorkerPrompt(input),
 		log: ctx.log,
 	};
 }

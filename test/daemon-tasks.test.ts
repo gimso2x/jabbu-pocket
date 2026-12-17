@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonTaskLanding } from "../src/daemon/daemon-task-land";
-import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
+import { SWEEP_WORKER_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
@@ -85,7 +85,7 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		let probeReleases = 0;
 		let probeAgent = "";
 		const daemon = testDaemon({
-			herdrRun: async (cmd) => {
+			hostRun: async (cmd) => {
 				if (cmd.includes("agent") && cmd.includes("list")) {
 					if (gateProbes) {
 						probeWaits += 1;
@@ -340,7 +340,7 @@ describe("closeTaskAgent", () => {
 		({ taskId: "T-1", host, agent: "t-1", runtime, status: "done" }) as unknown as TaskRow;
 	const landing = (config: Record<string, unknown>, run?: ProcessRunner) =>
 		new DaemonTaskLanding({
-			options: { config, ...(run === undefined ? {} : { herdrRun: run }) },
+			options: { config, ...(run === undefined ? {} : { hostRun: run }) },
 			log: { info: () => undefined, warn: () => undefined, error: () => undefined },
 		} as unknown as DaemonContext);
 
@@ -380,7 +380,7 @@ describe("closeTaskAgent", () => {
 		).closeTaskAgent(row("box1"));
 		expect(kept).toBeUndefined();
 		expect(calls.some((cmd) => cmd.includes("box1"))).toBe(true);
-		expect(timeouts).toEqual([SWEEP_HERDR_TIMEOUT_MS]); // the close's agent list, not herdrRun's 120 s default
+		expect(timeouts).toEqual([SWEEP_WORKER_TIMEOUT_MS]); // the close's agent list, not herdrRun's 120 s default
 		const local = await landing({ dispatchHosts: {}, herdr: undefined }, run).closeTaskAgent(row(null));
 		expect(local).toBeUndefined();
 	});

@@ -28,7 +28,7 @@ const task = (taskId: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
 	open: true,
 	updatedAt: "2026-11-25T11:00:00+09:00",
 	acTotal: 3,
-	herdr: { ok: true, status: "working" },
+	worker: { ok: true, status: "working" },
 	...extra,
 });
 
@@ -131,7 +131,7 @@ describe("turnOf: one group per fixed snapshot", () => {
 	});
 
 	test("판정 대기 pendingChecks (judge=pending) → 진행 중", () => {
-		const turn = turnOf(lone(task("T-8", { judge: "pending", herdr: { ok: true, status: "done" } })));
+		const turn = turnOf(lone(task("T-8", { judge: "pending", worker: { ok: true, status: "done" } })));
 		expect(turn).toMatchObject({ group: "working", word: "판정 대기" });
 	});
 
@@ -205,7 +205,7 @@ const MIXED_SNAPSHOT = snapshotOf([
 		progress: { status: "working", updated: "", current: "diff too large 반복", blockedReason: "" },
 	}),
 	task("T-20261125-33", { status: "review", land: "active" }),
-	task("T-20261125-34", { herdr: { ok: true, status: "working" } }),
+	task("T-20261125-34", { worker: { ok: true, status: "working" } }),
 ]);
 const MIXED_BOARD = boardOf([
 	card("p31", "idle", "idle", { taskId: "T-20261125-31", lastPrompt: { preview: BRIEF, at: NOW, kind: "start" } }),

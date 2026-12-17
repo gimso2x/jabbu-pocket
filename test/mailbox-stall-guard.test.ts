@@ -31,7 +31,7 @@ import {
 	type TurnTimeouts,
 } from "../src/core/types";
 import { DiscordChannel } from "../src/discord/channel";
-import type { HerdrAgentStatusResult } from "../src/dispatch/omp";
+import type { WorkerAgentStatusResult } from "../src/dispatch/worker-status";
 import { createLogger } from "../src/log";
 import type { OmpEntry, OmpEvent, OmpState } from "../src/omp/driver";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../src/omp/rpc-driver";
@@ -885,7 +885,7 @@ describe("mailbox-stall-guard", () => {
 			});
 			const transport = new FakeDiscordTransport();
 			const turnWork: { value: number | undefined } = { value: T0 };
-			const agent: HerdrAgentStatusResult = { ok: true, status: "working" };
+			const agent: WorkerAgentStatusResult = { ok: true, status: "working" };
 			const sweeper = new TaskSweeper({
 				ledger,
 				evaluate: async () => ({ ok: true, judgement: judgement() }),
@@ -928,7 +928,7 @@ describe("mailbox-stall-guard", () => {
 
 		test("TaskSweeper fires normally when turnWorkAt is undefined or agent is idle", async () => {
 			const runCase = async (
-				status: Extract<HerdrAgentStatusResult, { ok: true }>["status"],
+				status: Extract<WorkerAgentStatusResult, { ok: true }>["status"],
 				turnWorkAt: number | undefined,
 			) => {
 				const clock = { ms: T0 };

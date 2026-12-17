@@ -5,7 +5,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import * as fc from "fast-check";
 import { DiscordChannel } from "../src/discord/channel";
-import type { HerdrAgentStatusResult } from "../src/dispatch/omp";
+import type { WorkerAgentStatusResult } from "../src/dispatch/worker-status";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { TaskJudgement } from "../src/tasks/checker";
 import { resumeTask } from "../src/tasks/dispatch";
@@ -583,7 +583,7 @@ describe("TaskSweeper: nudges, lost agents and review re-alerts", () => {
 
 	test("no nudge for a busy, waiting, vanished, unknown or unanswerable agent, nor while frozen", async () => {
 		const unmet = judgement({ problems: ["AC-1: spec.md 체크박스가 [x]가 아닙니다"] });
-		const statuses: HerdrAgentStatusResult[] = [
+		const statuses: WorkerAgentStatusResult[] = [
 			{ ok: true, status: "working" },
 			{ ok: true, status: "blocked" },
 			{ ok: true, status: "gone" },
@@ -1207,7 +1207,7 @@ describe("task-progress-evidence", () => {
 		const evidence: Rig["evidence"] = { value: "e1", calls: 0 };
 		const infos: Rig["infos"] = [];
 		const warnings: Rig["warnings"] = [];
-		const agent: HerdrAgentStatusResult = { ok: true, status: "idle" };
+		const agent: WorkerAgentStatusResult = { ok: true, status: "idle" };
 		const deps: TaskSweepDeps = {
 			ledger,
 			evaluate: async () => ({ ok: true, judgement: next.value }),

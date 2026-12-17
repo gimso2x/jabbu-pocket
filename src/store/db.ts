@@ -26,7 +26,6 @@ import {
 	type ApprovalSql,
 	type DeliveryRow,
 	type DeliverySql,
-	type HerdrPromptInput,
 	type InboundRow,
 	type InboundSql,
 	type LaneReservationSql,
@@ -41,6 +40,7 @@ import {
 	toWikiTurn,
 	type WikiTurnInput,
 	type WikiTurnRow,
+	type WorkerPromptInput,
 } from "./db-rows";
 import { PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
 import { countInboundFailuresSince, listFailedTurnNoticesSince, listInboundOriginsWithEpoch } from "./db-status";
@@ -216,11 +216,11 @@ interface OwnerHome {
 }
 
 /** Rows kept per agent. */
-const HERDR_PROMPT_ROWS_KEPT = 20;
+const WORKER_PROMPT_ROWS_KEPT = 20;
 /** Rows older than this are dropped on the next record. */
-const HERDR_PROMPT_KEEP_MS = 30 * 24 * 60 * 60_000;
+const WORKER_PROMPT_KEEP_MS = 30 * 24 * 60 * 60_000;
 /** Longest stored preview. */
-export const HERDR_PROMPT_PREVIEW_CHARS = 120;
+export const WORKER_PROMPT_PREVIEW_CHARS = 120;
 
 /** The registry keeps the newest entries only; a lane that lives for weeks must not grow without bound. */
 const MAX_LANE_HISTORY = 200;
@@ -1491,16 +1491,17 @@ export class Store {
 		resolveIncidents(this.db, "alert_incidents", scope, this.clock.now());
 	}
 
-	// ---- herdr prompts (dashboard 마지막 지시) ----
+	// ---- worker prompts (dashboard 마지막 지시) ----
 
 	/**
-	 * Records one prompt herdr took as a masked one-line preview, then keeps the agent's newest
-	 * `HERDR_PROMPT_ROWS_KEPT` rows and drops every row older than `HERDR_PROMPT_KEEP_MS`.
+	 * Records one prompt a worker took as a masked one-line preview, then keeps the agent's newest
+	 * `WORKER_PROMPT_ROWS_KEPT` rows and drops every row older than `WORKER_PROMPT_KEEP_MS`.
 	 */
-	recordHerdrPrompt(input: HerdrPromptInput): void {
+	recordWorkerPrompt(input: WorkerPromptInput): void {
 		const now = this.clock.now();
-		const preview = previewLine(input.text, undefined, HERDR_PROMPT_PREVIEW_CHARS);
+		const preview = previewLine(input.text, undefined, WORKER_PROMPT_PREVIEW_CHARS);
 		this.db.transaction(() => {
+			// `herdr_prompts` is a historical table name (D15): it holds the prompts of every worker runtime.
 			this.db
 				.query("INSERT INTO herdr_prompts (host, agent, kind, preview, origin_key, at) VALUES (?, ?, ?, ?, ?, ?)")
 				.run(input.host ?? "", input.agent, input.kind, preview, input.originKey, now);
@@ -1508,8 +1509,8 @@ export class Store {
 				.query(
 					"DELETE FROM herdr_prompts WHERE agent = ? AND id NOT IN (SELECT id FROM herdr_prompts WHERE agent = ? ORDER BY id DESC LIMIT ?)",
 				)
-				.run(input.agent, input.agent, HERDR_PROMPT_ROWS_KEPT);
-			this.db.query("DELETE FROM herdr_prompts WHERE at < ?").run(now - HERDR_PROMPT_KEEP_MS);
+				.run(input.agent, input.agent, WORKER_PROMPT_ROWS_KEPT);
+			this.db.query("DELETE FROM herdr_prompts WHERE at < ?").run(now - WORKER_PROMPT_KEEP_MS);
 		})();
 	}
 

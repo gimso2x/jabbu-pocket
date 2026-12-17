@@ -10,7 +10,7 @@ import type { QuotaRefusalCheck } from "../ops/quota-gate";
 import type { PromptLanguage } from "../prompt-language";
 import { redact } from "../redact";
 import type { PersonaFiles } from "../safety/prompt-files";
-import type { HerdrPromptInput } from "../store/db-rows";
+import type { WorkerPromptInput } from "../store/db-rows";
 import { type DiskView, diskHeadroom, type HostLoadReader } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import { startCapacity } from "../turn/start-capacity";
@@ -98,8 +98,8 @@ export interface TaskDispatchDeps {
 	headless?: TaskMailboxPort;
 	/** herdr board card link of a started agent (`config.herdrBoard`); absent → the card carries no link. */
 	boardLink?: BoardLinkResolver;
-	/** Keeps a prompt herdr took for the dashboard's 마지막 지시 (`Store.recordHerdrPrompt`); absent → nothing kept. */
-	recordPrompt?: (input: HerdrPromptInput) => void;
+	/** Keeps a prompt a worker took for the dashboard's 마지막 지시 (`Store.recordWorkerPrompt`); absent → nothing kept. */
+	recordPrompt?: (input: WorkerPromptInput) => void;
 	/** Gate a resume handoff brief before a worker switch starts it (absent → the brief goes unscanned). */
 	gateBrief?: (brief: string) => Promise<{ suffix: string; approved: boolean }>;
 	log: TaskChatLog & { info(event: string, fields?: Record<string, unknown>): void };

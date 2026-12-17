@@ -1,7 +1,7 @@
 import { resolveOriginPreset } from "../core/presets";
 import { buildDispatchTool } from "../dispatch/tool";
 import type { DispatchApprove, HostToolDef } from "../safety/host-tools";
-import type { HerdrPromptInput } from "../store/db-rows";
+import type { WorkerPromptInput } from "../store/db-rows";
 import { diskHeadroom, resolvedCeiling } from "../turn/host-resources";
 import type { DaemonContext } from "./daemon-context";
 import { taskMailboxPort } from "./daemon-task-resume";
@@ -63,7 +63,7 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 							},
 							...(ctx.quotaRefusal === undefined ? {} : { quotaRefusal: ctx.quotaRefusal }),
 						},
-						recordPrompt: (input: HerdrPromptInput) => ctx.store?.recordHerdrPrompt(input),
+						recordPrompt: (input: WorkerPromptInput) => ctx.store?.recordWorkerPrompt(input),
 					}),
 		});
 }

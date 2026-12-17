@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { remoteSshArgv } from "../src/core/remote-shell";
 import { createDispatchAudit } from "../src/dispatch/audit";
-import { herdrSshArgv } from "../src/dispatch/omp";
 import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
 import { classifyLaneCompletion } from "../src/lanes/integrity";
@@ -1245,7 +1245,7 @@ describe("qa-tuv-secrets", () => {
 
 		test("an ssh remote argument holding access_token='…' is written masked", () => {
 			const [line] = recorded(
-				herdrSshArgv("wsl", "herdr", ["agent", "prompt", "x", `curl -d access_token='${BODY.repeat(6)}' https://a`]),
+				remoteSshArgv("wsl", "herdr", ["agent", "prompt", "x", `curl -d access_token='${BODY.repeat(6)}' https://a`]),
 			);
 			expect(line).toBeDefined();
 			expect(line).not.toContain(BODY);
@@ -1253,7 +1253,7 @@ describe("qa-tuv-secrets", () => {
 		});
 
 		test("a remote argument without a secret keeps its quoting", () => {
-			const [line] = recorded(herdrSshArgv("wsl", "herdr", ["agent", "prompt", "x", "it's fine"]));
+			const [line] = recorded(remoteSshArgv("wsl", "herdr", ["agent", "prompt", "x", "it's fine"]));
 			expect(JSON.parse(line as string).cmd).toBe(`'herdr' 'agent' 'prompt' 'x' 'it'\\''s fine'`);
 		});
 	});
