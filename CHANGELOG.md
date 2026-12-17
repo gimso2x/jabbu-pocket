@@ -4,7 +4,14 @@
 
 ## Unreleased
 
+> ⚠️ 기능 제거: 설정 키 `herdrBoard`·`dashboard.herdrWebUrl`이 빠졌습니다. 둘 중 하나라도 남아 있는 config는 `config_invalid`로 거부하니 올리기 전에 지우세요. DB 스키마는 그대로(24)입니다.
+
+> ⚠️ 기능 제거: 최상위 `herdr`, `dispatchHosts.<h>.herdrBin`, `dispatchHosts.<h>.runtime: "herdr"`가 빠졌습니다. 하나라도 남아 있는 config는 `config_invalid`로 거부하니 올리기 전에 지우세요(호스트의 `runtime`은 `"ssh-omp"`뿐이고 생략하면 같은 값). DB 스키마는 그대로(24)입니다.
+
 - 메모리 임베딩 복구: #1938에서 빠졌던 `omp embedding setup|status|backfill` 명령과 `install.sh` 끝의 임베딩 질문(`JABBU_MEMORY_EMBEDDING`·`JABBU_MEMORY_EMBEDDING_KEY_FILE`)을 #1905 동작 그대로 되살렸습니다. 운영 봇이 실제로 쓰는 기능입니다.
+- 정리: herdr 에이전트 보드를 지웠습니다. 현황판의 보드(`api/board*`)·pane 프록시(`api/pane/*`)·herdr 에이전트·머신 표시·방치 필터와 `?card=` 상세, 위임 접수 카드·결정 요청·Outcome 알림·레인 카드의 `진행 보기`·`작업 보드`·`변경 보기` 링크가 없어졌습니다. 인박스는 열린 TASK와 대화만 보입니다.
+- 정리: herdr 건강 게이트(`herdr_unreachable`)와 `doctor`의 herdr 점검(로컬 `herdr --version`·herdr omp 통합, 호스트별 통합 줄)을 지웠습니다. 건강 게이트는 21개에서 20개가 됩니다. `ssh-omp` 호스트 점검은 그대로입니다.
+- 정리: herdr 워커 런타임(로컬·원격)을 지웠습니다. 로컬 `[TASK]`는 데몬의 omp RPC 자식, 원격 호스트는 `runtime: "ssh-omp"`, agy 워커는 로컬 헤드리스로만 돕고 `workerOmpArgs`·`workerAgy`는 다른 조건이 필요 없습니다. herdr 상태에 기대던 `⚠️ 워커 대기` 카드·`reload`의 `restart_required=herdr`·`daemon_ready`의 `herdr=on|off`·herdr 접수 보고 형식 안내와 `README` 배지가 없어졌습니다. 옛 herdr 런타임으로 기록된 `[TASK]` 행은 건드리지 않고(기동 때 `tasks_orphaned` 경고, `jabbu-pocket tasks` list·close는 됨) `herdr_prompts` 표 이름도 그대로입니다.
 
 ## 0.2.26 — 2026-12-17
 

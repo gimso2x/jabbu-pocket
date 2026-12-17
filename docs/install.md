@@ -31,7 +31,7 @@
 - (선택) agy 대화(`"agent": "agy"`): omp도 설치해 두고 [agy 에이전트](usage.md#agy-에이전트)의 전제(`agy --version`·Google 로그인)를 채웁니다.
 - Discord 봇을 만들고 서버에 초대할 권한.
 - (선택) [메모리 임베딩](#8-메모리-임베딩선택): 이 호스트에 서버를 띄우려면 docker(이 사용자가 `docker info`를 돌릴 수 있어야 함)와 디스크 약 1GB(모델 640MB와 이미지), 이미 있는 서버에 붙이려면 그 주소와 키.
-- (선택) 원격 위임: 대상 호스트로의 ssh(`BatchMode`). herdr 실행 파일은 `runtime: "herdr"` 호스트·`herdrBoard`·herdr 폴백 agy 워커에만 필요하고 `runtime: "ssh-omp"`·로컬 `[TASK]`·헤드리스 agy 워커는 없이 돕니다. 다만 config에 `"herdr": {}`가 없으면 `herdrBoard`·`workerOmpArgs`·`workerAgy`·비어 있거나 `ssh-omp`가 아닌 호스트가 섞인 `dispatchHosts`는 `config_invalid field=herdr`로 거부됩니다([herdr(선택)](delegation.md#herdr선택)).
+- (선택) 원격 위임: 대상 호스트로의 ssh(`BatchMode`). 원격 호스트는 `runtime: "ssh-omp"`(원격 `omp`)뿐이고, 로컬 `[TASK]`는 데몬의 omp RPC 자식, agy 워커는 로컬 헤드리스로 돕니다.
 
 ## 코어와 설치본
 
@@ -107,6 +107,8 @@ chmod 600 ~/.jabbu/secrets/*
 | --- | --- | --- |
 | `schemaVersion` | 예 | 항상 `1` |
 | `channels.slack`·`channels.teams`, 최상위 `slack`·`mentionFreeChannels`·`peerBots`·`requireMention`·`escalationChannel`·`logChannel` | 거부됨 | Slack·Teams는 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다(최상위 `runtime`도 `config_invalid field=runtime …`). 같은 이름의 Discord 키는 `channels.discord.*`(`mentionFreeChannels`·`peerBots`·`requireMention`, 승인·완료 사본 채널은 `escalationChannelId`·`logChannelId`) |
+| 최상위 `herdrBoard`, `dashboard.herdrWebUrl` | 거부됨 | herdr 에이전트 보드(herdr-web-ui 작업 보드 연동)는 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다(`제거된 herdr 에이전트 보드 설정: 키를 지운다`). 위임 카드의 `진행 보기`·`작업 보드`·`변경 보기` 링크와 현황판의 herdr 에이전트 보드도 함께 없어졌습니다 |
+| 최상위 `herdr`, `dispatchHosts.<h>.herdrBin`, `dispatchHosts.<h>.runtime: "herdr"` | 거부됨 | herdr 워커 런타임은 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다. 원격 호스트는 `runtime: "ssh-omp"`만 받고(생략하면 같은 값) 로컬 `[TASK]`·agy 워커는 헤드리스로 돕니다. 옛 herdr 런타임으로 기록된 `[TASK]` 행은 그대로 두며 기동 때 `tasks_orphaned` 경고만 남고 `jabbu-pocket tasks` list·close는 됩니다 |
 | `channels.discord` | 예 | Discord 창구(Discord가 유일한 채널이라 없거나 `channels`가 비면 `config_invalid field=channels`). `ownerUserId`·`botTokenFile`·`applicationId`는 필수이고 ID는 17~20자리 숫자 문자열. 키(`ownerUserId`·`botTokenFile`·`applicationId`·`guildIds`·`mentionFreeChannels`·`peerBots`·`laneChannelId`·`alertChannelId` 등) 설명은 [Discord](usage.md#discord)·[Discord 봇 만들기](discord.md) |
 | `ompExecutable` | 예 | omp 절대경로(`command -v omp`). omp를 올린 뒤 `jb omp trial`로 시험([봇 전용 omp](operations.md#봇-전용-omp-프로필과-업데이트-시험)) |
 | `ompProfile` | 아니요 | omp 자식의 `OMP_PROFILE`(대화·레인·모니터 턴, 레인 리뷰, 단순 위임, `doctor` 모델 점검). 에이전트 폴더가 `~/.omp/profiles/<이름>/agent`가 되고 `PI_CODING_AGENT_DIR`는 뺍니다. `^[a-z0-9][a-z0-9._-]{0,63}$`를 어기면 `config_invalid field=ompProfile`. 비우면 `~/.omp/agent`. 재시작 |
@@ -126,15 +128,13 @@ chmod 600 ~/.jabbu/secrets/*
 | `hostSessionCeiling` | 아니요 | 같은 호스트의 omp 세션 수 상한(0 이상 정수, 기본 8). `idleKeepResident`의 호스트 압박 판정과 새 작업 레인·`[TASK]` 시작 용량 게이트가 씁니다. 재시작 |
 | `peerHopLimit` | 아니요 | 스레드마다 피어 입력 상한: `windowMinutes` 안에 `turns`개를 넘는 피어 글은 버립니다. 기본 `{"turns": 3, "windowMinutes": 30}`. 키를 두면 `turns`·`windowMinutes` 둘 다 1 이상 정수여야 합니다(`config_invalid field=peerHopLimit.<키>`). reload |
 | `peerSilenceAlert` | 아니요 | `{"minutes": 10}`(0~1440, 0이면 끔). Discord 스레드에서 `channels.discord.peerBots`를 멘션한 봇 글이 나간 뒤 `minutes` 안에 그 피어가 글을 안 쓰면 오너를 멘션해 한 번 알립니다 |
-| `herdr` | 아니요 | herdr를 켭니다. `{}`는 PATH의 `herdr`, `{"bin": "/절대경로/herdr"}`는 그 파일(`bin`이 절대경로가 아니면 `config_invalid field=herdr.bin`). 없으면 꺼짐([herdr(선택)](delegation.md#herdr선택)). 재시작 |
-| `dispatchPool` | 아니요 | `herdr` 없이 쓰는 자동 호스트 선택기 정책. 기본 `{"defaultAuto": false, "probeTimeoutMs": 3000, "probeTtlMs": 20000, "healthTtlMs": 600000, "localPenalty": 20, "simpleOffload": false, "qaOffload": false, "qaFallbackLocal": false}`. 아래 [`dispatchPool`](#dispatchpool) |
-| `dispatchHosts` | 아니요 | 원격 위임 대상(`ssh-omp` 호스트만이면 `herdr` 없이 가능, 그 밖엔 herdr 필요). 아래 [`dispatchHosts`](#dispatchhosts) |
+| `dispatchPool` | 아니요 | 자동 호스트 선택기 정책. 기본 `{"defaultAuto": false, "probeTimeoutMs": 3000, "probeTtlMs": 20000, "healthTtlMs": 600000, "localPenalty": 20, "simpleOffload": false, "qaOffload": false, "qaFallbackLocal": false}`. 아래 [`dispatchPool`](#dispatchpool) |
+| `dispatchHosts` | 아니요 | 원격 위임 대상(`ssh-omp` 호스트). 아래 [`dispatchHosts`](#dispatchhosts) |
 | `recordsRepo` | 아니요 | `[TASK]` 4문서(`docs/tasks/<ID>/`)·계획 문서(`doc/plans/*.md`)·PR 반영 누출 검사 denylist(`release/denylist.txt`)를 코드 저장소 밖 기록 저장소에 커밋하게 하는 절대경로(셸 특수문자·`..` 불가). 원격 호스트는 `dispatchHosts.<h>.recordsDir`. reload |
-| `workerOmpArgs` | 아니요 | 로컬 `[TASK]` 워커 omp에 덧붙일 인자. `["--prewalk"]`이면 기본 모델로 계획하고 첫 edit/write부터 smol 모델로 넘어갑니다. `jabbu_dispatch` taskSpec 신규 시작·재개 때 죽은 에이전트 재기동에 붙고, `omp -p` 단순 위임·원격 호스트(`dispatchHosts.<h>.ompArgs`)·대화 세션에는 안 붙습니다. 문자열 배열이 아니거나 빈 원소가 있으면 `config_invalid field=workerOmpArgs`. `herdr` 없이 넣어도 `config_invalid field=herdr`. reload |
+| `workerOmpArgs` | 아니요 | 로컬 `[TASK]` 워커 omp에 덧붙일 인자. `["--prewalk"]`이면 기본 모델로 계획하고 첫 edit/write부터 smol 모델로 넘어갑니다. `jabbu_dispatch` taskSpec 신규 시작·재개 때 죽은 에이전트 재기동에 붙고, `omp -p` 단순 위임·원격 호스트(`dispatchHosts.<h>.ompArgs`)·대화 세션에는 안 붙습니다. 문자열 배열이 아니거나 빈 원소가 있으면 `config_invalid field=workerOmpArgs`. reload |
 | `idStart` | 아니요 | 정수 1~9000, 기본 1. 그날 `[TASK]`·레인 번호를 이 값부터 매기고(`T-<날짜>-101`, `L-<날짜>-101`) 그날 최대 번호가 더 크면 최대+1. 같은 저장소를 쓰는 봇끼리 값을 달리하면 안 겹칩니다. reload |
-| `workerAgy` | 아니요 | `{"model": "<agy 모델 id>"}`. `taskSpec.worker: "agy"`인 로컬 L0·L1 `[TASK]`를 Antigravity CLI로 띄움(동시 1개, 품질 미검증). `herdr` 없이 넣으면 `config_invalid field=herdr`. 아래 [`workerAgy`](#workeragy) |
-| `herdrBoard` | 아니요 | herdr 필요(없이 넣으면 `config_invalid field=herdr`). herdr-web-ui 작업 보드 `{"url": "https://herdr.example.com/task/", "api": "http://127.0.0.1:7317"}`(`url` 필수, `api` 기본값 이 값, 둘 다 http(s) 주소가 아니면 `config_invalid field=herdrBoard.<키>`, reload). 위임 접수 카드·결정 요청·Outcome 알림에 `진행 보기`/`작업 보드` 링크가 붙습니다. 카드 키는 `api`의 `/api/machines`로 정하고(로컬은 pane id, `dispatchHosts`는 같은 이름 머신의 `<machine id>:<pane id>`) 못 찾으면 보드 첫 화면 |
-| `taskAutoLand` | 아니요 | `herdr` 없이 가능. 조건을 채운 개인 저장소 `[TASK]`는 Outcome 도달 때, 작업 레인은 닫힐 때 봇이 머지합니다. `{"repos": ["/절대경로/저장소", …], "maxRisk": "L2"}`(`repos`는 1개 이상 절대경로이고 기동 때 커밋이 하나 이상 있는 git 저장소여야 하며 reload는 이 검사를 안 함, `maxRisk`는 `L0`~`L4`, 기본 `L2`). reload. 선택 `review`는 머지 전 [독립 리뷰](delegation.md#레인-자동-머지-전-독립-리뷰-review), `qa`는 그 뒤 실행 QA([`[TASK]` 자동 머지](delegation.md#task-자동-머지)·[작업 레인](delegation.md#작업-레인)) |
+| `workerAgy` | 아니요 | `{"model": "<agy 모델 id>"}`. `taskSpec.worker: "agy"`인 로컬 L0·L1 `[TASK]`를 Antigravity CLI로 띄움(동시 1개, 품질 미검증). 아래 [`workerAgy`](#workeragy) |
+| `taskAutoLand` | 아니요 | 조건을 채운 개인 저장소 `[TASK]`는 Outcome 도달 때, 작업 레인은 닫힐 때 봇이 머지합니다. `{"repos": ["/절대경로/저장소", …], "maxRisk": "L2"}`(`repos`는 1개 이상 절대경로이고 기동 때 커밋이 하나 이상 있는 git 저장소여야 하며 reload는 이 검사를 안 함, `maxRisk`는 `L0`~`L4`, 기본 `L2`). reload. 선택 `review`는 머지 전 [독립 리뷰](delegation.md#레인-자동-머지-전-독립-리뷰-review), `qa`는 그 뒤 실행 QA([`[TASK]` 자동 머지](delegation.md#task-자동-머지)·[작업 레인](delegation.md#작업-레인)) |
 | `lanes` | 아니요 | 작업 레인 설정. 아래 [`lanes`](#lanes) |
 | `presets` | 아니요 | 대화별 프리셋 `{"<이름>": {"label"?, "model"?, "thinking"?, "ompProfile"?, "ompConfigOverlay"?, "laneModels"?, "defaultDispatchHost"?}}`. 아래 [`presets`](#presets) |
 | `restartNotice` | 아니요 | `false`면 drain 재시작 알림을 안 보냅니다(기본 `true`, [재시작과 drain](operations.md#재시작과-drain)) |
@@ -147,7 +147,7 @@ chmod 600 ~/.jabbu/secrets/*
 | `council` | 아니요 | `!council` 설정 `{"models": ["anthropic/claude-sonnet-5", "openai/gpt-5"], "synthModel": "openai/gpt-5", "critiqueRounds": 1, "timeoutSec": 600}`. 아래 [`council`](#council) |
 | `wikiNotes` | 아니요 | 위키 세션 노트 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. 아래 [`wikiNotes`](#wikinotes) |
 | `hostTools` | 아니요 | `{"extraForbiddenPaths": ["~/my-private", "/srv/keys"], "extraDenyCommands": ["git push*"]}`: `extraForbiddenPaths`는 `discord_send_file`이 기본 금지 목록에 더해 올리지 않을 경로(`~/…` 또는 절대경로 문자열 배열), `extraDenyCommands`는 승인 카드보다 앞서 거부할 명령 glob 배열(원소 256자 이하, 제어문자·짝 없는 `[…]` 불가). 잘못되면 `config_invalid field=hostTools.<키>.<n>`. reload([보안 메모](operations.md#보안-메모)) |
-| `dashboard` | 아니요 | `{"port": 7331, "bind": "127.0.0.1", "herdrWebUrl": "https://herdr.example.com/"}`. 블록을 두면 `port`(1~65535 정수)가 필수입니다. 현황판 프로세스가 시작할 때만 읽습니다. 아래 [`dashboard`](#dashboard) |
+| `dashboard` | 아니요 | `{"port": 7331, "bind": "127.0.0.1"}`. 블록을 두면 `port`(1~65535 정수)가 필수입니다. 현황판 프로세스가 시작할 때만 읽습니다. 아래 [`dashboard`](#dashboard) |
 | `maxBundleBytes` | 아니요 | `jb backup` 번들 소스 합계 상한(기본 512MB). `sessions/`·`config.json`·`workspace/`·`scripts/`의 바이트 합이지 tar.gz 크기가 아닙니다. 아래 [`maxBundleBytes`](#maxbundlebytes) |
 | `offsite` | 아니요 | 오프사이트 백업 대상 `{ "ssh": "별칭 또는 user@host", "remoteDir": "/절대경로 또는 ~/경로", "keep": 14 }`. 아래 [`offsite`](#offsite) |
 | `apply` | 아니요 | `{"codeRollback": "detach"}`: `jb apply`가 기동에 실패하고 config 롤백으로도 못 살렸을 때 코드를 `head.last-good`으로 되돌리는 방식(`detach` 기본·`push`·`off`, 동작은 [재시작과 drain](operations.md#재시작과-drain) 7단계). **오너 저장소(봇이 머지하는 원격)는 `push`를 권합니다.** 다른 값·모르는 하위 키는 `config_invalid field=apply.…`. CLI 전용(`apply`가 실행할 때마다 읽음) |
@@ -192,12 +192,11 @@ chmod 600 ~/.jabbu/secrets/*
 
 #### `dispatchHosts`
 
-예: `{"wsl": {"ssh": "wsl", "workDir": "/home/<user>/work", "herdrBin": "/home/<user>/.local/bin/herdr"}}`. `runtime`은 `"herdr"`(기본)·`"ssh-omp"`, 호스트마다 `ompBin`·`memoryHigh`·`memoryMax`·`pool`·`repos`도 받습니다.
+예: `{"wsl": {"ssh": "wsl", "workDir": "/home/<user>/work"}}`. `runtime`은 `"ssh-omp"`(기본이자 유일한 값), 호스트마다 `ompBin`·`memoryHigh`·`memoryMax`·`pool`·`repos`도 받습니다.
 
 - `ssh`: 공백·제어문자 없고 `-`로 시작하지 않아야 합니다(`config_invalid field=dispatchHosts.<이름>.ssh`).
-- `herdrBin`: 비대화형 ssh의 PATH에 herdr가 없을 때 쓸 절대경로.
 - `memoryHigh`·`memoryMax`: `ssh-omp` 워커 단위의 systemd-run `MemoryHigh=`·`MemoryMax=`(`<양의 정수>K|M|G`, 예 `"4G"`, 틀리면 `config_invalid`). `pool.memoryHigh`·`pool.memoryMax`보다 우선합니다.
-- `ompArgs`: 문자열 배열(예 `["--prewalk"]`), 그 호스트 herdr 워커 omp에 덧붙습니다(`herdr agent start … -- <인자>`). 그 호스트의 omp 설정으로 해석되므로(`--prewalk`면 그 호스트 smol 모델) smol을 먼저 맞춥니다. `workerOmpArgs`는 물려받지 않습니다.
+- `ompArgs`: 문자열 배열(예 `["--prewalk"]`), 그 호스트 원격 omp 워커에 덧붙습니다. 그 호스트의 omp 설정으로 해석되므로(`--prewalk`면 그 호스트 smol 모델) smol을 먼저 맞춥니다. `workerOmpArgs`는 물려받지 않습니다.
 - `ompProfile`(`^[a-z0-9][a-z0-9._-]{0,63}$`): 그 호스트 원격 omp 워커(`ssh-omp`·simple·QA 위임)의 프로필. 없으면 봇의 `ompProfile`, 그것도 없으면 원격 계정 기본 에이전트 디렉터리. 호스트에 프로필이 없으면 시작을 거부합니다(`omp sync` 필요).
 
 `pool` 모양 `{"enabled": true, "weight": 10, "maxWorkers": 3, "minFreeMemGiB": 4, "minFreeDiskGiB": 10}`:
@@ -215,12 +214,12 @@ chmod 600 ~/.jabbu/secrets/*
 
 #### `workerAgy`
 
-- 설정에 `herdr`가 있어야 합니다(없으면 `config_invalid field=herdr`). 데몬에 헤드리스 포트가 있으면 herdr 패널을 거치지 않고 agy print 모드(`-p` stream-json), 없을 때만 herdr `--kind agy`로 돕니다(herdr로 시작한 TASK는 재개해도 herdr). 조건 밖이거나 둘 다 없으면 omp 등급 워커로 뜨고 답에 이유 한 줄을 붙입니다.
+- 데몬이 로컬에서 agy print 모드(`-p` stream-json)로 헤드리스로 돕니다. 조건 밖이면 omp 등급 워커로 뜨고 답에 이유 한 줄을 붙입니다.
 - `model`: 영숫자로 시작하는 한 단어(`-` 시작 불가). 세션 한정 `--settings`로 그 워크트리(와 기록 디렉터리)만 신뢰합니다.
 - `git push`·`git reset --hard`·`git clean`·`systemctl`·`jabbu`·`bun src/main.ts`·`rm -rf /` 명령과 secrets 디렉터리 `read_file`은 거부합니다(agy 1.5.17 print 모드에서 실측, `agy acp`는 이 거부를 적용하지 않아 쓰지 않음).
 - 새 대화는 첫 프롬프트 앞에 워커용 안전 안내를 붙입니다. 헤드리스 agy는 턴을 입력으로 못 끊어 중단은 자식 종료이고, 다음 지시는 `--conversation`으로 같은 대화를 잇습니다(못 찾으면 새 대화로 안내를 다시 붙임).
 - 로그: `~/.gemini/antigravity-cli/log/cli-task-<에이전트>-*.log`. 진행 조회는 마지막 답(`agy-last-answer.txt`)을 읽습니다.
-- 한도에 걸리면 그 TASK를 blocked로 두고 `agy 한도` 카드를 한 번 올린 뒤 독촉을 멈춥니다(재개하면 풀림). 판정: herdr는 화면의 `RESOURCE_EXHAUSTED`·`quota`·`rate limit`, 헤드리스는 턴 오류 `agy rate limited (429)`.
+- 한도에 걸리면 그 TASK를 blocked로 두고 `agy 한도` 카드를 한 번 올린 뒤 독촉을 멈춥니다(재개하면 풀림). 판정: 턴 오류 `agy rate limited (429)`.
 - reload.
 
 #### `lanes`
@@ -278,7 +277,6 @@ chmod 600 ~/.jabbu/secrets/*
   - `ssh`를 넣으면 다른 호스트의 설치본으로, 봇 생존·디스코드 상태·24시간 턴 수·열린 알림·omp RPC 세션을 ssh 단발 프로브(20초 캐시)로 읽고 이 호스트 파일시스템은 안 읽습니다.
   - `home`은 그 호스트의 절대경로(또는 `~/…`), `ssh`는 `-`로 시작하지 않는 alias·`user@host`(`config_invalid field=dashboard.peerHomes.<i>.ssh`).
 - `channelNames`(선택): `{"<채널 ID>": "<표시 이름>"}`(키 비지 않음, 값 공백 아닌 40자 이하). 채널 ID 대신 보일 이름(시작 때만 읽음, 어기면 `config_invalid field=dashboard.channelNames`).
-- `herdrWebUrl`(선택, http(s)): 에이전트 보드 카드 "herdr에서 답하기" 링크의 herdr-web-ui 주소. 없으면 링크를 안 그립니다.
 - `opsStatus`(선택): `{"command": ["ops-status", "--json"], "url": "https://hub.example.com/"}`, 시스템 화면 "호스트 점검" 카드의 원천([현황판](dashboard.md#현황판)). `command`는 빈 문자열 없는 문자열 배열(1개 이상), `url`(선택)은 http(s). 어긋나거나 모르는 키는 `config_invalid field=dashboard.opsStatus.<키>`. 없으면 카드도 명령 실행도 없습니다.
 
 #### `maxBundleBytes`
@@ -306,8 +304,7 @@ jb doctor
 - `omp judge`: omp의 `modelRoles.judge`가 정해져 있으면 `ok omp judge: <모델>`, 비어 있으면 경고, 읽지 못하면 `warn omp judge: 확인 불가 (<사유>)`입니다.
 - 토큰 파일 0600과 `discord users/@me`·`discord gateway/bot` 호출을 확인해 `ok discord …`로 보입니다(데몬이 떠 있으면 하트비트의 `discord gateway` 줄도 함께, 데몬 `daemon_ready` 로그에도 discord 상태).
 - 백업 번들 존재·나이(36시간). `jabbu.db`가 아직 없는 첫 설치는 `warn backup bundle: stamp=missing …`이며 종료 코드에 안 들어가고, 서비스를 띄우면 데몬이 첫 백업을 만들어 `ok`가 됩니다. `jabbu.db`는 데몬이 처음 뜰 때 만들어지므로 그 전의 `jb backup`은 `db_missing`으로 실패합니다.
-- config에 `herdr`가 있으면 `<herdr.bin 또는 herdr> --version` → `ok herdr: <경로> <버전>` 또는 `fail herdr: <경로> <사유>`(실패면 종료 코드 1). 이어 `herdr integration status`의 `omp:` 줄이 `current`가 아니면 `fail herdr omp integration … (warning only)`(종료 코드 불변).
-- config에 `dispatchHosts`가 있으면 호스트마다 `ssh -o BatchMode=yes -o ConnectTimeout=5 <ssh> true` → `ok dispatch host <이름>: ssh <별칭>` 또는 `fail dispatch host <이름>: <ssh stderr 첫 줄> (warning only)`(꺼 둔 호스트일 수 있어 종료 코드는 그대로). 호스트마다 다음 줄로 `herdr omp integration on <이름>`(herdr 호스트) 또는 `ssh-omp runtime on <이름>`(`ssh-omp` 호스트) 점검도 같은 규칙으로 냅니다.
+- config에 `dispatchHosts`가 있으면 호스트마다 `ssh -o BatchMode=yes -o ConnectTimeout=5 <ssh> true` → `ok dispatch host <이름>: ssh <별칭>` 또는 `fail dispatch host <이름>: <ssh stderr 첫 줄> (warning only)`(꺼 둔 호스트일 수 있어 종료 코드는 그대로). `ssh-omp` 호스트는 다음 줄로 `ssh-omp runtime on <이름>` 점검도 같은 규칙으로 냅니다.
 
 첫 설치의 `warn backup bundle`·`warn omp judge: modelRoles.judge is empty (set it in omp: /models → Roles → Judge, ...)`(judge 역할이 비어 있을 때)·`warn supervisor: no active systemd user unit runs this home's daemon …`을 뺀 나머지가 모두 `ok`면 다음 단계로 갑니다. `warn supervisor`는 7단계에서 서비스를 켜면 사라집니다.
 

@@ -20,7 +20,7 @@ export function createPrLandRetry(
 		ready,
 		viaPr: (row) => landsViaPr(config(), row),
 		repoMatches: (row, repos) => repoMatchesTask(config(), row, repos),
-		headOf: (row) => hostOpsOf(config(), row.host, ctx.options.herdrRun).headOf(row.worktree),
+		headOf: (row) => hostOpsOf(config(), row.host, ctx.options.hostRun).headOf(row.worktree),
 		autoLand,
 		stop: (row, state, reason) => postPrLandStop(ctx, row, state, reason),
 		now: () => ctx.clock.now(),

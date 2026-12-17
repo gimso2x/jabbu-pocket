@@ -8,29 +8,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
-import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { COUNCIL_CONTEXT_FILE, createCouncilService } from "../src/daemon/daemon-council";
 import { DaemonStore } from "../src/daemon/daemon-store";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { DiscordChannel } from "../src/discord/channel";
-import { setLocalHerdrBin } from "../src/dispatch/omp";
 import { preserveLaneArtifacts } from "../src/lanes/lane-artifacts";
 import { cleanupStartLeftovers } from "../src/lanes/manager-host";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import type { GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
-import { HERDR_HEALTH_CHECK_MS } from "../src/ops/herdr-health";
 import { buildStatus, readStatusFromDb } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { type InboundConflict, openStore, type Store } from "../src/store/db";
 import type { LaneRow } from "../src/store/lane-rows";
 import type { TaskHostOps } from "../src/tasks/host";
-import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { testDaemon } from "./helpers/disk";
 import { FakeClock } from "./helpers/fake-clock";
-import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -594,82 +588,5 @@ describe("D5 artifact_drift is one verdict per file and looks in the lane work f
 		expect(rig.warns.filter((event) => event === "artifact_drift")).toEqual(["artifact_drift"]);
 		expect(rig.history).toEqual(["artifact_drift"]);
 		rmSync(repo, { recursive: true, force: true });
-	});
-});
-
-// ---- from test/completeness-defects.d6.test.ts ----
-type D6Result = { code: number | null; stdout: string; stderr?: string; timedOut: boolean };
-const D6_MISSING: D6Result = {
-	code: null,
-	stdout: "",
-	stderr: 'spawn_failed: Executable not found in $PATH: "herdr"',
-	timedOut: false,
-};
-const D6_TIMEOUT: D6Result = { code: null, stdout: "", timedOut: true };
-const D6_RUNNING: D6Result = { code: 0, stdout: "status: running\n", timedOut: false };
-
-describe("D6 herdr_health_failed logs once per cause", () => {
-	let home: TestHome;
-	let daemon: Daemon | undefined;
-	beforeEach(() => {
-		home = makeHome("jabbu-d6-");
-		daemon = undefined;
-	});
-	afterEach(async () => {
-		await daemon?.stop();
-		setLocalHerdrBin(undefined);
-		home.remove();
-	});
-
-	async function d6Boot() {
-		const lines: string[] = [];
-		const clock = { ms: Date.UTC(2026, 11, 14) };
-		let next: D6Result = D6_MISSING;
-		daemon = testDaemon({
-			herdrRun: async () => next,
-			config: { ...home.config, herdr: {} },
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock: { now: () => clock.ms },
-			log: createLogger({ sink: (line) => void lines.push(line), clock: { now: () => clock.ms }, redact }),
-			bootId: "boot-d6",
-			taskSweepMs: 0,
-			gateSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
-		});
-		await daemon.start();
-		const warns = () => lines.filter((l) => l.includes("event=herdr_health_failed"));
-		/** `count` checks, one every health interval, each answering `result`. */
-		const run = async (result: D6Result, count: number) => {
-			next = result;
-			for (let i = 0; i < count; i++) {
-				clock.ms += HERDR_HEALTH_CHECK_MS;
-				await daemon?.checkHerdrHealth();
-			}
-		};
-		return { run, warns };
-	}
-
-	test("D6 twelve checks in an hour with the same cause warn once", async () => {
-		const { run, warns } = await d6Boot();
-		await run(D6_MISSING, 12);
-		expect(warns()).toHaveLength(1);
-		expect(warns()[0]).toContain("fails=1");
-	});
-
-	test("D6 a different cause warns again once", async () => {
-		const { run, warns } = await d6Boot();
-		await run(D6_MISSING, 3);
-		await run(D6_TIMEOUT, 3);
-		expect(warns()).toHaveLength(2);
-		expect(warns()[1]).toContain("timed_out");
-	});
-
-	test("D6 a success resets the latch so the same cause warns again", async () => {
-		const { run, warns } = await d6Boot();
-		await run(D6_MISSING, 2);
-		await run(D6_RUNNING, 1);
-		await run(D6_MISSING, 2);
-		expect(warns()).toHaveLength(2);
-		expect(warns()[1]).toContain("fails=1");
 	});
 });

@@ -69,7 +69,8 @@ export interface TaskRow {
 	/** Where the task's four documents live: `<worktree|recordsRepo|recordsDir>/docs/tasks/<id>`, fixed at registration. */
 	docsDir: string;
 	land: TaskLandRecord | null; // the task's own PR landing (`setLand`); null = none or unreadable
-	runtime: "herdr" | "headless" | "ssh-omp"; // where the worker runs (`src/tasks/runtime.ts`), fixed at registration
+	/** Where the worker runs (`src/tasks/runtime.ts`), fixed at registration. `herdr` is a legacy value of rows from the removed herdr runtime: readable and closable, never driven. */
+	runtime: "herdr" | "headless" | "ssh-omp";
 }
 
 /** The [TASK] gate's receipts, shaped like a lane's meta: each one is bound to the tip it judged (`sha`). */
@@ -92,7 +93,7 @@ export interface NewTask {
 	recordsRoot?: string;
 	/** The worker tier fixed for the task's life (resume and restart included); absent → all three stay null. */
 	worker?: { tier: LaneModelTier; tierReason: string; model: string | null; tierConfidence?: number };
-	runtime?: TaskRow["runtime"]; // absent = herdr
+	runtime?: TaskRow["runtime"]; // absent = headless
 	/** The worker branch; absent = `task/<TASKID>` (`branchOf`). */
 	branch?: string;
 }
@@ -298,7 +299,7 @@ export class TaskLedger {
 					input.worker?.tierReason ?? null,
 					input.worker?.tierConfidence === undefined ? null : String(input.worker.tierConfidence),
 					docsDirUnder(input.recordsRoot ?? worktreePathOf(input.repo, taskId), taskId),
-					input.runtime ?? "herdr",
+					input.runtime ?? "headless",
 				);
 			this.#recordTransition(taskId, null, "working", "bot", "registered", now);
 			return this.require(taskId);
@@ -316,7 +317,7 @@ export class TaskLedger {
 		return row;
 	}
 
-	/** The task bound to a herdr agent on `host` (null = local), if any. */
+	/** The task bound to a worker agent on `host` (null = local), if any. */
 	getByAgent(agent: string, host: string | null): TaskRow | undefined {
 		const row = this.#db.query("SELECT * FROM tasks WHERE agent = ? AND host IS ?").get(agent, host) as TaskSql | null;
 		return row === null ? undefined : this.#toTask(row);

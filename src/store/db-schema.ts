@@ -89,9 +89,10 @@ CREATE TABLE IF NOT EXISTS wiki_turn_notes (
 CREATE INDEX IF NOT EXISTS wiki_turn_notes_unsent ON wiki_turn_notes(sent_at, day);`;
 
 /**
- * The last instructions given to herdr agents, for the dashboard card's 마지막 지시 line
+ * The last instructions given to workers, for the dashboard card's 마지막 지시 line
  *: one masked one-line preview per prompt, never the text itself.
- * `host` is '' for local herdr.
+ * `host` is '' for a local worker.
+ * The table name is historical (D15): it holds the prompts of every worker runtime.
  */
 const HERDR_PROMPTS_DDL = `CREATE TABLE IF NOT EXISTS herdr_prompts (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,

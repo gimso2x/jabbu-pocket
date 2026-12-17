@@ -17,7 +17,6 @@ import {
 	evaluateLocal,
 	evaluateRemote,
 } from "../tasks/host-picker";
-import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import type { DiskView, HostLoadReader } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import {
@@ -77,7 +76,7 @@ async function pickSimpleHost(
 		return null;
 	}
 	const remoteEntries = Object.entries(ctx.dispatchHosts ?? {}).filter(
-		([, entry]) => entry.pool?.enabled === true && isSshOmpHost(entry) && !entry.ssh.startsWith("-"),
+		([, entry]) => entry.pool?.enabled === true && !entry.ssh.startsWith("-"),
 	);
 	if (remoteEntries.length === 0) return null;
 

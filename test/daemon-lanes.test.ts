@@ -608,12 +608,8 @@ describe("daemon-thread-handoff", () => {
 			expect(started.floorsSurfaceFor(dmOrigin).inlineChannel).toBeUndefined();
 
 			const secrets = join(home.config.homeDir, "secrets");
-			expect(buildFloorsPrompt(secrets, inlineOrigin, false, false, false, inlineSurface)).toContain(
-				"jabbu_open_thread",
-			);
-			expect(buildFloorsPrompt(secrets, inlineOrigin, false, false, true, inlineSurface)).not.toContain(
-				"jabbu_open_thread",
-			);
+			expect(buildFloorsPrompt(secrets, inlineOrigin, false, false, inlineSurface)).toContain("jabbu_open_thread");
+			expect(buildFloorsPrompt(secrets, inlineOrigin, false, true, inlineSurface)).not.toContain("jabbu_open_thread");
 
 			started.store.ensureOrigin(inlineOrigin, join(home.config.homeDir, "sessions", "ch"));
 			started.store.recordInbound({

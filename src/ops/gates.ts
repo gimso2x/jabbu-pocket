@@ -18,7 +18,6 @@ import { defaultDiskPaths, diskGate, openLaneRepos } from "./disk-gate";
 import { readFreeze, readUnfrozenAt } from "./freeze";
 import { readSweepHeartbeat } from "./heartbeat";
 import { type HeartbeatObserver, sweepStalledGate } from "./heartbeat-clock";
-import { HERDR_HEALTH_STALE_MS, HERDR_UNREACHABLE_AFTER, readHerdrHealth } from "./herdr-health";
 import { OFFSITE_STAMP_FILE } from "./offsite";
 import { readRegularText } from "./stamp";
 
@@ -173,7 +172,6 @@ export const GATE_NAMES = [
 	"ledger_unreadable",
 	"disk_low",
 	"host_pressure",
-	"herdr_unreachable",
 	"drain_orphaned",
 	"cost_cap",
 ] as const;
@@ -384,18 +382,6 @@ export function collectGates(options: GatesOptions): Gate[] {
 
 	const orphaned = drainOrphanedGate(homeDir, heartbeat, now, options.isAlive);
 	if (orphaned !== undefined) gates.push(orphaned);
-
-	// No stamp: herdr is off or the daemon predates the check, so there is nothing to judge and no gate.
-	const herdr = readHerdrHealth(homeDir);
-	if (herdr !== undefined) {
-		const age = now - herdr.ts.getTime();
-		// A future-dated stamp is untrustworthy (clock jump, hand edit), like a stale one: nothing to judge.
-		if (age > HERDR_HEALTH_STALE_MS || age < -BACKUP_FUTURE_TOLERANCE_MS)
-			gates.push(gate("herdr_unreachable", false, age < 0 ? "ts_in_future" : "stamp=stale"));
-		else if (herdr.fails >= HERDR_UNREACHABLE_AFTER)
-			gates.push(gate("herdr_unreachable", true, `fails=${herdr.fails} since=${herdr.since}`));
-		else gates.push(gate("herdr_unreachable", false, "ok"));
-	}
 
 	if (options.ompExecutable !== undefined) gates.push(ompRuntimeGate(options.ompExecutable));
 

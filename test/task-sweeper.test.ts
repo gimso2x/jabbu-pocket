@@ -1,19 +1,17 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { taskOriginKey } from "../src/core/origin-prefixes";
 import { previewLine } from "../src/core/preview-line";
 import type { Daemon } from "../src/daemon/daemon";
-import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
-import { DiscordChannel } from "../src/discord/channel";
-import { setLocalHerdrBin } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { LastAnswer } from "../src/omp/session-tail";
 import { redact } from "../src/redact";
-import { HERDR_PROMPT_PREVIEW_CHARS } from "../src/store/db";
+import { WORKER_PROMPT_PREVIEW_CHARS } from "../src/store/db";
 import { checkTask, type TaskJudgement } from "../src/tasks/checker";
-import { resumeTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
+import { resumeTask } from "../src/tasks/dispatch";
 import {
 	acceptanceItems,
 	docsDirOf,
@@ -35,11 +33,11 @@ import {
 } from "../src/tasks/sweeper";
 import { agyLimitHeld, nudgeBase, pruneNotices } from "../src/tasks/sweeper-notices";
 import { localIso } from "../src/time";
-import { discordBinding, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
+import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import { fakeMailbox } from "./helpers/local-task";
 import {
 	added,
 	blocked,
@@ -50,13 +48,13 @@ import {
 	judgement,
 	MIN,
 	marks,
-	noop,
 	posts,
 	type Rig,
 	reachedCard,
 	reachedJudgement,
 	reactions,
 	registerTask,
+	resumeDeps,
 	rig,
 	SUMMARY,
 	T0,
@@ -199,7 +197,7 @@ describe("TaskSweeper: Outcome and blocked cards", () => {
 	});
 
 	test("Outcome card post: header 🔍 머지 대기 · <title>, criteria and branch fields, primary 머지 and danger 취소 buttons with the task id", async () => {
-		const r = rig({ boardLink: async () => "https://board.test/c/1" });
+		const r = rig();
 		await r.sweep({ judgement: reachedJudgement() });
 		const post = posts(r)[0];
 		const embed = embedOf(post);
@@ -220,7 +218,7 @@ describe("TaskSweeper: Outcome and blocked cards", () => {
 		]);
 		// The button's note is the card's last line, as a Discord subtext.
 		expect(embed?.description?.split("\n").at(-1)).toBe(
-			"-# 머지 = close → ff merge → push → 정리 · 재시작은 포함 안 됨 · 취소 = 작업 중단(워크트리·브랜치 보존) · 작업 보드: https://board.test/c/1",
+			"-# 머지 = close → ff merge → push → 정리 · 재시작은 포함 안 됨 · 취소 = 작업 중단(워크트리·브랜치 보존)",
 		);
 		expect(embed?.description).toContain("로그 파일이 10MB를 넘으면 회전합니다.");
 		expect(embed?.description).toContain("<@100000000000000001>");
@@ -339,17 +337,8 @@ describe("TaskSweeper: Outcome and blocked cards", () => {
 		});
 	});
 
-	test("the reached card links the diff view only when the board address is configured", async () => {
-		const r = rig({ diffLink: (row) => `https://board.test/?diff=task%3A${row.taskId}` });
-		await r.sweep({ judgement: reachedJudgement() });
-		expect(textOf(posts(r)[0]).split("\n")).toContain(`변경 보기: https://board.test/?diff=task%3A${r.row.taskId}`);
-		const bare = rig();
-		await bare.sweep({ judgement: reachedJudgement() });
-		expect(textOf(posts(bare)[0])).not.toContain("변경 보기");
-	});
-
-	test("blocked with a decision request: question, recommendation and impact, then the board card", async () => {
-		const r = rig({ boardLink: async () => "https://board.test/task/?card=w1:p2" });
+	test("blocked with a decision request: question, recommendation and impact", async () => {
+		const r = rig();
 		await r.sweep({
 			next: blocked({
 				needsOwner: true,
@@ -367,19 +356,7 @@ describe("TaskSweeper: Outcome and blocked cards", () => {
 		expect(lines).toContain("**질문**: origin에 push할까요?");
 		expect(lines).toContain("**추천**: push 후 CI 확인");
 		expect(lines).toContain("**영향**: CI가 처음 돈다");
-		expect(lines.slice(-3)).toEqual(["", "작업 보드", "https://board.test/task/?card=w1:p2"]);
-	});
-
-	test("a failing board lookup still posts the notice, without the footer", async () => {
-		const r = rig({
-			boardLink: async () => {
-				throw new Error("herdr down");
-			},
-		});
-		await r.sweep({ judgement: reachedJudgement() });
-		expect(posts(r)).toHaveLength(1);
 		expect(textOf(posts(r)[0])).not.toContain("작업 보드");
-		expect(r.warnings.map((w) => w.event)).toContain("task_board_link_failed");
 	});
 
 	test("a changed spec warns once without an owner mention and never reaches", async () => {
@@ -470,16 +447,12 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 	let transport: WaitingDiscordTransport;
 	let daemon: Daemon;
 	let worktreeRoot: string;
-	/** Every argv the daemon handed to herdr (and its timeout), and the agents its fake `agent list` reports (idle). */
-	let herdrCalls: string[][];
-	let herdrTimeouts: Array<number | undefined>;
-	let herdrAgents: string[];
 	/** Added to the real time the daemon sees: moves a test past the staleness thresholds. */
 	let skew = 0;
 	const clock = { now: () => Date.now() + skew };
 
 	/** Starts the daemon on the test's transport and clock; it sweeps only when a test asks. */
-	async function start(over: Pick<DaemonOptions, "herdrRun" | "config">): Promise<void> {
+	async function start(over: Pick<DaemonOptions, "config">): Promise<void> {
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
 			...over,
@@ -498,18 +471,7 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		home = makeHome("jabbu-task-daemon-");
 		transport = new WaitingDiscordTransport();
 		worktreeRoot = tempDir("jabbu-task-wt-");
-		herdrCalls = [];
-		herdrTimeouts = [];
-		herdrAgents = [];
-		await start({
-			herdrRun: async (cmd, opts) => {
-				herdrCalls.push(cmd);
-				herdrTimeouts.push(opts.timeoutMs);
-				const agents = herdrAgents.map((name) => ({ name, pane_id: `p-${name}`, agent_status: "idle" }));
-				return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
-			},
-			config: { ...home.config, herdr: {} },
-		});
+		await start({ config: home.config });
 	});
 
 	afterEach(async () => {
@@ -536,7 +498,8 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 			repo: join(worktreeRoot, "repo"),
 			acceptance,
 		});
-		herdrAgents.push(row.agent);
+		// The headless worker is alive once its origin exists.
+		daemon.store.ensureOrigin(taskOriginKey(row.agent), join(worktreeRoot, "sessions", row.agent));
 		mkdirSync(row.repo);
 		git(row.repo, "init", "-q", "-b", "main");
 		git(row.repo, "config", "user.name", "t");
@@ -587,7 +550,6 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		await daemon.sweepTasks();
 		// The only platform call is the thread's state word reading the thread name.
 		expect(transport.calls).toEqual([{ method: "getChannel", channelId: T1 }]);
-		expect(herdrCalls).toContainEqual(["herdr", "agent", "list"]);
 		expect(daemon.store.tasks.require(row.taskId).status).toBe("working");
 
 		const dir = docsDirOf(row);
@@ -606,33 +568,13 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		expect(transport.calls).toHaveLength(count);
 	});
 
-	test("the sweep bounds its herdr calls at 20s (a wedged herdr stalls one row, not the sweep)", async () => {
-		registerWithDocs(false);
-		const before = herdrTimeouts.length;
-		await daemon.sweepTasks();
-		const during = herdrTimeouts.slice(before);
-		expect(during.length).toBeGreaterThan(0);
-		expect(during.every((timeoutMs) => timeoutMs === SWEEP_HERDR_TIMEOUT_MS)).toBe(true);
-		expect(SWEEP_HERDR_TIMEOUT_MS).toBe(20_000);
-	});
-
-	test("with herdrBoard.url the daemon's Outcome card links the dashboard diff view of the task", async () => {
-		await daemon.stop();
-		await start({
-			herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
-			config: { ...home.config, herdr: {}, herdrBoard: { url: "https://board.test/", api: "http://127.0.0.1:9" } },
-		});
-		const row = registerWithDocs(true);
-		await daemon.sweepTasks();
-		const [card] = transport.posts((t) => t.includes("Outcome 도달"));
-		expect(textOf(card)).toContain(`변경 보기: https://board.test/?diff=task%3A${row.taskId}`);
-	});
-
-	test("AC-5: a stale task's reminder that herdr took is kept as a remind prompt of its agent", async () => {
+	test("AC-5: a stale task's reminder that the worker took is kept as a remind prompt of its agent", async () => {
 		const row = registerWithDocs(false);
 		skew = STALE_REMIND_MS + 60_000;
 		await daemon.sweepTasks();
-		const sent = herdrCalls.find((cmd) => cmd[1] === "agent" && cmd[2] === "prompt" && cmd[3] === row.agent)?.[4];
+		const sent = daemon.store
+			.listInbound({ originKey: taskOriginKey(row.agent) })
+			.find((inbound) => inbound.platformMessageId.startsWith(`task:${row.agent}:followup:`))?.textRef;
 		expect(sent).toBeString();
 		const db = new Database(join(home.dir, "jabbu.db"), { readonly: true });
 		try {
@@ -642,7 +584,7 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 					host: "",
 					agent: row.agent,
 					kind: "remind",
-					preview: previewLine(sent ?? "", undefined, HERDR_PROMPT_PREVIEW_CHARS),
+					preview: previewLine(sent ?? "", undefined, WORKER_PROMPT_PREVIEW_CHARS),
 					originKey: `discord/ch/${CH}`,
 				},
 			]);
@@ -669,45 +611,39 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 	});
 });
 
-describe("daemon: herdr off (config without herdr)", () => {
+describe("daemon: legacy herdr rows (the herdr runtime is gone)", () => {
 	let home: TestHome;
 	let daemon: Daemon | undefined;
 	const clock = { now: () => Date.now() };
 
 	beforeEach(() => {
-		home = makeHome("jabbu-herdr-off-");
+		home = makeHome("jabbu-herdr-legacy-");
 		daemon = undefined;
 	});
 	afterEach(async () => {
 		await daemon?.stop();
-		setLocalHerdrBin(undefined);
 		home.remove();
 	});
 
 	async function boot(config: ConstructorParameters<typeof Daemon>[0]["config"]) {
 		const lines: string[] = [];
-		const herdrCalls: string[][] = [];
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
-			herdrRun: async (cmd) => {
-				herdrCalls.push(cmd);
-				return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
-			},
 			config,
 			channels: [discordBinding(new WaitingDiscordTransport())],
 			clock,
 			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-			bootId: "boot-herdr-off",
+			bootId: "boot-herdr-legacy",
 			taskSweepMs: 0,
 			gateSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();
-		return { lines, herdrCalls, daemon };
+		return { lines, daemon };
 	}
 
-	/** A working task in the thread `T1` whose repository is not on disk. */
-	const registerWorking = (started: Daemon): TaskRow =>
+	/** A working task in the thread `T1` whose repository is not on disk, recorded by an older release as `herdr`. */
+	const registerLegacy = (started: Daemon): TaskRow =>
 		started.store.tasks.register({
 			title: "t",
 			risk: "L1",
@@ -716,72 +652,38 @@ describe("daemon: herdr off (config without herdr)", () => {
 			host: null,
 			repo: "/nonexistent/repo",
 			acceptance: acceptanceItems(["x"]),
+			runtime: "herdr",
 		});
 
-	test("no TaskSweeper: sweeps never run; a working row at boot warns tasks_orphaned exactly once and stays", async () => {
+	test("a legacy herdr row at boot warns tasks_orphaned exactly once; sweeps leave it alone", async () => {
 		const first = await boot(home.config);
 		expect(first.lines.filter((l) => l.includes("event=tasks_orphaned"))).toEqual([]);
-		expect(first.lines.some((l) => l.includes("event=daemon_ready") && l.includes("herdr=off"))).toBe(true);
-		const row = registerWorking(first.daemon);
+		expect(first.lines.some((l) => l.includes("event=daemon_ready"))).toBe(true);
+		const row = registerLegacy(first.daemon);
 		await first.daemon.stop();
 
 		const second = await boot(home.config);
 		await second.daemon.sweepTasks();
 		await second.daemon.sweepTasks();
-		expect(second.herdrCalls).toEqual([]);
 		const orphaned = second.lines.filter((l) => l.includes("event=tasks_orphaned"));
 		expect(orphaned).toHaveLength(1);
 		expect(orphaned[0]).toContain("count=1");
 		expect(second.daemon.store.tasks.require(row.taskId).status).toBe("working");
+		expect(second.daemon.store.tasks.require(row.taskId).remindedAt).toBeNull();
 	});
 
-	test("herdr on: the sweep asks herdr about the working row and daemon_ready says herdr=on", async () => {
-		const first = await boot({ ...home.config, herdr: {} });
-		expect(first.lines.some((l) => l.includes("event=daemon_ready") && l.includes("herdr=on"))).toBe(true);
-		registerWorking(first.daemon);
-		await first.daemon.sweepTasks();
-		expect(first.herdrCalls.length).toBeGreaterThan(0);
-		expect(first.lines.filter((l) => l.includes("event=tasks_orphaned"))).toEqual([]);
+	test("a legacy herdr row can still be closed by the owner", async () => {
+		const { daemon: started } = await boot(home.config);
+		const row = registerLegacy(started);
+		const closed = await runMain(home.dir, ["tasks", "close", row.taskId, "--as", "cancelled"]);
+		expect(closed.code).toBe(0);
+		expect(started.store.tasks.require(row.taskId).status).toBe("cancelled");
 	});
 
-	test("herdr health: on, each check asks the local herdr server and writes the stamp; off writes nothing", async () => {
-		const off = await boot(home.config);
-		await off.daemon.checkHerdrHealth();
-		expect(off.herdrCalls).toEqual([]);
-		expect(existsSync(join(home.dir, "herdr-health"))).toBe(false);
-		await off.daemon.stop();
-
-		const on = await boot({ ...home.config, herdr: {} });
-		await on.daemon.checkHerdrHealth(); // the fake herdr prints no `status: running` line
-		await on.daemon.checkHerdrHealth();
-		expect(on.herdrCalls).toEqual([
-			["herdr", "status", "server"],
-			["herdr", "status", "server"],
-		]);
-		expect(readFileSync(join(home.dir, "herdr-health"), "utf8")).toMatch(/^ts=\S+ ok=0 fails=2 since=\S+ error=\S+\n$/);
-		// The stamp counts both failures; the log line is once per cause (D6 of the completeness fixes).
-		expect(on.lines.filter((l) => l.includes("event=herdr_health_failed"))).toHaveLength(1);
-	});
-
-	test("chat host tools: without herdr the dispatch tool still has taskSpec (headless workers), the same schema as herdr on", async () => {
-		const off = await boot(home.config);
-		const offTool = off.daemon.hostToolsFor(`discord/dm/${OWNER_DM}`).find((t) => t.name === "jabbu_dispatch");
-		expect(JSON.stringify(offTool?.parameters)).toContain("taskSpec");
-		await off.daemon.stop();
-		const on = await boot({ ...home.config, herdr: {} });
-		const onTool = on.daemon.hostToolsFor(`discord/dm/${OWNER_DM}`).find((t) => t.name === "jabbu_dispatch");
-		expect(JSON.stringify(onTool?.parameters)).toBe(JSON.stringify(offTool?.parameters));
-	});
-
-	test("herdr.bin: the daemon's local herdr calls run that binary", async () => {
-		const argvFile = join(home.dir, "herdr-argv");
-		const bin = join(home.dir, "fake-herdr");
-		writeFileSync(bin, `#!/bin/sh\necho "$@" >> '${argvFile}'\necho '{"result":{"agents":[]}}'\n`, { mode: 0o755 });
-		const { daemon: started } = await boot({ ...home.config, herdr: { bin } });
-		const row = registerWorking(started);
+	test("chat host tools: the dispatch tool has taskSpec (headless workers) without any herdr setting", async () => {
+		const { daemon: started } = await boot(home.config);
 		const tool = started.hostToolsFor(`discord/dm/${OWNER_DM}`).find((t) => t.name === "jabbu_dispatch");
-		await tool?.execute({ mode: "worker", name: row.agent }, { signal: new AbortController().signal });
-		expect(await Bun.file(argvFile).text()).toBe(`agent read ${row.agent}\n`);
+		expect(JSON.stringify(tool?.parameters)).toContain("taskSpec");
 	});
 });
 
@@ -1006,7 +908,7 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 		expect(result?.actions).toContain("question notice");
 		const text = textOf(questionCards(r)[0]);
 		expect(text.split("\n")[0]).toBe(
-			"❓ 워커 질문 · 로그 회전 — herdr 에이전트 `t-20261026-01`가 질문하고 멈췄습니다 (local/t-20261026-01 · T-20261026-01) <@100000000000000001>",
+			"❓ 워커 질문 · 로그 회전 — 워커 에이전트 `t-20261026-01`가 질문하고 멈췄습니다 (local/t-20261026-01 · T-20261026-01) <@100000000000000001>",
 		);
 		expect(text).toContain("이 스레드에 답을 적어 주시면 그 답을 담당 에이전트에 넘겨 재개합니다.");
 		expect(text).not.toContain("줄 2\n");
@@ -1014,19 +916,6 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 		expect(text).not.toContain("xoxb-TEST-0");
 		expect(text).toContain("어디에 둘까요?");
 		expect(r.answerCalls).toEqual([SESSION]);
-	});
-
-	test("AC-3: done + unmet conditions + a question behaves the same", async () => {
-		const r = rig();
-		r.next.value = { ok: true, judgement: judgement({ problems: UNMET }) };
-		r.agent.value = { ok: true, status: "done", sessionPath: SESSION };
-		r.answer.value = asking(QUESTION);
-		await r.sweeper.sweep();
-		r.clock.ms += TASK_SWEEP_MS;
-		await r.sweeper.sweep();
-		expect(questionCards(r)).toHaveLength(1);
-		expect(r.reminders).toEqual([]);
-		expect(Object.keys(r.ledger.require(r.row.taskId).notices).filter((key) => key.startsWith("unmet:"))).toEqual([]);
 	});
 
 	test("AC-3: the 30-minute reminder is deferred as a question and logged", async () => {
@@ -1126,10 +1015,10 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 		expect(r.warnings.filter((w) => w.event === "task_question_read_failed")).toEqual([]);
 	});
 
-	test("AC-3: working, blocked and gone never ask the session reader", async () => {
+	test("AC-3: working and gone never ask the session reader", async () => {
 		const r = rig();
 		r.answer.value = asking(QUESTION);
-		for (const status of ["working", "blocked", "gone"] as const) {
+		for (const status of ["working", "gone"] as const) {
 			r.agent.value = { ok: true, status, sessionPath: SESSION };
 			await r.sweeper.sweep();
 		}
@@ -1140,68 +1029,7 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 
 describe("agy worker limit", () => {
 	const LIMIT_SCREEN = "● Ran (bun test) ok\n  Error: RESOURCE_EXHAUSTED: You have exhausted your capacity\n>";
-	const agyRig = () => {
-		const r = rig({}, { risk: "L1", workerModel: "agy:gemini-4-hydrogen-high" });
-		// Unmet conditions with the agent idle and PROGRESS stale: both the nudge and the reminder would go out.
-		r.next.value = { ok: true, judgement: judgement({ problems: ["AC-1 증거 없음"] }) };
-		r.clock.ms = T0 + 40 * MIN;
-		return r;
-	};
-
-	test("AC-6: RESOURCE_EXHAUSTED on the screen blocks the task, posts one agy 한도 card and sends no nudge", async () => {
-		const r = agyRig();
-		r.screen.value = { ok: true, output: LIMIT_SCREEN };
-		await r.sweeper.sweep();
-		expect(r.ledger.require(r.row.taskId).status).toBe("blocked");
-		expect(r.ledger.history(r.row.taskId).at(-1)).toMatchObject({ toStatus: "blocked", reason: "agy 한도" });
-		expect(texts(r)).toHaveLength(1);
-		expect(texts(r)[0]?.split("\n")[0]).toStartWith("⛔ agy 한도 · 로그 회전");
-		expect(texts(r)[0]).toContain("<@100000000000000001>");
-		expect(texts(r)[0]).toContain("RESOURCE_EXHAUSTED");
-		expect(r.reminders).toEqual([]);
-		for (let i = 0; i < 3; i++) {
-			r.clock.ms += 40 * MIN;
-			await r.sweeper.sweep();
-		}
-		expect(r.ledger.require(r.row.taskId).status).toBe("blocked");
-		expect(texts(r).filter((text) => text.includes("agy 한도"))).toHaveLength(1);
-		expect(r.reminders).toEqual([]);
-	});
-
-	test("AC-6: a resume lifts the hold; the same limit then blocks again with a new card", async () => {
-		const r = agyRig();
-		r.screen.value = { ok: true, output: LIMIT_SCREEN };
-		await r.sweeper.sweep();
-		r.clock.ms += 60 * MIN;
-		r.ledger.transition(r.row.taskId, "working", "bot", "resume dispatch");
-		r.ledger.recordNotice(r.row.taskId, `resume:${r.clock.ms}`);
-		await r.sweep({ after: 5 * MIN });
-		expect(r.ledger.require(r.row.taskId).status).toBe("blocked");
-		expect(texts(r).filter((text) => text.includes("agy 한도"))).toHaveLength(2);
-		expect(r.reminders).toEqual([]);
-	});
-
-	test("no limit line, an unreadable screen, or an omp worker: the nudge goes out as before", async () => {
-		const clean = agyRig();
-		clean.screen.value = { ok: true, output: "● Ran (bun test) ok\n>" };
-		await clean.sweeper.sweep();
-		const unread = agyRig();
-		unread.screen.value = { ok: false, error: "agent read failed" };
-		await unread.sweeper.sweep();
-		const omp = rig({}, { risk: "L1" });
-		omp.next.value = { ok: true, judgement: judgement({ problems: ["AC-1 증거 없음"] }) };
-		omp.screen.value = { ok: true, output: LIMIT_SCREEN };
-		await omp.sweeper.sweep();
-		for (const r of [clean, unread, omp]) {
-			expect(r.ledger.require(r.row.taskId).status).toBe("working");
-			expect(r.reminders).toHaveLength(1);
-			expect(texts(r).some((text) => text.includes("agy 한도"))).toBe(false);
-		}
-		expect(unread.infos.some((entry) => entry.event === "task_agy_screen_read_failed")).toBe(true);
-		expect(omp.readCalls.count).toBe(0);
-	});
-
-	test("AC-5: a headless agy row's screen is never read; its 429 turn end blocks it with one card and no herdr word", async () => {
+	test("AC-5: a headless agy row's screen is never read; its 429 turn end blocks it with one card", async () => {
 		const r = rig({}, { risk: "L0", runtime: "headless", workerModel: "agy:gemini-4-hydrogen-high" });
 		r.screen.value = { ok: true, output: LIMIT_SCREEN };
 		await r.sweeper.sweep();
@@ -1214,7 +1042,6 @@ describe("agy worker limit", () => {
 		const cards = texts(r).filter((text) => text.includes("agy 한도"));
 		expect(cards).toHaveLength(1);
 		expect(cards[0]).toContain("헤드리스 agy 워커");
-		expect(cards[0]).not.toContain("herdr");
 		expect(cards[0]).toContain("RESOURCE_EXHAUSTED");
 		const reminded = r.reminders.length;
 		r.clock.ms += 120 * MIN;
@@ -1249,7 +1076,7 @@ describe("agy worker limit", () => {
 describe("TaskSweeper: one retry prompt before a blocked card", () => {
 	const RETRIED = "**사유**: 토큰 없음 (재도전 1회 뒤)";
 	const retries = (r: Rig) => r.reminders.filter((text) => text.startsWith(BLOCK_RETRY_HEAD));
-	/** A block seen at T0 + 5 min gets its retry prompt; herdr then says the agent is working on it. */
+	/** A block seen at T0 + 5 min gets its retry prompt; the worker then says it is working on it. */
 	const retriedRig = async (): Promise<Rig> => {
 		const r = rig();
 		r.clock.ms = T0 + 5 * MIN;
@@ -1293,28 +1120,22 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		expect(r.ledger.require(r.row.taskId).status).toBe("working");
 	});
 
-	test("AC-2 (a): PROGRESS written after the retry with herdr idle → blocked, 🚧 and one card marked as retried", async () => {
+	test("AC-2 (a): PROGRESS written after the retry with the worker idle → blocked, 🚧 and one card marked as retried", async () => {
 		const r = await retriedRig();
 		r.clock.ms += 5 * MIN;
 		r.next.value = blocked({ updatedAtMs: T0 + 8 * MIN });
 		r.agent.value = { ok: true, status: "idle" };
 		await expectRetriedCard(r);
-		// Written after the retry with herdr neither working nor stopped (unknown) is enough on its own; unwritten is not.
-		for (const [updatedAtMs, carded] of [
-			[T0, false],
-			[T0 + 8 * MIN, true],
-		] as const) {
-			const other = await retriedRig();
-			other.clock.ms += 5 * MIN;
-			other.next.value = blocked({ updatedAtMs });
-			other.agent.value = { ok: true, status: "unknown" };
-			await other.sweeper.sweep();
-			expect(posts(other)).toHaveLength(carded ? 1 : 0);
-		}
+		// A block written before the retry does not count: a working worker keeps the block held.
+		const other = await retriedRig();
+		other.clock.ms += 5 * MIN;
+		other.next.value = blocked({ updatedAtMs: T0 });
+		await other.sweeper.sweep();
+		expect(posts(other)).toHaveLength(0);
 	});
 
-	test("AC-2 (b): herdr gone or blocked → blocked, 🚧 and one card marked as retried", async () => {
-		for (const status of ["gone", "blocked"] as const) {
+	test("AC-2 (b): the worker gone → blocked, 🚧 and one card marked as retried", async () => {
+		for (const status of ["gone"] as const) {
 			const r = await retriedRig();
 			r.clock.ms += 5 * MIN;
 			r.agent.value = { ok: true, status };
@@ -1329,7 +1150,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		}
 	});
 
-	test("AC-2 (c): 30 minutes after the retry the card goes up whatever herdr says, even when herdr cannot be asked", async () => {
+	test("AC-2 (c): 30 minutes after the retry the card goes up whatever the worker says, even when it cannot be asked", async () => {
 		const r = await retriedRig();
 		r.next.value = blocked({ updatedAtMs: T0 + 8 * MIN });
 		r.clock.ms = T0 + 5 * MIN + BLOCK_RETRY_WAIT_MS - 1;
@@ -1340,7 +1161,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 
 		// A failed lookup: only the 30 minutes count, a PROGRESS write does not.
 		const lost = await retriedRig();
-		lost.agent.value = { ok: false, error: "herdr down" };
+		lost.agent.value = { ok: false, error: "worker status down" };
 		lost.next.value = blocked({ updatedAtMs: T0 + 8 * MIN });
 		lost.clock.ms = T0 + 10 * MIN;
 		await lost.sweeper.sweep();
@@ -1351,7 +1172,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		expect(texts(lost)[0]?.split("\n")).toContain(RETRIED);
 	});
 
-	test("AC-3: PROGRESS written after the retry while herdr is working, before 30 minutes → no card", async () => {
+	test("AC-3: PROGRESS written after the retry while the worker is working, before 30 minutes → no card", async () => {
 		const r = await retriedRig();
 		const calls = r.statusCalls.count;
 		for (const minutes of [10, 20, 34]) {
@@ -1363,7 +1184,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		expect(reactions(r)).toEqual([]);
 		expect(r.ledger.require(r.row.taskId).status).toBe("working");
 		expect(retries(r)).toHaveLength(1);
-		// One herdr question per sweep.
+		// One status question per sweep.
 		expect(r.statusCalls.count).toBe(calls + 3);
 	});
 
@@ -1380,7 +1201,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		expect(marks(r, "blockretry:")).toEqual([]);
 	});
 
-	test("AC-4: needs_owner written after the retry goes to the card in that sweep, herdr working or not", async () => {
+	test("AC-4: needs_owner written after the retry goes to the card in that sweep, the worker working or not", async () => {
 		const r = await retriedRig();
 		r.clock.ms += 5 * MIN;
 		r.next.value = blocked({ needsOwner: true, updatedAtMs: T0 + 9 * MIN });
@@ -1429,25 +1250,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 		expect(texts(r)).toHaveLength(1);
 		expect(texts(r)[0]?.split("\n")).toContain("**사유**: 토큰 없음");
 
-		const dispatch: TaskDispatchDeps = {
-			ledger: r.ledger,
-			secretsDir: "/home/secrets",
-			timezone: "Asia/Seoul",
-			originKey: `discord/ch/${CH}/t/${T1}`,
-			threadRef: () => `${CH}:${T1}`,
-			rootText: () => undefined,
-			channels: registryOf(new DiscordChannel(r.transport, { ownerUserId: OWNER })),
-			now: () => r.clock.ms,
-			workspaceDir: "/ws",
-			run: async (cmd) => ({
-				code: 0,
-				stdout: cmd.includes("list")
-					? JSON.stringify({ result: { agents: [{ name: r.row.agent, agent_status: "idle" }] } })
-					: "{}",
-				timedOut: false,
-			}),
-			log: noop,
-		};
+		const dispatch = resumeDeps(r, fakeMailbox().port);
 		r.clock.ms += 5 * MIN;
 		await resumeTask(dispatch, { id: r.row.taskId, task: "다시 해", host: undefined });
 		expect(r.ledger.require(r.row.taskId).status).toBe("working");

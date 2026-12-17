@@ -1,5 +1,5 @@
 import { parseChatOrigin } from "../core/origin-key";
-import type { HerdrAgentStatus } from "../dispatch/omp";
+import type { WorkerAgentStatus } from "../dispatch/worker-status";
 import type { TaskStage } from "../flow/task-flow";
 import type { TaskRisk } from "../lane-meta-deps";
 import { redact } from "../redact";
@@ -31,7 +31,7 @@ export function originLabel(originKey: string | null, channelNames?: Record<stri
 	return `${head} ${channel[3] === undefined ? "메인" : "스레드"}`;
 }
 
-export type HerdrState = { ok: true; status: HerdrAgentStatus } | { ok: false; error: string };
+export type WorkerState = { ok: true; status: WorkerAgentStatus } | { ok: false; error: string };
 
 /** Threads in the flow view: a TASK registered in this window, or any open TASK. */
 export const FLOW_WINDOW_MS = 7 * 86_400_000;
@@ -56,9 +56,7 @@ export interface TaskInfo extends TaskTurnFields, TaskRuntimeField {
 	progress?: { status: string; updated: string; current: string; blockedReason: string };
 	acceptance?: Array<{ id: string; text: string; checked: boolean }>;
 	steps?: Array<{ id: string; text: string; done: boolean }>;
-	herdr?: HerdrState;
-	link?: string;
-	overlap?: string;
+	worker?: WorkerState;
 	error?: string;
 	typical?: TypicalDuration;
 	elapsedMs?: number;

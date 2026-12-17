@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | [설치 안내](install.md) | 처음 설치할 때 | 요구 사항, 코어와 설치본, 설치 1~7단계, 한 호스트에 설치본 둘, systemd 없는 호스트, AI 에이전트에게 설치 맡기기 |
 | [사용법](usage.md) | 봇과 대화할 때 | 대화, 채팅 명령, 비밀 요청, 승인, 질문 카드, 페르소나와 답변 형식, 컨텍스트맵과 스킬맵, 첫 실행 온보딩, 피어 봇, 대화 에이전트(omp·agy), Discord |
-| [작업 위임](delegation.md) | 일을 맡길 때 | herdr, `jabbu_dispatch`, `[TASK]` 상태 문서와 자동 머지, 작업 레인 |
+| [작업 위임](delegation.md) | 일을 맡길 때 | `jabbu_dispatch`, `[TASK]` 상태 문서와 자동 머지, 작업 레인 |
 | [모니터·건강 게이트](monitors.md) | 정기 작업과 경보를 다룰 때 | 모니터, 건강 게이트와 자가 보고, 아침 브리핑, 캐시 감시, 스킬 리뷰, 개선 후보 장부 |
 | [운영 안내](operations.md) | 데몬을 돌리고 고칠 때 | CLI, 환경변수, 봇 전용 omp, 동결, 재시작과 drain, 새 버전 받기와 되돌리기, 설정 반영, 백필, 백업, 보안 메모 |
 | [현황판](dashboard.md) | 상태를 눈으로 볼 때 | 루프백 읽기 전용 웹 현황판의 화면별 설명 |
@@ -32,7 +32,7 @@
 | 페르소나·답변 형식 | `workspace/`의 `soul.md`·`owner.md`·`persona.md`, 역할별 `souls/<role>.md`를 시스템 프롬프트에 추가 | [페르소나와 답변 형식](usage.md#페르소나와-답변-형식) |
 | 첫 실행 온보딩 | 첫 대화의 동의 질문 → 도구별 동의 → 읽기 전용 파악 → 오너 관찰지 초안. 거절하면 다시 묻지 않음 | [첫 실행 온보딩](usage.md#첫-실행-온보딩) |
 | 완료 사본 | `✅ 완료`로 시작하는 답을 #log 채널에 사본으로 | [설정](install.md#5-설정-파일-jabbuconfigjson) `channels.discord.logChannelId` |
-| 작업 위임 | `jabbu_dispatch`: 단발(`omp -p`)·장기(데몬 Mailbox 워커)·원격 호스트(`ssh-omp`·herdr). `[TASK]` 상태 문서와 1분 스윕, 개인 저장소 자동 머지(`taskAutoLand`), 같은 저장소 TASK 파일 겹침 알림 | [작업 위임](delegation.md#작업-위임) |
+| 작업 위임 | `jabbu_dispatch`: 단발(`omp -p`)·장기(데몬 Mailbox 워커)·원격 호스트(`ssh-omp`). `[TASK]` 상태 문서와 1분 스윕, 개인 저장소 자동 머지(`taskAutoLand`), 같은 저장소 TASK 파일 겹침 알림 | [작업 위임](delegation.md#작업-위임) |
 | 작업 레인 | `작업: <제목> @<경로>`로 레인 스레드. 레인마다 worktree·브랜치, 커밋과 `[check: …]` 재실행으로 검증, Outcome 카드의 `머지`·`폐기` 버튼, 코어가 ff 머지·push·정리 | [작업 레인](delegation.md#작업-레인) |
 | 모니터 | cron·한 번·스크립트 조건 트리거, 채널 게시·사본, 모델 고정, 절차 파일, 턴 없이 그대로 전달(verbatim), 실패 재시도·인시던트 | [모니터](monitors.md#모니터) |
 | 현황판 | 루프백 읽기 전용 웹 현황판: 인박스·턴 보드·TASK 흐름·모니터·승인 대기·알림·시스템 | [현황판](dashboard.md#현황판) |

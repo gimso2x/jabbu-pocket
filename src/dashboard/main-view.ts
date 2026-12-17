@@ -4,9 +4,8 @@ import { GATE_LIMITS, gateText } from "../ops/gate-text";
 import { isIrreversibleRollback } from "../safety/choice-types";
 import { typicalNote } from "../store/turn-duration";
 import type { HostSessionsInfo } from "../turn/host-sessions";
-import type { BoardPanel } from "./board";
 import { discordThreadHref, renderFlowChain } from "./detail";
-import { byAttention, type InboxEntry, inboxEntries, isStale } from "./inbox";
+import { byAttention, type InboxEntry, inboxEntries } from "./inbox";
 import { costCardBody, renderLimitsPop } from "./load-view";
 import { isMonitorTroubled, monitorHealthBadges } from "./monitor-model";
 import { STATUS_INFO } from "./openboard-history";
@@ -15,14 +14,12 @@ import {
 	effectiveLaneColumn,
 	laneLandBadge,
 	renderInboxBots,
-	renderInboxMachines,
 	renderInboxPulse,
 	renderPeerBotsCard,
-	renderSystemMachines,
 	renderTurnBotFilters,
 	renderTurnsView,
 } from "./ops-renderers";
-import { renderHerdrAgentsBlock, renderHostChecksCard } from "./ops-views";
+import { renderHostChecksCard } from "./ops-views";
 import * as p0 from "./p0-renderers";
 import type { DashboardSnapshot } from "./snapshot";
 import type { MonitorInfo, TimerInfo } from "./snapshot-monitors";
@@ -39,14 +36,12 @@ export interface DashboardUi {
 	/** Column the turns `layout=list` table is sorted by (state, title, kind, turns, age, updated); default state. */
 	sort?: string;
 	desc?: boolean;
-	/** `data-row` of the entry open in the detail panel (card key, TASK ID or row id): drawn as selected. */
+	/** `data-row` of the entry open in the detail panel (TASK ID or row id): drawn as selected. */
 	selected?: string;
 	/** Theme preference: system (default), light or dark. */
 	theme?: string;
 	/** `?layout=list` of the turns view: its threads as one table instead of the three columns. */
 	layout?: string;
-	/** `?stale=1` of the inbox view: only 방치 panes ({@link isStale}). */
-	stale?: boolean;
 	/** Inbox entry ids unread in this browser ({@link unreadIds}): a dot on their cards and rows, a count per column. */
 	unread?: string[];
 	/** Active bot/attention filter chip on the `turns` view. */
@@ -65,12 +60,7 @@ export interface DashboardUi {
  * every client redraw run this very source. A badge colour means one thing (is-success done · is-info in progress · is-warning look · is-
  * danger failed · grey idle) and pairs an icon with its word, so status is never colour alone. Icons are hand-drawn 16x16 SVG (MIT).
  */
-export function renderDashboardMain(
-	s: DashboardSnapshot,
-	board?: BoardPanel,
-	now?: number,
-	ui: DashboardUi = {},
-): string {
+export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: DashboardUi = {}): string {
 	/** `2026-11-04T09:02:53-05:00` → `11-04 09:02` (times arrive with the offset of the snapshot's `timezone`). */
 	const at = (iso: string | null | undefined): string => (iso ? esc(iso.slice(5, 16).replace("T", " ")) : "-");
 	const dur = (ms: number | null | undefined): string => {
@@ -81,8 +71,7 @@ export function renderDashboardMain(
 		const hours = Math.floor(minutes / 60);
 		return hours < 48 ? `${hours}시간 ${minutes % 60}분` : `${Math.floor(hours / 24)}일`;
 	};
-	const live = board?.ok ? board : undefined;
-	const clock = now ?? (live === undefined ? Date.parse(s.generatedAt) : live.generatedAt);
+	const clock = now ?? Date.parse(s.generatedAt);
 	const ago = (since: number): string => {
 		if (!since) return "-";
 		const minutes = Math.floor(Math.max(0, clock - since) / 60_000);
@@ -186,50 +175,40 @@ export function renderDashboardMain(
 	const unreadDot = (id: string): string =>
 		unread.has(id) ? '<span class="unread-dot" title="안 읽음" role="img" aria-label="안 읽음"></span>' : "";
 
-	// ---- the inbox: one row per agent pane, plus the open TASKs no pane carries; `turnOf` alone groups them ----
+	// ---- the inbox: one row per open TASK and per conversation in motion; `turnOf` alone groups them ----
 	type Entry = InboxEntry;
 	const tasks = s.tasks.ok ? s.tasks.items : [];
-	const openTaskHosts = tasks.filter((task) => task.open).map((task) => task.host);
-	const entries = inboxEntries(s, live).filter((entry) => matchesSpace(entry, space));
-	const turns = new Map(entries.map((entry) => [entry.id, turnOf(entry, unread.has(entry.id))]));
+	const entries = inboxEntries(s).filter((entry) => matchesSpace(entry, space));
+	const turns = new Map(entries.map((entry) => [entry.id, turnOf(entry)]));
 	const turnFor = (entry: Entry): Turn => turns.get(entry.id) ?? turnOf(entry);
 	/** The groups top to bottom: label and how many rows show before 더 보기 (0 = all). */
 	const GROUPS: Array<[TurnGroup, string, number]> = [
 		["mine", "내 차례", 0],
 		["working", "진행 중", 5],
-		["read", "읽을 것", 3],
 		["done", "확인함", 3],
 	];
-	const RANK: Record<TurnGroup, number> = { mine: 0, working: 1, read: 2, done: 3 };
+	const RANK: Record<TurnGroup, number> = { mine: 0, working: 1, done: 2 };
 	const groupOf = (entry: Entry): TurnGroup => turnFor(entry).group;
 	// 내 차례 keeps the one order (longest wait first); the other groups show the newest first.
 	const byDefault = (a: Entry, b: Entry): number =>
 		RANK[groupOf(a)] - RANK[groupOf(b)] || (groupOf(a) === "mine" ? byAttention(a, b) : b.since - a.since);
-	// 방치 and search dim the rows they leave out instead of dropping them: nothing moves under the pointer, every count stays whole.
-	const staleOn = ui.stale === true && view === "inbox";
-	const staleCount = entries.filter((entry) => isStale(entry, clock)).length;
-	const hitOf = (entry: Entry): boolean =>
-		(!staleOn || isStale(entry, clock)) &&
-		hit(entry.title, entry.taskId, entry.machine, entry.card?.paneLabel, entry.card?.name);
+	// Search dims the rows it leaves out instead of dropping them: nothing moves under the pointer, every count stays whole.
+	const hitOf = (entry: Entry): boolean => hit(entry.title, entry.taskId, entry.machine);
 	const hits = entries.filter(hitOf).length;
 	// The next line and the tab count use every 내 차례 entry, whatever the search dims.
 	const attention = entries.filter((entry) => entry.col === "mine").sort(byAttention);
 	const next = attention[0];
-	const signalBad = !s.daemon.ok || !s.daemon.running || (board !== undefined && !board.ok);
-	const closed = staleOn
-		? []
-		: tasks.filter((t) => !t.open && matchesSpace(t, space) && hit(t.title, t.taskId, t.host));
+	const signalBad = !s.daemon.ok || !s.daemon.running;
+	const closed = tasks.filter((t) => !t.open && matchesSpace(t, space) && hit(t.title, t.taskId, t.host));
 
 	const linkOf = (entry: { kind: string; id: string }): string =>
 		`href="${esc(`${entry.kind === "conversation" ? "?view=turns&item=" : `?${entry.kind}=`}${encodeURIComponent(entry.id)}`)}" data-${entry.kind}="${esc(entry.id)}"`;
-	const stateKeyOf = (entry: Entry): string =>
-		`${groupOf(entry)}:${entry.card?.status ?? ""}:${entry.task?.status ?? ""}`;
+	const stateKeyOf = (entry: Entry): string => `${groupOf(entry)}:${entry.task?.status ?? ""}`;
 	/** A row's mark (`!` for 내 차례, the rest drawn by the style). */
 	const markOf = (entry: Entry): string =>
 		`<span class="mk" aria-hidden="true">${turnFor(entry).mark === "!" ? "!" : ""}</span>`;
-	/** A row's one state word (방치 says so in place of the word). */
-	const wordOf = (entry: Entry): string =>
-		`<b class="tw">${esc(isStale(entry, clock) ? "방치" : turnFor(entry).word)}</b>`;
+	/** A row's one state word. */
+	const wordOf = (entry: Entry): string => `<b class="tw">${esc(turnFor(entry).word)}</b>`;
 	/** One inbox row: the question or title, then `저장소 · TASK`, the state word, the worker model and one reason; the age at the end (a 내 차례 row carries its number). */
 	const rowOf = (entry: Entry, order = 0): string => {
 		const turn = turnFor(entry);
@@ -241,9 +220,9 @@ export function renderDashboardMain(
 		const modelText = model === "" ? "" : `${model.split("/")[0]}${effort ? ` · ${effort}` : ""}`;
 		const slow = task?.typical !== undefined && (task.elapsedMs ?? 0) > task.typical.p90Ms;
 		const isNext = next !== undefined && next.kind === entry.kind && next.id === entry.id;
-		// Rows the search or the 방치 filter leaves out are dimmed, and so is a 방치 row while the filter is off.
+		// Rows the search leaves out are dimmed.
 		const classes = `card trow is-${turn.group}${isSel(entry.id) ? " is-selected" : ""}${isNext ? " is-next" : ""}${
-			hitOf(entry) && (staleOn || !isStale(entry, clock)) ? "" : " is-dim"
+			hitOf(entry) ? "" : " is-dim"
 		}`;
 		return `<a class="${classes}" data-state="${esc(stateKeyOf(entry))}" ${linkOf(entry)} data-row="${esc(entry.id)}"${
 			order > 0 ? ` data-order="${order}"` : ""
@@ -274,16 +253,11 @@ export function renderDashboardMain(
 		const line = turnFor(next).line;
 		const title = line.length > 24 ? `${cutCodePointSafe(line, 23)}…` : line;
 		const where = [next.machine, next.task?.branch || next.taskId].filter((part) => part).join(" · ");
-		const reply = next.card?.replyUrl;
 		return `<div class="next-line"><a class="next-up" ${linkOf(next)}><span class="next-label">다음</span><span class="next-title">${esc(
 			title,
-		)}</span><span class="next-why">${esc([turnFor(next).reason, next.task?.overlap ?? []].flat().join(" · "))}${
+		)}</span><span class="next-why">${esc(turnFor(next).reason)}${
 			where === "" ? "" : ` · ${esc(where)}`
-		}</span><span class="next-wait"><b>${amount}</b>${unit}</span></a>${
-			reply
-				? `<a class="next-reply" href="${esc(reply)}" target="_blank" rel="noopener noreferrer">herdr에서 답하기 ↗</a>`
-				: ""
-		}</div>`;
+		}</span><span class="next-wait"><b>${amount}</b>${unit}</span></a></div>`;
 	};
 
 	const banners: string[] = [];
@@ -297,11 +271,6 @@ export function renderDashboardMain(
 			`<div class="notice is-danger">${badge("데몬 꺼짐", "is-danger")}<span>데몬이 응답하지 않아요. 아래 내용은 DB에 남은 마지막 상태예요.</span><span class="notice-next">다음 행동: <code>systemctl --user status jabbu</code>으로 데몬 상태를 확인하고 필요하면 다시 켜세요.</span></div>`,
 		);
 	}
-	if (board !== undefined && !board.ok) {
-		banners.push(
-			`<div class="notice is-danger">${badge("에이전트 보드 연결 안 됨", "is-danger")}<span>herdr-web-ui에 다시 연결하는 중이에요 (${esc(board.error)}). TASK는 마지막으로 읽은 워커 상태로 보여요.</span><span class="notice-next">다음 행동: herdr-web-ui 서비스(${esc(board.origin ? board.origin.replace(/^https?:\/\//, "").replace(/\/+$/, "") : "127.0.0.1:7317")})와 연결 상태를 확인하거나 자동 재연결을 잠시 기다려 주세요.</span></div>`,
-		);
-	}
 	if (!s.tasks.ok) banners.push(failed(s.tasks.error));
 	if (asked !== view) {
 		banners.push(
@@ -312,19 +281,8 @@ export function renderDashboardMain(
 		q !== ""
 			? `<button type="button" class="button is-ghost is-sm" data-clear-search>검색 '${esc(ui.q)}' 지우기 (Esc)</button>`
 			: "";
-	const staleOffBtn = '<button type="button" class="button is-ghost is-sm" data-stale-off>방치 필터 끄기</button>';
-	/** The 방치 chip and, while the filter is on, the button that turns it off; no chip with nothing 방치 and the filter off. */
-	const staleHead =
-		staleCount === 0 && !staleOn
-			? ""
-			: `<button type="button" class="chip" data-stale aria-pressed="${staleOn}">방치 <b>${staleCount}</b></button>${
-					staleOn ? staleOffBtn : ""
-				}`;
-	const nothing = staleOn
-		? `<div class="empty-box" role="status"><p class="note">${
-				q !== "" ? "검색어와 방치 필터를 모두 만족하는 항목이 없어요" : "방치된 패널이 없어요"
-			}</p><p class="note-sub">다음 행동: 방치 필터를 끄면 모든 항목이 다시 보여요.</p>${staleOffBtn}</div>`
-		: q !== ""
+	const nothing =
+		q !== ""
 			? `<div class="empty-box" role="status"><p class="note">'${esc(ui.q)}'에 일치하는 항목이 없어요.</p><p class="note-sub">다음 행동: 검색어를 지우거나(Esc) 다른 제목·TASK ID·머신 이름으로 다시 검색해 보세요.</p><button type="button" class="button is-ghost is-sm" data-clear-search>검색어 지우기 (Esc)</button></div>`
 			: "";
 	const head = (title: string, count: number | string | undefined, extra = ""): string =>
@@ -332,14 +290,14 @@ export function renderDashboardMain(
 			count === undefined ? "" : `<span class="count-chip">${esc(count)}</span>`
 		}${extra}${clearBtn}</div>`;
 
-	/** The four group counts, the same line on the inbox and the list. */
+	/** The group counts of the inbox. */
 	const groupSum = `<p class="badges group-sum">${GROUPS.map(
 		([id, label]) =>
 			`<a class="chip" href="#col-${id}">${esc(label)} <b>${entries.filter((entry) => groupOf(entry) === id).length}</b></a>`,
 	).join("")}</p>`;
 	const inboxView = (): string => {
-		const machines = `${live === undefined ? "" : renderInboxMachines(live.machines, openTaskHosts, badge)}${s.peerHealth?.ok ? renderInboxBots(s.peerHealth.items) : ""}`;
-		const idleInbox = entries.length === 0 && q === "" && !staleOn;
+		const machines = s.peerHealth?.ok ? renderInboxBots(s.peerHealth.items) : "";
+		const idleInbox = entries.length === 0 && q === "";
 		const columns = GROUPS.map(([id, label, keep]) => {
 			const cards = entries.filter((entry) => groupOf(entry) === id).sort(byDefault);
 			// Numbers go to the 내 차례 rows the search leaves lit, 1…9 without gaps.
@@ -347,8 +305,7 @@ export function renderDashboardMain(
 			const drawn = cards.map((entry) => rowOf(entry, id === "mine" && hitOf(entry) && order < 9 ? ++order : 0));
 			const rest = keep === 0 ? [] : drawn.splice(keep);
 			// `id` keeps the fold open across redraws; filtering opens folds with a lit row.
-			const openMore =
-				(q !== "" || staleOn) && cards.slice(keep).some((e) => hitOf(e) && (staleOn || !isStale(e, clock)));
+			const openMore = q !== "" && cards.slice(keep).some(hitOf);
 			const more =
 				rest.length === 0
 					? ""
@@ -377,8 +334,6 @@ export function renderDashboardMain(
 				label,
 			)}</span><span class="count-chip">${cards.length}</span></h2>${unreadLine}${body}${recent}</section>`;
 		}).join("");
-		// Without a live board, the `herdr agent list` of every host stays visible under the inbox.
-		const agents = live !== undefined ? "" : renderHerdrAgentsBlock(s.herdr, head, badge, state);
 		// The head's 확인 필요 is the 내 차례 rows, the same number as the tab title.
 		const closedInfo = closed.map((t) => ({
 			taskId: t.taskId,
@@ -389,13 +344,12 @@ export function renderDashboardMain(
 		const pulse = !idleInbox
 			? ""
 			: renderInboxPulse(s, closedInfo, badge, ago, at, (scope) => alertText(scope).title, dur);
-		const showExtra = q === "" && !staleOn;
-		const activeBlock =
-			!idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge, live !== undefined) : "";
+		const showExtra = q === "";
+		const activeBlock = !idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge) : "";
 		const quotaBlock = showExtra ? p0.renderQuotaSection(s.usageLimits, clock) : "";
 		const rail = showExtra ? p0.renderLiveRail(s, ago) : "";
-		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}${openboardNav.toolbar}`)}${banners.join("")}${nextLine()}`;
-		const bodyInner = `${hits === 0 ? nothing : ""}${idleInbox ? pulse : groupSum}${activeBlock}<div class="groups${idleInbox ? " is-idle-inbox" : ""}${ui.obLayout === "kanban" ? " is-kanban" : ""}">${columns}</div>${quotaBlock}${agents}`;
+		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${machines}${openboardNav.toolbar}`)}${banners.join("")}${nextLine()}`;
+		const bodyInner = `${hits === 0 ? nothing : ""}${idleInbox ? pulse : groupSum}${activeBlock}<div class="groups${idleInbox ? " is-idle-inbox" : ""}${ui.obLayout === "kanban" ? " is-kanban" : ""}">${columns}</div>${quotaBlock}`;
 		return `${top}${rail === "" ? bodyInner : `<div class="dash-home has-rail"><div class="dash-main">${bodyInner}</div>${rail}</div>`}`;
 	};
 
@@ -947,38 +901,15 @@ export function renderDashboardMain(
 		const peerMonitors = s.monitors.ok ? s.monitors.items.filter((monitor) => monitor.install !== undefined).length : 0;
 		const monitorCount = d.ok ? d.monitors.count : s.monitors.ok ? s.monitors.items.length - peerMonitors : 0;
 		const troubled = s.monitors.ok ? s.monitors.items.filter(isMonitorTroubled).length : 0;
-		const herdr = s.herdr;
-		const hosts = herdr.ok ? herdr.hosts.filter((host) => host.ok || host.error !== "herdr is not configured") : [];
-		const sysMach = live === undefined ? undefined : renderSystemMachines(live.machines, openTaskHosts, badge);
-		const machines =
-			sysMach !== undefined
-				? sysMach.html
-				: board !== undefined
-					? badge("보드 연결 안 됨", "is-danger")
-					: !herdr.ok
-						? badge("읽기 실패", "is-danger")
-						: hosts.length === 0
-							? "herdr 설정 없음"
-							: hosts
-									.map((host) =>
-										badge(
-											host.ok ? `${host.host} · 에이전트 ${host.agents.length}` : `${host.host} · 연결 실패`,
-											host.ok ? "" : "is-danger",
-										),
-									)
-									.join(" ");
-		const herdrDown =
-			(board !== undefined && !board.ok) || sysMach?.busyDown === true || !herdr.ok || hosts.some((host) => !host.ok);
 		pushCard(
 			"monitors",
-			"모니터·herdr 머신",
-			herdrDown || troubled > 0 || !s.monitors.ok ? "warn" : "ok",
+			"모니터",
+			troubled > 0 || !s.monitors.ok ? "warn" : "ok",
 			facts([
 				[
 					"모니터",
 					`${monitorCount}개${peerMonitors > 0 ? `(+다른 봇 ${peerMonitors})` : ""}${troubled > 0 ? ` · 인시던트 ${troubled}` : ""} <a class="sys-link" href="?view=monitors" data-view="monitors">상세 보기 →</a>`,
 				],
-				["herdr 머신", machines],
 			]),
 		);
 
@@ -1012,7 +943,6 @@ export function renderDashboardMain(
 		if (d.drain || d.heartbeat?.draining) chips.push(badge("drain", "is-warning"));
 		if (d.hostSessions !== undefined) chips.push(sessionChip(d.hostSessions));
 	}
-	if (board !== undefined && !board.ok) chips.push(badge("보드 끊김", "is-danger"));
 	chips.push(badge(`갱신 ${s.generatedAt.slice(11, 19)}`, ""));
 
 	const count = <T>(section: { ok: true; items: T[] } | { ok: false; error: string }): number =>
@@ -1086,7 +1016,7 @@ export function renderDashboardMain(
 			.join("");
 
 	const moreWarn = ["lanes", "monitors", "alerts", "system"].some((id) => !hideNav(id) && NAV[id]?.[1]);
-	const statusPop = renderStatusPop(d, board !== undefined && !board.ok, chips.join(""));
+	const statusPop = renderStatusPop(d, chips.join(""));
 	// The test chip: hidden with nothing running or queued; the queue opens on click.
 	const heavy = s.heavyRun;
 	const heavyChip =

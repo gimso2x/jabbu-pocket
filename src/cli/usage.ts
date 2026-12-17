@@ -28,9 +28,8 @@ export const DAEMON_USAGE = `  daemon                         run the bot (singl
 export const STATUS_USAGE = `  status [--json]                ledger counts, origins, omp version
 `;
 
-export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then herdr --version and the herdr omp
-                                 integration (herdr on), and ssh reach plus the herdr omp integration per dispatchHosts entry (integration
-                                 and host lines are warnings and do not change the exit code)
+export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then ssh reach and the ssh-omp
+                                 runtime per dispatchHosts entry (host lines are warnings and do not change the exit code)
 `;
 
 export const GC_USAGE = `  gc [--dry-run]                 delete previous-epoch session dirs, idle thread origins and deleted-monitor origins older than sessionRetentionDays (default 30)
@@ -60,7 +59,7 @@ export const GATES_USAGE = `  gates [--json] [--strict] [--ko]
                                  be combined with --json (JSON output has no Korean last line).
                                  gates: backup_age, offsite_age (only with config offsite), sweep_stalled,
                                  discord_disconnected (only with config channels.discord), frozen,
-                                 herdr_unreachable (only with a herdr-health stamp), omp_runtime (only with agent omp),
+                                 omp_runtime (only with agent omp),
                                  disk_low, host_pressure, inbound_starved, origin_silent, deliveries_overdue,
                                  deliveries_ambiguous_stuck, lanes_stuck, monitors_failed, monitors_stalled, turns_failing, ledger_unreadable,
                                  inbound_identity_conflicts (report only, never open), drain_orphaned,
@@ -231,7 +230,7 @@ export const TASKS_USAGE = `  tasks list [--json]            [TASK] registry
 export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a lane's or conversation's omp session read-only: user text, assistant
                                  text and tool calls, one line each (last N, default 10, then new entries); the file is the
                                  one the daemon's running child has open, else the one the next child would resume; Ctrl-C stops
-  lanes watch <T-YYYYMMDD-NN>    the same for a local herdr TASK worker: the newest omp session of its worktree
+  lanes watch <T-YYYYMMDD-NN>    the same for a local TASK worker: the newest omp session of its worktree
   lanes agents <lane|origin>     the sub-agents the lane's session has now: its transcript folder beside the session
                                  file (name, last write, size), newest first; read-only, the daemon need not be running
   lanes attach <lane> [--wait] [--keep-paused]
@@ -257,10 +256,7 @@ export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
                                  /api/thread/conversation?origin=<key>, a lane's or [TASK]'s change at /api/diff?lane=<name>|task=<id>, what its running turn
                                  is writing at /api/thread/live?origin=<key> (stream: /api/thread/live/events) (also
                                  under a prefix like /task/); --port/--bind override config
-                                 dashboard {port, bind?, herdrWebUrl?, allowedHosts?, opsStatus?, usageLimits?, peerHomes?}; no port in either → exit 2. With config
-                                 herdrBoard it also shows the herdr agent board (api/board, api/board/events,
-                                 ?card=<key> detail with the pane's conversation, plan and, for a local omp worker, its last turn's waterfall at
-                                 /api/pane/trace?card=<key>)
+                                 dashboard {port, bind?, allowedHosts?, opsStatus?, usageLimits?, peerHomes?}; no port in either → exit 2
 `;
 
 export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]

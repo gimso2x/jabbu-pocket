@@ -160,24 +160,11 @@ export async function editThreadCard(
 	}
 }
 
-/** The board link closes a notice on its own lines; no link, no footer. */
-const boardFooter = (link: string | undefined): string[] => (link === undefined ? [] : ["", "작업 보드", link]);
-
-/** The grey line: the button's note on a card with a button, then the board link; nothing when neither applies. */
-function cardNote(link: string | undefined, buttonNote?: string): string | undefined {
-	const parts = [
-		...(buttonNote === undefined ? [] : [buttonNote]),
-		...(link === undefined ? [] : [`작업 보드: ${link}`]),
-	];
-	return parts.length === 0 ? undefined : parts.join(" · ");
-}
-
 const workerLines = (row: TaskRow, line = workerLine(row)): string[] => (line === undefined ? [] : [line]);
 
 export function buildAcceptedCard(
 	row: TaskRow,
 	spec: { goal: string; assumptions?: string | undefined },
-	link: string | undefined,
 	base?: BaseInfo,
 ): TaskCard {
 	const goal = `[목표] ${spec.goal}`;
@@ -186,7 +173,6 @@ export function buildAcceptedCard(
 	const baseText = base === undefined ? [] : [baseLine(base)];
 	const text = [
 		`\`${row.host ?? hostname()}\`에서 \`${row.agent}\`(${row.title})가 맡았습니다. 결정이 필요하거나 끝나면 이 스레드로 알려 드립니다.`,
-		...(link === undefined ? [] : [`진행 보기: ${link}`]),
 		"",
 		goal,
 		assumptions,
@@ -194,7 +180,7 @@ export function buildAcceptedCard(
 		...baseText,
 		...worker,
 	].join("\n");
-	const note = cardNote(link, TASK_STOP_NOTE);
+	const note = TASK_STOP_NOTE;
 	return {
 		text,
 		title: `🚀 접수 · ${row.title}`,
@@ -206,7 +192,7 @@ export function buildAcceptedCard(
 			{ label: "수락기준", value: `${row.acceptance.length}개` },
 		],
 		buttons: [taskStopButton(row)],
-		...(note === undefined ? {} : { note }),
+		note,
 	};
 }
 
@@ -319,10 +305,7 @@ export function buildReachedCard(
 	row: TaskRow,
 	judgement: TaskJudgement,
 	ownerUserId: string,
-	link?: string,
 	autoLand?: ReachedAutoLandNote,
-	/** The dashboard's diff view of the task (`diffViewLink`); absent = no line. */
-	diffLink?: string,
 	/** The repository lands through a PR (`lanes.land` pr): the card does not promise an ff merge and a push. */
 	prMode = false,
 ): TaskCard {
@@ -347,7 +330,6 @@ export function buildReachedCard(
 		judgement.checks.length === 0
 			? []
 			: [`✅ check ${passed}/${judgement.checks.length} 통과 — 봇이 워크트리에서 직접 다시 실행했습니다.`];
-	const changeLink = diffLink === undefined ? [] : [`변경 보기: ${diffLink}`];
 	const text = [
 		...lead,
 		`🔍 Outcome 도달 · ${row.title} — 수락기준 ${judgement.acChecked}/${row.acceptance.length}에 체크와 증거가 있습니다. 머지할지 정해 주세요. (${ownerTag(row)})${mention}`,
@@ -356,15 +338,13 @@ export function buildReachedCard(
 		...skipped,
 		...integrity,
 		...checks,
-		...changeLink,
 		...(warnings.length === 0 ? [] : ["", ...warnings]),
 		"",
 		`*질문*: 브랜치 \`${row.branch}\`를 main에 머지할까요?`,
 		`*답하는 법*: 이 스레드에 "머지해"라고 답하면 봇이 ${prMode ? "PR을 열고 CI가 초록이면 squash 머지·워크트리 정리" : "close→merge→push·워크트리 정리"}까지 하고, 서비스 반영(재시작)은 머지에 포함되지 않습니다. 고칠 점이 있으면 그 내용을 적어 주세요.`,
 		evidenceLine(row),
-		...boardFooter(link),
 	].join("\n");
-	const note = cardNote(link, `${prMode ? PR_MERGE_NOTE : MERGE_NOTE} · ${CANCEL_NOTE}`);
+	const note = `${prMode ? PR_MERGE_NOTE : MERGE_NOTE} · ${CANCEL_NOTE}`;
 	return {
 		text,
 		title: `🔍 머지 대기 · ${row.title}`,
@@ -373,7 +353,6 @@ export function buildReachedCard(
 			...summary,
 			...skipped,
 			...integrity,
-			...changeLink,
 			...(warnings.length === 0 ? [] : ["", ...warnings]),
 			"",
 			`${quiet ? "" : `${mentionToken(ownerUserId)} `}머지할지 정해 주세요. 고칠 점이 있으면 이 스레드에 적어 주세요.`,
@@ -387,7 +366,7 @@ export function buildReachedCard(
 			workerField(row),
 		],
 		buttons: [mergeButton(row, prMode), cancelButton(row, { kind: prMode ? "pr" : "merge" })],
-		...(note === undefined ? {} : { note }),
+		note,
 	};
 }
 
@@ -442,16 +421,14 @@ export function buildAutoLandCard(
 	row: TaskRow,
 	judgement: TaskJudgement,
 	outcome: AutoLandCardOutcome,
-	link?: string,
 	gate?: TaskGate | null,
 ): TaskCard {
 	const summary = [...gateReceiptLines(gate ?? null), ...summaryLines(row, judgement), ...workerLines(row)];
 	const passed = judgement.checks.filter((check) => check.ok).length;
 	const lead = `Outcome 도달 · 수락기준 ${judgement.acChecked}/${row.acceptance.length} · 재실행 검사 ${passed}/${judgement.checks.length} 통과 — ${taskLandNote(outcome)}`;
 	const title = `${AUTO_LAND_TITLES[outcome.state]} · ${row.title}`;
-	const note = cardNote(link);
 	return {
-		text: [`${title} (${ownerTag(row)})`, lead, "", ...summary, "", evidenceLine(row), ...boardFooter(link)].join("\n"),
+		text: [`${title} (${ownerTag(row)})`, lead, "", ...summary, "", evidenceLine(row)].join("\n"),
 		title,
 		body: [lead, "", ...summary].join("\n"),
 		fields: [
@@ -460,7 +437,6 @@ export function buildAutoLandCard(
 			branchField(row),
 			workerField(row),
 		],
-		...(note === undefined ? {} : { note }),
 	};
 }
 
@@ -485,7 +461,6 @@ export function buildBlockedCard(
 	row: TaskRow,
 	judgement: TaskJudgement,
 	ownerUserId: string,
-	link?: string,
 	retried = false,
 ): TaskCard {
 	const { question, recommend, impact } = judgement.decision;
@@ -498,7 +473,7 @@ export function buildBlockedCard(
 	const step = judgement.current === "" ? "-" : judgement.current;
 	const howTo = "*답하는 법*: 이 스레드에 결정을 적어 주시면 그 답을 담당 에이전트에 넘겨 재개합니다.";
 	// `추천대로` only means something when the agent wrote a recommendation; `취소` is always offered.
-	const note = cardNote(link, recommend === "" ? CANCEL_NOTE : `${RECOMMEND_NOTE} · ${CANCEL_NOTE}`);
+	const note = recommend === "" ? CANCEL_NOTE : `${RECOMMEND_NOTE} · ${CANCEL_NOTE}`;
 	return {
 		text: [
 			`🚧 멈춤 · ${row.title} — 결정이 필요합니다. (${ownerTag(row)}) ${mentionToken(ownerUserId)}`,
@@ -506,7 +481,6 @@ export function buildBlockedCard(
 			...decision,
 			`*지금 단계*: ${step}`,
 			howTo,
-			...boardFooter(link),
 		].join("\n"),
 		title: `🚧 막힘 · ${row.title}`,
 		body: [...decision, "", `${mentionToken(ownerUserId)} ${howTo}`].join("\n"),
@@ -515,7 +489,7 @@ export function buildBlockedCard(
 			...(recommend === "" ? [] : [recommendButton(row, recommend)]),
 			cancelButton(row, { kind: "blocked", recommend }),
 		],
-		...(note === undefined ? {} : { note }),
+		note,
 	};
 }
 
@@ -529,146 +503,68 @@ export const formatSpecChangedNotice = (row: TaskRow): string =>
 	`⚠️ ${row.taskId} spec.md 수락기준이 등록 스냅샷과 다릅니다(개수·ID·문구). 고쳐질 때까지 Outcome에 도달하지 않습니다.`;
 
 /** `askedOwner`: the worker stopped on a question in prose, so the owner (this user id) is mentioned with it. */
-export const formatStaleNotice = (
-	row: TaskRow,
-	minutes: number,
-	link?: string,
-	askedOwner?: string,
-	noEvidence?: boolean,
-): string =>
+export const formatStaleNotice = (row: TaskRow, minutes: number, askedOwner?: string, noEvidence?: boolean): string =>
 	[
 		`⏰ ${row.title}: PROGRESS.md가 ${minutes}분 넘게 갱신되지 않았습니다. (${ownerTag(row)})${askedOwner === undefined ? "" : ` 워커가 질문하고 기다립니다. ${mentionToken(askedOwner)}`}`,
 		...(noEvidence ? [NO_EVIDENCE_LINE] : []),
-		...boardFooter(link),
 	].join("\n");
 
 /** The line a notice carries when the latest `updated` rewrite moved nothing else. */
 export const NO_EVIDENCE_LINE = "PROGRESS.md 시각만 바뀌고 내용·커밋·파일 변화가 없습니다.";
 
-/** The worker is herdr-working but PROGRESS.md has not moved for `minutes`: told once, with the screen tail. */
+/** The worker is working but PROGRESS.md has not moved for `minutes`: told once, with the screen tail. */
 export const formatWorkingSilentNotice = (
 	row: TaskRow,
 	minutes: number,
 	screen: { ok: boolean; output?: string; error?: string },
-	link?: string,
 	noEvidence?: boolean,
 ): string =>
 	[
-		`⏳ ${row.title}: 워커는 작업 중(herdr working)인데 PROGRESS.md가 ${minutes}분째 그대로입니다 — 긴 실행이거나 같은 일을 되풀이하고 있을 수 있습니다. (${ownerTag(row)})`,
+		`⏳ ${row.title}: 워커는 작업 중인데 PROGRESS.md가 ${minutes}분째 그대로입니다 — 긴 실행이거나 같은 일을 되풀이하고 있을 수 있습니다. (${ownerTag(row)})`,
 		...(noEvidence ? [NO_EVIDENCE_LINE] : []),
 		...(screen.ok
 			? ["*화면 끝부분*:", "```", ...cardTailLines(screen.output ?? ""), "```"]
 			: [`*화면*: 읽지 못함 (${redactThenClip(screen.error ?? "unknown", 120)})`]),
-		...boardFooter(link),
 	].join("\n");
 
-/** The task's herdr agent vanished (dori `[LOST]`): the owner hears it once per progress base, with the resume call. */
-export function buildLostCard(row: TaskRow, ownerUserId: string, link?: string): TaskCard {
-	const rt = row.runtime === "headless" ? "데몬 Mailbox" : row.runtime === "ssh-omp" ? "원격 ssh-omp" : "herdr";
+/** The task's worker agent vanished (dori `[LOST]`): the owner hears it once per progress base, with the resume call. */
+export function buildLostCard(row: TaskRow, ownerUserId: string): TaskCard {
+	const rt = row.runtime === "headless" ? "데몬 Mailbox" : "원격 ssh-omp";
 	const missing = `${rt}에 \`${row.agent}\` 에이전트가 없습니다.`;
 	const resume = `*재개*: \`jabbu_dispatch {mode:"worker", taskSpec:{id:"${row.taskId}"}}\` — 같은 워크트리에서 에이전트를 다시 띄웁니다.`;
-	const note = cardNote(link);
 	return {
-		text: [
-			`👻 에이전트 없음 · ${row.title} — ${missing} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`,
-			resume,
-			...boardFooter(link),
-		].join("\n"),
+		text: [`👻 에이전트 없음 · ${row.title} — ${missing} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`, resume].join(
+			"\n",
+		),
 		title: `👻 에이전트 없음 · ${row.title}`,
 		body: [`${missing} ${mentionToken(ownerUserId)}`, resume].join("\n"),
 		fields: [branchField(row), workerField(row)],
-		...(note === undefined ? {} : { note }),
 	};
 }
 
-/** Screen lines a wait notice carries (the last non-empty ones), and the length each is cut to. */
+/** Screen lines a notice carries (the last non-empty ones), and the length each is cut to. */
 const WAIT_SCREEN_LINES = 12;
 const WAIT_SCREEN_LINE_MAX = 200;
 /** A cut inside a surrogate pair leaves its high half last; drop just that half (everything else keeps the raw cut). */
 const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
 
-/**
- * A provider refusal on the screen tail: rate or usage limit, 429, quota, overload. Phrased as errors, so a bare
- * `429` or the word `overloaded` in the work on screen does not count. Gaps are `\s+` because a narrow pane wraps the
- * error line (omp at 80 columns breaks `… will reset at` / `2026-11-09 18:00:46]` over two lines).
- */
-const PROVIDER_LIMIT_PATTERN =
-	/\b429\b[\s\S]{0,40}(?:error|limit|too\s+many)|rate.?limit(?:ed|_error|\s+exceeded|\s+reached)|usage\s+limit|too\s+many\s+requests|quota\s+exceeded|exceeded\s+(?:your\s+)?(?:current\s+)?quota|overloaded_error|is\s+overloaded/i;
-/** The reset time a usage-limit message names (`… will reset at 2026-11-09 18:00:46`). */
-const LIMIT_RESET_PATTERN = /reset\s+at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)/i;
-
-/**
- * The task's herdr agent waits on a question or an approval, or stopped on an error (herdr `blocked`): herdr refuses
- * new prompts to it (`agent_blocked`), so only the owner answering in the herdr pane unblocks it. Carries the screen
- * tail (masked, fences neutralized) so the owner sees what it waits on. A tail that shows a provider limit says so:
- * omp has used up its retries and fallbacks there, and the worker stays stopped until someone types in its pane.
- */
-export function buildAgentWaitingCard(
-	row: TaskRow,
-	screen: { ok: boolean; output?: string; error?: string },
-	ownerUserId: string,
-	link?: string,
-): TaskCard {
-	const lines = cardTailLines(screen.output ?? "");
-	const tail = lines.join("\n");
-	const limited = screen.ok && PROVIDER_LIMIT_PATTERN.test(tail);
-	const resetAt = limited ? LIMIT_RESET_PATTERN.exec(tail)?.[1] : undefined;
-	const waiting = limited
-		? `herdr 에이전트 \`${row.agent}\`가 공급자 한도(요청 제한·사용량)로 멈췄습니다. 재시도와 폴백을 다 써서 저절로 이어지지 않습니다.`
-		: `herdr 에이전트 \`${row.agent}\`가 입력을 기다리거나 오류로 멈췄습니다.`;
-	const howTo = limited
-		? `*이어가는 법*: ${resetAt === undefined ? "한도가 풀린 뒤" : `한도가 풀리는 ${resetAt} 뒤`} 작업 보드의 herdr 화면에 \`이어서\`라고 입력합니다. 멈춘 동안은 herdr가 새 프롬프트를 거부합니다(agent_blocked).`
-		: "*답하는 법*: 작업 보드의 herdr 화면에서 직접 답합니다. 대기 중인 에이전트는 herdr가 새 프롬프트를 거부합니다(agent_blocked).";
-	const details = [
-		...(screen.ok
-			? ["*화면 끝부분*:", "```", ...lines, "```"]
-			: [`*화면*: 읽지 못함 (${redactThenClip(screen.error ?? "unknown", 120)})`]),
-		howTo,
-	];
-	const note = cardNote(link);
-	return {
-		text: [
-			`⚠️ 워커 대기 · ${row.title} — ${waiting} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`,
-			...details,
-			...boardFooter(link),
-		].join("\n"),
-		title: `⏸ 워커 대기 · ${row.title}`,
-		body: [`${waiting} ${mentionToken(ownerUserId)}`, ...details].join("\n"),
-		fields: [branchField(row), workerField(row)],
-		...(note === undefined ? {} : { note }),
-	};
-}
-
-/** agy's limit refusals: matched on the screen tail only, case-insensitive. */
-const AGY_LIMIT_PATTERN = /RESOURCE_EXHAUSTED|quota|rate limit/i;
-
-/** The screen tail line (as a card shows it) where an agy worker hit its limit; `undefined` when none does. */
-export function agyLimitLine(screen: string): string | undefined {
-	return cardTailLines(screen).find((line) => AGY_LIMIT_PATTERN.test(line));
-}
-
 /** The agy worker stopped on its (free, shared) limit: the task is blocked, unprompted until the owner resumes it. */
-export function buildAgyLimitCard(row: TaskRow, line: string, ownerUserId: string, link?: string): TaskCard {
-	const who = row.runtime === "herdr" ? `herdr 에이전트 \`${row.agent}\`` : `헤드리스 agy 워커 \`${row.agent}\``;
-	const stopped = `agy 한도: ${who}가 agy 사용 한도에 걸려 멈췄습니다. 이 작업을 blocked로 두고 독촉을 멈췄습니다.`;
+export function buildAgyLimitCard(row: TaskRow, line: string, ownerUserId: string): TaskCard {
+	const stopped = `agy 한도: 헤드리스 agy 워커 \`${row.agent}\`가 agy 사용 한도에 걸려 멈췄습니다. 이 작업을 blocked로 두고 독촉을 멈췄습니다.`;
 	const details = [
-		row.runtime === "herdr" ? "*화면*:" : "*턴 오류*:",
+		"*턴 오류*:",
 		"```",
 		line,
 		"```",
 		`*이어가는 법*: 한도가 풀린 뒤 \`jabbu_dispatch {taskSpec:{id:"${row.taskId}"}}\`로 재개합니다.`,
 	];
-	const note = cardNote(link);
 	return {
-		text: [
-			`⛔ agy 한도 · ${row.title} — ${stopped} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`,
-			...details,
-			...boardFooter(link),
-		].join("\n"),
+		text: [`⛔ agy 한도 · ${row.title} — ${stopped} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`, ...details].join(
+			"\n",
+		),
 		title: `⛔ agy 한도 · ${row.title}`,
 		body: [`${stopped} ${mentionToken(ownerUserId)}`, ...details].join("\n"),
 		fields: [branchField(row), workerField(row)],
-		...(note === undefined ? {} : { note }),
 	};
 }
 
@@ -686,24 +582,20 @@ function cardTailLines(text: string): string[] {
 }
 
 /**
- * The task's herdr agent ended its turn on a question in prose (herdr idle/done, no `ask` tool): the owner sees the
+ * The task's worker ended its turn on a question in prose (idle, no `ask` tool): the owner sees the
  * end of its last answer. The answer goes through the bot, which hands a thread reply to the idle agent.
  */
-export function buildAgentQuestionCard(row: TaskRow, question: string, ownerUserId: string, link?: string): TaskCard {
-	const asked = `herdr 에이전트 \`${row.agent}\`가 질문하고 멈췄습니다`;
+export function buildAgentQuestionCard(row: TaskRow, question: string, ownerUserId: string): TaskCard {
+	const asked = `워커 에이전트 \`${row.agent}\`가 질문하고 멈췄습니다`;
 	const howTo = "*답하는 법*: 이 스레드에 답을 적어 주시면 그 답을 담당 에이전트에 넘겨 재개합니다.";
 	const details = ["*마지막 답 끝부분*:", "```", ...cardTailLines(question), "```", howTo];
-	const note = cardNote(link);
 	return {
-		text: [
-			`❓ 워커 질문 · ${row.title} — ${asked} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`,
-			...details,
-			...boardFooter(link),
-		].join("\n"),
+		text: [`❓ 워커 질문 · ${row.title} — ${asked} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`, ...details].join(
+			"\n",
+		),
 		title: `❓ 워커 질문 · ${row.title}`,
 		body: [`${asked} ${mentionToken(ownerUserId)}`, ...details].join("\n"),
 		fields: [branchField(row), workerField(row)],
-		...(note === undefined ? {} : { note }),
 	};
 }
 
@@ -721,47 +613,37 @@ export function unmetLines(problems: readonly string[]): string[] {
 }
 
 /** The agent was nudged `NUDGE_MAX` times without reaching the outcome: the owner hears it once per resume. */
-export function buildNudgeLimitCard(
-	row: TaskRow,
-	problems: readonly string[],
-	ownerUserId: string,
-	link?: string,
-): TaskCard {
+export function buildNudgeLimitCard(row: TaskRow, problems: readonly string[], ownerUserId: string): TaskCard {
 	const unmet = `미충족 조건을 ${NUDGE_MAX}번 알렸지만 Outcome에 닿지 않았습니다.`;
 	const details = [
 		"*남은 조건*:",
 		...unmetLines(problems),
 		"*답하는 법*: 이 스레드에 지시를 적으면 담당 에이전트에 넘겨 재개하고, 알림 횟수를 다시 셉니다.",
 	];
-	const note = cardNote(link);
 	return {
-		text: [
-			`⚠️ nudge 상한 · ${row.title} — ${unmet} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`,
-			...details,
-			...boardFooter(link),
-		].join("\n"),
+		text: [`⚠️ nudge 상한 · ${row.title} — ${unmet} (${ownerTag(row)}) ${mentionToken(ownerUserId)}`, ...details].join(
+			"\n",
+		),
 		title: `🔁 nudge 상한 · ${row.title}`,
 		body: [`${unmet} ${mentionToken(ownerUserId)}`, ...details].join("\n"),
 		fields: [branchField(row), workerField(row)],
-		...(note === undefined ? {} : { note }),
 	};
 }
 
 /** A task left in review: the owner hears it again every 24 hours until it is closed or resumed. */
-export function buildReviewWaitingCard(row: TaskRow, hours: number, ownerUserId: string, link?: string): TaskCard {
+export function buildReviewWaitingCard(row: TaskRow, hours: number, ownerUserId: string): TaskCard {
 	const howTo = `*답하는 법*: "머지해"라고 답하거나 고칠 점을 적어 주세요. 그만두려면 \`tasks close ${row.taskId} --as cancelled\`.`;
-	const note = cardNote(link, `${MERGE_NOTE} · ${CANCEL_NOTE}`);
+	const note = `${MERGE_NOTE} · ${CANCEL_NOTE}`;
 	return {
 		text: [
 			`🔍 리뷰 대기 ${hours}시간 · ${row.title} — Outcome 도달 뒤 닫히지 않았습니다. (${ownerTag(row)}) ${mentionToken(ownerUserId)}`,
 			howTo,
-			...boardFooter(link),
 		].join("\n"),
 		title: `⏳ 리뷰 대기 · ${row.title}`,
 		body: [`Outcome 도달 뒤 닫히지 않았습니다. ${mentionToken(ownerUserId)}`, howTo].join("\n"),
 		fields: [{ label: "대기 시간", value: `${hours}시간` }, branchField(row)],
 		buttons: [mergeButton(row), cancelButton(row, { kind: "merge" })],
-		...(note === undefined ? {} : { note }),
+		note,
 	};
 }
 

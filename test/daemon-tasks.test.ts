@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonTaskLanding } from "../src/daemon/daemon-task-land";
-import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
+import { SWEEP_WORKER_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
+import { realProcessRunner } from "../src/dispatch/process-runner";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
@@ -17,6 +18,7 @@ import { git, makeRepo } from "./helpers/git-fixtures";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
+const GATED_HOST = "gated";
 
 /** A Discord transport that knows the task's server channel and its thread. */
 function threadTransport(): WaitingDiscordTransport {
@@ -37,14 +39,14 @@ interface Rig {
 	jumpWall(ms: number): void;
 	/** Resolves once `done()` holds, re-checked at every daemon log line and probe gate (bounded, no polling). */
 	until(done: () => boolean, timeoutMs?: number): Promise<void>;
-	/** How many gated herdr probes are waiting at the gate right now (cumulative). */
+	/** How many gated worker-status probes are waiting at the gate right now (cumulative). */
 	probeWaits: () => number;
 	/** Lets the next gated probe through (waits until one is waiting). */
 	releaseProbe(): Promise<void>;
-	/** Sets whether herdr agent-list probes block at the gate. */
+	/** Sets whether the ssh-omp worker-status probes block at the gate. */
 	setGate(on: boolean): void;
-	/** Seeds a task with real worktree and docs; complete docs run their `[check:]` job, incomplete docs never reach. */
-	seed(acceptance: string[], complete: boolean, runtime?: "herdr" | "headless"): TaskRow;
+	/** Seeds a task with real worktree and docs (an ssh-omp row sits on the `gated` host, whose ssh runs locally); complete docs run their `[check:]` job, incomplete docs never reach. */
+	seed(acceptance: string[], complete: boolean, runtime?: "ssh-omp" | "headless"): TaskRow;
 	/** Seeds a working task on a host that is not in `dispatchHosts` (removed after dispatch). */
 	seedRemovedHost(): TaskRow;
 	sweepDone(): number;
@@ -83,10 +85,15 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		let probeGate: PromiseWithResolvers<void> | null = null;
 		let probeWaits = 0;
 		let probeReleases = 0;
-		let probeAgent = "";
 		const daemon = testDaemon({
-			herdrRun: async (cmd) => {
-				if (cmd.includes("agent") && cmd.includes("list")) {
+			// The `gated` host is this machine: its ssh commands run locally, except the ssh-omp worker-status probe,
+			// which is the sweep's async seam (held at the gate while `gateProbes` is on).
+			hostRun: async (cmd, opts) => {
+				const remote = cmd
+					.slice(cmd.indexOf("--") + 2)
+					.slice(1)
+					.join(" ");
+				if (remote.includes("HAS_SESS")) {
 					if (gateProbes) {
 						probeWaits += 1;
 						const gate = Promise.withResolvers<void>();
@@ -94,15 +101,11 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 						poke();
 						await gate.promise;
 					}
-					return {
-						code: 0,
-						stdout: JSON.stringify({ result: { agents: [{ name: probeAgent, agent_status: "working" }] } }),
-						timedOut: false,
-					};
+					return { code: 0, stdout: "working\nyes\n", timedOut: false };
 				}
-				return { code: 0, stdout: "", timedOut: false };
+				return realProcessRunner(["bash", "-c", remote], opts);
 			},
-			config: { ...home.config, herdr: { bin: "herdr" } },
+			config: { ...home.config, dispatchHosts: { [GATED_HOST]: { ssh: GATED_HOST } } },
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({
@@ -166,14 +169,14 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 			setGate: (on) => {
 				gateProbes = on;
 			},
-			seed(acceptance, complete, runtime = "herdr") {
+			seed(acceptance, complete, runtime = "ssh-omp") {
 				const tasks = daemon.store.tasks;
 				const registered = tasks.register({
 					title: "스윕 테스트",
 					risk: "L2",
 					originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
 					threadRef: `${CHANNEL}:${THREAD}`,
-					host: null,
+					host: runtime === "headless" ? null : GATED_HOST,
 					repo,
 					acceptance: acceptanceItems(acceptance),
 					runtime,
@@ -182,7 +185,6 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 				worktrees.push(worktree);
 				git(repo, "worktree", "add", "-q", "-b", branch, worktree, "main");
 				tasks.setBaseSha(taskId, git(worktree, "rev-parse", "HEAD"));
-				probeAgent = registered.agent;
 				const docs = docsDirOf(registered);
 				mkdirSync(docs, { recursive: true });
 				const meta = {
@@ -235,7 +237,7 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 
 	test("F2: a sweep that keeps being woken stops re-passing after 2 immediate re-passes", async () => {
 		const rig = await boot(0);
-		// G: incomplete docs, so every pass blocks on its herdr agent-status probe while the gate holds.
+		// G: incomplete docs, so every pass blocks on its ssh-omp worker-status probe while the gate holds.
 		rig.seed(["하나"], false);
 		// Each job's check runs until the test writes its release file, so the jobs finish one at a time on cue.
 		const releases = join(home.dir, "check-releases");
@@ -272,7 +274,7 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 
 	test("F3: a no-op cadence tick while a sweep runs does not eat the next cadence", async () => {
 		const rig = await boot(60_000);
-		// G: incomplete docs, so every sweep blocks on its herdr agent-status probe while the gate holds.
+		// G: incomplete docs, so every sweep blocks on its ssh-omp worker-status probe while the gate holds.
 		rig.seed(["하나"], false);
 		// Sweep 1 stamps the cadence at T0 (gate off, completes at once).
 		await rig.daemon.sweepTasks();
@@ -336,11 +338,11 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 
 /** `closeTaskAgent` with a removed dispatch host: the guard, not the throw. */
 describe("closeTaskAgent", () => {
-	const row = (host: string | null, runtime: TaskRow["runtime"] = "herdr") =>
+	const row = (host: string | null, runtime: TaskRow["runtime"] = "ssh-omp") =>
 		({ taskId: "T-1", host, agent: "t-1", runtime, status: "done" }) as unknown as TaskRow;
 	const landing = (config: Record<string, unknown>, run?: ProcessRunner) =>
 		new DaemonTaskLanding({
-			options: { config, ...(run === undefined ? {} : { herdrRun: run }) },
+			options: { config, ...(run === undefined ? {} : { hostRun: run }) },
 			log: { info: () => undefined, warn: () => undefined, error: () => undefined },
 		} as unknown as DaemonContext);
 
@@ -348,40 +350,40 @@ describe("closeTaskAgent", () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
+			return { code: 0, stdout: "inactive\n", timedOut: false };
 		};
-		const closed = await landing({ dispatchHosts: {}, herdr: {} }, run).closeTaskAgent(row("gone-host"));
+		const closed = await landing({ dispatchHosts: {} }, run).closeTaskAgent(row("gone-host"));
 		expect(closed).toBeUndefined();
-		expect(calls).toEqual([]); // no records commit, no herdr call: the guard runs first
+		expect(calls).toEqual([]); // no records commit, no close call: the guard runs first
 	});
 
 	test("a removed host is skipped for a headless row too: the records commit below the guard throws for it", async () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
+			return { code: 0, stdout: "inactive\n", timedOut: false };
 		};
-		const closed = await landing({ dispatchHosts: {}, herdr: {} }, run).closeTaskAgent(row("gone-host", "headless"));
+		const closed = await landing({ dispatchHosts: {} }, run).closeTaskAgent(row("gone-host", "headless"));
 		expect(closed).toBeUndefined();
 		expect(calls).toEqual([]); // no records commit, no close call: the guard runs first
 	});
 
-	test("a configured host still closes over ssh; a local row with herdr off is skipped", async () => {
+	test("a configured host still closes over ssh; a legacy herdr row is skipped", async () => {
 		const calls: string[][] = [];
 		const timeouts: Array<number | undefined> = [];
 		const run: ProcessRunner = async (cmd, opts) => {
 			calls.push(cmd);
 			timeouts.push(opts?.timeoutMs);
-			return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
+			return { code: 0, stdout: "inactive\n", timedOut: false };
 		};
 		const kept = await landing(
-			{ dispatchHosts: { box1: { ssh: "box1" } }, herdr: {}, workspaceDir: "/tmp" },
+			{ dispatchHosts: { box1: { ssh: "box1" } }, homeDir: "/tmp", workspaceDir: "/tmp" },
 			run,
 		).closeTaskAgent(row("box1"));
 		expect(kept).toBeUndefined();
 		expect(calls.some((cmd) => cmd.includes("box1"))).toBe(true);
-		expect(timeouts).toEqual([SWEEP_HERDR_TIMEOUT_MS]); // the close's agent list, not herdrRun's 120 s default
-		const local = await landing({ dispatchHosts: {}, herdr: undefined }, run).closeTaskAgent(row(null));
+		expect(timeouts).toEqual([SWEEP_WORKER_TIMEOUT_MS]); // the close's ssh call, not a 120 s default
+		const local = await landing({ dispatchHosts: {} }, run).closeTaskAgent(row(null, "herdr"));
 		expect(local).toBeUndefined();
 	});
 });

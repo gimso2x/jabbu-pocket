@@ -39,6 +39,32 @@ import { git, makeRepo } from "./helpers/git-fixtures";
 import { CHANNEL, commitFiles, initRepoOf, landElsewhere, passed, SLUG, THREAD } from "./helpers/task-pr-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
+/**
+ * What a fake ssh-omp worker host answers to the `bash -lc <script>` worker calls (status, prompt, close, ...) and the
+ * health check, by what the script does; they never reach a shell. `undefined`: not a worker call.
+ */
+function workerCall(
+	words: string[],
+	stdin: string | undefined,
+): { kind: string; stdin: string | undefined; result: RunProcessResult } | undefined {
+	if (words[0] !== "bash" || words[1] !== "-lc") return undefined;
+	const script = words[2] ?? "";
+	const reply = (kind: string, stdout: string) => ({ kind, stdin, result: { code: 0, stdout, timedOut: false } });
+	if (script.includes("PROFILE") && script.includes("--version")) {
+		const asked = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
+		return reply("health", `OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${asked}\nPROFILE skip\n`);
+	}
+	if (!script.includes("jabbu-w-")) return undefined;
+	if (script.includes("0000-start.txt")) return reply("start", "");
+	if (script.includes("QUEUED")) return reply("prompt", "QUEUED\n");
+	if (script.includes("reset-failed")) return reply("close", "inactive\n");
+	if (script.includes("SIGINT")) return reply("interrupt", "inactive\n");
+	if (script.includes("HAS_SESS")) return reply("status", "inactive\nyes\n\n");
+	if (script.includes("echo YES")) return reply("exists", "YES\n");
+	if (script.includes('printf "STATE')) return reply("read", "STATE inactive\nSESS-PATH \n");
+	throw new Error(`unclassified worker script: ${script}`);
+}
+
 describe("task-pr-land-remote", () => {
 	const tempDir = useTempDirs();
 
@@ -67,10 +93,10 @@ describe("task-pr-land-remote", () => {
 		readonly home: TestHome;
 		readonly transport = new WaitingDiscordTransport();
 		readonly fake: FakeGh;
-		/** Remote command lines the fake ssh ran (herdr's apart), with their answers. */
+		/** Remote command lines the fake ssh ran (the ssh-omp worker calls apart), with their answers. */
 		readonly remote: RemoteCall[] = [];
-		/** What herdr was asked over ssh. */
-		readonly herdr: { ssh: string[]; words: string[] }[] = [];
+		/** The ssh-omp worker calls: the ssh head and the text sent on stdin (the prompt of a `prompt`/`start`). */
+		readonly workers: { kind: string; ssh: string[]; stdin: string | undefined }[] = [];
 		/** `ssh:`, `git:` and `judge` in the order they happened. */
 		readonly events: string[] = [];
 		readonly addresses: [string, string][] = [];
@@ -84,7 +110,6 @@ describe("task-pr-land-remote", () => {
 		onCrash: ((point: PrLandCrashPoint) => void) | undefined;
 		daemon!: Daemon;
 		readonly clock = { now: () => this.#base + this.#offset };
-		readonly #agents = new Set<string>();
 		readonly #sessions = new FakeSessionStore();
 		readonly #base = Date.now();
 		readonly #path = process.env.PATH;
@@ -134,22 +159,16 @@ describe("task-pr-land-remote", () => {
 			return world;
 		}
 
-		/** The fake ssh: the remote words run in a local shell (as ssh's remote shell would); herdr answers like the harness's. */
-		#herdrRun(): ProcessRunner {
-			return async (cmd) => {
+		/** The fake ssh: the remote words run in a local shell (as ssh's remote shell would); the ssh-omp worker calls are answered by `workerCall`. */
+		#hostRun(): ProcessRunner {
+			return async (cmd, opts) => {
 				if (cmd[0] !== "ssh") return { code: 0, stdout: "{}", timedOut: false };
 				expect(cmd.slice(0, 7)).toEqual(SSH_HEAD);
 				const words = cmd.slice(7).map(unquote);
-				if (words[0] === "herdr") {
-					this.herdr.push({ ssh: cmd.slice(0, 7), words });
-					const agents = [...this.#agents].map((name) => ({
-						name,
-						agent_status: "idle",
-						workspace_id: `ws-${name}`,
-						tab_id: `tab-${name}`,
-					}));
-					const stdout = words.includes("list") ? JSON.stringify({ result: { agents } }) : "{}";
-					return { code: 0, stdout, timedOut: false };
+				const worker = workerCall(words, opts?.stdin);
+				if (worker !== undefined) {
+					this.workers.push({ kind: worker.kind, ssh: cmd.slice(0, 7), stdin: worker.stdin });
+					return worker.result;
 				}
 				const line = cmd.slice(7).join(" ");
 				if (words.at(-1) === "2>&1") words.pop();
@@ -179,7 +198,6 @@ describe("task-pr-land-remote", () => {
 			this.daemon = testDaemon({
 				config: {
 					...this.home.config,
-					herdr: { bin: "herdr" },
 					recordsRepo: this.records,
 					dispatchHosts: { [HOST]: { ssh: SSH_TARGET, workDir: this.root } },
 					lanes: { land: { [this.repo]: entry } },
@@ -188,7 +206,7 @@ describe("task-pr-land-remote", () => {
 				log: createLogger({ sink: () => {}, clock: this.clock, redact }),
 				clock: this.clock,
 				taskSweepMs: 0,
-				herdrRun: this.#herdrRun(),
+				hostRun: this.#hostRun(),
 				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: this.#sessions }),
 				taskLand: (row, deps) =>
 					landTask(row, {
@@ -240,6 +258,7 @@ describe("task-pr-land-remote", () => {
 				repo: this.hostRepo,
 				acceptance: acceptanceItems(options.acceptance ?? ["하나", "둘"]),
 				recordsRoot: this.records,
+				runtime: "ssh-omp",
 			});
 			const { worktree, branch, taskId } = registered;
 			git(this.hostRepo, "worktree", "add", "-q", "-b", branch, worktree, "main");
@@ -247,7 +266,6 @@ describe("task-pr-land-remote", () => {
 			if (options.commits === undefined) this.commit(worktree, ["a.txt"]);
 			else options.commits(worktree);
 			mkdirSync(docsDirOf(registered), { recursive: true });
-			this.#agents.add(registered.agent);
 			if ((options.status ?? "review") === "review") tasks.transition(taskId, "review", "bot");
 			return { row: tasks.require(taskId), sha: git(worktree, "rev-parse", "HEAD") };
 		}
@@ -286,17 +304,14 @@ describe("task-pr-land-remote", () => {
 			return this.daemon.store.listInbound().filter((row) => row.textRef.trim().startsWith("머지해"));
 		}
 
-		/** The resume prompts herdr took for a PR landing sent back to the worker. */
+		/** The resume prompts the worker took for a PR landing sent back to it. */
 		prompts() {
-			return this.herdr.filter(
-				(call) =>
-					call.words[1] === "agent" &&
-					call.words[2] === "prompt" &&
-					(call.words[4] ?? "").includes("PR 반영을 마치지 못했습니다"),
+			return this.workers.filter(
+				(call) => call.kind === "prompt" && (call.stdin ?? "").includes("PR 반영을 마치지 못했습니다"),
 			);
 		}
 
-		/** Every ssh command of the core that is not herdr's, as words. */
+		/** Every ssh command of the core that is not a worker call, as words. */
 		remoteWords(): string[][] {
 			return this.remote.map((call) => call.words);
 		}
@@ -596,7 +611,7 @@ describe("task-pr-land-remote", () => {
 			return { ...seeded, sha };
 		}
 
-		test("원격 반송: CI 빨강은 resumeTask(host=row.host)로 ssh 옵션을 단 herdr 프롬프트가 되고, TASK는 working, '머지해'는 0회다", async () => {
+		test("원격 반송: CI 빨강은 resumeTask(host=row.host)로 ssh-omp 워커 프롬프트가 되고, TASK는 working, '머지해'는 0회다", async () => {
 			const w = await start();
 			const { row } = await red(w);
 			expect(w.row(row.taskId).status).toBe("working");
@@ -605,8 +620,7 @@ describe("task-pr-land-remote", () => {
 			const sent = w.prompts();
 			expect(sent).toHaveLength(1);
 			expect(sent[0]?.ssh).toEqual(SSH_HEAD);
-			expect(sent[0]?.words.slice(1, 4)).toEqual(["agent", "prompt", row.agent]);
-			expect(sent[0]?.words[4]).toContain(`같은 브랜치 \`${row.branch}\``);
+			expect(sent[0]?.stdin).toContain(`같은 브랜치 \`${row.branch}\``);
 			expect(w.mergeInbounds()).toHaveLength(0);
 			expect(w.daemon.store.listInbound()).toHaveLength(0);
 			expectNoRemoteWrites(w);
@@ -632,7 +646,7 @@ describe("task-pr-land-remote", () => {
 			const sent = w.prompts();
 			expect(sent).toHaveLength(1);
 			expect(sent[0]?.ssh).toEqual(SSH_HEAD);
-			expect(sent[0]?.words[4]).toContain("git merge origin/main");
+			expect(sent[0]?.stdin).toContain("git merge origin/main");
 			expect(w.mergeInbounds()).toHaveLength(0);
 			expect(w.daemon.store.listInbound()).toHaveLength(0);
 		});
@@ -813,7 +827,7 @@ describe("task-pr-land-remote", () => {
 
 describe("task-pr-land-remote-recovery", () => {
 	// AC-11e / AC-19(원격): a [TASK] on a `dispatchHosts` host that landed through a PR is cleaned up in a fixed order
-	// (local base ff → local temporary ref → host worktree and branch → host base branch → done, herdr closed), a cleanup
+	// (local base ff → local temporary ref → host worktree and branch → host base branch → done, worker closed), a cleanup
 	// that cannot be done never takes the landing back, and a process that dies anywhere after `synced` was saved is
 	// finished by the next daemon's sweep tick without a second PR or merge.
 	// The host is a second non-bare clone on this machine; "ssh" is a fake runner that runs the remote command line in a
@@ -894,7 +908,7 @@ describe("task-pr-land-remote-recovery", () => {
 		branch: string;
 		agent: string;
 		sha: string;
-		/** Every observable step in the order it happened: local git ff/ref deletion, host commands, herdr calls. */
+		/** Every observable step in the order it happened: local git ff/ref deletion, host commands, worker calls. */
 		events: string[];
 		deaths: string[];
 		/** The thread posts the bot made, as text. */
@@ -940,11 +954,9 @@ describe("task-pr-land-remote-recovery", () => {
 		const transport = new WaitingDiscordTransport();
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
-		const agents = new Set<string>();
 
 		const config = {
 			...home.config,
-			herdr: {},
 			recordsRepo: records,
 			dispatchHosts: { [HOST]: { ssh: SSH_TARGET, workDir: root } },
 			lanes: { land: { [local]: { mode: "pr" as const, remotes: { [HOST]: remote } } } },
@@ -961,19 +973,13 @@ describe("task-pr-land-remote-recovery", () => {
 				if (death?.at === "git-before" && death.match(args)) die(death.label);
 				return defaultGit(args);
 			};
-			const herdrRun: ProcessRunner = async (cmd) => {
+			const hostRun: ProcessRunner = async (cmd, opts) => {
 				if (cmd[0] !== "ssh") return { code: 0, stdout: "{}", timedOut: false };
 				const words = cmd.slice(7).map(unquote);
-				if (words[0] === "herdr") {
-					events.push(`herdr ${words.slice(1).join(" ")}`);
-					const list = [...agents].map((name) => ({
-						name,
-						agent_status: "idle",
-						workspace_id: `ws-${name}`,
-						tab_id: `tab-${name}`,
-					}));
-					const stdout = words.includes("list") ? JSON.stringify({ result: { agents: list } }) : "{}";
-					return { code: 0, stdout, timedOut: false };
+				const worker = workerCall(words, opts?.stdin);
+				if (worker !== undefined) {
+					events.push(`worker ${worker.kind}`);
+					return worker.result;
 				}
 				events.push(`ssh ${words.slice(0, -1).join(" ")}`);
 				const replied = sshReply.value?.(words);
@@ -1000,7 +1006,7 @@ describe("task-pr-land-remote-recovery", () => {
 				log: createLogger({ sink: () => undefined, clock, redact }),
 				taskSweepMs: 0,
 				gateSweepMs: 0,
-				herdrRun,
+				hostRun,
 				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 				// The re-judgement is counted: a recovery must never run it.
 				taskLand: (row, deps) =>
@@ -1042,6 +1048,7 @@ describe("task-pr-land-remote-recovery", () => {
 			host: HOST,
 			repo: remote,
 			acceptance: acceptanceItems(["하나", "둘"]),
+			runtime: "ssh-omp",
 		});
 		// The worker's side: a worktree on the host with one commit on the task branch.
 		git(remote, "worktree", "add", "-q", "-b", row.branch, row.worktree, "main");
@@ -1051,7 +1058,6 @@ describe("task-pr-land-remote-recovery", () => {
 		const sha = git(row.worktree, "rev-parse", "HEAD");
 		first.store.tasks.setBaseSha(row.taskId, git(remote, "rev-parse", "main"));
 		first.store.tasks.transition(row.taskId, "review", "bot");
-		agents.add(row.agent);
 		fake.setCi(sha, "success");
 		scratch.push(row.worktree);
 		await first.stop();
@@ -1110,7 +1116,7 @@ describe("task-pr-land-remote-recovery", () => {
 	}
 
 	describe("AC-11e 원격 정리의 순서와 결과", () => {
-		test("원격 정리 순서: 로컬 base ff → 로컬 임시 ref 삭제 → 원격 worktree·branch 제거 → 원격 base ff → herdr 닫기, 끝은 done", async () => {
+		test("원격 정리 순서: 로컬 base ff → 로컬 임시 ref 삭제 → 원격 worktree·branch 제거 → 원격 base ff → 워커 닫기, 끝은 done", async () => {
 			const w = await build();
 			const daemon = await w.start();
 			const baseBefore = git(w.bare, "rev-parse", "main");
@@ -1124,7 +1130,7 @@ describe("task-pr-land-remote-recovery", () => {
 				indexOfEvent(w, /^ssh git -C \S+ remote get-url origin$/),
 				indexOfEvent(w, /^ssh git -C \S+ fetch origin main$/),
 				indexOfEvent(w, /^ssh git -C \S+ merge --ff-only origin\/main$/),
-				indexOfEvent(w, /^herdr tab close tab-/),
+				indexOfEvent(w, /^worker close$/),
 			];
 			expect(order.every((index) => index >= 0)).toBe(true);
 			expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -1163,7 +1169,7 @@ describe("task-pr-land-remote-recovery", () => {
 			expect(existsSync(w.worktree)).toBe(false);
 			expect(git(w.remote, "branch", "--list", w.branch)).toBe("");
 			expect(existsSync(join(w.remote, "wip.txt"))).toBe(true);
-			expect(indexOfEvent(w, /^herdr tab close tab-/)).toBeGreaterThan(-1);
+			expect(indexOfEvent(w, /^worker close$/)).toBeGreaterThan(-1);
 		});
 
 		test("원격 정리: 원격 origin이 다른 저장소(다른 slug)면 fetch도 ff도 하지 않고 메모만 남기며 착지는 done", async () => {
@@ -1201,7 +1207,7 @@ describe("task-pr-land-remote-recovery", () => {
 			expect(git(w.remote, "rev-parse", "main")).toBe(git(w.bare, "rev-parse", "main"));
 			expect(existsSync(w.worktree)).toBe(true);
 			expect(w.fake.prs.filter((pr) => pr.state === "MERGED")).toHaveLength(1);
-			expect(indexOfEvent(w, /^herdr tab close tab-/)).toBeGreaterThan(-1);
+			expect(indexOfEvent(w, /^worker close$/)).toBeGreaterThan(-1);
 		});
 
 		test("원격 정리 실패: 머지 뒤 ssh가 255(호스트 불가)여도 cleanup 문구에만 남고 착지는 done, 로컬 정리는 끝난다", async () => {
@@ -1299,7 +1305,7 @@ describe("task-pr-land-remote-recovery", () => {
 				expect(git(w.bare, "rev-list", "--count", `${baseBefore}..main`)).toBe("1");
 				expect(git(w.local, "rev-parse", "main")).toBe(git(w.bare, "rev-parse", "main"));
 				expectCleanHost(w);
-				expect(indexOfEvent(w, /^herdr tab close tab-/)).toBeGreaterThan(-1);
+				expect(indexOfEvent(w, /^worker close$/)).toBeGreaterThan(-1);
 				expect(w.posts().join("\n")).not.toContain("merged-not-synced");
 			});
 		}
@@ -1466,7 +1472,7 @@ function row(): TaskRow {
 		baseSha: null,
 		docsDir: "/tmp/r46-host/docs",
 		land: null,
-		runtime: "herdr",
+		runtime: "ssh-omp",
 	};
 }
 

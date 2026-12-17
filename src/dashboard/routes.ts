@@ -6,9 +6,6 @@
 export const PAGE = /^\/(?:(?!(?:api|healthz)\/)[^/]+\/)?$/;
 export const SNAPSHOT = /^\/(?:.*\/)?api\/snapshot$/;
 export const HEALTH = /^\/(?:.*\/)?healthz$/;
-export const BOARD = /^\/(?:.*\/)?api\/board$/;
-export const BOARD_EVENTS = /^\/(?:.*\/)?api\/board\/events$/;
-export const PANE = /^\/(?:.*\/)?api\/pane\/(conversation|plan|trace)$/;
 export const JOB_TRACE = /^\/(?:.*\/)?api\/job\/trace$/;
 export const TRACE = /^\/(?:.*\/)?api\/turn\/(\d{1,15})\/trace$/;
 export const THREAD_CONVERSATION = /^\/(?:.*\/)?api\/thread\/conversation$/;

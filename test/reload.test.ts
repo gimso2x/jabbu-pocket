@@ -119,13 +119,6 @@ describe("reload", () => {
 			expect(plan.next.model).toBeUndefined();
 		});
 
-		test("herdr is restart-bound: reported, never applied live", () => {
-			const plan = planReload({ ...home.config }, { ...home.config, herdr: {} });
-			expect(plan.changed).toEqual([]);
-			expect(plan.restartRequired).toEqual(["herdr"]);
-			expect(plan.next.herdr).toBeUndefined();
-		});
-
 		test("ompConfigOverlay is restart-bound: set, changed or removed, it is reported and never applied live", () => {
 			const glm = join(home.dir, "glm.omp.yml");
 			for (const [current, fresh] of [
@@ -257,12 +250,12 @@ describe("reload", () => {
 		test("r47 C-F7: reordering keys reports no change and no restart, live or restart-bound", () => {
 			const current = {
 				...home.config,
-				dashboard: { port: 8080, herdrWebUrl: "https://board.example.com" },
+				dashboard: { port: 8080, bind: "::1" as const },
 				dispatchHosts: { wsl: { ssh: "wsl", workDir: "/srv/w" } },
 			};
 			const fresh = {
 				...home.config,
-				dashboard: { herdrWebUrl: "https://board.example.com", port: 8080 },
+				dashboard: { bind: "::1" as const, port: 8080 },
 				dispatchHosts: { wsl: { workDir: "/srv/w", ssh: "wsl" } },
 			};
 			const plan = planReload(current, fresh);
@@ -533,13 +526,6 @@ describe("reload", () => {
 		}
 	});
 
-	test("reloading a config that turns herdr on answers restartRequired with herdr", async () => {
-		daemon = await startReloadDaemon("boot-reload-herdr");
-		patchConfig({ herdr: {} });
-		const result = daemon.reloadConfig("ipc");
-		expect(result).toMatchObject({ ok: true, restartRequired: ["herdr"] });
-	});
-
 	describe("boot last-good", () => {
 		async function boot(bootConfigText: string | undefined): Promise<string[]> {
 			const lines: string[] = [];
@@ -614,17 +600,16 @@ describe("reload", () => {
 
 	test("AC-9 (T-20261115-03): a reloaded lanes.models.middle reaches the next [TASK] through the running daemon's dispatch tool", async () => {
 		const transport = new WaitingDiscordTransport();
-		const live = { herdr: {} };
-		patchConfig({ ...live, lanes: { models: { middle: "a/one" } } });
+		patchConfig({ lanes: { models: { middle: "a/one" } } });
 		daemon = await startReloadDaemon("boot-reload-tier", {
-			config: { ...home.config, ...live, lanes: { models: { middle: "a/one" } } },
+			config: { ...home.config, lanes: { models: { middle: "a/one" } } },
 			channels: [discordBinding(transport)],
 		});
 		const running = daemon;
 		await transport.emitMessage(ownerMessage("600000000000000001", "[TASK] 등록해줘"));
 		await transport.waitForPosts((text) => echoes("[TASK] 등록해줘")(text));
 		// Fixture: the ledger records the worker model the real tool path hands it. The repo is a plain directory, so the
-		// start stops at `git worktree add` (before any herdr call) and the registration is undone.
+		// start stops at `git worktree add` (before any worker call) and the registration is undone.
 		const ledger = running.store.tasks;
 		const register = ledger.register.bind(ledger);
 		const models: Array<string | null | undefined> = [];
@@ -643,7 +628,7 @@ describe("reload", () => {
 					{ signal: new AbortController().signal },
 				);
 			expect(await register1()).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
-			patchConfig({ ...live, lanes: { models: { middle: "b/two" } } });
+			patchConfig({ lanes: { models: { middle: "b/two" } } });
 			expect(running.reloadConfig("ipc")).toMatchObject({ ok: true, changed: ["lanes"] });
 			expect(await register1()).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
 		} finally {
@@ -654,17 +639,16 @@ describe("reload", () => {
 
 	test("AC-4 (T-20261127-06): a reloaded idStart numbers the next [TASK] through the running daemon's dispatch tool", async () => {
 		const transport = new WaitingDiscordTransport();
-		const live = { herdr: {} };
-		patchConfig({ ...live, idStart: 1 });
+		patchConfig({ idStart: 1 });
 		daemon = await startReloadDaemon("boot-reload-idstart", {
-			config: { ...home.config, ...live, idStart: 1, hostSessionCeiling: 0 }, // 0: the host's own omp sessions never refuse
+			config: { ...home.config, idStart: 1, hostSessionCeiling: 0 }, // 0: the host's own omp sessions never refuse
 			channels: [discordBinding(transport)],
 		});
 		const running = daemon;
 		await transport.emitMessage(ownerMessage("600000000000000001", "[TASK] 등록해줘"));
 		await transport.waitForPosts((text) => echoes("[TASK] 등록해줘")(text));
 		// Fixture: the ledger records the worker model the real tool path hands it. The repo is a plain directory, so the
-		// start stops at `git worktree add` (before any herdr call) and the registration is undone.
+		// start stops at `git worktree add` (before any worker call) and the registration is undone.
 		const ledger = running.store.tasks;
 		const register = ledger.register.bind(ledger);
 		const starts: Array<number | undefined> = [];
@@ -683,7 +667,7 @@ describe("reload", () => {
 					{ signal: new AbortController().signal },
 				);
 			expect(await register1()).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
-			patchConfig({ ...live, idStart: 101 });
+			patchConfig({ idStart: 101 });
 			expect(running.reloadConfig("ipc")).toMatchObject({ ok: true, changed: ["idStart"] });
 			expect(await register1()).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
 		} finally {

@@ -53,7 +53,7 @@ function runScript(input: Parameters<typeof buildHostHealthScript>[0]): Map<stri
 
 describe("buildHostHealthScript run locally", () => {
 	test("CWD resolves symlinks, ~ and ~/sub, and tells missing from a file", () => {
-		const base = { ompBin: "omp", systemdRun: false };
+		const base = { ompBin: "omp" };
 		expect(runScript({ ...base, cwd: join(home, "link") }).get("CWD")).toBe(join(real, "work"));
 		expect(runScript({ ...base, cwd: "~" }).get("CWD")).toBe(real);
 		expect(runScript({ ...base, cwd: "~/work/sub" }).get("CWD")).toBe(join(real, "work", "sub"));
@@ -63,20 +63,21 @@ describe("buildHostHealthScript run locally", () => {
 	});
 
 	test("PROFILE, OMP and VER are read from the account; a missing binary is `missing`", () => {
-		const found = runScript({ ompBin: "omp", ompProfile: "p1", systemdRun: true });
+		const found = runScript({ ompBin: "omp", ompProfile: "p1" });
 		expect(found.get("PROFILE")).toBe("ok");
 		expect(found.get("OMP")).toBe(join(home, ".local", "bin", "omp"));
 		expect(found.get("VER")).toBe("omp/9.9.9");
-		expect(runScript({ ompBin: "omp", ompProfile: "p2", systemdRun: false }).get("PROFILE")).toBe("missing");
-		expect(runScript({ ompBin: "omp", systemdRun: false }).get("PROFILE")).toBe("skip");
-		const none = runScript({ ompBin: "no-such-omp-binary", systemdRun: false });
+		expect(runScript({ ompBin: "omp", ompProfile: "p2" }).get("PROFILE")).toBe("missing");
+		expect(runScript({ ompBin: "omp" }).get("PROFILE")).toBe("skip");
+		const none = runScript({ ompBin: "no-such-omp-binary" });
 		expect([none.get("OMP"), none.get("VER")]).toEqual(["missing", "none"]);
-		expect(runScript({ ompBin: "omp", systemdRun: false }).get("SDRUN")).toBe("skip");
+		const hasSystemdRun = Bun.which("systemd-run", { PATH: process.env.PATH ?? "/usr/bin:/bin" }) !== null;
+		expect(runScript({ ompBin: "omp" }).get("SDRUN")).toBe(hasSystemdRun ? "ok" : "missing");
 	});
 
 	test("a cwd full of shell syntax is one word: nothing runs, nothing is created", () => {
 		const hostile = `x'; touch '${home}/MARK1'; $(touch ${home}/MARK2) \`touch ${home}/MARK3\` "`;
-		const tags = runScript({ ompBin: "omp", ompProfile: "p1'; touch MARK4; '", cwd: hostile, systemdRun: false });
+		const tags = runScript({ ompBin: "omp", ompProfile: "p1'; touch MARK4; '", cwd: hostile });
 		expect(tags.get("CWD")).toBe("missing");
 		for (const mark of ["MARK1", "MARK2", "MARK3", "MARK4"]) expect(existsSync(join(home, mark))).toBe(false);
 		expect(tags.get("PROFILE")).toBe("missing");

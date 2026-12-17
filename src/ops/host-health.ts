@@ -39,7 +39,6 @@ export interface HostHealthInput {
 	cwd?: string;
 	ompBin: string;
 	ompProfile?: string;
-	systemdRun: boolean;
 }
 
 export interface HostHealthOptions {
@@ -50,7 +49,7 @@ export interface HostHealthOptions {
 	now?: () => number;
 }
 
-type HealthEntry = Pick<DispatchHostConfig, "ssh" | "runtime" | "ompBin" | "ompProfile">;
+type HealthEntry = Pick<DispatchHostConfig, "ssh" | "ompBin" | "ompProfile">;
 type ReadOptions = HostHealthOptions & { ttlMs?: number };
 
 /** Single-shot read-only remote script: emits one `TAG value` line each for omp, version, systemd-run, cwd, profile. */
@@ -60,9 +59,7 @@ export function buildHostHealthScript(input: HostHealthInput): string {
 		'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"',
 		`P=$(command -v ${remoteShellQuote(input.ompBin)} 2>/dev/null || true)`,
 		`if [ -n "$P" ]; then V=$("$P" --version 2>/dev/null | head -n 1); printf "OMP %s\\nVER %s\\n" "$P" "\${V:-none}"; else printf "OMP missing\\nVER none\\n"; fi`,
-		input.systemdRun
-			? 'if command -v systemd-run >/dev/null 2>&1; then echo "SDRUN ok"; else echo "SDRUN missing"; fi'
-			: 'echo "SDRUN skip"',
+		'if command -v systemd-run >/dev/null 2>&1; then echo "SDRUN ok"; else echo "SDRUN missing"; fi',
 		...(cwd === undefined
 			? ['echo "CWD skip"']
 			: [
@@ -134,7 +131,6 @@ export async function checkHostHealth(
 		...(opts.cwd === undefined ? {} : { cwd: opts.cwd }),
 		ompBin: entry.ompBin ?? "omp",
 		...(entry.ompProfile === undefined ? {} : { ompProfile: entry.ompProfile }),
-		systemdRun: entry.runtime === "ssh-omp",
 	});
 	const argv = [
 		"ssh",
@@ -174,7 +170,7 @@ export interface HostHealthCache {
 }
 
 /**
- * TTL cache of {@link checkHostHealth} keyed by (host, ssh, cwd, omp bin, profile, runtime), merging concurrent reads of
+ * TTL cache of {@link checkHostHealth} keyed by (host, ssh, cwd, omp bin, profile), merging concurrent reads of
  * one key. A host defect the operator can fix on the host (a missing or non-directory cwd, a missing omp,
  * systemd-run or profile) is never stored, so a fix passes at once instead of being refused for the whole TTL; a
  * failed ssh check is not repeated for {@link HEALTH_FAILURE_BACKOFF_MS} regardless of the key or TTL.
@@ -187,7 +183,7 @@ export function createHostHealthCache(): HostHealthCache {
 	async function read(host: string, entry: HealthEntry, opts: ReadOptions = {}): Promise<HostHealth> {
 		const now = opts.now ?? Date.now;
 		const hostKey = `${host}\0${entry.ssh}`;
-		const key = JSON.stringify([hostKey, opts.cwd, entry.ompBin, entry.ompProfile, entry.runtime]);
+		const key = JSON.stringify([hostKey, opts.cwd, entry.ompBin, entry.ompProfile]);
 		const within = (health: HostHealth | undefined, limitMs: number): health is HostHealth =>
 			health !== undefined && now() - health.checkedAt >= 0 && now() - health.checkedAt < limitMs;
 		const down = failed.get(hostKey);

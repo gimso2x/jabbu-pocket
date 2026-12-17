@@ -2,40 +2,16 @@ import type { Server } from "bun";
 import type { LiveView } from "../core/live-turn";
 import { isLiveOrigin } from "./agy-conversation";
 import { appAssets, PAGE_CSS, serveAsset, serveSnapshot, WEB_MANIFEST, withGzip } from "./assets";
-import {
-	type BoardCard,
-	type BoardPanel,
-	type BoardPromptRef,
-	type BoardSource,
-	type BoardTaskRef,
-	boardView,
-} from "./board";
 import type { DiffAnswer, DiffSubject } from "./diff";
 import { eventStream } from "./event-stream";
 import { guardRequest, hostAllowlist } from "./host-guard";
 import { type DashboardPageOptions, renderDashboardPage, SCRIPT } from "./html";
 import type { MonitorDetail } from "./monitor-detail";
-import { proxyPaneGet } from "./proxy";
 import * as route from "./routes";
 import type { DashboardSnapshot } from "./snapshot";
 import { JOB_NAME } from "./snapshot-jobs";
 import type { ThreadConversation } from "./thread-conversation";
 import type { TurnTrace } from "./trace";
-
-/** The agent board behind `api/board`, its event stream, the pane proxy and the page's board block. */
-export interface DashboardBoardOptions {
-	source: BoardSource;
-	/** Open TASKs the cards are matched against (read-only database read per board view). */
-	tasks: () => BoardTaskRef[];
-	/** The newest recorded prompt of each (host, agent) for the cards' 마지막 지시 (read per board view); absent = none. */
-	prompts?: () => BoardPromptRef[];
-	/** herdr-web-ui address for the cards' "herdr에서 답하기" links; absent = no link. */
-	herdrWebUrl?: string;
-	/** Comment line sent on an idle `api/board/events` stream. Default 15 s. */
-	keepAliveMs?: number;
-	/** Board changes within this window go out as one `snapshot` event with the last board. Default 200 ms; 0 = at once. */
-	debounceMs?: number;
-}
 
 export interface DashboardServerOptions {
 	port: number;
@@ -47,16 +23,11 @@ export interface DashboardServerOptions {
 	/** Hears a snapshot that could not be built (answered as 500). */
 	onError?: (error: unknown) => void;
 	/**
-	 * Hears one owner-opened request: `page` (detail = the `view` query), `trace`, `conversation`, `monitor_detail`, `diff` and
-	 * `board_pane`, and the snapshot poll (`snapshot`, or `snapshot_hidden` from a hidden tab; detail = the tab's `view`). Health, board, live and the event streams are not heard. A throw is ignored.
+	 * Hears one owner-opened request: `page` (detail = the `view` query), `trace`, `conversation`, `monitor_detail` and `diff`, and the snapshot poll (`snapshot`, or `snapshot_hidden` from a hidden tab; detail = the tab's `view`). Health, live and the event streams are not heard. A throw is ignored.
 	 */
 	onRequest?: (kind: string, detail?: string) => void;
-	/** Absent when config has no `herdrBoard`: the board routes answer 404 `board_disabled`. */
-	board?: DashboardBoardOptions;
 	/** `api/turn/<id>/trace`: one turn's waterfall (read per request, never cached); absent = 404 `trace_disabled`. */
 	trace?: (inboundId: number) => TurnTrace;
-	/** `api/pane/trace`: the waterfall of a local omp worker card's last turn (read per request); absent = 404 `trace_disabled`. */
-	cardTrace?: (card: BoardCard) => TurnTrace;
 	/** `api/job/trace?name=<name>`: a background job's last turn waterfall (read per request); absent = 404 `trace_disabled`. */
 	jobTrace?: (name: string) => TurnTrace;
 	/** `api/thread/conversation?origin=<key>[&before=<cursor>]`: one conversation's omp session, masked (read per
@@ -83,14 +54,10 @@ export interface DashboardServerOptions {
 }
 
 const KEEP_ALIVE_MS = 15_000;
-
-const DEBOUNCE_MS = 200;
 /** Under a second, so a turn starting or ending reaches a subscriber within one second of the read that sees it. */
 const LIVE_INTERVAL_MS = 900;
 /** At most this many distinct live origins at once: one origin is one daemon read per second while any stream is open. */
 const MAX_LIVE_CHANNELS = 32;
-/** At most this many `api/board/events` streams at once: each one costs a full board build at subscribe time. */
-const MAX_BOARD_STREAMS = 32;
 
 const COMMON_HEADERS = {
 	"cache-control": "no-store",
@@ -106,57 +73,8 @@ const jsonReply = (body: unknown, status: number, head: boolean): Response =>
 		headers: { ...COMMON_HEADERS, "content-type": "application/json; charset=utf-8" },
 	});
 
-const snapshotEvent = (panel: BoardPanel): string => `event: snapshot\ndata: ${JSON.stringify(panel)}\n\n`;
-
 const headEventStream = (): Response =>
 	new Response(null, { headers: { ...COMMON_HEADERS, "content-type": "text/event-stream; charset=utf-8" } });
-
-/** Hands every open `api/board/events` stream the same `snapshot` event for a board change. */
-interface BoardFanout {
-	/** Registers a stream's sender; the returned function removes it. */
-	add(send: (chunk: string) => void): () => void;
-	/** True while another stream may subscribe. */
-	canAdd(): boolean;
-}
-
-/**
- * One board subscription per server, held only while a stream is open. A change starts a `debounceMs` window; when it
- * ends the board view is built once and the same event goes to every stream, so a burst of changes reaches each stream
- * as one event carrying the last board.
- */
-function boardFanout(board: DashboardBoardOptions, panel: () => BoardPanel): BoardFanout {
-	const senders = new Set<(chunk: string) => void>();
-	const debounceMs = board.debounceMs ?? DEBOUNCE_MS;
-	let unsubscribe: (() => void) | undefined;
-	let timer: NodeJS.Timeout | undefined;
-	const flush = (): void => {
-		timer = undefined;
-		if (senders.size === 0) return;
-		const built = panel();
-		// panel() is total, so a failed read surfaces as the board_failed error panel, not a throw; it goes out
-		// like any other panel — the client renders error boards, and an existing subscriber should get the same
-		// failure signal as a new one instead of silently stale cards. The next change redraws the good board.
-		const event = snapshotEvent(built);
-		for (const send of senders) send(event);
-	};
-	return {
-		canAdd: () => senders.size < MAX_BOARD_STREAMS,
-		add(send) {
-			senders.add(send);
-			unsubscribe ??= board.source.onChange(() => {
-				if (debounceMs <= 0) flush();
-				else timer ??= setTimeout(flush, debounceMs);
-			});
-			return () => {
-				if (!senders.delete(send) || senders.size > 0) return;
-				clearTimeout(timer);
-				timer = undefined;
-				unsubscribe?.();
-				unsubscribe = undefined;
-			};
-		},
-	};
-}
 
 /** One origin's live reads, shared by its `api/thread/live/events` streams. */
 interface LiveChannel {
@@ -248,7 +166,7 @@ function liveFanout(
  */
 function pageOptions(query: URLSearchParams): DashboardPageOptions {
 	const options: DashboardPageOptions = {};
-	for (const name of ["view", "card", "task", "item", "diff", "layout", "stale", "q", "sort", "desc"] as const) {
+	for (const name of ["view", "task", "item", "diff", "layout", "q", "sort", "desc"] as const) {
 		const value = query.get(name) || undefined;
 		if (value === undefined) continue;
 		// An unknown sort key never reaches the page: the turns view sorts by `state` for it (see `TURN_SORTS`).
@@ -260,32 +178,10 @@ function pageOptions(query: URLSearchParams): DashboardPageOptions {
 
 /**
  * Read-only: GET and HEAD of the page, the snapshot JSON, a turn's trace, a monitor's detail, a conversation's session and what its running
- * turn is writing (one read or an event stream), a health line, the web app manifest and its icons and — with a board — the board JSON, its event
- * stream and GET-only reads of a board card's conversation and plan. Nothing here changes any state.
+ * turn is writing (one read or an event stream), a health line, the web app manifest and its icons. Nothing here changes any state.
  */
 export function startDashboardServer(options: DashboardServerOptions): Server<undefined> {
-	const now = options.now ?? Date.now;
-	const board = options.board;
 	const allowedHosts = hostAllowlist(options.allowedHosts);
-	const panel = (): BoardPanel | undefined => {
-		if (board === undefined) return undefined;
-		try {
-			// Total: a throwing board read answers as an error panel instead of escaping (r52 F1).
-			const state = board.source.current();
-			if (state === undefined) return { ok: false, error: "herdr_unreachable", origin: board.source.origin };
-			return boardView(state, {
-				tasks: board.tasks(),
-				...(board.prompts === undefined ? {} : { prompts: board.prompts() }),
-				now: now(),
-				...(board.herdrWebUrl === undefined ? {} : { herdrWebUrl: board.herdrWebUrl }),
-			});
-		} catch (error) {
-			options.onError?.(error);
-			return { ok: false, error: "board_failed", origin: board.source.origin };
-		}
-	};
-	const boardPanel = (): BoardPanel => panel() ?? { ok: false, error: "board_disabled" };
-	const fanout = board === undefined ? undefined : boardFanout(board, boardPanel);
 	const live = options.live === undefined ? undefined : liveFanout(options.live, options);
 	const heard = (kind: string, detail?: string): void => {
 		try {
@@ -416,52 +312,6 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			}
 			return answer.ok ? jsonReply(answer, 200, head) : jsonReply({ error: answer.error }, 404, head);
 		}
-		const pane = route.PANE.exec(pathname);
-		if (route.BOARD.test(pathname) || route.BOARD_EVENTS.test(pathname) || pane !== null) {
-			if (board === undefined || fanout === undefined) return jsonReply({ error: "board_disabled" }, 404, head);
-			if (route.BOARD.test(pathname)) {
-				// Built per request, never cached: a new TASK shows on its card at once.
-				const current = boardPanel();
-				return current.ok ? jsonReply(current, 200, head) : jsonReply({ error: current.error }, 503, head);
-			}
-			// `api/board/events`: one `snapshot` event at once and one per (debounced) board change.
-			if (route.BOARD_EVENTS.test(pathname)) {
-				if (!head && !fanout.canAdd()) return jsonReply({ error: "too_many_board_streams" }, 429, head);
-				return head
-					? headEventStream()
-					: eventStream(request, board.keepAliveMs ?? KEEP_ALIVE_MS, (send) => {
-							// The first event is built before registering, so a throw cannot leak the sender (r52 F1).
-							const first = snapshotEvent(boardPanel());
-							const remove = fanout.add(send);
-							send(first);
-							return remove;
-						});
-			}
-			heard(pane?.[1] === "trace" ? "trace" : "board_pane");
-			// The pane proxy needs only the live card, not the TASK-matched board view (no database read).
-			if (pane?.[1] === "trace" && options.cardTrace === undefined)
-				return jsonReply({ error: "trace_disabled" }, 404, head);
-			const card = board.source.card(url.searchParams.get("card") ?? "");
-			if (card === undefined) return jsonReply({ error: "unknown_pane" }, 404, head);
-			if (pane?.[1] === "trace" && options.cardTrace !== undefined) {
-				let answer: TurnTrace;
-				try {
-					answer = options.cardTrace(card);
-				} catch (error) {
-					options.onError?.(error);
-					return jsonReply({ ok: false, error: "trace_failed" }, 500, head);
-				}
-				return jsonReply(answer, answer.ok ? 200 : 404, head);
-			}
-			const proxied = await proxyPaneGet(
-				pane?.[1] === "plan" ? "plan" : "conversation",
-				board.source.origin,
-				card,
-				url.searchParams,
-				{ onError: (error) => options.onError?.(error) },
-			);
-			return head ? new Response(null, { status: proxied.status, headers: proxied.headers }) : proxied;
-		}
 		const isPage = route.PAGE.test(pathname);
 		if (!isPage && !route.SNAPSHOT.test(pathname)) return reply("not found\n", "text/plain; charset=utf-8", {}, 404);
 		const kind = isPage ? "page" : url.searchParams.get("hidden") === "1" ? "snapshot_hidden" : "snapshot";
@@ -476,7 +326,6 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 		return isPage
 			? reply(
 					renderDashboardPage(snapshot, {
-						...(board === undefined ? {} : { board: panel() }),
 						...pageOptions(url.searchParams),
 					}),
 					"text/html; charset=utf-8",
@@ -487,7 +336,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 	return Bun.serve({
 		port: options.port,
 		hostname: options.hostname,
-		// `api/board/events` stays open; its keep-alive line comes well inside this.
+		// `api/thread/live/events` stays open; its keep-alive line comes well inside this.
 		idleTimeout: 60,
 		fetch: async (request) => withGzip(request, await handle(request)),
 	});

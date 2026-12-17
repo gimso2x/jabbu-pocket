@@ -11,7 +11,7 @@ import type { SnapshotDeps } from "./snapshot";
 import type { ThreadInfo } from "./turn-board";
 
 /**
- * The turn board's context bar (from herdr-modulor `Panel Load`): how full a conversation's omp session context is.
+ * The turn board's context bar (from modulor `Panel Load`): how full a conversation's omp session context is.
  * A running turn's numbers come from the daemon's `live` op (the last `OmpState.context` its mailbox heard, no new omp
  * call); an idle conversation's tokens from the session file's last assistant `usage` (input + cache read + cache
  * write), or a peer `agy` session's `transcript.jsonl`. When the window size is unknown on a peer thread, `tokensOnly`

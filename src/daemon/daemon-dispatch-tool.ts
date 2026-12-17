@@ -1,7 +1,7 @@
 import { resolveOriginPreset } from "../core/presets";
 import { buildDispatchTool } from "../dispatch/tool";
 import type { DispatchApprove, HostToolDef } from "../safety/host-tools";
-import type { HerdrPromptInput } from "../store/db-rows";
+import type { WorkerPromptInput } from "../store/db-rows";
 import { diskHeadroom, resolvedCeiling } from "../turn/host-resources";
 import type { DaemonContext } from "./daemon-context";
 import { taskMailboxPort } from "./daemon-task-resume";
@@ -29,13 +29,10 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 			dispatchPool: () => ctx.options.config.dispatchPool,
 			dispatchHosts: () => ctx.options.config.dispatchHosts,
 			laneLand: () => ctx.options.config.lanes?.land,
-			...(config.workerOmpArgs === undefined ? {} : { workerOmpArgs: config.workerOmpArgs }),
 			// A live setting like the lane manager's: each new [TASK] reads the config the last reload left.
 			laneModels: () => presetOf()?.laneModels ?? ctx.options.config.lanes?.models,
 			workerAgy: () => ctx.options.config.workerAgy,
 			extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
-			...(config.herdrBoard === undefined ? {} : { herdrBoard: config.herdrBoard }),
-			...(config.herdr === undefined ? {} : { herdr: config.herdr }),
 			frozen: ctx.frozen,
 			...(ctx.store === undefined
 				? {}
@@ -63,7 +60,7 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 							},
 							...(ctx.quotaRefusal === undefined ? {} : { quotaRefusal: ctx.quotaRefusal }),
 						},
-						recordPrompt: (input: HerdrPromptInput) => ctx.store?.recordHerdrPrompt(input),
+						recordPrompt: (input: WorkerPromptInput) => ctx.store?.recordWorkerPrompt(input),
 					}),
 		});
 }

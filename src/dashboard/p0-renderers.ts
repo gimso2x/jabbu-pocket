@@ -290,9 +290,8 @@ export function renderActiveCards(
 	ago: (since: number) => string,
 	dur: (ms: number | null | undefined) => string,
 	badge: (text: string, tone: string) => string,
-	jobsOnly = false,
 ): { count: number; html: string } {
-	const threads = s.turns.ok && !jobsOnly ? s.turns.threads.filter((t) => t.column === "working") : [];
+	const threads = s.turns.ok ? s.turns.threads.filter((t) => t.column === "working") : [];
 	const runningJobs = s.jobs.ok ? s.jobs.items.filter((j) => j.state === "running" && j.health !== "dead") : [];
 	const total = threads.length + runningJobs.length;
 	if (total === 0) return { count: 0, html: "" };
@@ -338,19 +337,15 @@ export function renderActiveCards(
 	return { count: total, html: `<div class="active-grid">${cards.join("")}</div>` };
 }
 
-/**
- * The non-idle `인박스` section for what works now. With a live board (`jobs`) its working threads already sit in
- * `진행 중`, so only the background jobs come here; without one it is the whole `현재 활성`.
- */
+/** The non-idle `인박스` section for what works now: working threads and running background jobs. */
 export function renderActiveTurnsSection(
 	s: DashboardSnapshot,
 	ago: (since: number) => string,
 	dur: (ms: number | null | undefined) => string,
 	badge: (text: string, tone: string) => string,
-	jobsOnly = false,
 ): string {
-	const { count, html } = renderActiveCards(s, ago, dur, badge, jobsOnly);
+	const { count, html } = renderActiveCards(s, ago, dur, badge);
 	if (count === 0) return "";
-	const name = jobsOnly ? "백그라운드 작업" : "현재 활성";
+	const name = "현재 활성";
 	return `<section class="active-sec" aria-label="${name}"><h2 class="col-head"><span>${name}</span><span class="count-chip">${count}</span></h2>${html}</section>`;
 }

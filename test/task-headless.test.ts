@@ -91,8 +91,6 @@ describe("task-headless-daemon", () => {
 
 	interface Rig {
 		daemon: Daemon;
-		/** Every argv the daemon handed to its herdr runner (the runner throws: any entry is a violation). */
-		herdrCalls: string[][];
 		/** The latest fake omp child per origin key. */
 		drivers: Map<string, NotifyingDriver>;
 		/** Moves the daemon's clock (sweeper ages, pending-retry ages) forward without waiting. */
@@ -110,7 +108,7 @@ describe("task-headless-daemon", () => {
 		until(done: () => boolean, timeoutMs?: number): Promise<void>;
 	}
 
-	describe("headless [TASK] workers in a daemon without herdr", () => {
+	describe("headless [TASK] workers in a daemon", () => {
 		let home: TestHome;
 		const repos: string[] = [];
 		const daemons: Daemon[] = [];
@@ -129,12 +127,11 @@ describe("task-headless-daemon", () => {
 			home.remove();
 		});
 
-		/** A daemon on `home` with no herdr config; `respond` is what a fake worker turn answers. */
+		/** A daemon on `home`; `respond` is what a fake worker turn answers. */
 		async function boot(
 			options: { respond?: (prompt: string) => string; hold?: boolean; config?: Partial<TestHome["config"]> } = {},
 		): Promise<Rig> {
 			const lines: string[] = [];
-			const herdrCalls: string[][] = [];
 			const drivers = new Map<string, NotifyingDriver>();
 			const built = new Map<string, number>();
 			const transport = new WaitingDiscordTransport();
@@ -142,10 +139,6 @@ describe("task-headless-daemon", () => {
 			let skew = 0;
 			const clock = { now: () => Date.now() + skew };
 			const daemon = testDaemon({
-				herdrRun: async (cmd) => {
-					herdrCalls.push(cmd);
-					throw new Error(`herdr must not run: ${cmd.join(" ")}`);
-				},
 				config: { ...home.config, ...options.config },
 				channels: [discordBinding(transport)],
 				clock,
@@ -186,7 +179,6 @@ describe("task-headless-daemon", () => {
 			git(repo, "config", "user.email", "fixture@jabbu.invalid");
 			const rig: Rig = {
 				daemon,
-				herdrCalls,
 				drivers,
 				advance: (ms) => {
 					skew += ms;
@@ -229,7 +221,7 @@ describe("task-headless-daemon", () => {
 			return rig;
 		}
 
-		test("AC-1: a daemon without herdr registers a local taskSpec as a headless row on jabbu/task/<agent> and sends the start prompt once — herdr runs zero times", async () => {
+		test("AC-1: a daemon registers a local taskSpec as a headless row on jabbu/task/<agent> and sends the start prompt once", async () => {
 			const rig = await boot({ hold: true });
 			const row = await rig.register();
 			expect(row.runtime).toBe("headless");
@@ -247,7 +239,6 @@ describe("task-headless-daemon", () => {
 			expect(rig.drivers.get(origin)?.calls.find((c) => c.startsWith("prompt:"))).toContain(
 				`너는 ${row.taskId} 담당이다`,
 			);
-			expect(rig.herdrCalls).toEqual([]);
 			// The worker runs in the task's own worktree, not the bot workspace.
 			expect(rig.daemon.cwdFor(origin)).toBe(row.worktree);
 			expect(existsSync(row.worktree)).toBe(true);
@@ -308,7 +299,6 @@ describe("task-headless-daemon", () => {
 			expect(sweepLines(rig, "task_remind_deferred")[0]).toContain("agentStatus=working");
 			expect(received(rig, origin)).toHaveLength(1); // the start prompt only: a working child is not interrupted
 			expect(inboundOf(rig, origin)).toHaveLength(1);
-			expect(rig.herdrCalls).toEqual([]);
 		});
 
 		test("AC-2 sweeper status: an idle worker gets the 30-minute reminder as a follow-up row on the same origin", async () => {
@@ -323,7 +313,6 @@ describe("task-headless-daemon", () => {
 			expect(rows[1]?.threadRef).toBe(`task:${row.taskId}`);
 			expect(rig.built.get(origin)).toBe(1); // the same child, not a new one
 			expect(sweepLines(rig, "task_remind_deferred")).toEqual([]);
-			expect(rig.herdrCalls).toEqual([]);
 		});
 
 		test("AC-2 sweeper status: an origin that is gone is LOST — one notice, no reminder to any child", async () => {
@@ -340,7 +329,6 @@ describe("task-headless-daemon", () => {
 			await rig.transport.waitForPosts((text) => text.includes("에이전트 없음"));
 			expect(received(rig, origin)).toHaveLength(1);
 			expect(rig.daemon.store.tasks.require(row.taskId).status).toBe("working"); // LOST is a notice, not a transition
-			expect(rig.herdrCalls).toEqual([]);
 		});
 
 		test("AC-2 sweeper status: PROGRESS.md status blocked moves the headless task to blocked", async () => {
@@ -358,7 +346,6 @@ describe("task-headless-daemon", () => {
 			);
 			await rig.daemon.sweepTasks();
 			expect(rig.daemon.store.tasks.require(row.taskId).status).toBe("blocked");
-			expect(rig.herdrCalls).toEqual([]);
 		});
 
 		test("AC-2 follow-up: taskSpec:{id} resumes the task as one more row on the same origin and the same child", async () => {
@@ -371,7 +358,6 @@ describe("task-headless-daemon", () => {
 			expect(rows.map((r) => r.platformMessageId.split(":")[2])).toEqual(["start", "followup"]);
 			expect(rows[1]?.originKey).toBe(origin);
 			expect(rig.built.get(origin)).toBe(1);
-			expect(rig.herdrCalls).toEqual([]);
 		});
 
 		test("AC-2 follow-up and progress: {mode:'worker', name, task} steers the child; {mode:'worker', name} returns the session's last answer and the ▸ T-… summary line", async () => {
@@ -394,7 +380,6 @@ describe("task-headless-daemon", () => {
 			expect(read).toStartWith(`▸ ${row.agent} 최근 출력:\n${answer}`);
 			expect(read).toMatch(new RegExp(`\\n▸ ${row.taskId} AC \\d+/\\d+ `));
 			expect(read).toContain(" · working · ");
-			expect(rig.herdrCalls).toEqual([]);
 		});
 
 		test("AC-2 owner stop: pause aborts the child's turn and holds queued rows; resume releases them", async () => {
@@ -426,10 +411,9 @@ describe("task-headless-daemon", () => {
 			await rig.until(() => received(rig, origin).some((c) => c.includes("멈춘 사이 온 후속")));
 			expect(rig.daemon.store.getInbound(`task:${row.agent}:followup:held`)?.state).not.toBe("pending");
 			expect(rig.daemon.store.tasks.isPaused(rig.daemon.store.tasks.require(row.taskId))).toBe(false);
-			expect(rig.herdrCalls).toEqual([]);
 		});
 
-		test("AC-2 close: `tasks close` (IPC tasks_sync) stops an idle worker once, herdr never runs", async () => {
+		test("AC-2 close: `tasks close` (IPC tasks_sync) stops an idle worker once", async () => {
 			const { rig, row, origin } = await afterStartTurn("끝");
 			const driver = rig.drivers.get(origin);
 			expect(driver?.stops).toBe(0);
@@ -437,7 +421,6 @@ describe("task-headless-daemon", () => {
 			expect(await callDaemon(rig.daemon.socketPath, { op: "tasks_sync", id: row.taskId })).toMatchObject({ ok: true });
 			await rig.until(() => (driver?.stops ?? 0) >= 1);
 			expect(driver?.stops).toBe(1);
-			expect(rig.herdrCalls).toEqual([]);
 		});
 
 		test("AC-2 close: closing a worker that is mid-turn does not cut the turn; the child stops when the turn ends", async () => {
@@ -450,7 +433,6 @@ describe("task-headless-daemon", () => {
 			driver?.release();
 			await rig.until(() => (driver?.stops ?? 0) >= 1);
 			expect(driver?.stops).toBe(1);
-			expect(rig.herdrCalls).toEqual([]);
 		});
 
 		/** The user turns the fake session of `sessionDir` recorded, in order (what the worker's omp saw). */
@@ -504,7 +486,6 @@ describe("task-headless-daemon", () => {
 			expect(received(second, origin)).toHaveLength(1);
 			expect(userTurns(sessionDir)).toHaveLength(2); // the start prompt and the resume prompt: one session
 			expect(second.lines.filter((l) => l.includes("event=recovery_continued"))).toHaveLength(1);
-			expect(second.herdrCalls).toEqual([]);
 		});
 
 		for (const closed of ["done", "cancelled"] as const) {
@@ -521,7 +502,6 @@ describe("task-headless-daemon", () => {
 				expect(second.lines.filter((l) => l.includes(`event=turn_start origin=${origin} `))).toEqual([]);
 				expect(received(second, origin)).toEqual([]);
 				expect(second.daemon.store.listDeliveries({ originKey: origin })).toEqual([]);
-				expect(second.herdrCalls).toEqual([]);
 			});
 		}
 
@@ -576,7 +556,6 @@ describe("task-headless-daemon", () => {
 			expect(inboundOf(rig, origin)[0]?.state).toBe("failed_notified");
 			expect(rig.daemon.store.listDeliveries({ originKey: origin })).toEqual([]);
 			expect(rig.transport.posts((text) => text.includes("[turn failed]"))).toEqual([]);
-			expect(rig.herdrCalls).toEqual([]);
 		});
 	});
 });
@@ -633,14 +612,14 @@ describe("task-headless-runtime", () => {
 				...(tasks === undefined ? {} : { tasks }),
 			});
 
-		test("the mode enum is simple|worker, and a headless port alone (no herdr) opens the worker parameters", () => {
+		test("the mode enum is simple|worker, and a headless port alone opens the worker parameters", () => {
 			const tool = build(localTask("headless", fakeMailbox().port).tasks);
 			const properties = (tool.parameters as { properties: Record<string, { enum?: string[] }> }).properties;
 			expect(properties.mode?.enum).toEqual(["simple", "worker"]);
 			expect(Object.keys(properties)).toEqual(expect.arrayContaining(["name", "host", "cwd", "taskSpec"]));
 		});
 
-		test("a local worker start without taskSpec is an error; the old mode name is not accepted; a host still needs herdr", async () => {
+		test("a local worker start without taskSpec is an error; the old mode name is not accepted; a host needs a configured dispatchHosts entry", async () => {
 			const { row, tasks } = localTask("headless", fakeMailbox().port);
 			const tool = build(tasks);
 			await expect(tool.execute({ mode: "worker", name: "x", task: "y" }, { signal })).rejects.toThrow(
@@ -651,11 +630,11 @@ describe("task-headless-runtime", () => {
 			).rejects.toThrow("taskSpec으로 등록");
 			await expect(tool.execute({ mode: "herdr", name: row.agent }, { signal })).rejects.toThrow("simple 또는 worker");
 			await expect(tool.execute({ host: "wsl", name: "x", task: "y" }, { signal })).rejects.toThrow(
-				"herdr가 꺼져 있어",
+				"알 수 없는 호스트: wsl",
 			);
 		});
 
-		test("with neither herdr nor a headless port the tool is simple-only", () => {
+		test("with neither a headless port nor a configured host the tool is simple-only", () => {
 			const tool = build();
 			expect(Object.keys((tool.parameters as { properties: object }).properties)).toEqual(["task"]);
 		});
@@ -765,36 +744,12 @@ describe("task-headless-runtime", () => {
 			expect(mailbox.calls.stopped).toEqual([origin]);
 		});
 
-		test("runtimeFor picks by the row: headless needs the port, herdr rows never touch it", () => {
+		test("runtimeFor picks by the row: headless needs the port; a legacy herdr row has no runtime and throws", () => {
 			const mailbox = fakeMailbox();
-			const options = { herdr: () => ({}) };
-			expect(() => runtimeFor(row, options)).toThrow("Mailbox 포트가 없습니다");
-			const headless = runtimeFor(row, { ...options, headless: mailbox.port });
-			expect(headless).toBeDefined();
-			const herdrRow = { ...row, runtime: "herdr" as const };
-			expect(runtimeFor(herdrRow, options)).toBeDefined();
-		});
-
-		test("AC-7: a herdr agy row's status, follow-up and close go to herdr even with the headless port", async () => {
-			const mailbox = fakeMailbox();
-			const calls: string[] = [];
-			const run = async (cmd: string[]) => {
-				calls.push(cmd.slice(1, 3).join(" "));
-				return {
-					code: 0,
-					stdout: JSON.stringify({ result: { agents: [{ name: row.agent, status: "idle" }] } }),
-					timedOut: false,
-				};
-			};
-			const agyRow = { ...row, runtime: "herdr" as const, workerModel: "agy:gemini-4-hydrogen-high" };
-			const runtime = runtimeFor(agyRow, { herdr: () => ({ run }), headless: mailbox.port });
-			await runtime.status(agyRow);
-			await runtime.prompt(agyRow, "다음");
-			await runtime.close(agyRow);
-			expect(calls.some((call) => call.startsWith("agent"))).toBe(true);
-			expect(calls.length).toBeGreaterThanOrEqual(3);
-			expect(mailbox.calls.routed).toEqual([]);
-			expect(mailbox.calls.stopped).toEqual([]);
+			expect(() => runtimeFor(row, {})).toThrow("Mailbox 포트가 없습니다");
+			expect(runtimeFor(row, { headless: mailbox.port })).toBeDefined();
+			const legacy = { ...row, runtime: "herdr" as const };
+			expect(() => runtimeFor(legacy, { headless: mailbox.port })).toThrow("제거된 herdr 런타임");
 			expect(mailbox.calls.ensured).toEqual([]);
 		});
 	});
@@ -993,12 +948,12 @@ describe("task-agy-headless", () => {
 		expect(agy.blocked.map((call) => [call.row.taskId, call.line])).toEqual([[agy.row.taskId, limit]]);
 		noteAgyTaskLimit(agy.ctx, { originKey: agy.origin, error: "model exploded", text: "", openDialogs: 0 });
 		noteAgyTaskLimit(agy.ctx, { originKey: agy.origin, text: "done", openDialogs: 0 });
-		const herdr = context({ runtime: "herdr", workerModel: "agy:gemini-4-hydrogen-high" });
-		noteAgyTaskLimit(herdr.ctx, { originKey: herdr.origin, error: limit, text: "", openDialogs: 0 });
+		const legacy = context({ runtime: "herdr", workerModel: "agy:gemini-4-hydrogen-high" });
+		noteAgyTaskLimit(legacy.ctx, { originKey: legacy.origin, error: limit, text: "", openDialogs: 0 });
 		const omp = context({ runtime: "headless" });
 		noteAgyTaskLimit(omp.ctx, { originKey: omp.origin, error: limit, text: "", openDialogs: 0 });
 		expect(agy.blocked).toHaveLength(1);
-		expect(herdr.blocked).toEqual([]);
+		expect(legacy.blocked).toEqual([]);
 		expect(omp.blocked).toEqual([]);
 
 		const done = context({ runtime: "headless", workerModel: "agy:gemini-4-hydrogen-high" });

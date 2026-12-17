@@ -251,7 +251,7 @@ export function buildHostTools(deps: HostToolDeps): HostToolDef[] {
 	// The dispatch tool is a chat-surface feature: DM and channel sessions only (lanes, monitors, review never).
 	const dispatch =
 		deps.dispatchTool !== undefined && chatOrigin !== undefined
-			? // A high_risk herdr brief asks the owner on the same card as `jabbu_request_approval`.
+			? // A high_risk worker brief asks the owner on the same card as `jabbu_request_approval`.
 				deps.dispatchTool((summary, detail, signal) => {
 					const target = needChannel();
 					return deps.broker.ask(target, summary, {

@@ -48,8 +48,6 @@ export interface LaneManagerDeps {
 	recordsRepo?(): string | undefined;
 	laneForumId?(): string | undefined; // channels.discord.laneForumId as of now: lanes open as posts there
 	idStart?(): number | undefined; // `idStart` as of now (live config): the first daily lane number
-	/** `herdrBoard.url` as of now (live config); the owner-facing cards link the dashboard's diff view under it. */
-	boardUrl?(): string | undefined;
 	store: Store;
 	channels: ChannelRegistry;
 	clock: MailboxClock;

@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { snowflakeAt } from "../src/channel/discord-ids";
 import { QUOTED_HEADER } from "../src/core/normalize";
 import { previewLine } from "../src/core/preview-line";
-import type { BoardView } from "../src/dashboard/board";
 import { discordThreadHref, renderFlowChain, renderTaskFacts } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { closeReadDbs } from "../src/dashboard/read-db";
@@ -349,7 +348,7 @@ describe("flow view", () => {
 	test("a conversation's and a TASK's detail panels carry the request's chain", async () => {
 		const snapshot = await buildSnapshot(deps());
 		const headOf = (page: string) =>
-			/<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-plan"/.exec(page)?.[1] ?? "";
+			/<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(page)?.[1] ?? "";
 		const chainOf = (head: string) => /<section class="detail-flow"[\s\S]*?<\/section>/.exec(head)?.[0] ?? "";
 
 		// The turns panel of thread A: its three TASKs, 1/3 끝남, 지금 여기 on the working one, no box selected.
@@ -420,7 +419,7 @@ describe("flow view", () => {
 	test("AC-3: ?view=flow&item=<closed TASK past the snapshot's limit> opens its panel with title and branch", async () => {
 		const snapshot = await buildSnapshot(deps());
 		const html = renderDashboardPage(snapshot, { view: "flow", item: "T-E1" });
-		const head = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-plan"/.exec(html)?.[1] ?? "";
+		const head = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(html)?.[1] ?? "";
 		expect(head).toContain("title T-E1");
 		expect(head).toContain("task/T-E1");
 		expect(head).toContain("완료");
@@ -429,7 +428,7 @@ describe("flow view", () => {
 
 		// An open TASK also carries the snapshot's TASK facts (AC progress line from the inbox renderer).
 		const open = renderDashboardPage(snapshot, { view: "flow", item: "T-A2" });
-		const openHead = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-plan"/.exec(open)?.[1] ?? "";
+		const openHead = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(open)?.[1] ?? "";
 		expect(openHead).toContain("title T-A2");
 		expect(openHead).toContain("구현 중");
 	});
@@ -562,7 +561,7 @@ const taskOf = (n: number, done: number, current: string, extra: Partial<TaskInf
 	status: "working",
 	host: "local",
 	agent: "t-20261112-99",
-	runtime: "herdr",
+	runtime: "headless",
 	branch: "task/T-20261112-99",
 	open: true,
 	updatedAt: at("09:00:00"),
@@ -633,53 +632,13 @@ describe("owner review link in a flow", () => {
 		const bar = /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
 		expect(bar).toContain(`id="detail-discord" class="button is-ghost detail-reply" href="${href}"`);
 		expect(bar).toContain(">디스코드에서 보기</a>");
-		const head = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-plan"/.exec(page)?.[1] ?? "";
+		const head = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(page)?.[1] ?? "";
 		expect(head).toContain(button);
 		expect(head).toContain('data-conversation="');
 		expect(head).toContain(">대화 보기</a>");
 	});
 
-	test("r62 F2: a card panel's sticky bar links to its TASK's flow Discord thread", async () => {
-		const snapshot = await buildSnapshot(deps());
-		if (!snapshot.flows?.ok) throw new Error("no flows");
-		const flows = snapshot.flows.items.map((item) => (item.threadRef === "A" ? { ...item, discordHref: href } : item));
-		const card = (key: string, taskId: string): BoardView["cards"][number] => ({
-			key,
-			local: true,
-			machineId: "local",
-			machineName: "oci",
-			paneId: key.replace(/^w1:/, ""),
-			workspaceId: "w1",
-			workspaceLabel: "main",
-			tabLabel: "tab",
-			paneLabel: `pane ${key}`,
-			name: `agent-${key}`,
-			agent: "omp",
-			status: "working",
-			column: "working",
-			unknown: false,
-			since: NOW - 5 * MIN,
-			cwd: "/srv/work",
-			taskId,
-		});
-		const board: BoardView = {
-			ok: true,
-			generatedAt: NOW,
-			machines: [{ id: "local", name: "oci", connected: true }],
-			cards: [card("w1:p1", "T-A1"), card("w1:p2", "T-B1")],
-		};
-		const withHref = { ...snapshot, flows: { ok: true as const, items: flows } };
-		const barOf = (page: string): string => /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
-		// The card's TASK is in chain A, which has the Discord thread: the bar links to it.
-		const bar = barOf(renderDashboardPage(withHref, { board, card: "w1:p1" }));
-		expect(bar).toContain(`id="detail-discord" class="button is-ghost detail-reply" href="${href}"`);
-		expect(bar).toContain(">디스코드에서 보기</a>");
-		// The other card's TASK is in chain B, which has no Discord thread: the link stays hidden.
-		expect(barOf(renderDashboardPage(withHref, { board, card: "w1:p2" }))).toMatch(/id="detail-discord"[^>]* hidden>/);
-	});
-
-	test("r62 F2+F3: the shipped client script carries the card link branch and the state labels", () => {
-		expect(SCRIPT).toContain("cardOf(open.id)?.taskId");
+	test("r62 F3: the shipped client script carries the state labels", () => {
 		expect(SCRIPT).toContain("TURN_STATE_LABELS[thread.latest.state]");
 		expect(SCRIPT).toContain('"pending":"대기"');
 		expect(SCRIPT).toContain('"dispatched":"진행 중"');

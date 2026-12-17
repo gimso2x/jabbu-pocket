@@ -534,7 +534,7 @@ describe("task-autoland", () => {
 				expect(end.landed).toBeUndefined();
 				expect(h.calls()).toBe(1);
 				expect(gd.store.tasks.require(row.taskId).status).toBe("review");
-				const card = buildReachedCard(row, h.gate.judgement, OWNER, undefined, {
+				const card = buildReachedCard(row, h.gate.judgement, OWNER, {
 					kind: "skipped",
 					reasons: end.blockers,
 					gate: end.gate,
@@ -1229,7 +1229,7 @@ function reads(opts: { sha?: string; remote?: boolean; gitCode?: number } = {}) 
 	const ctx = {
 		options: {
 			config: { dispatchHosts: { box: { ssh: "dev@box" } }, recordsRepo: undefined },
-			herdrRun: async (cmd: string[]): Promise<RunProcessResult> => {
+			hostRun: async (cmd: string[]): Promise<RunProcessResult> => {
 				calls.run.push(cmd);
 				const tip = cmd.join(" ").includes("rev-parse") ? `${TIP_C}\n` : "";
 				return { code: 0, stdout: tip, timedOut: false };

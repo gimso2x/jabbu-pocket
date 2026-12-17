@@ -9,7 +9,6 @@ import { readTierConfidence } from "../tasks/docs";
 import type { TaskStatus } from "../tasks/ledger";
 import { agyModelOf } from "../tasks/worker-tier";
 import { hostTimezone } from "../time";
-import type { BoardCard } from "./board";
 import { readTailJsonlRecordsSince, readTailJsonlRecordsUntil } from "./jsonl";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot-jobs";
 import { columnsOf, readApprovals } from "./trace-approvals";
@@ -196,15 +195,6 @@ export function readCwdTrace(
 	return readSessionTrace(file, where.now, live);
 }
 
-/** A worker card's trace: its omp session folder (by cwd) newest file. Only local omp cards. */
-export function readCardTrace(
-	card: Pick<BoardCard, "local" | "agent" | "cwd" | "status">,
-	where: { userHome: string; sessionsRoot: string; now: number },
-): TurnTrace {
-	if (!card.local || card.agent !== "omp") return { ok: false, error: "unsupported_card" };
-	return readCwdTrace(card.cwd, card.status === "working", where);
-}
-
 /**
  * A background job's trace: its omp session folder (by `cwd`) newest file.
  * Dead and finished jobs are traced as non-live; when `homeDir` is given, `cwd` must sit inside allowed job roots
@@ -332,6 +322,7 @@ function findWorkers(
 ): { workers: Worker[]; skippedLanes: number } {
 	const { from, to } = window;
 	const workers: Worker[] = [];
+	// `herdr_prompts` is a historical table name (D15): it holds the prompts of every worker runtime.
 	const startPreview = db.query<{ preview: string }, [string, string, number]>(
 		"SELECT preview FROM herdr_prompts WHERE origin_key = ? AND agent = ? AND kind = 'start' AND at >= ? ORDER BY at LIMIT 1",
 	);

@@ -756,7 +756,7 @@ describe("task-land-remote-ff", () => {
 				baseSha: null,
 				docsDir: join(root, "docs"),
 				land: null,
-				runtime: "herdr",
+				runtime: "ssh-omp",
 			},
 			deps: {
 				mode: "auto",
@@ -840,7 +840,7 @@ describe("task-land-remote-ff", () => {
 					return { state: "handoff", reason: "seam" };
 				},
 				config: w.env.config,
-				herdrRun: w.env.run,
+				hostRun: w.env.run,
 				prLand: { tools: w.env.tools, seams: { address: w.env.address } },
 			};
 			const local = await landTaskFor(w.row, undefined, options, w.deps);

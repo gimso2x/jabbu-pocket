@@ -73,8 +73,8 @@ export interface DaemonOptions {
 	pidAlive?: (pid: number) => boolean;
 	/** Test seam for the start time of a `jabbu-pocket lanes attach` process (pid-reuse check); default the `/proc` read. */
 	attachStartedAt?: (pid: number) => number | undefined;
-	/** Test seam for the [TASK] sweep's herdr calls (remind, agent status, board pane); default runs the real herdr. */
-	herdrRun?: ProcessRunner;
+	/** Test seam for the [TASK] sweep's and host ops' process calls (ssh, git, remind, agent status, board pane); default runs the real processes. */
+	hostRun?: ProcessRunner;
 	/** Test seam for `!restart`: git/systemctl/systemd-run runner, bun lookup and lock-holder check. */
 	restart?: Partial<Pick<RestartLauncherDeps, "run" | "isAlive" | "isExecutable" | "pathEnv" | "repoDir">>;
 	/** The new-release notice's checkout, PATH and git runner; absent (tests) = no check and no request (`releaseNotice`). */

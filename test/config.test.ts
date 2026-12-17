@@ -347,7 +347,7 @@ describe("config", () => {
 			// The same key in different objects is not a duplicate.
 			writeFileSync(
 				join(home, "config.json"),
-				`{${base}, "herdr": {}, "model": "a/b", "workerAgy": {"model": "gemini-4-hydrogen-high"}}`,
+				`{${base}, "model": "a/b", "workerAgy": {"model": "gemini-4-hydrogen-high"}}`,
 			);
 			expect(loadConfig(home).model).toBe("a/b");
 			// An escaped spelling of the same key counts as a duplicate.
@@ -445,12 +445,7 @@ describe("config", () => {
 				"costCap",
 				[{ turnUsd: 20 }, { turnUsd: 20, dailyUsd: 300 }],
 			],
-			[
-				"workerAgy loads as given; absent stays absent",
-				{ herdr: {} },
-				"workerAgy",
-				[{ model: "gemini-4-hydrogen-high" }],
-			],
+			["workerAgy loads as given; absent stays absent", {}, "workerAgy", [{ model: "gemini-4-hydrogen-high" }]],
 			[
 				"is optional; ssh alias / user@host and absolute or ~/ remoteDir are accepted, keep defaults off",
 				{},
@@ -559,9 +554,9 @@ describe("config", () => {
 				[repo]: { mode: "pr", remotes },
 				...extra,
 			});
-			/** `lanes` is written BEFORE `dispatchHosts` and `herdr`: the host check must not depend on key order. */
+			/** `lanes` is written BEFORE `dispatchHosts`: the host check must not depend on key order. */
 			const writeLanesFirst = (land: unknown, hosts: unknown = dispatchHosts): void =>
-				writeConfig({ ...baseConfig(), lanes: { land }, dispatchHosts: hosts, herdr: {}, recordsRepo: "/r/records" });
+				writeConfig({ ...baseConfig(), lanes: { land }, dispatchHosts: hosts, recordsRepo: "/r/records" });
 
 			test("remotes load as given (trailing slash dropped) and lanes may precede dispatchHosts", () => {
 				const repo = makeRepo(repoDirs);
@@ -579,7 +574,7 @@ describe("config", () => {
 				writeLanesFirst(landOf(repo, { nope: "/srv/repo" }));
 				expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.nope`);
 				writeConfig({
-					...baseConfig({ herdr: {}, dispatchHosts }),
+					...baseConfig({ dispatchHosts }),
 					lanes: { land: landOf(repo, { nope: "/srv/repo" }) },
 				});
 				expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.nope`);
@@ -655,7 +650,6 @@ describe("config", () => {
 							wsl: { ssh: "wsl-box", repos: { [repoA]: "/srv/repo", [repoB]: "/srv/shared", [repoD]: "/srv/plain" } },
 							oci: { ssh: "me@oci", repos: { [repoA]: "/srv/repo" } },
 						},
-						herdr: {},
 					}),
 				);
 				const cfg = loadConfig(home);
@@ -1086,47 +1080,83 @@ describe("config", () => {
 		});
 	});
 
-	describe("herdr", () => {
+	describe("dispatchHosts and worker keys", () => {
 		const hosts = { wsl: { ssh: "wsl" } };
-		const board = { url: "https://board.example.com/task/" };
 
-		test("is optional (absent = off); {} and an absolute bin are accepted", () => {
-			expect(loadConfig(home).herdr).toBeUndefined();
-			expect(load(baseConfig({ herdr: {} })).herdr).toEqual({});
-			const cfg = load(baseConfig({ herdr: { bin: "/opt/herdr/bin/herdr" }, dispatchHosts: hosts, herdrBoard: board }));
-			expect(cfg.herdr).toEqual({ bin: "/opt/herdr/bin/herdr" });
+		test("workerOmpArgs, workerAgy and dispatchHosts load with no runtime key; a host without runtime stays ssh-omp's default", () => {
+			const cfg = load(
+				baseConfig({
+					dispatchHosts: hosts,
+					workerOmpArgs: ["--prewalk"],
+					workerAgy: { model: "gemini-4-hydrogen-high" },
+				}),
+			);
 			expect(cfg.dispatchHosts).toEqual(hosts);
-			expect(cfg.herdrBoard).toEqual(board);
+			expect(cfg.dispatchHosts?.wsl?.runtime).toBeUndefined();
+			expect(cfg.workerOmpArgs).toEqual(["--prewalk"]);
+			expect(cfg.workerAgy).toEqual({ model: "gemini-4-hydrogen-high" });
+			expect(
+				load(baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", runtime: "ssh-omp" } } })).dispatchHosts?.wsl?.runtime,
+			).toBe("ssh-omp");
 		});
 
 		test.each([
-			["dispatchHosts without herdr", baseConfig({ dispatchHosts: hosts }), "(field=herdr)"],
-			["herdrBoard without herdr", baseConfig({ herdrBoard: board }), "(field=herdr)"],
-			["workerOmpArgs without herdr", baseConfig({ workerOmpArgs: ["--prewalk"] }), "(field=herdr)"],
-			["workerAgy without herdr", baseConfig({ workerAgy: { model: "gemini-4-hydrogen-high" } }), "(field=herdr)"],
-			["relative herdr.bin", baseConfig({ herdr: { bin: "bin/herdr" } }), "(field=herdr.bin)"],
-			["bare herdr.bin", baseConfig({ herdr: { bin: "herdr" } }), "(field=herdr.bin)"],
-			["non-string herdr.bin", baseConfig({ herdr: { bin: 5 } }), "(field=herdr.bin)"],
-			["non-object herdr", baseConfig({ herdr: true }), "(field=herdr)"],
-		])("%s is rejected", (_name, cfg, field) => {
-			expectInvalid(cfg, field);
+			["an empty root herdr", baseConfig({ herdr: {} }), "field=herdr ("],
+			["a root herdr with a bin", baseConfig({ herdr: { bin: "/opt/herdr/bin/herdr" } }), "field=herdr ("],
+			["a non-object root herdr", baseConfig({ herdr: true }), "field=herdr ("],
+			[
+				"dispatchHosts.<h>.herdrBin",
+				baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", herdrBin: "/opt/herdr" } } }),
+				"field=dispatchHosts.wsl.herdrBin (",
+			],
+			[
+				'dispatchHosts.<h>.runtime "herdr"',
+				baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", runtime: "herdr" } } }),
+				"field=dispatchHosts.wsl.runtime (",
+			],
+		])("the removed %s is refused as config_invalid naming the field", (_name, cfg, field) => {
+			const err = expectInvalid(cfg, field);
+			expect(err.message).toContain("제거된 herdr 워커 런타임 설정");
+		});
+
+		test("an unknown dispatchHosts runtime value is still refused", () => {
+			expectInvalid(
+				baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", runtime: "tmux" } } }),
+				"field=dispatchHosts.wsl.runtime",
+			);
+		});
+
+		test.each([
+			["with a url", baseConfig({ herdrBoard: { url: "https://board.example.com/task/" } })],
+			["empty object", baseConfig({ herdrBoard: {} })],
+		])("the removed herdrBoard key is refused as config_invalid naming it (%s)", (_name, cfg) => {
+			const err = expectInvalid(cfg, "herdrBoard");
+			expect(err.message).toContain("제거된 herdr 에이전트 보드 설정");
+		});
+
+		test("the removed dashboard.herdrWebUrl key is refused as config_invalid naming it", () => {
+			const err = expectInvalid(
+				baseConfig({ dashboard: { port: 7331, herdrWebUrl: "https://herdr.example.test/" } }),
+				"dashboard.herdrWebUrl",
+			);
+			expect(err.message).toContain("제거된 herdr 에이전트 보드 설정");
 		});
 
 		test("workerOmpArgs and dispatchHosts.<h>.ompArgs load as given; absent stays absent", () => {
-			const plain = load(baseConfig({ herdr: {}, dispatchHosts: hosts }));
+			const plain = load(baseConfig({ dispatchHosts: hosts }));
 			expect(plain.workerOmpArgs).toBeUndefined();
 			expect(plain.dispatchHosts?.wsl).toEqual({ ssh: "wsl" });
 			const withArgs = { wsl: { ssh: "wsl", ompArgs: ["--prewalk", "--thinking", "high"] } };
-			const cfg = load(baseConfig({ herdr: {}, dispatchHosts: withArgs, workerOmpArgs: ["--prewalk"] }));
+			const cfg = load(baseConfig({ dispatchHosts: withArgs, workerOmpArgs: ["--prewalk"] }));
 			expect(cfg.workerOmpArgs).toEqual(["--prewalk"]);
 			expect(cfg.dispatchHosts).toEqual(withArgs);
 		});
 
 		test("r47 C-F3: two dispatchHosts repos keys that collide after the trailing-slash strip are rejected", () => {
 			const hosts = { wsl: { ssh: "wsl", repos: { "/srv/a": "/r/a", "/srv/a/": "/r/b" } } };
-			expectInvalid(baseConfig({ herdr: {}, dispatchHosts: hosts }), "(field=dispatchHosts.wsl.repos./srv/a/)");
+			expectInvalid(baseConfig({ dispatchHosts: hosts }), "(field=dispatchHosts.wsl.repos./srv/a/)");
 			const distinct = { wsl: { ssh: "wsl", repos: { "/srv/a/": "/r/a", "/srv/b": "/r/b" } } };
-			writeConfig(baseConfig({ herdr: {}, dispatchHosts: distinct }));
+			writeConfig(baseConfig({ dispatchHosts: distinct }));
 			expect(loadConfig(home).dispatchHosts?.wsl?.repos).toEqual({ "/srv/a": "/r/a", "/srv/b": "/r/b" });
 		});
 
@@ -1152,13 +1182,13 @@ describe("config", () => {
 				"(field=dispatchHosts.wsl.ompArgs)",
 			],
 		])("%s is rejected naming the key", (_name, extra, field) => {
-			expectInvalid(baseConfig({ herdr: {}, ...extra }), field);
+			expectInvalid(baseConfig({ ...extra }), field);
 		});
 
 		test("recordsRepo and dispatchHosts.<h>.recordsDir load as given; absent stays absent", () => {
-			expect(load(baseConfig({ herdr: {}, dispatchHosts: hosts })).recordsRepo).toBeUndefined();
+			expect(load(baseConfig({ dispatchHosts: hosts })).recordsRepo).toBeUndefined();
 			const withRecords = { wsl: { ssh: "wsl", recordsDir: "/home/u/jabbu-records" } };
-			const cfg = load(baseConfig({ herdr: {}, dispatchHosts: withRecords, recordsRepo: "/srv/records-private" }));
+			const cfg = load(baseConfig({ dispatchHosts: withRecords, recordsRepo: "/srv/records-private" }));
 			expect(cfg.recordsRepo).toBe("/srv/records-private");
 			expect(cfg.dispatchHosts).toEqual(withRecords);
 		});
@@ -1184,7 +1214,7 @@ describe("config", () => {
 				"(field=dispatchHosts.wsl.recordDir)",
 			],
 		])("%s is rejected naming the key", (_name, extra, field) => {
-			expectInvalid(baseConfig({ herdr: {}, ...extra }), field);
+			expectInvalid(baseConfig({ ...extra }), field);
 		});
 
 		test.each([
@@ -1192,7 +1222,7 @@ describe("config", () => {
 			["a missing model", { workerAgy: {} }, "(field=workerAgy.model)"],
 			["a model read as an option", { workerAgy: { model: "--yolo" } }, "(field=workerAgy.model)"],
 		])("workerAgy: %s is rejected naming the key", (_name, extra, field) => {
-			expectInvalid(baseConfig({ herdr: {}, ...extra }), field);
+			expectInvalid(baseConfig({ ...extra }), field);
 		});
 
 		test.each([
@@ -1212,16 +1242,16 @@ describe("config", () => {
 	});
 
 	describe("taskAutoLand", () => {
-		const withHerdr = (taskAutoLand: unknown) => baseConfig({ herdr: {}, taskAutoLand });
+		const withLand = (taskAutoLand: unknown) => baseConfig({ taskAutoLand });
 
 		test("AC-5: is optional; repos are kept with their trailing slash dropped, maxRisk when given", () => {
 			const repoA = makeRepo(repoDirs);
 			const repoB = makeRepo(repoDirs);
-			expect(load(baseConfig({ herdr: {} })).taskAutoLand).toBeUndefined();
-			expect(load(withHerdr({ repos: [`${repoA}/`, repoB] })).taskAutoLand).toEqual({
+			expect(load(baseConfig()).taskAutoLand).toBeUndefined();
+			expect(load(withLand({ repos: [`${repoA}/`, repoB] })).taskAutoLand).toEqual({
 				repos: [repoA, repoB],
 			});
-			writeConfig(withHerdr({ repos: [`${repoB}//`], maxRisk: "L1" }));
+			writeConfig(withLand({ repos: [`${repoB}//`], maxRisk: "L1" }));
 			expect(loadConfig(home).taskAutoLand).toEqual({ repos: [repoB], maxRisk: "L1" });
 		});
 
@@ -1235,55 +1265,47 @@ describe("config", () => {
 			["an undefined key", (repo: string) => ({ repos: [repo], hosts: ["wsl"] }), "(field=taskAutoLand.hosts)"],
 			["a non-object", () => ["/srv/a"], "(field=taskAutoLand)"],
 		])("AC-5: %s is rejected", (_name, build, field) => {
-			expectInvalid(withHerdr(build(makeRepo(repoDirs))), field);
+			expectInvalid(withLand(build(makeRepo(repoDirs))), field);
 		});
 
 		test("r47 C-F6: a taskAutoLand repo that is not a git repo is rejected (missing path, plain dir, no commit)", () => {
-			writeConfig(withHerdr({ repos: [join(home, "no-such-repo")] }));
+			writeConfig(withLand({ repos: [join(home, "no-such-repo")] }));
 			expect(catchError(() => loadConfig(home)).message).toContain("(field=taskAutoLand.repos.0)");
 			const plain = join(home, "plain-dir");
 			mkdirSync(plain);
-			expect(loadError(withHerdr({ repos: [plain] })).message).toContain("(field=taskAutoLand.repos.0)");
+			expect(loadError(withLand({ repos: [plain] })).message).toContain("(field=taskAutoLand.repos.0)");
 			const empty = join(home, "empty-repo");
 			mkdirSync(empty);
 			git(empty, "init", "-q", "-b", "main");
-			expect(loadError(withHerdr({ repos: [empty] })).message).toContain("(field=taskAutoLand.repos.0)");
+			expect(loadError(withLand({ repos: [empty] })).message).toContain("(field=taskAutoLand.repos.0)");
 		});
 
 		test("r47 C-F6: bootChecks: false loads a not-yet-checked-out taskAutoLand repo (reload/doctor path)", () => {
 			const fake = join(home, "no-such-repo");
-			writeConfig(withHerdr({ repos: [fake] }));
+			writeConfig(withLand({ repos: [fake] }));
 			expect(loadConfig(home, { bootChecks: false }).taskAutoLand).toEqual({ repos: [fake] });
 		});
 
-		test("lane parity AC-15: taskAutoLand alone is accepted without herdr (work lanes land without it)", () => {
+		test("lane parity AC-15: taskAutoLand alone is accepted (work lanes land without a worker host)", () => {
 			const repo = makeRepo(repoDirs);
 			const cfg = load(baseConfig({ taskAutoLand: { repos: [`${repo}/`], maxRisk: "L1" } }));
-			expect(cfg.herdr).toBeUndefined();
 			expect(cfg.taskAutoLand).toEqual({ repos: [repo], maxRisk: "L1" });
-		});
-
-		test.each([
-			["dispatchHosts", { dispatchHosts: { wsl: { ssh: "wsl" } } }],
-			["herdrBoard", { herdrBoard: { url: "https://board.example.com/task/" } }],
-		])("lane parity AC-15: %s beside taskAutoLand still needs herdr (field=herdr)", (_name, extra) => {
-			expectInvalid(baseConfig({ taskAutoLand: { repos: [makeRepo(repoDirs)] }, ...extra }), "(field=herdr)");
 		});
 
 		test("a removed taskAutoLand gate key is rejected like any unknown key", () => {
 			// Assembled so the repository keeps no trace of the removed gate's name (the removal's grep check).
 			const removed = `proven${"Red"}`;
-			expectInvalid(withHerdr({ repos: [makeRepo(repoDirs)], [removed]: {} }), `(field=taskAutoLand.${removed})`);
+			expectInvalid(withLand({ repos: [makeRepo(repoDirs)], [removed]: {} }), `(field=taskAutoLand.${removed})`);
 		});
 
 		test("lane review AC-9: review is kept with its model and timeoutMs (timeoutMs optional)", () => {
 			const repo = makeRepo(repoDirs);
-			writeConfig(withHerdr({ repos: [repo], review: { model: "anthropic/claude-sonnet-5-5:medium" } }));
+			writeConfig(withLand({ repos: [repo], review: { model: "anthropic/claude-sonnet-5-5:medium" } }));
 			expect(loadConfig(home).taskAutoLand).toEqual({
 				repos: [repo],
 				review: { model: "anthropic/claude-sonnet-5-5:medium" },
 			});
-			writeConfig(withHerdr({ repos: [repo], review: { model: "m", timeoutMs: 1_800_000 } }));
+			writeConfig(withLand({ repos: [repo], review: { model: "m", timeoutMs: 1_800_000 } }));
 			expect(loadConfig(home).taskAutoLand?.review).toEqual({ model: "m", timeoutMs: 1_800_000 });
 		});
 
@@ -1300,20 +1322,20 @@ describe("config", () => {
 			["an unknown key", { model: "m", tools: "read" }, "(field=taskAutoLand.review.tools)"],
 			["a non-object", "m", "(field=taskAutoLand.review)"],
 		])("lane review AC-9: %s is rejected", (_name, review, field) => {
-			expectInvalid(withHerdr({ repos: [makeRepo(repoDirs)], review }), field);
+			expectInvalid(withLand({ repos: [makeRepo(repoDirs)], review }), field);
 		});
 
 		test("review confidence AC-6: review.confident is kept as written", () => {
 			const repo = makeRepo(repoDirs);
 			writeConfig(
-				withHerdr({ repos: [repo], review: { model: "m", confident: { maxRisk: "L3", minConfidence: 0.85 } } }),
+				withLand({ repos: [repo], review: { model: "m", confident: { maxRisk: "L3", minConfidence: 0.85 } } }),
 			);
 			expect(loadConfig(home).taskAutoLand?.review).toEqual({
 				model: "m",
 				confident: { maxRisk: "L3", minConfidence: 0.85 },
 			});
 			writeConfig(
-				withHerdr({
+				withLand({
 					repos: [repo],
 					maxRisk: "L1",
 					review: { model: "m", confident: { maxRisk: "L2", minConfidence: 1 } },
@@ -1342,7 +1364,7 @@ describe("config", () => {
 			["an unknown confident key", undefined, { maxRisk: "L3", minConfidence: 0.9, floor: 1 }, "floor)"],
 		])("review confidence AC-6: %s is rejected", (_name, maxRisk, confident, field) => {
 			expectInvalid(
-				withHerdr({
+				withLand({
 					repos: [makeRepo(repoDirs)],
 					...(maxRisk === undefined ? {} : { maxRisk }),
 					review: { model: "m", confident },
@@ -1353,7 +1375,7 @@ describe("config", () => {
 
 		test("review confidence AC-6: a non-object confident is rejected", () => {
 			expectInvalid(
-				withHerdr({ repos: [makeRepo(repoDirs)], review: { model: "m", confident: 0.9 } }),
+				withLand({ repos: [makeRepo(repoDirs)], review: { model: "m", confident: 0.9 } }),
 				"(field=taskAutoLand.review.confident)",
 			);
 		});
@@ -1363,8 +1385,8 @@ describe("config", () => {
 			writeFileSync(overlay, "modelRoles: {}\n");
 			const repo = makeRepo(repoDirs);
 			const qa = { minRisk: "L3" as const, overlay, model: "zai/glm-5.3-flash:high", timeoutMs: 1_200_000 };
-			expect(load(withHerdr({ repos: [repo], qa })).taskAutoLand?.qa).toEqual(qa);
-			writeConfig(withHerdr({ repos: [repo], qa: { overlay, model: "m" } }));
+			expect(load(withLand({ repos: [repo], qa })).taskAutoLand?.qa).toEqual(qa);
+			writeConfig(withLand({ repos: [repo], qa: { overlay, model: "m" } }));
 			expect(loadConfig(home).taskAutoLand?.qa).toEqual({ overlay, model: "m" });
 		});
 
@@ -1387,7 +1409,7 @@ describe("config", () => {
 			writeFileSync(overlay, "modelRoles: {}\n");
 			const shaped =
 				typeof qa === "string" ? qa : { ...qa, ...("overlay" in qa && qa.overlay === "<file>" ? { overlay } : {}) };
-			expectInvalid(withHerdr({ repos: [makeRepo(repoDirs)], qa: shaped }), field);
+			expectInvalid(withLand({ repos: [makeRepo(repoDirs)], qa: shaped }), field);
 		});
 
 		test("AC-5: taskAutoLand is a live field (jabbu-pocket reload applies it without a restart)", () => {
@@ -1431,8 +1453,6 @@ describe("config", () => {
 				port: 7331,
 				bind: "::1",
 			});
-			writeConfig(baseConfig({ dashboard: { port: 7331, herdrWebUrl: "https://herdr.example.test/" } }));
-			expect(loadConfig(home).dashboard).toEqual({ port: 7331, herdrWebUrl: "https://herdr.example.test/" });
 			writeConfig(baseConfig({ dashboard: { port: 7331, allowedHosts: ["jabbu.example.com"] } }));
 			expect(loadConfig(home).dashboard).toEqual({ port: 7331, allowedHosts: ["jabbu.example.com"] });
 		});
@@ -1446,7 +1466,7 @@ describe("config", () => {
 			[{ port: 7331, allowedHosts: ["bad host"] }, "dashboard.allowedHosts"],
 			[{ port: 7331, allowedHosts: "jabbu.example.com" }, "dashboard.allowedHosts"],
 			[{ port: 7331, allowedHosts: ["https://jabbu.example.com/"] }, "dashboard.allowedHosts"],
-			[{ port: 7331, herdrWebUrl: "javascript:alert(1)" }, "dashboard.herdrWebUrl"],
+			[{ port: 7331, herdrWebUrl: "https://herdr.example.test/" }, "dashboard.herdrWebUrl"],
 			[{ port: 7331, herdrWebUrl: 7317 }, "dashboard.herdrWebUrl"],
 			["7331", "field=dashboard"],
 		])("AC-8: %j is a ConfigError naming %s", (dashboard, field) => {
@@ -1625,9 +1645,7 @@ describe("config", () => {
 		});
 
 		test("I-6: a dispatchHosts name with control characters loads but is flagged", () => {
-			writeConfig(
-				baseConfig({ herdr: {}, dispatchHosts: { "wsl\nfake ok": { ssh: "wsl" }, "oci-2": { ssh: "oci" } } }),
-			);
+			writeConfig(baseConfig({ dispatchHosts: { "wsl\nfake ok": { ssh: "wsl" }, "oci-2": { ssh: "oci" } } }));
 			const cfg = loadConfig(home);
 			expect(cfg.warnings).toEqual([{ field: "dispatchHosts", reason: "unsafe_name" }]);
 			expect(Object.keys(cfg.dispatchHosts ?? {})).toContain("oci-2");

@@ -3,8 +3,6 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
-import { boardCardLink } from "../dispatch/board";
-import { herdrAgentStatus } from "../dispatch/omp";
 import { heavyRunPaths, readHeavyRunStates } from "../heavy-run";
 import { IpcNoResponse } from "../ipc-errors";
 import { pidAlive } from "../lock";
@@ -23,7 +21,6 @@ import type { TaskHostOps } from "../tasks/host";
 import type { ReadTask, TaskRow } from "../tasks/ledger";
 import { headlessStatusFromLedger, sshOmpAgentStatus } from "../tasks/runtime";
 import { localIso } from "../time";
-import { type BoardPromptRef, type BoardState, type BoardSummary, type BoardTaskRef, summarizeBoard } from "./board";
 import { withContextLoad } from "./context-load";
 import { type CostLedgerInfo, readCostLedger } from "./cost-ledger";
 import { type OverlapView, readEditOverlaps, shownOverlaps } from "./edit-overlap";
@@ -47,7 +44,6 @@ import {
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
-import { readDb, rows } from "./read-db";
 import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
 import { message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
@@ -59,15 +55,7 @@ import {
 	readApprovalsSection,
 	readAutoChoicesSection,
 } from "./snapshot-approvals";
-import { isStatusResponse, sharedFetch } from "./snapshot-fetch";
-import {
-	type HerdrHostInfo,
-	type HerdrListing,
-	type HerdrSay,
-	herdrTargets,
-	listHerdrAgents,
-	localSays,
-} from "./snapshot-herdr";
+import { isStatusResponse } from "./snapshot-fetch";
 import { JOB_LIMIT, type JobInfo, jobAllowedRoots, readJobs } from "./snapshot-jobs";
 import { type MonitorInfo, readMonitorsSection, type TimerInfo } from "./snapshot-monitors";
 import { readUnitJobs } from "./snapshot-unit-jobs";
@@ -77,7 +65,7 @@ import { taskTurnFields } from "./turn";
 import { buildTurnsSection, type PeerTurnError, type ThreadInfo, type TurnInfo } from "./turn-board";
 import { readUsageLimits, type UsageLimitsInfo } from "./usage-limits";
 import { withAgyBlockedOverlay } from "./usage-limits-agy";
-import type { FlowChainInfo, HerdrState, LaneInfo, TaskInfo } from "./work-types";
+import type { FlowChainInfo, LaneInfo, TaskInfo, WorkerState } from "./work-types";
 
 const IPC_TIMEOUT_MS = 10_000;
 const TASK_EVAL_TIMEOUT_MS = 15_000;
@@ -167,8 +155,6 @@ export interface DashboardSnapshot {
 	/** Always built; optional only so snapshots made before the flow view still type. */
 	flows?: Section<{ items: FlowChainInfo[] }>;
 	lanes: Section<{ items: LaneInfo[] }>;
-	/** `herdr agent list` per host, or live board summary + local pane `says`. */
-	herdr: Section<{ hosts: HerdrHostInfo[]; board?: BoardSummary; says?: HerdrSay[] }>;
 	/** `items`: the pending ones, oldest first; `recent`: the last settled ones, newest first. */
 	approvals: Section<{ items: ApprovalInfo[]; recent: ApprovalDecision[]; stats: ApprovalStats }>;
 	/** The `ask` questions the deadline answered; optional so hand-made snapshots still type. */
@@ -217,10 +203,8 @@ export type DashboardConfig = Partial<
 		| "ompExecutable"
 		| "ompProfile"
 		| "offsite"
-		| "herdr"
 		| "dispatchPool"
 		| "dispatchHosts"
-		| "herdrBoard"
 		| "costCap"
 		| "hostSessionCeiling"
 		| "dashboard"
@@ -246,13 +230,13 @@ export interface SnapshotDeps {
 	homeDir: string;
 	/** Checkout whose short HEAD is shown. */
 	repoDir: string;
-	/** Absent for a home without config.json: no herdr, no board, local tasks only. */
+	/** Absent for a home without config.json: local tasks only. */
 	config: DashboardConfig | undefined;
 	/** The bot's zone (`config.timezone`; the host zone for a home without config.json): every time is written in it. */
 	timezone: string;
 	now(): number;
 	callDaemon(socketPath: string, request: unknown, timeoutMs: number): Promise<unknown>;
-	/** herdr, ssh and git calls. */
+	/** ssh and git calls. */
 	run: ProcessRunner;
 	/** omp version line for the database fallback (the daemon reports its own). */
 	ompVersion(): Promise<string>;
@@ -260,10 +244,6 @@ export interface SnapshotDeps {
 	peers?: PeerInstall[];
 	/** File and git access of a task's host (`null` = local); throws for an unknown host. */
 	hostOps(host: string | null): TaskHostOps;
-	/** fetch used to resolve board card links. */
-	fetch?: typeof fetch;
-	/** The live agent board (config has `herdrBoard`); undefined before its first list or while it is down. */
-	board?: () => BoardState | undefined;
 	/** The health gates; default {@link collectGates}. */
 	collectGates?: (options: GatesOptions) => Gate[];
 	/** Whether a job's `pid` still runs; default {@link pidAlive}. */
@@ -276,7 +256,7 @@ export interface SnapshotDeps {
 
 const sharedSessionModel = createSessionModelReader();
 
-/** Identical commands inside one snapshot share one process (one `herdr agent list` or `ps` per host). */
+/** Identical commands inside one snapshot share one process (one `ps` per host). */
 function sharedRunner(run: ProcessRunner): ProcessRunner {
 	const calls = new Map<string, Promise<RunProcessResult>>();
 	return (cmd, opts) => {
@@ -312,7 +292,6 @@ function summarizeStatus(report: StatusReport): Omit<DaemonInfo, "heartbeat" | "
 export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapshot> {
 	const now = deps.now();
 	const run = sharedRunner(deps.run);
-	const machinesFetch = sharedFetch(deps.fetch ?? fetch);
 	const { config, repoDir, timezone } = deps;
 	const guildIds = config?.channels?.discord?.guildIds;
 	const discordGuild = guildIds?.length === 1 ? (guildIds[0] ?? null) : null;
@@ -336,19 +315,6 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 				: undefined;
 		void startRemotePeerHealth(deps.peers ?? [], { run, now: () => now });
 		const costLedger = deps.usageLimits === true ? readCostLedger(deps.homeDir, deps.now, timezone) : undefined;
-		const targets = herdrTargets(config);
-		// Run on first use only: with a live board and no open TASK on a host, that host's `herdr agent list` is not needed.
-		const listings = new Map<string, Promise<HerdrListing>>();
-		const listingOf = (host: string): Promise<HerdrListing> | undefined => {
-			const target = targets.find((candidate) => candidate.host === host);
-			if (target === undefined) return undefined;
-			const listing =
-				listings.get(host) ??
-				listHerdrAgents(target, run).catch((error: unknown) => ({ ok: false as const, error: message(error) }));
-			listings.set(host, listing);
-			return listing;
-		};
-
 		const daemon = section(async (): Promise<DaemonInfo> => {
 			let report: StatusReport | undefined;
 			let noAnswer = false,
@@ -431,29 +397,14 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			return withContextLoad(built, handle, deps);
 		});
 		const editOverlaps = turns.then((t) =>
-			readEditOverlaps({ db, now, peers: deps.peers ?? [], threads: t.ok ? t.threads : [], listing: listingOf }),
+			readEditOverlaps({ db, now, peers: deps.peers ?? [], threads: t.ok ? t.threads : [] }),
 		);
 
-		const herdrStateOf = async (row: TaskRow): Promise<HerdrState> => {
+		/** A legacy `herdr` row has no runtime to ask: it shows without a live worker state. */
+		const workerStateOf = async (row: TaskRow): Promise<WorkerState | undefined> => {
 			if (row.runtime === "headless") return { ok: true, status: headlessStatusFromLedger(needDb(), row) };
 			if (row.runtime === "ssh-omp") return sshOmpAgentStatus(config?.dispatchHosts, row, run);
-			if (config?.herdr === undefined) return { ok: false, error: "herdr is not configured" };
-			const target = targets.find((candidate) => candidate.host === (row.host ?? "local"));
-			if (target === undefined) return { ok: false, error: `unknown host: ${row.host}` };
-			return herdrAgentStatus(row.agent, {
-				herdrBin: target.herdrBin,
-				timeoutMs: target.timeoutMs,
-				run,
-				...(target.sshTarget === undefined ? {} : { sshTarget: target.sshTarget }),
-			});
-		};
-
-		const linkOf = async (row: TaskRow): Promise<string | undefined> => {
-			const board = config?.herdrBoard;
-			if (board === undefined || row.runtime !== "herdr") return undefined;
-			const listing = await listingOf(row.host ?? "local");
-			const paneId = listing?.ok === true ? listing.agents.find(({ name }) => name === row.agent)?.paneId : undefined;
-			return boardCardLink(board, row.host, paneId, { fetch: machinesFetch });
+			return undefined;
 		};
 
 		/** `typical` and `elapsedMs` of a `working` TASK; neither for another status or under 10 samples. */
@@ -461,15 +412,14 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 
 		const describeOpen = async ({ row, broken }: ReadTask): Promise<TaskInfo> => {
 			const info: TaskInfo = { ...baseTask({ row, broken }, timezone), ...durationOf(row) };
-			const [evaluation, herdr, link] = await Promise.all([
+			const [evaluation, worker] = await Promise.all([
 				withTimeout(
 					(async () => sharedTaskEvalMemo.evaluate(row, deps.hostOps(row.host)))(),
 					TASK_EVAL_TIMEOUT_MS,
 					`${row.taskId} evaluation`,
 				).catch((error: unknown) => ({ ok: false as const, error: message(error) })),
-				// One row's herdr failure shows as that row's herdr error, never as a missing tasks section.
-				herdrStateOf(row).catch((error: unknown): HerdrState => ({ ok: false, error: message(error) })),
-				linkOf(row),
+				// One row's worker failure shows as that row's worker error, never as a missing tasks section.
+				workerStateOf(row).catch((error: unknown): WorkerState => ({ ok: false, error: message(error) })),
 			]);
 			if (evaluation.ok) {
 				const j = evaluation.judgement;
@@ -485,9 +435,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 				info.acceptance = j.acceptance.map((item) => ({ ...item, text: redact(item.text) }));
 				info.steps = j.steps.map((step) => ({ ...step, text: redact(step.text) }));
 			} else info.error = [info.error ?? [], message(evaluation.error)].flat().join(" · ");
-			info.herdr = herdr.ok ? herdr : { ok: false, error: message(herdr.error) };
-			if (link !== undefined) info.link = link;
-			info.overlap = (await editOverlaps).overlaps?.hints[`task:${row.taskId}`];
+			if (worker !== undefined) info.worker = worker.ok ? worker : { ok: false, error: message(worker.error) };
 			return Object.assign(info, taskTurnFields(row, evaluation.ok ? evaluation.judgement : undefined));
 		};
 
@@ -530,50 +478,6 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 				...(deps.peers === undefined ? {} : { peers: deps.peers }),
 			}),
 		);
-
-		const herdr = section(async () => {
-			const live = deps.board?.();
-			if (live !== undefined) {
-				// The board hides the agent list; the local one is still asked when a local pane is blocked or done, for its session file.
-				const asking = live.cards.some((card) => card.local && (card.status === "blocked" || card.status === "done"));
-				const listing = asking ? await listingOf("local") : undefined;
-				const says = listing?.ok ? localSays(listing.agents, deps.now) : [];
-				return {
-					hosts: [] as HerdrHostInfo[],
-					board: summarizeBoard(live),
-					...(says.length === 0 ? {} : { says }),
-				};
-			}
-			const owners =
-				db === undefined
-					? []
-					: rows<{ task_id: string; agent: string; host: string | null }>(
-							db,
-							"SELECT task_id, agent, host FROM tasks WHERE status IN ('working','blocked','review') ORDER BY created_at DESC",
-						);
-			if (targets.length === 0)
-				return { hosts: [{ host: "local", ok: false as const, error: "herdr is not configured" }] };
-			const says: HerdrSay[] = [];
-			const hosts = await Promise.all(
-				targets.map(async (target): Promise<HerdrHostInfo> => {
-					const listing = (await listingOf(target.host)) as HerdrListing;
-					if (!listing.ok) return { host: target.host, ok: false, error: listing.error };
-					const own = target.host === "local" ? localSays(listing.agents, deps.now) : [];
-					says.push(...own);
-					return {
-						host: target.host,
-						ok: true,
-						agents: listing.agents.map((agent) => {
-							const owner = owners.find((task) => task.agent === agent.name && (task.host ?? "local") === target.host);
-							const found = own.find((say) => say.paneId === agent.paneId);
-							const { host: _h, paneId: _p, status: _s, ...said } = found ?? { host: "", paneId: "", status: "" };
-							return { ...agent, ...said, ...(owner === undefined ? {} : { taskId: owner.task_id }) };
-						}),
-					};
-				}),
-			);
-			return { hosts, ...(says.length === 0 ? {} : { says }) };
-		});
 
 		const approvals = section(() =>
 			readApprovalsSection(needDb(), { now, iso, channelNames: config?.dashboard?.channelNames }),
@@ -626,7 +530,6 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			tasks: await tasks,
 			flows: await flows,
 			lanes: await lanes,
-			herdr: await herdr,
 			approvals: await approvals,
 			autoChoices: await autoChoices,
 			monitors: await monitors,
@@ -651,35 +554,4 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 	} finally {
 		db?.close();
 	}
-}
-
-/**
- * Open TASKs (working, blocked, review) the board cards are matched against, through a read-only handle; none without a database or a tasks table.
- */
-export function readBoardTasks(homeDir: string): BoardTaskRef[] {
-	const dbPath = join(homeDir, "jabbu.db");
-	if (!existsSync(dbPath)) return [];
-	return rows<{ task_id: string; agent: string; worktree: string }>(
-		readDb(dbPath),
-		"SELECT task_id, agent, worktree FROM tasks WHERE status IN ('working','blocked','review') ORDER BY task_id",
-	).map((r) => ({ taskId: r.task_id, agent: r.agent, worktree: r.worktree }));
-}
-
-/**
- * The newest recorded herdr prompt of every (host, agent) through a read-only handle, for the board cards' 마지막 지시; none without a database or before the daemon created the table.
- */
-export function readBoardPrompts(homeDir: string): BoardPromptRef[] {
-	const dbPath = join(homeDir, "jabbu.db");
-	if (!existsSync(dbPath)) return [];
-	const db = readDb(dbPath);
-	const table = rows<{ n: number }>(
-		db,
-		"SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'herdr_prompts'",
-	);
-	if ((table[0]?.n ?? 0) === 0) return [];
-	return rows<BoardPromptRef>(
-		db,
-		`SELECT id, host, agent, kind, preview, at FROM herdr_prompts
-			WHERE id IN (SELECT MAX(id) FROM herdr_prompts GROUP BY host, agent)`,
-	);
 }

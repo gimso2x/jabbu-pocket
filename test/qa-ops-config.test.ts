@@ -81,14 +81,8 @@ describe("qa-x-ops-config", () => {
 
 	describe("qa-x #1: nested config blocks refuse unknown keys", () => {
 		const cases: Array<[string, Record<string, unknown>, string]> = [
-			[
-				"dispatchHosts.<h>",
-				{ herdr: {}, dispatchHosts: { wsl: { ssh: "wsl", workdir: "/x" } } },
-				"dispatchHosts.wsl.workdir",
-			],
+			["dispatchHosts.<h>", { dispatchHosts: { wsl: { ssh: "wsl", workdir: "/x" } } }, "dispatchHosts.wsl.workdir"],
 			["offsite", { offsite: { ssh: "box", remoteDir: "~/b", keepp: 3 } }, "offsite.keepp"],
-			["herdrBoard", { herdr: {}, herdrBoard: { url: "https://x.test/", apii: "https://x.test/" } }, "herdrBoard.apii"],
-			["herdr", { herdr: { binn: "/usr/bin/herdr" } }, "herdr.binn"],
 		];
 		for (const [name, overrides, field] of cases) {
 			test(`${name}: a typo is config_invalid`, () => {
@@ -102,10 +96,8 @@ describe("qa-x-ops-config", () => {
 		test("the known keys of every block still load", () => {
 			writeConfig(
 				baseConfig({
-					herdr: { bin: "/usr/bin/herdr" },
-					dispatchHosts: { wsl: { ssh: "wsl", workDir: "/x", herdrBin: "/b/herdr", ompArgs: ["--x"] } },
+					dispatchHosts: { wsl: { ssh: "wsl", workDir: "/x", ompArgs: ["--x"] } },
 					offsite: { ssh: "box", remoteDir: "~/b", keep: 3 },
-					herdrBoard: { url: "https://x.test/", api: "https://x.test/api" },
 				}),
 			);
 			expect(loadConfig(home).dispatchHosts?.wsl?.workDir).toBe("/x");
@@ -133,18 +125,14 @@ describe("qa-x-ops-config", () => {
 		});
 	});
 
-	describe("qa-x #5: doctor keeps checking herdr when a token file is broken", () => {
-		test("a missing token file does not hide the herdr line", async () => {
-			writeConfig(baseConfig({ herdr: {} }));
+	describe("qa-x #5: doctor keeps checking dispatch hosts when a token file is broken", () => {
+		test("a missing token file does not hide the dispatch host line", async () => {
+			writeConfig(baseConfig({ dispatchHosts: { box1: { ssh: "host1", runtime: "ssh-omp" } } }));
 			rmSync(join(home, "secrets", "discord.token"));
-			const run: ProcessRunner = async (cmd) => ({
-				code: 0,
-				stdout: cmd.includes("--version") ? "herdr 1.0\n" : "omp: current\n",
-				timedOut: false,
-			});
+			const run: ProcessRunner = async () => ({ code: 0, stdout: "", timedOut: false });
 			const lines: string[] = [];
 			await doctorCommand(home, (line) => lines.push(line), { doctor: async () => 0, run });
-			expect(lines.some((line) => line.startsWith("ok herdr:"))).toBe(true);
+			expect(lines).toContain("ok dispatch host box1: ssh host1");
 		});
 	});
 
@@ -345,9 +333,9 @@ describe("qa-z-ops-config", () => {
 
 	describe("qa-z #3: workerAgy unknown keys", () => {
 		test("an unknown workerAgy key is config_invalid", () => {
-			writeConfig({ herdr: {}, workerAgy: { model: "gemini-3", modle: "x" } });
+			writeConfig({ workerAgy: { model: "gemini-3", modle: "x" } });
 			expect(invalidField()).toContain("field=workerAgy.modle");
-			writeConfig({ herdr: {}, workerAgy: { model: "gemini-3" } });
+			writeConfig({ workerAgy: { model: "gemini-3" } });
 			expect(loadConfig(home).workerAgy).toEqual({ model: "gemini-3" });
 		});
 	});

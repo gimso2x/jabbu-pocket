@@ -1,68 +1,36 @@
-import type { BoardCard, BoardPanel } from "./board";
 import type { DashboardSnapshot, TaskInfo } from "./snapshot";
-import { cardSay, type TurnGroup, turnOf } from "./turn";
+import { type TurnGroup, turnOf } from "./turn";
 import type { ThreadInfo } from "./turn-board";
 
 /** An entry's group as {@link turnOf} judges it without read marks (never `read`). */
 export type InboxCol = TurnGroup;
 
-/** One inbox row: an agent pane (with its TASK merged in), or an open TASK no pane carries (`orphan`: the live board lacks its pane). */
+/** One inbox row: an open TASK or a conversation. */
 export interface InboxEntry {
 	id: string;
-	kind: "card" | "task" | "conversation";
+	kind: "task" | "conversation";
 	col: InboxCol;
-	orphan?: boolean;
 	since: number;
 	title: string;
 	machine: string;
 	taskId: string;
-	card?: BoardCard;
 	task?: TaskInfo;
 	thread?: ThreadInfo;
 }
 
 /**
- * A board card with what its pane said merged in: the snapshot's `herdr.says` entry of the same host and pane, while
- * the card still has the status it was read in. Self-contained (shipped to the page).
+ * The inbox rows of a snapshot, each with its group ({@link turnOf}, no read marks); no search, no order.
+ * Self-contained apart from `turnOf` (shipped to the page).
  */
-export function cardWithSay(s: DashboardSnapshot | null | undefined, card: BoardCard): BoardCard {
-	const says = s?.herdr.ok ? (s.herdr.says ?? []) : [];
-	const host = card.local ? "local" : card.machineId;
-	const say = says.find((item) => item.host === host && item.paneId === card.paneId && item.status === card.status);
-	if (say === undefined) return card;
-	const { host: _host, paneId: _pane, status: _status, ...fields } = say;
-	return { ...card, ...fields };
-}
-
-/**
- * The inbox rows of a snapshot and the live board, each with its group ({@link turnOf}, no read marks); no search, no
- * order. Self-contained apart from `cardWithSay`/`turnOf` (shipped to the page).
- */
-export function inboxEntries(s: DashboardSnapshot, live?: BoardPanel | null): InboxEntry[] {
-	const board = live?.ok ? live : undefined;
+export function inboxEntries(s: DashboardSnapshot): InboxEntry[] {
 	const msOf = (iso: string | undefined): number => {
 		const ms = Date.parse(iso ?? "");
 		return Number.isNaN(ms) ? 0 : ms;
 	};
 	const tasks = s.tasks.ok ? s.tasks.items : [];
 	const entries: InboxEntry[] = [];
-	for (const boardCard of board?.cards ?? []) {
-		const card = cardWithSay(s, boardCard);
-		const task = card.taskId === undefined ? undefined : tasks.find((item) => item.taskId === card.taskId);
-		entries.push({
-			id: card.key,
-			kind: "card",
-			col: "done",
-			since: card.since,
-			title: task?.title || card.paneLabel,
-			machine: card.machineName,
-			taskId: card.taskId ?? "",
-			card,
-			...(task === undefined ? {} : { task }),
-		});
-	}
 	for (const task of tasks) {
-		if (!task.open || entries.some((entry) => entry.taskId === task.taskId)) continue;
+		if (!task.open) continue;
 		entries.push({
 			id: task.taskId,
 			kind: "task",
@@ -72,8 +40,6 @@ export function inboxEntries(s: DashboardSnapshot, live?: BoardPanel | null): In
 			machine: task.host,
 			taskId: task.taskId,
 			task,
-			// While the board is live, an open own herdr TASK whose pane is not on it has lost its agent.
-			...(board === undefined || task.runtime !== "herdr" || task.install !== undefined ? {} : { orphan: true }),
 		});
 	}
 	for (const thread of s.turns?.ok ? s.turns.threads : []) {
@@ -84,24 +50,6 @@ export function inboxEntries(s: DashboardSnapshot, live?: BoardPanel | null): In
 	}
 	for (const entry of entries) entry.col = turnOf(entry).group;
 	return entries;
-}
-
-/** How long an idle or finished pane with no TASK sits in 확인함 before it counts as 방치. Shipped to the page. */
-export const STALE_MS = 24 * 3_600_000;
-
-/**
- * A 방치 entry: a herdr pane in 확인함 tied to no TASK (no merged TASK and no `taskId`, so a TASK pane stays out
- * while the TASK list cannot be read), in that state for `STALE_MS` or since an unknown time (`since` 0). Self-contained
- * apart from `STALE_MS` (shipped beside it).
- */
-export function isStale(entry: InboxEntry, now: number): boolean {
-	return (
-		entry.kind === "card" &&
-		entry.col === "done" &&
-		entry.task === undefined &&
-		entry.taskId === "" &&
-		(entry.since === 0 || now - entry.since >= STALE_MS)
-	);
 }
 
 /**
@@ -130,8 +78,8 @@ export function byAttention(a: InboxEntry, b: InboxEntry): number {
  * The 내 차례 entries in the one order the next line, the number badges and keys and the tab title use; never
  * filtered by the search. Self-contained apart from `inboxEntries`/`byAttention` (shipped beside it).
  */
-export function inboxAttention(s: DashboardSnapshot, live?: BoardPanel | null): InboxEntry[] {
-	return inboxEntries(s, live)
+export function inboxAttention(s: DashboardSnapshot): InboxEntry[] {
+	return inboxEntries(s)
 		.filter((entry) => entry.col === "mine")
 		.sort(byAttention);
 }
@@ -146,16 +94,15 @@ export function faviconHref(state: "ok" | "attention" | "bad"): string {
 }
 
 /**
- * The tab title and icon: `(!)` when the last refresh failed, the daemon is not running or the board is cut off;
+ * The tab title and icon: `(!)` when the last refresh failed or the daemon is not running;
  * otherwise the 확인 필요 count. Self-contained apart from `inboxAttention`/`faviconHref` (shipped beside it).
  */
 export function tabSignal(
 	s: DashboardSnapshot,
-	board: BoardPanel | null | undefined,
 	failed: boolean,
 ): { count: number; bad: boolean; title: string; favicon: string } {
-	const bad = failed || !s.daemon.ok || !s.daemon.running || (board !== undefined && board !== null && !board.ok);
-	const count = inboxAttention(s, board).length;
+	const bad = failed || !s.daemon.ok || !s.daemon.running;
+	const count = inboxAttention(s).length;
 	const title = bad ? "(!) jabbu 현황판" : count > 0 ? `(${count}) 확인 필요 · jabbu 현황판` : "jabbu 현황판";
 	return { count, bad, title, favicon: faviconHref(bad ? "bad" : count > 0 ? "attention" : "ok") };
 }
@@ -216,17 +163,15 @@ export function readUnread(store: UnreadStorage): UnreadState {
 }
 
 /**
- * What the owner cares to see change: a card's pane status, its TASK's status/failure, the column and its say; a lone
- * TASK's status, failure, worker check and column; a conversation's latest turn and column. Self-contained (shipped).
+ * What the owner cares to see change: a TASK's status, failure, worker check and column; a conversation's latest turn and column. Self-contained (shipped).
  */
 export function entrySig(entry: InboxEntry): string {
 	const task = entry.task;
 	const taskPart = task === undefined ? "-" : `${task.status}/${task.error === undefined ? "" : "error"}`;
 	if (entry.kind === "conversation") return `conversation|${entry.thread?.latest.inboundId ?? ""}|${entry.col}`;
-	if (entry.kind === "card") return `card|${entry.card?.status ?? ""}|${taskPart}|${entry.col}${cardSay(entry.card)}`;
-	const herdr = task?.herdr;
-	const herdrPart = herdr === undefined ? "-" : herdr.ok ? `ok/${herdr.status}` : "fail";
-	return `task|${taskPart}|${herdrPart}|${entry.col}`;
+	const worker = task?.worker;
+	const workerPart = worker === undefined ? "-" : worker.ok ? `ok/${worker.status}` : "fail";
+	return `task|${taskPart}|${workerPart}|${entry.col}`;
 }
 
 /**
@@ -247,26 +192,21 @@ export function unreadIds(entries: InboxEntry[], store: UnreadStorage, now: numb
 		.map((entry) => entry.id);
 }
 
-/** Whether a snapshot reads the whole inbox: the TASK list and, with the board on, the board (else seeding misleads). */
-export function unreadReady(s: DashboardSnapshot, board: BoardPanel | null | undefined): boolean {
-	return s.tasks.ok && (board === undefined || board?.ok === true);
+/** Whether a snapshot reads the whole inbox: the TASK list (else seeding misleads). */
+export function unreadReady(s: DashboardSnapshot): boolean {
+	return s.tasks.ok;
 }
 
 /**
  * The first visit: records every inbox entry as read and marks the store seeded, once a snapshot reads the whole inbox
- * ({@link unreadReady}; `board` undefined = off). Returns whether it wrote. Self-contained apart from its callees.
+ * ({@link unreadReady}). Returns whether it wrote. Self-contained apart from its callees.
  */
-export function seedStore(
-	store: UnreadStorage,
-	s: DashboardSnapshot,
-	board: BoardPanel | null | undefined,
-	now: number,
-): boolean {
-	if (!unreadReady(s, board)) return false;
+export function seedStore(store: UnreadStorage, s: DashboardSnapshot, now: number): boolean {
+	if (!unreadReady(s)) return false;
 	const state = readUnread(store);
 	if (state.seeded) return false;
 	const seen = { ...state.seen };
-	for (const entry of inboxEntries(s, board)) seen[entry.id] = { sig: entrySig(entry), since: entry.since, at: now };
+	for (const entry of inboxEntries(s)) seen[entry.id] = { sig: entrySig(entry), since: entry.since, at: now };
 	store.set(JSON.stringify({ v: 1, seeded: true, seen }));
 	return true;
 }
@@ -284,15 +224,10 @@ export function markSeen(store: UnreadStorage, entry: InboxEntry, now: number): 
  * the whole inbox ({@link unreadReady}); writes only when something goes. Returns whether it wrote. Self-contained apart
  * from `unreadReady`/`readUnread`/`inboxEntries`/`UNREAD_KEEP_MS`/`UNREAD_MAX` (shipped beside it).
  */
-export function pruneStore(
-	store: UnreadStorage,
-	s: DashboardSnapshot,
-	board: BoardPanel | null | undefined,
-	now: number,
-): boolean {
-	if (!unreadReady(s, board)) return false;
+export function pruneStore(store: UnreadStorage, s: DashboardSnapshot, now: number): boolean {
+	if (!unreadReady(s)) return false;
 	const state = readUnread(store);
-	const present = new Set(inboxEntries(s, board).map((entry) => entry.id));
+	const present = new Set(inboxEntries(s).map((entry) => entry.id));
 	// Without the turn list read, conversation marks are kept (their entries cannot be listed).
 	const keepConv = (sig: string): boolean => s.turns?.ok !== true && sig.startsWith("conversation|");
 	const all = Object.entries(state.seen);

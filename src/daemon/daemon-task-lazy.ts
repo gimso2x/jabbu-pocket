@@ -12,7 +12,6 @@ import type * as MissingModule from "../lanes/worktree-missing";
 import type { LaneWorktreeMissingInfo } from "../lanes/worktree-missing";
 import type { Logger } from "../log";
 import type { ProcessRunner } from "../omp/process-runner-types";
-import type { HerdrHealthProbe } from "../ops/herdr-health";
 import type { TaskCheckRunner } from "../tasks/check-runner";
 import type * as GateModule from "../tasks/gate";
 import type { TaskGateHooks, TaskGateRunner } from "../tasks/gate";
@@ -31,7 +30,6 @@ import type * as TaskSweepModule from "./daemon-task-sweep";
 
 /** `createTaskSweep`가 만드는 것들. */
 export interface TaskSweepBundle {
-	herdrHealth: HerdrHealthProbe | undefined;
 	checkRunner: TaskCheckRunner;
 	remoteCheckRunner: TaskCheckRunner;
 	taskSweeper: TaskSweeper;
@@ -46,8 +44,7 @@ export interface TaskRuntimeDeps {
 	/** `DaemonOptions.landLane`: a test seam replacing the real lander. */
 	landLane: LandLane | undefined;
 	qaWorktreesDir: string;
-	herdr: JabbuConfig["herdr"];
-	herdrRun: ProcessRunner | undefined;
+	hostRun: ProcessRunner | undefined;
 	requestTaskSweep: (taskId: string) => void;
 	repoMatches: (row: TaskRow, repos: readonly string[]) => Promise<boolean>;
 	autoLand: (row: TaskRow, gate?: TaskGateHooks) => Promise<TaskLandOutcome>;
@@ -161,8 +158,7 @@ export class LazyTaskRuntime {
 			this.#sweep = createTaskSweep(this.#ctx, {
 				store: this.#deps.store,
 				config: this.#deps.config,
-				herdr: this.#deps.herdr,
-				herdrRun: this.#deps.herdrRun,
+				hostRun: this.#deps.hostRun,
 				requestTaskSweep: this.#deps.requestTaskSweep,
 				repoMatches: this.#deps.repoMatches,
 				autoLand: this.#deps.autoLand,
@@ -184,10 +180,6 @@ export class LazyTaskRuntime {
 
 	get remoteCheckRunner(): TaskCheckRunner {
 		return this.sweep.remoteCheckRunner;
-	}
-
-	get herdrHealth(): HerdrHealthProbe | undefined {
-		return this.sweep.herdrHealth;
 	}
 
 	/** 레인 워크트리가 사라진 디스패치 실패의 안내(`worktree-missing`). */

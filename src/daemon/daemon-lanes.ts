@@ -36,7 +36,6 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 	const { LaneManager: Manager } = require("../lanes/manager") as typeof import("../lanes/manager");
 	return new Manager({
 		wikiNotes: wiring.wikiNotes,
-		boardUrl: () => ctx.options.config.herdrBoard?.url,
 		recordsRepo: () => ctx.options.config.recordsRepo,
 		idStart: () => ctx.options.config.idStart,
 		laneForumId: () => ctx.options.config.channels.discord?.laneForumId,

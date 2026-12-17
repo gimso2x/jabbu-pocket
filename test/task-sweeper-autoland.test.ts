@@ -1009,7 +1009,6 @@ describe("task-pr-land-recovery", () => {
 		const sessions = new FakeSessionStore();
 		const config = {
 			...home.config,
-			herdr: {},
 			recordsRepo,
 			lanes: { land: { [repo]: { mode: "pr" as const } } },
 		};
@@ -1024,7 +1023,7 @@ describe("task-pr-land-recovery", () => {
 				log: createLogger({ sink: () => undefined, clock, redact }),
 				taskSweepMs: 0,
 				gateSweepMs: 0,
-				herdrRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
+				hostRun: async () => ({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }),
 				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 				// The re-judgement is counted: a recovery must never run it.
 				taskLand: (row, deps) =>

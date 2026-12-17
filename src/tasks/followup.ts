@@ -1,4 +1,4 @@
-import type { HerdrPromptInput } from "../store/db-rows";
+import type { WorkerPromptInput } from "../store/db-rows";
 import type { TaskLedger, TaskRow } from "./ledger";
 import type { TaskChatLog } from "./notify";
 import { notePrompt } from "./prompt-notes";
@@ -15,7 +15,7 @@ interface TaskFollowupDeps {
 	gate: (text: string) => Promise<{ suffix: string }>;
 	/** The origin the prompt is recorded under (`herdr_prompts.origin_key`); null when no chat sent it. */
 	originKey: string | null;
-	recordPrompt?: (input: HerdrPromptInput) => void;
+	recordPrompt?: (input: WorkerPromptInput) => void;
 	log: TaskChatLog & { info(event: string, fields?: Record<string, unknown>): void };
 }
 

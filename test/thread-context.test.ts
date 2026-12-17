@@ -608,7 +608,6 @@ describe("root-thread-isolation", () => {
 				config: {
 					...home.config,
 					channels: { discord: { ...discord, mentionFreeChannels: [CH] } },
-					herdr: {},
 				},
 				channels: [discordBinding(transport)],
 				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
@@ -855,7 +854,7 @@ describe("root-thread-isolation", () => {
 			const b = tsAt(200);
 			await twoRootsInFlight(a, b, "[TASK] 새 작업 등록해줘");
 			// Fixture: the ledger's register records what the real tool path hands it. The repo is a plain directory, so
-			// the run stops at `git worktree add` — before any herdr agent or chat post — and the registration is undone.
+			// the run stops at `git worktree add` — before any worker or chat post — and the registration is undone.
 			const posts = transport.count("createMessage");
 			const ledger = daemon.store.tasks;
 			const register = ledger.register.bind(ledger);

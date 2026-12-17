@@ -21,13 +21,12 @@ import {
 	readTailJsonlRecords,
 } from "../src/dashboard/jsonl";
 import { iterJsonlRecords, readBrief, readJsonlRecords } from "../src/dashboard/trace-transcript";
+import { realProcessRunner } from "../src/dispatch/omp";
 import {
-	herdrAgentStatus,
 	readRemoteLastAssistant,
-	realProcessRunner,
 	SESSION_TAIL_STDOUT_CAP,
 	SESSION_TAIL_TIMEOUT_MS,
-} from "../src/dispatch/omp";
+} from "../src/dispatch/remote-session-tail";
 import type { RunProcessOptions } from "../src/omp/process-runner-types";
 import { healSessionModelFile, newestSessionFile } from "../src/omp/session-heal";
 import { LINE_GATE_MIN_BYTES, rawNeedle, skipsLine } from "../src/omp/session-line-gate";
@@ -42,6 +41,7 @@ import {
 } from "../src/omp/session-tail";
 import { scanLinesBackward } from "../src/omp/tail-scan";
 import { isRecord } from "../src/omp/type-guards";
+import { type SshOmpRow, sshOmpRuntime } from "../src/tasks/ssh-omp-runtime";
 import { readSessionTailLines, readSessionTailLinesSync } from "../src/turn/session-tail";
 import { jsonlRecords, num, summarizeSessionFiles, USAGE_NEEDLE, usageOf } from "../src/turn/usage";
 
@@ -188,31 +188,16 @@ describe("session-tail", () => {
 		});
 	});
 
-	describe("herdrAgentStatus: the agent's session path", () => {
-		const list = (session: unknown) =>
-			herdrAgentStatus("t-1", {
-				run: async () => ({
-					code: 0,
-					stdout: JSON.stringify({
-						result: { agents: [{ name: "t-1", agent_status: "idle", agent_session: session }] },
-					}),
-					timedOut: false,
-				}),
-			});
+	describe("ssh-omp status: the agent's session path", () => {
+		const list = (latest: string) =>
+			sshOmpRuntime<SshOmpRow>(() => ({
+				sshTarget: "h",
+				run: async () => ({ code: 0, stdout: `inactive\nyes\n${latest}\n`, timedOut: false }),
+			})).status({ agent: "t-1", worktree: "/w", workerModel: null });
 
 		test("an absolute .jsonl path comes back; anything else is left out", async () => {
-			expect(await list({ kind: "path", value: "/s/a.jsonl" })).toEqual({
-				ok: true,
-				status: "idle",
-				sessionPath: "/s/a.jsonl",
-			});
-			for (const bad of [
-				undefined,
-				null,
-				{ kind: "path", value: "rel.jsonl" },
-				{ kind: "path", value: "/s/a.txt" },
-				{ kind: "id", value: "/s/a.jsonl" },
-			]) {
+			expect(await list("/s/a.jsonl")).toEqual({ ok: true, status: "idle", sessionPath: "/s/a.jsonl" });
+			for (const bad of ["", "rel.jsonl", "/s/a.txt"]) {
 				expect(await list(bad)).toEqual({ ok: true, status: "idle" });
 			}
 		});

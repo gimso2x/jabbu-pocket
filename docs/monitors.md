@@ -86,7 +86,7 @@ bun src/main.ts monitors remove <id|이름>
   - `jabbu.db`가 없으면 원장 게이트 8개(`inbound_starved`·`origin_silent`·`deliveries_overdue`·`deliveries_ambiguous_stuck`·`lanes_stuck`·`monitors_failed`·`monitors_stalled`·`turns_failing`)와 `costCap.dailyUsd`가 있을 때의 `cost_cap`이 판정불가(detail `db=missing`).
   - 데몬이 한 번도 안 돈 새 설치가 이 상태입니다. 기본은 exit 코드에 영향이 없고 `--strict`면 판정불가가 하나라도 있을 때 exit 1입니다(데몬이 떠 있는지까지 보려면 `--strict`).
 
-출력: 마지막 줄 `gates_done open=N unknown=M total=T`(열린 게이트가 있으면 ` opened=이름(detail),…`, 판정불가가 있으면 ` unknown_gates=이름,…`). `--ko`는 마지막 줄을 현황판과 같은 한국어 이름으로 냅니다(`게이트 1/21개 열림 — 레인이 24시간 넘게 멈춤·머지 대기(…) · 할 일: …`, 모두 닫히면 `게이트 N개 모두 정상`; 숫자는 `src/ops/gate-thresholds.ts` 상수에서 만들고 이름표에 없는 게이트는 이름 그대로, 판정불가가 있으면 ` · 판정 못 한 게이트 N개 — …`가 이어지며 종료 코드는 같음). `--json`은 `{ open, unknown, gates }`이며 `--json`과 `--ko`를 함께 주면 거부(2)합니다. `config.json`이 있는데 읽지 못하면 게이트를 하나도 판정하지 않고 종료 코드 2입니다(마지막 줄 `gates_done error=<코드> detail=…`, `--json`은 `{error, message, gates: []}`). 줄마다 `gate=<이름> state=<상태> detail=<상세>`가 먼저 나옵니다.
+출력: 마지막 줄 `gates_done open=N unknown=M total=T`(열린 게이트가 있으면 ` opened=이름(detail),…`, 판정불가가 있으면 ` unknown_gates=이름,…`). `--ko`는 마지막 줄을 현황판과 같은 한국어 이름으로 냅니다(`게이트 1/20개 열림 — 레인이 24시간 넘게 멈춤·머지 대기(…) · 할 일: …`, 모두 닫히면 `게이트 N개 모두 정상`; 숫자는 `src/ops/gate-thresholds.ts` 상수에서 만들고 이름표에 없는 게이트는 이름 그대로, 판정불가가 있으면 ` · 판정 못 한 게이트 N개 — …`가 이어지며 종료 코드는 같음). `--json`은 `{ open, unknown, gates }`이며 `--json`과 `--ko`를 함께 주면 거부(2)합니다. `config.json`이 있는데 읽지 못하면 게이트를 하나도 판정하지 않고 종료 코드 2입니다(마지막 줄 `gates_done error=<코드> detail=…`, `--json`은 `{error, message, gates: []}`). 줄마다 `gate=<이름> state=<상태> detail=<상세>`가 먼저 나옵니다.
 
 | 게이트 | 열리는 조건 |
 | --- | --- |
@@ -100,7 +100,6 @@ bun src/main.ts monitors remove <id|이름>
 | `lanes_stuck` | 연결 끊긴 레인: 마지막 레인 활동이 24시간 넘은 working 레인 중 실행 중인 턴도 만료 전 승인 카드도 없는 것, 또는 활동 없이 24시간 넘게 머지가 대기(`pending`)·막힘(`blocked`)인 닫힌 레인(`unlanded`). 상세 아래 |
 | `discord_disconnected` | `channels.discord`가 있을 때만. 게이트웨이가 10분 넘게 끊김(`discord_since`가 미래면 `ts_in_future`로 열림). 스탬프나 `discord` 필드가 없으면 판정불가(`stamp=missing`·`discord=missing`) |
 | `frozen` | `~/.jabbu/FROZEN`이 있음(`jabbu-pocket freeze`, detail `since=… reason=…`). `status`/`!status`에 `FROZEN · <since> · <by> · <reason>` 줄 |
-| `herdr_unreachable` | herdr 켠 데몬이 5분마다 로컬 `herdr status server`를 확인해 `~/.jabbu/herdr-health`에 남기고 연속 실패 3회 이상(detail `fails=N since=…`). 스탬프가 없으면(herdr 꺼짐·옛 데몬) 게이트 없음, 15분 넘은 스탬프는 `stamp=stale`로 닫힘(데몬 정지는 `sweep_stalled`). 원격 호스트 제외 |
 | `omp_runtime` | `ompExecutable`이 없거나 디렉터리·읽을 수 없는 파일·실행 불가·`--version`에 `omp/<버전>` 없음(`doctor`·`gates`에는 `omp_executable_missing`, RPC 규약 v2를 못 내는 omp는 `omp_rpc_unsupported`). 업데이트 직후 5분 안에 자가진단 DM. `agent: omp`이고 `config.json`이 있을 때만 판정 |
 | `disk_low` | 아래 경로의 디스크 여유가 5GiB 미만이거나 10% 미만(먼저 걸리는 쪽). 경로: 봇 홈(`~/.jabbu`), `~/.omp/agent`, `ompProfile`의 `~/.omp/profiles/<이름>/agent`(있을 때), 열린 레인 저장소(`meta.repo`, 없으면 `cwd`)이며 같은 디스크는 한 번만. detail은 가장 부족한 경로의 `path=… free_gib=… pct=…`, 둘 다 못 읽으면 닫힘 `statfs=unavailable` |
 | `host_pressure` | 15분 평균 부하가 CPU 수의 2배 이상, 또는 `/proc/meminfo` MemAvailable이 MemTotal의 5% 미만, 또는 cgroup 메모리 예산 여유 10% 미만. 알림만 하고 작업 시작은 미루지 않음. 상세 아래 |

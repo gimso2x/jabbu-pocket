@@ -23,11 +23,11 @@ import { skillsCommand } from "../src/cli/skills";
 import { unitsCommand } from "../src/cli/units";
 import { defaultHomeDir, loadConfig, workspaceOverlapsHome } from "../src/config";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
-import { herdrOptionsOf, taskRuntimeOf } from "../src/daemon/daemon-task-resume";
+import { taskRuntimeOf } from "../src/daemon/daemon-task-resume";
 import { checkDiscord, runDoctor } from "../src/daemon/doctor";
 import { checkOmpVersion } from "../src/daemon/omp-boot";
 import { RestartLauncher } from "../src/daemon/restart";
-import { START_HERDR_TIMEOUT_MS } from "../src/dispatch/omp";
+import { WORKER_CALL_TIMEOUT_MS } from "../src/dispatch/worker-status";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
@@ -130,24 +130,21 @@ describe("qa-ab-cli-ops", () => {
 			expect(existsSync(home20)).toBe(false);
 		});
 
-		test("#4: doctor escapes control characters and OSC sequences from remote ssh/herdr output", async () => {
+		test("#4: doctor escapes control characters and OSC sequences from remote ssh output", async () => {
 			const botHome = makeHome("jabbu-qa-ab-doc-");
 			try {
 				const cfgPath = join(botHome.dir, "config.json");
 				const cfg = JSON.parse(await Bun.file(cfgPath).text()) as Record<string, unknown>;
-				cfg.herdr = { bin: "/usr/local/bin/herdr" };
 				cfg.dispatchHosts = {
-					box1: { ssh: "host1" },
-					box2: { ssh: "host2" },
+					box1: { ssh: "host1", runtime: "ssh-omp" },
+					box2: { ssh: "host2", runtime: "ssh-omp" },
 				};
 				writeFileSync(cfgPath, JSON.stringify(cfg));
 				const run: ProcessRunner = async (argv) => {
-					if (argv.includes("--version")) {
-						return { code: 0, stdout: "herdr 1.0\r\u001b[2Kfake", stderr: "", timedOut: false };
-					}
-					if (argv.includes("integration")) {
+					if (argv.at(-1) !== "true") {
+						// the ssh-omp runtime probe: its remote stdout/stderr ends up in the doctor line
 						if (argv.includes("host1")) {
-							return { code: 0, stdout: "omp: outdated\u001b]52;c;Yg==\u0007\n", stderr: "", timedOut: false };
+							return { code: 0, stdout: "omp 1.0\u001b]52;c;Yg==\u0007\n", stderr: "", timedOut: false };
 						}
 						return { code: 1, stdout: "", stderr: "\u001b[2K\rfake line", timedOut: false };
 					}
@@ -268,26 +265,26 @@ describe("qa-ac-cli-ops", () => {
 					expect(() => loadConfig(home.dir)).toThrow(/config_invalid/);
 				}
 				writeFileSync(cfgPath, JSON.stringify(base));
-				const opt = herdrOptionsOf(
-					{ options: { config: { ...loadConfig(home.dir), dispatchHosts: {} } } } as unknown as Parameters<
-						typeof herdrOptionsOf
-					>[0],
-					{
-						taskId: "T-1",
-						host: "constructor",
-						agent: "t-1",
-						runtime: "herdr",
-					} as unknown as Parameters<typeof herdrOptionsOf>[1],
-				);
-				expect(opt.sshTarget).toBeUndefined();
+				const ctx = {
+					options: { config: { ...loadConfig(home.dir), dispatchHosts: {} } },
+				} as unknown as Parameters<typeof taskRuntimeOf>[0];
+				const row = { taskId: "T-1", host: "constructor", agent: "t-1", runtime: "ssh-omp" } as unknown as Parameters<
+					typeof taskRuntimeOf
+				>[1];
+				expect(() => taskRuntimeOf(ctx, row)).toThrow("알 수 없는 호스트: constructor");
 			} finally {
 				rmSync(home.dir, { recursive: true, force: true });
 			}
 		});
 
-		test("taskRuntimeOf: a removed dispatch host is an error, not a local-herdr fallback", () => {
+		test("taskRuntimeOf: a removed dispatch host is an error, not a local fallback", () => {
 			const row = (host: string | null) =>
-				({ taskId: "T-1", host, agent: "t-1", runtime: "herdr" }) as unknown as Parameters<typeof taskRuntimeOf>[1];
+				({
+					taskId: "T-1",
+					host,
+					agent: "t-1",
+					runtime: host === null ? "headless" : "ssh-omp",
+				}) as unknown as Parameters<typeof taskRuntimeOf>[1];
 			const ctx = (hosts: Record<string, { ssh: string }>) =>
 				({ options: { config: { dispatchHosts: hosts } } }) as unknown as Parameters<typeof taskRuntimeOf>[0];
 			expect(() => taskRuntimeOf(ctx({}), row("gone-host"))).toThrow("알 수 없는 호스트: gone-host");
@@ -295,22 +292,25 @@ describe("qa-ac-cli-ops", () => {
 			expect(() => taskRuntimeOf(ctx({ box1: { ssh: "box1" } }), row("box1"))).not.toThrow();
 		});
 
-		test("taskRuntimeOf passes an explicit herdr timeout through to the runner", async () => {
+		test("taskRuntimeOf passes an explicit ssh-omp timeout through to the runner", async () => {
 			const timeouts: Array<number | undefined> = [];
 			const run = async (_cmd: string[], opts: { timeoutMs?: number }) => {
 				timeouts.push(opts.timeoutMs);
-				return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
+				return { code: 0, stdout: "inactive\nno\n", timedOut: false };
 			};
 			const ctx = {
-				options: { config: { workspaceDir: "/tmp", dispatchHosts: {} }, herdrRun: run },
+				options: {
+					config: { workspaceDir: "/tmp", homeDir: "/tmp", dispatchHosts: { box1: { ssh: "box1" } } },
+					hostRun: run,
+				},
 			} as unknown as Parameters<typeof taskRuntimeOf>[0];
-			const row = { taskId: "T-1", host: null, agent: "t-1", runtime: "herdr" } as unknown as Parameters<
+			const row = { taskId: "T-1", host: "box1", agent: "t-1", runtime: "ssh-omp" } as unknown as Parameters<
 				typeof taskRuntimeOf
 			>[1];
 			await expect(taskRuntimeOf(ctx, row, 20_000).status(row)).resolves.toEqual({ ok: true, status: "gone" });
 			expect(timeouts).toEqual([20_000]);
 			await taskRuntimeOf(ctx, row).status(row);
-			expect(timeouts).toEqual([20_000, START_HERDR_TIMEOUT_MS]); // no explicit timeout: the start-path bound, not herdrRun's 120 s default
+			expect(timeouts).toEqual([20_000, WORKER_CALL_TIMEOUT_MS]); // no explicit timeout: the start-path bound
 		});
 
 		test("#2: sessionRetentionDays 정수 옵션에 상한(100_000)을 적용한다", () => {

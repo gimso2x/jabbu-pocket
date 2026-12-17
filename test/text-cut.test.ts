@@ -4,7 +4,7 @@ import { parseForm } from "../src/omp/form";
 import { continuePrompt } from "../src/ops/recovery-restart-cut";
 import * as redactModule from "../src/redact";
 import { clearSecretIndex, indexSecretValue, REDACTED } from "../src/redact";
-import { buildAgentQuestionCard, buildAgentWaitingCard, formatWorkingSilentNotice } from "../src/tasks/notify";
+import { buildAgentQuestionCard, formatWorkingSilentNotice } from "../src/tasks/notify";
 
 test("a numeric entity naming a surrogate code point never becomes a lone surrogate in the form model", () => {
 	const form = parseForm('<form><input name="a" value="x&#xD800;y&#55357;z"><input name="b" value="&#x1F600;"></form>');
@@ -56,14 +56,11 @@ describe("notify-card-tail-surrogate", () => {
 		expect(shown("짧은 답 😀")).toBe("짧은 답 😀");
 	});
 
-	test("an unreadable-screen error cut inside a surrogate pair drops only the high half, on both cards", () => {
+	test("an unreadable-screen error cut inside a surrogate pair drops only the high half", () => {
 		const error = `${"x".repeat(119)}😀 tail`;
 		const silent = formatWorkingSilentNotice(row, 20, { ok: false, error });
-		const waiting = buildAgentWaitingCard(row, { ok: false, error }, "U1").text;
-		for (const text of [silent, waiting]) {
-			expect(LONE.test(text)).toBe(false);
-			expect(text).toContain(`읽지 못함 (${"x".repeat(119)})`);
-		}
+		expect(LONE.test(silent)).toBe(false);
+		expect(silent).toContain(`읽지 못함 (${"x".repeat(119)})`);
 		const whole = `${"x".repeat(118)}😀`;
 		expect(formatWorkingSilentNotice(row, 20, { ok: false, error: whole })).toContain(`(${whole})`);
 	});

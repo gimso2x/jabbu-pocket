@@ -43,7 +43,6 @@ import { checkBackupBundle, runDoctor } from "../src/daemon/doctor";
 import { callDaemon } from "../src/daemon/ipc";
 import { renderStatusText } from "../src/daemon/status-render";
 import type { EditMessageArgs } from "../src/discord/transport";
-import { herdrSshArgv } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { MONITOR_SCHEMA } from "../src/monitors/ledger";
 import type { MonitorSpec } from "../src/monitors/spec";
@@ -1773,8 +1772,7 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 		home = makeHome("jabbu-doctor-hosts-");
 		rewriteConfig((config) => ({
 			...config,
-			herdr: {},
-			dispatchHosts: { wsl: { ssh: "wsl" }, oci: { ssh: "host2" } },
+			dispatchHosts: { wsl: { ssh: "wsl", runtime: "ssh-omp" }, oci: { ssh: "host2", runtime: "ssh-omp" } },
 		}));
 	});
 	afterEach(() => home.remove());
@@ -1783,12 +1781,6 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 	function rewriteConfig(change: (config: Record<string, unknown>) => Record<string, unknown>): void {
 		const path = join(home.dir, "config.json");
 		writeFileSync(path, JSON.stringify(change(JSON.parse(readFileSync(path, "utf8")))), { mode: 0o600 });
-	}
-	/** Rewrites config.json's herdr section (`undefined` drops it together with dispatchHosts, which needs herdr). */
-	function setHerdr(herdr: { bin?: string } | undefined): void {
-		rewriteConfig(({ dispatchHosts, herdr: _old, ...rest }) =>
-			herdr === undefined ? rest : { ...rest, herdr, dispatchHosts },
-		);
 	}
 	/** A doctor that prints only its config line and exits `code`. */
 	const stubDoctor =
@@ -1805,94 +1797,38 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 		timedOut: false,
 		...result,
 	});
-	/** `herdr integration status`, local (`<bin> integration status`) or over ssh (quoted remote words). */
-	const isIntegrationStatus = (cmd: string[]) =>
-		(cmd[1] === "integration" && cmd[2] === "status") || cmd.slice(-2).join(" ") === "'integration' 'status'";
-	const INTEGRATION_CURRENT =
-		"codex: not installed (/home/u/.codex/hooks.json)\nomp: current (v10) (/home/u/.omp/agent/extensions/herdr-omp-agent-state.ts)\n";
+	/** The plain reach probe (`ssh … <host> true`); anything else is the ssh-omp runtime check. */
+	const isReach = (cmd: string[]) => cmd.at(-1) === "true";
+	const RUNTIME_READY = "omp+systemd-run ready\n";
 
-	test("herdr on: the local herdr --version line comes first; a missing herdr fails the exit code", async () => {
-		setHerdr({ bin: "/opt/herdr/bin/herdr" });
-		const calls: string[][] = [];
-		const ok: ProcessRunner = async (cmd) => {
-			calls.push(cmd);
-			if (isIntegrationStatus(cmd)) return ran({ stdout: INTEGRATION_CURRENT });
-			return ran({ stdout: cmd[0] === "/opt/herdr/bin/herdr" ? "herdr 0.9.1\n" : "" });
-		};
-		const lines: string[] = [];
-		expect(await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(), run: ok })).toBe(0);
-		expect(lines).toEqual([
-			"ok config: stub",
-			"ok herdr: /opt/herdr/bin/herdr herdr 0.9.1",
-			"ok herdr omp integration: omp: current (v10)",
-			"ok dispatch host wsl: ssh wsl",
-			"ok herdr omp integration on wsl: omp: current (v10)",
-			"ok dispatch host oci: ssh host2",
-			"ok herdr omp integration on oci: omp: current (v10)",
-		]);
-		expect(calls[0]).toEqual(["/opt/herdr/bin/herdr", "--version"]);
-
-		setHerdr({});
-		const missing: ProcessRunner = async (cmd) =>
-			cmd[0] === "herdr" ? { code: null, stdout: "spawn failed: ENOENT", timedOut: false } : ran();
-		const failed: string[] = [];
-		expect(await doctorCommand(home.dir, (line) => failed.push(line), { doctor: stubDoctor(), run: missing })).toBe(1);
-		expect(failed[1]).toBe("fail herdr: herdr spawn failed: ENOENT");
-	});
-
-	test("herdr off: no herdr line and nothing is run", async () => {
-		setHerdr(undefined);
+	test("doctor runs nothing without dispatchHosts, and the stub doctor's exit code stands", async () => {
+		rewriteConfig(({ dispatchHosts: _hosts, ...rest }) => rest);
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
 			return ran();
 		};
 		const lines: string[] = [];
-		expect(await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(), run })).toBe(0);
+		expect(await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(1), run })).toBe(1);
 		expect(lines).toEqual(["ok config: stub"]);
 		expect(calls).toEqual([]);
 	});
 
-	test("herdr omp integration: current is ok; not installed or a failing command is a warning that keeps the exit code", async () => {
-		setHerdr({ bin: "/opt/herdr/bin/herdr" });
-		rewriteConfig((config) => ({
-			...config,
-			dispatchHosts: { wsl: { ssh: "wsl", herdrBin: "/home/u/.local/bin/herdr" } },
-		}));
-		const lineOf = async (integration: RunProcessResult, doctorCode: number) => {
-			const calls: string[][] = [];
-			const run: ProcessRunner = async (cmd) => {
-				calls.push(cmd);
-				if (isIntegrationStatus(cmd)) return integration;
-				return ran({ stdout: "herdr 0.9.5\n" });
-			};
+	test("an ssh-omp host gets a reach line and a runtime line; a failing runtime check is a warning that keeps the exit code", async () => {
+		const lineOf = async (runtime: RunProcessResult, doctorCode: number) => {
+			const run: ProcessRunner = async (cmd) => (isReach(cmd) ? ran() : runtime);
 			const lines: string[] = [];
 			const code = await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(doctorCode), run });
-			return { code, lines, calls };
+			return { code, lines };
 		};
-		const notInstalled = ran({
-			stdout: "omp: not installed (/home/u/.omp/agent/extensions/herdr-omp-agent-state.ts)\n",
-		});
-		const broken = ran({ code: 2, stderr: "error: unrecognized subcommand 'integration'\n" });
 		for (const doctorCode of [0, 1]) {
-			const missing = await lineOf(notInstalled, doctorCode);
+			const ready = await lineOf(ran({ stdout: RUNTIME_READY }), doctorCode);
+			expect(ready.code).toBe(doctorCode);
+			expect(ready.lines[2]).toBe("ok ssh-omp runtime on wsl: omp+systemd-run ready");
+			const missing = await lineOf(ran({ code: 1, stdout: "missing omp\n" }), doctorCode);
 			expect(missing.code).toBe(doctorCode);
-			expect(missing.lines[2]).toBe(
-				"fail herdr omp integration: omp: not installed — herdr integration install omp (warning only)",
-			);
-			expect(missing.lines[4]).toBe(
-				"fail herdr omp integration on wsl: omp: not installed — herdr integration install omp (warning only)",
-			);
-			const failing = await lineOf(broken, doctorCode);
-			expect(failing.code).toBe(doctorCode);
-			expect(failing.lines[2]).toBe(
-				"fail herdr omp integration: integration status failed: error: unrecognized subcommand 'integration' — herdr integration install omp (warning only)",
-			);
-			const current = await lineOf(ran({ stdout: INTEGRATION_CURRENT }), doctorCode);
-			expect(current.code).toBe(doctorCode);
-			expect(current.lines[2]).toBe("ok herdr omp integration: omp: current (v10)");
-			expect(current.calls).toContainEqual(["/opt/herdr/bin/herdr", "integration", "status"]);
-			expect(current.calls).toContainEqual(herdrSshArgv("wsl", "/home/u/.local/bin/herdr", ["integration", "status"]));
+			expect(missing.lines[2]).toStartWith("fail ssh-omp runtime on wsl: ");
+			expect(missing.lines[2]).toEndWith("(warning only)");
 		}
 	});
 
@@ -1900,27 +1836,24 @@ describe("jabbu-pocket doctor dispatch hosts", () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			if (isIntegrationStatus(cmd) && !cmd.includes("wsl")) return ran({ stdout: INTEGRATION_CURRENT });
-			if (cmd[0] === "herdr") return ran({ stdout: "herdr 0.9.1\n" });
-			return cmd.includes("wsl")
-				? ran({ code: 255, stderr: "ssh: connect to host x port 2222: Connection refused\n" })
-				: ran();
+			if (cmd.includes("wsl"))
+				return ran({ code: 255, stderr: "ssh: connect to host x port 2222: Connection refused\n" });
+			return ran({ stdout: isReach(cmd) ? "" : RUNTIME_READY });
 		};
 		for (const doctorCode of [0, 1]) {
 			const lines: string[] = [];
 			const code = await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(doctorCode), run });
 			expect(code).toBe(doctorCode);
-			expect(lines).toEqual([
-				"ok config: stub",
-				"ok herdr: herdr herdr 0.9.1",
-				"ok herdr omp integration: omp: current (v10)",
+			expect(lines).toHaveLength(5);
+			expect(lines[0]).toBe("ok config: stub");
+			expect(lines[1]).toBe(
 				"fail dispatch host wsl: ssh: connect to host x port 2222: Connection refused (warning only)",
-				"fail herdr omp integration on wsl: integration status failed: ssh: connect to host x port 2222: Connection refused — herdr integration install omp (warning only)",
-				"ok dispatch host oci: ssh host2",
-				"ok herdr omp integration on oci: omp: current (v10)",
-			]);
+			);
+			expect(lines[2]).toStartWith("fail ssh-omp runtime on wsl: ");
+			expect(lines[3]).toBe("ok dispatch host oci: ssh host2");
+			expect(lines[4]).toBe("ok ssh-omp runtime on oci: omp+systemd-run ready");
 		}
-		expect(calls[2]).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", "wsl", "true"]);
+		expect(calls.find(isReach)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", "wsl", "true"]);
 	});
 });
 

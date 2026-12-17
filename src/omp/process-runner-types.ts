@@ -1,7 +1,7 @@
 export interface RunProcessResult {
 	code: number | null;
 	stdout: string;
-	/** Tail of stderr; herdr writes its `{"error":{code,message}}` here. Fakes may leave it out. */
+	/** Tail of stderr. Fakes may leave it out. */
 	stderr?: string;
 	timedOut: boolean;
 	/** Killed by an abort signal: "deadline" when the aborting signal timed out, "caller" otherwise. Fakes may leave it out. */

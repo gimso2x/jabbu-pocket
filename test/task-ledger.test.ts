@@ -3,12 +3,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
+import { isTaskOrigin, taskOriginKey } from "../src/core/origin-prefixes";
 import type { Daemon } from "../src/daemon/daemon";
-import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import { DiscordChannel } from "../src/discord/channel";
-import { HERDR_INTERRUPT_WAIT_MS, type HerdrAgentStatusResult, herdrInterruptAgent } from "../src/dispatch/omp";
+import { WORKER_INTERRUPT_WAIT_MS, type WorkerAgentStatusResult } from "../src/dispatch/worker-status";
 import { createLogger } from "../src/log";
-import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import type { TaskJudgement } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, renderOutcome, renderProgress, renderSpec } from "../src/tasks/docs";
@@ -1127,9 +1127,9 @@ describe("task-seq", () => {
 	});
 });
 
-// herdr TASK pause: the pause lives in the ledger's notices as `pause:<ms>` /
+// TASK pause: the pause lives in the ledger's notices as `pause:<ms>` /
 // `unpause:<ms>` marks, the sweep holds every prompt and the stale notice of a paused task (judging goes on), the
-// worker gets an Esc and only a re-read herdr state reports it stopped.
+// worker's turn is paused and only a re-read of the worker state reports it stopped.
 
 const T0 = Date.parse("2026-11-10T06:00:00Z");
 const MIN = 60_000;
@@ -1182,7 +1182,7 @@ interface Rig {
 	row: TaskRow;
 	next: { value: TaskEvaluation };
 	reminders: string[];
-	agent: { value: HerdrAgentStatusResult };
+	agent: { value: WorkerAgentStatusResult };
 	autoLands: { count: number };
 	infos: string[];
 }
@@ -1205,7 +1205,7 @@ function rig(over: Partial<TaskSweepDeps> = {}): Rig {
 	const transport = new FakeDiscordTransport();
 	const next: { value: TaskEvaluation } = { value: { ok: true, judgement: judgement() } };
 	const reminders: string[] = [];
-	const agent: { value: HerdrAgentStatusResult } = { value: { ok: true, status: "idle" } };
+	const agent: { value: WorkerAgentStatusResult } = { value: { ok: true, status: "idle" } };
 	const autoLands = { count: 0 };
 	const infos: string[] = [];
 	const deps: TaskSweepDeps = {
@@ -1383,13 +1383,13 @@ describe("the file-overlap prompt skips a paused task", () => {
 });
 
 describe("WORKING-WHILE-PAUSED (AC-4)", () => {
-	test("a paused task whose agent is herdr-working: one warning per pause, never a prompt", async () => {
+	test("a paused task whose worker is still working: one warning per pause, never a prompt", async () => {
 		const r = rig();
 		r.agent.value = { ok: true, status: "working" };
 		r.ledger.pauseTask(r.row.taskId);
 		const warnings = () => posts(r).filter((post) => postText(post).includes("멈춘 TASK"));
 		// The pause's own Esc may still be waiting for the agent: no warning yet.
-		r.clock.ms += HERDR_INTERRUPT_WAIT_MS;
+		r.clock.ms += WORKER_INTERRUPT_WAIT_MS;
 		await r.sweeper.sweep();
 		expect(warnings()).toHaveLength(0);
 		r.clock.ms += 1;
@@ -1418,102 +1418,6 @@ describe("WORKING-WHILE-PAUSED (AC-4)", () => {
 	});
 });
 
-describe("herdrInterruptAgent (AC-3)", () => {
-	const WAIT = [
-		"agent",
-		"wait",
-		"t-1",
-		"--until",
-		"idle",
-		"--until",
-		"done",
-		"--until",
-		"blocked",
-		"--timeout",
-		"15000",
-	];
-
-	function fakeHerdr(answer: { list?: RunProcessResult; wait?: RunProcessResult; sendKeys?: RunProcessResult }) {
-		const calls: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			calls.push(cmd);
-			const verb = cmd.includes("'send-keys'") || cmd.includes("send-keys") ? "send-keys" : undefined;
-			if (verb !== undefined) return answer.sendKeys ?? { code: 0, stdout: "", timedOut: false };
-			if (cmd.includes("wait") || cmd.includes("'wait'"))
-				return answer.wait ?? { code: 0, stdout: "", timedOut: false };
-			return answer.list ?? { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
-		};
-		return { calls, run };
-	}
-	const listing = (status: string): RunProcessResult => ({
-		code: 0,
-		stdout: JSON.stringify({ result: { agents: [{ name: "t-1", pane_id: "p1", agent_status: status }] } }),
-		timedOut: false,
-	});
-
-	test.each(["idle", "done", "blocked"])("re-read %s: send-keys esc → wait → list, confirmed", async (status) => {
-		const h = fakeHerdr({ list: listing(status) });
-		const result = await herdrInterruptAgent("t-1", { run: h.run, herdrBin: "herdr" });
-		expect(h.calls).toEqual([
-			["herdr", "agent", "send-keys", "t-1", "esc"],
-			["herdr", ...WAIT],
-			["herdr", "agent", "list"],
-		]);
-		expect(result.confirmed).toBe(true);
-		expect<string | undefined>(result.status).toBe(status);
-		expect(result.text).toContain("멈춤을 확인했습니다");
-		expect(result.text).not.toContain("확인하지 못했습니다");
-	});
-
-	test.each([
-		["working", listing("working")],
-		["unknown", listing("unknown")],
-		["gone", { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }],
-		["read failure", { code: 1, stdout: "", stderr: "boom", timedOut: false }],
-		["unparsable list", { code: 0, stdout: "not json", timedOut: false }],
-	] as Array<[string, RunProcessResult]>)("re-read %s: not confirmed", async (_name, list) => {
-		const h = fakeHerdr({ list, wait: { code: 1, stdout: "", stderr: "timeout", timedOut: false } });
-		const result = await herdrInterruptAgent("t-1", { run: h.run, herdrBin: "herdr" });
-		expect(h.calls).toEqual([
-			["herdr", "agent", "send-keys", "t-1", "esc"],
-			["herdr", ...WAIT],
-			["herdr", "agent", "list"],
-		]);
-		expect(result.confirmed).toBe(false);
-		expect(result.text).toContain("확인하지 못했습니다");
-		expect(result.text).not.toContain("멈춤을 확인했습니다");
-	});
-
-	test("a refused send-keys is not confirmed and never prompts", async () => {
-		const h = fakeHerdr({ sendKeys: { code: 1, stdout: "", stderr: "no such agent", timedOut: false } });
-		const result = await herdrInterruptAgent("t-1", { run: h.run, herdrBin: "herdr" });
-		expect(result.confirmed).toBe(false);
-		expect(result.text).toContain("확인하지 못했습니다");
-		expect(h.calls.some((cmd) => cmd.some((arg) => arg.includes("prompt")))).toBe(false);
-	});
-
-	test("never `agent prompt`, in any case", async () => {
-		for (const status of ["idle", "working", "gone"]) {
-			const h = fakeHerdr({ list: listing(status) });
-			await herdrInterruptAgent("t-1", { run: h.run, herdrBin: "herdr" });
-			expect(h.calls.some((cmd) => cmd.some((arg) => arg.includes("prompt")))).toBe(false);
-		}
-	});
-
-	test("a remote host runs the same three calls as ssh arguments after `--`", async () => {
-		const h = fakeHerdr({ list: listing("idle") });
-		const result = await herdrInterruptAgent("t-1", { run: h.run, sshTarget: "wsl-ssh" });
-		const ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "wsl-ssh"];
-		const quoted = (args: string[]) => args.map((arg) => `'${arg}'`);
-		expect(h.calls).toEqual([
-			[...ssh, ...quoted(["herdr", "agent", "send-keys", "t-1", "esc"])],
-			[...ssh, ...quoted(["herdr", ...WAIT])],
-			[...ssh, ...quoted(["herdr", "agent", "list"])],
-		]);
-		expect(result.confirmed).toBe(true);
-	});
-});
-
 // Task threads on a Discord server: the channel, two task threads, and the ids of the owner's messages.
 const CH = "111111111111111111";
 const T1 = "222222222222222201";
@@ -1529,9 +1433,6 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 	let daemon: Daemon;
 	let transport: WaitingDiscordTransport;
 	let drivers: Map<string, FakeOmpDriver>;
-	let herdrCalls: string[][];
-	let herdrTimeouts: Array<number | undefined>;
-	let agentStatus: Map<string, string>;
 	let repos: string[];
 
 	beforeEach(async () => {
@@ -1540,26 +1441,10 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 		for (const thread of [T1, T2, T3]) transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
 		drivers = new Map();
-		herdrCalls = [];
-		herdrTimeouts = [];
-		agentStatus = new Map();
 		repos = [];
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
-			config: { ...home.config, herdr: {} },
-			herdrRun: async (cmd, opts) => {
-				herdrCalls.push(cmd);
-				herdrTimeouts.push(opts?.timeoutMs);
-				if (cmd[1] === "agent" && cmd[2] === "list") {
-					const agents = [...agentStatus].map(([name, agent_status]) => ({
-						name,
-						pane_id: `p-${name}`,
-						agent_status,
-					}));
-					return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
-				}
-				return { code: 0, stdout: "", timedOut: false };
-			},
+			config: home.config,
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
 			stopDrainMs: 10,
@@ -1588,7 +1473,8 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 			repo: "/r/repo",
 			acceptance: acceptanceItems(["하나"]),
 		});
-		agentStatus.set(row.agent, "idle");
+		// The headless worker is alive once its origin exists.
+		daemon.store.ensureOrigin(taskOriginKey(row.agent), join(home.dir, "sessions", row.agent));
 		return row;
 	};
 	/** The owner's message in a task thread, addressed to the bot by mention (the mention is stripped from the text). */
@@ -1602,8 +1488,8 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 			type: 0,
 		});
 	const paused = (id: string) => daemon.store.tasks.isPaused(daemon.store.tasks.require(id));
-	const sentKeys = () => herdrCalls.filter((cmd) => cmd.includes("send-keys"));
-	const prompted = () => herdrCalls.filter((cmd) => cmd.includes("prompt"));
+	/** Texts queued for the tasks' headless workers: pausing and resuming must not send the worker a prompt. */
+	const prompted = () => daemon.store.listInbound().filter((row) => isTaskOrigin(row.originKey));
 
 	test("`멈춰` in a thread with one active task pauses only it, sends one Esc, never reaches omp; `계속` resumes it", async () => {
 		const mine = seed(T1);
@@ -1622,10 +1508,9 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 		expect(row?.state).toBe("answered");
 		expect(row?.opRef).toStartWith("task:");
 		expect(drivers.get(`discord/ch/${CH}/t/${T1}`)).toBeUndefined();
-		expect(sentKeys()).toEqual([["herdr", "agent", "send-keys", mine.agent, "esc"]]);
 		expect(prompted()).toEqual([]);
 		const answer = transport.posts((text: string) => text.includes(mine.taskId) && text.includes("멈췄습니다"))[0];
-		expect(answer?.content).toContain("멈춤을 확인했습니다");
+		expect(answer?.content).toContain("턴을 멈췄습니다(헤드리스)");
 		expect(daemon.store.getLane("side-lane")?.status).toBe("working");
 		expect(drivers.get("jabbu/work/side-lane")?.calls.includes("abort")).toBe(false);
 
@@ -1643,23 +1528,7 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 		await transport.waitForPosts((text: string) => text.includes(a.taskId) && text.includes(b.taskId));
 		expect(paused(a.taskId)).toBe(false);
 		expect(paused(b.taskId)).toBe(false);
-		expect(sentKeys()).toEqual([]);
 		expect(daemon.store.getInbound(`${CH}:${M1}`)?.opRef).toStartWith("task:");
-	});
-
-	test("a worker still herdr-working after the Esc: the sweep hold stands, the answer does not claim it stopped", async () => {
-		const mine = seed(T1);
-		agentStatus.set(mine.agent, "working");
-		const answer = await daemon.controlTask(mine.taskId, "pause");
-		expect(answer.ok).toBe(true);
-		expect(paused(mine.taskId)).toBe(true);
-		expect(answer.text).toContain("확인하지 못했습니다(herdr 상태: working)");
-		expect(answer.text).not.toContain("⏸");
-		expect(prompted()).toEqual([]);
-		// The pause's Esc/wait/re-read all carry the lifecycle bound, not herdrRun's 120 s default.
-		expect(sentKeys()).toHaveLength(1);
-		expect(herdrTimeouts.length).toBeGreaterThan(0);
-		expect(herdrTimeouts.every((timeoutMs) => timeoutMs === SWEEP_HERDR_TIMEOUT_MS)).toBe(true);
 	});
 
 	test("`jabbu-pocket tasks pause|resume <id>` does the same through the daemon", async () => {
@@ -1668,7 +1537,6 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 		expect(await tasksCommand(["pause", mine.taskId], home.dir)).toBe(0);
 		expect(paused(mine.taskId)).toBe(true);
 		expect(paused(other.taskId)).toBe(false);
-		expect(sentKeys()).toEqual([["herdr", "agent", "send-keys", mine.agent, "esc"]]);
 		expect(await tasksCommand(["resume", mine.taskId], home.dir)).toBe(0);
 		expect(paused(mine.taskId)).toBe(false);
 		expect(prompted()).toEqual([]);

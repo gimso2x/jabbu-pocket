@@ -328,48 +328,24 @@ describe("floors prompt answer format", () => {
 		}
 	});
 
-	test("herdr off: no chat prompt mentions herdr; herdr on matches the frozen prompts", () => {
-		for (const originKey of [ORIGIN, CHANNEL_ORIGIN, THREAD_ORIGIN]) {
-			expect(buildFloorsPrompt("/h/secrets", originKey)).not.toContain("herdr");
-			expect(floorsSystemPrompt("/h/secrets", originKey)).not.toContain("herdr");
-		}
-		const base = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "herdr-on-base.json"), "utf8")) as {
-			prompts: Record<string, string>;
-		};
-		// The fixture keeps the checkout-dependent CLI path and the home-dependent ledger path as placeholders.
-		const fixed = (prompt: string): string =>
-			prompt.replaceAll(jabbuCli(), "<bun> <jabbu>/src/main.ts").replaceAll("`/h/jabbu.db`", "`<home>/jabbu.db`");
-		const seoul = { timezone: { name: "Asia/Seoul", offset: "+09:00" } };
-		const origins = Object.keys(base.prompts);
-		expect(origins.length).toBe(3);
-		for (const originKey of origins) {
-			expect(fixed(buildFloorsPrompt("/h/secrets", originKey, true, false, false, seoul))).toBe(
-				base.prompts[originKey] as string,
-			);
-			expect(fixed(floorsSystemPrompt("/h/secrets", originKey, undefined, undefined, true, false, false, seoul))).toBe(
-				base.prompts[originKey] as string,
-			);
-		}
-	});
-
 	test("`ask` is allowed only for chat and lane sessions whose dialogs the owner answers; forbidden elsewhere", () => {
 		const ALLOWED = "선택지가 분명한 질문은 `ask`로 묻는다";
 		const FORBIDDEN = "never use the `ask` tool";
 		for (const originKey of [ORIGIN, CHANNEL_ORIGIN, THREAD_ORIGIN, "jabbu/work/lane1"]) {
-			const prompt = buildFloorsPrompt("/s", originKey, false, true);
+			const prompt = buildFloorsPrompt("/s", originKey, true);
 			expect(prompt).toContain(ALLOWED);
 			expect(prompt).toContain("추천(없으면 첫 선택지)이 자동 선택");
 			expect(prompt).not.toContain(FORBIDDEN);
 			// The daemon's omp child of the same origin, with an answerer (run.ts passes `answerDialogsFor(origin)`).
-			expect(floorsSystemPrompt("/s", originKey, undefined, undefined, false, true)).toContain(ALLOWED);
+			expect(floorsSystemPrompt("/s", originKey, undefined, undefined, true)).toContain(ALLOWED);
 		}
 		for (const originKey of ["monitor/3", "review/skills", undefined]) {
-			const prompt = buildFloorsPrompt("/s", originKey, false, true);
+			const prompt = buildFloorsPrompt("/s", originKey, true);
 			expect(prompt).toContain(FORBIDDEN);
 			expect(prompt).not.toContain(ALLOWED);
 		}
 		// The claude driver (run.ts: `floorsSystemPrompt` without an answerer) gets the ban even for a chat origin.
-		const claude = floorsSystemPrompt("/s", ORIGIN, undefined, () => undefined, true);
+		const claude = floorsSystemPrompt("/s", ORIGIN, undefined, () => undefined);
 		expect(claude).toContain(FORBIDDEN);
 		expect(claude).not.toContain(ALLOWED);
 	});

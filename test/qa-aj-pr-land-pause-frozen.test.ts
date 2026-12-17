@@ -84,9 +84,7 @@ describe("qa-aj PR landing: owner pause vs freeze", () => {
 			await w.poll();
 			expect(w.record(row.taskId)).toMatchObject({ state: "blocked" });
 			expect(w.row(row.taskId).status).toBe("review");
-			expect(
-				w.herdr.filter((cmd) => cmd[2] === "prompt" && (cmd[4] ?? "").includes("PR 반영을 마치지 못했습니다")),
-			).toHaveLength(0);
+			expect(w.workerPrompts().filter((text) => text.includes("PR 반영을 마치지 못했습니다"))).toHaveLength(0);
 			expect(w.fake.callsOf("gh", "merge")).toHaveLength(0);
 		});
 	});

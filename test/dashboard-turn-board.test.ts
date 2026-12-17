@@ -241,9 +241,9 @@ describe("dashboard-turn-board", () => {
 			expect([thread?.column, thread?.openCount, thread?.latest.state]).toEqual(["attention", 1, "uncertain"]);
 			if (!snapshot.lanes.ok) throw new Error(`lanes section failed: ${snapshot.lanes.error}`);
 			expect(snapshot.lanes.items.map((lane) => [lane.name, lane.uncertainCount])).toEqual([["fix-login", 2]]);
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(html).toContain("전달 불확실");
-			expect(renderDashboardMain(snapshot, undefined, NOW, { view: "lanes" })).toContain("보류 2건");
+			expect(renderDashboardMain(snapshot, NOW, { view: "lanes" })).toContain("보류 2건");
 		});
 
 		test("a closed lane's last failure leaves 확인 필요; a done-claimed lane's silent turn is not stalled", async () => {
@@ -318,7 +318,7 @@ describe("dashboard-turn-board", () => {
 				["with-proof", "logs/run.txt"],
 				["no-proof", undefined],
 			]);
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "lanes" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "lanes" });
 			expect(html).toContain(`<span title="진행 증거: logs/run.txt sha256 ${"ab".repeat(32)}">with-proof`);
 			expect(html.match(/진행 증거/g)).toHaveLength(1);
 		});
@@ -343,7 +343,7 @@ describe("dashboard-turn-board", () => {
 			const snapshot = await buildSnapshot(deps());
 			const [thread] = threadsOf(snapshot);
 			expect([thread?.openCount, thread?.runCount, thread?.pendingCount]).toEqual([4, 1, 1]);
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(html).toContain("<span>실행 1 · 합쳐진 메시지 3 · 대기 1</span>");
 			expect(renderItemDetail(snapshot, "turns", origin)).toContain(
 				"<dt>턴</dt><dd>4 · 실행 1 · 합쳐진 메시지 3 · 대기 1</dd>",
@@ -422,7 +422,7 @@ describe("dashboard-turn-board", () => {
 					.map((t) => t.originKey)
 					.sort(),
 			).toEqual([dm, main, thread, "slack/dm/UY"].sort());
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			const eyebrow = (key: string): string => {
 				const at = html.indexOf(`data-row="${key}"`);
 				if (at < 0) throw new Error(`no card ${key}`);
@@ -482,7 +482,7 @@ describe("dashboard-turn-board", () => {
 			});
 			const cardOf = (html: string, key: string): string =>
 				new RegExp(`<article class="card[^"]*"[^>]*data-row="${key}"[\\s\\S]*?</article>`).exec(html)?.[0] ?? "";
-			const board = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const board = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(cardOf(board, "discord/ch/300000000000000001/t/100000000000000001")).toContain(
 				'<span class="badge model-chip" title="anthropic/claude-opus-5-5">claude-opus-5-5 · high</span>',
 			);
@@ -526,9 +526,6 @@ describe("dashboard-turn-board", () => {
 			expect(tabsOf(thread)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["대화"] });
 			expect(thread).not.toMatch(/<body class="[^"]*detail-trace/);
 
-			const card = await page("?card=w1%3Ap1");
-			expect(tabsOf(card)).toEqual({ hidden: false, words: ["개요", "대화", "plan"], selected: ["개요"] });
-
 			// The old address of one turn: that turn's conversation, on the trace tab, with the wide panel.
 			const old = await page("?view=turns&item=1");
 			expect(old).toContain('<aside id="detail" class="detail is-open"');
@@ -565,8 +562,8 @@ describe("dashboard-turn-board", () => {
 		});
 	});
 
-	/** A herdr conversation (no \`running\` fields) drawn before the running badge existed. */
-	const HERDR_BODY = {
+	/** An old conversation (no \`running\` fields) drawn before the running badge existed. */
+	const OLD_BODY = {
 		turns: [
 			{ role: "user", ts: 1793872680000, parts: [{ kind: "text", text: "고쳐 줘" }] },
 			{
@@ -582,7 +579,7 @@ describe("dashboard-turn-board", () => {
 		],
 		cursor: "c1",
 	};
-	const HERDR_HTML =
+	const OLD_HTML =
 		'<h3 class="h2">대화</h3><button class="more" type="button" data-before="c1">이전 대화 더 보기</button><article class="turn is-user"><p class="turn-head"><b>나</b><span>2분 전</span></p><div class="md"><p>고쳐 줘</p></div></article><article class="turn"><p class="turn-head"><b>omp</b><span>1분 전</span></p><details class="fold"><summary>생각</summary><div class="md"><p>생각 중</p></div></details><details class="fold tool-call"><summary><code class="mono"><b>bash</b></code> <span>ls</span> <span class="badge is-success">완료</span></summary><pre class="md-code"><code>a\nb</code></pre></details><details class="fold tool-call"><summary><code class="mono"><b>read</b></code> <span>x</span> <span class="badge is-danger">실패</span></summary><p class="turn-note">출력 없음</p></details><div class="md"><p><strong>끝</strong></p></div></article>';
 
 	describe("conversation renderer", () => {
@@ -602,7 +599,7 @@ describe("dashboard-turn-board", () => {
 			expect(render(`${"x".repeat(3_998)}😀 끝`)).toContain(`<code>${"x".repeat(3_998)}😀</code>`);
 		});
 
-		test("AC-9: a tool part without its result reads 진행 중; herdr conversations draw exactly as before", () => {
+		test("AC-9: a tool part without its result reads 진행 중; conversations without running fields draw exactly as before", () => {
 			const running = renderConversation(
 				{
 					turns: [
@@ -619,12 +616,12 @@ describe("dashboard-turn-board", () => {
 			);
 			expect(running).toContain('<span class="badge is-info">진행 중</span>');
 			expect(running).not.toContain(">완료<");
-			expect(renderConversation(HERDR_BODY, "omp", renderMarkdown, NOW)).toBe(HERDR_HTML);
+			expect(renderConversation(OLD_BODY, "omp", renderMarkdown, NOW)).toBe(OLD_HTML);
 		});
 
 		test("a failed older-page read keeps the read turns: only the first read wipes, the retry stays (r67 F2)", () => {
 			// The renderer puts the retry affordance on the page (the button the client disables while it reads).
-			expect(HERDR_HTML).toContain('<button class="more" type="button" data-before="c1">이전 대화 더 보기</button>');
+			expect(OLD_HTML).toContain('<button class="more" type="button" data-before="c1">이전 대화 더 보기</button>');
 			// boot() has no DOM harness in-repo (it needs a real browser), so the shipped failure path is pinned by
 			// its shape, the same way the fetch-timeout test pins its call sites: an older-page failure must not
 			// replace the read turns with one line — it re-enables the button and toasts, and only the first read
@@ -974,7 +971,7 @@ describe("dashboard-turn-board", () => {
 			);
 			expect(snapshot.turns.peerErrors?.map((error) => error.install)).toEqual(["bot-b"]);
 
-			const page = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const page = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			expect(page).toContain("bot-a · bot-a WSL 작업");
 			expect(page).toContain("Discord 300000000000000001");
 			// r67 F1: a peer whose turns could not be read is named on the turns view, not silently dropped.
@@ -991,11 +988,11 @@ describe("dashboard-turn-board", () => {
 			expect(tabsOf(ownHtml)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["대화"] });
 
 			// UX-007: search updates view-sum count and URL helpers round-trip q, sort, and desc.
-			const missed = renderDashboardMain(snapshot, undefined, NOW, { view: "turns", q: "없는검색어" });
+			const missed = renderDashboardMain(snapshot, NOW, { view: "turns", q: "없는검색어" });
 			expect(missed).toContain('<span class="view-sum">검색 결과 <b>0</b>건</span>');
 			const built = buildUrlState(
 				"http://127.0.0.1:7331/",
-				{ view: "turns", layout: "list", stale: false, q: "bot-a", sort: "turns", desc: true, bot: "bot-a" },
+				{ view: "turns", layout: "list", q: "bot-a", sort: "turns", desc: true, bot: "bot-a" },
 				null,
 			);
 			expect(parseUrlState(built.search)).toMatchObject({
@@ -1010,7 +1007,7 @@ describe("dashboard-turn-board", () => {
 			expect(
 				buildUrlState(
 					"http://127.0.0.1:7331/",
-					{ view: "inbox", layout: "", stale: false, q: "", sort: "", desc: false, bot: "bot-a" },
+					{ view: "inbox", layout: "", q: "", sort: "", desc: false, bot: "bot-a" },
 					null,
 				).search,
 			).not.toContain("bot=");

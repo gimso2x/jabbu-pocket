@@ -18,7 +18,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { renderUnit, unitsCommand } from "../src/cli/units";
-import { dispatchEnv, herdrSshArgv, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
+import { remoteSshArgv } from "../src/core/remote-shell";
+import { dispatchEnv, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { createTaskHostOps } from "../src/tasks/host";
 import { FakeClock } from "./helpers/fake-clock";
@@ -112,14 +113,14 @@ describe("test-infra", () => {
 			expect(shellSideEffects(dir)).toEqual([]);
 		});
 
-		test("the herdr ssh delegation hands the pane a hostile word as one argument", () => {
+		test("the ssh delegation hands the remote command a hostile word as one argument", () => {
 			const dir = scratch();
 			const bin = recordingChild(dir);
-			const argv = herdrSshArgv("some-host", bin, ["agent", "prompt", "worker", HOSTILE_PATH]);
+			const argv = remoteSshArgv("some-host", bin, ["-p", "worker", HOSTILE_PATH]);
 			// `ssh` joins its trailing words into one remote shell line: run exactly that line here, with this shell.
 			execFileSync("sh", ["-c", argv.slice(7).join(" ")], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
 			const [run] = readRecording(dir);
-			expect(run?.argv).toEqual([bin, "agent", "prompt", "worker", HOSTILE_PATH]);
+			expect(run?.argv).toEqual([bin, "-p", "worker", HOSTILE_PATH]);
 			expect(shellSideEffects(dir)).toEqual([]);
 		});
 

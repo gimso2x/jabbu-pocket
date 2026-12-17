@@ -41,8 +41,8 @@ export async function stoppedRecord(
 /** The tip a stopped landing was judged at: the local worktree through `git`; a task on a host over its host ops (never local git). */
 async function tipOf(ctx: Pick<DaemonContext, "options">, row: TaskRow, git: GitRunner): Promise<string | undefined> {
 	try {
-		const { config, herdrRun } = ctx.options;
-		if (row.host !== null) return (await hostOpsOf(config, row.host, herdrRun).headOf(row.worktree)).sha;
+		const { config, hostRun } = ctx.options;
+		if (row.host !== null) return (await hostOpsOf(config, row.host, hostRun).headOf(row.worktree)).sha;
 		const head = await git(["-C", row.worktree, "rev-parse", "HEAD"]);
 		const sha = head.stdout.trim();
 		return head.code === 0 && FULL_HASH.test(sha) ? sha : undefined;

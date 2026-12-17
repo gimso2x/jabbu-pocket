@@ -175,7 +175,6 @@ function fixtureSpawn(dir: string): FixtureSpawn {
 		originKey: ORIGIN,
 		sessionDir: join(dir, "sessions", "e1"),
 		files,
-		herdr: true,
 		ownerDialogs: true,
 		surface,
 		now: 0,

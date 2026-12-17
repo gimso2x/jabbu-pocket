@@ -4,7 +4,6 @@ import { COLD_RESUME_ROTATE_DEFAULT_TOKENS } from "../config";
 import { sessionToResume, type TurnSettledInfo } from "../core/mailbox-types";
 import { sessionDirFor } from "../core/origin";
 import { isLaneOrigin, isTaskOrigin, TASK_ORIGIN_PREFIX, taskOriginKey } from "../core/origin-prefixes";
-import type { HerdrRunnerOptions } from "../dispatch/omp";
 import type { OmpSessionDriver } from "../omp/driver";
 import { hostedOmpOverlayPath } from "../omp/hosted-overlay";
 import type { TaskDispatchDeps } from "../tasks/dispatch";
@@ -71,7 +70,7 @@ export function headlessResumeArgs(
 
 /**
  * The child of a [TASK] worker origin, whatever the bot's own `agent`, with the model fixed at registration. An agy row
- * (`agy:<model>`) gets the agy print driver: the herdr worker's `--settings` deny rules, the worker floors ahead of each
+ * (`agy:<model>`) gets the agy print driver: the worker's `--settings` deny rules, the worker floors ahead of each
  * new conversation. Any other row gets headless omp `--mode rpc` (no dialog answerer, so `ask` is cancelled), no jabbu
  * host tools, the worker floors as system prompt.
  */
@@ -103,7 +102,7 @@ export function taskDriver(
 			workerFloors: buildWorkerFloorsPrompt(secretsDir, row, config.promptLanguage),
 			rotateTokens: config.coldResumeRotateTokens ?? COLD_RESUME_ROTATE_DEFAULT_TOKENS,
 			logName: row.agent,
-			// The worker's session note would repeat the brief, as for a herdr worker (`startHerdrAgent`).
+			// The worker's session note would repeat the brief.
 			env: { ...rpcEnv.env, OMP_WIKI_NOTE_DISABLE: "1" },
 			...(rpcEnv.baseEnv === undefined ? {} : { baseEnv: rpcEnv.baseEnv }),
 			log: ctx.log,
@@ -130,8 +129,7 @@ export function taskDriver(
 
 /**
  * A headless agy [TASK] turn that ended on agy's limit (the print driver already ended its child): the task is blocked
- * with one owner card, as the sweep does on a herdr agy screen. Run in the background: the turn's settlement never waits
- * on the ledger or a post.
+ * with one owner card. Run in the background: the turn's settlement never waits on the ledger or a post.
  */
 export function noteAgyTaskLimit(ctx: DaemonContext, info: TurnSettledInfo): void {
 	const error = info.error;
@@ -174,7 +172,7 @@ export function handleTurnSettled(ctx: DaemonContext, info: TurnSettledInfo): vo
 		.catch((error: unknown) => ctx.log.warn("lane_unreported_turn_failed", { lane: lane.name, error: String(error) }));
 }
 
-/** `resumeTask`'s deps from the daemon's own: the live config, the ledger, the herdr runner of the sweep and the headless port. */
+/** `resumeTask`'s deps from the daemon's own: the live config, the ledger and the headless port. */
 export function taskResumeDeps(ctx: DaemonContext, ledger: TaskLedger, row: TaskRow): TaskDispatchDeps {
 	const { options, store, channels, clock, log } = ctx;
 	const config = options.config;
@@ -193,15 +191,11 @@ export function taskResumeDeps(ctx: DaemonContext, ledger: TaskLedger, row: Task
 		contextMap: contextMapFile(config.homeDir),
 		...(config.dispatchHosts === undefined ? {} : { dispatchHosts: config.dispatchHosts }),
 		...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
-		...(config.workerOmpArgs === undefined ? {} : { workerOmpArgs: config.workerOmpArgs }),
-		...(config.hostTools?.extraDenyCommands === undefined
-			? {}
-			: { extraDenyCommands: config.hostTools.extraDenyCommands }),
 		secretsDir: join(config.homeDir, "secrets"),
 		soulFiles: soulFilesOf(config.homeDir),
-		...(options.herdrRun === undefined ? {} : { run: options.herdrRun }),
+		...(options.hostRun === undefined ? {} : { run: options.hostRun }),
 		headless: taskMailboxPort(ctx),
-		recordPrompt: (input) => store?.recordHerdrPrompt(input),
+		recordPrompt: (input) => store?.recordWorkerPrompt(input),
 		log,
 	};
 }
@@ -223,8 +217,8 @@ export function taskClosed(ledger: TaskLedger, originKey: string): boolean {
 }
 
 /**
- * The ledger as the sweep sees it: only the active and in-review rows `keep` takes (a daemon without herdr leaves the
- * herdr rows alone); every other call goes to the ledger itself.
+ * The ledger as the sweep sees it: only the active and in-review rows `keep` takes (the sweep leaves legacy
+ * `herdr` rows alone); every other call goes to the ledger itself.
  */
 export function ledgerOf(ledger: TaskLedger, keep: (row: TaskRow) => boolean): TaskLedger {
 	return new Proxy(ledger, {
@@ -236,45 +230,27 @@ export function ledgerOf(ledger: TaskLedger, keep: (row: TaskRow) => boolean): T
 	});
 }
 
-/** The sweep's bound on one herdr call: a wedged remote herdr stalls one row, not the sweep. */
-export const SWEEP_HERDR_TIMEOUT_MS = 20_000;
-
-/** The herdr call options of a task's host: a dispatch host's ssh target and herdr binary, the local ones otherwise. */
-export function herdrOptionsOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: number): HerdrRunnerOptions {
-	const entry =
-		row.host !== null && Object.hasOwn(ctx.options.config.dispatchHosts ?? {}, row.host)
-			? ctx.options.config.dispatchHosts?.[row.host]
-			: undefined;
-	const run = ctx.options.herdrRun;
-	return {
-		cwd: ctx.options.config.workspaceDir,
-		...(entry === undefined ? {} : { sshTarget: entry.ssh }),
-		...(entry?.herdrBin === undefined ? {} : { herdrBin: entry.herdrBin }),
-		...(run === undefined ? {} : { run }),
-		...(timeoutMs === undefined ? {} : { timeoutMs }),
-	};
-}
+/** The sweep's bound on one worker-runtime call: a wedged remote host stalls one row, not the sweep. */
+export const SWEEP_WORKER_TIMEOUT_MS = 20_000;
 
 /** Whether a row's host is still in dispatchHosts (a local row always is). */
 export function taskHostConfigured(ctx: DaemonContext, row: TaskRow): boolean {
 	return row.host === null || Object.hasOwn(ctx.options.config.dispatchHosts ?? {}, row.host);
 }
 
-/** The worker of a task by its recorded runtime: herdr (the row host's options) or the daemon's Mailbox. */
+/** The worker of a task by its recorded runtime: the daemon's Mailbox or the row host's ssh-omp. A legacy `herdr` row throws. */
 export function taskRuntimeOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: number): TaskRuntime {
-	// A removed dispatch host is an error, not a fallback to the local herdr: herdrOptionsOf returns no sshTarget
-	// for it, and the Esc/status/read would then go to the local herdr about a remote agent.
+	// A removed dispatch host is an error, not a fallback to the local worker.
 	if (row.runtime !== "headless" && !taskHostConfigured(ctx, row)) throw new Error(`알 수 없는 호스트: ${row.host}`);
 	const { runtimeFor } = require("../tasks/runtime") as typeof import("../tasks/runtime");
 	const { sshOmpOptionsFromHost } = require("../tasks/ssh-omp-runtime") as typeof import("../tasks/ssh-omp-runtime");
 	return runtimeFor(row, {
-		herdr: (r) => herdrOptionsOf(ctx, r, timeoutMs),
 		headless: taskMailboxPort(ctx),
 		sshOmp: (r) =>
 			sshOmpOptionsFromHost(
 				ctx.options.config.dispatchHosts,
 				r.host,
-				ctx.options.herdrRun,
+				ctx.options.hostRun,
 				join(ctx.options.config.homeDir, "secrets"),
 				ctx.options.config.promptLanguage,
 				timeoutMs,
@@ -284,7 +260,7 @@ export function taskRuntimeOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: numb
 	});
 }
 
-/** Latest completed work timestamp of a headless task's running turn, or undefined when idle / herdr. */
+/** Latest completed work timestamp of a headless task's running turn, or undefined when idle. */
 export function taskTurnWorkAt(ctx: DaemonContext, row: TaskRow): number | undefined {
 	if (row.runtime !== "headless") return undefined;
 	const origin = taskOriginKey(row.agent);

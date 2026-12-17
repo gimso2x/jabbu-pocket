@@ -246,7 +246,7 @@ export function redactCriterion(text: string, index: number): string {
 
 export const formatTaskId = (day: string, seq: number): string => `T-${day}-${String(seq).padStart(2, "0")}`;
 
-/** herdr agent name of a task (`t-yyyymmdd-nn`; passes `OWNER_NAME_PATTERN`). */
+/** Worker agent name of a task (`t-yyyymmdd-nn`; passes `OWNER_NAME_PATTERN`). */
 export const agentNameOf = (taskId: string): string => taskId.toLowerCase();
 export const branchOf = (taskId: string): string => `task/${taskId}`;
 export const worktreePathOf = (repo: string, taskId: string): string => `${repo}-${taskId.toLowerCase()}`;
