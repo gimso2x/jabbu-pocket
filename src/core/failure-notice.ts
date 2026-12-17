@@ -20,6 +20,7 @@ const FAILURE_TAILS: Record<FailureKind, string> = {
 		"세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `/new-jabbu`로 새 세션을 연 뒤 다시 보내 주세요",
 	transient: "다시 보내 주세요",
 	omp_silent_exit: "omp가 오류 출력 없이 스스로 끝났습니다. 다시 보내 주세요",
+	stuck_loop: "같은 도구 호출이 반복돼 턴을 멈췄습니다. 지시를 바꿔 다시 보내 주세요",
 	unknown: "다시 보내 주세요",
 };
 

@@ -1,5 +1,6 @@
 // A plain owner message that arrives while the running turn waits on exactly one owner dialog becomes that dialog's
 // answer (never a steer); extracted from `OriginMailbox` so the mailbox keeps its size ratchet.
+import { isCancelWord } from "../safety/form-notice";
 import type { InboundRow } from "../store/db-rows";
 import type { MailboxHost } from "./mailbox-types";
 
@@ -35,6 +36,7 @@ export async function answerOwnerDialog(host: MailboxHost, row: InboundRow): Pro
 	}
 	// The claim is the staleness test: the drain keeps the rows it listed, so a row another writer took first is skipped.
 	if (store.claimDispatched(row.platformMessageId, { opRef: turn.opRef, entryCursor }) === undefined) return true;
+	if (isCancelWord(row.textRef)) turn.dialogCancelled = true;
 	log.info("dialog_answered", { origin: originKey, id: row.platformMessageId, opRef: turn.opRef });
 	return true;
 }
