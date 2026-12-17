@@ -48,6 +48,7 @@ import { toolActivityText } from "./mailbox-helpers";
 import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
 import { healSessionFileFor, ModelHold, planTurnModelSync, syncOriginSettingsBeforeTurn } from "./mailbox-model-hold";
 import {
+	DIALOG_CANCELLED_LINE,
 	failedNotice,
 	NO_MODEL_NOTICE,
 	NO_MODEL_SIGN,
@@ -1643,6 +1644,9 @@ export class OriginMailbox {
 					...base,
 					parts: ["⏸ 이 턴은 일시정지로 멈췄습니다. 재개는 오너만 합니다."],
 				});
+			} else if (final.status === "aborted" && final.error === undefined && turn.dialogCancelled === true) {
+				// omp ends the turn whose question card the owner cancelled: the owner's stop, so one line, no failure count.
+				store.recordAnswer({ ...base, parts: [DIALOG_CANCELLED_LINE] });
 			} else {
 				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);
 				const rawReason = final.error ?? final.status;

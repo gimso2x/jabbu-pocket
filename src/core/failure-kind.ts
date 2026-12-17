@@ -17,6 +17,7 @@ export type FailureKind =
 	| "tool_history_rejected"
 	| "transient"
 	| "omp_silent_exit"
+	| "stuck_loop"
 	| "unknown";
 
 export interface FailureClassification {
@@ -41,9 +42,9 @@ export function formatResetHint(resetAt: string): string {
 	return `${hhmm ?? resetAt} 이후`;
 }
 
-/** Classifies a turn failure reason into one of the eight failure kinds. */
+/** Classifies a turn failure reason into one of the nine failure kinds. */
 export function classifyFailure(reason: string): FailureClassification {
-	if (reason.startsWith(STUCK_LOOP_PREFIX)) return { kind: "unknown" };
+	if (reason.startsWith(STUCK_LOOP_PREFIX)) return { kind: "stuck_loop" };
 	if (p.PROMPT_FINGERPRINT_REJECTED.test(reason)) return { kind: "unknown" };
 	if (p.isBillingExhausted(reason) || p.PROVIDER_LIMIT.test(reason)) {
 		const limitScope = p.classifyLimitScope(reason);
