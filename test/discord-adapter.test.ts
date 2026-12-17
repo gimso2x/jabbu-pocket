@@ -21,7 +21,7 @@ import { DiscordChannel } from "../src/discord/channel";
 import { startsWorkflowCommand, wantsThreadSplit } from "../src/discord/inline-root";
 import { capQuoted } from "../src/discord/parts";
 import { mergeBackfillPeerParts } from "../src/discord/peer-posts";
-import { DiscordGatewayFatalError, type DiscordMessageEvent } from "../src/discord/transport";
+import { DiscordGatewayFatalError, type DiscordHandlers, type DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
@@ -150,6 +150,37 @@ describe("discord-adapter", () => {
 		return { cursors, targets: () => [{ channelId, dm: false }] };
 	}
 
+	/** Cursors over a plain map where every `dc:` key is a target (DMs listed in `dms`), so a failed intake can register its channel. */
+	function trackedRecovery(dms: readonly string[] = []) {
+		const { cursors, keys } = mapCursors();
+		const targets = (): BackfillTarget[] =>
+			[...keys.keys()]
+				.filter((key) => key.startsWith("dc:"))
+				.map((key) => ({ channelId: key.slice(3), dm: dms.includes(key.slice(3)) }));
+		return { keys, cursors, options: { cursors, targets } };
+	}
+
+	/** Like the daemon: a failed inbound counts and starts the missed-message recovery of `recoverer`. */
+	let recoverer: DiscordAdapter | undefined;
+	const recoverOnFailure = {
+		onInboundFailure: () => {
+			failures += 1;
+			recoverer?.recover();
+		},
+	};
+
+	/** A message id posted an hour before the clock, inside the recovery's bootstrap window. */
+	function recentId(): string {
+		seq += 1n;
+		return snowflakeAt(1_800_000_000_000 - 3_600_000 + Number(seq) * 1_000);
+	}
+
+	const edited = (original: DiscordMessageEvent, content: string): DiscordMessageEvent => ({
+		...original,
+		content,
+		edited_timestamp: new Date(snowflakeTime(original.id) + 60_000).toISOString(),
+	});
+
 	/** A delivery source serving queued answers, recording how the pump settles each one. */
 	function deliverySource() {
 		const queue: DeliveryItem[] = [];
@@ -185,6 +216,7 @@ describe("discord-adapter", () => {
 		logs = [];
 		failures = 0;
 		seq = 0n;
+		recoverer = undefined;
 	});
 
 	describe("owner DM", () => {
@@ -1067,6 +1099,85 @@ describe("discord-adapter", () => {
 			expect(peers.map((p) => p.message.platformMessageId)).toEqual([`${CH}:${missed.id}`]);
 			expect(inbound).toHaveLength(0);
 			expect(logged("reason=bot_message")).toBe(true);
+		});
+
+		test("a backfilled peer head joins the live gather: the part after the head is in the one recorded body", async () => {
+			// Like the daemon's ledger: a platform id recorded once, the second sighting a duplicate.
+			const recorded: PeerInboundMessage[] = [];
+			const made = await peerAdapter(
+				(m) => {
+					if (recorded.some((r) => r.platformMessageId === m.platformMessageId)) return { duplicate: true };
+					recorded.push(m);
+					return {};
+				},
+				{ recovery: recoveryOf(CH), peerPartWaitMs: 150 },
+			);
+			const head = peerMessage(`<@${BOT}> 앞부분`);
+			const tail = peerMessage("뒷부분");
+			transport.history.set(CH, [head]);
+			// The live head's own lookup is held, so the backfill's copy of it reaches the thread's chain first.
+			const origGetChannel = transport.getChannel.bind(transport);
+			const held = Promise.withResolvers<void>();
+			let lookups = 0;
+			transport.getChannel = async (channelId) => {
+				lookups += 1;
+				if (lookups === 1) await held.promise;
+				return origGetChannel(channelId);
+			};
+			const live = transport.emitMessage(head);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			await transport.emitMessage(tail);
+			expect(logged("event=peer_part_merged")).toBe(true);
+			made.recover();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			held.resolve();
+			await live;
+			await made.recoveryIdle();
+			expect(recorded).toHaveLength(1);
+			expect(recorded[0]?.text).toContain("앞부분\n뒷부분");
+		});
+
+		describe("a rate-limited peer thread is retried by the recovery", () => {
+			const noticeCalls = () => calls("createMessage").filter((c) => c.content?.includes("스레드를 만들지") === true);
+
+			test("one 429 leaves no permission notice and the recovered peer post is recorded", async () => {
+				const { keys, options } = trackedRecovery();
+				recoverer = await peerAdapter(undefined, { recovery: options, ...recoverOnFailure });
+				const root = peerMessage(`<@${BOT}> 요청`, { id: recentId() });
+				transport.history.set(CH, [root]);
+				transport.failNext.startThread = [new DiscordRateLimitedError(1_000)];
+				await transport.emitMessage(root);
+				expect(failures).toBe(1);
+				expect(keys.has(`dc:${CH}`)).toBe(true);
+				expect(noticeCalls()).toHaveLength(0);
+				await recoverer.recoveryIdle();
+				expect(peers.map((p) => p.message.platformMessageId)).toEqual([`${CH}:${root.id}`]);
+				expect(logged("reason=thread_start_failed")).toBe(false);
+			});
+
+			test("a persistent 429 ends the pass: no notice, no record, no endless retry", async () => {
+				const { options } = trackedRecovery();
+				recoverer = await peerAdapter(undefined, { recovery: options, ...recoverOnFailure });
+				const root = peerMessage(`<@${BOT}> 요청`, { id: recentId() });
+				transport.history.set(CH, [root]);
+				transport.failNext.startThread = Array.from({ length: 10 }, () => new DiscordRateLimitedError(1_000));
+				await transport.emitMessage(root);
+				await recoverer.recoveryIdle();
+				// The live try and one recovery pass; the rest of the queue is untouched.
+				expect(calls("startThread")).toHaveLength(2);
+				expect(noticeCalls()).toHaveLength(0);
+				expect(peers).toHaveLength(0);
+				expect(logged("event=backfill_message_retryable")).toBe(true);
+			});
+
+			test("another failure still drops the post as thread_start_failed", async () => {
+				await peerAdapter();
+				transport.failNext.startThread = [new DiscordCallError("definitive", "discord_http_403:50013", 403, 50013)];
+				await transport.emitMessage(peerMessage(`<@${BOT}> 요청`));
+				expect(failures).toBe(0);
+				expect(logged("reason=thread_start_failed")).toBe(true);
+				expect(peers).toHaveLength(0);
+			});
 		});
 
 		describe("AC-A5: backfill pages of 100 and a peer answer split across the page edge", () => {
@@ -2726,6 +2837,119 @@ describe("discord-adapter", () => {
 			await made.finishStatus(`${CH}:${inline.id}`, `discord/ch/${CH}`, "done", "update");
 			expect(renamed()).toEqual([]);
 			expect(calls("startThread")).toEqual([]);
+		});
+	});
+
+	describe("a new server channel whose first lookup failed is recovered", () => {
+		const NEW_CH = "111111111111111112";
+		const LOG_CH = "111111111111111113";
+		const transient = () => new DiscordCallError("ambiguous", "discord_http_503", 503);
+
+		test("the channel becomes a backfill target and recover() takes its first message", async () => {
+			transport.setChannel({ id: NEW_CH, type: 0, guildId: GUILD });
+			const { keys, options } = trackedRecovery();
+			recoverer = await adapter({ recovery: options, ...recoverOnFailure });
+			const first = message(`<@${BOT}> 첫 글`, { channel_id: NEW_CH, id: recentId() });
+			transport.history.set(NEW_CH, [first]);
+			transport.failNext.getChannel = [transient()];
+			await transport.emitMessage(first);
+			expect(failures).toBe(1);
+			expect(keys.has(`dc:${NEW_CH}`)).toBe(true);
+			await recoverer.recoveryIdle();
+			expect(inbound.map((m) => [m.platformMessageId, m.text])).toEqual([[`${NEW_CH}:${first.id}`, "첫 글"]]);
+		});
+
+		test("the log channel is not registered", async () => {
+			transport.setChannel({ id: LOG_CH, type: 0, guildId: GUILD });
+			const { keys, options } = trackedRecovery();
+			recoverer = await adapter({ recovery: options, logChannel: LOG_CH, ...recoverOnFailure });
+			transport.failNext.getChannel = [transient()];
+			await transport.emitMessage(message(`<@${BOT}> 로그`, { channel_id: LOG_CH }));
+			expect(failures).toBe(1);
+			expect(keys.has(`dc:${LOG_CH}`)).toBe(false);
+		});
+	});
+
+	describe("a start that fails after start() returned", () => {
+		/** A gateway whose start settles when the test says so. */
+		class GatedTransport extends FakeDiscordTransport {
+			readonly gate = Promise.withResolvers<{ botUserId: string; applicationId: string }>();
+			override async start(handlers: DiscordHandlers): Promise<{ botUserId: string; applicationId: string }> {
+				this.handlers = handlers;
+				return this.gate.promise;
+			}
+		}
+		const fatalOf = () => new DiscordGatewayFatalError(4004, "Authentication failed");
+		/** Resolves once the adapter's own rejection handler has run (it was registered first). */
+		const afterRejection = (gated: GatedTransport) => gated.gate.promise.catch(() => undefined);
+
+		test("the rejection reaches onFatal exactly once and the adapter is told", async () => {
+			const gated = new GatedTransport({ botUserId: BOT });
+			transport = gated;
+			const fatals: Error[] = [];
+			await adapter({ startWaitMs: 5, onFatal: (error) => fatals.push(error) });
+			expect(logged("event=discord_start_pending")).toBe(true);
+			const failure = new Error("gateway refused");
+			gated.gate.reject(failure);
+			await afterRejection(gated);
+			expect(fatals).toEqual([failure]);
+		});
+
+		test("a fatal close and the rejection of the same start report once, in either order", async () => {
+			for (const fatalFirst of [true, false]) {
+				const gated = new GatedTransport({ botUserId: BOT });
+				transport = gated;
+				const fatals: Error[] = [];
+				await adapter({ startWaitMs: 5, onFatal: (error) => fatals.push(error) });
+				if (fatalFirst) gated.emitFatal(fatalOf());
+				gated.gate.reject(fatalOf());
+				await afterRejection(gated);
+				if (!fatalFirst) gated.emitFatal(fatalOf());
+				expect(fatals).toHaveLength(1);
+			}
+		});
+
+		test("a start that fails before start() returned rejects start() and reports no fatal", async () => {
+			const gated = new GatedTransport({ botUserId: BOT });
+			transport = gated;
+			const fatals: Error[] = [];
+			gated.gate.reject(new Error("refused early"));
+			await expect(adapter({ startWaitMs: 5_000, onFatal: (error) => fatals.push(error) })).rejects.toThrow(
+				"discord gateway did not come up",
+			);
+			expect(fatals).toHaveLength(0);
+		});
+	});
+
+	describe("backfilled and addressing-less owner edits", () => {
+		test("a backfilled DM `!new` and server `<@bot> !new` edit are dropped as edit_command, a plain edit is the message itself", async () => {
+			transport.setChannel({ id: DM, type: 1 });
+			const { options } = trackedRecovery([DM]);
+			const made = await adapter({ recovery: options });
+			options.cursors.setCursor(`dc:${DM}`, "1");
+			options.cursors.setCursor(`dc:${CH}`, "1");
+			const dmNew = edited(message("!new", { channel_id: DM, guild_id: undefined }), "!new");
+			const serverNew = edited(message(`<@${BOT}> !new`), `<@${BOT}> !new`);
+			const plain = edited(message(`<@${BOT}> 질문`), `<@${BOT}> 질문 고침`);
+			transport.history.set(DM, [dmNew]);
+			transport.history.set(CH, [serverNew, plain]);
+			made.recover();
+			await made.recoveryIdle();
+			expect(logs.filter((line) => line.includes("reason=edit_command"))).toHaveLength(2);
+			expect(inbound.map((m) => m.text)).toEqual(["질문 고침"]);
+		});
+
+		test("a root edited to drop the mention is taken as an edit, not dropped as not_addressed", async () => {
+			await adapter();
+			const root = message(`<@${BOT}> 시작`);
+			await transport.emitMessage(root);
+			expect(inbound).toHaveLength(1);
+			const fixed = edited(root, "시작, 조건 추가");
+			await transport.emitMessageUpdate(fixed);
+			expect(logged("reason=not_addressed")).toBe(false);
+			expect(inbound).toHaveLength(2);
+			expect(inbound[1]?.platformMessageId).toBe(`${CH}:${root.id}#edit:${fixed.edited_timestamp}`);
+			expect(inbound[1]?.text).toContain("시작, 조건 추가");
 		});
 	});
 

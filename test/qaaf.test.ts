@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { collectInboundNotes, downloadFile } from "../src/channel/attachments";
 import { snowflakeAt } from "../src/channel/discord-ids";
@@ -34,6 +33,12 @@ import { diskHeadroom, diskLow } from "../src/turn/host-resources";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { disposableTempDir } from "./helpers/tracked-temp-dir";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
 
 // Regressions of the QA sweep over the Discord path: Slack link tokens on their way to Discord, an owner edit that
 // arrived during a downtime, attachment paths and redirect hops, a split peer answer cut by a backfill page, and the
@@ -218,51 +223,39 @@ describe("inbound attachment paths", () => {
 	}
 
 	test("a message id Discord never mints names a hashed directory under the media root, never a path out of it", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-qaaf-attach-"));
-		try {
-			const mediaRoot = join(dir, "media");
-			const text = await takenAs(mediaRoot, withFile("../.."));
-			const path = /\[첨부: (.*?) \(/.exec(text)?.[1];
-			expect(path).toMatch(/^\/.*\/media\/inbound\/[0-9a-f]{16}\/doc_[0-9a-f]{12}\.txt$/);
-			expect(existsSync(path ?? "")).toBe(true);
-			expect(readdirSync(dir)).toEqual(["media"]);
-			expect(readdirSync(join(mediaRoot, "inbound"))).toHaveLength(1);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = tempDir("jabbu-qaaf-attach-");
+		const mediaRoot = join(dir, "media");
+		const text = await takenAs(mediaRoot, withFile("../.."));
+		const path = /\[첨부: (.*?) \(/.exec(text)?.[1];
+		expect(path).toMatch(/^\/.*\/media\/inbound\/[0-9a-f]{16}\/doc_[0-9a-f]{12}\.txt$/);
+		expect(existsSync(path ?? "")).toBe(true);
+		expect(readdirSync(dir)).toEqual(["media"]);
+		expect(readdirSync(join(mediaRoot, "inbound"))).toHaveLength(1);
 	});
 
 	test("a snowflake id names its own directory, as before", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-qaaf-attach-"));
-		try {
-			const mediaRoot = join(dir, "media");
-			const text = await takenAs(mediaRoot, withFile("100000000000000001"));
-			expect(text).toMatch(/\[첨부: \/.*\/media\/inbound\/100000000000000001\/doc_[0-9a-f]{12}\.txt \(text\/plain\)\]/);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = tempDir("jabbu-qaaf-attach-");
+		const mediaRoot = join(dir, "media");
+		const text = await takenAs(mediaRoot, withFile("100000000000000001"));
+		expect(text).toMatch(/\[첨부: \/.*\/media\/inbound\/100000000000000001\/doc_[0-9a-f]{12}\.txt \(text\/plain\)\]/);
 	});
 
 	test("a message directory that leaves the media root is refused before any file is saved", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-qaaf-attach-"));
-		try {
-			const mediaRoot = join(dir, "media");
-			const saved: number[] = [];
-			const notes = await collectInboundNotes({
-				mediaRoot,
-				dir: (root) => join(root, "inbound", "..", "..", ".."),
-				files: [1, 2],
-				saveOne: (file) => {
-					saved.push(file);
-					return "saved";
-				},
-			});
-			expect(notes).toEqual(["[첨부 실패: 2개 — 메시지 디렉터리가 미디어 루트 밖입니다]"]);
-			expect(saved).toEqual([]);
-			expect(readdirSync(dir)).toEqual([]);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = tempDir("jabbu-qaaf-attach-");
+		const mediaRoot = join(dir, "media");
+		const saved: number[] = [];
+		const notes = await collectInboundNotes({
+			mediaRoot,
+			dir: (root) => join(root, "inbound", "..", "..", ".."),
+			files: [1, 2],
+			saveOne: (file) => {
+				saved.push(file);
+				return "saved";
+			},
+		});
+		expect(notes).toEqual(["[첨부 실패: 2개 — 메시지 디렉터리가 미디어 루트 밖입니다]"]);
+		expect(saved).toEqual([]);
+		expect(readdirSync(dir)).toEqual([]);
 	});
 });
 
@@ -276,27 +269,23 @@ describe("downloadFile redirect hops", () => {
 		["data", "data:text/plain,hi"],
 	]) {
 		test(`a redirect to ${scheme}: is refused before the second request`, async () => {
-			const dir = mkdtempSync(join(tmpdir(), "jabbu-qaaf-hop-"));
-			try {
-				const seen: string[] = [];
-				const fetchImpl = (async (input: string | URL | Request) => {
-					const url = String(input);
-					seen.push(url);
-					return new Response(null, { status: 302, headers: { location } });
-				}) as typeof fetch;
-				const result = await downloadFile({
-					url: "https://cdn.example.com/f",
-					destPath: join(dir, "x"),
-					maxBytes: 1024,
-					hostAllowed: hostOnly,
-					fetchImpl,
-				});
-				expect(result).toEqual({ ok: false, error: "redirect_not_https" });
-				expect(seen).toEqual(["https://cdn.example.com/f"]);
-				expect(readdirSync(dir)).toEqual([]);
-			} finally {
-				rmSync(dir, { recursive: true, force: true });
-			}
+			const dir = tempDir("jabbu-qaaf-hop-");
+			const seen: string[] = [];
+			const fetchImpl = (async (input: string | URL | Request) => {
+				const url = String(input);
+				seen.push(url);
+				return new Response(null, { status: 302, headers: { location } });
+			}) as typeof fetch;
+			const result = await downloadFile({
+				url: "https://cdn.example.com/f",
+				destPath: join(dir, "x"),
+				maxBytes: 1024,
+				hostAllowed: hostOnly,
+				fetchImpl,
+			});
+			expect(result).toEqual({ ok: false, error: "redirect_not_https" });
+			expect(seen).toEqual(["https://cdn.example.com/f"]);
+			expect(readdirSync(dir)).toEqual([]);
 		});
 	}
 });
@@ -370,14 +359,6 @@ describe("a split peer answer cut by a full backfill page", () => {
 });
 
 describe("qaaf-ops", () => {
-	const cleanups: Array<() => void> = [];
-
-	afterEach(() => {
-		for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-	});
-
-	const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
-
 	function tempHome(prefix: string): TestHome {
 		const h = makeHome(prefix);
 		cleanups.push(h.remove);
@@ -671,65 +652,62 @@ describe("qaaf-ops", () => {
 				redact,
 			});
 			const DM = "123456789012345678";
-			try {
-				for (let i = 0; i < 20; i++)
-					store.recordInterim({
-						originKey: `discord/dm/${DM}`,
-						opRef: `op-${i}`,
-						threadRef: `${DM}:-`,
-						index: 0,
-						body: `답 ${i}`,
-					});
-				const item = (row: DeliveryRow): DeliveryItem => ({
-					deliveryId: row.deliveryId,
-					originKey: row.originKey,
-					threadRef: row.threadRef,
-					body: row.body,
-					redelivered: row.redelivered,
-					sentParts: row.sentParts,
-					replyTs: row.replyTs,
+			cleanups.push(() => store.close());
+			for (let i = 0; i < 20; i++)
+				store.recordInterim({
+					originKey: `discord/dm/${DM}`,
+					opRef: `op-${i}`,
+					threadRef: `${DM}:-`,
+					index: 0,
+					body: `답 ${i}`,
 				});
-				const source: DeliverySource = {
-					claimDue: () => store.claimDue(undefined, "discord").map(item),
-					releaseClaimed: (ids) => void store.releaseClaimed(ids),
-					confirm: (id) => void store.confirmDelivery(id),
-					fail: (id, error, outcome, sentParts, replyTs) =>
-						outcome === "ambiguous"
-							? store.markAmbiguous(id, error, sentParts, replyTs) !== undefined
-							: store.failDelivery(id, error).state === "expired",
-					defer: (id, error, retry) => store.deferDelivery(id, error, retry).state === "expired",
-				};
-				const sent: number[] = [];
-				// A slow answer: 20s each, so two of the twenty fit the 30s batch budget.
-				const sender: DeliverySender = {
-					isBlocked: () => false,
-					blockedUntil: () => now,
-					blockedReason: () => "none",
-					send: async (d) => {
-						sent.push(d.deliveryId);
-						now += 20_000;
-						return { kind: "sent", parts: 1 };
-					},
-					afterSent: async () => undefined,
-					afterUndelivered: async () => undefined,
-				};
-				const pump = new DeliveryPump({
-					source,
-					sender,
-					clock: { now: () => now },
-					log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
-				});
-				expect(await pump.pump()).toBe(2);
-				expect(sent).toHaveLength(2);
-				const rows = store.listDeliveries();
-				expect(rows.filter((r) => r.state === "inflight")).toEqual([]);
-				expect(rows.filter((r) => r.state === "pending")).toHaveLength(18);
-				// Nothing is left in flight, so the sweep's recovery flags nothing as possibly duplicated.
-				expect(store.recoverInflight()).toBe(0);
-				expect(rows.filter((r) => r.redelivered)).toEqual([]);
-			} finally {
-				store.close();
-			}
+			const item = (row: DeliveryRow): DeliveryItem => ({
+				deliveryId: row.deliveryId,
+				originKey: row.originKey,
+				threadRef: row.threadRef,
+				body: row.body,
+				redelivered: row.redelivered,
+				sentParts: row.sentParts,
+				replyTs: row.replyTs,
+			});
+			const source: DeliverySource = {
+				claimDue: () => store.claimDue(undefined, "discord").map(item),
+				releaseClaimed: (ids) => void store.releaseClaimed(ids),
+				confirm: (id) => void store.confirmDelivery(id),
+				fail: (id, error, outcome, sentParts, replyTs) =>
+					outcome === "ambiguous"
+						? store.markAmbiguous(id, error, sentParts, replyTs) !== undefined
+						: store.failDelivery(id, error).state === "expired",
+				defer: (id, error, retry) => store.deferDelivery(id, error, retry).state === "expired",
+			};
+			const sent: number[] = [];
+			// A slow answer: 20s each, so two of the twenty fit the 30s batch budget.
+			const sender: DeliverySender = {
+				isBlocked: () => false,
+				blockedUntil: () => now,
+				blockedReason: () => "none",
+				send: async (d) => {
+					sent.push(d.deliveryId);
+					now += 20_000;
+					return { kind: "sent", parts: 1 };
+				},
+				afterSent: async () => undefined,
+				afterUndelivered: async () => undefined,
+			};
+			const pump = new DeliveryPump({
+				source,
+				sender,
+				clock: { now: () => now },
+				log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
+			});
+			expect(await pump.pump()).toBe(2);
+			expect(sent).toHaveLength(2);
+			const rows = store.listDeliveries();
+			expect(rows.filter((r) => r.state === "inflight")).toEqual([]);
+			expect(rows.filter((r) => r.state === "pending")).toHaveLength(18);
+			// Nothing is left in flight, so the sweep's recovery flags nothing as possibly duplicated.
+			expect(store.recoverInflight()).toBe(0);
+			expect(rows.filter((r) => r.redelivered)).toEqual([]);
 		});
 	});
 });

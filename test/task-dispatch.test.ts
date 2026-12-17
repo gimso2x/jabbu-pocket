@@ -6,13 +6,18 @@ import { join } from "node:path";
 import * as fc from "fast-check";
 import type { BranchRule, WorkerAgyConfig } from "../src/config";
 import type { DispatchPoolConfig } from "../src/config-dispatch-hosts";
+import { openBotStore } from "../src/core/origin";
+import type { DaemonContext } from "../src/daemon/daemon-context";
+import { dispatchToolOf } from "../src/daemon/daemon-dispatch-tool";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { WORKER_CALL_TIMEOUT_MS } from "../src/dispatch/worker-status";
 import type { TaskRisk } from "../src/lane-meta-deps";
+import { createLogger } from "../src/log";
 import type { LaneModelTiers } from "../src/model-tiers";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
+import { redact } from "../src/redact";
 import type { ApprovalDetail, ApprovalResult } from "../src/safety/approval";
 import type { HostToolDef } from "../src/safety/host-tools";
 import type { WorkerPromptInput } from "../src/store/db-rows";
@@ -277,8 +282,8 @@ describe("task-dispatch", () => {
 			models?: { current: LaneModelTiers | undefined };
 			/** Config `workerAgy` as the daemon holds it (live). */
 			agy?: WorkerAgyConfig;
-			/** Config `recordsRepo`: the documents are kept outside the worktree (records mode). */
-			recordsRepo?: string;
+			/** Config `recordsRepo`: the documents are kept outside the worktree (records mode); a getter is the daemon's live read. */
+			recordsRepo?: string | (() => string | undefined);
 			/** The daemon's Mailbox port a local [TASK] runs on; absent → a fresh fake (`Harness.mailbox`). */
 			headless?: TaskMailboxPort;
 		} = {},
@@ -1602,6 +1607,62 @@ describe("task-dispatch", () => {
 			expect(lines.some((line) => line.startsWith("스펙: "))).toBe(false);
 			expect(firstPrompt(h)).not.toContain("문서를 커밋하지 말고");
 			expect(firstPrompt(h)).not.toContain("저장소 밖 기록 디렉터리");
+		});
+
+		test("recordsRepo getter is read once per dispatch, so a reload moves the next task's records root", async () => {
+			let recordsRepo: string | undefined = "/rec/one";
+			let reads = 0;
+			const h = harness({
+				recordsRepo: () => {
+					reads += 1;
+					return recordsRepo;
+				},
+			});
+			await call(h, { taskSpec: GOOD_SPEC, task: "구현해" });
+			expect(reads).toBe(1); // the pick, the remote steps and the start of one dispatch share one read
+			recordsRepo = "/rec/two";
+			await call(h, { taskSpec: GOOD_SPEC, task: "구현해" });
+			recordsRepo = undefined;
+			await call(h, { taskSpec: GOOD_SPEC, task: "구현해" });
+			const dirs = h.ledger.listActive().map((row) => row.docsDir);
+			expect(dirs).toHaveLength(3);
+			expect(dirs[0]?.startsWith("/rec/one/")).toBe(true);
+			expect(dirs[1]?.startsWith("/rec/two/")).toBe(true);
+			expect(dirs[2]?.startsWith("/rec/")).toBe(false);
+		});
+
+		test("dispatchToolOf reads config.recordsRepo of the last reload, not the one at build time", async () => {
+			const dir = tempDir("jabbu-reload-dispatch-");
+			const clock = { now: () => NOW };
+			const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			const config: Record<string, unknown> = {
+				homeDir: dir,
+				workspaceDir: join(dir, "ws"),
+				ompExecutable: "omp",
+				timezone: "Asia/Seoul",
+				dispatchHosts: { far: { ssh: "far.invalid" } },
+			};
+			const ctx = {
+				options: { config, statfs: ROOMY_STATFS, hostLoad: IDLE_HOST_LOAD },
+				store,
+				channels: registryOf(new DiscordChannel(new FakeDiscordTransport(), { ownerUserId: OWNER })),
+				clock,
+				frozen: () => undefined,
+				requestIdleSweep: () => {},
+				router: { mailbox: () => ({ state: { threadRef: "111111111111111111:222222222222222222" } }) },
+				log: createLogger({ sink: () => {}, clock, redact }),
+			} as unknown as DaemonContext;
+			try {
+				const tool = dispatchToolOf(ctx, "discord/ch/111111111111111111/t/222222222222222222")(async () => "approved");
+				config.recordsRepo = "/rec/reloaded"; // a reload after the child's tool was built
+				const reply = await tool.execute(
+					{ taskSpec: GOOD_SPEC, task: "구현해", host: "far" },
+					{ signal: new AbortController().signal },
+				);
+				expect(reply).toContain("far에 recordsDir 없음");
+			} finally {
+				store.close();
+			}
 		});
 
 		test("기록 모드 프롬프트는 docsDir 절대경로와 '문서를 커밋하지 말고'를 담는다", async () => {

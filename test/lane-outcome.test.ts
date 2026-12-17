@@ -531,33 +531,36 @@ describe("lane-external-pr", () => {
 			expect(prOf(s)).toMatchObject({ state: "held", reason: "재시작으로 승인 대기 끊김" });
 		});
 
-		test("⑦ a PR of the same branch name is open: a new PR is created", async () => {
+		test.each([
+			["⑦ a PR of the same branch name is open: a new PR is created", 9, "someone-else", "HEAD", false, "zero"],
+			[
+				"r25 F6: an own PR of the branch to another base is not adopted — a new PR is created",
+				3,
+				LOGIN,
+				"develop",
+				false,
+				"sha",
+			],
+			["r25 F7: a draft PR of the branch is not adopted — a new PR is created", 3, LOGIN, "HEAD", true, "sha"],
+		])("%s", async (_title, number, owner, base, draft, oid) => {
 			const s = await closedExternal();
-			await publish(s, { byHead: [prJson(9, s.branch, "0".repeat(40), "someone-else", s.base)] });
+			const oidSha = oid === "zero" ? "0".repeat(40) : s.sha;
+			const prBase = base === "HEAD" ? s.base : base;
+			await publish(s, { byHead: [prJson(number, s.branch, oidSha, owner, prBase, draft)] });
 			expect(s.gh.creates()).toHaveLength(1);
 			expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
 		});
 
-		test("r25 F6: an own PR of the branch to another base is not adopted — a new PR is created", async () => {
+		test.each([
+			["r25 F6: naming a PR whose base differs is refused with the base named", "develop", false, "base가 develop"],
+			["r25 F7: naming a draft PR is refused with the draft named", "HEAD", true, "초안(draft)"],
+		])("%s", async (_title, base, draft, reason) => {
 			const s = await closedExternal();
-			await publish(s, { byHead: [prJson(3, s.branch, s.sha, LOGIN, "develop")] });
-			expect(s.gh.creates()).toHaveLength(1);
-			expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
-		});
-
-		test("r25 F6: naming a PR whose base differs is refused with the base named", async () => {
-			const s = await closedExternal();
-			await publish(s, { view: { 8: prJson(8, "side", "0".repeat(40), LOGIN, "develop") } }, 8);
+			const pr = prJson(8, "side", "0".repeat(40), LOGIN, base === "HEAD" ? s.base : base, draft);
+			await publish(s, { view: { 8: pr } }, 8);
 			expect(prOf(s)).toMatchObject({ state: "failed" });
-			expect(prOf(s)?.reason).toContain("base가 develop");
+			expect(prOf(s)?.reason).toContain(reason);
 			expect(s.gh.creates()).toEqual([]);
-		});
-
-		test("r25 F7: a draft PR of the branch is not adopted — a new PR is created", async () => {
-			const s = await closedExternal();
-			await publish(s, { byHead: [prJson(3, s.branch, s.sha, LOGIN, s.base, true)] });
-			expect(s.gh.creates()).toHaveLength(1);
-			expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
 		});
 
 		test("r25 F7: a draft PR in the author list is skipped and a new PR is created", async () => {
@@ -567,14 +570,6 @@ describe("lane-external-pr", () => {
 			await publish(s, { mine: [prJson(5, "feature-y", s.sha, LOGIN, s.base, true)] });
 			expect(s.gh.creates()).toHaveLength(1);
 			expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
-		});
-
-		test("r25 F7: naming a draft PR is refused with the draft named", async () => {
-			const s = await closedExternal();
-			await publish(s, { view: { 8: prJson(8, "side", "0".repeat(40), LOGIN, s.base, true) } }, 8);
-			expect(prOf(s)).toMatchObject({ state: "failed" });
-			expect(prOf(s)?.reason).toContain("초안(draft)");
-			expect(s.gh.creates()).toEqual([]);
 		});
 
 		test("r25 F1: the own PR 31st in the by-head list is still found (gh pr list --limit 100)", async () => {
@@ -1012,6 +1007,12 @@ describe("lane-owner-accept", () => {
 		return { lane, sha };
 	}
 
+	const startHere = async (h: LaneHarness, repo: string, title: string) => {
+		const started = await h.manager.start({ title, cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		return started;
+	};
+
 	describe("notDoneLaneCommand (AC-1)", () => {
 		test("exact '닫아' / '폐기해' with surrounding whitespace only; phrases and other commands are none", () => {
 			const command = (text: string) => notDoneLaneCommand("not-done", text);
@@ -1162,26 +1163,14 @@ describe("lane-owner-accept", () => {
 			});
 
 			// 1. working lane
-			const working = await h.manager.start({
-				title: "working-lane",
-				cwd: repo,
-				channel: CHANNEL,
-				acceptance: [CHECK_A],
-			});
-			await h.settle();
+			const working = await startHere(h, repo, "working-lane");
 			const rWorking = await h.manager.acceptByOwner(working.name);
 			expect(rWorking.handled).toBe(false);
 			expect(rWorking.text).toContain("(working)");
 			expect(requireLane(h, working.name).status).toBe("working");
 
 			// 2. closed lane
-			const closedLane = await h.manager.start({
-				title: "closed-lane",
-				cwd: repo,
-				channel: CHANNEL,
-				acceptance: [CHECK_A],
-			});
-			await h.settle();
+			const closedLane = await startHere(h, repo, "closed-lane");
 			commitIn(closedLane.cwd, "a.txt");
 			await h.manager.claimDone(closedLane.originKey, { repo: closedLane.cwd, commit: "HEAD", summary: "완료" });
 			await h.settle();
@@ -1192,13 +1181,7 @@ describe("lane-owner-accept", () => {
 			expect(requireLane(h, closedLane.name).status).toBe("closed");
 
 			// 3. not-done without failed checks (HEAD mismatch before any checks run)
-			const noFail = await h.manager.start({
-				title: "head-mismatch",
-				cwd: repo,
-				channel: CHANNEL,
-				acceptance: [CHECK_A],
-			});
-			await h.settle();
+			const noFail = await startHere(h, repo, "head-mismatch");
 			const first = commitIn(noFail.cwd, "a.txt");
 			commitIn(noFail.cwd, "extra.txt");
 			await h.manager.claimDone(noFail.originKey, { repo: noFail.cwd, commit: first, summary: "mismatch" });
@@ -1247,13 +1230,7 @@ describe("lane-owner-accept", () => {
 					runCheck: async () => ({ code: null, output: "", timedOut: true }),
 				},
 			});
-			const started = await h.manager.start({
-				title: "timed-out-only",
-				cwd: repo,
-				channel: CHANNEL,
-				acceptance: [CHECK_A],
-			});
-			await h.settle();
+			const started = await startHere(h, repo, "timed-out-only");
 			commitIn(started.cwd, "a.txt");
 			await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "slow" });
 			h.advance(5 * 60_000);
@@ -1330,25 +1307,13 @@ describe("lane-owner-accept", () => {
 			const repo = makeRepo(repos);
 			const h = laneHarness(home.dir);
 
-			const working = await h.manager.start({
-				title: "working-hint",
-				cwd: repo,
-				channel: CHANNEL,
-				acceptance: [CHECK_A],
-			});
-			await h.settle();
+			const working = await startHere(h, repo, "working-hint");
 			await h.manager.tick();
 			expect(updatesOf(h, working.meta.statusTs ?? "")).toEqual([]);
 			expect(requireLane(h, working.name).meta.renderedStatus).not.toContain("닫아");
 
 			// not-done without failed checks (HEAD mismatch): no hint
-			const noFail = await h.manager.start({
-				title: "nofail-hint",
-				cwd: repo,
-				channel: CHANNEL,
-				acceptance: [CHECK_A],
-			});
-			await h.settle();
+			const noFail = await startHere(h, repo, "nofail-hint");
 			const first = commitIn(noFail.cwd, "a.txt");
 			commitIn(noFail.cwd, "b.txt");
 			await h.manager.claimDone(noFail.originKey, { repo: noFail.cwd, commit: first, summary: "mismatch" });
@@ -1368,13 +1333,7 @@ describe("lane-owner-accept", () => {
 		test("existing done-claimed #close behavior and '검증 통과' reply remain unchanged", async () => {
 			const repo = makeRepo(repos);
 			const h = laneHarness(home.dir);
-			const started = await h.manager.start({
-				title: "normal-close",
-				cwd: repo,
-				channel: CHANNEL,
-				acceptance: [CHECK_A],
-			});
-			await h.settle();
+			const started = await startHere(h, repo, "normal-close");
 			const sha = commitIn(started.cwd, "a.txt");
 			const reply = await h.manager.claimDone(started.originKey, {
 				repo: started.cwd,

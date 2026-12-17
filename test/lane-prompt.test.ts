@@ -9,7 +9,7 @@ import { advertisedWorkflow, triggerWorkflow, workflowChoice } from "../src/lane
 import type { InboundRow } from "../src/store/db-rows";
 import { leadingWorkflow, WORKFLOW_NAMES, type WorkflowName } from "../src/workflow-names";
 import { CHANNEL, makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
-import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
@@ -206,6 +206,24 @@ describe("lane-workflow", () => {
 	});
 
 	describe("lane start with a workflow", () => {
+		/** A harness whose fake omp is recorded, with `commands`/`models` set and extra harness seams. */
+		const driverHarness = (
+			driverOptions: Pick<FakeOmpDriverOptions, "commands" | "models"> = {},
+			extra: Parameters<typeof laneHarness>[1] = {},
+		) => {
+			const sessions = new FakeSessionStore();
+			const drivers: FakeOmpDriver[] = [];
+			const h = laneHarness(home.dir, {
+				...extra,
+				driver: (_origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, ...driverOptions });
+					drivers.push(driver);
+					return driver;
+				},
+			});
+			return { h, drivers };
+		};
+
 		test("a chosen workflow opens the first prompt; none chosen sends no keyword", async () => {
 			const repo = makeRepo(repos);
 			const h = laneHarness(home.dir);
@@ -236,15 +254,7 @@ describe("lane-workflow", () => {
 
 		test("a ULW workflow its omp has not loaded sends no prompt and closes the lane without worktree or branch", async () => {
 			const repo = makeRepo(repos);
-			const sessions = new FakeSessionStore();
-			const drivers: FakeOmpDriver[] = [];
-			const h = laneHarness(home.dir, {
-				driver: (_origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, commands: [] });
-					drivers.push(driver);
-					return driver;
-				},
-			});
+			const { h, drivers } = driverHarness({ commands: [] });
 			const lane = await h.manager.start({
 				title: "no command",
 				cwd: repo,
@@ -265,16 +275,12 @@ describe("lane-workflow", () => {
 
 		test("a lane model omp does not list sends no prompt and closes the lane; a listed one starts", async () => {
 			const repo = makeRepo(repos);
-			const sessions = new FakeSessionStore();
-			const drivers: FakeOmpDriver[] = [];
-			const h = laneHarness(home.dir, {
-				laneModels: () => ({ high: "fake/gone", low: "fake/alpha" }),
-				driver: (_origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, models: ["fake/alpha"] });
-					drivers.push(driver);
-					return driver;
+			const { h, drivers } = driverHarness(
+				{ models: ["fake/alpha"] },
+				{
+					laneModels: () => ({ high: "fake/gone", low: "fake/alpha" }),
 				},
-			});
+			);
 			const missing = await h.manager.start({ title: "gone model", cwd: repo, channel: CHANNEL, model: "high" });
 			const listed = await h.manager.start({
 				title: "listed model",
@@ -297,15 +303,7 @@ describe("lane-workflow", () => {
 
 		test("jevify is omp's own notice: it is not checked against the command list", async () => {
 			const repo = makeRepo(repos);
-			const sessions = new FakeSessionStore();
-			const drivers: FakeOmpDriver[] = [];
-			const h = laneHarness(home.dir, {
-				driver: (_origin, sessionDir) => {
-					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, commands: [] });
-					drivers.push(driver);
-					return driver;
-				},
-			});
+			const { h, drivers } = driverHarness({ commands: [] });
 			const lane = await h.manager.start({
 				title: "jev",
 				cwd: repo,

@@ -1,5 +1,4 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseThreadRef } from "../src/core/normalize";
@@ -19,6 +18,7 @@ import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";
+import { gitExec } from "./helpers/lane-fixtures-c";
 import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -76,6 +76,10 @@ describe("lane-integrity-approval", () => {
 		await claimSettled(h, lane);
 		return { ops, slow, h, lane };
 	}
+
+	/** A timed-out claim with the integrity judge and approval surface the test set. */
+	const timedOutWith = (j: ReturnType<typeof judge>, answers: ReturnType<typeof cards>) =>
+		timedOutClaim({ integrity: j.integrity, requestApproval: answers.requestApproval });
 
 	/** An approval surface that answers from `answers` in order and records each card. */
 	function cards(...answers: Array<"approved" | "denied" | "timeout">) {
@@ -206,10 +210,7 @@ describe("lane-integrity-approval", () => {
 		test("the same commit with another verdict (different fingerprint) is asked again", async () => {
 			const j = judge("a.txt: TODO one");
 			const answers = cards("approved", "approved");
-			const { slow, h, lane } = await timedOutClaim({
-				integrity: j.integrity,
-				requestApproval: answers.requestApproval,
-			});
+			const { slow, h, lane } = await timedOutWith(j, answers);
 			expect(answers.asked).toHaveLength(1);
 			expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 			expect(h.store.getLane(lane.name)?.meta.integrityApproval?.fingerprint).toBe(
@@ -269,10 +270,7 @@ describe("lane-integrity-approval", () => {
 		test("a check that timed out and runs again after the grace: no second card", async () => {
 			const j = judge();
 			const answers = cards("approved");
-			const { slow, h, lane } = await timedOutClaim({
-				integrity: j.integrity,
-				requestApproval: answers.requestApproval,
-			});
+			const { slow, h, lane } = await timedOutWith(j, answers);
 			expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
 
 			slow.timedOut = false;
@@ -285,7 +283,7 @@ describe("lane-integrity-approval", () => {
 			const j = judge();
 			const answers = cards("approved");
 			const judged = { integrity: j.integrity, requestApproval: answers.requestApproval };
-			const { ops, slow, h: first, lane } = await timedOutClaim(judged);
+			const { ops, slow, h: first, lane } = await timedOutWith(j, answers);
 			expect(first.store.getLane(lane.name)?.meta.integrityApproval).toBeDefined();
 			first.close();
 
@@ -608,12 +606,7 @@ describe("collectLaneDiff binary files (qa-j 52)", () => {
 	afterAll(() => {
 		for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 	});
-	const git = (cwd: string, ...args: string[]): string =>
-		execFileSync("git", ["-c", "user.email=t@example.invalid", "-c", "user.name=t", ...args], {
-			cwd,
-			encoding: "utf8",
-			env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" },
-		}).trim();
+	const git = gitExec;
 
 	test("a NUL byte or `-diff` attribute does not hide a stub from the judge", async () => {
 		const dir = tempDir("jabbu-integrity-qa-j-");

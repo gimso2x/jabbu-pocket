@@ -22,6 +22,13 @@ describe("lane-cost", () => {
 	const CHANNEL = "100000000000000001";
 	const GUILD = "200000000000000001";
 
+	const usage = (type: string, total: number, input: number, output: number) =>
+		JSON.stringify(
+			type === "model_usage"
+				? { type, usage: { cost: { total }, input, output } }
+				: { type, message: { role: "assistant", usage: { cost: { total }, input, output } } },
+		);
+
 	describe("laneCost (AC-1)", () => {
 		let root: string;
 
@@ -39,18 +46,9 @@ describe("lane-cost", () => {
 			mkdirSync(e1SubDir, { recursive: true });
 			mkdirSync(e2Dir, { recursive: true });
 
-			const rec1 = JSON.stringify({
-				type: "message",
-				message: { role: "assistant", usage: { cost: { total: 0.15 }, input: 100, output: 50 } },
-			});
-			const rec2 = JSON.stringify({
-				type: "model_usage",
-				usage: { cost: { total: 0.25 }, input: 200, output: 100 },
-			});
-			const rec3 = JSON.stringify({
-				type: "message",
-				message: { role: "assistant", usage: { cost: { total: 0.1 }, input: 50, output: 25 } },
-			});
+			const rec1 = usage("message", 0.15, 100, 50);
+			const rec2 = usage("model_usage", 0.25, 200, 100);
+			const rec3 = usage("message", 0.1, 50, 25);
 
 			writeFileSync(join(e1Dir, "session.jsonl"), `${rec1}\n`);
 			writeFileSync(join(e1SubDir, "transcript.jsonl"), `${rec2}\n`);
@@ -98,10 +96,7 @@ describe("lane-cost", () => {
 			const originDir = join(root, "sessions", "lane-origin-withcost");
 			const e1Dir = join(originDir, "e1");
 			mkdirSync(e1Dir, { recursive: true });
-			const rec = JSON.stringify({
-				type: "message",
-				message: { role: "assistant", usage: { cost: { total: 0.9 }, input: 10, output: 5 } },
-			});
+			const rec = usage("message", 0.9, 10, 5);
 			writeFileSync(join(e1Dir, "session.jsonl"), `${rec}\n`);
 			const deps = { log: { warn: () => undefined } } as unknown as LaneManagerDeps;
 			const local = { name: "local", sessionDir: e1Dir, meta: {} } as unknown as LaneRow;
@@ -133,10 +128,7 @@ describe("lane-cost", () => {
 		};
 
 		test("buildLaneOutcomeCard draws cost line when view.cost is present", () => {
-			const card = buildLaneOutcomeCard(dummyLane, {
-				kind: "ask",
-				cost: { usd: 1.25, calls: 5 },
-			});
+			const card = buildLaneOutcomeCard(dummyLane, { kind: "ask", cost: { usd: 1.25, calls: 5 } });
 			expect(card.text).toContain("💰 워커 세션 $1.25 (호출 5회)");
 			expect(card.body).toContain("💰 워커 세션 $1.25 (호출 5회)");
 		});
@@ -148,24 +140,15 @@ describe("lane-cost", () => {
 		});
 
 		test("buildLaneOutcomeCard draws $0.00 (호출 0회) when cost has 0 calls/usd", () => {
-			const card = buildLaneOutcomeCard(dummyLane, {
-				kind: "ask",
-				cost: { usd: 0, calls: 0 },
-			});
+			const card = buildLaneOutcomeCard(dummyLane, { kind: "ask", cost: { usd: 0, calls: 0 } });
 			expect(card.text).toContain("💰 워커 세션 $0.00 (호출 0회)");
 		});
 
 		test("cost is fixed to two decimal places", () => {
-			const card1 = buildLaneOutcomeCard(dummyLane, {
-				kind: "ask",
-				cost: { usd: 1.2, calls: 3 },
-			});
+			const card1 = buildLaneOutcomeCard(dummyLane, { kind: "ask", cost: { usd: 1.2, calls: 3 } });
 			expect(card1.text).toContain("💰 워커 세션 $1.20 (호출 3회)");
 
-			const card2 = buildLaneOutcomeCard(dummyLane, {
-				kind: "ask",
-				cost: { usd: 12.3456, calls: 10 },
-			});
+			const card2 = buildLaneOutcomeCard(dummyLane, { kind: "ask", cost: { usd: 12.3456, calls: 10 } });
 			expect(card2.text).toContain("💰 워커 세션 $12.35 (호출 10회)");
 		});
 
@@ -204,20 +187,13 @@ describe("lane-cost", () => {
 
 		test("posts card with cost calculated from sessions, or $0.00 (호출 0회) if no sessions", async () => {
 			const repo = makeRepo(repos);
-			const started = await h.manager.start({
-				title: "cost-card-lane",
-				cwd: repo,
-				channel: CHANNEL,
-			});
+			const started = await h.manager.start({ title: "cost-card-lane", cwd: repo, channel: CHANNEL });
 			await h.settle();
 
 			// Write a fake session file into originDir/e1
 			const e1Dir = started.sessionDir;
 			mkdirSync(e1Dir, { recursive: true });
-			const rec = JSON.stringify({
-				type: "message",
-				message: { role: "assistant", usage: { cost: { total: 0.75 }, input: 100, output: 50 } },
-			});
+			const rec = usage("message", 0.75, 100, 50);
 			writeFileSync(join(e1Dir, "session.jsonl"), `${rec}\n`);
 
 			commitIn(started.cwd, "work.txt");
@@ -235,11 +211,7 @@ describe("lane-cost", () => {
 
 		test("when reading cost throws, card posts without cost line and logs lane_cost_failed", async () => {
 			const repo = makeRepo(repos);
-			const started = await h.manager.start({
-				title: "cost-fail-lane",
-				cwd: repo,
-				channel: CHANNEL,
-			});
+			const started = await h.manager.start({ title: "cost-fail-lane", cwd: repo, channel: CHANNEL });
 			await h.settle();
 
 			const originDir = dirname(started.sessionDir);
@@ -270,19 +242,12 @@ describe("lane-cost", () => {
 
 		test("detach appends cost line, and falls back if cost lookup fails", async () => {
 			const repo = makeRepo(repos);
-			const started = await h.manager.start({
-				title: "detach-lane",
-				cwd: repo,
-				channel: CHANNEL,
-			});
+			const started = await h.manager.start({ title: "detach-lane", cwd: repo, channel: CHANNEL });
 			await h.settle();
 
 			mkdirSync(started.sessionDir, { recursive: true });
 			const sessionFile = join(started.sessionDir, "session.jsonl");
-			const rec = JSON.stringify({
-				type: "message",
-				message: { role: "assistant", usage: { cost: { total: 0.4 }, input: 100, output: 50 } },
-			});
+			const rec = usage("message", 0.4, 100, 50);
 			writeFileSync(sessionFile, `${rec}\n`);
 
 			// Attach

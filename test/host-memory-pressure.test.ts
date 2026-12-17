@@ -106,6 +106,52 @@ describe("cgroup-memory", () => {
 		}
 	});
 
+	describe("hybrid cgroup: v2 mounted beside a v1 memory controller", () => {
+		const HYBRID_V2 = "29 23 0:26 / /sys/fs/cgroup/unified rw - cgroup2 cgroup2 rw";
+		const base = {
+			"/proc/self/cgroup": "12:memory:/app\n0::/app",
+			"/proc/self/mountinfo": `${HYBRID_V2}\n${V1}`,
+			"/sys/fs/cgroup/memory/app/memory.limit_in_bytes": "1000",
+			"/sys/fs/cgroup/memory/app/memory.usage_in_bytes": "250",
+			"/sys/fs/cgroup/memory/memory.limit_in_bytes": "9223372036854771712",
+			"/sys/fs/cgroup/memory/memory.usage_in_bytes": "250",
+		};
+
+		test("v2 without memory files falls back to the v1 limit", () => {
+			const result = sampleCgroupMemory(files(base).read);
+			expect(result.version).toBe(1);
+			expect(result.incomplete).toBe(false);
+			expect(result.hard?.freePct).toBeCloseTo(75);
+		});
+
+		test("v2 memory.max unlimited falls back to the v1 limit", () => {
+			const result = sampleCgroupMemory(
+				files({
+					...base,
+					"/sys/fs/cgroup/unified/app/memory.max": "max",
+					"/sys/fs/cgroup/unified/app/memory.high": "max",
+					"/sys/fs/cgroup/unified/app/memory.current": "100",
+				}).read,
+			);
+			expect(result.version).toBe(1);
+			expect(result.incomplete).toBe(false);
+			expect(result.hard?.freePct).toBeCloseTo(75);
+		});
+
+		test("v2 with a real limit is not replaced by v1", () => {
+			const result = sampleCgroupMemory(
+				files({
+					...base,
+					"/sys/fs/cgroup/unified/app/memory.max": "400",
+					"/sys/fs/cgroup/unified/app/memory.high": "max",
+					"/sys/fs/cgroup/unified/app/memory.current": "300",
+				}).read,
+			);
+			expect(result.version).toBe(2);
+			expect(result.hard?.freePct).toBeCloseTo(25);
+		});
+	});
+
 	test("a wider visible mount wins over a subtree bind", () => {
 		const world = files({
 			"/proc/self/cgroup": "0::/app.slice",

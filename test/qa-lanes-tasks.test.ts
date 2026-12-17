@@ -3,17 +3,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	existsSync,
 	linkSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	realpathSync,
-	rmSync,
 	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
@@ -61,7 +59,52 @@ import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { fakeMailbox, LOCAL_TASK_NOW, localTask } from "./helpers/local-task";
-import { trackedTempDir } from "./helpers/tracked-temp-dir";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
+/** Git repositories made by `makeRepo(repos)`, removed with their lane worktrees after each test. */
+const repos: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+	while (cleanups.length > 0) await cleanups.pop()?.();
+	for (const repo of repos.splice(0)) removeRepoAndWorktrees(repo);
+});
+
+/** A bot home removed after the test (after any cleanup queued once it exists). */
+function newHome(prefix: string): TestHome {
+	const home = makeHome(prefix);
+	cleanups.push(home.remove);
+	return home;
+}
+
+/** An unfinished judgement of a one-criterion task; `over` sets what a test is about. */
+const judgementOf = (over: Partial<TaskJudgement> = {}): TaskJudgement => ({
+	reached: false,
+	acChecked: 0,
+	acTotal: 1,
+	stepsDone: 0,
+	stepsTotal: 1,
+	status: "working",
+	updatedAt: "2026-11-27T12:00:00+09:00",
+	updatedAtMs: 1_795_000_000_000,
+	specChanged: false,
+	specKey: "k1",
+	blocked: false,
+	needsOwner: false,
+	blockedReason: "",
+	decision: { question: "", recommend: "", impact: "", fallbackOk: false },
+	current: "S1",
+	restated: "",
+	evidence: {},
+	summary: [],
+	checks: [],
+	integrityWarnings: [],
+	reachKey: "r1",
+	acceptance: [],
+	steps: [],
+	problems: [],
+	...over,
+});
 
 describe("qa-ab dispatch·ops·lanes·tasks 수정", () => {
 	test("#36: jabbu_dispatch worker follow-up rejects done and cancelled tasks", async () => {
@@ -115,13 +158,6 @@ describe("qa-ab dispatch·ops·lanes·tasks 수정", () => {
 });
 
 describe("qa-ac-lanes-tasks-ops", () => {
-	const tempDirs: string[] = [];
-	afterEach(() => {
-		for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
-	});
-
-	const tempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
-
 	const proposal = (action: "create" | "patch", name = "demo"): SkillProposal => ({
 		action,
 		name,
@@ -209,32 +245,7 @@ describe("qa-ac-lanes-tasks-ops", () => {
 
 		test("#21: 스윕 도중 일시정지가 들어오면 silent45·stale2h 알림을 게시하거나 기록하지 않는다", async () => {
 			const T0 = Date.parse("2026-10-26T06:00:00Z");
-			const baseJudgement: TaskJudgement = {
-				reached: false,
-				acChecked: 0,
-				acTotal: 1,
-				stepsDone: 0,
-				stepsTotal: 1,
-				status: "working",
-				updatedAt: localIso(T0, "Asia/Seoul"),
-				updatedAtMs: T0,
-				specChanged: false,
-				specKey: "k1",
-				blocked: false,
-				needsOwner: false,
-				blockedReason: "",
-				decision: { question: "", recommend: "", impact: "", fallbackOk: false },
-				current: "S1",
-				restated: "",
-				evidence: {},
-				summary: [],
-				checks: [],
-				integrityWarnings: [],
-				reachKey: "r1",
-				acceptance: [],
-				steps: [],
-				problems: [],
-			};
+			const baseJudgement = judgementOf({ updatedAt: localIso(T0, "Asia/Seoul"), updatedAtMs: T0 });
 
 			for (const scenario of ["silent45", "stale2h"] as const) {
 				const db = new Database(":memory:", { strict: true });
@@ -330,51 +341,23 @@ describe("qa-ac-lanes-tasks-ops", () => {
 describe("qa-ad-lanes-tasks", () => {
 	const FAKE_TOKEN = ["xoxb", "TEST", "1234567890"].join("-");
 
-	const cleanups: Array<() => Promise<void> | void> = [];
-
-	afterEach(async () => {
-		while (cleanups.length > 0) {
-			await cleanups.pop()?.();
-		}
-	});
-
-	function reachedJudgement(): TaskJudgement {
-		return {
+	const reachedJudgement = () =>
+		judgementOf({
 			reached: true,
 			acChecked: 2,
 			acTotal: 2,
 			stepsDone: 2,
 			stepsTotal: 2,
-			status: "working",
-			updatedAt: "2026-11-27T12:00:00+09:00",
-			updatedAtMs: 1_795_000_000_000,
-			specChanged: false,
 			specKey: "s1",
-			blocked: false,
-			needsOwner: false,
-			blockedReason: "",
-			decision: { question: "", recommend: "", impact: "", fallbackOk: false },
 			current: "done",
-			restated: "",
 			evidence: { "AC-1": ["commit abcdef1"], "AC-2": ["test ok → pass"] },
 			summary: ["완료"],
-			checks: [],
-			integrityWarnings: [],
-			reachKey: "r1",
-			acceptance: [],
-			steps: [],
-			problems: [],
-		};
-	}
+		});
 
 	describe("qa-ad lanes·tasks·dispatch 수정", () => {
 		test("#28/#58: 모델 생략 시 config.model 기본 프로바이더를 쿼터 게이트로 확인한다", async () => {
-			const home: TestHome = makeHome("jabbu-qa28-");
-			const repo = makeRepo([]);
-			cleanups.push(() => {
-				removeRepoAndWorktrees(repo);
-				home.remove();
-			});
+			const home = newHome("jabbu-qa28-");
+			const repo = makeRepo(repos);
 			const now = 1_795_500_000_000;
 			const resetAt = now + 3_600_000;
 			let config: JabbuConfig = {
@@ -521,15 +504,11 @@ describe("qa-ad-lanes-tasks", () => {
 		});
 
 		test("#57: secretsCwdProblem이 NUL·심링크 루프·접근 불가 경로를 모두 한국어로 거절한다", () => {
-			const root = mkdtempSync(join(tmpdir(), "jabbu-qa57-"));
+			const root = tempDir("jabbu-qa57-");
 			const locked = join(root, "locked");
+			// A locked directory must be openable again before it can be removed.
 			cleanups.push(() => {
-				try {
-					chmodSync(locked, 0o700);
-				} catch {
-					// ignore
-				}
-				rmSync(root, { recursive: true, force: true });
+				if (existsSync(locked)) chmodSync(locked, 0o700);
 			});
 
 			expect(secretsCwdProblem("/tmp/bad\0dir", false, root)).toContain("NUL");
@@ -561,40 +540,26 @@ describe("qa-ad-lanes-tasks", () => {
 			expect(nB.titleHash).toBeDefined();
 			expect(nA.titleHash).not.toBe(nB.titleHash);
 
-			const home = makeHome("jabbu-qa59-");
-			const repo = makeRepo([]);
+			const home = newHome("jabbu-qa59-");
+			const repo = makeRepo(repos);
 			const h = laneHarness(home.dir);
 			cleanups.push(async () => {
 				await h.manager.stop();
 				h.close();
-				removeRepoAndWorktrees(repo);
-				home.remove();
 			});
+			const startReuse = (suffix: string) =>
+				h.manager.start({
+					title: `${prefix}-${suffix}`,
+					cwd: repo,
+					channel: CHANNEL,
+					risk: "L1",
+					parentOrigin: `discord/ch/${CHANNEL}`,
+					reuseOpen: true,
+				});
 
-			const first = await h.manager.start({
-				title: `${prefix}-A`,
-				cwd: repo,
-				channel: CHANNEL,
-				risk: "L1",
-				parentOrigin: `discord/ch/${CHANNEL}`,
-				reuseOpen: true,
-			});
-			const second = await h.manager.start({
-				title: `${prefix}-B`,
-				cwd: repo,
-				channel: CHANNEL,
-				risk: "L1",
-				parentOrigin: `discord/ch/${CHANNEL}`,
-				reuseOpen: true,
-			});
-			const reused = await h.manager.start({
-				title: `${prefix}-A`,
-				cwd: repo,
-				channel: CHANNEL,
-				risk: "L1",
-				parentOrigin: `discord/ch/${CHANNEL}`,
-				reuseOpen: true,
-			});
+			const first = await startReuse("A");
+			const second = await startReuse("B");
+			const reused = await startReuse("A");
 
 			expect(first.reused).not.toBe(true);
 			expect(second.reused).not.toBe(true);
@@ -604,12 +569,11 @@ describe("qa-ad-lanes-tasks", () => {
 		});
 
 		test("#60: jabbu_work_start force 파라미터 설명에 프로바이더 쿼터 보류가 포함된다", () => {
-			const home = makeHome("jabbu-qa60-");
+			const home = newHome("jabbu-qa60-");
 			const h = laneHarness(home.dir);
 			cleanups.push(async () => {
 				await h.manager.stop();
 				h.close();
-				home.remove();
 			});
 			const tool = buildWorkStartTool(h.manager, CHANNEL, `discord/ch/${CHANNEL}`);
 			const forceDesc = (tool.parameters as { properties: { force: { description: string } } }).properties.force
@@ -618,9 +582,8 @@ describe("qa-ad-lanes-tasks", () => {
 		});
 
 		test("#61: 이름에 '..'이 들어간 저장소 경로도 작업 레인이 허용한다", async () => {
-			const root = mkdtempSync(join(tmpdir(), "jabbu-qa61-"));
+			const root = tempDir("jabbu-qa61-");
 			const repoDir = join(root, "proj..v1");
-			cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 			mkdirSync(repoDir);
 			git(repoDir, "init", "-q", "-b", "main");
 			writeFileSync(join(repoDir, "README.md"), "ok\n");
@@ -635,14 +598,12 @@ describe("qa-ad-lanes-tasks", () => {
 		});
 
 		test("#62: 체크 없는 레인도 HEAD가 아닌 조상 커밋으로 완료를 주장하면 거부된다", async () => {
-			const home = makeHome("jabbu-qa62-");
-			const repo = makeRepo([]);
+			const home = newHome("jabbu-qa62-");
+			const repo = makeRepo(repos);
 			const h = laneHarness(home.dir);
 			cleanups.push(async () => {
 				await h.manager.stop();
 				h.close();
-				removeRepoAndWorktrees(repo);
-				home.remove();
 			});
 
 			const lane = await h.manager.start({
@@ -683,16 +644,12 @@ describe("qa-ad-lanes-tasks", () => {
 		});
 
 		test("#64: releaseHold와 headless resumeTask가 일시정지된 작업의 pause 표시를 해제한다", async () => {
-			const home = makeHome("jabbu-qa64-");
-			const repo = makeRepo([]);
+			const home = newHome("jabbu-qa64-");
+			const repo = makeRepo(repos);
 			const now = 1_795_500_000_000;
 			const db = new Database(":memory:", { strict: true });
 			const ledger = new TaskLedger(db, { clock: { now: () => now }, timezone: "Asia/Seoul" });
-			cleanups.push(() => {
-				db.close();
-				removeRepoAndWorktrees(repo);
-				home.remove();
-			});
+			cleanups.push(() => db.close());
 
 			const row = ledger.register({
 				title: "headless 일시정지 해제",
@@ -770,20 +727,16 @@ const sh = (cwd: string, cmd: string): void => {
 
 describe("qa-y 41: core.fileMode=false", () => {
 	test("an executable file the index holds as 100755 is not a hidden change when the mode is not tracked", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-filemode-"));
-		try {
-			sh(
-				dir,
-				"git init -q . && git config user.email a@b && git config user.name n && printf x > build.sh && chmod 755 build.sh && git add build.sh && git commit -qm i && git config core.fileMode false && git update-index --assume-unchanged build.sh",
-			);
-			const git = async (args: string[]) => {
-				const r = spawnSync("git", args, { encoding: "utf8" });
-				return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
-			};
-			expect(await hiddenChanges(git, dir)).toEqual([]);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = tempDir("jabbu-filemode-");
+		sh(
+			dir,
+			"git init -q . && git config user.email a@b && git config user.name n && printf x > build.sh && chmod 755 build.sh && git add build.sh && git commit -qm i && git config core.fileMode false && git update-index --assume-unchanged build.sh",
+		);
+		const git = async (args: string[]) => {
+			const r = spawnSync("git", args, { encoding: "utf8" });
+			return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+		};
+		expect(await hiddenChanges(git, dir)).toEqual([]);
 	});
 });
 

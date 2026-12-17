@@ -5,7 +5,11 @@ import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
 import { openBotStore } from "../src/core/origin";
 import type { Daemon } from "../src/daemon/daemon";
-import { DEFAULT_GATE_SWEEP_MS, DRAIN_CONTROL_REFUSED_TEXT } from "../src/daemon/daemon-constants";
+import {
+	DEFAULT_GATE_SWEEP_MS,
+	DRAIN_CONTROL_REFUSED_TEXT,
+	DRAIN_DEFERRED_COMMAND_TEXT,
+} from "../src/daemon/daemon-constants";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonSkillReview } from "../src/daemon/daemon-review";
 import { callDaemon } from "../src/daemon/ipc";
@@ -997,7 +1001,130 @@ describe("daemon-qa50b", () => {
 			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: `작업: ask @${repo}` });
 			await transport.waitForPosts((text) => text === DRAIN_CONTROL_REFUSED_TEXT);
 			expect(d.store.getLane("ask")).toBeUndefined();
+			expect(d.store.listInbound({ state: "pending" })).toHaveLength(0);
 			expect(transport.posts((text) => text.includes("시작했습니다"))).toHaveLength(0);
+		});
+	});
+
+	const logged = (event: string): number => logLines.filter((line) => line.includes(`event=${event}`)).length;
+	const notices = (text: string) => transport.posts((posted) => posted === text);
+
+	/** Starts lane `ask` from the channel and returns its thread id. */
+	async function startLane(d: Daemon): Promise<string> {
+		const repo = makeRepo(repos);
+		await d.inject({ origin: CH_ORIGIN, asOwner: true, text: `작업: ask @${repo}` });
+		await transport.waitForPosts((text) => text.startsWith("ECHO 작업:"));
+		const lane = d.store.getLane("ask");
+		expect(lane?.status).toBe("working");
+		return (lane?.threadRef ?? "").split(":")[1] ?? "";
+	}
+
+	const stateOf = (d: Daemon, text: string): string | undefined =>
+		d.store
+			.listInbound({})
+			.reverse()
+			.find((row) => row.textRef === text)?.state;
+
+	describe("lane and [TASK] controls during a drain (#28)", () => {
+		test("a working lane's 멈춰 and !prwatch are discarded at once, say so once, and never reach omp after the release", async () => {
+			const d = await startDaemon();
+			const thread = await startLane(d);
+			d.setDraining(true);
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "멈춰", thread });
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "!prwatch off ask", thread });
+			await until(() => logged("drain_control_refused") === 2, "both controls refused");
+			expect(d.store.getLane("ask")?.status).toBe("working");
+			expect([stateOf(d, "멈춰"), stateOf(d, "!prwatch off ask")]).toEqual(["discarded", "discarded"]);
+			expect(d.store.listInbound({ state: "pending" })).toHaveLength(0);
+			await transport.waitForPosts((text) => text === DRAIN_CONTROL_REFUSED_TEXT);
+			// Release: an ordinary message after them is the barrier proving nothing earlier was delivered.
+			d.setDraining(false);
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "마커 메시지", thread });
+			await transport.waitForPosts((text) => text.includes("ECHO 마커 메시지"));
+			expect(
+				transport.posts((text) => text.includes("ECHO 멈춰") || text.includes("ECHO !prwatch off ask")),
+			).toHaveLength(0);
+			expect(notices(DRAIN_CONTROL_REFUSED_TEXT)).toHaveLength(1);
+			expect(d.store.getLane("ask")?.status).toBe("working");
+		});
+
+		test("a paused lane's 계속 is discarded and the lane stays paused", async () => {
+			const d = await startDaemon();
+			const thread = await startLane(d);
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "멈춰", thread });
+			await until(() => d.store.getLane("ask")?.status === "paused", "the lane pauses");
+			d.setDraining(true);
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "계속", thread });
+			await until(() => logged("drain_control_refused") === 1, "계속 refused");
+			expect(d.store.getLane("ask")?.status).toBe("paused");
+			expect(stateOf(d, "계속")).toBe("discarded");
+			expect(d.store.listInbound({ state: "pending" })).toHaveLength(0);
+		});
+
+		test("control: outside a drain 계속 resumes the paused lane", async () => {
+			const d = await startDaemon();
+			const thread = await startLane(d);
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "멈춰", thread });
+			await until(() => d.store.getLane("ask")?.status === "paused", "the lane pauses");
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "계속", thread });
+			await until(() => d.store.getLane("ask")?.status === "working", "the lane resumes");
+			expect(logged("drain_control_refused")).toBe(0);
+		});
+
+		test("a closed lane's !reopen is discarded and the lane stays closed", async () => {
+			const d = await startDaemon();
+			const thread = await startLane(d);
+			d.store.transitionLane("ask", "done-claimed", { event: "claim" });
+			d.store.transitionLane("ask", "closed", { event: "closed" });
+			d.setDraining(true);
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "!reopen", thread });
+			await until(() => logged("drain_control_refused") === 1, "!reopen refused");
+			expect(d.store.getLane("ask")?.status).toBe("closed");
+			expect(stateOf(d, "!reopen")).toBe("discarded");
+			expect(d.store.listInbound({ state: "pending" })).toHaveLength(0);
+		});
+	});
+
+	describe("ordinary conversation during a drain", () => {
+		test("an ordinary message stays pending with one deferral notice and is processed after the release", async () => {
+			const d = await startDaemon();
+			const { threadRef } = await d.inject({ origin: DM_ORIGIN, asOwner: true, text: "첫 메시지" });
+			await transport.waitForPosts(echoes("첫 메시지"));
+			const thread = threadRef.split(":")[1] ?? "";
+			d.setDraining(true);
+			await d.inject({ origin: DM_ORIGIN, asOwner: true, text: "보류될 메시지", thread });
+			await transport.waitForPosts((text) => text === DRAIN_DEFERRED_COMMAND_TEXT);
+			expect(stateOf(d, "보류될 메시지")).toBe("pending");
+			expect(notices(DRAIN_CONTROL_REFUSED_TEXT)).toHaveLength(0);
+			d.setDraining(false);
+			await transport.waitForPosts(echoes("보류될 메시지"));
+			expect(stateOf(d, "보류될 메시지")).toBe("answered");
+		});
+
+		test("!new during a drain closes no follow-up wait and stays pending; outside a drain it closes them", async () => {
+			const d = await startDaemon();
+			const thread = "900000000000000002";
+			const threadRef = `${CHANNEL}:${thread}`;
+			transport.setChannel({ id: thread, type: 11, parentId: CHANNEL, guildId: GUILD });
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "첫 메시지", thread });
+			await transport.waitForPosts(echoes("첫 메시지"));
+			d.store.followups.arm({
+				origin: `${CH_ORIGIN}/t/${thread}`,
+				threadRef,
+				label: "대기",
+				now: Date.now(),
+				ttlMs: 3_600_000,
+			});
+			d.setDraining(true);
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "!new", thread });
+			await transport.waitForPosts((text) => text === DRAIN_DEFERRED_COMMAND_TEXT);
+			expect(d.store.followups.openCount(threadRef)).toBe(1);
+			expect(stateOf(d, "!new")).toBe("pending");
+			// Control: the same command with no drain ends the thread's waiting.
+			d.store.discard(d.store.listInbound({ state: "pending" })[0]?.platformMessageId ?? "");
+			d.setDraining(false);
+			await d.inject({ origin: CH_ORIGIN, asOwner: true, text: "!new", thread });
+			await until(() => d.store.followups.openCount(threadRef) === 0, "the wait closes without a drain");
 		});
 	});
 

@@ -396,13 +396,7 @@ describe("TaskSweeper: worker prose with a secret never reaches the ledger or th
 	const outcome = `## 요약\n- 토큰 ${GH} 회전을 마쳤습니다.\n- ${XOXB} 없이 5 pass.\n## AC-1\n- commit: abc1234 feat\n## AC-2\n- test: bun test → 5 pass\n`;
 	/** The judgement the evaluator builds from these documents (the real parsers, no fake judgement). */
 	const judged = (r: Rig, status: string) =>
-		checkTask({
-			snapshot: r.row.acceptance,
-			spec,
-			progress: progress(status),
-			outcome,
-			commitCheck: async () => "ok",
-		});
+		checkTask({ snapshot: r.row.acceptance, spec, progress: progress(status), outcome, commitCheck: async () => "ok" });
 	const leaked = (r: Rig): string[] => {
 		const { notices_json } = r.db.query("SELECT notices_json FROM tasks").get() as { notices_json: string };
 		const surfaces = [notices_json, JSON.stringify(r.ledger.history(r.row.taskId)), JSON.stringify(posts(r))];
@@ -882,12 +876,16 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 	const asking = (text: string): LastAnswer => ({ text, errored: false, pendingTool: false, userAfter: false });
 	const QUESTION = "두 가지 방법이 있습니다.\nA로 할까요, B로 할까요?";
 	const questionCards = (r: Rig) => posts(r).filter((post) => textOf(post).startsWith("❓ 워커 질문"));
-
-	test("AC-3: idle + unmet conditions + a question: one card, no prompt, no nudge counted; the same question again posts nothing", async () => {
+	const questionRig = () => {
 		const r = rig();
-		r.next.value = { ok: true, judgement: judgement({ problems: UNMET }) };
 		r.agent.value = { ok: true, status: "idle", sessionPath: SESSION };
 		r.answer.value = asking(QUESTION);
+		return r;
+	};
+
+	test("AC-3: idle + unmet conditions + a question: one card, no prompt, no nudge counted; the same question again posts nothing", async () => {
+		const r = questionRig();
+		r.next.value = { ok: true, judgement: judgement({ problems: UNMET }) };
 		await r.sweeper.sweep();
 		expect(r.reminders).toEqual([]);
 		expect(questionCards(r)).toHaveLength(1);
@@ -919,9 +917,7 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 	});
 
 	test("AC-3: the 30-minute reminder is deferred as a question and logged", async () => {
-		const r = rig();
-		r.agent.value = { ok: true, status: "idle", sessionPath: SESSION };
-		r.answer.value = asking(QUESTION);
+		const r = questionRig();
 		const [result] = await r.sweep({ at: T0 + STALE_REMIND_MS });
 		expect(r.reminders).toEqual([]);
 		expect(result?.actions).toContain("reminder deferred (question)");
@@ -932,9 +928,7 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 	});
 
 	test("AC-3: a failed card post records nothing and is posted again on the next sweep", async () => {
-		const r = rig();
-		r.agent.value = { ok: true, status: "idle", sessionPath: SESSION };
-		r.answer.value = asking(QUESTION);
+		const r = questionRig();
 		const recorded = () =>
 			Object.keys(r.ledger.require(r.row.taskId).notices).filter((key) => key.startsWith("question:"));
 		r.transport.failNext.createMessage = [new Error("discord down")];
@@ -951,9 +945,7 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 	});
 
 	test("AC-3: a new question (another digest) posts one more card", async () => {
-		const r = rig();
-		r.agent.value = { ok: true, status: "idle", sessionPath: SESSION };
-		r.answer.value = asking(QUESTION);
+		const r = questionRig();
 		await r.sweeper.sweep();
 		r.answer.value = asking("그럼 C도 넣을까요?");
 		await r.sweeper.sweep();
@@ -962,9 +954,7 @@ describe("TaskSweeper: a worker that asks in prose and stops (question stop)", (
 	});
 
 	test("AC-3: two hours on a question: the stale notice mentions the owner", async () => {
-		const r = rig();
-		r.agent.value = { ok: true, status: "idle", sessionPath: SESSION };
-		r.answer.value = asking(QUESTION);
+		const r = questionRig();
 		await r.sweep({ at: T0 + STALE_NOTICE_MS });
 		const stale = textOf(posts(r).find((post) => textOf(post).startsWith("⏰")));
 		expect(stale).toContain("120분 넘게 갱신되지 않았습니다");
@@ -1139,14 +1129,7 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 			const r = await retriedRig();
 			r.clock.ms += 5 * MIN;
 			r.agent.value = { ok: true, status };
-			const [result] = await r.sweeper.sweep();
-			expect(result?.actions).toContain("working → blocked, 🚧");
-			expect(r.ledger.require(r.row.taskId).status).toBe("blocked");
-			expect(added(r)).toEqual(["🚧"]);
-			expect(texts(r)).toHaveLength(1);
-			expect(texts(r)[0]?.split("\n")).toContain(RETRIED);
-			await r.sweeper.sweep();
-			expect(texts(r)).toHaveLength(1);
+			await expectRetriedCard(r);
 		}
 	});
 

@@ -711,12 +711,7 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 									content: [{ type: "toolCall", id: "tc1", name: "bash", arguments: {} }],
 									stopReason: "toolUse",
 								}
-							: {
-									role: "assistant",
-									content: [],
-									stopReason: "error",
-									errorMessage: "429 usage limit exhausted",
-								},
+							: { role: "assistant", content: [], stopReason: "error", errorMessage: "429 usage limit exhausted" },
 					},
 				]);
 				this.timeoutAfterDelivery = true;
@@ -918,10 +913,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 	}
 
 	test("holds failing provider queue, skips stuck dispatch alerts, isolates other provider, and releases on verified headroom / lift / model switch / restart", async () => {
-		writeHomeConfig({
-			model: "anthropic/claude-opus-5-5",
-			quotaGate: { holdPct: 95, pollMinutes: 5 },
-		});
+		writeHomeConfig({ model: "anthropic/claude-opus-5-5", quotaGate: { holdPct: 95, pollMinutes: 5 } });
 		const config = loadConfig(home.dir, { checkTokens: false });
 		transport.setChannel({ id: "910000000000000001", type: 11, parentId: CHANNEL, guildId: GUILD });
 

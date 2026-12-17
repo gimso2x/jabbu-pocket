@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, watch } from "node:fs";
 import { join } from "node:path";
 import { MAX_SCRIPT_OUTPUT_CHARS, MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
+import { REDACTED } from "../src/redact";
 import { type MonitorRig, makeMonitorRig } from "./helpers/monitor-rig";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { writeExecScript } from "./helpers/write-exec-script";
@@ -204,5 +205,54 @@ describe("monitors-script-surrogate", () => {
 		expect(result.fired).toBe(true);
 		expect(LONE.test(result.stderr)).toBe(false);
 		expect(result.stderr).toBe("B".repeat(MAX_SCRIPT_STDERR_TAIL_CHARS - 1));
+	});
+});
+
+// Redaction runs before the payload and stderr cuts: a token straddling a cap is masked whole, never cut in half.
+describe("monitors-script-redact", () => {
+	const tempDir = useTempDirs();
+	// Fake token shape assembled at runtime: ghp_ + 36 chars.
+	const FAKE_TOKEN = `ghp_${"T".repeat(36)}`;
+	const BODY_FRAGMENT = "T".repeat(8);
+
+	let dir: string;
+	beforeEach(() => {
+		dir = tempDir("jabbu-monitors-script-redact-");
+	});
+	const run = async (body: string) => {
+		const script = writeExecScript(dir, "check.sh", body);
+		return runScript([script], { scriptsRoot: dir, cwd: dir });
+	};
+	const fill = (char: string, count: number): string => `head -c ${count} /dev/zero | tr '\\0' '${char}'`;
+
+	test("a token that straddles the payload cap is masked, not cut in half", async () => {
+		const result = await run(`#!/bin/sh\n${fill("a", 7990)}\nprintf '%s' '${FAKE_TOKEN}'\nprintf '\\n'\n`);
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout).toContain(REDACTED);
+		expect(result.stdout).not.toContain(BODY_FRAGMENT);
+		expect(result.stdout).not.toContain("ghp_");
+	});
+
+	test("the same token is masked before the head buffer overflow path cuts it", async () => {
+		const result = await run(
+			`#!/bin/sh\n${fill("a", 7950)}\nprintf '%s' '${FAKE_TOKEN}'\n${fill("b", 4 * 1024 * 1024 + 4096)}\nprintf '\\nfinal-line\\n'\n`,
+		);
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout).toContain(REDACTED);
+		expect(result.stdout).not.toContain(BODY_FRAGMENT);
+		expect(result.stdout).not.toContain("ghp_");
+		expect(result.stdout.length).toBeLessThanOrEqual(8000);
+		expect(result.stdout).toContain("final-line");
+	});
+
+	test("a token that straddles the stderr tail boundary is masked", async () => {
+		const result = await run(
+			`#!/bin/sh\nprintf 'err ' >&2\nprintf '%s' '${FAKE_TOKEN}' >&2\n${fill("s", 1980)} >&2\nprintf '\\n' >&2\necho done\n`,
+		);
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout).toBe("done");
+		expect(result.stderr).toContain(REDACTED);
+		expect(result.stderr).not.toContain(BODY_FRAGMENT);
+		expect(result.stderr).not.toContain("ghp_");
 	});
 });

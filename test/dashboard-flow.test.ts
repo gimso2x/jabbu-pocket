@@ -21,6 +21,8 @@ import { formatTypicalRange, typicalNote } from "../src/store/turn-duration";
 import type { TaskHostOps } from "../src/tasks/host";
 import { localIso } from "../src/time";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { taskMaker } from "./helpers/dashboard-fixtures";
+import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 afterEach(closeReadDbs);
 
@@ -207,18 +209,13 @@ const hostOps = (): TaskHostOps => ({
 	},
 });
 
-const deps = (): SnapshotDeps => ({
-	homeDir: home.dir,
-	repoDir: "/srv/jabbu",
-	timezone: "Asia/Seoul",
-	config: undefined,
-	now: () => NOW,
-	callDaemon: async () => Promise.reject(new Error("no daemon")),
-	run: async () => ({ code: 0, stdout: "abc1234\n", timedOut: false }),
-	ompVersion: async () => "omp-stub 0.0.0",
-	hostOps,
-	collectGates: () => [],
-});
+const deps = (): SnapshotDeps =>
+	stubSnapshotDeps({
+		homeDir: home.dir,
+		now: () => NOW,
+		run: async () => ({ code: 0, stdout: "abc1234\n", timedOut: false }),
+		hostOps,
+	});
 
 const flowsOf = (snapshot: DashboardSnapshot): FlowChainInfo[] => {
 	if (snapshot.flows === undefined || !snapshot.flows.ok) throw new Error(`flows: ${JSON.stringify(snapshot.flows)}`);
@@ -229,6 +226,36 @@ const chain = (flows: FlowChainInfo[], thread: string): FlowChainInfo => {
 	if (found === undefined) throw new Error(`no flow ${thread}`);
 	return found;
 };
+
+/** Thread G: one TASK closed a minute ago. */
+function seedClosedG(): void {
+	const db = new Database(dbPath, { strict: true });
+	seed(db, [
+		{
+			id: "T-G1",
+			thread: "G",
+			status: "done",
+			created: NOW - 2 * HOUR,
+			updated: NOW - MIN,
+			closed: NOW - MIN,
+			moves: [["working", "done", NOW - MIN]],
+		},
+	]);
+	db.close();
+}
+
+const barOf = (page: string): string => /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
+const headOf = (page: string): string =>
+	/<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(page)?.[1] ?? "";
+/** The snapshot with thread A's chain carrying `href` as its Discord thread. */
+const withDiscordHref = (snapshot: DashboardSnapshot, href: string): DashboardSnapshot => {
+	if (!snapshot.flows?.ok) throw new Error("no flows");
+	const items = snapshot.flows.items.map((item) => (item.threadRef === "A" ? { ...item, discordHref: href } : item));
+	return { ...snapshot, flows: { ok: true, items } };
+};
+/** The inbox row `<a class="card…" data-row=id>` of a page. */
+const rowOf = (inbox: string, id: string): string =>
+	new RegExp(`<a class="card[^"]*"[^>]*data-row="${id}"[\\s\\S]*?</a>`).exec(inbox)?.[0] ?? "";
 
 beforeEach(() => {
 	home = makeHome("jabbu-flow-");
@@ -279,19 +306,7 @@ describe("flows snapshot", () => {
 	});
 
 	test("a thread whose TASKs are all closed: here null, now names the last close", async () => {
-		const db = new Database(dbPath, { strict: true });
-		seed(db, [
-			{
-				id: "T-G1",
-				thread: "G",
-				status: "done",
-				created: NOW - 2 * HOUR,
-				updated: NOW - MIN,
-				closed: NOW - MIN,
-				moves: [["working", "done", NOW - MIN]],
-			},
-		]);
-		db.close();
+		seedClosedG();
 		const flows = flowsOf(await buildSnapshot(deps()));
 		// Newest update of all, still after every open card.
 		expect(flows.map((item) => item.threadRef)).toEqual(["B", "A", "E", "D", "G"]);
@@ -303,19 +318,7 @@ describe("flows snapshot", () => {
 
 describe("flow view", () => {
 	test("AC-3: one chain card per flow, no filter buttons, one 지금 여기 per open card, masked request lines", async () => {
-		const db = new Database(dbPath, { strict: true });
-		seed(db, [
-			{
-				id: "T-G1",
-				thread: "G",
-				status: "done",
-				created: NOW - 2 * HOUR,
-				updated: NOW - MIN,
-				closed: NOW - MIN,
-				moves: [["working", "done", NOW - MIN]],
-			},
-		]);
-		db.close();
+		seedClosedG();
 		const snapshot = await buildSnapshot(deps());
 		const flows = flowsOf(snapshot);
 		const page = renderDashboardPage(snapshot, { view: "flow" });
@@ -347,8 +350,6 @@ describe("flow view", () => {
 
 	test("a conversation's and a TASK's detail panels carry the request's chain", async () => {
 		const snapshot = await buildSnapshot(deps());
-		const headOf = (page: string) =>
-			/<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(page)?.[1] ?? "";
 		const chainOf = (head: string) => /<section class="detail-flow"[\s\S]*?<\/section>/.exec(head)?.[0] ?? "";
 
 		// The turns panel of thread A: its three TASKs, 1/3 끝남, 지금 여기 on the working one, no box selected.
@@ -405,7 +406,6 @@ describe("flow view", () => {
 				thread.originKey === originOf("A") ? { ...thread, originKey: key, threadRef: `${ch}:${msg}` } : thread,
 			),
 		};
-		const barOf = (page: string) => /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
 		const bar = barOf(renderDashboardPage({ ...built, turns, discordGuild: guild }, { view: "turns", item: key }));
 		expect(bar).toContain(
 			`id="detail-discord" class="button is-ghost detail-reply" href="${web}/${guild}/${msg}" target="_blank" rel="noopener noreferrer">디스코드에서 답하기`,
@@ -419,7 +419,7 @@ describe("flow view", () => {
 	test("AC-3: ?view=flow&item=<closed TASK past the snapshot's limit> opens its panel with title and branch", async () => {
 		const snapshot = await buildSnapshot(deps());
 		const html = renderDashboardPage(snapshot, { view: "flow", item: "T-E1" });
-		const head = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(html)?.[1] ?? "";
+		const head = headOf(html);
 		expect(head).toContain("title T-E1");
 		expect(head).toContain("task/T-E1");
 		expect(head).toContain("완료");
@@ -428,7 +428,7 @@ describe("flow view", () => {
 
 		// An open TASK also carries the snapshot's TASK facts (AC progress line from the inbox renderer).
 		const open = renderDashboardPage(snapshot, { view: "flow", item: "T-A2" });
-		const openHead = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(open)?.[1] ?? "";
+		const openHead = headOf(open);
 		expect(openHead).toContain("title T-A2");
 		expect(openHead).toContain("구현 중");
 	});
@@ -533,6 +533,7 @@ const flowOf = (tasks: Array<{ id: string; created: string; closed?: string }>):
 	})),
 });
 const at = (time: string): string => `2026-11-12T${time}+09:00`;
+const drawn = (tasks: Parameters<typeof flowOf>[0]): string => renderFlowChain(flowOf(tasks), "", false);
 /** The TASK ids of each parallel group, in drawing order. */
 const groupsIn = (html: string): string[][] =>
 	html
@@ -554,29 +555,22 @@ const QA50 = flowOf([
 ]);
 
 /** A judged TASK with `n` steps, the first `done` of them done and `current` as PROGRESS `current`. */
-const taskOf = (n: number, done: number, current: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
-	taskId: "T-20261112-99",
-	title: "띠",
-	risk: "L1",
-	status: "working",
-	host: "local",
-	agent: "t-20261112-99",
-	runtime: "headless",
-	branch: "task/T-20261112-99",
-	open: true,
-	updatedAt: at("09:00:00"),
-	acChecked: 1,
-	acTotal: 8,
-	stepsDone: done,
-	stepsTotal: n,
-	progress: { status: "working", updated: at("09:00:00"), current, blockedReason: "" },
-	steps: Array.from({ length: n }, (_, index) => ({
-		id: `S${index + 1}`,
-		text: `단계 ${index + 1}`,
-		done: index < done,
-	})),
-	...extra,
-});
+const taskOf = (n: number, done: number, current: string, extra: Partial<TaskInfo> = {}): TaskInfo =>
+	taskMaker({
+		title: "띠",
+		risk: "L1",
+		updatedAt: at("09:00:00"),
+		acChecked: 1,
+		acTotal: 8,
+		stepsDone: done,
+		stepsTotal: n,
+		progress: { status: "working", updated: at("09:00:00"), current, blockedReason: "" },
+		steps: Array.from({ length: n }, (_, index) => ({
+			id: `S${index + 1}`,
+			text: `단계 ${index + 1}`,
+			done: index < done,
+		})),
+	})("T-20261112-99", extra);
 /** The band's cells as `text[:tone]`, `+here` on the cell with 지금 여기. */
 const bandOf = (html: string): string[] => {
 	const band = /<ol class="band[^"]*" aria-label="진행 띠">([\s\S]*?)<\/ol>/.exec(html)?.[1];
@@ -599,15 +593,9 @@ describe("owner review link in a flow", () => {
 	});
 
 	test("a TASK waiting for review opens the thread from its detail panel; the two-line inbox row carries no link", async () => {
-		const snapshot = await buildSnapshot(deps());
-		if (!snapshot.flows?.ok) throw new Error("no flows");
-		const flows = snapshot.flows.items.map((item) => (item.threadRef === "A" ? { ...item, discordHref: href } : item));
-		const withHref = { ...snapshot, flows: { ok: true as const, items: flows } };
-		const inbox = renderDashboardPage(withHref, {});
-		const cardOf = (id: string) =>
-			new RegExp(`<a class="card[^"]*"[^>]*data-row="${id}"[\\s\\S]*?</a>`).exec(inbox)?.[0] ?? "";
+		const withHref = withDiscordHref(await buildSnapshot(deps()), href);
 		// T-A3 waits for review; the row is one link with no nested one.
-		expect(cardOf("T-A3")).not.toContain("디스코드에서 보기");
+		expect(rowOf(renderDashboardPage(withHref, {}), "T-A3")).not.toContain("디스코드에서 보기");
 		const detail = renderDashboardPage(withHref, { task: "T-A3" });
 		expect(detail.slice(detail.indexOf('<aside id="detail"'))).toContain(
 			`<p class="flow-review"><a class="button" href="${href}"`,
@@ -622,17 +610,14 @@ describe("owner review link in a flow", () => {
 	});
 
 	test("flow detail panel and sticky bar expose Discord link and in-place conversation link", async () => {
-		const snapshot = await buildSnapshot(deps());
-		if (!snapshot.flows?.ok) throw new Error("no flows");
-		const flows = snapshot.flows.items.map((item) => (item.threadRef === "A" ? { ...item, discordHref: href } : item));
-		const page = renderDashboardPage(
-			{ ...snapshot, flows: { ok: true, items: flows } },
-			{ view: "flow", item: "T-A1" },
-		);
-		const bar = /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
+		const page = renderDashboardPage(withDiscordHref(await buildSnapshot(deps()), href), {
+			view: "flow",
+			item: "T-A1",
+		});
+		const bar = barOf(page);
 		expect(bar).toContain(`id="detail-discord" class="button is-ghost detail-reply" href="${href}"`);
 		expect(bar).toContain(">디스코드에서 보기</a>");
-		const head = /<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(page)?.[1] ?? "";
+		const head = headOf(page);
 		expect(head).toContain(button);
 		expect(head).toContain('data-conversation="');
 		expect(head).toContain(">대화 보기</a>");
@@ -647,7 +632,7 @@ describe("owner review link in a flow", () => {
 	test("r62 F3: the sticky bar shows the turn state in Korean, not the raw code", async () => {
 		const snapshot = await buildSnapshot(deps());
 		const page = renderDashboardPage(snapshot, { view: "turns", item: originOf("A") });
-		const bar = /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
+		const bar = barOf(page);
 		expect(bar).toContain("답함");
 		expect(bar).not.toContain("answered");
 	});
@@ -691,57 +676,41 @@ describe("parallel groups in a flow", () => {
 
 	test("AC-2: open TASKs join for 10 minutes only, closed-then-registered chains split, unparsable times go last", () => {
 		// (a) Three open TASKs within a minute are one group; the next group after them shows no wait.
-		const together = renderFlowChain(
-			flowOf([
-				{ id: "T-1", created: at("10:00:00") },
-				{ id: "T-2", created: at("10:00:20") },
-				{ id: "T-3", created: at("10:00:50") },
-				{ id: "T-4", created: at("10:30:00") },
-			]),
-			"",
-			false,
-		);
+		const together = drawn([
+			{ id: "T-1", created: at("10:00:00") },
+			{ id: "T-2", created: at("10:00:20") },
+			{ id: "T-3", created: at("10:00:50") },
+			{ id: "T-4", created: at("10:30:00") },
+		]);
 		expect(groupsIn(together)).toEqual([["T-1", "T-2", "T-3"], ["T-4"]]);
 		expect(gapsIn(together)).toEqual([]);
 		expect(together).toContain("<b>1차 · 병렬 3</b><span>진행 중</span>");
 		expect(together).toContain("<b>2차</b>");
 
 		// (b) An open TASK does not swallow a TASK registered two hours later.
-		const later = renderFlowChain(
-			flowOf([
-				{ id: "T-1", created: at("10:00:00") },
-				{ id: "T-2", created: at("12:00:00") },
-			]),
-			"",
-			false,
-		);
+		const later = drawn([
+			{ id: "T-1", created: at("10:00:00") },
+			{ id: "T-2", created: at("12:00:00") },
+		]);
 		expect(groupsIn(later)).toEqual([["T-1"], ["T-2"]]);
 
 		// (c) Each TASK registered after the one before closed is its own group.
-		const chainHtml = renderFlowChain(
-			flowOf([
-				{ id: "T-1", created: at("10:00:00"), closed: at("10:30:00") },
-				{ id: "T-2", created: at("10:40:00"), closed: at("11:00:00") },
-				{ id: "T-3", created: at("11:00:00"), closed: at("11:20:00") },
-			]),
-			"",
-			false,
-		);
+		const chainHtml = drawn([
+			{ id: "T-1", created: at("10:00:00"), closed: at("10:30:00") },
+			{ id: "T-2", created: at("10:40:00"), closed: at("11:00:00") },
+			{ id: "T-3", created: at("11:00:00"), closed: at("11:20:00") },
+		]);
 		expect(groupsIn(chainHtml)).toEqual([["T-1"], ["T-2"], ["T-3"]]);
 		// 10 minutes, then none (registered right at the close: under a minute).
 		expect(gapsIn(chainHtml)).toEqual(["10분"]);
 
 		// (d) A TASK whose registration time does not parse is last, alone; the rest keep their groups and order.
-		const broken = renderFlowChain(
-			flowOf([
-				{ id: "T-1", created: at("10:00:00"), closed: at("10:30:00") },
-				{ id: "T-X", created: "?", closed: at("10:35:00") },
-				{ id: "T-2", created: at("10:05:00"), closed: at("10:20:00") },
-				{ id: "T-3", created: at("11:00:00"), closed: at("11:20:00") },
-			]),
-			"",
-			false,
-		);
+		const broken = drawn([
+			{ id: "T-1", created: at("10:00:00"), closed: at("10:30:00") },
+			{ id: "T-X", created: "?", closed: at("10:35:00") },
+			{ id: "T-2", created: at("10:05:00"), closed: at("10:20:00") },
+			{ id: "T-3", created: at("11:00:00"), closed: at("11:20:00") },
+		]);
 		expect(groupsIn(broken)).toEqual([["T-1", "T-2"], ["T-3"], ["T-X"]]);
 		expect(gapsIn(broken)).toEqual(["30분"]);
 	});
@@ -913,11 +882,9 @@ describe("a working TASK's elapsed and typical time", () => {
 		);
 		expect(renderTaskFacts(taskOfId(snapshot, "T-B1"))).not.toContain("걸린 시간");
 		const inbox = renderDashboardPage(snapshot, {});
-		const cardOf = (id: string) =>
-			new RegExp(`<a class="card[^"]*"[^>]*data-row="${id}"[\\s\\S]*?</a>`).exec(inbox)?.[0] ?? "";
-		expect(cardOf("T-A2")).toContain("평소보다 길어짐");
-		expect(cardOf("T-W1")).not.toContain("평소보다 길어짐");
-		expect(cardOf("T-W1")).not.toBe("");
+		expect(rowOf(inbox, "T-A2")).toContain("평소보다 길어짐");
+		expect(rowOf(inbox, "T-W1")).not.toContain("평소보다 길어짐");
+		expect(rowOf(inbox, "T-W1")).not.toBe("");
 	});
 
 	test("AC-3: too few samples draw no elapsed line", async () => {

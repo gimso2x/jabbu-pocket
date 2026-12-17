@@ -1,18 +1,7 @@
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import {
-	chmodSync,
-	lstatSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	symlinkSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { extractResetAt } from "../src/core/failure-kind";
@@ -53,20 +42,28 @@ import { BOT, CHANNEL, makeHome, OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+	while (cleanups.length > 0) await cleanups.pop()?.();
+});
+
+/** A bot home removed after the test. */
+function newHome(prefix: string) {
+	const home = makeHome(prefix);
+	cleanups.push(home.remove);
+	return home;
+}
 
 describe("qa-ab-agy", () => {
 	const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6]);
 	const PNG_B = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
-	const tempDirs: string[] = [];
-
-	afterAll(() => {
-		for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
-	});
 
 	describe("qa-ab agy·스레드 맥락 수정", () => {
 		test("#13: promptImageBlocks keeps a 4-backtick fence closed over inner ``` lines and finds notes after it", async () => {
-			const root = mkdtempSync(join(tmpdir(), "jabbu-qa-ab-agy-img-"));
-			tempDirs.push(root);
+			const root = tempDir("jabbu-qa-ab-agy-img-");
 			const inbound = join(root, "media", "inbound");
 			mkdirSync(join(inbound, "m1"), { recursive: true });
 			const f1 = join(inbound, "m1", "a.png");
@@ -82,8 +79,7 @@ describe("qa-ab-agy", () => {
 		});
 
 		test("#15: threadContextBlock folds newlines in the thread root so an embedded attachment note is not standalone", async () => {
-			const root = mkdtempSync(join(tmpdir(), "jabbu-qa-ab-thread-"));
-			tempDirs.push(root);
+			const root = tempDir("jabbu-qa-ab-thread-");
 			const inbound = join(root, "media", "inbound");
 			mkdirSync(join(inbound, "m1"), { recursive: true });
 			const img = join(inbound, "m1", "root.png");
@@ -154,11 +150,7 @@ describe("qa-ac-core-agy", () => {
 	let tempRoot: string;
 
 	beforeEach(() => {
-		tempRoot = mkdtempSync(join(tmpdir(), "jabbu-qa-ac-core-"));
-	});
-
-	afterEach(() => {
-		rmSync(tempRoot, { recursive: true, force: true });
+		tempRoot = tempDir("jabbu-qa-ac-core-");
 	});
 
 	describe("qa-ac core·store·agy 수정", () => {
@@ -170,31 +162,27 @@ describe("qa-ac-core-agy", () => {
 			expect(threadRefOfOrigin(webDm)).toBeUndefined();
 			expect(isThreadOrigin(webDm)).toBe(false);
 
-			const home = makeHome("jabbu-qa-ac-web-thread-");
+			const home = newHome("jabbu-qa-ac-web-thread-");
 			const OLD = 1_000;
 			const NOW = 60 * 24 * 60 * 60 * 1000;
 			const oldDate = new Date(OLD);
-			try {
-				const dbPath = join(home.dir, "jabbu.db");
-				const sessionsDir = join(home.dir, "sessions");
-				const epochDir = sessionDirFor(sessionsDir, webThread, 1);
-				const originDir = dirname(epochDir);
-				mkdirSync(epochDir, { recursive: true });
-				const sessFile = join(epochDir, "s.jsonl");
-				writeFileSync(sessFile, "{}\n");
-				utimesSync(sessFile, oldDate, oldDate);
-				utimesSync(epochDir, oldDate, oldDate);
-				utimesSync(originDir, oldDate, oldDate);
+			const dbPath = join(home.dir, "jabbu.db");
+			const sessionsDir = join(home.dir, "sessions");
+			const epochDir = sessionDirFor(sessionsDir, webThread, 1);
+			const originDir = dirname(epochDir);
+			mkdirSync(epochDir, { recursive: true });
+			const sessFile = join(epochDir, "s.jsonl");
+			writeFileSync(sessFile, "{}\n");
+			utimesSync(sessFile, oldDate, oldDate);
+			utimesSync(epochDir, oldDate, oldDate);
+			utimesSync(originDir, oldDate, oldDate);
 
-				const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
-				store.ensureOrigin(webThread, epochDir);
-				store.close();
+			const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
+			store.ensureOrigin(webThread, epochDir);
+			store.close();
 
-				const gc = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW });
-				expect(gc.threadOriginsRemoved).toContain(webThread);
-			} finally {
-				rmSync(home.dir, { recursive: true, force: true });
-			}
+			const gc = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW });
+			expect(gc.threadOriginsRemoved).toContain(webThread);
 		});
 
 		test("#25: alertChannelId만 설정되고 오너 홈이 없어도 모니터 연속 실패 경보가 배달 장부에 기록된다", () => {
@@ -325,13 +313,6 @@ describe("qa-ac-core-agy", () => {
 
 describe("qa-ad-core-agy", () => {
 	const FAKE_AGY_SCRIPT = join(import.meta.dir, "helpers", "fake-agy.ts");
-	const cleanups: Array<() => Promise<void> | void> = [];
-
-	afterEach(async () => {
-		while (cleanups.length > 0) {
-			await cleanups.pop()?.();
-		}
-	});
 
 	class FailOncePromptDriver extends FakeOmpDriver {
 		failFirst = true;
@@ -345,7 +326,7 @@ describe("qa-ad-core-agy", () => {
 	}
 
 	function makeAgyTestHarness() {
-		const root = mkdtempSync(join(tmpdir(), "jabbu-qa-ad-agy-"));
+		const root = tempDir("jabbu-qa-ad-agy-");
 		const workspace = join(root, "workspace");
 		const sessionDir = join(root, "sessions", "e1");
 		const binDir = join(root, "bin");
@@ -357,7 +338,6 @@ describe("qa-ad-core-agy", () => {
 		chmodSync(executable, 0o755);
 		const logFile = join(root, "fake-agy.log");
 		writeFileSync(logFile, "");
-		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 		return {
 			root,
 			sessionDir,
@@ -397,7 +377,7 @@ describe("qa-ad-core-agy", () => {
 
 	describe("qa-ad core·omp·safety 수정", () => {
 		test("#13: prompt 전송이 거부되면 식은 캐시 경고가 발사되지 않고, 다음 성공 턴에서 1회 발사된다", async () => {
-			const dir = mkdtempSync(join(tmpdir(), "jabbu-qa13-"));
+			const dir = tempDir("jabbu-qa13-");
 			const t0 = 1_795_500_000_000;
 			const clock = { now: () => t0 };
 			const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
@@ -439,7 +419,6 @@ describe("qa-ad-core-agy", () => {
 			cleanups.push(async () => {
 				await router.close();
 				store.close();
-				rmSync(dir, { recursive: true, force: true });
 			});
 
 			const first: InboundRecord = {
@@ -466,19 +445,10 @@ describe("qa-ad-core-agy", () => {
 		});
 
 		test("#24: checkOmpRuntime/Sync가 실행 권한 상실(EACCES) 시 캐시와 무관하게 실패를 보고한다", async () => {
-			const dir = mkdtempSync(join(tmpdir(), "jabbu-qa24-"));
+			const dir = tempDir("jabbu-qa24-");
 			const exe = join(dir, "omp");
 			writeFileSync(exe, '#!/bin/sh\necho "omp/1.0.0"\n');
 			chmodSync(exe, 0o755);
-			cleanups.push(() => {
-				try {
-					chmodSync(exe, 0o755);
-				} catch {
-					// ignore
-				}
-				rmSync(dir, { recursive: true, force: true });
-			});
-
 			expect(await checkOmpRuntime(exe)).toBeUndefined();
 			expect(checkOmpRuntimeSync(exe)).toBeUndefined();
 
@@ -521,8 +491,7 @@ describe("qa-ad-core-agy", () => {
 		});
 
 		test("#50: DaemonCommandPicker가 선택(sel) 갱신 시 session.busy 안내를 유지한다", async () => {
-			const home = makeHome("jabbu-qa50-");
-			cleanups.push(() => home.remove());
+			const home = newHome("jabbu-qa50-");
 			const now = 1_795_500_000_000;
 			const log = createLogger({ sink: () => undefined, clock: { now: () => now }, redact });
 			const transport = new FakeDiscordTransport();
@@ -658,8 +627,7 @@ describe("qa-ad-core-agy", () => {
 		});
 
 		test("#52: readAgyPointer/writeAgyPointer가 FIFO·심링크·디렉터리를 차단하고 원자적으로 쓴다", () => {
-			const root = mkdtempSync(join(tmpdir(), "jabbu-qa52-"));
-			cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+			const root = tempDir("jabbu-qa52-");
 
 			const fifo = join(root, "ptr-fifo.json");
 			execFileSync("mkfifo", [fifo]);
@@ -719,7 +687,7 @@ describe("qa-ad-core-agy", () => {
 			expect(answered).toBe(0);
 			expect(replies).toEqual([{ type: "extension_ui_response", id: "r1", cancelled: true }]);
 
-			const dir = mkdtempSync(join(tmpdir(), "jabbu-qa54-"));
+			const dir = tempDir("jabbu-qa54-");
 			const now = 1_795_500_000_000;
 			const clock = { now: () => now };
 			const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
@@ -734,7 +702,6 @@ describe("qa-ad-core-agy", () => {
 			});
 			cleanups.push(() => {
 				store.close();
-				rmSync(dir, { recursive: true, force: true });
 			});
 
 			const ac = new AbortController();
@@ -770,9 +737,8 @@ describe("qa-ad-core-agy", () => {
 		});
 
 		test("#56: ownerDocsPrompt가 12KB 넘는 전각 공백 머리를 건너뛰고 1MiB 초과 시 EWHITESPACE를 보고한다", () => {
-			const root = mkdtempSync(join(tmpdir(), "jabbu-qa56-"));
+			const root = tempDir("jabbu-qa56-");
 			const soul = join(root, "soul.md");
-			cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 
 			writeFileSync(soul, `${"\u3000".repeat(9_000)}SOUL-BODY\n`);
 			const errors1: unknown[] = [];

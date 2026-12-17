@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { OWNER_NAME_PATTERN } from "../src/dispatch/omp";
 import { type CommitCheck, checkTask, summarizeJudgement, type TaskJudgement } from "../src/tasks/checker";
 import {
@@ -12,6 +14,7 @@ import {
 	parseProgress,
 	parseSpec,
 	parseTaskSpecInput,
+	redactCriterion,
 	renderContext,
 	renderOutcome,
 	renderProgress,
@@ -716,5 +719,82 @@ describe("task-signals", () => {
 				expect(check.detail).not.toContain("확인 불가");
 			}
 		});
+	});
+});
+
+// A truncated PEM (no END line): redact.ts only masks it while the line breaks are still there,
+// so every taskSpec text field must be redacted before it is collapsed to one line.
+describe("taskSpec truncated PEM masking", () => {
+	const BODY = ["b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ", "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0123456"];
+	const withPem = (prefix: string): string =>
+		`${prefix}\n${["-----BEGIN OPENSSH PRIVATE KEY-----", ...BODY].join("\n")}`;
+	const base = { title: "t", risk: "L2", goal: "g", acceptance: ["a"], repo: "/r" };
+
+	const expectMasked = (text: string | undefined, prefix: string): void => {
+		expect(text).toContain(prefix);
+		expect(text).toContain("[REDACTED]");
+		for (const leaked of ["BEGIN OPENSSH PRIVATE KEY", ...BODY]) expect(text).not.toContain(leaked);
+	};
+
+	test("masks a multiline truncated PEM in every new-spec text field, and keeps one-line fields on one line", () => {
+		const parsed = parseTaskSpecInput({
+			...base,
+			title: withPem("제목"),
+			goal: withPem("목표"),
+			scope: [withPem("범위")],
+			exclusions: [withPem("제외")],
+			falsePasses: [withPem("거짓통과")],
+			acceptance: [withPem("기준")],
+			assumptions: withPem("가정"),
+			background: withPem("배경"),
+			tier: "high",
+			tierReason: withPem("이유"),
+		});
+		expect(parsed.kind).toBe("new");
+		if (parsed.kind !== "new") return;
+		const { spec } = parsed;
+		const oneLine: [string | undefined, string][] = [
+			[spec.title, "제목"],
+			[spec.goal, "목표"],
+			[spec.scope[0], "범위"],
+			[spec.exclusions[0], "제외"],
+			[spec.falsePasses?.[0], "거짓통과"],
+			[spec.acceptance[0], "기준"],
+			[spec.assumptions, "가정"],
+			[spec.tierReason, "이유"],
+		];
+		for (const [text, prefix] of oneLine) {
+			expectMasked(text, prefix);
+			expect(text).not.toContain("\n");
+		}
+		expectMasked(spec.background, "배경");
+	});
+
+	test("masks a multiline truncated PEM in a resume tierReason", () => {
+		const parsed = parseTaskSpecInput({ id: "T-20261026-01", tier: "high", tierReason: withPem("이유") });
+		expect(parsed.kind).toBe("resume");
+		if (parsed.kind !== "resume") return;
+		expectMasked(parsed.tierReason, "이유");
+		expect(parsed.tierReason).not.toContain("\n");
+	});
+
+	test("plain multiline title and goal still collapse to single spaces", () => {
+		const parsed = parseTaskSpecInput({ ...base, title: "첫째\n  둘째\n\n셋째", goal: "가\n\n나   다" });
+		expect(parsed.kind === "new" && [parsed.spec.title, parsed.spec.goal]).toEqual(["첫째 둘째 셋째", "가 나 다"]);
+	});
+});
+
+describe("redactCriterion [check:] home paths vs secrets (AC-2)", () => {
+	const script = JSON.stringify(join(homedir(), "project", "scripts", "verify.sh"));
+	const check = (...argv: string[]) => `검증이 통과한다 [check: command [${argv.join(",")}]]`;
+
+	test("an absolute path under the home directory in argv passes unchanged", () => {
+		const text = check('"bun"', '"run"', '"check"', '"--config"', script);
+		expect(redactCriterion(text, 0)).toBe(text);
+	});
+
+	test("a secret-shaped token in the same check is refused", () => {
+		const text = check('"bun"', '"run"', '"check"', script, '"sk-TEST-0123456789abcdefghijklmnop"');
+		expect(() => redactCriterion(text, 0)).toThrow(/비밀값/);
 	});
 });

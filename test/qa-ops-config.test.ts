@@ -5,7 +5,6 @@ import {
 	linkSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	readlinkSync,
 	rmSync,
@@ -28,6 +27,32 @@ import { collectGates, GATE_NAMES, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { turnCapWarnText, usd } from "../src/turn/turn-cap";
 import { makeRepo } from "./helpers/git-fixtures";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
+/** Git repositories made by `makeRepo(repos)`, removed after each test. */
+const repos: string[] = [];
+afterEach(() => {
+	for (const repo of repos.splice(0)) rmSync(repo, { recursive: true, force: true });
+});
+
+/** What `run` writes to `stream` (stdout or stderr) while it runs, and its result. */
+async function captureWrites<T>(
+	stream: NodeJS.WriteStream,
+	run: () => T | Promise<T>,
+): Promise<{ value: T; text: string }> {
+	const chunks: string[] = [];
+	const real = stream.write.bind(stream);
+	stream.write = ((chunk: string) => {
+		chunks.push(String(chunk));
+		return true;
+	}) as typeof stream.write;
+	try {
+		return { value: await run(), text: chunks.join("") };
+	} finally {
+		stream.write = real;
+	}
+}
 
 describe("qa-x-ops-config", () => {
 	let home: string;
@@ -68,15 +93,11 @@ describe("qa-x-ops-config", () => {
 	}
 
 	beforeEach(() => {
-		home = mkdtempSync(join(tmpdir(), "jabbu-qa-x-ops-"));
+		home = tempDir("jabbu-qa-x-ops-");
 		chmodSync(home, 0o700);
 		mkdirSync(join(home, "secrets"), { mode: 0o700 });
 		writeSecret("secrets/discord.token", "TEST-discord-token\n");
 		writeConfig(baseConfig());
-	});
-
-	afterEach(() => {
-		rmSync(home, { recursive: true, force: true });
 	});
 
 	describe("qa-x #1: nested config blocks refuse unknown keys", () => {
@@ -109,16 +130,9 @@ describe("qa-x-ops-config", () => {
 			writeConfig(baseConfig({ wikiNotes: { client: "/c", agentDir: "~other/x" } }));
 			expect(loadError().message).toContain("field=wikiNotes.agentDir");
 			// A repository of the test's own: the suite also runs from an exported tree that is not a git checkout.
-			const repos: string[] = [];
 			const repo = makeRepo(repos);
 			writeConfig(baseConfig({ wikiNotes: { client: "/c", agentDir: "~/x", repos: [repo] } }));
-			const notes = (() => {
-				try {
-					return loadConfig(home).wikiNotes;
-				} finally {
-					for (const dir of repos) rmSync(dir, { recursive: true, force: true });
-				}
-			})();
+			const notes = loadConfig(home).wikiNotes;
 			expect(notes?.agentDir?.endsWith("/x")).toBe(true);
 			expect(notes?.agentDir?.includes("~")).toBe(false);
 			expect(notes?.repos?.[0]?.includes("~")).toBe(false);
@@ -164,30 +178,21 @@ describe("qa-x-ops-config", () => {
 			statfs: () => ({ bavail: 50 * 262_144, blocks: 100 * 262_144, bsize: 4096 }),
 			hostLoad: IDLE_HOST_LOAD,
 		};
-		function runGates(args: string[]): { code: number; out: string } {
-			const out: string[] = [];
-			const write = process.stdout.write.bind(process.stdout);
-			process.stdout.write = ((chunk: string) => {
-				out.push(String(chunk));
-				return true;
-			}) as typeof process.stdout.write;
-			try {
-				return { code: gatesCommand(args, home, calm), out: out.join("") };
-			} finally {
-				process.stdout.write = write;
-			}
-		}
+		const runGates = async (args: string[]) => {
+			const { value, text } = await captureWrites(process.stdout, () => gatesCommand(args, home, calm));
+			return { code: value, out: text };
+		};
 
-		test("text: the last line is gates_done with the error, exit 2 (not a gate-open 1)", () => {
+		test("text: the last line is gates_done with the error, exit 2 (not a gate-open 1)", async () => {
 			writeFileSync(join(home, "config.json"), "{ not json");
-			const run = runGates([]);
+			const run = await runGates([]);
 			expect(run.code).toBe(2);
 			expect(run.out.trimEnd().split("\n").pop()).toMatch(/^gates_done error=config_invalid_json\b/);
 		});
 
-		test("--json carries the error", () => {
+		test("--json carries the error", async () => {
 			writeFileSync(join(home, "config.json"), "{ not json");
-			const run = runGates(["--json"]);
+			const run = await runGates(["--json"]);
 			expect(run.code).toBe(2);
 			expect(JSON.parse(run.out)).toMatchObject({ error: "config_invalid_json" });
 		});
@@ -254,7 +259,6 @@ describe("qa-z-ops-config", () => {
 	// qa-z ops/config fixes: config validation items.
 
 	let home: string;
-	const repoDirs: string[] = [];
 
 	function writeConfig(extra: Record<string, unknown>): void {
 		writeFileSync(
@@ -286,15 +290,11 @@ describe("qa-z-ops-config", () => {
 	}
 
 	beforeEach(() => {
-		home = mkdtempSync(join(tmpdir(), "jabbu-qa-z-cfg-"));
+		home = tempDir("jabbu-qa-z-cfg-");
 		chmodSync(home, 0o700);
 		mkdirSync(join(home, "secrets"), { mode: 0o700 });
 		writeFileSync(join(home, "secrets", "bot.token"), "TEST-discord-0\n");
 		chmodSync(join(home, "secrets", "bot.token"), 0o600);
-	});
-	afterEach(() => {
-		rmSync(home, { recursive: true, force: true });
-		for (const dir of repoDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 	});
 
 	describe("qa-z #1: control characters in string settings", () => {
@@ -314,7 +314,7 @@ describe("qa-z-ops-config", () => {
 
 	describe("qa-z #2/#17: wikiNotes paths", () => {
 		test("relative, blank and non-repository paths are config_invalid", () => {
-			const repo = makeRepo(repoDirs);
+			const repo = makeRepo(repos);
 			const cases: [Record<string, unknown>, string][] = [
 				[{ client: "rel/dir" }, "field=wikiNotes.client"],
 				[{ client: "   " }, "field=wikiNotes.client"],
@@ -367,17 +367,7 @@ describe("qa-z-ops-config", () => {
 
 	describe("qa-z #14: gate lists name every gate", () => {
 		test("--help and the guide table list each GATE_NAMES entry; the README count matches", async () => {
-			let help = "";
-			const realWrite = process.stderr.write.bind(process.stderr);
-			process.stderr.write = ((chunk: string) => {
-				help += chunk;
-				return true;
-			}) as typeof process.stderr.write;
-			try {
-				await runCli(["--help"], {});
-			} finally {
-				process.stderr.write = realWrite;
-			}
+			const { text: help } = await captureWrites(process.stderr, () => runCli(["--help"], {}));
 			const guide = readFileSync(join(import.meta.dir, "..", "docs", "monitors.md"), "utf8");
 			const readme = readFileSync(join(import.meta.dir, "..", "README.md"), "utf8");
 			for (const name of GATE_NAMES) {
@@ -430,18 +420,9 @@ describe("qa-z-ops-config", () => {
 		test("a home that is a regular file gets a one-line message, not a raw ENOTDIR", async () => {
 			const file = join(home, "not-a-home");
 			writeFileSync(file, "x");
-			let err = "";
-			const realWrite = process.stderr.write.bind(process.stderr);
-			process.stderr.write = ((chunk: string) => {
-				err += chunk;
-				return true;
-			}) as typeof process.stderr.write;
-			let code: number;
-			try {
-				code = await runCli(["freeze"], { JABBU_HOME: file });
-			} finally {
-				process.stderr.write = realWrite;
-			}
+			const { value: code, text: err } = await captureWrites(process.stderr, () =>
+				runCli(["freeze"], { JABBU_HOME: file }),
+			);
 			expect(code).toBe(1);
 			expect(err).toContain("(not a directory)");
 			expect(err).not.toContain("ENOTDIR");

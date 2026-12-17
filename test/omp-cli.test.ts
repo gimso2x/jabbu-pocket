@@ -40,6 +40,7 @@ import type { RunProcessOptions, RunProcessResult } from "../src/omp/process-run
 import { RpcOmpDriver, type RpcOmpDriverOptions } from "../src/omp/rpc-driver";
 import { defaultDiskPaths } from "../src/ops/disk-gate";
 import { withSkillLock } from "../src/review/skill-io";
+import { discordConfig } from "./helpers/core-fixtures-c";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { inlinePromptFile } from "./helpers/prompt-file";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
@@ -62,22 +63,7 @@ describe("omp-cli", () => {
 	});
 
 	function writeConfig(extra: Record<string, unknown> = {}): void {
-		writeFileSync(
-			join(home, "config.json"),
-			JSON.stringify({
-				schemaVersion: 1,
-				channels: {
-					discord: {
-						ownerUserId: "100000000000000001",
-						applicationId: "600000000000000000",
-						botTokenFile: "secrets/bot.token",
-					},
-				},
-				ompExecutable: "/usr/local/bin/omp",
-				workspaceDir: "workspace",
-				...extra,
-			}),
-		);
+		writeFileSync(join(home, "config.json"), JSON.stringify(discordConfig(extra)));
 	}
 
 	interface Fake {
@@ -349,6 +335,19 @@ describe("omp-cli", () => {
 		const put = (path: string, text: string): void => {
 			mkdirSync(dirname(path), { recursive: true });
 			writeFileSync(path, text);
+		};
+		/** `put` then sets the mtime 60 s ahead, so the owner's copy reads as newer; returns that time. */
+		const putNewer = (path: string, text: string): Date => {
+			put(path, text);
+			const later = new Date(Date.now() + 60_000);
+			utimesSync(path, later, later);
+			return later;
+		};
+		const victimDir = (name = "sentinel"): string => {
+			const dir = join(root, "victim");
+			mkdirSync(dir);
+			writeFileSync(join(dir, name), "keep\n");
+			return dir;
 		};
 		/**
 		 * A child process holding `BEGIN EXCLUSIVE` on `db`, returned once it says the lock is held. It commits after
@@ -881,9 +880,7 @@ describe("omp-cli", () => {
 			mkdirSync(join(dstHelper, "deep"), { recursive: true });
 			writeFileSync(join(dstHelper, "deep", "bot-notes.md"), "bot notes\n");
 			put(join(source, "managed-skills", "m1", "helper"), "helper file\n");
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			const { lines } = sync();
 			expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
 			expect(readFileSync(join(target, "managed-skills", "m1", "helper"), "utf8")).toBe("helper file\n");
@@ -918,9 +915,7 @@ describe("omp-cli", () => {
 			put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
 			put(join(source, "managed-skills", "m1", "helper.sh"), "helper\n");
 			// Plant a symlinked revisions/ so the stash refuses, like the snapshot-fail test (r29 F4).
-			const victim = join(root, "victim");
-			mkdirSync(victim);
-			writeFileSync(join(victim, "sentinel"), "keep\n");
+			const victim = victimDir();
 			const revisions = join(target, "managed-skills", "m1", "revisions");
 			symlinkSync(victim, revisions);
 			const { lines } = sync();
@@ -945,9 +940,7 @@ describe("omp-cli", () => {
 			rmSync(join(source, "models.yml"));
 			rmSync(join(source, "extensions", "a", "index.ts"));
 			put(join(source, "managed-skills", "m3", "SKILL.md"), "m3\n");
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			const later = new Date(Date.now() + 60_000);
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			const later = putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			// The bot edited m2 after the owner's copy, and made t1 itself.
 			put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
 			utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
@@ -977,9 +970,7 @@ describe("omp-cli", () => {
 
 		test("without --init a newer bot-side skill stays; with --init the owner's tree wins", () => {
 			sync(true);
-			const later = new Date(Date.now() + 60_000);
-			put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
-			utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+			putNewer(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
 			expect(sync().code).toBe(0);
 			expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 by bot\n");
 			expect(sync(true).code).toBe(1);
@@ -989,9 +980,7 @@ describe("omp-cli", () => {
 		test("a sync mirror refuses while another writer holds the skill lock; a dry run takes no lock", () => {
 			sync(true);
 			const m1 = join(target, "managed-skills", "m1");
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			const later = new Date(Date.now() + 60_000);
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			expect(() => withSkillLock(m1, () => sync())).toThrow("already_running");
 			expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v1\n");
 			// A dry run only lists changes, so it takes no lock and succeeds under the same hold.
@@ -1002,9 +991,7 @@ describe("omp-cli", () => {
 		test("a failed sync prints its partial record and leaves last-sync at the last success (r29 F7)", () => {
 			sync(true);
 			const before = readFileSync(join(home, "omp", "last-sync"), "utf8");
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			// m1 mirrors, then m2's held lock throws: the profile is half-synced.
 			const m2 = join(target, "managed-skills", "m2");
 			const lines: string[] = [];
@@ -1029,9 +1016,7 @@ describe("omp-cli", () => {
 
 		test("syncProfile attaches the partial result to the error it throws (r29 F7)", () => {
 			sync(true);
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			const m2 = join(target, "managed-skills", "m2");
 			let caught: unknown;
 			withSkillLock(m2, () => {
@@ -1049,9 +1034,7 @@ describe("omp-cli", () => {
 
 		test("an overwriting sync snapshots the profile SKILL.md into revisions/ first", () => {
 			sync(true);
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			expect(sync().code).toBeGreaterThan(0);
 			expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
 			const revisions = readdirSync(join(target, "managed-skills", "m1", "revisions"));
@@ -1063,9 +1046,7 @@ describe("omp-cli", () => {
 
 		test("--init overwriting a bot-side skill snapshots it into revisions/ first", () => {
 			sync(true);
-			const later = new Date(Date.now() + 60_000);
-			put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
-			utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+			putNewer(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
 			expect(sync(true).code).toBe(1);
 			expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 v1\n");
 			const revisions = readdirSync(join(target, "managed-skills", "m2", "revisions"));
@@ -1077,9 +1058,7 @@ describe("omp-cli", () => {
 
 		test("a differing but older source SKILL.md warns instead of silently keeping the profile copy", () => {
 			sync(true);
-			const later = new Date(Date.now() + 60_000);
-			put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
-			utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+			putNewer(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
 			const { code, lines } = sync();
 			expect(code).toBe(0);
 			expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 by bot\n");
@@ -1125,9 +1104,7 @@ describe("omp-cli", () => {
 			const dstHelper = join(target, "managed-skills", "m1", "helper.sh");
 			const linked = join(root, "linked-helper");
 			linkSync(dstHelper, linked);
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			put(join(source, "managed-skills", "m1", "helper.sh"), "helper v2\n");
 			expect(sync().code).toBeGreaterThan(0);
 			expect(readFileSync(dstHelper, "utf8")).toBe("helper v2\n");
@@ -1139,13 +1116,9 @@ describe("omp-cli", () => {
 
 		test("when the pre-overwrite snapshot fails the mirror is skipped and the profile copy survives (r29 F4)", () => {
 			sync(true);
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			// Plant a symlinked revisions/ so backupSkillRevision refuses the snapshot.
-			const victim = join(root, "victim");
-			mkdirSync(victim);
-			writeFileSync(join(victim, "sentinel"), "keep\n");
+			const victim = victimDir();
 			const revisions = join(target, "managed-skills", "m1", "revisions");
 			symlinkSync(victim, revisions);
 			const { lines } = sync();
@@ -1169,9 +1142,7 @@ describe("omp-cli", () => {
 			const dstSkill = join(target, "managed-skills", "m1");
 			rmSync(dstSkill, { recursive: true, force: true });
 			writeFileSync(dstSkill, "not a skill\n");
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			const { lines } = sync();
 			expect(lstatSync(dstSkill).isDirectory()).toBe(true);
 			expect(readFileSync(join(dstSkill, "SKILL.md"), "utf8")).toBe("m1 v2\n");
@@ -1180,15 +1151,11 @@ describe("omp-cli", () => {
 
 		test("a symlinked profile skill entry is replaced, the link target untouched (r52 F4)", () => {
 			sync(true);
-			const victim = join(root, "victim");
-			mkdirSync(victim);
-			writeFileSync(join(victim, "keep.txt"), "keep\n");
+			const victim = victimDir("keep.txt");
 			const dstSkill = join(target, "managed-skills", "m1");
 			rmSync(dstSkill, { recursive: true, force: true });
 			symlinkSync(victim, dstSkill);
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			const { lines } = sync();
 			expect(lstatSync(dstSkill).isDirectory()).toBe(true);
 			expect(lstatSync(dstSkill).isSymbolicLink()).toBe(false);
@@ -1251,9 +1218,7 @@ describe("omp-cli", () => {
 
 		test("no 'profile version kept' warning when the owner's newer SKILL.md overwrites the profile copy (r29 F1)", () => {
 			sync(true);
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			const { lines } = sync();
 			expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
 			expect(lines.some((l) => l.includes("profile version kept"))).toBe(false);
@@ -1261,9 +1226,7 @@ describe("omp-cli", () => {
 
 		test("a differing but older SKILL.md keeps the whole skill, companion files included (r29 F1+F2)", () => {
 			sync(true);
-			const later = new Date(Date.now() + 60_000);
-			put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
-			utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+			putNewer(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
 			put(join(source, "managed-skills", "m2", "helper.sh"), "owner helper\n");
 			const { code, lines } = sync();
 			expect(code).toBe(0);
@@ -1274,9 +1237,7 @@ describe("omp-cli", () => {
 
 		test("no 'profile version kept' warning when --init overwrites a bot-side skill (r29 F1)", () => {
 			sync(true);
-			const later = new Date(Date.now() + 60_000);
-			put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
-			utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+			putNewer(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
 			const { lines } = sync(true);
 			expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 v1\n");
 			expect(lines.some((l) => l.includes("profile version kept"))).toBe(false);
@@ -1286,9 +1247,7 @@ describe("omp-cli", () => {
 			sync(true);
 			put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
 			put(join(source, "managed-skills", "m1", "helper.sh"), "helper\n");
-			const later = new Date(Date.now() + 60_000);
-			put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
-			utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+			const later = putNewer(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
 			expect(sync().code).toBeGreaterThan(0);
 			expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
 			expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper\n");
@@ -1305,9 +1264,7 @@ describe("omp-cli", () => {
 		});
 
 		test("a symlinked profile root is refused and nothing is copied through it (r28 F2)", () => {
-			const victim = join(root, "victim");
-			mkdirSync(victim);
-			writeFileSync(join(victim, "sentinel"), "keep\n");
+			const victim = victimDir();
 			mkdirSync(dirname(target), { recursive: true });
 			symlinkSync(victim, target);
 			expect(() => sync(true)).toThrow("is a symbolic link, refusing to sync through it");
@@ -1319,9 +1276,7 @@ describe("omp-cli", () => {
 
 		test("a symlinked managed-skills root is refused and the victim dir is untouched (r28 F2)", () => {
 			sync(true);
-			const victim = join(root, "victim");
-			mkdirSync(victim);
-			writeFileSync(join(victim, "sentinel"), "keep\n");
+			const victim = victimDir();
 			const dstRoot = join(target, "managed-skills");
 			rmSync(dstRoot, { recursive: true, force: true });
 			symlinkSync(victim, dstRoot);
@@ -1331,9 +1286,7 @@ describe("omp-cli", () => {
 
 		test("a symlinked memory bank dir is refused on --init (r28 F2)", () => {
 			sync(true);
-			const victim = join(root, "victim");
-			mkdirSync(victim);
-			writeFileSync(join(victim, "sentinel"), "keep\n");
+			const victim = victimDir();
 			const bank = join(target, "memories", "mnemopi", "banks", "b1");
 			rmSync(join(target, "memories", "mnemopi", "mnemopi.db"));
 			rmSync(bank, { recursive: true, force: true });
@@ -1567,22 +1520,7 @@ describe("omp-profile", () => {
 	describe("AC-3: ompProfile follows omp's profile name rule", () => {
 		function homeWith(extra: Record<string, unknown>): string {
 			const home = tempDir("jabbu-profile-cfg-");
-			writeFileSync(
-				join(home, "config.json"),
-				JSON.stringify({
-					schemaVersion: 1,
-					channels: {
-						discord: {
-							ownerUserId: "100000000000000001",
-							applicationId: "600000000000000000",
-							botTokenFile: "secrets/bot.token",
-						},
-					},
-					ompExecutable: "/usr/local/bin/omp",
-					workspaceDir: "workspace",
-					...extra,
-				}),
-			);
+			writeFileSync(join(home, "config.json"), JSON.stringify(discordConfig(extra)));
 			return home;
 		}
 		const load = (home: string) => loadConfig(home, { checkTokens: false });
@@ -1618,20 +1556,7 @@ describe("omp-profile", () => {
 			if (overlay !== null) writeFileSync(join(home, "glm.omp.yml"), overlay);
 			writeFileSync(
 				join(home, "config.json"),
-				JSON.stringify({
-					schemaVersion: 1,
-					channels: {
-						discord: {
-							ownerUserId: "100000000000000001",
-							applicationId: "600000000000000000",
-							botTokenFile: "secrets/bot.token",
-						},
-					},
-					ompExecutable: "/usr/local/bin/omp",
-					workspaceDir: "workspace",
-					...(overlay === null ? {} : { ompConfigOverlay: "glm.omp.yml" }),
-					...extra,
-				}),
+				JSON.stringify(discordConfig({ ...(overlay === null ? {} : { ompConfigOverlay: "glm.omp.yml" }), ...extra })),
 			);
 			return loadConfig(home, { checkTokens: false });
 		}

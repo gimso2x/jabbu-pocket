@@ -313,12 +313,7 @@ describe("daemon", () => {
 			mkdirSync(dir);
 			writeFileSync(join(dir, "jabbu.log"), "boot\n");
 			const { daemon } = await startDaemon();
-			expect(daemon.status().log).toEqual({
-				path: join(dir, "jabbu.log"),
-				sizeBytes: 5,
-				writable: true,
-				rotated: 0,
-			});
+			expect(daemon.status().log).toEqual({ path: join(dir, "jabbu.log"), sizeBytes: 5, writable: true, rotated: 0 });
 		});
 
 		test("a sweep step that throws does not reject the sweep: sweep_failed is logged and the heartbeat is not rewritten", async () => {
@@ -1383,18 +1378,10 @@ describe("daemon IPC version", () => {
 		const ctx = (live: unknown, busy: string[]) =>
 			({ router: { liveView: () => live, busyOrigins: () => busy } }) as unknown as DaemonContext;
 		expect(await handleIpc(ctx(null, ["discord/ch/1"]), host, landing, { op: "live", origin: "discord/ch/1" })).toEqual(
-			{
-				ok: true,
-				live: null,
-				running: true,
-			},
+			{ ok: true, live: null, running: true },
 		);
 		expect(await handleIpc(ctx(view, ["discord/ch/1"]), host, landing, { op: "live", origin: "discord/ch/1" })).toEqual(
-			{
-				ok: true,
-				live: view,
-				running: true,
-			},
+			{ ok: true, live: view, running: true },
 		);
 		expect(await handleIpc(ctx(null, []), host, landing, { op: "live", origin: "discord/ch/1" })).toEqual({
 			ok: true,

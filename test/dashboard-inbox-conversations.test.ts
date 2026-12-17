@@ -11,83 +11,37 @@ import {
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { stackHtml } from "../src/dashboard/motion";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import type { DashboardSnapshot, TaskInfo } from "../src/dashboard/snapshot";
+import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
+import { OFF, offSnapshot, runningDaemon, taskMaker, threadMaker } from "./helpers/dashboard-fixtures";
 
 afterEach(closeReadDbs);
 
 describe("dashboard-inbox-conversations", () => {
 	const NOW = Date.parse("2026-12-04T02:00:00Z");
-	const off = { ok: false as const, error: "not in this test" };
 
-	const thread = (originKey: string, column: ThreadInfo["column"], extra: Partial<ThreadInfo> = {}): ThreadInfo => ({
-		originKey,
+	const makeThread = threadMaker({
 		threadRef: null,
-		kind: "message",
-		title: `title ${originKey}`,
-		column,
-		latest: {
-			inboundId: 1,
-			state: "dispatched",
-			createdAt: "2026-12-04T01:50:00Z",
-			preview: null,
-			ageMs: 0,
-			silentMs: 0,
-			stalled: false,
-			waitReason: null,
-		},
-		turnCount: 1,
-		openCount: 1,
-		runCount: 1,
-		pendingCount: 0,
-		stalledCount: 0,
 		updatedAt: "2026-12-04T01:55:00Z",
-		recent: [],
-		...extra,
+		latest: { createdAt: "2026-12-04T01:50:00Z", preview: null, ageMs: 0, silentMs: 0 },
 	});
+	const thread = (originKey: string, column: ThreadInfo["column"], extra: Partial<ThreadInfo> = {}): ThreadInfo =>
+		makeThread({ originKey, column, title: `title ${originKey}`, ...extra });
 
-	const task: TaskInfo = {
-		taskId: "T-20261204-01",
-		title: "a task",
-		risk: "L2",
-		status: "working",
-		host: "local",
-		agent: "t",
-		runtime: "headless",
-		branch: "task/x",
-		open: true,
+	const task = taskMaker({
 		updatedAt: "2026-12-04T10:00:00+09:00",
 		acTotal: 1,
 		worker: { ok: true, status: "working" },
 		progress: { status: "working", updated: "2026-12-04T10:00:00+09:00", current: "S1", blockedReason: "" },
-	};
+	})("T-20261204-01", { title: "a task", agent: "t", branch: "task/x" });
 
 	const snap = (threads: ThreadInfo[] | null): DashboardSnapshot =>
-		({
+		offSnapshot({
 			generatedAt: "2026-12-04T11:00:00+09:00",
-			timezone: "Asia/Seoul",
-			daemon: {
-				ok: true,
-				running: true,
-				ompVersion: "1",
-				timezone: "Asia/Seoul",
-				origins: 1,
-				busy: 0,
-				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-				monitors: { count: 0, next: null },
-				openGates: [],
-			},
-			turns: threads === null ? off : { ok: true, items: [], threads },
+			daemon: runningDaemon(),
+			turns: threads === null ? OFF : { ok: true, items: [], threads },
 			tasks: { ok: true, items: [task] },
-			lanes: off,
-			approvals: off,
-			monitors: off,
-			alerts: off,
-			gates: off,
-			backup: off,
-			jobs: off,
-		}) as DashboardSnapshot;
+		});
 
 	const storeOf = (initial: string | null = null): UnreadStorage & { value: string | null } => {
 		const store = {

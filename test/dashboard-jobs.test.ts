@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,13 +5,14 @@ import { renderDetailTabs, renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { JobInfo } from "../src/dashboard/snapshot-jobs";
 import { readCwdTrace, readJobTrace, readJobTraceByName, type TurnTrace } from "../src/dashboard/trace";
 import { type HeavyRunState, heavyRunPaths, writeHeavyRunState } from "../src/heavy-run";
 import { ompSessionDirFor } from "../src/omp/session-dir";
-import { openStore } from "../src/store/db";
+import { createStore, openSeeded } from "./helpers/dashboard-db";
+import { clientRender } from "./helpers/dashboard-fixtures";
+import { useDashboardServers } from "./helpers/dashboard-server";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -42,6 +42,8 @@ describe("dashboard-jobs", () => {
 	}
 
 	const iso = (ms: number): string => new Date(ms).toISOString();
+	/** A job the daemon is running right now: alive pid, updated a minute ago. */
+	const LIVE = { state: "running", updatedAt: iso(NOW - MINUTE), pid: LIVE_PID };
 
 	function writeJob(name: string, body: unknown): void {
 		mkdirSync(join(home, "jobs"), { recursive: true });
@@ -55,15 +57,6 @@ describe("dashboard-jobs", () => {
 		return { count: Number(match[2]), warn: match[1] !== undefined };
 	}
 
-	/** The page script's own renderer: what the browser redraws every 15 seconds. */
-	function clientRender(): typeof renderDashboardMain {
-		const script = SCRIPT;
-		return new Function("document", "setInterval", `${script}\nreturn renderDashboardMain;`)(
-			{ getElementById: () => ({}) },
-			() => 0,
-		) as typeof renderDashboardMain;
-	}
-
 	async function jobsOf(overrides: Partial<SnapshotDeps> = {}): Promise<JobInfo[]> {
 		const snapshot = await buildSnapshot(deps(overrides));
 		if (!snapshot.jobs.ok) throw new Error(`jobs section failed: ${snapshot.jobs.error}`);
@@ -74,13 +67,11 @@ describe("dashboard-jobs", () => {
 		test("AC-1: a running job with a live pid reads as ok with its percent", async () => {
 			writeJob("a.json", {
 				title: "oh-my-pi 코드 지도",
-				state: "running",
+				...LIVE,
 				done: 290,
 				total: 10254,
 				unit: "조각",
 				startedAt: iso(NOW - 70 * MINUTE),
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
 			});
 			const [job] = await jobsOf();
 			expect(job?.name).toBe("a");
@@ -220,12 +211,7 @@ describe("dashboard-jobs", () => {
 		describe("turn view", () => {
 			/** A bot database with no open turn: the turns section reads ok and empty. */
 			beforeEach(() => {
-				openStore({
-					timezone: "Asia/Seoul",
-					path: join(home, "jabbu.db"),
-					clock: { now: () => NOW },
-					redact: (text) => text,
-				}).close();
+				createStore(join(home, "jabbu.db"), NOW);
 			});
 
 			test("AC-3: no jobs directory draws today's turn view; a running job alone gets the jobs block, counted in the head only", async () => {
@@ -239,13 +225,11 @@ describe("dashboard-jobs", () => {
 
 				writeJob("a.json", {
 					title: "oh-my-pi 코드 지도",
-					state: "running",
+					...LIVE,
 					done: 290,
 					total: 10254,
 					unit: "조각",
 					startedAt: iso(NOW - 70 * MINUTE),
-					updatedAt: iso(NOW - MINUTE),
-					pid: LIVE_PID,
 					thread: "C0123456789:1793795646.437279",
 					detail: "tokens=3298706 retries=41 fail=0",
 					log: "/tmp/hyeon-runs/oh-my-pi.log",
@@ -409,8 +393,7 @@ describe("dashboard-jobs", () => {
 
 	function seedThreads(rows: ThreadSeed[]): void {
 		const dbPath = join(home, "jabbu.db");
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-		const db = new Database(dbPath, { strict: true });
+		const db = openSeeded(dbPath, NOW);
 		for (const origin of new Set(rows.map((row) => row.origin))) {
 			db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
 				origin,
@@ -497,30 +480,15 @@ describe("dashboard-jobs", () => {
 					dispatchedAt: NOW - HOUR,
 				},
 			]);
-			writeJob("ok-job.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				thread: "300000000000000001:100000000000000001",
-			});
+			writeJob("ok-job.json", { ...LIVE, thread: "300000000000000001:100000000000000001" });
 			writeJob("old-thread-job.json", {
 				state: "running",
 				updatedAt: iso(NOW - 11 * MINUTE), // stale, still running
 				pid: LIVE_PID,
 				thread: "300000000000000002:100000000000000002",
 			});
-			writeJob("failed-turn-job.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				thread: "300000000000000003:100000000000000003",
-			});
-			writeJob("stalled-turn-job.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				thread: "300000000000000004:100000000000000004",
-			});
+			writeJob("failed-turn-job.json", { ...LIVE, thread: "300000000000000003:100000000000000003" });
+			writeJob("stalled-turn-job.json", { ...LIVE, thread: "300000000000000004:100000000000000004" });
 			writeJob("dead-job.json", {
 				state: "running",
 				updatedAt: iso(NOW - MINUTE),
@@ -612,12 +580,7 @@ describe("dashboard-jobs", () => {
 				pid: LIVE_PID,
 				thread: "300000000000000002:100000000000000002",
 			});
-			writeJob("newer-job.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				thread: "300000000000000002:100000000000000002",
-			});
+			writeJob("newer-job.json", { ...LIVE, thread: "300000000000000002:100000000000000002" });
 
 			const snapshot = await buildSnapshot(deps());
 			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
@@ -693,54 +656,14 @@ describe("dashboard-jobs", () => {
 			const dirAsProgress = join(workDir, "subdir");
 			mkdirSync(dirAsProgress);
 
-			writeJob("ok-progress.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: allowedProgress,
-			});
-			writeJob("large-progress.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: largeProgress,
-			});
-			writeJob("outside.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: outsideFile,
-			});
-			writeJob("in-secrets.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: secretFile,
-			});
-			writeJob("in-alt-secrets.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: altSecretFile,
-			});
-			writeJob("sym-secret.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: symToSecret,
-			});
-			writeJob("sym-outside.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: symToOutside,
-			});
-			writeJob("dir-progress.json", {
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				progress: dirAsProgress,
-			});
+			writeJob("ok-progress.json", { ...LIVE, progress: allowedProgress });
+			writeJob("large-progress.json", { ...LIVE, progress: largeProgress });
+			writeJob("outside.json", { ...LIVE, progress: outsideFile });
+			writeJob("in-secrets.json", { ...LIVE, progress: secretFile });
+			writeJob("in-alt-secrets.json", { ...LIVE, progress: altSecretFile });
+			writeJob("sym-secret.json", { ...LIVE, progress: symToSecret });
+			writeJob("sym-outside.json", { ...LIVE, progress: symToOutside });
+			writeJob("dir-progress.json", { ...LIVE, progress: dirAsProgress });
 
 			const snapshot = await buildSnapshot(deps({ userHome: userRoot }));
 			const byName = new Map((snapshot.jobs.ok ? snapshot.jobs.items : []).map((j) => [j.name, j]));
@@ -775,8 +698,7 @@ describe("dashboard-jobs", () => {
 	});
 
 	describe("job trace API and detail tabs (AC-4)", () => {
-		let stop: (() => void) | undefined;
-		afterEach(() => stop?.());
+		const serve = useDashboardServers();
 
 		test("AC-4: api/job/trace returns 200 ok, 400 invalid name, 404 unknown_job/no_session/trace_disabled, live:false for dead/done, shares readCwdTrace", async () => {
 			const userRoot = tempDir("jabbu-job-trace-user-");
@@ -835,13 +757,7 @@ describe("dashboard-jobs", () => {
 				),
 			).toEqual({ ok: false, error: "no_session" });
 
-			writeJob("live-job.json", {
-				title: "실행 중 작업",
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-				cwd: workDir,
-			});
+			writeJob("live-job.json", { title: "실행 중 작업", ...LIVE, cwd: workDir });
 			writeJob("dead-job.json", {
 				title: "죽은 작업",
 				state: "running",
@@ -856,17 +772,10 @@ describe("dashboard-jobs", () => {
 				pid: 9999,
 				cwd: workDir,
 			});
-			writeJob("no-cwd.json", {
-				title: "cwd 없음",
-				state: "running",
-				updatedAt: iso(NOW - MINUTE),
-				pid: LIVE_PID,
-			});
+			writeJob("no-cwd.json", { title: "cwd 없음", ...LIVE });
 
 			const snapshot = await buildSnapshot(deps({ userHome: userRoot }));
-			const server = startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
+			const { base } = serve({
 				snapshot: async () => snapshot,
 				jobTrace: (name) =>
 					readJobTraceByName(home, name, {
@@ -877,8 +786,6 @@ describe("dashboard-jobs", () => {
 						timezone: "Asia/Seoul",
 					}),
 			});
-			stop = () => server.stop(true);
-			const base = `http://127.0.0.1:${server.port}`;
 
 			const okRes = await fetch(`${base}/api/job/trace?name=live-job`);
 			expect(okRes.status).toBe(200);
@@ -917,14 +824,7 @@ describe("dashboard-jobs", () => {
 			expect(SCRIPT).toContain("trace.reload()");
 
 			// Without jobTrace option -> 404 trace_disabled
-			stop();
-			const offServer = startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
-				snapshot: async () => snapshot,
-			});
-			stop = () => offServer.stop(true);
-			const offRes = await fetch(`http://127.0.0.1:${offServer.port}/api/job/trace?name=live-job`);
+			const offRes = await fetch(`${serve({ snapshot: async () => snapshot }).base}/api/job/trace?name=live-job`);
 			expect([offRes.status, await offRes.json()]).toEqual([404, { error: "trace_disabled" }]);
 		});
 	});

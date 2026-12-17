@@ -284,9 +284,7 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 	])(
 		"AC-4: autoLand %s: one 머지 card with the ⚠️ line, no 🚚 card; the other task goes on; a repeat sweep adds nothing",
 		async (_name, failure) => {
-			const { r, calls } = autoRig({
-				landed: async (row) => (row.taskId === r.row.taskId ? failure() : HANDOFF),
-			});
+			const { r, calls } = autoRig({ landed: async (row) => (row.taskId === r.row.taskId ? failure() : HANDOFF) });
 			const other = r.ledger.register({ ...r.row, host: null, acceptance: r.row.acceptance, threadRef: `${CH}:${T2}` });
 			await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
 			expect(calls.autoLand).toBe(2);
@@ -573,14 +571,10 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 			PR_OPEN,
 			REWORK,
 		];
-		for (const outcome of outcomes) {
-			expect(taskLandNote(outcome).trim().length).toBeGreaterThan(0);
-		}
+		for (const outcome of outcomes) expect(taskLandNote(outcome).trim().length).toBeGreaterThan(0);
 		expect(taskLandNote(PR_OPEN)).toContain(URL);
 		expect(taskLandNote(REWORK)).toContain("CI 실패: test");
-		for (const outcome of [PR_OPEN, REWORK]) {
-			expect(taskLandNote(outcome)).not.toMatch(/ff merge|ff 머지|push origin/);
-		}
+		for (const outcome of [PR_OPEN, REWORK]) expect(taskLandNote(outcome)).not.toMatch(/ff merge|ff 머지|push origin/);
 	});
 
 	test("AC-18 pr 모드 도달 카드는 ff 머지·push 문구 없이 PR 문구를 쓰고, ff 모드 카드는 그대로다", async () => {
@@ -625,56 +619,42 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 		expect(posts(r)).toHaveLength(0);
 	});
 
-	test("AC-18 게이트 ended rework: 새 카드 없이 gating 카드의 버튼만 빠지고 줄이 반송 문구로 바뀐다", async () => {
+	test.each<[string, { gate: null; blockers: string[]; landed?: TaskLandOutcome }, string, string]>([
+		[
+			"AC-18 게이트 ended rework: 새 카드 없이 gating 카드의 버튼만 빠지고 줄이 반송 문구로 바뀐다",
+			{ gate: null, blockers: [], landed: REWORK },
+			taskLandNote(REWORK),
+			"자동 머지 완료",
+		],
+		[
+			"AC-18 게이트 ended stopped: 새 카드 없이 gating 카드의 버튼만 빠지고 줄이 중단 문구로 바뀐다",
+			{ gate: null, blockers: [GATE_STALE_REASON] },
+			GATE_STALE_REASON,
+			GATE_RUNNING_LINE,
+		],
+	])("%s", async (_name, ended, expectedLine, absentLine) => {
 		const r = rig(
 			{
 				autoLandPolicy: () => BAND_POLICY,
 				repoMatches: async () => true,
 				autoLand: async (_row, gate) => {
 					const card = await gate?.gating();
-					await gate?.ended({ gate: null, blockers: [], landed: REWORK }, card);
+					await gate?.ended(ended, card);
 					return { state: "gating" };
 				},
 			},
 			{ risk: "L3" },
 		);
 		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
-		// The running card is the only post; its button is gone and the running line is the rework line.
+		// The running card is the only post; its button is gone and the line is the ended line.
 		expect(posts(r)).toHaveLength(1);
 		expect(hasButton(posts(r)[0])).toBe(true);
 		const edits = r.transport.calls.filter((c) => c.method === "editMessage");
 		expect(edits).toHaveLength(1);
 		const edit = edits[0] as Extract<FakeDiscordCall, { method: "editMessage" }>;
 		expect(edit.components).toEqual([]);
-		expect(JSON.stringify(edit.embeds)).toContain(taskLandNote(REWORK));
-		expect(JSON.stringify(edit.embeds)).not.toContain("자동 머지 완료");
-		await r.sweeper.sweep();
-		expect(posts(r)).toHaveLength(1);
-	});
-
-	test("AC-18 게이트 ended stopped: 새 카드 없이 gating 카드의 버튼만 빠지고 줄이 중단 문구로 바뀐다", async () => {
-		const r = rig(
-			{
-				autoLandPolicy: () => BAND_POLICY,
-				repoMatches: async () => true,
-				autoLand: async (_row, gate) => {
-					const card = await gate?.gating();
-					await gate?.ended({ gate: null, blockers: [GATE_STALE_REASON] }, card);
-					return { state: "gating" };
-				},
-			},
-			{ risk: "L3" },
-		);
-		await r.sweep({ judgement: reachedJudgement({ checks: PASSED }) });
-		// The running card is the only post; its button is gone and the running line is the stop reason.
-		expect(posts(r)).toHaveLength(1);
-		expect(hasButton(posts(r)[0])).toBe(true);
-		const edits = r.transport.calls.filter((c) => c.method === "editMessage");
-		expect(edits).toHaveLength(1);
-		const edit = edits[0] as Extract<FakeDiscordCall, { method: "editMessage" }>;
-		expect(edit.components).toEqual([]);
-		expect(JSON.stringify(edit.embeds)).toContain(GATE_STALE_REASON);
-		expect(JSON.stringify(edit.embeds)).not.toContain(GATE_RUNNING_LINE);
+		expect(JSON.stringify(edit.embeds)).toContain(expectedLine);
+		expect(JSON.stringify(edit.embeds)).not.toContain(absentLine);
 		await r.sweeper.sweep();
 		expect(posts(r)).toHaveLength(1);
 	});
@@ -840,85 +820,113 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 	}
 
 	const everything = (r: Rig): string => JSON.stringify(posts(r));
+	const REPO_OUTSIDE = "저장소가 taskAutoLand.repos 밖";
+	const REMOTE_HOST = "원격 호스트";
 
-	test("원격 pr: repos 안의 localRepo면 스위퍼 카드에 '저장소가 taskAutoLand.repos 밖'도 '원격 호스트'도 없고 autoLand가 불린다", async () => {
+	type Case = [
+		string,
+		"pr" | "ff",
+		"local" | "other" | "remotePath",
+		{ risk?: TaskRow["risk"]; band?: boolean; mapping?: "remotes" | "repos" | "reposOnly" | "none" },
+		number,
+		string[],
+		string[],
+		number?,
+	];
+	test.each<Case>([
+		[
+			"원격 pr: repos 안의 localRepo면 스위퍼 카드에 '저장소가 taskAutoLand.repos 밖'도 '원격 호스트'도 없고 autoLand가 불린다",
+			"pr",
+			"local",
+			{},
+			1,
+			[],
+			[REPO_OUTSIDE, REMOTE_HOST],
+		],
+		[
+			"원격 pr: repos 밖의 localRepo면 스위퍼 카드가 '저장소가 taskAutoLand.repos 밖'으로 막고 autoLand는 0회",
+			"pr",
+			"other",
+			{},
+			0,
+			[REPO_OUTSIDE],
+			[REMOTE_HOST],
+		],
+		[
+			"원격 pr: 비교 대상은 원격 경로(/r/repo)가 아니라 localRepo다 — 원격 경로가 repos에 있어도 localRepo가 밖이면 막힌다",
+			"pr",
+			"remotePath",
+			{},
+			0,
+			[REPO_OUTSIDE],
+			[],
+		],
+		[
+			"원격 ff: repos 안의 localRepo면 '원격 호스트' 사유 없이 autoLand가 불린다(AC-2)",
+			"ff",
+			"local",
+			{},
+			1,
+			[],
+			[REMOTE_HOST, REPO_OUTSIDE],
+		],
+		[
+			"원격 ff: dispatchHosts.repos만 있는 매핑(remotes 없음)도 '원격 호스트' 없이 autoLand가 불린다(AC-1)",
+			"ff",
+			"local",
+			{ mapping: "repos" },
+			1,
+			[],
+			[REMOTE_HOST],
+		],
+		[
+			"원격 ff: localRepo가 repos 밖이면 '저장소가 taskAutoLand.repos 밖'으로 막고 autoLand는 0회",
+			"ff",
+			"other",
+			{},
+			0,
+			[REPO_OUTSIDE],
+			[REMOTE_HOST],
+		],
+		[
+			"원격 pr 밴드(L3): 확신도 밴드 위험이면 repos 안·pr 모드여도 스위퍼 카드는 '원격 호스트' 사유로 막고 autoLand는 0회",
+			"pr",
+			"local",
+			{ risk: "L3", band: true },
+			0,
+			["원격 호스트(wsl) TASK"],
+			[REPO_OUTSIDE],
+			1,
+		],
+		[
+			"원격 ff: lanes.land 없이 dispatchHosts.repos만 매핑돼도 autoLand가 불린다(AC-2)",
+			"ff",
+			"local",
+			{ mapping: "reposOnly" },
+			1,
+			[],
+			[REMOTE_HOST],
+		],
+		[
+			"원격 미매핑 거부: remotes·repos 모두 없는 원격 TASK는 '원격 호스트' 사유로 거부하고 autoLand는 0회",
+			"pr",
+			"local",
+			{ mapping: "none" },
+			0,
+			["원격 호스트(wsl) TASK"],
+			[],
+		],
+	])("%s", async (...args: Case) => {
+		const [_name, mode, repos, extra, autoLand, contains, absent, postCount] = args;
 		const local = repoDir();
-		const { r, landed } = remoteRig("pr", local, [local]);
+		const list = repos === "local" ? [local] : repos === "other" ? [repoDir()] : ["/r/repo"];
+		const risk = extra.risk === undefined ? {} : { risk: extra.risk };
+		const { r, landed } = remoteRig(mode, local, list, risk, extra.band ?? false, extra.mapping);
 		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(1);
-		expect(everything(r)).not.toContain("저장소가 taskAutoLand.repos 밖");
-		expect(everything(r)).not.toContain("원격 호스트");
-	});
-
-	test("원격 pr: repos 밖의 localRepo면 스위퍼 카드가 '저장소가 taskAutoLand.repos 밖'으로 막고 autoLand는 0회", async () => {
-		const local = repoDir();
-		const other = repoDir();
-		const { r, landed } = remoteRig("pr", local, [other]);
-		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(0);
-		expect(everything(r)).toContain("저장소가 taskAutoLand.repos 밖");
-		expect(everything(r)).not.toContain("원격 호스트");
-	});
-
-	test("원격 pr: 비교 대상은 원격 경로(/r/repo)가 아니라 localRepo다 — 원격 경로가 repos에 있어도 localRepo가 밖이면 막힌다", async () => {
-		const local = repoDir();
-		const { r, landed } = remoteRig("pr", local, ["/r/repo"]);
-		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(0);
-		expect(everything(r)).toContain("저장소가 taskAutoLand.repos 밖");
-	});
-
-	test("원격 ff: repos 안의 localRepo면 '원격 호스트' 사유 없이 autoLand가 불린다(AC-2)", async () => {
-		const local = repoDir();
-		const { r, landed } = remoteRig("ff", local, [local]);
-		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(1);
-		expect(everything(r)).not.toContain("원격 호스트");
-		expect(everything(r)).not.toContain("저장소가 taskAutoLand.repos 밖");
-	});
-
-	test("원격 ff: dispatchHosts.repos만 있는 매핑(remotes 없음)도 '원격 호스트' 없이 autoLand가 불린다(AC-1)", async () => {
-		const local = repoDir();
-		const { r, landed } = remoteRig("ff", local, [local], {}, false, "repos");
-		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(1);
-		expect(everything(r)).not.toContain("원격 호스트");
-	});
-
-	test("원격 ff: localRepo가 repos 밖이면 '저장소가 taskAutoLand.repos 밖'으로 막고 autoLand는 0회", async () => {
-		const local = repoDir();
-		const other = repoDir();
-		const { r, landed } = remoteRig("ff", local, [other]);
-		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(0);
-		expect(everything(r)).toContain("저장소가 taskAutoLand.repos 밖");
-		expect(everything(r)).not.toContain("원격 호스트");
-	});
-
-	test("원격 pr 밴드(L3): 확신도 밴드 위험이면 repos 안·pr 모드여도 스위퍼 카드는 '원격 호스트' 사유로 막고 autoLand는 0회", async () => {
-		const local = repoDir();
-		const { r, landed } = remoteRig("pr", local, [local], { risk: "L3" }, true);
-		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(0);
-		expect(everything(r)).toContain("원격 호스트(wsl) TASK");
-		expect(everything(r)).not.toContain("저장소가 taskAutoLand.repos 밖");
-		expect(posts(r)).toHaveLength(1);
-	});
-
-	test("원격 ff: lanes.land 없이 dispatchHosts.repos만 매핑돼도 autoLand가 불린다(AC-2)", async () => {
-		const local = repoDir();
-		const { r, landed } = remoteRig("ff", local, [local], {}, false, "reposOnly");
-		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(1);
-		expect(everything(r)).not.toContain("원격 호스트");
-	});
-
-	test("원격 미매핑 거부: remotes·repos 모두 없는 원격 TASK는 '원격 호스트' 사유로 거부하고 autoLand는 0회", async () => {
-		const local = repoDir();
-		const { r, landed } = remoteRig("pr", local, [local], {}, false, "none");
-		await r.sweeper.sweep();
-		expect(landed.autoLand).toBe(0);
-		expect(everything(r)).toContain("원격 호스트(wsl) TASK");
+		expect(landed.autoLand).toBe(autoLand);
+		for (const text of contains) expect(everything(r)).toContain(text);
+		for (const text of absent) expect(everything(r)).not.toContain(text);
+		if (typeof postCount === "number") expect(posts(r)).toHaveLength(postCount);
 	});
 });
 
@@ -1007,11 +1015,7 @@ describe("task-pr-land-recovery", () => {
 		chmodSync(gitleaks, 0o755);
 		const fake = new FakeGh({ slug: SLUG, bare });
 		const sessions = new FakeSessionStore();
-		const config = {
-			...home.config,
-			recordsRepo,
-			lanes: { land: { [repo]: { mode: "pr" as const } } },
-		};
+		const config = { ...home.config, recordsRepo, lanes: { land: { [repo]: { mode: "pr" as const } } } };
 		const transport = new WaitingDiscordTransport();
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });

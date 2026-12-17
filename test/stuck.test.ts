@@ -8,6 +8,7 @@ import {
 	type StuckHit,
 	stuckCancelReason,
 	stuckSteerText,
+	TRANSIENT,
 	toolFingerprint,
 } from "../src/core/stuck";
 import type { OmpEvent } from "../src/omp/driver";
@@ -313,5 +314,23 @@ describe("stuck: fingerprint", () => {
 		expect(fingerprint(`head\n${mark} 3 times. again]`)).toBe(fingerprint("head"));
 		expect(fingerprint(`head\n${mark} 3 times. again]\nmore]`)).not.toBe(fingerprint("head"));
 		expect(fingerprint(`head ${mark} 3 times. again]`)).not.toBe(fingerprint("head"));
+	});
+});
+
+describe("stuck: transient HTTP 5xx context", () => {
+	test("TRANSIENT matches HTTP-context 5xx but not bare numbers", () => {
+		for (const text of ["HTTP 500 Internal Server Error", "HTTP 529 Overloaded", "gateway timeout 504"])
+			expect(TRANSIENT.test(text)).toBe(true);
+		for (const text of ["processed 500 items", "line 500", "500ms elapsed"]) expect(TRANSIENT.test(text)).toBe(false);
+	});
+
+	test("an error result with HTTP 500 doubles thresholds: steer at 6, cancel at 12", () => {
+		const hits = run(createStuckDetector(), 12, () =>
+			call("fetch", { url: "u" }, "HTTP 500 Internal Server Error", { isError: true }),
+		);
+		expect(hits.map((h) => [h.i, h.action])).toEqual([
+			[6, "steer"],
+			[12, "cancel"],
+		]);
 	});
 });

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PAGE_CSS } from "../src/dashboard/assets";
 import { updateCostLedger } from "../src/dashboard/cost-ledger";
@@ -26,6 +25,8 @@ import { STYLE } from "../src/dashboard/style";
 import { readTranscript } from "../src/dashboard/trace-transcript";
 import { renderTrace, type TraceViewState } from "../src/dashboard/trace-view";
 import { SCRIPT_GZIP_BUDGET, STYLE_GZIP_BUDGET } from "./helpers/dashboard-budget";
+import { clientRender, offSnapshot, runningDaemon, shipped } from "./helpers/dashboard-fixtures";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
 
@@ -43,34 +44,18 @@ describe("dashboard size budget", () => {
 describe("dashboard-ux-benchmark", () => {
 	const NOW = Date.parse("2026-11-26T12:00:00+09:00");
 	const DAY = 86_400_000;
-	const off = { ok: false as const, error: "off" };
 
-	const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot => ({
-		generatedAt: "2026-11-26T12:00:00+09:00",
-		timezone: "Asia/Seoul",
-		daemon: {
-			ok: true,
-			running: true,
-			ompVersion: "1",
-			origins: 1,
-			busy: 0,
-			ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-			inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-			monitors: { count: 0, next: null },
-			openGates: [],
-			hostSessions: { count: 1, ceiling: 4 },
-		},
-		turns: off,
-		tasks: { ok: true, items: [] },
-		lanes: off,
-		approvals: off,
-		monitors: off,
-		alerts: off,
-		gates: { ok: true, items: [{ name: "daemon", state: "closed", detail: "ok" }] },
-		backup: { ok: true, local: { at: "2026-11-26T11:30:00+09:00", ageMs: 1_800_000 }, offsite: null },
-		jobs: off,
-		...extra,
-	});
+	const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot =>
+		offSnapshot(
+			{
+				generatedAt: "2026-11-26T12:00:00+09:00",
+				daemon: runningDaemon({ hostSessions: { count: 1, ceiling: 4 } }),
+				gates: { ok: true, items: [{ name: "daemon", state: "closed", detail: "ok" }] },
+				backup: { ok: true, local: { at: "2026-11-26T11:30:00+09:00", ageMs: 1_800_000 }, offsite: null },
+				...extra,
+			},
+			{ ok: false, error: "off" },
+		);
 
 	const flowChain = (ref: string, here: string | null, taskId: string): FlowChainInfo => ({
 		threadRef: ref,
@@ -100,11 +85,11 @@ describe("dashboard-ux-benchmark", () => {
 		],
 	});
 
+	const makeTempDir = useTempDirs();
 	let tempDir: string;
 	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "jabbu-ux-bench-"));
+		tempDir = makeTempDir("jabbu-ux-bench-");
 	});
-	afterEach(() => rmSync(tempDir, { recursive: true, force: true }));
 
 	describe("P0 & P1 dashboard UX improvements", () => {
 		test("P0: topbar uses status-pop, mobile nav uses .nav-sheet, and the next line stays for a single item", () => {
@@ -241,14 +226,7 @@ describe("dashboard-ux-benchmark", () => {
 			for (const removed of ["unmarkSeen", "restoreMarkSeen", "triageRow", "uxPeekLink", "uxHandleKeydown"]) {
 				expect(SCRIPT).not.toContain(removed);
 			}
-			const env = new Function(
-				"document",
-				"setInterval",
-				`${SCRIPT}
-return { restoreUxOpenState };`,
-			)({ getElementById: () => ({}) }, () => 0) as {
-				restoreUxOpenState: (doc: unknown, saved: unknown) => void;
-			};
+			const env = shipped<{ restoreUxOpenState: (doc: unknown, saved: unknown) => void }>("restoreUxOpenState");
 			const attrs: Record<string, string> = {};
 			const gridAttrs: Record<string, string> = {};
 			const classes = new Set<string>();
@@ -475,11 +453,7 @@ return { restoreUxOpenState };`,
 			expect(warn).toContain("has-issue is-compact-ok");
 			expect(warn).toContain('class="sys-card is-wide is-warn" data-card="gates"');
 
-			const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
-			expect(client(warnSnap, NOW, { view: "system" })).toBe(warn);
+			expect(clientRender()(warnSnap, NOW, { view: "system" })).toBe(warn);
 		});
 
 		test("Remorswarm UX QA regressions: contrast, labels, detail focus fallback, coarse targets, and reflow", () => {
@@ -499,31 +473,10 @@ return { restoreUxOpenState };`,
 });
 
 describe("dashboard-motion", () => {
-	const off = { ok: false as const, error: "not in this test" };
-	const EMPTY: DashboardSnapshot = {
+	const EMPTY = offSnapshot({
 		generatedAt: "2026-11-16T10:00:00+09:00",
-		timezone: "Asia/Seoul",
-		daemon: {
-			ok: true,
-			running: true,
-			ompVersion: "1",
-			origins: 1,
-			busy: 0,
-			ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-			inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-			monitors: { count: 0, next: null },
-			openGates: [{ name: "g", since: "2026-11-16T09:00:00+09:00" } as never],
-		},
-		turns: off,
-		tasks: { ok: true, items: [] },
-		lanes: off,
-		approvals: off,
-		monitors: off,
-		alerts: off,
-		gates: off,
-		backup: off,
-		jobs: off,
-	};
+		daemon: runningDaemon({ openGates: [{ name: "g", since: "2026-11-16T09:00:00+09:00" } as never] }),
+	});
 
 	describe("header number roll", () => {
 		test("AC-2: the first draw changes nothing, later draws name the changed keys with their step", () => {

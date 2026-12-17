@@ -268,16 +268,14 @@ describe("offsite", () => {
 		return fake;
 	}
 
+	const offsite = (fake: Pick<Fake, "run">, over: Partial<Parameters<typeof runOffsite>[0]> = {}) =>
+		runOffsite({ homeDir: home, target: { ssh: "box", remoteDir: remote }, run: fake.run, env: {}, ...over });
+
 	describe("runOffsite", () => {
 		test("sends the newest snapshot and bundle, renames only after the remote sha matches, stamps last", async () => {
 			seedLocal();
 			const fake = fakeRemote();
-			const result = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			});
+			const result = await offsite(fake);
 
 			expect(result.files.map((f) => [f.name, f.status])).toEqual([
 				[DB, "uploaded"],
@@ -308,12 +306,7 @@ describe("offsite", () => {
 			const newer = "jabbu-20261031-043000.db";
 			writeFileSync(join(home, "backups", newer), "newer-db");
 			const fake = fakeRemote();
-			const result = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			});
+			const result = await offsite(fake);
 			expect(result.files.map((f) => f.name)).toEqual([newer]);
 			expect(readdirSync(remote).sort()).toEqual([newer]);
 			const stamp = readStamp(join(home, "backups"), OFFSITE_STAMP_FILE);
@@ -329,12 +322,7 @@ describe("offsite", () => {
 			writeFileSync(join(home, "backups", newerDb), "newer-db");
 			writeFileSync(join(home, "backups", newerBundle), "newer-bundle");
 			const fake = fakeRemote();
-			const result = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			});
+			const result = await offsite(fake);
 			expect(result.files.map((f) => f.name)).toEqual([newerDb, newerBundle]);
 			expect(readdirSync(remote).sort()).toEqual([newerBundle, newerDb].sort());
 			const stamp = readStamp(join(home, "backups"), OFFSITE_STAMP_FILE);
@@ -348,12 +336,7 @@ describe("offsite", () => {
 			const newer = "jabbu-20261031-043000.db";
 			writeFileSync(join(home, "backups", newer), "newer-db");
 			const fake = fakeRemote();
-			const result = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			});
+			const result = await offsite(fake);
 			expect(result.files.map((f) => f.name)).toEqual([newer]);
 			expect(readdirSync(remote).sort()).toEqual([newer]);
 		});
@@ -362,12 +345,7 @@ describe("offsite", () => {
 			seedLocal();
 			const fake = fakeRemote();
 			fake.corrupt = true;
-			const error = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			}).catch((e: unknown) => e);
+			const error = await offsite(fake).catch((e: unknown) => e);
 			expect(error).toBeInstanceOf(OffsiteError);
 			expect((error as OffsiteError).code).toBe("sha_mismatch");
 			expect(readdirSync(remote)).toEqual([]);
@@ -382,12 +360,7 @@ describe("offsite", () => {
 			writeFileSync(join(remote, BUNDLE), "bundle-bytes");
 			writeFileSync(join(home, "backups", DB), "drifted-db-bytes");
 			const fake = fakeRemote();
-			const error = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			}).catch((e: unknown) => e);
+			const error = await offsite(fake).catch((e: unknown) => e);
 			expect(error).toBeInstanceOf(OffsiteError);
 			expect((error as OffsiteError).code).toBe("local_drift");
 			expect(existsSync(join(home, "backups", OFFSITE_STAMP_FILE))).toBe(false);
@@ -398,12 +371,7 @@ describe("offsite", () => {
 			seedLocal();
 			writeFileSync(join(home, "backups", DB), "drifted-db-bytes");
 			const fake = fakeRemote();
-			const error = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			}).catch((e: unknown) => e);
+			const error = await offsite(fake).catch((e: unknown) => e);
 			expect(error).toBeInstanceOf(OffsiteError);
 			expect((error as OffsiteError).code).toBe("local_drift");
 			expect(fake.calls.some((cmd) => cmd[0] === "scp")).toBe(false);
@@ -414,12 +382,7 @@ describe("offsite", () => {
 			seedLocal();
 			const fake = fakeRemote();
 			fake.failMv = true;
-			const error = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			}).catch((e: unknown) => e);
+			const error = await offsite(fake).catch((e: unknown) => e);
 			expect(error).toBeInstanceOf(OffsiteError);
 			expect((error as OffsiteError).code).toBe("ssh_failed");
 			expect(readdirSync(remote)).toEqual([]);
@@ -429,16 +392,11 @@ describe("offsite", () => {
 		test("a failed copy leaves the previous stamp untouched", async () => {
 			seedLocal();
 			const fake = fakeRemote();
-			await runOffsite({ homeDir: home, target: { ssh: "box", remoteDir: remote }, run: fake.run, env: {} });
+			await offsite(fake);
 			const before = readFileSync(join(home, "backups", OFFSITE_STAMP_FILE), "utf8");
 			writeFileSync(join(home, "backups", "jabbu-20261031-043000.db"), "newer");
 			fake.failCopy = true;
-			const error = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			}).catch((e: unknown) => e);
+			const error = await offsite(fake).catch((e: unknown) => e);
 			expect((error as OffsiteError).code).toBe("copy_failed");
 			expect(readFileSync(join(home, "backups", OFFSITE_STAMP_FILE), "utf8")).toBe(before);
 		});
@@ -446,14 +404,9 @@ describe("offsite", () => {
 		test("a rerun with the same bytes already there uploads nothing", async () => {
 			seedLocal();
 			const fake = fakeRemote();
-			await runOffsite({ homeDir: home, target: { ssh: "box", remoteDir: remote }, run: fake.run, env: {} });
+			await offsite(fake);
 			fake.calls.length = 0;
-			const again = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			});
+			const again = await offsite(fake);
 			expect(again.files.map((f) => f.status)).toEqual(["present", "present"]);
 			expect(fake.calls.some((cmd) => cmd[0] === "scp")).toBe(false);
 		});
@@ -461,23 +414,11 @@ describe("offsite", () => {
 		test("a no-op rerun keeps the offsite stamp at the content's age, not the run date (r31 F5)", async () => {
 			seedLocal();
 			const fake = fakeRemote();
-			await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-				now: new Date("2026-11-05T00:00:00.000Z"),
-			});
+			await offsite(fake, { now: new Date("2026-11-05T00:00:00.000Z") });
 			// The local stamp dates the content 2026-10-30: the offsite stamp carries that date, not the run date.
 			expect(readStamp(join(home, "backups"), OFFSITE_STAMP_FILE)?.ts.toISOString()).toBe("2026-10-30T04:30:00.000Z");
 			fake.calls.length = 0;
-			const again = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-				now: new Date("2026-11-06T00:00:00.000Z"),
-			});
+			const again = await offsite(fake, { now: new Date("2026-11-06T00:00:00.000Z") });
 			expect(again.files.map((f) => f.status)).toEqual(["present", "present"]);
 			expect(fake.calls.some((cmd) => cmd[0] === "scp")).toBe(false);
 			expect(readStamp(join(home, "backups"), OFFSITE_STAMP_FILE)?.ts.toISOString()).toBe("2026-10-30T04:30:00.000Z");
@@ -487,25 +428,14 @@ describe("offsite", () => {
 			seedLocal({ stamp: false });
 			const fake = fakeRemote();
 			const mtime = statSync(join(home, "backups", DB)).mtime;
-			await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-				now: new Date("2026-11-06T00:00:00.000Z"),
-			});
+			await offsite(fake, { now: new Date("2026-11-06T00:00:00.000Z") });
 			expect(readStamp(join(home, "backups"), OFFSITE_STAMP_FILE)?.ts.getTime()).toBe(mtime.getTime());
 		});
 
 		test("without a backup stamp the local sha is computed from the file", async () => {
 			seedLocal({ stamp: false });
 			const fake = fakeRemote();
-			const result = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			});
+			const result = await offsite(fake);
 			expect(result.files[0]?.sha256).toBe(sha("db-bytes"));
 		});
 
@@ -523,12 +453,7 @@ describe("offsite", () => {
 			];
 			for (const name of [...daily, ...bundles, ...keepers]) writeFileSync(join(remote, name), name);
 			const fake = fakeRemote();
-			const result = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote, keep: 2 },
-				run: fake.run,
-				env: {},
-			});
+			const result = await offsite(fake, { target: { ssh: "box", remoteDir: remote, keep: 2 } });
 			// keep=2 per kind: the new snapshot + the newest old one; the new bundle + the newest old one
 			expect(result.removed.sort()).toEqual(
 				["jabbu-20261001-043000.db", "jabbu-20261002-043000.db", "jabbu-bundle-20261001-043000.tar.gz"].sort(),
@@ -557,12 +482,7 @@ describe("offsite", () => {
 			}
 			writeFileSync(join(remote, "jabbu-pre-upgrade-20261001.db"), "manual");
 			const fake = fakeRemote();
-			const result = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote, keep: 3 },
-				run: fake.run,
-				env: {},
-			});
+			const result = await offsite(fake, { target: { ssh: "box", remoteDir: remote, keep: 3 } });
 			// keep=3 days: the uploaded day (all of it) + 10-29 (its latest) + 10-28; 10-27 is past the window.
 			expect(result.removed).toEqual([
 				"jabbu-20261029-010000.db",
@@ -585,12 +505,7 @@ describe("offsite", () => {
 			seedLocal();
 			const fake = fakeRemote();
 			fake.failLs = true;
-			const result = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			});
+			const result = await offsite(fake);
 			expect(result.files.map((f) => f.name)).toEqual([DB, BUNDLE]);
 			expect(result.removed).toEqual([]);
 			expect(result.retentionWarning).toContain("retention list failed");
@@ -608,12 +523,7 @@ describe("offsite", () => {
 				writeFileSync(join(remote, name), name);
 			const fake = fakeRemote();
 			fake.failRm = true;
-			const result = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote, keep: 2 },
-				run: fake.run,
-				env: {},
-			});
+			const result = await offsite(fake, { target: { ssh: "box", remoteDir: remote, keep: 2 } });
 			expect(result.removed).toEqual([]);
 			expect(result.retentionWarning).toContain("retention remove failed");
 			expect(readdirSync(remote)).toContain("jabbu-20261001-043000.db");
@@ -622,19 +532,14 @@ describe("offsite", () => {
 
 		test("no local snapshot is an error, and a hostile ssh/remoteDir never reaches a process", async () => {
 			const fake = fakeRemote();
-			const none = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: remote },
-				run: fake.run,
-				env: {},
-			}).catch((e: unknown) => e);
+			const none = await offsite(fake).catch((e: unknown) => e);
 			expect((none as OffsiteError).code).toBe("no_local_backup");
 			seedLocal();
 			for (const target of [
 				{ ssh: "-oProxyCommand=evil", remoteDir: remote },
 				{ ssh: "box", remoteDir: "/srv/x; rm -rf ~" },
 			]) {
-				const error = await runOffsite({ homeDir: home, target, run: fake.run, env: {} }).catch((e: unknown) => e);
+				const error = await offsite(fake, { target: target }).catch((e: unknown) => e);
 				expect((error as OffsiteError).code).toBe("not_configured");
 			}
 			expect(fake.calls).toEqual([]);
@@ -651,21 +556,16 @@ describe("offsite", () => {
 			});
 			expect(existsSync(join(remote, "a..b", DB))).toBe(true);
 			expect(fake.calls.flat().some((arg) => arg.includes("//"))).toBe(false);
-			const error = await runOffsite({
-				homeDir: home,
-				target: { ssh: "box", remoteDir: `${remote}/../x` },
-				run: fake.run,
-				env: {},
-			}).catch((e: unknown) => e);
+			const error = await offsite(fake, { target: { ssh: "box", remoteDir: `${remote}/../x` } }).catch(
+				(e: unknown) => e,
+			);
 			expect((error as OffsiteError).code).toBe("not_configured");
 		});
 
 		test("an ssh that cannot connect fails before anything is copied", async () => {
 			seedLocal();
 			const run: ProcessRunner = async () => ({ code: 255, stdout: "Permission denied (publickey)", timedOut: false });
-			const error = await runOffsite({ homeDir: home, target: { ssh: "box", remoteDir: remote }, run, env: {} }).catch(
-				(e: unknown) => e,
-			);
+			const error = await offsite({ run }).catch((e: unknown) => e);
 			expect((error as OffsiteError).code).toBe("ssh_failed");
 			expect(existsSync(join(home, "backups", OFFSITE_STAMP_FILE))).toBe(false);
 		});
@@ -674,9 +574,7 @@ describe("offsite", () => {
 			seedLocal();
 			const stderr = "ssh: connect to host x port 22: Connection refused";
 			const run: ProcessRunner = async () => ({ code: 255, stdout: "", stderr: `${stderr}\n`, timedOut: false });
-			const error = await runOffsite({ homeDir: home, target: { ssh: "x", remoteDir: remote }, run, env: {} }).catch(
-				(e: unknown) => e,
-			);
+			const error = await offsite({ run }, { target: { ssh: "x", remoteDir: remote } }).catch((e: unknown) => e);
 			expect((error as OffsiteError).code).toBe("ssh_failed");
 			expect((error as OffsiteError).message).toContain(stderr);
 		});
@@ -793,10 +691,13 @@ describe("restore", () => {
 		return file;
 	}
 
+	const restore = (source: string, over: Partial<Parameters<typeof runRestore>[0]> = {}) =>
+		runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon, ...over });
+
 	describe("runRestore", () => {
 		test("replaces the ledger with the backup and parks the old db and sidecars in pre-restore-<stamp>", async () => {
 			const file = goodBackupThenDrift();
-			const result = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon });
+			const result = await restore(file);
 			expect(result.applied).toBe(true);
 			// Before any read of the installed copy: a read of a WAL-mode ledger creates an empty -wal beside it, so the
 			// no-sidecar check runs before `markerOf` reads it.
@@ -817,7 +718,7 @@ describe("restore", () => {
 			const past = new Date(Date.now() - 2 * 60 * 60 * 1000);
 			utimesSync(orphan, past, past);
 			utimesSync(`${orphan}-wal`, past, past);
-			const result = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon });
+			const result = await restore(file);
 			expect(result.applied).toBe(true);
 			expect(markerOf(join(home, "jabbu.db"))).toBe("good");
 			expect(existsSync(orphan)).toBe(false);
@@ -827,14 +728,14 @@ describe("restore", () => {
 		test("a bare daily backup name resolves inside backups/", async () => {
 			const file = goodBackupThenDrift();
 			const name = file.split("/").pop() as string;
-			const result = await runRestore({ homeDir: home, source: name, yes: true, probeDaemon: noDaemon });
+			const result = await restore(name);
 			expect(result.plan.source).toBe(file);
 			expect(markerOf(join(home, "jabbu.db"))).toBe("good");
 		});
 
 		test("without --yes nothing changes", async () => {
 			const file = goodBackupThenDrift();
-			const result = await runRestore({ homeDir: home, source: file, yes: false, probeDaemon: noDaemon });
+			const result = await restore(file, { yes: false });
 			expect(result.applied).toBe(false);
 			expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
 			expect(existsSync(result.plan.preRestoreDir)).toBe(false);
@@ -842,16 +743,12 @@ describe("restore", () => {
 
 		test("refuses while a daemon answers on the socket and while the lock is held", async () => {
 			const file = goodBackupThenDrift();
-			await expect(
-				runRestore({ homeDir: home, source: file, yes: true, probeDaemon: async () => ({ ok: true }) }),
-			).rejects.toMatchObject({ code: "daemon_running" });
+			await expect(restore(file, { probeDaemon: async () => ({ ok: true }) })).rejects.toMatchObject({
+				code: "daemon_running",
+			});
 			const lock = acquireLock(join(home, "jabbu.lock"));
 			try {
-				await expect(
-					runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon }),
-				).rejects.toMatchObject({
-					code: "daemon_running",
-				});
+				await expect(restore(file)).rejects.toMatchObject({ code: "daemon_running" });
 			} finally {
 				lock.release();
 			}
@@ -862,9 +759,7 @@ describe("restore", () => {
 			goodBackupThenDrift();
 			const corrupt = join(home, "corrupt.db");
 			writeFileSync(corrupt, Buffer.alloc(8192, 7));
-			const error = await runRestore({ homeDir: home, source: corrupt, yes: true, probeDaemon: noDaemon }).catch(
-				(e) => e,
-			);
+			const error = await restore(corrupt).catch((e) => e);
 			expect(error).toBeInstanceOf(RestoreError);
 			expect(error.code).toBe("integrity_check_failed");
 			expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
@@ -902,11 +797,7 @@ describe("restore", () => {
 			const file = goodBackupThenDrift();
 			const now = new Date(2026, 10, 12, 10, 0, 0);
 			let renames = 0;
-			const error = await runRestore({
-				homeDir: home,
-				source: file,
-				yes: true,
-				probeDaemon: noDaemon,
+			const error = await restore(file, {
 				now,
 				rename: (from, to) => {
 					renames += 1;
@@ -917,7 +808,7 @@ describe("restore", () => {
 			expect(error.code).toBe("restore_failed");
 			expect(readdirSync(join(home, "backups")).filter((n) => n.startsWith("pre-restore-"))).toEqual([]);
 
-			const retry = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon, now });
+			const retry = await restore(file, { now });
 			const generations = readdirSync(join(home, "backups")).filter((n) => n.startsWith("pre-restore-"));
 			expect(generations).toEqual([basename(retry.plan.preRestoreDir)]);
 			expect(readdirSync(retry.plan.preRestoreDir).sort()).toEqual(["jabbu.db", "jabbu.db-wal"]);
@@ -960,7 +851,7 @@ describe("restore", () => {
 				"jabbu-20260101-000000.db",
 				join(home, "missing.db"),
 			]) {
-				const error = await runRestore({ homeDir: home, source, yes: true, probeDaemon: noDaemon }).catch((e) => e);
+				const error = await restore(source).catch((e) => e);
 				expect(error.code).toBe("bad_source");
 			}
 		});
@@ -968,7 +859,7 @@ describe("restore", () => {
 		test("a source with a -wal beside it is refused and nothing changes", async () => {
 			const file = goodBackupThenDrift();
 			writeFileSync(`${file}-wal`, "pending pages");
-			const error = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon }).catch((e) => e);
+			const error = await restore(file).catch((e) => e);
 			expect(error.code).toBe("bad_source");
 			expect(error.message).toContain("-wal");
 			expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
@@ -979,16 +870,12 @@ describe("restore", () => {
 			// The live ledger has a -wal beside it; a link to it from elsewhere must be refused like the ledger itself.
 			const viaSymlink = join(home, "via-symlink.db");
 			symlinkSync(join(home, "jabbu.db"), viaSymlink);
-			const e1 = await runRestore({ homeDir: home, source: viaSymlink, yes: true, probeDaemon: noDaemon }).catch(
-				(e) => e,
-			);
+			const e1 = await restore(viaSymlink).catch((e) => e);
 			expect(e1.code).toBe("bad_source");
 			expect(e1.message).toContain("-wal");
 			const viaHardlink = join(home, "via-hardlink.db");
 			linkSync(join(home, "jabbu.db"), viaHardlink);
-			const e2 = await runRestore({ homeDir: home, source: viaHardlink, yes: true, probeDaemon: noDaemon }).catch(
-				(e) => e,
-			);
+			const e2 = await restore(viaHardlink).catch((e) => e);
 			expect(e2.code).toBe("bad_source");
 			expect(e2.message).toContain("hard link");
 			expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
@@ -998,14 +885,14 @@ describe("restore", () => {
 			goodBackupThenDrift();
 			const empty = join(home, "empty.db");
 			writeFileSync(empty, "");
-			const e1 = await runRestore({ homeDir: home, source: empty, yes: true, probeDaemon: noDaemon }).catch((e) => e);
+			const e1 = await restore(empty).catch((e) => e);
 			expect(e1).toBeInstanceOf(RestoreError);
 			expect(e1.code).toBe("integrity_check_failed");
 			const foreign = join(home, "foreign.db");
 			const db = new Database(foreign, { create: true });
 			db.run("CREATE TABLE other (x)");
 			db.close();
-			const e2 = await runRestore({ homeDir: home, source: foreign, yes: true, probeDaemon: noDaemon }).catch((e) => e);
+			const e2 = await restore(foreign).catch((e) => e);
 			expect(e2.code).toBe("integrity_check_failed");
 			expect(e2.message).toContain("origins");
 			expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
@@ -1015,9 +902,9 @@ describe("restore", () => {
 		test("two restores in the same second keep both pre-restore generations (J-8)", async () => {
 			const file = goodBackupThenDrift();
 			const now = new Date(2026, 10, 12, 10, 0, 0);
-			const first = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon, now });
+			const first = await restore(file, { now });
 			seed("second-drift");
-			const second = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon, now });
+			const second = await restore(file, { now });
 			expect(second.plan.preRestoreDir).not.toBe(first.plan.preRestoreDir);
 			expect(markerOf(join(first.plan.preRestoreDir, "jabbu.db"))).toBe("drifted");
 			expect(markerOf(join(second.plan.preRestoreDir, "jabbu.db"))).toBe("second-drift");
@@ -1026,7 +913,7 @@ describe("restore", () => {
 		test("the parked generation is a hard link to the pre-restore ledger, so it survives the install (r43 F1)", async () => {
 			const file = goodBackupThenDrift();
 			const before = statSync(join(home, "jabbu.db"));
-			const result = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon });
+			const result = await restore(file);
 			expect(markerOf(join(home, "jabbu.db"))).toBe("good");
 			// Listed before any read of the parked copy: reading a WAL-mode ledger creates a -shm beside it.
 			expect(readdirSync(result.plan.preRestoreDir).sort()).toEqual(["jabbu.db", "jabbu.db-wal"]);
@@ -1041,13 +928,7 @@ describe("restore", () => {
 			const file = goodBackupThenDrift();
 			for (let day = 1; day <= 5; day += 1)
 				mkdirSync(join(home, "backups", `pre-restore-2026010${day}-000000`), { recursive: true });
-			const result = await runRestore({
-				homeDir: home,
-				source: file,
-				yes: true,
-				probeDaemon: noDaemon,
-				now: new Date(2026, 10, 12, 10, 0, 0),
-			});
+			const result = await restore(file, { now: new Date(2026, 10, 12, 10, 0, 0) });
 			expect(result.applied).toBe(true);
 			const generations = readdirSync(join(home, "backups"))
 				.filter((n) => n.startsWith("pre-restore-"))
@@ -1063,7 +944,7 @@ describe("restore", () => {
 		test("(r55 F3) a backup that drifted after its stamp was written is refused before any file moves", async () => {
 			const file = goodBackupThenDrift();
 			appendFileSync(file, "drifted bytes");
-			const error = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon }).catch((e) => e);
+			const error = await restore(file).catch((e) => e);
 			expect(error).toBeInstanceOf(RestoreError);
 			expect(error.code).toBe("integrity_check_failed");
 			expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
@@ -1075,17 +956,12 @@ describe("restore", () => {
 			// A self-referencing symlink: stat fails with ELOOP, not ENOENT.
 			const loop = join(home, "loop.db");
 			symlinkSync(loop, loop);
-			const e1 = await runRestore({ homeDir: home, source: loop, yes: true, probeDaemon: noDaemon }).catch((e) => e);
+			const e1 = await restore(loop).catch((e) => e);
 			expect(e1).toBeInstanceOf(RestoreError);
 			expect(e1.code).toBe("bad_source");
 			expect(e1.message).toContain("cannot be read");
 			// A file in the middle of the path: stat fails with ENOTDIR.
-			const e2 = await runRestore({
-				homeDir: home,
-				source: join(home, "jabbu.db", "child.db"),
-				yes: true,
-				probeDaemon: noDaemon,
-			}).catch((e) => e);
+			const e2 = await restore(join(home, "jabbu.db", "child.db")).catch((e) => e);
 			expect(e2).toBeInstanceOf(RestoreError);
 			expect(e2.code).toBe("bad_source");
 			expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
@@ -1094,7 +970,7 @@ describe("restore", () => {
 		test("two restores starting in the same second keep both pre-restore generations (r43 F2)", async () => {
 			const file = goodBackupThenDrift();
 			const now = new Date(2026, 10, 12, 10, 0, 0);
-			const run = () => runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon, now });
+			const run = () => restore(file, { now });
 			// Both compute their stamp before either takes the lock; the second must still get its own directory.
 			const [first, second] = await Promise.all([run(), run()]);
 			expect(second.plan.preRestoreDir).not.toBe(first.plan.preRestoreDir);
@@ -1106,9 +982,7 @@ describe("restore", () => {
 		test("a backup the current code cannot migrate is refused before any file moves (U2)", async () => {
 			seed("drifted");
 			const backup = schema8Backup(true);
-			const error = await runRestore({ homeDir: home, source: backup, yes: true, probeDaemon: noDaemon }).catch(
-				(e) => e,
-			);
+			const error = await restore(backup).catch((e) => e);
 			expect(error).toBeInstanceOf(RestoreError);
 			expect(error.code).toBe("migration_failed");
 			expect(error.message).toContain("cannot open the backup");
@@ -1124,7 +998,7 @@ describe("restore", () => {
 		test("an old-schema backup that migrates cleanly restores, keeping the backup's version (U2)", async () => {
 			seed("drifted");
 			const backup = schema8Backup(false);
-			const result = await runRestore({ homeDir: home, source: backup, yes: true, probeDaemon: noDaemon });
+			const result = await restore(backup);
 			expect(result.applied).toBe(true);
 			const db = new Database(join(home, "jabbu.db"), { readonly: true });
 			try {
@@ -1163,7 +1037,7 @@ describe("restore", () => {
 			rmSync(join(home, "jabbu.db-wal"), { force: true });
 			rmSync(join(home, "jabbu.db-shm"), { force: true });
 			mkdirSync(join(home, "backups"), { recursive: true });
-			const result = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon });
+			const result = await restore(file);
 			expect(result.plan.moves).toEqual([]);
 			expect(markerOf(join(home, "jabbu.db"))).toBe("good");
 		});

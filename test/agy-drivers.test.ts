@@ -980,12 +980,7 @@ class FakeAgy extends FakeOmpDriver {
 		// driver uses; there is no event to await because agy itself is simulated).
 		setTimeout(() => {
 			for (const listener of [...this.#listeners]) {
-				listener({
-					opRef,
-					status: "error",
-					text: "",
-					error: "agy rate limited (429): 모든 계정 한도 소진 (TEST)",
-				});
+				listener({ opRef, status: "error", text: "", error: "agy rate limited (429): 모든 계정 한도 소진 (TEST)" });
 			}
 		}, 0);
 		return opRef;

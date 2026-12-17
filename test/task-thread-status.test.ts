@@ -13,11 +13,9 @@ import { redact } from "../src/redact";
 import { acceptanceItems } from "../src/tasks/docs";
 import type { TaskLedger, TaskRow } from "../src/tasks/ledger";
 import { GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { testDaemon } from "./helpers/disk";
-import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import { TASK_CHANNEL as CHANNEL, seedStatus, taskDaemon } from "./helpers/task-fixtures-a";
 
 describe("task-thread-status", () => {
-	const CHANNEL = "111111111111111111";
 	const THREAD = "222222222222222222";
 	const OTHER = "333333333333333333";
 
@@ -33,13 +31,7 @@ describe("task-thread-status", () => {
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "로그 회전" });
 		transport.setChannel({ id: OTHER, type: 11, parentId: CHANNEL, guildId: GUILD, name: "다른 일" });
-		const sessions = new FakeSessionStore();
-		daemon = testDaemon({
-			config: home.config,
-			channels: [new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER }))],
-			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact }),
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+		daemon = taskDaemon(home, new DiscordBinding(new DiscordChannel(transport, { ownerUserId: OWNER })), {}, logs);
 		await daemon.start();
 	});
 
@@ -49,23 +41,15 @@ describe("task-thread-status", () => {
 	});
 
 	/** A registered [TASK] in `thread`, moved to `status`. */
-	function seed(status: TaskRow["status"], thread = THREAD): string {
-		const tasks = daemon.store.tasks;
-		const row = tasks.register({
-			title: "로그 회전",
-			risk: "L2",
+	const seed = (status: TaskRow["status"], thread = THREAD): string =>
+		seedStatus(daemon, status, {
 			originKey: `discord/ch/${CHANNEL}/t/${thread}`,
 			threadRef: `${CHANNEL}:${thread}`,
-			host: null,
-			repo: "/r/repo",
 			acceptance: acceptanceItems(["하나"]),
 			// A legacy row of the removed herdr runtime: the sweep never judges it, so the statuses this test sets stay
 			// as set and only the thread word sync acts on them.
 			runtime: "herdr",
-		});
-		if (status !== "working") tasks.transition(row.taskId, status, "bot");
-		return row.taskId;
-	}
+		}).taskId;
 
 	const renames = (thread = THREAD): (string | undefined)[] =>
 		transport.calls.flatMap((call) => (call.method === "patchChannel" && call.channelId === thread ? [call.name] : []));

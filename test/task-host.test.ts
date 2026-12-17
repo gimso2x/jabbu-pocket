@@ -1197,3 +1197,47 @@ describe("task-remote-preflight", () => {
 		});
 	});
 });
+
+describe("readBytes marks only guard refusals as deterministic", () => {
+	const tempDir = useTempDirs();
+
+	test("local guard refusals carry the flag; an unreadable file does not", async () => {
+		const base = realpathSync(tempDir("jabbu-readbytes-"));
+		const wt = join(base, "wt");
+		mkdirSync(wt);
+		writeFileSync(join(wt, "real"), "x");
+		symlinkSync(join(wt, "real"), join(wt, "link"));
+		const ops = createTaskHostOps();
+		expect(await ops.readBytes(join(wt, "link"), wt)).toMatchObject({ ok: false, deterministic: true });
+		// A path component that is a regular file makes the open fail with ENOTDIR: an I/O error, not a guard refusal.
+		const broken = await ops.readBytes(join(wt, "real", "child"), wt);
+		expect(broken.ok).toBe(false);
+		expect("deterministic" in broken).toBe(false);
+	});
+
+	test("remote: guard tags carry the flag; a timeout and an unknown open error do not", async () => {
+		const answer =
+			(stdout: string, extra: { timedOut?: boolean; code?: number | null } = {}): ProcessRunner =>
+			async () => ({ code: extra.code === undefined ? 1 : extra.code, stdout, timedOut: extra.timedOut ?? false });
+		const path = "/home/u/wt/r.json";
+		for (const tag of ["SYMLINK", "NOTREG", "OUTSIDE", "TOOLARGE"]) {
+			const ops = createTaskHostOps({ sshTarget: "h", run: answer(`ERROR ${tag}\n`) });
+			expect(await ops.readBytes(path, "/home/u/wt")).toMatchObject({ ok: false, deterministic: true });
+		}
+		for (const run of [answer("", { timedOut: true, code: null }), answer("ERROR Permission denied\n")]) {
+			const result = await createTaskHostOps({ sshTarget: "h", run }).readBytes(path, "/home/u/wt");
+			expect(result.ok).toBe(false);
+			expect("deterministic" in result).toBe(false);
+		}
+	});
+
+	test("remote: a path outside the base is refused before ssh and flagged", async () => {
+		const ops = createTaskHostOps({
+			sshTarget: "h",
+			run: async () => {
+				throw new Error("ssh must not run");
+			},
+		});
+		expect(await ops.readBytes("/home/u/other/r.json", "/home/u/wt")).toMatchObject({ ok: false, deterministic: true });
+	});
+});

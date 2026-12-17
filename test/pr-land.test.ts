@@ -6,7 +6,7 @@ import type { LanePrLand, PrLandOutcome } from "../src/lane-meta-deps";
 import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
 import { runPrLandSerialized } from "../src/lanes/pr-land-queue";
-import { allowMergeOf, type PrLandDeps, type PrLandInput, prOpenedText } from "../src/lanes/pr-land-steps";
+import { allowMergeOf, isFrozen, type PrLandDeps, type PrLandInput, prOpenedText } from "../src/lanes/pr-land-steps";
 import type { LaneLand } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
 import type { TaskRow } from "../src/tasks/ledger";
@@ -443,7 +443,39 @@ describe("autoMerge 게이트 (AC-2·AC-3, stubbed deps)", () => {
 		expect(world.merges).toHaveLength(0);
 	});
 
+	test("AC-5 b 머지 직전 검사(checkBeforeMerge) 중에 동결되면 ci-green에 머물고 merging·gh pr merge 없이 waiting", async () => {
+		const world = landing({ config: { requiredChecks: [] } });
+		const frozen = { value: false };
+		world.deps.checkLeaks = async () => {
+			// The freeze comes while the pre-merge checks run.
+			frozen.value = true;
+			return { ok: true };
+		};
+		const input = { ...inputOf(world, { frozen: () => frozen.value }), prLand: opened(), allowMerge: "owner" as const };
+		expect(await pollPrLanding(input, world.deps)).toEqual({ kind: "waiting" });
+		expect(world.merges).toHaveLength(0);
+		expect(world.saves.map((saved) => saved.step)).not.toContain("merging");
+		expect(world.saves.at(-1)?.step).toBe("ci-green");
+	});
+
+	test("AC-5 b control: 동결 없이 같은 반영은 merging을 거쳐 gh pr merge를 한 번 한다", async () => {
+		const world = landing({ config: { requiredChecks: [] } });
+		await pollPrLanding({ ...inputOf(world), prLand: opened(), allowMerge: "owner" }, world.deps);
+		expect(world.saves.map((saved) => saved.step)).toContain("merging");
+		expect(world.merges).toHaveLength(1);
+	});
+
 	describe("해석 규칙", () => {
+		test("isFrozen reads a getter each time and a boolean as it is", () => {
+			let on = false;
+			const getter = { frozen: () => on };
+			expect(isFrozen(getter)).toBe(false);
+			on = true;
+			expect(isFrozen(getter)).toBe(true);
+			expect(isFrozen({ frozen: true })).toBe(true);
+			expect(isFrozen({ frozen: false })).toBe(false);
+		});
+
 		test("allowMergeOf: 입력 > mergeApproved > config.autoMerge", () => {
 			expect(allowMergeOf({ config: { mode: "pr" } })).toBe("auto");
 			expect(allowMergeOf({ config: { mode: "pr", autoMerge: false } })).toBe(false);

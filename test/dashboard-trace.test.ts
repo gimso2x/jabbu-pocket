@@ -4,17 +4,18 @@ import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SCRIPT } from "../src/dashboard/html";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { readCwdTrace, readTurnTrace, type TraceError, type TraceSpan, type TurnTrace } from "../src/dashboard/trace";
 import { flowDoing, renderFlow, renderTrace, type TraceViewState } from "../src/dashboard/trace-view";
 import { ompSessionDirFor } from "../src/omp/session-dir";
-import { openStore } from "../src/store/db";
+import { openSeeded } from "./helpers/dashboard-db";
+import { useDashboardServers } from "./helpers/dashboard-server";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
 
 const tempDir = useTempDirs();
+const serve = useDashboardServers();
 
 const T0 = Date.parse("2026-11-05T10:00:00Z");
 const NOW = T0 + 60_000;
@@ -42,11 +43,10 @@ const result = (callId: string, at: number, isError = false, text = "ok") => ({
 /** One conversation with turn 1 dispatched at T0 (in `state`) and, when given, turn 2 dispatched at `nextAt`. */
 function seed(state: string, nextAt?: number): void {
 	const dbPath = join(home, "jabbu.db");
-	openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
 	const sessionDir = join(home, "sessions", "o", "e1");
 	mkdirSync(sessionDir, { recursive: true });
 	sessionFile = join(sessionDir, "s.jsonl");
-	const db = new Database(dbPath, { strict: true });
+	const db = openSeeded(dbPath, NOW);
 	db.run(
 		"INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES ('discord/dm/200000000000000001', 1, ?, ?)",
 		[sessionDir, T0],
@@ -732,25 +732,14 @@ describe("api/turn/<id>/trace", () => {
 		const snapshot = async (): Promise<DashboardSnapshot> => {
 			throw new Error("not asked");
 		};
-		const server = startDashboardServer({
-			port: 0,
-			hostname: "127.0.0.1",
-			snapshot,
-			trace: (id) => readTurnTrace(home, id, NOW, where()),
-		});
-		const bare = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot });
-		try {
-			const ok = await fetch(`http://127.0.0.1:${server.port}/x/api/turn/1/trace`);
-			expect(ok.status).toBe(200);
-			expect(await ok.json()).toMatchObject({ ok: true, inboundId: 1, live: true });
-			const pending = await fetch(`http://127.0.0.1:${server.port}/api/turn/2/trace`);
-			expect([pending.status, await pending.json()]).toEqual([404, { ok: false, error: "not_dispatched" }]);
-			const off = await fetch(`http://127.0.0.1:${bare.port}/api/turn/1/trace`);
-			expect([off.status, await off.json()]).toEqual([404, { error: "trace_disabled" }]);
-		} finally {
-			server.stop(true);
-			bare.stop(true);
-		}
+		const { base } = serve({ snapshot, trace: (id) => readTurnTrace(home, id, NOW, where()) });
+		const ok = await fetch(`${base}/x/api/turn/1/trace`);
+		expect(ok.status).toBe(200);
+		expect(await ok.json()).toMatchObject({ ok: true, inboundId: 1, live: true });
+		const pending = await fetch(`${base}/api/turn/2/trace`);
+		expect([pending.status, await pending.json()]).toEqual([404, { ok: false, error: "not_dispatched" }]);
+		const off = await fetch(`${serve({ snapshot }).base}/api/turn/1/trace`);
+		expect([off.status, await off.json()]).toEqual([404, { error: "trace_disabled" }]);
 	});
 });
 
@@ -758,9 +747,7 @@ describe("dashboard request log", () => {
 	test("hears the page with its view and each detail read once; the snapshot poll is heard, other polls and streams are not", async () => {
 		seed("dispatched");
 		const heard: string[] = [];
-		const server = startDashboardServer({
-			port: 0,
-			hostname: "127.0.0.1",
+		const { base } = serve({
 			snapshot: async () => {
 				throw new Error("not built");
 			},
@@ -771,34 +758,27 @@ describe("dashboard request log", () => {
 			monitorDetail: () => ({ ok: false, error: "unknown_monitor" }),
 			live: async () => null,
 		});
-		const base = `http://127.0.0.1:${server.port}`;
-		try {
-			for (const path of [
-				"/?view=turns&origin=discord/dm/200000000000000003",
-				"/x/",
-				"/api/turn/1/trace",
-				"/api/thread/conversation?origin=discord/dm/200000000000000003",
-				"/api/monitor/detail?id=m1",
-				"/healthz",
-				"/api/snapshot",
-				"/api/thread/live?origin=discord/dm/200000000000000003",
-			]) {
-				await (await fetch(`${base}${path}`)).arrayBuffer();
-			}
-			for (const path of ["/api/thread/live/events?origin=discord/dm/200000000000000003"]) {
-				await fetch(`${base}${path}`, { method: "HEAD" });
-			}
-			expect(heard).toEqual(["page:turns", "page", "trace", "conversation", "monitor_detail", "snapshot"]);
-		} finally {
-			server.stop(true);
+		for (const path of [
+			"/?view=turns&origin=discord/dm/200000000000000003",
+			"/x/",
+			"/api/turn/1/trace",
+			"/api/thread/conversation?origin=discord/dm/200000000000000003",
+			"/api/monitor/detail?id=m1",
+			"/healthz",
+			"/api/snapshot",
+			"/api/thread/live?origin=discord/dm/200000000000000003",
+		]) {
+			await (await fetch(`${base}${path}`)).arrayBuffer();
 		}
+		for (const path of ["/api/thread/live/events?origin=discord/dm/200000000000000003"]) {
+			await fetch(`${base}${path}`, { method: "HEAD" });
+		}
+		expect(heard).toEqual(["page:turns", "page", "trace", "conversation", "monitor_detail", "snapshot"]);
 	});
 
 	test("a request log that throws leaves the answer as it was", async () => {
 		seed("dispatched");
-		const server = startDashboardServer({
-			port: 0,
-			hostname: "127.0.0.1",
+		const { base } = serve({
 			snapshot: async () => {
 				throw new Error("not asked");
 			},
@@ -807,13 +787,9 @@ describe("dashboard request log", () => {
 			},
 			trace: (id) => readTurnTrace(home, id, NOW, where()),
 		});
-		try {
-			const ok = await fetch(`http://127.0.0.1:${server.port}/api/turn/1/trace`);
-			expect(ok.status).toBe(200);
-			expect(await ok.json()).toMatchObject({ ok: true, inboundId: 1 });
-		} finally {
-			server.stop(true);
-		}
+		const ok = await fetch(`${base}/api/turn/1/trace`);
+		expect(ok.status).toBe(200);
+		expect(await ok.json()).toMatchObject({ ok: true, inboundId: 1 });
 	});
 });
 

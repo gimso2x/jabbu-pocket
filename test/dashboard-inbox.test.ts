@@ -25,26 +25,14 @@ import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot, TaskInfo } from "../src/dashboard/snapshot";
 import { STYLE } from "../src/dashboard/style";
 import type { turnOf } from "../src/dashboard/turn";
+import { offSnapshot, runningDaemon, shipped, taskMaker } from "./helpers/dashboard-fixtures";
 
 describe("dashboard-inbox", () => {
 	const NOW = Date.parse("2026-11-04T01:00:00Z");
 	/** The dashboard's own public address: links back to it open in the page, never in a new tab. */
 	const SELF = "https://dash.example.test";
 
-	const task = (taskId: string, extra: Partial<TaskInfo>): TaskInfo => ({
-		taskId,
-		title: `title ${taskId}`,
-		risk: "L2",
-		status: "working",
-		host: "local",
-		agent: taskId.toLowerCase(),
-		runtime: "headless",
-		branch: `task/${taskId}`,
-		open: true,
-		updatedAt: "2026-11-04T09:30:00+09:00",
-		acTotal: 13,
-		...extra,
-	});
+	const task = taskMaker({ acTotal: 13 });
 
 	const SNAPSHOT: DashboardSnapshot = {
 		generatedAt: "2026-11-04T10:00:00+09:00",
@@ -693,52 +681,17 @@ describe("dashboard-inbox-unread", () => {
 	const NOW = Date.parse("2026-11-04T01:00:00Z");
 	const DAY = 86_400_000;
 
-	const task = (taskId: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
-		taskId,
-		title: `title ${taskId}`,
-		risk: "L2",
-		status: "working",
-		host: "local",
-		agent: taskId.toLowerCase(),
-		runtime: "headless",
-		branch: `task/${taskId}`,
-		open: true,
-		updatedAt: "2026-11-04T09:30:00+09:00",
-		acTotal: 3,
+	const task = taskMaker({
 		worker: { ok: true, status: "working" },
 		progress: { status: "working", updated: "2026-11-04T09:40:00+09:00", current: "S1", blockedReason: "" },
-		...extra,
 	});
 
-	const RUNNING = {
-		ok: true as const,
-		running: true,
-		ompVersion: "1",
-		timezone: "Asia/Seoul",
-		origins: 1,
-		busy: 0,
-		ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-		inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-		monitors: { count: 0, next: null },
-		openGates: [],
-	};
-
-	const off = { ok: false as const, error: "not in this test" };
-
-	const snapshotOf = (tasks: TaskInfo[] | null): DashboardSnapshot => ({
-		generatedAt: "2026-11-04T10:00:00+09:00",
-		timezone: "Asia/Seoul",
-		daemon: RUNNING,
-		turns: off,
-		tasks: tasks === null ? { ok: false, error: "db locked" } : { ok: true, items: tasks },
-		lanes: off,
-		approvals: off,
-		monitors: off,
-		alerts: off,
-		gates: off,
-		backup: off,
-		jobs: off,
-	});
+	const RUNNING = runningDaemon();
+	const snapshotOf = (tasks: TaskInfo[] | null): DashboardSnapshot =>
+		offSnapshot({
+			daemon: RUNNING,
+			tasks: tasks === null ? { ok: false, error: "db locked" } : { ok: true, items: tasks },
+		});
 
 	/** A fake `localStorage[UNREAD_KEY]` that counts its writes. */
 	const storeOf = (initial: string | null = null): UnreadStorage & { value: string | null; writes: number } => {
@@ -1034,42 +987,39 @@ describe("dashboard-inbox-unread", () => {
 		});
 
 		test("the shipped functions run on their own with the page's other helpers", () => {
-			const script = SCRIPT;
 			// The script boots only with a window; here it just defines its helpers.
-			const run = new Function(`${script}\nreturn { seedStore, unreadIds, inboxEntries };`) as () => {
+			const client = shipped<{
 				seedStore: typeof seedStore;
 				unreadIds: typeof unreadIds;
 				inboxEntries: typeof inboxEntries;
-			};
-			const shipped = run();
+			}>("seedStore, unreadIds, inboxEntries");
 			const s = snapshotOf([task("T-20261104-77")]);
 			const store = storeOf();
-			expect(shipped.seedStore(store, s, NOW)).toBe(true);
+			expect(client.seedStore(store, s, NOW)).toBe(true);
 			const fresh = snapshotOf([task("T-20261104-77"), task("T-20261104-78")]);
-			expect(shipped.unreadIds(shipped.inboxEntries(fresh), store, NOW)).toEqual(["T-20261104-78"]);
+			expect(client.unreadIds(client.inboxEntries(fresh), store, NOW)).toEqual(["T-20261104-78"]);
 		});
 
 		test("turnOf ships beside inboxEntries: a client redraw groups and draws the rows like the server (no ReferenceError)", () => {
-			const run = new Function(`${SCRIPT}\nreturn { turnOf, inboxEntries, renderDashboardMain };`) as () => {
+			const client = shipped<{
 				turnOf: typeof turnOf;
 				inboxEntries: typeof inboxEntries;
 				renderDashboardMain: typeof renderDashboardMain;
-			};
-			const shipped = run();
+			}>("turnOf, inboxEntries, renderDashboardMain");
 			expect(SCRIPT).toContain("const turnOf = function turnOf(");
 			const s = snapshotOf([
 				task("T-20261104-80", { status: "blocked", decision: { question: "어느 쪽?" } }),
 				task("T-20261104-81", { status: "review", land: "active", repo: "demo", workerModel: "glm/x:high" }),
 				task("T-20261104-82", { judge: "diff" }),
 			]);
-			expect(shipped.inboxEntries(s).map((entry) => [entry.id, entry.col])).toEqual([
+			expect(client.inboxEntries(s).map((entry) => [entry.id, entry.col])).toEqual([
 				["T-20261104-80", "mine"],
 				["T-20261104-81", "working"],
 				["T-20261104-82", "mine"],
 			]);
 			for (const view of ["inbox", "list"]) {
 				const ui = { view, unread: ["T-20261104-80"] };
-				expect(shipped.renderDashboardMain(s, NOW, ui)).toBe(renderDashboardMain(s, NOW, ui));
+				expect(client.renderDashboardMain(s, NOW, ui)).toBe(renderDashboardMain(s, NOW, ui));
 			}
 		});
 	});
@@ -1078,51 +1028,11 @@ describe("dashboard-inbox-unread", () => {
 describe("dashboard-inbox-next", () => {
 	const NOW = Date.parse("2026-11-04T01:00:00Z");
 
-	const task = (taskId: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
-		taskId,
-		title: `title ${taskId}`,
-		risk: "L2",
-		status: "working",
-		host: "local",
-		agent: taskId.toLowerCase(),
-		runtime: "headless",
-		branch: `task/${taskId}`,
-		open: true,
-		updatedAt: "2026-11-04T09:30:00+09:00",
-		acTotal: 3,
-		worker: { ok: true, status: "working" },
-		...extra,
-	});
+	const task = taskMaker({ worker: { ok: true, status: "working" } });
 
-	const RUNNING = {
-		ok: true as const,
-		running: true,
-		ompVersion: "1",
-		timezone: "Asia/Seoul",
-		origins: 1,
-		busy: 0,
-		ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-		inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-		monitors: { count: 0, next: null },
-		openGates: [],
-	};
-
-	const off = { ok: false as const, error: "not in this test" };
-
-	const snapshotOf = (tasks: TaskInfo[], daemon: DashboardSnapshot["daemon"] = RUNNING): DashboardSnapshot => ({
-		generatedAt: "2026-11-04T10:00:00+09:00",
-		timezone: "Asia/Seoul",
-		daemon,
-		turns: off,
-		tasks: { ok: true, items: tasks },
-		lanes: off,
-		approvals: off,
-		monitors: off,
-		alerts: off,
-		gates: off,
-		backup: off,
-		jobs: off,
-	});
+	const RUNNING = runningDaemon();
+	const snapshotOf = (tasks: TaskInfo[], daemon: DashboardSnapshot["daemon"] = RUNNING): DashboardSnapshot =>
+		offSnapshot({ daemon, tasks: { ok: true, items: tasks } });
 
 	/** The AC-1 input: a failed TASK 2 minutes old (with a blocker too), blocked TASKs 30 and 10 minutes old, a working TASK. */
 	const blocked = (id: string, updated: string) =>

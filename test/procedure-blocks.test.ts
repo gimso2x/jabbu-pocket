@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as fsSync from "node:fs";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { buildProcedureBlocks } from "../src/monitors/procedure-blocks";
+import { MonitorSpecError, resolveProcedureFile } from "../src/monitors/spec";
 
 let dir: string;
 
@@ -63,5 +64,23 @@ describe("buildProcedureBlocks", () => {
 		const block = await withStaleSize(10, () => buildProcedureBlocks(["proc.md"], roots()));
 		expect(block).toContain("01234");
 		expect(block).not.toContain("잘림");
+	});
+});
+
+describe("procedure files hard-linked to secrets", () => {
+	test("hard links to secrets/ and config.json inside the workspace are refused; a normal file resolves", () => {
+		const home = join(dir, "home");
+		const scriptsRoot = join(home, "scripts");
+		const workspace = join(home, "workspace");
+		for (const sub of [scriptsRoot, join(home, "secrets"), workspace]) mkdirSync(sub, { recursive: true });
+		writeFileSync(join(home, "secrets", "secret.txt"), "secret-marker");
+		writeFileSync(join(home, "config.json"), "{}");
+		linkSync(join(home, "secrets", "secret.txt"), join(workspace, "proc.md"));
+		linkSync(join(home, "config.json"), join(workspace, "proc2.md"));
+		writeFileSync(join(workspace, "ok.md"), "fine");
+
+		expect(resolveProcedureFile("ok.md", workspace, scriptsRoot)).toBe(join(workspace, "ok.md"));
+		expect(() => resolveProcedureFile("proc.md", workspace, scriptsRoot)).toThrow(MonitorSpecError);
+		expect(() => resolveProcedureFile("proc2.md", workspace, scriptsRoot)).toThrow(MonitorSpecError);
 	});
 });

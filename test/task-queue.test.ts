@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tasksQueueCommand } from "../src/cli/tasks-queue";
@@ -16,10 +16,16 @@ const HOUR = 3_600_000;
 const MIN = 60_000;
 const START = Date.UTC(2026, 11, 14, 0, 0, 0);
 
+const opened: TaskLedger[] = [];
+afterEach(() => {
+	for (const ledger of opened.splice(0)) ledger.close();
+});
+
 function setup() {
 	const now = { ms: START };
 	const db = new Database(":memory:", { strict: true });
 	const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => now.ms } });
+	opened.push(ledger);
 	const repo = tempDir("jabbu-queue-repo-");
 	const homeDir = tempDir("jabbu-queue-home-");
 	const spec = (extra: Record<string, unknown> = {}) => ({
@@ -79,7 +85,7 @@ async function capture(run: () => Promise<number>): Promise<{ code: number; stdo
 describe("AC-1 schema", () => {
 	test("SCHEMA_VERSION is 24 and the queue tables survive a second migrate", () => {
 		expect(SCHEMA_VERSION).toBe(24);
-		const { db, ledger } = setup();
+		const { db } = setup();
 		expect(() => migrateTaskSchema(db)).not.toThrow();
 		expect(() => migrateTaskSchema(db)).not.toThrow();
 		const names = (
@@ -93,13 +99,12 @@ describe("AC-1 schema", () => {
 			"task_queue_dedupe_hist",
 		])
 			expect(names).toContain(name);
-		ledger.close();
 	});
 });
 
 describe("AC-2 claim and reconcile", () => {
 	test("claimNext claims once, the second claim is empty", () => {
-		const { queue, now, queued, ledger } = setup();
+		const { queue, now, queued } = setup();
 		const row = queued();
 		const first = queue.claimNext();
 		expect(first.kind).toBe("claimed");
@@ -108,7 +113,6 @@ describe("AC-2 claim and reconcile", () => {
 		expect(first.row.status).toBe("dispatching");
 		expect(first.row.claimedAt).toBe(now.ms);
 		expect(queue.claimNext().kind).toBe("empty");
-		ledger.close();
 	});
 
 	test("reconcile: dispatched when the task exists, kept under 5 minutes, requeued after", () => {
@@ -142,23 +146,21 @@ describe("AC-2 claim and reconcile", () => {
 		expect(queue.get(stale.queueId)?.status).toBe("queued");
 		expect(queue.get(stale.queueId)?.claimedAt).toBeNull();
 		expect(queue.get(spent.queueId)?.status).toBe("failed");
-		ledger.close();
 	});
 });
 
 describe("AC-2 dedupe and cooldown", () => {
 	test("the same dedupeKey twice is a duplicate with one row", () => {
-		const { queue, add, db, ledger } = setup();
+		const { queue, add, db } = setup();
 		expect(add({ dedupeKey: "same" }).kind).toBe("queued");
 		const second = add({ dedupeKey: "same" });
 		expect(second.kind).toBe("duplicate");
 		expect(queue.list().length).toBe(1);
 		expect(db.query("SELECT COUNT(*) AS n FROM task_queue").get()).toEqual({ n: 1 });
-		ledger.close();
 	});
 
 	test("a failed key cools down for 24h", () => {
-		const { queue, add, now, db, queued, ledger } = setup();
+		const { queue, add, now, db, queued } = setup();
 		const row = queued("fail-key");
 		db.query("UPDATE task_queue SET max_attempts = 1 WHERE queue_id = ?").run(row.queueId);
 		expect(queue.claimNext().kind).toBe("claimed");
@@ -169,7 +171,6 @@ describe("AC-2 dedupe and cooldown", () => {
 		if (blocked.kind === "cooldown") expect(blocked.until).toBe(failed.updatedAt + 24 * HOUR);
 		now.ms += 24 * HOUR + 1;
 		expect(add({ dedupeKey: "fail-key" }).kind).toBe("queued");
-		ledger.close();
 	});
 
 	test("a finished task cools its key down for 1h", () => {
@@ -193,13 +194,12 @@ describe("AC-2 dedupe and cooldown", () => {
 		expect(add({ dedupeKey: "done-key" }).kind).toBe("cooldown");
 		now.ms += 2;
 		expect(add({ dedupeKey: "done-key" }).kind).toBe("queued");
-		ledger.close();
 	});
 });
 
 describe("AC-3 approval boundary", () => {
 	test("a protected scope path needs approval from manual and retro alike", () => {
-		const { add, ledger } = setup();
+		const { add } = setup();
 		for (const source of ["manual", "retro"] as const) {
 			const result = add({ source, spec: { scope: ["src/safety/prompt.ts"], risk: "L1" } });
 			expect(result.kind).toBe("needs_approval");
@@ -208,21 +208,19 @@ describe("AC-3 approval boundary", () => {
 				expect(result.row.status).toBe("needs_approval");
 			}
 		}
-		ledger.close();
 	});
 
 	test("a protected directory scope (with or without a trailing slash) needs approval", () => {
-		const { add, ledger } = setup();
+		const { add } = setup();
 		for (const scope of ["src/store", "src/safety/"]) {
 			const result = add({ spec: { scope: [scope], risk: "L1" } });
 			expect(result.kind).toBe("needs_approval");
 			if (result.kind === "needs_approval") expect(result.row.risk).toBe("L3");
 		}
-		ledger.close();
 	});
 
 	test("an irreversible brief needs approval; the CLI cannot approve, the owner card can", () => {
-		const { add, queue, ledger } = setup();
+		const { add, queue } = setup();
 		const result = add({ task: "git push --force origin task/x" });
 		expect(result.kind).toBe("needs_approval");
 		if (result.kind !== "needs_approval") return;
@@ -234,18 +232,16 @@ describe("AC-3 approval boundary", () => {
 		const claim = queue.claimNext();
 		expect(claim.kind).toBe("claimed");
 		if (claim.kind === "claimed") expect(claim.row.queueId).toBe(id);
-		ledger.close();
 	});
 
 	test("a secrets directory repo and a missing branch under a branch rule are refused", () => {
-		const { add, repo, homeDir, ledger } = setup();
+		const { add, repo, homeDir } = setup();
 		const secrets = join(homeDir, "secrets");
 		mkdirSync(secrets, { recursive: true });
 		expect(add({ spec: { repo: secrets } }).kind).toBe("refused");
 		const rule = { repoPrefix: repo, pattern: "^task/", example: "task/x" };
 		expect(add({}, { branchRules: [rule] }).kind).toBe("refused");
 		expect(add({ spec: { branch: "task/x" } }, { branchRules: [rule] }).kind).toBe("queued");
-		ledger.close();
 	});
 });
 
@@ -325,22 +321,20 @@ describe("AC-4 CLI", () => {
 
 describe("AC-4 limits", () => {
 	test("the 4th retro item of the day is refused", () => {
-		const { add, ledger } = setup();
+		const { add } = setup();
 		for (let i = 0; i < QUEUE_LIMITS.dailyAutoPerSource; i++) expect(add({ source: "retro" }).kind).toBe("queued");
 		expect(add({ source: "retro" }).kind).toBe("refused");
 		expect(add({ source: "manual" }).kind).toBe("queued");
-		ledger.close();
 	});
 
 	test("the 51st active manual item is refused", () => {
-		const { add, ledger } = setup();
+		const { add } = setup();
 		for (let i = 0; i < QUEUE_LIMITS.maxActive; i++) expect(add().kind).toBe("queued");
 		expect(add().kind).toBe("refused");
-		ledger.close();
 	});
 
 	test("an expired row is cancelled with lastError expired on the next claim", () => {
-		const { add, queue, now, ledger } = setup();
+		const { add, queue, now } = setup();
 		const result = add({ ttlHours: 1 });
 		if (result.kind !== "queued") throw new Error("queued expected");
 		now.ms += 2 * HOUR;
@@ -348,13 +342,12 @@ describe("AC-4 limits", () => {
 		const row = queue.get(result.row.queueId);
 		expect(row?.status).toBe("cancelled");
 		expect(row?.lastError).toBe("expired");
-		ledger.close();
 	});
 });
 
 describe("AC-4 circuit breaker", () => {
 	test("three consecutive failures open the circuit until resume", () => {
-		const { queue, now, queued, ledger } = setup();
+		const { queue, now, queued } = setup();
 		const row = queued();
 		for (let i = 0; i < QUEUE_LIMITS.circuitFailures; i++) {
 			now.ms += 10 * MIN;
@@ -369,6 +362,5 @@ describe("AC-4 circuit breaker", () => {
 		const claim = queue.claimNext();
 		expect(claim.kind).toBe("claimed");
 		if (claim.kind === "claimed") expect(claim.row.queueId).toBe(other.queueId);
-		ledger.close();
 	});
 });

@@ -1,17 +1,6 @@
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	symlinkSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CARD_LIMITS, cardUrlIssues, chartToAscii, validateCard } from "../src/channel/card";
 import { workspaceOverlapsHome } from "../src/config";
@@ -47,19 +36,35 @@ import { ROOMY_STATFS } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { isRoot } from "./helpers/privileges";
-import { trackedTempDir } from "./helpers/tracked-temp-dir";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
+
+const tempDir = useTempDirs();
+/** Git repositories made by `makeRepo(repos)`, removed with their lane worktrees after each test. */
+const repos: string[] = [];
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+	for (const repo of repos.splice(0)) removeRepoAndWorktrees(repo);
+});
+
+/** A bot home removed after the test (after any cleanup queued once it exists). */
+function newHome(prefix: string): TestHome {
+	const home = makeHome(prefix);
+	cleanups.push(home.remove);
+	return home;
+}
+
+/** What `run` throws, or undefined. */
+function thrown(run: () => unknown): unknown {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return undefined;
+}
 
 describe("qa12-dispatch-ops", () => {
-	const dirs: string[] = [];
-	const restores: Array<() => void> = [];
-
-	afterEach(() => {
-		for (const restore of restores.splice(0).reverse()) restore();
-		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
-
-	const tempDir = (prefix: string): string => trackedTempDir(dirs, prefix);
-
 	describe("qa12 items 1-7 & 9: dispatch, ops, card, signals, dashboard and monitors", () => {
 		test("item 1 (v36): realProcessRunner never spawns when signal is already aborted (40 runs)", async () => {
 			const dir = tempDir("qa12-v36-");
@@ -83,13 +88,8 @@ describe("qa12-dispatch-ops", () => {
 			mkdirSync(locked, { recursive: true, mode: 0o700 });
 			writeFileSync(join(locked, "tok"), "x");
 			chmodSync(locked, 0o000);
-			restores.push(() => chmodSync(locked, 0o700));
-			let caught: unknown;
-			try {
-				secretInodes(secrets);
-			} catch (error) {
-				caught = error;
-			}
+			cleanups.push(() => chmodSync(locked, 0o700));
+			const caught = thrown(() => secretInodes(secrets));
 			expect(caught).toBeInstanceOf(BackupError);
 			expect((caught as BackupError).code).toBe("bundle_failed");
 			expect((caught as BackupError).message).toContain(locked);
@@ -104,13 +104,8 @@ describe("qa12-dispatch-ops", () => {
 			mkdirSync(noexec, { recursive: true, mode: 0o700 });
 			writeFileSync(token, "x");
 			chmodSync(noexec, 0o400);
-			restores.push(() => chmodSync(noexec, 0o700));
-			let caught: unknown;
-			try {
-				secretInodes(secrets);
-			} catch (error) {
-				caught = error;
-			}
+			cleanups.push(() => chmodSync(noexec, 0o700));
+			const caught = thrown(() => secretInodes(secrets));
 			expect(caught).toBeInstanceOf(BackupError);
 			expect((caught as BackupError).code).toBe("bundle_failed");
 			expect((caught as BackupError).message).toContain(token);
@@ -121,12 +116,7 @@ describe("qa12-dispatch-ops", () => {
 			const home = tempDir("qa12-aa12-");
 			const logFileSlot = join(home, "logs", "jabbu.log");
 			mkdirSync(logFileSlot, { recursive: true });
-			let caught: unknown;
-			try {
-				openLogSink(home);
-			} catch (error) {
-				caught = error;
-			}
+			const caught = thrown(() => openLogSink(home));
 			expect(caught).toBeInstanceOf(LogDirError);
 			expect((caught as LogDirError).message).toContain(logFileSlot);
 			expect((caught as LogDirError).message).toContain("EISDIR");
@@ -185,8 +175,7 @@ describe("qa12-dispatch-ops", () => {
 });
 
 describe("qa50b-lane-l", () => {
-	const root = mkdtempSync(join(tmpdir(), "jabbu-qa50b-lane-l-"));
-	afterAll(() => rmSync(root, { recursive: true, force: true }));
+	const root = tempDir("jabbu-qa50b-lane-l-");
 
 	describe("qa50b-low lane L", () => {
 		test("L-6 an ompExecutable that is a directory is a runtime problem, not an exception", async () => {
@@ -292,22 +281,7 @@ describe("qa50b-lane-m", () => {
 	const FAKE_BOT_TOKEN = ["xoxb", "TEST", "0", "lanem"].join("-");
 	const FAKE_GH = `ghp_${"T".repeat(36)}`;
 
-	const cleanups: Array<() => void> = [];
-	afterEach(() => {
-		for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-	});
-
-	function tempDir(prefix: string): string {
-		const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-		cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-		return dir;
-	}
-
-	function home(): TestHome {
-		const h = makeHome("jabbu-lane-m-home-");
-		cleanups.push(h.remove);
-		return h;
-	}
+	const realTempDir = (prefix: string): string => realpathSync(tempDir(prefix));
 
 	describe("M-1: dispatchHosts lookups take only the config's own keys", () => {
 		test("constructor, __proto__ and toString are unknown hosts, a configured one resolves", () => {
@@ -321,12 +295,8 @@ describe("qa50b-lane-m", () => {
 
 	describe("M-3·M-5: lane root and status messages", () => {
 		test("M-3: a title with mention syntax stays text in the root and the status and pings no one", async () => {
-			const h = laneHarness(home().dir);
-			const repos: string[] = [];
-			cleanups.push(() => {
-				h.close();
-				for (const repo of repos) removeRepoAndWorktrees(repo);
-			});
+			const h = laneHarness(newHome("jabbu-lane-m-home-").dir);
+			cleanups.push(() => h.close());
 			const lane = await h.manager.start({
 				title: "<!channel> <@700000000000000001> 알림",
 				cwd: makeRepo(repos),
@@ -348,12 +318,8 @@ describe("qa50b-lane-m", () => {
 		});
 
 		test("M-5: a failed status post leaves the root reading ❌, not 🔄", async () => {
-			const h = laneHarness(home().dir);
-			const repos: string[] = [];
-			cleanups.push(() => {
-				h.close();
-				for (const repo of repos) removeRepoAndWorktrees(repo);
-			});
+			const h = laneHarness(newHome("jabbu-lane-m-home-").dir);
+			cleanups.push(() => h.close());
 			const original = h.transport.createMessage.bind(h.transport);
 			let posted = 0;
 			h.transport.createMessage = async (args) => {
@@ -376,7 +342,7 @@ describe("qa50b-lane-m", () => {
 
 	describe("M-4: a lane does not start inside a submodule", () => {
 		test("resolveLaneRepo refuses a work tree that has a superproject", async () => {
-			const top = tempDir("jabbu-lane-m-sub-");
+			const top = realTempDir("jabbu-lane-m-sub-");
 			const git: GitRunner = async (args) => {
 				const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
 				// `--show-toplevel --show-superproject-working-tree`: the submodule's top, then its superproject.
@@ -461,7 +427,7 @@ describe("qa50b-lane-m", () => {
 
 	describe("M-16·M-17: dashboard masking", () => {
 		test("M-16: a tool call name holding a token is masked in the conversation", () => {
-			const dir = tempDir("jabbu-lane-m-conv-");
+			const dir = realTempDir("jabbu-lane-m-conv-");
 			const file = join(dir, "s.jsonl");
 			const at = (n: number) => new Date(1_800_000_000_000 + n * 1000).toISOString();
 			const records = [
@@ -502,15 +468,8 @@ describe("qa50b-lane-m", () => {
 // under secrets/ is refused at resolve time. qa-j medium #70 (with #22, #23): a turn snapshot's git call keeps its
 // deadline when a clean filter's child holds the pipes, and never follows an inherited GIT_DIR.
 describe("medium-qa-j", () => {
-	const dirs: string[] = [];
-
-	afterEach(() => {
-		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
-
 	function layout(): { root: string; home: string } {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-qaj-ws-")));
-		dirs.push(root);
+		const root = realpathSync(tempDir("jabbu-qaj-ws-"));
 		const home = join(root, "home");
 		mkdirSync(join(home, "secrets"), { recursive: true });
 		mkdirSync(join(home, "scripts"));
@@ -556,9 +515,7 @@ describe("medium-qa-j", () => {
 
 	describe("qa-j #70/#22/#23 turn snapshot git", () => {
 		test("a clean filter whose child holds the pipes cannot push the call past its deadline", async () => {
-			const repos: string[] = [];
 			const repo = makeRepo(repos);
-			dirs.push(...repos);
 			git(repo, "config", "filter.slow.clean", "sleep 20");
 			writeFileSync(join(repo, ".gitattributes"), "*.txt filter=slow\n");
 			writeFileSync(join(repo, "a.txt"), "x\n");
@@ -571,10 +528,8 @@ describe("medium-qa-j", () => {
 		}, 30_000);
 
 		test("an inherited GIT_DIR does not redirect the call to another repository", async () => {
-			const repos: string[] = [];
 			const mine = makeRepo(repos);
 			const other = makeRepo(repos);
-			dirs.push(...repos);
 			writeFileSync(join(other, "b.md"), "b\n");
 			git(other, "add", "b.md");
 			git(other, "commit", "-q", "-m", "other");
@@ -782,13 +737,9 @@ describe("r43-status-f1", () => {
 	let store: ReturnType<typeof openBotStore>;
 
 	beforeEach(() => {
-		home = makeHome("jabbu-r43-status-f1-");
+		home = newHome("jabbu-r43-status-f1-");
 		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW }, "Asia/Seoul");
-	});
-
-	afterEach(() => {
-		store.close();
-		home.remove();
+		cleanups.push(() => store.close());
 	});
 
 	function addMonitor(name: string, trigger: unknown): Promise<unknown> {
@@ -856,9 +807,8 @@ describe("r43-status-f1", () => {
 describe("r27-i18n-f2", () => {
 	let home: TestHome;
 	beforeEach(() => {
-		home = makeHome("jabbu-r27-i18n-f2-");
+		home = newHome("jabbu-r27-i18n-f2-");
 	});
-	afterEach(() => home.remove());
 
 	/** A usage error: exit 2, one stderr line naming the command, nothing on stdout. */
 	function expectUsageLine(result: { code: number; stdout: string; stderr: string }, command: string): void {

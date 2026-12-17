@@ -51,6 +51,7 @@ import type { SweepHeartbeat } from "../src/ops/heartbeat";
 import { RESTART_CUT_FILE } from "../src/ops/recovery-restart-cut";
 import type { RunResult } from "../src/ops/run-types";
 import { SCHEMA_VERSION } from "../src/store/schema-version";
+import { discordConfig } from "./helpers/core-fixtures-c";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { treeSnapshot } from "./helpers/tree-snapshot";
@@ -62,18 +63,7 @@ describe("apply", () => {
 	const T0 = Date.UTC(2026, 9, 30, 5, 0, 0);
 
 	/** A minimal config that loads: last-good fixtures must be restorable now that rollback validates them. */
-	const GOOD_CONFIG = JSON.stringify({
-		schemaVersion: 1,
-		channels: {
-			discord: {
-				ownerUserId: "100000000000000001",
-				botTokenFile: "secrets/discord-bot-token",
-				applicationId: "600000000000000000",
-			},
-		},
-		ompExecutable: "/usr/local/bin/omp",
-		workspaceDir: "workspace",
-	});
+	const GOOD_CONFIG = JSON.stringify(discordConfig({}, { botTokenFile: "secrets/discord-bot-token" }));
 
 	let root: string;
 	let home: string;
@@ -341,12 +331,7 @@ describe("apply", () => {
 				if (world.heartbeat !== undefined) return world.heartbeat(world);
 				if (world.lockStartedAt === undefined) return undefined;
 				const since = new Date(world.lockStartedAt);
-				return {
-					ts: new Date(world.lockStartedAt + 500),
-					loopMs: 1,
-					discord: { state: "up", since },
-					draining: false,
-				};
+				return { ts: new Date(world.lockStartedAt + 500), loopMs: 1, discord: { state: "up", since }, draining: false };
 			},
 			pid: nextPid++,
 			isAlive: () => true,
@@ -1854,10 +1839,7 @@ describe("apply", () => {
 				makeDeps(world, busyDrain(world)),
 			);
 			expect(exitCode).toBe(0);
-			expect(readReceipt(receipt).steps.find((s) => s.name === "drain")).toMatchObject({
-				ok: true,
-				ms: 15 * 60_000,
-			});
+			expect(readReceipt(receipt).steps.find((s) => s.name === "drain")).toMatchObject({ ok: true, ms: 15 * 60_000 });
 		});
 
 		test("--cut-after 0 keeps the old behaviour: the timeout cancels the drain and nothing restarts", async () => {
@@ -3179,11 +3161,7 @@ describe("waitTransports", () => {
 		h.deps.sleep = async (ms) => {
 			await originalSleep(ms);
 			if (h.clock - RESTART_AT >= 315_000) {
-				h.setBeat({
-					ts: new Date(h.clock),
-					loopMs: 1,
-					discord: { state: "up", since: new Date(h.clock) },
-				});
+				h.setBeat({ ts: new Date(h.clock), loopMs: 1, discord: { state: "up", since: new Date(h.clock) } });
 			}
 		};
 
@@ -3221,10 +3199,7 @@ describe("waitTransports", () => {
 	test("fails at 120s on normal restart when phase=ready or status throws", async () => {
 		const hReady = makeHarness();
 		const resReady = await waitTransports(RESTART_AT, hReady.deps, POLL_MS);
-		expect(resReady).toEqual({
-			ok: false,
-			detail: "transports not up within 120s: no heartbeat",
-		});
+		expect(resReady).toEqual({ ok: false, detail: "transports not up within 120s: no heartbeat" });
 		expect(hReady.clock - RESTART_AT).toBe(TRANSPORTS_TIMEOUT_MS);
 
 		const hThrow = makeHarness();
@@ -3232,21 +3207,14 @@ describe("waitTransports", () => {
 			throw new Error("socket closed");
 		});
 		const resThrow = await waitTransports(RESTART_AT, hThrow.deps, POLL_MS);
-		expect(resThrow).toEqual({
-			ok: false,
-			detail: "transports not up within 120s: no heartbeat",
-		});
+		expect(resThrow).toEqual({ ok: false, detail: "transports not up within 120s: no heartbeat" });
 		expect(hThrow.clock - RESTART_AT).toBe(TRANSPORTS_TIMEOUT_MS);
 	});
 
 	test("extends past 120s on stale pre-restart heartbeat while phase=boot_backup until post-restart heartbeat arrives", async () => {
 		const h = makeHarness();
 		const staleTs = new Date(RESTART_AT - 5_000);
-		h.setBeat({
-			ts: staleTs,
-			loopMs: 1,
-			discord: { state: "up", since: staleTs },
-		});
+		h.setBeat({ ts: staleTs, loopMs: 1, discord: { state: "up", since: staleTs } });
 		h.setStatus(async () => ({
 			ok: true,
 			status: { phase: h.clock - RESTART_AT < 200_000 ? "boot_backup" : "ready" },
@@ -3255,11 +3223,7 @@ describe("waitTransports", () => {
 		h.deps.sleep = async (ms) => {
 			await originalSleep(ms);
 			if (h.clock - RESTART_AT >= 210_000) {
-				h.setBeat({
-					ts: new Date(h.clock),
-					loopMs: 1,
-					discord: { state: "up", since: new Date(h.clock) },
-				});
+				h.setBeat({ ts: new Date(h.clock), loopMs: 1, discord: { state: "up", since: new Date(h.clock) } });
 			}
 		};
 
@@ -3337,10 +3301,7 @@ describe("apply-crash", () => {
 		for (const point of APPLY_POINTS) {
 			test(`${point}: the process dies, the re-run applies, and no lock is left behind`, async () => {
 				const world = makeWorld();
-				const killed = await runChild(APPLY_CHILD, world.arg, {
-					JABBU_TEST_HOOKS: "1",
-					JABBU_TEST_CRASH_AT: point,
-				});
+				const killed = await runChild(APPLY_CHILD, world.arg, { JABBU_TEST_HOOKS: "1", JABBU_TEST_CRASH_AT: point });
 				expect(killed.exitCode).toBe(137);
 				// The dead process never released its lock: the re-run has to take it over instead of waiting on it.
 				expect(existsSync(world.lockPath)).toBe(true);

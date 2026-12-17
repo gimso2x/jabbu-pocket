@@ -65,19 +65,9 @@ describe("AgentRuntime registry", () => {
 		const agy = getRuntime("agy");
 		expect(def).toBe(omp);
 		expect(omp.kind).toBe("omp");
-		expect(omp.capabilities).toEqual({
-			hostTools: true,
-			hostMcp: false,
-			ownerDialogs: true,
-			usageMetering: true,
-		});
+		expect(omp.capabilities).toEqual({ hostTools: true, hostMcp: false, ownerDialogs: true, usageMetering: true });
 		expect(agy.kind).toBe("agy");
-		expect(agy.capabilities).toEqual({
-			hostTools: true,
-			hostMcp: true,
-			ownerDialogs: false,
-			usageMetering: false,
-		});
+		expect(agy.capabilities).toEqual({ hostTools: true, hostMcp: true, ownerDialogs: false, usageMetering: false });
 	});
 
 	test("throws on unknown runtime kind", () => {
@@ -174,10 +164,7 @@ function makeHostOps(): TaskHostOps & TaskResumeOps {
 			return { sha: "b".repeat(40), clean: true };
 		},
 		async progressLag(): Promise<HostResult<ProgressLag>> {
-			return {
-				ok: true,
-				value: { progressCommit: "", codeCommitsSince: 0, progressDirty: false, otherDirty: 0 },
-			};
+			return { ok: true, value: { progressCommit: "", codeCommitsSince: 0, progressDirty: false, otherDirty: 0 } };
 		},
 		async readPlan(): Promise<HostResult<string | undefined>> {
 			return { ok: true, value: undefined };
@@ -484,11 +471,7 @@ describe("sshOmpRuntime", () => {
 			if (script.includes("PROFILE") && script.includes("--version")) {
 				const asked = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
 				const cwd = asked.startsWith("/") ? asked : "/home/worker/work";
-				return {
-					code: 0,
-					stdout: `OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`,
-					timedOut: false,
-				};
+				return { code: 0, stdout: `OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`, timedOut: false };
 			}
 			return { code: 0, stdout: "STATE inactive\nSESS-PATH \nTEXT\n원격 답", timedOut: false };
 		};
@@ -675,10 +658,7 @@ describe("sshOmpRuntime lifecycle (r51 F4-F7)", () => {
 
 		// A unit still active after the bounded wait is a real failure, not a timeout misreport.
 		const busy = recording(() => ({ code: 0, stdout: "active\n", timedOut: false }));
-		expect(await rtOf(busy.run).close(row)).toEqual({
-			ok: false,
-			error: expect.stringContaining("still active"),
-		});
+		expect(await rtOf(busy.run).close(row)).toEqual({ ok: false, error: expect.stringContaining("still active") });
 	});
 
 	test("interrupt still reports the re-read state when the unit stays active (F5)", async () => {
@@ -697,10 +677,7 @@ describe("sshOmpRuntime lifecycle (r51 F4-F7)", () => {
 
 	test("close fails while the unit is still deactivating (r73 F5)", async () => {
 		const { run } = recording(() => ({ code: 0, stdout: "deactivating\n", timedOut: false }));
-		expect(await rtOf(run).close(row)).toEqual({
-			ok: false,
-			error: expect.stringContaining("still deactivating"),
-		});
+		expect(await rtOf(run).close(row)).toEqual({ ok: false, error: expect.stringContaining("still deactivating") });
 	});
 
 	test("the stop waits read ActiveState until inactive, with a 15 s budget (r73 F5)", async () => {
@@ -728,12 +705,7 @@ describe("sshOmpRuntime lifecycle (r51 F4-F7)", () => {
 	test("read does not serve the previous turn's answer while a run is in flight (F6)", async () => {
 		const sessionJson = (text: string) =>
 			JSON.stringify({
-				lines: [
-					JSON.stringify({
-						type: "message",
-						message: { role: "assistant", content: [{ type: "text", text }] },
-					}),
-				],
+				lines: [JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text }] } })],
 			});
 		// Unit active: the TEXT payload is stale, so the session tail wins.
 		const active = recording((_script, step) =>

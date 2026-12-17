@@ -17,11 +17,13 @@ import { join } from "node:path";
 import {
 	BACKUP_FILE_PATTERN,
 	BUNDLE_FILE_PATTERN,
+	pruneBackups,
 	readStamp,
 	retentionDoomed,
 	runBackup,
 	STAMP_FILE,
 } from "../src/ops/backup";
+import { pruneRemoteRetention } from "../src/ops/offsite-retention";
 import { dailyBackupNames, seedDb } from "./helpers/backup-fixtures";
 
 const sha256OfFile = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -886,4 +888,35 @@ describe("concurrent same-second runBackup runs (r20 F2)", () => {
 		expect(stamp?.bundle).toBe((result.bundle as string).split("/").pop());
 		expect(readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"))).toEqual([]);
 	}, 120000);
+});
+
+describe("skipBundle retention", () => {
+	const TODAY_DB = "jabbu-20261216-010101.db";
+	const TODAY_BUNDLE = "jabbu-bundle-20261216-010101.tar.gz";
+	const FUTURE_BUNDLE = "jabbu-bundle-20261220-010101.tar.gz";
+
+	test("local prune keeps today's bundle when a future-dated bundle exists and the run only made the db", () => {
+		for (const name of [TODAY_DB, TODAY_BUNDLE, FUTURE_BUNDLE]) writeFileSync(join(home, name), "x");
+		pruneBackups(home, 1, join(home, TODAY_DB));
+		expect(existsSync(join(home, TODAY_BUNDLE))).toBe(true);
+		expect(existsSync(join(home, FUTURE_BUNDLE))).toBe(false);
+	});
+
+	test("without a bundle of the run's day, keep still counts that many bundle days", () => {
+		const names = [FUTURE_BUNDLE, "jabbu-bundle-20261215-010101.tar.gz", "jabbu-bundle-20261214-010101.tar.gz"];
+		expect(retentionDoomed(names, 2, [TODAY_DB], BUNDLE_FILE_PATTERN)).toEqual(["jabbu-bundle-20261214-010101.tar.gz"]);
+	});
+
+	test("remote retention follows the same rule", async () => {
+		const names = [TODAY_DB, TODAY_BUNDLE, FUTURE_BUNDLE];
+		const result = await pruneRemoteRetention({
+			remote: async (command) =>
+				({ code: 0, stdout: command.startsWith("ls") ? names.join("\n") : "", stderr: "" }) as never,
+			dir: "/r",
+			keep: 1,
+			guarded: [TODAY_DB],
+			describe: () => "failed",
+		});
+		expect(result.removed).toEqual([FUTURE_BUNDLE]);
+	});
 });
