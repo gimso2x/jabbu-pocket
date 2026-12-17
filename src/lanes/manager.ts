@@ -81,6 +81,7 @@ import {
 } from "./manager-constants";
 import { GateHost } from "./manager-gate";
 import {
+	archiveLaneProgress,
 	cleanupStartLeftovers,
 	laneWorktreeDirTaken,
 	preserveLaneArtifacts,
@@ -219,6 +220,7 @@ export class LaneManager {
 			removeWorktree: (input) => ops.removeWorktree(input),
 			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
 			preserve: (name, worktree) => preserveLaneArtifacts(this.#deps, name, worktree),
+			archiveProgress: (name, worktree) => archiveLaneProgress(this.#deps, name, worktree),
 			sync: (row) => this.#sync(row, "transition"),
 			showResult: (row, fresh) => this.#showResult(row, fresh),
 			editCard: (row, cardTs, view) => editCard(this.#deps, row, cardTs, view),
@@ -1308,6 +1310,7 @@ export class LaneManager {
 							await preserveLaneArtifacts(this.#deps, name, worktree);
 						},
 						preserveEvidence: () => preserveLaneArtifacts(this.#deps, name, worktree),
+						archiveProgress: () => archiveLaneProgress(this.#deps, name, worktree),
 					},
 				);
 			}

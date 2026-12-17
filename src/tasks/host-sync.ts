@@ -103,8 +103,31 @@ async function keptIgnoredOf(listing: string, relist: (dir: string) => Promise<s
 }
 
 /** Why the worktree stays: the kept ignored paths (count and the first few). */
-const keptReason = (kept: string[], where: string): string =>
-	`git이 무시하는 파일 ${kept.length}건(${redactThenClip(kept.slice(0, KEPT_SHOWN).join("; "), LINE_MAX)}${kept.length > KEPT_SHOWN ? "; …" : ""})이 있어 worktree를 지우지 않았습니다: ${where} — 옮길 것을 옮긴 뒤 손으로 지우세요`;
+export function keptReason(kept: string[], where: string): string {
+	return `git이 무시하는 파일 ${kept.length}건(${redactThenClip(kept.slice(0, KEPT_SHOWN).join("; "), LINE_MAX)}${kept.length > KEPT_SHOWN ? "; …" : ""})이 있어 worktree를 지우지 않았습니다: ${where} — 옮길 것을 옮긴 뒤 손으로 지우세요`;
+}
+
+/**
+ * The ignored paths of `dir` a cleanup must not delete unseen, or why git could not list them. No worktree at `dir` is
+ * an empty list; a failed `git ls-files` is an error (never an empty list a caller would delete on).
+ */
+export async function keptIgnoredPaths(
+	git: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>,
+	dir: string,
+): Promise<{ ok: true; paths: string[] } | { ok: false; reason: string }> {
+	if (!existsSync(dir)) return { ok: true, paths: [] };
+	const listed = await git(["-C", dir, ...IGNORED_LIST_ARGS]);
+	if (listed.code !== 0)
+		return {
+			ok: false,
+			reason: `git ls-files 실패(${dir}): ${redactThenClip(listed.stderr.trim().split("\n")[0] ?? "", LINE_MAX)} — worktree를 지우지 않았습니다. 확인 뒤 손으로 지우세요`,
+		};
+	const kept = await keptIgnoredOf(listed.stdout, async (sub) => {
+		const inner = await git(["-C", dir, ...FILE_LIST_ARGS, "--", sub]);
+		return inner.code === 0 ? inner.stdout : undefined;
+	});
+	return { ok: true, paths: kept };
+}
 
 /**
  * The local twin of `removeRemoteWorktree`'s ignored-file check, for a lane or task landing on this machine: why its
@@ -114,15 +137,9 @@ export async function keptIgnoredNote(
 	git: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>,
 	dir: string,
 ): Promise<string | undefined> {
-	if (!existsSync(dir)) return undefined;
-	const listed = await git(["-C", dir, ...IGNORED_LIST_ARGS]);
-	if (listed.code !== 0)
-		return `git ls-files 실패(${dir}): ${redactThenClip(listed.stderr.trim().split("\n")[0] ?? "", LINE_MAX)} — worktree를 지우지 않았습니다. 확인 뒤 손으로 지우세요`;
-	const kept = await keptIgnoredOf(listed.stdout, async (sub) => {
-		const inner = await git(["-C", dir, ...FILE_LIST_ARGS, "--", sub]);
-		return inner.code === 0 ? inner.stdout : undefined;
-	});
-	return kept.length === 0 ? undefined : keptReason(kept, dir);
+	const listed = await keptIgnoredPaths(git, dir);
+	if (!listed.ok) return listed.reason;
+	return listed.paths.length === 0 ? undefined : keptReason(listed.paths, dir);
 }
 
 /**

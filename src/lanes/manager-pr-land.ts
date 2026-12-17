@@ -6,6 +6,7 @@ import type { LaneRow } from "../store/lane-rows";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import type { LaneCardView } from "./card";
 import type { LandResult } from "./land";
+import type { ProgressArchiveResult } from "./lane-artifacts";
 import type { LaneManagerDeps } from "./manager-types";
 import { isPollStep, runPrLanding } from "./pr-land";
 import { prLandDeps } from "./pr-land-deps";
@@ -32,6 +33,7 @@ export interface PrLandCtx {
 	removeWorktree: PrLandDeps["removeWorktree"];
 	patchLand(name: string, patch: Partial<LaneLand>, entry?: { event: string; detail?: string }): LaneRow;
 	preserve(name: string, worktree: string): Promise<void>;
+	archiveProgress(name: string, worktree: string): Promise<ProgressArchiveResult>;
 	sync(row: LaneRow): Promise<LaneRow>;
 	showResult(row: LaneRow, fresh: boolean): Promise<void>;
 	editCard(row: LaneRow, cardTs: string, view: LaneCardView): Promise<void>;
@@ -125,6 +127,7 @@ export class PrLandHost {
 						await deps.stopWhenIdle(lane.originKey);
 						await this.#ctx.preserve(name, at.worktree);
 					},
+					archiveProgress: () => this.#ctx.archiveProgress(name, at.worktree),
 					now: () => deps.clock.now(),
 					save: (saved) => void this.#ctx.patchLand(name, { prLand: saved }),
 				}),

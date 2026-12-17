@@ -191,6 +191,20 @@ describe("task-land", () => {
 			expect(mergeInbounds()).toHaveLength(0);
 		});
 
+		test("AC-9: a lone root PROGRESS.md in a local [TASK] worktree is still refused (no archive hook)", async () => {
+			const { row } = seed();
+			writeFileSync(join(repo, ".git", "info", "exclude"), "/PROGRESS.md\n");
+			writeFileSync(join(row.worktree, "PROGRESS.md"), "task progress\n");
+			const sha = tipOf(row);
+			const result = await daemon.autoLand(row);
+			expect(result.state).toBe("landed");
+			if (result.state !== "landed") return;
+			expect(result.notes.join("\n")).toContain("git이 무시하는 파일 1건(PROGRESS.md)");
+			expect(existsSync(row.worktree)).toBe(true);
+			expect(git(repo, "branch", "--list", row.branch)).not.toBe("");
+			expect(git(repo, "rev-parse", "main")).toBe(sha);
+		});
+
 		describe("AC-3: handoff — main does not move, exactly one '머지해'", () => {
 			/** Lands, then checks: handoff naming `reason`, main at `mainBefore`, one "머지해", the task still in review. */
 			async function expectHandoff(row: TaskRow, reason: string, mainBefore: string) {

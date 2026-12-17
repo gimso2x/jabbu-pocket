@@ -9,7 +9,7 @@ import type { Store } from "../store/db";
 import type { TaskHostOps } from "../tasks/host";
 import { preserveAcrossRoots } from "./artifact-roots";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
-import { type ArtifactProblem, preserveFileEvidence } from "./progress-evidence";
+import { type ArtifactProblem, preserveFileEvidence, verifyProgressEvidence } from "./progress-evidence";
 
 /** Hashes bytes the way `preserveFileEvidence` reads back (sha256 hex). */
 const hashOf = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
@@ -80,6 +80,58 @@ export interface LaneArtifactDeps {
 	store: Pick<Store, "getLane" | "patchLane">;
 	log: Pick<Logger, "warn">;
 	lanesDir?: string;
+}
+
+/** The outcome of archiving a lone root `PROGRESS.md` before its lane worktree goes. */
+export type ProgressArchiveResult = { ok: true; sha256: string } | { ok: false; reason: string };
+
+/** What `archiveLaneProgress` needs: the registry rows, the info/warn log and `<jabbu home>/lanes`. */
+export interface LaneProgressArchiveDeps {
+	store: Pick<Store, "getLane" | "patchLane">;
+	log: Pick<Logger, "info" | "warn">;
+	lanesDir?: string;
+}
+
+/**
+ * Keeps the lane worktree's root `PROGRESS.md` at `<lanesDir>/<lane>/artifacts/<sha256>` before cleanup removes the
+ * worktree: verified as a regular file inside the worktree and within the size cap, written and hash-checked (or
+ * reused when the same hash is already kept on disk), and recorded in `lane.meta.evidence` as `preserved`. Never
+ * throws: a failure is a warn log and a reason the caller turns into a refused cleanup.
+ */
+export async function archiveLaneProgress(
+	deps: LaneProgressArchiveDeps,
+	name: string,
+	worktree: string,
+): Promise<ProgressArchiveResult> {
+	const failed = (reason: string): ProgressArchiveResult => {
+		deps.log.warn("lane_progress_archive_failed", { lane: name, reason });
+		return { ok: false, reason };
+	};
+	try {
+		if (deps.lanesDir === undefined) return failed("lanesDir가 없습니다");
+		const lane = deps.store.getLane(name);
+		if (lane === undefined) return failed("레인 기록을 찾지 못했습니다");
+		const verified = await verifyProgressEvidence(worktree, { file: "PROGRESS.md" });
+		if (!verified.ok) return failed(verified.reason);
+		if (!("file" in verified.value)) return failed("PROGRESS.md 증거 형식이 아닙니다");
+		const { sha256 } = verified.value;
+		const artifactsDir = join(deps.lanesDir, name, "artifacts");
+		const kept = await preserveFileEvidence(worktree, artifactsDir, [{ file: "PROGRESS.md", sha256 }]);
+		const archived = kept.evidence.find(
+			(entry): entry is LaneFileEvidence => "file" in entry && entry.file === "PROGRESS.md" && entry.preserved === true,
+		);
+		if (archived === undefined) return failed(kept.problems[0]?.detail ?? "PROGRESS.md 보관본을 확인하지 못했습니다");
+		const entry: LaneFileEvidence = { file: "PROGRESS.md", sha256, preserved: true };
+		const evidence = lane.meta.evidence ?? [];
+		const updated = evidence.some((item) => "file" in item && item.file === "PROGRESS.md")
+			? evidence.map((item) => ("file" in item && item.file === "PROGRESS.md" ? entry : item))
+			: [...evidence, entry];
+		deps.store.patchLane(name, undefined, { evidence: updated });
+		deps.log.info("lane_progress_archived", { lane: name, sha256 });
+		return { ok: true, sha256 };
+	} catch (error) {
+		return failed(String(error));
+	}
 }
 
 /**

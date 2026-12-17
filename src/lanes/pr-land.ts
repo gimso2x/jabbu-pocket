@@ -382,7 +382,11 @@ async function finish(run: PrRun): Promise<PrLandOutcome> {
 					push: false,
 				},
 				{ removeWorktree: deps.removeWorktree },
-				{ beforeCleanup: deps.beforeCleanup, preserveEvidence: deps.beforeCleanup },
+				{
+					beforeCleanup: deps.beforeCleanup,
+					preserveEvidence: deps.beforeCleanup,
+					archiveProgress: deps.archiveProgress,
+				},
 			)
 		: deps.worktree.cleanUp());
 	const cleanup = [state.syncNote, left].filter((part): part is string => part !== undefined).join(" · ");
