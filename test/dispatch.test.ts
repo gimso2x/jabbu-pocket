@@ -149,11 +149,7 @@ async function abortKillsSleeper(prefix: string, sleeper: string, selfPid = fals
 		const ready = fileAppears(dir, "pid");
 		const abort = new AbortController();
 		const cmd = selfPid ? `${sleeper} & wait` : `${sleeper} & echo $! > pid.tmp && mv pid.tmp pid; wait`;
-		const run = realProcessRunner(["sh", "-c", cmd], {
-			cwd: dir,
-			timeoutMs: 600_000,
-			signal: abort.signal,
-		});
+		const run = realProcessRunner(["sh", "-c", cmd], { cwd: dir, timeoutMs: 600_000, signal: abort.signal });
 		await within(ready, 4_000, "the grandchild pid file");
 		// A sub-second failure here names only what was observed; its cause (a refused fork, an early kill, …) is a
 		// hypothesis for the log, nothing this test can prove.
@@ -754,10 +750,7 @@ describe("herdr local start cleanup failure is surfaced (r46 F2)", () => {
 			"workspace create": resultJson({ workspace: { workspace_id: "W7" } }),
 			"workspace close": CLOSE_BOOM,
 		});
-		expect(result).toEqual({
-			ok: false,
-			error: "workspace create returned no root pane; cleanup failed: close-boom",
-		});
+		expect(result).toEqual({ ok: false, error: "workspace create returned no root pane; cleanup failed: close-boom" });
 		expect(closes).toEqual([["herdr", "workspace", "close", "W7"]]);
 	});
 });
@@ -829,19 +822,13 @@ describe("herdr remote start cleanup failure is surfaced (r46 F2)", () => {
 
 	test("a workspace create with no ids whose cleanup close fails names both failures", async () => {
 		const { result, closes } = await remoteWithFailingClose("workspace-ids");
-		expect(result).toEqual({
-			ok: false,
-			error: "workspace create returned no ids; cleanup failed: close-boom",
-		});
+		expect(result).toEqual({ ok: false, error: "workspace create returned no ids; cleanup failed: close-boom" });
 		expect(closes).toEqual([["workspace", "close", "WS-NEW"]]);
 	});
 
 	test("a tab create with no pane whose cleanup close fails names both failures", async () => {
 		const { result, closes } = await remoteWithFailingClose("tab-ids");
-		expect(result).toEqual({
-			ok: false,
-			error: "tab create returned no ids; cleanup failed: close-boom",
-		});
+		expect(result).toEqual({ ok: false, error: "tab create returned no ids; cleanup failed: close-boom" });
 		expect(closes).toEqual([["tab", "close", "T-MINE"]]);
 	});
 });
@@ -867,11 +854,7 @@ describe("herdr start prompt confirmation (r46 F3)", () => {
 
 	test("a stalled first prompt is unconfirmed — and the workspace is NOT closed, even with the flag", async () => {
 		const { result, closes } = await localSteps({ "agent prompt": herdrError("agent_prompt_stalled") }, true);
-		expect(result).toEqual({
-			ok: false,
-			unconfirmed: true,
-			error: "agent prompt unconfirmed: agent_prompt_stalled",
-		});
+		expect(result).toEqual({ ok: false, unconfirmed: true, error: "agent prompt unconfirmed: agent_prompt_stalled" });
 		expect(closes).toEqual([]);
 	});
 
@@ -890,11 +873,7 @@ describe("herdr start prompt confirmation (r46 F3)", () => {
 			},
 			{ closeOnPromptFailure: true },
 		);
-		expect(result).toEqual({
-			ok: false,
-			unconfirmed: true,
-			error: "agent prompt unconfirmed: agent_prompt_stalled",
-		});
+		expect(result).toEqual({ ok: false, unconfirmed: true, error: "agent prompt unconfirmed: agent_prompt_stalled" });
 		expect(closes).toEqual([]);
 	});
 });
@@ -1062,10 +1041,7 @@ describe("herdr workspace list shape", () => {
 	}
 
 	test("a workspace list that is not an array is a clean JSON error, not a throw", async () => {
-		await expect(remoteWithList({})).resolves.toEqual({
-			ok: false,
-			error: "workspace list output is not JSON",
-		});
+		await expect(remoteWithList({})).resolves.toEqual({ ok: false, error: "workspace list output is not JSON" });
 	});
 
 	test("null entries in the workspace list are skipped and the owners workspace is found", async () => {
@@ -1188,11 +1164,7 @@ describe("herdr follow-up with a cut stderr tail (r46 F8)", () => {
 	test("a stall code at the end of a warning-filled tail is still unconfirmed, not a plain failure", async () => {
 		const stderr = `${"deprecation warning\n".repeat(300)}${JSON.stringify({ error: { code: "agent_prompt_stalled", message: "stalled" } })}`;
 		const { result, calls } = await followTail(stderr);
-		expect(result).toEqual({
-			ok: false,
-			unconfirmed: true,
-			error: "agent prompt unconfirmed: agent_prompt_stalled",
-		});
+		expect(result).toEqual({ ok: false, unconfirmed: true, error: "agent prompt unconfirmed: agent_prompt_stalled" });
 		expect(calls).toHaveLength(1);
 	});
 
@@ -1224,10 +1196,7 @@ describe("herdr failure reasons", () => {
 	test("non-JSON stderr is shown as is; with nothing to show the exit code remains", async () => {
 		expect(
 			await prompt({ code: 255, stdout: "", stderr: "ssh: connect to host wsl: timed out\n", timedOut: false }),
-		).toEqual({
-			ok: false,
-			error: "agent prompt failed: ssh: connect to host wsl: timed out",
-		});
+		).toEqual({ ok: false, error: "agent prompt failed: ssh: connect to host wsl: timed out" });
 		expect(await prompt({ code: 1, stdout: "", timedOut: false })).toEqual({
 			ok: false,
 			error: "agent prompt failed: exit 1",
@@ -1310,10 +1279,7 @@ describe("herdrAgentStatus", () => {
 			expect(await ask(answer)).toEqual({ ok: true, status });
 		}
 		expect(await ask(listing([{ name: "t-1", agent_status: "napping" }]))).toEqual({ ok: true, status: "unknown" });
-		expect(await ask(listing([{ name: "t-1", agent_status: "constructor" }]))).toEqual({
-			ok: true,
-			status: "unknown",
-		});
+		expect(await ask(listing([{ name: "t-1", agent_status: "constructor" }]))).toEqual({ ok: true, status: "unknown" });
 		expect(await ask(listing([{ name: "t-1" }]))).toEqual({ ok: true, status: "unknown" });
 	});
 
@@ -1639,16 +1605,7 @@ describe("qa50b lane H: local worker follow-up and pipe-holding children", () =>
 			}
 			return { code: 0, stdout: "{}", timedOut: false };
 		};
-		const built = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
-			herdr: {},
-			...(tasks === undefined ? {} : { tasks }),
-			log: { info() {}, warn() {} },
-			run,
-		});
+		const built = buildTool({ herdr: {}, ...(tasks === undefined ? {} : { tasks }), run });
 		return { built, calls };
 	}
 	const verbs = (calls: string[][]) => calls.map((cmd) => cmd.slice(1, 3).join(" "));
@@ -1756,15 +1713,12 @@ describe("herdr prompts kept for the dashboard (herdr_prompts)", () => {
 				timedOut: false,
 			};
 		};
-		const built = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
+		const built = buildTool({
 			homeDir: dir,
 			workspaceDir: dir,
 			herdr: {},
 			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 			tasks,
-			log: { info() {}, warn() {} },
 			run,
 			recordPrompt: (input) => store.recordHerdrPrompt(input),
 		});
@@ -1872,11 +1826,7 @@ describe("herdr prompts kept for the dashboard (herdr_prompts)", () => {
 
 		const warned: string[] = [];
 		const held = localTask();
-		const built = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
+		const built = buildTool({
 			herdr: {},
 			tasks: held.tasks,
 			log: { info() {}, warn: (event) => warned.push(event) },
@@ -1940,16 +1890,7 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 
 	test("the ad hoc remote dispatch closes what it created when the prompt fails", async () => {
 		const { words, run } = remoteChain(true);
-		const built = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
-			herdr: {},
-			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-			log: { info() {}, warn() {} },
-			run,
-		});
+		const built = buildTool({ herdr: {}, dispatchHosts: () => ({ wsl: { ssh: "wsl" } }), run });
 		const text = String(await built.execute({ host: "wsl", name: "w-1", task: "작업" }, { signal }));
 		expect(text).toContain("시작 실패");
 		expect(closes(words)).toEqual([["herdr", "workspace", "close", "W1"]]);
@@ -1984,14 +1925,9 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 	test("the dispatch tool hands its turn signal to the herdr start", async () => {
 		const controller = new AbortController();
 		const seen: string[][] = [];
-		const built = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
+		const built = buildTool({
 			herdr: {},
 			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-			log: { info() {}, warn() {} },
 			run: async (cmd) => {
 				seen.push(cmd);
 				// The preflight health script (quoted as one argv word): answer with the asked directory, as a real
@@ -2021,14 +1957,8 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 	test("a non-array result.agents is an error; null entries in an array are still skipped", async () => {
 		for (const agents of [{}, "x", 7, null]) {
 			const run: ProcessRunner = async () => ok(JSON.stringify({ result: { agents } }));
-			expect(await herdrAgentStatus("t-1", { run })).toEqual({
-				ok: false,
-				error: "agent list output has no agents",
-			});
-			expect(await herdrAgentExists("t-1", { run })).toEqual({
-				ok: false,
-				error: "agent list output has no agents",
-			});
+			expect(await herdrAgentStatus("t-1", { run })).toEqual({ ok: false, error: "agent list output has no agents" });
+			expect(await herdrAgentExists("t-1", { run })).toEqual({ ok: false, error: "agent list output has no agents" });
 		}
 		const emptyish: ProcessRunner = async () => ok(JSON.stringify({ result: { agents: [null, 3] } }));
 		expect(await herdrAgentStatus("t-1", { run: emptyish })).toEqual({ ok: true, status: "gone" });
@@ -2049,15 +1979,7 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 
 describe("long-work route sentence lives in one tool description", () => {
 	test("jabbu_dispatch carries LONG_WORK_ROUTE and jabbu_work_start does not", () => {
-		const dispatch = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			herdr: {},
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
-			log: { info() {}, warn() {} },
-			run: async () => ({ code: 0, stdout: "{}", timedOut: false }),
-		});
+		const dispatch = buildTool({ herdr: {} });
 		const lane = buildWorkStartTool({} as Parameters<typeof buildWorkStartTool>[0], "1", "discord/dm/1");
 		expect(dispatch.description).toContain(LONG_WORK_ROUTE);
 		expect(lane.description).not.toContain(LONG_WORK_ROUTE);
@@ -2069,15 +1991,7 @@ describe("dispatch-qa-j", () => {
 	const SIGNAL = { signal: new AbortController().signal };
 
 	function toolWith(run: ProcessRunner, extra: Partial<DispatchToolDeps> = {}) {
-		return buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
-			log: { info() {}, warn() {} },
-			run,
-			...extra,
-		});
+		return buildTool({ run, ...extra });
 	}
 
 	describe("dispatch tool (qa-j)", () => {
@@ -2278,12 +2192,7 @@ describe("dispatch-qa-i-low", () => {
 		test("a freeze that starts during the approval card refuses the delegation", async () => {
 			const runs: string[][] = [];
 			let frozen: { reason: string } | undefined;
-			const tool = buildDispatchTool({
-				originKey: "discord/dm/200000000000000001",
-				ompExecutable: "omp",
-				homeDir: "/h",
-				workspaceDir: "/h/workspace",
-				log: { info() {}, warn() {} },
+			const tool = buildTool({
 				frozen: () => frozen as never,
 				run: async (cmd) => {
 					runs.push(cmd);
@@ -2302,12 +2211,7 @@ describe("dispatch-qa-i-low", () => {
 		test("simple mode passes the abort signal and a prompt without host tools", async () => {
 			let seenSignal: AbortSignal | undefined;
 			let cmdSeen: string[] = [];
-			const tool = buildDispatchTool({
-				originKey: "discord/dm/200000000000000001",
-				ompExecutable: "omp",
-				homeDir: "/h",
-				workspaceDir: "/h/workspace",
-				log: { info() {}, warn() {} },
+			const tool = buildTool({
 				run: async (cmd, opts) => {
 					cmdSeen = inlinePromptFile(cmd);
 					seenSignal = opts.signal;

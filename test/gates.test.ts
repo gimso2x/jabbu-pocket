@@ -767,12 +767,7 @@ describe("gates", () => {
 			});
 			const cap = { usd: 10, timezone: "Asia/Seoul" };
 			const gates = (windowNow: number | undefined) =>
-				collectGates({
-					homeDir: home,
-					now: jumped,
-					...(windowNow === undefined ? {} : { windowNow }),
-					dailyCap: cap,
-				});
+				collectGates({ homeDir: home, now: jumped, ...(windowNow === undefined ? {} : { windowNow }), dailyCap: cap });
 			// Control: raw wall now opens the lane gate — the jump manufactures 25 h of age.
 			expect(gates(undefined).find((g) => g.name === "lanes_stuck")?.state).toBe("open");
 			// Guarded: the lane is fresh at the guarded now, so the gate stays closed — but the cost ceiling still

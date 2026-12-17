@@ -436,12 +436,12 @@ describe("TaskSweeper: r41 F4+F5+F6 (probe pre-warm · repo-pair memo · judged 
 	});
 });
 
-describe("task-changed-paths-cache", () => {
-	const repos: string[] = [];
-	afterEach(() => {
-		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
+const repos: string[] = [];
+afterEach(() => {
+	for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
+describe("task-changed-paths-cache", () => {
 	const realRun: ProcessRunner = async (cmd, opts) => {
 		const run = Bun.spawnSync(cmd, {
 			stdout: "pipe",
@@ -464,7 +464,7 @@ describe("task-changed-paths-cache", () => {
 
 	const count = (calls: string[][], word: string): number => calls.filter((cmd) => cmd.includes(word)).length;
 
-	test("r55 opt F3: an unchanged worktree reuses the paths (one rev-parse, no new diff or status)", async () => {
+	function cacheRig() {
 		const dir = makeRepo(repos);
 		writeFileSync(join(dir, "a.txt"), "x\n");
 		git(dir, "add", "a.txt");
@@ -476,7 +476,11 @@ describe("task-changed-paths-cache", () => {
 			() => undefined,
 			() => now.ms,
 		);
-		const row = { taskId: "T-1", worktree: dir };
+		return { dir, calls, now, changedPaths, row: { taskId: "T-1", worktree: dir } };
+	}
+
+	test("r55 opt F3: an unchanged worktree reuses the paths (one rev-parse, no new diff or status)", async () => {
+		const { dir, calls, changedPaths, row } = cacheRig();
 		writeFileSync(join(dir, "b.txt"), "y\n");
 		expect(await changedPaths(row)).toEqual(["b.txt"]);
 		expect(count(calls, "diff")).toBe(1);
@@ -488,18 +492,7 @@ describe("task-changed-paths-cache", () => {
 	});
 
 	test("r55 opt F3: a new commit and the backstop re-read the paths", async () => {
-		const dir = makeRepo(repos);
-		writeFileSync(join(dir, "a.txt"), "x\n");
-		git(dir, "add", "a.txt");
-		git(dir, "commit", "-q", "-m", "a");
-		const { run, calls } = countingRun();
-		const now = { ms: 1_000_000 };
-		const changedPaths = cachedChangedPaths(
-			run,
-			() => undefined,
-			() => now.ms,
-		);
-		const row = { taskId: "T-1", worktree: dir };
+		const { dir, calls, now, changedPaths, row } = cacheRig();
 		writeFileSync(join(dir, "b.txt"), "y\n");
 		expect(await changedPaths(row)).toEqual(["b.txt"]);
 		git(dir, "add", "b.txt");
@@ -529,11 +522,6 @@ describe("task-changed-paths-cache", () => {
 });
 
 describe("task-changed-paths-rename", () => {
-	const repos: string[] = [];
-	afterEach(() => {
-		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
-
 	const realRun: ProcessRunner = async (cmd, opts) => {
 		const run = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", cwd: opts?.cwd });
 		return { code: run.exitCode ?? 1, stdout: run.stdout.toString(), timedOut: false };

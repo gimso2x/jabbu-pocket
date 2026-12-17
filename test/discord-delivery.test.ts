@@ -154,13 +154,7 @@ describe("discord-delivery", () => {
 	});
 
 	async function ownerDm(id = QUESTION): Promise<void> {
-		const event: DiscordMessageEvent = {
-			id,
-			channel_id: DM,
-			author: { id: OWNER },
-			content: "질문",
-			type: 0,
-		};
+		const event: DiscordMessageEvent = { id, channel_id: DM, author: { id: OWNER }, content: "질문", type: 0 };
 		await transport.emitMessage(event);
 	}
 
@@ -731,20 +725,8 @@ describe("discord-delivery", () => {
 		test("AC-3: duplicate matching bot messages stay failed_ambiguous", async () => {
 			const id = deliver(`${CH}:-`, "짧은 답", "monitor/x");
 			transport.history.set(CH, [
-				{
-					id: "900000000000000001",
-					channel_id: CH,
-					author: { id: BOT, bot: true },
-					content: "짧은 답",
-					type: 0,
-				},
-				{
-					id: "900000000000000002",
-					channel_id: CH,
-					author: { id: BOT, bot: true },
-					content: "짧은 답",
-					type: 0,
-				},
+				{ id: "900000000000000001", channel_id: CH, author: { id: BOT, bot: true }, content: "짧은 답", type: 0 },
+				{ id: "900000000000000002", channel_id: CH, author: { id: BOT, bot: true }, content: "짧은 답", type: 0 },
 			]);
 			transport.createFailures.set(1, new DiscordCallError("ambiguous", "discord_http_503", 503, 0));
 			expect(await adapter.pumpDeliveries()).toBe(0);

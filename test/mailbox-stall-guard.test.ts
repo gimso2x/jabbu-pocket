@@ -51,6 +51,62 @@ import { type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driv
 import { ListeningDriver } from "./helpers/listening-driver";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
+/** Event-driven wait helpers: tests call notify() from log/sink callbacks and await conditions with until(). */
+function stallWaiters() {
+	const waiters = new Set<() => void>();
+	const notify = (): void => {
+		for (const wake of waiters) wake();
+	};
+	function until(predicate: () => boolean): Promise<void> {
+		if (predicate()) return Promise.resolve();
+		const { promise, resolve, reject } = Promise.withResolvers<void>();
+		const check = (): void => {
+			if (!predicate()) return;
+			clearTimeout(timer);
+			waiters.delete(check);
+			resolve();
+		};
+		// sleep-ok: bounded 5s failure timeout for event-driven waiter
+		const timer = setTimeout(() => {
+			waiters.delete(check);
+			reject(new Error("timed out waiting for condition"));
+		}, 5_000);
+		waiters.add(check);
+		return promise;
+	}
+	return { notify, until };
+}
+
+/** Dispatches a manual monitor event under a fresh cron monitor, optionally tying its origin to a session file. */
+function probeMonitor(
+	store: Store,
+	router: OriginRouter,
+	name: string,
+	sessionFileFor?: (origin: string) => void,
+): { monitorId: string; eventId: number; origin: string } {
+	const monitor = store.monitors.addMonitor({
+		name,
+		trigger: { kind: "cron", schedule: "0 0 1 1 *", timezone: "UTC" },
+		instruction: "check",
+		overlap: "queue",
+		enabled: true,
+		channel: OWNER_DM,
+	});
+	const origin = `${MONITOR_ORIGIN_PREFIX}${monitor.id}`;
+	sessionFileFor?.(origin);
+	const event = store.monitors.admitManual(monitor.id);
+	const id = `monitor:${monitor.id}:${event.eventId}:1`;
+	expect(store.monitors.markDispatched(event.eventId, id)).toBe(true);
+	void router.route({
+		platformMessageId: id,
+		originKey: origin,
+		ownerVerified: true,
+		text: "check",
+		threadRef: threadRefOf(OWNER_DM, TOP_LEVEL_TS),
+	});
+	return { monitorId: monitor.id, eventId: event.eventId, origin };
+}
+
 describe("mailbox-stall-guard", () => {
 	const tempDir = useTempDirs();
 
@@ -81,6 +137,17 @@ describe("mailbox-stall-guard", () => {
 		const body = `${lines.map((line) => (typeof line === "string" ? line : JSON.stringify(line))).join("\n")}\n`;
 		writeFileSync(path, body);
 	}
+
+	const sessionBase = [
+		{ id: "s1", type: "session" },
+		{ id: "e2", type: "thinking_level_change" },
+		{ id: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "check" }] } },
+	];
+	const assistantRecord = (text: string, stopReason: string) => ({
+		id: "a1",
+		type: "message",
+		message: { role: "assistant", content: [{ type: "text", text }], stopReason },
+	});
 
 	function makeTurn(overrides: Partial<ActiveTurn> = {}): ActiveTurn {
 		return {
@@ -373,29 +440,10 @@ describe("mailbox-stall-guard", () => {
 			return { platformMessageId: id, originKey: ORIGIN, ownerVerified: true, text, threadRef: id };
 		}
 
-		function setupMonitor(sessionFile?: string): { monitorId: string; eventId: number; origin: string } {
-			const monitor = store.monitors.addMonitor({
-				name: `probe-watch-${++monitorSeq}`,
-				trigger: { kind: "cron", schedule: "0 0 1 1 *", timezone: "UTC" },
-				instruction: "check",
-				overlap: "queue",
-				enabled: true,
-				channel: OWNER_DM,
+		const setupMonitor = (sessionFile?: string) =>
+			probeMonitor(store, router, `probe-watch-${++monitorSeq}`, (origin) => {
+				if (sessionFile !== undefined) sessionFileByOrigin.set(origin, sessionFile);
 			});
-			const origin = `${MONITOR_ORIGIN_PREFIX}${monitor.id}`;
-			if (sessionFile !== undefined) sessionFileByOrigin.set(origin, sessionFile);
-			const event = store.monitors.admitManual(monitor.id);
-			const id = `monitor:${monitor.id}:${event.eventId}:1`;
-			expect(store.monitors.markDispatched(event.eventId, id)).toBe(true);
-			void router.route({
-				platformMessageId: id,
-				originKey: origin,
-				ownerVerified: true,
-				text: "check",
-				threadRef: threadRefOf(OWNER_DM, TOP_LEVEL_TS),
-			});
-			return { monitorId: monitor.id, eventId: event.eventId, origin };
-		}
 
 		beforeEach(() => {
 			dir = tempDir("jabbu-stall-guard-");
@@ -481,16 +529,7 @@ describe("mailbox-stall-guard", () => {
 				threadRef: threadRefOf(OWNER_DM, TOP_LEVEL_TS),
 			});
 
-			writeJsonl(sessionFile, [
-				{ id: "s1", type: "session" },
-				{ id: "e2", type: "thinking_level_change" },
-				{ id: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "check" }] } },
-				{
-					id: "a1",
-					type: "message",
-					message: { role: "assistant", content: [{ type: "text", text: "완료 보고" }], stopReason: "stop" },
-				},
-			]);
+			writeJsonl(sessionFile, [...sessionBase, assistantRecord("완료 보고", "stop")]);
 
 			clock.advance(MONITOR_STALL_ABORT_MS);
 			router.sweepStalls();
@@ -502,69 +541,25 @@ describe("mailbox-stall-guard", () => {
 			expect(first.calls).not.toContain("abort");
 			expect(first.stopped).toBe(true);
 			expect(lines.some((l) => l.includes("event=stall_abort_recovered"))).toBe(true);
-			expect(store.monitors.getEvent(eventId)).toMatchObject({
-				stage: "authored",
-				answer: "완료 보고",
-				error: null,
-			});
+			expect(store.monitors.getEvent(eventId)).toMatchObject({ stage: "authored", answer: "완료 보고", error: null });
 			expect(drivers[1]?.calls.some((c) => c.startsWith("prompt:"))).toBe(true);
 		});
 
 		test("RM-02 #1: monitor stall aborts as failed when JSONL has incomplete toolUse/max_tokens/torn/missing steer", async () => {
-			for (const [label, records] of [
-				[
-					"toolUse",
-					[
-						{ id: "s1", type: "session" },
-						{ id: "e2", type: "thinking_level_change" },
-						{ id: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "check" }] } },
-						{
-							id: "a1",
-							type: "message",
-							message: { role: "assistant", content: [{ type: "text", text: "호출" }], stopReason: "toolUse" },
-						},
-					],
-				],
-				[
-					"max_tokens",
-					[
-						{ id: "s1", type: "session" },
-						{ id: "e2", type: "thinking_level_change" },
-						{ id: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "check" }] } },
-						{
-							id: "a1",
-							type: "message",
-							message: { role: "assistant", content: [{ type: "text", text: "잘림" }], stopReason: "max_tokens" },
-						},
-					],
-				],
-				[
-					"torn_json",
-					[
-						{ id: "s1", type: "session" },
-						{ id: "e2", type: "thinking_level_change" },
-						{ id: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "check" }] } },
-						{
-							id: "a1",
-							type: "message",
-							message: { role: "assistant", content: [{ type: "text", text: "완료" }], stopReason: "stop" },
-						},
-						'{"id":"broken","type":',
-					],
-				],
+			const failureCases: ReadonlyArray<readonly [string, ReadonlyArray<object | string>]> = [
+				["toolUse", [...sessionBase, assistantRecord("호출", "toolUse")]],
+				["max_tokens", [...sessionBase, assistantRecord("잘림", "max_tokens")]],
+				["torn_json", [...sessionBase, assistantRecord("완료", "stop"), '{"id":"broken","type":']],
 				[
 					"missing_cursor",
 					[
 						{ id: "s1", type: "session" },
 						{ id: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "check" }] } },
-						{
-							id: "a1",
-							type: "message",
-							message: { role: "assistant", content: [{ type: "text", text: "커서 누락" }], stopReason: "stop" },
-						},
+						assistantRecord("커서 누락", "stop"),
 					],
 				],
-			] as const) {
+			];
+			for (const [label, records] of failureCases) {
 				const sessionFile = join(dir, `${label}.jsonl`);
 				writeJsonl(sessionFile, records);
 				const { eventId } = setupMonitor(sessionFile);
@@ -582,16 +577,7 @@ describe("mailbox-stall-guard", () => {
 
 			// missing_steer: a 2nd prompt steered into the running monitor turn, but the JSONL only shows the 1st prompt.
 			const steerFile = join(dir, "missing-steer.jsonl");
-			writeJsonl(steerFile, [
-				{ id: "s1", type: "session" },
-				{ id: "e2", type: "thinking_level_change" },
-				{ id: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "check" }] } },
-				{
-					id: "a1",
-					type: "message",
-					message: { role: "assistant", content: [{ type: "text", text: "첫 답만 완료" }], stopReason: "stop" },
-				},
-			]);
+			writeJsonl(steerFile, [...sessionBase, assistantRecord("첫 답만 완료", "stop")]);
 			const { eventId: steerEventId, origin: steerOrigin } = setupMonitor(steerFile);
 			await until(() => lines.some((l) => l.includes("event=turn_start")));
 			await router.route({
@@ -1056,28 +1042,7 @@ describe("mailbox-first-event-stall", () => {
 		let drivers: FiredDriver[];
 		let router: OriginRouter;
 		let store: ReturnType<typeof openBotStore>;
-		const waiters = new Set<() => void>();
-
-		const notify = (): void => {
-			for (const wake of waiters) wake();
-		};
-		function until(predicate: () => boolean): Promise<void> {
-			if (predicate()) return Promise.resolve();
-			const { promise, resolve, reject } = Promise.withResolvers<void>();
-			const check = (): void => {
-				if (!predicate()) return;
-				clearTimeout(timer);
-				waiters.delete(check);
-				resolve();
-			};
-			// sleep-ok: bounded 5s failure timeout for event-driven waiter
-			const timer = setTimeout(() => {
-				waiters.delete(check);
-				reject(new Error("timed out waiting for condition"));
-			}, 5_000);
-			waiters.add(check);
-			return promise;
-		}
+		const { notify, until } = stallWaiters();
 
 		function harness(turnTimeouts?: () => TurnTimeouts | undefined): void {
 			dir = tempDir("jabbu-first-event-");
@@ -1119,27 +1084,7 @@ describe("mailbox-first-event-stall", () => {
 			});
 		}
 
-		function setupMonitor(): { eventId: number; origin: string } {
-			const monitor = store.monitors.addMonitor({
-				name: `first-event-${lines.length}`,
-				trigger: { kind: "cron", schedule: "0 0 1 1 *", timezone: "UTC" },
-				instruction: "check",
-				overlap: "queue",
-				enabled: true,
-				channel: OWNER_DM,
-			});
-			const origin = `${MONITOR_ORIGIN_PREFIX}${monitor.id}`;
-			const event = store.monitors.admitManual(monitor.id);
-			expect(store.monitors.markDispatched(event.eventId, `monitor:${monitor.id}:${event.eventId}:1`)).toBe(true);
-			void router.route({
-				platformMessageId: `monitor:${monitor.id}:${event.eventId}:1`,
-				originKey: origin,
-				ownerVerified: true,
-				text: "check",
-				threadRef: threadRefOf(OWNER_DM, TOP_LEVEL_TS),
-			});
-			return { eventId: event.eventId, origin };
-		}
+		const setupMonitor = () => probeMonitor(store, router, `first-event-${lines.length}`);
 
 		beforeEach(() => {
 			harness();

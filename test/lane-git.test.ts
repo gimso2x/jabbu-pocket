@@ -30,17 +30,23 @@ const flush = async (turns = 10): Promise<void> => {
 };
 
 describe("createBasedWorktree per-repo serialization", () => {
+	type FakeResult = { code: number; stdout: string; timedOut: boolean };
+	const fakeGit = (onWorktree?: (argv: string[]) => unknown) => async (argv: string[]) => {
+		if (argv[3] === "rev-parse") return { code: 0, stdout: `${SHA}\n`, timedOut: false };
+		if (argv[3] === "worktree") {
+			const result = await onWorktree?.(argv);
+			if (result !== undefined) return result as FakeResult;
+		}
+		return { code: 0, stdout: "", timedOut: false };
+	};
+
 	test("same repo: a concurrent call waits until the active worktree add settles", async () => {
 		const gate = Promise.withResolvers<void>();
 		const adds: string[] = [];
-		const git = async (argv: string[]) => {
-			if (argv[3] === "rev-parse") return { code: 0, stdout: `${SHA}\n`, timedOut: false };
-			if (argv[3] === "worktree") {
-				adds.push(argv[8] ?? "");
-				if (adds.length === 1) await gate.promise;
-			}
-			return { code: 0, stdout: "", timedOut: false };
-		};
+		const git = fakeGit(async (argv) => {
+			adds.push(argv[8] ?? "");
+			if (adds.length === 1) await gate.promise;
+		});
 		const first = createBasedWorktree(git, {
 			repo: "/srv/repo-wait",
 			worktree: "/srv/repo-wait-1",
@@ -64,14 +70,10 @@ describe("createBasedWorktree per-repo serialization", () => {
 	test("different repos run in parallel without waiting for each other", async () => {
 		const gateA = Promise.withResolvers<void>();
 		const adds: string[] = [];
-		const git = async (argv: string[]) => {
-			if (argv[3] === "rev-parse") return { code: 0, stdout: `${SHA}\n`, timedOut: false };
-			if (argv[3] === "worktree") {
-				adds.push(`${argv[2]}:${argv[8]}`);
-				if (argv[2] === "/srv/repo-a") await gateA.promise;
-			}
-			return { code: 0, stdout: "", timedOut: false };
-		};
+		const git = fakeGit(async (argv) => {
+			adds.push(`${argv[2]}:${argv[8]}`);
+			if (argv[2] === "/srv/repo-a") await gateA.promise;
+		});
 		const callA = createBasedWorktree(git, { repo: "/srv/repo-a", worktree: "/srv/repo-a-1", branch: "task/T-1" });
 		const callB = createBasedWorktree(git, { repo: "/srv/repo-b", worktree: "/srv/repo-b-1", branch: "task/T-2" });
 		expect(await callB).toEqual({ ok: true, value: null });
@@ -82,16 +84,13 @@ describe("createBasedWorktree per-repo serialization", () => {
 
 	test("a failed worktree add (exit 128) or a throwing git runner does not block later calls", async () => {
 		const order: string[] = [];
-		const git = async (argv: string[]) => {
-			if (argv[3] === "rev-parse") return { code: 0, stdout: `${SHA}\n`, timedOut: false };
-			if (argv[3] === "worktree") {
-				const wt = argv[8] ?? "";
-				order.push(wt);
-				if (wt.endsWith("-fail")) return { code: 128, stdout: "fatal: lock failed", timedOut: false };
-				if (wt.endsWith("-throw")) throw new Error("git spawn boom");
-			}
-			return { code: 0, stdout: "", timedOut: false };
-		};
+		const git = fakeGit((argv) => {
+			const wt = argv[8] ?? "";
+			order.push(wt);
+			if (wt.endsWith("-fail")) return { code: 128, stdout: "fatal: lock failed", timedOut: false };
+			if (wt.endsWith("-throw")) throw new Error("git spawn boom");
+			return undefined;
+		});
 		const failCall = createBasedWorktree(git, { repo: "/srv/repo-err", worktree: "/srv/wt-fail", branch: "task/T-1" });
 		const throwCall = createBasedWorktree(git, {
 			repo: "/srv/repo-err",
@@ -108,15 +107,11 @@ describe("createBasedWorktree per-repo serialization", () => {
 	test("trailing-slash variants share one queue, run 3-in-a-row, and clean up the key once idle", async () => {
 		const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
 		const adds: string[] = [];
-		const git = async (argv: string[]) => {
-			if (argv[3] === "rev-parse") return { code: 0, stdout: `${SHA}\n`, timedOut: false };
-			if (argv[3] === "worktree") {
-				const idx = adds.length;
-				adds.push(argv[8] ?? "");
-				if (idx < gates.length) await gates[idx]?.promise;
-			}
-			return { code: 0, stdout: "", timedOut: false };
-		};
+		const git = fakeGit(async (argv) => {
+			const idx = adds.length;
+			adds.push(argv[8] ?? "");
+			if (idx < gates.length) await gates[idx]?.promise;
+		});
 		const c1 = createBasedWorktree(git, { repo: "/srv/repo-slash", worktree: "/srv/wt-1", branch: "task/T-1" });
 		const c2 = createBasedWorktree(git, { repo: "/srv/repo-slash/", worktree: "/srv/wt-2", branch: "task/T-2" });
 		const c3 = createBasedWorktree(git, { repo: "/srv/repo-slash///", worktree: "/srv/wt-3", branch: "task/T-3" });
@@ -146,11 +141,7 @@ describe("createBasedWorktree per-repo serialization", () => {
 
 	test("unsafe branch/base validation rejects before queuing behind an active call", async () => {
 		const gate = Promise.withResolvers<void>();
-		const git = async (argv: string[]) => {
-			if (argv[3] === "rev-parse") return { code: 0, stdout: `${SHA}\n`, timedOut: false };
-			if (argv[3] === "worktree") await gate.promise;
-			return { code: 0, stdout: "", timedOut: false };
-		};
+		const git = fakeGit(() => gate.promise);
 		const active = createBasedWorktree(git, { repo: "/srv/repo-val", worktree: "/srv/wt-1", branch: "task/T-1" });
 		await flush();
 		await expect(

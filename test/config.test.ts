@@ -115,12 +115,7 @@ describe("config", () => {
 
 		test("optional fields: model, thinking, sessionRetentionDays, maxBundleBytes", () => {
 			const cfg = load(
-				baseConfig({
-					model: "some/model",
-					thinking: "low",
-					sessionRetentionDays: 30,
-					maxBundleBytes: 268_435_456,
-				}),
+				baseConfig({ model: "some/model", thinking: "low", sessionRetentionDays: 30, maxBundleBytes: 268_435_456 }),
 			);
 			expect(cfg).toMatchObject({ model: "some/model", thinking: "low", sessionRetentionDays: 30 });
 			expect(cfg.maxBundleBytes).toBe(268_435_456);
@@ -548,9 +543,7 @@ describe("config", () => {
 			const repoA = makeRepo(repoDirs);
 			const repoB = makeRepo(repoDirs);
 			writeConfig(baseConfig({ lanes: { land: { [repoA]: { mode: "ff" }, [`${repoB}/`]: { mode: "pr" } } } }));
-			expect(loadConfig(home).lanes).toEqual({
-				land: { [repoA]: { mode: "ff" }, [repoB]: { mode: "pr" } },
-			});
+			expect(loadConfig(home).lanes).toEqual({ land: { [repoA]: { mode: "ff" }, [repoB]: { mode: "pr" } } });
 		});
 
 		describe("lanes.land remotes", () => {
@@ -567,10 +560,7 @@ describe("config", () => {
 				const repo = makeRepo(repoDirs);
 				writeLanesFirst(landOf(repo, { wsl: "/home/me/repo/", oci: "/srv/repo" }));
 				const cfg = loadConfig(home);
-				expect(cfg.lanes?.land?.[repo]).toEqual({
-					mode: "pr",
-					remotes: { wsl: "/home/me/repo", oci: "/srv/repo" },
-				});
+				expect(cfg.lanes?.land?.[repo]).toEqual({ mode: "pr", remotes: { wsl: "/home/me/repo", oci: "/srv/repo" } });
 				expect(cfg.dispatchHosts).toEqual(dispatchHosts);
 			});
 
@@ -1218,9 +1208,7 @@ describe("config", () => {
 			const repoA = makeRepo(repoDirs);
 			const repoB = makeRepo(repoDirs);
 			expect(load(baseConfig({ herdr: {} })).taskAutoLand).toBeUndefined();
-			expect(load(withHerdr({ repos: [`${repoA}/`, repoB] })).taskAutoLand).toEqual({
-				repos: [repoA, repoB],
-			});
+			expect(load(withHerdr({ repos: [`${repoA}/`, repoB] })).taskAutoLand).toEqual({ repos: [repoA, repoB] });
 			writeConfig(withHerdr({ repos: [`${repoB}//`], maxRisk: "L1" }));
 			expect(loadConfig(home).taskAutoLand).toEqual({ repos: [repoB], maxRisk: "L1" });
 		});
@@ -1465,10 +1453,7 @@ describe("config", () => {
 		});
 
 		test("AC-5: peerHomes ssh target with a tilde home is accepted and carried through", () => {
-			const dashboard = {
-				port: 7331,
-				peerHomes: [{ name: "bot-r", home: "~/jabbu-bot-r", ssh: "bot-r.host" }],
-			};
+			const dashboard = { port: 7331, peerHomes: [{ name: "bot-r", home: "~/jabbu-bot-r", ssh: "bot-r.host" }] };
 			expect(load(baseConfig({ dashboard })).dashboard).toEqual(dashboard);
 		});
 

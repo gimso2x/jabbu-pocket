@@ -6,6 +6,7 @@ import type { ChannelPort } from "../src/channel/port";
 import { ChannelRegistry } from "../src/channel/registry";
 import type { DiscordChannelConfig } from "../src/config";
 import type { TurnSettledInfo } from "../src/core/mailbox";
+import type { StallEscalation } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { isLaneOrigin, taskOriginKey } from "../src/core/origin-prefixes";
 import { STALL_NOTIFY_MS } from "../src/core/types";
@@ -23,6 +24,7 @@ import { laneStopActionId } from "../src/lanes/proof-card-guard";
 import { evaluateUnreportedLaneTurn, lastTurnUtterance } from "../src/lanes/turn-utterance";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
+import type { LaneClaim } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
 import { TASK_STOP_NOTE, taskStopActionId } from "../src/tasks/card-buttons";
 import { acceptanceItems } from "../src/tasks/docs";
@@ -32,7 +34,7 @@ import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemonOptions } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
-import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const tempDir = useTempDirs();
@@ -42,6 +44,16 @@ const STRANGER = "999999999999999999";
 
 type Create = Extract<FakeDiscordCall, { method: "createMessage" }>;
 type Edit = Extract<FakeDiscordCall, { method: "editMessage" }>;
+
+const stallNotice = (originKey: string, threadRef: string, opRef: string): StallEscalation => ({
+	originKey,
+	threadRef,
+	opRef,
+	kind: "notify",
+	phase: "stream",
+	count: 1,
+	totalSilentMs: STALL_NOTIFY_MS,
+});
 
 const creates = (discord: WaitingDiscordTransport, match: (c: Create) => boolean) =>
 	discord.calls.filter((c): c is Create => c.method === "createMessage" && match(c));
@@ -55,6 +67,36 @@ const customIds = (components: readonly unknown[] | undefined): string[] =>
 			.map((b) => b.custom_id)
 			.filter((id): id is string => id !== undefined),
 	);
+
+const freshDiscord = (): WaitingDiscordTransport => {
+	const discord = new WaitingDiscordTransport();
+	discord.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
+	return discord;
+};
+
+const withThread = (discord: WaitingDiscordTransport, id: string): WaitingDiscordTransport => {
+	discord.setChannel({ id, type: 11, parentId: CHANNEL, guildId: GUILD });
+	return discord;
+};
+
+/** Moves a lane through done-claimed and closed, as a claim and landing leave it in the store. */
+type LaneStore = { transitionLane: LaneHarness["store"]["transitionLane"] };
+const claimAndClose = (
+	store: LaneStore,
+	name: string,
+	baseSha: string | undefined,
+	closedExtra: Record<string, unknown> = {},
+	claimExtra?: LaneClaim,
+): void => {
+	const sha = baseSha;
+	store.transitionLane(
+		name,
+		"done-claimed",
+		{ event: "claim", sha },
+		claimExtra === undefined ? { sha } : { claim: claimExtra, sha },
+	);
+	store.transitionLane(name, "closed", { event: "closed", sha }, { sha, ...closedExtra });
+};
 
 let home: TestHome;
 let repos: string[];
@@ -235,9 +277,7 @@ describe("RM-04 owner-language alerts (#448)", () => {
 	});
 
 	test("routes [TASK] stall alert to task thread with Stop button while regular chat alert goes to owner DM", async () => {
-		const discord = new WaitingDiscordTransport();
-		discord.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		discord.setChannel({ id: THREAD_ROOT, type: 11, parentId: CHANNEL, guildId: GUILD });
+		const discord = withThread(freshDiscord(), THREAD_ROOT);
 		const { daemon, channels, options } = await bootDaemon(discord);
 		daemon.store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
 		const dmNotices: string[] = [];
@@ -253,15 +293,7 @@ describe("RM-04 owner-language alerts (#448)", () => {
 			acceptance: acceptanceItems(["테스트 통과"]),
 		});
 		const taskOrigin = taskOriginKey(row.agent);
-		await notifyStall(ctx, {
-			originKey: taskOrigin,
-			threadRef: `${CHANNEL}:${THREAD_ROOT}`,
-			opRef: "op-task-stall",
-			kind: "notify",
-			phase: "stream",
-			count: 1,
-			totalSilentMs: STALL_NOTIFY_MS,
-		});
+		await notifyStall(ctx, stallNotice(taskOrigin, `${CHANNEL}:${THREAD_ROOT}`, "op-task-stall"));
 		const threadPosts = creates(
 			discord,
 			(c) => c.channelId === THREAD_ROOT && (c.content ?? "").includes("「결제 모듈」"),
@@ -271,15 +303,7 @@ describe("RM-04 owner-language alerts (#448)", () => {
 		expect(dmNotices).toEqual([]);
 
 		// Regular chat DM alert keeps legacy owner DM wording untouched
-		await notifyStall(ctx, {
-			originKey: `discord/dm/${OWNER_DM}`,
-			threadRef: `${OWNER_DM}:m1`,
-			opRef: "op-chat-stall",
-			kind: "notify",
-			phase: "stream",
-			count: 1,
-			totalSilentMs: STALL_NOTIFY_MS,
-		});
+		await notifyStall(ctx, stallNotice(`discord/dm/${OWNER_DM}`, `${OWNER_DM}:m1`, "op-chat-stall"));
 		expect(dmNotices).toHaveLength(1);
 		expect(dmNotices[0]).toContain(`[자가보고] discord/dm/${OWNER_DM}`);
 	});
@@ -391,9 +415,7 @@ describe("RM-04 owner-language alert routing & no-report last utterance (#448, #
 	});
 
 	test("notifyStall, escalateTurnFailures, notifyProviderLimit post to thread with Stop button for work lanes & tasks", async () => {
-		const discord = new WaitingDiscordTransport();
-		discord.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		discord.setChannel({ id: THREAD_ROOT, type: 11, parentId: CHANNEL, guildId: GUILD });
+		const discord = withThread(freshDiscord(), THREAD_ROOT);
 		const repo = makeRepo(repos, "rm04-alert-repo");
 		const { daemon, channels, options } = await bootDaemon(discord, { holdTurns: true });
 		const lane = await startLaneViaDaemon(daemon, discord, "경보 테스트", repo);
@@ -404,15 +426,7 @@ describe("RM-04 owner-language alert routing & no-report last utterance (#448, #
 		expect(daemon.store.getLane(lane.name)?.meta.guard?.runSeq).toBe(1);
 		const daemonCtx = makeAlertCtx(daemon, channels, options);
 
-		const stallPosted = await notifyStall(daemonCtx, {
-			originKey: lane.originKey,
-			threadRef: lane.threadRef,
-			opRef: "op-stall-1",
-			kind: "notify",
-			phase: "stream",
-			count: 1,
-			totalSilentMs: STALL_NOTIFY_MS,
-		});
+		const stallPosted = await notifyStall(daemonCtx, stallNotice(lane.originKey, lane.threadRef, "op-stall-1"));
 		expect(stallPosted).toBe(true);
 		const stallMsgs = creates(
 			discord,
@@ -538,35 +552,19 @@ describe("RM-04 proof card restore, stale card invalidation, & owner-only one-sh
 				channel: CHANNEL,
 			});
 			// Seed closed states with missing cardTs as if crash occurred before Outcome card post landed.
-			h.store.transitionLane(
+			claimAndClose(
+				h.store,
 				pendingLane.name,
-				"done-claimed",
-				{ event: "claim", sha: pendingLane.meta.baseSha },
-				{
-					claim: { repo, commit: pendingLane.meta.baseSha ?? "HEAD", summary: "done", claimedAt: 1_800_000_000_000 },
-					sha: pendingLane.meta.baseSha,
-				},
+				pendingLane.meta.baseSha,
+				{ land: { state: "pending", attempts: 0 } },
+				{ repo, commit: pendingLane.meta.baseSha ?? "HEAD", summary: "done", claimedAt: 1_800_000_000_000 },
 			);
-			h.store.transitionLane(
-				pendingLane.name,
-				"closed",
-				{ event: "closed", sha: pendingLane.meta.baseSha },
-				{ sha: pendingLane.meta.baseSha, land: { state: "pending", attempts: 0 } },
-			);
-			h.store.transitionLane(
+			claimAndClose(
+				h.store,
 				blockedLane.name,
-				"done-claimed",
-				{ event: "claim", sha: blockedLane.meta.baseSha },
-				{
-					claim: { repo, commit: blockedLane.meta.baseSha ?? "HEAD", summary: "done2", claimedAt: 0 },
-					sha: blockedLane.meta.baseSha,
-				},
-			);
-			h.store.transitionLane(
-				blockedLane.name,
-				"closed",
-				{ event: "closed", sha: blockedLane.meta.baseSha },
-				{ sha: blockedLane.meta.baseSha, land: { state: "blocked", attempts: 1, reason: "수동 충돌 해결 필요" } },
+				blockedLane.meta.baseSha,
+				{ land: { state: "blocked", attempts: 1, reason: "수동 충돌 해결 필요" } },
+				{ repo, commit: blockedLane.meta.baseSha ?? "HEAD", summary: "done2", claimedAt: 0 },
 			);
 
 			await h.manager.tick();
@@ -581,8 +579,7 @@ describe("RM-04 proof card restore, stale card invalidation, & owner-only one-sh
 
 	test("lane one-shot Stop rejects non-owner, consumes persistently across restart, and retires old card buttons after !reopen", async () => {
 		const repo = makeRepo(repos, "rm04-lane-stop-");
-		const discord = new WaitingDiscordTransport();
-		discord.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
+		const discord = freshDiscord();
 		const { daemon, logs, port, channels, options } = await bootDaemon(discord, { holdTurns: true });
 		const lane = await startLaneViaDaemon(daemon, discord, "단발 중단 레인", repo);
 		const threadId = lane.threadRef.split(":")[1] ?? "";
@@ -646,18 +643,9 @@ describe("RM-04 proof card restore, stale card invalidation, & owner-only one-sh
 		// 5) Seed a closed cardTs=oldCard1 -> transition to working (reopen style with retiredCardTs), verify stale merge rejection
 		const oldCardId = "777000000000000001";
 		const newCardId = "777000000000000002";
-		restarted.store.transitionLane(
-			lane.name,
-			"done-claimed",
-			{ event: "claim", sha: lane.meta.baseSha },
-			{ sha: lane.meta.baseSha },
-		);
-		restarted.store.transitionLane(
-			lane.name,
-			"closed",
-			{ event: "closed", sha: lane.meta.baseSha },
-			{ sha: lane.meta.baseSha, land: { state: "pending", attempts: 0, cardTs: oldCardId } },
-		);
+		claimAndClose(restarted.store, lane.name, lane.meta.baseSha, {
+			land: { state: "pending", attempts: 0, cardTs: oldCardId },
+		});
 		restarted.store.transitionLane(
 			lane.name,
 			"working",
@@ -669,22 +657,10 @@ describe("RM-04 proof card restore, stale card invalidation, & owner-only one-sh
 		expect(edits(discord, (e) => e.messageId === oldCardId).at(-1)?.components).toEqual([]);
 
 		// Re-close with a fresh cardTs; clicking oldCardId must also be rejected as retired/mismatched proof card
-		restarted.store.transitionLane(
-			lane.name,
-			"done-claimed",
-			{ event: "claim", sha: lane.meta.baseSha },
-			{ sha: lane.meta.baseSha },
-		);
-		restarted.store.transitionLane(
-			lane.name,
-			"closed",
-			{ event: "closed", sha: lane.meta.baseSha },
-			{
-				sha: lane.meta.baseSha,
-				guard: { runSeq: 3, retiredCardTs: [oldCardId], landRunSeq: 3 },
-				land: { state: "pending", attempts: 0, cardTs: newCardId },
-			},
-		);
+		claimAndClose(restarted.store, lane.name, lane.meta.baseSha, {
+			guard: { runSeq: 3, retiredCardTs: [oldCardId], landRunSeq: 3 },
+			land: { state: "pending", attempts: 0, cardTs: newCardId },
+		});
 		await clickInteraction(discord, `jabbu:lane:merge:${lane.name}`, threadId, oldCardId, OWNER);
 		expect(edits(discord, (e) => e.messageId === oldCardId).at(-1)?.content).toContain(
 			"이전 실행의 증빙 카드 버튼이라 무효화되었습니다.",
@@ -692,9 +668,7 @@ describe("RM-04 proof card restore, stale card invalidation, & owner-only one-sh
 	});
 
 	test("[TASK] accepted card carries one-shot Stop button; rejects non-owner, double click across restart, and old run after resume", async () => {
-		const discord = new WaitingDiscordTransport();
-		discord.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		discord.setChannel({ id: THREAD_ROOT, type: 11, parentId: CHANNEL, guildId: GUILD });
+		const discord = withThread(freshDiscord(), THREAD_ROOT);
 		const { daemon, logs, port } = await bootDaemon(discord);
 
 		const row = daemon.store.tasks.register({

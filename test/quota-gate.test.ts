@@ -125,6 +125,17 @@ describe("quota-gate", () => {
 	 * A context for `DaemonQuotaGate` whose `config()` and `now()` are read live, so a test reloads config or moves time by
 	 * changing what they return. Log lines land on `logs`; `extra` adds fields such as the store or the adapters.
 	 */
+	function daemonQuotaOf(
+		config: () => JabbuConfig,
+		now: () => number,
+		runner?: ProcessRunner,
+		logs: string[] = [],
+		extra: Record<string, unknown> = {},
+	): DaemonQuotaGate {
+		const ctx = quotaCtx(config, now, logs, extra);
+		return runner === undefined ? new DaemonQuotaGate(ctx) : new DaemonQuotaGate(ctx, runner);
+	}
+
 	function quotaCtx(
 		config: () => JabbuConfig,
 		now: () => number,
@@ -671,13 +682,11 @@ describe("quota-gate", () => {
 			const logs: string[] = [];
 			let currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 5 } };
 			let usedFraction = 0.97;
-			const daemonQuota = new DaemonQuotaGate(
-				quotaCtx(
-					() => currentConfig,
-					() => now,
-					logs,
-				),
+			const daemonQuota = daemonQuotaOf(
+				() => currentConfig,
+				() => now,
 				usageRunner(() => usagePayload(report("anthropic", "Claude 5h", usedFraction, now + 3_600_000))),
+				logs,
 			);
 			await daemonQuota.pollNow();
 
@@ -731,13 +740,15 @@ describe("quota-gate", () => {
 						return true;
 					},
 				};
-				const daemonQuota = new DaemonQuotaGate(
-					quotaCtx(
-						() => home.config,
-						() => now,
-						[],
-						{ store, adapters: new Map([["discord", adapter]]) },
-					),
+				const daemonQuota = daemonQuotaOf(
+					() => home.config,
+					() => now,
+					undefined,
+					[],
+					{
+						store,
+						adapters: new Map([["discord", adapter]]),
+					},
 				);
 				const info = {
 					originKey,
@@ -896,14 +907,12 @@ describe("quota-gate", () => {
 					polls += 1;
 					throw new Error("must not poll yet");
 				};
-				const daemonQuota = new DaemonQuotaGate(
-					quotaCtx(
-						() => currentConfig,
-						() => now,
-						[],
-						{ store },
-					),
+				const daemonQuota = daemonQuotaOf(
+					() => currentConfig,
+					() => now,
 					runner,
+					[],
+					{ store },
 				);
 				// No poll has run: the refusal comes from the restored snapshot alone.
 				expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toContain("프로바이더 쿼터 보류(anthropic:");
@@ -920,14 +929,12 @@ describe("quota-gate", () => {
 			try {
 				writeFileSync(quotaGatePath(home.dir), "{not json", { mode: 0o600 });
 				const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
-				const daemonQuota = new DaemonQuotaGate(
-					quotaCtx(
-						() => currentConfig,
-						() => now,
-						[],
-						{ store },
-					),
+				const daemonQuota = daemonQuotaOf(
+					() => currentConfig,
+					() => now,
 					usageRunner(() => usagePayload(report("anthropic", "Claude 5h", 0.2, now + 3_600_000))),
+					[],
+					{ store },
 				);
 				expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toContain("상태 파일 손상");
 				await daemonQuota.pollNow();
@@ -979,11 +986,9 @@ describe("quota-gate", () => {
 			const now = BASE_NOW;
 			const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
 			let usedFraction = 0.97;
-			const daemonQuota = new DaemonQuotaGate(
-				quotaCtx(
-					() => currentConfig,
-					() => now,
-				),
+			const daemonQuota = daemonQuotaOf(
+				() => currentConfig,
+				() => now,
 				usageRunner(() => usagePayload(report("anthropic", "5h", usedFraction))),
 			);
 			await daemonQuota.pollNow();
@@ -1004,13 +1009,11 @@ describe("quota-gate", () => {
 			const now = BASE_NOW;
 			const logs: string[] = [];
 			let currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 5, mode: "warn" } };
-			const daemonQuota = new DaemonQuotaGate(
-				quotaCtx(
-					() => currentConfig,
-					() => now,
-					logs,
-				),
+			const daemonQuota = daemonQuotaOf(
+				() => currentConfig,
+				() => now,
 				usageRunner(() => usagePayload(report("anthropic", "Claude 5h", 0.98, now + 3_600_000))),
+				logs,
 			);
 			await daemonQuota.pollNow();
 
@@ -1222,11 +1225,7 @@ describe("DaemonQuotaGate pace notice", () => {
 	let postResults: Array<boolean | "throw">;
 	let logs: string[];
 	let store: ReturnType<typeof openBotStore>;
-	const runner: ProcessRunner = async () => ({
-		code: 0,
-		timedOut: false,
-		stdout: JSON.stringify(usage([{ pct }])),
-	});
+	const runner: ProcessRunner = async () => ({ code: 0, timedOut: false, stdout: JSON.stringify(usage([{ pct }])) });
 	const adapter = {
 		platform: "discord",
 		postNotice: async (_channel: string, text: string): Promise<boolean> => {

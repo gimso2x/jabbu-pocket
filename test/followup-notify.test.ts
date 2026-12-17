@@ -28,6 +28,27 @@ import { runCliCapture } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
+function testClock(t = 1_800_000_000_000): { t: number; now(): number } {
+	return {
+		t,
+		now() {
+			return this.t;
+		},
+	};
+}
+
+function startAnswerIpc(
+	home: TestHome,
+	getAnswer: () => unknown,
+): { requests: Record<string, unknown>[]; server: IpcServer } {
+	const requests: Record<string, unknown>[] = [];
+	const server = startIpcServer(join(home.dir, "jabbu.sock"), async (request) => {
+		requests.push(request as Record<string, unknown>);
+		return getAnswer();
+	});
+	return { requests, server };
+}
+
 // Owner-thread follow-up timers: the `followup arm --in/--at/--cron` input checks, the ledger's claim, the sweep's
 // fire / expiry / restart / drain / failure paths against a real daemon on a fake Discord and a fake clock, the
 // peer-reply close, `followup list`, the schema-17 migration and the CLI's argument forwarding.
@@ -147,12 +168,7 @@ describe("followup-timer", () => {
 
 		beforeEach(async () => {
 			home = makeHome("jabbu-followup-timer-");
-			clock = {
-				t: T0,
-				now() {
-					return this.t;
-				},
-			};
+			clock = testClock(T0);
 			logs = [];
 			transport = newTransport();
 			daemon = await boot(transport);
@@ -1090,15 +1106,12 @@ describe("followup-timer", () => {
 		let requests: Record<string, unknown>[];
 		let answer: unknown;
 		let server: IpcServer;
+		const originThread = ["--origin", ORIGIN, "--thread", THREAD];
 
 		beforeEach(() => {
 			home = makeHome("jabbu-followup-timer-cli-");
-			requests = [];
 			answer = { ok: true, id: 7, next: "2027-01-15 09:00" };
-			server = startIpcServer(join(home.dir, "jabbu.sock"), async (request) => {
-				requests.push(request as Record<string, unknown>);
-				return answer;
-			});
+			({ requests, server } = startAnswerIpc(home, () => answer));
 		});
 
 		afterEach(async () => {
@@ -1110,10 +1123,7 @@ describe("followup-timer", () => {
 			const run = await runCliCapture(home.dir, [
 				"followup",
 				"arm",
-				"--origin",
-				ORIGIN,
-				"--thread",
-				THREAD,
+				...originThread,
 				"--label",
 				LABEL,
 				"--cron",
@@ -1413,12 +1423,8 @@ describe("notify-cli", () => {
 
 	beforeEach(() => {
 		home = makeHome("jabbu-notify-cli-");
-		requests = [];
 		answer = { ok: true, opRef: "notify:abc123", id: 7, nonce: "n", threadRef: "t" };
-		server = startIpcServer(join(home.dir, "jabbu.sock"), async (request) => {
-			requests.push(request as Record<string, unknown>);
-			return answer;
-		});
+		({ requests, server } = startAnswerIpc(home, () => answer));
 	});
 
 	afterEach(async () => {
@@ -1426,14 +1432,13 @@ describe("notify-cli", () => {
 		home.remove();
 	});
 
+	const originThread = ["--origin", ORIGIN, "--thread", THREAD];
+
 	describe("notify", () => {
 		test("sends the IPC notify op and prints the opRef", async () => {
 			const run = await runCliCapture(home.dir, [
 				"notify",
-				"--origin",
-				ORIGIN,
-				"--thread",
-				THREAD,
+				...originThread,
 				"--text",
 				"[진행] 2/5 테스트 통과",
 				"--stamp",
@@ -1496,10 +1501,7 @@ describe("notify-cli", () => {
 			const run = await runCliCapture(home.dir, [
 				"followup",
 				"arm",
-				"--origin",
-				ORIGIN,
-				"--thread",
-				THREAD,
+				...originThread,
 				"--label",
 				"코드 지도",
 				"--ttl-min",
@@ -1540,10 +1542,7 @@ describe("notify-cli", () => {
 		test("is sent as a number; a non-numeric id is a usage error", async () => {
 			const run = await runCliCapture(home.dir, [
 				"inject",
-				"--origin",
-				ORIGIN,
-				"--thread",
-				THREAD,
+				...originThread,
 				"--as-owner",
 				"--text",
 				"[자동 후속] 끝",

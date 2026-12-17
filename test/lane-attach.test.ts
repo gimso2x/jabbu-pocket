@@ -25,6 +25,7 @@ import {
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
+import { fakeDaemon } from "./helpers/lane-fixtures-c";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 // a lane's session is handed to a terminal omp over IPC (lane_attach / lane_detach) and
@@ -179,6 +180,12 @@ describe("lane attach / detach through the daemon", () => {
 		expect(lane.status).toBe("working");
 		return { lane, rootTs: root?.id ?? "", child: drivers.at(-1) as FileSessionDriver };
 	}
+
+	/** Output sink for `lanes attach` CLI runs: writes lines, error lines prefixed with "ERR". */
+	const laneOut = () => {
+		const lines: string[] = [];
+		return { lines, write: (line: string) => lines.push(line), error: (line: string) => lines.push(`ERR ${line}`) };
+	};
 
 	const attach = (d: Daemon, lane: string, extra: Record<string, unknown> = {}) =>
 		callDaemon(d.socketPath, { op: "lane_attach", lane, pid: 4242, ...extra }) as Promise<Record<string, unknown>>;
@@ -386,18 +393,6 @@ describe("lane attach / detach through the daemon", () => {
 		rmSync(file, { force: true });
 	});
 
-	/** A socket server at `<homeDir>/jabbu.sock` answering every request with `reply` as one JSON line. */
-	function fakeDaemon(homeDir: string, reply: unknown) {
-		return Bun.listen({
-			unix: join(homeDir, "jabbu.sock"),
-			socket: {
-				data(socket) {
-					socket.write(`${JSON.stringify(reply)}\n`);
-				},
-			},
-		});
-	}
-
 	/** A stand-in for `omp`: records its cwd and argv, writes one terminal turn to the resumed file, maybe a new file. */
 	function fakeOmp(newFile: boolean): { script: string; mark: string } {
 		const script = join(home.dir, "fake-omp.sh");
@@ -424,19 +419,15 @@ describe("lane attach / detach through the daemon", () => {
 		const { lane, child } = await runningLane(d, "cli-attach");
 		const file = (await child.state()).sessionFile as string;
 		const { script, mark } = fakeOmp(false);
-		const out: string[] = [];
-		const code = await lanesCommand(["attach", lane.name], home.dir, {
-			write: (line) => out.push(line),
-			error: (line) => out.push(`ERR ${line}`),
-			ompCommand: ["bash", script],
-		});
-		expect(out.filter((line) => line.startsWith("ERR"))).toEqual([]);
+		const out = laneOut();
+		const code = await lanesCommand(["attach", lane.name], home.dir, { ...out, ompCommand: ["bash", script] });
+		expect(out.lines.filter((line) => line.startsWith("ERR"))).toEqual([]);
 		expect(code).toBe(0);
 		const [cwd, argv] = readFileSync(mark, "utf8").split("\n");
 		expect(cwd).toBe(realpathSync(lane.cwd));
 		expect(argv).toBe(`--resume ${file} --session-dir ${lane.sessionDir}`);
-		expect(out).toContain(`attached lane ${lane.name}: ${file}`);
-		expect(out.some((line) => line.includes("TUI에서 1턴"))).toBe(true);
+		expect(out.lines).toContain(`attached lane ${lane.name}: ${file}`);
+		expect(out.lines.some((line) => line.includes("TUI에서 1턴"))).toBe(true);
 		expect(d.store.getLane(lane.name)?.status).toBe("working");
 		expect(d.store.getLane(lane.name)?.meta.attach).toBeUndefined();
 		expect(d.store.getOrigin(lane.originKey)?.sessionFile).toBe(file);
@@ -446,15 +437,11 @@ describe("lane attach / detach through the daemon", () => {
 		alivePids.add(process.pid);
 		const d = await startDaemon();
 		const { lane } = await runningLane(d, "cli-attach-fail");
-		const out: string[] = [];
-		const code = await lanesCommand(["attach", lane.name], home.dir, {
-			write: (line) => out.push(line),
-			error: (line) => out.push(`ERR ${line}`),
-			ompCommand: ["false"],
-		});
+		const out = laneOut();
+		const code = await lanesCommand(["attach", lane.name], home.dir, { ...out, ompCommand: ["false"] });
 		expect(code).toBe(1);
-		expect(out).toContain(`handed lane ${lane.name} back`);
-		expect(out).toContain("ERR lanes attach: omp exited 1");
+		expect(out.lines).toContain(`handed lane ${lane.name} back`);
+		expect(out.lines).toContain("ERR lanes attach: omp exited 1");
 		expect(d.store.getLane(lane.name)?.status).toBe("working");
 		expect(d.store.getLane(lane.name)?.meta.attach).toBeUndefined();
 	});
@@ -464,16 +451,10 @@ describe("lane attach / detach through the daemon", () => {
 		const d = await startDaemon();
 		const { lane } = await runningLane(d, "cli-new-file");
 		const { script } = fakeOmp(true);
-		const out: string[] = [];
-		expect(
-			await lanesCommand(["attach", lane.name, "--keep-paused"], home.dir, {
-				write: (line) => out.push(line),
-				error: (line) => out.push(`ERR ${line}`),
-				ompCommand: ["bash", script],
-			}),
-		).toBe(0);
+		const out = laneOut();
+		await lanesCommand(["attach", lane.name, "--keep-paused"], home.dir, { ...out, ompCommand: ["bash", script] });
 		const created = join(lane.sessionDir, "2027-04-01T00-00-00-000Z_tui-new.jsonl");
-		expect(out.some((line) => line.includes(`new session files: ${created}`))).toBe(true);
+		expect(out.lines.some((line) => line.includes(`new session files: ${created}`))).toBe(true);
 		const after = d.store.getLane(lane.name);
 		expect(after?.status).toBe("paused");
 		expect(after?.meta.sessionChoices?.files[1]).toBe(created);
@@ -481,33 +462,25 @@ describe("lane attach / detach through the daemon", () => {
 	});
 
 	test("CLI: without a daemon, or for an unknown lane, attach exits non-zero with one error line", async () => {
-		const out: string[] = [];
-		const opts = {
-			write: (line: string) => out.push(line),
-			error: (line: string) => out.push(`ERR ${line}`),
-			ompCommand: ["false"],
-		};
+		const out = laneOut();
+		const opts = { ...out, ompCommand: ["false"] };
 		expect(await lanesCommand(["attach", "nope"], home.dir, opts)).toBe(1);
-		expect(out).toEqual([
+		expect(out.lines).toEqual([
 			"ERR lanes attach: the daemon is not running (no jabbu.sock); attach needs it to release the lane",
 		]);
 		await startDaemon();
-		out.length = 0;
+		out.lines.length = 0;
 		expect(await lanesCommand(["attach", "nope"], home.dir, opts)).toBe(1);
-		expect(out).toEqual(["ERR lanes attach: no lane named nope"]);
+		expect(out.lines).toEqual(["ERR lanes attach: no lane named nope"]);
 	});
 
 	test("r45 F2: an unknown-op reply names the daemon version in the attach error", async () => {
 		const server = fakeDaemon(home.dir, { ok: false, error: "unknown op", version: "0.1.0" });
 		try {
-			const out: string[] = [];
-			const code = await lanesCommand(["attach", "any-lane"], home.dir, {
-				write: (line) => out.push(line),
-				error: (line) => out.push(`ERR ${line}`),
-				ompCommand: ["true"],
-			});
+			const out = laneOut();
+			const code = await lanesCommand(["attach", "any-lane"], home.dir, { ...out, ompCommand: ["true"] });
 			expect(code).toBe(1);
-			expect(out).toEqual(["ERR lanes attach: unknown op (daemon version 0.1.0)"]);
+			expect(out.lines).toEqual(["ERR lanes attach: unknown op (daemon version 0.1.0)"]);
 		} finally {
 			server.stop(true);
 		}

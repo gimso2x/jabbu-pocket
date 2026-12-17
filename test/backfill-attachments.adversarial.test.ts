@@ -772,10 +772,7 @@ describe("downloadDiscordAttachment", () => {
 		const bytewise = scriptedFetch(() => chunkedResponse(Array.from(PNG, (b) => new Uint8Array([b]))));
 		expect(
 			await downloadDiscordAttachment(base({ fetchImpl: bytewise.fetch, destPath: dest, requireImageMagic: true })),
-		).toMatchObject({
-			ok: true,
-			bytes: PNG.byteLength,
-		});
+		).toMatchObject({ ok: true, bytes: PNG.byteLength });
 		const bad = join(dir, "m", "bad.png");
 		for (const body of [
 			new Uint8Array([0x89, 0x50]),
@@ -785,10 +782,7 @@ describe("downloadDiscordAttachment", () => {
 			const f = scriptedFetch(() => new Response(body));
 			expect(
 				await downloadDiscordAttachment(base({ fetchImpl: f.fetch, destPath: bad, requireImageMagic: true })),
-			).toEqual({
-				ok: false,
-				error: "not_an_image",
-			});
+			).toEqual({ ok: false, error: "not_an_image" });
 		}
 		expect(existsSync(bad)).toBe(false);
 		expect(leftovers(join(dir, "m"))).toEqual([]);
@@ -896,12 +890,7 @@ describe("downloadDiscordAttachment", () => {
 			await gate; // slow network: the directory exists, the file does not yet
 			return new Response(PNG);
 		});
-		const pending = downloadDiscordAttachment({
-			url: FILE_URL,
-			destPath: dest,
-			maxBytes: 1024,
-			fetchImpl: f.fetch,
-		});
+		const pending = downloadDiscordAttachment({ url: FILE_URL, destPath: dest, maxBytes: 1024, fetchImpl: f.fetch });
 		await started;
 		pruneMediaFiles(root, Date.now()); // fresh empty dir is collected regardless of age
 		release();

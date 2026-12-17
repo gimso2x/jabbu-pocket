@@ -172,6 +172,23 @@ function memoryApprovalStore(): ApprovalStore {
 	};
 }
 
+/** Content of the first message the transport created (the approval card's text). */
+const createdContentOf = (transport: WaitingDiscordTransport): string => {
+	const call = transport.calls.find((c) => c.method === "createMessage");
+	return call?.method === "createMessage" ? (call.content ?? "") : "";
+};
+
+const approvalBroker = (transport: ButtonTransport, timers: ManualTimers, extra: Partial<ApprovalBrokerOptions> = {}) =>
+	new ApprovalBroker({
+		timezone: "Asia/Seoul",
+		channels: registryOf(port(transport)),
+		ownerUserId: OWNER,
+		log: quietLog(),
+		timers,
+		store: memoryApprovalStore(),
+		...extra,
+	});
+
 let clicks = 0;
 function click(ts: string, decision: "approve" | "deny", user = OWNER): DiscordInteraction {
 	clicks += 1;
@@ -414,21 +431,9 @@ describe("ApprovalBroker", () => {
 	let broker: ApprovalBroker;
 
 	/** Content of the first message the transport created (the approval card's text). */
-	const createdContent = (): string => {
-		const call = transport.calls.find((c) => c.method === "createMessage");
-		return call?.method === "createMessage" ? (call.content ?? "") : "";
-	};
+	const createdContent = (): string => createdContentOf(transport);
 
-	const make = (extra: Partial<ApprovalBrokerOptions> = {}) =>
-		new ApprovalBroker({
-			timezone: "Asia/Seoul",
-			channels: registryOf(port(transport)),
-			ownerUserId: OWNER,
-			log: quietLog(),
-			timers,
-			store: memoryApprovalStore(),
-			...extra,
-		});
+	const make = (extra: Partial<ApprovalBrokerOptions> = {}) => approvalBroker(transport, timers, extra);
 
 	beforeEach(() => {
 		transport = new ButtonTransport();
@@ -469,11 +474,7 @@ describe("ApprovalBroker", () => {
 			embeds: [{ title: "🔐 승인 요청", description: "배포를 진행할까요?", fields }],
 		});
 		const shown = transport.calls.find((c) => c.method === "editMessage");
-		expect(shown).toMatchObject({
-			messageId: ts,
-			content: cardText,
-			embeds: [{ title: "🔐 승인 요청", fields }],
-		});
+		expect(shown).toMatchObject({ messageId: ts, content: cardText, embeds: [{ title: "🔐 승인 요청", fields }] });
 		expect(JSON.stringify(shown?.method === "editMessage" ? shown.embeds : [])).toContain("거부로 처리됩니다");
 		expect(components).toEqual([
 			{
@@ -754,10 +755,7 @@ describe("host tools", () => {
 	let tools: HostToolDef[];
 
 	/** Content of the first message the transport created (the approval card's text). */
-	const createdContent = (): string => {
-		const call = transport.calls.find((c) => c.method === "createMessage");
-		return call?.method === "createMessage" ? (call.content ?? "") : "";
-	};
+	const createdContent = (): string => createdContentOf(transport);
 
 	const tool = (name: string): HostToolDef => {
 		const found = tools.find((t) => t.name === name);
@@ -766,18 +764,25 @@ describe("host tools", () => {
 	};
 	const ctx = { signal: new AbortController().signal };
 
+	const installApprovalBroker = (): ApprovalBroker => {
+		const broker = approvalBroker(transport, timers);
+		tools = buildHostTools({
+			originKey: ORIGIN,
+			channels: registryOf(port(transport)),
+			broker,
+			log: quietLog(),
+			homeDir,
+			workspaceDir,
+			userHome,
+		});
+		return broker;
+	};
+
 	function build(originKey = ORIGIN, extra: Partial<Parameters<typeof buildHostTools>[0]> = {}): HostToolDef[] {
 		return buildHostTools({
 			originKey,
 			channels: registryOf(port(transport)),
-			broker: new ApprovalBroker({
-				timezone: "Asia/Seoul",
-				channels: registryOf(port(transport)),
-				ownerUserId: OWNER,
-				log: quietLog(),
-				timers,
-				store: memoryApprovalStore(),
-			}),
+			broker: approvalBroker(transport, timers),
 			dispatchTool: (approve) =>
 				buildDispatchTool({ originKey, ompExecutable: "/omp", log: quietLog(), homeDir, workspaceDir, approve }),
 			log: quietLog(),
@@ -1288,23 +1293,7 @@ describe("host tools", () => {
 	});
 
 	test("jabbu_request_approval returns approved / denied / denied (timeout) from the buttons", async () => {
-		const broker = new ApprovalBroker({
-			timezone: "Asia/Seoul",
-			channels: registryOf(port(transport)),
-			ownerUserId: OWNER,
-			log: quietLog(),
-			timers,
-			store: memoryApprovalStore(),
-		});
-		tools = buildHostTools({
-			originKey: ORIGIN,
-			channels: registryOf(port(transport)),
-			broker,
-			log: quietLog(),
-			homeDir,
-			workspaceDir,
-			userHome,
-		});
+		const broker = installApprovalBroker();
 		const approval = tool("jabbu_request_approval").execute({ summary: "drop table" }, ctx);
 		const { ts } = await transport.shown.promise;
 		broker.handleAction({ actionId: approvalActionId("approve", CHANNEL, ts), userId: OWNER });
@@ -1318,30 +1307,9 @@ describe("host tools", () => {
 	});
 
 	test("jabbu_request_approval forwards the optional sections; unfilled ones never appear", async () => {
-		const broker = new ApprovalBroker({
-			timezone: "Asia/Seoul",
-			channels: registryOf(port(transport)),
-			ownerUserId: OWNER,
-			log: quietLog(),
-			timers,
-			store: memoryApprovalStore(),
-		});
-		tools = buildHostTools({
-			originKey: ORIGIN,
-			channels: registryOf(port(transport)),
-			broker,
-			log: quietLog(),
-			homeDir,
-			workspaceDir,
-			userHome,
-		});
+		installApprovalBroker();
 		const approval = tool("jabbu_request_approval").execute(
-			{
-				summary: "배포 스크립트 실행",
-				action: "bash deploy.sh --prod",
-				why: "버전 1.2.3 출시",
-				impact: "",
-			},
+			{ summary: "배포 스크립트 실행", action: "bash deploy.sh --prod", why: "버전 1.2.3 출시", impact: "" },
 			ctx,
 		);
 		await transport.shown.promise;

@@ -22,6 +22,14 @@ const COMPANY: BranchRule = {
 	example: "feature/YYYYMM-기능명",
 };
 
+function writeRules(home: TestHome, branchRules: unknown): void {
+	const path = join(home.dir, "config.json");
+	const config = JSON.parse(readFileSync(path, "utf8"));
+	writeFileSync(path, JSON.stringify({ ...config, herdr: {}, dispatchHosts: { h: { ssh: "h", branchRules } } }), {
+		mode: 0o600,
+	});
+}
+
 describe("AC-6: repoPrefix path boundary and exclude", () => {
 	test("a repository matches on a path boundary only", () => {
 		expect(branchRuleFor([COMPANY], "/home/dev/repo/web-app")).toBe(COMPANY);
@@ -97,16 +105,13 @@ describe("AC-5: one branch safety check for worktree, land and cleanup", () => {
 			"a~b",
 			"a*b",
 			`feature/${"가".repeat(201)}`,
-		]) {
+		])
 			expect(branchProblem(bad), JSON.stringify(bad)).toBeDefined();
-		}
 	});
 
 	test("r46 F6: HEAD is refused as a branch name; head, HEAD-x and foo/HEAD pass (git refuses only bare HEAD)", () => {
 		expect(branchProblem("HEAD")).toBeDefined();
-		for (const ok of ["head", "HEAD-x", "foo/HEAD", "HEAD/foo"]) {
-			expect(branchProblem(ok), ok).toBeUndefined();
-		}
+		for (const ok of ["head", "HEAD-x", "foo/HEAD", "HEAD/foo"]) expect(branchProblem(ok), ok).toBeUndefined();
 	});
 
 	const record = () => {
@@ -170,16 +175,8 @@ describe("AC-4: invalid branchRules are config errors", () => {
 	});
 	afterEach(() => home.remove());
 
-	function write(branchRules: unknown): void {
-		const path = join(home.dir, "config.json");
-		const config = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(path, JSON.stringify({ ...config, herdr: {}, dispatchHosts: { h: { ssh: "h", branchRules } } }), {
-			mode: 0o600,
-		});
-	}
-
 	test("a valid rule loads", () => {
-		write([COMPANY]);
+		writeRules(home, [COMPANY]);
 		expect(loadConfig(home.dir).dispatchHosts?.h?.branchRules).toEqual([COMPANY]);
 	});
 
@@ -197,7 +194,7 @@ describe("AC-4: invalid branchRules are config errors", () => {
 			["rule"],
 			{ repoPrefix: "/a/" },
 		]) {
-			write(bad);
+			writeRules(home, bad);
 			expect(() => loadConfig(home.dir), JSON.stringify(bad)).toThrow("dispatchHosts.h.branchRules");
 		}
 	});
@@ -450,22 +447,14 @@ describe("AC-5: branchRules[].base in the config", () => {
 	afterEach(() => home.remove());
 	const rule = (base: unknown) => ({ repoPrefix: "/home/dev/repo/", pattern: "^x$", example: "x", base });
 
-	function write(branchRules: unknown): void {
-		const path = join(home.dir, "config.json");
-		const config = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(path, JSON.stringify({ ...config, herdr: {}, dispatchHosts: { h: { ssh: "h", branchRules } } }), {
-			mode: 0o600,
-		});
-	}
-
 	test("a valid base loads", () => {
-		write([rule("origin/master")]);
+		writeRules(home, [rule("origin/master")]);
 		expect(loadConfig(home.dir).dispatchHosts?.h?.branchRules?.[0]?.base).toBe("origin/master");
 	});
 
 	test("an empty, metacharacter or non-string base is a config error", () => {
 		for (const bad of ["", "a;b", "$(id)", "-x", "a b", 5, null]) {
-			write([rule(bad)]);
+			writeRules(home, [rule(bad)]);
 			expect(() => loadConfig(home.dir), JSON.stringify(bad)).toThrow("dispatchHosts.h.branchRules[0].base");
 		}
 	});

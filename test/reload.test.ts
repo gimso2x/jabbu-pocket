@@ -104,12 +104,7 @@ describe("reload", () => {
 	describe("planReload", () => {
 		test("live fields follow the file (a removed one is removed); restart-bound and CLI fields are only reported", () => {
 			const current = { ...home.config, recallEnabled: false };
-			const fresh = {
-				...home.config,
-				costCap: { dailyUsd: 300 },
-				model: "p/m",
-				sessionRetentionDays: 7,
-			};
+			const fresh = { ...home.config, costCap: { dailyUsd: 300 }, model: "p/m", sessionRetentionDays: 7 };
 			const plan = planReload(current, fresh);
 			expect(plan.changed).toEqual(["recallEnabled", "costCap"]);
 			expect(plan.restartRequired).toEqual(["model"]);
@@ -270,14 +265,8 @@ describe("reload", () => {
 			expect(plan.restartRequired).toEqual([]);
 			expect(plan.cli).toEqual([]);
 			const nested = planReload(
-				{
-					...home.config,
-					dashboard: { port: 8080, usageLimits: { omp: [["omp", "--x"]], agy: ["agy"] } },
-				},
-				{
-					...home.config,
-					dashboard: { usageLimits: { agy: ["agy"], omp: [["omp", "--x"]] }, port: 8080 },
-				},
+				{ ...home.config, dashboard: { port: 8080, usageLimits: { omp: [["omp", "--x"]], agy: ["agy"] } } },
+				{ ...home.config, dashboard: { usageLimits: { agy: ["agy"], omp: [["omp", "--x"]] }, port: 8080 } },
 			);
 			expect(nested.changed).toEqual([]);
 			expect(nested.restartRequired).toEqual([]);
@@ -828,10 +817,7 @@ describe("file-watch", () => {
 		const fs: WatchFs = {
 			watch(dir, _options, listener) {
 				listeners.set(dir, listener);
-				return {
-					close: () => void closed.push(dir),
-					on: (_event, handler) => void errorHandlers.set(dir, handler),
-				};
+				return { close: () => void closed.push(dir), on: (_event, handler) => void errorHandlers.set(dir, handler) };
 			},
 			readFileSync(path) {
 				const text = files.get(path);
@@ -852,12 +838,23 @@ describe("file-watch", () => {
 		};
 	}
 
-	test("ignores events for other file names", () => {
+	const watchHarness = (over: Partial<Parameters<typeof watchFiles>[0]> = {}) => {
 		const files = new Map([["/h/config.json", "a"]]);
 		const fake = fakeFs(files);
 		const timers = fakeTimers();
 		const seen: string[][] = [];
-		watchFiles({ paths: ["/h/config.json"], onChange: (c) => seen.push([...c]), fs: fake.fs, timers });
+		const watcher = watchFiles({
+			paths: ["/h/config.json"],
+			onChange: (c) => seen.push([...c]),
+			fs: fake.fs,
+			timers,
+			...over,
+		});
+		return { files, fake, timers, seen, watcher };
+	};
+
+	test("ignores events for other file names", () => {
+		const { files, fake, timers, seen } = watchHarness();
 		fake.emit("/h", "config.json.last-good");
 		expect(timers.timeouts).toBe(0);
 		files.set("/h/config.json", "b");
@@ -867,22 +864,14 @@ describe("file-watch", () => {
 	});
 
 	test("ignores re-save with identical content", () => {
-		const files = new Map([["/h/config.json", "a"]]);
-		const fake = fakeFs(files);
-		const timers = fakeTimers();
-		const seen: string[][] = [];
-		watchFiles({ paths: ["/h/config.json"], onChange: (c) => seen.push([...c]), fs: fake.fs, timers });
+		const { fake, timers, seen } = watchHarness();
 		fake.emit("/h", "config.json");
 		timers.fire();
 		expect(seen).toEqual([]);
 	});
 
 	test("rename replace (missing then recreated) notifies once", () => {
-		const files = new Map([["/h/config.json", "a"]]);
-		const fake = fakeFs(files);
-		const timers = fakeTimers();
-		const seen: string[][] = [];
-		watchFiles({ paths: ["/h/config.json"], onChange: (c) => seen.push([...c]), fs: fake.fs, timers });
+		const { files, fake, timers, seen } = watchHarness();
 		files.delete("/h/config.json");
 		fake.emit("/h", null);
 		files.set("/h/config.json", "b");
@@ -893,11 +882,7 @@ describe("file-watch", () => {
 	});
 
 	test("no onChange after close", () => {
-		const files = new Map([["/h/config.json", "a"]]);
-		const fake = fakeFs(files);
-		const timers = fakeTimers();
-		const seen: string[][] = [];
-		const watcher = watchFiles({ paths: ["/h/config.json"], onChange: (c) => seen.push([...c]), fs: fake.fs, timers });
+		const { files, fake, timers, seen, watcher } = watchHarness();
 		files.set("/h/config.json", "b");
 		fake.emit("/h", "config.json");
 		watcher.close();
@@ -910,20 +895,14 @@ describe("file-watch", () => {
 	});
 
 	test("onChange throw goes to onError and watching continues", () => {
-		const files = new Map([["/h/config.json", "a"]]);
-		const fake = fakeFs(files);
-		const timers = fakeTimers();
 		const errors: unknown[] = [];
 		let calls = 0;
-		const watcher = watchFiles({
-			paths: ["/h/config.json"],
+		const { files, fake, timers, watcher } = watchHarness({
 			onChange: () => {
 				calls++;
 				throw new Error("boom");
 			},
 			onError: (e) => errors.push(e),
-			fs: fake.fs,
-			timers,
 		});
 		files.set("/h/config.json", "b");
 		watcher.check();
@@ -964,16 +943,8 @@ describe("file-watch", () => {
 	});
 
 	test("watcher error event reports onError and closes only that directory watcher", () => {
-		const files = new Map([["/h/config.json", "a"]]);
-		const fake = fakeFs(files);
 		const errors: unknown[] = [];
-		watchFiles({
-			paths: ["/h/config.json"],
-			onChange: () => {},
-			onError: (e) => errors.push(e),
-			fs: fake.fs,
-			timers: fakeTimers(),
-		});
+		const { fake } = watchHarness({ onChange: () => {}, onError: (e) => errors.push(e) });
 		fake.fail("/h", new Error("EMFILE"));
 		expect(errors).toHaveLength(1);
 		expect(fake.closed).toEqual(["/h"]);

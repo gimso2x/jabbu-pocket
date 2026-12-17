@@ -23,6 +23,39 @@ import { syncLocalBaseToRemote } from "../src/tasks/remote-base-sync";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 
+const node3Host: DispatchHostConfig = {
+	ssh: "node3",
+	runtime: "ssh-omp",
+	ompBin: "/home/u/.bun/bin/omp",
+	workDir: "/home/u/work",
+	memoryHigh: "6G",
+	memoryMax: "8G",
+	pool: { enabled: true, weight: 25, maxWorkers: 4, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+	repos: {},
+};
+
+const qaSubject = (repo: string, sha: string): GateSubject => ({
+	id: "T-20261203-01",
+	title: "원격 QA 테스트",
+	brief: "동작 검증",
+	acceptance: [{ id: "AC-1", text: "테스트 통과" }],
+	sha,
+	baseBranch: "main",
+	repo,
+	worktree: repo,
+	claim: undefined,
+	checks: [],
+});
+
+const qaPolicy = (overlay: string) => ({ minRisk: "L3" as const, overlay, model: "zai/qa", timeoutMs: 30_000 });
+
+const bootQaRuntime = () =>
+	bootRuntime({
+		omp: "omp 19.4.1",
+		sourceDir: "/nonexistent",
+		git: async () => ({ code: 1, stdout: "", stderr: "" }),
+	});
+
 describe("remote-qa-simple-offload", () => {
 	const tmps: string[] = [];
 	const repos: string[] = [];
@@ -57,17 +90,6 @@ describe("remote-qa-simple-offload", () => {
 		memoryHigh: "4G",
 		memoryMax: "6G",
 		pool: { enabled: true, weight: 10, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-		repos: {},
-	};
-
-	const node3Host: DispatchHostConfig = {
-		ssh: "node3",
-		runtime: "ssh-omp",
-		ompBin: "/home/u/.bun/bin/omp",
-		workDir: "/home/u/work",
-		memoryHigh: "6G",
-		memoryMax: "8G",
-		pool: { enabled: true, weight: 25, maxWorkers: 4, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
 		repos: {},
 	};
 
@@ -307,13 +329,7 @@ describe("remote-qa-simple-offload", () => {
 		return synced;
 	}
 
-	beforeEach(async () => {
-		await bootRuntime({
-			omp: "omp 19.4.1",
-			sourceDir: "/nonexistent",
-			git: async () => ({ code: 1, stdout: "", stderr: "" }),
-		});
-	});
+	beforeEach(bootQaRuntime);
 
 	afterEach(() => {
 		for (const h of homes.splice(0)) h.remove();
@@ -326,24 +342,8 @@ describe("remote-qa-simple-offload", () => {
 		const sha = commitIn(repo, "app.ts");
 		const overlay = join(dir, "qa.omp.yml");
 		writeFileSync(overlay, "modelRoles:\n  default: zai/qa\n");
-		const policy: AutoLandPolicy["qa"] & {} = {
-			minRisk: "L3",
-			overlay,
-			model: "zai/qa",
-			timeoutMs: 30_000,
-		};
-		const subject: GateSubject = {
-			id: "T-20261203-01",
-			title: "원격 QA 테스트",
-			brief: "동작 검증",
-			acceptance: [{ id: "AC-1", text: "테스트 통과" }],
-			sha,
-			baseBranch: "main",
-			repo,
-			worktree: repo,
-			claim: undefined,
-			checks: [],
-		};
+		const policy: AutoLandPolicy["qa"] & {} = qaPolicy(overlay);
+		const subject: GateSubject = qaSubject(repo, sha);
 		const hosts: Record<string, DispatchHostConfig> = {
 			node2: { ...node2Host, repos: { [repo]: "/remote/node2/repo", ...(hostRepos.node2 ?? {}) } },
 			node3: { ...node3Host, repos: { [repo]: "/remote/node3/repo", ...(hostRepos.node3 ?? {}) } },
@@ -405,11 +405,7 @@ describe("remote-qa-simple-offload", () => {
 
 			const run = qaRunner(sha, {
 				seen: (script, cmd, opts) =>
-					sshScripts.push({
-						host: sshHost(cmd),
-						script,
-						...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
-					}),
+					sshScripts.push({ host: sshHost(cmd), script, ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }) }),
 				setup: () => {
 					const head = mode === "BAD_HEAD" ? "b".repeat(40) : sha;
 					return ok(`HEAD is now at ${head.slice(0, 7)} commit\n${setupOut(head)}`);
@@ -625,10 +621,7 @@ describe("remote-qa-simple-offload", () => {
 			expect(localRuns).toBe(0);
 
 			// Live reload enables qaFallbackLocal: falls back to local QA
-			liveConfig = {
-				...liveConfig,
-				dispatchPool: { qaOffload: true, qaFallbackLocal: true },
-			};
+			liveConfig = { ...liveConfig, dispatchPool: { qaOffload: true, qaFallbackLocal: true } };
 			if (qaDeps.remoteQa) qaDeps.remoteQa.probeCache = createRemoteProbeCache();
 			const withFallback = await runQa({ subject, policy }, qaDeps);
 			expect(withFallback.verdict).toBe("PASS");
@@ -638,10 +631,7 @@ describe("remote-qa-simple-offload", () => {
 
 			// Live reload disables qaOffload: goes directly to local QA without SSH
 			sshDown = false;
-			liveConfig = {
-				...liveConfig,
-				dispatchPool: { qaOffload: false },
-			};
+			liveConfig = { ...liveConfig, dispatchPool: { qaOffload: false } };
 			const directLocal = await runQa({ subject, policy }, qaDeps);
 			expect(directLocal.verdict).toBe("PASS");
 			expect(localRuns).toBe(2);
@@ -841,13 +831,7 @@ describe("remote-qa-simple-offload", () => {
 
 			// 6) simpleOffload=false never runs SSH
 			const offRes = await runSimpleWithOffload(
-				{
-					task: "직접 호출",
-					cwd: dir,
-					systemPromptAppendix: "FLOORS",
-					ompBin: "/bin/omp-local",
-					run,
-				},
+				{ task: "직접 호출", cwd: dir, systemPromptAppendix: "FLOORS", ompBin: "/bin/omp-local", run },
 				{
 					originKey: "discord/ch/100",
 					homeDir: "/home/u/.jabbu",
@@ -1430,36 +1414,14 @@ describe("remote-qa-remote", () => {
 			"SESSIONS 0",
 		].join("\n");
 
-	const node3Host: DispatchHostConfig = {
-		ssh: "node3",
-		runtime: "ssh-omp",
-		ompBin: "/home/u/.bun/bin/omp",
-		workDir: "/home/u/work",
-		memoryHigh: "6G",
-		memoryMax: "8G",
-		pool: { enabled: true, weight: 25, maxWorkers: 4, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-		repos: {},
-	};
-
 	function qaFixture(ompBin = "/home/u/.bun/bin/omp") {
 		const dir = tmpDir();
 		const repo = makeRepo(repos);
 		const sha = commitIn(repo, "app.ts");
 		const overlay = join(dir, "qa.omp.yml");
 		writeFileSync(overlay, "modelRoles:\n  default: zai/qa\n");
-		const policy = { minRisk: "L3", overlay, model: "zai/qa", timeoutMs: 30_000 };
-		const subject = {
-			id: "T-20261203-01",
-			title: "원격 QA 테스트",
-			brief: "동작 검증",
-			acceptance: [{ id: "AC-1", text: "테스트 통과" }],
-			sha,
-			baseBranch: "main",
-			repo,
-			worktree: repo,
-			claim: undefined,
-			checks: [],
-		};
+		const policy = qaPolicy(overlay);
+		const subject = qaSubject(repo, sha);
 		const hosts: Record<string, DispatchHostConfig> = {
 			node3: { ...node3Host, ompBin, repos: { [repo]: "/remote/node3/repo" } },
 		};
@@ -1572,13 +1534,7 @@ describe("remote-qa-remote", () => {
 		return runQa({ subject: input.subject, policy: input.policy } as never, deps as never);
 	}
 
-	beforeEach(async () => {
-		await bootRuntime({
-			omp: "omp 19.4.1",
-			sourceDir: "/nonexistent",
-			git: async () => ({ code: 1, stdout: "", stderr: "" }),
-		});
-	});
+	beforeEach(bootQaRuntime);
 
 	afterEach(() => {
 		for (const dir of [...tmps.splice(0), ...repos.splice(0)]) rmSync(dir, { recursive: true, force: true });

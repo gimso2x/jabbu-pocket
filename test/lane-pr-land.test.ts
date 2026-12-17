@@ -274,11 +274,50 @@ describe("lane-pr-land", () => {
 	const openPrView = (sha: string, state = "OPEN") =>
 		JSON.stringify({ state, headRefOid: sha, mergeCommit: null, title: "t", body: "b" });
 
+	const run = (
+		id: number,
+		name: string,
+		status: string,
+		conclusion: string | null,
+		sha: string,
+		url = "https://x/y",
+	) => ({
+		id,
+		name,
+		status,
+		conclusion,
+		head_sha: sha,
+		app: { id: 15368 },
+		html_url: url,
+	});
+	const checksReply = (_sha: string, runs: ReturnType<typeof run>[]) => ({
+		code: 0,
+		stderr: "",
+		stdout: JSON.stringify({ total_count: runs.length, check_runs: runs }),
+	});
+
+	const started = async (config: Partial<LaneLandRepoConfig> = {}) => {
+		const fx = fixture(config);
+		const h = prHarness(fx);
+		return { fx, h, lane: await startLane(h, fx.repo) };
+	};
+
+	const closed = async (config: Partial<LaneLandRepoConfig> = {}) => {
+		const fx = fixture(config);
+		const h = prHarness(fx);
+		return { fx, h, lane: await closeLane(h, fx.repo) };
+	};
+
+	const opened = async (config: Partial<LaneLandRepoConfig> = {}) => {
+		const { fx, h, lane } = await closed(config);
+		await land(h, lane.name);
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("pr-open");
+		return { fx, h, lane };
+	};
+
 	describe("AC-3 게이트: push·gh 호출 0회로 blocked", () => {
 		test("AC-3 meta.checks.head가 claim과 다르면 blocked", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await closeLane(h, fx.repo);
+			const { fx, h, lane } = await closed();
 			const { checks } = requireLane(h, lane.name).meta;
 			h.store.patchLane(lane.name, undefined, {
 				checks: { ...checks, head: "0".repeat(40), results: checks?.results ?? [] },
@@ -292,9 +331,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-3 worktree에 미커밋 변경이 있으면 blocked", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await closeLane(h, fx.repo);
+			const { fx, h, lane } = await closed();
 			writeFileSync(join(lane.cwd, "wip.txt"), "wip\n");
 			await land(h, lane.name);
 			expect(landOf(h, lane.name)?.state).toBe("blocked");
@@ -305,9 +342,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-3 누출 검사에 걸리면 blocked: 일치한 글자는 어디에도 없다", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await startLane(h, fx.repo);
+			const { fx, h, lane } = await started();
 			await lane.claim(["a.txt"], `${PLANTED}\n`);
 			await land(h, lane.name);
 			expect(landOf(h, lane.name)?.state).toBe("blocked");
@@ -343,9 +378,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-3 base가 앞서 있으면 레인으로 되돌린다(`git merge`로 합치라고, rebase·force push 금지): push·gh 0회", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await closeLane(h, fx.repo);
+			const { fx, h, lane } = await closed();
 			commitIn(fx.repo, ["elsewhere.txt"]);
 			git(fx.repo, "push", "-q", "origin", "main");
 			await land(h, lane.name);
@@ -362,9 +395,7 @@ describe("lane-pr-land", () => {
 
 	describe("AC-6 PR 생성", () => {
 		test("AC-6 origin에 레인 브랜치를 force 없이 push하고, 본문은 임시 파일로 넘기고, 끝나면 그 디렉터리가 없다", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			const pushed = pushes(fx);
 			expect(pushed).toHaveLength(1);
 			expect(pushed[0]?.argv.slice(-3)).toEqual(["push", "origin", `${lane.sha}:refs/heads/${lane.branch}`]);
@@ -388,9 +419,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-6 남의 포크 PR이 같은 브랜치 이름으로 열려 있어도 채택하지 않고 자기 PR을 만든다", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await closeLane(h, fx.repo);
+			const { fx, h, lane } = await closed();
 			fx.fake.prs.push({
 				number: 7,
 				url: "https://github.com/other-dev/widgets/pull/7",
@@ -444,9 +473,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-6 이미 열린 PR이 있으면 `gh pr create`를 부르지 않고 그 번호를 쓴다", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await closeLane(h, fx.repo);
+			const { fx, h, lane } = await closed();
 			git(lane.cwd, "push", "-q", "origin", `${lane.sha}:refs/heads/${lane.branch}`);
 			fx.fake.prs.push({
 				number: 7,
@@ -488,9 +515,7 @@ describe("lane-pr-land", () => {
 
 	describe("AC-7·AC-10·AC-12 착지 전체", () => {
 		test("AC-7 승인 카드 0회, AC-10 squash 머지는 검사한 sha에 고정, AC-12 로컬 base == origin/base·worktree·브랜치 제거", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			const before = headOf(fx.repo);
 			fx.fake.setCi(lane.sha, "success");
 			await poll(h);
@@ -515,9 +540,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-10 PR head가 바뀌었으면 merge 0회로 held", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			fx.fake.setCi(lane.sha, "success");
 			// A foreign commit on the PR branch.
 			const foreign = commitIn(lane.cwd, ["foreign.txt"]);
@@ -542,9 +565,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-12 체크아웃이 dirty면 머지는 두고 cleanup에 merged-not-synced, worktree·브랜치는 지운다", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			const before = headOf(fx.repo);
 			writeFileSync(join(fx.repo, "README.md"), "edited by somebody\n");
 			fx.fake.setCi(lane.sha, "success");
@@ -563,9 +584,7 @@ describe("lane-pr-land", () => {
 
 	describe("r57 F1 손으로 닫은 PR", () => {
 		test("닫힌 PR은 held 뒤 번호·URL·step을 잊고, 재개가 새 PR을 만든다", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			const first = landOf(h, lane.name)?.prLand;
 			expect(first?.number).toBeDefined();
 			expect(first?.step).toBe("pr-created");
@@ -655,9 +674,7 @@ describe("lane-pr-land", () => {
 
 	describe("AC-8 CI 판정표(호출자 쪽)", () => {
 		test("AC-8 check-run이 하나도 없으면 ciGraceMs 안에서만 pending이고, 넘으면 held", async () => {
-			const fx = fixture({ ciGraceMs: 10 * 60_000 });
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened({ ciGraceMs: 10 * 60_000 });
 			await poll(h);
 			expect(landOf(h, lane.name)?.state).toBe("pr-open");
 			expect(landOf(h, lane.name)?.prLand?.ci?.verdict).toBe("none");
@@ -670,9 +687,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-8 도는 중이면 기다리고 ciTimeoutMs를 넘으면 held", async () => {
-			const fx = fixture({ ciTimeoutMs: 3 * 60_000 });
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened({ ciTimeoutMs: 3 * 60_000 });
 			fx.fake.setCi(lane.sha, "pending");
 			await poll(h);
 			expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { ci: { verdict: "pending" } } });
@@ -684,9 +699,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("r33 F1: a held landing resumed by the owner rejoins pr-open once: pushedAt is not reset on later polls, so the grace hold fires", async () => {
-			const fx = fixture({ ciGraceMs: 10 * 60_000 });
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened({ ciGraceMs: 10 * 60_000 });
 			await poll(h);
 			expect(landOf(h, lane.name)?.state).toBe("pr-open");
 			h.advance(10 * 60_000);
@@ -714,9 +727,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-8 GitHub Actions가 아닌 앱의 success로는 머지하지 않고, 필수 체크가 하나라도 빠지면 기다린다", async () => {
-			const fx = fixture({ requiredChecks: ["test", "e2e"] });
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened({ requiredChecks: ["test", "e2e"] });
 			fx.fake.ci.set(lane.sha, [{ name: "test", status: "completed", conclusion: "success", appId: 99 }]);
 			await poll(h);
 			expect(landOf(h, lane.name)?.prLand?.ci?.verdict).toBe("none");
@@ -728,9 +739,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-8 CI 읽기가 실패하면 상태를 그대로 두고 경고는 사유당 한 번만 올린다", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			const realGh = fx.fake.tools.gh;
 			fx.fake.tools.gh = async (argv, options) =>
 				argv[0] === "api" ? { code: 1, stdout: "", stderr: "boom" } : realGh(argv, options);
@@ -743,9 +752,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-8 CI 읽기가 3번 연속 실패하면 보류한다: 그 전에는 pr-open 그대로", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			const realGh = fx.fake.tools.gh;
 			fx.fake.tools.gh = async (argv, options) =>
 				argv[0] === "api" ? { code: 1, stdout: "", stderr: "boom" } : realGh(argv, options);
@@ -761,9 +768,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-8 CI 읽기가 실패하다 성공하면 실패 횟수가 초기화된다", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			const realGh = fx.fake.tools.gh;
 			const failingGh: typeof realGh = async (argv, options) =>
 				argv[0] === "api" ? { code: 1, stdout: "", stderr: "boom" } : realGh(argv, options);
@@ -782,9 +787,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("r25 F5: a transient viewPr failure during the merge waits for the next poll instead of blocking (the fixture twin cannot run locally: the git wrapper drops insteadOf)", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			fx.fake.setCi(lane.sha, "success");
 			const realGh = fx.fake.tools.gh;
 			let views = 0;
@@ -820,24 +823,7 @@ describe("lane-pr-land", () => {
 						apiCalls += 1;
 						return apiCalls <= 3
 							? { code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded for user ID 1." }
-							: {
-									code: 0,
-									stderr: "",
-									stdout: JSON.stringify({
-										total_count: 1,
-										check_runs: [
-											{
-												id: 7,
-												name: "test",
-												status: "in_progress",
-												conclusion: null,
-												head_sha: sha,
-												app: { id: 15368 },
-												html_url: "https://x/y",
-											},
-										],
-									}),
-								};
+							: checksReply(sha, [run(7, "test", "in_progress", null, sha)]);
 					}
 					return { code: 0, stderr: "", stdout: openPrView(sha) };
 				},
@@ -862,24 +848,7 @@ describe("lane-pr-land", () => {
 			const input = stubInput(dir);
 			let saved = savedPrLand();
 			let apiCalls = 0;
-			const pendingRun = {
-				code: 0,
-				stderr: "",
-				stdout: JSON.stringify({
-					total_count: 1,
-					check_runs: [
-						{
-							id: 7,
-							name: "test",
-							status: "in_progress",
-							conclusion: null,
-							head_sha: sha,
-							app: { id: 15368 },
-							html_url: "https://x/y",
-						},
-					],
-				}),
-			};
+			const pendingRun = checksReply(sha, [run(7, "test", "in_progress", null, sha)]);
 			const deps = stubDeps({
 				gh: async (argv) => {
 					if (argv[0] === "api") {
@@ -936,42 +905,11 @@ describe("lane-pr-land", () => {
 				git: async (args) => ({ code: 0, stdout: args.includes("show") ? ciYml : "", stderr: "" }),
 				gh: async (argv) => {
 					if (argv[0] === "api") {
-						return {
-							code: 0,
-							stderr: "",
-							stdout: JSON.stringify({
-								total_count: 3,
-								check_runs: [
-									{
-										id: 1,
-										name: "test (ubuntu-latest)",
-										status: "completed",
-										conclusion: "success",
-										head_sha: sha,
-										app: { id: 15368 },
-										html_url: "https://x/1",
-									},
-									{
-										id: 2,
-										name: "test (windows-latest)",
-										status: "completed",
-										conclusion: "success",
-										head_sha: sha,
-										app: { id: 15368 },
-										html_url: "https://x/2",
-									},
-									{
-										id: 3,
-										name: "lint",
-										status: "completed",
-										conclusion: "success",
-										head_sha: sha,
-										app: { id: 15368 },
-										html_url: "https://x/3",
-									},
-								],
-							}),
-						};
+						return checksReply(sha, [
+							run(1, "test (ubuntu-latest)", "completed", "success", sha, "https://x/1"),
+							run(2, "test (windows-latest)", "completed", "success", sha, "https://x/2"),
+							run(3, "lint", "completed", "success", sha, "https://x/3"),
+						]);
 					}
 					return { code: 0, stderr: "", stdout: openPrView(sha) };
 				},
@@ -987,9 +925,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("r25 F4: a rate-limit read failure does not consume the 3-strike budget, and the landing proceeds when it lifts", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			const realGh = fx.fake.tools.gh;
 			fx.fake.tools.gh = async (argv, options) =>
 				argv[0] === "api"
@@ -1023,13 +959,7 @@ describe("lane-pr-land", () => {
 			at: { repo: string; worktree: string; branch: string; baseBranch: string; sha: string };
 		} {
 			const dir = tempDir("jabbu-pr-land-r36f2-");
-			const land: LaneLand = {
-				state: "blocked",
-				mode: "pr",
-				requestedBy: "owner",
-				attempts: 0,
-				prLand: saved,
-			};
+			const land: LaneLand = { state: "blocked", mode: "pr", requestedBy: "owner", attempts: 0, prLand: saved };
 			const lane = {
 				name: "L-1",
 				title: "land",
@@ -1077,24 +1007,7 @@ describe("lane-pr-land", () => {
 		}
 
 		const mode: LaneLandMode = { config: { mode: "pr", requiredChecks: ["test"] } };
-		const failedTest = () => ({
-			code: 0,
-			stderr: "",
-			stdout: JSON.stringify({
-				total_count: 1,
-				check_runs: [
-					{
-						id: 7,
-						name: "test",
-						status: "completed",
-						conclusion: "failure",
-						head_sha: SHA,
-						app: { id: 15368 },
-						html_url: "https://x/y",
-					},
-				],
-			}),
-		});
+		const failedTest = () => checksReply(SHA, [run(7, "test", "completed", "failure", SHA)]);
 
 		test("a landing held after 3 read failures resumes with a fresh budget: one failed read leaves it waiting at readFails 1", async () => {
 			const r = resumeHost(
@@ -1252,24 +1165,7 @@ describe("lane-pr-land", () => {
 				stubDeps({
 					gh: async (argv) =>
 						argv[0] === "api"
-							? {
-									code: 0,
-									stderr: "",
-									stdout: JSON.stringify({
-										total_count: 1,
-										check_runs: [
-											{
-												id: runId++,
-												name: "test",
-												status: "completed",
-												conclusion: "failure",
-												head_sha: "a".repeat(40),
-												app: { id: 15368 },
-												html_url: "https://x/y",
-											},
-										],
-									}),
-								}
+							? checksReply("a".repeat(40), [run(runId++, "test", "completed", "failure", "a".repeat(40))])
 							: { code: 0, stderr: "", stdout: openPrView("a".repeat(40)) },
 				});
 			const first = await pollPrLanding({ ...input, prLand: savedPrLand() }, deps());
@@ -1288,20 +1184,9 @@ describe("lane-pr-land", () => {
 			const dir = tempDir("jabbu-pr-land-rerun-");
 			const input = stubInput(dir, { config: { mode: "pr", requiredChecks: ["test"] } });
 			const sha = "a".repeat(40);
-			const failing = JSON.stringify({
-				total_count: 1,
-				check_runs: [
-					{
-						id: 7,
-						name: "test",
-						status: "completed",
-						conclusion: "failure",
-						head_sha: sha,
-						app: { id: 15368 },
-						html_url: `https://github.com/${SLUG}/actions/runs/42/job/7`,
-					},
-				],
-			});
+			const failing = checksReply(sha, [
+				run(7, "test", "completed", "failure", sha, `https://github.com/${SLUG}/actions/runs/42/job/7`),
+			]).stdout;
 			const posts: string[][] = [];
 			const saves: LanePrLand[] = [];
 			const deps = (now: number, postCode = 0): PrLandDeps => ({
@@ -1787,10 +1672,7 @@ describe("lane-pr-land", () => {
 			});
 			deps.checkLeaks = async () => ({ ok: false, hits: ["AKIAIOSFODNN7EXAMPLE"], reason: "gitleaks" });
 			const outcome = await pollPrLanding(stubInput(dir, { prLand: savedPrLand({ step: "merging" }) }), deps);
-			expect(outcome).toMatchObject({
-				kind: "blocked",
-				reason: expect.stringContaining("머지 직전 누출 검사 실패"),
-			});
+			expect(outcome).toMatchObject({ kind: "blocked", reason: expect.stringContaining("머지 직전 누출 검사 실패") });
 			expect(seen).toMatchObject({ views: 1, merges: 0 });
 		});
 	});
@@ -1865,9 +1747,7 @@ describe("lane-pr-land", () => {
 
 	describe("AC-18·AC-19 누출 재검사", () => {
 		test("AC-18 반송 재검사: 새 커밋으로 다시 claim하면 step이 비어 있고 누출 검사가 다시 돈다 — denylist 줄이 있으면 push 0회로 blocked", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await startLane(h, fx.repo);
+			const { fx, h, lane } = await started();
 			lane.sha = await lane.claim(["a.txt"]);
 			await land(h, lane.name);
 			const checksBefore = fx.leakChecks;
@@ -1893,9 +1773,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-19 중간 커밋에만 있다 지운 denylist 줄은 blocked", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await startLane(h, fx.repo);
+			const { fx, h, lane } = await started();
 			commitIn(lane.cwd, ["leak.txt"], `${PLANTED}\n`);
 			git(lane.cwd, "rm", "-q", "--", "leak.txt");
 			git(lane.cwd, "commit", "-q", "-m", "remove it again");
@@ -1909,9 +1787,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-19 커미터 이메일에 denylist가 있으면 blocked", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await startLane(h, fx.repo);
+			const { fx, h, lane } = await started();
 			commitIn(lane.cwd, ["a.txt"], undefined, "-c", `user.email=dev@${PLANTED}.example`);
 			await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a.txt 추가" });
 			await h.settle();
@@ -1924,9 +1800,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("AC-19 머지 직전에 편집된 PR 본문의 denylist는 merge 0회로 blocked", async () => {
-			const fx = fixture();
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened();
 			fx.fake.setCi(lane.sha, "success");
 			const pr = fx.fake.prs[0];
 			if (pr !== undefined) pr.body += `\n${PLANTED}\n`;
@@ -1980,9 +1854,7 @@ describe("lane-pr-land", () => {
 			lane: Closed;
 			text: string;
 		}> {
-			const fx = fixture({ autoMerge: false });
-			const h = prHarness(fx);
-			const lane = await closeLane(h, fx.repo);
+			const { fx, h, lane } = await closed({ autoMerge: false });
 			const answer = await h.manager.requestLand(lane.name, "owner");
 			await h.settle();
 			expect(landOf(h, lane.name)?.state).toBe("pr-open");
@@ -2051,9 +1923,7 @@ describe("lane-pr-land", () => {
 		});
 
 		test("autoMerge:true는 지금처럼 코어가 머지한다", async () => {
-			const fx = fixture({ autoMerge: true });
-			const h = prHarness(fx);
-			const lane = await openLane(fx, h);
+			const { fx, h, lane } = await opened({ autoMerge: true });
 			fx.fake.setCi(lane.sha, "success");
 			await poll(h);
 			expect(landOf(h, lane.name)?.state).toBe("landed");
@@ -2183,9 +2053,7 @@ describe("lane-pr-autoland-relax", () => {
 			const highRisk = makeLane({ risk: "L4" });
 			expect(laneLandBlockers(highRisk, BASE_POLICY, true, false, undefined, true)).toContain("위험 L4 > L3");
 
-			const reviewBlock = makeLane({
-				review: { sha: SHA, verdict: "BLOCK", model: "m", at: 1, notes: "bad" },
-			});
+			const reviewBlock = makeLane({ review: { sha: SHA, verdict: "BLOCK", model: "m", at: 1, notes: "bad" } });
 			const withReview: AutoLandPolicy = { ...BASE_POLICY, review: { model: "m", timeoutMs: 1000 } };
 			expect(
 				laneLandBlockers(reviewBlock, withReview, true, false, undefined, true).some((b) => b.startsWith("독립 리뷰")),

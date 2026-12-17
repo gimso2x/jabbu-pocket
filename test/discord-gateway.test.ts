@@ -1522,9 +1522,7 @@ describe("DiscordSocketTransport", () => {
 		const { baseUrl } = bootApi({
 			other: async (req) => {
 				if (req.method !== "PATCH") return Response.json({ id: BOT });
-				patches.push({
-					name: (JSON.parse(await req.text()) as { display_name?: unknown }).display_name as string,
-				});
+				patches.push({ name: (JSON.parse(await req.text()) as { display_name?: unknown }).display_name as string });
 				return Response.json({ message: "Invalid Form Body" }, { status: 400 });
 			},
 		});

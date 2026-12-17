@@ -617,10 +617,7 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		if (discord === undefined) throw new Error("makeHome without channels.discord");
 		const made = await boot({
 			...home.config,
-			channels: {
-				...home.config.channels,
-				discord: { ...discord, inlineReplyChannels: [CHANNEL] },
-			},
+			channels: { ...home.config.channels, discord: { ...discord, inlineReplyChannels: [CHANNEL] } },
 		});
 		expect(made.hostToolsFor(inlineOrigin).map((t) => t.name)).toContain("jabbu_open_thread");
 		setState(made, { phase: "running", tools: {} });
@@ -918,9 +915,7 @@ describe("ask buttons as the consent and tool answers (the daemon's wiring)", ()
 		await asked([q("c", "읽어도 될까요?", ["네", "아니요"])], (card) => {
 			expect(
 				broker.handleCardReply({ approvalId: `${OWNER_DM}:${card.ts}`, ts: "700000000000000091", text: "네" }),
-			).toEqual({
-				kind: "settled",
-			});
+			).toEqual({ kind: "settled" });
 		});
 		await consent("네");
 		now += 100; // the tool answer comes after the consent in real time; the frozen test clock must move too
@@ -958,10 +953,7 @@ const MAIN = join(REPO_ROOT, "src", "main.ts");
 
 describe("qa12 item 8: --help on onboarding and check-backup-migrates", () => {
 	test("onboarding --help prints usage and exits 0", () => {
-		const res = Bun.spawnSync([process.execPath, MAIN, "onboarding", "--help"], {
-			stdout: "pipe",
-			stderr: "pipe",
-		});
+		const res = Bun.spawnSync([process.execPath, MAIN, "onboarding", "--help"], { stdout: "pipe", stderr: "pipe" });
 		expect(res.exitCode).toBe(0);
 		expect(res.stdout.toString()).toContain("usage:");
 		expect(res.stdout.toString()).toContain("onboarding [--reset]");
@@ -978,10 +970,7 @@ describe("qa12 item 8: --help on onboarding and check-backup-migrates", () => {
 		expect(sub.stdout.toString()).toContain("check-backup-migrates <backup>");
 		expect(sub.stderr.toString()).toBe("");
 
-		const top = Bun.spawnSync([process.execPath, MAIN, "--help"], {
-			stdout: "pipe",
-			stderr: "pipe",
-		});
+		const top = Bun.spawnSync([process.execPath, MAIN, "--help"], { stdout: "pipe", stderr: "pipe" });
 		expect(top.exitCode).toBe(0);
 		expect(top.stderr.toString()).toContain("check-backup-migrates <backup>");
 	});

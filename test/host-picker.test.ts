@@ -93,11 +93,7 @@ const idleHostLoad = (availGiB = 12, load15 = 0.5): Partial<HostLoadReader> => (
 	procCmdlines: () => [],
 });
 
-const healthyDisk = (path = "/home/worker/work") => ({
-	path,
-	freeBytes: 60 * GIB,
-	totalBytes: 100 * GIB,
-});
+const healthyDisk = (path = "/home/worker/work") => ({ path, freeBytes: 60 * GIB, totalBytes: 100 * GIB });
 
 /** A pick for the jabbu-pocket checkout on an idle, roomy local host with a fresh probe cache; `over` replaces fields. */
 const pickInput = (run: ProcessRunner, over: Partial<PickTaskHostInput> = {}): PickTaskHostInput => ({
@@ -149,10 +145,7 @@ function makeFakeHostOps(): TaskHostOps & TaskResumeOps {
 			return { sha: "b".repeat(40), clean: true };
 		},
 		async progressLag(): Promise<HostResult<ProgressLag>> {
-			return {
-				ok: true,
-				value: { progressCommit: "", codeCommitsSince: 0, progressDirty: false, otherDirty: 0 },
-			};
+			return { ok: true, value: { progressCommit: "", codeCommitsSince: 0, progressDirty: false, otherDirty: 0 } };
 		},
 		async readPlan(): Promise<HostResult<string | undefined>> {
 			return { ok: true, value: undefined };
@@ -588,9 +581,7 @@ describe("host-picker invariants", () => {
 				specRepo: "/home/worker/work/app/",
 				recordsRepo: "/home/worker/records",
 				dispatchHosts: hosts,
-				lanesLand: {
-					"/home/worker/work/app": { mode: "pr", remotes: { node2: "/node2/work/app/" } },
-				},
+				lanesLand: { "/home/worker/work/app": { mode: "pr", remotes: { node2: "/node2/work/app/" } } },
 			}),
 		);
 		expect(probedHosts).toEqual(["node2"]);
@@ -872,11 +863,7 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 			}
 			return { code: 0, stdout: probeStdout({ freeMemGiB: 18, workers: 0 }), timedOut: false };
 		};
-		const { tool, ledger, logs } = makeToolRig({
-			pool: { defaultAuto: true },
-			hosts,
-			run,
-		});
+		const { tool, ledger, logs } = makeToolRig({ pool: { defaultAuto: true }, hosts, run });
 
 		const out1 = await tool.execute({ task: "원격으로 처리", taskSpec: specInput }, execCtx);
 		expect(out1).toContain("T-20261203-01 등록·시작했습니다 (워크트리 node2:/node2/jabbu-pocket-t-20261203-01");
@@ -891,10 +878,7 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 	});
 
 	test("supports explicit host:auto when defaultAuto=false, and enforces host:auto/local guards", async () => {
-		const { tool, ledger } = makeToolRig({
-			pool: { defaultAuto: false },
-			hosts: { node2: node2Config },
-		});
+		const { tool, ledger } = makeToolRig({ pool: { defaultAuto: false }, hosts: { node2: node2Config } });
 
 		const autoPicked = await tool.execute({ host: "auto", task: "자동 선택 실행", taskSpec: specInput }, execCtx);
 		expect(autoPicked).toContain("T-20261203-01 등록·시작했습니다 (워크트리 node2:");
@@ -1100,9 +1084,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		};
 		const config: { dispatchPool: DispatchPoolConfig; dispatchHosts: Record<string, DispatchHostConfig> } = {
 			dispatchPool: { defaultAuto: true, localPenalty: 20, probeTtlMs: 20_000 },
-			dispatchHosts: {
-				node2: { ssh: "node2", runtime: "ssh-omp", pool: { enabled: true, maxWorkers: 3 } },
-			},
+			dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", pool: { enabled: true, maxWorkers: 3 } } },
 		};
 		const node2Of = (section: Awaited<ReturnType<typeof readDispatchPool>>) =>
 			section.ok ? section.nodes.find((node) => node.host === "node2") : undefined;
@@ -1165,9 +1147,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 			config: {
 				...home.config,
 				dispatchPool: { defaultAuto: true, localPenalty: 20 },
-				dispatchHosts: {
-					node2: { ssh: "node2", runtime: "ssh-omp", pool: { enabled: true, maxWorkers: 3 } },
-				},
+				dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", pool: { enabled: true, maxWorkers: 3 } } },
 			},
 		});
 		expect(snap.dispatchPool?.ok).toBe(true);
@@ -1259,9 +1239,7 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 			resolveRemoteRepo(wtDir, "oci2", {}, { [mainRepo]: { mode: "pr", remotes: { oci2: "/remote/land/my-wiki" } } }),
 		).toBe("/remote/land/my-wiki");
 		expect(
-			resolveRemoteRepo(wtDir, "oci2", {
-				repos: { [mainRepo]: "/remote/my-wiki", [wtDir]: "/remote/explicit-wt" },
-			}),
+			resolveRemoteRepo(wtDir, "oci2", { repos: { [mainRepo]: "/remote/my-wiki", [wtDir]: "/remote/explicit-wt" } }),
 		).toBe("/remote/explicit-wt");
 
 		const run: ProcessRunner = async () => probeAnswer({ freeMemGiB: 20, totalMemGiB: 24, load15: 0.3, workers: 0 });

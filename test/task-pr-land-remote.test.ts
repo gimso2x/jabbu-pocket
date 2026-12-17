@@ -324,9 +324,7 @@ describe("task-pr-land-remote", () => {
 	const worlds: RemoteWorld[] = [];
 
 	afterEach(async () => {
-		for (const world of worlds.splice(0)) {
-			await world.close();
-		}
+		for (const world of worlds.splice(0)) await world.close();
 	});
 
 	async function start(entry?: (hostRepo: string) => LandEntry): Promise<RemoteWorld> {
@@ -1317,13 +1315,7 @@ describe("task-pr-land-remote-recovery", () => {
 			};
 			return { run, calls };
 		};
-		const SYNC = {
-			host: HOST,
-			repo: "/home/u/work/app",
-			baseBranch: "main",
-			remote: "origin",
-			expectedSlug: SLUG,
-		};
+		const SYNC = { host: HOST, repo: "/home/u/work/app", baseBranch: "main", remote: "origin", expectedSlug: SLUG };
 		const REMOVE = { repo: SYNC.repo, worktree: "/home/u/work/app-t-1", branch: "task/T-20261124-13" };
 
 		test("syncRemoteBase는 baseBranch·remote·repo에 공백·;·$(·..가 있으면 아무것도 돌리지 않고 거절한다", async () => {
@@ -1375,9 +1367,7 @@ describe("task-pr-land-remote-recovery", () => {
 			await removeRemoteWorktree(remove.run, SSH_TARGET, REMOVE);
 			expect(sync.calls.length).toBeGreaterThan(0);
 			expect(remove.calls).toHaveLength(3);
-			for (const call of [...sync.calls, ...remove.calls]) {
-				expect(call.raw).toEqual(call.words.map(remoteShellQuote));
-			}
+			for (const call of [...sync.calls, ...remove.calls]) expect(call.raw).toEqual(call.words.map(remoteShellQuote));
 			expect(sync.calls[0]?.words).toEqual(["git", "-C", SYNC.repo, "remote", "get-url", "up-stream.1"]);
 			expect(sync.calls.some((call) => call.words.includes("release/1.0"))).toBe(true);
 		});
@@ -1533,133 +1523,91 @@ function env(host: { headSha: string; status: string; failHead?: boolean; badHea
 	};
 }
 
+/** A `remoteWorktree` on the stub host with the common fixture options; `counters` counts cleanup hooks. */
+function makeWt(
+	e: RemoteLandEnv,
+	opts: { row?: TaskRow; sha?: string; counters?: { cleaned: number; preserved: number } } = {},
+) {
+	const c = opts.counters;
+	return remoteWorktree(e, opts.row ?? row(), mode(), {
+		sha: opts.sha ?? SHA,
+		baseBranch: "main",
+		slug: "o/r",
+		...(c === undefined
+			? {}
+			: {
+					beforeCleanup: async () => {
+						c.cleaned += 1;
+					},
+					preserveEvidence: async () => {
+						c.preserved += 1;
+					},
+				}),
+	});
+}
+
 describe("r72 F4: remoteWorktree.cleanUp preserves evidence on refusal", () => {
 	test("a dirty host worktree collects the draft and does not run beforeCleanup", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: " M a.txt\n" });
-		let cleaned = 0;
-		let preserved = 0;
-		const wt = remoteWorktree(e, row(), mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-			beforeCleanup: async () => {
-				cleaned += 1;
-			},
-			preserveEvidence: async () => {
-				preserved += 1;
-			},
-		});
-		const note = await wt.cleanUp();
+		const counters = { cleaned: 0, preserved: 0 };
+		const note = await makeWt(e, { counters }).cleanUp();
 		expect(note).toContain("지우지 않았습니다");
 		expect(removals).toHaveLength(0);
-		expect(preserved).toBe(1);
-		expect(cleaned).toBe(0);
+		expect(counters.preserved).toBe(1);
+		expect(counters.cleaned).toBe(0);
 	});
 
 	test("a moved host HEAD collects the draft", async () => {
 		const { env: e, removals } = env({ headSha: OTHER_SHA, status: "" });
-		let preserved = 0;
-		const wt = remoteWorktree(e, row(), mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-			preserveEvidence: async () => {
-				preserved += 1;
-			},
-		});
-		const note = await wt.cleanUp();
+		const counters = { cleaned: 0, preserved: 0 };
+		const note = await makeWt(e, { counters }).cleanUp();
 		expect(note).toContain("지우지 않았습니다");
 		expect(removals).toHaveLength(0);
-		expect(preserved).toBe(1);
+		expect(counters.preserved).toBe(1);
 	});
 
 	test("an unreadable HEAD collects the draft, like the local twin", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: "", badHead: true });
-		let cleaned = 0;
-		let preserved = 0;
-		const wt = remoteWorktree(e, row(), mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-			beforeCleanup: async () => {
-				cleaned += 1;
-			},
-			preserveEvidence: async () => {
-				preserved += 1;
-			},
-		});
-		const note = await wt.cleanUp();
+		const counters = { cleaned: 0, preserved: 0 };
+		const note = await makeWt(e, { counters }).cleanUp();
 		expect(note).toContain("지우지 않았습니다");
 		expect(removals).toHaveLength(0);
-		expect(preserved).toBe(1);
-		expect(cleaned).toBe(0);
+		expect(counters.preserved).toBe(1);
+		expect(counters.cleaned).toBe(0);
 	});
 
 	test("a clean host worktree runs beforeCleanup and not preserveEvidence", async () => {
 		const { env: e } = env({ headSha: SHA, status: "" });
-		let cleaned = 0;
-		let preserved = 0;
-		const wt = remoteWorktree(e, row(), mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-			beforeCleanup: async () => {
-				cleaned += 1;
-			},
-			preserveEvidence: async () => {
-				preserved += 1;
-			},
-		});
-		expect(await wt.cleanUp()).toBeUndefined();
-		expect(cleaned).toBe(1);
-		expect(preserved).toBe(0);
+		const counters = { cleaned: 0, preserved: 0 };
+		expect(await makeWt(e, { counters }).cleanUp()).toBeUndefined();
+		expect(counters.cleaned).toBe(1);
+		expect(counters.preserved).toBe(0);
 	});
 
 	test("an unreachable host passes through: no draft collection, beforeCleanup runs", async () => {
 		const { env: e } = env({ headSha: SHA, status: "", down: true });
-		let cleaned = 0;
-		let preserved = 0;
-		const wt = remoteWorktree(e, row(), mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-			beforeCleanup: async () => {
-				cleaned += 1;
-			},
-			preserveEvidence: async () => {
-				preserved += 1;
-			},
-		});
-		const note = await wt.cleanUp();
+		const counters = { cleaned: 0, preserved: 0 };
+		const note = await makeWt(e, { counters }).cleanUp();
 		expect(note).toContain("원격 호스트에 닿지 못함");
-		expect(cleaned).toBe(1);
-		expect(preserved).toBe(0);
+		expect(counters.cleaned).toBe(1);
+		expect(counters.preserved).toBe(0);
 	});
 });
 
 describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 	test("a dirty host worktree is left alone: note, no removal, beforeCleanup not run", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: " M a.txt\n" });
-		let cleaned = 0;
-		const wt = remoteWorktree(e, row(), mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-			beforeCleanup: async () => {
-				cleaned += 1;
-			},
-		});
-		const note = await wt.cleanUp();
+		const counters = { cleaned: 0, preserved: 0 };
+		const note = await makeWt(e, { counters }).cleanUp();
 		expect(note).toContain("미커밋 변경");
 		expect(note).toContain("지우지 않았습니다");
 		expect(removals).toHaveLength(0);
-		expect(cleaned).toBe(0);
+		expect(counters.cleaned).toBe(0);
 	});
 
 	test("a moved host HEAD is left alone: note names the HEAD, no removal", async () => {
 		const { env: e, removals } = env({ headSha: OTHER_SHA, status: "" });
-		const wt = remoteWorktree(e, row(), mode(), { sha: SHA, baseBranch: "main", slug: "o/r" });
-		const note = await wt.cleanUp();
+		const note = await makeWt(e).cleanUp();
 		expect(note).toContain(`HEAD(${OTHER_SHA.slice(0, 12)})`);
 		expect(note).toContain("지우지 않았습니다");
 		expect(removals).toHaveLength(0);
@@ -1667,17 +1615,9 @@ describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 
 	test("a clean host worktree at the claim is removed and synced: no note", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: "" });
-		let cleaned = 0;
-		const wt = remoteWorktree(e, row(), mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-			beforeCleanup: async () => {
-				cleaned += 1;
-			},
-		});
-		expect(await wt.cleanUp()).toBeUndefined();
-		expect(cleaned).toBe(1);
+		const counters = { cleaned: 0, preserved: 0 };
+		expect(await makeWt(e, { counters }).cleanUp()).toBeUndefined();
+		expect(counters.cleaned).toBe(1);
 		expect(removals).toHaveLength(2);
 		expect(removals[0]).toContain("worktree remove");
 		expect(removals[1]).toContain("branch -D");
@@ -1685,58 +1625,36 @@ describe("r46 F1: remoteWorktree.cleanUp re-checks drift", () => {
 
 	test("an unreachable host does not stop the cleanup: the removal reports it in its own note (r67 F2)", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: "", down: true });
-		let cleaned = 0;
-		const wt = remoteWorktree(e, row(), mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-			beforeCleanup: async () => {
-				cleaned += 1;
-			},
-		});
-		const note = await wt.cleanUp();
+		const counters = { cleaned: 0, preserved: 0 };
+		const note = await makeWt(e, { counters }).cleanUp();
 		expect(note).toContain("원격 호스트에 닿지 못함");
 		expect(note).toContain("원격 h1 정리 필요");
-		expect(cleaned).toBe(1);
+		expect(counters.cleaned).toBe(1);
 		expect(removals).toHaveLength(0);
 	});
 
 	test("a worktree already gone still gets its branch deleted: the removal runs (r67 F2)", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: "", failHead: true });
-		const wt = remoteWorktree(e, row(), mode(), { sha: SHA, baseBranch: "main", slug: "o/r" });
-		expect(await wt.cleanUp()).toBeUndefined();
+		expect(await makeWt(e).cleanUp()).toBeUndefined();
 		expect(removals).toHaveLength(2);
 		expect(removals[1]).toContain("branch -D");
 		// A long tmp path clips the HEAD failure in the note to 200 chars (the trailing "No such file or
 		// directory" is cut), but the pass-through is classified on the unclipped message, like the recovery
 		// fixture's paths.
 		const longWorktree = `/tmp/${"a".repeat(150)}/wt`;
-		const wt2 = remoteWorktree(e, { ...row(), worktree: longWorktree }, mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-		});
-		expect(await wt2.cleanUp()).toBeUndefined();
+		expect(await makeWt(e, { row: { ...row(), worktree: longWorktree } }).cleanUp()).toBeUndefined();
 		expect(removals).toHaveLength(4);
 		expect(removals[3]).toContain("branch -D");
 	});
 
 	test("a worktree whose HEAD cannot be read is left alone, like the local twin (r67 F2)", async () => {
 		const { env: e, removals } = env({ headSha: SHA, status: "", badHead: true });
-		let cleaned = 0;
-		const wt = remoteWorktree(e, row(), mode(), {
-			sha: SHA,
-			baseBranch: "main",
-			slug: "o/r",
-			beforeCleanup: async () => {
-				cleaned += 1;
-			},
-		});
-		const note = await wt.cleanUp();
+		const counters = { cleaned: 0, preserved: 0 };
+		const note = await makeWt(e, { counters }).cleanUp();
 		expect(note).toContain("HEAD를 읽지 못했습니다");
 		expect(note).toContain("지우지 않았습니다");
 		expect(note).toContain("손으로 지우세요");
-		expect(cleaned).toBe(0);
+		expect(counters.cleaned).toBe(0);
 		expect(removals).toHaveLength(0);
 	});
 });

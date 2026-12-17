@@ -1,5 +1,4 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,19 +9,15 @@ import { checkLaneScope, outsideScope, parseLaneLeftovers, parseLaneScope } from
 import { defaultGit, type GitRunner, LANE_DIFF_MAX_BYTES } from "../src/lanes/verify";
 import { redact } from "../src/redact";
 import type { LaneLandState, LaneRow, LaneStatus } from "../src/store/lane-rows";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { makeRepo } from "./helpers/git-fixtures";
+import { gitExec } from "./helpers/lane-fixtures-c";
 
 describe("lane-diff", () => {
 	const roots: string[] = [];
 	afterAll(() => {
 		for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 	});
-	const git = (cwd: string, ...args: string[]): string =>
-		execFileSync("git", ["-c", "user.email=t@example.invalid", "-c", "user.name=t", ...args], {
-			cwd,
-			encoding: "utf8",
-			env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" },
-		}).trim();
+	const git = gitExec;
 
 	/** About `kb` kilobytes of distinct comment lines, with `extra` lines after them. */
 	const filler = (kb: number, tag: string, ...extra: string[]): string =>
@@ -232,6 +227,7 @@ rename to doc/state/boulder.json`;
 describe("lane-changes", () => {
 	// computeLaneChanges: real git repositories in temp directories; the lane
 	// branches are made in the repository itself (the computation reads refs only, never a worktree).
+	const git = gitExec;
 
 	let repos: string[] = [];
 

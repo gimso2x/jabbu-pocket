@@ -1013,12 +1013,7 @@ describe("AC-2: daily ledger", () => {
 		);
 		expect(
 			await sessionWindowCost({ sessionFile, afterEntryId: "r0", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
-		).toEqual({
-			cost: 0.25,
-			calls: 1,
-			lastEntryId: "a1",
-			byDay: [{ day: "20261110", cost: 0.25, calls: 1 }],
-		});
+		).toEqual({ cost: 0.25, calls: 1, lastEntryId: "a1", byDay: [{ day: "20261110", cost: 0.25, calls: 1 }] });
 	});
 
 	test("sessionWindowCost defers usage past the last id-bearing record and charges it once on the next call", async () => {
