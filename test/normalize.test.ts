@@ -475,7 +475,9 @@ describe("injection_flagged log on quoted material", () => {
 		expect(entries).toHaveLength(1);
 		expect(entries[0]?.event).toBe("injection_flagged");
 		expect(entries[0]?.fields?.where).toBe("전달·인용된 Discord 글");
-		expect(entries[0]?.fields?.kinds as string[]).toContain("instruction override");
+		const kinds = entries[0]?.fields?.kinds as string[];
+		expect(Array.isArray(kinds)).toBe(true);
+		expect(kinds).toContain("instruction override");
 	});
 
 	test("a harmless quote logs nothing", () => {

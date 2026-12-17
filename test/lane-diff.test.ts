@@ -9,7 +9,7 @@ import { checkLaneScope, outsideScope, parseLaneLeftovers, parseLaneScope } from
 import { defaultGit, type GitRunner, LANE_DIFF_MAX_BYTES } from "../src/lanes/verify";
 import { redact } from "../src/redact";
 import type { LaneLandState, LaneRow, LaneStatus } from "../src/store/lane-rows";
-import { makeRepo } from "./helpers/git-fixtures";
+import { git as fixtureGit, makeRepo } from "./helpers/git-fixtures";
 import { gitExec } from "./helpers/lane-fixtures-c";
 
 describe("lane-diff", () => {
@@ -227,7 +227,7 @@ rename to doc/state/boulder.json`;
 describe("lane-changes", () => {
 	// computeLaneChanges: real git repositories in temp directories; the lane
 	// branches are made in the repository itself (the computation reads refs only, never a worktree).
-	const git = gitExec;
+	const git = fixtureGit;
 
 	let repos: string[] = [];
 

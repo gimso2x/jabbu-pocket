@@ -4,7 +4,7 @@ import type { DiscordChannelConfig, JabbuConfig } from "../../src/config";
 import { parseThreadRef } from "../../src/core/normalize";
 import type { Daemon } from "../../src/daemon/daemon";
 import { createLaneLander, type LandLane, type LandRequest } from "../../src/lanes/land";
-import { defaultGit, type GitRunner } from "../../src/lanes/verify";
+import type { GitRunner } from "../../src/lanes/verify";
 import type { LaneRow } from "../../src/store/lane-rows";
 import { createTaskHostOps } from "../../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome, type WaitingDiscordTransport } from "./bot-home";
@@ -66,11 +66,13 @@ export function laneConfig(home: TestHome): JabbuConfig {
 	};
 }
 
-/** The real landing over `git`; every worktree removal is appended to `removals` (the last step of a landing). */
-export function realLander(git: GitRunner = defaultGit, removals: string[][] = []): LandLane {
+/**
+ * The real landing over `git` (the lander's own defaults, push timeout included, when none is given); every worktree
+ * removal is appended to `removals` (the last step of a landing).
+ */
+export function realLander(git?: GitRunner, removals: string[][] = []): LandLane {
 	return createLaneLander({
-		git,
-		pushGit: git,
+		...(git === undefined ? {} : { git, pushGit: git }),
 		removeWorktree: (input) => {
 			removals.push(["removeWorktree", input.branch]);
 			return createTaskHostOps().removeWorktree(input);

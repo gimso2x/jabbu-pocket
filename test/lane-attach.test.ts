@@ -452,7 +452,9 @@ describe("lane attach / detach through the daemon", () => {
 		const { lane } = await runningLane(d, "cli-new-file");
 		const { script } = fakeOmp(true);
 		const out = laneOut();
-		await lanesCommand(["attach", lane.name, "--keep-paused"], home.dir, { ...out, ompCommand: ["bash", script] });
+		expect(
+			await lanesCommand(["attach", lane.name, "--keep-paused"], home.dir, { ...out, ompCommand: ["bash", script] }),
+		).toBe(0);
 		const created = join(lane.sessionDir, "2027-04-01T00-00-00-000Z_tui-new.jsonl");
 		expect(out.lines.some((line) => line.includes(`new session files: ${created}`))).toBe(true);
 		const after = d.store.getLane(lane.name);
