@@ -212,7 +212,6 @@ describe("discord-lanes", () => {
 				undefined,
 				false,
 				false,
-				false,
 				daemon.floorsSurfaceFor(lane.originKey),
 			);
 			expect(prompt).toContain("discord_send_file");
@@ -385,7 +384,6 @@ describe("discord-lanes", () => {
 				DM_ORIGIN,
 				undefined,
 				undefined,
-				false,
 				false,
 				false,
 				daemon.floorsSurfaceFor(DM_ORIGIN),

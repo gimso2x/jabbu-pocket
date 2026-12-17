@@ -170,7 +170,7 @@ describe("task-cancel-button", () => {
 			]);
 			expect(reachedFf.note).toBe(`${MERGE_NOTE} · ${CANCEL_NOTE}`);
 
-			const reachedPr = buildReachedCard(row, reachedJudgement(), OWNER, undefined, undefined, undefined, true);
+			const reachedPr = buildReachedCard(row, reachedJudgement(), OWNER, undefined, true);
 			expect(reachedPr.buttons).toEqual([
 				{ actionId: taskMergeActionId(row.taskId), label: "PR 올리기", value: row.taskId, style: "primary" },
 				{ actionId: taskCancelActionId(row.taskId), label: "취소", value: "pr", style: "danger" },
@@ -262,9 +262,7 @@ describe("task-cancel-button", () => {
 		test("review cards (PR reached & review waiting): 유지 시 원래 머지/PR 버튼이 복원되고 취소 확정 시 cancelled로 닫힌다", async () => {
 			customLand = async () => ({ state: "pr-open", url: "https://github.com/acme/repo/pull/7" });
 			const prRow = seedTask("review");
-			const prCardTs = await postTaskCard(
-				buildReachedCard(prRow, reachedJudgement(), OWNER, undefined, undefined, undefined, true),
-			);
+			const prCardTs = await postTaskCard(buildReachedCard(prRow, reachedJudgement(), OWNER, undefined, true));
 			await pressButton(taskCancelActionId(prRow.taskId), prCardTs);
 			await pressButton(taskCancelKeepActionId(prRow.taskId), prCardTs);
 			const prRestored = cardEdits(prCardTs).at(-1);
@@ -645,7 +643,7 @@ describe("task-merge-button", () => {
 			branch: "task/T-20261109-07",
 		} as unknown as TaskRow;
 		test("a recommendation gives primary 추천대로 and danger 취소 buttons; without recommendation only 취소 appears", () => {
-			const card = buildBlockedCard(row, judged("A안: /var/lib xoxb-TEST-0"), OWNER, "https://board/x");
+			const card = buildBlockedCard(row, judged("A안: /var/lib xoxb-TEST-0"), OWNER);
 			expect(card.buttons).toEqual([
 				{
 					actionId: "jabbu:task:recommend:T-20261109-07",
@@ -661,7 +659,7 @@ describe("task-merge-button", () => {
 				},
 			]);
 			expect(card.note).toBe(
-				"추천대로 = 위 추천 그대로 진행 · 다른 결정은 이 스레드에 답장 · 취소 = 작업 중단(워크트리·브랜치 보존) · 작업 보드: https://board/x",
+				"추천대로 = 위 추천 그대로 진행 · 다른 결정은 이 스레드에 답장 · 취소 = 작업 중단(워크트리·브랜치 보존)",
 			);
 			expect(parseTaskRecommendActionId("jabbu:task:recommend:T-20261109-07")).toBe("T-20261109-07");
 			expect(parseTaskRecommendActionId("jabbu:task:merge:T-20261109-07")).toBeUndefined();
@@ -678,15 +676,15 @@ describe("task-merge-button", () => {
 		});
 
 		test("a block that already had its retry prompt says so at the end of the reason line", () => {
-			const card = buildBlockedCard(row, judged(""), OWNER, undefined, true);
+			const card = buildBlockedCard(row, judged(""), OWNER, true);
 			expect(card.text.split("\n")).toContain("*사유*: DB 경로를 정해야 함 (재도전 1회 뒤)");
 			expect(card.body?.split("\n")[0]).toBe("*사유*: DB 경로를 정해야 함 (재도전 1회 뒤)");
 			expect(buildBlockedCard(row, judged(""), OWNER).text).not.toContain("재도전");
 		});
 
 		test("the blocked card text is byte for byte what it was before the button", () => {
-			expect(buildBlockedCard(row, judged("A안: /var/lib"), OWNER, "https://board/x").text).toBe(
-				`🚧 멈춤 · 로그 회전 — 결정이 필요합니다. (local/t-20261109-07 · T-20261109-07) {{mention:${OWNER}}}\n\n*사유*: DB 경로를 정해야 함\n*질문*: 어느 경로?\n*추천*: A안: /var/lib\n*영향*: 재시작 필요\n*지금 단계*: S2\n*답하는 법*: 이 스레드에 결정을 적어 주시면 그 답을 담당 에이전트에 넘겨 재개합니다.\n\n작업 보드\nhttps://board/x`,
+			expect(buildBlockedCard(row, judged("A안: /var/lib"), OWNER).text).toBe(
+				`🚧 멈춤 · 로그 회전 — 결정이 필요합니다. (local/t-20261109-07 · T-20261109-07) {{mention:${OWNER}}}\n\n*사유*: DB 경로를 정해야 함\n*질문*: 어느 경로?\n*추천*: A안: /var/lib\n*영향*: 재시작 필요\n*지금 단계*: S2\n*답하는 법*: 이 스레드에 결정을 적어 주시면 그 답을 담당 에이전트에 넘겨 재개합니다.`,
 			);
 			expect(buildBlockedCard(row, judged(""), OWNER).text).toBe(
 				`🚧 멈춤 · 로그 회전 — 결정이 필요합니다. (local/t-20261109-07 · T-20261109-07) {{mention:${OWNER}}}\n\n*사유*: DB 경로를 정해야 함\n*질문*: 어느 경로?\n*영향*: 재시작 필요\n*지금 단계*: S2\n*답하는 법*: 이 스레드에 결정을 적어 주시면 그 답을 담당 에이전트에 넘겨 재개합니다.`,

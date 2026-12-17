@@ -109,7 +109,7 @@ export async function pickOriginFile(homeDir: string, target: string, deps: Lane
 }
 
 /**
- * A herdr TASK worker's session: the `tasks` row's worktree names the omp session folder, whose newest file the worker
+ * A local TASK worker's session: the `tasks` row's worktree names the omp session folder, whose newest file the worker
  * writes. Only local TASKs (`host` null); a remote one is watched on its host.
  */
 function pickTaskFile(homeDir: string, taskId: string, deps: LanesDeps): WatchPick {

@@ -51,7 +51,6 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 				sessionDir,
 				files: deps.personaFiles,
 				onPersonaError: deps.onPersonaError,
-				herdr: config.herdr !== undefined,
 				ownerDialogs: answerDialog !== undefined,
 				peerTouched: hostTools && deps.peerTouched(origin),
 				surface: deps.floorsSurfaceFor(origin),

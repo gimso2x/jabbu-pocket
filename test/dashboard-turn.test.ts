@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { LiveTurn, type LiveView } from "../src/core/live-turn";
-import type { BoardCard, BoardView } from "../src/dashboard/board";
 import { renderLiveTurn } from "../src/dashboard/detail";
 import { type InboxEntry, inboxEntries, tabSignal } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
@@ -12,7 +11,7 @@ import type { OmpEvent } from "../src/omp/driver";
 import { type CommitCheck, checkTask, digest } from "../src/tasks/checker";
 import { acceptanceItems, renderSpec } from "../src/tasks/docs";
 import type { TaskRow } from "../src/tasks/ledger";
-import { boardViewOf, cardMaker, offSnapshot, taskMaker } from "./helpers/dashboard-fixtures";
+import { offSnapshot, taskMaker } from "./helpers/dashboard-fixtures";
 import { within } from "./helpers/within";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");
@@ -22,7 +21,6 @@ const task = taskMaker({
 	updatedAt: "2026-11-25T11:00:00+09:00",
 	worker: { ok: true, status: "working" },
 });
-const card = cardMaker(NOW - 60_000);
 
 const lone = (info: TaskInfo): InboxEntry => ({
 	id: info.taskId,
@@ -33,18 +31,6 @@ const lone = (info: TaskInfo): InboxEntry => ({
 	machine: info.host,
 	taskId: info.taskId,
 	task: info,
-});
-
-const paned = (pane: BoardCard, info?: TaskInfo): InboxEntry => ({
-	id: pane.key,
-	kind: "card",
-	col: "done",
-	since: pane.since,
-	title: info?.title ?? pane.paneLabel,
-	machine: pane.machineName,
-	taskId: info?.taskId ?? "",
-	card: pane,
-	...(info === undefined ? {} : { task: info }),
 });
 
 // The table of the plan, each row against the value the daemon writes: `judge` from the sweep's notices
@@ -59,44 +45,29 @@ describe("turnOf: one group per fixed snapshot", () => {
 	});
 
 	test.each([
-		[
-			"판정 막힘 nudgecap (judge=nudgecap) → 내 차례",
-			lone(task("T-2", { judge: "nudgecap" })),
-			false,
-			{ group: "mine" },
-		],
+		["판정 막힘 nudgecap (judge=nudgecap) → 내 차례", lone(task("T-2", { judge: "nudgecap" })), { group: "mine" }],
 		[
 			"질문 멈춤 (blocked + PROGRESS question) → 내 차례, the question is the first line",
 			lone(task("T-3", { status: "blocked", decision: { question: "A안과 B안 중 무엇으로 갈까요?" } })),
-			false,
 			{ group: "mine", word: "질문", line: "A안과 B안 중 무엇으로 갈까요?" },
-		],
-		[
-			"질문 멈춤 (pane blocked on an ask question) → 내 차례",
-			paned(card("p1", "blocked", "attention", { question: "계속할까요?" }), task("T-4")),
-			false,
-			{ group: "mine", word: "질문", line: "계속할까요?" },
 		],
 		[
 			"오너 결정 review (status review, no land, no gate) → 내 차례",
 			lone(task("T-5", { status: "review" })),
-			false,
 			{ group: "mine", word: "결정 대기" },
 		],
 		[
 			"PR 착지 중 review (land.state=active) → 진행 중",
 			lone(task("T-6", { status: "review", land: "active" })),
-			false,
 			{ group: "working", word: "머지 중", mark: "spin" },
 		],
 		[
 			"게이트 진행 중 review (gate=running) → 진행 중",
 			lone(task("T-7", { status: "review", gate: "running" })),
-			false,
 			{ group: "working" },
 		],
-	])("%s", (_title, entry, unread, want) => {
-		expect(turnOf(entry, unread)).toMatchObject(want);
+	])("%s", (_title, entry, want) => {
+		expect(turnOf(entry)).toMatchObject(want);
 	});
 
 	test("PR 착지 멈춤 review (land=blocked|held, stale gate=running) → 내 차례", () => {
@@ -110,38 +81,14 @@ describe("turnOf: one group per fixed snapshot", () => {
 		}
 	});
 
-	test.each([
-		[
-			"판정 대기 pendingChecks (judge=pending) → 진행 중",
-			lone(task("T-8", { judge: "pending", worker: { ok: true, status: "done" } })),
-			false,
-			{ group: "working", word: "판정 대기" },
-		],
-		[
-			"완료 + 안 읽음 (pane done, unread) → 읽을 것",
-			paned(card("p2", "done", "done", { lastSay: "끝났습니다" })),
-			true,
-			{ group: "read", mark: "dot", word: "완료", reason: "끝났습니다" },
-		],
-	])("%s", (_title, entry, unread, want) => {
-		expect(turnOf(entry, unread)).toMatchObject(want);
-	});
-
-	test("그 밖 (pane done and read, or idle) → 확인함", () => {
-		expect(turnOf(paned(card("p3", "done", "done"))).group).toBe("done");
-		expect(turnOf(paned(card("p4", "idle", "idle")), true).group).toBe("done");
-	});
-
-	test("a read 내 차례 question stays 내 차례", () => {
-		const entry = lone(task("T-9", { status: "blocked", decision: { question: "어느 쪽?" } }));
-		expect(turnOf(entry, true).group).toBe("mine");
-		expect(turnOf(entry, false).group).toBe("mine");
+	test("판정 대기 pendingChecks (judge=pending) → 진행 중", () => {
+		const turn = turnOf(lone(task("T-8", { judge: "pending", worker: { ok: true, status: "idle" } })));
+		expect(turn).toMatchObject({ group: "working", word: "판정 대기" });
 	});
 
 	test("inboxEntries stores the group turnOf gives without read marks", () => {
 		const s = {
 			tasks: { ok: true, items: [task("T-10", { judge: "diff" }), task("T-11", { status: "review", land: "active" })] },
-			herdr: { ok: true, hosts: [] },
 		} as unknown as DashboardSnapshot;
 		expect(inboxEntries(s).map((entry) => [entry.id, entry.col])).toEqual([
 			["T-10", "mine"],
@@ -152,7 +99,6 @@ describe("turnOf: one group per fixed snapshot", () => {
 
 const snapshotOf = (items: TaskInfo[]): DashboardSnapshot =>
 	offSnapshot({ generatedAt: "2026-11-25T12:00:00+09:00", tasks: { ok: true, items } });
-const boardOf = (cards: BoardCard[]): BoardView => boardViewOf(NOW, cards);
 /** One `<a …>` row of the inbox by its `data-row`. */
 const rowHtml = (html: string, id: string): string => {
 	const at = html.indexOf(`data-row="${id}"`);
@@ -165,7 +111,6 @@ const groupIds = (html: string, id: string): string[] => {
 	return [...section.matchAll(/<a class="card trow[^"]*"[^>]*data-row="([^"]+)"/g)].map((m) => m[1] ?? "");
 };
 
-const BRIEF = "너는 T-20261125-31 담당이다. 작업 디렉터리는 /srv/work 이다";
 const MIXED_SNAPSHOT = snapshotOf([
 	task("T-20261125-31", { status: "blocked", decision: { question: "A안으로 갈까요?" } }),
 	task("T-20261125-32", {
@@ -175,41 +120,34 @@ const MIXED_SNAPSHOT = snapshotOf([
 	task("T-20261125-33", { status: "review", land: "active" }),
 	task("T-20261125-34", { worker: { ok: true, status: "working" } }),
 ]);
-const MIXED_BOARD = boardOf([
-	card("p31", "idle", "idle", { taskId: "T-20261125-31", lastPrompt: { preview: BRIEF, at: NOW, kind: "start" } }),
-	card("p32", "idle", "idle", { taskId: "T-20261125-32", lastPrompt: { preview: BRIEF, at: NOW, kind: "remind" } }),
-	card("p33", "idle", "idle", { taskId: "T-20261125-33" }),
-	card("p34", "working", "working", { taskId: "T-20261125-34" }),
-	card("pd", "done", "done", { lastSay: "끝냈습니다." }),
-	card("pi", "idle", "idle"),
-]);
-
 describe("the inbox draws turnOf only", () => {
+	const ASKED = "T-20261125-31";
+	const STUCK = "T-20261125-32";
 	test("AC-2: a read 내 차례 question stays in 내 차례; reading only turns its unread dot off", () => {
-		const unread = renderDashboardMain(MIXED_SNAPSHOT, MIXED_BOARD, NOW, { unread: ["p31"] });
-		const read = renderDashboardMain(MIXED_SNAPSHOT, MIXED_BOARD, NOW, { unread: [] });
-		expect(groupIds(unread, "mine")).toContain("p31");
-		expect(groupIds(read, "mine")).toContain("p31");
-		expect(rowHtml(unread, "p31")).toContain('class="unread-dot"');
-		expect(rowHtml(read, "p31")).not.toContain("unread-dot");
-		expect(rowHtml(read, "p31").replace(/ data-order="\d"|<span class="order-no">\d<\/span>/g, "")).toBe(
-			rowHtml(unread, "p31")
+		const unread = renderDashboardMain(MIXED_SNAPSHOT, NOW, { unread: [ASKED] });
+		const read = renderDashboardMain(MIXED_SNAPSHOT, NOW, { unread: [] });
+		expect(groupIds(unread, "mine")).toContain(ASKED);
+		expect(groupIds(read, "mine")).toContain(ASKED);
+		expect(rowHtml(unread, ASKED)).toContain('class="unread-dot"');
+		expect(rowHtml(read, ASKED)).not.toContain("unread-dot");
+		expect(rowHtml(read, ASKED).replace(/ data-order="\d"|<span class="order-no">\d<\/span>/g, "")).toBe(
+			rowHtml(unread, ASKED)
 				.replace(/<span class="unread-dot"[^>]*><\/span>/, "")
 				.replace(/ data-order="\d"|<span class="order-no">\d<\/span>/g, ""),
 		);
-		expect(rowHtml(read, "p31")).toContain('<span class="t1"><span class="order-no">');
-		expect(rowHtml(read, "p31")).toContain("A안으로 갈까요?</span>");
+		expect(rowHtml(read, ASKED)).toContain('<span class="t1"><span class="order-no">');
+		expect(rowHtml(read, ASKED)).toContain("A안으로 갈까요?</span>");
 	});
 
 	test("AC-3: the inbox and the list show the same groups and counts; 확인 필요 is the 내 차례 row count", () => {
-		for (const unread of [[], ["pd"]]) {
-			const inbox = renderDashboardMain(MIXED_SNAPSHOT, MIXED_BOARD, NOW, { unread });
-			const list = renderDashboardMain(MIXED_SNAPSHOT, MIXED_BOARD, NOW, { view: "list", unread });
+		for (const unread of [[], [ASKED]]) {
+			const inbox = renderDashboardMain(MIXED_SNAPSHOT, NOW, { unread });
+			const list = renderDashboardMain(MIXED_SNAPSHOT, NOW, { view: "list", unread });
 			const sumOf = (html: string): string => /<p class="badges group-sum">[\s\S]*?<\/p>/.exec(html)?.[0] ?? "";
 			expect(sumOf(inbox)).not.toBe("");
 			expect(sumOf(list)).toBe(sumOf(inbox));
 			const listGroups = (group: string): string[] => groupIds(list, group);
-			for (const group of ["mine", "working", "read", "done"]) {
+			for (const group of ["mine", "working", "done"]) {
 				const rows = groupIds(inbox, group);
 				expect([group, listGroups(group).sort()]).toEqual([group, rows.slice().sort()]);
 				expect(sumOf(inbox)).toContain(`href="#col-${group}">`);
@@ -218,24 +156,19 @@ describe("the inbox draws turnOf only", () => {
 			const mine = groupIds(inbox, "mine").length;
 			expect(mine).toBe(2);
 			expect(inbox).toContain(`<span class="view-sum">확인 필요 <b>${mine}</b></span>`);
-			expect(tabSignal(MIXED_SNAPSHOT, MIXED_BOARD, false).count).toBe(mine);
+			expect(tabSignal(MIXED_SNAPSHOT, false).count).toBe(mine);
 		}
-		const read = renderDashboardMain(MIXED_SNAPSHOT, MIXED_BOARD, NOW, { unread: ["pd"] });
-		expect(groupIds(read, "read")).toEqual(["pd"]);
-		expect(groupIds(read, "done")).toEqual(["pi"]);
 	});
 
-	test("AC-4: no row renders a worker brief or the judge's 'diff too large'", () => {
+	test("AC-4: no row renders the judge's 'diff too large'", () => {
 		for (const view of ["inbox", "list"]) {
-			const html = renderDashboardMain(MIXED_SNAPSHOT, MIXED_BOARD, NOW, { view, unread: ["pd"] });
+			const html = renderDashboardMain(MIXED_SNAPSHOT, NOW, { view, unread: [] });
 			const rows = [...html.matchAll(/<(a|tr) [^>]*data-row="[^"]+"[\s\S]*?<\/\1>/g)].map((m) => m[0]).join("\n");
-			expect(rows).toContain("T-20261125-32");
+			expect(rows).toContain(STUCK);
 			expect(rows).not.toContain("diff too large");
-			expect(rows).not.toContain("너는 T-");
 			expect(html).not.toContain("diff too large");
-			expect(html).not.toContain(BRIEF);
 		}
-		const stuck = rowHtml(renderDashboardMain(MIXED_SNAPSHOT, MIXED_BOARD, NOW), "p32");
+		const stuck = rowHtml(renderDashboardMain(MIXED_SNAPSHOT, NOW), STUCK);
 		expect(stuck).toContain('<b class="tw">판정 막힘</b>');
 	});
 });

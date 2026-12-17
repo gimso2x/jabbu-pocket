@@ -3078,7 +3078,7 @@ describe("startsWorkflowCommand", () => {
 		"/superstack moonshot 보고서 참고",
 		"/plan 새 기능 설계",
 		"/boost 전체 점검",
-		"/skill:herdr 작업 실행",
+		"/skill:review 작업 실행",
 		"/grill-me",
 		"/goal\n둘째 줄 상세",
 	])("splits workflow slash commands: %s", (text) => {

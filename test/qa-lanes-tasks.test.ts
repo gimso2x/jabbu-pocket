@@ -15,10 +15,10 @@ import {
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import { taskOriginKey } from "../src/core/origin-prefixes";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { DiscordChannel } from "../src/discord/channel";
-import { boardCardLink } from "../src/dispatch/board";
 import { secretsCwdProblem } from "../src/dispatch/secrets-cwd";
 import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
 import { guardCode } from "../src/lanes/guard-code";
@@ -107,29 +107,6 @@ const judgementOf = (over: Partial<TaskJudgement> = {}): TaskJudgement => ({
 });
 
 describe("qa-ab dispatch·ops·lanes·tasks 수정", () => {
-	test("#18: boardCardLink URL-encodes card parts while preserving colons", async () => {
-		const server = Bun.serve({
-			port: 0,
-			hostname: "127.0.0.1",
-			fetch: () =>
-				Response.json({
-					machines: [
-						{ id: "local", name: "dev", kind: "local" },
-						{ id: "m#1&x=y", name: "remote", kind: "ssh" },
-					],
-				}),
-		});
-		try {
-			const board = { url: "https://board.test/task/", api: `http://127.0.0.1:${server.port}/` };
-			expect(await boardCardLink(board, null, "w2V:p?a=1#frag 2")).toBe(
-				"https://board.test/task/?card=w2V:p%3Fa%3D1%23frag%202",
-			);
-			expect(await boardCardLink(board, "remote", "w1:p3")).toBe("https://board.test/task/?card=m%231%26x%3Dy:w1:p3");
-		} finally {
-			server.stop(true);
-		}
-	});
-
 	test("#36: jabbu_dispatch worker follow-up rejects done and cancelled tasks", async () => {
 		const signal = new AbortController().signal;
 		for (const status of ["done", "cancelled"] as const) {
@@ -141,7 +118,6 @@ describe("qa-ab dispatch·ops·lanes·tasks 수정", () => {
 				ompExecutable: "omp",
 				homeDir: "/h",
 				workspaceDir: "/h/workspace",
-				herdr: {},
 				tasks,
 				log: { info() {}, warn() {} },
 			});
@@ -208,7 +184,7 @@ describe("qa-ac-lanes-tasks-ops", () => {
 					host: "wsl",
 					repo: "/remote/repo",
 					acceptance: [],
-					runtime: "herdr",
+					runtime: "ssh-omp",
 				});
 				ledger.transition(row.taskId, status, "human", "close");
 
@@ -224,12 +200,11 @@ describe("qa-ac-lanes-tasks-ops", () => {
 					ompExecutable: "omp",
 					homeDir: "/h",
 					workspaceDir: "/h/workspace",
-					herdr: {},
 					dispatchHosts: () => ({ wsl: { ssh: "wsl-host", workDir: "/remote" } }),
 					tasks,
 					run: async (cmd) => {
 						runs.push(cmd);
-						return { code: 0, stdout: "last screen output", timedOut: false };
+						return { code: 0, stdout: "STATE inactive\nSESS-PATH \nTEXT\nlast screen output", timedOut: false };
 					},
 					log: { info() {}, warn() {} },
 				});
@@ -291,20 +266,19 @@ describe("qa-ac-lanes-tasks-ops", () => {
 					ledger,
 					evaluate: async () => ({ ok: true, judgement: baseJudgement }),
 					remind: async () => ({ ok: true }),
-					agentStatus: async () => ({ ok: true, status: "working" }),
+					agentStatus: async () => {
+						if (scenario === "stale2h" && !pauseInjected) {
+							pauseInjected = true;
+							ledger.pauseTask(row.taskId);
+						}
+						return { ok: true, status: "working" };
+					},
 					readAgent: async () => {
 						if (scenario === "silent45" && !pauseInjected) {
 							pauseInjected = true;
 							ledger.pauseTask(row.taskId);
 						}
 						return { ok: true, output: "running" };
-					},
-					boardLink: async () => {
-						if (scenario === "stale2h" && !pauseInjected) {
-							pauseInjected = true;
-							ledger.pauseTask(row.taskId);
-						}
-						return "https://board.test/x";
 					},
 					lastAnswer: async () => undefined,
 					channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
@@ -669,7 +643,7 @@ describe("qa-ad-lanes-tasks", () => {
 			expect(badCheck.ok).toBe(false);
 		});
 
-		test("#64: releaseHold와 herdr resumeTask가 일시정지된 작업의 pause 표시를 해제한다", async () => {
+		test("#64: releaseHold와 headless resumeTask가 일시정지된 작업의 pause 표시를 해제한다", async () => {
 			const home = newHome("jabbu-qa64-");
 			const repo = makeRepo(repos);
 			const now = 1_795_500_000_000;
@@ -678,14 +652,14 @@ describe("qa-ad-lanes-tasks", () => {
 			cleanups.push(() => db.close());
 
 			const row = ledger.register({
-				title: "herdr 일시정지 해제",
+				title: "headless 일시정지 해제",
 				risk: "L1",
 				originKey: `discord/ch/${CHANNEL}/t/2001`,
 				threadRef: `${CHANNEL}:2001`,
 				host: null,
 				repo,
 				acceptance: acceptanceItems(["하나"]),
-				runtime: "herdr",
+				runtime: "headless",
 			});
 			ledger.pauseTask(row.taskId);
 			expect(ledger.isPaused(ledger.require(row.taskId))).toBe(true);
@@ -697,6 +671,8 @@ describe("qa-ad-lanes-tasks", () => {
 			const blocked = ledger.transition(row.taskId, "blocked", "bot", "waiting");
 			mkdirSync(blocked.worktree, { recursive: true });
 			const transport = new FakeDiscordTransport();
+			const mb = fakeMailbox();
+			mb.port.ensureOrigin(taskOriginKey(row.agent), `/sessions/${row.agent}`);
 			const deps: TaskDispatchDeps = {
 				ledger,
 				originKey: `discord/ch/${CHANNEL}`,
@@ -708,16 +684,7 @@ describe("qa-ad-lanes-tasks", () => {
 				workspaceDir: home.config.workspaceDir,
 				secretsDir: join(home.dir, "secrets"),
 				log: { info: () => undefined, warn: () => undefined },
-				run: async (cmd) => {
-					if (cmd.includes("list")) {
-						return {
-							code: 0,
-							stdout: JSON.stringify({ result: { agents: [{ name: row.agent, status: "idle", pane_id: "pane-1" }] } }),
-							timedOut: false,
-						};
-					}
-					return { code: 0, stdout: "{}", timedOut: false };
-				},
+				headless: mb.port,
 			};
 			const reply = await resumeTask(deps, { id: blocked.taskId, task: "재개 진행", host: null });
 			expect(reply).toContain("working");

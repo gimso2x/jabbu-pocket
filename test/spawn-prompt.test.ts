@@ -252,56 +252,56 @@ describe("spawn-prompt", () => {
 		return raw.slice(0, raw.indexOf("\n"));
 	};
 	const sha16 = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
-	const HERDR_MARK = "워커 위임(`jabbu_dispatch`) 접수";
+	const ASK_MARK = "오너는 디스코드 버튼이나 답장으로 답한다";
 
 	describe("static floors pinned with the owner docs while the cache is warm (AC-1)", () => {
 		test("a changed static floors input on a warm respawn keeps the first spawn's text byte for byte", () => {
-			const first = spawn({ herdr: false });
-			expect(first).not.toContain(HERDR_MARK);
+			const first = spawn({ ownerDialogs: false });
+			expect(first).not.toContain(ASK_MARK);
 			sessionWithCall(sessionDir(), 10 * MINUTE);
 
-			const second = spawn({ herdr: true });
+			const second = spawn({ ownerDialogs: true });
 			expect(lastSpawnLog().pinned).toBe(true);
 			expect(Buffer.from(second).equals(Buffer.from(first))).toBe(true);
-			expect(second).not.toContain(HERDR_MARK);
+			expect(second).not.toContain(ASK_MARK);
 			// The sidecar holds the static floors and the owner docs together.
 			expect(sidecarBody().startsWith("# jabbu 운영 안내 / jabbu operating floors")).toBe(true);
 			expect(sidecarBody()).toContain(OWNER_V1);
 		});
 
 		test("cold cache: the new static floors go in and the sidecar is rewritten with them", () => {
-			spawn({ herdr: false });
+			spawn({ ownerDialogs: false });
 			sessionWithCall(sessionDir(), 61 * MINUTE);
 
-			const text = spawn({ herdr: true });
+			const text = spawn({ ownerDialogs: true });
 			expect(lastSpawnLog().pinned).toBe(false);
 			expect(text).toBe(floorsSystemPrompt("/home/test/.jabbu/secrets", ORIGIN, files, undefined, true));
-			expect(sidecarBody()).toContain(HERDR_MARK);
+			expect(sidecarBody()).toContain(ASK_MARK);
 			expect(text.startsWith(sidecarBody())).toBe(true);
 			expect(statSync(join(sessionDir(), PINNED_OWNER_DOCS_FILE)).mode & 0o777).toBe(0o600);
 		});
 
 		test("warm but no sidecar: fresh static floors, the sidecar is written, no warning", () => {
 			sessionWithCall(sessionDir(), 10 * MINUTE);
-			const text = spawn({ herdr: true });
+			const text = spawn({ ownerDialogs: true });
 			expect(lastSpawnLog().pinned).toBe(false);
-			expect(text).toContain(HERDR_MARK);
-			expect(sidecarBody()).toContain(HERDR_MARK);
+			expect(text).toContain(ASK_MARK);
+			expect(sidecarBody()).toContain(ASK_MARK);
 			expect(records.some((r) => r.level === "warn")).toBe(false);
-			spawn({ herdr: false });
+			spawn({ ownerDialogs: false });
 			expect(lastSpawnLog().pinned).toBe(true);
 		});
 
 		test("warm but a corrupt v2 sidecar: fresh static floors replace it", () => {
-			spawn({ herdr: false });
+			spawn({ ownerDialogs: false });
 			sessionWithCall(sessionDir(), 10 * MINUTE);
 			const sidecar = join(sessionDir(), PINNED_OWNER_DOCS_FILE);
 			writeFileSync(sidecar, readFileSync(sidecar, "utf8").replace("Hard floors", "Soft floors"));
 
-			const text = spawn({ herdr: true });
+			const text = spawn({ ownerDialogs: true });
 			expect(lastSpawnLog().pinned).toBe(false);
-			expect(text).toContain(HERDR_MARK);
-			expect(sidecarBody()).toContain(HERDR_MARK);
+			expect(text).toContain(ASK_MARK);
+			expect(sidecarBody()).toContain(ASK_MARK);
 		});
 	});
 
@@ -358,8 +358,8 @@ describe("spawn-prompt", () => {
 
 		test("the unpinned text with dynamic lines equals floorsSystemPrompt for the same inputs", () => {
 			const surface = { noLaneChannel: true, ...PEERS };
-			expect(spawn({ herdr: true, peerTouched: true, surface })).toBe(
-				floorsSystemPrompt("/home/test/.jabbu/secrets", ORIGIN, files, undefined, true, false, true, surface),
+			expect(spawn({ peerTouched: true, surface })).toBe(
+				floorsSystemPrompt("/home/test/.jabbu/secrets", ORIGIN, files, undefined, false, true, surface),
 			);
 		});
 
@@ -412,14 +412,14 @@ describe("spawn-prompt", () => {
 		const forged = "# FORGED floors\n";
 
 		test("a tampered body with its own sha256 (v2 form) is not trusted", () => {
-			spawn({ herdr: false });
+			spawn();
 			sessionWithCall(sessionDir(), 10 * MINUTE);
 			const body = forged + OWNER_V1;
 			writeFileSync(
 				sidecar(),
 				`jabbu-pinned-owner-docs v2 static=${forged.length} sha256=${createHash("sha256").update(body).digest("hex")}\n${body}`,
 			);
-			const text = spawn({ herdr: false });
+			const text = spawn();
 			expect(lastSpawnLog().pinned).toBe(false);
 			expect(text).not.toContain("FORGED");
 			expect(records.some((r) => r.level === "warn")).toBe(false);
@@ -427,7 +427,7 @@ describe("spawn-prompt", () => {
 		});
 
 		test("a tampered body with an arbitrary mac under the current key id is replaced and reported once", () => {
-			spawn({ herdr: false });
+			spawn();
 			sessionWithCall(sessionDir(), 10 * MINUTE);
 			const keyId = /key=([0-9a-f]{16}) /.exec(sidecarHeader())?.[1] as string;
 			expect(keyId).toBeDefined();
@@ -435,14 +435,14 @@ describe("spawn-prompt", () => {
 				sidecar(),
 				`jabbu-pinned-owner-docs v3 static=${forged.length} key=${keyId} mac=${"0".repeat(64)}\n${forged}${OWNER_V1}`,
 			);
-			const text = spawn({ herdr: false });
+			const text = spawn();
 			expect(lastSpawnLog().pinned).toBe(false);
 			expect(text).not.toContain("FORGED");
 			expect(records.filter((r) => r.level === "warn" && r.event === "pinned_owner_docs_unusable")).toHaveLength(1);
 		});
 
 		test("a v2 sidecar is replaced by v3 without a report", () => {
-			spawn({ herdr: false });
+			spawn();
 			sessionWithCall(sessionDir(), 10 * MINUTE);
 			const raw = readFileSync(sidecar(), "utf8");
 			const body = raw.slice(raw.indexOf("\n") + 1);
@@ -451,7 +451,7 @@ describe("spawn-prompt", () => {
 				sidecar(),
 				`jabbu-pinned-owner-docs v2 static=${staticLength} sha256=${createHash("sha256").update(body).digest("hex")}\n${body}`,
 			);
-			spawn({ herdr: false });
+			spawn();
 			expect(lastSpawnLog().pinned).toBe(false);
 			expect(records.some((r) => r.level === "warn")).toBe(false);
 			expect(sidecarHeader().startsWith("jabbu-pinned-owner-docs v3 ")).toBe(true);
@@ -523,7 +523,7 @@ describe("spawn-prompt", () => {
 
 	describe("callers and hashes (AC-4)", () => {
 		test("buildFloorsPrompt (chat origin, dispatch simple) puts the static floors first and the dynamic block last", () => {
-			const text = buildFloorsPrompt("/home/test/.jabbu/secrets", ORIGIN, false, false, true);
+			const text = buildFloorsPrompt("/home/test/.jabbu/secrets", ORIGIN, false, true);
 			const at = text.indexOf(FLOORS_DYNAMIC_HEADING);
 			expect(at).toBeGreaterThan(text.indexOf("## 답변 형식 / Answer format"));
 			expect(text.slice(at)).not.toContain("[자동 후속]");
@@ -557,10 +557,10 @@ describe("spawn-prompt", () => {
 		});
 
 		test("a pinned spawn logs floors_static and owner_docs hashed from the text it sends", () => {
-			spawn({ herdr: false });
+			spawn();
 			sessionWithCall(sessionDir(), 10 * MINUTE);
 			writeFileSync(files.owner as string, OWNER_V2);
-			const text = spawn({ herdr: true, peerTouched: true });
+			const text = spawn({ peerTouched: true });
 			const fields = lastSpawnLog();
 			expect(fields.pinned).toBe(true);
 			const ownerAt = text.indexOf("\n\n[정체성(soul)]");
@@ -610,7 +610,6 @@ describe("spawn-prompt", () => {
 			originKey: ORIGIN,
 			sessionDir: sessionDir(),
 			files,
-			herdr: true,
 			ownerDialogs: true,
 			peerTouched: true,
 			now: NOW,
@@ -709,7 +708,7 @@ describe("spawn-prompt", () => {
 		// qa-l #76: a lane session runs in the lane's worktree, not the jabbu workspace.
 		test("a lane session's cwd line names the lane directory", () => {
 			const secrets = join(dir, "secrets");
-			const lane = buildFloorsPrompt(secrets, "jabbu/work/lane1", false, false, false, {
+			const lane = buildFloorsPrompt(secrets, "jabbu/work/lane1", false, false, {
 				lanePlatform: "discord",
 				laneCwd: "/wt/lane1",
 			});
@@ -748,13 +747,13 @@ describe("spawn-prompt", () => {
 		});
 
 		test("a forged floors part under keyA: the floors are the fresh static floors, the forged text never goes in", () => {
-			const first = spawn({ key: keyA, herdr: false });
+			const first = spawn({ key: keyA });
 			sessionWithCall(sessionDir(), 10 * MINUTE);
 			const body = sidecarBody();
 			const staticLength = Number(/static=(\d+)/.exec(sidecarHeader())?.[1]);
 			rewriteBody(`# FORGED floors\n${body.slice(staticLength)}`);
 
-			const text = spawn({ key: keyB, herdr: false });
+			const text = spawn({ key: keyB });
 			expect(text).not.toContain("FORGED");
 			expect(text).toBe(first);
 			expect(lastSpawnLog().pin).toBe("none");
@@ -773,24 +772,24 @@ describe("spawn-prompt", () => {
 		});
 
 		test("the same key id with a wrong mac is still reported and not pinned", () => {
-			spawn({ key: keyA, herdr: false });
+			spawn({ key: keyA });
 			sessionWithCall(sessionDir(), 10 * MINUTE);
 			rewriteBody(sidecarBody().replace(OWNER_V1, "OWNER-FORGED"));
-			const text = spawn({ key: keyA, herdr: false });
+			const text = spawn({ key: keyA });
 			expect(text).not.toContain("OWNER-FORGED");
 			expect(lastSpawnLog().pin).toBe("none");
 			expect(records.filter((r) => r.level === "warn" && r.event === "pinned_owner_docs_unusable")).toHaveLength(1);
 		});
 	});
 
-	/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. The subagent action floor (no unauthorized merge·deploy·delete·spend, `SUBAGENT_ACTION_FLOOR`) replaced the worker's narrower push·merge line and joined the host-tools-less floors, so `worker`, `noOrigin` and `dmNoHostTools` changed. The prompt-diet P2 pass shortened the static footer (approval floor 7, the ask/decision lines, the card line, the monitor·thread-lookup·wait lines, and the daemon line), so every scenario changed again; the ko-only lines and the Korean halves of the bilingual ones carried the cut. */
+	/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. The subagent action floor (no unauthorized merge·deploy·delete·spend, `SUBAGENT_ACTION_FLOOR`) replaced the worker's narrower push·merge line and joined the host-tools-less floors, so `worker`, `noOrigin` and `dmNoHostTools` changed. The prompt-diet P2 pass shortened the static footer (approval floor 7, the ask/decision lines, the card line, the monitor·thread-lookup·wait lines, and the daemon line), so every scenario changed again; the ko-only lines and the Korean halves of the bilingual ones carried the cut. Removing the worker-delegation intake line changed the two scenarios that rendered it (dmAskable, threadPeerTouched). */
 	const BOTH_GOLDEN: Record<string, string> = {
 		noOrigin: "aa1420059bd4b858223597edb0c3ca3ba292a8dd25d3f9a9847b73272e4fff03",
-		dmAskable: "094cf5e1eacb3ae1c18368d0d4f8a841d8874481a9353c244469e79fa338d57d",
+		dmAskable: "9a01a5634a8c39b94c8da2dbb027dd70e6ed6293cca86684aefa8e923731a627",
 		dmForbidden: "c00f309cfdb29638e31d08eee63bee2f8e1559506ad8c941c4a2c034a7d6161b",
 		dmNoHostTools: "b0e5320ff2444a438386fc7a30c2518241f2d1ef458fa3c897551117fabef06f",
 		dmNoZone: "eb101a568f5debdd116b7e0e7d553266d2cc3c9f15804fff6980c8d1ebf915c8",
-		threadPeerTouched: "99f18f3bb245d7f86b55287fd7c12384adf3a09aff88274f5810bcaee6506c3d",
+		threadPeerTouched: "9587f005f72dea253beb2ff568788e6eb36b550ac6b4195acd60336abaca95f8",
 		threadNoLane: "b1e8e01611d86ca22a9ff9c8f3ef36a0b6c7e1b3907a52aa3d35a9fa65469380",
 		lane: "e3db161f3472482d5ae934b4fa4c2d318064aa07854f044f0303ed77327c060f",
 		monitor: "56709cc1ee4b54aa83cee42bf927aae4644a0ed1400411894ca5bbd8df9465bd",
@@ -851,7 +850,7 @@ describe("spawn-prompt", () => {
 			expect(floorsScenarios("en").worker).toContain("## Hard floors");
 		});
 
-		test("en keeps what the card, thread lookup, herdr intake and monitor lines tell in Korean", () => {
+		test("en keeps what the card, thread lookup and monitor lines tell in Korean", () => {
 			const en = floorsScenarios("en").dmAskable as string;
 			// CARD_LINE: components, per-message limits, title and label lengths, the fence and the card cap.
 			for (const part of [
@@ -872,18 +871,6 @@ describe("spawn-prompt", () => {
 				"`deliveries`",
 				"`thread_ref`",
 				"`origin_key`",
-			]) {
-				expect(en).toContain(part);
-			}
-			// HERDR_INTAKE_LINE: the report shape and the three result headings.
-			for (const part of [
-				"진행 보기: <링크>",
-				"`[목표]`",
-				"`[가정]`",
-				"`워커가 한 일`",
-				"`내가 한 일`",
-				"`오너가 할 일`",
-				"'없음'",
 			]) {
 				expect(en).toContain(part);
 			}
@@ -1045,7 +1032,7 @@ describe("context-map", () => {
 				ompExecutable: "omp",
 				homeDir: home,
 				workspaceDir: join(home, "work"),
-				herdr: {},
+				dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 				log: { info() {}, warn() {} },
 			}).description;
 
@@ -1279,15 +1266,14 @@ describe("persona-prompt", () => {
 			prompts: Record<string, string>;
 		};
 
-		test("Discord chat origins keep the frozen prompt byte for byte (every herdr/dialog/peer variant)", () => {
+		test("Discord chat origins keep the frozen prompt byte for byte (every dialog/peer variant)", () => {
 			const keys = Object.keys(base.prompts);
-			expect(keys).toHaveLength(16);
+			expect(keys).toHaveLength(8);
 			for (const key of keys) {
-				const [origin = "", herdr, dialogs, peer] = key.split("|");
+				const [origin = "", dialogs, peer] = key.split("|");
 				const actual = buildFloorsPrompt(
 					BASE_SECRETS,
 					origin,
-					herdr === "herdr=true",
 					dialogs === "dialogs=true",
 					peer === "peer=true",
 					// The owner's `timezone: "Asia/Seoul"` gives the fixture's text byte for byte.
@@ -1305,7 +1291,7 @@ describe("persona-prompt", () => {
 
 		test("without host tools no line tells the session to upload a file", () => {
 			const dm = "discord/dm/123456789012345678"; // gitleaks:allow (fake snowflake)
-			const args = [BASE_SECRETS, dm, false, false, false] as const;
+			const args = [BASE_SECRETS, dm, false, false] as const;
 			expect(buildFloorsPrompt(...args, {}, true)).toContain("파일로 올리고");
 			const hostless = buildFloorsPrompt(...args, {}, false);
 			expect(hostless).not.toContain("파일로 올리고");
@@ -1314,7 +1300,7 @@ describe("persona-prompt", () => {
 		});
 
 		test("a Discord chat origin names its own upload tool and, in the owner DM, the monitor tools", () => {
-			const discord = buildFloorsPrompt(BASE_SECRETS, "discord/dm/123456789012345678", false, false, true); // gitleaks:allow (fake snowflake)
+			const discord = buildFloorsPrompt(BASE_SECRETS, "discord/dm/123456789012345678", false, true); // gitleaks:allow (fake snowflake)
 			expect(discord).not.toContain("slack_send_file");
 			expect(discord).toContain("discord_send_file");
 			// The owner DM registers monitors.
@@ -1323,7 +1309,7 @@ describe("persona-prompt", () => {
 
 		test("a Discord chat origin is told it runs on Discord, with Discord links and the card line saying tables stack and charts go ASCII", () => {
 			for (const dialogs of [false, true]) {
-				const discord = buildFloorsPrompt(BASE_SECRETS, "discord/ch/111111111111111111/t/2", false, dialogs);
+				const discord = buildFloorsPrompt(BASE_SECRETS, "discord/ch/111111111111111111/t/2", dialogs);
 				const firstLine = discord.split("\n")[1] ?? "";
 				expect(firstLine).toContain("디스코드");
 				expect(firstLine).not.toContain("Slack");
@@ -1335,7 +1321,7 @@ describe("persona-prompt", () => {
 				expect(discord).toContain("디스코드 스레드");
 			}
 			// Its `ask` line says the owner answers with buttons.
-			const askable = buildFloorsPrompt(BASE_SECRETS, "discord/dm/123456789012345678", false, true); // gitleaks:allow (fake snowflake)
+			const askable = buildFloorsPrompt(BASE_SECRETS, "discord/dm/123456789012345678", true); // gitleaks:allow (fake snowflake)
 			expect(askable).toContain("오너는 디스코드 버튼이나 답장으로 답한다");
 		});
 
@@ -1351,7 +1337,7 @@ describe("persona-prompt", () => {
 				"discord/ch/111111111111111111/t/2",
 			]) {
 				for (const dialogs of [false, true]) {
-					const prompt = buildFloorsPrompt(BASE_SECRETS, origin, false, dialogs);
+					const prompt = buildFloorsPrompt(BASE_SECRETS, origin, dialogs);
 					const cardLine = lines(prompt).find((l) => l.startsWith(decision));
 					const askLine = lines(prompt).find((l) => l.startsWith(askDecision));
 					if (dialogs) {
@@ -1371,7 +1357,7 @@ describe("persona-prompt", () => {
 			}
 			for (const origin of ["monitor/m1", "jabbu/work/lane1"]) {
 				for (const dialogs of [false, true]) {
-					const prompt = buildFloorsPrompt(BASE_SECRETS, origin, false, dialogs);
+					const prompt = buildFloorsPrompt(BASE_SECRETS, origin, dialogs);
 					expect(prompt).not.toContain(decision);
 					expect(prompt).not.toContain("```card");
 				}
@@ -1380,14 +1366,12 @@ describe("persona-prompt", () => {
 
 		test("no undo instructions in chat floors or the TASK worker prompt; the approval card's rollback guidance stays", () => {
 			for (const origin of [DM, "discord/ch/300000000000000001", "discord/dm/123456789012345678"]) {
-				for (const herdr of [false, true]) {
-					const prompt = buildFloorsPrompt(BASE_SECRETS, origin, herdr, true);
-					expect(prompt).not.toContain("되돌리는 법");
-					expect(prompt).not.toContain("how to undo");
-					expect(prompt).toContain("보고에 한 일을 적는다");
-					expect(prompt).toContain("jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)");
-					expect(prompt).toContain("되돌릴 수 없으면 rollback·impact를");
-				}
+				const prompt = buildFloorsPrompt(BASE_SECRETS, origin, true);
+				expect(prompt).not.toContain("되돌리는 법");
+				expect(prompt).not.toContain("how to undo");
+				expect(prompt).toContain("보고에 한 일을 적는다");
+				expect(prompt).toContain("jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)");
+				expect(prompt).toContain("되돌릴 수 없으면 rollback·impact를");
 			}
 			for (const mode of ["new", "resume"] as const) {
 				const task = buildTaskPrompt({

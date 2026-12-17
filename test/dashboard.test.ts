@@ -121,8 +121,8 @@ describe("dashboard", () => {
 		const task = (id: string, title: string, status: string, host: string | null, closedAt: number | null) =>
 			db.run(
 				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at, closed_at)
-			 VALUES (?, ?, 'L2', 'discord/dm/200000000000000001', ?, ?, '/srv/work/repo', ?, ?, ?, ?, ?, ?, ?, ?)`,
+				acceptance_json, created_at, updated_at, closed_at, runtime)
+			 VALUES (?, ?, 'L2', 'discord/dm/200000000000000001', ?, ?, '/srv/work/repo', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				[
 					id,
 					title,
@@ -136,13 +136,30 @@ describe("dashboard", () => {
 					NOW - hour,
 					NOW - hour,
 					closedAt,
+					host === null ? "headless" : "ssh-omp",
 				],
 			);
 		task("T-20261104-01", XSS_TITLE, "working", null, null);
 		task("T-20261104-02", "gone worker", "blocked", null, null);
 		task("T-20261104-03", "remote worker", "working", "remote", null);
 		task("T-20261103-01", "closed yesterday", "done", null, NOW - 24 * hour);
+		// T-01's headless worker has a session origin (idle until `markWorkerWorking`); T-02's origin never existed → gone.
+		db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, '/s/w', ?)", [
+			taskOriginKey("t-20261104-01"),
+			NOW,
+		]);
 		task("T-20261020-01", "closed long ago", "done", null, NOW - 15 * 24 * hour);
+		db.close();
+	}
+
+	/** A dispatched inbound on T-01's worker origin: its headless worker is mid-turn. Kept out of the seed so the turn board stays as seeded. */
+	function markWorkerWorking(): void {
+		const db = new Database(dbPath, { strict: true });
+		db.run(
+			`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at)
+		 VALUES ('w1', ?, 1, 'work', 'dispatched', ?, ?)`,
+			[taskOriginKey("t-20261104-01"), NOW - 1_000, NOW - 1_000],
+		);
 		db.close();
 	}
 
@@ -202,54 +219,24 @@ current: S2
 	interface FakeRunner {
 		run: ProcessRunner;
 		calls: string[][];
-		/** `agent list` calls only. */
-		herdrCalls(): number;
-		/** The `stdoutCap` of each `agent list` call. */
-		herdrCaps(): Array<number | undefined>;
+		/** The remote host's worker status probes (`ssh …`) only; git answers come separately. */
+		sshCalls(): number;
 	}
 
-	/** herdr answers for the local host; the remote host answers too unless `remoteFails`; git answers a short hash. */
+	/** The remote host's unit is inactive with a session dir (idle) unless `remoteFails`; git answers a short hash. */
 	function fakeRunner(options: { remoteFails?: boolean } = {}): FakeRunner {
 		const calls: string[][] = [];
-		const caps: Array<number | undefined> = [];
 		const ok = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
-		const isAgentList = (cmd: string[]): boolean =>
-			(cmd.includes("agent") || cmd.some((word) => word.includes("'agent'"))) &&
-			(cmd.includes("list") || cmd.some((word) => word.includes("'list'")));
-		const run: ProcessRunner = async (cmd, opts) => {
+		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			if (isAgentList(cmd)) caps.push(opts?.stdoutCap);
 			if (cmd[0] === "git") return ok("abc1234\n");
 			if (cmd[0] === "ssh") {
 				if (options.remoteFails) return { code: 255, stdout: "", stderr: "ssh: connect refused", timedOut: false };
-				return ok(
-					JSON.stringify({ result: { agents: [{ name: "t-20261104-03", agent_status: "idle", pane_id: "r9" }] } }),
-				);
+				return ok("inactive\nyes\n\n");
 			}
-			return ok(
-				JSON.stringify({
-					result: {
-						agents: [
-							{
-								name: "t-20261104-01",
-								agent: "omp",
-								agent_status: "working",
-								cwd: WORKTREE,
-								pane_id: "p7",
-								terminal_title: "token xoxb-TEST-0 here",
-							},
-							{ name: "other", agent: "omp", agent_status: "idle", cwd: "/srv", pane_id: "p8", terminal_title: "" },
-						],
-					},
-				}),
-			);
+			return ok("");
 		};
-		return {
-			run,
-			calls,
-			herdrCalls: () => calls.filter((cmd) => cmd.includes("agent") || cmd.some((w) => w.includes("'agent'"))).length,
-			herdrCaps: () => [...caps],
-		};
+		return { run, calls, sshCalls: () => calls.filter((cmd) => cmd[0] === "ssh").length };
 	}
 
 	const STATUS: StatusReport = emptyStatus({
@@ -271,9 +258,7 @@ current: S2
 			timezone: "Asia/Seoul",
 			config: {
 				ompExecutable: home.config.ompExecutable,
-				herdr: {},
 				dispatchHosts: { remote: { ssh: "remote-alias" } },
-				herdrBoard: { url: "https://board.example.test/task/", api: "http://127.0.0.1:9" },
 			},
 			now: clock.now,
 			async callDaemon() {
@@ -283,13 +268,6 @@ current: S2
 			run: fakeRunner().run,
 			ompVersion: async () => "omp-stub 0.0.0",
 			hostOps: () => fakeHostOps(),
-			fetch: (async () =>
-				Response.json({
-					machines: [
-						{ id: "local-1", kind: "local" },
-						{ id: "m-remote", name: "remote" },
-					],
-				})) as unknown as typeof fetch,
 			...overrides,
 		};
 		return result;
@@ -387,7 +365,7 @@ current: S2
 				expect(removedTurns.map((turn) => turn.preview).sort()).toEqual(
 					[`old ${name} ${dm}`, `old ${name} ${thread}`].sort(),
 				);
-				const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+				const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 				expect(html).toContain(`old ${name} ${dm}`);
 				expect(html).not.toContain(`href="${name}://`);
 			},
@@ -411,7 +389,8 @@ current: S2
 			expect(states()).toEqual(before);
 		});
 
-		test("AC-5: open task rows carry AC n/m, PROGRESS status·updated, herdr state, gone and card links", async () => {
+		test("AC-5: open task rows carry AC n/m, PROGRESS status·updated, worker state and gone", async () => {
+			markWorkerWorking();
 			const snapshot = await buildSnapshot(deps());
 			const first = taskOf(snapshot, "T-20261104-01");
 			expect(first).toMatchObject({
@@ -421,23 +400,13 @@ current: S2
 				stepsTotal: 2,
 				progress: { status: "working", updated: "2026-11-04T08:30:00+09:00", current: "S2" },
 				worker: { ok: true, status: "working" },
-				link: "https://board.example.test/task/?card=p7",
 			});
-			// Not in the fake list → gone; the board root is linked when the pane is unknown.
-			expect(taskOf(snapshot, "T-20261104-02")).toMatchObject({
-				worker: { ok: true, status: "gone" },
-				link: "https://board.example.test/task/",
-			});
-			expect(taskOf(snapshot, "T-20261104-03")).toMatchObject({
-				worker: { ok: true, status: "idle" },
-				link: "https://board.example.test/task/?card=m-remote:r9",
-			});
+			// Not in the fake list → gone.
+			expect(taskOf(snapshot, "T-20261104-02")).toMatchObject({ worker: { ok: true, status: "gone" } });
+			expect(taskOf(snapshot, "T-20261104-03")).toMatchObject({ worker: { ok: true, status: "idle" } });
 			const closed = taskOf(snapshot, "T-20261103-01");
 			expect(closed.open).toBe(false);
 			expect(closed.worker).toBeUndefined();
-
-			const noBoard = await buildSnapshot(deps({ config: { ompExecutable: home.config.ompExecutable, herdr: {} } }));
-			expect(taskOf(noBoard, "T-20261104-01").link).toBeUndefined();
 		});
 
 		test("open tasks list their acceptance items and PROGRESS steps, redacted; existing fields unchanged", async () => {
@@ -458,66 +427,27 @@ current: S2
 			expect([closed.acceptance, closed.steps]).toEqual([undefined, undefined]);
 		});
 
-		// qa-l low B #81: a herdr state lookup that throws costs that row its state, never the whole tasks section.
-		test("a throwing herdr lookup degrades the rows' herdr state; the tasks section stays ok", async () => {
+		// qa-l low B #81: a worker state lookup that throws costs that row its state, never the whole tasks section.
+		test("a throwing worker lookup degrades that row's worker state; the tasks section stays ok", async () => {
+			markWorkerWorking();
 			const healthy = fakeRunner().run;
 			const run: ProcessRunner = (cmd, opts) => {
-				if (cmd[0] === "herdr") throw new Error("herdr exploded");
+				if (cmd[0] === "ssh") throw new Error("ssh exploded");
 				return healthy(cmd, opts);
 			};
 			const snapshot = await buildSnapshot(deps({ run }));
 			expect(snapshot.tasks.ok).toBe(true);
-			expect(taskOf(snapshot, "T-20261104-01").worker).toMatchObject({ ok: false });
-			expect(taskOf(snapshot, "T-20261104-03").worker).toEqual({ ok: true, status: "idle" });
+			expect(taskOf(snapshot, "T-20261104-03").worker).toMatchObject({ ok: false });
+			expect(taskOf(snapshot, "T-20261104-01").worker).toEqual({ ok: true, status: "working" });
 		});
 
-		test("AC-6: a failing herdr host is only that host's ok:false; tasks and daemon stay ok", async () => {
+		test("AC-6: a failing remote host is only that row's worker ok:false; tasks and daemon stay ok", async () => {
+			markWorkerWorking();
 			const snapshot = await buildSnapshot(deps({ run: fakeRunner({ remoteFails: true }).run }));
-			if (!snapshot.herdr.ok) throw new Error(snapshot.herdr.error);
-			const hosts = Object.fromEntries(snapshot.herdr.hosts.map((host) => [host.host, host]));
-			expect(hosts.local?.ok).toBe(true);
-			expect(hosts.remote).toMatchObject({ ok: false });
 			expect(snapshot.tasks.ok).toBe(true);
 			expect(snapshot.daemon.ok).toBe(true);
 			expect(taskOf(snapshot, "T-20261104-03").worker?.ok).toBe(false);
-			if (hosts.local?.ok !== true) throw new Error("local host failed");
-			expect(hosts.local.agents.find((agent) => agent.name === "t-20261104-01")).toMatchObject({
-				taskId: "T-20261104-01",
-				paneId: "p7",
-				terminalTitle: "token [REDACTED] here",
-			});
-		});
-
-		test("a herdr pane never takes the id of a closed TASK that reused its agent name", async () => {
-			const db = new Database(dbPath, { strict: true });
-			// The closed row keeps the agent's oldest rowid: without the open-only
-			// filter the pane below would read its id.
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at, closed_at)
-			 VALUES ('T-20261103-02', 'closed reuse', 'L2', 'discord/dm/200000000000000001', '300000000000000001:T-20261103-02',
-			 NULL, '/srv/work/repo', '/srv/work/repo-t-20261103-02', 'task/t-20261103-02', 't-20261104-01', 'done',
-			 '[]', ?, ?, ?)`,
-				[NOW - 2 * 3_600_000, NOW - 2 * 3_600_000, NOW - 24 * 3_600_000],
-			);
-			db.run("DELETE FROM tasks WHERE task_id = 'T-20261104-01'");
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at, closed_at)
-			 VALUES ('T-20261104-01', 'xoxb-TEST-0 title', 'L2', 'discord/dm/200000000000000001', '300000000000000001:T-20261104-01',
-			 NULL, '/srv/work/repo', ?, 'task/t-20261104-01', 't-20261104-01', 'working',
-			 '[]', ?, ?, NULL)`,
-				[WORKTREE, NOW - 3_600_000, NOW - 3_600_000],
-			);
-			db.close();
-
-			const snapshot = await buildSnapshot(deps());
-			if (!snapshot.herdr.ok) throw new Error(snapshot.herdr.error);
-			const hosts = Object.fromEntries(snapshot.herdr.hosts.map((host) => [host.host, host]));
-			if (hosts.local?.ok !== true) throw new Error("local host failed");
-			expect(hosts.local.agents.find((agent) => agent.name === "t-20261104-01")).toMatchObject({
-				taskId: "T-20261104-01",
-			});
+			expect(taskOf(snapshot, "T-20261104-01").worker).toMatchObject({ ok: true, status: "working" });
 		});
 
 		test("AC-7: message bodies past the request line, approval replies, monitor payloads and instruction tails never reach the JSON", async () => {
@@ -582,29 +512,25 @@ current: S2
 			]);
 		});
 
-		test("AC-9: within 10 s one IPC and one herdr list per host; after 10 s they are asked again", async () => {
+		test("AC-9: within 10 s one IPC and one remote status probe; after 10 s they are asked again", async () => {
 			const runner = fakeRunner();
-			const d = deps({ run: runner.run, config: { ompExecutable: home.config.ompExecutable, herdr: {} } });
+			const d = deps({
+				run: runner.run,
+				config: { ompExecutable: home.config.ompExecutable, dispatchHosts: { remote: { ssh: "remote-alias" } } },
+			});
 			const snapshot = createSnapshotCache(() => buildSnapshot(d), clock.now);
 			const [a, b] = await Promise.all([snapshot(), snapshot()]);
 			expect(a).toBe(b);
 			expect(d.ipcCalls).toBe(1);
-			expect(runner.herdrCalls()).toBe(1);
+			expect(runner.sshCalls()).toBe(1);
 			clock.t += 9_999;
 			await snapshot();
 			expect(d.ipcCalls).toBe(1);
-			expect(runner.herdrCalls()).toBe(1);
+			expect(runner.sshCalls()).toBe(1);
 			clock.t += 1;
 			await snapshot();
 			expect(d.ipcCalls).toBe(2);
-			expect(runner.herdrCalls()).toBe(2);
-		});
-
-		test("the dashboard's agent list is collected with the 1 MB cap", async () => {
-			const runner = fakeRunner();
-			const d = deps({ run: runner.run, config: { ompExecutable: home.config.ompExecutable, herdr: {} } });
-			await buildSnapshot(d);
-			expect(runner.herdrCaps()).toEqual([1_000_000]); // must match HERDR_LIST_STDOUT_CAP in dispatch/omp.ts
+			expect(runner.sshCalls()).toBe(2);
 		});
 	});
 
@@ -745,7 +671,7 @@ current: S2
 			expect(long).toBe(`${"A".repeat(79)}…`);
 			expect([...(turns.get(1)?.preview ?? "")]).toHaveLength(80);
 			const html = [
-				renderDashboardMain(snapshot, undefined, NOW, { view: "turns" }),
+				renderDashboardMain(snapshot, NOW, { view: "turns" }),
 				renderItemDetail(snapshot, "turns", "9"),
 			].join("");
 			const json = JSON.stringify(snapshot);
@@ -801,9 +727,7 @@ current: S2
 			const snapshot = await buildSnapshot(deps());
 			expect(snapshot.daemon.ok).toBe(true);
 			if (snapshot.daemon.ok) expect(snapshot.daemon.heartbeat).toBeUndefined();
-			expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).toContain(
-				"하트비트 기록이 아직 없어요",
-			);
+			expect(renderDashboardMain(snapshot, NOW, { view: "system" })).toContain("하트비트 기록이 아직 없어요");
 		});
 
 		test("a sweep heartbeat a few minutes in the future still counts", async () => {
@@ -820,7 +744,7 @@ current: S2
 			if (snapshot.backup.ok) expect(snapshot.backup.local).toBeUndefined();
 			const gates = snapshot.gates.ok ? snapshot.gates.items : [];
 			expect(gates.find((gate) => gate.name === "backup_age")).toMatchObject({ state: "open", detail: "ts_in_future" });
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "system" });
 			expect(html).toContain('class="sys-card is-bad" data-card="backup"');
 			expect(html).toContain(">기록 없음<");
 		});
@@ -874,7 +798,7 @@ current: S2
 
 		test("AC-6: thread cards show the first request as title, kind·place, the last turn's wait reason, and the drain line only while draining", async () => {
 			const draining = await buildSnapshot(deps(withStatus(DRAIN)));
-			const html = renderDashboardMain(draining, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(draining, NOW, { view: "turns" });
 			expect(html).toContain('<p class="card-title">/new-jabbu</p>');
 			expect(html).toContain('<p class="card-title">첫 줄 둘째 줄 [REDACTED] [REDACTED] [첨부] 끝</p>');
 			expect(html).toContain('<p class="card-title">nightly</p>');
@@ -896,17 +820,17 @@ current: S2
 				expect(detail).toContain(fact);
 
 			const calm = await buildSnapshot(deps());
-			const plain = renderDashboardMain(calm, undefined, NOW, { view: "turns" });
+			const plain = renderDashboardMain(calm, NOW, { view: "turns" });
 			expect(plain).not.toContain("재시작 준비 중");
 			expect(plain).not.toContain("재시작이 기다리는 턴");
 			for (const label of ["앞 턴 대기", "전달 대기", "팔로업 대기"]) expect(plain).toContain(`>${label}<`);
-			const frozen = renderDashboardMain(await buildSnapshot(deps(withStatus(FROZEN))), undefined, NOW, {
+			const frozen = renderDashboardMain(await buildSnapshot(deps(withStatus(FROZEN))), NOW, {
 				view: "turns",
 			});
 			expect(frozen).toContain(">동결 중<");
 
 			// The shipped client renderer draws the same turn view.
-			expect(clientRender()(draining, undefined, NOW, { view: "turns" })).toBe(html);
+			expect(clientRender()(draining, NOW, { view: "turns" })).toBe(html);
 		});
 	});
 
@@ -1000,16 +924,14 @@ current: S2
 			).toBe(200);
 		});
 
-		test("AC-6: /api/snapshot is 200 while one herdr host fails", async () => {
+		test("AC-6: /api/snapshot is 200 while one remote host fails", async () => {
 			const base = await serve(() => buildSnapshot(deps({ run: fakeRunner({ remoteFails: true }).run })));
 			const response = await fetch(`${base}/api/snapshot`);
 			expect(response.status).toBe(200);
 			const body = (await response.json()) as DashboardSnapshot;
-			expect(body.herdr.ok && body.herdr.hosts.map((host) => [host.host, host.ok])).toEqual([
-				["local", true],
-				["remote", false],
-			]);
 			expect([body.tasks.ok, body.daemon.ok]).toEqual([true, true]);
+			if (!body.tasks.ok) throw new Error(body.tasks.error);
+			expect(body.tasks.items.find((item) => item.taskId === "T-20261104-03")?.worker?.ok).toBe(false);
 		});
 
 		test("AC-7: a <script> task title is escaped in the page; the client renderer draws the same markup", async () => {
@@ -1172,38 +1094,6 @@ current: S2
 			expect(taskOf(later, "T-20261103-01").error).toContain("notices_json");
 		});
 
-		test("one /api/machines fetch per snapshot serves every open TASK's card link", async () => {
-			let fetches = 0;
-			const base = fakeRunner();
-			const run: ProcessRunner = async (cmd, opts) => {
-				const result = await base.run(cmd, opts);
-				if (cmd.join(" ") !== "herdr agent list") return result;
-				const parsed = JSON.parse(result.stdout) as { result: { agents: unknown[] } };
-				parsed.result.agents.push({ name: "t-20261104-02", agent: "omp", agent_status: "idle", pane_id: "p9" });
-				return { ...result, stdout: JSON.stringify(parsed) };
-			};
-			const snapshot = await buildSnapshot(
-				deps({
-					run,
-					fetch: (async () => {
-						fetches += 1;
-						return Response.json({
-							machines: [
-								{ id: "local-1", kind: "local" },
-								{ id: "m-remote", name: "remote" },
-							],
-						});
-					}) as unknown as typeof fetch,
-				}),
-			);
-			expect(["T-20261104-01", "T-20261104-02", "T-20261104-03"].map((id) => [id, taskOf(snapshot, id).link])).toEqual([
-				["T-20261104-01", "https://board.example.test/task/?card=p7"],
-				["T-20261104-02", "https://board.example.test/task/?card=p9"],
-				["T-20261104-03", "https://board.example.test/task/?card=m-remote:r9"],
-			]);
-			expect(fetches).toBe(1);
-		});
-
 		test("stalled follows inbound_starved: COALESCE(last_event_at, dispatched_at) past 10 min, not on a live approval", async () => {
 			const ids = seedStalls();
 			const turns = turnsOf(await buildSnapshot(deps()));
@@ -1233,7 +1123,7 @@ current: S2
 		test("only the stalled thread gets 정체; the page script has copy failure, refresh→sync and the modal Tab trap", async () => {
 			seedStalls();
 			const snapshot = await buildSnapshot(deps());
-			const html = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
+			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
 			const stalledCards = html
 				.split('<article class="card')
 				.slice(1)
@@ -1251,7 +1141,7 @@ current: S2
 			expect(refresh).toMatch(/drawDetail\(\);\s*sync\(\);/);
 			expect(script).not.toContain("trapTab");
 			// The shipped script still parses and its renderer draws what the server drew.
-			expect(clientRender()(snapshot, undefined, NOW, { view: "turns" })).toBe(html);
+			expect(clientRender()(snapshot, NOW, { view: "turns" })).toBe(html);
 		});
 	});
 

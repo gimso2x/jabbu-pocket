@@ -11,7 +11,7 @@ export function notePrompt(
 	try {
 		deps.recordPrompt(input);
 	} catch (error) {
-		deps.log.warn("herdr_prompt_record_failed", { host: input.host, agent: input.agent, error: String(error) });
+		deps.log.warn("worker_prompt_record_failed", { host: input.host, agent: input.agent, error: String(error) });
 	}
 }
 

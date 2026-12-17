@@ -43,7 +43,6 @@ function rawScenarios(language?: PromptLanguage): Record<string, string> {
 	const extra = language === undefined ? [] : [language];
 	const floors = (
 		origin: string | undefined,
-		herdr: boolean,
 		ownerDialogs: boolean,
 		peerTouched: boolean,
 		surface: FloorsSurface,
@@ -52,7 +51,6 @@ function rawScenarios(language?: PromptLanguage): Record<string, string> {
 		(buildFloorsPrompt as (...args: unknown[]) => string)(
 			SECRETS,
 			origin,
-			herdr,
 			ownerDialogs,
 			peerTouched,
 			surface,
@@ -60,15 +58,15 @@ function rawScenarios(language?: PromptLanguage): Record<string, string> {
 			...extra,
 		);
 	return {
-		noOrigin: floors(undefined, false, false, false, {}, false),
-		dmAskable: floors(DM, true, true, false, SURFACE, true),
-		dmForbidden: floors(DM, false, false, false, { timezone: SURFACE.timezone }, true),
-		dmNoHostTools: floors(DM, false, true, false, {}, false),
-		dmNoZone: floors(DM, false, false, false, {}, true),
-		threadPeerTouched: floors(THREAD, true, true, true, { peers: SURFACE.peers }, true),
-		threadNoLane: floors(THREAD, false, true, false, { noLaneChannel: true }, true),
-		lane: floors("lane/L-1", false, true, false, { lanePlatform: "discord", laneCwd: "/tmp/lane-wt" }, true),
-		monitor: floors("monitor/m1", false, false, false, {}, true),
+		noOrigin: floors(undefined, false, false, {}, false),
+		dmAskable: floors(DM, true, false, SURFACE, true),
+		dmForbidden: floors(DM, false, false, { timezone: SURFACE.timezone }, true),
+		dmNoHostTools: floors(DM, true, false, {}, false),
+		dmNoZone: floors(DM, false, false, {}, true),
+		threadPeerTouched: floors(THREAD, true, true, { peers: SURFACE.peers }, true),
+		threadNoLane: floors(THREAD, true, false, { noLaneChannel: true }, true),
+		lane: floors("lane/L-1", true, false, { lanePlatform: "discord", laneCwd: "/tmp/lane-wt" }, true),
+		monitor: floors("monitor/m1", false, false, {}, true),
 		worker: (buildWorkerFloorsPrompt as (...args: unknown[]) => string)(
 			SECRETS,
 			{ branch: "lane/x", worktree: "/tmp/wt" },

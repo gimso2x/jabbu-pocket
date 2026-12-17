@@ -8,7 +8,7 @@
 
 ```sh
 bun src/main.ts status [--json]   # 데몬이 꺼져 있으면 DB를 직접 읽습니다
-bun src/main.ts doctor            # home·secrets·omp·bun·Discord·백업 번들·스윕 heartbeat(데몬 생존) 점검. herdr 켜짐이면 herdr --version과 herdr omp 통합, 이어서 dispatchHosts마다 ssh 도달과 herdr omp 통합(`ok`/`fail <사유>`, 통합·호스트 줄은 실패해도 종료 코드 그대로)
+bun src/main.ts doctor            # home·secrets·omp·bun·Discord·백업 번들·스윕 heartbeat(데몬 생존) 점검. dispatchHosts마다 ssh 도달과 `ssh-omp` 호스트의 런타임 점검(`ok`/`fail <사유>`, 호스트 줄은 실패해도 종료 코드 그대로)
 bun src/main.ts gates [--json] [--strict] [--ko]   # 읽기 전용 건강 판정 — 게이트 하나라도 열리면 exit 1, --strict는 판정불가(unknown)도 exit 1, --ko는 마지막 줄을 한국어로
 bun src/main.ts gc [--dry-run]    # `sessionRetentionDays`(기본 30일)가 지난 이전 대화 세션·오래 쉰 채널 스레드 세션·삭제된 모니터와 끝난 레인·[TASK]의 세션, 닫힌 레인 증거(`lanes/<레인>/artifacts`), 90일 지난 끝난 장부 행, 영수증(최근 30개만)·세션 복구 백업(대화마다 최근 5개만) 정리
 bun src/main.ts backup [--keep N] [--max-bundle-bytes N]
@@ -111,6 +111,7 @@ journalctl --user -u jabbu -f
   - ① 현재 설치점·링크 타깃·버전을 `<홈>/omp-update.json`(0600)에 기록 → ② 후보를 `omp trial`로 검증(실패하면 교체 없이 끝) → ③ 링크를 후보로 원자적 교체(예측할 수 없는 임시 이름으로 링크를 만들어 rename) → ④ 설치점 확인(런타임 점검·`--version`). 실패하면 링크를 직전 타깃으로 즉시 되돌리고 원복 성패까지 보고합니다.
   - `--dry-run`은 아무것도 바꾸지 않고 현재·후보 경로와 버전, 수행할 단계만 보입니다. `--rollback`은 저장된 스냅샷의 직전 타깃으로 수동 원복하고 스냅샷을 지웁니다(스냅샷이 없으면 1).
   - 링크가 이미 후보를 가리키면 교체 없이 trial만 돌립니다. 종료 코드는 0 성공, 1 실패, 2 사용법 오류입니다.
+- `jabbu-pocket omp embedding setup|status|backfill`: 봇 omp 기억(mnemopi)의 선택형 임베딩을 켜고(로컬 docker 서버 또는 이미 있는 주소), 상태를 보고, 벡터가 없는 기억을 다시 임베딩합니다. 봇과 같은 env의 omp 설정에 `omp config set`으로 씁니다([메모리 임베딩(선택)](install.md#8-메모리-임베딩선택)). `ompProfile`을 쓰면 `omp sync`(와 sync를 돌리는 `apply`)가 프로필 `config.yml`을 사람 쪽 원본으로 다시 쓰므로, 임베딩 설정이 사라지지 않게 사람 쪽 `~/.omp/agent`에도 같은 `mnemopi.*` 값을 두거나 sync 뒤에 `setup --url … --no-backfill`을 다시 돌립니다.
 - `jabbu-pocket apply`는 `ompProfile`이 있으면 drain 전에 sync를 돌려 영수증 `omp_sync` 단계에 `changed=<n>`을 남깁니다. sync가 실패하면 drain·재시작 없이 멈춥니다(돌고 있는 봇은 그대로).
 - 데몬은 기동마다 `ompExecutable --version` 출력을 `<홈>/omp-version`(0600)에 기록하고, 이전 값과 다르면 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 `omp update`가 다음 기동에 닿았다는 신호이니 그때 `jabbu-pocket omp trial`을 돌립니다.
 
@@ -129,7 +130,7 @@ jabbu-pocket apply                          # sync → drain → 재시작
 2. 링크 설치였다면 `bun install -g --no-cache --minimum-release-age=0 @oh-my-pi/pi-coding-agent@<v> @oh-my-pi/pi-natives@<n> @oh-my-pi/pi-natives-linux-arm64@<n>`(전역 `package.json`의 이전 버전)을 실행합니다.
 3. `jabbu-pocket omp trial`로 확인합니다.
 
-herdr 워커·agy 드라이버는 이 설정을 쓰지 않습니다.
+agy 드라이버는 이 설정을 쓰지 않습니다.
 
 ## 동결(킬스위치)
 
@@ -167,7 +168,7 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
    - **3b. 의존성** — `package.json`·`bun.lock`의 sha256이 설치 마커 `node_modules/.jabbu-deps`와 다르거나 마커가 없으면 마커를 지우고 `bun install --frozen-lockfile`(5분 상한)을 돌려 성공했을 때만 마커를 새로 씁니다. 같은 체크아웃의 설치본은 `<git dir>/jabbu-install.lock`으로 한 번에 하나만 설치하고 먼저 끝난 설치본이 설치했으면 건너뜁니다. 영수증 `deps` 단계는 설치했거나 실패했을 때만 남고, 실패하면 drain을 풀고 재시작 없이 실패(1)하며 출력 끝 20줄과 손으로 할 명령을 남깁니다.
 4. **재시작** — `systemctl --user restart <유닛>`. 유닛은 활성 `jabbu*.service` 중 ExecStart가 이 체크아웃의 `src/main.ts daemon`이고 `JABBU_HOME`(없으면 `~/.jabbu`)이 이 홈인 것입니다(못 찾으면 `jabbu`).
 5. **준비 대기** — `ready`: 최대 2분. IPC `status`가 응답하고 `jabbu.lock`의 `startedAt`이 재시작 요청 시각보다 뒤인 새 프로세스일 때만 통과합니다. 이어 `transports`: 재시작 뒤에 쓴 스윕 하트비트가 나오고 Discord 연결이 `down`이 아닐 때까지 최대 2분(IPC `status`의 `phase`가 `boot_backup`이면 부팅 백업 시간만큼 마감이 밀림) 기다립니다.
-6. **기록** — `collectGates` 결과와 `doctor` 요약을 영수증에 적습니다(열린 게이트·doctor 실패는 보고만, 되돌리지 않음).
+6. **기록** — `collectGates` 결과와 `doctor` 요약을 영수증에 적습니다(열린 게이트·doctor 실패는 보고만, 되돌리지 않음). `doctor`의 `warn units` 줄(설치 유닛이 `packaging/`과 다름)은 영수증 `doctor.units`·`verify` 단계의 `units_differ=`·결과 알림의 `⚠️ 설치 유닛이 저장소 판과 다름` 줄로 나가고, 경고라서 `head.last-good` 기록을 막지 않습니다.
 7. **실패 시 롤백** — 재시작 이후 실패하면 `config.json.last-good`에서 `config.json`을 복원하고 한 번 더 재시작합니다.
    - `config.json.last-good`(0600)은 데몬이 `daemon_ready`를 찍은 직후·`reload`가 전부 적용된 직후·apply가 새 데몬 준비를 확인한 뒤에 원자적으로 남습니다. 부팅 때는 `loadConfig` 직전에 읽은 텍스트가 기준이라 그사이 파일이 바뀌었거나(`config_changed_since_boot`) 못 읽었거나(`config_unreadable`) `restart_required`가 있으면 `last_good_config_skipped`만 남깁니다. last-good이 없으면 영수증에 "복원할 정상 config 없음"만 적습니다.
    - 새 데몬을 확인하지 못하고 끝나면 IPC `drain_cancel`을 시도해 결과를 영수증에 남깁니다.
@@ -253,12 +254,12 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 `config.json`을 저장하거나(파일 감시) `bun src/main.ts reload`·`kill -HUP <데몬 pid>`를 보내면 데몬이 다시 읽어 결과를 `config_reloaded changed=… restart_required=… cli=…` 한 줄로 CLI 출력과 로그에 남깁니다.
 
 - **바로 반영(`changed`)**: 다음 메시지·승인 카드·답·스윕부터 새 값을 씁니다.
-  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `workerOmpArgs`, `workerAgy`, `agyAccounts`, `herdrBoard`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `council`, `presets`, 그리고
+  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `workerOmpArgs`, `workerAgy`, `agyAccounts`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `council`, `presets`, 그리고
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`.
-  - `dispatchHosts`·`workerOmpArgs`·`herdrBoard`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다(스윕 알림의 보드 링크는 바로 반영).
+  - `dispatchHosts`·`workerOmpArgs`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
-  - 키: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `herdr`, `dashboard`.
-  - `herdr`는 도구 스키마와 `[TASK]` 스윕을 시작 때 정하고, `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
+  - 키: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.
+  - `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
 - **CLI 전용(`cli`)**: `sessionRetentionDays`, `maxBundleBytes`는 `gc`·`backup`이 실행할 때마다 읽습니다(데몬은 `maxBundleBytes`를 첫 부팅 백업 때 한 번만 읽어 바뀐 값은 재시작 뒤 그 백업에 닿음). `apply`도 실행할 때마다 읽습니다.
 - 파일이 없거나 JSON·검증 오류가 있으면 변경 없이 `config_reload_failed`를 남기며 `reload`는 1로 끝납니다. 반영 중 일부만 적용됐으면 `reload partially applied`와 1이고, 경고가 있으면 `config_reloaded` 줄 뒤에 `config_warnings: <필드> (<이유>)` 줄이 붙습니다.
 

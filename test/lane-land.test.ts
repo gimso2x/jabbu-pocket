@@ -1780,15 +1780,7 @@ describe("lane-land", () => {
 			expect(approvedCard.fields).toContainEqual({ label: "재실행 검사", value: "1/2 · ⏳ 1 확인 불가" });
 			// Without timed-out checks the card reads exactly as before.
 			expect(buildLaneOutcomeCard(lane, { kind: "ask" }).text).not.toContain("확인 불가");
-			// The diff view line appears only with a board address, `&` when the address already has a query.
-			const plain = buildLaneOutcomeCard(lane, { kind: "ask" });
-			expect(plain.text).not.toContain("변경 보기");
-			const linked = buildLaneOutcomeCard(lane, { kind: "ask" }, "https://board.test/");
-			expect(linked.body).toContain(`변경 보기: https://board.test/?diff=lane%3A${lane.name}`);
-			expect(buildLaneOutcomeCard(lane, { kind: "ask" }, "https://board.test/?k=1").text).toContain(
-				`변경 보기: https://board.test/?k=1&diff=lane%3A${lane.name}`,
-			);
-			expect(linked.text.replace(/\n변경 보기: .*/, "")).toBe(plain.text);
+			expect(buildLaneOutcomeCard(lane, { kind: "ask" }).text).not.toContain("변경 보기");
 			const held = {
 				...lane,
 				meta: { ...lane.meta, land: { state: "pending" as const, attempts: 0, autoLandHeld: "무결성 승인" } },
@@ -2357,7 +2349,7 @@ describe("lane-land", () => {
 			});
 
 			/** A daemon with one closed lane `ask` waiting for the owner's merge decision. */
-			async function pendingLane(herdrBoard?: { url: string }): Promise<{
+			async function pendingLane(): Promise<{
 				daemon: Daemon;
 				repo: string;
 				bare: string;
@@ -2370,7 +2362,7 @@ describe("lane-land", () => {
 				const sessions = new FakeSessionStore();
 				const clock = { now: () => Date.now() };
 				const daemon = testDaemon({
-					config: herdrBoard === undefined ? laneConfig(home) : { ...laneConfig(home), herdrBoard },
+					config: laneConfig(home),
 					channels: [discordBinding(transport)],
 					log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
 					landLane: counted.land,
@@ -2422,12 +2414,6 @@ describe("lane-land", () => {
 			};
 			const lanePrompts = () => drivers.get("jabbu/work/ask")?.calls.filter((call) => call.startsWith("prompt:")) ?? [];
 			const landState = (daemon: Daemon) => daemon.store.getLane("ask")?.meta.land?.state;
-
-			test("with herdrBoard.url the daemon's Outcome card links the dashboard diff view of the lane", async () => {
-				await pendingLane({ url: "https://board.test/" });
-				const [card] = transport.posts((text) => text.startsWith("🔍 머지 대기"));
-				expect(card?.content).toContain("변경 보기: https://board.test/?diff=lane%3Aask");
-			});
 
 			test("`머지해` (the whole message) lands the lane without reaching omp; a later `머지해` is an ordinary question", async () => {
 				const { daemon, bare, base, rootId, sha } = await pendingLane();

@@ -5,7 +5,6 @@
 export interface ClientUrlState {
 	view: string;
 	layout: string;
-	stale: boolean;
 	q: string;
 	sort: string;
 	desc: boolean;
@@ -19,31 +18,29 @@ export function parseUrlState(search: string): ClientUrlState {
 	const query = new URLSearchParams(search);
 	const view = query.get("view") || "inbox";
 	const layout = query.get("layout") === "list" ? "list" : "";
-	const stale = query.get("stale") === "1";
 	const q = query.get("q") || "";
 	const sort = query.get("sort") || "";
 	const desc = query.get("desc") === "1";
 	const bot = query.get("bot") || "";
-	for (const kind of ["card", "task", "item", "diff"]) {
+	for (const kind of ["task", "item", "diff"]) {
 		const id = query.get(kind);
-		if (id) return { view, layout, stale, q, sort, desc, bot, open: { kind, id } };
+		if (id) return { view, layout, q, sort, desc, bot, open: { kind, id } };
 	}
-	return { view, layout, stale, q, sort, desc, bot, open: null };
+	return { view, layout, q, sort, desc, bot, open: null };
 }
 
 /** Builds the canonical dashboard URL for the given UI state and open detail; self-contained for `.toString()`. */
 export function buildUrlState(
 	href: string,
-	ui: Pick<ClientUrlState, "view" | "layout" | "stale" | "q" | "sort" | "desc" | "bot">,
+	ui: Pick<ClientUrlState, "view" | "layout" | "q" | "sort" | "desc" | "bot">,
 	target: { kind: string; id: string } | null,
 ): URL {
 	const url = new URL(href);
-	for (const name of ["view", "layout", "stale", "q", "sort", "desc", "bot", "card", "task", "item", "diff"]) {
+	for (const name of ["view", "layout", "q", "sort", "desc", "bot", "task", "item", "diff"]) {
 		url.searchParams.delete(name);
 	}
 	if (ui.view !== "inbox") url.searchParams.set("view", ui.view);
 	if (ui.view === "turns" && ui.layout === "list") url.searchParams.set("layout", "list");
-	if (ui.stale && (ui.view === "inbox" || ui.view === "list")) url.searchParams.set("stale", "1");
 	if (ui.q) url.searchParams.set("q", ui.q);
 	if (ui.sort) {
 		url.searchParams.set("sort", ui.sort);
@@ -93,14 +90,12 @@ function applyUrlStateToUi(ui, searchEl, state) {
 	const moved =
 		state.view !== ui.view ||
 		state.layout !== ui.layout ||
-		state.stale !== ui.stale ||
 		state.q !== ui.q ||
 		state.sort !== ui.sort ||
 		state.desc !== ui.desc ||
 		state.bot !== ui.bot;
 	ui.view = state.view;
 	ui.layout = state.layout;
-	ui.stale = state.stale;
 	ui.q = state.q;
 	ui.sort = state.sort;
 	ui.desc = state.desc;

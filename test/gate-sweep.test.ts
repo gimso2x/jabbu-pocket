@@ -469,13 +469,13 @@ describe("GateSweep host_pressure", () => {
 	};
 
 	test("after a restart, an alerted gate this process never evaluates resolves silently; one still open stays alerted", async () => {
-		// The previous process alerted both; this home has no herdr-health stamp, so herdr_unreachable is never judged.
-		store.recordAlertIncident("gate:herdr_unreachable", "open", now - 60_000);
+		// The previous process alerted both; this home has no cost_cap config, so cost_cap is never judged.
+		store.recordAlertIncident("gate:cost_cap", "open", now - 60_000);
 		store.recordAlertIncident("gate:host_pressure", "open", now - 60_000);
 		await sweep.sweep();
-		expect(gateIncident(store, "herdr_unreachable")).toMatchObject({ status: "resolved" });
+		expect(gateIncident(store, "cost_cap")).toMatchObject({ status: "resolved" });
 		expect(hostPressureRow()).toMatchObject({ status: "alerted" });
-		expect(notices.some((notice) => notice.includes("herdr_unreachable"))).toBe(false);
+		expect(notices.some((notice) => notice.includes("cost_cap"))).toBe(false);
 	});
 
 	test("a gate that stops being evaluated has its incident resolved silently, with no recovery DM", async () => {

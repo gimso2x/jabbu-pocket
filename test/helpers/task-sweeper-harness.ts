@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { taskOriginKey } from "../../src/core/origin-prefixes";
 import { DiscordChannel } from "../../src/discord/channel";
 import type { WorkerAgentStatusResult } from "../../src/dispatch/worker-status";
 import type { LastAnswer } from "../../src/omp/session-tail";
@@ -9,7 +10,7 @@ import { acceptanceItems } from "../../src/tasks/docs";
 import type { TaskEvaluation } from "../../src/tasks/evaluate";
 import type { TaskLandOutcome } from "../../src/tasks/land";
 import { TaskLedger, type TaskRow } from "../../src/tasks/ledger";
-import { buildAgentWaitingCard } from "../../src/tasks/notify";
+import type { TaskMailboxPort } from "../../src/tasks/runtime";
 import { type TaskCheckResult, type TaskSweepDeps, TaskSweeper } from "../../src/tasks/sweeper";
 import { localIso } from "../../src/time";
 import { OWNER } from "./bot-home";
@@ -18,8 +19,6 @@ import { type FakeDiscordCall, FakeDiscordTransport } from "./discord-fake-trans
 import { useTempDirs } from "./tracked-temp-dir";
 
 export const tempDir = useTempDirs();
-export const formatAgentWaitingNotice = (...args: Parameters<typeof buildAgentWaitingCard>): string =>
-	buildAgentWaitingCard(...args).text;
 
 /** The server channel the tasks' threads live in, and the thread (starter message) ids of three tasks. */
 export const CH = "300000000000000001";
@@ -126,10 +125,10 @@ export interface Rig {
 	reminders: string[];
 	remindOk: { value: boolean };
 	evaluations: { count: number };
-	/** What the fake herdr answers for the task's agent (idle unless a test says otherwise). */
+	/** What the fake runtime answers for the task's worker (idle unless a test says otherwise). */
 	agent: { value: WorkerAgentStatusResult };
 	statusCalls: { count: number };
-	/** What the fake `herdr agent read` answers, and how often the sweeper asked. */
+	/** What the fake worker output read answers, and how often the sweeper asked. */
 	screen: { value: { ok: boolean; output?: string; error?: string } };
 	readCalls: { count: number };
 	/** What the fake session reader answers (an `Error` is thrown), and the paths it was asked for. */
@@ -143,8 +142,6 @@ export function rig(
 	over: Partial<
 		Pick<
 			TaskSweepDeps,
-			| "boardLink"
-			| "diffLink"
 			| "log"
 			| "frozen"
 			| "remind"
@@ -280,8 +277,9 @@ export const PASSED = [{ id: "AC-2", signal: 'command ["bun","test"]', ok: true,
 export const failedCheck = { id: "AC-2", signal: 'command ["bun","test"]', ok: false, detail: "exit 1" };
 export const HANDOFF: TaskLandOutcome = { state: "handoff", reason: "재판정 문제" };
 
-/** `resumeTask` deps on the rig's ledger and thread; herdr lists the task's agent idle, and `herdr` gets every argv. */
-export function resumeDeps(r: Rig, herdr: string[][] = []): TaskDispatchDeps {
+/** `resumeTask` deps on the rig's ledger and thread; the task's headless worker is alive on `port`, which gets every prompt. */
+export function resumeDeps(r: Rig, port: TaskMailboxPort): TaskDispatchDeps {
+	port.ensureOrigin(taskOriginKey(r.row.agent), `/sessions/${r.row.agent}`);
 	return {
 		ledger: r.ledger,
 		secretsDir: "/home/secrets",
@@ -292,11 +290,7 @@ export function resumeDeps(r: Rig, herdr: string[][] = []): TaskDispatchDeps {
 		channels: registryOf(new DiscordChannel(r.transport, { ownerUserId: OWNER })),
 		now: () => r.clock.ms,
 		workspaceDir: "/ws",
-		run: async (cmd) => {
-			herdr.push(cmd);
-			const agents = [{ name: r.row.agent, agent_status: "idle" }];
-			return { code: 0, stdout: cmd.includes("list") ? JSON.stringify({ result: { agents } }) : "{}", timedOut: false };
-		},
+		headless: port,
 		log: noop,
 	};
 }

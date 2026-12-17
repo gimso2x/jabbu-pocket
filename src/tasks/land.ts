@@ -80,7 +80,7 @@ export interface TaskLandDeps {
 	/** Read before the PR landing pushes, opens a PR or reworks: why an owner pause forbids it; a freeze alone does not (the PR is still read). Absent = no pause source (tests). */
 	pausedReason?(): string | undefined;
 	ledger: Pick<TaskLedger, "transition" | "setBaseSha">;
-	/** After `done`: reaction sync and the herdr workspace; never throws, returns lines for the card. */
+	/** After `done`: reaction sync and closing the worker; never throws, returns lines for the card. */
 	afterDone(row: TaskRow): Promise<string[]>;
 }
 

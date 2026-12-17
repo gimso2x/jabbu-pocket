@@ -20,10 +20,15 @@ export function answerLabel(field: FormField, answer: FormAnswer): string {
 	return labels.join(", ") || "(없음)";
 }
 
+/** True when the whole reply is the cancel word (`취소`/`cancel`). */
+export function isCancelWord(raw: string): boolean {
+	return CANCEL.test(raw.trim());
+}
+
 /** A reply of `취소`/`cancel` cancels the form unless a choice field literally has that option. */
 export function isCancelReply(field: FormField, raw: string): boolean {
+	if (!isCancelWord(raw)) return false;
 	const text = raw.trim();
-	if (!CANCEL.test(text)) return false;
 	if (field.kind !== "choice") return true;
 	const live = field.options.filter((option) => !option.disabled);
 	const labels = live.map((option) => option.label);

@@ -19,7 +19,6 @@ export const LIVE_FIELDS = [
 	"workerAgy",
 	// Account pool order/dir for `agent: "agy"`; read on each child spawn or turn-start check.
 	"agyAccounts",
-	"herdrBoard",
 	"taskAutoLand",
 	"restartNotice",
 	// The release notice reads it on every sweep before it asks the remote (`DaemonReleaseNotice`).
@@ -75,8 +74,6 @@ export const RESTART_FIELDS = [
 	"hostSessionCeiling",
 	// The daemon reads it only to decide whether the `offsite_age` gate exists; the CLI re-reads it on every run.
 	"offsite",
-	// The dispatch tool schema and the [TASK] sweeper are decided when the daemon starts.
-	"herdr",
 	// Read only when the `jabbu-pocket dashboard` service starts.
 	"dashboard",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;

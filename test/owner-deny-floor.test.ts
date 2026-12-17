@@ -14,7 +14,7 @@ import { compileCommandGlob, matchCommandGlobInText } from "../src/safety/comman
 import { HANDOFF_SCAN_BYTES, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { openTaskLedger, TaskLedger } from "../src/tasks/ledger";
 import { deferGateWork } from "../src/tasks/queue-sweep";
-import { AGY_DENIED_COMMANDS, agySecretsDirs, agySettings, agyWorkerArgs } from "../src/tasks/worker-tier";
+import { AGY_DENIED_COMMANDS, agySecretsDirs, agySettings } from "../src/tasks/worker-tier";
 import { makeHome, OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
@@ -290,7 +290,6 @@ describe("owner-deny-floor", () => {
 					workerKind: undefined,
 					task: "kubectl delete pod/web",
 					force: false,
-					herdrOn: true,
 					hosts: undefined,
 					dispatchPool: undefined,
 					laneLand: undefined,
@@ -300,7 +299,6 @@ describe("owner-deny-floor", () => {
 					run: undefined,
 					homeDir: tempDir("jabbu-owner-deny-spec-home-"),
 					originKey: "discord/ch/1",
-					herdrOffMessage: "herdr off",
 					taskDeps: {
 						ledger,
 						originKey: "discord/ch/1",
@@ -379,7 +377,7 @@ describe("owner-deny-floor", () => {
 		});
 	});
 
-	describe("agySettings and agyWorkerArgs propagation", () => {
+	describe("agySettings propagation", () => {
 		test("merges deduplicated command(...) rules alongside AGY_DENIED_COMMANDS", () => {
 			const settingsJson = agySettings(["/w/tree"], agySecretsDirs("/w/secrets"), [
 				"  terraform destroy*  ",
@@ -394,12 +392,6 @@ describe("owner-deny-floor", () => {
 			expect(parsed.permissions.deny.slice(0, AGY_DENIED_COMMANDS.length)).toEqual(
 				AGY_DENIED_COMMANDS.map((c) => `command(${c})`),
 			);
-
-			const args = agyWorkerArgs("gemini-3-pro", ["/w/tree"], ["/w/secrets"], ["kubectl delete *"]);
-			const idx = args.indexOf("--settings");
-			expect(idx).toBeGreaterThan(-1);
-			const workerSettings = JSON.parse(args[idx + 1] ?? "{}") as { permissions: { deny: string[] } };
-			expect(workerSettings.permissions.deny).toContain("command(kubectl delete *)");
 		});
 	});
 });

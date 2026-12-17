@@ -2,7 +2,6 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BoardSource } from "../src/dashboard/board";
 import { SCRIPT } from "../src/dashboard/html";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
@@ -758,26 +757,23 @@ describe("dashboard request log", () => {
 			conversation: () => ({ ok: false, error: "unknown_origin" }),
 			monitorDetail: () => ({ ok: false, error: "unknown_monitor" }),
 			live: async () => null,
-			board: { source: new BoardSource({ origin: "http://127.0.0.1:9" }), tasks: () => [] },
 		});
 		for (const path of [
-			"/?view=turns&origin=discord/dm/200000000000000003&card=c1",
+			"/?view=turns&origin=discord/dm/200000000000000003",
 			"/x/",
 			"/api/turn/1/trace",
 			"/api/thread/conversation?origin=discord/dm/200000000000000003",
 			"/api/monitor/detail?id=m1",
-			"/api/pane/plan?card=c1",
 			"/healthz",
 			"/api/snapshot",
-			"/api/board",
 			"/api/thread/live?origin=discord/dm/200000000000000003",
 		]) {
 			await (await fetch(`${base}${path}`)).arrayBuffer();
 		}
-		for (const path of ["/api/board/events", "/api/thread/live/events?origin=discord/dm/200000000000000003"]) {
+		for (const path of ["/api/thread/live/events?origin=discord/dm/200000000000000003"]) {
 			await fetch(`${base}${path}`, { method: "HEAD" });
 		}
-		expect(heard).toEqual(["page:turns", "page", "trace", "conversation", "monitor_detail", "board_pane", "snapshot"]);
+		expect(heard).toEqual(["page:turns", "page", "trace", "conversation", "monitor_detail", "snapshot"]);
 	});
 
 	test("a request log that throws leaves the answer as it was", async () => {

@@ -49,6 +49,8 @@ export function ownerFailureSummary(reason: string): string {
 			return "일시적인 네트워크 또는 서버 오류가 이어졌습니다";
 		case "omp_silent_exit":
 			return "omp가 오류 출력 없이 스스로 끝났습니다";
+		case "stuck_loop":
+			return "같은 도구 호출이 반복돼 턴을 멈췄습니다";
 		default: {
 			const clipped = clipOwnerWords(reason, 90);
 			return clipped === "" ? "실행 오류가 반복됐습니다" : clipped;

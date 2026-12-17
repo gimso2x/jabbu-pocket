@@ -187,7 +187,7 @@ describe("config-dispatch-hosts ssh-omp validation", () => {
 		return home.dir;
 	}
 
-	test("accepts ssh-omp dispatchHosts with pool/repos/memory limits and no herdr", () => {
+	test("accepts ssh-omp dispatchHosts with pool/repos/memory limits", () => {
 		const dir = writeRawConfig({
 			dispatchHosts: {
 				node2: {
@@ -203,7 +203,6 @@ describe("config-dispatch-hosts ssh-omp validation", () => {
 			},
 		});
 		const loaded = loadConfig(dir);
-		expect(loaded.herdr).toBeUndefined();
 		expect(loaded.dispatchHosts?.node2).toMatchObject({
 			ssh: "node2",
 			runtime: "ssh-omp",
@@ -213,7 +212,7 @@ describe("config-dispatch-hosts ssh-omp validation", () => {
 		});
 	});
 
-	test("rejects invalid ssh-omp host fields and still requires herdr for legacy hosts", () => {
+	test("rejects invalid ssh-omp host fields and refuses the removed herdr keys", () => {
 		const badCases: Array<[Record<string, unknown>, string]> = [
 			[{ dispatchHosts: { node2: { ssh: "node2", runtime: "podman" } } }, "dispatchHosts.node2.runtime"],
 			[
@@ -232,8 +231,9 @@ describe("config-dispatch-hosts ssh-omp validation", () => {
 				{ dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", repos: { "/a/../b": "/a" } } } },
 				"dispatchHosts.node2.repos./a/../b",
 			],
-			[{ dispatchHosts: { wsl: { ssh: "wsl" } } }, "herdr"],
-			[{ dispatchHosts: {} }, "herdr"],
+			[{ herdr: {} }, "herdr"],
+			[{ dispatchHosts: { node2: { ssh: "node2", herdrBin: "/x/herdr" } } }, "dispatchHosts.node2.herdrBin"],
+			[{ dispatchHosts: { node2: { ssh: "node2", runtime: "herdr" } } }, "dispatchHosts.node2.runtime"],
 		];
 		for (const [patch, field] of badCases) {
 			const dir = writeRawConfig(patch);
@@ -432,7 +432,7 @@ describe("sshOmpRuntime", () => {
 		expect(await rt.start({ ...row, worktree: "~/work" }, "지시문 본문")).toEqual({ ok: true, paneId: "" });
 		const startScript = unquoteRemote(calls[0]?.cmd[9] ?? "");
 		// One combined flag: the owner's text and the floors in a single value (safe under either omp
-		// duplicate-flag semantic), so the ssh-omp worker keeps the floors a herdr start always applies.
+		// duplicate-flag semantic), so the ssh-omp worker keeps the safety floors.
 		expect(startScript.match(/--append-system-prompt/g)).toHaveLength(1);
 		expect(startScript).toContain("OWNER RULES");
 		expect(startScript).toContain("# jabbu 워커 안내");
@@ -457,7 +457,7 @@ describe("sshOmpRuntime", () => {
 		expect(bad.detail).toContain("(warning only)");
 	});
 
-	test("integrates with TaskLedger and buildDispatchTool without herdr", async () => {
+	test("integrates with TaskLedger and buildDispatchTool", async () => {
 		const db = new Database(":memory:", { strict: true });
 		const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => NOW } });
 		const transport = new FakeDiscordTransport();
@@ -483,7 +483,6 @@ describe("sshOmpRuntime", () => {
 				workDir: "/home/worker/work",
 				memoryMax: "6G",
 			},
-			wsl: { ssh: "wsl" },
 		};
 		const tool = buildDispatchTool({
 			originKey: "discord/ch/100",
@@ -524,9 +523,7 @@ describe("sshOmpRuntime", () => {
 		expect(ledger.require("T-20261203-01").runtime).toBe("ssh-omp");
 		const reloaded = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => NOW } });
 		expect(reloaded.require("T-20261203-01").runtime).toBe("ssh-omp");
-		expect(
-			runtimeFor(reloaded.require("T-20261203-01"), { herdr: () => ({}), sshOmp: () => ({ sshTarget: "node2" }) }),
-		).toBeDefined();
+		expect(runtimeFor(reloaded.require("T-20261203-01"), { sshOmp: () => ({ sshTarget: "node2" }) })).toBeDefined();
 
 		const adhocStart = await tool.execute(
 			{ host: "node2", name: "a1", task: "조사" },
@@ -536,9 +533,6 @@ describe("sshOmpRuntime", () => {
 		const adhocRead = await tool.execute({ host: "node2", name: "a1" }, { signal: new AbortController().signal });
 		expect(adhocRead).toContain("▸ node2/a1 최근 출력:\n원격 답");
 
-		await expect(
-			tool.execute({ host: "wsl", name: "w1", task: "go" }, { signal: new AbortController().signal }),
-		).rejects.toThrow("herdr가 꺼져 있어");
 		await expect(
 			tool.execute({ host: "nope", name: "n1", task: "go" }, { signal: new AbortController().signal }),
 		).rejects.toThrow("알 수 없는 호스트: nope");

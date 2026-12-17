@@ -16,15 +16,13 @@ export function detailBarMeta(
 	found: { install?: string; originKey: string; threadRef: string | null; latest: { state: string } } | undefined,
 	headHtml: string,
 	discordHrefOf: (guild: string | null | undefined, originKey: string, threadRef: string | null) => string,
-	/** A card open's flow Discord link (`html.ts` already resolved its chain); "" otherwise. */
-	chainDiscordHref = "",
 ): { barTitle: string; discordHref: string } {
 	const flowItem = open?.kind === "task" || (open?.kind === "item" && view === "flow");
 	const chain =
 		flowItem && s.flows?.ok ? s.flows.items.find((c) => c.tasks.some((step) => step.taskId === open.id)) : undefined;
 	const discordHref = found
 		? discordHrefOf(s.discordGuild, found.originKey, found.threadRef)
-		: (chain?.discordHref ?? chainDiscordHref);
+		: (chain?.discordHref ?? "");
 	const raw = /<h2 class="detail-title"[^>]*>([\s\S]*?)<\/h2>/.exec(headHtml)?.[1] ?? "";
 	const bot = found ? esc(found.install ?? s.botName ?? "") : "";
 	const barTitle = found
@@ -34,8 +32,8 @@ export function detailBarMeta(
 }
 
 /** Compact topbar status summary `<details>` wrapping the full `.status-chips` badge tray. */
-export function renderStatusPop(d: DashboardSnapshot["daemon"], boardDown: boolean, chipsHtml: string): string {
-	const statusBad = !d.ok || !d.running || boardDown;
+export function renderStatusPop(d: DashboardSnapshot["daemon"], chipsHtml: string): string {
+	const statusBad = !d.ok || !d.running;
 	const statusWarn =
 		!statusBad &&
 		d.ok &&
@@ -44,15 +42,13 @@ export function renderStatusPop(d: DashboardSnapshot["daemon"], boardDown: boole
 		? "데몬 상태 모름"
 		: !d.running
 			? "데몬 꺼짐"
-			: boardDown
-				? "보드 끊김"
-				: d.openGates.length > 0
-					? `게이트 ${d.openGates.length}열림`
-					: d.frozen
-						? "동결"
-						: d.drain || d.heartbeat?.draining
-							? "drain"
-							: `정상${d.hostSessions ? ` · ${d.hostSessions.count ?? "?"}/${d.hostSessions.ceiling || "∞"}` : ""}`;
+			: d.openGates.length > 0
+				? `게이트 ${d.openGates.length}열림`
+				: d.frozen
+					? "동결"
+					: d.drain || d.heartbeat?.draining
+						? "drain"
+						: `정상${d.hostSessions ? ` · ${d.hostSessions.count ?? "?"}/${d.hostSessions.ceiling || "∞"}` : ""}`;
 	const statusDot = statusBad ? "is-danger" : statusWarn ? "is-warning" : "is-success";
 	return `<details class="status-pop"><summary class="status-summary${
 		statusBad ? " is-danger" : statusWarn ? " is-warn" : ""

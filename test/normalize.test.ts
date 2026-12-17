@@ -421,7 +421,7 @@ describe("guardedPrompt slash commands", () => {
 	const BLOCKS = ["[참고 맥락]\n이전 대화 요약"];
 
 	test("a lifted skill or plain omp command stays the raw text, first in the prompt", () => {
-		for (const text of ["/skill:herdr 작업 실행", "/jevify 점검", "  /skill:herdr 앞 공백"]) {
+		for (const text of ["/skill:plan 작업 실행", "/jevify 점검", "  /skill:plan 앞 공백"]) {
 			expect(guardedPrompt(BLOCKS, text, true, MARKER)).toBe(text);
 		}
 	});
@@ -436,7 +436,7 @@ describe("guardedPrompt slash commands", () => {
 	});
 
 	test.each([
-		["a steer (no lift) with a slash", "/skill:herdr 작업 실행", false],
+		["a steer (no lift) with a slash", "/skill:plan 작업 실행", false],
 		["a lifted plain text", "그냥 질문", true],
 	])("%s keeps its context blocks and marker", (_name, text, lift) => {
 		const prompt = guardedPrompt(BLOCKS, text, lift, MARKER);

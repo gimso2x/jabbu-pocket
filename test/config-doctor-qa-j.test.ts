@@ -4,12 +4,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
-import { renderUnit, unitsCommand } from "../src/cli/units";
+import { unitsCommand } from "../src/cli/units";
 import { loadConfig } from "../src/config";
 import { checkBackupBundle } from "../src/daemon/doctor";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { runBackup, STAMP_FILE } from "../src/ops/backup";
 import { collectGates } from "../src/ops/gates";
+import { renderUnit } from "../src/ops/units-render";
 import { seedDb } from "./helpers/backup-fixtures";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
@@ -75,18 +76,17 @@ describe("secret and journal reads refuse a FIFO (qa-j #2 #10)", () => {
 
 describe("gate stamps (qa-j #17 #18)", () => {
 	test(
-		"#17 a FIFO in the place of a heartbeat, herdr-health, unfrozen-at or FROZEN never blocks",
+		"#17 a FIFO in the place of a heartbeat, unfrozen-at or FROZEN never blocks",
 		async () => {
-			for (const name of ["sweep-heartbeat", "herdr-health", "unfrozen-at", "FROZEN"]) mkfifo(join(dir, name));
+			for (const name of ["sweep-heartbeat", "unfrozen-at", "FROZEN"]) mkfifo(join(dir, name));
 			const result = await runBounded(
 				`const { readSweepHeartbeat } = await import(${mod("ops/heartbeat.ts")});
-			 const { readHerdrHealth } = await import(${mod("ops/herdr-health.ts")});
 			 const { readUnfrozenAt, readFreeze } = await import(${mod("ops/freeze.ts")});
 			 const home = ${JSON.stringify(dir)};
-			 console.log(JSON.stringify([readSweepHeartbeat(home) ?? null, readHerdrHealth(home) ?? null, readUnfrozenAt(home) ?? null, readFreeze(home)?.reason]));`,
+			 console.log(JSON.stringify([readSweepHeartbeat(home) ?? null, readUnfrozenAt(home) ?? null, readFreeze(home)?.reason]));`,
 			);
 			expect(result.timedOut).toBe(false);
-			expect(JSON.parse(result.stdout.trim())).toEqual([null, null, null, "FROZEN unreadable"]);
+			expect(JSON.parse(result.stdout.trim())).toEqual([null, null, "FROZEN unreadable"]);
 		},
 		CHILD_TEST_MS,
 	);
@@ -113,23 +113,23 @@ describe("doctor (qa-j #11 #12 #13 #107)", () => {
 	function writeHosts(entry: Record<string, unknown>): void {
 		const path = join(home.dir, "config.json");
 		const config = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(path, JSON.stringify({ ...config, herdr: {}, dispatchHosts: { h: { ssh: "h", ...entry } } }), {
+		writeFileSync(path, JSON.stringify({ ...config, dispatchHosts: { h: { ssh: "h", ...entry } } }), {
 			mode: 0o600,
 		});
 	}
 
-	test("#11 #107 an empty or control-character herdrBin / workDir fails config validation", () => {
-		for (const entry of [{ herdrBin: "" }, { workDir: "" }, { herdrBin: "he\u0000rdr" }, { workDir: "/a\u0000b" }]) {
+	test("#11 #107 an empty or control-character workDir fails config validation", () => {
+		for (const entry of [{ workDir: "" }, { workDir: "/a\u0000b" }]) {
 			writeHosts(entry);
 			const field = Object.keys(entry)[0];
 			expect(() => loadConfig(home.dir), JSON.stringify(entry)).toThrow(`dispatchHosts.h.${field}`);
 		}
-		writeHosts({ herdrBin: "/opt/herdr", workDir: "~/w" });
-		expect(loadConfig(home.dir).dispatchHosts?.h?.herdrBin).toBe("/opt/herdr");
+		writeHosts({ workDir: "~/w" });
+		expect(loadConfig(home.dir).dispatchHosts?.h?.workDir).toBe("~/w");
 	});
 
-	test("#12 doctor's ssh and herdr children get no Slack, bot or git variables", async () => {
-		writeHosts({});
+	test("#12 doctor's ssh children get no Slack, bot or git variables", async () => {
+		writeHosts({ runtime: "ssh-omp" });
 		const seen: Array<Record<string, string> | undefined> = [];
 		const run: ProcessRunner = async (_cmd, opts) => {
 			seen.push(opts.env);
@@ -146,7 +146,7 @@ describe("doctor (qa-j #11 #12 #13 #107)", () => {
 				else process.env[key] = value;
 			}
 		}
-		expect(seen.length).toBeGreaterThanOrEqual(3);
+		expect(seen).toHaveLength(2);
 		for (const env of seen) {
 			expect(env).toBeDefined();
 			expect(Object.keys(env ?? {}).filter((key) => /^(SLACK_|JABBU_|GIT_)/.test(key))).toEqual([]);

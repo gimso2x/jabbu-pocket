@@ -57,8 +57,6 @@ export interface TaskInfo extends TaskTurnFields, TaskRuntimeField {
 	acceptance?: Array<{ id: string; text: string; checked: boolean }>;
 	steps?: Array<{ id: string; text: string; done: boolean }>;
 	worker?: WorkerState;
-	link?: string;
-	overlap?: string;
 	error?: string;
 	typical?: TypicalDuration;
 	elapsedMs?: number;

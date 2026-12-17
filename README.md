@@ -10,7 +10,6 @@
 [![License](https://img.shields.io/badge/license-MIT-white?style=flat-square&labelColor=black)](LICENSE)
 [![Bun](https://img.shields.io/badge/bun-1.4.4%2B-f9f1e1?style=flat-square&labelColor=black&logo=bun)](https://bun.sh)
 [![Agent](https://img.shields.io/badge/agent-omp%20%7C%20agy-58a6ff?style=flat-square&labelColor=black)](docs/usage.md#대화-에이전트-고르기)
-[![Workers](https://img.shields.io/badge/workers-herdr%20%28선택%29-bc8cff?style=flat-square&labelColor=black)](https://github.com/herdrdev/herdr)
 [![Discord](https://img.shields.io/badge/Discord-Gateway-5865F2?style=flat-square&labelColor=black&logo=discord)](https://discord.com/developers/docs/events/gateway)
 
 [빠른 시작](#빠른-시작) · [핵심 기능](#핵심-기능) · [작동 방식](#작동-방식) · [통제권](#통제권은-사용자에게-있습니다) · [명령](#명령-한눈에) · [사용 설명서](docs/guide.md) · [설계 코어](docs/architecture.md)
@@ -63,6 +62,8 @@ omp models                                 # 모델이 하나 이상 보여야 �
 curl -fsSL https://raw.githubusercontent.com/gimso2x/jabbu-pocket/main/install.sh | bash
 ```
 
+끝에 **메모리 임베딩**(선택)을 설치할지 묻습니다(기본 아니요). `y`면 harrier-oss-v1-0.6b 모델을 받아 docker로 이 호스트에 임베딩 서버를 띄우고 omp의 기억(mnemopi)에 연결합니다(설치 때는 봇 설정이 아직 없어 사람의 `~/.omp/agent`에 쓰고, 봇 전용 `ompProfile`은 `init` 뒤 `jb omp embedding setup`을 다시 돌립니다). 묻지 않게 하려면 `curl … | JABBU_MEMORY_EMBEDDING=local bash`(설치)·`off`(건너뜀)·`http(s)://…/v1`(이미 있는 서버, 키는 `JABBU_MEMORY_EMBEDDING_KEY_FILE`)로 정하고, 나중에는 `jb omp embedding setup`으로 합니다([메모리 임베딩](docs/install.md#8-메모리-임베딩선택)).
+
 **3. Discord 봇 만들기:** [Discord 봇 만들기](docs/discord.md)대로 봇을 만들고 **Message Content Intent**만 켠 뒤 서버에 초대합니다. 봇 토큰·Application ID·내 사용자 ID를 준비합니다.
 
 **4. 홈과 토큰**
@@ -104,7 +105,7 @@ jb update --no-restart     # 재시작 없이 코드·의존성만
 - **[승인 게이트](docs/usage.md#승인)·[질문 카드](docs/usage.md#질문-카드)**: 되돌리기 어려운 일(삭제·강제 push·키 변경·공개 게시) 앞에서만 버튼 카드, 시간 초과·중복 클릭은 거부·만료.
 - **[작업 위임](docs/delegation.md#작업-위임)·[작업 레인](docs/delegation.md#작업-레인)**: 긴 일을 `[TASK]`(워크트리·브랜치·스펙 문서를 갖춘 위임 작업)나 `작업: <제목> @<경로>` 레인(동시 4개)으로 떼어 맡기고, 수락기준과 커밋·테스트 증거로 완료를 판정합니다.
 - **[피어 봇](docs/usage.md#피어-봇)**: 다른 공급자 모델의 두 번째 봇과 같은 스레드에서 교차 검토.
-- **[모니터](docs/monitors.md#모니터)·[자가진단](docs/monitors.md#건강-게이트와-자가-보고)**: cron·지정 시각·스크립트 조건으로 에이전트를 깨우고, 21개 건강 게이트(설정에 따라 일부만 켜짐)를 5분마다 판정해 문제·회복을 알립니다.
+- **[모니터](docs/monitors.md#모니터)·[자가진단](docs/monitors.md#건강-게이트와-자가-보고)**: cron·지정 시각·스크립트 조건으로 에이전트를 깨우고, 20개 건강 게이트(설정에 따라 일부만 켜짐)를 5분마다 판정해 문제·회복을 알립니다.
 - **[잃지 않는 장부](docs/operations.md#재시작과-drain)**: 모든 수신·전달을 SQLite에 기록해 꺼진 동안의 메시지를 다시 읽고 재시작 때 진행 중인 턴을 기다립니다. **[백업](docs/operations.md#백업)**은 매일 DB 스냅샷과 세션·설정 번들, `jb restore`로 복구.
 - **[현황판](docs/dashboard.md#현황판)**: 루프백에서만 열리는 읽기 전용 웹 화면. **[보안](docs/operations.md#보안-메모)**: 오너 외 입력 무시, 비밀 마스킹, 비밀 경로 업로드 차단, 킬스위치 `jb freeze`.
 - **선택**(설정 키를 넣어야 켜짐, [설정 파일](docs/install.md#5-설정-파일-jabbuconfigjson)): [자동 머지](docs/delegation.md#task-자동-머지) `taskAutoLand`, agy 대화 `agent`([차이](docs/usage.md#대화-에이전트-고르기)), `costCap`, `quotaGate`, 원격 실행 `dispatchHosts`·`dispatchPool`, `!council <질문>`(`council`), `morningBrief`, `wikiNotes`, `workerAgy`.
@@ -121,7 +122,7 @@ jb update --no-restart     # 재시작 없이 코드·의존성만
 
 ## 통제권은 사용자에게 있습니다
 
-오너의 Discord 사용자 ID로 온 메시지만 처리하고, 설치만으로는 아무것도 켜지지 않습니다(서비스 등록, 자동 머지·모니터·현황판·오프사이트 백업은 각각 설정). 토큰·비밀 값은 로그·답변·카드·현황판에서 가리고 하위 프로세스 환경에서 걷어 내며, 밖으로 나가는 것은 오너가 고른 모델 공급자 호출과 켠 경우의 Discord·위키뿐이고 텔레메트리는 없습니다.
+오너의 Discord 사용자 ID로 온 메시지만 처리하고, 설치만으로는 아무것도 켜지지 않습니다(서비스 등록, 자동 머지·모니터·현황판·오프사이트 백업은 각각 설정). 토큰·비밀 값은 로그·답변·카드·현황판에서 가리고 하위 프로세스 환경에서 걷어 내며, 밖으로 나가는 것은 오너가 고른 모델 공급자 호출과 켠 경우의 Discord·위키·메모리 임베딩 서버뿐이고 텔레메트리는 없습니다.
 
 ## 명령 한눈에
 

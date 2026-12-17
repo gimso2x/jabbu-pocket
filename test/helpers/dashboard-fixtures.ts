@@ -1,4 +1,3 @@
-import type { BoardCard, BoardView } from "../../src/dashboard/board";
 import { SCRIPT } from "../../src/dashboard/html";
 import type { renderDashboardMain } from "../../src/dashboard/main-view";
 import type { DashboardSnapshot, TaskInfo } from "../../src/dashboard/snapshot";
@@ -16,29 +15,6 @@ export function shipped<T>(names: string, doc: object = { getElementById: () => 
 export const clientRender = (): typeof renderDashboardMain =>
 	shipped<{ renderDashboardMain: typeof renderDashboardMain }>("renderDashboardMain").renderDashboardMain;
 
-/** A BoardCard factory: key = paneId, a local "oci" pane, `since` and `workspaceId` the file's own. */
-export function cardMaker(since: number, workspaceId = "w1") {
-	return (key: string, status: string, column: BoardCard["column"], extra: Partial<BoardCard> = {}): BoardCard => ({
-		key,
-		local: true,
-		machineId: "local",
-		machineName: "oci",
-		paneId: key,
-		workspaceId,
-		workspaceLabel: "main",
-		tabLabel: "tab",
-		paneLabel: `pane ${key}`,
-		name: `agent-${key}`,
-		agent: "omp",
-		status,
-		column,
-		unknown: false,
-		since,
-		cwd: "/srv/work",
-		...extra,
-	});
-}
-
 /** A TaskInfo factory: `defaults` (risk, updatedAt, acTotal, …) replace the shared ones, `extra` replaces per call. */
 export function taskMaker(defaults: Partial<TaskInfo> = {}) {
 	return (taskId: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
@@ -48,7 +24,7 @@ export function taskMaker(defaults: Partial<TaskInfo> = {}) {
 		status: "working",
 		host: "local",
 		agent: taskId.toLowerCase(),
-		runtime: "herdr",
+		runtime: "headless",
 		branch: `task/${taskId}`,
 		open: true,
 		updatedAt: "2026-11-04T09:30:00+09:00",
@@ -61,7 +37,7 @@ export function taskMaker(defaults: Partial<TaskInfo> = {}) {
 /** The `{ ok: false }` section value of a snapshot that does not exercise the section. */
 export const OFF = { ok: false as const, error: "not in this test" };
 
-/** A snapshot whose daemon and every section but tasks/herdr are off; `over` replaces sections. */
+/** A snapshot whose daemon and every section but tasks are off; `over` replaces sections. */
 export function offSnapshot(
 	over: Partial<DashboardSnapshot> = {},
 	off: { ok: false; error: string } = OFF,
@@ -73,7 +49,6 @@ export function offSnapshot(
 		turns: off,
 		tasks: { ok: true, items: [] },
 		lanes: off,
-		herdr: { ok: true, hosts: [] },
 		approvals: off,
 		monitors: off,
 		alerts: off,
@@ -116,7 +91,6 @@ export function liveSnapshot(
 		turns: { ok: true, items: [], threads: [] },
 		tasks: { ok: true, items: [] },
 		lanes: { ok: true, items: [] },
-		herdr: { ok: true, hosts: [] },
 		approvals: {
 			ok: true,
 			stats: { days: 7, approved: 0, denied: 0, expired: 0, replied: 0, medianAnswerMs: null },
@@ -130,15 +104,6 @@ export function liveSnapshot(
 		jobs: { ok: true, items: [] },
 		...over,
 	};
-}
-
-/** A connected board view of `cards` at `now`; `machines` default to the one local "oci". */
-export function boardViewOf(
-	now: number,
-	cards: BoardCard[] = [],
-	machines: BoardView["machines"] = [{ id: "local", name: "oci", connected: true }],
-): BoardView {
-	return { ok: true, generatedAt: now, machines, cards };
 }
 
 type ThreadOver = Partial<Omit<ThreadInfo, "latest">> & { latest?: Partial<ThreadInfo["latest"]> };

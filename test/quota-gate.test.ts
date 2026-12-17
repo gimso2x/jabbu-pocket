@@ -56,6 +56,7 @@ import { ROOMY_STATFS } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { fakeMailbox } from "./helpers/local-task";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 /** A lift lock wait on a virtual clock (from now, so a fresh lock stays fresh): each pause advances it. */
@@ -587,6 +588,7 @@ describe("quota-gate", () => {
 				readPlan: async () => ({ ok: true, value: undefined }),
 				removeRecords: async () => undefined,
 			};
+			const mailbox = fakeMailbox();
 			const logs: string[] = [];
 			const logFields: Array<{ event: string; fields: Record<string, unknown> | undefined }> = [];
 			const record = (event: string, fields?: Record<string, unknown>): void => {
@@ -607,24 +609,9 @@ describe("quota-gate", () => {
 				hostOps: () => hostOps,
 				hostLoad: IDLE_HOST_LOAD,
 				diskHeadroom: () => ({ path: "/r", freeBytes: 100 * 1024 ** 3, totalBytes: 200 * 1024 ** 3 }),
-				run: async (cmd) => {
-					if (cmd[1] === "agent" && cmd[2] === "list") {
-						return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
-					}
-					if (cmd[1] === "workspace" && cmd[2] === "list") {
-						return { code: 0, stdout: JSON.stringify({ result: { workspaces: [] } }), timedOut: false };
-					}
-					if ((cmd[1] === "workspace" || cmd[1] === "tab") && cmd[2] === "create") {
-						return {
-							code: 0,
-							stdout: JSON.stringify({
-								result: { workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } },
-							}),
-							timedOut: false,
-						};
-					}
-					return { code: 0, stdout: "{}", timedOut: false };
-				},
+				// The refused starts never reach a worker; the allowed local ones start on the daemon's headless port.
+				run: async () => ({ code: 0, stdout: "", timedOut: false }),
+				headless: mailbox.port,
 				log: { info: record, warn: record },
 				quotaRefusal: (model) =>
 					providerOfModel(model) === "anthropic" ? "프로바이더 쿼터 보류(anthropic: 5시간 96% 사용)" : undefined,

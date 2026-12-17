@@ -118,8 +118,8 @@ export interface FloorsSurface {
 }
 
 /**
- * The floors of a herdr [TASK] worker (agy has no system-prompt flag; herdr refuses omp's multi-line one): put ahead of its first prompt. It keeps the hard floors and drops what only a conversation session has (the workspace cwd, `jabbu-pocket apply`, answer format, host tools), and adds the worker's own bounds.
- * agy has no session file herdr can name, so a question in prose would reach nobody: it goes to PROGRESS.md as a block instead.
+ * The floors of a [TASK] worker: an omp worker takes them as its system prompt, an agy worker (no system-prompt flag) gets them ahead of each new conversation. It keeps the hard floors and drops what only a conversation session has (the workspace cwd, `jabbu-pocket apply`, answer format, host tools), and adds the worker's own bounds.
+ * agy has no session file the sweeper can read, so a question in prose would reach nobody: it goes to PROGRESS.md as a block instead.
  */
 export function buildWorkerFloorsPrompt(
 	secretsDir: string,
@@ -154,15 +154,14 @@ export function buildWorkerFloorsPrompt(
 
 /** The floors of a headless child (reviewer, council, simple dispatch): no owner dialogs, no host tools. */
 export const headlessFloorsPrompt = (secretsDir: string, originKey?: string, language?: PromptLanguage): string =>
-	buildFloorsPrompt(secretsDir, originKey, false, false, false, {}, false, language);
+	buildFloorsPrompt(secretsDir, originKey, false, false, {}, false, language);
 
 /**
  * ActionGuard floors for the omp child, appended to its system prompt (`--append-system-prompt`). The owner's
  * rule-guards extension enforces what a tool call can be checked for; these floors cover the rest.
  * `secretsDir` is the real secrets directory of this bot home so the text names the path the model could actually read.
  * `originKey` limits the monitor tool line to owner-DM persona sessions and the answer-format section to chat
- * sessions (monitor and lane sessions have no such tools, and their answer shape is machine-parsed). `herdr` (config
- * `herdr` present) adds the herdr dispatch intake line to that section. `ownerDialogs`: the session's omp dialogs
+ * sessions (monitor and lane sessions have no such tools, and their answer shape is machine-parsed). `ownerDialogs`: the session's omp dialogs
  * are answered in chat (the daemon's omp driver with an answerer); only then, and only for a chat or lane origin,
  * does the text allow `ask` — everywhere else it forbids it, since an unanswerable `ask` aborts the whole turn.
  * `hostTools` false (an `omp -p` child registers no jabbu tools) swaps the tool lines for the no-host-tools text.
@@ -170,7 +169,6 @@ export const headlessFloorsPrompt = (secretsDir: string, originKey?: string, lan
 export function buildFloorsPrompt(
 	secretsDir: string,
 	originKey?: string,
-	herdr = false,
 	ownerDialogs = false,
 	peerTouched = false,
 	surface: FloorsSurface = {},
@@ -178,7 +176,7 @@ export function buildFloorsPrompt(
 	language: PromptLanguage = "both",
 ): string {
 	const parts = floorsParts(
-		floorsLines(secretsDir, originKey, herdr, ownerDialogs, peerTouched, surface, hostTools, language),
+		floorsLines(secretsDir, originKey, ownerDialogs, peerTouched, surface, hostTools, language),
 		language,
 	);
 	return parts.static + parts.dynamic;
@@ -219,7 +217,6 @@ type FloorsLine = string | { dynamic: FloorsDynamicLine; text: string };
 function floorsLines(
 	secretsDir: string,
 	originKey: string | undefined,
-	herdr: boolean,
 	ownerDialogs: boolean,
 	peerTouched: boolean,
 	surface: FloorsSurface,
@@ -321,7 +318,7 @@ function floorsLines(
 					},
 				]),
 		...(resumeLine === undefined ? [] : [resumeLine]),
-		...(chat ? ["", formatSection(herdr && hostTools, askable, hostTools, language)] : []),
+		...(chat ? ["", formatSection(askable, hostTools, language)] : []),
 	];
 }
 
@@ -336,14 +333,13 @@ export function floorsSystemPrompt(
 	originKey?: string,
 	files?: PersonaFiles,
 	onPersonaError?: (error: unknown, path: string) => void,
-	herdr = false,
 	ownerDialogs = false,
 	peerTouched = false,
 	surface: FloorsSurface = {},
 	language: PromptLanguage = "both",
 ): string {
 	const parts = floorsParts(
-		floorsLines(secretsDir, originKey, herdr, ownerDialogs, peerTouched, surface, true, language),
+		floorsLines(secretsDir, originKey, ownerDialogs, peerTouched, surface, true, language),
 		language,
 	);
 	return parts.static + (ownerDocsPrompt(originKey, files, onPersonaError) ?? "") + parts.dynamic;
@@ -506,7 +502,6 @@ export interface SpawnPromptOptions {
 	sessionDir: string;
 	files?: PersonaFiles;
 	onPersonaError?: (error: unknown, path: string) => void;
-	herdr?: boolean;
 	ownerDialogs?: boolean;
 	peerTouched?: boolean;
 	surface?: FloorsSurface;
@@ -537,7 +532,6 @@ export function spawnSystemPrompt(options: SpawnPromptOptions): string {
 		floorsLines(
 			options.secretsDir,
 			originKey,
-			options.herdr ?? false,
 			options.ownerDialogs ?? false,
 			options.peerTouched ?? false,
 			options.surface ?? {},

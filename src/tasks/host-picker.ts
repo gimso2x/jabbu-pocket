@@ -25,7 +25,6 @@ import {
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import { startCapacity } from "../turn/start-capacity";
 import { resolveRemoteRepo } from "./remote-repo";
-import { isSshOmpHost } from "./ssh-omp-runtime";
 
 export { resolveRemoteRepo } from "./remote-repo";
 
@@ -92,7 +91,6 @@ export interface PickTaskHostInput {
 	requestedHost: string | undefined;
 	specRepo: string;
 	workerKind?: "agy" | undefined;
-	herdrOn: boolean;
 	localRunnable: boolean;
 	recordsRepo?: string | undefined;
 	dispatchPool?: DispatchPoolConfig | undefined;
@@ -150,9 +148,7 @@ export function evaluateRemote(
 
 	const freeMemGiB = probe.freeMemBytes === null ? null : probe.freeMemBytes / GIB;
 	const freeDiskGiB = probe.freeDiskBytes === null ? null : probe.freeDiskBytes / GIB;
-	// Herdr agents run in tmux panes of the host's shared workspace, so the probe's unit count never sees them;
-	// their omp rpc sessions are the only worker signal — fold them in for every runtime except `ssh-omp`.
-	const activeWorkers = probe.activeWorkers + (!isSshOmpHost(entry) ? (probe.ompSessions ?? 0) : 0);
+	const { activeWorkers } = probe;
 	if (freeMemGiB === null || probe.freeMemRatio === null) {
 		return {
 			reachableMapped: true,
@@ -298,10 +294,6 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 	for (const [host, entry] of Object.entries(dispatchHosts ?? {})) {
 		if (entry.pool?.enabled !== true) continue;
 		const weight = entry.pool.weight ?? 0;
-		if (!input.herdrOn && !isSshOmpHost(entry)) {
-			candidates.push(skipped(host, weight, `${host}: herdr 꺼짐`));
-			continue;
-		}
 		const mappedRepo = resolveRemoteRepo(specRepo, host, entry, lanesLand);
 		if (mappedRepo === undefined) {
 			candidates.push(skipped(host, weight, `${host}: 저장소 매핑 없음`));

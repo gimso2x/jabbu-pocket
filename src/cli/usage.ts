@@ -28,9 +28,8 @@ export const DAEMON_USAGE = `  daemon                         run the bot (singl
 export const STATUS_USAGE = `  status [--json]                ledger counts, origins, omp version
 `;
 
-export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then herdr --version and the herdr omp
-                                 integration (herdr on), and ssh reach plus the herdr omp integration per dispatchHosts entry (integration
-                                 and host lines are warnings and do not change the exit code)
+export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then ssh reach and the ssh-omp
+                                 runtime per dispatchHosts entry (host lines are warnings and do not change the exit code)
 `;
 
 export const GC_USAGE = `  gc [--dry-run]                 delete previous-epoch session dirs, idle thread origins and deleted-monitor origins older than sessionRetentionDays (default 30)
@@ -60,7 +59,7 @@ export const GATES_USAGE = `  gates [--json] [--strict] [--ko]
                                  be combined with --json (JSON output has no Korean last line).
                                  gates: backup_age, offsite_age (only with config offsite), sweep_stalled,
                                  discord_disconnected (only with config channels.discord), frozen,
-                                 herdr_unreachable (only with a herdr-health stamp), omp_runtime (only with agent omp),
+                                 omp_runtime (only with agent omp),
                                  disk_low, host_pressure, inbound_starved, origin_silent, deliveries_overdue,
                                  deliveries_ambiguous_stuck, lanes_stuck, monitors_failed, monitors_stalled, turns_failing, ledger_unreadable,
                                  inbound_identity_conflicts (report only, never open), drain_orphaned,
@@ -173,6 +172,22 @@ export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp nam
                                  atomic rename, and trial it; a failed trial rolls the link back at once and reports the
                                  restore. --dry-run prints the plan without touching a file; --rollback restores the
                                  snapshot target and removes it (exit 1 when none is readable). exit 0 ok, 1 failed, 2 usage
+  omp embedding setup --local [--port <n>] [--no-backfill]
+  omp embedding setup --url <http(s)://…/v1> [--model <id>] [--key-file <path>] [--no-backfill]
+                                 optional mnemopi embedding of the bot's omp. --local downloads harrier-oss-v1-0.6b (sha256
+                                 checked) to ~/.local/share/jabbu-pocket/embedding and runs it in docker (container
+                                 jabbu-embed, llama.cpp server, 127.0.0.1:<port>, default 8318, API key in a 0600 file);
+                                 --url connects an existing OpenAI-compatible endpoint (--model default harrier-oss-v1-0.6b,
+                                 key read from --key-file). Probes the endpoint, writes memory.backend and mnemopi.embedding*
+                                 with omp config set under the bot's env (ompProfile, else the owner's agent dir) and reads
+                                 them back, then backfills unless --no-backfill. exit 0 ok, 1 failed, 2 usage
+  omp embedding status           omp's embedding settings, the jabbu-embed container, an endpoint probe and per-bank counts
+                                 of memories embedded with the active model; exit 1 when unset, the probe fails or a bank is unreadable
+  omp embedding backfill [--main-only]
+                                 embed every live mnemopi memory (main db and banks/) lacking a vector of the active model,
+                                 a few per request and committed per batch (a rerun resumes); old-model vectors are removed
+                                 only after a pass with no failure or skip. --main-only: the main db alone, banks/ untouched.
+                                 exit 1 when any memory failed or was skipped
 `;
 
 export const QUOTA_USAGE = `  quota status [--json]          show active per-provider quota holds and manual lifts
@@ -217,7 +232,7 @@ export const TASKS_USAGE = `  tasks list [--json]            [TASK] registry
 export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a lane's or conversation's omp session read-only: user text, assistant
                                  text and tool calls, one line each (last N, default 10, then new entries); the file is the
                                  one the daemon's running child has open, else the one the next child would resume; Ctrl-C stops
-  lanes watch <T-YYYYMMDD-NN>    the same for a local herdr TASK worker: the newest omp session of its worktree
+  lanes watch <T-YYYYMMDD-NN>    the same for a local TASK worker: the newest omp session of its worktree
   lanes agents <lane|origin>     the sub-agents the lane's session has now: its transcript folder beside the session
                                  file (name, last write, size), newest first; read-only, the daemon need not be running
   lanes attach <lane> [--wait] [--keep-paused]
@@ -243,10 +258,7 @@ export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
                                  /api/thread/conversation?origin=<key>, a lane's or [TASK]'s change at /api/diff?lane=<name>|task=<id>, what its running turn
                                  is writing at /api/thread/live?origin=<key> (stream: /api/thread/live/events) (also
                                  under a prefix like /task/); --port/--bind override config
-                                 dashboard {port, bind?, herdrWebUrl?, allowedHosts?, opsStatus?, usageLimits?, peerHomes?}; no port in either → exit 2. With config
-                                 herdrBoard it also shows the herdr agent board (api/board, api/board/events,
-                                 ?card=<key> detail with the pane's conversation, plan and, for a local omp worker, its last turn's waterfall at
-                                 /api/pane/trace?card=<key>)
+                                 dashboard {port, bind?, allowedHosts?, opsStatus?, usageLimits?, peerHomes?}; no port in either → exit 2
 `;
 
 export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]

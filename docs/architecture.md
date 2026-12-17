@@ -34,7 +34,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 ### 1.1 시스템 경계
 
 - **안:** 데몬 한 개(홈마다 하나)와 그 omp·agy 자식, 장부 `jabbu.db`, 세션 디렉터리, 루프백 현황판, 같은 유닉스 사용자의 `jabbu-pocket` 명령.
-- **밖:** Discord, 모델 공급자(omp가 부른다. jabbu는 직접 부르지 않는다), 원격 위임 호스트(ssh), GitHub(`gh`), 위키 클라이언트.
+- **밖:** Discord, 모델 공급자(omp가 부른다. jabbu는 직접 부르지 않는다), 원격 위임 호스트(ssh), GitHub(`gh`), 위키 클라이언트, (선택) 메모리 임베딩 서버(`jabbu-pocket omp embedding`이 설정·검사·backfill 때만 부른다. 평소 임베딩은 omp가 부른다).
 - jabbu는 omp 위의 **운영 계층**이다. 추론·도구 실행·압축·모델 폴백은 omp의 일이고, jabbu는 결과를 장부로 받아 전달·승인·위임·감시를 한다.
 
 ### 1.2 신뢰 경계
@@ -52,6 +52,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | 데몬 → Discord 포럼 | 오너가 설정한 `channels.discord.laneForumId`가 요청 대화와 같은 서버의 포럼 | 다른 서버·포럼 아닌 채널(레인 채널로 넘어가지 않고 거부), 태그 추측, 모호하게 실패한 글 생성의 재시도. `POST /channels/{forum}/threads`는 멘션을 달지 않고, `ChannelPort.openForumThread`는 redacting 래퍼가 이름·시작 글을 마스킹한다 | `src/discord/forum-post.ts`, `src/discord/forum-tags.ts`, `src/config-lane-forum.ts`, `src/channel/registry.ts` |
 | 데몬 → 릴리즈 원격 | 설치 체크아웃의 `origin`(`jb update`가 받는 곳) | 태그 이름(`vX.Y.Z`만 알린다). 알림은 알리기만 하고 설치는 오너가 버튼을 눌러야 한다(I8: 오너 아닌 클릭은 어댑터와 싱크가 거절). `releaseNotice: false`면 묻지 않는다 | `src/daemon/daemon-release-notice.ts`, `src/ops/release-notice.ts` |
 | 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다) | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
+| CLI → 메모리 임베딩 서버(선택) | 오너가 고른 주소(`--url`) 또는 루프백 `127.0.0.1:<port>`의 `jabbu-embed` 컨테이너. 내려받은 모델은 고정 sha256과 같을 때만, 이미지는 digest 고정 | 입력마다 하나·같은 길이의 유한 수가 아닌 응답(저장하지 않음), 그 사이 바뀌거나 대체된 기억(옛 글의 벡터를 쓰지 않음). API 키는 omp 설정(`omp config set`의 인자)과 `--local`의 0600 키 파일에만 쓰고 출력·로그에 내지 않는다. 쓰기가 실패하면 쓰기 전 값으로 되돌린다 | `src/cli/omp-embedding-backfill.ts`(`embedTexts`), `src/cli/omp-embedding-local.ts`(`ensureModel`), `src/cli/omp-embedding.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
 
 ### 1.3 입력 계보
@@ -289,14 +290,14 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 예산은 상한이다. "기준선"은 적힌 날짜에 잰 참고값이다. **id가 있는 행은 `bun run check`가 지금 값을 세어 예산 칸과 견주고 같아야 통과한다**(`src/dev/check-doc-drift-skeleton.ts`, 여유분 없음, D12). 늘리는 PR은 줄이거나 같은 PR에서 예산을 올리고 이유를 본문에 적고, 줄이는 PR은 예산을 같이 내린다.
 
-`prompt-tokens`만 다르다. 예산 칸은 상한(`src/dev/prompt-size-baseline.json` 합계 5,175 × `check`의 `--max-ratio` 0.6, 내림)과 같아야 하고, 지금 값은 상한 이하면 통과한다(지금은 같아 여유 0). 프롬프트를 줄여도 상한은 저절로 내려가지 않으므로 줄인 PR이 `--max-ratio`와 이 칸을 같이 내린다. 기준값 파일은 다시 쓰지 않는다. 합계에는 바닥글과 회상 블록만 든다(오너 문서·도구 스키마 픽스처를 고쳐도 그대로). 측정 픽스처(`scripts/prompt-size-measure.ts`)의 바닥글 입력(피어 이름·시간대 등)을 고치면 합계가 바뀌고 같은 규칙을 따른다.
+`prompt-tokens`만 다르다. 예산 칸은 상한(`src/dev/prompt-size-baseline.json` 합계 5,175 × `check`의 `--max-ratio` 0.5257, 내림)과 같아야 하고, 지금 값은 상한 이하면 통과한다(지금은 같아 여유 0). 프롬프트를 줄여도 상한은 저절로 내려가지 않으므로 줄인 PR이 `--max-ratio`와 이 칸을 같이 내린다. 기준값 파일은 다시 쓰지 않는다. 합계에는 바닥글과 회상 블록만 든다(오너 문서·도구 스키마 픽스처를 고쳐도 그대로). 측정 픽스처(`scripts/prompt-size-measure.ts`)의 바닥글 입력(피어 이름·시간대 등)을 고치면 합계가 바뀌고 같은 규칙을 따른다.
 
 기준선 날짜는 2026-12-06이다.
 
 | 지표 | 기준선 | 예산 | 재는 법 | 게이트 |
 | --- | ---: | ---: | --- | --- |
 | **토큰** | | | | |
-| 픽스처 첫 호출의 jabbu 추가분, 추정 토큰 (`prompt-tokens`) | 3,105 | 3,105 | `bun run prompt-size` | `bun run check`(지금 값 ≤ 상한, 예산 칸 = 상한) |
+| 픽스처 첫 호출의 jabbu 추가분, 추정 토큰 (`prompt-tokens`) | 2,720 | 2,720 | `bun run prompt-size` | `bun run check`(지금 값 ≤ 상한, 예산 칸 = 상한) |
 | 운영: 새 Discord 대화 세션의 첫 호출 토큰(입력+캐시 읽기+캐시 쓰기) 중앙값 | 58,070 | 38,000(목표) | 세션 기록의 첫 usage 합, 7일 | 없음(설치본 목표. `bun src/dev/prompt-size.ts --home`) |
 | 운영: 세션 전체에서 캐시로 읽은 비율 | 0.954 | 0.95 이상 | `bun src/dev/prompt-size.ts --home <홈> --min-cache-rate 95` | 없음(릴리스 지표. 하한 미만이면 rc 1) |
 | 운영: 새 Discord 대화 세션 가운데 첫 호출이 캐시를 읽은 세션 비율 | 55%(2026-12-07, 77세션 중 42) | 내려가지 않게 본다 | `bun src/dev/prompt-size.ts --home <홈> --days 7`의 "캐시 읽은 세션" | 없음(관찰) |
@@ -312,9 +313,9 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 31 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 16 | 20 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 45 | 46 | `ROOT_KEYS`의 원소 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 44 | 44 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 13 | 14 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
-| 건강 게이트 (`health-gates`) | 21 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
+| 건강 게이트 (`health-gates`) | 20 | 20 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 3 | `package.json`의 `dependencies` 수 | `bun run check` |
 | 설치: 사람이 직접 하는 일 | 3가지 | 3가지 | README 빠른 시작 | 없음(리뷰) |
 | 설치: 꼭 있어야 하는 설정 키 | 6 | 6 | `jabbu-pocket init`이 쓰는 키 | 없음(리뷰) |

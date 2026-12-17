@@ -1,6 +1,5 @@
 import { type ActionButton, mentionToken } from "../channel/port";
 import { escapeMrkdwn as baseEscapeMrkdwn, cutCodePointSafe } from "../channel/text";
-import { diffViewLink } from "../dispatch/board";
 import { cardReason, redact } from "../redact";
 import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
@@ -161,12 +160,7 @@ function undoLine(lane: LaneRow): string {
 		: `되돌리기: 머지 전 \`${base}\`는 \`${preSha.slice(0, 12)}\`였습니다.`;
 }
 
-export function buildLaneOutcomeCard(
-	lane: LaneRow,
-	view: LaneCardView,
-	/** `herdrBoard.url`: with it the cards that wait for the owner link the dashboard's diff view; absent = no line. */
-	boardUrl?: string,
-): TaskCard {
+export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): TaskCard {
 	const { meta } = lane;
 	const laneTitle = neutralizeMentions(lane.title);
 	const base = meta.baseBranch ?? "?";
@@ -212,7 +206,6 @@ export function buildLaneOutcomeCard(
 	// What the claim commit changed (`computeLaneChanges`): only the record of this very commit is shown.
 	const changes = meta.changes !== undefined && meta.changes.sha === meta.sha ? meta.changes : undefined;
 	const changeLines = changes === undefined ? [] : [...topLine(changes), ...overlapLine(changes)];
-	const diffLine = boardUrl === undefined ? [] : [`변경 보기: ${diffViewLink({ url: boardUrl }, `lane:${lane.name}`)}`];
 	// The close's scope check and the claim's leftovers.
 	const outside = meta.scopeViolations ?? [];
 	const leftovers = meta.leftovers ?? [];
@@ -352,7 +345,6 @@ export function buildLaneOutcomeCard(
 				...integrity,
 				...checkLine,
 				...changeLines,
-				...diffLine,
 				...scopeLines,
 				target,
 				...blockingLines,
@@ -386,7 +378,6 @@ export function buildLaneOutcomeCard(
 			...integrity,
 			...checkLine,
 			...changeLines,
-			...diffLine,
 			...scopeLines,
 		];
 		// Blocking leftovers: no merge button; the owner's "머지해" stays (an explicit decision in words).
@@ -482,7 +473,6 @@ export function buildLaneOutcomeCard(
 			`머지를 끝내지 못했습니다.${mention(view.ownerUserId)}`,
 			`사유: ${escapeMrkdwn(redact(land?.reason ?? "(알 수 없음)"))}`,
 			...summary,
-			...diffLine,
 			...blockingLines,
 			blockingItems.length > 0
 				? '원인을 치운 뒤 "머지해"라고 답하거나, 남은 일은 `!reopen <지시>`로 적어 주세요. 버리려면 `폐기`입니다.'

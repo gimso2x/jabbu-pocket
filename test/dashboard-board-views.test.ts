@@ -4,10 +4,9 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { taskOriginKey } from "../src/core/origin-prefixes";
-import type { BoardCard, BoardView } from "../src/dashboard/board";
 import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
-import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
-import { type InboxEntry, inboxEntries, isStale } from "../src/dashboard/inbox";
+import { SCRIPT } from "../src/dashboard/html";
+import { inboxEntries } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderHistory } from "../src/dashboard/openboard-history";
 import {
@@ -22,218 +21,17 @@ import {
 } from "../src/dashboard/openboard-view";
 import { resolvePeers } from "../src/dashboard/peers";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { startDashboardServer } from "../src/dashboard/server";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
 import { renderTaskWork, withoutTaskThreads } from "../src/dashboard/task-work-client";
 import type { LaneInfo } from "../src/dashboard/work-types";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
-import {
-	boardViewOf,
-	cardMaker,
-	clientRender,
-	offSnapshot,
-	shipped,
-	taskMaker,
-	threadMaker,
-} from "./helpers/dashboard-fixtures";
+import { shipped, taskMaker, threadMaker } from "./helpers/dashboard-fixtures";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 /** Dashboard reads keep a read-only handle per database; release them so no temporary home keeps a file open. */
 afterEach(closeReadDbs);
-
-describe("dashboard-stale", () => {
-	const NOW = Date.parse("2026-11-04T01:00:00Z");
-	const HOUR = 3_600_000;
-
-	const card = cardMaker(NOW - 5 * 60_000, "w3");
-	const task = taskMaker({ worker: { ok: true, status: "idle" } });
-	const snapshotOf = (tasks: DashboardSnapshot["tasks"] = { ok: true, items: [] }): DashboardSnapshot =>
-		offSnapshot({ tasks });
-	const boardOf = (cards: BoardCard[]): BoardView => boardViewOf(NOW, cards);
-
-	/** Two 방치 panes (unknown since, 25 hours idle) and three that are not (working, blocked, idle for 5 minutes). */
-	const MIXED = boardOf([
-		card("s1", "idle", "idle", { since: 0 }),
-		card("s2", "done", "done", { since: NOW - 25 * HOUR }),
-		card("n1", "working", "working"),
-		card("n2", "blocked", "attention"),
-		card("n3", "idle", "idle"),
-	]);
-	const CALM = boardOf([card("n1", "working", "working"), card("n3", "idle", "idle")]);
-	const SNAP = snapshotOf();
-
-	const cardsOf = (html: string): string[] =>
-		[...html.matchAll(/<a class="card[ "][^>]*data-row="([^"]+)"/g)].map((m) => m[1] ?? "");
-	/** Rows the filter and the search leave lit; the rest stay in place, dimmed (`is-dim`). */
-	const litOf = (html: string): string[] =>
-		[...html.matchAll(/<a class="card (?![^"]*is-dim)[^"]*"[^>]*data-row="([^"]+)"/g)].map((m) => m[1] ?? "");
-	const rowsOf = (html: string): string[] =>
-		[...html.matchAll(/<tr data-row="([^"]+)"[^>]*class="(?![^"]*is-dim)/g)].map((m) => m[1] ?? "");
-	/** The server-drawn `#main` of a page, without the inline script. */
-	const mainOf = (page: string): string =>
-		/<div id="main"[^>]*>([\s\S]*?)<\/div>\n<aside id="detail"/.exec(page)?.[1] ?? "";
-	/** The shared head row of the inbox: from the view head to the next line under it. */
-	const headOf = (html: string): string => html.slice(html.indexOf('class="view-head"'), html.indexOf('class="next-'));
-
-	describe("방치 herdr 패널 필터", () => {
-		test("AC-1: isStale draws the line at 24 hours, counts an unknown since, and leaves TASK panes, other columns and TASK entries out", () => {
-			const entry = (extra: Partial<InboxEntry>): InboxEntry => ({
-				id: "p",
-				kind: "card",
-				col: "done",
-				since: NOW - 24 * HOUR,
-				title: "pane",
-				machine: "oci",
-				taskId: "",
-				card: card("p", "idle", "idle"),
-				...extra,
-			});
-			const rows: Array<[string, InboxEntry, boolean]> = [
-				["24h 정각", entry({}), true],
-				["23h59m", entry({ since: NOW - 24 * HOUR + 60_000 }), false],
-				["since 0", entry({ since: 0 }), true],
-				["TASK 묶임", entry({ since: 0, taskId: "T-1", task: task("T-1") }), false],
-				["TASK 목록 실패라 taskId만", entry({ since: 0, taskId: "T-1" }), false],
-				["내 차례 묶음", entry({ since: 0, col: "mine" }), false],
-				["진행 중 열", entry({ since: 0, col: "working" }), false],
-				["TASK 항목", entry({ since: 0, kind: "task", card: undefined }), false],
-			];
-			expect(rows.map(([name, item]) => [name, isStale(item, NOW)])).toEqual(
-				rows.map(([name, , want]) => [name, want]),
-			);
-
-			// With the TASK list unreadable the pane still carries its taskId, so it stays out.
-			const failed = snapshotOf({ ok: false, error: "tasks db locked" });
-			const entries = inboxEntries(failed, boardOf([card("t1", "idle", "idle", { since: 0, taskId: "T-9" })]));
-			expect(entries.map((item) => [item.id, item.task === undefined, isStale(item, NOW)])).toEqual([
-				["t1", true, false],
-			]);
-		});
-
-		test("AC-2: the 방치 chip sits in the shared head outside the group chips; on, only 방치 panes stay lit with an off button", () => {
-			const offHtml = renderDashboardMain(SNAP, MIXED, NOW);
-			const chipOff = '<button type="button" class="chip" data-stale aria-pressed="false">방치 <b>2</b></button>';
-			expect(headOf(offHtml)).toContain(chipOff);
-			expect(offHtml.indexOf(chipOff)).toBeLessThan(offHtml.indexOf('<p class="badges group-sum"'));
-			const groupChips = /<p class="badges group-sum">([\s\S]*?)<\/p>/.exec(offHtml)?.[1] ?? "";
-			expect(groupChips).not.toContain("data-stale");
-			// Every pane is drawn; the 방치 ones are dimmed in 확인함 while the filter is off.
-			expect(cardsOf(offHtml).sort()).toEqual(["n1", "n2", "n3", "s1", "s2"]);
-			expect(litOf(offHtml).sort()).toEqual(["n1", "n2", "n3"]);
-			expect(offHtml).not.toContain("방치 필터 끄기");
-
-			const onHtml = renderDashboardMain(SNAP, MIXED, NOW, { stale: true });
-			expect(cardsOf(onHtml).length).toBe(5);
-			expect(litOf(onHtml).sort()).toEqual(["s1", "s2"]);
-			expect(headOf(onHtml)).toContain(
-				'<button type="button" class="chip" data-stale aria-pressed="true">방치 <b>2</b></button><button type="button" class="button is-ghost is-sm" data-stale-off>방치 필터 끄기</button>',
-			);
-		});
-
-		test("AC-3: no 방치 pane and the filter off draws no chip; the filter on shows the empty box in the inbox and the list", () => {
-			expect(renderDashboardMain(SNAP, CALM, NOW)).not.toContain("data-stale");
-			for (const view of ["inbox", "list"]) {
-				const html = renderDashboardMain(SNAP, CALM, NOW, { view, stale: true });
-				expect([
-					view,
-					html.includes("방치된 패널이 없어요"),
-					html.includes('aria-pressed="true">방치 <b>0</b>'),
-				]).toEqual([view, true, true]);
-				expect(litOf(html).concat(rowsOf(html))).toEqual([]);
-			}
-		});
-
-		test("AC-4: the filter and the search both apply, the chip keeps the count before the search, and the list filters the same", () => {
-			const one = renderDashboardMain(SNAP, MIXED, NOW, { stale: true, q: "pane s1" });
-			expect(litOf(one)).toEqual(["s1"]);
-			expect(one).toContain('aria-pressed="true">방치 <b>2</b>');
-
-			const none = renderDashboardMain(SNAP, MIXED, NOW, { stale: true, q: "pane n1" });
-			expect(litOf(none)).toEqual([]);
-			expect(none).toContain("검색어와 방치 필터를 모두 만족하는 항목이 없어요");
-			expect(none).not.toContain("와 맞는 항목이 없어요");
-			expect(none).toContain('aria-pressed="true">방치 <b>2</b>');
-
-			const list = renderDashboardMain(SNAP, MIXED, NOW, { view: "list", stale: true });
-			expect(litOf(list).sort()).toEqual(["s1", "s2"]);
-			expect(list).toContain('aria-pressed="true">방치 <b>2</b>');
-			expect(litOf(renderDashboardMain(SNAP, MIXED, NOW, { view: "list", stale: true, q: "pane s2" }))).toEqual(["s2"]);
-			const listNone = renderDashboardMain(SNAP, MIXED, NOW, { view: "list", stale: true, q: "pane n3" });
-			expect(listNone).toContain("검색어와 방치 필터를 모두 만족하는 항목이 없어요");
-			// Other views ignore the flag.
-			expect(renderDashboardMain(SNAP, MIXED, NOW, { view: "approvals", stale: true })).not.toContain("data-stale");
-		});
-
-		test("AC-7: a search or the filter opens a 더 보기 fold that still holds a lit row; a search opens 최근 닫힘", () => {
-			const done = ["d1", "d2", "d3", "d4", "d5"].map((key, i) =>
-				card(key, "done", "done", { since: key === "d5" ? 0 : NOW - i * 60_000 }),
-			);
-			const board = boardOf(done);
-			const snap = snapshotOf({ ok: true, items: [task("T-C", { open: false, status: "done", title: "닫힌 작업" })] });
-			const fold = (html: string): string => /<details class="closed" id="more-done"[^>]*>/.exec(html)?.[0] ?? "";
-			const closedFold = (html: string): string => /<details class="closed" id="closed"[^>]*>/.exec(html)?.[0] ?? "";
-			// 확인함 keeps three; the oldest card sits in the fold, closed while nothing is filtered.
-			expect(fold(renderDashboardMain(snap, board, NOW))).toBe('<details class="closed" id="more-done">');
-			expect(closedFold(renderDashboardMain(snap, board, NOW))).toBe('<details class="closed" id="closed">');
-			// The 방치 filter lights d4 (unknown since) and the search for it too: the fold holding it opens.
-			expect(fold(renderDashboardMain(snap, board, NOW, { stale: true }))).toBe(
-				'<details class="closed" id="more-done" open>',
-			);
-			expect(fold(renderDashboardMain(snap, board, NOW, { q: "d4" }))).toBe(
-				'<details class="closed" id="more-done" open>',
-			);
-			// A match among the first three leaves the fold closed; a search opens 최근 닫힘 only when it holds a match.
-			expect(fold(renderDashboardMain(snap, board, NOW, { q: "d1" }))).toBe('<details class="closed" id="more-done">');
-			expect(closedFold(renderDashboardMain(snap, board, NOW, { q: "닫힌" }))).toBe(
-				'<details class="closed" id="closed" open>',
-			);
-			expect(closedFold(renderDashboardMain(snap, board, NOW, { q: "d1" }))).toBe("");
-		});
-
-		test("AC-5: a 방치 card carries the 방치 badge and an unknown since still reads '-'", () => {
-			const html = renderDashboardMain(SNAP, MIXED, NOW);
-			const cardHtml = (id: string): string => {
-				const start = html.indexOf(`data-row="${id}"`);
-				return html.slice(start, html.indexOf("</a>", start));
-			};
-			expect(cardHtml("s1")).toContain('<b class="tw">방치</b>');
-			expect(cardHtml("s1")).toContain('<span class="card-time">-</span>');
-			expect(cardHtml("s2")).toContain('<b class="tw">방치</b>');
-			expect(cardHtml("s2")).toContain('<span class="card-time">1일 전</span>');
-			for (const id of ["n1", "n2", "n3"]) expect([id, cardHtml(id).includes(">방치<")]).toEqual([id, false]);
-		});
-
-		test("AC-6: the shipped renderer draws the same filtered inbox, and ?stale=1 starts the page with the filter on", () => {
-			const html = renderDashboardMain(SNAP, MIXED, NOW, { stale: true });
-			const page = renderDashboardPage(SNAP, { board: MIXED, stale: "1" });
-			expect(clientRender()(SNAP, MIXED, NOW, { stale: true })).toBe(html);
-
-			const main = mainOf(page);
-			expect(litOf(main).sort()).toEqual(["s1", "s2"]);
-			expect(main).toContain('aria-pressed="true">방치 <b>2</b>');
-			expect(cardsOf(mainOf(renderDashboardPage(SNAP, { board: MIXED }))).length).toBe(5);
-			// A view that has no 방치 filter drops it.
-			expect(mainOf(renderDashboardPage(SNAP, { board: MIXED, view: "approvals", stale: "1" }))).not.toContain(
-				"data-stale",
-			);
-		});
-	});
-
-	describe("방치 필터 서버 주소", () => {
-		let stop: (() => void) | undefined;
-		afterEach(() => stop?.());
-
-		test("AC-6: the server passes ?stale=1 to the first render", async () => {
-			const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot: async () => SNAP });
-			stop = () => server.stop(true);
-			const base = `http://127.0.0.1:${server.port}`;
-			expect(mainOf(await (await fetch(`${base}/?stale=1`)).text())).toContain('aria-pressed="true">방치 <b>0</b>');
-			expect(mainOf(await (await fetch(`${base}/`)).text())).not.toContain("data-stale");
-		});
-	});
-});
 
 describe("dashboard-openboard", () => {
 	/** A TASK with every field the OpenBoard views read; `over` replaces what a case is about. */
@@ -375,12 +173,12 @@ describe("dashboard-openboard", () => {
 				},
 				lanes: { ok: true, items: [lane({ name: "done-lane", status: "closed" })] },
 			});
-			const peerInbox = renderDashboardMain(s, undefined, undefined, { view: "inbox", space: "서팍" });
+			const peerInbox = renderDashboardMain(s, undefined, { view: "inbox", space: "서팍" });
 			expect(peerInbox).toContain("서팍 완료");
 			expect(peerInbox).not.toContain("송박 완료");
 			expect(peerInbox).toContain('title="인박스" aria-label="인박스"');
 			expect(peerInbox).toContain('<path d="M2 3h12v10H2zM6 3v10"/>');
-			const lanesHtml = renderDashboardMain(s, undefined, undefined, { view: "lanes" });
+			const lanesHtml = renderDashboardMain(s, undefined, { view: "lanes" });
 			expect(lanesHtml).toContain("닫힘");
 		});
 	});
@@ -564,7 +362,7 @@ describe("dashboard-openboard", () => {
 
 		test("the shipped page script renders the inbox, the kanban and both detail panels without a missing global", () => {
 			const page = shipped<{
-				renderDashboardMain: (s: DashboardSnapshot, board?: undefined, now?: number, ui?: object) => string;
+				renderDashboardMain: (s: DashboardSnapshot, now?: number, ui?: object) => string;
 				renderTaskDetail: (id: string, task?: TaskInfo) => string;
 				renderItemDetail: (s: DashboardSnapshot, view: string, id: string) => string;
 			}>("renderDashboardMain, renderTaskDetail, renderItemDetail", {});
@@ -572,12 +370,8 @@ describe("dashboard-openboard", () => {
 				[task({ taskId: "T-1", status: "blocked", acTotal: 2, acChecked: 1 })],
 				[lane({ name: "lane-a" })],
 			);
-			expect(page.renderDashboardMain(s, undefined, 0, { space: "self", density: "compact" })).toContain(
-				'class="ob-spaces"',
-			);
-			expect(page.renderDashboardMain(s, undefined, 0, { view: "lanes", obLayout: "kanban" })).toContain(
-				'class="ob-lane-kanban"',
-			);
+			expect(page.renderDashboardMain(s, 0, { space: "self", density: "compact" })).toContain('class="ob-spaces"');
+			expect(page.renderDashboardMain(s, 0, { view: "lanes", obLayout: "kanban" })).toContain('class="ob-lane-kanban"');
 			expect(page.renderTaskDetail("T-1", s.tasks.ok ? s.tasks.items[0] : undefined)).toContain('class="ob-history"');
 			expect(page.renderItemDetail(s, "lanes", "lane-a")).toContain('class="ob-history"');
 		});
@@ -589,7 +383,7 @@ describe("dashboard-openboard", () => {
 				[task({ taskId: "T-1" }), task({ taskId: "T-2", install: "서팍" })],
 				[lane({ name: "lane-a" })],
 			);
-			const html = renderDashboardMain(s, undefined, undefined, {
+			const html = renderDashboardMain(s, undefined, {
 				space: "self",
 				density: "compact",
 				obLayout: "kanban",
@@ -599,10 +393,10 @@ describe("dashboard-openboard", () => {
 			expect(html).toContain("고정한 TASK");
 			expect(html).toContain('data-ob-density="compact" aria-pressed="true"');
 			expect(html).toContain("data-sidebar-toggle");
-			const lanes = renderDashboardMain(s, undefined, undefined, { view: "lanes", obLayout: "kanban" });
+			const lanes = renderDashboardMain(s, undefined, { view: "lanes", obLayout: "kanban" });
 			expect(lanes).toContain('class="ob-lane-kanban"');
 			expect(lanes).toContain('data-row="lane-a"');
-			const list = renderDashboardMain(s, undefined, undefined, { view: "lanes", obLayout: "list" });
+			const list = renderDashboardMain(s, undefined, { view: "lanes", obLayout: "list" });
 			expect(list).not.toContain("ob-lane-kanban");
 		});
 	});
@@ -806,7 +600,7 @@ describe("dashboard-channel-board", () => {
 			});
 
 			const snap = await buildSnapshot(makeDeps());
-			const turnsHtml = renderDashboardMain(snap, undefined, NOW, { view: "turns" });
+			const turnsHtml = renderDashboardMain(snap, NOW, { view: "turns" });
 
 			expect(turnsHtml).toContain('class="ch-strip"');
 			expect(turnsHtml).toContain('<p class="card-title">#루트</p>');
@@ -821,7 +615,7 @@ describe("dashboard-channel-board", () => {
 			expect(inboxSplit[1]).toContain("레인 · 본체 · jabbu-pocket");
 			expect(inboxSplit[1]).toContain('<p class="card-title">대시보드 개편</p>');
 
-			const inboxHtml = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+			const inboxHtml = renderDashboardMain(snap, NOW, { view: "inbox" });
 			expect(inboxHtml).toContain('<p class="active-title">현재 채널 최신 요청</p>');
 			expect(inboxHtml).toContain('<p class="active-title">대시보드 개편</p>');
 			expect(inboxHtml).toContain("레인 · jabbu-pocket");
@@ -882,7 +676,7 @@ describe("dashboard-channel-board", () => {
 				expect(peerLane?.repo).toBe("jabbu-pocket");
 			}
 
-			const turnsHtml = renderDashboardMain(snap, undefined, NOW, { view: "turns" });
+			const turnsHtml = renderDashboardMain(snap, NOW, { view: "turns" });
 			const colAttention = turnsHtml.split('id="col-attention"')[1]?.split('id="col-working"')[0] ?? "";
 			const colWorking = turnsHtml.split('id="col-working"')[1]?.split('id="col-done"')[0] ?? "";
 			expect(colAttention).toContain('data-row="lane:L-20261125-01"');
@@ -891,7 +685,7 @@ describe("dashboard-channel-board", () => {
 			expect(colWorking).toContain('data-row="lane:bot-b:L-20261128-09"');
 			expect(colWorking).toContain("PR 열림");
 
-			const lanesHtml = renderDashboardMain(snap, undefined, NOW, { view: "lanes" });
+			const lanesHtml = renderDashboardMain(snap, NOW, { view: "lanes" });
 			expect(lanesHtml).toContain("widgets");
 			expect(lanesHtml).toContain("머지 대기");
 			expect(lanesHtml).toContain("bot-b");
@@ -916,13 +710,13 @@ describe("dashboard-channel-board", () => {
 				config: { ...deps.config, channels: { discord: { displayName: "송박" } } } as JabbuConfig,
 			});
 			expect(snap.botName).toBe("송박");
-			const turnsHtml = renderDashboardMain(snap, undefined, NOW, { view: "turns" });
+			const turnsHtml = renderDashboardMain(snap, NOW, { view: "turns" });
 			expect(turnsHtml).toContain('data-turn-bot="own" aria-pressed="false">송박 <b>1</b></button>');
 			expect(turnsHtml).toContain("레인 · 송박 · jabbu-pocket");
 			expect(turnsHtml).not.toContain("레인 · 본체");
 		});
 
-		test("integrates peer headless TASKs and flow chains without ID collision, orphan false alarm, or form", async () => {
+		test("integrates peer headless TASKs and flow chains without ID collision or form", async () => {
 			const ownRow = registerTask(ownHome, "본체 작업", CH_ROOT, `${CH_ROOT}:200000000000000001`, "/srv/jabbu-pocket");
 			const peerRow = registerTask(peerHome, "bot-b 작업", CH_PEER, `${CH_PEER}:200000000000000002`, "/srv/widgets");
 			withDb(peerHome, (db) => {
@@ -968,14 +762,8 @@ describe("dashboard-channel-board", () => {
 			});
 			expect(filtered.ok && filtered.threads.length).toBe(0);
 
-			const liveBoard: BoardView = {
-				ok: true,
-				generatedAt: NOW,
-				machines: [{ id: "local", name: "oci", connected: true }],
-				cards: [],
-			};
-			const peerEntry = inboxEntries(snap, liveBoard).find((e) => e.taskId === `bot-b:${peerRow.taskId}`);
-			expect(peerEntry?.orphan).toBeUndefined();
+			const peerEntry = inboxEntries(snap).find((e) => e.taskId === `bot-b:${peerRow.taskId}`);
+			expect(peerEntry?.kind).toBe("task");
 
 			expect(peerTask).toBeDefined();
 			const workHtml = peerTask ? renderTaskWork(peerTask) : "";
@@ -1029,11 +817,9 @@ describe("dashboard-channel-board", () => {
 				{ view: "lanes" },
 				{ view: "flow" },
 			]) {
-				expect(client.renderDashboardMain(snap, undefined, NOW, ui)).toBe(
-					renderDashboardMain(snap, undefined, NOW, ui),
-				);
+				expect(client.renderDashboardMain(snap, NOW, ui)).toBe(renderDashboardMain(snap, NOW, ui));
 			}
-			expect(renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "bot-b" })).toContain(
+			expect(renderDashboardMain(snap, NOW, { view: "turns", bot: "bot-b" })).toContain(
 				'data-turn-bot="bot-b" aria-pressed="true"',
 			);
 			expect(client.renderItemDetail(snap, "lanes", "bot-b:L-20261128-11")).toBe(

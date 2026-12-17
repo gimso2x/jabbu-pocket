@@ -21,7 +21,7 @@ import { formatTypicalRange, typicalNote } from "../src/store/turn-duration";
 import type { TaskHostOps } from "../src/tasks/host";
 import { localIso } from "../src/time";
 import { makeHome, type TestHome } from "./helpers/bot-home";
-import { boardViewOf, cardMaker, taskMaker } from "./helpers/dashboard-fixtures";
+import { taskMaker } from "./helpers/dashboard-fixtures";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
 afterEach(closeReadDbs);
@@ -246,7 +246,7 @@ function seedClosedG(): void {
 
 const barOf = (page: string): string => /<div class="detail-bar">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
 const headOf = (page: string): string =>
-	/<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-plan"/.exec(page)?.[1] ?? "";
+	/<div id="detail-head"[^>]*>([\s\S]*?)<\/div>\n<section id="detail-conv"/.exec(page)?.[1] ?? "";
 /** The snapshot with thread A's chain carrying `href` as its Discord thread. */
 const withDiscordHref = (snapshot: DashboardSnapshot, href: string): DashboardSnapshot => {
 	if (!snapshot.flows?.ok) throw new Error("no flows");
@@ -623,23 +623,7 @@ describe("owner review link in a flow", () => {
 		expect(head).toContain(">대화 보기</a>");
 	});
 
-	test("r62 F2: a card panel's sticky bar links to its TASK's flow Discord thread", async () => {
-		const withHref = withDiscordHref(await buildSnapshot(deps()), href);
-		const card = cardMaker(NOW - 5 * MIN);
-		const board = boardViewOf(NOW, [
-			card("w1:p1", "working", "working", { paneId: "p1", taskId: "T-A1" }),
-			card("w1:p2", "working", "working", { paneId: "p2", taskId: "T-B1" }),
-		]);
-		// The card's TASK is in chain A, which has the Discord thread: the bar links to it.
-		const bar = barOf(renderDashboardPage(withHref, { board, card: "w1:p1" }));
-		expect(bar).toContain(`id="detail-discord" class="button is-ghost detail-reply" href="${href}"`);
-		expect(bar).toContain(">디스코드에서 보기</a>");
-		// The other card's TASK is in chain B, which has no Discord thread: the link stays hidden.
-		expect(barOf(renderDashboardPage(withHref, { board, card: "w1:p2" }))).toMatch(/id="detail-discord"[^>]* hidden>/);
-	});
-
-	test("r62 F2+F3: the shipped client script carries the card link branch and the state labels", () => {
-		expect(SCRIPT).toContain("cardOf(open.id)?.taskId");
+	test("r62 F3: the shipped client script carries the state labels", () => {
 		expect(SCRIPT).toContain("TURN_STATE_LABELS[thread.latest.state]");
 		expect(SCRIPT).toContain('"pending":"대기"');
 		expect(SCRIPT).toContain('"dispatched":"진행 중"');

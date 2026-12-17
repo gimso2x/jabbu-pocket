@@ -65,8 +65,6 @@ a.bot-pill { border-radius: var(--r-s); text-decoration: none; } a.bot-pill:hove
 .flow-group:has(> .flow-box:nth-of-type(3)) > .flow-gh { grid-column: 1 / -1; }
 .flow-group:has(> .flow-box:nth-of-type(3)) > .flow-box { width: 192px; }
 
-.say-options button { padding: var(--sp-1) var(--sp-2); border: 1px solid var(--c-line-strong); border-radius: var(--r-m); background: var(--c-bg); font-size: var(--fs-sub); text-align: left; }
-.say-options button:hover { border-color: var(--c-focus); background: var(--c-hover); }
 .appr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); margin: 0; }
 .appr-cell { padding: var(--sp-2) var(--sp-3); border: 1px solid var(--c-line); border-radius: var(--r-m); background: var(--c-bg); font-size: var(--fs-sub); }
 .appr-cell dt { font-size: var(--fs-caption); font-weight: 700; color: var(--c-text-3); margin-bottom: 2px; }

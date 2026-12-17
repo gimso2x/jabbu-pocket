@@ -4,7 +4,6 @@ import { asRecord, CONTROL_CHARS, invalid, SSH_TARGET } from "./config-validate"
 const DASHBOARD_KEYS = new Set([
 	"port",
 	"bind",
-	"herdrWebUrl",
 	"allowedHosts",
 	"opsStatus",
 	"usageLimits",

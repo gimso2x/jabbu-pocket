@@ -133,7 +133,7 @@ export async function postCard(deps: LaneManagerDeps, lane: LaneRow, view: LaneC
 	if (route === undefined) return undefined;
 	try {
 		const costed = await withCost(deps, lane, view);
-		const card = buildLaneOutcomeCard(lane, dressed(deps, lane, costed), deps.boardUrl?.());
+		const card = buildLaneOutcomeCard(lane, dressed(deps, lane, costed));
 		return (await route.port.post(route.target, cardMessage(card, route.port))).messageId;
 	} catch (error) {
 		deps.log.warn("lane_card_post_failed", { lane: lane.name, error: String(error) });
@@ -152,7 +152,7 @@ export async function editCard(
 	if (route === undefined) return;
 	try {
 		const costed = await withCost(deps, lane, view);
-		const card = buildLaneOutcomeCard(lane, dressed(deps, lane, costed), deps.boardUrl?.());
+		const card = buildLaneOutcomeCard(lane, dressed(deps, lane, costed));
 		await route.port.edit(
 			{
 				platform: route.port.platform,

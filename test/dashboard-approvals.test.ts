@@ -247,7 +247,7 @@ describe("dashboard approvals", () => {
 	test("AC-6: the list shows the short title, remaining time and the irreversible badge, never the approval id", async () => {
 		seed();
 		const snapshot = await buildSnapshot(deps());
-		const html = renderDashboardMain(snapshot, undefined, NOW, { view: "approvals" });
+		const html = renderDashboardMain(snapshot, NOW, { view: "approvals" });
 		const rowOf = approvalRow(html);
 		const full = rowOf(FULL);
 		expect(full).toContain('<p class="row-title">T-20261102-04 워크트리와 브랜치를 정리합니다.</p>');
@@ -289,7 +289,7 @@ describe("dashboard approvals", () => {
 				JSON.stringify({ rollback }),
 			);
 		db.close();
-		const html = renderDashboardMain(await buildSnapshot(deps()), undefined, NOW, { view: "approvals" });
+		const html = renderDashboardMain(await buildSnapshot(deps()), NOW, { view: "approvals" });
 		const rowOf = approvalRow(html);
 		for (const id of ["reversible", "close-pr"]) expect(rowOf(`C0123456789:${id}`)).not.toContain("되돌릴 수 없음");
 		for (const id of ["cannot", "reflog"]) expect(rowOf(`C0123456789:${id}`)).toContain("되돌릴 수 없음");
@@ -400,7 +400,7 @@ describe("dashboard approvals", () => {
 			medianAnswerMs: 2 * MINUTE,
 		});
 
-		const html = renderDashboardMain(snapshot, undefined, NOW, { view: "approvals" });
+		const html = renderDashboardMain(snapshot, NOW, { view: "approvals" });
 		const text = textOf(html, " ");
 		expect(text).toContain("기다리는 승인이 없어요");
 		for (const word of ["최근 7일", "승인 1", "거절 1", "답장 1", "만료 1", "응답 중앙값 2분 0초", "최근 결정"]) {
@@ -413,7 +413,7 @@ describe("dashboard approvals", () => {
 		expect(decided).toContain("요청 11-04 13:20 · 6분 0초 뒤 거절");
 		expect(text).not.toContain("C0123456789:1.1");
 		expect(text).not.toContain("xoxb-TEST-0");
-		const none = renderDashboardMain(snapshot, undefined, NOW, { view: "approvals", q: "재시작" });
+		const none = renderDashboardMain(snapshot, NOW, { view: "approvals", q: "재시작" });
 		expect(none.match(/data-row="/g)).toHaveLength(1);
 
 		const panel = renderItemDetail(snapshot, "approvals", "C0123456789:1.1");

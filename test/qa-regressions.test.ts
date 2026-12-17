@@ -7,7 +7,6 @@ import { workspaceOverlapsHome } from "../src/config";
 import { openBotStore } from "../src/core/origin";
 import { listSavedSessions } from "../src/core/sessions";
 import { renderStatusText } from "../src/daemon/status-render";
-import { buildCards } from "../src/dashboard/board";
 import { readSessionConversation } from "../src/dashboard/thread-conversation";
 import { readTurnTrace } from "../src/dashboard/trace";
 import { parseOmp } from "../src/dashboard/usage-limits";
@@ -461,33 +460,6 @@ describe("qa50b-lane-m", () => {
 			const json = JSON.stringify(readSessionConversation(file));
 			expect(json).toContain('"kind":"tool"');
 			expect(json).not.toContain(FAKE_GH);
-		});
-
-		test("M-17: machine name, pane name and cwd of a board card are masked", () => {
-			const cards = buildCards(
-				{
-					id: "m1",
-					name: `host-${FAKE_GH}`,
-					kind: "remote",
-					snapshot: {
-						panes: [
-							{
-								pane_id: "p1",
-								agent: "omp",
-								agent_status: "working",
-								name: `agent-${FAKE_GH}`,
-								cwd: `/srv/${FAKE_GH}`,
-							},
-						],
-					},
-				} as never,
-				1_000,
-				new Map(),
-			);
-			expect(cards).toHaveLength(1);
-			const json = JSON.stringify(cards);
-			expect(json).not.toContain(FAKE_GH);
-			expect(json).toContain("[REDACTED]");
 		});
 	});
 });

@@ -24,6 +24,7 @@ import {
 	type TurnSettledInfo,
 } from "../src/core/mailbox";
 import {
+	DIALOG_CANCELLED_LINE,
 	NO_MODEL_NOTICE,
 	NOTHING_TO_STOP_TEXT,
 	OWNER_STOPPED_TEXT,
@@ -3117,6 +3118,14 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 			},
 		]);
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("failed_notified");
+		const raw = new Database(join(dir, "jabbu.db"), { readonly: true });
+		try {
+			expect(
+				raw.query("SELECT fail_reason AS reason FROM inbound WHERE platform_message_id = ?").get(row.platformMessageId),
+			).toEqual({ reason: "stuck_loop" });
+		} finally {
+			raw.close();
+		}
 		const bodies = loopBodies();
 		expect(bodies).toHaveLength(1);
 		expect(bodies[0]).toStartWith("[turn failed] stuck-loop: ");
@@ -3284,7 +3293,7 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 	let opened: FakeOmpDriver[];
 
 	/** Enqueues the lead turn on a fresh dialog mailbox: the mailbox, the lead row and its held child. */
-	async function leadTurn() {
+	async function leadTurn(extra: Partial<MailboxDeps> = {}) {
 		const mailbox = directMailbox(DIALOG_ORIGIN, {
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ holdTurns: true, sessionDir, store: sessionStore });
@@ -3302,6 +3311,7 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 				},
 				ambiguous: (info) => ambiguous.push(info),
 			},
+			...extra,
 		});
 		const lead = msg("배포 준비해", { originKey: DIALOG_ORIGIN });
 		await mailbox.enqueue(lead);
@@ -3407,6 +3417,77 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 		open = 1;
 		await mailbox.enqueue(msg("/status-jabbu", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef }));
 		expect(answers).toEqual([]);
+	});
+
+	test("the owner cancelling the open dialog (`취소`) ends omp's aborted turn as answered: one stop line, no failure", async () => {
+		const { mailbox, lead, driver } = await leadTurn();
+		open = 1;
+		const reply = msg("취소", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		expect(answers).toEqual(["취소"]);
+		await untilFinal(mailbox, driver, () => void driver.abort());
+		const states = [lead, reply].map((row) => store.getInbound(row.platformMessageId)?.state);
+		expect(states).toEqual(["answered", "answered"]);
+		expect(store.listDeliveries({ originKey: DIALOG_ORIGIN }).map((d) => d.body)).toEqual([DIALOG_CANCELLED_LINE]);
+	});
+
+	test("an aborted turn whose dialog got an ordinary answer is still a failure", async () => {
+		const { mailbox, lead, driver } = await leadTurn();
+		open = 1;
+		const reply = msg("B로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		await untilFinal(mailbox, driver, () => void driver.abort());
+		const states = [lead, reply].map((row) => store.getInbound(row.platformMessageId)?.state);
+		expect(states).toEqual(["failed_notified", "failed_notified"]);
+	});
+
+	test("a cancelled turn aborted with an error (cost cap) is still a failure", async () => {
+		const { mailbox, lead, driver } = await leadTurn({ costCap: () => ({ turnUsd: 1 }) });
+		open = 1;
+		const reply = msg("취소", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		expect(answers).toEqual(["취소"]);
+		const usage: OmpEvent = {
+			type: "message_end",
+			message: { role: "assistant", content: [], usage: { input: 10, output: 1, cost: { total: 3.2 } } },
+		};
+		await untilFinal(mailbox, driver, () => driver.emitTestEvent(usage));
+		const states = [lead, reply].map((row) => store.getInbound(row.platformMessageId)?.state);
+		expect(states).toEqual(["failed_notified", "failed_notified"]);
+		expect(store.listDeliveries({ originKey: DIALOG_ORIGIN }).map((d) => d.body)).not.toContain(DIALOG_CANCELLED_LINE);
+	});
+
+	test("a `취소` reply the closing card never consumed leaves the aborted turn a failure", async () => {
+		const { mailbox, lead, driver } = await leadTurn();
+		open = 1;
+		reads = false;
+		const reply = msg("취소", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		expect(answers).toEqual([]);
+		expect(logLines.some((line) => line.includes("dialog_reply_unconsumed"))).toBe(true);
+		await untilFinal(mailbox, driver, () => void driver.abort());
+		const states = [lead, reply].map((row) => store.getInbound(row.platformMessageId)?.state);
+		expect(states).toEqual(["failed_notified", "failed_notified"]);
+		expect(store.listDeliveries({ originKey: DIALOG_ORIGIN }).map((d) => d.body)).not.toContain(DIALOG_CANCELLED_LINE);
+	});
+
+	test("a cancelled turn does not raise the consecutive failure count: the next failure is the first", async () => {
+		const seen: TurnFailureEscalation[] = [];
+		const { mailbox, lead, driver } = await leadTurn({
+			escalateAfter: 1,
+			onEscalate: (info) => seen.push(info),
+		});
+		open = 1;
+		const reply = msg("취소", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		await mailbox.enqueue(reply);
+		await untilFinal(mailbox, driver, () => void driver.abort());
+		expect(store.getInbound(lead.platformMessageId)?.state).toBe("answered");
+		expect(seen).toEqual([]);
+		const next = msg("다시 해 봐", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
+		await mailbox.enqueue(next);
+		await untilFinal(mailbox, driver, () => void driver.abort());
+		expect(store.getInbound(next.platformMessageId)?.state).toBe("failed_notified");
+		expect(seen.map((info) => info.failures)).toEqual([1]);
 	});
 });
 

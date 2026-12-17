@@ -17,7 +17,6 @@ import { discordSentAt } from "../discord/backfill";
 import { escapeDiscordMarkdown } from "../discord/format";
 import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
 import type { CouncilService } from "../dispatch/council-run";
-import { setLocalHerdrBin } from "../dispatch/omp";
 import type { RepairService } from "../dispatch/repair";
 import type { LaneManager } from "../lanes/manager";
 import { pidAlive } from "../lock";
@@ -27,11 +26,9 @@ import { MonitorScheduler } from "../monitors/scheduler";
 import { latestRotationContext } from "../omp/agy-quota";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
 import { applyPathEnv, isExecutableFile, readConfigText, recordLastGoodConfig, spawnRunner } from "../ops/apply";
-import { CauseOnce } from "../ops/cause-once";
 import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "../ops/heartbeat";
-import { HERDR_HEALTH_CHECK_MS } from "../ops/herdr-health";
 import { cachedLogHealth } from "../ops/log-health";
 import { type RestartCutEntry, writeRestartCut } from "../ops/recovery-restart-cut";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
@@ -132,8 +129,6 @@ export class Daemon {
 	#lastWikiFlushAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	readonly #drainDeferNoticed = new Set<string>(); // threads told "재시작 뒤에 처리" for a message held by the current drain: once each
 	#lastTaskSweepAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
-	#lastHerdrHealthAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
-	readonly #herdrFailCause = new CauseOnce(); // herdr_health_failed: once per cause until a success
 	#taskSweeping = false;
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
@@ -614,7 +609,6 @@ export class Daemon {
 			laneReviewRun: this.#options.laneReviewRun,
 			landLane: this.#options.landLane,
 			qaWorktreesDir,
-			herdr: config.herdr,
 			hostRun: this.#options.hostRun,
 			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
 			repoMatches: (row, repos) => this.repoMatches(row, repos),
@@ -700,9 +694,8 @@ export class Daemon {
 			log.info("peer_silence_armed");
 		});
 
-		setLocalHerdrBin(config.herdr?.bin);
-		// herdr off: the sweep leaves the herdr rows alone (never read or reminded); say so once. Headless rows need no herdr.
-		const orphaned = config.herdr === undefined ? store.tasks.listActive().filter((r) => r.runtime === "herdr") : [];
+		// Legacy `herdr` rows have no runtime any more: the sweep leaves them alone (never read or reminded); say so once.
+		const orphaned = store.tasks.listActive().filter((r) => r.runtime === "herdr");
 		if (orphaned.length > 0) log.warn("tasks_orphaned", { count: orphaned.length });
 		this.#ipc = startIpcServer(this.socketPath, (request) =>
 			handleIpc(this.#ctx, this, this.#runtime.landingRef, request),
@@ -741,7 +734,6 @@ export class Daemon {
 		log.info("daemon_ready", {
 			socket: this.socketPath,
 			driver: config.agent ?? "omp",
-			herdr: config.herdr === undefined ? "off" : "on",
 			discord: this.#adapters.has("discord") ? "on" : "off",
 		});
 		if (bootConfigText === undefined) log.warn("last_good_config_skipped", { reason: "config_unreadable" });
@@ -921,21 +913,6 @@ export class Daemon {
 		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
 		if (interval <= 0 || mono - this.#lastTaskSweepAt < interval) return;
 		void this.sweepTasks();
-		if (mono - this.#lastHerdrHealthAt < HERDR_HEALTH_CHECK_MS) return;
-		this.#lastHerdrHealthAt = mono;
-		void this.checkHerdrHealth();
-	}
-
-	/** One local herdr reachability check (herdr on): writes the `herdr-health` stamp; a failure warns once per cause. */
-	async checkHerdrHealth(): Promise<void> {
-		const herdrHealth = this.#tasks?.herdrHealth;
-		if (herdrHealth === undefined || this.#stopped) return;
-		try {
-			const health = await herdrHealth.check();
-			if (this.#herdrFailCause.first(health.ok, health.error)) this.#log.warn("herdr_health_failed", { ...health });
-		} catch (error) {
-			this.#log.warn("herdr_health_check_failed", { error: String(error) });
-		}
 	}
 
 	/** One [TASK] sweep (files and git only); overlapping calls collapse into the running one. */

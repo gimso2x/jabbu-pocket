@@ -26,7 +26,7 @@ export function withoutTaskThreads(section: DashboardSnapshot["turns"]): Dashboa
 }
 
 /**
- * The 작업 내역 panel of a headless TASK (`""` for a herdr one, which keeps its board card): its worker session's
+ * The 작업 내역 panel of a headless TASK (`""` for any other runtime): its worker session's
  * conversation (`api/thread/conversation`) and running turn (`api/thread/live/events`) on origin `jabbu/task/<agent>`.
  * Self-contained (shipped to the page; {@link TASK_WORK_CLIENT} fills the slots).
  */

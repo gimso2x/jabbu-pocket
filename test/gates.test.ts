@@ -17,7 +17,6 @@ import {
 } from "../src/daemon/gate-summary-cache";
 import { currentBootId } from "../src/lock";
 import { createLogger } from "../src/log";
-import type { RunProcessResult } from "../src/omp/process-runner-types";
 import { checkOmpRuntime, checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { isTransientSpawnError } from "../src/omp/runtime-problem";
 import { APPLY_LOCK_FILE } from "../src/ops/apply-lock";
@@ -39,7 +38,6 @@ import {
 	SWEEP_STALLED_MS,
 } from "../src/ops/gates";
 import { readSweepHeartbeat, SweepHeartbeatWriter } from "../src/ops/heartbeat";
-import { HERDR_HEALTH_FILE, HERDR_HEALTH_STALE_MS, HerdrHealthProbe, readHerdrHealth } from "../src/ops/herdr-health";
 import { readStatusFromDb, type StatusReport } from "../src/ops/status";
 import { ROOMY_STATFS, testHostLoad, testStatfs } from "../src/ops/test-host-hooks";
 import { redact } from "../src/redact";
@@ -1172,89 +1170,6 @@ describe("gates", () => {
 		test("an apply lock without a heartbeat stamp has nothing to judge", () => {
 			lock(DRAIN_ORPHANED_MS + 60_000);
 			expect(orphanGate()).toEqual({ name: "drain_orphaned", state: "unknown", detail: "stamp=missing" });
-		});
-	});
-
-	describe("herdr_unreachable (herdr-health stamp)", () => {
-		const herdrGate = () => findGate("herdr_unreachable");
-		const stamp = (ageMs: number, fails: number) =>
-			writeFileSync(
-				join(home, HERDR_HEALTH_FILE),
-				`ts=${new Date(now - ageMs).toISOString()} ok=${fails === 0 ? 1 : 0} fails=${fails} since=2026-11-05T00:00:00.000Z\n`,
-			);
-		const down: RunProcessResult = { code: 1, stdout: "", stderr: "server not running\n", timedOut: false };
-		/** A probe whose status checks answer off `answers` (then a bare exit 0), each bounded to 10 s and logged on `calls`. */
-		const probe = (answers: RunProcessResult[], calls: string[][] = []) =>
-			new HerdrHealthProbe({
-				homeDir: home,
-				bin: "/opt/herdr",
-				run: async (cmd, opts) => {
-					calls.push(cmd);
-					expect(opts.timeoutMs).toBe(10_000);
-					return answers.shift() ?? { code: 0, stdout: "", timedOut: false };
-				},
-				now: () => now,
-			});
-
-		test("no stamp: no gate; two failures closed, three open; a stamp older than three task sweeps is stale", () => {
-			expect(herdrGate()).toBeUndefined();
-			stamp(60_000, 2);
-			expect(herdrGate()).toMatchObject({ state: "closed", detail: "ok" });
-			stamp(60_000, 3);
-			expect(herdrGate()).toEqual(judged("herdr_unreachable", "open", "fails=3 since=2026-11-05T00:00:00.000Z"));
-			stamp(HERDR_HEALTH_STALE_MS + 1_000, 5);
-			expect(herdrGate()).toMatchObject({ state: "closed", detail: "stamp=stale" });
-			expect(HERDR_HEALTH_STALE_MS).toBe(15 * 60_000);
-		});
-
-		test("a future-dated stamp with three failures is unjudgeable, not open; just inside tolerance it opens", () => {
-			stamp(-2 * 3_600_000, 3);
-			expect(herdrGate()).toMatchObject({ state: "closed", detail: "ts_in_future" });
-			stamp(-59 * 60_000, 3);
-			expect(herdrGate()?.state).toBe("open");
-			stamp(60_000, 3);
-			expect(herdrGate()?.state).toBe("open");
-		});
-
-		test("the probe counts consecutive failed status checks, resets on success, and continues the streak after a restart", async () => {
-			const answers: RunProcessResult[] = [];
-			const calls: string[][] = [];
-			const running: RunProcessResult = {
-				code: 0,
-				stdout: "status: running\nversion: 0.9.5\nsocket: /tmp/h.sock\n",
-				timedOut: false,
-			};
-
-			const first = probe(answers, calls);
-			answers.push(down, down);
-			expect((await first.check()).fails).toBe(1);
-			expect(await first.check()).toMatchObject({ ok: false, fails: 2, error: "server_not_running" });
-			expect(calls[0]).toEqual(["/opt/herdr", "status", "server"]);
-			expect(herdrGate()?.state).toBe("closed");
-
-			const restarted = probe(answers, calls);
-			answers.push(down);
-			expect((await restarted.check()).fails).toBe(3);
-			expect(herdrGate()?.state).toBe("open");
-			expect(readHerdrHealth(home)?.since).toBe(new Date(now).toISOString());
-
-			answers.push(running);
-			expect(await restarted.check()).toMatchObject({ ok: true, fails: 0, since: "-" });
-			expect(herdrGate()).toMatchObject({ state: "closed", detail: "ok" });
-			// exit 0 without a running line still counts as a failure
-			answers.push({ code: 0, stdout: "status: stopped\n", timedOut: false });
-			expect((await restarted.check()).fails).toBe(1);
-		});
-
-		test("a stale pre-outage streak is not continued after a restart: one fresh failure starts at 1", async () => {
-			stamp(HERDR_HEALTH_STALE_MS + 1_000, 2); // fails=2 from before a >15min outage
-			const answers: RunProcessResult[] = [];
-			const restarted = probe(answers);
-			answers.push(down, down);
-			expect((await restarted.check()).fails).toBe(1);
-			expect(herdrGate()?.state).toBe("closed");
-			expect((await restarted.check()).fails).toBe(2);
-			expect(herdrGate()?.state).toBe("closed");
 		});
 	});
 

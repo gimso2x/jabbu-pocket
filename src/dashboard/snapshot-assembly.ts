@@ -1,12 +1,10 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { JabbuConfig } from "../config";
-import { DEFAULT_BOARD_API } from "../dispatch/board";
 import { realProcessRunner } from "../dispatch/omp";
 import { readVersion } from "../ops/read-version";
 import { resolveTaskHost } from "../tasks/host";
 import { hostTimezone } from "../time";
-import { BoardSource, type BoardState } from "./board";
 import { resolvePeers } from "./peers";
 import { cacheSlowCommands } from "./run-cache";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "./snapshot";
@@ -14,25 +12,6 @@ import { createStampedSnapshotCache, homeChangeStamp } from "./snapshot-cache";
 
 /** The checkout this file belongs to (src/dashboard → repo root): its short HEAD is shown on the page and the picture. */
 export const REPO_DIR = resolve(import.meta.dir, "..", "..");
-
-/** Where the board keeps each card's status and since across dashboard restarts. */
-const BOARD_SINCE_FILE = "dashboard-board-since.json";
-
-/**
- * The agent board source: only with config `herdrBoard` (read from its `api`, default the local herdr-web-ui). With
- * `homeDir` the card times are kept in `<home>/dashboard-board-since.json`.
- */
-export function boardSourceFor(
-	config: Pick<JabbuConfig, "herdrBoard"> | undefined,
-	homeDir?: string,
-	Board: typeof BoardSource = BoardSource,
-): BoardSource | undefined {
-	if (config?.herdrBoard === undefined) return undefined;
-	return new Board({
-		origin: config.herdrBoard.api ?? DEFAULT_BOARD_API,
-		...(homeDir === undefined ? {} : { sinceFile: join(homeDir, BOARD_SINCE_FILE) }),
-	});
-}
 
 /** What the assembler needs that only its caller knows: where the home is and how the daemon's status is reached. */
 export interface SnapshotAssemblyOptions {
@@ -47,8 +26,6 @@ export interface SnapshotAssemblyOptions {
 	run?: SnapshotDeps["run"];
 	/** Checkout whose short HEAD is shown; defaults to this module's repository. */
 	repoDir?: string;
-	/** The live herdr board (the CLI starts one, the daemon has none); absent = no board links or counts. */
-	board?: () => BoardState | undefined;
 	/** Run the model limit commands for the "모델 한도" card: the dashboard CLI only. */
 	usageLimits?: boolean;
 }
@@ -73,7 +50,6 @@ export function assembleSnapshotDeps(options: SnapshotAssemblyOptions): Snapshot
 		run,
 		ompVersion: async () => (config === undefined ? "unknown" : await readVersion([config.ompExecutable, "--version"])),
 		hostOps: (host) => resolveTaskHost(host, config?.dispatchHosts, { run, recordsRepo: config?.recordsRepo }),
-		...(options.board === undefined ? {} : { board: options.board }),
 		...(options.usageLimits === true ? { usageLimits: true } : {}),
 	};
 }
@@ -89,7 +65,7 @@ export function snapshotReader(options: SnapshotAssemblyOptions): () => Promise<
 	);
 }
 
-/** Whether `<home>/config.json` exists: a home without it is a valid install with no channels and no herdr. */
+/** Whether `<home>/config.json` exists: a home without it is a valid install with no channels. */
 export function hasConfig(homeDir: string): boolean {
 	return existsSync(join(homeDir, "config.json"));
 }

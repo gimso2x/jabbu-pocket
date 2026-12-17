@@ -1,10 +1,8 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readCappedText } from "../src/core/capped-body";
 import { renderMarkdown } from "../src/dashboard/markdown";
-import { fetchPaneUpstream, type UpstreamPaneResult } from "../src/dashboard/proxy-fetch";
 
 describe("capped-body", () => {
-	const PANE_MAX = 10 * 1024 * 1024;
 	const JWKS_MAX = 1 * 1024 * 1024;
 	const MIB = new Uint8Array(1024 * 1024).fill(0x61);
 
@@ -32,55 +30,6 @@ describe("capped-body", () => {
 		);
 		return state;
 	}
-
-	let restore: (() => void) | undefined;
-	afterEach(() => {
-		restore?.();
-		restore = undefined;
-	});
-
-	/** Every `fetch` answers with `respond()`; restored after the test. */
-	function stubFetch(respond: () => Response): void {
-		const spy = spyOn(globalThis, "fetch").mockImplementation((async () => respond()) as unknown as typeof fetch);
-		restore = () => spy.mockRestore();
-	}
-
-	async function paneRead(): Promise<{ result: UpstreamPaneResult; errors: string[] }> {
-		const errors: string[] = [];
-		const result = await fetchPaneUpstream("http://herdr.test/api/pane", "http://herdr.test", {
-			onError: (error) => errors.push(error),
-		});
-		return { result, errors };
-	}
-
-	describe("capped body read: upstream pane", () => {
-		test("a declared length past the cap fails before any byte is read", async () => {
-			const body = trackedBody([MIB]);
-			stubFetch(() => new Response(body.stream, { headers: { "content-length": String(PANE_MAX + 1) } }));
-			const { result, errors } = await paneRead();
-			expect(result).toEqual({ ok: false });
-			expect(errors).toEqual([`Error: upstream body too large: ${PANE_MAX + 1} bytes`]);
-			expect(body.pulls).toBe(0);
-		});
-
-		test("a body growing past the cap while read is cancelled and fails", async () => {
-			const body = trackedBody(Array.from({ length: 11 }, () => MIB));
-			stubFetch(() => new Response(body.stream));
-			const { result, errors } = await paneRead();
-			expect(result).toEqual({ ok: false });
-			expect(errors).toEqual([`Error: upstream body over ${PANE_MAX} bytes`]);
-			expect(body.cancelled).toBe(true);
-		});
-
-		test("a body within the cap comes back whole, multibyte text split across chunks intact", async () => {
-			const bytes = new TextEncoder().encode('{"text":"가나다"}');
-			const body = trackedBody([bytes.slice(0, 10), bytes.slice(10)]);
-			stubFetch(() => new Response(body.stream, { status: 200 }));
-			const { result, errors } = await paneRead();
-			expect(result).toEqual({ ok: true, status: 200, body: '{"text":"가나다"}' });
-			expect(errors).toEqual([]);
-		});
-	});
 
 	describe("readCappedText: the error text names its source", () => {
 		test("declared past the cap → `<label> body too large: <n> bytes`, nothing read", async () => {

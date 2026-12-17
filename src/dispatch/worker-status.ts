@@ -1,7 +1,7 @@
 /** Worker-agnostic result shapes and bounds shared by every task runtime (headless, ssh-omp) and the sweep that reads them. */
 
-/** A worker's `agent_status` values, plus `gone` for a name the runtime does not have. */
-export type WorkerAgentStatus = "idle" | "working" | "blocked" | "done" | "unknown" | "gone";
+/** A worker's state: a turn in progress, between turns, or `gone` for a name the runtime does not have. */
+export type WorkerAgentStatus = "idle" | "working" | "gone";
 
 /** `sessionPath`: the worker's omp session jsonl (absolute, `.jsonl`), when the runtime names one. */
 export type WorkerAgentStatusResult =
@@ -12,7 +12,7 @@ export type WorkerAgentStatusResult =
 export type WorkerPromptResult = { ok: true } | { ok: false; error: string; unconfirmed?: true };
 
 export interface WorkerInterruptResult {
-	/** True only when the re-read state after the interrupt is idle, done or blocked. */
+	/** True only when the re-read state after the interrupt is idle. */
 	confirmed: boolean;
 	/** The re-read state; absent when the interrupt was refused or the re-read failed. */
 	status?: WorkerAgentStatus;

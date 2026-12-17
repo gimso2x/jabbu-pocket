@@ -9,7 +9,6 @@ import { readTierConfidence } from "../tasks/docs";
 import type { TaskStatus } from "../tasks/ledger";
 import { agyModelOf } from "../tasks/worker-tier";
 import { hostTimezone } from "../time";
-import type { BoardCard } from "./board";
 import { readTailJsonlRecordsSince, readTailJsonlRecordsUntil } from "./jsonl";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot-jobs";
 import { columnsOf, readApprovals } from "./trace-approvals";
@@ -194,15 +193,6 @@ export function readCwdTrace(
 	const file = fileRead.value;
 	if (file === undefined) return { ok: false, error: "no_session" };
 	return readSessionTrace(file, where.now, live);
-}
-
-/** A worker card's trace: its omp session folder (by cwd) newest file. Only local omp cards. */
-export function readCardTrace(
-	card: Pick<BoardCard, "local" | "agent" | "cwd" | "status">,
-	where: { userHome: string; sessionsRoot: string; now: number },
-): TurnTrace {
-	if (!card.local || card.agent !== "omp") return { ok: false, error: "unsupported_card" };
-	return readCwdTrace(card.cwd, card.status === "working", where);
 }
 
 /**

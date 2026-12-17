@@ -467,7 +467,7 @@ describe("task-autoland", () => {
 				expect(end.landed).toBeUndefined();
 				expect(h.calls()).toBe(1);
 				expect(gd.store.tasks.require(row.taskId).status).toBe("review");
-				const card = buildReachedCard(row, h.gate.judgement, OWNER, undefined, {
+				const card = buildReachedCard(row, h.gate.judgement, OWNER, {
 					kind: "skipped",
 					reasons: end.blockers,
 					gate: end.gate,

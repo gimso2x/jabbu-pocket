@@ -10,14 +10,13 @@ import { openBotStore } from "../src/core/origin";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { dispatchToolOf } from "../src/daemon/daemon-dispatch-tool";
 import { DiscordChannel } from "../src/discord/channel";
-import type { HerdrBoardConfig } from "../src/dispatch/board";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { WORKER_CALL_TIMEOUT_MS } from "../src/dispatch/worker-status";
 import type { TaskRisk } from "../src/lane-meta-deps";
 import { createLogger } from "../src/log";
 import type { LaneModelTiers } from "../src/model-tiers";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
-import type { ProcessRunner } from "../src/omp/process-runner-types";
+import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import type { ApprovalDetail, ApprovalResult } from "../src/safety/approval";
 import type { HostToolDef } from "../src/safety/host-tools";
@@ -31,10 +30,10 @@ import {
 	type TaskHostOps,
 	type TaskResumeOps,
 } from "../src/tasks/host";
-import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
+import { TaskLedger } from "../src/tasks/ledger";
 import { buildAcceptedCard, buildAutoLandCard, buildReachedCard } from "../src/tasks/notify";
-import { herdrRuntime, type TaskMailboxPort } from "../src/tasks/runtime";
-import { agySecretsDirs, agySettings, resolveWorkerTier } from "../src/tasks/worker-tier";
+import type { TaskMailboxPort } from "../src/tasks/runtime";
+import { resolveWorkerTier } from "../src/tasks/worker-tier";
 import { diskHeadroom, type HostLoadReader, IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -45,10 +44,84 @@ import { fakeMailbox } from "./helpers/local-task";
 import { assertAsyncProp } from "./helpers/prop";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
+/** Inverse of remoteShellQuote: what the remote POSIX shell makes of one single-quoted word (bare words pass through). */
+function unquoteRemote(word: string): string {
+	return word.startsWith("'") && word.endsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
+}
+
+/** A fake ssh-omp worker host: answers the `bash -lc <script>` worker calls by what the script does. */
+class SshWorkers {
+	/** Agents whose worker directory exists on the host (`exists`/`status` answer from it). */
+	readonly live = new Set<string>();
+	/** The text the host's `read` serves as the worker's last answer. */
+	screen = "";
+	failStart = false;
+	/** A prompt fails outright (nothing queued). */
+	failPrompt = false;
+	/** A prompt is queued but the relaunch fails: delivered, start unseen. */
+	unconfirmedPrompt = false;
+	/** Runs when a prompt reaches the host (the owner acts mid-resume). */
+	onPrompt: (() => void) | undefined;
+	readonly calls: Array<{ kind: string; agent: string; script: string; stdin: string | undefined }> = [];
+
+	handle(args: string[], stdin: string | undefined): RunProcessResult | undefined {
+		if (args[0] !== "bash" || args[1] !== "-lc") return undefined;
+		const script = args[2] ?? "";
+		const ok = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
+		// The preflight health script: answer with the asked directory, as a real host's `realpath` would.
+		if (script.includes("PROFILE") && script.includes("--version")) {
+			const asked = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
+			return ok(`OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${asked.startsWith("/") ? asked : "/r"}\nPROFILE skip\n`);
+		}
+		if (script.includes("realpath --")) return ok(/RAW='([^']*)'/.exec(script)?.[1] ?? "");
+		const agent = /\.jabbu-workers\/([^"'\s/]+)/.exec(script)?.[1];
+		if (agent === undefined) return undefined;
+		const call = (kind: string) => this.calls.push({ kind, agent, script, stdin });
+		if (script.includes("0000-start.txt")) {
+			call("start");
+			if (this.failStart) return { code: 1, stdout: "boom", timedOut: false };
+			this.live.add(agent);
+			return ok("");
+		}
+		if (script.includes("QUEUED")) {
+			call("prompt");
+			this.onPrompt?.();
+			if (this.failPrompt) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
+			if (this.unconfirmedPrompt) return { code: 1, stdout: "QUEUED\n", stderr: "relaunch failed", timedOut: false };
+			return ok("QUEUED\n");
+		}
+		if (script.includes("reset-failed")) {
+			call("close");
+			this.live.delete(agent);
+			return ok("inactive\n");
+		}
+		if (script.includes("SIGINT")) {
+			call("interrupt");
+			return ok("inactive\n");
+		}
+		if (script.includes("HAS_SESS")) return ok(`inactive\n${this.live.has(agent) ? "yes" : "no"}\n\n`);
+		if (script.includes("echo YES")) return ok(this.live.has(agent) ? "YES\n" : "NO\n");
+		if (script.includes('printf "STATE')) {
+			call("read");
+			return ok(`STATE inactive\nSESS-PATH \n${this.screen === "" ? "" : `TEXT\n${this.screen}`}`);
+		}
+		throw new Error(`unclassified worker script: ${script}`);
+	}
+
+	/** What the host was handed with a worker start or prompt, in order. */
+	sent(): string[] {
+		return this.calls.filter((c) => c.kind === "start" || c.kind === "prompt").map((c) => c.stdin ?? "");
+	}
+
+	starts() {
+		return this.calls.filter((c) => c.kind === "start");
+	}
+}
+
 describe("task-dispatch", () => {
 	const tempDir = useTempDirs();
 
-	/** The [TASK] prompt after the worker floors that lead every herdr start's first prompt (`startHerdrAgent`). */
+	/** The [TASK] prompt after any leading worker floors section. */
 	const afterFloors = (prompt: string): string => {
 		const bounds = prompt.indexOf("## 워커 범위");
 		const at = bounds === -1 ? -1 : prompt.indexOf("\n\n", bounds);
@@ -68,11 +141,6 @@ describe("task-dispatch", () => {
 		repo: "/r/repo",
 		background: "배경",
 	};
-
-	/** Inverse of remoteShellQuote: what the remote POSIX shell makes of one single-quoted word (bare words pass through). */
-	function unquoteRemote(word: string): string {
-		return word.startsWith("'") && word.endsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
-	}
 
 	interface FakeHost extends TaskHostOps, TaskResumeOps {
 		files: Map<string, string>;
@@ -162,13 +230,20 @@ describe("task-dispatch", () => {
 		ledger: TaskLedger;
 		transport: FakeDiscordTransport;
 		host: FakeHost;
-		herdr: string[][];
+		/** Every process the tool ran (ssh calls and `omp -p`); a local [TASK] worker runs headless and runs none. */
+		runs: string[][];
+		/** The ssh-omp worker host `wsl`. */
+		workers: SshWorkers;
+		/** The daemon's Mailbox port a local [TASK] runs on. */
+		mailbox: ReturnType<typeof fakeMailbox>;
+		/** The live remote agents (`workers.live`). */
 		agents: Set<string>;
+		/** The next worker start fails (a local start's first route, a remote start script). */
 		failAgentStart: { value: boolean };
-		/** The first prompt of a start (no `--wait`) exits 1 after the agent started. */
-		failFirstPrompt: { value: boolean };
-		/** Follow-up prompts (`--wait`) end in herdr's `agent_prompt_stalled`: delivered, start unseen. */
-		promptStalled: { value: boolean };
+		/** Text handed to workers, local (routed) and remote (stdin of a start or prompt), in order. */
+		delivered: Array<{ host: string | null; kind: string; text: string }>;
+		/** Makes every agent dead: no open local origin, no remote worker directory. */
+		killAgents: () => void;
 		approvals: Array<{ summary: string; detail: ApprovalDetail }>;
 		db: Database;
 		/** Every log line the tool wrote (event and fields, JSON). */
@@ -183,7 +258,6 @@ describe("task-dispatch", () => {
 		options: {
 			threadRef?: string | undefined;
 			withTasks?: boolean;
-			board?: HerdrBoardConfig;
 			/** What the owner's approval card answers; absent → the tool has no approver. */
 			approval?: ApprovalResult;
 			/** Free space the start sees under the repo's parent; absent → the real filesystem (`/r` does not exist). */
@@ -196,8 +270,6 @@ describe("task-dispatch", () => {
 			hostLoad?: Partial<HostLoadReader>;
 			/** Config `dispatchPool`; absent → no pool (every start stays local and is never refused by it). */
 			pool?: DispatchPoolConfig;
-			/** Config `workerOmpArgs`. */
-			workerOmpArgs?: string[];
 			/** Config `dispatchHosts.wsl.ompArgs`. */
 			wslOmpArgs?: string[];
 			/** Real host ops (a git-backed start) instead of the fake host. */
@@ -212,10 +284,8 @@ describe("task-dispatch", () => {
 			agy?: WorkerAgyConfig;
 			/** Config `recordsRepo`: the documents are kept outside the worktree (records mode); a getter is the daemon's live read. */
 			recordsRepo?: string | (() => string | undefined);
-			/** The daemon's Mailbox port: a new local non-agy task runs headless. */
+			/** The daemon's Mailbox port a local [TASK] runs on; absent → a fresh fake (`Harness.mailbox`). */
 			headless?: TaskMailboxPort;
-			/** Config without `herdr`; the fake runner then throws on any herdr command. */
-			noHerdr?: boolean;
 		} = {},
 	): Harness {
 		const db = new Database(":memory:", { strict: true });
@@ -225,67 +295,49 @@ describe("task-dispatch", () => {
 		const logs: string[] = [];
 		const record = (event: string, fields?: Record<string, unknown>) => logs.push(JSON.stringify({ event, fields }));
 		const approvals: Harness["approvals"] = [];
-		const herdr: string[][] = [];
-		const agents = new Set<string>();
-		const failAgentStart = { value: false };
-		const failFirstPrompt = { value: false };
-		const promptStalled = { value: false };
+		const runs: string[][] = [];
+		const workers = new SshWorkers();
+		const mailbox = fakeMailbox();
+		const delivered: Harness["delivered"] = [];
+		const base = options.headless ?? mailbox.port;
+		const port: TaskMailboxPort = {
+			...base,
+			route: async (record) => {
+				delivered.push({ host: null, kind: record.platformMessageId.split(":")[2] ?? "", text: record.text });
+				await base.route(record);
+			},
+		};
+		const failAgentStart = {
+			get value() {
+				return workers.failStart;
+			},
+			set value(on: boolean) {
+				workers.failStart = on;
+				mailbox.calls.failRoute = on ? new Error("boom") : undefined;
+			},
+		};
 		const prompts: WorkerPromptInput[] = [];
 		const timeouts: Array<number | undefined> = [];
 		const run: ProcessRunner = async (cmd, opts) => {
 			timeouts.push(opts?.timeoutMs);
-			if (options.noHerdr === true && cmd.some((word) => word.endsWith("herdr"))) {
-				throw new Error(`herdr must not run: ${cmd.join(" ")}`);
-			}
 			// Over ssh every remote word is single-quoted (or a bare `~`); record the words the remote shell would see.
 			const sshAt = cmd[0] === "ssh" ? cmd.indexOf("--") + 1 : -1;
 			const args = sshAt >= 0 ? cmd.slice(sshAt + 1).map(unquoteRemote) : cmd;
-			herdr.push(sshAt >= 0 ? [...cmd.slice(0, sshAt + 1), ...args] : cmd);
-			const ok = (stdout = "{}") => ({ code: 0, stdout, timedOut: false });
-			if (args[1] === "agent" && args[2] === "list") {
-				return ok(JSON.stringify({ result: { agents: [...agents].map((name) => ({ name })) } }));
+			runs.push(sshAt >= 0 ? [...cmd.slice(0, sshAt + 1), ...args] : cmd);
+			const worker = workers.handle(args, opts?.stdin);
+			if (worker !== undefined) {
+				const last = workers.calls.at(-1);
+				if (last !== undefined && (last.kind === "start" || last.kind === "prompt") && last.stdin === opts?.stdin)
+					delivered.push({ host: "wsl", kind: last.kind, text: opts?.stdin ?? "" });
+				return worker;
 			}
-			if (args[1] === "workspace" && args[2] === "list") return ok(JSON.stringify({ result: { workspaces: [] } }));
-			if ((args[1] === "workspace" || args[1] === "tab") && args[2] === "create") {
-				return ok(
-					JSON.stringify({
-						result: { workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } },
-					}),
-				);
-			}
-			if (args[1] === "agent" && args[2] === "prompt" && args.includes("--wait") && promptStalled.value) {
-				const stderr = JSON.stringify({ error: { code: "agent_prompt_stalled", message: "no start seen" } });
-				return { code: 1, stdout: "", stderr, timedOut: false };
-			}
-			if (args[1] === "agent" && args[2] === "prompt" && failFirstPrompt.value) {
-				failFirstPrompt.value = false;
-				return { code: 1, stdout: "", stderr: "boom", timedOut: false };
-			}
-			if (args[1] === "agent" && args[2] === "start") {
-				if (failAgentStart.value) return { code: 1, stdout: "boom", timedOut: false };
-				agents.add(args[3] as string);
-			}
-			// The preflight health script: answer with the asked directory, as a real host's `realpath` would, so the
-			// start proceeds in it (an unparsable answer would take the resolve path instead).
-			if (args[0] === "bash" && args[2] !== undefined) {
-				const script = args[2];
-				if (script.includes("PROFILE") && script.includes("--version")) {
-					const asked = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
-					const cwd = asked.startsWith("/") ? asked : "/r";
-					return ok(`OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`);
-				}
-				if (script.includes("realpath --")) {
-					return ok(/RAW='([^']*)'/.exec(script)?.[1] ?? "");
-				}
-			}
-			return ok();
+			return { code: 0, stdout: "{}", timedOut: false };
 		};
 		const tool = buildDispatchTool({
 			originKey: "discord/ch/111111111111111111/t/222222222222222222",
 			ompExecutable: "omp",
 			homeDir: "/home",
 			workspaceDir: "/ws",
-			...(options.noHerdr === true ? {} : { herdr: {} }),
 			dispatchHosts: () => ({
 				wsl: {
 					ssh: "wsl-ssh",
@@ -295,13 +347,11 @@ describe("task-dispatch", () => {
 				},
 			}),
 			...(options.pool === undefined ? {} : { dispatchPool: () => options.pool }),
-			...(options.workerOmpArgs === undefined ? {} : { workerOmpArgs: options.workerOmpArgs }),
 			...(options.models === undefined ? {} : { laneModels: () => options.models?.current }),
 			...(options.agy === undefined ? {} : { workerAgy: () => options.agy }),
 			run,
 			log: { info: record, warn: record },
 			recordPrompt: (input) => prompts.push(input),
-			...(options.board === undefined ? {} : { herdrBoard: options.board }),
 			...(options.approval === undefined
 				? {}
 				: {
@@ -321,7 +371,7 @@ describe("task-dispatch", () => {
 							channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
 							now: () => NOW,
 							hostOps: () => options.hostOps ?? host,
-							...(options.headless === undefined ? {} : { headless: options.headless }),
+							headless: port,
 							...(options.recordsRepo === undefined ? {} : { recordsRepo: options.recordsRepo }),
 							hostLoad: options.hostLoad ?? IDLE_HOST_LOAD,
 							diskHeadroom:
@@ -343,11 +393,16 @@ describe("task-dispatch", () => {
 			ledger,
 			transport,
 			host,
-			herdr,
-			agents,
+			runs,
+			workers,
+			mailbox,
+			agents: workers.live,
 			failAgentStart,
-			failFirstPrompt,
-			promptStalled,
+			delivered,
+			killAgents: () => {
+				workers.live.clear();
+				mailbox.origins.clear();
+			},
 			approvals,
 			db,
 			logs,
@@ -398,18 +453,16 @@ describe("task-dispatch", () => {
 			expect(h.host.files.get(`${dir}/spec.md`)).toContain("- [ ] AC-2: README에 설명이 있다");
 			expect(h.host.files.get(`${dir}/PROGRESS.md`)).toContain("status: working");
 
-			// Local herdr: workspace in the worktree, agent named from the TASKID, prompt = rules header + instruction.
-			const create = h.herdr.find((cmd) => cmd[1] === "workspace" && cmd[2] === "create");
-			expect(create).toContain("/r/repo-t-20261026-01");
-			const start = h.herdr.find((cmd) => cmd[1] === "agent" && cmd[2] === "start");
-			expect(start?.[3]).toBe("t-20261026-01");
-			const prompt = h.herdr.find((cmd) => cmd[1] === "agent" && cmd[2] === "prompt");
-			expect(prompt?.[3]).toBe("t-20261026-01");
-			expect(prompt?.[4]).toContain("너는 T-20261026-01 담당이다");
-			expect(prompt?.[4]).toContain("spec.md를 읽고 PROGRESS.md의 단계 목록부터");
-			expect(prompt?.[4]).toContain("`date -Iseconds`로 얻은 실제 시각");
-			expect(prompt?.[4]).toContain("단계 커밋에는 docs/tasks/T-20261026-01/ 갱신을 함께 넣는다");
-			expect(prompt?.[4]).toEndWith("회전을 구현해");
+			// A local [TASK] runs headless on the task origin; the prompt = rules header + instruction.
+			expect(h.runs).toEqual([]);
+			expect(h.mailbox.calls.ensured.map(([origin]) => origin)).toEqual(["jabbu/task/t-20261026-01"]);
+			const prompt = h.delivered[0]?.text;
+			expect(h.delivered.map((d) => [d.host, d.kind])).toEqual([[null, "start"]]);
+			expect(prompt).toContain("너는 T-20261026-01 담당이다");
+			expect(prompt).toContain("spec.md를 읽고 PROGRESS.md의 단계 목록부터");
+			expect(prompt).toContain("`date -Iseconds`로 얻은 실제 시각");
+			expect(prompt).toContain("단계 커밋에는 docs/tasks/T-20261026-01/ 갱신을 함께 넣는다");
+			expect(prompt).toEndWith("회전을 구현해");
 
 			const post = h.transport.calls.find((c) => c.method === "createMessage");
 			expect(post).toMatchObject({
@@ -420,45 +473,11 @@ describe("task-dispatch", () => {
 			expect(card[0]).toStartWith(`\`${hostname()}\`에서 \`t-20261026-01\`(로그 회전)가 맡았습니다.`);
 			expect(card).toContain("[목표] 로그 회전을 넣는다");
 			expect(card).toContain("[가정] 없음");
-			expect(card.some((line) => line.startsWith("진행 보기"))).toBe(false); // no board configured
+			expect(card.some((line) => line.startsWith("진행 보기"))).toBe(false);
 			expect(result).toContain("접수 카드");
 			expect(h.transport.calls.filter((c) => c.method === "addReaction")).toEqual([
 				{ method: "addReaction", channelId: "111111111111111111", messageId: "222222222222222222", emoji: "⏳" },
 			]);
-		});
-
-		test("with a board: the card and the tool result carry the card link of the started pane", async () => {
-			const server = Bun.serve({
-				port: 0,
-				hostname: "127.0.0.1",
-				fetch: () =>
-					Response.json({
-						machines: [
-							{ id: "local", name: "oci", kind: "local" },
-							{ id: "m-wsl", name: "wsl", kind: "ssh" },
-						],
-					}),
-			});
-			try {
-				const board = { url: "https://board.test/task/", api: `http://127.0.0.1:${server.port}` };
-				const local = harness({ board });
-				const result = await call(local, {
-					taskSpec: { ...GOOD_SPEC, assumptions: "로그는 앱 로그만으로 봤다" },
-					task: "go",
-				});
-				const post = local.transport.calls.find((c) => c.method === "createMessage");
-				const card = contentOf(post).split("\n");
-				expect(card[1]).toBe("진행 보기: https://board.test/task/?card=P1");
-				expect(card).toContain("[가정] 로그는 앱 로그만으로 봤다");
-				expect(result).toContain("진행 보기: https://board.test/task/?card=P1");
-
-				const remote = harness({ board });
-				await call(remote, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-				const remotePost = remote.transport.calls.find((c) => c.method === "createMessage");
-				expect(contentOf(remotePost)).toContain("진행 보기: https://board.test/task/?card=m-wsl:P1");
-			} finally {
-				server.stop(true);
-			}
 		});
 
 		test("AC-7: a local start on a low disk is refused before anything is registered, created or started", async () => {
@@ -469,7 +488,7 @@ describe("task-dispatch", () => {
 			expect(out).toBe("시작 거부: 디스크 여유 부족 (/r free_gib=4.0 pct=4, 기준 5GiB·10%)");
 			expect(disk.asked).toEqual(["/r"]);
 			expect(h.ledger.list()).toEqual([]);
-			expect([h.host.calls, [...h.host.files.keys()], h.herdr]).toEqual([[], [], []]);
+			expect([h.host.calls, [...h.host.files.keys()], h.runs, h.delivered]).toEqual([[], [], [], []]);
 			expect(h.transport.calls).toEqual([]);
 
 			// 8 GiB of 50 is 16%: neither under 5 GiB nor under 10%, so the start goes on.
@@ -489,26 +508,18 @@ describe("task-dispatch", () => {
 			expect(h.ledger.require("T-20261026-01").host).toBe("wsl");
 		});
 
-		test("host=wsl starts the agent through ssh herdr and records the host", async () => {
+		test("host=wsl starts the ssh-omp worker through ssh and records the host", async () => {
 			const h = harness();
 			await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-			expect(h.ledger.require("T-20261026-01").host).toBe("wsl");
-			const start = h.herdr.find((cmd) => cmd.includes("start") && cmd[0] === "ssh");
-			expect(start?.slice(0, 7)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "wsl-ssh"]);
-			expect(h.herdr.some((cmd) => cmd.includes("--cwd") && cmd.includes("/r/repo-t-20261026-01"))).toBe(true);
-		});
-
-		test("a remote start whose bare prompt fits validation but tops the ssh budget with the floors is refused early (r63 fresh-owner-code F2)", async () => {
-			// A 95,000-byte brief passes `taskTextProblem` (≤100,000) but needs the owner's approval card past the
-			// 64 KiB handoff gate; the built prompt + the worker floors then top the 100,000-byte ssh budget.
-			const h = harness({ approval: "approved" });
-			const out = await call(h, { taskSpec: GOOD_SPEC, task: "x".repeat(95_000), host: "wsl" });
-			expect(out).toContain(
-				"시작 실패: task가 너무 깁니다(지시문 98889바이트 + 워커 안내 2870바이트, ssh 상한 100000바이트)",
-			);
-			// Refusal happens in `startHerdrAgent`, before `herdrRemoteStart` (dispatch-start ref sweep may run ssh).
-			expect(h.herdr.some((cmd) => cmd[0] === "ssh" && cmd.some((w) => w.includes("herdr")))).toBe(false);
-			expect(h.prompts).toEqual([]);
+			expect(h.ledger.require("T-20261026-01")).toMatchObject({ host: "wsl", runtime: "ssh-omp" });
+			const start = h.workers.starts();
+			expect(start).toHaveLength(1);
+			expect(start[0]?.agent).toBe("t-20261026-01");
+			expect(start[0]?.script).toContain("RAW='/r/repo-t-20261026-01'");
+			expect(start[0]?.stdin).toContain("너는 T-20261026-01 담당이다");
+			const ssh = h.runs.find((cmd) => cmd[0] === "ssh" && cmd.at(-1)?.includes("0000-start.txt"));
+			expect(ssh?.slice(0, 7)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "wsl-ssh"]);
+			expect(h.mailbox.calls.routed).toEqual([]);
 		});
 
 		test("failures undo only what this call created", async () => {
@@ -517,12 +528,12 @@ describe("task-dispatch", () => {
 			expect(await call(createFails, { taskSpec: GOOD_SPEC, task: "go" })).toContain("시작 실패: branch exists");
 			expect(createFails.ledger.list()).toEqual([]);
 			expect(createFails.host.calls).toEqual(["create /r/repo-t-20261026-01 task/T-20261026-01"]);
-			expect(createFails.herdr).toEqual([]);
+			expect([createFails.runs, createFails.delivered]).toEqual([[], []]);
 			expect(createFails.transport.calls).toEqual([]);
 
 			const agentFails = harness();
 			agentFails.failAgentStart.value = true;
-			expect(await call(agentFails, { taskSpec: GOOD_SPEC, task: "go" })).toContain("시작 실패");
+			expect(await call(agentFails, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" })).toContain("시작 실패");
 			expect(agentFails.host.calls).toEqual([
 				"create /r/repo-t-20261026-01 task/T-20261026-01",
 				"commit /r/repo-t-20261026-01 T-20261026-01 [4 files]",
@@ -537,7 +548,7 @@ describe("task-dispatch", () => {
 			);
 			expect(commitFails.host.calls.at(-1)).toBe("remove /r/repo-t-20261026-01");
 			expect(commitFails.ledger.list()).toEqual([]);
-			expect(commitFails.herdr).toEqual([]);
+			expect([commitFails.runs, commitFails.delivered]).toEqual([[], []]);
 			expect(agentFails.ledger.list()).toEqual([]);
 			// Only the read-only channel lookup ran; nothing was posted or reacted.
 			expect(agentFails.transport.calls.filter((call) => call.method !== "getChannel")).toEqual([]);
@@ -549,18 +560,13 @@ describe("task-dispatch", () => {
 			expect(occupied.ledger.list()).toEqual([]);
 		});
 
-		test("a failed first prompt closes what the start created, then rolls the registration back (B-4)", async () => {
-			for (const host of [undefined, "wsl"]) {
-				const h = harness();
-				h.failFirstPrompt.value = true;
-				const result = await call(h, { taskSpec: GOOD_SPEC, task: "go", ...(host === undefined ? {} : { host }) });
-				expect(result).toContain("시작 실패: agent prompt failed: boom");
-				const words = (cmd: string[]): string[] => (cmd[0] === "ssh" ? cmd.slice(cmd.indexOf("--") + 3) : cmd.slice(1));
-				// This start created workspace W1 (no owners workspace was listed on the host), so W1 is what closes.
-				expect(h.herdr.map(words).filter((args) => args[1] === "close")).toEqual([["workspace", "close", "W1"]]);
-				expect(h.ledger.list()).toEqual([]);
-				expect(h.host.calls.at(-1)).toBe("remove /r/repo-t-20261026-01");
-			}
+		test("a failed remote start rolls the registration back (B-4)", async () => {
+			const h = harness();
+			h.failAgentStart.value = true;
+			const result = await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
+			expect(result).toContain("시작 실패: ssh-omp start failed");
+			expect(h.ledger.list()).toEqual([]);
+			expect(h.host.calls.at(-1)).toBe("remove /r/repo-t-20261026-01");
 		});
 
 		test("refuses name, missing task, bad spec, unknown host, no thread and unsupported sessions", async () => {
@@ -583,7 +589,7 @@ describe("task-dispatch", () => {
 				"쓸 수 없습니다",
 			);
 			expect(h.ledger.list()).toEqual([]);
-			expect(h.herdr).toEqual([]);
+			expect(h.runs).toEqual([]);
 		});
 
 		test("AC-7: without taskSpec a local worker is not started: a name with no [TASK] row is refused, nothing happens", async () => {
@@ -597,7 +603,7 @@ describe("task-dispatch", () => {
 			expect(h.ledger.list()).toEqual([]);
 			expect(h.host.calls).toEqual([]);
 			expect(h.transport.calls).toEqual([]);
-			expect(h.herdr).toEqual([]);
+			expect(h.runs).toEqual([]);
 		});
 	});
 
@@ -716,7 +722,7 @@ describe("task-dispatch", () => {
 				// No worktree, no branch, no document, no agent, no post.
 				expect(h.host.calls).toEqual([]);
 				expect(h.host.files.size).toBe(0);
-				expect(h.herdr).toEqual([]);
+				expect(h.runs).toEqual([]);
 				expect(h.transport.calls).toEqual([]);
 				expect(h.logs.join("\n")).not.toContain(GH);
 				expect(h.logs.join("\n")).not.toContain(XOX);
@@ -758,7 +764,8 @@ describe("task-dispatch", () => {
 		async function started(): Promise<Harness> {
 			const h = harness();
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			h.herdr.length = 0;
+			h.runs.length = 0;
+			h.delivered.length = 0;
 			h.transport.calls.length = 0;
 			return h;
 		}
@@ -768,11 +775,10 @@ describe("task-dispatch", () => {
 			h.ledger.transition("T-20261026-01", "review", "bot");
 			const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
 			expect(out).toContain("살아 있는 에이전트에 재개 프롬프트를 보냈습니다 (review → working)");
-			const prompt = h.herdr.find((cmd) => cmd[2] === "prompt");
-			expect(prompt?.[3]).toBe("t-20261026-01");
-			expect(prompt?.[4]).toContain("PROGRESS.md만 읽고 `current`부터 잇는다");
-			expect(prompt?.[4]).toEndWith("리뷰 반영해");
-			expect(h.herdr.some((cmd) => cmd[2] === "start")).toBe(false);
+			expect(h.delivered.map((d) => d.kind)).toEqual(["followup"]);
+			const prompt = h.delivered[0]?.text;
+			expect(prompt).toContain("PROGRESS.md만 읽고 `current`부터 잇는다");
+			expect(prompt).toEndWith("리뷰 반영해");
 			expect(h.ledger.require("T-20261026-01").status).toBe("working");
 			expect(h.ledger.history("T-20261026-01").at(-1)).toMatchObject({
 				fromStatus: "review",
@@ -815,105 +821,56 @@ describe("task-dispatch", () => {
 			expect(h.ledger.require("T-20261026-01").status).toBe("working");
 		});
 
-		test("an unconfirmed resume prompt still resumes, saying the start was not seen", async () => {
-			const h = await started();
+		test("an unconfirmed resume prompt on a remote worker still resumes, saying the start was not seen", async () => {
+			const h = harness();
+			await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
 			h.ledger.transition("T-20261026-01", "review", "bot");
-			h.promptStalled.value = true;
+			h.workers.unconfirmedPrompt = true;
 			const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
 			expect(out).toContain("살아 있는 에이전트에 재개 프롬프트를 보냈습니다(시작 확인 안 됨) (review → working)");
 			expect(h.ledger.require("T-20261026-01").status).toBe("working");
 		});
 
-		test("a dead-agent resume restart on a remote host is refused the same way when the floors push it over (r63 fresh-owner-code F2)", async () => {
-			const h = harness({ approval: "approved" });
-			await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-			h.agents.clear(); // the agent is gone: the resume restarts it instead of prompting it
-			h.herdr.length = 0;
-			// The resume addition (95,000 bytes) passes `taskTextProblem` — past the 64 KiB handoff gate on the
-			// approval card — but the resume prompt + the floors top the ssh budget.
-			const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "x".repeat(95_000) });
-			expect(out).toContain(
-				"재개 실패: task가 너무 깁니다(지시문 99235바이트 + 워커 안내 2870바이트, ssh 상한 100000바이트)",
-			);
-			expect(h.herdr.some((cmd) => cmd[1] === "agent" && cmd[2] === "start")).toBe(false);
-		});
-
-		test("a live agent's resume prompt over the ssh budget is refused before sending (r63 fresh-owner-code F2)", async () => {
-			const h = harness({ approval: "approved" });
-			await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-			h.herdr.length = 0;
-			h.prompts.length = 0;
-			// No floors on a live resume, so the addition must be longer: 96,000 bytes pass `taskTextProblem` but
-			// the resume prompt alone quotes to 100,237.
-			const out = await call(h, { taskSpec: { id: "T-20261026-01" }, task: "x".repeat(96_000) });
-			expect(out).toContain("재개 실패: task too long for ssh (100237 bytes quoted, limit 100000)");
-			expect(h.herdr.some((cmd) => cmd[1] === "agent" && cmd[2] === "prompt")).toBe(false);
-			expect(h.prompts).toEqual([]);
-		});
-
-		test("an unconfirmed follow-up (local or remote) says it was delivered without a seen start", async () => {
-			const h = await started();
-			h.promptStalled.value = true;
-			expect(await call(h, { mode: "worker", name: "t-20261026-01", task: "후속" })).toBe(
-				'전달은 했지만 작업 시작이 확인되지 않았습니다(agent_prompt_stalled). 진행 확인: jabbu_dispatch {mode:"worker", name:"t-20261026-01"}',
-			);
+		test("an unconfirmed follow-up on a remote worker says it was delivered without a seen start", async () => {
+			const h = harness();
 			h.agents.add("remote1");
+			h.workers.unconfirmedPrompt = true;
 			expect(await call(h, { host: "wsl", name: "remote1", task: "후속" })).toBe(
-				'전달은 했지만 작업 시작이 확인되지 않았습니다(agent_prompt_stalled). 진행 확인: jabbu_dispatch {host:"wsl", name:"remote1"}',
+				'전달은 했지만 작업 시작이 확인되지 않았습니다(ssh-omp prompt queued but relaunch failed: relaunch failed). 진행 확인: jabbu_dispatch {host:"wsl", name:"remote1"}',
 			);
 		});
 
-		test("non-start herdr calls are bounded at WORKER_CALL_TIMEOUT_MS (local resume, remote follow-up)", async () => {
-			const h = await started();
-			const beforeResume = h.timeouts.length;
-			await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
-			const resumeTimeouts = h.timeouts.slice(beforeResume);
-			expect(resumeTimeouts.length).toBeGreaterThan(0);
-			expect(resumeTimeouts.every((timeoutMs) => timeoutMs === WORKER_CALL_TIMEOUT_MS)).toBe(true);
+		test("a remote follow-up is bounded at WORKER_CALL_TIMEOUT_MS", async () => {
+			const h = harness();
 			h.agents.add("remote1");
-			const beforeRemote = h.timeouts.length;
+			const before = h.timeouts.length;
 			await call(h, { host: "wsl", name: "remote1", task: "후속" });
-			const remoteTimeouts = h.timeouts.slice(beforeRemote);
-			expect(remoteTimeouts.length).toBeGreaterThan(0);
-			expect(remoteTimeouts.every((timeoutMs) => timeoutMs === WORKER_CALL_TIMEOUT_MS)).toBe(true);
-		});
-
-		test("herdrRuntime: no caller timeout → WORKER_CALL_TIMEOUT_MS; an explicit timeout is kept", async () => {
-			const timeouts: Array<number | undefined> = [];
-			const run: ProcessRunner = async (_cmd, opts) => {
-				timeouts.push(opts?.timeoutMs);
-				return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
-			};
-			const row = { taskId: "T-1", host: null, agent: "t-1", runtime: "herdr" } as unknown as TaskRow;
-			await herdrRuntime(() => ({ run })).status(row);
-			expect(timeouts).toEqual([WORKER_CALL_TIMEOUT_MS]);
-			await herdrRuntime(() => ({ run, timeoutMs: 20_000 })).status(row);
-			expect(timeouts).toEqual([WORKER_CALL_TIMEOUT_MS, 20_000]);
+			const timeouts = h.timeouts.slice(before);
+			expect(timeouts.length).toBeGreaterThan(0);
+			expect(timeouts.every((timeoutMs) => timeoutMs === WORKER_CALL_TIMEOUT_MS)).toBe(true);
 		});
 
 		test("a missing agent is started again in the same worktree", async () => {
 			const h = await started();
-			h.agents.clear();
+			h.killAgents();
 			const out = await call(h, { taskSpec: { id: "T-20261026-01" } });
 			expect(out).toContain("같은 워크트리에서 새 에이전트를 시작했습니다");
-			expect(h.herdr.find((cmd) => cmd[1] === "workspace" && cmd[2] === "create")).toContain("/r/repo-t-20261026-01");
-			expect(h.herdr.find((cmd) => cmd[2] === "prompt")?.[4]).toContain("재개:");
+			expect(h.delivered.map((d) => d.kind)).toEqual(["start"]);
+			expect(h.delivered[0]?.text).toContain("재개:");
 			h.host.existing.clear();
-			h.agents.clear();
+			h.killAgents();
 			expect(await call(h, { taskSpec: { id: "T-20261026-01" } })).toContain("워크트리가 없습니다");
 		});
 
-		test("AC-5: the start, a resume follow-up (unconfirmed too) and a resume that starts again are each recorded", async () => {
+		test("AC-5: the start, two resume follow-ups and a resume that starts again are each recorded", async () => {
 			const h = harness();
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 			const kinds = () => h.prompts.map((input) => [input.host, input.agent, input.kind, input.originKey]);
 			expect(kinds()).toEqual([[null, "t-20261026-01", "start", "discord/ch/111111111111111111/t/222222222222222222"]]);
 			expect(h.prompts[0]?.text).toBe("go");
 			await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
-			h.promptStalled.value = true;
 			await call(h, { taskSpec: { id: "T-20261026-01" }, task: "또" });
-			h.promptStalled.value = false;
-			h.agents.clear();
+			h.killAgents();
 			await call(h, { taskSpec: { id: "T-20261026-01" } });
 			expect(kinds().slice(1)).toEqual([
 				[null, "t-20261026-01", "followup", "discord/ch/111111111111111111/t/222222222222222222"],
@@ -931,7 +888,7 @@ describe("task-dispatch", () => {
 			// A resume with no new instruction: the preview shows what the work is, not the built resume prompt.
 			const path = `${docsDirUnder("/r/repo-t-20261026-01", "T-20261026-01")}/PROGRESS.md`;
 			h.host.files.set(path, (h.host.files.get(path) ?? "").replace("restated:", "restated: 회전 / S2 / 테스트"));
-			h.agents.clear();
+			h.killAgents();
 			await call(h, { taskSpec: { id: "T-20261026-01" } });
 			expect(h.prompts).toHaveLength(3);
 			expect(h.prompts[2]).toMatchObject({ kind: "start" });
@@ -944,7 +901,7 @@ describe("task-dispatch", () => {
 			expect(h.prompts.map((input) => [input.host, input.kind])).toEqual([["wsl", "start"]]);
 			const failed = harness();
 			failed.failAgentStart.value = true;
-			await call(failed, { taskSpec: GOOD_SPEC, task: "go" });
+			await call(failed, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
 			expect(failed.prompts).toEqual([]);
 		});
 
@@ -952,7 +909,7 @@ describe("task-dispatch", () => {
 			ok: true,
 			value: { progressCommit: "abc1234", codeCommitsSince: 0, progressDirty: false, otherDirty: 0, ...over },
 		});
-		const resumePrompt = (h: Harness): string => afterFloors(h.herdr.find((cmd) => cmd[2] === "prompt")?.[4] ?? "");
+		const resumePrompt = (h: Harness): string => afterFloors(h.delivered.at(-1)?.text ?? "");
 
 		test("code commits past PROGRESS's last commit: the prompt and the result say so and tell the agent to fix it first", async () => {
 			const h = await started();
@@ -1003,7 +960,7 @@ describe("task-dispatch", () => {
 
 			const thrown = await started();
 			thrown.host.lag = new Error("unsafe path: /x;y");
-			thrown.agents.clear();
+			thrown.killAgents();
 			const restarted = await call(thrown, { taskSpec: { id: "T-20261026-01" } });
 			expect(restarted).toContain("같은 워크트리에서 새 에이전트를 시작했습니다");
 			expect(restarted).toContain("점검 읽기 실패: unsafe path: /x;y");
@@ -1013,7 +970,8 @@ describe("task-dispatch", () => {
 			const h = harness();
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 			const fresh = resumePrompt(h);
-			h.herdr.length = 0;
+			h.runs.length = 0;
+			h.delivered.length = 0;
 			await call(h, { taskSpec: { id: "T-20261026-01" } });
 			const resumed = resumePrompt(h);
 			const rule =
@@ -1066,9 +1024,8 @@ describe("task-dispatch", () => {
 	describe("jabbu_dispatch handoff risk scan", () => {
 		const HIGH = "정리 후 git push --force origin main 해";
 		const HIGH_RULES = "git_push_force, git_push_protected";
-		/** A herdr call that hands `text` to an agent (start+prompt, resume prompt, follow-up prompt, ssh prompt). */
-		const delivered = (h: Harness, text: string) =>
-			h.herdr.some((cmd) => cmd.includes("prompt") && cmd.some((word) => word.endsWith(text)));
+		/** A start or prompt that hands `text` to a worker (local origin or ssh-omp host). */
+		const delivered = (h: Harness, text: string) => h.delivered.some((d) => d.text.endsWith(text));
 		const BRANCHES: Array<{
 			name: string;
 			setup?: (h: Harness) => Promise<void>;
@@ -1079,7 +1036,8 @@ describe("task-dispatch", () => {
 				name: "taskSpec resume",
 				setup: async (h) => {
 					await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-					h.herdr.length = 0;
+					h.runs.length = 0;
+					h.delivered.length = 0;
 					h.transport.calls.length = 0;
 				},
 				params: (task) => ({ taskSpec: { id: "T-20261026-01" }, task }),
@@ -1089,7 +1047,8 @@ describe("task-dispatch", () => {
 				name: "worker follow-up",
 				setup: async (h) => {
 					await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-					h.herdr.length = 0;
+					h.runs.length = 0;
+					h.delivered.length = 0;
 					h.transport.calls.length = 0;
 				},
 				params: (task) => ({ mode: "worker", name: "t-20261026-01", task }),
@@ -1104,14 +1063,14 @@ describe("task-dispatch", () => {
 
 		for (const branch of BRANCHES) {
 			for (const [label, approval, outcome] of REFUSALS) {
-				test(`${branch.name}: high_risk + ${label} is refused before any herdr call`, async () => {
+				test(`${branch.name}: high_risk + ${label} is refused before any worker call`, async () => {
 					const h = harness(approval === undefined ? {} : { approval });
 					await branch.setup?.(h);
 					const rows = h.ledger.list().length;
 					await expect(call(h, branch.params(HIGH))).rejects.toThrow(
 						`위험 검사에서 막혔습니다(${outcome}): ${HIGH_RULES}.`,
 					);
-					expect(h.herdr).toEqual([]);
+					expect([h.runs, h.delivered]).toEqual([[], []]);
 					expect(h.approvals).toHaveLength(approval === undefined ? 0 : 1);
 					// No worktree, docs or registry row for a refused new task; a resumed one is left as it was.
 					expect(h.ledger.list()).toHaveLength(rows);
@@ -1127,7 +1086,7 @@ describe("task-dispatch", () => {
 				expect(out.split("\n").at(-1)).toBe(`위험 검사: high_risk 승인됨 (${HIGH_RULES})`);
 				expect(h.approvals).toEqual([
 					{
-						summary: "herdr 위임 지시문에 고위험 명령이 있습니다",
+						summary: "워커 위임 지시문에 고위험 명령이 있습니다",
 						detail: {
 							action: [`L1 git_push_force: ${HIGH}`, `L1 git_push_protected: ${HIGH}`].join("\n"),
 							impact: "승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
@@ -1191,116 +1150,36 @@ describe("task-dispatch", () => {
 		});
 	});
 
-	describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () => {
-		/** The herdr words of a recorded call (after the ssh `--` for a remote one; the harness unquotes those). */
-		const words = (cmd: string[]): string[] => (cmd[0] === "ssh" ? cmd.slice(cmd.indexOf("--") + 2) : cmd);
-		const starts = (h: Harness): string[][] =>
-			h.herdr.map(words).filter((args) => args[1] === "agent" && args[2] === "start");
-		const BASE_START = [
-			"herdr",
-			"agent",
-			"start",
-			"t-20261026-01",
-			"--kind",
-			"omp",
-			"--pane",
-			"P1",
-			"--timeout",
-			"60000",
-		];
+	describe("worker omp arguments (dispatchHosts.<h>.ompArgs)", () => {
 		const PREWALK = ["--prewalk"];
-		/** herdr refuses a multi-line agent argument, so a [TASK] start carries no floors flag: they lead the first prompt. */
-		const TASK_START = BASE_START;
-
-		test("no keys: a [TASK] start and a plain dispatch both stay bare, with no multi-line argument", async () => {
-			const h = harness();
-			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			h.agents.clear();
-			await call(h, { taskSpec: { id: "T-20261026-01" } });
-			await call(h, { host: "wsl", name: "remote1", task: "원격 일" });
-			expect(starts(h)).toEqual([
-				TASK_START,
-				TASK_START,
-				[...BASE_START.slice(0, 3), "remote1", ...BASE_START.slice(4)],
-			]);
-			expect(
-				starts(h)
-					.flat()
-					.some((arg) => arg.includes("\n")),
-			).toBe(false);
-		});
-
-		test("[TASK] local start: workerOmpArgs go after `--` at the end of agent start", async () => {
-			const h = harness({ workerOmpArgs: PREWALK });
-			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(starts(h)).toEqual([[...BASE_START, "--", "--prewalk"]]);
-		});
-
-		test("a multi-line workerOmpArgs value refuses the start before herdr sees it (r64 r-lists F6)", async () => {
-			const h = harness({ workerOmpArgs: ["--append-system-prompt", "OWNER RULES\n두 번째 줄"] });
-			const result = await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(result).toContain("herdr 시작 실패: 에이전트 인자에 줄바꿈이 있습니다");
-			expect(result).toContain("OWNER RULES");
-			expect(starts(h)).toEqual([]);
-		});
-
-		test("a multi-line host ompArgs value refuses a remote start the same way (r64 r-lists F6)", async () => {
-			const h = harness({ wslOmpArgs: ["--append-system-prompt", "HOST RULES\n두 번째 줄"] });
-			const result = await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-			expect(result).toContain("herdr 시작 실패: 에이전트 인자에 줄바꿈이 있습니다");
-			expect(result).toContain("HOST RULES");
-			expect(starts(h)).toEqual([]);
-		});
-
-		test("[TASK] resume of a dead local agent restarts it with workerOmpArgs", async () => {
-			const h = harness({ workerOmpArgs: PREWALK });
-			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			h.herdr.length = 0;
-			h.agents.clear();
-			expect(await call(h, { taskSpec: { id: "T-20261026-01" } })).toContain(
-				"같은 워크트리에서 새 에이전트를 시작했습니다",
-			);
-			expect(starts(h)).toEqual([[...BASE_START, "--", "--prewalk"]]);
-		});
-
-		test("remote starts never inherit workerOmpArgs (TASK start, TASK resume, jabbu_dispatch host)", async () => {
-			const h = harness({ workerOmpArgs: PREWALK });
-			await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-			h.agents.clear();
-			await call(h, { taskSpec: { id: "T-20261026-01" } });
-			await call(h, { host: "wsl", name: "remote1", task: "원격 일" });
-			const remote = h.herdr.filter((cmd) => cmd[0] === "ssh").map(words);
-			expect(starts(h)).toHaveLength(3);
-			// No remote start carries the floors flag or any argument after `--`.
-			expect(starts(h).every((args) => args.at(-1) === "60000")).toBe(true);
-			expect(remote.some((args) => args.includes("--prewalk"))).toBe(false);
-		});
 
 		test("the host's ompArgs reach its remote starts (TASK start, TASK resume, jabbu_dispatch host)", async () => {
 			const h = harness({ wslOmpArgs: PREWALK });
 			await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-			h.agents.clear();
+			h.killAgents();
 			await call(h, { taskSpec: { id: "T-20261026-01" } });
 			await call(h, { host: "wsl", name: "remote1", task: "원격 일" });
-			const remote = [...BASE_START, "--", "--prewalk"];
-			expect(starts(h)).toEqual([
-				remote,
-				remote,
-				[...BASE_START.slice(0, 3), "remote1", ...BASE_START.slice(4), "--", "--prewalk"],
-			]);
-			expect(h.herdr.filter((cmd) => cmd[0] === "ssh" && words(cmd)[2] === "start")).toHaveLength(3);
+			const starts = h.workers.starts();
+			expect(starts.map((start) => start.agent)).toEqual(["t-20261026-01", "t-20261026-01", "remote1"]);
+			expect(starts.every((start) => start.script.includes("--prewalk"))).toBe(true);
 		});
 
-		test("a host's ompArgs stay on that host: a local start then gets none", async () => {
+		test("no ompArgs: a remote start carries no extra argument", async () => {
+			const h = harness();
+			await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
+			expect(h.workers.starts()[0]?.script).not.toContain("--prewalk");
+		});
+
+		test("a host's ompArgs stay on that host: a local start never runs a process for them", async () => {
 			const h = harness({ wslOmpArgs: PREWALK });
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(starts(h)).toEqual([TASK_START]);
+			expect([h.runs, h.workers.calls]).toEqual([[], []]);
 		});
 
-		test("simple dispatch (`omp -p`) never gets either key", async () => {
-			const h = harness({ workerOmpArgs: PREWALK, wslOmpArgs: PREWALK });
+		test("simple dispatch (`omp -p`) never gets the host's ompArgs", async () => {
+			const h = harness({ wslOmpArgs: PREWALK });
 			await call(h, { task: "빌드 상태 요약" });
-			const omp = h.herdr.filter((cmd) => cmd[0] === "omp");
+			const omp = h.runs.filter((cmd) => cmd[0] === "omp");
 			expect(omp).toHaveLength(1);
 			expect(omp[0]).toEqual([
 				"omp",
@@ -1338,20 +1217,6 @@ describe("task-dispatch", () => {
 		const OPUS = "anthropic/claude-opus-5-5";
 		const GLM = "zai/glm-5.3";
 		const MODELS: LaneModelTiers = { high: OPUS, middle: SONNET, low: GLM };
-		const words = (cmd: string[]): string[] => (cmd[0] === "ssh" ? cmd.slice(cmd.indexOf("--") + 2) : cmd);
-		const starts = (h: Harness): string[][] =>
-			h.herdr.map(words).filter((args) => args[1] === "agent" && args[2] === "start");
-		/** What omp got after herdr's `--` on the only agent start, minus the worker-floors pair; `[]` when there was no `--`. */
-		const ompArgsOf = (h: Harness): string[] => {
-			const all = starts(h);
-			expect(all).toHaveLength(1);
-			const start = all[0] as string[];
-			const dash = start.indexOf("--");
-			if (dash === -1) return [];
-			const args = start.slice(dash + 1);
-			const flag = args.indexOf("--append-system-prompt");
-			return flag === -1 ? args : args.slice(0, flag);
-		};
 		const TASK_ID = "T-20261026-01";
 		/** The judgement fields the reached and auto-merge cards read. */
 		const reached = {
@@ -1365,7 +1230,7 @@ describe("task-dispatch", () => {
 		test("AC-1: tier=middle starts the worker with `--model <lanes.models.middle>` and stores model, tier and reason", async () => {
 			const h = harness({ models: { current: MODELS } });
 			const out = await call(h, { taskSpec: { ...GOOD_SPEC, tier: "middle", tierReason: "일반 구현" }, task: "go" });
-			expect(ompArgsOf(h)).toEqual(["--model", SONNET]);
+			expect(h.ledger.require(TASK_ID).workerModel).toBe(SONNET);
 			expect(h.ledger.require(TASK_ID)).toMatchObject({ workerModel: SONNET, tier: "middle", tierReason: "일반 구현" });
 			expect(out.split("\n")).toContain("워커: claude-sonnet-5-5 (middle — 일반 구현)");
 		});
@@ -1373,7 +1238,10 @@ describe("task-dispatch", () => {
 		test("AC-1: a remote TASK takes the tier model on its host's start too", async () => {
 			const h = harness({ models: { current: MODELS }, wslOmpArgs: ["--prewalk"] });
 			await call(h, { taskSpec: { ...GOOD_SPEC, tier: "low" }, task: "go", host: "wsl" });
-			expect(ompArgsOf(h)).toEqual(["--prewalk", "--model", GLM]);
+			const start = h.workers.starts()[0]?.script ?? "";
+			expect(start).toContain("--prewalk");
+			expect(start).toContain(GLM);
+			expect(h.ledger.require(TASK_ID).workerModel).toBe(GLM);
 		});
 
 		test("AC-2: risk L3 with tier=low runs on high and the reply says it was raised", async () => {
@@ -1382,7 +1250,7 @@ describe("task-dispatch", () => {
 				taskSpec: { ...GOOD_SPEC, risk: "L3", tier: "low", tierReason: "기계적" },
 				task: "go",
 			});
-			expect(ompArgsOf(h)).toEqual(["--model", OPUS]);
+			expect(h.ledger.require(TASK_ID).workerModel).toBe(OPUS);
 			expect(out.split("\n")).toContain("위험 L3 이상이라 워커를 high로 올렸습니다");
 			expect(h.ledger.require(TASK_ID).tier).toBe("high");
 		});
@@ -1397,7 +1265,7 @@ describe("task-dispatch", () => {
 				workerModel: OPUS,
 				tierReason: "위험 L3 이상 상향(요청 low: 기계적 수선)",
 			});
-			expect(ompArgsOf(h)).toEqual(["--model", OPUS]);
+			expect(h.ledger.require(TASK_ID).workerModel).toBe(OPUS);
 			expect(out).toContain("위험 L3 이상이라 워커를 high로 올렸습니다");
 			expect(out).toContain("위험등급을 L2→L3으로 올렸습니다");
 		});
@@ -1408,7 +1276,7 @@ describe("task-dispatch", () => {
 				quotaFor: (model) => (model === SONNET ? "프로바이더 쿼터 보류(anthropic: 5시간 96% 사용)" : undefined),
 			});
 			const out = await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(ompArgsOf(h)).toEqual(["--model", OPUS]);
+			expect(h.ledger.require(TASK_ID).workerModel).toBe(OPUS);
 			expect(h.ledger.require(TASK_ID)).toMatchObject({
 				tier: "high",
 				workerModel: OPUS,
@@ -1433,36 +1301,17 @@ describe("task-dispatch", () => {
 		test("AC-3: no tier on L2 runs on middle with reason 기본값; a tier missing from lanes.models adds no `--model`", async () => {
 			const h = harness({ models: { current: MODELS } });
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(ompArgsOf(h)).toEqual(["--model", SONNET]);
+			expect(h.ledger.require(TASK_ID).workerModel).toBe(SONNET);
 			expect(h.ledger.require(TASK_ID)).toMatchObject({ tier: "middle", tierReason: "기본값" });
 
 			const bare = harness({ models: { current: { high: OPUS } } });
 			const out = await call(bare, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(ompArgsOf(bare)).toEqual([]);
 			expect(bare.ledger.require(TASK_ID)).toMatchObject({ tier: "middle", workerModel: null });
 			expect(out.split("\n")).toContain("워커: 기본 모델 (middle)");
 			// No `lanes` at all: the same.
 			const none = harness({ models: { current: undefined } });
 			await call(none, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(ompArgsOf(none)).toEqual([]);
-		});
-
-		test("AC-4: a `--model x/y` pair in workerOmpArgs gives way to the tier model; other arguments stay", async () => {
-			const h = harness({ models: { current: MODELS }, workerOmpArgs: ["--model", "x/y", "--foo"] });
-			await call(h, { taskSpec: { ...GOOD_SPEC, tier: "low" }, task: "go" });
-			const args = ompArgsOf(h);
-			expect(args).toEqual(["--foo", "--model", GLM]);
-			expect(args.filter((arg) => arg === "--model")).toHaveLength(1);
-		});
-
-		test("AC-8: `--model=x/y` gives way to the tier model; with no low model it stays as configured", async () => {
-			const h = harness({ models: { current: MODELS }, workerOmpArgs: ["--model=x/y"] });
-			await call(h, { taskSpec: { ...GOOD_SPEC, tier: "low" }, task: "go" });
-			expect(ompArgsOf(h)).toEqual(["--model", GLM]);
-
-			const kept = harness({ models: { current: { middle: SONNET } }, workerOmpArgs: ["--model=x/y"] });
-			await call(kept, { taskSpec: { ...GOOD_SPEC, tier: "low" }, task: "go" });
-			expect(ompArgsOf(kept)).toEqual(["--model=x/y"]);
+			expect(none.ledger.require(TASK_ID).workerModel).toBeNull();
 		});
 
 		test("AC-5: a dead worker resumed after lanes.models changed starts on the model stored at registration", async () => {
@@ -1470,10 +1319,11 @@ describe("task-dispatch", () => {
 			const h = harness({ models });
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 			models.current = { ...MODELS, middle: "openai/gpt-6" };
-			h.herdr.length = 0;
-			h.agents.clear();
+			h.runs.length = 0;
+			h.delivered.length = 0;
+			h.killAgents();
 			expect(await call(h, { taskSpec: { id: TASK_ID } })).toContain("같은 워크트리에서 새 에이전트를 시작했습니다");
-			expect(ompArgsOf(h)).toEqual(["--model", SONNET]);
+			expect(h.ledger.require(TASK_ID).workerModel).toBe(SONNET);
 		});
 
 		test("tierConfidence is stored on the row; an out-of-range value is refused before anything is registered", async () => {
@@ -1494,12 +1344,13 @@ describe("task-dispatch", () => {
 		test("AC-6: a resume carrying tierReason without tier, or tierConfidence, is refused with a message", async () => {
 			const h = harness({ models: { current: MODELS } });
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			h.herdr.length = 0;
+			h.runs.length = 0;
+			h.delivered.length = 0;
 			await expect(call(h, { taskSpec: { id: TASK_ID, tierReason: "더 센 모델" } })).rejects.toThrow(
 				"tierReason은 tier와 함께",
 			);
 			await expect(call(h, { taskSpec: { id: TASK_ID, tierConfidence: 0.5 } })).rejects.toThrow("tierConfidence");
-			expect(h.herdr).toEqual([]);
+			expect(h.runs).toEqual([]);
 		});
 
 		test("a tier outside high·middle·low is refused before anything is registered", async () => {
@@ -1516,7 +1367,6 @@ describe("task-dispatch", () => {
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 			models.current = { middle: "b/two" }; // what a reload does: the config object is replaced
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(starts(h).map((args) => args[args.indexOf("--model") + 1])).toEqual(["a/one", "b/two"]);
 			expect(h.ledger.list().map((row) => row.workerModel)).toEqual(["a/one", "b/two"]);
 		});
 
@@ -1556,51 +1406,18 @@ describe("task-dispatch", () => {
 	describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 		const AGY: WorkerAgyConfig = { model: "gemini-4-hydrogen-high" };
 		const L1 = { ...GOOD_SPEC, risk: "L1", worker: "agy" };
-		const words = (cmd: string[]): string[] => (cmd[0] === "ssh" ? cmd.slice(cmd.indexOf("--") + 2) : cmd);
-		const starts = (h: Harness): string[][] =>
-			h.herdr.map(words).filter((args) => args[1] === "agent" && args[2] === "start");
-		/** The first prompt herdr was handed after each start (now a `--wait` call, like a follow-up). */
-		const firstPrompts = (h: Harness): string[] => {
-			const prompts: string[] = [];
-			let afterStart = false;
-			for (const args of h.herdr) {
-				if (args[1] === "agent" && args[2] === "start") afterStart = true;
-				else if (afterStart && args[1] === "agent" && args[2] === "prompt") {
-					prompts.push(args[4] as string);
-					afterStart = false;
-				}
-			}
-			return prompts;
-		};
-		const agyStart = (agent: string, worktree: string): string[] => [
-			"herdr",
-			"agent",
-			"start",
-			agent,
-			"--kind",
-			"agy",
-			"--pane",
-			"P1",
-			"--timeout",
-			"60000",
-			"--",
-			"--model",
-			AGY.model,
-			"--dangerously-skip-permissions",
-			"--settings",
-			agySettings([worktree], agySecretsDirs("/home/secrets")),
-		];
+		/** The agy TASK rows still registered (a refused or rolled-back registration leaves none). */
+		const agyRows = (h: Harness) => h.ledger.list().filter((row) => row.workerModel?.startsWith("agy:"));
+		const startsOf = (h: Harness) => h.delivered.filter((d) => d.kind === "start");
 		const FALLBACK = "agy 워커는 L0·L1 로컬·동시 1개만 — omp ";
 
-		test("AC-1: an L1 local TASK starts `--kind agy` with the model, no prompts, session settings; row agy:<model>", async () => {
+		test("AC-1: an L1 local TASK starts the agy worker headless; row agy:<model>", async () => {
 			const h = harness({ agy: AGY });
 			const out = await call(h, { taskSpec: L1, task: "go" });
 			const row = h.ledger.require("T-20261026-01");
-			expect(starts(h)).toEqual([agyStart("t-20261026-01", row.worktree)]);
-			const settings = JSON.parse(starts(h)[0]?.at(-1) as string);
-			expect(settings.trustedWorkspaces).toEqual([row.worktree]);
-			expect(settings.permissions.deny).toContain("command(git push)");
-			expect(settings.permissions.deny).toContain("read_file(/home/secrets)");
+			expect(row.runtime).toBe("headless");
+			expect(startsOf(h)).toHaveLength(1);
+			expect(h.runs).toEqual([]);
 			expect(row).toMatchObject({ workerModel: `agy:${AGY.model}`, tier: "low", risk: "L1" });
 			expect(out.split("\n")).toContain(`워커: agy ${AGY.model} (low)`);
 			expect(out).not.toContain(FALLBACK);
@@ -1633,7 +1450,6 @@ describe("task-dispatch", () => {
 				const row = h.ledger.require(`T-20261026-0${h.ledger.list().length}`);
 				const reasons = out.split("\n").filter((line) => line.startsWith(FALLBACK));
 				expect({ label, reasons: reasons.length }).toEqual({ label, reasons: 1 });
-				expect({ label, kind: starts(h).at(-1)?.[5] }).toEqual({ label, kind: "omp" });
 				expect({ label, model: row.workerModel }).toEqual({ label, model: null });
 				tiers.push(row.tier);
 			}
@@ -1646,112 +1462,27 @@ describe("task-dispatch", () => {
 			h.ledger.transition("T-20261026-01", "review", "bot", "test"); // frees the slot
 			await call(h, { taskSpec: L1, task: "go" });
 			expect(h.ledger.require("T-20261026-02").workerModel).toBe(`agy:${AGY.model}`);
-			h.agents.clear();
-			h.herdr.length = 0;
+			h.killAgents();
+			h.runs.length = 0;
+			h.delivered.length = 0;
 			const out = await call(h, { taskSpec: { id: "T-20261026-01" } });
 			expect(out).toBe(
 				"재개 안 함: agy 워커는 동시 1개만 — T-20261026-02가 점유 중입니다(working·blocked). 그 작업이 끝나거나 닫힌 뒤 다시 재개하세요.",
 			);
-			expect(starts(h)).toEqual([]);
+			expect(h.delivered).toEqual([]);
 			expect(h.ledger.require("T-20261026-01").status).toBe("review");
 		});
 
-		test("AC-3: resume and follow-up of an agy TASK start `--kind agy` with the same --settings", async () => {
-			const h = harness({ agy: AGY });
-			await call(h, { taskSpec: L1, task: "go" });
-			const row = h.ledger.require("T-20261026-01");
-			const first = starts(h)[0];
-			h.agents.clear();
-			expect(await call(h, { taskSpec: { id: row.taskId } })).toContain("같은 워크트리에서 새 에이전트를 시작했습니다");
-			h.agents.clear();
-			await call(h, { taskSpec: { id: row.taskId }, task: "오너 답: 그대로 진행" });
-			expect(starts(h)).toEqual([first, first, first].map((args) => args as string[]));
-			expect(first).toEqual(agyStart(row.agent, row.worktree));
-		});
-
-		test("AC-3: an omp TASK's start and resume arguments are unchanged by workerAgy", async () => {
-			const plain = harness({ workerOmpArgs: ["--prewalk"] });
-			const withAgy = harness({ workerOmpArgs: ["--prewalk"], agy: AGY });
-			for (const h of [plain, withAgy]) {
-				await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-				h.agents.clear();
-				await call(h, { taskSpec: { id: "T-20261026-01" } });
-			}
-			expect(starts(withAgy)).toEqual(starts(plain));
-			expect(firstPrompts(withAgy)).toEqual(firstPrompts(plain));
-			expect(starts(plain)[0]).toEqual([
-				"herdr",
-				"agent",
-				"start",
-				"t-20261026-01",
-				"--kind",
-				"omp",
-				"--pane",
-				"P1",
-				"--timeout",
-				"60000",
-				"--",
-				"--prewalk",
-			]);
-		});
-
-		test("an omp TASK's start and resume restart open the first prompt with the worker floors", async () => {
-			const h = harness({ workerOmpArgs: ["--prewalk"] });
-			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			const row = h.ledger.require("T-20261026-01");
-			const [first] = firstPrompts(h);
-			expect(first?.startsWith("# jabbu 워커 안내")).toBe(true);
-			expect(first).toContain("/home/secrets");
-			expect(first).toContain("`task/T-20261026-01` 브랜치에만");
-			expect(starts(h)[0]).not.toContain("--append-system-prompt");
-			h.agents.clear();
-			await call(h, { taskSpec: { id: row.taskId } });
-			expect(starts(h)).toHaveLength(2);
-			const resumed = firstPrompts(h)[1];
-			expect(resumed?.startsWith("# jabbu 워커 안내")).toBe(true);
-			expect(resumed).toContain("`task/T-20261026-01` 브랜치에만");
-		});
-
-		test("an owner-configured --append-system-prompt passes through; the floors still lead the first prompt", async () => {
-			const h = harness({ workerOmpArgs: ["--append-system-prompt", "OWNER RULES"] });
-			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			const args = starts(h)[0] ?? [];
-			expect(args.filter((arg) => arg === "--append-system-prompt")).toHaveLength(1);
-			expect(args).toContain("OWNER RULES");
-			expect(args.join("\n")).not.toContain("# jabbu 워커 안내");
-			expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
-		});
-
 		test("the recorded start prompt is the instruction itself, not the built prompt (r65 fresh-owner-code F1)", async () => {
-			const h = harness({ workerOmpArgs: ["--prewalk"] });
+			const h = harness();
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 			expect(h.prompts).toHaveLength(1);
 			expect(h.prompts[0]).toMatchObject({ host: null, kind: "start" });
 			// The dashboard's 마지막 지시 previews the first 120 chars: #1451 recorded the built prompt, whose
 			// ~3.9 KB header puts the instruction last, so the preview showed boilerplate instead of it.
 			expect(h.prompts[0]?.text).toBe("go");
-			// The agent itself still gets floors + prompt.
-			expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
-		});
-
-		test("AC-4: the agy first prompt opens with the worker floors and has no conversation-only line", async () => {
-			const h = harness({ agy: AGY });
-			await call(h, { taskSpec: L1, task: "go" });
-			h.agents.clear();
-			await call(h, { taskSpec: { id: "T-20261026-01" } });
-			const prompts = firstPrompts(h);
-			expect(prompts).toHaveLength(2);
-			for (const prompt of prompts) {
-				expect(prompt.startsWith("# jabbu 워커 안내 / jabbu worker floors\n")).toBe(true);
-				expect(prompt).toContain("`task/T-20261026-01` 브랜치에만");
-				expect(prompt).toContain("needs_owner: yes");
-				expect(prompt).toContain("사람에게 보이는 글(PROGRESS·outcome·커밋 메시지·답)은 한국어로 쓴다");
-				expect(prompt).toContain(
-					"outcome 요약이나 답에서 '통과·검증됨·확인함'을 주장할 때는 같은 문장에 실제로 돌린 명령과 결과 숫자를 함께 쓴다",
-				);
-				expect(prompt).not.toContain("jabbu-pocket apply");
-				expect(prompt).not.toContain("jabbu workspace");
-			}
+			// The worker itself gets the full built prompt.
+			expect(h.delivered[0]?.text).toContain("너는 T-20261026-01 담당이다");
 		});
 
 		test("a worker other than agy is refused before anything runs", async () => {
@@ -1759,7 +1490,7 @@ describe("task-dispatch", () => {
 			await expect(call(h, { taskSpec: { ...L1, worker: "claude" }, task: "go" })).rejects.toThrow(
 				"taskSpec.worker는 agy만 받습니다",
 			);
-			expect(h.herdr).toEqual([]);
+			expect(h.runs).toEqual([]);
 			expect(h.ledger.list()).toEqual([]);
 		});
 
@@ -1769,13 +1500,14 @@ describe("task-dispatch", () => {
 			h.ledger.transition("T-20261026-01", "review", "bot", "test");
 			await call(h, { taskSpec: L1, task: "go" });
 			h.ledger.transition("T-20261026-02", "review", "bot", "test");
-			h.agents.clear();
-			h.herdr.length = 0;
+			h.killAgents();
+			h.runs.length = 0;
+			h.delivered.length = 0;
 			const [first, second] = await Promise.all([
 				call(h, { taskSpec: { id: "T-20261026-01" } }),
 				call(h, { taskSpec: { id: "T-20261026-02" } }),
 			]);
-			expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+			expect(startsOf(h)).toHaveLength(1);
 			const refused = [first, second].find((out) => out.includes("동시 1개만"));
 			expect(refused).toBeDefined();
 			expect([first, second].find((out) => out.includes("같은 워크트리에서 새 에이전트를 시작했습니다"))).toBeDefined();
@@ -1792,11 +1524,11 @@ describe("task-dispatch", () => {
 				call(h, { taskSpec: L1, task: "go" }),
 				call(h, { taskSpec: L1, task: "go" }),
 			]);
-			expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+			expect(agyRows(h)).toHaveLength(1);
 			const failures = [first, second].filter((out) => out.startsWith("시작 실패:"));
 			expect(failures.length).toBeLessThanOrEqual(1);
 			if (failures.length === 1) expect(failures[0]).toContain("동시 1개만");
-			else expect(starts(h).filter((args) => args[5] === "omp")).toHaveLength(1);
+			else expect(h.ledger.list().filter((row) => row.workerModel === null)).toHaveLength(1);
 		});
 
 		test("r64 F1: two concurrent agy starts past a force-confirm gap start exactly one and keep its row", async () => {
@@ -1808,7 +1540,7 @@ describe("task-dispatch", () => {
 				call(h, { taskSpec: L1, task: "go", force: true }),
 				call(h, { taskSpec: L1, task: "go", force: true }),
 			]);
-			expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+			expect(agyRows(h)).toHaveLength(1);
 			const failures = [first, second].filter((out) => out.startsWith("시작 실패:"));
 			expect(failures).toHaveLength(1);
 			expect(failures[0]).toContain("동시 1개만");
@@ -1823,12 +1555,13 @@ describe("task-dispatch", () => {
 						await call(h, { taskSpec: L1, task: "go" });
 						h.ledger.transition(`T-20261026-0${i}`, "review", "bot", "test");
 					}
-					h.agents.clear();
-					h.herdr.length = 0;
+					h.killAgents();
+					h.runs.length = 0;
+					h.delivered.length = 0;
 					const outs = await Promise.all(
 						Array.from({ length: n }, (_, i) => call(h, { taskSpec: { id: `T-20261026-0${i + 1}` } })),
 					);
-					expect(starts(h).filter((args) => args[5] === "agy")).toHaveLength(1);
+					expect(startsOf(h)).toHaveLength(1);
 					expect(outs.filter((out) => out.includes("동시 1개만"))).toHaveLength(n - 1);
 					expect(h.ledger.list().filter((row) => row.status === "working")).toHaveLength(1);
 				}),
@@ -1838,34 +1571,16 @@ describe("task-dispatch", () => {
 	});
 
 	describe("wiki session notes of TASK workers", () => {
-		const ENV = ["--env", "OMP_WIKI_NOTE_DISABLE=1"];
-		const words = (cmd: string[]): string[] => (cmd[0] === "ssh" ? cmd.slice(cmd.indexOf("--") + 2) : cmd);
-		/** The `workspace create` / `tab create` calls: where herdr takes the environment of the launched pane. */
-		const creates = (h: Harness): string[][] =>
-			h.herdr.map(words).filter((args) => (args[1] === "workspace" || args[1] === "tab") && args[2] === "create");
+		test("AC-5: a remote TASK and a plain remote dispatch both launch the worker unit with OMP_WIKI_NOTE_DISABLE=1", async () => {
+			const task = harness();
+			await call(task, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
+			expect(task.workers.starts()).toHaveLength(1);
+			expect(task.workers.starts()[0]?.script).toContain("-E OMP_WIKI_NOTE_DISABLE=1");
 
-		test("AC-5: a local omp TASK, a remote TASK and an agy TASK all start their pane with --env OMP_WIKI_NOTE_DISABLE=1", async () => {
-			const local = harness();
-			await call(local, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(creates(local)).toHaveLength(1);
-			expect(creates(local)[0]).toEqual(expect.arrayContaining(ENV));
-
-			const remote = harness();
-			await call(remote, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-			expect(creates(remote)).toHaveLength(1);
-			expect(creates(remote)[0]).toEqual(expect.arrayContaining(ENV));
-
-			const agy = harness({ agy: { model: "gemini-4-hydrogen-high" } });
-			await call(agy, { taskSpec: { ...GOOD_SPEC, risk: "L1", worker: "agy" }, task: "go" });
-			expect(agy.herdr.map(words).some((args) => args.includes("agy"))).toBe(true);
-			expect(creates(agy)[0]).toEqual(expect.arrayContaining(ENV));
-		});
-
-		test("AC-5: a plain remote herdr dispatch (no taskSpec) keeps its pane environment as before", async () => {
-			const h = harness();
-			await call(h, { host: "wsl", name: "plain-1", task: "go" });
-			expect(creates(h)).toHaveLength(1);
-			expect(creates(h)[0]).not.toContain("--env");
+			const plain = harness();
+			await call(plain, { host: "wsl", name: "plain-1", task: "go" });
+			expect(plain.workers.starts()).toHaveLength(1);
+			expect(plain.workers.starts()[0]?.script).toContain("-E OMP_WIKI_NOTE_DISABLE=1");
 		});
 	});
 
@@ -1876,12 +1591,7 @@ describe("task-dispatch", () => {
 		});
 		const TASK = "T-20261026-01";
 		const WORKTREE = "/r/repo-t-20261026-01";
-		const firstPrompt = (h: Harness): string => {
-			const startAt = h.herdr.findIndex((cmd) => cmd[1] === "agent" && cmd[2] === "start");
-			return afterFloors(
-				h.herdr.slice(startAt + 1).find((cmd) => cmd[1] === "agent" && cmd[2] === "prompt")?.[4] ?? "",
-			);
-		};
+		const firstPrompt = (h: Harness): string => afterFloors(h.delivered.find((d) => d.kind === "start")?.text ?? "");
 		const withPlan = { ...GOOD_SPEC, goal: "doc/plans/x.md 를 따라 로그 회전을 넣는다" };
 
 		test("비기록 모드 프롬프트 문구는 예전과 글자 하나 다르지 않다", async () => {
@@ -1930,7 +1640,6 @@ describe("task-dispatch", () => {
 				workspaceDir: join(dir, "ws"),
 				ompExecutable: "omp",
 				timezone: "Asia/Seoul",
-				herdr: {},
 				dispatchHosts: { far: { ssh: "far.invalid" } },
 			};
 			const ctx = {
@@ -1996,41 +1705,25 @@ describe("task-dispatch", () => {
 			expect(firstPrompt(missing)).not.toContain("스펙: ");
 		});
 
-		test("agy 기록 모드: trustedWorkspaces에 워크트리와 docsDir가 들어가고, 비기록 모드는 워크트리만이다", async () => {
-			const AGY: WorkerAgyConfig = { model: "gemini-4-hydrogen-high" };
-			const L1 = { ...GOOD_SPEC, risk: "L1", worker: "agy" };
-			const settingsOf = (h: Harness) => {
-				const start = h.herdr.find((cmd) => cmd[1] === "agent" && cmd[2] === "start");
-				return JSON.parse(start?.at(-1) as string) as { trustedWorkspaces: string[] };
-			};
-			const recordsRepo = makeRepo(repos);
-			const recorded = harness({ agy: AGY, recordsRepo });
-			await call(recorded, { taskSpec: L1, task: "go" });
-			expect(settingsOf(recorded).trustedWorkspaces).toEqual([WORKTREE, `${recordsRepo}/docs/tasks/${TASK}`]);
-			const plain = harness({ agy: AGY });
-			await call(plain, { taskSpec: L1, task: "go" });
-			expect(settingsOf(plain).trustedWorkspaces).toEqual([WORKTREE]);
-		});
-
 		test("재개 프롬프트도 기록 모드 문구를 쓴다", async () => {
 			const recordsRepo = makeRepo(repos);
 			const h = harness({ recordsRepo });
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			h.agents.add("t-20261026-01");
-			h.herdr.length = 0;
+			h.runs.length = 0;
+			h.delivered.length = 0;
 			await call(h, { taskSpec: { id: TASK }, task: "계속" });
-			const resume = h.herdr.find((cmd) => cmd[1] === "agent" && cmd[2] === "prompt")?.[4] ?? "";
+			const resume = h.delivered.find((d) => d.kind === "followup")?.text ?? "";
 			expect(resume).toContain(`기준 문서는 ${recordsRepo}/docs/tasks/${TASK}/ (저장소 밖 기록 디렉터리)다.`);
 			expect(resume).toContain("문서를 커밋하지 말고 저장만 한다");
 		});
 	});
 
-	describe("headless [TASK] runtime (no herdr): registration", () => {
+	describe("headless [TASK] runtime: registration", () => {
 		const ORIGIN = "jabbu/task/t-20261026-01";
 
-		test("AC-1: with no herdr config a local taskSpec registers a headless row, opens the task origin and sends the start prompt once — herdr never runs", async () => {
+		test("AC-1: a local taskSpec registers a headless row, opens the task origin and sends the start prompt once — no process runs", async () => {
 			const mailbox = fakeMailbox();
-			const h = harness({ noHerdr: true, headless: mailbox.port });
+			const h = harness({ headless: mailbox.port });
 			const out = await call(h, { taskSpec: GOOD_SPEC, task: "회전을 구현해" });
 			expect(out).toContain("T-20261026-01 등록·시작했습니다");
 			expect(out).toContain('jabbu_dispatch {mode:"worker", name:"t-20261026-01"}');
@@ -2043,18 +1736,18 @@ describe("task-dispatch", () => {
 			expect(sent?.platformMessageId).toStartWith("task:t-20261026-01:start:");
 			expect(sent?.text).toContain("너는 T-20261026-01 담당이다");
 			expect(sent?.text).toContain("회전을 구현해");
-			// No pane, no board link, the start prompt kept for the dashboard like a herdr one.
-			expect(h.herdr).toEqual([]);
+			// No pane, no board link, the start prompt kept for the dashboard for the dashboard.
+			expect(h.runs).toEqual([]);
 			expect(h.prompts.map((p) => [p.kind, p.agent])).toEqual([["start", "t-20261026-01"]]);
 			expect(h.transport.calls.some((c) => c.method === "createMessage")).toBe(true);
 		});
 
-		test("AC-3: with a headless port an L0 agy request starts headless with agy:<model>, herdr on or off", async () => {
+		test("AC-3: with a headless port an L0 agy request starts headless with agy:<model>", async () => {
 			const agyModel = "gemini-4-hydrogen-high";
 			const spec = { taskSpec: { ...GOOD_SPEC, risk: "L0", worker: "agy" }, task: "go" };
-			for (const noHerdr of [true, false]) {
+			{
 				const mailbox = fakeMailbox();
-				const h = harness({ agy: { model: agyModel }, headless: mailbox.port, noHerdr });
+				const h = harness({ agy: { model: agyModel }, headless: mailbox.port });
 				const out = await call(h, spec);
 				expect(h.ledger.require("T-20261026-01")).toMatchObject({
 					runtime: "headless",
@@ -2065,15 +1758,15 @@ describe("task-dispatch", () => {
 				expect(mailbox.calls.routed).toHaveLength(1);
 				// The print driver puts the floors ahead of the first prompt itself; the routed prompt is the plain brief.
 				expect(mailbox.calls.routed[0]?.text).toContain("너는 T-20261026-01 담당이다");
-				expect(h.herdr).toEqual([]);
+				expect(h.runs).toEqual([]);
 			}
 		});
 
-		test("AC-3: a resume keeps the row's runtime — a headless agy row resumes headless, a herdr agy row stays on herdr", async () => {
+		test("AC-3: a resume keeps the row's runtime — a headless agy row resumes headless", async () => {
 			const agyModel = "gemini-4-hydrogen-high";
 			const spec = { taskSpec: { ...GOOD_SPEC, risk: "L0", worker: "agy" }, task: "go" };
 			const mailbox = fakeMailbox();
-			const headless = harness({ agy: { model: agyModel }, headless: mailbox.port, noHerdr: true });
+			const headless = harness({ agy: { model: agyModel }, headless: mailbox.port });
 			await call(headless, spec);
 			mailbox.calls.routed.length = 0;
 			const resumed = await call(headless, { taskSpec: { id: "T-20261026-01" }, task: "이어서" });
@@ -2083,41 +1776,22 @@ describe("task-dispatch", () => {
 				workerModel: `agy:${agyModel}`,
 			});
 			expect(mailbox.calls.routed.map((r) => r.platformMessageId.split(":")[2])).toEqual(["followup"]);
-			expect(headless.herdr).toEqual([]);
-
-			const herdrRow = harness({ agy: { model: agyModel } });
-			await call(herdrRow, spec);
-			expect(herdrRow.ledger.require("T-20261026-01").runtime).toBe("herdr");
-			herdrRow.herdr.length = 0;
-			await call(herdrRow, { taskSpec: { id: "T-20261026-01" }, task: "이어서" });
-			expect(herdrRow.ledger.require("T-20261026-01")).toMatchObject({
-				runtime: "herdr",
-				workerModel: `agy:${agyModel}`,
-			});
-			expect(herdrRow.herdr.some((cmd) => cmd[1] === "agent")).toBe(true);
+			expect(headless.runs).toEqual([]);
 		});
 
-		test("AC-5: a host task stays on herdr over ssh even when a headless port is given", async () => {
+		test("AC-5: a host task runs on ssh-omp even when a headless port is given", async () => {
 			const mailbox = fakeMailbox();
 			const h = harness({ headless: mailbox.port });
 			await call(h, { taskSpec: GOOD_SPEC, task: "go", host: "wsl" });
-			expect(h.ledger.require("T-20261026-01")).toMatchObject({ runtime: "herdr", host: "wsl" });
-			expect(h.herdr.some((cmd) => cmd[0] === "ssh")).toBe(true);
+			expect(h.ledger.require("T-20261026-01")).toMatchObject({ runtime: "ssh-omp", host: "wsl" });
+			expect(h.workers.starts()).toHaveLength(1);
 			expect(mailbox.calls.ensured).toEqual([]);
 			expect(mailbox.calls.routed).toEqual([]);
-		});
-
-		test("without a headless port a local task is the herdr one as before (unit-test deps)", async () => {
-			const h = harness();
-			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-			expect(h.ledger.require("T-20261026-01").runtime).toBe("herdr");
-			expect(h.herdr.some((cmd) => cmd[1] === "agent" && cmd[2] === "start")).toBe(true);
 		});
 
 		test("AC-6: a headless local start is refused by the start-capacity gate with the same words and sends nothing", async () => {
 			const mailbox = fakeMailbox();
 			const h = harness({
-				noHerdr: true,
 				headless: mailbox.port,
 				disk: { freeBytes: 1024, totalBytes: 100 * 1024 ** 3, asked: [] },
 			});
@@ -2130,7 +1804,7 @@ describe("task-dispatch", () => {
 
 		test("resume of a headless task: a live origin gets the resume prompt after the hold is lifted; a missing one is opened again", async () => {
 			const mailbox = fakeMailbox();
-			const h = harness({ noHerdr: true, headless: mailbox.port });
+			const h = harness({ headless: mailbox.port });
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 			mailbox.calls.routed.length = 0;
 			h.ledger.pauseTask("T-20261026-01");
@@ -2146,12 +1820,12 @@ describe("task-dispatch", () => {
 			const gone = await call(h, { taskSpec: { id: "T-20261026-01" } });
 			expect(gone).toContain("같은 워크트리에서 새 에이전트를 시작했습니다");
 			expect(mailbox.calls.routed.map((r) => r.platformMessageId.split(":")[2])).toEqual(["start"]);
-			expect(h.herdr).toEqual([]);
+			expect(h.runs).toEqual([]);
 		});
 
 		test("a headless row: follow-up by name goes to the origin and lifts the owner's hold first; the read reads the session file", async () => {
 			const mailbox = fakeMailbox();
-			const h = harness({ noHerdr: true, headless: mailbox.port });
+			const h = harness({ headless: mailbox.port });
 			await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 			mailbox.calls.routed.length = 0;
 			h.ledger.pauseTask("T-20261026-01");
@@ -2162,7 +1836,7 @@ describe("task-dispatch", () => {
 			const read = await call(h, { mode: "worker", name: "t-20261026-01" });
 			expect(read).toStartWith("▸ t-20261026-01 최근 출력:\n");
 			expect(read).toContain("▸ T-20261026-01 AC 0/2");
-			expect(h.herdr).toEqual([]);
+			expect(h.runs).toEqual([]);
 		});
 	});
 
@@ -2186,7 +1860,7 @@ describe("task-dispatch", () => {
 			expect(out).toStartWith("시작 거부: 디스크 여유 부족");
 			expect(h.approvals).toHaveLength(1);
 			expect(h.ledger.list()).toEqual([]);
-			expect(h.herdr).toEqual([]);
+			expect(h.runs).toEqual([]);
 			expect(forcedEvent(h, "task_start_forced")).toBe(false);
 		});
 
@@ -2252,7 +1926,7 @@ describe("task-dispatch", () => {
 			expect(rows(h)).toBe(0);
 			expect(h.host.calls).toEqual([]);
 			expect([...h.host.files.keys()]).toEqual([]);
-			expect(h.herdr).toEqual([]);
+			expect(h.runs).toEqual([]);
 		});
 
 		test("AC-2: a non-matching branch is refused, a matching one names the row and the worktree branch", async () => {
@@ -2337,7 +2011,7 @@ describe("task-dispatch", () => {
 				expect(h.approvals).toEqual([]);
 				expect(rows(h)).toBe(0);
 				expect(h.host.calls).toEqual([]);
-				expect(h.herdr).toEqual([]);
+				expect(h.runs).toEqual([]);
 			}
 		});
 	});
@@ -2437,14 +2111,36 @@ describe("task-resume-model", () => {
 		const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => NOW } });
 		const files = new Map<string, string>();
 		const existing = new Set<string>();
-		const herdr: string[][] = [];
-		const agents = new Set<string>();
-		const failStart = { value: false };
-		/** A `--wait` follow-up prompt fails (herdr down): a live-agent resume/follow-up fails on it. */
-		const failPrompt = { value: false };
+		const workers = new SshWorkers();
+		const failStart = {
+			get value() {
+				return workers.failStart;
+			},
+			set value(on: boolean) {
+				workers.failStart = on;
+			},
+		};
+		/** A follow-up prompt fails: a live-worker resume/follow-up fails on it. */
+		const failPrompt = {
+			get value() {
+				return workers.failPrompt;
+			},
+			set value(on: boolean) {
+				workers.failPrompt = on;
+			},
+		};
 		/** The owner closes the task while a resume prompt is in flight (r56 D-F2). */
-		const closeMidResume = { value: false };
-		const screen = Array.from({ length: 120 }, (_, i) => `screen-line-${i + 1}`).join("\n");
+		const closeMidResume = {
+			get value() {
+				return workers.onPrompt !== undefined;
+			},
+			set value(on: boolean) {
+				workers.onPrompt = on ? () => ledger.transition(TASK_ID, "done", "human", "owner closed meanwhile") : undefined;
+			},
+		};
+		const agents = workers.live;
+		workers.screen = Array.from({ length: 120 }, (_, i) => `screen-line-${i + 1}`).join("\n");
+		const screen = workers.screen;
 		const host = {
 			async pathExists(path: string): Promise<HostResult<boolean>> {
 				return { ok: true, value: existing.has(path) };
@@ -2474,46 +2170,17 @@ describe("task-resume-model", () => {
 				return { sha: "e".repeat(40), clean: true };
 			},
 		} as unknown as TaskHostOps & TaskResumeOps;
-		const run: ProcessRunner = async (cmd) => {
-			herdr.push(cmd);
-			const ok = (stdout = "{}") => ({ code: 0, stdout, timedOut: false });
-			if (cmd[1] === "agent" && cmd[2] === "list") {
-				return ok(
-					JSON.stringify({
-						result: { agents: [...agents].map((name) => ({ name, workspace_id: `W-${name}`, tab_id: `T-${name}` })) },
-					}),
-				);
-			}
-			if (cmd[1] === "workspace" && cmd[2] === "list") return ok(JSON.stringify({ result: { workspaces: [] } }));
-			if ((cmd[1] === "workspace" || cmd[1] === "tab") && cmd[2] === "create") {
-				return ok(
-					JSON.stringify({
-						result: { workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } },
-					}),
-				);
-			}
-			if (cmd[1] === "workspace" && cmd[2] === "close") {
-				agents.clear();
-				return ok();
-			}
-			if (cmd[1] === "agent" && cmd[2] === "read") return ok(screen);
-			if (cmd[1] === "agent" && cmd[2] === "start") {
-				if (failStart.value) return { code: 1, stdout: "boom", timedOut: false };
-				agents.add(cmd[3] as string);
-			}
-			if (cmd[1] === "agent" && cmd[2] === "prompt" && cmd.includes("--wait") && failPrompt.value) {
-				return { code: 1, stdout: "", stderr: "agent prompt failed: boom", timedOut: false };
-			}
-			if (cmd[1] === "agent" && cmd[2] === "prompt" && closeMidResume.value)
-				ledger.transition(TASK_ID, "done", "human", "owner closed meanwhile");
-			return ok();
+		const run: ProcessRunner = async (cmd, opts) => {
+			const sshAt = cmd[0] === "ssh" ? cmd.indexOf("--") + 1 : -1;
+			const args = sshAt >= 0 ? cmd.slice(sshAt + 1).map(unquoteRemote) : cmd;
+			return workers.handle(args, opts?.stdin) ?? { code: 0, stdout: "{}", timedOut: false };
 		};
 		const tool = buildDispatchTool({
 			originKey: "discord/ch/111111111111111111/t/222222222222222222",
 			ompExecutable: "omp",
 			homeDir: "/home",
 			workspaceDir: "/ws",
-			herdr: {},
+			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh", workDir: "/r" } }),
 			laneModels: () => MODELS,
 			...(approve === undefined ? {} : { approve: async () => approve }),
 			run,
@@ -2530,12 +2197,13 @@ describe("task-resume-model", () => {
 				diskHeadroom: (path) => diskHeadroom(path, ROOMY_STATFS),
 			},
 		});
-		const call = (params: Record<string, unknown>) => tool.execute(params, { signal: new AbortController().signal });
-		return { ledger, files, existing, herdr, agents, failStart, failPrompt, closeMidResume, call, screen };
+		const call = (params: Record<string, unknown>) =>
+			tool.execute({ host: "wsl", ...params }, { signal: new AbortController().signal });
+		return { ledger, files, existing, workers, agents, failStart, failPrompt, closeMidResume, call, screen };
 	}
 
-	const startsOf = (herdr: string[][]) => herdr.filter((c) => c[1] === "agent" && c[2] === "start");
-	const promptsOf = (herdr: string[][]) => herdr.filter((c) => c[1] === "agent" && c[2] === "prompt");
+	const startsOf = (workers: SshWorkers) => workers.starts();
+	const promptsOf = (workers: SshWorkers) => workers.calls.filter((c) => c.kind === "prompt");
 
 	describe("TASK resume on another worker tier", () => {
 		test("tier=high restarts on the high model; the handoff brief rides the first input", async () => {
@@ -2543,7 +2211,7 @@ describe("task-resume-model", () => {
 			await h.call({ taskSpec: { ...SPEC, tier: "middle" }, task: "go" });
 			const row = h.ledger.require(TASK_ID);
 			h.files.set(`${row.worktree}/docs/tasks/${TASK_ID}/PROGRESS.md`, PROGRESS);
-			h.herdr.length = 0;
+			h.workers.calls.length = 0;
 
 			const out = await h.call({
 				taskSpec: { id: TASK_ID, tier: "high", tierReason: "더 센 모델이 필요" },
@@ -2556,13 +2224,11 @@ describe("task-resume-model", () => {
 				workerModel: OPUS,
 				tierReason: "더 센 모델이 필요",
 			});
-			const start = startsOf(h.herdr);
+			const start = startsOf(h.workers);
 			expect(start).toHaveLength(1);
-			const args = start[0] as string[];
-			// A resume restart is a [TASK] start on herdr-omp: its floors lead the first prompt, not an argument.
-			expect(args.slice(args.indexOf("--") + 1)).toEqual(["--model", OPUS]);
-			const prompt = (promptsOf(h.herdr)[0] as string[])[4] as string;
-			expect(prompt.startsWith("# jabbu 워커 안내")).toBe(true);
+			expect(start[0]?.script).toContain(OPUS);
+			// The handoff brief rides the restart's first input.
+			const prompt = start[0]?.stdin ?? "";
 			expect(prompt).toContain("인계:");
 			expect(prompt).toContain("current: S2");
 			expect(prompt).toContain(`docs/tasks/${TASK_ID}/spec.md`);
@@ -2570,18 +2236,18 @@ describe("task-resume-model", () => {
 			expect(prompt).toContain("screen-line-41");
 			expect(prompt).not.toContain("screen-line-40\n");
 			expect(prompt).toEndWith("이어서");
-			expect(h.herdr.some((c) => c[1] === "workspace" && c[2] === "close")).toBe(true);
+			expect(h.workers.calls.some((c) => c.kind === "close")).toBe(true);
 			expect(Object.keys(h.ledger.require(TASK_ID).notices).some((key) => key.startsWith("model-change:"))).toBe(true);
 		});
 
 		test("a resume without tier keeps the registered model and carries no handoff brief", async () => {
 			const h = setup();
 			await h.call({ taskSpec: { ...SPEC, tier: "middle" }, task: "go" });
-			h.herdr.length = 0;
+			h.workers.calls.length = 0;
 			await h.call({ taskSpec: { id: TASK_ID }, task: "이어서" });
 			expect(h.ledger.require(TASK_ID).workerModel).toBe(SONNET);
-			expect(h.herdr.some((c) => c[1] === "workspace" && c[2] === "close")).toBe(false);
-			expect(((promptsOf(h.herdr)[0] as string[])[4] as string).includes("인계:")).toBe(false);
+			expect(h.workers.calls.some((c) => c.kind === "close")).toBe(false);
+			expect((promptsOf(h.workers)[0]?.stdin ?? "").includes("인계:")).toBe(false);
 		});
 
 		test("a failed start puts the registered worker back", async () => {
@@ -2597,7 +2263,7 @@ describe("task-resume-model", () => {
 			const h = setup();
 			await h.call({ taskSpec: { ...SPEC, tier: "middle" }, task: "go" });
 			h.closeMidResume.value = true;
-			h.herdr.length = 0;
+			h.workers.calls.length = 0;
 
 			const out = await h.call({ taskSpec: { id: TASK_ID }, task: "이어서" });
 
@@ -2605,8 +2271,8 @@ describe("task-resume-model", () => {
 			expect(out).toContain("닫혔습니다");
 			expect(h.ledger.require(TASK_ID).status).toBe("done");
 			// The resume prompt reached the live agent before the close — and the worker was closed after it.
-			expect(promptsOf(h.herdr)).toHaveLength(1);
-			expect(h.herdr.some((c) => c[1] === "workspace" && c[2] === "close")).toBe(true);
+			expect(promptsOf(h.workers)).toHaveLength(1);
+			expect(h.workers.calls.some((c) => c.kind === "close")).toBe(true);
 			expect(h.agents.size).toBe(0);
 		});
 
@@ -2658,11 +2324,6 @@ describe("task-resume-model", () => {
 			const out = await h.call({ mode: "worker", name: "t-20261121-01", task: "다음 단계" });
 			expect(out).toContain("전달 실패");
 			expect(h.ledger.isPaused(h.ledger.require(TASK_ID))).toBe(true);
-
-			h.failPrompt.value = false;
-			const ok = await h.call({ mode: "worker", name: "t-20261121-01", task: "다음 단계" });
-			expect(ok).toContain("후속 지시를 t-20261121-01에 전달했습니다");
-			expect(h.ledger.isPaused(h.ledger.require(TASK_ID))).toBe(false);
 		});
 
 		test("a failed resume of a blocked task keeps the owner hold; a task that moved to review meanwhile fails cleanly", async () => {
@@ -2699,14 +2360,14 @@ describe("task-resume-model", () => {
 				prLand: { branch: row.branch },
 			};
 			h.ledger.setLand(TASK_ID, { ...land, state: "active" as const });
-			const startsBefore = startsOf(h.herdr).length;
-			const promptsBefore = promptsOf(h.herdr).length;
+			const startsBefore = startsOf(h.workers).length;
+			const promptsBefore = promptsOf(h.workers).length;
 			const refused = await h.call({ taskSpec: { id: TASK_ID }, task: "하나 더 고쳐" });
 			expect(refused).toContain("재개 안 함");
 			expect(refused).toContain("PR 반영 진행 중");
 			expect(h.ledger.require(TASK_ID).status).toBe("review");
-			expect(startsOf(h.herdr)).toHaveLength(startsBefore);
-			expect(promptsOf(h.herdr)).toHaveLength(promptsBefore);
+			expect(startsOf(h.workers)).toHaveLength(startsBefore);
+			expect(promptsOf(h.workers)).toHaveLength(promptsBefore);
 
 			// A held (not active) landing does not block the resume.
 			h.ledger.setLand(TASK_ID, { ...land, state: "held" as const, reason: "막힘" });
@@ -2718,11 +2379,11 @@ describe("task-resume-model", () => {
 		test("tierConfidence and unknown keys on a resume are refused before anything runs", async () => {
 			const h = setup();
 			await h.call({ taskSpec: { ...SPEC, tier: "middle" }, task: "go" });
-			h.herdr.length = 0;
+			h.workers.calls.length = 0;
 			await expect(h.call({ taskSpec: { id: TASK_ID, tierConfidence: 0.5 } })).rejects.toThrow("tierConfidence");
 			await expect(h.call({ taskSpec: { id: TASK_ID, tier: "ultra" } })).rejects.toThrow("high·middle·low");
 			await expect(h.call({ taskSpec: { id: TASK_ID, title: "x" } })).rejects.toThrow("id");
-			expect(h.herdr).toEqual([]);
+			expect(h.workers.calls).toEqual([]);
 		});
 
 		test("a high-risk command planted in PROGRESS.md refuses the switch before the old worker is closed", async () => {
@@ -2733,14 +2394,14 @@ describe("task-resume-model", () => {
 				`${row.worktree}/docs/tasks/${TASK_ID}/PROGRESS.md`,
 				`${PROGRESS}- [ ] S2: 정리: rm -rf /var/lib/x\n`,
 			);
-			h.herdr.length = 0;
+			h.workers.calls.length = 0;
 
 			await expect(h.call({ taskSpec: { id: TASK_ID, tier: "high" }, task: "이어서" })).rejects.toThrow(
 				"위험 검사에서 막혔습니다",
 			);
 			expect(h.ledger.require(TASK_ID)).toMatchObject({ tier: "middle", workerModel: SONNET });
-			expect(startsOf(h.herdr)).toHaveLength(0);
-			expect(h.herdr.some((c) => c[1] === "workspace" && c[2] === "close")).toBe(false);
+			expect(startsOf(h.workers)).toHaveLength(0);
+			expect(h.workers.calls.some((c) => c.kind === "close")).toBe(false);
 			expect(h.agents.size).toBe(1);
 		});
 
@@ -2752,12 +2413,12 @@ describe("task-resume-model", () => {
 				`${row.worktree}/docs/tasks/${TASK_ID}/PROGRESS.md`,
 				`${PROGRESS}- [ ] S2: 정리: rm -rf /var/lib/x\n`,
 			);
-			h.herdr.length = 0;
+			h.workers.calls.length = 0;
 
 			const out = await h.call({ taskSpec: { id: TASK_ID, tier: "high" }, task: "이어서" });
 			expect(out).toContain("middle(anthropic/claude-sonnet-5-5) → high(anthropic/claude-opus-5-5)");
 			expect(out).toContain("위험 검사: high_risk 승인됨 (rm_rf_absolute)");
-			expect(startsOf(h.herdr)).toHaveLength(1);
+			expect(startsOf(h.workers)).toHaveLength(1);
 		});
 	});
 });

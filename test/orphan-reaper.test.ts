@@ -116,7 +116,7 @@ describe("the fake /proc", () => {
 		expect(find({ daemonPid: 10, proc, details })).toEqual({ roots: [], members: [], unowned: 0, liveOwned: 1 });
 	});
 
-	test("② a marked process without `--mode rpc` (a herdr task window) is not a target, and its mark is not even read", () => {
+	test("② a marked process without `--mode rpc` (an interactive terminal window) is not a target, and its mark is not even read", () => {
 		const proc = fakeProc([stat(1, 0), stat(10, 1), stat(30, 1)]);
 		const details = fakeDetails({ 30: { argv: ["omp", "-p"], env: { [HOST_HOME_MARK]: HOME } } });
 		expect(find({ daemonPid: 10, proc, details })).toEqual({ roots: [], members: [], unowned: 0, liveOwned: 0 });

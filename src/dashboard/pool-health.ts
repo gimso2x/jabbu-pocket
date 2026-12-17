@@ -4,8 +4,8 @@ import { defaultHostHealthCache } from "../ops/host-health";
 import type { PoolNodeInfo } from "./pool-nodes";
 
 /**
- * Attaches the light host check (`health`) to every reachable `ssh-omp` node. Hosts the capacity probe could not
- * reach are skipped (one ssh per host per refresh), herdr nodes carry none; the checks run one after another and
+ * Attaches the light host check (`health`) to every reachable node. Hosts the capacity probe could not
+ * reach are skipped (one ssh per host per refresh); the checks run one after another and
  * come from the TTL cache (`dispatchPool.healthTtlMs`, default 10 minutes), so an idle daemon sends nothing.
  */
 export async function withPoolHealth(
@@ -15,9 +15,7 @@ export async function withPoolHealth(
 	run: ProcessRunner,
 	now: () => number,
 ): Promise<PoolNodeInfo[]> {
-	const checked = entries.filter(
-		([host, entry]) => entry.runtime === "ssh-omp" && nodes.some((n) => n.host === host && n.reachable),
-	);
+	const checked = entries.filter(([host]) => nodes.some((n) => n.host === host && n.reachable));
 	const results = await defaultHostHealthCache.readMany(checked, {
 		run,
 		now,

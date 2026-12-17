@@ -25,7 +25,7 @@ export function wantsThreadSplit(line: string): boolean {
 }
 
 /**
- * Whether an owner message begins with a workflow slash command (e.g. `/superstack`, `/plan`, `/skill:herdr`)
+ * Whether an owner message begins with a workflow slash command (e.g. `/superstack`, `/plan`, `/skill:review`)
  * so inline reply channels isolate it into its own Discord thread instead of polluting the main channel session.
  * Single-segment command tokens only: filesystem paths (`/home/ubuntu/...`, `/tmp/a.log`) never match because a
  * slash follows the first segment. Single-line questions and explicit body-only overrides stay in the main channel.

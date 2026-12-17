@@ -4,6 +4,28 @@
 
 ## Unreleased
 
+- 질문 카드 취소: 오너가 열린 질문 카드에 `취소`로 답해 omp가 그 턴을 `aborted`로 끝내면 실패로 세지 않고 `answered`로 닫아 한 줄 안내만 보냅니다. 연속 실패 수는 오르지 않습니다.
+- 실패 분류: 같은 도구 호출 반복으로 멈춘 턴을 새 실패 종류 `stuck_loop`로 분류하고, 실패 안내와 현황판 실패 집계에 그 이름을 씁니다.
+
+## 0.2.29 — 2026-12-17
+
+- 운영(#1951): 설치된 systemd 유닛이 `packaging/` 템플릿과 다르면 `doctor`가 유닛마다 `warn units` 줄(비교·교체 명령 포함)을 내고, `apply`가 영수증(`doctor.units`)·`verify` 단계·결과 알림에 그 이름을 붙입니다. 템플릿 수정(예: `OOMPolicy=continue`)이 운영 유닛에 조용히 빠지는 일을 막습니다. 경고라서 `head.last-good` 기록은 그대로입니다.
+
+## 0.2.28 — 2026-12-17
+
+- 메모리 임베딩(#1948): `omp embedding backfill --main-only`가 본 mnemopi DB만 채우고 `banks/`는 건드리지 않습니다. `scoping: global`로 합친 뒤 남은 옛 은행까지 임베딩 서버에 보내지 않으려는 옵션입니다. 다른 하위 명령에 붙이면 사용법 오류(2)입니다.
+
+## 0.2.27 — 2026-12-17
+
+> ⚠️ 기능 제거(#1942): 설정 키 `herdrBoard`·`dashboard.herdrWebUrl`이 빠졌습니다. 둘 중 하나라도 남아 있는 config는 `config_invalid`로 거부하니 올리기 전에 지우세요. DB 스키마는 그대로(24)입니다.
+
+> ⚠️ 기능 제거(#1944): 최상위 `herdr`, `dispatchHosts.<h>.herdrBin`, `dispatchHosts.<h>.runtime: "herdr"`가 빠졌습니다. 하나라도 남아 있는 config는 `config_invalid`로 거부하니 올리기 전에 지우세요(호스트의 `runtime`은 `"ssh-omp"`뿐이고 생략하면 같은 값). DB 스키마는 그대로(24)입니다.
+
+- 메모리 임베딩 복구(#1946): #1938에서 빠졌던 `omp embedding setup|status|backfill` 명령과 `install.sh` 끝의 임베딩 질문(`JABBU_MEMORY_EMBEDDING`·`JABBU_MEMORY_EMBEDDING_KEY_FILE`)을 #1905 동작 그대로 되살렸습니다. 운영 봇이 실제로 쓰는 기능입니다.
+- 정리(#1942): herdr 에이전트 보드를 지웠습니다. 현황판의 보드(`api/board*`)·pane 프록시(`api/pane/*`)·herdr 에이전트·머신 표시·방치 필터와 `?card=` 상세, 위임 접수 카드·결정 요청·Outcome 알림·레인 카드의 `진행 보기`·`작업 보드`·`변경 보기` 링크가 없어졌습니다. 인박스는 열린 TASK와 대화만 보입니다.
+- 정리(#1943): herdr 건강 게이트(`herdr_unreachable`)와 `doctor`의 herdr 점검(로컬 `herdr --version`·herdr omp 통합, 호스트별 통합 줄)을 지웠습니다. 건강 게이트는 21개에서 20개가 됩니다. `ssh-omp` 호스트 점검은 그대로입니다.
+- 정리(#1944): herdr 워커 런타임(로컬·원격)을 지웠습니다. 로컬 `[TASK]`는 데몬의 omp RPC 자식, 원격 호스트는 `runtime: "ssh-omp"`, agy 워커는 로컬 헤드리스로만 돕고 `workerOmpArgs`·`workerAgy`는 다른 조건이 필요 없습니다. herdr 상태에 기대던 `⚠️ 워커 대기` 카드·`reload`의 `restart_required=herdr`·`daemon_ready`의 `herdr=on|off`·herdr 접수 보고 형식 안내와 `README` 배지가 없어졌습니다. 옛 herdr 런타임으로 기록된 `[TASK]` 행은 건드리지 않고(기동 때 `tasks_orphaned` 경고, `jabbu-pocket tasks` list·close는 됨) `herdr_prompts` 표 이름도 그대로입니다.
+
 ## 0.2.26 — 2026-12-17
 
 > ⚠️ 기능 제거(#1938): `routine`(내장 정기 루틴)·`pr-intake`·`omp embedding`·`monitors export|apply` 명령과 자리비움 다이제스트가 빠졌습니다. 옛 설정 키 `routines`·`channels.discord.awayAfter`·`channels.discord.awayChannelIds`는 오류 없이 `config_key_ignored` 경고만 남기고 무시합니다. DB 스키마는 그대로(24)입니다.

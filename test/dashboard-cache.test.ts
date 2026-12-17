@@ -57,20 +57,19 @@ describe("dashboard-snapshot-cache", () => {
 			const cached = cacheSlowCommands(run, () => clock.t);
 			for (const cmd of [
 				["git", "rev-parse"],
-				["/opt/bin/herdr", "agent", "list"],
 				["ssh", "h", "herdr"],
 				["systemctl", "show"],
 			]) {
 				await cached(cmd, { timeoutMs: 1 });
 				await cached(cmd, { timeoutMs: 1 });
 			}
-			expect(calls).toHaveLength(4);
+			expect(calls).toHaveLength(3);
 			await cached(["echo", "a"], { timeoutMs: 1 });
 			await cached(["echo", "a"], { timeoutMs: 1 });
-			expect(calls).toHaveLength(6);
+			expect(calls).toHaveLength(5);
 			clock.t += SLOW_COMMAND_TTL_MS;
 			await cached(["git", "rev-parse"], { timeoutMs: 1 });
-			expect(calls).toHaveLength(7);
+			expect(calls).toHaveLength(6);
 		});
 
 		test("a failed run is reused too, and a different argument runs on its own", async () => {
@@ -929,7 +928,7 @@ describe("dashboard-session-dir-scan", () => {
 			db.run("INSERT INTO origins VALUES ('ob', ?, NULL, 1)", [b]);
 			const snapshot = async () => {
 				for (const d of [a, b]) settle(d);
-				return (await readEditOverlaps({ db, now: NOW, peers: [], threads: [], listing: () => undefined })).overlaps;
+				return (await readEditOverlaps({ db, now: NOW, peers: [], threads: [] })).overlaps;
 			};
 			try {
 				expect((await snapshot())?.lines).toEqual(["파일 겹침 /r/shared.ts · oa ↔ ob"]);

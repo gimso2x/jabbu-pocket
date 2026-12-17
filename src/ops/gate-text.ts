@@ -67,7 +67,6 @@ export function gateText(name: string): { label: string; todo: string } {
 		omp_runtime: ["omp 실행 환경 이상", "`omp --version`이 `omp/<버전>`을 내는지 확인"],
 		frozen: ["동결 켜짐", "동결 사유 확인 뒤 `jabbu-pocket unfreeze`"],
 		ledger_unreadable: ["장부(DB)를 읽지 못함", "DB 파일 권한·디스크 확인"],
-		herdr_unreachable: ["herdr에 연결하지 못함", "herdr 서버 상태·`herdr.bin` 설정 확인"],
 		disk_low: ["디스크 여유 공간 부족", "`df -h` 확인·`jabbu-pocket gc`·백업 정리"],
 		host_pressure: ["호스트 부하·메모리 압박(시스템·cgroup)", "`uptime`·`free -m`·`systemd-cgtop` 확인"],
 		drain_orphaned: [

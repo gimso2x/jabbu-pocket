@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { runCli } from "../src/cli";
-import { boardSourceFor } from "../src/cli/dashboard";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { createStore } from "./helpers/dashboard-db";
@@ -18,7 +17,6 @@ const SNAPSHOT_KEYS = [
 	"tasks",
 	"flows",
 	"lanes",
-	"herdr",
 	"approvals",
 	"autoChoices",
 	"monitors",
@@ -163,90 +161,6 @@ describe("jabbu-pocket dashboard", () => {
 		expect(response.status).toBe(404);
 		expect(await response.json()).toEqual({ error: "unknown_lane" });
 		expect(await stopDashboard()).toContain("dashboard_request kind=diff");
-	});
-
-	test("AC-9: without herdrBoard no board source starts; the page keeps the herdr agent list block", async () => {
-		expect(boardSourceFor(undefined)).toBeUndefined();
-		expect(boardSourceFor({})).toBeUndefined();
-		expect(boardSourceFor({ herdrBoard: { url: "https://b.test/", api: "http://127.0.0.1:9" } })?.origin).toBe(
-			"http://127.0.0.1:9",
-		);
-		const port = freePort();
-		setDashboardConfig({ port }, { herdr: { bin: "/bin/false" } });
-		const url = await startDashboard([]);
-		const board = await fetch(`${url}api/board`);
-		expect(board.status).toBe(404);
-		expect(await board.json()).toEqual({ error: "board_disabled" });
-		const page = await (await fetch(url)).text();
-		expect(page).toContain("herdr 에이전트");
-		expect(page).toContain('data-board="0"');
-		const snapshot = (await (await fetch(`${url}api/snapshot`)).json()) as {
-			herdr: { hosts: Array<{ host: string }> };
-		};
-		expect(snapshot.herdr.hosts.map((host) => host.host)).toEqual(["local"]);
-	});
-
-	test("with herdrBoard the command reads herdr-web-ui's machines stream and serves api/board", async () => {
-		const machines = new TextEncoder().encode(
-			`data: ${JSON.stringify({
-				type: "machines",
-				machines: [
-					{
-						id: "local",
-						name: "oci",
-						kind: "local",
-						state: "connected",
-						snapshot: {
-							panes: [{ pane_id: "p1", workspace_id: "w1", tab_id: "t1", agent: "omp", agent_status: "idle" }],
-						},
-					},
-				],
-			})}\n\n`,
-		);
-		const methods: string[] = [];
-		const upstream = Bun.serve({
-			port: 0,
-			hostname: "127.0.0.1",
-			idleTimeout: 0,
-			fetch(request) {
-				methods.push(request.method);
-				const body = new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(machines) });
-				return new Response(body, { headers: { "content-type": "text/event-stream" } });
-			},
-		});
-		try {
-			const port = freePort();
-			setDashboardConfig(
-				{ port, herdrWebUrl: "https://herdr.example.test/" },
-				{
-					herdr: { bin: "/bin/false" },
-					herdrBoard: { url: "https://b.test/", api: `http://127.0.0.1:${upstream.port}` },
-				},
-			);
-			const url = await startDashboard([]);
-			const events = await fetch(`${url}api/board/events`);
-			if (events.body === null) throw new Error("no event stream");
-			const reader = events.body.getReader();
-			const decoder = new TextDecoder();
-			let text = "";
-			// Waits for the board event itself (the test timeout bounds it): one at once, one when the first list lands.
-			while (!text.includes('"ok":true')) {
-				const { value, done } = await reader.read();
-				if (done) break;
-				text += decoder.decode(value, { stream: true });
-			}
-			await reader.cancel();
-			expect(text).toContain('"key":"p1"');
-			const board = await fetch(`${url}api/board`);
-			expect(board.status).toBe(200);
-			const view = (await board.json()) as { cards: Array<{ key: string; replyUrl?: string }> };
-			expect(view.cards).toMatchObject([
-				{ key: "p1", replyUrl: "https://herdr.example.test/?ws=w1&pane=p1&view=chat" },
-			]);
-			expect(new Set(methods)).toEqual(new Set(["GET"]));
-		} finally {
-			upstream.stop(true);
-		}
 	});
 
 	test("AC-8: no port in flags or config exits 2; a non-loopback --bind exits 2", async () => {

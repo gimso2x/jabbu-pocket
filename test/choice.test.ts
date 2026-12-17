@@ -1273,7 +1273,7 @@ describe("ask-auto-choice", () => {
 			if (!snapshot.autoChoices?.ok) throw new Error("autoChoices section missing");
 			expect(snapshot.autoChoices.last24h).toBe(2);
 
-			const html = renderDashboardMain(snapshot, undefined, now, { view: "approvals" });
+			const html = renderDashboardMain(snapshot, now, { view: "approvals" });
 			const list = html.slice(html.indexOf('data-list="auto-choices"'));
 			expect(html).toContain("최근 자동 선택(7일)");
 			expect(list).toContain("→ prod");

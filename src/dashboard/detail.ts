@@ -1,7 +1,6 @@
 import { discordThreadHref } from "../channel/discord-ids";
 import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
 import { typicalNote } from "../store/turn-duration";
-import type { BoardCard } from "./board";
 import { laneLandBadge } from "./channel-meta";
 import type { MonitorDetailRun, MonitorProcedure } from "./monitor-detail";
 import { monitorModelDetail } from "./monitor-model";
@@ -270,15 +269,10 @@ export function renderFlowChain(chain: FlowChainInfo, focus: string, panel: bool
 }
 
 /**
- * `?task=<ID>`'s detail: title, status, {@link renderTaskFacts}, its agent's card link and a headless TASK's 작업 내역
+ * `?task=<ID>`'s detail: title, status, {@link renderTaskFacts} and a headless TASK's 작업 내역
  * ({@link renderTaskWork}); an unknown ID gets the "지금 목록에 없는 TASK" notice. Both helpers ship beside it.
  */
-export function renderTaskDetail(
-	taskId: string,
-	task: TaskInfo | undefined,
-	cardKey?: string,
-	chain?: FlowChainInfo,
-): string {
+export function renderTaskDetail(taskId: string, task: TaskInfo | undefined, chain?: FlowChainInfo): string {
 	if (task === undefined) {
 		return `<p class="eyebrow">TASK ${esc(taskId)}</p><h2 class="detail-title" id="detail-title" tabindex="-1">지금 목록에 없는 TASK예요</h2><p class="lead">닫힌 지 7일이 지났거나 ID가 틀렸어요. 인박스에서 다시 골라 주세요.</p>`;
 	}
@@ -290,10 +284,6 @@ export function renderTaskDetail(
 		cancelled: ["취소", ""],
 	};
 	const [label, tone] = TONES[task.status] ?? [task.status, ""];
-	const card =
-		cardKey === undefined
-			? ""
-			: `<a class="button is-ghost" href="?card=${esc(encodeURIComponent(cardKey))}" data-card="${esc(cardKey)}">에이전트 패널 보기</a>`;
 	const actions = `<div class="detail-actions"><span class="badge ${tone}">${esc(label)}</span>${task.pausedAt === undefined ? "" : '<span class="badge is-warning" title="스윕 재촉·stale 알림·자동 머지 보류 중">멈춤 중</span>'}<button type="button" class="copy-btn" data-copy="${esc(task.rawTaskId ?? task.taskId)}" data-copy-label="TASK ID" aria-label="TASK ID 복사">TASK ID 복사</button><button type="button" class="copy-btn" data-copy="${esc(task.branch)}" data-copy-label="브랜치" aria-label="브랜치 복사">브랜치 복사</button></div>`;
 	const leadText =
 		task.acChecked === undefined && !task.open
@@ -303,104 +293,9 @@ export function renderTaskDetail(
 				}`;
 	return `<p class="eyebrow">TASK · ${task.install ? `${esc(task.install)} · ` : ""}${esc(task.host)}</p><h2 class="detail-title" id="detail-title" tabindex="-1">${esc(
 		task.title,
-	)}</h2>${actions}<p class="lead">${leadText}</p>${renderTaskFacts(task)}${renderHistory(task)}${card}${
+	)}</h2>${actions}<p class="lead">${leadText}</p>${renderTaskFacts(task)}${renderHistory(task)}${
 		chain === undefined ? "" : renderFlowChain(chain, task.taskId, true)
 	}${renderTaskWork(task)}`;
-}
-
-/**
- * Head of the card detail panel: what the pane is, where it runs, the "herdr에서 답하기" link and — when the pane
- * carries a TASK — that TASK's facts. A key that is not on the board gets the "지금 보드에 없는 패널" notice.
- * Self-contained apart from {@link renderTaskFacts} (the browser redraws it from the board stream).
- */
-export function renderDetailHead(
-	key: string,
-	card: BoardCard | undefined,
-	task: TaskInfo | undefined,
-	now: number,
-	chain?: FlowChainInfo,
-): string {
-	if (card === undefined) {
-		return `<p class="eyebrow">카드 ${esc(key)}</p><h2 class="detail-title" id="detail-title" tabindex="-1">지금 보드에 없는 패널이에요</h2><p class="lead">패널이 닫혔거나 herdr-web-ui에서 아직 받지 못했어요. 보드에 다시 나타나면 여기에 열려요.</p>`;
-	}
-	const TONES: Record<string, [string, string]> = {
-		working: ["진행 중", "is-info"],
-		idle: ["쉬는 중", ""],
-		done: ["완료", "is-success"],
-		blocked: ["막힘", "is-warning"],
-	};
-	const [label, tone] = TONES[card.status] ?? [`알 수 없음 · ${card.status}`, "is-warning"];
-	const ago = relativeTime(now, card.since);
-	const badges = [`<span class="badge ${tone}">${esc(label)}</span>`];
-	if (card.taskId) badges.push(`<span class="badge is-info">${esc(card.taskId)}</span>`);
-	if (task !== undefined) {
-		badges.push(
-			`<button type="button" class="copy-btn" data-copy="${esc(task.taskId)}" data-copy-label="TASK ID" aria-label="TASK ID 복사">TASK ID 복사</button>`,
-			`<button type="button" class="copy-btn" data-copy="${esc(task.branch)}" data-copy-label="브랜치" aria-label="브랜치 복사">브랜치 복사</button>`,
-		);
-	} else {
-		badges.push(
-			`<button type="button" class="copy-btn" data-copy="${esc(card.key)}" data-copy-label="카드 키" aria-label="카드 키 복사">카드 키 복사</button>`,
-		);
-	}
-	const lines = [
-		`${esc(card.machineName)} · ${esc(card.workspaceLabel)} · ${esc(card.tabLabel)} · ${esc(card.agent)}`,
-		card.cwd ? esc(card.cwd) : "",
-		card.since === 0 ? `상태 변경 시각 - · 카드 ${esc(card.key)}` : `${ago}부터 유지 중 · 카드 ${esc(card.key)}`,
-	]
-		.filter((line) => line !== "")
-		.map((line) => `<p class="lead">${line}</p>`)
-		.join("");
-	// What the pane said: every pending question with all its choices, else why it is blocked, else its last answer.
-	const asks =
-		card.asks && card.asks.length > 0
-			? card.asks
-			: card.question
-				? [{ question: card.question, options: card.options ?? [] }]
-				: [];
-	const reply = /^https?:\/\//.test(card.replyUrl ?? "")
-		? `<a class="button" href="${esc(card.replyUrl)}" target="_blank" rel="noopener noreferrer">herdr에서 답하기</a>`
-		: "";
-	const sayHtml =
-		asks.length > 0
-			? `<section class="detail-say" aria-label="묻는 말"${reply ? ` data-reply-url="${esc(card.replyUrl)}"` : ""}><h3 class="h3">묻는 말</h3>${asks
-					.map(
-						(ask) =>
-							`<p class="lead">${esc(ask.question)}</p>${
-								ask.options.length > 0
-									? `<ul class="say-options">${ask.options.map((option) => `<li><button type="button" title="눌러서 답변 복사">${esc(option)}</button></li>`).join("")}</ul>`
-									: ""
-							}`,
-					)
-					.join("")}${
-					asks.some((ask) => ask.options.length > 0)
-						? '<p class="note-sub say-hint">선택지를 누르면 답변 문구가 복사돼요</p>'
-						: ""
-				}</section>`
-			: card.blocked
-				? `<section class="detail-say" aria-label="막힌 이유"><h3 class="h3">막힌 이유</h3><p class="lead">${esc(card.blocked)}</p></section>`
-				: card.lastSay
-					? `<section class="detail-say" aria-label="마지막 답"><h3 class="h3">마지막 답</h3><p class="lead">${esc(card.lastSay)}</p></section>`
-					: "";
-	const sayError = card.sayError ? `<p class="note-sub">${esc(card.sayError)}</p>` : "";
-	const prompt = card.lastPrompt;
-	const promptHtml =
-		prompt === undefined
-			? ""
-			: `<section class="detail-say" aria-label="마지막 지시"><h3 class="h3">마지막 지시</h3><p class="lead">${esc(
-					prompt.preview,
-				)}</p><p class="note-sub">${prompt.kind === "remind" ? "리마인더 · " : prompt.kind === "start" ? "시작 지시 · " : ""}${relativeTime(now, prompt.at)}</p></section>`;
-	const about =
-		task === undefined
-			? ""
-			: `<section class="detail-task" aria-label="TASK"><h3 class="h3">${esc(task.taskId)} ${esc(task.title)}</h3>${renderTaskFacts(task)}<a class="button is-ghost" href="?task=${esc(
-					encodeURIComponent(task.taskId),
-				)}" data-task="${esc(task.taskId)}">TASK만 보기</a></section>`;
-	return `<p class="eyebrow">${esc(card.machineName)}</p><h2 class="detail-title" id="detail-title" tabindex="-1">${esc(
-		card.paneLabel,
-	)}</h2><div class="detail-actions">${badges.join("")}</div>${lines}${sayHtml}${sayError}${promptHtml}${reply}${about}${
-		chain === undefined || task === undefined ? "" : renderFlowChain(chain, task.taskId, true)
-	}`;
 }
 
 /**
@@ -566,7 +461,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 						: `<a href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}" data-conversation="${esc(chain.originKey)}">${esc(chain.title)}</a>`,
 				],
 			])}${chain.discordHref !== "" || chain.originKey !== "" ? `<div class="detail-actions">${chain.discordHref === "" ? "" : `<a class="button" href="${esc(chain.discordHref)}" target="_blank" rel="noopener noreferrer">디스코드에서 보기</a>`}${chain.originKey === "" ? "" : `<a class="button is-ghost" href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}" data-conversation="${esc(chain.originKey)}">대화 보기</a>`}</div>` : ""}${
-				// An open TASK on this machine: its herdr worker's session (a remote one is watched on its host).
+				// An open TASK on this machine: its worker's session (a remote one is watched on its host).
 				step.host === "local" && !step.taskId.includes(":") && step.status !== "done" && step.status !== "cancelled"
 					? terminal([["lanes", "watch", step.taskId]])
 					: ""
@@ -847,10 +742,9 @@ export function renderDiffDetail(subject: string, body?: unknown): string {
 }
 
 /**
- * The detail panel's tab buttons: a herdr card's 개요/대화/plan (+ 트레이스 for a local omp worker, `withTrace`), a
- * conversation's 개요/대화/트레이스 (turn board), or a background job's 개요/트레이스. Self-contained (shipped to the page).
+ * The detail panel's tab buttons: a conversation's 개요/대화/트레이스 (turn board, 트레이스 with `withTrace`), or a background job's 개요/트레이스. Self-contained (shipped to the page).
  */
-export function renderDetailTabs(mode: "card" | "thread" | "job", selected: string, withTrace = false): string {
+export function renderDetailTabs(mode: "thread" | "job", selected: string, withTrace = false): string {
 	const tabs =
 		mode === "thread"
 			? [
@@ -858,17 +752,10 @@ export function renderDetailTabs(mode: "card" | "thread" | "job", selected: stri
 					["conv", "대화", "detail-conv"],
 					...(withTrace ? [["trace", "트레이스", "detail-trace"]] : []),
 				]
-			: mode === "job"
-				? [
-						["head", "개요", "detail-head"],
-						["trace", "트레이스", "detail-trace"],
-					]
-				: [
-						["head", "개요", "detail-head"],
-						["conv", "대화", "detail-conv"],
-						["plan", "plan", "detail-plan"],
-						...(withTrace ? [["trace", "트레이스", "detail-trace"]] : []),
-					];
+			: [
+					["head", "개요", "detail-head"],
+					["trace", "트레이스", "detail-trace"],
+				];
 	return tabs
 		.map(
 			([id, label, panel]) =>
@@ -877,26 +764,8 @@ export function renderDetailTabs(mode: "card" | "thread" | "job", selected: stri
 		.join("");
 }
 
-/** herdr-web-ui's plan answer as a step list; nothing when the pane has no plan. Self-contained (shipped to the page). */
-export function renderPlan(body: unknown): string {
-	const steps = (body as { plan?: { steps?: unknown } | null } | null)?.plan?.steps;
-	if (!Array.isArray(steps) || steps.length === 0) return "";
-	const WORDS: Record<string, [string, string]> = {
-		pending: ["대기", ""],
-		in_progress: ["진행", "is-info"],
-		completed: ["완료", "is-success"],
-	};
-	const items = steps.map((step: { label?: unknown; status?: unknown; active?: unknown } | null) => {
-		const status = String(step?.status ?? "");
-		const [word, tone] = WORDS[status] ?? [status || "?", ""];
-		const active = typeof step?.active === "string" && step.active !== "" ? ` · ${esc(step.active)}` : "";
-		return `<li><span class="badge ${tone}">${esc(word)}</span><span>${esc(step?.label)}${active}</span></li>`;
-	});
-	return `<h3 class="h2">plan</h3><ol class="plan">${items.join("")}</ol>`;
-}
-
 /**
- * herdr-web-ui's conversation answer (`{ turns, cursor }`) as turn cards, oldest first, with "이전 대화 더 보기" when
+ * A conversation answer (`{ turns, cursor }`) as turn cards, oldest first, with "이전 대화 더 보기" when
  * a page before them exists. Message text goes through `md` (the page passes {@link renderMarkdown}); every other
  * string is escaped. Self-contained (shipped to the page).
  */
@@ -926,7 +795,7 @@ export function renderConversation(body: unknown, agent: string, md: (text: stri
 				const shown = output.slice(0, OUTPUT_CHARS).replace(/[\uD800-\uDBFF]$/, "");
 				const cut =
 					output.length > OUTPUT_CHARS ? `<p class="turn-note">… ${output.length - shown.length}자 생략</p>` : "";
-				// `running`: a call with no result yet (omp sessions); herdr parts never carry it.
+				// `running`: a call with no result yet (omp sessions).
 				const running = p.running === true;
 				return fold(
 					`<code class="mono"><b>${esc(p.name)}</b></code> <span>${esc(p.summary)}</span>${

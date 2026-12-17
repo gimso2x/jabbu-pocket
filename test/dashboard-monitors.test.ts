@@ -137,8 +137,7 @@ const byName = (items: MonitorInfo[], name: string): MonitorInfo => {
 	return found;
 };
 
-const monitorsHtml = (snapshot: DashboardSnapshot): string =>
-	renderDashboardMain(snapshot, undefined, NOW, { view: "monitors" });
+const monitorsHtml = (snapshot: DashboardSnapshot): string => renderDashboardMain(snapshot, NOW, { view: "monitors" });
 
 describe("dashboard monitors snapshot", () => {
 	test("AC-1: cron in words in its time zone; at and script lines, and a stored webhook row as unsupported", async () => {
@@ -662,7 +661,7 @@ describe("dashboard monitors view", () => {
 		expect(textOf(anchorRow(html, "run"))).toContain("실행 중");
 		expect(anchorRow(html, "ok")).not.toContain('class="badges"');
 		expect(html).toMatch(/data-view="monitors"[^>]*><span>모니터<\/span><span class="nav-count is-warn">3</);
-		const found = renderDashboardMain(snapshot, undefined, NOW, { view: "monitors", q: "glm-5.3" });
+		const found = renderDashboardMain(snapshot, NOW, { view: "monitors", q: "glm-5.3" });
 		expect(found).toContain('data-row="ok"');
 		expect(found).not.toContain('data-row="bad"');
 
@@ -819,7 +818,7 @@ describe("dashboard peer monitors", () => {
 		expect(textOf(list)).toContain("bot-b 모니터를 읽지 못함(config.json이 없음)");
 		expect(renderItemDetail(snapshot, "monitors", "same")).toContain("이 모니터의 대화 보기");
 		expect(renderItemDetail(snapshot, "monitors", "bot-b:same")).not.toContain("이 모니터의 대화 보기");
-		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).toContain("(+다른 봇 1)");
+		expect(renderDashboardMain(snapshot, NOW, { view: "system" })).toContain("(+다른 봇 1)");
 	});
 
 	test("the server answers 404 for an unknown install", async () => {
@@ -907,13 +906,13 @@ describe("dashboard monitor checkError", () => {
 		expect((e3?.message ?? "").length).toBeLessThanOrEqual(120);
 		expect(byId.get("ok-1")?.checkError).toBeUndefined();
 
-		const monitorsHtml = renderDashboardMain(snapshot, undefined, NOW, { view: "monitors" });
+		const monitorsHtml = renderDashboardMain(snapshot, NOW, { view: "monitors" });
 		expect(monitorsHtml).toContain(">점검 오류</span>");
 		expect(monitorsHtml).toContain(">점검 오류 ×3</span>");
 		expect(monitorsHtml).toContain('<span title="');
 		expect(monitorsHtml).not.toContain("/home/private");
 
-		const sysHtml = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
+		const sysHtml = renderDashboardMain(snapshot, NOW, { view: "system" });
 		expect(sysHtml).toContain("· 인시던트 2");
 	});
 });
@@ -966,8 +965,8 @@ describe("dashboard owner-thread timers", () => {
 		expect(textOf(html)).toContain("1회 울림");
 		expect(html).not.toContain("닫힌 예약");
 		// No monitor needs attention, yet the tab stays in the nav while a timer is open.
-		const inbox = renderDashboardMain(snapshot, undefined, NOW, {});
+		const inbox = renderDashboardMain(snapshot, NOW, {});
 		expect(inbox).toMatch(/data-view="monitors"[^>]*><span>모니터<\/span><span class="nav-count">2</);
-		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "monitors", q: "도메인" })).not.toContain("timer:#2");
+		expect(renderDashboardMain(snapshot, NOW, { view: "monitors", q: "도메인" })).not.toContain("timer:#2");
 	});
 });

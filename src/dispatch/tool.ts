@@ -17,16 +17,14 @@ import { parseTaskSpecInput, TASK_ID_PATTERN } from "../tasks/docs";
 import { followupTask } from "../tasks/followup";
 import type { TaskRow } from "../tasks/ledger";
 import { runtimeFor } from "../tasks/runtime";
-import { hasSshOmpHost, isSshOmpHost } from "../tasks/ssh-omp-runtime";
+import { hasSshOmpHost } from "../tasks/ssh-omp-runtime";
 import { resolveAgyWorker, resolveWorkerTier, type WorkerTier } from "../tasks/worker-tier";
 import { skipExhaustedSpecTier } from "../tasks/worker-tier-quota";
-import { type BoardLinkResolver, boardCardLink, type HerdrBoardConfig } from "./board";
 import { MAX_TASK_BYTES, OWNER_NAME_PATTERN } from "./omp";
 import { dispatchNewTaskSpec, remoteHostDispatch } from "./remote-dispatch";
 import { secretsCwdProblem } from "./secrets-cwd";
 import { runSimpleWithOffload } from "./simple-remote";
 import { ENQUEUE_ON_FULL_SCHEMA, TASK_SPEC_SCHEMA } from "./task-spec-schema";
-import { WORKER_CALL_TIMEOUT_MS } from "./worker-status";
 
 export interface DispatchToolDeps {
 	originKey: string;
@@ -40,14 +38,12 @@ export interface DispatchToolDeps {
 	workspaceDir: string;
 	/** Config `dispatchPool`, read at every dispatch call (live on reload). */
 	dispatchPool?: () => DispatchPoolConfig | undefined;
-	/** Remote dispatch targets (hub fleet pattern, ssh herdr), config `dispatchHosts` read at every call (live on reload). */
+	/** Remote dispatch targets (each runs its worker omp over ssh), config `dispatchHosts` read at every call (live on reload). */
 	dispatchHosts?: () => Record<string, DispatchHostConfig> | undefined;
 	/** Config `lanes.land`, read for remote repository fallback mappings when auto-picking a host. */
 	laneLand?: () => Record<string, LaneLandRepoConfig> | undefined;
 	/** Test seam: remote probe cache override. */
 	probeCache?: RemoteProbeCache;
-	/** Config `workerOmpArgs`: extra omp arguments of local herdr workers (remote ones take their host's `ompArgs`). */
-	workerOmpArgs?: string[];
 	/** Config `lanes.models`, read at every new [TASK] (a reload applies to the next one); absent → no `--model`. */
 	laneModels?: () => LaneModelTiers | undefined;
 	/** Config `workerAgy`, read at every new [TASK] and agy start; absent → `taskSpec.worker: "agy"` runs on omp. */
@@ -56,30 +52,16 @@ export interface DispatchToolDeps {
 	extraDenyCommands?: () => readonly string[] | undefined;
 	/** Test seam: process runner override. */
 	run?: import("../omp/process-runner-types").ProcessRunner;
-	/** herdr-web-ui task board (`config.herdrBoard`): started agents get a card link; absent → no links. */
-	herdrBoard?: HerdrBoardConfig;
 	/** [TASK] state docs (`taskSpec`); absent → `taskSpec` is refused and dispatch is exactly the plain flow. */
 	tasks?: Omit<
 		TaskDispatchDeps,
-		| "originKey"
-		| "workspaceDir"
-		| "dispatchHosts"
-		| "workerOmpArgs"
-		| "workerAgy"
-		| "extraDenyCommands"
-		| "secretsDir"
-		| "run"
-		| "log"
-		| "boardLink"
-		| "recordPrompt"
+		"originKey" | "workspaceDir" | "dispatchHosts" | "workerAgy" | "secretsDir" | "run" | "log" | "recordPrompt"
 	>;
 	/** Freeze switch (`<home>/FROZEN`): while it returns a state every call is refused before any command runs. */
 	frozen?: () => FreezeState | undefined;
-	/** Config `herdr`: present → remote hosts and agy workers work (herdr is optional); local [TASK] workers run headless (`tasks.headless`). */
-	herdr?: { bin?: string };
-	/** Keeps every prompt a worker took for the dashboard's 마지막 지시 (`Store.recordWorkerPrompt`); absent → nothing kept. */
+	/** Keeps every prompt a worker took for the dashboard trace's brief preview (`Store.recordWorkerPrompt`); absent → nothing kept. */
 	recordPrompt?: (input: WorkerPromptInput) => void;
-	/** Owner approval card for a high_risk brief (herdr or simple); absent → such a brief is refused (`no_approver`). */
+	/** Owner approval card for a high_risk brief (worker or simple); absent → such a brief is refused (`no_approver`). */
 	approve?: (summary: string, detail: ApprovalDetail, signal?: AbortSignal) => Promise<ApprovalResult>;
 	log: {
 		info(event: string, fields?: Record<string, unknown>): void;
@@ -87,7 +69,7 @@ export interface DispatchToolDeps {
 	};
 }
 
-/** With no worker runtime (no herdr and no headless port) the tool is simple-only: no host, name, cwd or taskSpec in what the model sees. */
+/** With no worker runtime (no headless port and no `dispatchHosts`) the tool is simple-only: no host, name, cwd or taskSpec in what the model sees. */
 const SIMPLE_ONLY_DESCRIPTION =
 	"태스크를 실행 계층에 넘긴다. `omp -p`로 한 번 실행하고 최종 출력을 돌려준다(10분 상한). 판단 기준: 조사·분석·회고·체크처럼 한 번의 답으로 끝나는 일은 세션에서 직접 하거나 이 도구로 넘긴다.";
 const SIMPLE_ONLY_PARAMETERS = {
@@ -99,7 +81,7 @@ const SIMPLE_ONLY_PARAMETERS = {
 /** @public The one statement of the long-work route; only the `jabbu_dispatch` description carries it. */
 export const LONG_WORK_ROUTE =
 	"오래 걸리거나 여러 단계인 구현의 기본 길은 이 도구의 worker(+taskSpec)다. 다른 저장소의 구현도 worker로 보낸다(taskSpec.repo에 그 저장소). jabbu_work_start(작업 레인, 이 대화의 도구 목록에 있을 때만 쓸 수 있다)는 오너가 레인을 달라고 했거나 그 일이 오너와 주고받을 스레드를 따로 가져야 할 때만 쓴다. 결과를 GitHub PR로 내보내야 하는 일(externalPr)은 레인만 할 수 있어 레인으로 간다.";
-const HERDR_OFF_MESSAGE = "herdr가 꺼져 있어 simple만 쓸 수 있습니다(원격 host·agy 워커는 herdr가 필요합니다)";
+const NO_WORKER_MESSAGE = "워커 런타임이 없어 simple만 쓸 수 있습니다(헤드리스 포트도 dispatchHosts도 없음)";
 /** A [TASK] agent's name (its TASKID, lowercased); an ad hoc local start never takes one. */
 const TASK_AGENT_NAME = new RegExp(TASK_ID_PATTERN.source, "i");
 const taskNameStartRefusal = (name: string): string =>
@@ -166,8 +148,8 @@ export async function gateHandoff(
 		impact: "승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
 	};
 	const summary = scan.truncated
-		? "herdr 위임 지시문이 64KiB를 넘어 끝까지 검사하지 못했습니다"
-		: "herdr 위임 지시문에 고위험 명령이 있습니다";
+		? "워커 위임 지시문이 64KiB를 넘어 끝까지 검사하지 못했습니다"
+		: "워커 위임 지시문에 고위험 명령이 있습니다";
 	const answer = deps.approve === undefined ? "no_approver" : await deps.approve(summary, detail, signal);
 	if (answer === "approved") {
 		deps.afterApproval?.();
@@ -185,19 +167,9 @@ export async function gateHandoff(
 const FORCE_START_SUMMARY = "시작 거부 사유를 무시하고 [TASK]를 강행 시작합니다";
 const FORCE_START_IMPACT = "승인하면 거부 사유를 무시하고 워크트리와 워커를 시작합니다(중간에 실패할 수 있음)";
 
-/** Board card link failures only warn: the start reply still goes out without the link. */
-const boardLinkError = (log: DispatchToolDeps["log"], host: string | null) => (error: string) =>
-	log.warn("dispatch_board_link_failed", { host: host ?? "local", error });
-
 /** The `jabbu_dispatch` host tool for chat origins; `undefined` when the omp binary is not provided. */
 export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
-	const herdrOn = deps.herdr !== undefined;
-	const workerOn = herdrOn || deps.tasks?.headless !== undefined || hasSshOmpHost(deps.dispatchHosts?.());
-	const board = deps.herdrBoard;
-	const boardLink: BoardLinkResolver | undefined =
-		board === undefined
-			? undefined
-			: (host, paneId) => boardCardLink(board, host, paneId, { onError: boardLinkError(deps.log, host) });
+	const workerOn = deps.tasks?.headless !== undefined || hasSshOmpHost(deps.dispatchHosts?.());
 	const tool: HostToolDef = {
 		name: "jabbu_dispatch",
 		label: "Dispatch work",
@@ -210,7 +182,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			properties: {
 				task: {
 					type: "string",
-					description: "실행할 작업 지시(그 자체로 완결된 지시문). herdr + name 만 있으면 생략(현재 출력 조회)",
+					description: "실행할 작업 지시(그 자체로 완결된 지시문). worker + name 만 있으면 생략(현재 출력 조회)",
 				},
 				mode: { type: "string", enum: ["simple", "worker"], description: "실행 방식(기본 simple)" },
 				name: {
@@ -260,7 +232,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 					host: row.host,
 					agy: deps.workerAgy?.(),
 					busy: agyOccupant(taskDeps.ledger, row.taskId),
-					runtime: row.runtime === "herdr" ? herdrOn : row.runtime === "ssh-omp" || taskDeps.headless !== undefined,
+					runtime: row.runtime === "ssh-omp" || taskDeps.headless !== undefined,
 				})
 			: omp;
 	}
@@ -292,7 +264,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		if (params.force !== undefined && typeof params.force !== "boolean") throw new Error("force must be true or false");
 		const workerArgs =
 			params.mode === "worker" || ["name", "host", "cwd", "taskSpec"].some((key) => params[key] !== undefined);
-		if (!workerOn && workerArgs) throw new Error(HERDR_OFF_MESSAGE);
+		if (!workerOn && workerArgs) throw new Error(NO_WORKER_MESSAGE);
 		const task = typeof params.task === "string" ? params.task.trim() : undefined;
 		const rawHost = typeof params.host === "string" && params.host.trim() !== "" ? params.host.trim() : undefined;
 		if (rawHost === "auto" && params.taskSpec === undefined)
@@ -305,15 +277,6 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			host !== undefined && host !== "auto" && host !== "local" && Object.hasOwn(hosts ?? {}, host)
 				? hosts?.[host]
 				: undefined;
-		if (
-			host !== undefined &&
-			host !== "auto" &&
-			host !== "local" &&
-			!herdrOn &&
-			!isSshOmpHost(hostEntry) &&
-			!(hostEntry === undefined && hasSshOmpHost(hosts))
-		)
-			throw new Error(HERDR_OFF_MESSAGE);
 		// A name, cwd, taskSpec or host is a worker argument: the simple path would drop it and claim a one-shot print.
 		if (
 			params.mode === "simple" &&
@@ -331,11 +294,6 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		if (task !== undefined) {
 			const problem = taskTextProblem(task);
 			if (problem !== undefined) throw new Error(problem);
-			// herdr's `agent prompt` has no `--`: a leading `-` reads as an option (a taskSpec task never comes first).
-			if (task.startsWith("-") && params.taskSpec === undefined && (mode === "worker" || host !== undefined))
-				throw new Error(
-					"워커로 보내는 task는 `-`로 시작할 수 없습니다(옵션으로 읽힙니다). 첫 글자를 바꿔 다시 보내세요",
-				);
 		}
 		const extraDeny = deps.extraDenyCommands?.();
 		const taskDeps: TaskDispatchDeps | undefined =
@@ -346,13 +304,10 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 						originKey: deps.originKey,
 						workspaceDir: deps.workspaceDir,
 						...(hosts === undefined ? {} : { dispatchHosts: hosts }),
-						...(deps.workerOmpArgs === undefined ? {} : { workerOmpArgs: deps.workerOmpArgs }),
-						...(extraDeny === undefined || extraDeny.length === 0 ? {} : { extraDenyCommands: extraDeny }),
 						secretsDir: join(deps.homeDir, "secrets"),
 						soulFiles: soulFilesOf(deps.homeDir),
 						contextMap: contextMapFile(deps.homeDir),
 						...(deps.run === undefined ? {} : { run: deps.run }),
-						...(boardLink === undefined ? {} : { boardLink }),
 						...(deps.recordPrompt === undefined ? {} : { recordPrompt: deps.recordPrompt }),
 						...(deps.approve === undefined
 							? {}
@@ -400,7 +355,6 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				task,
 				force: params.force === true,
 				enqueueOnFull: params.enqueueOnFull === true,
-				herdrOn,
 				hosts,
 				dispatchPool: deps.dispatchPool?.(),
 				laneLand: deps.laneLand?.(),
@@ -411,19 +365,11 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				run: deps.run,
 				homeDir: deps.homeDir,
 				originKey: deps.originKey,
-				herdrOffMessage: HERDR_OFF_MESSAGE,
 				taskDeps,
 				gateWork,
 				signal,
 			});
 		}
-		const herdrOptions = {
-			cwd: deps.workspaceDir,
-			timeoutMs: WORKER_CALL_TIMEOUT_MS,
-			...(deps.run === undefined ? {} : { run: deps.run }),
-			...(hostEntry?.herdrBin === undefined ? {} : { herdrBin: hostEntry.herdrBin }),
-		};
-
 		if (host !== undefined) {
 			return remoteHostDispatch({
 				host,
@@ -438,7 +384,6 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				signal,
 				...(deps.ompProfile === undefined ? {} : { botOmpProfile: deps.ompProfile }),
 				...(deps.run === undefined ? {} : { run: deps.run }),
-				...(boardLink === undefined ? {} : { boardLink }),
 				...(deps.recordPrompt === undefined ? {} : { recordPrompt: deps.recordPrompt }),
 				gateWork,
 				taskNameStartRefusal,
@@ -455,14 +400,13 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			if (givenCwd !== undefined)
 				throw new Error("cwd는 원격(host) 시작에서만 씁니다. 로컬 워커의 저장소는 taskSpec.repo로 주세요");
 			const agent = TASK_AGENT_NAME.test(name) ? name.toLowerCase() : name; // TASKID names are stored lowercase
-			// A local worker is a registered [TASK] (no ad hoc local start): its row says what runs it, herdr or headless.
+			// A local worker is a registered [TASK] (no ad hoc local start): its row says what runs it.
 			const row = taskDeps?.ledger.getByAgent(agent, null);
 			if (taskDeps === undefined || row === undefined)
 				throw new Error(
 					`등록된 로컬 작업이 아닙니다: ${name}. 로컬 워커는 taskSpec으로 등록하세요(자유 형식 시작은 없습니다)`,
 				);
 			const runtime = runtimeFor(row, {
-				herdr: () => herdrOptions,
 				headless: taskDeps.headless,
 				warn: (event, fields) => deps.log.warn(event, fields),
 			});

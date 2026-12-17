@@ -46,6 +46,9 @@ describe("task-thread-status", () => {
 			originKey: `discord/ch/${CHANNEL}/t/${thread}`,
 			threadRef: `${CHANNEL}:${thread}`,
 			acceptance: acceptanceItems(["하나"]),
+			// A legacy row of the removed herdr runtime: the sweep never judges it, so the statuses this test sets stay
+			// as set and only the thread word sync acts on them.
+			runtime: "herdr",
 		}).taskId;
 
 	const renames = (thread = THREAD): (string | undefined)[] =>

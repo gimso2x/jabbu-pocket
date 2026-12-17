@@ -854,7 +854,7 @@ describe("apply", () => {
 			for (let day = 10; day < 20; day++) {
 				writeFileSync(join(home, `config.json.bak-202610${day}-090000-apply`), `{"v":"${day}"}`, { mode: 0o600 });
 			}
-			const manual = ["config.json.bak-20261001-hub-parity", "config.json.bak-20261001-101854-herdr-report"];
+			const manual = ["config.json.bak-20261001-hub-parity", "config.json.bak-20261001-101854-report"];
 			for (const name of manual) writeFileSync(join(home, name), "{}", { mode: 0o600 });
 			const { receipt } = await runApply(base, makeDeps(makeWorld()));
 			expect(receipt.configBackup).toBe(join(home, "config.json.bak-20261030-140000-apply"));
@@ -1321,6 +1321,16 @@ describe("apply", () => {
 			expect(notifyText(skip.world)).toContain("⚠️ 재시작 skipped · ");
 			expect(notifyText(skip.world)).toContain('preflight: checkout is on branch "other", not main');
 			expect(notifyText(ok.world)).not.toContain("[자동 후속]");
+		});
+
+		test("reportPlain names the installed units that differ from packaging/ on their own line before the receipt", async () => {
+			const doctor = async () => ({ code: 0, lines: ["warn units: jabbu-x.service differs from packaging/ (…)"] });
+			const { world, receipt } = await applyIn({}, plain, { gates: () => [], doctor });
+			expect(notifyText(world)).toBe(
+				`✅ 재시작 완료 · ${HEAD.slice(0, 7)} · gates 이상 없음\n⚠️ 설치 유닛이 저장소 판과 다름: jabbu-x.service (jabbu-pocket doctor의 warn units 줄대로 교체)\n영수증 ${receipt.receiptPath}`,
+			);
+			const clean = await applyIn({}, plain, { gates: () => [], doctor: async () => ({ code: 0, lines: [] }) });
+			expect(notifyText(clean.world)).not.toContain("설치 유닛");
 		});
 
 		test("AC-4: reportPlain with every gate closed says 이상 없음; a secret in a step detail is redacted", async () => {
@@ -1934,6 +1944,20 @@ describe("apply", () => {
 		test("the head recorded is the commit the restart loaded, not the preflight HEAD", async () => {
 			await applyMovingHead(healthy());
 			expect(readFileSync(headFile(), "utf8").trim()).toBe(MOVED);
+		});
+
+		test("an installed unit that differs from packaging/ is reported, yet head.last-good is still recorded", async () => {
+			const doctor = async () => ({
+				code: 0,
+				lines: ["ok home: x", "warn units: jabbu-x.service differs from packaging/ (compare: …)", "warn timers: y"],
+			});
+			const { exitCode, receipt } = await runApply(base, makeDeps(makeWorld(), { ...healthy(), doctor }));
+			expect(exitCode).toBe(0);
+			expect(receipt.doctor).toEqual({ code: 0, failed: [], units: ["jabbu-x.service"] });
+			expect(receipt.steps.find((s) => s.name === "verify")?.detail).toBe(
+				"gates open=1/1 doctor rc=0 failed=0 units_differ=jabbu-x.service",
+			);
+			expect(readFileSync(headFile(), "utf8").trim()).toBe(HEAD);
 		});
 
 		test.each<[string, Partial<ApplyDeps>]>([

@@ -10,7 +10,6 @@ import { acceptanceItems } from "../src/tasks/docs";
 import type { TaskEvaluation } from "../src/tasks/evaluate";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { CHANGED_PATHS_BACKSTOP_MS, cachedChangedPaths, taskChangedPaths } from "../src/tasks/progress-evidence";
-import { batchAgentStatuses } from "../src/tasks/runtime";
 import { STALE_REMIND_MS, TASK_SWEEP_MS, type TaskSweepDeps, TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -32,7 +31,7 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 		asked: string[];
 		/** `<taskId>: <text>` of every prompt that reached an agent. */
 		reminders: string[];
-		/** herdr status per task id (idle when unset). */
+		/** Worker status per task id (idle when unset). */
 		agents: Map<string, WorkerAgentStatusResult>;
 		/** How often the per-task `agentStatus` was asked (a shared batch leaves it at 0). */
 		statusCalls: { count: number };
@@ -43,9 +42,7 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 		logs: string[];
 	}
 
-	function overlapRig(
-		over: { agentStatuses?: (rows: readonly TaskRow[]) => Promise<ReadonlyMap<string, WorkerAgentStatusResult>> } = {},
-	): OverlapRig {
+	function overlapRig(): OverlapRig {
 		const clock = { ms: T0 };
 		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
 			timezone: "Asia/Seoul",
@@ -77,7 +74,6 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 				statusCalls.count += 1;
 				return agents.get(row.taskId) ?? { ok: true, status: "idle" };
 			},
-			agentStatuses: over.agentStatuses,
 			readAgent: async () => ({ ok: true, output: "" }),
 			lastAnswer: async (row) => answers.get(row.taskId),
 			changedPaths: async (row) => {
@@ -139,32 +135,6 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 		await r.sweeper.sweep();
 		expect(threadPosts(r)).toHaveLength(2);
 		expect(r.reminders).toHaveLength(2);
-	});
-
-	test("r55 opt F2: one shared agent list answers both tasks; the per-task fetch is not asked", async () => {
-		const shared = new Map<string, WorkerAgentStatusResult>();
-		const r = overlapRig({ agentStatuses: async () => shared });
-		shared.set(r.a.taskId, { ok: true, status: "idle" });
-		shared.set(r.b.taskId, { ok: true, status: "idle" });
-		await r.sweeper.sweep();
-		expect(r.statusCalls.count).toBe(0);
-		await r.sweeper.sweep();
-		expect(r.statusCalls.count).toBe(0);
-	});
-
-	test("r55 opt F2: a failed batch falls back to the per-task fetch; a missing task falls back too", async () => {
-		const failing = overlapRig({
-			agentStatuses: async () => {
-				throw new Error("herdr down");
-			},
-		});
-		await failing.sweeper.sweep();
-		expect(failing.statusCalls.count).toBe(2);
-		const shared = new Map<string, WorkerAgentStatusResult>();
-		const partial = overlapRig({ agentStatuses: async () => shared });
-		shared.set(partial.a.taskId, { ok: true, status: "idle" });
-		await partial.sweeper.sweep();
-		expect(partial.statusCalls.count).toBe(1);
 	});
 
 	test("AC-4: a failed overlap post is retried on the next sweep, not lost with the notice", async () => {
@@ -550,63 +520,4 @@ describe("task-changed-paths-rename", () => {
 		const changed = await taskChangedPaths(dir, realRun);
 		expect(changed).toEqual({ ok: true, paths: ["a.txt", "b.txt"] });
 	});
-});
-
-/** A `herdr agent list` fake: one list per host key, with every call recorded. */
-function listRun(lists: Record<string, unknown>): { run: ProcessRunner; calls: string[][] } {
-	const calls: string[][] = [];
-	const run: ProcessRunner = async (cmd) => {
-		calls.push(cmd);
-		const list = lists[cmd.join(" ")];
-		if (list === undefined) return { code: 1, stdout: "", timedOut: false };
-		return { code: 0, stdout: JSON.stringify(list), timedOut: false };
-	};
-	return { run, calls };
-}
-
-const row = (over: { taskId: string; agent: string; host?: string | null; runtime?: TaskRow["runtime"] }): TaskRow =>
-	({ taskId: over.taskId, agent: over.agent, host: over.host ?? null, runtime: over.runtime ?? "herdr" }) as TaskRow;
-
-const LIST = {
-	result: {
-		agents: [
-			{ name: "agent-a", agent_status: "working", agent_session: { kind: "path", value: "/s/a.jsonl" } },
-			{ name: "agent-b", agent_status: "idle" },
-			{ name: "agent-x", agent_status: "weird" },
-		],
-	},
-};
-
-test("r55 opt F2: one list fetch per host answers every task on it", async () => {
-	const { run, calls } = listRun({ "herdr agent list": LIST });
-	const rows = [row({ taskId: "T-1", agent: "agent-a" }), row({ taskId: "T-2", agent: "agent-b" })];
-	const statuses = await batchAgentStatuses(rows, () => ({ run }));
-	expect(calls).toHaveLength(1);
-	expect(statuses.get("T-1")).toEqual({ ok: true, status: "working", sessionPath: "/s/a.jsonl" });
-	expect(statuses.get("T-2")).toEqual({ ok: true, status: "idle" });
-});
-
-test("r55 opt F2: a missing agent is gone, an unreported status is unknown, another host fetches again", async () => {
-	const { run, calls } = listRun({ "herdr agent list": LIST });
-	const rows = [
-		row({ taskId: "T-1", agent: "agent-missing" }),
-		row({ taskId: "T-2", agent: "agent-x" }),
-		row({ taskId: "T-3", agent: "agent-a", host: "peer" }),
-	];
-	const statuses = await batchAgentStatuses(rows, () => ({ run }));
-	expect(calls).toHaveLength(2);
-	expect(statuses.get("T-1")).toEqual({ ok: true, status: "gone" });
-	expect(statuses.get("T-2")).toEqual({ ok: true, status: "unknown" });
-	expect(statuses.get("T-3")).toEqual({ ok: true, status: "working", sessionPath: "/s/a.jsonl" });
-});
-
-test("r55 opt F2: a failed list leaves its tasks out (the caller falls back); non-herdr rows are skipped", async () => {
-	const { run, calls } = listRun({});
-	const rows = [
-		row({ taskId: "T-1", agent: "agent-a" }),
-		row({ taskId: "T-2", agent: "agent-a", runtime: "headless" }),
-	];
-	const statuses = await batchAgentStatuses(rows, () => ({ run }));
-	expect(calls).toHaveLength(1);
-	expect(statuses.size).toBe(0);
 });

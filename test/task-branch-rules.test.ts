@@ -25,7 +25,7 @@ const COMPANY: BranchRule = {
 function writeRules(home: TestHome, branchRules: unknown): void {
 	const path = join(home.dir, "config.json");
 	const config = JSON.parse(readFileSync(path, "utf8"));
-	writeFileSync(path, JSON.stringify({ ...config, herdr: {}, dispatchHosts: { h: { ssh: "h", branchRules } } }), {
+	writeFileSync(path, JSON.stringify({ ...config, dispatchHosts: { h: { ssh: "h", branchRules } } }), {
 		mode: 0o600,
 	});
 }

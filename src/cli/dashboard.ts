@@ -10,10 +10,9 @@ import { readMonitorDetail } from "../dashboard/monitor-detail";
 import { resolvePeers } from "../dashboard/peers";
 import { POLL_SUMMARY_MS, requestLog } from "../dashboard/request-log";
 import { startDashboardServer } from "../dashboard/server";
-import { readBoardPrompts, readBoardTasks } from "../dashboard/snapshot";
-import { boardSourceFor, hasConfig, snapshotReader } from "../dashboard/snapshot-assembly";
+import { hasConfig, snapshotReader } from "../dashboard/snapshot-assembly";
 import { readThreadConversation } from "../dashboard/thread-conversation";
-import { readCardTrace, readJobTraceByName, readTurnTrace } from "../dashboard/trace";
+import { readJobTraceByName, readTurnTrace } from "../dashboard/trace";
 import { realProcessRunner } from "../dispatch/omp";
 import { redact } from "../redact";
 import { indexEnvSecrets } from "../safety/secret-index";
@@ -22,8 +21,6 @@ import { sourceAgentDir } from "./omp";
 import { DASHBOARD_USAGE } from "./usage";
 
 const LOOPBACK = ["127.0.0.1", "::1"] as const;
-
-export { boardSourceFor };
 
 function usage(message: string): number {
 	process.stderr.write(`dashboard: ${message}\n${DASHBOARD_USAGE}`);
@@ -58,7 +55,6 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 		userHome: process.env.HOME ?? homedir(),
 		sessionsRoot: join(sourceAgentDir(process.env), "sessions"),
 	});
-	const board = boardSourceFor(config, homeDir);
 	const snapshot = snapshotReader({
 		homeDir,
 		config,
@@ -66,7 +62,6 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 		callDaemon,
 		run: realProcessRunner,
 		usageLimits: true,
-		...(board === undefined ? {} : { board: () => board.current() }),
 	});
 
 	let server: Server<undefined>;
@@ -78,7 +73,6 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 			...(config?.dashboard?.allowedHosts === undefined ? {} : { allowedHosts: config.dashboard.allowedHosts }),
 			snapshot,
 			trace: (inboundId) => readTurnTrace(homeDir, inboundId, now(), sessionWhere()),
-			cardTrace: (card) => readCardTrace(card, { ...sessionWhere(), now: now() }),
 			jobTrace: (name) =>
 				readJobTraceByName(homeDir, name, {
 					...sessionWhere(),
@@ -106,40 +100,11 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 					`dashboard snapshot_failed: ${redact(error instanceof Error ? error.message : String(error))}\n`,
 				),
 			onRequest: (kind, view) => requests.heard(kind, view),
-			...(board === undefined
-				? {}
-				: {
-						board: {
-							source: board,
-							tasks: () => {
-								try {
-									return readBoardTasks(homeDir);
-								} catch (error) {
-									process.stderr.write(
-										`dashboard board_tasks_failed: ${redact(error instanceof Error ? error.message : String(error))}\n`,
-									);
-									return [];
-								}
-							},
-							prompts: () => {
-								try {
-									return readBoardPrompts(homeDir);
-								} catch (error) {
-									process.stderr.write(
-										`dashboard board_prompts_failed: ${redact(error instanceof Error ? error.message : String(error))}\n`,
-									);
-									return [];
-								}
-							},
-							...(config?.dashboard?.herdrWebUrl === undefined ? {} : { herdrWebUrl: config.dashboard.herdrWebUrl }),
-						},
-					}),
 		});
 	} catch (error) {
 		process.stderr.write(`dashboard: cannot listen on ${hostname}:${port}: ${String(error)}\n`);
 		return 1;
 	}
-	board?.start();
 	const host = hostname.includes(":") ? `[${hostname}]` : hostname;
 	process.stdout.write(`dashboard listening url=http://${host}:${server.port}/\n`);
 
@@ -151,7 +116,6 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 	await stopped;
 	clearInterval(pollTimer);
 	requests.flush();
-	board?.stop();
 	server.stop(true);
 	return 0;
 }

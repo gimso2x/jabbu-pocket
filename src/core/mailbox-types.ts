@@ -485,6 +485,8 @@ export interface ActiveTurn {
 	 */
 	headsBefore?: ReadonlyMap<string, string>;
 	pendingAnswer: string | undefined;
+	/** The owner consumed the turn's open dialog with the bare cancel word (`취소`/`cancel`): its aborted final is a stop, not a failure. */
+	dialogCancelled?: boolean;
 	/** Pending owner rows the drain held back because the turn is at `MAX_STEERS` (they never answer a dialog card). */
 	capDeferred: Set<string>;
 	/** Prompt cache miss notice timing; undefined until first miss. */

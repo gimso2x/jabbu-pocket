@@ -23,9 +23,9 @@ const LINE_LIMIT = 30;
 const ORIGIN_LIMIT = 300;
 
 export interface OverlapSession {
-	/** The id a card is keyed by: an origin key (`<install>:` first for a peer's) or `task:<taskId>`. */
+	/** The id a card is keyed by: an origin key (`<install>:` first for a peer's). */
 	id: string;
-	kind: "turn" | "lane" | "task" | "peer";
+	kind: "turn" | "lane" | "peer";
 	name: string;
 	/** The omp session jsonl. */
 	file: string;
@@ -145,13 +145,12 @@ export function findOverlaps(
 	).flatMap(([kind, groups]) =>
 		[...groups]
 			.map(([key, group]) => ({ kind, key, sessions: [...group.values()] }))
-			.filter(({ sessions: who }) => who.length > 1 && who.some((session) => session.kind !== "task")),
+			.filter(({ sessions: who }) => who.length > 1),
 	);
 }
 
 /**
- * The page's view of `overlaps`. A card id lists each overlap it is in as `파일 겹침 <path> ↔ <the others>`; a TASK
- * keeps one line (it ends up in a one-line reason). `agy` ids are origins whose session is agy, which has no omp jsonl.
+ * The page's view of `overlaps`. A card id lists each overlap it is in as `파일 겹침 <path> ↔ <the others>`. `agy` ids are origins whose session is agy, which has no omp jsonl.
  */
 export function overlapView(overlaps: Overlap[], agy: string[]): OverlapView | undefined {
 	const hints: Record<string, string> = {};
@@ -161,7 +160,6 @@ export function overlapView(overlaps: Overlap[], agy: string[]): OverlapView | u
 		if (lines.length < LINE_LIMIT)
 			lines.push(`${word} ${key} · ${sessions.map((session) => session.name).join(" ↔ ")}`);
 		for (const session of sessions) {
-			if (session.kind === "task" && hints[session.id] !== undefined) continue;
 			const others = sessions.filter((other) => other !== session).map((other) => other.name);
 			const line = `${word} ${key} ↔ ${others.join(", ")}`;
 			hints[session.id] = hints[session.id] === undefined ? line : `${hints[session.id]}\n${line}`;
@@ -222,20 +220,16 @@ export function shownOverlaps(
 	return view.lines.length === 0 && agy.length === 0 ? {} : { overlaps: { ...view, agy } };
 }
 
-/** What {@link readEditOverlaps} needs from the snapshot: the database, peers, board titles and the herdr listing. */
+/** What {@link readEditOverlaps} needs from the snapshot: the database, peers and thread titles. */
 export interface EditOverlapInput {
 	db: Database | undefined;
 	now: number;
 	peers: PeerInstall[];
 	threads: Array<{ originKey: string; title: string }>;
-	/** `herdr agent list` of a host (cached by the snapshot); asked for `local` only while a TASK is open. */
-	listing: (
-		host: string,
-	) => Promise<{ ok: true; agents: Array<{ name: string; sessionPath?: string }> } | { ok: false }> | undefined;
 }
 
 /**
- * Overlaps among the live omp sessions of this install (conversations, lanes, open TASK workers of the local herdr)
+ * Overlaps among the live omp sessions of this install (conversations and lanes)
  * and of each `dashboard.peerHomes` install (conversations). `{}` when there is nothing to show or reading failed.
  */
 export async function readEditOverlaps(input: EditOverlapInput): Promise<{ overlaps?: OverlapView }> {
@@ -246,16 +240,6 @@ export async function readEditOverlaps(input: EditOverlapInput): Promise<{ overl
 		const own = originSessions(db, undefined, titles);
 		const sessions = [...own.sessions];
 		const agy = [...own.agy];
-		const open = rows<{ task_id: string; agent: string }>(
-			db,
-			"SELECT task_id, agent FROM tasks WHERE status IN ('working','blocked','review') AND COALESCE(host, 'local') = 'local'",
-		);
-		const listing = open.length === 0 ? undefined : await input.listing("local");
-		for (const task of open) {
-			const file = listing?.ok ? listing.agents.find((agent) => agent.name === task.agent)?.sessionPath : undefined;
-			if (file !== undefined)
-				sessions.push({ id: `task:${task.task_id}`, kind: "task", name: `TASK ${task.task_id}`, file });
-		}
 		for (const peer of input.peers) {
 			// A remote peer's jabbu.db is not on this host's filesystem.
 			if (peer.ssh !== undefined) continue;

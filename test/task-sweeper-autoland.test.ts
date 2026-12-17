@@ -1015,7 +1015,7 @@ describe("task-pr-land-recovery", () => {
 		chmodSync(gitleaks, 0o755);
 		const fake = new FakeGh({ slug: SLUG, bare });
 		const sessions = new FakeSessionStore();
-		const config = { ...home.config, herdr: {}, recordsRepo, lanes: { land: { [repo]: { mode: "pr" as const } } } };
+		const config = { ...home.config, recordsRepo, lanes: { land: { [repo]: { mode: "pr" as const } } } };
 		const transport = new WaitingDiscordTransport();
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
