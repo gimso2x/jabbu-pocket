@@ -511,6 +511,8 @@ describe("ompEmbeddingCommand", () => {
 			["setup", "--local", "--port", "70000"],
 			["setup", "--local", "--model", "m"],
 			["status", "--local"],
+			["status", "--main-only"],
+			["setup", "--url", "http://h/v1", "--main-only"],
 			["backfill", "extra"],
 		])
 			expect(await ompEmbeddingCommand(args, deps(home, omp.run, []))).toBe(2);
@@ -554,6 +556,37 @@ describe("ompEmbeddingCommand", () => {
 		expect(await ompEmbeddingCommand(["status"], deps(home, omp.run, lines))).toBe(1);
 		expect(lines.at(-1)).toContain(`memory counts of ${path} unreadable`);
 		expect(lines.join("\n")).not.toContain(KEY);
+	});
+
+	test("backfill --main-only embeds the main db and leaves banks/ untouched; plain backfill covers both", async () => {
+		const home = tempDir("emb-main-only-");
+		const root = join(home, ".omp/agent/memories/mnemopi");
+		for (const path of [join(root, "mnemopi.db"), join(root, "banks/old/mnemopi.db")]) {
+			const db = bank(path);
+			db.run("INSERT INTO working_memory VALUES ('w', 'remember me', NULL, NULL)");
+			db.close();
+		}
+		const s = fakeServer();
+		const omp = fakeOmp(home);
+		omp.settings.set("mnemopi.embeddingModel", MODEL);
+		omp.settings.set("mnemopi.embeddingApiUrl", s.url);
+		omp.settings.set("mnemopi.embeddingApiKey", KEY);
+		const lines: string[] = [];
+		expect(await ompEmbeddingCommand(["backfill", "--main-only"], deps(home, omp.run, lines))).toBe(0);
+		const done = lines.filter((l) => l.startsWith("backfill done"));
+		expect(done).toEqual([expect.stringContaining(`db=${join(root, "mnemopi.db")} pending=1 embedded=1 failed=0`)]);
+		lines.length = 0;
+		expect(await ompEmbeddingCommand(["status"], deps(home, omp.run, lines))).toBe(0);
+		expect(lines).toContain(`memory db=${join(root, "mnemopi.db")} live=1 embedded=1`);
+		expect(lines).toContain(
+			`memory db=${join(root, "banks/old/mnemopi.db")} live=1 embedded=0 (run: omp embedding backfill)`,
+		);
+		lines.length = 0;
+		expect(await ompEmbeddingCommand(["backfill"], deps(home, omp.run, lines))).toBe(0);
+		expect(lines.filter((l) => l.startsWith("backfill done")).map((l) => l.split(" ").slice(2, 4).join(" "))).toEqual([
+			`db=${join(root, "mnemopi.db")} pending=0`,
+			`db=${join(root, "banks/old/mnemopi.db")} pending=1`,
+		]);
 	});
 
 	test("backfill before setup says so", async () => {
