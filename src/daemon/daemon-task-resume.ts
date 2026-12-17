@@ -97,7 +97,11 @@ export function taskDriver(
 			cwd: row.worktree,
 			sessionDir,
 			model: agy,
-			settings: agySettings(workspaces, agySecretsDirs(secretsDir), config.hostTools?.extraDenyCommands),
+			settings: agySettings(
+				workspaces,
+				agySecretsDirs(secretsDir, config.hostTools?.extraForbiddenPaths, undefined, config.workspaceDir),
+				config.hostTools?.extraDenyCommands,
+			),
 			addDirs: workspaces.filter((dir) => dir !== row.worktree),
 			workerFloors: buildWorkerFloorsPrompt(secretsDir, row, config.promptLanguage),
 			rotateTokens: config.coldResumeRotateTokens ?? COLD_RESUME_ROTATE_DEFAULT_TOKENS,

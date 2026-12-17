@@ -66,19 +66,25 @@ function enqueueConfigOf(
 	homeDir: string,
 	host: string | undefined,
 ): {
+	workspaceDir?: string;
 	branchRules?: ReturnType<typeof loadConfig>["dispatchHosts"] extends infer D
 		? D extends Record<string, { branchRules?: infer B }>
 			? B
 			: undefined
 		: undefined;
 	extraDenyCommands?: string[];
+	extraForbiddenPaths?: string[];
 } {
 	if (!existsSync(join(homeDir, "config.json"))) return {};
 	const cfg = loadConfig(homeDir, { bootChecks: false });
 	const branchRules = host === undefined ? undefined : cfg.dispatchHosts?.[host]?.branchRules;
 	return {
+		workspaceDir: cfg.workspaceDir,
 		...(branchRules === undefined ? {} : { branchRules }),
 		...(cfg.hostTools?.extraDenyCommands === undefined ? {} : { extraDenyCommands: cfg.hostTools.extraDenyCommands }),
+		...(cfg.hostTools?.extraForbiddenPaths === undefined
+			? {}
+			: { extraForbiddenPaths: cfg.hostTools.extraForbiddenPaths }),
 	};
 }
 

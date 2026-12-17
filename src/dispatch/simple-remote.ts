@@ -45,6 +45,7 @@ export interface SimpleOffloadContext {
 	diskHeadroom?: ((path: string) => DiskView) | undefined;
 	hostSessions?: SessionCeilingGate | undefined;
 	probeCache?: RemoteProbeCache | undefined;
+	extraForbiddenPaths?: readonly string[] | undefined;
 	/** Host health cache for the preflight (absent: the daemon-wide cache). */
 	healthCache?: HostHealthCache | undefined;
 	now?: (() => number) | undefined;
@@ -224,6 +225,7 @@ export async function runSimpleWithOffload(
 			cwd: picked.entry.workDir ?? "~",
 			workspaceDir: ctx.workspaceDir,
 			...(options.ompProfile === undefined ? {} : { botOmpProfile: options.ompProfile }),
+			...(ctx.extraForbiddenPaths === undefined ? {} : { extraForbiddenPaths: ctx.extraForbiddenPaths }),
 			...(options.run === undefined ? {} : { run: options.run }),
 			...(ctx.now === undefined ? {} : { now: ctx.now }),
 			...(ctx.healthCache === undefined ? {} : { cache: ctx.healthCache }),

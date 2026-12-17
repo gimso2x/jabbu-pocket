@@ -33,6 +33,7 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 			laneModels: () => presetOf()?.laneModels ?? ctx.options.config.lanes?.models,
 			workerAgy: () => ctx.options.config.workerAgy,
 			extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
+			extraForbiddenPaths: () => ctx.options.config.hostTools?.extraForbiddenPaths,
 			frozen: ctx.frozen,
 			...(ctx.store === undefined
 				? {}

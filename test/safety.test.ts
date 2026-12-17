@@ -229,13 +229,14 @@ describe("prompt and child environment", () => {
 		expect(chat).not.toContain(claimRule);
 	});
 
-	test("the child env loses SLACK_*/JABBU_* keys and refuses them as extras", () => {
+	test("the child env loses SLACK_*/DISCORD_*/JABBU_* keys and refuses them as extras", () => {
 		const env = buildChildEnv(
 			{ OMP_WIKI_NOTE_DISABLE: "1" },
-			{ PATH: "/bin", SLACK_BOT_TOKEN: "xoxb-TEST-0", JABBU_HOME: "/h", KEEP: "yes" },
+			{ PATH: "/bin", SLACK_BOT_TOKEN: "xoxb-TEST-0", DISCORD_BOT_TOKEN: "disc-TEST-0", JABBU_HOME: "/h", KEEP: "yes" },
 		);
 		expect(env).toEqual({ PATH: "/bin", KEEP: "yes", OMP_WIKI_NOTE_DISABLE: "1" });
 		expect(() => buildChildEnv({ SLACK_APP_TOKEN: "x" }, {})).toThrow();
+		expect(() => buildChildEnv({ DISCORD_BOT_TOKEN: "x" }, {})).toThrow();
 	});
 
 	test("the child env loses LD_*/DYLD_* loader keys and refuses them as extras", () => {

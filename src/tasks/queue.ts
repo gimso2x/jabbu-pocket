@@ -116,7 +116,10 @@ export class TaskQueue {
 		const pathFloor = scopeRiskFloor(spec.scope);
 		const risk = rank(pathFloor.floor) > rank(floored.risk) ? pathFloor.floor : floored.risk;
 		const remote = requestedHost !== undefined && requestedHost !== "local" && requestedHost !== "auto";
-		const cwdProblem = secretsCwdProblem(spec.repo, remote, deps.homeDir);
+		const cwdProblem = secretsCwdProblem(spec.repo, remote, deps.homeDir, {
+			extraForbiddenPaths: deps.extraForbiddenPaths,
+			workspaceDir: deps.workspaceDir,
+		});
 		if (cwdProblem !== undefined) return refuse([cwdProblem]);
 		try {
 			resolveTaskBranch(deps.branchRules, spec.repo, spec.branch);

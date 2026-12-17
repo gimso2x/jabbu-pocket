@@ -42,6 +42,9 @@ function taskDepsOf(ctx: DaemonContext, row: QueueRow, threadRef: string): TaskD
 		...(ctx.quotaRefusal === undefined ? {} : { quotaRefusal: ctx.quotaRefusal }),
 		workspaceDir: config.workspaceDir,
 		...(config.dispatchHosts === undefined ? {} : { dispatchHosts: config.dispatchHosts }),
+		...(config.hostTools?.extraForbiddenPaths === undefined
+			? {}
+			: { extraForbiddenPaths: config.hostTools.extraForbiddenPaths }),
 		secretsDir: join(config.homeDir, "secrets"),
 		soulFiles: soulFilesOf(config.homeDir),
 		contextMap: contextMapFile(config.homeDir),
@@ -75,6 +78,9 @@ async function dispatchRow(
 		...(config.hostTools?.extraDenyCommands === undefined
 			? {}
 			: { extraDenyCommands: config.hostTools.extraDenyCommands }),
+		...(config.hostTools?.extraForbiddenPaths === undefined
+			? {}
+			: { extraForbiddenPaths: config.hostTools.extraForbiddenPaths }),
 		probeCache: undefined,
 		run: undefined,
 		homeDir: config.homeDir,
