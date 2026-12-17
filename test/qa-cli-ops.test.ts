@@ -130,24 +130,21 @@ describe("qa-ab-cli-ops", () => {
 			expect(existsSync(home20)).toBe(false);
 		});
 
-		test("#4: doctor escapes control characters and OSC sequences from remote ssh/herdr output", async () => {
+		test("#4: doctor escapes control characters and OSC sequences from remote ssh output", async () => {
 			const botHome = makeHome("jabbu-qa-ab-doc-");
 			try {
 				const cfgPath = join(botHome.dir, "config.json");
 				const cfg = JSON.parse(await Bun.file(cfgPath).text()) as Record<string, unknown>;
-				cfg.herdr = { bin: "/usr/local/bin/herdr" };
 				cfg.dispatchHosts = {
-					box1: { ssh: "host1" },
-					box2: { ssh: "host2" },
+					box1: { ssh: "host1", runtime: "ssh-omp" },
+					box2: { ssh: "host2", runtime: "ssh-omp" },
 				};
 				writeFileSync(cfgPath, JSON.stringify(cfg));
 				const run: ProcessRunner = async (argv) => {
-					if (argv.includes("--version")) {
-						return { code: 0, stdout: "herdr 1.0\r\u001b[2Kfake", stderr: "", timedOut: false };
-					}
-					if (argv.includes("integration")) {
+					if (argv.at(-1) !== "true") {
+						// the ssh-omp runtime probe: its remote stdout/stderr ends up in the doctor line
 						if (argv.includes("host1")) {
-							return { code: 0, stdout: "omp: outdated\u001b]52;c;Yg==\u0007\n", stderr: "", timedOut: false };
+							return { code: 0, stdout: "omp 1.0\u001b]52;c;Yg==\u0007\n", stderr: "", timedOut: false };
 						}
 						return { code: 1, stdout: "", stderr: "\u001b[2K\rfake line", timedOut: false };
 					}

@@ -28,9 +28,8 @@ export const DAEMON_USAGE = `  daemon                         run the bot (singl
 export const STATUS_USAGE = `  status [--json]                ledger counts, origins, omp version
 `;
 
-export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then herdr --version and the herdr omp
-                                 integration (herdr on), and ssh reach plus the herdr omp integration per dispatchHosts entry (integration
-                                 and host lines are warnings and do not change the exit code)
+export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then ssh reach and the ssh-omp
+                                 runtime per dispatchHosts entry (host lines are warnings and do not change the exit code)
 `;
 
 export const GC_USAGE = `  gc [--dry-run]                 delete previous-epoch session dirs, idle thread origins and deleted-monitor origins older than sessionRetentionDays (default 30)
@@ -60,7 +59,7 @@ export const GATES_USAGE = `  gates [--json] [--strict] [--ko]
                                  be combined with --json (JSON output has no Korean last line).
                                  gates: backup_age, offsite_age (only with config offsite), sweep_stalled,
                                  discord_disconnected (only with config channels.discord), frozen,
-                                 herdr_unreachable (only with a herdr-health stamp), omp_runtime (only with agent omp),
+                                 omp_runtime (only with agent omp),
                                  disk_low, host_pressure, inbound_starved, origin_silent, deliveries_overdue,
                                  deliveries_ambiguous_stuck, lanes_stuck, monitors_failed, monitors_stalled, turns_failing, ledger_unreadable,
                                  inbound_identity_conflicts (report only, never open), drain_orphaned,

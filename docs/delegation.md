@@ -7,7 +7,6 @@ herdr는 `runtime: "herdr"`(기본) 원격 호스트, `workerOmpArgs`, `workerAg
 - 켜기: config에 `"herdr": {}`(PATH의 `herdr`) 또는 `"herdr": {"bin": "/절대경로/herdr"}`. 자동 감지하지 않고, 바꾸면 `reload`가 `restart_required=herdr`를 알리니 재시작합니다. `daemon_ready` 로그가 `herdr=on`/`herdr=off`를 보입니다.
 - 꺼짐: `runtime: "herdr"` 호스트로의 `host` 위임은 오류이고, `workerAgy`를 못 넣으니 `worker: "agy"` 요청은 omp 등급 워커로 뜹니다. 기동 때 herdr로 돌던 `working`·`blocked` 작업이 있으면 `tasks_orphaned count=N` 경고를 한 번 남기고 그 행은 건드리지 않습니다(`jabbu-pocket tasks` list·close는 그대로).
 - `herdr` 없이 `workerOmpArgs`·`workerAgy`, 비어 있는 `dispatchHosts`, `ssh-omp`가 아닌 호스트가 섞인 `dispatchHosts`를 넣으면 `config_invalid field=herdr`입니다(`ssh-omp` 호스트만이면 통과). `herdr.bin`은 절대경로여야 하고 `bin` 말고 다른 키는 거부됩니다.
-- herdr 워커의 대기 알림에는 `herdr integration install omp`가 필요합니다. `doctor`는 `herdr integration status`의 `omp:` 줄이 `current`면 `ok herdr omp integration`, 아니면 `fail herdr omp integration … (warning only)`을 냅니다(dispatchHosts는 ssh로 같은 점검, 종료 코드 불변).
 
 ## `jabbu_dispatch`
 채팅 세션의 host tool `jabbu_dispatch(task, mode?, name?, host?, cwd?, taskSpec?, force?, enqueueOnFull?)`(레인·모니터 세션엔 없음). `host`는 herdr가 켜졌거나 `ssh-omp` 호스트가 설정됐을 때 `dispatchHosts` 키 또는 `auto`·`local`.

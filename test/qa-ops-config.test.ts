@@ -131,18 +131,14 @@ describe("qa-x-ops-config", () => {
 		});
 	});
 
-	describe("qa-x #5: doctor keeps checking herdr when a token file is broken", () => {
-		test("a missing token file does not hide the herdr line", async () => {
-			writeConfig(baseConfig({ herdr: {} }));
+	describe("qa-x #5: doctor keeps checking dispatch hosts when a token file is broken", () => {
+		test("a missing token file does not hide the dispatch host line", async () => {
+			writeConfig(baseConfig({ dispatchHosts: { box1: { ssh: "host1", runtime: "ssh-omp" } } }));
 			rmSync(join(home, "secrets", "discord.token"));
-			const run: ProcessRunner = async (cmd) => ({
-				code: 0,
-				stdout: cmd.includes("--version") ? "herdr 1.0\n" : "omp: current\n",
-				timedOut: false,
-			});
+			const run: ProcessRunner = async () => ({ code: 0, stdout: "", timedOut: false });
 			const lines: string[] = [];
 			await doctorCommand(home, (line) => lines.push(line), { doctor: async () => 0, run });
-			expect(lines.some((line) => line.startsWith("ok herdr:"))).toBe(true);
+			expect(lines).toContain("ok dispatch host box1: ssh host1");
 		});
 	});
 

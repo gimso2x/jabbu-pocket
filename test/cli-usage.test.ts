@@ -544,7 +544,7 @@ describe("cli-low", () => {
 			const config = JSON.parse(readFileSync(path, "utf8"));
 			writeFileSync(
 				path,
-				JSON.stringify({ ...config, herdr: {}, dispatchHosts: { "evil\nok forged": { ssh: "wsl" } } }),
+				JSON.stringify({ ...config, dispatchHosts: { "evil\nok forged": { ssh: "wsl", runtime: "ssh-omp" } } }),
 				{ mode: 0o600 },
 			);
 			const run: ProcessRunner = async () => ({ code: 0, stdout: "omp: current (v10)\n", stderr: "", timedOut: false });
@@ -553,7 +553,7 @@ describe("cli-low", () => {
 			const hostLines = lines.filter((line) => line.includes("evil"));
 			expect(hostLines).toEqual([
 				"ok dispatch host evil\\u000aok forged: ssh wsl",
-				"ok herdr omp integration on evil\\u000aok forged: omp: current (v10)",
+				"ok ssh-omp runtime on evil\\u000aok forged: omp: current (v10)",
 			]);
 			for (const line of lines) expect(line).not.toContain("\n");
 			expect(existsSync(path)).toBe(true);
