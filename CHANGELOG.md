@@ -4,7 +4,9 @@
 
 ## Unreleased
 
-- 메모리 임베딩: `omp embedding backfill --main-only`가 본 mnemopi DB만 채우고 `banks/`는 건드리지 않습니다. `scoping: global`로 합친 뒤 남은 옛 은행까지 임베딩 서버에 보내지 않으려는 옵션입니다. 다른 하위 명령에 붙이면 사용법 오류(2)입니다.
+## 0.2.28 — 2026-12-17
+
+- 메모리 임베딩(#1948): `omp embedding backfill --main-only`가 본 mnemopi DB만 채우고 `banks/`는 건드리지 않습니다. `scoping: global`로 합친 뒤 남은 옛 은행까지 임베딩 서버에 보내지 않으려는 옵션입니다. 다른 하위 명령에 붙이면 사용법 오류(2)입니다.
 
 ## 0.2.27 — 2026-12-17
 
