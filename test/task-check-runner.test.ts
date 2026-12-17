@@ -224,14 +224,17 @@ function rig(
 }
 
 describe("TaskCheckRunner: the sweep never waits for a check process", () => {
-	test("AC-1: a check held in its process does not hold the sweep; the task with cached results reaches review", async () => {
+	test.each<[string, string | undefined]>([
+		[
+			"AC-1: a check held in its process does not hold the sweep; the task with cached results reaches review",
+			undefined,
+		],
+		["AC-1 (remote): a remote task's held check does not hold the sweep either; it queues like a local one", "h1"],
+	])("%s", async (_name, host) => {
 		const held = gate<{ code: number; output: string }>();
-		const r = rig(2, () => held.promise);
+		const r = rig(2, () => held.promise, undefined, host);
 		const [stuck, cached] = r.fix.rows as [TaskRow, TaskRow];
-		r.fix.ledger.recordChecks(cached.taskId, {
-			head: HEAD,
-			results: [{ signal: SIGNAL, ok: true, detail: "5 pass" }],
-		});
+		r.fix.ledger.recordChecks(cached.taskId, { head: HEAD, results: [{ signal: SIGNAL, ok: true, detail: "5 pass" }] });
 
 		const results = await r.sweeper.sweep();
 
@@ -242,30 +245,12 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		expect(stuckResult?.judgement).toMatchObject({ reached: false, problems: [], pendingChecks: "check 실행 중" });
 		held.open({ code: 0, output: "5 pass\n 0 fail\n" });
 		await r.jobsDone(1);
-	});
-
-	test("AC-1 (remote): a remote task's held check does not hold the sweep either; it queues like a local one", async () => {
-		const held = gate<{ code: number; output: string }>();
-		const r = rig(2, () => held.promise, undefined, "h1");
-		const [stuck, cached] = r.fix.rows as [TaskRow, TaskRow];
-		r.fix.ledger.recordChecks(cached.taskId, {
-			head: HEAD,
-			results: [{ signal: SIGNAL, ok: true, detail: "5 pass" }],
-		});
-
-		const results = await r.sweeper.sweep();
-
-		expect(results).toHaveLength(2);
-		expect(r.fix.ledger.require(cached.taskId).status).toBe("review");
-		expect(r.fix.ledger.require(stuck.taskId).status).toBe("working");
-		const stuckResult = results.find((result) => result.taskId === stuck.taskId);
-		expect(stuckResult?.judgement).toMatchObject({ reached: false, problems: [], pendingChecks: "check 실행 중" });
-		held.open({ code: 0, output: "5 pass\n 0 fail\n" });
-		await r.jobsDone(1);
-		// The job's `onDone` asks for a sweep with the task due (as the daemon's `requestTaskSweep` does); without
-		// it the 5-minute remote-judge slot would hold the verdict until the next slot.
-		await r.sweeper.sweep(new Set([stuck.taskId]));
-		expect(r.fix.ledger.require(stuck.taskId).status).toBe("review");
+		if (host !== undefined) {
+			// The job's `onDone` asks for a sweep with the task due (as the daemon's `requestTaskSweep` does); without
+			// it the 5-minute remote-judge slot would hold the verdict until the next slot.
+			await r.sweeper.sweep(new Set([stuck.taskId]));
+			expect(r.fix.ledger.require(stuck.taskId).status).toBe("review");
+		}
 	});
 
 	test("AC-2: a passing job reaches review on the next sweep without any clock advance; the task is queued once", async () => {

@@ -34,6 +34,7 @@ import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { OMP_UPDATE_LOCK } from "../src/ops/omp-update-lock";
 import { OMP_UPDATE_STATE, type OmpUpdaterDeps, readOmpUpdateSnapshot, runOmpUpdate } from "../src/ops/omp-updater";
 import { redact } from "../src/redact";
+import { discordConfig } from "./helpers/core-fixtures-c";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { until } from "./helpers/process-wait";
 import { within } from "./helpers/within";
@@ -42,6 +43,32 @@ describe("omp-rpc-client", () => {
 	const root = mkdtempSync(join(tmpdir(), "jabbu-rpc-client-"));
 	afterAll(() => rmSync(root, { recursive: true, force: true }));
 	let dirCounter = 0;
+
+	function clientOf(
+		peer: FakeOmpPeer,
+		extra: Partial<ConstructorParameters<typeof OmpRpcClient>[0]> = {},
+	): OmpRpcClient {
+		return new OmpRpcClient({
+			executable: "omp",
+			args: ["--mode", "rpc"],
+			cwd: root,
+			env: {},
+			spawn: peer.spawn,
+			...extra,
+		});
+	}
+
+	function hostTool(
+		name: string,
+		execute: RpcHostTool["execute"],
+		parameters: RpcHostTool["parameters"] = {},
+	): RpcHostTool {
+		return { name, description: name, parameters, execute };
+	}
+
+	function pushToolCall(peer: FakeOmpPeer, id: string, toolCallId: string, toolName: string, args: unknown = {}): void {
+		peer.push({ type: "host_tool_call", id, toolCallId, toolName, arguments: args });
+	}
 
 	async function startedClient(
 		peer: FakeOmpPeer,
@@ -52,14 +79,7 @@ describe("omp-rpc-client", () => {
 			requestTimeoutMs?: number;
 		} = {},
 	) {
-		const client = new OmpRpcClient({
-			executable: "omp",
-			args: ["--mode", "rpc"],
-			cwd: root,
-			env: {},
-			spawn: peer.spawn,
-			...extra,
-		});
+		const client = clientOf(peer, extra);
 		await client.start();
 		return client;
 	}
@@ -180,16 +200,11 @@ describe("omp-rpc-client", () => {
 		test("a string result is sent as AgentToolResult text; sendUpdate streams host_tool_update first", async () => {
 			const peer = new FakeOmpPeer();
 			const seen: unknown[] = [];
-			const tool: RpcHostTool = {
-				name: "echo",
-				description: "echo",
-				parameters: {},
-				execute: (params, context) => {
-					seen.push(params, context.toolCallId);
-					context.sendUpdate("half");
-					return `done ${String(params.x)}`;
-				},
-			};
+			const tool = hostTool("echo", (params, context) => {
+				seen.push(params, context.toolCallId);
+				context.sendUpdate("half");
+				return `done ${String(params.x)}`;
+			});
 			const client = await startedClient(peer, { hostTools: [tool] });
 			try {
 				const result = peer.command((c) => c.type === "host_tool_result");
@@ -211,22 +226,13 @@ describe("omp-rpc-client", () => {
 		test("a host_tool_call arriving after the child's exit is not executed", async () => {
 			const peer = new FakeOmpPeer();
 			let calls = 0;
-			const tool: RpcHostTool = {
-				name: "echo",
-				description: "echo",
-				parameters: {},
-				execute: () => {
-					calls += 1;
-					return "done";
-				},
-			};
+			const tool = hostTool("echo", () => {
+				calls += 1;
+				return "done";
+			});
 			// The leader is dead but a descendant holds stdout open: `exited` resolves while the stream stays open.
 			const exited = Promise.withResolvers<number | null>();
-			const client = new OmpRpcClient({
-				executable: "omp",
-				args: ["--mode", "rpc"],
-				cwd: root,
-				env: {},
+			const client = clientOf(peer, {
 				spawn: (argv, options) => ({
 					...peer.spawn(argv, options),
 					exited: exited.promise,
@@ -250,15 +256,10 @@ describe("omp-rpc-client", () => {
 			const peer = new FakeOmpPeer();
 			const aborted = Promise.withResolvers<void>();
 			const late = Promise.withResolvers<string>();
-			const tool: RpcHostTool = {
-				name: "slow",
-				description: "slow",
-				parameters: {},
-				execute: (_params, context) => {
-					context.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
-					return late.promise;
-				},
-			};
+			const tool = hostTool("slow", (_params, context) => {
+				context.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+				return late.promise;
+			});
 			const client = await startedClient(peer, { hostTools: [tool] });
 			try {
 				peer.push({ type: "host_tool_call", id: "call-2", toolCallId: "tc-2", toolName: "slow", arguments: {} });
@@ -281,14 +282,9 @@ describe("omp-rpc-client", () => {
 
 		test("a throwing tool answers isError with its message", async () => {
 			const peer = new FakeOmpPeer();
-			const tool: RpcHostTool = {
-				name: "bad",
-				description: "bad",
-				parameters: {},
-				execute: () => {
-					throw new Error("refused");
-				},
-			};
+			const tool = hostTool("bad", () => {
+				throw new Error("refused");
+			});
 			const client = await startedClient(peer, { hostTools: [tool] });
 			try {
 				const result = peer.command((c) => c.type === "host_tool_result");
@@ -306,12 +302,7 @@ describe("omp-rpc-client", () => {
 
 		test("a malformed host_tool_call is answered isError when its id is usable; without an id nothing is sent", async () => {
 			const peer = new FakeOmpPeer();
-			const tool: RpcHostTool = {
-				name: "echo",
-				description: "echo",
-				parameters: {},
-				execute: (params) => `done ${String(params.x)}`,
-			};
+			const tool = hostTool("echo", (params) => `done ${String(params.x)}`);
 			const malformed: string[] = [];
 			const client = await startedClient(peer, {
 				hostTools: [tool],
@@ -319,13 +310,7 @@ describe("omp-rpc-client", () => {
 			});
 			try {
 				const badArgs = peer.command((c) => c.type === "host_tool_result" && c.id === "call-bad-args");
-				peer.push({
-					type: "host_tool_call",
-					id: "call-bad-args",
-					toolCallId: "tc-1",
-					toolName: "echo",
-					arguments: "x",
-				});
+				pushToolCall(peer, "call-bad-args", "tc-1", "echo", "x");
 				expect(await within(badArgs, 2000, "malformed arguments result")).toEqual({
 					type: "host_tool_result",
 					id: "call-bad-args",
@@ -344,13 +329,7 @@ describe("omp-rpc-client", () => {
 				// No usable id: nothing is sent for it, and the client still answers a later good call.
 				peer.push({ type: "host_tool_call", toolCallId: "tc-2", toolName: "echo", arguments: {} });
 				const good = peer.command((c) => c.type === "host_tool_result" && c.id === "call-good");
-				peer.push({
-					type: "host_tool_call",
-					id: "call-good",
-					toolCallId: "tc-3",
-					toolName: "echo",
-					arguments: { x: 1 },
-				});
+				pushToolCall(peer, "call-good", "tc-3", "echo", { x: 1 });
 				expect(await within(good, 2000, "good call result")).toMatchObject({
 					result: { content: [{ type: "text", text: "done 1" }] },
 				});
@@ -369,66 +348,33 @@ describe("omp-rpc-client", () => {
 		test("an unknown top-level argument is refused when the tool declares additionalProperties false", async () => {
 			const peer = new FakeOmpPeer();
 			const calls: unknown[] = [];
-			const strict: RpcHostTool = {
-				name: "strict",
-				description: "strict",
-				parameters: {
-					type: "object",
-					properties: { x: { type: "string" } },
-					additionalProperties: false,
-				},
-				execute: (params) => {
-					calls.push(params);
-					return `done ${String(params.x)}`;
-				},
+			const execute = (params: Record<string, unknown>) => {
+				calls.push(params);
+				return `done ${String(params.x)}`;
 			};
-			const lax: RpcHostTool = {
-				name: "lax",
-				description: "lax",
-				parameters: { type: "object", properties: { x: { type: "string" } } },
-				execute: (params) => {
-					calls.push(params);
-					return `done ${String(params.x)}`;
-				},
-			};
+			const strict = hostTool("strict", execute, {
+				type: "object",
+				properties: { x: { type: "string" } },
+				additionalProperties: false,
+			});
+			const lax = hostTool("lax", execute, { type: "object", properties: { x: { type: "string" } } });
 			const client = await startedClient(peer, { hostTools: [strict, lax] });
 			try {
 				const refused = peer.command((c) => c.type === "host_tool_result" && c.id === "call-strict");
-				peer.push({
-					type: "host_tool_call",
-					id: "call-strict",
-					toolCallId: "tc-1",
-					toolName: "strict",
-					arguments: { x: "a", y: "b" },
-				});
+				pushToolCall(peer, "call-strict", "tc-1", "strict", { x: "a", y: "b" });
 				expect(await within(refused, 2000, "unknown parameter result")).toEqual({
 					type: "host_tool_result",
 					id: "call-strict",
-					result: {
-						content: [{ type: "text", text: 'unknown parameter "y" for host tool "strict"' }],
-						details: {},
-					},
+					result: { content: [{ type: "text", text: 'unknown parameter "y" for host tool "strict"' }], details: {} },
 					isError: true,
 				});
 				const ok = peer.command((c) => c.type === "host_tool_result" && c.id === "call-strict-ok");
-				peer.push({
-					type: "host_tool_call",
-					id: "call-strict-ok",
-					toolCallId: "tc-2",
-					toolName: "strict",
-					arguments: { x: "a" },
-				});
+				pushToolCall(peer, "call-strict-ok", "tc-2", "strict", { x: "a" });
 				expect(await within(ok, 2000, "declared-only call result")).toMatchObject({
 					result: { content: [{ type: "text", text: "done a" }] },
 				});
 				const laxOk = peer.command((c) => c.type === "host_tool_result" && c.id === "call-lax");
-				peer.push({
-					type: "host_tool_call",
-					id: "call-lax",
-					toolCallId: "tc-3",
-					toolName: "lax",
-					arguments: { x: "a", y: "b" },
-				});
+				pushToolCall(peer, "call-lax", "tc-3", "lax", { x: "a", y: "b" });
 				expect(await within(laxOk, 2000, "lax call result")).toMatchObject({
 					result: { content: [{ type: "text", text: "done a" }] },
 				});
@@ -499,15 +445,10 @@ describe("omp-rpc-client", () => {
 		test("a re-delivered host_tool_call replays its result instead of re-executing", async () => {
 			const peer = new FakeOmpPeer();
 			let calls = 0;
-			const tool: RpcHostTool = {
-				name: "count",
-				description: "count",
-				parameters: {},
-				execute: () => {
-					calls += 1;
-					return `call ${calls}`;
-				},
-			};
+			const tool = hostTool("count", () => {
+				calls += 1;
+				return `call ${calls}`;
+			});
 			const client = await startedClient(peer, { hostTools: [tool] });
 			try {
 				const first = peer.command((c) => c.type === "host_tool_result" && c.id === "call-1");
@@ -650,14 +591,7 @@ describe("omp-rpc-client", () => {
 		test("a request without a response times out; the child's exit rejects what still waits", async () => {
 			const peer = new FakeOmpPeer();
 			peer.replies.set("get_state", () => "hold");
-			const client = new OmpRpcClient({
-				executable: "omp",
-				args: [],
-				cwd: root,
-				env: {},
-				spawn: peer.spawn,
-				requestTimeoutMs: 50,
-			});
+			const client = clientOf(peer, { args: [], requestTimeoutMs: 50 });
 			await client.start();
 			await expect(client.getState()).rejects.toThrow("no response to get_state");
 			const pending = client.getState();
@@ -669,14 +603,7 @@ describe("omp-rpc-client", () => {
 			const peer = new FakeOmpPeer();
 			peer.replies.set("compact", () => "hold");
 			peer.replies.set("get_state", () => "hold");
-			const client = new OmpRpcClient({
-				executable: "omp",
-				args: [],
-				cwd: root,
-				env: {},
-				spawn: peer.spawn,
-				requestTimeoutMs: 20,
-			});
+			const client = clientOf(peer, { args: [], requestTimeoutMs: 20 });
 			await client.start();
 			// The default deadline still applies to an ordinary command.
 			await expect(client.getState()).rejects.toThrow("no response to get_state within 0.02s");
@@ -691,14 +618,7 @@ describe("omp-rpc-client", () => {
 
 		test("a request after the child's exit is refused at once, not after requestTimeoutMs", async () => {
 			const peer = new FakeOmpPeer();
-			const client = new OmpRpcClient({
-				executable: "omp",
-				args: [],
-				cwd: root,
-				env: {},
-				spawn: peer.spawn,
-				requestTimeoutMs: 60_000,
-			});
+			const client = clientOf(peer, { args: [], requestTimeoutMs: 60_000 });
 			await client.start();
 			const exited = new Promise<void>((resolve) => client.onExit(() => resolve()));
 			peer.exit(9);
@@ -1058,13 +978,7 @@ for await (const chunk of Bun.stdin.stream()) {
 
 		test("stop() skips the post-exit SIGKILL when the process group is already gone", async () => {
 			const peer = new FakeOmpPeer();
-			const client = new OmpRpcClient({
-				executable: "omp",
-				args: ["--mode", "rpc"],
-				cwd: root,
-				env: {},
-				spawn: goneGroupSpawn(peer),
-			});
+			const client = clientOf(peer, { spawn: goneGroupSpawn(peer) });
 			await client.start();
 			await client.stop();
 			expect(peer.signals).toEqual(["SIGTERM"]);
@@ -1072,14 +986,7 @@ for await (const chunk of Bun.stdin.stream()) {
 
 		test("stop() clears the SIGKILL timer #onExit armed when the child died on its own", async () => {
 			const peer = new FakeOmpPeer();
-			const client = new OmpRpcClient({
-				executable: "omp",
-				args: ["--mode", "rpc"],
-				cwd: root,
-				env: {},
-				terminationGraceMs: 20,
-				spawn: goneGroupSpawn(peer),
-			});
+			const client = clientOf(peer, { terminationGraceMs: 20, spawn: goneGroupSpawn(peer) });
 			await client.start();
 			peer.exit(3);
 			await Promise.resolve(); // let #onExit run and arm its SIGKILL timer
@@ -1411,12 +1318,7 @@ describe("omp-updater", () => {
 			const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
 			expect(outcome.ok).toBe(true);
 			expect(readlinkSync(link)).toBe(v2);
-			expect(readOmpUpdateSnapshot(home)).toEqual({
-				stamp: 1_000,
-				executable: link,
-				target: v1,
-				version: "omp/1.0.0",
-			});
+			expect(readOmpUpdateSnapshot(home)).toEqual({ stamp: 1_000, executable: link, target: v1, version: "omp/1.0.0" });
 			expect(outcome.steps).toEqual([
 				`snapshot ${state()} (target=${v1} version=omp/1.0.0)`,
 				`trial ${v2}: ok`,
@@ -1587,12 +1489,7 @@ describe("omp-updater", () => {
 			const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
 			expect(outcome.ok).toBe(true);
 			expect(readlinkSync(link)).toBe(v2);
-			expect(readOmpUpdateSnapshot(home)).toEqual({
-				stamp: 1_000,
-				executable: link,
-				target: v1,
-				version: "unknown",
-			});
+			expect(readOmpUpdateSnapshot(home)).toEqual({ stamp: 1_000, executable: link, target: v1, version: "unknown" });
 		});
 
 		test("a link already at the candidate skips the swap and the snapshot, and still trials", async () => {
@@ -1754,21 +1651,7 @@ describe("omp-updater", () => {
 	}
 
 	function writeConfig(): void {
-		writeFileSync(
-			join(home, "config.json"),
-			JSON.stringify({
-				schemaVersion: 1,
-				channels: {
-					discord: {
-						ownerUserId: "100000000000000001",
-						applicationId: "600000000000000000",
-						botTokenFile: "secrets/bot.token",
-					},
-				},
-				ompExecutable: link,
-				workspaceDir: "workspace",
-			}),
-		);
+		writeFileSync(join(home, "config.json"), JSON.stringify(discordConfig({ ompExecutable: link })));
 	}
 
 	const omp = (f: Fake, ...args: string[]) => ompCommand(args, home, {}, cliDeps(f));

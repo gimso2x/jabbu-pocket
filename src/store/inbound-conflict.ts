@@ -15,7 +15,8 @@ interface IncomingInbound {
 /**
  * The fields (`origin`, `text`, `thread`, `peer`, `injected`) in which a re-received id differs from its stored row,
  * with digest and length of the two texts as compared (`identityText` already redacted; a closed-lane notice and URL
- * signatures stripped); `undefined` when the delivery is the same message.
+ * signatures stripped); `undefined` when the delivery is the same message. Another origin in the same thread is no
+ * difference: a lane taking or leaving the thread re-routes its older messages when a restart re-reads them.
  */
 export function inboundDifference(
 	row: InboundRow,
@@ -24,10 +25,11 @@ export function inboundDifference(
 ): { fields: string[]; storedSha: string; newSha: string; storedLength: number; newLength: number } | undefined {
 	const stored = inboundIdentity(row.textRef);
 	const received = inboundIdentity(identityText);
+	const sameThread = row.threadRef === (incoming.threadRef ?? incoming.platformMessageId);
 	const fields = [
-		...(row.originKey === incoming.originKey ? [] : ["origin"]),
+		...(row.originKey === incoming.originKey || sameThread ? [] : ["origin"]),
 		...(stored === received ? [] : ["text"]),
-		...(row.threadRef === (incoming.threadRef ?? incoming.platformMessageId) ? [] : ["thread"]),
+		...(sameThread ? [] : ["thread"]),
 		...((row.peerUserId ?? null) === (incoming.peerUserId ?? null) ? [] : ["peer"]),
 		...(row.injected === (incoming.injected === true) ? [] : ["injected"]),
 	];

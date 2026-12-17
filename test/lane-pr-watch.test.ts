@@ -5,7 +5,7 @@ import { DiscordChannel } from "../src/discord/channel";
 import { type PrWatchCtx, PrWatchRunner } from "../src/lanes/manager-pr-watch";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { ProcResult, ProcRunner, PrTools } from "../src/lanes/pr";
-import { type CiApi, GITHUB_ACTIONS_APP_ID, readCi } from "../src/lanes/pr-ci";
+import { type CiApi, type CiVerdict, GITHUB_ACTIONS_APP_ID, readCi } from "../src/lanes/pr-ci";
 import {
 	diffPr,
 	excerpt,
@@ -198,12 +198,7 @@ function fakeGitHub(pr: FakePr, login: string | null = "me"): FakeGitHub {
 		},
 		gh,
 	};
-	return {
-		gh,
-		run: ghApiOf(tools, { cwd: process.cwd(), signal: new AbortController().signal }),
-		calls,
-		failing,
-	};
+	return { gh, run: ghApiOf(tools, { cwd: process.cwd(), signal: new AbortController().signal }), calls, failing };
 }
 
 const who = (ignore: ReadonlySet<string> = new Set()): { self: string; ignore: ReadonlySet<string> } => ({
@@ -1037,34 +1032,31 @@ describe("readCi verdicts", () => {
 		expect((await readCi(legs, REPO, SHA, { required: ["test"] })).verdict).toBe("pending");
 	});
 
-	test("r31 F1: a name that merely starts with the required name does not count", async () => {
-		const api = apiOf([run(1, "test-unit", "success")]);
-		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("pending");
-	});
-
-	test("r31 F1: a run literally named `test (unit)` also satisfies `test` (fail-closed edge: it must pass too)", async () => {
-		const api = apiOf([run(1, "test (unit)", "success")]);
-		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
-	});
-
-	test("r46 F5: a reusable workflow job `test / build` satisfies required `test`", async () => {
-		const api = apiOf([run(1, "test / build", "success")]);
-		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
-	});
-
-	test("r46 F5: `test-unit / x` does not satisfy required `test`", async () => {
-		const api = apiOf([run(1, "test-unit / x", "success")]);
-		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("pending");
-	});
-
-	test("r46 F5: a matrix leg of a reusable caller still satisfies `test`", async () => {
-		const api = apiOf([run(1, "test (ubuntu-latest) / test", "success")]);
-		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
-	});
-
-	test("r46 F5: the full reusable name still matches when required explicitly", async () => {
-		const api = apiOf([run(1, "test / build", "success")]);
-		expect((await readCi(api, REPO, SHA, { required: ["test / build"] })).verdict).toBe("success");
+	test.each([
+		["r31 F1: a name that merely starts with the required name does not count", "test-unit", ["test"], "pending"],
+		[
+			"r31 F1: a run literally named `test (unit)` also satisfies `test` (fail-closed edge: it must pass too)",
+			"test (unit)",
+			["test"],
+			"success",
+		],
+		["r46 F5: a reusable workflow job `test / build` satisfies required `test`", "test / build", ["test"], "success"],
+		["r46 F5: `test-unit / x` does not satisfy required `test`", "test-unit / x", ["test"], "pending"],
+		[
+			"r46 F5: a matrix leg of a reusable caller still satisfies `test`",
+			"test (ubuntu-latest) / test",
+			["test"],
+			"success",
+		],
+		[
+			"r46 F5: the full reusable name still matches when required explicitly",
+			"test / build",
+			["test / build"],
+			"success",
+		],
+	])("%s", async (_title, name, required, verdict) => {
+		const api = apiOf([run(1, name, "success")]);
+		expect((await readCi(api, REPO, SHA, { required })).verdict).toBe(verdict as CiVerdict);
 	});
 
 	test("runs of another head_sha are strangers and do not count", async () => {

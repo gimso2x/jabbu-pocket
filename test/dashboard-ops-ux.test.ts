@@ -1,13 +1,11 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { previewLine } from "../src/core/preview-line";
 import { extractPeerPreview } from "../src/core/preview-peer";
 import { renderItemDetail } from "../src/dashboard/detail";
-import { SCRIPT } from "../src/dashboard/html";
 import { contextBar } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { readBotHealth, readPeerAlerts, readPeerHealth, withInstallSessions } from "../src/dashboard/peer-health";
@@ -17,7 +15,9 @@ import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src
 import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
 import type { HostSessionsInfo } from "../src/turn/host-sessions";
+import { clientRender, liveSnapshot, runningDaemon, threadMaker } from "./helpers/dashboard-fixtures";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
 
@@ -25,50 +25,36 @@ const NOW = Date.parse("2026-11-26T12:00:00+09:00");
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot => ({
-	generatedAt: "2026-11-26T12:00:00+09:00",
-	timezone: "Asia/Seoul",
-	daemon: {
-		ok: true,
-		running: true,
-		ompVersion: "omp/19.2.1",
-		origins: 4,
-		busy: 0,
-		ledger: { pending: 0, inflight: 0, confirmed: 10, ambiguous: 0, expired: 0 },
-		inbound: { pending: 0, dispatched: 0, answered: 10, failed_notified: 0, discarded: 0, uncertain: 0 },
-		monitors: { count: 1, next: null },
-		openGates: [],
-		hostSessions: { count: 1, ceiling: 4 },
-	},
-	turns: { ok: true, items: [], threads: [] },
-	tasks: { ok: true, items: [] },
-	lanes: { ok: true, items: [] },
-	approvals: {
-		ok: true,
-		stats: { days: 7, approved: 0, denied: 0, expired: 0, replied: 0, medianAnswerMs: null },
-		recent: [],
-		items: [],
-	},
-	monitors: { ok: true, items: [] },
-	alerts: { ok: true, items: [] },
-	gates: { ok: true, items: [{ name: "daemon", state: "closed", detail: "ok" }] },
-	backup: { ok: true, local: { at: "2026-11-26T11:30:00+09:00", ageMs: 1_800_000 }, offsite: null },
-	jobs: { ok: true, items: [] },
-	...extra,
+const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot =>
+	liveSnapshot(
+		"2026-11-26T12:00:00+09:00",
+		"2026-11-26T11:30:00+09:00",
+		runningDaemon({
+			ompVersion: "omp/19.2.1",
+			origins: 4,
+			ledger: { pending: 0, inflight: 0, confirmed: 10, ambiguous: 0, expired: 0 },
+			inbound: { pending: 0, dispatched: 0, answered: 10, failed_notified: 0, discarded: 0, uncertain: 0 },
+			monitors: { count: 1, next: null },
+			hostSessions: { count: 1, ceiling: 4 },
+		}),
+		extra,
+	);
+
+const threadOf = threadMaker({
+	column: "attention",
+	openCount: 0,
+	updatedAt: "2026-11-26T11:50:00+09:00",
+	latest: { state: "answered", createdAt: "2026-11-26T11:50:00+09:00", preview: "요청", ageMs: 60_000, silentMs: null },
 });
 
+const makeTempDir = useTempDirs();
 let tempDir: string;
 beforeEach(() => {
-	tempDir = mkdtempSync(join(tmpdir(), "jabbu-ops-ux-"));
+	tempDir = makeTempDir("jabbu-ops-ux-");
 });
-afterEach(() => rmSync(tempDir, { recursive: true, force: true }));
 
 function baseDeps(home: string, extra: Partial<SnapshotDeps> = {}): SnapshotDeps {
-	return stubSnapshotDeps({
-		homeDir: home,
-		now: () => NOW,
-		...extra,
-	});
+	return stubSnapshotDeps({ homeDir: home, now: () => NOW, ...extra });
 }
 
 describe("dashboard operational UX and config", () => {
@@ -84,17 +70,11 @@ describe("dashboard operational UX and config", () => {
 			},
 			ompExecutable: "/usr/local/bin/omp",
 			workspaceDir: "workspace",
-			dashboard: {
-				port: 7331,
-				channelNames: { "300000000000000001": "#루트", "300000000000000002": "#경보" },
-			},
+			dashboard: { port: 7331, channelNames: { "300000000000000001": "#루트", "300000000000000002": "#경보" } },
 		};
 		writeFileSync(join(tempDir, "config.json"), JSON.stringify(valid));
 		const loaded = loadConfig(tempDir, { checkTokens: false });
-		expect(loaded.dashboard?.channelNames).toEqual({
-			"300000000000000001": "#루트",
-			"300000000000000002": "#경보",
-		});
+		expect(loaded.dashboard?.channelNames).toEqual({ "300000000000000001": "#루트", "300000000000000002": "#경보" });
 
 		for (const badNames of [
 			"not-an-object",
@@ -148,9 +128,7 @@ describe("dashboard operational UX and config", () => {
 		db.close();
 
 		const snapshot = await buildSnapshot(
-			baseDeps(home, {
-				config: { dashboard: { port: 7331, channelNames: { [ch]: "#테스트루트" } } },
-			}),
+			baseDeps(home, { config: { dashboard: { port: 7331, channelNames: { [ch]: "#테스트루트" } } } }),
 		);
 		expect(snapshot.channelNames).toEqual({ [ch]: "#테스트루트" });
 		if (!snapshot.monitors.ok || !snapshot.flows?.ok || !snapshot.approvals.ok) throw new Error("sections failed");
@@ -322,12 +300,7 @@ describe("dashboard operational UX and config", () => {
 				openAlerts: 1,
 				agyAccount: { current: "acct-a", blockedCount: 1 },
 			},
-			{
-				name: "bot-b",
-				running: false,
-				openAlerts: 0,
-				error: "jabbu.db가 없음",
-			},
+			{ name: "bot-b", running: false, openAlerts: 0, error: "jabbu.db가 없음" },
 			{
 				name: "stale-beat",
 				running: false,
@@ -350,10 +323,7 @@ describe("dashboard operational UX and config", () => {
 		expect(peerAlerts).toHaveLength(1);
 		expect(peerAlerts[0]).toMatchObject({ install: "bot-a", scope: "gate:turns_failing", gateState: "open" });
 
-		const snap = baseSnap({
-			peerHealth: { ok: true, items: health },
-			alerts: { ok: true, items: peerAlerts },
-		});
+		const snap = baseSnap({ peerHealth: { ok: true, items: health }, alerts: { ok: true, items: peerAlerts } });
 		const sysHtml = renderDashboardMain(snap, NOW, { view: "system" });
 		expect(sysHtml).toContain("봇 4");
 		expect(sysHtml).toContain("AGY acct-a (차단 1)");
@@ -366,11 +336,7 @@ describe("dashboard operational UX and config", () => {
 		expect(pills[0]).toContain('<i class="sys-dot is-warning" aria-hidden="true"></i>bot-a · 진행 1</a>');
 		expect(pills[1]).toContain('title="bot-b · 꺼짐 · jabbu.db가 없음"');
 		expect(pills[1]).toContain('<i class="sys-dot is-danger" aria-hidden="true"></i>bot-b</a>');
-		const client = new Function("document", "setInterval", `${SCRIPT}\nreturn { renderDashboardMain };`)(
-			{ getElementById: () => ({}) },
-			() => 0,
-		) as { renderDashboardMain: typeof renderDashboardMain };
-		expect(client.renderDashboardMain(snap, NOW, { view: "inbox" })).toBe(inboxHtml);
+		expect(clientRender()(snap, NOW, { view: "inbox" })).toBe(inboxHtml);
 		expect(renderDashboardMain(baseSnap(), NOW, { view: "inbox" })).not.toContain("bot-pill");
 		const alertsHtml = renderDashboardMain(snap, NOW, { view: "alerts" });
 		expect(alertsHtml).toContain('data-item="bot-a:1"');
@@ -378,48 +344,23 @@ describe("dashboard operational UX and config", () => {
 	});
 
 	test("turns bot filters, done >200k .ctx-hi badge, monitor fail chip, and SSR/client parity", () => {
-		const threadBase = {
-			threadRef: "300000000000000001:1",
-			kind: "message" as const,
-			latest: {
-				inboundId: 1,
-				state: "answered",
-				createdAt: "2026-11-26T11:50:00+09:00",
-				preview: "요청",
-				ageMs: 60_000,
-				silentMs: null,
-				stalled: false,
-				waitReason: null,
-			},
-			turnCount: 1,
-			openCount: 0,
-			runCount: 1,
-			pendingCount: 0,
-			stalledCount: 0,
-			updatedAt: "2026-11-26T11:50:00+09:00",
-			recent: [],
-		};
 		const snap = baseSnap({
 			turns: {
 				ok: true,
 				items: [],
 				threads: [
-					{
-						...threadBase,
-						originKey: "discord/ch/300000000000000001/t/1",
+					threadOf({
 						title: "본체 확인 스레드",
-						column: "attention",
-						latest: { ...threadBase.latest, state: "failed_notified" },
+						latest: { state: "failed_notified" },
 						context: { percent: 85, tokens: 170_000 },
-					},
-					{
-						...threadBase,
+					}),
+					threadOf({
 						originKey: "bot-a:discord/ch/300000000000000001/t/2",
 						title: "bot-a · 완료 스레드",
 						column: "done",
 						install: "bot-a",
 						context: { percent: 25, tokens: 250_000 },
-					},
+					}),
 				],
 			},
 			monitors: {
@@ -469,51 +410,17 @@ describe("dashboard operational UX and config", () => {
 		const monitorsHtml = renderDashboardMain(snap, NOW, { view: "monitors" });
 		expect(monitorsHtml).toContain('<span class="mon-chip is-danger">최근 실패 2</span>');
 
-		const client = new Function(
-			"document",
-			"setInterval",
-			`${SCRIPT}\nreturn { renderDashboardMain, renderItemDetail };`,
-		)({ getElementById: () => ({}) }, () => 0) as {
-			renderDashboardMain: typeof renderDashboardMain;
-			renderItemDetail: typeof renderItemDetail;
-		};
-		expect(client.renderDashboardMain(snap, NOW, { view: "turns", bot: "bot-a" })).toBe(
+		const client = clientRender();
+		expect(client(snap, NOW, { view: "turns", bot: "bot-a" })).toBe(
 			renderDashboardMain(snap, NOW, { view: "turns", bot: "bot-a" }),
 		);
-		expect(client.renderDashboardMain(baseSnap(), NOW, { view: "inbox" })).toBe(
-			renderDashboardMain(baseSnap(), NOW, { view: "inbox" }),
-		);
+		expect(client(baseSnap(), NOW, { view: "inbox" })).toBe(renderDashboardMain(baseSnap(), NOW, { view: "inbox" }));
 	});
 
 	test("botName renames the own-bot chip while data-turn-bot stays own, and unset falls back to 본체", () => {
-		const threadOf = (originKey: string, title: string, install?: string) => ({
-			threadRef: "300000000000000001:1",
-			kind: "message" as const,
-			originKey,
-			title,
-			column: "attention" as const,
-			install,
-			latest: {
-				inboundId: 1,
-				state: "answered",
-				createdAt: "2026-11-26T11:50:00+09:00",
-				preview: "요청",
-				ageMs: 60_000,
-				silentMs: null,
-				stalled: false,
-				waitReason: null,
-			},
-			turnCount: 1,
-			openCount: 0,
-			runCount: 1,
-			pendingCount: 0,
-			stalledCount: 0,
-			updatedAt: "2026-11-26T11:50:00+09:00",
-			recent: [],
-		});
 		const threads = [
-			threadOf("discord/ch/300000000000000001/t/1", "본체 확인 스레드"),
-			threadOf("bot-a:discord/ch/300000000000000001/t/2", "bot-a 스레드", "bot-a"),
+			threadOf({ title: "본체 확인 스레드" }),
+			threadOf({ originKey: "bot-a:discord/ch/300000000000000001/t/2", title: "bot-a 스레드", install: "bot-a" }),
 		];
 		const namedHtml = renderDashboardMain(baseSnap({ botName: "송박", turns: { ok: true, items: [], threads } }), NOW, {
 			view: "turns",
@@ -567,50 +474,32 @@ describe("withInstallSessions and per-bot peer sessions", () => {
 	});
 
 	test("readPeerHealth attaches each peer's session count from the map", () => {
-		const peerA = mkdtempSync(join(tmpdir(), "jabbu-sess-a-"));
-		const peerB = mkdtempSync(join(tmpdir(), "jabbu-sess-b-"));
-		try {
-			const peers: PeerInstall[] = [
-				{ name: "뚱기", home: peerA, workspaceDir: join(peerA, "w"), timezone: "Asia/Seoul" },
-				{ name: "서팍", home: peerB, workspaceDir: join(peerB, "w"), timezone: "Asia/Seoul" },
-			];
-			const health = readPeerHealth(peers, NOW, undefined, undefined, new Map([["뚱기", 2]]));
-			expect(health.map((item) => item.sessions)).toEqual([2, 0]);
-		} finally {
-			rmSync(peerA, { recursive: true, force: true });
-			rmSync(peerB, { recursive: true, force: true });
-		}
+		const [peerA, peerB] = [join(tempDir, "a"), join(tempDir, "b")];
+		const peers: PeerInstall[] = [
+			{ name: "뚱기", home: peerA, workspaceDir: join(peerA, "w"), timezone: "Asia/Seoul" },
+			{ name: "서팍", home: peerB, workspaceDir: join(peerB, "w"), timezone: "Asia/Seoul" },
+		];
+		const health = readPeerHealth(peers, NOW, undefined, undefined, new Map([["뚱기", 2]]));
+		expect(health.map((item) => item.sessions)).toEqual([2, 0]);
 	});
 
 	test("readBotHealth lists this install and peers as one equal list with session counts", () => {
-		const own = mkdtempSync(join(tmpdir(), "jabbu-bot-health-"));
-		try {
-			const health = readBotHealth(
-				own,
-				"송박",
-				[{ name: "뚱기", home: join(own, "peer-missing"), workspaceDir: "", timezone: "Asia/Seoul" }],
-				NOW,
-				"Asia/Seoul",
-				new Map([["송박", 2]]),
-			);
-			expect(health.map((item) => item.name)).toEqual(["송박", "뚱기"]);
-			expect(health[0]).toMatchObject({ running: false, sessions: 2, error: "jabbu.db가 없음" });
-			expect(health[1]).toMatchObject({ running: false, sessions: 0, error: "jabbu.db가 없음" });
-		} finally {
-			rmSync(own, { recursive: true, force: true });
-		}
+		const health = readBotHealth(
+			tempDir,
+			"송박",
+			[{ name: "뚱기", home: join(tempDir, "peer-missing"), workspaceDir: "", timezone: "Asia/Seoul" }],
+			NOW,
+			"Asia/Seoul",
+			new Map([["송박", 2]]),
+		);
+		expect(health.map((item) => item.name)).toEqual(["송박", "뚱기"]);
+		expect(health[0]).toMatchObject({ running: false, sessions: 2, error: "jabbu.db가 없음" });
+		expect(health[1]).toMatchObject({ running: false, sessions: 0, error: "jabbu.db가 없음" });
 	});
 
 	test("without the map the session field stays absent", () => {
-		const peerA = mkdtempSync(join(tmpdir(), "jabbu-sess-c-"));
-		try {
-			const health = readPeerHealth(
-				[{ name: "뚱기", home: peerA, workspaceDir: join(peerA, "w"), timezone: "Asia/Seoul" }],
-				NOW,
-			);
-			expect(health[0]?.sessions).toBeUndefined();
-		} finally {
-			rmSync(peerA, { recursive: true, force: true });
-		}
+		const home = join(tempDir, "c");
+		const health = readPeerHealth([{ name: "뚱기", home, workspaceDir: join(home, "w"), timezone: "Asia/Seoul" }], NOW);
+		expect(health[0]?.sessions).toBeUndefined();
 	});
 });

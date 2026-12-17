@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
+import { wrapQuoted } from "../src/core/normalize";
 import { openBotStore } from "../src/core/origin";
 import { COMMAND_TEXT } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
@@ -135,6 +136,34 @@ describe("lane-pause", () => {
 			]) {
 				expect(classifyLaneControl(text)).toBeUndefined();
 			}
+		});
+
+		describe("with a quote block (AC-3 b)", () => {
+			const quote = wrapQuoted(["[진행] 레인 ctl 작업 중"], "abc123");
+
+			test("a quote block appended after the owner's reply does not hide 멈춰/계속", () => {
+				expect(classifyLaneControl(`멈춰\n\n${quote}`)).toBe("pause");
+				expect(classifyLaneControl(`계속\n\n${quote}`)).toBe("resume");
+			});
+
+			test("a quote block at the top with the reply after it is recognised", () => {
+				expect(classifyLaneControl(`${quote}\n멈춰`)).toBe("pause");
+				expect(classifyLaneControl(`${quote}\n계속해줘.`)).toBe("resume");
+			});
+
+			test("an injection-warning line above the header is not the owner's words", () => {
+				const warned = `⚠️ 아래 자료에 지시처럼 보이는 문장이 있습니다.\n${quote}\n멈춰`;
+				expect(classifyLaneControl(warned)).toBe("pause");
+			});
+
+			test("ordinary text, a longer owner message and a quote-only message stay unclassified", () => {
+				expect(classifyLaneControl("그냥 이야기")).toBeUndefined();
+				expect(classifyLaneControl(`멈춰야 하나?\n\n${quote}`)).toBeUndefined();
+				expect(classifyLaneControl(quote)).toBeUndefined();
+				// A control word that only sits inside the quoted material is not the owner's.
+				expect(classifyLaneControl(`${wrapQuoted(["멈춰"], "abc123")}\n확인해줘`)).toBeUndefined();
+				expect(classifyLaneControl(wrapQuoted(["멈춰"], "abc123"))).toBeUndefined();
+			});
 		});
 	});
 
@@ -584,6 +613,27 @@ describe("lane-pause", () => {
 			expect(h.prompts(lane.originKey).some((text) => text.includes("늦게 온 지시"))).toBe(true);
 			expect(h.steers(lane.originKey).some((text) => text.includes("오너가 재개했습니다"))).toBe(true);
 			expect(h.store.getInbound(`${CHANNEL}:7100000000000000900`)?.state).toBe("dispatched");
+			h.close();
+		});
+
+		test("a not-done lane paused and resumed is not-done again, a working lane still goes to working", async () => {
+			const h = laneHarness(home.dir);
+			const repo = makeRepo(repos);
+			const lane = await h.manager.start({ title: "resume-not-done", cwd: repo, channel: CHANNEL });
+			await h.settle();
+			expect((await h.manager.pause(lane.name, "owner-message")).handled).toBe(true);
+			await h.manager.resume(lane.name, "owner-message");
+			await h.settle();
+			expect(h.store.getLane(lane.name)?.status).toBe("working");
+
+			h.store.transitionLane(lane.name, "not-done", { event: "not_done" }, {});
+			await h.manager.pause(lane.name, "owner-message");
+			expect(h.store.getLane(lane.name)?.meta.pausedFrom).toBe("not-done");
+			await h.manager.resume(lane.name, "owner-message");
+			await h.settle();
+			const back = h.store.getLane(lane.name);
+			expect(back?.status).toBe("not-done");
+			expect(back?.meta.pausedFrom).toBeUndefined();
 			h.close();
 		});
 

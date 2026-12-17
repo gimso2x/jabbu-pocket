@@ -93,13 +93,7 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 
 		// System wall clock jumps +10m forward while monotonic clock advanced only +1s -> live clock jump, NOT stalled.
 		const forward = judgeSweepHeartbeat(dir, beat, baseWall + 605_000, { observer, monoNow: 2_000 });
-		expect(forward).toEqual({
-			status: "fresh",
-			rawAgeMs: 605_000,
-			ageMs: 1_000,
-			advanced: false,
-			clockJump: true,
-		});
+		expect(forward).toEqual({ status: "fresh", rawAgeMs: 605_000, ageMs: 1_000, advanced: false, clockJump: true });
 
 		// Real freeze past SWEEP_STALLED_MS on the monotonic clock -> genuine stall opens despite jump tolerance.
 		const stalled = judgeSweepHeartbeat(dir, beat, baseWall + 655_000, {
@@ -183,18 +177,9 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 	});
 
 	test("collectGates keeps sweep_stalled closed during proven NTP jump and opens on genuine monotonic stall", () => {
-		mkdirSync(join(dir, "backups"), { recursive: true });
-		writeFileSync(join(dir, "backups", "jabbu-x.db"), "x");
-		writeFileSync(
-			join(dir, "backups", STAMP_FILE),
-			`ts=${new Date(baseWall).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
-		);
+		writeGateStamps(baseWall);
 		const db = new Database(join(dir, "jabbu.db"));
 		db.close();
-		writeFileSync(
-			join(dir, SWEEP_HEARTBEAT_FILE),
-			`ts=${new Date(baseWall).toISOString()} loop_ms=2 seq=1 draining=0\n`,
-		);
 
 		const observer = new HeartbeatObserver();
 		const gates = (now: number, monoNow: number) =>
@@ -218,50 +203,15 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 	});
 
 	test("GateSweep uses options.monoNow so forward NTP wall jump does not trigger false sweep_stalled alert", async () => {
-		mkdirSync(join(dir, "backups"), { recursive: true });
-		writeFileSync(join(dir, "backups", "jabbu-x.db"), "x");
-		writeFileSync(
-			join(dir, "backups", STAMP_FILE),
-			`ts=${new Date(baseWall).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
-		);
-		writeFileSync(
-			join(dir, SWEEP_HEARTBEAT_FILE),
-			`ts=${new Date(baseWall).toISOString()} loop_ms=2 seq=1 draining=0\n`,
-		);
+		writeGateStamps(baseWall);
 
 		let wall = baseWall + 5_000;
 		let mono = 1_000;
-		const clock = { now: () => wall };
-		const store = new Store({ path: ":memory:", clock, timezone: "UTC", redact });
-		const notices: string[] = [];
-		const ctx = {
-			options: {
-				config: { homeDir: dir, channels: { discord: { alertChannelId: "alert-ch" } } } as unknown as JabbuConfig,
-				gateSweepMs: 1_000,
-				clock,
-				monoNow: () => mono,
-				...healthyHostHooks(),
-			} as unknown as DaemonOptions,
-			clock,
-			clockFormat: new Intl.DateTimeFormat("en-US", { timeZone: "UTC" }),
-			log: createLogger({ sink: () => {}, clock, redact }),
-			channels: {},
-			adapters: new Map([
-				[
-					"discord",
-					{
-						postNotice: async (_ch: string, text: string) => {
-							notices.push(text);
-							return true;
-						},
-					},
-				],
-			]),
-			frozen: () => undefined,
-			store,
-		} as unknown as DaemonContext;
+		const { sweep, notices, store } = gateSweepCtx(
+			() => wall,
+			() => mono,
+		);
 		try {
-			const sweep = new GateSweep(ctx);
 			await sweep.sweep();
 			expect(notices).toEqual([]);
 
@@ -772,9 +722,7 @@ describe("runDaemon exit record (real daemon process)", () => {
 	}, 30_000);
 
 	test("a SIGTERM while the daemon is still booting exits 0 as an interrupted start, not a start failure", async () => {
-		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), {
-			JABBU_TEST_START_DELAY_MS: "250",
-		});
+		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_START_DELAY_MS: "250" });
 		await daemon.waitLog(/event=runtime_booted/);
 		// No log line marks signal-handler installation, which happens a few ms after runtime_booted: the kernel's
 		// caught-signal mask does (`SigCgt`), so the SIGTERM goes out inside the start delay and is handled, not fatal.

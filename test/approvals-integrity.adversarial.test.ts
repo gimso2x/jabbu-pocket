@@ -107,6 +107,22 @@ describe("monitors-approvals.adversarial", () => {
 
 	const checkStatus = (r: ClaimResult | undefined): string => (r === undefined ? "none" : r.status);
 
+	type ScriptCheckInput = Parameters<typeof store.monitors.recordScriptCheck>[0];
+	const scriptCheck = (
+		ledger: typeof store.monitors,
+		monitor: { id: string; trigger: ScriptCheckInput["ranTrigger"] },
+		fields: Partial<Omit<ScriptCheckInput, "monitorId">> & { slotAt: number },
+	) => ledger.recordScriptCheck({ monitorId: monitor.id, ranTrigger: monitor.trigger, outcome: "met", ...fields });
+
+	const changedScriptTrigger = {
+		kind: "script" as const,
+		command: ["/bin/false"],
+		intervalMs: MINUTE,
+		fire: "every" as const,
+		once: false,
+		suppressUnchanged: true,
+	};
+
 	// ---------------------------------------------------------------------------------------------------------------
 	// suppressUnchanged
 	// ---------------------------------------------------------------------------------------------------------------
@@ -233,13 +249,7 @@ describe("monitors-approvals.adversarial", () => {
 		test("once + suppress: the first fire consumes the once; the re-armed monitor must fire even with identical output", () => {
 			const ledger = store.monitors;
 			const monitor = ledger.addMonitor(scriptSpec("once-suppress", { once: true, suppressUnchanged: true }));
-			const first = ledger.recordScriptCheck({
-				monitorId: monitor.id,
-				ranTrigger: monitor.trigger,
-				outcome: "met",
-				slotAt: 1_000,
-				hash: "HASH-A",
-			});
+			const first = scriptCheck(ledger, monitor, { slotAt: 1_000, hash: "HASH-A" });
 			expect(checkStatus(first)).toBe("admitted");
 			expect(ledger.getMonitor(monitor.id)?.enabled).toBe(false);
 			// "re-enabling re-arms" a one-shot (updateMonitor resets the cursor and the observed state)...
@@ -247,13 +257,7 @@ describe("monitors-approvals.adversarial", () => {
 				...scriptSpec("once-suppress", { once: true, suppressUnchanged: true }),
 				enabled: true,
 			});
-			const second = ledger.recordScriptCheck({
-				monitorId: monitor.id,
-				ranTrigger: monitor.trigger,
-				outcome: "met",
-				slotAt: 2_000,
-				hash: "HASH-A",
-			});
+			const second = scriptCheck(ledger, monitor, { slotAt: 2_000, hash: "HASH-A" });
 			// ...but the stale last_output_hash survives, so the re-armed fire is silently turned into a `no_change` skip
 			// and the one-shot burns itself without ever waking the agent.
 			expect(checkStatus(second)).toBe("admitted");
@@ -262,29 +266,14 @@ describe("monitors-approvals.adversarial", () => {
 		test("changing the script command resets the edge state but must also drop the stale output hash", () => {
 			const ledger = store.monitors;
 			const monitor = ledger.addMonitor(scriptSpec("cmd-change", { suppressUnchanged: true }));
-			ledger.recordScriptCheck({
-				monitorId: monitor.id,
-				ranTrigger: monitor.trigger,
-				outcome: "met",
-				slotAt: 1_000,
-				hash: "HASH-A",
-			});
+			scriptCheck(ledger, monitor, { slotAt: 1_000, hash: "HASH-A" });
 			ledger.updateMonitor(monitor.id, {
 				...scriptSpec("cmd-change", { suppressUnchanged: true }),
-				trigger: {
-					kind: "script",
-					command: ["/bin/false"],
-					intervalMs: MINUTE,
-					fire: "every",
-					once: false,
-					suppressUnchanged: true,
-				},
+				trigger: changedScriptTrigger,
 			});
 			expect(ledger.getMonitor(monitor.id)?.lastScriptState).toBeNull();
-			const next = ledger.recordScriptCheck({
-				monitorId: monitor.id,
+			const next = scriptCheck(ledger, monitor, {
 				ranTrigger: ledger.getMonitor(monitor.id)?.trigger ?? monitor.trigger,
-				outcome: "met",
 				slotAt: 2_000,
 				hash: "HASH-A",
 			});
@@ -296,22 +285,9 @@ describe("monitors-approvals.adversarial", () => {
 			const monitor = ledger.addMonitor(scriptSpec("stale-check", { suppressUnchanged: true }));
 			ledger.updateMonitor(monitor.id, {
 				...scriptSpec("stale-check", { suppressUnchanged: true }),
-				trigger: {
-					kind: "script",
-					command: ["/bin/false"],
-					intervalMs: MINUTE,
-					fire: "every",
-					once: false,
-					suppressUnchanged: true,
-				},
+				trigger: changedScriptTrigger,
 			});
-			const stale = ledger.recordScriptCheck({
-				monitorId: monitor.id,
-				ranTrigger: monitor.trigger,
-				outcome: "met",
-				slotAt: 1_000,
-				hash: "HASH-A",
-			});
+			const stale = scriptCheck(ledger, monitor, { slotAt: 1_000, hash: "HASH-A" });
 			expect(stale).toBeUndefined();
 			expect(ledger.getMonitor(monitor.id)?.lastScriptState).toBeNull();
 			expect(ledger.listEvents()).toHaveLength(0);
@@ -321,13 +297,7 @@ describe("monitors-approvals.adversarial", () => {
 			const ledger = store.monitors;
 			const monitor = ledger.addMonitor(scriptSpec("err-hash", { suppressUnchanged: true }));
 			const check = (outcome: "met" | "unmet" | "error", slotAt: number, hash?: string) =>
-				ledger.recordScriptCheck({
-					monitorId: monitor.id,
-					ranTrigger: monitor.trigger,
-					outcome,
-					slotAt,
-					...(hash === undefined ? {} : { hash }),
-				});
+				scriptCheck(ledger, monitor, { outcome, slotAt, ...(hash === undefined ? {} : { hash }) });
 			expect(checkStatus(check("met", 1, "H1"))).toBe("admitted");
 			expect(check("error", 2)).toBeUndefined();
 			expect(ledger.getMonitor(monitor.id)?.lastOutputHash).toBe("H1");
@@ -343,13 +313,7 @@ describe("monitors-approvals.adversarial", () => {
 			const ledger = store.monitors;
 			const monitor = ledger.addMonitor(scriptSpec("edge-recur", { fire: "edge", suppressUnchanged: true }));
 			const check = (outcome: "met" | "unmet", slotAt: number) =>
-				ledger.recordScriptCheck({
-					monitorId: monitor.id,
-					ranTrigger: monitor.trigger,
-					outcome,
-					slotAt,
-					hash: "HASH-DISK-91",
-				});
+				scriptCheck(ledger, monitor, { outcome, slotAt, hash: "HASH-DISK-91" });
 			expect(checkStatus(check("met", 1))).toBe("admitted");
 			expect(check("unmet", 2)).toBeUndefined();
 			// An unmet check re-arms the monitor and forgets the stored hash, so the recurrence after recovery fires.
@@ -363,8 +327,7 @@ describe("monitors-approvals.adversarial", () => {
 				...scriptSpec("overlap-hash", { suppressUnchanged: true }),
 				overlap: "skip",
 			});
-			const check = (slotAt: number, hash: string) =>
-				ledger.recordScriptCheck({ monitorId: monitor.id, ranTrigger: monitor.trigger, outcome: "met", slotAt, hash });
+			const check = (slotAt: number, hash: string) => scriptCheck(ledger, monitor, { slotAt, hash });
 			const first = check(1, "H1");
 			expect(checkStatus(first)).toBe("admitted");
 			// H2 arrives while H1's run still owes an answer: skipped by overlap, never shown to the agent.
@@ -380,10 +343,7 @@ describe("monitors-approvals.adversarial", () => {
 			const ledger = store.monitors;
 			const monitor = ledger.addMonitor(scriptSpec("wake-gate-edge", { fire: "edge" }));
 			const check = (slotAt: number, suppressReason?: string) =>
-				ledger.recordScriptCheck({
-					monitorId: monitor.id,
-					ranTrigger: monitor.trigger,
-					outcome: "met",
+				scriptCheck(ledger, monitor, {
 					slotAt,
 					hash: "HASH-GATED",
 					...(suppressReason === undefined ? {} : { suppressReason }),
@@ -403,10 +363,7 @@ describe("monitors-approvals.adversarial", () => {
 			const ledger = store.monitors;
 			const monitor = ledger.addMonitor(scriptSpec("wake-gate-once", { fire: "edge", once: true }));
 			const check = (slotAt: number, suppressReason?: string) =>
-				ledger.recordScriptCheck({
-					monitorId: monitor.id,
-					ranTrigger: monitor.trigger,
-					outcome: "met",
+				scriptCheck(ledger, monitor, {
 					slotAt,
 					hash: "HASH-GATED",
 					...(suppressReason === undefined ? {} : { suppressReason }),
@@ -422,10 +379,7 @@ describe("monitors-approvals.adversarial", () => {
 			const ledger = store.monitors;
 			const monitor = ledger.addMonitor(scriptSpec("wake-gate-once-every", { fire: "every", once: true }));
 			const check = (slotAt: number, suppressReason?: string) =>
-				ledger.recordScriptCheck({
-					monitorId: monitor.id,
-					ranTrigger: monitor.trigger,
-					outcome: "met",
+				scriptCheck(ledger, monitor, {
 					slotAt,
 					hash: "HASH-GATED",
 					...(suppressReason === undefined ? {} : { suppressReason }),
@@ -443,14 +397,7 @@ describe("monitors-approvals.adversarial", () => {
 		test("every + suppress without the flag set never suppresses identical output", () => {
 			const ledger = store.monitors;
 			const monitor = ledger.addMonitor(scriptSpec("no-flag", { suppressUnchanged: false }));
-			const check = (slotAt: number) =>
-				ledger.recordScriptCheck({
-					monitorId: monitor.id,
-					ranTrigger: monitor.trigger,
-					outcome: "met",
-					slotAt,
-					hash: "H",
-				});
+			const check = (slotAt: number) => scriptCheck(ledger, monitor, { slotAt, hash: "H" });
 			expect([checkStatus(check(1)), checkStatus(check(2)), checkStatus(check(3))]).toEqual([
 				"admitted",
 				"admitted",

@@ -24,7 +24,7 @@ import { type PeerInstall, resolvePeers } from "../src/dashboard/peers";
 import { closeReadDbs, readDb } from "../src/dashboard/read-db";
 import { cacheSlowCommands, SLOW_COMMAND_TTL_MS } from "../src/dashboard/run-cache";
 import { createSessionDirScanner } from "../src/dashboard/session-dir-scan";
-import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot } from "../src/dashboard/snapshot";
 import {
 	createSnapshotCache,
 	createStampedSnapshotCache,
@@ -36,7 +36,7 @@ import {
 } from "../src/dashboard/snapshot-cache";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { newestSessionFile } from "../src/omp/session-heal";
-import { openStore } from "../src/store/db";
+import { createStore } from "./helpers/dashboard-db";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
@@ -218,26 +218,28 @@ describe("dashboard-snapshot-cache", () => {
 		});
 	});
 
+	/** A temporary home whose `jabbu.db` has one table to write to: the ledger the stamps watch. */
+	const ledgerHome = (prefix: string) => {
+		const home = tempDir(prefix);
+		const writer = new Database(join(home, "jabbu.db"), { create: true });
+		writer.run("CREATE TABLE t (x INTEGER)");
+		return { home, writer };
+	};
+
 	describe("home change stamp", () => {
 		test("a ledger commit by another connection and a job file change move the stamp; nothing else does", () => {
-			const home = tempDir("jabbu-stamp-");
-			try {
-				const path = join(home, "jabbu.db");
-				const writer = new Database(path, { create: true });
-				writer.run("CREATE TABLE t (x INTEGER)");
-				const stamp = homeChangeStamp(home, [{ home: join(home, "nowhere") }]);
-				const first = stamp();
-				expect(stamp()).toBe(first);
-				writer.run("INSERT INTO t VALUES (1)");
-				const second = stamp();
-				expect(second).not.toBe(first);
-				expect(stamp()).toBe(second);
-				mkdirSync(join(home, "jobs"));
-				writeFileSync(join(home, "jobs", "a.json"), "{}");
-				expect(stamp()).not.toBe(second);
-				writer.close();
-			} finally {
-			}
+			const { home, writer } = ledgerHome("jabbu-stamp-");
+			const stamp = homeChangeStamp(home, [{ home: join(home, "nowhere") }]);
+			const first = stamp();
+			expect(stamp()).toBe(first);
+			writer.run("INSERT INTO t VALUES (1)");
+			const second = stamp();
+			expect(second).not.toBe(first);
+			expect(stamp()).toBe(second);
+			mkdirSync(join(home, "jobs"));
+			writeFileSync(join(home, "jobs", "a.json"), "{}");
+			expect(stamp()).not.toBe(second);
+			writer.close();
 		});
 	});
 
@@ -254,108 +256,90 @@ describe("dashboard-snapshot-cache", () => {
 
 	describe("gated live read", () => {
 		test("an idle answer is reused until the ledger is committed to or the recheck time passes; a running turn is always read", async () => {
-			const home = tempDir("jabbu-live-gate-");
-			try {
-				const writer = new Database(join(home, "jabbu.db"), { create: true });
-				writer.run("CREATE TABLE t (x INTEGER)");
-				const clock = { t: 1_000 };
-				const answers: Array<LiveRead> = [
-					{ live: null, running: false },
-					{ live: null, running: false },
-					{ live: running(1), running: true },
-					{ live: running(1), running: true },
-					{ live: null, running: false },
-					{ live: null, running: false },
-				];
-				let reads = 0;
-				const read = async () => {
-					reads++;
-					return answers.shift() ?? { live: null, running: false };
-				};
-				const gated = () => gatedLive(home, "origin", read, () => clock.t);
-				expect(await gated()).toBeNull();
-				expect(await gated()).toBeNull();
-				expect(reads).toBe(1);
-				writer.run("INSERT INTO t VALUES (1)");
-				expect(await gated()).toBeNull();
-				expect(reads).toBe(2);
-				clock.t += IDLE_RECHECK_MS;
-				expect((await gated())?.seq).toBe(1);
-				expect((await gated())?.seq).toBe(1);
-				expect(reads).toBe(4);
-				expect(await gated()).toBeNull();
-				expect(await gated()).toBeNull();
-				expect(reads).toBe(5);
-				writer.close();
-			} finally {
-			}
+			const { home, writer } = ledgerHome("jabbu-live-gate-");
+			const clock = { t: 1_000 };
+			const answers: Array<LiveRead> = [
+				{ live: null, running: false },
+				{ live: null, running: false },
+				{ live: running(1), running: true },
+				{ live: running(1), running: true },
+				{ live: null, running: false },
+				{ live: null, running: false },
+			];
+			let reads = 0;
+			const read = async () => {
+				reads++;
+				return answers.shift() ?? { live: null, running: false };
+			};
+			const gated = () => gatedLive(home, "origin", read, () => clock.t);
+			expect(await gated()).toBeNull();
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(1);
+			writer.run("INSERT INTO t VALUES (1)");
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(2);
+			clock.t += IDLE_RECHECK_MS;
+			expect((await gated())?.seq).toBe(1);
+			expect((await gated())?.seq).toBe(1);
+			expect(reads).toBe(4);
+			expect(await gated()).toBeNull();
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(5);
+			writer.close();
 		});
 
 		test("a running turn with nothing to show is re-read, never served from the idle cache (r48 W-F2)", async () => {
-			const home = tempDir("jabbu-live-gate-");
-			try {
-				const writer = new Database(join(home, "jabbu.db"), { create: true });
-				writer.run("CREATE TABLE t (x INTEGER)");
-				const clock = { t: 1_000 };
-				const answers: Array<LiveRead> = [
-					{ live: null, running: true },
-					{ live: null, running: true },
-					{ live: running(1), running: true },
-					{ live: null, running: false },
-				];
-				let reads = 0;
-				const read = async () => {
-					reads++;
-					return answers.shift() ?? { live: null, running: false };
-				};
-				const gated = () => gatedLive(home, "origin", read, () => clock.t);
-				// The turn runs but has produced no event yet: the empty view is not idle, so it is read again.
-				expect(await gated()).toBeNull();
-				expect(await gated()).toBeNull();
-				expect(reads).toBe(2);
-				expect((await gated())?.seq).toBe(1);
-				expect(reads).toBe(3);
-				// Once the turn ends the empty view is idle again and is cached until the ledger moves.
-				expect(await gated()).toBeNull();
-				expect(await gated()).toBeNull();
-				expect(reads).toBe(4);
-				writer.close();
-			} finally {
-			}
+			const { home, writer } = ledgerHome("jabbu-live-gate-");
+			const clock = { t: 1_000 };
+			const answers: Array<LiveRead> = [
+				{ live: null, running: true },
+				{ live: null, running: true },
+				{ live: running(1), running: true },
+				{ live: null, running: false },
+			];
+			let reads = 0;
+			const read = async () => {
+				reads++;
+				return answers.shift() ?? { live: null, running: false };
+			};
+			const gated = () => gatedLive(home, "origin", read, () => clock.t);
+			// The turn runs but has produced no event yet: the empty view is not idle, so it is read again.
+			expect(await gated()).toBeNull();
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(2);
+			expect((await gated())?.seq).toBe(1);
+			expect(reads).toBe(3);
+			// Once the turn ends the empty view is idle again and is cached until the ledger moves.
+			expect(await gated()).toBeNull();
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(4);
+			writer.close();
 		});
 
 		test("a failed read is not cached: the next call reads again and recovers", async () => {
-			const home = tempDir("jabbu-live-gate-");
-			try {
-				const writer = new Database(join(home, "jabbu.db"), { create: true });
-				writer.run("CREATE TABLE t (x INTEGER)");
-				const clock = { t: 1_000 };
-				let reads = 0;
-				const read = async () => {
-					reads += 1;
-					if (reads === 1) throw new Error("daemon down");
-					return { live: running(1), running: true };
-				};
-				const gated = () => gatedLive(home, "origin", read, () => clock.t);
-				await expect(gated()).rejects.toThrow("daemon down");
-				expect((await gated())?.seq).toBe(1);
-				expect(reads).toBe(2);
-				writer.close();
-			} finally {
-			}
+			const { home, writer } = ledgerHome("jabbu-live-gate-");
+			const clock = { t: 1_000 };
+			let reads = 0;
+			const read = async () => {
+				reads += 1;
+				if (reads === 1) throw new Error("daemon down");
+				return { live: running(1), running: true };
+			};
+			const gated = () => gatedLive(home, "origin", read, () => clock.t);
+			await expect(gated()).rejects.toThrow("daemon down");
+			expect((await gated())?.seq).toBe(1);
+			expect(reads).toBe(2);
+			writer.close();
 		});
 	});
 
 	describe("peer resolution memo", () => {
 		test("a peer is read once while its config.json stays the same, also when it has none", () => {
 			const home = tempDir("jabbu-peer-memo-");
-			try {
-				const dashboard = { port: 1, peerHomes: [{ name: "bot-b", home }] };
-				const first = resolvePeers(dashboard, "Asia/Seoul");
-				expect(first[0]?.configError).toBeDefined();
-				expect(resolvePeers(dashboard, "Asia/Seoul")[0]).toBe(first[0] as PeerInstall);
-			} finally {
-			}
+			const dashboard = { port: 1, peerHomes: [{ name: "bot-b", home }] };
+			const first = resolvePeers(dashboard, "Asia/Seoul");
+			expect(first[0]?.configError).toBeDefined();
+			expect(resolvePeers(dashboard, "Asia/Seoul")[0]).toBe(first[0] as PeerInstall);
 		});
 	});
 });
@@ -764,20 +748,13 @@ describe("dashboard-read-db", () => {
 	});
 
 	describe("snapshot builds over peer databases", () => {
-		function deps(home: string, now: number): SnapshotDeps {
-			return stubSnapshotDeps({
-				homeDir: home,
-				now: () => now,
-			});
-		}
-
 		test("a peer's handle holds the same statements after each build, however the clock moves", async () => {
 			const home = join(dir, "own");
 			const peerHome = join(dir, "peer");
 			const peerDb = join(peerHome, "jabbu.db");
 			for (const path of [join(home, "jabbu.db"), peerDb]) {
 				mkdirSync(dirname(path), { recursive: true });
-				openStore({ timezone: "Asia/Seoul", path, clock: { now: () => NOW }, redact: (text) => text }).close();
+				createStore(path, NOW);
 			}
 			const peers = resolvePeers({ port: 1, peerHomes: [{ name: "bot-a", home: peerHome }] }, "Asia/Seoul");
 			const statements = new Set<string>();
@@ -790,7 +767,7 @@ describe("dashboard-read-db", () => {
 			try {
 				const sizes: number[] = [];
 				for (const build of [0, 1, 2]) {
-					await buildSnapshot({ ...deps(home, NOW + build * 7 * MINUTE), peers });
+					await buildSnapshot(stubSnapshotDeps({ homeDir: home, now: () => NOW + build * 7 * MINUTE, peers }));
 					sizes.push(statements.size);
 				}
 				expect(sizes[0]).toBeGreaterThan(0);

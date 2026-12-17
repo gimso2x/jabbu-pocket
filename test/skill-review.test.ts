@@ -704,9 +704,7 @@ describe("skill-review", () => {
 			expect(reinstall(path, "v1", 1_700_000_000_000)).toBeUndefined();
 			expect(reinstall(path, "v2", 1_700_000_500_000)).toBeDefined();
 			// A rollback killed between its two renames leaves the previous revision in an orphan temp file.
-			writeFileSync(join(path, "SKILL.md.00000000-0000-4000-8000-000000000000.rollback-tmp"), "v0", {
-				mode: 0o600,
-			});
+			writeFileSync(join(path, "SKILL.md.00000000-0000-4000-8000-000000000000.rollback-tmp"), "v0", { mode: 0o600 });
 			expect(rollbackSkill(path)).toBeDefined();
 			expect(readFileSync(join(path, "SKILL.md"), "utf8")).toBe("v0");
 			expect(readdirSync(path).filter((name) => name.endsWith(".rollback-tmp"))).toEqual([]);

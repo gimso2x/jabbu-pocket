@@ -75,6 +75,11 @@ describe("lane-borrow-thread", () => {
 	const threadsOpened = () => h.transport.calls.filter((call) => call.method === "startThread");
 	const archives = () => h.transport.calls.filter((call) => call.method === "patchChannel" && call.archived === true);
 
+	const markLanded = (name: string) => {
+		h.store.transitionLane(name, "done-claimed", { event: "claimed" });
+		h.store.transitionLane(name, "closed", { event: "landed" }, { land: { state: "landed", attempts: 0 } });
+	};
+
 	const borrowStart = (title: string, extra: { workflow?: unknown } = {}) =>
 		h.manager.start({
 			title,
@@ -136,8 +141,7 @@ describe("lane-borrow-thread", () => {
 			h = harness();
 			const first = await borrowStart("first");
 			await h.settle();
-			h.store.transitionLane(first.name, "done-claimed", { event: "claimed" });
-			h.store.transitionLane(first.name, "closed", { event: "landed" }, { land: { state: "landed", attempts: 0 } });
+			markLanded(first.name);
 			const next = await borrowStart("next");
 			await h.settle();
 			expect(next.meta.borrowedThread).toBeUndefined();
@@ -396,6 +400,10 @@ describe("lane-forum-thread", () => {
 	const threadsOpened = () => h.transport.calls.filter((call) => call.method === "startThread");
 	const forumPosts = () => h.transport.calls.filter((call) => (call.method as string) === "createForumPost");
 	const archives = () => h.transport.calls.filter((call) => call.method === "patchChannel" && call.archived === true);
+	const expectArchived = (threadId: string | undefined) =>
+		expect(archives()).toEqual([
+			expect.objectContaining({ method: "patchChannel", channelId: threadId, archived: true }),
+		]);
 
 	const startLane = (title: string) => h.manager.start({ title, cwd: repo, channel: CHANNEL });
 
@@ -454,9 +462,7 @@ describe("lane-forum-thread", () => {
 			await h.settle();
 			expect(h.store.getLane(lane.name)?.status).toBe("closed");
 			const threadId = lane.threadRef.split(":")[1];
-			expect(archives()).toEqual([
-				expect.objectContaining({ method: "patchChannel", channelId: threadId, archived: true }),
-			]);
+			expectArchived(threadId);
 			// The ❌ notice went up, so no unarchived warning is needed.
 			expect(h.logs.some((line) => line.includes("lane_forum_post_unarchived"))).toBe(false);
 		});
@@ -477,9 +483,7 @@ describe("lane-forum-thread", () => {
 			expect(h.store.getLane(lane.name)?.status).toBe("closed");
 			const threadId = lane.threadRef.split(":")[1];
 			if (threadId === undefined) throw new Error("expected a thread id");
-			expect(archives()).toEqual([
-				expect.objectContaining({ method: "patchChannel", channelId: threadId, archived: true }),
-			]);
+			expectArchived(threadId);
 			expect(
 				h.logs.some(
 					(line) => line.includes("lane_forum_post_unarchived") && line.includes(FORUM) && line.includes(threadId),
@@ -582,9 +586,7 @@ describe("lane-forum-thread", () => {
 			await h.settle();
 			const threadId = lane.threadRef.split(":")[1];
 			expect(h.store.getLane(lane.name)?.meta.land?.state).toBe("discarded");
-			expect(archives()).toEqual([
-				expect.objectContaining({ method: "patchChannel", channelId: threadId, archived: true }),
-			]);
+			expectArchived(threadId);
 			const at = h.transport.calls.findIndex((call) => call.method === "patchChannel" && call.archived === true);
 			nothingPostedAfter(h.transport.calls, at);
 		});
@@ -599,9 +601,7 @@ describe("lane-forum-thread", () => {
 			await h.settle();
 			const threadId = lane.threadRef.split(":")[1];
 			expect(h.store.getLane(lane.name)?.meta.land?.state).toBe("landed");
-			expect(archives()).toEqual([
-				expect.objectContaining({ method: "patchChannel", channelId: threadId, archived: true }),
-			]);
+			expectArchived(threadId);
 			const at = h.transport.calls.findIndex((call) => call.method === "patchChannel" && call.archived === true);
 			nothingPostedAfter(h.transport.calls, at);
 		});

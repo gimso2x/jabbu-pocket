@@ -3,8 +3,6 @@ import { DiscordCallError } from "../src/channel/discord-errors";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
-import { createLogger } from "../src/log";
-import { redact } from "../src/redact";
 import type { TaskJudgement } from "../src/tasks/checker";
 import { acceptanceItems } from "../src/tasks/docs";
 import { landTask, type TaskLandDeps, type TaskLandResult } from "../src/tasks/land";
@@ -26,18 +24,21 @@ import {
 	taskMergeActionId,
 	taskRecommendActionId,
 } from "../src/tasks/notify";
-import { GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { testDaemon } from "./helpers/disk";
-import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import { makeHome, OWNER, type TestHome, type WaitingDiscordTransport } from "./helpers/bot-home";
+import {
+	type CardEdit,
+	TASK_CHANNEL as CHANNEL,
+	cardText,
+	cardEdits as editsOf,
+	pressButton as press,
+	seedStatus,
+	TASK_THREAD as THREAD,
+	taskDaemon,
+	threadTransport,
+} from "./helpers/task-fixtures-a";
 
 describe("task-cancel-button", () => {
-	const CHANNEL = "111111111111111111";
-	const THREAD = "222222222222222222";
 	const RECOMMEND = "A안: 캐시를 끄고 다시 측정";
-	const clock = { now: () => Date.now() };
-
-	type Update = Extract<FakeDiscordCall, { method: "editMessage" }>;
 
 	let home: TestHome;
 	let daemon: Daemon;
@@ -52,21 +53,19 @@ describe("task-cancel-button", () => {
 		logs = [];
 		customLand = undefined;
 		landCalls = 0;
-		transport = new WaitingDiscordTransport();
-		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
+		transport = threadTransport();
 		port = new DiscordChannel(transport, { ownerUserId: OWNER });
-		const sessions = new FakeSessionStore();
-		daemon = testDaemon({
-			config: home.config,
-			channels: [new DiscordBinding(port)],
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			taskLand: async (row, deps) => {
-				landCalls += 1;
-				return customLand !== undefined ? customLand(row, deps) : landTask(row, deps);
+		daemon = taskDaemon(
+			home,
+			new DiscordBinding(port),
+			{
+				taskLand: async (row, deps) => {
+					landCalls += 1;
+					return customLand !== undefined ? customLand(row, deps) : landTask(row, deps);
+				},
 			},
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+			logs,
+		);
 		await daemon.start();
 	});
 
@@ -92,52 +91,24 @@ describe("task-cancel-button", () => {
 			evidence: {},
 		}) as unknown as TaskJudgement;
 
-	function seedTask(status: TaskRow["status"], threadRef = `${CHANNEL}:${THREAD}`): TaskRow {
-		const tasks = daemon.store.tasks;
-		const row = tasks.register({
-			title: "로그 회전",
-			risk: "L2",
-			originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
-			threadRef,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나", "둘"]),
-		});
-		if (status !== "working") tasks.transition(row.taskId, status, "bot");
-		return tasks.require(row.taskId);
-	}
+	const seedTask = (status: TaskRow["status"], threadRef?: string): TaskRow =>
+		seedStatus(daemon, status, threadRef === undefined ? {} : { threadRef });
 
 	async function postTaskCard(card: ReturnType<typeof buildBlockedCard>): Promise<string> {
 		const posted = await port.post({ conversationId: CHANNEL, threadId: THREAD }, cardMessage(card, port));
 		return posted.messageId;
 	}
 
-	let seq = 0n;
-	function pressButton(customId: string, cardId: string): Promise<void> {
-		seq += 1n;
-		return transport.emitInteraction({
-			id: String(800_000_000_000_000_000n + seq),
-			application_id: "600000000000000000",
-			type: 3,
-			token: `token-${seq}`,
-			channel_id: THREAD,
-			guild_id: GUILD,
-			member: { user: { id: OWNER } },
-			data: { custom_id: customId, component_type: 2 },
-			message: { id: cardId, channel_id: THREAD },
-		});
-	}
+	const pressButton = (customId: string, cardId: string) => press(transport, customId, cardId);
 
-	const cardEdits = (ts: string): Update[] =>
-		transport.calls.filter((c): c is Update => c.method === "editMessage" && c.messageId === ts);
-	const cardText = (edit: Update | undefined): string => JSON.stringify(edit?.embeds ?? edit?.content ?? "");
-	const customIdsOf = (edit: Update | undefined): string[] =>
+	const cardEdits = (ts: string) => editsOf(transport, ts);
+	const customIdsOf = (edit: CardEdit | undefined): string[] =>
 		(edit?.components ?? []).flatMap((row) =>
 			((row as { components?: Array<{ custom_id?: string }> }).components ?? []).flatMap((c) =>
 				c.custom_id === undefined ? [] : [c.custom_id],
 			),
 		);
-	const buttonStylesOf = (edit: Update | undefined): Array<[string | undefined, number | undefined]> =>
+	const buttonStylesOf = (edit: CardEdit | undefined): Array<[string | undefined, number | undefined]> =>
 		(edit?.components ?? []).flatMap((row) =>
 			((row as { components?: Array<{ label?: string; style?: number }> }).components ?? []).map((c) => [
 				c.label,
@@ -389,12 +360,7 @@ describe("task-cancel-button", () => {
 });
 
 describe("task-merge-button", () => {
-	const CHANNEL = "111111111111111111";
-	const THREAD = "222222222222222222";
 	const RECOMMEND = "A안: 캐시를 끄고 다시 측정";
-	const clock = { now: () => Date.now() };
-
-	type Update = Extract<FakeDiscordCall, { method: "editMessage" }>;
 
 	let home: TestHome;
 	let daemon: Daemon;
@@ -411,21 +377,19 @@ describe("task-merge-button", () => {
 		logs = [];
 		landAnswer = undefined;
 		landCalls = 0;
-		transport = new WaitingDiscordTransport();
-		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
+		transport = threadTransport();
 		port = new DiscordChannel(transport, { ownerUserId: OWNER });
-		const sessions = new FakeSessionStore();
-		daemon = testDaemon({
-			config: home.config,
-			channels: [new DiscordBinding(port)],
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			taskLand: async (row, deps) => {
-				landCalls += 1;
-				return landAnswer ?? landTask(row, deps);
+		daemon = taskDaemon(
+			home,
+			new DiscordBinding(port),
+			{
+				taskLand: async (row, deps) => {
+					landCalls += 1;
+					return landAnswer ?? landTask(row, deps);
+				},
 			},
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
+			logs,
+		);
 		await daemon.start();
 	});
 
@@ -452,36 +416,12 @@ describe("task-merge-button", () => {
 	}
 
 	/** A registered [TASK] in `status`, its thread `threadRef`, and the id of its card posted in that thread. */
-	async function seedTask(status: TaskRow["status"], threadRef = `${CHANNEL}:${THREAD}`) {
-		const tasks = daemon.store.tasks;
-		const row = tasks.register({
-			title: "로그 회전",
-			risk: "L2",
-			originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
-			threadRef,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나", "둘"]),
-		});
-		if (status !== "working") tasks.transition(row.taskId, status, "bot");
-		return { taskId: row.taskId, cardTs: await postCard(tasks.require(row.taskId)) };
+	async function seedTask(status: TaskRow["status"], threadRef?: string) {
+		const row = seedStatus(daemon, status, threadRef === undefined ? {} : { threadRef });
+		return { taskId: row.taskId, cardTs: await postCard(row) };
 	}
 
-	let interactionSeq = 0n;
-	function pressButton(customId: string, cardId: string): Promise<void> {
-		interactionSeq += 1n;
-		return transport.emitInteraction({
-			id: String(800_000_000_000_000_000n + interactionSeq),
-			application_id: "600000000000000000",
-			type: 3,
-			token: `token-${interactionSeq}`,
-			channel_id: THREAD,
-			guild_id: GUILD,
-			member: { user: { id: OWNER } },
-			data: { custom_id: customId, component_type: 2 },
-			message: { id: cardId, channel_id: THREAD },
-		});
-	}
+	const pressButton = (customId: string, cardId: string) => press(transport, customId, cardId);
 
 	const click = (taskId: string, cardTs: string): Promise<void> => pressButton(`jabbu:task:merge:${taskId}`, cardTs);
 
@@ -489,10 +429,7 @@ describe("task-merge-button", () => {
 
 	const markers = () => transport.posts((text: string) => text === "🔘 머지 (버튼)");
 	const mergeInbounds = () => daemon.store.listInbound().filter((row) => row.textRef.trim() === "머지해");
-	const cardEdits = (ts: string): Update[] =>
-		transport.calls.filter((c): c is Update => c.method === "editMessage" && c.messageId === ts);
-	/** The card's embed (header, fields, note) or, for a plain redraw, its content, as one string. */
-	const cardText = (edit: Update | undefined): string => JSON.stringify(edit?.embeds ?? edit?.content ?? "");
+	const cardEdits = (ts: string) => editsOf(transport, ts);
 
 	describe("TASK merge button", () => {
 		test("a click on a review task's card: one 🔘 marker and one owner '머지해' in the task thread; the card keeps header and fields, loses the button", async () => {
@@ -601,7 +538,7 @@ describe("task-merge-button", () => {
 				reason: "누출 검사 실패",
 				prLand: { branch: "task/x" },
 			});
-		const buttons = (edit: Update | undefined): string => JSON.stringify(edit?.components ?? []);
+		const buttons = (edit: CardEdit | undefined): string => JSON.stringify(edit?.components ?? []);
 
 		test.each(["blocked", "held"] as const)(
 			"PR %s 기록으로 끝난 클릭: 카드에 머지(PR 다시 올리기) 버튼이 남고 두 번째 클릭이 착지를 다시 부른다",

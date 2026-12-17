@@ -16,6 +16,7 @@ import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import { fakeDaemon } from "./helpers/lane-fixtures-c";
 
 // AC-1 of the lane `omp-작업-세션-신호-중계`: `jabbu-pocket lanes agents <lane|origin>` lists the sub-agents the
 // session has now, read from its transcript folder (no omp RPC, no child, daemon not required).
@@ -122,6 +123,7 @@ describe("lanes-agents", () => {
 });
 
 describe("lanes-watch", () => {
+	let home: TestHome;
 	const LANE = "watch-lane";
 	const LANE_ORIGIN = `jabbu/work/${LANE}`;
 	const THREAD_ORIGIN = "discord/ch/C1/t/T1";
@@ -165,17 +167,23 @@ describe("lanes-watch", () => {
 		return { lines, write, next };
 	}
 
-	/** A socket server at `<homeDir>/jabbu.sock` answering every request with `reply` as one JSON line. */
-	function fakeDaemon(homeDir: string, reply: unknown) {
-		return Bun.listen({
-			unix: join(homeDir, "jabbu.sock"),
-			socket: {
-				data(socket) {
-					socket.write(`${JSON.stringify(reply)}\n`);
-				},
-			},
+	/** Starts a watch command with a fresh signal; `args` defaults to watching the lane. */
+	const watch = (
+		out: ReturnType<typeof collector>,
+		extra: Partial<NonNullable<Parameters<typeof lanesCommand>[2]>> = {},
+		args: string[] = ["watch", LANE],
+		aborted = false,
+	) => {
+		const controller = new AbortController();
+		if (aborted) controller.abort();
+		const done = lanesCommand(args, home.dir, {
+			write: out.write,
+			error: out.write,
+			signal: controller.signal,
+			...extra,
 		});
-	}
+		return { controller, done };
+	};
 
 	function runMain(args: string[], home: string): { code: number; stderr: string; stdout: string } {
 		const result = Bun.spawnSync([process.execPath, MAIN, ...args], {
@@ -187,7 +195,6 @@ describe("lanes-watch", () => {
 	}
 
 	describe("jabbu-pocket lanes watch", () => {
-		let home: TestHome;
 		let laneDir: string;
 		let threadDir: string;
 
@@ -256,11 +263,8 @@ describe("lanes-watch", () => {
 			utimesSync(older, new Date(1_000_000), new Date(1_000_000));
 			const fileOf = async (askDaemon: () => Promise<DaemonAnswer>): Promise<string | undefined> => {
 				const out = collector();
-				const controller = new AbortController();
-				controller.abort();
-				expect(
-					await lanesCommand(["watch", LANE], home.dir, { write: out.write, signal: controller.signal, askDaemon }),
-				).toBe(0);
+				const { done } = watch(out, { askDaemon }, ["watch", LANE], true);
+				expect(await done).toBe(0);
 				return out.lines.find((line) => line.startsWith("file "))?.split(" ")[1];
 			};
 			expect(await fileOf(async () => ({ kind: "down", reason: "no socket" }))).toBe(newer);
@@ -277,13 +281,9 @@ describe("lanes-watch", () => {
 			const server = fakeDaemon(home.dir, { ok: false, error: "boom" });
 			try {
 				const out = collector();
-				const controller = new AbortController();
-				controller.abort(); // a mutated `down` mapping would follow the file and stop at once, exiting 0
-				const code = await lanesCommand(["watch", LANE], home.dir, {
-					write: out.write,
-					error: out.write,
-					signal: controller.signal,
-				});
+				// a mutated `down` mapping would follow the file and stop at once, exiting 0
+				const { done } = watch(out, {}, ["watch", LANE], true);
+				const code = await done;
 				expect(code).toBe(1);
 				expect(out.lines).toEqual(["lanes watch: watch-lane: daemon session lookup failed (boom)"]);
 			} finally {
@@ -297,12 +297,7 @@ describe("lanes-watch", () => {
 			utimesSync(file, new Date(2_000_000), new Date(2_000_000));
 			const before = statSync(file);
 			const out = collector();
-			const controller = new AbortController();
-			const done = lanesCommand(["watch", LANE], home.dir, {
-				write: out.write,
-				signal: controller.signal,
-				askDaemon: async () => ({ kind: "none" }),
-			});
+			const { controller, done } = watch(out, { askDaemon: async () => ({ kind: "none" }) });
 			await out.next((line) => line.endsWith("user: 처음"), 2_000);
 			const started = statSync(file);
 			expect([started.mtimeMs, started.size]).toEqual([before.mtimeMs, before.size]);
@@ -329,13 +324,7 @@ describe("lanes-watch", () => {
 			const file = join(laneDir, "s.jsonl");
 			writeFileSync(file, entry("user", [{ type: "text", text: "처음" }]));
 			const out = collector();
-			const controller = new AbortController();
-			const done = lanesCommand(["watch", LANE], home.dir, {
-				write: out.write,
-				error: out.write,
-				signal: controller.signal,
-				askDaemon: async () => ({ kind: "none" }),
-			});
+			const { done } = watch(out, { askDaemon: async () => ({ kind: "none" }) });
 			await out.next((line) => line.endsWith("user: 처음"), 2_000);
 			rmSync(file);
 			await out.next((line) => line === "(session file gone; stopping watch)", 5_000);
@@ -353,13 +342,12 @@ describe("lanes-watch", () => {
 			];
 			writeFileSync(file, `${filler.repeat(200)}${tail.join("")}`);
 			const out = collector();
-			const controller = new AbortController();
-			const done = lanesCommand(["watch", LANE, "--lines", "3"], home.dir, {
-				write: out.write,
-				error: out.write,
-				signal: controller.signal,
-				askDaemon: async () => ({ kind: "none" }),
-			});
+			const { controller, done } = watch(out, { askDaemon: async () => ({ kind: "none" }) }, [
+				"watch",
+				LANE,
+				"--lines",
+				"3",
+			]);
 			await out.next((line) => line.endsWith("assistant: 꼬리 셋"), 2_000);
 			controller.abort();
 			expect(await done).toBe(0);
@@ -381,13 +369,7 @@ describe("lanes-watch", () => {
 			const file = join(laneDir, "s.jsonl");
 			writeFileSync(file, `${entry("user", "첫 글")}${entry("user", "끝 글").trimEnd()}`);
 			const out = collector();
-			const controller = new AbortController();
-			const done = lanesCommand(["watch", LANE], home.dir, {
-				write: out.write,
-				error: out.write,
-				signal: controller.signal,
-				askDaemon: async () => ({ kind: "none" }),
-			});
+			const { controller, done } = watch(out, { askDaemon: async () => ({ kind: "none" }) });
 			await out.next((line) => line.endsWith("user: 첫 글"), 2_000);
 			expect(out.lines.some((line) => line.endsWith("user: 끝 글"))).toBe(false);
 			appendFileSync(file, "\n");
@@ -414,7 +396,6 @@ describe("lanes-watch", () => {
 
 	describe("daemon session_file op", () => {
 		const ORIGIN = `discord/dm/${OWNER_DM}`;
-		let home: TestHome;
 		let daemon: Daemon | undefined;
 
 		beforeEach(() => {
@@ -466,8 +447,7 @@ describe("lanes-watch", () => {
 			expect(await callDaemon(daemon.socketPath, { op: "session_file" })).toMatchObject({ ok: false });
 
 			const out = collector();
-			const controller = new AbortController();
-			const done = lanesCommand(["watch", ORIGIN], home.dir, { write: out.write, signal: controller.signal });
+			const { controller, done } = watch(out, {}, ["watch", ORIGIN]);
 			await out.next((line) => line.endsWith("user: 열린 파일"), 2_000);
 			controller.abort();
 			expect(await done).toBe(0);
@@ -477,7 +457,6 @@ describe("lanes-watch", () => {
 	});
 
 	describe("jabbu-pocket lanes watch <TASK id>", () => {
-		let home: TestHome;
 		let env: Record<string, string>;
 
 		/** A `tasks` row as the dispatcher writes it; `host` null is a local TASK. */
@@ -523,13 +502,7 @@ describe("lanes-watch", () => {
 			writeFileSync(file, entry("user", "워커 시작"));
 
 			const out = collector();
-			const controller = new AbortController();
-			const done = lanesCommand(["watch", "T-20261113-09"], home.dir, {
-				write: out.write,
-				error: out.write,
-				signal: controller.signal,
-				env,
-			});
+			const { controller, done } = watch(out, { env }, ["watch", "T-20261113-09"]);
 			await out.next((line) => line.endsWith("user: 워커 시작"), 2_000);
 			appendFileSync(file, entry("assistant", [{ type: "text", text: "워커가 일하는 중" }]));
 			await out.next((line) => line.endsWith("assistant: 워커가 일하는 중"), 2_000);

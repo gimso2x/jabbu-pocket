@@ -14,7 +14,6 @@ const stops: Array<() => void> = [];
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "jabbu-tasks-ipc-"));
 });
-
 afterEach(() => {
 	for (const stop of stops.splice(0)) stop();
 	rmSync(home, { recursive: true, force: true });
@@ -36,19 +35,9 @@ describe("tasks CLI (qa-i low)", () => {
 	});
 
 	test("a daemon that answers ok:false is reported as refusing, not as unreachable", async () => {
-		const ledger = openTaskLedger(join(home, "jabbu.db"), "Asia/Seoul");
-		const row = ledger.register({
-			title: "t",
-			risk: "L2",
-			originKey: "discord/dm/200000000000000001/t/400000000000000001",
-			threadRef: "200000000000000001:400000000000000001",
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["a"]),
-		});
-		ledger.close();
+		const taskId = seedRow("working");
 		serve(async () => ({ ok: false, error: "task not found" }));
-		const result = await runCliCapture(home, ["tasks", "close", row.taskId, "--as", "cancelled"]);
+		const result = await runCliCapture(home, ["tasks", "close", taskId, "--as", "cancelled"]);
 		expect(result.code).toBe(0);
 		expect(result.stderr).toContain("daemon refused: task not found");
 		expect(result.stderr).not.toContain("not reachable");

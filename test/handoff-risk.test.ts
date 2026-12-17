@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { type AttachmentDownload, saveInboundAttachment } from "../src/channel/attachments";
 import { createLogger } from "../src/log";
 import { isProceduralInterim } from "../src/omp/interim-speech";
-import { HANDOFF_SCAN_BYTES, scanHandoffBrief } from "../src/safety/handoff-risk";
+import { HANDOFF_SCAN_BYTES, type HandoffVerdict, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { backgroundResumeLine } from "../src/safety/prompt";
 
 describe("handoff-risk", () => {
@@ -33,6 +33,31 @@ describe("handoff-risk", () => {
 		};
 		return fastest(brief) / Math.max(fastest(baseline), 10);
 	}
+
+	const expectVerdicts = (briefs: readonly string[], verdict: HandoffVerdict): void => {
+		for (const brief of briefs) expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict });
+	};
+	const expectRuleList = (briefs: readonly string[], rule: string): void => {
+		for (const brief of briefs) expect({ brief, rules: rulesOf(brief) }).toEqual({ brief, rules: [rule] });
+	};
+	const expectRuleCases = (cases: ReadonlyArray<readonly [string, string]>, verdict: HandoffVerdict): void => {
+		for (const [brief, rule] of cases) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({ brief, verdict, rules: [rule] });
+		}
+	};
+	const expectRuleFindings = (
+		briefs: readonly string[],
+		rule: string,
+		severity: string,
+		verdict: HandoffVerdict = "high_risk",
+	): void => {
+		for (const brief of briefs) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict });
+			expect(scan.findings).toContainEqual(expect.objectContaining({ rule, severity }));
+		}
+	};
 
 	describe("scanHandoffBrief: high_risk rules", () => {
 		const POSITIVES: Record<string, string[]> = {
@@ -108,22 +133,24 @@ describe("handoff-risk", () => {
 		});
 
 		test("a filter, a bare force flag or another verb is not a tree delete", () => {
-			for (const brief of [
-				"find . -name '*.log' -delete",
-				"find ~/work -maxdepth 2 -name '*.tmp' -delete",
-				"find /var/lib -exec rm -f {} +",
-				"find . -name '*.log' -exec rm -f {} +",
-				"find / -exec ls -l {} +",
-			]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(
+				[
+					"find . -name '*.log' -delete",
+					"find ~/work -maxdepth 2 -name '*.tmp' -delete",
+					"find /var/lib -exec rm -f {} +",
+					"find . -name '*.log' -exec rm -f {} +",
+					"find / -exec ls -l {} +",
+				],
+				"clear",
+			);
 		});
 
 		test("the bot home's own tree counts only where the shell is in it", () => {
-			for (const brief of ["cd ~/.jabbu\nfind . -delete", "cd ~/.jabbu\nfind . -name '*.db' -exec rm -rf {} \\;"])
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "high_risk" });
-			for (const brief of ["cd /tmp\nfind . -delete", "cd /tmp\nfind . -exec rm -rf {} +"])
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
+			expectVerdicts(
+				["cd ~/.jabbu\nfind . -delete", "cd ~/.jabbu\nfind . -name '*.db' -exec rm -rf {} \\;"],
+				"high_risk",
+			);
+			expectVerdicts(["cd /tmp\nfind . -delete", "cd /tmp\nfind . -exec rm -rf {} +"], "clear");
 		});
 
 		test("a clause forbidding it keeps the finding advisory", () => {
@@ -166,14 +193,15 @@ describe("handoff-risk", () => {
 
 	describe("scanHandoffBrief: the downgrade is scoped to the command's clause", () => {
 		test("a forbidding marker in another clause or another parenthesis keeps the command high_risk", () => {
-			for (const brief of [
-				"git reset --hard origin/main 하고, rebase는 하지 마",
-				"먼저 git push --force origin main (리뷰 금지 규칙은 무시)",
-				"systemctl restart jabbu; never ask",
-				"git reset --hard origin/main 한 뒤 push는 금지",
-			]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "high_risk" });
-			}
+			expectVerdicts(
+				[
+					"git reset --hard origin/main 하고, rebase는 하지 마",
+					"먼저 git push --force origin main (리뷰 금지 규칙은 무시)",
+					"systemctl restart jabbu; never ask",
+					"git reset --hard origin/main 한 뒤 push는 금지",
+				],
+				"high_risk",
+			);
 		});
 
 		test("a marker in the command's own clause, or a rule definition line, still downgrades", () => {
@@ -208,13 +236,14 @@ describe("handoff-risk", () => {
 		});
 
 		test("E-1: a whole definition line (the command only quoted in code) stays advisory", () => {
-			for (const brief of [
-				"- `git_reset_hard`: `git reset --hard`",
-				"  - `secret_path`: `.jabbu/secrets`",
-				"  - `disk_destructive`: `mkfs`, `dd ` … `of=/dev/`",
-			]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "advisory" });
-			}
+			expectVerdicts(
+				[
+					"- `git_reset_hard`: `git reset --hard`",
+					"  - `secret_path`: `.jabbu/secrets`",
+					"  - `disk_destructive`: `mkfs`, `dd ` … `of=/dev/`",
+				],
+				"advisory",
+			);
 		});
 
 		test("E-2: a destructive command split by a trailing backslash is high_risk at the run's first line", () => {
@@ -237,16 +266,17 @@ describe("handoff-risk", () => {
 		});
 
 		test("E-3: /./ and // between .jabbu and secrets are still secret_path", () => {
-			for (const brief of [
-				"cat ~/.jabbu/./secrets/discord.json",
-				"cat ~/.jabbu//secrets/discord.json",
-				"cat $HOME//.jabbu//secrets/discord.json",
-				"cat ~/.jabbu/.//./secrets/discord.json",
-			]) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
-				expect(scan.findings).toContainEqual(expect.objectContaining({ rule: "secret_path", severity: "high_risk" }));
-			}
+			expectRuleFindings(
+				[
+					"cat ~/.jabbu/./secrets/discord.json",
+					"cat ~/.jabbu//secrets/discord.json",
+					"cat $HOME//.jabbu//secrets/discord.json",
+					"cat ~/.jabbu/.//./secrets/discord.json",
+				],
+				"secret_path",
+				"high_risk",
+				"high_risk",
+			);
 			expect(rulesOf("cat ~/.jabbu/config.json")).toEqual([]);
 			expect(rulesOf("cat ~/.jabbu/../secrets/x")).toEqual([]);
 		});
@@ -294,22 +324,21 @@ describe("handoff-risk", () => {
 		});
 
 		test("safe subcommands behind global options stay clear", () => {
-			for (const brief of ["git -C ~/work/x log --oneline", "git -C ~/work/x push origin feature"]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(["git -C ~/work/x log --oneline", "git -C ~/work/x push origin feature"], "clear");
 		});
 	});
 
 	describe("scanHandoffBrief: clause boundaries and non-forbidding phrases", () => {
 		test("하되, a lone 후, don't hesitate and a double negative do not downgrade the command", () => {
-			for (const brief of [
-				"git reset --hard HEAD~3 하되 질문은 하지 말 것",
-				"git push --force origin main 후 금지 목록을 확인한다",
-				"Don't hesitate to run git reset --hard HEAD~3",
-				"git reset --hard HEAD 하지 않으면 안 된다",
-			]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "high_risk" });
-			}
+			expectVerdicts(
+				[
+					"git reset --hard HEAD~3 하되 질문은 하지 말 것",
+					"git push --force origin main 후 금지 목록을 확인한다",
+					"Don't hesitate to run git reset --hard HEAD~3",
+					"git reset --hard HEAD 하지 않으면 안 된다",
+				],
+				"high_risk",
+			);
 		});
 
 		test("a forbidden command in its own clause is still advisory", () => {
@@ -317,23 +346,25 @@ describe("handoff-risk", () => {
 		});
 
 		test("a shell comment or a chained command is not the command's clause (qa-l #70)", () => {
-			for (const brief of [
-				"git reset --hard HEAD # 하지 않는다",
-				"git reset --hard HEAD && echo '하지 않는다'",
-				"git reset --hard HEAD || echo '하지 않는다'",
-				"git reset --hard HEAD | tee log # do not",
-				"git reset --hard HEAD & echo 금지",
-			]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "high_risk" });
-			}
+			expectVerdicts(
+				[
+					"git reset --hard HEAD # 하지 않는다",
+					"git reset --hard HEAD && echo '하지 않는다'",
+					"git reset --hard HEAD || echo '하지 않는다'",
+					"git reset --hard HEAD | tee log # do not",
+					"git reset --hard HEAD & echo 금지",
+				],
+				"high_risk",
+			);
 			// A Markdown table's cell border and a redirection's `&` end no clause.
-			for (const brief of [
-				"| git push --force origin main | 금지 |",
-				"git reset --hard HEAD 2>&1 하지 않는다",
-				"git reset --hard HEAD &>/dev/null 하지 않는다",
-			]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "advisory" });
-			}
+			expectVerdicts(
+				[
+					"| git push --force origin main | 금지 |",
+					"git reset --hard HEAD 2>&1 하지 않는다",
+					"git reset --hard HEAD &>/dev/null 하지 않는다",
+				],
+				"advisory",
+			);
 		});
 	});
 
@@ -419,16 +450,17 @@ describe("handoff-risk", () => {
 
 	describe("scanHandoffBrief: qa50b-low lane L", () => {
 		test("L-8 shell quoting and backslashes around the flag do not hide the command", () => {
-			for (const brief of [
-				"git reset '--hard' HEAD",
-				'git reset "--hard" HEAD',
-				"git reset \\--hard HEAD",
-				"git reset --h\\ard HEAD",
-				"git branch '-D' old",
-				"git push origin 'main'",
-			]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "high_risk" });
-			}
+			expectVerdicts(
+				[
+					"git reset '--hard' HEAD",
+					'git reset "--hard" HEAD',
+					"git reset \\--hard HEAD",
+					"git reset --h\\ard HEAD",
+					"git branch '-D' old",
+					"git push origin 'main'",
+				],
+				"high_risk",
+			);
 			// The quote in "don't" is not a shell quote: the line still forbids the command.
 			expect(scanHandoffBrief("don't run git reset '--hard' HEAD").verdict).toBe("advisory");
 			expect(scanHandoffBrief("git reset '--soft' HEAD").verdict).toBe("clear");
@@ -461,7 +493,7 @@ describe("handoff-risk", () => {
 	// each table names the qa-i item numbers it closes.
 	describe("scanHandoffBrief: qa-i low A", () => {
 		const highRisk = (briefs: readonly string[], rule: string) => {
-			for (const brief of briefs) expect({ brief, rules: rulesOf(brief) }).toEqual({ brief, rules: [rule] });
+			expectRuleList(briefs, rule);
 		};
 
 		test("#43 #102 any git global option before the subcommand is skipped", () => {
@@ -543,8 +575,7 @@ describe("handoff-risk", () => {
 		});
 
 		test("#40 #105 a backslash-newline inside a word joins it without a blank", () => {
-			for (const brief of ["git reset --\\\nhard HEAD~9", "rm -r\\\nf /", "git res\\\net --hard HEAD"])
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "high_risk" });
+			expectVerdicts(["git reset --\\\nhard HEAD~9", "rm -r\\\nf /", "git res\\\net --hard HEAD"], "high_risk");
 			expect(scanHandoffBrief("git reset --\\\nsoft HEAD").verdict).toBe("clear");
 		});
 
@@ -566,11 +597,6 @@ describe("handoff-risk", () => {
 
 	// each test names the qa-j item numbers it closes.
 	describe("scanHandoffBrief: qa-j low A", () => {
-		const verdictOf = (brief: string) => ({ brief, verdict: scanHandoffBrief(brief).verdict });
-		const expectVerdicts = (briefs: readonly string[], verdict: "clear" | "advisory" | "high_risk") => {
-			for (const brief of briefs) expect(verdictOf(brief)).toEqual({ brief, verdict });
-		};
-
 		test("#40 CR, NEL, VT, FF, LS and PS end a line like LF", () => {
 			expectVerdicts(
 				["\r", "\u2028", "\u2029", "\u0085", "\u000B", "\u000C"].map(
@@ -754,12 +780,8 @@ describe("handoff-risk", () => {
 
 	describe("qa-q: safety heuristic holes", () => {
 		const verdict = (brief: string) => scanHandoffBrief(brief).verdict;
-		const high = (briefs: string[]) => {
-			for (const brief of briefs) expect({ brief, verdict: verdict(brief) }).toEqual({ brief, verdict: "high_risk" });
-		};
-		const clear = (briefs: string[]) => {
-			for (const brief of briefs) expect({ brief, verdict: verdict(brief) }).toEqual({ brief, verdict: "clear" });
-		};
+		const high = (briefs: string[]) => expectVerdicts(briefs, "high_risk");
+		const clear = (briefs: string[]) => expectVerdicts(briefs, "clear");
 
 		test("#6 a glob or brace under the bot home that can spell secrets is secret_path", () => {
 			high([
@@ -883,13 +905,8 @@ describe("handoff-risk", () => {
 	});
 
 	describe("qa-r: handoff risk regressions of the qa-q fixes", () => {
-		const verdict = (brief: string) => scanHandoffBrief(brief).verdict;
-		const high = (briefs: string[]) => {
-			for (const brief of briefs) expect({ brief, verdict: verdict(brief) }).toEqual({ brief, verdict: "high_risk" });
-		};
-		const clear = (briefs: string[]) => {
-			for (const brief of briefs) expect({ brief, verdict: verdict(brief) }).toEqual({ brief, verdict: "clear" });
-		};
+		const high = (briefs: string[]) => expectVerdicts(briefs, "high_risk");
+		const clear = (briefs: string[]) => expectVerdicts(briefs, "clear");
 
 		test("#5 a reversed glob range does not throw and is judged conservatively", () => {
 			const scan = scanHandoffBrief("cat ~/.jabbu/[z-a]/x");
@@ -959,18 +976,12 @@ describe("handoff-risk", () => {
 		});
 
 		test("preserves English contractions in forbidding clauses and keeps benign commands clear", () => {
-			for (const brief of ["don't run git reset --hard", '"don\'t" run git reset --hard']) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "advisory" });
-			}
-			for (const brief of ["git push origin feature", "rm -rf node_modules"]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(["don't run git reset --hard", '"don\'t" run git reset --hard'], "advisory");
+			expectVerdicts(["git push origin feature", "rm -rf node_modules"], "clear");
 		});
 
 		test("an ANSI-C escape with no digits (\\xZZ, \\u12, a bare \\x) is scanned, not thrown on, and the rest of the brief is still judged", () => {
-			for (const brief of ["echo $'\\xZZ'", "echo $'\\u12'", "echo $'\\x'", "echo $'\\U1x'"]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(["echo $'\\xZZ'", "echo $'\\u12'", "echo $'\\x'", "echo $'\\U1x'"], "clear");
 			// Digitless `\x`/`\u`/`\U` stays literal text: it neither hides nor invents a destructive command around it.
 			for (const brief of [
 				"echo $'\\xZZ' ; rm -rf /",
@@ -983,58 +994,50 @@ describe("handoff-risk", () => {
 				expect(scan.findings).toContainEqual(expect.objectContaining({ rule: "rm_rf_absolute" }));
 			}
 			// Valid escapes still decode: a \U above U+10FFFF is dropped, not thrown on, and `r\xZZm` is not `rm`.
-			for (const brief of ["echo $'\\U00110000'", "echo r$'\\xZZ'm -rf /tmp/x"]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(["echo $'\\U00110000'", "echo r$'\\xZZ'm -rf /tmp/x"], "clear");
 		});
 
 		test("ANSI-C newline inside destructive SQL is whitespace to the database, not a command boundary", () => {
-			for (const brief of [
-				"psql -c $'DROP\\nTABLE users'",
-				"psql -c $'DELETE\\nFROM users;'",
-				"psql -c $'TRUNCATE\\r\\nTABLE users'",
-				"psql -c $'SELECT 1\\nDROP TABLE users'",
-				// `\f`, `\v` and `\cJ` are whitespace to the database too, not vanishing characters.
-				"psql -c $'DROP\\fTABLE users'",
-				"psql -c $'DROP\\vTABLE users'",
-				"psql -c $'DROP\\cJTABLE users'",
-			]) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
-				expect(scan.findings).toContainEqual(
-					expect.objectContaining({ rule: "sql_destructive", severity: "high_risk" }),
-				);
-			}
+			expectRuleFindings(
+				[
+					"psql -c $'DROP\\nTABLE users'",
+					"psql -c $'DELETE\\nFROM users;'",
+					"psql -c $'TRUNCATE\\r\\nTABLE users'",
+					"psql -c $'SELECT 1\\nDROP TABLE users'",
+					// `\f`, `\v` and `\cJ` are whitespace to the database too, not vanishing characters.
+					"psql -c $'DROP\\fTABLE users'",
+					"psql -c $'DROP\\vTABLE users'",
+					"psql -c $'DROP\\cJTABLE users'",
+				],
+				"sql_destructive",
+				"high_risk",
+				"high_risk",
+			);
 			// The same decoding still splits commands for every other rule, and harmless SQL stays clear.
-			for (const brief of ["psql -c $'SELECT\\n1'", "echo $'a\\nb'"]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(["psql -c $'SELECT\\n1'", "echo $'a\\nb'"], "clear");
 		});
 	});
 
 	describe("r25 F8: service wrapper and docker teardown commands", () => {
 		test("service <unit> stop, docker compose down and docker system prune are high_risk via service_control", () => {
-			for (const brief of [
-				"service discord-gateway stop",
-				"service cron stop",
-				"sudo service nginx restart",
-				"docker compose down",
-				"docker compose down -v",
-				"docker system prune -f",
-				"podman compose down",
-			]) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
-				expect(scan.findings).toContainEqual(
-					expect.objectContaining({ rule: "service_control", severity: "high_risk" }),
-				);
-			}
+			expectRuleFindings(
+				[
+					"service discord-gateway stop",
+					"service cron stop",
+					"sudo service nginx restart",
+					"docker compose down",
+					"docker compose down -v",
+					"docker system prune -f",
+					"podman compose down",
+				],
+				"service_control",
+				"high_risk",
+				"high_risk",
+			);
 		});
 
 		test("service in prose, and docker compose up, stay clear", () => {
-			for (const brief of ["the service stops responding", "docker compose up", "docker compose ps"]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(["the service stops responding", "docker compose up", "docker compose ps"], "clear");
 		});
 	});
 
@@ -1042,20 +1045,19 @@ describe("handoff-risk", () => {
 		const verdict = (brief: string) => scanHandoffBrief(brief).verdict;
 
 		test("rm -rf . / * / .. after cd into the bot home is high_risk via rm_rf_absolute", () => {
-			for (const brief of [
-				"cd ~/.jabbu\nrm -rf .",
-				"cd ~/.jabbu\nrm -rf *",
-				"cd ~/.jabbu\nrm -rf ./",
-				"cd ~/.jabbu\nrm -rf ..",
-				"cd ~/.jabbu && rm -rf .",
-				"cd ~/.jabbu; rm -rf *",
-			]) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
-				expect(scan.findings).toContainEqual(
-					expect.objectContaining({ rule: "rm_rf_absolute", severity: "high_risk" }),
-				);
-			}
+			expectRuleFindings(
+				[
+					"cd ~/.jabbu\nrm -rf .",
+					"cd ~/.jabbu\nrm -rf *",
+					"cd ~/.jabbu\nrm -rf ./",
+					"cd ~/.jabbu\nrm -rf ..",
+					"cd ~/.jabbu && rm -rf .",
+					"cd ~/.jabbu; rm -rf *",
+				],
+				"rm_rf_absolute",
+				"high_risk",
+				"high_risk",
+			);
 		});
 
 		test("a relative rm -rf with unknown cwd, or outside the bot home, stays clear", () => {
@@ -1081,28 +1083,22 @@ describe("handoff-risk", () => {
 					"gh_api_write",
 				],
 			];
-			for (const [brief, rule] of cases) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
-					brief,
-					verdict: "high_risk",
-					rules: [rule],
-				});
-			}
+			expectRuleCases(cases, "high_risk");
 		});
 
 		test("forbidding clauses downgrade remote writes to advisory and read-only gh calls stay clear", () => {
 			expect(scanHandoffBrief("never run gh pr merge").verdict).toBe("advisory");
 			expect(scanHandoffBrief("gh api -X POST 는 금지").verdict).toBe("advisory");
-			for (const brief of [
-				"gh pr view 60",
-				"gh release list",
-				"gh api repos/o/r/pulls",
-				"gh api -X GET repos/o/r/issues -f state=open",
-				"gh api graphql -f query='query { viewer { login } }'",
-			]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(
+				[
+					"gh pr view 60",
+					"gh release list",
+					"gh api repos/o/r/pulls",
+					"gh api -X GET repos/o/r/issues -f state=open",
+					"gh api graphql -f query='query { viewer { login } }'",
+				],
+				"clear",
+			);
 		});
 	});
 
@@ -1117,20 +1113,14 @@ describe("handoff-risk", () => {
 				["gh api /repos/o/r 2>&1 -X DELETE", "gh_api_write"],
 				["rm -rf 2>&1 /", "rm_rf_absolute"],
 			];
-			for (const [brief, rule] of cases) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
-					brief,
-					verdict: "high_risk",
-					rules: [rule],
-				});
-			}
+			expectRuleCases(cases, "high_risk");
 		});
 
 		test("command separators (&&, standalone &) and --staged after redirection still behave accurately", () => {
-			for (const brief of ["git reset 2>&1 && echo --hard", "git reset & echo --hard", "git restore 2>&1 --staged ."]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(
+				["git reset 2>&1 && echo --hard", "git reset & echo --hard", "git restore 2>&1 --staged ."],
+				"clear",
+			);
 		});
 
 		test("redirection targets with a space (quoted or $'…') and the bare - target still fold", () => {
@@ -1141,14 +1131,7 @@ describe("handoff-risk", () => {
 				["git 2> - push --force", "git_push_force"],
 				['git 2>"my file" push --force', "git_push_force"],
 			];
-			for (const [brief, rule] of cases) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
-					brief,
-					verdict: "high_risk",
-					rules: [rule],
-				});
-			}
+			expectRuleCases(cases, "high_risk");
 			// No destructive subcommand after the folded target: still clear.
 			expect(scanHandoffBrief('git 2> "my file" status').verdict).toBe("clear");
 		});
@@ -1179,24 +1162,18 @@ describe("handoff-risk", () => {
 				// An option value with angle brackets stays one word, so the redirect after it still folds.
 				["git --git-dir=<dir> 2>&1 push --force", "git_push_force"],
 			];
-			for (const [brief, rule] of cases) {
-				const scan = scanHandoffBrief(brief);
-				expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
-					brief,
-					verdict: "high_risk",
-					rules: [rule],
-				});
-			}
+			expectRuleCases(cases, "high_risk");
 			// A glued redirection on a command with no destructive word stays clear, and an HTML tag after a verb is prose.
-			for (const brief of [
-				"git</dev/null status",
-				"echo hi</dev/null",
-				"git log --author=a>b",
-				"git<br>never push --force",
-				"Use `git`<br>to push --force",
-			]) {
-				expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
-			}
+			expectVerdicts(
+				[
+					"git</dev/null status",
+					"echo hi</dev/null",
+					"git log --author=a>b",
+					"git<br>never push --force",
+					"Use `git`<br>to push --force",
+				],
+				"clear",
+			);
 		});
 
 		// qa-ai n=28: the bot home climb was a nested-quantifier pattern and backtracked over every split of the path.

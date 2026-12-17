@@ -536,7 +536,11 @@ describe("DaemonOrphanSweep", () => {
 	}
 
 	/** The line one reap logs, as the recorder notes it. */
-	const reapedLine = (fields: LogFields): LogLine => ["info", "orphan_reaped", fields];
+	const reapedLine = (fields: Partial<LogFields>): LogLine => [
+		"info",
+		"orphan_reaped",
+		{ roots: 0, members: 0, termed: 0, killed: 0, skipped: 0, unowned: 0, live_owned: 0, signalled: [], ...fields },
+	];
 
 	/** What `signalled` holds for `pids`, each on the start time it has in the tables (`s<pid>`). */
 	const signalled = (signal: NodeJS.Signals, ...pids: number[]) =>
@@ -550,19 +554,7 @@ describe("DaemonOrphanSweep", () => {
 			[21, "SIGTERM"],
 		]);
 		expect(run.log.calls).toEqual([
-			reapedLine({
-				roots: 1,
-				members: 1,
-				termed: 2,
-				killed: 0,
-				skipped: 0,
-				unowned: 0,
-				live_owned: 0,
-				signalled: [
-					{ pid: 20, starttime: "s20", signal: "SIGTERM" },
-					{ pid: 21, starttime: "s21", signal: "SIGTERM" },
-				],
-			}),
+			reapedLine({ roots: 1, members: 1, termed: 2, signalled: signalled("SIGTERM", 20, 21) }),
 		]);
 	});
 
@@ -584,26 +576,8 @@ describe("DaemonOrphanSweep", () => {
 			[21, "SIGKILL"],
 		]);
 		expect(run.log.calls).toEqual([
-			reapedLine({
-				roots: 1,
-				members: 1,
-				termed: 2,
-				killed: 0,
-				skipped: 0,
-				unowned: 0,
-				live_owned: 0,
-				signalled: signalled("SIGTERM", 20, 21),
-			}),
-			reapedLine({
-				roots: 1,
-				members: 1,
-				termed: 0,
-				killed: 2,
-				skipped: 0,
-				unowned: 0,
-				live_owned: 0,
-				signalled: signalled("SIGKILL", 20, 21),
-			}),
+			reapedLine({ roots: 1, members: 1, termed: 2, signalled: signalled("SIGTERM", 20, 21) }),
+			reapedLine({ roots: 1, members: 1, killed: 2, signalled: signalled("SIGKILL", 20, 21) }),
 		]);
 
 		// The minute starts again at that check: the call right after it is too early.
@@ -656,18 +630,7 @@ describe("DaemonOrphanSweep", () => {
 		run.clock.advance(1);
 		run.sweep.maybeSweep();
 		expect(run.sent.calls).toEqual([[20, "SIGTERM"]]);
-		expect(run.log.calls).toEqual([
-			reapedLine({
-				roots: 1,
-				members: 0,
-				termed: 1,
-				killed: 0,
-				skipped: 0,
-				unowned: 0,
-				live_owned: 0,
-				signalled: signalled("SIGTERM", 20),
-			}),
-		]);
+		expect(run.log.calls).toEqual([reapedLine({ roots: 1, termed: 1, signalled: signalled("SIGTERM", 20) })]);
 
 		// Right after: too early for another check.
 		run.sweep.maybeSweep();
@@ -681,18 +644,7 @@ describe("DaemonOrphanSweep", () => {
 		run.clock.advance(ORPHAN_SWEEP_INTERVAL_MS - ORPHAN_KILL_AFTER_MS);
 		run.sweep.maybeSweep();
 		expect(run.sent.calls.slice(1)).toEqual([[20, "SIGKILL"]]);
-		expect(run.log.calls.slice(1)).toEqual([
-			reapedLine({
-				roots: 1,
-				members: 0,
-				termed: 0,
-				killed: 1,
-				skipped: 0,
-				unowned: 0,
-				live_owned: 0,
-				signalled: signalled("SIGKILL", 20),
-			}),
-		]);
+		expect(run.log.calls.slice(1)).toEqual([reapedLine({ roots: 1, killed: 1, signalled: signalled("SIGKILL", 20) })]);
 	});
 
 	test("a waiting pid that is another process by the next check gets no SIGKILL: its wait is dropped and it is left alone", () => {
@@ -713,26 +665,8 @@ describe("DaemonOrphanSweep", () => {
 		expect(run.sent.calls.slice(3)).toEqual([]);
 		// The boot line, then the one for 21's SIGKILL; the check after that has nothing to say.
 		expect(run.log.calls).toEqual([
-			reapedLine({
-				roots: 1,
-				members: 1,
-				termed: 2,
-				killed: 0,
-				skipped: 0,
-				unowned: 0,
-				live_owned: 0,
-				signalled: signalled("SIGTERM", 20, 21),
-			}),
-			reapedLine({
-				roots: 0,
-				members: 0,
-				termed: 0,
-				killed: 1,
-				skipped: 0,
-				unowned: 0,
-				live_owned: 0,
-				signalled: signalled("SIGKILL", 21),
-			}),
+			reapedLine({ roots: 1, members: 1, termed: 2, signalled: signalled("SIGTERM", 20, 21) }),
+			reapedLine({ killed: 1, signalled: signalled("SIGKILL", 21) }),
 		]);
 	});
 
@@ -753,16 +687,7 @@ describe("DaemonOrphanSweep", () => {
 		// What sits on pid 20 now is judged by its mark, as at any check: an orphan, so it gets a SIGTERM of its own.
 		expect(run.sent.calls.slice(3)).toEqual([[20, "SIGTERM"]]);
 		expect(run.log.calls.slice(2)).toEqual([
-			reapedLine({
-				roots: 1,
-				members: 0,
-				termed: 1,
-				killed: 0,
-				skipped: 0,
-				unowned: 0,
-				live_owned: 0,
-				signalled: [{ pid: 20, starttime: "s20-new", signal: "SIGTERM" }],
-			}),
+			reapedLine({ roots: 1, termed: 1, signalled: [{ pid: 20, starttime: "s20-new", signal: "SIGTERM" }] }),
 		]);
 	});
 
@@ -785,18 +710,7 @@ describe("DaemonOrphanSweep", () => {
 		run.clock.advance(ORPHAN_SWEEP_INTERVAL_MS);
 		expect(() => run.sweep.maybeSweep()).not.toThrow();
 		expect(run.sent.calls).toEqual([[20, "SIGTERM"]]);
-		expect(run.log.calls.slice(1)).toEqual([
-			reapedLine({
-				roots: 1,
-				members: 0,
-				termed: 1,
-				killed: 0,
-				skipped: 0,
-				unowned: 0,
-				live_owned: 0,
-				signalled: signalled("SIGTERM", 20),
-			}),
-		]);
+		expect(run.log.calls.slice(1)).toEqual([reapedLine({ roots: 1, termed: 1, signalled: signalled("SIGTERM", 20) })]);
 	});
 
 	test("a SIGTERM that cannot be sent costs its target a skip: no throw, no warning", () => {
@@ -808,16 +722,7 @@ describe("DaemonOrphanSweep", () => {
 			[21, "SIGTERM"],
 		]);
 		expect(run.log.calls).toEqual([
-			reapedLine({
-				roots: 1,
-				members: 1,
-				termed: 1,
-				killed: 0,
-				skipped: 1,
-				unowned: 0,
-				live_owned: 0,
-				signalled: signalled("SIGTERM", 20),
-			}),
+			reapedLine({ roots: 1, members: 1, termed: 1, skipped: 1, signalled: signalled("SIGTERM", 20) }),
 		]);
 	});
 
@@ -854,16 +759,7 @@ describe("DaemonOrphanSweep", () => {
 		run.sweep.reapAtBoot();
 		expect(run.sent.calls).toEqual([[20, "SIGTERM"]]);
 		expect(run.log.calls).toEqual([
-			reapedLine({
-				roots: 1,
-				members: 0,
-				termed: 1,
-				killed: 0,
-				skipped: 0,
-				unowned: 1,
-				live_owned: 0,
-				signalled: signalled("SIGTERM", 20),
-			}),
+			reapedLine({ roots: 1, termed: 1, unowned: 1, signalled: signalled("SIGTERM", 20) }),
 		]);
 	});
 

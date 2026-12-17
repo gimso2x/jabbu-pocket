@@ -24,7 +24,7 @@ import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { renderStatusText } from "../src/daemon/status-render";
 import { collectAgyAccounts, resetAgyUsageCache } from "../src/dashboard/usage-limits-agy";
 import { createLogger } from "../src/log";
-import { AgyAccountPool, tokenExpiryMs } from "../src/omp/agy-account-pool";
+import { AgyAccountPool, type AgyAccountPoolOptions, tokenExpiryMs } from "../src/omp/agy-account-pool";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
 import {
 	DEFAULT_QUOTA_BLOCK_MS,
@@ -172,6 +172,12 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 		});
 		return { accDir, geminiDir };
 	}
+	const poolFor = (
+		root: string,
+		accDir: string,
+		geminiDir: string,
+		over: Partial<Pick<AgyAccountPoolOptions, "config" | "now" | "log">> = {},
+	) => new AgyAccountPool({ config: () => ({ dir: accDir }), statePath: join(root, "state.json"), geminiDir, ...over });
 
 	test("AgyAccountPool: primary rotation, fallback demotion, primary promotion, and all-exhausted", () => {
 		const root = tempDir("jabbu-pool-");
@@ -281,11 +287,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 	test("AgyAccountPool.prepareAccountDir bootstraps token and settings once without overwriting refreshed token", () => {
 		const root = tempDir("jabbu-pool-dir-");
 		const { accDir, geminiDir } = writeAccountsFixture(root, "acct1 agy/gemini-pro-orchestrator-neon\n", ["acct1"]);
-		const pool = new AgyAccountPool({
-			config: () => ({ dir: accDir, appDataPrefix: "custom-" }),
-			statePath: join(root, "state.json"),
-			geminiDir,
-		});
+		const pool = poolFor(root, accDir, geminiDir, { config: () => ({ dir: accDir, appDataPrefix: "custom-" }) });
 		const entry = pool.selectAvailable();
 		expect(entry?.appDataDir).toBe("custom-acct1");
 		if (!entry) throw new Error("expected entry");
@@ -347,11 +349,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 	test("AgyAccountPool.prepareAccountDir keeps a same-email dst token whose expiry is equal or newer", () => {
 		const root = tempDir("jabbu-pool-expiry-");
 		const { accDir, geminiDir } = writeAccountsFixture(root, "acct1 agy/gemini-pro-orchestrator-neon\n", ["acct1"]);
-		const pool = new AgyAccountPool({
-			config: () => ({ dir: accDir }),
-			statePath: join(root, "state.json"),
-			geminiDir,
-		});
+		const pool = poolFor(root, accDir, geminiDir);
 		const entry = pool.selectAvailable();
 		if (!entry) throw new Error("expected entry");
 		const dstToken = join(geminiDir, pool.prepareAccountDir(entry), "antigravity-oauth-token");
@@ -455,11 +453,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 	test("AgyAccountPool.prepareAccountDir replaces a symlinked token instead of writing through it (r45 F4)", () => {
 		const root = tempDir("jabbu-pool-symlink-");
 		const { accDir, geminiDir } = writeAccountsFixture(root, "acct1 agy/gemini-pro-orchestrator-neon\n", ["acct1"]);
-		const pool = new AgyAccountPool({
-			config: () => ({ dir: accDir }),
-			statePath: join(root, "state.json"),
-			geminiDir,
-		});
+		const pool = poolFor(root, accDir, geminiDir);
 		const entry = pool.selectAvailable();
 		if (!entry) throw new Error("expected entry");
 		const targetDir = join(geminiDir, pool.prepareAccountDir(entry));
@@ -483,11 +477,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 	test("AgyAccountPool.prepareAccountDir replaces a symlinked settings.json instead of writing through it (r47 D-F4)", () => {
 		const root = tempDir("jabbu-pool-symlink-settings-");
 		const { accDir, geminiDir } = writeAccountsFixture(root, "acct1 agy/gemini-pro-orchestrator-neon\n", ["acct1"]);
-		const pool = new AgyAccountPool({
-			config: () => ({ dir: accDir }),
-			statePath: join(root, "state.json"),
-			geminiDir,
-		});
+		const pool = poolFor(root, accDir, geminiDir);
 		const entry = pool.selectAvailable();
 		if (!entry) throw new Error("expected entry");
 		const targetDir = join(geminiDir, pool.prepareAccountDir(entry));
@@ -510,13 +500,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 		const lines: string[] = [];
 		const clock = { now: () => 1_000_000 };
 		const log = createLogger({ sink: (line) => lines.push(line), clock, redact });
-		const pool = new AgyAccountPool({
-			config: () => ({ dir: accDir }),
-			statePath: join(root, "state.json"),
-			geminiDir,
-			now: () => clock.now(),
-			log,
-		});
+		const pool = poolFor(root, accDir, geminiDir, { now: () => clock.now(), log });
 		pool.markExhausted("acct1", 1_060_000, "xoxb-TEST-secret");
 		expect(lines.join("\n")).toContain("event=agy.account.exhausted");
 		expect(lines.join("\n")).toContain("account=acct1");
@@ -632,11 +616,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 		writeFileSync(stateA, JSON.stringify({ current: "acct2", blocked: { acct1: now + 120_000, acct3: now + 90_000 } }));
 		pool.markExhausted("acct2", now + 30_000);
 		const merged = JSON.parse(readFileSync(stateA, "utf8")) as { blocked: Record<string, number> };
-		expect(merged.blocked).toEqual({
-			acct1: now + 120_000,
-			acct2: now + 30_000,
-			acct3: now + 90_000,
-		});
+		expect(merged.blocked).toEqual({ acct1: now + 120_000, acct2: now + 30_000, acct3: now + 90_000 });
 
 		// Reloading config to statePath B switches active state tracking cleanly.
 		writeFileSync(stateB, JSON.stringify({ current: "acct1", blocked: { acct2: now + 40_000 } }));
@@ -666,10 +646,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 		expect(counted).toContain("장부 대기/진행/확정/모호/만료: 1/2/3/4/5");
 		expect(counted).not.toContain("장부 p/i/c/a/e:");
 
-		const clean = renderStatusText({
-			...baseReport,
-			agyAccounts: { current: "acct1", total: 2, blocked: [] },
-		});
+		const clean = renderStatusText({ ...baseReport, agyAccounts: { current: "acct1", total: 2, blocked: [] } });
 		expect(clean).toContain("agy 계정: acct1 (총 2개 · 막힘 없음)");
 
 		const errored = renderStatusText({
@@ -680,9 +657,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 	});
 
 	test("renderStatusText shows the daemon version when the report carries it, nothing when it does not (r36 F5)", () => {
-		const baseReport: StatusReport = emptyStatus({
-			ompVersion: "19.1.1",
-		});
+		const baseReport: StatusReport = emptyStatus({ ompVersion: "19.1.1" });
 		expect(renderStatusText({ ...baseReport, version: "0.2.0" })).toContain("데몬 버전 0.2.0");
 		expect(renderStatusText(baseReport)).not.toContain("데몬 버전");
 	});
@@ -696,13 +671,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 		const lines: string[] = [];
 		const clock = { now: () => 1_000_000 };
 		const log = createLogger({ sink: (line) => lines.push(line), clock, redact });
-		const pool = new AgyAccountPool({
-			config: () => ({ dir: accDir }),
-			statePath: join(root, "state.json"),
-			geminiDir,
-			now: () => clock.now(),
-			log,
-		});
+		const pool = poolFor(root, accDir, geminiDir, { now: () => clock.now(), log });
 
 		expect(pool.selectAvailable()).toBeUndefined();
 		expect(pool.selectAvailable()).toBeUndefined();
@@ -973,12 +942,7 @@ describe("agy-usage-db", () => {
 					thoughtTokens: 260,
 				},
 			});
-			expect(readAgyFallbackUsage(dbPath, 1)).toEqual({
-				input: 2600,
-				output: 520,
-				cacheRead: 5200,
-				cacheWrite: 5,
-			});
+			expect(readAgyFallbackUsage(dbPath, 1)).toEqual({ input: 2600, output: 520, cacheRead: 5200, cacheWrite: 5 });
 			expect(readAgyFallbackUsage(dbPath, 269)).toBeUndefined();
 
 			const unreadable = join(dbDir, "unreadable.db");

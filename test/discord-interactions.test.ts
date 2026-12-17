@@ -1250,10 +1250,7 @@ describe("discord-slash", () => {
 			token: `token-${seq}`,
 			channel_id: options.channel ?? CH,
 			...(guildId === undefined ? { user } : { guild_id: guildId, member: { user } }),
-			data: {
-				name,
-				...(options.arg === undefined ? {} : { options: [{ name: "arg", value: options.arg }] }),
-			},
+			data: { name, ...(options.arg === undefined ? {} : { options: [{ name: "arg", value: options.arg }] }) },
 		};
 	}
 

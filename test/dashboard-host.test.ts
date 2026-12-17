@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
@@ -19,7 +18,7 @@ import {
 	parseMeminfo,
 	readHostMetrics,
 } from "../src/dashboard/host-metrics";
-import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
+import { renderDashboardPage } from "../src/dashboard/html";
 import { contextBar, renderLimitsPop } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { fmtContextRatio, renderActiveCards, renderQuotaGrid, renderQuotaSysCard } from "../src/dashboard/p0-renderers";
@@ -42,7 +41,6 @@ import {
 } from "../src/dashboard/snapshot";
 import { snapshotReader } from "../src/dashboard/snapshot-assembly";
 import { homeChangeStamp } from "../src/dashboard/snapshot-cache";
-import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { UsageLimitsInfo, UsageRow, UsageSource } from "../src/dashboard/usage-limits";
 import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/dashboard/usage-limits-agy";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
@@ -51,11 +49,13 @@ import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
 import type { StatusReport } from "../src/ops/status";
 import { openStore } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";
+import { clientRender, liveSnapshot, runningDaemon, threadMaker } from "./helpers/dashboard-fixtures";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { emptyStatus } from "./helpers/status-report";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
+const makeTempDir = useTempDirs();
 
 describe("dashboard-p0-upgrade", () => {
 	const NOW = Date.parse("2026-11-27T14:00:00+09:00");
@@ -65,7 +65,7 @@ describe("dashboard-p0-upgrade", () => {
 	const ORIGINAL_HOME = process.env.HOME;
 	let tempDir: string;
 	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "jabbu-p0-"));
+		tempDir = makeTempDir("jabbu-p0-");
 		clearHostMetricsCache();
 		clearContextLoad();
 	});
@@ -73,65 +73,34 @@ describe("dashboard-p0-upgrade", () => {
 		// Tests that point HOME at tempDir rely on this restore.
 		if (ORIGINAL_HOME === undefined) delete process.env.HOME;
 		else process.env.HOME = ORIGINAL_HOME;
-		rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot => ({
-		generatedAt: "2026-11-27T14:00:00+09:00",
-		timezone: "Asia/Seoul",
-		daemon: {
-			ok: true,
-			running: true,
-			ompVersion: "omp/19.2.1",
-			origins: 4,
-			busy: 1,
-			ledger: { pending: 0, inflight: 0, confirmed: 10, ambiguous: 0, expired: 0 },
-			inbound: { pending: 0, dispatched: 1, answered: 10, failed_notified: 0, discarded: 0, uncertain: 0 },
-			monitors: { count: 1, next: null },
-			openGates: [],
-			hostSessions: { count: 7, ceiling: 8 },
-		},
-		turns: { ok: true, items: [], threads: [] },
-		tasks: { ok: true, items: [] },
-		lanes: { ok: true, items: [] },
-		approvals: {
-			ok: true,
-			stats: { days: 7, approved: 0, denied: 0, expired: 0, replied: 0, medianAnswerMs: null },
-			recent: [],
-			items: [],
-		},
-		monitors: { ok: true, items: [] },
-		alerts: { ok: true, items: [] },
-		gates: { ok: true, items: [{ name: "daemon", state: "closed", detail: "ok" }] },
-		backup: { ok: true, local: { at: "2026-11-27T13:30:00+09:00", ageMs: 1_800_000 }, offsite: null },
-		jobs: { ok: true, items: [] },
-		...extra,
-	});
+	const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot =>
+		liveSnapshot(
+			"2026-11-27T14:00:00+09:00",
+			"2026-11-27T13:30:00+09:00",
+			runningDaemon({
+				ompVersion: "omp/19.2.1",
+				origins: 4,
+				busy: 1,
+				ledger: { pending: 0, inflight: 0, confirmed: 10, ambiguous: 0, expired: 0 },
+				inbound: { pending: 0, dispatched: 1, answered: 10, failed_notified: 0, discarded: 0, uncertain: 0 },
+				monitors: { count: 1, next: null },
+				hostSessions: { count: 7, ceiling: 8 },
+			}),
+			extra,
+		);
 
-	const mkThread = (over: Partial<ThreadInfo> = {}): ThreadInfo => ({
-		originKey: "discord/ch/300000000000000001/t/1",
-		threadRef: "300000000000000001:1",
-		kind: "message",
+	const mkThread = threadMaker({
 		title: "활성 작업 스레드",
-		column: "working",
+		turnCount: 2,
+		updatedAt: "2026-11-27T13:59:00+09:00",
 		latest: {
-			inboundId: 1,
-			state: "dispatched",
 			createdAt: "2026-11-27T13:50:00+09:00",
 			preview: "진행 중",
 			ageMs: 600_000,
 			silentMs: 10_000,
-			stalled: false,
-			waitReason: null,
 		},
-		turnCount: 2,
-		openCount: 1,
-		runCount: 1,
-		pendingCount: 0,
-		stalledCount: 0,
-		updatedAt: "2026-11-27T13:59:00+09:00",
-		recent: [],
-		...over,
 	});
 
 	/** The local host's metrics, shared by the hostMetrics section and the local pool node's `hm`. */
@@ -161,13 +130,6 @@ describe("dashboard-p0-upgrade", () => {
 	});
 
 	const render = (snap: DashboardSnapshot, view = "inbox"): string => renderDashboardMain(snap, NOW, { view });
-
-	/** The page's inline SCRIPT evaluated as the browser runs it: its renderDashboardMain must match the server's. */
-	const clientRender = (): typeof renderDashboardMain =>
-		new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-			{ getElementById: () => ({}) },
-			() => 0,
-		) as typeof renderDashboardMain;
 
 	const initStore = (path: string): void =>
 		openStore({ timezone: "Asia/Seoul", path, clock: { now: () => NOW }, redact: (text) => text }).close();
@@ -221,14 +183,7 @@ describe("dashboard-p0-upgrade", () => {
 			const br = parseBrowserPs(psOut);
 			expect(br.total).toBe(5);
 			expect(br.chrome + br.headless + br.playwright + br.agentBrowser).toBe(br.total);
-			expect(br).toEqual({
-				total: 5,
-				rssMb: 832,
-				chrome: 1,
-				headless: 2,
-				playwright: 1,
-				agentBrowser: 1,
-			});
+			expect(br).toEqual({ total: 5, rssMb: 832, chrome: 1, headless: 2, playwright: 1, agentBrowser: 1 });
 		});
 
 		test("parseBrowserPs ignores non-browser commands mentioning browser keywords", () => {
@@ -241,14 +196,7 @@ describe("dashboard-p0-upgrade", () => {
 				"204800 chrome          /opt/chrome --type=gpu-process",
 			].join("\n");
 			const br = parseBrowserPs(psOut);
-			expect(br).toEqual({
-				total: 2,
-				rssMb: 300,
-				chrome: 1,
-				headless: 0,
-				playwright: 1,
-				agentBrowser: 0,
-			});
+			expect(br).toEqual({ total: 2, rssMb: 300, chrome: 1, headless: 0, playwright: 1, agentBrowser: 0 });
 		});
 
 		test("readHostMetrics caches for TTL, falls back on ps failure, and skips ps on win32", async () => {
@@ -340,10 +288,7 @@ describe("dashboard-p0-upgrade", () => {
 			mkdirSync(join(tempDir, "secrets"), { recursive: true });
 			writeFileSync(
 				stateFile,
-				JSON.stringify({
-					current: "ssukcode",
-					blocked: { sgkim: NOW + 2 * HOUR, camelwise: NOW - 1000 },
-				}),
+				JSON.stringify({ current: "ssukcode", blocked: { sgkim: NOW + 2 * HOUR, camelwise: NOW - 1000 } }),
 			);
 			writeFileSync(secretFile, JSON.stringify({ current: "secret-acct", blocked: { evil: NOW + HOUR } }));
 
@@ -352,10 +297,7 @@ describe("dashboard-p0-upgrade", () => {
 				[peerWith("peer-secret", secretFile), peerWith("peer-ok", stateFile)],
 				NOW,
 			);
-			expect(overlay).toEqual({
-				current: "ssukcode",
-				blocked: { sgkim: NOW + 2 * HOUR },
-			});
+			expect(overlay).toEqual({ current: "ssukcode", blocked: { sgkim: NOW + 2 * HOUR } });
 
 			// Reject symlinks, protected dirs (~/.ssh), and prototype-key entries like toString/constructor.
 			const symlinkTarget = join(tempDir, "symlink-target.json");
@@ -1096,7 +1038,29 @@ describe("dashboard-p0-upgrade", () => {
 	});
 
 	describe("live rail multi-host equal cards", () => {
-		const localNode: PoolNodeInfo = {
+		/** The pool node of a reachable host: its metrics fields are the host's `hm` ones. */
+		const nodeOf = (
+			hm: HostMetricsInfo,
+			rest: Omit<
+				PoolNodeInfo,
+				"cpus" | "load1" | "load5" | "load15" | "cpuPct" | "swapTotalMb" | "swapUsedMb" | "memUsedPct"
+			>,
+		): PoolNodeInfo => ({
+			cpus: hm.cpuCores,
+			load1: hm.load1,
+			load5: hm.load5,
+			load15: hm.load15,
+			cpuPct: hm.cpuPct,
+			swapTotalMb: hm.swapTotalMb,
+			swapUsedMb: hm.swapUsedMb,
+			pressure: hm.pressure,
+			browsers: hm.browsers,
+			memUsedPct: hm.memUsedPct,
+			hm,
+			...rest,
+		});
+
+		const localNode = nodeOf(LOCAL_HM, {
 			host: "local",
 			label: "oci",
 			runtime: "local",
@@ -1107,43 +1071,12 @@ describe("dashboard-p0-upgrade", () => {
 			maxWorkers: 8,
 			freeMemGiB: 14,
 			totalMemGiB: 24,
-			memUsedPct: 42,
 			freeDiskGiB: 55,
-			load15: 1.2,
-			cpus: 4,
-			load1: 2.1,
-			load5: 1.5,
-			cpuPct: 53,
-			swapTotalMb: 8192,
-			swapUsedMb: 2048,
-			pressure: "normal",
-			browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
-			hm: LOCAL_HM,
 			ompSessions: 3,
-		};
+		});
 
-		const remoteNode: PoolNodeInfo = {
-			host: "node2",
-			runtime: "ssh-omp",
-			reachable: true,
-			enabled: true,
-			weight: 10,
-			activeWorkers: 1,
-			maxWorkers: 3,
-			freeMemGiB: 5.2,
-			totalMemGiB: 16,
-			memUsedPct: 67,
-			freeDiskGiB: 40,
-			load15: 0.4,
-			cpus: 8,
-			load1: 1.6,
-			load5: 0.9,
-			cpuPct: 20,
-			swapTotalMb: 2048,
-			swapUsedMb: 512,
-			pressure: "some",
-			browsers: { total: 3, rssMb: 512, chrome: 1, headless: 2, playwright: 0, agentBrowser: 0 },
-			hm: {
+		const remoteNode = nodeOf(
+			{
 				cpuCores: 8,
 				load1: 1.6,
 				load5: 0.9,
@@ -1158,8 +1091,20 @@ describe("dashboard-p0-upgrade", () => {
 				pressure: "some",
 				browsers: { total: 3, rssMb: 512, chrome: 1, headless: 2, playwright: 0, agentBrowser: 0 },
 			},
-			ompSessions: 1,
-		};
+			{
+				host: "node2",
+				runtime: "ssh-omp",
+				reachable: true,
+				enabled: true,
+				weight: 10,
+				activeWorkers: 1,
+				maxWorkers: 3,
+				freeMemGiB: 5.2,
+				totalMemGiB: 16,
+				freeDiskGiB: 40,
+				ompSessions: 1,
+			},
+		);
 
 		const offlineNode: PoolNodeInfo = {
 			host: "node3",
@@ -1232,8 +1177,6 @@ describe("dashboard-p0-upgrade", () => {
 // T-20261113-23: the system view's "호스트 점검" card from config
 // `dashboard.opsStatus` and the module-level 60-second cache of the command.
 describe("dashboard-host-checks", () => {
-	const tempDir = useTempDirs();
-
 	/** 2026-11-13 17:00 KST. */
 	const NOW = Date.parse("2026-11-13T08:00:00Z");
 	const COMMAND = ["ops-status", "--json"];
@@ -1243,7 +1186,7 @@ describe("dashboard-host-checks", () => {
 
 	let home: string;
 	beforeEach(() => {
-		home = tempDir("jabbu-hostchecks-");
+		home = makeTempDir("jabbu-hostchecks-");
 		// The snapshot's 알림·턴·TASK sections read the home database: since qa-z #23 an unreadable section is a briefing
 		// line of its own, so these tests get a fresh empty store instead of asserting around "읽지 못함" noise.
 		openBotStore(join(home, "jabbu.db"), { now: () => NOW }, "Asia/Seoul").close();
@@ -1337,12 +1280,7 @@ describe("dashboard-host-checks", () => {
 	});
 
 	function deps(overrides: Partial<SnapshotDeps> = {}): SnapshotDeps {
-		return stubSnapshotDeps({
-			homeDir: home,
-			now: () => NOW,
-			run: fakeRun(json(threeHosts())).run,
-			...overrides,
-		});
+		return stubSnapshotDeps({ homeDir: home, now: () => NOW, run: fakeRun(json(threeHosts())).run, ...overrides });
 	}
 
 	const system = (snapshot: DashboardSnapshot): string => renderDashboardMain(snapshot, NOW, { view: "system" });
@@ -1409,12 +1347,7 @@ describe("dashboard-host-checks", () => {
 
 		test("the page script draws the same card (helpers shipped)", async () => {
 			const snapshot = await buildSnapshot(deps({ config: withOps() }));
-			const script = SCRIPT;
-			const client = new Function("document", "setInterval", `${script}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
-			expect(hostsCard(client(snapshot, NOW, { view: "system" }))).toBe(hostsCard(system(snapshot)));
+			expect(hostsCard(clientRender()(snapshot, NOW, { view: "system" }))).toBe(hostsCard(system(snapshot)));
 		});
 	});
 
@@ -1550,11 +1483,7 @@ describe("dashboard-host-checks", () => {
 
 		test("two snapshotReader instances run the command once", async () => {
 			const fake = fakeRun(json(threeHosts()));
-			const config = {
-				...withOps(),
-				ompExecutable: "/bin/true",
-				timezone: "Asia/Seoul",
-			} as unknown as JabbuConfig;
+			const config = { ...withOps(), ompExecutable: "/bin/true", timezone: "Asia/Seoul" } as unknown as JabbuConfig;
 			const options = {
 				homeDir: home,
 				config,

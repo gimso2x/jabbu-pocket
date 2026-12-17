@@ -26,6 +26,7 @@ import { renderTaskWork, withoutTaskThreads } from "../src/dashboard/task-work-c
 import type { LaneInfo } from "../src/dashboard/work-types";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
+import { shipped, taskMaker, threadMaker } from "./helpers/dashboard-fixtures";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -34,19 +35,15 @@ afterEach(closeReadDbs);
 
 describe("dashboard-openboard", () => {
 	/** A TASK with every field the OpenBoard views read; `over` replaces what a case is about. */
-	const task = (over: Partial<TaskInfo> & Pick<TaskInfo, "taskId">): TaskInfo => ({
-		title: "작업",
-		risk: "L1",
-		status: "working",
-		host: "local",
-		agent: "claude",
-		branch: `task/${over.taskId}`,
-		open: true,
-		updatedAt: "2026-12-11T08:11:58+09:00",
-		acTotal: 0,
-		runtime: "headless",
-		...over,
-	});
+	const task = (over: Partial<TaskInfo> & Pick<TaskInfo, "taskId">): TaskInfo =>
+		taskMaker({
+			title: "작업",
+			risk: "L1",
+			agent: "claude",
+			updatedAt: "2026-12-11T08:11:58+09:00",
+			acTotal: 0,
+			runtime: "headless",
+		})(over.taskId, over);
 
 	/** A lane with the fields the rail, the kanban and the history read. */
 	const lane = (over: Partial<LaneInfo> & Pick<LaneInfo, "name">): LaneInfo => ({
@@ -349,11 +346,10 @@ describe("dashboard-openboard", () => {
 				body: { classList: { toggle: () => {} } },
 				querySelectorAll: () => [],
 			};
-			const factory = new Function("document", "setInterval", `${SCRIPT}\nreturn { openboardClient };`);
-			const shipped = factory(fakeDoc, () => 0) as {
+			const client = shipped<{
 				openboardClient: (ctx: Record<string, unknown>) => Record<string, unknown>;
-			};
-			const instance = shipped.openboardClient({
+			}>("openboardClient", fakeDoc);
+			const instance = client.openboardClient({
 				ui: {},
 				target: () => null,
 				go: () => {},
@@ -365,16 +361,11 @@ describe("dashboard-openboard", () => {
 		});
 
 		test("the shipped page script renders the inbox, the kanban and both detail panels without a missing global", () => {
-			const factory = new Function(
-				"document",
-				"setInterval",
-				`${SCRIPT}\nreturn { renderDashboardMain, renderTaskDetail, renderItemDetail };`,
-			);
-			const page = factory({}, () => 0) as {
+			const page = shipped<{
 				renderDashboardMain: (s: DashboardSnapshot, now?: number, ui?: object) => string;
 				renderTaskDetail: (id: string, task?: TaskInfo) => string;
 				renderItemDetail: (s: DashboardSnapshot, view: string, id: string) => string;
-			};
+			}>("renderDashboardMain, renderTaskDetail, renderItemDetail", {});
 			const s = snapshot(
 				[task({ taskId: "T-1", status: "blocked", acTotal: 2, acChecked: 1 })],
 				[lane({ name: "lane-a" })],
@@ -582,9 +573,7 @@ describe("dashboard-channel-board", () => {
 					"working",
 					"/home/user/work/wt/bot-a-dash",
 					NOW - 3 * MIN,
-					{
-						repo: "/home/user/work/jabbu-pocket",
-					},
+					{ repo: "/home/user/work/jabbu-pocket" },
 				);
 				addInbound(
 					db,
@@ -655,9 +644,7 @@ describe("dashboard-channel-board", () => {
 					"closed",
 					"/home/user/work/wt/widgets-done",
 					NOW - 3 * DAY,
-					{
-						land: { state: "merged" },
-					},
+					{ land: { state: "merged" } },
 				);
 			});
 			withDb(peerHome, (db) => {
@@ -765,30 +752,12 @@ describe("dashboard-channel-board", () => {
 				ok: true,
 				items: [],
 				threads: [
-					{
-						originKey: `bot-b:${taskOriginKey(peerRow.agent)}`,
+					threadMaker({
 						threadRef: null,
-						kind: "message",
 						title: "w",
-						column: "working",
-						latest: {
-							inboundId: 1,
-							state: "dispatched",
-							createdAt: "",
-							preview: null,
-							ageMs: 0,
-							silentMs: 0,
-							stalled: false,
-							waitReason: null,
-						},
-						turnCount: 1,
-						openCount: 1,
-						runCount: 1,
-						pendingCount: 0,
-						stalledCount: 0,
 						updatedAt: "",
-						recent: [],
-					},
+						latest: { createdAt: "", preview: null, ageMs: 0, silentMs: 0 },
+					})({ originKey: `bot-b:${taskOriginKey(peerRow.agent)}` }),
 				],
 			});
 			expect(filtered.ok && filtered.threads.length).toBe(0);
@@ -834,15 +803,11 @@ describe("dashboard-channel-board", () => {
 			});
 
 			const snap: DashboardSnapshot = await buildSnapshot(makeDeps());
-			const client = new Function(
-				"document",
-				"setInterval",
-				`${SCRIPT}\nreturn { renderDashboardMain, renderItemDetail, renderTaskDetail };`,
-			)({ getElementById: () => ({}) }, () => 0) as {
+			const client = shipped<{
 				renderDashboardMain: typeof renderDashboardMain;
 				renderItemDetail: typeof renderItemDetail;
 				renderTaskDetail: typeof renderTaskDetail;
-			};
+			}>("renderDashboardMain, renderItemDetail, renderTaskDetail");
 
 			for (const ui of [
 				{ view: "inbox" },

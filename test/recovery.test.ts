@@ -486,20 +486,12 @@ describe("recovery", () => {
 				finish: true,
 				prompt: "[이전 대화 회상]\n- 오너: 백업 경로\n\n[현재 요청]\n다른 질문",
 			});
-			expect(await recoverAll()).toEqual({
-				answered: 0,
-				interrupted: 1,
-				continued: 0,
-			});
+			expect(await recoverAll()).toEqual({ answered: 0, interrupted: 1, continued: 0 });
 			await dispatchedTurn("m2", "백업 경로 뭐였지", {
 				finish: false,
 				prompt: "[이전 대화 회상]\n- 오너: 백업 경로\n\n[현재 요청]\n백업 경로 뭐였지",
 			});
-			expect(await recoverAll()).toEqual({
-				answered: 0,
-				interrupted: 1,
-				continued: 0,
-			});
+			expect(await recoverAll()).toEqual({ answered: 0, interrupted: 1, continued: 0 });
 			expect(store.listDeliveries().map((d) => d.body)).toEqual([INTERRUPTED_NOTICE, INTERRUPTED_NOTICE]);
 		});
 

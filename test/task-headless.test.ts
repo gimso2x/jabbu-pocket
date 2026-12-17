@@ -269,8 +269,7 @@ describe("task-headless-daemon", () => {
 		const sweepLines = (rig: Rig, event: string) => rig.lines.filter((l) => l.includes(`event=${event} `));
 		interface Started {
 			rig: Rig;
-			row: TaskRow;
-			/** The task origin of the row's worker child. */
+			row: TaskRow /** The task origin of the row's worker child. */;
 			origin: string;
 		}
 		/** A registered task on a held daemon whose worker child is still in its start turn. */
@@ -456,10 +455,7 @@ describe("task-headless-daemon", () => {
 			).toMatchObject({ ok: true, cut: { applyStamp: "20261125-000000", opRefs: 1 } });
 			expect(
 				await callDaemon(rig.daemon.socketPath, { op: "drain_cut_status", applyStamp: "20261125-999999" }),
-			).toEqual({
-				ok: true,
-				cut: null,
-			});
+			).toEqual({ ok: true, cut: null });
 			await rig.daemon.stop();
 		}
 
@@ -643,6 +639,10 @@ describe("task-headless-runtime", () => {
 	describe("headlessRuntime (AC-2)", () => {
 		const { row } = localTask("headless");
 		const origin = taskOriginKey(row.agent);
+		const mbx = () => {
+			const mailbox = fakeMailbox();
+			return { mailbox, runtime: headlessRuntime(mailbox.port) };
+		};
 
 		test("TASK origins are told apart from lane origins by the prefix", () => {
 			expect(origin).toBe("jabbu/task/t-20261112-01");
@@ -651,8 +651,7 @@ describe("task-headless-runtime", () => {
 		});
 
 		test("status: no origin is gone, a turn in progress is working, otherwise idle with the session file", async () => {
-			const mailbox = fakeMailbox();
-			const runtime = headlessRuntime(mailbox.port);
+			const { mailbox, runtime } = mbx();
 			expect(await runtime.status(row)).toEqual({ ok: true, status: "gone" });
 			expect(await runtime.exists(row)).toEqual({ ok: true, exists: false });
 			mailbox.origins.add(origin);
@@ -664,8 +663,7 @@ describe("task-headless-runtime", () => {
 		});
 
 		test("start opens the origin and routes the prompt; prompt routes a follow-up; neither waits for the turn", async () => {
-			const mailbox = fakeMailbox();
-			const runtime = headlessRuntime(mailbox.port);
+			const { mailbox, runtime } = mbx();
 			expect(await runtime.start(row, "시작해")).toEqual({ ok: true, paneId: "" });
 			expect(await runtime.prompt(row, "재촉")).toEqual({ ok: true });
 			expect(mailbox.calls.ensured).toEqual([[origin, `/sessions/${origin}`]]);
@@ -690,8 +688,7 @@ describe("task-headless-runtime", () => {
 		});
 
 		test("read: the last assistant answer of the session file, redacted; no file or session reads as empty", async () => {
-			const mailbox = fakeMailbox();
-			const runtime = headlessRuntime(mailbox.port);
+			const { mailbox, runtime } = mbx();
 			expect(await runtime.read(row)).toEqual({ ok: true, output: "" });
 			mailbox.files.set(origin, join(tmpdir(), "jabbu-no-such-session.jsonl"));
 			expect(await runtime.read(row)).toEqual({ ok: true, output: "" });
@@ -732,8 +729,7 @@ describe("task-headless-runtime", () => {
 		});
 
 		test("interrupt pauses the turn and says whether it stopped; close lets the child end without cutting the turn", async () => {
-			const mailbox = fakeMailbox();
-			const runtime = headlessRuntime(mailbox.port);
+			const { mailbox, runtime } = mbx();
 			mailbox.busy.add(origin);
 			const stopped = await runtime.interrupt(row);
 			expect(stopped).toMatchObject({ confirmed: true, status: "idle" });

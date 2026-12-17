@@ -81,13 +81,8 @@ describe("mailbox-fallback", () => {
 				model: "anthropic/claude-opus-5-5",
 				thinking: "medium",
 			});
-			expect(parseFallbackSelector("glm/glm-5.4:HIGH")).toEqual({
-				model: "glm/glm-5.4",
-				thinking: "high",
-			});
-			expect(parseFallbackSelector("openrouter/deepseek/r1:free")).toEqual({
-				model: "openrouter/deepseek/r1:free",
-			});
+			expect(parseFallbackSelector("glm/glm-5.4:HIGH")).toEqual({ model: "glm/glm-5.4", thinking: "high" });
+			expect(parseFallbackSelector("openrouter/deepseek/r1:free")).toEqual({ model: "openrouter/deepseek/r1:free" });
 			expect(parseFallbackSelector("openrouter/deepseek/r1:free:high")).toEqual({
 				model: "openrouter/deepseek/r1:free",
 				thinking: "high",
@@ -200,6 +195,15 @@ describe("mailbox-fallback", () => {
 			return driver;
 		}
 
+		async function withRouter(fn: (router: OriginRouter, driver: FallbackTestDriver) => Promise<void>): Promise<void> {
+			const router = makeRouter();
+			try {
+				await fn(router, await firstTurn(router));
+			} finally {
+				await router.close();
+			}
+		}
+
 		function settle(router: OriginRouter, driver: FallbackTestDriver): Promise<void> {
 			return untilFinal(router, ORIGIN, driver, () => driver.release());
 		}
@@ -237,9 +241,7 @@ describe("mailbox-fallback", () => {
 		});
 
 		test("restores pre-refusal model and thinking before next turn only once", async () => {
-			const router = makeRouter();
-			try {
-				const driver = await firstTurn(router);
+			await withRouter(async (router, driver) => {
 				fallbackEvent(driver, "Request failed: Refusal (cyber): Cyber safeguards flagged this message.", {
 					role: "anthropic/claude-opus-5-5",
 				});
@@ -267,16 +269,12 @@ describe("mailbox-fallback", () => {
 							line.includes("thinking=medium"),
 					),
 				).toBe(true);
-			} finally {
-				await router.close();
-			}
+			});
 		});
 
 		test("restores defaultThinking when from has no suffix, and explicit /thinking wins", async () => {
 			defaultThinking = "high";
-			const router = makeRouter();
-			try {
-				const driver = await firstTurn(router);
+			await withRouter(async (router, driver) => {
 				fallbackEvent(driver, "Request failed: Refusal (no details provided)", {
 					from: "anthropic/claude-opus-5-5",
 					to: "glm/glm-5.4",
@@ -310,15 +308,11 @@ describe("mailbox-fallback", () => {
 					"setThinking:low",
 					promptCall("turn 4"),
 				]);
-			} finally {
-				await router.close();
-			}
+			});
 		});
 
 		test("multi-hop refusal keeps original model from first hop", async () => {
-			const router = makeRouter();
-			try {
-				const driver = await firstTurn(router);
+			await withRouter(async (router, driver) => {
 				fallbackEvent(driver, "Request failed: Refusal (cyber)");
 				fallbackEvent(driver, "Request failed: Refusal (cyber)", {
 					from: "glm/glm-5.4:high",
@@ -336,15 +330,11 @@ describe("mailbox-fallback", () => {
 					"setThinking:medium",
 					promptCall("turn 2"),
 				]);
-			} finally {
-				await router.close();
-			}
+			});
 		});
 
 		test("does not restore on non-refusal fallbacks or non-session roles", async () => {
-			const router = makeRouter();
-			try {
-				const driver = await firstTurn(router);
+			await withRouter(async (router, driver) => {
 				fallbackEvent(driver, "Request failed: 429 rate_limit_error");
 				fallbackEvent(driver, "Request failed: 529 overloaded_error");
 				fallbackEvent(driver, "Request failed: 503 Service Unavailable");
@@ -364,15 +354,11 @@ describe("mailbox-fallback", () => {
 				await settle(router, driver);
 
 				expect(driver.calls).toEqual(["openSession", promptCall("turn 1"), promptCall("turn 2")]);
-			} finally {
-				await router.close();
-			}
+			});
 		});
 
 		test("explicit !model between turns cancels pending refusal restore", async () => {
-			const router = makeRouter();
-			try {
-				const driver = await firstTurn(router);
+			await withRouter(async (router, driver) => {
 				fallbackEvent(driver, "Request failed: Refusal (cyber)");
 				await settle(router, driver);
 
@@ -386,17 +372,13 @@ describe("mailbox-fallback", () => {
 					"setModel:hyeon/deepseek-v4.1-flash",
 					promptCall("turn 2"),
 				]);
-			} finally {
-				await router.close();
-			}
+			});
 		});
 
 		test("setModel failure warns and retries next turn; setThinking failure warns without blocking restore", async () => {
 			failSetModels = 1;
 			failSetThinkings = 1;
-			const router = makeRouter();
-			try {
-				const driver = await firstTurn(router);
+			await withRouter(async (router, driver) => {
 				fallbackEvent(driver, "Request failed: Refusal (cyber)");
 				await settle(router, driver);
 
@@ -420,15 +402,11 @@ describe("mailbox-fallback", () => {
 				expect(lines.some((line) => line.includes("event=refusal_fallback_restore_failed"))).toBe(true);
 				expect(lines.some((line) => line.includes("event=refusal_fallback_thinking_failed"))).toBe(true);
 				expect(lines.some((line) => line.includes("event=refusal_fallback_restored"))).toBe(true);
-			} finally {
-				await router.close();
-			}
+			});
 		});
 
 		test("steering a running turn after refusal fallback does not restore mid-turn", async () => {
-			const router = makeRouter();
-			try {
-				const driver = await firstTurn(router);
+			await withRouter(async (router, driver) => {
 				fallbackEvent(driver, "Request failed: Refusal (cyber)");
 				await router.route(msg("steer 1"));
 				expect(driver.calls).toEqual(["openSession", promptCall("turn 1"), steerCall("steer 1")]);
@@ -445,9 +423,7 @@ describe("mailbox-fallback", () => {
 					"setThinking:medium",
 					promptCall("turn 2"),
 				]);
-			} finally {
-				await router.close();
-			}
+			});
 		});
 
 		test("preserves @vendor upstream route and :auto thinking across refusal restore", async () => {
@@ -456,9 +432,7 @@ describe("mailbox-fallback", () => {
 				models: ["openrouter/qwen/qwen3:free@deepinfra", "glm/glm-5.4"],
 				thinkingLevels: ["off", "low", "medium", "high", "auto"],
 			};
-			const router = makeRouter();
-			try {
-				const driver = await firstTurn(router);
+			await withRouter(async (router, driver) => {
 				fallbackEvent(driver, "Request failed: Refusal (cyber)", { from: "openrouter/qwen/qwen3:free@deepinfra:auto" });
 				await settle(router, driver);
 
@@ -472,9 +446,7 @@ describe("mailbox-fallback", () => {
 					"setThinking:auto",
 					promptCall("turn 2"),
 				]);
-			} finally {
-				await router.close();
-			}
+			});
 		});
 	});
 });

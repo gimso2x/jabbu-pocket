@@ -902,6 +902,41 @@ describe("lane verdicts run off the tick", () => {
 	});
 });
 
+describe("pause aborts the lane's running check (AC-6 a)", () => {
+	test("the check is aborted, and its late result is not recorded on the paused lane", async () => {
+		const real = createTaskHostOps();
+		const started = Promise.withResolvers<AbortSignal>();
+		const ops: TaskHostOps = {
+			...real,
+			async runCheck(input) {
+				const signal = input.signal;
+				if (signal === undefined) throw new Error("check ran without an abort signal");
+				started.resolve(signal);
+				// A check that ignores the abort and still reports a result once it is stopped.
+				await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+				return { code: 0, output: "", timedOut: false };
+			},
+		};
+		const { h, lane } = await laneOn({ hostOps: ops }, [CHECK_A]);
+		commitIn(lane.cwd, "a.txt");
+
+		const claimed = claim(h, lane, "a 추가");
+		const signal = await started.promise;
+		expect(signal.aborted).toBe(false);
+
+		const paused = await h.manager.pause(lane.name, "owner-message");
+		expect(paused.handled).toBe(true);
+		expect(signal.aborted).toBe(true);
+		await claimed;
+		await h.settle();
+
+		const after = h.store.getLane(lane.name);
+		expect(after?.status).toBe("paused");
+		expect(after?.meta.checks).toBeUndefined();
+		expect(after?.history.some((entry) => entry.event === "checks")).toBe(false);
+	});
+});
+
 describe("integrity diff of a rebased lane (qa50b H-5)", () => {
 	test("a lane rebased onto a base that gained a skipped test is not refused for the base's commit", async () => {
 		const h = laneHarness(home.dir, { hostOps: recordingOps().ops });

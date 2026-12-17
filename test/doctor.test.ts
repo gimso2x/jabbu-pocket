@@ -961,11 +961,7 @@ fi`);
 			const bin = fakeGitBin();
 			const run = Bun.spawnSync(
 				["env", `PATH=${bin}:${process.env.PATH ?? ""}`, process.execPath, "-e", code.join("\n")],
-				{
-					stdout: "pipe",
-					stderr: "pipe",
-					timeout: 15_000,
-				},
+				{ stdout: "pipe", stderr: "pipe", timeout: 15_000 },
 			);
 			return { exitCode: run.exitCode, out: run.stdout.toString() };
 		}

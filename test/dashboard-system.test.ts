@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -6,10 +5,9 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import { callDaemon } from "../src/daemon/ipc";
 import { renderItemDetail } from "../src/dashboard/detail";
-import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
+import { renderDashboardPage } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { startDashboardServer } from "../src/dashboard/server";
 import {
 	buildSnapshot,
 	type DashboardConfig,
@@ -40,8 +38,10 @@ import {
 } from "../src/ops/gates";
 import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
 import type { StatusReport } from "../src/ops/status";
-import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { openSeeded } from "./helpers/dashboard-db";
+import { clientRender, shipped } from "./helpers/dashboard-fixtures";
+import { useDashboardServers } from "./helpers/dashboard-server";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { emptyStatus } from "./helpers/status-report";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -309,13 +309,7 @@ describe("dashboard-usage-limits", () => {
 			const fake = fakeRun(healthy);
 			const config: DashboardConfig = { dashboard: { port: 7331, usageLimits: CONFIG } };
 			const base = (extra: Partial<SnapshotDeps>): SnapshotDeps =>
-				stubSnapshotDeps({
-					homeDir: home,
-					config,
-					now: () => NOW,
-					run: fake.run,
-					...extra,
-				});
+				stubSnapshotDeps({ homeDir: home, config, now: () => NOW, run: fake.run, ...extra });
 			const off = await buildSnapshot(base({}));
 			expect("usageLimits" in off).toBe(false);
 			expect(fake.calls).toHaveLength(0);
@@ -574,11 +568,7 @@ describe("dashboard-usage-limits", () => {
 				agy: { stdout: AGY.replace("28%", "3%") },
 			});
 			const server = renderDashboardMain(snapshot, NOW, { view: "system" });
-			const script = SCRIPT;
-			const client = new Function("document", "setInterval", `${script}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
+			const client = clientRender();
 			expect(() => client(snapshot, NOW, { view: "system" })).not.toThrow();
 			expect(strip(server)).not.toBe("");
 			// Trend lines are removed; popover uses explicit toggle state and hover/focus-within is desktop-only.
@@ -645,10 +635,7 @@ describe("dashboard-usage-limits", () => {
 			expect(html).toMatch(/limit-acct-row is-failed" data-account="ssukcode"[\s\S]*?종료 코드 1/);
 			expect(STYLE).toContain(".limit-accts");
 			expect(STYLE).toContain(".limit-acct-row.is-active");
-			const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
+			const client = clientRender();
 			expect(strip(client(multiSnap, NOW, { view: "system" }))).toBe(html);
 
 			// When the active account itself fails, the chip shows ? and the tile still lists the other accounts.
@@ -732,11 +719,7 @@ describe("dashboard-usage-limits", () => {
 			expect(html).toMatch(
 				/limit-acct-row is-danger" data-account="sgkim-blocked"[\s\S]*?<b class="limit-pct is-danger">0%<\/b><b class="limit-pct is-danger">0%<\/b><span class="limit-reset">차단 5d0h<\/span>/,
 			);
-			const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
-			expect(strip(client(snap, NOW, { view: "system" }))).toBe(html);
+			expect(strip(clientRender()(snap, NOW, { view: "system" }))).toBe(html);
 		});
 	});
 
@@ -762,6 +745,14 @@ describe("dashboard-usage-limits", () => {
 				"Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z",
 			].join("\n");
 
+		/** The e-mail in the isolated HOME's agy token: which account a run is for. */
+		const emailOf = (opts: { env?: Record<string, string | undefined> }): string =>
+			(
+				JSON.parse(
+					readFileSync(join(opts.env?.HOME ?? "", ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8"),
+				) as { id_token_email: string }
+			).id_token_email;
+
 		test("queries all order accounts in parallel with isolated temp HOME, cleans up, caches 15m, and redacts PII", async () => {
 			const accountsDir = setupAccountsDir({
 				order: "# primary\nacct1 agy/gemini\nacct2 agy/gemini\nmissing agy/gemini\nacct3 agy/hydrogen\n",
@@ -779,12 +770,10 @@ describe("dashboard-usage-limits", () => {
 				if (cmd[0] === "agy") {
 					const fakeHome = opts.env?.HOME ?? "";
 					seenHomes.push(fakeHome);
-					const tok = JSON.parse(
-						readFileSync(join(fakeHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8"),
-					) as { id_token_email: string };
-					if (tok.id_token_email.includes("one")) return { code: 0, stdout: agyOut(77, 69), timedOut: false };
-					if (tok.id_token_email.includes("two")) return { code: 0, stdout: agyOut(1, 75), timedOut: false };
-					if (tok.id_token_email.includes("three")) return { code: 0, stdout: agyOut(100, 100), timedOut: false };
+					const email = emailOf(opts);
+					if (email.includes("one")) return { code: 0, stdout: agyOut(77, 69), timedOut: false };
+					if (email.includes("two")) return { code: 0, stdout: agyOut(1, 75), timedOut: false };
+					if (email.includes("three")) return { code: 0, stdout: agyOut(100, 100), timedOut: false };
 				}
 				const key = cmd[cmd.indexOf("-p") + 1] ?? "";
 				if (key === "anthropic") return { code: 0, stdout: anthropic, timedOut: false };
@@ -819,11 +808,9 @@ describe("dashboard-usage-limits", () => {
 			});
 			const runPartialFail: ProcessRunner = async (cmd, opts) => {
 				if (cmd[0] !== "agy") return { code: 1, stdout: "", timedOut: false };
-				const tok = JSON.parse(
-					readFileSync(join(opts.env?.HOME ?? "", ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8"),
-				) as { id_token_email: string };
-				if (tok.id_token_email.startsWith("one")) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
-				if (tok.id_token_email.startsWith("two")) return { code: 0, stdout: agyOut(45, 80), timedOut: false };
+				const email = emailOf(opts);
+				if (email.startsWith("one")) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
+				if (email.startsWith("two")) return { code: 0, stdout: agyOut(45, 80), timedOut: false };
 				return { code: 0, stdout: agyOut(100, 100), timedOut: false };
 			};
 			const s1 = await readUsageLimits(
@@ -841,10 +828,7 @@ describe("dashboard-usage-limits", () => {
 			clearUsageLimitsCache();
 			const runActiveFail: ProcessRunner = async (cmd, opts) => {
 				if (cmd[0] !== "agy") return { code: 1, stdout: "", timedOut: false };
-				const tok = JSON.parse(
-					readFileSync(join(opts.env?.HOME ?? "", ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8"),
-				) as { id_token_email: string };
-				if (tok.id_token_email.startsWith("two")) return { code: 0, stdout: "", timedOut: true };
+				if (emailOf(opts).startsWith("two")) return { code: 0, stdout: "", timedOut: true };
 				return { code: 0, stdout: agyOut(90, 90), timedOut: false };
 			};
 			const s2 = await readUsageLimits(
@@ -929,11 +913,11 @@ describe("dashboard-alerts", () => {
 	let home: TestHome;
 	let dbPath: string;
 	let clock: { t: number; now: () => number };
+	const serve = useDashboardServers();
 
 	/** Alert rows: a closed-gate record with a hash signature, an open-gate record, a chat-turn record, a resolved one. */
 	function seedAlerts(): void {
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-		const db = new Database(dbPath, { strict: true });
+		const db = openSeeded(dbPath, NOW);
 		const add = (scope: string, signature: string, status: string, count: number, first: number, last: number) =>
 			db.run(
 				`INSERT INTO alert_incidents (scope, signature, status, count, first_at, last_at, alerted_at)
@@ -955,23 +939,16 @@ describe("dashboard-alerts", () => {
 
 	const gitOnly: ProcessRunner = async () => ({ code: 0, stdout: "abc1234\n", timedOut: false });
 
-	function deps(overrides: Partial<SnapshotDeps> = {}): SnapshotDeps {
-		return {
+	const deps = (overrides: Partial<SnapshotDeps> = {}): SnapshotDeps =>
+		stubSnapshotDeps({
 			homeDir: home.dir,
-			repoDir: "/srv/jabbu",
-			timezone: "Asia/Seoul",
 			config: { ompExecutable: home.config.ompExecutable },
 			now: clock.now,
 			callDaemon: async () => ({ ok: true, status: STATUS }),
 			run: gitOnly,
-			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => {
-				throw new Error("no task hosts in this test");
-			},
 			collectGates: () => gatesWith("lanes_stuck"),
 			...overrides,
-		};
-	}
+		});
 
 	const alertOf = (snapshot: DashboardSnapshot, scope: string) => {
 		if (!snapshot.alerts.ok) throw new Error(snapshot.alerts.error);
@@ -1093,20 +1070,15 @@ describe("dashboard-alerts", () => {
 						},
 					}),
 				);
-			const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot: build });
-			try {
-				const response = await fetch(`http://127.0.0.1:${server.port}/api/snapshot`);
-				expect(response.status).toBe(200);
-				const body = (await response.json()) as DashboardSnapshot;
-				expect(body.gates).toEqual({ ok: false, error: "gates exploded [REDACTED]" });
-				expect([body.daemon.ok, body.alerts.ok, body.backup.ok, body.turns.ok]).toEqual([true, true, true, true]);
-				expect(alertOf(body, "gate:turns_failing").gateState).toBe("unknown");
-				const html = renderDashboardMain(body, NOW, { view: "alerts" });
-				expect(html).toContain("상태 모름");
-				expect(html).not.toContain("지금 열림");
-			} finally {
-				server.stop(true);
-			}
+			const response = await fetch(`${serve({ snapshot: build }).base}/api/snapshot`);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as DashboardSnapshot;
+			expect(body.gates).toEqual({ ok: false, error: "gates exploded [REDACTED]" });
+			expect([body.daemon.ok, body.alerts.ok, body.backup.ok, body.turns.ok]).toEqual([true, true, true, true]);
+			expect(alertOf(body, "gate:turns_failing").gateState).toBe("unknown");
+			const html = renderDashboardMain(body, NOW, { view: "alerts" });
+			expect(html).toContain("상태 모름");
+			expect(html).not.toContain("지금 열림");
 		});
 
 		test("AC-7: two requests inside the 10 s cache run collectGates once", async () => {
@@ -1245,16 +1217,10 @@ describe("dashboard-alerts", () => {
 		test("the shipped client renderer draws the alerts and system views the same as the server", async () => {
 			stamp(STAMP_FILE, HOUR);
 			const snapshot = await buildSnapshot(deps());
-			const script = SCRIPT;
-			const fakeDocument = { getElementById: () => ({}) };
-			const client = new Function(
-				"document",
-				"setInterval",
-				`${script}\nreturn { renderDashboardMain, renderItemDetail };`,
-			)(fakeDocument, () => 0) as {
+			const client = shipped<{
 				renderDashboardMain: typeof renderDashboardMain;
 				renderItemDetail: typeof renderItemDetail;
-			};
+			}>("renderDashboardMain, renderItemDetail");
 			for (const view of ["alerts", "system"]) {
 				expect(client.renderDashboardMain(snapshot, NOW, { view })).toBe(renderDashboardMain(snapshot, NOW, { view }));
 			}

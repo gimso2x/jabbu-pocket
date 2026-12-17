@@ -12,9 +12,9 @@ import { headlessRuntime } from "../src/tasks/runtime";
 import { failedCommandDetail, signalTail } from "../src/tasks/signal-eval";
 import { fakeMailbox, localTask } from "./helpers/local-task";
 
-describe("tasks-handoff-tail-surrogate", () => {
-	const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
+describe("tasks-handoff-tail-surrogate", () => {
 	const brief = (progress: string) =>
 		buildHandoffBrief({ from: "a", to: "b", specPath: "/s", progress, screen: undefined });
 
@@ -38,8 +38,6 @@ describe("tasks-handoff-tail-surrogate", () => {
 });
 
 describe("tasks-land-tla-tail-surrogate", () => {
-	const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-
 	const runWith =
 		(strictStdout: string) =>
 		async (argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
@@ -72,8 +70,6 @@ describe("tasks-land-tla-tail-surrogate", () => {
 });
 
 describe("tasks-read-tail-surrogate", () => {
-	const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-
 	const dirs: string[] = [];
 	afterEach(() => {
 		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -124,8 +120,6 @@ describe("tasks-read-tail-surrogate", () => {
 });
 
 describe("tasks-signal-tail-surrogate", () => {
-	const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-
 	describe("signalTail (the tail shown in Korean check verdicts) never starts on half an emoji", () => {
 		test("the last-80 cut drops only the orphaned low half of a split pair", () => {
 			const cut = signalTail(`${"a".repeat(80)}😀${"b".repeat(79)}`);

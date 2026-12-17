@@ -7,12 +7,12 @@ import { DIFF_FILE_MAX, DIFF_TOTAL_MAX, parseDiff, readDiff } from "../src/dashb
 import { unquoteGitPath } from "../src/dashboard/git-quoted-path";
 import { renderDashboardPage } from "../src/dashboard/html";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { gitRunner } from "../src/lanes/verify";
-import { openStore } from "../src/store/db";
 import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { createStore } from "./helpers/dashboard-db";
+import { offSnapshot, runningDaemon } from "./helpers/dashboard-fixtures";
+import { useDashboardServers } from "./helpers/dashboard-server";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 afterEach(closeReadDbs);
@@ -20,16 +20,12 @@ afterEach(closeReadDbs);
 describe("dashboard-diff", () => {
 	let home: TestHome;
 	let repos: string[];
+	const serve = useDashboardServers();
 
 	beforeEach(() => {
 		repos = [];
 		home = makeHome("jabbu-dash-diff-");
-		openStore({
-			timezone: "Asia/Seoul",
-			path: join(home.dir, "jabbu.db"),
-			clock: { now: () => Date.now() },
-			redact: (text) => text,
-		}).close();
+		createStore(join(home.dir, "jabbu.db"), Date.now());
 	});
 	afterEach(() => {
 		home.remove();
@@ -194,26 +190,14 @@ describe("dashboard-diff", () => {
 	});
 
 	describe("api/diff", () => {
-		function serve(diff?: Parameters<typeof startDashboardServer>[0]["diff"]) {
-			return startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
-				snapshot: async () => {
-					throw new Error("unused");
-				},
-				...(diff === undefined ? {} : { diff }),
-			});
-		}
+		const unused = async (): Promise<never> => {
+			throw new Error("unused");
+		};
 
 		test("without the option every diff request is 404 diff_disabled", async () => {
-			const server = serve();
-			try {
-				const response = await fetch(`http://127.0.0.1:${server.port}/api/diff?lane=a`);
-				expect(response.status).toBe(404);
-				expect(await response.json()).toEqual({ error: "diff_disabled" });
-			} finally {
-				server.stop(true);
-			}
+			const response = await fetch(`${serve({ snapshot: unused }).base}/api/diff?lane=a`);
+			expect(response.status).toBe(404);
+			expect(await response.json()).toEqual({ error: "diff_disabled" });
 		});
 
 		test("answers the reader's result, its misses as 404, a git failure as 500 and a bad subject as 400", async () => {
@@ -221,64 +205,27 @@ describe("dashboard-diff", () => {
 			addLane("fix", { repo, baseBranch: base, sha: tip });
 			addLane("early", { repo, baseBranch: base });
 			addLane("broken", { repo, baseBranch: base, sha: "0".repeat(40) });
-			const server = serve((subject) => readDiff(home.dir, subject));
-			const url = `http://127.0.0.1:${server.port}/api/diff`;
-			try {
-				const ok = await fetch(`${url}?lane=fix`);
-				expect(ok.status).toBe(200);
-				expect(((await ok.json()) as { files: unknown[] }).files.length).toBe(4);
-				expect((await fetch(`${url}?lane=early`)).status).toBe(404);
-				expect(await (await fetch(`${url}?lane=broken`)).json()).toEqual({ ok: false, error: "diff_failed" });
-				expect((await fetch(url)).status).toBe(400);
-				expect((await fetch(`${url}?lane=a&task=b`)).status).toBe(400);
-			} finally {
-				server.stop(true);
-			}
+			const url = `${serve({ snapshot: unused, diff: (subject) => readDiff(home.dir, subject) }).base}/api/diff`;
+			const ok = await fetch(`${url}?lane=fix`);
+			expect(ok.status).toBe(200);
+			expect(((await ok.json()) as { files: unknown[] }).files.length).toBe(4);
+			expect((await fetch(`${url}?lane=early`)).status).toBe(404);
+			expect(await (await fetch(`${url}?lane=broken`)).json()).toEqual({ ok: false, error: "diff_failed" });
+			expect((await fetch(url)).status).toBe(400);
+			expect((await fetch(`${url}?lane=a&task=b`)).status).toBe(400);
 		});
 	});
 
-	const off = { ok: false as const, error: "not in this test" };
-	const SNAPSHOT = {
-		generatedAt: "2026-11-12T10:00:00+09:00",
-		timezone: "Asia/Seoul",
-		daemon: {
-			ok: true,
-			running: true,
-			ompVersion: "1",
-			origins: 1,
-			busy: 0,
-			ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
-			inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
-			monitors: { count: 0, next: null },
-			openGates: [],
-		},
-		turns: off,
-		tasks: { ok: true, items: [] },
-		lanes: off,
-		approvals: off,
-		monitors: off,
-		alerts: off,
-		gates: off,
-		backup: off,
-		jobs: off,
-	} as unknown as DashboardSnapshot;
+	const SNAPSHOT = offSnapshot({ generatedAt: "2026-11-12T10:00:00+09:00", daemon: runningDaemon() });
 
 	describe("diff page", () => {
 		test("?diff=lane:<name> opens the detail panel on that change, with the title escaped", async () => {
-			const server = startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
-				snapshot: async () => SNAPSHOT,
-			});
-			try {
-				const page = await (await fetch(`http://127.0.0.1:${server.port}/?diff=lane%3Afix`)).text();
-				expect(page).toContain('<aside id="detail" class="detail is-open" aria-label="변경 보기">');
-				expect(page).toContain('<h2 class="detail-title" id="detail-title" tabindex="-1">lane:fix</h2>');
-				expect(page).toContain('class="detail-open"');
-				expect(renderDashboardPage(SNAPSHOT, { diff: "lane:<b>" })).toContain("lane:&lt;b&gt;");
-			} finally {
-				server.stop(true);
-			}
+			const { base } = serve({ snapshot: async () => SNAPSHOT });
+			const page = await (await fetch(`${base}/?diff=lane%3Afix`)).text();
+			expect(page).toContain('<aside id="detail" class="detail is-open" aria-label="변경 보기">');
+			expect(page).toContain('<h2 class="detail-title" id="detail-title" tabindex="-1">lane:fix</h2>');
+			expect(page).toContain('class="detail-open"');
+			expect(renderDashboardPage(SNAPSHOT, { diff: "lane:<b>" })).toContain("lane:&lt;b&gt;");
 		});
 
 		test("the answer is drawn as one folded block per file with coloured lines and a truncation note", () => {

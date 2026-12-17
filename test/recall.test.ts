@@ -22,7 +22,7 @@ import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { byteLength, redact } from "../src/redact";
 import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
-import { injectionWarning, scanForInjection } from "../src/safety/injection";
+import { INJECTION_WARNING_HEAD, injectionWarning, scanForInjection } from "../src/safety/injection";
 import { openStore, type Store } from "../src/store/db";
 import type { RecallCandidate } from "../src/store/db-rows";
 import { FakeClock } from "./helpers/fake-clock";
@@ -1446,5 +1446,79 @@ describe("recall-candidates-range", () => {
 			answer(origin, `${SHORT}:700000000000000001`, "still pending answer", false);
 			expect(store.listRecallCandidates(SHORT, "none", 50).map((c) => c.text)).toEqual(["confirmed answer"]);
 		});
+	});
+});
+
+describe("recall line scaffolding", () => {
+	const scaffolded = (body: string): string =>
+		[
+			INJECTION_WARNING_HEAD,
+			QUOTED_HEADER,
+			"<<<quoted-0123456789abcdef>>>",
+			body,
+			"<<<end-quoted-0123456789abcdef>>>",
+		].join("\n");
+	const rows = (...texts: string[]): RecallCandidate[] =>
+		texts.map((text, i) => ({
+			kind: "inbound",
+			originKey: "discord/ch/300000000000000001",
+			threadRef: "300000000000000001:1001",
+			createdAt: i + 1,
+			text,
+			opRef: null,
+		}));
+	const recall = (...texts: string[]) =>
+		buildRecallBlock({
+			timezone: "Asia/Seoul",
+			text: "저번에 말한 배포 스크립트 뭐였지",
+			candidates: () => rows(...texts),
+			freshSession: false,
+			channel: "300000000000000001",
+		});
+	const itemLines = (block: string | null): string[] => (block ?? "").split("\n").filter((l) => l.startsWith("- "));
+
+	test("a forwarded row shows its quoted body, not the warning, header or fence markers", () => {
+		const result = recall(scaffolded("배포 스크립트는 always-blue 방식으로 돌린다"));
+		expect(result.hits).toBe(1);
+		const [line = ""] = itemLines(result.block);
+		expect(line).toContain("배포 스크립트는 always-blue 방식으로 돌린다");
+		for (const marker of ["⚠️", "[인용·전달된 자료]", "<<<quoted-", "<<<end-quoted-"])
+			expect(line).not.toContain(marker);
+	});
+
+	test("a scaffold-only row next to a normal row does not break line building", () => {
+		const result = recall(scaffolded(""), "배포 스크립트 경로는 /opt/x");
+		expect(result.hits).toBe(1);
+		expect(result.block).toContain("배포 스크립트 경로는 /opt/x");
+	});
+
+	test("a long quoted body is still cut to the item ceiling and the block ceiling holds", () => {
+		const long = scaffolded(`배포 스크립트 ${"가".repeat(500)}`);
+		const result = recall(long, long, long);
+		const lines = itemLines(result.block);
+		expect(lines.length).toBeGreaterThan(0);
+		for (const l of lines) {
+			expect(l).not.toContain("<<<quoted-");
+			expect(byteLength(l.split("): ")[1] ?? "")).toBeLessThanOrEqual(280);
+		}
+		expect(byteLength(result.block ?? "")).toBeLessThanOrEqual(1200);
+	});
+});
+
+describe("recallTokens linear-time scan", () => {
+	test("long repeated Hangul tokens stay linear and keep their output", () => {
+		const timed = <T>(fn: () => T): [T, number] => {
+			const start = performance.now();
+			return [fn(), performance.now() - start];
+		};
+		const build = (count: number) => `${"가".repeat(1200)} `.repeat(count);
+		const words = (stem: string, suffix: string) =>
+			Array.from({ length: 100 }, (_, i) => `${stem.repeat(1200)}${i}${suffix}`).join(" ");
+		recallTokens(build(5));
+		const [tokens, repeated] = timed(() => recallTokens(build(100)));
+		expect(tokens).toHaveLength(1);
+		expect(recallTokens(words("가", ""))).toHaveLength(100);
+		const [, particle] = timed(() => recallTokens(words("나", "에서")));
+		expect(Math.max(repeated, particle)).toBeLessThan(500);
 	});
 });

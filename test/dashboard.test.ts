@@ -7,7 +7,6 @@ import { callDaemon } from "../src/daemon/ipc";
 import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
-import { startDashboardServer } from "../src/dashboard/server";
 import {
 	buildSnapshot,
 	type DashboardSnapshot,
@@ -29,6 +28,9 @@ import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/t
 import type { TaskHostOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { openSeeded } from "./helpers/dashboard-db";
+import { clientRender, shipped } from "./helpers/dashboard-fixtures";
+import { useDashboardServers } from "./helpers/dashboard-server";
 import { emptySnapshot, stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { FakeClock } from "./helpers/fake-clock";
 import { writeStampAt } from "./helpers/gates-ledger";
@@ -47,11 +49,13 @@ describe("dashboard", () => {
 	let home: TestHome;
 	let dbPath: string;
 	let clock: FakeClock;
+	const start = useDashboardServers();
+	const serve = async (snapshot: () => Promise<DashboardSnapshot>, allowedHosts?: string[]): Promise<string> =>
+		start({ ...(allowedHosts === undefined ? {} : { allowedHosts }), snapshot }).base;
 
 	/** A bot database with one row of everything the page shows, written through raw SQL after the schema exists. */
 	function seedDatabase(): void {
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
-		const db = new Database(dbPath, { strict: true });
+		const db = openSeeded(dbPath, NOW);
 		const hour = 3_600_000;
 		db.run(
 			"INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES ('discord/dm/200000000000000001', 1, '/s', ?)",
@@ -739,10 +743,7 @@ current: S2
 			expect(snapshot.backup.ok).toBe(true);
 			if (snapshot.backup.ok) expect(snapshot.backup.local).toBeUndefined();
 			const gates = snapshot.gates.ok ? snapshot.gates.items : [];
-			expect(gates.find((gate) => gate.name === "backup_age")).toMatchObject({
-				state: "open",
-				detail: "ts_in_future",
-			});
+			expect(gates.find((gate) => gate.name === "backup_age")).toMatchObject({ state: "open", detail: "ts_in_future" });
 			const html = renderDashboardMain(snapshot, NOW, { view: "system" });
 			expect(html).toContain('class="sys-card is-bad" data-card="backup"');
 			expect(html).toContain(">기록 없음<");
@@ -781,23 +782,18 @@ current: S2
 				callDaemon: async () => Promise.reject(new Error("no daemon")),
 				ompVersion: async () => Promise.reject(new Error("omp missing")),
 			});
-			const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", snapshot: () => buildSnapshot(failing) });
-			try {
-				const response = await fetch(`http://127.0.0.1:${server.port}/api/snapshot`);
-				expect(response.status).toBe(200);
-				const body = (await response.json()) as DashboardSnapshot;
-				expect(body.daemon.ok).toBe(false);
-				expect(body.turns.ok).toBe(true);
-				const turns = turnsOf(body);
-				expect([
-					turns.get(1)?.blocksRestart,
-					turns.get(2)?.waitReason,
-					turns.get(8)?.waitReason,
-					turns.get(9)?.waitReason,
-				]).toEqual([false, "behind", "followup", "queued"]);
-			} finally {
-				server.stop(true);
-			}
+			const response = await fetch(`${await serve(() => buildSnapshot(failing))}/api/snapshot`);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as DashboardSnapshot;
+			expect(body.daemon.ok).toBe(false);
+			expect(body.turns.ok).toBe(true);
+			const turns = turnsOf(body);
+			expect([
+				turns.get(1)?.blocksRestart,
+				turns.get(2)?.waitReason,
+				turns.get(8)?.waitReason,
+				turns.get(9)?.waitReason,
+			]).toEqual([false, "behind", "followup", "queued"]);
 		});
 
 		test("AC-6: thread cards show the first request as title, kind·place, the last turn's wait reason, and the drain line only while draining", async () => {
@@ -834,30 +830,11 @@ current: S2
 			expect(frozen).toContain(">동결 중<");
 
 			// The shipped client renderer draws the same turn view.
-			const script = SCRIPT;
-			const clientRender = new Function("document", "setInterval", `${script}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
-			expect(clientRender(draining, NOW, { view: "turns" })).toBe(html);
+			expect(clientRender()(draining, NOW, { view: "turns" })).toBe(html);
 		});
 	});
 
 	describe("dashboard server", () => {
-		let stop: (() => void) | undefined;
-		afterEach(() => stop?.());
-
-		async function serve(snapshot: () => Promise<DashboardSnapshot>, allowedHosts?: string[]): Promise<string> {
-			const server = startDashboardServer({
-				port: 0,
-				hostname: "127.0.0.1",
-				...(allowedHosts === undefined ? {} : { allowedHosts }),
-				snapshot,
-			});
-			stop = () => server.stop(true);
-			return `http://127.0.0.1:${server.port}`;
-		}
-
 		test("AC-2: other methods are 405, unknown paths 404; HEAD and prefixed paths are served", async () => {
 			const base = await serve(() => buildSnapshot(deps()));
 			const post = await fetch(`${base}/api/snapshot`, { method: "POST" });
@@ -966,13 +943,7 @@ current: S2
 			expect(SCRIPT).toContain('fetch("api/snapshot?view="');
 			expect(html).toBe(renderDashboardPage(snapshot));
 			// The shipped inline script must parse as served and its renderer must draw what the server drew.
-			const script = SCRIPT;
-			const fakeDocument = { getElementById: () => ({}) };
-			const clientRender = new Function("document", "setInterval", `${script}\nreturn renderDashboardMain;`)(
-				fakeDocument,
-				() => 0,
-			) as typeof renderDashboardMain;
-			expect(clientRender(snapshot)).toBe(renderDashboardMain(snapshot));
+			expect(clientRender()(snapshot)).toBe(renderDashboardMain(snapshot));
 		});
 
 		test("page is / and a one-segment prefix only; api·healthz-prefixed or deeper slash paths are 404", async () => {
@@ -1170,11 +1141,7 @@ current: S2
 			expect(refresh).toMatch(/drawDetail\(\);\s*sync\(\);/);
 			expect(script).not.toContain("trapTab");
 			// The shipped script still parses and its renderer draws what the server drew.
-			const clientRender = new Function("document", "setInterval", `${script}\nreturn renderDashboardMain;`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as typeof renderDashboardMain;
-			expect(clientRender(snapshot, NOW, { view: "turns" })).toBe(html);
+			expect(clientRender()(snapshot, NOW, { view: "turns" })).toBe(html);
 		});
 	});
 
@@ -1294,10 +1261,7 @@ describe("dashboard-task-paused", () => {
 				acceptance: [],
 				runtime: "headless",
 			});
-			const deps: SnapshotDeps = stubSnapshotDeps({
-				homeDir: home,
-				now: () => now,
-			});
+			const deps: SnapshotDeps = stubSnapshotDeps({ homeDir: home, now: () => now });
 			const read = async () => {
 				const snapshot = await buildSnapshot(deps);
 				if (!snapshot.tasks.ok) throw new Error("tasks section missing");
@@ -1417,10 +1381,7 @@ describe("dashboard-task-work", () => {
 		test("the page ships the panel (server render = client render) and its script compiles", () => {
 			const page = renderDashboardPage(snapshotWith(task()), { task: TASK_ID });
 			expect(page).toContain(renderTaskWork(task()));
-			const client = new Function("document", "setInterval", `${SCRIPT}\nreturn { renderTaskWork, renderTaskDetail };`)(
-				{ getElementById: () => ({}) },
-				() => 0,
-			) as { renderTaskWork: typeof renderTaskWork };
+			const client = shipped<{ renderTaskWork: typeof renderTaskWork }>("renderTaskWork");
 			expect(client.renderTaskWork(task())).toBe(renderTaskWork(task()));
 		});
 	});
@@ -1459,10 +1420,7 @@ describe("dashboard-task-work", () => {
 				store.recordInbound({ originKey: origin, platformMessageId: id, textRef: "요청", threadRef: "ch:1" });
 			}
 			store.close();
-			const deps: SnapshotDeps = stubSnapshotDeps({
-				homeDir: home,
-				now: () => NOW,
-			});
+			const deps: SnapshotDeps = stubSnapshotDeps({ homeDir: home, now: () => NOW });
 			const snapshot = await buildSnapshot(deps);
 			if (!snapshot.tasks.ok || !snapshot.turns.ok) throw new Error("sections missing");
 			const runtimeOf = (id: string) => snapshot.tasks.ok && snapshot.tasks.items.find((t) => t.taskId === id)?.runtime;

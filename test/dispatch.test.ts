@@ -779,14 +779,11 @@ describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-worker-prompts-"));
 		const path = join(dir, "jabbu.db");
 		const store = openStore({ timezone: "Asia/Seoul", path, clock: { now: () => 1_000 }, redact: (text) => text });
-		const built = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
+		const built = buildTool({
 			homeDir: dir,
 			workspaceDir: dir,
 			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 			tasks,
-			log: { info() {}, warn() {} },
 			run: wsl.run,
 			recordPrompt: (input) => store.recordWorkerPrompt(input),
 		});
@@ -895,11 +892,7 @@ describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 		const mailbox = fakeMailbox();
 		const held = localTask("headless", mailbox.port);
 		mailbox.origins.add(taskOriginKey(held.row.agent));
-		const built = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
+		const built = buildTool({
 			tasks: held.tasks,
 			log: { info() {}, warn: (event) => warned.push(event) },
 			recordPrompt: () => {
@@ -915,13 +908,8 @@ describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 
 describe("long-work route sentence lives in one tool description", () => {
 	test("jabbu_dispatch carries LONG_WORK_ROUTE and jabbu_work_start does not", () => {
-		const dispatch = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
+		const dispatch = buildTool({
 			tasks: headless().tasks,
-			log: { info() {}, warn() {} },
 			run: async () => ({ code: 0, stdout: "{}", timedOut: false }),
 		});
 		const lane = buildWorkStartTool({} as Parameters<typeof buildWorkStartTool>[0], "1", "discord/dm/1");
@@ -935,12 +923,7 @@ describe("dispatch-qa-j", () => {
 	const SIGNAL = { signal: new AbortController().signal };
 
 	function toolWith(run: ProcessRunner, extra: Partial<DispatchToolDeps> = {}) {
-		return buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
-			log: { info() {}, warn() {} },
+		return buildTool({
 			run,
 			...extra,
 		});
@@ -1139,12 +1122,7 @@ describe("dispatch-qa-i-low", () => {
 		test("a freeze that starts during the approval card refuses the delegation", async () => {
 			const runs: string[][] = [];
 			let frozen: { reason: string } | undefined;
-			const tool = buildDispatchTool({
-				originKey: "discord/dm/200000000000000001",
-				ompExecutable: "omp",
-				homeDir: "/h",
-				workspaceDir: "/h/workspace",
-				log: { info() {}, warn() {} },
+			const tool = buildTool({
 				frozen: () => frozen as never,
 				run: async (cmd) => {
 					runs.push(cmd);
@@ -1163,12 +1141,7 @@ describe("dispatch-qa-i-low", () => {
 		test("simple mode passes the abort signal and a prompt without host tools", async () => {
 			let seenSignal: AbortSignal | undefined;
 			let cmdSeen: string[] = [];
-			const tool = buildDispatchTool({
-				originKey: "discord/dm/200000000000000001",
-				ompExecutable: "omp",
-				homeDir: "/h",
-				workspaceDir: "/h/workspace",
-				log: { info() {}, warn() {} },
+			const tool = buildTool({
 				run: async (cmd, opts) => {
 					cmdSeen = inlinePromptFile(cmd);
 					seenSignal = opts.signal;

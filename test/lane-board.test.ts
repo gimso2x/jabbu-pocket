@@ -22,7 +22,7 @@ import { CHANNEL, discordBinding, makeHome, type TestHome, WaitingDiscordTranspo
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
-import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 // Lane board: channels, subscriptions and read cursors over the real store, the turn-prompt
@@ -65,6 +65,9 @@ describe("lane-board", () => {
 		return originKey;
 	}
 
+	/** Two working lanes of `REPO_1`: `lane-a` and `lane-b`. */
+	const pair = () => [addLane("lane-a", REPO_1), addLane("lane-b", REPO_1)] as const;
+
 	function closeLane(name: string): void {
 		store.transitionLane(name, "done-claimed", { event: "claim" });
 		store.transitionLane(name, "closed", { event: "closed" });
@@ -85,8 +88,7 @@ describe("lane-board", () => {
 
 	describe("lane board channels and reads", () => {
 		test("AC-1: a lane's repo post reaches the same-repo lane only; general reaches all three", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			const c = addLane("lane-c", REPO_2);
 			expect(await board(a).post({ text: "src/x.ts 고치는 중" })).toBe(`posted #1 to ${boardRepoChannel(REPO_1)}`);
 			await board(a).post({ text: "모두에게", channel: BOARD_GENERAL });
@@ -120,8 +122,7 @@ describe("lane-board", () => {
 		});
 
 		test("an `after` jump ahead of the cursor leaves it alone; the next default read shows the gap again", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			const repo = boardRepoChannel(REPO_1);
 			for (let i = 1; i <= 5; i++) await board(a).post({ text: `글 ${i}` });
 			const jump = await board(b).read({ after: 4 });
@@ -140,8 +141,7 @@ describe("lane-board", () => {
 		});
 
 		test("`after` at or below the cursor still marks the returned posts; other channels keep their own cursors", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			const repo = boardRepoChannel(REPO_1);
 			await board(a).post({ text: "일반 글", channel: BOARD_GENERAL });
 			for (let i = 2; i <= 4; i++) await board(a).post({ text: `레포 글 ${i}` });
@@ -158,8 +158,7 @@ describe("lane-board", () => {
 		});
 
 		test("AC-3: limit 2 of 5 marks two read; the next default read returns the other three", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			for (let i = 1; i <= 5; i++) await board(a).post({ text: `글 ${i}` });
 			const first = await board(b).read({ limit: 2 });
 			expect(ids(first)).toEqual([1, 2]);
@@ -174,8 +173,7 @@ describe("lane-board", () => {
 		});
 
 		test("a post carrying an attachment note is read and noticed washed, never as a live handle", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			const c = addLane("lane-c", REPO_1);
 			const note = "[첨부: /home/dev/.jabbu/media/inbound/111_222/doc_1.txt (text/plain)]";
 			await board(a).post({ text: `리뷰 부탁\n${note}` });
@@ -291,8 +289,7 @@ describe("lane-board", () => {
 		const quote = (post: string): string => `<<<quoted-${FENCE}>>>\n\`\`\`\n${post}\n\`\`\`\n<<<end-quoted-${FENCE}>>>`;
 
 		test("AC-4: a lane's notice carries the posts' bodies as a quote, once; never the author's own, a closed lane or an idle wake", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			const c = addLane("lane-c", REPO_1);
 			closeLane("lane-c");
 			await board(a).post({ text: "src/x.ts 바꿈 BODY-ONE" });
@@ -323,8 +320,7 @@ describe("lane-board", () => {
 		});
 
 		test("AC-4: more than three posts carry the newest three cut at 200 characters; the rest is announced, not marked read", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			const repo = boardRepoChannel(REPO_1);
 			for (let i = 1; i <= 4; i++) await board(a).post({ text: `글${i} ${"가".repeat(300)}` });
 			await turn(b, "시작");
@@ -342,8 +338,7 @@ describe("lane-board", () => {
 		});
 
 		test("AC-4: a single truncated post keeps lastRead unread per channel and avoids splitting surrogates", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			const repo = boardRepoChannel(REPO_1);
 			const longText = `${"가".repeat(198)}😀끝`;
 			await board(a).post({ text: longText });
@@ -364,8 +359,7 @@ describe("lane-board", () => {
 		});
 
 		test("AC-4: a prompt the driver refused carries the posts again next turn and marks nothing", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			await turn(b, "시작");
 			await board(a).post({ text: "새 소식" });
 			const driver = drivers.get(b);
@@ -382,8 +376,7 @@ describe("lane-board", () => {
 		});
 
 		test("AC-4: a read post is not announced; the owner conversation gets no notice at all", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			await board(a).post({ text: "읽힐 글" });
 			await board(b).read();
 			await turn(b, "읽은 뒤");
@@ -398,8 +391,7 @@ describe("lane-board", () => {
 
 	describe("lane board mentions in the notice", () => {
 		test("AC-5: the oldest of five unread posts mentions B: it leads the notice as @나, the other two places are the newest", () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			addLane("lane-c", REPO_1);
 			return (async () => {
 				await board(a).post({ text: "CALL-B", mentions: ["lane-b"] });
@@ -414,8 +406,7 @@ describe("lane-board", () => {
 		});
 
 		test("AC-5: three mentions fill every place; without mentions the notice is the newest three", async () => {
-			const a = addLane("lane-a", REPO_1);
-			const b = addLane("lane-b", REPO_1);
+			const [a, b] = pair();
 			for (const n of [1, 2, 3, 4]) await board(a).post({ text: `CALL-${n}`, mentions: ["lane-b"] });
 			await board(a).post({ text: "PLAIN" });
 			expect(ids(boardNoticeFor(store, b, () => FENCE)?.block ?? "")).toEqual([2, 3, 4]);
@@ -463,11 +454,23 @@ describe("lane-board", () => {
 			return { h, a, b, c, tools, finish };
 		}
 
+		/** Runs `body` over `threeLanes(extra)` and releases the lanes afterwards. */
+		async function withThree(
+			body: (lanes: Awaited<ReturnType<typeof threeLanes>>) => Promise<void>,
+			extra: Parameters<typeof laneHarness>[1] = {},
+		): Promise<void> {
+			const lanes = await threeLanes(extra);
+			try {
+				await body(lanes);
+			} finally {
+				await lanes.finish();
+			}
+		}
+
 		const wakeRows = (calls: string[]): string[] => calls.filter((call) => call.includes("에서 이 레인을 불렀다"));
 
 		test("AC-1: a resting lane gets one board-mention row: core words, no post body, the after hint", async () => {
-			const { h, a, b, tools, finish } = await threeLanes();
-			try {
+			await withThree(async ({ h, a, b, tools }) => {
 				h.drivers.get(b.originKey)?.release();
 				await h.settle();
 				const before = h.prompts(b.originKey).length;
@@ -483,14 +486,11 @@ describe("lane-board", () => {
 				expect(rows[0]).not.toContain("SECRET-BODY-TEXT");
 				expect(rows[0]).toContain("jabbu_board_read {after: 0}");
 				expect(h.logs.some((line) => line.includes("lane_board_wake") && line.includes("woke"))).toBe(true);
-			} finally {
-				await finish();
-			}
+			});
 		});
 
 		test("AC-2/3: a lane in a turn gets the row steered in; two posts at once wake once; 10 minutes on it wakes again", async () => {
-			const { h, a, b, c, tools, finish } = await threeLanes();
-			try {
+			await withThree(async ({ h, a, b, c, tools }) => {
 				const [first, second] = await Promise.all([
 					tools(a.originKey)({ text: "from a", mentions: [b.name] }),
 					tools(c.originKey)({ text: "from c", mentions: [b.name] }),
@@ -509,14 +509,11 @@ describe("lane-board", () => {
 				expect(await tools(a.originKey)({ text: "later", mentions: [b.name] })).toEndWith(": woke");
 				await h.settle();
 				expect(h.store.getLane(b.name)?.meta.boardWakeAt).toBe((stamp ?? 0) + 10 * 60_000);
-			} finally {
-				await finish();
-			}
+			});
 		});
 
 		test("AC-3/4: paused, done-claimed and frozen lanes are held and keep no stamp; a refused send is failed and takes its stamp back", async () => {
-			const { h, a, b, c, tools, finish } = await threeLanes();
-			try {
+			await withThree(async ({ h, a, b, c, tools }) => {
 				h.store.transitionLane(b.name, "paused", { event: "pause" });
 				h.store.transitionLane(c.name, "done-claimed", { event: "claim" });
 				const held = await tools(a.originKey)({ text: "x", mentions: [b.name, c.name] });
@@ -530,28 +527,23 @@ describe("lane-board", () => {
 				expect(await tools(a.originKey)({ text: "y", mentions: [b.name] })).toEndWith(": held");
 				expect(h.store.getLane(b.name)?.meta.boardWakeAt).toBeUndefined();
 				h.freeze(false);
-			} finally {
-				await finish();
-			}
+			});
 		});
 
 		test("AC-3: a send the mailbox refuses is failed and leaves no stamp", async () => {
-			const { h, a, b, tools, finish } = await threeLanes({
-				routeFails: (record) => record.platformMessageId.includes(":board-mention:"),
-			});
-			try {
-				h.store.patchLane(b.name, undefined, { boardWakeAt: undefined });
-				expect(await tools(a.originKey)({ text: "x", mentions: [b.name] })).toEndWith(`${b.name}: failed`);
-				expect(h.store.getLane(b.name)?.meta.boardWakeAt).toBeUndefined();
-				expect(h.logs.some((line) => line.includes("lane_board_wake_failed"))).toBe(true);
-			} finally {
-				await finish();
-			}
+			await withThree(
+				async ({ h, a, b, tools }) => {
+					h.store.patchLane(b.name, undefined, { boardWakeAt: undefined });
+					expect(await tools(a.originKey)({ text: "x", mentions: [b.name] })).toEndWith(`${b.name}: failed`);
+					expect(h.store.getLane(b.name)?.meta.boardWakeAt).toBeUndefined();
+					expect(h.logs.some((line) => line.includes("lane_board_wake_failed"))).toBe(true);
+				},
+				{ routeFails: (record) => record.platformMessageId.includes(":board-mention:") },
+			);
 		});
 
 		test("AC-4: closed, unknown, own, other-repository names, more than three, and a conversation label are tool errors; duplicates count once", async () => {
-			const { h, a, b, c, tools, finish } = await threeLanes();
-			try {
+			await withThree(async ({ h, a, b, c, tools }) => {
 				const other = await h.manager.start({ title: "다른 저장소", cwd: makeRepo(repos), channel: CHANNEL });
 				h.store.transitionLane(c.name, "done-claimed", { event: "claim" });
 				h.store.transitionLane(c.name, "closed", { event: "closed" });
@@ -575,9 +567,7 @@ describe("lane-board", () => {
 				);
 				expect(h.store.laneBoard.getPost(1)?.mentions).toEqual([b.name]);
 				expect(h.store.laneBoard.getPost(2)?.mentions).toEqual([]);
-			} finally {
-				await finish();
-			}
+			});
 		});
 
 		test("without a wake callback a mention is stored and reported as stored", async () => {
@@ -788,6 +778,17 @@ describe("lane-tick-list", () => {
 		});
 	}
 
+	/** Runs `body` over a lane harness whose store holds `SHAPES`; the harness is closed afterwards. */
+	async function seeded(body: (h: LaneHarness) => void): Promise<void> {
+		const h = laneHarness(home.dir);
+		try {
+			seed(h.store);
+			body(h);
+		} finally {
+			h.close();
+		}
+	}
+
 	const SETTLED = SHAPES.filter((shape) => shape.close !== undefined && !shape.listed);
 	/**
 	 * What the first tick brings to rest: the stale status or root is drawn, an `asking` PR is held. (A lane without its
@@ -797,26 +798,19 @@ describe("lane-tick-list", () => {
 	const MINUTE = 60_000;
 
 	describe("closedSettled", () => {
-		test("is true exactly for a closed lane with nothing to follow and everything drawn", () => {
-			const h = laneHarness(home.dir);
-			try {
-				seed(h.store);
+		test("is true exactly for a closed lane with nothing to follow and everything drawn", () =>
+			seeded((h) => {
 				const settled = h.store
 					.listLanes()
 					.filter(closedSettled)
 					.map((lane) => lane.name);
 				expect(settled).toEqual(SETTLED.map((shape) => shape.name).sort());
-			} finally {
-				h.close();
-			}
-		});
+			}));
 	});
 
 	describe("tickLanes", () => {
-		test("a settled closed lane is read until it is 60 s old, then skipped until its row is written", () => {
-			const h = laneHarness(home.dir);
-			try {
-				seed(h.store);
+		test("a settled closed lane is read until it is 60 s old, then skipped until its row is written", () =>
+			seeded((h) => {
 				const all = SHAPES.length;
 				expect(tickLanes(h.store, NOW + MINUTE - 1)).toHaveLength(all);
 				expect(h.store.settledLanes.size).toBe(0);
@@ -829,15 +823,10 @@ describe("lane-tick-list", () => {
 						.map((shape) => shape.name)
 						.sort(),
 				);
-			} finally {
-				h.close();
-			}
-		});
+			}));
 
-		test("a write to a closed lane forgets it although its updated_at does not move", () => {
-			const h = laneHarness(home.dir);
-			try {
-				seed(h.store);
+		test("a write to a closed lane forgets it although its updated_at does not move", () =>
+			seeded((h) => {
 				tickLanes(h.store, NOW + MINUTE);
 				const before = h.store.getLane("landed-drawn")?.updatedAt;
 				h.advance(5 * MINUTE);
@@ -845,22 +834,14 @@ describe("lane-tick-list", () => {
 				expect(h.store.getLane("landed-drawn")?.updatedAt).toBe(before);
 				expect(h.store.settledLanes.has("landed-drawn")).toBe(false);
 				expect(tickLanes(h.store, NOW + 6 * MINUTE).map((lane) => lane.name)).toContain("landed-drawn");
-			} finally {
-				h.close();
-			}
-		});
+			}));
 
-		test("a row whose updated_at differs from the remembered one is read again", () => {
-			const h = laneHarness(home.dir);
-			try {
-				seed(h.store);
+		test("a row whose updated_at differs from the remembered one is read again", () =>
+			seeded((h) => {
 				tickLanes(h.store, NOW + MINUTE);
 				h.store.settledLanes.set("landed-drawn", NOW - 1);
 				expect(tickLanes(h.store, NOW + 2 * MINUTE).map((lane) => lane.name)).toContain("landed-drawn");
-			} finally {
-				h.close();
-			}
-		});
+			}));
 	});
 
 	describe("lane tick over a store with closed lanes", () => {

@@ -8,6 +8,7 @@ import { createLogger, type Logger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AGY_ACP_ARGS, AgyAcpClient, watchChildExit } from "../src/omp/agy-acp-client";
 import { AgyOmpDriver, type AgyOmpDriverOptions } from "../src/omp/agy-driver";
+import { appendTurnChunk, type NoticeScanState } from "../src/omp/agy-notice";
 import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import {
 	AGY_TOOL_KEEPALIVE_EVENT,
@@ -3190,4 +3191,73 @@ test("account pool: mid-turn 429 guards skip auto-resume when disabled, unsafe c
 			await driver.stop();
 		},
 	);
+});
+
+describe("agy keeps the old session when the config step after session/new|load fails", () => {
+	/** A started driver whose agy children turn "deaf" (config changes are not applied) once the `deaf` flag file exists. */
+	async function startDeafable() {
+		const harness = makeHarness();
+		const deafFlag = join(harness.root, "deaf");
+		writeFileSync(
+			join(harness.root, "bin", "agy"),
+			`#!/bin/sh\n[ -e "${deafFlag}" ] && export FAKE_AGY_DEAF_CONFIG=1\nexec "${BUN}" "${FAKE_SCRIPT}" "$@"\n`,
+		);
+		// The fake starts on another model, so every launch must change it: a deaf child fails the config step.
+		const driver = await running(harness.make({ model: "gemini-3.8-flash" }));
+		const pointerPath = join(harness.sessionDir, "agy-conversation.json");
+		return {
+			driver,
+			pointer: () => readFileSync(pointerPath, "utf8"),
+			deaf: (on: boolean) => (on ? writeFileSync(deafFlag, "") : rmSync(deafFlag)),
+		};
+	}
+
+	test.each([
+		["session/new", (d: AgyOmpDriver) => d.newSession()],
+		["session/load of another conversation", (d: AgyOmpDriver) => d.switchSession("fake-other-conversation-1234")],
+	])("%s then a refused config leaves the pointer and the session on the old conversation", async (_name, change) => {
+		const ctx = await startDeafable();
+		const old = (await ctx.driver.openSession()).sessionId;
+		const pointerBefore = ctx.pointer();
+		expect(JSON.parse(pointerBefore)).toMatchObject({ conversationId: old });
+
+		ctx.deaf(true);
+		await expect(change(ctx.driver)).rejects.toThrow(/agy acp start failed.*did not apply model/);
+		expect(ctx.pointer()).toBe(pointerBefore);
+
+		ctx.deaf(false);
+		expect(await ctx.driver.openSession()).toEqual({ resumed: true, sessionId: old });
+		await ctx.driver.stop();
+	});
+
+	test("a successful switch still moves the pointer to the loaded conversation", async () => {
+		const ctx = await startDeafable();
+		await ctx.driver.openSession();
+		expect(await ctx.driver.switchSession("fake-other-conversation-1234")).toEqual({ cancelled: false, resumed: true });
+		expect(JSON.parse(ctx.pointer())).toMatchObject({ conversationId: "fake-other-conversation-1234" });
+		await ctx.driver.stop();
+	});
+});
+
+describe("appendTurnChunk quota-line scan", () => {
+	const fresh = (): NoticeScanState => ({ text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false });
+
+	test("does not rescan an endless numeric retry line, and an over-long retry detail marks the tail dead", () => {
+		const state = fresh();
+		appendTurnChunk(state, "API error (attempt ");
+		let quota: string | undefined;
+		const start = performance.now();
+		for (let i = 0; i < 10000; i += 1) quota ??= appendTurnChunk(state, String(i % 10)).quota;
+		expect(quota).toBeUndefined();
+		expect(performance.now() - start).toBeLessThan(500);
+		expect(state.quotaLineDead).toBe(true);
+
+		const long = fresh();
+		appendTurnChunk(long, "API error (attempt ");
+		expect(long.quotaLineDead).toBe(false);
+		const result = appendTurnChunk(long, "1".repeat(200));
+		expect(result.quota).toBeUndefined();
+		expect(long.quotaLineDead).toBe(true);
+		expect(result.shown).toBe(long.text);
+	});
 });

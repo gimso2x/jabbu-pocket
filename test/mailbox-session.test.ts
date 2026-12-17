@@ -14,10 +14,13 @@ import {
 	assertSessionCreateAllowed,
 	clearSessionCreateBudget,
 	dispatchFailureOutcome,
+	isSessionCreateHeld,
 	openOriginWithBudget,
 	PRESET_MAX_NON_TRANSIENT_FAILURES,
 	PRESET_MAX_TRANSIENT_FAILURES,
 	readSessionCreateBudget,
+	recordSessionCreateFailure,
+	releaseSessionCreateBudgetForRetry,
 	SESSION_CREATE_MAX_FAILURES,
 	SessionCreateHeldError,
 	SessionLeaseHeldError,
@@ -1559,5 +1562,44 @@ describe("mailbox-ledger", () => {
 			expect(readSessionEntriesSince(file, "e1")?.map((entry) => entry.id)).toEqual(["e2", "e3"]);
 			expect(readSessionEntriesSince(file, null)?.map((entry) => entry.id)).toEqual(["e1", "e2", "e3"]);
 		});
+	});
+});
+
+describe("releaseSessionCreateBudgetForRetry", () => {
+	const log = createLogger({ sink: () => {}, clock: { now: () => 0 }, redact });
+	const open = () => openBotStore(":memory:", { now: () => 0 }, "UTC");
+
+	test("forgives one failure, lifts the hold, and one more failure re-locks", () => {
+		const store = open();
+		for (let i = 0; i < SESSION_CREATE_MAX_FAILURES; i++) recordSessionCreateFailure(store, "o1", "boom", i, log);
+		expect(isSessionCreateHeld(store, "o1")?.failures).toBe(SESSION_CREATE_MAX_FAILURES);
+		releaseSessionCreateBudgetForRetry(store, "o1");
+		expect(isSessionCreateHeld(store, "o1")).toBeUndefined();
+		expect(readSessionCreateBudget(store, "o1")).toMatchObject({
+			failures: SESSION_CREATE_MAX_FAILURES - 1,
+			exhausted: false,
+			reason: "boom",
+		});
+		recordSessionCreateFailure(store, "o1", "again", 9, log);
+		expect(isSessionCreateHeld(store, "o1")).toMatchObject({ failures: SESSION_CREATE_MAX_FAILURES, exhausted: true });
+		store.close();
+	});
+
+	test("is a no-op without a budget or with zero failures", () => {
+		const store = open();
+		releaseSessionCreateBudgetForRetry(store, "none");
+		expect(readSessionCreateBudget(store, "none")).toBeUndefined();
+		store.setCursor(
+			"session_create_budget:zero",
+			JSON.stringify({ failures: 0, exhausted: false, reason: "", updatedAt: 1 }),
+		);
+		releaseSessionCreateBudgetForRetry(store, "zero");
+		expect(readSessionCreateBudget(store, "zero")).toEqual({
+			failures: 0,
+			exhausted: false,
+			reason: "",
+			updatedAt: 1,
+		});
+		store.close();
 	});
 });

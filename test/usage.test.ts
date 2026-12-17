@@ -160,6 +160,9 @@ describe("usage", () => {
 		...over,
 	});
 
+	const fmt = (reports: UsageResponse["reports"], over: Partial<UsageResponse> = {}, tz?: string) =>
+		formatLimits(response({ reports, ...over }), tz);
+
 	/** A stand-in omp that answers `usage` with `body` (a shell script body). */
 	function fakeOmp(body: string): string {
 		const path = join(dir, "fake-omp");
@@ -173,28 +176,19 @@ describe("usage", () => {
 	describe("formatLimits / limitLine", () => {
 		test("a 5-hour window is named 5시간, an exhausted one says 한도 도달, and today's reset names the hour", () => {
 			const resetsAt = new Date(2026, 10, 21, 8, 30, 0).getTime();
-			const text = formatLimits(
-				response({
-					reports: [
+			const text = fmt([
+				{
+					provider: "zai",
+					limits: [
 						{
-							provider: "zai",
-							limits: [
-								{
-									label: "ZAI 5 Hours Token Quota",
-									amount: { unit: "tokens", usedFraction: 1, remainingFraction: 0 },
-									window: {
-										id: "5h",
-										label: "5 Hours",
-										resetsAt,
-										resetLabel: "tick",
-									},
-									status: "exhausted",
-								},
-							],
+							label: "ZAI 5 Hours Token Quota",
+							amount: { unit: "tokens", usedFraction: 1, remainingFraction: 0 },
+							window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
+							status: "exhausted",
 						},
 					],
-				}),
-			);
+				},
+			]);
 			// The reset time is the owner's zone (the formatter's), so the hour is matched, not pinned.
 			expect(text).toMatch(
 				/^OMP 사용량 · .+\n\nZAI\n• ZAI 5시간 Token Quota {2}0% 남음 · 한도 도달 · 오늘 \d{2}:\d{2} 충전$/,
@@ -204,23 +198,21 @@ describe("usage", () => {
 
 		test("a passed timezone renders the reset in that zone, and names it in the header", () => {
 			const resetsAt = Date.UTC(2026, 10, 21, 8, 30, 0);
-			const text = formatLimits(
-				response({
-					generatedAt: Date.UTC(2026, 10, 21, 0, 0, 0),
-					reports: [
-						{
-							provider: "zai",
-							limits: [
-								{
-									label: "ZAI 5 Hours Token Quota",
-									amount: { unit: "tokens", usedFraction: 1, remainingFraction: 0 },
-									window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
-									status: "exhausted",
-								},
-							],
-						},
-					],
-				}),
+			const text = fmt(
+				[
+					{
+						provider: "zai",
+						limits: [
+							{
+								label: "ZAI 5 Hours Token Quota",
+								amount: { unit: "tokens", usedFraction: 1, remainingFraction: 0 },
+								window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
+								status: "exhausted",
+							},
+						],
+					},
+				],
+				{ generatedAt: Date.UTC(2026, 10, 21, 0, 0, 0) },
 				"Asia/Seoul",
 			);
 			expect(text).toContain("OMP 사용량 · Asia/Seoul");
@@ -230,22 +222,20 @@ describe("usage", () => {
 
 		test("a reset past midnight in the passed zone is a date, not 오늘", () => {
 			const resetsAt = Date.UTC(2026, 10, 20, 16, 30, 0);
-			const text = formatLimits(
-				response({
-					generatedAt: Date.UTC(2026, 10, 20, 14, 0, 0),
-					reports: [
-						{
-							provider: "zai",
-							limits: [
-								{
-									label: "ZAI 5 Hours Token Quota",
-									amount: { unit: "tokens", remainingFraction: 0.5 },
-									window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
-								},
-							],
-						},
-					],
-				}),
+			const text = fmt(
+				[
+					{
+						provider: "zai",
+						limits: [
+							{
+								label: "ZAI 5 Hours Token Quota",
+								amount: { unit: "tokens", remainingFraction: 0.5 },
+								window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
+							},
+						],
+					},
+				],
+				{ generatedAt: Date.UTC(2026, 10, 20, 14, 0, 0) },
 				"Asia/Seoul",
 			);
 			// 14:00 UTC is 23:00 in Seoul on the 20th; the 01:30 reset is already the next Seoul day,
@@ -256,46 +246,38 @@ describe("usage", () => {
 
 		test("a weekly window is 주간; a remaining count is shown; expires/tick pick 만료/충전", () => {
 			const resetsAt = new Date(2026, 10, 21, 8, 30, 0).getTime();
-			const text = formatLimits(
-				response({
-					reports: [
+			const text = fmt([
+				{
+					provider: "zai",
+					limits: [
 						{
-							provider: "zai",
-							limits: [
-								{
-									label: "ZAI Weekly Token Quota",
-									amount: { unit: "tokens", remainingFraction: 0.6 },
-									window: { id: "1w", label: "Weekly", resetsAt },
-								},
-								{
-									label: "ZAI Zread Quota",
-									amount: { unit: "requests", used: 0, limit: 1000, remaining: 1000 },
-									window: { id: "1mo", label: "Monthly", resetsAt, resetLabel: "expires" },
-								},
-							],
+							label: "ZAI Weekly Token Quota",
+							amount: { unit: "tokens", remainingFraction: 0.6 },
+							window: { id: "1w", label: "Weekly", resetsAt },
+						},
+						{
+							label: "ZAI Zread Quota",
+							amount: { unit: "requests", used: 0, limit: 1000, remaining: 1000 },
+							window: { id: "1mo", label: "Monthly", resetsAt, resetLabel: "expires" },
 						},
 					],
-				}),
-			);
+				},
+			]);
 			expect(text).toContain("• ZAI 주간 Token Quota  60% 남음 · 오늘 ");
 			expect(text).toContain("• Monthly (ZAI Zread Quota)  100% 남음 · 1,000 requests 남음 · 오늘 ");
 			expect(text).toMatch(/• Monthly \(ZAI Zread Quota\).*만료/);
 		});
 
 		test("nothing readable says 남은 한도 미확인; percent is not repeated as a count", () => {
-			const text = formatLimits(
-				response({
-					reports: [
-						{
-							provider: "anthropic",
-							limits: [
-								{ label: "Claude 5 Hours", amount: { unit: "unknown" } },
-								{ label: "Claude Weekly", amount: { unit: "percent", remaining: 35 } },
-							],
-						},
+			const text = fmt([
+				{
+					provider: "anthropic",
+					limits: [
+						{ label: "Claude 5 Hours", amount: { unit: "unknown" } },
+						{ label: "Claude Weekly", amount: { unit: "percent", remaining: 35 } },
 					],
-				}),
-			);
+				},
+			]);
 			expect(text).toContain("• Claude 5 Hours  남은 한도 미확인");
 			// No window on the record: the label stays as omp wrote it.
 			expect(text).toContain("• Claude Weekly  35% 남음");
@@ -304,16 +286,16 @@ describe("usage", () => {
 
 		test("accounts split per provider, unreadable and disabled accounts get their own line", () => {
 			const one = { label: "Claude Weekly", amount: { unit: "percent", remainingFraction: 0.5 } };
-			const text = formatLimits(
-				response({
-					reports: [
-						{ provider: "anthropic", limits: [one] },
-						{ provider: "anthropic", limits: [one] },
-						{ provider: "openai-codex", limits: [] },
-					],
+			const text = fmt(
+				[
+					{ provider: "anthropic", limits: [one] },
+					{ provider: "anthropic", limits: [one] },
+					{ provider: "openai-codex", limits: [] },
+				],
+				{
 					accountsWithoutUsage: [{ provider: "google-antigravity" }, { provider: "anthropic", usageAuthRejected: 401 }],
 					disabledCredentials: [{ provider: "zai" }],
-				}),
+				},
 			);
 			expect(text).toContain("Claude · 계정 1\n• Claude Weekly  50% 남음");
 			expect(text).toContain("Claude · 계정 2\n• Claude Weekly  50% 남음");
@@ -324,23 +306,19 @@ describe("usage", () => {
 		});
 
 		test("no account at all says so instead of printing an empty block", () => {
-			expect(formatLimits(response())).toBe("OMP 사용량\n\n설정된 OMP 프로필에서 보고된 계정 한도가 없습니다.");
+			expect(fmt([])).toBe("OMP 사용량\n\n설정된 OMP 프로필에서 보고된 계정 한도가 없습니다.");
 		});
 
 		test("an out-of-range remaining fraction clamps to 0-100%, never 150% 남음", () => {
-			const text = formatLimits(
-				response({
-					reports: [
-						{
-							provider: "zai",
-							limits: [
-								{ label: "Over", amount: { unit: "percent", remainingFraction: 1.5 } },
-								{ label: "Under", amount: { unit: "percent", remainingFraction: -0.5 } },
-							],
-						},
+			const text = fmt([
+				{
+					provider: "zai",
+					limits: [
+						{ label: "Over", amount: { unit: "percent", remainingFraction: 1.5 } },
+						{ label: "Under", amount: { unit: "percent", remainingFraction: -0.5 } },
 					],
-				}),
-			);
+				},
+			]);
 			expect(text).toContain("• Over  100% 남음");
 			expect(text).toContain("• Under  0% 남음");
 			expect(text).not.toContain("150%");
@@ -624,11 +602,7 @@ describe("usage-limits-agy", () => {
 				remainingPct: 0,
 				resetsAt: Date.parse("2026-12-08T07:14:42Z"),
 			});
-			expect(rows[1]).toMatchObject({
-				label: "Gemini Models",
-				window: "5h",
-				remainingPct: 0,
-			});
+			expect(rows[1]).toMatchObject({ label: "Gemini Models", window: "5h", remainingPct: 0 });
 			expect(rows[1]?.resetsAt).toBeUndefined();
 			// Case-insensitive disabled is accepted, while other non-percentage strings remain mismatches.
 			const upper = parseAgy("Gemini Models\tFive Hour Limit Remaining\tDisabled\t");
@@ -656,9 +630,7 @@ describe("usage-limits-agy", () => {
 				alpha: "A".repeat(12),
 				beta: "B".repeat(12),
 			});
-			const { run, homes } = runnerByToken({
-				"12": { code: 0, stdout: "g\tFive hour limit\t50%\tx" },
-			});
+			const { run, homes } = runnerByToken({ "12": { code: 0, stdout: "g\tFive hour limit\t50%\tx" } });
 			const result = await collectAgyAccounts(ARGV, dir, "alpha", run);
 			expect(result?.accounts.map((a) => a.name)).toEqual(["alpha", "beta"]);
 			expect(result?.account).toBe("alpha");
@@ -770,11 +742,7 @@ describe("usage-limits-agy", () => {
 			const dir = accountsDir("one\ntwo\n", { one: "1".repeat(12), two: "2".repeat(12) });
 			let now = 1_000_000;
 			const options = { allowStaleOnFailure: true, now: () => now };
-			const goodRun: ProcessRunner = async () => ({
-				code: 0,
-				stdout: "g\tFive hour limit\t70%\tx",
-				timedOut: false,
-			});
+			const goodRun: ProcessRunner = async () => ({ code: 0, stdout: "g\tFive hour limit\t70%\tx", timedOut: false });
 			const good = await collectAgyAccounts(ARGV, dir, "one", goodRun, options);
 			expect(good?.stale).toBeUndefined();
 			expect(good?.accounts.every((a) => a.ok)).toBe(true);
@@ -791,10 +759,7 @@ describe("usage-limits-agy", () => {
 			expect(stale?.accounts.find((a) => a.name === "two")?.active).toBe(true);
 			expect(stale?.accounts.find((a) => a.name === "one")?.active).toBeUndefined();
 			expect(stale?.accounts.every((a) => a.ok && a.rows[0]?.remainingPct === 70)).toBe(true);
-			const fresh = await collectAgyAccounts(ARGV, dir, "two", transient, {
-				...options,
-				allowStaleOnFailure: false,
-			});
+			const fresh = await collectAgyAccounts(ARGV, dir, "two", transient, { ...options, allowStaleOnFailure: false });
 			expect(fresh?.stale).toBeUndefined();
 			expect(fresh?.accounts.every((a) => !a.ok)).toBe(true);
 			const expired: ProcessRunner = async () => ({
@@ -841,10 +806,7 @@ describe("usage-limits-agy", () => {
 			};
 			const result = await collectAgyAccounts(ARGV, accDir, undefined, run, { geminiDir });
 			expect(result?.accounts.every((a) => a.ok)).toBe(true);
-			expect(seen).toEqual({
-				"a@example.com": "iso-fresh-a",
-				"b@example.com": "slot-b",
-			});
+			expect(seen).toEqual({ "a@example.com": "iso-fresh-a", "b@example.com": "slot-b" });
 		});
 	});
 });

@@ -97,10 +97,12 @@ const registerTask = (ledger: TaskLedger, title: string, over: Partial<NewTask> 
 		...over,
 	});
 
+type LogEntry = { event: string; fields?: Record<string, unknown> };
+
 interface Rig {
 	ledger: TaskLedger;
 	deps: TaskDispatchDeps;
-	logs: { event: string; fields?: Record<string, unknown> }[];
+	logs: LogEntry[];
 	/** The worker start fails (after the documents were written and recorded): the local Mailbox origin or the remote ssh-omp start script. */
 	failAgentStart: { value: boolean };
 }
@@ -154,6 +156,10 @@ function rig(ops: TaskHostOps & TaskResumeOps, over: Partial<TaskDispatchDeps> =
 	};
 	return { ledger, deps, logs, failAgentStart };
 }
+
+const startLocal = (r: Rig, task = "go", spec: Partial<typeof SPEC> = {}) =>
+	startTask(r.deps, { spec: { ...SPEC, repo, ...spec }, task, host: null, worker: WORKER });
+const startWsl = (r: Rig, spec: typeof SPEC) => startTask(r.deps, { spec, task: "go", host: "wsl", worker: WORKER });
 
 const subjects = (dir: string, ...paths: string[]): string[] =>
 	git(dir, "log", "--format=%s", ...(paths.length === 0 ? [] : ["--", ...paths]))
@@ -229,7 +235,7 @@ function commitPlan(): void {
 /** `spec` started in records mode on the fake host `wsl`; `mirror` mirrors the row into `recordsRepo` through `ops`. */
 async function startRemote(spec = remoteSpec, remote = fakeRemote()) {
 	const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
-	const out = await startTask(r.deps, { spec, task: "go", host: "wsl", worker: WORKER });
+	const out = await startWsl(r, spec);
 	const row = r.ledger.require(TASK_ID);
 	const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
 	const mirror = (ops: Parameters<typeof mirrorRecords>[1] = remote) => mirrorRecords(row, ops, input);
@@ -245,7 +251,7 @@ const headFiles = (): string => git(recordsRepo, "show", "--name-only", "--forma
 describe("TASK 기록 분리: 로컬 기록 모드 시작 (AC-1)", () => {
 	test("로컬 기록 모드 시작: four documents land in recordsRepo, none on the task branch, one records commit", async () => {
 		const r = rig(createTaskHostOps({ recordsRepo }), { recordsRepo });
-		const out = await startTask(r.deps, { spec: { ...SPEC, repo }, task: "회전을 구현해", host: null, worker: WORKER });
+		const out = await startLocal(r, "회전을 구현해");
 		expect(out).toContain(`${TASK_ID} 등록·시작했습니다`);
 		const row = r.ledger.require(TASK_ID);
 		const docsDir = docsDirUnder(recordsRepo, TASK_ID);
@@ -273,14 +279,14 @@ describe("TASK 기록 분리: 로컬 기록 모드 시작 (AC-1)", () => {
 	test("로컬 기록 모드 시작: a spec plan is copied to <docsDir>/plans and recorded with the documents", async () => {
 		commitPlan();
 		const r = rig(createTaskHostOps({ recordsRepo }), { recordsRepo });
-		await startTask(r.deps, { spec: { ...SPEC, repo, goal: PLAN_GOAL }, task: "go", host: null, worker: WORKER });
+		await startLocal(r, "go", { goal: PLAN_GOAL });
 		expect(localText("plans/x.md")).toBe("# 스펙 X\n");
 		expect(headFiles()).toContain(`docs/tasks/${TASK_ID}/plans/x.md`);
 	});
 
 	test("without recordsRepo the documents stay a docs commit on the task branch, as before", async () => {
 		const r = rig(createTaskHostOps());
-		await startTask(r.deps, { spec: { ...SPEC, repo }, task: "go", host: null, worker: WORKER });
+		await startLocal(r);
 		const row = r.ledger.require(TASK_ID);
 		expect(row.docsDir).toBe(`${row.worktree}/docs/tasks/${TASK_ID}`);
 		expect(row.baseSha).toBe(git(repo, "rev-parse", "main"));
@@ -526,7 +532,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 	test("원격 호스트에 recordsDir가 없으면 시작 실패: 행과 워크트리를 만들지 않고 commitDocs를 부르지 않는다", async () => {
 		const remote = fakeRemote();
 		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(undefined) });
-		const out = await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const out = await startWsl(r, remoteSpec);
 		expect(out).toBe(`시작 실패: wsl에 recordsDir 없음 (${TASK_ID} 등록을 되돌렸습니다)`);
 		expect(r.ledger.list()).toEqual([]);
 		expect(remote.calls).toEqual([]);
@@ -539,7 +545,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		const remote = fakeRemote();
 		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
 		r.failAgentStart.value = true;
-		const out = await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const out = await startWsl(r, remoteSpec);
 		expect(out).toContain("시작 실패");
 		expect(r.ledger.list()).toEqual([]);
 		expect(remote.calls).toContain(`removeRecords ${docsDirUnder(REMOTE_DIR, TASK_ID)}`);
@@ -558,7 +564,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		};
 		const r = rig(throwing, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
 		r.failAgentStart.value = true;
-		const out = await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const out = await startWsl(r, remoteSpec);
 		expect(out).toContain("시작 실패");
 		expect(r.ledger.list()).toEqual([]);
 		expect(remote.files.size).toBe(TASK_DOC_NAMES.length); // the host copy survived: the removal failed
@@ -671,7 +677,7 @@ describe("TASK 기록 분리: 시작 실패 되돌림 (AC-14)", () => {
 	test("시작 실패: an agent that fails to start after the records commit leaves no documents and a revert commit", async () => {
 		const r = rig(createTaskHostOps({ recordsRepo }), { recordsRepo });
 		r.failAgentStart.value = true;
-		const out = await startTask(r.deps, { spec: { ...SPEC, repo }, task: "go", host: null, worker: WORKER });
+		const out = await startLocal(r);
 		expect(out).toContain(`시작 실패`);
 		expect(out).toContain(`${TASK_ID} 등록을 되돌렸습니다`);
 		expect(r.ledger.list()).toEqual([]);
@@ -702,7 +708,7 @@ describe("TASK 기록 분리: 시작 실패 되돌림 (AC-14)", () => {
 				headless.ensureOrigin(origin, dir);
 			},
 		};
-		const out = await startTask(r.deps, { spec: { ...SPEC, repo }, task: "go", host: null, worker: WORKER });
+		const out = await startLocal(r);
 		expect(out).toContain("시작 실패");
 		expect(r.ledger.list()).toEqual([]);
 		expect(existsSync(docsDirUnder(recordsRepo, TASK_ID))).toBe(false);
@@ -716,7 +722,7 @@ describe("TASK 기록 분리: 시작 실패 되돌림 (AC-14)", () => {
 	test("시작 실패: a failure before the documents exist makes no records commit at all", async () => {
 		const r = rig(createTaskHostOps({ recordsRepo }), { recordsRepo });
 		mkdirSync(`${repo}-t-${DAY}-01`);
-		const out = await startTask(r.deps, { spec: { ...SPEC, repo }, task: "go", host: null, worker: WORKER });
+		const out = await startLocal(r);
 		expect(out).toContain("워크트리 경로가 이미 있습니다");
 		expect(subjects(recordsRepo)).toEqual(["init"]);
 		expect(r.ledger.list()).toEqual([]);
@@ -902,7 +908,7 @@ describe("recordsTicker: 실패한 커밋은 다음 스윕에 다시 시도한�
 		}),
 	) {
 		let now = NOW;
-		const logs: { event: string; fields?: Record<string, unknown> }[] = [];
+		const logs: LogEntry[] = [];
 		const { git, commits } = fakeGit(failFirst);
 		const ticker = recordsTicker(
 			{
@@ -984,7 +990,7 @@ describe("rollbackRecords: 되돌림 커밋은 호출자의 committed 플래그�
 	test("제거 커밋이 실패하면 records_rollback_failed를 경고하고 failed를 돌려준다 (r35 F2)", async () => {
 		const { row, dir } = rowWithDocs(true);
 		git(recordsRepo, "checkout", "-q", "-b", "other"); // main이 아니면 제거 커밋이 실패한다
-		const warns: { event: string; fields?: Record<string, unknown> }[] = [];
+		const warns: LogEntry[] = [];
 		const log = { warn: (event: string, fields?: Record<string, unknown>) => warns.push({ event, fields }) };
 		const result = await rollbackRecords(row, createTaskHostOps(), recordsRepo, true, undefined, log);
 		expect(result).toMatchObject({ state: "failed" });
@@ -1000,7 +1006,7 @@ describe("rollbackRecords: 되돌림 커밋은 호출자의 committed 플래그�
 
 	test("ls-files 조사가 실패하면 제거 커밋 여부를 알 수 없어 경고한다 (r35 F2)", async () => {
 		const { row, dir } = rowWithDocs(false);
-		const warns: { event: string; fields?: Record<string, unknown> }[] = [];
+		const warns: LogEntry[] = [];
 		const log = { warn: (event: string, fields?: Record<string, unknown>) => warns.push({ event, fields }) };
 		const gitStub: GitRunner = async () => ({ code: 128, stdout: "", stderr: "fatal: not a git repository" });
 		const result = await rollbackRecords(row, createTaskHostOps(), recordsRepo, false, gitStub, log);
@@ -1019,7 +1025,7 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 	const MIN = 60_000;
 	let clockMs: number;
 	let ledger: TaskLedger;
-	let warns: { event: string; fields?: Record<string, unknown> }[];
+	let warns: LogEntry[];
 	let log: { info(): void; warn(event: string, fields?: Record<string, unknown>): void };
 
 	beforeEach(() => {

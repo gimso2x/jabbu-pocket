@@ -803,6 +803,59 @@ describe("session-heal", () => {
 		});
 	});
 
+	describe("newestSessionFile follows omp's continuation chain", () => {
+		const header = (id: string, continuationOf?: string, type = "session"): string =>
+			JSON.stringify({ type, id, ...(continuationOf === undefined ? {} : { continuationOf }) });
+		const sessionAt = (dir: string, name: string, head: string, mtimeSeconds: number): string =>
+			fileAt(dir, name, mtimeSeconds * 1000, `${head}\n{"type":"message"}\n`);
+
+		test("an older file whose header continues the newest one is the resumed session, also behind a title line and without a trailing newline", () => {
+			const dir = dirOf("chain-basic");
+			sessionAt(dir, "a.jsonl", header("sess-a"), 2000);
+			const b = sessionAt(dir, "b.jsonl", header("sess-b", "sess-a"), 1000);
+			expect(newestSessionFile(dir)).toBe(b);
+
+			const titled = dirOf("chain-title");
+			sessionAt(titled, "a.jsonl", header("sess-a"), 2000);
+			const tb = fileAt(titled, "b.jsonl", 1_000_000, `{"type":"title","title":"t"}\n${header("sess-b", "sess-a")}\n`);
+			expect(newestSessionFile(titled)).toBe(tb);
+
+			const bare = dirOf("chain-no-newline");
+			sessionAt(bare, "a.jsonl", header("sess-a"), 2000);
+			const bb = fileAt(bare, "b.jsonl", 1_000_000, header("sess-b", "sess-a"));
+			expect(newestSessionFile(bare)).toBe(bb);
+		});
+
+		test("a multi-hop chain ends at its last link", () => {
+			const dir = dirOf("chain-multi");
+			sessionAt(dir, "a.jsonl", header("sess-a"), 3000);
+			sessionAt(dir, "b.jsonl", header("sess-b", "sess-a"), 2000);
+			const c = sessionAt(dir, "c.jsonl", header("sess-c", "sess-b"), 1000);
+			expect(newestSessionFile(dir)).toBe(c);
+		});
+
+		test("without a usable continuation link the newest file wins; a cycle terminates", () => {
+			const gone = dirOf("chain-gone");
+			const a = sessionAt(gone, "a.jsonl", header("sess-a"), 2000);
+			sessionAt(gone, "b.jsonl", header("sess-b", "sess-gone"), 1000);
+			expect(newestSessionFile(gone)).toBe(a);
+
+			const cycle = dirOf("chain-cycle");
+			sessionAt(cycle, "a.jsonl", header("sess-a", "sess-b"), 2000);
+			sessionAt(cycle, "b.jsonl", header("sess-b", "sess-a"), 1000);
+			expect(newestSessionFile(cycle)).toBeDefined();
+		});
+
+		test("an invalid header, an empty file and a non-session record never count as a link", () => {
+			const dir = dirOf("chain-invalid");
+			const a = sessionAt(dir, "a.jsonl", header("sess-a"), 2000);
+			sessionAt(dir, "b.jsonl", "not json", 1000);
+			fileAt(dir, "c.jsonl", 500_000, "");
+			sessionAt(dir, "d.jsonl", header("sess-d", "sess-a", "message"), 800);
+			expect(newestSessionFile(dir)).toBe(a);
+		});
+	});
+
 	describe("healSessionModelFile backup staging (r45 F5)", () => {
 		test("a symlink at the backup name is replaced, not written through", () => {
 			const dir = dirOf("backup-symlink");

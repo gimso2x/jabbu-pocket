@@ -19,6 +19,7 @@ import {
 	type StallEscalation,
 	type TurnFailureEscalation,
 } from "../src/core/mailbox";
+import { STUCK_LOOP_PREFIX, stuckCancelReason } from "../src/core/stuck";
 import { COMMAND_TEXT } from "../src/core/types";
 import { DaemonStore } from "../src/daemon/daemon-store";
 import {
@@ -246,6 +247,17 @@ describe("classifyFailure", () => {
 	test("stuck_loop: the daemon's repeat-loop reason classifies as its own kind", () => {
 		expect(classifyFailure("stuck-loop: 같은 bash 호출 6번, 결과 그대로")).toEqual({ kind: "stuck_loop" });
 		expect(classifyFailure("stuck-loop: 같은 quota_check 호출 6번")).toEqual({ kind: "stuck_loop" });
+	});
+
+	test("stuck_loop: a limit-looking tool name in the reason still classifies as stuck_loop, with the prefix", () => {
+		for (const [tool, calls] of [
+			["quota_check", 6],
+			["rate_limit_status", 7],
+			["timeout_probe", 6],
+		] as const) {
+			expect(classifyFailure(stuckCancelReason(tool, calls))).toEqual({ kind: "stuck_loop" });
+		}
+		expect(stuckCancelReason("quota_check", 6).startsWith(STUCK_LOOP_PREFIX)).toBe(true);
 	});
 
 	test("unknown: unrelated messages fall back to unknown", () => {
@@ -799,4 +811,12 @@ describe("formatProviderLimitNotice", () => {
 		expect(text).toContain("🔥");
 		expect(text).not.toMatch(LONE_SURROGATE);
 	});
+});
+
+describe("classifyFailure: transient vs stuck-loop", () => {
+	test.each([
+		["HTTP 500 Internal Server Error", "transient"],
+		["processed 500 items", "unknown"],
+		["You exceeded your current quota, please check your plan and billing", "provider_limit"],
+	])("%s -> %s", (text, kind) => expect(String(classifyFailure(text).kind)).toBe(kind));
 });
