@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 메모리 임베딩 복구: #1938에서 빠졌던 `omp embedding setup|status|backfill` 명령과 `install.sh` 끝의 임베딩 질문(`JABBU_MEMORY_EMBEDDING`·`JABBU_MEMORY_EMBEDDING_KEY_FILE`)을 #1905 동작 그대로 되살렸습니다. 운영 봇이 실제로 쓰는 기능입니다.
+
 ## 0.2.26 — 2026-12-17
 
 > ⚠️ 기능 제거(#1938): `routine`(내장 정기 루틴)·`pr-intake`·`omp embedding`·`monitors export|apply` 명령과 자리비움 다이제스트가 빠졌습니다. 옛 설정 키 `routines`·`channels.discord.awayAfter`·`channels.discord.awayChannelIds`는 오류 없이 `config_key_ignored` 경고만 남기고 무시합니다. DB 스키마는 그대로(24)입니다.

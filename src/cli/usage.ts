@@ -173,6 +173,20 @@ export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp nam
                                  atomic rename, and trial it; a failed trial rolls the link back at once and reports the
                                  restore. --dry-run prints the plan without touching a file; --rollback restores the
                                  snapshot target and removes it (exit 1 when none is readable). exit 0 ok, 1 failed, 2 usage
+  omp embedding setup --local [--port <n>] [--no-backfill]
+  omp embedding setup --url <http(s)://…/v1> [--model <id>] [--key-file <path>] [--no-backfill]
+                                 optional mnemopi embedding of the bot's omp. --local downloads harrier-oss-v1-0.6b (sha256
+                                 checked) to ~/.local/share/jabbu-pocket/embedding and runs it in docker (container
+                                 jabbu-embed, llama.cpp server, 127.0.0.1:<port>, default 8318, API key in a 0600 file);
+                                 --url connects an existing OpenAI-compatible endpoint (--model default harrier-oss-v1-0.6b,
+                                 key read from --key-file). Probes the endpoint, writes memory.backend and mnemopi.embedding*
+                                 with omp config set under the bot's env (ompProfile, else the owner's agent dir) and reads
+                                 them back, then backfills unless --no-backfill. exit 0 ok, 1 failed, 2 usage
+  omp embedding status           omp's embedding settings, the jabbu-embed container, an endpoint probe and per-bank counts
+                                 of memories embedded with the active model; exit 1 when unset, the probe fails or a bank is unreadable
+  omp embedding backfill         embed every live mnemopi memory (main db and banks/) lacking a vector of the active model,
+                                 a few per request and committed per batch (a rerun resumes); old-model vectors are removed
+                                 only after a pass with no failure or skip. exit 1 when any memory failed or was skipped
 `;
 
 export const QUOTA_USAGE = `  quota status [--json]          show active per-provider quota holds and manual lifts
