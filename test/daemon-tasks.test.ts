@@ -87,12 +87,10 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		let probeReleases = 0;
 		const daemon = testDaemon({
 			// The `gated` host is this machine: its ssh commands run locally, except the ssh-omp worker-status probe,
-			// which is the sweep's async seam (held at the gate while `gateProbes` is on).
+			// which is the sweep's async seam (held at the gate while `gateProbes` is on). As ssh does, the words after
+			// the target are joined into one line for the remote shell.
 			hostRun: async (cmd, opts) => {
-				const remote = cmd
-					.slice(cmd.indexOf("--") + 2)
-					.slice(1)
-					.join(" ");
+				const remote = cmd.slice(cmd.indexOf("--") + 2).join(" ");
 				if (remote.includes("HAS_SESS")) {
 					if (gateProbes) {
 						probeWaits += 1;
@@ -294,6 +292,14 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		await rig.daemon.sweep();
 		await rig.until(() => rig.sweepDone() >= 3);
 	}, 15_000);
+
+	test("a remote task's sweep reads go through hostRun, never a bare ssh from PATH (no host lookup of `gated`)", async () => {
+		const rig = await boot(60_000);
+		rig.seed(["하나"], false);
+		await rig.daemon.sweepTasks();
+		expect(rig.sweepDone()).toBe(1);
+		expect(rig.lines.filter((line) => line.includes("task_read_failed"))).toEqual([]);
+	});
 
 	test("r56 D-F3: a working task on a removed host is skipped once with one owner notice, not failed every sweep", async () => {
 		const rig = await boot(60_000);
