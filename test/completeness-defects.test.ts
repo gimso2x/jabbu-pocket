@@ -118,19 +118,22 @@ describe("ledger identity and failure reason", () => {
 			expect(seen[0]?.storedSha).not.toBe(seen[0]?.newSha);
 		});
 
-		test("D1 a different origin or thread is a conflict naming that field only", () => {
+		test("D1 another origin of the same thread (a lane took or left it) is no conflict; another thread is", () => {
 			const seen: InboundConflict[] = [];
 			const store = d1Open((info) => seen.push(info));
 			store.ensureOrigin("o1", "/s/o1");
 			store.ensureOrigin("o2", "/s/o2");
 			store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: raw, threadRef: "t1" });
-			expect(
-				store.recordInbound({ originKey: "o2", platformMessageId: "m1", textRef: raw, threadRef: "t1" }).conflict,
-			).toBe(true);
+			const rerouted = store.recordInbound({ originKey: "o2", platformMessageId: "m1", textRef: raw, threadRef: "t1" });
+			expect(rerouted).toMatchObject({ inserted: false, conflict: false });
+			expect(rerouted.row.originKey).toBe("o1");
 			expect(
 				store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: raw, threadRef: "t2" }).conflict,
 			).toBe(true);
-			expect(seen.map((s) => s.fields)).toEqual([["origin"], ["thread"]]);
+			expect(
+				store.recordInbound({ originKey: "o2", platformMessageId: "m1", textRef: raw, threadRef: "t2" }).conflict,
+			).toBe(true);
+			expect(seen.map((s) => s.fields)).toEqual([["thread"], ["origin", "thread"]]);
 		});
 
 		test("D1 the daemon warning carries field=<names>", () => {
@@ -149,9 +152,9 @@ describe("ledger identity and failure reason", () => {
 			store.ensureOrigin("o1", "/s/o1");
 			store.ensureOrigin("o2", "/s/o2");
 			store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: raw });
-			store.recordInbound({ originKey: "o2", platformMessageId: "m1", textRef: "changed" });
+			store.recordInbound({ originKey: "o2", platformMessageId: "m1", textRef: "changed", threadRef: "t2" });
 			const line = lines.find((l) => l.includes("event=inbound_identity_conflict"));
-			expect(line).toContain('field="origin,text"'); // the logger quotes a value holding a comma
+			expect(line).toContain('field="origin,text,thread"'); // the logger quotes a value holding a comma
 			store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: raw, threadRef: "t9" });
 			expect(lines.at(-1)).toContain("field=thread ");
 			store.recordInbound({ originKey: "o1", platformMessageId: "m2", textRef: wrapped, identityText: raw });

@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 입수 장부(D1 후속): 레인이 대화 스레드를 맡거나 놓은 뒤 재시작이 그 스레드의 옛 메시지를 다시 읽어 다른 origin으로 넘겨도 `inbound_identity_conflict`로 세지 않습니다(첫 행 유지는 그대로). 같은 id가 다른 스레드로 오면 여전히 `origin,thread` 충돌입니다.
+
 ## 0.2.29 — 2026-12-17
 
 - 운영(#1951): 설치된 systemd 유닛이 `packaging/` 템플릿과 다르면 `doctor`가 유닛마다 `warn units` 줄(비교·교체 명령 포함)을 내고, `apply`가 영수증(`doctor.units`)·`verify` 단계·결과 알림에 그 이름을 붙입니다. 템플릿 수정(예: `OOMPolicy=continue`)이 운영 유닛에 조용히 빠지는 일을 막습니다. 경고라서 `head.last-good` 기록은 그대로입니다.
