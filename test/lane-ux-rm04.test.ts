@@ -8,13 +8,13 @@ import type { DiscordChannelConfig } from "../src/config";
 import type { TurnSettledInfo } from "../src/core/mailbox";
 import type { StallEscalation } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore } from "../src/core/origin";
-import { isLaneOrigin, taskOriginKey } from "../src/core/origin-prefixes";
+import { isLaneOrigin } from "../src/core/origin-prefixes";
 import { STALL_NOTIFY_MS } from "../src/core/types";
 import { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "../src/daemon/daemon-owner-post";
 import type { DaemonStore } from "../src/daemon/daemon-store";
-import { handleTurnSettled } from "../src/daemon/daemon-task-resume";
+import { handleTurnSettled } from "../src/daemon/daemon-turn-settled";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { routeLaneButtonAction } from "../src/daemon/lane-button-handler";
 import { DiscordBinding } from "../src/discord/binding";
@@ -26,9 +26,6 @@ import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import type { LaneClaim } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
-import { TASK_STOP_NOTE, taskStopActionId } from "../src/tasks/card-buttons";
-import { acceptanceItems } from "../src/tasks/docs";
-import { buildAcceptedCard } from "../src/tasks/notify";
 import { CHANNEL, GUILD, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { testDaemonOptions } from "./helpers/disk";
@@ -231,11 +228,6 @@ function makeAlertCtx(
 		lanesAvailable: false,
 		broker: undefined,
 		wikiNotes: undefined,
-		taskGates: undefined,
-		lander: undefined,
-		checkRunner: undefined,
-		remoteCheckRunner: undefined,
-		taskSweeper: undefined,
 		requestIdleSweep: () => {},
 	};
 }
@@ -274,38 +266,6 @@ describe("RM-04 owner-language alerts (#448)", () => {
 		});
 		expect(limit).toContain("12m 뒤");
 		expect(limit).toContain("anthropic/claude-opus-4-6");
-	});
-
-	test("routes [TASK] stall alert to task thread with Stop button while regular chat alert goes to owner DM", async () => {
-		const discord = withThread(freshDiscord(), THREAD_ROOT);
-		const { daemon, channels, options } = await bootDaemon(discord);
-		daemon.store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
-		const dmNotices: string[] = [];
-		const ctx = makeAlertCtx(daemon, channels, options, dmNotices);
-
-		const row = daemon.store.tasks.register({
-			title: "결제 모듈",
-			risk: "L2",
-			originKey: `discord/ch/${CHANNEL}/t/${THREAD_ROOT}`,
-			threadRef: `${CHANNEL}:${THREAD_ROOT}`,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["테스트 통과"]),
-		});
-		const taskOrigin = taskOriginKey(row.agent);
-		await notifyStall(ctx, stallNotice(taskOrigin, `${CHANNEL}:${THREAD_ROOT}`, "op-task-stall"));
-		const threadPosts = creates(
-			discord,
-			(c) => c.channelId === THREAD_ROOT && (c.content ?? "").includes("「결제 모듈」"),
-		);
-		expect(threadPosts).toHaveLength(1);
-		expect(customIds(threadPosts[0]?.components)).toEqual([taskStopActionId(row)]);
-		expect(dmNotices).toEqual([]);
-
-		// Regular chat DM alert keeps legacy owner DM wording untouched
-		await notifyStall(ctx, stallNotice(`discord/dm/${OWNER_DM}`, `${OWNER_DM}:m1`, "op-chat-stall"));
-		expect(dmNotices).toHaveLength(1);
-		expect(dmNotices[0]).toContain(`[자가보고] discord/dm/${OWNER_DM}`);
 	});
 });
 
@@ -665,55 +625,5 @@ describe("RM-04 proof card restore, stale card invalidation, & owner-only one-sh
 		expect(edits(discord, (e) => e.messageId === oldCardId).at(-1)?.content).toContain(
 			"이전 실행의 증빙 카드 버튼이라 무효화되었습니다.",
 		);
-	});
-
-	test("[TASK] accepted card carries one-shot Stop button; rejects non-owner, double click across restart, and old run after resume", async () => {
-		const discord = withThread(freshDiscord(), THREAD_ROOT);
-		const { daemon, logs, port } = await bootDaemon(discord);
-
-		const row = daemon.store.tasks.register({
-			title: "단발 태스크 중지",
-			risk: "L2",
-			originKey: `discord/ch/${CHANNEL}/t/${THREAD_ROOT}`,
-			threadRef: `${CHANNEL}:${THREAD_ROOT}`,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["ok"]),
-		});
-		const card = buildAcceptedCard(row, { goal: "목표", assumptions: "없음" }, undefined);
-		expect(card.buttons).toEqual([
-			{ actionId: taskStopActionId(row), label: "⏹ 중지", value: String(row.createdAt), style: "danger" },
-		]);
-		expect(card.note).toBe(TASK_STOP_NOTE);
-
-		const posted = await port.post(
-			{ conversationId: CHANNEL, threadId: THREAD_ROOT },
-			{ text: card.text, buttons: card.buttons },
-		);
-
-		// 1) Non-owner click rejected without pausing task
-		await clickInteraction(discord, taskStopActionId(row), THREAD_ROOT, posted.messageId, STRANGER);
-		expect(daemon.store.tasks.isPaused(daemon.store.tasks.require(row.taskId))).toBe(false);
-		expect(logs.some((l) => l.includes("event=action_denied"))).toBe(true);
-
-		// 2) Owner click pauses task once and strips card buttons
-		await clickInteraction(discord, taskStopActionId(row), THREAD_ROOT, posted.messageId, OWNER);
-		expect(daemon.store.tasks.isPaused(daemon.store.tasks.require(row.taskId))).toBe(true);
-		expect(daemon.store.tasks.require(row.taskId).notices[`stop:${row.createdAt}`]).toBeDefined();
-		expect(edits(discord, (e) => e.messageId === posted.messageId).at(-1)?.components).toEqual([]);
-
-		// 3) Restart daemon and click the same button again -> ignored (already_stopped)
-		await daemon.stop();
-		const { daemon: restarted, logs: logs2 } = await bootDaemon(discord);
-		await clickInteraction(discord, taskStopActionId(row), THREAD_ROOT, posted.messageId, OWNER);
-		expect(logs2.some((l) => l.includes("event=task_stop_ignored") && l.includes("already_stopped"))).toBe(true);
-
-		// 4) Resume task (`unpause:<ms>`) -> old run stop button is stale_run
-		await restarted.controlTask(row.taskId, "resume");
-		const refreshed = restarted.store.tasks.require(row.taskId);
-		expect(restarted.store.tasks.isPaused(refreshed)).toBe(false);
-		await clickInteraction(discord, taskStopActionId(row), THREAD_ROOT, posted.messageId, OWNER);
-		expect(logs2.some((l) => l.includes("event=task_stop_ignored") && l.includes("stale_run"))).toBe(true);
-		expect(restarted.store.tasks.isPaused(restarted.store.tasks.require(row.taskId))).toBe(false);
 	});
 });

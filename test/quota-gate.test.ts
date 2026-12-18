@@ -11,6 +11,8 @@ import { LIVE_FIELDS } from "../src/daemon/reload";
 import { DiscordChannel } from "../src/discord/channel";
 import { LaneManager } from "../src/lanes/manager";
 import { LaneInputError } from "../src/lanes/manager-constants";
+import { resolveWorkerTier } from "../src/lanes/worker-tier";
+import { skipExhaustedWorkerTier } from "../src/lanes/worker-tier-quota";
 import { createLogger } from "../src/log";
 import type { LaneModelTiers } from "../src/model-tiers";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
@@ -42,12 +44,6 @@ import {
 import { QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker } from "../src/ops/quota-recovery";
 import { executeQuotaReset } from "../src/ops/quota-reset";
 import { redact } from "../src/redact";
-import { startTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
-import type { NewTaskSpec } from "../src/tasks/docs";
-import { createTaskHostOps, type TaskHostOps, type TaskResumeOps } from "../src/tasks/host";
-import { TaskLedger } from "../src/tasks/ledger";
-import { resolveWorkerTier } from "../src/tasks/worker-tier";
-import { skipExhaustedSpecTier, skipExhaustedWorkerTier } from "../src/tasks/worker-tier-quota";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -56,7 +52,6 @@ import { ROOMY_STATFS } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
-import { fakeMailbox } from "./helpers/local-task";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 /** A lift lock wait on a virtual clock (from now, so a fresh lock stays fresh): each pause advances it. */
@@ -475,7 +470,7 @@ describe("quota-gate", () => {
 		});
 	});
 
-	describe("LaneManager and startTask integration", () => {
+	describe("LaneManager integration", () => {
 		test("LaneManager refuses held provider starts, allows other providers, force, and reuseOpen", async () => {
 			const repo = makeRepo(repos);
 			const now = BASE_NOW;
@@ -569,97 +564,6 @@ describe("quota-gate", () => {
 				await manager.stop();
 				store.close();
 			}
-		});
-
-		test("startTask blocks both local and remote new [TASK] on held provider and passes other/force", async () => {
-			const db = new Database(":memory:", { strict: true });
-			const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => BASE_NOW } });
-			const transport = new WaitingDiscordTransport();
-			const hostOps: TaskHostOps & TaskResumeOps = {
-				...createTaskHostOps(),
-				pathExists: async () => ({ ok: true, value: false }),
-				createWorktree: async () => ({ ok: true, value: null }),
-				removeWorktree: async () => undefined,
-				headOf: async () => ({ sha: "a".repeat(40), clean: true }),
-				writeFile: async () => ({ ok: true, value: null }),
-				readBytes: async () => ({ ok: true, value: undefined }),
-				readFile: async () => ({ ok: true, value: undefined }),
-				commitDocs: async () => ({ ok: true, value: "b".repeat(40) }),
-				readPlan: async () => ({ ok: true, value: undefined }),
-				removeRecords: async () => undefined,
-			};
-			const mailbox = fakeMailbox();
-			const logs: string[] = [];
-			const logFields: Array<{ event: string; fields: Record<string, unknown> | undefined }> = [];
-			const record = (event: string, fields?: Record<string, unknown>): void => {
-				logs.push(event);
-				logFields.push({ event, fields });
-			};
-			const deps: TaskDispatchDeps = {
-				ledger,
-				originKey: "discord/ch/111111111111111111/t/222222222222222222",
-				threadRef: () => "111111111111111111:222222222222222222",
-				rootText: () => "[TASK] quota check",
-				channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
-				now: () => BASE_NOW,
-				timezone: "Asia/Seoul",
-				workspaceDir: home.dir,
-				dispatchHosts: { wsl: { ssh: "wsl-ssh", workDir: "/r" } },
-				secretsDir: join(home.dir, "secrets"),
-				hostOps: () => hostOps,
-				hostLoad: IDLE_HOST_LOAD,
-				diskHeadroom: () => ({ path: "/r", freeBytes: 100 * 1024 ** 3, totalBytes: 200 * 1024 ** 3 }),
-				// The refused starts never reach a worker; the allowed local ones start on the daemon's headless port.
-				run: async () => ({ code: 0, stdout: "", timedOut: false }),
-				headless: mailbox.port,
-				log: { info: record, warn: record },
-				quotaRefusal: (model) =>
-					providerOfModel(model) === "anthropic" ? "프로바이더 쿼터 보류(anthropic: 5시간 96% 사용)" : undefined,
-				// The owner's confirmation for a forced start (the card the dispatch tool asks on).
-				confirmForce: async () => true,
-			};
-			const spec = {
-				title: "쿼터 테스트",
-				risk: "L3" as const,
-				goal: "목표",
-				scope: ["src/a.ts"],
-				exclusions: [],
-				acceptance: ["통과"],
-				repo: "/r/repo",
-				background: "배경",
-			};
-			const high = { tier: "high", tierReason: "L3", model: "anthropic/claude-opus-5-5" } as const;
-
-			const localBlocked = await startTask(deps, { spec, task: "구현", host: null, worker: high });
-			expect(localBlocked).toContain("시작 거부: 프로바이더 쿼터 보류(anthropic:");
-
-			const remoteBlocked = await startTask(deps, { spec, task: "구현", host: "wsl", worker: high });
-			expect(remoteBlocked).toContain("시작 거부: 프로바이더 쿼터 보류(anthropic:");
-			expect(ledger.listActive()).toHaveLength(0);
-			expect(logs.filter((event) => event === "task_start_refused_quota")).toHaveLength(2);
-
-			const otherAllowed = await startTask(deps, {
-				spec: { ...spec, risk: "L1" },
-				task: "구현",
-				host: null,
-				worker: { tier: "low", tierReason: "L1", model: "zai/glm-5.4" },
-			});
-			expect(otherAllowed).toContain("등록·시작했습니다");
-
-			const forced = await startTask(deps, { spec, task: "강행", host: null, worker: high, force: true });
-			expect(forced).toContain("등록·시작했습니다");
-			expect(logFields.filter((entry) => entry.event === "task_start_forced")).toEqual([
-				{ event: "task_start_forced", fields: { repo: "/r/repo", reason: "quota" } },
-			]);
-
-			// No confirmer, no force: the model's claim alone never passes a refusal.
-			const unconfirmed = await startTask(
-				{ ...deps, confirmForce: undefined },
-				{ spec, task: "강행", host: null, worker: high, force: true },
-			);
-			expect(unconfirmed).toContain("시작 거부: 프로바이더 쿼터 보류(anthropic:");
-			expect(ledger.listActive()).toHaveLength(2);
-			db.close();
 		});
 	});
 
@@ -1309,19 +1213,6 @@ function heldModels(...models: (string | undefined)[]): (model: string | undefin
 	return (model) => (models.includes(model) ? `프로바이더 쿼터 보류(${model ?? "omp 기본"})` : undefined);
 }
 
-function specOf(overrides: Partial<NewTaskSpec> = {}): NewTaskSpec {
-	return {
-		title: "티어 우회",
-		risk: "L2",
-		goal: "기본 티어 공급자가 소진되면 대체 티어로 시작한다",
-		scope: ["src/tasks/worker-tier-quota.ts"],
-		exclusions: [],
-		acceptance: ["단위 테스트 통과"],
-		repo: "/tmp/repo",
-		...overrides,
-	};
-}
-
 describe("skipExhaustedWorkerTier", () => {
 	test("기본 low 모델이 보류면 middle로 올려 시작하고 근거를 남긴다", () => {
 		const worker = resolveWorkerTier("L1", {}, MODELS);
@@ -1431,32 +1322,5 @@ describe("skipExhaustedWorkerTier", () => {
 			refusal: undefined,
 		});
 		expect(noCheck).toBe(worker);
-	});
-});
-
-describe("skipExhaustedSpecTier", () => {
-	test("[TASK] 기본 middle 모델이 보류면 spec 티어를 high로 바꾸고 이유를 남긴다", () => {
-		const spec = skipExhaustedSpecTier(specOf(), MODELS, heldModels("p-mid/m1"));
-
-		expect(spec.tier).toBe("high");
-		expect(spec.tierReason).toContain("(middle → high, 공급자 소진 우회)");
-		expect(spec.risk).toBe("L2");
-	});
-
-	test("[TASK] 명시 티어·L3 이상·전체 소진이면 spec을 바꾸지 않는다", () => {
-		const pinned = specOf({ tier: "middle" });
-		expect(skipExhaustedSpecTier(pinned, MODELS, heldModels("p-mid/m1"))).toBe(pinned);
-
-		const highRisk = specOf({ risk: "L3" });
-		expect(skipExhaustedSpecTier(highRisk, MODELS, heldModels("p-high/h1"))).toBe(highRisk);
-
-		const exhausted = specOf();
-		expect(skipExhaustedSpecTier(exhausted, MODELS, heldModels("p-mid/m1", "p-high/h1", "p-low/l1"))).toBe(exhausted);
-	});
-
-	test("[TASK] 위험 바닥이 L3로 올리는 주제 키워드는 우회하지 않는다", () => {
-		const migration = specOf({ risk: "L1", goal: "결제 스키마 변경 마이그레이션" });
-
-		expect(skipExhaustedSpecTier(migration, MODELS, heldModels("p-low/l1"))).toBe(migration);
 	});
 });

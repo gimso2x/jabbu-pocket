@@ -16,9 +16,9 @@ export interface SpaceInfo {
 	label: string;
 	/** Accent palette name the page puts on `documentElement.dataset.space`. */
 	theme: string;
-	/** Open TASKs and lanes in the space. */
+	/** Lanes in the space. */
 	count: number;
-	/** Of those, the ones that need the owner (blocked/review TASKs, lanes holding 보류). */
+	/** Of those, the ones that need the owner (lanes holding 보류). */
 	warn: number;
 }
 
@@ -31,8 +31,8 @@ export interface PinnedEntry {
 }
 
 /**
- * The spaces of this snapshot, in rail order: 전체, 본체, then every peer install found on a TASK, thread or lane
- * (at most eight, so Alt+0…9 covers the rail). Counts are open TASKs plus lanes; warn is the owner-needs-a-look part.
+ * The spaces of this snapshot, in rail order: 전체, 본체, then every peer install found on a thread or lane
+ * (at most eight, so Alt+0…9 covers the rail). Counts are lanes; warn is the owner-needs-a-look part.
  */
 export function collectSpaces(s: DashboardSnapshot): SpaceInfo[] {
 	const themes = ["indigo", "amber", "teal", "rose"];
@@ -41,17 +41,13 @@ export function collectSpaces(s: DashboardSnapshot): SpaceInfo[] {
 		if (install !== undefined && install !== "" && !installs.includes(install) && installs.length < 8)
 			installs.push(install);
 	};
-	if (s.tasks.ok) for (const task of s.tasks.items) note(task.install);
 	if (s.turns.ok) for (const thread of s.turns.threads) note(thread.install);
 	if (s.lanes.ok) for (const lane of s.lanes.items) note(lane.install);
 	const stat = (pick: (install: string | undefined) => boolean): { count: number; warn: number } => {
-		const tasks = s.tasks.ok ? s.tasks.items.filter((task) => task.open && pick(task.install)) : [];
 		const lanes = s.lanes.ok ? s.lanes.items.filter((lane) => pick(lane.install)) : [];
 		return {
-			count: tasks.length + lanes.length,
-			warn:
-				tasks.filter((task) => task.status === "blocked" || task.status === "review").length +
-				lanes.filter((lane) => effectiveLaneColumn(lane) === "attention").length,
+			count: lanes.length,
+			warn: lanes.filter((lane) => effectiveLaneColumn(lane) === "attention").length,
 		};
 	};
 	const spaces: SpaceInfo[] = [
@@ -69,14 +65,14 @@ export function collectSpaces(s: DashboardSnapshot): SpaceInfo[] {
 
 /**
  * Whether an entry or lane belongs to the space: `""`/`all` take everything, `self` the ones without a peer install,
- * any other id the entries whose peer install (own, or the TASK/thread they carry) is that id.
+ * any other id the entries whose peer install (own, or the thread they carry) is that id.
  */
 export function matchesSpace(
-	item: { install?: string; task?: { install?: string }; thread?: { install?: string } },
+	item: { install?: string; thread?: { install?: string } },
 	space: string | undefined,
 ): boolean {
 	if (space === undefined || space === "" || space === "all") return true;
-	const install = item.install ?? item.task?.install ?? item.thread?.install;
+	const install = item.install ?? item.thread?.install;
 	return space === "self" ? install === undefined : install === space;
 }
 
@@ -157,7 +153,6 @@ export function scopeSnapshot(s: DashboardSnapshot, space: string): DashboardSna
 	if (space === "" || space === "all") return s;
 	return {
 		...s,
-		tasks: s.tasks.ok ? { ...s.tasks, items: s.tasks.items.filter((task) => matchesSpace(task, space)) } : s.tasks,
 		turns: s.turns.ok
 			? { ...s.turns, threads: s.turns.threads.filter((thread) => matchesSpace(thread, space)) }
 			: s.turns,

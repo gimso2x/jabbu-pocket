@@ -2,21 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as real from "node:fs";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tasksCommand } from "../src/cli/tasks";
 import { type WatchFs, type WatchTimers, watchFiles } from "../src/core/file-watch";
 import { reloadGuarded } from "../src/daemon/config-watch";
 import type { Daemon } from "../src/daemon/daemon";
@@ -24,7 +13,6 @@ import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
-import { acceptanceItems } from "../src/tasks/docs";
 import {
 	BOT,
 	CHANNEL,
@@ -32,7 +20,6 @@ import {
 	GUILD,
 	makeHome,
 	OWNER,
-	OWNER_DM,
 	ownerMessage,
 	type TestHome,
 	WaitingDiscordTransport,
@@ -40,8 +27,6 @@ import {
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
-import { makeRepo } from "./helpers/git-fixtures";
-import { echoes } from "./helpers/turn-prompt";
 
 describe("reload", () => {
 	let home: TestHome;
@@ -74,7 +59,6 @@ describe("reload", () => {
 			bootId,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 			...over,
 		});
@@ -455,66 +439,6 @@ describe("reload", () => {
 		expect(row("600000000000000102")?.textRef).toBe("멘션 없이 둘");
 	});
 
-	test("reloading a config that turns wikiNotes on backfills the last three days of done tasks", async () => {
-		const root = mkdtempSync(join(tmpdir(), "jabbu-reload-wiki-"));
-		const repos: string[] = [];
-		try {
-			const client = join(root, "client");
-			mkdirSync(join(client, "integrations", "omp"), { recursive: true });
-			writeFileSync(join(client, "integrations", "omp", "omp-wiki-session-note.py"), "# fake client\n");
-			const agentDir = join(root, "agent");
-			const outbox = join(agentDir, "wiki-outbox");
-			const outboxIds = (): string[] =>
-				existsSync(outbox)
-					? readdirSync(outbox)
-							.filter((name) => name.endsWith(".json"))
-							.map((name) => name.slice(0, -".json".length))
-					: [];
-			const clock = { now: () => Date.now() };
-			const sessions = new FakeSessionStore();
-			daemon = testDaemon({
-				config: home.config,
-				channels: [discordBinding(new WaitingDiscordTransport())],
-				clock,
-				log: createLogger({ sink: () => undefined, clock, redact }),
-				bootId: "boot-reload-wiki",
-				sweepMs: 3_600_000,
-				gateSweepMs: 0,
-				taskSweepMs: 0,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			});
-			await daemon.start();
-			// Notes off at boot: closing a task writes nothing.
-			const repo = makeRepo(repos);
-			const row = daemon.store.tasks.register({
-				title: "로그 회전",
-				risk: "L2",
-				originKey: `discord/ch/${CHANNEL}/t/600000000000000300`,
-				threadRef: `${CHANNEL}:600000000000000300`,
-				host: null,
-				repo,
-				acceptance: acceptanceItems(["로그가 회전된다"]),
-			});
-			daemon.store.tasks.transition(row.taskId, "review", "bot");
-			expect(await tasksCommand(["close", row.taskId, "--as", "done"], home.dir)).toBe(0);
-			expect(outboxIds()).toEqual([]);
-			// Turning the notes on by reload backfills it (the reload backfill is fire-and-forget).
-			patchConfig({ wikiNotes: { client, agentDir } });
-			expect(daemon.reloadConfig("ipc")).toMatchObject({ ok: true, changed: ["wikiNotes"] });
-			const id = `jabbu-task-${row.taskId}`;
-			const deadline = Date.now() + 5_000;
-			while (!outboxIds().includes(id)) {
-				if (Date.now() > deadline) throw new Error("reload backfill did not write the task note");
-				// sleep-ok: polls for the fire-and-forget reload backfill with a deadline
-				await Bun.sleep(25);
-			}
-			expect(JSON.parse(readFileSync(join(outbox, `${id}.json`), "utf8")).title).toBe("작업 결과: 로그 회전");
-		} finally {
-			for (const repo of repos) rmSync(repo, { recursive: true, force: true });
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
-
 	describe("boot last-good", () => {
 		async function boot(bootConfigText: string | undefined): Promise<string[]> {
 			const lines: string[] = [];
@@ -586,84 +510,6 @@ describe("reload", () => {
 		spawned.signal("SIGTERM");
 		expect(await spawned.exited).toBe(0);
 	}, 20_000);
-
-	test("AC-9 (T-20261115-03): a reloaded lanes.models.middle reaches the next [TASK] through the running daemon's dispatch tool", async () => {
-		const transport = new WaitingDiscordTransport();
-		patchConfig({ lanes: { models: { middle: "a/one" } } });
-		daemon = await startReloadDaemon("boot-reload-tier", {
-			config: { ...home.config, lanes: { models: { middle: "a/one" } } },
-			channels: [discordBinding(transport)],
-		});
-		const running = daemon;
-		await transport.emitMessage(ownerMessage("600000000000000001", "[TASK] 등록해줘"));
-		await transport.waitForPosts((text) => echoes("[TASK] 등록해줘")(text));
-		// Fixture: the ledger records the worker model the real tool path hands it. The repo is a plain directory, so the
-		// start stops at `git worktree add` (before any worker call) and the registration is undone.
-		const ledger = running.store.tasks;
-		const register = ledger.register.bind(ledger);
-		const models: Array<string | null | undefined> = [];
-		ledger.register = (input) => {
-			models.push(input.worker?.model);
-			return register(input);
-		};
-		// The tool is taken once, before the reload: only a per-call read of the config can see the new model.
-		const tool = running.hostToolsFor(`discord/dm/${OWNER_DM}`).find((t) => t.name === "jabbu_dispatch");
-		if (tool === undefined) throw new Error("dispatch tool missing");
-		const repo = mkdtempSync(join(tmpdir(), "jabbu-reload-tier-"));
-		try {
-			const register1 = () =>
-				tool.execute(
-					{ task: "구현", taskSpec: { title: "t", risk: "L2", goal: "g", acceptance: ["a"], repo } },
-					{ signal: new AbortController().signal },
-				);
-			expect(await register1()).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
-			patchConfig({ lanes: { models: { middle: "b/two" } } });
-			expect(running.reloadConfig("ipc")).toMatchObject({ ok: true, changed: ["lanes"] });
-			expect(await register1()).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
-		} finally {
-			rmSync(repo, { recursive: true, force: true });
-		}
-		expect(models).toEqual(["a/one", "b/two"]);
-	});
-
-	test("AC-4 (T-20261127-06): a reloaded idStart numbers the next [TASK] through the running daemon's dispatch tool", async () => {
-		const transport = new WaitingDiscordTransport();
-		patchConfig({ idStart: 1 });
-		daemon = await startReloadDaemon("boot-reload-idstart", {
-			config: { ...home.config, idStart: 1, hostSessionCeiling: 0 }, // 0: the host's own omp sessions never refuse
-			channels: [discordBinding(transport)],
-		});
-		const running = daemon;
-		await transport.emitMessage(ownerMessage("600000000000000001", "[TASK] 등록해줘"));
-		await transport.waitForPosts((text) => echoes("[TASK] 등록해줘")(text));
-		// Fixture: the ledger records the worker model the real tool path hands it. The repo is a plain directory, so the
-		// start stops at `git worktree add` (before any worker call) and the registration is undone.
-		const ledger = running.store.tasks;
-		const register = ledger.register.bind(ledger);
-		const starts: Array<number | undefined> = [];
-		ledger.register = (input) => {
-			starts.push(input.idStart);
-			return register(input);
-		};
-		// The tool is taken once, before the reload: only a per-call read of the config can see the new start.
-		const tool = running.hostToolsFor(`discord/dm/${OWNER_DM}`).find((t) => t.name === "jabbu_dispatch");
-		if (tool === undefined) throw new Error("dispatch tool missing");
-		const repo = mkdtempSync(join(tmpdir(), "jabbu-reload-idstart-"));
-		try {
-			const register1 = () =>
-				tool.execute(
-					{ task: "구현", taskSpec: { title: "t", risk: "L2", goal: "g", acceptance: ["a"], repo } },
-					{ signal: new AbortController().signal },
-				);
-			expect(await register1()).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
-			patchConfig({ idStart: 101 });
-			expect(running.reloadConfig("ipc")).toMatchObject({ ok: true, changed: ["idStart"] });
-			expect(await register1()).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
-		} finally {
-			rmSync(repo, { recursive: true, force: true });
-		}
-		expect(starts).toEqual([1, 101]);
-	});
 
 	test("qa-z #29: a reload logs the new file's config warnings and carries them", async () => {
 		const lines: string[] = [];

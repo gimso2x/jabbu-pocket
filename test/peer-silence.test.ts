@@ -430,7 +430,6 @@ describe("peer-silence-daemon", () => {
 			bootId: "boot-peer-silence",
 			stopDrainMs: 0,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		daemon = started;

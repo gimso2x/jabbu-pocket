@@ -3,13 +3,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { failureLine, GitOutputCapError, type GitResult, type GitRunner, gitRunner } from "../lanes/verify";
 import { redact } from "../redact";
-import { taskTip } from "../tasks/gate";
 import { unquoteGitPath } from "./git-quoted-path";
 
 /**
- * `api/diff?lane=<name>` / `api/diff?task=<id>`: the change an owner is about to merge, read-only, per request, never
- * cached. The range is the one the independent review and the auto-land gate judge: the lane's `merge-base(base, sha)..sha`
- * (not `meta.baseSha`, which `!reopen` moves), the task's `merge-base(base, tip)..tip` without its own `docs/tasks`.
+ * `api/diff?lane=<name>`: the change an owner is about to merge, read-only, per request, never cached. The range is
+ * the one the independent review and the auto-land gate judge: the lane's `merge-base(base, sha)..sha` (not
+ * `meta.baseSha`, which `!reopen` moves).
  */
 
 export const DIFF_TOTAL_MAX = 400 * 1024;
@@ -26,11 +25,11 @@ export interface DiffFile {
 	hunks: string;
 }
 
-export type DiffSubject = { lane: string } | { task: string };
+export type DiffSubject = { lane: string };
 
 type Miss = {
 	ok: false;
-	error: "no_database" | "unknown_lane" | "unknown_task" | "no_claim" | "gone" | "remote_unsupported";
+	error: "no_database" | "unknown_lane" | "no_claim";
 };
 export type DiffAnswer =
 	| { ok: true; subject: string; base: string; sha: string; files: DiffFile[]; truncated: boolean }
@@ -43,8 +42,6 @@ interface Range {
 	baseRef: string;
 	sha: string;
 	label: string;
-	/** A task's own status documents are not part of the change. */
-	exclude: boolean;
 }
 
 /** Cuts at a line start under `max` characters. */
@@ -96,21 +93,7 @@ function resolveLane(db: Database, name: string): Range | Miss {
 		baseRef: `refs/heads/${meta.baseBranch}`,
 		sha: meta.sha,
 		label: `lane:${name}`,
-		exclude: false,
 	};
-}
-
-async function resolveTask(db: Database, id: string, git: GitRunner): Promise<Range | Miss> {
-	const row = db
-		.query<{ host: string | null; repo: string; branch: string }, [string]>(
-			"SELECT host, repo, branch FROM tasks WHERE task_id = ?",
-		)
-		.get(id);
-	if (row === null) return { ok: false, error: "unknown_task" };
-	if (row.host !== null) return { ok: false, error: "remote_unsupported" };
-	const tip = await taskTip(git, row);
-	if (tip === undefined) return { ok: false, error: "gone" };
-	return { repo: row.repo, baseRef: `refs/heads/${tip.baseBranch}`, sha: tip.sha, label: `task:${id}`, exclude: true };
 }
 
 /** Throws when git fails (the server answers 500 `diff_failed`); a diff past the raw cap answers `diff_too_large`. */
@@ -124,7 +107,7 @@ export async function readDiff(
 	const db = new Database(dbPath, { readonly: true, strict: true });
 	let range: Range | Miss;
 	try {
-		range = "lane" in subject ? resolveLane(db, subject.lane) : await resolveTask(db, subject.task, git);
+		range = resolveLane(db, subject.lane);
 	} finally {
 		db.close();
 	}
@@ -145,7 +128,6 @@ export async function readDiff(
 		"--no-renames",
 		"--unified=3",
 		`${base}..${range.sha}`,
-		...(range.exclude ? ["--", ".", ":!docs/tasks"] : []),
 	]).catch((error: unknown) => {
 		if (error instanceof GitOutputCapError) return undefined;
 		throw error;

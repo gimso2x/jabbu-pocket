@@ -1,7 +1,7 @@
 /** Minutes an owner question waits before the recommendation goes ahead. */
 export const OWNER_SILENCE_MINUTES = 30;
 
-/** The prompt a lane or [TASK] gets when its reversible question stayed unanswered for `minutes`. */
+/** The prompt a lane gets when its reversible question stayed unanswered for `minutes`. */
 export const silencePrompt = (minutes: number, recommend: string): string =>
 	`[오너 무응답 ${minutes}분] 추천안(${recommend})으로 범위를 좁혀 진행. 보고에 무응답 진행이라고 적을 것`;
 

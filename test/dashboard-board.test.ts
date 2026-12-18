@@ -23,25 +23,6 @@ describe("dashboard detail rendering", () => {
 		timezone: "Asia/Seoul",
 		daemon: { ok: false, error: "no daemon" },
 		turns: { ok: true, items: [], threads: [] },
-		tasks: {
-			ok: true,
-			items: [
-				{
-					taskId: "T-20261104-07",
-					title: "보드 통합",
-					risk: "L2",
-					status: "working",
-					host: "local",
-					agent: "t-20261104-07",
-					runtime: "headless",
-					branch: "task/T-20261104-07",
-					open: true,
-					updatedAt: "2026-11-04T09:00:00+09:00",
-					acChecked: 3,
-					acTotal: 13,
-				},
-			],
-		},
 		lanes: { ok: true, items: [] },
 		approvals: {
 			ok: true,

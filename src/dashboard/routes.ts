@@ -1,5 +1,5 @@
 /**
- * Path patterns of the dashboard server. A tunnel may mount the dashboard under a prefix (`/task/…`); every API route
+ * Path patterns of the dashboard server. A tunnel may mount the dashboard under a prefix (`/board/…`); every API route
  * matches with or without one. The page itself is `/` or a one-segment prefix only, and never `/api/` or `/healthz/`:
  * any other path ending in `/` is a 404.
  */

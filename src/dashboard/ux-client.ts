@@ -100,16 +100,6 @@ function uxHandleClick(target, event, doc, helpers) {
 		setNavMore(doc, !(nav && nav.classList.contains("is-more-open")));
 		return true;
 	}
-	const flowToggle = target.closest("[data-flow-closed-toggle]");
-	if (flowToggle) {
-		event.preventDefault();
-		const folds = Array.from(doc.querySelectorAll(".flow-fold"));
-		const openAll = folds.some((fold) => !fold.open);
-		for (const fold of folds) fold.open = openAll;
-		flowToggle.setAttribute("aria-expanded", openAll ? "true" : "false");
-		flowToggle.textContent = openAll ? "완료 모두 접기" : "완료 모두 펼치기";
-		return true;
-	}
 	const diffToggle = target.closest("[data-diff-toggle-all]");
 	if (diffToggle) {
 		event.preventDefault();

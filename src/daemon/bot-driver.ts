@@ -38,8 +38,6 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 	return (origin: string, sessionDir: string): OmpSessionDriver => {
 		const { config, preset, ompModel } = childSettingsOf(deps, origin);
 		const unattended = isUnattendedOrigin(origin);
-		if (isTaskOrigin(origin))
-			return deps.taskDriver(origin, sessionDir, withUnattendedEnv(deps.botRpcEnv(config.ompProfile), true));
 		const runtime = getRuntime(config.agent);
 		const mcpReg = runtime.capabilities.hostMcp ? deps.registerHostMcp?.(origin, deps.hostToolsFor(origin)) : undefined;
 		const hasHostTools = runtimeHasHostTools(config.agent, mcpReg !== undefined);

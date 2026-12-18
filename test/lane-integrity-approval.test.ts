@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseThreadRef } from "../src/core/normalize";
+import { createTaskHostOps, type TaskHostOps } from "../src/lanes/host";
 import { classifyLaneCompletion, type IntegrityRefusal, LaneDiffUnavailable } from "../src/lanes/integrity";
 import {
 	type IntegrityReaders,
@@ -14,7 +15,6 @@ import { CLAIM_GRACE_MS, OVERLAP_REPLY } from "../src/lanes/manager-constants";
 import type { LaneManagerDeps, LaneRequestOutcome } from "../src/lanes/manager-types";
 import type { ApprovalOrigin } from "../src/safety/choice-types";
 import type { LaneRow } from "../src/store/lane-rows";
-import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";

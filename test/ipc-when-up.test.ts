@@ -14,7 +14,6 @@ import {
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { askDaemon } from "../src/cli/tasks-ipc";
 import {
 	callDaemon,
 	callDaemonWhenUp,
@@ -197,17 +196,6 @@ describe("callDaemon malformed reply", () => {
 			);
 			expect(error).toBeInstanceOf(IpcBadReply);
 			expect(error).toBeInstanceOf(IpcNoResponse);
-		} finally {
-			listener.stop(true);
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	test("askDaemon reports a truncated reply as no_response, not unreachable", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-bad-"));
-		const listener = garbledDaemon(dir, '{"ok":true,"stat\n');
-		try {
-			expect(await askDaemon(dir, { op: "x" }, 10_000)).toBe("no_response");
 		} finally {
 			listener.stop(true);
 			rmSync(dir, { recursive: true, force: true });

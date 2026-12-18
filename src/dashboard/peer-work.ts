@@ -1,36 +1,16 @@
 import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { discordThreadHref } from "../channel/discord-ids";
-import { previewLine } from "../core/preview-line";
-import { discordSentAt } from "../discord/backfill";
-import { type FlowTransition, taskFlowStatus, taskStage } from "../flow/task-flow";
 import { redact } from "../redact";
-import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "../store/lane-duration";
+import { laneDurationSamples } from "../store/lane-duration";
 import { type TypicalDuration, typicalDuration } from "../store/turn-duration";
-import type { TaskHostOps } from "../tasks/host";
-import { type ReadTask, readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
-import { headlessStatusFromLedger } from "../tasks/runtime";
-import { localIso } from "../time";
 import type { PeerInstall } from "./peers";
 import { readDb, rows } from "./read-db";
-import { sharedTaskEvalMemo } from "./task-eval-memo";
-import { taskTurnFields } from "./turn";
-import {
-	extractRepoName,
-	FLOW_WINDOW_MS,
-	type FlowChainInfo,
-	type FlowStepInfo,
-	type LaneInfo,
-	originLabel,
-	type TaskInfo,
-	withTimeout,
-} from "./work-types";
+import { extractRepoName, type LaneInfo, originLabel } from "./work-types";
 
-export { originLabel, withTimeout };
+export { originLabel };
 
 const ACTIVE_LAND_STATES = "'pending','pr-open','blocked','merged-not-pushed'";
-const FLOW_NOW_MSG_CHARS = 70;
 
 const safeHttpsUrl = (raw: unknown): string | undefined =>
 	typeof raw === "string" && raw.startsWith("https://") ? raw : undefined;
@@ -45,20 +25,8 @@ export function readLaneTitleMap(db: Database): Map<string, string> {
 	return map;
 }
 
-/** Registration to first `working → review` move (ms) of every TASK in the last 30 days, newest first, up to 200. */
-export function taskDurationSamples(db: Database, now: number): number[] {
-	return rows<{ ms: number }>(
-		db,
-		`SELECT MIN(tr.at) - t.created_at AS ms FROM task_transitions tr JOIN tasks t ON t.task_id = tr.task_id
-		WHERE tr.from_status = 'working' AND tr.to_status = 'review'
-		GROUP BY tr.task_id HAVING MIN(tr.at) >= ? ORDER BY MIN(tr.at) DESC LIMIT ?`,
-		now - TURN_SAMPLE_WINDOW_MS,
-		TURN_SAMPLE_LIMIT,
-	).map((row) => row.ms);
-}
-
 function withPeerDb<T>(peer: PeerInstall, fn: (db: Database) => T): T | undefined {
-	// A remote peer's jabbu.db is not on this host's filesystem; its lanes and flows arrive through the ssh peer view.
+	// A remote peer's jabbu.db is not on this host's filesystem; its lanes arrive through the ssh peer view.
 	if (peer.ssh !== undefined) return undefined;
 	const dbPath = join(peer.home, "jabbu.db");
 	if (!existsSync(dbPath)) return undefined;
@@ -154,237 +122,4 @@ export function buildLanesSection(
 	];
 	entries.sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAtMs - a.updatedAtMs);
 	return { items: entries.map((entry) => entry.info) };
-}
-
-export function baseTask({ row, broken }: ReadTask, timezone: string, install?: string): TaskInfo {
-	const open = row.status !== "done" && row.status !== "cancelled";
-	return {
-		taskId: install === undefined ? row.taskId : `${install}:${row.taskId}`,
-		...(install === undefined ? {} : { install, rawTaskId: row.taskId }),
-		title: redact(row.title),
-		risk: row.risk,
-		status: row.status,
-		host: row.host ?? "local",
-		agent: row.agent,
-		runtime: row.runtime,
-		branch: row.branch,
-		open,
-		updatedAt: localIso(row.updatedAt, timezone),
-		...(row.closedAt === null ? {} : { closedAt: localIso(row.closedAt, timezone) }),
-		acTotal: row.acceptance.length,
-		...(broken.length === 0 ? {} : { error: `${broken.join("·")} 손상` }),
-	};
-}
-
-export function makeDurationOf(
-	getDb: () => Database,
-	now: number,
-): (row: TaskRow) => { typical?: TypicalDuration; elapsedMs?: number } {
-	let taskTypical: { value: TypicalDuration | undefined } | undefined;
-	return (row: TaskRow) => {
-		if (row.status !== "working") return {};
-		if (taskTypical === undefined) {
-			try {
-				taskTypical = { value: typicalDuration(taskDurationSamples(getDb(), now)) };
-			} catch {
-				taskTypical = { value: undefined };
-			}
-		}
-		const typical = taskTypical.value;
-		return typical === undefined ? {} : { typical, elapsedMs: Math.max(0, now - row.createdAt) };
-	};
-}
-
-/** The open TASKs, and the ones closed in the last `closedDays` (newest first, at most `closedLimit`). */
-export function readTaskLists(
-	db: Database,
-	now: number,
-	closedDays: number,
-	closedLimit: number,
-): { open: ReadTask[]; closed: ReadTask[] } {
-	return {
-		open: rows<TaskSql>(db, "SELECT * FROM tasks WHERE status IN ('working','blocked','review') ORDER BY task_id").map(
-			readTaskSql,
-		),
-		closed: rows<TaskSql>(
-			db,
-			"SELECT * FROM tasks WHERE status IN ('done','cancelled') AND closed_at >= ? ORDER BY closed_at DESC LIMIT ?",
-			now - closedDays * 86_400_000,
-			closedLimit,
-		).map(readTaskSql),
-	};
-}
-
-/** Reads open and recent closed TASKs from every configured peer DB; unreadable peers are skipped. */
-export async function readPeerTasks(
-	peers: readonly PeerInstall[],
-	opts: {
-		now: number;
-		timezone: string;
-		closedDays: number;
-		closedLimit: number;
-		evalTimeoutMs: number;
-		localHostOps: () => TaskHostOps;
-		message: (error: unknown) => string;
-	},
-): Promise<{ open: TaskInfo[]; closed: TaskInfo[] }> {
-	const openAll: TaskInfo[] = [];
-	const closedAll: Array<{ closedAt: number; info: TaskInfo }> = [];
-	for (const peer of peers) {
-		// A remote peer's jabbu.db is not on this host's filesystem.
-		if (peer.ssh !== undefined) continue;
-		const dbPath = join(peer.home, "jabbu.db");
-		if (!existsSync(dbPath)) continue;
-		try {
-			const db = readDb(dbPath);
-			const durationOf = makeDurationOf(() => db, opts.now);
-			const { open: openRows, closed: closedRows } = readTaskLists(db, opts.now, opts.closedDays, opts.closedLimit);
-			const described = await Promise.all(
-				openRows.map(async ({ row, broken }): Promise<TaskInfo> => {
-					const info: TaskInfo = { ...baseTask({ row, broken }, opts.timezone, peer.name), ...durationOf(row) };
-					if (row.runtime === "headless") info.worker = { ok: true, status: headlessStatusFromLedger(db, row) };
-					const evalRes =
-						row.host === null
-							? await withTimeout(
-									(async () => sharedTaskEvalMemo.evaluate(row, opts.localHostOps()))(),
-									opts.evalTimeoutMs,
-									`${row.taskId} evaluation`,
-								).catch((error: unknown) => ({ ok: false as const, error: opts.message(error) }))
-							: undefined;
-					if (evalRes?.ok) {
-						const j = evalRes.judgement;
-						Object.assign(info, {
-							acChecked: j.acChecked,
-							stepsDone: j.stepsDone,
-							stepsTotal: j.stepsTotal,
-							progress: {
-								status: j.status,
-								updated: j.updatedAt,
-								current: redact(j.current),
-								blockedReason: redact(j.blockedReason),
-							},
-							acceptance: j.acceptance.map((item) => ({ ...item, text: redact(item.text) })),
-							steps: j.steps.map((step) => ({ ...step, text: redact(step.text) })),
-						});
-					} else if (evalRes !== undefined) {
-						info.error = [info.error ?? [], opts.message(evalRes.error)].flat().join(" · ");
-					}
-					return Object.assign(info, taskTurnFields(row, evalRes?.ok ? evalRes.judgement : undefined));
-				}),
-			);
-			openAll.push(...described);
-			for (const read of closedRows)
-				closedAll.push({ closedAt: read.row.closedAt ?? 0, info: baseTask(read, opts.timezone, peer.name) });
-		} catch {
-			// Skip unreadable peer DB so own snapshot sections remain intact.
-		}
-	}
-	closedAll.sort((a, b) => b.closedAt - a.closedAt);
-	return { open: openAll, closed: closedAll.slice(0, opts.closedLimit).map((entry) => entry.info) };
-}
-
-function buildFlowsFromDb(
-	handle: Database,
-	opts: {
-		now: number;
-		timezone: string;
-		iso: (ms: number) => string;
-		peerReview: boolean;
-		channelNames?: Record<string, string>;
-		discordGuild: string | null;
-		install?: string;
-	},
-): Array<{ open: boolean; updatedAt: number; info: FlowChainInfo }> {
-	const { now, timezone, iso, peerReview, channelNames, discordGuild, install } = opts;
-	const since = now - FLOW_WINDOW_MS;
-	const scope =
-		"thread_ref IN (SELECT thread_ref FROM tasks WHERE created_at >= ? OR status IN ('working','blocked','review'))";
-	const read = rows<TaskSql>(handle, `SELECT * FROM tasks WHERE ${scope} ORDER BY created_at, task_id`, since).map(
-		(r) => readTaskSql(r).row,
-	);
-	if (read.length === 0) return [];
-	const transitions = rows<FlowTransition>(
-		handle,
-		`SELECT task_id AS taskId, from_status AS fromStatus, to_status AS toStatus, actor, reason, at
-		FROM task_transitions WHERE task_id IN (SELECT task_id FROM tasks WHERE ${scope}) ORDER BY transition_id`,
-		since,
-	);
-	const statuses = taskFlowStatus(read, transitions, peerReview);
-	const durationOf = makeDurationOf(() => handle, now);
-	const threads = new Map<string, TaskRow[]>();
-	for (const row of read) threads.set(row.threadRef, [...(threads.get(row.threadRef) ?? []), row]);
-	const prefixId = (taskId: string): string => (install === undefined ? taskId : `${install}:${taskId}`);
-	return [...threads].map(([rawThreadRef, list]) => {
-		const steps = list.map((row): FlowStepInfo => {
-			const stage = taskStage(row, statuses, timezone);
-			return {
-				taskId: prefixId(row.taskId),
-				title: redact(row.title),
-				status: row.status,
-				risk: row.risk,
-				host: row.host ?? "local",
-				branch: row.branch,
-				createdAt: iso(row.createdAt),
-				...(row.closedAt === null ? {} : { closedAt: iso(row.closedAt) }),
-				acTotal: row.acceptance.length,
-				stage: { ...stage, msg: redact(stage.msg) },
-				...durationOf(row),
-			};
-		});
-		const open = list.filter((row) => row.status !== "done" && row.status !== "cancelled");
-		const here = open.find((row) => row.status === "blocked") ?? open[0];
-		const updatedAt = Math.max(...list.map((row) => row.updatedAt));
-		let line: string;
-		if (here === undefined) {
-			const closedAt = Math.max(...list.map((row) => row.closedAt ?? row.updatedAt));
-			line = `모두 완료 · 마지막 종료 ${iso(closedAt).slice(5, 16).replace("T", " ")}`;
-		} else {
-			const stage = steps.find((step) => step.taskId === prefixId(here.taskId))?.stage;
-			const msg = Array.from((stage?.msg ?? "").replace(/\s+/g, " ").trim());
-			const cut = msg.length > FLOW_NOW_MSG_CHARS ? `${msg.slice(0, FLOW_NOW_MSG_CHARS - 1).join("")}…` : msg.join("");
-			line = `${here.taskId} ${stage?.label ?? ""}${cut === "" ? "" : ` · ${cut}`}${open.length > 1 ? ` · 외 열림 ${open.length - 1}` : ""}`;
-		}
-		const request = rows<{ text_ref: string; platform_message_id: string; created_at: number }>(
-			handle,
-			"SELECT text_ref, platform_message_id, created_at FROM inbound WHERE thread_ref = ? ORDER BY inbound_id LIMIT 1",
-			rawThreadRef,
-		)[0];
-		const text = request?.text_ref.replace(/<(https?:[^|>]+)\|([^>]+)>/g, "$2").replace(/<https?:\/\/([^>]+)>/g, "$1");
-		const rawOriginKey = list[0]?.originKey ?? "";
-		const originKey = install === undefined || rawOriginKey === "" ? rawOriginKey : `${install}:${rawOriginKey}`;
-		const rawPlace = originLabel(rawOriginKey, channelNames);
-		const place =
-			install === undefined ? rawPlace : [install, rawPlace ?? ""].filter((p) => p !== "").join(" · ") || null;
-		const info: FlowChainInfo = {
-			threadRef: install === undefined ? rawThreadRef : `${install}:${rawThreadRef}`,
-			originKey,
-			place,
-			title: text === undefined ? "(원문 없음)" : previewLine(text, list[0]?.title),
-			// A backfilled request was sent before it was read: its send time, not its ingest time.
-			requestedAt: request === undefined ? null : iso(discordSentAt(request.platform_message_id) ?? request.created_at),
-			updatedAt: iso(updatedAt),
-			done: list.filter((row) => row.status === "done").length,
-			total: list.length,
-			here: here === undefined ? null : prefixId(here.taskId),
-			now: line,
-			tasks: steps,
-			discordHref: discordThreadHref(discordGuild, rawOriginKey, rawThreadRef),
-		};
-		return { open: open.length > 0, updatedAt, info };
-	});
-}
-
-/** Own and peer TASK flow chains, open chains first then newest update first. */
-export function buildFlowsSection(
-	ownDb: Database,
-	opts: Omit<Parameters<typeof buildFlowsFromDb>[1], "install"> & { peers?: readonly PeerInstall[] },
-): { items: FlowChainInfo[] } {
-	const chains = [
-		...buildFlowsFromDb(ownDb, opts),
-		...(opts.peers ?? []).flatMap(
-			(peer) => withPeerDb(peer, (db) => buildFlowsFromDb(db, { ...opts, install: peer.name })) ?? [],
-		),
-	];
-	chains.sort((a, b) => Number(b.open) - Number(a.open) || b.updatedAt - a.updatedAt);
-	return { items: chains.map((chain) => chain.info) };
 }

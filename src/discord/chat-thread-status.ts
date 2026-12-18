@@ -21,7 +21,7 @@ const TRACKED_THREADS_MAX = 1000;
 
 /**
  * Normal conversation threads' `[working]` / `[done]` title sync, with coalesced 429 retry for Discord's
- * 2-renames-per-10-minutes channel limit. Threads owned by an open lane or [TASK] are skipped.
+ * 2-renames-per-10-minutes channel limit. Threads owned by an open lane are skipped.
  *
  * Only a thread the channel already knows is renamed: an inline channel root carries a thread ref of its own message
  * id, and reading it back would cost a lookup the inbound path promises not to make.

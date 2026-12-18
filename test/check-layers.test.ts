@@ -142,19 +142,19 @@ const loader = () => import("../flow/i");
 
 	test("규칙은 §2.1 그림 전체를 따른다: 위 층은 모두 금지, 같은 줄은 기존 금지 셋만", () => {
 		const denied = [
-			["core", "tasks"],
+			["core", "dispatch"],
 			["store", "lanes"],
 			["dashboard", "daemon"],
 			["brief", "dashboard"],
-			["(root)", "tasks"],
+			["(root)", "dispatch"],
 			["lanes", "discord"],
 			["discord", "dashboard"],
 		];
 		const allowed = [
 			["main", "cli"],
 			["daemon", "lanes"],
-			["lanes", "tasks"],
-			["tasks", "lanes"],
+			["lanes", "dispatch"],
+			["dispatch", "lanes"],
 			["dashboard", "ops"],
 		];
 		const forbids = ([from, to]: string[]) => FORBIDDEN_LAYERS[from ?? ""]?.has(to ?? "");
@@ -163,18 +163,22 @@ const loader = () => import("../flow/i");
 
 		// 파일 짝으로도 같다: `src/main.ts`는 `(root)`가 아니라 진입층 `main`이다.
 		const dir = makeTempRepo();
-		for (const layer of ["cli", "tasks", "core", "dashboard", "daemon"])
+		for (const layer of ["cli", "dispatch", "core", "dashboard", "daemon"])
 			mkdirSync(path.join(dir, "src", layer), { recursive: true });
-		writeFileSync(path.join(dir, "src", "tasks", "t.ts"), "export const t = 1;\n");
+		writeFileSync(path.join(dir, "src", "dispatch", "t.ts"), "export const t = 1;\n");
 		writeFileSync(path.join(dir, "src", "cli", "c.ts"), "export const c = 1;\n");
 		writeFileSync(path.join(dir, "src", "daemon", "d.ts"), "export const d = 1;\n");
 		writeFileSync(path.join(dir, "src", "main.ts"), 'import "./cli/c";\n');
-		writeFileSync(path.join(dir, "src", "config.ts"), 'import "./tasks/t";\n');
-		writeFileSync(path.join(dir, "src", "core", "k.ts"), 'import "../tasks/t";\n');
+		writeFileSync(path.join(dir, "src", "config.ts"), 'import "./dispatch/t";\n');
+		writeFileSync(path.join(dir, "src", "core", "k.ts"), 'import "../dispatch/t";\n');
 		writeFileSync(path.join(dir, "src", "dashboard", "v.ts"), 'import "../daemon/d";\n');
 		expect(scanLayerIssues(dir)).toEqual({
 			hard: [],
-			edges: ["src/config.ts -> src/tasks/t", "src/core/k.ts -> src/tasks/t", "src/dashboard/v.ts -> src/daemon/d"],
+			edges: [
+				"src/config.ts -> src/dispatch/t",
+				"src/core/k.ts -> src/dispatch/t",
+				"src/dashboard/v.ts -> src/daemon/d",
+			],
 		});
 	});
 

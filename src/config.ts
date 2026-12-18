@@ -10,13 +10,10 @@ import {
 	type DashboardUsageLimitsConfig,
 	modelThinkingOf,
 	usageLimitsOf,
-	type WorkerAgyConfig,
-	workerAgyOf,
 } from "./config-agy";
 import { type CouncilConfig, councilOf } from "./config-council";
 import { validateDashboardExtras } from "./config-dashboard";
 import {
-	type BranchRule,
 	checkLaneLandRemotes,
 	type DispatchHostConfig,
 	type DispatchPoolConfig,
@@ -29,7 +26,13 @@ import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief"
 import { type PeerBotConfig, parsePeerBots } from "./config-peer-bots";
 import { type PresetConfig, presetsOf } from "./config-presets";
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
-import { HERDR_BOARD_REMOVED, HERDR_RUNTIME_REMOVED, SLACK_KEYS } from "./config-removed-keys";
+import {
+	HERDR_BOARD_REMOVED,
+	HERDR_RUNTIME_REMOVED,
+	REMOVED_ROOT_KEYS,
+	SLACK_KEYS,
+	TASK_CONFIG_REMOVED,
+} from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
 import {
 	asRecord,
@@ -43,7 +46,6 @@ import {
 	type LoadConfigOptions,
 	laneLandOf,
 	OMP_PROFILE_PATTERN,
-	optionalArgList,
 	optionalBool,
 	optionalInt,
 	optionalString,
@@ -56,7 +58,7 @@ import type { LaneModelTiers } from "./model-tiers";
 import type { PromptLanguage } from "./prompt-language";
 import { hostTimezone, isTimezone } from "./time";
 
-export type { BranchRule, DispatchHostConfig, DispatchPoolConfig };
+export type { DispatchHostConfig, DispatchPoolConfig };
 export { ConfigError };
 /** Which child process powers a conversation: omp's RPC child (default) or the Antigravity CLI (`agy`). */
 export type AgentKind = "omp" | "agy";
@@ -144,7 +146,7 @@ const DEFAULT_CODE_ROLLBACK: CodeRollbackMode = "detach";
 export function codeRollbackMode(config: Pick<JabbuConfig, "apply"> | undefined): CodeRollbackMode {
 	return config?.apply?.codeRollback ?? DEFAULT_CODE_ROLLBACK;
 }
-export type { AgyAccountsConfig, WorkerAgyConfig };
+export type { AgyAccountsConfig };
 export interface JabbuConfig {
 	schemaVersion: 1;
 	homeDir: string;
@@ -189,7 +191,7 @@ export interface JabbuConfig {
 	coldResumeRotateTokens?: number;
 	/** Keeps idle conversation children resident until 50% context, binary change, or pressure (default true; false for `agent: "agy"`). */
 	idleKeepResident?: boolean;
-	idStart?: number; // first daily [TASK]/lane number: bots sharing a records repo or repo split the day (default 1)
+	idStart?: number; // first daily lane number: bots sharing a records repo or repo split the day (default 1)
 	/** Peer input cap per thread: more than `turns` peer messages within `windowMinutes` are dropped. Default 3 per 30. */
 	peerHopLimit?: { turns: number; windowMinutes: number };
 	/** Host-wide ceiling of running omp RPC sessions (all users); default 8, 0 disables. Applies from next boot. */
@@ -200,35 +202,30 @@ export interface JabbuConfig {
 	costCap?: { turnUsd?: number; dailyUsd?: number };
 	/** Turn timeouts (A-1): `firstEventSeconds` 10..600 (first-output stall), `monitorFirstEventAbortSeconds` 30..1200. */
 	turnTimeouts?: TurnTimeoutsConfig;
-	/** Per-provider quota gate for new lanes and [TASK] starts (`holdPct`, `pollMinutes`, `providers`). */
+	/** Per-provider quota gate for new lanes (`holdPct`, `pollMinutes`, `providers`). */
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
 	council?: CouncilConfig;
-	/** Extra arguments for the local headless worker omp, e.g. `["--prewalk"]`. Not applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`). */
-	workerOmpArgs?: string[];
-	/** The agy (Antigravity CLI) [TASK] worker trial (`taskSpec.worker: "agy"`): `model` is the agy model id, `args` extra agy arguments after the bot's own. Absent → `worker: "agy"` runs on omp instead. */
-	workerAgy?: WorkerAgyConfig;
 	/** 3-node auto-dispatch pool policy (`defaultAuto`, `probeTimeoutMs`, `probeTtlMs`, `localPenalty`, offload flags). */
 	dispatchPool?: DispatchPoolConfig;
 	/** Remote dispatch targets for `jabbu_dispatch host=…`: the worker omp runs on that host over ssh (`runtime: "ssh-omp"`, the default). `ompArgs`: extra arguments for that host's worker omp, resolved by that host's omp settings. */
 	dispatchHosts?: Record<string, DispatchHostConfig>;
-	/** Records checkout (absolute): [TASK] records go to its `docs/tasks/<id>` (remote: the host's plain `recordsDir`). */
+	/** Records checkout (absolute): records go to its `docs/…` tree. */
 	recordsRepo?: string;
 	/**
-	 * Auto-merge of [TASK]s and work lanes: a local task (never a `dispatchHosts` one) or a closed lane whose
+	 * Auto-merge of work lanes: a closed lane whose
 	 * repository shares its git common directory with one of `repos` (absolute, trailing slash dropped), whose risk is
 	 * at most `maxRisk` (default L2), and whose outcome stands on at least one passing re-run check without warnings
-	 * is merged without a question — a task gets "머지해" from the bot, a lane is landed by the core
-	 * (`src/lanes/land.ts`). Unset → every reached task and closed lane waits for the owner. `review` (lanes, and [TASK]s in the `confident` band): before an auto-merge a fresh read-only
+	 * is landed by the core without a question (`src/lanes/land.ts`). Unset → every closed lane waits for the owner.
+	 * `review`: before an auto-merge a fresh read-only
 	 * `omp -p --model <model>` reviews the claim commit's diff against the lane's spec, and only its `CLEAR` receipt
 	 * for that commit lets the lane merge unasked (`timeoutMs` default 600000, at most 1800000). Unset → no review.
 	 * `review.confident` (`{ maxRisk, minConfidence }`): a lane whose explicit risk is above `maxRisk` and at most
 	 * `confident.maxRisk` (which must be above `maxRisk`) is reviewed too, and merges unasked when its `CLEAR` receipt
-	 * carries a confidence of at least `minConfidence` (0 < x ≤ 1). A lane without a risk is never in that band. A local
-	 * [TASK] in that band gets the same review of its branch tip, then `qa`, then the core's landing (src/tasks/gate.ts);
-	 * a task at or below `maxRisk` is never reviewed. Turn `review` on alone first and watch the confidences for two
+	 * carries a confidence of at least `minConfidence` (0 < x ≤ 1). A lane without a risk is never in that band. A lane
+	 * at or below `maxRisk` is never reviewed. Turn `review` on alone first and watch the confidences for two
 	 * weeks, then add `confident`.
-	 * `qa` (`{ minRisk, overlay, model, timeoutMs }`): a reviewed lane or banded [TASK] at `minRisk` (default L3) or above is
+	 * `qa` (`{ minRisk, overlay, model, timeoutMs }`): a reviewed lane at `minRisk` (default L3) or above is
 	 * also run once by `omp -p --model <model>` under the `overlay` omp yml (absolute, an existing file) in a detached
 	 * copy of its claim commit, and only that commit's `PASS` receipt lets it merge unasked (`timeoutMs` default
 	 * 600000, at most 1800000). Unset → no QA.
@@ -682,6 +679,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (root.herdrBoard !== undefined) invalid(configPath, `herdrBoard (${HERDR_BOARD_REMOVED})`);
 	// herdr 워커 런타임 키도 제거됨(I12).
 	if (root.herdr !== undefined) invalid(configPath, `herdr (${HERDR_RUNTIME_REMOVED})`);
+	for (const key of REMOVED_ROOT_KEYS) {
+		if (root[key] !== undefined) invalid(configPath, `${key} (${TASK_CONFIG_REMOVED})`);
+	}
 	const warnings: ConfigWarning[] = [];
 	for (const key of Object.keys(root)) {
 		if (key === "routines") warnings.push({ field: key, reason: "config_key_ignored" });
@@ -779,8 +779,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const presets = presetsOf(configPath, home, root.presets, { overlayProblem, ...options, dispatchHosts });
 	checkLaneLandRemotes(configPath, keptLanes.land as Record<string, LaneLandRepoConfig> | undefined, dispatchHosts);
 	if (root.recordsRepo !== undefined && !isRecordsPath(root.recordsRepo)) invalid(configPath, "recordsRepo");
-	const workerOmpArgs = optionalArgList(configPath, root, "workerOmpArgs");
-	const workerAgy = workerAgyOf(configPath, root.workerAgy);
 	// The agy pool is only built when `agent` is "agy"; with "omp" it would be silently dead.
 	if (agent !== "agy" && agyAccounts !== undefined) invalid(configPath, "agent");
 
@@ -1079,8 +1077,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (dispatchPool !== undefined) config.dispatchPool = dispatchPool;
 	if (dispatchHosts !== undefined) config.dispatchHosts = dispatchHosts;
 	if (presets !== undefined) config.presets = presets;
-	if (workerOmpArgs !== undefined) config.workerOmpArgs = workerOmpArgs;
-	if (workerAgy !== undefined) config.workerAgy = workerAgy;
 	if (root.recordsRepo !== undefined) config.recordsRepo = root.recordsRepo as string;
 	if (taskAutoLand !== undefined) config.taskAutoLand = taskAutoLand;
 	if (lanes !== undefined) config.lanes = keptLanes as NonNullable<JabbuConfig["lanes"]>;

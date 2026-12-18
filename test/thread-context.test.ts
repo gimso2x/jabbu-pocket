@@ -849,43 +849,6 @@ describe("root-thread-isolation", () => {
 			expect(prompts[0]).not.toContain(THREAD_CONTEXT_HEADER);
 		});
 
-		test("D1-4 (AC-3): the daemon's own dispatch tool binds a [TASK] root's taskSpec to that root's thread and origin", async () => {
-			const a = tsAt(100);
-			const b = tsAt(200);
-			await twoRootsInFlight(a, b, "[TASK] 새 작업 등록해줘");
-			// Fixture: the ledger's register records what the real tool path hands it. The repo is a plain directory, so
-			// the run stops at `git worktree add` — before any worker or chat post — and the registration is undone.
-			const posts = transport.count("createMessage");
-			const ledger = daemon.store.tasks;
-			const register = ledger.register.bind(ledger);
-			const registered: Array<{ originKey: string; threadRef: string }> = [];
-			ledger.register = (input) => {
-				registered.push({ originKey: input.originKey, threadRef: input.threadRef });
-				return register(input);
-			};
-			const repo = mkdtempSync(join(tmpdir(), "jabbu-root-iso-task-"));
-			try {
-				const dispatch = (origin: string) => {
-					const tool = daemon.hostToolsFor(origin).find((t) => t.name === "jabbu_dispatch");
-					if (!tool) throw new Error(`dispatch tool missing for ${origin}`);
-					const taskSpec = { title: "루트 격리", risk: "L1", goal: "g", acceptance: ["a"], repo };
-					return tool.execute({ task: "구현", taskSpec }, { signal: new AbortController().signal });
-				};
-				// Both turns are still running: the supplier answers from each origin's own running turn.
-				expect(daemon.store.getInbound(ref(b))?.state).toBe("dispatched");
-				expect(await dispatch(rootOrigin(b))).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
-				expect(await dispatch(rootOrigin(a))).toStartWith("시작 실패: 기준 ref를 찾을 수 없습니다: HEAD");
-			} finally {
-				rmSync(repo, { recursive: true, force: true });
-			}
-			expect(registered).toEqual([
-				{ originKey: rootOrigin(b), threadRef: ref(b) },
-				{ originKey: rootOrigin(a), threadRef: ref(a) },
-			]);
-			// Stopped before the task card: no registration post.
-			expect(transport.count("createMessage")).toBe(posts);
-		});
-
 		test("D1-5 (AC-6): a daemon restart (stop → new Daemon.start on the same home) notifies each in-flight root's own thread", async () => {
 			const a = tsAt(100);
 			const b = tsAt(200);

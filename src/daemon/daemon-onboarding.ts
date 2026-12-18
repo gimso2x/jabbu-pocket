@@ -21,7 +21,7 @@ const ownerNotesPath = (ctx: DaemonContext): string => join(ctx.options.config.h
 
 /**
  * Whether the child of `originKey` is offered the onboarding line and tool: an omp bot's chat origin (DM, channel,
- * thread) that no peer bot has written in. Lanes, monitors and [TASK] workers are not chat origins.
+ * thread) that no peer bot has written in. Lanes and monitors are not chat origins.
  */
 function onboardingApplies(ctx: DaemonContext, originKey: string, peerTouched: boolean): boolean {
 	return (

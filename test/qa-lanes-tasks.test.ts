@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -15,16 +14,23 @@ import {
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
-import { taskOriginKey } from "../src/core/origin-prefixes";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { DiscordChannel } from "../src/discord/channel";
 import { secretsCwdProblem } from "../src/dispatch/secrets-cwd";
-import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
 import { guardCode } from "../src/lanes/guard-code";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
 import { LaneManager } from "../src/lanes/manager";
 import { LaneInputError } from "../src/lanes/manager-constants";
+import { testRegexBounded } from "../src/lanes/signal-eval";
+import {
+	checkSignalsOf,
+	parseChecks,
+	runSignal,
+	type SignalIo,
+	SignalSyntaxError,
+	withoutCheckTail,
+} from "../src/lanes/signals";
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { parseLaneTrigger } from "../src/lanes/trigger";
 import { laneTriggerRefusal, normalizeLaneTitle } from "../src/lanes/trigger-format";
@@ -34,43 +40,20 @@ import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import { installSkill, rollbackSkill, type SkillProposal } from "../src/review/skills";
-import type { TaskJudgement } from "../src/tasks/checker";
-import { resumeTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
-import { acceptanceItems } from "../src/tasks/docs";
-import { TaskLedger } from "../src/tasks/ledger";
-import { releaseHold } from "../src/tasks/runtime";
-import { testRegexBounded } from "../src/tasks/signal-eval";
-import {
-	checkSignalsOf,
-	parseChecks,
-	runSignal,
-	type SignalIo,
-	SignalSyntaxError,
-	withoutCheckTail,
-} from "../src/tasks/signals";
-import { STALE_NOTICE_MS, TaskSweeper, WORKING_SILENT_NOTICE_MS } from "../src/tasks/sweeper";
-import { localIso } from "../src/time";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
-import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import type { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { ROOMY_STATFS } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
-import { fakeMailbox, LOCAL_TASK_NOW, localTask } from "./helpers/local-task";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const tempDir = useTempDirs();
 /** Git repositories made by `makeRepo(repos)`, removed with their lane worktrees after each test. */
 const repos: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
-/** A TaskLedger over a fresh in-memory database, closed after the test. */
-function memoryLedger(now: () => number): TaskLedger {
-	const db = new Database(":memory:", { strict: true });
-	cleanups.push(() => db.close());
-	return new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now } });
-}
 afterEach(async () => {
 	while (cleanups.length > 0) await cleanups.pop()?.();
 	for (const repo of repos.splice(0)) removeRepoAndWorktrees(repo);
@@ -104,56 +87,6 @@ function commitFile(cwd: string, file: string, content: string, message: string)
 /** A Discord channel registry over `transport` for the test owner. */
 const ownerChannels = (transport: FakeDiscordTransport) =>
 	registryOf(new DiscordChannel(transport, { ownerUserId: OWNER }));
-
-/** An unfinished judgement of a one-criterion task; `over` sets what a test is about. */
-const judgementOf = (over: Partial<TaskJudgement> = {}): TaskJudgement => ({
-	reached: false,
-	acChecked: 0,
-	acTotal: 1,
-	stepsDone: 0,
-	stepsTotal: 1,
-	status: "working",
-	updatedAt: "2026-11-27T12:00:00+09:00",
-	updatedAtMs: 1_795_000_000_000,
-	specChanged: false,
-	specKey: "k1",
-	blocked: false,
-	needsOwner: false,
-	blockedReason: "",
-	decision: { question: "", recommend: "", impact: "", fallbackOk: false },
-	current: "S1",
-	restated: "",
-	evidence: {},
-	summary: [],
-	checks: [],
-	integrityWarnings: [],
-	reachKey: "r1",
-	acceptance: [],
-	steps: [],
-	problems: [],
-	...over,
-});
-
-test("#36: jabbu_dispatch worker follow-up rejects done and cancelled tasks", async () => {
-	const signal = new AbortController().signal;
-	for (const status of ["done", "cancelled"] as const) {
-		const mb = fakeMailbox();
-		const { row, ledger, tasks } = localTask("headless", mb.port);
-		ledger.transition(row.taskId, status, "human", "close");
-		const tool = buildDispatchTool({
-			originKey: "discord/dm/200000000000000001",
-			ompExecutable: "omp",
-			homeDir: "/h",
-			workspaceDir: "/h/workspace",
-			tasks,
-			log: { info() {}, warn() {} },
-		});
-		await expect(tool.execute({ mode: "worker", name: row.agent, task: "후속 지시" }, { signal })).rejects.toThrow(
-			`이미 ${status}로 닫힌 작업입니다`,
-		);
-		expect(mb.calls.routed).toEqual([]);
-	}
-});
 
 test("#39: guardCode handles deep unclosed templates linearly without stack overflow", () => {
 	const nasty = "`${".repeat(10_000);
@@ -196,53 +129,6 @@ describe("qa-ac-lanes-tasks-ops", () => {
 		],
 	});
 
-	test("#19: 원격 호스트의 done·cancelled TASK에는 후속 지시를 거부하고 조회만 허용한다", async () => {
-		const signal = new AbortController().signal;
-		for (const status of ["cancelled", "done"] as const) {
-			const ledger = memoryLedger(() => LOCAL_TASK_NOW);
-			const row = ledger.register({
-				title: "원격 작업",
-				risk: "L0",
-				originKey: "discord/dm/200000000000000001",
-				threadRef: "c:1",
-				host: "wsl",
-				repo: "/remote/repo",
-				acceptance: [],
-				runtime: "ssh-omp",
-			});
-			ledger.transition(row.taskId, status, "human", "close");
-
-			const runs: string[][] = [];
-			const tasks = {
-				ledger,
-				now: () => LOCAL_TASK_NOW,
-				timezone: "Asia/Seoul",
-				hostOps: () => ({ readFile: async () => ({ ok: false, error: "no docs" }) }),
-			} as unknown as NonNullable<DispatchToolDeps["tasks"]>;
-			const tool = buildDispatchTool({
-				originKey: "discord/dm/200000000000000001",
-				ompExecutable: "omp",
-				homeDir: "/h",
-				workspaceDir: "/h/workspace",
-				dispatchHosts: () => ({ wsl: { ssh: "wsl-host", workDir: "/remote" } }),
-				tasks,
-				run: async (cmd) => {
-					runs.push(cmd);
-					return { code: 0, stdout: "STATE inactive\nSESS-PATH \nTEXT\nlast screen output", timedOut: false };
-				},
-				log: { info() {}, warn() {} },
-			});
-
-			await expect(tool.execute({ host: "wsl", name: row.agent, task: "계속 진행해" }, { signal })).rejects.toThrow(
-				`${row.taskId}는 이미 ${status}로 닫힌 작업입니다`,
-			);
-			expect(runs).toEqual([]);
-
-			expect(await tool.execute({ host: "wsl", name: row.agent }, { signal })).toContain("last screen output");
-			expect(runs.length).toBeGreaterThan(0);
-		}
-	});
-
 	test("#20: parseLaneTrigger와 laneTriggerRefusal은 긴 공백·@ 반복 입력에서도 선형 시간(<50ms)이다", () => {
 		const nastySpaces = `작업: t${" ".repeat(40_000)}y`;
 		const nastyAts = `작업: t${" @".repeat(20_000)}y`;
@@ -263,64 +149,6 @@ describe("qa-ac-lanes-tasks-ops", () => {
 		expect(laneTriggerRefusal("작업: 제목 @./rel")).toContain("@<절대경로>");
 		expect(laneTriggerRefusal("작업: 제목 @../rel")).toContain("@<절대경로>");
 		expect(laneTriggerRefusal("작업: <@123> user@x.test @types/bun\n@~/later")).toBeUndefined();
-	});
-
-	test("#21: 스윕 도중 일시정지가 들어오면 silent45·stale2h 알림을 게시하거나 기록하지 않는다", async () => {
-		const T0 = Date.parse("2026-10-26T06:00:00Z");
-		const baseJudgement = judgementOf({ updatedAt: localIso(T0, "Asia/Seoul"), updatedAtMs: T0 });
-
-		for (const scenario of ["silent45", "stale2h"] as const) {
-			let now = T0;
-			const ledger = memoryLedger(() => now);
-			const row = ledger.register({
-				title: "잠시 멈춤 테스트",
-				risk: "L2",
-				originKey: "discord/ch/300000000000000001/t/400000000000000001",
-				threadRef: "300000000000000001:400000000000000001",
-				host: null,
-				repo: "/r/repo",
-				acceptance: acceptanceItems(["하나"]),
-			});
-			const transport = new FakeDiscordTransport();
-			const created = () => transport.calls.filter((c) => c.method === "createMessage");
-			const noticed = () => Object.keys(ledger.require(row.taskId).notices).some((k) => k.startsWith(`${scenario}:`));
-			let pauseInjected = false;
-			const sweeper = new TaskSweeper({
-				ledger,
-				evaluate: async () => ({ ok: true, judgement: baseJudgement }),
-				remind: async () => ({ ok: true }),
-				agentStatus: async () => {
-					if (scenario === "stale2h" && !pauseInjected) {
-						pauseInjected = true;
-						ledger.pauseTask(row.taskId);
-					}
-					return { ok: true, status: "working" };
-				},
-				readAgent: async () => {
-					if (scenario === "silent45" && !pauseInjected) {
-						pauseInjected = true;
-						ledger.pauseTask(row.taskId);
-					}
-					return { ok: true, output: "running" };
-				},
-				lastAnswer: async () => undefined,
-				channels: ownerChannels(transport),
-				ownerUserId: OWNER,
-				now: () => now,
-				log: { info() {}, warn() {} },
-			});
-
-			now = T0 + (scenario === "silent45" ? WORKING_SILENT_NOTICE_MS : STALE_NOTICE_MS);
-			await sweeper.sweep();
-			expect(created()).toHaveLength(0);
-			expect(noticed()).toBe(false);
-
-			now += 1000;
-			ledger.unpauseTask(row.taskId);
-			await sweeper.sweep();
-			expect(created()).toHaveLength(1);
-			expect(noticed()).toBe(true);
-		}
 	});
 
 	test("#22/#23: rollbackSkill·installSkill은 임시·대상 경로의 심링크·다중 하드링크를 거부하고 밖을 건드리지 않는다", () => {
@@ -361,19 +189,6 @@ describe("qa-ac-lanes-tasks-ops", () => {
 
 describe("qa-ad-lanes-tasks", () => {
 	const FAKE_TOKEN = ["xoxb", "TEST", "1234567890"].join("-");
-
-	const reachedJudgement = () =>
-		judgementOf({
-			reached: true,
-			acChecked: 2,
-			acTotal: 2,
-			stepsDone: 2,
-			stepsTotal: 2,
-			specKey: "s1",
-			current: "done",
-			evidence: { "AC-1": ["commit abcdef1"], "AC-2": ["test ok → pass"] },
-			summary: ["완료"],
-		});
 
 	test("#28/#58: 모델 생략 시 config.model 기본 프로바이더를 쿼터 게이트로 확인한다", async () => {
 		const home = newHome("jabbu-qa28-");
@@ -470,53 +285,6 @@ describe("qa-ad-lanes-tasks", () => {
 			brief: "첫 줄\n둘째 줄",
 		});
 		expect(laneTriggerRefusal("작업: 제목 @~/bad\r\n설명")).toContain("형식은 `작업: <제목> @<절대경로>`");
-	});
-
-	test("#30: TaskSweeper 동시 check 호출이 직렬화되어 Outcome 카드를 1회만 게시한다", async () => {
-		const now = 1_795_500_000_000;
-		const ledger = memoryLedger(() => now);
-		const row = ledger.register({
-			title: "동시 체크",
-			risk: "L2",
-			originKey: `discord/ch/${CHANNEL}/t/1001`,
-			threadRef: `${CHANNEL}:1001`,
-			host: null,
-			repo: "/r/repo",
-			acceptance: acceptanceItems(["하나", "둘"]),
-		});
-
-		const transport = new FakeDiscordTransport();
-		const entered = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		let evaluateCalls = 0;
-
-		const sweeper = new TaskSweeper({
-			ledger,
-			evaluate: async () => {
-				evaluateCalls += 1;
-				entered.resolve();
-				await release.promise;
-				return { ok: true, judgement: reachedJudgement() };
-			},
-			remind: async () => ({ ok: true }),
-			agentStatus: async () => ({ ok: true, status: "idle" }),
-			readAgent: async () => ({ ok: true, output: "" }),
-			channels: ownerChannels(transport),
-			ownerUserId: OWNER,
-			now: () => now,
-			log: { info: () => undefined, warn: () => undefined },
-		});
-
-		const first = sweeper.check(row);
-		await entered.promise;
-		const second = sweeper.check(row);
-		release.resolve();
-		const [res1, res2] = await Promise.all([first, second]);
-
-		expect(res1.status).toBe("review");
-		expect(res2.status).toBe("review");
-		expect(evaluateCalls).toBe(1);
-		expect(transport.calls.filter((call) => call.method === "createMessage")).toHaveLength(1);
 	});
 
 	test("#57: secretsCwdProblem이 NUL·심링크 루프·접근 불가 경로를 모두 한국어로 거절한다", () => {
@@ -657,51 +425,6 @@ describe("qa-ad-lanes-tasks", () => {
 		}
 
 		expect(parseLaneAcceptance([`실행 [check: command ["echo","${FAKE_TOKEN}"]]`]).ok).toBe(false);
-	});
-
-	test("#64: releaseHold와 headless resumeTask가 일시정지된 작업의 pause 표시를 해제한다", async () => {
-		const home = newHome("jabbu-qa64-");
-		const repo = makeRepo(repos);
-		const now = 1_795_500_000_000;
-		const ledger = memoryLedger(() => now);
-
-		const row = ledger.register({
-			title: "headless 일시정지 해제",
-			risk: "L1",
-			originKey: `discord/ch/${CHANNEL}/t/2001`,
-			threadRef: `${CHANNEL}:2001`,
-			host: null,
-			repo,
-			acceptance: acceptanceItems(["하나"]),
-			runtime: "headless",
-		});
-		ledger.pauseTask(row.taskId);
-		expect(ledger.isPaused(ledger.require(row.taskId))).toBe(true);
-
-		releaseHold(ledger, ledger.require(row.taskId));
-		expect(ledger.isPaused(ledger.require(row.taskId))).toBe(false);
-
-		ledger.pauseTask(row.taskId);
-		const blocked = ledger.transition(row.taskId, "blocked", "bot", "waiting");
-		mkdirSync(blocked.worktree, { recursive: true });
-		const transport = new FakeDiscordTransport();
-		const mb = fakeMailbox();
-		mb.port.ensureOrigin(taskOriginKey(row.agent), `/sessions/${row.agent}`);
-		const deps: TaskDispatchDeps = {
-			ledger,
-			originKey: `discord/ch/${CHANNEL}`,
-			threadRef: () => blocked.threadRef,
-			rootText: () => "",
-			channels: ownerChannels(transport),
-			now: () => now + 1000,
-			timezone: "Asia/Seoul",
-			workspaceDir: home.config.workspaceDir,
-			secretsDir: join(home.dir, "secrets"),
-			log: { info: () => undefined, warn: () => undefined },
-			headless: mb.port,
-		};
-		expect(await resumeTask(deps, { id: blocked.taskId, task: "재개 진행", host: null })).toContain("working");
-		expect(ledger.isPaused(ledger.require(row.taskId))).toBe(false);
 	});
 
 	test("#65: JSON 신호 파싱이 비유한 수를 거부하고 객체 키 순서에 무관하게 비교한다", async () => {

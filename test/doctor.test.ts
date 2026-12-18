@@ -800,7 +800,7 @@ fi`);
 			const { code, records } = await doctorRecords();
 			expect(code).toBe(before);
 			expect(records).toEqual([
-				`warn records: ${repo} has no git remote and is not in the daily bundle (task records are only committed locally: add a remote, or move recordsRepo under workspace/ or sessions/)`,
+				`warn records: ${repo} has no git remote and is not in the daily bundle (records are only committed locally: add a remote, or move recordsRepo under workspace/ or sessions/)`,
 			]);
 		});
 

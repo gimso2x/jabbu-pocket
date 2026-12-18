@@ -3200,7 +3200,6 @@ describe("discord-thread-context", () => {
 			stopDrainMs: 0,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
 				drivers.push(driver);

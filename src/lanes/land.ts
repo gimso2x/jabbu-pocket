@@ -4,9 +4,9 @@ import { type LaneReviewConfident, TASK_RISKS, type TaskRisk } from "../lane-met
 import { cardReason } from "../redact";
 import type { LaneQa, LaneReview, RuntimeIdentity } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import { type AutoLandPolicy, checkBlockers } from "../tasks/auto-land-policy";
-import { keptIgnoredPaths, keptReason } from "../tasks/host-sync";
+import { type AutoLandPolicy, checkBlockers } from "./auto-land-policy";
 import { hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
+import { keptIgnoredPaths, keptReason } from "./host-sync";
 import type { ProgressArchiveResult } from "./lane-artifacts";
 import { laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
@@ -24,15 +24,15 @@ const PUSH_TIMEOUT_MS = 120_000; // a push to a remote may take far longer than 
 const REASON_MAX = 300;
 const DIRTY_SHOWN = 5;
 
-/** One landing: a closed work lane's, or a reached local [TASK]'s (`landTask`). */
+/** One landing: a closed work lane's. */
 export interface LandRequest {
-	/** The repository the lane or task started from (any of its worktrees). */
+	/** The repository the lane started from (any of its worktrees). */
 	repo: string;
 	baseBranch: string;
-	/** `lane/<laneId>` or `task/<taskId>`. */
+	/** `lane/<laneId>`. */
 	branch: string;
 	worktree: string;
-	/** The verified commit (a lane's claim, a task's re-judged tip): the base branch ends exactly there. */
+	/** The verified commit (the lane's claim): the base branch ends exactly there. */
 	sha: string;
 	/** Whether this landing may push `origin/<baseBranch>` (an owner request always; an auto-merge inside `repos`). */
 	push: boolean;
@@ -58,8 +58,8 @@ export interface LandHooks {
 	beforeCleanup?(): Promise<void>;
 	preserveEvidence?(): Promise<void>;
 	/**
-	 * Lane paths only: keeps a lone root `PROGRESS.md` before the worktree goes; a failure refuses the cleanup with its
-	 * reason. Absent for [TASK] landings, which keep refusing the ignored file as before.
+	 * Keeps a lone root `PROGRESS.md` before the worktree goes; a failure refuses the cleanup with its reason. Absent:
+	 * the ignored file refuses the cleanup.
 	 */
 	archiveProgress?(): Promise<ProgressArchiveResult>;
 }
@@ -307,7 +307,7 @@ export async function landLane(request: LandRequest, deps: LanderDeps, hooks: La
 
 export interface CoreRebaseRequest {
 	worktree: string;
-	/** `lane/<laneId>` or `task/<taskId>`: the branch the worktree must have checked out. */
+	/** `lane/<laneId>`: the branch the worktree must have checked out. */
 	branch: string;
 	baseBranch: string;
 }
@@ -411,8 +411,8 @@ async function abortRebase(
 }
 
 /**
- * `landLane` with the landings of one repository run one after the other: two lanes, or a lane and a [TASK] sharing
- * the daemon's one lander, never race for a base branch.
+ * `landLane` with the landings of one repository run one after the other: two lanes sharing the daemon's one lander
+ * never race for a base branch.
  */
 export function createLaneLander(deps: LanderDeps): LandLane {
 	const tails = new Map<string, Promise<void>>();
@@ -548,8 +548,8 @@ export function receiptBlockers(
 }
 
 /**
- * Why a closed lane is not merged without asking; `[]` = merge it. The rules are `autoLandBlockers`' (tasks), as far
- * as they apply to a lane: `repoMatched` is the git common-directory comparison against `taskAutoLand.repos`, the
+ * Why a closed lane is not merged without asking; `[]` = merge it. `repoMatched` is the git common-directory
+ * comparison against `taskAutoLand.repos`, the
  * checks are the ones the core re-ran at the claim commit (a timed-out one is counted apart from a failed one, and holds
  * the merge too), and a lane the owner let through an integrity refusal or timed-out checks is never merged unasked. `frozen`: auto-merge is autonomous, so a freeze holds it. With `policy.review` only a `CLEAR` receipt for
  * the claim commit (`meta.review.sha === meta.sha`) lets the lane through; a lane in the `confidentBand` has no risk

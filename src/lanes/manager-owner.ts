@@ -4,7 +4,7 @@ import { sessionToResume } from "../core/mailbox";
 import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { redact } from "../redact";
 import type { LaneRow } from "../store/lane-rows";
-import { oneLine } from "../tasks/docs";
+import { oneLine } from "./docs";
 import type { LaneTree } from "./lane-tree";
 import { CLOSED_LANE_REPLY, MAX_LANE_EVIDENCE, MAX_MILESTONE_CHARS, PAUSED_LANE_REPLY } from "./manager-constants";
 import { failLaneLaunch } from "./manager-fail-launch";

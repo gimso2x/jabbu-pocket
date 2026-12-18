@@ -1,7 +1,7 @@
 import { cutCodePointSafe } from "../channel/text";
 import { LANE_MODEL_TIERS, type LaneModelTier, type LaneModelTiers } from "../model-tiers";
 import { redact } from "../redact";
-import { parseTierConfidence } from "../tasks/docs";
+import { parseTierConfidence } from "./docs";
 import { LaneInputError, MAX_BRIEF_CHARS } from "./manager-constants";
 import { parseExternalPrInput } from "./pr";
 import { parseLaneScope } from "./scope";

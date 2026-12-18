@@ -46,7 +46,6 @@ import { hiddenInstruction, injectionWarning, RULES, scanForInjection } from "..
 import {
 	backgroundResumeLine,
 	buildFloorsPrompt,
-	buildWorkerFloorsPrompt,
 	floorsSystemPrompt,
 	headlessFloorsPrompt,
 	JABBU_BUN,
@@ -213,22 +212,6 @@ describe("prompt and child environment", () => {
 		expect(prompt).toContain("discord_send_file");
 	});
 
-	test("buildWorkerFloorsPrompt includes Korean prose and command-with-claim rules without changing buildFloorsPrompt", () => {
-		const worker = buildWorkerFloorsPrompt("/bot/home/secrets", {
-			branch: "task/T-20261116-16",
-			worktree: "/ws-t-20261116-16",
-		});
-		const koreanRule =
-			"- 사람에게 보이는 글(PROGRESS·outcome·커밋 메시지·답)은 한국어로 쓴다(코드·식별자·명령·로그 원문은 그대로).";
-		const claimRule =
-			"- outcome 요약이나 답에서 '통과·검증됨·확인함'을 주장할 때는 같은 문장에 실제로 돌린 명령과 결과 숫자를 함께 쓴다(예: `bun test x.test.ts` → 12 pass 0 fail).";
-		expect(worker).toContain(koreanRule);
-		expect(worker).toContain(claimRule);
-		const chat = buildFloorsPrompt("/bot/home/secrets", ORIGIN);
-		expect(chat).not.toContain(koreanRule);
-		expect(chat).not.toContain(claimRule);
-	});
-
 	test("the child env loses SLACK_*/DISCORD_*/JABBU_* keys and refuses them as extras", () => {
 		const env = buildChildEnv(
 			{ OMP_WIKI_NOTE_DISABLE: "1" },
@@ -251,20 +234,6 @@ describe("prompt and child environment", () => {
 });
 
 describe("subagent action floor", () => {
-	const task = { branch: "task/T-20261212-1", worktree: "/ws-t-20261212-1" };
-	/** The things a subagent may not do on its own initiative, as the Korean floor names them. */
-	const NAMES = ["push", "머지", "배포", "데몬 재시작", "삭제", "지출"];
-
-	test("a task worker's floors carry it, in the session's language", () => {
-		const both = buildWorkerFloorsPrompt("/bot/home/secrets", task);
-		expect(both).toContain(SUBAGENT_ACTION_FLOOR.both);
-		for (const name of NAMES) expect(both).toContain(name);
-		const ko = buildWorkerFloorsPrompt("/bot/home/secrets", task, "ko");
-		expect(ko).toContain(SUBAGENT_ACTION_FLOOR.ko);
-		expect(ko).not.toContain(SUBAGENT_ACTION_FLOOR.en);
-		expect(buildWorkerFloorsPrompt("/bot/home/secrets", task, "en")).toContain(SUBAGENT_ACTION_FLOOR.en);
-	});
-
 	test("a headless child (reviewer, council, omp -p dispatch) gets it too", () => {
 		for (const origin of [undefined, ORIGIN, "lane/L-1"] as const) {
 			const floors = headlessFloorsPrompt("/bot/home/secrets", origin);

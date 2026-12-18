@@ -1,8 +1,4 @@
 import { cutCodePointSafe } from "../channel/text";
-import { redact } from "../redact";
-import { digest, type TaskJudgement } from "../tasks/checker";
-import { type TaskRow, taskPausedAt } from "../tasks/ledger";
-import type { TaskLandRecord } from "../tasks/ledger-schema";
 import type { InboxEntry } from "./inbox";
 
 /**
@@ -22,126 +18,25 @@ export interface Turn {
 	reason: string;
 }
 
-/** The TASK fields {@link turnOf} reads beyond the TASK row's own: set by the snapshot from the ledger row. */
-export interface TaskTurnFields {
-	/** The owner paused this TASK (a notice mark; the status is unchanged): its pause time in ms. */
-	pausedAt?: number;
-	/** The repository's last path segment. */
-	repo?: string;
-	/** PROGRESS.md `question` of the owner decision; only when written. */
-	decision?: { question: string };
-	/** The task's own PR landing (`tasks.land_json`). */
-	land?: TaskLandRecord["state"];
-	/** `running`: a gate review/QA start is newer than its receipt (not after PR landing took over). */
-	gate?: "running";
-	workerModel?: string;
-	/**
-	 * Where the sweep's judgement of a `working` TASK stands: `pending` — the documents meet every condition the page
-	 * can read, so the sweep's `[check: …]` run (`pendingChecks`) or next pass decides; `diff` — its last unmet nudge
-	 * was the branch diff over the read cap (`diff too large`); `nudgecap` — the nudges ran out (`nudgecap:` notice).
-	 */
-	judge?: "pending" | "diff" | "nudgecap";
-}
-
 /**
  * The one state judgement of an inbox entry ({@link TurnGroup}). A 내 차례 entry stays there read or not (the owner
  * answers on Discord, not by opening it).
- * The reason line never carries the judge's own wording (`diff too large`). Self-contained (shipped to the page).
+ * Self-contained (shipped to the page).
  */
 export function turnOf(entry: InboxEntry): Turn {
-	const { task } = entry;
-	const worker = task?.worker;
+	const { thread } = entry;
 	const one = (text: string | undefined): string => {
-		const flat = (text ?? "")
-			.replace(/\s+/g, " ")
-			.trim()
-			.replace(/diff too large/gi, "diff 상한 초과");
+		const flat = (text ?? "").replace(/\s+/g, " ").trim();
 		return flat.length > 120 ? `${cutCodePointSafe(flat, 119)}…` : flat;
 	};
-	const turn = (group: TurnGroup, word: string, reason?: string, question?: string): Turn => ({
+	const turn = (group: TurnGroup, word: string, reason?: string): Turn => ({
 		group,
 		mark: group === "mine" ? "!" : group === "working" ? "spin" : "ring",
 		word,
-		line: one(question) || one(entry.title),
+		line: one(entry.title),
 		reason: one(reason),
 	});
-	const open = task?.open === true ? task : undefined;
-	const thread = entry.kind === "conversation" ? entry.thread : undefined;
-	if (thread !== undefined) {
-		const doubt = thread.latest.stalled ? "멈춤 의심" : undefined;
-		if (thread.column === "attention") return turn("mine", "대화 확인", doubt ?? "마지막 턴 실패");
-		return thread.column === "working" ? turn("working", "대화 중", doubt) : turn("done", "쉬는 중");
-	}
-	const pane = worker?.ok ? worker.status : undefined;
-	const fail =
-		open?.error ?? (worker !== undefined && !worker.ok ? worker.error : pane === "gone" ? "워커 사라짐" : undefined);
-	if (fail !== undefined) return turn("mine", "확인 필요", fail);
-	if (open?.judge === "diff") return turn("mine", "판정 막힘", "변경이 커서 무결성 판정 불가 · 커밋 단위 확인 필요");
-	if (open?.judge === "nudgecap") return turn("mine", "판정 막힘", "고칠 수 없는 미충족이 반복돼 재시도 한도 도달");
-	const asked = open?.status === "blocked" ? open.decision?.question : "";
-	if (asked) return turn("mine", "질문", open?.progress?.blockedReason || "답을 기다림", asked);
-	if (open?.status === "blocked") {
-		return turn("mine", "막힘", open?.progress?.blockedReason || "에이전트 입력 대기");
-	}
-	if (open?.status === "review") {
-		if (open.land === "active") return turn("working", "머지 중", "PR 머지 진행 중");
-		if (open.land === "blocked" || open.land === "held")
-			return turn("mine", "결정 대기", "PR 머지 멈춤 · 오너 확인 필요");
-		if (open.gate === "running") return turn("working", "게이트 진행", "독립 리뷰·실행 QA 진행 중");
-		return turn("mine", "결정 대기", "완료 조건 충족 · 머지 결정 대기");
-	}
-	if (open !== undefined) {
-		const busy = pane === undefined || pane === "working";
-		if (open.judge === "pending") return turn("working", "판정 대기", "문서 조건 충족 · 판정 대기 중");
-		return busy
-			? turn("working", "진행 중", open.progress?.current)
-			: turn("working", "판정 대기", "워커 턴 종료 · 다음 판정 대기 중");
-	}
-	return turn("done", "쉬는 중");
-}
-
-/** The `unmet:` notice of the one problem a judgement has when the branch diff is over the read cap (`checkTask`). */
-export const DIFF_TOO_LARGE_UNMET = `unmet:${digest(["diff를 읽지 못해 무결성 검사를 미룹니다: diff too large"])}`;
-
-/** {@link TaskTurnFields} of an open TASK row and the page's own judgement of its documents (none when unreadable). */
-export function taskTurnFields(
-	row: TaskRow,
-	judged: Pick<TaskJudgement, "reached" | "decision"> | undefined,
-): TaskTurnFields {
-	const fields: TaskTurnFields = {};
-	const repo = row.repo
-		.split(/[\\/:]/)
-		.filter((part) => part !== "")
-		.pop();
-	if (repo !== undefined) fields.repo = repo;
-	if (row.workerModel !== null) fields.workerModel = row.workerModel;
-	const pausedAt = taskPausedAt(row);
-	if (pausedAt !== undefined && row.status !== "done" && row.status !== "cancelled") fields.pausedAt = pausedAt;
-	if (row.land !== null) fields.land = row.land.state;
-	const question = judged?.decision.question.trim() ?? "";
-	if (question !== "") fields.decision = { question: redact(question) };
-	const notices = Object.entries(row.notices);
-	// Once PR landing moved past rework (`active`, `blocked`, `held`), any running gate was aborted (`landReviewed`)
-	// and `#resumeGate` never restarts it (`row.land !== null`), so a receiptless start notice must not keep `running`.
-	const landState = row.land?.state;
-	if (row.status === "review" && (landState === undefined || landState === "rework")) {
-		const started = notices.some(([key, at]) => {
-			const kind = key.startsWith("gate:") ? /:(review|qa):\d+$/.exec(key)?.[1] : undefined;
-			if (kind !== "review" && kind !== "qa") return false;
-			const receipt = row.gate?.[kind];
-			return receipt === undefined || receipt.at < at;
-		});
-		if (started) fields.gate = "running";
-	}
-	if (row.status !== "working") return fields;
-	// The sweep's nudge base (`nudgeBase` in src/tasks/sweeper.ts): registration or the last resume.
-	const resumes = notices.filter(([key]) => key.startsWith("resume:")).map(([key]) => Number(key.slice(7)));
-	const base = Math.max(row.createdAt, ...resumes.filter((at) => Number.isFinite(at)));
-	const lastUnmet = notices
-		.filter(([key, at]) => key.startsWith("unmet:") && at >= base)
-		.sort((a, b) => b[1] - a[1])[0]?.[0];
-	if (`nudgecap:${base}` in row.notices) fields.judge = "nudgecap";
-	else if (lastUnmet === DIFF_TOO_LARGE_UNMET) fields.judge = "diff";
-	else if (judged?.reached === true) fields.judge = "pending";
-	return fields;
+	const doubt = thread.latest.stalled ? "멈춤 의심" : undefined;
+	if (thread.column === "attention") return turn("mine", "대화 확인", doubt ?? "마지막 턴 실패");
+	return thread.column === "working" ? turn("working", "대화 중", doubt) : turn("done", "쉬는 중");
 }

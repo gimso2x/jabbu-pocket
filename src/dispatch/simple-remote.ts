@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
+import { SSH_FAILURE, sshCommand } from "../lanes/host";
 import { asFilePrompt } from "../omp/system-prompt-file";
 import { type HostHealthCache, profileExportLines } from "../ops/host-health";
 import {
@@ -9,16 +10,15 @@ import {
 	type RemoteProbeCache,
 } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
-import { SSH_FAILURE, sshCommand } from "../tasks/host";
+import type { DiskView, HostLoadReader } from "../turn/host-resources";
+import type { SessionCeilingGate } from "../turn/host-sessions";
 import {
 	type CandidateEval,
 	compareCandidates,
 	DEFAULT_LOCAL_PENALTY,
 	evaluateLocal,
 	evaluateRemote,
-} from "../tasks/host-picker";
-import type { DiskView, HostLoadReader } from "../turn/host-resources";
-import type { SessionCeilingGate } from "../turn/host-sessions";
+} from "./host-picker";
 import {
 	dispatchEnv,
 	type OmpPrintOptions,
@@ -40,7 +40,6 @@ export interface SimpleOffloadContext {
 	pinnedLocal: boolean;
 	dispatchPool?: DispatchPoolConfig | undefined;
 	dispatchHosts?: Record<string, DispatchHostConfig> | undefined;
-	localActiveWorkers?: number;
 	hostLoad?: Partial<HostLoadReader> | undefined;
 	diskHeadroom?: ((path: string) => DiskView) | undefined;
 	hostSessions?: SessionCeilingGate | undefined;

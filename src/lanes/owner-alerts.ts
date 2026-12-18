@@ -67,7 +67,7 @@ export interface LaneOwnerAlertInput {
 }
 
 /**
- * Formats a 1-2 sentence Korean owner alert for work lanes and `[TASK]` workers without internal IDs, timestamps, or
+ * Formats a 1-2 sentence Korean owner alert for work lanes without internal IDs, timestamps, or
  * failure counters (`#448`).
  */
 export function formatLaneOwnerAlert(input: LaneOwnerAlertInput): string {

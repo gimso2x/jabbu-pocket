@@ -1,12 +1,10 @@
 import { discordThreadHref } from "../channel/discord-ids";
 import { APPROVAL_OUTCOMES } from "../core/approval-outcomes";
-import { typicalNote } from "../store/turn-duration";
 import { laneLandBadge } from "./channel-meta";
 import type { MonitorDetailRun, MonitorProcedure } from "./monitor-detail";
 import { monitorModelDetail } from "./monitor-model";
-import { renderHistory, STATUS_INFO } from "./openboard-history";
-import type { DashboardSnapshot, FlowChainInfo, TaskInfo } from "./snapshot";
-import { renderTaskWork } from "./task-work-client";
+import { renderHistory } from "./openboard-history";
+import type { DashboardSnapshot } from "./snapshot";
 import { alertText, esc, JOB_LABELS, MONITOR_STAGES, monitorTook, openTurnsText, TURN_LABELS } from "./text";
 import { renderApprovalCards, renderDiffNav } from "./ux-renderers";
 
@@ -25,280 +23,6 @@ export function relativeTime(now: number, at: number): string {
 }
 
 /**
- * A TASK's facts for the detail panel: ID and risk, branch, machine, AC and step progress, PROGRESS, blocker, worker.
- * Only what the snapshot already carries. Self-contained (shipped to the page).
- */
-export function renderTaskFacts(task: TaskInfo): string {
-	const at = (iso: string | undefined): string => (iso ? esc(iso.slice(0, 16).replace("T", " ")) : "-");
-	const percent =
-		task.acChecked === undefined || task.acTotal === 0 ? 0 : Math.round((task.acChecked / task.acTotal) * 100);
-	const acValue =
-		task.acChecked === undefined
-			? !task.open
-				? `${task.acTotal}개`
-				: `-/${task.acTotal}`
-			: `${task.acChecked}/${task.acTotal}<span class="meter" role="img" aria-label="AC ${percent}%"><i style="width:${percent}%"></i></span>`;
-	const rows: Array<[string, string]> = [
-		["TASK", `<span class="mono">${esc(task.rawTaskId ?? task.taskId)}</span> · 위험 ${esc(task.risk)}`],
-		["브랜치", `<code>${esc(task.branch)}</code>`],
-		["머신", `${esc(task.host)} · ${esc(task.agent)}`],
-		["AC 충족", acValue],
-		[
-			"단계",
-			`${task.stepsDone === undefined ? "-" : `${task.stepsDone}/${task.stepsTotal ?? "-"}`}${task.progress?.current ? ` · 지금 ${esc(task.progress.current)}` : ""}`,
-		],
-		["PROGRESS", task.progress ? `${esc(task.progress.status || "?")} · ${at(task.progress.updated)}` : "-"],
-	];
-	if (task.typical !== undefined && task.elapsedMs !== undefined) {
-		rows.push([
-			"걸린 시간",
-			esc(`경과 ${Math.floor(task.elapsedMs / 60_000)}분 · ${typicalNote(task.elapsedMs, task.typical) ?? ""}`),
-		]);
-	}
-	if (task.progress?.blockedReason) rows.push(["막힌 이유", esc(task.progress.blockedReason)]);
-	if (task.worker !== undefined) {
-		rows.push([
-			"워커",
-			task.worker.ok ? esc(task.worker.status) : `<span class="is-error">${esc(task.worker.error)}</span>`,
-		]);
-	}
-	if (task.error) rows.push(["판정 오류", `<span class="is-error">${esc(task.error)}</span>`]);
-	rows.push(["갱신", at(task.updatedAt)]);
-	if (task.closedAt) rows.push(["닫힘", at(task.closedAt)]);
-	const item = (done: boolean, word: string, tone: string, id: string, text: string): string =>
-		`<li class="${done ? "is-done" : ""}"><span class="badge ${tone}">${word}</span><span><b>${esc(id)}</b> ${esc(text)}</span></li>`;
-	const checks =
-		task.acceptance === undefined || task.acceptance.length === 0
-			? ""
-			: `<h3 class="h3">AC 체크 목록</h3><ol class="checks" aria-label="AC 체크 목록">${task.acceptance
-					.map((ac) =>
-						item(ac.checked, ac.checked ? "충족" : "미충족", ac.checked ? "is-success" : "is-warning", ac.id, ac.text),
-					)
-					.join("")}</ol>`;
-	const now = (task.progress?.current ?? "").split(/[\s:]/, 1)[0];
-	const steps =
-		task.steps === undefined || task.steps.length === 0
-			? ""
-			: `<h3 class="h3">단계</h3><ol class="checks" aria-label="단계 목록">${task.steps
-					.map((step) =>
-						step.done
-							? item(true, "완료", "is-success", step.id, step.text)
-							: step.id === now
-								? item(false, "지금", "is-info", step.id, step.text)
-								: item(false, "남음", "", step.id, step.text),
-					)
-					.join("")}</ol>`;
-	/**
-	 * The 스펙 → S1…Sn → 판정 → 리뷰 → 착지 band. Over 9 steps the unbroken done run before the current step folds
-	 * into one cell (the done step right before it stays), then, past 6 step cells, the steps after the second one
-	 * after the current step fold into `+m 남음`.
-	 */
-	const band = (): string => {
-		const list = task.steps ?? [];
-		if (list.length === 0) return "";
-		const finished = task.status === "done";
-		const review = task.status === "review";
-		const blocked = task.status === "blocked";
-		const cells: Array<{ text: string; state: "done" | "now" | "todo" }> = [];
-		const nowAt = review || finished ? -1 : list.findIndex((step) => step.id === now);
-		const firstOpen = list.findIndex((step) => !step.done);
-		const c = nowAt >= 0 ? nowAt + 1 : firstOpen >= 0 ? firstOpen + 1 : list.length;
-		let d = 0;
-		while (d < list.length && list[d]?.done) d += 1;
-		const n = list.length;
-		const k = n > 9 ? Math.min(d, c - 2) : 0;
-		const folded = k >= 2 ? k : 0;
-		const shown = (folded > 0 ? 1 : 0) + n - folded;
-		const keepTo = n > 9 && shown > 6 ? Math.min(n, c + 2) : n;
-		cells.push({ text: "스펙", state: "done" });
-		if (folded > 0) cells.push({ text: `${list[0]?.id}–${list[folded - 1]?.id} 완료`, state: "done" });
-		for (let index = folded; index < keepTo; index += 1) {
-			const step = list[index];
-			if (step === undefined) continue;
-			cells.push({
-				text: step.id,
-				state: finished || step.done ? "done" : index === nowAt ? "now" : "todo",
-			});
-		}
-		if (keepTo < n) cells.push({ text: `+${n - keepTo} 남음`, state: finished ? "done" : "todo" });
-		cells.push({
-			text: `판정 ${task.acChecked ?? "-"}/${task.acTotal}`,
-			state: finished || review ? "done" : "todo",
-		});
-		cells.push({ text: "리뷰", state: finished ? "done" : review ? "now" : "todo" });
-		cells.push({ text: "머지·반영", state: finished ? "done" : "todo" });
-		const nowCell = cells.findIndex((cell) => cell.state === "now");
-		const redAt = !blocked ? -1 : nowCell >= 0 ? nowCell : cells.findIndex((cell) => cell.text.startsWith("판정 "));
-		const items = cells
-			.map((cell, index) => {
-				const red = index === redAt;
-				const tone = red ? "is-blocked" : cell.state === "done" ? "is-done" : cell.state === "now" ? "is-now" : "";
-				const chip = red
-					? '<span class="band-chip">막힘</span>'
-					: cell.state === "now"
-						? '<span class="flow-here-chip">지금 여기</span>'
-						: "";
-				return `<li class="band-cell${tone === "" ? "" : ` ${tone}`}"${
-					cell.state === "now" ? ' aria-current="step"' : ""
-				}>${esc(cell.text)}${chip}</li>`;
-			})
-			.join("");
-		return `${blocked ? `<p class="band-blocked">막힘 ${esc(task.progress?.blockedReason ?? "")}</p>` : ""}<ol class="band${
-			task.status === "cancelled" ? " is-dim" : ""
-		}" aria-label="진행 띠">${items}</ol>`;
-	};
-	return `<dl class="facts">${rows.map(([name, value]) => `<dt>${esc(name)}</dt><dd>${value}</dd>`).join("")}</dl>${band()}${checks}${steps}`;
-}
-
-/**
- * A request's TASK chain: the `지금` line and the row of boxes, 요청 first. `focus` marks one TASK box as selected.
- * In the flow view (`panel` false) a TASK box opens its panel in place; inside another view's detail panel (`panel`
- * true) the chain comes in its own section with the `n/m 끝남` count and the boxes go to the flow view's page, since
- * closed TASKs past the snapshot's limit only have a panel there. Self-contained (shipped to the page).
- */
-export function renderFlowChain(chain: FlowChainInfo, focus: string, panel: boolean): string {
-	const at = (iso: string | null | undefined): string => (iso ? iso.slice(5, 16).replace("T", " ") : "-");
-	/** status → [chip, tone of the chip]. */
-	const CHIPS: Record<string, [string, string]> = {
-		working: ["진행 중", "run"],
-		blocked: ["막힘", "fail"],
-		review: ["리뷰 대기", "wait"],
-		done: ["완료", "done"],
-		cancelled: ["취소", "off"],
-	};
-	const place = chain.place ?? "";
-	const reqLine = [place, at(chain.requestedAt)].filter((part) => part !== "" && part !== "-").join(" · ") || "?";
-	const request = `<span class="flow-bh"><b>요청</b><span class="flow-chip c-off" title="${esc(reqLine)}">${esc(
-		reqLine,
-	)}</span></span><span class="flow-bt">${esc(chain.title)}</span>`;
-	const requestBox =
-		chain.originKey === ""
-			? `<div class="flow-box t-req">${request}</div>`
-			: `<a class="flow-box t-req" href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}">${request}</a>`;
-	const box = (step: FlowChainInfo["tasks"][number]): string => {
-		const [chip, chipTone] = CHIPS[step.status] ?? [step.status, "off"];
-		const here = step.taskId === chain.here;
-		const selected = step.taskId === focus;
-		const chars = Array.from(step.stage.msg.replace(/\s+/g, " ").trim());
-		const clipped = chars.length > 50 ? `${chars.slice(0, 49).join("")}…` : chars.join("");
-		const msg = clipped !== "" && step.stage.tone !== "done" ? ` · ${clipped}` : "";
-		const open = panel ? "" : ` data-item="${esc(step.taskId)}" data-row="${esc(step.taskId)}"`;
-		const took =
-			step.typical === undefined || step.elapsedMs === undefined
-				? ""
-				: `<span class="flow-bs">${esc(
-						`경과 ${Math.floor(step.elapsedMs / 60_000)}분 · ${typicalNote(step.elapsedMs, step.typical) ?? ""}`,
-					)}</span>`;
-		return `<a class="flow-box t-${esc(step.stage.tone)}${here ? " is-here" : ""}${
-			selected ? " is-selected" : ""
-		}" href="?view=flow&amp;item=${esc(encodeURIComponent(step.taskId))}"${open} data-state="${esc(
-			`${step.status}:${step.stage.label}`,
-		)}"${selected ? ' aria-current="true"' : ""}><span class="flow-bh"><b>${esc(
-			step.taskId,
-		)}</b><span class="flow-chip c-${chipTone}">${esc(chip)}</span>${
-			here ? '<span class="flow-here-chip">지금 여기</span>' : ""
-		}</span><span class="flow-bt">${esc(step.title)}</span><span class="flow-bs s-${esc(step.stage.tone)}">${esc(
-			step.stage.label,
-		)}${esc(msg)}</span>${took}</a>`;
-	};
-	/** An open TASK (or one whose close time does not parse) ends this long after its registration, for grouping. */
-	const OPEN_JOIN_MS = 10 * 60_000;
-	/** `N분` / `N시간 M분`, seconds and part minutes dropped. */
-	const span = (ms: number): string => {
-		const minutes = Math.floor(ms / 60_000);
-		const hours = Math.floor(minutes / 60);
-		return hours === 0 ? `${minutes}분` : `${hours}시간 ${minutes % 60}분`;
-	};
-	/**
-	 * Parallel groups: TASKs with a parsable registration time in registration order (stable), a TASK registered at
-	 * or after the current group's end opening a new group; TASKs whose registration time does not parse come last,
-	 * each its own group with no wait.
-	 */
-	const groupsOf = (
-		tasks: FlowChainInfo["tasks"],
-	): Array<{ tasks: FlowChainInfo["tasks"]; first: number; end: number; open: boolean }> => {
-		const timed = tasks
-			.map((step, index) => ({ step, index, created: Date.parse(step.createdAt) }))
-			.filter((item) => Number.isFinite(item.created))
-			.sort((a, b) => a.created - b.created || a.index - b.index);
-		const groups: Array<{ tasks: FlowChainInfo["tasks"]; first: number; end: number; open: boolean }> = [];
-		for (const { step, created } of timed) {
-			const closed = step.closedAt === undefined ? Number.NaN : Date.parse(step.closedAt);
-			const end = Number.isFinite(closed) ? closed : created + OPEN_JOIN_MS;
-			const last = groups[groups.length - 1];
-			if (last === undefined || created >= last.end) {
-				groups.push({ tasks: [step], first: created, end, open: step.closedAt === undefined });
-			} else {
-				last.tasks.push(step);
-				last.end = Math.max(last.end, end);
-				last.open = last.open || step.closedAt === undefined;
-			}
-		}
-		for (const step of tasks) {
-			if (Number.isFinite(Date.parse(step.createdAt))) continue;
-			groups.push({ tasks: [step], first: Number.NaN, end: Number.NaN, open: step.closedAt === undefined });
-		}
-		return groups;
-	};
-	const link = (gap: string): string =>
-		`<span class="flow-link">${gap === "" ? "" : `<span class="flow-gap">대기 ${esc(gap)}</span>`}<span class="flow-link-arr" aria-hidden="true"></span></span>`;
-	const groups = groupsOf(chain.tasks)
-		.map((group, index, all) => {
-			const before = all[index - 1];
-			const wait =
-				before === undefined || before.open || !Number.isFinite(group.first) || !Number.isFinite(before.end)
-					? Number.NaN
-					: group.first - before.end;
-			const gap = Number.isFinite(wait) && wait >= 60_000 ? span(wait) : "";
-			const name = group.tasks.length === 1 ? `${index + 1}차` : `${index + 1}차 · 병렬 ${group.tasks.length}`;
-			const took = !Number.isFinite(group.first) ? "" : group.open ? "진행 중" : span(group.end - group.first);
-			return `${link(gap)}<div class="flow-group" role="group" aria-label="${esc(name)}"><p class="flow-gh"><b>${esc(
-				name,
-			)}</b>${took === "" ? "" : `<span>${esc(took)}</span>`}</p>${group.tasks.map(box).join("")}</div>`;
-		})
-		.join("");
-	// Link the request thread on Discord whenever available; highlight as primary button when waiting for review.
-	const review =
-		chain.discordHref === ""
-			? ""
-			: `<p class="flow-review"><a class="${chain.tasks.some((step) => step.status === "review") ? "button" : "button is-ghost is-sm"}" href="${esc(chain.discordHref)}" target="_blank" rel="noopener noreferrer">디스코드에서 보기</a></p>`;
-	const body = `<p class="flow-now"><b>지금</b> ${esc(chain.now)}</p>${review}<div class="flow-row">${requestBox}${groups}</div>`;
-	return panel
-		? `<section class="detail-flow" aria-label="흐름"><h3 class="h3">흐름 <small>${chain.done}/${chain.total} 완료</small></h3>${body}</section>`
-		: body;
-}
-
-/**
- * `?task=<ID>`'s detail: title, status, {@link renderTaskFacts} and a headless TASK's 작업 내역
- * ({@link renderTaskWork}); an unknown ID gets the "지금 목록에 없는 TASK" notice. Both helpers ship beside it.
- */
-export function renderTaskDetail(taskId: string, task: TaskInfo | undefined, chain?: FlowChainInfo): string {
-	if (task === undefined) {
-		return `<p class="eyebrow">TASK ${esc(taskId)}</p><h2 class="detail-title" id="detail-title" tabindex="-1">지금 목록에 없는 TASK예요</h2><p class="lead">닫힌 지 7일이 지났거나 ID가 틀렸어요. 인박스에서 다시 골라 주세요.</p>`;
-	}
-	const TONES: Record<string, [string, string]> = {
-		working: ["진행 중", "is-info"],
-		blocked: ["막힘", "is-warning"],
-		review: ["리뷰 대기", "is-warning"],
-		done: ["완료", "is-success"],
-		cancelled: ["취소", ""],
-	};
-	const [label, tone] = TONES[task.status] ?? [task.status, ""];
-	const actions = `<div class="detail-actions"><span class="badge ${tone}">${esc(label)}</span>${task.pausedAt === undefined ? "" : '<span class="badge is-warning" title="스윕 재촉·stale 알림·자동 머지 보류 중">멈춤 중</span>'}<button type="button" class="copy-btn" data-copy="${esc(task.rawTaskId ?? task.taskId)}" data-copy-label="TASK ID" aria-label="TASK ID 복사">TASK ID 복사</button><button type="button" class="copy-btn" data-copy="${esc(task.branch)}" data-copy-label="브랜치" aria-label="브랜치 복사">브랜치 복사</button></div>`;
-	const leadText =
-		task.acChecked === undefined && !task.open
-			? `AC ${task.acTotal}개`
-			: `AC ${task.acChecked === undefined ? "-" : task.acChecked}/${task.acTotal} · 단계 ${
-					task.stepsDone === undefined ? "-" : `${task.stepsDone}/${task.stepsTotal ?? "-"}`
-				}`;
-	return `<p class="eyebrow">TASK · ${task.install ? `${esc(task.install)} · ` : ""}${esc(task.host)}</p><h2 class="detail-title" id="detail-title" tabindex="-1">${esc(
-		task.title,
-	)}</h2>${actions}<p class="lead">${leadText}</p>${renderTaskFacts(task)}${renderHistory(task)}${
-		chain === undefined ? "" : renderFlowChain(chain, task.taskId, true)
-	}${renderTaskWork(task)}`;
-}
-
-/**
  * The detail panel of a row of the other views (`?view=<view>&item=<id>`): every field the snapshot has for it, no
  * more. An id not in the snapshot gets the "지금 목록에 없는 항목" notice. A monitor's panel ends in `monitorBody`
  * ({@link renderMonitorDetail}), a loading line until then. Self-contained (shipped to the page).
@@ -313,7 +37,6 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 	};
 	const LABELS: Record<string, string> = {
 		turns: "턴",
-		flow: "흐름",
 		lanes: "레인",
 		approvals: "승인 대기",
 		monitors: "모니터",
@@ -389,8 +112,6 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 			: s.turns.threads.find((item) => item.originKey === id);
 		if (thread) {
 			const latest = thread.latest;
-			// The conversation's TASK chain, when the request became TASKs.
-			const chain = s.flows?.ok ? s.flows.items.find((item) => item.originKey === thread.originKey) : undefined;
 			const recent = thread.recent
 				.map(
 					(turn) =>
@@ -435,41 +156,7 @@ export function renderItemDetail(s: DashboardSnapshot, view: string, id: string,
 				["수신 ID", esc(latest.inboundId)],
 				["턴", esc(`${thread.turnCount}${thread.openCount > 0 ? ` · ${openTurnsText(thread)}` : ""}`)],
 				["대화", `<code>${esc(thread.originKey)}</code>`],
-			])}${cmd}${chain === undefined ? "" : renderFlowChain(chain, "", true)}<h3 class="h2">최근 턴</h3><ol class="turn-recent" aria-label="최근 턴 (누르면 트레이스)">${recent}</ol>`;
-		}
-	}
-	if (view === "flow" && s.flows?.ok) {
-		// The flow carries every one of its TASKs, closed ones past the snapshot's closed-TASK limit included.
-		const chain = s.flows.items.find((item) => item.tasks.some((step) => step.taskId === id));
-		const step = chain?.tasks.find((item) => item.taskId === id);
-		if (chain && step) {
-			const task = s.tasks.ok ? s.tasks.items.find((item) => item.taskId === id) : undefined;
-			return `${show(step.title, [
-				["TASK", `<code>${esc(step.taskId)}</code>`],
-				["상태", esc(STATUS_INFO[step.status]?.[0] ?? step.status)],
-				["지금 단계", esc(`${step.stage.label}${step.stage.msg === "" ? "" : ` · ${step.stage.msg}`}`)],
-				["위험", esc(step.risk)],
-				["호스트", esc(step.host)],
-				["브랜치", `<code>${esc(step.branch)}</code>`],
-				["등록", at(step.createdAt)],
-				["닫힘", at(step.closedAt)],
-				["AC", `${step.acTotal}개`],
-				[
-					"요청",
-					chain.originKey === ""
-						? esc(chain.title)
-						: `<a href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}" data-conversation="${esc(chain.originKey)}">${esc(chain.title)}</a>`,
-				],
-			])}${chain.discordHref !== "" || chain.originKey !== "" ? `<div class="detail-actions">${chain.discordHref === "" ? "" : `<a class="button" href="${esc(chain.discordHref)}" target="_blank" rel="noopener noreferrer">디스코드에서 보기</a>`}${chain.originKey === "" ? "" : `<a class="button is-ghost" href="?view=turns&amp;item=${esc(encodeURIComponent(chain.originKey))}" data-conversation="${esc(chain.originKey)}">대화 보기</a>`}</div>` : ""}${
-				// An open TASK on this machine: its worker's session (a remote one is watched on its host).
-				step.host === "local" && !step.taskId.includes(":") && step.status !== "done" && step.status !== "cancelled"
-					? terminal([["lanes", "watch", step.taskId]])
-					: ""
-			}${
-				task === undefined
-					? ""
-					: `<section class="detail-task" aria-label="TASK 진행"><h3 class="h3">진행</h3>${renderTaskFacts(task)}</section>${renderTaskWork(task)}`
-			}`;
+			])}${cmd}<h3 class="h2">최근 턴</h3><ol class="turn-recent" aria-label="최근 턴 (누르면 트레이스)">${recent}</ol>`;
 		}
 	}
 	if (view === "lanes" && s.lanes.ok) {
@@ -704,7 +391,7 @@ export function renderMonitorDetail(body: unknown): string {
 }
 
 /**
- * A lane's or TASK's change (`api/diff` answer) as the detail panel: a title, the totals and one folded block per
+ * A lane's change (`api/diff` answer) as the detail panel: a title, the totals and one folded block per
  * file (+/- counts in the summary, hunks inside, added/removed lines coloured). `body` undefined = still being read.
  * All text escaped; self-contained (shipped to the page).
  */

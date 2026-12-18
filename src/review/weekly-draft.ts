@@ -10,7 +10,7 @@ import { DAY_MS, type LedgerEvent, parseLedger } from "./ledger";
  * The two records of the learning loop's third stage. `appendOpsChangeExperiment` writes one line into
  * `<workspaceDir>/experiments.md` after an owner-approved skill install, so a later retro does not see the change as
  * unregistered noise (it is not an experiment: no hypothesis, metric or verdict). `maybeWriteWeeklyRepairDraft` folds
- * `candidates.jsonl` into one repair `[TASK]` draft per ISO week; the draft is text only - nothing runs it and it
+ * `candidates.jsonl` into one repair draft per ISO week; the draft is text only - nothing runs it and it
  * never edits rules (D21).
  */
 
@@ -176,11 +176,11 @@ export function renderWeeklyRepairDraft(
 	const squashed = (text: string) => redact(text.replace(/\s+/g, " ").trim());
 	const evidence = cand.evidence === "" ? "(없음)" : squashed(cand.evidence);
 	return [
-		`# 주간 Top-1 수선 [TASK] 초안 — ${weeklyDraftFileName(meta.now, meta.timeZone).replace(/^weekly-repair-draft-|\.md$/g, "")}`,
+		`# 주간 Top-1 수선 초안 — ${weeklyDraftFileName(meta.now, meta.timeZone).replace(/^weekly-repair-draft-|\.md$/g, "")}`,
 		"",
 		`- 만든 때: ${stamp}`,
 		`- 출처: \`${meta.ledgerPath}\`의 최근 ${WEEKLY_DRAFT_WINDOW_DAYS}일 \`rule\`·\`fix\` 후보 가운데 최다 반복 1건`,
-		"- 자동 실행 금지(D21): 이 파일은 초안일 뿐이며, 착수는 오너 승인 뒤 별도 `[TASK]` 등록으로 한다. 규칙·페르소나 파일은 이 초안이 직접 고치지 않는다.",
+		"- 자동 실행 금지(D21): 이 파일은 초안일 뿐이며, 착수는 오너 승인 뒤 별도 작업 레인 등록으로 한다. 규칙·페르소나 파일은 이 초안이 직접 고치지 않는다.",
 		"",
 		"## 후보",
 		"",

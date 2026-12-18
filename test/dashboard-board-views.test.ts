@@ -3,10 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
-import { taskOriginKey } from "../src/core/origin-prefixes";
-import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
+import { renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
-import { inboxEntries } from "../src/dashboard/inbox";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderHistory } from "../src/dashboard/openboard-history";
 import {
@@ -21,12 +19,10 @@ import {
 } from "../src/dashboard/openboard-view";
 import { resolvePeers } from "../src/dashboard/peers";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
-import { renderTaskWork, withoutTaskThreads } from "../src/dashboard/task-work-client";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { LaneInfo } from "../src/dashboard/work-types";
 import { openStore } from "../src/store/db";
-import type { TaskHostOps } from "../src/tasks/host";
-import { shipped, taskMaker, threadMaker } from "./helpers/dashboard-fixtures";
+import { shipped } from "./helpers/dashboard-fixtures";
 import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -34,17 +30,6 @@ import { useTempDirs } from "./helpers/tracked-temp-dir";
 afterEach(closeReadDbs);
 
 describe("dashboard-openboard", () => {
-	/** A TASK with every field the OpenBoard views read; `over` replaces what a case is about. */
-	const task = (over: Partial<TaskInfo> & Pick<TaskInfo, "taskId">): TaskInfo =>
-		taskMaker({
-			title: "작업",
-			risk: "L1",
-			agent: "claude",
-			updatedAt: "2026-12-11T08:11:58+09:00",
-			acTotal: 0,
-			runtime: "headless",
-		})(over.taskId, over);
-
 	/** A lane with the fields the rail, the kanban and the history read. */
 	const lane = (over: Partial<LaneInfo> & Pick<LaneInfo, "name">): LaneInfo => ({
 		originKey: `discord/dm/100000000000000001/${over.name}`,
@@ -56,8 +41,7 @@ describe("dashboard-openboard", () => {
 		...over,
 	});
 
-	const snapshot = (tasks: TaskInfo[], lanes: LaneInfo[] = []): DashboardSnapshot =>
-		emptySnapshot({ tasks: { ok: true, items: tasks }, lanes: { ok: true, items: lanes } });
+	const snapshot = (lanes: LaneInfo[]): DashboardSnapshot => emptySnapshot({ lanes: { ok: true, items: lanes } });
 
 	const labels = (html: string): string[] =>
 		Array.from(html.matchAll(/<span class="ob-space-name">([^<]*)<\/span>/g), (match) => match[1] ?? "");
@@ -68,26 +52,23 @@ describe("dashboard-openboard", () => {
 	describe("space rail", () => {
 		test("collectSpaces: 전체, 본체, then every peer install once — the 본체 count excludes peers", () => {
 			const spaces = collectSpaces(
-				snapshot(
-					[
-						task({ taskId: "T-1" }),
-						task({ taskId: "T-2", status: "blocked" }),
-						task({ taskId: "T-3", install: "서팍" }),
-						task({ taskId: "T-4", install: "서팍", status: "review" }),
-						task({ taskId: "T-5", install: "서팍", open: false, status: "done" }),
-					],
-					[lane({ name: "서팍-1", install: "서팍", uncertainCount: 2 })],
-				),
+				snapshot([
+					lane({ name: "s1" }),
+					lane({ name: "s2", uncertainCount: 1 }),
+					lane({ name: "p1", install: "서팍" }),
+					lane({ name: "p2", install: "서팍", uncertainCount: 2 }),
+					lane({ name: "p3", install: "서팍", status: "done", landState: "merged" }),
+				]),
 			);
 			expect(spaces.map((space) => [space.id, space.label, space.theme, space.count, space.warn])).toEqual([
-				["all", "전체", "all", 5, 3],
+				["all", "전체", "all", 5, 2],
 				["self", "본체", "self", 2, 1],
-				["서팍", "서팍", "indigo", 3, 2],
+				["서팍", "서팍", "indigo", 3, 1],
 			]);
 		});
 
 		test("renderSpaceRail: one button per space with its accent theme, count and pressed state (no key badge)", () => {
-			const html = renderSpaceRail(collectSpaces(snapshot([task({ taskId: "T-1" })])), "self");
+			const html = renderSpaceRail(collectSpaces(snapshot([lane({ name: "a" })])), "self");
 			expect(labels(html)).toEqual(["전체", "본체"]);
 			expect(counts(html)).toEqual(["1", "1"]);
 			expect(html).toContain('data-ob-space="all" data-space-accent="all" aria-pressed="false"');
@@ -96,29 +77,25 @@ describe("dashboard-openboard", () => {
 			expect(html).not.toContain("ob-space-key");
 		});
 
-		test("matchesSpace: 전체/self/install, and an entry's own install wins over the TASK it carries", () => {
-			expect(matchesSpace(task({ taskId: "T-1" }), "")).toBe(true);
-			expect(matchesSpace(task({ taskId: "T-1", install: "서팍" }), "all")).toBe(true);
-			expect(matchesSpace(task({ taskId: "T-1" }), "self")).toBe(true);
-			expect(matchesSpace(task({ taskId: "T-1", install: "서팍" }), "self")).toBe(false);
-			expect(matchesSpace(task({ taskId: "T-1", install: "서팍" }), "서팍")).toBe(true);
-			expect(matchesSpace({ install: "뚱기", task: { install: "서팍" } }, "service")).toBe(false);
-			expect(matchesSpace({ task: { install: "서팍" } }, "서팍")).toBe(true);
+		test("matchesSpace: 전체/self/install, and an entry's own install wins over the thread it carries", () => {
+			expect(matchesSpace(lane({ name: "a" }), "")).toBe(true);
+			expect(matchesSpace(lane({ name: "a", install: "서팍" }), "all")).toBe(true);
+			expect(matchesSpace(lane({ name: "a" }), "self")).toBe(true);
+			expect(matchesSpace(lane({ name: "a", install: "서팍" }), "self")).toBe(false);
+			expect(matchesSpace(lane({ name: "a", install: "서팍" }), "서팍")).toBe(true);
+			expect(matchesSpace({ install: "뚱기", thread: { install: "서팍" } }, "service")).toBe(false);
 			expect(matchesSpace({ thread: { install: "서팍" } }, "서팍")).toBe(true);
 			expect(matchesSpace({ install: "서팍" }, "뚱기")).toBe(false);
 		});
 
 		test("collectSpaces: attention lanes (not-done, paused, blocked landState) raise space warn", () => {
 			const spaces = collectSpaces(
-				snapshot(
-					[],
-					[
-						lane({ name: "ok-work", status: "working" }),
-						lane({ name: "ok-done", status: "done" }),
-						lane({ name: "need-fix", status: "not-done" }),
-						lane({ name: "blocked-land", status: "closed", landState: "blocked", install: "서팍" }),
-					],
-				),
+				snapshot([
+					lane({ name: "ok-work", status: "working" }),
+					lane({ name: "ok-done", status: "done" }),
+					lane({ name: "need-fix", status: "not-done" }),
+					lane({ name: "blocked-land", status: "closed", landState: "blocked", install: "서팍" }),
+				]),
 			);
 			expect(spaces.map((s) => [s.id, s.count, s.warn])).toEqual([
 				["all", 4, 2],
@@ -133,60 +110,53 @@ describe("dashboard-openboard", () => {
 			expect(hist).toContain("닫힘");
 			expect(hist).toContain("머지 막힘");
 			expect(hist).not.toContain(">closed<");
-			const det = renderItemDetail(snapshot([], [closed]), "lanes", "lane-closed");
+			const det = renderItemDetail(snapshot([closed]), "lanes", "lane-closed");
 			expect(det).toContain("<dt>상태</dt><dd>닫힘</dd>");
 			expect(det).toContain("<dt>머지 상태</dt><dd>머지 막힘</dd>");
 		});
 
 		test("collectSpaces: uses botName for self space when present", () => {
-			const s = emptySnapshot({ botName: "송박", tasks: { ok: true, items: [task({ taskId: "T-1" })] } });
+			const s = emptySnapshot({ botName: "송박", lanes: { ok: true, items: [lane({ name: "a" })] } });
 			expect(collectSpaces(s).map((space) => [space.id, space.label])).toEqual([
 				["all", "전체"],
 				["self", "송박"],
 			]);
 		});
 
-		test("scopeSnapshot: tasks, turns and lanes drop the other spaces, and 전체 keeps the same object", () => {
-			const s = snapshot(
-				[task({ taskId: "T-1" }), task({ taskId: "T-2", install: "서팍" })],
-				[lane({ name: "a" }), lane({ name: "b", install: "서팍" })],
-			);
+		test("scopeSnapshot: turns and lanes drop the other spaces, and 전체 keeps the same object", () => {
+			const s = snapshot([lane({ name: "a" }), lane({ name: "b", install: "서팍" })]);
 			expect(scopeSnapshot(s, "")).toBe(s);
 			expect(scopeSnapshot(s, "all")).toBe(s);
 			const self = scopeSnapshot(s, "self");
-			expect(self.tasks.ok && self.tasks.items.map((row) => row.taskId)).toEqual(["T-1"]);
 			expect(self.lanes.ok && self.lanes.items.map((row) => row.name)).toEqual(["a"]);
 			const peer = scopeSnapshot(s, "서팍");
-			expect(peer.tasks.ok && peer.tasks.items.map((row) => row.taskId)).toEqual(["T-2"]);
 			expect(peer.lanes.ok && peer.lanes.items.map((row) => row.name)).toEqual(["b"]);
 		});
 
-		test("renderDashboardMain: space filters closed inbox TASKs, closed lane shows 닫힘, nav items carry title", () => {
+		test("renderDashboardMain: space filters the lanes, a closed lane shows 닫힘, nav items carry title", () => {
 			const s = emptySnapshot({
 				botName: "송박",
-				tasks: {
+				lanes: {
 					ok: true,
 					items: [
-						task({ taskId: "T-self", open: false, status: "done", title: "송박 완료" }),
-						task({ taskId: "T-peer", open: false, status: "done", title: "서팍 완료", install: "서팍" }),
+						lane({ name: "self-lane", status: "closed", title: "송박 완료" }),
+						lane({ name: "peer-lane", status: "closed", title: "서팍 완료", install: "서팍" }),
 					],
 				},
-				lanes: { ok: true, items: [lane({ name: "done-lane", status: "closed" })] },
 			});
-			const peerInbox = renderDashboardMain(s, undefined, { view: "inbox", space: "서팍" });
-			expect(peerInbox).toContain("서팍 완료");
-			expect(peerInbox).not.toContain("송박 완료");
-			expect(peerInbox).toContain('title="인박스" aria-label="인박스"');
-			expect(peerInbox).toContain('<path d="M2 3h12v10H2zM6 3v10"/>');
-			const lanesHtml = renderDashboardMain(s, undefined, { view: "lanes" });
-			expect(lanesHtml).toContain("닫힘");
+			const peerLanes = renderDashboardMain(s, undefined, { view: "lanes", space: "서팍" });
+			expect(peerLanes).toContain("서팍 완료");
+			expect(peerLanes).not.toContain("송박 완료");
+			expect(peerLanes).toContain("닫힘");
+			expect(peerLanes).toContain('title="인박스" aria-label="인박스"');
+			expect(peerLanes).toContain('<path d="M2 3h12v10H2zM6 3v10"/>');
 		});
 	});
 
 	describe("pins, toolbar and kanban", () => {
 		test("renderPinnedList: nothing without pins, at most eight, each with its open link and unpin key", () => {
 			expect(renderPinnedList([])).toBe("");
-			expect(renderPinnedList([{ kind: "task", id: "", label: "빈 id" }])).toBe("");
+			expect(renderPinnedList([{ kind: "item", id: "", label: "빈 id" }])).toBe("");
 			const pins = Array.from({ length: 10 }, (_, index) => ({
 				kind: index === 0 ? "item" : "card",
 				id: `id-${index}`,
@@ -202,7 +172,7 @@ describe("dashboard-openboard", () => {
 		});
 
 		test("renderBoardToolbar: density and layout segments carry aria-pressed, and a space shows its reset chip", () => {
-			const spaces = collectSpaces(snapshot([task({ taskId: "T-1", install: "서팍" })]));
+			const spaces = collectSpaces(snapshot([lane({ name: "a", install: "서팍" })]));
 			const html = renderBoardToolbar({ density: "compact", obLayout: "kanban" }, spaces, "서팍");
 			expect(html).toContain('data-ob-density="full" aria-pressed="false"');
 			expect(html).toContain('data-ob-density="compact" aria-pressed="true"');
@@ -213,14 +183,14 @@ describe("dashboard-openboard", () => {
 		});
 
 		test("renderOpenboardNav: the rail, the pins and the toolbar in one call", () => {
-			const nav = renderOpenboardNav(snapshot([task({ taskId: "T-1", install: "서팍" })]), {
+			const nav = renderOpenboardNav(snapshot([lane({ name: "a", install: "서팍" })]), {
 				space: "서팍",
-				pins: [{ kind: "task", id: "T-1", label: "고정한 TASK" }],
+				pins: [{ kind: "item", id: "a", label: "고정한 레인", view: "lanes" }],
 				density: "compact",
 				obLayout: "kanban",
 			});
 			expect(nav.rail).toContain('data-ob-space="서팍" data-space-accent="indigo" aria-pressed="true"');
-			expect(nav.pins).toContain("고정한 TASK");
+			expect(nav.pins).toContain("고정한 레인");
 			expect(nav.toolbar).toContain('aria-pressed="true"');
 		});
 
@@ -259,46 +229,6 @@ describe("dashboard-openboard", () => {
 	});
 
 	describe("status history", () => {
-		test("a TASK timeline: timed steps newest first, timeless steps below them with their note", () => {
-			const html = renderHistory(
-				task({
-					taskId: "T-1",
-					updatedAt: "2026-12-11T08:11:58+09:00",
-					progress: {
-						status: "blocked",
-						updated: "2026-12-11T07:00:00+09:00",
-						current: "S3",
-						blockedReason: "CI 빨강",
-					},
-					stepsTotal: 4,
-					stepsDone: 2,
-					acChecked: 1,
-					acTotal: 3,
-					status: "blocked",
-				}),
-			);
-			expect(html.startsWith('<section class="ob-history" aria-label="상태 이력"><h3 class="h3">상태 이력</h3>')).toBe(
-				true,
-			);
-			const order = ["12-11 08:11", "12-11 07:00", "시각 없음"].map((needle) => html.indexOf(needle));
-			expect(order.every((at) => at >= 0)).toBe(true);
-			expect(order).toEqual([...order].sort((a, b) => a - b));
-			expect(html).toContain("시각이 없는 4건은 시각이 있는 항목 아래에 모았어요.");
-			expect(html).toContain("2/4단계");
-			expect(html).toContain("1/3");
-			expect(html).toContain("막힌 이유");
-			expect(html).toContain("is-warning");
-		});
-
-		test("a closed TASK with no checked count shows no AC step (never a slash with a dash)", () => {
-			const html = renderHistory(
-				task({ taskId: "T-1", open: false, status: "done", acTotal: 7, closedAt: "2026-12-10T09:00:00+09:00" }),
-			);
-			expect(html).not.toContain("-/7");
-			expect(html).toContain("종료 상태");
-			expect(html).toContain("12-10 09:00");
-		});
-
 		test("a lane timeline lists its state, landing, 보류, elapsed time and evidence hash", () => {
 			const html = renderHistory(
 				lane({
@@ -360,37 +290,29 @@ describe("dashboard-openboard", () => {
 			expect(Object.keys(instance).sort()).toEqual(["click", "paint", "sync"]);
 		});
 
-		test("the shipped page script renders the inbox, the kanban and both detail panels without a missing global", () => {
+		test("the shipped page script renders the inbox, the kanban and the lane detail panel without a missing global", () => {
 			const page = shipped<{
 				renderDashboardMain: (s: DashboardSnapshot, now?: number, ui?: object) => string;
-				renderTaskDetail: (id: string, task?: TaskInfo) => string;
 				renderItemDetail: (s: DashboardSnapshot, view: string, id: string) => string;
-			}>("renderDashboardMain, renderTaskDetail, renderItemDetail", {});
-			const s = snapshot(
-				[task({ taskId: "T-1", status: "blocked", acTotal: 2, acChecked: 1 })],
-				[lane({ name: "lane-a" })],
-			);
+			}>("renderDashboardMain, renderItemDetail", {});
+			const s = snapshot([lane({ name: "lane-a" })]);
 			expect(page.renderDashboardMain(s, 0, { space: "self", density: "compact" })).toContain('class="ob-spaces"');
 			expect(page.renderDashboardMain(s, 0, { view: "lanes", obLayout: "kanban" })).toContain('class="ob-lane-kanban"');
-			expect(page.renderTaskDetail("T-1", s.tasks.ok ? s.tasks.items[0] : undefined)).toContain('class="ob-history"');
 			expect(page.renderItemDetail(s, "lanes", "lane-a")).toContain('class="ob-history"');
 		});
 	});
 
 	describe("page wiring", () => {
 		test("the rail, the toolbar and the pins render into the sidebar, and 칸반 turns the lanes view into a board", () => {
-			const s = snapshot(
-				[task({ taskId: "T-1" }), task({ taskId: "T-2", install: "서팍" })],
-				[lane({ name: "lane-a" })],
-			);
+			const s = snapshot([lane({ name: "lane-a" }), lane({ name: "lane-p", install: "서팍" })]);
 			const html = renderDashboardMain(s, undefined, {
 				space: "self",
 				density: "compact",
 				obLayout: "kanban",
-				pins: [{ kind: "task", id: "T-1", label: "고정한 TASK" }],
+				pins: [{ kind: "item", id: "lane-a", label: "고정한 레인", view: "lanes" }],
 			});
 			expect(html).toContain('class="ob-spaces" role="group" aria-label="작업 공간"');
-			expect(html).toContain("고정한 TASK");
+			expect(html).toContain("고정한 레인");
 			expect(html).toContain('data-ob-density="compact" aria-pressed="true"');
 			expect(html).toContain("data-sidebar-toggle");
 			const lanes = renderDashboardMain(s, undefined, { view: "lanes", obLayout: "kanban" });
@@ -423,13 +345,6 @@ describe("dashboard-channel-board", () => {
 		mkdirSync(peerHome, { recursive: true });
 	});
 
-	const stubHostOps = (): TaskHostOps =>
-		({
-			pathExists: async () => ({ ok: true, value: false }),
-			readFile: async () => ({ ok: true, value: undefined }),
-			readText: async () => ({ ok: true, value: undefined }),
-		}) as unknown as TaskHostOps;
-
 	const makeDeps = (extra: Partial<SnapshotDeps> = {}): SnapshotDeps => ({
 		homeDir: ownHome,
 		repoDir: "/srv/jabbu-pocket",
@@ -447,7 +362,6 @@ describe("dashboard-channel-board", () => {
 		},
 		run: async () => ({ code: 1, stdout: "", timedOut: false }),
 		ompVersion: async () => "omp-stub 0.0.0",
-		hostOps: stubHostOps,
 		collectGates: () => [],
 		...extra,
 	});
@@ -517,29 +431,6 @@ describe("dashboard-channel-board", () => {
 				updatedAt,
 			],
 		);
-	}
-
-	function registerTask(dir: string, title: string, ch: string, threadRef: string, repo: string, headless = true) {
-		const store = openStore({
-			timezone: "Asia/Seoul",
-			path: join(dir, "jabbu.db"),
-			clock: { now: () => NOW },
-			redact: (s) => s,
-		});
-		try {
-			return store.tasks.register({
-				title,
-				risk: "L2",
-				originKey: `discord/ch/${ch}`,
-				threadRef,
-				host: null,
-				repo,
-				acceptance: [{ id: "AC-1", text: "ok" }],
-				...(headless ? { runtime: "headless" as const } : {}),
-			});
-		} finally {
-			store.close();
-		}
 	}
 
 	describe("channel strip and lane-aware work board", () => {
@@ -716,70 +607,8 @@ describe("dashboard-channel-board", () => {
 			expect(turnsHtml).not.toContain("레인 · 본체");
 		});
 
-		test("integrates peer headless TASKs and flow chains without ID collision or form", async () => {
-			const ownRow = registerTask(ownHome, "본체 작업", CH_ROOT, `${CH_ROOT}:200000000000000001`, "/srv/jabbu-pocket");
-			const peerRow = registerTask(peerHome, "bot-b 작업", CH_PEER, `${CH_PEER}:200000000000000002`, "/srv/widgets");
-			withDb(peerHome, (db) => {
-				addInbound(
-					db,
-					peerHome,
-					"tw1",
-					taskOriginKey(peerRow.agent),
-					"워커 스레드",
-					"dispatched",
-					NOW - MIN,
-					`${CH_PEER}:2099`,
-				);
-				addInbound(
-					db,
-					peerHome,
-					"tw0",
-					`discord/ch/${CH_PEER}/t/200000000000000002`,
-					"요청 원문",
-					"answered",
-					NOW - 5 * MIN,
-					`${CH_PEER}:200000000000000002`,
-				);
-			});
-
-			const snap = await buildSnapshot(makeDeps());
-			expect(snap.tasks.ok).toBe(true);
-			const peerTask = snap.tasks.ok ? snap.tasks.items.find((t) => t.taskId === `bot-b:${peerRow.taskId}`) : undefined;
-			expect(peerTask?.install).toBe("bot-b");
-			expect(peerTask?.rawTaskId).toBe(ownRow.taskId);
-
-			const filtered = withoutTaskThreads({
-				ok: true,
-				items: [],
-				threads: [
-					threadMaker({
-						threadRef: null,
-						title: "w",
-						updatedAt: "",
-						latest: { createdAt: "", preview: null, ageMs: 0, silentMs: 0 },
-					})({ originKey: `bot-b:${taskOriginKey(peerRow.agent)}` }),
-				],
-			});
-			expect(filtered.ok && filtered.threads.length).toBe(0);
-
-			const peerEntry = inboxEntries(snap).find((e) => e.taskId === `bot-b:${peerRow.taskId}`);
-			expect(peerEntry?.kind).toBe("task");
-
-			expect(peerTask).toBeDefined();
-			const workHtml = peerTask ? renderTaskWork(peerTask) : "";
-			expect(workHtml).toContain(encodeURIComponent(`bot-b:${taskOriginKey(peerRow.agent)}`));
-
-			expect(snap.flows?.ok).toBe(true);
-			const peerChain = snap.flows?.ok ? snap.flows.items.find((c) => c.here === `bot-b:${peerRow.taskId}`) : undefined;
-			expect(peerChain?.tasks[0]?.taskId).toBe(`bot-b:${peerRow.taskId}`);
-
-			const flowDetail = renderItemDetail(snap, "flow", `bot-b:${peerRow.taskId}`);
-			expect(flowDetail).not.toContain("lanes watch");
-		});
-
 		test("keeps SSR and shipped client SCRIPT identical across views and ui.bot filter", async () => {
-			registerTask(ownHome, "본체 작업", CH_ROOT, `${CH_ROOT}:300000000000000001`, "/srv/jabbu-pocket", false);
-			const pt = registerTask(peerHome, "bot-b 작업", CH_PEER, `${CH_PEER}:300000000000000002`, "/srv/widgets");
+			withDb(ownHome, () => {});
 			withDb(peerHome, (db) => {
 				addLane(
 					db,
@@ -800,14 +629,23 @@ describe("dashboard-channel-board", () => {
 					NOW - 2 * MIN,
 					`${CH_PEER}:1005`,
 				);
+				addInbound(
+					db,
+					peerHome,
+					"p2",
+					`discord/ch/${CH_PEER}/t/300000000000000002`,
+					"bot-b 스레드 요청",
+					"dispatched",
+					NOW - MIN,
+					`${CH_PEER}:300000000000000002`,
+				);
 			});
 
 			const snap: DashboardSnapshot = await buildSnapshot(makeDeps());
 			const client = shipped<{
 				renderDashboardMain: typeof renderDashboardMain;
 				renderItemDetail: typeof renderItemDetail;
-				renderTaskDetail: typeof renderTaskDetail;
-			}>("renderDashboardMain, renderItemDetail, renderTaskDetail");
+			}>("renderDashboardMain, renderItemDetail");
 
 			for (const ui of [
 				{ view: "inbox" },
@@ -815,7 +653,6 @@ describe("dashboard-channel-board", () => {
 				{ view: "turns", layout: "list" },
 				{ view: "turns", bot: "bot-b" },
 				{ view: "lanes" },
-				{ view: "flow" },
 			]) {
 				expect(client.renderDashboardMain(snap, NOW, ui)).toBe(renderDashboardMain(snap, NOW, ui));
 			}
@@ -824,10 +661,6 @@ describe("dashboard-channel-board", () => {
 			);
 			expect(client.renderItemDetail(snap, "lanes", "bot-b:L-20261128-11")).toBe(
 				renderItemDetail(snap, "lanes", "bot-b:L-20261128-11"),
-			);
-			const peerTask = snap.tasks.ok ? snap.tasks.items.find((t) => t.install === "bot-b") : undefined;
-			expect(client.renderTaskDetail(`bot-b:${pt.taskId}`, peerTask)).toBe(
-				renderTaskDetail(`bot-b:${pt.taskId}`, peerTask),
 			);
 		});
 	});

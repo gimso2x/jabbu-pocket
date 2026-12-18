@@ -1,7 +1,7 @@
 // 작업 레인의 worktree 시작: 새 worktree의 HEAD(baseSha)와 레인 cwd를 host ops로 만든다.
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import type { TaskHostOps } from "../tasks/host";
+import type { TaskHostOps } from "./host";
 import { LaneInputError } from "./manager-constants";
 import { resolveBaseSha } from "./verify";
 

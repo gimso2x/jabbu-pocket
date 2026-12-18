@@ -56,7 +56,7 @@ export interface RemoteProbeCache {
 		opts?: RemoteProbeOptions,
 	): Promise<Map<string, RemoteHostProbe>>;
 	noteWorkerStarted(host: string): void;
-	/** Optimistic reservation for a worker the probe cannot see yet (a simple (`omp -p`) run, or a [TASK] pick awaiting start): counted in `activeWorkers` until `noteInflightEnded`. */
+	/** Optimistic reservation for a worker the probe cannot see yet (a simple (`omp -p`) run, or a worker pick awaiting start): counted in `activeWorkers` until `noteInflightEnded`. */
 	noteInflightStarted(host: string): void;
 	noteInflightEnded(host: string): void;
 	/** In-flight reservations for `host` (picked but not started yet). */
@@ -65,7 +65,7 @@ export interface RemoteProbeCache {
 }
 
 /** Single-shot remote bash script reading `/proc/meminfo`, `/proc/loadavg`, `/proc/pressure/memory`, `nproc`, `df`,
- * browser processes and running `omp --mode rpc`/`rpc-ui` sessions, plus active `jabbu-w-*` task and `jabbu-lane-*`
+ * browser processes and running `omp --mode rpc`/`rpc-ui` sessions, plus active `jabbu-w-*` worker and `jabbu-lane-*`
  * lane units. */
 export function buildRemoteProbeScript(workDir?: string): string {
 	const qWork = remoteShellQuote(workDir ?? "");
@@ -275,8 +275,8 @@ export async function probeRemoteHost(
 export function createRemoteProbeCache(): RemoteProbeCache {
 	const cached = new Map<string, { ssh: string; workDir: string | undefined; probe: RemoteHostProbe }>();
 	const inflight = new Map<string, Promise<RemoteHostProbe>>();
-	/** Workers in flight per host that the probe cannot see yet — simple (`omp -p`) runs (no task unit) and
-	 * [TASK] picks reserved at pick time (not started yet): added to `activeWorkers` on every return (a fresh
+	/** Workers in flight per host that the probe cannot see yet — simple (`omp -p`) runs (no worker unit) and
+	 * worker picks reserved at pick time (not started yet): added to `activeWorkers` on every return (a fresh
 	 * probe would otherwise forget them at the TTL boundary). */
 	const inflightExtra = new Map<string, number>();
 

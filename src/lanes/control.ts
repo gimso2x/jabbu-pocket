@@ -82,7 +82,7 @@ function ownerWords(text: string): string {
  * `pause`/`resume` when the whole message is exactly one of the listed phrases (leading/trailing whitespace and
  * trailing `. ! ~ ?` allowed, case-insensitive); `undefined` for everything else. A quote block attached to a reply
  * (the owner answering a status message) is not part of the message: only the owner's own words count. Callers are
- * the lane/TASK thread paths; ordinary conversation stops use {@link isConversationStopPhrase}.
+ * the lane thread paths; ordinary conversation stops use {@link isConversationStopPhrase}.
  */
 export function classifyLaneControl(text: string): LaneControl | undefined {
 	const whole = normalizeControlText(ownerWords(text));

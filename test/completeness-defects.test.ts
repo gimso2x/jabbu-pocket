@@ -13,6 +13,7 @@ import { COUNCIL_CONTEXT_FILE, createCouncilService } from "../src/daemon/daemon
 import { DaemonStore } from "../src/daemon/daemon-store";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { DiscordChannel } from "../src/discord/channel";
+import type { TaskHostOps } from "../src/lanes/host";
 import { preserveLaneArtifacts } from "../src/lanes/lane-artifacts";
 import { cleanupStartLeftovers } from "../src/lanes/manager-host";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
@@ -22,7 +23,6 @@ import { buildStatus, readStatusFromDb } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { type InboundConflict, openStore, type Store } from "../src/store/db";
 import type { LaneRow } from "../src/store/lane-rows";
-import type { TaskHostOps } from "../src/tasks/host";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { FakeClock } from "./helpers/fake-clock";
 import { git, makeRepo } from "./helpers/git-fixtures";

@@ -19,7 +19,7 @@ import type { DeliveryRow } from "../store/db-rows";
 import type { PromiseRow, PromiseScope, TurnInboundRow } from "../store/promises";
 import { formatLocal } from "../time";
 import type { DaemonContext } from "./daemon-context";
-import { ingestOwnerText } from "./daemon-task-land-entry";
+import { ingestOwnerText } from "./daemon-owner-ingest";
 import { isSideOpRef } from "./restart";
 
 /** How long past its deadline a promise waits for a late answer before the wake. */
@@ -61,7 +61,7 @@ function scopeOf(originKey: string): PromiseScope | undefined {
 /**
  * A delivery just became `confirmed`: reads the promises of its text and stores them (all of one answer in one
  * transaction). Only the answer of an owner's turn in a chat conversation counts: not a command or notice (core
- * announcements), a monitor, a lane or a `[TASK]` (no chat origin), nor a turn the bot opened itself (a peer's
+ * announcements), a monitor or a lane (no chat origin), nor a turn the bot opened itself (a peer's
  * message, `[자동 후속]`). A turn that already armed a follow-up row or a monitor of this conversation kept its word
  * another way, so nothing is stored. The same delivery read again stores nothing new, and a sentence the same turn
  * already promised in the same words (interim, then final answer) is one promise. Logs the ids and times, never the text.

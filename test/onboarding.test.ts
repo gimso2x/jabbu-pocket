@@ -491,7 +491,6 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 			bootId: "boot-onboarding",
 			stopDrainMs: 0,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		daemon = started;

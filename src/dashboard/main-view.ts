@@ -4,7 +4,7 @@ import { GATE_LIMITS, gateText } from "../ops/gate-text";
 import { isIrreversibleRollback } from "../safety/choice-types";
 import { typicalNote } from "../store/turn-duration";
 import type { HostSessionsInfo } from "../turn/host-sessions";
-import { discordThreadHref, renderFlowChain } from "./detail";
+import { discordThreadHref } from "./detail";
 import { byAttention, type InboxEntry, inboxEntries } from "./inbox";
 import { costCardBody, renderLimitsPop } from "./load-view";
 import { isMonitorTroubled, monitorHealthBadges } from "./monitor-model";
@@ -25,18 +25,18 @@ import type { DashboardSnapshot } from "./snapshot";
 import type { MonitorInfo, TimerInfo } from "./snapshot-monitors";
 import { alertText, esc, MONITOR_STAGES, monitorTook } from "./text";
 import { type Turn, type TurnGroup, turnOf } from "./turn";
-import { renderFlowCards, renderNavExtras, renderStatusPop, renderSysStrip } from "./ux-renderers";
+import { renderNavExtras, renderStatusPop, renderSysStrip } from "./ux-renderers";
 
 /** What the page is showing besides the data: the chosen view, the search text, the list order, the open entry and theme. */
 export interface DashboardUi {
 	/** `?view=`: inbox (default), turns, lanes, approvals, monitors, alerts, system; anything else = inbox + notice. */
 	view?: string;
-	/** Search text, matched against titles, TASK IDs and machine names. */
+	/** Search text, matched against titles and machine names. */
 	q?: string;
 	/** Column the turns `layout=list` table is sorted by (state, title, kind, turns, age, updated); default state. */
 	sort?: string;
 	desc?: boolean;
-	/** `data-row` of the entry open in the detail panel (TASK ID or row id): drawn as selected. */
+	/** `data-row` of the entry open in the detail panel (row id): drawn as selected. */
 	selected?: string;
 	/** Theme preference: system (default), light or dark. */
 	theme?: string;
@@ -103,7 +103,6 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 		const icons: Record<string, string> = {
 			inbox: '<path d="M2.5 4h11v8.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V4Z"/><path d="M2.5 9h3.2l1 1.5h2.6l1-1.5h3.2"/>',
 			turns: '<polyline points="1.8 8 4.8 8 6.6 3.8 9.4 12.2 11.2 8 14.2 8"/>',
-			flow: '<rect x="1.5" y="5.5" width="4" height="5" rx="1"/><rect x="10.5" y="5.5" width="4" height="5" rx="1"/><path d="M5.5 8h4.5M8.6 6.4 10.2 8l-1.6 1.6"/>',
 			lanes:
 				'<circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="8" r="1.5"/><path d="M4.5 5.5v5M6 4h3.5a2 2 0 0 1 2 2v.5"/>',
 			approvals:
@@ -152,7 +151,6 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 	const VIEWS: Array<[string, string]> = [
 		["inbox", "인박스"],
 		["turns", "턴"],
-		["flow", "흐름"],
 		["lanes", "레인"],
 		["approvals", "승인 대기"],
 		["monitors", "모니터"],
@@ -175,9 +173,8 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 	const unreadDot = (id: string): string =>
 		unread.has(id) ? '<span class="unread-dot" title="안 읽음" role="img" aria-label="안 읽음"></span>' : "";
 
-	// ---- the inbox: one row per open TASK and per conversation in motion; `turnOf` alone groups them ----
+	// ---- the inbox: one row per conversation in motion; `turnOf` alone groups them ----
 	type Entry = InboxEntry;
-	const tasks = s.tasks.ok ? s.tasks.items : [];
 	const entries = inboxEntries(s).filter((entry) => matchesSpace(entry, space));
 	const turns = new Map(entries.map((entry) => [entry.id, turnOf(entry)]));
 	const turnFor = (entry: Entry): Turn => turns.get(entry.id) ?? turnOf(entry);
@@ -193,46 +190,35 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 	const byDefault = (a: Entry, b: Entry): number =>
 		RANK[groupOf(a)] - RANK[groupOf(b)] || (groupOf(a) === "mine" ? byAttention(a, b) : b.since - a.since);
 	// Search dims the rows it leaves out instead of dropping them: nothing moves under the pointer, every count stays whole.
-	const hitOf = (entry: Entry): boolean => hit(entry.title, entry.taskId, entry.machine);
+	const hitOf = (entry: Entry): boolean => hit(entry.title, entry.machine);
 	const hits = entries.filter(hitOf).length;
 	// The next line and the tab count use every 내 차례 entry, whatever the search dims.
 	const attention = entries.filter((entry) => entry.col === "mine").sort(byAttention);
 	const next = attention[0];
 	const signalBad = !s.daemon.ok || !s.daemon.running;
-	const closed = tasks.filter((t) => !t.open && matchesSpace(t, space) && hit(t.title, t.taskId, t.host));
 
-	const linkOf = (entry: { kind: string; id: string }): string =>
-		`href="${esc(`${entry.kind === "conversation" ? "?view=turns&item=" : `?${entry.kind}=`}${encodeURIComponent(entry.id)}`)}" data-${entry.kind}="${esc(entry.id)}"`;
-	const stateKeyOf = (entry: Entry): string => `${groupOf(entry)}:${entry.task?.status ?? ""}`;
+	const linkOf = (entry: { id: string }): string =>
+		`href="${esc(`?view=turns&item=${encodeURIComponent(entry.id)}`)}" data-conversation="${esc(entry.id)}"`;
 	/** A row's mark (`!` for 내 차례, the rest drawn by the style). */
 	const markOf = (entry: Entry): string =>
 		`<span class="mk" aria-hidden="true">${turnFor(entry).mark === "!" ? "!" : ""}</span>`;
 	/** A row's one state word. */
 	const wordOf = (entry: Entry): string => `<b class="tw">${esc(turnFor(entry).word)}</b>`;
-	/** One inbox row: the question or title, then `저장소 · TASK`, the state word, the worker model and one reason; the age at the end (a 내 차례 row carries its number). */
+	/** One inbox row: the question or title, then the machine, the state word and one reason; the age at the end (a 내 차례 row carries its number). */
 	const rowOf = (entry: Entry, order = 0): string => {
 		const turn = turnFor(entry);
-		const task = entry.task;
-		const where = [task?.install, task?.repo, task?.rawTaskId ?? (entry.taskId || entry.machine)]
-			.filter((part) => part)
-			.join(" · ");
-		const [model = "", effort] = (task?.workerModel ?? "").split(":");
-		const modelText = model === "" ? "" : `${model.split("/")[0]}${effort ? ` · ${effort}` : ""}`;
-		const slow = task?.typical !== undefined && (task.elapsedMs ?? 0) > task.typical.p90Ms;
-		const isNext = next !== undefined && next.kind === entry.kind && next.id === entry.id;
+		const isNext = next !== undefined && next.id === entry.id;
 		// Rows the search leaves out are dimmed.
 		const classes = `card trow is-${turn.group}${isSel(entry.id) ? " is-selected" : ""}${isNext ? " is-next" : ""}${
 			hitOf(entry) ? "" : " is-dim"
 		}`;
-		return `<a class="${classes}" data-state="${esc(stateKeyOf(entry))}" ${linkOf(entry)} data-row="${esc(entry.id)}"${
+		return `<a class="${classes}" data-state="${esc(groupOf(entry))}" ${linkOf(entry)} data-row="${esc(entry.id)}"${
 			order > 0 ? ` data-order="${order}"` : ""
 		}${isSel(entry.id) ? ' aria-current="true"' : ""}>${markOf(entry)}<span class="t1">${
 			order > 0 ? `<span class="order-no">${order}</span>` : ""
-		}${unreadDot(entry.id)}${esc(turn.line)}</span><span class="t2">${where === "" ? "" : `<span>${esc(where)}</span>`}${wordOf(
+		}${unreadDot(entry.id)}${esc(turn.line)}</span><span class="t2">${entry.machine === "" ? "" : `<span>${esc(entry.machine)}</span>`}${wordOf(
 			entry,
-		)}${modelText === "" ? "" : `<small>${esc(modelText)}</small>`}<span>${esc(
-			turn.reason,
-		)}</span>${slow ? "<small>평소보다 길어짐</small>" : ""}</span><span class="card-time">${ago(entry.since)}</span></a>`;
+		)}<span>${esc(turn.reason)}</span></span><span class="card-time">${ago(entry.since)}</span></a>`;
 	};
 	/** The next line: the first 내 차례 entry (search or not), why, where and how long; a quiet line when none. */
 	const nextLine = (): string => {
@@ -252,7 +238,7 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 							: [String(Math.floor(minutes / 1440)), "일"];
 		const line = turnFor(next).line;
 		const title = line.length > 24 ? `${cutCodePointSafe(line, 23)}…` : line;
-		const where = [next.machine, next.task?.branch || next.taskId].filter((part) => part).join(" · ");
+		const where = next.machine;
 		return `<div class="next-line"><a class="next-up" ${linkOf(next)}><span class="next-label">다음</span><span class="next-title">${esc(
 			title,
 		)}</span><span class="next-why">${esc(turnFor(next).reason)}${
@@ -271,7 +257,6 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 			`<div class="notice is-danger">${badge("데몬 꺼짐", "is-danger")}<span>데몬이 응답하지 않아요. 아래 내용은 DB에 남은 마지막 상태예요.</span><span class="notice-next">다음 행동: <code>systemctl --user status jabbu</code>으로 데몬 상태를 확인하고 필요하면 다시 켜세요.</span></div>`,
 		);
 	}
-	if (!s.tasks.ok) banners.push(failed(s.tasks.error));
 	if (asked !== view) {
 		banners.push(
 			`<p class="notice is-warning" role="status">${badge("안내", "is-warning")}<span>알 수 없는 보기 '${esc(asked)}'예요. 인박스를 보여 드려요. 왼쪽 내비에서 다른 보기를 고를 수 있어요.</span></p>`,
@@ -283,7 +268,7 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 			: "";
 	const nothing =
 		q !== ""
-			? `<div class="empty-box" role="status"><p class="note">'${esc(ui.q)}'에 일치하는 항목이 없어요.</p><p class="note-sub">다음 행동: 검색어를 지우거나(Esc) 다른 제목·TASK ID·머신 이름으로 다시 검색해 보세요.</p><button type="button" class="button is-ghost is-sm" data-clear-search>검색어 지우기 (Esc)</button></div>`
+			? `<div class="empty-box" role="status"><p class="note">'${esc(ui.q)}'에 일치하는 항목이 없어요.</p><p class="note-sub">다음 행동: 검색어를 지우거나(Esc) 다른 제목·머신 이름으로 다시 검색해 보세요.</p><button type="button" class="button is-ghost is-sm" data-clear-search>검색어 지우기 (Esc)</button></div>`
 			: "";
 	const head = (title: string, count: number | string | undefined, extra = ""): string =>
 		`<div class="view-head"><h1 class="view-title">${esc(title)}</h1>${
@@ -317,33 +302,14 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 				unreadCount === 0
 					? ""
 					: `<div class="col-unread"><span>안 읽음 <b>${unreadCount}</b></span><button type="button" class="button is-ghost is-sm" data-mark-read="${id}">모두 읽음</button></div>`;
-			const recent =
-				id !== "done" || closed.length === 0 || idleInbox
-					? ""
-					: `<details class="closed" id="closed"${q !== "" ? " open" : ""}><summary>최근 닫힌 항목 <span class="count-chip">${closed.length}</span></summary>${closed
-							.map(
-								(task) =>
-									`<a class="closed-row" ${linkOf({ kind: "task", id: task.taskId })} data-row="${esc(task.taskId)}"><b>${esc(
-										task.taskId,
-									)}</b> ${esc(task.title)} · ${esc(STATES[task.status]?.[0] ?? task.status)} ${at(task.closedAt)}</a>`,
-							)
-							.join("")}</details>`;
 			return `<section class="grp" id="col-${id}" aria-label="${esc(label)}"${
-				cards.length === 0 && recent === "" ? " data-empty" : ""
+				cards.length === 0 ? " data-empty" : ""
 			}><h2 class="col-head"><span>${esc(
 				label,
-			)}</span><span class="count-chip">${cards.length}</span></h2>${unreadLine}${body}${recent}</section>`;
+			)}</span><span class="count-chip">${cards.length}</span></h2>${unreadLine}${body}</section>`;
 		}).join("");
 		// The head's 확인 필요 is the 내 차례 rows, the same number as the tab title.
-		const closedInfo = closed.map((t) => ({
-			taskId: t.taskId,
-			title: t.title,
-			statusLabel: STATES[t.status]?.[0] ?? t.status,
-			closedAt: at(t.closedAt),
-		}));
-		const pulse = !idleInbox
-			? ""
-			: renderInboxPulse(s, closedInfo, badge, ago, at, (scope) => alertText(scope).title, dur);
+		const pulse = !idleInbox ? "" : renderInboxPulse(s, badge, ago, at, (scope) => alertText(scope).title, dur);
 		const showExtra = q === "";
 		const activeBlock = !idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge) : "";
 		const quotaBlock = showExtra ? p0.renderQuotaSection(s.usageLimits, clock) : "";
@@ -402,21 +368,6 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 				botFilters: renderTurnBotFilters,
 				fmtRatio: p0.fmtContextRatio,
 			});
-		}
-		if (view === "flow") {
-			const flows = s.flows;
-			if (flows === undefined || !flows.ok)
-				return `${head("흐름", undefined)}${banners.join("")}${failed(flows?.error ?? "이 스냅샷에는 흐름이 없어요")}`;
-			const shown = flows.items.filter((chain) =>
-				hit(chain.title, chain.place, ...chain.tasks.flatMap((step) => [step.taskId, step.title, step.branch])),
-			);
-			return `${head("흐름", flows.items.length)}${banners.join("")}${
-				shown.length === 0
-					? flows.items.length > 0
-						? nothing
-						: '<div class="empty-box"><p class="note">최근 7일 안에 TASK가 있는 요청이 없어요</p><p class="note-sub">요청이 TASK로 등록되면 여기에 흐름으로 표시돼요.</p></div>'
-					: renderFlowCards(shown, selected, renderFlowChain)
-			}`;
 		}
 		if (view === "lanes") {
 			const lanes = scopeSnapshot(s, space).lanes;
@@ -963,7 +914,7 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 	};
 	const NAV: Record<string, [number, boolean]> = {
 		// Entries needing attention override working count so the warning badge shows confirmation count rather than "! 0".
-		inbox: [attention.length || entries.filter((e) => e.col === "working").length, !s.tasks.ok || attention.length > 0],
+		inbox: [attention.length || entries.filter((e) => e.col === "working").length, !s.turns.ok || attention.length > 0],
 		// Threads in the 진행 중 column, the same number the column shows; a thread in 확인 필요 or a troubled job lights the warning.
 		turns: [
 			(s.turns.ok ? s.turns.threads.filter((thread) => navCol(thread) === "working").length : 0) +
@@ -973,13 +924,6 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 				(s.turns.ok && s.turns.threads.some((thread) => navCol(thread) === "attention")) ||
 					extraLanesNav.some((lane) => effectiveLaneColumn(lane) === "attention"),
 			) || warnOf(s.jobs, s.jobs.ok && s.jobs.items.some((job) => job.health !== "ok")),
-		],
-		// Requests with an open TASK; a blocked TASK in any of them lights the warning.
-		flow: [
-			s.flows?.ok ? s.flows.items.filter((chain) => chain.here !== null).length : 0,
-			s.flows === undefined ||
-				!s.flows.ok ||
-				s.flows.items.some((chain) => chain.tasks.some((step) => step.status === "blocked")),
 		],
 		lanes: [count(s.lanes), !s.lanes.ok],
 		approvals: [count(s.approvals), warnOf(s.approvals, count(s.approvals) > 0)],
@@ -1002,7 +946,7 @@ export function renderDashboardMain(s: DashboardSnapshot, now?: number, ui: Dash
 			id === "alerts" && n === 0 && !warn ? "" : `<span class="nav-count${warn ? " is-warn" : ""}">${n}</span>`;
 		return `<a class="nav-item" href="${id === "inbox" ? "./" : `?view=${id}`}" data-view="${id}"${cur} title="${lbl}" aria-label="${lbl}"><span>${lbl}</span>${cnt}${navIcon(id)}</a>`;
 	};
-	const primary = new Set(["inbox", "turns", "flow", "approvals"]);
+	const primary = new Set(["inbox", "turns", "approvals"]);
 	const hideNav = (id: string): boolean =>
 		(id === "lanes" && view !== "lanes" && s.lanes.ok && s.lanes.items.length === 0) ||
 		(id === "monitors" &&

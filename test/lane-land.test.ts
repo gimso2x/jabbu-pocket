@@ -16,6 +16,7 @@ import { DiscordCallError } from "../src/channel/discord-errors";
 import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { claimCoveredByTip } from "../src/lanes/hidden-changes";
+import { createTaskHostOps, type TaskHostOps } from "../src/lanes/host";
 import type { IntegrityRefusal } from "../src/lanes/integrity";
 import {
 	cleanUp,
@@ -43,7 +44,6 @@ import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import type { LaneChanges, LaneLand, LaneQa, LaneReview } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
-import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, discordBinding, GUILD, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";

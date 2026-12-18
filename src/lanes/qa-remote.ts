@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
+import { pickTaskHost } from "../dispatch/host-picker";
 import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { asFilePrompt } from "../omp/system-prompt-file";
 import { profileExportLines } from "../ops/host-health";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
 import type { LaneQa, ReceiptRuntime, RuntimeIdentity } from "../store/lane-meta";
-import { FULL_HASH, SSH_FAILURE, sshCommand } from "../tasks/host";
-import { pickTaskHost } from "../tasks/host-picker";
+import { FULL_HASH, SSH_FAILURE, sshCommand } from "./host";
 import type { GateQaInput, LaneQaDeps } from "./qa";
 import { sweepStaleRemoteQa } from "./qa-remote-sweep";
 import { type GateSubject, REVIEW_OVERLAY_YAML } from "./review";
@@ -229,7 +229,7 @@ export async function runRemoteQa(
 	}
 	if (aborted()) return inconclusive("중단됨");
 
-	// Pick-time reservation (r74 F3): a second QA (or [TASK]) pick during sweep+push+setup must see this worker.
+	// Pick-time reservation (r74 F3): a second QA (or simple offload) pick during sweep+push+setup must see this worker.
 	// Released on every non-start exit (outer finally); converted to a started-worker bump just before exec.
 	const probeCache = remoteQa.probeCache ?? defaultRemoteProbeCache;
 	let reservedHost: string | null = null;
@@ -241,7 +241,6 @@ export async function runRemoteQa(
 	try {
 		const hosts = remoteQa.dispatchHosts();
 		const picked = await pickTaskHost({
-			requestedHost: "auto",
 			specRepo: repo,
 			localRunnable: false,
 			dispatchPool: pool,

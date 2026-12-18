@@ -358,7 +358,6 @@ describe("!restart through the daemon", () => {
 			bootId: `boot-${Math.random()}`,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			stopDrainMs: 250,
 			restart: { run: fakeRun(host), isExecutable: (path) => path === BUN, pathEnv: PATH_ENV, repoDir: "/r" },
 			driverFactory: (_origin, sessionDir) => {

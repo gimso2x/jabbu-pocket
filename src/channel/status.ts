@@ -4,7 +4,7 @@
 // reaction calls, error classes, log fields) is `StatusPlatform` callbacks, which answer `true` when the step hit a
 // Retry-After and must be retried by a later tick.
 import type { TurnProgress } from "../core/mailbox";
-import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
+import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { FinalOutcome } from "./text";
 import { FINAL_MARKS, formatElapsed, formatFooter, runningStatusText } from "./text";
 import type { AdapterClock } from "./types";
@@ -63,8 +63,6 @@ export interface StatusPlatform {
 	removeEyes(target: StatusTarget): Promise<boolean>;
 	/** Adds the turn's final mark to `target`; `true` when rate limited. */
 	addMark(target: StatusTarget, mark: string): Promise<boolean>;
-	/** A registered [TASK] root keeps the task sweep's status reaction; the turn mark would fight it. */
-	isTaskRoot?(threadRef: string): boolean | undefined;
 }
 
 /**
@@ -297,9 +295,6 @@ export class StatusTracker {
 				for (const [messageId, channelId] of entry.reactions) {
 					const target = { channelId, messageId };
 					pending = (await this.#platform.removeEyes(target)) || pending;
-					if (messageId === entry.root && this.#platform.isTaskRoot?.(threadRefOf(entry.channel, messageId)) === true) {
-						continue;
-					}
 					pending = (await this.#platform.addMark(target, mark)) || pending;
 				}
 				entry.reactionsDone = !pending;

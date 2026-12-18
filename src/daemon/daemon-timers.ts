@@ -11,7 +11,7 @@ import type { FollowupRow } from "../store/followups";
 import { formatLocal } from "../time";
 import type { DaemonContext } from "./daemon-context";
 import type { recordReportNotice, settleThreads } from "./daemon-notify";
-import { ingestOwnerText } from "./daemon-task-land-entry";
+import { ingestOwnerText } from "./daemon-owner-ingest";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;

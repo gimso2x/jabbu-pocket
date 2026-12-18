@@ -121,8 +121,7 @@ export interface LaneReviewInput {
 }
 
 /**
- * What the independent review and the run QA read of the change they judge: a closed lane's claim (`laneSubject`) or
- * a reached [TASK]'s branch tip (`taskSubject`, src/tasks/gate.ts).
+ * What the independent review and the run QA read of the change they judge: a closed lane's claim (`laneSubject`).
  */
 export interface GateSubject {
 	/** The key of the review and QA file names: a lane's id (`laneId ?? name`), a task's id. */

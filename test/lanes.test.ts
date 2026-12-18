@@ -9,6 +9,7 @@ import type { InboundRecord } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
+import type { TaskHostOps } from "../src/lanes/host";
 import { LaneDiffUnavailable } from "../src/lanes/integrity";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { LaneManager } from "../src/lanes/manager";
@@ -33,7 +34,6 @@ import { OmpDriverError } from "../src/omp/driver";
 import { collectGates } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
-import type { TaskHostOps } from "../src/tasks/host";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import {
 	CHANNEL,
@@ -543,27 +543,19 @@ describe("lane start and registry", () => {
 	test("a failed start whose worktree cleanup also fails still throws the start error and logs the leftover", async () => {
 		const removed: Array<{ repo: string; worktree: string; branch: string }> = [];
 		const ops: TaskHostOps = {
-			readFile: async () => ({ ok: true, value: undefined }),
 			readBytes: async () => ({ ok: true, value: undefined }),
-			readPlan: async () => ({ ok: true, value: undefined }),
-			removeRecords: async () => undefined,
-			commitOnTaskBranch: async () => "ok",
-			pathExists: async () => ({ ok: true, value: true }),
 			// Claims the worktree without creating one, so reading its HEAD fails the start after `created`.
 			createWorktree: async () => ({ ok: true, value: null }),
 			removeWorktree: async (input) => {
 				removed.push(input);
 				throw new Error("worktree locked");
 			},
-			writeFile: async () => ({ ok: false, error: "read-only" }),
-			commitDocs: async () => ({ ok: false, error: "read-only" }),
 			runCheck: async () => {
 				throw new Error("no checks in this test");
 			},
 			headOf: async () => {
 				throw new Error("no head in this test");
 			},
-			branchDiff: async () => ({ ok: false, error: "read-only" }),
 		};
 		const h = harness({ hostOps: ops });
 		await expect(startLane(h, "Demo task")).rejects.toThrow("cannot read HEAD");

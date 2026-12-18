@@ -2,8 +2,8 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { redact } from "../redact";
 import type { LaneLeftover } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import { type RaisedLaneRisk, raisedLaneRisk } from "../tasks/protected-paths";
 import { laneChangedFiles } from "./changes";
+import { type RaisedLaneRisk, raisedLaneRisk } from "./protected-paths";
 import type { GitRunner } from "./verify";
 import { DEFAULT_LANE_RISK, type LaneCheck } from "./worktree";
 

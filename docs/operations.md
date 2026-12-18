@@ -10,7 +10,7 @@
 bun src/main.ts status [--json]   # 데몬이 꺼져 있으면 DB를 직접 읽습니다
 bun src/main.ts doctor            # home·secrets·omp·bun·Discord·백업 번들·스윕 heartbeat(데몬 생존) 점검. dispatchHosts마다 ssh 도달과 `ssh-omp` 호스트의 런타임 점검(`ok`/`fail <사유>`, 호스트 줄은 실패해도 종료 코드 그대로)
 bun src/main.ts gates [--json] [--strict] [--ko]   # 읽기 전용 건강 판정 — 게이트 하나라도 열리면 exit 1, --strict는 판정불가(unknown)도 exit 1, --ko는 마지막 줄을 한국어로
-bun src/main.ts gc [--dry-run]    # `sessionRetentionDays`(기본 30일)가 지난 이전 대화 세션·오래 쉰 채널 스레드 세션·삭제된 모니터와 끝난 레인·[TASK]의 세션, 닫힌 레인 증거(`lanes/<레인>/artifacts`), 90일 지난 끝난 장부 행, 영수증(최근 30개만)·세션 복구 백업(대화마다 최근 5개만) 정리
+bun src/main.ts gc [--dry-run]    # `sessionRetentionDays`(기본 30일)가 지난 이전 대화 세션·오래 쉰 채널 스레드 세션·삭제된 모니터와 끝난 레인의 세션, 닫힌 레인 증거(`lanes/<레인>/artifacts`), 90일 지난 끝난 장부 행, 영수증(최근 30개만)·세션 복구 백업(대화마다 최근 5개만) 정리
 bun src/main.ts backup [--keep N] [--max-bundle-bytes N]
 bun src/main.ts drain [--wait [--timeout <분>]] # 재시작 전 대기(--wait 없으면 걸기만 하고 바로 끝남)
 bun src/main.ts drain --cancel
@@ -26,7 +26,7 @@ bun src/main.ts quota lift [provider] [--minutes N] # 지정 프로바이더(생
 bun src/main.ts quota clear [provider]           # 수동 쿼터 해제 삭제
 bun src/main.ts daemon            # 데몬 본체(systemd 서비스가 실행)
 bun src/main.ts skills rollback <이름>           # 스킬을 직전 개정으로 되돌림
-bun src/main.ts skillmap [--days N] [--write]    # 끝난 작업의 등급·워커별 성공률 표(--write: workspace/skill-map.md로도 저장)
+bun src/main.ts skillmap [--days N] [--write]    # 닫힌 작업 레인의 등급·워커별 성공률 표(--write: workspace/skill-map.md로도 저장)
 bun src/main.ts inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text "…" [--quoted "…"] [--thread <메시지 ID>] [--followup-id <id>]
                                   # 로컬 소켓으로 오너 메시지 주입(시험용·자동 후속, 답은 실제 Discord에 올라감). --thread: 그 스레드(루트 ts·Discord 스레드 ID, DM은 그 메시지)의 답글로.
                                   # 승인·질문 카드 스레드에는 못 넣음(inject_rejected, 표식만 남음). --followup-id: `followup arm`의 대기 행을 접수 시점에 닫음(그 턴 안에서 새로 건 arm은 안 닫음)
@@ -44,7 +44,6 @@ bun src/main.ts followup list [--origin discord/ch/<ID>]   # 열린 타이머: i
 bun src/main.ts deliveries list    # 붙잡아 둔(failed_ambiguous) 전달: id·스레드·시각·60자 미리보기
 bun src/main.ts deliveries ack <id>     # 도착했으면: confirmed로 닫음(되돌릴 수 없음)
 bun src/main.ts deliveries resend <id>  # 안 왔으면: 지금 다시 큐에 넣음(이미 올라간 파트는 다시 안 올림, 중복 가능 머리말; 24시간 지난 행은 거절)
-bun src/main.ts tasks …           # [TASK] 상태 문서
 bun src/main.ts lanes watch|attach|agents …   # 작업 레인 세션 지켜보기·넘겨받기·하위 에이전트 보기
 bun src/main.ts monitors …        # 모니터
 bun src/main.ts omp trial|status|sync  # 봇 전용 omp 시험·상태·프로필 동기화
@@ -138,7 +137,7 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 
 - `jabbu_dispatch`는 모든 모드(원격 포함)에서 "동결 중" 오류를 내고 아무것도 실행하지 않습니다.
 - 모니터가 발사되지 않습니다. 시각이 된 발사는 `skipped`(사유 `frozen`)로만 남고 커서가 앞으로 가 해제해도 몰아서 쏘지 않으며, 큐에 있던 이벤트도 `skipped`(`error=frozen`)가 되고 script 점검은 안 돕니다. 한 번짜리 `at` 모니터는 기다렸다가(`monitor_at_held_frozen`) 해제 뒤 한 번 발사됩니다(동결 중 재시작으로 보류 기록이 사라진 채 24시간이 지났을 때만 `catchup_age`로 꺼짐). `monitors test`는 출력에 `"frozen":true`가 붙고 데몬이 `skipped`로 처리합니다.
-- 새 작업 레인 시작은 거부(`lane_refused_frozen`), 실행 중 레인에는 not-done 뒤 자동 재프롬프트를 안 보냅니다(`lane_send_held_frozen`). 재판정 도중 동결되면 not-done을 확정하지 않고(`lane_verdict_held_frozen`) 해제 뒤 첫 점검에서 다시 판정합니다. [TASK] 스윕은 정체 리마인더를 안 보내고(`task_remind_frozen`),
+- 새 작업 레인 시작은 거부(`lane_refused_frozen`), 실행 중 레인에는 not-done 뒤 자동 재프롬프트를 안 보냅니다(`lane_send_held_frozen`). 재판정 도중 동결되면 not-done을 확정하지 않고(`lane_verdict_held_frozen`) 해제 뒤 첫 점검에서 다시 판정합니다.
   `!distill`의 [스킬 리뷰](monitors.md#스킬-리뷰)도 안 돕니다(`skill_review_skipped_frozen`). 레인 점검의 자율 부수효과(예약 시작 카드·만료 알림, PR 추적, 머지된 레인 정리, 죽은 `lanes attach` 회수)도 멈추고 해제 뒤 첫 점검이 처리합니다.
 - 이미 `pending`인 자율 행(피어 봇 멘션, `monitor/` 오리진 행, 레인 자동 지시, `inject`로 넣은 `[자동 후속]` 글)은 턴을 안 돌고 해제 뒤 첫 스윕이 순서대로 처리합니다. 오너 메시지는 바로 돕니다(피어 멘션은 기록만 되어 ⏳ 글이 안 올라가고 오너의 `!stop`도 이 행을 취소하지 않음). 백그라운드 일이 끝나 끼워 넣은 `[자동 후속]` 글은 턴이 돌고 있어도 합류하지 않고 해제까지 기다립니다(`🧪 inject` 표시 글·접두 없이 손으로 넣은 글·오너 글은 계속 돎).
 - 오너 메시지에 답하는 대화 턴은 계속 동작해 오너가 원인을 묻고 풀 수 있습니다. 해제는 `jabbu-pocket unfreeze`뿐이고 채팅 명령은 없습니다.
@@ -146,7 +145,7 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 - `FROZEN`이 디렉터리면 `freeze`는 `FROZEN is not a regular file; run jabbu-pocket unfreeze first`로 실패하고(동결 유지) `unfreeze`는 디렉터리째 지웁니다. 해제가 실패하면 `unfrozen-at`은 이전 값으로 돌아갑니다.
 - **백그라운드 대기 표시**: 긴 일을 분리 실행하고 턴을 끝낸 일반 대화 스레드는 `followup arm`으로 대기 행(`jabbu.db`의 `followups`)을 둡니다. 열린 행이 있으면 턴이 끝나도 `[done]` 대신 `[waiting]`이고 0개가 될 때만 `[done]`입니다.
   - 행은 `inject --followup-id <id>` 접수, `followup disarm <id>`, 그 스레드의 `/new`·`!stop`, TTL 만료 중 하나로 닫힙니다. 만료하면 `⚠️ <label> 자동 후속이 <N>분 안에 안 왔습니다`가 한 번만(재스윕·재시작에도) 올라갑니다.
-  - `[waiting]` 중 오너 글은 `[working]`을 거쳐 턴 끝에 다시 `[waiting]`입니다. 레인·`[TASK]`가 가진 스레드는 그쪽 표시가 우선이지만 마지막 `[TASK]`가 닫혀도 열린 대기 행이 있으면 `[waiting]`을 둡니다. 작업 스크립트는 단계마다 `notify`로 진행 줄을 올릴 수 있습니다(모델 호출 없음).
+  - `[waiting]` 중 오너 글은 `[working]`을 거쳐 턴 끝에 다시 `[waiting]`입니다. 레인이 가진 스레드는 레인 표시가 우선입니다. 작업 스크립트는 단계마다 `notify`로 진행 줄을 올릴 수 있습니다(모델 호출 없음).
 
 ## 재시작과 drain
 
@@ -178,7 +177,7 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
      - `off`: `code rollback skipped: apply.codeRollback=off` 한 줄과 되돌리기 명령만 남깁니다.
      - `push`: `revert(apply): <stamp> 기동 실패로 <last-good 7자> 트리로 복원` 커밋(본문에 되돌린 범위와 영수증 경로)을 main에 만들고 `git push origin main`을 한 번 합니다(push 실패는 기록만 하고 계속).
    - 되돌린 트리의 의존성이 설치 마커와 다르면 3b처럼 설치하고(실패하면 재시작 없이 drain을 풀고 손으로 할 명령을 남김) 한 번 더 재시작해 준비·채팅 연결을 확인합니다. 성공하면 다른 설치본도 되돌린 코드로 재시작하고(그 apply는 코드를 되돌리지 않음), 그래도 안 뜨면 추가 롤백 없이 drain을 풀고 끝냅니다.
-   - 코드를 되돌리면 `<홈>/autoland.hold`(사유·시각)가 생겨 `[TASK]`·작업 레인 자동 머지가 건너뛰며(`task_autoland_held` 로그, 카드에 `자동 머지 안 함: autoland.hold: …`) 오너의 `머지해`·`머지`는 막지 않습니다. 다음 성공한 apply가 지웁니다.
+   - 코드를 되돌리면 `<홈>/autoland.hold`(사유·시각)가 생겨 작업 레인 자동 머지가 건너뛰며(`task_autoland_held` 로그, 카드에 `자동 머지 안 함: autoland.hold: …`) 오너의 `머지해`·`머지`는 막지 않습니다. 다음 성공한 apply가 지웁니다.
    - 보고 inject에는 `코드 롤백함: main에 revert 커밋 <sha>, 원인 수정 뒤 다시 머지`(`detach`면 `코드 롤백함: <sha>로 detached checkout(main 그대로)…`)가 붙습니다. `--no-code-rollback`은 설정과 무관하게 `off`와 같습니다. 종료 코드는 늘 1이고 쓴 방식은 영수증 `codeRollback`과 `preflight` 단계 detail(`codeRollback=<방식>`)에 남습니다.
    - **journal이 있을 때 사전 검증** — HEAD가 detached이고 journal의 `lastGood`이면 통과합니다(다른 설치본·재시도 포함). 이 apply는 `head.last-good`을 쓰지 않고 journal·`autoland.hold`도 지우지 않습니다. 브랜치가 `main`이고 HEAD가 journal의 `head`(원인 커밋) 그대로면 `원인 커밋 <7자>가 아직 HEAD`로 SKIP(3)이니 고친 커밋을 받은 뒤 apply하고, 환경만 고쳤으면 `--clear-rollback`(journal을 먼저 지우고 보통 검사)을 씁니다.
      main이 원인 커밋을 지났으면 정상 apply 뒤 `last_good` 단계에서 journal과 hold를 지우고, 그 밖의 HEAD는 SKIP합니다. journal이 있는 동안 `jabbu-pocket doctor`는 `warn code rollback: <last-good 7자>로 되돌린 상태(원인 <7자>, apply <stamp>), 복귀: …`를 냅니다.
@@ -212,7 +211,7 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
 - **재시작 알림**: drain을 걸면 진행 중이거나 최근 30분 안 오너 메시지가 있던 대화(최대 10곳)의 마지막 스레드에 `🔄 jabbu를 곧 재시작합니다…`를 올리고 목록을 `~/.jabbu/restart-notice.json`에 남깁니다. 재시작한 데몬은 기동하자마자 같은 스레드에 `✅ … 다시 연결됐습니다`를 올리고 파일을 지웁니다. 취소·시간 초과로 drain이 풀리면 `↩️ … 재시작이 취소됐습니다`를 올립니다. 3시간 넘은 파일은 알림 없이 버립니다(`restart_notice_dropped`). drain 없이 재시작하면 알림이 없고, 알림은 장부에 남지 않는 최선 노력 게시이며 config `restartNotice: false`로 끕니다.
 - SIGTERM을 받으면 진행 중 턴이 끝나기를 최대 20초 기다린 뒤 omp 자식을 내리며, 그사이 끝난 턴의 답은 기록돼 다음 기동에서 전달됩니다.
 - 재시작 중 끊긴 턴(drain 없이 재시작했거나 프로세스가 죽은 경우)은 세션 기록으로 답을 복구하고 못 하면 "다시 보내 주세요" 알림을 한 번 보내며 같은 요청은 자동 재실행하지 않습니다. 전달 중이던 답은 재전송 머리말을 붙여 재전송합니다.
-- 데몬이 SIGKILL·OOM·전원 차단으로 비정상 종료하면 omp 자식(대화·레인·모니터·`[TASK]` 워커 턴)과 그 후손이 남습니다. 다음 데몬 시작 때 SIGTERM을 받고 30초 뒤에도 살아 있으면 1분 주기 점검에서 SIGKILL을 받습니다.
+- 데몬이 SIGKILL·OOM·전원 차단으로 비정상 종료하면 omp 자식(대화·레인·모니터 턴)과 그 후손이 남습니다. 다음 데몬 시작 때 SIGTERM을 받고 30초 뒤에도 살아 있으면 1분 주기 점검에서 SIGKILL을 받습니다.
   - 대상은 부모 관계가 아니라 데몬이 봇 RPC 자식 env에 심는 `OMP_HOST_HOME`(홈 실경로) 표지로 가려내므로 다른 설치본의 omp·사람이 띄운 omp·agy 자식·이 기능 이전에 띄운 omp는 건드리지 않습니다.
   - 정리되면 로그 `orphan_reaped`에 대상 수와 신호를 보낸 pid·시작 시각이 남고, 아직 남아 있으면(데몬이 죽은 채여도) `doctor`가 `warn orphan omp`로 알립니다.
 
@@ -254,9 +253,9 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 `config.json`을 저장하거나(파일 감시) `bun src/main.ts reload`·`kill -HUP <데몬 pid>`를 보내면 데몬이 다시 읽어 결과를 `config_reloaded changed=… restart_required=… cli=…` 한 줄로 CLI 출력과 로그에 남깁니다.
 
 - **바로 반영(`changed`)**: 다음 메시지·승인 카드·답·스윕부터 새 값을 씁니다.
-  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `workerOmpArgs`, `workerAgy`, `agyAccounts`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `council`, `presets`, 그리고
+  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `agyAccounts`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `council`, `presets`, 그리고
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`.
-  - `dispatchHosts`·`workerOmpArgs`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
+  - `dispatchHosts`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
   - 키: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.
   - `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.

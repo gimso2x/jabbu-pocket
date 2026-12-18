@@ -20,12 +20,12 @@ import {
 	stackHtml,
 } from "../src/dashboard/motion";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import type { DashboardSnapshot, FlowChainInfo } from "../src/dashboard/snapshot";
+import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { STYLE } from "../src/dashboard/style";
 import { readTranscript } from "../src/dashboard/trace-transcript";
 import { renderTrace, type TraceViewState } from "../src/dashboard/trace-view";
 import { SCRIPT_GZIP_BUDGET, STYLE_GZIP_BUDGET } from "./helpers/dashboard-budget";
-import { clientRender, offSnapshot, runningDaemon, shipped } from "./helpers/dashboard-fixtures";
+import { clientRender, offSnapshot, runningDaemon, shipped, threadMaker } from "./helpers/dashboard-fixtures";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
@@ -57,34 +57,6 @@ describe("dashboard-ux-benchmark", () => {
 			{ ok: false, error: "off" },
 		);
 
-	const flowChain = (ref: string, here: string | null, taskId: string): FlowChainInfo => ({
-		threadRef: ref,
-		originKey: `discord/ch/1/t/${ref}`,
-		place: "Discord",
-		title: `흐름 ${ref}`,
-		requestedAt: "2026-11-26T10:00:00+09:00",
-		updatedAt: "2026-11-26T11:00:00+09:00",
-		done: here === null ? 1 : 0,
-		total: 1,
-		here,
-		now: here === null ? "끝" : "진행 중",
-		discordHref: "",
-		tasks: [
-			{
-				taskId,
-				title: `작업 ${taskId}`,
-				status: here === null ? "done" : "working",
-				risk: "L1",
-				host: "local",
-				branch: `task/${taskId}`,
-				createdAt: "2026-11-26T10:01:00+09:00",
-				...(here === null ? { closedAt: "2026-11-26T10:30:00+09:00" } : {}),
-				acTotal: 2,
-				stage: here === null ? { label: "끝남", msg: "", tone: "done" } : { label: "구현", msg: "", tone: "run" },
-			},
-		],
-	});
-
 	const makeTempDir = useTempDirs();
 	let tempDir: string;
 	beforeEach(() => {
@@ -94,23 +66,10 @@ describe("dashboard-ux-benchmark", () => {
 	describe("P0 & P1 dashboard UX improvements", () => {
 		test("P0: topbar uses status-pop, mobile nav uses .nav-sheet, and the next line stays for a single item", () => {
 			const snap = baseSnap({
-				tasks: {
+				turns: {
 					ok: true,
-					items: [
-						{
-							taskId: "T-1",
-							title: "단일 확인",
-							risk: "L1",
-							status: "review",
-							host: "local",
-							agent: "a1",
-							runtime: "headless",
-							branch: "task/T-1",
-							open: true,
-							updatedAt: "2026-11-26T11:50:00+09:00",
-							acTotal: 1,
-						},
-					],
+					items: [],
+					threads: [threadMaker()({ originKey: "k1", column: "attention", title: "단일 확인" })],
 				},
 			});
 			const html = renderDashboardMain(snap, NOW, { view: "inbox" });
@@ -125,7 +84,7 @@ describe("dashboard-ux-benchmark", () => {
 			expect(PAGE_CSS).not.toContain(".hint-bar");
 		});
 
-		test("P2 polish: clamped titles, two-line quota rows, 28px tap targets, and unfolded flow cards at full opacity", () => {
+		test("P2 polish: clamped titles, two-line quota rows, and 28px tap targets", () => {
 			// Long titles wrap to two lines instead of clipping at one, and a code span never hides the tail.
 			expect(PAGE_CSS).toMatch(/\.card-title\s*\{[^}]*white-space:\s*normal[^}]*line-clamp:\s*2/);
 			expect(PAGE_CSS).toMatch(/\.ch-recent\s*\{[^}]*white-space:\s*normal[^}]*line-clamp:\s*2/);
@@ -136,31 +95,6 @@ describe("dashboard-ux-benchmark", () => {
 			expect(PAGE_CSS).toMatch(/\.rail-link\{[^}]*min-height:\s*28px/);
 			expect(PAGE_CSS).toMatch(/\.closed summary,[^{]*\{[^}]*min-height:\s*28px/);
 			expect(PAGE_CSS).toMatch(/@media \(pointer:coarse\)\{\.rail-link[^{]*\{min-height:36px/);
-			// A folded chain that the reader opened is no longer dimmed, and its summary row shows hover feedback.
-			expect(PAGE_CSS).toContain(".flow-card.is-closed:has(> .flow-fold[open]){opacity:1}");
-			expect(PAGE_CSS).toMatch(/\.flow-fold-sum:hover\s*\{\s*background:/);
-		});
-
-		test("P1 flow: removes 2-line legend, folds closed chains into 1-line details, auto-opens selected closed task", () => {
-			const chains = [
-				flowChain("open-1", "T-OPEN", "T-OPEN"),
-				flowChain("closed-1", null, "T-C1"),
-				flowChain("closed-2", null, "T-C2"),
-			];
-			const snap = baseSnap({ flows: { ok: true, items: chains } });
-			const html = renderDashboardMain(snap, NOW, { view: "flow" });
-			expect(html).not.toContain("flow-lead");
-			expect(html).toContain('class="flow-bar"');
-			expect(html).toContain("진행 중 <b>1</b> · 완료 <b>2</b>");
-			expect(html).toContain("data-flow-closed-toggle");
-			expect(html).toContain('<details class="flow-fold" id="flow-closed-1">');
-			expect(html).toContain('<details class="flow-fold" id="flow-closed-2">');
-			// A folded chain names what it did: its TASK titles, not only the request title every chain repeats.
-			expect(html).toContain('<span class="flow-tasks" title="작업 T-C1">작업 T-C1</span>');
-			expect(html).not.toContain('<span class="flow-tasks" title="작업 T-OPEN">');
-			const withSel = renderDashboardMain(snap, NOW, { view: "flow", selected: "T-C2" });
-			expect(withSel).toContain('<details class="flow-fold" id="flow-closed-2" open>');
-			expect(withSel).toContain('<details class="flow-fold" id="flow-closed-1">');
 		});
 
 		test("P1 approvals & questions: 4-quadrant appr-grid and clickable question chips", () => {
@@ -508,7 +442,7 @@ describe("dashboard-motion", () => {
 	});
 
 	describe("event stack", () => {
-		const row = (id: string, col: string) => ({ id, kind: "task" as const, col, title: `제목 ${id}` });
+		const row = (id: string, col: string) => ({ id, col, title: `제목 ${id}` });
 
 		test("AC-2: the first draw and the read marks' first visit give no card; later draws give rows that came into 내 차례", () => {
 			expect(freshCards(new Map(), [row("a", "mine")], false).cards).toEqual([]);
@@ -556,17 +490,17 @@ describe("dashboard-motion", () => {
 		});
 
 		test("AC-2: a card title is escaped and links to its detail", () => {
-			const out = stackHtml([{ id: "k/1", kind: "task", title: "<img src=x>", at: 1 }]);
+			const out = stackHtml([{ id: "k/1", title: "<img src=x>", at: 1 }]);
 			expect(out.html).not.toContain("<img");
-			expect(out.html).toContain('href="?task=k%2F1"');
-			expect(out.html).toContain('data-task="k/1"');
+			expect(out.html).toContain('href="?view=turns&item=k%2F1"');
+			expect(out.html).toContain('data-conversation="k/1"');
 			expect(stackHtml([]).html).toBe("");
 		});
 
 		test("AC-2: the oldest card goes after 6 s untouched, one at a time; touch delays it", () => {
 			const list: StackCard[] = [
-				{ id: "new", kind: "task", title: "n", at: 10_000 },
-				{ id: "old", kind: "task", title: "o", at: 1_000 },
+				{ id: "new", title: "n", at: 10_000 },
+				{ id: "old", title: "o", at: 1_000 },
 			];
 			expect(expireStack(list, 6_999, 0, 6_000, false)).toBe(list);
 			expect(expireStack(list, 7_000, 0, 6_000, false).map((card) => card.id)).toEqual(["new"]);
@@ -574,7 +508,7 @@ describe("dashboard-motion", () => {
 		});
 
 		test("AC-3: with reduced motion the cards stay until they are closed", () => {
-			const list: StackCard[] = [{ id: "a", kind: "task", title: "a", at: 0 }];
+			const list: StackCard[] = [{ id: "a", title: "a", at: 0 }];
 			expect(expireStack(list, 999_999, 0, 6_000, true)).toBe(list);
 		});
 

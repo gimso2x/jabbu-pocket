@@ -3,8 +3,8 @@ import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import type { LanePr } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import { oneLine } from "../tasks/docs";
-import type { TaskHostOps } from "../tasks/host";
+import { oneLine } from "./docs";
+import type { TaskHostOps } from "./host";
 import type { PrWatchRunner } from "./manager-pr-watch";
 import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
 import {

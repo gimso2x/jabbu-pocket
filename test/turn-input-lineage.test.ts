@@ -25,7 +25,6 @@ const PHONE = "010-1234-5678";
 const RRN = "900101-1234567";
 let home: string;
 let sessionFile: string;
-const where = () => ({ userHome: join(home, "user"), sessionsRoot: join(home, "omp-sessions") });
 
 const iso = (offset: number): string => new Date(T0 + offset).toISOString();
 const put = (file: string, entry: unknown): void => {
@@ -111,7 +110,7 @@ function seed(): void {
 
 const spans = (span: TraceSpan): TraceSpan[] => [span, ...(span.children ?? []).flatMap(spans)];
 const traceOf = () => {
-	const trace = readTurnTrace(home, 1, NOW, where());
+	const trace = readTurnTrace(home, 1, NOW);
 	if (!trace.ok) throw new Error(trace.error);
 	return trace;
 };

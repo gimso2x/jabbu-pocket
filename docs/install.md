@@ -31,7 +31,7 @@
 - (선택) agy 대화(`"agent": "agy"`): omp도 설치해 두고 [agy 에이전트](usage.md#agy-에이전트)의 전제(`agy --version`·Google 로그인)를 채웁니다.
 - Discord 봇을 만들고 서버에 초대할 권한.
 - (선택) [메모리 임베딩](#8-메모리-임베딩선택): 이 호스트에 서버를 띄우려면 docker(이 사용자가 `docker info`를 돌릴 수 있어야 함)와 디스크 약 1GB(모델 640MB와 이미지), 이미 있는 서버에 붙이려면 그 주소와 키.
-- (선택) 원격 위임: 대상 호스트로의 ssh(`BatchMode`). 원격 호스트는 `runtime: "ssh-omp"`(원격 `omp`)뿐이고, 로컬 `[TASK]`는 데몬의 omp RPC 자식, agy 워커는 로컬 헤드리스로 돕니다.
+- (선택) 원격 위임: 대상 호스트로의 ssh(`BatchMode`). 원격 호스트는 `runtime: "ssh-omp"`(원격 `omp`)뿐입니다.
 
 ## 코어와 설치본
 
@@ -108,13 +108,13 @@ chmod 600 ~/.jabbu/secrets/*
 | `schemaVersion` | 예 | 항상 `1` |
 | `channels.slack`·`channels.teams`, 최상위 `slack`·`mentionFreeChannels`·`peerBots`·`requireMention`·`escalationChannel`·`logChannel` | 거부됨 | Slack·Teams는 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다(최상위 `runtime`도 `config_invalid field=runtime …`). 같은 이름의 Discord 키는 `channels.discord.*`(`mentionFreeChannels`·`peerBots`·`requireMention`, 승인·완료 사본 채널은 `escalationChannelId`·`logChannelId`) |
 | 최상위 `herdrBoard`, `dashboard.herdrWebUrl` | 거부됨 | herdr 에이전트 보드(herdr-web-ui 작업 보드 연동)는 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다(`제거된 herdr 에이전트 보드 설정: 키를 지운다`). 위임 카드의 `진행 보기`·`작업 보드`·`변경 보기` 링크와 현황판의 herdr 에이전트 보드도 함께 없어졌습니다 |
-| 최상위 `herdr`, `dispatchHosts.<h>.herdrBin`, `dispatchHosts.<h>.runtime: "herdr"` | 거부됨 | herdr 워커 런타임은 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다. 원격 호스트는 `runtime: "ssh-omp"`만 받고(생략하면 같은 값) 로컬 `[TASK]`·agy 워커는 헤드리스로 돕니다. 옛 herdr 런타임으로 기록된 `[TASK]` 행은 그대로 두며 기동 때 `tasks_orphaned` 경고만 남고 `jabbu-pocket tasks` list·close는 됩니다 |
+| 최상위 `herdr`, `dispatchHosts.<h>.herdrBin`, `dispatchHosts.<h>.runtime: "herdr"` | 거부됨 | herdr 워커 런타임은 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다. 원격 호스트는 `runtime: "ssh-omp"`만 받습니다(생략하면 같은 값) |
 | `channels.discord` | 예 | Discord 창구(Discord가 유일한 채널이라 없거나 `channels`가 비면 `config_invalid field=channels`). `ownerUserId`·`botTokenFile`·`applicationId`는 필수이고 ID는 17~20자리 숫자 문자열. 키(`ownerUserId`·`botTokenFile`·`applicationId`·`guildIds`·`mentionFreeChannels`·`peerBots`·`laneChannelId`·`alertChannelId` 등) 설명은 [Discord](usage.md#discord)·[Discord 봇 만들기](discord.md) |
 | `ompExecutable` | 예 | omp 절대경로(`command -v omp`). omp를 올린 뒤 `jb omp trial`로 시험([봇 전용 omp](operations.md#봇-전용-omp-프로필과-업데이트-시험)) |
 | `ompProfile` | 아니요 | omp 자식의 `OMP_PROFILE`(대화·레인·모니터 턴, 레인 리뷰, 단순 위임, `doctor` 모델 점검). 에이전트 폴더가 `~/.omp/profiles/<이름>/agent`가 되고 `PI_CODING_AGENT_DIR`는 뺍니다. `^[a-z0-9][a-z0-9._-]{0,63}$`를 어기면 `config_invalid field=ompProfile`. 비우면 `~/.omp/agent`. 재시작 |
 | `ompConfigOverlay` | 아니요 | omp 자식에 `--config`로 붙일 설정 파일(홈 기준 상대·절대경로). 대화·레인·모니터 턴, 단순 위임, omp `task` 하위 에이전트에 적용(agy 자식은 제외). 파일이 없으면 `config_invalid field=ompConfigOverlay`. 내용은 새 omp 자식부터, 키는 재시작. 홈의 `<이름>.omp.yml`은 이 키로 연결해야 효과가 있습니다 |
 | `workspaceDir` | 예 | 일반 대화에서 omp가 일하는 디렉터리(상대경로는 홈 기준). 홈·`config.json`·`secrets/`이거나 그 안, 또는 홈·`secrets/`를 품은 상위 폴더면 `config_invalid field=workspaceDir`. 폴더가 없거나 디렉터리가 아니면 `jb doctor`의 `workspace` 줄이 실패하고 데몬이 기동을 거부합니다 |
-| `timezone` | 아니요 | IANA 이름(`"Asia/Seoul"`·`"America/New_York"`) 또는 고정 오프셋(`"+09:00"`, DST 지역은 IANA). 하루 비용 상한 경계, TASKID·레인 ID 날짜, 브리핑·현황판·TASK 문서 시각, 시간대 없는 cron·오프셋 없는 `at`이 따릅니다. 없으면 호스트 시간대, 틀린 이름은 설정 오류. 재시작. 이미 등록한 cron은 등록 때 시간대를 유지 |
+| `timezone` | 아니요 | IANA 이름(`"Asia/Seoul"`·`"America/New_York"`) 또는 고정 오프셋(`"+09:00"`, DST 지역은 IANA). 하루 비용 상한 경계, 레인 ID 날짜, 브리핑·현황판 시각, 시간대 없는 cron·오프셋 없는 `at`이 따릅니다. 없으면 호스트 시간대, 틀린 이름은 설정 오류. 재시작. 이미 등록한 cron은 등록 때 시간대를 유지 |
 | `promptLanguage` | 아니요 | 시스템 프롬프트 안전 바닥글 언어. 아래 [`promptLanguage`](#promptlanguage) |
 | `agent` | 아니요 | 대화 자식 에이전트 `"omp"`(기본)·`"agy"`. 그 밖의 값(제거된 `"claude"`·`"gjc"` 포함)은 `config_invalid field=agent`([agy 에이전트](usage.md#agy-에이전트)). 재시작 |
 | `agyExecutable` | 아니요 | `agent: "agy"`일 때 Antigravity CLI 절대경로(비우면 자식 PATH의 `agy`, 상대경로는 `config_invalid field=agyExecutable`). 재시작 |
@@ -124,17 +124,15 @@ chmod 600 ~/.jabbu/secrets/*
 | `idleTimeoutMinutes` | 아니요 | 이 분 동안 안 쓴 omp 프로세스가 내림 후보(0 이상 정수, 기본 30, `0`이면 끔, 모니터도 안 내림, 재시작). 세션은 유지되고 다음 메시지에 다시 띄웁니다. 대화 자식은 `idleKeepResident` 조건에 따라, 레인은 바로, 모니터 자식은 일 끝나고 2분(이 값이 더 짧으면 이 값) 뒤 내립니다 |
 | `approvalTimeoutMinutes` | 아니요 | 승인 카드의 오너 답 대기(분, 1~10080, 기본 30). 넘으면 거부 처리하고 카드에 마감 시각을 적습니다. 재시작 |
 | `idleKeepResident` | 아니요 | 기본 `true`. 아래 [`idleKeepResident`](#idlekeepresident) |
-| `coldResumeRotateTokens` | 아니요 | 식은 캐시 대화가 이 토큰 수 이상이면 새 epoch로 회전(0 이상 정수, 기본 150000). `0`은 식은 캐시 회전만 끄고 세션 파일 32MB 회전은 그대로. 채팅 대화·omp 전용, reload([식은 캐시 회전](monitors.md#프롬프트-캐시-감시와-task-파일-겹침-알림)) |
-| `hostSessionCeiling` | 아니요 | 같은 호스트의 omp 세션 수 상한(0 이상 정수, 기본 8). `idleKeepResident`의 호스트 압박 판정과 새 작업 레인·`[TASK]` 시작 용량 게이트가 씁니다. 재시작 |
+| `coldResumeRotateTokens` | 아니요 | 식은 캐시 대화가 이 토큰 수 이상이면 새 epoch로 회전(0 이상 정수, 기본 150000). `0`은 식은 캐시 회전만 끄고 세션 파일 32MB 회전은 그대로. 채팅 대화·omp 전용, reload([식은 캐시 회전](monitors.md#프롬프트-캐시-감시)) |
+| `hostSessionCeiling` | 아니요 | 같은 호스트의 omp 세션 수 상한(0 이상 정수, 기본 8). `idleKeepResident`의 호스트 압박 판정과 새 작업 레인 시작 용량 게이트가 씁니다. 재시작 |
 | `peerHopLimit` | 아니요 | 스레드마다 피어 입력 상한: `windowMinutes` 안에 `turns`개를 넘는 피어 글은 버립니다. 기본 `{"turns": 3, "windowMinutes": 30}`. 키를 두면 `turns`·`windowMinutes` 둘 다 1 이상 정수여야 합니다(`config_invalid field=peerHopLimit.<키>`). reload |
 | `peerSilenceAlert` | 아니요 | `{"minutes": 10}`(0~1440, 0이면 끔). Discord 스레드에서 `channels.discord.peerBots`를 멘션한 봇 글이 나간 뒤 `minutes` 안에 그 피어가 글을 안 쓰면 오너를 멘션해 한 번 알립니다 |
 | `dispatchPool` | 아니요 | 자동 호스트 선택기 정책. 기본 `{"defaultAuto": false, "probeTimeoutMs": 3000, "probeTtlMs": 20000, "healthTtlMs": 600000, "localPenalty": 20, "simpleOffload": false, "qaOffload": false, "qaFallbackLocal": false}`. 아래 [`dispatchPool`](#dispatchpool) |
 | `dispatchHosts` | 아니요 | 원격 위임 대상(`ssh-omp` 호스트). 아래 [`dispatchHosts`](#dispatchhosts) |
-| `recordsRepo` | 아니요 | `[TASK]` 4문서(`docs/tasks/<ID>/`)·계획 문서(`doc/plans/*.md`)·PR 반영 누출 검사 denylist(`release/denylist.txt`)를 코드 저장소 밖 기록 저장소에 커밋하게 하는 절대경로(셸 특수문자·`..` 불가). 원격 호스트는 `dispatchHosts.<h>.recordsDir`. reload |
-| `workerOmpArgs` | 아니요 | 로컬 `[TASK]` 워커 omp에 덧붙일 인자. `["--prewalk"]`이면 기본 모델로 계획하고 첫 edit/write부터 smol 모델로 넘어갑니다. `jabbu_dispatch` taskSpec 신규 시작·재개 때 죽은 에이전트 재기동에 붙고, `omp -p` 단순 위임·원격 호스트(`dispatchHosts.<h>.ompArgs`)·대화 세션에는 안 붙습니다. 문자열 배열이 아니거나 빈 원소가 있으면 `config_invalid field=workerOmpArgs`. reload |
-| `idStart` | 아니요 | 정수 1~9000, 기본 1. 그날 `[TASK]`·레인 번호를 이 값부터 매기고(`T-<날짜>-101`, `L-<날짜>-101`) 그날 최대 번호가 더 크면 최대+1. 같은 저장소를 쓰는 봇끼리 값을 달리하면 안 겹칩니다. reload |
-| `workerAgy` | 아니요 | `{"model": "<agy 모델 id>"}`. `taskSpec.worker: "agy"`인 로컬 L0·L1 `[TASK]`를 Antigravity CLI로 띄움(동시 1개, 품질 미검증). 아래 [`workerAgy`](#workeragy) |
-| `taskAutoLand` | 아니요 | 조건을 채운 개인 저장소 `[TASK]`는 Outcome 도달 때, 작업 레인은 닫힐 때 봇이 머지합니다. `{"repos": ["/절대경로/저장소", …], "maxRisk": "L2"}`(`repos`는 1개 이상 절대경로이고 기동 때 커밋이 하나 이상 있는 git 저장소여야 하며 reload는 이 검사를 안 함, `maxRisk`는 `L0`~`L4`, 기본 `L2`). reload. 선택 `review`는 머지 전 [독립 리뷰](delegation.md#레인-자동-머지-전-독립-리뷰-review), `qa`는 그 뒤 실행 QA([`[TASK]` 자동 머지](delegation.md#task-자동-머지)·[작업 레인](delegation.md#작업-레인)) |
+| `recordsRepo` | 아니요 | 계획 문서(`doc/plans/*.md`)·PR 반영 누출 검사 denylist(`release/denylist.txt`)를 코드 저장소 밖 기록 저장소에 커밋하게 하는 절대경로(셸 특수문자·`..` 불가). reload |
+| `idStart` | 아니요 | 정수 1~9000, 기본 1. 그날 레인 번호를 이 값부터 매기고(`L-<날짜>-101`) 그날 최대 번호가 더 크면 최대+1. 같은 저장소를 쓰는 봇끼리 값을 달리하면 안 겹칩니다. reload |
+| `taskAutoLand` | 아니요 | 조건을 채운 개인 저장소의 작업 레인은 닫힐 때 봇이 머지합니다. `{"repos": ["/절대경로/저장소", …], "maxRisk": "L2"}`(`repos`는 1개 이상 절대경로이고 기동 때 커밋이 하나 이상 있는 git 저장소여야 하며 reload는 이 검사를 안 함, `maxRisk`는 `L0`~`L4`, 기본 `L2`). reload. 선택 `review`는 머지 전 [독립 리뷰](delegation.md#레인-자동-머지-전-독립-리뷰-review), `qa`는 그 뒤 실행 QA([레인 자동 머지](delegation.md#레인-자동-머지)·[작업 레인](delegation.md#작업-레인)) |
 | `lanes` | 아니요 | 작업 레인 설정. 아래 [`lanes`](#lanes) |
 | `presets` | 아니요 | 대화별 프리셋 `{"<이름>": {"label"?, "model"?, "thinking"?, "ompProfile"?, "ompConfigOverlay"?, "laneModels"?, "defaultDispatchHost"?}}`. 아래 [`presets`](#presets) |
 | `restartNotice` | 아니요 | `false`면 drain 재시작 알림을 안 보냅니다(기본 `true`, [재시작과 drain](operations.md#재시작과-drain)) |
@@ -143,7 +141,7 @@ chmod 600 ~/.jabbu/secrets/*
 | `costCap` | 아니요 | 비용 상한(omp 정가 환산, 실제 청구액 아님). `{"turnUsd": 20, "dailyUsd": 300}`, 양수만, 키가 없으면 그 상한은 꺼짐. `turnUsd`에 닿으면 그 스레드에 경고 한 번(턴은 계속, 모니터 턴은 로그만), 3배를 넘으면 멈춥니다(하위 에이전트·자기 세션의 압축·확장 호출 비용 포함). `dailyUsd`는 `timezone` 기준 하루 합계(하위 에이전트 포함, 턴 도중 죽은 턴도 한 번 포함)이며 넘으면 `cost_cap` 게이트가 열려 오너에게 알립니다(아무것도 멈추지 않고 자정에 닫힘). reload |
 | `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃(초). 기본 `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`. 아래 [`turnTimeouts`](#turntimeouts) |
 | `quotaGate` | 아니요 | 공급자별 쿼터 게이트 `{"holdPct": 95, "pollMinutes": 5, "providers": ["anthropic", "zai"], "mode": "hold"}`(모두 선택). 아래 [`quotaGate`](#quotagate) |
-| `morningBrief` | 아니요 | `{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`(모두 선택, 블록을 두면 켜짐). `timezone`의 cron 시각마다 [아침 브리핑](monitors.md#아침-브리핑)을 모델 턴 없이 `channel`(없으면 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화)로 보냅니다. 끝난(done·cancelled) TASK의 남은 반영 상태는 결정 칸에 안 넣습니다. `since`는 훑을 기간(`30m`·`12h`·`2d`, 기본 `24h`). reload |
+| `morningBrief` | 아니요 | `{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`(모두 선택, 블록을 두면 켜짐). `timezone`의 cron 시각마다 [아침 브리핑](monitors.md#아침-브리핑)을 모델 턴 없이 `channel`(없으면 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화)로 보냅니다. `since`는 훑을 기간(`30m`·`12h`·`2d`, 기본 `24h`). reload |
 | `council` | 아니요 | `!council` 설정 `{"models": ["anthropic/claude-sonnet-5", "openai/gpt-5"], "synthModel": "openai/gpt-5", "critiqueRounds": 1, "timeoutSec": 600}`. 아래 [`council`](#council) |
 | `wikiNotes` | 아니요 | 위키 세션 노트 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. 아래 [`wikiNotes`](#wikinotes) |
 | `hostTools` | 아니요 | `{"extraForbiddenPaths": ["~/my-private", "/srv/keys"], "extraDenyCommands": ["git push*"]}`: `extraForbiddenPaths`는 `discord_send_file`이 기본 금지 목록에 더해 올리지 않을 경로(`~/…` 또는 절대경로 문자열 배열), `extraDenyCommands`는 승인 카드보다 앞서 거부할 명령 glob 배열(원소 256자 이하, 제어문자·짝 없는 `[…]` 불가). 잘못되면 `config_invalid field=hostTools.<키>.<n>`. reload([보안 메모](operations.md#보안-메모)) |
@@ -178,12 +176,12 @@ chmod 600 ~/.jabbu/secrets/*
 - ② 띄운 뒤 `ompExecutable`이 가리키는 파일이 바뀜(새 omp 반영).
 - ③ 호스트 압박: omp 세션 수 ≥ `hostSessionCeiling`이면 오래 쉰 자식부터 상한 미만이 될 때까지, 호스트·cgroup 메모리 여유 10% 미만이면 sweep마다 1개.
 
-`agent: "agy"` 봇은 기본 `false`입니다(agy 자식은 omp 세션이 아니라 세션 상한이 쉬는 자식 수를 묶지 못하고 내려도 세션 수가 안 줄기 때문). agy 봇이 `true`면 호스트 압박은 메모리만 봅니다. 로그 `idle_stop`의 `reason`은 `context`·`omp_changed`·`host_pressure`·`legacy`, 남겨 둔 구간은 `idle_kept`로 한 번만 찍습니다. `false`면 쉬는 시간이 지나면 무조건 내립니다(`reason=legacy`). 레인·TASK 시작이 세션 상한·메모리로 거부되면 sweep을 바로 한 번 돌립니다. 재시작.
+`agent: "agy"` 봇은 기본 `false`입니다(agy 자식은 omp 세션이 아니라 세션 상한이 쉬는 자식 수를 묶지 못하고 내려도 세션 수가 안 줄기 때문). agy 봇이 `true`면 호스트 압박은 메모리만 봅니다. 로그 `idle_stop`의 `reason`은 `context`·`omp_changed`·`host_pressure`·`legacy`, 남겨 둔 구간은 `idle_kept`로 한 번만 찍습니다. `false`면 쉬는 시간이 지나면 무조건 내립니다(`reason=legacy`). 레인 시작이 세션 상한·메모리로 거부되면 sweep을 바로 한 번 돌립니다. 재시작.
 
 #### `dispatchPool`
 
 - `simpleOffload`·`qaOffload`는 `true`일 때만 켜지며, 미설정이면 단순 위임과 레인 QA는 로컬입니다.
-- `defaultAuto`가 `true`이면 `host`를 생략한 신규 `[TASK]`를 `dispatchHosts.*.pool.enabled` 원격 노드와 로컬 여유 자원을 비교해 자동 배치합니다.
+- `defaultAuto`: 자동 선택 정책 플래그입니다(`true`이면 현황판 워커 풀 카드에 `자동`이 붙습니다). 후보는 `dispatchHosts.*.pool.enabled` 원격 노드입니다.
 - `"local"`·`"auto"`는 예약 키워드라 `dispatchHosts` 이름(`localLabel`도)으로 못 씁니다.
 - `localLabel`: 현황판 실시간 레일에서 로컬 노드 이름(문자열, 예 `"oci"`, 기본 `"local"`, 제어 문자 거부).
 - `probeTimeoutMs`(500~30000, 기본 3000)·`probeTtlMs`(0~300000, 기본 20000): 원격 여유 자원 조회의 제한 시간과 결과 재사용 시간. `localPenalty`(-200~500, 기본 20): 로컬 노드 점수에서 빼는 값. 범위 밖은 `config_invalid field=dispatchPool.<키>`.
@@ -196,7 +194,7 @@ chmod 600 ~/.jabbu/secrets/*
 
 - `ssh`: 공백·제어문자 없고 `-`로 시작하지 않아야 합니다(`config_invalid field=dispatchHosts.<이름>.ssh`).
 - `memoryHigh`·`memoryMax`: `ssh-omp` 워커 단위의 systemd-run `MemoryHigh=`·`MemoryMax=`(`<양의 정수>K|M|G`, 예 `"4G"`, 틀리면 `config_invalid`). `pool.memoryHigh`·`pool.memoryMax`보다 우선합니다.
-- `ompArgs`: 문자열 배열(예 `["--prewalk"]`), 그 호스트 원격 omp 워커에 덧붙습니다. 그 호스트의 omp 설정으로 해석되므로(`--prewalk`면 그 호스트 smol 모델) smol을 먼저 맞춥니다. `workerOmpArgs`는 물려받지 않습니다.
+- `ompArgs`: 문자열 배열(예 `["--prewalk"]`), 그 호스트 원격 omp 워커에 덧붙습니다. 그 호스트의 omp 설정으로 해석되므로(`--prewalk`면 그 호스트 smol 모델) smol을 먼저 맞춥니다.
 - `ompProfile`(`^[a-z0-9][a-z0-9._-]{0,63}$`): 그 호스트 원격 omp 워커(`ssh-omp`·simple·QA 위임)의 프로필. 없으면 봇의 `ompProfile`, 그것도 없으면 원격 계정 기본 에이전트 디렉터리. 호스트에 프로필이 없으면 시작을 거부합니다(`omp sync` 필요).
 
 `pool` 모양 `{"enabled": true, "weight": 10, "maxWorkers": 3, "minFreeMemGiB": 4, "minFreeDiskGiB": 10}`:
@@ -205,28 +203,11 @@ chmod 600 ~/.jabbu/secrets/*
 - `weight`(정수 -100~100, 기본 0)는 점수(`여유 메모리 GiB×10 − 실행 중 워커×25 − (15분 부하/CPU 수)×15 + weight`)에 더합니다.
 - 실행 중 워커 ≥ `maxWorkers`(1~32, 기본 3)이거나 원격 여유 메모리·디스크가 `minFreeMemGiB`(1~256, 기본 4)·`minFreeDiskGiB`(1~1024, 기본 10)보다 적으면 제외. 범위 밖은 `config_invalid field=dispatchHosts.<호스트>.pool.<키>`.
 
-`branchRules`(배열)는 그 호스트 저장소 `[TASK]`의 브랜치 이름 규칙입니다. 예: `{"repoPrefix": "/home/<user>/repo/", "exclude": ["/home/<user>/repo/personal"], "pattern": "^(feature/\\d{6}|hotfix/\\d{8})-[^\\s/]+$", "example": "feature/YYYYMM-기능명"}`
-
-- `repoPrefix`: 호스트 절대경로 접두(경로 경계에서 맞아 `/a/repo`는 `/a/repo-x`에 안 맞고, 여럿이 맞으면 가장 긴 접두). `exclude`(선택): 규칙에서 뺄 저장소 절대경로.
-- 규칙이 맞는 저장소의 신규 `taskSpec`은 `branch`가 `pattern`에 맞아야 하고, 없거나 어긋나면 승인 카드 전에 `example`과 함께 거부합니다. 규칙 없는 저장소는 `branch` 생략 시 `task/<TASKID>`.
-- `base`(선택, 예 `"origin/master"`): 그 저장소 `[TASK]` 워크트리가 갈라질 기준 ref 기본값(`taskSpec.base`가 우선, 둘 다 없으면 메인 checkout의 `HEAD`).
-- 빈 문자열·셸 메타문자·`..`·`@{`·`-` 시작 같은 안전하지 않은 값은 설정 로드 오류, 알 수 없는 키·상대경로·컴파일 안 되는 `pattern`은 `config_invalid field=dispatchHosts.<이름>.branchRules[n]…`.
-
-#### `workerAgy`
-
-- 데몬이 로컬에서 agy print 모드(`-p` stream-json)로 헤드리스로 돕니다. 조건 밖이면 omp 등급 워커로 뜨고 답에 이유 한 줄을 붙입니다.
-- `model`: 영숫자로 시작하는 한 단어(`-` 시작 불가). 세션 한정 `--settings`로 그 워크트리(와 기록 디렉터리)만 신뢰합니다.
-- `git push`·`git reset --hard`·`git clean`·`systemctl`·`jabbu`·`bun src/main.ts`·`rm -rf /` 명령과 secrets 디렉터리 `read_file`은 거부합니다(agy 1.5.17 print 모드에서 실측, `agy acp`는 이 거부를 적용하지 않아 쓰지 않음).
-- 새 대화는 첫 프롬프트 앞에 워커용 안전 안내를 붙입니다. 헤드리스 agy는 턴을 입력으로 못 끊어 중단은 자식 종료이고, 다음 지시는 `--conversation`으로 같은 대화를 잇습니다(못 찾으면 새 대화로 안내를 다시 붙임).
-- 로그: `~/.gemini/antigravity-cli/log/cli-task-<에이전트>-*.log`. 진행 조회는 마지막 답(`agy-last-answer.txt`)을 읽습니다.
-- 한도에 걸리면 그 TASK를 blocked로 두고 `agy 한도` 카드를 한 번 올린 뒤 독촉을 멈춥니다(재개하면 풀림). 판정: 턴 오류 `agy rate limited (429)`.
-- reload.
-
 #### `lanes`
 
 - `models`(`{"high"?, "middle"?, "low"?}`): 워커·레인 모델을 등급별로(생략한 등급은 봇 기본). 값 `provider/model`, 끝에 `:<thinking>`(예 `anthropic/claude-sonnet-5-5:medium`)으로 thinking 수준을 나눕니다.
 - `land`(`{"<저장소 절대경로>": {...}}`): 저장소별 반영 방식. `mode`는 `"ff"`(기본, 로컬 fast-forward)·`"pr"`(PR을 열고 CI 초록 뒤 머지), `remote`는 push할 원격(기본 `origin`), `requiredChecks`는 초록이어야 하는 체크 이름 배열(생략하면 push한 커밋의 `ci.yml` job), `ciGraceMs`(기본 300000)는 체크가 하나도 안 보일 때 기다리는 시간, `ciTimeoutMs`(기본 3600000)는 CI 대기 상한, `autoMerge`(`mode: "pr"`에서만, 생략=자동 머지, `false`=PR만 열고 머지는 오너가 확인 후). `ciGraceMs`·`ciTimeoutMs`는 양의 정수이고 `ciGraceMs`가 `ciTimeoutMs`보다 크면 `config_invalid`. 키는 저장소 절대경로로, 기동 때 커밋이 있는 git 저장소여야 합니다(reload는 검사 안 함).
-- `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`): 원격 호스트 `[TASK]`가 이 항목의 방식으로 반영합니다.
+- `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`): 원격 호스트 이름별 그 호스트의 저장소 절대경로입니다.
 - `maxConcurrent`(정수 1~64, 기본 4): 동시에 열어 둘 수 있는 레인 수(`closed`가 아닌 레인을 셉니다). 레인 세션은 모두 봇 호스트에서 돌고 `hostSessionCeiling` 시작 게이트는 그대로 적용됩니다. 다음 레인 시작부터 적용.
 - reload([작업 레인](delegation.md#작업-레인)).
 
@@ -246,7 +227,7 @@ chmod 600 ~/.jabbu/secrets/*
 #### `quotaGate`
 
 - `holdPct` 1~100(기본 95), `pollMinutes` 1~60(기본 5), `providers` 공급자 이름 배열(비면 안 됨, 생략하면 모든 공급자), `mode` `"hold"`(기본)·`"warn"`(경보·스냅샷 기록 전용, 차단 안 함). 범위 밖은 `config_invalid field=quotaGate.<키>`.
-- `omp usage --json`을 주기 조회해 기준치 이상인 공급자의 **새 작업 레인·`[TASK]` 시작만** 보류합니다. 다른 공급자·기존 세션 재개·`force: true`는 통과.
+- `omp usage --json`을 주기 조회해 기준치 이상인 공급자의 **새 작업 레인 시작만** 보류합니다. 다른 공급자·기존 세션 재개는 통과.
 - 사용량이 내려가거나 초기화 시각이 지나면 자동 해제(실패 시 fail-open, `resetsAt` 없으면 최대 5시간). 수동 해제 `jabbu-pocket quota lift [provider] [--minutes N]`(=`jb quota lift`, 기본 60분 동안 임시 해제, `quota clear [provider]`로 해제 취소).
 - 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 그 공급자 대기열을 보류하고 `omp usage --json`으로 여유 회복이 확인되면 자동 재개합니다. `!model`로 다른 공급자 모델로 바꾸거나 `quota lift`를 써도 즉시 풀립니다.
 - `holdPct` 아래여도 창 평균 속도로 초기화 전에 바닥날 한도는 창마다 한 번 알립니다(`mode: "warn"`이면 막지 않고 알림만). 같은 조회의 `disabledCredentials`(OAuth 자격증명 비활성)도 공급자당 한 번 알립니다. reload.
@@ -260,12 +241,12 @@ chmod 600 ~/.jabbu/secrets/*
 
 `client`(필수): `integrations/omp/omp-wiki-session-note.py`가 있는 위키 클라이언트 루트(`client`·`agentDir`·`repos`는 절대경로 또는 `~/…`, 상대경로는 `config_invalid field=wikiNotes.<키>`이고 `repos`는 기동 때 git 저장소여야 함). `agentDir`(생략 시 `~/.omp/agent`): `wiki-outbox/` 위치. `repos`가 있으면 그 저장소(같은 git 공통 디렉터리라 워크트리 포함) 작업의 노트만, 없거나 비면 전부 씁니다. 노트는 `<agentDir>/wiki-outbox/<sourceId>.json`에 쓰고 `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행해 가져가게 합니다.
 
-- **[TASK]**: `done`이 되는 모든 경로(코어 반영, `tasks close --as done` 뒤 `tasks_sync`, 데몬이 꺼진 사이 닫힌 최근 3일치는 다음 기동 때)에서 씁니다. worktree·브랜치가 반영으로 지워지므로 내용(목표·수락기준별 결과·커밋·반영 결과)은 반영 시작 때 DB(`wiki_notes`)에 초안으로 모읍니다. 작업 레인은 반영할 때 씁니다.
-- **대화 턴**(레인·[TASK] 스레드 제외): 커밋한 턴과, 커밋 없이 정상 완료돼 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴(실패·중단 턴은 커밋이 있을 때만)을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 `wiki_turn_notes` 장부에 모아 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다.
+- **작업 레인**: 반영할 때 씁니다. worktree·브랜치가 반영으로 지워지므로 내용(목표·수락기준별 결과·커밋·반영 결과)은 반영 시작 때 DB(`wiki_notes`)에 초안으로 모읍니다.
+- **대화 턴**(레인 스레드 제외): 커밋한 턴과, 커밋 없이 정상 완료돼 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴(실패·중단 턴은 커밋이 있을 때만)을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 `wiki_turn_notes` 장부에 모아 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다.
   - 턴마다 요청(최대 1,000자)·답 본문(최대 6,000자, 넘으면 `…(잘림)`)을 비밀값을 가린 뒤 넣고 `#`·`##` 헤딩은 `###`로 낮춥니다(출처는 `### 출처`). 노트 하나에 턴 20개까지 넣고, 넘으면 `-2`, `-3` 후속 노트로 나눕니다.
   - 태그 `jabbu`·`session-log`·`turns`, project는 그날 첫 커밋 저장소(없으면 기본값). 커밋은 턴 앞뒤 `repos`(비면 `taskAutoLand.repos`) 저장소의 HEAD만 읽으므로 그 밖 저장소의 커밋은 안 들어갑니다.
-  - `"turns": false`는 대화 턴 노트만 끕니다([TASK]·레인 노트는 씀).
-- `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 안 보냅니다. 쓰기·sweep 실패는 `wiki_note_failed` 경고만 남깁니다. [TASK] 워커는 `OMP_WIKI_NOTE_DISABLE=1`로 세션 노트를 끕니다(일반 `jabbu_dispatch`는 그대로). reload.
+  - `"turns": false`는 대화 턴 노트만 끕니다(레인 노트는 씀).
+- `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 안 보냅니다. 쓰기·sweep 실패는 `wiki_note_failed` 경고만 남깁니다. reload.
 
 #### `dashboard`
 

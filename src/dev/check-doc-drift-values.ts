@@ -27,7 +27,7 @@ export const INTERNAL_ENV: Record<string, string> = {
 	JABBU_QA_HEAD: "원격 QA 준비 스크립트가 stdout에 쓰는 표지(`lanes/qa-remote.ts`)",
 	JABBU_QA_OMP: "원격 QA 준비 스크립트가 stdout에 쓰는 표지(`lanes/qa-remote.ts`)",
 	JABBU_QA_OS: "원격 QA 준비 스크립트가 stdout에 쓰는 표지(`lanes/qa-remote.ts`)",
-	JABBU_RUNNER__: "ssh-omp 원격 러너를 올리는 heredoc 구분자(`tasks/ssh-omp-runtime.ts`)",
+	JABBU_RUNNER__: "ssh-omp 원격 러너를 올리는 heredoc 구분자(`dispatch/ssh-omp-runtime.ts`)",
 	JABBU_HEAVY_RUN_DIR: "시험 전용: heavy-run 잠금 디렉터리를 옮김(`heavy-run.ts`)",
 	JABBU_SWEEP_MS: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`daemon/run.ts`)",
 	JABBU_WATCHDOG_STALL_MS: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`daemon/watchdog.ts`)",

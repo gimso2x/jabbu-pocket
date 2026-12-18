@@ -187,7 +187,7 @@ export interface LaneLandRepoConfig {
 	/** `false`: the PR is left open after CI (the owner merges it); omitted means the core squash-merges it. */
 	autoMerge?: boolean;
 	/**
-	 * Where this repository lives on a `dispatchHosts` host (host name → absolute path): a [TASK] of that host's
+	 * Where this repository lives on a `dispatchHosts` host (host name → absolute path): a lane of that host's
 	 * repository lands by this entry's mode.
 	 */
 	remotes?: Record<string, string>;
@@ -269,6 +269,6 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 	return land;
 }
 
-/** `recordsRepo` / `recordsDir`, a `remotes` path: absolute, shell-inert, no `..`. */
+/** `recordsRepo` / a `remotes` path: absolute, shell-inert, no `..`. */
 export const isRecordsPath = (value: unknown): boolean =>
 	typeof value === "string" && TASK_PATH_PATTERN.test(value) && !value.includes("..");

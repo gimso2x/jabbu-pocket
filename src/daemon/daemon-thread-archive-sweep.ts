@@ -110,7 +110,6 @@ export class DaemonThreadArchiveSweep {
 			if (land === undefined || (land.state !== "landed" && land.state !== "discarded") || land.cardTs === undefined)
 				return true;
 		}
-		if (store.tasks.getByThread(candidate.threadRef).some((row) => row.status !== "done")) return true;
 		if (store.followups.openCount(candidate.threadRef) > 0) return true;
 		return store.hasPendingApprovalForThread(candidate.threadRef, candidate.ref.threadId ?? candidate.ref.messageId);
 	}

@@ -136,7 +136,6 @@ describe("discord-peer-bots", () => {
 			bootId: "boot-discord-peer",
 			stopDrainMs: 0,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: hold });
 				built.push({ origin, tools: (daemon ?? started).hostToolsFor(origin).map((t) => t.name), driver });

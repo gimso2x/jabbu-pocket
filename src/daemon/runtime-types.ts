@@ -6,8 +6,13 @@ import type { AgyAccountPool } from "../omp/agy-account-pool";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
 import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
-import type { TaskRpcEnv } from "./daemon-task-resume";
 import type { McpServerRegistration } from "./host-mcp-server";
+
+/** The `env` and `baseEnv` every bot RPC child gets (`botRpcEnv` in run.ts). */
+export interface BotRpcEnv {
+	env: Record<string, string>;
+	baseEnv?: Record<string, string | undefined>;
+}
 
 export interface BotDriverFactoryDeps {
 	getConfig: () => JabbuConfig;
@@ -35,11 +40,10 @@ export interface BotDriverFactoryDeps {
 	registerHostMcp?: (originKey: string, tools: readonly HostToolDef[]) => McpServerRegistration | undefined;
 	answerDialogsFor: (originKey: string) => OmpDialogAnswerer | undefined;
 	rotationContextFor: (originKey: string) => string | null;
-	botRpcEnv: (ompProfile: string | undefined) => TaskRpcEnv;
-	taskDriver: (originKey: string, sessionDir: string, rpcEnv: TaskRpcEnv) => OmpSessionDriver;
+	botRpcEnv: (ompProfile: string | undefined) => BotRpcEnv;
 }
 
-export const withUnattendedEnv = (rpc: TaskRpcEnv, unattended: boolean): TaskRpcEnv =>
+export const withUnattendedEnv = (rpc: BotRpcEnv, unattended: boolean): BotRpcEnv =>
 	unattended ? { ...rpc, env: { ...rpc.env, OMP_UNATTENDED: "1" } } : rpc;
 
 export interface RuntimeCapabilities {

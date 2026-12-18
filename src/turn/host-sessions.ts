@@ -113,7 +113,7 @@ export function ompRpcSessionsByHome(
 	return counts;
 }
 
-/** The host-wide session ceiling a lane or [TASK] start is judged against (`config.hostSessionCeiling`). */
+/** The host-wide session ceiling a lane start is judged against (`config.hostSessionCeiling`). */
 export interface SessionCeilingGate {
 	/** At or above this many running omp RPC sessions a start refuses; 0 disables the gate. */
 	ceiling: number;

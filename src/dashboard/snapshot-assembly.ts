@@ -3,7 +3,6 @@ import { join, resolve } from "node:path";
 import type { JabbuConfig } from "../config";
 import { realProcessRunner } from "../dispatch/omp";
 import { readVersion } from "../ops/read-version";
-import { resolveTaskHost } from "../tasks/host";
 import { hostTimezone } from "../time";
 import { resolvePeers } from "./peers";
 import { cacheSlowCommands } from "./run-cache";
@@ -49,7 +48,6 @@ export function assembleSnapshotDeps(options: SnapshotAssemblyOptions): Snapshot
 		callDaemon: options.callDaemon,
 		run,
 		ompVersion: async () => (config === undefined ? "unknown" : await readVersion([config.ompExecutable, "--version"])),
-		hostOps: (host) => resolveTaskHost(host, config?.dispatchHosts, { run, recordsRepo: config?.recordsRepo }),
 		...(options.usageLimits === true ? { usageLimits: true } : {}),
 	};
 }

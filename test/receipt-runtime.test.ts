@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { QA_STALE, REVIEW_STALE, receiptBlockers, receiptNowOf } from "../src/lanes/land";
+import type { AutoLandPolicy } from "../src/lanes/auto-land-policy";
+import { QA_STALE, REVIEW_STALE, receiptBlockers } from "../src/lanes/land";
 import { runQa } from "../src/lanes/qa";
 import { type GateSubject, REVIEW_OVERLAY_YAML, reviewSubject } from "../src/lanes/review";
 import {
@@ -16,16 +17,12 @@ import {
 	primeGateChanges,
 	receiptRuntime,
 	receiptStale,
-	runtimeKey,
 	type StaleContext,
 } from "../src/lanes/runtime";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { byteLength } from "../src/redact";
 import type { LaneQa, LaneReview, ReceiptRuntime, RuntimeIdentity } from "../src/store/lane-meta";
-import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
-import { gateRuntimeKey, taskGateStep } from "../src/tasks/gate";
-import { gateReceiptLines } from "../src/tasks/notify";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 const SHA = "a".repeat(40);
@@ -137,11 +134,11 @@ describe("gatePathsChanged", () => {
 		return gatePathsChanged(before, after);
 	}
 
-	test("dispatch/omp.ts and tasks/notify.ts count as gate changes; other sources do not", async () => {
+	test("dispatch/omp.ts and lanes/notify.ts count as gate changes; other sources do not", async () => {
 		expect(GATE_PATHS).toContain("src/dispatch/omp.ts");
-		expect(GATE_PATHS).toContain("src/tasks/notify.ts");
+		expect(GATE_PATHS).toContain("src/lanes/notify.ts");
 		expect(await changeOf("src/dispatch/omp.ts")).toBe(true);
-		expect(await changeOf("src/tasks/notify.ts")).toBe(true);
+		expect(await changeOf("src/lanes/notify.ts")).toBe(true);
 		expect(await changeOf("src/safety/prompt.ts")).toBe(true);
 		expect(await changeOf("src/lanes/card.ts")).toBe(false);
 		expect(await changeOf("README.md")).toBe(false);
@@ -377,7 +374,7 @@ describe("a stale receipt holds the merge and is made again", () => {
 	test("a gate source change reported by the cache makes it stale; the new receipt (this runtime) lifts it", async () => {
 		const repo = makeRepo(repos);
 		const before = git(repo, "rev-parse", "HEAD");
-		await Bun.write(join(repo, "src/tasks/gate.ts"), "export {};\n");
+		await Bun.write(join(repo, "src/lanes/review.ts"), "export {};\n");
 		git(repo, "add", "--all");
 		git(repo, "commit", "-q", "-m", "gate");
 		await bootRuntime({ omp: "omp 18.18.7", sourceDir: repo });
@@ -392,32 +389,6 @@ describe("a stale receipt holds the merge and is made again", () => {
 		);
 		const fresh = reviewOf(runtimeOf({ source: identity.source }));
 		expect(receiptBlockers({ review: fresh }, SHA, "L2", { ...policy, qa: undefined }, live)).toEqual([]);
-	});
-
-	test("taskGateStep runs the kind again for a stale receipt, and lands on the new one", () => {
-		const stale = { review: reviewOf(runtimeOf({ omp: "omp 18.17.0" })), qa: qaOf(runtimeOf()) };
-		expect(taskGateStep(stale, SHA, "L3", policy, now)).toEqual({ run: "review" });
-		const reviewed = { review: reviewOf(runtimeOf()), qa: qaOf(runtimeOf({ arch: "x64" })) };
-		expect(taskGateStep(reviewed, SHA, "L3", policy, now)).toEqual({ run: "qa" });
-		expect(taskGateStep({ review: reviewOf(runtimeOf()), qa: qaOf(runtimeOf()) }, SHA, "L3", policy, now)).toEqual({
-			blockers: [],
-		});
-		expect(taskGateStep({ review: reviewOf(), qa: qaOf() }, SHA, "L3", policy, now)).toEqual({ blockers: [] });
-	});
-
-	test("gateRuntimeKey differs by omp minor, model and overlay but not by omp patch", async () => {
-		const key = (over: Partial<typeof now> = {}) => gateRuntimeKey({ ...now, ...over });
-		const base = key();
-		await bootRuntime({ omp: "omp 18.18.7", sourceDir: "/x", git: failingGit });
-		const minor18 = gateRuntimeKey(now);
-		await bootRuntime({ omp: "omp 18.18.9", sourceDir: "/x", git: failingGit });
-		expect(gateRuntimeKey(now)).toBe(minor18);
-		await bootRuntime({ omp: "omp 18.19.0", sourceDir: "/x", git: failingGit });
-		expect(gateRuntimeKey(now)).not.toBe(minor18);
-		expect(key({ review: { model: "other", overlay: REVIEW_HASH } })).not.toBe(base);
-		expect(key({ qa: { model: QA_MODEL, overlay: "1".repeat(16) } })).not.toBe(base);
-		expect(runtimeKey({ model: "m", overlay: "o" })).toMatch(/^[0-9a-f]{8}$/);
-		expect(receiptNowOf(policy).qa?.overlay).toBeUndefined();
 	});
 });
 
@@ -435,16 +406,6 @@ describe("gate receipt reasons and findings are masked and clipped (qa-ae B4)", 
 		review: { model: MODEL, overlay: REVIEW_HASH },
 		qa: { model: QA_MODEL, overlay: REVIEW_HASH },
 	};
-
-	test("gateReceiptLines masks a token in reason and finding and cuts the reason to 200 characters", () => {
-		const lines = gateReceiptLines({
-			review: reviewOf(undefined, { verdict: "inconclusive", reason }),
-			qa: qaOf(undefined, { verdict: "inconclusive", reason, findings: [`found ${TOKEN}`] }),
-		});
-		expect(lines.join("\n")).not.toContain(TOKEN);
-		expect(lines.join("\n")).not.toContain("xoxb-TEST-0");
-		for (const line of lines.slice(0, 2)) expect(line.length).toBeLessThan(260);
-	});
 
 	test("receiptBlockers masks and cuts the inconclusive reasons that reach the card's 자동 머지 안 함 line", () => {
 		const blockers = receiptBlockers(

@@ -1,7 +1,6 @@
 import { OPENBOARD_STYLE } from "./openboard-style";
 import type { DashboardSnapshot } from "./snapshot";
 import { STYLE } from "./style";
-import { TASK_WORK_STYLE } from "./task-work-client";
 import { UX_STYLE } from "./ux-style";
 
 const compactCss = (css: string): string =>
@@ -15,7 +14,7 @@ const compactCss = (css: string): string =>
 
 /** The page's stylesheet: the shared style plus UX layers and card-link rules, safely compacted within gzip budget. */
 export const PAGE_CSS = compactCss(
-	`${STYLE}${TASK_WORK_STYLE}${UX_STYLE}${OPENBOARD_STYLE}.card-thread{position:relative}.card-link{display:flex;flex-direction:column;gap:var(--sp-1);min-width:0}.card-link::after{content:"";position:absolute;inset:0;border-radius:var(--r-m)}.card-job{position:relative;z-index:1}.card-job:hover{text-decoration:underline}`,
+	`${STYLE}${UX_STYLE}${OPENBOARD_STYLE}.card-thread{position:relative}.card-link{display:flex;flex-direction:column;gap:var(--sp-1);min-width:0}.card-link::after{content:"";position:absolute;inset:0;border-radius:var(--r-m)}.card-job{position:relative;z-index:1}.card-job:hover{text-decoration:underline}`,
 );
 
 /** Web app manifest for "install as app" in Chrome/Edge; URLs are relative so any tunnel prefix keeps working. */

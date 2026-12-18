@@ -4,7 +4,7 @@ import type { DriverFactory } from "../core/mailbox";
 import { settleBootSendingRows } from "../core/mailbox-boot-proof";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
-import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { markRestartCheck } from "../core/restart-check";
 import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, promptTextOf } from "../core/types";
 import { isClosedLaneQuestion } from "../lanes/trigger";
@@ -17,7 +17,6 @@ import { CONTINUE_NOTICE, continuePrompt, type RestartCutEntry, readRestartCut }
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { type CommittedTurn, flushDeadTurnHeads, sweepOrphanTurnHeads } from "../turn/turn-heads";
-import { taskClosed } from "./daemon-task-resume";
 import { indexLockOf } from "./index-lock";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
 
@@ -139,7 +138,7 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					!monitor &&
 					!COMMAND_OP_REF.test(opRef) &&
 					(lane?.status !== "closed" || isClosedLaneQuestion(lead.textRef)) &&
-					!taskClosed(store.tasks, originKey);
+					!isTaskOrigin(originKey); // a leftover task-worker origin is never resumed
 				const resumable =
 					parts === undefined &&
 					cursorRead &&

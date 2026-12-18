@@ -4,8 +4,12 @@
 
 ## Unreleased
 
-> ⚠️ DB 스키마 24 → 25(`promises` 표 추가, 자동 마이그레이션). 설정 형식 변동 없음.
+> ⚠️ DB 스키마 24 → 25(`promises` 표 추가, 자동 마이그레이션). TASK 경로가 제거되었습니다. 긴 구현은 작업 레인으로 합니다. TASK 제거로 지워지는 표는 없습니다. 지운 TASK 설정 키가 든 config는 거부됩니다.
 
+- TASK 경로 제거: `jabbu_dispatch`의 `taskSpec`·`enqueueOnFull`·`force`·`host: "auto"`는 레인 안내와 함께 거부되고, TASK 카드·스윕·반영·백로그 큐와 `jabbu-pocket tasks`가 없어집니다(옛 버튼과 CLI는 제거 안내만 답하고 CLI는 종료 코드 2). 긴 구현은 작업 레인(`jabbu_work_start`·`작업:`)으로 하고 `jabbu_dispatch`는 simple·원격 worker만 맡습니다. 옛 TASK 표와 행은 지우지 않고(`task_rows_retained` 경고) 읽지도 않습니다.
+- TASK 설정 키 제거: `workerAgy`·`workerOmpArgs`·`dispatchHosts.<호스트>.recordsDir`·`dispatchHosts.<호스트>.branchRules`가 든 config는 키 이름과 지우라는 안내로 거부됩니다. `recordsRepo`·`taskAutoLand`·`dispatchPool`·`dispatchHosts`는 레인·원격 worker가 계속 씁니다.
+- 남는 DB 표: 옛 장부의 `tasks`·`task_transitions`·`task_queue`·`task_queue_state`는 그대로 두고, 새 장부는 이 표들을 만들지 않습니다. 현황판의 TASK·흐름 화면(`?task=`·`?view=flow`)은 기본 화면을 엽니다.
+- 역할 soul: `souls/task.md`는 더 붙을 곳이 없어 `jabbu-pocket doctor`가 `unknown role`로 경고합니다. 역할은 `lane`·`review`·`monitor`입니다.
 - 약속 감시(#1908): 모델이 오너에게 한 답에서 시각이 있는 약속("30분 뒤에 결과 알려드릴게요", "내일 9시에 다시 확인할게요", "I'll get back to you at 3pm")을 하고 턴을 끝냈는데 기한 + 5분까지 같은 대화에 다른 오너 턴의 답도, 그 대화의 새 타이머·모니터도 없으면 그 대화에 `[자동 후속] 약속 감시` 턴을 약속마다 한 번 넣습니다. 전달이 확정된 오너 턴의 답만 규칙으로 읽고(모델·외부 판정 없음) 숫자와 시각은 코드가 봇 시간대로 계산합니다. 시각 없는 약속·반복·과거형·질문·조건문·코드·인용은 읽지 않습니다. 설정 키·명령은 늘지 않습니다.
 
 ## 0.2.30 — 2026-12-18
@@ -72,7 +76,7 @@
 - 메모리 임베딩(선택, #1905): `jabbu-pocket omp embedding setup --local`이 harrier-oss-v1-0.6b(Q8_0, sha256 고정)와 digest 고정 llama.cpp 서버를 `127.0.0.1`에만 띄우고, `--url <…/v1>`은 이미 있는 OpenAI 호환 서버에 붙입니다. omp 설정은 `omp config set`으로 쓰고 되읽어 대조하며 실패하면 이전 값으로 되돌립니다. `backfill`은 CPU 서버에서도 끝나도록 작은 배치로 이어서 채우고, 실패·건너뜀이 없을 때만 옛 모델 벡터를 지웁니다. `install.sh`가 끝에서 임베딩 설정을 묻고(기본 아니요), 아무것도 없는 터미널에서는 빠진 git·unzip·bun 설치 명령을 한꺼번에 보여 주고 멈춥니다.
 - 비밀 입력(#1892): 호스트 도구 `jabbu_request_secret`이 Discord 대화·레인에서 일회성 비공개 모달로 비밀을 받아 `save_as` 파일로 저장합니다(피어·자율 턴과 레인 OTP는 차단).
 - 대화 흐름(#1891, #1896, #1893): 주입된 `[자동 후속]` 보고는 실행 중인 턴에 끼어들지 않고 턴이 끝난 뒤 다음 턴으로 돕니다(긴 도구 루프의 캐시 미스 방지, 오너 글은 여전히 끼어듦). 진행 상태 메시지 편집을 한 번에 하나로 묶고 같은 글은 다시 보내지 않으며, 파싱 안 되는 tool_call 때문에 폴백한 모델은 다음 턴에 원래 모델로 돌아옵니다.
-- 안정화·보안(#1894, #1895, #1898, #1903): qa-aj에서 찾은 데몬 멈춤·크래시·거짓 성공 10건, 보안·비밀값·주입 12건, drain·동결·레인·모니터 15건을 고쳤습니다. `src/store/followups.ts`·`src/tasks/queue-schema.ts`를 스키마 보호 구역에 넣고, `CREATE TABLE`이 있는 파일은 모두 보호 구역이어야 한다는 시험을 더했습니다.
+- 안정화·보안(#1894, #1895, #1898, #1903): qa-aj에서 찾은 데몬 멈춤·크래시·거짓 성공 10건, 보안·비밀값·주입 12건, drain·동결·레인·모니터 15건을 고쳤습니다. `src/store/followups.ts`와 TASK 백로그 스키마 파일(지금은 없앰)을 스키마 보호 구역에 넣고, `CREATE TABLE`이 있는 파일은 모두 보호 구역이어야 한다는 시험을 더했습니다.
 - 성능·정리(#1897, #1900, #1901, #1902, #1899): agy 한도 조회를 한 번으로 묶고 만료 토큰을 거르며, 레인·[TASK] 머지 경로의 git 조회를 묶었습니다(lane-land git 실행 10,710 → 8,589회). 한 곳에서만 쓰던 소켓 기반 클래스를 Discord 게이트웨이에 합치고 가짜 omp 드라이버를 `test/helpers`로 옮겼으며(src 약 580줄 감소), 느린 시험의 실제 시간 대기를 주입 타이머·이벤트로 바꿨습니다(0.9초 넘는 시험 52건 → 10건).
 - 문서(#1904): 사용자 문서 12개를 지금 코드에 맞췄습니다(`channels.discord` 필수, `bun install --frozen-lockfile`, herdr가 필요한 키, `!pr`·`jabbu_dispatch`·`jabbu_work_start` 인자 등).
 - 새 버전 알림(#1906): 데몬이 하루 한 번 설치 체크아웃의 `origin`에서 더 새 안정 릴리즈 태그를 찾으면 오너 알림 대상에 버전·릴리즈 페이지와 `⬆️ 업데이트` 버튼을 한 번 올립니다. 버튼을 누르면 `!restart`와 같은 분리 실행으로 `jb update`를 돌리고, `update`가 apply까지 가지 못한 결과(이미 최신·거부·실패)도 그 알림 밑에 알립니다. 설정 최상위 키 `releaseNotice`(기본 `true`)가 추가되었습니다.

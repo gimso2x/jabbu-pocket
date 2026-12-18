@@ -107,7 +107,6 @@ describe("daemon-borrowed-lane", () => {
 			stopDrainMs: 0,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
 				drivers.push(driver);
@@ -429,7 +428,6 @@ describe("daemon-lane-busy-starting", () => {
 			stopDrainMs: 0,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
 				drivers.push(driver);
@@ -576,7 +574,6 @@ describe("daemon-thread-handoff", () => {
 			stopDrainMs: 0,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
 				drivers.push({ origin, driver });

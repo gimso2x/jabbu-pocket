@@ -4,7 +4,6 @@ import { parseForm } from "../src/omp/form";
 import { continuePrompt } from "../src/ops/recovery-restart-cut";
 import * as redactModule from "../src/redact";
 import { clearSecretIndex, indexSecretValue, REDACTED } from "../src/redact";
-import { buildAgentQuestionCard, formatWorkingSilentNotice } from "../src/tasks/notify";
 
 test("a numeric entity naming a surrogate code point never becomes a lone surrogate in the form model", () => {
 	const form = parseForm('<form><input name="a" value="x&#xD800;y&#55357;z"><input name="b" value="&#x1F600;"></form>');
@@ -27,42 +26,6 @@ describe("recovery-continue-prompt-surrogate", () => {
 	test("a pair that fits whole, and a card under the cap, are kept", () => {
 		expect(quoted(`${"가".repeat(118)}😀 끝`)).toBe(`${"가".repeat(118)}😀`);
 		expect(quoted("  짧은\n카드 😀 ")).toBe("짧은 카드 😀");
-	});
-});
-
-describe("notify-card-tail-surrogate", () => {
-	const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-	const row = { agent: "x", taskId: "t", branch: "b", worker: "w" } as never;
-	/** The code-block line a card shows for a one-line answer. */
-	const shown = (answer: string): string => {
-		const lines = buildAgentQuestionCard(row, answer, "U1").text.split("```\n");
-		return (lines[1] ?? "").split("\n")[0] ?? "";
-	};
-
-	test("a cut inside a surrogate pair drops only the high half", () => {
-		const line = shown(`${"a".repeat(199)}😀tail`);
-		expect(LONE.test(line)).toBe(false);
-		expect(line).toBe("a".repeat(199));
-	});
-
-	test("a cut between whole code points keeps the raw 200-unit length, ZWJ sequences included", () => {
-		expect(shown(`${"a".repeat(200)}b`)).toBe("a".repeat(200));
-		const zwj = `${"a".repeat(198)}\u{1F468}\u200D\u{1F469}`;
-		expect(shown(zwj).length).toBe(200);
-		expect(shown(zwj)).toBe(zwj.slice(0, 200));
-	});
-
-	test("a line that fits is kept whole, emoji included", () => {
-		expect(shown("짧은 답 😀")).toBe("짧은 답 😀");
-	});
-
-	test("an unreadable-screen error cut inside a surrogate pair drops only the high half", () => {
-		const error = `${"x".repeat(119)}😀 tail`;
-		const silent = formatWorkingSilentNotice(row, 20, { ok: false, error });
-		expect(LONE.test(silent)).toBe(false);
-		expect(silent).toContain(`읽지 못함 (${"x".repeat(119)})`);
-		const whole = `${"x".repeat(118)}😀`;
-		expect(formatWorkingSilentNotice(row, 20, { ok: false, error: whole })).toContain(`(${whole})`);
 	});
 });
 

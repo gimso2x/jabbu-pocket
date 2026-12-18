@@ -13,9 +13,9 @@ import {
 	readHeavyRunStates,
 	writeHeavyRunState,
 } from "../src/heavy-run";
+import { isFullTestArgv } from "../src/lanes/full-test";
+import { createTaskHostOps } from "../src/lanes/host";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
-import { isFullTestArgv } from "../src/tasks/full-test";
-import { createTaskHostOps } from "../src/tasks/host";
 
 const FULL = [
 	["bun", "test"],

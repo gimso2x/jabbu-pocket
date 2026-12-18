@@ -6,8 +6,8 @@ import { LaneInputError } from "./manager-constants";
 import type { LaneManagerDeps } from "./manager-types";
 
 /**
- * The handoff risk scan of a lane brief, before the lane creates anything: the same gate a [TASK] handoff brief
- * passes (`gateHandoff`). It scans what the worker's first prompt will carry — the title, the brief and the
+ * The handoff risk scan of a lane brief, before the lane creates anything: the handoff gate of `jabbu_dispatch`
+ * (`gateHandoff`). It scans what the worker's first prompt will carry — the title, the brief and the
  * acceptance items — not the brief alone: a title is short but free text, and so is an acceptance item. A high-risk
  * brief asks the owner on the lane's approval card; without an approver the start is refused like `gateHandoff`'s
  * `no_approver`. Returns the gate's reply suffix (advisory/approved, else "").

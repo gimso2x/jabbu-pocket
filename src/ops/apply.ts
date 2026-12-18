@@ -415,7 +415,7 @@ function readHeadLastGood(homeDir: string): string | undefined {
 
 /**
  * `<home>/autoland.hold`: written by an apply that reverted the code, so the commit that broke the daemon is not merged
- * again unasked. Auto-merge (tasks and lanes) skips while it exists; the owner's own 머지 does not; the next apply
+ * again unasked. Auto-merge of lanes skips while it exists; the owner's own 머지 does not; the next apply
  * that ends ok removes it.
  */
 const AUTOLAND_HOLD_FILE = "autoland.hold";

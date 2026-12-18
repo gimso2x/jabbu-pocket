@@ -17,8 +17,6 @@ import {
 	FRESHNESS_MS,
 	transitionDelivery,
 } from "../src/store/transitions";
-import { openTaskLedger } from "../src/tasks/ledger";
-import { migrateTaskSchema, TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { FakeClock } from "./helpers/fake-clock";
 
 describe("store", () => {
@@ -1024,73 +1022,6 @@ describe("store", () => {
 	});
 });
 
-interface ChildTalk {
-	stdout: string;
-	stderr: string;
-	code: number;
-}
-
-/** A child's whole output and how it ended, read before the exit code so nothing is lost with the pipe. */
-async function collect(child: {
-	stdout: ReadableStream<Uint8Array>;
-	stderr: ReadableStream<Uint8Array>;
-	exited: Promise<number>;
-}): Promise<ChildTalk> {
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(child.stdout).text(),
-		new Response(child.stderr).text(),
-		child.exited,
-	]);
-	return { stdout, stderr, code };
-}
-
-/** The child's `{ok, failures}` line. A child that died before printing names what it left on stderr — the JSON read
- * alone would only say "Unexpected EOF" and hide the reason it died at open. */
-function resultOf(talk: ChildTalk, what: string): { ok: number; failures: string[] } {
-	if (talk.code !== 0 || talk.stdout.trim() === "") {
-		throw new Error(`${what} child printed no result (exit ${talk.code}): ${talk.stderr.trim().slice(-1200)}`);
-	}
-	return JSON.parse(talk.stdout.trim()) as { ok: number; failures: string[] };
-}
-
-const victimTask = {
-	title: "victim",
-	risk: "L2",
-	originKey: "o",
-	threadRef: "D1:1",
-	host: "h",
-	repo: "/r",
-	acceptance: [],
-} as never;
-
-// Persona: the owner runs `tasks pause` / `tasks cancel` in a shell while the daemon registers a new task.
-// Two processes share one WAL database. A deferred BEGIN that reads, then writes, fails at once with
-// SQLITE_BUSY(_SNAPSHOT) when the other process committed in between; busy_timeout does not wait for that upgrade.
-test("a daemon registering tasks and a CLI pausing one never fail each other (two processes, one ledger)", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-"));
-	try {
-		const path = join(dir, "jabbu.db");
-		const seed = openTaskLedger(path, "Asia/Seoul");
-		const victim = seed.register(victimTask);
-		seed.close();
-		const child = join(import.meta.dir, "fixtures", "ledger-writer-child.ts");
-		const run = (...args: string[]) =>
-			Bun.spawn([process.execPath, child, path, ...args], { stdout: "pipe", stderr: "pipe" });
-		const [a, b] = [run("register", "150"), run("pause", "150", victim.taskId)];
-		const [talkA, talkB] = await Promise.all([collect(a), collect(b)]);
-		const ra = resultOf(talkA, "register");
-		const rb = resultOf(talkB, "pause");
-		expect(ra.failures).toEqual([]);
-		expect(rb.failures).toEqual([]);
-		expect([ra.ok, rb.ok]).toEqual([150, 150]);
-		const check = openTaskLedger(path, "Asia/Seoul");
-		expect(check.list().length).toBe(1 + 150);
-		check.close();
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-}, 60_000);
-
 /** Another process that takes a ledger's write lock on request; one per file, shared by the lock tests below. */
 const lockHolder = (() => {
 	let proc: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined;
@@ -1162,57 +1093,10 @@ async function openUnderForeignLock<T extends { close(): void }>(
 	throw new Error("the open never started while the lock was held");
 }
 
-/** An older tasks ledger still in rollback-journal mode: nothing has switched it to WAL yet. */
-function seedTaskLedger(path: string): void {
-	const fresh = new Database(path, { create: true, strict: true });
-	migrateTaskSchema(fresh);
-	fresh.close();
-}
-
-// Persona: the owner's CLI opens the ledger while another jabbu process holds the file — what a WAL recovery (a crash,
-// a killed daemon) or a plain writer holds it for. The open's first statement has to wait out that lock; answering
-// SQLITE_BUSY at once kills the CLI before it ever reaches a transaction (`openTaskLedger` sets busy_timeout first).
-test("an open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-lock-"));
-	try {
-		const ledger = await openUnderForeignLock(dir, seedTaskLedger, (path) => openTaskLedger(path, "Asia/Seoul"));
-		expect(ledger.list()).toEqual([]);
-		expect(ledger.register(victimTask).status).toBe("working");
-		ledger.close();
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-}, 60_000);
-
-test("a readonly open also waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-ro-lock-"));
-	try {
-		const ledger = await openUnderForeignLock(dir, seedTaskLedger, (path) =>
-			openTaskLedger(path, "Asia/Seoul", undefined, { readonly: true }),
-		);
-		expect(ledger.list()).toEqual([]);
-		ledger.close();
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-}, 60_000);
-
 // r27 F5: two openers on an unmigrated ledger used to read the columns and race their ADD COLUMNs; the loser
 // threw `duplicate column name`. Both children are released at once, so their read→ALTER windows overlap, and
 // the BEGIN IMMEDIATE + re-read makes the second opener wait and re-read instead. One round can slip past the
 // race by scheduling luck, so the race is repeated: all rounds must pass.
-const RACE_TASK_COLUMNS = [
-	"worker_model",
-	"tier",
-	"tier_reason",
-	"tier_confidence",
-	"gate_json",
-	"check_json",
-	"base_sha",
-	"docs_dir",
-	"land_json",
-	"runtime",
-];
 const RACE_MONITOR_COLUMNS = [
 	// `last_output_hash` is not in MONITOR_SCHEMA's CREATE TABLE at all (only the migration adds it), so there
 	// is nothing to drop for it; the other ten columns are the race window.
@@ -1229,25 +1113,19 @@ const RACE_MONITOR_COLUMNS = [
 ];
 
 /** A ledger predating the later columns (full current schema with the later columns dropped). */
-function unmigratedLedger(kind: "task" | "monitor", path: string): void {
+function unmigratedLedger(path: string): void {
 	const db = new Database(path, { create: true, strict: true });
-	if (kind === "task") {
-		db.run(TASK_SCHEMA);
-		for (const column of RACE_TASK_COLUMNS) db.run(`ALTER TABLE tasks DROP COLUMN ${column}`);
-	} else {
-		db.run(MONITOR_SCHEMA);
-		for (const column of RACE_MONITOR_COLUMNS) db.run(`ALTER TABLE monitors DROP COLUMN ${column}`);
-	}
+	db.run(MONITOR_SCHEMA);
+	for (const column of RACE_MONITOR_COLUMNS) db.run(`ALTER TABLE monitors DROP COLUMN ${column}`);
 	db.close();
 }
 
-async function raceMigration(dir: string, kind: "task" | "monitor", rounds: number): Promise<void> {
+async function raceMigration(dir: string, rounds: number): Promise<void> {
 	const child = join(import.meta.dir, "fixtures", "ledger-migrate-race-child.ts");
 	for (let round = 0; round < rounds; round++) {
-		const path = join(dir, `race-${kind}-${round}.db`);
-		unmigratedLedger(kind, path);
-		const spawn = () =>
-			Bun.spawn([process.execPath, child, kind, path], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+		const path = join(dir, `race-monitor-${round}.db`);
+		unmigratedLedger(path);
+		const spawn = () => Bun.spawn([process.execPath, child, path], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 		const a = spawn();
 		const b = spawn();
 		for (const proc of [a, b]) {
@@ -1265,19 +1143,10 @@ async function raceMigration(dir: string, kind: "task" | "monitor", rounds: numb
 	}
 }
 
-test("r27 F5: two processes migrating the same unmigrated task ledger at once both succeed", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-migrate-task-"));
-	try {
-		await raceMigration(dir, "task", 8);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-}, 60_000);
-
 test("r27 F5: two processes migrating the same unmigrated monitor ledger at once both succeed", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-migrate-monitor-"));
 	try {
-		await raceMigration(dir, "monitor", 8);
+		await raceMigration(dir, 8);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -1285,7 +1154,7 @@ test("r27 F5: two processes migrating the same unmigrated monitor ledger at once
 
 // r27 F4: `Store`, `openDeliveryLedger` and `openMonitorLedger` used to run `checkSchemaVersion` before
 // `busy_timeout`, so their first statement threw SQLITE_BUSY at once under another writer's lock — the exact
-// failure `openTaskLedger`'s ordering exists to prevent. Each opener below must wait the lock out instead.
+// failure the busy_timeout-first ordering exists to prevent. Each opener below must wait the lock out instead.
 // The stamped ledger is an older one still in rollback-journal mode: nothing has switched it to WAL yet.
 function stampedLedger(path: string): void {
 	const db = new Database(path, { create: true, strict: true });

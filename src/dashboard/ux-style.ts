@@ -1,5 +1,5 @@
 /**
- * P0–P2 UX benchmark styles layered after `STYLE` and `TASK_WORK_STYLE` in `assets.ts`.
+ * P0–P2 UX benchmark styles layered after `STYLE` in `assets.ts`.
  * Reuses `--c-*` light/dark WCAG AA tokens and keeps all animations gated by `prefers-reduced-motion`.
  */
 export const UX_STYLE = `
@@ -45,7 +45,6 @@ export const UX_STYLE = `
   padding: 0 var(--sp-1); font-size: var(--fs-caption); color: var(--c-text-3); white-space: nowrap;
 }
 a.bot-pill { border-radius: var(--r-s); text-decoration: none; } a.bot-pill:hover { background: var(--c-hover); color: var(--c-text-1); }
-.flow-title small .meter { width: 56px; margin-right: var(--sp-1); }
 .grp[data-empty] .col-head { color: var(--c-text-3); }
 .card.trow.is-mine { border-left: 3px solid var(--c-warning-tint-text); }
 .card.trow.is-done { color: var(--c-text-2); }
@@ -55,15 +54,6 @@ a.bot-pill { border-radius: var(--r-s); text-decoration: none; } a.bot-pill:hove
 .toast-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: currentColor; opacity: 0.65; transform-origin: 0 50%; animation: toast-shrink 5s linear forwards; }
 @keyframes toast-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
-.flow-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
-.flow-fold-sum { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-1) var(--sp-3); cursor: pointer; list-style: none; }
-.flow-fold-sum::-webkit-details-marker { display: none; }
-.flow-fold-sum .flow-title::before { content: "▸"; margin-right: var(--sp-1); color: var(--c-text-3); }
-.flow-fold[open] > .flow-fold-sum .flow-title::before { content: "▾"; }
-.flow-fold[open] > .flow-fold-sum { margin-bottom: var(--sp-2); }
-.flow-group:has(> .flow-box:nth-of-type(3)) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.flow-group:has(> .flow-box:nth-of-type(3)) > .flow-gh { grid-column: 1 / -1; }
-.flow-group:has(> .flow-box:nth-of-type(3)) > .flow-box { width: 192px; }
 
 .appr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); margin: 0; }
 .appr-cell { padding: var(--sp-2) var(--sp-3); border: 1px solid var(--c-line); border-radius: var(--r-m); background: var(--c-bg); font-size: var(--fs-sub); }
@@ -128,9 +118,6 @@ a.bot-pill { border-radius: var(--r-s); text-decoration: none; } a.bot-pill:hove
 .pulse-stat span { position: relative; z-index: 1; font-size: var(--fs-caption); font-weight: 600; color: var(--c-text-3); }
 .pulse-stat b { position: relative; z-index: 1; font-size: 22px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.2; color: var(--c-text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pulse-stat:nth-child(4) b { font-size: 15px; font-weight: 700; letter-spacing: -0.015em; }
-.pulse-closed { border: 1px solid var(--c-line); border-radius: var(--r-l); background: var(--c-surface); padding: 0 var(--sp-3); box-shadow: var(--p-shadow); }
-.pulse-closed .closed-row:first-child, .pulse-closed .closed { border-top: 0; }
-.pulse-closed .closed { padding: var(--sp-1) 0; }
 .turn-filters { gap: var(--sp-1); }
 .turn-filters .chip { height: 24px; padding: 0 var(--sp-2); font-size: var(--fs-caption); }
 .turn-filters .chip.is-warn[aria-pressed="true"] { border-color: var(--p-tangerine); background: var(--p-tangerine); color: var(--p-ink); }
@@ -284,13 +271,8 @@ a.bot-pill { border-radius: var(--r-s); text-decoration: none; } a.bot-pill:hove
 .closed summary, .sys-expand, [data-card="cost"] .limit-row { align-items: center; min-height: 28px; }
 .closed summary, [data-card="cost"] .limit-row { width: 100%; }
 .rail-link:hover, .sys-expand:hover { background: var(--c-hover); }
-.flow-fold-sum { min-height: 32px; padding: var(--sp-1) var(--sp-2); margin: 0 calc(-1 * var(--sp-2)); border-radius: var(--r-m); transition: background-color var(--dur-fast) ease; }
-.flow-fold-sum:hover { background: var(--c-hover); }
-.flow-fold-sum:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 1px; }
-.flow-tasks { flex-basis: 100%; min-width: 0; font-size: var(--fs-caption); line-height: var(--lh-caption); color: var(--c-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.flow-card.is-closed:has(> .flow-fold[open]) { opacity: 1; }
 @media (pointer: coarse) {
-  .rail-link, .closed summary, .sys-expand, [data-card="cost"] .limit-row, .flow-fold-sum { min-height: 36px; }
+  .rail-link, .closed summary, .sys-expand, [data-card="cost"] .limit-row { min-height: 36px; }
 }
 
 .topbar { background: color-mix(in srgb, var(--c-surface) 84%, var(--c-bg)); backdrop-filter: blur(10px); }

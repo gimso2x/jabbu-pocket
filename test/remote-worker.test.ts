@@ -15,13 +15,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
+import { sshOmpHostOptions } from "../src/dispatch/ssh-omp-runtime";
+import { buildRunnerScript } from "../src/dispatch/ssh-omp-scripts";
+import { createTaskHostOps } from "../src/lanes/host";
+import { parseRemoteHash, remoteHashArgv } from "../src/lanes/remote-file-io";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { defaultHostHealthCache } from "../src/ops/host-health";
 import { buildRemoteProbeScript, parseRemoteProbeOutput } from "../src/ops/remote-capacity";
-import { createTaskHostOps } from "../src/tasks/host";
-import { parseRemoteHash, REMOTE_HASH_PROGRAM, remoteHashArgv } from "../src/tasks/remote-file-io";
-import { sshOmpHostOptions } from "../src/tasks/ssh-omp-runtime";
-import { buildRunnerScript } from "../src/tasks/ssh-omp-scripts";
 
 // r58 remote-worker F1: the capacity probe stripped `~/` with an unquoted pattern (`${RAW#~/}`),
 // which bash tilde-expands to `$HOME/` and never matches — a `~/work` workDir fell back to
@@ -91,6 +91,8 @@ describe("remote-capacity", () => {
 // host without pulling it over ssh, and refuses a symlink (the file itself, or a directory on its way out of the
 // worktree) the way the local twin does.
 describe("remote-hash-program", () => {
+	/** The program text, recovered from the argv the ssh call carries (it is the one single-quoted word after `-c`). */
+	const REMOTE_HASH_PROGRAM = (remoteHashArgv("p", "w", 1)[2] as string).slice(1, -1).replaceAll("'\\''", "'");
 	const sha256 = (data: Uint8Array | string): string => createHash("sha256").update(data).digest("hex");
 
 	let dir: string;

@@ -227,7 +227,7 @@ export function checkSweepHeartbeat(
 }
 
 /**
- * The `records` line: task records are committed into `recordsRepo`, but nothing pushes them and the daily bundle
+ * The `records` line: records are committed into `recordsRepo`, but nothing pushes them and the daily bundle
  * does not include the checkout — so a `recordsRepo` with no git remote and outside every bundle source has no second
  * copy anywhere. That is a `warn` line (never a failure): the records still exist locally. Nothing when `recordsRepo`
  * is unset, when git is missing, or when the path is not a readable git checkout (that is `checkConfigRepos`' or
@@ -255,7 +255,7 @@ export function checkRecordsBackup(
 	if (isUnderBundleSource(repo, homeDir)) return;
 	warn(
 		"records",
-		`${repo} has no git remote and is not in the daily bundle (task records are only committed locally: add a remote, or move recordsRepo under workspace/ or sessions/)`,
+		`${repo} has no git remote and is not in the daily bundle (records are only committed locally: add a remote, or move recordsRepo under workspace/ or sessions/)`,
 	);
 }
 

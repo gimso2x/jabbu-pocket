@@ -82,7 +82,6 @@ export interface UnreportedTurnInput {
 /**
  * Evaluates a settled turn and returns a thread notice only when an active work lane completed without producing a
  * user-visible answer and without calling progress/question/claim tools during that turn (`#468`).
- * Headless `[TASK]` origins are explicitly excluded (`task_turn_output_dropped` contract).
  */
 export function evaluateUnreportedLaneTurn(
 	lane: LaneRow | undefined,

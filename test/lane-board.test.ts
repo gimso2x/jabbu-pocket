@@ -644,7 +644,6 @@ describe("lane-board", () => {
 				stopDrainMs: 0,
 				sweepMs: 3_600_000,
 				gateSweepMs: 0,
-				taskSweepMs: 0,
 				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
 			});
 			daemon = started;

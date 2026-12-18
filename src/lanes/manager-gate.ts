@@ -1,9 +1,9 @@
 // 닫힌 레인의 독립 리뷰와 실행 QA(게이트 슬롯·영수증 기록)를 맡는다. manager.ts의 줄 수 래칫 안에서 이 주제를 나눠 둔다.
 import type { LaneQa, LaneReview } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import type { LaneQaPolicy } from "../tasks/auto-land-policy";
-import type { TaskHostOps } from "../tasks/host";
+import type { LaneQaPolicy } from "./auto-land-policy";
 import { noQaReceipt, noReviewerReceipt } from "./gate-receipts";
+import type { TaskHostOps } from "./host";
 import type { LaneManagerDeps } from "./manager-types";
 import { type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { formatConfidence, reviewLane } from "./review";

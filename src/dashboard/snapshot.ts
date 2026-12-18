@@ -17,9 +17,6 @@ import { readSweepHeartbeat } from "../ops/heartbeat";
 import { OFFSITE_STAMP_FILE } from "../ops/offsite";
 import { type MonitorsStatus, type OpenGateSummary, readStatusFromDb, type StatusReport } from "../ops/status";
 import { redact } from "../redact";
-import type { TaskHostOps } from "../tasks/host";
-import type { ReadTask, TaskRow } from "../tasks/ledger";
-import { headlessStatusFromLedger, sshOmpAgentStatus } from "../tasks/runtime";
 import { localIso } from "../time";
 import { withContextLoad } from "./context-load";
 import { type CostLedgerInfo, readCostLedger } from "./cost-ledger";
@@ -33,19 +30,11 @@ import {
 	readPeerAlerts,
 	withInstallSessions,
 } from "./peer-health";
-import {
-	baseTask,
-	buildFlowsSection,
-	buildLanesSection,
-	makeDurationOf,
-	readPeerTasks,
-	readTaskLists,
-	withTimeout,
-} from "./peer-work";
+import { buildLanesSection } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
 import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
-import { message, type Section, section } from "./section";
+import { type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
 import {
 	type ApprovalDecision,
@@ -59,19 +48,13 @@ import { isStatusResponse } from "./snapshot-fetch";
 import { JOB_LIMIT, type JobInfo, jobAllowedRoots, readJobs } from "./snapshot-jobs";
 import { type MonitorInfo, readMonitorsSection, type TimerInfo } from "./snapshot-monitors";
 import { readUnitJobs } from "./snapshot-unit-jobs";
-import { sharedTaskEvalMemo } from "./task-eval-memo";
-import { withoutTaskThreads } from "./task-work-client";
-import { taskTurnFields } from "./turn";
 import { buildTurnsSection, type PeerTurnError, type ThreadInfo, type TurnInfo } from "./turn-board";
 import { readUsageLimits, type UsageLimitsInfo } from "./usage-limits";
 import { withAgyBlockedOverlay } from "./usage-limits-agy";
-import type { FlowChainInfo, LaneInfo, TaskInfo, WorkerState } from "./work-types";
+import type { LaneInfo } from "./work-types";
 
 const IPC_TIMEOUT_MS = 10_000;
-const TASK_EVAL_TIMEOUT_MS = 15_000;
 const GIT_TIMEOUT_MS = 5_000;
-const CLOSED_TASK_DAYS = 7;
-const CLOSED_TASK_LIMIT = 20;
 
 /** Every section either carries its data or says why it could not; one failed section never breaks the others. */
 export interface HeavyRunInfo {
@@ -108,13 +91,12 @@ export interface DaemonInfo {
 	commit?: string;
 	/** When the running daemon took `jabbu.lock`; absent while it is down or the lock is unreadable. */
 	started?: { at: string; ageMs: number };
-	/** Running omp RPC sessions on this host and the ceiling a lane/[TASK] start is judged against (0 = off). */
+	/** Running omp RPC sessions on this host and the ceiling a lane start is judged against (0 = off). */
 	hostSessions?: StatusReport["hostSessions"];
 }
 
-export { taskDurationSamples } from "./peer-work";
 export type { PeerTurnError, ThreadInfo, TurnInfo, TurnKind, TurnWaitReason } from "./turn-board";
-export type { FlowChainInfo, LaneInfo, TaskInfo } from "./work-types";
+export type { LaneInfo } from "./work-types";
 
 export interface AlertInfo {
 	install?: string;
@@ -151,9 +133,6 @@ export interface DashboardSnapshot {
 	daemon: Section<DaemonInfo>;
 	/** `peerErrors`: one line per peer install whose open turns could not be read; absent without any. */
 	turns: Section<{ items: TurnInfo[]; threads: ThreadInfo[]; peerErrors?: PeerTurnError[] }>;
-	tasks: Section<{ items: TaskInfo[] }>;
-	/** Always built; optional only so snapshots made before the flow view still type. */
-	flows?: Section<{ items: FlowChainInfo[] }>;
 	lanes: Section<{ items: LaneInfo[] }>;
 	/** `items`: the pending ones, oldest first; `recent`: the last settled ones, newest first. */
 	approvals: Section<{ items: ApprovalInfo[]; recent: ApprovalDecision[]; stats: ApprovalStats }>;
@@ -211,14 +190,12 @@ export type DashboardConfig = Partial<
 	>
 > & {
 	/**
-	 * Only the server ids are read, for the Discord links of the turn panels, the Discord peer bots, for the flow's
-	 * review node, and the Discord log, escalation and board channels, for the monitor channel labels.
+	 * Only the server ids are read, for the Discord links of the turn panels and the Discord log, escalation and board channels, for the monitor channel labels.
 	 */
 	channels?: {
 		discord?: {
 			displayName?: string; // the primary bot's label in the per-bot host session counts
 			guildIds?: string[];
-			peerBots?: Array<{ userId: string; name: string }>;
 			logChannelId?: string;
 			escalationChannelId?: string;
 			alertChannelId?: string;
@@ -230,7 +207,7 @@ export interface SnapshotDeps {
 	homeDir: string;
 	/** Checkout whose short HEAD is shown. */
 	repoDir: string;
-	/** Absent for a home without config.json: local tasks only. */
+	/** Absent for a home without config.json: local data only. */
 	config: DashboardConfig | undefined;
 	/** The bot's zone (`config.timezone`; the host zone for a home without config.json): every time is written in it. */
 	timezone: string;
@@ -242,8 +219,6 @@ export interface SnapshotDeps {
 	ompVersion(): Promise<string>;
 	/** Peer installs whose monitors are listed read-only (config `dashboard.peerHomes`); absent = none. */
 	peers?: PeerInstall[];
-	/** File and git access of a task's host (`null` = local); throws for an unknown host. */
-	hostOps(host: string | null): TaskHostOps;
 	/** The health gates; default {@link collectGates}. */
 	collectGates?: (options: GatesOptions) => Gate[];
 	/** Whether a job's `pid` still runs; default {@link pidAlive}. */
@@ -285,7 +260,7 @@ function summarizeStatus(report: StatusReport): Omit<DaemonInfo, "heartbeat" | "
 }
 
 /**
- * One read-only picture of the bot. Never opens a `Store` or the task ledger (both write on open: the store re-queues
+ * One read-only picture of the bot. Never opens a `Store` (it writes on open: the store re-queues
  * inflight deliveries); every table is read through a `readonly` handle. Of message bodies only the turns of the board's
  * threads are read (open ones, and the last {@link THREAD_WINDOW_MS}'s), and only their masked one-line preview leaves this function.
  */
@@ -400,77 +375,6 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			readEditOverlaps({ db, now, peers: deps.peers ?? [], threads: t.ok ? t.threads : [] }),
 		);
 
-		/** A legacy `herdr` row has no runtime to ask: it shows without a live worker state. */
-		const workerStateOf = async (row: TaskRow): Promise<WorkerState | undefined> => {
-			if (row.runtime === "headless") return { ok: true, status: headlessStatusFromLedger(needDb(), row) };
-			if (row.runtime === "ssh-omp") return sshOmpAgentStatus(config?.dispatchHosts, row, run);
-			return undefined;
-		};
-
-		/** `typical` and `elapsedMs` of a `working` TASK; neither for another status or under 10 samples. */
-		const durationOf = makeDurationOf(() => needDb(), now);
-
-		const describeOpen = async ({ row, broken }: ReadTask): Promise<TaskInfo> => {
-			const info: TaskInfo = { ...baseTask({ row, broken }, timezone), ...durationOf(row) };
-			const [evaluation, worker] = await Promise.all([
-				withTimeout(
-					(async () => sharedTaskEvalMemo.evaluate(row, deps.hostOps(row.host)))(),
-					TASK_EVAL_TIMEOUT_MS,
-					`${row.taskId} evaluation`,
-				).catch((error: unknown) => ({ ok: false as const, error: message(error) })),
-				// One row's worker failure shows as that row's worker error, never as a missing tasks section.
-				workerStateOf(row).catch((error: unknown): WorkerState => ({ ok: false, error: message(error) })),
-			]);
-			if (evaluation.ok) {
-				const j = evaluation.judgement;
-				info.acChecked = j.acChecked;
-				info.stepsDone = j.stepsDone;
-				info.stepsTotal = j.stepsTotal;
-				info.progress = {
-					status: j.status,
-					updated: j.updatedAt,
-					current: redact(j.current),
-					blockedReason: redact(j.blockedReason),
-				};
-				info.acceptance = j.acceptance.map((item) => ({ ...item, text: redact(item.text) }));
-				info.steps = j.steps.map((step) => ({ ...step, text: redact(step.text) }));
-			} else info.error = [info.error ?? [], message(evaluation.error)].flat().join(" · ");
-			if (worker !== undefined) info.worker = worker.ok ? worker : { ok: false, error: message(worker.error) };
-			return Object.assign(info, taskTurnFields(row, evaluation.ok ? evaluation.judgement : undefined));
-		};
-
-		const tasks = section(async () => {
-			const { open, closed } = readTaskLists(needDb(), now, CLOSED_TASK_DAYS, CLOSED_TASK_LIMIT);
-			const [ownOpen, peerTasks] = await Promise.all([
-				Promise.all(open.map(describeOpen)),
-				readPeerTasks(deps.peers ?? [], {
-					now,
-					timezone,
-					closedDays: CLOSED_TASK_DAYS,
-					closedLimit: CLOSED_TASK_LIMIT,
-					evalTimeoutMs: TASK_EVAL_TIMEOUT_MS,
-					localHostOps: () => deps.hostOps(null),
-					message,
-				}),
-			]);
-			const allClosed = [...closed.map((read) => baseTask(read, timezone)), ...peerTasks.closed]
-				.sort((a, b) => Date.parse(b.closedAt ?? b.updatedAt) - Date.parse(a.closedAt ?? a.updatedAt))
-				.slice(0, CLOSED_TASK_LIMIT);
-			return { items: [...ownOpen, ...peerTasks.open, ...allClosed] };
-		});
-
-		const flows = section(() =>
-			buildFlowsSection(needDb(), {
-				now,
-				timezone,
-				iso,
-				peerReview: (config?.channels?.discord?.peerBots?.length ?? 0) > 0,
-				...(config?.dashboard?.channelNames === undefined ? {} : { channelNames: config.dashboard.channelNames }),
-				discordGuild,
-				...(deps.peers === undefined ? {} : { peers: deps.peers }),
-			}),
-		);
-
 		const lanes = section(() =>
 			buildLanesSection(needDb(), {
 				now,
@@ -526,9 +430,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			generatedAt: iso(now),
 			timezone,
 			daemon: installed.daemon,
-			turns: withoutTaskThreads(await turns),
-			tasks: await tasks,
-			flows: await flows,
+			turns: await turns,
 			lanes: await lanes,
 			approvals: await approvals,
 			autoChoices: await autoChoices,

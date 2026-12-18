@@ -22,7 +22,7 @@ export function parseUrlState(search: string): ClientUrlState {
 	const sort = query.get("sort") || "";
 	const desc = query.get("desc") === "1";
 	const bot = query.get("bot") || "";
-	for (const kind of ["task", "item", "diff"]) {
+	for (const kind of ["item", "diff"]) {
 		const id = query.get(kind);
 		if (id) return { view, layout, q, sort, desc, bot, open: { kind, id } };
 	}
@@ -36,7 +36,7 @@ export function buildUrlState(
 	target: { kind: string; id: string } | null,
 ): URL {
 	const url = new URL(href);
-	for (const name of ["view", "layout", "q", "sort", "desc", "bot", "task", "item", "diff"]) {
+	for (const name of ["view", "layout", "q", "sort", "desc", "bot", "item", "diff"]) {
 		url.searchParams.delete(name);
 	}
 	if (ui.view !== "inbox") url.searchParams.set("view", ui.view);

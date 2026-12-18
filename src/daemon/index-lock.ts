@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 /**
  * The `index.lock` path of a checkout. A plain checkout's `.git` is a directory holding the lock, but a linked
  * worktree's `.git` is a file whose `gitdir:` line names the real git dir (`<common>/.git/worktrees/<name>`):
- * the lock lives there, so `<worktree>/.git/index.lock` never exists for a lane/task worktree. A `gitdir:` path
+ * the lock lives there, so `<worktree>/.git/index.lock` never exists for a lane worktree. A `gitdir:` path
  * may be relative to the worktree. An unreadable `.git` falls back to the plain path, which then simply does
  * not exist.
  */

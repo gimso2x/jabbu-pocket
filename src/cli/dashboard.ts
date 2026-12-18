@@ -72,7 +72,7 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 			hostname,
 			...(config?.dashboard?.allowedHosts === undefined ? {} : { allowedHosts: config.dashboard.allowedHosts }),
 			snapshot,
-			trace: (inboundId) => readTurnTrace(homeDir, inboundId, now(), sessionWhere()),
+			trace: (inboundId) => readTurnTrace(homeDir, inboundId, now()),
 			jobTrace: (name) =>
 				readJobTraceByName(homeDir, name, {
 					...sessionWhere(),

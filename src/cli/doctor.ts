@@ -2,9 +2,9 @@ import { resolve } from "node:path";
 import type { JabbuConfig } from "../config";
 import { runDoctor } from "../daemon/doctor";
 import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import { sshOmpCheckHost } from "../dispatch/ssh-omp-runtime";
 import { escapeControl } from "../escape-control";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
-import { sshOmpCheckHost } from "../tasks/ssh-omp-runtime";
 import { loadConfigIfPresent } from "./home-config";
 
 /** ssh's own ConnectTimeout is 5 s; the whole check gets a little more. */

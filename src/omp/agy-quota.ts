@@ -21,9 +21,6 @@ import { finalLineQuotaNotice, isQuotaErrorText, quotaRetryNotice } from "./agy-
 import { OmpDriverError } from "./driver";
 import { isRecord } from "./type-guards";
 
-/** Re-exported for drivers that fingerprint what they send without importing the cloak module. */
-export { hasAgyFingerprint } from "./agy-cloak";
-
 export const DEFAULT_QUOTA_BLOCK_MS = 60 * 60_000;
 export const QUOTA_RESET_BUFFER_MS = 120_000;
 export const EFFORT_SUFFIX = /-(low|medium|high|xhigh)$/;
@@ -190,19 +187,6 @@ export function recordFinalQuotaNotice(
 	if (detail === undefined) return false;
 	setQuotaNotice(turn, detail);
 	return true;
-}
-
-/** Extracts the quota detail from a print-mode result (error text when failed, final line when succeeded). A
- * successful turn applies the ACP rule: with `hadToolCall` the trailing line is a quota notice even after prose,
- * without one only a standalone notice counts (a prose answer merely quoting the line is not a 429). */
-export function resultQuotaDetail(
-	succeeded: boolean,
-	error: string,
-	text: string,
-	hadToolCall?: boolean,
-): string | undefined {
-	if (!succeeded) return isQuotaErrorText(error) ? (quotaRetryNotice(error) ?? error) : undefined;
-	return finalLineQuotaNotice(text, { standaloneOnly: hadToolCall !== true });
 }
 
 export interface AgyPointer {

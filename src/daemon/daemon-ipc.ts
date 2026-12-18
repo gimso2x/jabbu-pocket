@@ -1,9 +1,9 @@
+import { isRemovedTaskIpcOp, TASK_REMOVED_NOTICE } from "../dispatch/removed-args";
 import type { DrainCounts } from "../ops/drain-types";
 import type { StatusReport } from "../ops/status";
 import type { DaemonContext } from "./daemon-context";
 import { followupIpc } from "./daemon-followups";
 import { sendIpc } from "./daemon-ipc-send";
-import type { DaemonTaskLanding } from "./daemon-task-land";
 import type { InjectRequest, InjectResult } from "./daemon-types";
 import { handleUploadIpc } from "./daemon-upload";
 import { packageVersion } from "./package-version";
@@ -23,7 +23,6 @@ export interface DaemonIpcHost {
 		thread?: string | undefined;
 		stamp?: string | undefined;
 	}): { ok: true; opRef: string } | { ok: false; error: string };
-	controlTask(taskId: string, control: "pause" | "resume"): Promise<{ ok: boolean; text: string }>;
 }
 
 /** `jabbu-pocket lanes attach`: hand a lane session to terminal omp (`lane_attach`) and back (`lane_detach`). */
@@ -50,15 +49,11 @@ async function laneAttachIpc(ctx: DaemonContext, request: Record<string, unknown
 	return outcome.handled ? { ok: true, text: outcome.text } : { ok: false, error: outcome.text };
 }
 
-export async function handleIpc(
-	ctx: DaemonContext,
-	daemon: DaemonIpcHost,
-	landing: DaemonTaskLanding,
-	request: unknown,
-): Promise<unknown> {
+export async function handleIpc(ctx: DaemonContext, daemon: DaemonIpcHost, request: unknown): Promise<unknown> {
 	if (typeof request !== "object" || request === null || !("op" in request)) {
 		return { ok: false, error: "invalid request" };
 	}
+	if (isRemovedTaskIpcOp(request.op)) return { ok: false, error: TASK_REMOVED_NOTICE };
 	if (request.op === "status") return { ok: true, status: daemon.status() };
 	if (request.op === "live") {
 		const origin = "origin" in request ? request.origin : undefined;
@@ -88,23 +83,5 @@ export async function handleIpc(
 	const send = await sendIpc(ctx, daemon, request);
 	if (send !== undefined) return send;
 	if (request.op === "upload") return handleUploadIpc(ctx, request);
-	if (request.op === "tasks_pause" || request.op === "tasks_resume") {
-		const id = "id" in request ? request.id : undefined;
-		if (typeof id !== "string" || ctx.store?.tasks.get(id) === undefined) return { ok: false, error: "task not found" };
-		return daemon.controlTask(id, request.op === "tasks_pause" ? "pause" : "resume");
-	}
-	if (request.op === "tasks_land") return landing.landFromCli("id" in request ? String(request.id) : "");
-	if (request.op === "tasks_check" || request.op === "tasks_sync") {
-		const row = "id" in request && typeof request.id === "string" ? ctx.store?.tasks.get(request.id) : undefined;
-		if (request.op === "tasks_sync" && row !== undefined) await ctx.wikiNotes?.taskDone(row.taskId);
-		if (row === undefined || ctx.taskSweeper === undefined) return { ok: false, error: "task not found" };
-		if (request.op === "tasks_sync") {
-			const ok = await ctx.taskSweeper.syncReaction(row.taskId);
-			const status = ctx.store?.tasks.get(row.taskId)?.status;
-			if (status === "done" || status === "cancelled") await landing.closeTaskAgent(row);
-			return { ok };
-		}
-		return { ok: true, ...(await ctx.taskSweeper.check(row)) };
-	}
 	return { ok: false, error: "unknown op", version: packageVersion() };
 }

@@ -140,8 +140,7 @@ export async function claimCoveredByTip(
  * without one it is read from `origin/HEAD`, and when that is missing the refusal stays conservative. A bare
  * repository, a checkout on another branch, and a detached HEAD are fine: nothing is checked out to move. A HEAD
  * that cannot be read in a non-bare repository stays a refusal. `undefined` = no `origin`, a remote URL, or
- * nothing dangerous. The task landing's `maybeLiveCheckout` is not reused: it would refuse every local bare
- * repository, and this module cannot import it (tasks/land.ts imports this module).
+ * nothing dangerous.
  */
 export async function liveCheckoutRefusal(git: Git, repo: string, baseBranch?: string): Promise<string | undefined> {
 	const origin = await git(["-C", repo, "remote", "get-url", "origin"]);

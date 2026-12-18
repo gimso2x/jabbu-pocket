@@ -231,7 +231,6 @@ describe("daemon: peer bot input", () => {
 			stopDrainMs: 0,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: hold });
 				// The same call the real driver factory makes, at the moment the child is created.

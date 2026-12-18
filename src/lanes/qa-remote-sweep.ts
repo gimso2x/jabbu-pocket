@@ -1,6 +1,6 @@
 import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
-import { sshCommand } from "../tasks/host";
+import { sshCommand } from "./host";
 import type { LaneQaDeps } from "./qa";
 
 /** A QA run never lives this long (its `timeoutMs` caps it): older dirs/refs cannot belong to a running QA. */

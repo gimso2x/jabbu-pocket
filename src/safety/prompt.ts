@@ -8,7 +8,7 @@ import { isLaneOrigin } from "../core/origin-prefixes";
 import { isPersonaOrigin } from "../core/persona-origin";
 import type { Logger } from "../log";
 import { newestSessionFile } from "../omp/session-heal";
-import { type Bilingual, BLANK, bi, heading, koBoth, koOnly, type PromptLanguage, say } from "../prompt-language";
+import { type Bilingual, bi, heading, koBoth, koOnly, type PromptLanguage, say } from "../prompt-language";
 import { cacheCallOf, cacheTtlMs } from "../turn/cache-monitor";
 import {
 	APPROVAL_FLOOR,
@@ -115,41 +115,6 @@ export interface FloorsSurface {
 	peers?: ReadonlyArray<{ name: string; mention: string }>;
 	/** The first-run onboarding line for the stored state (daemon `floorsSurfaceFor`); absent when the conversation is not in onboarding. */
 	onboarding?: string;
-}
-
-/**
- * The floors of a [TASK] worker: an omp worker takes them as its system prompt, an agy worker (no system-prompt flag) gets them ahead of each new conversation. It keeps the hard floors and drops what only a conversation session has (the workspace cwd, `jabbu-pocket apply`, answer format, host tools), and adds the worker's own bounds.
- * agy has no session file the sweeper can read, so a question in prose would reach nobody: it goes to PROGRESS.md as a block instead.
- */
-export function buildWorkerFloorsPrompt(
-	secretsDir: string,
-	task: { branch: string; worktree: string },
-	language: PromptLanguage = "both",
-): string {
-	return [
-		heading("# ", "jabbu 워커 안내", "jabbu worker floors"),
-		BLANK,
-		...hardFloorLines(secretsDir),
-		BLANK,
-		heading("## ", "워커 범위", "Worker bounds"),
-		bi(`- 이 워크트리(\`${task.worktree}\`) 밖의 파일은 고치지 않는다.`, `Never modify files outside this worktree.`),
-		SUBAGENT_ACTION_FLOOR,
-		bi(`- 커밋은 \`${task.branch}\` 브랜치에만 한다.`, `Commit only on branch \`${task.branch}\`.`),
-		bi(
-			"- 질문은 산문으로 하지 않는다. 오너 결정이 필요하면 PROGRESS.md에 `status: blocked`, `needs_owner: yes`와 `blocked_reason`·`question`·`recommend`·`impact`를 적고 멈춘다.",
-			"Never ask in prose; put the question in PROGRESS.md as a block with needs_owner and stop.",
-		),
-		bi(
-			"- 사람에게 보이는 글(PROGRESS·outcome·커밋 메시지·답)은 한국어로 쓴다(코드·식별자·명령·로그 원문은 그대로).",
-			"Write human-facing text (PROGRESS, outcome, commit messages, replies) in Korean (keep code, identifiers, commands, and raw logs as-is).",
-		),
-		bi(
-			"- outcome 요약이나 답에서 '통과·검증됨·확인함'을 주장할 때는 같은 문장에 실제로 돌린 명령과 결과 숫자를 함께 쓴다(예: `bun test x.test.ts` → 12 pass 0 fail).",
-			"Whenever claiming pass/verified/confirmed in an outcome summary or reply, include the exact command run and result counts in the same sentence (e.g. `bun test x.test.ts` → 12 pass 0 fail).",
-		),
-	]
-		.map((line) => say(line, language))
-		.join("\n");
 }
 
 /** The floors of a headless child (reviewer, council, simple dispatch): no owner dialogs, no host tools. */

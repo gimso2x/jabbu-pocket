@@ -9,7 +9,6 @@ import { RestoreError, runRestore } from "../src/ops/restore";
 import { openStore } from "../src/store/db";
 import { RENAMED_AT } from "../src/store/rename-migration";
 import { NewerSchemaError, readSchemaVersion, SCHEMA_VERSION } from "../src/store/schema-version";
-import { openTaskLedger } from "../src/tasks/ledger";
 
 let home: string;
 let path: string;
@@ -551,11 +550,9 @@ describe("newer schema refusal", () => {
 		expect(userVersion(path)).toBe(newer);
 	});
 
-	test("the standalone ledgers refuse a write open but open read-only", () => {
+	test("the standalone monitor ledger refuses a write open", () => {
 		const newer = newerLedger();
-		expect(() => openTaskLedger(path, "Asia/Seoul", clock)).toThrow(NewerSchemaError);
 		expect(() => openMonitorLedger(path, clock)).toThrow(NewerSchemaError);
-		openTaskLedger(path, "Asia/Seoul", clock, { readonly: true }).close();
 		expect(userVersion(path)).toBe(newer);
 	});
 

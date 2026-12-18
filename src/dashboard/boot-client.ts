@@ -1,8 +1,7 @@
 import { CLIENT_UI_HELPERS } from "./client-ui-helpers";
-import { TASK_WORK_CLIENT } from "./task-work-client";
 import { stripClientComments, UX_CLIENT } from "./ux-client";
 /** The page wiring of the inline script (`SCRIPT` in html.ts): `boot()` and its call, shipped after its renderers. */
-export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}`, true)}function boot() {
+export const BOOT_CLIENT = `${stripClientComments(`${CLIENT_UI_HELPERS}${UX_CLIENT}`, true)}function boot() {
 	const main = document.getElementById("main");
 	const stale = document.getElementById("stale");
 	const search = document.getElementById("search");
@@ -17,7 +16,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	const stackEl = document.getElementById("event-stack");
 	const stackBody = document.getElementById("es-body");
 	const stackSay = document.getElementById("es-say");
-	const LABELS = { task: "TASK 상세", item: "항목 상세", diff: "변경 보기" };
+	const LABELS = { item: "항목 상세", diff: "변경 보기" };
 	let snapshot = null, snapshotEtag = "";
 	const ui = { view: "inbox", q: "", sort: "", desc: false, theme: "system", layout: "", bot: "" };
 	// The OpenBoard layer: the space, the pins, the density, the layout and the collapsed sidebar, kept for this browser.
@@ -30,7 +29,7 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	let threadSeen = "";
 	// The open monitor's \`api/monitor/detail\` answer as drawn by renderMonitorDetail; null while it is being read.
 	let monitorHtml = null;
-	// The open lane's or TASK's \`api/diff\` answer as drawn by renderDiffDetail; null while it is being read.
+	// The open lane's \`api/diff\` answer as drawn by renderDiffDetail; null while it is being read.
 	let diffHtml = null;
 	let drawnMain = "";
 	let drawnHead = "";
@@ -192,8 +191,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			? snapshot.monitors.items.find((item) => item.id === id || item.name === id)
 			: undefined;
 	const threadSign = (thread) => (thread ? thread.updatedAt + "|" + thread.latest.inboundId + "|" + thread.latest.state : "");
-	const taskById = (id) =>
-		snapshot && snapshot.tasks.ok ? snapshot.tasks.items.find((task) => task.taskId === id) : undefined;
 	const rowLink = (element) =>
 		element.matches("a") ? element : element.querySelector("a[data-row-link]") || element.querySelector("a");
 	const rowOf = (id) => {
@@ -342,7 +339,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 	function syncStack(quiet) {
 		const entries = inboxEntries(snapshot).map((entry) => ({
 			id: entry.id,
-			kind: entry.kind,
 			col: entry.col,
 			title: entry.title,
 		}));
@@ -392,9 +388,9 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		pruneStore(store, snapshot, now);
 		const entries = inboxEntries(snapshot);
 		const ids = unreadIds(entries, store, now);
-		const opened = open ? entries.find((entry) => entry.id === open.id && (entry.kind === open.kind || (entry.kind === "conversation" && open.kind === "item"))) : undefined;
+		const opened = open && open.kind === "item" ? entries.find((entry) => entry.id === open.id) : undefined;
 		if (!opened) return ids;
-		const key = opened.kind + ":" + opened.id;
+		const key = "conversation:" + opened.id;
 		if (seenOpen === key && !ids.includes(opened.id)) return ids;
 		markSeen(store, opened, now); seenOpen = key;
 		return ids.filter((id) => id !== opened.id);
@@ -425,7 +421,6 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		markChanges();
 		drawRolls();
 		updateTabSignal();
-		scrollToHere(main);
 		const next = document.getElementById("view");
 		if (next) next.scrollTop = scroll;
 		if (top) window.scrollTo(0, 0);
@@ -438,28 +433,12 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			if (target) target.focus();
 		}
 	}
-	/** Each flow row starts scrolled so its selected box, else its 지금 여기 box, is in sight. */
-	function scrollToHere(root) {
-		for (const row of root.querySelectorAll(".flow-row")) {
-			const box = row.querySelector(".is-selected") || row.querySelector(".is-here");
-			if (!box) continue;
-			const end = box.offsetLeft + box.offsetWidth;
-			if (end > row.clientWidth) row.scrollLeft = end - row.clientWidth + 4;
-		}
-	}
-	/** The flow chain holding TASK \`id\`, for the TASK panel. */
-	function chainOf(id) {
-		if (!snapshot || !snapshot.flows || !snapshot.flows.ok) return undefined;
-		return snapshot.flows.items.find((chain) => chain.tasks.some((step) => step.taskId === id));
-	}
-	/** The bar's Discord link follows the open conversation, flow step, TASK, on every tab. */
+	/** The bar's Discord link follows the open conversation, on every tab. */
 	function syncReplyLink() {
 		const thread = threadOpen() ? threadOf(open.id) : undefined;
-		const flowOpen = open && (open.kind === "task" || (open.kind === "item" && ui.view === "flow"));
-		const chain = !thread && flowOpen ? chainOf(open.id) : undefined;
 		const link = document.getElementById("detail-discord");
 		if (!link) return;
-		const href = thread && snapshot ? discordThreadHref(snapshot.discordGuild, thread.originKey, thread.threadRef) : chain ? chain.discordHref : "";
+		const href = thread && snapshot ? discordThreadHref(snapshot.discordGuild, thread.originKey, thread.threadRef) : "";
 		link.hidden = href === "";
 		if (href === "") return;
 		link.textContent = thread ? "디스코드에서 답하기" : "디스코드에서 보기";
@@ -491,18 +470,15 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		if (open.kind === "diff") {
 			html = diffHtml === null ? renderDiffDetail(open.id) : diffHtml;
 		} else if (snapshot) {
-			if (open.kind === "task") {
-				html = renderTaskDetail(open.id, taskById(open.id), chainOf(open.id));
-			} else html = renderItemDetail(snapshot, ui.view, open.id, monitorHtml === null ? undefined : monitorHtml);
+			html = renderItemDetail(snapshot, ui.view, open.id, monitorHtml === null ? undefined : monitorHtml);
 		}
 		if (html === null || html === drawnHead) {
 			syncBarTitle();
 			return;
 		}
 		const focused = document.activeElement && document.activeElement.id === "detail-title";
-		taskWork.paint(head, html); uxEnhanceDetail(head); openboard.paint();
+		head.innerHTML = html; uxEnhanceDetail(head); openboard.paint();
 		drawnHead = html;
-		scrollToHere(head);
 		syncBarTitle();
 		const title = document.getElementById("detail-title");
 		if (focused && title) title.focus({ preventScroll: true });
@@ -700,14 +676,14 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 		monitorHtml = renderMonitorDetail(body);
 		drawDetail();
 	}
-	/** Reads the open lane's or TASK's change (\`api/diff\`) into its panel. */
+	/** Reads the open lane's change (\`api/diff\`) into its panel. */
 	async function loadDiff(id) {
 		const mine = generation;
 		const at = id.indexOf(":");
 		const kind = id.slice(0, at);
 		let body;
 		try {
-			if (kind !== "lane" && kind !== "task") throw new Error("lane:<이름> 또는 task:<id>만 열 수 있어요");
+			if (kind !== "lane") throw new Error("lane:<이름>만 열 수 있어요");
 			const query = new URLSearchParams();
 			query.set(kind, id.slice(at + 1));
 			const response = await fetchTimeout("api/diff?" + query.toString(), { cache: "no-store" }, 8000);
@@ -932,10 +908,10 @@ export const BOOT_CLIENT = `${stripClientComments(`${TASK_WORK_CLIENT}${CLIENT_U
 			}
 			return drawMain(false);
 		}
-		const entry = target.closest("a[data-task], a[data-item], a[data-conversation]");
+		const entry = target.closest("a[data-item], a[data-conversation]");
 		if (entry && plain(event)) {
 			event.preventDefault();
-			for (const kind of ["task", "item", "conversation"]) {
+			for (const kind of ["item", "conversation"]) {
 				const id = entry.getAttribute("data-" + kind);
 				if (id) return show({ kind: kind, id: id }, "push");
 			}

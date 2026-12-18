@@ -1,20 +1,15 @@
 import { Database } from "bun:sqlite";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig, timezoneOfHome } from "../config";
 import { sessionToResume } from "../core/mailbox-types";
 import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
 import { withOmpProfile } from "../omp/env";
-import { ompSessionDirFor } from "../omp/session-dir";
-import { newestSessionFile } from "../omp/session-heal";
 import { isRecord } from "../omp/type-guards";
 import type { OriginRow } from "../store/db-rows";
-import { TASK_ID_PATTERN } from "../tasks/docs";
 import { orUnreadable } from "./db-error";
 import { agentsCommand } from "./lanes-agents";
-import { sourceAgentDir } from "./omp-sync";
 import { readRange, summarizeEntry, tailBacklog } from "./session-lines";
 import { LANES_USAGE } from "./usage";
 
@@ -36,7 +31,7 @@ export interface LanesDeps {
 	signal?: AbortSignal;
 	/** The file the daemon's running child of `originKey` has open; absent = the daemon socket of `homeDir`. */
 	askDaemon?: (originKey: string) => Promise<DaemonAnswer>;
-	/** HOME and PI_CODING_AGENT_DIR, which place a TASK worker's omp sessions; absent = `process.env`. */
+	/** The environment of the omp command `lanes attach` runs; absent = `process.env`. */
 	env?: Record<string, string | undefined>;
 	/** The omp command `lanes attach` runs (before `--resume …`); absent = the daemon's `ompExecutable` from config. */
 	ompCommand?: string[];
@@ -106,36 +101,6 @@ export async function pickOriginFile(homeDir: string, target: string, deps: Lane
 				: `no answer from the daemon (${answer.reason}); the file the next child resumes`;
 	const label = found.lane === undefined ? origin.originKey : `lane ${found.lane} (${origin.originKey})`;
 	return { file, label, source };
-}
-
-/**
- * A local TASK worker's session: the `tasks` row's worktree names the omp session folder, whose newest file the worker
- * writes. Only local TASKs (`host` null); a remote one is watched on its host.
- */
-function pickTaskFile(homeDir: string, taskId: string, deps: LanesDeps): WatchPick {
-	const db = new Database(join(homeDir, "jabbu.db"), { readonly: true, strict: true });
-	let row: { host: string | null; worktree: string } | null;
-	try {
-		const table = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get();
-		row =
-			table === null
-				? null
-				: (db.query("SELECT host, worktree FROM tasks WHERE task_id = ?").get(taskId) as {
-						host: string | null;
-						worktree: string;
-					} | null);
-	} finally {
-		db.close();
-	}
-	if (row === null) return `no TASK named ${taskId}`;
-	if (row.host !== null) return `${taskId} runs on ${row.host}; a remote TASK is watched on that host`;
-	const env = deps.env ?? process.env;
-	const userHome = env.HOME ?? homedir();
-	const sessionsRoot = join(sourceAgentDir(env), "sessions");
-	const dir = ompSessionDirFor(row.worktree, userHome, sessionsRoot);
-	const file = existsSync(dir) ? newestSessionFile(dir) : undefined;
-	if (file === undefined) return `${taskId} has no omp session yet (${dir})`;
-	return { file, label: `TASK ${taskId} (${row.worktree})`, source: "the newest session of the worker's folder" };
 }
 
 function linesOf(chunk: string, timezone: string): string[] {
@@ -217,7 +182,7 @@ async function watchCommand(args: string[], homeDir: string, deps: LanesDeps): P
 	});
 	const [target, ...extra] = positionals;
 	if (target === undefined || extra.length > 0) {
-		error(`lanes watch: one <lane|origin|T-…> expected (jabbu-pocket --help)`);
+		error(`lanes watch: one <lane|origin> expected (jabbu-pocket --help)`);
 		return 2;
 	}
 	let backlog = DEFAULT_LINES;
@@ -231,7 +196,7 @@ async function watchCommand(args: string[], homeDir: string, deps: LanesDeps): P
 		return 1;
 	}
 	const picked = await orUnreadable(
-		() => (TASK_ID_PATTERN.test(target) ? pickTaskFile(homeDir, target, deps) : pickOriginFile(homeDir, target, deps)),
+		() => pickOriginFile(homeDir, target, deps),
 		(caught) => `jabbu.db cannot be opened: ${caught.message}`,
 	);
 	if (typeof picked === "string") {

@@ -4,15 +4,11 @@ import type { DriverFactory } from "../core/mailbox";
 import type { MailboxClock } from "../core/types";
 import type { CrashPoint } from "../crash";
 import type { LandLane } from "../lanes/land";
-import type { PrTools } from "../lanes/pr";
-import type { PrLandSeams } from "../lanes/pr-land-steps";
 import type { ClaimEvidence, VerifyResult } from "../lanes/verify";
 import type { Logger } from "../log";
 import type { AgyAccountPool, AgyAccountsStatus } from "../omp/agy-account-pool";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import type { BackupOptions, BackupResult } from "../ops/backup";
-import type { TaskLandDeps, TaskLandResult } from "../tasks/land";
-import type { TaskRow } from "../tasks/ledger";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
 import type { ReleaseCheckDeps } from "./daemon-release-notice";
 import type { RestartLauncherDeps } from "./restart";
@@ -38,14 +34,12 @@ export interface DaemonOptions {
 	gateSweepMs?: number;
 	/** Test seam for the `host_pressure` gate in sweeps and status (default this machine's readings). */
 	hostLoad?: Partial<HostLoadReader>;
-	/** Test seam for the `disk_low` gate in sweeps and status and for a [TASK] start's disk check (default `statfsSync`). */
+	/** Test seam for the `disk_low` gate in sweeps and status (default `statfsSync`). */
 	statfs?: StatfsReader;
 	/** `start()` first-install backup runner; default {@link runBackup}. */
 	bootBackup?: (options: BackupOptions) => BackupResult | Promise<BackupResult>;
 	/** Test seam: the tar the default (worker) boot backup runs, so a test can hold it mid-run (default `tar` on PATH). */
 	bootBackupTarBin?: string;
-	/** [TASK] sweep cadence (default 1 minute); 0 disables it (tests call `sweepTasks()` directly). */
-	taskSweepMs?: number;
 	/** Sweep retry cadence for stranded pending rows (default {@link PENDING_RETRY_MS}); 0 disables it. */
 	pendingRetryMs?: number;
 	/** Approval buttons unanswered for this long count as denied (default 30 minutes). */
@@ -59,22 +53,16 @@ export interface DaemonOptions {
 	/** Test seam for done-claim verification; default checks the real git repository. */
 	verifyClaim?: (evidence: ClaimEvidence, cwd: string) => Promise<VerifyResult>;
 	/**
-	 * Test seam for landing a closed work lane or a reached local [TASK] (one lander, serialized per repository);
+	 * Test seam for landing a closed work lane (one lander, serialized per repository);
 	 * default merges, pushes and cleans up with real git.
 	 */
 	landLane?: LandLane;
-	/** Test seam for the core's [TASK] landing (`landTask` with the daemon's deps); default `landTask`. */
-	taskLand?: (row: TaskRow, deps: TaskLandDeps) => Promise<TaskLandResult>;
-	/** Test seam for a [TASK]'s PR landing (`lanes.land` pr): gh/git `tools` and `seams` (git, leak check, crash hook); default the real ones. */
-	prLand?: { tools?: PrTools; seams?: PrLandSeams };
 	/** Test seam for the lanes' independent review (`taskAutoLand.review`); default runs the real `omp -p`. */
 	laneReviewRun?: ProcessRunner;
 	/** Test seam for whether a `jabbu-pocket lanes attach` process lives; default signal 0 on this machine. */
 	pidAlive?: (pid: number) => boolean;
 	/** Test seam for the start time of a `jabbu-pocket lanes attach` process (pid-reuse check); default the `/proc` read. */
 	attachStartedAt?: (pid: number) => number | undefined;
-	/** Test seam for the [TASK] sweep's and host ops' process calls (ssh, git, remind, agent status, board pane); default runs the real processes. */
-	hostRun?: ProcessRunner;
 	/** Test seam for `!restart`: git/systemctl/systemd-run runner, bun lookup and lock-holder check. */
 	restart?: Partial<Pick<RestartLauncherDeps, "run" | "isAlive" | "isExecutable" | "pathEnv" | "repoDir">>;
 	/** The new-release notice's checkout, PATH and git runner; absent (tests) = no check and no request (`releaseNotice`). */

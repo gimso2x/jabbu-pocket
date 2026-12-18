@@ -1,15 +1,8 @@
-import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentKind, type JabbuConfig, loadConfig } from "../src/config";
-import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
-import {
-	createBotDriverFactory,
-	isUnattendedOrigin,
-	readBotUsageSummary,
-	withUnattendedEnv,
-} from "../src/daemon/bot-driver";
+import { isUnattendedOrigin, readBotUsageSummary, withUnattendedEnv } from "../src/daemon/bot-driver";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import {
 	AUTONOMOUS_DIALOG_NOTICE,
@@ -23,24 +16,14 @@ import {
 import { effectiveProviderOfOrigin } from "../src/daemon/provider-resolve";
 import { botRpcEnv } from "../src/daemon/run";
 import { getRuntime, runtimeHasHostTools } from "../src/daemon/runtime";
-import { DiscordChannel } from "../src/discord/channel";
-import { buildDispatchTool } from "../src/dispatch/tool";
-import { createLogger } from "../src/log";
-import type { OmpSessionDriver } from "../src/omp/driver";
+import { type SshOmpRow, sshOmpCheckHost, sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";
+import { systemdLaunchLines } from "../src/dispatch/ssh-omp-scripts";
 import { parseForm } from "../src/omp/form";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import { openStore } from "../src/store/db";
 import type { InboundRow } from "../src/store/db-rows";
-import type { TaskHostOps, TaskResumeOps } from "../src/tasks/host";
-import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
-import { runtimeFor } from "../src/tasks/runtime";
-import { sshOmpCheckHost, sshOmpRuntime, withWorkerFloors } from "../src/tasks/ssh-omp-runtime";
-import { systemdLaunchLines } from "../src/tasks/ssh-omp-scripts";
-import { AGY_DENIED_COMMANDS } from "../src/tasks/worker-tier";
-import { makeHome, OWNER } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
-import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { makeHome } from "./helpers/bot-home";
 
 function stubConfig(overrides: Partial<JabbuConfig> = {}): JabbuConfig {
 	return {
@@ -110,8 +93,6 @@ test("a non-agy agent resolves the plain provider and stays undefined without a 
 	expect(effectiveProviderOfOrigin(ctxOf({}), "discord/dm/1")).toBeUndefined();
 });
 
-const NOW = Date.parse("2026-12-03T01:30:00Z");
-
 const okRun = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
 
 const hostToolBox = (turnOpRef: string): Parameters<typeof runHostTool>[0] =>
@@ -122,65 +103,14 @@ const assistantSessionJson = (text: string): string =>
 		lines: [JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text }] } })],
 	});
 
-const SSH_ROW: TaskRow = {
-	taskId: "T-20261203-01",
-	title: "원격 실행",
-	risk: "L2",
-	originKey: "discord/ch/1",
-	threadRef: "1:2",
-	host: "node2",
-	repo: "/home/worker/work/jabbu-pocket",
-	worktree: "/home/worker/work/wt/t-20261203-01",
-	branch: "task/T-20261203-01",
+const SSH_ROW: SshOmpRow = {
 	agent: "t-20261203-01",
-	status: "working",
-	acceptance: [],
-	createdAt: NOW,
-	updatedAt: NOW,
-	progressAt: null,
-	remindedAt: null,
-	notices: {},
-	closedAt: null,
+	worktree: "/home/worker/work/wt/t-20261203-01",
 	workerModel: "anthropic/claude-sonnet-5",
-	tier: "middle",
-	tierReason: "L2",
-	tierConfidence: null,
-	gate: null,
-	checks: null,
-	baseSha: null,
-	docsDir: "/home/worker/work/wt/t-20261203-01/docs/tasks/T-20261203-01",
-	land: null,
-	runtime: "ssh-omp",
 };
 
 function unquoteRemote(word: string): string {
 	return word.startsWith("'") && word.endsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
-}
-
-function makeHostOps(): TaskHostOps & TaskResumeOps {
-	const files = new Map<string, string>();
-	return {
-		pathExists: async () => ({ ok: true, value: false }),
-		createWorktree: async () => ({ ok: true, value: null }),
-		removeWorktree: async () => {},
-		removeRecords: async () => {},
-		writeFile: async (path, content) => {
-			files.set(path, content);
-			return { ok: true, value: null };
-		},
-		readFile: async (path) => ({ ok: true, value: files.get(path) }),
-		readBytes: async () => ({ ok: true, value: undefined }),
-		commitOnTaskBranch: async () => "ok" as const,
-		branchDiff: async () => ({ ok: true, value: "" }),
-		commitDocs: async () => ({ ok: true, value: "a".repeat(40) }),
-		runCheck: async () => ({ code: 0, output: "", timedOut: false }),
-		headOf: async () => ({ sha: "b".repeat(40), clean: true }),
-		progressLag: async () => ({
-			ok: true,
-			value: { progressCommit: "", codeCommitsSince: 0, progressDirty: false, otherDirty: 0 },
-		}),
-		readPlan: async () => ({ ok: true, value: undefined }),
-	};
 }
 
 describe("config-dispatch-hosts ssh-omp validation", () => {
@@ -246,7 +176,7 @@ describe("config-dispatch-hosts ssh-omp validation", () => {
 
 const row = SSH_ROW;
 
-test("covers all 7 TaskRuntime methods with safe quoting and tilde expansion", async () => {
+test("covers all 7 ssh-omp runtime methods with safe quoting and tilde expansion", async () => {
 	const calls: Array<{ cmd: string[]; opts: RunProcessOptions }> = [];
 	let phase = "start";
 	const replies: Record<string, RunProcessResult> = {
@@ -298,10 +228,6 @@ test("covers all 7 TaskRuntime methods with safe quoting and tilde expansion", a
 	);
 	expect(startScript).toContain("-p MemoryHigh=4G -p MemoryMax=6G");
 	expect(startScript).toContain("--model' 'anthropic/claude-sonnet-5'");
-	expect(startScript).toContain("--append-system-prompt");
-	expect(startScript).toContain("# jabbu 워커 안내");
-	expect(startScript).toContain("/home/worker/.jabbu/secrets");
-	expect(startScript).toContain("`task/T-20261203-01` 브랜치에만");
 	expect(calls[0]?.opts.stdin).toBe("지시문 본문");
 
 	phase = "exists-yes";
@@ -354,29 +280,6 @@ test("covers all 7 TaskRuntime methods with safe quoting and tilde expansion", a
 	await expect(rt.exists({ ...row, agent: "bad agent!" })).rejects.toThrow("안전하지 않은 워커 이름");
 });
 
-test("an owner --append-system-prompt still carries the worker floors (r63 fresh-owner-code F1)", async () => {
-	const calls: Array<{ cmd: string[]; opts: RunProcessOptions }> = [];
-	const run: ProcessRunner = async (cmd, opts) => {
-		calls.push({ cmd, opts });
-		return okRun("");
-	};
-	const rt = sshOmpRuntime(() => ({
-		sshTarget: "node2",
-		ompBin: "/home/worker/.bun/bin/omp",
-		ompArgs: ["--append-system-prompt", "OWNER RULES"],
-		secretsDir: "/home/worker/.jabbu/secrets",
-		run,
-	}));
-	expect(await rt.start({ ...row, worktree: "~/work" }, "지시문 본문")).toEqual({ ok: true, paneId: "" });
-	const startScript = unquoteRemote(calls[0]?.cmd[9] ?? "");
-	// One combined flag: the owner's text and the floors in a single value (safe under either omp
-	// duplicate-flag semantic), so the ssh-omp worker keeps the safety floors.
-	expect(startScript.match(/--append-system-prompt/g)).toHaveLength(1);
-	expect(startScript).toContain("OWNER RULES");
-	expect(startScript).toContain("# jabbu 워커 안내");
-	expect(startScript).toContain("`task/T-20261203-01` 브랜치에만");
-});
-
 test("sshOmpCheckHost reports ready or warning-only failure", async () => {
 	const ok = await sshOmpCheckHost(
 		"node2",
@@ -395,88 +298,6 @@ test("sshOmpCheckHost reports ready or warning-only failure", async () => {
 	expect(bad.detail).toContain("(warning only)");
 });
 
-test("integrates with TaskLedger and buildDispatchTool", async () => {
-	const db = new Database(":memory:", { strict: true });
-	const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => NOW } });
-	const transport = new FakeDiscordTransport();
-	const logs: string[] = [];
-	const sshCalls: string[][] = [];
-	const run: ProcessRunner = async (cmd) => {
-		sshCalls.push(cmd);
-		const script = cmd[0] === "ssh" ? unquoteRemote(cmd.at(-1) ?? "") : "";
-		if (script.includes("echo YES")) return okRun("NO\n");
-		// The preflight health script: answer with the asked directory, as a real host's `realpath` would.
-		if (script.includes("PROFILE") && script.includes("--version")) {
-			const asked = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
-			const cwd = asked.startsWith("/") ? asked : "/home/worker/work";
-			return okRun(`OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`);
-		}
-		return okRun("STATE inactive\nSESS-PATH \nTEXT\n원격 답");
-	};
-	const hosts: Record<string, DispatchHostConfig> = {
-		node2: {
-			ssh: "node2",
-			runtime: "ssh-omp",
-			ompBin: "/home/worker/.bun/bin/omp",
-			workDir: "/home/worker/work",
-			memoryMax: "6G",
-		},
-	};
-	const tool = buildDispatchTool({
-		originKey: "discord/ch/100",
-		ompExecutable: "/usr/bin/omp",
-		homeDir: "/tmp/jabbu-test",
-		workspaceDir: "/tmp/jabbu-ws",
-		dispatchHosts: () => hosts,
-		tasks: {
-			ledger,
-			threadRef: () => "100:200",
-			rootText: () => "원격 실행 부탁",
-			channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
-			now: () => NOW,
-			timezone: "Asia/Seoul",
-			hostOps: () => makeHostOps(),
-		},
-		run,
-		log: { info: (e) => logs.push(e), warn: (e) => logs.push(e) },
-	});
-
-	const started = await tool.execute(
-		{
-			host: "node2",
-			task: "node2에서 실행해",
-			taskSpec: {
-				title: "node2 원격 테스트",
-				risk: "L2",
-				goal: "원격 실행 검증",
-				scope: ["src/a.ts"],
-				exclusions: ["없음"],
-				acceptance: ["통과"],
-				repo: "/home/worker/work/jabbu-pocket",
-			},
-		},
-		{ signal: new AbortController().signal },
-	);
-	expect(started).toContain("T-20261203-01 등록·시작했습니다 (워크트리 node2:");
-	expect(ledger.require("T-20261203-01").runtime).toBe("ssh-omp");
-	const reloaded = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => NOW } });
-	expect(reloaded.require("T-20261203-01").runtime).toBe("ssh-omp");
-	expect(runtimeFor(reloaded.require("T-20261203-01"), { sshOmp: () => ({ sshTarget: "node2" }) })).toBeDefined();
-
-	const adhocStart = await tool.execute(
-		{ host: "node2", name: "a1", task: "조사" },
-		{ signal: new AbortController().signal },
-	);
-	expect(adhocStart).toContain("node2에서 a1 에이전트를 시작했습니다 (cwd /home/worker/work, ssh-omp).");
-	const adhocRead = await tool.execute({ host: "node2", name: "a1" }, { signal: new AbortController().signal });
-	expect(adhocRead).toContain("▸ node2/a1 최근 출력:\n원격 답");
-
-	await expect(
-		tool.execute({ host: "nope", name: "n1", task: "go" }, { signal: new AbortController().signal }),
-	).rejects.toThrow("알 수 없는 호스트: nope");
-	expect(sshCalls.length).toBeGreaterThanOrEqual(3);
-});
-
 /** A fake ssh that records each remote script and answers by `answer`. */
 function recording(answer: (script: string, step: number) => RunProcessResult) {
 	const scripts: string[] = [];
@@ -492,7 +313,6 @@ function recording(answer: (script: string, step: number) => RunProcessResult) {
 
 const rtOf = (run: ProcessRunner) =>
 	sshOmpRuntime(() => ({ sshTarget: "node2", ompBin: "/home/worker/.bun/bin/omp", run }));
-
 test("interrupt clears pending before SIGINT, stops detached, and close clears pending too (F4, F5)", async () => {
 	const { run, scripts } = recording(() => okRun("inactive\n"));
 	const rt = rtOf(run);
@@ -662,48 +482,13 @@ test("the launch wait covers a deactivating unit, not just an active one (F7)", 
 	expect(scripts[0]).not.toContain(`is-active -q "\${unit}" || break`);
 });
 
-const eq = (args: string[] | undefined, expected: string[]) =>
-	expect(withWorkerFloors(args, "FLOORS")).toEqual(expected);
-
-test("plain args gain the flag with the floors", () => {
-	eq(["--thinking", "low"], ["--thinking", "low", "--append-system-prompt", "FLOORS"]);
-	eq(undefined, ["--append-system-prompt", "FLOORS"]);
-});
-
-test("an owner flag keeps its value and the floors join it in the one flag", () => {
-	eq(["--append-system-prompt", "OWNER RULES"], ["--append-system-prompt", "OWNER RULES\n\nFLOORS"]);
-	eq(
-		["--prewalk", "--append-system-prompt", "OWNER RULES", "--model", "x"],
-		["--prewalk", "--append-system-prompt", "OWNER RULES\n\nFLOORS", "--model", "x"],
-	);
-});
-
-test("the `--flag=value` form combines in place", () => {
-	eq(["--append-system-prompt=OWNER RULES"], ["--append-system-prompt=OWNER RULES\n\nFLOORS"]);
-});
-
-test("duplicate owner flags combine into the last one, so last-wins keeps the floors (r65 fresh-owner-code F5)", () => {
-	eq(
-		["--append-system-prompt", "FIRST", "--append-system-prompt", "LAST"],
-		["--append-system-prompt", "FIRST", "--append-system-prompt", "LAST\n\nFLOORS"],
-	);
-	eq(
-		["--append-system-prompt=FIRST", "--append-system-prompt=LAST"],
-		["--append-system-prompt=FIRST", "--append-system-prompt=LAST\n\nFLOORS"],
-	);
-	// A trailing duplicate with no usable value still gets the floors on a third flag, which wins under last-wins.
-	eq(
-		["--append-system-prompt", "FIRST", "--append-system-prompt"],
-		["--append-system-prompt", "FIRST", "--append-system-prompt", "--append-system-prompt", "FLOORS"],
-	);
-});
-
-test("a flag with no usable value still gets the floors on a second flag", () => {
-	eq(["--append-system-prompt"], ["--append-system-prompt", "--append-system-prompt", "FLOORS"]);
-	eq(
-		["--append-system-prompt", "--model", "x"],
-		["--append-system-prompt", "--model", "x", "--append-system-prompt", "FLOORS"],
-	);
+test("isUnattendedOrigin and withUnattendedEnv mark monitor, task and lane origins as OMP_UNATTENDED=1", () => {
+	expect(isUnattendedOrigin("monitor/m-1")).toBe(true);
+	expect(isUnattendedOrigin("jabbu/task/t-1")).toBe(true);
+	expect(isUnattendedOrigin("jabbu/work/lane-1")).toBe(true);
+	expect(isUnattendedOrigin("discord/dm/123")).toBe(false);
+	expect(withUnattendedEnv(botRpcEnv(undefined, {}), true).env.OMP_UNATTENDED).toBe("1");
+	expect(withUnattendedEnv(botRpcEnv(undefined, {}), false).env.OMP_UNATTENDED).toBeUndefined();
 });
 
 function rowOf(overrides: Partial<InboundRow> = {}): InboundRow {
@@ -725,56 +510,6 @@ function rowOf(overrides: Partial<InboundRow> = {}): InboundRow {
 		...overrides,
 	};
 }
-
-test("AGY_DENIED_COMMANDS blocks gh write commands and gh api", () => {
-	for (const cmd of ["gh pr merge", "gh pr close", "gh release", "gh repo delete", "gh api"] as const) {
-		expect(AGY_DENIED_COMMANDS).toContain(cmd);
-	}
-});
-
-test("isUnattendedOrigin and createBotDriverFactory mark monitor, task and lane origins as OMP_UNATTENDED=1", () => {
-	expect(isUnattendedOrigin("monitor/m-1")).toBe(true);
-	expect(isUnattendedOrigin("jabbu/task/t-1")).toBe(true);
-	expect(isUnattendedOrigin("jabbu/work/lane-1")).toBe(true);
-	expect(isUnattendedOrigin("discord/dm/123")).toBe(false);
-	expect(withUnattendedEnv(botRpcEnv(undefined, {}), true).env.OMP_UNATTENDED).toBe("1");
-	expect(withUnattendedEnv(botRpcEnv(undefined, {}), false).env.OMP_UNATTENDED).toBeUndefined();
-
-	const home = makeHome("jabbu-unattended-");
-	try {
-		const seen: Array<{ origin: string; env: Record<string, string> }> = [];
-		const factory = createBotDriverFactory({
-			getConfig: () => home.config,
-			secretsDir: join(home.dir, "secrets"),
-			personaFiles: {
-				persona: join(home.dir, "workspace", "persona.md"),
-				soul: join(home.dir, "workspace", "soul.md"),
-				owner: join(home.dir, "workspace", "owner.md"),
-				secrets: { secretsDir: join(home.dir, "secrets"), configFile: join(home.dir, "config.json") },
-			},
-			onPersonaError: () => undefined,
-			clock: { now: () => 1_000 },
-			log: createLogger({ clock: { now: () => 1_000 }, sink: () => undefined, redact }),
-			ompModel: { provider: "openai", model: "gpt-5" },
-			cwdFor: () => home.dir,
-			peerTouched: () => false,
-			floorsSurfaceFor: () => ({}),
-			hostToolsFor: () => [],
-			answerDialogsFor: () => undefined,
-			rotationContextFor: () => null,
-			botRpcEnv: (profile) => botRpcEnv(profile, {}),
-			taskDriver: (origin, _dir, rpcEnv) => {
-				seen.push({ origin, env: rpcEnv.env });
-				return {} as OmpSessionDriver;
-			},
-		});
-
-		factory("jabbu/task/t-1", join(home.dir, "s-task"));
-		expect(seen[0]?.env.OMP_UNATTENDED).toBe("1");
-	} finally {
-		home.remove();
-	}
-});
 
 test("peer and injected turns block ask/form and peer dispatch via store ledger, and clear on owner steer", async () => {
 	const home = makeHome("jabbu-store-autonomy-");

@@ -1,6 +1,5 @@
 /**
- * PR landings of one repository run one after the other: two lanes, or a lane and a [TASK] sharing the
- * daemon's one process, never race for the local base sync (`syncLocalBase`'s ff-merge / `update-ref`
+ * PR landings of one repository run one after the other: two lanes sharing the daemon's one process never race for the local base sync (`syncLocalBase`'s ff-merge / `update-ref`
  * old-value guard, and `fetchBase`'s ref lock). The direct landing already serializes per repository
  * (`createLaneLander` in `./land`); the PR path never used it — the lane tick spawns each landing in the
  * background and the task poll holds only a per-task lock. One tail per repo, in this process: a queued run

@@ -895,7 +895,6 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 			clock,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			pendingRetryMs: 1,
 			...extra,
 		});

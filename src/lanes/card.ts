@@ -3,21 +3,20 @@ import { escapeMrkdwn as baseEscapeMrkdwn, cutCodePointSafe } from "../channel/t
 import { cardReason, redact } from "../redact";
 import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
-import { PR_MERGE_LABEL, type TaskCard } from "../tasks/notify";
-import { shownHits } from "../tasks/protected-paths";
-import { CHECK_TIMEOUT_MS } from "../tasks/signals";
-import { workerLine } from "../tasks/worker-tier";
 import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
 import { REVIEW_BLOCK } from "./land";
+import { PR_MERGE_LABEL, type TaskCard } from "./notify";
 import { evidenceLabel } from "./progress-evidence";
+import { shownHits } from "./protected-paths";
 import { formatConfidence } from "./review";
 import { uncertainLine } from "./send-fence";
+import { CHECK_TIMEOUT_MS } from "./signals";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
+import { workerLine } from "./worker-tier";
 
 /**
  * The Outcome card of a closed work lane, in the lane's thread: what the lane claimed, what the core re-ran, and the
- * `머지`/`폐기` buttons — then, edited in place, how the landing went. Laid out like the [TASK] reached card
- * (`buildReachedCard`); `text` is the whole card as one string for notifications and clients without cards.
+ * `머지`/`폐기` buttons — then, edited in place, how the landing went. `text` is the whole card as one string for notifications and clients without cards.
  */
 
 const LANE_MERGE_ACTION_PREFIX = "jabbu:lane:merge:";

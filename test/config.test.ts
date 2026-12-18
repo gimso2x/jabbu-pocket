@@ -340,10 +340,7 @@ describe("config", () => {
 			writeFileSync(join(home, "config.json"), `{${base}, "costCap": {"turnUsd": 20, "turnUsd": 30}}`);
 			expect(catchError(() => loadConfig(home)).message).toContain(`duplicate key "turnUsd"`);
 			// The same key in different objects is not a duplicate.
-			writeFileSync(
-				join(home, "config.json"),
-				`{${base}, "model": "a/b", "workerAgy": {"model": "gemini-4-hydrogen-high"}}`,
-			);
+			writeFileSync(join(home, "config.json"), `{${base}, "model": "a/b", "dispatchHosts": {"model": {"ssh": "box"}}}`);
 			expect(loadConfig(home).model).toBe("a/b");
 			// An escaped spelling of the same key counts as a duplicate.
 			writeFileSync(join(home, "config.json"), withDup(`"model": "a/b"`, `"\\u006dodel": "c/d"`));
@@ -444,7 +441,6 @@ describe("config", () => {
 				"costCap",
 				[{ turnUsd: 20 }, { turnUsd: 20, dailyUsd: 300 }],
 			],
-			["workerAgy loads as given; absent stays absent", {}, "workerAgy", [{ model: "gemini-4-hydrogen-high" }]],
 			[
 				"is optional; ssh alias / user@host and absolute or ~/ remoteDir are accepted, keep defaults off",
 				{},
@@ -1082,18 +1078,10 @@ describe("config", () => {
 	describe("dispatchHosts and worker keys", () => {
 		const hosts = { wsl: { ssh: "wsl" } };
 
-		test("workerOmpArgs, workerAgy and dispatchHosts load with no runtime key; a host without runtime stays ssh-omp's default", () => {
-			const cfg = load(
-				baseConfig({
-					dispatchHosts: hosts,
-					workerOmpArgs: ["--prewalk"],
-					workerAgy: { model: "gemini-4-hydrogen-high" },
-				}),
-			);
+		test("dispatchHosts load with no runtime key; a host without runtime stays ssh-omp's default", () => {
+			const cfg = load(baseConfig({ dispatchHosts: hosts }));
 			expect(cfg.dispatchHosts).toEqual(hosts);
 			expect(cfg.dispatchHosts?.wsl?.runtime).toBeUndefined();
-			expect(cfg.workerOmpArgs).toEqual(["--prewalk"]);
-			expect(cfg.workerAgy).toEqual({ model: "gemini-4-hydrogen-high" });
 			expect(
 				load(baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", runtime: "ssh-omp" } } })).dispatchHosts?.wsl?.runtime,
 			).toBe("ssh-omp");
@@ -1141,13 +1129,11 @@ describe("config", () => {
 			expect(err.message).toContain("제거된 herdr 에이전트 보드 설정");
 		});
 
-		test("workerOmpArgs and dispatchHosts.<h>.ompArgs load as given; absent stays absent", () => {
+		test("dispatchHosts.<h>.ompArgs load as given; absent stays absent", () => {
 			const plain = load(baseConfig({ dispatchHosts: hosts }));
-			expect(plain.workerOmpArgs).toBeUndefined();
 			expect(plain.dispatchHosts?.wsl).toEqual({ ssh: "wsl" });
 			const withArgs = { wsl: { ssh: "wsl", ompArgs: ["--prewalk", "--thinking", "high"] } };
-			const cfg = load(baseConfig({ dispatchHosts: withArgs, workerOmpArgs: ["--prewalk"] }));
-			expect(cfg.workerOmpArgs).toEqual(["--prewalk"]);
+			const cfg = load(baseConfig({ dispatchHosts: withArgs }));
 			expect(cfg.dispatchHosts).toEqual(withArgs);
 		});
 
@@ -1160,11 +1146,6 @@ describe("config", () => {
 		});
 
 		test.each([
-			["a string workerOmpArgs", { workerOmpArgs: "--prewalk" }, "(field=workerOmpArgs)"],
-			["an empty-string workerOmpArgs element", { workerOmpArgs: ["--prewalk", ""] }, "(field=workerOmpArgs)"],
-			["a blank workerOmpArgs element", { workerOmpArgs: ["  "] }, "(field=workerOmpArgs)"],
-			["a non-string workerOmpArgs element", { workerOmpArgs: [1] }, "(field=workerOmpArgs)"],
-			["a workerOmpArgs element with a NUL byte", { workerOmpArgs: ["a\u0000b"] }, "(field=workerOmpArgs)"],
 			[
 				"an object ompArgs",
 				{ dispatchHosts: { wsl: { ssh: "wsl", ompArgs: { a: 1 } } } },
@@ -1184,12 +1165,11 @@ describe("config", () => {
 			expectInvalid(baseConfig({ ...extra }), field);
 		});
 
-		test("recordsRepo and dispatchHosts.<h>.recordsDir load as given; absent stays absent", () => {
+		test("recordsRepo loads as given; absent stays absent", () => {
 			expect(load(baseConfig({ dispatchHosts: hosts })).recordsRepo).toBeUndefined();
-			const withRecords = { wsl: { ssh: "wsl", recordsDir: "/home/u/jabbu-records" } };
-			const cfg = load(baseConfig({ dispatchHosts: withRecords, recordsRepo: "/srv/records-private" }));
+			const cfg = load(baseConfig({ dispatchHosts: hosts, recordsRepo: "/srv/records-private" }));
 			expect(cfg.recordsRepo).toBe("/srv/records-private");
-			expect(cfg.dispatchHosts).toEqual(withRecords);
+			expect(cfg.dispatchHosts).toEqual(hosts);
 		});
 
 		test.each([
@@ -1198,29 +1178,11 @@ describe("config", () => {
 			["a recordsRepo climbing out", { recordsRepo: "/srv/../etc" }, "(field=recordsRepo)"],
 			["a non-string recordsRepo", { recordsRepo: 1 }, "(field=recordsRepo)"],
 			[
-				"a relative recordsDir",
-				{ dispatchHosts: { wsl: { ssh: "wsl", recordsDir: "records" } } },
-				"(field=dispatchHosts.wsl.recordsDir)",
-			],
-			[
-				"a recordsDir with a control character",
-				{ dispatchHosts: { wsl: { ssh: "wsl", recordsDir: "/rec\u0007ords" } } },
-				"(field=dispatchHosts.wsl.recordsDir)",
-			],
-			[
-				"an unknown dispatchHosts key next to recordsDir",
-				{ dispatchHosts: { wsl: { ssh: "wsl", recordsDir: "/r", recordDir: "/r" } } },
+				"an unknown dispatchHosts key",
+				{ dispatchHosts: { wsl: { ssh: "wsl", recordDir: "/r" } } },
 				"(field=dispatchHosts.wsl.recordDir)",
 			],
 		])("%s is rejected naming the key", (_name, extra, field) => {
-			expectInvalid(baseConfig({ ...extra }), field);
-		});
-
-		test.each([
-			["a string workerAgy", { workerAgy: "gemini" }, "(field=workerAgy)"],
-			["a missing model", { workerAgy: {} }, "(field=workerAgy.model)"],
-			["a model read as an option", { workerAgy: { model: "--yolo" } }, "(field=workerAgy.model)"],
-		])("workerAgy: %s is rejected naming the key", (_name, extra, field) => {
 			expectInvalid(baseConfig({ ...extra }), field);
 		});
 

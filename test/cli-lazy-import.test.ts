@@ -47,15 +47,12 @@ describe("cli fast paths", () => {
 		expect(ran[2]?.stderr).toBe(ran[0]?.stderr);
 	});
 
-	test.each([["status"], ["daemon"], ["doctor"], ["tasks"], ["dashboard"]])(
-		"%s --help prints its own usage",
-		async (name) => {
-			const r = await cli([name, "--help"], home);
-			expect(r.code).toBe(0);
-			expect(r.stdout.startsWith("usage:")).toBe(true);
-			expect(r.stderr).toBe("");
-		},
-	);
+	test.each([["status"], ["daemon"], ["doctor"], ["dashboard"]])("%s --help prints its own usage", async (name) => {
+		const r = await cli([name, "--help"], home);
+		expect(r.code).toBe(0);
+		expect(r.stdout.startsWith("usage:")).toBe(true);
+		expect(r.stderr).toBe("");
+	});
 
 	test.each([
 		["--version", "extra"],

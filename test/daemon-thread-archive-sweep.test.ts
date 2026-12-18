@@ -126,7 +126,6 @@ describe("Discord idle thread archive sweep", () => {
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 		});
 		daemons.push(daemon);
 		return daemon;
@@ -351,28 +350,6 @@ describe("Discord idle thread archive sweep", () => {
 				cwd: home.dir,
 				sessionDir: "sess/lane",
 				meta: { startedAt: BASE, lastProgressAt: BASE, steerSeq: 0 },
-			});
-		});
-		await daemon.sweep();
-		expect(archivedPatchIds(transport)).toEqual([control]);
-	});
-
-	test("AC-5c': a task not done protects its thread", async () => {
-		const transport = new FakeDiscordTransport();
-		const protectedId = THREAD_ID(47);
-		const control = THREAD_ID(48);
-		for (const id of [protectedId, control]) publish(transport, threadInfo(id, { activityAt: BASE - 13 * HOUR }));
-		const daemon = buildDaemon(transport);
-		await daemon.start();
-		withStore((store) => {
-			store.tasks.register({
-				title: "open task",
-				risk: "L0",
-				originKey: originOf(protectedId),
-				threadRef: threadRefOf(protectedId),
-				host: null,
-				repo: home.dir,
-				acceptance: [],
 			});
 		});
 		await daemon.sweep();

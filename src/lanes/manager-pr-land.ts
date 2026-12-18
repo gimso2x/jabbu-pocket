@@ -3,7 +3,6 @@ import type { LanePrLand, PrLandOutcome } from "../lane-meta-deps";
 import { redact } from "../redact";
 import type { LaneLand } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import { repoMatchesCommonDir } from "../tasks/repo-match";
 import type { LaneCardView } from "./card";
 import type { LandResult } from "./land";
 import type { ProgressArchiveResult } from "./lane-artifacts";
@@ -13,6 +12,7 @@ import { prLandDeps } from "./pr-land-deps";
 import { runPrLandSerialized } from "./pr-land-queue";
 import { denylistOf } from "./pr-land-remote";
 import { allowMergeOf, type LaneLandMode, type PrLandDeps, prOpenedText, reworkedPrLand } from "./pr-land-steps";
+import { repoMatchesCommonDir } from "./repo-match";
 
 /** `lanes.land` entry of the repository `repo` (live config), matched like `taskAutoLand.repos`; `undefined` = none. */
 export async function landModeOf(

@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,10 +11,6 @@ import { parseMonitorSpec } from "../src/monitors/spec";
 import { buildMonitorTools } from "../src/monitors/tools";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt, FLOORS_DYNAMIC_HEADING } from "../src/safety/prompt";
-import { renderContext, renderProgress } from "../src/tasks/docs";
-import { parseIsoMs } from "../src/tasks/iso-ms";
-import { TaskLedger } from "../src/tasks/ledger";
-import { buildTaskPrompt } from "../src/tasks/prompt";
 import { formatLocal, localDay, localIso, offsetLabel } from "../src/time";
 import { ledgerDay } from "../src/turn/cost-cap";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
@@ -107,48 +102,6 @@ describe("timezone-config", () => {
 	});
 
 	describe("AC-4: written times carry the configured zone's offset (America/New_York)", () => {
-		test("TASK documents: PROGRESS updated and context registration time", () => {
-			expect(renderProgress("T-20261111-01", T, NY)).toContain("updated: 2026-11-11T19:00:00-05:00\n");
-			const meta = {
-				taskId: "T-20261111-01",
-				hostLabel: "local",
-				repo: "/r",
-				worktree: "/r-t",
-				branch: "task/T-20261111-01",
-				agent: "t-20261111-01",
-				threadLink: "C1:1.1",
-				registeredAt: T,
-				timezone: NY,
-			};
-			const spec = {
-				title: "t",
-				goal: "g",
-				risk: "L1" as const,
-				repo: "/r",
-				scope: [],
-				exclusions: [],
-				acceptance: ["a"],
-			};
-			expect(renderContext(meta, spec, "원문")).toContain("등록: 2026-11-11T19:00:00-05:00");
-		});
-
-		test("TASK id date is the New York day", () => {
-			const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-				clock: { now: () => T },
-				timezone: NY,
-			});
-			const row = ledger.register({
-				title: "t",
-				risk: "L1",
-				originKey: "discord/dm/200000000000000001",
-				threadRef: "300000000000000001:400000000000000001",
-				host: null,
-				repo: "/r",
-				acceptance: [{ id: "AC-1", text: "a" }],
-			});
-			expect(row.taskId).toBe("T-20261111-01");
-		});
-
 		test("recall dates", () => {
 			const result = buildRecallBlock({
 				text: "지난번에 얘기한 grafana 대시보드 설정 기억나?",
@@ -216,37 +169,5 @@ describe("timezone-config", () => {
 			expect(floors).toContain("America/New_York ISO(오프셋 포함)");
 			expect(floors.slice(floors.indexOf(FLOORS_DYNAMIC_HEADING))).toContain("-05:00(America/New_York)");
 		});
-
-		test("TASK worker prompt", () => {
-			const prompt = buildTaskPrompt({
-				mode: "new",
-				taskId: "T-20261111-01",
-				worktree: "/r-t",
-				branch: "task/T-20261111-01",
-				docsDir: "/r-t/docs/tasks/T-20261111-01",
-				recordsInRepo: true,
-				timezone: NY,
-				now: T,
-			});
-			expect(prompt).toContain("`updated`(ISO8601, America/New_York -05:00)");
-		});
 	});
-});
-
-// Engines normalize impossible ISO dates (2026-02-31 → 3월 3일); parseIsoMs must reject them (a382).
-test("parseIsoMs rejects impossible and non-ISO dates", () => {
-	expect(parseIsoMs("2026-02-31T10:00:00Z")).toBeUndefined();
-	expect(parseIsoMs("2026-02-30T10:00:00Z")).toBeUndefined();
-	expect(parseIsoMs("2026-02-29T10:00:00Z")).toBeUndefined();
-	expect(parseIsoMs("2024-02-30T10:00:00Z")).toBeUndefined();
-	expect(parseIsoMs("2026-13-01T00:00:00Z")).toBeUndefined();
-	expect(parseIsoMs("June 5 2026")).toBeUndefined();
-	expect(parseIsoMs("")).toBeUndefined();
-});
-
-test("parseIsoMs keeps valid ISO timestamps", () => {
-	expect(parseIsoMs("2026-11-27T04:30:00Z")).toBe(Date.UTC(2026, 10, 27, 4, 30));
-	expect(parseIsoMs("2024-02-29T10:00:00Z")).toBe(Date.UTC(2024, 1, 29, 10));
-	expect(parseIsoMs("2026-11-27")).toBe(Date.UTC(2026, 10, 27));
-	expect(parseIsoMs("2026-10-26T15:35:00+09:00")).toBe(Date.parse("2026-10-26T15:35:00+09:00"));
 });

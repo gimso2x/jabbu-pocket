@@ -218,12 +218,11 @@ describe("fetchTimeout", () => {
 	});
 
 	test("every dashboard fetch site reads through fetchTimeout", () => {
-		// Dashboard page script: conversation, monitor, diff, task-work conversation load, trace load.
+		// Dashboard page script: conversation, monitor, diff, trace load.
 		for (const site of [
 			`fetchTimeout("api/thread/conversation?" + query.toString(), { cache: "no-store" }, 8000)`,
 			`fetchTimeout("api/monitor/detail?" + new URLSearchParams({ id: id }).toString(), { cache: "no-store" }, 8000)`,
 			`fetchTimeout("api/diff?" + query.toString(), { cache: "no-store" }, 8000)`,
-			`fetchTimeout(w.url + (before ? "&before=" + encodeURIComponent(before) : ""), { cache: "no-store" }, 8000)`,
 			`fetchTimeout(url, { cache: "no-store" }, 8000)`,
 		]) {
 			expect(SCRIPT).toContain(site);

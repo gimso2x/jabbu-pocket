@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createTaskHostOps, type TaskHostOps } from "../src/lanes/host";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { bootRuntime } from "../src/lanes/runtime";
+import { CHECK_JOB_TIMEOUT_MS, JOB_TIMEOUT_DETAIL } from "../src/lanes/signals";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED } from "../src/lanes/status";
 import type { LaneRow } from "../src/store/lane-rows";
-import { type CheckRun, createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
-import { CHECK_JOB_TIMEOUT_MS, JOB_TIMEOUT_DETAIL } from "../src/tasks/signals";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import {
@@ -610,7 +610,7 @@ function heldOps(): HeldOps {
 			}
 			inFlight += 1;
 			maxInFlight = Math.max(maxInFlight, inFlight);
-			const done = Promise.withResolvers<CheckRun>();
+			const done = Promise.withResolvers<Awaited<ReturnType<TaskHostOps["runCheck"]>>>();
 			const run: HeldCheck = {
 				worktree: input.worktree,
 				signal: input.signal,

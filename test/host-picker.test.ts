@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,8 +10,9 @@ import { renderDashboardMain } from "../src/dashboard/main-view";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
 import { clearRemotePeerHealthCache } from "../src/dashboard/remote-peer-health";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
-import { DiscordChannel } from "../src/discord/channel";
-import { buildDispatchTool } from "../src/dispatch/tool";
+import { evaluateRemote, type PickTaskHostInput, pickTaskHost, scoreHost } from "../src/dispatch/host-picker";
+import { resolveRemoteRepo } from "../src/dispatch/remote-repo";
+import { sshOmpHostOptions } from "../src/dispatch/ssh-omp-runtime";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import {
 	createRemoteProbeCache,
@@ -22,21 +22,8 @@ import {
 	type RemoteHostProbe,
 } from "../src/ops/remote-capacity";
 import { openStore } from "../src/store/db";
-import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
-import {
-	evaluateRemote,
-	type PickTaskHostInput,
-	pickTaskHost,
-	resolveRemoteRepo,
-	scoreHost,
-} from "../src/tasks/host-picker";
-import { TaskLedger } from "../src/tasks/ledger";
-import { resolveWorktreeMainRepo } from "../src/tasks/remote-repo";
-import { sshOmpHostOptions } from "../src/tasks/ssh-omp-runtime";
 import type { HostLoadReader } from "../src/turn/host-resources";
-import { makeHome, OWNER, type TestHome } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
-import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { makeHome, type TestHome } from "./helpers/bot-home";
 import { git } from "./helpers/git-fixtures";
 
 const NOW = Date.parse("2026-12-03T02:00:00Z");
@@ -82,9 +69,6 @@ const probeAnswer = (opts: Parameters<typeof probeStdout>[0]): RunProcessResult 
 	timedOut: false,
 });
 
-/** The call context of every `tool.execute` here: a signal nobody aborts. */
-const execCtx = { signal: new AbortController().signal };
-
 const idleHostLoad = (availGiB = 12, load15 = 0.5): Partial<HostLoadReader> => ({
 	meminfo: () => meminfoText(availGiB, 24),
 	loadavg: () => [load15, load15, load15],
@@ -97,7 +81,6 @@ const healthyDisk = (path = "/home/worker/work") => ({ path, freeBytes: 60 * GIB
 
 /** A pick for the jabbu-pocket checkout on an idle, roomy local host with a fresh probe cache; `over` replaces fields. */
 const pickInput = (run: ProcessRunner, over: Partial<PickTaskHostInput> = {}): PickTaskHostInput => ({
-	requestedHost: undefined,
 	specRepo: "/home/worker/work/jabbu-pocket",
 	localRunnable: true,
 	hostLoad: idleHostLoad(),
@@ -106,51 +89,6 @@ const pickInput = (run: ProcessRunner, over: Partial<PickTaskHostInput> = {}): P
 	run,
 	...over,
 });
-
-function makeFakeHostOps(): TaskHostOps & TaskResumeOps {
-	const files = new Map<string, string>();
-	return {
-		async pathExists(): Promise<HostResult<boolean>> {
-			return { ok: true, value: false };
-		},
-		async createWorktree(): Promise<HostResult<null>> {
-			return { ok: true, value: null };
-		},
-		async removeWorktree(): Promise<void> {},
-		async removeRecords(): Promise<void> {},
-		async writeFile(path, content): Promise<HostResult<null>> {
-			files.set(path, content);
-			return { ok: true, value: null };
-		},
-		async readFile(path): Promise<HostResult<string | undefined>> {
-			return { ok: true, value: files.get(path) };
-		},
-		async readBytes(): Promise<HostResult<Uint8Array | undefined>> {
-			return { ok: true, value: undefined };
-		},
-		async commitOnTaskBranch() {
-			return "ok" as const;
-		},
-		async branchDiff(): Promise<HostResult<string>> {
-			return { ok: true, value: "" };
-		},
-		async commitDocs(): Promise<HostResult<string>> {
-			return { ok: true, value: "a".repeat(40) };
-		},
-		async runCheck() {
-			return { code: 0, output: "", timedOut: false };
-		},
-		async headOf() {
-			return { sha: "b".repeat(40), clean: true };
-		},
-		async progressLag(): Promise<HostResult<ProgressLag>> {
-			return { ok: true, value: { progressCommit: "", codeCommitsSince: 0, progressDirty: false, otherDirty: 0 } };
-		},
-		async readPlan(): Promise<HostResult<string | undefined>> {
-			return { ok: true, value: undefined };
-		},
-	};
-}
 
 describe("dispatchPool config & live reload", () => {
 	const homes: Array<{ remove(): void }> = [];
@@ -459,86 +397,7 @@ describe("host-picker invariants", () => {
 		},
 	};
 
-	test("preserves explicit host/local, keeps defaultAuto=false on local, and pins agy to local with 0 SSH", async () => {
-		let sshCalls = 0;
-		const run: ProcessRunner = async () => {
-			sshCalls += 1;
-			return { code: 0, stdout: probeStdout({}), timedOut: false };
-		};
-		const common = pickInput(run, { dispatchHosts: baseHosts });
-		const pick = (requestedHost: string | undefined, defaultAuto: boolean, workerKind?: "agy") =>
-			pickTaskHost({ ...common, requestedHost, workerKind, dispatchPool: { defaultAuto } });
-
-		expect(await pick("local", true)).toMatchObject({
-			kind: "picked",
-			host: null,
-			auto: false,
-			reason: "explicit:local",
-		});
-		expect(await pick("node2", true)).toMatchObject({
-			kind: "picked",
-			host: "node2",
-			auto: false,
-			reason: "explicit:node2",
-		});
-		// Explicit host maps the repo like the auto path (r67 F1): node3's checkout differs.
-		expect(await pick("node3", true)).toMatchObject({
-			kind: "picked",
-			host: "node3",
-			repo: "/remote/node3/jabbu-pocket",
-			auto: false,
-			reason: "explicit:node3",
-		});
-		expect(await pick(undefined, false)).toMatchObject({
-			kind: "picked",
-			host: null,
-			auto: false,
-			reason: "default:local",
-		});
-		expect(await pick("auto", true, "agy")).toMatchObject({
-			kind: "picked",
-			host: null,
-			auto: false,
-			reason: "agy:local-only",
-		});
-		expect(sshCalls).toBe(0);
-	});
-
-	test("explicit host without a repo mapping is refused like a lane (r67 F1)", async () => {
-		const common = pickInput(async () => probeAnswer({}), { dispatchPool: { defaultAuto: true } });
-		const pick = (requestedHost: string, dispatchHosts: Record<string, DispatchHostConfig>) =>
-			pickTaskHost({ ...common, requestedHost, dispatchHosts });
-		// Registered host, no mapping for this repo: refused before anything is reserved.
-		await expect(
-			pick("node3", {
-				node3: {
-					ssh: "node3",
-					runtime: "ssh-omp",
-					pool: { enabled: true, weight: 25 },
-					repos: { "/other/repo": "/remote/other" },
-				},
-			}),
-		).rejects.toThrow("호스트 node3에 이 저장소의 매핑이 없습니다");
-		// Unregistered host keeps the old shape: downstream hostEntryOf refuses it.
-		await expect(pick("node9", {})).resolves.toMatchObject({
-			kind: "picked",
-			host: "node9",
-			repo: "/home/worker/work/jabbu-pocket",
-		});
-		// A registered host with no `repos` at all keeps the same-path convention (the documented
-		// setup): the local path is the remote path, so the start proceeds unmapped.
-		await expect(
-			pick("node3", { node3: { ssh: "node3", runtime: "ssh-omp", pool: { enabled: true, weight: 25 } } }),
-		).resolves.toMatchObject({
-			kind: "picked",
-			host: "node3",
-			repo: "/home/worker/work/jabbu-pocket",
-			auto: false,
-			reason: "explicit:node3",
-		});
-	});
-
-	test("uses entry.repos and lanes.land remotes fallback, skips unmapped or missing recordsDir without SSH", async () => {
+	test("uses entry.repos and lanes.land remotes fallback, skips unmapped hosts and disabled pools without SSH", async () => {
 		const probedHosts: string[] = [];
 		const run: ProcessRunner = async (cmd) => {
 			const sshHost = cmd[cmd.indexOf("--") + 1] ?? "";
@@ -549,35 +408,24 @@ describe("host-picker invariants", () => {
 			ssh: "node2",
 			runtime: "ssh-omp",
 			pool: { enabled: true, weight: 10 },
-			recordsDir: "/home/worker/node2-records",
 		};
 		const hosts: Record<string, DispatchHostConfig> = {
 			node2: node2Host,
-			noRecords: {
-				ssh: "norec",
-				runtime: "ssh-omp",
-				pool: { enabled: true, weight: 50 },
-				repos: { "/home/worker/work/app": "/srv/app" },
-			},
 			unmapped: {
 				ssh: "unmapped",
 				runtime: "ssh-omp",
 				pool: { enabled: true, weight: 50 },
-				recordsDir: "/srv/records",
 			},
 			disabledPool: {
 				ssh: "disabled",
 				runtime: "ssh-omp",
 				pool: { enabled: false, weight: 99 },
 				repos: { "/home/worker/work/app": "/srv/app" },
-				recordsDir: "/srv/records",
 			},
 		};
 		const picked = await pickTaskHost(
 			pickInput(run, {
-				requestedHost: "auto",
 				specRepo: "/home/worker/work/app/",
-				recordsRepo: "/home/worker/records",
 				dispatchHosts: hosts,
 				lanesLand: { "/home/worker/work/app": { mode: "pr", remotes: { node2: "/node2/work/app/" } } },
 			}),
@@ -677,7 +525,6 @@ describe("host-picker invariants", () => {
 		};
 		const res = await pickTaskHost(
 			pickInput(run, {
-				requestedHost: "auto",
 				dispatchPool: { defaultAuto: true },
 				dispatchHosts: baseHosts,
 				hostLoad: idleHostLoad(1.5, 0.5), // 1.5/24 = 6.25% < 10%
@@ -700,7 +547,6 @@ describe("host-picker invariants", () => {
 		};
 		const lowRes = await pickTaskHost(
 			pickInput(lowDiskRun, {
-				requestedHost: "auto",
 				localRunnable: false,
 				dispatchPool: { defaultAuto: true },
 				dispatchHosts: baseHosts,
@@ -742,198 +588,6 @@ describe("host-picker invariants", () => {
 	});
 });
 
-describe("buildDispatchTool integration with dispatchPool", () => {
-	const specInput = {
-		title: "3노드 자동 분배 테스트",
-		risk: "L2",
-		goal: "자동 호스트 선택 검증",
-		scope: ["src/a.ts"],
-		exclusions: ["없음"],
-		acceptance: ["통과"],
-		repo: "/home/worker/work/jabbu-pocket",
-	};
-
-	function makeToolRig(opts: {
-		pool?: DispatchPoolConfig;
-		hosts?: Record<string, DispatchHostConfig>;
-		run?: ProcessRunner;
-		hostLoad?: Partial<HostLoadReader>;
-		approve?: (summary: string) => Promise<"approved" | "denied">;
-	}) {
-		const db = new Database(":memory:", { strict: true });
-		const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => NOW } });
-		const transport = new FakeDiscordTransport();
-		const origins = new Set<string>();
-		const probeCache = createRemoteProbeCache();
-		const logs: string[] = [];
-		const tool = buildDispatchTool({
-			originKey: "discord/ch/100",
-			ompExecutable: "/usr/bin/omp",
-			homeDir: "/tmp/jabbu-pool-test",
-			workspaceDir: "/tmp/jabbu-pool-ws",
-			dispatchPool: () => opts.pool,
-			dispatchHosts: () => opts.hosts,
-			...(opts.approve !== undefined ? { approve: opts.approve } : {}),
-			tasks: {
-				ledger,
-				threadRef: () => "100:200",
-				rootText: () => "작업 요청",
-				channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
-				now: () => NOW,
-				timezone: "Asia/Seoul",
-				hostOps: () => makeFakeHostOps(),
-				hostLoad: opts.hostLoad ?? idleHostLoad(12),
-				diskHeadroom: () => healthyDisk(),
-				headless: {
-					sessionDirFor: (origin) => `/tmp/${origin}`,
-					ensureOrigin: (origin) => {
-						origins.add(origin);
-					},
-					hasOrigin: (origin) => origins.has(origin),
-					async route() {},
-					busy: () => false,
-					sessionFile: () => undefined,
-					lastAgyAnswer: () => undefined,
-					async pauseTurn() {
-						return { busy: false, settled: true };
-					},
-					async stopWhenIdle() {},
-					async resumePending() {},
-				},
-			},
-			probeCache,
-			run:
-				opts.run ??
-				(async (cmd) => {
-					if (cmd.join(" ").includes("realpath --"))
-						return { code: 0, stdout: "/node2/jabbu-pocket-t-20261203-01\n", timedOut: false };
-					return { code: 0, stdout: probeStdout({ freeMemGiB: 18, workers: 0 }), timedOut: false };
-				}),
-			log: { info: (e) => logs.push(e), warn: (e) => logs.push(e) },
-		});
-		return { tool, ledger, probeCache, logs };
-	}
-
-	const node2Config: DispatchHostConfig = {
-		ssh: "node2",
-		runtime: "ssh-omp",
-		workDir: "/home/worker/work",
-		pool: { enabled: true, weight: 10, maxWorkers: 3 },
-		repos: { "/home/worker/work/jabbu-pocket": "/node2/jabbu-pocket" },
-	};
-	const node3Config: DispatchHostConfig = {
-		ssh: "node3",
-		runtime: "ssh-omp",
-		workDir: "/home/worker/work",
-		pool: { enabled: true, weight: 25, maxWorkers: 3 },
-		repos: { "/home/worker/work/jabbu-pocket": "/node3/jabbu-pocket" },
-	};
-	const hosts: Record<string, DispatchHostConfig> = { node2: node2Config, node3: node3Config };
-
-	test("auto-picks node2 when defaultAuto=true, maps remote repo, records ssh-omp, and spreads next task", async () => {
-		const run: ProcessRunner = async (cmd) => {
-			const host = cmd[cmd.indexOf("--") + 1];
-			if (host === "node3" && cmd.join(" ").includes("/proc/meminfo")) {
-				return { code: 255, stdout: "", stderr: "down", timedOut: false };
-			}
-			if (cmd.join(" ").includes("realpath --")) {
-				return { code: 0, stdout: "/node2/jabbu-pocket-t-20261203-01\n", timedOut: false };
-			}
-			return { code: 0, stdout: probeStdout({ freeMemGiB: 18, workers: 0 }), timedOut: false };
-		};
-		const { tool, ledger, logs } = makeToolRig({ pool: { defaultAuto: true }, hosts, run });
-
-		const out1 = await tool.execute({ task: "원격으로 처리", taskSpec: specInput }, execCtx);
-		expect(out1).toContain("T-20261203-01 등록·시작했습니다 (워크트리 node2:/node2/jabbu-pocket-t-20261203-01");
-		expect(ledger.require("T-20261203-01").runtime).toBe("ssh-omp");
-		expect(ledger.require("T-20261203-01").repo).toBe("/node2/jabbu-pocket");
-		expect(logs).toContain("dispatch_pool_picked");
-
-		// Explicit host:"local" overrides defaultAuto=true
-		const out2 = await tool.execute({ host: "local", task: "로컬에서 처리", taskSpec: specInput }, execCtx);
-		expect(out2).toContain("T-20261203-02 등록·시작했습니다 (워크트리 local:");
-		expect(ledger.require("T-20261203-02").runtime).toBe("headless");
-	});
-
-	test("supports explicit host:auto when defaultAuto=false, and enforces host:auto/local guards", async () => {
-		const { tool, ledger } = makeToolRig({ pool: { defaultAuto: false }, hosts: { node2: node2Config } });
-
-		const autoPicked = await tool.execute({ host: "auto", task: "자동 선택 실행", taskSpec: specInput }, execCtx);
-		expect(autoPicked).toContain("T-20261203-01 등록·시작했습니다 (워크트리 node2:");
-
-		const localStarted = await tool.execute({ host: "local", task: "로컬 실행", taskSpec: specInput }, execCtx);
-		expect(localStarted).toContain("T-20261203-02 등록·시작했습니다 (워크트리 local:");
-		expect(ledger.require("T-20261203-02").host).toBeNull();
-
-		// Resume with host:"local" succeeds on local task, fails on remote task; host:"auto" is rejected on resume and non-taskSpec
-		const resumedLocal = await tool.execute(
-			{ host: "local", task: "이어서 해", taskSpec: { id: "T-20261203-02" } },
-			execCtx,
-		);
-		expect(resumedLocal).toContain("T-20261203-02:");
-		await expect(
-			tool.execute({ host: "local", task: "틀림", taskSpec: { id: "T-20261203-01" } }, execCtx),
-		).rejects.toThrow("host 불일치");
-		await expect(
-			tool.execute({ host: "auto", task: "재개", taskSpec: { id: "T-20261203-01" } }, execCtx),
-		).rejects.toThrow("taskSpec 재개에는 host: auto를 쓸 수 없습니다");
-		await expect(tool.execute({ host: "auto", name: "a1", task: "조사" }, execCtx)).rejects.toThrow(
-			"host: auto는 taskSpec 신규 등록에서만 쓸 수 있습니다",
-		);
-
-		// Non-taskSpec worker read with host:"local" routes to local worker
-		const readLocal = await tool.execute({ host: "local", name: "t-20261203-02" }, execCtx);
-		expect(readLocal).toContain("▸ t-20261203-02 최근 출력:");
-	});
-
-	test("handles pool refusal and single force approval card", async () => {
-		let approveCalls = 0;
-		const run: ProcessRunner = async (cmd) => {
-			if (cmd.join(" ").includes("/proc/meminfo")) {
-				return { code: 0, stdout: probeStdout({ freeMemGiB: 16, workers: 3 }), timedOut: false };
-			}
-			if (cmd.join(" ").includes("realpath --")) {
-				return { code: 0, stdout: "/node2/jabbu-pocket-t-20261203-01\n", timedOut: false };
-			}
-			return { code: 0, stdout: "", timedOut: false };
-		};
-		const rigDenied = makeToolRig({
-			pool: { defaultAuto: true },
-			hosts: { node2: node2Config },
-			hostLoad: idleHostLoad(1),
-			run,
-			approve: async () => {
-				approveCalls += 1;
-				return "denied";
-			},
-		});
-
-		const refused = await rigDenied.tool.execute({ task: "강행 없이 요청", taskSpec: specInput }, execCtx);
-		expect(refused).toContain("시작 거부:");
-		expect(refused).toContain("node2: activeWorkers 3/3");
-		expect(approveCalls).toBe(0);
-
-		const forcedDenied = await rigDenied.tool.execute({ task: "강행 거부", force: true, taskSpec: specInput }, execCtx);
-		expect(forcedDenied).toContain("시작 거부:");
-		expect(approveCalls).toBe(1);
-
-		let forceApprovedCalls = 0;
-		const rigApproved = makeToolRig({
-			pool: { defaultAuto: true },
-			hosts: { node2: node2Config },
-			hostLoad: idleHostLoad(1),
-			run,
-			approve: async () => {
-				forceApprovedCalls += 1;
-				return "approved";
-			},
-		});
-		const forcedOk = await rigApproved.tool.execute({ task: "강행 승인", force: true, taskSpec: specInput }, execCtx);
-		expect(forceApprovedCalls).toBe(1);
-		expect(forcedOk).toContain("T-20261203-01 등록·시작했습니다 (워크트리 node2:");
-	});
-});
-
 describe("dashboard dispatchPool snapshot and card rendering", () => {
 	const homes: Array<{ remove(): void }> = [];
 	beforeEach(() => {
@@ -971,7 +625,6 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 			},
 			run,
 			ompVersion: async () => "omp 19.4.1",
-			hostOps: () => makeFakeHostOps(),
 			usageLimits: true,
 			...over,
 		});
@@ -1247,8 +900,6 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 
 		const entry = { repos: { [mainRepo]: "/remote/sepwork" } };
 		expect(resolveRemoteRepo(wtDir, "oci2", entry)).toBe("/remote/sepwork");
-		// The main checkout itself is not a linked worktree (its git dir carries no commondir file).
-		expect(resolveWorktreeMainRepo(mainRepo)).toBeUndefined();
 
 		// Without core.worktree the main checkout is undiscoverable from the common dir (even `git worktree list`
 		// reports the git dir as the main worktree): the mapping stays undefined, local-only, as before.
@@ -1267,7 +918,6 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 		writeFileSync(join(bareWtGitDir, "commondir"), "../..\n");
 		writeFileSync(join(bareWt, ".git"), `gitdir: ${bareWtGitDir}\n`);
 		expect(resolveRemoteRepo(bareWt, "oci2", entry)).toBeUndefined();
-		expect(resolveWorktreeMainRepo(bareWt)).toBeUndefined();
 	});
 
 	test("r70 F6: a duplicate core.worktree keeps the last value, under a commented [core] header", () => {

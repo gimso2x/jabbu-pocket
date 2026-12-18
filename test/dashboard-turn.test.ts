@@ -5,100 +5,68 @@ import { type InboxEntry, inboxEntries, tabSignal } from "../src/dashboard/inbox
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderMarkdown } from "../src/dashboard/markdown";
 import { type DashboardServerOptions, startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot, TaskInfo } from "../src/dashboard/snapshot";
-import { DIFF_TOO_LARGE_UNMET, taskTurnFields, turnOf } from "../src/dashboard/turn";
+import type { DashboardSnapshot } from "../src/dashboard/snapshot";
+import { turnOf } from "../src/dashboard/turn";
+import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { OmpEvent } from "../src/omp/driver";
-import { type CommitCheck, checkTask, digest } from "../src/tasks/checker";
-import { acceptanceItems, renderSpec } from "../src/tasks/docs";
-import type { TaskRow } from "../src/tasks/ledger";
-import { offSnapshot, taskMaker } from "./helpers/dashboard-fixtures";
+import { offSnapshot, threadMaker } from "./helpers/dashboard-fixtures";
 import { within } from "./helpers/within";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");
 
-const task = taskMaker({
-	risk: "L3",
-	updatedAt: "2026-11-25T11:00:00+09:00",
-	worker: { ok: true, status: "working" },
-});
+const makeThread = threadMaker({ threadRef: null });
+const thread = (originKey: string, column: ThreadInfo["column"], title: string, extra: Partial<ThreadInfo> = {}) =>
+	makeThread({ originKey, column, title, ...extra });
 
-const lone = (info: TaskInfo): InboxEntry => ({
-	id: info.taskId,
-	kind: "task",
+const lone = (info: ThreadInfo): InboxEntry => ({
+	id: info.originKey,
 	col: "done",
 	since: NOW,
 	title: info.title,
-	machine: info.host,
-	taskId: info.taskId,
-	task: info,
+	machine: info.install ?? "",
+	thread: info,
 });
 
-// The table of the plan, each row against the value the daemon writes: `judge` from the sweep's notices
-// (src/tasks/sweeper.ts nudge/nudgecap, src/tasks/checker.ts pendingChecks), `land.state` from `tasks.land_json`.
 describe("turnOf: one group per fixed snapshot", () => {
-	test("판정 막힘 diff too large (judge=diff, last unmet notice) → 내 차례", () => {
-		const turn = turnOf(lone(task("T-1", { judge: "diff" })));
-		expect(turn.group).toBe("mine");
-		expect(turn.word).toBe("판정 막힘");
-		expect(turn.mark).toBe("!");
-		expect(`${turn.line} ${turn.reason}`).not.toContain("diff too large");
-	});
-
 	test.each([
-		["판정 막힘 nudgecap (judge=nudgecap) → 내 차례", lone(task("T-2", { judge: "nudgecap" })), { group: "mine" }],
 		[
-			"질문 멈춤 (blocked + PROGRESS question) → 내 차례, the question is the first line",
-			lone(task("T-3", { status: "blocked", decision: { question: "A안과 B안 중 무엇으로 갈까요?" } })),
-			{ group: "mine", word: "질문", line: "A안과 B안 중 무엇으로 갈까요?" },
+			"실패한 마지막 턴 (attention) → 내 차례",
+			lone(thread("k:a", "attention", "확인해 주세요")),
+			{ group: "mine", word: "대화 확인", mark: "!", line: "확인해 주세요", reason: "마지막 턴 실패" },
 		],
 		[
-			"오너 결정 review (status review, no land, no gate) → 내 차례",
-			lone(task("T-5", { status: "review" })),
-			{ group: "mine", word: "결정 대기" },
+			"진행 중 (working) → 진행 중",
+			lone(thread("k:w", "working", "작업")),
+			{ group: "working", word: "대화 중", mark: "spin" },
 		],
-		[
-			"PR 착지 중 review (land.state=active) → 진행 중",
-			lone(task("T-6", { status: "review", land: "active" })),
-			{ group: "working", word: "머지 중", mark: "spin" },
-		],
-		[
-			"게이트 진행 중 review (gate=running) → 진행 중",
-			lone(task("T-7", { status: "review", gate: "running" })),
-			{ group: "working" },
-		],
+		["쉬는 중 (done) → 확인함", lone(thread("k:d", "done", "끝")), { group: "done", word: "쉬는 중", mark: "ring" }],
 	])("%s", (_title, entry, want) => {
 		expect(turnOf(entry)).toMatchObject(want);
 	});
 
-	test("PR 착지 멈춤 review (land=blocked|held, stale gate=running) → 내 차례", () => {
-		for (const land of ["blocked", "held"] as const) {
-			expect(turnOf(lone(task("T-7b", { status: "review", land, gate: "running" })))).toMatchObject({
-				group: "mine",
-				mark: "!",
-				word: "결정 대기",
-				reason: "PR 머지 멈춤 · 오너 확인 필요",
-			});
+	test("a stalled thread says 멈춤 의심 whether it works or needs the owner", () => {
+		for (const column of ["working", "attention"] as const) {
+			const stalled = thread(`k:${column}`, column, "t");
+			stalled.latest.stalled = true;
+			expect(turnOf(lone(stalled)).reason).toBe("멈춤 의심");
 		}
 	});
 
-	test("판정 대기 pendingChecks (judge=pending) → 진행 중", () => {
-		const turn = turnOf(lone(task("T-8", { judge: "pending", worker: { ok: true, status: "idle" } })));
-		expect(turn).toMatchObject({ group: "working", word: "판정 대기" });
-	});
-
 	test("inboxEntries stores the group turnOf gives without read marks", () => {
-		const s = {
-			tasks: { ok: true, items: [task("T-10", { judge: "diff" }), task("T-11", { status: "review", land: "active" })] },
-		} as unknown as DashboardSnapshot;
+		const s = snapshotOf([thread("k:a", "attention", "a"), thread("k:w", "working", "w"), thread("k:d", "done", "d")]);
 		expect(inboxEntries(s).map((entry) => [entry.id, entry.col])).toEqual([
-			["T-10", "mine"],
-			["T-11", "working"],
+			["k:a", "mine"],
+			["k:w", "working"],
 		]);
 	});
 });
 
-const snapshotOf = (items: TaskInfo[]): DashboardSnapshot =>
-	offSnapshot({ generatedAt: "2026-11-25T12:00:00+09:00", tasks: { ok: true, items } });
+function snapshotOf(threads: ThreadInfo[]): DashboardSnapshot {
+	return offSnapshot({
+		generatedAt: "2026-11-25T12:00:00+09:00",
+		turns: { ok: true, items: [], threads },
+	});
+}
 /** One `<a …>` row of the inbox by its `data-row`. */
 const rowHtml = (html: string, id: string): string => {
 	const at = html.indexOf(`data-row="${id}"`);
@@ -111,18 +79,13 @@ const groupIds = (html: string, id: string): string[] => {
 	return [...section.matchAll(/<a class="card trow[^"]*"[^>]*data-row="([^"]+)"/g)].map((m) => m[1] ?? "");
 };
 
+const ASKED = "k:asked";
 const MIXED_SNAPSHOT = snapshotOf([
-	task("T-20261125-31", { status: "blocked", decision: { question: "A안으로 갈까요?" } }),
-	task("T-20261125-32", {
-		judge: "diff",
-		progress: { status: "working", updated: "", current: "diff too large 반복", blockedReason: "" },
-	}),
-	task("T-20261125-33", { status: "review", land: "active" }),
-	task("T-20261125-34", { worker: { ok: true, status: "working" } }),
+	thread(ASKED, "attention", "A안으로 갈까요?"),
+	thread("k:failed", "attention", "다시 시도"),
+	thread("k:busy", "working", "진행 중인 대화"),
 ]);
 describe("the inbox draws turnOf only", () => {
-	const ASKED = "T-20261125-31";
-	const STUCK = "T-20261125-32";
 	test("AC-2: a read 내 차례 question stays in 내 차례; reading only turns its unread dot off", () => {
 		const unread = renderDashboardMain(MIXED_SNAPSHOT, NOW, { unread: [ASKED] });
 		const read = renderDashboardMain(MIXED_SNAPSHOT, NOW, { unread: [] });
@@ -158,146 +121,6 @@ describe("the inbox draws turnOf only", () => {
 			expect(inbox).toContain(`<span class="view-sum">확인 필요 <b>${mine}</b></span>`);
 			expect(tabSignal(MIXED_SNAPSHOT, false).count).toBe(mine);
 		}
-	});
-
-	test("AC-4: no row renders the judge's 'diff too large'", () => {
-		for (const view of ["inbox", "list"]) {
-			const html = renderDashboardMain(MIXED_SNAPSHOT, NOW, { view, unread: [] });
-			const rows = [...html.matchAll(/<(a|tr) [^>]*data-row="[^"]+"[\s\S]*?<\/\1>/g)].map((m) => m[0]).join("\n");
-			expect(rows).toContain(STUCK);
-			expect(rows).not.toContain("diff too large");
-			expect(html).not.toContain("diff too large");
-		}
-		const stuck = rowHtml(renderDashboardMain(MIXED_SNAPSHOT, NOW), STUCK);
-		expect(stuck).toContain('<b class="tw">판정 막힘</b>');
-	});
-});
-
-const row = (extra: Partial<TaskRow> = {}): TaskRow =>
-	({
-		taskId: "T-20261125-99",
-		status: "working",
-		repo: "local:/srv/work/demo-repo",
-		createdAt: NOW - 3_600_000,
-		notices: {},
-		workerModel: null,
-		gate: null,
-		land: null,
-		...extra,
-	}) as TaskRow;
-const judged = (reached: boolean, question = "") => ({
-	reached,
-	decision: { question, recommend: "", impact: "", fallbackOk: false },
-});
-
-describe("taskTurnFields: the ledger values behind judge, land and gate", () => {
-	test("the diff-too-large unmet key is the one checkTask's judgement digests", async () => {
-		const meta = {
-			taskId: "T-20261125-99",
-			hostLabel: "local",
-			repo: "/w/repo",
-			worktree: "/w/repo-T",
-			branch: "task/T-20261125-99",
-			agent: "t-20261125-99",
-			threadLink: "x",
-			registeredAt: 0,
-			timezone: "Asia/Seoul",
-		};
-		const snapshot = acceptanceItems(["기준"]);
-		const spec = renderSpec(
-			meta,
-			{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: meta.repo },
-			snapshot,
-		).replaceAll("- [ ] AC-", "- [x] AC-");
-		const progress = `---\ntask: ${meta.taskId}\nstatus: working\nupdated: 2026-11-25T10:00:00+09:00\ncurrent: S1\nnext: x\nblocked_reason: \n---\n# 단계\n- [x] S1: a | 완료 조건: b | 증거: test\n`;
-		const judgement = await checkTask({
-			snapshot,
-			spec,
-			progress,
-			outcome: "## AC-1\n- test: bun test → 5 pass 0 fail\n",
-			commitCheck: async (): Promise<CommitCheck> => "ok",
-			integrity: async () => ({ error: "diff too large" }),
-		});
-		expect(`unmet:${digest(judgement.problems)}`).toBe(DIFF_TOO_LARGE_UNMET);
-	});
-
-	test("judge: diff from the last unmet since the nudge base, nudgecap, pending from a met judgement", () => {
-		const at = NOW - 60_000;
-		expect(taskTurnFields(row({ notices: { [DIFF_TOO_LARGE_UNMET]: at } }), judged(true)).judge).toBe("diff");
-		const newer = { [DIFF_TOO_LARGE_UNMET]: at - 10, "unmet:000000000000": at };
-		expect(taskTurnFields(row({ notices: newer }), judged(false)).judge).toBeUndefined();
-		const resumed = { [DIFF_TOO_LARGE_UNMET]: at - 10, [`resume:${at}`]: at };
-		expect(taskTurnFields(row({ notices: resumed }), judged(true)).judge).toBe("pending");
-		const created = NOW - 3_600_000;
-		expect(taskTurnFields(row({ notices: { [`nudgecap:${created}`]: at } }), judged(false)).judge).toBe("nudgecap");
-		expect(taskTurnFields(row(), judged(true)).judge).toBe("pending");
-		expect(taskTurnFields(row({ status: "blocked" }), judged(true)).judge).toBeUndefined();
-	});
-
-	test("repo, worker model, land state, decision question and a gate start newer than its receipt", () => {
-		const review = row({
-			status: "review",
-			workerModel: "glm/glm-5.4:high",
-			notices: { "gate:abc123:rt0:review:1": NOW },
-			gate: { review: { at: NOW - 10 } } as TaskRow["gate"],
-		});
-		expect(taskTurnFields(review, judged(true, "머지할까요?"))).toEqual({
-			repo: "demo-repo",
-			workerModel: "glm/glm-5.4:high",
-			decision: { question: "머지할까요?" },
-			gate: "running",
-		});
-		const landing = row({ status: "review", land: { state: "active" } as TaskRow["land"] });
-		expect(taskTurnFields(landing, undefined)).toEqual({ repo: "demo-repo", land: "active" });
-		const done = row({
-			status: "review",
-			notices: { "gate:abc123:rt0:review:1": NOW - 10 },
-			gate: { review: { at: NOW } } as TaskRow["gate"],
-		});
-		expect(taskTurnFields(done, undefined).gate).toBeUndefined();
-	});
-
-	test("gate=running is suppressed once PR landing moved past rework, and kept for rework/none", () => {
-		for (const state of ["active", "blocked", "held"] as const) {
-			for (const kind of ["review", "qa"] as const) {
-				const fields = taskTurnFields(
-					row({
-						status: "review",
-						land: { state } as TaskRow["land"],
-						notices: { [`gate:abc123:rt0:${kind}:1`]: NOW },
-					}),
-					undefined,
-				);
-				expect(fields.gate).toBeUndefined();
-			}
-		}
-		const blockedFields = taskTurnFields(
-			row({
-				status: "review",
-				land: { state: "blocked" } as TaskRow["land"],
-				notices: { "gate:abc123:rt0:review:1": NOW },
-			}),
-			undefined,
-		);
-		expect(turnOf(lone(task("T-20261126-08", { status: "review", ...blockedFields })))).toMatchObject({
-			group: "mine",
-			word: "결정 대기",
-			reason: "PR 머지 멈춤 · 오너 확인 필요",
-		});
-		expect(
-			taskTurnFields(
-				row({
-					status: "review",
-					land: { state: "rework" } as TaskRow["land"],
-					notices: { "gate:abc123:rt0:qa:1": NOW },
-				}),
-				undefined,
-			).gate,
-		).toBe("running");
-		expect(
-			taskTurnFields(row({ status: "review", land: null, notices: { "gate:abc123:rt0:review:1": NOW } }), undefined)
-				.gate,
-		).toBe("running");
 	});
 });
 

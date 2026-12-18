@@ -84,7 +84,7 @@ export function isAutoFollowupRow(row: Pick<InboundRow, "injected" | "textRef">)
 	return row.injected && row.textRef.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX);
 }
 /**
- * Work the bot starts by itself, not at the owner's word: a peer bot's message, a monitor or [TASK] origin's row, a lane's
+ * Work the bot starts by itself, not at the owner's word: a peer bot's message, a monitor or task-worker origin's row, a lane's
  * automatic instruction (`lane:<name>:<kind>:<seq>`), an injected `[자동 후속` report (I18/D20). A frozen bot holds exactly
  * these. A resume row (`cut-<original id>`) is classed by its original id (a cut `[자동 후속` turn's carries the prefix).
  */

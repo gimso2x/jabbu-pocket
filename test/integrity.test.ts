@@ -3,15 +3,12 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { realProcessRunner } from "../src/dispatch/omp";
 import { laneDeclared, planPathsIn } from "../src/lanes/declared";
 import { classifyLaneCompletion, LaneDiffUnavailable, laneDiffUnavailableRefusal } from "../src/lanes/integrity";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { skippedTest, stubThrow } from "../src/lanes/line-scan";
 import { GitOutputCapError, gitRunner } from "../src/lanes/verify";
-import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { LaneRow } from "../src/store/lane-rows";
-import { taskChangedPaths } from "../src/tasks/progress-evidence";
 
 const DIFF = (file: string, ...lines: string[]): string =>
 	[`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -0,0 +1,1 @@", ...lines].join("\n");
@@ -380,7 +377,7 @@ describe("collectLaneDiff after a rebase (qa50b H-5)", () => {
 	});
 });
 
-describe("lane and task diffs never run diff.external (qa-d M-3)", () => {
+describe("lane diffs never run diff.external (qa-d M-3)", () => {
 	const roots: string[] = [];
 	afterAll(() => {
 		for (const dir of roots) rmSync(dir, { recursive: true, force: true });
@@ -437,21 +434,6 @@ describe("lane and task diffs never run diff.external (qa-d M-3)", () => {
 		const { diff } = await collectLaneDiff(dir, { baseSha: first }, git(dir, "rev-parse", "HEAD"));
 		expect(diff).toContain("+two");
 		expect(existsSync(join(root, "ran"))).toBe(false);
-	});
-
-	test("taskChangedPaths lists the files without the external program", async () => {
-		const { root, dir } = externalDiffRepo(markerScript);
-		writeFileSync(join(dir, "f.txt"), "three\n");
-		const commands: string[][] = [];
-		const run: ProcessRunner = (cmd, opts) => {
-			commands.push(cmd);
-			return realProcessRunner(cmd, opts);
-		};
-		expect(await taskChangedPaths(dir, run)).toEqual({ ok: true, paths: ["f.txt"] });
-		expect(existsSync(join(root, "ran"))).toBe(false);
-		const diffs = commands.filter((cmd) => cmd.includes("diff"));
-		expect(diffs.length).toBeGreaterThan(0);
-		for (const cmd of diffs) expect(cmd).toEqual(expect.arrayContaining(["--no-ext-diff", "--no-textconv"]));
 	});
 
 	test("gitRunner's timeout ends the whole process group, a grandchild holding the pipe included", async () => {

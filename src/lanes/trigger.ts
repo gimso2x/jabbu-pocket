@@ -3,9 +3,9 @@ import { parseCommand, promptTextOf } from "../core/types";
 import type { AcceptanceItem } from "../lane-meta-deps";
 import type { TodoPhase } from "../omp/driver";
 import type { LaneLandState, LaneStatus } from "../store/lane-rows";
-import { withoutCheckTail } from "../tasks/signals";
 import { type WorkflowChoice, workflowLine } from "../workflow-names";
 import { isGithubRepo } from "./pr";
+import { withoutCheckTail } from "./signals";
 import { scanLaneTrigger } from "./trigger-format";
 
 export interface LaneTrigger {

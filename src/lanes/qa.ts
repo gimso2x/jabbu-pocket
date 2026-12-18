@@ -7,7 +7,7 @@ import type { ProcessRunner } from "../omp/process-runner-types";
 import { redact } from "../redact";
 import type { LaneQa } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import type { LaneQaPolicy } from "../tasks/auto-land-policy";
+import type { LaneQaPolicy } from "./auto-land-policy";
 import { clipGateSections } from "./gate-sections";
 import { cleanQaWorktrees, createQaCopy, type OvnfsRunner, removeQaCopy, resolveOvnfsRunner } from "./qa-copy";
 import { type RemoteQaDeps, receiptBuilders, remoteQaField, runRemoteQa } from "./qa-remote";
@@ -60,7 +60,7 @@ export interface LaneQaDeps {
 	remoteQa?: RemoteQaDeps;
 }
 
-/** The QA's deps out of the reviewer's setup (the lanes' and the [TASK] gate's QA share it): its overlays go to `reviewsDir`. */
+/** The QA's deps out of the reviewer's setup: its overlays go to `reviewsDir`. */
 export function qaDepsOf(
 	reviewer: Omit<LaneReviewDeps, "headOf" | "now">,
 	worktreesDir: string,

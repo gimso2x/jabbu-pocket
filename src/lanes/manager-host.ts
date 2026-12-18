@@ -1,7 +1,7 @@
 // 레인 worktree의 제거·시작 잔여물 정리와 파일 증거 보존의 묶음. manager.ts의 줄 수 래칫 안에서 이 주제를 나눠 둔다.
 import { existsSync } from "node:fs";
-import { worktreePathOf } from "../tasks/docs";
-import type { TaskHostOps } from "../tasks/host";
+import { worktreePathOf } from "./docs";
+import type { TaskHostOps } from "./host";
 import { type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
 import { type LaneTree, laneTreeLeft } from "./lane-tree";
 import { defaultGit } from "./verify";

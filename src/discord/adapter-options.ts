@@ -33,11 +33,9 @@ export interface DiscordAdapterOptions {
 	peerWake?: PeerWakeOverrides | undefined;
 	/** Peer input cap per thread (top-level `peerHopLimit`). Default `DEFAULT_PEER_HOP_LIMIT`. */
 	peerHopLimit?: { turns: number; windowMinutes: number } | undefined;
-	/** Whether a thread root is a registered [TASK]: its status reaction belongs to the task sweep. */
-	isTaskRoot?: ((threadRef: string) => boolean) | undefined;
-	/** Whether an open lane or [TASK] owns the thread's `[working]`/`[waiting]`/`[done]` title word. */
+	/** Whether an open lane owns the thread's `[working]`/`[waiting]`/`[done]` title word. */
 	isManagedThread?: ((threadRef: string) => boolean) | undefined;
-	/** Whether any lane or [TASK] — open or closed — ever owned the thread: a closed lane's or done task's thread that 404s is deleted, not not-yet-created. */
+	/** Whether any lane — open or closed — ever owned the thread: a closed lane's thread that 404s is deleted, not not-yet-created. */
 	wasManagedThread?: ((threadRef: string) => boolean) | undefined;
 	/** How many armed follow-ups of the thread are open: with any, a finished turn leaves `[waiting]`, not `[done]`. */
 	openFollowups?: ((threadRef: string) => number) | undefined;

@@ -26,8 +26,6 @@ export const LAND_COVERED = [
 	"src/lanes/pr-land-steps.ts",
 	"src/lanes/land.ts",
 	"src/lanes/land-outside.ts",
-	"src/tasks/pr-land-task.ts",
-	"src/tasks/base-rewrite.ts",
 ] as const;
 
 /** 덮인 파일 게이트 하나: 모델의 이름, 그 모델이 다루는 파일, 기록 파일. */

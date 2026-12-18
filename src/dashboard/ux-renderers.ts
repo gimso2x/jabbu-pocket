@@ -1,4 +1,4 @@
-import type { DashboardSnapshot, FlowChainInfo } from "./snapshot";
+import type { DashboardSnapshot } from "./snapshot";
 import { esc, TURN_STATE_LABELS } from "./text";
 import type { TraceSpan } from "./trace";
 
@@ -11,18 +11,11 @@ import type { TraceSpan } from "./trace";
 /** Resolves sticky detail-bar title and Discord link for SSR page rendering. */
 export function detailBarMeta(
 	s: DashboardSnapshot,
-	view: string | undefined,
-	open: { kind: string; id: string } | undefined,
 	found: { install?: string; originKey: string; threadRef: string | null; latest: { state: string } } | undefined,
 	headHtml: string,
 	discordHrefOf: (guild: string | null | undefined, originKey: string, threadRef: string | null) => string,
 ): { barTitle: string; discordHref: string } {
-	const flowItem = open?.kind === "task" || (open?.kind === "item" && view === "flow");
-	const chain =
-		flowItem && s.flows?.ok ? s.flows.items.find((c) => c.tasks.some((step) => step.taskId === open.id)) : undefined;
-	const discordHref = found
-		? discordHrefOf(s.discordGuild, found.originKey, found.threadRef)
-		: (chain?.discordHref ?? "");
+	const discordHref = found ? discordHrefOf(s.discordGuild, found.originKey, found.threadRef) : "";
 	const raw = /<h2 class="detail-title"[^>]*>([\s\S]*?)<\/h2>/.exec(headHtml)?.[1] ?? "";
 	const bot = found ? esc(found.install ?? s.botName ?? "") : "";
 	const barTitle = found
@@ -69,55 +62,6 @@ export function renderNavExtras(view: string, moreWarn: boolean, theme: string, 
 		`<button type="button" class="seg-item" data-theme-set="${mode}" aria-pressed="${theme === mode}">${text}</button>`;
 	const foot = `<div class="nav-foot"><div class="seg" role="group" aria-label="테마">${themeBtn("system", "시스템")}${themeBtn("light", "라이트")}${themeBtn("dark", "다크")}</div></div>`;
 	return `${moreBtn}<div class="nav-sheet">${secondaryNav}${foot}</div>`;
-}
-
-/** Flow view cards: open chains expanded, completed chains folded into 1-line accordions with a toggle bar. */
-export function renderFlowCards(
-	chains: FlowChainInfo[],
-	selected: string,
-	renderChain: (chain: FlowChainInfo, focus: string, panel: boolean) => string,
-): string {
-	const at = (iso: string | null | undefined): string => (iso ? iso.slice(5, 16).replace("T", " ") : "-");
-	const openCount = chains.filter((chain) => chain.here !== null).length;
-	const closedCount = chains.length - openCount;
-	const bar = `<div class="flow-bar"><span class="view-sum">진행 중 <b>${openCount}</b> · 완료 <b>${closedCount}</b></span>${
-		closedCount > 1
-			? '<button type="button" class="button is-ghost is-sm" data-flow-closed-toggle aria-expanded="false">완료 모두 펼치기</button>'
-			: ""
-	}</div>`;
-	const cards = chains.map((chain) => {
-		const closed = chain.here === null;
-		const first = chain.tasks[0]?.createdAt;
-		const meta = [`TASK ${chain.total}개`, `${at(first)} ~ ${at(chain.updatedAt)}`, chain.place ?? ""]
-			.filter((part) => part !== "")
-			.join(" · ");
-		const body = renderChain(chain, selected, false);
-		if (!closed) {
-			const pct = chain.total === 0 ? 0 : Math.round((chain.done / chain.total) * 100);
-			return `<section class="flow-card" data-thread="${esc(chain.threadRef)}"><h2 class="flow-title"><span>${esc(
-				chain.title,
-			)}</span><small><span class="meter" role="img" aria-label="진행 ${pct}%"><i style="width:${pct}%"></i></span>${chain.done}/${chain.total} 완료</small></h2><p class="flow-meta">${esc(
-				meta,
-			)}</p>${body}</section>`;
-		}
-		const hasSel = selected !== "" && chain.tasks.some((step) => step.taskId === selected);
-		// A folded chain still names what it did: identical request titles ("서팍 요청 · ⚠️ 수정 필요") repeat, the TASK titles do not.
-		const hints = chain.tasks
-			.map((step) => step.title)
-			.filter((title) => title !== "")
-			.slice(0, 2)
-			.join(" · ");
-		return `<section class="flow-card is-closed" data-thread="${esc(
-			chain.threadRef,
-		)}"><details class="flow-fold" id="flow-${esc(chain.threadRef)}"${
-			hasSel ? " open" : ""
-		}><summary class="flow-fold-sum"><h2 class="flow-title"><span>${esc(
-			chain.title,
-		)}</span><small>${chain.done}/${chain.total} 완료</small></h2><span class="flow-meta">${esc(meta)}</span>${
-			hints === "" ? "" : `<span class="flow-tasks" title="${esc(hints)}">${esc(hints)}</span>`
-		}</summary>${body}</details></section>`;
-	});
-	return `${bar}<div class="flow-list">${cards.join("")}</div>`;
 }
 
 /** 4-quadrant Anti-Theater approval card grid preserving `<dt>/<dd>` semantics. */

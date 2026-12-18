@@ -9,18 +9,14 @@ import {
 	renderConversation,
 	renderDetailTabs,
 	renderDiffDetail,
-	renderFlowChain,
 	renderItemDetail,
 	renderLiveTurn,
 	renderMonitorDetail,
-	renderTaskDetail,
-	renderTaskFacts,
 } from "./detail";
 import { detailHeadOf } from "./detail-head";
 import { hostChecksLevel, repoCountsText } from "./host-checks";
 import * as hmv from "./host-metrics-view";
 import {
-	attentionGroup,
 	byAttention,
 	entrySig,
 	faviconHref,
@@ -79,7 +75,6 @@ import {
 	detailBarMeta,
 	renderApprovalCards,
 	renderDiffNav,
-	renderFlowCards,
 	renderNavExtras,
 	renderStatusPop,
 	renderSysStrip,
@@ -90,7 +85,7 @@ import {
 /**
  * Page script (served as `app-<hash>.js`): the renderers above as shipped source, then the page wiring — the 15-second snapshot refresh, the
  * view switching (`?view=`), search and List sorting, theme persistence, `Esc` dismissal, copy toast, and the detail panel
- * (`?task=`, `?item=`, `?diff=`).
+ * (`?item=`, `?diff=`).
  */
 export const SCRIPT = `${stripClientComments(
 	`const GATE_LIMITS = ${JSON.stringify(GATE_LIMITS)}, TURN_LABELS = ${JSON.stringify(TURN_LABELS)}, TURN_STATE_LABELS = ${JSON.stringify(TURN_STATE_LABELS)}, JOB_LABELS = ${JSON.stringify(JOB_LABELS)}, MONITOR_STAGES = ${JSON.stringify(MONITOR_STAGES)}, APPROVAL_OUTCOMES = ${JSON.stringify(APPROVAL_OUTCOMES)}, APPROVAL_OUTCOME_WORDS = ${JSON.stringify(APPROVAL_OUTCOME_WORDS)};
@@ -100,7 +95,6 @@ const gateText = ${gateText.toString()};
 const alertText = ${alertText.toString()};
 const openTurnsText = ${openTurnsText.toString()};
 const inboxEntries = ${inboxEntries.toString()};
-const attentionGroup = ${attentionGroup.toString()};
 const byAttention = ${byAttention.toString()};
 const inboxAttention = ${inboxAttention.toString()};
 const turnOf = ${turnOf.toString()};
@@ -121,11 +115,11 @@ const formatTypicalRange = ${formatTypicalRange.toString()};
 const typicalNote = ${typicalNote.toString()};
 const hostChecksLevel = ${hostChecksLevel.toString()}, repoCountsText = ${repoCountsText.toString()};
 const usageLevel = ${lv.usageLevel.toString()}, resetIn = ${lv.resetIn.toString()}, limitGroup = ${lv.limitGroup.toString()}, limitRows = ${lv.limitRows.toString()}, limitName = ${lv.limitName.toString()}, worstLevel = ${lv.worstLevel.toString()}, monitorModelDetail = ${monitorModelDetail.toString()}, isMonitorTroubled = ${isMonitorTroubled.toString()}, monitorHealthBadges = ${monitorHealthBadges.toString()}, contextBar = ${lv.contextBar.toString()}, costCardBody = ${lv.costCardBody.toString()}, renderLimitsPop = ${lv.renderLimitsPop.toString()};
-const renderStatusPop = ${renderStatusPop.toString()}, renderNavExtras = ${renderNavExtras.toString()}, renderFlowCards = ${renderFlowCards.toString()}, renderApprovalCards = ${renderApprovalCards.toString()}, buildTraceRows = ${buildTraceRows.toString()}, renderTraceFilters = ${renderTraceFilters.toString()}, renderTraceInspector = ${renderTraceInspector.toString()}, renderDiffNav = ${renderDiffNav.toString()}, renderSysStrip = ${renderSysStrip.toString()}, peerState = ${ops.peerState.toString()}, renderInboxBots = ${ops.renderInboxBots.toString()}, renderTurnBotFilters = ${ops.renderTurnBotFilters.toString()}, renderPeerBotsCard = ${ops.renderPeerBotsCard.toString()}, isChannelMainOrigin = ${ops.isChannelMainOrigin.toString()}, isLaneOriginKey = ${ops.isLaneOriginKey.toString()}, laneLandBadge = ${ops.laneLandBadge.toString()}, effectiveLaneColumn = ${ops.effectiveLaneColumn.toString()}, channelDisplayTitle = ${ops.channelDisplayTitle.toString()}, renderTurnsView = ${ops.renderTurnsView.toString()}, fmtContextRatio = ${p0.fmtContextRatio.toString()}, renderHostMetricsBody = ${hmv.renderHostMetricsBody.toString()}, renderHostMetricsCard = ${p0.renderHostMetricsCard.toString()}, renderDispatchPoolBody = ${p0.renderDispatchPoolBody.toString()}, renderDispatchPoolCard = ${p0.renderDispatchPoolCard.toString()}, renderLiveRail = ${p0.renderLiveRail.toString()}, renderQuotaGrid = ${p0.renderQuotaGrid.toString()}, renderQuotaSection = ${p0.renderQuotaSection.toString()}, renderQuotaSysCard = ${p0.renderQuotaSysCard.toString()}, renderActiveCards = ${p0.renderActiveCards.toString()}, renderActiveTurnsSection = ${p0.renderActiveTurnsSection.toString()}, p0 = { fmtContextRatio, renderActiveTurnsSection, renderDispatchPoolCard, renderHostMetricsCard, renderLiveRail, renderQuotaSection, renderQuotaSysCard }, renderInboxPulse = ${ops.renderInboxPulse.toString()}, renderHostChecksCard = ${opsViews.renderHostChecksCard.toString()};
+const renderStatusPop = ${renderStatusPop.toString()}, renderNavExtras = ${renderNavExtras.toString()}, renderApprovalCards = ${renderApprovalCards.toString()}, buildTraceRows = ${buildTraceRows.toString()}, renderTraceFilters = ${renderTraceFilters.toString()}, renderTraceInspector = ${renderTraceInspector.toString()}, renderDiffNav = ${renderDiffNav.toString()}, renderSysStrip = ${renderSysStrip.toString()}, peerState = ${ops.peerState.toString()}, renderInboxBots = ${ops.renderInboxBots.toString()}, renderTurnBotFilters = ${ops.renderTurnBotFilters.toString()}, renderPeerBotsCard = ${ops.renderPeerBotsCard.toString()}, isChannelMainOrigin = ${ops.isChannelMainOrigin.toString()}, isLaneOriginKey = ${ops.isLaneOriginKey.toString()}, laneLandBadge = ${ops.laneLandBadge.toString()}, effectiveLaneColumn = ${ops.effectiveLaneColumn.toString()}, channelDisplayTitle = ${ops.channelDisplayTitle.toString()}, renderTurnsView = ${ops.renderTurnsView.toString()}, fmtContextRatio = ${p0.fmtContextRatio.toString()}, renderHostMetricsBody = ${hmv.renderHostMetricsBody.toString()}, renderHostMetricsCard = ${p0.renderHostMetricsCard.toString()}, renderDispatchPoolBody = ${p0.renderDispatchPoolBody.toString()}, renderDispatchPoolCard = ${p0.renderDispatchPoolCard.toString()}, renderLiveRail = ${p0.renderLiveRail.toString()}, renderQuotaGrid = ${p0.renderQuotaGrid.toString()}, renderQuotaSection = ${p0.renderQuotaSection.toString()}, renderQuotaSysCard = ${p0.renderQuotaSysCard.toString()}, renderActiveCards = ${p0.renderActiveCards.toString()}, renderActiveTurnsSection = ${p0.renderActiveTurnsSection.toString()}, p0 = { fmtContextRatio, renderActiveTurnsSection, renderDispatchPoolCard, renderHostMetricsCard, renderLiveRail, renderQuotaSection, renderQuotaSysCard }, renderInboxPulse = ${ops.renderInboxPulse.toString()}, renderHostChecksCard = ${opsViews.renderHostChecksCard.toString()};
 const renderDashboardMain = ${renderDashboardMain.toString()};
 const relativeTime = ${relativeTime.toString()};
-const renderTaskFacts = ${renderTaskFacts.toString()}, renderFlowChain = ${renderFlowChain.toString()}, discordThreadHref = ${discordThreadHref.toString()};
-const renderTaskDetail = ${renderTaskDetail.toString()}, renderItemDetail = ${renderItemDetail.toString()};
+const discordThreadHref = ${discordThreadHref.toString()};
+const renderItemDetail = ${renderItemDetail.toString()};
 const renderMonitorDetail = ${renderMonitorDetail.toString()}, renderDiffDetail = ${renderDiffDetail.toString()}, renderDetailTabs = ${renderDetailTabs.toString()};
 const renderConversation = ${renderConversation.toString()}, renderLiveTurn = ${renderLiveTurn.toString()};
 const rollDiff = ${rollDiff.toString()}, rollEffects = ${rollEffects.toString()}, rollLabel = ${rollLabel.toString()};
@@ -144,11 +138,9 @@ ${stripClientComments(BOOT_CLIENT).replace(/^\t{2,}/gm, "")}`.replace(/<\/script
 export interface DashboardPageOptions {
 	/** `?view=` of the request (unknown names fall back to the inbox with a notice). */
 	view?: string;
-	/** `?task=` of the request: the detail panel starts open on that TASK. */
-	task?: string;
 	/** `?item=` of the request: the detail panel starts open on that row of the view. */
 	item?: string;
-	/** `?diff=` of the request (`lane:<name>` or `task:<id>`): the detail panel starts open on that change. */
+	/** `?diff=` of the request (`lane:<name>`): the detail panel starts open on that change. */
 	diff?: string;
 	/** `?layout=` of the request (`list`: the turns view as a table). */
 	layout?: string;
@@ -160,22 +152,19 @@ export interface DashboardPageOptions {
 
 /** The whole page: first render on the server (readable without JavaScript), then the inline script. */
 export function renderDashboardPage(snapshot: DashboardSnapshot, options: DashboardPageOptions = {}): string {
-	const { view, task, item, diff, layout, q, sort, desc } = options;
-	const tasks = snapshot.tasks.ok ? snapshot.tasks.items : [];
+	const { view, item, diff, layout, q, sort, desc } = options;
 	const open =
-		task !== undefined
-			? { kind: "task" as const, id: task }
-			: item !== undefined
-				? { kind: "item" as const, id: item }
-				: diff !== undefined
-					? { kind: "diff" as const, id: diff }
-					: undefined;
-	const headHtml = detailHeadOf(snapshot, view, open, tasks);
-	const LABELS: Record<string, string> = { task: "TASK 상세", diff: "변경 보기" };
+		item !== undefined
+			? { kind: "item" as const, id: item }
+			: diff !== undefined
+				? { kind: "diff" as const, id: diff }
+				: undefined;
+	const headHtml = detailHeadOf(snapshot, view, open);
+	const LABELS: Record<string, string> = { diff: "변경 보기" };
 	const label = open === undefined ? "항목 상세" : (LABELS[open.kind] ?? "항목 상세");
 	const turnsList = view === "turns" && layout === "list";
 	const back =
-		view !== undefined && /^(list|turns|flow|lanes|approvals|monitors|alerts|system)$/.test(view)
+		view !== undefined && /^(list|turns|lanes|approvals|monitors|alerts|system)$/.test(view)
 			? `?view=${view}${turnsList ? "&amp;layout=list" : ""}`
 			: "./";
 	// A turn-board conversation: tabs 개요/대화/트레이스, 대화 first; the old one-turn address opens on 트레이스. A job opens on 개요/트레이스.
@@ -191,7 +180,7 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 	const ownThread = thread && found?.install === undefined;
 	const threadTab = oldTurn && ownThread ? "trace" : "conv";
 	const tab = jobDetail ? "head" : thread ? threadTab : undefined;
-	const { barTitle, discordHref } = detailBarMeta(snapshot, view, open, found, headHtml, discordThreadHref);
+	const { barTitle, discordHref } = detailBarMeta(snapshot, found, headHtml, discordThreadHref);
 	const ui = {
 		...(view === undefined ? {} : { view }),
 		...(open === undefined ? {} : { selected: found?.originKey ?? open.id }),
@@ -218,7 +207,7 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 </head>
 <body${open === undefined ? "" : tab === "trace" ? ' class="detail-open detail-trace"' : ' class="detail-open"'}>
 <div class="shell">
-<div class="search"><input id="search" type="search" placeholder="제목·TASK·머신 검색" aria-label="제목·TASK ID·머신 검색" autocomplete="off"></div>
+<div class="search"><input id="search" type="search" placeholder="제목·머신 검색" aria-label="제목·머신 검색" autocomplete="off"></div>
 <div id="main">
 ${renderDashboardMain(snapshot, undefined, ui)}
 </div>
