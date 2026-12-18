@@ -596,13 +596,13 @@ test("the miss line leaves out a token count or cost that is not a sane number",
 
 test("the cold cache line leaves out a context, idle time or cost that is not a sane number", () => {
 	expect(formatColdCacheNotice({ prefixTokens: Number.NaN, idleMs: Number.NaN, estimatedCost: Number.NaN })).toBe(
-		"ℹ️ 캐시가 식은 대화입니다. 새로 시작하려면 /new-jabbu",
+		"ℹ️ 캐시가 식은 대화입니다. 새로 시작하려면 !new",
 	);
 	expect(formatColdCacheNotice({ prefixTokens: 312_000, idleMs: Number.POSITIVE_INFINITY, estimatedCost: 2.5 })).toBe(
-		"ℹ️ 캐시가 식은 대화입니다(컨텍스트 312k). 이번 턴에 약 $2.50 재작성 — 새로 시작하려면 /new-jabbu",
+		"ℹ️ 캐시가 식은 대화입니다(컨텍스트 312k). 이번 턴에 약 $2.50 재작성 — 새로 시작하려면 !new",
 	);
 	expect(formatColdCacheNotice({ prefixTokens: -5, idleMs: 2 * 60 * 60_000 })).toBe(
-		"ℹ️ 캐시가 식은 대화입니다(마지막 호출 2시간 전). 새로 시작하려면 /new-jabbu",
+		"ℹ️ 캐시가 식은 대화입니다(마지막 호출 2시간 전). 새로 시작하려면 !new",
 	);
 });
 

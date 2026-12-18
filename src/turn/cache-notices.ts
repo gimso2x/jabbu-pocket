@@ -54,5 +54,5 @@ export function formatColdCacheNotice(info: { prefixTokens: number; idleMs: numb
 	].filter((part) => part !== "");
 	const detail = parts.length === 0 ? "" : `(${parts.join(", ")})`;
 	const cost = isCount(info.estimatedCost) ? `이번 턴에 약 $${info.estimatedCost.toFixed(2)} 재작성 — ` : "";
-	return `ℹ️ 캐시가 식은 대화입니다${detail}. ${cost}새로 시작하려면 /new-jabbu`;
+	return `ℹ️ 캐시가 식은 대화입니다${detail}. ${cost}새로 시작하려면 !new`;
 }
