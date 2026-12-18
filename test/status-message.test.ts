@@ -369,7 +369,7 @@ describe("status-finish", () => {
 			try {
 				home = makeHome("jabbu-status-uncertain-");
 				const dbPath = join(home.dir, "jabbu.db");
-				const store = openBotStore(dbPath, clock, "Asia/Seoul");
+				const store = openBotStore(dbPath, clock);
 				try {
 					expect(
 						renderStatusText(readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul", {}, IDLE_HOST_LOAD, ROOMY_STATFS)),

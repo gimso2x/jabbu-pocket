@@ -194,7 +194,7 @@ describe("owner DM features before the owner has written anywhere", () => {
 describe("Store.ownerHome order", () => {
 	let store: Store;
 	beforeEach(() => {
-		store = new Store({ path: ":memory:", clock, timezone: "UTC", redact });
+		store = new Store({ path: ":memory:", clock, redact });
 	});
 	afterEach(() => store.close());
 

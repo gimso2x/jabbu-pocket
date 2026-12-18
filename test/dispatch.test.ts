@@ -738,7 +738,7 @@ describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 		wsl.failPrompt = options.promptFails === true;
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-worker-prompts-"));
 		const path = join(dir, "jabbu.db");
-		const store = openStore({ timezone: "Asia/Seoul", path, clock: { now: () => 1_000 }, redact: (text) => text });
+		const store = openStore({ path, clock: { now: () => 1_000 }, redact: (text) => text });
 		const built = buildTool({
 			homeDir: dir,
 			workspaceDir: dir,
@@ -796,7 +796,6 @@ describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-worker-prompts-"));
 		let now = 1_000;
 		const store = openStore({
-			timezone: "Asia/Seoul",
 			path: join(dir, "jabbu.db"),
 			clock: { now: () => now },
 			redact: (text) => text,

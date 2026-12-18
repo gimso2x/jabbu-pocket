@@ -454,7 +454,7 @@ describe("RM-04 owner-language alert routing & no-report last utterance (#448, #
 		const dir = tempDir("jabbu-empty-settled-");
 		temps.push(dir);
 		const clock = { now: () => 1_800_000_000_000 };
-		const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		const store = openBotStore(join(dir, "jabbu.db"), clock);
 		const sessions = new FakeSessionStore();
 		const settled: TurnSettledInfo[] = [];
 		const settledDone = Promise.withResolvers<TurnSettledInfo>();

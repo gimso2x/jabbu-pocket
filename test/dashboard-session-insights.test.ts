@@ -50,7 +50,7 @@ describe("dashboard-context-load", () => {
 	/** A home with one conversation: its session file ends with an assistant message using `tokens` context tokens. */
 	function seed(state: "dispatched" | "answered", tokens: number): void {
 		const dbPath = join(home, "jabbu.db");
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
+		openStore({ path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
 		const dir = join(home, "sessions", encodeURIComponent(ORIGIN));
 		mkdirSync(dir, { recursive: true });
 		const message = (usage: unknown): string =>
@@ -230,7 +230,7 @@ describe("dashboard-context-load", () => {
 
 		test("windows cache evicts the oldest origin past 1000 entries", async () => {
 			const dbPath = join(home, "jabbu.db");
-			openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
+			openStore({ path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
 			const dir = join(home, "sessions", "shared");
 			mkdirSync(dir, { recursive: true });
 			writeFileSync(

@@ -28,7 +28,6 @@ describe("store", () => {
 
 	function open(hooks?: Parameters<typeof openStore>[0]["hooks"]): Store {
 		const store = openStore({
-			timezone: "Asia/Seoul",
 			path: dbPath,
 			clock,
 			redact: maskTest,
@@ -399,7 +398,6 @@ describe("store", () => {
 		test("exception while storing a later part rolls back earlier parts and the answered state", () => {
 			let calls = 0;
 			const store = openStore({
-				timezone: "Asia/Seoul",
 				path: dbPath,
 				clock,
 				redact: (s) => {
@@ -1166,7 +1164,7 @@ test("r27 F4: a Store open waits for another process's write lock instead of fai
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-store-lock-"));
 	try {
 		const store = await openUnderForeignLock(dir, stampedLedger, (path) =>
-			openBotStore(path, { now: () => Date.now() }, "Asia/Seoul"),
+			openBotStore(path, { now: () => Date.now() }),
 		);
 		expect(store).toBeDefined();
 		store.close();

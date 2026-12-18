@@ -47,7 +47,7 @@ export interface RouterKnobs {
 export class ColdResumeHarness {
 	readonly dir = mkdtempSync(join(tmpdir(), "jabbu-cold-resume-"));
 	readonly clock = new FakeClock(1_000_000_000);
-	readonly store: Store = openBotStore(join(this.dir, "jabbu.db"), this.clock, "Asia/Seoul");
+	readonly store: Store = openBotStore(join(this.dir, "jabbu.db"), this.clock);
 	readonly sessionsRoot = join(this.dir, "sessions");
 	readonly sessionStore = new FakeSessionStore();
 	readonly drivers: FakeOmpDriver[] = [];

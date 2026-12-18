@@ -140,7 +140,7 @@ describe("discord-delivery", () => {
 	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-discord-delivery-"));
 		now = 1_800_000_000_000;
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
 		transport = new ScriptedTransport({ botUserId: BOT });
 		transport.idClock = () => now;
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
@@ -999,7 +999,7 @@ describe("discord-files", () => {
 		workspaceDir = join(homeDir, "workspace");
 		mkdirSync(join(homeDir, "secrets"), { recursive: true });
 		mkdirSync(workspaceDir, { recursive: true });
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 0 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 0 }, redact });
 		transport = new FakeDiscordTransport({ botUserId: BOT });
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 		transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD });

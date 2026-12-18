@@ -29,7 +29,7 @@ describe("inbound-sending", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-sending-"));
-		store = openBotStore(join(dir, "jabbu.db"), { now: () => 1_000_000 }, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), { now: () => 1_000_000 });
 		store.ensureOrigin("o1", join(dir, "s1"));
 		store.ensureOrigin("o2", join(dir, "s2"));
 	});
@@ -159,7 +159,7 @@ describe("inbound-uncertain", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-uncertain-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		const sessionStore = new FakeSessionStore();
 		logs = [];
 		router = new OriginRouter({

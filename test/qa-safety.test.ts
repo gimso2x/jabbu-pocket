@@ -3,6 +3,7 @@ import { chmodSync, linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeF
 import { join } from "node:path";
 import { remoteSshArgv } from "../src/core/remote-shell";
 import { createDispatchAudit } from "../src/dispatch/audit";
+import { type SshOmpRow, sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
 import { createLaneHostOps } from "../src/lanes/host";
@@ -12,7 +13,6 @@ import { RESERVATION_TTL_MS } from "../src/lanes/reservations";
 import { assertCheckPlacement, parseChecks, parseSignal, runSignal, type SignalIo } from "../src/lanes/signals";
 import { defaultGit } from "../src/lanes/verify";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
-import { questionOf } from "../src/omp/session-tail";
 import { redact } from "../src/redact";
 import { HANDOFF_SCAN_BYTES, type HandoffVerdict, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { floorsSystemPrompt } from "../src/safety/prompt";
@@ -965,11 +965,26 @@ describe("qa-tuv-secrets", () => {
 
 	const answer = `작업 중 이 키를 찾았습니다:\n${PEM}\n이 키를 지워도 될까요?`;
 
-	test("questionOf masks the whole answer", () => {
-		const question = questionOf({ text: answer, errored: false, pendingTool: false, userAfter: false });
-		expect(question).toBeDefined();
-		expectMasked(question ?? "");
-		expect(question).toEndWith("이 키를 지워도 될까요?");
+	test("a remote worker's last answer read from its session file comes back masked", async () => {
+		const replies = [
+			"STATE inactive\nSESS-PATH /s/a.jsonl\n",
+			JSON.stringify({
+				lines: [
+					JSON.stringify({
+						type: "message",
+						message: { role: "assistant", content: [{ type: "text", text: answer }] },
+					}),
+				],
+			}),
+		];
+		const read = await sshOmpRuntime<SshOmpRow>(() => ({
+			sshTarget: "h",
+			run: async () => ({ code: 0, stdout: replies.shift() ?? "", timedOut: false }),
+		})).read({ agent: "t-1", worktree: "/w", workerModel: null });
+		expect(read.ok).toBe(true);
+		expectMasked(read.output ?? "");
+		expect(read.output).toEndWith("이 키를 지워도 될까요?");
+		expect(replies).toEqual([]);
 	});
 
 	const recorded = (cmd: string[]): string[] => {

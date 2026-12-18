@@ -631,7 +631,6 @@ describe("restore", () => {
 		const store = openStore({
 			path: join(home, "jabbu.db"),
 			clock: { now: () => 1_700_000_000_000 },
-			timezone: "Asia/Seoul",
 			redact: (text: string) => text,
 		});
 		store.close();
@@ -666,7 +665,6 @@ describe("restore", () => {
 		const store = openStore({
 			path,
 			clock: { now: () => 1_700_000_000_000 },
-			timezone: "Asia/Seoul",
 			redact: (text: string) => text,
 		});
 		try {
@@ -1011,7 +1009,6 @@ describe("restore", () => {
 			const store = openStore({
 				path: join(home, "jabbu.db"),
 				clock: { now: () => 1_700_000_000_000 },
-				timezone: "Asia/Seoul",
 				redact: (text: string) => text,
 			});
 			try {
@@ -1051,7 +1048,7 @@ describe("restore", () => {
 			const saved = process.env.TMPDIR;
 			process.env.TMPDIR = join(home, "no-such-tmpdir");
 			try {
-				verifyRestoreCopy(copy, "Asia/Seoul");
+				verifyRestoreCopy(copy);
 			} finally {
 				if (saved === undefined) delete process.env.TMPDIR;
 				else process.env.TMPDIR = saved;

@@ -77,7 +77,7 @@ describe("chargeSessionWindow charges every written cost exactly once", () => {
 	beforeAll(() => {
 		root = tempDir("jabbu-charge-prop-");
 		clock = new FakeClock(Date.UTC(2026, 10, 10, 12, 0, 0));
-		store = openStore({ timezone: "Asia/Seoul", path: join(root, "jabbu.db"), clock, redact });
+		store = openStore({ path: join(root, "jabbu.db"), clock, redact });
 		// Every ledger write goes through here (`chargeDailyUsage` calls it inside its transaction): a throw
 		// rolls the increment and the cursor move back together, like a busy database.
 		const realAdd = store.addDailyUsage.bind(store);

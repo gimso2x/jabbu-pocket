@@ -912,7 +912,7 @@ describe("DaemonQuotaGate disabled-credential alerts", () => {
 	};
 
 	test("alerts once per new provider, stays quiet while it lasts, and alerts again after it clears and returns", async () => {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW });
 		try {
 			store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
 			const posts: string[] = [];
@@ -962,7 +962,7 @@ describe("DaemonQuotaGate disabled-credential alerts", () => {
 	});
 
 	test("a notice that fails to post is retried on the next poll instead of being marked told", async () => {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW });
 		try {
 			store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
 			const posts: string[] = [];

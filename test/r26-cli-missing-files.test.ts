@@ -14,7 +14,7 @@ describe("r26-cli-f3", () => {
 	let home: TestHome;
 	beforeEach(() => {
 		home = makeHome("jabbu-r26-f3-");
-		openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
+		openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }).close();
 	});
 	afterEach(() => home.remove());
 

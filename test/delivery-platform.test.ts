@@ -15,7 +15,7 @@ let store: Store;
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-delivery-platform-"));
 	now = 1_800_000_000_000;
-	store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
+	store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
 });
 
 afterEach(() => {
@@ -138,7 +138,6 @@ describe("expired handoff trim", () => {
 		const dropped: Array<{ deliveryId: number; body: string }> = [];
 		store.close();
 		store = openStore({
-			timezone: "Asia/Seoul",
 			path: join(dir, "jabbu.db"),
 			clock: { now: () => now },
 			redact,
@@ -170,7 +169,7 @@ describe("expired handoff survives a restart", () => {
 		expect(store.sweepExpired()).toBe(1);
 		// The daemon restarts before any pump takes the row: the in-memory hand-off is gone with the process.
 		store.close();
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
 		expect(store.listDeliveries().map((row) => row.state)).toEqual(["expired"]);
 		expect(store.takeExpired().map((row) => row.body)).toEqual(["restart answer"]);
 		expect(store.takeExpired()).toEqual([]);
@@ -190,7 +189,7 @@ describe("expired handoff survives a restart", () => {
 		// The Discord adapter takes its row; the platform-less row stays for a later take.
 		expect(store.takeExpired("discord").map((row) => row.body)).toEqual(["taken answer"]);
 		store.close();
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
 		expect(store.listDeliveries().map((row) => row.state)).toEqual(["expired", "expired"]);
 		expect(store.takeExpired().map((row) => row.body)).toEqual(["untaken answer"]);
 		expect(store.takeExpired()).toEqual([]);

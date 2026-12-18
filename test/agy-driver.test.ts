@@ -1109,7 +1109,7 @@ const routeOwner = (router: OriginRouter, platformMessageId: string, text: strin
 test("OriginMailbox delivers the first agy answer as :interim:0 when a second message steers mid-turn", async () => {
 	const harness = makeHarness();
 	const clock = { t: 1_000_000, now: () => clock.t };
-	const store = openBotStore(join(harness.root, "jabbu.db"), clock, "Asia/Seoul");
+	const store = openBotStore(join(harness.root, "jabbu.db"), clock);
 	const log = createLogger({ sink: () => {}, clock, redact });
 	const origin = "discord/ch/C1/t/T1";
 	const threadRef = "C1:T1";
@@ -1458,7 +1458,7 @@ test("AgyOmpDriver @holdtool prevents false stall_alert up to 8 min, then alerts
 	const harness = makeHarness();
 	const clock = { t: 1_000_000, now: () => clock.t };
 	const intervals = createFakeIntervals();
-	const store = openBotStore(join(harness.root, "jabbu.db"), clock, "Asia/Seoul");
+	const store = openBotStore(join(harness.root, "jabbu.db"), clock);
 	const lines: string[] = [];
 	const log = createLogger({ sink: (line) => lines.push(line), clock, redact });
 	const stalls: Array<{ originKey: string; threadRef: string; stalled: boolean; silentMs: number }> = [];

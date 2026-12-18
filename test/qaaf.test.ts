@@ -383,7 +383,7 @@ const setup = (prefix: string) => {
 	const h = tempHome(prefix);
 	let now = 1_700_000_000_000;
 	const dbPath = join(h.dir, "jabbu.db");
-	const store = openStore({ path: dbPath, clock: { now: () => now }, timezone: "Asia/Seoul", redact });
+	const store = openStore({ path: dbPath, clock: { now: () => now }, redact });
 	cleanups.push(() => store.close());
 	const mon = monitorOf(h, store);
 	const raw = new Database(dbPath, { readonly: true, strict: true });
@@ -619,7 +619,6 @@ test("rows claimed past the budget are pending again, so recovery does not flag 
 	const store = openStore({
 		path: join(tempDir("qaaf-budget-"), "jabbu.db"),
 		clock: { now: () => now },
-		timezone: "Asia/Seoul",
 		redact,
 	});
 	cleanups.push(() => store.close());

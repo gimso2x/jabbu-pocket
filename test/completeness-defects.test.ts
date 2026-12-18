@@ -38,7 +38,6 @@ describe("ledger identity and failure reason", () => {
 
 	function d1Open(onInboundConflict?: (info: InboundConflict) => void): Store {
 		const store = openStore({
-			timezone: "Asia/Seoul",
 			path: dbPath,
 			clock,
 			redact: (s) => s,

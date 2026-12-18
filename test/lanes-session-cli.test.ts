@@ -35,7 +35,7 @@ describe("lanes-agents", () => {
 
 		beforeEach(() => {
 			home = makeHome("jabbu-lanes-agents-");
-			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 			laneDir = sessionDirFor(join(home.dir, "sessions"), LANE_ORIGIN, 1);
 			mkdirSync(laneDir, { recursive: true });
 			sessionFile = join(laneDir, "lane.jsonl");
@@ -197,7 +197,7 @@ describe("lanes-watch", () => {
 
 		beforeEach(() => {
 			home = makeHome("jabbu-lanes-watch-");
-			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 			laneDir = sessionDirFor(join(home.dir, "sessions"), LANE_ORIGIN, 1);
 			threadDir = sessionDirFor(join(home.dir, "sessions"), THREAD_ORIGIN, 1);
 			store.insertLane({
@@ -267,7 +267,7 @@ describe("lanes-watch", () => {
 			expect(await fileOf(async () => ({ kind: "down", reason: "no socket" }))).toBe(newer);
 			expect(await fileOf(async () => ({ kind: "open", file: older }))).toBe(older);
 
-			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 			store.newEpoch(LANE_ORIGIN, laneDir, undefined, older); // what `/resume-jabbu` pins
 			store.close();
 			expect(await fileOf(async () => ({ kind: "none" }))).toBe(older);
@@ -458,7 +458,7 @@ describe("lanes-watch", () => {
 
 		beforeEach(() => {
 			home = makeHome("jabbu-lanes-watch-task-");
-			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 			store.close();
 			// The worker's HOME and agent dir live in the test home: nothing reads the real ~/.omp.
 			env = { HOME: join(home.dir, "user"), PI_CODING_AGENT_DIR: join(home.dir, "user", ".omp", "agent") };

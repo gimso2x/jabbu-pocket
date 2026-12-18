@@ -225,7 +225,7 @@ describe("mailbox-fallback", () => {
 
 		beforeEach(() => {
 			dir = tempDir("jabbu-fallback-");
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			sessionStore = new FakeSessionStore();
 			drivers = [];
 			lines = [];
@@ -798,7 +798,7 @@ describe("mailbox-model-hold", () => {
 
 		beforeEach(() => {
 			dir = tempDir("jabbu-model-hold-");
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			sessionStore = new FakeSessionStore();
 			drivers = [];
 			warnings = [];
@@ -1186,7 +1186,7 @@ describe("mailbox-settings", () => {
 
 		beforeEach(() => {
 			dir = tempDir("jabbu-settings-");
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			lines = [];
 		});
 		afterEach(() => {

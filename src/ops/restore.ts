@@ -1,6 +1,5 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { timezoneOfHome } from "../config";
 import { acquireLock, LockHeldError } from "../lock";
 import { backupStamp, fsyncPath, PRE_RESTORE_KEEP, PRE_RESTORE_PATTERN, readStamp, sha256File } from "./backup";
 import { linkFile } from "./backup-files";
@@ -112,7 +111,7 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 		const moves = SIDECARS.map((suffix) => `${target}${suffix}`).filter((path) => existsSync(path));
 		const plan: RestorePlan = { source, target, preRestoreDir, moves };
 		if (!options.yes) return { applied: false, plan };
-		install(plan, rename, timezoneOfHome(homeDir));
+		install(plan, rename);
 		// Daily retention stays with `pruneBackups` (backup only): the restore path just prunes its own generations.
 		prunePreRestoreGenerations(join(homeDir, "backups"));
 		return { applied: true, plan };
@@ -120,7 +119,7 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 		lock.release();
 	}
 }
-function install(plan: RestorePlan, rename: (from: string, to: string) => void, timezone: string): void {
+function install(plan: RestorePlan, rename: (from: string, to: string) => void): void {
 	const { source, target, preRestoreDir } = plan;
 	const tmp = join(dirname(target), `jabbu.db.restore-${crypto.randomUUID()}.tmp`);
 	// Hard links to the current files, parked before anything moves: the old generation stays reachable from
@@ -130,7 +129,7 @@ function install(plan: RestorePlan, rename: (from: string, to: string) => void, 
 	try {
 		copyFileSync(source, tmp);
 		chmodSync(tmp, 0o600);
-		verifyRestoreCopy(tmp, timezone);
+		verifyRestoreCopy(tmp);
 		for (const ext of SIDECARS.slice(1)) rmSync(`${tmp}${ext}`, { force: true });
 		fsyncPath(tmp);
 

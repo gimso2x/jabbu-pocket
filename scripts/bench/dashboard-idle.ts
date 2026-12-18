@@ -107,7 +107,7 @@ function seedHome(repo: string, port: number): { home: string; bin: string; remo
 		[
 			"-e",
 			`import ${JSON.stringify(join(repo, "src", "monitors", "store-ledgers"))}; import { openStore } from ${JSON.stringify(join(repo, "src", "store", "db"))};
-for (const path of ${JSON.stringify(ledgers)}) openStore({ timezone: "Asia/Seoul", path, clock: { now: () => Date.now() }, redact: (t) => t }).close();`,
+for (const path of ${JSON.stringify(ledgers)}) openStore({ path, clock: { now: () => Date.now() }, redact: (t) => t }).close();`,
 		],
 		{ encoding: "utf8" },
 	);

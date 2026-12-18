@@ -297,7 +297,7 @@ describe("lane-eta", () => {
 			const dir = tempDir("jabbu-lane-eta-");
 			let now = NOW - 60 * DAY_MS;
 			const clock = { now: () => now };
-			const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			const store = openBotStore(join(dir, "jabbu.db"), clock);
 			try {
 				const open = (name: string): void => {
 					store.insertLane({

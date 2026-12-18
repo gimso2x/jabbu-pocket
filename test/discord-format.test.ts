@@ -781,7 +781,7 @@ describe("discord-mobile-ui", () => {
 
 			const dir = makeTempDir("jabbu-fast-cmd-");
 			const clockNow = 10_000;
-			const store = openBotStore(join(dir, "jabbu.db"), { now: () => clockNow }, "Asia/Seoul");
+			const store = openBotStore(join(dir, "jabbu.db"), { now: () => clockNow });
 			cleanups.push(() => store.close());
 			const log = createLogger({ sink: () => undefined, clock: { now: () => clockNow }, redact });
 			const drivers: FakeOmpDriver[] = [];

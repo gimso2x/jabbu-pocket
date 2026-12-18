@@ -109,7 +109,7 @@ export function laneHarness(homeDir: string, extra: LaneHarnessExtra = {}): Lane
 	// One probe for the manager and the mailboxes (the daemon passes the same one): the switch, else the test's own `frozen`.
 	const frozen = () => (freezeOn ? { since: "now", reason: "test", by: "cli" } : extraFrozen?.());
 	const clock = { now: () => now };
-	const store = openBotStore(join(homeDir, "jabbu.db"), clock, "Asia/Seoul");
+	const store = openBotStore(join(homeDir, "jabbu.db"), clock);
 	const transport = new WaitingDiscordTransport();
 	const sessions = new FakeSessionStore();
 	const drivers = new Map<string, FakeOmpDriver>();

@@ -29,7 +29,7 @@ function setup() {
 	};
 	let now = 1_700_000_000_000;
 	const dbPath = join(dir, "jabbu.db");
-	const store = openStore({ path: dbPath, clock: { now: () => now }, timezone: "Asia/Seoul", redact });
+	const store = openStore({ path: dbPath, clock: { now: () => now }, redact });
 	const raw = new Database(dbPath, { readonly: true, strict: true });
 	store.ensureOrigin(DM_ORIGIN, "sess/e1");
 	store.recordInbound({

@@ -20,7 +20,7 @@ describe("approval-durable", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-approval-durable-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 	});
 
 	afterEach(() => {
@@ -120,13 +120,13 @@ describe("approval-durable", () => {
 			old.run("INSERT INTO approvals VALUES ('D1:1.1','D1','1.1','old card','approved',1000,2000,1500)");
 			old.run("INSERT INTO approvals VALUES ('D1:2.2','D1','2.2','pending card','pending',1000,90000,NULL)");
 			old.close();
-			const migrated = openStore({ timezone: "Asia/Seoul", path, clock: { now: () => 1_000 }, redact });
+			const migrated = openStore({ path, clock: { now: () => 1_000 }, redact });
 			expect(migrated.getApproval("D1:1.1")).toMatchObject({ status: "approved", originKey: null, replyTs: null });
 			expect(migrated.replyApproval("D1:2.2", "3.3", "ok", 2_000)).toBe(true);
 			expect(migrated.getApproval("D1:2.2")?.status).toBe("replied");
 			migrated.close();
 			// Opening again is a no-op (the CHECK already allows `replied`).
-			const again = openStore({ timezone: "Asia/Seoul", path, clock: { now: () => 1_000 }, redact });
+			const again = openStore({ path, clock: { now: () => 1_000 }, redact });
 			expect(again.getApproval("D1:2.2")?.status).toBe("replied");
 			again.close();
 		});
@@ -232,7 +232,7 @@ describe("approval-durable", () => {
 			);
 			old.close();
 			for (let open = 0; open < 2; open++) {
-				const migrated = openStore({ timezone: "Asia/Seoul", path, clock: { now: () => 1_000 }, redact });
+				const migrated = openStore({ path, clock: { now: () => 1_000 }, redact });
 				expect(migrated.getApproval("C1:1.1")).toMatchObject({
 					status: "pending",
 					originKey: "discord/dm/200000000000000001",
@@ -261,7 +261,7 @@ describe("approval-durable", () => {
 				"INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, decided_at, origin_key, origin_thread_ref, reply_ts, reply_text) VALUES ('C1:2.2','C1','2.2','settled card','approved',1000,90000,2000,'discord/dm/200000000000000001','C1:T1','3.3','네, 진행하세요')",
 			);
 			old.close();
-			const migrated = openStore({ timezone: "Asia/Seoul", path, clock: { now: () => 1_000 }, redact });
+			const migrated = openStore({ path, clock: { now: () => 1_000 }, redact });
 			expect(migrated.getApproval("C1:2.2")).toMatchObject({
 				status: "approved",
 				originKey: "discord/dm/200000000000000001",
@@ -414,7 +414,7 @@ describe("approval-r34-f1", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-r34-f1-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 	});
 
 	afterEach(() => {
@@ -482,7 +482,7 @@ describe("approval-r34-f2", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-r34-f2-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 		now = 1_000;
 	});
 
@@ -549,7 +549,7 @@ describe("approval-r34-f3", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-r34-f3-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 		now = 1_000;
 	});
 

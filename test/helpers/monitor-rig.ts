@@ -37,7 +37,7 @@ export function makeMonitorRig(prefix: string, startAt = Date.UTC(2026, 5, 1, 0,
 	const clock = new FakeClock(startAt);
 	const logLines: string[] = [];
 	const log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
-	const store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+	const store = openStore({ path: join(dir, "jabbu.db"), clock, redact });
 	let current: MonitorScheduler;
 	const makeScheduler = (extra: Partial<MonitorSchedulerDeps> = {}, start = true): MonitorScheduler => {
 		current = new MonitorScheduler({

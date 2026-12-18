@@ -3,7 +3,7 @@ import { type DispatchHostConfig, MEMORY_LIMIT } from "../config-dispatch-hosts"
 import { sshCommand } from "../lanes/host";
 import { withWorkerModel } from "../lanes/worker-tier";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
-import { lastAnswerOf } from "../omp/session-tail";
+import { lastAnswerText } from "../omp/session-tail";
 import { redact } from "../redact";
 import { commandFailure } from "./command-failure";
 import { CUT_LOW_HALF, dispatchEnv, OWNER_NAME_PATTERN, realProcessRunner, remoteShellQuote } from "./omp";
@@ -230,7 +230,7 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 			try {
 				const found = await readRemoteLastAssistant(opts.sshTarget, latest, opts.run);
 				const out =
-					found === undefined ? "" : redact(lastAnswerOf(found).text).slice(-READ_TAIL_CHARS).replace(CUT_LOW_HALF, "");
+					found === undefined ? "" : redact(lastAnswerText(found)).slice(-READ_TAIL_CHARS).replace(CUT_LOW_HALF, "");
 				return { ok: true, output: out };
 			} catch (error) {
 				return { ok: false, error: error instanceof Error ? error.message : String(error) };

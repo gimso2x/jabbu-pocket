@@ -245,7 +245,7 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		monoNow?: () => number,
 	): { sweep: GateSweep; notices: string[]; store: Store } {
 		const clock = { now: wall };
-		const store = new Store({ path: ":memory:", clock, timezone: "UTC", redact });
+		const store = new Store({ path: ":memory:", clock, redact });
 		const notices: string[] = [];
 		const ctx = {
 			options: {
@@ -364,7 +364,7 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		const peerForged = join(dir, "peer-forged");
 		for (const home of [peerJump, peerForged]) {
 			mkdirSync(home, { recursive: true });
-			openStore({ timezone: "UTC", path: join(home, "jabbu.db"), clock: { now: () => baseWall }, redact }).close();
+			openStore({ path: join(home, "jabbu.db"), clock: { now: () => baseWall }, redact }).close();
 		}
 		writeFileSync(join(peerJump, SWEEP_HEARTBEAT_FILE), `ts=${new Date(baseWall).toISOString()} loop_ms=1 seq=1\n`);
 		writeFileSync(
@@ -403,7 +403,7 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 	test("readPeerHealth does not report a peer as running on a pid reused after its lock's startedAt (r43 F4)", () => {
 		const peerHome = join(dir, "peer-reused");
 		mkdirSync(peerHome, { recursive: true });
-		openStore({ timezone: "UTC", path: join(peerHome, "jabbu.db"), clock: { now: () => baseWall }, redact }).close();
+		openStore({ path: join(peerHome, "jabbu.db"), clock: { now: () => baseWall }, redact }).close();
 		// No sweep heartbeat here: `running` rests on the lock alone.
 		const lock = (startedAt: number) =>
 			writeFileSync(
@@ -798,7 +798,7 @@ describe("readSlo", () => {
 	let home: string;
 	beforeEach(() => {
 		home = mkdtempSync(join(tmpdir(), "jabbu-slo-window-"));
-		openBotStore(join(home, "jabbu.db"), { now: () => NOW }, "Asia/Seoul").close();
+		openBotStore(join(home, "jabbu.db"), { now: () => NOW }).close();
 	});
 	afterEach(() => rmSync(home, { recursive: true, force: true }));
 
@@ -841,7 +841,7 @@ describe("SloRecorder", () => {
 	const log: Logger = { debug() {}, info() {}, warn() {}, error() {} } as unknown as Logger;
 	beforeEach(() => {
 		home = mkdtempSync(join(tmpdir(), "jabbu-slo-"));
-		openBotStore(join(home, "jabbu.db"), { now: () => NOW }, "Asia/Seoul").close();
+		openBotStore(join(home, "jabbu.db"), { now: () => NOW }).close();
 	});
 	afterEach(() => rmSync(home, { recursive: true, force: true }));
 

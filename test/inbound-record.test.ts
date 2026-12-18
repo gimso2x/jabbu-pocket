@@ -43,7 +43,7 @@ describe("inbound-identity-conflict", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-identity-"));
-		store = openBotStore(join(dir, "jabbu.db"), { now: () => 1_000_000 }, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), { now: () => 1_000_000 });
 		store.ensureOrigin("o1", join(dir, "s1"));
 	});
 

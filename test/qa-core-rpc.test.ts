@@ -269,7 +269,7 @@ describe("qa-z-core-rpc", () => {
 			gate = Promise.withResolvers<void>();
 			entered = Promise.withResolvers<void>();
 			const clock = { now: () => 1_000_000 };
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			const sessions = new FakeSessionStore();
 			router = new OriginRouter({
 				conversationContext: () => undefined,
@@ -595,7 +595,7 @@ console.log(JSON.stringify(listSavedSessions(${JSON.stringify(originDir)}).map((
 		let place: { channelName?: string; topic?: string } | undefined;
 
 		beforeEach(() => {
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			drivers = [];
 			driverOptions = {};
 			place = undefined;

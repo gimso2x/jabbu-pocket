@@ -1368,7 +1368,7 @@ describe("the gate sweep hands its judgement to the cache", () => {
 	beforeEach(() => {
 		home = freshHome("jabbu-gate-sweep-return-");
 		mono = 1_000;
-		store = new Store({ path: ":memory:", clock: { now: () => NOW }, timezone: "UTC", redact });
+		store = new Store({ path: ":memory:", clock: { now: () => NOW }, redact });
 		ctx = testContext(home, () => mono, store);
 	});
 

@@ -59,7 +59,7 @@ describe("chat-commands", () => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-cmd-"));
 		sessionsRoot = join(dir, "sessions");
 		now = 1_000_000;
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		drivers = [];
 		driverOptions = {};
 		sessionStore = new FakeSessionStore();
@@ -620,7 +620,7 @@ describe("repair", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-repair-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		drivers = [];
 		captured = undefined;
 		posts = [];

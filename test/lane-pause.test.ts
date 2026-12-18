@@ -800,7 +800,7 @@ describe("lane-pause", () => {
 
 		test("a pre-pause `lanes` table is rebuilt with its rows once `paused` arrives", () => {
 			const path = join(home.dir, "old-ledger.db");
-			const seed = openBotStore(path, clock, "Asia/Seoul");
+			const seed = openBotStore(path, clock);
 			seed.close();
 			const raw = new Database(path);
 			raw.run("DROP TABLE lanes");
@@ -823,7 +823,7 @@ describe("lane-pause", () => {
 			);
 			raw.close();
 
-			const store = openBotStore(path, clock, "Asia/Seoul");
+			const store = openBotStore(path, clock);
 			expect(store.getLane("old")).toMatchObject({ name: "old", title: "옛 레인", status: "working" });
 			store.transitionLane("old", "paused", { event: "paused" }, { pausedFrom: "working" });
 			expect(store.getLane("old")?.status).toBe("paused");

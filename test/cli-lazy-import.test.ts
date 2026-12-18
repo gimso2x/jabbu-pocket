@@ -109,7 +109,7 @@ describe("Store modules register the ledgers themselves", () => {
 	function backupCopy(): string {
 		const dir = tempDir("jabbu-lazy-store-");
 		const source = join(dir, "source.db");
-		openStore({ path: source, clock: { now: () => 1_000 }, timezone: "Asia/Seoul", redact: (text) => text }).close();
+		openStore({ path: source, clock: { now: () => 1_000 }, redact: (text) => text }).close();
 		const backup = join(dir, "backup.db");
 		copyFileSync(source, backup);
 		return backup;
@@ -136,7 +136,7 @@ new DaemonStore(${JSON.stringify(join(dir, "daemon.db"))}, { now: () => 1_000 },
 		const url = pathToFileURL(join(repo, "src/cli/check-backup-migrates.ts")).href;
 		await runScript(
 			`const { checkBackupMigrates } = await import(${JSON.stringify(url)});
-checkBackupMigrates(${JSON.stringify(backupCopy())}, "Asia/Seoul");`,
+checkBackupMigrates(${JSON.stringify(backupCopy())});`,
 		);
 	});
 
@@ -144,7 +144,7 @@ checkBackupMigrates(${JSON.stringify(backupCopy())}, "Asia/Seoul");`,
 		const url = pathToFileURL(join(repo, "src/ops/restore-verify.ts")).href;
 		await runScript(
 			`const { verifyRestoreCopy } = await import(${JSON.stringify(url)});
-verifyRestoreCopy(${JSON.stringify(backupCopy())}, "Asia/Seoul");`,
+verifyRestoreCopy(${JSON.stringify(backupCopy())});`,
 		);
 	});
 });

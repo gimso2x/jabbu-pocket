@@ -376,7 +376,7 @@ describe("channel-purpose", () => {
 
 		beforeEach(() => {
 			dir = mkdtempSync(join(tmpdir(), "jabbu-purpose-mb-"));
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			made = [];
 			hold = false;
 			place = undefined;

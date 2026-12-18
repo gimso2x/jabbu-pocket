@@ -60,7 +60,7 @@ describe("monitors-approvals.adversarial", () => {
 		mkdirSync(join(dir, "workspace"));
 		clock = new FakeClock(T0);
 		const log = createLogger({ sink: () => undefined, clock, redact });
-		store = openStore({ timezone: "Asia/Seoul", path: dbPath(), clock, redact });
+		store = openStore({ path: dbPath(), clock, redact });
 		// The router only has to accept the hand-off: events stay `dispatched`, so stages show what the ledger decided.
 		scheduler = new MonitorScheduler({
 			store,

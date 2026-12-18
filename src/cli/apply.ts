@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { codeRollbackMode, defaultHomeDir, loadConfig, timezoneOfHome } from "../config";
+import { codeRollbackMode, defaultHomeDir, loadConfig } from "../config";
 import { runDoctor } from "../daemon/doctor";
 import { callDaemon } from "../daemon/ipc";
 import { pidAlive } from "../lock";
@@ -195,7 +195,7 @@ export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?:
 		// The db snapshot is what an apply rolls back to; the session bundle is the daily backup's job.
 		backup: () => {
 			const result = runBackup({ homeDir, skipBundle: true });
-			checkBackupMigrates(result.file, config?.timezone ?? timezoneOfHome(homeDir));
+			checkBackupMigrates(result.file);
 			return result;
 		},
 		// HEAD moved after preflight: re-open the snapshot with the checkout's current code (fresh process) before restarting.

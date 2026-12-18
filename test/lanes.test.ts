@@ -125,7 +125,7 @@ function harness(options: HarnessOptions = {}): Harness {
 	const { channels, verify, laneModels, routeFails, ...deps } = options;
 	let now = START;
 	const clock = { now: () => now };
-	const store = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+	const store = openBotStore(join(home.dir, "jabbu.db"), clock);
 	closers.push(store);
 	const transport = laneTransport();
 	const sessions = new FakeSessionStore();

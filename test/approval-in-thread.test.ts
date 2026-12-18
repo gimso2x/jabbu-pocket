@@ -117,7 +117,7 @@ describe("broker: mirror card in the asking thread", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-approval-thread-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 		transport = new WatchTransport();
 		transport.setChannel({ id: ESC, type: 0, guildId: GUILD });
 		transport.setChannel({ id: REQ, type: 0, guildId: GUILD });

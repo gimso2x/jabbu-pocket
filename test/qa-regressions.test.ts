@@ -679,7 +679,7 @@ describe("r43-status-f1", () => {
 
 	beforeEach(() => {
 		home = newHome("jabbu-r43-status-f1-");
-		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW }, "Asia/Seoul");
+		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW });
 		cleanups.push(() => store.close());
 	});
 

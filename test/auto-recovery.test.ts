@@ -620,7 +620,7 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-toolfree-mb-"));
 		clock = { now: () => BASE_NOW };
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		logs = [];
 		log = createLogger({ sink: (line) => logs.push(line), clock, redact });
 		counter = 0;

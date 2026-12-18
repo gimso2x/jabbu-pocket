@@ -62,7 +62,6 @@ describe("state machine", () => {
 		store = openStore({
 			path: join(dir, "jabbu.db"),
 			clock: { now: () => now },
-			timezone: "Asia/Seoul",
 			redact: (text) => text,
 		});
 		store.ensureOrigin(ORIGIN, join(dir, "s"));
@@ -534,7 +533,6 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		const seed = openStore({
 			path: join(home.dir, "jabbu.db"),
 			clock: { now: () => Date.now() },
-			timezone: "Asia/Seoul",
 			redact: (text) => text,
 		});
 		seed.ensureOrigin(ORIGIN, join(home.dir, "sessions", "e0"));
@@ -549,7 +547,6 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		const seed = openStore({
 			path: join(home.dir, "jabbu.db"),
 			clock: { now: () => Date.now() },
-			timezone: "Asia/Seoul",
 			redact: (text) => text,
 		});
 		const CHANNEL_ORIGIN = "discord/ch/700000000000000001";
@@ -795,7 +792,7 @@ describe("ask buttons as the consent and tool answers (the daemon's wiring)", ()
 		dir = mkdtempSync(join(tmpdir(), "jabbu-onboarding-ask-"));
 		now = 1_000;
 		const clock = { now: () => now };
-		store = openStore({ path: join(dir, "jabbu.db"), clock, timezone: "Asia/Seoul", redact: (text) => text });
+		store = openStore({ path: join(dir, "jabbu.db"), clock, redact: (text) => text });
 		store.ensureOrigin(ORIGIN, join(dir, "s"));
 		port = new CardPort();
 		timers = new ManualTimers();

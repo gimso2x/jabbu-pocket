@@ -516,7 +516,6 @@ test("peer and injected turns block ask/form and peer dispatch via store ledger,
 	const store = openStore({
 		path: join(home.dir, "jabbu.db"),
 		clock: { now: () => 1_000 },
-		timezone: "Asia/Seoul",
 		redact,
 	});
 	try {

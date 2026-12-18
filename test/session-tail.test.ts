@@ -32,11 +32,9 @@ import type { RunProcessOptions } from "../src/omp/process-runner-types";
 import { healSessionModelFile, newestSessionFile } from "../src/omp/session-heal";
 import { LINE_GATE_MIN_BYTES, rawNeedle, skipsLine } from "../src/omp/session-line-gate";
 import {
-	endsWithQuestion,
 	findToolCallResult,
 	type JsonRecord,
-	lastAnswerOf,
-	questionOf,
+	lastAnswerText,
 	readLastAssistant,
 	SESSION_TAIL_MAX_BYTES,
 } from "../src/omp/session-tail";
@@ -53,7 +51,6 @@ describe("session-tail", () => {
 	const user = (text: string) => line({ role: "user", content: [{ type: "text", text }] });
 	const assistant = (text: string, over: JsonRecord = {}, extra: JsonRecord[] = []) =>
 		line({ role: "assistant", content: [{ type: "text", text }, ...extra], ...over });
-	const toolResult = (id: string) => line({ role: "toolResult", toolCallId: id, content: [] });
 
 	function sessionFile(name: string, lines: string[]): string {
 		const path = join(dir, name);
@@ -71,20 +68,6 @@ describe("session-tail", () => {
 		return { found, seen };
 	}
 
-	describe("AC-1: endsWithQuestion (lanes and tasks share it)", () => {
-		test.each([
-			["A로 할까요, B로 할까요?", true],
-			["설명\n…?  \n\n", true],
-			["질문？", true],
-			["끝났습니다.", false],
-			["`a?b`", false],
-			["", false],
-			["  \n\n", false],
-		])("%p → %p", (text, expected) => {
-			expect(endsWithQuestion(text)).toBe(expected);
-		});
-	});
-
 	describe("AC-2: the last assistant answer of a session file, local and remote alike", () => {
 		test("a 1.5MB assistant line: the local reader and the python3 program give the same answer", async () => {
 			const thinking = "생각".repeat(375_000); // 1.5M characters, multi-byte across chunk edges
@@ -99,9 +82,7 @@ describe("session-tail", () => {
 			const { found: remote } = await viaPython(path);
 			expect(local).toBeDefined();
 			expect(remote).toEqual(local);
-			const answer = lastAnswerOf(local as NonNullable<typeof local>);
-			expect(answer.text).toBe("두 안이 있습니다.\nA로 할까요?");
-			expect(questionOf(answer)).toBe("두 안이 있습니다.\nA로 할까요?");
+			expect(lastAnswerText(local as NonNullable<typeof local>)).toBe("두 안이 있습니다.\nA로 할까요?");
 		});
 
 		test("a file under 4MB keeps its first line: the only assistant there is found by both readers", async () => {
@@ -121,24 +102,6 @@ describe("session-tail", () => {
 			]);
 			expect(readLastAssistant(path)).toBeUndefined();
 			expect((await viaPython(path)).found).toBeUndefined();
-		});
-
-		test("a tool call without its result, an error end or a later user message is no question", () => {
-			const ask = "A로 할까요?";
-			const call = { type: "toolCall", id: "c1", name: "bash", arguments: {} };
-			const cases: Array<[string, string[], boolean]> = [
-				["plain", [assistant(ask)], true],
-				["pending tool call", [assistant(ask, {}, [call])], false],
-				["answered tool call", [assistant(ask, {}, [call]), toolResult("c1")], true],
-				["stopReason error", [assistant(ask, { stopReason: "error" })], false],
-				["errorMessage", [assistant(ask, { errorMessage: "529 overloaded" })], false],
-				["user after", [assistant(ask), user("B로 하세요")], false],
-			];
-			for (const [name, lines, expected] of cases) {
-				const found = readLastAssistant(sessionFile(`${name.replaceAll(" ", "-")}.jsonl`, lines));
-				const answer = lastAnswerOf(found as NonNullable<typeof found>);
-				expect({ name, question: questionOf(answer) !== undefined }).toEqual({ name, question: expected });
-			}
 		});
 
 		test("the remote read passes the path on stdin only, with a 5MB stdout cap and a 20s timeout", async () => {

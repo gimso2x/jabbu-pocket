@@ -60,7 +60,7 @@ describe("recovery", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-recovery-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		store.ensureOrigin(ORIGIN, SESSION_DIR);
 		sessions = new FakeSessionStore();
 		logLines = [];
@@ -362,7 +362,7 @@ describe("recovery", () => {
 		expect(await recoverAll()).toEqual({ answered: 1, interrupted: 0, continued: 0 });
 		expect(store.getInbound("m1")?.opRef).toBe(opRef);
 		store.close();
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		expect(store.getInbound("u1")).toMatchObject({ state: "uncertain", uncertainReason: "steer_threw" });
 		expect(store.listInbound({ state: "pending" })).toEqual([]); // what the boot replay reads
 		expect(drivers.flatMap((driver) => driver.calls).some((call) => call.includes("불확실"))).toBe(false);
@@ -1064,7 +1064,7 @@ describe("recovery", () => {
 		INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, created_at) VALUES ('200000000000000001:9.9', '${ORIGIN}', 1, 'old', 1);
 	`);
 		old.close();
-		const migrated = openBotStore(path, clock, "Asia/Seoul");
+		const migrated = openBotStore(path, clock);
 		expect(migrated.getInbound("200000000000000001:9.9")?.threadRef).toBe("200000000000000001:9.9");
 		migrated.recordInbound({
 			originKey: ORIGIN,
@@ -1157,7 +1157,7 @@ describe("recovery-prompt", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-recovery-prompt-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		sessions = new FakeSessionStore();
 		drivers = new Map();
 		router = new OriginRouter({
@@ -1294,7 +1294,7 @@ describe("PendingDispatchSweep restart incident", () => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-pending-dispatch-"));
 		now = Date.UTC(2026, 11, 3, 12, 0, 0);
 		const clock = { now: () => now };
-		store = new Store({ path: ":memory:", clock, timezone: "UTC", redact });
+		store = new Store({ path: ":memory:", clock, redact });
 		store.ensureOrigin(ORIGIN, "sess/e1");
 		notices = [];
 		failResume = true;

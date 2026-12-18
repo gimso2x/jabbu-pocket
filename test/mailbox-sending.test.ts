@@ -52,7 +52,7 @@ describe("mailbox-sending", () => {
 	beforeEach(() => {
 		dir = tempDir("jabbu-mailbox-sending-");
 		clock = { now: () => 1_700_000_000_000 };
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		logs = [];
 		log = createLogger({ sink: (line) => logs.push(line), clock, redact });
 		sessions = new FakeSessionStore();
@@ -535,7 +535,7 @@ describe("mailbox-hold-fence", () => {
 		beforeEach(() => {
 			dir = tempDir("jabbu-hold-fence-");
 			clock = new FakeClock();
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			drivers = [];
 			lines = [];
 			held = false;

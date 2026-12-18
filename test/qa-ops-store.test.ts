@@ -87,7 +87,7 @@ test("the -wal born while the daemon probe runs moves aside with the db", async 
 	const dbPath = join(h.dir, "jabbu.db");
 	// A real ledger: the old three one-column-table stub passed the shallow checks but no daemon could open
 	// it, and restore now refuses such a backup (U2).
-	openBotStore(dbPath, { now: () => Date.now() }, "Asia/Seoul").close();
+	openBotStore(dbPath, { now: () => Date.now() }).close();
 	const backup = join(h.dir, "backup.db");
 	writeFileSync(backup, readFileSync(dbPath));
 	const result = await runRestore({
@@ -108,7 +108,7 @@ test("a newer-schema ledger aborts gc with the old epoch directory still there",
 	const h = home("qa-x-gc-");
 	const root = join(h.dir, "sessions");
 	const origin = "discord/dm/200000000000000001";
-	const store = openBotStore(join(h.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+	const store = openBotStore(join(h.dir, "jabbu.db"), { now: () => Date.now() });
 	store.ensureOrigin(origin, sessionDirFor(root, origin, 1));
 	store.newEpoch(origin, sessionDirFor(root, origin, 2));
 	store.close();
@@ -172,7 +172,6 @@ const NOW = new Date(2026, 10, 23, 4, 30, 0);
 function ledgerHome(): string {
 	const home = tempDir("jabbu-qa-z-store-");
 	const store = openStore({
-		timezone: "Asia/Seoul",
 		path: join(home, "jabbu.db"),
 		clock: { now: () => Date.now() },
 		redact,

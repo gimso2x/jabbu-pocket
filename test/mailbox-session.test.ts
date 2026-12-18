@@ -206,7 +206,7 @@ describe("mailbox-session-guard", () => {
 			dir = tempDir("jabbu-session-guard-");
 			dbPath = join(dir, "jabbu.db");
 			clock = new FakeClock();
-			store = openBotStore(dbPath, clock, "Asia/Seoul");
+			store = openBotStore(dbPath, clock);
 			sessions = new FakeSessionStore();
 			lines = [];
 			spawnCount = 0;
@@ -241,7 +241,7 @@ describe("mailbox-session-guard", () => {
 			// Persisted across a fresh OriginRouter on the same SQLite store: 4th dispatch is held before driverFactory.
 			await router.close();
 			store.close();
-			store = openBotStore(dbPath, clock, "Asia/Seoul");
+			store = openBotStore(dbPath, clock);
 			router = makeRouter();
 
 			const blocked = msg("held-prompt");
@@ -689,7 +689,7 @@ describe("mailbox-session-guard", () => {
 		beforeEach(() => {
 			dir = tempDir("jabbu-lease-guard-");
 			clock = new FakeClock();
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			sessions = new FakeSessionStore();
 			spawned = 0;
 			leaseCalls = 0;
@@ -770,7 +770,7 @@ describe("mailbox-session-guard", () => {
 		test("calls ensureSessionOnDisk after launchRefusal and before setTodos/prompt, ignores failure, and forwards through NamespacedDriver", async () => {
 			const dir = tempDir("jabbu-fresh-persist-");
 			const clock = new FakeClock();
-			const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			const store = openBotStore(join(dir, "jabbu.db"), clock);
 			const sessions = new FakeSessionStore();
 			const lines: string[] = [];
 			const events: string[] = [];
@@ -945,7 +945,7 @@ describe("mailbox-compaction-events", () => {
 		beforeEach(() => {
 			dir = tempDir("jabbu-compaction-events-");
 			clock = new FakeClock();
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			const sessions = new FakeSessionStore();
 			lines = [];
 			events = [];
@@ -1297,7 +1297,7 @@ describe("mailbox-ledger", () => {
 			file = join(dir, "session.jsonl");
 			clock = new FakeClock(Date.UTC(2026, 10, 10, 12, 0, 0));
 			from = clock.now();
-			store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+			store = openStore({ path: join(dir, "jabbu.db"), clock, redact });
 			deps = {
 				originKey: ORIGIN,
 				store,
@@ -1567,7 +1567,7 @@ describe("mailbox-ledger", () => {
 
 describe("releaseSessionCreateBudgetForRetry", () => {
 	const log = createLogger({ sink: () => {}, clock: { now: () => 0 }, redact });
-	const open = () => openBotStore(":memory:", { now: () => 0 }, "UTC");
+	const open = () => openBotStore(":memory:", { now: () => 0 });
 
 	test("forgives one failure, lifts the hold, and one more failure re-locks", () => {
 		const store = open();

@@ -74,7 +74,7 @@ describe("Discord idle thread archive sweep", () => {
 	});
 
 	function withStore<T>(fn: (store: Store) => T): T {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: clock.now }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: clock.now });
 		try {
 			return fn(store);
 		} finally {
