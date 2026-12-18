@@ -205,7 +205,6 @@ describe("autoMerge 게이트 (AC-2·AC-3, stubbed deps)", () => {
 				return { ok: true };
 			},
 			gitleaks: undefined,
-			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
 			removeWorktree: async () => {},
 			now: () => world.now,
 			save: (saved) => {

@@ -12,7 +12,6 @@ interface PrLandDepsInput {
 	removeWorktree: PrLandDeps["removeWorktree"];
 	beforeCleanup?: PrLandDeps["beforeCleanup"];
 	archiveProgress?: PrLandDeps["archiveProgress"];
-	worktree?: PrLandDeps["worktree"];
 	now(): number;
 	save(prLand: LanePrLand): void;
 }
@@ -31,7 +30,6 @@ export function prLandDeps(input: PrLandDepsInput): PrLandDeps {
 		save: input.save,
 		...(input.beforeCleanup === undefined ? {} : { beforeCleanup: input.beforeCleanup }),
 		...(input.archiveProgress === undefined ? {} : { archiveProgress: input.archiveProgress }),
-		...(input.worktree === undefined ? {} : { worktree: input.worktree }),
 		...(seams.crash === undefined ? {} : { crash: seams.crash }),
 	};
 }

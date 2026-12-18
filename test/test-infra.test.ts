@@ -7,7 +7,6 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
-	realpathSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -125,19 +124,11 @@ describe("test-infra", () => {
 			expect(shellSideEffects(dir)).toEqual([]);
 		});
 
-		test("a remote [check:] line reaches the command with a hostile argv element verbatim", async () => {
+		test("a local [check:] reaches the command with a hostile argv element verbatim", async () => {
 			const dir = scratch();
 			const repo = makeRepo(repos);
 			const bin = recordingChild(dir);
-			// The real ssh line, run by a real shell: argv is single-quoted there, so the element arrives as one word.
-			const ops = createLaneHostOps({
-				sshTarget: "some-host",
-				run: async (cmd) => {
-					const line = cmd.slice(7);
-					const child = spawnSync("sh", ["-c", line.join(" ")], { encoding: "utf8", cwd: dir });
-					return { code: child.status, stdout: child.stdout, stderr: child.stderr, timedOut: false };
-				},
-			});
+			const ops = createLaneHostOps();
 			const result = await ops.runCheck({ worktree: repo, argv: [bin, HOSTILE_PATH], timeoutMs: 20_000 });
 			expect(result.code).toBe(0);
 			const [run] = readRecording(dir);
@@ -145,41 +136,17 @@ describe("test-infra", () => {
 			expect(shellSideEffects(dir)).toEqual([]);
 		});
 
-		test("the remote check line exports the shim PATH, then cd's into the worktree", async () => {
-			const dir = scratch();
-			const repo = makeRepo(repos);
-			const home = scratch("jabbu-shim-home-");
-			const bin = recordingChild(dir);
-			const ops = createLaneHostOps({
-				sshTarget: "some-host",
-				run: async (cmd) => {
-					const child = spawnSync("sh", ["-c", cmd.slice(7).join(" ")], {
-						encoding: "utf8",
-						cwd: dir,
-						env: { ...process.env, HOME: home, PATH: "/usr/bin:/bin" },
-					});
-					return { code: child.status, stdout: child.stdout, stderr: child.stderr, timedOut: false };
-				},
-			});
-			const result = await ops.runCheck({ worktree: repo, argv: [bin, "true"], timeoutMs: 20_000 });
-			expect(result.code).toBe(0);
-			const [run] = readRecording(dir);
-			// A non-interactive ssh shell skips the profile: the line puts the user shims (npm, bun) on PATH itself.
-			expect(run?.env.PATH?.startsWith(`${join(home, ".local", "bin")}:`)).toBe(true);
-			expect(run?.cwd).toBe(realpathSync(repo));
-		});
-
-		test("a worktree path a shell could read never becomes an ssh line at all", async () => {
+		test("a worktree path a shell could read never reaches the host at all", async () => {
 			const calls: string[][] = [];
 			const run: ProcessRunner = async (cmd) => {
 				calls.push(cmd);
 				return { code: 0, stdout: "", timedOut: false };
 			};
-			const ops = createLaneHostOps({ sshTarget: "some-host", run });
+			const ops = createLaneHostOps({ run });
 			await expect(
 				ops.runCheck({ worktree: `/tmp/${HOSTILE_PATH}`, argv: ["true"], timeoutMs: 20_000 }),
 			).rejects.toThrow(/unsafe path/);
-			// Refused before anything is handed to ssh.
+			// Refused before anything is run.
 			expect(calls).toEqual([]);
 		});
 	});

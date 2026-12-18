@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { LanePrLand, PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
-import { checkoutOf, type LanderDeps, type LandHooks, statusOf, type worktreeDrift } from "./land";
+import { checkoutOf, type LanderDeps, type LandHooks, statusOf } from "./land";
 import { mergeClaimPatched } from "./merge-claim";
 import type { ProcResult, PrTools } from "./pr";
 import type { CiRead } from "./pr-ci";
@@ -71,13 +71,6 @@ export interface PrLandDeps {
 	checkLeaks(input: LeakCheckInput): Promise<LeakCheckResult>;
 	gitleaks: string | undefined;
 	removeWorktree: LanderDeps["removeWorktree"];
-	/** The worktree the landing is about when it is not a local directory (a lane on a `dispatchHosts` host); absent = the local one. */
-	worktree?: {
-		/** `worktreeDrift` of that worktree at the claim commit. */
-		drift(): Promise<Awaited<ReturnType<typeof worktreeDrift>>>;
-		/** `cleanUp` of it after the merge (`beforeCleanup` is the caller's to run inside); `undefined` = gone. */
-		cleanUp(): Promise<string | undefined>;
-	};
 	/** Awaited right before the lane's worktree is removed. */
 	beforeCleanup?: () => Promise<void>;
 	/** Lane PR landings keep a lone root `PROGRESS.md` before the worktree goes (see `LandHooks`). */
@@ -93,11 +86,9 @@ export interface LaneLandMode {
 	denylistFile?: string;
 }
 
-/** Test seams of the PR landing: the local git, the leak check, the gitleaks binary, the crash hook and the `fetch` address of a host repository. */
+/** Test seams of the PR landing: the local git, the leak check, the gitleaks binary, and the crash hook. */
 export interface PrLandSeams {
 	git?: GitRunner;
-	/** The address `git fetch` takes a lane branch of a `dispatchHosts` host from (default `<ssh>:<path>`). */
-	address?: (ssh: string, repo: string) => string;
 	checkLeaks?: PrLandDeps["checkLeaks"];
 	gitleaks?: string | undefined;
 	crash?: PrLandDeps["crash"];

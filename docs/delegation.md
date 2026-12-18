@@ -45,7 +45,7 @@
 "taskAutoLand": { "repos": ["/home/me/work/jabbu", "/home/me/work/home-bot"], "maxRisk": "L2" }
 ```
 
-- 레인 저장소(원격은 매핑된 이 머신의 복제본)의 git 공통 디렉터리(`git rev-parse --git-common-dir`)가 `repos` 항목과 같아야 합니다(같은 저장소의 다른 워크트리는 맞고 이름만 비슷한 저장소는 아님).
+- 레인 저장소의 git 공통 디렉터리(`git rev-parse --git-common-dir`)가 `repos` 항목과 같아야 합니다(같은 저장소의 다른 워크트리는 맞고 이름만 비슷한 저장소는 아님).
 - 위험등급 ≤ `maxRisk`(기본 `L2`), 봇이 워크트리에서 다시 돌린 `[check: …]`가 1개 이상이고 모두 통과.
 - 바뀐 파일이 보호 구역(`src/lanes/protected-paths.ts`, [설계 코어 §4](architecture.md#4-보호-구역))에 닿으면 레인 위험등급이 그 경로 하한(L3·L4)까지 올라가고, 올라간 등급이 `maxRisk` 이하여야 합니다.
 - 무결성 경고와 "같은 커밋 증거" 경고가 없고, 봇이 동결(`jabbu-pocket freeze`) 상태가 아님.

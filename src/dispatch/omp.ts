@@ -109,11 +109,5 @@ export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintRes
 /** One argv element tops out at 128KB: a task above this (UTF-8 bytes, after any ssh quoting) would make the spawn throw E2BIG. */
 export const MAX_TASK_BYTES = 100_000;
 
-/** `stderr` that reads like ssh's own failure (connection/auth), not the remote command's output: only then is a 255 an ssh failure. The remote command's stderr shares the stream, so this is a heuristic. */
-const SSH_ERROR_PATTERN =
-	/ssh: |Could not resolve hostname|Connection (refused|timed out|reset|closed)|Permission denied \(|No route to host|kex_exchange_identification|ssh_dispatch_run_fatal|Connection to .* closed/i;
-export const isSshErrorText = (stderr: string | undefined): boolean =>
-	stderr !== undefined && SSH_ERROR_PATTERN.test(stderr);
-
 /** Owner agent names: short, lowercase, no surprises — they become worker agent names. */
 export const OWNER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
