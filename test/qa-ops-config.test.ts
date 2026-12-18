@@ -270,13 +270,6 @@ test("relative, blank and non-repository paths are config_invalid", () => {
 	expect(loadConfig(home).wikiNotes?.repos).toEqual([repo]);
 });
 
-test("an unknown workerAgy key is config_invalid", () => {
-	writeConfig(baseConfig({ workerAgy: { model: "gemini-3", modle: "x" } }));
-	expect(loadError().message).toContain("field=workerAgy.modle");
-	writeConfig(baseConfig({ workerAgy: { model: "gemini-3" } }));
-	expect(loadConfig(home).workerAgy).toEqual({ model: "gemini-3" });
-});
-
 test("a cap under one cent is not shown as the cent it rounds to", () => {
 	expect(usd(0.005)).toBe("$0.005");
 	expect(usd(0)).toBe("$0.00");

@@ -120,10 +120,9 @@ export function renderPeerBotsCard(
 	return { level, html: `<div class="peer-list">${rows}</div>` };
 }
 
-/** Rich live pulse shown in `인박스` when no open TASKs occupy the 4 columns. */
+/** Rich live pulse shown in `인박스` when no open conversations occupy the 4 columns. */
 export function renderInboxPulse(
 	s: DashboardSnapshot,
-	closedTasks: Array<{ taskId: string; title: string; statusLabel: string; closedAt: string }>,
 	badge: (text: string, tone: string) => string,
 	ago: (since: number) => string,
 	at: (iso: string | null | undefined) => string,
@@ -208,28 +207,9 @@ export function renderInboxPulse(
 	const active = renderActiveCards(s, ago, dur, badge);
 	const workBlock = `<section class="pulse-sec" aria-label="지금 진행 중"><h2 class="col-head"><span>지금 진행 중</span><span class="count-chip">${active.count}</span></h2>${
 		active.count === 0
-			? '<div class="empty-box"><p class="note">지금 진행 중인 대화·작업이 없어요</p><p class="note-sub">최근 기록은 <a href="?view=turns" data-view="turns">턴</a> · <a href="?view=flow" data-view="flow">흐름</a> · <a href="?view=monitors" data-view="monitors">모니터</a>에서 볼 수 있어요.</p></div>'
+			? '<div class="empty-box"><p class="note">지금 진행 중인 대화·작업이 없어요</p><p class="note-sub">최근 기록은 <a href="?view=turns" data-view="turns">턴</a> · <a href="?view=monitors" data-view="monitors">모니터</a>에서 볼 수 있어요.</p></div>'
 			: active.html
 	}</section>`;
 
-	const headClosed = closedTasks.slice(0, 5);
-	const tailClosed = closedTasks.slice(5);
-	const closedLine = (t: (typeof closedTasks)[number]): string =>
-		`<a class="closed-row" href="?task=${esc(encodeURIComponent(t.taskId))}" data-task="${esc(t.taskId)}" data-row="${esc(
-			t.taskId,
-		)}"><b>${esc(t.taskId)}</b> ${esc(t.title)} · ${esc(t.statusLabel)} ${t.closedAt}</a>`;
-	const closedBlock =
-		closedTasks.length === 0
-			? ""
-			: `<section class="pulse-sec" aria-label="최근 닫힌 TASK"><h2 class="col-head"><span>최근 닫힌 TASK</span><span class="count-chip">${closedTasks.length}</span></h2><div class="pulse-closed">${headClosed
-					.map(closedLine)
-					.join("")}${
-					tailClosed.length === 0
-						? ""
-						: `<details class="closed" id="closed"><summary>이전 닫힌 항목 <span class="count-chip">${tailClosed.length}</span></summary>${tailClosed
-								.map(closedLine)
-								.join("")}</details>`
-				}</div></section>`;
-
-	return `<div class="inbox-pulse">${kpi}${attnBlock}${workBlock}${closedBlock}</div>`;
+	return `<div class="inbox-pulse">${kpi}${attnBlock}${workBlock}</div>`;
 }

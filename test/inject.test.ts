@@ -52,7 +52,6 @@ describe("inject-card-guard", () => {
 			log: createLogger({ sink: (line) => lines.push(line), clock: { now: () => Date.now() }, redact: (text) => text }),
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: () => new FakeOmpDriver({ sessionDir: join(home.dir, "s"), store: sessions }),
 		});
 		await daemon.start();

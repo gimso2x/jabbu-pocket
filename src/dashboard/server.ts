@@ -37,7 +37,7 @@ export interface DashboardServerOptions {
 	 * (read per request, never cached); absent = 404 `monitor_detail_disabled`. */
 	monitorDetail?: (id: string) => MonitorDetail;
 	/**
-	 * `api/diff?lane=<name>` or `?task=<id>`: the change the owner is about to merge, masked and size-capped (read per
+	 * `api/diff?lane=<name>`: the change the owner is about to merge, masked and size-capped (read per
 	 * request, never cached); throws when git fails (500 `diff_failed`). Absent = 404 `diff_disabled`.
 	 */
 	diff?: (subject: DiffSubject) => Promise<DiffAnswer>;
@@ -166,7 +166,7 @@ function liveFanout(
  */
 function pageOptions(query: URLSearchParams): DashboardPageOptions {
 	const options: DashboardPageOptions = {};
-	for (const name of ["view", "task", "item", "diff", "layout", "q", "sort", "desc"] as const) {
+	for (const name of ["view", "item", "diff", "layout", "q", "sort", "desc"] as const) {
 		const value = query.get(name) || undefined;
 		if (value === undefined) continue;
 		// An unknown sort key never reaches the page: the turns view sorts by `state` for it (see `TURN_SORTS`).
@@ -301,11 +301,10 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			heard("diff");
 			if (options.diff === undefined) return jsonReply({ error: "diff_disabled" }, 404, head);
 			const lane = url.searchParams.get("lane") ?? "";
-			const task = url.searchParams.get("task") ?? "";
-			if ((lane === "") === (task === "")) return jsonReply({ error: "invalid_subject" }, 400, head);
+			if (lane === "") return jsonReply({ error: "invalid_subject" }, 400, head);
 			let answer: DiffAnswer;
 			try {
-				answer = await options.diff(lane === "" ? { task } : { lane });
+				answer = await options.diff({ lane });
 			} catch (error) {
 				options.onError?.(error);
 				return jsonReply({ ok: false, error: "diff_failed" }, 500, head);

@@ -12,11 +12,8 @@ export const LIVE_FIELDS = [
 	"dispatchPool",
 	"dispatchHosts",
 	"recordsRepo",
-	// Each new [TASK] and lane start reads it through a getter (`idStart`), never a captured copy.
+	// Each new lane start reads it through a getter (`idStart`), never a captured copy.
 	"idStart",
-	"workerOmpArgs",
-	// Each new [TASK] and each agy resume reads it (`DispatchToolDeps.workerAgy`).
-	"workerAgy",
 	// Account pool order/dir for `agent: "agy"`; read on each child spawn or turn-start check.
 	"agyAccounts",
 	"taskAutoLand",
@@ -70,7 +67,7 @@ export const RESTART_FIELDS = [
 	"approvalTimeoutMinutes",
 	// Read when the daemon builds the router, like the idle time itself.
 	"idleKeepResident",
-	// The lane manager and the [TASK] tool deps take the ceiling when the daemon starts.
+	// The lane manager and the dispatch tool deps take the ceiling when the daemon starts.
 	"hostSessionCeiling",
 	// The daemon reads it only to decide whether the `offsite_age` gate exists; the CLI re-reads it on every run.
 	"offsite",

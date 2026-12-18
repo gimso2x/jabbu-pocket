@@ -3,8 +3,8 @@ import { dirname, relative } from "node:path";
 import type { AcceptanceItem } from "../lane-meta-deps";
 import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
 import { TASK_PATH_PATTERN } from "../ref-safety";
-import { acceptanceItems, oneLine, redactCriterion } from "../tasks/docs";
-import { TaskSpecError } from "../tasks/spec-error";
+import { acceptanceItems, oneLine, redactCriterion } from "./docs";
+import { TaskSpecError } from "./spec-error";
 import { defaultGit, type GitRunner } from "./verify";
 
 /**
@@ -41,7 +41,7 @@ export function parseLaneAcceptance(raw: unknown): LaneCheck<AcceptanceItem[]> {
 			masked.push(redactCriterion(text, index));
 		} catch (error) {
 			if (!(error instanceof TaskSpecError)) throw error;
-			return { ok: false, problem: error.message.replace(/^taskSpec/, "acceptance") };
+			return { ok: false, problem: error.message };
 		}
 	}
 	return { ok: true, value: acceptanceItems(masked) };

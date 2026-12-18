@@ -1,4 +1,4 @@
-// 프로바이더별 쿼터 게이트: 한도에 닿은 프로바이더의 새 레인·[TASK] 시작만 보류하고, 다른 프로바이더와 기존 세션 재개는 허용한다.
+// 프로바이더별 쿼터 게이트: 한도에 닿은 프로바이더의 새 레인 시작만 보류하고, 다른 프로바이더와 기존 세션 재개는 허용한다.
 import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";

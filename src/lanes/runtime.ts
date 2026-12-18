@@ -20,11 +20,10 @@ export const GATE_PATHS = [
 	"src/lanes/verify.ts",
 	"src/lanes/integrity.ts",
 	"src/lanes/runtime.ts",
-	"src/tasks/checker.ts",
-	"src/tasks/signals.ts",
-	"src/tasks/gate.ts",
-	"src/tasks/notify.ts",
-	"src/tasks/risk-floor.ts",
+	"src/lanes/checker.ts",
+	"src/lanes/signals.ts",
+	"src/lanes/notify.ts",
+	"src/lanes/risk-floor.ts",
 	"src/dispatch/omp.ts",
 	"src/safety",
 ] as const;
@@ -179,11 +178,4 @@ export async function primeGateChanges(receipts: {
 	for (const receipt of [receipts.review, receipts.qa]) {
 		if (receipt?.runtime !== undefined) await gatePathsChanged(receipt.runtime.source, identity.source);
 	}
-}
-
-/** A short key of what makes a gate run comparable to an earlier one on the same commit (notice keys of the task gate). */
-export function runtimeKey(input: { model: string | undefined; overlay: string | undefined }): string {
-	const omp = ompMinor(identity.omp) ?? UNKNOWN;
-	const source = identity.source.slice(0, 12);
-	return overlayHash(omp, input.overlay ?? "", input.model ?? "", source).slice(0, 8);
 }

@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import type { TaskRisk } from "../src/lane-meta-deps";
+import type { AutoLandPolicy } from "../src/lanes/auto-land-policy";
 import { type LandLane, laneLandBlockers, QA_FAIL, QA_MISSING } from "../src/lanes/land";
 import { parseQaVerdict } from "../src/lanes/qa";
 import {
@@ -46,7 +47,6 @@ import { createLogger, type Logger } from "../src/log";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { byteLength, redact } from "../src/redact";
 import type { LaneRow } from "../src/store/lane-rows";
-import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import { CHANNEL, discordBinding, GUILD, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";

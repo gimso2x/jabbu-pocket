@@ -18,7 +18,6 @@ import {
 	RepeatedFailureAlerts,
 	watchWarnings,
 } from "../src/daemon/daemon-repeated-failures";
-import type { DaemonTaskLanding } from "../src/daemon/daemon-task-land";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { handleUploadIpc } from "../src/daemon/daemon-upload";
 import { callDaemon, ipcErrorSuffix, startIpcServer } from "../src/daemon/ipc";
@@ -32,7 +31,6 @@ import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import type { DispatchInput } from "../src/store/db-claim";
-import { acceptanceItems } from "../src/tasks/docs";
 import {
 	CHANNEL,
 	discordBinding,
@@ -98,8 +96,8 @@ describe("daemon", () => {
 		return { transport, daemon };
 	}
 
-	/** Sweeps driven by the test alone: no timer sweep within a test, no gate or task sweep. */
-	const MANUAL_SWEEPS = { sweepMs: 3_600_000, gateSweepMs: 0, taskSweepMs: 0 };
+	/** Sweeps driven by the test alone: no timer sweep within a test, no gate sweep. */
+	const MANUAL_SWEEPS = { sweepMs: 3_600_000, gateSweepMs: 0 };
 
 	/** The test home's ledger, opened beside (or after) the daemon: the daemon's own store closes with `stop()`. */
 	const homeStore = () => openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
@@ -829,40 +827,6 @@ describe("daemon", () => {
 			await expectNoBoot(lines);
 		});
 
-		test("a stop during the backfill ends the boot the same way", async () => {
-			// 200 done tasks stretch the backfill pass so the stop lands inside it.
-			const seed = homeStore();
-			for (let i = 0; i < 200; i++) {
-				const row = seed.tasks.register({
-					title: `backfill-${i}`,
-					risk: "L0",
-					originKey: ORIGIN,
-					threadRef: `${OWNER_DM}:${MSG(1)}`,
-					host: null,
-					repo: home.dir,
-					acceptance: [],
-				});
-				seed.tasks.transition(row.taskId, "done", "human");
-			}
-			seed.close();
-			const lines: string[] = [];
-			// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
-			const wikiNotes = { client: "test", agentDir: join(home.dir, "agent") };
-			const daemon = buildDaemon({ config: { ...home.config, wikiNotes }, sweepMs: 20 }, lines);
-			const starting = daemon.start();
-			// The socket appears at IPC start, just before the backfill: the stop lands inside the pass.
-			const deadline = Date.now() + 5_000;
-			while (!existsSync(daemon.socketPath)) {
-				if (Date.now() > deadline) throw new Error("ipc socket never appeared");
-				// sleep-ok: finite poll: 5 ms step under a 5 s deadline
-				await new Promise<void>((resolve) => setTimeout(resolve, 5));
-			}
-			const stopping = daemon.stop();
-			await expect(starting).rejects.toThrow("daemon stopped before start");
-			await stopping;
-			await expectNoBoot(lines);
-		});
-
 		test("stale approval cards are expired before any adapter starts taking clicks", async () => {
 			// A card left pending by the dead process: its buttons must be gone before the gateway can deliver a click.
 			const seed = homeStore();
@@ -994,7 +958,6 @@ describe("daemon", () => {
 					channels: [discordBinding(transport)],
 					clock,
 					gateSweepMs: 0,
-					taskSweepMs: 0,
 					pendingRetryMs: 60_000,
 					driverFactory: (_origin, sessionDir) => {
 						const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns });
@@ -1240,25 +1203,6 @@ describe("daemon", () => {
 			expect(inbound(daemon, "스레드 후속").map((row) => row.threadRef)).toEqual([`${CHANNEL}:${thread}`]);
 		});
 
-		test("a TASK card merge click puts the owner's '머지해' in the task thread", async () => {
-			const { transport, daemon } = await startDaemon();
-			const thread = MSG(9);
-			withThread(transport, thread);
-			const task = daemon.store.tasks.register({
-				title: "로그 회전",
-				risk: "L2",
-				originKey: `discord/ch/${CHANNEL}/t/${thread}`,
-				threadRef: `${CHANNEL}:${thread}`,
-				host: null,
-				repo: "/r/repo",
-				acceptance: acceptanceItems(["하나"]),
-			});
-			daemon.store.tasks.transition(task.taskId, "review", "bot");
-			const card = await transport.createMessage({ channelId: thread, content: "🔍 머지 대기 카드" });
-			await click(transport, `jabbu:task:merge:${task.taskId}`, card.id, thread, GUILD);
-			expect(inbound(daemon, "머지해").map((row) => row.threadRef)).toEqual([`${CHANNEL}:${thread}`]);
-		});
-
 		test("a retry click on an expired approval card puts '다시 요청: …' in the asking thread", async () => {
 			const { transport, daemon } = await startDaemon();
 			transport.setChannel({ id: OWNER_DM, type: 1 });
@@ -1354,12 +1298,7 @@ describe("daemon IPC version", () => {
 	});
 
 	test("an unknown op names the daemon version", async () => {
-		const reply = await handleIpc(
-			{} as unknown as DaemonContext,
-			{} as unknown as DaemonIpcHost,
-			{} as unknown as DaemonTaskLanding,
-			{ op: "bogus" },
-		);
+		const reply = await handleIpc({} as unknown as DaemonContext, {} as unknown as DaemonIpcHost, { op: "bogus" });
 		expect(reply).toEqual({ ok: false, error: "unknown op", version: packageVersion() });
 	});
 
@@ -1373,25 +1312,30 @@ describe("daemon IPC version", () => {
 
 	test("live op reports whether a turn runs, even with an empty view (r48 W-F2)", async () => {
 		const host = {} as unknown as DaemonIpcHost;
-		const landing = {} as unknown as DaemonTaskLanding;
 		const view = { seq: 1, inboundId: "m1" };
 		const ctx = (live: unknown, busy: string[]) =>
 			({ router: { liveView: () => live, busyOrigins: () => busy } }) as unknown as DaemonContext;
-		expect(await handleIpc(ctx(null, ["discord/ch/1"]), host, landing, { op: "live", origin: "discord/ch/1" })).toEqual(
-			{ ok: true, live: null, running: true },
-		);
-		expect(await handleIpc(ctx(view, ["discord/ch/1"]), host, landing, { op: "live", origin: "discord/ch/1" })).toEqual(
-			{ ok: true, live: view, running: true },
-		);
-		expect(await handleIpc(ctx(null, []), host, landing, { op: "live", origin: "discord/ch/1" })).toEqual({
+		expect(await handleIpc(ctx(null, ["discord/ch/1"]), host, { op: "live", origin: "discord/ch/1" })).toEqual({
+			ok: true,
+			live: null,
+			running: true,
+		});
+		expect(await handleIpc(ctx(view, ["discord/ch/1"]), host, { op: "live", origin: "discord/ch/1" })).toEqual({
+			ok: true,
+			live: view,
+			running: true,
+		});
+		expect(await handleIpc(ctx(null, []), host, { op: "live", origin: "discord/ch/1" })).toEqual({
 			ok: true,
 			live: null,
 			running: false,
 		});
-		expect(
-			await handleIpc({} as unknown as DaemonContext, host, landing, { op: "live", origin: "discord/ch/1" }),
-		).toEqual({ ok: true, live: null, running: false });
-		expect(await handleIpc(ctx(null, []), host, landing, { op: "live" })).toEqual({
+		expect(await handleIpc({} as unknown as DaemonContext, host, { op: "live", origin: "discord/ch/1" })).toEqual({
+			ok: true,
+			live: null,
+			running: false,
+		});
+		expect(await handleIpc(ctx(null, []), host, { op: "live" })).toEqual({
 			ok: true,
 			live: null,
 			running: false,
@@ -1403,17 +1347,16 @@ describe("daemon IPC version", () => {
 			lastDrainCut: { applyStamp: "20261125-000000", opRefs: 1, approvals: 2 },
 		} as unknown as DaemonContext;
 		const host = {} as unknown as DaemonIpcHost;
-		const landing = {} as unknown as DaemonTaskLanding;
-		expect(await handleIpc(ctx, host, landing, { op: "drain_cut_status", applyStamp: "20261125-000000" })).toEqual({
+		expect(await handleIpc(ctx, host, { op: "drain_cut_status", applyStamp: "20261125-000000" })).toEqual({
 			ok: true,
 			cut: { applyStamp: "20261125-000000", opRefs: 1, approvals: 2 },
 		});
-		expect(await handleIpc(ctx, host, landing, { op: "drain_cut_status", applyStamp: "other" })).toEqual({
+		expect(await handleIpc(ctx, host, { op: "drain_cut_status", applyStamp: "other" })).toEqual({
 			ok: true,
 			cut: null,
 		});
 		expect(
-			await handleIpc({} as unknown as DaemonContext, host, landing, {
+			await handleIpc({} as unknown as DaemonContext, host, {
 				op: "drain_cut_status",
 				applyStamp: "20261125-000000",
 			}),
@@ -1429,7 +1372,7 @@ describe("daemon IPC version", () => {
 			},
 		} as unknown as DaemonIpcHost;
 		expect(
-			await handleIpc({} as unknown as DaemonContext, host, {} as unknown as DaemonTaskLanding, {
+			await handleIpc({} as unknown as DaemonContext, host, {
 				op: "drain_cut",
 				applyStamp: "s1",
 			}),
@@ -1487,7 +1430,7 @@ describe("daemon-upload", () => {
 			writeFileSync(reportPath, "# evaluation\n", "utf8");
 
 			const fakeToken = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz123456"].join("-");
-			const reply = (await handleIpc(ctx, {} as unknown as DaemonIpcHost, {} as unknown as DaemonTaskLanding, {
+			const reply = (await handleIpc(ctx, {} as unknown as DaemonIpcHost, {
 				op: "upload",
 				origin: `discord/ch/${CH}/t/${THREAD}`,
 				path: "eval.md",
@@ -1654,13 +1597,13 @@ describe("daemon-repeated-failures", () => {
 			expect(posts).toHaveLength(1);
 		});
 
-		test("each watched event counts on its own; an unwatched warning never posts", () => {
+		test("an unwatched warning never posts nor counts toward a watched event", () => {
 			fail(REPEAT_THRESHOLD - 1, "wiki_note_failed");
-			fail(REPEAT_THRESHOLD - 1, "records_commit_failed");
 			fail(REPEAT_THRESHOLD * 3, "model_apply_unavailable");
+			fail(REPEAT_THRESHOLD * 3, "records_commit_failed");
 			expect(posts).toEqual([]);
-			fail(1, "records_commit_failed");
-			expect(posts.map((p) => p.scope)).toEqual(["repeat:records_commit_failed"]);
+			fail(1, "wiki_note_failed");
+			expect(posts.map((p) => p.scope)).toEqual(["repeat:wiki_note_failed"]);
 		});
 
 		test("occurrences spread wider than the window never reach the threshold", () => {
@@ -1688,7 +1631,7 @@ describe("daemon-repeated-failures", () => {
 		});
 
 		test("a non-string error field reads as unknown", () => {
-			fail(REPEAT_THRESHOLD, "records_commit_failed", { error: { code: 1 } });
+			fail(REPEAT_THRESHOLD, "wiki_note_failed", { error: { code: 1 } });
 			expect(posts[0]?.text).toContain("알 수 없음");
 		});
 	});

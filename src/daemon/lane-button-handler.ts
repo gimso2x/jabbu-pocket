@@ -10,7 +10,7 @@ export interface ButtonActionInput {
 	replyEphemeral?: (text: string) => void;
 }
 
-/** Defense-in-depth owner verification for lane and `[TASK]` card actions (`#473`). */
+/** Defense-in-depth owner verification for lane card actions (`#473`). */
 export function isOwnerAction(ctx: DaemonContext, userId: string): boolean {
 	const expected = ctx.options.config.channels.discord?.ownerUserId;
 	return expected !== undefined && userId === expected;

@@ -10,7 +10,7 @@ export const LAYER_ROWS: readonly (readonly string[])[] = [
 	"main cli",
 	"daemon",
 	"discord dashboard",
-	"monitors dispatch tasks lanes flow review wiki ops onboarding brief",
+	"monitors dispatch lanes review wiki ops onboarding brief",
 	"store channel omp safety core turn",
 	"(root) release",
 ].map(words);

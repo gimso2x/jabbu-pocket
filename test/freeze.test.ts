@@ -340,7 +340,6 @@ describe("daemon under freeze", () => {
 			channels: [discordBinding(transport)],
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();
@@ -360,7 +359,6 @@ describe("daemon under freeze", () => {
 			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (origin, sessionDir) => {
 				origins.push(origin);
 				return new FakeOmpDriver({ sessionDir, store: sessions });
@@ -430,7 +428,6 @@ describe("autonomous rows under freeze", () => {
 			}),
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			pendingRetryMs: 60_000,
 			driverFactory: (origin, sessionDir) => {
 				started.push(origin);

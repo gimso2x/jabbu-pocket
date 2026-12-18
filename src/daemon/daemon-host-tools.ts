@@ -11,7 +11,6 @@ import { offsetLabel } from "../time";
 import { approvalOf, type DaemonContext } from "./daemon-context";
 import { onboardingSurface, withOnboarding } from "./daemon-onboarding";
 import { buildPresetTool } from "./daemon-preset-tool";
-import { taskOfOrigin } from "./daemon-task-resume";
 import { buildOpenThreadTool, isInlineChannelOrigin } from "./daemon-thread-handoff";
 
 const lazy = <T>(id: string): T => require(id) as T;
@@ -65,7 +64,7 @@ export function floorsSurfaceFor(ctx: DaemonContext, originKey: string): FloorsS
 
 /** Host tools for `originKey` (reduced if a peer bot wrote here; non-reduced tools re-check at call time and wrap via `runHostTool`). */
 export function hostToolsFor(ctx: DaemonContext, originKey: string): HostToolDef[] {
-	if (isTaskOrigin(originKey)) return []; // a [TASK] worker has no jabbu tools: its board is PROGRESS.md
+	if (isTaskOrigin(originKey)) return []; // a leftover task-worker origin runs no jabbu tools
 	const reduced = hostToolSet(ctx, originKey, true);
 	const allowed = new Set(reduced.map((tool) => tool.name));
 	const tools = peerTouched(ctx, originKey)
@@ -209,10 +208,8 @@ export function answerDialogsFor(
 	};
 }
 
-/** Working directory of the omp child: a [TASK] worker's worktree, the project of a work lane, the bot workspace otherwise. */
+/** Working directory of the omp child: the project of a work lane, the bot workspace otherwise. */
 export function cwdFor(ctx: DaemonContext, originKey: string): string {
-	const task = taskOfOrigin(ctx.store?.tasks, originKey);
-	if (task !== undefined) return task.worktree;
 	const lane = isLaneOrigin(originKey) ? ctx.store?.getLaneByOrigin(originKey) : undefined;
 	if (lane === undefined) return ctx.options.config.workspaceDir;
 	if (existsSync(lane.cwd)) return lane.cwd;

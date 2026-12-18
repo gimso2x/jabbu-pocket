@@ -541,24 +541,6 @@ describe("dashboard-p0-upgrade", () => {
 						}),
 					],
 				},
-				tasks: {
-					ok: true,
-					items: [
-						{
-							taskId: "T-20261127-04",
-							title: "열린 TASK",
-							risk: "L2",
-							status: "review",
-							host: "local",
-							agent: "a1",
-							runtime: "headless",
-							branch: "task/T-20261127-04",
-							open: true,
-							updatedAt: "2026-11-27T13:55:00+09:00",
-							acTotal: 2,
-						},
-					],
-				},
 			});
 
 			const inboxHtml = render(snap);
@@ -866,9 +848,6 @@ describe("dashboard-p0-upgrade", () => {
 					callDaemon: async () => ({ ok: true, status: PROBE_STATUS }),
 					run,
 					ompVersion: async () => "omp-stub 0.0.0",
-					hostOps: () => {
-						throw new Error("no task hosts in this test");
-					},
 					peers: [remotePeerOf("/opt/bot-r")],
 				};
 				const snap = await buildSnapshot(deps);

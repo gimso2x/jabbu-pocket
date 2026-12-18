@@ -9,10 +9,10 @@ import { startConfigWatch } from "../src/daemon/config-watch";
 import type { Daemon } from "../src/daemon/daemon";
 import { checkCodeRollbackJournal, runDoctor } from "../src/daemon/doctor";
 import { CLI_FIELDS, LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
+import { sshCommand } from "../src/lanes/host";
 import { createLogger } from "../src/log";
 import { CODE_ROLLBACK_JOURNAL } from "../src/ops/apply";
 import { redact } from "../src/redact";
-import { sshCommand } from "../src/tasks/host";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 

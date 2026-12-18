@@ -19,7 +19,7 @@ import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { recoverDispatched, UNKNOWN_NOTICE } from "../src/daemon/recovery";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
-import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
+import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-last-answer";
 import { INTERIM_CLOSING } from "../src/omp/answers";
 import { OmpDriverError, type OmpFinal, type OmpOpenResult, type OmpState } from "../src/omp/driver";
 import type { SessionLeaseCheck } from "../src/omp/session-lease";
@@ -243,7 +243,6 @@ describe("recovery", () => {
 			log: log(),
 			clock,
 			timezone: "Asia/Seoul",
-			readTaskDoc: async () => undefined,
 		});
 
 	/** The one unsent wiki turn row is `opRef`'s in `repo` and lists `subjects` as its commits. */

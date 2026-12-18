@@ -78,7 +78,6 @@ describe("removed config keys (routines, away)", () => {
 			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		daemon = started;
@@ -115,7 +114,6 @@ describe("removed config keys (routines, away)", () => {
 			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		daemon = started;
@@ -129,5 +127,33 @@ describe("removed config keys (routines, away)", () => {
 		for (const { field, reason } of REMOVED_KEYS) {
 			expect(warnings.some((line) => line.includes(`field=${field}`) && line.includes(`reason=${reason}`))).toBe(true);
 		}
+	});
+});
+
+describe("removed TASK worker config keys", () => {
+	let home: TestHome;
+
+	beforeEach(() => {
+		home = makeHome("jabbu-removed-task-keys-");
+	});
+
+	afterEach(() => home.remove());
+
+	function configWith(extra: Record<string, unknown>): void {
+		const path = join(home.dir, "config.json");
+		const base = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+		writeFileSync(path, JSON.stringify({ ...base, ...extra }), { mode: 0o600 });
+	}
+
+	test.each([
+		["workerOmpArgs", { workerOmpArgs: ["--prewalk"] }],
+		["workerAgy", { workerAgy: { model: "gemini-4-hydrogen-high" } }],
+		["dispatchHosts.wsl.recordsDir", { dispatchHosts: { wsl: { ssh: "wsl", recordsDir: "/home/u/records" } } }],
+		["dispatchHosts.wsl.branchRules", { dispatchHosts: { wsl: { ssh: "wsl", branchRules: [] } } }],
+	])("%s is refused naming the key and the removal note", (field, extra) => {
+		configWith(extra);
+		expect(() => loadConfig(home.dir, { checkTokens: false })).toThrow(
+			`${field} (제거된 TASK 워커 설정: 키를 지운다 (긴 구현은 작업 레인))`,
+		);
 	});
 });

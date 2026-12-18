@@ -43,15 +43,6 @@ const NOTIFICATION_RESET_METHODS: ReadonlySet<string> = new Set([
 	"initialize",
 ]);
 
-/** Returns the byte length of the first line (or newline-less residual) over `MAX_RPC_FRAME_BYTES`, or 0. */
-export function oversizedLineBytes(lines: readonly string[], residual = ""): number {
-	for (const line of [...lines, residual]) {
-		const bytes = Buffer.byteLength(line);
-		if (bytes > MAX_RPC_FRAME_BYTES) return bytes;
-	}
-	return 0;
-}
-
 /** The agy CLI to spawn: a path must be executable, a name is looked up on the child's PATH. */
 export function resolveAgyExecutable(given: string, env: Record<string, string>): string {
 	if (given.includes("/")) {

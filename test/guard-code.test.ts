@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -7,10 +6,6 @@ import { integrityRefusalsOf } from "../src/lanes/integrity-approval";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { blockStartStates, oldBlockLookup } from "../src/lanes/old-block-lookup";
 import type { LaneRow } from "../src/store/lane-rows";
-import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
-import { evaluateTask, memoryTaskChecks } from "../src/tasks/evaluate";
-import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
-import { TaskLedger } from "../src/tasks/ledger";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 describe("guard-code", () => {
@@ -190,58 +185,6 @@ describe.skipIf(process.platform === "win32")("integrity-block-comment", () => {
 		return { dir, base, head: commit(true, "reword the doc") };
 	}
 
-	/** A registered task with complete documents (every AC checked with `test:` evidence), pointing at `dir`. */
-	function taskAt(dir: string, base: string) {
-		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-			timezone: "Asia/Seoul",
-			clock: { now: () => 1 },
-		});
-		const registered = ledger.register({
-			title: "doc",
-			risk: "L2",
-			originKey: "discord/ch/111111111111111111/t/222222222222222222",
-			threadRef: "111111111111111111:222222222222222222",
-			host: null,
-			repo: dir,
-			acceptance: acceptanceItems(["하나"]),
-		});
-		const row = { ...ledger.require(registered.taskId), worktree: dir, branch: "main", baseSha: base };
-		const meta = { ...row, hostLabel: "local", threadLink: "x", registeredAt: 1, timezone: "Asia/Seoul" };
-		const spec = renderSpec(
-			meta,
-			{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: dir },
-			row.acceptance,
-		).replaceAll("- [ ] AC-", "- [x] AC-");
-		const outcome = [
-			`# ${row.taskId} Outcome 증거`,
-			"## 요약",
-			"바뀌었습니다.",
-			...row.acceptance.flatMap((item) => [`## ${item.id}`, "- test: bun test → 5 pass 0 fail"]),
-			"",
-		].join("\n");
-		const docs = docsDirOf(row);
-		const files: Record<string, string> = {
-			[`${docs}/spec.md`]: spec,
-			[`${docs}/PROGRESS.md`]: renderProgress(row.taskId, 1, "Asia/Seoul"),
-			[`${docs}/outcome.md`]: outcome,
-		};
-		return { row, files };
-	}
-
-	/** The guard-deletion lines the task judgement (blocking or warning) holds for the branch diff. */
-	async function taskGuardLines(dir: string, base: string, over: Partial<TaskHostOps> = {}): Promise<string[]> {
-		const { row, files } = taskAt(dir, base);
-		const ops: TaskHostOps = {
-			...createTaskHostOps(),
-			readFile: async (path) => ({ ok: true, value: files[path] }),
-			readPlan: async () => ({ ok: true, value: undefined }),
-			...over,
-		};
-		const judged = await evaluateTask(row, ops, memoryTaskChecks());
-		if (!judged.ok) throw new Error(judged.error);
-		return [...judged.judgement.problems, ...judged.judgement.integrityWarnings].filter((line) => line.includes(GUARD));
-	}
-
 	/** The guard refusals the lane path (collectLaneDiff → integrityRefusalsOf) gives for `base..head`. */
 	async function laneGuardRefusals(dir: string, base: string, head: string, collectDiff?: typeof collectLaneDiff) {
 		const lane = { name: "l", cwd: dir, meta: { baseSha: base }, history: [] } as unknown as LaneRow;
@@ -250,25 +193,7 @@ describe.skipIf(process.platform === "win32")("integrity-block-comment", () => {
 		return refusals.filter((r) => r.category === GUARD);
 	}
 
-	describe("AC-3: a JSDoc-only commit in a real repository, through both paths", () => {
-		test("(i) TASK path: the branch diff's judgement holds no guard deletion; an old file over the read cap is as before", async () => {
-			const small = scenario("p");
-			expect(await taskGuardLines(small.dir, small.base)).toEqual([]);
-			const big = scenario("big");
-			const lines = await taskGuardLines(big.dir, big.base);
-			expect(lines).toHaveLength(1);
-			expect(lines[0]).toContain("src/big.ts");
-		});
-
-		test("(i) TASK path: an old file that cannot be read, or a host without the read, falls back to line by line", async () => {
-			const { dir, base } = scenario("p");
-			const failing = await taskGuardLines(dir, base, { fileAtBase: async () => ({ ok: false, error: "unreadable" }) });
-			expect(failing).toHaveLength(1);
-			const absent = await taskGuardLines(dir, base, { fileAtBase: undefined });
-			expect(absent).toHaveLength(1);
-			expect(absent[0]).toContain("src/p.ts");
-		});
-
+	describe("AC-3: a JSDoc-only commit in a real repository, through the lane path", () => {
 		test("(ii) lane path: collectLaneDiff → integrityRefusalsOf is clean; an old file over the git output cap stays reported", async () => {
 			const small = scenario("p");
 			expect(await laneGuardRefusals(small.dir, small.base, small.head)).toEqual([]);

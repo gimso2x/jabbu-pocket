@@ -2,9 +2,9 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
+import { agyModelOf } from "../lanes/worker-tier";
 import { skillMapFile } from "../safety/prompt-files";
 import { parseJson } from "../store/rename-migration";
-import { agyModelOf } from "../tasks/worker-tier";
 
 /** Window of the generated map unless `--days` says otherwise. */
 export const SKILL_MAP_DEFAULT_DAYS = 30;
@@ -15,17 +15,17 @@ const SKILL_MAP_REFRESH_MS = 24 * 60 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** How one finished [TASK] or lane ended: 완료 (`done`), 실패 (gave up after being blocked, or never started), 폐기 (dropped), 대기 (`pending`, a closed lane whose land has not resolved yet — excluded from the map until it does). */
+/** How one finished lane ended: 완료 (`done`), 실패 (gave up after being blocked, or never started), 폐기 (dropped), 대기 (`pending`, a closed lane whose land has not resolved yet — excluded from the map until it does). */
 type SkillOutcome = "done" | "failed" | "discarded" | "pending";
 
 /** One finished piece of work, read from the ledger's existing columns. */
 export interface SkillRun {
-	kind: "TASK" | "레인";
+	kind: "레인";
 	tier: string;
 	worker: "omp" | "agy";
 	risk: string;
 	outcome: SkillOutcome;
-	/** Sent back for rework at least once (a task back from review, a lane reopened). */
+	/** Sent back for rework at least once (a lane reopened). */
 	rework: boolean;
 	minutes: number;
 }
@@ -45,18 +45,6 @@ export interface SkillCell {
 	medianMinutes: number;
 }
 
-interface TaskDbRow {
-	risk: string;
-	tier: string | null;
-	worker_model: string | null;
-	status: string;
-	created_at: number;
-	closed_at: number | null;
-	updated_at: number;
-	reworks: number;
-	blocked: number;
-}
-
 interface LaneDbRow {
 	meta: string;
 	history: string;
@@ -66,26 +54,6 @@ interface LaneDbRow {
 
 const workerOf = (workerModel: string | null | undefined): SkillRun["worker"] =>
 	agyModelOf(workerModel ?? null) === undefined ? "omp" : "agy";
-
-function taskRuns(db: Database, since: number): SkillRun[] {
-	const rows = db
-		.query(
-			`SELECT risk, tier, worker_model, status, created_at, closed_at, updated_at,
-				(SELECT COUNT(*) FROM task_transitions x WHERE x.task_id = t.task_id AND x.from_status = 'review' AND x.to_status = 'working') AS reworks,
-				(SELECT COUNT(*) FROM task_transitions x WHERE x.task_id = t.task_id AND x.to_status = 'blocked') AS blocked
-			FROM tasks t WHERE status IN ('done','cancelled') AND COALESCE(closed_at, updated_at) >= ?`,
-		)
-		.all(since) as TaskDbRow[];
-	return rows.map((row) => ({
-		kind: "TASK",
-		tier: row.tier ?? "미지정",
-		worker: workerOf(row.worker_model),
-		risk: row.risk,
-		outcome: row.status === "done" ? "done" : row.blocked > 0 ? "failed" : "discarded",
-		rework: row.reworks > 0,
-		minutes: Math.max(0, ((row.closed_at ?? row.updated_at) - row.created_at) / 60_000),
-	}));
-}
 
 function laneRuns(db: Database, since: number): SkillRun[] {
 	const rows = db
@@ -125,12 +93,12 @@ function laneRuns(db: Database, since: number): SkillRun[] {
 	});
 }
 
-/** Finished [TASK]s (closed `done`/`cancelled`) and closed lanes whose end falls in the last `days` days. */
+/** Closed lanes whose end falls in the last `days` days. */
 function readSkillRuns(dbPath: string, now: number, days: number): SkillRun[] {
 	const db = new Database(dbPath, { readonly: true, strict: true });
 	try {
 		const since = now - days * DAY_MS;
-		return [...taskRuns(db, since), ...laneRuns(db, since)];
+		return laneRuns(db, since);
 	} finally {
 		db.close();
 	}
@@ -185,7 +153,7 @@ function renderSkillMap(cells: readonly SkillCell[], days: number, generatedAt?:
 			: [
 					`<!-- 생성 파일: jabbu-pocket skillmap --write 가 만듭니다. 직접 고치지 마세요 (${generatedAt.toISOString()}) -->`,
 				];
-	const note = `최근 ${days}일에 끝난 [TASK]·작업 레인. 성공률은 재작업 없이 완료한 비율이고, 종결이 ${SKILL_MAP_MIN_SAMPLES}건 미만인 칸은 표본 부족입니다. 반영이 정해지지 않은 레인(land pending·pr-open)과 meta를 읽을 수 없는 행은 표에서 빠집니다.`;
+	const note = `최근 ${days}일에 끝난 작업 레인. 성공률은 재작업 없이 완료한 비율이고, 종결이 ${SKILL_MAP_MIN_SAMPLES}건 미만인 칸은 표본 부족입니다. 반영이 정해지지 않은 레인(land pending·pr-open)과 meta를 읽을 수 없는 행은 표에서 빠집니다.`;
 	const rows =
 		cells.length === 0
 			? ["| (종결된 작업 없음) | | | | | | | | | |"]

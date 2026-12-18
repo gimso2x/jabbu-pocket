@@ -21,7 +21,7 @@ const T0 = Date.parse("2026-11-05T10:00:00Z");
 const NOW = T0 + 60_000;
 let home: string;
 let sessionFile: string;
-/** The omp session root the trace reader finds a TASK worker's folder under. */
+/** The omp session root `readCwdTrace` finds a worker's folder under. */
 const where = () => ({ userHome: join(home, "user"), sessionsRoot: join(home, "omp-sessions") });
 
 const iso = (offset: number): string => new Date(T0 + offset).toISOString();
@@ -71,7 +71,7 @@ function seed(state: string, nextAt?: number): void {
 
 const shape = (span: TraceSpan) => [span.id, span.kind, span.status, span.start, span.end];
 const traceOf = (now = NOW): Extract<TurnTrace, { ok: true }> => {
-	const trace = readTurnTrace(home, 1, now, where());
+	const trace = readTurnTrace(home, 1, now);
 	if (!trace.ok) throw new Error(trace.error);
 	return trace;
 };
@@ -155,7 +155,7 @@ describe("turn trace reader", () => {
 		[99, "unknown_turn"],
 	])("inbound %i has no trace: %s", (id, error) => {
 		seed("dispatched");
-		expect(readTurnTrace(home, id, NOW, where())).toEqual({ ok: false, error });
+		expect(readTurnTrace(home, id, NOW)).toEqual({ ok: false, error });
 	});
 
 	test("a turn in a large session file is traced from the tail, with no compaction count from the partial tail (r34 F7)", () => {
@@ -215,7 +215,7 @@ describe("turn trace reader", () => {
 		// A plain file where the sub-agent dir should be stands in for the mid-read race: its listing throws
 		// ENOTDIR on the same catch a file vanishing between the existence check and the parse takes.
 		writeFileSync(sessionFile.replace(/\.jsonl$/, ""), "not a dir");
-		expect(readTurnTrace(home, 1, NOW, where())).toEqual({ ok: false, error: "no_session" });
+		expect(readTurnTrace(home, 1, NOW)).toEqual({ ok: false, error: "no_session" });
 	});
 
 	test("a session dir removed mid-read reads as no_session, not a throw (r34 F8)", () => {
@@ -227,7 +227,7 @@ describe("turn trace reader", () => {
 	});
 });
 
-/** Rows the delegated workers leave: TASKs, their prompts, lanes, and the omp session files they wrote. */
+/** Rows the delegated workers leave: lanes and the omp session files they wrote. */
 const ORIGIN = "discord/dm/200000000000000001";
 const withDb = (fn: (db: Database) => void): void => {
 	const db = new Database(join(home, "jabbu.db"), { strict: true });
@@ -237,50 +237,6 @@ const withDb = (fn: (db: Database) => void): void => {
 		db.close();
 	}
 };
-function addTask(
-	id: string,
-	at: number,
-	extra: {
-		origin?: string;
-		status?: string;
-		model?: string | null;
-		closed?: number | null;
-		updated?: number;
-		host?: string | null;
-		agent?: string;
-	} = {},
-): string {
-	const worktree = join(home, "wt", id);
-	withDb((db) =>
-		db.run(
-			`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-			   acceptance_json, created_at, updated_at, closed_at, worker_model)
-			 VALUES (?, 't', 'L2', ?, 'D1:1', ?, '/r', ?, 'b', ?, ?, '[]', ?, ?, ?, ?)`,
-			[
-				id,
-				extra.origin ?? ORIGIN,
-				extra.host ?? null,
-				worktree,
-				extra.agent ?? `agent-${id}`,
-				extra.status ?? "done",
-				T0 + at,
-				T0 + (extra.updated ?? at),
-				extra.closed === undefined || extra.closed === null ? null : T0 + extra.closed,
-				extra.model === undefined ? "zai/glm-5.3" : extra.model,
-			],
-		),
-	);
-	return ompSessionDirFor(worktree, where().userHome, where().sessionsRoot);
-}
-const addPrompt = (agent: string, kind: string, at: number): void =>
-	withDb((db) =>
-		db.run("INSERT INTO herdr_prompts (host, agent, kind, preview, origin_key, at) VALUES ('', ?, ?, 'p', ?, ?)", [
-			agent,
-			kind,
-			ORIGIN,
-			T0 + at,
-		]),
-	);
 function addLane(
 	name: string,
 	at: number,
@@ -342,67 +298,48 @@ const byId = (trace: Extract<TurnTrace, { ok: true }>, id: string) =>
 const ids = (span: TraceSpan): string[] => [span.id, ...(span.children ?? []).flatMap(ids)];
 
 describe("delegated workers in the turn trace", () => {
-	test("a TASK (omp and agy) made in the turn window and a lane it started hang under the turn root; agy is a bar", () => {
+	test("lanes the turn started hang under the turn root with their session calls; a lane without a session is a bar", () => {
 		seed("answered", 20_000);
-		writeWorker(addTask("T-OMP", 2000, { closed: 9000 }), "zai/glm-5.3", [[3000, 5000]]);
-		addTask("T-AGY", 3000, { status: "working", model: "agy:gemini-3.8-flash" });
 		writeWorker(addLane("lane-a", 4000, { parent: ORIGIN, closed: 12_000 }), "anthropic/sonnet", [[5000, 8000]]);
+		addLane("lane-bar", 3000, { parent: ORIGIN, status: "working", model: "agy:gemini-3.8-flash" });
 		const trace = traceOf();
 		const workers = (trace.root.children ?? []).filter((span) => span.kind === "subagent");
-		expect(workers.map((span) => span.id)).toEqual(["T-OMP", "T-AGY", "L-lane-a"]);
-		const omp = byId(trace, "T-OMP");
-		expect([omp?.status, omp?.detail, omp?.model]).toEqual(["done", "zai/glm-5.3", "zai/glm-5.3"]);
-		expect(omp?.children?.map((child) => [child.id, child.kind, child.model, child.start, child.end])).toEqual([
-			["T-OMP/w3000", "llm", "zai/glm-5.3", 3000, 5000],
-		]);
+		expect(workers.map((span) => span.id)).toEqual(["L-lane-bar", "L-lane-a"]);
 		const lane = byId(trace, "L-lane-a");
 		expect([lane && shape(lane), lane?.children?.[0]?.id]).toEqual([
 			["L-lane-a", "subagent", "done", 4000, 8000],
 			"L-lane-a/w5000",
 		]);
 		expect(lane?.children?.[0]?.model).toBe("anthropic/sonnet");
-		const agy = byId(trace, "T-AGY");
-		expect([agy && shape(agy), agy?.model, agy?.children, agy?.detail]).toEqual([
-			["T-AGY", "subagent", "running", 3000, undefined],
+		const bar = byId(trace, "L-lane-bar");
+		expect([bar && shape(bar), bar?.model, bar?.children]).toEqual([
+			["L-lane-bar", "subagent", "running", 3000, undefined],
 			"agy:gemini-3.8-flash",
 			undefined,
-			"agy:gemini-3.8-flash · 단계 기록 없음",
 		]);
 		expect(trace.root.children?.map((span) => span.start)).toEqual(
 			[...(trace.root.children ?? []).map((span) => span.start)].sort((a, b) => a - b),
 		);
 	});
 
-	test("a blocked TASK and a paused lane read as 막힘/멈춤, not 실패, and stay out of the 실패 count", () => {
+	test("a paused lane reads as 멈춤, not 실패, and stays out of the 실패 count", () => {
 		seed("answered", 20_000);
-		writeWorker(addTask("T-BLOCKED", 2000, { status: "blocked" }), "zai/glm-5.3", [[3000, 5000]]);
 		writeWorker(addLane("lane-p", 4000, { parent: ORIGIN, status: "paused" }), "anthropic/sonnet", [[5000, 8000]]);
 		const trace = traceOf();
 		const workers = (trace.root.children ?? []).filter((span) => span.kind === "subagent");
-		expect(workers.map((span) => [span.id, span.status])).toEqual([
-			["T-BLOCKED", "blocked"],
-			["L-lane-p", "paused"],
-		]);
+		expect(workers.map((span) => [span.id, span.status])).toEqual([["L-lane-p", "paused"]]);
 		const state: TraceViewState = { now: NOW, fold: {}, focus: null, open: null, title: "t" };
 		const flow = renderFlow(trace, state);
-		expect(flow).toContain("막힘 <b>1</b>");
 		expect(flow).toContain("멈춤 <b>1</b>");
 		expect(flow).not.toContain("실패 <b>1</b>");
 		const waterfall = renderTrace(trace, state);
-		expect(waterfall).toContain("막힘");
 		expect(waterfall).toContain("멈춤");
-		const blocked = byId(trace, "T-BLOCKED");
 		const paused = byId(trace, "L-lane-p");
-		if (blocked === undefined || paused === undefined) throw new Error("workers missing");
-		for (const [span, word] of [
-			[blocked, "막힘"],
-			[paused, "멈춤"],
-		] as const) {
-			const doing = flowDoing(span);
-			expect(doing).toContain(word);
-			expect(doing).not.toContain("끝남");
-			expect(doing).not.toContain("실패");
-		}
+		if (paused === undefined) throw new Error("workers missing");
+		const doing = flowDoing(paused);
+		expect(doing).toContain("멈춤");
+		expect(doing).not.toContain("끝남");
+		expect(doing).not.toContain("실패");
 	});
 
 	test("a finished lane without a closed event ends its bar at its last history event, not now (r67 F5)", () => {
@@ -428,39 +365,16 @@ describe("delegated workers in the turn trace", () => {
 		]);
 	});
 
-	test("only this turn's workers: another window, another origin, a lane without or with another parentOrigin stay out; a followup-only TASK joins with starts at or after 0", () => {
+	test("only this turn's workers: another window, a lane without or with another parentOrigin stay out", () => {
 		seed("answered", 20_000);
-		addTask("T-BEFORE", -5000, { closed: -1000 });
-		addTask("T-LATER", 25_000);
-		addTask("T-OTHER", 1000, { origin: "discord/dm/200000000000000002" });
+		addLane("lane-before", -5000, { parent: ORIGIN, closed: -1000 });
+		addLane("lane-later", 25_000, { parent: ORIGIN });
 		writeWorker(addLane("lane-none", 3000), "zai/glm-5.3", [[3500, 4000]]);
 		writeWorker(addLane("lane-other", 3000, { parent: "discord/dm/200000000000000002" }), "zai/glm-5.3", [
 			[3500, 4000],
 		]);
-		const dir = addTask("T-FU", -100_000, { closed: 15_000, agent: "fu" });
-		// One call began before the followup and ended inside the window; one ended before the window.
-		writeWorker(dir, "zai/glm-5.3", [
-			[-60_000, -50_000],
-			[-3000, 7000],
-			[8000, 9000],
-		]);
-		addPrompt("fu", "start", -100_000);
-		addPrompt("fu", "followup", 6000);
-		const trace = traceOf();
-		expect((trace.root.children ?? []).map((span) => span.id)).toEqual(["T-FU"]);
-		const fu = byId(trace, "T-FU");
-		expect(fu?.start).toBe(6000);
-		const all = [fu, ...(fu?.children ?? [])];
-		expect(all.every((span) => (span?.start ?? -1) >= 0)).toBe(true);
-		expect((fu?.children ?? []).map((child) => child.id)).toEqual(["T-FU/w-3000", "T-FU/w8000"]);
-	});
-
-	test("a worker the turn's window never reached is not linked by a prompt of another agent or a mere remind", () => {
-		seed("answered", 20_000);
-		addTask("T-NOPROMPT", -100_000, { closed: 15_000, agent: "np" });
-		addPrompt("someone-else", "followup", 6000);
-		addPrompt("np", "remind", 6000);
-		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual([]);
+		addLane("lane-in", 2000, { parent: ORIGIN, closed: 9000 });
+		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual(["L-lane-in"]);
 	});
 
 	test("a working lane created before the turn joins when it worked inside the window; a quiet one stays out (r34 F6)", () => {
@@ -484,48 +398,41 @@ describe("delegated workers in the turn trace", () => {
 		expect(byId(trace, "L-lane-old")?.children?.map((child) => child.id)).toEqual(["L-lane-old/w3000"]);
 	});
 
-	test("an answered turn is live while a worker works (no root end), ends with the latest worker once all are done, and a review worker is not running", () => {
+	test("an answered turn is live while a lane works (no root end) and ends with the latest lane once it is done", () => {
 		seed("answered", 20_000);
-		addTask("T-W", 3000, { status: "working", model: "agy:g" });
+		addLane("lane-w", 3000, { parent: ORIGIN, status: "working" });
 		const live = traceOf();
 		expect([live.live, live.root.status, live.root.end]).toEqual([true, "running", undefined]);
 		withDb((db) =>
-			db.run("UPDATE tasks SET status = 'done', closed_at = ?, updated_at = ? WHERE task_id = 'T-W'", [
-				T0 + 14_000,
-				T0 + 14_000,
+			db.run("UPDATE lanes SET status = 'closed', history = ? WHERE name = 'lane-w'", [
+				JSON.stringify([
+					{ at: T0 + 3000, event: "created" },
+					{ at: T0 + 14_000, event: "closed" },
+				]),
 			]),
 		);
 		const done = traceOf();
-		expect([done.live, done.root.status, done.root.end, byId(done, "T-W")?.end]).toEqual([
+		expect([done.live, done.root.status, done.root.end, byId(done, "L-lane-w")?.end]).toEqual([
 			false,
 			"done",
 			14_000,
 			14_000,
-		]);
-		withDb((db) =>
-			db.run("UPDATE tasks SET status = 'review', closed_at = NULL, updated_at = ? WHERE task_id = 'T-W'", [
-				T0 + 11_000,
-			]),
-		);
-		const review = traceOf();
-		expect([review.live, byId(review, "T-W")?.status, byId(review, "T-W")?.end, review.root.end]).toEqual([
-			false,
-			"done",
-			11_000,
-			11_000,
 		]);
 	});
 
 	test("span ids stay unique across the turn and its workers, a pending model call included", () => {
 		seed("dispatched");
-		const dir = addTask("T-RUN", 1000, { status: "working" });
+		const dir = addLane("lane-run", 1000, { parent: ORIGIN, status: "working" });
 		const file = writeWorker(dir, "zai/glm-5.3", []);
 		put(file, { type: "message", id: "wu", timestamp: iso(3000), message: { role: "user", content: [] } });
 		const trace = traceOf();
 		const all = ids(trace.root);
-		expect(all.filter((id) => id.endsWith("pending-model")).sort()).toEqual(["T-RUN/pending-model", "pending-model"]);
+		expect(all.filter((id) => id.endsWith("pending-model")).sort()).toEqual([
+			"L-lane-run/pending-model",
+			"pending-model",
+		]);
 		expect(new Set(all).size).toBe(all.length);
-		expect(byId(trace, "T-RUN")?.end).toBeUndefined();
+		expect(byId(trace, "L-lane-run")?.end).toBeUndefined();
 	});
 
 	test("a steer row of the same op_ref does not cut the turn; the next real turn does", () => {
@@ -635,15 +542,12 @@ describe("a damaged lanes row in the turn trace", () => {
 
 describe("worker tier info and approvals in the turn trace", () => {
 	const TOKEN = "xoxb-TEST-0";
-	const setTask = (id: string, tier: string | null, reason: string | null, conf: string | null): void =>
-		withDb((db) =>
-			db.run("UPDATE tasks SET tier = ?, tier_reason = ?, tier_confidence = ? WHERE task_id = ?", [
-				tier,
-				reason,
-				conf,
-				id,
-			]),
-		);
+	const setLaneTier = (name: string, tier: string | null, reason: string | null, conf: unknown): void =>
+		withDb((db) => {
+			const row = db.query<{ meta: string }, [string]>("SELECT meta FROM lanes WHERE name = ?").get(name);
+			const meta = { ...JSON.parse(row?.meta ?? "{}"), tier, tierReason: reason, tierConfidence: conf };
+			db.run("UPDATE lanes SET meta = ? WHERE name = ?", [JSON.stringify(meta), name]);
+		});
 	const addApproval = (id: string, at: number, expires: number, status = "pending", origin = ORIGIN): void =>
 		withDb((db) =>
 			db.run(
@@ -655,15 +559,9 @@ describe("worker tier info and approvals in the turn trace", () => {
 
 	function fixture(): void {
 		seed("answered", 20_000);
-		addTask("T-CONF", 2000, { status: "working", model: "zai/glm-5.3" });
-		addTask("T-NONE", 3000, { status: "working", model: "agy:gemini-3.8-flash" });
 		addLane("lane-a", 4000, { parent: ORIGIN, status: "working" });
-		setTask("T-CONF", "middle", "일반 구현", "0.88");
-		withDb((db) => {
-			const row = db.query<{ meta: string }, []>("SELECT meta FROM lanes WHERE name = 'lane-a'").get();
-			const meta = { ...JSON.parse(row?.meta ?? "{}"), tier: "low", tierReason: "기계적", tierConfidence: 0.7 };
-			db.run("UPDATE lanes SET meta = ? WHERE name = 'lane-a'", [JSON.stringify(meta)]);
-		});
+		addLane("lane-b", 3000, { parent: ORIGIN, status: "working" });
+		setLaneTier("lane-a", "low", "기계적", 0.7);
 		addApproval("A-PEND", 5000, 600_000);
 		addApproval("A-EXPIRED", 6000, 30_000);
 		addApproval("A-OUTSIDE", 25_000, 600_000);
@@ -673,24 +571,8 @@ describe("worker tier info and approvals in the turn trace", () => {
 	test("workers carry tier, reason and confidence; approvals inside the window come masked, with a lapsed pending one expired", () => {
 		fixture();
 		const trace = traceOf();
-		expect(byId(trace, "T-CONF")?.worker).toEqual({
-			source: "task",
-			tier: "middle",
-			tierReason: "일반 구현",
-			tierConfidence: 0.88,
-		});
-		expect(byId(trace, "T-NONE")?.worker).toEqual({
-			source: "task",
-			tier: null,
-			tierReason: null,
-			tierConfidence: null,
-		});
-		expect(byId(trace, "L-lane-a")?.worker).toEqual({
-			source: "lane",
-			tier: "low",
-			tierReason: "기계적",
-			tierConfidence: 0.7,
-		});
+		expect(byId(trace, "L-lane-b")?.worker).toEqual({ tier: null, tierReason: null, tierConfidence: null });
+		expect(byId(trace, "L-lane-a")?.worker).toEqual({ tier: "low", tierReason: "기계적", tierConfidence: 0.7 });
 		expect((trace.approvals ?? []).map((a) => [a.id, a.status])).toEqual([
 			["A-PEND", "pending"],
 			["A-EXPIRED", "expired"],
@@ -702,27 +584,17 @@ describe("worker tier info and approvals in the turn trace", () => {
 	test("an unreadable stored confidence reads null", () => {
 		fixture();
 		for (const bad of ["", " ", "abc", "1.5", "-0.2", "Infinity"]) {
-			setTask("T-CONF", "middle", "r", bad);
-			expect(byId(traceOf(), "T-CONF")?.worker?.tierConfidence).toBeNull();
+			setLaneTier("lane-a", "low", "r", bad);
+			expect(byId(traceOf(), "L-lane-a")?.worker?.tierConfidence).toBeNull();
 		}
 	});
 
-	test("a database without the tier_confidence column or the approvals table still reads ok", () => {
+	test("a database without the approvals table still reads ok", () => {
 		fixture();
-		withDb((db) => {
-			db.run("ALTER TABLE tasks DROP COLUMN tier_confidence");
-			db.run("DROP TABLE approvals");
-		});
+		withDb((db) => db.run("DROP TABLE approvals"));
 		const trace = traceOf();
 		expect(trace.approvals).toEqual([]);
-		expect(byId(trace, "T-CONF")?.worker).toEqual({
-			source: "task",
-			tier: "middle",
-			tierReason: "일반 구현",
-			tierConfidence: null,
-		});
-		withDb((db) => db.run("ALTER TABLE tasks DROP COLUMN tier_reason"));
-		expect(byId(traceOf(), "T-CONF")?.worker).toMatchObject({ tier: "middle", tierReason: null });
+		expect(byId(trace, "L-lane-a")?.worker).toEqual({ tier: "low", tierReason: "기계적", tierConfidence: 0.7 });
 	});
 });
 
@@ -732,7 +604,7 @@ describe("api/turn/<id>/trace", () => {
 		const snapshot = async (): Promise<DashboardSnapshot> => {
 			throw new Error("not asked");
 		};
-		const { base } = serve({ snapshot, trace: (id) => readTurnTrace(home, id, NOW, where()) });
+		const { base } = serve({ snapshot, trace: (id) => readTurnTrace(home, id, NOW) });
 		const ok = await fetch(`${base}/x/api/turn/1/trace`);
 		expect(ok.status).toBe(200);
 		expect(await ok.json()).toMatchObject({ ok: true, inboundId: 1, live: true });
@@ -753,7 +625,7 @@ describe("dashboard request log", () => {
 			},
 			onError: () => {},
 			onRequest: (kind, detail) => heard.push(detail === undefined ? kind : `${kind}:${detail}`),
-			trace: (id) => readTurnTrace(home, id, NOW, where()),
+			trace: (id) => readTurnTrace(home, id, NOW),
 			conversation: () => ({ ok: false, error: "unknown_origin" }),
 			monitorDetail: () => ({ ok: false, error: "unknown_monitor" }),
 			live: async () => null,
@@ -785,7 +657,7 @@ describe("dashboard request log", () => {
 			onRequest: () => {
 				throw new Error("log unwritable");
 			},
-			trace: (id) => readTurnTrace(home, id, NOW, where()),
+			trace: (id) => readTurnTrace(home, id, NOW),
 		});
 		const ok = await fetch(`${base}/api/turn/1/trace`);
 		expect(ok.status).toBe(200);
@@ -854,12 +726,11 @@ describe("waterfall renderer", () => {
 });
 
 describe("flow view", () => {
-	const worker = (
-		source: "task" | "lane",
-		tier: string | null,
-		tierReason: string | null,
-		tierConfidence: number | null,
-	) => ({ source, tier, tierReason, tierConfidence });
+	const worker = (tier: string | null, tierReason: string | null, tierConfidence: number | null) => ({
+		tier,
+		tierReason,
+		tierConfidence,
+	});
 	const span = (
 		id: string,
 		kind: TraceSpan["kind"],
@@ -926,7 +797,7 @@ describe("flow view", () => {
 
 		test("on the root, a delegated worker's tools and the worker itself are not picked", () => {
 			const delegated = span("T-1", "subagent", 9000, "running", {
-				worker: worker("task", "low", null, null),
+				worker: worker("low", null, null),
 				children: [tool("T-1/x", 9500, "워커 도구", "running")],
 			});
 			const root = span("turn", "agent", 0, "running", { children: [tool("t", 1000, "봇 도구"), delegated] });
@@ -968,15 +839,15 @@ describe("flow view", () => {
 					span("T-A", "subagent", 1000, "running", {
 						model: "sonnet",
 						cost: 0.5,
-						worker: worker("task", "middle", "일반 구현 <b>", 0.88),
+						worker: worker("middle", "일반 구현 <b>", 0.88),
 						children: [tool("T-A/x", 1500, "bun test", "running")],
 					}),
 					span("T-B", "subagent", 2000, "done", {
 						detail: "agy:m · 단계 기록 없음",
 						model: "agy:m",
-						worker: worker("task", null, null, null),
+						worker: worker(null, null, null),
 					}),
-					span("L-c", "subagent", 3000, "failed", { error: "boom", worker: worker("lane", "low", "기계적", 0.7) }),
+					span("L-c", "subagent", 3000, "failed", { error: "boom", worker: worker("low", "기계적", 0.7) }),
 				],
 			},
 			approvals: [approval("P", "pending", 0), approval("E", "expired", 100), approval("A", "approved", 200, 300)],

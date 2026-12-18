@@ -6,8 +6,8 @@ import { join } from "node:path";
 import type { LaneFileEvidence, LaneProgressEvidence } from "../lane-meta-deps";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";
-import type { TaskHostOps } from "../tasks/host";
 import { preserveAcrossRoots } from "./artifact-roots";
+import type { TaskHostOps } from "./host";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
 import { type ArtifactProblem, preserveFileEvidence, verifyProgressEvidence } from "./progress-evidence";
 

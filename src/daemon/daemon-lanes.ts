@@ -16,10 +16,10 @@ export interface LaneWiring {
 	config: JabbuConfig;
 	sessionsRoot: string;
 	wikiNotes: WikiNotes;
-	/** The one lander of lanes and [TASK]s (already built by boot: a lander of its own would race it). */
+	/** The one lander of lanes (already built by boot: a lander of its own would race it). */
 	lander: LaneManagerDeps["land"];
 	reviewer: LaneManagerDeps["reviewer"];
-	/** The one-at-a-time QA slot the [TASK] gate shares. */
+	/** The one-at-a-time QA slot. */
 	qaSlot: LaneManagerDeps["qaSlot"];
 	qaWorktreesDir: string;
 	quotaRefusal: (model: string | undefined, originKey?: string) => string | undefined;
@@ -70,7 +70,7 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		ownerUserId: (platform) => (platform === "discord" ? config.channels.discord?.ownerUserId : undefined),
 		// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 		laneBusy: (originKey) => router.mailbox(originKey).turnPending,
-		// Like a [TASK] dispatch: the starting conversation's preset tiers win over `lanes.models`.
+		// The starting conversation's preset tiers win over `lanes.models`.
 		laneModels: (origin) =>
 			(origin === undefined || ctx.store === undefined
 				? undefined
@@ -83,7 +83,7 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		reviewer: wiring.reviewer,
 		// The run QA (`taskAutoLand.qa`) runs in detached copies here, under the reviewer's omp setup.
 		qaWorktreesDir: wiring.qaWorktreesDir,
-		// Two reviews at once; the QA keeps the one-at-a-time slot it shares with the [TASK] gate.
+		// Two reviews at once; the QA keeps the one-at-a-time slot.
 		gateSlot: (require("../lanes/qa") as typeof import("../lanes/qa")).createGateSlot(2),
 		qaSlot: wiring.qaSlot,
 		// Live like `lanes.models`: a reload changes the cap for the next start (the `maxLanes` option is a test seam).

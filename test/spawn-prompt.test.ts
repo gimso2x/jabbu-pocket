@@ -42,9 +42,6 @@ import {
 	skillMapFile,
 	soulFilesOf,
 } from "../src/safety/prompt-files";
-import { buildTaskPrompt } from "../src/tasks/prompt";
-import { promptClockOf } from "../src/tasks/prompt-clock";
-import { taskSoulOf } from "../src/tasks/prompt-notes";
 import { runBounded } from "./helpers/bounded-child";
 import { floorsScenarios } from "./helpers/floors-scenarios";
 import { inlinePromptFile } from "./helpers/prompt-file";
@@ -793,7 +790,6 @@ describe("spawn-prompt", () => {
 		threadNoLane: "b1e8e01611d86ca22a9ff9c8f3ef36a0b6c7e1b3907a52aa3d35a9fa65469380",
 		lane: "e3db161f3472482d5ae934b4fa4c2d318064aa07854f044f0303ed77327c060f",
 		monitor: "56709cc1ee4b54aa83cee42bf927aae4644a0ed1400411894ca5bbd8df9465bd",
-		worker: "9f01f906f7d05c6d40ecba5c710853789330afb1f64e84a5b05997579c46f3af",
 		peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
 		resume: "9d308cf94678b7329604cf498e72cec582cf9b576b183b39a29ff8cdd9621447",
 	};
@@ -847,7 +843,6 @@ describe("spawn-prompt", () => {
 				expect(text, name).not.toMatch(/[가-힣]다[.\n]/);
 				expect(text, name).not.toContain("절대 하지 않는 일");
 			}
-			expect(floorsScenarios("en").worker).toContain("## Hard floors");
 		});
 
 		test("en keeps what the card, thread lookup and monitor lines tell in Korean", () => {
@@ -908,14 +903,10 @@ describe("spawn-prompt", () => {
 				const scenarios = floorsScenarios(language);
 				for (const [name, text] of Object.entries(scenarios)) {
 					if (name === "peerNotice" || name === "resume") continue;
-					// The worker text has its own bounds; every other text opens with floors 1-5.
+					// Every text opens with floors 1-5.
 					const expected = language === "both" ? [...floors.ko, ...floors.en] : floors[language];
-					for (const part of name === "worker" ? [] : expected) expect(text, `${language}/${name}`).toContain(part);
+					for (const part of expected) expect(text, `${language}/${name}`).toContain(part);
 				}
-				const worker = scenarios.worker as string;
-				expect(worker, language).toContain(
-					language === "en" ? "Never modify files outside this worktree" : "밖의 파일은 고치지 않는다",
-				);
 			}
 		});
 
@@ -1002,26 +993,6 @@ describe("context-map", () => {
 		test("a lane without the file has no pointer", () => {
 			mkdirSync(join(home, "sessions", "e1"), { recursive: true });
 			expect(spawn(LANE)).not.toContain("context-map.md");
-		});
-
-		test("a [TASK] worker prompt names the path only when the file exists", () => {
-			const input = {
-				mode: "new" as const,
-				taskId: "T-1",
-				worktree: "/w",
-				branch: "b",
-				docsDir: "/w/docs/tasks/T-1",
-				recordsInRepo: true,
-				timezone: "Asia/Seoul",
-				now: 0,
-			};
-			const clock = { timezone: "Asia/Seoul", now: () => 0 };
-			expect(buildTaskPrompt({ ...input, ...promptClockOf(clock) })).not.toContain("context-map.md");
-			writeFileSync(contextMapFile(home), "x");
-			const withMap = buildTaskPrompt({ ...input, ...promptClockOf({ ...clock, contextMap: contextMapFile(home) }) });
-			expect(withMap).toContain(contextMapFile(home));
-			const absent = buildTaskPrompt({ ...input, contextMap: join(home, "workspace", "none.md") });
-			expect(absent).not.toContain("none.md");
 		});
 	});
 
@@ -1364,7 +1335,7 @@ describe("persona-prompt", () => {
 			}
 		});
 
-		test("no undo instructions in chat floors or the TASK worker prompt; the approval card's rollback guidance stays", () => {
+		test("no undo instructions in chat floors; the approval card's rollback guidance stays", () => {
 			for (const origin of [DM, "discord/ch/300000000000000001", "discord/dm/123456789012345678"]) {
 				const prompt = buildFloorsPrompt(BASE_SECRETS, origin, true);
 				expect(prompt).not.toContain("되돌리는 법");
@@ -1372,22 +1343,6 @@ describe("persona-prompt", () => {
 				expect(prompt).toContain("보고에 한 일을 적는다");
 				expect(prompt).toContain("jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)");
 				expect(prompt).toContain("되돌릴 수 없으면 rollback·impact를");
-			}
-			for (const mode of ["new", "resume"] as const) {
-				const task = buildTaskPrompt({
-					mode,
-					taskId: "T-1",
-					worktree: "/w",
-					branch: "task/T-1",
-					docsDir: "/w/docs/tasks/T-1",
-					recordsInRepo: true,
-					instruction: "x",
-					timezone: "Asia/Seoul",
-					now: 0,
-				});
-				expect(task).not.toContain("되돌리는 법");
-				expect(task).not.toContain("how to undo");
-				expect(task).toContain("`impact`(영향 한 줄)");
 			}
 		});
 	});
@@ -1510,61 +1465,6 @@ describe("role-souls", () => {
 			expect(prompt).toContain(map);
 			expect(prompt).not.toContain("저장소 지도"); // a lane is told the path, never the content
 		});
-
-		test("a TASK prompt carries the map pointer in its header and the task soul ahead of the instruction", () => {
-			const map = join(home, "workspace", "context-map.md");
-			writeFileSync(map, "지도");
-			soul("task", "워커 정체성");
-			const prompt = buildTaskPrompt({
-				mode: "new",
-				taskId: "T-1",
-				worktree: "/w",
-				branch: "task/T-1",
-				docsDir: "/w/docs/tasks/T-1",
-				recordsInRepo: true,
-				instruction: "지시문 본문",
-				contextMap: map,
-				roleSoul: taskSoulOf({ soulFiles: soulFilesOf(home), log: { warn: () => {} } }),
-				timezone: "Asia/Seoul",
-				now: 0,
-			});
-			const at = [prompt.indexOf("[컨텍스트맵]"), prompt.indexOf("[역할 정체성(task)]"), prompt.indexOf("지시문 본문")];
-			expect(at.every((n) => n > 0)).toBe(true);
-			expect(at).toEqual([...at].sort((a, b) => a - b));
-		});
-	});
-
-	describe("role souls in the TASK worker prompt", () => {
-		const input = {
-			mode: "new",
-			taskId: "T-1",
-			worktree: "/w",
-			branch: "task/T-1",
-			docsDir: "/w/docs/tasks/T-1",
-			recordsInRepo: true,
-			instruction: "지시문 본문",
-			timezone: "Asia/Seoul",
-			now: 0,
-		} as const;
-		const log = { warn: () => {}, info: () => {} };
-
-		test("souls/task.md goes into the prompt body, ahead of the instruction; absent or blank leaves the prompt as it was", () => {
-			const plain = buildTaskPrompt(input);
-			expect(buildTaskPrompt({ ...input, roleSoul: taskSoulOf({ soulFiles: soulFilesOf(home), log }) })).toBe(plain);
-			soul("task", "\n  \n");
-			expect(buildTaskPrompt({ ...input, roleSoul: taskSoulOf({ soulFiles: soulFilesOf(home), log }) })).toBe(plain);
-			soul("task", "워커 정체성");
-			const roleSoul = taskSoulOf({ soulFiles: soulFilesOf(home), log });
-			expect(roleSoul).toContain("[역할 정체성(task)]");
-			const prompt = buildTaskPrompt({ ...input, roleSoul });
-			expect(prompt).toContain("워커 정체성");
-			expect(prompt.indexOf("워커 정체성")).toBeLessThan(prompt.indexOf("지시문 본문"));
-			expect(buildTaskPrompt({ ...input, mode: "resume", roleSoul })).toContain("워커 정체성");
-		});
-
-		test("without soul files configured the task soul is empty", () => {
-			expect(taskSoulOf({ log })).toBe("");
-		});
 	});
 
 	describe("role souls in the independent review", () => {
@@ -1635,11 +1535,11 @@ describe("role-souls", () => {
 			expect(run()).toEqual([]);
 			soul("planner", "역할이 아니다");
 			expect(run()).toEqual([
-				"warn injected souls/planner.md: unknown role: never injected (roles: lane, task, review, monitor)",
+				"warn injected souls/planner.md: unknown role: never injected (roles: lane, review, monitor)",
 			]);
 			soul("planner", "");
 			rmSync(join(home, "workspace", "souls", "planner.md"));
-			soul("task", "x".repeat(50_000));
+			soul("review", "x".repeat(50_000));
 			expect(run()).toEqual([]);
 		});
 
@@ -1649,7 +1549,7 @@ describe("role-souls", () => {
 			const shipped = ROLE_SOUL_ROLES.filter((role) => existsSync(join(example, "souls", `${role}.md`)));
 			for (const role of shipped)
 				copyFileSync(join(example, "souls", `${role}.md`), join(home, "workspace", "souls", `${role}.md`));
-			expect(shipped).toEqual(["lane", "task", "review"]);
+			expect(shipped).toEqual(["lane", "review"]);
 			expect(run()).toEqual([]);
 			expect(floorsSystemPrompt(SECRETS, DM, files())).toContain("[정체성(soul)]");
 			for (const role of shipped)

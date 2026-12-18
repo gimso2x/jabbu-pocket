@@ -12,10 +12,6 @@ import {
 	optionalString,
 } from "./config-validate";
 
-export interface WorkerAgyConfig {
-	model: string;
-}
-
 /** `thinking` levels the agy driver accepts (`thought_level` values of agy 1.5.16; a model may offer fewer, or none). */
 export const AGY_THINKING_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 
@@ -144,17 +140,6 @@ export function usageLimitsOf(configPath: string, value: unknown): DashboardUsag
 		...(limits.agyAccount === undefined ? {} : { agyAccount: limits.agyAccount as string[] }),
 		...(agyAccountsDir === undefined ? {} : { agyAccountsDir }),
 	};
-}
-
-/** `workerAgy`: `{ model }` only; the model goes to agy as one argument (no blank, no leading `-`). */
-export function workerAgyOf(configPath: string, value: unknown): WorkerAgyConfig | undefined {
-	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "workerAgy");
-	for (const key of Object.keys(record)) if (key !== "model") invalid(configPath, `workerAgy.${key}`);
-	const model = record.model;
-	if (typeof model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(model)) invalid(configPath, "workerAgy.model");
-	return { model };
 }
 
 /**

@@ -14,16 +14,10 @@ import type { LaneBoardPost } from "../store/lane-board";
 import type { LaneChanges, LaneClaim, LaneExternalPr, LaneLand, LanePr } from "../store/lane-meta";
 import { isRetryableReviewFormatFailure } from "../store/lane-meta";
 import type { LaneReservation, LaneRow } from "../store/lane-rows";
-import type { LaneQaPolicy } from "../tasks/auto-land-policy";
-import { oneLine, worktreePathOf } from "../tasks/docs";
-import { createTaskHostOps, type TaskHostOps } from "../tasks/host";
-import { repoMatchesCommonDir } from "../tasks/repo-match";
-import { applyRiskFloor } from "../tasks/risk-floor";
-import { resolveWorkerTier } from "../tasks/worker-tier";
-import { skipExhaustedWorkerTier } from "../tasks/worker-tier-quota";
 import { localDay } from "../time";
 import { diskHeadroom } from "../turn/host-resources";
 import { startCapacity } from "../turn/start-capacity";
+import type { LaneQaPolicy } from "./auto-land-policy";
 import { type BoardWakeResult, wakeForBoardMention } from "./board-mentions";
 import {
 	claimBorrowedThread,
@@ -35,6 +29,8 @@ import {
 import { computeLaneChanges } from "./changes";
 import { resolveClaimSha } from "./claim-sha";
 import { planLocations } from "./declared";
+import { oneLine, worktreePathOf } from "./docs";
+import { createTaskHostOps, type TaskHostOps } from "./host";
 import type { IntegrityRefusal } from "./integrity";
 import {
 	approvalCovers,
@@ -118,7 +114,9 @@ import { defaultPrTools, resolveExternalPr } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { resetRunMeta, rewindStaleLanding } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot } from "./qa";
+import { repoMatchesCommonDir } from "./repo-match";
 import { supersedeLaneReservations } from "./reservation-supersede";
+import { applyRiskFloor } from "./risk-floor";
 import { primeGateChanges } from "./runtime";
 import { openLanesOfRepo, type RepoMatcher } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
@@ -130,6 +128,8 @@ import { tickLanes } from "./tick-lanes";
 import { buildLanePrompt, buildNotDonePrompt, buildRebasePrompt } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
 import { type ClaimEvidence, defaultGit, type VerifyResult, verifyClaim } from "./verify";
+import { resolveWorkerTier } from "./worker-tier";
+import { skipExhaustedWorkerTier } from "./worker-tier-quota";
 import { DEFAULT_LANE_RISK, laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
 
 /** A landing deferred because the lane's turn is running (the tick retries it). */
@@ -471,7 +471,7 @@ export class LaneManager {
 		this.#startingKeys.add(startKey);
 		const borrowed = claimBorrowedThread(input, this.#borrowingThreads, this.#deps.store);
 		try {
-			// A lane brief reaches an unattended worker: the [TASK] risk scan gates it first (a reuse sends none).
+			// A lane brief reaches an unattended worker: the handoff risk scan gates it first (a reuse sends none).
 			const gateSuffix = await (require("./brief-gate") as typeof import("./brief-gate")).gateLaneBrief(this.#deps, {
 				...input,
 				acceptance,

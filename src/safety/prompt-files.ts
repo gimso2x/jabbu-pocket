@@ -5,7 +5,7 @@ import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { inodesUnder } from "./secret-inodes";
 
 /** `souls/<role>.md`: per-role identity files, one per session role. */
-export const ROLE_SOUL_ROLES = ["lane", "task", "review", "monitor"] as const;
+export const ROLE_SOUL_ROLES = ["lane", "review", "monitor"] as const;
 export type SoulRole = (typeof ROLE_SOUL_ROLES)[number];
 
 /** The role soul files of a bot home (`<home>/workspace/souls`) with the secrets guard every injected file passes. */
@@ -201,7 +201,7 @@ export function lanePointerSuffix(originKey: string, files: PersonaFiles | undef
 	return pointer === "" ? "" : `\n\n${pointer}`;
 }
 
-/** The line that tells a lane or [TASK] worker where the owner's context map is, to read when it needs it. */
+/** The line that tells a lane worker where the owner's context map is, to read when it needs it. */
 export function contextMapPointer(path: string | undefined): string {
 	const present = presentDocPath(path);
 	return present === undefined

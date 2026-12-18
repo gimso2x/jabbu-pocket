@@ -22,7 +22,6 @@ import {
 	type RateLimitInfo,
 	UPLOAD_LIMIT_BYTES,
 } from "../src/discord/transport";
-import { STATUS_REACTIONS } from "../src/tasks/notify";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
 describe("discord-rest", () => {
@@ -1133,9 +1132,9 @@ describe("discord-fake-transport", () => {
 		});
 	});
 
-	/** Every reaction name the code outside src/discord/ sends: literal reaction names, final marks, task statuses. */
+	/** Every reaction name the code outside src/discord/ sends: literal reaction names and final marks. */
 	async function reactionNamesInSrc(): Promise<Set<string>> {
-		const names = new Set<string>(Object.values(STATUS_REACTIONS));
+		const names = new Set<string>();
 		const patterns = [/(?:addReaction|removeReaction)\(\{[^)]*?name: "([^"]+)"/g, /\bmark: "([^"]+)"/g];
 		for await (const file of new Glob("src/**/*.ts").scan(".")) {
 			if (file.startsWith("src/discord/")) continue;
@@ -1148,7 +1147,7 @@ describe("discord-fake-transport", () => {
 	describe("emoji table", () => {
 		test("every reaction name used in src maps to a unicode emoji", async () => {
 			const names = await reactionNamesInSrc();
-			for (const known of ["white_check_mark", "x", "warning", "hourglass_flowing_sand", "mag", "construction"]) {
+			for (const known of ["white_check_mark", "x", "warning"]) {
 				expect(names.has(known)).toBe(true);
 			}
 			for (const name of names) {

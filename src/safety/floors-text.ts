@@ -187,7 +187,7 @@ export const NO_TOOLS_APPROVAL_FLOOR = bi(
 );
 
 /**
- * The action floor of a subagent — a worker ([TASK], ssh, agy) and a headless child (reviewer, council, `omp -p`
+ * The action floor of a subagent — a worker (ssh, agy) and a headless child (reviewer, council, `omp -p`
  * dispatch) — which gets no owner dialog: the four things nobody may do on its own initiative are named, since an
  * unattended run cannot ask the owner first. It stands in for the approval floor's own card there (I26: one wording).
  */

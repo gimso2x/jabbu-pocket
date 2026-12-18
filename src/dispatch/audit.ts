@@ -9,7 +9,7 @@ import { redact } from "../redact";
 
 /**
  * One finished external call (a local git/omp child or an ssh command) made through `realProcessRunner` in the
- * daemon process, as the audit file records it. CLI runs (`jabbu-pocket backup`, `tasks`) install no audit.
+ * daemon process, as the audit file records it. CLI runs (`jabbu-pocket backup`) install no audit.
  */
 export interface AuditEntry {
 	ts: string;

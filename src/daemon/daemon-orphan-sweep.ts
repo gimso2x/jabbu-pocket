@@ -9,7 +9,7 @@ import {
 	reapOrphans,
 } from "../ops/orphan-reaper";
 import type { DaemonContext } from "./daemon-context";
-import type { TaskRpcEnv } from "./daemon-task-resume";
+import type { BotRpcEnv } from "./runtime-types";
 
 export const ORPHAN_SWEEP_INTERVAL_MS = 60_000;
 export const ORPHAN_KILL_AFTER_MS = 30_000;
@@ -25,9 +25,9 @@ export function hostHomeMark(homeDir: string): string {
 
 /** Wraps the bot RPC env builder: every child env gains `OMP_HOST_HOME`, the mark the orphan reaper judges ownership by. */
 export function withHostMark(
-	botRpcEnv: (ompProfile: string | undefined, base?: Record<string, string | undefined>) => TaskRpcEnv,
+	botRpcEnv: (ompProfile: string | undefined, base?: Record<string, string | undefined>) => BotRpcEnv,
 	homeDir: string,
-): (ompProfile: string | undefined, base?: Record<string, string | undefined>) => TaskRpcEnv {
+): (ompProfile: string | undefined, base?: Record<string, string | undefined>) => BotRpcEnv {
 	const mark = hostHomeMark(homeDir);
 	return (ompProfile, base) => {
 		const rpc = botRpcEnv(ompProfile, base);

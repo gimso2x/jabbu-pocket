@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
+import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import {
 	byAttention,
@@ -22,17 +22,36 @@ import {
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { renderMarkdown } from "../src/dashboard/markdown";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot, TaskInfo } from "../src/dashboard/snapshot";
+import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { STYLE } from "../src/dashboard/style";
 import type { turnOf } from "../src/dashboard/turn";
-import { offSnapshot, runningDaemon, shipped, taskMaker } from "./helpers/dashboard-fixtures";
+import { offSnapshot, runningDaemon, shipped, threadMaker } from "./helpers/dashboard-fixtures";
+
+/** The origin of the DM conversation `n` (a fixture id). */
+const dm = (n: string): string => `discord/dm/2000000000000000${n}`;
+
+/** One conversation thread: `column` says who has the turn, `since` is its latest turn's time ("" is unknown). */
+const convo = (
+	n: string,
+	column: "attention" | "working",
+	title: string,
+	since = "2026-11-04T09:00:00+09:00",
+	install?: string,
+) =>
+	threadMaker()({
+		originKey: dm(n),
+		threadRef: `200000000000000001:${n}`,
+		title,
+		column,
+		updatedAt: since,
+		...(install === undefined ? {} : { install }),
+		latest: { inboundId: Number(n), createdAt: since, preview: title },
+	});
 
 describe("dashboard-inbox", () => {
 	const NOW = Date.parse("2026-11-04T01:00:00Z");
 	/** The dashboard's own public address: links back to it open in the page, never in a new tab. */
 	const SELF = "https://dash.example.test";
-
-	const task = taskMaker({ acTotal: 13 });
 
 	const SNAPSHOT: DashboardSnapshot = {
 		generatedAt: "2026-11-04T10:00:00+09:00",
@@ -85,63 +104,8 @@ describe("dashboard-inbox", () => {
 						{ inboundId: 7, state: "dispatched", createdAt: "2026-11-04T09:50:00+09:00", preview: "인박스 셸 손봐 줘" },
 					],
 				},
-			],
-		},
-		tasks: {
-			ok: true,
-			items: [
-				task("T-20261104-50", {
-					title: "인박스 셸",
-					acChecked: 3,
-					stepsDone: 2,
-					stepsTotal: 7,
-					progress: {
-						status: "working",
-						updated: "2026-11-04T09:40:00+09:00",
-						current: "S3 셸 구현",
-						blockedReason: "",
-					},
-					worker: { ok: true, status: "working" },
-				}),
-				task("T-20261104-51", {
-					title: "막힌 작업",
-					status: "blocked",
-					acChecked: 1,
-					acTotal: 2,
-					stepsDone: 0,
-					stepsTotal: 3,
-					progress: {
-						status: "blocked",
-						updated: "2026-11-04T09:10:00+09:00",
-						current: "S1",
-						blockedReason: "오너 결정",
-					},
-					acceptance: [
-						{ id: "AC-1", text: "첫 <기준>", checked: true },
-						{ id: "AC-2", text: "둘째 기준", checked: false },
-					],
-					steps: [
-						{ id: "S1", text: "준비", done: false },
-						{ id: "S2", text: "구현", done: false },
-						{ id: "S3", text: "검증", done: false },
-					],
-					worker: { ok: true, status: "gone" },
-				}),
-				task("T-20261104-52", {
-					title: "검토 대기 작업",
-					status: "review",
-					acChecked: 2,
-					acTotal: 2,
-					stepsDone: 4,
-					stepsTotal: 4,
-					worker: { ok: true, status: "idle" },
-				}),
-				task("T-20261103-09", {
-					title: "어제 닫힘",
-					status: "done",
-					open: false,
-					closedAt: "2026-11-03T18:00:00+09:00",
-				}),
+				convo("51", "attention", "막힌 대화", "2026-11-04T09:10:00+09:00"),
+				convo("52", "attention", "실패한 대화", "2026-11-04T09:30:00+09:00"),
 			],
 		},
 		lanes: { ok: true, items: [] },
@@ -212,7 +176,7 @@ describe("dashboard-inbox", () => {
 		}
 
 		test("AC-1: only other-origin links open a new tab; the dashboard's own links open in the page", () => {
-			const pages = [renderDashboardPage(SNAPSHOT), renderDashboardPage(SNAPSHOT, { task: "T-20261104-50" })];
+			const pages = [renderDashboardPage(SNAPSHOT), renderDashboardPage(SNAPSHOT, { view: "turns", item: dm("51") })];
 			for (const html of pages) {
 				for (const [, attributes] of html.matchAll(/<a\b([^>]*)>/g)) {
 					if (!attributes?.includes('target="_blank"')) continue;
@@ -223,9 +187,10 @@ describe("dashboard-inbox", () => {
 				expect(html).not.toContain(`href="${SELF}`);
 			}
 			const [bare] = pages as [string, string];
-			expect(anchor(bare, 'data-task="T-20261104-50"')).toContain("인박스 셸");
-			expect(anchor(bare, 'data-task="T-20261104-51"')).toContain('href="?task=T-20261104-51"');
-			expect(anchor(bare, 'data-task="T-20261104-50"')).toContain('href="?task=T-20261104-50"');
+			expect(anchor(bare, `data-row="${dm("01")}"`)).toContain("인박스 셸");
+			expect(anchor(bare, `data-row="${dm("51")}"`)).toContain(
+				`href="?view=turns&amp;item=${encodeURIComponent(dm("51"))}"`,
+			);
 		});
 
 		test("AC-2: the desktop first render has the top bar, the side navigation and the three inbox groups", async () => {
@@ -258,11 +223,10 @@ describe("dashboard-inbox", () => {
 			);
 			// The one alert is a record, not an open gate: the alerts item carries no number.
 			expect(nav).toMatch(/data-view="alerts"[^>]*><span>알림<\/span><svg/);
-			// The blocked TASK and the TASK in review are the owner's; the working one and the working
-			// conversation thread of the snapshot are 진행 중.
+			// The two attention conversations are the owner's; the working conversation thread is 진행 중.
 			for (const [id, label, count] of [
 				["mine", "내 차례", 2],
-				["working", "진행 중", 2],
+				["working", "진행 중", 1],
 				["done", "확인함", 0],
 			] as const) {
 				expect(column(html, id)).toMatch(
@@ -329,73 +293,31 @@ describe("dashboard-inbox", () => {
 			expect(bar).not.toContain("dispatched");
 		});
 
-		test("AC-3: each open TASK is one row: the working one under 진행 중, the blocked and the review one under 내 차례", () => {
+		test("AC-3: each open conversation is one row: the working one under 진행 중, the attention ones under 내 차례", () => {
 			const html = renderDashboardMain(SNAPSHOT, NOW);
 			const inbox = ["mine", "working", "done"].map((id) => column(html, id)).join("");
-			expect(inbox.split('data-row="T-20261104-50"').length - 1).toBe(1);
-			expect(column(html, "working")).toContain('data-task="T-20261104-50"');
+			expect(inbox.split(`data-row="${dm("01")}"`).length - 1).toBe(1);
+			expect(column(html, "working")).toContain(`data-row="${dm("01")}"`);
 			const mine = column(html, "mine");
-			expect(mine).toContain('data-task="T-20261104-51"');
-			expect(mine).toContain('data-task="T-20261104-52"');
-			// A closed TASK is no row: only a row of the folded "최근 닫힘" list at the bottom of 확인함.
-			expect(anchor(html, 'data-task="T-20261103-09"')).toStartWith('<a class="closed-row"');
-			expect(column(html, "done")).toMatch(/최근 닫힌 항목 <span class="count-chip">1<\/span>/);
+			expect(mine).toContain(`data-row="${dm("51")}"`);
+			expect(mine).toContain(`data-row="${dm("52")}"`);
 		});
 
-		test("AC-4: a TASK row shows its title, then TASK ID, one state word and its PROGRESS step as the reason", () => {
+		test("AC-4: a conversation row shows its title, one state word and the reason", () => {
 			const html = renderDashboardMain(SNAPSHOT, NOW);
-			const merged = anchor(html, 'data-task="T-20261104-50"');
-			expect(merged).toContain('<span class="t1">인박스 셸</span>');
-			expect(merged).toContain('<b class="tw">진행 중</b>');
-			expect(merged).toContain("<span>S3 셸 구현</span>");
-			expect(merged).toContain("T-20261104-50");
-			// One state word: no badge row, no AC/단계 figures on the row (they stay in the detail panel).
-			expect(merged).not.toContain('class="badge');
-			expect(merged).not.toContain("AC 3/13");
-			const lone = anchor(column(html, "mine"), 'data-task="T-20261104-51"');
-			expect(lone).toContain('<span class="order-no">1</span>막힌 작업</span>');
-			expect(lone).toContain('<b class="tw">확인 필요</b>');
-			expect(lone).toContain("<span>워커 사라짐</span>");
+			const working = anchor(html, `data-row="${dm("01")}"`);
+			expect(working).toContain('<span class="t1">인박스 셸 손봐 줘</span>');
+			expect(working).toContain('<b class="tw">대화 중</b>');
+			// One state word: no badge row on the row.
+			expect(working).not.toContain('class="badge');
+			const lone = anchor(column(html, "mine"), `data-row="${dm("51")}"`);
+			expect(lone).toContain('<span class="order-no">1</span>막힌 대화</span>');
+			expect(lone).toContain('<b class="tw">대화 확인</b>');
+			expect(lone).toContain("<span>마지막 턴 실패</span>");
 		});
 
-		test("a working TASK whose worker finished shows 판정 대기 in 진행 중 (the sweep's turn)", () => {
-			const snapshot: DashboardSnapshot = {
-				...SNAPSHOT,
-				tasks: {
-					ok: true,
-					items: [task("T-20261104-50", { worker: { ok: true, status: "idle" } })],
-				},
-			};
-			const merged = anchor(column(renderDashboardMain(snapshot, NOW), "working"), 'data-task="T-20261104-50"');
-			expect(merged).toContain('<b class="tw">판정 대기</b>');
-			expect(merged).not.toContain(">진행 중</b>");
-		});
-
-		test("AC-5: ?task= and ?view= start the page with that detail or view; unknown values say so", async () => {
+		test("AC-5: ?view= starts the page with that view; unknown values say so", async () => {
 			const base = serve();
-			const lone = await (await fetch(`${base}/?task=T-20261104-51`)).text();
-			expect(lone).toContain('<aside id="detail" class="detail is-open" aria-label="TASK 상세"');
-			const detail = lone.slice(lone.indexOf('<aside id="detail"'));
-			expect(detail).toContain("task/T-20261104-51");
-			expect(detail).toContain("AC 1/2");
-			expect(detail).toContain("단계 0/3");
-			expect(detail).toContain("오너 결정");
-			const checks = /<ol class="checks" aria-label="AC 체크 목록">([\s\S]*?)<\/ol>/.exec(detail)?.[1] ?? "";
-			const rows = [
-				...checks.matchAll(
-					/<li class="([^"]*)"><span class="badge [^"]*">([^<]+)<\/span><span><b>([^<]+)<\/b> ([^<]*)<\/span><\/li>/g,
-				),
-			];
-			expect(rows.map((match) => match.slice(1))).toEqual([
-				["is-done", "충족", "AC-1", "첫 &lt;기준&gt;"],
-				["", "미충족", "AC-2", "둘째 기준"],
-			]);
-			const steps = /<ol class="checks" aria-label="단계 목록">([\s\S]*?)<\/ol>/.exec(detail)?.[1] ?? "";
-			expect([...steps.matchAll(/<b>(S\d)<\/b> ([^<]*)/g)].map((match) => `${match[1]} ${match[2]}`)).toEqual([
-				"S1 준비",
-				"S2 구현",
-				"S3 검증",
-			]);
 			const approvals = await (await fetch(`${base}/?view=approvals`)).text();
 			expect(approvals).toMatch(/data-view="approvals"[^>]*aria-current="page"/);
 			expect(approvals).toContain("push to main");
@@ -404,56 +326,30 @@ describe("dashboard-inbox", () => {
 			const bogus = await (await fetch(`${base}/?view=nope`)).text();
 			expect(bogus).toContain("알 수 없는 보기");
 			expect(bogus).toMatch(/data-view="inbox"[^>]*aria-current="page"/);
-			const unknownTask = await (await fetch(`${base}/?task=T-19990101-01`)).text();
-			expect(unknownTask).toContain("지금 목록에 없는 TASK");
-			expect(unknownTask).toMatch(/data-view="inbox"[^>]*aria-current="page"/);
 		});
 
 		test("AC-6: ?view=list falls back to the inbox board in the same priority order", async () => {
 			const html = await (await fetch(`${serve()}/?view=list`)).text();
 			const order = [...html.matchAll(/<a[^>]*data-row="([^"]+)"/g)].map((match) => match[1]);
-			expect(order.slice(0, 4)).toEqual([
-				"T-20261104-51",
-				"T-20261104-52",
-				"discord/dm/200000000000000001",
-				"T-20261104-50",
-			]);
+			expect(order.slice(0, 3)).toEqual([dm("51"), dm("52"), dm("01")]);
 			const board = renderDashboardMain(SNAPSHOT, NOW, { view: "list" });
 			expect(board).toBe(renderDashboardMain(SNAPSHOT, NOW, { view: "inbox" }));
 		});
 
-		test("AC-1 순번: failed first, then blocked by longest wait; the column and order-no agree", () => {
+		test("AC-1 순번: the longest wait first; the column and order-no agree", () => {
 			const snapshot: DashboardSnapshot = {
 				...SNAPSHOT,
-				tasks: {
+				turns: {
 					ok: true,
-					items: [
-						task("T-20261104-60", {
-							error: "문서 판정 실패: outcome.md 없음",
-							progress: { status: "working", updated: "2026-11-04T09:58:00+09:00", current: "S2", blockedReason: "" },
-						}),
-						task("T-20261104-61", {
-							status: "blocked",
-							progress: {
-								status: "blocked",
-								updated: "2026-11-04T09:00:00+09:00",
-								current: "S1",
-								blockedReason: "오너 결정",
-							},
-						}),
-						task("T-20261104-62", {
-							status: "blocked",
-							progress: {
-								status: "blocked",
-								updated: "2026-11-04T09:30:00+09:00",
-								current: "S1",
-								blockedReason: "오너 결정",
-							},
-						}),
+					items: [],
+					threads: [
+						convo("60", "attention", "실패 60", "2026-11-04T09:58:00+09:00"),
+						convo("61", "attention", "막힘 61", "2026-11-04T09:00:00+09:00"),
+						convo("62", "attention", "막힘 62", "2026-11-04T09:30:00+09:00"),
 					],
 				},
 			};
-			const expected = ["T-20261104-60", "T-20261104-61", "T-20261104-62"];
+			const expected = [dm("61"), dm("62"), dm("60")];
 			expect(inboxAttention(snapshot).map((entry) => entry.id)).toEqual(expected);
 			const attention = column(renderDashboardMain(snapshot, NOW), "mine");
 			expect([...attention.matchAll(/data-row="([^"]+)"/g)].map((match) => match[1])).toEqual(expected);
@@ -570,7 +466,7 @@ describe("dashboard-inbox", () => {
 		});
 
 		test("SVG icons, theme toggles, copy buttons and empty/error next actions without shortcut chrome", () => {
-			const page = renderDashboardPage(SNAPSHOT, { task: "T-20261104-50" });
+			const page = renderDashboardPage(SNAPSHOT, { view: "turns", item: dm("01") });
 			expect(page).toContain('<svg class="ico nav-ico"');
 			expect(page).toContain('<svg class="ico state-ico"');
 			expect(page).toContain('data-theme-set="system" aria-pressed="true"');
@@ -579,15 +475,13 @@ describe("dashboard-inbox", () => {
 			expect(page).not.toContain('id="cmd-palette"');
 			expect(page).not.toContain('id="kb-help"');
 			expect(page).not.toContain('class="hint-bar"');
-			expect(page).toContain('data-copy="T-20261104-50"');
-			expect(page).toContain('data-copy="task/T-20261104-50"');
 
 			const noMatch = renderDashboardMain(SNAPSHOT, NOW, { q: "없는검색어123" });
 			expect(noMatch).toContain("'없는검색어123'에 일치하는 항목이 없어요.");
 			expect(noMatch).toContain("data-clear-search");
 			// A search dims the rows it leaves out instead of dropping them, so the groups keep their place.
 			expect(noMatch).toContain('id="col-working"');
-			expect(noMatch).toMatch(/class="card trow is-working is-dim"[^>]*data-task="T-20261104-50"/);
+			expect(noMatch).toMatch(/class="card trow is-working is-dim"[^>]*data-row="discord\/dm\/200000000000000001"/);
 
 			const down = renderDashboardMain(
 				{
@@ -611,7 +505,7 @@ describe("dashboard-inbox", () => {
 			expect(STYLE).toContain("@media (prefers-reduced-motion: reduce)");
 		});
 
-		test("UX QA fixes: sticky detail tabs/title, contextual Board/List, non-gate alert records, system search, closed task AC and nested markdown ol", () => {
+		test("UX QA fixes: sticky detail tabs/title, contextual Board/List, non-gate alert records, system search, nested markdown ol", () => {
 			// UX-001: sticky #detail-tabs and #detail-bar-title shown on non-head tabs (e.g. turns conversation tab).
 			const turnPage = renderDashboardPage(SNAPSHOT, { view: "turns", item: "discord/dm/200000000000000001" });
 			expect(turnPage).toContain(
@@ -619,12 +513,8 @@ describe("dashboard-inbox", () => {
 			);
 			expect(STYLE).toMatch(/\.tabs\s*\{[^}]*position:\s*sticky/);
 
-			// UX-002: the side nav reaches the flow view (shortcut and command palette removed).
-			const fullPage = renderDashboardPage(SNAPSHOT);
-			expect(fullPage).toContain('data-view="flow"');
-
 			// UX-003: Board | List segmented control is removed across all views.
-			for (const v of ["inbox", "list", "turns", "monitors", "alerts", "system", "lanes", "approvals", "flow"]) {
+			for (const v of ["inbox", "list", "turns", "monitors", "alerts", "system", "lanes", "approvals"]) {
 				expect(renderDashboardMain(SNAPSHOT, NOW, { view: v })).not.toContain('data-layout="board"');
 			}
 
@@ -642,14 +532,7 @@ describe("dashboard-inbox", () => {
 			const sysMiss = renderDashboardMain(SNAPSHOT, NOW, { view: "system", q: "없는시스템항목" });
 			expect(sysMiss).toContain("'없는시스템항목'에 일치하는 항목이 없어요.");
 
-			// UX-006: closed task detail displays AC count without -/N or 0% meter; nested markdown <ol> preserves top-level numbering.
-			const closedDetail = renderTaskDetail(
-				"T-20261103-09",
-				task("T-20261103-09", { title: "어제 닫힘", status: "done", open: false, acTotal: 7 }),
-			);
-			expect(closedDetail).toContain('<p class="lead">AC 7개</p>');
-			expect(closedDetail).toContain("<dt>AC 충족</dt><dd>7개</dd>");
-			expect(closedDetail).not.toContain("-/7");
+			// UX-006: nested markdown <ol> preserves top-level numbering.
 			const md = renderMarkdown("1. 첫 단계\n   - 하위 A\n   - 하위 B\n2. 둘째 단계");
 			expect(md).toContain('<li class="md-d0">첫 단계</li>');
 			expect(md).toContain('<li class="md-d1">하위 A</li>');
@@ -658,7 +541,7 @@ describe("dashboard-inbox", () => {
 			// UX-004: attention > 0 with 0 working shows confirmation count (not 0) on the inbox nav badge.
 			const attnOnly: DashboardSnapshot = {
 				...SNAPSHOT,
-				tasks: { ok: true, items: [task("T-20261104-01", { title: "리뷰만 있음", status: "review", open: true })] },
+				turns: { ok: true, items: [], threads: [convo("01", "attention", "확인만 필요")] },
 			};
 			const attnNav =
 				/<nav class="sidenav"[^>]*>([\s\S]*?)<\/nav>/.exec(
@@ -681,16 +564,11 @@ describe("dashboard-inbox-unread", () => {
 	const NOW = Date.parse("2026-11-04T01:00:00Z");
 	const DAY = 86_400_000;
 
-	const task = taskMaker({
-		worker: { ok: true, status: "working" },
-		progress: { status: "working", updated: "2026-11-04T09:40:00+09:00", current: "S1", blockedReason: "" },
-	});
-
 	const RUNNING = runningDaemon();
-	const snapshotOf = (tasks: TaskInfo[] | null): DashboardSnapshot =>
+	const snapshotOf = (threads: ReturnType<typeof convo>[] | null): DashboardSnapshot =>
 		offSnapshot({
 			daemon: RUNNING,
-			tasks: tasks === null ? { ok: false, error: "db locked" } : { ok: true, items: tasks },
+			turns: threads === null ? { ok: false, error: "db locked" } : { ok: true, items: [], threads },
 		});
 
 	/** A fake `localStorage[UNREAD_KEY]` that counts its writes. */
@@ -723,36 +601,26 @@ describe("dashboard-inbox-unread", () => {
 		return unreadIds([after], store, NOW).includes(after.id);
 	};
 
-	const loneTask = (extra: Partial<TaskInfo> = {}): InboxEntry =>
-		entryOf(snapshotOf([task("T-20261104-70", extra)]), "T-20261104-70");
+	/** The entry of one conversation 70; `column`, `since` and the latest turn are what a case changes. */
+	const loneConvo = (column: "attention" | "working" = "working", since?: string, inboundId = 70): InboxEntry => {
+		const thread = convo("70", column, "대화 70", since);
+		return entryOf(snapshotOf([{ ...thread, latest: { ...thread.latest, inboundId } }]), dm("70"));
+	};
 
 	describe("AC-1: entrySig and unreadIds", () => {
-		test("a lone TASK whose PROGRESS update moves only stays read", () => {
-			const before = loneTask();
-			const after = loneTask({
-				progress: { status: "working", updated: "2026-11-04T09:55:00+09:00", current: "S2", blockedReason: "" },
-				updatedAt: "2026-11-04T09:55:00+09:00",
-			});
-			expect(after.since).not.toBe(before.since);
-			expect(entrySig(after)).toBe(entrySig(before));
-			expect(unreadAfter(before, after)).toBe(false);
-		});
-
-		test("a lone TASK's status, error, worker check and column each make it unread", () => {
-			const before = loneTask();
-			expect(unreadAfter(before, loneTask({ status: "review", worker: { ok: true, status: "working" } }))).toBe(true);
-			expect(unreadAfter(before, loneTask({ error: "문서 판정 실패" }))).toBe(true);
-			expect(unreadAfter(before, loneTask({ worker: { ok: false, error: "ssh down" } }))).toBe(true);
-			expect(unreadAfter(before, loneTask({ worker: { ok: true, status: "gone" } }))).toBe(true);
+		test("a new latest turn and a column change each make a conversation unread", () => {
+			const before = loneConvo();
+			expect(unreadAfter(before, loneConvo("working", undefined, 71))).toBe(true);
 			// A group change: working → 내 차례.
-			const blocked = loneTask({ status: "blocked", decision: { question: "어느 쪽?" } });
+			const blocked = loneConvo("attention");
 			expect(before.col).toBe("working");
 			expect(blocked.col).toBe("mine");
 			expect(unreadAfter(before, blocked)).toBe(true);
+			expect(unreadAfter(before, loneConvo())).toBe(false);
 		});
 
 		test("a conversation's since of 0 on either side is not compared, two known different values are", () => {
-			const known = { ...loneTask(), kind: "conversation" as const };
+			const known = loneConvo();
 			const unknown = { ...known, since: 0 };
 			const later = { ...known, since: known.since + 10_000 };
 			expect(unreadAfter(unknown, known)).toBe(false);
@@ -760,33 +628,28 @@ describe("dashboard-inbox-unread", () => {
 			expect(unreadAfter(known, { ...known })).toBe(false);
 			// working → blocked → working between two looks: the same state, a new since.
 			expect(unreadAfter(known, later)).toBe(true);
-			// A TASK is judged by its signature alone: only its since moving stays read.
-			expect(unreadAfter(loneTask(), { ...loneTask(), since: later.since })).toBe(false);
 			// since is no part of the signature.
 			expect(entrySig(known)).toBe(entrySig(later));
 		});
 
 		test("a 내 차례 entry read UNREAD_SNOOZE_MS ago is unread again; one in another column stays read", () => {
 			const store = storeOf(stateOf(true));
-			const s = snapshotOf([
-				task("T-20261104-70", { status: "blocked", decision: { question: "어느 쪽?" } }),
-				task("T-20261104-71"),
-			]);
+			const s = snapshotOf([convo("70", "attention", "대화 70"), convo("71", "working", "대화 71")]);
 			const entries = inboxEntries(s);
 			for (const entry of entries) markSeen(store, entry, NOW);
 			expect(unreadIds(entries, store, NOW + UNREAD_SNOOZE_MS - 1)).toEqual([]);
-			expect(unreadIds(entries, store, NOW + UNREAD_SNOOZE_MS)).toEqual(["T-20261104-70"]);
+			expect(unreadIds(entries, store, NOW + UNREAD_SNOOZE_MS)).toEqual([dm("70")]);
 		});
 
 		test("an entry never seen is unread only once the store is seeded", () => {
-			const entry = loneTask();
+			const entry = loneConvo();
 			expect(unreadIds([entry], storeOf(stateOf(false)), NOW)).toEqual([]);
 			expect(unreadIds([entry], storeOf(null), NOW)).toEqual([]);
 			expect(unreadIds([entry], storeOf(stateOf(true)), NOW)).toEqual([entry.id]);
 		});
 
 		test("a broken stored value is the empty unseeded state, no throw", () => {
-			const entry = loneTask();
+			const entry = loneConvo();
 			for (const raw of [
 				"{not json",
 				"null",
@@ -816,9 +679,9 @@ describe("dashboard-inbox-unread", () => {
 	});
 
 	describe("AC-2: seedStore, markSeen and pruneStore", () => {
-		const TASKS = [task("T-20261104-72"), task("T-20261104-73", { status: "review" })];
+		const CONVOS = [convo("72", "working", "대화 72"), convo("73", "attention", "대화 73")];
 
-		test("a snapshot without the TASK list writes nothing", () => {
+		test("a snapshot without the turn list writes nothing", () => {
 			const s = snapshotOf(null);
 			const seed = storeOf();
 			expect(seedStore(seed, s, NOW)).toBe(false);
@@ -830,60 +693,60 @@ describe("dashboard-inbox-unread", () => {
 		});
 
 		test("every entry is seeded, whatever the search, and the store is seeded", () => {
-			const s = snapshotOf(TASKS);
+			const s = snapshotOf(CONVOS);
 			const store = storeOf();
 			expect(seedStore(store, s, NOW)).toBe(true);
 			const state = readUnread(store);
 			expect(state.seeded).toBe(true);
-			expect(Object.keys(state.seen).sort()).toEqual(["T-20261104-72", "T-20261104-73"]);
-			const first = entryOf(s, "T-20261104-72");
-			expect(state.seen["T-20261104-72"]).toEqual({ sig: entrySig(first), since: first.since, at: NOW });
+			expect(Object.keys(state.seen).sort()).toEqual([dm("72"), dm("73")]);
+			const first = entryOf(s, dm("72"));
+			expect(state.seen[dm("72")]).toEqual({ sig: entrySig(first), since: first.since, at: NOW });
 			// Seeded once: a second look writes nothing and nothing is unread.
 			expect(seedStore(store, s, NOW + 1)).toBe(false);
 			expect(store.writes).toBe(1);
 			expect(unreadIds(inboxEntries(s), store, NOW)).toEqual([]);
-			// The seeded store's search is not involved: the rendered page searched for one TASK still has every entry read.
+			// The seeded store's search is not involved: the rendered page searched for one conversation still has every entry read.
 			const unread = unreadIds(inboxEntries(s), store, NOW);
-			const html = renderDashboardMain(s, NOW, { q: "T-20261104-72", unread });
+			const html = renderDashboardMain(s, NOW, { q: "대화 72", unread });
 			expect(html).not.toContain("unread-dot");
 		});
 
 		test("markSeen writes the signature, since and the time read", () => {
-			const s = snapshotOf(TASKS);
-			const entry = entryOf(s, "T-20261104-73");
+			const s = snapshotOf(CONVOS);
+			const entry = entryOf(s, dm("73"));
 			const store = storeOf(stateOf(false));
 			markSeen(store, entry, NOW + 7);
 			expect(readUnread(store)).toEqual({
 				v: 1,
 				seeded: false,
-				seen: { "T-20261104-73": { sig: entrySig(entry), since: entry.since, at: NOW + 7 } },
+				seen: { [dm("73")]: { sig: entrySig(entry), since: entry.since, at: NOW + 7 } },
 			});
 		});
 
 		test("prune drops gone marks older than 14 days, keeps present ones however old, caps at 1,000", () => {
-			const s = snapshotOf(TASKS);
+			const s = snapshotOf(CONVOS);
 			const store = storeOf(
 				stateOf(true, {
-					"T-20261104-72": { sig: "x", since: 0, at: NOW - 90 * DAY },
+					[dm("72")]: { sig: "x", since: 0, at: NOW - 90 * DAY },
 					"gone-old": { sig: "x", since: 0, at: NOW - UNREAD_KEEP_MS - 1 },
 					"gone-new": { sig: "x", since: 0, at: NOW - UNREAD_KEEP_MS },
 				}),
 			);
 			expect(pruneStore(store, s, NOW)).toBe(true);
-			expect(Object.keys(readUnread(store).seen).sort()).toEqual(["T-20261104-72", "gone-new"]);
+			expect(Object.keys(readUnread(store).seen).sort()).toEqual([dm("72"), "gone-new"].sort());
 			expect(readUnread(store).seeded).toBe(true);
 			// Nothing to drop: no write.
 			expect(pruneStore(store, s, NOW)).toBe(false);
 			expect(store.writes).toBe(1);
 
-			const seen: UnreadState["seen"] = { "T-20261104-72": { sig: "x", since: 0, at: NOW - 10 * DAY } };
+			const seen: UnreadState["seen"] = { [dm("72")]: { sig: "x", since: 0, at: NOW - 10 * DAY } };
 			for (let i = 0; i < UNREAD_MAX + 5; i += 1) seen[`gone-${i}`] = { sig: "x", since: 0, at: NOW - i * 60_000 };
 			const full = storeOf(stateOf(true, seen));
 			expect(pruneStore(full, s, NOW)).toBe(true);
 			const left = Object.keys(readUnread(full).seen);
 			expect(left.length).toBe(UNREAD_MAX);
 			// The present entry is the oldest read and stays; the longest-read gone ones went.
-			expect(left).toContain("T-20261104-72");
+			expect(left).toContain(dm("72"));
 			expect(left).toContain("gone-0");
 			expect(left).toContain(`gone-${UNREAD_MAX - 2}`);
 			expect(left).not.toContain(`gone-${UNREAD_MAX - 1}`);
@@ -891,16 +754,11 @@ describe("dashboard-inbox-unread", () => {
 	});
 
 	describe("AC-3: the unread dot and the column's unread line", () => {
-		const blockedTask = (id: string, updated: string) =>
-			task(id, {
-				status: "blocked",
-				progress: { status: "blocked", updated, current: "S1", blockedReason: "오너 결정" },
-			});
 		const s = snapshotOf([
-			task("T-20261104-74", { error: "outcome.md 없음" }),
-			task("T-20261104-75"),
-			blockedTask("T-20261104-76", "2026-11-04T09:00:00+09:00"),
-			blockedTask("T-20261104-79", "2026-11-04T09:30:00+09:00"),
+			convo("74", "attention", "실패 74", "2026-11-04T09:58:00+09:00"),
+			convo("75", "working", "작업 75"),
+			convo("76", "attention", "막힘 76", "2026-11-04T09:00:00+09:00"),
+			convo("79", "attention", "막힘 79", "2026-11-04T09:30:00+09:00"),
 		]);
 
 		const column = (html: string, id: string): string => {
@@ -914,10 +772,10 @@ describe("dashboard-inbox-unread", () => {
 		};
 
 		test("only the unread rows carry the dot; each group counts its own", () => {
-			const html = renderDashboardMain(s, NOW, { unread: ["T-20261104-76", "T-20261104-74"] });
-			expect(rowOf(html, "T-20261104-76")).toContain('class="unread-dot"');
-			expect(rowOf(html, "T-20261104-74")).toContain('class="unread-dot"');
-			for (const id of ["T-20261104-79", "T-20261104-75"]) expect(rowOf(html, id)).not.toContain("unread-dot");
+			const html = renderDashboardMain(s, NOW, { unread: [dm("76"), dm("74")] });
+			expect(rowOf(html, dm("76"))).toContain('class="unread-dot"');
+			expect(rowOf(html, dm("74"))).toContain('class="unread-dot"');
+			for (const id of [dm("79"), dm("75")]) expect(rowOf(html, id)).not.toContain("unread-dot");
 			expect(html.split('class="unread-dot"').length - 1).toBe(2);
 			expect(column(html, "mine")).toContain(
 				'</h2><div class="col-unread"><span>안 읽음 <b>2</b></span><button type="button" class="button is-ghost is-sm" data-mark-read="mine">모두 읽음</button></div>',
@@ -930,14 +788,14 @@ describe("dashboard-inbox-unread", () => {
 		});
 
 		test("a search dims rows but keeps them, their dots and their unread count", () => {
-			const html = renderDashboardMain(s, NOW, { q: "T-20261104-79", unread: ["T-20261104-76", "T-20261104-74"] });
+			const html = renderDashboardMain(s, NOW, { q: "막힘 79", unread: [dm("76"), dm("74")] });
 			expect(column(html, "mine")).toContain("안 읽음 <b>2</b>");
-			expect(rowOf(html, "T-20261104-76")).toMatch(/^<a class="card trow is-mine is-dim"/);
-			expect(rowOf(html, "T-20261104-79")).not.toContain("is-dim");
+			expect(rowOf(html, dm("74"))).toMatch(/^<a class="card trow is-mine is-dim"/);
+			expect(rowOf(html, dm("79"))).not.toContain("is-dim");
 		});
 
 		test("?view=list falls back to inbox and keeps the unread dot", () => {
-			const html = renderDashboardMain(s, NOW, { view: "list", unread: ["T-20261104-75"] });
+			const html = renderDashboardMain(s, NOW, { view: "list", unread: [dm("75")] });
 			expect(html).toContain('<span class="unread-dot" title="안 읽음"');
 			expect(html.split('class="unread-dot"').length - 1).toBe(1);
 		});
@@ -955,7 +813,7 @@ describe("dashboard-inbox-unread", () => {
 					html.indexOf("</div>", html.indexOf('<div class="next-line">')),
 				);
 			expect(next(marked)).toBe(next(plain));
-			expect(inboxAttention(s).map((entry) => entry.id)).toEqual(["T-20261104-74", "T-20261104-76", "T-20261104-79"]);
+			expect(inboxAttention(s).map((entry) => entry.id)).toEqual([dm("76"), dm("79"), dm("74")]);
 			expect(tabSignal(s, false).title).toBe("(3) 확인 필요 · jabbu 현황판");
 		});
 
@@ -993,11 +851,11 @@ describe("dashboard-inbox-unread", () => {
 				unreadIds: typeof unreadIds;
 				inboxEntries: typeof inboxEntries;
 			}>("seedStore, unreadIds, inboxEntries");
-			const s = snapshotOf([task("T-20261104-77")]);
+			const s = snapshotOf([convo("77", "working", "대화 77")]);
 			const store = storeOf();
 			expect(client.seedStore(store, s, NOW)).toBe(true);
-			const fresh = snapshotOf([task("T-20261104-77"), task("T-20261104-78")]);
-			expect(client.unreadIds(client.inboxEntries(fresh), store, NOW)).toEqual(["T-20261104-78"]);
+			const fresh = snapshotOf([convo("77", "working", "대화 77"), convo("78", "working", "대화 78")]);
+			expect(client.unreadIds(client.inboxEntries(fresh), store, NOW)).toEqual([dm("78")]);
 		});
 
 		test("turnOf ships beside inboxEntries: a client redraw groups and draws the rows like the server (no ReferenceError)", () => {
@@ -1008,17 +866,17 @@ describe("dashboard-inbox-unread", () => {
 			}>("turnOf, inboxEntries, renderDashboardMain");
 			expect(SCRIPT).toContain("const turnOf = function turnOf(");
 			const s = snapshotOf([
-				task("T-20261104-80", { status: "blocked", decision: { question: "어느 쪽?" } }),
-				task("T-20261104-81", { status: "review", land: "active", repo: "demo", workerModel: "glm/x:high" }),
-				task("T-20261104-82", { judge: "diff" }),
+				convo("80", "attention", "대화 80"),
+				convo("81", "working", "대화 81"),
+				convo("82", "attention", "대화 82"),
 			]);
 			expect(client.inboxEntries(s).map((entry) => [entry.id, entry.col])).toEqual([
-				["T-20261104-80", "mine"],
-				["T-20261104-81", "working"],
-				["T-20261104-82", "mine"],
+				[dm("80"), "mine"],
+				[dm("81"), "working"],
+				[dm("82"), "mine"],
 			]);
 			for (const view of ["inbox", "list"]) {
-				const ui = { view, unread: ["T-20261104-80"] };
+				const ui = { view, unread: [dm("80")] };
 				expect(client.renderDashboardMain(s, NOW, ui)).toBe(renderDashboardMain(s, NOW, ui));
 			}
 		});
@@ -1028,31 +886,21 @@ describe("dashboard-inbox-unread", () => {
 describe("dashboard-inbox-next", () => {
 	const NOW = Date.parse("2026-11-04T01:00:00Z");
 
-	const task = taskMaker({ worker: { ok: true, status: "working" } });
-
 	const RUNNING = runningDaemon();
-	const snapshotOf = (tasks: TaskInfo[], daemon: DashboardSnapshot["daemon"] = RUNNING): DashboardSnapshot =>
-		offSnapshot({ daemon, tasks: { ok: true, items: tasks } });
+	const snapshotOf = (
+		threads: ReturnType<typeof convo>[],
+		daemon: DashboardSnapshot["daemon"] = RUNNING,
+	): DashboardSnapshot => offSnapshot({ daemon, turns: { ok: true, items: [], threads } });
 
-	/** The AC-1 input: a failed TASK 2 minutes old (with a blocker too), blocked TASKs 30 and 10 minutes old, a working TASK. */
-	const blocked = (id: string, updated: string) =>
-		task(id, {
-			title: `막힘 ${id}`,
-			status: "blocked",
-			progress: { status: "blocked", updated, current: "S1", blockedReason: "오너 결정" },
-		});
+	/** The AC-1 input: a failed conversation 2 minutes old, attention ones 30 and 10 minutes old, a working one. */
+	const blocked = (n: string, since: string) => convo(n, "attention", `막힘 ${n}`, since);
 	const AC1 = snapshotOf([
-		task("T-20261104-60", {
-			error: "문서 판정 실패: outcome.md 없음",
-			progress: { status: "blocked", updated: "2026-11-04T09:58:00+09:00", current: "S2", blockedReason: "오너 결정" },
-		}),
-		task("T-20261104-61", {
-			progress: { status: "working", updated: "2026-11-04T09:00:00+09:00", current: "S1", blockedReason: "" },
-		}),
-		blocked("T-20261104-62", "2026-11-04T09:50:00+09:00"),
-		blocked("T-20261104-63", "2026-11-04T09:30:00+09:00"),
+		convo("60", "attention", "실패 60", "2026-11-04T09:58:00+09:00"),
+		convo("61", "working", "작업 61", "2026-11-04T09:00:00+09:00"),
+		blocked("62", "2026-11-04T09:50:00+09:00"),
+		blocked("63", "2026-11-04T09:30:00+09:00"),
 	]);
-	const AC1_ORDER = ["T-20261104-60", "T-20261104-63", "T-20261104-62", "T-20261104-61"];
+	const AC1_ORDER = [dm("63"), dm("62"), dm("60"), dm("61")];
 
 	/** The next line's `<a class="next-up">…</a>`, or "" without one. */
 	const nextUp = (html: string): string => {
@@ -1073,12 +921,11 @@ describe("dashboard-inbox-next", () => {
 	const faviconOf = (page: string): string => /<link rel="icon" id="favicon" href="([^"]+)">/.exec(page)?.[1] ?? "";
 
 	describe("inbox next line", () => {
-		test("AC-2: the next line opens the first 확인 필요 item, with task.error as the reason even beside a blocker", () => {
+		test("AC-2: the next line opens the longest-waiting 확인 필요 item with its reason", () => {
 			const html = renderDashboardMain(AC1, NOW);
 			const link = nextUp(html);
-			expect(link).toContain('href="?task=T-20261104-60"');
-			expect(link).toContain("문서 판정 실패: outcome.md 없음");
-			expect(link).not.toContain("오너 결정");
+			expect(link).toContain(`href="?view=turns&amp;item=${encodeURIComponent(dm("63"))}"`);
+			expect(link).toContain("마지막 턴 실패");
 		});
 
 		test("AC-2: no 확인 필요 item, no next-up link", () => {
@@ -1087,24 +934,21 @@ describe("dashboard-inbox-next", () => {
 		});
 
 		test("AC-2: a search that matches another item keeps the same next line", () => {
-			const searched = renderDashboardMain(AC1, NOW, { q: "T-20261104-62" });
-			expect(litIds(column(searched, "mine"))).toEqual(["T-20261104-62"]);
+			const searched = renderDashboardMain(AC1, NOW, { q: "막힘 62" });
+			expect(litIds(column(searched, "mine"))).toEqual([dm("62")]);
 			expect(nextUp(searched)).toBe(nextUp(renderDashboardMain(AC1, NOW)));
-			expect(nextUp(searched)).toContain('href="?task=T-20261104-60"');
+			expect(nextUp(searched)).toContain(encodeURIComponent(dm("63")));
 		});
 	});
 
 	describe("inbox tab signal", () => {
 		test("AC-3: the title counts 확인 필요, says (!) when the daemon is down, and the tab icon differs for each", () => {
 			const two = renderDashboardPage(
-				snapshotOf([
-					blocked("T-20261104-64", "2026-11-04T09:50:00+09:00"),
-					blocked("T-20261104-65", "2026-11-04T09:40:00+09:00"),
-				]),
+				snapshotOf([blocked("64", "2026-11-04T09:50:00+09:00"), blocked("65", "2026-11-04T09:40:00+09:00")]),
 			);
-			const none = renderDashboardPage(snapshotOf([task("T-20261104-66")]));
+			const none = renderDashboardPage(snapshotOf([convo("66", "working", "작업 66")]));
 			const down = renderDashboardPage(
-				snapshotOf([blocked("T-20261104-64", "2026-11-04T09:50:00+09:00")], { ...RUNNING, running: false }),
+				snapshotOf([blocked("64", "2026-11-04T09:50:00+09:00")], { ...RUNNING, running: false }),
 			);
 			expect(titleOf(two)).toBe("(2) 확인 필요 · jabbu 현황판");
 			expect(titleOf(none)).toBe("jabbu 현황판");
@@ -1133,8 +977,8 @@ describe("dashboard-inbox-next", () => {
 		test("AC-4: when the search hides item 1 the numbers on screen start again at 1", () => {
 			const attention = column(renderDashboardMain(AC1, NOW, { q: "막힘" }), "mine");
 			expect([...attention.matchAll(/data-row="([^"]+)" data-order="(\d)"/g)].map((m) => `${m[2]}:${m[1]}`)).toEqual([
-				"1:T-20261104-63",
-				"2:T-20261104-62",
+				`1:${dm("63")}`,
+				`2:${dm("62")}`,
 			]);
 			expect([...attention.matchAll(/<span class="order-no">(\d)<\/span>/g)].map((match) => match[1])).toEqual([
 				"1",
@@ -1174,57 +1018,43 @@ describe("dashboard-inbox-next", () => {
 			const marked = [...html.matchAll(/<a class="card[^"]*\bis-next\b[^"]*"[^>]*data-row="([^"]+)"/g)].map(
 				(m) => m[1],
 			);
-			expect(marked).toEqual(["T-20261104-60"]);
+			expect(marked).toEqual([dm("63")]);
 			const script = SCRIPT;
 			const read = script.slice(script.indexOf("async function getSnapshot(hidden)"));
 			expect(read.slice(0, read.indexOf("\n\t}\n"))).toMatch(/new AbortController\(\)[\s\S]*8000[\s\S]*signal/);
 		});
 	});
 
-	describe("TASKs whose since is unknown (0)", () => {
+	describe("conversations whose since is unknown (0)", () => {
 		const HOUR = 3_600_000;
-		/** A blocked TASK whose update time is unreadable (since 0) or `ago` ms old. */
-		const blockedAt = (id: string, ago: number | undefined) =>
-			task(id, {
-				status: "blocked",
-				updatedAt: ago === undefined ? "" : new Date(NOW - ago).toISOString(),
-				progress: {
-					status: "blocked",
-					updated: ago === undefined ? "" : new Date(NOW - ago).toISOString(),
-					current: "S1",
-					blockedReason: "오너 결정",
-				},
-			});
+		/** An attention conversation whose latest turn time is unreadable (since 0) or `ago` ms old. */
+		const blockedAt = (n: string, ago: number | undefined) =>
+			convo(n, "attention", `막힘 ${n}`, ago === undefined ? "" : new Date(NOW - ago).toISOString());
 		/** The `<a class="card…">` markup of one inbox row. */
 		const rowHtml = (html: string, id: string): string => {
 			const at = html.indexOf(`data-row="${id}"`);
 			return html.slice(html.lastIndexOf("<a ", at), html.indexOf("</a>", at) + 4);
 		};
 
-		test("AC-1: byAttention puts an hour-old TASK before a since-0 TASK of the same group", () => {
-			const entries = inboxEntries(
-				snapshotOf([blockedAt("T-20261104-90", undefined), blockedAt("T-20261104-91", HOUR)]),
-			);
+		test("AC-1: byAttention puts an hour-old conversation before a since-0 one of the same group", () => {
+			const entries = inboxEntries(snapshotOf([blockedAt("90", undefined), blockedAt("91", HOUR)]));
 			const [unknown, hour] = entries;
 			if (unknown === undefined || hour === undefined) throw new Error("no entries");
 			expect(unknown.since).toBe(0);
-			expect([unknown, hour].sort(byAttention).map((entry) => entry.id)).toEqual(["T-20261104-91", "T-20261104-90"]);
-			expect([hour, unknown].sort(byAttention).map((entry) => entry.id)).toEqual(["T-20261104-91", "T-20261104-90"]);
+			expect([unknown, hour].sort(byAttention).map((entry) => entry.id)).toEqual([dm("91"), dm("90")]);
+			expect([hour, unknown].sort(byAttention).map((entry) => entry.id)).toEqual([dm("91"), dm("90")]);
 		});
 
-		test("AC-1: a since-0 TASK shows '-' on its row, and is not 다음 beside a known-time TASK", () => {
-			const html = renderDashboardMain(
-				snapshotOf([blockedAt("T-20261104-90", undefined), blockedAt("T-20261104-91", HOUR)]),
-				NOW,
-			);
-			expect(nextUp(html)).toContain('href="?task=T-20261104-91"');
-			const own = rowHtml(html, "T-20261104-90");
+		test("AC-1: a since-0 conversation shows '-' on its row, and is not 다음 beside a known-time one", () => {
+			const html = renderDashboardMain(snapshotOf([blockedAt("90", undefined), blockedAt("91", HOUR)]), NOW);
+			expect(nextUp(html)).toContain(encodeURIComponent(dm("91")));
+			const own = rowHtml(html, dm("90"));
 			expect(own).toContain('<span class="card-time">-</span>');
 			expect(own).not.toContain("next-tag");
 			expect(own).not.toContain("is-next");
-			expect(rowHtml(html, "T-20261104-91")).toContain('<span class="card-time">1시간 전</span>');
+			expect(rowHtml(html, dm("91"))).toContain('<span class="card-time">1시간 전</span>');
 
-			const alone = renderDashboardMain(snapshotOf([blockedAt("T-20261104-90", undefined)]), NOW);
+			const alone = renderDashboardMain(snapshotOf([blockedAt("90", undefined)]), NOW);
 			expect(nextUp(alone)).toContain('<span class="next-wait"><b>-</b></span>');
 		});
 	});

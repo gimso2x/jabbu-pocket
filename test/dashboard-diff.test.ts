@@ -8,7 +8,6 @@ import { unquoteGitPath } from "../src/dashboard/git-quoted-path";
 import { renderDashboardPage } from "../src/dashboard/html";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import { gitRunner } from "../src/lanes/verify";
-import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { createStore } from "./helpers/dashboard-db";
 import { offSnapshot, runningDaemon } from "./helpers/dashboard-fixtures";
@@ -62,15 +61,6 @@ describe("dashboard-diff", () => {
 		);
 	}
 
-	function addTask(id: string, repo: string, branch: string, host: string | null = null): void {
-		withDb((db) => {
-			db.run(TASK_SCHEMA);
-			db.query(
-				"INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status, acceptance_json, created_at, updated_at) VALUES (?, 't', 'L1', 'k', 'r', ?, ?, '/w', ?, 'a', 'working', '[]', 1, 1)",
-			).run(id, host, repo, branch);
-		});
-	}
-
 	/** A repo whose base branch has one commit and whose `work` branch adds a file, edits one and touches docs/tasks. */
 	function fixture(): { repo: string; base: string; tip: string } {
 		const repo = makeRepo(repos);
@@ -111,15 +101,6 @@ describe("dashboard-diff", () => {
 			// A 128-byte runner cap: the merge-base answer (41 bytes) still fits, the diff itself does not.
 			const answer = await readDiff(home.dir, { lane: "fix" }, gitRunner(10_000, 128));
 			expect(answer).toEqual({ ok: false, error: "diff_too_large" });
-		});
-
-		test("a task diff is the tip's change without docs/tasks", async () => {
-			const { repo } = fixture();
-			addTask("T-1", repo, "work");
-			const answer = await readDiff(home.dir, { task: "T-1" });
-			if (!answer.ok) throw new Error(answer.error);
-			expect(answer.files.map((f) => f.path).sort()).toEqual(["README.md", "src/a.ts", "src/b.ts"]);
-			expect(JSON.stringify(answer)).not.toContain(repo);
 		});
 
 		test("a secret-shaped line is masked and a binary file carries counts only", async () => {
@@ -176,16 +157,11 @@ describe("dashboard-diff", () => {
 			expect(message).toContain("fatal:");
 		});
 
-		test("misses: no claim, gone branch, remote task, unknown names", async () => {
+		test("misses: no claim and unknown names", async () => {
 			const { repo } = fixture();
 			addLane("early", { repo, baseBranch: "main" });
-			addTask("T-2", repo, "no-such-branch");
-			addTask("T-3", repo, "work", "oci");
 			expect(await readDiff(home.dir, { lane: "early" })).toEqual({ ok: false, error: "no_claim" });
-			expect(await readDiff(home.dir, { task: "T-2" })).toEqual({ ok: false, error: "gone" });
-			expect(await readDiff(home.dir, { task: "T-3" })).toEqual({ ok: false, error: "remote_unsupported" });
 			expect(await readDiff(home.dir, { lane: "nope" })).toEqual({ ok: false, error: "unknown_lane" });
-			expect(await readDiff(home.dir, { task: "T-9" })).toEqual({ ok: false, error: "unknown_task" });
 		});
 	});
 
@@ -212,7 +188,6 @@ describe("dashboard-diff", () => {
 			expect((await fetch(`${url}?lane=early`)).status).toBe(404);
 			expect(await (await fetch(`${url}?lane=broken`)).json()).toEqual({ ok: false, error: "diff_failed" });
 			expect((await fetch(url)).status).toBe(400);
-			expect((await fetch(`${url}?lane=a&task=b`)).status).toBe(400);
 		});
 	});
 
@@ -229,7 +204,7 @@ describe("dashboard-diff", () => {
 		});
 
 		test("the answer is drawn as one folded block per file with coloured lines and a truncation note", () => {
-			const html = renderDiffDetail("task:T-1", {
+			const html = renderDiffDetail("lane:fix", {
 				base: "a".repeat(40),
 				sha: "b".repeat(40),
 				truncated: true,

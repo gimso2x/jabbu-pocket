@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { TASK_REMOVED_EXIT, TASK_REMOVED_NOTICE } from "../dispatch/removed-args";
 import type { doctorCommand as DoctorCommand } from "./doctor";
 import type { GatesCommandDeps } from "./gates";
 import { joinLines, parseArgsReason } from "./linear-text";
 
-// Every command module is imported where its `case` runs: a short-lived call (`status`, `inject`, `tasks`) loads only
+// Every command module is imported where its `case` runs: a short-lived call (`status`, `inject`) loads only
 // its own imports, not the daemon's and the dashboard's.
 
 /** This checkout (src/cli/index.ts → repo root): the daemon's code and any code rollback journal. */
@@ -121,7 +122,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			case "monitors":
 				return await (await import("./monitors")).monitorsCommand(rest, homeDir);
 			case "tasks":
-				return await (await import("./tasks")).tasksCommand(rest, homeDir);
+				process.stderr.write(`${TASK_REMOVED_NOTICE}\n`);
+				return TASK_REMOVED_EXIT;
 			case "lanes":
 				return await (await import("./lanes")).lanesCommand(rest, homeDir);
 			case "skills":

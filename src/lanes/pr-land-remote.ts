@@ -6,7 +6,7 @@ import type { LaneLandMode } from "./pr-land-steps";
 export const denylistOf = (recordsRepo: string | undefined): Pick<LaneLandMode, "denylistFile"> =>
 	recordsRepo === undefined ? {} : { denylistFile: join(recordsRepo, "release", "denylist.txt") };
 
-/** How a [TASK] repository on a `dispatchHosts` host lands: the local repository's `lanes.land` entry, and the host to reach it. */
+/** How a repository on a `dispatchHosts` host lands: the local repository's `lanes.land` entry, and the host to reach it. */
 export interface RemoteLandMode extends LaneLandMode {
 	mode: "ff" | "pr";
 	/** The `lanes.land` key: the repository's path on this machine. */

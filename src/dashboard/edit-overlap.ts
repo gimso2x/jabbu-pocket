@@ -1,7 +1,7 @@
 /*
  * Edit overlap: sessions that wrote the same file within 15 minutes (파일 겹침), or the same git checkout within 10
  * minutes (저장소 겹침), read from omp session jsonl (`edit`/`write`/`ast_edit` tool calls with an absolute path; bash is
- * not counted). Linked worktrees have no checkout of their own here, so lane/TASK worktrees never overlap each other by
+ * not counted). Linked worktrees have no checkout of their own here, so lane worktrees never overlap each other by
  * repository. Display only: a failure to read leaves the dashboard without the marks, never without the snapshot.
  */
 import { Database } from "bun:sqlite";
@@ -114,7 +114,7 @@ export function checkoutOf(path: string): string | undefined {
 }
 
 /**
- * Overlaps among `sessions` at `now`. A group made only of TASKs is dropped: the sweeper already reports those.
+ * Overlaps among `sessions` at `now`.
  * A session that wrote the same path twice counts once.
  */
 export function findOverlaps(

@@ -27,7 +27,7 @@ import { STYLE } from "../src/dashboard/style";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { OmpState } from "../src/omp/driver";
 import { openStore } from "../src/store/db";
-import { clientRender, OFF, offSnapshot, threadMaker } from "./helpers/dashboard-fixtures";
+import { clientRender, offSnapshot, threadMaker } from "./helpers/dashboard-fixtures";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -578,7 +578,6 @@ describe("dashboard-edit-overlap", () => {
 			makeThread({ originKey, title, latest: { preview: title } });
 		const snapshot: DashboardSnapshot = offSnapshot({
 			generatedAt: "2026-11-25T12:00:00+09:00",
-			tasks: OFF,
 			turns: {
 				ok: true,
 				items: [],

@@ -9,7 +9,6 @@ import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
-import { acceptanceItems } from "../src/tasks/docs";
 import { turnNoteRepos } from "../src/turn/turn-heads";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
@@ -243,23 +242,8 @@ describe("conversation turn notes", () => {
 		expect(store.listUnsentWikiTurns()).toEqual([]);
 	});
 
-	test("AC-3: a turn in a lane's or a [TASK]'s own origin and a turn that did not commit are left out", async () => {
+	test("AC-3: a turn in a lane's own origin and a turn that did not commit are left out", async () => {
 		const repo = makeRepo(repos);
-		store.tasks.register({
-			title: "t",
-			risk: "L1",
-			originKey: THREAD_ORIGIN,
-			threadRef: THREAD_REF,
-			host: null,
-			repo,
-			acceptance: acceptanceItems(["x"]),
-		});
-		await wiki.notes.recordTurn({
-			originKey: THREAD_ORIGIN,
-			opRef: "op1",
-			threadRef: THREAD_REF,
-			rows: [commitTurn(repo, "feat: task thread")],
-		});
 		await wiki.notes.recordTurn({
 			originKey: "lane/L-20270115-01",
 			opRef: "op1",
@@ -273,8 +257,7 @@ describe("conversation turn notes", () => {
 			threadRef: "200000000000000001:400000000000000002",
 			rows: [{ repo, headBefore: head, headAfter: head, endedAt: now }],
 		});
-		// AC3: an answered substantive turn of a [TASK]'s or a lane's own thread is left out as well.
-		await talk({ origin: THREAD_ORIGIN, op: "op3", threadRef: THREAD_REF, answer: LONG });
+		// AC3: an answered substantive turn of a lane's own thread is left out as well.
 		await talk({ origin: "lane/L-20270115-01", op: "op4", threadRef: THREAD_REF, answer: LONG });
 		const laneOrigin = "discord/ch/300000000000000002/t/400000000000000200";
 		store.insertLane({
@@ -496,7 +479,6 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact: (text) => text }),
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: () => instance,
 		});
 		daemon = d;

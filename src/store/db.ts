@@ -244,10 +244,10 @@ type SqlParams = (string | number | null)[];
 
 /** Monitor ledger hooks the store answers: a check-error alert to post, and whether it has a destination. */
 type MonitorAlerts = { onCheckErrorAlert: (alert: CheckErrorAlert) => void; canAlert: (monitorId: string) => boolean };
-/** Builds the ledgers above the store on its connection (db, options, alerts); they become `store.monitors` / `store.tasks`. */
-type LedgerMaker = (db: Database, o: StoreOptions, a: MonitorAlerts) => { monitors: MonitorSettlement; tasks: object };
+/** Builds the ledgers above the store on its connection (db, options, alerts); they become `store.monitors`. */
+type LedgerMaker = (db: Database, o: StoreOptions, a: MonitorAlerts) => { monitors: MonitorSettlement };
 let makeLedgers: LedgerMaker | undefined;
-/** `monitors/store-ledgers` registers the maker on import and types the two fields (`declare module`): the store cannot import a layer above it. */
+/** `monitors/store-ledgers` registers the maker on import and types the field (`declare module`): the store cannot import a layer above it. */
 export function registerStoreLedgers(make: LedgerMaker): void {
 	makeLedgers = make;
 }
@@ -1555,12 +1555,6 @@ export class Store {
 				 ON CONFLICT(source_id) DO UPDATE SET draft = excluded.draft, at = excluded.at WHERE state = 'draft'`,
 			)
 			.run(sourceId, draft, this.clock.now());
-	}
-
-	/** Draft note source ids under a prefix. */
-	listDraftWikiNotes(prefix: string): string[] {
-		const q = this.db.query("SELECT source_id FROM wiki_notes WHERE state = 'draft' AND source_id LIKE ?");
-		return (q.all(`${prefix}%`) as { source_id: string }[]).map((row) => row.source_id);
 	}
 
 	dropWikiDraft(sourceId: string): void {

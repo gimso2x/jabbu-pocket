@@ -1,26 +1,13 @@
-import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { tasksQueueCommand } from "../src/cli/tasks-queue";
 import { ConfigError, loadConfig } from "../src/config";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
-import { DiscordChannel } from "../src/discord/channel";
-import { dispatchTaskSpecCore } from "../src/dispatch/remote-dispatch";
 import { gateHandoff } from "../src/dispatch/tool";
 import { gateLaneBrief } from "../src/lanes/brief-gate";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { compileCommandGlob, matchCommandGlobInText } from "../src/safety/command-glob";
 import { HANDOFF_SCAN_BYTES, scanHandoffBrief } from "../src/safety/handoff-risk";
-import { openTaskLedger, TaskLedger } from "../src/tasks/ledger";
-import { deferGateWork } from "../src/tasks/queue-sweep";
-import { AGY_DENIED_COMMANDS, agySecretsDirs, agySettings } from "../src/tasks/worker-tier";
-import { makeHome, OWNER } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
-import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { useTempDirs } from "./helpers/tracked-temp-dir";
-
-const tempDir = useTempDirs();
+import { makeHome } from "./helpers/bot-home";
 
 describe("owner-deny-floor", () => {
 	describe("config hostTools.extraDenyCommands validation and live reload", () => {
@@ -188,7 +175,7 @@ describe("owner-deny-floor", () => {
 		});
 	});
 
-	describe("fail-closed enforcement across gates, queue, sweep, and CLI", () => {
+	describe("fail-closed enforcement across the dispatch and lane gates", () => {
 		test("gateHandoff throws before calling deps.approve", async () => {
 			let approveCalls = 0;
 			const warnings: string[] = [];
@@ -232,221 +219,6 @@ describe("owner-deny-floor", () => {
 				),
 			).rejects.toBeInstanceOf(LaneInputError);
 			expect(approvalCalls).toBe(0);
-		});
-
-		test("TaskQueue.enqueue refuses owner-denied briefs even when ownerApproved is true", () => {
-			const db = new Database(":memory:", { strict: true });
-			const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => 1_762_000_000_000 } });
-			const homeDir = tempDir("jabbu-owner-deny-home-");
-			const repo = tempDir("jabbu-owner-deny-repo-");
-			try {
-				const res = ledger.queue.enqueue(
-					{
-						rawSpec: {
-							title: "스택 정리",
-							risk: "L1",
-							goal: "정리한다",
-							scope: [],
-							exclusions: [],
-							acceptance: ["AC-1: 통과"],
-							repo,
-						},
-						task: "echo ok && terraform destroy -auto-approve",
-						originKey: "discord/ch/1",
-					},
-					{ homeDir, ownerApproved: true, extraDenyCommands: ["terraform destroy*"] },
-				);
-				expect(res.kind).toBe("refused");
-				if (res.kind === "refused") {
-					expect(res.reasons[0]).toContain("terraform destroy*");
-				}
-			} finally {
-				ledger.close();
-			}
-		});
-
-		test("deferGateWork returns ownerDenied and dispatchTaskSpecCore fails instead of needs_approval", async () => {
-			const gate = deferGateWork("kubectl delete pod/web", ["kubectl delete*"]);
-			expect(gate.ownerDenied).toEqual(["kubectl delete*"]);
-			expect(gate.refused?.[0]).toContain("kubectl delete*");
-
-			const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-				timezone: "Asia/Seoul",
-				clock: { now: () => 1_762_000_000_000 },
-			});
-			const repo = tempDir("jabbu-owner-deny-spec-repo-");
-			try {
-				const result = await dispatchTaskSpecCore({
-					rawHost: undefined,
-					spec: {
-						title: "인프라 작업",
-						risk: "L1",
-						goal: "클러스터 정리",
-						scope: ["infra/"],
-						exclusions: [],
-						acceptance: ["AC-1: 확인"],
-						repo,
-					},
-					workerKind: undefined,
-					task: "kubectl delete pod/web",
-					force: false,
-					hosts: undefined,
-					dispatchPool: undefined,
-					laneLand: undefined,
-					laneModels: undefined,
-					workerAgy: undefined,
-					probeCache: undefined,
-					run: undefined,
-					homeDir: tempDir("jabbu-owner-deny-spec-home-"),
-					originKey: "discord/ch/1",
-					taskDeps: {
-						ledger,
-						originKey: "discord/ch/1",
-						threadRef: () => "300000000000000001:100000000000000001",
-						rootText: () => undefined,
-						channels: registryOf(new DiscordChannel(new FakeDiscordTransport(), { ownerUserId: OWNER })),
-						now: () => 1_762_000_000_000,
-						timezone: "Asia/Seoul",
-						workspaceDir: "/ws",
-						secretsDir: "/secrets",
-						log: { info: () => {}, warn: () => {} },
-					},
-					gateWork: async (text) => deferGateWork(text, ["kubectl delete*"]),
-					signal: new AbortController().signal,
-				});
-				expect(result.kind).toBe("failed");
-				if (result.kind === "failed") {
-					expect(result.error).toContain("kubectl delete*");
-				}
-			} finally {
-				ledger.close();
-			}
-		});
-
-		test("CLI tasks queue add enforces hostTools.extraDenyCommands and fails closed on corrupt config", async () => {
-			const home = makeHome();
-			try {
-				openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul").close();
-				const repo = tempDir("jabbu-cli-deny-repo-");
-				const specPath = join(home.dir, "spec.json");
-				writeFileSync(
-					specPath,
-					JSON.stringify({
-						title: "CLI 차단 시험",
-						risk: "L1",
-						goal: "테스트",
-						scope: [],
-						exclusions: [],
-						acceptance: ["AC-1: 동작"],
-						repo,
-					}),
-				);
-				const raw = JSON.parse(readFileSync(home.config.configPath, "utf8")) as Record<string, unknown>;
-				writeFileSync(
-					home.config.configPath,
-					JSON.stringify({ ...raw, hostTools: { extraDenyCommands: ["terraform destroy*"] } }),
-				);
-				const out: string[] = [];
-				const origWrite = process.stdout.write;
-				process.stdout.write = ((chunk: string | Uint8Array) => {
-					out.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-					return true;
-				}) as typeof process.stdout.write;
-				let code: number;
-				try {
-					code = await tasksQueueCommand(
-						["add", "--origin", "discord/ch/1", "--spec", specPath, "--task", "terraform destroy -auto-approve"],
-						home.dir,
-					);
-				} finally {
-					process.stdout.write = origWrite;
-				}
-				expect(code).toBe(1);
-				expect(JSON.parse(out.join("")).kind).toBe("refused");
-
-				// Corrupt config.json fails closed rather than silently bypassing deny rules.
-				writeFileSync(home.config.configPath, "{not-valid-json");
-				const corruptCode = await tasksQueueCommand(
-					["add", "--origin", "discord/ch/1", "--spec", specPath, "--task", "echo safe"],
-					home.dir,
-				);
-				expect(corruptCode).toBe(1);
-			} finally {
-				home.remove();
-			}
-		});
-
-		test("CLI tasks queue add enforces hostTools.extraForbiddenPaths on repo", async () => {
-			const home = makeHome();
-			try {
-				openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul").close();
-				const vault = tempDir("jabbu-cli-forbidden-vault-");
-				const specPath = join(home.dir, "spec-forbidden.json");
-				writeFileSync(
-					specPath,
-					JSON.stringify({
-						title: "금지 경로 시험",
-						risk: "L1",
-						goal: "테스트",
-						scope: [],
-						exclusions: [],
-						acceptance: ["AC-1: 동작"],
-						repo: vault,
-					}),
-				);
-				const raw = JSON.parse(readFileSync(home.config.configPath, "utf8")) as Record<string, unknown>;
-				writeFileSync(home.config.configPath, JSON.stringify({ ...raw, hostTools: { extraForbiddenPaths: [vault] } }));
-				const out: string[] = [];
-				const origWrite = process.stdout.write;
-				process.stdout.write = ((chunk: string | Uint8Array) => {
-					out.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-					return true;
-				}) as typeof process.stdout.write;
-				let code: number;
-				try {
-					code = await tasksQueueCommand(
-						["add", "--origin", "discord/ch/1", "--spec", specPath, "--task", "safe echo"],
-						home.dir,
-					);
-				} finally {
-					process.stdout.write = origWrite;
-				}
-				expect(code).toBe(1);
-				expect(JSON.parse(out.join("")).kind).toBe("refused");
-			} finally {
-				home.remove();
-			}
-		});
-	});
-
-	describe("agySettings propagation", () => {
-		test("merges deduplicated command(...) rules alongside AGY_DENIED_COMMANDS", () => {
-			const settingsJson = agySettings(["/w/tree"], agySecretsDirs("/w/secrets"), [
-				"  terraform destroy*  ",
-				"git push",
-				"",
-				"terraform destroy*",
-			]);
-			const parsed = JSON.parse(settingsJson) as { permissions: { deny: string[] } };
-			expect(parsed.permissions.deny).toContain("command(terraform destroy*)");
-			expect(parsed.permissions.deny.filter((d) => d === "command(git push)").length).toBe(1);
-			expect(parsed.permissions.deny.filter((d) => d === "command(terraform destroy*)").length).toBe(1);
-			expect(parsed.permissions.deny.slice(0, AGY_DENIED_COMMANDS.length)).toEqual(
-				AGY_DENIED_COMMANDS.map((c) => `command(${c})`),
-			);
-		});
-
-		test("agySecretsDirs includes credential stores and extraForbiddenPaths without blocking .gemini or .omp/agent wholesale", () => {
-			const dirs = agySecretsDirs("/w/secrets", ["~/vault", "local-secret"], "/home/tester", "/w/ws");
-			expect(dirs).toContain("/w/secrets");
-			expect(dirs).toContain("/home/tester/.ssh");
-			expect(dirs).toContain("/home/tester/.aws");
-			expect(dirs).toContain("/home/tester/.config/gh");
-			expect(dirs).toContain("/home/tester/.gemini/oauth_creds.json");
-			expect(dirs).toContain("/home/tester/vault");
-			expect(dirs).toContain("/w/ws/local-secret");
-			expect(dirs).not.toContain("/home/tester/.gemini");
-			expect(dirs).not.toContain("/home/tester/.omp/agent");
 		});
 	});
 });

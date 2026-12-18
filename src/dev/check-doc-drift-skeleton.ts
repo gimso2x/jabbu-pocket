@@ -238,7 +238,7 @@ export function checkFragmentCaps(arch: SkeletonDoc, readSrc: (rel: string) => s
 	return out;
 }
 
-/** `src/tasks/protected-paths.ts`의 경로 글롭은 문서에 백틱으로 그대로 나와야 한다. */
+/** `src/lanes/protected-paths.ts`의 경로 글롭은 문서에 백틱으로 그대로 나와야 한다. */
 export function checkProtectedZones(arch: SkeletonDoc, source: string): Finding[] {
 	const named = new Set(arch.lines.flatMap((l) => ticked(l.text)));
 	const globs = source.matchAll(
@@ -324,7 +324,7 @@ export function checkSkeleton(docs: SkeletonDoc[], facts: SkeletonFacts): Findin
 						"bun run check에 `prompt-size.ts --fixture --max-ratio <R>` 단계가 없음",
 					),
 				]),
-		...checkProtectedZones(arch, readText(facts.root, "src/tasks/protected-paths.ts")),
+		...checkProtectedZones(arch, readText(facts.root, "src/lanes/protected-paths.ts")),
 		...checkCheckSteps(arch, checkScript),
 		...checkSurfaceDocumented(docs, facts, hostTools),
 	];

@@ -43,6 +43,3 @@ export const heading = (marks: string, ko: string, en: string): Bilingual => ({
 });
 
 export const say = (line: Bilingual, language: PromptLanguage): string => line[language];
-
-/** An empty line between sections. */
-export const BLANK: Bilingual = { ko: "", en: "", both: "" };

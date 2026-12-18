@@ -5,23 +5,12 @@ import { pidAlive } from "../lock";
 import { ompSessionDirFor } from "../omp/session-dir";
 import { newestSessionFile } from "../omp/session-heal";
 import type { LaneStatus } from "../store/lane-rows";
-import { readTierConfidence } from "../tasks/docs";
-import type { TaskStatus } from "../tasks/ledger";
-import { agyModelOf } from "../tasks/worker-tier";
 import { hostTimezone } from "../time";
 import { readTailJsonlRecordsSince, readTailJsonlRecordsUntil } from "./jsonl";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot-jobs";
-import { columnsOf, readApprovals } from "./trace-approvals";
+import { readApprovals } from "./trace-approvals";
 import { laneActiveInWindow, laneTraceInfo, readTraceLanes } from "./trace-lanes";
-import {
-	BRIEF_PREVIEW_CHARS,
-	lastUserAt,
-	maskText,
-	oneLineText,
-	readBrief,
-	readTranscript,
-	type Transcript,
-} from "./trace-transcript";
+import { lastUserAt, readBrief, readTranscript, type Transcript } from "./trace-transcript";
 
 /**
  * Trace of one turn for the dashboard's waterfall: every model call, tool call and sub-agent of the turn's omp
@@ -63,9 +52,9 @@ export interface TraceSpan {
 	/** On a sub-agent or worker: its first user message (the brief): size and masked first words. */
 	briefBytes?: number;
 	briefPreview?: string;
-	/** Only the preview of the brief is known (a remote or agy TASK has no session file; `herdr_prompts` keeps 120 chars). */
+	/** Only the preview of the brief is known (a remote or agy worker has no session file; `herdr_prompts` keeps 120 chars). */
 	briefPartial?: true;
-	/** Set on a TASK's or lane's span (the workers the turn delegated to); absent on tools and in-turn sub-agents. */
+	/** Set on a lane's span (the workers the turn delegated to); absent on tools and in-turn sub-agents. */
 	worker?: TraceWorker;
 }
 
@@ -78,7 +67,6 @@ export interface TraceInput {
 
 /** What the turn recorded about a worker's tier choice; each part is null when the row has none (or no such column). */
 export interface TraceWorker {
-	source: "task" | "lane";
 	tier: string | null;
 	tierReason: string | null;
 	/** 0..1; a stored value that is not a number in that range reads null. */
@@ -229,11 +217,6 @@ export function readJobTraceByName(
 	);
 }
 
-export interface TraceWhere {
-	userHome: string;
-	sessionsRoot: string;
-}
-
 /**
  * The dispatch times of the conversation's real turns, oldest first. Not every dispatched row starts a turn: a steer
  * (mailbox.ts `#steer`, `markDispatched` with the running turn's `opRef`) and a dialog answer (the same `opRef`) join
@@ -253,14 +236,6 @@ function turnStarts(db: Database, originKey: string): number[] {
 		.map((row) => row.at);
 }
 
-/** What a worker's status shows: only `working` runs; `review` waits for a verdict, the worker itself is finished; `blocked` waits on the owner and `paused` is the owner's hold — neither is a failure. */
-const TASK_SPAN_STATUS: Record<TaskStatus, SpanStatus> = {
-	working: "running",
-	review: "done",
-	done: "done",
-	blocked: "blocked",
-	cancelled: "failed",
-};
 const LANE_SPAN_STATUS: Record<LaneStatus, SpanStatus> = {
 	working: "running",
 	"done-claimed": "done",
@@ -282,7 +257,7 @@ interface Worker {
 	/** The bar's end when there is no session to read: absent while it runs. */
 	barEnd: number | undefined;
 	info: TraceWorker;
-	/** What the worker was told: the session's first user message, or a TASK's start preview alone (`partial`). */
+	/** What the worker was told: the session's first user message, or a start preview alone (`partial`). */
 	brief: WorkerBrief | undefined;
 }
 
@@ -294,89 +269,17 @@ export interface WorkerBrief {
 	partial?: true;
 }
 
-interface TaskRow {
-	task_id: string;
-	agent: string;
-	host: string | null;
-	status: TaskStatus;
-	worktree: string;
-	created_at: number;
-	updated_at: number;
-	closed_at: number | null;
-	worker_model: string | null;
-	tier: string | null;
-	tier_reason: string | null;
-	tier_confidence: string | null;
-}
-
 const sessionOf = (dir: string): string | undefined => (existsSync(dir) ? newestSessionFile(dir) : undefined);
 
-/** TASKs of the origin created or prompted in `[from, to)`, plus lanes whose `meta.parentOrigin` matches. */
+/** Lanes whose `meta.parentOrigin` matches the origin and that were created or worked in `[from, to)`. */
 function findWorkers(
 	db: Database,
 	originKey: string,
 	window: { from: number; to: number },
-	starts: number[],
 	now: number,
-	where: TraceWhere,
 ): { workers: Worker[]; skippedLanes: number } {
 	const { from, to } = window;
 	const workers: Worker[] = [];
-	// `herdr_prompts` is a historical table name (D15): it holds the prompts of every worker runtime.
-	const startPreview = db.query<{ preview: string }, [string, string, number]>(
-		"SELECT preview FROM herdr_prompts WHERE origin_key = ? AND agent = ? AND kind = 'start' AND at >= ? ORDER BY at LIMIT 1",
-	);
-	const prompts = db.query<{ at: number }, [string, string, number]>(
-		"SELECT at FROM herdr_prompts WHERE origin_key = ? AND agent = ? AND kind IN ('start','followup') AND at >= ? ORDER BY at",
-	);
-	const taskColumns = columnsOf(db, "tasks");
-	const optional = (column: string): string => (taskColumns.has(column) ? column : `NULL AS ${column}`);
-	const tasks = db
-		.query<TaskRow, [string]>(
-			`SELECT task_id, agent, host, status, worktree, created_at, updated_at, closed_at, worker_model, ${optional("tier")}, ${optional("tier_reason")}, ${optional("tier_confidence")} FROM tasks WHERE origin_key = ?`,
-		)
-		.all(originKey);
-	for (const task of tasks) {
-		const calls = prompts.all(originKey, task.agent, from).map((row) => row.at);
-		const inWindow = calls.find((at) => at < to);
-		const registered = task.created_at >= from && task.created_at < to;
-		if (!registered && inWindow === undefined) continue;
-		// The next turn that called this worker again ends the window (the turn that dispatched before that call).
-		const again = calls.find((at) => at >= to);
-		const nextCall = again === undefined ? undefined : starts.findLast((at) => at <= again);
-		const status = TASK_SPAN_STATUS[task.status];
-		const agy = agyModelOf(task.worker_model) !== undefined;
-		const local = task.host === null || task.host === "";
-		const file =
-			!agy && local ? sessionOf(ompSessionDirFor(task.worktree, where.userHome, where.sessionsRoot)) : undefined;
-		const first = file === undefined ? undefined : readBrief(file);
-		const preview =
-			file === undefined
-				? oneLineText(startPreview.get(originKey, task.agent, task.created_at - 60_000)?.preview, BRIEF_PREVIEW_CHARS)
-				: undefined;
-		const finished = task.status === "review" ? task.updated_at : (task.closed_at ?? task.updated_at);
-		workers.push({
-			id: task.task_id,
-			status,
-			start: registered ? task.created_at : (inWindow ?? from),
-			windowEnd: nextCall ?? task.closed_at ?? now,
-			model: task.worker_model,
-			file,
-			barEnd: status === "running" ? undefined : finished,
-			brief:
-				first !== undefined
-					? { text: first.text, bytes: first.bytes, preview: first.preview }
-					: preview === undefined
-						? undefined
-						: { preview, partial: true },
-			info: {
-				source: "task",
-				tier: task.tier,
-				tierReason: task.tier_reason === null ? null : maskText(task.tier_reason),
-				tierConfidence: readTierConfidence(task.tier_confidence),
-			},
-		});
-	}
 	const { lanes, skipped: skippedLanes } = readTraceLanes(db, from, to);
 	for (const lane of lanes) {
 		const { meta, history } = lane;
@@ -388,7 +291,7 @@ function findWorkers(
 				: (history.findLast((entry) => entry.event === "closed")?.at ?? history.at(-1)?.at);
 		const status = LANE_SPAN_STATUS[lane.status];
 		const laneFile = sessionOf(lane.session_dir);
-		// A lane created before the turn joins only when it worked inside the window, like a TASK prompted here.
+		// A lane created before the turn joins only when it worked inside the window.
 		if (lane.created_at < from && !laneActiveInWindow(lane, from, to, laneFile)) continue;
 		const laneBrief = laneFile === undefined ? undefined : readBrief(laneFile);
 		workers.push({
@@ -403,7 +306,7 @@ function findWorkers(
 				laneBrief === undefined
 					? undefined
 					: { text: laneBrief.text, bytes: laneBrief.bytes, preview: laneBrief.preview },
-			info: { source: "lane", ...laneTraceInfo(meta) },
+			info: laneTraceInfo(meta),
 		});
 	}
 	return { workers, skippedLanes };
@@ -484,7 +387,7 @@ function locateTurn(
 	db: Database,
 	inboundId: number,
 ):
-	| { ok: true; originKey: string; state: string; startedAt: number; to: number; starts: number[]; file: string }
+	| { ok: true; originKey: string; state: string; startedAt: number; to: number; file: string }
 	| { ok: false; error: TraceError } {
 	if (!db.query("SELECT 1 FROM sqlite_master WHERE name='inbound'").get()) return { ok: false, error: "unknown_turn" };
 	const turn = db
@@ -506,15 +409,15 @@ function locateTurn(
 	// A recorded file that is gone (rotation, heal, gc) must not hide the live file in the same dir.
 	if (origin !== null && file !== undefined && !existsSync(file)) file = sessionOf(origin.session_dir);
 	if (file === undefined || !existsSync(file)) return { ok: false, error: "no_session" };
-	return { ok: true, originKey: turn.origin_key, state: turn.state, startedAt, to, starts, file };
+	return { ok: true, originKey: turn.origin_key, state: turn.state, startedAt, to, file };
 }
 
 /**
  * The trace of inbound row `inboundId`: its origin's current session file, from the row's dispatch to the next real
- * turn's dispatch of the same conversation (or now), with the TASKs and lanes that turn delegated to as child spans.
+ * turn's dispatch of the same conversation (or now), with the lanes that turn delegated to as child spans.
  * A pending row has no trace yet.
  */
-export function readTurnTrace(homeDir: string, inboundId: number, now: number, where: TraceWhere): TurnTrace {
+export function readTurnTrace(homeDir: string, inboundId: number, now: number): TurnTrace {
 	const dbPath = join(homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) return { ok: false, error: "no_database" };
 	const db = new Database(dbPath, { readonly: true, strict: true });
@@ -535,9 +438,7 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 		const main = mainRead.value;
 		// A partial tail cannot tell a kept entry from a summarised one: report no count (see readSessionTrace).
 		if (!wholeFile) for (const span of main.spans) delete span.compactedTools;
-		const foundRead = readOrGone(() =>
-			findWorkers(db, turn.originKey, { from: startedAt, to }, turn.starts, now, where),
-		);
+		const foundRead = readOrGone(() => findWorkers(db, turn.originKey, { from: startedAt, to }, now));
 		if ("gone" in foundRead) return { ok: false, error: "no_session" };
 		const found = foundRead.value;
 		const builtRead = readOrGone(() => found.workers.map((worker) => workerSpan(worker, startedAt)));

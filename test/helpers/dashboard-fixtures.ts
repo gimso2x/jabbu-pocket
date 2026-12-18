@@ -1,6 +1,6 @@
 import { SCRIPT } from "../../src/dashboard/html";
 import type { renderDashboardMain } from "../../src/dashboard/main-view";
-import type { DashboardSnapshot, TaskInfo } from "../../src/dashboard/snapshot";
+import type { DashboardSnapshot } from "../../src/dashboard/snapshot";
 import type { ThreadInfo } from "../../src/dashboard/turn-board";
 
 /**
@@ -15,29 +15,10 @@ export function shipped<T>(names: string, doc: object = { getElementById: () => 
 export const clientRender = (): typeof renderDashboardMain =>
 	shipped<{ renderDashboardMain: typeof renderDashboardMain }>("renderDashboardMain").renderDashboardMain;
 
-/** A TaskInfo factory: `defaults` (risk, updatedAt, acTotal, …) replace the shared ones, `extra` replaces per call. */
-export function taskMaker(defaults: Partial<TaskInfo> = {}) {
-	return (taskId: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
-		taskId,
-		title: `title ${taskId}`,
-		risk: "L2",
-		status: "working",
-		host: "local",
-		agent: taskId.toLowerCase(),
-		runtime: "headless",
-		branch: `task/${taskId}`,
-		open: true,
-		updatedAt: "2026-11-04T09:30:00+09:00",
-		acTotal: 3,
-		...defaults,
-		...extra,
-	});
-}
-
 /** The `{ ok: false }` section value of a snapshot that does not exercise the section. */
 export const OFF = { ok: false as const, error: "not in this test" };
 
-/** A snapshot whose daemon and every section but tasks are off; `over` replaces sections. */
+/** A snapshot whose daemon and every section is off; `over` replaces sections. */
 export function offSnapshot(
 	over: Partial<DashboardSnapshot> = {},
 	off: { ok: false; error: string } = OFF,
@@ -47,7 +28,6 @@ export function offSnapshot(
 		timezone: "Asia/Seoul",
 		daemon: off,
 		turns: off,
-		tasks: { ok: true, items: [] },
 		lanes: off,
 		approvals: off,
 		monitors: off,
@@ -89,7 +69,6 @@ export function liveSnapshot(
 		timezone: "Asia/Seoul",
 		daemon,
 		turns: { ok: true, items: [], threads: [] },
-		tasks: { ok: true, items: [] },
 		lanes: { ok: true, items: [] },
 		approvals: {
 			ok: true,

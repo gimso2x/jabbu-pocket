@@ -1,23 +1,20 @@
 import { createHash } from "node:crypto";
 import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
-import type { AcceptanceItem } from "../lane-meta-deps";
+import { gitCommonDir, repoMatchesCommonDir } from "../lanes/repo-match";
 import type { Logger } from "../log";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { WikiTurnRow } from "../store/db-rows";
 import type { LaneRow } from "../store/lane-rows";
-import { parseOutcome, parseSpec, specSection } from "../tasks/docs";
-import type { TaskRow } from "../tasks/ledger";
-import { gitCommonDir, repoMatchesCommonDir } from "../tasks/repo-match";
 import { localDay } from "../time";
 import { type SweepSpawner, type WikiNote, type WikiNotesConfig, writeNote } from "./outbox";
 import { retryDrafts } from "./retry-drafts";
 import { ANSWER_KEEP, keepText, REQUEST_KEEP, substantiveAnswer, turnGroupKey, turnNoteChunks } from "./turns";
 
 /**
- * Work-unit result notes for the wiki: one structured note when a [TASK] is
- * `done`, a worktree lane `landed`, or a conversation's day of turns is over (`./turns`). Collected before a landing
+ * Work-unit result notes for the wiki: one structured note when a worktree
+ * lane is `landed`, or a conversation's day of turns is over (`./turns`). Collected before a landing
  * removes the worktree (a draft in `wiki_notes`), completed with the landing result, written to the wiki client's
  * outbox once (`wiki_notes` remembers it). A failing write is a `wiki_note_failed` warning and nothing else.
  */
@@ -25,14 +22,10 @@ import { ANSWER_KEEP, keepText, REQUEST_KEEP, substantiveAnswer, turnGroupKey, t
 const COMMITS_MAX = 20;
 const GOAL_MAX = 800;
 const CRITERION_MAX = 300;
-const EVIDENCE_MAX = 200;
 const TITLE_MAX = 60;
 const GIT_TIMEOUT_MS = 20_000;
-/** The startup pass only looks at tasks closed this recently (a note missed while the daemon was down). */
-const BACKFILL_MS = 3 * 24 * 60 * 60 * 1000;
 /** Sent notes and rows are forgotten after this long. */
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-const NOT_CORE_LANDING = "코어 반영이 아니라 `jabbu-pocket tasks close --as done`으로 닫힘";
 const UNASSIGNED = "unassigned";
 
 type Result = "통과" | "실패" | "확인 불가";
@@ -42,9 +35,9 @@ interface DraftCommit {
 	subject: string;
 }
 
-/** What a task or lane note says, kept as JSON until the note is written; markdown only at the end (`renderNote`). */
+/** What a lane note says, kept as JSON until the note is written; markdown only at the end (`renderNote`). */
 export interface NoteDraft {
-	kind: "task" | "lane";
+	kind: "lane";
 	sourceId: string;
 	project: string;
 	title: string;
@@ -68,7 +61,6 @@ export interface WikiNotesDeps {
 		| "saveWikiDraft"
 		| "dropWikiDraft"
 		| "markWikiNoteSent"
-		| "listDraftWikiNotes"
 		| "addWikiTurn"
 		| "listUnsentWikiTurns"
 		| "markWikiTurnsSent"
@@ -76,12 +68,10 @@ export interface WikiNotesDeps {
 		| "turnTexts"
 		| "getLaneByOrigin"
 		| "listLanes"
-	> & { tasks: Pick<Store["tasks"], "get" | "listDoneSince" | "hasOrigin"> };
+	>;
 	log: Logger;
 	clock: { now(): number };
 	timezone: string;
-	/** Reads `docs/tasks/<id>/<name>` of a task on its own host; `undefined` = no such file or the host cannot say. */
-	readTaskDoc: (row: TaskRow, name: "spec.md" | "outcome.md") => Promise<string | undefined>;
 	/** Test seams: the process runner for git, the sweep starter. */
 	run?: ProcessRunner;
 	spawnSweep?: SweepSpawner;
@@ -123,12 +113,6 @@ export class WikiNotes {
 			.filter((line) => line.includes("\t"))
 			.map((line) => line.split("\t"))
 			.map(([sha, ...subject]) => ({ sha: (sha as string).slice(0, 12), subject: oneLine(subject.join("\t"), 120) }));
-	}
-
-	/** The `docs(task): <id> 4문서` commit reachable from `ref`, if any. */
-	async #docsCommit(dir: string, taskId: string, ref: string): Promise<string | undefined> {
-		const args = ["log", "-1", "--format=%H", "--fixed-strings", `--grep=docs(task): ${taskId} 4문서`, ref];
-		return (await this.#git(dir, args))?.trim() || undefined;
 	}
 
 	/** The wiki project of a repository: the directory name of its git common dir's parent (the client's `project_for`). */
@@ -210,7 +194,7 @@ export class WikiNotes {
 					...(land.preSha === undefined || land.preSha === "unknown" ? [] : [`머지 전 ${land.preSha.slice(0, 12)}`]),
 				],
 			};
-			// Saved before the write like taskDone: a failed write leaves the draft for the next flush.
+			// Saved before the write: a failed write leaves the draft for the next flush.
 			this.#deps.store.saveWikiDraft(sourceId, JSON.stringify(draft));
 			this.#write(config, renderNote(draft));
 		} catch (error) {
@@ -256,125 +240,12 @@ export class WikiNotes {
 		};
 	}
 
-	// ---- tasks ----
-
-	/** Called right before the core lands a local [TASK]: keeps the content its worktree is about to lose. */
-	async taskDraft(row: TaskRow): Promise<void> {
-		const config = this.#deps.config();
-		if (config === undefined) return;
-		const sourceId = taskSourceId(row);
-		try {
-			if (this.#deps.store.wikiNoteState(sourceId)?.state === "sent") return;
-			const draft = await this.#taskDraftOf(config, row);
-			if (draft !== undefined) this.#deps.store.saveWikiDraft(sourceId, JSON.stringify(draft));
-		} catch (error) {
-			this.#fail(sourceId, error);
-		}
-	}
-
-	/** The landing did not end `done`: its draft is not needed. */
-	taskDropDraft(row: TaskRow): void {
-		this.#deps.store.dropWikiDraft(taskSourceId(row));
-	}
-
-	/**
-	 * The task is `done` in the ledger (a core landing, or `tasks close --as done` and `tasks_sync`): completes its draft
-	 * (or collects one from the docs and branch that are still there) and writes the note, once. `landing`: what the
-	 * core's landing did.
-	 */
-	async taskDone(taskId: string, landing?: string[]): Promise<void> {
-		const config = this.#deps.config();
-		if (config === undefined) return;
-		const sourceId = `jabbu-task-${taskId}`;
-		try {
-			const row = this.#deps.store.tasks.get(taskId);
-			if (row?.status !== "done") return;
-			const known = this.#deps.store.wikiNoteState(sourceId);
-			if (known?.state === "sent") return;
-			const draft =
-				known?.state === "draft" && known.draft !== ""
-					? (JSON.parse(known.draft) as NoteDraft)
-					: await this.#taskDraftOf(config, row);
-			if (draft === undefined) return;
-			draft.landing = { lines: landing ?? draft.landing?.lines ?? [NOT_CORE_LANDING] };
-			this.#deps.store.saveWikiDraft(sourceId, JSON.stringify(draft));
-			this.#write(config, renderNote(draft));
-		} catch (error) {
-			this.#fail(sourceId, error);
-		}
-	}
-
-	/** Startup pass: `done` tasks of the last three days that never got their note (closed while the daemon was down). */
-	async backfillTasks(): Promise<void> {
-		if (this.#deps.config() === undefined) return;
-		for (const row of this.#deps.store.tasks.listDoneSince(this.#deps.clock.now() - BACKFILL_MS))
-			await this.taskDone(row.taskId);
-	}
-
-	async #taskDraftOf(config: WikiNotesConfig, row: TaskRow): Promise<NoteDraft | undefined> {
-		if (!(await this.#wanted(config, row.repo))) return undefined;
-		let [specText, outcomeText] = await Promise.all([
-			this.#deps.readTaskDoc(row, "spec.md"),
-			this.#deps.readTaskDoc(row, "outcome.md"),
-		]);
-		let commits: DraftCommit[] = [];
-		let docs: string | undefined;
-		if (row.host === null) {
-			docs = await this.#docsCommit(row.repo, row.taskId, `refs/heads/${row.branch}`);
-			const end = docs === undefined ? (row.checks?.head ?? "HEAD") : `refs/heads/${row.branch}`;
-			docs ??= await this.#docsCommit(row.repo, row.taskId, "--all");
-			if (docs !== undefined && (await this.#git(row.repo, ["merge-base", "--is-ancestor", docs, end])) !== undefined)
-				commits = await this.#commitsOf(row.repo, `${docs}..${end}`);
-		}
-		if (docs !== undefined && (specText === undefined || outcomeText === undefined)) {
-			specText ??= await this.#git(row.repo, ["show", `${docs}:docs/tasks/${row.taskId}/spec.md`]);
-			outcomeText ??= await this.#git(row.repo, ["show", `${docs}:docs/tasks/${row.taskId}/outcome.md`]);
-		}
-		const spec = specText === undefined ? undefined : parseSpec(specText);
-		const outcome = outcomeText === undefined ? undefined : parseOutcome(outcomeText);
-		const checked = new Map((spec?.acceptance ?? []).map((item) => [item.id, item.checked]));
-		const registered: AcceptanceItem[] = row.acceptance;
-		const criteria = registered.map((item) => {
-			const evidence = outcome?.sections.get(item.id);
-			const lines = [...(evidence?.tests ?? []), ...(evidence?.files ?? []).map((file) => `산출물 ${file}`)];
-			const result: Result = checked.get(item.id) === true ? "통과" : "확인 불가";
-			return {
-				id: item.id,
-				text: oneLine(item.text, CRITERION_MAX),
-				result,
-				evidence: lines.map((l) => oneLine(l, EVIDENCE_MAX)),
-			};
-		});
-		if (commits.length === 0) {
-			const seen = new Set<string>();
-			for (const value of [...(outcome?.sections.values() ?? [])].flatMap((section) => section.commits)) {
-				const [sha, ...subject] = value.split(/\s+/);
-				if (sha === undefined || seen.has(sha)) continue;
-				seen.add(sha);
-				commits.push({ sha: sha.slice(0, 12), subject: oneLine(subject.join(" "), 120) });
-			}
-		}
-		const goal = spec === undefined ? undefined : goalOf(specText ?? "");
-		return {
-			kind: "task",
-			sourceId: taskSourceId(row),
-			project: await this.#projectOf(row.repo),
-			title: `작업 결과: ${oneLine(row.title, 100)}`,
-			goal: oneLine(goal ?? row.title, GOAL_MAX),
-			criteria,
-			commits,
-			summary: outcome?.summary ?? [],
-			leftovers: [],
-			source: [`TASK ${row.taskId} (위험도 ${row.risk})`, `스레드 ${row.threadRef}`, `호스트 ${row.host ?? "로컬"}`],
-		};
-	}
-
 	// ---- conversation turns ----
 
 	/**
 	 * A conversation turn ended: kept in the turn ledger at once, because the day's note goes out later — one row per
 	 * repository it committed in, or one `repo=''` row when it committed nowhere but was `answered` with a substantive
-	 * body. A lane's or [TASK]'s own thread is left to their result notes.
+	 * body. A lane's own thread is left to its result note.
 	 */
 	async recordTurn(turn: {
 		originKey: string;
@@ -388,7 +259,7 @@ export class WikiNotes {
 		const groupKey = turnGroupKey(turn.originKey, turn.threadRef);
 		if (config === undefined || config.turns === false || groupKey === undefined) return;
 		try {
-			if (store.getLaneByOrigin(turn.originKey) !== undefined || store.tasks.hasOrigin(turn.originKey)) return;
+			if (store.getLaneByOrigin(turn.originKey) !== undefined) return;
 			const texts = store.turnTexts(turn.originKey, turn.opRef);
 			const rows: { repo: string; headBefore: string; headAfter: string; endedAt: number }[] = [];
 			for (const row of turn.rows)
@@ -475,15 +346,6 @@ export class WikiNotes {
 
 const laneSourceId = (lane: LaneRow): string | undefined =>
 	lane.meta.laneId === undefined ? undefined : `jabbu-lane-${lane.meta.laneId}`;
-const taskSourceId = (row: TaskRow): string => `jabbu-task-${row.taskId}`;
-
-/** The `# 목표` section of a task's spec.md. */
-function goalOf(spec: string): string | undefined {
-	const lines = specSection(spec.replace(/\r\n/g, "\n").split("\n"), "목표");
-	if (lines === undefined) return undefined;
-	const text = lines.join(" ").trim();
-	return text === "" ? undefined : text;
-}
 
 /** The draft as the note the wiki gets. */
 export function renderNote(draft: NoteDraft): WikiNote {

@@ -1,10 +1,9 @@
 import { laneLandBadge } from "./channel-meta";
-import type { TaskInfo } from "./snapshot";
 import { esc } from "./text";
 import type { LaneInfo } from "./work-types";
 
 /**
- * The 상세 상태 이력 timeline of a TASK or a lane, shipped into `SCRIPT` beside `renderDashboardMain`. Self-contained on
+ * The 상세 상태 이력 timeline of a lane, shipped into `SCRIPT` beside `renderDashboardMain`. Self-contained on
  * purpose (only `esc` and `laneLandBadge` come from outside): the page ships this function's source as its script, so the server's first
  * render and every client redraw run the same code. Only what the snapshot already carries becomes a step — nothing is
  * invented, a step without a time says so, and the known times come newest first (the panel answers "how did it get
@@ -20,12 +19,7 @@ interface HistoryStep {
 	tone: string;
 }
 
-/**
- * The timeline of a TASK or a lane as the detail panel shows it. A TASK carries 마지막 갱신, PROGRESS, its state and
- * closing time, 단계/AC progress, the gate and judge words, a pause, the blocker, the PR landing state and an owner
- * question; a lane carries its update time, state, landing state, 보류, 보낸 시간, landing evidence and bot.
- */
-/** Korean label and tone for a TASK or lane status (shared by detail facts and status history). */
+/** Korean label and tone for a work status (shared by detail facts and status history). */
 export const STATUS_INFO: Record<string, [string, string]> = {
 	working: ["진행 중", "is-info"],
 	blocked: ["막힘", "is-warning"],
@@ -39,18 +33,11 @@ export const STATUS_INFO: Record<string, [string, string]> = {
 	idle: ["쉬는 중", ""],
 };
 
-export function renderHistory(entry: TaskInfo | LaneInfo): string {
-	const landWords: Record<string, [string, string]> = {
-		active: ["PR 반영 중", "is-info"],
-		blocked: ["반영 막힘", "is-warning"],
-		held: ["반영 보류", "is-warning"],
-		rework: ["재작업", "is-info"],
-	};
-	const judgeWords: Record<string, [string, string]> = {
-		pending: ["판정 대기", ""],
-		diff: ["diff가 커서 판정 유보", "is-warning"],
-		nudgecap: ["재촉 한도에 걸림", "is-warning"],
-	};
+/**
+ * The timeline of a lane as the detail panel shows it: its update time, state, landing state, 보류, 보낸 시간, landing
+ * evidence and bot.
+ */
+export function renderHistory(lane: LaneInfo): string {
 	const steps: HistoryStep[] = [];
 	const timeOf = (iso: string | undefined): number => {
 		const ms = Date.parse(iso ?? "");
@@ -60,58 +47,19 @@ export function renderHistory(entry: TaskInfo | LaneInfo): string {
 		const clock = when === "" ? "" : when.slice(5, 16).replace("T", " ");
 		steps.push({ at, when: clock, what, text, tone });
 	};
-	if ("taskId" in entry) {
-		const task = entry;
-		step(task.updatedAt, "마지막 갱신", "스냅숏을 읽은 시점의 TASK 행이에요", "");
-		if (task.progress !== undefined) {
-			const current = task.progress.current === "" ? "" : ` · 지금 ${task.progress.current}`;
-			step(task.progress.updated, "PROGRESS 갱신", `${task.progress.status}${current}`, "");
-		}
-		const [stateWord, stateTone] = STATUS_INFO[task.status] ?? [task.status, ""];
-		step(
-			task.closedAt ?? "",
-			task.closedAt === undefined ? "지금 상태" : "종료 상태",
-			stateWord,
-			stateTone,
-			task.closedAt === undefined ? -1 : undefined,
-		);
-		if (task.stepsTotal !== undefined) step("", "단계 진행", `${task.stepsDone ?? 0}/${task.stepsTotal}단계`, "");
-		if (task.acChecked !== undefined && task.acTotal > 0) step("", "AC 충족", `${task.acChecked}/${task.acTotal}`, "");
-		if (task.gate === "running") step("", "리뷰·QA", "게이트 검토가 진행 중이에요", "is-info");
-		if (task.judge !== undefined) {
-			const [word, tone] = judgeWords[task.judge] ?? [task.judge, ""];
-			step("", "판정", word, tone);
-		}
-		if (task.pausedAt !== undefined) {
-			step(
-				new Date(task.pausedAt).toISOString(),
-				"일시 보류",
-				"스윕 재촉·stale 알림·자동 머지가 보류 중이에요",
-				"is-warning",
-			);
-		}
-		if (task.progress?.blockedReason) step("", "막힌 이유", task.progress.blockedReason, "is-warning");
-		if (task.land !== undefined) {
-			const [word, tone] = landWords[task.land] ?? [task.land, ""];
-			step("", "PR 반영", word, tone);
-		}
-		if (task.decision !== undefined) step("", "오너 결정 대기", task.decision.question, "is-warning");
-	} else {
-		const lane = entry;
-		step(lane.updatedAt, "레인 갱신", "증거 파일이 마지막으로 움직인 시각이에요", "");
-		const [word, tone] = STATUS_INFO[lane.status] ?? [lane.status, ""];
-		step("", "지금 상태", word, tone);
-		if (lane.landState !== undefined) {
-			const [lw, lt] = laneLandBadge(lane.landState) ?? [lane.landState, "is-info"];
-			step("", "머지 상태", lane.prUrl ? `${lw} · ${lane.prUrl}` : lw, lt);
-		}
-		if (lane.uncertainCount > 0) step("", "보류 항목", `${lane.uncertainCount}건이 결정을 기다려요`, "is-warning");
-		if (lane.elapsedMs !== undefined) step("", "경과", `${Math.floor(lane.elapsedMs / 60_000)}분`, "");
-		if (lane.evidence !== undefined) {
-			step("", "진행 증거", `${lane.evidence.file} · sha256 ${lane.evidence.sha256.slice(0, 12)}…`, "");
-		}
-		if (lane.install !== undefined) step("", "봇", lane.install, "");
+	step(lane.updatedAt, "레인 갱신", "증거 파일이 마지막으로 움직인 시각이에요", "");
+	const [word, tone] = STATUS_INFO[lane.status] ?? [lane.status, ""];
+	step("", "지금 상태", word, tone);
+	if (lane.landState !== undefined) {
+		const [lw, lt] = laneLandBadge(lane.landState) ?? [lane.landState, "is-info"];
+		step("", "머지 상태", lane.prUrl ? `${lw} · ${lane.prUrl}` : lw, lt);
 	}
+	if (lane.uncertainCount > 0) step("", "보류 항목", `${lane.uncertainCount}건이 결정을 기다려요`, "is-warning");
+	if (lane.elapsedMs !== undefined) step("", "경과", `${Math.floor(lane.elapsedMs / 60_000)}분`, "");
+	if (lane.evidence !== undefined) {
+		step("", "진행 증거", `${lane.evidence.file} · sha256 ${lane.evidence.sha256.slice(0, 12)}…`, "");
+	}
+	if (lane.install !== undefined) step("", "봇", lane.install, "");
 	if (steps.length === 0) return "";
 	const ordered = steps.slice().sort((a, b) => b.at - a.at);
 	const timeless = ordered.filter((row) => row.at < 0).length;

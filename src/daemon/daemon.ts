@@ -39,11 +39,7 @@ import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
 import type { Store } from "../store/db";
-import type * as TasksDocsModule from "../tasks/docs";
-import type { TaskGateHooks } from "../tasks/gate";
-import type * as HostModule from "../tasks/host";
-import type { TaskLandOutcome } from "../tasks/land";
-import type { TaskRow } from "../tasks/ledger";
+import { retainedTaskRows } from "../store/retained-task-rows";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
 import { hostSessionsInfo } from "../turn/host-sessions";
 import { turnNoteRepos } from "../turn/turn-heads";
@@ -60,12 +56,14 @@ import type * as DaemonExperimentsSweepModule from "./daemon-experiments-sweep";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { injectPreview } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
+import { LazyLaneRuntime } from "./daemon-lane-lazy";
 import { createLaneManager } from "./daemon-lanes";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
 import type * as DaemonMorningBriefModule from "./daemon-morning-brief";
 import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon-notify";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
+import { ingestOwnerText } from "./daemon-owner-ingest";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { refreshPresetBoard } from "./daemon-preset-board";
@@ -78,10 +76,8 @@ import type { SecretService } from "./daemon-secret";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
-import { ingestOwnerText } from "./daemon-task-land-entry";
-import { LazyTaskRuntime, taskSweepMs } from "./daemon-task-lazy";
-import { handleTurnSettled, type TaskRpcEnv, taskDriver, taskHeld } from "./daemon-task-resume";
 import { DaemonThreadArchiveSweep } from "./daemon-thread-archive-sweep";
+import { handleTurnSettled } from "./daemon-turn-settled";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
 import { sweepDeliveries } from "./delivery-sweep";
 import { FeatureHealth } from "./feature-health";
@@ -107,7 +103,6 @@ import { runtimeHasHostTools } from "./runtime";
 import { daemonSessionLeaseChecker } from "./session-lease-check";
 import { renderContextLine, renderStatusText } from "./status-render";
 
-const TASK_SWEEP_AGAIN_MAX = 2; // immediate re-passes of one sweepTasks call, past the first pass
 type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
 /** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
 export class Daemon {
@@ -125,14 +120,10 @@ export class Daemon {
 	#ipc: IpcServer | undefined;
 	#hostMcp: HostMcpServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
-	#tasks: LazyTaskRuntime | undefined; // tasks/lanes 경계(착지·게이트·스윕): 첫 사용에 만든다
+	#laneRuntime: LazyLaneRuntime | undefined; // lanes 경계(랜더·리뷰어·QA 슬롯): 첫 사용에 만든다
 	#wikiNotes: WikiNotes | undefined;
 	#lastWikiFlushAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	readonly #drainDeferNoticed = new Set<string>(); // threads told "재시작 뒤에 처리" for a message held by the current drain: once each
-	#lastTaskSweepAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
-	#taskSweeping = false;
-	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
-	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
 	/** Background lane tick / mailbox idle sweep in flight: the shutdown awaits them, and the sweep never overlaps them. */
 	readonly #bgSweeps = new Map<"lane" | "idle" | "approval", Promise<unknown>>();
 	#peerSilenceArmed = false; // the silence sweep waits until startup recovery fed in missed posts
@@ -155,12 +146,12 @@ export class Daemon {
 		if (this.#lanesValue === undefined) this.#lanesValue = this.#laneFactory?.();
 		return this.#lanesValue;
 	}
-	/** The tasks/lanes boundary; only `start()` stores it, so a read before start is a wiring bug. */
-	get #runtime(): LazyTaskRuntime {
-		if (this.#tasks === undefined) throw new Error("daemon not started");
-		return this.#tasks;
+	/** The lanes boundary; only `start()` stores it, so a read before start is a wiring bug. */
+	get #runtime(): LazyLaneRuntime {
+		if (this.#laneRuntime === undefined) throw new Error("daemon not started");
+		return this.#laneRuntime;
 	}
-	readonly #channels: ChannelRegistry; // outbound core posts (cards, lanes, tasks, uploads), redacted on the way
+	readonly #channels: ChannelRegistry; // outbound core posts (cards, lanes, uploads), redacted on the way
 	readonly #ctx: DaemonContext; // live view of this daemon's state read by the sibling daemon-*.ts parts
 	readonly #inbound: DaemonInbound;
 	#reviewValue: DaemonReviewModule.DaemonSkillReview | undefined;
@@ -248,21 +239,6 @@ export class Daemon {
 			get wikiNotes() {
 				return daemon.#wikiNotes;
 			},
-			get taskGates() {
-				return daemon.#tasks?.gates;
-			},
-			get lander() {
-				return daemon.#tasks?.lander;
-			},
-			get checkRunner() {
-				return daemon.#tasks?.checkRunner;
-			},
-			get remoteCheckRunner() {
-				return daemon.#tasks?.remoteCheckRunner;
-			},
-			get taskSweeper() {
-				return daemon.#tasks?.taskSweeper;
-			},
 			get hostMcp() {
 				return daemon.#hostMcp;
 			},
@@ -312,20 +288,8 @@ export class Daemon {
 	cwdFor(originKey: string): string {
 		return cwdFor(this.#ctx, originKey);
 	}
-	/** The child of a [TASK] worker origin (`driverFactory`): the agy print driver for an agy row, else omp RPC. */
-	taskDriver(originKey: string, sessionDir: string, rpcEnv: TaskRpcEnv): OmpSessionDriver {
-		return taskDriver(this.#ctx, originKey, sessionDir, rpcEnv);
-	}
-
 	rotationContextFor(originKey: string): string | null {
 		return latestRotationContext(this.#store, originKey, this.#log);
-	}
-	controlTask(taskId: string, control: "pause" | "resume"): Promise<{ ok: boolean; text: string }> {
-		return this.#inbound.controlTask(taskId, control);
-	}
-
-	autoLand(row: TaskRow, gate?: TaskGateHooks): Promise<TaskLandOutcome> {
-		return this.#runtime.landing.autoLand(row, gate);
 	}
 
 	#threadSources(): Map<ChatPlatform, ThreadSource> {
@@ -405,18 +369,6 @@ export class Daemon {
 						log,
 						clock: this.#clock,
 						timezone: config.timezone,
-						readTaskDoc: async (row, name) => {
-							const { resolveTaskHost } = require("../tasks/host") as typeof HostModule;
-							const { docsDirOf } = require("../tasks/docs") as typeof TasksDocsModule;
-							try {
-								const read = await resolveTaskHost(row.host, this.#options.config.dispatchHosts).readFile(
-									`${docsDirOf(row)}/${name}`,
-								);
-								return read.ok ? read.value : undefined;
-							} catch {
-								return undefined;
-							}
-						},
 					});
 				}
 				const value = Reflect.get(wikiNotesValue, prop);
@@ -472,6 +424,10 @@ export class Daemon {
 		});
 		const { answered, interrupted, continued, unknown = 0 } = recovered;
 		log.info("recovery_done", { answered, interrupted, continued, unknown });
+		// Rows of the removed TASK feature stay in an old database untouched; say so once (never blocks boot).
+		const retained = retainedTaskRows(join(config.homeDir, "jabbu.db"));
+		if (retained !== undefined && (retained.tasks > 0 || retained.queued > 0))
+			log.warn("task_rows_retained", { ...retained, note: "TASK 기능이 제거됨, 행은 보존" });
 		if (this.#stopped) throw new Error("daemon stopped before start");
 
 		const sessionsRoot = join(config.homeDir, "sessions");
@@ -577,12 +533,10 @@ export class Daemon {
 			},
 			// The registry row is the lane's only hold: a paused lane or one the core is rebasing (not-ff landing) dispatches nothing.
 			isFrozen: () => this.#frozen() !== undefined,
-			// A [TASK] worker's only hold is the owner's pause (`taskHeld`); `resumeTask` and `계속` lift it.
 			isHeld: (originKey) =>
-				taskHeld(this.#store?.tasks, originKey) ||
-				(isLaneOrigin(originKey) &&
-					(this.#store?.getLaneByOrigin(originKey)?.status === "paused" ||
-						this.#lanes?.isCoreRebasing(originKey) === true)),
+				isLaneOrigin(originKey) &&
+				(this.#store?.getLaneByOrigin(originKey)?.status === "paused" ||
+					this.#lanes?.isCoreRebasing(originKey) === true),
 			isAttached: (originKey) =>
 				isLaneOrigin(originKey) && this.#store?.getLaneByOrigin(originKey)?.meta.attach !== undefined,
 			onHeldWork: (info) => (isLaneOrigin(info.originKey) ? this.#lanes?.onHeldWork(info.originKey) : undefined),
@@ -601,21 +555,14 @@ export class Daemon {
 			},
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 		});
-		// tasks/lanes 경계는 첫 사용까지 미룬다(`daemon-task-lazy.ts`): 부팅의 정적 import에서 `tasks/*`·`lanes/*`를 뺀다.
+		// The lanes boundary waits for its first use (`daemon-lane-lazy.ts`): boot's static imports leave `lanes/*` out.
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
-		this.#tasks = new LazyTaskRuntime(this.#ctx, {
+		this.#laneRuntime = new LazyLaneRuntime(this.#ctx, {
 			store,
-			config,
 			reviewerConfig: () => this.#options.config,
 			laneReviewRun: this.#options.laneReviewRun,
 			landLane: this.#options.landLane,
-			qaWorktreesDir,
-			hostRun: this.#options.hostRun,
-			requestTaskSweep: (taskId) => this.#requestTaskSweep(taskId),
-			repoMatches: (row, repos) => this.repoMatches(row, repos),
-			autoLand: (row, gate) => this.autoLand(row, gate),
 			log,
-			now: () => this.#clock.now(),
 		});
 		// The manager is built at the first lane use (`#lanes`): a home that runs none never pays for its module graph.
 		this.#laneFactory = () =>
@@ -625,7 +572,7 @@ export class Daemon {
 				wikiNotes,
 				lander: this.#runtime.lander,
 				reviewer: this.#runtime.reviewer,
-				// One QA at a time, lanes and [TASK]s alike (it clears every copy in qa-worktrees).
+				// One QA at a time (it clears every copy in qa-worktrees).
 				qaSlot: this.#runtime.qaSlot,
 				qaWorktreesDir,
 				quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
@@ -647,7 +594,6 @@ export class Daemon {
 			sessionsRoot,
 			drainDeferNoticed: this.#drainDeferNoticed,
 			pending: this.#pending,
-			landing: this.#runtime.landingRef,
 			picker: this.#picker,
 			releaseUpdate: (click) =>
 				handleReleaseUpdateClick(this.#ctx, (origin, threadRef) => restart.launch(origin, threadRef, "update"), click),
@@ -695,12 +641,7 @@ export class Daemon {
 			log.info("peer_silence_armed");
 		});
 
-		// Legacy `herdr` rows have no runtime any more: the sweep leaves them alone (never read or reminded); say so once.
-		const orphaned = store.tasks.listActive().filter((r) => r.runtime === "herdr");
-		if (orphaned.length > 0) log.warn("tasks_orphaned", { count: orphaned.length });
-		this.#ipc = startIpcServer(this.socketPath, (request) =>
-			handleIpc(this.#ctx, this, this.#runtime.landingRef, request),
-		);
+		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, request));
 		this.#hostMcp = startHostMcpServer(this.#log);
 		this.#bootBackup = new BootBackupStep({
 			config,
@@ -716,8 +657,6 @@ export class Daemon {
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
 		for (const originKey of new Set(store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
-		if (this.#options.config.wikiNotes !== undefined && store.tasks.listDoneSince(0).length > 0)
-			await wikiNotes.backfillTasks(); // A [TASK] closed `done` while the daemon was down gets its note now.
 		if (this.#stopped) throw new Error("daemon stopped before start");
 		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
 		announceRestartMarker(this.#ctx, "back");
@@ -799,7 +738,6 @@ export class Daemon {
 			await run("followup_sweep", () => sweepFollowups(this.#ctx));
 			await run("promise_sweep", () => sweepPromises(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
-			await run("task_sweep", () => this.#maybeSweepTasks());
 			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
@@ -909,44 +847,6 @@ export class Daemon {
 		void this.#wikiNotes.flushTurns();
 	}
 
-	/** Every `taskSweepMs`, in the background: remote reads can take seconds and must not stall the sweep chain. */
-	#maybeSweepTasks(): void {
-		const interval = this.#options.taskSweepMs ?? taskSweepMs();
-		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
-		if (interval <= 0 || mono - this.#lastTaskSweepAt < interval) return;
-		void this.sweepTasks();
-	}
-
-	/** One [TASK] sweep (files and git only); overlapping calls collapse into the running one. */
-	async sweepTasks(): Promise<void> {
-		const tasks = this.#tasks;
-		if (this.#taskSweeping || tasks === undefined || this.#stopped) return;
-		this.#taskSweeping = true;
-		// Only a sweep that actually starts stamps the cadence: a no-op call while one runs must not eat it.
-		this.#lastTaskSweepAt = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
-		try {
-			let again = 0;
-			do {
-				this.#taskSweepAgain = false;
-				const due = new Set(this.#taskSweepDue);
-				this.#taskSweepDue.clear();
-				await tasks.taskSweeper
-					.sweep(due)
-					.catch((error: unknown) => this.#log.error("task_sweep_failed", { tasks: due.size, ...errorFields(error) }));
-				again += 1;
-			} while (this.#taskSweepAgain && !this.#stopped && again <= TASK_SWEEP_AGAIN_MAX);
-		} finally {
-			this.#taskSweeping = false;
-		}
-	}
-
-	/** A check job of `taskId` ended: sweep now, or right after the sweep in flight; the next cadence is not waited for. */
-	#requestTaskSweep(taskId: string): void {
-		this.#taskSweepDue.add(taskId);
-		if (this.#taskSweeping) this.#taskSweepAgain = true;
-		else void this.sweepTasks();
-	}
-
 	/** The cheap counts the hourly `service_alive` log line carries. */
 	aliveFields(): Record<string, number> {
 		return {
@@ -994,7 +894,7 @@ export class Daemon {
 		const opRefs: RestartCutEntry[] = [];
 		const seen = new Set<string>();
 		for (const row of store.listInbound({ state: "dispatched" })) {
-			// A command op (lane landing, task bookkeeping, `/compact`) is not an omp turn to resume.
+			// A command op (lane landing, `/compact`) is not an omp turn to resume.
 			if (row.opRef === null || COMMAND_OP_REF.test(row.opRef) || seen.has(row.opRef)) continue;
 			seen.add(row.opRef);
 			const approval = approvals.get(row.originKey);
@@ -1025,7 +925,6 @@ export class Daemon {
 				quota: this.#quota,
 				broker: this.#broker,
 				adapters: this.#adapters,
-				wikiNotes: this.#wikiNotes,
 				status: this.#configStatus,
 			},
 			trigger,
@@ -1130,10 +1029,6 @@ export class Daemon {
 		return recordReportNotice(this.#ctx, request);
 	}
 
-	/** Whether a task's repository (a task on a host: its local clone) is one of `repos` (the same git common directory). */
-	repoMatches(row: TaskRow, repos: readonly string[]): Promise<boolean> {
-		return require("../tasks/land-remote").repoMatchesTask(this.#options.config, row, repos);
-	}
 	quotaIdle(): Promise<void> {
 		return this.#quota.idle();
 	}
@@ -1156,7 +1051,6 @@ export class Daemon {
 		clearInterval(this.#timer);
 		await Promise.all([this.#ipc?.stop(), this.#hostMcp?.stop()]);
 		this.#lanesValue?.stop();
-		await this.#tasks?.stop();
 		this.#heartbeat?.slo?.close();
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;

@@ -12,13 +12,13 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+	AGY_LAST_ANSWER_FILE,
 	lastAnswerParts,
 	OMP_LAST_ANSWER_FILE,
 	readAgyLastAnswer,
 	writeAgyLastAnswer,
 	writeOmpLastAnswer,
 } from "../src/omp/agy-last-answer";
-import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { CONTINUE_PROMPT } from "../src/ops/recovery-restart-cut";
 
 /**

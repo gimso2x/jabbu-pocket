@@ -10,17 +10,16 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { runWorktreeChecks } from "../src/lanes/evaluate";
+import { createTaskHostOps } from "../src/lanes/host";
 import { laneLandBlockers } from "../src/lanes/land";
 import { LaneInputError } from "../src/lanes/manager-constants";
+import { assertCheckPlacement, runSignal, type SignalCheck, SignalSyntaxError } from "../src/lanes/signals";
 import { parseStartArgs } from "../src/lanes/start-args";
 import { silenceParams, stringParam } from "../src/lanes/tool-params";
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { verifyClaim } from "../src/lanes/verify";
 import { resolveLaneRepo } from "../src/lanes/worktree";
-import { evaluateTask, runWorktreeChecks } from "../src/tasks/evaluate";
-import { createTaskHostOps } from "../src/tasks/host";
-import type { TaskRow } from "../src/tasks/ledger";
-import { assertCheckPlacement, runSignal, type SignalCheck, SignalSyntaxError } from "../src/tasks/signals";
 import { localDay } from "../src/time";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
@@ -745,32 +744,12 @@ describe("lane-qa-j", () => {
 		};
 
 		test(
-			"a FIFO in place of a document: readFile and readBytes refuse at once (57)",
+			"a FIFO in place of a document: readBytes refuses at once (57)",
 			async () => {
 				const repo = makeRepo(repos);
 				const fifo = fifoIn(repo, "spec.md");
 				const ops = createTaskHostOps();
-				expect(await ops.readFile(fifo)).toMatchObject({ ok: false });
 				expect(await ops.readBytes(fifo)).toMatchObject({ ok: false });
-			},
-			HANG_LIMIT_MS,
-		);
-
-		test(
-			"evaluateTask with a FIFO as spec.md fails the evaluation instead of hanging (121)",
-			async () => {
-				const repo = makeRepo(repos);
-				mkdirSync(join(repo, "docs", "tasks", "T-20261114-01"), { recursive: true });
-				fifoIn(join(repo, "docs", "tasks", "T-20261114-01"), "spec.md");
-				writeFileSync(join(repo, "docs", "tasks", "T-20261114-01", "PROGRESS.md"), "x\n");
-				writeFileSync(join(repo, "docs", "tasks", "T-20261114-01", "outcome.md"), "x\n");
-				const row = {
-					taskId: "T-20261114-01",
-					worktree: repo,
-					branch: "task/T-20261114-01",
-					acceptance: [],
-				} as unknown as TaskRow;
-				expect(await evaluateTask(row, createTaskHostOps())).toMatchObject({ ok: false });
 			},
 			HANG_LIMIT_MS,
 		);

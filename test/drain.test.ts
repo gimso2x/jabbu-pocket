@@ -81,7 +81,6 @@ describe("drain", () => {
 			bootId: `boot-${drivers.length}`,
 			sweepMs: 3_600_000, // sweeps are driven by the test
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			stopDrainMs: 250, // held fake turns must not outwait the afterEach hook at shutdown
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns });

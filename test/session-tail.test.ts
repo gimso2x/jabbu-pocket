@@ -27,6 +27,7 @@ import {
 	SESSION_TAIL_STDOUT_CAP,
 	SESSION_TAIL_TIMEOUT_MS,
 } from "../src/dispatch/remote-session-tail";
+import { type SshOmpRow, sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";
 import type { RunProcessOptions } from "../src/omp/process-runner-types";
 import { healSessionModelFile, newestSessionFile } from "../src/omp/session-heal";
 import { LINE_GATE_MIN_BYTES, rawNeedle, skipsLine } from "../src/omp/session-line-gate";
@@ -41,7 +42,6 @@ import {
 } from "../src/omp/session-tail";
 import { scanLinesBackward } from "../src/omp/tail-scan";
 import { isRecord } from "../src/omp/type-guards";
-import { type SshOmpRow, sshOmpRuntime } from "../src/tasks/ssh-omp-runtime";
 import { readSessionTailLines, readSessionTailLinesSync } from "../src/turn/session-tail";
 import { jsonlRecords, num, summarizeSessionFiles, USAGE_NEEDLE, usageOf } from "../src/turn/usage";
 

@@ -102,22 +102,6 @@ export function hasPoolView(
 	return config?.dispatchPool !== undefined || Object.keys(config?.dispatchHosts ?? {}).length > 0;
 }
 
-/** Counts open local `[TASK]` rows from a readonly database handle (0 when unavailable). */
-function countLocalActiveTasks(db: Database | undefined): number {
-	if (db === undefined) return 0;
-	try {
-		const row = db
-			.query<{ n: number }, []>(
-				"SELECT COUNT(*) AS n FROM tasks WHERE host IS NULL AND status IN ('working','blocked')",
-			)
-			.get();
-		return row?.n ?? 0;
-	} catch {
-		// catch-ok: older or test DB without tasks table reports 0 active local tasks
-		return 0;
-	}
-}
-
 /** Counts `working` lanes from a readonly database handle; an unreadable or old ledger counts none. */
 function countWorkingLanes(db: Database | undefined): number {
 	if (db === undefined) return 0;
@@ -220,7 +204,7 @@ export async function readDispatchPool(
 	probeCache: RemoteProbeCache = defaultRemoteProbeCache,
 ): Promise<Section<DispatchPoolInfo>> {
 	// Local workers are fresh per call, from the ledger; remote workers come from the probe.
-	const localWorkers = countLocalActiveTasks(db) + countWorkingLanes(db);
+	const localWorkers = countWorkingLanes(db);
 	const remoteEntries = Object.entries(config.dispatchHosts ?? {});
 	const cacheKey = `${homeDir}|${JSON.stringify(remoteEntries)}`;
 	const timeoutMs = config.dispatchPool?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;

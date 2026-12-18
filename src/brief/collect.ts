@@ -10,7 +10,6 @@ import { collectGates, type GatesOptions, gateOptionsFromConfig } from "../ops/g
 import { redact } from "../redact";
 import { type DeliverySql, type InboundSql, type LaneSql, toDelivery, toInbound, toLane } from "../store/db-rows";
 import type { LaneRow } from "../store/lane-rows";
-import { readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
 import { hasTable } from "../turn/gc-ledger";
 import type { BriefItem, BriefReport, BriefSection, BriefSectionId } from "./types";
 
@@ -62,15 +61,10 @@ export function collectBrief(options: BriefOptions): BriefReport {
 		const db = new Database(dbPath, { readonly: true, strict: true });
 		try {
 			db.run("PRAGMA busy_timeout = 5000");
-			const tasks = hasTable(db, "tasks")
-				? (db.query("SELECT * FROM tasks").all() as TaskSql[]).map((r) => readTaskSql(r).row)
-				: [];
 			const lanes = hasTable(db, "lanes") ? (db.query("SELECT * FROM lanes").all() as LaneSql[]).map(toLane) : [];
-			const taskByThread = new Map(tasks.map((task) => [task.threadRef, task.taskId]));
 			addLanes(lanes, since, now, link, add);
-			addTasks(tasks, since, now, link, add);
-			if (hasTable(db, "approvals")) addApprovals(db, since, now, taskByThread, link, add);
-			addOpenWork(lanes, tasks, link, add);
+			if (hasTable(db, "approvals")) addApprovals(db, since, now, link, add);
+			addOpenWork(lanes, link, add);
 			if (hasTable(db, "deliveries")) addAmbiguous(db, link, add);
 			if (hasTable(db, "inbound")) addUncertain(db, link, add);
 		} finally {
@@ -89,7 +83,6 @@ export function collectBrief(options: BriefOptions): BriefReport {
 
 	const titles: Record<BriefSectionId, string> = {
 		lanes: "작업 레인",
-		tasks: "[TASK]",
 		approvals: "승인·질문 카드 처리 결과",
 		decisions: "지금 결정이 필요한 것",
 		gates: "열린 건강 게이트",
@@ -136,24 +129,6 @@ function addLanes(lanes: LaneRow[], since: number, until: number, link: Link, ad
 
 const optionalLink = (url: string | undefined): { link?: string } => (url === undefined ? {} : { link: url });
 
-function addTasks(tasks: TaskRow[], since: number, until: number, link: Link, add: Add): void {
-	for (const task of tasks) {
-		const closed = task.closedAt ?? task.updatedAt;
-		let label: string | undefined;
-		if (task.status === "done" && closed >= since && closed <= until) label = "완료";
-		else if (task.status === "cancelled" && closed >= since && closed <= until) label = "취소·실패";
-		else if (task.land?.state === "rework" && task.updatedAt >= since && task.updatedAt <= until) label = "rework";
-		if (label === undefined) continue;
-		const reason = task.land?.reason === undefined || label !== "rework" ? "" : ` — ${task.land.reason}`;
-		add("tasks", {
-			text: `${task.title}: ${label}${reason}`,
-			taskId: task.taskId,
-			...optionalLink(link(task.originKey, task.threadRef)),
-			at: iso(label === "rework" ? task.updatedAt : closed),
-		});
-	}
-}
-
 interface ApprovalSql {
 	approval_id: string;
 	summary: string;
@@ -166,14 +141,7 @@ interface ApprovalSql {
 	origin_url: string | null;
 }
 
-function addApprovals(
-	db: Database,
-	since: number,
-	until: number,
-	taskByThread: Map<string, string>,
-	link: Link,
-	add: Add,
-): void {
+function addApprovals(db: Database, since: number, until: number, link: Link, add: Add): void {
 	const rows = db
 		.query(
 			"SELECT * FROM approvals WHERE status = 'pending' OR (decided_at IS NOT NULL AND decided_at >= ? AND decided_at <= ?) ORDER BY created_at",
@@ -181,11 +149,9 @@ function addApprovals(
 		.all(since, until) as ApprovalSql[];
 	for (const row of rows) {
 		const lane = laneOf(row.origin_key);
-		const taskId = row.origin_thread_ref === null ? undefined : taskByThread.get(row.origin_thread_ref);
 		const url = row.origin_url ?? row.card_url ?? link(row.origin_key, row.origin_thread_ref);
 		const common = {
 			...(lane === undefined ? {} : { lane }),
-			...(taskId === undefined ? {} : { taskId }),
 			...optionalLink(url ?? undefined),
 		};
 		if (row.status === "pending") {
@@ -200,8 +166,8 @@ function addApprovals(
 	}
 }
 
-/** handoff 대기: 닫힌 레인의 머지·폐기 대기와 막힘, PR 게시 대기, 멈춘 TASK PR 착지. */
-function addOpenWork(lanes: LaneRow[], tasks: TaskRow[], link: Link, add: Add): void {
+/** handoff 대기: 닫힌 레인의 머지·폐기 대기와 막힘, PR 게시 대기. */
+function addOpenWork(lanes: LaneRow[], link: Link, add: Add): void {
 	for (const lane of lanes) {
 		const land = lane.meta.land?.state;
 		const pr = lane.meta.pr?.state;
@@ -215,17 +181,6 @@ function addOpenWork(lanes: LaneRow[], tasks: TaskRow[], link: Link, add: Add): 
 			text: `${lane.title}: ${waiting}`,
 			lane: lane.name,
 			...optionalLink(link(lane.originKey, lane.threadRef)),
-		});
-	}
-	for (const task of tasks) {
-		const state = task.land?.state;
-		// A closed task's leftover landing state is no decision: `tasks land` only retries a task in review.
-		if (task.status === "done" || task.status === "cancelled") continue;
-		if (state !== "held" && state !== "blocked") continue;
-		add("decisions", {
-			text: `${task.title}: PR 반영 ${state === "held" ? "보류" : "막힘"}${task.land?.reason === undefined ? "" : ` — ${task.land.reason}`}`,
-			taskId: task.taskId,
-			...optionalLink(link(task.originKey, task.threadRef)),
 		});
 	}
 }

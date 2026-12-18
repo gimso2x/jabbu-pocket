@@ -6,16 +6,12 @@ import { parseThreadRef, platformOfThreadRef, TOP_LEVEL_TS } from "../core/norma
 import type { OriginRouter } from "../core/origin";
 import { type ChatPlatform, platformOfConversationId } from "../core/origin-key";
 import type { MailboxClock } from "../core/types";
-import type { LandLane } from "../lanes/land";
+import type { AutoLandPolicy } from "../lanes/auto-land-policy";
 import type { LaneManager } from "../lanes/manager";
 import type { Logger } from "../log";
 import type { FreezeState } from "../ops/freeze";
 import type { ApprovalBroker } from "../safety/approval";
 import type { Store } from "../store/db";
-import type { AutoLandPolicy } from "../tasks/auto-land-policy";
-import type { TaskCheckRunner } from "../tasks/check-runner";
-import type { TaskGateRunner } from "../tasks/gate";
-import type { TaskSweeper } from "../tasks/sweeper";
 import type { WikiNotes } from "../wiki/notes";
 import type { DaemonStore } from "./daemon-store";
 import type { DaemonOptions } from "./daemon-types";
@@ -36,13 +32,8 @@ export interface DaemonContext {
 	readonly lanesAvailable: boolean; // lane support wired: this never builds `#lanes` (a home that runs no lanes stays light)
 	readonly broker: ApprovalBroker | undefined;
 	readonly wikiNotes: WikiNotes | undefined;
-	readonly taskGates: TaskGateRunner | undefined;
-	readonly lander: LandLane | undefined;
-	readonly checkRunner: TaskCheckRunner | undefined;
-	readonly remoteCheckRunner: TaskCheckRunner | undefined;
-	readonly taskSweeper: TaskSweeper | undefined;
 	readonly hostMcp?: HostMcpServer | undefined;
-	/** Starts one idle sweep now (a lane or [TASK] start was refused for sessions or memory); a sweep already running absorbs it. */
+	/** Starts one idle sweep now (a lane start was refused for sessions or memory); a sweep already running absorbs it. */
 	readonly requestIdleSweep: () => void;
 	readonly quotaRefusal?: (model: string | undefined, originKey?: string) => string | undefined;
 	readonly isQuotaHeld?: (originKey: string) => boolean;
@@ -118,7 +109,7 @@ export function dispatchPending(ctx: DaemonContext, originKey: string): void {
 		.catch((error: unknown) => ctx.log.error("dispatch_pending_failed", { origin: originKey, ...errorFields(error) }));
 }
 
-/** `taskAutoLand` as the [TASK] sweep and the lanes apply it (`maxRisk` defaults to L2); `undefined` = off. */
+/** `taskAutoLand` as the lanes apply it (`maxRisk` defaults to L2); `undefined` = off. */
 export function autoLandPolicy(ctx: DaemonContext): AutoLandPolicy | undefined {
 	const policy = ctx.options.config.taskAutoLand;
 	if (policy === undefined) return undefined;

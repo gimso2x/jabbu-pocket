@@ -30,22 +30,12 @@ import {
 	STALL_RELEASE_MS,
 	type TurnTimeouts,
 } from "../src/core/types";
-import { DiscordChannel } from "../src/discord/channel";
-import type { WorkerAgentStatusResult } from "../src/dispatch/worker-status";
 import { createLogger } from "../src/log";
 import type { OmpEntry, OmpEvent, OmpState } from "../src/omp/driver";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
-import type { TaskJudgement } from "../src/tasks/checker";
-import { acceptanceItems } from "../src/tasks/docs";
-import { TaskLedger } from "../src/tasks/ledger";
-import { effectiveStalenessAge } from "../src/tasks/progress-evidence";
-import { STALE_NOTICE_MS, TaskSweeper, WORKING_SILENT_NOTICE_MS } from "../src/tasks/sweeper";
-import { localIso } from "../src/time";
 import { OWNER_DM } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
-import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { FakeClock } from "./helpers/fake-clock";
 import { type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { ListeningDriver } from "./helpers/listening-driver";
@@ -811,160 +801,6 @@ describe("mailbox-stall-guard", () => {
 			expect(driver.calls).not.toContain("abort");
 			expect(store.monitors.getEvent(eventId)?.stage).toBe("dispatched");
 			expect(escalations).toEqual([]);
-		});
-	});
-
-	describe("RM-02 #3: effectiveStalenessAge and TaskSweeper single-turn progress", () => {
-		const T0 = Date.parse("2026-11-20T01:00:00Z");
-		const MIN = 60_000;
-
-		function judgement(over: Partial<TaskJudgement> = {}): TaskJudgement {
-			return {
-				reached: false,
-				acChecked: 0,
-				acTotal: 1,
-				stepsDone: 0,
-				stepsTotal: 1,
-				status: "working",
-				updatedAt: localIso(T0, "Asia/Seoul"),
-				updatedAtMs: T0,
-				specChanged: false,
-				specKey: "spec1",
-				blocked: false,
-				needsOwner: false,
-				blockedReason: "",
-				decision: { question: "", recommend: "", impact: "", fallbackOk: false },
-				current: "S1",
-				restated: "",
-				evidence: {},
-				summary: [],
-				checks: [],
-				integrityWarnings: [],
-				reachKey: "k1",
-				acceptance: [],
-				steps: [],
-				problems: [],
-				...over,
-			};
-		}
-
-		test("effectiveStalenessAge clamps future work timestamps and ignores idle/invalid values", () => {
-			expect(effectiveStalenessAge(1000, 10_000, true, 8000)).toBe(2000);
-			expect(effectiveStalenessAge(1000, 10_000, true, 50_000)).toBe(0);
-			expect(effectiveStalenessAge(1000, 10_000, false, 9000)).toBe(9000);
-			expect(effectiveStalenessAge(1000, 10_000, true, undefined)).toBe(9000);
-			expect(effectiveStalenessAge(1000, 10_000, true, Number.NaN)).toBe(9000);
-		});
-
-		test("TaskSweeper withholds 45m/120m stale notices while a working turn advances turnWorkAt, then fires once stopped", async () => {
-			const clock = { ms: T0 };
-			const db = new Database(":memory:", { strict: true });
-			const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => clock.ms } });
-			const row = ledger.register({
-				title: "장기 단일 턴",
-				risk: "L2",
-				originKey: "discord/ch/1/t/2",
-				threadRef: "1:2",
-				host: null,
-				repo: "/r/repo",
-				acceptance: acceptanceItems(["하나"]),
-			});
-			const transport = new FakeDiscordTransport();
-			const turnWork: { value: number | undefined } = { value: T0 };
-			const agent: WorkerAgentStatusResult = { ok: true, status: "working" };
-			const sweeper = new TaskSweeper({
-				ledger,
-				evaluate: async () => ({ ok: true, judgement: judgement() }),
-				remind: async () => ({ ok: true }),
-				agentStatus: async () => agent,
-				readAgent: async () => ({ ok: true, output: "working..." }),
-				channels: registryOf(new DiscordChannel(transport, { ownerUserId: "1" })),
-				ownerUserId: "1",
-				now: () => clock.ms,
-				log: { info: () => undefined, warn: () => undefined },
-				turnWorkAt: () => turnWork.value,
-			});
-			const posts = (): FakeDiscordCall[] => transport.calls.filter((c) => c.method === "createMessage");
-
-			await sweeper.sweep();
-			expect(ledger.require(row.taskId).progressAt).toBe(T0);
-
-			// Keep advancing turnWorkAt every 15 minutes past 130 minutes: no silent45 or stale2h notice, progressAt stays T0.
-			for (const elapsedMin of [15, 30, 45, 60, 75, 90, 105, 120, 130]) {
-				clock.ms = T0 + elapsedMin * MIN;
-				turnWork.value = clock.ms - 5 * MIN;
-				await sweeper.sweep();
-			}
-			expect(posts()).toHaveLength(0);
-			expect(ledger.require(row.taskId).progressAt).toBe(T0);
-
-			// Work stops at T_stop; 45 minutes later silent45 fires, 120 minutes later stale2h fires.
-			const stoppedAt = turnWork.value ?? clock.ms;
-			clock.ms = stoppedAt + WORKING_SILENT_NOTICE_MS;
-			const [silentRes] = await sweeper.sweep();
-			expect(silentRes?.actions).toContain("working silent notice");
-			expect(posts()).toHaveLength(1);
-
-			clock.ms = stoppedAt + STALE_NOTICE_MS;
-			const [staleRes] = await sweeper.sweep();
-			expect(staleRes?.actions).toContain("stale notice");
-			expect(posts()).toHaveLength(2);
-			db.close();
-		});
-
-		test("TaskSweeper fires normally when turnWorkAt is undefined or agent is idle", async () => {
-			const runCase = async (
-				status: Extract<WorkerAgentStatusResult, { ok: true }>["status"],
-				turnWorkAt: number | undefined,
-			) => {
-				const clock = { ms: T0 };
-				const db = new Database(":memory:", { strict: true });
-				const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => clock.ms } });
-				ledger.register({
-					title: `검증-${status}`,
-					risk: "L2",
-					originKey: "discord/ch/1/t/2",
-					threadRef: "1:2",
-					host: null,
-					repo: "/r/repo",
-					acceptance: acceptanceItems(["하나"]),
-				});
-				const transport = new FakeDiscordTransport();
-				const reminders: string[] = [];
-				const sweeper = new TaskSweeper({
-					ledger,
-					evaluate: async () => ({ ok: true, judgement: judgement() }),
-					remind: async (_row, text) => {
-						reminders.push(text);
-						return { ok: true };
-					},
-					agentStatus: async () => ({ ok: true, status }),
-					readAgent: async () => ({ ok: true, output: "running" }),
-					channels: registryOf(new DiscordChannel(transport, { ownerUserId: "1" })),
-					ownerUserId: "1",
-					now: () => clock.ms,
-					log: { info: () => undefined, warn: () => undefined },
-					turnWorkAt: () => (turnWorkAt === undefined ? undefined : clock.ms - MIN),
-				});
-				await sweeper.sweep();
-				clock.ms = T0 + WORKING_SILENT_NOTICE_MS;
-				const [silentRes] = await sweeper.sweep();
-				clock.ms = T0 + STALE_NOTICE_MS;
-				const [staleRes] = await sweeper.sweep();
-				const posts = transport.calls.filter((c) => c.method === "createMessage");
-				db.close();
-				return { silentRes, staleRes, reminders, posts };
-			};
-
-			const workingMissing = await runCase("working", undefined);
-			expect(workingMissing.silentRes?.actions).toContain("working silent notice");
-			expect(workingMissing.staleRes?.actions).toContain("stale notice");
-			expect(workingMissing.posts).toHaveLength(2);
-
-			const idleCase = await runCase("idle", T0);
-			expect(idleCase.reminders.length).toBeGreaterThanOrEqual(1);
-			expect(idleCase.staleRes?.actions).toContain("stale notice");
-			expect(idleCase.posts).toHaveLength(1);
 		});
 	});
 });

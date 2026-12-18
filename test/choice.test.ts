@@ -1265,9 +1265,6 @@ describe("ask-auto-choice", () => {
 				callDaemon: async () => Promise.reject(new Error("no daemon")),
 				run: async () => ({ code: 0, stdout: "", timedOut: false }),
 				ompVersion: async () => "omp-stub 0.0.0",
-				hostOps: () => {
-					throw new Error("no host ops");
-				},
 			};
 			const snapshot = await buildSnapshot(deps);
 			if (!snapshot.autoChoices?.ok) throw new Error("autoChoices section missing");

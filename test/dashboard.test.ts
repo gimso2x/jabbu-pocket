@@ -2,40 +2,23 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { taskOriginKey } from "../src/core/origin-prefixes";
 import { callDaemon } from "../src/daemon/ipc";
-import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
+import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
-import {
-	buildSnapshot,
-	type DashboardSnapshot,
-	type FlowChainInfo,
-	type SnapshotDeps,
-	type TaskInfo,
-	type TurnInfo,
-	taskDurationSamples,
-} from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps, type TurnInfo } from "../src/dashboard/snapshot";
 import { createSnapshotCache, SNAPSHOT_TTL_MS } from "../src/dashboard/snapshot-cache";
-import { EVAL_MEMO_BACKSTOP_MS, TaskEvalMemo } from "../src/dashboard/task-eval-memo";
-import { renderTaskWork } from "../src/dashboard/task-work-client";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
 import type { StatusReport } from "../src/ops/status";
-import { openStore } from "../src/store/db";
-import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
-import type { TaskHostOps } from "../src/tasks/host";
-import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { openSeeded } from "./helpers/dashboard-db";
-import { clientRender, shipped } from "./helpers/dashboard-fixtures";
+import { clientRender } from "./helpers/dashboard-fixtures";
 import { useDashboardServers } from "./helpers/dashboard-server";
-import { emptySnapshot, stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { FakeClock } from "./helpers/fake-clock";
 import { writeStampAt } from "./helpers/gates-ledger";
 import { emptyStatus } from "./helpers/status-report";
-import { useTempDirs } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
 
 describe("dashboard", () => {
@@ -44,7 +27,6 @@ describe("dashboard", () => {
 	const DELIVERY_BODY = "DELIVERY-BODY-must-not-leak";
 	const REPLY_TEXT = "REPLY-TEXT-must-not-leak";
 	const XSS_TITLE = "<script>alert(1)</script>";
-	const WORKTREE = "/srv/work/repo-t-20261104-01";
 
 	let home: TestHome;
 	let dbPath: string;
@@ -114,130 +96,15 @@ describe("dashboard", () => {
 		 VALUES ('daemon', 'turn_failed', 'alerted', 3, ?, ?, ?)`,
 			[NOW - hour, NOW, NOW],
 		);
-		const acceptance = JSON.stringify([
-			{ id: "AC-1", text: "first" },
-			{ id: "AC-2", text: "second xoxb-TEST-0" },
-		]);
-		const task = (id: string, title: string, status: string, host: string | null, closedAt: number | null) =>
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at, closed_at, runtime)
-			 VALUES (?, ?, 'L2', 'discord/dm/200000000000000001', ?, ?, '/srv/work/repo', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				[
-					id,
-					title,
-					`300000000000000001:${id}`,
-					host,
-					id === "T-20261104-01" ? WORKTREE : `/srv/work/repo-${id.toLowerCase()}`,
-					`task/${id}`,
-					id.toLowerCase(),
-					status,
-					acceptance,
-					NOW - hour,
-					NOW - hour,
-					closedAt,
-					host === null ? "headless" : "ssh-omp",
-				],
-			);
-		task("T-20261104-01", XSS_TITLE, "working", null, null);
-		task("T-20261104-02", "gone worker", "blocked", null, null);
-		task("T-20261104-03", "remote worker", "working", "remote", null);
-		task("T-20261103-01", "closed yesterday", "done", null, NOW - 24 * hour);
-		// T-01's headless worker has a session origin (idle until `markWorkerWorking`); T-02's origin never existed → gone.
-		db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, '/s/w', ?)", [
-			taskOriginKey("t-20261104-01"),
-			NOW,
-		]);
-		task("T-20261020-01", "closed long ago", "done", null, NOW - 15 * 24 * hour);
 		db.close();
 	}
 
-	/** A dispatched inbound on T-01's worker origin: its headless worker is mid-turn. Kept out of the seed so the turn board stays as seeded. */
-	function markWorkerWorking(): void {
-		const db = new Database(dbPath, { strict: true });
-		db.run(
-			`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at)
-		 VALUES ('w1', ?, 1, 'work', 'dispatched', ?, ?)`,
-			[taskOriginKey("t-20261104-01"), NOW - 1_000, NOW - 1_000],
-		);
-		db.close();
-	}
-
-	const SPEC = `---
-task: T-20261104-01
----
-# 수락기준
-- [x] AC-1: first
-- [ ] AC-2: second xoxb-TEST-0
-`;
-	const PROGRESS = `---
-task: T-20261104-01
-status: working
-updated: 2026-11-04T08:30:00+09:00
-current: S2
----
-# 단계
-- [x] S1: one | 완료 조건: x | 증거: commit abcdef1
-- [ ] S2: two xoxb-TEST-0 | 완료 조건: y | 증거:
-`;
-	const OUTCOME = `# T-20261104-01 Outcome 증거
-## 요약
-## AC-1
-- commit: abcdef1 feat: first
-`;
-
-	/** Task docs of T-20261104-01 only; every other task reads as missing files. */
-	const fakeHostOps = (): TaskHostOps => ({
-		readBytes: async () => ({ ok: true, value: undefined }),
-		async readFile(path) {
-			const docs: Record<string, string> = {
-				[`${WORKTREE}/docs/tasks/T-20261104-01/spec.md`]: SPEC,
-				[`${WORKTREE}/docs/tasks/T-20261104-01/PROGRESS.md`]: PROGRESS,
-				[`${WORKTREE}/docs/tasks/T-20261104-01/outcome.md`]: OUTCOME,
-			};
-			return { ok: true, value: docs[path] };
-		},
-		readPlan: async () => ({ ok: true, value: undefined }),
-		removeRecords: async () => undefined,
-		commitOnTaskBranch: async () => "ok",
-		pathExists: async () => ({ ok: true, value: true }),
-		createWorktree: async () => ({ ok: false, error: "read-only" }),
-		removeWorktree: async () => undefined,
-		writeFile: async () => ({ ok: false, error: "read-only" }),
-		commitDocs: async () => ({ ok: false, error: "read-only" }),
-		runCheck: async () => {
-			throw new Error("the dashboard never runs checks");
-		},
-		headOf: async () => {
-			throw new Error("the dashboard never runs checks");
-		},
-		branchDiff: async () => {
-			throw new Error("the dashboard never reads the branch diff");
-		},
+	/** Git answers a short hash; the dashboard runs nothing else. */
+	const gitRunner: ProcessRunner = async (cmd): Promise<RunProcessResult> => ({
+		code: 0,
+		stdout: cmd[0] === "git" ? "abc1234\n" : "",
+		timedOut: false,
 	});
-
-	interface FakeRunner {
-		run: ProcessRunner;
-		calls: string[][];
-		/** The remote host's worker status probes (`ssh …`) only; git answers come separately. */
-		sshCalls(): number;
-	}
-
-	/** The remote host's unit is inactive with a session dir (idle) unless `remoteFails`; git answers a short hash. */
-	function fakeRunner(options: { remoteFails?: boolean } = {}): FakeRunner {
-		const calls: string[][] = [];
-		const ok = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
-		const run: ProcessRunner = async (cmd) => {
-			calls.push(cmd);
-			if (cmd[0] === "git") return ok("abc1234\n");
-			if (cmd[0] === "ssh") {
-				if (options.remoteFails) return { code: 255, stdout: "", stderr: "ssh: connect refused", timedOut: false };
-				return ok("inactive\nyes\n\n");
-			}
-			return ok("");
-		};
-		return { run, calls, sshCalls: () => calls.filter((cmd) => cmd[0] === "ssh").length };
-	}
 
 	const STATUS: StatusReport = emptyStatus({
 		ompVersion: "omp 9.9.9",
@@ -256,29 +123,18 @@ current: S2
 			homeDir: home.dir,
 			repoDir: "/srv/jabbu",
 			timezone: "Asia/Seoul",
-			config: {
-				ompExecutable: home.config.ompExecutable,
-				dispatchHosts: { remote: { ssh: "remote-alias" } },
-			},
+			config: { ompExecutable: home.config.ompExecutable },
 			now: clock.now,
 			async callDaemon() {
 				result.ipcCalls += 1;
 				return { ok: true, status: STATUS };
 			},
-			run: fakeRunner().run,
+			run: gitRunner,
 			ompVersion: async () => "omp-stub 0.0.0",
-			hostOps: () => fakeHostOps(),
 			...overrides,
 		};
 		return result;
 	}
-
-	const taskOf = (snapshot: DashboardSnapshot, id: string): TaskInfo => {
-		if (!snapshot.tasks.ok) throw new Error(`tasks section failed: ${snapshot.tasks.error}`);
-		const task = snapshot.tasks.items.find((item) => item.taskId === id);
-		if (task === undefined) throw new Error(`no ${id}`);
-		return task;
-	};
 
 	beforeEach(() => {
 		home = makeHome("jabbu-dash-");
@@ -289,7 +145,7 @@ current: S2
 	afterEach(() => home.remove());
 
 	describe("dashboard snapshot", () => {
-		test("AC-3: no daemon socket → running false, daemon/tasks/turns filled from the database", async () => {
+		test("AC-3: no daemon socket → running false, daemon/turns filled from the database", async () => {
 			const snapshot = await buildSnapshot(
 				deps({ callDaemon: (path, request, timeoutMs) => callDaemon(path, request, timeoutMs) }),
 			);
@@ -303,13 +159,6 @@ current: S2
 			expect(snapshot.turns.items.map((turn) => [turn.state, turn.ageMs, turn.silentMs])).toEqual([
 				["dispatched", 3_600_000, 60_000],
 				["pending", 1_000, null],
-			]);
-			if (!snapshot.tasks.ok) throw new Error(snapshot.tasks.error);
-			expect(snapshot.tasks.items.map((task) => task.taskId)).toEqual([
-				"T-20261104-01",
-				"T-20261104-02",
-				"T-20261104-03",
-				"T-20261103-01",
 			]);
 		});
 
@@ -356,7 +205,7 @@ current: S2
 				db.close();
 
 				const snapshot = await buildSnapshot(deps());
-				for (const section of [snapshot.daemon, snapshot.turns, snapshot.tasks, snapshot.approvals]) {
+				for (const section of [snapshot.daemon, snapshot.turns, snapshot.approvals]) {
 					expect(section.ok).toBe(true);
 				}
 				const turns = turnsOf(snapshot);
@@ -387,67 +236,6 @@ current: S2
 			expect(before.deliveries).toEqual([{ delivery_id: 1, state: "inflight", redelivered: 0 }]);
 			await buildSnapshot(deps({ callDaemon: async () => Promise.reject(new Error("no daemon")) }));
 			expect(states()).toEqual(before);
-		});
-
-		test("AC-5: open task rows carry AC n/m, PROGRESS status·updated, worker state and gone", async () => {
-			markWorkerWorking();
-			const snapshot = await buildSnapshot(deps());
-			const first = taskOf(snapshot, "T-20261104-01");
-			expect(first).toMatchObject({
-				acChecked: 1,
-				acTotal: 2,
-				stepsDone: 1,
-				stepsTotal: 2,
-				progress: { status: "working", updated: "2026-11-04T08:30:00+09:00", current: "S2" },
-				worker: { ok: true, status: "working" },
-			});
-			// Not in the fake list → gone.
-			expect(taskOf(snapshot, "T-20261104-02")).toMatchObject({ worker: { ok: true, status: "gone" } });
-			expect(taskOf(snapshot, "T-20261104-03")).toMatchObject({ worker: { ok: true, status: "idle" } });
-			const closed = taskOf(snapshot, "T-20261103-01");
-			expect(closed.open).toBe(false);
-			expect(closed.worker).toBeUndefined();
-		});
-
-		test("open tasks list their acceptance items and PROGRESS steps, redacted; existing fields unchanged", async () => {
-			const snapshot = await buildSnapshot(deps());
-			const first = taskOf(snapshot, "T-20261104-01");
-			expect(first.acceptance).toEqual([
-				{ id: "AC-1", text: "first", checked: true },
-				{ id: "AC-2", text: "second [REDACTED]", checked: false },
-			]);
-			expect(first.steps).toEqual([
-				{ id: "S1", text: "one", done: true },
-				{ id: "S2", text: "two [REDACTED]", done: false },
-			]);
-			expect(first).toMatchObject({ acChecked: 1, acTotal: 2, stepsDone: 1, stepsTotal: 2 });
-			// No documents to judge (missing files) and closed tasks carry no lists.
-			expect(taskOf(snapshot, "T-20261104-03").steps).toEqual([]);
-			const closed = taskOf(snapshot, "T-20261103-01");
-			expect([closed.acceptance, closed.steps]).toEqual([undefined, undefined]);
-		});
-
-		// qa-l low B #81: a worker state lookup that throws costs that row its state, never the whole tasks section.
-		test("a throwing worker lookup degrades that row's worker state; the tasks section stays ok", async () => {
-			markWorkerWorking();
-			const healthy = fakeRunner().run;
-			const run: ProcessRunner = (cmd, opts) => {
-				if (cmd[0] === "ssh") throw new Error("ssh exploded");
-				return healthy(cmd, opts);
-			};
-			const snapshot = await buildSnapshot(deps({ run }));
-			expect(snapshot.tasks.ok).toBe(true);
-			expect(taskOf(snapshot, "T-20261104-03").worker).toMatchObject({ ok: false });
-			expect(taskOf(snapshot, "T-20261104-01").worker).toEqual({ ok: true, status: "working" });
-		});
-
-		test("AC-6: a failing remote host is only that row's worker ok:false; tasks and daemon stay ok", async () => {
-			markWorkerWorking();
-			const snapshot = await buildSnapshot(deps({ run: fakeRunner({ remoteFails: true }).run }));
-			expect(snapshot.tasks.ok).toBe(true);
-			expect(snapshot.daemon.ok).toBe(true);
-			expect(taskOf(snapshot, "T-20261104-03").worker?.ok).toBe(false);
-			expect(taskOf(snapshot, "T-20261104-01").worker).toMatchObject({ ok: true, status: "working" });
 		});
 
 		test("AC-7: message bodies past the request line, approval replies, monitor payloads and instruction tails never reach the JSON", async () => {
@@ -512,25 +300,18 @@ current: S2
 			]);
 		});
 
-		test("AC-9: within 10 s one IPC and one remote status probe; after 10 s they are asked again", async () => {
-			const runner = fakeRunner();
-			const d = deps({
-				run: runner.run,
-				config: { ompExecutable: home.config.ompExecutable, dispatchHosts: { remote: { ssh: "remote-alias" } } },
-			});
+		test("AC-9: within 10 s one IPC; after 10 s it is asked again", async () => {
+			const d = deps();
 			const snapshot = createSnapshotCache(() => buildSnapshot(d), clock.now);
 			const [a, b] = await Promise.all([snapshot(), snapshot()]);
 			expect(a).toBe(b);
 			expect(d.ipcCalls).toBe(1);
-			expect(runner.sshCalls()).toBe(1);
 			clock.t += 9_999;
 			await snapshot();
 			expect(d.ipcCalls).toBe(1);
-			expect(runner.sshCalls()).toBe(1);
 			clock.t += 1;
 			await snapshot();
 			expect(d.ipcCalls).toBe(2);
-			expect(runner.sshCalls()).toBe(2);
 		});
 	});
 
@@ -924,17 +705,18 @@ current: S2
 			).toBe(200);
 		});
 
-		test("AC-6: /api/snapshot is 200 while one remote host fails", async () => {
-			const base = await serve(() => buildSnapshot(deps({ run: fakeRunner({ remoteFails: true }).run })));
-			const response = await fetch(`${base}/api/snapshot`);
-			expect(response.status).toBe(200);
-			const body = (await response.json()) as DashboardSnapshot;
-			expect([body.tasks.ok, body.daemon.ok]).toEqual([true, true]);
-			if (!body.tasks.ok) throw new Error(body.tasks.error);
-			expect(body.tasks.items.find((item) => item.taskId === "T-20261104-03")?.worker?.ok).toBe(false);
-		});
-
-		test("AC-7: a <script> task title is escaped in the page; the client renderer draws the same markup", async () => {
+		test("AC-7: a <script> request title is escaped in the page; the client renderer draws the same markup", async () => {
+			const db = new Database(dbPath, { strict: true });
+			db.run(
+				"INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES ('discord/dm/200000000000000003', 1, '/s', ?)",
+				[NOW],
+			);
+			db.run(
+				`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, thread_ref)
+			 VALUES ('xss1', 'discord/dm/200000000000000003', 1, ?, 'dispatched', ?, ?, '200000000000000003:700000000000000009')`,
+				[XSS_TITLE, NOW - 1_000, NOW - 1_000],
+			);
+			db.close();
 			const snapshot = await buildSnapshot(deps());
 			const base = await serve(async () => snapshot);
 			const html = await (await fetch(`${base}/`)).text();
@@ -948,7 +730,7 @@ current: S2
 
 		test("page is / and a one-segment prefix only; api·healthz-prefixed or deeper slash paths are 404", async () => {
 			const base = await serve(() => buildSnapshot(deps()));
-			for (const path of ["/", "/task/"]) {
+			for (const path of ["/", "/dash/"]) {
 				const response = await fetch(`${base}${path}`);
 				expect([path, response.status, response.headers.get("content-type")]).toEqual([
 					path,
@@ -960,9 +742,9 @@ current: S2
 				const response = await fetch(`${base}${path}`);
 				expect([path, response.status]).toEqual([path, 404]);
 			}
-			const snapshot = await fetch(`${base}/task/api/snapshot`);
+			const snapshot = await fetch(`${base}/dash/api/snapshot`);
 			expect([snapshot.status, snapshot.headers.get("content-type")]).toEqual([200, "application/json; charset=utf-8"]);
-			expect(await (await fetch(`${base}/task/healthz`)).text()).toBe("ok");
+			expect(await (await fetch(`${base}/dash/healthz`)).text()).toBe("ok");
 		});
 	});
 
@@ -1060,40 +842,6 @@ current: S2
 			expect(builds).toBe(2);
 		});
 
-		test("a broken acceptance_json or notices_json row keeps the tasks section ok, with defaults and an error", async () => {
-			const db = new Database(dbPath, { strict: true });
-			db.run("DELETE FROM tasks WHERE task_id IN ('T-20261104-03', 'T-20261020-01')");
-			db.run("UPDATE tasks SET acceptance_json = '{not json' WHERE task_id = 'T-20261104-02'");
-			db.close();
-			const snapshot = await buildSnapshot(deps());
-			if (!snapshot.tasks.ok) throw new Error(`tasks section failed: ${snapshot.tasks.error}`);
-			expect(snapshot.tasks.items.map((task) => task.taskId).sort()).toEqual([
-				"T-20261103-01",
-				"T-20261104-01",
-				"T-20261104-02",
-			]);
-			const broken = taskOf(snapshot, "T-20261104-02");
-			expect(broken.acTotal).toBe(0);
-			expect(broken.acceptance ?? []).toEqual([]);
-			expect(broken.error).toContain("acceptance_json");
-			expect(taskOf(snapshot, "T-20261104-01")).toMatchObject({ acTotal: 2, acChecked: 1 });
-			expect(taskOf(snapshot, "T-20261104-01").error).toBeUndefined();
-			expect(taskOf(snapshot, "T-20261103-01").error).toBeUndefined();
-
-			const again = new Database(dbPath, { strict: true });
-			again.run(
-				"UPDATE tasks SET acceptance_json = (SELECT acceptance_json FROM tasks WHERE task_id = 'T-20261104-01'), notices_json = '{not json' WHERE task_id = 'T-20261104-02'",
-			);
-			again.run("UPDATE tasks SET notices_json = '[1]' WHERE task_id = 'T-20261103-01'");
-			again.close();
-			const later = await buildSnapshot(deps());
-			if (!later.tasks.ok) throw new Error(`tasks section failed: ${later.tasks.error}`);
-			expect(later.tasks.items).toHaveLength(3);
-			expect(taskOf(later, "T-20261104-02").acTotal).toBe(2);
-			expect(taskOf(later, "T-20261104-02").error).toContain("notices_json");
-			expect(taskOf(later, "T-20261103-01").error).toContain("notices_json");
-		});
-
 		test("stalled follows inbound_starved: COALESCE(last_event_at, dispatched_at) past 10 min, not on a live approval", async () => {
 			const ids = seedStalls();
 			const turns = turnsOf(await buildSnapshot(deps()));
@@ -1143,462 +891,5 @@ current: S2
 			// The shipped script still parses and its renderer draws what the server drew.
 			expect(clientRender()(snapshot, NOW, { view: "turns" })).toBe(html);
 		});
-	});
-
-	describe("TASK duration samples", () => {
-		const MIN = 60_000;
-		const DAY = 86_400_000;
-		const move = (db: Database, id: string, from: string, to: string, at: number): void => {
-			db.run(
-				"INSERT INTO task_transitions (task_id, from_status, to_status, actor, reason, at) VALUES (?, ?, ?, 'bot', '', ?)",
-				[id, from, to, at],
-			);
-		};
-
-		test("AC-4: registration to the first working → review move of the last 30 days, newest first", () => {
-			const db = new Database(dbPath, { strict: true });
-			// Registered NOW − 1 h: 01 went to review twice (the first counts), 03 once.
-			move(db, "T-20261104-01", "working", "review", NOW - 30 * MIN);
-			move(db, "T-20261104-01", "review", "working", NOW - 25 * MIN);
-			move(db, "T-20261104-01", "working", "review", NOW - 10 * MIN);
-			move(db, "T-20261104-03", "working", "review", NOW - 20 * MIN);
-			// No working → review move: blocked, and review entered from blocked.
-			move(db, "T-20261104-02", "working", "blocked", NOW - 5 * MIN);
-			move(db, "T-20261103-01", "blocked", "review", NOW - 15 * MIN);
-			// Its review move is 31 days old.
-			db.run("UPDATE tasks SET created_at = ? WHERE task_id = 'T-20261020-01'", [NOW - 40 * DAY]);
-			move(db, "T-20261020-01", "working", "review", NOW - 31 * DAY);
-			db.close();
-			const ro = new Database(dbPath, { readonly: true, strict: true });
-			try {
-				expect(taskDurationSamples(ro, NOW)).toEqual([40 * MIN, 30 * MIN]);
-			} finally {
-				ro.close();
-			}
-		});
-
-		test("AC-4: at most 200 samples, the newest ones", () => {
-			const db = new Database(dbPath, { strict: true });
-			// One transaction: 410 autocommitted writes take far longer than the 15 s test limit on a slow (WSL2) disk.
-			db.transaction(() => {
-				for (let i = 0; i < 205; i++) {
-					const id = `T-2026110${String(i).padStart(3, "0")}`;
-					db.run(
-						`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, repo, worktree, branch, agent, status,
-					acceptance_json, created_at, updated_at)
-					 VALUES (?, 't', 'L1', 'discord/dm/200000000000000001', ?, '/r', ?, ?, ?, 'review', '[]', ?, ?)`,
-						[id, `300000000000000001:${id}`, `/r/${id}`, `task/${id}`, id.toLowerCase(), NOW - DAY, NOW - DAY],
-					);
-					move(db, id, "working", "review", NOW - DAY + (i + 1) * MIN);
-				}
-			})();
-			db.close();
-			const ro = new Database(dbPath, { readonly: true, strict: true });
-			try {
-				const samples = taskDurationSamples(ro, NOW);
-				expect(samples.length).toBe(200);
-				expect(samples[0]).toBe(205 * MIN);
-				expect(samples[199]).toBe(6 * MIN);
-			} finally {
-				ro.close();
-			}
-		});
-	});
-});
-
-describe("dashboard-task-paused", () => {
-	const tempDir = useTempDirs();
-
-	const NOW = Date.parse("2026-11-26T00:00:00Z");
-	const TASK_ID = "T-20261126-01";
-
-	const task = (extra: Partial<TaskInfo> = {}): TaskInfo => ({
-		taskId: TASK_ID,
-		title: "멈춤 표시",
-		risk: "L1",
-		status: "working",
-		host: "local",
-		agent: "t-20261126-01",
-		runtime: "headless",
-		branch: `task/${TASK_ID}`,
-		open: true,
-		updatedAt: "2026-11-26T09:00:00+09:00",
-		acTotal: 1,
-		...extra,
-	});
-
-	describe("a paused TASK shows it in the detail panel", () => {
-		test("the status badge stays 진행 중; a separate 멈춤 중 badge appears only while paused", () => {
-			const paused = renderTaskDetail(TASK_ID, task({ pausedAt: NOW }));
-			expect(paused).toContain('<span class="badge is-info">진행 중</span><span class="badge is-warning" title=');
-			expect(paused).toContain(">멈춤 중</span>");
-			const running = renderTaskDetail(TASK_ID, task());
-			expect(running).toContain("진행 중");
-			expect(running).not.toContain("멈춤 중");
-		});
-	});
-
-	describe("snapshot pausedAt follows the ledger's pause and unpause marks", () => {
-		let home: string;
-		beforeEach(() => {
-			home = tempDir("jabbu-task-paused-");
-		});
-		test("unset, then set after a pause, unset again after a resume; status is never changed", async () => {
-			let now = NOW;
-			const store = openStore({
-				timezone: "Asia/Seoul",
-				path: join(home, "jabbu.db"),
-				clock: { now: () => now },
-				redact: (text) => text,
-			});
-			const row = store.tasks.register({
-				title: "멈춤",
-				risk: "L1",
-				originKey: "discord/ch/300000000000000001/t/100000000000000001",
-				threadRef: "300000000000000001:100000000000000001",
-				host: null,
-				repo: "/r/repo",
-				acceptance: [],
-				runtime: "headless",
-			});
-			const deps: SnapshotDeps = stubSnapshotDeps({ homeDir: home, now: () => now });
-			const read = async () => {
-				const snapshot = await buildSnapshot(deps);
-				if (!snapshot.tasks.ok) throw new Error("tasks section missing");
-				const found = snapshot.tasks.items.find((t) => t.taskId === row.taskId);
-				if (found === undefined) throw new Error("task missing");
-				return found;
-			};
-			expect((await read()).pausedAt).toBeUndefined();
-			now += 60_000;
-			store.tasks.pauseTask(row.taskId);
-			now += 60 * 60_000;
-			const paused = await read();
-			expect(paused.pausedAt).toBe(NOW + 60_000);
-			expect(paused.status).toBe("working");
-			store.tasks.unpauseTask(row.taskId);
-			const resumed = await read();
-			expect(resumed.pausedAt).toBeUndefined();
-			expect(resumed.status).toBe("working");
-			store.close();
-		});
-	});
-});
-
-describe("dashboard-task-work", () => {
-	const tempDir = useTempDirs();
-
-	const NOW = Date.parse("2026-11-26T00:00:00Z");
-	const TASK_ID = "T-20261126-01";
-	const AGENT = "t-20261126-01";
-
-	const task = (extra: Partial<TaskInfo> = {}): TaskInfo => ({
-		taskId: TASK_ID,
-		title: "작업 내역",
-		risk: "L3",
-		status: "working",
-		host: "local",
-		agent: AGENT,
-		runtime: "headless",
-		branch: `task/${TASK_ID}`,
-		open: true,
-		updatedAt: "2026-11-26T09:00:00+09:00",
-		acTotal: 8,
-		worker: { ok: true, status: "working" },
-		...extra,
-	});
-
-	/** The panel's read addresses for `agent`'s session origin. */
-	const addresses = (agent: string) => {
-		const origin = encodeURIComponent(taskOriginKey(agent));
-		return {
-			conversation: `data-conversation="api/thread/conversation?origin=${origin}"`,
-			live: `data-live="api/thread/live/events?origin=${origin}"`,
-		};
-	};
-
-	const flowChain = (): FlowChainInfo => ({
-		threadRef: "300000000000000001:100000000000000001",
-		originKey: "",
-		place: null,
-		title: "요청",
-		requestedAt: null,
-		updatedAt: "2026-11-26T09:00:00+09:00",
-		done: 0,
-		total: 1,
-		here: null,
-		now: "진행 중",
-		discordHref: "",
-		tasks: [
-			{
-				taskId: TASK_ID,
-				title: "작업 내역",
-				status: "working",
-				risk: "L3",
-				host: "local",
-				branch: `task/${TASK_ID}`,
-				createdAt: "2026-11-26T08:00:00+09:00",
-				acTotal: 8,
-				stage: { label: "작업", msg: "", tone: "run" },
-			},
-		],
-	});
-
-	const snapshotWith = (info: TaskInfo) =>
-		emptySnapshot({
-			generatedAt: "2026-11-26T09:00:00+09:00",
-			turns: { ok: true, items: [], threads: [] },
-			tasks: { ok: true, items: [info] },
-			flows: { ok: true, items: [flowChain()] },
-		});
-
-	describe("AC-1: 작업 내역 panel", () => {
-		test("a headless TASK's detail carries the panel on its own origin's conversation and live addresses", () => {
-			const html = renderTaskDetail(TASK_ID, task());
-			const { conversation, live } = addresses(AGENT);
-			expect(html).toContain(`aria-label="작업 내역" data-task-work="${TASK_ID}"`);
-			expect(html).toContain(conversation);
-			expect(html).toContain(live);
-			expect(html).toContain('data-running="1"');
-			expect(html).not.toContain("<form");
-		});
-
-		test("the flow view's item uses the same panel; a herdr TASK has none in either place", () => {
-			const headless = task();
-			expect(renderItemDetail(snapshotWith(headless), "flow", TASK_ID)).toContain(renderTaskWork(headless));
-			const herdr = task({ runtime: "herdr" });
-			expect(renderTaskWork(herdr)).toBe("");
-			expect(renderTaskDetail(TASK_ID, herdr)).not.toContain("data-task-work");
-			expect(renderItemDetail(snapshotWith(herdr), "flow", TASK_ID)).not.toContain("data-task-work");
-		});
-
-		test("a closed headless TASK keeps its conversation; an idle one opens no live stream", () => {
-			const closed = renderTaskWork(task({ status: "done", open: false, worker: { ok: true, status: "idle" } }));
-			expect(closed).toContain(addresses(AGENT).conversation);
-			expect(closed).toContain('data-running=""');
-		});
-
-		test("the page ships the panel (server render = client render) and its script compiles", () => {
-			const page = renderDashboardPage(snapshotWith(task()), { task: TASK_ID });
-			expect(page).toContain(renderTaskWork(task()));
-			const client = shipped<{ renderTaskWork: typeof renderTaskWork }>("renderTaskWork");
-			expect(client.renderTaskWork(task())).toBe(renderTaskWork(task()));
-		});
-	});
-
-	describe("AC-1: snapshot", () => {
-		let home: string;
-		beforeEach(() => {
-			home = tempDir("jabbu-task-work-");
-		});
-		test("TaskInfo.runtime is the row's runtime, and turns.threads carries no jabbu/task/ origin", async () => {
-			const store = openStore({
-				timezone: "Asia/Seoul",
-				path: join(home, "jabbu.db"),
-				clock: { now: () => NOW },
-				redact: (text) => text,
-			});
-			const chat = "discord/ch/300000000000000001/t/100000000000000001";
-			const registered = (title: string, runtime: "herdr" | "headless") =>
-				store.tasks.register({
-					title,
-					risk: "L1",
-					originKey: chat,
-					threadRef: "300000000000000001:100000000000000001",
-					host: null,
-					repo: "/r/repo",
-					acceptance: [],
-					runtime,
-				});
-			const headless = registered("헤드리스", "headless");
-			const herdr = registered("herdr", "herdr");
-			for (const [origin, id] of [
-				[chat, "m1"],
-				[taskOriginKey(headless.agent), `task:${headless.agent}:start:1`],
-			] as const) {
-				store.ensureOrigin(origin, join(home, "sessions", encodeURIComponent(origin)));
-				store.recordInbound({ originKey: origin, platformMessageId: id, textRef: "요청", threadRef: "ch:1" });
-			}
-			store.close();
-			const deps: SnapshotDeps = stubSnapshotDeps({ homeDir: home, now: () => NOW });
-			const snapshot = await buildSnapshot(deps);
-			if (!snapshot.tasks.ok || !snapshot.turns.ok) throw new Error("sections missing");
-			const runtimeOf = (id: string) => snapshot.tasks.ok && snapshot.tasks.items.find((t) => t.taskId === id)?.runtime;
-			expect(runtimeOf(headless.taskId)).toBe("headless");
-			expect(runtimeOf(herdr.taskId)).toBe("herdr");
-			const origins = snapshot.turns.threads.map((thread) => thread.originKey);
-			expect(origins).toContain(chat);
-			expect(origins.filter((origin) => origin.includes("jabbu/task/"))).toEqual([]);
-		});
-	});
-});
-
-const T0 = Date.parse("2026-11-04T01:00:00Z");
-const BASE_SHA = "c".repeat(40);
-
-interface MemoRig {
-	row: TaskRow;
-	files: Record<string, string>;
-	stamps: Record<string, { size: number; mtimeMs: number }>;
-	reads: { count: number };
-	stats: { count: number };
-	ops: TaskHostOps;
-	clock: { ms: number };
-	memo: TaskEvalMemo;
-}
-
-/** A registered task whose three documents are complete, on a fake host that counts reads and stats. */
-function memoRig(over: { statFiles?: boolean; failStat?: boolean } = {}): MemoRig {
-	const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-		timezone: "Asia/Seoul",
-		clock: { now: () => T0 },
-	});
-	const registered = ledger.register({
-		title: "memo",
-		risk: "L2",
-		originKey: "discord/ch/111111111111111111/t/222222222222222222",
-		threadRef: "111111111111111111:222222222222222222",
-		host: null,
-		repo: "/r/repo",
-		acceptance: acceptanceItems(["done"]),
-	});
-	ledger.setBaseSha(registered.taskId, BASE_SHA);
-	const row = ledger.require(registered.taskId);
-	const dir = docsDirOf(row);
-	const meta = {
-		taskId: row.taskId,
-		hostLabel: "local",
-		repo: row.repo,
-		worktree: row.worktree,
-		branch: row.branch,
-		agent: row.agent,
-		threadLink: "x",
-		registeredAt: T0,
-		timezone: "Asia/Seoul",
-	};
-	const spec = renderSpec(
-		meta,
-		{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: row.repo },
-		row.acceptance,
-	).replaceAll("- [ ] AC-", "- [x] AC-");
-	const outcome = [
-		`# ${row.taskId} Outcome 증거`,
-		"## 요약",
-		"바뀌었습니다.",
-		`## ${row.acceptance[0]?.id}`,
-		"- test: bun test → 5 pass 0 fail",
-		"",
-	].join("\n");
-	const files: Record<string, string> = {
-		[`${dir}/spec.md`]: spec,
-		[`${dir}/PROGRESS.md`]: renderProgress(row.taskId, T0, "Asia/Seoul"),
-		[`${dir}/outcome.md`]: outcome,
-	};
-	const stamps: MemoRig["stamps"] = {};
-	for (const [path, content] of Object.entries(files)) stamps[path] = { size: content.length, mtimeMs: T0 };
-	const reads = { count: 0 };
-	const stats = { count: 0 };
-	const unused = () => {
-		throw new Error("not used");
-	};
-	const ops: TaskHostOps = {
-		pathExists: unused,
-		createWorktree: unused,
-		removeWorktree: unused,
-		writeFile: unused,
-		commitDocs: unused,
-		commitOnTaskBranch: async () => "missing",
-		branchDiff: unused,
-		readPlan: unused,
-		removeRecords: unused,
-		readFile: async (path) => {
-			reads.count += 1;
-			return { ok: true, value: files[path] };
-		},
-		readBytes: unused,
-		runCheck: unused,
-		headOf: unused,
-		...(over.statFiles === false
-			? {}
-			: {
-					statFiles: async (paths) => {
-						stats.count += 1;
-						if (over.failStat === true) return { ok: false, error: "host down" };
-						return { ok: true, value: paths.map((path) => stamps[path]) };
-					},
-				}),
-	};
-	return { row, files, stamps, reads, stats, ops, clock: { ms: T0 }, memo: new TaskEvalMemo() };
-}
-
-describe("r55 opt F4: dashboard task evaluation memo", () => {
-	test("an unchanged task is served from the memo (one read, a stat per call)", async () => {
-		const rig = memoRig();
-		const first = await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		expect(first.ok).toBe(true);
-		expect(rig.reads.count).toBe(3);
-		expect(rig.stats.count).toBe(1);
-		const second = await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		expect(second).toBe(first);
-		expect(rig.reads.count).toBe(3);
-		expect(rig.stats.count).toBe(2);
-	});
-
-	test("a changed file re-reads and the judgement follows the new content", async () => {
-		const rig = memoRig();
-		const first = await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		expect(first.ok && first.judgement.current).toBe("S1");
-		const dir = docsDirOf(rig.row);
-		const progress = `${dir}/PROGRESS.md`;
-		rig.files[progress] = (rig.files[progress] ?? "").replace("current: S1", "current: S2");
-		rig.stamps[progress] = { size: (rig.files[progress] ?? "").length, mtimeMs: T0 + 1000 };
-		const second = await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		expect(second).not.toBe(first);
-		expect(second.ok && second.judgement.current).toBe("S2");
-		expect(rig.reads.count).toBe(6);
-	});
-
-	test("a reader without statFiles reads every time", async () => {
-		const rig = memoRig({ statFiles: false });
-		await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		expect(rig.reads.count).toBe(6);
-		expect(rig.stats.count).toBe(0);
-	});
-
-	test("a failed stat reads every time", async () => {
-		const rig = memoRig({ failStat: true });
-		await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		expect(rig.reads.count).toBe(6);
-		expect(rig.stats.count).toBe(2);
-	});
-
-	test("a failed evaluation is not stored", async () => {
-		const rig = memoRig();
-		const dir = docsDirOf(rig.row);
-		const outcome = `${dir}/outcome.md`;
-		const failing: TaskHostOps = {
-			...rig.ops,
-			readFile: async (path) => {
-				rig.reads.count += 1;
-				return path === outcome ? { ok: false, error: "host down" } : { ok: true, value: rig.files[path] };
-			},
-		};
-		const failed = await rig.memo.evaluate(rig.row, failing, () => rig.clock.ms);
-		expect(failed.ok).toBe(false);
-		expect(rig.reads.count).toBe(3);
-		const fixed = await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		expect(fixed.ok).toBe(true);
-		expect(rig.reads.count).toBe(6);
-	});
-
-	test("the backstop re-reads an unchanged task", async () => {
-		const rig = memoRig();
-		await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		rig.clock.ms += EVAL_MEMO_BACKSTOP_MS + 1;
-		await rig.memo.evaluate(rig.row, rig.ops, () => rig.clock.ms);
-		expect(rig.reads.count).toBe(6);
-		expect(rig.stats.count).toBe(2);
 	});
 });

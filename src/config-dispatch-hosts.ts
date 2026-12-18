@@ -1,5 +1,5 @@
 // `dispatchHosts` 및 `lanes.land.*.remotes` 설정 검증기: `config-validate.ts` 줄 수 상한을 지키기 위해 분리한다.
-import { HERDR_RUNTIME_REMOVED } from "./config-removed-keys";
+import { HERDR_RUNTIME_REMOVED, REMOVED_HOST_KEYS, TASK_CONFIG_REMOVED } from "./config-removed-keys";
 import {
 	asRecord,
 	type ConfigWarning,
@@ -11,7 +11,6 @@ import {
 	optionalString,
 	SSH_TARGET,
 } from "./config-validate";
-import { baseProblem } from "./ref-safety";
 
 export type DispatchHostRuntime = "ssh-omp";
 
@@ -52,23 +51,6 @@ export interface DispatchHostConfig {
 	memoryMax?: string;
 	pool?: DispatchHostPoolConfig;
 	repos?: Record<string, string>;
-	recordsDir?: string;
-	/** Branch-name rules of [TASK]s in this host's repositories (see {@link BranchRule}). */
-	branchRules?: BranchRule[];
-}
-
-/** A branch-name rule for the repositories under `repoPrefix` on a host: a new [TASK] there must give a matching `taskSpec.branch`. */
-export interface BranchRule {
-	/** Absolute directory on the host; matches on a path boundary, the longest prefix wins. */
-	repoPrefix: string;
-	/** Absolute repository paths the rule leaves out. */
-	exclude?: string[];
-	/** Regular expression the branch name must match. */
-	pattern: string;
-	/** A conforming name, shown when a branch is refused. */
-	example: string;
-	/** Ref a new [TASK] worktree in these repositories forks from unless `taskSpec.base` names one (default `HEAD`). */
-	base?: string;
 }
 
 const DISPATCH_HOST_KEYS = new Set([
@@ -82,10 +64,7 @@ const DISPATCH_HOST_KEYS = new Set([
 	"memoryMax",
 	"pool",
 	"repos",
-	"recordsDir",
-	"branchRules",
 ]);
-const BRANCH_RULE_KEYS = new Set(["repoPrefix", "exclude", "pattern", "example", "base"]);
 const POOL_KEYS = new Set([
 	"enabled",
 	"weight",
@@ -112,35 +91,11 @@ const HOST_STRING_RULES: Record<string, (value: unknown) => boolean> = {
 	workDir: isHostPath,
 	ompBin: isHostPath,
 	ompProfile: (value) => typeof value === "string" && OMP_PROFILE_PATTERN.test(value),
-	recordsDir: isRecordsPath,
 	memoryHigh: (value) => typeof value === "string" && MEMORY_LIMIT.test(value),
 	memoryMax: (value) => typeof value === "string" && MEMORY_LIMIT.test(value),
 };
 const FORBIDDEN_HOST_NAMES = new Set(["__proto__", "constructor", "prototype", "local", "auto"]);
 export const trimTrailing = (path: string): string => path.replace(/(?<=.)\/+$/, "");
-
-function checkBranchRules(configPath: string, value: unknown, field: string): void {
-	if (!Array.isArray(value)) invalid(configPath, field);
-	value.forEach((entry, index) => {
-		const at = `${field}[${index}]`;
-		const rule = asRecord(entry);
-		if (rule === undefined) invalid(configPath, at);
-		for (const key of Object.keys(rule)) if (!BRANCH_RULE_KEYS.has(key)) invalid(configPath, `${at}.${key}`);
-		if (!isRecordsPath(rule.repoPrefix)) invalid(configPath, `${at}.repoPrefix`);
-		const exclude = rule.exclude;
-		if (exclude !== undefined && (!Array.isArray(exclude) || !exclude.every(isRecordsPath)))
-			invalid(configPath, `${at}.exclude`);
-		if (typeof rule.pattern !== "string" || rule.pattern === "") invalid(configPath, `${at}.pattern`);
-		try {
-			new RegExp(rule.pattern);
-		} catch {
-			invalid(configPath, `${at}.pattern`);
-		}
-		if (typeof rule.example !== "string" || !/^[^\p{Cc}]+$/u.test(rule.example)) invalid(configPath, `${at}.example`);
-		if (rule.base !== undefined && (typeof rule.base !== "string" || baseProblem(rule.base) !== undefined))
-			invalid(configPath, `${at}.base`);
-	});
-}
 
 function checkHostPool(configPath: string, value: unknown, field: string): DispatchHostPoolConfig {
 	const pool = asRecord(value);
@@ -256,6 +211,9 @@ export function dispatchHostsOf(
 		if (record === undefined || typeof record.ssh !== "string" || !SSH_TARGET.test(record.ssh))
 			invalid(configPath, `dispatchHosts.${name}.ssh`);
 		const runtime = record.runtime;
+		for (const key of REMOVED_HOST_KEYS) {
+			if (record[key] !== undefined) invalid(configPath, `dispatchHosts.${name}.${key} (${TASK_CONFIG_REMOVED})`);
+		}
 		if (runtime === "herdr") invalid(configPath, `dispatchHosts.${name}.runtime (${HERDR_RUNTIME_REMOVED})`);
 		if (record.herdrBin !== undefined) invalid(configPath, `dispatchHosts.${name}.herdrBin (${HERDR_RUNTIME_REMOVED})`);
 		if (runtime !== undefined && runtime !== "ssh-omp") invalid(configPath, `dispatchHosts.${name}.runtime`);
@@ -267,8 +225,6 @@ export function dispatchHostsOf(
 			record.pool === undefined ? undefined : checkHostPool(configPath, record.pool, `dispatchHosts.${name}.pool`);
 		const repos =
 			record.repos === undefined ? undefined : checkHostRepos(configPath, record.repos, `dispatchHosts.${name}.repos`);
-		if (record.branchRules !== undefined)
-			checkBranchRules(configPath, record.branchRules, `dispatchHosts.${name}.branchRules`);
 		for (const key of Object.keys(record))
 			if (!DISPATCH_HOST_KEYS.has(key)) invalid(configPath, `dispatchHosts.${name}.${key}`);
 		out[name] = {
@@ -280,7 +236,6 @@ export function dispatchHostsOf(
 			...(ompArgs !== undefined ? { ompArgs } : {}),
 			...(pool !== undefined ? { pool } : {}),
 			...(repos !== undefined ? { repos } : {}),
-			...(Array.isArray(record.branchRules) ? { branchRules: record.branchRules as BranchRule[] } : {}),
 		};
 	}
 	if (Object.keys(hosts).some((name) => /[\p{Cc}\p{Cf}]/u.test(name))) {

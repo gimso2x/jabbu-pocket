@@ -19,27 +19,6 @@ export const PROTECTED_HOME_DIRS = [
 	".docker",
 ] as const;
 
-/**
- * Subset of {@link PROTECTED_HOME_DIRS} safe for `agy` `read_file(...)` deny rules: narrows `.gemini` and drops
- * `.omp/agent` so `agy` can still read skills and rules under `~/.gemini/` and `~/.omp/agent/`.
- */
-export const AGY_PROTECTED_HOME_DIRS = [
-	".jabbu/secrets",
-	".ssh",
-	".gnupg",
-	".aws",
-	".agy-accounts",
-	".git-credentials",
-	".netrc",
-	".config/gh",
-	".config/gcloud",
-	".npmrc",
-	".kube",
-	".docker",
-	".gemini/oauth_creds.json",
-	".gemini/antigravity-cli",
-] as const;
-
 /** The real path of `path`; a path that is not there stays as given. */
 export function realOrSelf(path: string): string {
 	try {

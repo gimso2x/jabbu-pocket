@@ -17,7 +17,7 @@ import { cutCodePointSafe } from "../channel/text";
 import { buildChildEnv } from "../omp/env";
 import { branchProblem } from "../ref-safety";
 import type { LaneExternalPr } from "../store/lane-meta";
-import { oneLine } from "../tasks/docs";
+import { oneLine } from "./docs";
 import { runTreeProc } from "./proc-runner";
 import { failureLine } from "./verify";
 

@@ -1,20 +1,13 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { sampleHostPressure } from "../src/daemon/host-pressure";
-import { DiscordChannel } from "../src/discord/channel";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import { buildWorkStartTool } from "../src/lanes/tools";
-import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { FreezeState } from "../src/ops/freeze";
 import type { ApprovalResult } from "../src/safety/approval";
-import { startTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
-import type { TaskHostOps, TaskResumeOps } from "../src/tasks/host";
-import { TaskLedger } from "../src/tasks/ledger";
-import type { WorkerTier } from "../src/tasks/worker-tier";
 import type { CgroupMemory } from "../src/turn/cgroup-memory";
 import {
 	DISK_MIN_FREE_BYTES,
@@ -31,24 +24,16 @@ import {
 	ompRpcSessions,
 	ompRpcSessionsByHome,
 	type ProcCmdlineReader,
-	type SessionCeilingGate,
 } from "../src/turn/host-sessions";
 import { startCapacity } from "../src/turn/start-capacity";
-import { CHANNEL, makeHome, OWNER, type TestHome } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
-import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
-import { fakeMailbox } from "./helpers/local-task";
 
 // T-20261121-06: a start-time host-capacity gate over `startCapacity` — memory
-// (host MemAvailable and the visible cgroup budgets) and disk refuse a new lane, reservation or [TASK] with the
+// (host MemAvailable and the visible cgroup budgets) and disk refuse a new lane or reservation with the
 // measured reason, the owner's explicit `force` passes, and a busy load only warns.
 describe("host-capacity-start", () => {
-	const GIB = 1024 ** 3;
-	/** 2026-10-26 15:00 KST: the task id of this harness's first [TASK] reads `T-20261026-01`. */
-	const NOW = Date.parse("2026-10-26T06:00:00Z");
-
 	/** A cgroup budget `pct`% free on a `v2` hierarchy (only `freePct` feeds the gate). */
 	const budget = (pct: number) => ({
 		path: "/cg/app.slice",
@@ -224,166 +209,6 @@ describe("host-capacity-start", () => {
 			await h.settle();
 			expect(outcome.handled).toBeTrue();
 			expect(h.store.getLaneReservation(reservation.id)?.state).toBe("started");
-		});
-	});
-
-	describe("[TASK] dispatch capacity", () => {
-		const SPEC = {
-			title: "로그 회전",
-			risk: "L2" as const,
-			goal: "로그 회전을 넣는다",
-			scope: ["src/log.ts"],
-			exclusions: ["배포"],
-			acceptance: ["회전 테스트가 통과한다"],
-			repo: "/r/repo",
-		};
-		const WORKER: WorkerTier = { tier: "low", tierReason: "시작", model: null };
-
-		/** `startTask` deps over an in-memory ledger, a fake host, a recording process runner and the given host readers. */
-		function taskHarness(
-			hostLoad: Partial<HostLoadReader>,
-			hostSessions?: SessionCeilingGate,
-			overrides?: {
-				headOf?: TaskHostOps["headOf"];
-				removeWorktree?: TaskHostOps["removeWorktree"];
-			},
-		): {
-			deps: TaskDispatchDeps;
-			ledger: TaskLedger;
-			opsCalls: string[];
-			runnerCalls: string[][];
-			logs: string[];
-		} {
-			const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
-				timezone: "Asia/Seoul",
-				clock: { now: () => NOW },
-			});
-			const transport = new FakeDiscordTransport();
-			const logs: string[] = [];
-			const opsCalls: string[] = [];
-			const runnerCalls: string[][] = [];
-			const ops: TaskHostOps & TaskResumeOps = {
-				pathExists: async (path) => {
-					opsCalls.push(`exists ${path}`);
-					return { ok: true, value: false };
-				},
-				createWorktree: async (input) => {
-					opsCalls.push(`worktree ${input.branch}`);
-					return { ok: true, value: null };
-				},
-				removeWorktree: async (input) => {
-					if (overrides?.removeWorktree !== undefined) return overrides.removeWorktree(input);
-					opsCalls.push(`remove ${input.branch}`);
-				},
-				writeFile: async (path) => {
-					opsCalls.push(`write ${path}`);
-					return { ok: true, value: null };
-				},
-				readFile: async () => ({ ok: true, value: undefined }),
-				readBytes: async () => ({ ok: true, value: undefined }),
-				readPlan: async () => ({ ok: true, value: undefined }),
-				removeRecords: async () => {},
-				commitOnTaskBranch: async () => {
-					throw new Error("not used by a start");
-				},
-				branchDiff: async () => ({ ok: true, value: "" }),
-				progressLag: async () => {
-					throw new Error("not used by a start");
-				},
-				commitDocs: async (input) => {
-					opsCalls.push(`commit ${input.taskId}`);
-					return { ok: true, value: "abc1234" };
-				},
-				runCheck: async () => {
-					throw new Error("not used by a start");
-				},
-				// A start stores the new worktree's HEAD as the row's base.
-				headOf: async (worktree) =>
-					overrides?.headOf !== undefined ? overrides.headOf(worktree) : { sha: "e".repeat(40), clean: true },
-			};
-			const run: ProcessRunner = async (cmd) => {
-				runnerCalls.push(cmd);
-				return { code: 0, stdout: "{}", timedOut: false };
-			};
-			const deps: TaskDispatchDeps = {
-				ledger,
-				originKey: "discord/ch/111111111111111111/t/222222222222222222",
-				threadRef: () => "111111111111111111:222222222222222222",
-				rootText: () => "[TASK] L2 로그 회전\n목표: 회전",
-				channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
-				now: () => NOW,
-				timezone: "Asia/Seoul",
-				workspaceDir: "/ws",
-				secretsDir: "/secrets",
-				headless: fakeMailbox().port,
-				hostOps: () => ops,
-				diskHeadroom: (path) => ({ path, freeBytes: 80 * GIB, totalBytes: 100 * GIB }),
-				hostLoad,
-				...(hostSessions === undefined ? {} : { hostSessions }),
-				run,
-				// The harness models an owner-confirmed force: the force test's start passes its card.
-				confirmForce: async () => true,
-				recordPrompt: () => undefined,
-				log: {
-					info: (event, fields) => logs.push(JSON.stringify({ event, fields })),
-					warn: (event, fields) => logs.push(JSON.stringify({ event, fields })),
-				},
-			};
-			return { deps, ledger, opsCalls, runnerCalls, logs };
-		}
-
-		test("a tight host refuses before anything is registered, created or started", async () => {
-			const { deps, ledger, opsCalls, runnerCalls } = taskHarness(tighteningHost({ value: true }));
-			const out = await startTask(deps, { spec: SPEC, task: "회전을 구현해", host: null, worker: WORKER });
-			expect(out).toBe("시작 거부: cgroup v2 high 여유 5.0% (기준 10%)");
-			expect(ledger.list()).toEqual([]);
-			expect([opsCalls, runnerCalls]).toEqual([[], []]);
-		});
-
-		test("the owner's explicit force registers and starts the task", async () => {
-			const { deps, ledger } = taskHarness(tighteningHost({ value: true }));
-			const out = await startTask(deps, {
-				spec: SPEC,
-				task: "회전을 구현해",
-				host: null,
-				worker: WORKER,
-				force: true,
-			});
-			expect(out).toContain("T-20261026-01 등록·시작했습니다");
-			expect(ledger.require("T-20261026-01").status).toBe("working");
-		});
-
-		test("a failed worktree cleanup is logged and named instead of claiming the rollback", async () => {
-			let cleaned: string | undefined;
-			const { deps, logs } = taskHarness(tighteningHost({ value: false }), undefined, {
-				headOf: async () => {
-					throw new Error("head boom");
-				},
-				removeWorktree: async (input) => {
-					cleaned = input.worktree;
-					throw new Error("worktree locked");
-				},
-			});
-			const out = await startTask(deps, { spec: SPEC, task: "회전을 구현해", host: null, worker: WORKER });
-			expect(out).toContain("head boom");
-			expect(out).not.toContain("등록을 되돌렸습니다");
-			expect(out).toContain("워크트리 정리 실패");
-			expect(out).toContain("worktree locked");
-			expect(cleaned).toBeDefined();
-			expect(out).toContain(cleaned ?? "");
-			expect(out).toContain("남아 있을 수 있습니다");
-			expect(logs.some((line) => line.includes("task_worktree_cleanup_failed"))).toBe(true);
-		});
-
-		test("a host omp session at its ceiling refuses before anything is registered", async () => {
-			const { deps, ledger, opsCalls, runnerCalls } = taskHarness(tighteningHost({ value: false }), {
-				ceiling: 1,
-				list: oneSession,
-			});
-			const out = await startTask(deps, { spec: SPEC, task: "회전을 구현해", host: null, worker: WORKER });
-			expect(out).toBe("시작 거부: 호스트 omp 세션 1개 (상한 1)");
-			expect(ledger.list()).toEqual([]);
-			expect([opsCalls, runnerCalls]).toEqual([[], []]);
 		});
 	});
 

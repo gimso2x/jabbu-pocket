@@ -43,7 +43,7 @@ export function uncertainNoticeText(row: InboundRow, reason: UncertainReason): s
 	);
 }
 
-/** The notice of an already-parked row. Monitor origins have no owner thread; [TASK] rows get no delivery (`recordAnswer`). */
+/** The notice of an already-parked row. Monitor origins have no owner thread; task-worker rows get no delivery (`recordAnswer`). */
 export function notifyUncertainParked(
 	store: UncertainNoticeStore,
 	log: Logger,
@@ -73,7 +73,7 @@ export function notifyUncertainParked(
 /**
  * The boot sweep for rows a crash parked between the park and the notice (the two are not one transaction): every
  * `uncertain` row with no `uncertain:<id>` delivery yet is told — exactly once. Rows the owner already retried or
- * closed left `uncertain`, so they are not here; monitor and [TASK] origins get no owner thread notice. A row parked past
+ * closed left `uncertain`, so they are not here; monitor and task-worker origins get no owner thread notice. A row parked past
  * the ledger retention is NOT told: gc may already have removed its delivered notice (`uncertain` rows never leave the
  * ledger, confirmed deliveries do), and re-posting it would be a duplicate. Returns the rows told.
  */

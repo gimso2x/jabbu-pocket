@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	chmodSync,
@@ -17,8 +16,6 @@ import { openBotStore } from "../src/core/origin";
 import { startIpcServer } from "../src/daemon/ipc";
 import { packageVersion } from "../src/daemon/package-version";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
-import { acceptanceItems } from "../src/tasks/docs";
-import { openTaskLedger } from "../src/tasks/ledger";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runCliCapture, runMain } from "./helpers/daemon-process";
 import { emptyStatus } from "./helpers/status-report";
@@ -32,10 +29,10 @@ describe("cli-capture", () => {
 
 	describe("runCliCapture", () => {
 		test("answers like runMain: the exit code, stdout and stderr of one call", async () => {
-			const listed = await runCliCapture(home.dir, ["tasks", "list", "--json"]);
+			const listed = await runCliCapture(home.dir, ["monitors", "list", "--json"]);
 			expect(listed.code).toBe(0);
 			expect(listed.stdout).not.toBe("");
-			for (const args of [["drain", "--bogus"], ["no-such-command"], ["tasks", "list", "--json"]]) {
+			for (const args of [["drain", "--bogus"], ["no-such-command"], ["monitors", "list", "--json"]]) {
 				const inProcess = await runCliCapture(home.dir, args);
 				expect(inProcess).toEqual(await runMain(home.dir, args));
 			}
@@ -87,7 +84,6 @@ describe("cli-help", () => {
 		"restore",
 		"reload",
 		"monitors",
-		"tasks",
 		"skills",
 		"dashboard",
 		"units",
@@ -146,7 +142,7 @@ describe("cli-help", () => {
 			const runs = await Promise.all([
 				runMain(home.dir, ["skills", "lock", "--help"]),
 				runMain(home.dir, ["quota", "status", "--help"]),
-				runMain(home.dir, ["tasks", "list", "--help"]),
+				runMain(home.dir, ["monitors", "list", "--help"]),
 			]);
 			for (const run of runs) {
 				expect(run.code, run.stderr).toBe(2);
@@ -211,19 +207,16 @@ describe("cli-low", () => {
 			expect(run.stderr).not.toMatch(/^\s+feedback\b/m);
 		});
 
-		test("the retired briefing and offsite commands are unknown: usage text, exit 2; tasks flow is a one-line usage error", async () => {
-			const [briefing, offsite, flow] = await Promise.all([
+		test("the retired briefing and offsite commands are unknown: usage text, exit 2", async () => {
+			const [briefing, offsite] = await Promise.all([
 				runMain(home.dir, ["briefing", "--out", join(home.dir, "b.png")]),
 				runMain(home.dir, ["offsite"]),
-				runMain(home.dir, ["tasks", "flow", "--out", join(home.dir, "flow")]),
 			]);
 			for (const run of [briefing, offsite]) {
 				expect(run.code).toBe(2);
 				expect(run.stderr.startsWith("usage: jabbu-pocket <command>")).toBe(true);
-				expect(run.stderr).not.toMatch(/briefing|offsite \[|tasks flow/);
+				expect(run.stderr).not.toMatch(/briefing|offsite \[/);
 			}
-			expectUsageLine(flow, "tasks");
-			expect(flow.stderr).toBe("tasks: unknown subcommand flow (jabbu-pocket --help)\n");
 		});
 
 		test("drain --timeout '' is refused instead of meaning 0 minutes", async () => {
@@ -560,96 +553,11 @@ describe("cli-low", () => {
 		});
 	});
 
-	describe("tasks CLI reads (qa-l low B)", () => {
-		const dbPath = () => join(home.dir, "jabbu.db");
-		function registerTask(title: string): string {
-			const ledger = openTaskLedger(dbPath(), "Asia/Seoul");
-			const row = ledger.register({
-				title,
-				risk: "L2",
-				originKey: "discord/dm/200000000000000001/t/700000000000000001",
-				threadRef: "200000000000000001:700000000000000001",
-				host: null,
-				repo: "/r/repo",
-				acceptance: acceptanceItems(["a"]),
-			});
-			ledger.close();
-			return row.taskId;
-		}
-
-		// qa-l #45: a title with a terminal escape must not forge a row or move the cursor.
-		test("tasks list escapes control characters of ledger text", async () => {
-			registerTask("real\u001b[2K\nforged  working  L0");
-			const list = await runCliCapture(home.dir, ["tasks", "list"]);
-			expect(list.code, list.stderr).toBe(0);
-			expect(list.stdout).not.toContain("\u001b");
-			expect(list.stdout).toContain("\\u001b[2K\\u000aforged");
-			expect(list.stdout.trimEnd().split("\n")).toHaveLength(1);
-		});
-
-		// qa-l #40: an owner-paused task reads as paused in the text list and the json.
-		test("tasks list marks a paused task in text and json", async () => {
-			const id = registerTask("pausable");
-			const ledger = openTaskLedger(dbPath(), "Asia/Seoul");
-			ledger.pauseTask(id);
-			ledger.close();
-			expect((await runCliCapture(home.dir, ["tasks", "list"])).stdout).toContain("(멈춤)");
-			const json = JSON.parse((await runCliCapture(home.dir, ["tasks", "list", "--json"])).stdout) as {
-				tasks: Array<{ paused: boolean }>;
-			};
-			expect(json.tasks.map((task) => task.paused)).toEqual([true]);
-		});
-
-		test("tasks and monitors reject extra positional arguments instead of silently dropping them", async () => {
-			const id = registerTask("one-target");
-			expect((await runCliCapture(home.dir, ["tasks", "show", id, "extra"])).code).toBe(2);
-			expect((await runCliCapture(home.dir, ["tasks", "list", "extra"])).code).toBe(2);
-			// The mutating case: two ids on close must close nothing, not just the first.
-			const closed = await runCliCapture(home.dir, ["tasks", "close", id, id, "--as", "done"]);
-			expect(closed.code, closed.stderr).toBe(2);
-			const ledger = openTaskLedger(dbPath(), "Asia/Seoul");
-			expect(ledger.require(id).status).not.toBe("done");
-			ledger.close();
+	describe("monitors CLI reads", () => {
+		test("monitors rejects extra positional arguments instead of silently dropping them", async () => {
 			const monitorShown = await runCliCapture(home.dir, ["monitors", "show", "nosuch", "extra"]);
 			expect(monitorShown.code, monitorShown.stderr).toBe(2);
 			expect(monitorShown.stderr).toContain("too many arguments");
-		});
-
-		test("tasks flags belong to their subcommand: --as only for close, --json only for list", async () => {
-			const id = registerTask("flag-target");
-			expect((await runCliCapture(home.dir, ["tasks", "list", "--as", "done"])).code).toBe(2);
-			expect((await runCliCapture(home.dir, ["tasks", "show", id, "--as", "done"])).code).toBe(2);
-			expect((await runCliCapture(home.dir, ["tasks", "close", id, "--json"])).code).toBe(2);
-			expect((await runCliCapture(home.dir, ["tasks", "list", "--json"])).code).toBe(0);
-			const closed = await runCliCapture(home.dir, ["tasks", "close", id, "--as", "done"]);
-			expect(closed.code, closed.stderr).toBe(0);
-		});
-
-		// qa-l #44: a ledger from before task_transitions existed shows its task with an empty history.
-		test("tasks show on a ledger without task_transitions is not a raw SQLiteError", async () => {
-			const id = registerTask("old ledger");
-			const db = new Database(dbPath(), { strict: true });
-			db.run("DROP TABLE task_transitions");
-			db.close();
-			const show = await runCliCapture(home.dir, ["tasks", "show", id]);
-			expect(show.stderr).not.toContain("SQLiteError");
-			expect(JSON.parse(show.stdout.trim().split("\n")[0] ?? "{}").history).toEqual([]);
-		});
-
-		// qa-l #43: a WAL ledger on a read-only directory cannot create -shm/-wal; it is still read (immutable).
-		test("tasks list and show read a WAL ledger in a read-only directory", async () => {
-			const id = registerTask("on a read-only medium");
-			expect(existsSync(`${dbPath()}-wal`)).toBe(false);
-			chmodSync(home.dir, 0o555);
-			try {
-				const list = await runCliCapture(home.dir, ["tasks", "list", "--json"]);
-				expect(list.code, list.stderr).toBe(0);
-				expect(JSON.parse(list.stdout).tasks).toHaveLength(1);
-				const show = await runCliCapture(home.dir, ["tasks", "show", id]);
-				expect(show.stderr).not.toContain("SQLiteError");
-			} finally {
-				chmodSync(home.dir, 0o755);
-			}
 		});
 	});
 });

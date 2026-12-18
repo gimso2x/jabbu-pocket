@@ -43,8 +43,8 @@ export const BACKUP_USAGE = `  backup [--keep N] [--max-bundle-bytes N]    consi
 `;
 
 export const FREEZE_USAGE = `  freeze [--reason <t>]          write <home>/FROZEN: remote dispatch, monitor fires, new work lanes, running lanes' automatic
-                                 re-prompts, pending autonomous rows (peer mentions, monitor and lane-directive rows), task
-                                 reminders and skill reviews stop within seconds (owner chat turns keep
+                                 re-prompts, pending autonomous rows (peer mentions, monitor and lane-directive rows)
+                                 and skill reviews stop within seconds (owner chat turns keep
                                  working); a due 'at' monitor waits and fires once after unfreeze; the 'frozen' gate stays
                                  open until unfreeze
 `;
@@ -213,26 +213,9 @@ export const MONITORS_USAGE = `  monitors add --json <spec>     create a monitor
   monitors test <id|name>        fire once now (a script monitor runs its check first)
 `;
 
-export const TASKS_USAGE = `  tasks list [--json]            [TASK] registry
-  tasks show <id>                registry row, transition history and the current Outcome judgement
-  tasks check <id>               judge now; the running daemon posts/reacts like its sweep does
-  tasks land <id>                retry the landing of a task in review (same as the 머지 button; the daemon must run)
-  tasks close <id> --as done|cancelled   human-only completion (the bot can never do this); worktree and branch stay
-  tasks pause <id>               owner pause: the sweep holds prompts, stale notice and auto-merge; the worker gets an Esc
-  tasks resume <id>              lifts the pause (sweep hold only; the worker is not prompted)
-  tasks queue list [--status queued|needs_approval|dispatching|dispatched|failed|cancelled|all] [--json]   backlog queue
-  tasks queue add --origin <key> --spec <file> --task <file|text> [--priority N] [--campaign <id>] [--dedupe <key>]
-                                 [--source manual|retro|monitor] [--ttl-hours N] [--host <name>] [--thread <ts>] [--worker agy]
-                                 validated when queued (risk floor, handoff scan, scope protected paths, branch/base);
-                                 an L3+ or high-risk brief waits as needs_approval — only the owner card releases it, never the CLI
-  tasks queue cancel <queue_id>  cancel a waiting row (never one already dispatching)
-  tasks queue resume             release the auto-dispatch circuit breaker (owner action after 3 consecutive failures)
-`;
-
 export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a lane's or conversation's omp session read-only: user text, assistant
                                  text and tool calls, one line each (last N, default 10, then new entries); the file is the
                                  one the daemon's running child has open, else the one the next child would resume; Ctrl-C stops
-  lanes watch <T-YYYYMMDD-NN>    the same for a local TASK worker: the newest omp session of its worktree
   lanes agents <lane|origin>     the sub-agents the lane's session has now: its transcript folder beside the session
                                  file (name, last write, size), newest first; read-only, the daemon need not be running
   lanes attach <lane> [--wait] [--keep-paused]
@@ -246,7 +229,7 @@ export const SKILLS_USAGE = `  skills rollback <name>         restore an install
                                  SKILL.md under revisions/)
 `;
 
-export const SKILLMAP_USAGE = `  skillmap [--days 30] [--write]  table of which tier and worker worked for which kind of finished [TASK]/lane work;
+export const SKILLMAP_USAGE = `  skillmap [--days 30] [--write]  table of which tier and worker worked for which kind of finished lane work;
                                  --write also saves workspace/skill-map.md (generated; jabbu_dispatch points to it)
 `;
 
@@ -255,17 +238,17 @@ export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
                                  /api/snapshot, a turn's waterfall at /api/turn/<id>/trace, a background job's
                                  waterfall at /api/job/trace?name=<name>, a monitor's masked instruction and runs at
                                  /api/monitor/detail?id=<id>, a conversation's masked omp session at
-                                 /api/thread/conversation?origin=<key>, a lane's or [TASK]'s change at /api/diff?lane=<name>|task=<id>, what its running turn
+                                 /api/thread/conversation?origin=<key>, a lane's change at /api/diff?lane=<name>, what its running turn
                                  is writing at /api/thread/live?origin=<key> (stream: /api/thread/live/events) (also
                                  under a prefix like /task/); --port/--bind override config
                                  dashboard {port, bind?, allowedHosts?, opsStatus?, usageLimits?, peerHomes?}; no port in either → exit 2
 `;
 
 export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
-                                 read-only overnight summary without a model turn: finished/discarded/held lanes, done/failed/rework [TASK]s,
+                                 read-only overnight summary without a model turn: finished/discarded/held lanes, done/failed/rework lane counts,
                                  approval card outcomes, what needs the owner now (open cards, handoff waits, failed_ambiguous and uncertain rows),
                                  open health gates, default window 24h; empty sections are left out
 `;
 
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${BRIEF_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${BRIEF_USAGE}`;

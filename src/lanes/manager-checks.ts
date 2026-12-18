@@ -5,10 +5,9 @@ import type { TaskCheck } from "../lane-meta-deps";
 import type { ApprovalOutcome } from "../safety/approval";
 import type { LaneChecksInconclusive } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import { type TaskChecksRun, taskChecksOf } from "../tasks/checker";
-import { runWorktreeChecks } from "../tasks/evaluate";
-import type { TaskHostOps } from "../tasks/host";
-import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../tasks/signals";
+import { type TaskChecksRun, taskChecksOf } from "./checker";
+import { runWorktreeChecks } from "./evaluate";
+import type { TaskHostOps } from "./host";
 import { askLaneCard } from "./integrity-approval";
 import {
 	CHECK_DETAIL_MAX,
@@ -19,6 +18,7 @@ import {
 } from "./manager-constants";
 import type { LaneManagerDeps, SettleOutcome } from "./manager-types";
 import { currentRuntime } from "./runtime";
+import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "./signals";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED } from "./status";
 
 /** What the claim checks need of their lane manager. */

@@ -41,13 +41,9 @@ export class DiscordBinding implements ChannelBinding {
 			peerBots: discord.peerBots,
 			peerHopLimit: deps.config.peerHopLimit,
 			presets: deps.config.presets,
-			isTaskRoot: (threadRef) => store.tasks.isTaskRoot(threadRef),
-			isManagedThread: (threadRef) =>
-				(store.getLaneByThread(threadRef)?.status ?? "closed") !== "closed" ||
-				store.tasks.getByThread(threadRef).some((row) => row.status !== "done"),
-			// Status-blind: a closed lane's or done task's row proves its thread existed; a 404 after restart is deletion.
-			wasManagedThread: (threadRef) =>
-				store.getLaneByThread(threadRef) !== undefined || store.tasks.getByThread(threadRef).length > 0,
+			isManagedThread: (threadRef) => (store.getLaneByThread(threadRef)?.status ?? "closed") !== "closed",
+			// Status-blind: a closed lane's row proves its thread existed; a 404 after restart is deletion.
+			wasManagedThread: (threadRef) => store.getLaneByThread(threadRef) !== undefined,
 			openFollowups: (threadRef) => store.followups.openCount(threadRef),
 			// Status-blind like `wasManagedThread`: a closed row still proves its thread existed, so a
 			// notice recorded in the same transaction that closed the row is not replied in the parent.

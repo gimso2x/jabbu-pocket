@@ -6,9 +6,9 @@ import {
 	type HostHealthCache,
 	type HostHealthProblem,
 } from "../ops/host-health";
-import type { SshOmpRow } from "../tasks/ssh-omp-runtime";
 import { dispatchEnv, realProcessRunner, remoteShellQuote } from "./omp";
 import { secretsCwdProblem } from "./secrets-cwd";
+import type { SshOmpRow } from "./ssh-omp-runtime";
 
 type StartResult = { ok: true; paneId: string } | { ok: false; error: string };
 
@@ -100,7 +100,7 @@ async function resolveRemoteCwd(sshTarget: string, cwd: string, run?: ProcessRun
 }
 
 /**
- * The check every remote start shares — free-form dispatch and [TASK] start/resume alike: the cached light check
+ * The check every remote start shares — free-form remote dispatch: the cached light check
  * (one ssh at most per TTL, never a silent fallback to `$HOME`) must pass, the health read verifies the effective
  * omp profile (the host's, else the bot's), and the host-resolved directory (or a direct `realpath` when the check
  * is `unparsable`) must clear the secrets-directory rule. Returns the directory or `시작 거부: <host> <사유>`.

@@ -6,7 +6,7 @@ import { ownerQuestionOf } from "../src/lanes/owner-silence";
 import { parseExternalPrInput } from "../src/lanes/pr";
 import { runTreeProc } from "../src/lanes/proc-runner";
 import { parseQaVerdict } from "../src/lanes/qa";
-import { bunRunner } from "../src/tasks/land-tla-covered";
+import { buildChildEnv } from "../src/omp/env";
 import { aliveNotZombie as alive } from "./helpers/process-wait";
 import { within } from "./helpers/within";
 
@@ -184,6 +184,15 @@ describe("runTreeProc", () => {
 });
 
 describe("bunRunner", () => {
+	/** `bun <script>` in `cwd` through the lane process runner, as the retired covered-file refresh ran it. */
+	const bunRunner = (argv: string[], { cwd, signal }: { cwd: string; signal: AbortSignal }) =>
+		runTreeProc([process.execPath, ...argv], {
+			cwd,
+			env: buildChildEnv({ LC_ALL: "C" }),
+			signal,
+			timeoutMs: 600_000,
+			program: "bun",
+		});
 	test("abort kills the bun child and its setsid sleeper, and returns promptly", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-bun-runner-abort-"));
 		let sleeper: number | undefined;

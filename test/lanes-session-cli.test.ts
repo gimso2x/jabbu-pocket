@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +11,6 @@ import { createLogger } from "../src/log";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { listSubAgents, renderSubAgentLines } from "../src/ops/subagents";
 import { redact } from "../src/redact";
-import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
@@ -130,7 +128,6 @@ describe("lanes-watch", () => {
 	const MAIN = join(import.meta.dir, "..", "src", "main.ts");
 	/** A home directory and a host name, put together at run time so the public core carries neither literal. */
 	const HOME = ["", "home", "ubuntu"].join("/");
-	const SECOND_OCI_HOST = ["oci", 2].join("");
 
 	const entry = (role: string, content: unknown, timestamp = "2026-11-13T01:02:03.000Z"): string =>
 		`${JSON.stringify({ type: "message", id: "e", parentId: null, timestamp, message: { role, content } })}\n`;
@@ -459,17 +456,6 @@ describe("lanes-watch", () => {
 	describe("jabbu-pocket lanes watch <TASK id>", () => {
 		let env: Record<string, string>;
 
-		/** A `tasks` row as the dispatcher writes it; `host` null is a local TASK. */
-		function insertTask(taskId: string, host: string | null, worktree: string): void {
-			const db = new Database(join(home.dir, "jabbu.db"), { strict: true });
-			db.run(TASK_SCHEMA);
-			db.query(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-				acceptance_json, created_at, updated_at) VALUES (?, 't', 'L1', 'o', 'C1:T1', ?, '/r', ?, 'b', 'a', 'working', '[]', 0, 0)`,
-			).run(taskId, host, worktree);
-			db.close();
-		}
-
 		beforeEach(() => {
 			home = makeHome("jabbu-lanes-watch-task-");
 			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
@@ -487,44 +473,6 @@ describe("lanes-watch", () => {
 			);
 			expect(ompSessionDirFor("/tmp/a/b", HOME, "/s", "/tmp")).toBe("/s/-tmp-a-b");
 			expect(ompSessionDirFor("/opt/x/y", HOME, "/s", "/tmp")).toBe("/s/--opt-x-y--");
-		});
-
-		test("AC-4: a local TASK's worker session prints a new entry within 2 s", async () => {
-			const worktree = join(env.HOME as string, "work", "proj-t-20261113-09");
-			mkdirSync(worktree, { recursive: true });
-			insertTask("T-20261113-09", null, worktree);
-			const dir = ompSessionDirFor(worktree, env.HOME as string, join(env.PI_CODING_AGENT_DIR as string, "sessions"));
-			mkdirSync(dir, { recursive: true });
-			const older = join(dir, "2026-11-12T00-00-00-000Z_old.jsonl");
-			const file = join(dir, "2026-11-13T00-00-00-000Z_new.jsonl");
-			writeFileSync(older, entry("user", "옛 세션"));
-			utimesSync(older, new Date(1_000_000), new Date(1_000_000));
-			writeFileSync(file, entry("user", "워커 시작"));
-
-			const out = collector();
-			const { controller, done } = watch(out, { env }, ["watch", "T-20261113-09"]);
-			await out.next((line) => line.endsWith("user: 워커 시작"), 2_000);
-			appendFileSync(file, entry("assistant", [{ type: "text", text: "워커가 일하는 중" }]));
-			await out.next((line) => line.endsWith("assistant: 워커가 일하는 중"), 2_000);
-			controller.abort();
-			expect(await done).toBe(0);
-			expect(out.lines).toContain(`watching TASK T-20261113-09 (${worktree})`);
-			expect(out.lines.some((line) => line.startsWith(`file ${file} `))).toBe(true);
-		});
-
-		test("AC-4: a remote TASK and an unknown TASK exit non-zero with one error line", () => {
-			insertTask("T-20261113-10", SECOND_OCI_HOST, `${HOME}/work/x-t-20261113-10`);
-			const remote = runMain(["lanes", "watch", "T-20261113-10"], home.dir);
-			expect(remote.code).toBe(1);
-			expect(remote.stdout).toBe("");
-			expect(remote.stderr).toBe(
-				`lanes watch: T-20261113-10 runs on ${SECOND_OCI_HOST}; a remote TASK is watched on that host\n`,
-			);
-
-			const missing = runMain(["lanes", "watch", "T-20261113-99"], home.dir);
-			expect(missing.code).toBe(1);
-			expect(missing.stdout).toBe("");
-			expect(missing.stderr).toBe("lanes watch: no TASK named T-20261113-99\n");
 		});
 	});
 });

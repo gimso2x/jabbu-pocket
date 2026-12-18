@@ -1,12 +1,12 @@
 // PR 위험 점수 로컬 분류기: jha0313/skills_repo(MIT) pr-review-lite 점수 모델을
-// jabbu-pocket 보호 구역(src/tasks/protected-paths.ts)과 결합해 0~100 점수와 🟢/🟠/🔴 등급을 낸다.
+// jabbu-pocket 보호 구역(src/lanes/protected-paths.ts)과 결합해 0~100 점수와 🟢/🟠/🔴 등급을 낸다.
 //
 //   bun scripts/pr-risk-score.ts [--base <ref>] [--head <ref>] [--json]
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { TaskRisk } from "../src/lane-meta-deps";
-import { pathRiskFloor, shownHits } from "../src/tasks/protected-paths";
+import { pathRiskFloor, shownHits } from "../src/lanes/protected-paths";
 
 export interface DiffStat {
 	path: string;

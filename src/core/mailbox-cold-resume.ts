@@ -104,7 +104,7 @@ function sessionBaseline(file: string): CacheBaseline | undefined {
  * Rotates the origin to a new epoch when its new turn resumes a cold cache of `coldResumeRotateTokens` or more, or
  * when its session file has reached `SESSION_ROTATE_MAX_BYTES` (cache state then does not matter). The
  * baseline is the mailbox's own, else the session file's last assistant record (no child is started for it; an
- * unreadable file means no rotation). Chat conversations only: monitors, [TASK]s and lanes never rotate; a lane at the
+ * unreadable file means no rotation). Chat conversations only: monitors, task workers and lanes never rotate; a lane at the
  * size ceiling is warned instead (`warnLargeLaneSession`). `row` of the result is the pending row after the move to the
  * new epoch; the caller stops the idle child and resets its cache state.
  */

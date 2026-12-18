@@ -111,11 +111,6 @@ describe("dashboard operational UX and config", () => {
 			[origin, NOW - 5 * MINUTE, NOW - 5 * MINUTE, NOW - MINUTE, threadRef],
 		);
 		db.run(
-			`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status, acceptance_json, created_at, updated_at)
-			 VALUES ('T-1', '작업', 'L1', ?, ?, NULL, '/srv/work/repo', '/srv/work/repo-t1', 'task/T-1', 'a1', 'working', '[{"id":"AC-1","text":"one"}]', ?, ?)`,
-			[origin, threadRef, NOW - 4 * MINUTE, NOW - MINUTE],
-		);
-		db.run(
 			`INSERT INTO monitors (id, name, trigger_json, instruction, overlap, enabled, cursor_at, created_at, updated_at, channel, deliver)
 			 VALUES ('m-nfi', '매매 요약', ?, '요약 실행.', 'skip', 1, ?, ?, ?, ?, 'verbatim')`,
 			[JSON.stringify({ kind: "cron", schedule: "0 9,21 * * *", timezone: "Asia/Seoul" }), NOW, NOW - HOUR, NOW, ch],
@@ -131,10 +126,9 @@ describe("dashboard operational UX and config", () => {
 			baseDeps(home, { config: { dashboard: { port: 7331, channelNames: { [ch]: "#테스트루트" } } } }),
 		);
 		expect(snapshot.channelNames).toEqual({ [ch]: "#테스트루트" });
-		if (!snapshot.monitors.ok || !snapshot.flows?.ok || !snapshot.approvals.ok) throw new Error("sections failed");
+		if (!snapshot.monitors.ok || !snapshot.approvals.ok) throw new Error("sections failed");
 		expect(snapshot.monitors.items[0]?.destination).toBe("#테스트루트");
 		expect(snapshot.monitors.items[0]?.schedule).toBe("매일 09:00·21:00");
-		expect(snapshot.flows.items[0]?.place).toBe("#테스트루트 스레드");
 		expect(snapshot.approvals.items[0]?.originLabel).toBe("#테스트루트 스레드");
 		const turnsHtml = renderDashboardMain(snapshot, NOW, { view: "turns" });
 		expect(turnsHtml).toContain("#테스트루트");
@@ -194,23 +188,6 @@ describe("dashboard operational UX and config", () => {
 			},
 			monitors: { ok: true, items: [mon] },
 			costLedger: { ok: true, days: [{ day: "11-26", cost: 42.5 }], total: 42.5, cacheWritePct: 10, top: [] },
-			tasks: {
-				ok: true,
-				items: Array.from({ length: 6 }, (_, i) => ({
-					taskId: `T-${10 + i}`,
-					title: `닫힌 작업 ${i}`,
-					risk: "L1" as const,
-					status: "done" as const,
-					host: "local",
-					agent: "a",
-					runtime: "headless" as const,
-					branch: `task/T-${10 + i}`,
-					open: false,
-					updatedAt: "2026-11-26T10:00:00+09:00",
-					closedAt: "2026-11-26T10:00:00+09:00",
-					acTotal: 1,
-				})),
-			},
 		});
 		const html = renderDashboardMain(snap, NOW, { view: "inbox" });
 		expect(html).toContain('class="inbox-pulse"');
@@ -218,7 +195,6 @@ describe("dashboard operational UX and config", () => {
 		expect(html).toContain("$42.50");
 		expect(html).toContain("09:15 아침 브리핑");
 		expect(html).not.toContain("00:15 아침 브리핑");
-		expect(html.split('id="closed"').length - 1).toBe(1);
 		expect(renderDashboardMain(snap, NOW, { view: "inbox", q: "검색" })).not.toContain('class="inbox-pulse"');
 	});
 

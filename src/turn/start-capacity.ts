@@ -1,4 +1,4 @@
-// The start-time floor for a new lane, reservation or [TASK]: memory, disk and the host-wide omp session ceiling refuse with the measured
+// The start-time floor for a new lane, reservation: memory, disk and the host-wide omp session ceiling refuse with the measured
 // numbers, a busy load only warns, an unreadable input drops its own condition.
 
 import {
@@ -13,7 +13,7 @@ import {
 } from "./host-resources";
 import { ompRpcSessions, type SessionCeilingGate } from "./host-sessions";
 
-/** Why a new lane, reservation or [TASK] must not start on this host right now; load only warns. */
+/** Why a new lane, reservation must not start on this host right now; load only warns. */
 export interface StartCapacity {
 	/** Refusal lines (memory·disk·session floors); an empty list means the start may go. */
 	refusals: readonly string[];

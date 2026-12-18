@@ -3,9 +3,11 @@ import { join, resolve } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { isTurnPromptFor } from "../core/types";
 import type { Logger } from "../log";
-import { AGY_LAST_ANSWER_FILE } from "./agy-print-answer";
 import { turnAnswerParts } from "./answers";
 import { entryText, type OmpEntry, type OmpFinal } from "./driver";
+
+/** sessionDir file with the latest turn's final assistant text: the `read` of a driver that is gone. */
+export const AGY_LAST_ANSWER_FILE = "agy-last-answer.txt";
 
 /**
  * Answer parts of a finished turn after the prompt's user entry, or undefined when the turn did not finish (its last

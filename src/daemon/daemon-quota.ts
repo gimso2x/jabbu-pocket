@@ -1,4 +1,4 @@
-// 데몬 주기 폴링, 새 레인·[TASK] 쿼터 게이트, 한도 오류 대기열 보류 및 여유 회복 자동 해제.
+// 데몬 주기 폴링, 새 레인 쿼터 게이트, 한도 오류 대기열 보류 및 여유 회복 자동 해제.
 import { classifyFailure } from "../core/failure-kind";
 import { realProcessRunner } from "../dispatch/omp";
 import type { AgyAccountPool } from "../omp/agy-account-pool";

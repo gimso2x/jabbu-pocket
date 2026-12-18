@@ -7,12 +7,11 @@ import { postOwnerNotice } from "./daemon-owner-post";
 
 /**
  * Background work that retries on its own and only logs a failure: the owner hears nothing while the same failure
- * piles up (12-10 oci2: `wiki_note_failed` 105 and `records_commit_failed` 48 in 22 hours, found by a nightly review).
+ * piles up (12-10: `wiki_note_failed` 105 in 22 hours, found by a nightly review).
  * The event name → what the owner reads.
  */
 const WATCHED: Readonly<Record<string, string>> = {
 	wiki_note_failed: "위키 세션 노트 쓰기",
-	records_commit_failed: "[TASK] 기록 저장소 커밋",
 };
 
 /** Occurrences within `REPEAT_WINDOW_MS` that make a failure a standing one (a one-off retry failure stays quiet). */

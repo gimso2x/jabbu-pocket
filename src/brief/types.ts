@@ -1,8 +1,7 @@
-/** 브리핑 한 항목: `text`는 마스킹을 거친 한 줄, 레인·TASK ID·스레드 링크는 있을 때만 붙는다. */
+/** 브리핑 한 항목: `text`는 마스킹을 거친 한 줄, 레인·스레드 링크는 있을 때만 붙는다. */
 export interface BriefItem {
 	text: string;
 	lane?: string;
-	taskId?: string;
 	link?: string;
 	/** 일어난 시각(ISO). 현재 상태 항목에는 없다. */
 	at?: string;
@@ -10,7 +9,7 @@ export interface BriefItem {
 	data?: Record<string, unknown>;
 }
 
-export type BriefSectionId = "lanes" | "tasks" | "approvals" | "decisions" | "gates";
+export type BriefSectionId = "lanes" | "approvals" | "decisions" | "gates";
 
 export interface BriefSection {
 	id: BriefSectionId;

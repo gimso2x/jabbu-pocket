@@ -11,7 +11,9 @@ import { readSessionConversation } from "../src/dashboard/thread-conversation";
 import { readTurnTrace } from "../src/dashboard/trace";
 import { parseOmp } from "../src/dashboard/usage-limits";
 import { realProcessRunner } from "../src/dispatch/omp";
+import { resolveTaskHost } from "../src/lanes/host";
 import { classifyLaneCompletion } from "../src/lanes/integrity";
+import { parseSignal, runSignal, SignalSyntaxError } from "../src/lanes/signals";
 import type { GitRunner } from "../src/lanes/verify";
 import { resolveLaneRepo } from "../src/lanes/worktree";
 import { createLogger } from "../src/log";
@@ -24,10 +26,6 @@ import { secretInodes } from "../src/ops/backup-tree";
 import { LogDirError, openLogSink } from "../src/ops/logfile";
 import { buildStatus, readStatusFromDb } from "../src/ops/status";
 import { redact } from "../src/redact";
-import { parseTaskSpecInput } from "../src/tasks/docs";
-import { resolveTaskHost } from "../src/tasks/host";
-import { parseSignal, runSignal, SignalSyntaxError } from "../src/tasks/signals";
-import { TaskSpecError } from "../src/tasks/spec-error";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { runGit } from "../src/turn/turn-heads";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
@@ -175,8 +173,7 @@ describe("qa12 items 1-7 & 9: dispatch, ops, card, signals, dashboard and monito
 		const db = new Database(join(home, "jabbu.db"), { create: true, strict: true });
 		db.exec("CREATE TABLE monitors (monitor_id TEXT PRIMARY KEY);");
 		db.close();
-		const where = { userHome: join(home, "user"), sessionsRoot: join(home, "sessions") };
-		expect(readTurnTrace(home, 1, Date.now(), where)).toEqual({ ok: false, error: "unknown_turn" });
+		expect(readTurnTrace(home, 1, Date.now())).toEqual({ ok: false, error: "unknown_turn" });
 	});
 });
 
@@ -282,7 +279,6 @@ describe("qa50b-lane-l", () => {
 
 describe("qa50b-lane-m", () => {
 	// 2차 딥시크 QA low 레인 M 회귀 테스트. 토큰은 가짜 모양만 쓴다.
-	const FAKE_BOT_TOKEN = ["xoxb", "TEST", "0", "lanem"].join("-");
 	const FAKE_GH = `ghp_${"T".repeat(36)}`;
 
 	const realTempDir = (prefix: string): string => realpathSync(tempDir(prefix));
@@ -382,25 +378,6 @@ describe("qa50b-lane-m", () => {
 			"",
 		].join("\n");
 		expect(classifyLaneCompletion({ summary: "", diff })).toEqual([]);
-	});
-
-	const spec = {
-		title: "t",
-		risk: "L2",
-		goal: "g",
-		scope: ["s"],
-		exclusions: ["e"],
-		repo: "/home/u/repo",
-		background: "b",
-	};
-	test("\\u escapes decoding to a token are refused like the literal token", () => {
-		const literal = `확인 [check: command ["echo","${FAKE_BOT_TOKEN}"]]`;
-		const escaped = `확인 [check: command ["echo","\\u0078${FAKE_BOT_TOKEN.slice(1)}"]]`;
-		expect(() => parseTaskSpecInput({ ...spec, acceptance: [literal] })).toThrow(TaskSpecError);
-		expect(() => parseTaskSpecInput({ ...spec, acceptance: [escaped] })).toThrow(TaskSpecError);
-		expect(() =>
-			parseTaskSpecInput({ ...spec, acceptance: ['확인 [check: command ["echo","\\u0068i"]]'] }),
-		).not.toThrow();
 	});
 
 	test("__proto__ and constructor are missing fields, a real field still matches", async () => {
@@ -778,15 +755,7 @@ describe("r27-i18n-f2", () => {
 	}
 
 	test("allowPositionals commands no longer print Node's positional hint with mangled quoting", async () => {
-		const cases = [
-			"skills lock",
-			"omp status",
-			"monitors list",
-			"tasks list",
-			"quota status",
-			"quota lift",
-			"lanes watch",
-		];
+		const cases = ["skills lock", "omp status", "monitors list", "quota status", "quota lift", "lanes watch"];
 		const runs = cases.map((c) => {
 			const args = [...c.split(" "), "--help"];
 			return runMain(home.dir, args).then((run) => ({ args, command: args[0] ?? "", run }));
@@ -810,7 +779,7 @@ describe("r27-i18n-f2", () => {
 	});
 
 	test("unknown group subcommands are one line instead of a usage dump", async () => {
-		const groups = ["quota", "tasks", "monitors", "lanes", "deliveries", "units"];
+		const groups = ["quota", "monitors", "lanes", "deliveries", "units"];
 		const runs = groups.map((group) => {
 			const expected = `${group}: unknown subcommand --bogus (jabbu-pocket --help)\n`;
 			return runMain(home.dir, [group, "--bogus"]).then((run) => ({ args: [group, "--bogus"], expected, run }));
@@ -831,7 +800,6 @@ describe("r27-i18n-f2", () => {
 	test("a bare group with no subcommand still prints usage", async () => {
 		const cases: Array<[string, string, number]> = [
 			["quota", "usage: jabbu-pocket quota", 2],
-			["tasks", "usage: jabbu-pocket tasks", 2],
 			["monitors", "usage: jabbu-pocket monitors", 2],
 			["lanes", "usage: jabbu-pocket lanes", 0],
 			["deliveries", "usage: jabbu-pocket deliveries", 2],

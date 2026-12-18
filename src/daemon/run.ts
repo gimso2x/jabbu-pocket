@@ -42,7 +42,7 @@ import { startWatchdog, watchdogStallMs } from "./watchdog";
 export { splitModel };
 
 /**
- * `env` and `baseEnv` of every bot RPC child (chat, lane, monitor and [TASK] worker turns share it). With `ompProfile`
+ * `env` and `baseEnv` of every bot RPC child (chat, lane and monitor turns share it). With `ompProfile`
  * the parent env loses `PI_CODING_AGENT_DIR` and gains `OMP_PROFILE`; without it `baseEnv` stays unset (the driver reads
  * `process.env`). `PI_INTENT_TRACING=1`: omp 19 leaves tool-call intents off in RPC sessions, and the live progress line
  * shows each call by its intent. `OMP_HOST_DRIVER=jabbu-pocket`: rule-guards judges only what reaches the chat.
@@ -249,7 +249,6 @@ export async function runDaemon(
 			answerDialogsFor: (origin) => daemon.answerDialogsFor(origin),
 			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
 			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
-			taskDriver: (origin, sessionDir, rpcEnv) => daemon.taskDriver(origin, sessionDir, rpcEnv),
 			presetFor: (origin) => resolveOriginPreset(daemon.store, daemonOptions.config.presets, origin),
 		}),
 	};

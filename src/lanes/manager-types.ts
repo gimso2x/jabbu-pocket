@@ -10,11 +10,11 @@ import type { QuotaRefusalCheck } from "../ops/quota-gate";
 import type { ApprovalDetail, ApprovalOrigin, ApprovalResult } from "../safety/approval";
 import type { Store } from "../store/db";
 import type { LaneRow, LaneStatus } from "../store/lane-rows";
-import type { AutoLandPolicy } from "../tasks/auto-land-policy";
-import type { TaskHostOps } from "../tasks/host";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import type { WikiNotes } from "../wiki/notes";
+import type { AutoLandPolicy } from "./auto-land-policy";
+import type { TaskHostOps } from "./host";
 import type { IntegrityInput, IntegrityRefusal, LaneDiffRange } from "./integrity";
 import type { CoreRebaseResult, LandLane } from "./land";
 import type { LaneDiff } from "./lane-diff";
@@ -115,9 +115,9 @@ export interface LaneManagerDeps {
 	reviewer?: Omit<LaneReviewDeps, "headOf" | "now">;
 	/** `<jabbu home>/qa-worktrees`: the run QA's copies (leftovers removed at start). Absent: a QA policy finds no runner (`inconclusive`). */
 	qaWorktreesDir?: string;
-	/** The one review-or-QA slot, shared with the [TASK] gate (default: a slot of the manager's own). */
+	/** The one review-or-QA slot (default: a slot of the manager's own). */
 	gateSlot?: GateSlot;
-	/** The QA's own slot (`createGateSlot(1)`), shared with the [TASK] gate's QA; default: `gateSlot`, so reviews and QAs still share one. */
+	/** The QA's own slot (`createGateSlot(1)`); default: `gateSlot`, so reviews and QAs still share one. */
 	qaSlot?: GateSlot;
 	/** Git for the Outcome card's change summary (test seam; default 10 seconds per call, `computeLaneChanges`). */
 	changesGit?: GitRunner;

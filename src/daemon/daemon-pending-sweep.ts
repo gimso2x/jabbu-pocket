@@ -4,7 +4,6 @@ import type { InboundRow } from "../store/db-rows";
 import { PENDING_ALERT_AFTER, PENDING_RETRY_MS } from "./daemon-constants";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
 import { postOwnerNotice } from "./daemon-owner-post";
-import { taskHeld } from "./daemon-task-resume";
 import type { PendingRetryState } from "./daemon-types";
 import { formatPendingDispatchNotice } from "./notices";
 
@@ -65,9 +64,9 @@ export class PendingDispatchSweep {
 		if (!frozen) this.frozenHeldOrigins.clear();
 		for (const originKey of new Set(stale.map((row) => row.originKey))) {
 			if (router.mailbox(originKey).state.busy) continue;
-			// A paused lane or [TASK] (or one blocked on the owner or quota recovery) holds its rows on purpose.
+			// A paused lane (or one held for quota recovery) holds its rows on purpose.
 			const lanePaused = store.getLaneByOrigin(originKey)?.status === "paused";
-			if (lanePaused || taskHeld(store.tasks, originKey, true) || this.#ctx.isQuotaHeld?.(originKey) === true) continue;
+			if (lanePaused || this.#ctx.isQuotaHeld?.(originKey) === true) continue;
 			const previous = this.#pendingRetries.get(originKey);
 			if (previous !== undefined && mono - previous.at < interval) continue;
 			const rows = stale.filter((row) => row.originKey === originKey);

@@ -323,15 +323,12 @@ describe("remote start preflight", () => {
 			name: "w1",
 			givenCwd: over.cwd,
 			task: "do it",
-			taskDeps: undefined,
 			workspaceDir: "/h/workspace",
 			originKey: "o",
 			signal: new AbortController().signal,
 			...(over.botOmpProfile === undefined ? {} : { botOmpProfile: over.botOmpProfile }),
 			run,
 			gateWork: async () => ({ suffix: "" }),
-			taskNameStartRefusal: () => "no",
-			isTaskAgentName: () => false,
 			log: { info() {}, warn() {} },
 		});
 

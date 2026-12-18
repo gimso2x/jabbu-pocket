@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard, laneHoldActionId, lanePublishActionId, parseLaneActionId } from "../src/lanes/card";
+import { createTaskHostOps, type TaskHostOps } from "../src/lanes/host";
 import {
 	createLaneLander,
 	EXTERNAL_PR_LANE,
@@ -31,7 +32,6 @@ import { redact } from "../src/redact";
 import type { ApprovalResult } from "../src/safety/approval";
 import type { LaneMeta } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
-import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,
 	discordBinding,

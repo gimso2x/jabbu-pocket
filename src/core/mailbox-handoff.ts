@@ -72,7 +72,7 @@ export function spendTurnContextCursors(store: Store, originKey: string): void {
 export async function handoffCommand(host: MailboxHost, arg: string): Promise<string> {
 	const { store, originKey, log } = host.deps;
 	if (originKey.startsWith(MONITOR_ORIGIN_PREFIX) || isLaneOrigin(originKey) || isTaskOrigin(originKey)) {
-		return `모니터·작업 레인·[TASK] 대화에서는 \`${COMMAND_TEXT.handoff}\`를 쓸 수 없습니다.`;
+		return `모니터·작업 레인 대화에서는 \`${COMMAND_TEXT.handoff}\`를 쓸 수 없습니다.`;
 	}
 	const origin = store.getOrigin(originKey);
 	if (!origin) return "아직 시작된 대화가 없습니다.";

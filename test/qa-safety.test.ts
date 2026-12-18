@@ -1,28 +1,22 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { chmodSync, linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { remoteSshArgv } from "../src/core/remote-shell";
 import { createDispatchAudit } from "../src/dispatch/audit";
-import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
+import { buildDispatchTool } from "../src/dispatch/tool";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
+import { createTaskHostOps } from "../src/lanes/host";
 import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { RESERVATION_TTL_MS } from "../src/lanes/reservations";
-import { defaultGit, type GitRunner } from "../src/lanes/verify";
+import { assertCheckPlacement, parseChecks, parseSignal, runSignal, type SignalIo } from "../src/lanes/signals";
+import { defaultGit } from "../src/lanes/verify";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { questionOf } from "../src/omp/session-tail";
 import { redact } from "../src/redact";
 import { HANDOFF_SCAN_BYTES, type HandoffVerdict, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { floorsSystemPrompt } from "../src/safety/prompt";
 import type { LaneRow } from "../src/store/lane-rows";
-import { type CommitCheck, checkTask, type TaskJudgement } from "../src/tasks/checker";
-import { acceptanceItems, parseOutcome, parseProgress, renderSpec } from "../src/tasks/docs";
-import { createTaskHostOps } from "../src/tasks/host";
-import { gitPatchIds, landTask, type TaskLandDeps } from "../src/tasks/land";
-import type { TaskRow } from "../src/tasks/ledger";
-import { buildAgentQuestionCard, buildReachedCard, formatReadFailureNotice, unmetLines } from "../src/tasks/notify";
-import { assertCheckPlacement, parseChecks, parseSignal, runSignal, type SignalIo } from "../src/tasks/signals";
 import { oneLine } from "../src/wiki/notes";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
@@ -40,7 +34,6 @@ function dispatchToolFor(home: string, agents: string[] = []) {
 		homeDir: home,
 		workspaceDir: join(home, "workspace"),
 		dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-		tasks: {} as NonNullable<DispatchToolDeps["tasks"]>,
 		log: { info() {}, warn() {} },
 		run: async (cmd) => {
 			const line = cmd.join(" ");
@@ -432,79 +425,28 @@ describe("qa-z-safety", () => {
 
 	const tool = (agents: string[] = []) => dispatchToolFor(home, agents);
 
-	test("#97 a cwd below a symlink to secrets that does not exist yet is refused before any process", async () => {
-		for (const cwd of [join(home, "work", "link", "newsub"), join(home, "work", "link", "a", "b")]) {
+	test("#97 a cwd below a symlink to secrets is refused for a remote worker before any process", async () => {
+		for (const cwd of ["~/.jabbu/secrets/newsub", "/home/u/.jabbu-x/secrets/a/b"]) {
 			const { built, calls } = tool();
-			await expect(built.execute({ mode: "worker", name: "x", task: "t", cwd }, { signal })).rejects.toThrow(
+			await expect(built.execute({ host: "wsl", name: "x", task: "t", cwd }, { signal })).rejects.toThrow(
 				"비밀 디렉터리",
 			);
 			expect(calls).toEqual([]);
 		}
 	});
 
-	test("#97 a not-yet-existing cwd beside the links passes the secrets check (a local worker then takes no cwd)", async () => {
-		const { built, calls } = tool();
-		await expect(
-			built.execute({ mode: "worker", name: "x", task: "t", cwd: join(home, "work", "new") }, { signal }),
-		).rejects.toThrow("cwd는 원격");
-		expect(calls).toEqual([]);
-	});
-
-	test("#45 a taskSpec.repo inside secrets (directly, below it, or through a symlink) is refused before any process", async () => {
-		for (const repo of [join(home, "secrets"), join(home, "secrets", "repo"), join(home, "work", "link", "repo")]) {
-			const { built, calls } = tool();
-			const taskSpec = {
-				title: "t",
-				risk: "L1",
-				goal: "g",
-				scope: ["a"],
-				exclusions: ["b"],
-				acceptance: ["c"],
-				repo,
-			};
-			await expect(built.execute({ taskSpec, task: "구현" }, { signal })).rejects.toThrow("비밀 디렉터리");
-			expect(calls).toEqual([]);
-		}
-	});
-
-	test("#46 a malformed name is refused for a local read and a local follow-up, not only a new start", async () => {
+	test("#46 a malformed name is refused for a remote read and a remote follow-up, not only a new start", async () => {
 		for (const task of [undefined, "다음 단계"]) {
 			const { built, calls } = tool(["Bad Name"]);
-			await expect(built.execute({ mode: "worker", name: "Bad Name", task }, { signal })).rejects.toThrow(
-				"name은 소문자",
-			);
+			await expect(built.execute({ host: "wsl", name: "Bad Name", task }, { signal })).rejects.toThrow("name은 소문자");
 			expect(calls).toEqual([]);
 		}
-	});
-
-	test("#98 a remote new start with a TASKID-shaped name is refused before anything starts", async () => {
-		const { built, calls } = tool([]);
-		await expect(built.execute({ host: "wsl", name: "t-20261112-01", task: "시작" }, { signal })).rejects.toThrow(
-			"TASKID",
-		);
-		expect(calls.some((line) => /\bstart\b/.test(line))).toBe(false);
 	});
 
 	test("#98 a follow-up to a running remote agent with a TASKID-shaped name stays allowed", async () => {
 		const { built } = tool(["t-20261112-01"]);
 		const text = String(await built.execute({ host: "wsl", name: "t-20261112-01", task: "다음 단계" }, { signal }));
 		expect(text).toContain("후속 지시를 wsl/t-20261112-01에 전달했습니다");
-	});
-
-	test("a token in a step's text, condition and evidence never reaches `steps`", () => {
-		const token = `xoxb-${"Zq9W".repeat(6)}`;
-		const progress = parseProgress(
-			[
-				"---",
-				"task: T-1",
-				"status: working",
-				"---",
-				"# 단계",
-				`- [x] S1: 토큰 ${token} 적용 | 완료 조건: ${token} 확인 | 증거: test ${token} → pass`,
-			].join("\n"),
-		);
-		expect(progress.steps).toHaveLength(1);
-		expect(JSON.stringify(progress.steps)).not.toContain("Zq9W");
 	});
 
 	const BEGIN = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
@@ -559,33 +501,6 @@ describe("1. handoff risk: unique prefixes of git's long options (qa-x #35)", ()
 			"git reset --soft HEAD~1",
 		])
 			expect(scanHandoffBrief(brief).verdict).toBe("clear");
-	});
-});
-
-describe("2. dispatch: a taskSpec task may start with `-` (qa-x #36)", () => {
-	const runs: string[][] = [];
-	const tool = buildDispatchTool({
-		originKey: "discord/ch/111111111111111111/t/222222222222222222",
-		ompExecutable: "omp",
-		homeDir: "/home",
-		workspaceDir: "/ws",
-		dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-		run: async (cmd) => {
-			runs.push(cmd);
-			return { code: 0, stdout: "{}", timedOut: false };
-		},
-		log: { info: () => undefined, warn: () => undefined },
-	});
-	const call = (params: Record<string, unknown>) => tool.execute(params, { signal: new AbortController().signal });
-
-	test("a taskSpec resume is not refused for the leading `-` (it goes inside the built prompt)", async () => {
-		// This session has no task ledger: the call gets past the `-` check and stops at the taskSpec one.
-		await expect(call({ taskSpec: { id: "T-20261026-01" }, task: "-v 옵션도 고려해" })).rejects.toThrow(
-			"이 세션에서는 taskSpec을 쓸 수 없습니다",
-		);
-		await expect(call({ mode: "worker", taskSpec: { id: "T-20261026-01" }, task: "-v 옵션도 고려해" })).rejects.toThrow(
-			"이 세션에서는 taskSpec을 쓸 수 없습니다",
-		);
 	});
 });
 
@@ -1048,54 +963,6 @@ describe("qa-tuv-secrets", () => {
 		expect(text).not.toContain("PRIVATE KEY");
 	};
 
-	const OWNER = "200000000000000001";
-	const row = (over: Partial<TaskRow> = {}): TaskRow => ({
-		taskId: "T-20261120-01",
-		title: "비밀 노출",
-		risk: "L2",
-		originKey: "discord/dm/200000000000000001",
-		threadRef: "t",
-		host: null,
-		repo: "/w/repo",
-		worktree: "/w/repo-T-20261120-01",
-		baseSha: "a".repeat(40),
-		docsDir: "/w/repo-T-20261120-01/docs/tasks/T-20261120-01",
-		branch: "task/T-20261120-01",
-		agent: "t-20261120-01",
-		status: "review",
-		runtime: "headless",
-		acceptance: [],
-		createdAt: 0,
-		updatedAt: 0,
-		progressAt: null,
-		remindedAt: null,
-		notices: {},
-		closedAt: null,
-		workerModel: null,
-		tier: null,
-		tierReason: null,
-		tierConfidence: null,
-		gate: null,
-		checks: null,
-		land: null,
-		...over,
-	});
-
-	const outcome = `# outcome\n\n## 요약\n- 작업을 끝냈습니다\n${PEM}\n- ${straddle(200, JWT)}\n\n## AC-1\n- test: bun test\n`;
-
-	test("parseOutcome masks a multi-line PEM key and a token across the 200-char clip", () => {
-		const { summary } = parseOutcome(outcome);
-		expect(summary[0]).toBe("작업을 끝냈습니다");
-		for (const line of summary) expectMasked(line);
-	});
-
-	test("the reached card's summary bullets carry no key line", () => {
-		const judgement = { summary: parseOutcome(outcome).summary, problems: [], integrityWarnings: [], checks: [] };
-		const card = buildReachedCard(row(), judgement as Partial<TaskJudgement> as TaskJudgement, OWNER);
-		expectMasked(card.text);
-		expectMasked(card.body ?? "");
-	});
-
 	const answer = `작업 중 이 키를 찾았습니다:\n${PEM}\n이 키를 지워도 될까요?`;
 
 	test("questionOf masks the whole answer", () => {
@@ -1103,12 +970,6 @@ describe("qa-tuv-secrets", () => {
 		expect(question).toBeDefined();
 		expectMasked(question ?? "");
 		expect(question).toEndWith("이 키를 지워도 될까요?");
-	});
-
-	test("the agent question card's tail lines carry no key line", () => {
-		const card = buildAgentQuestionCard(row(), answer, OWNER);
-		expectMasked(card.text);
-		expect(card.text).toContain("이 키를 지워도 될까요?");
 	});
 
 	const recorded = (cmd: string[]): string[] => {
@@ -1144,21 +1005,6 @@ describe("qa-tuv-secrets", () => {
 
 		const tool = () => dispatchToolFor(home);
 
-		test("a local cwd inside the bot's secrets (directly, below it, or through a symlink) is refused before any process", async () => {
-			for (const cwd of [
-				join(home, "secrets"),
-				join(home, "secrets", "sub"),
-				join(home, "work", "link"),
-				"/home/someone/.jabbu-bot-a/secrets",
-			]) {
-				const { built, calls } = tool();
-				await expect(built.execute({ mode: "worker", name: "x", task: "t", cwd }, { signal })).rejects.toThrow(
-					"비밀 디렉터리",
-				);
-				expect(calls).toEqual([]);
-			}
-		});
-
 		test("a remote cwd with a `secrets` path component or home credential store is refused before any process", async () => {
 			for (const cwd of [
 				"~/.jabbu/secrets",
@@ -1176,14 +1022,14 @@ describe("qa-tuv-secrets", () => {
 			}
 		});
 
-		test("an ordinary remote cwd still starts the worker; a local worker takes no cwd at all", async () => {
+		test("an ordinary remote cwd still starts the worker; a worker call without a host is refused", async () => {
 			const { built, calls } = tool();
 			await built.execute({ host: "wsl", name: "x", task: "t", cwd: "/home/u/work" }, { signal });
 			expect(calls.length).toBeGreaterThan(0);
 			const local = tool();
 			await expect(
 				local.built.execute({ mode: "worker", name: "x", task: "t", cwd: join(home, "work") }, { signal }),
-			).rejects.toThrow("cwd는 원격");
+			).rejects.toThrow("로컬 worker는 없습니다");
 			expect(local.calls).toEqual([]);
 		});
 	});
@@ -1234,7 +1080,7 @@ describe("qa-tuv-secrets", () => {
 				if (cmd.includes("rev-parse")) return { code: 0, stdout: `${"b".repeat(40)}\n`, timedOut: false };
 				return { code: 0, stdout: "", timedOut: false };
 			};
-		const task = { worktree: "/w/t", branch: "task/T-20261120-01", taskId: "T-20261120-01", baseSha: HASH };
+		const task = { worktree: "/w/t", branch: "task/T-20261120-01" };
 
 		for (const token of [SK, JWT]) {
 			const kind = token === SK ? "sk-" : "JWT";
@@ -1251,18 +1097,9 @@ describe("qa-tuv-secrets", () => {
 					}
 				};
 				const errors = [
-					// 187: unreachable reason (120)
-					await errorOf(() => ssh(async () => failing(straddle(120, token), null, true)).pathExists("/w/x")),
-					// 209: commit check, `rev-parse` of the commit (160)
-					await errorOf(() =>
-						local(gitRunner("rev-parse", failing(straddle(160, token)))).commitOnTaskBranch({
-							worktree: task.worktree,
-							branch: task.branch,
-							baseSha: task.baseSha,
-							hash: "b".repeat(40),
-						}),
-					),
-					// 233: worktree add (200)
+					// remote file read: unreachable reason (120)
+					await errorOf(() => ssh(async () => failing(straddle(120, token), null, true)).readBytes("/w/x")),
+					// worktree add (200)
 					await errorOf(() =>
 						local(gitRunner("worktree", failing(straddle(200, token)))).createWorktree({
 							repo: "/w/repo",
@@ -1270,36 +1107,8 @@ describe("qa-tuv-secrets", () => {
 							branch: task.branch,
 						}),
 					),
-					// 260: remote write (160)
-					await errorOf(() => ssh(async () => failing(straddle(160, token))).writeFile("/w/t/a.md", "x")),
-					// 307: commit check (160)
-					await errorOf(() =>
-						local(gitRunner("merge-base", failing(straddle(160, token), 2))).commitOnTaskBranch({
-							worktree: task.worktree,
-							branch: task.branch,
-							baseSha: task.baseSha,
-							hash: "b".repeat(40),
-						}),
-					),
-					// 358: diff (160)
-					await errorOf(() => local(gitRunner("diff", failing(straddle(160, token)))).branchDiff(task)),
-					// 376: docs commit (200)
-					await errorOf(() =>
-						local(gitRunner("add", failing(straddle(200, token)))).commitDocs({
-							worktree: task.worktree,
-							taskId: task.taskId,
-						}),
-					),
-					// 426: HEAD read (160)
+					// HEAD read (160)
 					await errorOf(() => local(gitRunner("rev-parse", failing(straddle(160, token)))).headOf(task.worktree)),
-					// 443: progress lag (160)
-					await errorOf(() =>
-						local(gitRunner("log", failing(straddle(160, token)))).progressLag({
-							worktree: task.worktree,
-							taskId: task.taskId,
-							progressFile: `${task.worktree}/docs/tasks/${task.taskId}/PROGRESS.md`,
-						}),
-					),
 				];
 				// Each error carries the failing output (the filler), and no part of the token.
 				expect(errors.filter((error) => !error.includes(FILL.repeat(40)))).toEqual([]);
@@ -1307,74 +1116,10 @@ describe("qa-tuv-secrets", () => {
 			});
 		}
 
-		test("land: a git failure line and the handoff reason are masked before their cuts", async () => {
-			const worktree = mkTemp("jabbu-qa-tuv-wt-");
-			const git: GitRunner = async (args) => {
-				if (args.includes("symbolic-ref")) return { code: 0, stdout: "refs/heads/task/T-20261120-01\n", stderr: "" };
-				if (args.includes("status")) return { code: 128, stdout: "", stderr: straddle(200, JWT, "fatal: ") };
-				return { code: 2, stdout: "", stderr: "" };
-			};
-			const result = await landTask(row({ worktree }), { git } as Partial<TaskLandDeps> as TaskLandDeps);
-			expect(result.state).toBe("handoff");
-			expectMasked((result as { reason: string }).reason);
-		});
-
-		test("land: git patch-id's stderr is masked before its 160-char cut", async () => {
-			const repo = mkTemp("jabbu-qa-tuv-repo-");
-			execFileSync("git", ["init", "-q", repo]);
-			// `fatal: ambiguous argument '` (27 chars) comes before the revision in git's message.
-			const rev = straddle(160 - 27, SK);
-			const error = await gitPatchIds(repo, [rev]).then(
-				() => "",
-				(e: Error) => e.message,
-			);
-			expect(error).toContain("git patch-id 실패");
-			expectMasked(error);
-		});
-
-		test("notify: the read-failure notice masks before its 160-char cut", () => {
-			expectMasked(formatReadFailureNotice(row(), 3, straddle(160, JWT)));
-			expectMasked(formatReadFailureNotice(row(), 3, straddle(160, SK)));
-		});
-
 		test("wiki notes: outcome evidence and commit subjects mask before the clip", () => {
 			for (const max of [100, 120, 200, 300]) {
 				expectMasked(oneLine(straddle(max - 1, JWT), max));
 				expectMasked(oneLine(straddle(max - 1, SK), max));
-			}
-		});
-
-		test("checker: a malformed commit entry (40) and an unreadable diff (120) mask before their cuts", async () => {
-			const meta = {
-				taskId: "T-20261120-01",
-				hostLabel: "local",
-				repo: "/w/repo",
-				worktree: "/w/repo-T-20261120-01",
-				branch: "task/T-20261120-01",
-				agent: "t-20261120-01",
-				threadLink: "x",
-				registeredAt: 0,
-				timezone: "Asia/Seoul",
-			};
-			const snapshot = acceptanceItems(["기준"]);
-			const spec = renderSpec(
-				meta,
-				{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: meta.repo },
-				snapshot,
-			).replaceAll("- [ ] AC-", "- [x] AC-");
-			const progress = `---\ntask: ${meta.taskId}\nstatus: working\nupdated: 2026-11-20T10:00:00+09:00\ncurrent: S1\nnext: x\nblocked_reason: \n---\n# 단계\n- [x] S1: a | 완료 조건: b | 증거: test\n`;
-			const base = { snapshot, spec, progress, commitCheck: async (): Promise<CommitCheck> => "ok" };
-			for (const token of [SK, JWT]) {
-				const malformed = await checkTask({ ...base, outcome: `## AC-1\n- commit: ${straddle(40, token)}\n` });
-				expect(malformed.problems.some((problem) => problem.includes("commit 해시 형식"))).toBe(true);
-				for (const problem of malformed.problems) expectMasked(problem);
-				const unread = await checkTask({
-					...base,
-					outcome: "## AC-1\n- test: bun test → 5 pass 0 fail\n",
-					integrity: async () => ({ error: straddle(120, token) }),
-				});
-				expect(unread.problems.some((problem) => problem.includes("diff를 읽지 못해"))).toBe(true);
-				for (const problem of unread.problems) expectMasked(problem);
 			}
 		});
 
@@ -1390,20 +1135,5 @@ describe("qa-tuv-secrets", () => {
 			expect(refusals.map((refusal) => refusal.category)).toContain("unfinished_work_marker");
 			for (const refusal of refusals) expectMasked(refusal.excerpt);
 		});
-	});
-
-	test("unmetLines masks a token across its 200-char cut", () => {
-		for (const token of [SK, JWT]) {
-			const lines = unmetLines([straddle(200, token)]);
-			expect(lines).toHaveLength(1);
-			expectMasked(lines[0] ?? "");
-		}
-	});
-
-	test("the reached card's integrity warnings mask before the 200-char cut", () => {
-		const judgement = { summary: ["끝"], problems: [], integrityWarnings: [straddle(200, JWT)], checks: [] };
-		const card = buildReachedCard(row(), judgement as Partial<TaskJudgement> as TaskJudgement, OWNER);
-		expectMasked(card.text);
-		expectMasked(card.body ?? "");
 	});
 });

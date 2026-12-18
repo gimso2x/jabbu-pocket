@@ -4,8 +4,8 @@ import type { CoreSink } from "../channel/types";
 import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { parseChatOrigin } from "../core/origin-key";
-import { taskOriginKey } from "../core/origin-prefixes";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
+import { isRemovedTaskButton, TASK_REMOVED_NOTICE } from "../dispatch/removed-args";
 import { borrowThreadOf, chatStartReplyFor } from "../lanes/borrow-thread";
 import { classifyLaneControl, isConversationStopPhrase } from "../lanes/control";
 import type { LaneManager } from "../lanes/manager";
@@ -27,8 +27,7 @@ import { parseApprovalRetryActionId } from "../safety/approval";
 import { DISCORD_LANE_CHANNEL_MISSING } from "../safety/floors-text";
 import type { InboundRow } from "../store/db-rows";
 import type { LaneRow } from "../store/lane-rows";
-import { isTaskButtonActionId } from "../tasks/card-buttons";
-import type { TaskRow } from "../tasks/ledger";
+import { ApprovalRetryClicks } from "./daemon-approval-retry";
 import {
 	DRAIN_CONTROL_NOTICE_KEY,
 	DRAIN_CONTROL_REFUSED_TEXT,
@@ -42,9 +41,6 @@ import type { DaemonCommandPicker } from "./daemon-picker";
 import type { ReleaseUpdateClick } from "./daemon-release-notice";
 import type { DaemonStore } from "./daemon-store";
 import type { PendingDispatchSweep } from "./daemon-sweeps";
-import type { DaemonTaskLanding } from "./daemon-task-land";
-import { taskMailboxPort } from "./daemon-task-resume";
-import { pauseTaskAndInterrupt } from "./daemon-task-stop";
 import { isOwnerAction, routeLaneButtonAction } from "./lane-button-handler";
 import { type LaneTriggerLine, laneInbound, laneTriggerLine } from "./lane-sibling";
 import { inlineBorrowThreadRef, laneChannelOf, WEB_LANE_REFUSED } from "./thread-target";
@@ -59,21 +55,22 @@ export interface CoreSinkDeps {
 	/** Threads told "재시작 뒤에 처리" for an owner message held by the current drain: once per thread per drain. */
 	drainDeferNoticed: Set<string>;
 	pending: PendingDispatchSweep;
-	landing: DaemonTaskLanding;
 	picker?: DaemonCommandPicker;
 	/** The release notice's update button (`RELEASE_UPDATE_ACTION`); absent = the click is ignored. */
 	releaseUpdate?: (click: ReleaseUpdateClick) => Promise<void>;
 	statusText: (originKey: string) => Promise<string>;
 }
 
-/** Inbound side of the daemon: core sink and lane/[TASK] commands settled without an omp session. */
+/** Inbound side of the daemon: core sink and lane commands settled without an omp session. */
 export class DaemonInbound {
 	readonly #ctx: DaemonContext;
+	readonly #approvalRetry: ApprovalRetryClicks;
 	/** Held-notice keys whose post is still in flight (the cursor is spent only once it lands). */
 	readonly #heldNoticePending = new Set<string>();
 
 	constructor(ctx: DaemonContext) {
 		this.#ctx = ctx;
+		this.#approvalRetry = new ApprovalRetryClicks(ctx);
 	}
 
 	get #lanes(): LaneManager | undefined {
@@ -98,14 +95,13 @@ export class DaemonInbound {
 						? threadLane.originKey
 						: message.originKey);
 				store.ensureOrigin(originKey, lane?.sessionDir ?? sessionDirFor(sessionsRoot, originKey, 1));
-				// In an ordinary conversation (not a lane or [TASK] thread) a whole-message stop phrase is `!stop` while
+				// In an ordinary conversation (not a lane thread) a whole-message stop phrase is `!stop` while
 				// the origin has a running turn. Only the verified owner's typed messages count: this sink never sees peer
 				// bots (`onPeerInbound`) and an `injected` row (`jabbu-pocket inject`, automatic reports) is no owner stop.
 				// Attachment notes and edit markers break the whole-message match; edits are also rejected by their `#edit:`
 				// id. A redelivered converted row keeps its stored command identity, but only under the same origin.
 				const stopPhrase =
 					lane === undefined &&
-					!store.tasks.isTaskRoot(message.threadRef) &&
 					message.injected !== true &&
 					!message.platformMessageId.includes("#edit:") &&
 					isConversationStopPhrase(message.text);
@@ -135,12 +131,12 @@ export class DaemonInbound {
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
 				const kind = parseCommand(stopAsCommand ? CONVERSATION_STOP_COMMAND : message.text)?.kind;
 				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
-					// Ahead of every lane, task and drain branch: `!restart` and the read-only `!status` mid-drain answer at once.
+					// Ahead of every lane and drain branch: `!restart` and the read-only `!status` mid-drain answer at once.
 					dispatchPending(ctx, originKey);
 					return {};
 				}
 				if (ctx.router?.draining === true) {
-					// Restart drain, ahead of every lane, task and prwatch branch: nothing here may change state.
+					// Restart drain, ahead of every lane and prwatch branch: nothing here may change state.
 					if (this.#isCoreControl(message, lane, closedAs, sibling)) {
 						// A control the core would settle: refused for good (a pending row would reach omp after the restart).
 						log.info("drain_control_refused", { origin: originKey, id: row.platformMessageId });
@@ -213,12 +209,6 @@ export class DaemonInbound {
 					}
 					ctx.lanes?.onOwnerMessage(lane, message.text);
 				} else {
-					// `멈춰`/`계속` (the whole message) in a [TASK] thread hold or release its one active task; none: the message stays.
-					const control = store.tasks.isTaskRoot(message.threadRef) ? classifyLaneControl(message.text) : undefined;
-					if (control !== undefined && this.#activeTasksOf(message.threadRef).length > 0) {
-						void this.#settleTaskControl(row, control);
-						return {};
-					}
 					const own = laneTriggerLine(message.text);
 					if (own !== undefined) {
 						this.#settleLaneTrigger(row, own);
@@ -303,16 +293,16 @@ export class DaemonInbound {
 				if (pickerAction !== undefined)
 					return deps.picker?.handleAction(pickerAction, { values, channel, messageTs, replyEphemeral });
 				const retry = parseApprovalRetryActionId(actionId);
-				if (retry !== undefined)
-					return deps.landing.handleApprovalRetry(`${retry.channel}:${retry.ts}`, channel, messageTs);
-				if (isTaskButtonActionId(actionId)) {
+				if (retry !== undefined) return this.#approvalRetry.handle(`${retry.channel}:${retry.ts}`, channel, messageTs);
+				if (isRemovedTaskButton(actionId)) {
 					if (!isOwnerAction(ctx, userId)) {
 						log.info("task_button_non_owner_ignored", { action: actionId, user: userId });
 						replyEphemeral?.("오너만 이 버튼을 누를 수 있습니다.");
 						return;
 					}
-					const taskAction = deps.landing.handleTaskAction(actionId, value, channel, messageTs);
-					if (taskAction !== undefined) return taskAction;
+					log.info("task_button_removed", { action: actionId, user: userId });
+					replyEphemeral?.(TASK_REMOVED_NOTICE);
+					return;
 				}
 				if (actionId === RELEASE_UPDATE_ACTION) {
 					if (!isOwnerAction(ctx, userId)) {
@@ -333,7 +323,7 @@ export class DaemonInbound {
 		return core;
 	}
 
-	/** Whether the lane/[TASK] branches of `onInbound` would settle `message` themselves (a control or command, not conversation). */
+	/** Whether the lane branches of `onInbound` would settle `message` themselves (a control or command, not conversation). */
 	#isCoreControl(
 		message: { text: string; threadRef: string },
 		lane: LaneRow | undefined,
@@ -350,10 +340,6 @@ export class DaemonInbound {
 			if (closedAs === "pr" && parsePrCommand(message.text) !== undefined) return true;
 			return notDoneLaneCommand(lane.status, message.text) !== undefined;
 		}
-		const control = startedStore(this.#ctx).tasks.isTaskRoot(message.threadRef)
-			? classifyLaneControl(message.text)
-			: undefined;
-		if (control !== undefined && this.#activeTasksOf(message.threadRef).length > 0) return true;
 		return laneTriggerLine(message.text) !== undefined;
 	}
 
@@ -401,12 +387,7 @@ export class DaemonInbound {
 	 * A message the core answers itself (`<kind>:<id>` op ref): settled with the text `answer` makes, never sent to the
 	 * conversation's omp session. A throw anywhere settles it as failed (`failedAs`).
 	 */
-	async #settleOwn(
-		kind: "lane" | "task",
-		failedAs: string,
-		row: InboundRow,
-		answer: () => Promise<string>,
-	): Promise<void> {
+	async #settleOwn(kind: "lane", failedAs: string, row: InboundRow, answer: () => Promise<string>): Promise<void> {
 		try {
 			const opRef = `${kind}:${row.platformMessageId}`;
 			startedStore(this.#ctx).markDispatched(row.platformMessageId, { opRef, entryCursor: null });
@@ -479,31 +460,6 @@ export class DaemonInbound {
 		});
 	}
 
-	/** A thread's working or blocked [TASK]s: the ones a `멈춰`/`계속` there can act on. */
-	#activeTasksOf(threadRef: string): TaskRow[] {
-		const tasks = startedStore(this.#ctx).tasks;
-		return tasks.getByThread(threadRef).filter((task) => task.status === "working" || task.status === "blocked");
-	}
-
-	/**
-	 * `멈춰`/`계속` in a [TASK] thread: settled with the core's own answer (`task:` op ref), never sent to omp. With
-	 * more than one active task in the thread nothing is applied and the answer lists their ids.
-	 */
-	async #settleTaskControl(row: InboundRow, control: "pause" | "resume"): Promise<void> {
-		await this.#settleOwn("task", "task_control", row, async () => {
-			try {
-				const active = this.#activeTasksOf(row.threadRef);
-				const only = active.length === 1 ? active[0] : undefined;
-				return only === undefined
-					? `이 스레드에 활성 TASK가 여럿입니다(${active.map((task) => task.taskId).join(", ")}) — 아무것도 ${control === "pause" ? "멈추지" : "재개하지"} 않았습니다. \`jabbu-pocket tasks ${control} <id>\`로 하나를 고르세요.`
-					: (await this.controlTask(only.taskId, control)).text;
-			} catch (error) {
-				this.#ctx.log.error("task_control_failed", { thread: row.threadRef, control, ...errorFields(error) });
-				return "⚠️ 처리하지 못했습니다. 로그를 확인하세요.";
-			}
-		});
-	}
-
 	/**
 	 * A core-settled message whose store write threw (its callers fire and forget it): logged, and a row already
 	 * marked dispatched is discarded — left dispatched it would trip `inbound_starved` and get the restart's
@@ -522,31 +478,6 @@ export class DaemonInbound {
 				...errorFields(discardError),
 			});
 		}
-	}
-
-	/**
-	 * Owner pause/resume of one [TASK] (thread phrase or `jabbu-pocket tasks pause|resume`). A pause marks the ledger first
-	 * (the sweep holds its prompts, stale notice and auto-merge from then on), then sends the worker an Esc and reports
-	 * only what the runtime re-read. A resume lifts the sweep hold only; it never prompts the worker. `ok: false` = nothing
-	 * was applied.
-	 */
-	async controlTask(taskId: string, control: "pause" | "resume"): Promise<{ ok: boolean; text: string }> {
-		const tasks = startedStore(this.#ctx).tasks;
-		const row = tasks.get(taskId);
-		if (row === undefined) return { ok: false, text: `TASK를 찾지 못했습니다: ${taskId}` };
-		if (control === "resume") {
-			if (!tasks.isPaused(row)) return { ok: true, text: `${taskId}는 멈춘 상태가 아닙니다.` };
-			const after = tasks.unpauseTask(taskId);
-			if (tasks.isPaused(after)) return { ok: false, text: `⚠️ ${taskId} 재개를 확인하지 못했습니다.` };
-			// A headless task's rows the pause held go in now (no other worker is prompted here).
-			if (row.runtime === "headless") await taskMailboxPort(this.#ctx).resumePending(taskOriginKey(row.agent));
-			this.#ctx.log.info("task_resumed", { task: taskId });
-			return {
-				ok: true,
-				text: `▶ ${taskId} 재개했습니다 — 스윕 재촉·stale 알림·자동 머지 보류를 풀었습니다. 워커에 재개 프롬프트는 보내지 않았습니다(필요하면 jabbu_dispatch로 보냅니다).`,
-			};
-		}
-		return pauseTaskAndInterrupt(this.#ctx, taskId);
 	}
 
 	/** One notice per pause (keyed by `pausedAt`) that held thread messages wait: the row stays pending, `계속` delivers it. */

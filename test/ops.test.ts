@@ -27,7 +27,6 @@ import { isProviderLimit, type ProviderLimitInfo, type StallEscalation, type Tur
 import { toolActivityText } from "../src/core/mailbox-helpers";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
-import { taskOriginKey } from "../src/core/origin-prefixes";
 import {
 	FIRST_EVENT_STALL_MS,
 	type InboundRecord,
@@ -2725,19 +2724,14 @@ describe("jabbu-pocket gc: ledger retention", () => {
 	});
 });
 
-describe("jabbu-pocket gc: closed lane and finished task origins", () => {
+describe("jabbu-pocket gc: closed lane origins", () => {
 	let home: TestHome;
 	const sessionOf = (origin: string) => sessionDirFor(join(home.dir, "sessions"), origin, 1);
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-work-");
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
-		for (const k of [
-			"jabbu/work/closed-lane",
-			"jabbu/work/open-lane",
-			"jabbu/task/done-task",
-			"jabbu/task/live-task",
-		]) {
+		for (const k of ["jabbu/work/closed-lane", "jabbu/work/open-lane"]) {
 			store.ensureOrigin(k, sessionOf(k));
 			makeBackdatedSession(sessionOf(k), 60, { backdateParent: true });
 		}
@@ -2749,88 +2743,25 @@ describe("jabbu-pocket gc: closed lane and finished task origins", () => {
 		db.run(
 			"INSERT INTO lanes (name,title,thread_ref,origin_key,cwd,session_dir,status,created_at,updated_at) VALUES ('open-lane','t','r2','jabbu/work/open-lane','/tmp','s2','working',1,1)",
 		);
-		db.run(
-			"INSERT INTO tasks (task_id,title,risk,origin_key,thread_ref,repo,worktree,branch,agent,status,acceptance_json,created_at,updated_at) VALUES ('T-1','t','L1','jabbu/task/done-task','r3','/tmp','/tmp','b1','a1','done','[]',1,1)",
-		);
-		db.run(
-			"INSERT INTO tasks (task_id,title,risk,origin_key,thread_ref,repo,worktree,branch,agent,status,acceptance_json,created_at,updated_at) VALUES ('T-2','t','L1','jabbu/task/live-task','r4','/tmp','/tmp','b2','a2','working','[]',1,1)",
-		);
 		db.close();
 	});
 	afterEach(() => home.remove());
 
-	test("prunes expired closed lane and done task sessions while keeping active lane/task sessions", () => {
+	test("prunes expired closed lane sessions while keeping active lane sessions", () => {
 		const result = runGc(home.dir);
-		expect(result.workOriginsRemoved.sort()).toEqual(["jabbu/task/done-task", "jabbu/work/closed-lane"]);
+		expect(result.workOriginsRemoved).toEqual(["jabbu/work/closed-lane"]);
 		expect(existsSync(sessionOf("jabbu/work/closed-lane"))).toBe(false);
-		expect(existsSync(sessionOf("jabbu/task/done-task"))).toBe(false);
 		expect(existsSync(sessionOf("jabbu/work/open-lane"))).toBe(true);
-		expect(existsSync(sessionOf("jabbu/task/live-task"))).toBe(true);
-	});
-});
-
-describe("jabbu-pocket gc: worker origins of unfinished [TASK] rows", () => {
-	let home: TestHome;
-	const sessionOf = (origin: string) => sessionDirFor(join(home.dir, "sessions"), origin, 1);
-	const kept = ["w-working", "w-blocked", "w-review"].map(taskOriginKey);
-	const done = taskOriginKey("w-done");
-	const insertTask =
-		"INSERT INTO tasks (task_id,title,risk,origin_key,thread_ref,repo,worktree,branch,agent,status,acceptance_json,created_at,updated_at) VALUES (?,'t','L1',?,?,'/tmp','/tmp','b',?,?,'[]',1,1)";
-
-	beforeEach(() => {
-		home = makeHome("jabbu-gc-task-origins-");
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
-		for (const origin of [...kept, done]) {
-			store.ensureOrigin(origin, sessionOf(origin));
-			makeBackdatedSession(sessionOf(origin), 60, { backdateParent: true });
-		}
-		store.close();
-		const db = new Database(join(home.dir, "jabbu.db"), { strict: true });
-		// The task's own origin_key differs from the worker's, so only the agent-derived key can protect the worker.
-		// The last row is a control: an unfinished row whose agent is empty must neither protect anything nor fail the run.
-		const rows: Array<[string, string]> = [
-			["working", "w-working"],
-			["blocked", "w-blocked"],
-			["review", "w-review"],
-			["done", "w-done"],
-			["working", ""],
-		];
-		for (const [i, [status, agent]] of rows.entries())
-			db.run(insertTask, [`T-${i}`, `jabbu/task/own-${agent || "empty"}`, `r${i}`, agent, status]);
-		db.close();
-	});
-	afterEach(() => home.remove());
-
-	test("working, blocked and review workers keep their session directory and origins row; a done worker is removed", () => {
-		const result = runGc(home.dir);
-		for (const origin of kept) {
-			expect(existsSync(sessionOf(origin))).toBe(true);
-			expect(result.workOriginsRemoved).not.toContain(origin);
-			expect(hasOrigin(home.dir, origin)).toBe(true);
-		}
-		expect(result.workOriginsRemoved).toEqual([done]);
-		expect(existsSync(sessionOf(done))).toBe(false);
-		expect(hasOrigin(home.dir, done)).toBe(false);
 	});
 
-	test("activeWorkOrigins adds the agent origin and ignores an empty or NULL agent", () => {
+	test("activeWorkOrigins lists open lanes only, even when a legacy tasks table is present", () => {
 		const db = new Database(join(home.dir, "jabbu.db"), { strict: true });
 		try {
-			const active = activeWorkOrigins(db, hasTable);
-			expect(active.has(kept[0] as string)).toBe(true);
-			expect(active.has(done)).toBe(false);
-			expect(active.has(taskOriginKey(""))).toBe(false);
-			expect(active.has("jabbu/task/own-empty")).toBe(true);
+			db.run("CREATE TABLE IF NOT EXISTS tasks (origin_key TEXT, agent TEXT, status TEXT)");
+			db.run("INSERT INTO tasks VALUES ('jabbu/task/legacy', 'w-legacy', 'working')");
+			expect([...activeWorkOrigins(db, hasTable)]).toEqual(["jabbu/work/open-lane"]);
 		} finally {
 			db.close();
-		}
-		const loose = new Database(":memory:", { strict: true });
-		try {
-			loose.run("CREATE TABLE tasks (origin_key TEXT, agent TEXT, status TEXT)");
-			loose.run("INSERT INTO tasks VALUES ('jabbu/task/own-null', NULL, 'review')");
-			expect([...activeWorkOrigins(loose, hasTable)]).toEqual(["jabbu/task/own-null"]);
-		} finally {
-			loose.close();
 		}
 	});
 });

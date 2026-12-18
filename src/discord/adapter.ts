@@ -151,7 +151,6 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #peerBots: PeerBotList;
 	readonly #peerWake: PeerWake;
 	#peerHopLimit: { turns: number; windowMinutes: number };
-	readonly #isTaskRoot: ((threadRef: string) => boolean) | undefined;
 	readonly #onInboundFailure: (() => void) | undefined;
 	/** Where inbound attachments go and how they are fetched (see `collectDiscordAttachments`). */
 	readonly #attachments: AttachmentDeps;
@@ -213,7 +212,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#requireMention = options.requireMention === true;
 		this.#peerBots = options.peerBots ?? [];
 		this.#peerHopLimit = options.peerHopLimit ?? DEFAULT_PEER_HOP_LIMIT;
-		this.#isTaskRoot = options.isTaskRoot;
 		this.#onInboundFailure = options.onInboundFailure;
 		this.#attachments = {
 			mediaRoot: options.mediaRoot,
@@ -290,7 +288,6 @@ export class DiscordAdapter implements ChannelAdapter {
 							emoji: toDiscordEmoji(mark),
 						}),
 					),
-				isTaskRoot: (threadRef) => this.#isTaskRoot?.(threadRef),
 			},
 		});
 		const recovery = options.recovery;

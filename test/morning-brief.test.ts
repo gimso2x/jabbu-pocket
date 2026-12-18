@@ -88,22 +88,6 @@ describe("morning-brief", () => {
 		);
 	}
 
-	function seedTask(id: string, status: string, closedAt: number | null, land?: object): void {
-		db.query(
-			"INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, repo, worktree, branch, agent, status, acceptance_json, created_at, updated_at, closed_at, land_json) VALUES (?, ?, 'L1', 'discord/ch/1', ?, '/r', '/w', ?, 'omp', ?, '[]', ?, ?, ?, ?)",
-		).run(
-			id,
-			`작업 ${id}`,
-			`${CHANNEL}:${THREAD}`,
-			`task/${id}`,
-			status,
-			now - 48 * HOUR,
-			closedAt ?? now,
-			closedAt,
-			land === undefined ? null : JSON.stringify(land),
-		);
-	}
-
 	function seedApproval(
 		id: string,
 		status: string,
@@ -159,28 +143,7 @@ describe("morning-brief", () => {
 			expect(item?.link).toBe(`https://discord.com/channels/${GUILD}/${THREAD}`);
 		});
 
-		test("tasks: done, cancelled and rework in the window; working and out-of-window ones are left out", () => {
-			seedTask("T-20261201-01", "done", now - 2 * HOUR);
-			seedTask("T-20261201-02", "cancelled", now - HOUR);
-			seedTask("T-20261201-03", "working", null, {
-				mode: "pr",
-				state: "rework",
-				requestedBy: "auto",
-				reason: "CI 실패",
-				prLand: {},
-			});
-			seedTask("T-20261201-04", "working", null);
-			seedTask("T-20261130-05", "done", now - 40 * HOUR);
-			const items = section(brief(), "tasks")?.items ?? [];
-			expect(items.map((i) => `${i.taskId}|${i.text}`).sort()).toEqual([
-				"T-20261201-01|작업 T-20261201-01: 완료",
-				"T-20261201-02|작업 T-20261201-02: 취소·실패",
-				"T-20261201-03|작업 T-20261201-03: rework — CI 실패",
-			]);
-		});
-
-		test("decided cards are results, pending cards are decisions, both carry the lane and the task id of their thread", () => {
-			seedTask("T-20261201-09", "working", null);
+		test("decided cards are results, pending cards are decisions, both carry the lane of their thread", () => {
 			seedApproval("a1", "approved", now - HOUR);
 			seedApproval("a2", "denied", now - 2 * HOUR);
 			seedApproval("a3", "expired", now - 3 * HOUR);
@@ -193,7 +156,7 @@ describe("morning-brief", () => {
 				"a2 카드를 확인하세요.: 거절",
 				"a3 카드를 확인하세요.: 만료",
 			]);
-			expect(results[0]).toMatchObject({ lane: "alpha", taskId: "T-20261201-09" });
+			expect(results[0]).toMatchObject({ lane: "alpha" });
 			expect(section(report, "decisions")?.items.map((i) => i.text)).toEqual(["열린 카드: 열린 질문입니다."]);
 		});
 
@@ -201,15 +164,6 @@ describe("morning-brief", () => {
 			seedLane("wait", [], { meta: { land: { state: "pending", attempts: 0 } }, updatedAt: now - 90 * HOUR });
 			seedLane("stuck", [], { meta: { land: { state: "blocked", attempts: 2, reason: "더러운 체크아웃" } } });
 			seedLane("done", [], { meta: { land: { state: "landed", attempts: 0 } } });
-			seedTask("T-20261201-07", "review", null, { mode: "pr", state: "held", requestedBy: "owner", prLand: {} });
-			// Closed by the owner: a landing state left behind is no longer a decision (`tasks land` needs review).
-			seedTask("T-20261201-08", "done", now - 90 * HOUR, {
-				mode: "pr",
-				state: "blocked",
-				reason: "옛 막힘",
-				prLand: {},
-			});
-			seedTask("T-20261201-09", "cancelled", now - 90 * HOUR, { mode: "pr", state: "held", prLand: {} });
 			db.query(
 				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at, last_error) VALUES ('jabbu/work/wait', 'op1', 0, ?, 'b', 'failed_ambiguous', 0, ?, '타임아웃')",
 			).run(`${CHANNEL}:${THREAD}`, now - 100 * HOUR);
@@ -219,11 +173,9 @@ describe("morning-brief", () => {
 			const texts = (section(brief(HOUR), "decisions")?.items ?? []).map((i) => i.text);
 			expect(texts).toContain("제목 wait: 머지·폐기 결정 대기");
 			expect(texts).toContain("제목 stuck: 머지 막힘 — 더러운 체크아웃");
-			expect(texts).toContain("작업 T-20261201-07: PR 반영 보류");
 			expect(texts.some((t) => t.startsWith("전달 불명 #1") && t.includes("타임아웃"))).toBe(true);
 			expect(texts.some((t) => t.startsWith("불확실 입력 m1") && t.includes("send_interrupted"))).toBe(true);
 			expect(texts.some((t) => t.includes("done"))).toBe(false);
-			expect(texts.some((t) => t.includes("T-20261201-08") || t.includes("T-20261201-09"))).toBe(false);
 			const ambiguous = section(brief(HOUR), "decisions")?.items.find((i) => i.text.startsWith("전달 불명"));
 			expect(ambiguous?.lane).toBe("wait");
 		});
@@ -251,26 +203,22 @@ describe("morning-brief", () => {
 			expect(brief().sections.every((s) => s.id === "gates")).toBe(true);
 		});
 
-		test("future-dated lane, task and approval outcomes are outside the brief window", () => {
+		test("future-dated lane and approval outcomes are outside the brief window", () => {
 			const future = now + HOUR;
 			seedLane("future", [{ at: future, event: "landed" }]);
-			seedTask("T-20261202-01", "done", future);
 			seedApproval("future", "approved", future);
 			const report = brief();
 			expect(section(report, "lanes")).toBeUndefined();
-			expect(section(report, "tasks")).toBeUndefined();
 			expect(section(report, "approvals")).toBeUndefined();
 		});
 	});
 
 	describe("renderBrief and the command", () => {
-		test("text carries the title, the lane, the task id and the link per item", () => {
+		test("text carries the title, the lane and the link per item", () => {
 			seedLane("alpha", [{ at: now - HOUR, event: "landed" }]);
-			seedTask("T-20261201-01", "done", now - HOUR);
 			const text = renderBrief(brief(24 * HOUR, GUILD), "UTC");
 			expect(text).toContain("**작업 레인**");
 			expect(text).toContain("[레인 alpha] 제목 alpha: 반영 https://discord.com/channels/");
-			expect(text).toContain("[T-20261201-01] 작업 T-20261201-01: 완료");
 			expect(text).not.toContain("**승인");
 		});
 

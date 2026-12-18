@@ -1,21 +1,18 @@
-import type { DashboardSnapshot, TaskInfo } from "./snapshot";
+import type { DashboardSnapshot } from "./snapshot";
 import { type TurnGroup, turnOf } from "./turn";
 import type { ThreadInfo } from "./turn-board";
 
 /** An entry's group as {@link turnOf} judges it without read marks (never `read`). */
 export type InboxCol = TurnGroup;
 
-/** One inbox row: an open TASK or a conversation. */
+/** One inbox row: a conversation in motion. */
 export interface InboxEntry {
 	id: string;
-	kind: "task" | "conversation";
 	col: InboxCol;
 	since: number;
 	title: string;
 	machine: string;
-	taskId: string;
-	task?: TaskInfo;
-	thread?: ThreadInfo;
+	thread: ThreadInfo;
 }
 
 /**
@@ -27,51 +24,23 @@ export function inboxEntries(s: DashboardSnapshot): InboxEntry[] {
 		const ms = Date.parse(iso ?? "");
 		return Number.isNaN(ms) ? 0 : ms;
 	};
-	const tasks = s.tasks.ok ? s.tasks.items : [];
 	const entries: InboxEntry[] = [];
-	for (const task of tasks) {
-		if (!task.open) continue;
-		entries.push({
-			id: task.taskId,
-			kind: "task",
-			col: "done",
-			since: msOf(task.progress?.updated) || msOf(task.updatedAt),
-			title: task.title,
-			machine: task.host,
-			taskId: task.taskId,
-			task,
-		});
-	}
 	for (const thread of s.turns?.ok ? s.turns.threads : []) {
 		if (thread.column === "done") continue;
 		const since = msOf(thread.latest.createdAt) || msOf(thread.updatedAt);
 		const { originKey: id, title, install: machine = "" } = thread;
-		entries.push({ id, kind: "conversation", col: "done", since, title, machine, taskId: "", thread });
+		entries.push({ id, col: "done", since, title, machine, thread });
 	}
 	for (const entry of entries) entry.col = turnOf(entry).group;
 	return entries;
 }
 
 /**
- * The 내 차례 order key of an entry, from its {@link turnOf} word: 0 failed (확인 필요), 1 stuck or asking (판정 막힘,
- * 질문, 막힘, 승인 대기), 2 the rest (결정 대기…). Self-contained apart from `turnOf` (shipped).
- */
-export function attentionGroup(entry: InboxEntry): number {
-	const word = turnOf(entry).word;
-	return word === "확인 필요" ? 0 : ["판정 막힘", "질문", "막힘", "승인 대기"].includes(word) ? 1 : 2;
-}
-
-/**
- * The one 내 차례 order: group, then the longest wait first (an unknown since, 0, after every known one), then id.
- * Self-contained apart from `attentionGroup`.
+ * The one 내 차례 order: the longest wait first (an unknown since, 0, after every known one), then id.
+ * Self-contained (shipped).
  */
 export function byAttention(a: InboxEntry, b: InboxEntry): number {
-	return (
-		attentionGroup(a) - attentionGroup(b) ||
-		Number(a.since === 0) - Number(b.since === 0) ||
-		a.since - b.since ||
-		(a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-	);
+	return Number(a.since === 0) - Number(b.since === 0) || a.since - b.since || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 /**
@@ -162,21 +131,14 @@ export function readUnread(store: UnreadStorage): UnreadState {
 	return { v: 1, seeded: value.seeded, seen };
 }
 
-/**
- * What the owner cares to see change: a TASK's status, failure, worker check and column; a conversation's latest turn and column. Self-contained (shipped).
- */
+/** What the owner cares to see change: a conversation's latest turn and column. Self-contained (shipped). */
 export function entrySig(entry: InboxEntry): string {
-	const task = entry.task;
-	const taskPart = task === undefined ? "-" : `${task.status}/${task.error === undefined ? "" : "error"}`;
-	if (entry.kind === "conversation") return `conversation|${entry.thread?.latest.inboundId ?? ""}|${entry.col}`;
-	const worker = task?.worker;
-	const workerPart = worker === undefined ? "-" : worker.ok ? `ok/${worker.status}` : "fail";
-	return `task|${taskPart}|${workerPart}|${entry.col}`;
+	return `conversation|${entry.thread.latest.inboundId}|${entry.col}`;
 }
 
 /**
  * The ids changed since the owner last opened them: a changed {@link entrySig}, a 내 차례 entry read
- * `UNREAD_SNOOZE_MS` ago, a non-TASK whose known `since` moved, or — once seeded — an entry never seen.
+ * `UNREAD_SNOOZE_MS` ago, an entry whose known `since` moved, or — once seeded — an entry never seen.
  * Self-contained apart from `readUnread`/`entrySig`/`UNREAD_SNOOZE_MS`.
  */
 export function unreadIds(entries: InboxEntry[], store: UnreadStorage, now: number): string[] {
@@ -187,14 +149,14 @@ export function unreadIds(entries: InboxEntry[], store: UnreadStorage, now: numb
 			if (mark === undefined) return state.seeded;
 			if (mark.sig !== entrySig(entry)) return true;
 			if (entry.col === "mine" && now - mark.at >= UNREAD_SNOOZE_MS) return true;
-			return entry.kind !== "task" && mark.since !== 0 && entry.since !== 0 && mark.since !== entry.since;
+			return mark.since !== 0 && entry.since !== 0 && mark.since !== entry.since;
 		})
 		.map((entry) => entry.id);
 }
 
-/** Whether a snapshot reads the whole inbox: the TASK list (else seeding misleads). */
+/** Whether a snapshot reads the whole inbox: the turn list (else seeding misleads). */
 export function unreadReady(s: DashboardSnapshot): boolean {
-	return s.tasks.ok;
+	return s.turns.ok;
 }
 
 /**
@@ -228,11 +190,9 @@ export function pruneStore(store: UnreadStorage, s: DashboardSnapshot, now: numb
 	if (!unreadReady(s)) return false;
 	const state = readUnread(store);
 	const present = new Set(inboxEntries(s).map((entry) => entry.id));
-	// Without the turn list read, conversation marks are kept (their entries cannot be listed).
-	const keepConv = (sig: string): boolean => s.turns?.ok !== true && sig.startsWith("conversation|");
 	const all = Object.entries(state.seen);
 	const kept = all
-		.filter(([id, mark]) => present.has(id) || keepConv(mark.sig) || now - mark.at <= UNREAD_KEEP_MS)
+		.filter(([id, mark]) => present.has(id) || now - mark.at <= UNREAD_KEEP_MS)
 		.sort(([a, x], [b, y]) => Number(present.has(b)) - Number(present.has(a)) || y.at - x.at);
 	const presentCount = kept.filter(([id]) => present.has(id)).length;
 	const left = kept.slice(0, Math.max(UNREAD_MAX, presentCount));

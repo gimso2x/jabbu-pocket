@@ -992,7 +992,6 @@ describe("dashboard-alerts", () => {
 				"generatedAt",
 				"daemon",
 				"turns",
-				"tasks",
 				"lanes",
 				"approvals",
 				"monitors",

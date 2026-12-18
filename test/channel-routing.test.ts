@@ -306,7 +306,6 @@ describe("channel-purpose", () => {
 			channels: [discordBinding(discord)],
 			log: createLogger({ sink: () => {}, clock, redact }),
 			gateSweepMs: 0,
-			taskSweepMs: 0,
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: false });
 				drivers.push(driver);

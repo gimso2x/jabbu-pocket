@@ -37,7 +37,7 @@ export function isLedgerKnownThread(core: CoreSink, threadRef: string): boolean 
 }
 
 /**
- * Whether `threadRef` is a thread that existed: the ledger knows it, a lane or [TASK] owned it
+ * Whether `threadRef` is a thread that existed: the ledger knows it, a lane owned it
  * (`wasManagedThread` / `isManagedThread`), or a followup row — open or closed — is recorded for it.
  */
 export function isKnownThread(

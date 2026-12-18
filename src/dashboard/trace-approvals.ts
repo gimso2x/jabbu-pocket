@@ -1,10 +1,10 @@
 import type { Database } from "bun:sqlite";
+import { oneLine } from "../lanes/docs";
 import { maskPersonal, redact } from "../redact";
-import { oneLine } from "../tasks/docs";
 import type { ApprovalStatus, TraceApproval } from "./trace";
 
 /** The columns of `table` (a read-only handle cannot migrate, so an older database may lack newer ones). */
-export function columnsOf(db: Database, table: string): Set<string> {
+function columnsOf(db: Database, table: string): Set<string> {
 	return new Set(
 		db
 			.query<{ name: string }, []>(`PRAGMA table_info(${table})`)

@@ -14,8 +14,6 @@ const SNAPSHOT_KEYS = [
 	"timezone",
 	"daemon",
 	"turns",
-	"tasks",
-	"flows",
 	"lanes",
 	"approvals",
 	"autoChoices",

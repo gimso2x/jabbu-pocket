@@ -20,5 +20,7 @@ const KIB = 1024;
 // 2026-12-11 OpenBoard upgrade: raised the style budget to 17 KiB for space accents, the space rail, pinned list,
 //   view toolbar, collapsed sidebar, compact density, kanban grids and the history timeline; the script to 84.5 KiB
 //   for the openboard client (spaces, pins, density, layout, keys) and the shipped timeline/kanban renderers.
-export const STYLE_GZIP_BUDGET = 17 * KIB;
-export const SCRIPT_GZIP_BUDGET = 84.5 * KIB;
+// 2026-12-18 TASK path removal: the TASK/flow views left the page, so the budgets drop to the measured sizes
+//   (style 14.92 KiB, script 66.21 KiB at gzip level 6) plus a small margin.
+export const STYLE_GZIP_BUDGET = 15 * KIB;
+export const SCRIPT_GZIP_BUDGET = 66.5 * KIB;

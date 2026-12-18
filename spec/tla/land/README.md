@@ -1,6 +1,6 @@
 # 착지 TLA+ 모델
 
-PR 착지(`src/lanes/pr-land.ts`·`pr-land-steps.ts`)와 직접 ff 착지(`src/lanes/land.ts`), 그리고 착지 전 준비(`src/tasks/pr-land-task.ts`·`base-rewrite.ts`)의 **머지 가드**를 `Land.tla`로 모델링하고 TLC로 모든 끼어들기 순서를 검사한다. 테스트가 몇 가지 순서만 덮는 경합(머지와 기록 사이의 끊김, 다시 시작한 실행)을 모델 검사로 덮는 것이 목적이다.
+PR 착지(`src/lanes/pr-land.ts`·`pr-land-steps.ts`)와 직접 ff 착지(`src/lanes/land.ts`·`land-outside.ts`)의 **머지 가드**를 `Land.tla`로 모델링하고 TLC로 모든 끼어들기 순서를 검사한다. 테스트가 몇 가지 순서만 덮는 경합(머지와 기록 사이의 끊김, 다시 시작한 실행)을 모델 검사로 덮는 것이 목적이다.
 
 ## 실행
 
@@ -44,4 +44,4 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 
 ## 덮인 파일 게이트
 
-`covered.blobs`는 `scripts/tla-covered.ts`의 `LAND_COVERED` 목록에 있는 파일 5개의 `git hash-object` 값이다. `bun run check`의 `bun scripts/tla-covered.ts`가 작업 트리와 대조해, 하나라도 바뀌면 바뀐 파일 이름을 출력하고 실패한다. 바뀐 동작이 모델과 맞는지 다시 보고 `bun scripts/tla-check.ts`로 확인한 뒤 `--record`로 다시 기록한다.
+`covered.blobs`는 `scripts/tla-covered.ts`의 `LAND_COVERED` 목록에 있는 파일 4개의 `git hash-object` 값이다. `bun run check`의 `bun scripts/tla-covered.ts`가 작업 트리와 대조해, 하나라도 바뀌면 바뀐 파일 이름을 출력하고 실패한다. 바뀐 동작이 모델과 맞는지 다시 보고 `bun scripts/tla-check.ts`로 확인한 뒤 `--record`로 다시 기록한다.

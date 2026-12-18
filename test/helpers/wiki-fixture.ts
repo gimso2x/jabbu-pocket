@@ -5,7 +5,6 @@ import { createLogger } from "../../src/log";
 import type { ProcessRunner } from "../../src/omp/process-runner-types";
 import { redact } from "../../src/redact";
 import type { Store } from "../../src/store/db";
-import type { TaskRow } from "../../src/tasks/ledger";
 import { WikiNotes } from "../../src/wiki/notes";
 import type { WikiNotesConfig } from "../../src/wiki/outbox";
 
@@ -29,7 +28,6 @@ export function wikiFixture(
 		now?: () => number;
 		/** `true` = every sweep fails to start; a function decides per sweep (`n` counts from 1). */
 		spawnFails?: boolean | ((n: number) => boolean);
-		readTaskDoc?: (row: TaskRow, name: "spec.md" | "outcome.md") => Promise<string | undefined>;
 		repos?: string[];
 		/** The git runner (default: the real one). */
 		run?: ProcessRunner;
@@ -69,7 +67,6 @@ export function wikiFixture(
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
 		clock,
 		timezone: "Asia/Seoul",
-		readTaskDoc: options.readTaskDoc ?? (async () => undefined),
 		...(options.run === undefined ? {} : { run: options.run }),
 		spawnSweep: (argv) => {
 			spawns += 1;

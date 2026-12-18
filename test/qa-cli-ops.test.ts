@@ -22,11 +22,9 @@ import { skillsCommand } from "../src/cli/skills";
 import { unitsCommand } from "../src/cli/units";
 import { defaultHomeDir, loadConfig, workspaceOverlapsHome } from "../src/config";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
-import { taskRuntimeOf } from "../src/daemon/daemon-task-resume";
 import { checkDiscord, runDoctor } from "../src/daemon/doctor";
 import { checkOmpVersion } from "../src/daemon/omp-boot";
 import { RestartLauncher } from "../src/daemon/restart";
-import { WORKER_CALL_TIMEOUT_MS } from "../src/dispatch/worker-status";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
@@ -97,8 +95,6 @@ const ORIGINS_DDL =
 	"CREATE TABLE origins (origin_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL, session_dir TEXT NOT NULL, updated_at INTEGER NOT NULL)";
 const GC_NOW = 200 * 24 * 60 * 60 * 1000;
 const GC_OLD = 1000;
-type TaskRuntimeCtx = Parameters<typeof taskRuntimeOf>[0];
-type TaskRuntimeRow = Parameters<typeof taskRuntimeOf>[1];
 
 describe("qa-ab-cli-ops", () => {
 	const APP = "200000000000000002";
@@ -244,43 +240,6 @@ describe("qa-ac-cli-ops", () => {
 			expect(() => loadConfig(home.dir)).toThrow(/config_invalid/);
 		}
 		patchConfig(cfgPath, { dispatchHosts: undefined });
-		const ctx = { options: { config: { ...loadConfig(home.dir), dispatchHosts: {} } } } as unknown as TaskRuntimeCtx;
-		const row = { taskId: "T-1", host: "constructor", agent: "t-1", runtime: "ssh-omp" } as unknown as TaskRuntimeRow;
-		expect(() => taskRuntimeOf(ctx, row)).toThrow("알 수 없는 호스트: constructor");
-	});
-
-	test("taskRuntimeOf: a removed dispatch host is an error, not a local fallback", () => {
-		const row = (host: string | null) =>
-			({
-				taskId: "T-1",
-				host,
-				agent: "t-1",
-				runtime: host === null ? "headless" : "ssh-omp",
-			}) as unknown as TaskRuntimeRow;
-		const ctx = (hosts: Record<string, { ssh: string }>) =>
-			({ options: { config: { dispatchHosts: hosts } } }) as unknown as TaskRuntimeCtx;
-		expect(() => taskRuntimeOf(ctx({}), row("gone-host"))).toThrow("알 수 없는 호스트: gone-host");
-		expect(() => taskRuntimeOf(ctx({}), row(null))).not.toThrow();
-		expect(() => taskRuntimeOf(ctx({ box1: { ssh: "box1" } }), row("box1"))).not.toThrow();
-	});
-
-	test("taskRuntimeOf passes an explicit ssh-omp timeout through to the runner", async () => {
-		const timeouts: Array<number | undefined> = [];
-		const run = async (_cmd: string[], opts: { timeoutMs?: number }) => {
-			timeouts.push(opts.timeoutMs);
-			return { code: 0, stdout: "inactive\nno\n", timedOut: false };
-		};
-		const ctx = {
-			options: {
-				config: { workspaceDir: "/tmp", homeDir: "/tmp", dispatchHosts: { box1: { ssh: "box1" } } },
-				hostRun: run,
-			},
-		} as unknown as TaskRuntimeCtx;
-		const row = { taskId: "T-1", host: "box1", agent: "t-1", runtime: "ssh-omp" } as unknown as TaskRuntimeRow;
-		await expect(taskRuntimeOf(ctx, row, 20_000).status(row)).resolves.toEqual({ ok: true, status: "gone" });
-		expect(timeouts).toEqual([20_000]);
-		await taskRuntimeOf(ctx, row).status(row);
-		expect(timeouts).toEqual([20_000, WORKER_CALL_TIMEOUT_MS]); // no explicit timeout: the start-path bound
 	});
 
 	test("#2: sessionRetentionDays 정수 옵션에 상한(100_000)을 적용한다", () => {

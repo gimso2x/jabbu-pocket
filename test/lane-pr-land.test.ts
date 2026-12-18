@@ -3,6 +3,7 @@ import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
 import type { LanePrLand, PrStep } from "../src/lane-meta-deps";
+import type { AutoLandPolicy } from "../src/lanes/auto-land-policy";
 import { laneLandBlockers } from "../src/lanes/land";
 import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
@@ -21,7 +22,6 @@ import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED, OWNER_PAUSE_
 import { checkLeaks } from "../src/release/leak-check";
 import type { LaneLand, LaneMeta } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
-import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeGh } from "./helpers/fake-gh";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";

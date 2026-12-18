@@ -44,7 +44,6 @@ import {
 import { injectTargetLine } from "../src/safety/inject-target";
 import { skillMapFile } from "../src/safety/prompt-files";
 import { LANES_DDL } from "../src/store/db-schema";
-import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
@@ -808,7 +807,6 @@ describe("skill-review", () => {
 				stopDrainMs: opts.stopDrainMs ?? 0,
 				sweepMs: 3_600_000,
 				gateSweepMs: 0,
-				taskSweepMs: 0,
 				driverFactory: (origin, sessionDir) => {
 					const driver = new FakeOmpDriver({
 						sessionDir,
@@ -961,7 +959,6 @@ describe("skill-map", () => {
 		home = mkdtempSync(join(tmpdir(), "jabbu-skillmap-"));
 		db = new Database(join(home, "jabbu.db"), { strict: true });
 		db.run(LANES_DDL);
-		db.run(TASK_SCHEMA);
 	});
 
 	afterEach(() => {
@@ -970,43 +967,6 @@ describe("skill-map", () => {
 	});
 
 	let seq = 0;
-	function task(over: {
-		status?: string;
-		tier?: string;
-		workerModel?: string;
-		risk?: string;
-		closedAgo?: number;
-		rework?: boolean;
-		blocked?: boolean;
-		minutes?: number;
-	}): void {
-		seq += 1;
-		const id = `T-${seq}`;
-		const closed = NOW - (over.closedAgo ?? DAY);
-		db.query(
-			`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, repo, worktree, branch, agent, status, acceptance_json, created_at, updated_at, closed_at, tier, worker_model)
-		 VALUES (?, 't', ?, 'o', 'r', '/r', '/w', 'b', 'a', ?, '[]', ?, ?, ?, ?, ?)`,
-		).run(
-			id,
-			over.risk ?? "L1",
-			over.status ?? "done",
-			closed - (over.minutes ?? 10) * 60_000,
-			closed,
-			closed,
-			over.tier ?? "middle",
-			over.workerModel ?? null,
-		);
-		const move = (from: string, to: string) =>
-			db
-				.query("INSERT INTO task_transitions (task_id, from_status, to_status, actor, at) VALUES (?, ?, ?, 'bot', ?)")
-				.run(id, from, to, closed);
-		if (over.rework) {
-			move("working", "review");
-			move("review", "working");
-		}
-		if (over.blocked) move("working", "blocked");
-	}
-
 	function lane(over: {
 		meta?: Record<string, unknown>;
 		metaRaw?: string;
@@ -1030,21 +990,13 @@ describe("skill-map", () => {
 
 	describe("skill map aggregation", () => {
 		test("rates count only clean completions, and a cell under 3 runs says 표본 부족", () => {
-			for (let i = 0; i < 3; i++) task({ tier: "high", risk: "L3" });
-			task({ tier: "high", risk: "L3", rework: true });
-			task({ tier: "low", risk: "L0" });
+			const landed = { tier: "high", risk: "L3", land: { state: "landed" } };
+			for (let i = 0; i < 3; i++) lane({ meta: landed });
+			lane({ meta: landed, history: [{ at: 1, event: "reopened" }] });
+			lane({ meta: { tier: "low", risk: "L0", land: { state: "landed" } } });
 			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
-			expect(text).toContain("| TASK | high | omp | L3 | 4 | 75% (3/4) | 1 | 0 | 0 | 10분 |");
-			expect(text).toContain("| TASK | low | omp | L0 | 1 | 표본 부족 |");
-		});
-
-		test("cancelled tasks are 폐기, or 실패 when they had been blocked; agy workers get their own row", () => {
-			task({ status: "cancelled" });
-			task({ status: "cancelled", blocked: true });
-			task({ tier: "low", workerModel: "agy:gemini-x" });
-			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
-			expect(text).toContain("| TASK | middle | omp | L1 | 2 | 표본 부족 | 0 | 1 | 1 |");
-			expect(text).toContain("| TASK | low | agy | L1 | 1 |");
+			expect(text).toContain("| 레인 | high | omp | L3 | 4 | 75% (3/4) | 1 | 0 | 0 | 30분 |");
+			expect(text).toContain("| 레인 | low | omp | L0 | 1 | 표본 부족 |");
 		});
 
 		test("lanes: launch failure, discard and reopen are told apart; lanes without a tier are 미지정", () => {
@@ -1088,7 +1040,7 @@ describe("skill-map", () => {
 
 		test("aggregating many runs in one cell stays fast instead of copying the group per insert (r51 skillmap F7)", () => {
 			const run: SkillRun = {
-				kind: "TASK",
+				kind: "레인",
 				tier: "middle",
 				worker: "omp",
 				risk: "L1",
@@ -1105,13 +1057,13 @@ describe("skill-map", () => {
 		});
 
 		test("the period filter drops work that ended before the window", () => {
-			task({ closedAgo: 5 * DAY });
-			task({ closedAgo: 40 * DAY });
-			lane({ updatedAgo: 45 * DAY });
-			expect(buildSkillMap(join(home, "jabbu.db"), NOW, 30, false)).toContain("| TASK | middle | omp | L1 | 1 |");
+			const meta = { tier: "middle", risk: "L1", land: { state: "landed" } };
+			lane({ meta, updatedAgo: 5 * DAY });
+			lane({ meta, updatedAgo: 40 * DAY });
+			lane({ meta, updatedAgo: 45 * DAY });
+			expect(buildSkillMap(join(home, "jabbu.db"), NOW, 30, false)).toContain("| 레인 | middle | omp | L1 | 1 |");
 			const wide = buildSkillMap(join(home, "jabbu.db"), NOW, 60, false);
-			expect(wide).toContain("| TASK | middle | omp | L1 | 2 |");
-			expect(wide).toContain("| 레인 |");
+			expect(wide).toContain("| 레인 | middle | omp | L1 | 3 |");
 		});
 
 		test("no finished work prints an explicit empty row", () => {
@@ -1121,13 +1073,13 @@ describe("skill-map", () => {
 
 	describe("skillmap command and daily refresh", () => {
 		test("--write saves a generated-file head and the table to workspace/skill-map.md; plain run writes nothing", () => {
-			task({});
+			lane({ meta: { tier: "middle", risk: "L1", land: { state: "landed" } } });
 			expect(skillmapCommand(["--days", "30"], home, NOW)).toBe(0);
 			expect(existsSync(skillMapFile(home))).toBe(false);
 			expect(skillmapCommand(["--write"], home, NOW)).toBe(0);
 			const text = readFileSync(skillMapFile(home), "utf8");
 			expect(text.startsWith("<!-- 생성 파일")).toBe(true);
-			expect(text).toContain("| TASK | middle | omp | L1 | 1 | 표본 부족 |");
+			expect(text).toContain("| 레인 | middle | omp | L1 | 1 | 표본 부족 |");
 		});
 
 		test("a bad --days is a usage error and writes nothing", () => {

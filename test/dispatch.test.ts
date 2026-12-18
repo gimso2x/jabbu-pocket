@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { taskOriginKey } from "../src/core/origin-prefixes";
 import { remoteSshArgv } from "../src/core/remote-shell";
 import { dispatchEnv, realProcessRunner, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
 import { buildDispatchTool, type DispatchToolDeps, LONG_WORK_ROUTE } from "../src/dispatch/tool";
@@ -14,7 +13,6 @@ import type { ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { buildFloorsPrompt, floorsSystemPrompt } from "../src/safety/prompt";
 import { openStore } from "../src/store/db";
-import { fakeMailbox, localTask } from "./helpers/local-task";
 import { aliveNotZombie as alive } from "./helpers/process-wait";
 import { inlinePromptFile } from "./helpers/prompt-file";
 import { within } from "./helpers/within";
@@ -37,9 +35,6 @@ const buildTool = (over: Partial<DispatchToolDeps> = {}) =>
 		run: async () => exit0("{}"),
 		...over,
 	});
-
-/** A local [TASK] ledger whose headless worker runs on a fake Mailbox port (the worker runtime a local row needs). */
-const headless = () => localTask("headless", fakeMailbox().port);
 
 /** Inverse of remoteShellQuote: what the remote POSIX shell makes of one single-quoted word (bare words pass through). */
 function unquoteRemote(word: string): string {
@@ -474,15 +469,17 @@ describe("round 35 F3: dispatch scalar types", () => {
 
 	test("a wrong-typed name is a type error, not 'name이 필요합니다'", async () => {
 		await expect(
-			buildTool({ tasks: headless().tasks }).execute({ mode: "worker", name: 123, task: "x" }, { signal }),
+			buildTool({ dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh" } }) }).execute(
+				{ mode: "worker", name: 123, host: "wsl", task: "x" },
+				{ signal },
+			),
 		).rejects.toThrow("name must be a string");
 	});
 
 	test("a wrong-typed host is refused instead of falling through to the local branch", async () => {
-		const { row, tasks } = headless();
-		const tool = buildTool({ tasks });
-		// Without the refusal this follows up the local task of that name instead of the remote agent meant.
-		await expect(tool.execute({ mode: "worker", name: row.agent, host: 123, task: "x" }, { signal })).rejects.toThrow(
+		const tool = buildTool({ dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh" } }) });
+		// Without the refusal a non-string host reads as absent and the call falls through to the local branch.
+		await expect(tool.execute({ mode: "worker", name: "w", host: 123, task: "x" }, { signal })).rejects.toThrow(
 			"host must be a string",
 		);
 	});
@@ -608,23 +605,25 @@ describe("worker runtime gating (headless port or dispatchHosts)", () => {
 		expect(built.name).toBe("jabbu_dispatch");
 	});
 
-	test("a headless port or a configured host turns the worker arguments on", () => {
-		for (const over of [{ tasks: headless().tasks }, { dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) }]) {
-			const { built } = dispatchTool(over);
-			const parameters = JSON.stringify(built.parameters);
-			for (const word of ["taskSpec", '"name"', '"host"']) expect(parameters).toContain(word);
-			expect(built.name).toBe("jabbu_dispatch");
-		}
+	test("a configured host turns the worker arguments on, and taskSpec is never offered", () => {
+		const { built } = dispatchTool({ dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) });
+		const parameters = JSON.stringify(built.parameters);
+		for (const word of ['"name"', '"host"']) expect(parameters).toContain(word);
+		expect(parameters).not.toContain("taskSpec");
+		expect(built.name).toBe("jabbu_dispatch");
 	});
 
 	test("no worker runtime: taskSpec, name and host arguments are refused before any process runs", async () => {
-		const { built, calls } = dispatchTool({ tasks: {} as NonNullable<DispatchToolDeps["tasks"]> });
-		for (const params of [
-			{ mode: "worker", name: "x", task: "t" },
-			{ taskSpec: { id: "T-1" } },
-			{ host: "wsl", task: "t" },
-		]) {
-			await expect(built.execute(params, { signal })).rejects.toThrow("워커 런타임이 없어 simple만 쓸 수 있습니다");
+		const { built, calls } = dispatchTool();
+		for (const [params, message] of [
+			[
+				{ mode: "worker", name: "x", host: "wsl", task: "t" },
+				"원격 호스트(dispatchHosts)가 없어 simple만 쓸 수 있습니다",
+			],
+			[{ taskSpec: { id: "T-1" } }, "taskSpec 인자는 없어졌습니다"],
+			[{ host: "wsl", task: "t" }, "알 수 없는 호스트: wsl"],
+		] as const) {
+			await expect(built.execute(params, { signal })).rejects.toThrow(message);
 		}
 		expect(calls).toEqual([]);
 	});
@@ -678,56 +677,22 @@ describe("runOmpPrint argv", () => {
 
 describe("qa50b lane H: local worker follow-up and pipe-holding children", () => {
 	const signal = new AbortController().signal;
-	/** A tool over one registered local [TASK] on a fake Mailbox; `live` gives it a headless worker (an origin). */
-	function headlessWorker(live: boolean) {
-		const mailbox = fakeMailbox();
-		const { row, tasks } = localTask("headless", mailbox.port);
-		if (live) mailbox.origins.add(taskOriginKey(row.agent));
+	test("a worker call without a host is refused: there is no local worker, and nothing runs", async () => {
 		const runs: string[][] = [];
 		const built = buildTool({
-			tasks,
+			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 			run: async (cmd) => {
 				runs.push(cmd);
 				return exit0("{}");
 			},
 		});
-		return { built, mailbox, row, runs };
-	}
-
-	test("H-3 a name the headless worker already runs gets the task as a follow-up", async () => {
-		const { built, mailbox, row, runs } = headlessWorker(true);
-		const text = String(await built.execute({ mode: "worker", name: row.agent, task: "다음 단계 진행" }, { signal }));
-		expect(text).toContain(`후속 지시를 ${row.agent}에 전달했습니다`);
-		expect(mailbox.calls.routed.map((record) => [record.originKey, record.text])).toEqual([
-			[taskOriginKey(row.agent), "다음 단계 진행"],
-		]);
+		for (const params of [
+			{ mode: "worker", name: "worker-1", task: "시작" },
+			{ mode: "worker", name: "worker-1" },
+			{ name: "worker-1", task: "시작" },
+		])
+			await expect(built.execute(params, { signal })).rejects.toThrow("로컬 worker는 없습니다");
 		expect(runs).toEqual([]);
-	});
-
-	test("H-3 a registered name whose worker is gone is refused with the resume hint, nothing is routed", async () => {
-		const { built, mailbox, row } = headlessWorker(false);
-		await expect(built.execute({ mode: "worker", name: row.agent, task: "진행" }, { signal })).rejects.toThrow(
-			"워커가 없습니다",
-		);
-		expect(mailbox.calls.routed).toEqual([]);
-	});
-
-	test("H-3 a local name with no [TASK] row (any shape) or a malformed one is refused before anything runs", async () => {
-		for (const [name, message] of [
-			["worker-1", "등록된 로컬 작업이 아닙니다"],
-			["t-20261112-01", "등록된 로컬 작업이 아닙니다"],
-			["Bad Name", "name은 소문자"],
-		] as const) {
-			const { built, mailbox, runs } = headlessWorker(true);
-			await expect(
-				built.execute(
-					{ mode: "worker", name: name === "t-20261112-01" ? "t-20261112-09" : name, task: "시작" },
-					{ signal },
-				),
-			).rejects.toThrow(message);
-			expect(mailbox.calls.routed).toEqual([]);
-			expect(runs).toEqual([]);
-		}
 	});
 
 	test("H-4 a child that leaves a setsid grandchild holding stdout still ends at the timeout", async () => {
@@ -763,16 +728,11 @@ describe("qa50b lane H: local worker follow-up and pipe-holding children", () =>
 
 describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 	const signal = new AbortController().signal;
-	const TOKEN = ["xox" + "b", "TEST", "0", "fakefake"].join("-");
 	/**
-	 * A tool whose prompts go into a real store: the local task has a live headless worker (`localLive`), host `wsl` is
-	 * a fake ssh-omp host running the agents in `remoteLive`; `promptFails` makes both refuse prompts.
+	 * A tool whose prompts go into a real store: host `wsl` is a fake ssh-omp host running the agents in
+	 * `remoteLive`; `promptFails` makes it refuse prompts.
 	 */
-	function recorded(options: { localLive?: boolean; remoteLive?: string[]; promptFails?: boolean } = {}) {
-		const mailbox = fakeMailbox();
-		const { row: task, tasks } = localTask("headless", mailbox.port);
-		if (options.localLive !== false) mailbox.origins.add(taskOriginKey(task.agent));
-		if (options.promptFails === true) mailbox.calls.failRoute = new Error("waiting on approval");
+	function recorded(options: { remoteLive?: string[]; promptFails?: boolean } = {}) {
 		const wsl = new FakeSshHost();
 		for (const name of options.remoteLive ?? []) wsl.live.add(name);
 		wsl.failPrompt = options.promptFails === true;
@@ -783,7 +743,6 @@ describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 			homeDir: dir,
 			workspaceDir: dir,
 			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-			tasks,
 			run: wsl.run,
 			recordPrompt: (input) => store.recordWorkerPrompt(input),
 		});
@@ -801,33 +760,8 @@ describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 			store.close();
 			rmSync(dir, { recursive: true, force: true });
 		};
-		return { built, rows, done, agent: task.agent };
+		return { built, rows, done };
 	}
-
-	test("AC-4: a local follow-up keeps a masked followup row; a failed one keeps none", async () => {
-		const ok = recorded();
-		await ok.built.execute({ mode: "worker", name: ok.agent, task: `토큰 ${TOKEN} 로 다음 단계 진행` }, { signal });
-		const [row] = ok.rows() as Array<{ preview: string }>;
-		expect(ok.rows()).toEqual([
-			{
-				host: "",
-				agent: ok.agent,
-				kind: "followup",
-				preview: row?.preview ?? "",
-				originKey: "discord/dm/200000000000000001",
-			},
-		]);
-		expect(row?.preview).toContain("다음 단계 진행");
-		expect(row?.preview).not.toContain(TOKEN);
-		ok.done();
-
-		const failed = recorded({ promptFails: true });
-		expect(
-			String(await failed.built.execute({ mode: "worker", name: failed.agent, task: "진행" }, { signal })),
-		).toContain("전달 실패");
-		expect(failed.rows()).toEqual([]);
-		failed.done();
-	});
 
 	test("AC-5: a remote new start and a remote follow-up are kept under the host", async () => {
 		const start = recorded();
@@ -889,18 +823,18 @@ describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 		rmSync(dir, { recursive: true, force: true });
 
 		const warned: string[] = [];
-		const mailbox = fakeMailbox();
-		const held = localTask("headless", mailbox.port);
-		mailbox.origins.add(taskOriginKey(held.row.agent));
+		const wsl = new FakeSshHost();
+		wsl.live.add("remote-1");
 		const built = buildTool({
-			tasks: held.tasks,
+			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
+			run: wsl.run,
 			log: { info() {}, warn: (event) => warned.push(event) },
 			recordPrompt: () => {
 				throw new Error("disk full");
 			},
 		});
-		expect(String(await built.execute({ mode: "worker", name: held.row.agent, task: "진행" }, { signal }))).toContain(
-			`후속 지시를 ${held.row.agent}에 전달했습니다`,
+		expect(String(await built.execute({ host: "wsl", name: "remote-1", task: "진행" }, { signal }))).toContain(
+			"후속 지시를 wsl/remote-1에 전달했습니다",
 		);
 		expect(warned).toEqual(["worker_prompt_record_failed"]);
 	});
@@ -909,7 +843,7 @@ describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
 describe("long-work route sentence lives in one tool description", () => {
 	test("jabbu_dispatch carries LONG_WORK_ROUTE and jabbu_work_start does not", () => {
 		const dispatch = buildTool({
-			tasks: headless().tasks,
+			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 			run: async () => ({ code: 0, stdout: "{}", timedOut: false }),
 		});
 		const lane = buildWorkStartTool({} as Parameters<typeof buildWorkStartTool>[0], "1", "discord/dm/1");
@@ -987,38 +921,33 @@ describe("dispatch-qa-j", () => {
 
 		// qa-j n110: name without mode must not fall into `omp -p` and lose the name.
 		test("with a worker runtime, a name without mode goes to the worker; mode simple with a name is refused", async () => {
-			const runs: string[][] = [];
-			const mailbox = fakeMailbox();
-			const { row, tasks } = localTask("headless", mailbox.port);
-			mailbox.origins.add(taskOriginKey(row.agent));
-			const tool = toolWith(
-				async (cmd) => {
-					runs.push(cmd);
-					return exit0("{}");
-				},
-				{ tasks },
-			);
-			await tool.execute({ name: row.agent, task: "빌드 상태 요약" }, SIGNAL);
-			expect(mailbox.calls.routed.map((record) => record.text)).toEqual(["빌드 상태 요약"]);
-			expect(runs).toEqual([]);
+			const host = new FakeSshHost();
+			const tool = toolWith(host.run, { dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) });
+			await tool.execute({ host: "wsl", name: "w", task: "빌드 상태 요약" }, SIGNAL);
+			expect(host.starts().map((call) => [call.agent, call.stdin])).toEqual([["w", "빌드 상태 요약"]]);
 			await expect(tool.execute({ mode: "simple", name: "w", task: "x" }, SIGNAL)).rejects.toThrow("simple 모드");
 		});
 
-		// round 16 (dispatch F2): taskSpec is a worker argument, so mode=simple with one is refused instead of
-		// silently starting/resuming a worker while claiming a one-shot print; nothing runs.
-		test("mode simple with a taskSpec is refused", async () => {
+		// The TASK path is gone: its arguments are refused with the removal notice (even under mode simple), nothing runs.
+		test("a taskSpec argument is refused with the removal notice, even with mode simple", async () => {
 			const runs: string[][] = [];
-			const { tasks } = headless();
 			const tool = toolWith(
 				async (cmd) => {
 					runs.push(cmd);
 					return { code: 0, stdout: "{}", timedOut: false };
 				},
-				{ tasks },
+				{ dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) },
 			);
-			await expect(
-				tool.execute({ mode: "simple", taskSpec: { id: "T-20261112-99" }, task: "hi" }, SIGNAL),
-			).rejects.toThrow("simple 모드");
+			for (const params of [
+				{ mode: "simple", taskSpec: { id: "T-20261112-99" }, task: "hi" },
+				{ taskSpec: { id: "T-20261112-99" }, host: "wsl", name: "w", cwd: "/tmp/elsewhere", task: "hi" },
+				{ enqueueOnFull: true, task: "hi" },
+				{ force: true, task: "hi" },
+			])
+				await expect(tool.execute(params, SIGNAL)).rejects.toThrow("TASK 기능이 제거됐습니다");
+			await expect(tool.execute({ task: "hi", surprise: 1 }, SIGNAL)).rejects.toThrow(
+				"알 수 없는 인자입니다: surprise",
+			);
 			expect(runs).toEqual([]);
 		});
 
@@ -1026,13 +955,12 @@ describe("dispatch-qa-j", () => {
 		// running a remote worker dispatch (or, with no task, a remote read) while claiming a one-shot print.
 		test("mode simple with a host is refused", async () => {
 			const runs: string[][] = [];
-			const { tasks } = headless();
 			const tool = toolWith(
 				async (cmd) => {
 					runs.push(cmd);
 					return { code: 0, stdout: "{}", timedOut: false };
 				},
-				{ tasks },
+				{ dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) },
 			);
 			await expect(tool.execute({ mode: "simple", host: "wsl", name: "w", task: "x" }, SIGNAL)).rejects.toThrow(
 				"simple 모드",
@@ -1040,33 +968,6 @@ describe("dispatch-qa-j", () => {
 			// Host alone, no task: without the refusal this became a remote read instead of a one-shot run.
 			await expect(tool.execute({ mode: "simple", host: "wsl" }, SIGNAL)).rejects.toThrow("simple 모드");
 			expect(runs).toEqual([]);
-		});
-
-		// round 16 (dispatch F3): a cwd on a taskSpec resume was silently ignored (the local worker dir comes from
-		// the registered row), so it is refused like name; nothing runs.
-		test("a taskSpec resume with a cwd is refused", async () => {
-			const runs: string[][] = [];
-			const { row, tasks } = headless();
-			const tool = toolWith(
-				async (cmd) => {
-					runs.push(cmd);
-					return { code: 0, stdout: "{}", timedOut: false };
-				},
-				{ tasks },
-			);
-			await expect(
-				tool.execute({ taskSpec: { id: row.taskId }, cwd: "/tmp/elsewhere", task: "hi" }, SIGNAL),
-			).rejects.toThrow("taskSpec에는");
-			expect(runs).toEqual([]);
-		});
-
-		// round 16 (dispatch F4): the TASKID check is case-insensitive but the ledger lookup is not, so an
-		// uppercase TASKID name passed validation and then missed the row.
-		test("an uppercase TASKID name reads the registered row", async () => {
-			const { row, tasks } = headless();
-			const tool = toolWith(async () => ({ code: 0, stdout: "out", timedOut: false }), { tasks });
-			const text = await tool.execute({ mode: "worker", name: row.agent.toUpperCase() }, SIGNAL);
-			expect(text).toContain(`▸ ${row.agent} 최근 출력:`);
 		});
 
 		// qa-j n111: a failed `omp -p` does not read as a finished run.

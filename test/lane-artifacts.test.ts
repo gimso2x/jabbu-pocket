@@ -13,11 +13,11 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
+import type { TaskHostOps } from "../src/lanes/host";
 import { preserveLaneArtifacts } from "../src/lanes/lane-artifacts";
 import { preserveFileEvidence } from "../src/lanes/progress-evidence";
 import { buildLaneTools } from "../src/lanes/tools";
 import { gcSessions } from "../src/ops/gc";
-import type { TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";

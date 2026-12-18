@@ -1012,7 +1012,6 @@ describe("discord-mobile-ui", () => {
 				bootId: "picker-test",
 				sweepMs: 3_600_000,
 				gateSweepMs: 0,
-				taskSweepMs: 0,
 				pendingRetryMs: 1,
 			});
 			await daemon.start();

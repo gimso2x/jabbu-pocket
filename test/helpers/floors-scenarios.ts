@@ -2,7 +2,6 @@ import type { PromptLanguage } from "../../src/prompt-language";
 import {
 	backgroundResumeLine,
 	buildFloorsPrompt,
-	buildWorkerFloorsPrompt,
 	type FloorsSurface,
 	JABBU_BUN,
 	JABBU_MAIN,
@@ -67,11 +66,6 @@ function rawScenarios(language?: PromptLanguage): Record<string, string> {
 		threadNoLane: floors(THREAD, true, false, { noLaneChannel: true }, true),
 		lane: floors("lane/L-1", true, false, { lanePlatform: "discord", laneCwd: "/tmp/lane-wt" }, true),
 		monitor: floors("monitor/m1", false, false, {}, true),
-		worker: (buildWorkerFloorsPrompt as (...args: unknown[]) => string)(
-			SECRETS,
-			{ branch: "lane/x", worktree: "/tmp/wt" },
-			...extra,
-		),
 		peerNotice: (peerTouchedTurnNotice as (...args: unknown[]) => string)(DM, ...extra),
 		resume: (backgroundResumeLine as (...args: unknown[]) => string | undefined)(THREAD, {}, ...extra) ?? "",
 	};

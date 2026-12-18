@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { statSync } from "node:fs";
+import { readTierConfidence } from "../lanes/docs";
 import type { LaneMeta } from "../store/lane-meta";
 import type { LaneHistoryEntry, LaneStatus } from "../store/lane-rows";
-import { readTierConfidence } from "../tasks/docs";
 import { maskText } from "./trace-transcript";
 
 /** One `lanes` row of the turn window whose `meta` and `history` read as the shapes the trace uses. */

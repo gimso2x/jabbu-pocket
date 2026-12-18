@@ -1,21 +1,10 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	appendFileSync,
-	chmodSync,
-	linkSync,
-	mkdirSync,
-	realpathSync,
-	statSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, linkSync, mkdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { epochDirIsFresh, listSavedSessions } from "../src/core/sessions";
 import { toolFingerprint } from "../src/core/stuck";
 import { CURRENT_REQUEST_MARKER, type InboundRecord } from "../src/core/types";
-import { readTurnTrace, type TurnTrace } from "../src/dashboard/trace";
 import { dispatchEnv } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { type OmpDialogRequest, OmpDriverError, type OmpEvent, type OmpFinal } from "../src/omp/driver";
@@ -27,7 +16,7 @@ import { healSessionModelFile } from "../src/omp/session-heal";
 import { redact } from "../src/redact";
 import type { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
-import { openStore, type Store } from "../src/store/db";
+import type { Store } from "../src/store/db";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { isRoot } from "./helpers/privileges";
@@ -675,41 +664,5 @@ console.log(JSON.stringify(listSavedSessions(${JSON.stringify(originDir)}).map((
 
 	test("dispatchEnv strips Slack/bot credentials", () => {
 		expect(dispatchEnv({ SLACK_BOT_TOKEN: "x" }).SLACK_BOT_TOKEN).toBeUndefined();
-	});
-
-	test("an email and a phone number in a task's tier reason come out masked", () => {
-		const T0 = Date.parse("2026-11-05T10:00:00Z");
-		const dbPath = join(dir, "jabbu.db");
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => T0 }, redact: (text) => text }).close();
-		const sessionDir = join(dir, "sessions", "o", "e1");
-		mkdirSync(sessionDir, { recursive: true });
-		const file = join(sessionDir, "s.jsonl");
-		appendFileSync(file, `${JSON.stringify({ type: "session", timestamp: new Date(T0 - 60_000).toISOString() })}\n`);
-		const db = new Database(dbPath, { strict: true });
-		db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
-			ORIGIN,
-			sessionDir,
-			T0,
-		]);
-		db.run(
-			`INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at, dispatched_at, op_ref, entry_cursor)
-		 VALUES ('m1', ?, 1, 'x', 'answered', ?, ?, 'op-m1', 'cursor-m1')`,
-			[ORIGIN, T0 - 1000, T0],
-		);
-		db.run(
-			`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
-		   acceptance_json, created_at, updated_at, worker_model, tier, tier_reason)
-		 VALUES ('T-PII', 't', 'L2', ?, 'D1:1', NULL, '/r', ?, 'b', 'agent-pii', 'working', '[]', ?, ?, 'zai/glm-5.3', 'middle', ?)`,
-			[ORIGIN, join(dir, "wt"), T0 + 1000, T0 + 1000, "문의 hong@example.com 010-1234-5678 때문에"],
-		);
-		db.close();
-		const trace: TurnTrace = readTurnTrace(dir, 1, T0 + 60_000, {
-			userHome: join(dir, "user"),
-			sessionsRoot: join(dir, "omp-sessions"),
-		});
-		if (!trace.ok) throw new Error(trace.error);
-		const reason = trace.root.children?.find((span) => span.id === "T-PII")?.worker?.tierReason ?? "";
-		expect(reason).not.toContain("hong@example.com");
-		expect(reason).not.toContain("010-1234-5678");
 	});
 });

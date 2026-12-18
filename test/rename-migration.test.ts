@@ -45,11 +45,17 @@ const TASK_GATE = {
 const TASK_DRAFT = { kind: "task", sourceId: "ompbot-task-T-TEST-1", title: "kencrew 제목", goal: "g" };
 const LANE_DRAFT = { kind: "lane", sourceId: "ompbot-lane-L-TEST-1", title: "t", goal: "g" };
 
-/** A ledger as the code before schema 9 left it: created by today's tables, then filled with old-name rows. */
+/**
+ * A ledger as the code before schema 9 left it: created by today's tables plus the `tasks` table of the removed TASK
+ * feature (still in such a ledger; today's code never creates it), then filled with old-name rows.
+ */
 function schema8Ledger(): void {
 	open().close();
 	const db = new Database(path);
 	db.run("PRAGMA foreign_keys = ON");
+	db.run(
+		"CREATE TABLE tasks (task_id TEXT PRIMARY KEY, title TEXT NOT NULL, risk TEXT NOT NULL, origin_key TEXT NOT NULL, thread_ref TEXT NOT NULL, repo TEXT NOT NULL, worktree TEXT NOT NULL, branch TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, acceptance_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, gate_json TEXT)",
+	);
 	const at = 1_699_000_000_000;
 	for (const key of [OLD_LANE, CHAT])
 		db.query("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)").run(

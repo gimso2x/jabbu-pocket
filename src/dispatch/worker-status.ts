@@ -20,8 +20,5 @@ export interface WorkerInterruptResult {
 	text: string;
 }
 
-/** How long an interrupt waits for the runtime to see the worker stop after the Esc. */
-export const WORKER_INTERRUPT_WAIT_MS = 15_000;
-
 /** A start-path or lifecycle call to a worker runtime tops out here. */
 export const WORKER_CALL_TIMEOUT_MS = 60_000;

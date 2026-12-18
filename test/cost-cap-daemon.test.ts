@@ -69,7 +69,6 @@ async function boot(costCap: { turnUsd?: number; dailyUsd?: number }, holdTurns 
 		log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
 		sweepMs: 3_600_000,
 		gateSweepMs: 1,
-		taskSweepMs: 0,
 		driverFactory: (_origin, sessionDir) => {
 			const driver = new PromptedDriver({ sessionDir, store: sessions, holdTurns });
 			drivers.push(driver);

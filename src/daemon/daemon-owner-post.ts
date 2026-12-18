@@ -1,11 +1,9 @@
 import { classifyFailure } from "../core/failure-kind";
 import type { ProviderLimitInfo, StallEscalation, TurnFailureEscalation } from "../core/mailbox";
-import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { formatLaneOwnerAlert, type LaneAlertKind } from "../lanes/owner-alerts";
 import { redact } from "../redact";
-import { taskStopButton } from "../tasks/card-buttons";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
-import { taskOfOrigin } from "./daemon-task-resume";
 import { formatProviderLimitNotice, formatStallNotice, formatTurnEscalationNotice } from "./notices";
 
 /**
@@ -60,29 +58,25 @@ async function postWorkOriginAlert(
 		alertType: "stall" | "turn_failures" | "provider_limit";
 	},
 ): Promise<boolean | undefined> {
-	if (!isLaneOrigin(input.originKey) && !isTaskOrigin(input.originKey)) return undefined;
-	const lane = isLaneOrigin(input.originKey) ? ctx.store?.getLaneByOrigin(input.originKey) : undefined;
-	const task = isTaskOrigin(input.originKey) ? taskOfOrigin(ctx.store?.tasks, input.originKey) : undefined;
-	const threadRef = lane?.threadRef ?? task?.threadRef ?? input.fallbackThreadRef;
+	if (!isLaneOrigin(input.originKey)) return undefined;
+	const lane = ctx.store?.getLaneByOrigin(input.originKey);
+	const threadRef = lane?.threadRef ?? input.fallbackThreadRef;
 	const route = ctx.channels.forThreadRef(threadRef);
-	const model = lane?.meta.workerModel ?? task?.workerModel ?? undefined;
+	const model = lane?.meta.workerModel;
 	const text = formatLaneOwnerAlert({
 		kind: input.kind,
-		title: lane?.title ?? task?.title ?? input.originKey,
+		title: lane?.title ?? input.originKey,
 		detail: input.detail,
 		silentMinutes: input.silentMinutes,
 		model,
 	});
 	const laneActive =
 		lane !== undefined && (lane.status === "working" || lane.status === "not-done" || lane.status === "done-claimed");
-	const taskActive = task !== undefined && (task.status === "working" || task.status === "blocked");
 	const buttons = !input.attachStop
 		? undefined
 		: laneActive
 			? [(require("../lanes/proof-card-guard") as typeof import("../lanes/proof-card-guard")).laneStopButton(lane)]
-			: taskActive
-				? [taskStopButton(task)]
-				: undefined;
+			: undefined;
 	if (route !== undefined) {
 		try {
 			await route.port.post(route.target, { text, ...(buttons === undefined ? {} : { buttons }) });
@@ -101,9 +95,9 @@ async function postWorkOriginAlert(
 	return postOwnerNotice(ctx, owner, input.scope, text);
 }
 
-/** Owner alert for a stalled turn: work lanes & `[TASK]` origins post owner-language alerts into their own thread. */
+/** Owner alert for a stalled turn: work lanes post owner-language alerts into their own thread. */
 export async function notifyStall(ctx: DaemonContext, info: StallEscalation): Promise<boolean> {
-	const workOrigin = isLaneOrigin(info.originKey) || isTaskOrigin(info.originKey);
+	const workOrigin = isLaneOrigin(info.originKey);
 	const owner = workOrigin ? undefined : ownerTarget(ctx, "stall");
 	if (ctx.store === undefined || (!workOrigin && owner === undefined)) return false;
 	const now = ctx.clock.now();
@@ -129,12 +123,12 @@ export async function notifyStall(ctx: DaemonContext, info: StallEscalation): Pr
 	return postOwnerNotice(ctx, owner, `stall:${info.opRef}`, formatStallNotice(info));
 }
 
-/** Owner escalation for consecutive turn failures; routes work lanes & tasks into their threads in owner language. */
+/** Owner escalation for consecutive turn failures; routes work lanes into their threads in owner language. */
 export function escalateTurnFailures(ctx: DaemonContext, info: TurnFailureEscalation): void {
 	const store = ctx.store;
 	if (store === undefined || info.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return;
 	if (classifyFailure(info.reason).kind === "provider_limit") return;
-	const workOrigin = isLaneOrigin(info.originKey) || isTaskOrigin(info.originKey);
+	const workOrigin = isLaneOrigin(info.originKey);
 	const owner = workOrigin ? undefined : ownerTarget(ctx, "turn_failures");
 	if (!workOrigin && owner === undefined) return;
 	const now = ctx.clock.now();
@@ -173,11 +167,11 @@ export function escalateTurnFailures(ctx: DaemonContext, info: TurnFailureEscala
 	}
 }
 
-/** Owner alert for provider usage limit events; routes work lanes & tasks into their threads in owner language. */
+/** Owner alert for provider usage limit events; routes work lanes into their threads in owner language. */
 export function notifyProviderLimit(ctx: DaemonContext, info: ProviderLimitInfo): void {
 	const store = ctx.store;
 	if (store === undefined) return;
-	const workOrigin = isLaneOrigin(info.originKey) || isTaskOrigin(info.originKey);
+	const workOrigin = isLaneOrigin(info.originKey);
 	const owner = workOrigin ? undefined : ownerTarget(ctx, "provider_limit");
 	if (!workOrigin && owner === undefined) return;
 	const now = ctx.clock.now();

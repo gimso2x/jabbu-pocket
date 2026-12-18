@@ -10,7 +10,6 @@ import { readConfigText, recordLastGoodConfig } from "../ops/apply";
 import { redactThenClip } from "../redact";
 import type { ApprovalBroker } from "../safety/approval";
 import type { Store } from "../store/db";
-import type { WikiNotes } from "../wiki/notes";
 import { peerCallPolicyOf } from "./daemon-store";
 import { discordPolicyOf } from "./discord-policy";
 import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
@@ -75,7 +74,6 @@ export interface ConfigReloadDeps {
 	quota: { maybePoll(): void } | undefined;
 	broker: Pick<ApprovalBroker, "setEscalationChannel"> | undefined;
 	adapters: Pick<Map<ChatPlatform, ChannelAdapter>, "get">;
-	wikiNotes: Pick<WikiNotes, "backfillTasks"> | undefined;
 	status: ConfigStatusTracker;
 }
 
@@ -117,8 +115,6 @@ export function runConfigReload(deps: ConfigReloadDeps, trigger: ReloadTrigger):
 	const restartFields = plan.restartRequired.join(",");
 	const cli = plan.cli.join(",") || "-";
 	deps.log.info("config_reloaded", { trigger, changed, restart_required: restartFields || "-", cli });
-	// A reload that turns the wiki notes on backfills like the boot does: tasks closed while they were off.
-	if (plan.changed.includes("wikiNotes") && plan.next.wikiNotes !== undefined) void deps.wikiNotes?.backfillTasks();
 	// Only a file the running daemon fully applies is a rollback target: restart-bound fields were never booted on.
 	const stale = text === undefined || readConfigText(current.homeDir) !== text;
 	if (restartFields !== "")
