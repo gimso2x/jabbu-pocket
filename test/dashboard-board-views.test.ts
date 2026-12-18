@@ -330,8 +330,8 @@ describe("dashboard-channel-board", () => {
 	const NOW = Date.parse("2026-11-28T01:00:00Z");
 	const MIN = 60_000;
 	const DAY = 24 * 3_600_000;
-	const CH_ROOT = "1570379273099943978";
-	const CH_PEER = "1575736191767019612";
+	const CH_ROOT = "100000000000000101";
+	const CH_PEER = "100000000000000102";
 
 	let tempRoot: string;
 	let ownHome: string;

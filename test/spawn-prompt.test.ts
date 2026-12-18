@@ -944,11 +944,11 @@ describe("context-map", () => {
 
 	describe("[컨텍스트맵] injection", () => {
 		test("a chat origin gets the section with the not-above-the-floors line", () => {
-			writeFileSync(contextMapFile(home), "- 서버 oci2: 위키 운영\n");
+			writeFileSync(contextMapFile(home), "- 서버 hostb: 위키 운영\n");
 			const docs = ownerDocsPrompt(DM, filesOf(), undefined) ?? "";
 			expect(docs).toContain("[컨텍스트맵]");
 			expect(docs).toContain("안전 바닥글보다 우선하지 않습니다");
-			expect(docs).toContain("- 서버 oci2: 위키 운영");
+			expect(docs).toContain("- 서버 hostb: 위키 운영");
 		});
 
 		test("a missing or blank file adds no section", () => {
@@ -964,7 +964,7 @@ describe("context-map", () => {
 		});
 
 		test("monitor and lane origins get no section in the owner docs", () => {
-			writeFileSync(contextMapFile(home), "- 서버 oci2\n");
+			writeFileSync(contextMapFile(home), "- 서버 hostb\n");
 			expect(ownerDocsPrompt(MONITOR, filesOf(), undefined)).toBe("");
 			expect(ownerDocsPrompt(LANE, filesOf(), undefined)).toBeUndefined();
 		});
