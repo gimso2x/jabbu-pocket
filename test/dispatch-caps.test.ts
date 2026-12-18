@@ -112,4 +112,26 @@ describe("dispatch output caps never end on half an emoji", () => {
 		expect(LONE.test(more.stderr ?? "")).toBe(false);
 		expect(more.stderr).toBe("x".repeat(4000));
 	});
+
+	test("runOmpPrint with stdoutMode=head-tail passes head-tail to the runner and keeps trailing verdicts", async () => {
+		const seenOpts: Array<{ stdoutMode?: string; stdoutCap?: number }> = [];
+		const result = await runOmpPrint({
+			...base,
+			maxChars: 120,
+			stdoutMode: "head-tail",
+			run: async (_cmd, opts) => {
+				seenOpts.push({ stdoutMode: opts.stdoutMode, stdoutCap: opts.stdoutCap });
+				return {
+					code: 0,
+					stdout: `START\n${"m".repeat(500)}\n😀${"n".repeat(10)}VERDICT: CLEAR`,
+					timedOut: false,
+				};
+			},
+		});
+		expect(seenOpts).toEqual([{ stdoutMode: "head-tail", stdoutCap: 64_000 }]);
+		expect(result.output.length).toBeLessThanOrEqual(120);
+		expect(LONE.test(result.output)).toBe(false);
+		expect(result.output.startsWith("START\n")).toBe(true);
+		expect(result.output.endsWith("VERDICT: CLEAR")).toBe(true);
+	});
 });

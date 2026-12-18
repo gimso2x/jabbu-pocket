@@ -13,6 +13,7 @@ export type FailureKind =
 	| "provider_limit"
 	| "context_overflow"
 	| "auth"
+	| "payload_too_large"
 	| "model_rejected"
 	| "tool_history_rejected"
 	| "transient"
@@ -42,7 +43,7 @@ export function formatResetHint(resetAt: string): string {
 	return `${hhmm ?? resetAt} 이후`;
 }
 
-/** Classifies a turn failure reason into one of the nine failure kinds. */
+/** Classifies a turn failure reason into one of the ten failure kinds. */
 export function classifyFailure(reason: string): FailureClassification {
 	if (reason.startsWith(STUCK_LOOP_PREFIX)) return { kind: "stuck_loop" };
 	if (p.PROMPT_FINGERPRINT_REJECTED.test(reason)) return { kind: "unknown" };
@@ -57,6 +58,7 @@ export function classifyFailure(reason: string): FailureClassification {
 		return { kind: "provider_limit", limitScope: "rate_limited", ...(resetAt === undefined ? {} : { resetAt }) };
 	}
 	if (p.isAuthError(reason)) return { kind: "auth" };
+	if (p.isPayloadTooLarge(reason)) return { kind: "payload_too_large" };
 	if (p.MODEL_REJECTED.test(reason)) return { kind: "model_rejected" };
 	if (p.TOOL_HISTORY_REJECTED.test(reason)) return { kind: "tool_history_rejected" };
 	if (TRANSIENT.test(reason) || p.SERVER_UNAVAILABLE.test(reason)) return { kind: "transient" };

@@ -247,10 +247,46 @@ export const redact: Redactor = (text) => maskHomePath(redactSecrets(text));
 
 export { maskPersonal } from "./redact-personal";
 
+const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
+
+const cutMarker = (dropped: number): string => `\n…[truncated ${dropped} chars]…\n`;
+
+/** Joins `head` and `tail` within `max` UTF-16 units with a newline-delimited cut marker, never splitting a surrogate pair. */
+export function joinHeadTail(head: string, tail: string, totalChars: number, max: number): string {
+	if (max <= 0) return "";
+	if (totalChars <= max) return head;
+	const maxMarker = cutMarker(totalChars);
+	if (max < 40 || max - maxMarker.length < 4) {
+		const h = Math.ceil(max / 2);
+		const t = max - h;
+		const safeHead = head.slice(0, h).replace(CUT_HIGH_HALF, "");
+		const safeTail = (t > 0 ? tail.slice(-t) : "").replace(CUT_LOW_HALF, "");
+		return `${safeHead}${safeTail}`;
+	}
+	const room = max - maxMarker.length;
+	const hRoom = Math.ceil(room / 2);
+	const tRoom = room - hRoom;
+	let safeHead = head.slice(0, hRoom).replace(CUT_HIGH_HALF, "");
+	const safeTail = (tRoom > 0 ? tail.slice(-tRoom) : "").replace(CUT_LOW_HALF, "");
+	const dropped = Math.max(1, totalChars - safeHead.length - safeTail.length);
+	const marker = cutMarker(dropped);
+	const over = safeHead.length + marker.length + safeTail.length - max;
+	if (over > 0) safeHead = safeHead.slice(0, Math.max(0, safeHead.length - over)).replace(CUT_HIGH_HALF, "");
+	return `${safeHead}${marker}${safeTail}`;
+}
+
 /** The first `max` characters of `text`, masked whole first (a pre-mask cut leaves a token head too short for its shape); never ends on a lone high surrogate (channel/text.ts cuts the same way). */
 export const redactThenClip = (text: string, max: number): string => {
 	const clipped = redact(text).slice(0, max);
 	return /[\uD800-\uDBFF]$/.test(clipped) ? clipped.slice(0, -1) : clipped;
+};
+
+/** Masks `text` whole, then keeps both ends within `max` characters via `joinHeadTail` so trailing summaries survive. */
+export const redactThenClipHeadTail = (text: string, max: number): string => {
+	if (max <= 0) return "";
+	const masked = redact(text);
+	return masked.length <= max ? masked : joinHeadTail(masked, masked, masked.length, max);
 };
 
 /** A gate receipt's reason as a card shows it: masked, at most 200 characters, `?` when there is none. */

@@ -351,6 +351,7 @@ function reviewPrintOptions(
 		ompBin: deps.ompBin,
 		timeoutMs: input.timeoutMs,
 		maxChars: OUTPUT_MAX,
+		stdoutMode: "head-tail",
 		model: input.model,
 		tools: REVIEW_TOOLS,
 		...(input.signal === undefined ? {} : { signal: input.signal }),

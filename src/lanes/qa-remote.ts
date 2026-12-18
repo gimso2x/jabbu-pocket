@@ -7,7 +7,7 @@ import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "
 import { asFilePrompt } from "../omp/system-prompt-file";
 import { profileExportLines } from "../ops/host-health";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
-import { redactThenClip } from "../redact";
+import { redactThenClip, redactThenClipHeadTail } from "../redact";
 import type { LaneQa, ReceiptRuntime, RuntimeIdentity } from "../store/lane-meta";
 import { FULL_HASH, SSH_FAILURE, sshCommand } from "./host";
 import type { GateQaInput, LaneQaDeps } from "./qa";
@@ -370,6 +370,7 @@ export async function runRemoteQa(
 			const execRes = await run(sshCommand(entry.ssh, ["bash", "-lc", remoteShellQuote(execScript)]), {
 				timeoutMs: policy.timeoutMs,
 				stdoutCap: OUTPUT_MAX,
+				stdoutMode: "head-tail",
 				env: childEnv,
 				stdin: buildPrompt(subject, remoteCopy),
 				...(input.signal === undefined ? {} : { signal: input.signal }),
@@ -383,7 +384,7 @@ export async function runRemoteQa(
 				const said = redactThenClip(execRes.stderr?.trim().split("\n").at(-1) ?? "", 160);
 				return inconclusive(`종료 코드 ${execRes.code}${said === "" ? "" : `: ${said}`}`);
 			}
-			const parsed = parseVerdict(redactThenClip(execRes.stdout.trim(), OUTPUT_MAX));
+			const parsed = parseVerdict(redactThenClipHeadTail(execRes.stdout.trim(), OUTPUT_MAX));
 			if ("reason" in parsed) return inconclusive(parsed.reason);
 			return receipt(parsed.verdict, parsed.findings);
 		} finally {

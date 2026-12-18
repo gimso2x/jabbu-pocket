@@ -1243,6 +1243,44 @@ describe("lane-review", () => {
 			expect(transport.posts((text) => text.includes("머지 대기 · confident-l3"))).toHaveLength(0);
 			expect(fake.calls).toHaveLength(1);
 		});
+
+		test("64KB 초과 리뷰·QA 출력에서도 끝부분의 CONFIDENCE/VERDICT·JSON 판정을 보존하고 시크릿을 마스킹한다", async () => {
+			const padding = "검토 로그 줄입니다.\n".repeat(6_000);
+			const fake = fakeRunner((call) => {
+				expect(call.opts.stdoutMode).toBe("head-tail");
+				if (call.cmd.includes("--tools")) {
+					return {
+						code: 0,
+						stdout: `${padding}secret=ghp_0123456789abcdefghij\n근거 확인 완료\nCONFIDENCE: 0.92\nVERDICT: CLEAR\n`,
+						timedOut: false,
+					};
+				}
+				return {
+					code: 0,
+					stdout: `${padding}secret=xoxb-TEST-0123456789\n{"verdict":"PASS","findings":["64KB 초과 QA 통과"]}\n`,
+					timedOut: false,
+				};
+			});
+			const repo = makeRepo(repos);
+			const counted = countingLand();
+			const h = harness(
+				fake.run,
+				{
+					repos: [repo],
+					maxRisk: "L3",
+					review: REVIEW,
+					qa: { minRisk: "L3", overlay: join(home.dir, "qa-empty.yml"), model: "zai/qa", timeoutMs: 60_000 },
+				},
+				{ land: counted.land, qa: true },
+			);
+			writeFileSync(join(home.dir, "qa-empty.yml"), "");
+			const { lane } = await closeLane(h, repo, true, "L3");
+			const after = requireLane(h, lane.name);
+			expect(after.meta.review).toMatchObject({ verdict: "CLEAR", confidence: 0.92 });
+			expect(after.meta.review?.notes).not.toContain("ghp_0123456789abcdefghij");
+			expect(after.meta.qa).toMatchObject({ verdict: "PASS", findings: ["64KB 초과 QA 통과"] });
+			expect(counted.calls).toHaveLength(1);
+		});
 	});
 });
 

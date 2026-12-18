@@ -7,7 +7,8 @@ import { DEFAULT_STDOUT_CAP, dispatchEnv } from "../src/dispatch/omp";
 import { createLaneHostOps } from "../src/lanes/host";
 import { keptIgnoredPaths, keptReason } from "../src/lanes/host-sync";
 import { readRegularFile } from "../src/lanes/read-regular-file";
-import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
+import { failedCommandDetail } from "../src/lanes/signal-eval";
+import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const tempDir = useTempDirs();
@@ -157,9 +158,14 @@ describe("readBytes marks only guard refusals as deterministic", () => {
 
 describe("host runCheck / headOf", () => {
 	function recorder(answer: Partial<RunProcessResult> = {}) {
-		const calls: { cmd: string[]; cwd: string | undefined; timeoutMs: number | undefined }[] = [];
+		const calls: {
+			cmd: string[];
+			cwd: string | undefined;
+			timeoutMs: number | undefined;
+			stdoutMode?: RunProcessOptions["stdoutMode"];
+		}[] = [];
 		const run: ProcessRunner = async (cmd, opts) => {
-			calls.push({ cmd, cwd: opts.cwd, timeoutMs: opts.timeoutMs });
+			calls.push({ cmd, cwd: opts.cwd, timeoutMs: opts.timeoutMs, stdoutMode: opts.stdoutMode });
 			return { code: 0, stdout: "", timedOut: false, ...answer };
 		};
 		return { calls, run };
@@ -169,9 +175,27 @@ describe("host runCheck / headOf", () => {
 		const { calls, run } = recorder({ code: 1, stdout: "out\n", stderr: "err\n" });
 		const ops = createLaneHostOps({ run });
 		const result = await ops.runCheck({ worktree: "/r/wt", argv: ["bun", "test", "$HOME; id"], timeoutMs: 120_000 });
-		expect(calls).toEqual([{ cmd: ["bun", "test", "$HOME; id"], cwd: "/r/wt", timeoutMs: 120_000 }]);
+		expect(calls).toEqual([
+			{ cmd: ["bun", "test", "$HOME; id"], cwd: "/r/wt", timeoutMs: 120_000, stdoutMode: "head-tail" },
+		]);
 		expect(result).toEqual({ code: 1, output: "out\n\nerr\n", timedOut: false });
 		await expect(ops.runCheck({ worktree: "/r/wt; id", argv: ["x"], timeoutMs: 1 })).rejects.toThrow("unsafe path");
+	});
+
+	test("runCheck forwards result.truncated even when stdout is shorter than CHECK_STDOUT_CAP and preserves tail failure summary", async () => {
+		const tail = "(fail) auth guard rejects bad token [2.10ms]\n 1 fail\n";
+		const { calls, run } = recorder({
+			code: 1,
+			stdout: `preamble\n…[truncated 9000000 chars]…\n${tail}`,
+			truncated: true,
+		});
+		const ops = createLaneHostOps({ run });
+		const result = await ops.runCheck({ worktree: "/r/wt", argv: ["bun", "test"], timeoutMs: 120_000 });
+		expect(calls[0]?.stdoutMode).toBe("head-tail");
+		expect(result.truncated).toBe(true);
+		const detail = failedCommandDetail(result.code, result.output);
+		expect(detail).toContain("(fail) auth guard rejects bad token");
+		expect(detail).toContain("1 fail");
 	});
 
 	test("AC-6: a real local run sees the worktree as cwd and its arguments verbatim (no shell)", async () => {

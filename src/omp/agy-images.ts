@@ -16,6 +16,8 @@ import { isInside } from "../safety/inside";
 export const MAX_PROMPT_IMAGES = 4;
 /** An image file larger than this is left to the agent's own tools. */
 export const MAX_PROMPT_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Total raw image bytes attached inline per prompt; extra images fall back to paths (`overLimit`). */
+export const MAX_PROMPT_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024;
 
 /** A `type` (not an interface) so it passes as the driver's `Record<string, unknown>` prompt block. */
 export type AcpImageBlock = {
@@ -24,7 +26,7 @@ export type AcpImageBlock = {
 	data: string;
 };
 
-type SkipReason = "outside" | "missing" | "too_large" | "not_image" | "over_limit";
+type SkipReason = "outside" | "missing" | "too_large" | "not_image" | "over_limit" | "over_total_bytes";
 
 const NOTE_LINE = /^\s*\[첨부: (.+) \((image\/[^()\s]+)\)\]\s*$/;
 const QUOTE_OPEN = /^<<<quoted-([^>\n]*)>>>$/;
@@ -62,8 +64,8 @@ function notedImagePaths(text: string): string[] {
 	return paths;
 }
 
-/** One candidate's block, or why it was skipped. Any filesystem failure counts as `missing`. */
-async function readImage(path: string, root: string): Promise<AcpImageBlock | SkipReason> {
+/** One candidate's block and raw byte length, or why it was skipped. Any filesystem failure counts as `missing`. */
+async function readImage(path: string, root: string): Promise<{ block: AcpImageBlock; bytes: number } | SkipReason> {
 	let real: string;
 	try {
 		real = await realpath(path);
@@ -84,13 +86,26 @@ async function readImage(path: string, root: string): Promise<AcpImageBlock | Sk
 			const bytes = await handle.readFile();
 			// The file may have grown since `stat`.
 			if (bytes.length > MAX_PROMPT_IMAGE_BYTES) return "too_large";
-			return { type: "image", mimeType, data: bytes.toString("base64") };
+			return { block: { type: "image", mimeType, data: bytes.toString("base64") }, bytes: bytes.length };
 		} finally {
 			await handle.close();
 		}
 	} catch {
 		return "missing";
 	}
+}
+
+/** Optional per-prompt inline image count and aggregate raw-byte limits. */
+export interface PromptImageLimits {
+	maxImages?: number;
+	maxTotalBytes?: number;
+}
+
+/** Next lower inline-image cap after a media/payload rejection (`4 → 2 → 1 → 0`), or `undefined` when already 0. */
+export function nextImageCap(sentCount: number, currentCap?: number): number | undefined {
+	const base = currentCap === undefined ? sentCount : Math.min(sentCount, currentCap);
+	if (base <= 0) return undefined;
+	return base <= 1 ? 0 : Math.floor(base / 2);
 }
 
 /** What `promptImageBlocks` returns: the image blocks, the noted paths past the cap that got no bytes, and the noted paths that failed to read (missing / too large / not an image / outside). */
@@ -110,14 +125,15 @@ export function overLimitNote(total: number, attached: number): string {
 /**
  * The image blocks for the attachment notes in `text` (see the file comment); none without `inboundRoot` or when it
  * does not exist. Every skipped note is logged `agy.acp.image_skipped` with its reason, the taken ones together as
- * `agy.acp.image_attached`. Notes past the cap come back in `overLimit` and notes that failed to read in `skipped`,
- * so the caller can say how many of the noted paths got no bytes.
+ * `agy.acp.image_attached`. Notes past the count or total-byte cap come back in `overLimit` and notes that failed to
+ * read in `skipped`, so the caller can say how many of the noted paths got no bytes.
  */
 export async function promptImageBlocks(
 	text: string,
 	inboundRoot: string | undefined,
 	log?: Logger,
 	origin?: string,
+	limits?: PromptImageLimits,
 ): Promise<PromptImageResult> {
 	if (inboundRoot === undefined) return { blocks: [], overLimit: [], skipped: [] };
 	const paths = notedImagePaths(text);
@@ -128,15 +144,31 @@ export async function promptImageBlocks(
 	} catch {
 		return { blocks: [], overLimit: [], skipped: [] };
 	}
+	const maxImages = Math.max(0, limits?.maxImages ?? MAX_PROMPT_IMAGES);
+	const maxTotalBytes = Math.max(0, limits?.maxTotalBytes ?? MAX_PROMPT_TOTAL_IMAGE_BYTES);
 	const blocks: AcpImageBlock[] = [];
 	const overLimit: string[] = [];
 	const skipped: string[] = [];
+	let totalBytes = 0;
 	for (const path of paths) {
-		const read = blocks.length < MAX_PROMPT_IMAGES ? await readImage(path, root) : "over_limit";
-		if (read === "over_limit") overLimit.push(path);
-		else if (typeof read === "string") skipped.push(path);
-		if (typeof read === "string") log?.info("agy.acp.image_skipped", { origin, path, reason: read });
-		else blocks.push(read);
+		if (blocks.length >= maxImages) {
+			overLimit.push(path);
+			log?.info("agy.acp.image_skipped", { origin, path, reason: "over_limit" });
+			continue;
+		}
+		const read = await readImage(path, root);
+		if (typeof read === "string") {
+			skipped.push(path);
+			log?.info("agy.acp.image_skipped", { origin, path, reason: read });
+			continue;
+		}
+		if (totalBytes + read.bytes > maxTotalBytes) {
+			overLimit.push(path);
+			log?.info("agy.acp.image_skipped", { origin, path, reason: "over_total_bytes" });
+			continue;
+		}
+		totalBytes += read.bytes;
+		blocks.push(read.block);
 	}
 	if (blocks.length > 0) {
 		const bytes = blocks.reduce((sum, block) => sum + Buffer.byteLength(block.data, "base64"), 0);

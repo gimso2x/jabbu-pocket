@@ -3,8 +3,8 @@ import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { withHostedBaseOverlay } from "../omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { withSystemPromptFile } from "../omp/system-prompt-file";
-import { redactThenClip } from "../redact";
-import { realProcessRunner } from "./process-runner";
+import { redactThenClip, redactThenClipHeadTail } from "../redact";
+import { DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
 
 export { CUT_LOW_HALF, DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
 export { remoteShellQuote };
@@ -44,6 +44,8 @@ export interface OmpPrintOptions {
 	env?: Record<string, string>;
 	/** Config `ompProfile`: `OMP_PROFILE` in the child env and the inherited `PI_CODING_AGENT_DIR` dropped (`withOmpProfile`). */
 	ompProfile?: string;
+	/** `"head"` (default) keeps the leading output; `"head-tail"` preserves both ends so trailing verdicts survive. */
+	stdoutMode?: "head" | "head-tail";
 }
 
 /** The flags an isolated `omp -p` gets after `--config <overlay>`. */
@@ -80,8 +82,15 @@ export function ompPrintArgs(
 	];
 }
 
-export function printResult({ stdout, stderr, code, timedOut }: RunProcessResult, maxChars: number): OmpPrintResult {
-	const text = redactThenClip(stdout.trim(), maxChars); // masked before the cap: a straddling secret would leave a fragment
+export function printResult(
+	{ stdout, stderr, code, timedOut }: RunProcessResult,
+	maxChars: number,
+	stdoutMode: "head" | "head-tail" = "head",
+): OmpPrintResult {
+	const trimmed = stdout.trim();
+	// masked before the cap: a straddling secret would leave a fragment
+	const text =
+		stdoutMode === "head-tail" ? redactThenClipHeadTail(trimmed, maxChars) : redactThenClip(trimmed, maxChars);
 	const said = redactThenClip(stderr?.trim().split("\n").at(-1) ?? "", 160);
 	return {
 		ok: !timedOut && code === 0,
@@ -95,15 +104,19 @@ export function printResult({ stdout, stderr, code, timedOut }: RunProcessResult
 /** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. The appendix rides in a temp file, not argv (`withSystemPromptFile`). Output is capped; timeout kills the process tree. */
 export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintResult> {
 	const args = ompPrintArgs(withHostedBaseOverlay(options));
+	const maxChars = options.maxChars ?? 8_000;
 	const result = await withSystemPromptFile([...args, "--", options.task], (argv) =>
 		(options.run ?? realProcessRunner)(argv, {
 			cwd: options.cwd,
 			timeoutMs: options.timeoutMs ?? 600_000,
 			env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
 			...(options.signal === undefined ? {} : { signal: options.signal }),
+			...(options.stdoutMode === "head-tail"
+				? { stdoutMode: "head-tail" as const, stdoutCap: Math.max(DEFAULT_STDOUT_CAP, maxChars) }
+				: {}),
 		}),
 	);
-	return printResult(result, options.maxChars ?? 8_000);
+	return printResult(result, maxChars, options.stdoutMode);
 }
 
 /** One argv element tops out at 128KB: a task above this (UTF-8 bytes, after any ssh quoting) would make the spawn throw E2BIG. */

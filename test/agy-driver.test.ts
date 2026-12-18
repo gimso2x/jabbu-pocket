@@ -3261,3 +3261,76 @@ describe("appendTurnChunk quota-line scan", () => {
 		expect(result.shown).toBe(long.text);
 	});
 });
+
+describe("agy image-limit shrink retry and session cap learning", () => {
+	const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6]);
+
+	function setupInbound(root: string, count: number): { inboundRoot: string; notes: string } {
+		const inboundRoot = join(root, "media", "inbound");
+		const dir = join(inboundRoot, "m1");
+		mkdirSync(dir, { recursive: true });
+		const notes: string[] = [];
+		for (let i = 1; i <= count; i += 1) {
+			const path = join(dir, `img_${i}.png`);
+			writeFileSync(path, PNG);
+			notes.push(`[첨부: ${path} (image/png)]`);
+		}
+		return { inboundRoot, notes: notes.join("\n") };
+	}
+
+	const imageCounts = (harness: Harness): number[] =>
+		sent(harness, "session/prompt").map(
+			(params) => ((params.prompt as Array<{ type?: string }>) ?? []).filter((block) => block.type === "image").length,
+		);
+
+	test("halves 4 images to 2 on 413 too_many_images without duplicating user entry, learns cap for next turn, and resets on newSession", async () => {
+		const { log, lines } = captureLog();
+		const harness = makeHarness();
+		const { inboundRoot, notes } = setupInbound(harness.root, 4);
+		const driver = await running(harness.make({ inboundRoot, log }));
+
+		const first = await turnFinal(driver, `@medialimit:2\n${notes}`);
+		expect(first.status).toBe("completed");
+		expect(imageCounts(harness)).toEqual([4, 2]);
+		expect(logged(lines, "event=agy.acp.image_limit_retry", "from=4", "nextCap=2")).toBe(true);
+		// Retry must not push a duplicate user entry or duplicate overLimitNote.
+		const entries = await driver.entriesSince();
+		expect(entries.entries.filter((e) => e.message?.role === "user")).toHaveLength(1);
+		const retryBlocks = (sent(harness, "session/prompt")[1]?.prompt as Array<{ text?: string }>) ?? [];
+		expect(retryBlocks[0]?.text?.match(/\[첨부 4개 중 2개만/g)).toHaveLength(1);
+
+		// Subsequent turn in the same session starts directly at the learned cap of 2.
+		const second = await turnFinal(driver, `@medialimit:2\n${notes}`);
+		expect(second.status).toBe("completed");
+		expect(imageCounts(harness)).toEqual([4, 2, 2]);
+
+		// Resetting to a new session forgets the learned cap and sends all 4 images again.
+		await driver.newSession();
+		const third = await turnFinal(driver, notes);
+		expect(third.status).toBe("completed");
+		expect(imageCounts(harness)).toEqual([4, 2, 2, 4]);
+		await driver.stop();
+	});
+
+	test("shrinks 1 image to 0 (path fallback) on 413 too_many_images", async () => {
+		const harness = makeHarness();
+		const { inboundRoot, notes } = setupInbound(harness.root, 1);
+		const driver = await running(harness.make({ inboundRoot }));
+		const final = await turnFinal(driver, `@medialimit:0\n${notes}`);
+		expect(final.status).toBe("completed");
+		expect(imageCounts(harness)).toEqual([1, 0]);
+		expect(final.text).toContain("[첨부 1개 중 0개만 이미지로 첨부됨");
+		await driver.stop();
+	});
+
+	test("stops after one shrink retry when rejection persists instead of looping infinitely", async () => {
+		const harness = makeHarness();
+		const { inboundRoot, notes } = setupInbound(harness.root, 4);
+		const driver = await running(harness.make({ inboundRoot }));
+		const final = await turnFinal(driver, `@medialimit:0\n${notes}`);
+		expect(final.status).toBe("error");
+		expect(final.error).toContain("413 Request Entity Too Large");
+		expect(imageCounts(harness)).toEqual([4, 2]);
+		await driver.stop();
+	});
+});

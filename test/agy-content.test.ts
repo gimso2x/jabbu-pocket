@@ -14,7 +14,13 @@ import {
 	isExplicitQuotaDetail,
 	isPromptFingerprintRejection,
 } from "../src/omp/agy-cloak";
-import { MAX_PROMPT_IMAGE_BYTES, overLimitNote, promptImageBlocks } from "../src/omp/agy-images";
+import {
+	MAX_PROMPT_IMAGE_BYTES,
+	MAX_PROMPT_TOTAL_IMAGE_BYTES,
+	nextImageCap,
+	overLimitNote,
+	promptImageBlocks,
+} from "../src/omp/agy-images";
 import { appendTurnChunk, quotaRetryNotice, resetTurnText } from "../src/omp/agy-notice";
 import { createPendingTurn } from "../src/omp/agy-switch";
 import { redact } from "../src/redact";
@@ -181,6 +187,38 @@ describe("agy-images", () => {
 		const blocks = (await promptImageBlocks(`사진 봐줘\n${note}`, home.inbound, log)).blocks;
 		expect(blocks).toHaveLength(1);
 		expect(blocks[0]?.mimeType).toBe("image/png");
+	});
+
+	test("enforces total inline byte cap across images and respects maxImages: 0", async () => {
+		const home = makeHome();
+		const chunk = new Uint8Array(4 * 1024 * 1024 + 512 * 1024); // 4.5 MiB each: 2 fit in 12 MiB, 3rd/4th exceed
+		chunk.set(PNG);
+		const notes: string[] = [];
+		for (let i = 1; i <= 4; i += 1) {
+			const file = join(home.inbound, "m1", `big_${i}.png`);
+			writeFileSync(file, chunk);
+			notes.push(`[첨부: ${file} (image/png)]`);
+		}
+		const { log, lines } = captureLog();
+		const byBytes = await promptImageBlocks(notes.join("\n"), home.inbound, log, "o1");
+		expect(MAX_PROMPT_TOTAL_IMAGE_BYTES).toBe(12 * 1024 * 1024);
+		expect(byBytes.blocks).toHaveLength(2);
+		expect(byBytes.overLimit).toHaveLength(2);
+		expect(byBytes.skipped).toEqual([]);
+		expect(lines.filter((line) => line.includes("reason=over_total_bytes"))).toHaveLength(2);
+
+		const zeroCap = await promptImageBlocks(notes.join("\n"), home.inbound, log, "o1", { maxImages: 0 });
+		expect(zeroCap.blocks).toEqual([]);
+		expect(zeroCap.overLimit).toHaveLength(4);
+		expect(zeroCap.skipped).toEqual([]);
+	});
+
+	test("nextImageCap halves sent counts down to 0 and stops at undefined", () => {
+		expect(nextImageCap(4)).toBe(2);
+		expect(nextImageCap(2, 2)).toBe(1);
+		expect(nextImageCap(1, 1)).toBe(0);
+		expect(nextImageCap(0, 0)).toBeUndefined();
+		expect(nextImageCap(3, 2)).toBe(1);
 	});
 });
 
