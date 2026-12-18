@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- CI: 헤드리스 Chrome으로 현황판을 순회하는 `bun run ui-smoke`가 모든 PR과 main push의 필수 잡 `dashboard-smoke`로 돌고, `ci-required`가 이 잡까지 묶어 판정합니다(#1978처럼 브라우저에서만 드러나는 클라이언트 오류를 PR 단계에서 막습니다). 야간 `ui-smoke` 잡은 스크린샷을 남기는 역할으로 그대로 둡니다.
+
 ## 0.2.36 — 2026-12-19
 
 - `/preset` 슬래시 선택지 자동 재동기화(#1988): `config.json`의 `presets`가 `reload`로 바뀌면 Discord `/preset` 슬래시 명령 선택지를 자동으로 다시 등록합니다(선택지가 이전과 같으면 불필요한 Discord API 호출을 생략).
