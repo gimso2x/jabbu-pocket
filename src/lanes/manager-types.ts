@@ -129,8 +129,9 @@ export interface LaneManagerDeps {
 	rebaseGit?: GitRunner;
 	/** Git for the outside-land check of a `merged-not-pushed` lane (test seam; default `defaultGit`). */
 	landGit?: GitRunner;
-	/** `lanes.models`, read at each start (live setting). */
-	laneModels?: () => LaneModelTiers | undefined;
+	/** Model tiers for a lane the conversation `origin` starts, read at each start (live setting): that
+	 * conversation's preset `laneModels`, else `lanes.models`. */
+	laneModels?: (origin: string | undefined) => LaneModelTiers | undefined;
 	/** Minutes an owner question waits before its recommendation goes ahead; absent: the fallback is off. */
 	ownerSilenceMinutes?: () => number;
 	hostLoad?: Partial<HostLoadReader>; // Start-capacity memory reader test seam; a refusal throws, `force` passes.

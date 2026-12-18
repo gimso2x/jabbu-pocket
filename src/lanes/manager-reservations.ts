@@ -127,7 +127,7 @@ export class ReservationHost {
 		if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
 		const { title, titleHash } = normalizeLaneTitle(args.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
-		parseStartArgs(args, this.#ctx.deps.laneModels?.());
+		parseStartArgs(args, this.#ctx.deps.laneModels?.(input.originKey));
 		if (names.includes(slugify(title)))
 			throw new LaneInputError(
 				`선행 레인 ${slugify(title)}은 이 예약의 레인과 같은 이름입니다 (순환): 제목을 바꾸세요.`,
