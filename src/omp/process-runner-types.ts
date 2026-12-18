@@ -6,7 +6,7 @@ export interface RunProcessResult {
 	timedOut: boolean;
 	/** Killed by an abort signal: "deadline" when the aborting signal timed out, "caller" otherwise. Fakes may leave it out. */
 	aborted?: "deadline" | "caller";
-	/** Stdout hit the collection cap and later output was dropped: `stdout` is a prefix, not the whole. Fakes may leave it out. */
+	/** Stdout hit the collection cap and output was dropped (`stdout` is a prefix in `"head"` mode, or head + tail in `"head-tail"` mode). Fakes may leave it out. */
 	truncated?: boolean;
 }
 
@@ -15,6 +15,8 @@ export interface RunProcessOptions {
 	timeoutMs?: number;
 	/** Collects up to this many stdout characters; a longer tail is cut, the run still succeeds. */
 	stdoutCap?: number;
+	/** `"head"` (default) keeps the first `stdoutCap` chars; `"head-tail"` keeps both ends with a newline-delimited cut marker so trailing summaries/verdicts survive. */
+	stdoutMode?: "head" | "head-tail";
 	/** Drops Slack and bot credential prefixes plus inherited git overrides, like every other child jabbu spawns. */
 	env?: Record<string, string>;
 	/** Aborting it kills the whole process tree like the timeout does (`timedOut` stays false); the run still resolves. */

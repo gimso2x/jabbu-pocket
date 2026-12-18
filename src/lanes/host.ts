@@ -45,7 +45,7 @@ interface CheckRun {
 	code: number | null;
 	output: string;
 	timedOut: boolean;
-	/** The output reached the collection cap: what follows the kept head is lost. */
+	/** The output reached the collection cap (`head-tail` keeps both ends; intermediate lines are lost). */
 	truncated?: boolean;
 }
 
@@ -141,6 +141,7 @@ export function createLaneHostOps(options: LaneHostOptions = {}): LaneHostOps {
 				timeoutMs,
 				env,
 				stdoutCap: CHECK_STDOUT_CAP,
+				stdoutMode: "head-tail",
 				...stop,
 			});
 			const output = [result.stdout, result.stderr ?? ""].filter((part) => part.trim() !== "").join("\n");
@@ -148,7 +149,7 @@ export function createLaneHostOps(options: LaneHostOptions = {}): LaneHostOps {
 				code: result.code,
 				output,
 				timedOut: result.timedOut,
-				...(result.stdout.length >= CHECK_STDOUT_CAP ? { truncated: true as const } : {}),
+				...(result.truncated === true || result.stdout.length >= CHECK_STDOUT_CAP ? { truncated: true as const } : {}),
 			};
 		},
 

@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { treeSignaller } from "../core/terminate-tree";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
+import { joinHeadTail } from "../redact";
 
 import { recordProcessCall } from "./audit";
 
@@ -52,18 +53,51 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 		child.stdin?.end(opts.stdin);
 	}
 	let stdout = "";
+	let tail = "";
+	let totalStdoutChars = 0;
 	let timedOut = false,
 		truncated = false,
 		abortSource: "deadline" | "caller" | undefined;
 	let stdoutCap = opts.stdoutCap ?? DEFAULT_STDOUT_CAP;
+	const stdoutMode = opts.stdoutMode ?? "head";
 	// Decoded here, not with `setEncoding`: on bun 1.4.5 a pipe read that ends mid-sequence sometimes swallows the rest and never emits `end`, so `close` never fires.
 	const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
 	const collectStdout = (text: string) => {
-		if (stdout.length + text.length > stdoutCap) truncated = true; // one read can cross the cap by itself
-		if (stdout.length < stdoutCap) {
-			const room = stdoutCap - stdout.length;
-			stdout += room >= text.length ? text : text.slice(0, room).replace(CUT_HIGH_HALF, "");
-			if (room < text.length) stdoutCap = stdout.length; // a clipped pair's slot stays spent: no refill
+		if (stdoutMode === "head") {
+			if (stdout.length + text.length > stdoutCap) truncated = true; // one read can cross the cap by itself
+			if (stdout.length < stdoutCap) {
+				const room = stdoutCap - stdout.length;
+				stdout += room >= text.length ? text : text.slice(0, room).replace(CUT_HIGH_HALF, "");
+				if (room < text.length) stdoutCap = stdout.length; // a clipped pair's slot stays spent: no refill
+			}
+			return;
+		}
+		if (text.length === 0) return;
+		totalStdoutChars += text.length;
+		const cap = Math.max(0, stdoutCap);
+		const headCap = Math.ceil(cap / 2);
+		const tailCap = Math.floor(cap / 2);
+		if (!truncated) {
+			if (stdout.length + text.length <= cap) {
+				stdout += text;
+				return;
+			}
+			truncated = true;
+			if (cap === 0) {
+				stdout = "";
+				tail = "";
+				return;
+			}
+			// Capture the tail from `stdout + text` before slicing `stdout` to `headCap` so intermediate chars are not lost.
+			if (tailCap > 0) {
+				tail = text.length >= tailCap ? text.slice(-tailCap) : `${stdout.slice(-(tailCap - text.length))}${text}`;
+			}
+			stdout =
+				stdout.length >= headCap ? stdout.slice(0, headCap) : `${stdout}${text.slice(0, headCap - stdout.length)}`;
+			return;
+		}
+		if (tailCap > 0) {
+			tail = text.length >= tailCap ? text.slice(-tailCap) : `${tail.slice(-(tailCap - text.length))}${text}`;
 		}
 	};
 	child.stdout?.on("data", (chunk: Buffer) => collectStdout(decoders.stdout.write(chunk)));
@@ -129,7 +163,11 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 		collectStderr(decoders.stderr.end());
 		signal?.removeEventListener("abort", onAbort);
 		if (spawnError !== undefined) return { code: null, stdout: `spawn failed: ${spawnError}`, timedOut };
-		const result: RunProcessResult = { code, stdout, stderr, timedOut };
+		const finalStdout =
+			stdoutMode === "head-tail" && truncated
+				? joinHeadTail(stdout, tail, totalStdoutChars, Math.max(0, stdoutCap))
+				: stdout;
+		const result: RunProcessResult = { code, stdout: finalStdout, stderr, timedOut };
 		if (abortSource !== undefined) result.aborted = abortSource;
 		if (truncated) result.truncated = true;
 		return result;

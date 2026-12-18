@@ -214,6 +214,7 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 				ompBin: deps.ompBin,
 				timeoutMs: policy.timeoutMs,
 				maxChars: OUTPUT_MAX,
+				stdoutMode: "head-tail" as const,
 				model: policy.model,
 				...(input.signal === undefined ? {} : { signal: input.signal }),
 				...(deps.run === undefined ? {} : { run: deps.run }),

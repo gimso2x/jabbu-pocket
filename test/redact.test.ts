@@ -338,6 +338,22 @@ describe("redactThenClip", () => {
 		expect(redactThenClip("abc", 0)).toBe("");
 		expect(redactThenClip("", 10)).toBe("");
 	});
+
+	test("redactThenClipHeadTail masks first, keeps both ends with a newline cut marker, and never splits surrogates", async () => {
+		const { redactThenClipHeadTail } = await import("../src/redact");
+		const res = redactThenClipHeadTail(`HEAD xoxb-TEST-0 ${"a".repeat(80)} TAIL`, 70);
+		expect(res.length).toBeLessThanOrEqual(70);
+		expect(res).toContain(`HEAD ${REDACTED}`);
+		expect(res).not.toContain("xoxb-TEST-0");
+		expect(res).toMatch(/\n…\[truncated \d+ chars\]…\n/);
+		expect(res.endsWith("TAIL")).toBe(true);
+		const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+		const emojiBoundary = redactThenClipHeadTail(`${"a".repeat(30)}${"😀".repeat(20)}${"b".repeat(30)}`, 75);
+		expect(emojiBoundary.length).toBeLessThanOrEqual(75);
+		expect(lone.test(emojiBoundary)).toBe(false);
+		expect(redactThenClipHeadTail("abc", 0)).toBe("");
+		expect(redactThenClipHeadTail("short", 50)).toBe("short");
+	});
 });
 
 describe("redact on a long unbroken run", () => {

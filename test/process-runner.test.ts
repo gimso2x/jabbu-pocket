@@ -89,3 +89,58 @@ describe("process runner exit grace", () => {
 		expect(result).toMatchObject({ timedOut: false, code: null });
 	});
 });
+
+describe("process runner head-tail stdout mode", () => {
+	const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+	test("keeps both ends with a newline-delimited marker when output crosses stdoutCap across chunks", async () => {
+		const code =
+			'(async()=>{const w=(s)=>new Promise(r=>process.stdout.write(s,r));await w("HEAD-LINE\\n"+"a".repeat(80)+"\\n");await w("b".repeat(80)+"\\nTAIL-VERDICT");})()';
+		const result = await realProcessRunner([process.execPath, "-e", code], {
+			timeoutMs: 20_000,
+			stdoutCap: 100,
+			stdoutMode: "head-tail",
+		});
+		expect(result.code).toBe(0);
+		expect(result.truncated).toBe(true);
+		expect(result.stdout.length).toBeLessThanOrEqual(100);
+		expect(result.stdout.startsWith("HEAD-LINE\n")).toBe(true);
+		expect(result.stdout).toMatch(/\n…\[truncated \d+ chars\]…\n/);
+		expect(result.stdout.endsWith("\nTAIL-VERDICT")).toBe(true);
+	});
+
+	test("never leaves lone surrogates at head or tail cut boundaries and preserves truncated=true", async () => {
+		const code = 'process.stdout.write("😀".repeat(60))';
+		const result = await realProcessRunner([process.execPath, "-e", code], {
+			timeoutMs: 20_000,
+			stdoutCap: 99,
+			stdoutMode: "head-tail",
+		});
+		expect(result.truncated).toBe(true);
+		expect(result.stdout.length).toBeLessThanOrEqual(99);
+		expect(LONE.test(result.stdout)).toBe(false);
+		expect(result.stdout.startsWith("😀")).toBe(true);
+		expect(result.stdout.endsWith("😀")).toBe(true);
+	});
+
+	test("returns exact output without truncated flag when output fits within stdoutCap", async () => {
+		const result = await realProcessRunner([process.execPath, "-e", 'process.stdout.write("x".repeat(100))'], {
+			timeoutMs: 20_000,
+			stdoutCap: 100,
+			stdoutMode: "head-tail",
+		});
+		expect(result.truncated).toBeUndefined();
+		expect(result.stdout).toBe("x".repeat(100));
+	});
+
+	test("default head mode keeps only the prefix when stdoutMode is omitted", async () => {
+		const result = await realProcessRunner(
+			[process.execPath, "-e", 'process.stdout.write("HEAD"+"x".repeat(120)+"TAIL")'],
+			{ timeoutMs: 20_000, stdoutCap: 80 },
+		);
+		expect(result.truncated).toBe(true);
+		expect(result.stdout.startsWith("HEAD")).toBe(true);
+		expect(result.stdout).not.toContain("TAIL");
+		expect(result.stdout.length).toBe(80);
+	});
+});

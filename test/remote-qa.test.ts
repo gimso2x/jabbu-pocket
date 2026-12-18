@@ -956,6 +956,23 @@ describe("remote-qa-simple-offload", () => {
 			expect(infos.filter((i) => i.event === "lane_qa_remote_swept")).toEqual([]);
 		});
 	});
+
+	test("64KB 초과 원격 QA 출력에서도 head-tail 모드로 끝부분 JSON 판정을 파싱하고 시크릿을 마스킹한다", async () => {
+		const { dir, sha, policy, subject, hosts } = qaFixture();
+		let seenExecMode: string | undefined;
+		const secret = "ghp_0123456789abcdefghij";
+		const longStdout = `${"remote log line\n".repeat(6_000)}${secret}\n{"verdict":"PASS","findings":["원격 끝부분 보존 ${secret}"]}\n`;
+		const run = qaRunner(sha, {
+			seen: (script, _cmd, opts) => {
+				if (script.includes("systemd-run")) seenExecMode = opts.stdoutMode;
+			},
+			exec: () => ok(longStdout),
+		});
+		const deps = remoteQaDeps(dir, hosts, { run, git: qaGit(sha) });
+		const res = await runQa({ subject, policy }, deps);
+		expect(seenExecMode).toBe("head-tail");
+		expect(res).toMatchObject({ verdict: "PASS", findings: ["원격 끝부분 보존 [REDACTED]"] });
+	});
 });
 
 // Remote QA exec stage (r72 F1+F6): omp's exit 255 must not read as an ssh failure, and a present-but-broken
