@@ -1,4 +1,3 @@
-// biome-ignore-all format: compact test file
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -15,13 +14,25 @@ import { acceptanceItems, docsDirOf, renderOutcome, renderProgress, renderSpec }
 import { evaluateTask } from "../src/tasks/evaluate";
 import { createTaskHostOps } from "../src/tasks/host";
 import {
-	openTaskLedger, readTaskSql, TASK_STATUSES, TaskLedger, type TaskRow, type TaskSql, TaskTransitionError,
+	openTaskLedger,
+	readTaskSql,
+	TASK_STATUSES,
+	TaskLedger,
+	type TaskRow,
+	type TaskSql,
+	TaskTransitionError,
 } from "../src/tasks/ledger";
 import { migrateTaskSchema, TASK_SCHEMA, type TaskLandRecord } from "../src/tasks/ledger-schema";
 import { REMOTE_READ_PROGRAM, REMOTE_WRITE_PROGRAM } from "../src/tasks/remote-file-io";
 import { STALE_NOTICE_MS, type TaskSweepDeps } from "../src/tasks/sweeper";
 import {
-	BOT, discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport,
+	BOT,
+	discordBinding,
+	GUILD,
+	makeHome,
+	OWNER,
+	type TestHome,
+	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
@@ -31,14 +42,32 @@ import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { unquoteRemote } from "./helpers/ssh-words";
 import {
-	CH, HANDOFF, judgement, MIN, PASSED, POLICY, posts, type Rig, reachedJudgement, registerTask, rig, T0, T1,
-	T2, T3, UNMET,
+	CH,
+	HANDOFF,
+	judgement,
+	MIN,
+	PASSED,
+	POLICY,
+	posts,
+	type Rig,
+	reachedJudgement,
+	registerTask,
+	rig,
+	T0,
+	T1,
+	T2,
+	T3,
+	UNMET,
 } from "./helpers/task-sweeper-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const base = {
-	title: "로그 정리", risk: "L2" as const, originKey: "discord/ch/111111111111111111",
-	threadRef: "111111111111111111:700000000000000001", host: null, repo: "/r/repo",
+	title: "로그 정리",
+	risk: "L2" as const,
+	originKey: "discord/ch/111111111111111111",
+	threadRef: "111111111111111111:700000000000000001",
+	host: null,
+	repo: "/r/repo",
 	acceptance: acceptanceItems(["하나", "둘"]),
 };
 
@@ -59,9 +88,11 @@ const columnsOf = (db: Database): string[] =>
 	(db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>).map((c) => c.name);
 /** A ledger database at the current schema minus the dropped columns, holding one review row. */
 const oldDb = (...drops: string[]): Database => {
-	const db = new Database(":memory:", { strict: true }); db.run(TASK_SCHEMA);
+	const db = new Database(":memory:", { strict: true });
+	db.run(TASK_SCHEMA);
 	for (const column of drops) db.run(`ALTER TABLE tasks DROP COLUMN ${column}`);
-	db.run(OLD_ROW); return db;
+	db.run(OLD_ROW);
+	return db;
 };
 const ledgerOn = (db: Database, ms = 7): TaskLedger =>
 	new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => ms } });
@@ -71,9 +102,11 @@ describe("task-ledger", () => {
 
 	describe("TaskLedger", () => {
 		test("AC-1/AC-2: idStart sets the day's first number; an existing larger maximum wins; none keeps -01", () => {
-			const now = { ms: Date.parse("2026-10-26T01:00:00Z") }; const ledger = ledgerAt(now);
+			const now = { ms: Date.parse("2026-10-26T01:00:00Z") };
+			const ledger = ledgerAt(now);
 			expect([101, 101].map((idStart) => ledger.register({ ...base, idStart }).taskId)).toEqual([
-				"T-20261026-101", "T-20261026-102",
+				"T-20261026-101",
+				"T-20261026-102",
 			]);
 			expect(ledger.register({ ...base, idStart: 50 }).taskId).toBe("T-20261026-103");
 			expect(ledger.register({ ...base, idStart: 5 }).taskId).toBe("T-20261026-104");
@@ -83,12 +116,17 @@ describe("task-ledger", () => {
 		});
 
 		test("ids count per KST day and derive worktree, branch and agent", () => {
-			const now = { ms: Date.parse("2026-10-26T01:00:00Z") }; const ledger = ledgerAt(now);
-			const first = ledger.register(base); const second = ledger.register({ ...base, host: "wsl" });
+			const now = { ms: Date.parse("2026-10-26T01:00:00Z") };
+			const ledger = ledgerAt(now);
+			const first = ledger.register(base);
+			const second = ledger.register({ ...base, host: "wsl" });
 			expect([first.taskId, second.taskId]).toEqual(["T-20261026-01", "T-20261026-02"]);
 			expect(first).toMatchObject({
-				status: "working", worktree: "/r/repo-t-20261026-01", branch: "task/T-20261026-01",
-				agent: "t-20261026-01", host: null,
+				status: "working",
+				worktree: "/r/repo-t-20261026-01",
+				branch: "task/T-20261026-01",
+				agent: "t-20261026-01",
+				host: null,
 			});
 			expect(second.host).toBe("wsl");
 			now.ms = Date.parse("2026-10-26T15:00:00Z"); // 00:00 KST of the next day
@@ -100,7 +138,8 @@ describe("task-ledger", () => {
 		});
 
 		test("bot paths can never reach done or cancelled; a human close can, from any open state, once", () => {
-			const ledger = ledgerAt({ ms: 1_000 }); const row = ledger.register(base);
+			const ledger = ledgerAt({ ms: 1_000 });
+			const row = ledger.register(base);
 			for (const target of ["done", "cancelled"] as const) {
 				expect(() => ledger.transition(row.taskId, target, "bot")).toThrow(TaskTransitionError);
 			}
@@ -119,14 +158,17 @@ describe("task-ledger", () => {
 		});
 
 		test("recordNotice is true once per key; discard only drops a working row", () => {
-			const ledger = ledgerAt({ ms: 5 }); const row = ledger.register(base);
+			const ledger = ledgerAt({ ms: 5 });
+			const row = ledger.register(base);
 			expect(ledger.recordNotice(row.taskId, "reached:a")).toBe(true);
 			expect(ledger.recordNotice(row.taskId, "reached:a")).toBe(false);
 			expect(ledger.recordNotice(row.taskId, "reached:b")).toBe(true);
 			expect(ledger.require(row.taskId).notices).toEqual({ "reached:a": 5, "reached:b": 5 });
-			ledger.setProgressAt(row.taskId, 77); ledger.markReminded(row.taskId, 88);
+			ledger.setProgressAt(row.taskId, 77);
+			ledger.markReminded(row.taskId, 88);
 			expect(ledger.require(row.taskId)).toMatchObject({ progressAt: 77, remindedAt: 88 });
-			const other = ledger.register(base); ledger.transition(other.taskId, "review", "bot");
+			const other = ledger.register(base);
+			ledger.transition(other.taskId, "review", "bot");
 			ledger.discard(other.taskId);
 			expect(ledger.get(other.taskId)).toBeDefined();
 			ledger.discard(row.taskId);
@@ -134,7 +176,9 @@ describe("task-ledger", () => {
 		});
 
 		test("recordNotice prunes timestamped notice families: newest 10 per family, dedup keys stay (r38 F5)", () => {
-			const t0 = Date.parse("2026-10-26T01:00:00Z"); const now = { ms: t0 }; const ledger = ledgerAt(now);
+			const t0 = Date.parse("2026-10-26T01:00:00Z");
+			const now = { ms: t0 };
+			const ledger = ledgerAt(now);
 			const row = ledger.register(base);
 			for (let i = 0; i < 12; i++) {
 				now.ms = t0 + i * 60_000;
@@ -150,7 +194,9 @@ describe("task-ledger", () => {
 		});
 
 		test("recordNotice drops timestamped keys older than 90 days even under the cap (r38 F5; state marks exempt r49 F2)", () => {
-			const t0 = Date.parse("2026-10-26T01:00:00Z"); const now = { ms: t0 }; const ledger = ledgerAt(now);
+			const t0 = Date.parse("2026-10-26T01:00:00Z");
+			const now = { ms: t0 };
+			const ledger = ledgerAt(now);
 			const row = ledger.register(base);
 			expect(ledger.recordNotice(row.taskId, `blockretry:${now.ms}`)).toBe(true);
 			expect(ledger.recordNotice(row.taskId, `resume:${now.ms}`)).toBe(true);
@@ -164,10 +210,14 @@ describe("task-ledger", () => {
 		});
 
 		test("pause marks are pruned like other timestamped families; the latest pause still reads (r38 F5)", () => {
-			const now = { ms: Date.parse("2026-10-26T01:00:00Z") }; const ledger = ledgerAt(now);
+			const now = { ms: Date.parse("2026-10-26T01:00:00Z") };
+			const ledger = ledgerAt(now);
 			const row = ledger.register(base);
 			for (let i = 0; i < 12; i++) {
-				now.ms += 60_000; ledger.pauseTask(row.taskId); now.ms += 60_000; ledger.unpauseTask(row.taskId);
+				now.ms += 60_000;
+				ledger.pauseTask(row.taskId);
+				now.ms += 60_000;
+				ledger.unpauseTask(row.taskId);
 			}
 			const notices = ledger.require(row.taskId).notices;
 			expect(Object.keys(notices).filter((key) => key.startsWith("pause:"))).toHaveLength(10);
@@ -176,17 +226,21 @@ describe("task-ledger", () => {
 		});
 
 		test("history: registration line, one line per real move, none for no-ops or refused moves", () => {
-			const now = { ms: 10 }; const ledger = ledgerAt(now); const row = ledger.register(base);
+			const now = { ms: 10 };
+			const ledger = ledgerAt(now);
+			const row = ledger.register(base);
 			const lines = () => ledger.history(row.taskId).map((h) => [h.fromStatus, h.toStatus, h.actor, h.reason, h.at]);
 			expect(lines()).toEqual([[null, "working", "bot", "registered", 10]]);
 			now.ms = 20;
 			ledger.transition(row.taskId, "working", "bot"); // same state: no-op
 			expect(() => ledger.transition(row.taskId, "done", "bot")).toThrow(TaskTransitionError);
-			ledger.transition(row.taskId, "review", "bot", "outcome reached AC 2/2"); now.ms = 30;
+			ledger.transition(row.taskId, "review", "bot", "outcome reached AC 2/2");
+			now.ms = 30;
 			ledger.transition(row.taskId, "done", "human", "close --as done");
 			expect(() => ledger.transition(row.taskId, "working", "bot")).toThrow(TaskTransitionError); // closed
 			expect(lines()).toEqual([
-				[null, "working", "bot", "registered", 10], ["working", "review", "bot", "outcome reached AC 2/2", 20],
+				[null, "working", "bot", "registered", 10],
+				["working", "review", "bot", "outcome reached AC 2/2", 20],
 				["review", "done", "human", "close --as done", 30],
 			]);
 			const ids = ledger.history(row.taskId).map((h) => h.transitionId);
@@ -207,9 +261,11 @@ describe("task-ledger", () => {
 		});
 
 		test("discard drops the history lines too, with foreign keys on", () => {
-			const db = new Database(":memory:", { strict: true }); db.run("PRAGMA foreign_keys = ON");
+			const db = new Database(":memory:", { strict: true });
+			db.run("PRAGMA foreign_keys = ON");
 			const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => 1 } });
-			const row = ledger.register(base); ledger.discard(row.taskId);
+			const row = ledger.register(base);
+			ledger.discard(row.taskId);
 			expect(ledger.get(row.taskId)).toBeUndefined();
 			expect(db.query("SELECT COUNT(*) AS n FROM task_transitions").get()).toEqual({ n: 0 });
 		});
@@ -226,7 +282,8 @@ describe("task-ledger", () => {
 		test("migration adds the tier_confidence column to a database without it, leaving task rows alone", () => {
 			const db = oldDb("tier_confidence");
 			expect(columnsOf(db)).not.toContain("tier_confidence");
-			const before = db.query("SELECT * FROM tasks").all(); migrateTaskSchema(db);
+			const before = db.query("SELECT * FROM tasks").all();
+			migrateTaskSchema(db);
 			expect(columnsOf(db)).toContain("tier_confidence");
 			expect(db.query("SELECT * FROM tasks").all()).toEqual(
 				before.map((row) => ({ ...(row as object), tier_confidence: null, docs_dir: "/r-t/docs/tasks/T-20261001-01" })),
@@ -234,7 +291,8 @@ describe("task-ledger", () => {
 		});
 
 		test("docs_dir: migration fills old rows with <worktree>/docs/tasks/<id>, leaves base_sha NULL, and is idempotent", () => {
-			const db = oldDb("base_sha", "docs_dir"); migrateTaskSchema(db);
+			const db = oldDb("base_sha", "docs_dir");
+			migrateTaskSchema(db);
 			const once = db.query("SELECT base_sha, docs_dir FROM tasks").all();
 			expect(once).toEqual([{ base_sha: null, docs_dir: "/r-t/docs/tasks/T-20261001-01" }]);
 			migrateTaskSchema(db);
@@ -245,7 +303,8 @@ describe("task-ledger", () => {
 		});
 
 		test("docs_dir: register puts the documents under recordsRoot when given, else the worktree; setBaseSha stores the base", () => {
-			const ledger = ledgerAt({ ms: Date.UTC(2026, 10, 24) }); const plain = ledger.register(base);
+			const ledger = ledgerAt({ ms: Date.UTC(2026, 10, 24) });
+			const plain = ledger.register(base);
 			expect(plain.docsDir).toBe(`${plain.worktree}/docs/tasks/${plain.taskId}`);
 			expect(plain.baseSha).toBeNull();
 			const recorded = ledger.register({ ...base, recordsRoot: "/records" });
@@ -292,7 +351,9 @@ describe("task-ledger", () => {
 		test("migration adds the history table to a database that predates it, leaving task rows alone", () => {
 			const db = new Database(":memory:", { strict: true });
 			db.run(TASK_SCHEMA.slice(0, TASK_SCHEMA.indexOf("CREATE TABLE IF NOT EXISTS task_transitions")));
-			db.run(OLD_ROW); const before = db.query("SELECT * FROM tasks").all(); migrateTaskSchema(db);
+			db.run(OLD_ROW);
+			const before = db.query("SELECT * FROM tasks").all();
+			migrateTaskSchema(db);
 			expect(db.query("SELECT * FROM tasks").all()).toEqual(
 				before.map((row) => ({ ...(row as object), docs_dir: "/r-t/docs/tasks/T-20261001-01" })),
 			);
@@ -303,7 +364,8 @@ describe("task-ledger", () => {
 		});
 
 		test("AC-5: core-land closes review → done only; other moves and other non-human done are refused", () => {
-			const ledger = ledgerAt({ ms: Date.parse("2026-11-16T00:00:00Z") }); const working = ledger.register(base);
+			const ledger = ledgerAt({ ms: Date.parse("2026-11-16T00:00:00Z") });
+			const working = ledger.register(base);
 			expect(() => ledger.transition(working.taskId, "done", "core-land")).toThrow(TaskTransitionError);
 			expect(() => ledger.transition(working.taskId, "review", "core-land")).toThrow(TaskTransitionError);
 			ledger.transition(working.taskId, "review", "bot");
@@ -315,14 +377,18 @@ describe("task-ledger", () => {
 			expect(done.status).toBe("done");
 			expect(done.closedAt).not.toBeNull();
 			expect(ledger.history(working.taskId).at(-1)).toMatchObject({
-				fromStatus: "review", toStatus: "done", actor: "core-land",
+				fromStatus: "review",
+				toStatus: "done",
+				actor: "core-land",
 			});
 			expect(() => ledger.transition(working.taskId, "cancelled", "human")).toThrow(TaskTransitionError);
 		});
 
 		test("AC-5: a ledger with the old actor CHECK keeps its history rows and takes core-land after migration", () => {
-			const db = new Database(":memory:", { strict: true }); db.run("PRAGMA foreign_keys = ON");
-			db.run(TASK_SCHEMA.replace("'bot','human','core-land'", "'bot','human'")); db.run(OLD_ROW);
+			const db = new Database(":memory:", { strict: true });
+			db.run("PRAGMA foreign_keys = ON");
+			db.run(TASK_SCHEMA.replace("'bot','human','core-land'", "'bot','human'"));
+			db.run(OLD_ROW);
 			db.run(
 				`INSERT INTO task_transitions (task_id, from_status, to_status, actor, reason, at) VALUES
 				('T-20261001-01', NULL, 'working', 'bot', 'registered', 5), ('T-20261001-01', 'working', 'review', 'bot', 'reached', 6)`,
@@ -337,7 +403,9 @@ describe("task-ledger", () => {
 			expect(db.query("SELECT * FROM task_transitions ORDER BY transition_id").all()).toEqual(before);
 			ledger.transition("T-20261001-01", "done", "core-land", "core land");
 			expect(ledger.history("T-20261001-01").map((h) => [h.transitionId, h.toStatus, h.actor])).toEqual([
-				[1, "working", "bot"], [2, "review", "bot"], [3, "done", "core-land"],
+				[1, "working", "bot"],
+				[2, "review", "bot"],
+				[3, "done", "core-land"],
 			]);
 			// Idempotent: the migrated table is left as it is.
 			migrateTaskSchema(db);
@@ -348,15 +416,18 @@ describe("task-ledger", () => {
 		});
 
 		test("r27 F2: a pre-core-land ledger with an orphan transition row still migrates with foreign keys on", () => {
-			const db = new Database(":memory:", { strict: true }); db.run("PRAGMA foreign_keys = ON");
-			db.run(TASK_SCHEMA.replace("'bot','human','core-land'", "'bot','human'")); db.run(OLD_ROW);
+			const db = new Database(":memory:", { strict: true });
+			db.run("PRAGMA foreign_keys = ON");
+			db.run(TASK_SCHEMA.replace("'bot','human','core-land'", "'bot','human'"));
+			db.run(OLD_ROW);
 			db.run(
 				`INSERT INTO task_transitions (task_id, from_status, to_status, actor, reason, at) VALUES
 				('T-20261001-01', NULL, 'working', 'bot', 'registered', 5),
 				('T-20261001-01', 'working', 'review', 'bot', 'reached', 6)`,
 			);
 			// An orphan row: the task is gone (manual SQL repair, a pre-FK backup) while its history line survives.
-			db.run("PRAGMA foreign_keys = OFF"); db.run("DELETE FROM tasks WHERE task_id = 'T-20261001-01'");
+			db.run("PRAGMA foreign_keys = OFF");
+			db.run("DELETE FROM tasks WHERE task_id = 'T-20261001-01'");
 			db.run("PRAGMA foreign_keys = ON");
 			// The rebuild runs under FK enforcement (Store sets it before migrate): without the fix this throws
 			// `FOREIGN KEY constraint failed` and the daemon cannot start.
@@ -372,17 +443,22 @@ describe("task-ledger", () => {
 		test("worker tier: register keeps model, tier and reason; a row without one reads three nulls", () => {
 			const ledger = ledgerAt({ ms: Date.parse("2026-11-15T00:00:00Z") });
 			const tiered = ledger.register({
-				...base, worker: { tier: "middle", tierReason: "일반 구현", model: "anthropic/claude-sonnet-5-5" },
+				...base,
+				worker: { tier: "middle", tierReason: "일반 구현", model: "anthropic/claude-sonnet-5-5" },
 			});
 			expect(ledger.require(tiered.taskId)).toMatchObject({
-				workerModel: "anthropic/claude-sonnet-5-5", tier: "middle", tierReason: "일반 구현",
+				workerModel: "anthropic/claude-sonnet-5-5",
+				tier: "middle",
+				tierReason: "일반 구현",
 			});
 			const plain = ledger.register(base);
 			expect(ledger.require(plain.taskId)).toMatchObject({ workerModel: null, tier: null, tierReason: null });
 		});
 
 		test("migration adds the worker tier columns to a tasks table that predates them; old rows read null", () => {
-			const db = new Database(":memory:", { strict: true }); db.run(PRE_TIER_TASKS); db.run(OLD_ROW);
+			const db = new Database(":memory:", { strict: true });
+			db.run(PRE_TIER_TASKS);
+			db.run(OLD_ROW);
 			const ledger = new TaskLedger(db, { timezone: "Asia/Seoul", clock: { now: () => 7 } });
 			const columns = (db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>).map((c) => c.name);
 			expect(columns).toEqual(expect.arrayContaining(["worker_model", "tier", "tier_reason"]));
@@ -394,7 +470,11 @@ describe("task-ledger", () => {
 
 		describe("land_json (the task's own PR landing)", () => {
 			const record: TaskLandRecord = {
-				mode: "pr", state: "held", requestedBy: "owner", sha: "a".repeat(40), baseBranch: "main",
+				mode: "pr",
+				state: "held",
+				requestedBy: "owner",
+				sha: "a".repeat(40),
+				baseBranch: "main",
 				reason: "CI가 1시간 안에 초록이 되지 않았습니다.",
 				prLand: { branch: "task/T-20261001-01", number: 7, url: "https://x/pull/7", step: "pr-created", pushedAt: 5 },
 			};
@@ -403,8 +483,10 @@ describe("task-ledger", () => {
 				dir = tempDir("jabbu-task-land-");
 			});
 			test("a database without land_json gains the column, a second open is a no-op, old rows read land null", () => {
-				const path = join(dir, "old.db"); const old = new Database(path, { create: true, strict: true });
-				old.run(TASK_SCHEMA); old.run("ALTER TABLE tasks DROP COLUMN land_json");
+				const path = join(dir, "old.db");
+				const old = new Database(path, { create: true, strict: true });
+				old.run(TASK_SCHEMA);
+				old.run("ALTER TABLE tasks DROP COLUMN land_json");
 				old.run(
 					`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
 					acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '1:2', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`,
@@ -413,7 +495,8 @@ describe("task-ledger", () => {
 				const columnsOf = (ledgerPath: string): string[] => {
 					const db = new Database(ledgerPath, { readonly: true });
 					const names = (db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>).map((c) => c.name);
-					db.close(); return names;
+					db.close();
+					return names;
 				};
 				expect(columnsOf(path)).not.toContain("land_json");
 				openTaskLedger(path, "Asia/Seoul").close();
@@ -424,15 +507,20 @@ describe("task-ledger", () => {
 			});
 
 			test("setLand survives a close and reopen as deep-equal, setLand(null) clears it, a damaged value reads null", () => {
-				const path = join(dir, "ledger.db"); const first = openTaskLedger(path, "Asia/Seoul");
+				const path = join(dir, "ledger.db");
+				const first = openTaskLedger(path, "Asia/Seoul");
 				const { taskId } = first.register(base);
 				expect(first.require(taskId).land).toBeNull();
-				first.setLand(taskId, record); first.close(); const second = openTaskLedger(path, "Asia/Seoul");
+				first.setLand(taskId, record);
+				first.close();
+				const second = openTaskLedger(path, "Asia/Seoul");
 				expect(second.require(taskId).land).toEqual(record);
 				second.setLand(taskId, null);
 				expect(second.require(taskId).land).toBeNull();
-				second.close(); const raw = new Database(path, { strict: true });
-				raw.run("UPDATE tasks SET land_json = '{broken'"); raw.close();
+				second.close();
+				const raw = new Database(path, { strict: true });
+				raw.run("UPDATE tasks SET land_json = '{broken'");
+				raw.close();
 				const third = openTaskLedger(path, "Asia/Seoul");
 				expect(third.require(taskId).land).toBeNull();
 				third.close();
@@ -450,7 +538,9 @@ describe("task-ledger", () => {
 			const commands: string[][] = [];
 			const run: ProcessRunner = async (raw) => {
 				// Every ssh word is single-quoted for the remote shell; the commands are kept as that shell reads them.
-				const cmd = raw.map(unquoteRemote); commands.push(cmd); const result = respond(cmd);
+				const cmd = raw.map(unquoteRemote);
+				commands.push(cmd);
+				const result = respond(cmd);
 				return { code: result.code, stdout: result.stdout ?? "", timedOut: result.timedOut ?? false };
 			};
 			return { commands, run };
@@ -465,14 +555,17 @@ describe("task-ledger", () => {
 			const FULL = `abc1234${"0".repeat(33)}`;
 			const answers = (over: Record<string, { code: number | null; stdout?: string; timedOut?: boolean }> = {}) =>
 				recorder((cmd) => {
-					const step = cmd[10] ?? ""; const stdout: Record<string, string> = { "rev-parse": `${FULL}\n` };
-					const fallback = stdout[step]; return over[step] ?? { code: 0, stdout: fallback };
+					const step = cmd[10] ?? "";
+					const stdout: Record<string, string> = { "rev-parse": `${FULL}\n` };
+					const fallback = stdout[step];
+					return over[step] ?? { code: 0, stdout: fallback };
 				});
 			const { commands, run } = answers();
 			expect(await createTaskHostOps({ sshTarget: "wsl", run }).commitOnTaskBranch(commitInput)).toBe("ok");
 			const ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "wsl", "git", "-C", "/r/wt"];
 			expect(commands).toEqual([
-				[...ssh, "cat-file", "-e", "abc1234^{commit}", "2>&1"], [...ssh, "rev-parse", "abc1234^{commit}", "2>&1"],
+				[...ssh, "cat-file", "-e", "abc1234^{commit}", "2>&1"],
+				[...ssh, "rev-parse", "abc1234^{commit}", "2>&1"],
 				[...ssh, "merge-base", "--is-ancestor", BASE, FULL, "2>&1"],
 				[...ssh, "merge-base", "--is-ancestor", FULL, "task/T-20261026-01", "2>&1"],
 			]);
@@ -504,7 +597,8 @@ describe("task-ledger", () => {
 
 		test("remote: ssh command lines for worktree add, existence, write and read", async () => {
 			const { commands, run } = recorder((cmd) => ({
-				code: 0, stdout: cmd.includes("rev-parse") ? `${BASE}\n` : "ok",
+				code: 0,
+				stdout: cmd.includes("rev-parse") ? `${BASE}\n` : "ok",
 			}));
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
 			await ops.createWorktree({ repo: "/r/repo", worktree: "/r/repo-t-20261026-01", branch: "task/T-20261026-01" });
@@ -515,12 +609,17 @@ describe("task-ledger", () => {
 			const ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "wsl"];
 			expect(commands[0]?.slice(7)).toEqual(words("git -C /r/repo rev-parse --verify --quiet HEAD^{commit} 2>&1"));
 			expect(commands[1]).toEqual([
-				...ssh, ...words("git -C /r/repo worktree add --no-track -b task/T-20261026-01 /r/repo-t-20261026-01"),
-				BASE, "2>&1",
+				...ssh,
+				...words("git -C /r/repo worktree add --no-track -b task/T-20261026-01 /r/repo-t-20261026-01"),
+				BASE,
+				"2>&1",
 			]);
 			expect(commands[2]).toEqual([...ssh, "test", "-e", "/r/repo-t-20261026-01"]);
 			expect(commands[3]).toEqual([
-				...ssh, ...words("python3 -c"), REMOTE_WRITE_PROGRAM, "/r/repo-t-20261026-01/docs/tasks/T/spec.md",
+				...ssh,
+				...words("python3 -c"),
+				REMOTE_WRITE_PROGRAM,
+				"/r/repo-t-20261026-01/docs/tasks/T/spec.md",
 				Buffer.from("안녕").toString("base64"),
 			]);
 			expect(commands[4]).toEqual([...ssh, "python3", "-c", REMOTE_READ_PROGRAM, "/r/x/spec.md"]);
@@ -531,22 +630,29 @@ describe("task-ledger", () => {
 
 		test("remote: the docs commit message reaches the remote shell as one word", async () => {
 			const { commands, run } = recorder((cmd) => ({
-				code: 0, stdout: cmd.includes("rev-parse") ? "abc1234def\n" : "",
+				code: 0,
+				stdout: cmd.includes("rev-parse") ? "abc1234def\n" : "",
 			}));
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
 			expect(await ops.commitDocs({ worktree: "/r/wt", taskId: "T-20261026-01" })).toEqual({
-				ok: true, value: "abc1234def",
+				ok: true,
+				value: "abc1234def",
 			});
 			expect(commands.map((cmd) => cmd.slice(7))).toEqual([
 				["git", "-C", "/r/wt", "add", "--", "docs/tasks/T-20261026-01", "2>&1"],
 				[
-					...words("git -C /r/wt commit -q -m"), "docs(task): T-20261026-01 4문서", "--",
-					"docs/tasks/T-20261026-01", "2>&1",
-				], ["git", "-C", "/r/wt", "rev-parse", "HEAD", "2>&1"],
+					...words("git -C /r/wt commit -q -m"),
+					"docs(task): T-20261026-01 4문서",
+					"--",
+					"docs/tasks/T-20261026-01",
+					"2>&1",
+				],
+				["git", "-C", "/r/wt", "rev-parse", "HEAD", "2>&1"],
 			]);
 			const refused = wslOps(() => ({ code: 1, stdout: "nothing to commit" }));
 			expect(await refused.commitDocs({ worktree: "/r/wt", taskId: "T-20261026-01" })).toEqual({
-				ok: false, error: "git add failed: nothing to commit",
+				ok: false,
+				error: "git add failed: nothing to commit",
 			});
 		});
 
@@ -585,20 +691,28 @@ describe("task-ledger", () => {
 				dir = tempDir("jabbu-task-host-");
 			});
 			test("worktree add, docs write/read, docs commit, rollback", async () => {
-				const repo = join(dir, "repo"); mkdirSync(repo);
+				const repo = join(dir, "repo");
+				mkdirSync(repo);
 				const git = (...args: string[]) => {
 					const result = Bun.spawnSync(["git", "-C", repo, ...args], {
 						env: {
-							...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t",
+							...process.env,
+							GIT_AUTHOR_NAME: "t",
+							GIT_AUTHOR_EMAIL: "t@t",
+							GIT_COMMITTER_NAME: "t",
 							GIT_COMMITTER_EMAIL: "t@t",
 						},
 					});
 					if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 					return result.stdout.toString().trim();
 				};
-				git("init", "-q"); writeFileSync(join(repo, "a.txt"), "a"); git("add", "a.txt");
-				git("commit", "-q", "-m", "init"); const head = git("rev-parse", "HEAD");
-				const ops = createTaskHostOps({}); const worktree = `${repo}-t-20261026-01`;
+				git("init", "-q");
+				writeFileSync(join(repo, "a.txt"), "a");
+				git("add", "a.txt");
+				git("commit", "-q", "-m", "init");
+				const head = git("rev-parse", "HEAD");
+				const ops = createTaskHostOps({});
+				const worktree = `${repo}-t-20261026-01`;
 				const input = { repo, worktree, branch: "task/T-20261026-01" };
 				expect(await ops.pathExists(worktree)).toEqual({ ok: true, value: false });
 				expect(await ops.createWorktree(input)).toEqual({ ok: true, value: null });
@@ -613,7 +727,8 @@ describe("task-ledger", () => {
 				expect(await ops.readFile(join(worktree, "nope.md"))).toEqual({ ok: true, value: undefined });
 
 				// The docs become the task branch's first commit; ops strips GIT_* env, so identity comes from repo config.
-				git("config", "user.name", "t"); git("config", "user.email", "t@t");
+				git("config", "user.name", "t");
+				git("config", "user.email", "t@t");
 				const committed = await ops.commitDocs({ worktree, taskId: "T-20261026-01" });
 				expect(committed.ok).toBe(true);
 				const wt = (...args: string[]) =>
@@ -632,7 +747,8 @@ describe("task-ledger", () => {
 			});
 
 			test("commit evidence counts only commits on the task branch after its base sha (the docs commit is one of them)", async () => {
-				const repo = join(dir, "repo"); mkdirSync(repo);
+				const repo = join(dir, "repo");
+				mkdirSync(repo);
 				const at =
 					(cwd: string) =>
 					(...args: string[]): string => {
@@ -640,20 +756,35 @@ describe("task-ledger", () => {
 						if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 						return result.stdout.toString().trim();
 					};
-				const git = at(repo); git("init", "-q", "-b", "main"); git("config", "user.name", "t");
-				git("config", "user.email", "t@t"); writeFileSync(join(repo, "a.txt"), "a"); git("add", "a.txt");
-				git("commit", "-q", "-m", "init"); const onMain = git("rev-parse", "HEAD");
-				const ops = createTaskHostOps({}); const taskId = "T-20261026-01"; const branch = `task/${taskId}`;
+				const git = at(repo);
+				git("init", "-q", "-b", "main");
+				git("config", "user.name", "t");
+				git("config", "user.email", "t@t");
+				writeFileSync(join(repo, "a.txt"), "a");
+				git("add", "a.txt");
+				git("commit", "-q", "-m", "init");
+				const onMain = git("rev-parse", "HEAD");
+				const ops = createTaskHostOps({});
+				const taskId = "T-20261026-01";
+				const branch = `task/${taskId}`;
 				const worktree = `${repo}-t-20261026-01`;
 				expect(await ops.createWorktree({ repo, worktree, branch })).toEqual({ ok: true, value: null });
 				expect(await ops.writeFile(join(worktree, `docs/tasks/${taskId}/spec.md`), "x")).toEqual({
-					ok: true, value: null,
+					ok: true,
+					value: null,
 				});
-				const docs = await ops.commitDocs({ worktree, taskId }); const docsHash = docs.ok ? docs.value : "";
-				const wt = at(worktree); writeFileSync(join(worktree, "b.txt"), "b"); wt("add", "b.txt");
-				wt("commit", "-q", "-m", "feat"); const onTask = wt("rev-parse", "HEAD");
-				git("checkout", "-q", "-b", "other", "main"); writeFileSync(join(repo, "c.txt"), "c");
-				git("add", "c.txt"); git("commit", "-q", "-m", "elsewhere"); const onOther = git("rev-parse", "HEAD");
+				const docs = await ops.commitDocs({ worktree, taskId });
+				const docsHash = docs.ok ? docs.value : "";
+				const wt = at(worktree);
+				writeFileSync(join(worktree, "b.txt"), "b");
+				wt("add", "b.txt");
+				wt("commit", "-q", "-m", "feat");
+				const onTask = wt("rev-parse", "HEAD");
+				git("checkout", "-q", "-b", "other", "main");
+				writeFileSync(join(repo, "c.txt"), "c");
+				git("add", "c.txt");
+				git("commit", "-q", "-m", "elsewhere");
+				const onOther = git("rev-parse", "HEAD");
 				git("branch", "task/T-20261026-02", "main");
 
 				const check = (hash: string, id = taskId) =>
@@ -674,16 +805,26 @@ describe("task-ledger", () => {
 
 	describe("evaluateTask", () => {
 		test("reads the three docs through the host; an unreadable host is a failed evaluation", async () => {
-			const row = ledgerAt({ ms: 1 }).register(base); const dir = docsDirOf(row);
+			const row = ledgerAt({ ms: 1 }).register(base);
+			const dir = docsDirOf(row);
 			const meta = {
-				taskId: row.taskId, hostLabel: "local", repo: row.repo, worktree: row.worktree, branch: row.branch,
-				agent: row.agent, threadLink: "x", registeredAt: 1, timezone: "Asia/Seoul",
+				taskId: row.taskId,
+				hostLabel: "local",
+				repo: row.repo,
+				worktree: row.worktree,
+				branch: row.branch,
+				agent: row.agent,
+				threadLink: "x",
+				registeredAt: 1,
+				timezone: "Asia/Seoul",
 			};
 			const files: Record<string, string> = {
 				[`${dir}/spec.md`]: renderSpec(
-					meta, { title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: row.repo },
+					meta,
+					{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo: row.repo },
 					row.acceptance,
-				), [`${dir}/PROGRESS.md`]: renderProgress(row.taskId, 1, "Asia/Seoul"),
+				),
+				[`${dir}/PROGRESS.md`]: renderProgress(row.taskId, 1, "Asia/Seoul"),
 				[`${dir}/outcome.md`]: renderOutcome(row.taskId),
 			};
 			const ops = createTaskHostOps({
@@ -699,7 +840,8 @@ describe("task-ledger", () => {
 			const result = await evaluateTask(row, ops);
 			expect(result.ok && result.judgement).toMatchObject({ reached: false, acChecked: 0, acTotal: 2, stepsTotal: 1 });
 			const down = createTaskHostOps({
-				sshTarget: "h", run: async () => ({ code: 255, stdout: "no route", timedOut: false }),
+				sshTarget: "h",
+				run: async () => ({ code: 255, stdout: "no route", timedOut: false }),
 			});
 			expect(await evaluateTask(row, down)).toMatchObject({ ok: false });
 		});
@@ -711,12 +853,14 @@ describe("task-ledger", () => {
 			home = makeHome("jabbu-tasks-cli-");
 		});
 		afterEach(() => {
-			killSpawned(); home.remove();
+			killSpawned();
+			home.remove();
 		});
 
 		test("list / show / close round trip; close is the only way to done", async () => {
 			const ledger = openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul");
-			const row = ledger.register({ ...base, repo: join(home.dir, "repo") }); ledger.close();
+			const row = ledger.register({ ...base, repo: join(home.dir, "repo") });
+			ledger.close();
 
 			const list = await runMain(home.dir, ["tasks", "list", "--json"]);
 			expect(list.code).toBe(0);
@@ -729,7 +873,8 @@ describe("task-ledger", () => {
 			const show = await runMain(home.dir, ["tasks", "show", row.taskId]);
 			expect(show.code).toBe(0);
 			const shown = JSON.parse(show.stdout) as {
-				judgement: { reached: boolean; problems: string[] }; summary: string;
+				judgement: { reached: boolean; problems: string[] };
+				summary: string;
 				history: Array<{ fromStatus: string | null; toStatus: string; actor: string; reason: string | null }>;
 			};
 			expect(shown.judgement.reached).toBe(false);
@@ -748,17 +893,24 @@ describe("task-ledger", () => {
 			expect(again.code).toBe(1);
 			expect(again.stderr).toContain("이미 cancelled");
 			const history = JSON.parse((await runMain(home.dir, ["tasks", "show", row.taskId])).stdout).history as Array<{
-				transitionId: number; fromStatus: string | null; toStatus: string; actor: string; reason: string | null;
+				transitionId: number;
+				fromStatus: string | null;
+				toStatus: string;
+				actor: string;
+				reason: string | null;
 			}>;
 			expect(history.map((h) => [h.fromStatus, h.toStatus, h.actor, h.reason])).toEqual([
-				[null, "working", "bot", "registered"], ["working", "cancelled", "human", "close --as cancelled"],
+				[null, "working", "bot", "registered"],
+				["working", "cancelled", "human", "close --as cancelled"],
 			]);
 			expect(history[0]?.transitionId).toBeLessThan(history[1]?.transitionId ?? 0);
 		}, 30_000); // a dozen CLI child processes: slow on a 2-core machine
 
 		test("AC-11: read-only tasks list over a pre-tier ledger succeeds and shows the three tier values as null", async () => {
 			const db = new Database(join(home.dir, "jabbu.db"), { create: true, strict: true });
-			db.run(PRE_TIER_TASKS); db.run(OLD_ROW); db.close();
+			db.run(PRE_TIER_TASKS);
+			db.run(OLD_ROW);
+			db.close();
 			const list = await runMain(home.dir, ["tasks", "list", "--json"]);
 			expect(list.code).toBe(0);
 			expect((JSON.parse(list.stdout) as { tasks: unknown[] }).tasks).toEqual([
@@ -774,7 +926,8 @@ describe("task-ledger", () => {
 });
 
 describe("task-ledger-parse", () => {
-	let db: Database; let ledger: TaskLedger;
+	let db: Database;
+	let ledger: TaskLedger;
 
 	beforeEach(() => {
 		db = new Database(":memory:", { strict: true });
@@ -787,7 +940,8 @@ describe("task-ledger-parse", () => {
 				[id, `200000000000000001:70000000000000${id.slice(-2)}00`, id.toLowerCase(), acceptance, notices],
 			);
 		insert("T-20261104-01", JSON.stringify([{ id: "AC-1", text: "one" }]), JSON.stringify({ remind: 5 }));
-		insert("T-20261104-02", "{not json", "{}"); insert("T-20261104-03", "[]", "{not json");
+		insert("T-20261104-02", "{not json", "{}");
+		insert("T-20261104-03", "[]", "{not json");
 		insert("T-20261104-04", '{"id":"AC-1"}', "[1]");
 	});
 
@@ -795,8 +949,10 @@ describe("task-ledger-parse", () => {
 
 	test("rows with broken acceptance_json or notices_json read as [] and {} instead of throwing", () => {
 		expect(ledger.list().map((row) => [row.taskId, row.acceptance, row.notices])).toEqual([
-			["T-20261104-01", [{ id: "AC-1", text: "one" }], { remind: 5 }], ["T-20261104-02", [], {}],
-			["T-20261104-03", [], {}], ["T-20261104-04", [], {}],
+			["T-20261104-01", [{ id: "AC-1", text: "one" }], { remind: 5 }],
+			["T-20261104-02", [], {}],
+			["T-20261104-03", [], {}],
+			["T-20261104-04", [], {}],
 		]);
 		expect(ledger.listActive()).toHaveLength(4);
 		expect(ledger.get("T-20261104-02")?.acceptance).toEqual([]);
@@ -811,15 +967,19 @@ describe("task-ledger-parse", () => {
 			 VALUES (?, 't', 'L1', 'discord/dm/200000000000000001', ?, NULL, '/r', '/w', 'b', ?, 'working', '[]', 1, 1, '{}', ?, ?, ?)`,
 				[id, `200000000000000001:70000000000000${id.slice(-2)}00`, id.toLowerCase(), gate, check, land],
 			);
-		insertJson("T-20261104-05", "{not json", null, null); insertJson("T-20261104-06", null, null, "{not json");
+		insertJson("T-20261104-05", "{not json", null, null);
+		insertJson("T-20261104-06", null, null, "{not json");
 		insertJson("T-20261104-07", null, "{not json", null);
 		insertJson(
-			"T-20261104-08", null,
+			"T-20261104-08",
+			null,
 			JSON.stringify({ head: "abc", results: [{ signal: "s", ok: true, detail: "d", inconclusive: true }] }),
 			null,
 		);
 		insertJson(
-			"T-20261104-09", null, JSON.stringify({ head: "abc", results: [{ signal: "s", ok: true, detail: "d" }] }),
+			"T-20261104-09",
+			null,
+			JSON.stringify({ head: "abc", results: [{ signal: "s", ok: true, detail: "d" }] }),
 			null,
 		);
 		insertJson("T-20261104-10", "{}", null, "{}");
@@ -834,7 +994,8 @@ describe("task-ledger-parse", () => {
 		expect(readTaskSql(raw("T-20261104-08")).row.checks).toBeNull();
 		expect(readTaskSql(raw("T-20261104-09")).broken).toEqual([]);
 		expect(readTaskSql(raw("T-20261104-09")).row.checks).toEqual({
-			head: "abc", results: [{ signal: "s", ok: true, detail: "d" }],
+			head: "abc",
+			results: [{ signal: "s", ok: true, detail: "d" }],
 		});
 		expect(readTaskSql(raw("T-20261104-10")).broken).toEqual([]);
 		expect(readTaskSql(raw("T-20261104-10")).row.gate).toEqual({});
@@ -846,7 +1007,8 @@ describe("task-ledger-parse", () => {
 		try {
 			const warns: { event: string; fields?: Record<string, unknown> }[] = [];
 			const logged = new TaskLedger(db2, {
-				timezone: "Asia/Seoul", clock: { now: () => Date.parse("2026-11-04T00:00:00Z") },
+				timezone: "Asia/Seoul",
+				clock: { now: () => Date.parse("2026-11-04T00:00:00Z") },
 				log: { warn: (event, fields) => warns.push({ event, fields }) },
 			});
 			db2.run(
@@ -855,10 +1017,13 @@ describe("task-ledger-parse", () => {
 			 VALUES ('T-20261104-11', 't', 'L1', 'discord/dm/200000000000000001', '200000000000000001:7000000000000011',
 			 NULL, '/r', '/w', 'b', 't-20261104-11', 'working', '[]', 1, 1, '{}', '{not json', '{not json')`,
 			);
-			logged.get("T-20261104-11"); logged.get("T-20261104-11"); logged.list();
+			logged.get("T-20261104-11");
+			logged.get("T-20261104-11");
+			logged.list();
 			expect(warns).toEqual([
 				{
-					event: "task_row_broken", fields: { task: "T-20261104-11", columns: ["gate_json", "land_json"] },
+					event: "task_row_broken",
+					fields: { task: "T-20261104-11", columns: ["gate_json", "land_json"] },
 				},
 			]);
 		} finally {
@@ -870,7 +1035,8 @@ describe("task-ledger-parse", () => {
 describe("task-seq", () => {
 	describe("TaskLedger day sequence past 99", () => {
 		test("101 tasks on one KST day all register, numbered -99, -100, -101; the next day starts at -01", () => {
-			const now = { ms: Date.parse("2026-11-04T01:00:00Z") }; const ledger = ledgerAt(now);
+			const now = { ms: Date.parse("2026-11-04T01:00:00Z") };
+			const ledger = ledgerAt(now);
 			const ids = Array.from({ length: 101 }, () => ledger.register(base).taskId);
 			expect(ids.slice(-3)).toEqual(["T-20261104-99", "T-20261104-100", "T-20261104-101"]);
 			now.ms = Date.parse("2026-11-04T15:00:00Z"); // 00:00 KST of the next day
@@ -878,9 +1044,11 @@ describe("task-seq", () => {
 		});
 
 		test("list and listActive order by day, then the numeric tail", () => {
-			const now = { ms: Date.parse("2026-11-04T01:00:00Z") }; const ledger = ledgerAt(now);
+			const now = { ms: Date.parse("2026-11-04T01:00:00Z") };
+			const ledger = ledgerAt(now);
 			for (let i = 0; i < 101; i++) ledger.register(base);
-			now.ms = Date.parse("2026-11-04T15:00:00Z"); ledger.register(base);
+			now.ms = Date.parse("2026-11-04T15:00:00Z");
+			ledger.register(base);
 			const expected = [...Array.from({ length: 101 }, (_, i) => i + 1), 1];
 			for (const rows of [ledger.list(), ledger.listActive()]) {
 				expect(rows.map((row) => Number(row.taskId.split("-")[2]))).toEqual(expected);
@@ -898,15 +1066,18 @@ const reached = (): TaskJudgement => reachedJudgement({ checks: PASSED });
 const postText = (post: FakeDiscordCall | undefined): string => JSON.stringify(post ?? null);
 const sweepsOf = (r: Rig, text: string) => posts(r).filter((post) => postText(post).includes(text));
 const policyDeps = (autoLands: { count: number }): Partial<TaskSweepDeps> => ({
-	autoLandPolicy: () => POLICY, repoMatches: async () => true,
+	autoLandPolicy: () => POLICY,
+	repoMatches: async () => true,
 	autoLand: async () => {
-		autoLands.count += 1; return HANDOFF;
+		autoLands.count += 1;
+		return HANDOFF;
 	},
 });
 
 describe("ledger pause marks", () => {
 	test("pause/unpause write notice marks; the larger mark wins, also within one millisecond", () => {
-		const r = rig(); const id = r.row.taskId;
+		const r = rig();
+		const id = r.row.taskId;
 		expect(r.ledger.isPaused(r.ledger.require(id))).toBe(false);
 		r.ledger.pauseTask(id);
 		expect(r.ledger.isPaused(r.ledger.require(id))).toBe(true);
@@ -922,10 +1093,12 @@ describe("ledger pause marks", () => {
 	});
 
 	test("only working or blocked tasks pause; getByThread lists a thread's tasks", () => {
-		const r = rig(); r.ledger.transition(r.row.taskId, "review", "bot");
+		const r = rig();
+		r.ledger.transition(r.row.taskId, "review", "bot");
 		expect(() => r.ledger.pauseTask(r.row.taskId)).toThrow();
 		const other = registerTask(r.ledger, T1, { title: "둘째", risk: "L1", acceptance: acceptanceItems(["x"]) });
-		r.ledger.transition(other.taskId, "blocked", "bot"); r.ledger.pauseTask(other.taskId);
+		r.ledger.transition(other.taskId, "blocked", "bot");
+		r.ledger.pauseTask(other.taskId);
 		expect(r.ledger.isPaused(r.ledger.require(other.taskId))).toBe(true);
 		expect(r.ledger.getByThread(`${CH}:${T1}`).map((row) => row.taskId)).toEqual([r.row.taskId, other.taskId]);
 		expect(r.ledger.getByThread(`${CH}:${T1.slice(0, -1)}9`)).toEqual([]);
@@ -934,32 +1107,41 @@ describe("ledger pause marks", () => {
 
 describe("the sweep holds a paused task (AC-1)", () => {
 	test("30-minute reminder and 2-hour stale notice: none while paused; after unpause the same sweep sends them", async () => {
-		const r = rig(); r.ledger.pauseTask(r.row.taskId); r.clock.ms = T0 + STALE_NOTICE_MS + 5 * MIN;
-		await r.sweeper.sweep(); await r.sweeper.sweep();
+		const r = rig();
+		r.ledger.pauseTask(r.row.taskId);
+		r.clock.ms = T0 + STALE_NOTICE_MS + 5 * MIN;
+		await r.sweeper.sweep();
+		await r.sweeper.sweep();
 		expect(r.reminders).toEqual([]);
 		expect(posts(r)).toHaveLength(0);
 		expect(r.infos.filter((info) => info.event === "task_remind_paused")).toHaveLength(1);
 		// Judging went on.
 		expect(r.ledger.require(r.row.taskId).progressAt).toBe(T0);
 
-		r.ledger.unpauseTask(r.row.taskId); await r.sweeper.sweep();
+		r.ledger.unpauseTask(r.row.taskId);
+		await r.sweeper.sweep();
 		expect(r.reminders).toHaveLength(1);
 		expect(r.reminders[0]).toContain("PROGRESS.md가");
 		expect(sweepsOf(r, "갱신")).toHaveLength(1);
 	});
 
 	test("unmet-condition nudge: none while paused; after unpause it goes out", async () => {
-		const r = rig(); r.next.value = { ok: true, judgement: judgement({ problems: UNMET }) };
-		r.ledger.pauseTask(r.row.taskId); await r.sweeper.sweep();
+		const r = rig();
+		r.next.value = { ok: true, judgement: judgement({ problems: UNMET }) };
+		r.ledger.pauseTask(r.row.taskId);
+		await r.sweeper.sweep();
 		expect(r.reminders).toEqual([]);
-		r.ledger.unpauseTask(r.row.taskId); await r.sweeper.sweep();
+		r.ledger.unpauseTask(r.row.taskId);
+		await r.sweeper.sweep();
 		expect(r.reminders).toHaveLength(1);
 		expect(r.reminders[0]).toContain("AC-1: outcome.md에 절이 없습니다");
 	});
 
 	test("a reach while paused: no auto-merge, the 머지 card names `멈춤 중`; unpaused the same reach auto-merges", async () => {
-		const autoLands = { count: 0 }; const paused = rig(policyDeps(autoLands));
-		paused.next.value = { ok: true, judgement: reached() }; paused.ledger.pauseTask(paused.row.taskId);
+		const autoLands = { count: 0 };
+		const paused = rig(policyDeps(autoLands));
+		paused.next.value = { ok: true, judgement: reached() };
+		paused.ledger.pauseTask(paused.row.taskId);
 		await paused.sweeper.sweep();
 		expect(autoLands.count).toBe(0);
 		expect(posts(paused)).toHaveLength(1);
@@ -972,14 +1154,17 @@ describe("the sweep holds a paused task (AC-1)", () => {
 		const late = rig({
 			...policyDeps(autoLands),
 			evaluate: async (row) => {
-				pauseDuringJudging.ledger?.pauseTask(row.taskId); return { ok: true, judgement: reached() };
+				pauseDuringJudging.ledger?.pauseTask(row.taskId);
+				return { ok: true, judgement: reached() };
 			},
 		});
-		pauseDuringJudging.ledger = late.ledger; await late.sweeper.sweep();
+		pauseDuringJudging.ledger = late.ledger;
+		await late.sweeper.sweep();
 		expect(autoLands.count).toBe(0);
 		expect(postText(posts(late)[0])).toContain("멈춤 중");
 
-		const free = rig(policyDeps(autoLands)); free.next.value = { ok: true, judgement: reached() };
+		const free = rig(policyDeps(autoLands));
+		free.next.value = { ok: true, judgement: reached() };
 		await free.sweeper.sweep();
 		expect(autoLands.count).toBe(1);
 		expect(postText(posts(free)[0])).not.toContain("멈춤 중");
@@ -992,11 +1177,13 @@ describe("the file-overlap prompt skips a paused task", () => {
 		const r = rig({
 			changedPaths: async () => ["src/a.ts"],
 			remind: async (row) => {
-				prompted.push(row.taskId); return { ok: true };
+				prompted.push(row.taskId);
+				return { ok: true };
 			},
 		} as Parameters<typeof rig>[0]);
 		const other = registerTask(r.ledger, T2, { acceptance: acceptanceItems(["x"]) });
-		r.ledger.pauseTask(r.row.taskId); await r.sweeper.sweep();
+		r.ledger.pauseTask(r.row.taskId);
+		await r.sweeper.sweep();
 		expect(prompted).toEqual([other.taskId]);
 		expect(sweepsOf(r, "파일 겹침")).toHaveLength(2);
 	});
@@ -1004,75 +1191,106 @@ describe("the file-overlap prompt skips a paused task", () => {
 
 describe("WORKING-WHILE-PAUSED (AC-4)", () => {
 	test("a paused task whose worker is still working: one warning per pause, never a prompt", async () => {
-		const r = rig(); r.agent.value = { ok: true, status: "working" }; r.ledger.pauseTask(r.row.taskId);
+		const r = rig();
+		r.agent.value = { ok: true, status: "working" };
+		r.ledger.pauseTask(r.row.taskId);
 		const warnings = () => sweepsOf(r, "멈춘 TASK");
 		// The pause's own Esc may still be waiting for the agent: no warning yet.
-		r.clock.ms += WORKER_INTERRUPT_WAIT_MS; await r.sweeper.sweep();
+		r.clock.ms += WORKER_INTERRUPT_WAIT_MS;
+		await r.sweeper.sweep();
 		expect(warnings()).toHaveLength(0);
-		r.clock.ms += 1; await r.sweeper.sweep(); await r.sweeper.sweep();
+		r.clock.ms += 1;
+		await r.sweeper.sweep();
+		await r.sweeper.sweep();
 		expect(warnings()).toHaveLength(1);
 		expect(r.reminders).toEqual([]);
 		// A new pause is a new warning.
-		r.ledger.unpauseTask(r.row.taskId); r.clock.ms += MIN; r.ledger.pauseTask(r.row.taskId); r.clock.ms += MIN;
+		r.ledger.unpauseTask(r.row.taskId);
+		r.clock.ms += MIN;
+		r.ledger.pauseTask(r.row.taskId);
+		r.clock.ms += MIN;
 		await r.sweeper.sweep();
 		expect(warnings()).toHaveLength(2);
 		// Idle again: nothing more.
-		r.agent.value = { ok: true, status: "idle" }; await r.sweeper.sweep();
+		r.agent.value = { ok: true, status: "idle" };
+		await r.sweeper.sweep();
 		expect(warnings()).toHaveLength(2);
 	});
 
 	test("an unpaused working agent gets no warning", async () => {
-		const r = rig(); r.agent.value = { ok: true, status: "working" }; await r.sweeper.sweep();
+		const r = rig();
+		r.agent.value = { ok: true, status: "working" };
+		await r.sweeper.sweep();
 		expect(sweepsOf(r, "멈춘 TASK")).toHaveLength(0);
 	});
 });
 
 // Task threads on a Discord server (harness CH, T1, T2; T3 has no task, the owner asks for a lane there) and the owner's message ids.
-const M0 = "333333333333333300"; const M1 = "333333333333333301"; const M2 = "333333333333333302";
+const M0 = "333333333333333300";
+const M1 = "333333333333333301";
+const M2 = "333333333333333302";
 
 describe("pause from the task thread and the CLI (AC-2)", () => {
-	let home: TestHome; let daemon: Daemon; let transport: WaitingDiscordTransport;
-	let drivers: Map<string, FakeOmpDriver>; let repos: string[];
+	let home: TestHome;
+	let daemon: Daemon;
+	let transport: WaitingDiscordTransport;
+	let drivers: Map<string, FakeOmpDriver>;
+	let repos: string[];
 
 	beforeEach(async () => {
-		home = makeHome("jabbu-task-pause-"); transport = new WaitingDiscordTransport();
+		home = makeHome("jabbu-task-pause-");
+		transport = new WaitingDiscordTransport();
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 		for (const thread of [T1, T2, T3]) transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
-		drivers = new Map(); repos = []; const sessions = new FakeSessionStore();
+		drivers = new Map();
+		repos = [];
+		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
-			config: home.config, channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }), stopDrainMs: 10,
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+			stopDrainMs: 10,
 			driverFactory: (origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
-				drivers.set(origin, driver); return driver;
+				drivers.set(origin, driver);
+				return driver;
 			},
 		});
 		await daemon.start();
 	});
 
 	afterEach(async () => {
-		await daemon.stop(); home.remove();
+		await daemon.stop();
+		home.remove();
 		for (const repo of repos) removeRepoAndWorktrees(repo);
 	});
 
 	const seed = (thread: string, title = "로그 회전"): TaskRow => {
 		const row = registerTask(daemon.store.tasks, thread, { title, acceptance: acceptanceItems(["하나"]) });
 		// The headless worker is alive once its origin exists.
-		daemon.store.ensureOrigin(taskOriginKey(row.agent), join(home.dir, "sessions", row.agent)); return row;
+		daemon.store.ensureOrigin(taskOriginKey(row.agent), join(home.dir, "sessions", row.agent));
+		return row;
 	};
 	/** The owner's message in a task thread, addressed to the bot by mention (the mention is stripped from the text). */
 	const ownerMessage = (content: string, id: string, thread: string) =>
 		transport.emitMessage({
-			id, channel_id: thread, guild_id: GUILD, author: { id: OWNER }, content: `<@${BOT}> ${content}`, type: 0,
+			id,
+			channel_id: thread,
+			guild_id: GUILD,
+			author: { id: OWNER },
+			content: `<@${BOT}> ${content}`,
+			type: 0,
 		});
 	const paused = (id: string) => daemon.store.tasks.isPaused(daemon.store.tasks.require(id));
 	/** Texts queued for the tasks' headless workers: pausing and resuming must not send the worker a prompt. */
 	const prompted = () => daemon.store.listInbound().filter((row) => isTaskOrigin(row.originKey));
 
 	test("`멈춰` in a thread with one active task pauses only it, sends one Esc, never reaches omp; `계속` resumes it", async () => {
-		const mine = seed(T1); const other = seed(T2, "다른 일");
+		const mine = seed(T1);
+		const other = seed(T2, "다른 일");
 		// A running lane elsewhere is left alone.
-		const repo = makeRepo(repos); await ownerMessage(`작업: side-lane @${repo}`, M0, T3);
+		const repo = makeRepo(repos);
+		await ownerMessage(`작업: side-lane @${repo}`, M0, T3);
 		// Its thread T3 had no lane yet: the lane borrows it.
 		await transport.waitForPosts((text: string) => text.includes("이 스레드에서 레인 `side-lane`을 시작했습니다"));
 
@@ -1098,7 +1316,9 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 	});
 
 	test("a thread with two active tasks pauses nothing and answers both ids", async () => {
-		const a = seed(T1); const b = seed(T1, "둘째"); await ownerMessage("멈춰", M1, T1);
+		const a = seed(T1);
+		const b = seed(T1, "둘째");
+		await ownerMessage("멈춰", M1, T1);
 		await transport.waitForPosts((text: string) => text.includes(a.taskId) && text.includes(b.taskId));
 		expect(paused(a.taskId)).toBe(false);
 		expect(paused(b.taskId)).toBe(false);
@@ -1106,7 +1326,8 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 	});
 
 	test("`jabbu-pocket tasks pause|resume <id>` does the same through the daemon", async () => {
-		const mine = seed(T1); const other = seed(T2, "다른 일");
+		const mine = seed(T1);
+		const other = seed(T2, "다른 일");
 		expect(await tasksCommand(["pause", mine.taskId], home.dir)).toBe(0);
 		expect(paused(mine.taskId)).toBe(true);
 		expect(paused(other.taskId)).toBe(false);
