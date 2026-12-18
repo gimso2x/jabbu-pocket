@@ -491,7 +491,7 @@ function globsIntoSecrets(line: string): Hit[] {
 const COMMAND_START = "(?:^\\s*(?:[-*]\\s+|\\$\\s+)?|[;&|(`{!]\\s*|\\$\\(\\s*|\\b(?:then|do|if|while|until)\\s+)";
 /** Wrappers a command may hide behind: `sudo`, `doas`, `nohup`, `exec`, `time`, `nice`, `command`, `xargs`, `env VAR=x`, `timeout N`. */
 const COMMAND_WRAPPERS =
-	"(?:(?:(?:sudo|doas)(?:\\s+-(?:[ugChprtUT]|-user|-group)\\s+\\S+|\\s+-(?!(?:[ugChprtUT]|-user|-group)(?:\\s|$))\\S+)*|nohup|exec(?:\\s+-a\\s+\\S+|\\s+-(?!a(?:\\s|$))\\S+)*|time|nice(?:\\s+-\\S+(?:\\s+\\d+)?)*|command|xargs(?:\\s+-\\S+)*|env(?:\\s+-(?:[uCS]|-unset|-chdir|-split-string)\\s+\\S+|\\s+-(?!(?:[uCS]|-unset|-chdir|-split-string)(?:\\s|$))\\S+|\\s+[A-Za-z_]\\w*=\\S*)*|timeout(?:\\s+-(?:[ks]|-kill-after|-signal)\\s+\\S+|\\s+-(?!(?:[ks]|-kill-after|-signal)(?:\\s|$))\\S+)*\\s+\\d\\S*|[A-Za-z_]\\w*=\\S*)\\s+)*";
+	"(?:(?:(?:sudo|doas)(?:\\s+-(?:[ugChprtUT]|-user|-group)\\s+\\S+|\\s+-(?!(?:[ugChprtUT]|-user|-group)(?:\\s|$))\\S+)*|nohup|exec(?:\\s+-a\\s+\\S+|\\s+-(?!a(?:\\s|$))\\S+)*|time|nice(?:\\s+-\\S+(?:\\s+\\d+)?)*|command|xargs(?:\\s+-\\S+)*|env(?:\\s+-(?:[uCS]|-unset|-chdir|-split-string)\\s+\\S+|\\s+-(?!(?:[uCS]|-unset|-chdir|-split-string)(?:\\s|$))\\S+)*|timeout(?:\\s+-(?:[ks]|-kill-after|-signal)\\s+\\S+|\\s+-(?!(?:[ks]|-kill-after|-signal)(?:\\s|$))\\S+)*\\s+\\d\\S*|[A-Za-z_]\\w*=\\S*)\\s+)*";
 /** After a power word: the line or command ends, or an option, `now`, `+N` or `HH:MM` follows — not more prose. */
 const POWER_ARGS = "(?=\\s*$|\\s*[;&|)`]|\\s+(?:-{1,2}\\w|now\\b|\\+\\d|\\d{1,2}:\\d{2}))";
 const POWER_OR_SERVICE_COMMAND = new RegExp(
@@ -501,6 +501,8 @@ const POWER_OR_SERVICE_COMMAND = new RegExp(
 
 /** `service_control` through a power command (`sudo reboot`, `shutdown -h now`) or `service <unit> stop` — the SysV wrapper for the same daemons — in command position, not in prose. */
 function powerCommands(line: string): Hit[] {
+	// A line without a power word or `service` cannot match; skip the wrapper scan (its `;`-anchored starts are slow on long lines).
+	if (!/\b(?:reboot|poweroff|halt|shutdown|service)\b/i.test(line)) return [];
 	return Array.from(line.matchAll(POWER_OR_SERVICE_COMMAND), (m) => ({
 		rule: "service_control",
 		start: m.index + m[0].search(/\b(?:reboot|poweroff|halt|shutdown|service)\b/i),
