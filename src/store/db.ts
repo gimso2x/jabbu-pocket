@@ -178,8 +178,6 @@ export interface PeerCallPolicy {
 export interface StoreOptions {
 	path: string;
 	clock: StoreClock;
-	/** The bot's zone (`config.timezone`): task ids are dated in it. */
-	timezone: string;
 	/** Applied to every body / text / error string before it is stored. */
 	redact: (text: string) => string;
 	/** The #log ledger channel of each platform: a completion report is copied to its own platform's; a platform without one gets no copies. */

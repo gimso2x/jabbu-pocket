@@ -234,7 +234,7 @@ describe("origin-eviction", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-origin-eviction-"));
 		clock = new Clock();
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		drivers = [];
 		router = buildRouter();
 	});

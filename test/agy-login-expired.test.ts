@@ -189,7 +189,7 @@ describe("pollAgyLoginExpired", () => {
 		runs = 0;
 		responses = {};
 		usageLimitsRun = undefined;
-		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now });
 	});
 	afterEach(() => {
 		store.close();

@@ -398,7 +398,7 @@ describe("autonomous rows under freeze", () => {
 	});
 
 	const seed = (rows: Array<{ originKey: string; id: string; text: string; injected?: boolean }>) => {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => t }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => t });
 		for (const row of rows) {
 			store.ensureOrigin(row.originKey, join(home.dir, "sess", row.originKey.replace(/\W/g, "_")));
 			store.recordInbound({

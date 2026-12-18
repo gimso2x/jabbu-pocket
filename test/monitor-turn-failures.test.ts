@@ -47,7 +47,7 @@ describe("monitor-session-roll", () => {
 		clock = new FakeClock(T0, 0);
 		logLines = [];
 		log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock, redact });
 	});
 
 	afterEach(() => {

@@ -37,7 +37,6 @@ export class DaemonStore extends Store {
 		super({
 			path,
 			clock: wall,
-			timezone,
 			redact,
 			logChannel,
 			hooks: {

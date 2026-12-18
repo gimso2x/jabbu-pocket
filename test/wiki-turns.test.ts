@@ -42,7 +42,7 @@ let texts: Map<string, { inbound: string; conclusion: string }>;
 beforeEach(() => {
 	home = makeHome("jabbu-wiki-turns-home-");
 	now = NOON;
-	store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+	store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now });
 	texts = new Map();
 	const ledger = store.turnTexts.bind(store);
 	spyOn(store, "turnTexts").mockImplementation((origin, op) => texts.get(`${origin}|${op}`) ?? ledger(origin, op));

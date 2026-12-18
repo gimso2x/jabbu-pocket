@@ -86,7 +86,7 @@ describe("daemon-order", () => {
 		const opRef = await previous.prompt(`was-in-flight`);
 		await final.promise;
 		await previous.stop();
-		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		const seed = openBotStore(join(home.dir, "jabbu.db"), clock);
 		seed.ensureOrigin(DEAD, "sess/dead");
 		seed.recordInbound({
 			originKey: DEAD,
@@ -214,7 +214,7 @@ describe("daemon-order", () => {
 			expect(order("adapter.stop socket=false")).toBeLessThan(order("release"));
 			expect(order("release")).toBeLessThan(order("log daemon_stop"));
 			// The ledger was still open while the turn ended: its row is answered, not left dispatched.
-			const check = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+			const check = openBotStore(join(home.dir, "jabbu.db"), clock);
 			try {
 				expect(check.listInbound({ state: "answered" }).map((row) => row.textRef)).toContain("held turn");
 			} finally {
@@ -929,7 +929,7 @@ describe("daemon-qa50b", () => {
 		});
 
 		test("a normal start sends one notice, consumes the marker, and says it before a recovered turn's answer", async () => {
-			const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+			const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 			seed.ensureOrigin(DM_ORIGIN, "sess/e1");
 			seed.recordInbound({
 				originKey: DM_ORIGIN,

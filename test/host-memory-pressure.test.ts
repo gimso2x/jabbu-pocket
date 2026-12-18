@@ -332,7 +332,7 @@ describe("idle-keep-resident", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-idlekeep-"));
 		now = 1_000_000;
-		store = openBotStore(join(dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), { now: () => now });
 		logs = [];
 		percents = new Map();
 		keepResident = true;

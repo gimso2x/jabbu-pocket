@@ -32,7 +32,7 @@ describe("check-backup-migrates", () => {
 	/** A ledger this checkout's code opens (stamped at SCHEMA_VERSION by the open itself). */
 	function migratableBackup(): string {
 		const path = join(home, "jabbu.db");
-		openBotStore(path, { now: () => Date.now() }, "Asia/Seoul").close();
+		openBotStore(path, { now: () => Date.now() }).close();
 		return path;
 	}
 

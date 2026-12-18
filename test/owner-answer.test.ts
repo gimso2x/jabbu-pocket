@@ -33,7 +33,7 @@ describe("answer-idempotency", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-answer-idempotency-"));
 		logs = [];
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 	});
 
 	afterEach(() => {
@@ -131,7 +131,6 @@ describe("answer-idempotency", () => {
 			expect(await done).toBe("denied");
 			// New process: a new broker over the same database file has no pending card in memory.
 			const reopened = openStore({
-				timezone: "Asia/Seoul",
 				path: join(dir, "jabbu.db"),
 				clock: { now: () => 2_000 },
 				redact,

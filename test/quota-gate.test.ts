@@ -475,7 +475,7 @@ describe("quota-gate", () => {
 			const repo = makeRepo(repos);
 			const now = BASE_NOW;
 			const clock = { now: () => now };
-			const store = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+			const store = openBotStore(join(home.dir, "jabbu.db"), clock);
 			const transport = new WaitingDiscordTransport();
 			transport.setChannel({ id: CHANNEL, type: 0, guildId: "400000000000000001" });
 			const sessions = new FakeSessionStore();
@@ -613,7 +613,7 @@ describe("quota-gate", () => {
 
 		test("a quota-hold thread notice whose post fails is retried on the next quota error for the same hold", async () => {
 			const now = BASE_NOW;
-			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now });
 			try {
 				const originKey = "discord/dm/200000000000000001";
 				store.ensureOrigin(originKey, "sess/e1");
@@ -787,7 +787,7 @@ describe("quota-gate", () => {
 
 		test("DaemonQuotaGate restores provider holds from the saved snapshot before the first poll", async () => {
 			const now = BASE_NOW;
-			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now });
 			try {
 				// Snapshot persisted by the previous run: anthropic still held, zai already expired.
 				const snapshot = { updatedAt: now - 60_000, held: savedHolds(now, true) };
@@ -816,7 +816,7 @@ describe("quota-gate", () => {
 
 		test("DaemonQuotaGate fails closed on a corrupt quota snapshot until lifted or refreshed", async () => {
 			const now = BASE_NOW;
-			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+			const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now });
 			try {
 				writeFileSync(quotaGatePath(home.dir), "{not json", { mode: 0o600 });
 				const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
@@ -1153,7 +1153,7 @@ describe("DaemonQuotaGate pace notice", () => {
 		posts = [];
 		postResults = [];
 		logs = [];
-		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now });
 	});
 	afterEach(() => {
 		store.close();

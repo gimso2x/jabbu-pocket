@@ -119,7 +119,7 @@ describe("turn duration samples", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-typical-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		raw = new Database(join(dir, "jabbu.db"));
 		logLines = [];
 	});
@@ -231,7 +231,7 @@ describe("OriginMailbox first progress", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-typical-mb-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		raw = new Database(join(dir, "jabbu.db"));
 		progress = [];
 		logLines = [];
@@ -330,7 +330,7 @@ describe("turn_completed log", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-turn-completed-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		raw = new Database(join(dir, "jabbu.db"));
 		logLines = [];
 		waiters = [];

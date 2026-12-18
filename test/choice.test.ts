@@ -1143,7 +1143,7 @@ describe("ask-auto-choice", () => {
 	beforeEach(() => {
 		home = makeHome("jabbu-auto-choice-");
 		dbPath = join(home.dir, "jabbu.db");
-		store = openStore({ timezone: "Asia/Seoul", path: dbPath, clock, redact });
+		store = openStore({ path: dbPath, clock, redact });
 		port = new RecordingPort();
 		timers = new ManualTimers();
 		broker = new ApprovalBroker({
@@ -1306,7 +1306,7 @@ describe("ask-click-typing", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-ask-click-typing-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 		transport = new CardTransport();
 		timers = new ManualTimers();
 		answered = [];
@@ -1461,7 +1461,7 @@ describe("secret-modal-wired", () => {
 
 	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-secret-modal-wired-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 		transport = new ModalTransport({ botUserId: BOT, applicationId: APP });
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 		channel = new RecordingChannel(transport, { ownerUserId: OWNER });

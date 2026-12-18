@@ -82,7 +82,7 @@ describe("monitors", () => {
 	let frozenState: { since: string; reason: string; by: string } | undefined;
 
 	const scriptsRoot = () => join(dir, "scripts");
-	const openShared = () => openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+	const openShared = () => openStore({ path: join(dir, "jabbu.db"), clock, redact });
 	/** A scheduler over this test's dirs and clock: the shared store and router and a `logLines` logger unless overridden. */
 	const newScheduler = (extra: Partial<ConstructorParameters<typeof MonitorScheduler>[0]> = {}) =>
 		new MonitorScheduler({
@@ -2708,7 +2708,7 @@ describe("monitors", () => {
 
 		beforeEach(() => {
 			home = mkdtempSync(join(tmpdir(), "jabbu-monitor-gc-"));
-			openStore({ timezone: "Asia/Seoul", path: join(home, "jabbu.db"), clock: new FakeClock(T0), redact }).close();
+			openStore({ path: join(home, "jabbu.db"), clock: new FakeClock(T0), redact }).close();
 			const db = new Database(join(home, "jabbu.db"), { strict: true });
 			db.run(
 				"INSERT INTO monitors (id, name, trigger_json, instruction, cursor_at, created_at, updated_at) VALUES ('m1', 'm', '{}', 'x', 0, 0, 0)",

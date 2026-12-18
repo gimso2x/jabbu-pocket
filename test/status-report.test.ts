@@ -19,7 +19,7 @@ describe("status-host-sessions", () => {
 
 	function openLedger(): string {
 		const dbPath = join(dir, "jabbu.db");
-		openBotStore(dbPath, { now: () => Date.parse("2026-10-19T06:00:00Z") }, "Asia/Seoul").close();
+		openBotStore(dbPath, { now: () => Date.parse("2026-10-19T06:00:00Z") }).close();
 		return dbPath;
 	}
 
@@ -56,7 +56,7 @@ describe("status-slo", () => {
 
 	test("status --json carries the slo object: availability, gaps, restarts and failed turns by cause", () => {
 		const dbPath = join(dir, "jabbu.db");
-		const store = openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul");
+		const store = openBotStore(dbPath, { now: () => NOW });
 		failTurn(store, 1, INTERRUPTED_NOTICE);
 		failTurn(store, 2, "[turn failed] 429 rate limit exceeded — 잠시 뒤 다시");
 		failTurn(store, 3, "[turn failed] tool loop detected — 다시");
@@ -90,7 +90,7 @@ describe("status-slo", () => {
 
 	test("a home that never ran a daemon reports no availability instead of failing", () => {
 		const dbPath = join(dir, "jabbu.db");
-		openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul").close();
+		openBotStore(dbPath, { now: () => NOW }).close();
 		const report = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul");
 		expect(report.slo).toMatchObject({ availabilityPct: null, restarts: 0 });
 		expect(renderStatusText(report)).toContain("가용성 기록 없음");
@@ -98,7 +98,7 @@ describe("status-slo", () => {
 
 	test("a broken slo.db leaves the mailbox counts intact and does not open ledger_unreadable", () => {
 		const dbPath = join(dir, "jabbu.db");
-		const store = openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul");
+		const store = openBotStore(dbPath, { now: () => NOW });
 		failTurn(store, 1, INTERRUPTED_NOTICE);
 		store.close();
 		const healthy = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul");

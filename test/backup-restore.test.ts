@@ -633,7 +633,6 @@ describe("restore", () => {
 		const store = openStore({
 			path: join(home, "jabbu.db"),
 			clock: { now: () => 1_700_000_000_000 },
-			timezone: "Asia/Seoul",
 			redact: (text: string) => text,
 		});
 		store.close();
@@ -668,7 +667,6 @@ describe("restore", () => {
 		const store = openStore({
 			path,
 			clock: { now: () => 1_700_000_000_000 },
-			timezone: "Asia/Seoul",
 			redact: (text: string) => text,
 		});
 		try {
@@ -1013,7 +1011,6 @@ describe("restore", () => {
 			const store = openStore({
 				path: join(home, "jabbu.db"),
 				clock: { now: () => 1_700_000_000_000 },
-				timezone: "Asia/Seoul",
 				redact: (text: string) => text,
 			});
 			try {
@@ -1053,7 +1050,7 @@ describe("restore", () => {
 			const saved = process.env.TMPDIR;
 			process.env.TMPDIR = join(home, "no-such-tmpdir");
 			try {
-				verifyRestoreCopy(copy, "Asia/Seoul");
+				verifyRestoreCopy(copy);
 			} finally {
 				if (saved === undefined) delete process.env.TMPDIR;
 				else process.env.TMPDIR = saved;
@@ -1107,7 +1104,7 @@ describe("restore", () => {
 
 			let restoreErr: unknown;
 			try {
-				verifyRestoreCopy(file, "Asia/Seoul");
+				verifyRestoreCopy(file);
 			} catch (error) {
 				restoreErr = error;
 			}
@@ -1120,7 +1117,7 @@ describe("restore", () => {
 
 			let migrateErr: unknown;
 			try {
-				checkBackupMigrates(file, "Asia/Seoul");
+				checkBackupMigrates(file);
 			} catch (error) {
 				migrateErr = error;
 			}
@@ -1134,20 +1131,20 @@ describe("restore", () => {
 			const viewDb = new Database(viewFile);
 			viewDb.run("CREATE VIEW v_origins AS SELECT origin_key FROM origins");
 			viewDb.close();
-			expect(() => verifyRestoreCopy(viewFile, "Asia/Seoul")).toThrow(
+			expect(() => verifyRestoreCopy(viewFile)).toThrow(
 				/integrity_check_failed: untrusted sqlite schema objects: view:v_origins/,
 			);
-			expect(() => checkBackupMigrates(viewFile, "Asia/Seoul")).toThrow(/view:v_origins/);
+			expect(() => checkBackupMigrates(viewFile)).toThrow(/view:v_origins/);
 
 			const vtFile = join(home, "vt-backup.db");
 			copyFileSync(schema8Backup(false), vtFile);
 			const vtDb = new Database(vtFile);
 			vtDb.run("CREATE\n  VIRTUAL  TABLE vt_notes USING fts5(body)");
 			vtDb.close();
-			expect(() => verifyRestoreCopy(vtFile, "Asia/Seoul")).toThrow(
+			expect(() => verifyRestoreCopy(vtFile)).toThrow(
 				/integrity_check_failed: untrusted sqlite schema objects: table:vt_notes/,
 			);
-			expect(() => checkBackupMigrates(vtFile, "Asia/Seoul")).toThrow(/table:vt_notes/);
+			expect(() => checkBackupMigrates(vtFile)).toThrow(/table:vt_notes/);
 		});
 	});
 });

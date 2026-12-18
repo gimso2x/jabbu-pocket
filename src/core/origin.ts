@@ -18,8 +18,8 @@ export const sessionDirFor = (sessionsRoot: string, originKey: string, epoch: nu
 	join(sessionsRoot, originDirName(originKey), `e${epoch}`);
 
 /** The store with the todo 4 redactor wired in: every stored body, text and error is masked. */
-export function openBotStore(path: string, clock: MailboxClock, timezone: string): Store {
-	return openStore({ path, clock, timezone, redact });
+export function openBotStore(path: string, clock: MailboxClock): Store {
+	return openStore({ path, clock, redact });
 }
 
 export interface OriginRouterDeps extends RouterMailboxDeps {

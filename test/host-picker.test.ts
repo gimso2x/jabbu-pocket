@@ -603,7 +603,6 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		const home = makeHome("jabbu-pool-dash-");
 		homes.push(home);
 		const store = openStore({
-			timezone: "Asia/Seoul",
 			path: join(home.dir, "jabbu.db"),
 			clock: { now: () => NOW },
 			redact: (text) => text,

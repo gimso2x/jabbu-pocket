@@ -38,7 +38,7 @@ const REQUIRED_TABLES = ["origins", "inbound", "deliveries"] as const;
  * throwaway copy, never the install copy: migrating the install copy would stamp it at this code's version, and a
  * rollback restore must hand old code a ledger at the backup's own version (U1).
  */
-export function verifyRestoreCopy(path: string, timezone: string): void {
+export function verifyRestoreCopy(path: string): void {
 	const copy = new Database(path, { readonly: true, strict: true });
 	let check: string;
 	let missing: string[];
@@ -85,7 +85,7 @@ export function verifyRestoreCopy(path: string, timezone: string): void {
 	try {
 		const scratch = join(dir, "jabbu.db");
 		copyFileSync(path, scratch);
-		openBotStore(scratch, { now: () => Date.now() }, timezone).close();
+		openBotStore(scratch, { now: () => Date.now() }).close();
 	} catch (error) {
 		throw migrationCheckError(error);
 	} finally {

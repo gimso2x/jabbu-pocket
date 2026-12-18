@@ -95,7 +95,6 @@ beforeEach(() => {
 	home = makeHome("jabbu-discord-backfill-");
 	config = home.config;
 	store = openStore({
-		timezone: "Asia/Seoul",
 		path: join(home.dir, "test.db"),
 		clock: { now: () => Date.now() },
 		redact,
@@ -538,7 +537,6 @@ describe("daemon start", () => {
 		store.ensureOrigin(`discord/dm/${DM}`, join(home.dir, "s1"));
 		store.close();
 		const ledger = openStore({
-			timezone: "Asia/Seoul",
 			path: join(home.dir, "jabbu.db"),
 			clock: { now: () => Date.now() },
 			redact,
@@ -547,7 +545,6 @@ describe("daemon start", () => {
 		ledger.setCursor(`dc:${DM}`, WATERMARK);
 		ledger.close();
 		store = openStore({
-			timezone: "Asia/Seoul",
 			path: join(home.dir, "test.db"),
 			clock: { now: () => Date.now() },
 			redact,

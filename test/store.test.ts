@@ -30,7 +30,6 @@ describe("store", () => {
 
 	function open(hooks?: Parameters<typeof openStore>[0]["hooks"]): Store {
 		const store = openStore({
-			timezone: "Asia/Seoul",
 			path: dbPath,
 			clock,
 			redact: maskTest,
@@ -401,7 +400,6 @@ describe("store", () => {
 		test("exception while storing a later part rolls back earlier parts and the answered state", () => {
 			let calls = 0;
 			const store = openStore({
-				timezone: "Asia/Seoul",
 				path: dbPath,
 				clock,
 				redact: (s) => {
@@ -1168,7 +1166,7 @@ test("r27 F4: a Store open waits for another process's write lock instead of fai
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-store-lock-"));
 	try {
 		const store = await openUnderForeignLock(dir, stampedLedger, (path) =>
-			openBotStore(path, { now: () => Date.now() }, "Asia/Seoul"),
+			openBotStore(path, { now: () => Date.now() }),
 		);
 		expect(store).toBeDefined();
 		store.close();
@@ -1206,7 +1204,7 @@ describe.skipIf(process.platform === "win32")("owner-only SQLite open permission
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-sqlite-perms-"));
 		try {
 			const mainDb = join(dir, "jabbu.db");
-			const store1 = openBotStore(mainDb, new FakeClock(), "Asia/Seoul");
+			const store1 = openBotStore(mainDb, new FakeClock());
 			store1.close();
 			for (const suffix of ["", "-wal", "-shm"]) {
 				const target = `${mainDb}${suffix}`;
@@ -1224,7 +1222,7 @@ describe.skipIf(process.platform === "win32")("owner-only SQLite open permission
 			chmodSync(mainDb, 0o644);
 			chmodSync(`${mainDb}-wal`, 0o644);
 			chmodSync(`${mainDb}-shm`, 0o644);
-			const store2 = openBotStore(mainDb, new FakeClock(), "Asia/Seoul");
+			const store2 = openBotStore(mainDb, new FakeClock());
 			store2.close();
 			expect(modeOf(mainDb)).toBe(0o600);
 
@@ -1253,7 +1251,7 @@ describe.skipIf(process.platform === "win32")("owner-only SQLite open permission
 			writeFileSync(realDb, "");
 			const symDb = join(dir, "link.db");
 			symlinkSync(realDb, symDb);
-			expect(() => openBotStore(symDb, new FakeClock(), "Asia/Seoul")).toThrow(/symlink/);
+			expect(() => openBotStore(symDb, new FakeClock())).toThrow(/symlink/);
 			expect(() => openMonitorLedger(symDb)).toThrow(/symlink/);
 
 			const symSloDir = mkdtempSync(join(dir, "slo-sym-"));
@@ -1265,7 +1263,7 @@ describe.skipIf(process.platform === "win32")("owner-only SQLite open permission
 			const withBadWal = join(dir, "badwal.db");
 			writeFileSync(withBadWal, "");
 			symlinkSync(sidecarTarget, `${withBadWal}-wal`);
-			expect(() => openBotStore(withBadWal, new FakeClock(), "Asia/Seoul")).toThrow(/symlink/);
+			expect(() => openBotStore(withBadWal, new FakeClock())).toThrow(/symlink/);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

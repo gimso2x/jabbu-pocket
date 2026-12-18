@@ -43,7 +43,7 @@ describe("lane-board", () => {
 	beforeEach(() => {
 		dir = tempDir("jabbu-lane-board-");
 		clockNow = 1_800_000_000_000;
-		store = openBotStore(join(dir, "jabbu.db"), { now: () => clockNow }, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), { now: () => clockNow });
 	});
 
 	afterEach(() => {

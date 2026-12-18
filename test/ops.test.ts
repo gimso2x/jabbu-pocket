@@ -213,7 +213,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-ops-"));
 		clock = new FakeClock();
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		drivers = [];
 		lines = [];
 		stalls = [];
@@ -1013,7 +1013,7 @@ describe("alert incidents: owner-notice repeat suppression (store)", () => {
 	test("first occurrence notifies, the same sign stays quiet 24h, then re-alerts; resolve re-arms", () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-incidents-"));
 		const clock = new FakeClock();
-		const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		const store = openBotStore(join(dir, "jabbu.db"), clock);
 		try {
 			const scope = "turns:discord/dm/200000000000000001";
 			const record = () => store.recordAlertIncident(scope, "Could not restore model: x", clock.now());
@@ -1989,7 +1989,7 @@ function runGc(homeDir: string, options: Partial<GcOptions> = {}): GcResult {
 
 /** Whether the ledger of `homeDir` still has an origin row for `key`. */
 function hasOrigin(homeDir: string, key: string): boolean {
-	const check = openBotStore(join(homeDir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+	const check = openBotStore(join(homeDir, "jabbu.db"), { now: () => Date.now() });
 	try {
 		return check.getOrigin(key) !== undefined;
 	} finally {
@@ -2014,7 +2014,7 @@ describe("jabbu-pocket gc", () => {
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-");
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		store.ensureOrigin(ORIGIN, sessionOf(ORIGIN, 1));
 		store.newEpoch(ORIGIN, sessionOf(ORIGIN, 2));
 		store.newEpoch(ORIGIN, sessionOf(ORIGIN, 3));
@@ -2090,7 +2090,7 @@ describe("jabbu-pocket gc", () => {
 
 	/** A cron monitor added through the store, with a claimed `monitor_slots` row (created at its slot) per `slotAts`. */
 	function monitorWithSlots(name: string, slotAts: number[]): string {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		const monitor = store.monitors.addMonitor(cronMonitor(name, "* * * * *"));
 		store.close();
 		const db = new Database(join(home.dir, "jabbu.db"));
@@ -2125,7 +2125,7 @@ describe("jabbu-pocket gc", () => {
 		db.close();
 		const result = runGc(home.dir, { now });
 		expect(result.ledgerRemoved.monitorSlots).toBe(2);
-		const reopened = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		const reopened = openBotStore(join(home.dir, "jabbu.db"), { now: () => now });
 		try {
 			const kept = reopened.monitors.claimSlot({ monitorId, slotAt: liveSlotAt });
 			expect(kept).toEqual({ status: "duplicate" });
@@ -2136,7 +2136,7 @@ describe("jabbu-pocket gc", () => {
 	});
 
 	test("gc prunes inbound_conflicts past the ledger retention window and keeps fresh ones", () => {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		store.close();
 		const now = Date.now();
 		const db = new Database(join(home.dir, "jabbu.db"));
@@ -2210,7 +2210,7 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-thread-");
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		store.ensureOrigin(`discord/ch/${CHANNEL}`, sessionOf(`discord/ch/${CHANNEL}`));
 		store.ensureOrigin("discord/ch/300000000000000001/t/100", sessionOf("discord/ch/300000000000000001/t/100")); // fresh thread: kept
 		store.ensureOrigin("discord/ch/300000000000000001/t/50", sessionOf("discord/ch/300000000000000001/t/50")); // expired thread: removed
@@ -2245,7 +2245,7 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 
 	test("an origin directory swapped for a symlink is skipped: nothing outside sessions/ is deleted (J-9)", () => {
 		// the owner DM moves to epoch 2, and its origin directory becomes a link to a tree whose e1 is old.
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		store.newEpoch(ORIGIN, sessionOf(ORIGIN, 2));
 		store.close();
 		const outside = join(home.dir, "outside");
@@ -2270,7 +2270,7 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 	});
 
 	test("a thread origin with no directory yet is kept while its ledger row is fresh (J-10)", () => {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		store.ensureOrigin("discord/ch/300000000000000001/t/200", sessionOf("discord/ch/300000000000000001/t/200")); // row now, no directory yet
 		store.close();
 		const result = runGc(home.dir);
@@ -2322,7 +2322,7 @@ describe("jabbu-pocket gc: uncertain inbound keeps its origin", () => {
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-uncertain-");
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		store.ensureOrigin(THREAD, dirOf());
 		store.recordInbound({ originKey: THREAD, platformMessageId: "u1", textRef: "x" });
 		store.markUncertain("u1", "steer_threw");
@@ -2349,7 +2349,7 @@ describe("jabbu-pocket gc: uncertain inbound keeps its origin", () => {
 		expect(real.threadOriginsRemoved).toEqual([]);
 		expect(existsSync(dirOf())).toBe(true);
 
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		store.discard("u1", "queue:close");
 		store.close();
 		const after = runGc(home.dir);
@@ -2367,7 +2367,7 @@ describe.each([
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-slack-");
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		store.ensureOrigin(DM_KEY, sessionOf(DM_KEY, 1));
 		store.newEpoch(DM_KEY, sessionOf(DM_KEY, 2));
 		store.ensureOrigin(THREAD_KEY, sessionOf(THREAD_KEY));
@@ -2438,7 +2438,7 @@ describe.each([
 	}
 
 	test("its pending and dispatched rows and pending deliveries are discarded at start with reason=platform_removed, and no turn runs", async () => {
-		const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		seed.ensureOrigin(dm, join(home.dir, "sessions", "removed-dm"));
 		seed.ensureOrigin(thread, join(home.dir, "sessions", "removed-thread"));
 		seed.recordInbound({ originKey: dm, platformMessageId: "D1:1.0", textRef: "pending", threadRef: "D1:1.0" });
@@ -2471,7 +2471,7 @@ describe.each([
 	});
 
 	test("its sending and uncertain rows are discarded at start, with no uncertain notice delivery", async () => {
-		const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		seed.ensureOrigin(dm, join(home.dir, "sessions", "removed-dm"));
 		seed.ensureOrigin(thread, join(home.dir, "sessions", "removed-thread"));
 		seed.recordInbound({ originKey: dm, platformMessageId: "D1:2.0", textRef: "sending", threadRef: "D1:2.0" });
@@ -2496,7 +2496,7 @@ describe("jabbu-pocket gc: deleted-monitor origins", () => {
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-monitor-");
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		for (const key of ["monitor/mold", "monitor/mnew", "monitor/mlive", "discord/ch/300000000000000001/t/50"]) {
 			store.ensureOrigin(key, sessionOf(key));
 		}
@@ -2582,7 +2582,7 @@ describe("jabbu-pocket gc: ledger retention", () => {
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-ledger-");
-		const store = openBotStore(dbFile(), { now: () => NOW }, "Asia/Seoul");
+		const store = openBotStore(dbFile(), { now: () => NOW });
 		store.ensureOrigin(KEY, join(home.dir, "sessions", "t"));
 		store.close();
 		const db = new Database(dbFile(), { strict: true });
@@ -2730,7 +2730,7 @@ describe("jabbu-pocket gc: closed lane origins", () => {
 
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-work-");
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });
 		for (const k of ["jabbu/work/closed-lane", "jabbu/work/open-lane"]) {
 			store.ensureOrigin(k, sessionOf(k));
 			makeBackdatedSession(sessionOf(k), 60, { backdateParent: true });

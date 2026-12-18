@@ -54,7 +54,7 @@ describe("GateSweep jump-guarded SQL windows", () => {
 		seedLedger(home, (db) => {
 			db.run("INSERT INTO lanes (name, status, created_at, updated_at) VALUES ('L-1', 'working', ?, ?)", [now, now]);
 		});
-		store = new Store({ path: ":memory:", clock: { now: () => now }, timezone: "UTC", redact });
+		store = new Store({ path: ":memory:", clock: { now: () => now }, redact });
 		notices = [];
 		config = alertConfig(home);
 	});
@@ -553,7 +553,7 @@ describe("GateSweep owner warn throttle", () => {
 		logs = [];
 		// No alert channel and no owner home: every sweep finds the owner unroutable.
 		config = { homeDir: home, channels: {} };
-		store = new Store({ path: ":memory:", clock: { now: () => Date.now() }, timezone: "UTC", redact });
+		store = new Store({ path: ":memory:", clock: { now: () => Date.now() }, redact });
 	});
 
 	afterEach(() => {

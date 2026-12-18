@@ -419,7 +419,7 @@ function buildRouter(): OriginRouter {
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-mailbox-"));
 	clock = new FakeClock();
-	store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+	store = openBotStore(join(dir, "jabbu.db"), clock);
 	drivers = [];
 	driverOptions = {};
 	failSteers = 0;
@@ -2471,7 +2471,6 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 		await router.close();
 		store.close();
 		store = openStore({
-			timezone: "Asia/Seoul",
 			path: join(dir, "log.db"),
 			clock,
 			redact,
@@ -3514,7 +3513,7 @@ describe("inbound.injected migration", () => {
 
 	test("a current-shaped ledger without the column gets it added, its rows at 0", () => {
 		const path = join(dir, "no-injected.db");
-		const before = openBotStore(path, clock, "Asia/Seoul");
+		const before = openBotStore(path, clock);
 		before.ensureOrigin(ORIGIN, "sess/e1");
 		before.recordInbound({ originKey: ORIGIN, platformMessageId: "old-1", textRef: "old", threadRef: "old-1" });
 		before.close();
@@ -3522,7 +3521,7 @@ describe("inbound.injected migration", () => {
 		raw.run("ALTER TABLE inbound DROP COLUMN injected");
 		raw.close();
 		expect(injectedColumn(path)).toBeUndefined();
-		const migrated = openBotStore(path, clock, "Asia/Seoul");
+		const migrated = openBotStore(path, clock);
 		extras.push(migrated);
 		expect(injectedColumn(path)?.dflt_value).toBe("0");
 		expect(rawInjected(path, "old-1")).toBe(0);
@@ -3552,7 +3551,7 @@ describe("inbound.injected migration", () => {
 			INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, created_at) VALUES ('old-1', '${ORIGIN}', 1, 'old', 1);
 		`);
 		old.close();
-		const migrated = openBotStore(path, clock, "Asia/Seoul");
+		const migrated = openBotStore(path, clock);
 		extras.push(migrated);
 		expect(injectedColumn(path)).toBeDefined();
 		expect(rawInjected(path, "old-1")).toBe(0);

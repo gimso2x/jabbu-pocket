@@ -5,7 +5,6 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { defaultHomeDir, timezoneOfHome } from "../config";
 // Registers the ledger constructors Store calls; without it opening a store fails.
 import "../monitors/store-ledgers";
 import { openBotStore } from "../core/origin";
@@ -21,7 +20,7 @@ const REPO_DIR = resolve(import.meta.dir, "..", "..");
  * cannot migrate fails the backup step, with nothing drained or restarted (apply 20261120-153002 found out only in the
  * restarted daemon: a crash loop, then the code rollback).
  */
-export function checkBackupMigrates(backupFile: string, timezone: string): void {
+export function checkBackupMigrates(backupFile: string): void {
 	// The scratch lives next to the backup file (same filesystem, the home's headroom), never in os.tmpdir():
 	// on this VM /tmp is a 512 MB tmpfs, and a ledger bigger than its free space failed the check as a migration
 	// failure when it was only out of disk. Same shape as restore's `verifyRestoreCopy`.
@@ -41,7 +40,7 @@ export function checkBackupMigrates(backupFile: string, timezone: string): void 
 		} finally {
 			readonly.close();
 		}
-		openBotStore(copy, { now: () => Date.now() }, timezone).close();
+		openBotStore(copy, { now: () => Date.now() }).close();
 	} catch (error) {
 		throw new BackupUnusableError(
 			backupFile,
@@ -70,6 +69,8 @@ export async function revalidateBackup(homeDir: string, pathEnv: string, backupF
 
 /** Runs `checkBackupMigrates` and reports the outcome as an exit code (0 opens, 1 cannot, 2 usage). */
 export function checkBackupMigratesCommand(args: string[]): number {
+	// `--home` is still accepted and still passed by `revalidateBackup`: an apply of either version may spawn a
+	// checkout of the other, and the check itself no longer reads the home.
 	const { values, positionals } = parseArgs({
 		args,
 		options: { home: { type: "string" }, help: { type: "boolean" } },
@@ -90,7 +91,7 @@ export function checkBackupMigratesCommand(args: string[]): number {
 		return 2;
 	}
 	try {
-		checkBackupMigrates(backupFile, timezoneOfHome(values.home ?? defaultHomeDir(process.env)));
+		checkBackupMigrates(backupFile);
 	} catch (error) {
 		process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
 		return 1;

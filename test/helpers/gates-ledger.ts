@@ -110,7 +110,7 @@ export function makeGateSweep(
 	notices: string[],
 	failPost?: (text: string) => boolean,
 ): { store: Store; sweep: GateSweep } {
-	const store = new Store({ path: ":memory:", clock, timezone: "UTC", redact });
+	const store = new Store({ path: ":memory:", clock, redact });
 	const options = {
 		config: config as unknown as JabbuConfig,
 		gateSweepMs: 1000,

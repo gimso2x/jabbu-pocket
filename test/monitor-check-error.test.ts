@@ -39,7 +39,7 @@ describe("monitor-notice-aggregate", () => {
 	function setup(prefix: string) {
 		let now = 1_700_000_000_000;
 		const dbPath = join(dir, `${prefix}.db`);
-		const store = openStore({ path: dbPath, clock: { now: () => now }, timezone: "Asia/Seoul", redact });
+		const store = openStore({ path: dbPath, clock: { now: () => now }, redact });
 		cleanups.push(() => store.close());
 		const raw = new Database(dbPath, { readonly: true, strict: true });
 		cleanups.push(() => raw.close());

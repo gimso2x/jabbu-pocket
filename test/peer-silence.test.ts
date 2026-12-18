@@ -46,7 +46,7 @@ describe("peer-silence", () => {
 	const opened: Store[] = [];
 
 	function open(policy: PeerCallPolicy | undefined = POLICY): Store {
-		const store = openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => now }, redact: (s) => s });
+		const store = openStore({ path: dbPath, clock: { now: () => now }, redact: (s) => s });
 		store.setPeerCallPolicy(policy);
 		opened.push(store);
 		return store;

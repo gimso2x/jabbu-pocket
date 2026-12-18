@@ -438,7 +438,7 @@ describe("mailbox-stall-guard", () => {
 		beforeEach(() => {
 			dir = tempDir("jabbu-stall-guard-");
 			clock = new FakeClock();
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			drivers = [];
 			lines = [];
 			escalations = [];
@@ -886,7 +886,7 @@ describe("mailbox-first-event-stall", () => {
 			lines = [];
 			escalations = [];
 			drivers = [];
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			router = new OriginRouter({
 				timezone: "Asia/Seoul",
 				store,

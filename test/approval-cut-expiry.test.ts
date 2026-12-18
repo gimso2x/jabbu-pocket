@@ -30,7 +30,7 @@ describe("approval-r34-f4", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-r34-f4-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 	});
 
 	afterEach(() => {
@@ -116,7 +116,7 @@ describe("approval-r34-f7", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-approval-r34-f7-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 		lines = [];
 		now = 1_000;
 	});
@@ -202,7 +202,7 @@ describe("approval-r43", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-r43-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 		lines = [];
 	});
 
@@ -407,7 +407,7 @@ describe("approval-r48", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-r48-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 		lines = [];
 		logWaiters.clear();
 	});

@@ -61,7 +61,7 @@ describe("thread-context", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-thread-context-"));
 		clock = new FakeClock();
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		drivers = [];
 		const sessionStore = new FakeSessionStore();
 		router = new OriginRouter({
@@ -455,7 +455,7 @@ describe("thread-context-shared", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-thread-ctx-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		drivers = [];
 		roots = new Map();
 		const sessions = new FakeSessionStore();
@@ -1008,7 +1008,7 @@ describe("root-thread-isolation", () => {
 
 		beforeEach(() => {
 			dir = mkdtempSync(join(tmpdir(), "jabbu-root-iso-router-"));
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			sessions = new FakeSessionStore();
 			router = new OriginRouter({
 				timezone: "Asia/Seoul",

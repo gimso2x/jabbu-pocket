@@ -47,7 +47,7 @@ describe("morning-brief", () => {
 	beforeEach(() => {
 		home = mkdtempSync(join(tmpdir(), "jabbu-brief-"));
 		now = Date.parse("2026-12-02T00:00:00Z");
-		const store = new Store({ path: join(home, "jabbu.db"), clock: { now: () => now }, timezone: "UTC", redact });
+		const store = new Store({ path: join(home, "jabbu.db"), clock: { now: () => now }, redact });
 		store.close();
 		db = new Database(join(home, "jabbu.db"), { strict: true });
 		laneSeq = 0;
@@ -305,7 +305,7 @@ describe("DaemonMorningBrief schedule", () => {
 		postOk = true;
 		notices = [];
 		const clock = { now: () => now };
-		store = new Store({ path: join(home, "jabbu.db"), clock, timezone: "Asia/Seoul", redact });
+		store = new Store({ path: join(home, "jabbu.db"), clock, redact });
 		config = {
 			homeDir: home,
 			timezone: "Asia/Seoul",

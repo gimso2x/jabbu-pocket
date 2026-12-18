@@ -454,7 +454,7 @@ interface Fixture {
 function startFixture(): Fixture {
 	const home = makeHome("jabbu-ui-smoke-home-");
 	const { config } = home;
-	openStore({ path: join(home.dir, "jabbu.db"), clock: { now: Date.now }, timezone: "Asia/Seoul", redact }).close();
+	openStore({ path: join(home.dir, "jabbu.db"), clock: { now: Date.now }, redact }).close();
 	const server = startDashboardServer({
 		port: 0,
 		hostname: "127.0.0.1",

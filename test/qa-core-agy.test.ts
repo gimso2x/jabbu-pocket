@@ -84,7 +84,7 @@ describe("qa-ab-agy", () => {
 		writeFileSync(img, PNG);
 		const note = `[첨부: ${img} (image/png)]`;
 
-		const store = openBotStore(join(root, "jabbu.db"), { now: () => 1000 }, "Asia/Seoul");
+		const store = openBotStore(join(root, "jabbu.db"), { now: () => 1000 });
 		const chOrigin = "discord/ch/111111111111111111";
 		const thrOrigin = `${chOrigin}/t/700000000000000001`;
 		const threadRef = "111111111111111111:700000000000000001";
@@ -172,7 +172,7 @@ describe("qa-ac-core-agy", () => {
 		utimesSync(epochDir, oldDate, oldDate);
 		utimesSync(originDir, oldDate, oldDate);
 
-		const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
+		const store = openBotStore(dbPath, { now: () => OLD });
 		store.ensureOrigin(webThread, epochDir);
 		store.close();
 
@@ -185,7 +185,6 @@ describe("qa-ac-core-agy", () => {
 		const store = openStore({
 			path: join(tempRoot, "jabbu.db"),
 			clock: { now: () => 10_000 },
-			timezone: "Asia/Seoul",
 			redact: (t) => t,
 			hooks: { onOwnerNoticeUnroutable: (input) => unroutable.push(input.originKey) },
 		});
@@ -379,7 +378,7 @@ describe("qa-ad-core-agy", () => {
 		const dir = tempDir("jabbu-qa13-");
 		const t0 = 1_795_500_000_000;
 		const clock = { now: () => t0 };
-		const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		const store = openBotStore(join(dir, "jabbu.db"), clock);
 		const sessionsRoot = join(dir, "sessions");
 		const sessionStore = new FakeSessionStore();
 		const origin = `discord/dm/${OWNER_DM}`;
@@ -657,7 +656,7 @@ describe("qa-ad-core-agy", () => {
 		const dir = tempDir("jabbu-qa54-");
 		const now = 1_795_500_000_000;
 		const clock = { now: () => now };
-		const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		const store = openBotStore(join(dir, "jabbu.db"), clock);
 		const transport = new FakeDiscordTransport();
 		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
 		const broker = new ApprovalBroker({

@@ -40,7 +40,7 @@ describe("recall", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-recall-"));
 		clock = new FakeClock(Date.UTC(2026, 10, 1));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock, redact });
 		seq = 0;
 	});
 
@@ -950,7 +950,7 @@ describe("recall-wiring", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-recall-wiring-"));
 		clock = new FakeClock(Date.UTC(2026, 10, 1));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		drivers = new Map();
 		logs = [];
 		recallSetting = { enabled: true };
@@ -1398,7 +1398,6 @@ describe("recall-candidates-range", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-recall-range-"));
 		store = openStore({
-			timezone: "Asia/Seoul",
 			path: join(dir, "jabbu.db"),
 			clock: new FakeClock(Date.UTC(2026, 10, 1)),
 			redact,

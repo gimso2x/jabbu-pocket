@@ -693,7 +693,7 @@ describe.skipIf(process.platform === "win32")("agy-account-pool", () => {
 		const lines: string[] = [];
 		const clock = { now: () => 1_000_000 };
 		const log = createLogger({ sink: (line) => lines.push(line), clock, redact });
-		const store = openBotStore(join(root, "jabbu.db"), clock, "Asia/Seoul");
+		const store = openBotStore(join(root, "jabbu.db"), clock);
 		try {
 			const origin = "discord/ch/C1/t/T1";
 			store.ensureOrigin(origin, join(root, "sessions", "e1"));

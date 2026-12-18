@@ -131,7 +131,7 @@ describe("store: inbound.peer_user_id", () => {
 	test("(j) the migration adds the column once to an older ledger and leaves old rows NULL", () => {
 		const path = join(dir, "jabbu.db");
 		const clock = { now: () => 5_000 };
-		const first = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		const first = openStore({ path, clock, redact });
 		first.ensureOrigin(`discord/dm/${DM}`, join(dir, "s"));
 		first.recordInbound({
 			originKey: `discord/dm/${DM}`,
@@ -147,7 +147,7 @@ describe("store: inbound.peer_user_id", () => {
 		).toBe(false);
 		raw.close();
 
-		const migrated = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		const migrated = openStore({ path, clock, redact });
 		expect(migrated.getInbound(`${DM}:${sf(1)}`)?.peerUserId).toBeNull();
 		migrated.recordInbound({
 			originKey: `discord/dm/${DM}`,
@@ -160,7 +160,7 @@ describe("store: inbound.peer_user_id", () => {
 		expect(migrated.originHasPeerInbound(`discord/dm/${DM}`)).toBe(true);
 		migrated.close();
 
-		const again = openStore({ timezone: "Asia/Seoul", path, clock, redact }); // a second open must not try to add the column again
+		const again = openStore({ path, clock, redact }); // a second open must not try to add the column again
 		expect(again.getInbound(`${DM}:${sf(1)}`)?.peerUserId).toBeNull();
 		expect(again.getInbound(`${DM}:${sf(2)}`)?.peerUserId).toBe(PEER);
 		again.close();

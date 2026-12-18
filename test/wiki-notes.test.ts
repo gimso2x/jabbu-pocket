@@ -241,7 +241,7 @@ describe("wiki-retry", () => {
 	beforeEach(() => {
 		home = makeHome("jabbu-wiki-retry-home-");
 		now = NOON;
-		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now });
 		wiki = wikiFixture(store, { now: () => now });
 		repos = [];
 	});

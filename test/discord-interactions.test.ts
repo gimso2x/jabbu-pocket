@@ -124,7 +124,7 @@ describe("discord-interactions", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-discord-interactions-"));
-		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
+		store = openStore({ path: join(dir, "jabbu.db"), clock: { now: () => 1_000 }, redact });
 		transport = new FakeDiscordTransport({ botUserId: BOT, applicationId: APP });
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 		transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD });

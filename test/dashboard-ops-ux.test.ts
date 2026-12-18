@@ -95,7 +95,7 @@ describe("dashboard operational UX and config", () => {
 		const home = join(tempDir, "primary");
 		mkdirSync(home, { recursive: true });
 		const dbPath = join(home, "jabbu.db");
-		openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (s) => s }).close();
+		openStore({ path: dbPath, clock: { now: () => NOW }, redact: (s) => s }).close();
 		const db = new Database(dbPath, { strict: true });
 		const ch = "300000000000000001";
 		const origin = `discord/ch/${ch}/t/900000000000000001`;
@@ -214,7 +214,7 @@ describe("dashboard operational UX and config", () => {
 			`ts=${new Date(NOW - 30_000).toISOString()} loop_ms=12 discord=up discord_since=${new Date(NOW - HOUR).toISOString()} draining=0\n`,
 		);
 		const peerDb = join(peerOk, "jabbu.db");
-		openStore({ timezone: "Asia/Seoul", path: peerDb, clock: { now: () => NOW }, redact: (s) => s }).close();
+		openStore({ path: peerDb, clock: { now: () => NOW }, redact: (s) => s }).close();
 		const db = new Database(peerDb, { strict: true });
 		const orig = "discord/ch/300000000000000009/t/1";
 		db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
@@ -253,7 +253,6 @@ describe("dashboard operational UX and config", () => {
 		writeFileSync(join(peerFuture, "sweep-heartbeat"), `ts=${new Date(NOW + 5 * MINUTE).toISOString()}\n`);
 		for (const dir of [peerStale, peerFuture])
 			openStore({
-				timezone: "Asia/Seoul",
 				path: join(dir, "jabbu.db"),
 				clock: { now: () => NOW },
 				redact: (s) => s,
