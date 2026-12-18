@@ -42,6 +42,7 @@ export function startedAtMatches(
 	recordedStartedAt: number,
 	startedAt: (pid: number) => number | undefined = processStartedAt,
 ): boolean {
+	if (!Number.isFinite(recordedStartedAt)) return true;
 	const started = startedAt(pid);
 	return started === undefined || started <= recordedStartedAt + STARTED_AT_TOLERANCE_MS;
 }

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { type CronSchedule, parseCron } from "../cron";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
+import { prepareOwnerOnlySqlite } from "../sqlite-mode";
 import { countIncident, resolveIncidents } from "../store/incidents";
 import {
 	CHECK_ERROR_ALERT_STREAK,
@@ -980,9 +981,16 @@ export class MonitorLedger implements MonitorSettlement {
 
 /** Standalone connection for the CLI. Unlike `Store` it never touches deliveries or inbound rows; it redacts like the daemon's. */
 export function openMonitorLedger(path: string, clock: MonitorClock = { now: () => Date.now() }): MonitorLedger {
+	prepareOwnerOnlySqlite(path);
 	const db = new Database(path, { create: true, strict: true });
-	db.run("PRAGMA busy_timeout = 5000");
-	checkSchemaVersion(db);
+	try {
+		db.run("PRAGMA busy_timeout = 5000");
+		db.run("PRAGMA trusted_schema = OFF");
+		checkSchemaVersion(db);
+	} catch (error) {
+		db.close();
+		throw error;
+	}
 	db.run("PRAGMA journal_mode = WAL");
 	db.run("PRAGMA foreign_keys = ON");
 	return new MonitorLedger(db, { clock, redact });

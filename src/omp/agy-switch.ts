@@ -82,6 +82,7 @@ export interface PendingTurn extends NoticeScanState {
 	rateLimit?: string;
 	rateLimitDetail?: string;
 	rateLimitResetMs?: number;
+	rateLimitResetAt?: number;
 	promptFingerprinted?: boolean;
 	promptRejected?: boolean;
 	stepCursor?: number;
@@ -278,8 +279,10 @@ export async function handleAgyQuotaSwitch(
 	}
 	if (accounts === undefined || current === undefined) return fail(turn.rateLimit);
 	const now = host.now();
-	const resetMs = turn.rateLimitResetMs ?? Quota.DEFAULT_QUOTA_BLOCK_MS + Quota.QUOTA_RESET_BUFFER_MS;
-	accounts.markExhausted(current.name, now + resetMs, turn.rateLimitDetail);
+	const untilMs =
+		turn.rateLimitResetAt ??
+		now + (turn.rateLimitResetMs ?? Quota.DEFAULT_QUOTA_BLOCK_MS + Quota.QUOTA_RESET_BUFFER_MS);
+	accounts.markExhausted(current.name, untilMs, turn.rateLimitDetail);
 	if (turn.abortRequested || !host.started()) {
 		host.dropSession(true);
 		host.retireChild();

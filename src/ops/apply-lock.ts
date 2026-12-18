@@ -32,15 +32,14 @@ export function parseApplyLock(text: string): ApplyLockInfo | undefined {
 			parsed.pid > 0 &&
 			"stamp" in parsed &&
 			typeof parsed.stamp === "string" &&
-			STAMP_PATTERN.test(parsed.stamp) &&
-			"startedAt" in parsed &&
-			typeof parsed.startedAt === "string"
+			STAMP_PATTERN.test(parsed.stamp)
 		) {
+			const startedAt = "startedAt" in parsed && typeof parsed.startedAt === "string" ? parsed.startedAt : "";
 			const bootId = "bootId" in parsed && typeof parsed.bootId === "string" ? parsed.bootId : undefined;
 			return {
 				pid: parsed.pid,
 				stamp: parsed.stamp,
-				startedAt: parsed.startedAt,
+				startedAt,
 				...(bootId === undefined ? {} : { bootId }),
 			};
 		}

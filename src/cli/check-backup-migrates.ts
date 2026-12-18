@@ -11,10 +11,11 @@ import { CHECK_BACKUP_MIGRATES_USAGE } from "./usage";
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
 
 /**
- * Runs restore's `verifyRestoreCopy` on the snapshot (newer-schema refusal, quick_check, required tables, a throwaway
- * open with this checkout's code, schema migration included). A ledger the new code cannot use fails the backup step,
- * with nothing drained or restarted (apply 20261120-153002 found out only in the restarted daemon: a crash loop, then
- * the code rollback). Disk exhaustion is reported as such, not as a broken snapshot.
+ * Runs restore's `verifyRestoreCopy` on the snapshot (newer-schema refusal, quick_check, required tables, untrusted
+ * schema objects, a throwaway open with this checkout's code, schema migration included). A ledger the new code
+ * cannot use fails the backup step, with nothing drained or restarted (apply 20261120-153002 found out only in the
+ * restarted daemon: a crash loop, then the code rollback). Disk exhaustion is reported as such, not as a broken
+ * snapshot.
  */
 export function checkBackupMigrates(backupFile: string): void {
 	try {

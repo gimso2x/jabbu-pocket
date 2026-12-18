@@ -46,6 +46,7 @@ export async function embedTexts(
 				...(endpoint.key === undefined ? {} : { Authorization: `Bearer ${endpoint.key}` }),
 			},
 			body: JSON.stringify({ model: endpoint.model, input: texts }),
+			redirect: "error",
 			signal: AbortSignal.timeout(timeoutMs),
 		});
 	} catch (error) {

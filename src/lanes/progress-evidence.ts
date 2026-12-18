@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { copyFile, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { LaneFileEvidence, LaneProgressEvidence } from "../lane-meta-deps";
 import { findToolCallResult } from "../omp/session-tail";
@@ -49,24 +49,34 @@ export async function verifyProgressEvidence(
 			return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 		};
 		if (!inside(path)) return { ok: false, reason: `evidence.file is outside the lane worktree: ${file}` };
-		const info = await lstat(path);
-		if (info.isSymbolicLink()) return { ok: false, reason: `evidence.file is a symbolic link: ${file}` };
-		if (!info.isFile()) return { ok: false, reason: `evidence.file is not a regular file: ${file}` };
-		// A directory on the way may itself be a link out of the worktree.
-		if (!inside(await realpath(path)))
-			return { ok: false, reason: `evidence.file is outside the lane worktree: ${file}` };
-		if (info.size > MAX_EVIDENCE_FILE_BYTES) {
-			const reason = `evidence.file is too large: ${file} (${info.size} bytes, max ${MAX_EVIDENCE_FILE_BYTES})`;
-			return { ok: false, reason };
+		if (constants.O_NOFOLLOW === undefined && (await lstat(path)).isSymbolicLink()) {
+			return { ok: false, reason: `evidence.file is a symbolic link: ${file}` };
 		}
-		const sha256 = await hashFile(path);
-		return { ok: true, value: { file: relative(root, path), sha256 } };
+		const handle = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+		try {
+			const info = await handle.stat();
+			if (!info.isFile()) return { ok: false, reason: `evidence.file is not a regular file: ${file}` };
+			// A directory on the way may itself be a link out of the worktree.
+			if (!inside(await realpath(path)))
+				return { ok: false, reason: `evidence.file is outside the lane worktree: ${file}` };
+			if (info.size > MAX_EVIDENCE_FILE_BYTES) {
+				const reason = `evidence.file is too large: ${file} (${info.size} bytes, max ${MAX_EVIDENCE_FILE_BYTES})`;
+				return { ok: false, reason };
+			}
+			const hash = createHash("sha256");
+			for await (const chunk of handle.createReadStream()) hash.update(chunk);
+			return { ok: true, value: { file: relative(root, path), sha256: hash.digest("hex") } };
+		} finally {
+			await handle.close();
+		}
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		const reason =
 			code === "ENOENT"
 				? `evidence.file does not exist: ${file}`
-				: `evidence.file could not be read: ${code ?? "error"}`;
+				: code === "ELOOP"
+					? `evidence.file is a symbolic link: ${file}`
+					: `evidence.file could not be read: ${code ?? "error"}`;
 		return { ok: false, reason };
 	}
 }

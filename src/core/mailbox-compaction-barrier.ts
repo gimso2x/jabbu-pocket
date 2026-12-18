@@ -1,6 +1,7 @@
 import type { Logger } from "../log";
 import { type OmpCompactResult, OmpDriverError, type OmpEvent, type OmpSessionDriver } from "../omp/driver";
 import { isRecord } from "../omp/type-guards";
+import { classifyFailure } from "./failure-kind";
 import { chargeSessionWindow } from "./mailbox-cost";
 import { type MailboxDeps, type MailboxHost, preview } from "./mailbox-types";
 import { parseCommand } from "./types";
@@ -16,6 +17,13 @@ type CompactSideReporter = { compactSide?: () => string | undefined };
 /** The side `driver` currently serves for `compact()`, if it reports one. */
 function compactSideOf(driver: OmpSessionDriver): string | undefined {
 	return (driver as CompactSideReporter).compactSide?.();
+}
+
+const COMPACTION_ABORT_OR_TIMEOUT = /\b(?:abort(?:ed)?|cancel(?:led|ed)?|timed?\s*out|timeout)\b|중단|취소/i;
+
+function isProvedNothingFailure(msg: string): boolean {
+	const kind = classifyFailure(msg).kind;
+	return kind === "provider_limit" || kind === "auth" || kind === "transient" || COMPACTION_ABORT_OR_TIMEOUT.test(msg);
 }
 
 /** Consecutive unresolved pre-compaction attempts/overflows before stopping re-arms until clean turn or `/new`. */
@@ -289,6 +297,16 @@ export class PreCompactionBarrier {
 			this.#unresolved = 0;
 			log.info("compaction_barrier_unsupported", { origin: originKey });
 			return "unsupported";
+		}
+		if (isProvedNothingFailure(msg)) {
+			log.warn("compaction_barrier_failed", {
+				origin: originKey,
+				reason,
+				unresolved: this.#unresolved,
+				counted: false,
+				error: msg,
+			});
+			return "failed";
 		}
 		this.#unresolved += 1;
 		log.warn("compaction_barrier_failed", {

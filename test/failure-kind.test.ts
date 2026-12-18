@@ -547,6 +547,24 @@ describe("extractResetDurationOrTime long-form units", () => {
 		const ext = extractResetDurationOrTime("resets in 2 hours and 30 minutes");
 		expect(parseResetAtMs(ext, now, "Asia/Seoul")).toBe(now + 150 * 60 * 1000);
 	});
+
+	test("parses Codex retry-after ISO deadlines and fractional-second resets at timestamps", () => {
+		const now = Date.parse("2026-12-18T12:00:00.000Z");
+		const codexMsg = "429 usage_limit_reached: The usage limit has been reached retry-after=2026-12-18T12:34:56.000Z";
+		expect(extractResetDurationOrTime(codexMsg)).toBe("2026-12-18T12:34:56.000Z");
+		expect(classifyFailure(codexMsg)).toEqual({
+			kind: "provider_limit",
+			limitScope: "quota",
+			resetAt: "2026-12-18T12:34:56.000Z",
+		});
+		expect(parseResetAtMs("2026-12-18T12:34:56.000Z", now, "Asia/Seoul")).toBe(Date.parse("2026-12-18T12:34:56.000Z"));
+
+		const fracMsg = "429 rate limit exceeded, resets at 2026-12-18T12:34:56.500Z";
+		expect(extractResetDurationOrTime(fracMsg)).toBe("2026-12-18T12:34:56.500Z");
+		expect(parseResetAtMs(extractResetDurationOrTime(fracMsg), now, "Asia/Seoul")).toBe(
+			Date.parse("2026-12-18T12:34:56.500Z"),
+		);
+	});
 });
 
 // provider:limit 사고 해소: 실제 턴 응답(DaemonStore.recordAnswer)만 열린 사고를 resolved로 바꾸고,
