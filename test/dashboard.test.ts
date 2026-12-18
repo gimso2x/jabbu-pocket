@@ -426,12 +426,12 @@ describe("dashboard", () => {
 		test("AC-2: slash and /command rows are commands, monitor rows have no preview, [자동 후속] is auto", async () => {
 			const turns = turnsOf(await buildSnapshot(deps()));
 			const pick = (id: number) => [turns.get(id)?.kind, turns.get(id)?.preview];
-			expect(pick(4)).toEqual(["command", "/new-jabbu"]);
-			expect(pick(5)).toEqual(["command", "/new-jabbu"]);
+			expect(pick(4)).toEqual(["command", "!new"]);
+			expect(pick(5)).toEqual(["command", "!new"]);
 			expect(pick(6)).toEqual(["monitor", null]);
 			expect(turns.get(7)?.kind).toBe("auto");
 			expect(turns.get(7)?.preview).toBe("[자동 후속] apply 결과 ok. 영수증을 읽고 보고");
-			expect(pick(8)).toEqual(["command", "/followup-jabbu 이어서 해 줘"]);
+			expect(pick(8)).toEqual(["command", "!followup 이어서 해 줘"]);
 			expect(pick(2)).toEqual(["message", "second request"]);
 			expect(turns.get(9)?.kind).toBe("message");
 			expect([turns.get(4)?.slash, turns.get(5)?.slash]).toEqual([true, false]);
@@ -580,7 +580,7 @@ describe("dashboard", () => {
 		test("AC-6: thread cards show the first request as title, kind·place, the last turn's wait reason, and the drain line only while draining", async () => {
 			const draining = await buildSnapshot(deps(withStatus(DRAIN)));
 			const html = renderDashboardMain(draining, NOW, { view: "turns" });
-			expect(html).toContain('<p class="card-title">/new-jabbu</p>');
+			expect(html).toContain('<p class="card-title">!new</p>');
 			expect(html).toContain('<p class="card-title">첫 줄 둘째 줄 [REDACTED] [REDACTED] [첨부] 끝</p>');
 			expect(html).toContain('<p class="card-title">nightly</p>');
 			for (const label of [
@@ -597,8 +597,7 @@ describe("dashboard", () => {
 			expect(html).toContain("진행 중인 턴 2개가 끝나면 재시작해요 (가장 오래된 턴 경과 1시간 0분)");
 			expect(html).toContain("그동안 들어온 요청은 재시작 후 처리돼요.");
 			const detail = renderItemDetail(draining, "turns", "4");
-			for (const fact of ["명령", "재시작 대기", "/new-jabbu", "/followup-jabbu 이어서 해 줘"])
-				expect(detail).toContain(fact);
+			for (const fact of ["명령", "재시작 대기", "!new", "!followup 이어서 해 줘"]) expect(detail).toContain(fact);
 
 			const calm = await buildSnapshot(deps());
 			const plain = renderDashboardMain(calm, NOW, { view: "turns" });

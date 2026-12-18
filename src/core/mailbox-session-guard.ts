@@ -21,7 +21,7 @@ export class SessionCreateHeldError extends OmpDriverError {
 	constructor(failures: number, lastReason: string) {
 		super(
 			"not_started",
-			`세션 생성이 연속 실패해 보류 중입니다(${failures}회). 원인을 확인한 뒤 /new-jabbu 로 새 세션을 시작해 주세요`,
+			`세션 생성이 연속 실패해 보류 중입니다(${failures}회). 원인을 확인한 뒤 !new 로 새 세션을 시작해 주세요`,
 		);
 		this.failures = failures;
 		this.lastReason = lastReason;
@@ -31,7 +31,7 @@ export class SessionCreateHeldError extends OmpDriverError {
 const SESSION_LEASE_HELD_MESSAGES: Record<Exclude<SessionLeaseStatus, "free">, string> = {
 	held: "다른 omp 터미널이 이 세션을 잡고 있어 재개하지 않았습니다. 그 터미널에서 세션을 닫은 뒤 다시 보내 주세요.",
 	unknown:
-		"세션 점유 상태를 확인하지 못해 재개를 멈췄습니다(안전을 위해 보류). 잠시 뒤 다시 보내거나 /new-jabbu 로 새 세션을 시작해 주세요.",
+		"세션 점유 상태를 확인하지 못해 재개를 멈췄습니다(안전을 위해 보류). 잠시 뒤 다시 보내거나 !new 로 새 세션을 시작해 주세요.",
 	timed_out: "세션 점유 확인이 제한 시간 안에 끝나지 않아 재개를 보류했습니다. 잠시 뒤 다시 보내 주세요.",
 };
 

@@ -36,28 +36,28 @@ export type CommandKind =
 	| "restart"
 	| "help";
 
-/** Canonical `/<kind>-jabbu` text form of each command kind. Discord registers ten of them as guild slash commands that arrive as `!<kind>` text (`src/discord/slash-commands.ts`); the rest are typed as plain text, and `parseCommand` still recognizes `/<kind>-jabbu` for internal/compat callers and tests. */
+/** Canonical `!<kind>` text form of each command kind. Discord registers ten of them as guild slash commands (`src/discord/slash-commands.ts`); the rest are typed as plain text, and `parseCommand` still recognizes legacy `/<kind>-jabbu` for compat callers and tests. */
 export const COMMAND_TEXT: Record<CommandKind, string> = {
-	new: "/new-jabbu",
-	status: "/status-jabbu",
-	model: "/model-jabbu",
-	thinking: "/thinking-jabbu",
-	fast: "/fast-jabbu",
-	compact: "/compact-jabbu",
-	handoff: "/handoff-jabbu",
-	resume: "/resume-jabbu",
-	queue: "/queue-jabbu",
-	followup: "/followup-jabbu",
-	usage: "/usage-jabbu",
-	"usage-reset": "/usage-reset-jabbu",
-	distill: "/distill-jabbu",
-	council: "/council-jabbu",
-	repair: "/repair-jabbu",
-	secret: "/secret-jabbu",
-	preset: "/preset-jabbu",
-	stop: "/stop-jabbu",
-	restart: "/restart-jabbu",
-	help: "/help-jabbu",
+	new: "!new",
+	status: "!status",
+	model: "!model",
+	thinking: "!thinking",
+	fast: "!fast",
+	compact: "!compact",
+	handoff: "!handoff",
+	resume: "!resume",
+	queue: "!queue",
+	followup: "!followup",
+	usage: "!usage",
+	"usage-reset": "!usage-reset",
+	distill: "!distill",
+	council: "!council",
+	repair: "!repair",
+	secret: "!secret",
+	preset: "!preset",
+	stop: "!stop",
+	restart: "!restart",
+	help: "!help",
 };
 
 /** First half of a peer failure notice (`failedNotice`): a peer turn opened by it never mentions back, and it is no recorded `peer_calls` call. */
@@ -94,7 +94,7 @@ export function parseCommand(text: string): ParsedCommand | undefined {
 	const word = match[1] ?? "";
 	const arg = (match[2] ?? "").trim();
 	for (const kind of Object.keys(COMMAND_TEXT) as CommandKind[]) {
-		if (word !== COMMAND_TEXT[kind] && word !== `!${kind}`) continue;
+		if (word !== COMMAND_TEXT[kind] && word !== `/${kind}-jabbu`) continue;
 		if (arg !== "" && !TAKES_ARG.has(kind)) return undefined;
 		return { kind, arg };
 	}

@@ -284,13 +284,13 @@ describe("failure notices", () => {
 		);
 		expect(ownerFailureTail("ThrottlingException")).toBe("일시적 요청 속도 제한입니다. 잠시 뒤 다시 보내 주세요");
 		expect(ownerFailureTail("402 Payment Required")).toBe(
-			"공급자 한도입니다. 여유가 회복된 뒤 다시 보내거나 `/model-jabbu`로 모델을 바꾸세요",
+			"공급자 한도입니다. 여유가 회복된 뒤 다시 보내거나 `!model`로 모델을 바꾸세요",
 		);
 		expect(ownerFailureTail("model_not_found")).toBe(
-			"설정한 모델을 공급자가 거부했습니다. `/model-jabbu`로 다른 모델로 바꾼 뒤 다시 보내 주세요",
+			"설정한 모델을 공급자가 거부했습니다. `!model`로 다른 모델로 바꾼 뒤 다시 보내 주세요",
 		);
 		expect(ownerFailureTail("No tool output found for function call call_1")).toBe(
-			"세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `/new-jabbu`로 새 세션을 연 뒤 다시 보내 주세요",
+			"세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `!new`로 새 세션을 연 뒤 다시 보내 주세요",
 		);
 		expect(ownerFailureTail("HTTP 403 (reset after 2m)")).toBe("일시적 요청 속도 제한입니다. 2m 뒤 다시 보내 주세요");
 	});
@@ -343,16 +343,16 @@ describe("failure notices", () => {
 			" 일시적 요청 속도 제한입니다. 2m 뒤 다시 보내 주세요.",
 		);
 		expect(toolFreeFailureTail("429 usage limit exhausted. resets in 15m")).toBe(
-			" 공급자 한도입니다. 15m 뒤 여유가 회복된 뒤 다시 보내거나 `/model-jabbu`로 모델을 바꾸세요.",
+			" 공급자 한도입니다. 15m 뒤 여유가 회복된 뒤 다시 보내거나 `!model`로 모델을 바꾸세요.",
 		);
 		expect(toolFreeFailureTail("model_not_found")).toBe(
-			" 설정한 모델을 공급자가 거부했습니다. `/model-jabbu`로 다른 모델로 바꾼 뒤 다시 보내 주세요.",
+			" 설정한 모델을 공급자가 거부했습니다. `!model`로 다른 모델로 바꾼 뒤 다시 보내 주세요.",
 		);
 		expect(toolFreeFailureTail("unexpected tool_use_id found in tool_result blocks")).toBe(
-			" 세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `/new-jabbu`로 새 세션을 연 뒤 다시 보내 주세요.",
+			" 세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `!new`로 새 세션을 연 뒤 다시 보내 주세요.",
 		);
 		expect(toolFreeFailureTail("prompt is too long")).toBe(
-			" 대화가 너무 길어 이어갈 수 없습니다. `/new-jabbu`(또는 `/compact-jabbu`) 뒤 다시 보내 주세요.",
+			" 대화가 너무 길어 이어갈 수 없습니다. `!new`(또는 `!compact`) 뒤 다시 보내 주세요.",
 		);
 		expect(toolFreeFailureTail("401 invalid api key")).toBe(
 			" 봇 계정 인증 문제입니다. 다시 보내도 같습니다 — 오너가 로그인·키를 확인해야 합니다.",
@@ -717,7 +717,7 @@ describe("formatPendingDispatchNotice", () => {
 				`🚨 [자가보고] ${DM_ORIGIN}의 메시지를 2분째 보내지 못하고 있습니다`,
 				"마지막 사인: OmpDriverError: abort wedged line2",
 				"스위프가 계속 재시도합니다 — 원인이 해소되면 자동으로 전송됩니다.",
-				"대기 중인 일반 메시지는 `/queue-jabbu`에서 취소할 수 있습니다.",
+				"대기 중인 일반 메시지는 `!queue`에서 취소할 수 있습니다.",
 			].join("\n"),
 		);
 		expect(formatPendingDispatchNotice(DM_ORIGIN, 90_500, "boom", 2)).toContain("같은 사안 반복 2회차");

@@ -12,14 +12,13 @@ import { classifyFailure, type FailureKind, formatResetHint } from "./failure-ki
  * `{reset}` is filled with the reset hint (`"15m 뒤 "`, `"12:15 이후 "`) or empty.
  */
 const FAILURE_TAILS: Record<FailureKind, string> = {
-	provider_limit: "공급자 한도입니다. {reset}여유가 회복된 뒤 다시 보내거나 `/model-jabbu`로 모델을 바꾸세요",
-	context_overflow: "대화가 너무 길어 이어갈 수 없습니다. `/new-jabbu`(또는 `/compact-jabbu`) 뒤 다시 보내 주세요",
+	provider_limit: "공급자 한도입니다. {reset}여유가 회복된 뒤 다시 보내거나 `!model`로 모델을 바꾸세요",
+	context_overflow: "대화가 너무 길어 이어갈 수 없습니다. `!new`(또는 `!compact`) 뒤 다시 보내 주세요",
 	auth: "봇 계정 인증 문제입니다. 다시 보내도 같습니다 — 오너가 로그인·키를 확인해야 합니다",
 	payload_too_large:
-		"첨부 이미지·파일 크기나 개수가 공급자 한도를 넘었습니다. 첨부를 줄이거나 `/compact-jabbu`(또는 `/new-jabbu`) 뒤 다시 보내 주세요",
-	model_rejected: "설정한 모델을 공급자가 거부했습니다. `/model-jabbu`로 다른 모델로 바꾼 뒤 다시 보내 주세요",
-	tool_history_rejected:
-		"세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `/new-jabbu`로 새 세션을 연 뒤 다시 보내 주세요",
+		"첨부 이미지·파일 크기나 개수가 공급자 한도를 넘었습니다. 첨부를 줄이거나 `!compact`(또는 `!new`) 뒤 다시 보내 주세요",
+	model_rejected: "설정한 모델을 공급자가 거부했습니다. `!model`로 다른 모델로 바꾼 뒤 다시 보내 주세요",
+	tool_history_rejected: "세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `!new`로 새 세션을 연 뒤 다시 보내 주세요",
 	transient: "다시 보내 주세요",
 	omp_silent_exit: "omp가 오류 출력 없이 스스로 끝났습니다. 다시 보내 주세요",
 	stuck_loop: "같은 도구 호출이 반복돼 턴을 멈췄습니다. 지시를 바꿔 다시 보내 주세요",
