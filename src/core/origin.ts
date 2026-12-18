@@ -76,8 +76,6 @@ export interface OriginRouterDeps extends RouterMailboxDeps {
 	onColdResumeRotated?: MailboxDeps["onColdResumeRotated"];
 	onLargeLaneSession?: MailboxDeps["onLargeLaneSession"];
 	onSessionMismatch?: MailboxDeps["onSessionMismatch"];
-	/** Thread notice for a turn aborted on a tool repeat loop; see `MailboxDeps`. */
-	onStuckLoop?: MailboxDeps["onStuckLoop"];
 	/** Thread warning for a turn that reached `costCap.turnUsd`; see `MailboxDeps`. */
 	onTurnWarning?: MailboxDeps["onTurnWarning"];
 	/** Owner dialogs a plain message may answer; see `MailboxDeps.dialogs`. */

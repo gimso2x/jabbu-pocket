@@ -64,7 +64,6 @@ export interface DeliveryRow {
 /** One ledger row a recall search may quote: an owner message (`inbound`) or a confirmed bot answer (`delivery`). */
 export interface RecallCandidate {
 	kind: "inbound" | "delivery";
-	originKey: string;
 	threadRef: string;
 	createdAt: number;
 	/** First 1200 characters of the message or answer. */

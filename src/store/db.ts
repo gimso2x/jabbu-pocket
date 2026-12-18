@@ -505,7 +505,7 @@ export class Store {
 		return this.db.transaction((): ExpiredApproval[] => {
 			const rows = this.db
 				.query(
-					`SELECT approval_id AS approvalId, channel, message_ts AS messageTs, summary, origin_thread_ref AS originThreadRef, mirror_ref AS mirrorRef FROM approvals
+					`SELECT channel, message_ts AS messageTs, summary, origin_thread_ref AS originThreadRef, mirror_ref AS mirrorRef FROM approvals
 					 WHERE status = 'pending' AND (${due ? "expires_at <= ?" : "1 = 1"})`,
 				)
 				.all(...(due ? [now] : [])) as ExpiredApproval[];
@@ -883,10 +883,10 @@ export class Store {
 			AND created_at >= $since`;
 		const rows = this.db
 			.query(
-				`SELECT 'inbound' AS kind, origin_key AS originKey, thread_ref AS threadRef, created_at AS createdAt, substr(text_ref, 1, 1200) AS text, op_ref AS opRef
+				`SELECT 'inbound' AS kind, thread_ref AS threadRef, created_at AS createdAt, substr(text_ref, 1, 1200) AS text, op_ref AS opRef
 				 FROM inbound WHERE ${scope} AND state <> 'discarded' AND peer_user_id IS NULL
 				 UNION ALL
-				 SELECT 'delivery' AS kind, origin_key AS originKey, thread_ref AS threadRef, created_at AS createdAt, substr(body, 1, 1200) AS text, op_ref AS opRef
+				 SELECT 'delivery' AS kind, thread_ref AS threadRef, created_at AS createdAt, substr(body, 1, 1200) AS text, op_ref AS opRef
 				 FROM deliveries WHERE ${scope} AND +state = 'confirmed' AND part = 0 AND NOT EXISTS (SELECT 1 FROM inbound i2 WHERE i2.op_ref = deliveries.op_ref AND i2.thread_ref = deliveries.thread_ref AND i2.peer_user_id IS NOT NULL)
 				 ORDER BY created_at DESC LIMIT $limit`,
 			)

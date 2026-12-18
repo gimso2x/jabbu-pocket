@@ -148,10 +148,10 @@ describe("approval-durable", () => {
 				createdAt: 1_000,
 				expiresAt: 90_000,
 			});
-			expect(store.expirePendingApprovals(5_000).map((row) => row.approvalId)).toEqual(["D1:1.1"]);
+			expect(store.expirePendingApprovals(5_000).map((row) => row.messageTs)).toEqual(["1.1"]);
 			const forced = store.expirePendingApprovals(5_000, false);
 			// The due sweep already expired 1.1; the forced pass takes the remaining pending row.
-			expect(forced.map((row) => row.approvalId)).toEqual(["D1:2.2"]);
+			expect(forced.map((row) => row.messageTs)).toEqual(["2.2"]);
 			expect(store.decideApproval("D1:2.2", "approved", 5_001)).toBe(false);
 		});
 

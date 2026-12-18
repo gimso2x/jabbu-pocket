@@ -131,16 +131,6 @@ export interface TurnSettledInfo {
 	answerEmpty?: boolean; // True when completed with empty user-facing answer text (#468).
 }
 
-/** A turn aborted because the same tool call kept returning the same result (`src/core/stuck.ts`). */
-export interface StuckLoopInfo {
-	originKey: string;
-	threadRef: string;
-	opRef: string;
-	toolName: string;
-	/** Identical calls of the turn when it was stopped. */
-	count: number;
-}
-
 /** Which stall clock a turn is on: `first_event` until its first model/tool output, `stream` after (A-1). */
 export type StallPhase = "first_event" | "stream";
 
@@ -255,8 +245,6 @@ export interface MailboxDeps {
 	onHeldWork?: (info: { originKey: string }) => void;
 	/** A child opened another session file than the one to resume; once per (origin, epoch), never blocks the turn. */
 	onSessionMismatch?: (info: SessionMismatchInfo) => void;
-	/** A turn is being aborted for a tool repeat loop; at most once per turn, only when the abort still owns the turn (a final that settled it first sends nothing). Called on the actor chain, so it must never await the platform. */
-	onStuckLoop?: (info: StuckLoopInfo) => void;
 	/** A warning for the turn's thread, the turn keeps running: `cost` = the turn first reached `costCap.turnUsd` (once per turn), `model` = the model omp runs is not the chosen one (`ModelHold`, session heal). Called on the actor chain, so it must never await the platform. */
 	onTurnWarning?: (info: { originKey: string; threadRef: string; text: string; kind: "cost" | "model" }) => void;
 	/** omp dialogs (select/confirm/input/editor/ask cards) waiting on the owner; absent: messages never answer one. */

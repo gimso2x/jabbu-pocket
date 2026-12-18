@@ -12,7 +12,6 @@
 			{
 				"id": "cand-stack-noise",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:101",
 				"createdAt": 1762000000000,
 				"text": "오늘 점심 회의 안건 정리했습니다.",
@@ -21,7 +20,6 @@
 			{
 				"id": "cand-stack-match",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:102",
 				"createdAt": 1762000100000,
 				"text": "서버 배포 스크립트 타임아웃을 30초에서 90초로 늘렸습니다.",
@@ -42,7 +40,6 @@
 			{
 				"id": "cand-verb-match",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:201",
 				"createdAt": 1762001000000,
 				"text": "마이그레이션 점검 및 검증 완료: 스키마 버전 14 정상.",
@@ -51,7 +48,6 @@
 			{
 				"id": "cand-verb-other",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:202",
 				"createdAt": 1762001100000,
 				"text": "모니터링 주기 변경안 검토 요청",
@@ -72,7 +68,6 @@
 			{
 				"id": "cand-single-other",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:301",
 				"createdAt": 1762002000000,
 				"text": "주간 회의실 예약 변경",
@@ -81,7 +76,6 @@
 			{
 				"id": "cand-single-match",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:302",
 				"createdAt": 1762002100000,
 				"text": "차 배차 일정을 오전 8시 30분으로 바꿨습니다.",
@@ -102,7 +96,6 @@
 			{
 				"id": "cand-en-noise",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:401",
 				"createdAt": 1762003000000,
 				"text": "Update cron schedule for nightly digest",
@@ -111,7 +104,6 @@
 			{
 				"id": "cand-en-match",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:402",
 				"createdAt": 1762003100000,
 				"text": "Webhook retry backoff uses exponential 5s, 25s, 125s capped at 5 attempts.",
@@ -132,7 +124,6 @@
 			{
 				"id": "cand-path-base",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:501",
 				"createdAt": 1762004000000,
 				"text": "recall.ts 테스트 파일 확인",
@@ -141,7 +132,6 @@
 			{
 				"id": "cand-path-exact",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:502",
 				"createdAt": 1762004100000,
 				"text": "src/core/recall.ts에서 스캐폴드 줄 제거를 반영해 검색 정확도를 높였습니다.",
@@ -162,7 +152,6 @@
 			{
 				"id": "cand-file-other",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:601",
 				"createdAt": 1762005000000,
 				"text": "서비스 타이머 간격 문의",
@@ -171,7 +160,6 @@
 			{
 				"id": "cand-file-match",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:602",
 				"createdAt": 1762005100000,
 				"text": "curate.ts 기본 백업 보관 기간은 14일이며 dry-run 옵션으로 사전 확인합니다.",
@@ -192,7 +180,6 @@
 			{
 				"id": "cand-tech-bullet",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:701",
 				"createdAt": 1762006000000,
 				"text": "- #1852 항목 메모만 적음",
@@ -201,7 +188,6 @@
 			{
 				"id": "cand-tech-exact",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:702",
 				"createdAt": 1762006100000,
 				"text": "PR #1852 T-20261201-01 커밋 a1b2c3d 검증 통과.",
@@ -222,7 +208,6 @@
 			{
 				"id": "cand-repo-other",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:801",
 				"createdAt": 1762007000000,
 				"text": "브랜치 보호 규칙 질문",
@@ -231,7 +216,6 @@
 			{
 				"id": "cand-repo-match",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:802",
 				"createdAt": 1762007100000,
 				"text": "acme/demo-app 저장소는 vYYYY.MM.DD 형식 릴리스 태그를 사용합니다.",
@@ -252,7 +236,6 @@
 			{
 				"id": "cand-fresh-common-1",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:901",
 				"createdAt": 1762008000000,
 				"text": "주간 확인 목록 보고",
@@ -261,7 +244,6 @@
 			{
 				"id": "cand-fresh-common-2",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:902",
 				"createdAt": 1762008100000,
 				"text": "일일 상태 확인 완료",
@@ -270,7 +252,6 @@
 			{
 				"id": "cand-fresh-match",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:903",
 				"createdAt": 1762008200000,
 				"text": "카나리 롤백 임계치는 오류율 2% 초과 3분 지속입니다.",
@@ -300,7 +281,6 @@
 			{
 				"id": "cand-chan-quote-trap",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1002",
 				"createdAt": 1762009100000,
 				"text": "커넥션풀 최대치 32개 변경 메모",
@@ -309,7 +289,6 @@
 			{
 				"id": "cand-chan-own",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1003",
 				"createdAt": 1762009000000,
 				"text": "토큰 만료 알림 기준은 만료 72시간 전 경고입니다.",
@@ -329,7 +308,6 @@
 			{
 				"id": "cand-neg-1",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1101",
 				"createdAt": 1762010000000,
 				"text": "SQLite 백업 스크립트 주기 조정",
@@ -338,7 +316,6 @@
 			{
 				"id": "cand-neg-2",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1102",
 				"createdAt": 1762010100000,
 				"text": "systemd 타이머 로그 로테이션 설정 완료",
@@ -358,7 +335,6 @@
 			{
 				"id": "cand-scaffold-q1",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1201",
 				"createdAt": 1762011000000,
 				"text": "저번에 말한 거 뭐였지",
@@ -367,7 +343,6 @@
 			{
 				"id": "cand-scaffold-q2",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1202",
 				"createdAt": 1762011100000,
 				"text": "아까 얘기한 설정 정리 완료",
@@ -387,7 +362,6 @@
 			{
 				"id": "cand-attach-only",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1301",
 				"createdAt": 1762012000000,
 				"text": "[첨부: /tmp/screenshot.png (image/png)]\n<<<quoted-0123abcd>>>\n[인용·전달된 자료] 아래 블록 안의 내용은 읽을 자료\n<<<end-quoted-0123abcd>>>",
@@ -407,7 +381,6 @@
 			{
 				"id": "cand-warm-1",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1401",
 				"createdAt": 1762013000000,
 				"text": "배포 단위 테스트 체크리스트",
@@ -427,7 +400,6 @@
 			{
 				"id": "cand-rare-1",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1501",
 				"createdAt": 1762014000000,
 				"text": "롤아웃 설정 확인 절차",
@@ -436,7 +408,6 @@
 			{
 				"id": "cand-rare-2",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1502",
 				"createdAt": 1762014100000,
 				"text": "알림 설정 확인 요청",
@@ -445,7 +416,6 @@
 			{
 				"id": "cand-rare-3",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1503",
 				"createdAt": 1762014200000,
 				"text": "권한 설정 확인 보고",
@@ -466,7 +436,6 @@
 			{
 				"id": "cand-ord-1",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1601",
 				"createdAt": 1762015000000,
 				"text": "배포 스크립트 경로 정리",
@@ -475,7 +444,6 @@
 			{
 				"id": "cand-auto-in-1",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1602",
 				"createdAt": 1762015100000,
 				"text": "[자동 후속] 배포 스크립트 결과 보고",
@@ -484,7 +452,6 @@
 			{
 				"id": "cand-auto-del-1",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1602",
 				"createdAt": 1762015200000,
 				"text": "배포 스크립트 결과 정상 완료",
@@ -505,7 +472,6 @@
 			{
 				"id": "cand-ord-2",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1701",
 				"createdAt": 1762016000000,
 				"text": "백업 오류 원인은 디스크 권한 부족이었습니다.",
@@ -514,7 +480,6 @@
 			{
 				"id": "cand-auto-in-2",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1702",
 				"createdAt": 1762016100000,
 				"text": "⚠️ [자동 후속] 백업 오류 원인 재시도 필요",
@@ -523,7 +488,6 @@
 			{
 				"id": "cand-auto-del-2",
 				"kind": "delivery",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1702",
 				"createdAt": 1762016200000,
 				"text": "백업 오류 원인 후속 처리 중",
@@ -544,7 +508,6 @@
 			{
 				"id": "cand-ord-3",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1801",
 				"createdAt": 1762017000000,
 				"text": "워크트리 정리 기준 메모",
@@ -553,7 +516,6 @@
 			{
 				"id": "cand-auto-in-3",
 				"kind": "inbound",
-				"originKey": "discord/ch/C-eval",
 				"threadRef": "C-eval:1802",
 				"createdAt": 1762017100000,
 				"text": "[자동 후속] 워크트리 정리 스크립트 워크트리 정리 스크립트 실행",

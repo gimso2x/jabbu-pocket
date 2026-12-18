@@ -218,9 +218,8 @@ describe("ledger reads by platform", () => {
 	test("listRecallCandidates of a Discord conversation reads its Discord rows", () => {
 		const candidates = store.listRecallCandidates(DISCORD_CH, "none", 50);
 		expect(candidates.length).toBeGreaterThan(0);
-		for (const candidate of candidates) expect(candidate.originKey.startsWith(`discord/`)).toBe(true);
-		expect(new Set(candidates.map((c) => c.originKey))).toEqual(
-			new Set([`discord/dm/${DISCORD_CH}`, `discord/ch/${DISCORD_CH}/t/${DISCORD_THREAD}`]),
+		expect(new Set(candidates.map((c) => c.threadRef))).toEqual(
+			new Set([`${DISCORD_CH}:333333333333333333`, `${DISCORD_CH}:${DISCORD_THREAD}`]),
 		);
 		expect(candidates.map((c) => c.text)).toContain("discord thread answer");
 	});

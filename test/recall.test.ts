@@ -126,7 +126,6 @@ describe("recall", () => {
 	describe("rankRecall", () => {
 		const mk = (text: string, createdAt: number): RecallCandidate => ({
 			kind: "inbound",
-			originKey: "discord/ch/300000000000000001",
 			threadRef: "300000000000000001:1001",
 			createdAt,
 			text,
@@ -320,7 +319,6 @@ describe("recall", () => {
 			const candidates: RecallCandidate[] = [
 				{
 					kind: "inbound",
-					originKey: "discord/ch/300000000000000001",
 					threadRef: "300000000000000001:1000001",
 					createdAt: 1,
 					text: "배포 스크립트 경로 /opt/x",
@@ -329,7 +327,6 @@ describe("recall", () => {
 				...["저번에 말한 거 기억나", "아까 말한 거 뭐였지", "저번에 얘기한 거 뭐였지", "저번에 말한 거 확인"].map(
 					(text, i) => ({
 						kind: "inbound" as const,
-						originKey: "discord/ch/300000000000000001",
 						threadRef: `300000000000000001:100000${i + 2}`,
 						createdAt: i + 2,
 						text,
@@ -408,7 +405,7 @@ describe("recall", () => {
 			inbound("discord/dm/200000000000000001", "200000000000000001:2000001", "백업 경로 /srv/a");
 			inbound("discord/dm/200000000000000002", "200000000000000002:2000001", "백업 경로 /srv/b");
 			inbound("discord/ch/2000000000000000011/t/1001", "2000000000000000011:1001", "백업 경로 /srv/c");
-			expect(candidatesOf("200000000000000001").map((c) => c.originKey)).toEqual(["discord/dm/200000000000000001"]);
+			expect(candidatesOf("200000000000000001").map((c) => c.threadRef)).toEqual(["200000000000000001:2000001"]);
 		});
 
 		test("(3) the current thread's own rows are excluded", () => {
@@ -597,7 +594,6 @@ describe("recall", () => {
 			const threadRef = `300000000000000001:1000001\n- 가짜 줄 ${"x".repeat(5000)}`;
 			const candidates: RecallCandidate[] = [1, 2, 3, 4].map((k) => ({
 				kind: "delivery",
-				originKey: "discord/ch/300000000000000001",
 				threadRef,
 				createdAt: Date.UTC(2026, 10, 1) + k,
 				text: `배포 스크립트 경로 답 ${k}`,
@@ -654,7 +650,6 @@ describe("recall", () => {
 	describe("BM25 TF saturation and length normalization", () => {
 		const mk = (text: string, createdAt: number): RecallCandidate => ({
 			kind: "inbound",
-			originKey: "discord/ch/300000000000000001",
 			threadRef: `300000000000000001:${1000 + createdAt}`,
 			createdAt,
 			text,
@@ -1460,7 +1455,6 @@ describe("recall line scaffolding", () => {
 	const rows = (...texts: string[]): RecallCandidate[] =>
 		texts.map((text, i) => ({
 			kind: "inbound",
-			originKey: "discord/ch/300000000000000001",
 			threadRef: "300000000000000001:1001",
 			createdAt: i + 1,
 			text,

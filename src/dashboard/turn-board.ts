@@ -128,10 +128,7 @@ interface TurnSql {
 
 export interface ActiveJobRef {
 	name: string;
-	state: string | null;
-	health: string;
 	thread?: string;
-	updatedAt: string;
 }
 
 export interface TurnsSectionDeps {

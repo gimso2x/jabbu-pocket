@@ -21,7 +21,6 @@ const PROCEDURE_HEAD_BYTES = 64 * 1024; // the detail shows at most 2000 masked 
 
 export interface MonitorDetailRun {
 	slotAt: string;
-	at: string;
 	stage: string;
 	manual: boolean;
 	attempts: number;
@@ -128,7 +127,6 @@ function readDetail(homeDir: string, roots: MonitorDetailRoots, id: string): Mon
 		}),
 		runs: events.map((event) => ({
 			slotAt: localIso(event.slot_at, roots.timezone),
-			at: localIso(event.updated_at, roots.timezone),
 			stage: event.stage,
 			manual: event.manual === 1,
 			attempts: event.attempts,

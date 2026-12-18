@@ -12,8 +12,6 @@ import type { AdapterClock, CoreSink, DeliverySource, IngestOutcome } from "./ty
 export interface ChannelPolicy {
 	guildIds?: readonly string[] | undefined;
 	mentionFreeChannels?: readonly string[];
-	logChannel?: string;
-	peerBots?: ReadonlyArray<{ userId: string; name: string }>;
 	requireMention?: boolean;
 	peerHopLimit?: { turns: number; windowMinutes: number };
 }

@@ -26,7 +26,6 @@ export interface ActionButton {
 
 export interface OutboundMessage {
 	text: string;
-	idempotencyKey?: string | undefined; // `delivery:<id>:<part>`: a storing platform dedups a repost on it.
 	/** Buttons under the text. `[]` on an edit removes the buttons an earlier version had. */
 	buttons?: readonly ActionButton[];
 	/** Select menus under/over the text. `[]` on an edit removes menus an earlier version had. */

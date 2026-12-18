@@ -177,7 +177,6 @@ export interface AutoChoiceInput {
 
 /** A pending approval the sweep just expired, for its card rewrite (the mirror too, and `다시 요청` with a thread). */
 export interface ExpiredApproval {
-	approvalId: string;
 	channel: string;
 	messageTs: string;
 	summary: string;

@@ -685,7 +685,7 @@ describe("monitors-approvals.adversarial", () => {
 			create(APPROVAL_1, 5_000);
 			expect(store.expirePendingApprovals(4_999)).toEqual([]);
 			expect(approvalStatus(APPROVAL_1)).toBe("pending");
-			expect(store.expirePendingApprovals(5_000).map((row) => row.approvalId)).toEqual([APPROVAL_1]);
+			expect(store.expirePendingApprovals(5_000).map((row) => row.messageTs)).toEqual(["700000000000000001"]);
 			expect(store.expirePendingApprovals(5_000)).toEqual([]);
 			expect(approvalStatus(APPROVAL_1)).toBe("expired");
 		});
@@ -700,7 +700,7 @@ describe("monitors-approvals.adversarial", () => {
 			expect(store.decideApproval(APPROVAL_2, "denied", 2_000)).toBe(true);
 			expect(store.decideApproval(APPROVAL_2, "approved", 2_001)).toBe(false);
 			expect(approvalStatus(APPROVAL_2)).toBe("denied");
-			expect(store.expirePendingApprovals(1, false).map((row) => row.approvalId)).toEqual([APPROVAL_3]);
+			expect(store.expirePendingApprovals(1, false).map((row) => row.messageTs)).toEqual(["700000000000000003"]);
 			expect(store.decideApproval(APPROVAL_3, "approved", 2_002)).toBe(false);
 			expect(store.decideApproval(APPROVAL_UNKNOWN, "approved", 2_003)).toBe(false);
 		});
@@ -715,7 +715,7 @@ describe("monitors-approvals.adversarial", () => {
 			create(APPROVAL_1, 9_000_000);
 			create(APPROVAL_2, 9_000_000);
 			store.decideApproval(APPROVAL_1, "approved", 2_000);
-			expect(store.expirePendingApprovals(3_000, false).map((row) => row.approvalId)).toEqual([APPROVAL_2]);
+			expect(store.expirePendingApprovals(3_000, false).map((row) => row.messageTs)).toEqual(["700000000000000002"]);
 			expect(approvalStatus(APPROVAL_1)).toBe("approved");
 		});
 
