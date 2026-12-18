@@ -880,6 +880,21 @@ describe("dashboard-inbox-unread", () => {
 				expect(client.renderDashboardMain(s, NOW, ui)).toBe(renderDashboardMain(s, NOW, ui));
 			}
 		});
+
+		test("long titles: the client cuts the next line (24) and the row line (120) like the server (no ReferenceError)", () => {
+			const client = shipped<{ renderDashboardMain: typeof renderDashboardMain }>("renderDashboardMain");
+			// A ZWJ family emoji straddles both cut points (23 and 119 UTF-16 units): the cut must keep it whole or drop it.
+			const family = "👨‍👩‍👧";
+			const title = `${"가".repeat(21)}${family}${"나".repeat(88)}${family}${"다".repeat(10)}`;
+			const s = snapshotOf([convo("83", "attention", title), convo("84", "working", "짧은 제목")]);
+			for (const view of ["inbox", "list"]) {
+				const ui = { view };
+				const server = renderDashboardMain(s, NOW, ui);
+				expect(server).toContain(`${"나".repeat(88)}…`);
+				if (view === "inbox") expect(server).toContain(`${"가".repeat(21)}…`);
+				expect(client.renderDashboardMain(s, NOW, ui)).toBe(server);
+			}
+		});
 	});
 });
 
