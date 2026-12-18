@@ -53,6 +53,8 @@ export function graphIssues(spec: Record<string, unknown>): string[] {
 	return [...new Set(issues)];
 }
 
+const MAX_REPEAT_VISITS = 4000;
+
 /**
  * One issue per element whose `repeat` is not an object with a `statePath` pointing at an array of the spec's state:
  * the renderer draws such an element's children once per item and drops them all otherwise. The walk mirrors the
@@ -68,6 +70,8 @@ export function repeatIssues(spec: Record<string, unknown>): string[] {
 			issues.push(`element "${id}": repeat must be an object with a statePath`);
 	const visited = new Set<string>();
 	const pending: Array<[id: unknown, base: string | undefined]> = [[spec.root, undefined]];
+	let enqueued = 1;
+	const overflow = (id: string) => `element "${id}": repeat expansion exceeds limit (${MAX_REPEAT_VISITS})`;
 	while (pending.length > 0) {
 		const [id, base] = pending.pop() ?? [];
 		if (typeof id !== "string") continue;
@@ -79,6 +83,12 @@ export function repeatIssues(spec: Record<string, unknown>): string[] {
 		const children = Array.isArray(element.children) ? element.children : [];
 		const { repeat } = element;
 		if (!isRecord(repeat)) {
+			if (children.length === 0) continue;
+			if (children.length > MAX_REPEAT_VISITS - enqueued) {
+				issues.push(overflow(id));
+				break;
+			}
+			enqueued += children.length;
 			for (const child of children) pending.push([child, base]);
 			continue;
 		}
@@ -92,6 +102,12 @@ export function repeatIssues(spec: Record<string, unknown>): string[] {
 			issues.push(`element "${id}": repeat.statePath must point at an array in state`);
 			continue;
 		}
+		if (items.length === 0 || children.length === 0) continue;
+		if (items.length > Math.floor((MAX_REPEAT_VISITS - enqueued) / children.length)) {
+			issues.push(overflow(id));
+			break;
+		}
+		enqueued += items.length * children.length;
 		for (let index = 0; index < items.length; index++)
 			for (const child of children) pending.push([child, resolveRepeatItemStatePath(resolved as string, index)]);
 	}

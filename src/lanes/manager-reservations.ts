@@ -6,6 +6,7 @@ import { frozenMessage } from "../ops/freeze";
 import { redact } from "../redact";
 import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { BorrowThreadRequest } from "./borrow-thread";
+import { redactCriterion } from "./docs";
 import { EXPIRY_UNANNOUNCED, LaneInputError, STATE_TEXT } from "./manager-constants";
 import { type LaneReservationMessage, postLaneReservation } from "./manager-result";
 import { slugify } from "./manager-text";
@@ -166,6 +167,10 @@ export class ReservationHost {
 				...(titleHash === undefined ? {} : { titleHash }),
 				...(args.brief === undefined ? {} : { brief: redact(args.brief) }),
 				...(typeof args.tierReason === "string" ? { tierReason: redact(args.tierReason) } : {}),
+				// Masked before `stripAcPrefix` so a bare "AC-1:" or "AC-1: AC-2: foo" survives the later reparse.
+				...(args.acceptance === undefined
+					? {}
+					: { acceptance: (args.acceptance as string[]).map((text, index) => redactCriterion(text, index)) }),
 			},
 			expiresAt: clock.now() + RESERVATION_TTL_MS,
 		});

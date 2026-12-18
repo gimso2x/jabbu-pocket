@@ -145,6 +145,49 @@ describe("lane-after-queue", () => {
 			expect(h.store.listLanes()).toHaveLength(before + 1);
 		});
 
+		test("stores acceptance masked but unstripped: prose secrets redacted, [check:] kept, and the reservation still starts", async () => {
+			const a = await lane("first");
+			const ghp = `ghp_${"a1B2c3D4".repeat(4)}abcd`;
+			const sk = `sk-${"x9Y8z7W6".repeat(4)}`;
+			const reservation = await reserve(a, ["first"], {
+				acceptance: [`토큰 ${ghp} 와 ${sk} 는 노출되면 안 된다`, CHECK_A],
+			});
+			const stored = h.store.getLaneReservation(reservation.id)?.startArgs.acceptance as string[];
+			expect(JSON.stringify(stored)).not.toContain(ghp);
+			expect(JSON.stringify(stored)).not.toContain(sk);
+			expect(stored[0]).toContain("[REDACTED]");
+			expect(stored[1]).toContain("[check:");
+			land("first", "landed");
+			await tick();
+			const outcome = await h.manager.startReservation(reservation.id);
+			await h.settle();
+			expect(outcome.handled).toBeTrue();
+			expect(h.store.getLaneReservation(reservation.id)?.state).toBe("started");
+		});
+
+		test("keeps AC- prefixes in stored acceptance so bare and doubled prefixes still start", async () => {
+			const a = await lane("first");
+			const bare = await reserve(a, ["first"], { acceptance: ["AC-1:"] });
+			const doubled = await reserve(a, ["first"], { title: "other step", acceptance: ["AC-1: AC-2: foo"] });
+			expect(h.store.getLaneReservation(bare.id)?.startArgs.acceptance).toEqual(["AC-1:"]);
+			expect(h.store.getLaneReservation(doubled.id)?.startArgs.acceptance).toEqual(["AC-1: AC-2: foo"]);
+			land("first", "landed");
+			await tick();
+			for (const id of [bare.id, doubled.id]) {
+				const outcome = await h.manager.startReservation(id);
+				await h.settle();
+				expect(outcome.handled).toBeTrue();
+				expect(h.store.getLaneReservation(id)?.state).toBe("started");
+			}
+		});
+
+		test("rejects a secret inside a [check:] block at reservation time", async () => {
+			const a = await lane("first");
+			const ghp = `ghp_${"a1B2c3D4".repeat(4)}abcd`;
+			const leaky = `ok [check: command ["sh","-c","echo ${ghp}"]]`;
+			await expect(reserve(a, ["first"], { acceptance: [leaky] })).rejects.toThrow(LaneInputError);
+		});
+
 		test("✖ 취소 cancels a waiting or ready reservation; a cancelled one raises no card and cannot start", async () => {
 			const a = await lane("first");
 			const waiting = await reserve(a, ["first"]);
