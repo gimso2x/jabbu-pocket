@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wrapQuoted } from "../src/core/normalize";
@@ -8,6 +8,8 @@ import { openBotStore } from "../src/core/origin";
 import { DaemonStore } from "../src/daemon/daemon-store";
 import { createLogger } from "../src/log";
 import { MONITOR_SCHEMA, openMonitorLedger } from "../src/monitors/ledger";
+import { openSloDb, SLO_DB_FILE } from "../src/ops/slo-store";
+import { prepareOwnerOnlySqlite } from "../src/sqlite-mode";
 import { type DeliveryConflict, openDeliveryLedger, openStore, type Store, StoreError } from "../src/store/db";
 import { readSchemaVersion, SCHEMA_VERSION } from "../src/store/schema-version";
 import {
@@ -1194,3 +1196,76 @@ test("r27 F4: an openMonitorLedger open waits for another process's write lock i
 		rmSync(dir, { recursive: true, force: true });
 	}
 }, 60_000);
+
+describe.skipIf(process.platform === "win32")("owner-only SQLite open permissions", () => {
+	const modeOf = (path: string) => statSync(path).mode & 0o777;
+
+	test("Store, openSloDb, and openMonitorLedger create and tighten DB + sidecars to 0600", () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-sqlite-perms-"));
+		try {
+			const mainDb = join(dir, "jabbu.db");
+			const store1 = openBotStore(mainDb, new FakeClock());
+			store1.close();
+			for (const suffix of ["", "-wal", "-shm"]) {
+				const target = `${mainDb}${suffix}`;
+				if (lstatSync(target, { throwIfNoEntry: false })) expect(modeOf(target)).toBe(0o600);
+			}
+
+			// Widen permissions on main DB + WAL/SHM + journal and verify reopen/prepare tightens all of them.
+			writeFileSync(`${mainDb}-wal`, "");
+			writeFileSync(`${mainDb}-shm`, "");
+			writeFileSync(`${mainDb}-journal`, "");
+			for (const suffix of ["", "-wal", "-shm", "-journal"]) chmodSync(`${mainDb}${suffix}`, 0o644);
+			prepareOwnerOnlySqlite(mainDb);
+			for (const suffix of ["", "-wal", "-shm", "-journal"]) expect(modeOf(`${mainDb}${suffix}`)).toBe(0o600);
+
+			chmodSync(mainDb, 0o644);
+			chmodSync(`${mainDb}-wal`, 0o644);
+			chmodSync(`${mainDb}-shm`, 0o644);
+			const store2 = openBotStore(mainDb, new FakeClock());
+			store2.close();
+			expect(modeOf(mainDb)).toBe(0o600);
+
+			const sloRoot = mkdtempSync(join(dir, "slo-"));
+			const slo = openSloDb(sloRoot);
+			slo.close();
+			expect(modeOf(join(sloRoot, SLO_DB_FILE))).toBe(0o600);
+			chmodSync(join(sloRoot, SLO_DB_FILE), 0o644);
+			const slo2 = openSloDb(sloRoot);
+			slo2.close();
+			expect(modeOf(join(sloRoot, SLO_DB_FILE))).toBe(0o600);
+
+			const monDb = join(dir, "monitors.db");
+			const mon = openMonitorLedger(monDb);
+			mon.close();
+			expect(modeOf(monDb)).toBe(0o600);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("refuses symlinked SQLite path or symlinked sidecar before opening", () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-sqlite-symlink-"));
+		try {
+			const realDb = join(dir, "real.db");
+			writeFileSync(realDb, "");
+			const symDb = join(dir, "link.db");
+			symlinkSync(realDb, symDb);
+			expect(() => openBotStore(symDb, new FakeClock())).toThrow(/symlink/);
+			expect(() => openMonitorLedger(symDb)).toThrow(/symlink/);
+
+			const symSloDir = mkdtempSync(join(dir, "slo-sym-"));
+			symlinkSync(realDb, join(symSloDir, SLO_DB_FILE));
+			expect(() => openSloDb(symSloDir)).toThrow(/symlink/);
+
+			const sidecarTarget = join(dir, "real-wal");
+			writeFileSync(sidecarTarget, "");
+			const withBadWal = join(dir, "badwal.db");
+			writeFileSync(withBadWal, "");
+			symlinkSync(sidecarTarget, `${withBadWal}-wal`);
+			expect(() => openBotStore(withBadWal, new FakeClock())).toThrow(/symlink/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});

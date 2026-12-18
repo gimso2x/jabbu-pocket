@@ -613,7 +613,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				// agy retrying a quota failure: stop its retry loop and switch or end as a 429.
 				const { quota, shown } = appendTurnChunk(turn, content.text);
 				if (quota !== undefined) {
-					Quota.setQuotaNotice(turn, quota);
+					Quota.setQuotaNotice(turn, quota, this.#options.now?.() ?? Date.now());
 					void this.#cancel(turn, client);
 					return;
 				}
@@ -722,8 +722,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		turn.promptReplied.resolve();
 		this.#toolKeepalive.clear();
 		const stopReason = str(result?.stopReason);
-		Quota.recordQuotaFailure(turn, failure);
-		Quota.recordFinalQuotaNotice(turn, stopReason, turn.text);
+		const now = this.#options.now?.() ?? Date.now();
+		Quota.recordQuotaFailure(turn, failure, now);
+		Quota.recordFinalQuotaNotice(turn, stopReason, turn.text, now);
 		if (turn.rateLimit !== undefined) return void this.#handleQuotaSwitch(turn, client);
 		if (this.#loadedUnanswered && !turn.abortRequested && isTrajectoryLoss(result, failure)) {
 			void this.#reopenLostTrajectory(client, turn, prompt);

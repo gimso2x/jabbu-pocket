@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { INTERRUPTED_NOTICE } from "../channel/failure-notice";
 import { classifyFailure } from "../core/failure-kind";
+import { prepareOwnerOnlySqlite } from "../sqlite-mode";
 import {
 	evaluateSlo,
 	type FailedTurnsByCause,
@@ -88,8 +89,11 @@ function failedTurnsByCause(db: Database, now: number): FailedTurnsByCause {
 
 /** Opens (creating) `<home>/slo.db` for writing; the ledger lives apart from the mailbox ledger. */
 export function openSloDb(homeDir: string): Database {
-	const db = new Database(join(homeDir, SLO_DB_FILE), { create: true, strict: true });
+	const sloPath = join(homeDir, SLO_DB_FILE);
+	prepareOwnerOnlySqlite(sloPath);
+	const db = new Database(sloPath, { create: true, strict: true });
 	db.run("PRAGMA busy_timeout = 1000");
+	db.run("PRAGMA trusted_schema = OFF");
 	db.run("PRAGMA journal_mode = WAL");
 	db.run("PRAGMA synchronous = NORMAL");
 	db.run(SLO_LEDGER_DDL);

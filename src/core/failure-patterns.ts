@@ -72,8 +72,9 @@ const HTTP_403 =
 const WAF_BLOCKED =
 	/cloudflare|cf-ray|just\s+a\s+moment|attention\s+required|access\s+blocked|bot\s+detect|captcha|challenge[\s_-]?page|waf\b/i;
 
-const RESET_AT_PATTERN =
-	/resets?\s+at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)/i;
+const ISO_TIMESTAMP = "\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}:?\\d{2})?";
+const RESET_AT_PATTERN = new RegExp(`resets?\\s+at\\s+(${ISO_TIMESTAMP}|\\d{1,2}:\\d{2}(?::\\d{2})?)`, "i");
+const RETRY_AFTER_ISO_PATTERN = new RegExp(`\\bretry[-_\\s]after\\s*[:=]\\s*(${ISO_TIMESTAMP})`, "i");
 const DURATION_EXPR =
 	"(\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])(?:(?:\\s*(?:,\\s*)?and\\s+|\\s*)\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])){0,3})";
 const RESET_IN_PATTERN = new RegExp(`resets?\\s+(?:in|after)\\s+${DURATION_EXPR}`, "i");
@@ -113,7 +114,7 @@ export function classifyLimitScope(reason: string): ProviderLimitScope {
 
 /** Extracts a raw reset timestamp or `"<duration> 뒤"` from `resets at`, `resets in/after`, or `retry/try again in/after`. */
 export function extractResetDurationOrTime(reason: string): string | undefined {
-	const atMatch = RESET_AT_PATTERN.exec(reason);
+	const atMatch = RESET_AT_PATTERN.exec(reason) ?? RETRY_AFTER_ISO_PATTERN.exec(reason);
 	if (atMatch?.[1] !== undefined) return atMatch[1];
 	const inMatch = RESET_IN_PATTERN.exec(reason) ?? RETRY_IN_PATTERN.exec(reason);
 	if (inMatch?.[1] !== undefined) return `${inMatch[1].trim().slice(0, 40)} 뒤`;

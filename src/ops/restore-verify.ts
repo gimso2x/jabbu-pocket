@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 // Registers the ledger constructors Store calls; without it opening a store fails.
 import "../monitors/store-ledgers";
 import { openBotStore } from "../core/origin";
+import { findUntrustedSchemaObjects } from "../sqlite-mode";
 import { newerSchemaMessage, readSchemaVersion, SCHEMA_VERSION } from "../store/schema-version";
 import { errorCode } from "./apply-lock";
 
@@ -41,8 +42,10 @@ export function verifyRestoreCopy(path: string): void {
 	const copy = new Database(path, { readonly: true, strict: true });
 	let check: string;
 	let missing: string[];
+	let untrusted: Array<{ type: string; name: string }>;
 	let copyVersion: number;
 	try {
+		copy.run("PRAGMA trusted_schema = OFF");
 		copyVersion = readSchemaVersion(copy);
 		check = (copy.query("PRAGMA quick_check").get() as { quick_check?: string } | undefined)?.quick_check ?? "";
 		// quick_check passes an empty file and any foreign sqlite db alike; the daemon would not start on either.
@@ -52,6 +55,7 @@ export function verifyRestoreCopy(path: string): void {
 			),
 		);
 		missing = REQUIRED_TABLES.filter((table) => !tables.has(table));
+		untrusted = findUntrustedSchemaObjects(copy);
 	} catch (error) {
 		throw new RestoreError("integrity_check_failed", error instanceof Error ? error.message : String(error));
 	} finally {
@@ -65,6 +69,12 @@ export function verifyRestoreCopy(path: string): void {
 		throw new RestoreError(
 			"integrity_check_failed",
 			`not a jabbu ledger: missing table${missing.length > 1 ? "s" : ""} ${missing.join(", ")}`,
+		);
+	}
+	if (untrusted.length > 0) {
+		throw new RestoreError(
+			"integrity_check_failed",
+			`untrusted sqlite schema objects: ${untrusted.map((obj) => `${obj.type}:${obj.name}`).join(", ")}`,
 		);
 	}
 	// Same shape as apply's checkBackupMigrates: a throwaway copy opened with this checkout's code, discarded after.

@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import type { LaneHostOps } from "../src/lanes/host";
 import { preserveLaneArtifacts } from "../src/lanes/lane-artifacts";
-import { preserveFileEvidence } from "../src/lanes/progress-evidence";
+import { preserveFileEvidence, verifyProgressEvidence } from "../src/lanes/progress-evidence";
 import { buildLaneTools } from "../src/lanes/tools";
 import { gcSessions } from "../src/ops/gc";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -406,6 +406,37 @@ describe("lane-progress-toolcall", () => {
 			}
 			expect(h.store.getLane(lane.name)?.meta.milestone).toBeUndefined();
 			h.close();
+		});
+	});
+
+	describe.skipIf(process.platform === "win32")("verifyProgressEvidence atomic open", () => {
+		const dirs = useTempDirs();
+
+		test("rejects symlinks and FIFOs without hanging and hashes regular files cleanly", async () => {
+			const worktree = dirs("jabbu-evidence-open-");
+			const file = join(worktree, "ok.txt");
+			writeFileSync(file, "verified-bytes\n");
+			symlinkSync(file, join(worktree, "sym.txt"));
+			expect(Bun.spawnSync(["mkfifo", join(worktree, "pipe.txt")]).exitCode).toBe(0);
+
+			const okRes = await verifyProgressEvidence(worktree, { file: "ok.txt" });
+			expect(okRes).toEqual({
+				ok: true,
+				value: {
+					file: "ok.txt",
+					sha256: createHash("sha256").update("verified-bytes\n").digest("hex"),
+				},
+			});
+
+			const symRes = await verifyProgressEvidence(worktree, { file: "sym.txt" });
+			expect(symRes).toEqual({ ok: false, reason: "evidence.file is a symbolic link: sym.txt" });
+
+			const fifoRes = await within(
+				verifyProgressEvidence(worktree, { file: "pipe.txt" }),
+				5000,
+				"verifyProgressEvidence to reject FIFO without blocking",
+			);
+			expect(fifoRes).toEqual({ ok: false, reason: "evidence.file is not a regular file: pipe.txt" });
 		});
 	});
 });

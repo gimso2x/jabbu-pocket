@@ -625,6 +625,17 @@ describe("discord-rest", () => {
 			});
 		});
 
+		test("passes redirect: error on API fetch requests", async () => {
+			let seenInit: RequestInit | undefined;
+			const fetchImpl = ((_url: string, init?: RequestInit) => {
+				seenInit = init;
+				return Promise.resolve(Response.json({ id: "901" }));
+			}) as unknown as typeof fetch;
+			const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl });
+			await expect(client.createMessage({ channelId: CHANNEL, content: "hi" })).resolves.toEqual({ id: "901" });
+			expect(seenInit?.redirect).toBe("error");
+		});
+
 		test("a large upload outlives the default timeout while bytes are flowing", async () => {
 			const bytes = new Uint8Array(128 * 1024).fill(1);
 			let seenSignal: AbortSignal | undefined;
