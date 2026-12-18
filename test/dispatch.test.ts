@@ -13,7 +13,7 @@ import type { ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { buildFloorsPrompt, spawnSystemPrompt } from "../src/safety/prompt";
 import { openStore } from "../src/store/db";
-import { aliveNotZombie as alive } from "./helpers/process-wait";
+import { aliveNotZombie as alive, killIfAlive } from "./helpers/process-wait";
 import { inlinePromptFile } from "./helpers/prompt-file";
 import { within } from "./helpers/within";
 
@@ -156,7 +156,7 @@ async function abortKillsSleeper(prefix: string, sleeper: string, selfPid = fals
 		await goneWithin(grandchild, 4_000);
 	} finally {
 		// A runner that ignored the signal leaves the sleep behind: clean it up so the failure is the only effect.
-		if (grandchild !== undefined && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+		killIfAlive(grandchild);
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
@@ -718,7 +718,7 @@ describe("qa50b lane H: local worker follow-up and pipe-holding children", () =>
 				if (grandchild !== undefined && alive(grandchild)) return;
 			} finally {
 				// The setsid grandchild is in its own session: the runner cannot kill it, so the test does (its own pid).
-				if (grandchild !== undefined && grandchild > 0 && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+				killIfAlive(grandchild);
 				rmSync(dir, { recursive: true, force: true });
 			}
 		}

@@ -21,7 +21,7 @@ import { checkOmpRuntime } from "../src/omp/runtime-check";
 import { readVersion } from "../src/ops/read-version";
 import { runGit } from "../src/turn/turn-heads";
 import { runBounded } from "./helpers/bounded-child";
-import { alive, until } from "./helpers/process-wait";
+import { alive, killIfAlive, until } from "./helpers/process-wait";
 import { within } from "./helpers/within";
 
 describe("terminate-tree", () => {
@@ -580,7 +580,7 @@ describe("r30-f6-tree-kills", () => {
 		try {
 			expect(alive(pid)).toBe(false);
 		} finally {
-			if (alive(pid)) process.kill(pid, "SIGKILL");
+			killIfAlive(pid);
 		}
 	}
 
@@ -696,7 +696,7 @@ describe("spawn-process-group", () => {
 			await child.exited.catch(() => null);
 			await until(() => !alive(sleeper as number), "the between-waves sleeper dies with the child");
 		} finally {
-			if (sleeper !== undefined && sleeper > 0 && alive(sleeper)) process.kill(sleeper, "SIGKILL");
+			killIfAlive(sleeper);
 			rmSync(root, { recursive: true, force: true });
 		}
 	}, 30_000);

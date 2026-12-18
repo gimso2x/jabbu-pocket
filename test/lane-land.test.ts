@@ -1393,7 +1393,7 @@ describe("lane-land", () => {
 		/** A lane worktree ignoring root `PROGRESS.md` and `extraIgnored`, with `content` written at its root. */
 		async function progressLane(content: string | Uint8Array, extraIgnored: string[] = []) {
 			const repo = makeRepo(repos);
-			writeFileSync(join(repo, ".git", "info", "exclude"), ["/PROGRESS.md", ...extraIgnored].join("\n") + "\n");
+			writeFileSync(join(repo, ".git", "info", "exclude"), `${["/PROGRESS.md", ...extraIgnored].join("\n")}\n`);
 			const lanes = join(home.dir, "lanes");
 			const h = harness({ lanesDir: lanes });
 			const started = await startLandLane(h, repo);
