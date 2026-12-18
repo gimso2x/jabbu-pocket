@@ -384,7 +384,7 @@ describe("cli-low", () => {
 		});
 
 		test("status warns when the daemon accepts but never answers, and still falls back to the database (r36 F1)", async () => {
-			openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
+			openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }).close();
 			// The handler never replies, so the CLI waits out its IPC timeout (the test hook shortens the real 10s).
 			const server = startIpcServer(join(home.dir, "jabbu.sock"), () => new Promise(() => {}));
 			try {
@@ -399,7 +399,7 @@ describe("cli-low", () => {
 		}, 30_000);
 
 		test("status names a bad daemon reply instead of blaming a 10s timeout (r48 CLI F1)", async () => {
-			openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
+			openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }).close();
 			// The daemon answers, but with garbage: reply once the request arrives, so the CLI reads the bad line.
 			const server = Bun.listen({
 				unix: join(home.dir, "jabbu.sock"),
@@ -422,7 +422,7 @@ describe("cli-low", () => {
 		}, 10_000);
 
 		test("status names a closed daemon connection instead of blaming a 10s timeout (r48 CLI F1)", async () => {
-			openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
+			openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }).close();
 			// The daemon takes the request and closes without answering: the CLI must name the close, not a timeout.
 			const server = Bun.listen({
 				unix: join(home.dir, "jabbu.sock"),
@@ -500,7 +500,7 @@ describe("cli-low", () => {
 		});
 
 		test("status falls back to the database without reading the bot token, and works on a db-only home", async () => {
-			openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
+			openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }).close();
 			chmodSync(join(home.dir, "secrets", "discord-bot-token"), 0o644);
 			const loose = await runMain(home.dir, ["status", "--json"]);
 			expect(loose.code, loose.stderr).toBe(0);

@@ -84,7 +84,7 @@ describe("preset model apply before turn", () => {
 
 	beforeEach(() => {
 		dir = tempDir("jabbu-preset-apply-");
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		sessionStore = new FakeSessionStore();
 		drivers = [];
 		lines = [];

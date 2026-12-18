@@ -628,7 +628,6 @@ describe("daemon-thread-handoff", () => {
 				const logs: string[] = [];
 				const log = createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact });
 				const store = openStore({
-					timezone: "Asia/Seoul",
 					path: join(dir, "jabbu.db"),
 					clock: { now: () => Date.now() },
 					redact,

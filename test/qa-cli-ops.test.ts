@@ -290,7 +290,7 @@ describe("qa-ac-cli-ops", () => {
 		const home = newHome("jabbu-qa-ac-restore-");
 		const dbPath = join(home.dir, "jabbu.db");
 		const backupPath = join(home.dir, "backup.db");
-		const live = openBotStore(dbPath, { now: () => 1_000 }, "Asia/Seoul");
+		const live = openBotStore(dbPath, { now: () => 1_000 });
 		live.ensureOrigin("A-BACKUP", join(home.dir, "sessions", "A", "e1"));
 		live.close();
 
@@ -407,7 +407,7 @@ describe("qa-ac-cli-ops", () => {
 				seedOldSession(epochDir, oldDate);
 
 				const dbPath = join(home.dir, "jabbu.db");
-				const store = openBotStore(dbPath, { now: () => GC_OLD }, "Asia/Seoul");
+				const store = openBotStore(dbPath, { now: () => GC_OLD });
 				store.ensureOrigin(originKey, epochDir);
 				store.close();
 
@@ -461,7 +461,7 @@ describe("qa-ac-cli-ops", () => {
 		const RECENT = GC_NOW - 89 * 24 * 60 * 60 * 1000;
 		const home = newHome("jabbu-qa-ac-board-gc-");
 		const dbPath = join(home.dir, "jabbu.db");
-		const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
+		const store = openBotStore(dbPath, { now: () => OLD });
 		const addLane = (name: string, title: string, closed: boolean) => {
 			store.insertLane({
 				name,
@@ -536,7 +536,7 @@ describe("qa-ac-cli-ops", () => {
 	test("gcSessions dry-run and run match on expiring thread origins with board_reads", () => {
 		const home = newHome("jabbu-qa-ac-board-sessions-");
 		const originKey = "discord/ch/100000000000000001/t/200000000000000009";
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => GC_OLD }, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => GC_OLD });
 		store.ensureOrigin(originKey, sessionDirFor(join(home.dir, "sessions"), originKey, 1));
 		store.laneBoard.markRead(originKey, "general", 5);
 		store.close();
@@ -704,7 +704,7 @@ describe("qa-ad-cli-ops", () => {
 			const OLD = NOW - 45 * DAY_MS;
 			const YOUNG = NOW - 5 * DAY_MS;
 			const dbPath = join(home.dir, "jabbu.db");
-			const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
+			const store = openBotStore(dbPath, { now: () => OLD });
 			store.close();
 
 			const totalExpired = 550;
@@ -777,7 +777,7 @@ describe("qa-ad-cli-ops", () => {
 				for (const dir of [badEpoch, goodEpoch, dmEpoch1, dmEpoch2]) seedOldSession(dir, oldDate);
 
 				const dbPath = join(home.dir, "jabbu.db");
-				const store = openBotStore(dbPath, { now: () => GC_OLD }, "Asia/Seoul");
+				const store = openBotStore(dbPath, { now: () => GC_OLD });
 				store.ensureOrigin(badThread, badEpoch);
 				store.ensureOrigin(goodThread, goodEpoch);
 				store.ensureOrigin(dmOrigin, dmEpoch1);
@@ -834,7 +834,7 @@ describe("qa-ad-cli-ops", () => {
 			const omp = fakeOmp(tempRoot, 'echo "omp/1.0.0"');
 			expect(initCommand(["--owner", OWNER, "--app-id", APP, "--omp", omp], { JABBU_HOME: home })).toBe(0);
 
-			const store = openBotStore(join(home, "jabbu.db"), { now: () => 1_000 }, "Asia/Seoul");
+			const store = openBotStore(join(home, "jabbu.db"), { now: () => 1_000 });
 			store.close();
 
 			const gcRes = await runCliCaptured(["gc", "--dry-run"], { JABBU_HOME: home });

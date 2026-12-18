@@ -320,7 +320,7 @@ describe("toolcall body leak: mailbox", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-leak-mb-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		raw = new Database(join(dir, "jabbu.db"));
 		logLines = [];
 	});

@@ -163,7 +163,7 @@ describe("stop-path answer guards", () => {
 	test("collectTurnAnswer logs once and emits REPETITION_LOOP_NOTICE", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-rep-answer-"));
 		const clock = new FakeClock(Date.UTC(2026, 11, 15));
-		const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		const store = openBotStore(join(dir, "jabbu.db"), clock);
 		const logs: string[] = [];
 		try {
 			const originKey = "discord/dm/200000000000000001";
@@ -210,7 +210,7 @@ describe("mailbox live stream repetition abort", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-rep-mailbox-"));
 		clock = new FakeClock(Date.UTC(2026, 11, 15));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 	});
 
 	afterEach(async () => {

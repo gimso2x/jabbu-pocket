@@ -236,7 +236,7 @@ describe("qa-ad-lanes-tasks", () => {
 
 		config = { ...config, model: "anthropic/claude-opus-5-5" };
 		const clock = { now: () => now };
-		const store = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		const store = openBotStore(join(home.dir, "jabbu.db"), clock);
 		const sessionsRoot = join(home.dir, "sessions");
 		const sessions = new FakeSessionStore();
 		const transport = new WaitingDiscordTransport();

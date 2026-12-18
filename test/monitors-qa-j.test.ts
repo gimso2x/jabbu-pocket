@@ -76,7 +76,7 @@ describe("owner notice incidents (qa-j)", () => {
 	// qa n69: with no owner destination the incident must not be consumed; the next failure after one exists alerts.
 	test("a failure with nowhere to send it does not use up the incident", () => {
 		let t = 1_700_000_000_000;
-		const store = openStore({ timezone: "Asia/Seoul", path: join(dir, "store.db"), clock: { now: () => t }, redact });
+		const store = openStore({ path: join(dir, "store.db"), clock: { now: () => t }, redact });
 		const mon = store.monitors.addMonitor(scriptSpec("m", [join(dir, "scripts", "t.sh")]));
 		const failOnce = () => {
 			t += 60_000;
@@ -99,7 +99,7 @@ describe("owner notice incidents (qa-j)", () => {
 
 	test("a check-error streak with nowhere to send it alerts once a destination exists", () => {
 		let t = 1_700_000_000_000;
-		const store = openStore({ timezone: "Asia/Seoul", path: join(dir, "store2.db"), clock: { now: () => t }, redact });
+		const store = openStore({ path: join(dir, "store2.db"), clock: { now: () => t }, redact });
 		const mon = store.monitors.addMonitor(scriptSpec("m2", [join(dir, "scripts", "t2.sh")]));
 		const fail = () => {
 			t += 60_000;
@@ -123,7 +123,7 @@ describe("owner notice incidents (qa-j)", () => {
 	// r28 F3: an expired terminal-failure notice must not consume the incident; the next failure alerts again.
 	test("an expired monitor notice re-arms the incident: the next terminal failure alerts again", () => {
 		let t = 1_700_000_000_000;
-		const store = openStore({ timezone: "Asia/Seoul", path: join(dir, "store3.db"), clock: { now: () => t }, redact });
+		const store = openStore({ path: join(dir, "store3.db"), clock: { now: () => t }, redact });
 		const mon = store.monitors.addMonitor(scriptSpec("m3", [join(dir, "scripts", "t3.sh")]));
 		store.ensureOrigin(DM_ORIGIN, "sess/e1");
 		store.recordInbound({

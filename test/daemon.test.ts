@@ -100,7 +100,7 @@ describe("daemon", () => {
 	const MANUAL_SWEEPS = { sweepMs: 3_600_000, gateSweepMs: 0 };
 
 	/** The test home's ledger, opened beside (or after) the daemon: the daemon's own store closes with `stop()`. */
-	const homeStore = () => openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+	const homeStore = () => openBotStore(join(home.dir, "jabbu.db"), clock);
 
 	/** Seeds the DM origin's inbound row for message `n`, marked dispatched when `dispatch` is given; returns its ref. */
 	function seedInbound(n: number, textRef: string, dispatch?: DispatchInput): string {
@@ -1557,7 +1557,7 @@ describe("daemon-repeated-failures", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-repeated-"));
 		clock = new FakeClock();
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		posts = [];
 		routable = true;
 		alerts = new RepeatedFailureAlerts({

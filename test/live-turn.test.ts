@@ -207,7 +207,7 @@ describe("OriginMailbox live view", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-live-"));
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		drivers = [];
 		progress = [];
 		logLines = [];

@@ -128,7 +128,7 @@ beforeAll(() => {
 	if (!runnable) return;
 	llm = startMockLlm();
 	env = createOmpMockEnv(llm.baseUrl);
-	store = openBotStore(join(env.root, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+	store = openBotStore(join(env.root, "jabbu.db"), { now: () => now });
 	const slash = MOCK_MODEL.indexOf("/");
 	router = new OriginRouter({
 		timezone: "Asia/Seoul",
@@ -306,7 +306,7 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 					"",
 				].join("\n"),
 			);
-			const laneStore = openBotStore(join(laneEnv.root, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+			const laneStore = openBotStore(join(laneEnv.root, "jabbu.db"), { now: () => now });
 			const laneOrigin = laneOriginKey("first-reply-e2e");
 			laneStore.ensureOrigin(laneOrigin, sessionDirFor(laneEnv.sessionsRoot, laneOrigin, 1));
 			laneStore.setOriginSettings(laneOrigin, { model: "mock/scripted-reason", thinking: "high" });

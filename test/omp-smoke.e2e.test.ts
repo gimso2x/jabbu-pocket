@@ -79,7 +79,7 @@ async function command(text: string): Promise<string> {
 beforeAll(() => {
 	if (!enabled) return;
 	dir = mkdtempSync(join(tmpdir(), "jabbu-smoke-"));
-	store = openBotStore(join(dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+	store = openBotStore(join(dir, "jabbu.db"), { now: () => now });
 	router = new OriginRouter({
 		timezone: "Asia/Seoul",
 		store,

@@ -37,7 +37,7 @@ function seedLedger(path: string, autoVacuum?: 2): void {
 		raw.run("PRAGMA auto_vacuum = 2");
 		raw.close();
 	}
-	const store = openBotStore(path, { now: () => NOW }, "Asia/Seoul");
+	const store = openBotStore(path, { now: () => NOW });
 	store.close();
 }
 

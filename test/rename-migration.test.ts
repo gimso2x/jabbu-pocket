@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 const clock = { now: () => 1_700_000_000_000 };
-const open = () => openStore({ path, clock, timezone: "Asia/Seoul", redact: (text: string) => text });
+const open = () => openStore({ path, clock, redact: (text: string) => text });
 
 const OLD_LANE = "ompbot/work/fix-login";
 const NEW_LANE = "jabbu/work/fix-login";

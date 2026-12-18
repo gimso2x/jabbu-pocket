@@ -473,7 +473,7 @@ describe("lane-after-queue", () => {
 			};
 			const now = 1_800_000_000_000;
 			const clock = { now: () => now };
-			const store = openBotStore(join(home.dir, "mention-regression.db"), clock, "Asia/Seoul");
+			const store = openBotStore(join(home.dir, "mention-regression.db"), clock);
 			try {
 				store.insertLane({
 					name: "first",

@@ -52,7 +52,7 @@ let sessionStore: FakeSessionStore;
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-cost-cap-"));
 	clock = new FakeClock(T0);
-	store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
+	store = openStore({ path: join(dir, "jabbu.db"), clock, redact });
 	drivers = [];
 	logLines = [];
 	escalations = [];

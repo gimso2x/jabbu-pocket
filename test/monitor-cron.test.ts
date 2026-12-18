@@ -716,7 +716,7 @@ describe.skipIf(process.platform === "win32")("monitor-tools", () => {
 	describe("status shows log health", () => {
 		test("the read-only report carries the live log file and renders its line", () => {
 			const dbPath = join(home.dir, "logs.db");
-			const store = openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul");
+			const store = openBotStore(dbPath, { now: () => NOW });
 			try {
 				store.ensureOrigin(ORIGIN, "/s/dm");
 			} finally {
@@ -736,7 +736,7 @@ describe.skipIf(process.platform === "win32")("monitor-tools", () => {
 	describe("status groups thread sessions", () => {
 		test("thread origins collapse into one `<channel> × N스레드` line; DM and channel origins stay listed", () => {
 			const dbPath = join(home.dir, "threads.db");
-			const store = openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul");
+			const store = openBotStore(dbPath, { now: () => NOW });
 			try {
 				store.ensureOrigin(ORIGIN, "/s/dm");
 				store.ensureOrigin(CHANNEL_ORIGIN, "/s/ch");
@@ -777,7 +777,7 @@ describe.skipIf(process.platform === "win32")("monitor-tools", () => {
 
 		test("the text and the read-only database report show count, name and Seoul time", async () => {
 			const dbPath = join(home.dir, "full.db");
-			const store = openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul");
+			const store = openBotStore(dbPath, { now: () => NOW });
 			try {
 				const built = buildMonitorTools({
 					timezone: "Asia/Seoul",

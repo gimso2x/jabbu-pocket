@@ -65,7 +65,7 @@ const REQUEST = `확인해 줘 ${PHONE}`;
 
 function seed(): void {
 	const dbPath = join(home, "jabbu.db");
-	openStore({ timezone: "Asia/Seoul", path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
+	openStore({ path: dbPath, clock: { now: () => NOW }, redact: (text) => text }).close();
 	const sessionDir = join(home, "sessions", "o", "e1");
 	mkdirSync(sessionDir, { recursive: true });
 	sessionFile = join(sessionDir, "s.jsonl");

@@ -52,7 +52,6 @@ test("#9: disabling a monitor mid-check drops late error/met results and blocks 
 	const store = openStore({
 		path: join(h.dir, "jabbu.db"),
 		clock: { now: () => now },
-		timezone: "Asia/Seoul",
 		redact,
 	});
 	cleanups.push(() => store.close());
@@ -93,7 +92,7 @@ test("#10: editing a script monitor's trigger resets check_error_streak and reso
 	const scriptB = writeExecScript(join(h.dir, "scripts"), "b.sh", "#!/bin/sh\nexit 0\n");
 	let now = 1_700_000_000_000;
 	const dbPath = join(h.dir, "jabbu.db");
-	const store = openStore({ path: dbPath, clock: { now: () => now }, timezone: "Asia/Seoul", redact });
+	const store = openStore({ path: dbPath, clock: { now: () => now }, redact });
 	cleanups.push(() => store.close());
 
 	const origin = `discord/dm/${OWNER_DM}`;

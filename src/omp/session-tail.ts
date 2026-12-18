@@ -5,7 +5,7 @@
  */
 import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { sep } from "node:path";
-import { redact, redactThenClip } from "../redact";
+import { redactThenClip } from "../redact";
 import { scanLinesBackward, splitLines, TAIL_SCAN_CHUNK_BYTES } from "./tail-scan";
 import { isRecord } from "./type-guards";
 
@@ -139,26 +139,12 @@ export function lastAssistantProgram(path: string): string {
 export function parseLastAssistantOutput(stdout: string): AssistantTail | undefined {
 	const parsed = parseSessionLine(stdout);
 	if (parsed === undefined) throw new Error("session tail output is not JSON");
-	// A reader error can carry a path: mask it here, so the owner reply and the sweeper log only see the
+	// A reader error can carry a path: mask it here, so the owner reply and the logs only see the
 	// redacted form. The remote home root is already gone at the source (strerror only); this is the second layer.
 	if (typeof parsed.error === "string") throw new Error(redactThenClip(parsed.error, 200));
 	if (parsed.lines === null) return undefined;
 	if (!Array.isArray(parsed.lines)) throw new Error("session tail output has no lines");
 	return lastAssistantIn(parsed.lines.map((line) => (typeof line === "string" ? parseSessionLine(line) : undefined)));
-}
-
-/** The first tool call of the tail's assistant message with no `toolResult` of the same id after it. */
-export function pendingToolCall(found: AssistantTail): JsonRecord | undefined {
-	const content = Array.isArray(found.message.content) ? found.message.content.filter(isRecord) : [];
-	const answered = new Set(
-		found.after
-			.map(messageOf)
-			.filter((message) => message?.role === "toolResult" && typeof message.toolCallId === "string")
-			.map((message) => message?.toolCallId as string),
-	);
-	return content.find(
-		(block) => block.type === "toolCall" && !(typeof block.id === "string" && answered.has(block.id)),
-	);
 }
 
 /** A finished tool call of a session: the tool's name, whether it failed, and the text its result carried. */
@@ -199,47 +185,11 @@ export function findToolCallResult(path: string, toolCallId: string): ToolCallRe
 	};
 }
 
-/** What a worker's last answer is, for the question check. */
-export interface LastAnswer {
-	/** The text blocks of the last assistant message, joined by newlines. */
-	text: string;
-	/** It ended on an error (`stopReason: "error"` or an `errorMessage`). */
-	errored: boolean;
-	/** It has a tool call with no result yet (an `ask` or a tool approval). */
-	pendingTool: boolean;
-	/** A `user` message came after it (an answer or a prompt is already in). */
-	userAfter: boolean;
-}
-
-export function lastAnswerOf(found: AssistantTail): LastAnswer {
+/** The text blocks of the tail's assistant message, joined by newlines. */
+export function lastAnswerText(found: AssistantTail): string {
 	const content = Array.isArray(found.message.content) ? found.message.content.filter(isRecord) : [];
-	const text = content
+	return content
 		.filter((block) => block.type === "text" && typeof block.text === "string")
 		.map((block) => block.text as string)
 		.join("\n");
-	const error = typeof found.message.errorMessage === "string" ? found.message.errorMessage : "";
-	return {
-		text,
-		errored: found.message.stopReason === "error" || error !== "",
-		pendingTool: pendingToolCall(found) !== undefined,
-		userAfter: found.after.some((line) => messageOf(line)?.role === "user"),
-	};
-}
-
-/** Whether a text ends on a question: its last non-empty line, trimmed, ends with `?` or `？`. */
-export function endsWithQuestion(text: string): boolean {
-	const last = text
-		.split("\n")
-		.map((line) => line.trim())
-		.findLast((line) => line !== "");
-	return last !== undefined && /[?？]$/.test(last);
-}
-
-/**
- * The answer's text, masked whole, when the worker stopped on a question in prose; an error end, a pending tool call or
- * a later user message is no such stop.
- */
-export function questionOf(answer: LastAnswer): string | undefined {
-	if (answer.errored || answer.pendingTool || answer.userAfter) return undefined;
-	return endsWithQuestion(answer.text) ? redact(answer.text) : undefined;
 }

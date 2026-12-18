@@ -330,7 +330,7 @@ const MSG_ID = "700000000000000100";
 
 async function buildAdapter(opts: { mediaRoot?: string | null } = {}) {
 	const clock = { now: () => LIVE_MS };
-	const store = openStore({ timezone: "Asia/Seoul", path: join(dir, "bot.db"), clock, redact });
+	const store = openStore({ path: join(dir, "bot.db"), clock, redact });
 	const transport = new FakeDiscordTransport();
 	const core: CoreSink = {
 		onInbound(m) {
@@ -1003,7 +1003,7 @@ describe("store cursors", () => {
 	test("round-trip, overwrite, delete, unicode/odd keys, key-space separation and persistence across reopen", () => {
 		const clock = { now: () => 1_800_000_000_000 };
 		const path = join(dir, "cursors.db");
-		let store = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		let store = openStore({ path, clock, redact });
 		const keys = [
 			discordCursorKey(CHANNEL),
 			`${discordCursorKey(CHANNEL)}:sibling`,
@@ -1035,7 +1035,7 @@ describe("store cursors", () => {
 		expect(store.getCursor(keys[2] as string)).toBe(value(2));
 
 		store.close();
-		store = openStore({ timezone: "Asia/Seoul", path, clock, redact });
+		store = openStore({ path, clock, redact });
 		cleanups.push(() => store.close());
 		expect(store.getCursor(keys[2] as string)).toBe(value(2));
 		expect(store.getCursor(keys[1] as string)).toBeUndefined();

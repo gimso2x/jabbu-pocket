@@ -74,7 +74,6 @@ describe("ops-lanes-regressions", () => {
 			const store = openStore({
 				path: join(home, "jabbu.db"),
 				clock: { now: () => 1_700_000_000_000 },
-				timezone: "Asia/Seoul",
 				redact: (text: string) => text,
 			});
 			store.close();

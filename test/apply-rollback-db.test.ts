@@ -41,7 +41,6 @@ function writeLedger(path: string, version: number, tables = false): void {
 	const store = openStore({
 		path,
 		clock: { now: () => Date.now() },
-		timezone: "Asia/Seoul",
 		redact: (text: string) => text,
 	});
 	store.close();

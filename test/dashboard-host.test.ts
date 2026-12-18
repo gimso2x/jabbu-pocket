@@ -132,7 +132,7 @@ describe("dashboard-p0-upgrade", () => {
 	const render = (snap: DashboardSnapshot, view = "inbox"): string => renderDashboardMain(snap, NOW, { view });
 
 	const initStore = (path: string): void =>
-		openStore({ timezone: "Asia/Seoul", path, clock: { now: () => NOW }, redact: (text) => text }).close();
+		openStore({ path, clock: { now: () => NOW }, redact: (text) => text }).close();
 
 	describe("host metrics collection and parsers", () => {
 		test("parseMeminfo parses MemAvailable, falls back to MemFree+Buffers+Cached, and clamps", () => {
@@ -1168,7 +1168,7 @@ describe("dashboard-host-checks", () => {
 		home = makeTempDir("jabbu-hostchecks-");
 		// The snapshot's 알림·턴·TASK sections read the home database: since qa-z #23 an unreadable section is a briefing
 		// line of its own, so these tests get a fresh empty store instead of asserting around "읽지 못함" noise.
-		openBotStore(join(home, "jabbu.db"), { now: () => NOW }, "Asia/Seoul").close();
+		openBotStore(join(home, "jabbu.db"), { now: () => NOW }).close();
 		clearHostChecksCache();
 	});
 	const check = (id: string, state: string, extra: Record<string, unknown> = {}) => ({

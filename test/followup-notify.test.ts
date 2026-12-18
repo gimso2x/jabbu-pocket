@@ -964,7 +964,7 @@ describe("followup-timer", () => {
 		let store: Store | undefined;
 		const clock = { now: () => T0 };
 		const open = (): Store => {
-			store = openStore({ path: join(dir, "jabbu.db"), clock, timezone: "Asia/Seoul", redact: (text: string) => text });
+			store = openStore({ path: join(dir, "jabbu.db"), clock, redact: (text: string) => text });
 			return store;
 		};
 		const input = (label: string) => ({

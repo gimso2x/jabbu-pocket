@@ -175,7 +175,7 @@ describe("presets", () => {
 
 		const open = (): void => {
 			dir = tempDir("jabbu-presets-");
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			store.ensureOrigin(CHANNEL, join(dir, "sessions"));
 		};
 
@@ -253,7 +253,7 @@ describe("presets", () => {
 
 		test("names the preset in force, marks it, and shows each block's settings", () => {
 			dir = tempDir("jabbu-presets-list-");
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			store.ensureOrigin(CHANNEL, join(dir, "sessions"));
 			store.setCursor(presetCursorKey(CHANNEL), "claude");
 			const text = presetListText(PRESETS, store, THREAD);
@@ -290,7 +290,7 @@ describe("presets", () => {
 
 		test("lists, switches (stopping the child), and clears", async () => {
 			dir = tempDir("jabbu-presets-cmd-");
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			store.ensureOrigin(CHANNEL, join(dir, "sessions"));
 			stopped = 0;
 			lines = [];
@@ -310,7 +310,7 @@ describe("presets", () => {
 
 		test("an unknown or ambiguous name changes nothing", async () => {
 			dir = tempDir("jabbu-presets-cmd2-");
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			store.ensureOrigin(CHANNEL, join(dir, "sessions"));
 			stopped = 0;
 			lines = [];
@@ -410,7 +410,7 @@ describe("presets", () => {
 
 		const openStore = (): void => {
 			dir = tempDir("jabbu-presets-tool-");
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			store.ensureOrigin(CHANNEL, join(dir, "sessions"));
 			stopped = [];
 			lines = [];
@@ -457,7 +457,7 @@ describe("presets", () => {
 		/** A tool built once; `config` is the live object a reload mutates afterwards. */
 		function toolOverLiveConfig(presets: Record<string, PresetConfig> | undefined) {
 			const dir = tempDir("jabbu-reload-preset-");
-			const store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			const store = openBotStore(join(dir, "jabbu.db"), clock);
 			store.ensureOrigin(CHANNEL, join(dir, "sessions"));
 			const config: { presets?: Record<string, PresetConfig> } = presets === undefined ? {} : { presets };
 			const ctx = {
@@ -553,7 +553,7 @@ describe("presets", () => {
 		beforeEach(() => {
 			dir = tempDir("jabbu-presets-route-");
 			sessionsRoot = join(dir, "sessions");
-			store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
 			store.ensureOrigin(ORIGIN, sessionsRoot);
 			drivers = [];
 			driverOptions = {};
@@ -628,7 +628,7 @@ describe("preset-board", () => {
 
 	const open = (): void => {
 		dir = tempDir("jabbu-preset-board-");
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		transport = new FakeDiscordTransport();
 		channels = registryOf(new DiscordChannel(transport, { ownerUserId: OWNER }));
 		lines = [];

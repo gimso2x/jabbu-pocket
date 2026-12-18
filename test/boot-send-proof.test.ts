@@ -179,7 +179,7 @@ describe("boot recovery of sending rows", () => {
 
 	beforeEach(() => {
 		dir = tempDir("jabbu-boot-send-proof-");
-		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
+		store = openBotStore(join(dir, "jabbu.db"), clock);
 		logs = [];
 		log = createLogger({ sink: (line) => logs.push(line), clock, redact });
 		sessionDir = sessionDirFor(join(dir, "sessions"), ORIGIN, 1);

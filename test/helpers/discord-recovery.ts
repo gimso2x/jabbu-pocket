@@ -18,7 +18,6 @@ export const RECOVERY_GUILD = "300000000000000001";
 export function openRecoveryStore(dirs: string[], prefix: string): { dir: string; store: Store } {
 	const dir = trackedTempDir(dirs, prefix);
 	const store = openStore({
-		timezone: "Asia/Seoul",
 		path: join(dir, "db.sqlite"),
 		clock: { now: () => 1_000 },
 		redact,

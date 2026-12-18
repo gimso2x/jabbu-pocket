@@ -31,7 +31,7 @@ describe("deliveries-cross-process", () => {
 	test("ack of held deliveries while another process keeps writing the ledger: every row resolves, no SQLITE_BUSY", async () => {
 		const path = join(dir, "jabbu.db");
 		const origin = "discord/dm/200000000000000001";
-		const store = openBotStore(path, { now: () => Date.now() }, "Asia/Seoul");
+		const store = openBotStore(path, { now: () => Date.now() });
 		store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
 		store.close();
 		const seed = new Database(path, { strict: true });
@@ -187,7 +187,7 @@ describe("deliveries-ambiguous", () => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-deliveries-"));
 		dbPath = join(dir, "jabbu.db");
 		clock = new FakeClock(1_800_000_000_000);
-		store = openStore({ timezone: "Asia/Seoul", path: dbPath, clock, redact });
+		store = openStore({ path: dbPath, clock, redact });
 	});
 
 	afterEach(async () => {
@@ -303,7 +303,7 @@ describe("deliveries-ambiguous", () => {
 			expect(row(id)?.state).toBe("failed_ambiguous");
 			// A reopen never moves a held row: only the owner's ack/resend does, at any age.
 			store.close();
-			store = openStore({ timezone: "Asia/Seoul", path: dbPath, clock, redact });
+			store = openStore({ path: dbPath, clock, redact });
 			expect(row(id)?.state).toBe("failed_ambiguous");
 		});
 	});
@@ -317,7 +317,7 @@ describe("deliveries-ambiguous", () => {
 				store.recordAnswer({ originKey: CH_ORIGIN, opRef: "op-ok", threadRef: "t", parts: ["보낸 답"] }),
 			);
 			store.close();
-			store = openStore({ timezone: "Asia/Seoul", path: dbPath, clock, redact });
+			store = openStore({ path: dbPath, clock, redact });
 			expect(store.listAmbiguous().map((r) => r.deliveryId)).toEqual([first, second]);
 			expect(store.listAmbiguous().map((r) => r.body)).toEqual(["첫째", "둘째"]);
 			expect(other.deliveryId).toBeGreaterThan(second);
@@ -393,7 +393,7 @@ describe("deliveries-ambiguous", () => {
 			const listed = await cli("list");
 			expect(listed.code).toBe(1);
 			expect(listed.stderr).toContain("no ledger at");
-			store = openStore({ timezone: "Asia/Seoul", path: dbPath, clock, redact });
+			store = openStore({ path: dbPath, clock, redact });
 		});
 
 		test("a partial ledger without the deliveries table: a plain sentence, exit 1, never SQLite's no such table", async () => {
@@ -407,7 +407,7 @@ describe("deliveries-ambiguous", () => {
 				expect([ran.code, ran.stdout, ran.stderr]).toEqual([1, "", expected]);
 			}
 			// The advice holds: the daemon's first open creates the table, and the same read then answers normally.
-			store = openStore({ timezone: "Asia/Seoul", path: dbPath, clock, redact });
+			store = openStore({ path: dbPath, clock, redact });
 			expect(await cli("list")).toMatchObject({ code: 0, stdout: "no ambiguous deliveries\n" });
 		});
 	});

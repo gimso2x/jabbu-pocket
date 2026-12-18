@@ -26,7 +26,6 @@ describe("log-routing", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-log-routing-"));
 		store = openStore({
-			timezone: "Asia/Seoul",
 			path: join(dir, "jabbu.db"),
 			clock,
 			redact,
@@ -130,7 +129,7 @@ describe("log-routing", () => {
 			});
 			expect(copies()).toHaveLength(1);
 
-			const plain = openStore({ timezone: "Asia/Seoul", path: join(dir, "plain.db"), clock, redact });
+			const plain = openStore({ path: join(dir, "plain.db"), clock, redact });
 			try {
 				plain.ensureOrigin(`discord/dm/${DM}`, "sess");
 				plain.recordAnswer({

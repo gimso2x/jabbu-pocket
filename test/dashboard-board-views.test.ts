@@ -368,7 +368,7 @@ describe("dashboard-channel-board", () => {
 
 	function withDb(dir: string, fn: (db: Database) => void): void {
 		const path = join(dir, "jabbu.db");
-		openStore({ timezone: "Asia/Seoul", path, clock: { now: () => NOW }, redact: (s) => s }).close();
+		openStore({ path, clock: { now: () => NOW }, redact: (s) => s }).close();
 		const db = new Database(path, { strict: true });
 		try {
 			fn(db);
