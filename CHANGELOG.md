@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 재시작 복구(#1907, I1): 재시작으로 끊겨 `sending`으로 남은 입력을 세션 파일로 가립니다. 보내기 직전에 읽어 둔 세션 끝 entry(`entry_cursor`) 뒤에 그 입력의 user entry가 있으면 보류 없이 `dispatched`로 되돌려 기존 복구가 답이나 끊김 공지로 정리하고(`boot_send_reached`), 다시 보내지 않습니다. 다른 omp 프로세스가 세션을 잡고 있지 않고(`omp session lease`) 파일을 끝까지 읽었는데 그 뒤에 user entry가 하나도 없으면 입력이 닿지 않은 것이 확실하므로 `pending`으로 돌려 한 번만 자동으로 다시 보냅니다(`boot_send_resend`, 장부의 `uncertain_reason = boot_resend`가 기록이고 오너 `!queue retry`와 같은 한 번 예산을 씁니다). 파일·커서·점유 확인이 하나라도 모자라거나 같은 커서의 `sending` 행이 여럿이거나 이미 한 번 자동 재전송한 행(`uncertain_reason`이 이미 있는 행)이면 지금처럼 `uncertain`과 오너 공지입니다. 프롬프트에 표지를 넣지 않고 새 상태·전이도 없습니다. TLA+ `Mailbox.tla`의 `Boot`와 write-ahead 단계(`*_wa`)를 이에 맞췄고 `broken-boot-resend-reached.cfg`가 틀린 판정을 `DispatchAtMostOnce`로 잡습니다.
 - 질문 카드 취소: 오너가 열린 질문 카드에 `취소`로 답해 omp가 그 턴을 `aborted`로 끝내면 실패로 세지 않고 `answered`로 닫아 한 줄 안내만 보냅니다. 연속 실패 수는 오르지 않습니다.
 - 실패 분류: 같은 도구 호출 반복으로 멈춘 턴을 새 실패 종류 `stuck_loop`로 분류하고, 실패 안내와 현황판 실패 집계에 그 이름을 씁니다.
 - 입수 장부(D1 후속): 레인이 대화 스레드를 맡거나 놓은 뒤 재시작이 그 스레드의 옛 메시지를 다시 읽어 다른 origin으로 넘겨도 `inbound_identity_conflict`로 세지 않습니다(첫 행 유지는 그대로). 같은 id가 다른 스레드로 오면 여전히 `origin,thread` 충돌입니다.

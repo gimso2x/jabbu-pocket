@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { INTERRUPTED_NOTICE } from "../channel/failure-notice";
 import type { DriverFactory } from "../core/mailbox";
+import { settleBootSendingRows } from "../core/mailbox-boot-proof";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
@@ -32,12 +33,12 @@ export interface RecoveryDeps {
 	/** Home holding {@link RESTART_CUT_FILE}; absent, no turn is resumed (every unfinished one is interrupted). */
 	homeDir?: string;
 	now?: () => number;
+	/** The daemon's session lease check; absent, no `sending` row is proven never sent (only proven sent); only a `free` answer lets recovery switch a fresh mismatch back to the expected session. */
+	checkSessionLease?: (originKey: string, sessionFile: string) => Promise<SessionLeaseCheck>;
 	/** Repositories whose `.git/index.lock` a resumed turn of this origin is told about (its cwd). */
 	lockRepos?: (originKey: string) => readonly string[];
 	/** A dead turn's wiki turn note: the daemon's `recordTurn`; absent = the turn leaves no turn note. */
 	recordDeadTurnHeads?: (turn: CommittedTurn) => Promise<void>;
-	/** The session lease query; only a `free` answer lets recovery switch a fresh mismatch back to the expected session. */
-	checkSessionLease?: (originKey: string, sessionFile: string) => Promise<SessionLeaseCheck>;
 }
 
 export interface RecoveryResult {
@@ -57,7 +58,21 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 	const cutTurnsOf = (): Map<string, RestartCutEntry> =>
 		(cutTurns ??= deps.homeDir === undefined ? new Map() : readRestartCut(deps.homeDir, (deps.now ?? Date.now)(), log));
 	result.toolFreeClosed = (await settleBootToolFreeRows(deps)) || undefined;
-	settleDeadProcessRows(store, log, (deps.now ?? Date.now)());
+	// After the tool-free closure above, before the park: a `sending` row the session file proves reached its child goes
+	// back to `dispatched` (answered or interrupted below), one it proves never did goes back to `pending` once.
+	let unproven: Map<string, string>;
+	try {
+		unproven = await settleBootSendingRows({
+			store,
+			log,
+			...(deps.checkSessionLease === undefined ? {} : { checkSessionLease: deps.checkSessionLease }),
+		});
+	} catch (error) {
+		// A failed proof stage must not block parking the rows or recovering dispatched turns below.
+		log.warn("boot_send_proof_failed", { error: String(error) });
+		unproven = new Map();
+	}
+	settleDeadProcessRows(store, log, (deps.now ?? Date.now)(), unproven);
 	sweepOrphanTurnHeads({ store, log });
 	const byOrigin = new Map<string, Map<string, InboundRow[]>>();
 	for (const row of store.listInbound({ state: "dispatched" })) {

@@ -22,8 +22,9 @@ CONSTANTS
     BugAnyOrder,        \* drain이 첫 행이 아닌 아무 행이나 고른다
     BugNoStartGuard,    \* #startTurn이 child를 띄우는 동안에도 drain이 돈다
     BugRecoverConfirmed,\* 재시작 recover가 confirmed delivery도 pending으로 돌린다
-    BugRateLimitCounts,\* rate_limited가 시도 횟수를 하나 올린다
-    BugAutoResendRepeat \* 자동 재전송 표지를 이미 썼는데도 불확실이면 또 자동 재전송한다
+    BugRateLimitCounts, \* rate_limited가 시도 횟수를 하나 올린다
+    BugAutoResendRepeat, \* 자동 재전송 표지를 이미 썼는데도 불확실이면 또 자동 재전송한다
+    BugBootResendReached \* 부팅 복구가 세션 증거 없이 닿았던 sending 행(sends > 0)도 pending으로 돌려 다시 보낸다
 
 Origins == {"o1", "o2"}
 Rows == 1..3
@@ -38,14 +39,14 @@ KindsOf(r) == CASE r = 1 -> Kinds [] r = 2 -> {"owner"} [] OTHER -> {"auto"}
 RowStates == {"none", "pending", "sending", "dispatched", "closed", "uncertain"}
 \* NoLostRow가 기다리는 끝: pending을 벗어난 상태
 LeftPending == {"dispatched", "closed", "uncertain"}
-Steps == {"", "steer", "steer_sent", "start", "start_sent"}
+Steps == {"", "steer", "steer_wa", "steer_sent", "start", "start_wa", "start_sent"}
 DeliveryStates == {"pending", "inflight", "confirmed", "failed_ambiguous", "expired"}
 
 VARIABLES
     rstate,     \* inbound 행 상태 (none = 아직 안 들어옴)
     kind,       \* 행 종류 (들어올 때 정한다)
     sends,      \* 마지막 `/queue retry` 뒤로 행 글이 omp child에 닿은 횟수 (prompt + steer)
-    retried,    \* 오너가 `/queue retry`를 이미 썼다 (행마다 한 번: 끝없는 재시도·원장 실패 고리를 막는다)
+    retried,    \* 오너가 `/queue retry`를 이미 썼거나 부팅 복구가 한 번 자동 재전송했다 (행마다 한 번: 끝없는 재시도·원장 실패 고리를 막는다)
     fifoOut,    \* OriginFifo에서 빠지는 행: steer로 합쳐짐·동결 보류·steer 상한 이월·`/queue retry`
     step,       \* 진행 중인 #dispatch 단계
     turn,       \* origin별 턴: "none" | "running" | "final"(final 도착, #onFinal 대기)
@@ -102,7 +103,7 @@ Folded(r) ==
 Pend(o) == {r \in Rows : rstate[r] = "pending" /\ OriginOf[r] = o}
 \* 직렬 체인이 이 origin의 #dispatch 하나를 기다리는 중
 Busy(o) == \E r \in Rows : OriginOf[r] = o /\ step[r] # ""
-Starting(o) == {r \in Rows : OriginOf[r] = o /\ step[r] \in {"start", "start_sent"}}
+Starting(o) == {r \in Rows : OriginOf[r] = o /\ step[r] \in {"start", "start_wa", "start_sent"}}
 \* 새 턴을 받은 순서대로 시작해야 하는 일반 행
 Plain(r) == kind[r] \in {"owner", "auto"}
 \* delivery가 처음 모양이다. inbound 행은 이때만 들어온다(DReady와 짝: 한 행동 열은 inbound나 delivery 한쪽만 움직인다).
@@ -153,10 +154,11 @@ DrainPass(o) ==
                         /\ UNCHANGED fifoBroken
     /\ UNCHANGED <<rstate, kind, sends, retried, originVars, origin3, frozen, freezes, up, draining, restarts, delVars>>
 
-(* 보내기 직전의 write-ahead(beginSend): 행을 sending으로 적고 보낸다. 적기와 *)
-(* 보내기 사이에 끊기면 sends = 0인 sending 행이 남아 Boot에서 uncertain이 될  *)
-(* 뿐이라(놓침, 두 번 실행 아님) 둘을 한 단계로 묶었다. 쓰기 실패는 보내지 않고 *)
-(* pending에 둔다: DrainPass 전과 같은 상태라 모델에 넣지 않았다.              *)
+(* 보내기 직전의 write-ahead(beginSend): 행을 sending으로 적는 단계(_wa)와    *)
+(* 보내는 단계(SteerDeliver·StartDeliver)를 나눴다. 둘 사이에 프로세스가 끊기면 *)
+(* sends = 0인 sending 행이 남고, 부팅 복구가 세션 증거로 닿지 않았음을 증명   *)
+(* 하면 한 번 다시 보낸다. 쓰기 실패는 보내지 않고 pending에 두어 DrainPass 전과 *)
+(* 같은 상태라 모델에 넣지 않았다.                                            *)
 SendState == IF BugNoWriteAhead THEN "pending" ELSE "sending"
 
 (* steer 경로: leafId를 기다린 뒤 턴이 끝났으면(final) 아무것도 안 보내고     *)
@@ -167,15 +169,21 @@ SteerSend(r) ==
     /\ IF turn[OriginOf[r]] # "running"
           THEN /\ step' = [step EXCEPT ![r] = ""]
                /\ UNCHANGED <<rstate, sends, fifoOut>>
-          ELSE \/ /\ sends' = [sends EXCEPT ![r] = @ + 1]
-                  /\ rstate' = [rstate EXCEPT ![r] = SendState]
-                  /\ step' = [step EXCEPT ![r] = "steer_sent"]
-                  /\ UNCHANGED fifoOut
+          ELSE \/ /\ rstate' = [rstate EXCEPT ![r] = SendState]
+                  /\ step' = [step EXCEPT ![r] = "steer_wa"]
+                  /\ UNCHANGED <<sends, fifoOut>>
                \/ /\ sends' = [sends EXCEPT ![r] = @ + 1] \* child가 읽었다고 본다(최악)
                   /\ rstate' = [rstate EXCEPT ![r] = "uncertain"]
                   /\ fifoOut' = [fifoOut EXCEPT ![r] = TRUE]
                   /\ step' = [step EXCEPT ![r] = ""]
     /\ UNCHANGED <<kind, retried, originVars, sysVars, delVars>>
+
+(* write-ahead 뒤 steer를 child에 보낸다. *)
+SteerDeliver(r) ==
+    /\ up /\ step[r] = "steer_wa"
+    /\ sends' = [sends EXCEPT ![r] = @ + 1]
+    /\ step' = [step EXCEPT ![r] = "steer_sent"]
+    /\ UNCHANGED <<rstate, kind, retried, fifoOut, originVars, sysVars, delVars>>
 
 (* #markOrPark: 원장 쓰기가 던지면 uncertain(다시 보내지 않음). steer 뒤 턴이 *)
 (* 끝났으면 turn_ended_after_steer로 uncertain.                             *)
@@ -205,10 +213,9 @@ SteerRecord(r) ==
 (* 닿지 않은 timeout·not_started의 재시도는 sends가 그대로라 넣지 않았다.        *)
 StartSend(r) ==
     /\ up /\ step[r] = "start"
-    /\ \/ /\ sends' = [sends EXCEPT ![r] = @ + 1]
-          /\ rstate' = [rstate EXCEPT ![r] = SendState]
-          /\ step' = [step EXCEPT ![r] = "start_sent"]
-          /\ UNCHANGED <<kind, fifoOut>>
+    /\ \/ /\ rstate' = [rstate EXCEPT ![r] = SendState]
+          /\ step' = [step EXCEPT ![r] = "start_wa"]
+          /\ UNCHANGED <<kind, sends, fifoOut>>
        \/ /\ rstate' = [rstate EXCEPT ![r] = "closed"]
           /\ Folded(r)
           /\ step' = [step EXCEPT ![r] = ""]
@@ -221,6 +228,13 @@ StartSend(r) ==
                      /\ step' = [step EXCEPT ![r] = ""]
                      /\ UNCHANGED kind
     /\ UNCHANGED <<retried, originVars, sysVars, delVars>>
+
+(* write-ahead 뒤 prompt를 child에 보낸다. *)
+StartDeliver(r) ==
+    /\ up /\ step[r] = "start_wa"
+    /\ sends' = [sends EXCEPT ![r] = @ + 1]
+    /\ step' = [step EXCEPT ![r] = "start_sent"]
+    /\ UNCHANGED <<rstate, kind, retried, fifoOut, originVars, sysVars, delVars>>
 
 (* prompt가 받아진 뒤 원장 기록. 실패하면 child를 멈추고 uncertain.          *)
 StartRecord(r) ==
@@ -289,23 +303,38 @@ Shutdown ==
     /\ UNCHANGED <<rstate, kind, sends, retried, fifoOut, origin3, frozen, freezes, restarts, fifoBroken, delVars>>
 
 (* recoverDispatched: 죽은 프로세스의 dispatched 행은 답이나 끊김 공지 하나로  *)
-(* 닫는다(closed). sending 행은 저널로 도구 미호출 실패가 증명된 건만 closed로 *)
-(* 닫고(settleBootToolFreeRows), 나머지는 uncertain으로 둔다. 재전송은 없다.  *)
+(* 닫는다(closed). sending 행은 세션 파일 증거로 가른다(settleBootToolFreeRows  *)
+(* 와 settleBootSendingRows). 도구 미호출 실패가 증명된 행은 closed, 닿았음이   *)
+(* 증명된 행(sends > 0)은 dispatched로 옮겨 같은 복구가 답이나 끊김 공지로    *)
+(* 닫으므로 closed, 닿지 않았음이 증명된 행(sends = 0)은 아직 재전송 표시     *)
+(* (retried)가 없을 때만 표시를 남기고 pending으로 돌려 한 번 자동 재전송한다. *)
+(* 증거가 없으면                                                              *)
+(* uncertain이다. 증거는 소스의 판정이라 모델에서는 sends가 곧 사실이고, 틀린   *)
+(* 판정은 BugBootResendReached가 켠다.                                        *)
 Boot ==
     /\ ~up
     /\ up' = TRUE /\ restarts' = restarts + 1
-    /\ \E closedSends \in SUBSET {r \in Rows : rstate[r] = "sending"} :
+    /\ \E closedSends \in SUBSET {r \in Rows : rstate[r] = "sending"},
+         reachedSends \in SUBSET {r \in Rows : rstate[r] = "sending" /\ sends[r] > 0},
+         resendSends \in SUBSET {r \in Rows : rstate[r] = "sending" /\ ~retried[r]
+                                              /\ (BugBootResendReached \/ sends[r] = 0)} :
+        /\ closedSends \cap reachedSends = {}
+        /\ closedSends \cap resendSends = {}
+        /\ reachedSends \cap resendSends = {}
         /\ rstate' = [r \in Rows |-> CASE rstate[r] = "dispatched" -> "closed"
                                        [] r \in closedSends -> "closed"
+                                       [] r \in reachedSends -> "closed"
+                                       [] r \in resendSends -> "pending"
                                        [] rstate[r] = "sending" -> "uncertain"
                                        [] OTHER -> rstate[r]]
-        /\ kind' = [r \in Rows |-> IF r \in closedSends THEN "owner" ELSE kind[r]]
-        /\ sends' = [r \in Rows |-> IF r \in closedSends THEN 0 ELSE sends[r]]
-        /\ fifoOut' = [r \in Rows |-> IF r \in closedSends THEN FALSE
-                                      ELSE fifoOut[r] \/ rstate[r] = "sending"]
+        /\ kind' = [r \in Rows |-> IF r \in closedSends \cup reachedSends THEN "owner" ELSE kind[r]]
+        /\ sends' = [r \in Rows |-> IF r \in closedSends \cup reachedSends THEN 0 ELSE sends[r]]
+        /\ retried' = [r \in Rows |-> retried[r] \/ r \in resendSends]
+        /\ fifoOut' = [r \in Rows |-> IF r \in closedSends \cup reachedSends THEN FALSE
+                                      ELSE fifoOut[r] \/ (rstate[r] = "sending" /\ r \notin resendSends)]
     /\ dstate' = IF dstate = "inflight" \/ (BugRecoverConfirmed /\ dstate = "confirmed")
                     THEN "pending" ELSE dstate
-    /\ UNCHANGED <<retried, step, originVars,
+    /\ UNCHANGED <<step, originVars,
                    origin3, frozen, freezes, draining, fifoBroken, attempts, defFails, confirms,
                    autoResent, autoResends>>
 
@@ -373,7 +402,7 @@ Delivery == DClaim \/ DRelease \/ DConfirm \/ DDefinitive \/ DRateLimited \/ DAm
 ----------------------------------------------------------------------------
 System ==
     \/ \E o \in Origins : DrainPass(o) \/ FinalArrives(o) \/ Settle(o)
-    \/ \E r \in Rows : SteerSend(r) \/ SteerRecord(r) \/ StartSend(r) \/ StartRecord(r)
+    \/ \E r \in Rows : SteerSend(r) \/ SteerDeliver(r) \/ SteerRecord(r) \/ StartSend(r) \/ StartDeliver(r) \/ StartRecord(r)
     \/ Shutdown \/ Boot \/ Unfreeze
 
 Environment ==
@@ -384,7 +413,7 @@ Next == System \/ Environment
 
 Fairness ==
     /\ \A o \in Origins : WF_vars(DrainPass(o)) /\ WF_vars(FinalArrives(o)) /\ WF_vars(Settle(o))
-    /\ \A r \in Rows : WF_vars(SteerSend(r) \/ SteerRecord(r) \/ StartSend(r) \/ StartRecord(r))
+    /\ \A r \in Rows : WF_vars(SteerSend(r) \/ SteerDeliver(r) \/ SteerRecord(r) \/ StartSend(r) \/ StartDeliver(r) \/ StartRecord(r))
     /\ WF_vars(Shutdown) /\ WF_vars(Boot) /\ WF_vars(Unfreeze)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
@@ -392,7 +421,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 ----------------------------------------------------------------------------
 (* 규칙 5개. 이름은 README.md 규칙 표와 같아야 한다(test/tla-mailbox.test.ts). *)
 
-\* 1. inbound 행 하나는 omp 턴에 많아야 한 번 들어간다(오너의 `/queue retry`가 새로 센다).
+\* 1. inbound 행 하나는 omp 턴에 많아야 한 번 들어간다(오너의 `/queue retry`가 새로 센다. 부팅 복구의 자동 재전송은 닿지 않았음이 증명된 행(sends = 0)만 한 번).
 DispatchAtMostOnce == \A r \in Rows : sends[r] <= 1
 
 \* 2. pending 행은 결국 pending을 벗어난다 (dispatched·uncertain, 또는 그 뒤 상태).

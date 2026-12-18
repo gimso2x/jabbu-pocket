@@ -19,8 +19,16 @@ type SendDeps = Pick<MailboxDeps, "store" | "log" | "originKey">;
 /** Op ref of a discarded row whose fresh-session first prompt `launchRefusal` refused (`refused:<id>`). */
 export const REFUSED_OP_PREFIX = "refused:";
 
-/** `sending` rows of `originKey` (every origin without it) -> tool-free closure if proven, else `uncertain` (`send_interrupted`). */
-export function parkInterruptedSends(store: MailboxDeps["store"], log: MailboxDeps["log"], originKey?: string): void {
+/**
+ * `sending` rows of `originKey` (every origin without it) -> tool-free closure if proven, else `uncertain`
+ * (`send_interrupted`). `evidence` (boot only) maps a row id to why the session file could not settle it, for the log.
+ */
+export function parkInterruptedSends(
+	store: MailboxDeps["store"],
+	log: MailboxDeps["log"],
+	originKey?: string,
+	evidence?: ReadonlyMap<string, string>,
+): void {
 	for (const row of store.listInbound({ originKey, state: "sending" })) {
 		const origin = store.getOrigin(row.originKey);
 		const sessionFile = origin === undefined ? undefined : sessionToResume(origin);
@@ -28,17 +36,29 @@ export function parkInterruptedSends(store: MailboxDeps["store"], log: MailboxDe
 	}
 	for (const row of store.parkSending(originKey)) {
 		notifyUncertainParked(store, log, row, "send_interrupted");
-		log.warn("inbound_uncertain", { origin: row.originKey, id: row.platformMessageId, reason: "send_interrupted" });
+		const proof = evidence?.get(row.platformMessageId);
+		log.warn("inbound_uncertain", {
+			origin: row.originKey,
+			id: row.platformMessageId,
+			reason: "send_interrupted",
+			...(proof === undefined ? {} : { proof }),
+		});
 	}
 }
 
 /**
- * Boot recovery of the rows a dead process left half way: a `sending` row may have reached its child, so it is parked
- * as `uncertain` (whether or not a cut record names its turn); a launch-refused row left `dispatched` closes without a
- * notice (it was told).
+ * Boot recovery of the rows a dead process left half way: a `sending` row still here after the session-file proofs
+ * (`settleBootSendingRows`) may have reached its child, so it is parked as `uncertain` (whether or not a cut record
+ * names its turn); a launch-refused row left `dispatched` closes without a notice (it was told). `evidence`: see
+ * {@link parkInterruptedSends}.
  */
-export function settleDeadProcessRows(store: MailboxDeps["store"], log: MailboxDeps["log"], now?: number): void {
-	parkInterruptedSends(store, log);
+export function settleDeadProcessRows(
+	store: MailboxDeps["store"],
+	log: MailboxDeps["log"],
+	now?: number,
+	evidence?: ReadonlyMap<string, string>,
+): void {
+	parkInterruptedSends(store, log, undefined, evidence);
 	for (const row of notifyUncertainMissingNotice(store, log, now ?? Date.now())) {
 		log.warn("inbound_uncertain_notice_late", { origin: row.originKey, id: row.platformMessageId });
 	}

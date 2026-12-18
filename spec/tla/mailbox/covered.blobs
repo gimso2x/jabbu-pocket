@@ -3,10 +3,11 @@ afba66af197143ca9a11c25d210b0288cb0eaf2b  src/core/mailbox.ts
 6fb69ed98081d0dc509fc528c698c160caf89191  src/core/mailbox-active-turn.ts
 799a9c1d2940531945f9af2b11023e655a5c1704  src/core/mailbox-types.ts
 87436d999a80445d1467756370af8f00abb809e6  src/core/mailbox-commands.ts
-13343c5ed4d735b1f7c3d155245448cd2181b1a3  src/core/mailbox-sending.ts
+47f7063ce80b764d627e419ab037f4aac439af38  src/core/mailbox-sending.ts
+20928d32104c75d2a5e7540555f2f4c4d3b405c7  src/core/mailbox-boot-proof.ts
 e5dfee035bec5cf5d509868be8a58d684809e370  src/core/mailbox-park.ts
 2a1f769d7b231914e46ee7acb7d8c39b9673f4d8  src/core/mailbox-model-hold.ts
-1c20bd866fbc73ad0d9d4d953c061d9ba5216bbb  src/store/transitions.ts
-ad4850911598750adf039836c385bfc4a416580d  src/store/db.ts
-347d39c79c50e5c3fd895208173b6bb3c9c7a5f6  src/daemon/recovery.ts
+80252dd3b99a632505fe5c03e961a9d78f1e6591  src/store/transitions.ts
+379e0561cff9135f48d019193ed5ee5256c7b7aa  src/store/db.ts
+763ad45d38ba150f06a7980e3571ef7419aaa663  src/daemon/recovery.ts
 e0e8ff29210c1f43ba29179b44414ac3f51256cd  src/channel/pump.ts
