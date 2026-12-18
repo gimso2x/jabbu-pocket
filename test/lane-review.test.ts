@@ -30,16 +30,17 @@ import {
 	resolveOvnfsRunner,
 } from "../src/lanes/qa-copy";
 import {
-	buildReviewPrompt,
 	ISOLATION_OVERLAY_YAML,
+	isolationPaths,
 	type LaneReviewDeps,
+	laneSubject,
 	parseReviewVerdict,
 	REVIEW_DIFF_PROMPT_MAX,
 	REVIEW_DISABLED_DISCOVERY,
 	REVIEW_OVERLAY_YAML,
 	REVIEW_SECTIONS,
-	reviewIsolationPaths,
 	reviewLane,
+	reviewPrompt,
 } from "../src/lanes/review";
 import { bootRuntime, overlayHash } from "../src/lanes/runtime";
 import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
@@ -231,7 +232,7 @@ describe("lane-review", () => {
 			expect(fake.calls).toHaveLength(1);
 			const call = fake.calls[0] as ReviewCall;
 			// lane-review-isolation AC-2: the cwd is an empty directory under reviewsDir, never the worktree.
-			const isolation = reviewIsolationPaths(reviewsDir(), lane, sha);
+			const isolation = isolationPaths(reviewsDir(), laneSubject(lane).id, sha);
 			expect(call.opts.cwd).not.toBe(lane.meta.worktree);
 			expect(call.opts.cwd).toBe(isolation.cwd);
 			expect(call.opts.cwd?.startsWith(`${reviewsDir()}/`)).toBe(true);
@@ -559,7 +560,7 @@ describe("lane-review", () => {
 			const { h, lane, sha } = await closedLane(says("VERDICT: BLOCK").run, reviewPolicy);
 			expect(diffFiles(lane)).toEqual([]);
 			// lane-review-isolation AC-6: a leftover diff, overlay and cwd (a killed daemon's) go with it, the cwd recursively.
-			const leftover = reviewIsolationPaths(reviewsDir(), lane, sha);
+			const leftover = isolationPaths(reviewsDir(), laneSubject(lane).id, sha);
 			writeFileSync(join(reviewsDir(), `${lane.meta.laneId}-${sha.slice(0, 12)}.diff`), "x");
 			writeFileSync(leftover.configPath, "x");
 			mkdirSync(join(leftover.cwd, "sub"), { recursive: true });
@@ -978,14 +979,14 @@ describe("lane-review", () => {
 			expect(modes).toEqual({ file: 0o600, dir: 0o700, text: expect.stringContaining("tail-marker") });
 			expect(existsSync(path)).toBe(false);
 			// The prompt's diff block holds at most REVIEW_DIFF_PROMPT_MAX characters.
-			const block = buildReviewPrompt({ lane: lane(), diff: big, diffPath: path });
+			const block = reviewPrompt({ subject: laneSubject(lane()), diff: big, diffPath: path });
 			const diffPart = block.slice(block.indexOf("```diff\n") + 8, block.indexOf("\n```", block.indexOf("```diff\n")));
 			expect(diffPart.length).toBeLessThanOrEqual(REVIEW_DIFF_PROMPT_MAX);
 		});
 
 		test("a 200 KiB brief is clipped: the prompt stays under the argv limit and keeps the diff", () => {
-			const prompt = buildReviewPrompt({
-				lane: lane({ brief: "x".repeat(200_000) }),
+			const prompt = reviewPrompt({
+				subject: laneSubject(lane({ brief: "x".repeat(200_000) })),
 				diff: "+marker-line\n",
 				diffPath: "/r/L.diff",
 			});
@@ -995,12 +996,14 @@ describe("lane-review", () => {
 		});
 
 		test("a long brief and a long diff blame the brief, not the diff", () => {
-			const prompt = buildReviewPrompt({
-				lane: lane({
-					brief: "x".repeat(200_000),
-					acceptance: Array.from({ length: 10 }, (_, i) => ({ id: `AC-${i + 1}`, text: "y".repeat(10_000) })),
-					claim: { repo: "/wt", commit: SHA, summary: "z".repeat(20_000), claimedAt: 0 },
-				}),
+			const prompt = reviewPrompt({
+				subject: laneSubject(
+					lane({
+						brief: "x".repeat(200_000),
+						acceptance: Array.from({ length: 10 }, (_, i) => ({ id: `AC-${i + 1}`, text: "y".repeat(10_000) })),
+						claim: { repo: "/wt", commit: SHA, summary: "z".repeat(20_000), claimedAt: 0 },
+					}),
+				),
 				diff: `${"+x\n".repeat(30_000)}+tail-marker\n`,
 				diffPath: "/r/L.diff",
 			});
@@ -1056,7 +1059,7 @@ describe("lane-review", () => {
 			"lane-review-isolation AC-6: after %s the overlay and the cwd are gone",
 			async (_name, end, verdict) => {
 				const abort = new AbortController();
-				const isolation = reviewIsolationPaths(reviewsDir(), lane(), SHA);
+				const isolation = isolationPaths(reviewsDir(), laneSubject(lane()).id, SHA);
 				const fake = fakeRunner((call) => {
 					expect(existsSync(isolation.configPath)).toBe(true);
 					expect(call.opts.cwd).toBe(isolation.cwd);

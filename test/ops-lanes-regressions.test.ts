@@ -18,7 +18,7 @@ import { doctorCommand } from "../src/cli/index";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { runBackup } from "../src/ops/backup";
 import { rotatingFileSink } from "../src/ops/logfile";
-import { pruneMediaFiles } from "../src/ops/media";
+import { sweepMedia } from "../src/ops/media-prune";
 import { runRestore } from "../src/ops/restore";
 import { openStore } from "../src/store/db";
 import { readSessionTailLines, readSessionTailLinesSync } from "../src/turn/session-tail";
@@ -155,7 +155,7 @@ describe("ops-lane-j", () => {
 			utimesSync(victim, old, old);
 			const root = join(dir, "media");
 			symlinkSync(outside, root);
-			expect(pruneMediaFiles(root, Date.now())).toBe(0);
+			expect(sweepMedia(root, Date.now())).toBe(0);
 			expect(existsSync(victim)).toBe(true);
 		});
 	});
