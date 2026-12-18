@@ -114,6 +114,16 @@ describe("check-backup-migrates", () => {
 			expect(captured.written.join("")).toContain("integrity_check_failed");
 		});
 
+		test("a backup file that does not exist exits 1 as an unusable snapshot", () => {
+			const captured = captureStderr();
+			try {
+				expect(checkBackupMigratesCommand([join(home, "gone.db"), "--home", home])).toBe(1);
+			} finally {
+				captured.restore();
+			}
+			expect(captured.written.join("")).toContain("this code cannot open the ledger snapshot");
+		});
+
 		test("no backup argument exits 2", () => {
 			const captured = captureStderr();
 			try {

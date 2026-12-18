@@ -20,10 +20,11 @@ export function checkBackupMigrates(backupFile: string): void {
 	try {
 		verifyRestoreCopy(backupFile);
 	} catch (error) {
-		if (!(error instanceof RestoreError)) throw error;
 		throw new BackupUnusableError(
 			backupFile,
-			error.code === "disk_full" ? error.message : `this code cannot open the ledger snapshot: ${error.message}`,
+			error instanceof RestoreError && error.code === "disk_full"
+				? error.message
+				: `this code cannot open the ledger snapshot: ${error instanceof Error ? error.message : error}`,
 		);
 	}
 }
