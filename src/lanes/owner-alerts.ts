@@ -41,6 +41,8 @@ export function ownerFailureSummary(reason: string): string {
 				: `${formatResetHint(info.resetAt)} 사용량 한도가 풀립니다`;
 		case "context_overflow":
 			return "대화 컨텍스트 용량이 가득 찼습니다";
+		case "payload_too_large":
+			return "요청 첨부 크기나 개수가 공급자 한도를 넘었습니다";
 		case "model_rejected":
 			return "설정된 모델을 사용할 수 없습니다";
 		case "tool_history_rejected":

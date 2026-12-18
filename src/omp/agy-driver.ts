@@ -1,12 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AGY_THINKING_LEVELS } from "../config-agy";
+import { classifyFailure } from "../core/failure-kind";
 import type { AgyAccountEntry } from "./agy-account-pool";
 import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-client";
 import { type AcpConfigOption, AGY_PROVIDER, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
 import { hasAgyFingerprint } from "./agy-cloak";
 import { AgyEntryLog } from "./agy-entries";
-import { overLimitNote, promptImageBlocks } from "./agy-images";
+import { nextImageCap, overLimitNote, promptImageBlocks } from "./agy-images";
 import { writeAgyLastAnswer } from "./agy-last-answer";
 import { appendTurnChunk, resetTurnText, warnConversationLost } from "./agy-notice";
 import * as Quota from "./agy-quota";
@@ -70,6 +71,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	#resumedCurrent = false;
 	#loadedUnanswered = false; // live session came from session/load, not answered yet: a lost trajectory reopens once
 	#imageInput = false; // the live child's initialize offered promptCapabilities.image
+	/** Learned per-session inline image count cap after a provider media/payload rejection; cleared on session reset. */
+	#sessionImageCap: number | undefined;
 	/** Default model from config; unset = agy's own default. */
 	#defaultModel: string | undefined;
 	/** Default thinking level from config. */
@@ -355,6 +358,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	#dropSession(markSwitched = false): void {
 		Quota.clearAgyPointer(this.#pointerPath);
 		this.#sessionId = undefined;
+		this.#sessionImageCap = undefined;
 		if (markSwitched) this.#switchedBeforePrompt = true;
 	}
 
@@ -547,6 +551,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			throw error;
 		}
 		if (dropPointer && isNew) this.#dropSession(true);
+		if (isNew || nextSessionId !== this.#sessionId) this.#sessionImageCap = undefined;
 		this.#sessionId = nextSessionId;
 		this.#resumedCurrent = nextResumed;
 		this.#loadedUnanswered = nextLoadedUnanswered;
@@ -673,12 +678,30 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	#sendPrompt(client: AgyAcpClient, turn: Switch.PendingTurn, text: string, entry: string = text): void {
 		// entryStartIndex is set once per turn in prompt(): every leg shares one handoff slice.
 		if (hasAgyFingerprint(text)) turn.promptFingerprinted = true;
+		turn.mediaRetried = false;
+		turn.sentLegText = text;
+		this.#dispatchPrompt(client, turn, text, entry, this.#sessionImageCap);
+	}
+
+	/** Attaches up to `maxImages` inbound image blocks to `text` and dispatches `session/prompt`. */
+	#dispatchPrompt(
+		client: AgyAcpClient,
+		turn: Switch.PendingTurn,
+		text: string,
+		entry: string | undefined,
+		maxImages: number | undefined,
+	): void {
+		turn.sentImageCount = 0;
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
 		if (!this.#imageInput || inboundRoot === undefined) return void this.#request(client, turn, prompt, entry);
-		void promptImageBlocks(text, inboundRoot, log, originKey).then(({ blocks, overLimit, skipped }) => {
-			if (this.#turn !== turn) return;
+		// Re-arm before reading disk so an abort arriving during a retry leg's image read waits for settlement.
+		turn.promptReplied = Promise.withResolvers<void>();
+		const limits = maxImages === undefined ? undefined : { maxImages };
+		void promptImageBlocks(text, inboundRoot, log, originKey, limits).then(({ blocks, overLimit, skipped }) => {
+			if (this.#turn !== turn || this.#ended.has(client)) return;
 			if (turn.abortRequested) return this.#abortTurn(turn);
+			turn.sentImageCount = blocks.length;
 			const unattached = overLimit.length + skipped.length;
 			if (unattached > 0)
 				(prompt[0] as { text: string }).text += overLimitNote(blocks.length + unattached, blocks.length);
@@ -729,6 +752,30 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (this.#loadedUnanswered && !turn.abortRequested && isTrajectoryLoss(result, failure)) {
 			void this.#reopenLostTrajectory(client, turn, prompt);
 			return;
+		}
+		if (
+			!turn.abortRequested &&
+			!turn.hadToolCall &&
+			!turn.mediaRetried &&
+			(turn.sentImageCount ?? 0) > 0 &&
+			stopReason !== "end_turn" &&
+			stopReason !== "cancelled"
+		) {
+			const replyError = promptReplyEnd({ ...turn, stopReason, failure, dropped: 0 }).error;
+			if (replyError !== undefined && classifyFailure(replyError).kind === "payload_too_large") {
+				const nextCap = nextImageCap(turn.sentImageCount ?? 0, this.#sessionImageCap);
+				if (nextCap !== undefined) {
+					this.#sessionImageCap = nextCap;
+					turn.mediaRetried = true;
+					this.#options.log?.warn("agy.acp.image_limit_retry", {
+						origin: this.#options.originKey,
+						from: turn.sentImageCount,
+						nextCap,
+					});
+					this.#dispatchPrompt(client, turn, turn.sentLegText ?? turn.originalPrompt, undefined, nextCap);
+					return;
+				}
+			}
 		}
 		const usage = acpUsageOf(result?.usage) ?? readAgyFallbackUsage(this.#usageDbPath(), turn.stepCursor);
 		Switch.addAgyUsage(turn.usage, usage);

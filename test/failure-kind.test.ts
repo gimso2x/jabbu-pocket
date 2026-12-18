@@ -838,3 +838,33 @@ describe("classifyFailure: transient vs stuck-loop", () => {
 		["You exceeded your current quota, please check your plan and billing", "provider_limit"],
 	])("%s -> %s", (text, kind) => expect(String(classifyFailure(text).kind)).toBe(kind));
 });
+
+describe("classifyFailure: payload_too_large and media limits", () => {
+	test.each([
+		"413 Request Entity Too Large",
+		"HTTP 413",
+		'{"statusCode":413}',
+		"payload_too_large: request exceeds limit",
+		"too_many_images: at most 4 images allowed",
+		"maximum number of images is 10",
+		"maximum 20 images allowed per message",
+		"at most 5 images per request",
+		"image exceeds 5 MB",
+		"too_many_pdfs in turn",
+	])("classifies %s as payload_too_large", (msg) => {
+		expect(classifyFailure(msg)).toEqual({ kind: "payload_too_large" });
+		expect(ownerFailureTail(msg)).toContain("첨부 이미지·파일 크기나 개수");
+		expect(toolFreeFailureTail(msg)).toContain("첨부 이미지·파일 크기나 개수");
+		expect(ownerFailureSummary(msg)).toBe("요청 첨부 크기나 개수가 공급자 한도를 넘었습니다");
+	});
+
+	test.each([
+		["413 Forbidden", "unknown"],
+		["line 413 failed", "unknown"],
+		["port 413 closed", "unknown"],
+		["413 Payload too large: maximum context length is 128000 tokens", "context_overflow"],
+		["401 Unauthorized: payload too large", "auth"],
+	] as const)("keeps non-payload / higher-priority %s as %s", (msg, expected) => {
+		expect(classifyFailure(msg)).toEqual({ kind: expected });
+	});
+});

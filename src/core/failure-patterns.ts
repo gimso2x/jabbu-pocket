@@ -72,6 +72,13 @@ const HTTP_403 =
 const WAF_BLOCKED =
 	/cloudflare|cf-ray|just\s+a\s+moment|attention\s+required|access\s+blocked|bot\s+detect|captcha|challenge[\s_-]?page|waf\b/i;
 
+const HTTP_413 =
+	/(?:^|[[(])413(?=\s*(?:$|[\]):,-]|request[\s_-]?(?:entity|body|too)|payload|content|entity|too[\s_-]?large|error|status))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)413\b|\b413\s+(?:request[\s_-]?entity[\s_-]?too[\s_-]?large|payload[\s_-]?too[\s_-]?large|content[\s_-]?too[\s_-]?large|request[\s_-]?too[\s_-]?large|entity[\s_-]?too[\s_-]?large)\b/i;
+const PAYLOAD_TOO_LARGE_WORDING =
+	/\b(?:request[\s_-]?entity[\s_-]?too[\s_-]?large|payload[\s_-]?too[\s_-]?large|content[\s_-]?too[\s_-]?large|request[\s_-]?too[\s_-]?large)\b|\b(?:request[\s_-]?body|payload)\s+(?:is\s+)?too\s+large\b|\b(?:request[\s_-]?body|payload|image|media|attachment)\s+(?:size\s+|body\s+)?exceeds\b|\bexceeds\s+(?:the\s+)?(?:max(?:imum)?\s+)?(?:payload|request[\s_-]?body|image|media|attachment)\s+(?:size|limit)\b/i;
+const MEDIA_LIMIT_EXCEEDED =
+	/\btoo[\s_-]?many[\s_-]?(?:images|pdfs|documents|videos|audios|media|attachments)\b|\bmax(?:imum)?(?:\s+allowed)?(?:\s+(?:number\s+of|count\s+of))?\s+(?:images?|pdfs?|documents?|videos?|audios?|attachments?)(?:\s+for\s+\S+)?(?:\s+(?:is|of))?(?:\s*[:=]|\s+)(?:\d+|one)\b|\bmax(?:imum)?(?:\s+allowed)?(?:\s+of)?\s+(?:\d+|one)\s+(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\b|\bat\s+most\s+(?:\d+|one)\s+(?:new\s+)?(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\b|\bmay\s+include\s+(?:\d+|one)\s+(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\b|\b(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\s+(?:limit|count)\s+exceeded\b|\bexceeds\s+(?:the\s+)?max(?:imum)?\s+(?:number\s+of\s+)?(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\b|\b(?:image|pdf|document|video|audio|attachment)\s+(?:size\s+)?exceeds\s+\d+(?:\.\d+)?\s*(?:kb|kib|mb|mib|gb|bytes?|b)\b/i;
+
 const ISO_TIMESTAMP = "\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}:?\\d{2})?";
 const RESET_AT_PATTERN = new RegExp(`resets?\\s+at\\s+(${ISO_TIMESTAMP}|\\d{1,2}:\\d{2}(?::\\d{2})?)`, "i");
 const RETRY_AFTER_ISO_PATTERN = new RegExp(`\\bretry[-_\\s]after\\s*[:=]\\s*(${ISO_TIMESTAMP})`, "i");
@@ -102,6 +109,12 @@ export function isSoftThrottle403(reason: string): boolean {
 	if (!HTTP_403.test(trimmed)) return false;
 	if (AUTH_WORDING.test(reason) || WAF_BLOCKED.test(reason)) return false;
 	return extractResetDurationOrTime(reason) !== undefined;
+}
+
+/** Whether `reason` indicates an HTTP 413 payload-too-large or provider media count/size rejection (hardened against line/port numbers). */
+export function isPayloadTooLarge(reason: string): boolean {
+	const trimmed = reason.trim();
+	return HTTP_413.test(trimmed) || PAYLOAD_TOO_LARGE_WORDING.test(reason) || MEDIA_LIMIT_EXCEEDED.test(reason);
 }
 
 /** Splits `provider_limit` into durable `quota` vs short-window `rate_limited`; defaults conservatively to `quota`. */

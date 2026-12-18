@@ -144,7 +144,7 @@ const update = (body: Record<string, unknown>): void =>
 const usage = { inputTokens: 100, outputTokens: 7, cachedReadTokens: 40, cachedWriteTokens: 2, totalTokens: 149 };
 const reply = (id: unknown, stopReason: string): void => send({ id, result: { stopReason, usage } });
 
-function prompt(id: unknown, text: string): void {
+function prompt(id: unknown, text: string, imageCount = 0): void {
 	prompts += 1;
 	const used = text.includes("@full") ? 800 : text.includes("@half") ? 500 : 100;
 	const finish = (answer: string, stopReason = "end_turn"): void => {
@@ -152,6 +152,11 @@ function prompt(id: unknown, text: string): void {
 		if (!text.includes("@no-usage")) update({ sessionUpdate: "usage_update", used, size: 1000 });
 		reply(id, stopReason);
 	};
+	const mediaLimit = /@medialimit:(\d+)/.exec(text)?.[1];
+	if (mediaLimit !== undefined && imageCount > Number(mediaLimit)) {
+		send({ id, error: { code: -32603, message: `413 Request Entity Too Large: too_many_images (max ${mediaLimit})` } });
+		return;
+	}
 	update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hmm" } });
 	update({ sessionUpdate: "brand_new_kind" });
 	if (text.includes("@die")) process.exit(3);
@@ -612,8 +617,9 @@ lines.on("line", (line) => {
 			return send({ id: message.id, result: { configOptions: configOptions() } });
 		}
 		case "session/prompt": {
-			const blocks = Array.isArray(params.prompt) ? (params.prompt as Array<{ text?: string }>) : [];
-			return prompt(message.id, blocks.map((block) => block.text ?? "").join(""));
+			const blocks = Array.isArray(params.prompt) ? (params.prompt as Array<{ type?: string; text?: string }>) : [];
+			const imageCount = blocks.filter((block) => block.type === "image").length;
+			return prompt(message.id, blocks.map((block) => block.text ?? "").join(""), imageCount);
 		}
 		case "session/cancel": {
 			const current = held;

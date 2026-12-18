@@ -87,6 +87,12 @@ export interface PendingTurn extends NoticeScanState {
 	promptRejected?: boolean;
 	stepCursor?: number;
 	droppedSteers?: number;
+	/** Whether this prompt leg already ran one image-limit shrink retry. */
+	mediaRetried?: boolean;
+	/** Number of inline image blocks sent in the current `session/prompt` request. */
+	sentImageCount?: number;
+	/** Leg prompt text before `overLimitNote`, used to rebuild shrunk image retries cleanly. */
+	sentLegText?: string;
 }
 
 /** Allocates a fresh `PendingTurn` record for a new `prompt()` invocation. */
