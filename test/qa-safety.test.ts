@@ -1099,8 +1099,7 @@ describe("qa-tuv-secrets", () => {
 
 		for (const token of [SK, JWT]) {
 			const kind = token === SK ? "sk-" : "JWT";
-			test(`host: each git/ssh failure masks a ${kind} token across its cut`, async () => {
-				const ssh = (run: ProcessRunner) => createLaneHostOps({ sshTarget: "h", run });
+			test(`host: each git failure masks a ${kind} token across its cut`, async () => {
 				const local = (run: ProcessRunner) => createLaneHostOps({ run });
 				const errorOf = async (call: () => Promise<unknown>): Promise<string> => {
 					try {
@@ -1112,8 +1111,14 @@ describe("qa-tuv-secrets", () => {
 					}
 				};
 				const errors = [
-					// remote file read: unreachable reason (120)
-					await errorOf(() => ssh(async () => failing(straddle(120, token), null, true)).readBytes("/w/x")),
+					// worktree removal: the failed step's reason (120)
+					await errorOf(() =>
+						local(async (cmd) =>
+							cmd.includes("list")
+								? { code: 0, stdout: `worktree ${task.worktree}\n`, timedOut: false }
+								: failing(straddle(120, token)),
+						).removeWorktree({ repo: "/w/repo", worktree: task.worktree, branch: task.branch }),
+					),
 					// worktree add (200)
 					await errorOf(() =>
 						local(gitRunner("worktree", failing(straddle(200, token)))).createWorktree({

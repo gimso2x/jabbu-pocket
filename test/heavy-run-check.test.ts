@@ -104,17 +104,6 @@ describe("runCheck queues whole-suite runs on heavy-run", () => {
 		await ops.runCheck({ worktree: dir, argv: ["bun", "test"], timeoutMs: 900_000 });
 		expect(calls).toEqual([["bun", "test"]]);
 	});
-
-	test("over ssh the line picks the runner on the remote worktree, else the bare argv; a file test stays bare", async () => {
-		const ops = createLaneHostOps({ sshTarget: "wsl", run });
-		await ops.runCheck({ worktree: "/r/wt", argv: ["bun", "test"], timeoutMs: 120_000 });
-		await ops.runCheck({ worktree: "/r/wt", argv: ["bun", "test", "a.test.ts"], timeoutMs: 120_000 });
-		const line = (cmd: string[]): string => cmd.slice(cmd.indexOf("wsl") + 1).join(" ");
-		expect(line(calls[0] as string[])).toContain(
-			"if [ -x scripts/heavy-run ]; then 'scripts/heavy-run' '--max-wait' '180' '--' 'bun' 'test' ; else 'bun' 'test' ; fi",
-		);
-		expect(line(calls[1] as string[])).not.toContain("heavy-run");
-	});
 });
 
 describe("heavy-run", () => {

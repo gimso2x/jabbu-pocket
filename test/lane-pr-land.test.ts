@@ -249,7 +249,6 @@ describe("lane-pr-land", () => {
 			signal: new AbortController().signal,
 			checkLeaks: async () => ({ ok: true }),
 			gitleaks: undefined,
-			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
 			removeWorktree: async () => {},
 			now: () => 10,
 			save: opts.save ?? (() => {}),
@@ -358,7 +357,7 @@ describe("lane-pr-land", () => {
 			const dir = tempDir("jabbu-pr-land-nochecks-");
 			const sha = "b".repeat(40);
 			// No `[check:]` acceptance: `#closeIfChecksPass` records no `meta.checks`, so the gate has no head to pin.
-			const input = stubInput(dir, { worktree: dir, sha, checksHead: undefined });
+			const input = stubInput(dir, { sha, checksHead: undefined });
 			let saved: LanePrLand | undefined;
 			const deps = openStubDeps(
 				sha,
@@ -450,7 +449,7 @@ describe("lane-pr-land", () => {
 			});
 			let listed: unknown[] = [listedPr("develop", false)];
 			let creates = 0;
-			const input = stubInput(dir, { worktree: dir, sha, checksHead: undefined });
+			const input = stubInput(dir, { sha, checksHead: undefined });
 			const deps = openStubDeps(sha, async (argv) => {
 				if (argv[0] === "pr" && argv[1] === "list") return { code: 0, stdout: JSON.stringify(listed), stderr: "" };
 				if (argv[0] === "pr" && argv[1] === "create") {
@@ -495,7 +494,7 @@ describe("lane-pr-land", () => {
 			const dir = tempDir("jabbu-pr-land-r25f1-");
 			const sha = "b".repeat(40);
 			const ghCalls: string[][] = [];
-			const input = stubInput(dir, { worktree: dir, sha, checksHead: undefined });
+			const input = stubInput(dir, { sha, checksHead: undefined });
 			const deps = openStubDeps(sha, async (argv) => {
 				ghCalls.push(argv);
 				return argv[0] === "pr" && argv[1] === "list"

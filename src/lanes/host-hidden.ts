@@ -1,6 +1,6 @@
 import type { RunProcessResult } from "../omp/process-runner-types";
 
-/** One command on a lane's host (`exec` of `host.ts`): local through a shell, or over ssh. */
+/** One command on a lane's host (`exec` of `host.ts`). */
 export type HostExec = (argv: string[], timeoutMs: number) => Promise<RunProcessResult>;
 
 const HIDDEN_PATHS_MAX = 200;

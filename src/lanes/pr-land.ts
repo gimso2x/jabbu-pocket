@@ -48,9 +48,7 @@ async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 	// No recorded checks (`meta.checks` is only written when `[check:]` requests ran): nothing to re-run or gate on.
 	if (input.checksHead !== undefined && input.checksHead !== input.sha)
 		return blocked("재실행 검사가 이 커밋에서 돌지 않았습니다 — 레인이 다시 완료를 주장해야 합니다.");
-	const drift = await (deps.worktree === undefined
-		? worktreeDrift(deps.git, input.worktree, input.sha)
-		: deps.worktree.drift());
+	const drift = await worktreeDrift(deps.git, input.worktree, input.sha);
 	if (drift !== undefined) {
 		if ("failed" in drift) return blocked(drift.failed);
 		return blocked(
@@ -370,25 +368,23 @@ export async function pollPrLanding(input: PrLandInput, deps: PrLandDeps): Promi
 /** `synced`: the lane's worktree and branch go; what could not be done is told to the owner next to the sync note. */
 async function finish(run: PrRun): Promise<PrLandOutcome> {
 	const { input, deps, state } = run;
-	const left = await (deps.worktree === undefined
-		? cleanUp(
-				deps.git,
-				{
-					repo: input.repo,
-					baseBranch: input.baseBranch,
-					branch: input.branch,
-					worktree: input.worktree,
-					sha: String(state.pushedSha),
-					push: false,
-				},
-				{ removeWorktree: deps.removeWorktree },
-				{
-					beforeCleanup: deps.beforeCleanup,
-					preserveEvidence: deps.beforeCleanup,
-					archiveProgress: deps.archiveProgress,
-				},
-			)
-		: deps.worktree.cleanUp());
+	const left = await cleanUp(
+		deps.git,
+		{
+			repo: input.repo,
+			baseBranch: input.baseBranch,
+			branch: input.branch,
+			worktree: input.worktree,
+			sha: String(state.pushedSha),
+			push: false,
+		},
+		{ removeWorktree: deps.removeWorktree },
+		{
+			beforeCleanup: deps.beforeCleanup,
+			preserveEvidence: deps.beforeCleanup,
+			archiveProgress: deps.archiveProgress,
+		},
+	);
 	const cleanup = [state.syncNote, left].filter((part): part is string => part !== undefined).join(" · ");
 	return {
 		kind: "landed",

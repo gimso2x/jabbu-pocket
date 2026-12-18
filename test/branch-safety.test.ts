@@ -53,37 +53,35 @@ describe("AC-5: one branch safety check for worktree, land and cleanup", () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
-			return { code: 0, stdout: cmd.includes("'rev-parse'") ? `${"a".repeat(40)}\n` : "", timedOut: false };
+			return { code: 0, stdout: cmd.includes("rev-parse") ? `${"a".repeat(40)}\n` : "", timedOut: false };
 		};
 		return { calls, run };
 	};
 
-	test("ssh worktree create and cleanup carry the Hangul branch single-quoted", async () => {
+	test("worktree create and cleanup pass the Hangul branch as one argument", async () => {
 		const { calls, run } = record();
-		const ops = createLaneHostOps({ run, sshTarget: "wsl" });
+		const ops = createLaneHostOps({ run });
 		const git = { repo: "/home/dev/repo/app", worktree: "/home/dev/repo/app-t-1", branch: HANGUL };
 		expect(await ops.createWorktree(git)).toEqual({ ok: true, value: null });
 		await ops.removeWorktree(git);
-		expect(calls[1]?.slice(7, -1)).toEqual([
-			"'git'",
-			"'-C'",
-			"'/home/dev/repo/app'",
-			"'worktree'",
-			"'add'",
-			"'--no-track'",
-			"'-b'",
-			`'${HANGUL}'`,
-			"'/home/dev/repo/app-t-1'",
-			`'${"a".repeat(40)}'`,
+		expect(calls[1]?.slice(4)).toEqual([
+			"git",
+			"-C",
+			"/home/dev/repo/app",
+			"worktree",
+			"add",
+			"--no-track",
+			"-b",
+			HANGUL,
+			"/home/dev/repo/app-t-1",
+			"a".repeat(40),
 		]);
-		expect(calls.some((c) => c.includes(`'${HANGUL}'`) && c.includes("'-D'"))).toBe(true);
-		// Every remote word is quoted: nothing but the trailing `2>&1` reaches the remote shell bare.
-		for (const cmd of calls) for (const word of cmd.slice(7, -1)) expect(word).toMatch(/^'.*'$/s);
+		expect(calls.some((c) => c.includes(HANGUL) && c.includes("-D"))).toBe(true);
 	});
 
-	test("an unsafe branch never reaches ssh", async () => {
+	test("an unsafe branch never reaches the host", async () => {
 		const { calls, run } = record();
-		const ops = createLaneHostOps({ run, sshTarget: "wsl" });
+		const ops = createLaneHostOps({ run });
 		const git = { repo: "/r/app", worktree: "/r/app-t-1" };
 		for (const branch of ["a;rm -rf ~", "x$(id)", "-b", "a b"]) {
 			await expect(ops.createWorktree({ ...git, branch })).rejects.toThrow("unsafe branch");
@@ -101,19 +99,18 @@ const BRANCH = "feature/202611-x";
 describe("lane worktree creation", () => {
 	const gitC = (...args: string[]) => ["git", "-C", REPO, ...args];
 	const WORKTREE_ADD = ["git", "-C", REPO, "worktree", "add", "--no-track", "-b", BRANCH, WORKTREE, SHA];
-	/** A recording ssh runner: the remote command's words as the remote shell reads them; `rev-parse` answers `rev`. */
+	/** A recording runner: the git words after `sh -c exec "$@"`; `rev-parse` answers `rev`. */
 	function recorder(rev = { code: 0, stdout: `${SHA}\n` }) {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (raw) => {
-			const words = raw.slice(raw.indexOf("--") + 2).map((w) => (w.startsWith("'") ? w.slice(1, -1) : w));
-			const git = words.slice(0, -1); // the trailing `2>&1`
+			const git = raw.slice(4);
 			calls.push(git);
 			return { ...(git[3] === "rev-parse" ? rev : { code: 0, stdout: "" }), timedOut: false };
 		};
 		return { calls, run };
 	}
 	const create = (run: ProcessRunner) =>
-		createLaneHostOps({ run, sshTarget: "wsl" }).createWorktree({ repo: REPO, worktree: WORKTREE, branch: BRANCH });
+		createLaneHostOps({ run }).createWorktree({ repo: REPO, worktree: WORKTREE, branch: BRANCH });
 
 	test("HEAD is resolved to a commit, nothing is fetched, and the worktree is added --no-track from the sha", async () => {
 		const { calls, run } = recorder();

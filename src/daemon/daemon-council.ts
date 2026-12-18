@@ -64,7 +64,7 @@ async function gitOptional(git: GitRunner, args: string[]): Promise<string> {
 async function laneSnapshot(lane: LaneRow, git: GitRunner): Promise<CouncilContext> {
 	const { repo, worktree, branch, baseBranch } = lane.meta;
 	if (repo === undefined || baseBranch === undefined || (worktree === undefined && branch === undefined)) {
-		throw new LaneContextSkip("레인에 로컬 worktree나 기준 브랜치가 없음(원격·정리된 레인)");
+		throw new LaneContextSkip("레인에 로컬 worktree나 기준 브랜치가 없음(정리된 레인)");
 	}
 	let sha = "";
 	// The work tree is used while it answers; a deleted or broken one falls back to the lane branch in the repository.
@@ -139,8 +139,8 @@ async function laneSnapshot(lane: LaneRow, git: GitRunner): Promise<CouncilConte
 }
 
 /**
- * The `!council` request's lane snapshot collector: the origin's lane, else the thread's lane; no lane, no worktree,
- * a remote lane or a git failure logs a warning and leaves the council as a plain one (AC-3).
+ * The `!council` request's lane snapshot collector: the origin's lane, else the thread's lane; no lane, no worktree
+ * or a git failure logs a warning and leaves the council as a plain one (AC-3).
  */
 function laneContextCollector(
 	ctx: DaemonContext,
