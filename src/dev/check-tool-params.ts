@@ -1,7 +1,9 @@
 // 호스트 도구 정의의 `parameters.properties` 키와 실행 함수가 읽는 `params.<이름>`을 AST로 대조한다.
 // 스키마에 없는 이름을 읽거나 선언만 하고 읽지 않는 이름이 있으면 실패한다. 일부러 선언만 남긴 속성은
-// 그 속성 키가 있는 줄이나 바로 앞 줄에 `// unused-param: <이유>` 표지를 붙인다.
-// `params`를 통째로 넘긴 함수는 같은 파일이나 import 한 단계까지 따라가 키를 모으고, 못 따라가면 실패한다.
+// 그 속성에 `// unused-param: <이유>` 표지를 붙인다. 표지는 키가 줄 맨 앞에 있는 그 줄(키 뒤)이나
+// 바로 앞의 주석만 있는 줄에 둔다. 이웃 속성의 줄 끝 주석이나 값 안 주석은 인정하지 않는다.
+// `params`를 통째로 넘긴 함수는 같은 파일이나 import 한 단계(재수출은 건너뜀)까지 어휘 범위대로 따라가 키를 모은다.
+// 객체·배열·생성자 인자에 담거나 깊이 한계를 넘는 등 따라갈 수 없으면 조용히 넘기지 않고 실패한다.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { parseSync, visitorKeys } from "oxc-parser";
@@ -13,12 +15,55 @@ interface AstNode extends Record<string, unknown> {
 }
 
 type Flow = { object: boolean; keys?: ReadonlySet<string> };
-type Binding = { kind: "object" } | { kind: "keys"; keys: ReadonlySet<string> } | { kind: "none" };
-type Env = Map<string, Binding>;
+type Binding =
+	| { kind: "object" }
+	| { kind: "keys"; keys: ReadonlySet<string> }
+	| { kind: "none" }
+	| { kind: "fn"; fn: AstNode; scope: Scope };
+
+// 어휘 범위 사슬. 선언은 현재 블록에, 대입은 선언된 범위에 합류(join)한다.
+class Scope {
+	readonly vars = new Map<string, Binding>();
+	constructor(
+		readonly parent?: Scope,
+		readonly isFunction = false,
+	) {}
+
+	lookup(name: string): Binding | undefined {
+		for (let scope: Scope | undefined = this; scope; scope = scope.parent) {
+			const found = scope.vars.get(name);
+			if (found) return found;
+		}
+		return undefined;
+	}
+
+	declare(name: string, binding: Binding): void {
+		this.vars.set(name, binding);
+	}
+
+	declareVar(name: string, binding: Binding): void {
+		let scope: Scope = this;
+		while (!scope.isFunction && scope.parent) scope = scope.parent;
+		scope.vars.set(name, binding);
+	}
+
+	assign(name: string, binding: Binding): void {
+		for (let scope: Scope | undefined = this; scope; scope = scope.parent) {
+			const old = scope.vars.get(name);
+			if (!old) continue;
+			scope.vars.set(name, bindingOf(mergedFlow(flowFromBinding(old), flowFromBinding(binding))));
+			return;
+		}
+	}
+}
 
 const NO_FLOW: Flow = { object: false };
 const OBJECT_FLOW: Flow = { object: true };
 const UNUSED_MARKER = /\/\/\s*unused-param:\s*\S/;
+const MAX_CALL_DEPTH = 24;
+const MAX_EXPORT_HOPS = 8;
+const DEFAULT_KEY = "*default*";
+const TS_FILE = /\.tsx?$/;
 const ITERATION_METHODS: Record<string, true> = {
 	some: true,
 	every: true,
@@ -76,14 +121,26 @@ interface ModuleInfo {
 	source: string;
 	program: AstNode;
 	lineStarts: number[];
+	// 최상위 선언만 담는다. 중첩 함수는 어휘 범위(Scope)로 찾는다.
 	functions: Map<string, AstNode>;
 	consts: Map<string, AstNode>;
 	imports: Map<string, ImportRef>;
+	namespaces: Map<string, string>;
+	// export 이름 → 같은 파일 안 지역 이름 (`export { a as b }`, `export default name`)
+	aliases: Map<string, string>;
+	reexports: Map<string, ImportRef>;
+	exportAll: string[];
 }
 
 interface ScanState {
 	root: string;
-	cache: Map<string, ModuleInfo>;
+	cache: Map<string, ModuleInfo | null>;
+	parseIssues: Map<string, ToolParamIssue>;
+}
+
+interface ReturnFrame {
+	object: boolean;
+	keys: Set<string> | undefined;
 }
 
 interface SchemaKeyInfo {
@@ -105,16 +162,22 @@ interface EvalCtx {
 	run: ToolRun;
 	mod: ModuleInfo;
 	hop: number;
-	stack: Set<string>;
+	stack: Map<string, ReturnFrame>;
 	depth: number;
-	returnFrame: { object: boolean; keys: Set<string> | undefined };
+	returnFrame: ReturnFrame;
 }
 
 interface ResolvedFunction {
 	fn: AstNode;
 	mod: ModuleInfo;
 	hop: number;
-	closure: boolean;
+	scope: Scope;
+}
+
+interface ExportRef {
+	mod: ModuleInfo;
+	name: string;
+	hop: number;
 }
 
 interface ResolvedExpr {
@@ -189,27 +252,6 @@ function functionValue(node: AstNode | undefined): AstNode | undefined {
 	return inner.type === "FunctionExpression" || inner.type === "ArrowFunctionExpression" ? inner : undefined;
 }
 
-function walkAst(root: AstNode, visit: (node: AstNode) => void): void {
-	const stack: AstNode[] = [root];
-	while (stack.length > 0) {
-		const current = stack.pop();
-		if (!current) continue;
-		visit(current);
-		for (const key of visitorKeys[current.type] ?? []) {
-			const value = current[key];
-			if (Array.isArray(value)) {
-				for (const item of value) {
-					const child = asNode(item);
-					if (child) stack.push(child);
-				}
-			} else {
-				const child = asNode(value);
-				if (child) stack.push(child);
-			}
-		}
-	}
-}
-
 function lineAt(mod: ModuleInfo, offset: number): number {
 	const starts = mod.lineStarts;
 	let low = 0;
@@ -229,13 +271,14 @@ function lineText(mod: ModuleInfo, line: number): string {
 	return mod.source.slice(start, end);
 }
 
-function hasUnusedMarker(mod: ModuleInfo, startOffset: number, endOffset = startOffset): boolean {
-	const first = lineAt(mod, startOffset);
-	const last = lineAt(mod, endOffset);
-	for (let line = Math.max(1, first - 1); line <= last; line += 1) {
-		if (UNUSED_MARKER.test(lineText(mod, line))) return true;
-	}
-	return false;
+function hasUnusedMarker(mod: ModuleInfo, keyNode: AstNode): boolean {
+	const line = lineAt(mod, keyNode.start);
+	const text = lineText(mod, line);
+	const column = keyNode.start - (mod.lineStarts[line - 1] ?? 0);
+	if (text.slice(0, column).trim() === "" && UNUSED_MARKER.test(text.slice(column))) return true;
+	if (line <= 1) return false;
+	const previous = lineText(mod, line - 1);
+	return previous.trim().startsWith("//") && UNUSED_MARKER.test(previous);
 }
 
 function sourceSnippet(mod: ModuleInfo, node: AstNode): string {
@@ -280,6 +323,81 @@ function memberPropName(member: AstNode): string | undefined {
 	return prop.type === "Identifier" ? stringField(prop, "name") : undefined;
 }
 
+function exportName(node: AstNode | undefined): string | undefined {
+	return node ? (nameOf(node) ?? staticString(node)) : undefined;
+}
+
+function registerFunction(mod: ModuleInfo, name: string, fn: AstNode): void {
+	if (!mod.functions.has(name)) mod.functions.set(name, fn);
+}
+
+function registerTopLevelDeclaration(mod: ModuleInfo, decl: AstNode): void {
+	if (decl.type === "FunctionDeclaration") {
+		const name = nameOf(nodeField(decl, "id"));
+		if (name) registerFunction(mod, name, decl);
+		return;
+	}
+	if (decl.type !== "VariableDeclaration") return;
+	for (const item of nodeList(decl, "declarations")) {
+		const name = nameOf(nodeField(item, "id"));
+		const init = nodeField(item, "init");
+		if (!name || !init) continue;
+		mod.consts.set(name, init);
+		const fn = functionValue(init);
+		if (fn) registerFunction(mod, name, fn);
+	}
+}
+
+function registerImport(mod: ModuleInfo, stmt: AstNode): void {
+	const source = staticString(nodeField(stmt, "source"));
+	if (!source) return;
+	for (const spec of nodeList(stmt, "specifiers")) {
+		const local = nameOf(nodeField(spec, "local"));
+		if (!local) continue;
+		if (spec.type === "ImportNamespaceSpecifier") mod.namespaces.set(local, source);
+		else if (spec.type === "ImportDefaultSpecifier") mod.imports.set(local, { source, imported: "default" });
+		else if (spec.type === "ImportSpecifier") {
+			const imported = exportName(nodeField(spec, "imported"));
+			if (imported) mod.imports.set(local, { source, imported });
+		}
+	}
+}
+
+function registerDefaultExport(mod: ModuleInfo, decl: AstNode): void {
+	if (decl.type === "FunctionDeclaration") {
+		const name = nameOf(nodeField(decl, "id")) ?? DEFAULT_KEY;
+		registerFunction(mod, name, decl);
+		mod.aliases.set("default", name);
+		return;
+	}
+	const inner = unwrap(decl);
+	const identifier = nameOf(inner);
+	if (identifier) {
+		mod.aliases.set("default", identifier);
+		return;
+	}
+	mod.consts.set(DEFAULT_KEY, inner);
+	const fn = functionValue(inner);
+	if (fn) registerFunction(mod, DEFAULT_KEY, fn);
+	mod.aliases.set("default", DEFAULT_KEY);
+}
+
+function registerNamedExport(mod: ModuleInfo, stmt: AstNode): void {
+	const decl = nodeField(stmt, "declaration");
+	if (decl) {
+		registerTopLevelDeclaration(mod, decl);
+		return;
+	}
+	const source = staticString(nodeField(stmt, "source"));
+	for (const spec of nodeList(stmt, "specifiers")) {
+		const local = exportName(nodeField(spec, "local"));
+		const exported = exportName(nodeField(spec, "exported")) ?? local;
+		if (!local || !exported) continue;
+		if (source) mod.reexports.set(exported, { source, imported: local });
+		else if (local !== exported) mod.aliases.set(exported, local);
+	}
+}
+
 function buildModule(abs: string, rel: string, source: string, program: AstNode): ModuleInfo {
 	const lineStarts = [0];
 	for (let i = 0; i < source.length; i += 1) if (source.charCodeAt(i) === 10) lineStarts.push(i + 1);
@@ -292,90 +410,114 @@ function buildModule(abs: string, rel: string, source: string, program: AstNode)
 		functions: new Map(),
 		consts: new Map(),
 		imports: new Map(),
+		namespaces: new Map(),
+		aliases: new Map(),
+		reexports: new Map(),
+		exportAll: [],
 	};
 	for (const stmt of nodeList(program, "body")) {
-		if (stmt.type === "ImportDeclaration") {
-			const sourceName = staticString(nodeField(stmt, "source"));
-			if (!sourceName) continue;
-			for (const spec of nodeList(stmt, "specifiers")) {
-				if (spec.type !== "ImportSpecifier") continue;
-				const local = nameOf(nodeField(spec, "local"));
-				const importedNode = nodeField(spec, "imported");
-				const imported = importedNode ? (staticString(importedNode) ?? nameOf(importedNode)) : undefined;
-				if (local && imported) mod.imports.set(local, { source: sourceName, imported });
-			}
-			continue;
-		}
-		let decl: AstNode | undefined = stmt;
-		if (stmt.type === "ExportNamedDeclaration") decl = nodeField(stmt, "declaration");
-		if (!decl) continue;
-		if (decl.type === "FunctionDeclaration") {
-			const fnName = nameOf(nodeField(decl, "id"));
-			if (fnName && !mod.functions.has(fnName)) mod.functions.set(fnName, decl);
-		} else if (decl.type === "VariableDeclaration") {
-			for (const item of nodeList(decl, "declarations")) {
-				const id = nodeField(item, "id");
-				const init = nodeField(item, "init");
-				const varName = nameOf(id);
-				if (!varName || !init) continue;
-				mod.consts.set(varName, init);
-				const fn = functionValue(init);
-				if (fn && !mod.functions.has(varName)) mod.functions.set(varName, fn);
-			}
-		}
+		if (stmt.type === "ImportDeclaration") registerImport(mod, stmt);
+		else if (stmt.type === "ExportNamedDeclaration") registerNamedExport(mod, stmt);
+		else if (stmt.type === "ExportDefaultDeclaration") {
+			const decl = nodeField(stmt, "declaration");
+			if (decl) registerDefaultExport(mod, decl);
+		} else if (stmt.type === "ExportAllDeclaration") {
+			const exportedAs = nodeField(stmt, "exported");
+			const target = staticString(nodeField(stmt, "source"));
+			if (!exportedAs && target) mod.exportAll.push(target);
+		} else registerTopLevelDeclaration(mod, stmt);
 	}
-	walkAst(program, (current) => {
-		if (current.type === "FunctionDeclaration") {
-			const fnName = nameOf(nodeField(current, "id"));
-			if (fnName && !mod.functions.has(fnName)) mod.functions.set(fnName, current);
-		} else if (current.type === "VariableDeclarator") {
-			const id = nodeField(current, "id");
-			const init = nodeField(current, "init");
-			const varName = nameOf(id);
-			if (!varName || !init) return;
-			const fn = functionValue(init);
-			if (fn && !mod.functions.has(varName)) mod.functions.set(varName, fn);
-		}
-	});
 	return mod;
+}
+
+// 모듈 최상위 범위. 호출마다 새로 만든다(대입 합류가 다른 분석으로 새지 않게).
+function moduleScope(mod: ModuleInfo): Scope {
+	const scope = new Scope(undefined, true);
+	for (const name of mod.consts.keys()) scope.declare(name, { kind: "none" });
+	for (const [name, fn] of mod.functions) scope.declare(name, { kind: "fn", fn, scope });
+	return scope;
 }
 
 function resolveImportPath(fromAbs: string, source: string): string | undefined {
 	if (!source.startsWith(".")) return undefined;
 	const base = resolve(dirname(fromAbs), source);
-	const candidates = base.endsWith(".ts") ? [base] : [base, `${base}.ts`, join(base, "index.ts")];
-	for (const candidate of candidates) {
-		if (candidate.endsWith(".ts") && existsSync(candidate)) return candidate;
-	}
-	return undefined;
+	const candidates = TS_FILE.test(base)
+		? [base]
+		: [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts"), join(base, "index.tsx")];
+	return candidates.find((candidate) => TS_FILE.test(candidate) && existsSync(candidate));
 }
 
 function loadModule(state: ScanState, abs: string): ModuleInfo | undefined {
-	const cached = state.cache.get(abs);
-	if (cached) return cached;
+	if (state.cache.has(abs)) return state.cache.get(abs) ?? undefined;
 	if (!existsSync(abs)) return undefined;
 	const rel = relative(state.root, abs).replaceAll("\\", "/");
 	const source = readFileSync(abs, "utf8");
 	const parsed = parseSync(abs, source);
-	if (parsed.errors.length > 0) return undefined;
 	const program = asNode(parsed.program);
-	if (!program) return undefined;
+	const first = parsed.errors[0];
+	if (first || !program) {
+		const offset = first?.labels[0]?.start ?? 0;
+		state.cache.set(abs, null);
+		state.parseIssues.set(rel, {
+			file: rel,
+			line: source.slice(0, offset).split("\n").length,
+			tool: "<parse>",
+			name: rel,
+			kind: "parse",
+			detail: first?.message ?? "TypeScript 파싱 실패",
+		});
+		return undefined;
+	}
 	const mod = buildModule(abs, rel, source, program);
 	state.cache.set(abs, mod);
 	return mod;
 }
 
-function followImport(
+function loadImport(state: ScanState, mod: ModuleInfo, source: string): ModuleInfo | undefined {
+	const abs = resolveImportPath(mod.abs, source);
+	return abs ? loadModule(state, abs) : undefined;
+}
+
+// export 이름을 실제로 선언한 모듈·지역 이름으로 푼다. 재수출(`export {x} from`, `export *`)은 건너뛴다.
+function resolveExport(
 	state: ScanState,
 	mod: ModuleInfo,
-	ref: ImportRef,
-	hop: number,
-): { mod: ModuleInfo; hop: number } | undefined {
+	exported: string,
+	seen: Set<string>,
+): { mod: ModuleInfo; name: string } | undefined {
+	const seenKey = `${mod.abs}:${exported}`;
+	if (seen.has(seenKey) || seen.size > MAX_EXPORT_HOPS) return undefined;
+	seen.add(seenKey);
+	const local = mod.aliases.get(exported) ?? exported;
+	if (mod.functions.has(local) || mod.consts.has(local)) return { mod, name: local };
+	const reexport = mod.reexports.get(exported) ?? mod.imports.get(local);
+	if (reexport) {
+		const target = loadImport(state, mod, reexport.source);
+		const found = target ? resolveExport(state, target, reexport.imported, seen) : undefined;
+		if (found) return found;
+	}
+	if (exported === "default") return undefined;
+	for (const source of mod.exportAll) {
+		const target = loadImport(state, mod, source);
+		const found = target ? resolveExport(state, target, exported, seen) : undefined;
+		if (found) return found;
+	}
+	return undefined;
+}
+
+function followImport(state: ScanState, mod: ModuleInfo, ref: ImportRef, hop: number): ExportRef | undefined {
 	if (hop >= 1) return undefined;
-	const abs = resolveImportPath(mod.abs, ref.source);
-	if (!abs) return undefined;
-	const target = loadModule(state, abs);
-	return target ? { mod: target, hop: hop + 1 } : undefined;
+	const target = loadImport(state, mod, ref.source);
+	const found = target ? resolveExport(state, target, ref.imported, new Set()) : undefined;
+	return found ? { mod: found.mod, name: found.name, hop: hop + 1 } : undefined;
+}
+
+function namespaceMember(mod: ModuleInfo, member: AstNode): ImportRef | undefined {
+	const object = nodeField(member, "object");
+	const objectName = object ? nameOf(unwrap(object)) : undefined;
+	const source = objectName ? mod.namespaces.get(objectName) : undefined;
+	const imported = memberPropName(member);
+	return source && imported ? { source, imported } : undefined;
 }
 
 function resolveConstExpr(
@@ -386,6 +528,13 @@ function resolveConstExpr(
 	seen: Set<string>,
 ): ResolvedExpr | undefined {
 	const target = unwrap(expr);
+	if (target.type === "MemberExpression") {
+		const ref = namespaceMember(mod, target);
+		if (!ref) return { expr: target, mod, hop };
+		const next = followImport(state, mod, ref, hop);
+		const imported = next?.mod.consts.get(next.name);
+		return next && imported ? resolveConstExpr(state, imported, next.mod, next.hop, seen) : undefined;
+	}
 	if (target.type !== "Identifier") return { expr: target, mod, hop };
 	const name = stringField(target, "name");
 	if (!name) return undefined;
@@ -397,10 +546,8 @@ function resolveConstExpr(
 	const ref = mod.imports.get(name);
 	if (!ref) return undefined;
 	const next = followImport(state, mod, ref, hop);
-	if (!next) return undefined;
-	const importedConst = next.mod.consts.get(ref.imported);
-	if (!importedConst) return undefined;
-	return resolveConstExpr(state, importedConst, next.mod, next.hop, seen);
+	const importedConst = next?.mod.consts.get(next.name);
+	return next && importedConst ? resolveConstExpr(state, importedConst, next.mod, next.hop, seen) : undefined;
 }
 
 function resolveObjectExpr(
@@ -420,6 +567,37 @@ function findProperty(objectNode: AstNode, name: string): AstNode | undefined {
 		if (prop.type === "Property" && staticKeyName(prop) === name) return prop;
 	}
 	return undefined;
+}
+
+type PropertyLookup = { found: { prop: AstNode; mod: ModuleInfo; hop: number } } | { unresolved: AstNode };
+
+// 스프레드를 거쳐 속성을 찾는다. 뒤에 오는 선언이 앞의 것을 덮고, 해석 못 한 스프레드가 뒤에 있으면 덮였는지 알 수 없다.
+function lookupProperty(
+	state: ScanState,
+	obj: AstNode,
+	mod: ModuleInfo,
+	hop: number,
+	name: string,
+	seen: Set<string>,
+): PropertyLookup | undefined {
+	const seenKey = `${mod.rel}:${obj.start}`;
+	if (seen.has(seenKey)) return undefined;
+	seen.add(seenKey);
+	let result: PropertyLookup | undefined;
+	for (const prop of nodeList(obj, "properties")) {
+		if (prop.type === "SpreadElement") {
+			const arg = nodeField(prop, "argument");
+			const resolved = arg ? resolveObjectExpr(state, arg, mod, hop) : undefined;
+			if (!resolved) {
+				result = { unresolved: prop };
+				continue;
+			}
+			result = lookupProperty(state, resolved.obj, resolved.mod, resolved.hop, name, seen) ?? result;
+		} else if (prop.type === "Property" && staticKeyName(prop) === name) {
+			result = { found: { prop, mod, hop } };
+		}
+	}
+	return result;
 }
 
 function addIssue(
@@ -482,7 +660,7 @@ function collectSchemaProps(
 		run.schema.set(key, {
 			file: mod.rel,
 			line: lineAt(mod, keyNode.start),
-			marked: hasUnusedMarker(mod, keyNode.start, prop.end),
+			marked: hasUnusedMarker(mod, keyNode),
 		});
 	}
 }
@@ -500,25 +678,29 @@ function extractSchemaKeys(state: ScanState, run: ToolRun, parametersExpr: AstNo
 		);
 		return false;
 	}
-	const propertiesProp = findProperty(schema.obj, "properties");
-	if (!propertiesProp) {
+	const lookup = lookupProperty(state, schema.obj, schema.mod, schema.hop, "properties", new Set());
+	if (!lookup || "unresolved" in lookup) {
+		const spread = lookup && "unresolved" in lookup ? lookup.unresolved : undefined;
 		addIssue(
 			run,
 			schema.mod.rel,
-			lineAt(schema.mod, schema.obj.start),
-			"parameters",
+			lineAt(schema.mod, (spread ?? schema.obj).start),
+			spread ? sourceSnippet(schema.mod, spread) : "parameters",
 			"schema",
-			"스키마에 properties가 없음",
+			spread ? "스키마의 스프레드를 해석할 수 없어 properties를 알 수 없음" : "스키마에 properties가 없음",
 		);
 		return false;
 	}
+	const { prop: propertiesProp, mod: propertiesMod, hop: propertiesHop } = lookup.found;
 	const propertiesValue = nodeField(propertiesProp, "value");
-	const properties = propertiesValue ? resolveObjectExpr(state, propertiesValue, schema.mod, schema.hop) : undefined;
+	const properties = propertiesValue
+		? resolveObjectExpr(state, propertiesValue, propertiesMod, propertiesHop)
+		: undefined;
 	if (!properties) {
 		addIssue(
 			run,
-			schema.mod.rel,
-			lineAt(schema.mod, propertiesProp.start),
+			propertiesMod.rel,
+			lineAt(propertiesMod, propertiesProp.start),
 			"properties",
 			"schema",
 			"스키마 properties 객체를 찾을 수 없음",
@@ -548,7 +730,7 @@ function recordDynamicKey(ctx: EvalCtx, node: AstNode): void {
 }
 
 function flowFromBinding(binding: Binding | undefined): Flow {
-	if (!binding || binding.kind === "none") return NO_FLOW;
+	if (!binding || binding.kind === "none" || binding.kind === "fn") return NO_FLOW;
 	if (binding.kind === "object") return OBJECT_FLOW;
 	return { object: false, keys: binding.keys };
 }
@@ -566,11 +748,11 @@ function mergedFlow(a: Flow, b: Flow): Flow {
 	return { object: false, keys: new Set([...a.keys, ...b.keys]) };
 }
 
-function bindPatternNamesNone(pattern: AstNode, env: Env): void {
+function bindPatternNamesNone(pattern: AstNode, env: Scope): void {
 	const inner = unwrap(pattern);
 	if (inner.type === "Identifier") {
 		const name = stringField(inner, "name");
-		if (name) env.set(name, { kind: "none" });
+		if (name) env.declare(name, { kind: "none" });
 		return;
 	}
 	if (inner.type === "AssignmentPattern") {
@@ -600,12 +782,12 @@ function bindPatternNamesNone(pattern: AstNode, env: Env): void {
 	}
 }
 
-function bindDestructureLocals(pattern: AstNode, env: Env, restObject: boolean): void {
+function bindDestructureLocals(pattern: AstNode, env: Scope, restObject: boolean): void {
 	for (const prop of nodeList(pattern, "properties")) {
 		if (prop.type === "RestElement") {
 			const arg = nodeField(prop, "argument");
 			const name = nameOf(arg);
-			if (name) env.set(name, restObject ? { kind: "object" } : { kind: "none" });
+			if (name) env.declare(name, restObject ? { kind: "object" } : { kind: "none" });
 		} else if (prop.type === "Property") {
 			const value = nodeField(prop, "value");
 			if (value) bindPatternNamesNone(value, env);
@@ -626,12 +808,39 @@ function collectDestructureKeys(pattern: AstNode, ctx: EvalCtx): void {
 	}
 }
 
-function keySetFromExpr(expr: AstNode, env: Env): ReadonlySet<string> | undefined {
+// 패턴 안의 기본값·계산된 키 식을 평가한다(그 안의 params 읽기를 놓치지 않는다).
+function visitPatternDefaults(pattern: AstNode, env: Scope, ctx: EvalCtx): void {
+	const inner = unwrap(pattern);
+	if (inner.type === "AssignmentPattern") {
+		const left = nodeField(inner, "left");
+		const right = nodeField(inner, "right");
+		if (left) visitPatternDefaults(left, env, ctx);
+		if (right) visit(right, env, ctx);
+	} else if (inner.type === "RestElement") {
+		const arg = nodeField(inner, "argument");
+		if (arg) visitPatternDefaults(arg, env, ctx);
+	} else if (inner.type === "ObjectPattern") {
+		for (const prop of nodeList(inner, "properties")) {
+			if (prop.type === "RestElement") {
+				visitPatternDefaults(prop, env, ctx);
+				continue;
+			}
+			const key = nodeField(prop, "key");
+			const value = nodeField(prop, "value");
+			if (prop.computed === true && key) visit(key, env, ctx);
+			if (value) visitPatternDefaults(value, env, ctx);
+		}
+	} else if (inner.type === "ArrayPattern") {
+		for (const element of nodeList(inner, "elements")) visitPatternDefaults(element, env, ctx);
+	}
+}
+
+function keySetFromExpr(expr: AstNode, env: Scope): ReadonlySet<string> | undefined {
 	const inner = unwrap(expr);
 	const literal = staticString(inner);
 	if (literal !== undefined) return new Set([literal]);
 	if (inner.type === "Identifier") {
-		const binding = env.get(stringField(inner, "name") ?? "");
+		const binding = env.lookup(stringField(inner, "name") ?? "");
 		if (binding?.kind === "keys") return binding.keys;
 	}
 	return undefined;
@@ -649,43 +858,65 @@ function safeBuiltinName(member: AstNode): string | undefined {
 	return SAFE_BUILTINS[name] === true ? name : undefined;
 }
 
-function resolveCallee(calleeRaw: AstNode, ctx: EvalCtx): ResolvedFunction | undefined {
+// 호출 대상을 어휘 범위 → import(default·namespace·재수출 포함) 순서로 푼다. 범위 안에 같은 이름이 있으면 그것이 가린다.
+function resolveFunctionRef(
+	state: ScanState,
+	calleeRaw: AstNode,
+	scope: Scope,
+	mod: ModuleInfo,
+	hop: number,
+): ResolvedFunction | undefined {
 	const callee = unwrap(calleeRaw);
 	if (callee.type === "FunctionExpression" || callee.type === "ArrowFunctionExpression") {
-		return { fn: callee, mod: ctx.mod, hop: ctx.hop, closure: true };
+		return { fn: callee, mod, hop, scope };
 	}
-	if (callee.type !== "Identifier") return undefined;
-	const name = stringField(callee, "name");
-	if (!name) return undefined;
-	const local = ctx.mod.functions.get(name);
-	if (local) return { fn: local, mod: ctx.mod, hop: ctx.hop, closure: false };
-	const ref = ctx.mod.imports.get(name);
+	let ref: ImportRef | undefined;
+	if (callee.type === "Identifier") {
+		const name = stringField(callee, "name");
+		if (!name) return undefined;
+		const binding = scope.lookup(name);
+		if (binding) return binding.kind === "fn" ? { fn: binding.fn, mod, hop, scope: binding.scope } : undefined;
+		ref = mod.imports.get(name);
+	} else if (callee.type === "MemberExpression") {
+		const object = nodeField(callee, "object");
+		const objectName = object ? nameOf(unwrap(object)) : undefined;
+		if (objectName && !scope.lookup(objectName)) ref = namespaceMember(mod, callee);
+	}
 	if (!ref) return undefined;
-	const next = followImport(ctx.run.state, ctx.mod, ref, ctx.hop);
-	if (!next) return undefined;
-	const target = next.mod.functions.get(ref.imported);
-	if (!target) return undefined;
-	return { fn: target, mod: next.mod, hop: next.hop, closure: false };
+	const next = followImport(state, mod, ref, hop);
+	const target = next?.mod.functions.get(next.name);
+	return next && target ? { fn: target, mod: next.mod, hop: next.hop, scope: moduleScope(next.mod) } : undefined;
 }
 
-function bindParameter(pattern: AstNode, flow: Flow, env: Env, ctx: EvalCtx): void {
+function escapeIssue(ctx: EvalCtx, node: AstNode, detail: string): void {
+	addIssue(ctx.run, ctx.mod.rel, lineAt(ctx.mod, node.start), sourceSnippet(ctx.mod, node), "unfollowed", detail);
+}
+
+function bindParameter(pattern: AstNode, flow: Flow, env: Scope, ctx: EvalCtx): void {
 	const inner = unwrap(pattern);
 	if (inner.type === "AssignmentPattern") {
 		const left = nodeField(inner, "left");
-		if (left) bindParameter(left, flow, env, ctx);
+		const right = nodeField(inner, "right");
+		const fallback = right ? visit(right, env, ctx) : NO_FLOW;
+		if (left) bindParameter(left, mergedFlow(flow, fallback), env, ctx);
 		return;
 	}
 	const name = nameOf(inner);
 	if (name) {
-		env.set(name, bindingOf(flow));
+		env.declare(name, bindingOf(flow));
 		return;
 	}
 	if (inner.type === "ObjectPattern") {
 		if (flow.object) collectDestructureKeys(inner, ctx);
 		bindDestructureLocals(inner, env, flow.object);
-		return;
-	}
-	bindPatternNamesNone(inner, env);
+	} else bindPatternNamesNone(inner, env);
+	visitPatternDefaults(inner, env, ctx);
+}
+
+function closureScope(fn: AstNode, env: Scope, ctx: EvalCtx): Scope {
+	const scope = new Scope(env, true);
+	for (const param of nodeList(fn, "params")) bindParameter(param, NO_FLOW, scope, ctx);
+	return scope;
 }
 
 function analyzeFunctionCall(
@@ -693,14 +924,25 @@ function analyzeFunctionCall(
 	fnMod: ModuleInfo,
 	fnHop: number,
 	args: Flow[],
-	closureEnv: Env | undefined,
+	closure: Scope,
 	ctx: EvalCtx,
 ): Flow {
 	const signature = `${fnMod.rel}:${fn.start}:${fnHop}:${args
 		.map((arg) => (arg.object ? "o" : arg.keys ? [...arg.keys].sort().join(",") : "-"))
 		.join("|")}`;
-	if (ctx.stack.has(signature) || ctx.depth > 24) return NO_FLOW;
-	ctx.stack.add(signature);
+	const active = ctx.stack.get(signature);
+	if (active) return { object: active.object, ...(active.keys ? { keys: new Set(active.keys) } : {}) };
+	if (ctx.depth >= MAX_CALL_DEPTH) {
+		addIssue(
+			ctx.run,
+			fnMod.rel,
+			lineAt(fnMod, fn.start),
+			sourceSnippet(fnMod, fn),
+			"unfollowed",
+			`params를 넘긴 호출이 추적 깊이 한계(${MAX_CALL_DEPTH})를 넘음`,
+		);
+		return NO_FLOW;
+	}
 	const calleeCtx: EvalCtx = {
 		...ctx,
 		mod: fnMod,
@@ -708,13 +950,22 @@ function analyzeFunctionCall(
 		depth: ctx.depth + 1,
 		returnFrame: { object: false, keys: undefined },
 	};
-	const env: Env = closureEnv ? new Map(closureEnv) : new Map();
-	const params = nodeList(fn, "params");
-	for (let i = 0; i < params.length; i += 1) {
-		const param = params[i];
-		if (param) bindParameter(param, args[i] ?? NO_FLOW, env, calleeCtx);
-	}
+	ctx.stack.set(signature, calleeCtx.returnFrame);
 	try {
+		const env = new Scope(closure, true);
+		const params = nodeList(fn, "params");
+		for (let i = 0; i < params.length; i += 1) {
+			const param = params[i];
+			if (!param) continue;
+			if (param.type === "RestElement") {
+				if (args.slice(i).some((arg) => arg.object)) {
+					escapeIssue(calleeCtx, param, "params를 나머지(...rest) 파라미터로 받으면 따라갈 수 없음");
+				}
+				bindParameter(param, NO_FLOW, env, calleeCtx);
+				break;
+			}
+			bindParameter(param, args[i] ?? NO_FLOW, env, calleeCtx);
+		}
 		const body = nodeField(fn, "body");
 		if (!body) return NO_FLOW;
 		if (body.type === "BlockStatement") {
@@ -728,32 +979,27 @@ function analyzeFunctionCall(
 	}
 }
 
-function runClosure(fn: AstNode, env: Env, ctx: EvalCtx): void {
+// `scope`는 파라미터가 이미 묶인 함수 범위다.
+function runClosure(fn: AstNode, scope: Scope, ctx: EvalCtx): void {
 	const body = nodeField(fn, "body");
 	if (!body) return;
-	const closureCtx: EvalCtx = { ...ctx, returnFrame: { object: false, keys: undefined } };
-	visit(body, env, closureCtx);
+	visit(body, scope, { ...ctx, returnFrame: { object: false, keys: undefined } });
 }
 
-function shadowFunctionParams(fn: AstNode, env: Env): void {
-	for (const param of nodeList(fn, "params")) bindPatternNamesNone(param, env);
-}
-
-function analyzeIterationCallback(cb: AstNode, keys: ReadonlySet<string>, env: Env, ctx: EvalCtx): void {
-	const childEnv: Env = new Map(env);
+function analyzeIterationCallback(cb: AstNode, keys: ReadonlySet<string>, env: Scope, ctx: EvalCtx): void {
+	const scope = new Scope(env, true);
 	const params = nodeList(cb, "params");
 	for (let i = 0; i < params.length; i += 1) {
 		const param = params[i];
 		if (!param) continue;
-		if (i === 0 && param.type === "Identifier") {
-			const name = nameOf(param);
-			if (name) childEnv.set(name, { kind: "keys", keys });
-		} else bindPatternNamesNone(param, childEnv);
+		const name = i === 0 && param.type === "Identifier" ? nameOf(param) : undefined;
+		if (name) scope.declare(name, { kind: "keys", keys });
+		else bindParameter(param, NO_FLOW, scope, ctx);
 	}
-	runClosure(cb, childEnv, ctx);
+	runClosure(cb, scope, ctx);
 }
 
-function analyzeCall(call: AstNode, env: Env, ctx: EvalCtx): Flow {
+function analyzeCall(call: AstNode, env: Scope, ctx: EvalCtx): Flow {
 	const calleeRaw = nodeField(call, "callee");
 	if (!calleeRaw) return NO_FLOW;
 	const argsRaw = nodeList(call, "arguments");
@@ -771,7 +1017,7 @@ function analyzeCall(call: AstNode, env: Env, ctx: EvalCtx): Flow {
 			}
 		}
 	}
-	if (!isFunctionNode(callee)) visit(calleeRaw, env, ctx);
+	visit(calleeRaw, env, ctx);
 	const argFlows: Flow[] = [];
 	for (const arg of argsRaw) {
 		const target = arg.type === "SpreadElement" ? nodeField(arg, "argument") : arg;
@@ -779,17 +1025,10 @@ function analyzeCall(call: AstNode, env: Env, ctx: EvalCtx): Flow {
 	}
 	if (callee.type === "MemberExpression" && safeBuiltinName(callee)) return NO_FLOW;
 	const hasObjectArg = argFlows.some((flow) => flow.object);
-	const resolved = resolveCallee(calleeRaw, ctx);
+	const resolved = resolveFunctionRef(ctx.run.state, calleeRaw, env, ctx.mod, ctx.hop);
 	if (resolved) {
 		if (!hasObjectArg) return NO_FLOW;
-		return analyzeFunctionCall(
-			resolved.fn,
-			resolved.mod,
-			resolved.hop,
-			argFlows,
-			resolved.closure ? env : undefined,
-			ctx,
-		);
+		return analyzeFunctionCall(resolved.fn, resolved.mod, resolved.hop, argFlows, resolved.scope, ctx);
 	}
 	if (hasObjectArg) {
 		addIssue(
@@ -804,7 +1043,7 @@ function analyzeCall(call: AstNode, env: Env, ctx: EvalCtx): Flow {
 	return NO_FLOW;
 }
 
-function analyzeMember(member: AstNode, env: Env, ctx: EvalCtx): Flow {
+function analyzeMember(member: AstNode, env: Scope, ctx: EvalCtx): Flow {
 	const object = nodeField(member, "object");
 	const objectFlow = object ? visit(object, env, ctx) : NO_FLOW;
 	if (!objectFlow.object) return NO_FLOW;
@@ -824,31 +1063,198 @@ function analyzeMember(member: AstNode, env: Env, ctx: EvalCtx): Flow {
 	return NO_FLOW;
 }
 
-function visit(node: AstNode, env: Env, ctx: EvalCtx): Flow {
-	switch (node.type) {
-		case "Program":
-		case "BlockStatement": {
-			for (const stmt of nodeList(node, "body")) visit(stmt, env, ctx);
-			return NO_FLOW;
-		}
-		case "VariableDeclaration": {
-			for (const decl of nodeList(node, "declarations")) {
-				const id = nodeField(decl, "id");
+// 블록 맨 앞에서 함수 선언·let/const 이름을 묶는다(호이스팅·섀도잉). 함수 선언 노드를 돌려준다.
+function hoistDeclarations(statements: AstNode[], scope: Scope): AstNode[] {
+	const functions: AstNode[] = [];
+	for (const stmt of statements) {
+		if (stmt.type === "FunctionDeclaration") {
+			const name = nameOf(nodeField(stmt, "id"));
+			if (!name) continue;
+			scope.declare(name, { kind: "fn", fn: stmt, scope });
+			functions.push(stmt);
+		} else if (stmt.type === "ClassDeclaration") {
+			const name = nameOf(nodeField(stmt, "id"));
+			if (name) scope.declare(name, { kind: "none" });
+		} else if (stmt.type === "VariableDeclaration" && stmt.kind !== "var") {
+			for (const decl of nodeList(stmt, "declarations")) {
+				const name = nameOf(nodeField(decl, "id"));
+				if (!name) continue;
 				const init = nodeField(decl, "init");
-				const flow = init ? visit(init, env, ctx) : NO_FLOW;
-				if (!id) continue;
-				if (id.type === "Identifier") {
-					const name = stringField(id, "name");
-					if (name) env.set(name, bindingOf(flow));
-				} else if (id.type === "ObjectPattern") {
-					if (flow.object) collectDestructureKeys(id, ctx);
-					bindDestructureLocals(id, env, flow.object);
-				} else {
-					bindPatternNamesNone(id, env);
-				}
+				const fn = init ? functionValue(init) : undefined;
+				scope.declare(name, fn ? { kind: "fn", fn, scope } : { kind: "none" });
 			}
+		}
+	}
+	return functions;
+}
+
+// 도구 객체를 감싼 함수·블록 사슬로 어휘 범위를 다시 만든다. 선언만 묶고 값은 평가하지 않는다.
+function scopeFromChain(mod: ModuleInfo, chain: AstNode[]): Scope {
+	let scope = moduleScope(mod);
+	for (const node of chain) {
+		if (node.type === "Program") continue;
+		scope = new Scope(scope, isFunctionNode(node));
+		if (isFunctionNode(node)) for (const param of nodeList(node, "params")) bindPatternNamesNone(param, scope);
+		else hoistDeclarations(nodeList(node, "body"), scope);
+	}
+	return scope;
+}
+
+function visitChildren(node: AstNode, env: Scope, ctx: EvalCtx): Flow {
+	for (const key of visitorKeys[node.type] ?? []) {
+		const value = node[key];
+		if (Array.isArray(value)) {
+			for (const item of value) {
+				const child = asNode(item);
+				if (child) visit(child, env, ctx);
+			}
+		} else {
+			const child = asNode(value);
+			if (child) visit(child, env, ctx);
+		}
+	}
+	return NO_FLOW;
+}
+
+function visitDeclaration(node: AstNode, env: Scope, ctx: EvalCtx): Flow {
+	const isVar = node.kind === "var";
+	for (const decl of nodeList(node, "declarations")) {
+		const id = nodeField(decl, "id");
+		const init = nodeField(decl, "init");
+		const fn = id?.type === "Identifier" && init ? functionValue(init) : undefined;
+		const flow = init ? visit(init, env, ctx) : NO_FLOW;
+		if (!id) continue;
+		if (id.type === "Identifier") {
+			const name = stringField(id, "name");
+			if (!name) continue;
+			const binding: Binding = fn ? { kind: "fn", fn, scope: env } : bindingOf(flow);
+			if (isVar) env.declareVar(name, binding);
+			else env.declare(name, binding);
+			continue;
+		}
+		if (id.type === "ObjectPattern") {
+			if (flow.object) collectDestructureKeys(id, ctx);
+			bindDestructureLocals(id, env, flow.object);
+		} else bindPatternNamesNone(id, env);
+		visitPatternDefaults(id, env, ctx);
+	}
+	return NO_FLOW;
+}
+
+function visitForOf(node: AstNode, env: Scope, ctx: EvalCtx): Flow {
+	const right = nodeField(node, "right");
+	const left = nodeField(node, "left");
+	const body = nodeField(node, "body");
+	const keys = (right ? visit(right, env, ctx) : NO_FLOW).keys;
+	const loopEnv = new Scope(env);
+	const binding: Binding = keys ? { kind: "keys", keys } : { kind: "none" };
+	const declarator = left?.type === "VariableDeclaration" ? nodeList(left, "declarations")[0] : undefined;
+	const target = declarator ? nodeField(declarator, "id") : left;
+	const name = nameOf(target);
+	if (name) {
+		if (declarator) loopEnv.declare(name, binding);
+		else loopEnv.assign(name, binding);
+	} else if (target) bindPatternNamesNone(target, loopEnv);
+	if (body) visit(body, loopEnv, ctx);
+	return NO_FLOW;
+}
+
+function visitAssignment(node: AstNode, env: Scope, ctx: EvalCtx): Flow {
+	const right = nodeField(node, "right");
+	const left = nodeField(node, "left");
+	const flow = right ? visit(right, env, ctx) : NO_FLOW;
+	if (!left) return flow;
+	const operator = stringField(node, "operator");
+	if (left.type === "Identifier") {
+		const name = stringField(left, "name");
+		if (name && (operator === "=" || operator === "||=" || operator === "&&=" || operator === "??=")) {
+			env.assign(name, bindingOf(flow));
+		}
+	} else if (left.type === "MemberExpression") {
+		if (flow.object) escapeIssue(ctx, node, "params를 객체 속성에 대입하면 따라갈 수 없음");
+		const object = nodeField(left, "object");
+		const prop = nodeField(left, "property");
+		if (object) visit(object, env, ctx);
+		if (left.computed === true && prop) visit(prop, env, ctx);
+	} else if (left.type === "ObjectPattern") {
+		if (flow.object) collectDestructureKeys(left, ctx);
+		visitPatternDefaults(left, env, ctx);
+	}
+	return flow;
+}
+
+function visitObject(node: AstNode, env: Scope, ctx: EvalCtx): Flow {
+	let spreadObject = false;
+	for (const prop of nodeList(node, "properties")) {
+		if (prop.type === "SpreadElement") {
+			const arg = nodeField(prop, "argument");
+			const flow = arg ? visit(arg, env, ctx) : NO_FLOW;
+			if (flow.object) spreadObject = true;
+		} else if (prop.type === "Property") {
+			const key = nodeField(prop, "key");
+			if (prop.computed === true && key) visit(key, env, ctx);
+			const value = nodeField(prop, "value");
+			if (value && visit(value, env, ctx).object) {
+				escapeIssue(ctx, prop, "params를 객체 속성 값에 담으면 따라갈 수 없음");
+			}
+		}
+	}
+	return spreadObject ? OBJECT_FLOW : NO_FLOW;
+}
+
+function visitArray(node: AstNode, env: Scope, ctx: EvalCtx): Flow {
+	let known = true;
+	const keys = new Set<string>();
+	for (const element of nodeList(node, "elements")) {
+		const spread = element.type === "SpreadElement";
+		const target = spread ? nodeField(element, "argument") : element;
+		const flow = target ? visit(target, env, ctx) : NO_FLOW;
+		if (flow.object) escapeIssue(ctx, element, "params를 배열 원소에 담으면 따라갈 수 없음");
+		if (flow.keys) for (const key of flow.keys) keys.add(key);
+		else known = false;
+	}
+	return known ? { object: false, keys } : NO_FLOW;
+}
+
+function visitNew(node: AstNode, env: Scope, ctx: EvalCtx): Flow {
+	const callee = nodeField(node, "callee");
+	if (callee) visit(callee, env, ctx);
+	for (const arg of nodeList(node, "arguments")) {
+		const target = arg.type === "SpreadElement" ? nodeField(arg, "argument") : arg;
+		if (target && visit(target, env, ctx).object)
+			escapeIssue(ctx, node, "params를 생성자 인자로 넘기면 따라갈 수 없음");
+	}
+	return NO_FLOW;
+}
+
+function visitBlock(node: AstNode, env: Scope, ctx: EvalCtx): Flow {
+	const scope = new Scope(env);
+	const statements = nodeList(node, "body");
+	const functions = hoistDeclarations(statements, scope);
+	for (const stmt of statements) visit(stmt, scope, ctx);
+	for (const fn of functions) runClosure(fn, closureScope(fn, scope, ctx), ctx);
+	return NO_FLOW;
+}
+
+function visit(node: AstNode, env: Scope, ctx: EvalCtx): Flow {
+	switch (node.type) {
+		case "BlockStatement":
+		case "StaticBlock":
+			return visitBlock(node, env, ctx);
+		case "ForStatement":
+		case "ForInStatement":
+		case "SwitchStatement":
+			return visitChildren(node, new Scope(env), ctx);
+		case "CatchClause": {
+			const scope = new Scope(env);
+			const param = nodeField(node, "param");
+			const body = nodeField(node, "body");
+			if (param) bindParameter(param, NO_FLOW, scope, ctx);
+			if (body) visit(body, scope, ctx);
 			return NO_FLOW;
 		}
+		case "VariableDeclaration":
+			return visitDeclaration(node, env, ctx);
 		case "ReturnStatement": {
 			const arg = nodeField(node, "argument");
 			const flow = arg ? visit(arg, env, ctx) : NO_FLOW;
@@ -859,83 +1265,38 @@ function visit(node: AstNode, env: Env, ctx: EvalCtx): Flow {
 			}
 			return NO_FLOW;
 		}
-		case "ForOfStatement": {
-			const right = nodeField(node, "right");
-			const left = nodeField(node, "left");
-			const body = nodeField(node, "body");
-			const rightFlow = right ? visit(right, env, ctx) : NO_FLOW;
-			const loopEnv: Env = new Map(env);
-			const keys = rightFlow.keys;
-			if (left?.type === "VariableDeclaration") {
-				const decl = nodeList(left, "declarations")[0];
-				const id = decl ? nodeField(decl, "id") : undefined;
-				const name = nameOf(id);
-				if (name) loopEnv.set(name, keys ? { kind: "keys", keys } : { kind: "none" });
-				else if (id) bindPatternNamesNone(id, loopEnv);
-			} else if (left) {
-				const name = nameOf(left);
-				if (name) loopEnv.set(name, keys ? { kind: "keys", keys } : { kind: "none" });
-				else bindPatternNamesNone(left, loopEnv);
+		case "ForOfStatement":
+			return visitForOf(node, env, ctx);
+		case "FunctionDeclaration": {
+			// 블록 맨 앞에서 묶인 선언은 블록 끝에서 돌린다. 묶이지 않은 자리(switch case 등)는 여기서 묶고 돌린다.
+			const name = nameOf(nodeField(node, "id"));
+			const bound = name ? env.lookup(name) : undefined;
+			if (name && !(bound?.kind === "fn" && bound.fn === node)) {
+				env.declare(name, { kind: "fn", fn: node, scope: env });
+				runClosure(node, closureScope(node, env, ctx), ctx);
 			}
-			if (body) visit(body, loopEnv, ctx);
 			return NO_FLOW;
 		}
-		case "FunctionDeclaration":
-			return NO_FLOW;
 		case "FunctionExpression":
-		case "ArrowFunctionExpression": {
-			const closureEnv: Env = new Map(env);
-			shadowFunctionParams(node, closureEnv);
-			runClosure(node, closureEnv, ctx);
+		case "ArrowFunctionExpression":
+			runClosure(node, closureScope(node, env, ctx), ctx);
 			return NO_FLOW;
-		}
 		case "Identifier":
-			return flowFromBinding(env.get(stringField(node, "name") ?? ""));
+			return flowFromBinding(env.lookup(stringField(node, "name") ?? ""));
 		case "Literal": {
 			const value = node.value;
 			if (typeof value === "string") return { object: false, keys: new Set([value]) };
 			if (typeof value === "number") return { object: false, keys: new Set([String(value)]) };
 			return NO_FLOW;
 		}
-		case "ObjectExpression": {
-			let spreadObject = false;
-			for (const prop of nodeList(node, "properties")) {
-				if (prop.type === "SpreadElement") {
-					const arg = nodeField(prop, "argument");
-					const flow = arg ? visit(arg, env, ctx) : NO_FLOW;
-					if (flow.object) spreadObject = true;
-				} else if (prop.type === "Property") {
-					if (prop.computed === true) {
-						const key = nodeField(prop, "key");
-						if (key) visit(key, env, ctx);
-					}
-					const value = nodeField(prop, "value");
-					if (value) visit(value, env, ctx);
-				}
-			}
-			return spreadObject ? OBJECT_FLOW : NO_FLOW;
-		}
-		case "ArrayExpression": {
-			let keys: Set<string> | undefined = new Set();
-			for (const element of nodeList(node, "elements")) {
-				if (!keys) break;
-				if (element.type === "SpreadElement") {
-					const arg = nodeField(element, "argument");
-					if (arg) visit(arg, env, ctx);
-					keys = undefined;
-					break;
-				}
-				const flow = visit(element, env, ctx);
-				if (!flow.keys) {
-					keys = undefined;
-					break;
-				}
-				for (const key of flow.keys) keys.add(key);
-			}
-			return keys ? { object: false, keys } : NO_FLOW;
-		}
+		case "ObjectExpression":
+			return visitObject(node, env, ctx);
+		case "ArrayExpression":
+			return visitArray(node, env, ctx);
 		case "CallExpression":
 			return analyzeCall(node, env, ctx);
+		case "NewExpression":
+			return visitNew(node, env, ctx);
 		case "MemberExpression":
 			return analyzeMember(node, env, ctx);
 		case "ParenthesizedExpression":
@@ -948,16 +1309,8 @@ function visit(node: AstNode, env: Env, ctx: EvalCtx): Flow {
 			const expr = nodeField(node, "expression");
 			return expr ? visit(expr, env, ctx) : NO_FLOW;
 		}
-		case "AssignmentExpression": {
-			const right = nodeField(node, "right");
-			const flow = right ? visit(right, env, ctx) : NO_FLOW;
-			const left = nodeField(node, "left");
-			if (left?.type === "Identifier") {
-				const name = stringField(left, "name");
-				if (name) env.set(name, bindingOf(flow));
-			}
-			return flow;
-		}
+		case "AssignmentExpression":
+			return visitAssignment(node, env, ctx);
 		case "ConditionalExpression": {
 			const test = nodeField(node, "test");
 			if (test) visit(test, env, ctx);
@@ -983,21 +1336,8 @@ function visit(node: AstNode, env: Env, ctx: EvalCtx): Flow {
 			const arg = nodeField(node, "argument");
 			return arg ? visit(arg, env, ctx) : NO_FLOW;
 		}
-		default: {
-			for (const key of visitorKeys[node.type] ?? []) {
-				const value = node[key];
-				if (Array.isArray(value)) {
-					for (const item of value) {
-						const child = asNode(item);
-						if (child) visit(child, env, ctx);
-					}
-				} else {
-					const child = asNode(value);
-					if (child) visit(child, env, ctx);
-				}
-			}
-			return NO_FLOW;
-		}
+		default:
+			return visitChildren(node, env, ctx);
 	}
 }
 
@@ -1027,7 +1367,37 @@ function toolNameOf(obj: AstNode, mod: ModuleInfo): string {
 	return sourceSnippet(mod, obj);
 }
 
-function checkToolObject(obj: AstNode, mod: ModuleInfo, state: ScanState, issues: ToolParamIssue[]): ToolCheckSummary {
+interface ToolCandidate {
+	obj: AstNode;
+	// 도구 객체를 감싼 블록·함수 노드(바깥 → 안). 어휘 범위를 다시 만드는 데 쓴다.
+	chain: AstNode[];
+}
+
+function collectToolCandidates(node: AstNode, chain: AstNode[], out: ToolCandidate[]): void {
+	if (node.type === "ObjectExpression" && hasToolShape(node)) out.push({ obj: node, chain });
+	const scoped = node.type === "BlockStatement" || node.type === "StaticBlock" || isFunctionNode(node);
+	const inner = scoped ? [...chain, node] : chain;
+	for (const key of visitorKeys[node.type] ?? []) {
+		const value = node[key];
+		if (Array.isArray(value)) {
+			for (const item of value) {
+				const child = asNode(item);
+				if (child) collectToolCandidates(child, inner, out);
+			}
+		} else {
+			const child = asNode(value);
+			if (child) collectToolCandidates(child, inner, out);
+		}
+	}
+}
+
+function checkToolObject(
+	candidate: ToolCandidate,
+	mod: ModuleInfo,
+	state: ScanState,
+	issues: ToolParamIssue[],
+): ToolCheckSummary {
+	const { obj, chain } = candidate;
 	const toolName = toolNameOf(obj, mod);
 	const run: ToolRun = {
 		toolName,
@@ -1042,33 +1412,19 @@ function checkToolObject(obj: AstNode, mod: ModuleInfo, state: ScanState, issues
 	const parametersValue = parametersProp ? nodeField(parametersProp, "value") : undefined;
 	if (parametersValue && extractSchemaKeys(state, run, parametersValue, mod)) {
 		const executeValue = executeProp ? nodeField(executeProp, "value") : undefined;
-		let fnNode = functionValue(executeValue);
-		let fnMod = mod;
-		let fnHop = 0;
-		if (!fnNode && executeValue) {
-			const inner = unwrap(executeValue);
-			const name = nameOf(inner);
-			if (name) {
-				const local = mod.functions.get(name);
-				const ref = local ? undefined : mod.imports.get(name);
-				const next = ref ? followImport(state, mod, ref, 0) : undefined;
-				fnNode = local ?? (next && ref ? next.mod.functions.get(ref.imported) : undefined);
-				if (fnNode && next) {
-					fnMod = next.mod;
-					fnHop = next.hop;
-				}
-			}
-		}
-		if (fnNode) {
+		const execute = executeValue
+			? resolveFunctionRef(state, executeValue, scopeFromChain(mod, chain), mod, 0)
+			: undefined;
+		if (execute) {
 			const ctx: EvalCtx = {
 				run,
-				mod: fnMod,
-				hop: fnHop,
-				stack: new Set(),
+				mod: execute.mod,
+				hop: execute.hop,
+				stack: new Map(),
 				depth: 0,
 				returnFrame: { object: false, keys: undefined },
 			};
-			analyzeFunctionCall(fnNode, fnMod, fnHop, [OBJECT_FLOW], undefined, ctx);
+			analyzeFunctionCall(execute.fn, execute.mod, execute.hop, [OBJECT_FLOW], execute.scope, ctx);
 			for (const [key, info] of run.schema) {
 				if (run.readNames.has(key) || info.marked) continue;
 				addIssue(
@@ -1096,46 +1452,18 @@ function checkToolObject(obj: AstNode, mod: ModuleInfo, state: ScanState, issues
 
 export function scanToolParams(rootInput: string): ToolParamsReport {
 	const root = resolve(rootInput);
-	const state: ScanState = { root, cache: new Map() };
+	const state: ScanState = { root, cache: new Map(), parseIssues: new Map() };
 	const tools: ToolCheckSummary[] = [];
 	const issues: ToolParamIssue[] = [];
-	const files = [...new Bun.Glob("src/**/*.ts").scanSync(root)].map((file) => file.replaceAll("\\", "/")).sort();
+	const files = [...new Bun.Glob("src/**/*.{ts,tsx}").scanSync(root)].map((file) => file.replaceAll("\\", "/")).sort();
 	for (const rel of files) {
-		const abs = join(root, rel);
-		let mod = state.cache.get(abs);
-		if (!mod) {
-			const source = readFileSync(abs, "utf8");
-			const parsed = parseSync(abs, source);
-			if (parsed.errors.length > 0) {
-				const first = parsed.errors[0];
-				const offset = first?.labels[0]?.start ?? 0;
-				const line = source.slice(0, offset).split("\n").length;
-				issues.push({
-					file: rel,
-					line,
-					tool: "<parse>",
-					name: rel,
-					kind: "parse",
-					detail: first?.message ?? "TypeScript 파싱 실패",
-				});
-				continue;
-			}
-			const program = asNode(parsed.program);
-			if (!program) continue;
-			const candidates: AstNode[] = [];
-			walkAst(program, (current) => {
-				if (current.type === "ObjectExpression" && hasToolShape(current)) candidates.push(current);
-			});
-			if (candidates.length === 0) continue;
-			mod = buildModule(abs, rel, source, program);
-			state.cache.set(abs, mod);
-		}
-		const candidates: AstNode[] = [];
-		walkAst(mod.program, (current) => {
-			if (current.type === "ObjectExpression" && hasToolShape(current)) candidates.push(current);
-		});
+		const mod = loadModule(state, join(root, rel));
+		if (!mod) continue;
+		const candidates: ToolCandidate[] = [];
+		collectToolCandidates(mod.program, [], candidates);
 		for (const candidate of candidates) tools.push(checkToolObject(candidate, mod, state, issues));
 	}
+	issues.push(...state.parseIssues.values());
 	return { tools, issues };
 }
 
