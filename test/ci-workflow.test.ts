@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { checkRepoHygiene, MAX_BLOB_BYTES } from "../scripts/check-repo-hygiene";
 import { failedWslJobs, GATE_JOB, latestWslWarning, mainVerdict, waitVerdict } from "../scripts/main-green";
 import { TLC } from "../scripts/tla-check";
-import { WINDOWS_SMOKE_TESTS } from "../scripts/windows-smoke-tests";
+import { WINDOWS_SMOKE_BUN_ARGS, WINDOWS_SMOKE_TESTS } from "../scripts/windows-smoke-tests";
 import { makeInstallerRunner } from "./helpers/installer-shims";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
@@ -373,6 +373,19 @@ describe("ci.yml", () => {
 			expect(file).toMatch(/^test\/.*\.test\.ts$/);
 			expect(existsSync(join(root, file)), file).toBe(true);
 		}
+	});
+
+	test("the Windows smoke runner raises the per-test timeout above Bun's 5,000ms default", () => {
+		expect(WINDOWS_SMOKE_BUN_ARGS[0]).toBe("test");
+		expect(WINDOWS_SMOKE_BUN_ARGS).toContain("--parallel=3");
+		// 데몬을 띄우는 시험과 느린 러너의 파일 로드가 기본 5,000ms를 넘겨 가끔 실패했다(test-wsl 잡은 15,000ms).
+		const timeoutArg = WINDOWS_SMOKE_BUN_ARGS.find((arg) => arg.startsWith("--timeout="));
+		expect(timeoutArg).toBeDefined();
+		const timeoutMs = Number(timeoutArg?.slice("--timeout=".length));
+		expect(timeoutMs).toBeGreaterThanOrEqual(15_000);
+		expect(timeoutMs).toBeLessThanOrEqual(60_000);
+		const source = readFileSync(join(root, "scripts/windows-smoke-tests.ts"), "utf8");
+		expect(source).toContain("...WINDOWS_SMOKE_BUN_ARGS");
 	});
 
 	test("the e2e-omp-mock job checks its fixtures before running the real omp e2e", () => {

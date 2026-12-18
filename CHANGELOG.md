@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Windows 스모크 CI 잡의 시험·훅 상한을 20,000ms로 올림: 데몬을 띄우는 시험이 느린 Windows 러너에서 Bun 기본 5,000ms를 넘겨 가끔 실패하던 것을 막습니다. 제품 동작 변경은 없습니다.
+
 ## 0.2.36 — 2026-12-19
 
 - `/preset` 슬래시 선택지 자동 재동기화(#1988): `config.json`의 `presets`가 `reload`로 바뀌면 Discord `/preset` 슬래시 명령 선택지를 자동으로 다시 등록합니다(선택지가 이전과 같으면 불필요한 Discord API 호출을 생략).
