@@ -12,7 +12,7 @@ import {
 import { HANDOFF_CONTEXT_HEADER } from "../src/core/mailbox-handoff";
 import { ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import { OriginRouter, openBotStore } from "../src/core/origin";
-import { laneOriginKey, monitorOrigin, taskOriginKey } from "../src/core/origin-prefixes";
+import { laneOriginKey, monitorOrigin, TASK_ORIGIN_PREFIX } from "../src/core/origin-prefixes";
 import { type InboundRecord, parseCommand } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
@@ -108,7 +108,7 @@ describe("mailbox-cold-resume", () => {
 		describe("AC-3: only chat conversations rotate", () => {
 			const origins: Array<[string, string]> = [
 				["monitor", monitorOrigin("abc12345")],
-				["TASK", taskOriginKey("worker-1")],
+				["TASK", `${TASK_ORIGIN_PREFIX}worker-1`],
 				["lane", laneOriginKey("login-fix")],
 			];
 			for (const [name, origin] of origins) {

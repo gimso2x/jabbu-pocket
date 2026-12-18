@@ -75,8 +75,6 @@ export const WAIT_INTERIM = koBoth(
 	"- 턴 안에서 `wait`로 오래 기다리면 그 메시지에 지금 상태와 끼어든 오너 질문의 답을 쓴다(바로 오너에게).",
 	"When you block on `wait` inside a turn, write the current status and answers to owner messages that came in meanwhile in that same message; it reaches the owner right away.",
 );
-/** `WAIT_INTERIM` as `promptLanguage` "both" writes it. */
-export const WAIT_INTERIM_LINE = WAIT_INTERIM.both;
 
 /** The tools a peer-touched conversation keeps (upload only where the platform has one), in Korean and English lists. */
 export function peerTools(fileTool: string | undefined): { ko: string; en: string } {

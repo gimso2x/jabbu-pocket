@@ -34,7 +34,7 @@ import {
 import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordAttachment, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { MEDIA_MAX_AGE_MS, pruneMediaFiles } from "../src/ops/media";
+import { MEDIA_MAX_AGE_MS, pruneTree, sweepMedia } from "../src/ops/media-prune";
 import { redact } from "../src/redact";
 import { openStore } from "../src/store/db";
 import { CHANNEL, GUILD, OWNER, OWNER_DM, ownerMessage } from "./helpers/bot-home";
@@ -892,7 +892,7 @@ describe("downloadDiscordAttachment", () => {
 		});
 		const pending = downloadDiscordAttachment({ url: FILE_URL, destPath: dest, maxBytes: 1024, fetchImpl: f.fetch });
 		await started;
-		pruneMediaFiles(root, Date.now()); // fresh empty dir is collected regardless of age
+		sweepMedia(root, Date.now()); // fresh empty dir is collected regardless of age
 		release();
 		const result = await pending;
 		expect(result).toMatchObject({ ok: true });
@@ -912,20 +912,20 @@ function touch(path: string, mtimeMs: number): void {
 	utimesSync(path, mtimeMs / 1000, mtimeMs / 1000);
 }
 
-describe("pruneMediaFiles", () => {
+describe("sweepMedia", () => {
 	test("the 24h boundary: exactly 24h old is kept, one second older goes, future mtimes stay", () => {
 		const root = join(dir, "media");
 		touch(join(root, "inbound", "a", "exact.png"), MEDIA_NOW - MEDIA_MAX_AGE_MS);
 		touch(join(root, "inbound", "a", "older.png"), MEDIA_NOW - MEDIA_MAX_AGE_MS - 1000);
 		touch(join(root, "inbound", "a", "younger.png"), MEDIA_NOW - MEDIA_MAX_AGE_MS + 1000);
 		touch(join(root, "inbound", "a", "future.png"), MEDIA_NOW + 3_600_000);
-		expect(pruneMediaFiles(root, MEDIA_NOW)).toBe(1);
+		expect(sweepMedia(root, MEDIA_NOW)).toBe(1);
 		expect(readdirSync(join(root, "inbound", "a")).sort()).toEqual(["exact.png", "future.png", "younger.png"]);
-		expect(pruneMediaFiles(root, MEDIA_NOW)).toBe(0); // idempotent
+		expect(sweepMedia(root, MEDIA_NOW)).toBe(0); // idempotent
 		// maxAge 0 deletes everything strictly older than now, keeps files stamped exactly now
 		touch(join(root, "inbound", "b", "now.png"), MEDIA_NOW);
 		touch(join(root, "inbound", "b", "past.png"), MEDIA_NOW - 1000);
-		expect(pruneMediaFiles(root, MEDIA_NOW, 0)).toBe(3); // exact.png + younger.png (both ~24h old) + past.png; future.png and now.png stay
+		expect(pruneTree(root, MEDIA_NOW)).toBe(3); // exact.png + younger.png (both ~24h old) + past.png; future.png and now.png stay
 	});
 
 	test("deep trees collapse bottom-up to nothing but the root; a fresh leaf keeps every ancestor alive", () => {
@@ -935,24 +935,24 @@ describe("pruneMediaFiles", () => {
 		touch(join(root, "inbound", "t2", "fresh.bin"), MEDIA_NOW - 1000);
 		mkdirSync(join(root, "inbound", "t3", "empty", "nest"), { recursive: true });
 		touch(join(root, "loose-old.txt"), MEDIA_NOW - 2 * MEDIA_MAX_AGE_MS);
-		expect(pruneMediaFiles(root, MEDIA_NOW)).toBe(3);
+		expect(sweepMedia(root, MEDIA_NOW)).toBe(3);
 		expect(readdirSync(root, { recursive: true }).sort()).toEqual(
 			["inbound", join("inbound", "t2"), join("inbound", "t2", "fresh.bin")].sort(),
 		);
 		// all stale -> only the root remains (and survives)
-		expect(pruneMediaFiles(root, MEDIA_NOW + 3 * MEDIA_MAX_AGE_MS)).toBe(1);
+		expect(sweepMedia(root, MEDIA_NOW + 3 * MEDIA_MAX_AGE_MS)).toBe(1);
 		expect(readdirSync(root)).toEqual([]);
 		expect(existsSync(root)).toBe(true);
 	});
 
 	test("missing media root, a file as media root and an empty root are all quiet no-ops", () => {
-		expect(pruneMediaFiles(join(dir, "nope"), MEDIA_NOW)).toBe(0);
+		expect(sweepMedia(join(dir, "nope"), MEDIA_NOW)).toBe(0);
 		const file = join(dir, "afile");
 		writeFileSync(file, "x");
-		expect(pruneMediaFiles(file, MEDIA_NOW)).toBe(0);
+		expect(sweepMedia(file, MEDIA_NOW)).toBe(0);
 		expect(existsSync(file)).toBe(true);
 		mkdirSync(join(dir, "empty"));
-		expect(pruneMediaFiles(join(dir, "empty"), MEDIA_NOW)).toBe(0);
+		expect(sweepMedia(join(dir, "empty"), MEDIA_NOW)).toBe(0);
 	});
 
 	test("symlinks are never followed out of the media root: outside data survives, dangling links don't throw", () => {
@@ -964,7 +964,7 @@ describe("pruneMediaFiles", () => {
 		symlinkSync(outside, join(root, "link-to-dir"));
 		symlinkSync(join(outside, "victim.txt"), join(root, "link-to-file"));
 		symlinkSync(join(dir, "does-not-exist"), join(root, "dangling"));
-		expect(() => pruneMediaFiles(root, MEDIA_NOW)).not.toThrow();
+		expect(() => sweepMedia(root, MEDIA_NOW)).not.toThrow();
 		expect(readFileSync(join(outside, "victim.txt"), "utf8")).toBe("x");
 		expect(readdirSync(outside)).toEqual(["victim.txt"]);
 	});
@@ -981,7 +981,7 @@ describe("pruneMediaFiles", () => {
 		cleanups.push(() => chmodSync(locked, 0o700));
 		let threw: unknown;
 		try {
-			pruneMediaFiles(root, MEDIA_NOW);
+			sweepMedia(root, MEDIA_NOW);
 		} catch (error) {
 			threw = error;
 		}

@@ -5,8 +5,13 @@ import { join } from "node:path";
 export const MEDIA_MAX_AGE_MS = 24 * 60 * 60_000;
 
 /**
- * Deletes files older than `cutoff` under `root` and the directories they empty out. Best effort per entry (see
- * `pruneMediaFiles`). `root` itself is never followed: a symlink or non-directory is skipped.
+ * Deletes files older than `cutoff` under `root` and the directories they empty out. Idempotent.
+ *
+ * Best effort per entry: a file or directory that cannot be listed, stat'ed or removed is skipped, so one bad entry
+ * never aborts the sweep (or the backup run that triggers it). Only regular files and symlinks are unlinked, and
+ * symlinks are judged by their own mtime (lstat), never followed. An empty directory is removed only when this pass
+ * emptied it or its own mtime is already past the cutoff - a directory a download is about to write into survives.
+ * `root` itself is never followed: a symlink or non-directory is skipped.
  */
 export function pruneTree(root: string, cutoff: number): number {
 	if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory() !== true) return 0;

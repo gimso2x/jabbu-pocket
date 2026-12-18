@@ -1,9 +1,8 @@
 /**
- * Leak checks for what goes public: the manual core export (`treeLineHits`·`treeDeadLinks`, a
- * whole tree) and a lane's PR (`checkLeaks`, every commit of `<base>..<sha>`). A hit names a place — `path:line
- * (kind)`, or `commit <sha>:<field>` — never the text that matched: the hits go to logs and cards.
+ * Leak checks for what goes public: a lane's PR (`checkLeaks`, every commit of `<base>..<sha>`). A hit names a
+ * place — `path:line (kind)`, or `commit <sha>:<field>` — never the text that matched: the hits go to logs and cards.
  */
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, normalize, relative } from "node:path";
 
@@ -21,14 +20,6 @@ export function findGitleaks(): string | undefined {
 	return candidates.find(
 		(candidate): candidate is string => candidate !== undefined && candidate !== null && existsSync(candidate),
 	);
-}
-
-/** Text lines of a regular file, or undefined for symlinks and binaries. */
-export function textLines(path: string): string[] | undefined {
-	if (!lstatSync(path).isFile()) return undefined;
-	const bytes = readFileSync(path);
-	if (bytes.includes(0)) return undefined;
-	return bytes.toString("utf8").split("\n");
 }
 
 /** File names that are credentials whatever they hold (gitleaks only knows contents). */
@@ -61,22 +52,6 @@ export function secretPathHits(paths: readonly string[]): string[] {
  * from pieces so this file does not carry the marker itself.
  */
 export const CATALY_MARKER = new RegExp(["Ported from", ["vntrevx", "Cataly"].join("\\/")].join(" "));
-
-/**
- * Locations (`path:line`; `path:0 (path)` for the name) in `files` under `tree` where any pattern matches.
- * @public
- */
-export function treeLineHits(tree: string, files: readonly string[], patterns: readonly RegExp[]): string[] {
-	const hits: string[] = [];
-	for (const path of files) {
-		if (patterns.some((pattern) => pattern.test(path))) hits.push(`${path}:0 (path)`);
-		const lines = textLines(join(tree, path));
-		lines?.forEach((line, index) => {
-			if (patterns.some((pattern) => pattern.test(line))) hits.push(`${path}:${index + 1}`);
-		});
-	}
-	return hits;
-}
 
 /** `](target` of an inline markdown link; the target is `<…>` or runs to whitespace or `)`. */
 const MD_LINK = /\]\(\s*(<[^>]*>|[^)\s]*)/g;
@@ -165,18 +140,6 @@ export function deadLinkHits(
 	return hits;
 }
 
-/**
- * `deadLinkHits` over the files of a tree on disk.
- * @public
- */
-export function treeDeadLinks(tree: string, files: readonly string[]): string[] {
-	const read = files.flatMap((path) => {
-		const lines = path.endsWith(".md") ? textLines(join(tree, path)) : undefined;
-		return lines === undefined ? [] : [{ path, lines }];
-	});
-	return deadLinkHits(read, (path) => existsSync(join(tree, path)));
-}
-
 interface GitleaksFinding {
 	File?: string;
 	StartLine?: number;
@@ -215,14 +178,6 @@ async function gitleaksRun(binary: string, argv: string[], scratch: string, root
 		const path = file.startsWith("/") ? relative(root, file) : file;
 		return `${path}:${Number(finding.StartLine ?? 0)} ${String(finding.RuleID ?? "")}`.trim();
 	});
-}
-
-/**
- * gitleaks over a directory tree (`gitleaks dir`).
- * @public
- */
-export function gitleaksDirHits(binary: string, tree: string, scratch: string): Promise<string[]> {
-	return gitleaksRun(binary, ["dir", tree], scratch, tree);
 }
 
 export interface LeakCheckInput {
