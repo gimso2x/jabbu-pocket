@@ -1,7 +1,7 @@
 // 레인 worktree의 제거·시작 잔여물 정리와 파일 증거 보존의 묶음. manager.ts의 줄 수 래칫 안에서 이 주제를 나눠 둔다.
 import { existsSync } from "node:fs";
 import { worktreePathOf } from "./docs";
-import type { TaskHostOps } from "./host";
+import type { LaneHostOps } from "./host";
 import { type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
 import { type LaneTree, laneTreeLeft } from "./lane-tree";
 import { defaultGit } from "./verify";
@@ -21,7 +21,7 @@ export function laneWorktreeDirTaken(repo: string, laneId: string): boolean {
  */
 export async function removeLaneWorktreeOf(
 	deps: LaneArtifactDeps,
-	ops: TaskHostOps,
+	ops: LaneHostOps,
 	name: string,
 	input: LaneTree,
 	preserve = true,
@@ -39,7 +39,7 @@ export async function removeLaneWorktreeOf(
  * start leaves no row to carry `land.cleanup`, so this logs instead. */
 export async function cleanupStartLeftovers(
 	deps: LaneArtifactDeps,
-	ops: TaskHostOps,
+	ops: LaneHostOps,
 	input: { repo: string; worktree: string; branch: string; laneId: string },
 ): Promise<void> {
 	const tree = { repo: input.repo, worktree: input.worktree, branch: input.branch };

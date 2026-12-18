@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_STDOUT_CAP, dispatchEnv, remoteShellQuote } from "../src/dispatch/omp";
-import { createTaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps } from "../src/lanes/host";
 import { keptIgnoredPaths, keptReason } from "../src/lanes/host-sync";
 import { readRegularFile } from "../src/lanes/read-regular-file";
 import { parseRemoteRead, remoteReadArgv } from "../src/lanes/remote-file-io";
@@ -62,7 +62,7 @@ describe("lane-host-hidden", () => {
 	afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 	describe("headOf hidden changes (the remote landing's cleanliness gate)", () => {
-		const headOf = () => createTaskHostOps().headOf(repo);
+		const headOf = () => createLaneHostOps().headOf(repo);
 
 		test("a clean worktree reads clean", async () => {
 			const head = await headOf();
@@ -97,7 +97,7 @@ describe("lane-host-hidden", () => {
 	});
 
 	describe("headOf hidden changes: gitlinks (a submodule's HEAD is the content)", () => {
-		const headOf = () => createTaskHostOps().headOf(repo);
+		const headOf = () => createLaneHostOps().headOf(repo);
 
 		const addSubmodule = (): string => {
 			const srcRepo = join(root, "sub-src");
@@ -174,7 +174,7 @@ describe("lane-host-remote-read", () => {
 	describe("remote readBytes refuses a symlink (r45 F1, r51 F1: one atomic step)", () => {
 		test("readBytes fails with the local branch's ELOOP error in a single ssh call", async () => {
 			const { run, calls } = sshFake(symlinked(() => undefined));
-			const ops = createTaskHostOps({ sshTarget: "wsl", run });
+			const ops = createLaneHostOps({ sshTarget: "wsl", run });
 			expect(await ops.readBytes(PATH)).toEqual({ ok: false, error: SYMLINK_ERROR, deterministic: true });
 			expect(calls).toHaveLength(1);
 			expect(calls[0]?.words).toEqual(["python3", "-c", READ_PROGRAM, PATH]);
@@ -185,7 +185,7 @@ describe("lane-host-remote-read", () => {
 			const { run, calls } = sshFake((words) =>
 				words[0] === "python3" ? { code: 0, stdout: `OK ${Buffer.from("bytes").toString("base64")}\n` } : undefined,
 			);
-			const ops = createTaskHostOps({ sshTarget: "wsl", run });
+			const ops = createLaneHostOps({ sshTarget: "wsl", run });
 			expect(await ops.readBytes(PATH)).toEqual({ ok: true, value: Buffer.from("bytes") });
 			expect(await ops.readBytes(PATH)).toEqual({ ok: true, value: Buffer.from("bytes") });
 			expect(calls.map((call) => call.words)).toEqual([
@@ -204,7 +204,7 @@ describe("lane-host-remote-read", () => {
 			const { run, calls } = sshFake((words) =>
 				words[0] === "python3" ? { code: 0, stdout: "MISSING\n" } : undefined,
 			);
-			const ops = createTaskHostOps({ sshTarget: "wsl", run });
+			const ops = createLaneHostOps({ sshTarget: "wsl", run });
 			expect(await ops.readBytes(PATH)).toEqual({ ok: true, value: undefined });
 			expect(calls).toHaveLength(1);
 		});
@@ -285,7 +285,7 @@ describe("lane-host-remote-read", () => {
 			const { run, calls } = sshFake((words) =>
 				words[0] === "python3" ? { code: 0, stdout: `OK ${Buffer.from("bytes").toString("base64")}\n` } : undefined,
 			);
-			const ops = createTaskHostOps({ sshTarget: "wsl", run });
+			const ops = createLaneHostOps({ sshTarget: "wsl", run });
 			expect(await ops.readBytes("/home/u/wt/results.json", "/home/u/wt")).toEqual({
 				ok: true,
 				value: Buffer.from("bytes"),
@@ -306,7 +306,7 @@ describe("lane-host-remote-read", () => {
 				stderr: "test failed: exit 255\n",
 				timedOut: false,
 			});
-			const ops = createTaskHostOps({ sshTarget: "wsl", run });
+			const ops = createLaneHostOps({ sshTarget: "wsl", run });
 			await expect(ops.runCheck({ worktree, argv: ["bun", "test"], timeoutMs: 1000 })).resolves.toEqual({
 				code: 255,
 				output: "test failed: exit 255\n",
@@ -321,7 +321,7 @@ describe("lane-host-remote-read", () => {
 				stderr: "ssh: connect to host wsl port 22: Connection refused\n",
 				timedOut: false,
 			});
-			const ops = createTaskHostOps({ sshTarget: "wsl", run });
+			const ops = createLaneHostOps({ sshTarget: "wsl", run });
 			await expect(ops.runCheck({ worktree, argv: ["bun", "test"], timeoutMs: 1000 })).rejects.toThrow(
 				"host unreachable",
 			);
@@ -331,7 +331,7 @@ describe("lane-host-remote-read", () => {
 			const ctrl = new AbortController();
 			ctrl.abort();
 			const run: ProcessRunner = async () => ({ code: null, stdout: "", stderr: "", timedOut: false });
-			const ops = createTaskHostOps({ sshTarget: "wsl", run });
+			const ops = createLaneHostOps({ sshTarget: "wsl", run });
 			let caught: unknown;
 			try {
 				await ops.runCheck({ worktree, argv: ["bun", "test"], timeoutMs: 1000, signal: ctrl.signal });
@@ -354,7 +354,7 @@ describe("readBytes marks only guard refusals as deterministic", () => {
 		mkdirSync(wt);
 		writeFileSync(join(wt, "real"), "x");
 		symlinkSync(join(wt, "real"), join(wt, "link"));
-		const ops = createTaskHostOps();
+		const ops = createLaneHostOps();
 		expect(await ops.readBytes(join(wt, "link"), wt)).toMatchObject({ ok: false, deterministic: true });
 		// A path component that is a regular file makes the open fail with ENOTDIR: an I/O error, not a guard refusal.
 		const broken = await ops.readBytes(join(wt, "real", "child"), wt);
@@ -368,18 +368,18 @@ describe("readBytes marks only guard refusals as deterministic", () => {
 			async () => ({ code: extra.code === undefined ? 1 : extra.code, stdout, timedOut: extra.timedOut ?? false });
 		const path = "/home/u/wt/r.json";
 		for (const tag of ["SYMLINK", "NOTREG", "OUTSIDE", "TOOLARGE"]) {
-			const ops = createTaskHostOps({ sshTarget: "h", run: answer(`ERROR ${tag}\n`) });
+			const ops = createLaneHostOps({ sshTarget: "h", run: answer(`ERROR ${tag}\n`) });
 			expect(await ops.readBytes(path, "/home/u/wt")).toMatchObject({ ok: false, deterministic: true });
 		}
 		for (const run of [answer("", { timedOut: true, code: null }), answer("ERROR Permission denied\n")]) {
-			const result = await createTaskHostOps({ sshTarget: "h", run }).readBytes(path, "/home/u/wt");
+			const result = await createLaneHostOps({ sshTarget: "h", run }).readBytes(path, "/home/u/wt");
 			expect(result.ok).toBe(false);
 			expect("deterministic" in result).toBe(false);
 		}
 	});
 
 	test("remote: a path outside the base is refused before ssh and flagged", async () => {
-		const ops = createTaskHostOps({
+		const ops = createLaneHostOps({
 			sshTarget: "h",
 			run: async () => {
 				throw new Error("ssh must not run");
@@ -401,7 +401,7 @@ describe("host runCheck / headOf", () => {
 
 	test("AC-6: local argv runs as the process itself in the worktree, 120 s; output is stdout then stderr", async () => {
 		const { calls, run } = recorder({ code: 1, stdout: "out\n", stderr: "err\n" });
-		const ops = createTaskHostOps({ run });
+		const ops = createLaneHostOps({ run });
 		const result = await ops.runCheck({ worktree: "/r/wt", argv: ["bun", "test", "$HOME; id"], timeoutMs: 120_000 });
 		expect(calls).toEqual([{ cmd: ["bun", "test", "$HOME; id"], cwd: "/r/wt", timeoutMs: 120_000 }]);
 		expect(result).toEqual({ code: 1, output: "out\n\nerr\n", timedOut: false });
@@ -410,7 +410,7 @@ describe("host runCheck / headOf", () => {
 
 	test("AC-6: a real local run sees the worktree as cwd and its arguments verbatim (no shell)", async () => {
 		const dir = realpathSync(tempDir("jabbu-check-"));
-		const ops = createTaskHostOps({});
+		const ops = createLaneHostOps({});
 		const pwd = await ops.runCheck({ worktree: dir, argv: ["pwd"], timeoutMs: 120_000 });
 		expect(pwd).toEqual({ code: 0, output: `${dir}\n`, timedOut: false });
 		const echo = await ops.runCheck({ worktree: dir, argv: ["echo", "$HOME;", "`id`"], timeoutMs: 120_000 });
@@ -419,7 +419,7 @@ describe("host runCheck / headOf", () => {
 
 	test("AC-6: over ssh every argument is single-quoted after a cd into the worktree; ssh failure throws", async () => {
 		const { calls, run } = recorder({ stdout: " 0 fail\n" });
-		const ops = createTaskHostOps({ sshTarget: "wsl", run });
+		const ops = createLaneHostOps({ sshTarget: "wsl", run });
 		const result = await ops.runCheck({
 			worktree: "/r/wt",
 			argv: ["bun", "test", "it's here", "a;b"],
@@ -451,21 +451,21 @@ describe("host runCheck / headOf", () => {
 			},
 		]);
 		expect(result).toEqual({ code: 0, output: " 0 fail\n", timedOut: false });
-		const down = createTaskHostOps({
+		const down = createLaneHostOps({
 			sshTarget: "wsl",
 			run: recorder({ code: 255, stderr: "ssh: connect to host wsl port 22: No route to host" }).run,
 		});
 		await expect(down.runCheck({ worktree: "/r/wt", argv: ["true"], timeoutMs: 1 })).rejects.toThrow(
 			"host unreachable",
 		);
-		const slow = createTaskHostOps({ sshTarget: "wsl", run: recorder({ code: null, timedOut: true }).run });
+		const slow = createLaneHostOps({ sshTarget: "wsl", run: recorder({ code: null, timedOut: true }).run });
 		expect(await slow.runCheck({ worktree: "/r/wt", argv: ["sleep"], timeoutMs: 1 })).toMatchObject({ timedOut: true });
 	});
 
 	test("readBytes over ssh reads base64 and returns the file's exact bytes; a failed read is a missing file", async () => {
 		const bytes = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0x41, 0x0a]);
 		const { calls, run } = recorder({ stdout: `OK ${bytes.toString("base64")}\n` });
-		const ops = createTaskHostOps({ sshTarget: "wsl", run });
+		const ops = createLaneHostOps({ sshTarget: "wsl", run });
 		expect(await ops.readBytes("/r/wt/bin.dat")).toEqual({ ok: true, value: bytes });
 		// The read is one atomic ssh step: no separate symlink guard runs first.
 		expect(calls).toHaveLength(1);
@@ -474,7 +474,7 @@ describe("host runCheck / headOf", () => {
 			if (cmd.includes("python3")) return { code: 0, stdout: "MISSING\n", timedOut: false };
 			return { code: 0, stdout: "", timedOut: false };
 		};
-		const missing = createTaskHostOps({ sshTarget: "wsl", run: missingRun });
+		const missing = createLaneHostOps({ sshTarget: "wsl", run: missingRun });
 		expect(await missing.readBytes("/r/wt/none")).toEqual({ ok: true, value: undefined });
 	});
 
@@ -484,7 +484,7 @@ describe("host runCheck / headOf", () => {
 			seen.push([...cmd]);
 			return { code: 0, stdout: cmd.includes("rev-parse") ? `${"c".repeat(40)}\n` : "", timedOut: false };
 		};
-		await createTaskHostOps({ run }).headOf("/r/wt");
+		await createLaneHostOps({ run }).headOf("/r/wt");
 		expect(seen.find((cmd) => cmd.includes("status"))).toContain("--untracked-files=all");
 	});
 
@@ -496,10 +496,10 @@ describe("host runCheck / headOf", () => {
 				...(cmd.includes("rev-parse") ? revParse : { code: 0, stdout: porcelain }),
 				timedOut: false,
 			});
-		expect(await createTaskHostOps({ run: answers("") }).headOf("/r/wt")).toEqual({ sha, clean: true });
-		expect(await createTaskHostOps({ run: answers("?? new.ts\n") }).headOf("/r/wt")).toEqual({ sha, clean: false });
+		expect(await createLaneHostOps({ run: answers("") }).headOf("/r/wt")).toEqual({ sha, clean: true });
+		expect(await createLaneHostOps({ run: answers("?? new.ts\n") }).headOf("/r/wt")).toEqual({ sha, clean: false });
 		await expect(
-			createTaskHostOps({ run: answers("", { code: 128, stdout: "fatal: not a git repository" }) }).headOf("/r/wt"),
+			createLaneHostOps({ run: answers("", { code: 128, stdout: "fatal: not a git repository" }) }).headOf("/r/wt"),
 		).rejects.toThrow("git rev-parse failed");
 	});
 });

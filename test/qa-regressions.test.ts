@@ -11,7 +11,7 @@ import { readSessionConversation } from "../src/dashboard/thread-conversation";
 import { readTurnTrace } from "../src/dashboard/trace";
 import { parseOmp } from "../src/dashboard/usage-limits";
 import { realProcessRunner } from "../src/dispatch/omp";
-import { resolveTaskHost } from "../src/lanes/host";
+import { resolveLaneHost } from "../src/lanes/host";
 import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { parseSignal, runSignal, SignalSyntaxError } from "../src/lanes/signals";
 import type { GitRunner } from "../src/lanes/verify";
@@ -286,9 +286,9 @@ describe("qa50b-lane-m", () => {
 	test("constructor, __proto__ and toString are unknown hosts, a configured one resolves", () => {
 		const hosts = { wsl: { ssh: "wsl-host" } };
 		for (const name of ["constructor", "__proto__", "toString", "nope"]) {
-			expect(() => resolveTaskHost(name, hosts)).toThrow("알 수 없는 호스트");
+			expect(() => resolveLaneHost(name, hosts)).toThrow("알 수 없는 호스트");
 		}
-		expect(() => resolveTaskHost("wsl", hosts)).not.toThrow();
+		expect(() => resolveLaneHost("wsl", hosts)).not.toThrow();
 	});
 
 	test("M-3: a title with mention syntax stays text in the root and the status and pings no one", async () => {

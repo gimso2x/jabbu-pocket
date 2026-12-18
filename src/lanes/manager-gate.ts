@@ -3,7 +3,7 @@ import type { LaneQa, LaneReview } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import type { LaneQaPolicy } from "./auto-land-policy";
 import { noQaReceipt, noReviewerReceipt } from "./gate-receipts";
-import type { TaskHostOps } from "./host";
+import type { LaneHostOps } from "./host";
 import type { LaneManagerDeps } from "./manager-types";
 import { type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { formatConfidence, reviewLane } from "./review";
@@ -11,7 +11,7 @@ import { formatConfidence, reviewLane } from "./review";
 /** What the review and QA gates need of their lane manager. */
 export interface GateCtx {
 	deps: LaneManagerDeps;
-	ops: TaskHostOps;
+	ops: LaneHostOps;
 	reviewing: Set<string>;
 	/** The lane's running QA: its abort switch and when its run (not the announce after it) has ended. */
 	qaRunning: Map<string, { abort: AbortController; ended: Promise<void> }>;

@@ -14,7 +14,7 @@ import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import type { WikiNotes } from "../wiki/notes";
 import type { AutoLandPolicy } from "./auto-land-policy";
-import type { TaskHostOps } from "./host";
+import type { LaneHostOps } from "./host";
 import type { IntegrityInput, IntegrityRefusal, LaneDiffRange } from "./integrity";
 import type { CoreRebaseResult, LandLane } from "./land";
 import type { LaneDiff } from "./lane-diff";
@@ -81,8 +81,8 @@ export interface LaneManagerDeps {
 	collectDiff?: (laneCwd: string, range: LaneDiffRange, sha: string) => Promise<LaneDiff>;
 	/** Test seam; default judges the claim's summary + diff. */
 	integrity?: (input: IntegrityInput) => IntegrityRefusal[];
-	/** Worktree creation and `[check: …]` runs on this machine (test seam; default `createTaskHostOps()`). */
-	hostOps?: TaskHostOps;
+	/** Worktree creation and `[check: …]` runs on this machine (test seam; default `createLaneHostOps()`). */
+	hostOps?: LaneHostOps;
 	/** The approval card of an external PR publish, a forced lane start past a capacity/quota refusal and an integrity/inconclusive-check override (`ApprovalBroker.ask`, lane thread as `origin`). Absent: `PR 게시` and a forced start are refused, an override is not asked. */
 	requestApproval?(request: {
 		channel: string;

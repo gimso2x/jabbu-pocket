@@ -6,7 +6,7 @@ import type { AcceptanceItem } from "../lane-meta-deps";
 import { redact, redactSecrets } from "../redact";
 import { trailingCheckOpen } from "./signal-scan";
 import { assertCheckPlacement, checkSignalsOf, parseChecks, type Signal, SignalSyntaxError } from "./signals";
-import { TaskSpecError } from "./spec-error";
+import { LaneSpecError } from "./spec-error";
 
 /** A tier confidence argument: a finite number in [0, 1]; `undefined` (absent) passes. Null = not acceptable. */
 export function parseTierConfidence(value: unknown): number | undefined | null {
@@ -63,7 +63,7 @@ export function redactCriterion(text: string, index: number): string {
 		signals = parseChecks(text);
 	} catch (error) {
 		if (!(error instanceof SignalSyntaxError)) throw error;
-		throw new TaskSpecError(`acceptance[${index}]의 check 형식 오류: ${redact(error.message)}`);
+		throw new LaneSpecError(`acceptance[${index}]의 check 형식 오류: ${redact(error.message)}`);
 	}
 	let start = -1;
 	try {
@@ -86,7 +86,7 @@ export function redactCriterion(text: string, index: number): string {
 				],
 	);
 	if (redactSecrets(block) !== block || decoded.some((value) => redactSecrets(value) !== value)) {
-		throw new TaskSpecError(
+		throw new LaneSpecError(
 			`수락기준 AC-${index + 1}의 [check:] 명령에 비밀값으로 보이는 문자열이 있습니다 — 환경변수나 파일 경로로 넘기세요`,
 		);
 	}

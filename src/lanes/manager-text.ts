@@ -1,5 +1,5 @@
 import type { ActionButton } from "../channel/port";
-import type { TaskCheck } from "../lane-meta-deps";
+import type { LaneCheckResult } from "../lane-meta-deps";
 import { THINKING_LEVELS } from "../monitors/spec";
 import type { LaneRow } from "../store/lane-rows";
 import { laneCostLine, lanePauseActionId, laneResumeActionId } from "./card";
@@ -17,7 +17,7 @@ export const resumeButton = (name: string): ActionButton => ({
 	style: "primary",
 });
 
-export function failedChecksOf(lane: LaneRow): TaskCheck[] {
+export function failedChecksOf(lane: LaneRow): LaneCheckResult[] {
 	const checks = lane.meta.checks;
 	if (checks === undefined || checks.head === "") return [];
 	return checks.results.filter((result) => !result.ok && !result.inconclusive);

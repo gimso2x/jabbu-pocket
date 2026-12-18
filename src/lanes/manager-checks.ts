@@ -1,13 +1,13 @@
 // 완료 직전 검사(수락기준 `[check: …]` 실행과 확인 불가 재실행)를 맡는다. manager.ts의 줄 수 래칫 안에서
 // 이 주제를 나눠 둔다.
 import { cutCodePointSafe } from "../channel/text";
-import type { TaskCheck } from "../lane-meta-deps";
+import type { LaneCheckResult } from "../lane-meta-deps";
 import type { ApprovalOutcome } from "../safety/approval";
 import type { LaneChecksInconclusive } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import { type TaskChecksRun, taskChecksOf } from "./checker";
+import { type LaneChecksRun, laneChecksOf } from "./checker";
 import { runWorktreeChecks } from "./evaluate";
-import type { TaskHostOps } from "./host";
+import type { LaneHostOps } from "./host";
 import { askLaneCard } from "./integrity-approval";
 import {
 	CHECK_DETAIL_MAX,
@@ -24,7 +24,7 @@ import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED } from "./status";
 /** What the claim checks need of their lane manager. */
 export interface ChecksCtx {
 	deps: LaneManagerDeps;
-	ops: TaskHostOps;
+	ops: LaneHostOps;
 	checkSlot(): Promise<() => void>;
 	checkAborts: Set<AbortController>;
 	stopped(): boolean;
@@ -67,10 +67,10 @@ export class ChecksHost {
 		const { store, log, clock } = this.#ctx.deps;
 		const held = integrityApproved ? INTEGRITY_APPROVED : undefined;
 		const worktree = lane.meta.worktree;
-		const requests = worktree === undefined ? [] : taskChecksOf(lane.meta.acceptance ?? []);
+		const requests = worktree === undefined ? [] : laneChecksOf(lane.meta.acceptance ?? []);
 		if (worktree === undefined || requests.length === 0) return this.#ctx.close(lane, sha, held);
 		const reasons: string[] = [];
-		let inconclusive: TaskCheck[] = [];
+		let inconclusive: LaneCheckResult[] = [];
 		let tries: LaneChecksInconclusive | undefined;
 		let capped = false;
 		const abort = new AbortController();
@@ -89,7 +89,7 @@ export class ChecksHost {
 				const cappedAt = prior !== undefined && prior.runs >= INCONCLUSIVE_RUNS_MAX ? prior.head : undefined;
 				// One check run at a time across lanes; git, the integrity read and approval cards stay outside the slot.
 				const free = await this.#ctx.checkSlot();
-				let run: TaskChecksRun;
+				let run: LaneChecksRun;
 				try {
 					// The wait may have outlived the claim, a freeze may have begun, or the core may be stopping.
 					const skip = this.#ctx.stopped()
@@ -200,7 +200,7 @@ export class ChecksHost {
 	async #inconclusive(
 		lane: LaneRow,
 		sha: string,
-		checks: TaskCheck[],
+		checks: LaneCheckResult[],
 		runs: number,
 		capped: boolean,
 		fromTick: boolean,

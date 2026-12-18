@@ -3,7 +3,7 @@
 import { isAbsolute } from "node:path";
 import { LANE_MODEL_TIERS } from "./model-tiers";
 import { PROMPT_LANGUAGES, type PromptLanguage } from "./prompt-language";
-import { TASK_PATH_PATTERN } from "./ref-safety";
+import { SHELL_SAFE_PATH } from "./ref-safety";
 
 export type ConfigErrorCode =
 	| "home_missing"
@@ -271,4 +271,4 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 
 /** `recordsRepo` / a `remotes` path: absolute, shell-inert, no `..`. */
 export const isRecordsPath = (value: unknown): boolean =>
-	typeof value === "string" && TASK_PATH_PATTERN.test(value) && !value.includes("..");
+	typeof value === "string" && SHELL_SAFE_PATH.test(value) && !value.includes("..");

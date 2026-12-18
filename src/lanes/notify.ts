@@ -8,7 +8,7 @@ export const PR_MERGE_LABEL = "PR 올리기";
  * A lane notice as a card: `text` is the whole notice as one string (notifications, block-less clients, the dashboard
  * and logs), `title`/`body`/`fields`/`buttons`/`note` what the card shows.
  */
-export interface TaskCard {
+export interface LaneCard {
 	text: string;
 	title: string;
 	body: string;
@@ -22,7 +22,7 @@ export interface TaskCard {
 const CARD_BODY_MAX = 3_000;
 
 /** The port message for a card (or a one-string notice), owner mentions rendered for the port. */
-export function cardMessage(card: TaskCard | string, port: Pick<ChannelPort, "mentionUser">): OutboundMessage {
+export function cardMessage(card: LaneCard | string, port: Pick<ChannelPort, "mentionUser">): OutboundMessage {
 	if (typeof card === "string") return { text: renderMentions(card, port) };
 	const body = renderMentions(card.body, port);
 	return {

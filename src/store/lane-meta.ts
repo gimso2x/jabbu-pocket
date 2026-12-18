@@ -1,4 +1,4 @@
-import type { AcceptanceItem, LanePrLand, LaneProgressEvidence, TaskCheck, TaskRisk } from "../lane-meta-deps";
+import type { AcceptanceItem, LaneCheckResult, LanePrLand, LaneProgressEvidence, LaneRisk } from "../lane-meta-deps";
 import type { LaneModelTier } from "../model-tiers";
 import type { WorkflowChoice } from "../workflow-names";
 import type { LaneLandState, LaneStatus } from "./lane-rows";
@@ -263,7 +263,7 @@ export interface LaneMeta {
 	/** The start's `cwd` after realpath: with `parentOrigin` and the title, the key a repeated start is matched on. */
 	requestedCwd?: string;
 	/** The risk the starter named (or a keyword floor raised it to); absent = unrated, compared as `DEFAULT_LANE_RISK`. */
-	risk?: TaskRisk;
+	risk?: LaneRisk;
 	/** Protected files (src/lanes/protected-paths.ts) whose change at a close raised `risk`; kept with the raised risk. */
 	riskRaisedBy?: string[];
 	/** The worker tier the start chose, its reason and the exact `lanes.models` value; absent on a lane started before tiers. */
@@ -301,7 +301,7 @@ export interface LaneMeta {
 	 */
 	checks?: {
 		head: string;
-		results: TaskCheck[];
+		results: LaneCheckResult[];
 		inconclusive?: LaneChecksInconclusive;
 		/** Where the run happened; observed only — the checks are judged by `head` alone. */
 		runtime?: RuntimeIdentity & { head: string; base?: string };

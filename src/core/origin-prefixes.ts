@@ -1,4 +1,4 @@
-/** Origin keys of lane sessions and of task worker sessions (`jabbu/task/<agent>`); a key is built here, never parsed. */
+/** Origin keys of lane sessions and of the removed TASK path's worker sessions (`jabbu/task/<agent>`, left in older ledgers); a key is built here, never parsed. */
 export const LANE_ORIGIN_PREFIX = "jabbu/work/";
 
 export const laneOriginKey = (name: string): string => `${LANE_ORIGIN_PREFIX}${name}`;

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { type CrashPoint, crashHook } from "../crash";
-import { type LaneReviewConfident, TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
+import { LANE_RISKS, type LaneReviewConfident, type LaneRisk } from "../lane-meta-deps";
 import { cardReason } from "../redact";
 import type { LaneQa, LaneReview, RuntimeIdentity } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
@@ -495,9 +495,9 @@ export function receiptStaleOf(
 }
 
 /** Whether `taskAutoLand.qa` is set and `risk` is at its `minRisk` or above. */
-export function laneQaRisk(risk: TaskRisk, policy: AutoLandPolicy): boolean {
+export function laneQaRisk(risk: LaneRisk, policy: AutoLandPolicy): boolean {
 	const qa = policy.qa;
-	return qa !== undefined && TASK_RISKS.indexOf(risk) >= TASK_RISKS.indexOf(qa.minRisk);
+	return qa !== undefined && LANE_RISKS.indexOf(risk) >= LANE_RISKS.indexOf(qa.minRisk);
 }
 
 /**
@@ -505,21 +505,21 @@ export function laneQaRisk(risk: TaskRisk, policy: AutoLandPolicy): boolean {
  * without one) above `policy.maxRisk` and at most `confident.maxRisk`. Such a lane is reviewed, and merges unasked on
  * a `CLEAR` receipt of at least `minConfidence`.
  */
-export function confidentBand(risk: TaskRisk | undefined, policy: AutoLandPolicy): LaneReviewConfident | undefined {
+export function confidentBand(risk: LaneRisk | undefined, policy: AutoLandPolicy): LaneReviewConfident | undefined {
 	const confident = policy.review?.confident;
 	if (confident === undefined || risk === undefined) return undefined;
-	const rank = TASK_RISKS.indexOf(risk);
-	if (rank <= TASK_RISKS.indexOf(policy.maxRisk) || rank > TASK_RISKS.indexOf(confident.maxRisk)) return undefined;
+	const rank = LANE_RISKS.indexOf(risk);
+	if (rank <= LANE_RISKS.indexOf(policy.maxRisk) || rank > LANE_RISKS.indexOf(confident.maxRisk)) return undefined;
 	return confident;
 }
 
 /**
- * The review and QA reasons of a reviewable change at `sha` (a lane's claim, a task's tip): with `policy.review` only a `CLEAR` receipt for `sha` lets it through, and in the `confidentBand` of `risk` only one of at least `minConfidence`; with `policy.qa` and `risk` at its `minRisk` or above it needs a `PASS` receipt for `sha` too.
+ * The review and QA reasons of a reviewable change at `sha` (a lane's claim): with `policy.review` only a `CLEAR` receipt for `sha` lets it through, and in the `confidentBand` of `risk` only one of at least `minConfidence`; with `policy.qa` and `risk` at its `minRisk` or above it needs a `PASS` receipt for `sha` too.
  */
 export function receiptBlockers(
 	receipts: { review?: LaneReview | undefined; qa?: LaneQa | undefined },
 	sha: string | undefined,
-	risk: TaskRisk,
+	risk: LaneRisk,
 	policy: AutoLandPolicy,
 	now: ReceiptNow = receiptNowOf(policy),
 ): string[] {
@@ -575,7 +575,7 @@ export function laneLandBlockers(
 	const risk = lane.meta.risk ?? DEFAULT_LANE_RISK;
 	const band = confidentBand(lane.meta.risk, policy);
 	// Above `maxRisk` and outside the confident band: the risk alone holds it, and no review is expected.
-	const unreviewable = band === undefined && TASK_RISKS.indexOf(risk) > TASK_RISKS.indexOf(policy.maxRisk);
+	const unreviewable = band === undefined && LANE_RISKS.indexOf(risk) > LANE_RISKS.indexOf(policy.maxRisk);
 	if (unreviewable) blockers.push(`위험 ${risk} > ${policy.maxRisk}`);
 	const held = lane.meta.land?.autoLandHeld;
 	const ownerApprovedHeld = held === INTEGRITY_APPROVED || held === INCONCLUSIVE_APPROVED || held === OWNER_ACCEPTED;

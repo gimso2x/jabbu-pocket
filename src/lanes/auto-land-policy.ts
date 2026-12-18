@@ -1,9 +1,9 @@
-import type { LaneReviewConfident, TaskCheck, TaskRisk } from "../lane-meta-deps";
+import type { LaneCheckResult, LaneReviewConfident, LaneRisk } from "../lane-meta-deps";
 
 /** `taskAutoLand` as the lane auto-merge applies it: the repositories it covers and the highest risk it merges unasked. */
 export interface AutoLandPolicy {
 	repos: string[];
-	maxRisk: TaskRisk;
+	maxRisk: LaneRisk;
 	/**
 	 * The independent review a lane's claim commit needs a `CLEAR` receipt from before it merges unasked.
 	 */
@@ -14,7 +14,7 @@ export interface AutoLandPolicy {
 
 /** `taskAutoLand.qa` as the lanes apply it (`minRisk` defaults to L3, `timeoutMs` to the review's default). */
 export interface LaneQaPolicy {
-	minRisk: TaskRisk;
+	minRisk: LaneRisk;
 	/** Absolute path of the omp yml overlay the QA run gets after the isolation overlay. */
 	overlay: string;
 	model: string;
@@ -22,7 +22,7 @@ export interface LaneQaPolicy {
 }
 
 /** The auto-merge blockers of re-run checks: failed (a violation) and inconclusive (timed out) counted apart. */
-export function checkBlockers(checks: readonly TaskCheck[]): string[] {
+export function checkBlockers(checks: readonly LaneCheckResult[]): string[] {
 	const failed = checks.filter((check) => !check.ok && !check.inconclusive).length;
 	const inconclusive = checks.filter((check) => check.inconclusive === true).length;
 	return [

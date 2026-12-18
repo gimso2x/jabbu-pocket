@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
-import { pickTaskHost } from "../dispatch/host-picker";
+import { pickLaneHost } from "../dispatch/host-picker";
 import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { asFilePrompt } from "../omp/system-prompt-file";
 import { profileExportLines } from "../ops/host-health";
@@ -240,7 +240,7 @@ export async function runRemoteQa(
 	};
 	try {
 		const hosts = remoteQa.dispatchHosts();
-		const picked = await pickTaskHost({
+		const picked = await pickLaneHost({
 			specRepo: repo,
 			localRunnable: false,
 			dispatchPool: pool,

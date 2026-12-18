@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
-import type { TaskRisk } from "../src/lane-meta-deps";
+import type { LaneRisk } from "../src/lane-meta-deps";
 import type { AutoLandPolicy } from "../src/lanes/auto-land-policy";
 import { type LandLane, laneLandBlockers, QA_FAIL, QA_MISSING } from "../src/lanes/land";
 import { parseQaVerdict } from "../src/lanes/qa";
@@ -127,7 +127,7 @@ describe("lane-review", () => {
 	async function closedLane<P extends AutoLandPolicy | undefined>(
 		run: ProcessRunner,
 		policyOf: (repo: string) => P,
-		opts: { git?: GitRunner; qa?: boolean; settle?: boolean; risk?: TaskRisk; title?: string } = {},
+		opts: { git?: GitRunner; qa?: boolean; settle?: boolean; risk?: LaneRisk; title?: string } = {},
 	) {
 		const repo = makeRepo(repos);
 		const counted = countingLand();
@@ -150,7 +150,7 @@ describe("lane-review", () => {
 		h: LaneHarness,
 		repo: string,
 		settle = true,
-		risk: TaskRisk = "L2",
+		risk: LaneRisk = "L2",
 		title = "review",
 	): Promise<{ lane: LaneRow; sha: string }> {
 		const started = await h.manager.start({

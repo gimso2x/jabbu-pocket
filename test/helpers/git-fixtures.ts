@@ -69,7 +69,7 @@ export function git(dir: string, ...args: string[]): string {
 
 /**
  * Creates a temporary repository on `main` with one commit (`README.md` = `hello\n`) and pushes its path onto `repos`
- * so the test's cleanup can remove it. `prefix` names the directory; a path a shell or `TASK_PATH_PATTERN` would refuse
+ * so the test's cleanup can remove it. `prefix` names the directory; a path a shell or `SHELL_SAFE_PATH` would refuse
  * is made by passing such a prefix.
  */
 export function makeRepo(repos: string[], prefix = "jabbu-repo-"): string {

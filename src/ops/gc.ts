@@ -42,7 +42,7 @@ export interface GcResult {
 	threadOriginsRemoved: string[];
 	/** Origins of deleted monitors (`monitor/<id>` with no row in `monitors`) removed whole past retention. */
 	monitorOriginsRemoved: string[];
-	/** Closed lane (`jabbu/work/*`) and finished task (`jabbu/task/*`) origins removed whole past retention. */
+	/** Closed lane (`jabbu/work/*`) and leftover TASK-era (`jabbu/task/*`) origins removed whole past retention. */
 	workOriginsRemoved: string[];
 	laneArtifactsRemoved: string[];
 	laneArtifactsSkipped: string[];
@@ -53,7 +53,7 @@ export interface GcResult {
 
 /**
  * Prunes previous-epoch session directories older than `retentionDays`, plus whole origins that never churn epochs
- * (threads, deleted monitors, and closed lane/task sessions) once idle past `retentionDays` with no waiting inbound.
+ * (threads, deleted monitors, closed lanes and leftover TASK-era sessions) once idle past `retentionDays` with no waiting inbound.
  */
 export function gcSessions(options: GcOptions): GcResult {
 	const result: GcResult = {

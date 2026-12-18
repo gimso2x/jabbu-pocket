@@ -5,7 +5,7 @@ import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-type
 
 import { recordProcessCall } from "./audit";
 
-/** Default stdout collection cap; callers that legitimately need more (a whole task-branch diff) pass `stdoutCap`. */
+/** Default stdout collection cap; callers that legitimately need more pass `stdoutCap`. */
 export const DEFAULT_STDOUT_CAP = 64_000;
 
 /** After a timeout or abort kills the tree, how long a child that has not exited yet gets before the run ends anyway. */
@@ -136,7 +136,7 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	});
 };
 
-/** One process with a hard timeout: the whole process tree is killed, stdout is capped by the collector. Every external call of the bot passes here (ssh, task git), so this is where the dispatch audit line is written. */
+/** One process with a hard timeout: the whole process tree is killed, stdout is capped by the collector. Every external call of the bot passes here (ssh, git), so this is where the dispatch audit line is written. */
 export const realProcessRunner: ProcessRunner = async (cmd, opts) => {
 	const startedAt = Date.now();
 	const result = await spawnProcess(cmd, opts);

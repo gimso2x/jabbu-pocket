@@ -1,11 +1,11 @@
-import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
+import { LANE_RISKS, type LaneRisk } from "../lane-meta-deps";
 
 /**
  * The protected zones of docs/architecture.md §4 as path globs, with the lowest risk class a change touching them may
  * carry. A lane whose claim changes one is raised to that class at its close (`checkLaneScope`). The files the mailbox and landing TLA+ models
  * cover (`scripts/tla-covered.ts` `COVERED`, `LAND_COVERED`) are in the list too — test/protected-paths.test.ts keeps them in step.
  */
-const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
+const ZONES: ReadonlyArray<{ floor: LaneRisk; globs: readonly string[] }> = [
 	// Security boundary: the leak check is never merged unasked.
 	{ floor: "L4", globs: ["src/release/leak-check.ts"] },
 	{
@@ -70,10 +70,10 @@ const MATCHERS = ZONES.map((zone) => ({
 	globs: zone.globs.map((glob) => new Bun.Glob(glob)),
 }));
 const HITS_SHOWN = 3;
-const rank = (risk: TaskRisk): number => TASK_RISKS.indexOf(risk);
+const rank = (risk: LaneRisk): number => LANE_RISKS.indexOf(risk);
 
 /** The lowest risk class the changed `files` allow (`L0` when none is protected) and the files that set it. */
-export function pathRiskFloor(files: readonly string[]): { floor: TaskRisk; hits: string[] } {
+export function pathRiskFloor(files: readonly string[]): { floor: LaneRisk; hits: string[] } {
 	for (const zone of MATCHERS) {
 		const hits = files.filter((file) => zone.globs.some((glob) => glob.match(file)));
 		if (hits.length > 0) return { floor: zone.floor, hits };
@@ -89,7 +89,7 @@ export const shownHits = (hits: readonly string[]): string =>
 
 /** A lane meta patch raising its risk to the path floor, and the protected files that set it. */
 export interface RaisedLaneRisk {
-	risk: TaskRisk;
+	risk: LaneRisk;
 	riskRaisedBy: string[];
 }
 
@@ -98,8 +98,8 @@ export interface RaisedLaneRisk {
  * lane's default) is already at or above it, so an unrated lane is never made explicit at its default class.
  */
 export function raisedLaneRisk(
-	current: TaskRisk | undefined,
-	fallback: TaskRisk,
+	current: LaneRisk | undefined,
+	fallback: LaneRisk,
 	files: readonly string[],
 ): RaisedLaneRisk | undefined {
 	const { floor, hits } = pathRiskFloor(files);

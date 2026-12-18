@@ -73,7 +73,7 @@ function mismatchNoticeText(expected: string, active: string): string {
 
 /**
  * One origin's "the model is not the one the owner chose" state. Only a conversation with a pinned model is held (new
- * turns wait; the rows stay pending); lanes, tasks, monitors and default-model-only conversations are told and go on.
+ * turns wait; the rows stay pending); lanes, monitors and default-model-only conversations are told and go on.
  * The actual model comes from the child's open (`observeOpen`), `retry_fallback_applied` events and `!model`; nothing
  * here calls omp.
  */

@@ -7,7 +7,7 @@ import type { LaneFileEvidence, LaneProgressEvidence } from "../lane-meta-deps";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";
 import { preserveAcrossRoots } from "./artifact-roots";
-import type { TaskHostOps } from "./host";
+import type { LaneHostOps } from "./host";
 import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
 import { type ArtifactProblem, preserveFileEvidence, verifyProgressEvidence } from "./progress-evidence";
 
@@ -21,7 +21,7 @@ const hashOf = (bytes: Uint8Array): string => createHash("sha256").update(bytes)
  * like the local twin below; neither stops the removal.
  */
 async function preserveHostEvidence(
-	ops: TaskHostOps,
+	ops: LaneHostOps,
 	worktree: string,
 	artifactsDir: string,
 	evidence: readonly LaneProgressEvidence[],
@@ -144,7 +144,7 @@ export async function preserveLaneArtifacts(
 	deps: LaneArtifactDeps,
 	name: string,
 	worktree: string,
-	ops?: TaskHostOps,
+	ops?: LaneHostOps,
 ): Promise<void> {
 	const lane = deps.store.getLane(name);
 	const files = lane?.meta.evidence?.filter((entry) => "file" in entry) ?? [];

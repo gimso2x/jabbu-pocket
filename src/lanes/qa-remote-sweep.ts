@@ -16,8 +16,8 @@ const SWEEP_TIMEOUT_MS = 30_000;
  * A ref is aged by its reflog date (`git log -g -1 --format=%ct`), never `%(creatordate)`: that is the target
  * commit's date, so a fresh ref at an old commit would read as stale and be deleted mid-run (r74 F1). A ref with
  * no reflog is never deleted.
- * `refs/jabbu/task/*` and `refs/jabbu/rewrite/*` are deliberately not swept here — live task/land code owns them.
- * The dispatch start calls this too, so task-only hosts (which never run a QA) collect leaked base refs (r73 F3).
+ * Only the QA run calls this (`qa-remote.ts`). `refs/jabbu/task/*` and `refs/jabbu/rewrite/*` left by the removed TASK
+ * path are not swept: no code writes or reads them any more.
  */
 export async function sweepStaleRemoteQa(input: {
 	sshTarget: string;

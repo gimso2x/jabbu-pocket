@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createTaskHostOps, type TaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps, type LaneHostOps } from "../src/lanes/host";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { bootRuntime } from "../src/lanes/runtime";
 import { CHECK_JOB_TIMEOUT_MS, JOB_TIMEOUT_DETAIL } from "../src/lanes/signals";
@@ -54,12 +54,12 @@ afterEach(async () => {
  * The real host ops, with every `runCheck` recorded: which worktree, which argv, and how many ran at the same time.
  * `overrides` replace single operations (a host that fails, a HEAD that is not clean).
  */
-function recordingOps(overrides: Partial<TaskHostOps> = {}) {
-	const real = createTaskHostOps();
+function recordingOps(overrides: Partial<LaneHostOps> = {}) {
+	const real = createLaneHostOps();
 	const calls: Array<{ worktree: string; argv: string[] }> = [];
 	let inFlight = 0;
 	let maxInFlight = 0;
-	const ops: TaskHostOps = {
+	const ops: LaneHostOps = {
 		...real,
 		async runCheck(input) {
 			calls.push({ worktree: input.worktree, argv: input.argv });
@@ -212,7 +212,7 @@ describe("a lane claim re-runs the acceptance checks in its worktree (AC-4)", ()
 	});
 
 	test("a commit landing between the HEAD check and the check run: not-done, never closed on the unchecked claim", async () => {
-		const real = createTaskHostOps();
+		const real = createLaneHostOps();
 		let reads = 0;
 		let moved = "";
 		const rec = recordingOps({
@@ -246,7 +246,7 @@ describe("a lane claim re-runs the acceptance checks in its worktree (AC-4)", ()
 describe("a host error during the checks defers the verdict (AC-5)", () => {
 	test("runCheck throws: the lane stays done-claimed, and the tick after CLAIM_GRACE_MS judges it again", async () => {
 		let failures = 1;
-		const real = createTaskHostOps();
+		const real = createLaneHostOps();
 		const rec = recordingOps({
 			async runCheck(input) {
 				if (failures > 0) {
@@ -274,7 +274,7 @@ describe("a host error during the checks defers the verdict (AC-5)", () => {
 
 	test("headOf throws: same deferral, no check runs until the later verdict", async () => {
 		let failures = 1;
-		const real = createTaskHostOps();
+		const real = createLaneHostOps();
 		const rec = recordingOps({
 			async headOf(worktree) {
 				if (failures > 0) {
@@ -302,11 +302,11 @@ describe("a host error during the checks defers the verdict (AC-5)", () => {
  * runs for real. `slowRuns()` counts the slow check's runs.
  */
 function slowOps() {
-	const real = createTaskHostOps();
+	const real = createLaneHostOps();
 	const slow = { timedOut: true };
 	const runs: string[][] = [];
 	const isSlow = (argv: string[]) => argv.join(" ") === SLOW_ARGV.join(" ");
-	const ops: TaskHostOps = {
+	const ops: LaneHostOps = {
 		...real,
 		async runCheck(input) {
 			runs.push(input.argv);
@@ -503,9 +503,9 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 		// No fixed clock: freezing time backwards stalls the tick's real-time waits. The burn below advances the
 		// clock forward from real time instead; the `finally` restores it.
 		try {
-			const real = createTaskHostOps();
+			const real = createLaneHostOps();
 			const runs: string[][] = [];
-			const ops: TaskHostOps = {
+			const ops: LaneHostOps = {
 				...real,
 				async runCheck(input) {
 					runs.push(input.argv);
@@ -576,7 +576,7 @@ interface HeldCheck {
 }
 
 interface HeldOps {
-	ops: TaskHostOps;
+	ops: LaneHostOps;
 	runs: HeldCheck[];
 	mode: { failNext: number; autoPass: boolean };
 	started(index: number): Promise<HeldCheck>;
@@ -590,7 +590,7 @@ interface HeldOps {
  * them at once.
  */
 function heldOps(): HeldOps {
-	const real = createTaskHostOps();
+	const real = createLaneHostOps();
 	const runs: HeldCheck[] = [];
 	const arrivals: PromiseWithResolvers<HeldCheck>[] = [];
 	const arrival = (index: number) => {
@@ -600,7 +600,7 @@ function heldOps(): HeldOps {
 	const mode = { failNext: 0, autoPass: false };
 	let inFlight = 0;
 	let maxInFlight = 0;
-	const ops: TaskHostOps = {
+	const ops: LaneHostOps = {
 		...real,
 		headOf: async () => ({ sha: SHA, clean: true }),
 		async runCheck(input) {
@@ -610,7 +610,7 @@ function heldOps(): HeldOps {
 			}
 			inFlight += 1;
 			maxInFlight = Math.max(maxInFlight, inFlight);
-			const done = Promise.withResolvers<Awaited<ReturnType<TaskHostOps["runCheck"]>>>();
+			const done = Promise.withResolvers<Awaited<ReturnType<LaneHostOps["runCheck"]>>>();
 			const run: HeldCheck = {
 				worktree: input.worktree,
 				signal: input.signal,
@@ -904,9 +904,9 @@ describe("lane verdicts run off the tick", () => {
 
 describe("pause aborts the lane's running check (AC-6 a)", () => {
 	test("the check is aborted, and its late result is not recorded on the paused lane", async () => {
-		const real = createTaskHostOps();
+		const real = createLaneHostOps();
 		const started = Promise.withResolvers<AbortSignal>();
-		const ops: TaskHostOps = {
+		const ops: LaneHostOps = {
 			...real,
 			async runCheck(input) {
 				const signal = input.signal;

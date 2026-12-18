@@ -16,7 +16,7 @@ import { DiscordCallError } from "../src/channel/discord-errors";
 import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { claimCoveredByTip } from "../src/lanes/hidden-changes";
-import { createTaskHostOps, type TaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps, type LaneHostOps } from "../src/lanes/host";
 import type { IntegrityRefusal } from "../src/lanes/integrity";
 import {
 	cleanUp,
@@ -118,8 +118,8 @@ describe("lane-land", () => {
 	}
 
 	/** The real host ops with every `runCheck` counted. */
-	function countingOps(): { ops: TaskHostOps; checks: () => number } {
-		const real = createTaskHostOps();
+	function countingOps(): { ops: LaneHostOps; checks: () => number } {
+		const real = createLaneHostOps();
 		let checks = 0;
 		return {
 			checks: () => checks,
@@ -264,8 +264,8 @@ describe("lane-land", () => {
 	}
 
 	/** The real host ops, except that a worktree removal leaves the lane branch behind. */
-	function branchKeepingOps(): TaskHostOps {
-		const real = createTaskHostOps();
+	function branchKeepingOps(): LaneHostOps {
+		const real = createLaneHostOps();
 		return {
 			...real,
 			async removeWorktree(input) {
@@ -1276,7 +1276,7 @@ describe("lane-land", () => {
 			let fail = true;
 			const { repo, bare, base, h, lane, sha } = await closedLane({
 				land: landerWith(async (input) => {
-					await createTaskHostOps().removeWorktree(input);
+					await createLaneHostOps().removeWorktree(input);
 					if (fail) {
 						fail = false;
 						throw new Error("killed after the cleanup");
@@ -1316,7 +1316,7 @@ describe("lane-land", () => {
 			};
 			const removeWorktree = async (input: { repo: string; worktree: string; branch: string }) => {
 				removals.push(input.worktree);
-				await createTaskHostOps().removeWorktree(input);
+				await createLaneHostOps().removeWorktree(input);
 			};
 			return {
 				repo,
@@ -1388,7 +1388,7 @@ describe("lane-land", () => {
 	describe("cleanUp: lone root PROGRESS.md is archived before the worktree goes (L-20261217-104)", () => {
 		const sha256 = (text: string): string => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 		const removeWorktree = (input: { repo: string; worktree: string; branch: string }) =>
-			createTaskHostOps().removeWorktree(input);
+			createLaneHostOps().removeWorktree(input);
 
 		/** A lane worktree ignoring root `PROGRESS.md` and `extraIgnored`, with `content` written at its root. */
 		async function progressLane(content: string | Uint8Array, extraIgnored: string[] = []) {
@@ -1910,7 +1910,7 @@ describe("lane-land", () => {
 
 		test("a lane closed past timed-out checks (확인 불가 승인): never auto-merged; the card asks with the ⚠️ and ⏳ lines", async () => {
 			const slow = 'bun test [check: command ["sh","-c","exit 0 # slow"]]';
-			const real = createTaskHostOps();
+			const real = createLaneHostOps();
 			const { repo, counted, h } = autoLandHarness({
 				requestApproval: async () => "approved" as const,
 				hostOps: {
@@ -2523,7 +2523,7 @@ describe("lane-land", () => {
 
 		test("(r55 F1) a start that fails after the worktree is made logs the surviving branch with the lane id", async () => {
 			const { repo } = repoWithOrigin();
-			const real = createTaskHostOps();
+			const real = createLaneHostOps();
 			const h = harness({
 				hostOps: {
 					...real,
@@ -3872,7 +3872,7 @@ describe("lane-land", () => {
 			pushGit: defaultGit,
 			removeWorktree: (input) => {
 				upAtRemoval.push(!exited);
-				return createTaskHostOps().removeWorktree(input);
+				return createLaneHostOps().removeWorktree(input);
 			},
 		});
 		return {

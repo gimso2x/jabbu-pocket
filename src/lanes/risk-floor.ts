@@ -1,4 +1,4 @@
-import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
+import { LANE_RISKS, type LaneRisk } from "../lane-meta-deps";
 
 /**
  * Topic keywords that put a floor under a model-chosen risk class (idea from forgeflow's route `risk_keywords`, not its
@@ -12,11 +12,11 @@ const L4_KO = /강제 ?푸시|이력 재작성|키 교체|백업 삭제/giu;
 const L4_EN = /\b(?:drop table|force.?push|history rewrite|key rotation|delete backup)\b/giu;
 
 /** The lowest risk class the texts' topics allow (`L0` when nothing matches) and the keywords that set it. */
-function riskFloor(texts: readonly string[]): { floor: TaskRisk; hits: string[] } {
+function riskFloor(texts: readonly string[]): { floor: LaneRisk; hits: string[] } {
 	const text = texts.join("\n");
 	const l4 = [L4_KO, L4_EN].flatMap((pattern) => text.match(pattern) ?? []);
 	const l3 = [L3_KO, L3_EN].flatMap((pattern) => text.match(pattern) ?? []);
-	const floor: TaskRisk = l4.length > 0 ? "L4" : l3.length > 0 ? "L3" : "L0";
+	const floor: LaneRisk = l4.length > 0 ? "L4" : l3.length > 0 ? "L3" : "L0";
 	return { floor, hits: [...new Set([...l4, ...l3])] };
 }
 
@@ -24,9 +24,9 @@ function riskFloor(texts: readonly string[]): { floor: TaskRisk; hits: string[] 
  * `risk` raised to the texts' floor (never lowered). `note` is the one line for the start reply, set only on a raise:
  * `위험등급을 L1→L3으로 올렸습니다(키워드: 결제, 마이그레이션).`
  */
-export function applyRiskFloor(risk: TaskRisk, texts: readonly string[]): { risk: TaskRisk; note?: string } {
+export function applyRiskFloor(risk: LaneRisk, texts: readonly string[]): { risk: LaneRisk; note?: string } {
 	const { floor, hits } = riskFloor(texts);
-	if (TASK_RISKS.indexOf(floor) <= TASK_RISKS.indexOf(risk)) return { risk };
+	if (LANE_RISKS.indexOf(floor) <= LANE_RISKS.indexOf(risk)) return { risk };
 	const particle = floor === "L4" ? "로" : "으로";
 	return { risk: floor, note: `위험등급을 ${risk}→${floor}${particle} 올렸습니다(키워드: ${hits.join(", ")}).` };
 }

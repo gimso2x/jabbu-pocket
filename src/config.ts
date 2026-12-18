@@ -53,7 +53,7 @@ import {
 	requiredString,
 } from "./config-validate";
 import type { LaneReviewConfident } from "./lane-meta-deps";
-import { TASK_RISKS, type TaskRisk } from "./lane-meta-deps";
+import { LANE_RISKS, type LaneRisk } from "./lane-meta-deps";
 import type { LaneModelTiers } from "./model-tiers";
 import type { PromptLanguage } from "./prompt-language";
 import { hostTimezone, isTimezone } from "./time";
@@ -232,9 +232,9 @@ export interface JabbuConfig {
 	 */
 	taskAutoLand?: {
 		repos: string[];
-		maxRisk?: TaskRisk;
+		maxRisk?: LaneRisk;
 		review?: { model: string; timeoutMs?: number; confident?: LaneReviewConfident };
-		qa?: { minRisk?: TaskRisk; overlay: string; model: string; timeoutMs?: number };
+		qa?: { minRisk?: LaneRisk; overlay: string; model: string; timeoutMs?: number };
 	};
 	/**
 	 * Work lanes. `models`: the model (`provider/id`) of each tier the session may pick when it starts a lane
@@ -820,7 +820,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			if (typeof repo !== "string" || !isAbsolute(repo)) invalid(configPath, `taskAutoLand.repos.${i}`);
 			else if (options.bootChecks !== false) requireGitRepo(configPath, repo, `taskAutoLand.repos.${i}`);
 		const maxRisk = record.maxRisk;
-		if (maxRisk !== undefined && !(TASK_RISKS as readonly unknown[]).includes(maxRisk)) {
+		if (maxRisk !== undefined && !(LANE_RISKS as readonly unknown[]).includes(maxRisk)) {
 			invalid(configPath, "taskAutoLand.maxRisk");
 		}
 		for (const key of Object.keys(record)) {
@@ -840,7 +840,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 				}
 			}
 			const minRisk = qaRecord.minRisk;
-			if (minRisk !== undefined && !(TASK_RISKS as readonly unknown[]).includes(minRisk)) {
+			if (minRisk !== undefined && !(LANE_RISKS as readonly unknown[]).includes(minRisk)) {
 				invalid(configPath, "taskAutoLand.qa.minRisk");
 			}
 			const overlay = qaRecord.overlay;
@@ -857,7 +857,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			qa = {
 				overlay,
 				model,
-				...(minRisk === undefined ? {} : { minRisk: minRisk as TaskRisk }),
+				...(minRisk === undefined ? {} : { minRisk: minRisk as LaneRisk }),
 				...(timeoutMs === undefined ? {} : { timeoutMs }),
 			};
 		}
@@ -883,8 +883,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 				const confidentRisk = confidentRecord.maxRisk;
 				// The band starts above `maxRisk`: at or below it the lane already merges on a plain CLEAR.
 				if (
-					!(TASK_RISKS as readonly unknown[]).includes(confidentRisk) ||
-					TASK_RISKS.indexOf(confidentRisk as TaskRisk) <= TASK_RISKS.indexOf((maxRisk ?? "L2") as TaskRisk)
+					!(LANE_RISKS as readonly unknown[]).includes(confidentRisk) ||
+					LANE_RISKS.indexOf(confidentRisk as LaneRisk) <= LANE_RISKS.indexOf((maxRisk ?? "L2") as LaneRisk)
 				) {
 					invalid(configPath, "taskAutoLand.review.confident.maxRisk");
 				}
@@ -900,7 +900,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 				for (const key of Object.keys(confidentRecord)) {
 					if (key !== "maxRisk" && key !== "minConfidence") invalid(configPath, `taskAutoLand.review.confident.${key}`);
 				}
-				confident = { maxRisk: confidentRisk as TaskRisk, minConfidence };
+				confident = { maxRisk: confidentRisk as LaneRisk, minConfidence };
 			}
 			review = {
 				model,
@@ -910,7 +910,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		}
 		taskAutoLand = {
 			repos: (repos as string[]).map((repo) => repo.replace(/(?<=.)\/+$/, "")),
-			...(maxRisk === undefined ? {} : { maxRisk: maxRisk as TaskRisk }),
+			...(maxRisk === undefined ? {} : { maxRisk: maxRisk as LaneRisk }),
 			...(review === undefined ? {} : { review }),
 			...(qa === undefined ? {} : { qa }),
 		};

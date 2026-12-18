@@ -30,7 +30,7 @@ import { computeLaneChanges } from "./changes";
 import { resolveClaimSha } from "./claim-sha";
 import { planLocations } from "./declared";
 import { oneLine, worktreePathOf } from "./docs";
-import { createTaskHostOps, type TaskHostOps } from "./host";
+import { createLaneHostOps, type LaneHostOps } from "./host";
 import type { IntegrityRefusal } from "./integrity";
 import {
 	approvalCovers,
@@ -167,7 +167,7 @@ export class LaneManager {
 	/** The running checks' abort switches (`stop()` pulls them). */
 	readonly #checkAborts = new Set<AbortController>();
 	#stopped = false;
-	readonly #ops: TaskHostOps;
+	readonly #ops: LaneHostOps;
 	readonly #land: LandLane;
 	/** Lanes whose merge or discard is running in this process: a second request (a double click) does nothing. */
 	readonly #landing = new Set<string>();
@@ -205,7 +205,7 @@ export class LaneManager {
 		this.#deps = deps;
 		this.#reviewSlot = deps.gateSlot ?? createGateSlot();
 		this.#qaSlot = deps.qaSlot ?? this.#reviewSlot;
-		this.#ops = deps.hostOps ?? createTaskHostOps();
+		this.#ops = deps.hostOps ?? createLaneHostOps();
 		const ops = this.#ops;
 		this.#land = deps.land ?? createLaneLander({ removeWorktree: (input) => ops.removeWorktree(input) });
 		this.#prWatch = new PrWatchRunner({

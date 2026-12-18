@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
-import type { TaskHostOps } from "../src/lanes/host";
+import type { LaneHostOps } from "../src/lanes/host";
 import { preserveLaneArtifacts } from "../src/lanes/lane-artifacts";
 import { preserveFileEvidence } from "../src/lanes/progress-evidence";
 import { buildLaneTools } from "../src/lanes/tools";
@@ -185,7 +185,7 @@ describe("lane-artifacts", () => {
 		const sha256bytes = (data: Uint8Array): string => new Bun.CryptoHasher("sha256").update(data).digest("hex");
 
 		/** `preserveLaneArtifacts` over fake remote ops: the hash says what the file is, the read says what can be pulled. */
-		async function preserveRemote(content: Uint8Array, recordedSha: string, read: TaskHostOps["readBytes"]) {
+		async function preserveRemote(content: Uint8Array, recordedSha: string, read: LaneHostOps["readBytes"]) {
 			const events: string[] = [];
 			const lane = { name: "demo", cwd: "/srv/wt", meta: { evidence: [{ file: "report.txt", sha256: recordedSha }] } };
 			const store = {
@@ -199,7 +199,7 @@ describe("lane-artifacts", () => {
 			const ops = {
 				readBytes: read,
 				hashFile: async () => ({ ok: true, value: sha256bytes(content) }),
-			} as unknown as TaskHostOps;
+			} as unknown as LaneHostOps;
 			await preserveLaneArtifacts(
 				{ store: store as never, log: { warn: () => undefined }, lanesDir: lanesDir() },
 				"demo",

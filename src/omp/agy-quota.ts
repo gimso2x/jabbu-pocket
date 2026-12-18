@@ -144,7 +144,7 @@ export function isAllAccountsExhausted(error: unknown): boolean {
 	return error instanceof Error && allExhaustedErrors.has(error);
 }
 
-/** The head of every agy quota failure's turn error (the daemon blocks a headless agy task on it). */
+/** The head of every agy quota failure's turn error (the agy fallback driver matches it). */
 export const AGY_RATE_LIMIT_HEAD = "agy rate limited (429)";
 
 /** The turn fields a quota notice or failure is recorded onto. */

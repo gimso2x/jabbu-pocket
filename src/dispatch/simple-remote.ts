@@ -237,7 +237,7 @@ export async function runSimpleWithOffload(
 			});
 		} else {
 			// A simple run is a real worker on the host: reserve capacity until it ends, so the next pick sees it
-			// (the probe only counts `jabbu-w-*` task units). Released before any local fallback runs.
+			// (the probe only counts `jabbu-w-*` worker and `jabbu-lane-*` units). Released before any local fallback runs.
 			const cache = ctx.probeCache ?? defaultRemoteProbeCache;
 			cache.noteInflightStarted(picked.host);
 			let remote: OmpPrintResult;

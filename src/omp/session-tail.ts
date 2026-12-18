@@ -1,7 +1,7 @@
 /**
  * The end of an omp session jsonl (a worker's session file): the last assistant message and the lines after it,
  * read backwards line by line on this machine or, through {@link LAST_ASSISTANT_PY}, on a remote one. Shared by the
- * dashboard (what a pane says) and the task sweeper (did the worker stop on a question).
+ * remote worker runtime (`ssh-omp-runtime.ts`), lane evidence, the core session readers and the dashboard.
  */
 import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { sep } from "node:path";
@@ -226,7 +226,7 @@ export function lastAnswerOf(found: AssistantTail): LastAnswer {
 	};
 }
 
-/** Whether a text ends on a question: its last non-empty line, trimmed, ends with `?` or `？`. Lanes and tasks share it. */
+/** Whether a text ends on a question: its last non-empty line, trimmed, ends with `?` or `？`. */
 export function endsWithQuestion(text: string): boolean {
 	const last = text
 		.split("\n")

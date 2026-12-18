@@ -1,4 +1,4 @@
-/** Worker-agnostic result shapes and bounds shared by every task runtime (headless, ssh-omp) and the sweep that reads them. */
+/** Result shapes and bounds of the remote worker runtime (`ssh-omp-runtime.ts`). */
 
 /** A worker's state: a turn in progress, between turns, or `gone` for a name the runtime does not have. */
 export type WorkerAgentStatus = "idle" | "working" | "gone";

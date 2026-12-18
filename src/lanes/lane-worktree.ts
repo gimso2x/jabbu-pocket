@@ -1,7 +1,7 @@
 // 작업 레인의 worktree 시작: 새 worktree의 HEAD(baseSha)와 레인 cwd를 host ops로 만든다.
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import type { TaskHostOps } from "./host";
+import type { LaneHostOps } from "./host";
 import { LaneInputError } from "./manager-constants";
 import { resolveBaseSha } from "./verify";
 
@@ -50,7 +50,7 @@ function assertSafeSubtree(worktree: string, target: string): string {
 
 /** Creates an untracked sub directory of a fresh worktree (`mkdirSync`'s host-ops twin; a lane at the top
  * level needs nothing). Throws when it could not be made: the lane would start in a missing cwd. */
-export async function ensureLaneDir(ops: TaskHostOps, worktree: string, dir: string): Promise<void> {
+export async function ensureLaneDir(ops: LaneHostOps, worktree: string, dir: string): Promise<void> {
 	if (dir === worktree) return;
 	const run = await ops.runCheck({ worktree, argv: ["mkdir", "-p", dir], timeoutMs: 20_000 });
 	if (run.timedOut || (run.code ?? 1) !== 0)
@@ -60,7 +60,7 @@ export async function ensureLaneDir(ops: TaskHostOps, worktree: string, dir: str
 /** Creates the lane's worktree. Throws when git refuses: the start never inserts a row for that, and the caller has
  * nothing to clean up yet. */
 export async function makeLaneWorktree(
-	ops: TaskHostOps,
+	ops: LaneHostOps,
 	repo: string,
 	worktree: string,
 	branch: string,
@@ -74,7 +74,7 @@ export async function makeLaneWorktree(
  * HEAD cannot be read, or when the checked-out `sub` escapes the worktree via a symlink: the caller must clean the
  * worktree up (it exists already). */
 export async function laneHeadOf(
-	ops: TaskHostOps,
+	ops: LaneHostOps,
 	worktree: string,
 	sub: string,
 ): Promise<{ baseSha: string; laneCwd: string }> {

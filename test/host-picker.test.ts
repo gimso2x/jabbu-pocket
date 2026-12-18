@@ -10,7 +10,7 @@ import { renderDashboardMain } from "../src/dashboard/main-view";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
 import { clearRemotePeerHealthCache } from "../src/dashboard/remote-peer-health";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
-import { evaluateRemote, type PickTaskHostInput, pickTaskHost, scoreHost } from "../src/dispatch/host-picker";
+import { evaluateRemote, type PickLaneHostInput, pickLaneHost, scoreHost } from "../src/dispatch/host-picker";
 import { resolveRemoteRepo } from "../src/dispatch/remote-repo";
 import { sshOmpHostOptions } from "../src/dispatch/ssh-omp-runtime";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
@@ -80,7 +80,7 @@ const idleHostLoad = (availGiB = 12, load15 = 0.5): Partial<HostLoadReader> => (
 const healthyDisk = (path = "/home/worker/work") => ({ path, freeBytes: 60 * GIB, totalBytes: 100 * GIB });
 
 /** A pick for the jabbu-pocket checkout on an idle, roomy local host with a fresh probe cache; `over` replaces fields. */
-const pickInput = (run: ProcessRunner, over: Partial<PickTaskHostInput> = {}): PickTaskHostInput => ({
+const pickInput = (run: ProcessRunner, over: Partial<PickLaneHostInput> = {}): PickLaneHostInput => ({
 	specRepo: "/home/worker/work/jabbu-pocket",
 	localRunnable: true,
 	hostLoad: idleHostLoad(),
@@ -423,7 +423,7 @@ describe("host-picker invariants", () => {
 				repos: { "/home/worker/work/app": "/srv/app" },
 			},
 		};
-		const picked = await pickTaskHost(
+		const picked = await pickLaneHost(
 			pickInput(run, {
 				specRepo: "/home/worker/work/app/",
 				dispatchHosts: hosts,
@@ -454,16 +454,16 @@ describe("host-picker invariants", () => {
 		});
 
 		// node3 unreachable -> node2 wins over local (localPenalty=20 vs node2 weight=+10)
-		const first = await pickTaskHost(common);
+		const first = await pickLaneHost(common);
 		expect(first).toMatchObject({ kind: "picked", host: "node2", repo: "/home/worker/work/jabbu-pocket", auto: true });
 
 		// Now bring node3 online with a fresh cache and verify burst spreading: node3 (+25) -> node2 (+10) -> node3 (1 vs 1, +25 wins)
 		cache.clear();
 		node3Reachable = true;
-		const pick1 = await pickTaskHost(common);
+		const pick1 = await pickLaneHost(common);
 		expect(pick1).toMatchObject({ kind: "picked", host: "node3", repo: "/remote/node3/jabbu-pocket" });
 		cache.noteWorkerStarted("node3");
-		const pick2 = await pickTaskHost(common);
+		const pick2 = await pickLaneHost(common);
 		expect(pick2).toMatchObject({ kind: "picked", host: "node2" });
 		cache.noteWorkerStarted("node2");
 		cache.noteWorkerStarted("node2");
@@ -502,18 +502,18 @@ describe("host-picker invariants", () => {
 			probeCache: cache,
 			now: () => NOW,
 		});
-		const first = await pickTaskHost(common);
+		const first = await pickLaneHost(common);
 		expect(first).toMatchObject({ kind: "picked", host: "node2", auto: true });
 		// The dispatch caller reserves the pick until the worker starts (or the start fails).
 		cache.noteInflightStarted("node2");
-		const second = await pickTaskHost(common);
+		const second = await pickLaneHost(common);
 		expect(second.kind).toBe("refused");
 		if (second.kind === "refused") {
 			expect(second.reasons.some((r) => r.includes("node2: activeWorkers 1/1"))).toBe(true);
 		}
 		// A failed start releases the reservation: the slot opens again.
 		cache.noteInflightEnded("node2");
-		const third = await pickTaskHost(common);
+		const third = await pickLaneHost(common);
 		expect(third).toMatchObject({ kind: "picked", host: "node2", auto: true });
 	});
 
@@ -523,7 +523,7 @@ describe("host-picker invariants", () => {
 			if (host === "node3") return { code: 255, stdout: "", stderr: "unreachable", timedOut: false };
 			return { code: 0, stdout: probeStdout({ freeMemGiB: 16, totalMemGiB: 24, workers: 3 }), timedOut: false };
 		};
-		const res = await pickTaskHost(
+		const res = await pickLaneHost(
 			pickInput(run, {
 				dispatchPool: { defaultAuto: true },
 				dispatchHosts: baseHosts,
@@ -545,7 +545,7 @@ describe("host-picker invariants", () => {
 			}
 			return probeAnswer({ freeMemGiB: 16, freeDiskGiB: 5, totalDiskGiB: 100 });
 		};
-		const lowRes = await pickTaskHost(
+		const lowRes = await pickLaneHost(
 			pickInput(lowDiskRun, {
 				localRunnable: false,
 				dispatchPool: { defaultAuto: true },
@@ -871,7 +871,7 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 		).toBe("/remote/explicit-wt");
 
 		const run: ProcessRunner = async () => probeAnswer({ freeMemGiB: 20, totalMemGiB: 24, load15: 0.3, workers: 0 });
-		const picked = await pickTaskHost(
+		const picked = await pickLaneHost(
 			pickInput(run, {
 				specRepo: wtDir,
 				dispatchPool: { defaultAuto: true, localPenalty: 20 },

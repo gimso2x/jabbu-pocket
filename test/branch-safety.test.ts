@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createTaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps } from "../src/lanes/host";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { branchProblem } from "../src/ref-safety";
 
@@ -60,7 +60,7 @@ describe("AC-5: one branch safety check for worktree, land and cleanup", () => {
 
 	test("ssh worktree create and cleanup carry the Hangul branch single-quoted", async () => {
 		const { calls, run } = record();
-		const ops = createTaskHostOps({ run, sshTarget: "wsl" });
+		const ops = createLaneHostOps({ run, sshTarget: "wsl" });
 		const git = { repo: "/home/dev/repo/app", worktree: "/home/dev/repo/app-t-1", branch: HANGUL };
 		expect(await ops.createWorktree(git)).toEqual({ ok: true, value: null });
 		await ops.removeWorktree(git);
@@ -83,7 +83,7 @@ describe("AC-5: one branch safety check for worktree, land and cleanup", () => {
 
 	test("an unsafe branch never reaches ssh", async () => {
 		const { calls, run } = record();
-		const ops = createTaskHostOps({ run, sshTarget: "wsl" });
+		const ops = createLaneHostOps({ run, sshTarget: "wsl" });
 		const git = { repo: "/r/app", worktree: "/r/app-t-1" };
 		for (const branch of ["a;rm -rf ~", "x$(id)", "-b", "a b"]) {
 			await expect(ops.createWorktree({ ...git, branch })).rejects.toThrow("unsafe branch");
@@ -113,7 +113,7 @@ describe("lane worktree creation", () => {
 		return { calls, run };
 	}
 	const create = (run: ProcessRunner) =>
-		createTaskHostOps({ run, sshTarget: "wsl" }).createWorktree({ repo: REPO, worktree: WORKTREE, branch: BRANCH });
+		createLaneHostOps({ run, sshTarget: "wsl" }).createWorktree({ repo: REPO, worktree: WORKTREE, branch: BRANCH });
 
 	test("HEAD is resolved to a commit, nothing is fetched, and the worktree is added --no-track from the sha", async () => {
 		const { calls, run } = recorder();

@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseThreadRef } from "../src/core/normalize";
-import { createTaskHostOps, type TaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps, type LaneHostOps } from "../src/lanes/host";
 import { classifyLaneCompletion, type IntegrityRefusal, LaneDiffUnavailable } from "../src/lanes/integrity";
 import {
 	type IntegrityReaders,
@@ -61,9 +61,9 @@ describe("lane-integrity-approval", () => {
 	 * claim the timeout left pending (`done-claimed`).
 	 */
 	async function timedOutClaim(extra: LaneHarnessExtra) {
-		const real = createTaskHostOps();
+		const real = createLaneHostOps();
 		const slow = { timedOut: false };
-		const ops: TaskHostOps = {
+		const ops: LaneHostOps = {
 			...real,
 			async runCheck(input) {
 				if (input.argv.at(-1) !== SLOW) return real.runCheck(input);

@@ -17,7 +17,7 @@ interface PrLandDepsInput {
 	save(prLand: LanePrLand): void;
 }
 
-/** The `PrLandDeps` of a lane's or a task's PR landing. */
+/** The `PrLandDeps` of a lane's PR landing. */
 export function prLandDeps(input: PrLandDepsInput): PrLandDeps {
 	const seams = input.seams ?? {};
 	return {

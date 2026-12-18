@@ -18,7 +18,7 @@ export interface ChannelPolicy {
 	peerHopLimit?: { turns: number; windowMinutes: number };
 }
 
-/** An owner message the daemon itself puts in (a TASK card button, an auto-merge, `inject`), as typed: not escaped. */
+/** An owner message the daemon itself puts in (an auto-merge, `inject`), as typed: not escaped. */
 export interface OwnerIngest {
 	conversationId: string;
 	kind: "dm" | "ch";
@@ -70,7 +70,7 @@ export interface AdapterDeps {
 	clock: AdapterClock;
 	log: Logger;
 	config: JabbuConfig;
-	/** Lookups and cursors (recovery targets and watermarks, task roots). */
+	/** Lookups and cursors (recovery targets and watermarks). */
 	store: Store;
 	/**
 	 * The adapter cannot run any more after a successful `start()` (a fatal gateway close): the daemon drops and stops

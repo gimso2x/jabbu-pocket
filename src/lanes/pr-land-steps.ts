@@ -71,7 +71,7 @@ export interface PrLandDeps {
 	checkLeaks(input: LeakCheckInput): Promise<LeakCheckResult>;
 	gitleaks: string | undefined;
 	removeWorktree: LanderDeps["removeWorktree"];
-	/** The worktree the landing is about when it is not a local directory (a task on a `dispatchHosts` host); absent = the local one. */
+	/** The worktree the landing is about when it is not a local directory (a lane on a `dispatchHosts` host); absent = the local one. */
 	worktree?: {
 		/** `worktreeDrift` of that worktree at the claim commit. */
 		drift(): Promise<Awaited<ReturnType<typeof worktreeDrift>>>;
@@ -96,7 +96,7 @@ export interface LaneLandMode {
 /** Test seams of the PR landing: the local git, the leak check, the gitleaks binary, the crash hook and the `fetch` address of a host repository. */
 export interface PrLandSeams {
 	git?: GitRunner;
-	/** The address `git fetch` takes a task branch of a `dispatchHosts` host from (default `<ssh>:<path>`). */
+	/** The address `git fetch` takes a lane branch of a `dispatchHosts` host from (default `<ssh>:<path>`). */
 	address?: (ssh: string, repo: string) => string;
 	checkLeaks?: PrLandDeps["checkLeaks"];
 	gitleaks?: string | undefined;

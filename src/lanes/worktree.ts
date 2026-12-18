@@ -1,10 +1,10 @@
 import { realpathSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import type { AcceptanceItem } from "../lane-meta-deps";
-import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
-import { TASK_PATH_PATTERN } from "../ref-safety";
+import { LANE_RISKS, type LaneRisk } from "../lane-meta-deps";
+import { SHELL_SAFE_PATH } from "../ref-safety";
 import { acceptanceItems, oneLine, redactCriterion } from "./docs";
-import { TaskSpecError } from "./spec-error";
+import { LaneSpecError } from "./spec-error";
 import { defaultGit, type GitRunner } from "./verify";
 
 /**
@@ -14,17 +14,17 @@ import { defaultGit, type GitRunner } from "./verify";
  */
 
 /** Without an explicit risk a lane is L3: only a risk the caller named can fall under an auto-land ceiling. */
-export const DEFAULT_LANE_RISK: TaskRisk = "L3";
+export const DEFAULT_LANE_RISK: LaneRisk = "L3";
 
 export const laneBranchOf = (laneId: string): string => `lane/${laneId}`;
 
 /** A start refused for the owner to read (raised as `LaneInputError` by the manager), or the checked value. */
 export type LaneCheck<T> = { ok: true; value: T } | { ok: false; problem: string };
 
-export function parseLaneRisk(raw: unknown): LaneCheck<TaskRisk> {
+export function parseLaneRisk(raw: unknown): LaneCheck<LaneRisk> {
 	if (raw === undefined) return { ok: true, value: DEFAULT_LANE_RISK };
-	if (typeof raw === "string" && (TASK_RISKS as readonly string[]).includes(raw)) {
-		return { ok: true, value: raw as TaskRisk };
+	if (typeof raw === "string" && (LANE_RISKS as readonly string[]).includes(raw)) {
+		return { ok: true, value: raw as LaneRisk };
 	}
 	return { ok: false, problem: "risk는 L0~L4 중 하나여야 합니다" };
 }
@@ -40,7 +40,7 @@ export function parseLaneAcceptance(raw: unknown): LaneCheck<AcceptanceItem[]> {
 		try {
 			masked.push(redactCriterion(text, index));
 		} catch (error) {
-			if (!(error instanceof TaskSpecError)) throw error;
+			if (!(error instanceof LaneSpecError)) throw error;
 			return { ok: false, problem: error.message };
 		}
 	}
@@ -58,7 +58,7 @@ export interface LaneRepo {
 
 /**
  * The repository a lane starts from: `cwd` (a real directory path) must be inside a git work tree whose top level is
- * a shell-inert path (`TASK_PATH_PATTERN`, the worktree path is built from it), with a branch checked out and at
+ * a shell-inert path (`SHELL_SAFE_PATH`, the worktree path is built from it), with a branch checked out and at
  * least one commit. Git that cannot run at all rejects (`VerifyUnavailableError`).
  */
 export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit): Promise<LaneCheck<LaneRepo>> {
@@ -93,7 +93,7 @@ export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit):
 			};
 		}
 	}
-	if (!TASK_PATH_PATTERN.test(repo) || repo.split("/").includes("..")) {
+	if (!SHELL_SAFE_PATH.test(repo) || repo.split("/").includes("..")) {
 		return {
 			ok: false,
 			problem: `저장소 경로에 영숫자·_ . / - 밖의 문자가 있어 레인 worktree를 만들 수 없습니다: ${repo}`,

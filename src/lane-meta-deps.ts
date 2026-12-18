@@ -1,10 +1,10 @@
 /** One signal of one criterion's `[check: …]`, as registered. */
-export interface TaskCheckRequest {
+export interface LaneCheckRequest {
 	id: string;
 	signal: string;
 }
 
-export interface TaskCheck extends TaskCheckRequest {
+export interface LaneCheckResult extends LaneCheckRequest {
 	ok: boolean;
 	detail: string;
 	/** Timed out (`SignalCheck.inconclusive`): not ok, but no violation either. */
@@ -13,15 +13,15 @@ export interface TaskCheck extends TaskCheckRequest {
 	toolMissing?: true;
 }
 
-export const TASK_RISKS = ["L0", "L1", "L2", "L3", "L4"] as const;
-export type TaskRisk = (typeof TASK_RISKS)[number];
+export const LANE_RISKS = ["L0", "L1", "L2", "L3", "L4"] as const;
+export type LaneRisk = (typeof LANE_RISKS)[number];
 
 /**
  * `taskAutoLand.review.confident`: a lane whose explicit risk is above `maxRisk` (policy) and at most this `maxRisk`
  * merges unasked on a `CLEAR` receipt whose confidence is at least `minConfidence`.
  */
 export interface LaneReviewConfident {
-	maxRisk: TaskRisk;
+	maxRisk: LaneRisk;
 	minConfidence: number;
 }
 

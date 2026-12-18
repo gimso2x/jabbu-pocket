@@ -17,7 +17,7 @@ import { ConfigError, loadConfig } from "../src/config";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
 import { sshOmpHostOptions } from "../src/dispatch/ssh-omp-runtime";
 import { buildRunnerScript } from "../src/dispatch/ssh-omp-scripts";
-import { createTaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps } from "../src/lanes/host";
 import { parseRemoteHash, remoteHashArgv } from "../src/lanes/remote-file-io";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { defaultHostHealthCache } from "../src/ops/host-health";
@@ -183,9 +183,9 @@ describe("remote-hash-program", () => {
 		});
 	});
 
-	describe("TaskHostOps.hashFile", () => {
+	describe("LaneHostOps.hashFile", () => {
 		test("the local host streams the hash; a missing file is undefined, a symlink or escape is a failure", async () => {
-			const ops = createTaskHostOps({});
+			const ops = createLaneHostOps({});
 			const file = join(dir, "a.txt");
 			const bytes = new TextEncoder().encode("hello\n");
 			writeFileSync(file, bytes);
@@ -220,7 +220,7 @@ describe("remote-hash-program", () => {
 				if (path.endsWith("link.txt")) return { code: 1, stdout: "ERROR SYMLINK\n", timedOut: false };
 				return { code: 0, stdout: `OK ${"b".repeat(64)}\n`, timedOut: false };
 			};
-			const ops = createTaskHostOps({ sshTarget: "node2", run });
+			const ops = createLaneHostOps({ sshTarget: "node2", run });
 			const path = "/srv/wt/a.txt";
 			expect(await ops.hashFile?.(path, "/srv/wt", 10_000)).toEqual({ ok: true, value: "b".repeat(64) });
 			expect(calls[0]?.slice(7)).toEqual(remoteHashArgv(path, "/srv/wt", 10_000));
@@ -238,7 +238,7 @@ describe("remote-hash-program", () => {
 				stderr: "ssh: connect to host node2 port 22: Connection refused",
 				timedOut: false,
 			});
-			const ops = createTaskHostOps({ sshTarget: "node2", run });
+			const ops = createLaneHostOps({ sshTarget: "node2", run });
 			expect(await ops.hashFile?.("/srv/wt/a.txt", "/srv/wt", 10_000)).toEqual({
 				ok: false,
 				error: expect.stringContaining("host unreachable"),
