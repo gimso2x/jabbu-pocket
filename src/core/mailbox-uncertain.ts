@@ -23,6 +23,7 @@ export const UNCERTAIN_REASON_TEXT: Record<UncertainReason, string> = {
 	dispatch_record_failed: "전송 후 장부 기록 실패",
 	prompt_timeout: "전송 응답 시간 초과",
 	send_interrupted: "전송 중 재시작·중단",
+	boot_resend: "재시작 때 닿지 않음을 확인해 한 번 자동 재전송",
 };
 
 /** One masked line of the held request: secrets redacted, whitespace collapsed, cut to 80 chars. Plain on purpose:

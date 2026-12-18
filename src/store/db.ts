@@ -773,6 +773,27 @@ export class Store {
 		return this.backToPending(platformMessageId, "sending");
 	}
 
+	/**
+	 * sending -> pending at boot: the session file proved the input never reached the child. The guard and the resend
+	 * marker are one conditional statement (`state = 'sending' AND uncertain_reason IS NULL`), so two writers cannot
+	 * both resend and a row whose one resend is spent is refused.
+	 */
+	resendSending(platformMessageId: string): InboundRow {
+		const result = this.db
+			.query(
+				"UPDATE inbound SET state = 'pending', uncertain_reason = 'boot_resend', uncertain_at = ? WHERE platform_message_id = ? AND state = 'sending' AND uncertain_reason IS NULL",
+			)
+			.run(this.clock.now(), platformMessageId);
+		if (result.changes === 0) {
+			const row = this.requireInbound(platformMessageId);
+			throw new StoreError(
+				"invalid_transition",
+				`inbound ${row.state} -> pending (expected sending without a spent resend)`,
+			);
+		}
+		return this.requireInbound(platformMessageId);
+	}
+
 	private backToPending(platformMessageId: string, from: "uncertain" | "sending"): InboundRow {
 		const { state } = this.requireInbound(platformMessageId);
 		if (state !== from) throw new StoreError("invalid_transition", `inbound ${state} -> pending (expected ${from})`);

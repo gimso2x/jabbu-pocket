@@ -451,11 +451,12 @@ export class Daemon {
 		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 		this.#orphans.reapAtBoot();
-		// Rule (2): settle dispatched rows of the dead process before any new child is started.
 		const checkSessionLease = daemonSessionLeaseChecker(store, () => this.#options.config, log);
+		// Rule (2): settle dispatched rows of the dead process before any new child is started.
 		const recovered = await recoverDispatched({
 			store,
 			log,
+			checkSessionLease,
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 			homeDir: config.homeDir,
 			now: () => this.#clock.now(),
@@ -467,7 +468,6 @@ export class Daemon {
 				}
 			},
 			recordDeadTurnHeads: (turn) => wikiNotes.recordTurn(turn),
-			checkSessionLease,
 		});
 		const { answered, interrupted, continued, unknown = 0 } = recovered;
 		log.info("recovery_done", { answered, interrupted, continued, unknown });
