@@ -76,7 +76,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 
 맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`(`src/core/origin-key.ts`)이고 origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 `!new`, `!handoff`, `!resume`, 콜드 재개 회전(`coldResumeRotateTokens`: 식은 캐시 위의 큰 대화), 세션 파일 크기 회전, 모니터 발사뿐이다(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.
 
-일을 어디서 할지는 두 군데서만 정한다. **코드:** 채팅 명령(`src/core/types.ts`의 `parseCommand`), `작업:` 첫 줄(`src/lanes/trigger-format.ts`), 레인·`[TASK]` 스레드의 `멈춰`·`계속`. **모델:** `jabbu_work_start`(작업 레인)와 `jabbu_dispatch`(단발·`[TASK]`·원격 호스트). 모델이 고르는 갈림길의 기준 문장은 한 곳에만 둔다(I26).
+일을 어디서 할지는 두 군데서만 정한다. **코드:** 채팅 명령(`src/core/types.ts`의 `parseCommand`), `작업:` 첫 줄(`src/lanes/trigger-format.ts`), 레인·`[TASK]` 스레드의 `멈춰`·`계속`, 일반 대화에서 도는 턴이 있을 때 메시지 전체가 `멈춰`·`그만`·`중지`·`중단`·`stop`이면 `!stop`으로 처리(첨부·편집 글 제외). **모델:** `jabbu_work_start`(작업 레인)와 `jabbu_dispatch`(단발·`[TASK]`·원격 호스트). 모델이 고르는 갈림길의 기준 문장은 한 곳에만 둔다(I26).
 
 긴 일의 기본 길은 `[TASK]` 위임이다(D13). 작업 레인은 오너가 `작업:`으로 열 때와 스레드를 따로 가져야 할 때만 쓴다. 다른 저장소의 구현도 `[TASK]`로 보낸다(`taskSpec.repo`에 대상 저장소. 자기 worktree·브랜치에서 돌고 PR로 머지된다). 레인만 가진 기능이 필요하면 레인으로 간다(지금은 결과를 바깥 저장소 PR로 내보내는 `externalPr`). 이 기준 문장은 `jabbu_dispatch` 도구 설명 한 곳에만 두고 바닥글·`jabbu_work_start` 설명에는 적지 않는다.
 
