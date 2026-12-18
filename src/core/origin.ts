@@ -195,6 +195,11 @@ export class OriginRouter {
 		return this.#mailboxes.get(originKey)?.liveView() ?? null;
 	}
 
+	/** Whether the origin has a running turn or one whose child is still being opened and prompted (never creates a mailbox). */
+	hasRunningTurn(originKey: string): boolean {
+		return this.#mailboxes.get(originKey)?.turnPending === true;
+	}
+
 	/** The session file the origin's running child has open; undefined without a mailbox or child (never creates one). */
 	openSessionFile(originKey: string): Promise<string | undefined> {
 		return this.#mailboxes.get(originKey)?.openSessionFile() ?? Promise.resolve(undefined);
