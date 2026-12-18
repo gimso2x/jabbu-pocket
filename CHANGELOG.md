@@ -4,6 +4,13 @@
 
 ## Unreleased
 
+## 0.2.32 — 2026-12-18
+
+- 장부 보안·복구 보강(#1972): 복구와 apply 백업 검증에서 트리거·뷰·가상 표 같은 신뢰할 수 없는 SQLite 스키마 객체를 거부하고, 장부·SLO·모니터 DB를 쓰기로 열 때 `trusted_schema = OFF`와 owner-only(0600) 권한을 맞춥니다(심볼릭 링크·일반 파일이 아닌 경로는 거부). 깨진 잠금 기록에서도 살아 있는 홀더의 잠금은 지우지 않고, 압축 실패 중 일시 오류는 에스컬레이션으로 세지 않으며, `retry-after=<ISO>`·소수초 `resets at` 쿼터 리셋 시각을 읽습니다.
+- apply 백업 검증 통합(#1974): `check-backup-migrates`가 복구의 `verifyRestoreCopy`를 그대로 써서, apply 직전 백업도 깨진 파일·jabbu 장부가 아닌 파일·더 새 스키마를 거부하고 디스크 부족은 `disk_full`로 알립니다. 명령 인자와 종료 코드는 그대로입니다.
+- doctor `records` 경고 문구(#1973): `recordsRepo`는 jabbu가 읽기만 하는 곳(레인 계획서·PR 반영 denylist)이라는 사실에 맞췄습니다. 판정은 그대로입니다.
+- 정리(#1970·#1971·#1975): TASK 제거 뒤 남은 이름·주석·죽은 코드와, 이미 제거된 원격 레인의 ssh 잔재를 지웠습니다. 동작 변경은 없습니다.
+
 ## 0.2.31 — 2026-12-18
 
 > ⚠️ DB 스키마 24 → 25(`promises` 표 추가, 자동 마이그레이션). TASK 경로가 제거되었습니다. 긴 구현은 작업 레인으로 합니다. TASK 제거로 지워지는 표는 없습니다. 지운 TASK 설정 키(`workerAgy`·`workerOmpArgs`·`dispatchHosts.<h>.recordsDir`·`dispatchHosts.<h>.branchRules`)가 든 config는 거부되니 올리기 전에 지우세요.
