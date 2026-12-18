@@ -171,7 +171,7 @@ import는 아래 그림의 아래쪽으로만 향한다. 위가 필요하면 공
 - 역참조 기준선 `src/dev/layer-baseline.json`은 비었고 줄어들기만 한다(`layer-baseline`, §8).
 - `src/store/db.ts`는 위층 장부를 import하지 않는다: `src/monitors/store-ledgers.ts`가 import될 때 `registerStoreLedgers`로 생성 함수를 등록하고 `declare module`로 `store.monitors`·`store.tasks` 타입을 붙인다.
 - `Store` 생성자가 `migrateSchema` 뒤·`recoverInflight` 앞에 그 함수를 부르고(실패하면 연결을 닫는다), 모니터 정산은 좁은 뷰 `MonitorSettlement`(`src/store/monitor-settlement.ts`)로만 본다.
-- `Store`를 만드는 세 모듈(`src/daemon/daemon-store.ts`, `src/cli/check-backup-migrates.ts`, `src/ops/restore-verify.ts`)과 시험 preload(`test/preload.ts`), `scripts/ui-smoke.ts`, `scripts/soak.ts`, `scripts/check-structural-perf.ts`, `scripts/bench/harness.ts`가 그 파일을 import하며, 등록 없이 `Store`를 만들면 오류로 끝난다. `src/main.ts`는 import하지 않는다: `--version`·`--help`는 `config`도 `store-ledgers`도 로드하지 않는다(`src/cli/index.ts` fast-path).
+- `Store`를 만드는 두 모듈(`src/daemon/daemon-store.ts`, `src/ops/restore-verify.ts`; `check-backup-migrates`는 후자를 부른다)과 시험 preload(`test/preload.ts`), `scripts/ui-smoke.ts`, `scripts/soak.ts`, `scripts/check-structural-perf.ts`, `scripts/bench/harness.ts`가 그 파일을 import하며, 등록 없이 `Store`를 만들면 오류로 끝난다. `src/main.ts`는 import하지 않는다: `--version`·`--help`는 `config`도 `store-ledgers`도 로드하지 않는다(`src/cli/index.ts` fast-path).
 - `brief`는 `DiscordTransport` 대신 자기가 읽는 필드만 담은 타입을 선언한다.
 
 ## 3. 코어 불변식

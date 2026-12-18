@@ -18,6 +18,7 @@ import { applyCommand, homeDeps, peerApplyOptions } from "../src/cli/apply";
 import { waitForDrain } from "../src/cli/drain";
 import { doctorCommand } from "../src/cli/index";
 import { APPLY_USAGE } from "../src/cli/usage";
+import { openBotStore } from "../src/core/origin";
 import { crashHook } from "../src/crash";
 import { checkCodeRollbackJournal } from "../src/daemon/doctor";
 import { startIpcServer } from "../src/daemon/ipc";
@@ -1001,7 +1002,8 @@ describe("apply", () => {
 		test("the CLI's real deps.backup() snapshots the db without a session bundle", () => {
 			// No config.json: homeDeps would refuse the fixture's placeholder config, and the bundle needs only one source.
 			rmSync(join(home, "config.json"));
-			new Database(join(home, "jabbu.db")).close();
+			// A real ledger: the backup check refuses a db without the core tables.
+			openBotStore(join(home, "jabbu.db"), { now: () => Date.now() }).close();
 			mkdirSync(join(home, "sessions"));
 			writeFileSync(join(home, "sessions", "s.jsonl"), "{}\n");
 
@@ -1019,7 +1021,9 @@ describe("apply", () => {
 			db.close();
 
 			expect(() => homeDeps(home, "jabbu", "/usr/bin").backup()).toThrow("this code cannot open the ledger snapshot");
-			expect(readdirSync(tmpdir()).filter((name) => name.startsWith("jabbu-apply-schema-"))).toEqual([]);
+			expect(readdirSync(join(home, "backups")).filter((name) => name.startsWith("jabbu-restore-migrate-"))).toEqual(
+				[],
+			);
 		});
 	});
 
