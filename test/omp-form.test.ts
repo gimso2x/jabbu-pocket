@@ -81,7 +81,7 @@ describe("parseForm (omp 19.1 parseHtmlForm shapes)", () => {
 		expect(tags.options.map((option) => option.checked)).toEqual([false, true, false]);
 		expect(byName(form, "svc")).toMatchObject({ kind: "text", title: "Name", value: "api", required: true });
 		expect(byName(form, "replicas")).toMatchObject({ kind: "text", type: "number", min: 1, max: 5, value: "2" });
-		expect(byName(form, "notes")).toMatchObject({ kind: "text", multiline: true, value: "hello & bye" });
+		expect(byName(form, "notes")).toMatchObject({ kind: "text", type: "textarea", value: "hello & bye" });
 	});
 
 	test("a single select without a marked option opens on its first enabled option", () => {

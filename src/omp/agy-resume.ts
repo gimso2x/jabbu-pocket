@@ -198,7 +198,6 @@ export function buildMidTurnResumePrompt(params: MidTurnResumePromptParams): str
 }
 
 export interface MidTurnSwitchOptions {
-	accounts?: AgyAccountPool;
 	autoResumeMidTurn?: boolean | (() => boolean);
 	rotationContext?: () => string | null;
 	timezone?: string;
@@ -228,7 +227,6 @@ export interface ResumeSwitchTurn extends NoticeScanState {
 	rateLimitResetAt?: number;
 	cancelling?: Promise<void>;
 	switching: boolean;
-	promptRejected?: boolean;
 }
 
 export type QuotaSwitchPlan =

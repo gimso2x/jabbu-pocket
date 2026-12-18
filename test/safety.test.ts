@@ -153,12 +153,11 @@ function memoryApprovalStore(): ApprovalStore {
 		},
 		expirePendingApprovals: (now, due = true) => {
 			const expired: ReturnType<ApprovalStore["expirePendingApprovals"]> = [];
-			for (const [id, row] of rows) {
+			for (const row of rows.values()) {
 				if (row.status !== "pending") continue;
 				if (due && row.expiresAt > now) continue;
 				row.status = "expired";
 				expired.push({
-					approvalId: id,
 					channel: row.channel,
 					messageTs: row.messageTs,
 					summary: row.summary,

@@ -47,7 +47,6 @@ describe("recall-eval", () => {
 						{
 							id: "missing-match",
 							kind: "inbound",
-							originKey: "discord/ch/C-eval",
 							threadRef: "C-eval:1",
 							createdAt: 1000,
 							text: "점심 메뉴 논의",
@@ -67,7 +66,6 @@ describe("recall-eval", () => {
 						{
 							id: "unexpected-hit",
 							kind: "inbound",
-							originKey: "discord/ch/C-eval",
 							threadRef: "C-eval:2",
 							createdAt: 1000,
 							text: "인증서 갱신 일정",

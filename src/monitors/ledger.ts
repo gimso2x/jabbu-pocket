@@ -44,8 +44,6 @@ export type EventStage =
 
 export interface MonitorClock {
 	now(): number;
-	/** Monotonic reading paired with `now` (the daemon clock wires `performance.now()`; fake clocks in tests). */
-	monoNow?: () => number;
 }
 
 export type ScriptState = "met" | "unmet";

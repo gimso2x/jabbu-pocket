@@ -19,7 +19,6 @@ import {
 	type ColdCacheInfo,
 	OriginMailbox,
 	type SessionMismatchInfo,
-	type StuckLoopInfo,
 	type TurnFailureEscalation,
 	type TurnSettledInfo,
 } from "../src/core/mailbox";
@@ -3067,7 +3066,6 @@ class LoopDriver extends ListeningDriver {
 
 describe("mailbox: tool repeat loop (stuck-loop)", () => {
 	const LOOP_ORIGIN = "discord/dm/200000000000000011";
-	let loops: StuckLoopInfo[];
 	let opened: LoopDriver[];
 
 	/** `bun test` failing the same way: the i-th identical start/end pair. */
@@ -3094,7 +3092,6 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 				opened.push(driver);
 				return driver;
 			},
-			onStuckLoop: (info) => loops.push(info),
 		});
 		const row = msg(text, { originKey: LOOP_ORIGIN });
 		await mailbox.enqueue(row);
@@ -3107,15 +3104,10 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 	function expectStuckLoop(row: InboundRecord, driver: LoopDriver, steers: number, toolName: string, count: number) {
 		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toHaveLength(steers);
 		expect(driver.calls).toContain("abort");
-		expect(loops).toEqual([
-			{
-				originKey: LOOP_ORIGIN,
-				threadRef: row.threadRef,
-				opRef: store.getInbound(row.platformMessageId)?.opRef ?? "missing",
-				toolName,
-				count,
-			},
-		]);
+		const cancels = logLines.filter((line) => line.includes("stuck_loop_cancel"));
+		expect(cancels).toHaveLength(1);
+		expect(cancels[0]).toContain(`tool=${toolName}`);
+		expect(cancels[0]).toContain(`count=${count}`);
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("failed_notified");
 		const raw = new Database(join(dir, "jabbu.db"), { readonly: true });
 		try {
@@ -3132,7 +3124,6 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 	}
 
 	beforeEach(() => {
-		loops = [];
 		opened = [];
 	});
 
@@ -3158,7 +3149,7 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 			driver.onFinal(() => driver.emitEvent(end(6)));
 		});
 		expect(driver.calls).not.toContain("abort");
-		expect(loops).toEqual([]);
+		expect(logLines.some((line) => line.includes("stuck_loop_cancel"))).toBe(false);
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
 		expect(loopBodies()).toEqual([`ECHO ${turn("테스트 고쳐", LOOP_ORIGIN)}`]);
 	});
@@ -3178,7 +3169,7 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 		expect(bodies.some((body) => body.includes("stuck-loop"))).toBe(false);
 	});
 
-	test("a final that already arrived before the queued stuck abort runs skips stuck_loop_cancel, onStuckLoop and abort", async () => {
+	test("a final that already arrived before the queued stuck abort runs skips stuck_loop_cancel and abort", async () => {
 		const { mailbox, row, driver } = await loopTurn({ holdTurns: true, events: [...pairs(5), start(6)] });
 		const sixth = Promise.withResolvers<void>();
 		driver.onEvent((event) => {
@@ -3190,7 +3181,6 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 		const opRef = store.getInbound(row.platformMessageId)?.opRef ?? "missing";
 		driver.emitFinal({ opRef, status: "completed", text: "정상 완료 답" });
 		await mailbox.sweepIdle();
-		expect(loops).toEqual([]);
 		expect(driver.calls).not.toContain("abort");
 		expect(logLines.some((line) => line.includes("stuck_loop_cancel"))).toBe(false);
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");

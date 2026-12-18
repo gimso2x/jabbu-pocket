@@ -15,7 +15,6 @@ export interface PaceWarning {
 	label: string;
 	usedPct: number;
 	resetsAt: number;
-	windowMs: number;
 	runsOutInMs: number;
 	resetInMs: number;
 }
@@ -106,7 +105,6 @@ export function evaluatePace(
 				label: causeLabel(limit),
 				usedPct,
 				resetsAt: window.resetsAt,
-				windowMs: window.durationMs,
 				runsOutInMs: runsOut,
 				resetInMs,
 			};

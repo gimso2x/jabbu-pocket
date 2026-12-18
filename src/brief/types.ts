@@ -5,8 +5,6 @@ export interface BriefItem {
 	link?: string;
 	/** 일어난 시각(ISO). 현재 상태 항목에는 없다. */
 	at?: string;
-	/** 기계가 읽는 부가 값(평가 시나리오 등). */
-	data?: Record<string, unknown>;
 }
 
 export type BriefSectionId = "lanes" | "approvals" | "decisions" | "gates";

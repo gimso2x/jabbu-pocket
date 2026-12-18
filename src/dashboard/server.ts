@@ -50,7 +50,6 @@ export interface DashboardServerOptions {
 	liveSchedule?: (fn: () => void, ms: number) => () => void;
 	/** Hears an origin's live subscriber count after every change (subscribe or the server handling a disconnect). */
 	onLiveSubscribers?: (originKey: string, count: number) => void;
-	now?: () => number;
 }
 
 const KEEP_ALIVE_MS = 15_000;

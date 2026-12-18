@@ -57,7 +57,6 @@ export function chooseTags(info: DiscordChannelInfo, wanted: readonly string[]):
 /** What `openForumLaneThread` needs of the channel: transport calls plus the adapter's channel cache. */
 export interface ForumPostHost {
 	transport: Pick<DiscordTransport, "createForumPost" | "addThreadMember" | "patchChannel" | "getChannel">;
-	channelInfo(id: string): Promise<DiscordChannelInfo | undefined>;
 	remember(info: DiscordChannelInfo): void;
 	/** Where ambiguous/mismatch warnings go; unset: they are not logged. */
 	log?: Pick<Logger, "warn">;

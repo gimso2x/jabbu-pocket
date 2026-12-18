@@ -35,9 +35,7 @@ export interface TextFormField {
 	name: string;
 	title: string;
 	type: string;
-	multiline: boolean;
 	value: string;
-	placeholder: string;
 	required: boolean;
 	min?: number;
 	max?: number;
@@ -395,9 +393,7 @@ class FormBuilder {
 					name,
 					title: "",
 					type: "textarea",
-					multiline: true,
 					value: text,
-					placeholder: control.attrs.get("placeholder") ?? "",
 					required,
 					minLength: numberAttr(control, "minlength"),
 					maxLength: numberAttr(control, "maxlength"),
@@ -453,9 +449,7 @@ class FormBuilder {
 				name,
 				title: "",
 				type,
-				multiline: false,
 				value: value ?? "",
-				placeholder: control.attrs.get("placeholder") ?? "",
 				required,
 				min: numberAttr(control, "min"),
 				max: numberAttr(control, "max"),

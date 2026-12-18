@@ -467,7 +467,6 @@ describe("dashboard monitors view", () => {
 		expect(detail.runs).toHaveLength(10);
 		expect(detail.runs[0]).toEqual({
 			slotAt: localIso(NOW - HOUR, "Asia/Seoul"),
-			at: localIso(NOW - HOUR + 2 * MINUTE, "Asia/Seoul"),
 			stage: "failed",
 			manual: false,
 			attempts: 2,

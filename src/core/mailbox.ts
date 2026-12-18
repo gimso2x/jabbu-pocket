@@ -161,7 +161,6 @@ export type {
 	RecentTool,
 	SessionMismatchInfo,
 	StallEscalation,
-	StuckLoopInfo,
 	TurnFailureEscalation,
 	TurnProgress,
 	TurnSettledInfo,
@@ -445,7 +444,6 @@ export class OriginMailbox {
 		const { originKey, log } = this.#deps;
 		const fields = { origin: originKey, opRef: turn.opRef, tool: toolName, count };
 		log.warn("stuck_loop_cancel", steeredCount === undefined ? fields : { ...fields, steeredCount });
-		this.#deps.onStuckLoop?.({ originKey, threadRef: turn.threadRef, opRef: turn.opRef, toolName, count });
 		await this.#abortTurnWith(turn, stuckCancelReason(toolName, count, steeredCount), false, "stuck_abort_failed");
 	}
 
