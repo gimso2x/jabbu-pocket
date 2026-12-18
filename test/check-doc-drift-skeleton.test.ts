@@ -377,6 +377,14 @@ describe("check-doc-drift", () => {
 			expect(drift("")).toEqual([]);
 		});
 
+		test("REVIEW.md도 검사 대상이라 없는 파일 경로를 잡는다", () => {
+			writeFileSync(path.join(root, "REVIEW.md"), "`src/tasks/none.ts`\n");
+			expect(checkDocDrift(root, USAGE)).toEqual([
+				{ kind: "path", doc: "REVIEW.md:1", token: "src/tasks/none.ts", why: "없는 파일" },
+			]);
+			rmSync(path.join(root, "REVIEW.md"));
+		});
+
 		test("USAGE에 없는 명령·하위 명령·플래그와 파서에 없는 USAGE 플래그를 잡는다", () => {
 			expect(drift("`jabbu-pocket nosuch`")).toEqual(["cli nosuch"]);
 			expect(drift("`jabbu-pocket omp trial`")).toEqual(["cli omp trial"]);
