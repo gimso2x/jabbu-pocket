@@ -177,6 +177,232 @@ describe("check-tool-params 규칙", () => {
 		expect(second.issues.some((item) => item.kind === "unfollowed" && item.file === "src/mid.ts")).toBe(true);
 	});
 
+	describe("리뷰 지적 회귀", () => {
+		const header = (keys: string[], execute: string): string =>
+			[
+				"const tool = {",
+				'  name: "t",',
+				`  parameters: { type: "object", properties: { ${keys.map((key) => `${key}: { type: "string" }`).join(", ")} } },`,
+				`  execute: ${execute},`,
+				"};",
+			].join("\n");
+		const kinds = (dir: string) => scanToolParams(dir).issues.map((item) => `${item.kind}:${item.name}`);
+
+		test("동명 헬퍼는 어휘 범위로 해석한다(다른 함수 안의 같은 이름 본문을 보지 않는다)", () => {
+			const dir = writeFixture({
+				"src/tool.ts": [
+					header(["a"], "async (params) => outer(params)"),
+					"function outer(p) {",
+					"  function helper(q) { return q.a; }",
+					"  return helper(p);",
+					"}",
+					"function other() {",
+					"  function helper(q) { return q.zzz; }",
+					"  return helper({});",
+					"}",
+				].join("\n"),
+			});
+			expect(kinds(dir)).toEqual([]);
+		});
+
+		test("지역 변수가 같은 이름의 최상위 함수를 가린다", () => {
+			const dir = writeFixture({
+				"src/tool.ts": [
+					header(["a"], "async (params) => { const pick = (q) => q.a; return pick(params); }"),
+					"function pick(q) { return q.nothere; }",
+				].join("\n"),
+			});
+			expect(kinds(dir)).toEqual([]);
+		});
+
+		test("블록 안 섀도잉이 블록 밖으로 새지 않는다", () => {
+			const dir = writeFixture({
+				"src/tool.ts": header(
+					["a", "b"],
+					"async (params) => { if (params.a) { const params = {}; void params; } return params.b; }",
+				),
+			});
+			expect(kinds(dir)).toEqual([]);
+		});
+
+		test("분기마다 다른 값을 대입해도 params를 담은 가능성을 잃지 않는다", () => {
+			const dir = writeFixture({
+				"src/tool.ts": header(
+					["a"],
+					"async (params) => { let src = {}; if (params.a) { src = params; } else { src = {}; } return src.a; }",
+				),
+			});
+			expect(kinds(dir)).toEqual([]);
+		});
+
+		test("캡처한 params를 읽는 함수 선언 호출을 놓치지 않는다", () => {
+			const dir = writeFixture({
+				"src/tool.ts": header(["a"], "async (params) => { function read() { return params.a; } return read(); }"),
+			});
+			expect(kinds(dir)).toEqual([]);
+			const undeclared = writeFixture({
+				"src/tool.ts": header(
+					["a"],
+					"async (params) => { function read() { return params.b; } return [params.a, read()]; }",
+				),
+			});
+			expect(kinds(undeclared)).toEqual(["undeclared:b"]);
+		});
+
+		test("알 수 없는 배열 원소·spread 뒤의 params 읽기도 검사한다", () => {
+			const dir = writeFixture({
+				"src/tool.ts": header(["a"], "async (params) => { const xs = [...other(), params.a]; return xs; }"),
+			});
+			expect(kinds(dir)).toEqual([]);
+		});
+
+		test("params를 객체·배열·생성자 인자에 담으면 따라갈 수 없다고 실패한다", () => {
+			for (const body of [
+				"const box = { p: params }; return [box, params.a];",
+				"const list = [params]; return [list, params.a];",
+				"return [new Foo(params), params.a];",
+			]) {
+				const dir = writeFixture({ "src/tool.ts": header(["a"], `async (params) => { ${body} }`) });
+				expect(scanToolParams(dir).issues.some((item) => item.kind === "unfollowed")).toBe(true);
+			}
+		});
+
+		test("추적 깊이를 넘으면 조용히 통과하지 않고 실패한다", () => {
+			const chain: string[] = [];
+			for (let i = 0; i < 30; i += 1) chain.push(`function h${i}(p) { return h${i + 1}(p); }`);
+			chain.push("function h30(p) { return p.a; }");
+			const dir = writeFixture({ "src/tool.ts": [header(["a"], "async (params) => h0(params)"), ...chain].join("\n") });
+			expect(scanToolParams(dir).issues.some((item) => item.kind === "unfollowed")).toBe(true);
+		});
+
+		test("unused-param 표지는 그 속성 것만 인정한다(이웃 속성 줄·값 안 표지는 면제 아님)", () => {
+			const neighbor = writeFixture({
+				"src/tool.ts": [
+					"const tool = {",
+					'  name: "t",',
+					"  parameters: {",
+					'    type: "object",',
+					"    properties: {",
+					'      a: { type: "string" }, // unused-param: 호환용',
+					'      b: { type: "string" },',
+					"    },",
+					"  },",
+					"  execute: async () => 1,",
+					"};",
+				].join("\n"),
+			});
+			expect(kinds(neighbor)).toEqual(["unused:b"]);
+			const inside = writeFixture({
+				"src/tool.ts": [
+					"const tool = {",
+					'  name: "t",',
+					"  parameters: {",
+					'    type: "object",',
+					"    properties: {",
+					"      b: {",
+					'        type: "string", // unused-param: 값 안의 표지',
+					"      },",
+					"    },",
+					"  },",
+					"  execute: async () => 1,",
+					"};",
+				].join("\n"),
+			});
+			expect(kinds(inside)).toEqual(["unused:b"]);
+		});
+
+		test("파라미터 기본값 식 안의 params 읽기도 따라간다", () => {
+			const dir = writeFixture({
+				"src/tool.ts": [
+					header(["a", "b"], "async (params) => h(params)"),
+					"function h(p, extra = p.b) { return [p.a, extra]; }",
+				].join("\n"),
+			});
+			expect(kinds(dir)).toEqual([]);
+		});
+
+		test("default·namespace·재수출 import를 따라간다", () => {
+			const dir = writeFixture({
+				"src/exec.ts": "export default function run(p) { return p.a; }\n",
+				"src/impl.ts": "export function readB(p) { return p.b; }\n",
+				"src/barrel.ts": 'export { readB } from "./impl";\n',
+				"src/ns.ts": "export function readC(p) { return p.c; }\n",
+				"src/tool.ts": [
+					'import run from "./exec";',
+					'import { readB } from "./barrel";',
+					'import * as ns from "./ns";',
+					header(["a", "b", "c"], "async (params) => [run(params), readB(params), ns.readC(params)]"),
+				].join("\n"),
+			});
+			expect(kinds(dir)).toEqual([]);
+			const dflt = writeFixture({
+				"src/exec.ts": "export default function run(p) { return p.a; }\n",
+				"src/tool.ts": ['import run from "./exec";', header(["a"], "run")].join("\n"),
+			});
+			expect(kinds(dflt)).toEqual([]);
+		});
+
+		test(".tsx 도구와 .tsx 헬퍼도 검사한다", () => {
+			const dir = writeFixture({
+				"src/helper.tsx": "export function readA(p) { return p.a; }\n",
+				"src/tool.tsx": [
+					'import { readA } from "./helper";',
+					header(["a"], "async (params) => readA(params)"),
+					"const x = <div />;",
+				].join("\n"),
+				"src/bad.tsx": [
+					'import { readZ } from "./helper";',
+					header(["a"], "async (params) => [readZ(params), params.zz]"),
+				].join("\n"),
+			});
+			const report = scanToolParams(dir);
+			expect(report.tools.map((tool) => tool.file).sort()).toEqual(["src/bad.tsx", "src/tool.tsx"]);
+			expect(report.issues.some((item) => item.kind === "undeclared" && item.name === "zz")).toBe(true);
+		});
+
+		test("스프레드로 가져온 parameters·properties를 해석한다", () => {
+			const dir = writeFixture({
+				"src/tool.ts": [
+					'const BASE = { type: "object", properties: { a: { type: "string" } } };',
+					'const tool = { name: "t", parameters: { ...BASE, additionalProperties: false }, execute: async (params) => params.a };',
+				].join("\n"),
+			});
+			expect(kinds(dir)).toEqual([]);
+		});
+
+		test("import 대상 파일의 파싱 오류를 숨기지 않는다", () => {
+			const dir = writeFixture({
+				"lib/helper.ts": "export function readA(p) { return p.a ;; )\n",
+				"src/tool.ts": [
+					'import { readA } from "../lib/helper";',
+					header(["a"], "async (params) => readA(params)"),
+				].join("\n"),
+			});
+			const issue = scanToolParams(dir).issues.find((item) => item.kind === "parse");
+			expect(issue?.file).toBe("lib/helper.ts");
+		});
+
+		test("동적 키·문자열 키·구조 분해·클로저·import 한 execute", () => {
+			const dynamic = writeFixture({ "src/tool.ts": header(["a"], "async (params) => params[String(Date.now())]") });
+			expect(kinds(dynamic).some((item) => item.startsWith("dynamic-key:"))).toBe(true);
+			const stringKey = writeFixture({ "src/tool.ts": header(["a"], 'async (params) => params["a"]') });
+			expect(kinds(stringKey)).toEqual([]);
+			const destructure = writeFixture({
+				"src/tool.ts": header(["a", "b"], "async (params) => { const { a, ...rest } = params; return [a, rest.b]; }"),
+			});
+			expect(kinds(destructure)).toEqual([]);
+			const closure = writeFixture({
+				"src/tool.ts": header(["a", "b"], "async (params) => [1].map(() => params.a).concat((() => params.b)())"),
+			});
+			expect(kinds(closure)).toEqual([]);
+			const imported = writeFixture({
+				"src/exec.ts": "export const run = async (params) => params.zz;\n",
+				"src/tool.ts": ['import { run } from "./exec";', header(["a"], "run")].join("\n"),
+			});
+			expect(kinds(imported)).toContain("undeclared:zz");
+		});
+	});
+
 	test("현재 저장소의 호스트 도구 정의는 모두 통과한다", () => {
 		const report = scanToolParams(REPO_ROOT);
 		expect(report.issues).toEqual([]);

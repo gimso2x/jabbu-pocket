@@ -37,6 +37,18 @@ const RESUME_PHRASES: Record<string, true> = {
 	"!unpause": true,
 };
 
+/**
+ * The lane pause phrases that mean a stop in an ordinary conversation too. `잠깐`·`잠시만`·`pause` are everyday
+ * words there and stay ordinary messages; `!stop` already is the session command.
+ */
+const CONVERSATION_STOP_PHRASES: Record<string, true> = {
+	멈춰: true,
+	그만: true,
+	중지: true,
+	중단: true,
+	stop: true,
+};
+
 /** The whole message, trimmed, stripped of trailing `. ! ~ ?` and lowercased. */
 function normalizeControlText(text: string): string {
 	return text
@@ -70,7 +82,7 @@ function ownerWords(text: string): string {
  * `pause`/`resume` when the whole message is exactly one of the listed phrases (leading/trailing whitespace and
  * trailing `. ! ~ ?` allowed, case-insensitive); `undefined` for everything else. A quote block attached to a reply
  * (the owner answering a status message) is not part of the message: only the owner's own words count. Callers are
- * the lane/TASK thread paths only, so the quote of an ordinary conversation is never touched.
+ * the lane/TASK thread paths; ordinary conversation stops use {@link isConversationStopPhrase}.
  */
 export function classifyLaneControl(text: string): LaneControl | undefined {
 	const whole = normalizeControlText(ownerWords(text));
@@ -78,4 +90,14 @@ export function classifyLaneControl(text: string): LaneControl | undefined {
 	if (PAUSE_PHRASES[whole] === true) return "pause";
 	if (RESUME_PHRASES[whole] === true) return "resume";
 	return undefined;
+}
+
+/**
+ * Whether the owner's whole message is an ordinary-conversation stop phrase: the same normalization and quote-block
+ * reading as {@link classifyLaneControl}, limited to phrases that mean stop outside a lane. Attachment notes and edit
+ * markers added by an adapter are part of the message and therefore make the match fail.
+ */
+export function isConversationStopPhrase(text: string): boolean {
+	const whole = normalizeControlText(ownerWords(text));
+	return whole !== "" && CONVERSATION_STOP_PHRASES[whole] === true;
 }
