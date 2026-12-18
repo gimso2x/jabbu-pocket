@@ -104,12 +104,13 @@ interface Harness {
 }
 
 interface HarnessOptions {
-	maxLanes?: number;
+	maxLanes?: LaneManagerDeps["maxLanes"];
 	verify?: (e: never, cwd: string, baseSha?: string, baseBranch?: string) => Promise<VerifyResult>;
 	frozen?: () => { since: string; reason: string; by: string } | undefined;
 	/** The manager's channel registry; default: the harness transport's Discord channel. */
 	channels?: ChannelRegistry;
-	laneModels?: LaneModelTiers;
+	/** Fixed tiers, or the manager's per-origin lookup itself. */
+	laneModels?: LaneModelTiers | LaneManagerDeps["laneModels"];
 	idStart?: () => number | undefined;
 	/** Owner-card answers for the lane brief's handoff gate (and forced starts); absent: no approver. */
 	requestApproval?: LaneManagerDeps["requestApproval"];
@@ -172,7 +173,9 @@ function harness(options: HarnessOptions = {}): Harness {
 		statfs: ROOMY_STATFS,
 		...deps,
 		...(verify === undefined ? {} : { verify: verify as never }),
-		...(laneModels === undefined ? {} : { laneModels: () => laneModels }),
+		...(laneModels === undefined
+			? {}
+			: { laneModels: typeof laneModels === "function" ? laneModels : () => laneModels }),
 	});
 	return {
 		manager,
@@ -621,6 +624,22 @@ describe("lane start and registry", () => {
 		expect(set).toBeLessThan(calls.findIndex((call) => call.startsWith("prompt:")));
 	});
 
+	test("the tiers come from the starting conversation: each parentOrigin gets its own lookup", async () => {
+		const asked: (string | undefined)[] = [];
+		const h = harness({
+			laneModels: (origin) => {
+				asked.push(origin);
+				return origin === "discord/ch/1/t/2" ? { high: "fake/beta" } : { high: "fake/alpha" };
+			},
+		});
+		const fromPreset = await startLane(h, "From preset", { parentOrigin: "discord/ch/1/t/2" });
+		const plain = await startLane(h, "Plain one");
+		expect(fromPreset.meta.workerModel).toBe("fake/beta");
+		expect(plain.meta.workerModel).toBe("fake/alpha");
+		expect(asked).toEqual(["discord/ch/1/t/2", undefined]);
+		await h.settle();
+	});
+
 	test("no model: the risk picks the tier (L1 low, none high); meta keeps tier and reason; the card has a worker line", async () => {
 		const h = harness({ laneModels: { high: "fake/beta", middle: "fake/alpha", low: "fake/alpha" } });
 		const low = await startLane(h, "Low one", { risk: "L1" });
@@ -875,7 +894,7 @@ describe("concurrent lane cap", () => {
 	test("simultaneous starts cannot exceed the cap, and a closed lane frees its slot", async () => {
 		// Three repositories, so the cap is the only thing that can refuse the third start.
 		const reposForStarts = [makeRepo(repos), makeRepo(repos), makeRepo(repos)];
-		const h = harness({ maxLanes: 2 });
+		const h = harness({ maxLanes: () => 2 });
 		const results = await Promise.allSettled(
 			reposForStarts.map((repo, n) => h.manager.start({ title: `p${n + 1}`, cwd: repo, channel: CHANNEL })),
 		);
@@ -890,6 +909,21 @@ describe("concurrent lane cap", () => {
 		await h.manager.start({ title: "after", cwd: first.meta.repo ?? "", channel: CHANNEL });
 		expect(h.store.countOpenLanes()).toBe(2);
 		await h.settle();
+	});
+
+	test("the cap is read at every start: raising it (config reload) admits the next lane without a restart", async () => {
+		let cap: number | undefined = 1;
+		const h = harness({ maxLanes: () => cap });
+		await startLane(h, "first", { cwd: makeRepo(repos) });
+		const refused = await startLane(h, "second", { cwd: makeRepo(repos) }).catch((e: unknown) => e);
+		expect(String((refused as Error).message)).toContain("상한(1개)");
+		cap = 2;
+		await startLane(h, "second", { cwd: makeRepo(repos) });
+		expect(h.store.countOpenLanes()).toBe(2);
+		// Unset falls back to the default.
+		cap = undefined;
+		await startLane(h, "third", { cwd: makeRepo(repos) });
+		expect(h.store.countOpenLanes()).toBe(3);
 	});
 });
 

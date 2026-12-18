@@ -7,7 +7,16 @@ type OpenInboundState = "pending" | "sending" | "dispatched" | "uncertain";
 export type InboundState = OpenInboundState | "answered" | "failed_notified" | "discarded";
 /** Why a row was parked as `uncertain`: the input may already have reached the omp child, so it is never replayed. */
 type SteerReason = "steer_threw" | "turn_ended_after_steer";
-export type UncertainReason = SteerReason | "dispatch_record_failed" | "prompt_timeout" | "send_interrupted";
+/**
+ * `boot_resend` is no park: it stays on a `sending` row that boot recovery proved never reached its child and sent
+ * again (`resendSending`), so a non-null reason on a row means its one automatic resend is spent.
+ */
+export type UncertainReason =
+	| SteerReason
+	| "dispatch_record_failed"
+	| "prompt_timeout"
+	| "send_interrupted"
+	| "boot_resend";
 export type DeliveryState = "pending" | "inflight" | "confirmed" | "failed_ambiguous" | "expired";
 
 export type StoreErrorCode = "invalid_transition" | "not_found" | "unknown_origin" | "invalid_argument";
@@ -23,7 +32,8 @@ export class StoreError extends Error {
 }
 
 // Inbound transitions; answered / failed_notified / discarded are terminal. `uncertain` leaves only by the owner (retry:
-// pending, close: discarded). `sending` (write-ahead before a prompt or steer) ends dispatched, uncertain or pending.
+// pending, close: discarded). `sending` (write-ahead before a prompt or steer) ends dispatched, uncertain or pending
+// (pending: the child never got it — `not_started`, or boot recovery proved it from the session file, once per row).
 export const INBOUND_TRANSITIONS: Record<InboundState, readonly InboundState[]> = {
 	pending: ["sending", "dispatched", "discarded", "uncertain"],
 	sending: ["dispatched", "uncertain", "pending"],

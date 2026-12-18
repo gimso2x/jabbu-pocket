@@ -498,7 +498,7 @@ describe("lane-start-idempotent", () => {
 
 		test("a start that ends in a refusal leaves no key behind", async () => {
 			h.close();
-			h = laneHarness(home.dir, { maxLanes: 1 });
+			h = laneHarness(home.dir, { maxLanes: () => 1 });
 			await h.manager.start({ title: "occupant", cwd: repo, channel: CHANNEL, parentOrigin: PARENT });
 			const input = { title: "capped", cwd: repo, channel: CHANNEL, parentOrigin: PARENT };
 			for (let attempt = 0; attempt < 2; attempt += 1) {

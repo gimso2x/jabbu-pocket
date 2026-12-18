@@ -344,7 +344,7 @@ describe("lane-after-queue", () => {
 			const reservation = await reserve(a, ["first"]);
 			land("first", "landed");
 			await tick();
-			const limited = laneHarness(home.dir, { maxLanes: 1 });
+			const limited = laneHarness(home.dir, { maxLanes: () => 1 });
 			// The store is shared by file: the same reservation row is read by a manager with a cap already reached.
 			await lane("filler");
 			const outcome = await limited.manager.startReservation(reservation.id);

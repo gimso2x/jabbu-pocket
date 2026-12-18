@@ -69,7 +69,8 @@ export interface LaneManagerDeps {
 	pidAlive?: (pid: number) => boolean;
 	/** Start time of the attaching CLI process, for the pid-reuse check (test seam; default the `/proc` read). */
 	attachStartedAt?: (pid: number) => number | undefined;
-	maxLanes?: number;
+	/** Concurrent open lanes, read at every start (config `lanes.maxConcurrent`, live on reload); absent or `undefined` → `DEFAULT_MAX_LANES`. */
+	maxLanes?: () => number | undefined;
 	/** Freeze switch (`<home>/FROZEN`): while it returns a state no lane starts. */
 	frozen?: () => FreezeState | undefined;
 	/** `<jabbu home>/lanes`: a closing lane's file evidence is copied to `<lanes>/<lane>/artifacts/<sha256>` before its worktree goes. */
@@ -128,8 +129,9 @@ export interface LaneManagerDeps {
 	rebaseGit?: GitRunner;
 	/** Git for the outside-land check of a `merged-not-pushed` lane (test seam; default `defaultGit`). */
 	landGit?: GitRunner;
-	/** `lanes.models`, read at each start (live setting). */
-	laneModels?: () => LaneModelTiers | undefined;
+	/** Model tiers for a lane the conversation `origin` starts, read at each start (live setting): that
+	 * conversation's preset `laneModels`, else `lanes.models`. */
+	laneModels?: (origin: string | undefined) => LaneModelTiers | undefined;
 	/** Minutes an owner question waits before its recommendation goes ahead; absent: the fallback is off. */
 	ownerSilenceMinutes?: () => number;
 	hostLoad?: Partial<HostLoadReader>; // Start-capacity memory reader test seam; a refusal throws, `force` passes.

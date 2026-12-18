@@ -30,7 +30,8 @@ export function clipUtf8(text: string, maxBytes: number): string {
 export function extractReferencedPaths(text: string): string[] {
 	const out: string[] = [];
 	const seen = new Set<string>();
-	for (const m of text.matchAll(/(?:^|[\s("`'[,:])(\/[A-Za-z0-9._/+-]+)/g)) {
+	// 봇이 쓰는 `~/work/...` 꼴도 잡는다(펼치기는 readReferencedFiles가 homeDir로 한다).
+	for (const m of text.matchAll(/(?:^|[\s("`'[,:])(~?\/[A-Za-z0-9._/+-]+)/g)) {
 		const raw = m[1];
 		if (raw === undefined || raw.startsWith("//")) continue;
 		const idx = m.index ?? 0;
@@ -64,7 +65,7 @@ export function readReferencedFiles(
 	for (const candidate of extractReferencedPaths(task)) {
 		if (out.length >= maxFiles || totalBytes >= maxTotalBytes) break;
 		try {
-			const real = realpathSync(candidate);
+			const real = realpathSync(candidate.startsWith("~/") ? `${homeDir}${candidate.slice(1)}` : candidate);
 			const blocked =
 				(secretsReal !== undefined && (real === secretsReal || real.startsWith(`${secretsReal}${sep}`))) ||
 				protectedPaths.some((dir) => real === dir || real.startsWith(`${dir}${sep}`)) ||

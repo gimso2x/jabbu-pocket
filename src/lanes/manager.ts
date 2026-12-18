@@ -143,7 +143,6 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 /** Work lanes: one omp session per long task with its own thread, registry row and verified end. */
 export class LaneManager {
 	readonly #deps: LaneManagerDeps;
-	readonly #max: number;
 	#starting = 0;
 	/** Lane ids of starts that picked an id but have no registry row yet (two starts never take the same id). */
 	readonly #reservedLaneIds = new Set<string>();
@@ -204,7 +203,6 @@ export class LaneManager {
 
 	constructor(deps: LaneManagerDeps) {
 		this.#deps = deps;
-		this.#max = deps.maxLanes ?? DEFAULT_MAX_LANES;
 		this.#reviewSlot = deps.gateSlot ?? createGateSlot();
 		this.#qaSlot = deps.qaSlot ?? this.#reviewSlot;
 		this.#ops = deps.hostOps ?? createTaskHostOps();
@@ -427,7 +425,8 @@ export class LaneManager {
 		}
 		const { title, titleHash } = normalizeLaneTitle(input.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
-		const parsed = parseStartArgs(input, this.#deps.laneModels?.());
+		const models = this.#deps.laneModels?.(input.parentOrigin);
+		const parsed = parseStartArgs(input, models);
 		const { risk, acceptance, scope, requestedTier, tierConfidence, tierReason, externalPrInput, workflow } = parsed;
 		const { brief, briefCut, fullBrief } = parsed;
 		const givenReason = tierReason === undefined ? "" : redact(oneLine(tierReason));
@@ -439,7 +438,6 @@ export class LaneManager {
 			tier: requestedTier,
 			tierReason: givenReason !== "" ? givenReason : requestedTier === undefined ? `위험 ${floored.risk} 기본` : "요청",
 		};
-		const models = this.#deps.laneModels?.();
 		const worker = skipExhaustedWorkerTier(resolveWorkerTier(floored.risk, requested, models), {
 			risk: floored.risk,
 			explicit: requestedTier !== undefined,
@@ -494,7 +492,8 @@ export class LaneManager {
 			}
 			if (refusals.length > 0) log.info("lane_start_forced", { channel: input.channel, repo });
 			const branchIds = await laneIdsOnBranches(repo);
-			if (store.countOpenLanes() + this.#starting >= this.#max) throw new LaneCapError(this.#max);
+			const max = this.#deps.maxLanes?.() ?? DEFAULT_MAX_LANES;
+			if (store.countOpenLanes() + this.#starting >= max) throw new LaneCapError(max);
 			// No await between picking the id and reserving it: a concurrent start sees the reservation.
 			const rowIds = new Set(
 				store.listLanes().flatMap((lane) => (lane.meta.laneId === undefined ? [] : [lane.meta.laneId])),

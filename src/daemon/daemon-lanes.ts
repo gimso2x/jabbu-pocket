@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
 import { sessionDirFor } from "../core/origin";
+import { resolveOriginPreset } from "../core/presets";
 import type { LaneManager } from "../lanes/manager";
 import type { LaneManagerDeps } from "../lanes/manager-types";
 import { readAutoLandHold } from "../ops/apply";
@@ -69,7 +70,12 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		ownerUserId: (platform) => (platform === "discord" ? config.channels.discord?.ownerUserId : undefined),
 		// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 		laneBusy: (originKey) => router.mailbox(originKey).turnPending,
-		laneModels: () => ctx.options.config.lanes?.models,
+		// Like a [TASK] dispatch: the starting conversation's preset tiers win over `lanes.models`.
+		laneModels: (origin) =>
+			(origin === undefined || ctx.store === undefined
+				? undefined
+				: resolveOriginPreset(ctx.store, ctx.options.config.presets, origin)?.preset.laneModels) ??
+			ctx.options.config.lanes?.models,
 		ownerSilenceMinutes: () => OWNER_SILENCE_MINUTES,
 		// A merged lane's non-blocking leftovers (`leftovers`) go to followups.jsonl; a closing lane's file evidence to lanes/.
 		followupsFile: join(config.homeDir, "followups.jsonl"),
@@ -80,7 +86,8 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		// Two reviews at once; the QA keeps the one-at-a-time slot it shares with the [TASK] gate.
 		gateSlot: (require("../lanes/qa") as typeof import("../lanes/qa")).createGateSlot(2),
 		qaSlot: wiring.qaSlot,
-		...(ctx.options.maxLanes === undefined ? {} : { maxLanes: ctx.options.maxLanes }),
+		// Live like `lanes.models`: a reload changes the cap for the next start (the `maxLanes` option is a test seam).
+		maxLanes: () => ctx.options.maxLanes ?? ctx.options.config.lanes?.maxConcurrent,
 		hostSessions: {
 			ceiling: resolvedCeiling(gateOptionsFromConfig(config).hostSessionCeiling),
 			onPressure: () => ctx.requestIdleSweep(),
