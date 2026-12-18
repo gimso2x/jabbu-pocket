@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
+import { snowflakeAt } from "../src/channel/discord-ids";
 import type { CoreSink, DeliverySource, InboundMessage } from "../src/channel/types";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordAdapter } from "../src/discord/adapter";
@@ -50,6 +51,7 @@ describe("discord-delivery", () => {
 			return this.#attempts;
 		}
 
+		/** What Discord stores of a post: a reply is type 19 with its reference, a plain post type 0, embeds as sent. */
 		#remember(args: CreateMessageArgs, id: string): void {
 			const channelId = args.channelId;
 			const message: DiscordMessageEvent = {
@@ -57,7 +59,11 @@ describe("discord-delivery", () => {
 				channel_id: channelId,
 				author: { id: BOT, bot: true },
 				content: args.content ?? "",
-				type: 0,
+				type: args.messageReference === undefined ? 0 : 19,
+				...(args.messageReference === undefined
+					? {}
+					: { message_reference: { message_id: args.messageReference.messageId, channel_id: channelId } }),
+				...(args.embeds === undefined ? {} : { embeds: args.embeds as DiscordMessageEvent["embeds"] }),
 			};
 			this.history.set(channelId, [...(this.history.get(channelId) ?? []), message]);
 		}
@@ -107,6 +113,7 @@ describe("discord-delivery", () => {
 				else store.markAmbiguous(id, error, sentParts, replyTs);
 			},
 			recordAutoResend: (id, sentParts, replyTs) => void store.markAutoResend(id, sentParts, replyTs),
+			recordProgress: (id, sentParts, replyTs) => void store.markDeliveryProgress(id, sentParts, replyTs),
 			defer: (id, error, retry) => void store.deferDelivery(id, error, retry),
 		};
 	}
@@ -135,6 +142,7 @@ describe("discord-delivery", () => {
 		now = 1_800_000_000_000;
 		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
 		transport = new ScriptedTransport({ botUserId: BOT });
+		transport.idClock = () => now;
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 		failed = [];
 		adapter = new DiscordAdapter({
@@ -679,6 +687,19 @@ describe("discord-delivery", () => {
 	});
 
 	describe("ambiguous history confirmation", () => {
+		/** A snowflake `agoMs` before the test clock (negative: after it), `seq` telling same-millisecond ids apart. */
+		const sentAt = (agoMs: number, seq = 0): string => String(BigInt(snowflakeAt(now - agoMs)) + BigInt(seq));
+		const AMBIGUOUS = () => new DiscordCallError("ambiguous", "discord_http_503", 503, 0);
+		/** The bot's own plain post of `content` in `CH`, as Discord stores it. */
+		const botPost = (id: string, content: string, extra: Partial<DiscordMessageEvent> = {}): DiscordMessageEvent => ({
+			id,
+			channel_id: CH,
+			author: { id: BOT, bot: true },
+			content,
+			type: 0,
+			...extra,
+		});
+
 		test("AC-1: a 5xx whose message is in channel history confirms without resending (DM)", async () => {
 			await ownerDm();
 			const id = deliver(`${DM}:${QUESTION}`, "답입니다");
@@ -725,8 +746,8 @@ describe("discord-delivery", () => {
 		test("AC-3: duplicate matching bot messages stay failed_ambiguous", async () => {
 			const id = deliver(`${CH}:-`, "짧은 답", "monitor/x");
 			transport.history.set(CH, [
-				{ id: "900000000000000001", channel_id: CH, author: { id: BOT, bot: true }, content: "짧은 답", type: 0 },
-				{ id: "900000000000000002", channel_id: CH, author: { id: BOT, bot: true }, content: "짧은 답", type: 0 },
+				{ id: sentAt(-2_000, 1), channel_id: CH, author: { id: BOT, bot: true }, content: "짧은 답", type: 0 },
+				{ id: sentAt(-1_000, 2), channel_id: CH, author: { id: BOT, bot: true }, content: "짧은 답", type: 0 },
 			]);
 			transport.createFailures.set(1, new DiscordCallError("ambiguous", "discord_http_503", 503, 0));
 			expect(await adapter.pumpDeliveries()).toBe(0);
@@ -764,7 +785,7 @@ describe("discord-delivery", () => {
 			const id = deliver(`${CH}:-`, "짧은 답", "monitor/x");
 			transport.history.set(CH, [
 				{
-					id: "900000000000000001",
+					id: sentAt(-1_000),
 					channel_id: CH,
 					author: { id: "599999999999999999", bot: true },
 					content: "짧은 답",
@@ -796,6 +817,147 @@ describe("discord-delivery", () => {
 			expect(sent[1]?.messageReference).toEqual({ messageId: firstId ?? "" });
 			expect(sent[2]?.messageReference).toEqual({ messageId: firstId ?? "" });
 			expect(transport.createAttempts).toBe(4);
+		});
+
+		test("a later part posted as a reply (type 19, replying to part 1) is confirmed, never posted twice", async () => {
+			transport.recordCreateHistory = true;
+			const body = longBody(4500);
+			const id = deliver(`${CH}:-`, body, "monitor/x");
+			transport.committedFailures.set(2, AMBIGUOUS());
+			expect(await adapter.pumpDeliveries()).toBe(1);
+			expect(failed).toEqual([]);
+			expect(row(id)?.state).toBe("confirmed");
+			expect(row(id)?.autoResent).toBe(false);
+			const stored = transport.history.get(CH) ?? [];
+			expect(stored.map((m) => m.type)).toEqual([0, 19, 19]);
+			expect(answers().filter((m) => m.channelId === CH)).toHaveLength(3);
+			expect(transport.createAttempts).toBe(3);
+		});
+
+		test("a same-content post from before the attempt does not confirm it: the part is absent and goes out once", async () => {
+			const id = deliver(`${CH}:-`, "짧은 답", "monitor/x");
+			transport.history.set(CH, [botPost(sentAt(30 * 60_000), "짧은 답")]);
+			transport.createFailures.set(1, AMBIGUOUS());
+			expect(await adapter.pumpDeliveries()).toBe(1);
+			expect(row(id)).toMatchObject({ state: "confirmed", autoResent: true });
+			expect(answers().filter((m) => m.channelId === CH && m.content === "짧은 답")).toHaveLength(1);
+			expect(transport.createAttempts).toBe(2);
+		});
+
+		test("a post just before the attempt, inside the clock-skew allowance, still confirms", async () => {
+			const id = deliver(`${CH}:-`, "짧은 답", "monitor/x");
+			transport.history.set(CH, [botPost(sentAt(60_000), "짧은 답")]);
+			transport.createFailures.set(1, AMBIGUOUS());
+			expect(await adapter.pumpDeliveries()).toBe(1);
+			expect(row(id)).toMatchObject({ state: "confirmed", autoResent: false });
+			expect(transport.createAttempts).toBe(1);
+		});
+
+		const CARD = '```card\n{"root":"c","elements":{"c":{"type":"Card","props":{"title":"요약"},"children":[]}}}\n```';
+
+		test("an embed-only part: a same-text message with other embeds does not confirm it", async () => {
+			const id = deliver(`${CH}:-`, CARD, "monitor/x");
+			transport.history.set(CH, [
+				botPost(sentAt(-1_000), "", { embeds: [{ title: "다른 카드" }] }),
+				botPost(sentAt(-2_000), ""),
+			]);
+			transport.createFailures.set(1, AMBIGUOUS());
+			expect(await adapter.pumpDeliveries()).toBe(1);
+			expect(row(id)).toMatchObject({ state: "confirmed", autoResent: true });
+			expect(answers().filter((m) => m.channelId === CH && m.embeds !== undefined)).toHaveLength(1);
+			expect(transport.createAttempts).toBe(2);
+		});
+
+		test("an embed-only part whose stored message carries the same embed is confirmed, not posted again", async () => {
+			transport.recordCreateHistory = true;
+			const id = deliver(`${CH}:-`, CARD, "monitor/x");
+			transport.committedFailures.set(1, AMBIGUOUS());
+			expect(await adapter.pumpDeliveries()).toBe(1);
+			expect(row(id)).toMatchObject({ state: "confirmed", autoResent: false });
+			expect(transport.createAttempts).toBe(1);
+		});
+
+		test("a reply to another message with the same text does not confirm this reply", async () => {
+			const inline = await inlineChannelAdapter();
+			const id = deliver(`${CH}:${QUESTION}`, "짧은 답", `discord/ch/${CH}`);
+			transport.history.set(CH, [
+				botPost(sentAt(-1_000), "짧은 답", {
+					type: 19,
+					message_reference: { message_id: "799999999999999999", channel_id: CH },
+				}),
+			]);
+			const before = transport.createAttempts;
+			transport.createFailures.set(before + 1, AMBIGUOUS());
+			expect(await inline.pumpDeliveries()).toBe(1);
+			expect(row(id)).toMatchObject({ state: "confirmed", autoResent: true });
+			expect(transport.createAttempts).toBe(before + 2);
+			await inline.stop();
+		});
+
+		test("a post older than the newest 100 messages is found on the next page (history is newest-first)", async () => {
+			const id = deliver(`${CH}:-`, "짧은 답", "monitor/x");
+			const others = Array.from({ length: 150 }, (_, i) => ({
+				id: sentAt(30_000 - i, i + 1),
+				channel_id: CH,
+				author: { id: OWNER },
+				content: `잡담 ${i}`,
+				type: 0,
+			}));
+			transport.history.set(CH, [botPost(sentAt(40_000), "짧은 답"), ...others]);
+			transport.createFailures.set(1, AMBIGUOUS());
+			expect(await adapter.pumpDeliveries()).toBe(1);
+			expect(row(id)).toMatchObject({ state: "confirmed", autoResent: false });
+			expect(transport.createAttempts).toBe(1);
+			const lists = transport.calls.filter((c) => c.method === "listMessages");
+			expect(lists).toHaveLength(2);
+			expect(lists[0]).not.toHaveProperty("before");
+			expect(lists[1]).toHaveProperty("before");
+		});
+
+		test("a range of more than 20 pages inside the window stays failed_ambiguous without a resend", async () => {
+			const id = deliver(`${CH}:-`, "짧은 답", "monitor/x");
+			transport.history.set(
+				CH,
+				Array.from({ length: 2_100 }, (_, i) => ({
+					id: sentAt(-1_000, i + 1),
+					channel_id: CH,
+					author: { id: OWNER },
+					content: `잡담 ${i}`,
+					type: 0,
+				})),
+			);
+			transport.createFailures.set(1, AMBIGUOUS());
+			expect(await adapter.pumpDeliveries()).toBe(0);
+			expect(failed).toEqual([{ id, outcome: "ambiguous" }]);
+			expect(row(id)).toMatchObject({ state: "failed_ambiguous", autoResent: false });
+			expect(transport.calls.filter((c) => c.method === "listMessages")).toHaveLength(20);
+			expect(transport.createAttempts).toBe(1);
+		});
+
+		test("a part whose text equals an earlier part's is held rather than counted against history", async () => {
+			transport.recordCreateHistory = true;
+			const line = "가".repeat(1000);
+			const id = deliver(`${CH}:-`, [line, line, line].join("\n"), "monitor/x");
+			transport.createFailures.set(2, AMBIGUOUS());
+			expect(await adapter.pumpDeliveries()).toBe(0);
+			expect(failed).toEqual([{ id, outcome: "ambiguous" }]);
+			expect(row(id)).toMatchObject({ state: "failed_ambiguous", autoResent: false, sentParts: 1 });
+			expect(transport.createAttempts).toBe(2);
+		});
+
+		test("a partly confirmed answer has its progress on the row before the rest goes out", async () => {
+			transport.recordCreateHistory = true;
+			const id = deliver(`${CH}:-`, longBody(4500), "monitor/x");
+			let during: number | undefined;
+			transport.committedFailures.set(2, AMBIGUOUS());
+			const created = transport.createMessage.bind(transport);
+			transport.createMessage = async (args) => {
+				if (transport.createAttempts === 2) during = row(id)?.sentParts;
+				return created(args);
+			};
+			expect(await adapter.pumpDeliveries()).toBe(1);
+			expect(during).toBe(2);
+			expect(row(id)?.state).toBe("confirmed");
 		});
 	});
 });

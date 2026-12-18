@@ -328,6 +328,39 @@ describe("expired handoff marker (schema 16)", () => {
 	});
 });
 
+describe("delivery auto resend marker (schema 24)", () => {
+	test("a version-23 ledger gains deliveries.auto_resent on open, keeps its rows unmarked and stamps to the current version", () => {
+		const store = open();
+		const { deliveryId } = store.recordInterim({
+			originKey: "discord/ch/111111111111111111",
+			opRef: "op-1",
+			threadRef: "111111111111111111:222222222222222222",
+			index: 0,
+			body: "답",
+		});
+		store.close();
+		const old = new Database(path);
+		old.run("ALTER TABLE deliveries DROP COLUMN auto_resent");
+		old.run("PRAGMA user_version = 23");
+		old.close();
+		const reopened = open();
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+		expect(reopened.listDeliveries().find((row) => row.deliveryId === deliveryId)).toMatchObject({
+			body: "답",
+			autoResent: false,
+		});
+		reopened.claimDue();
+		expect(reopened.markAutoResend(deliveryId, 1, "1.1")).toMatchObject({ autoResent: true, sentParts: 1 });
+		reopened.close();
+		const db = new Database(path, { readonly: true });
+		const columns = (db.query("PRAGMA table_info(deliveries)").all() as Array<{ name: string; dflt_value: string }>)
+			.filter((c) => c.name === "auto_resent")
+			.map((c) => c.dflt_value);
+		db.close();
+		expect(columns).toEqual(["0"]);
+	});
+});
+
 describe("promise ledger (schema 25)", () => {
 	test("a version-24 ledger gains the promises table and its due index on open, and a stored promise reads back", () => {
 		open().close();

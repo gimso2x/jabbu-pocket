@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { DeliveryAttempt, DeliveryResolution } from "../src/channel/delivery-result";
 import { DeliveryPump, type DeliverySender, type DeliverySendResult, finishDeliveryStatus } from "../src/channel/pump";
 import type { DeliveryItem, DeliveryRetry, DeliverySource } from "../src/channel/types";
 import { createLogger } from "../src/log";
@@ -619,14 +620,22 @@ describe("qa50b K-13: a throwing ledger call", () => {
 		expect(lines.filter((line) => line.includes("event=delivery_auto_resend"))).toHaveLength(1);
 	});
 
-	test("a posted ambiguous post confirms without resending; a partial posted resumes from its sent parts", async () => {
+	test("a posted ambiguous post confirms without resending; a partial posted records its progress, then resumes from its sent parts", async () => {
 		const calls: string[] = [];
 		const seen: DeliveryItem[] = [];
+		const attemptOf = (parts: number): DeliveryAttempt => ({
+			channelId: "c",
+			content: "x",
+			parts,
+			attemptedAt: NOW,
+			topLevel: true,
+		});
 		const pump = new DeliveryPump({
 			source: {
 				claimDue: () => [item(42), item(43)],
 				confirm: (id) => void calls.push(`confirm:${id}`),
 				fail: (id, error, outcome) => void calls.push(`fail:${id}:${error}:${outcome}`),
+				recordProgress: (id, sentParts, replyTs) => void calls.push(`progress:${id}:${sentParts}:${replyTs}`),
 				defer: (id) => void calls.push(`defer:${id}`),
 			},
 			sender: {
@@ -636,12 +645,14 @@ describe("qa50b K-13: a throwing ledger call", () => {
 				send: async (d) => {
 					seen.push(d);
 					calls.push(`send:${d.deliveryId}:${d.sentParts ?? 0}`);
-					if (d.deliveryId === 43 && (d.sentParts ?? 0) === 0)
-						return { kind: "failed", error: "503", outcome: "ambiguous", sentParts: 0 };
+					if (d.deliveryId === 42)
+						return { kind: "failed", error: "503", outcome: "ambiguous", sentParts: 0, attempt: attemptOf(1) };
+					if ((d.sentParts ?? 0) === 0)
+						return { kind: "failed", error: "503", outcome: "ambiguous", sentParts: 0, attempt: attemptOf(3) };
 					return { kind: "sent", parts: 3 };
 				},
-				resolveAmbiguous: (_d, failed) =>
-					failed.sentParts === 0 && _d.deliveryId === 42
+				resolveAmbiguous: (d) =>
+					d.deliveryId === 42
 						? { kind: "posted", sentParts: 1, parts: 1, replyTs: "11.1" }
 						: { kind: "posted", sentParts: 1, parts: 3, replyTs: "22.2" },
 				afterSent: async (d) => void calls.push(`afterSent:${d.deliveryId}`),
@@ -656,10 +667,138 @@ describe("qa50b K-13: a throwing ledger call", () => {
 			"confirm:42",
 			"afterSent:42",
 			"send:43:0",
+			"progress:43:1:22.2",
 			"send:43:1",
 			"confirm:43",
 			"afterSent:43",
 		]);
 		expect(seen[2]).toMatchObject({ deliveryId: 43, sentParts: 1, replyTs: "22.2" });
+	});
+
+	describe("an ambiguous post's history result is checked before it is trusted", () => {
+		const attemptOf = (parts: number, topLevel = true): DeliveryAttempt => ({
+			channelId: "c",
+			content: "x",
+			parts,
+			attemptedAt: NOW,
+			topLevel,
+		});
+		/** One claimed row at `sentParts`, whose first send fails ambiguous at `failedSentParts` and whose history says `resolution`. */
+		async function run(options: {
+			delivery?: Partial<DeliveryItem>;
+			failed: Partial<Extract<DeliverySendResult, { kind: "failed" }>>;
+			resolution: DeliveryResolution;
+			progress?: "absent" | "throws";
+		}) {
+			const calls: string[] = [];
+			const source: DeliverySource = {
+				claimDue: () => [item(50, options.delivery)],
+				confirm: (id) => void calls.push(`confirm:${id}`),
+				fail: (id, _error, outcome, sentParts) => void calls.push(`fail:${id}:${outcome}:${sentParts}`),
+				...(options.progress === "absent"
+					? {}
+					: {
+							recordProgress: (id: number, sentParts: number) => {
+								calls.push(`progress:${id}:${sentParts}`);
+								if (options.progress === "throws") throw new Error("database is locked");
+							},
+						}),
+				defer: (id) => void calls.push(`defer:${id}`),
+			};
+			let sends = 0;
+			const pump = new DeliveryPump({
+				source,
+				sender: {
+					isBlocked: () => false,
+					blockedUntil: () => NOW,
+					blockedReason: () => "chat.postMessage",
+					send: async (d) => {
+						sends += 1;
+						calls.push(`send:${d.sentParts ?? 0}`);
+						return sends === 1
+							? {
+									kind: "failed",
+									error: "503",
+									outcome: "ambiguous",
+									sentParts: 0,
+									attempt: attemptOf(3),
+									...options.failed,
+								}
+							: { kind: "sent", parts: 3 };
+					},
+					resolveAmbiguous: () => options.resolution,
+					afterSent: async () => void calls.push("afterSent"),
+					afterUndelivered: async () => void calls.push("undelivered"),
+				},
+				clock,
+				log: createLogger({ sink: () => undefined, clock, redact }),
+			});
+			await pump.pump();
+			return calls;
+		}
+
+		test("a count that jumps more than the one failed part is held, not trusted", async () => {
+			const calls = await run({ failed: {}, resolution: { kind: "posted", sentParts: 2, parts: 3, replyTs: "1.1" } });
+			expect(calls).toEqual(["send:0", "fail:50:ambiguous:0", "undelivered"]);
+		});
+
+		test("a count that does not grow past the failed result's is held", async () => {
+			const calls = await run({
+				delivery: { sentParts: 1, replyTs: "1.1" },
+				failed: { sentParts: 1 },
+				resolution: { kind: "posted", sentParts: 1, parts: 3, replyTs: "1.1" },
+			});
+			expect(calls).toEqual(["send:1", "fail:50:ambiguous:1", "undelivered"]);
+		});
+
+		test("a part count that differs from the attempt's is held", async () => {
+			const calls = await run({ failed: {}, resolution: { kind: "posted", sentParts: 1, parts: 4, replyTs: "1.1" } });
+			expect(calls).toEqual(["send:0", "fail:50:ambiguous:0", "undelivered"]);
+		});
+
+		test("a result with no attempt behind it is held", async () => {
+			const calls = await run({
+				failed: { attempt: undefined },
+				resolution: { kind: "posted", sentParts: 1, parts: 3, replyTs: "1.1" },
+			});
+			expect(calls).toEqual(["send:0", "fail:50:ambiguous:0", "undelivered"]);
+		});
+
+		test("a top-level answer with parts left but no first-part id is held; a reply (not top-level) needs none", async () => {
+			const held = await run({ failed: {}, resolution: { kind: "posted", sentParts: 1, parts: 3 } });
+			expect(held).toEqual(["send:0", "fail:50:ambiguous:0", "undelivered"]);
+			const reply = await run({
+				failed: { attempt: attemptOf(3, false) },
+				resolution: { kind: "posted", sentParts: 1, parts: 3 },
+			});
+			expect(reply).toEqual(["send:0", "progress:50:1", "send:1", "confirm:50", "afterSent"]);
+		});
+
+		test("a source that cannot record the progress holds the partial confirmation instead of resending", async () => {
+			const calls = await run({
+				failed: {},
+				resolution: { kind: "posted", sentParts: 1, parts: 3, replyTs: "1.1" },
+				progress: "absent",
+			});
+			expect(calls).toEqual(["send:0", "fail:50:ambiguous:0", "undelivered"]);
+		});
+
+		test("a progress write that throws stops before any resend, leaving the row in flight", async () => {
+			const calls = await run({
+				failed: {},
+				resolution: { kind: "posted", sentParts: 1, parts: 3, replyTs: "1.1" },
+				progress: "throws",
+			});
+			expect(calls).toEqual(["send:0", "progress:50:1"]);
+		});
+
+		test("every part confirmed by history confirms without a progress write or a resend", async () => {
+			const calls = await run({
+				delivery: { sentParts: 2, replyTs: "1.1" },
+				failed: { sentParts: 2 },
+				resolution: { kind: "posted", sentParts: 3, parts: 3 },
+			});
+			expect(calls).toEqual(["send:2", "confirm:50", "afterSent"]);
+		});
 	});
 });

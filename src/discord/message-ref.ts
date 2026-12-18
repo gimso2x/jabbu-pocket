@@ -9,6 +9,8 @@ export interface DiscordInboundEmbed {
 	description?: string | undefined;
 	fields?: ReadonlyArray<{ name?: string | undefined; value?: string | undefined }> | undefined;
 	footer?: { text?: string | undefined } | undefined;
+	image?: { url?: string | undefined } | undefined;
+	color?: number | undefined;
 }
 
 /** One entry of Discord's `message_snapshots` on a forwarded message (`message_reference.type` 1). */

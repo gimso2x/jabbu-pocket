@@ -198,19 +198,32 @@ export class DeliveryPump {
 		}
 		const baseSent = delivery.sentParts ?? 0;
 		if (resolution.kind === "posted") {
+			// History confirmed exactly the one part that failed to post: one more than the failed result's count, of the
+			// answer's own part count, and a top-level answer that goes on needs its first part's id to reply under.
+			const attempt = failed.attempt;
+			const replyTs = resolution.replyTs ?? failed.replyTs ?? delivery.replyTs ?? undefined;
 			const valid =
+				attempt !== undefined &&
 				Number.isInteger(resolution.parts) &&
-				resolution.parts > 0 &&
-				Number.isInteger(resolution.sentParts) &&
-				resolution.sentParts > baseSent &&
-				resolution.sentParts <= resolution.parts;
+				resolution.parts === attempt.parts &&
+				Number.isInteger(failed.sentParts) &&
+				failed.sentParts >= baseSent &&
+				resolution.sentParts === failed.sentParts + 1 &&
+				resolution.sentParts <= resolution.parts &&
+				(resolution.sentParts === resolution.parts || !attempt.topLevel || replyTs !== undefined);
 			if (!valid) return { action: "fail" };
 			const resumed: DeliveryItem = {
 				...delivery,
 				sentParts: resolution.sentParts,
-				...(resolution.replyTs === undefined ? {} : { replyTs: resolution.replyTs }),
+				...(replyTs === undefined ? {} : { replyTs }),
 			};
 			if (resolution.sentParts === resolution.parts) return { action: "confirm", parts: resolution.parts };
+			// Write-ahead: the confirmed part is on the row before the rest goes out, so a crash keeps it.
+			if (source.recordProgress === undefined) return { action: "fail" };
+			const written = await this.#ledger(delivery, "progress", () =>
+				source.recordProgress?.(delivery.deliveryId, resolution.sentParts, replyTs),
+			);
+			if (written !== null) return { action: "stop" };
 			log.info("delivery_history_confirmed", {
 				id: delivery.deliveryId,
 				sent_parts: resolution.sentParts,
@@ -321,7 +334,7 @@ export class DeliveryPump {
 		}
 	}
 
-	/** One ledger write (confirm/fail/defer/release/auto_resend): a throw (SQLITE_FULL/BUSY) is logged and the batch goes on; the row stays in flight as claimed, which the next start recovers. Null when it wrote, the error when it threw. */
+	/** One ledger write (confirm/fail/defer/release/auto_resend/progress): a throw (SQLITE_FULL/BUSY) is logged and the batch goes on; the row stays in flight as claimed, which the next start recovers. Null when it wrote, the error when it threw. */
 	async #ledger(delivery: DeliveryItem, call: string, write: () => Promise<unknown> | unknown): Promise<unknown> {
 		try {
 			await write();

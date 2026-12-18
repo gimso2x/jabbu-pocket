@@ -143,6 +143,8 @@ export interface DeliverySource {
 	): Promise<boolean | undefined> | boolean | undefined;
 	/** Write-ahead marker before the one automatic resend after history showed the failed part absent. */
 	recordAutoResend?(deliveryId: number, sentParts: number, replyTs?: string): Promise<unknown> | unknown;
+	/** Write-ahead before a resend continues after history confirmed part of the answer: the row keeps `sentParts`/`replyTs`. */
+	recordProgress?(deliveryId: number, sentParts: number, replyTs?: string): Promise<unknown> | unknown;
 	/** This platform's rows the ledger expired since the last call (past the window while pending), handed over once.
 	 * Absent: expiry finishes nothing. */
 	takeExpired?(): Promise<DeliveryItem[]> | DeliveryItem[];
