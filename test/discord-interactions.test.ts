@@ -1190,6 +1190,34 @@ describe("discord-slash", () => {
 			expect(commands.find((c) => c.name === "model")?.options?.[0]?.choices).toBeUndefined();
 		});
 
+		test("setChannelPolicy re-syncs /preset choices when presets change and skips identical choices", async () => {
+			const adapter = await boot([GUILD], { neon: { label: "네온 기본" } });
+			expect(registrations()).toHaveLength(1);
+			// Same preset names and labels: no redundant PUT.
+			adapter.setChannelPolicy({ guildIds: [GUILD], presets: { neon: { label: "네온 기본" } } });
+			await Promise.resolve();
+			expect(registrations()).toHaveLength(1);
+			// Added preset: re-registers guild commands with the updated choices.
+			adapter.setChannelPolicy({
+				guildIds: [GUILD],
+				presets: { neon: { label: "네온 기본" }, glm: { label: "GLM 전용" } },
+			});
+			await Promise.resolve();
+			expect(registrations()).toHaveLength(2);
+			const updated = (registrations()[1]?.commands ?? []) as CommandEntry[];
+			expect(updated.find((c) => c.name === "preset")?.options?.[0]?.choices).toEqual([
+				{ name: "neon (네온 기본)", value: "neon" },
+				{ name: "glm (GLM 전용)", value: "glm" },
+				{ name: "기본 (프리셋 해제)", value: "기본" },
+			]);
+			// Presets removed: re-registers without choices.
+			adapter.setChannelPolicy({ guildIds: [GUILD], presets: undefined });
+			await Promise.resolve();
+			expect(registrations()).toHaveLength(3);
+			const cleared = (registrations()[2]?.commands ?? []) as CommandEntry[];
+			expect(cleared.find((c) => c.name === "preset")?.options?.[0]?.choices).toBeUndefined();
+		});
+
 		test("a failed registration only warns; startup goes on", async () => {
 			transport.failNext.putGuildCommands = [new DiscordCallError("definitive", "discord_http_403", 403)];
 			await boot([GUILD]);

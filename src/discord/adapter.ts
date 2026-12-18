@@ -89,6 +89,7 @@ import {
 import {
 	APPLICATION_COMMAND,
 	handleSlashInteraction,
+	presetChoices,
 	type SlashCommandDeps,
 	syncSlashCommands,
 } from "./slash-commands";
@@ -169,6 +170,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #secretModals = new SecretModalBroker();
 	/** Slash commands (`/preset` …): the same owner/server gates and the `!name` pipeline (`slash-commands.ts`). */
 	readonly #slash: SlashCommandDeps;
+	#applicationId: string | undefined;
 	readonly #threadNoticeSent = new Set<string>();
 	readonly #recoveredThreads = new Set<string>();
 	/** Serialized chains in flight: `place:<channel>` for placement, thread refs for intake. */
@@ -371,6 +373,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#ready = this.#transport.start(handlers).then(
 			({ botUserId, applicationId }) => {
 				this.#botUserId = botUserId;
+				this.#applicationId = applicationId;
 				this.#log.info("discord_ready", { bot_user_id: botUserId });
 				void syncSlashCommands(this.#slash, applicationId);
 				return botUserId;
@@ -413,12 +416,21 @@ export class DiscordAdapter implements ChannelAdapter {
 	recover = (): void => this.#recovery?.trigger();
 	/** Resolves once no recovery pass runs or waits (tests, shutdown). */
 	recoveryIdle = (): Promise<void> => this.#recovery?.waitForIdle() ?? Promise.resolve();
-	/** Config reload: `peerHopLimit` and Discord's own `channels.discord` policy keys apply to the next inbound. */
+	/** Config reload: `peerHopLimit`, Discord's `channels.discord` policy keys, and `/preset` slash choices apply live. */
 	setChannelPolicy(policy: ChannelPolicy): void {
+		const prevChoices = presetChoices(this.#slash.presets);
 		this.#peerHopLimit = policy.peerHopLimit ?? DEFAULT_PEER_HOP_LIMIT;
 		this.#guildIds = policy.guildIds === undefined ? undefined : new Set(policy.guildIds);
 		this.#mentionFree = new Set(policy.mentionFreeChannels ?? []);
 		this.#requireMention = policy.requireMention === true;
+		if ("presets" in policy) {
+			this.#slash.presets = policy.presets;
+			if (
+				this.#applicationId !== undefined &&
+				JSON.stringify(prevChoices) !== JSON.stringify(presetChoices(policy.presets))
+			)
+				void syncSlashCommands(this.#slash, this.#applicationId);
+		}
 	}
 	/** An owner message the daemon puts in, fed through the live path as the owner's own message. */
 	async ingestOwner(input: OwnerIngest): Promise<IngestOutcome> {

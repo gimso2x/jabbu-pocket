@@ -28,7 +28,7 @@ const ACK_TEXT_MAX = 100;
 
 export type SlashPresetMap = Readonly<Record<string, { label?: string | undefined }>>;
 
-function presetChoices(presets: SlashPresetMap | undefined): Array<{ name: string; value: string }> | undefined {
+export function presetChoices(presets: SlashPresetMap | undefined): Array<{ name: string; value: string }> | undefined {
 	if (presets === undefined) return undefined;
 	const entries = Object.entries(presets);
 	if (entries.length === 0 || entries.length > MAX_PRESET_CHOICES) return undefined;
