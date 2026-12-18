@@ -150,8 +150,9 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		// Not in #unsubscribers: the exit of a child being stopped is still reported (expected: true).
 		client.onExit((exit) => {
 			tap.close();
-			if (this.#active !== client) return;
+			if (this.#active !== client || this.#exited) return;
 			this.#unsettled.clear();
+			if (this.#protocolError !== undefined && this.#finalizing.size > 0) return;
 			this.#emitExit(exit);
 		});
 		this.#unsubscribers = [
@@ -226,7 +227,27 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		this.#early.clear();
 		for (const opRef of opRefs)
 			this.#emitFinal({ opRef, status: "error", text: "", error: `omp stream broken: ${error.message}` });
+		if (this.#finalizing.size > 0) {
+			void this.stop().catch((e: unknown) => this.#options.log?.warn("omp_stop_failed", { error: String(e) }));
+		} else {
+			this.#stopBrokenChild();
+		}
+	}
+
+	/** Tears down a wedged or protocol-broken child and notifies exit listeners so Mailbox detaches before draining. */
+	#stopBrokenChild(): void {
 		void this.stop().catch((e: unknown) => this.#options.log?.warn("omp_stop_failed", { error: String(e) }));
+		if (!this.#exited) {
+			this.#emitExit({
+				code: null,
+				signal: null,
+				stderr: "",
+				uptimeMs: 0,
+				readBytes: 0,
+				maxFrame: 0,
+				sinceLastMs: 0,
+			});
+		}
 	}
 
 	#onPromptResult(frame: PromptResultFrame): void {
@@ -309,11 +330,12 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	async #finalize(opRef: string, frame: TurnEnd): Promise<void> {
 		this.#finalizing.add(opRef);
 		let final: OmpFinal = { opRef, status: frame.status, text: "" };
+		let fatalSettlement = false;
 		if (frame.error) final.error = frame.error.message;
 		try {
 			this.#admitted.delete(opRef);
 			if (frame.status === "completed" && this.#client) {
-				await applySettlementTextRead(final, this.#settlementReadOpts(opRef, this.#client));
+				fatalSettlement = await applySettlementTextRead(final, this.#settlementReadOpts(opRef, this.#client));
 			}
 		} catch (error) {
 			final = { opRef, status: "error", text: "", error: error instanceof Error ? error.message : String(error) };
@@ -321,6 +343,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			this.#finalizing.delete(opRef);
 		}
 		this.#emitFinal(final);
+		if (fatalSettlement) this.#stopBrokenChild();
 	}
 
 	#sessionPath = (f: string): string => resolve(f);

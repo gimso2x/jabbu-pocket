@@ -41,6 +41,9 @@ export function exitReason(
  */
 export const OMP_SILENT_EXIT = /\bomp_exited code=\d+: no stderr\b/;
 
+/** Fatal omp RPC stream or settlement read failure: the child is wedged or speaking malformed frames and must be recycled. */
+export const OMP_RPC_BROKEN = /^(?:get_last_assistant_text failed:|omp stream broken:)/;
+
 export const PROMPT_FINGERPRINT_REJECTED = /\bagy prompt rejected\b|prompt fingerprint refused/i;
 
 /** Provider usage/rate limits (429, rate-limit, too many requests, usage limit, quota, billing exhaustion). */

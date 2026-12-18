@@ -236,6 +236,9 @@ describe("classifyFailure", () => {
 			"529 overloaded_error",
 			"500 Internal Server Error",
 			"DEADLINE_EXCEEDED",
+			"get_last_assistant_text failed: invalid get_last_assistant_text response",
+			"get_last_assistant_text failed: no response to get_last_assistant_text within 5s",
+			"omp stream broken: bad chunk",
 		]) {
 			expect(classifyFailure(msg)).toEqual({ kind: "transient" });
 		}
