@@ -80,7 +80,8 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		// Two reviews at once; the QA keeps the one-at-a-time slot it shares with the [TASK] gate.
 		gateSlot: (require("../lanes/qa") as typeof import("../lanes/qa")).createGateSlot(2),
 		qaSlot: wiring.qaSlot,
-		...(ctx.options.maxLanes === undefined ? {} : { maxLanes: ctx.options.maxLanes }),
+		// Live like `lanes.models`: a reload changes the cap for the next start (the `maxLanes` option is a test seam).
+		maxLanes: () => ctx.options.maxLanes ?? ctx.options.config.lanes?.maxConcurrent,
 		hostSessions: {
 			ceiling: resolvedCeiling(gateOptionsFromConfig(config).hostSessionCeiling),
 			onPressure: () => ctx.requestIdleSweep(),

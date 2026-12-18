@@ -393,6 +393,10 @@ describe("config", () => {
 			["lanes.models", baseConfig({ lanes: { models: "high" } })],
 			["lanes.models.top", baseConfig({ lanes: { models: { top: "a/b" } } })],
 			["lanes.models.high", baseConfig({ lanes: { models: { high: "opus" } } })],
+			["lanes.maxConcurrent", baseConfig({ lanes: { maxConcurrent: 0 } })],
+			["lanes.maxConcurrent", baseConfig({ lanes: { maxConcurrent: 65 } })],
+			["lanes.maxConcurrent", baseConfig({ lanes: { maxConcurrent: 2.5 } })],
+			["lanes.maxConcurrent", baseConfig({ lanes: { maxConcurrent: "8" } })],
 			["lanes.land", baseConfig({ lanes: { land: "pr" } })],
 			["lanes.land.repo", baseConfig({ lanes: { land: { repo: { mode: "pr" } } } })],
 			["lanes.land./r", baseConfig({ lanes: { land: { "/r": "pr" } } })],
@@ -472,6 +476,11 @@ describe("config", () => {
 			expect(loadConfig(home).lanes).toEqual({
 				models: { high: "anthropic/claude-opus-5-5", low: "zai/glm-5.3-flash" },
 			});
+		});
+
+		test("lanes.maxConcurrent keeps an integer 1..64", () => {
+			expect(load(baseConfig({ lanes: { maxConcurrent: 1 } })).lanes).toEqual({ maxConcurrent: 1 });
+			expect(load(baseConfig({ lanes: { maxConcurrent: 64 } })).lanes).toEqual({ maxConcurrent: 64 });
 		});
 
 		test("AC-2: lanes.land is keyed by absolute repo path; mode defaults to ff", () => {

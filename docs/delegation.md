@@ -201,7 +201,7 @@ jabbu-pocket tasks queue resume                      # 서킷 브레이커를 �
 ## 작업 레인
 `작업: <제목> @<프로젝트 절대경로>` 메시지나 host tool `jabbu_work_start`로 레인이 열려, 그 경로의 git 저장소 전용 worktree에서 일합니다. `작업:` 메시지는 별도 스레드를 열고, `jabbu_work_start`는 호출한 대화가 이미 스레드이면 그 대화의 첫 레인이 그 스레드를 그대로 쓰며 그 밖에는 새 스레드를 엽니다.
 - 모델은 오너가 레인을 달라고 했거나, 오너와의 스레드가 따로 필요하거나, 결과를 외부 PR로 낼 때(`externalPr`)만 스스로 엽니다. 그 밖의 긴 구현은 `[TASK]` 위임(`jabbu_dispatch`)이 기본입니다.
-- 레인 ID `L-YYYYMMDD-NN`(봇 시간대 날짜). 저장소 옆 `<저장소>-l-yyyymmdd-nn` worktree의 브랜치 `lane/L-YYYYMMDD-NN`에서 일하고(경로가 하위 디렉터리였으면 worktree 안 같은 하위 경로) 저장소 체크아웃은 안 건드립니다. git 저장소가 아니거나 HEAD가 분리됐거나 경로에 영숫자·`_ . / -` 밖의 문자가 있으면 시작하지 않습니다. 동시에 최대 4개(레인마다 worktree라 같은 저장소에도 여럿).
+- 레인 ID `L-YYYYMMDD-NN`(봇 시간대 날짜). 저장소 옆 `<저장소>-l-yyyymmdd-nn` worktree의 브랜치 `lane/L-YYYYMMDD-NN`에서 일하고(경로가 하위 디렉터리였으면 worktree 안 같은 하위 경로) 저장소 체크아웃은 안 건드립니다. git 저장소가 아니거나 HEAD가 분리됐거나 경로에 영숫자·`_ . / -` 밖의 문자가 있으면 시작하지 않습니다. 동시에 최대 4개(`lanes.maxConcurrent`로 1~64, 레인마다 worktree라 같은 저장소에도 여럿).
 - `🔄 제목` 루트와 `⏳` 상태 메시지(15분마다, 단계 보고 시 바로 갱신)를 두고 `jabbu_lane_progress`로 보고합니다. 보고에는 `evidence`가 필요합니다: `{file}`(worktree 안 일반 파일, 10MiB 이하; 심볼릭 링크·worktree 밖 거부) 또는 `{toolCallId}`(이 세션에서 오류 없이 끝난 도구 호출, `jabbu_*` 도구는 제외) 중 하나이고 코어가 sha256을 같이 기록합니다(현황판 레인 줄 툴팁). 증거가 없거나 확인 실패면 `progress not recorded: <이유>`이며, 오너에게 묻는 `needsOwner: true` 보고만 증거 없이 받습니다.
 - **자동 재촉 없음**: 완료 주장 없이 턴이 끝나도 코어는 안 보냅니다. 끝났으면 `jabbu_claim_done`, 오너 결정이 필요하면 `jabbu_lane_progress`의 `needsOwner: true`(현황판 표시).
 - 레인 점검(tick)은 데몬 스윕과 함께 15초마다 돕니다(`DEFAULT_SWEEP_MS = 15_000`, `src/ops/heartbeat.ts`).

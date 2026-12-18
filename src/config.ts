@@ -242,8 +242,9 @@ export interface JabbuConfig {
 	/**
 	 * Work lanes. `models`: the model (`provider/id`) of each tier the session may pick when it starts a lane
 	 * (`jabbu_work_start` `model`); a tier left out cannot be picked. `land`: how each repository's lanes land.
+	 * `maxConcurrent`: lanes open at once (default `DEFAULT_MAX_LANES`), read at every lane start.
 	 */
-	lanes?: { models?: LaneModelTiers; land?: Record<string, LaneLandRepoConfig> };
+	lanes?: { models?: LaneModelTiers; land?: Record<string, LaneLandRepoConfig>; maxConcurrent?: number };
 	/** Named conversation presets (`config.json` `presets`): a chat origin picks one with `!preset`/`jabbu_set_preset`, a thread inherits its channel's. */
 	presets?: Record<string, PresetConfig>;
 	/** Post "재시작 중" / "다시 연결됨" / "재시작 취소" notices to recently active conversations; default true. */
@@ -739,7 +740,11 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 				continue;
 			}
 			if (key === "models") checkLaneModels(configPath, value);
-			else if (key !== "land") invalid(configPath, `lanes.${key}`);
+			else if (key === "maxConcurrent") {
+				// Each open lane is a resident omp session on this host; `hostSessionCeiling` still gates every start.
+				if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 64)
+					invalid(configPath, "lanes.maxConcurrent");
+			} else if (key !== "land") invalid(configPath, `lanes.${key}`);
 			keptLanes[key] = key === "land" ? laneLandOf(configPath, value) : value;
 			if (key === "land" && options.bootChecks !== false)
 				for (const repo of Object.keys(asRecord(value) ?? {})) requireGitRepo(configPath, repo, `lanes.land.${repo}`);
