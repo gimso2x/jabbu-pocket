@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 시험 비용 정리: 현황판 턴 보드 시험(`test/dashboard-turn-board.test.ts`)의 원시 시드 INSERT를 한 트랜잭션으로 묶어, WSL2 CI에서 행마다 자동 커밋되는 비용 때문에 15초를 넘기던 `the query count does not grow with the number of threads` 시간 초과를 없앴습니다. 제품 동작 변경은 없습니다.
+
 ## 0.2.36 — 2026-12-19
 
 - `/preset` 슬래시 선택지 자동 재동기화(#1988): `config.json`의 `presets`가 `reload`로 바뀌면 Discord `/preset` 슬래시 명령 선택지를 자동으로 다시 등록합니다(선택지가 이전과 같으면 불필요한 Discord API 호출을 생략).

@@ -52,10 +52,15 @@ describe("dashboard-turn-board", () => {
 		id?: string;
 	}
 
-	/** Origins and their inbound rows, written through raw SQL after the schema exists. */
+	/**
+	 * Origins and their inbound rows, written through raw SQL after the schema exists. One transaction: the store opens
+	 * the database in WAL mode, so an autocommit `INSERT` is a durable commit of its own, and on a slow filesystem
+	 * (WSL2 CI) hundreds of them cost more than everything else in a test together.
+	 */
 	function seed(rows: Row[], dir = home): void {
 		const dbPath = join(dir, "jabbu.db");
 		const db = openSeeded(dbPath, NOW);
+		db.exec("BEGIN");
 		for (const origin of new Set(rows.map((row) => row.origin))) {
 			db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES (?, 1, ?, ?)", [
 				origin,
@@ -80,6 +85,7 @@ describe("dashboard-turn-board", () => {
 				],
 			);
 		}
+		db.exec("COMMIT");
 		db.close();
 	}
 
