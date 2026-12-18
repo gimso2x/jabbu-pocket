@@ -288,29 +288,6 @@ function floorsLines(
 }
 
 /**
- * Floors text plus the owner's workspace files read now. Order: static floors, `[정체성(soul)]`, `[오너 관찰지]`,
- * `[페르소나]` (see `ownerDocsPrompt` for who gets which), the dynamic floors block. A child spawn uses
- * `spawnSystemPrompt`, which may keep an earlier copy of the static floors and owner docs instead; this is the
- * unpinned text.
- */
-export function floorsSystemPrompt(
-	secretsDir: string,
-	originKey?: string,
-	files?: PersonaFiles,
-	onPersonaError?: (error: unknown, path: string) => void,
-	ownerDialogs = false,
-	peerTouched = false,
-	surface: FloorsSurface = {},
-	language: PromptLanguage = "both",
-): string {
-	const parts = floorsParts(
-		floorsLines(secretsDir, originKey, ownerDialogs, peerTouched, surface, true, language),
-		language,
-	);
-	return parts.static + (ownerDocsPrompt(originKey, files, onPersonaError) ?? "") + parts.dynamic;
-}
-
-/**
  * The sidecar in an epoch's session dir holding the static floors and owner docs its children keep while the cache
  * is warm.
  */

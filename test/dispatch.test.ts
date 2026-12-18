@@ -11,7 +11,7 @@ import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import type { ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
-import { buildFloorsPrompt, floorsSystemPrompt } from "../src/safety/prompt";
+import { buildFloorsPrompt, spawnSystemPrompt } from "../src/safety/prompt";
 import { openStore } from "../src/store/db";
 import { aliveNotZombie as alive } from "./helpers/process-wait";
 import { inlinePromptFile } from "./helpers/prompt-file";
@@ -1115,8 +1115,18 @@ describe("dispatch-qa-i-low", () => {
 			const blanks = join(dir, "blanks.md");
 			writeFileSync(plain, body);
 			writeFileSync(blanks, `${" ".repeat(8_000)}${body}`);
-			const a = floorsSystemPrompt("/s/secrets", "discord/dm/200000000000000001", { persona: plain });
-			const b = floorsSystemPrompt("/s/secrets", "discord/dm/200000000000000001", { persona: blanks });
+			const promptWith = (persona: string, epoch: string): string =>
+				spawnSystemPrompt({
+					secretsDir: "/s/secrets",
+					originKey: "discord/dm/200000000000000001",
+					sessionDir: join(dir, "sessions", epoch),
+					files: { persona },
+					now: Date.now(),
+					log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+				});
+			const a = promptWith(plain, "e1");
+			const b = promptWith(blanks, "e2");
+			expect(a).toContain(body);
 			expect(b).toBe(a);
 		});
 	});
