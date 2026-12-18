@@ -53,7 +53,8 @@ function plannedRestartStarts(homeDir: string, now: number, liveness: SloLivenes
 	const lock = lockText === undefined ? undefined : parseApplyLock(lockText);
 	// A lock whose holder is dead (or from before this boot) plans nothing: its apply crashed, so the downtime
 	// after its start is a real outage, not a planned restart.
-	if (lock !== undefined && holderAlive(lock.pid, lock.bootId, isAlive, bootId)) starts.push(lock.startedAt);
+	if (lock !== undefined && lock.startedAt !== "" && holderAlive(lock.pid, lock.bootId, isAlive, bootId))
+		starts.push(lock.startedAt);
 	let names: string[] = [];
 	try {
 		names = readdirSync(join(homeDir, "logs")).filter((n) => n.startsWith("apply-") && n.endsWith(".json"));

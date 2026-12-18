@@ -1,39 +1,32 @@
 // `jabbu-pocket check-backup-migrates <backup> [--home <dir>]`: exit 0 when this checkout's code can open the
 // ledger snapshot (schema migration included). apply spawns it in a fresh process when HEAD moved after preflight:
 // this process loaded its modules before the merge, so an in-process check would test the old code.
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-// Registers the ledger constructors Store calls; without it opening a store fails.
-import "../monitors/store-ledgers";
-import { openBotStore } from "../core/origin";
 import { BackupUnusableError, findBun, isExecutableFile, SYSTEMCTL_TIMEOUT_MS, spawnRunner } from "../ops/apply";
+import { RestoreError, verifyRestoreCopy } from "../ops/restore-verify";
 import { CHECK_BACKUP_MIGRATES_USAGE } from "./usage";
 
 /** Checkout holding this file's `src/main.ts` (src/cli/check-backup-migrates.ts → repo root). */
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
 
 /**
- * Opens a throwaway copy of the snapshot with this checkout's code, schema migration included. A ledger the new code
- * cannot migrate fails the backup step, with nothing drained or restarted (apply 20261120-153002 found out only in the
- * restarted daemon: a crash loop, then the code rollback).
+ * Runs restore's `verifyRestoreCopy` on the snapshot (newer-schema refusal, quick_check, required tables, untrusted
+ * schema objects, a throwaway open with this checkout's code, schema migration included). A ledger the new code
+ * cannot use fails the backup step, with nothing drained or restarted (apply 20261120-153002 found out only in the
+ * restarted daemon: a crash loop, then the code rollback). Disk exhaustion is reported as such, not as a broken
+ * snapshot.
  */
 export function checkBackupMigrates(backupFile: string): void {
-	// The scratch lives next to the backup file (same filesystem, the home's headroom), never in os.tmpdir():
-	// on this VM /tmp is a 512 MB tmpfs, and a ledger bigger than its free space failed the check as a migration
-	// failure when it was only out of disk. Same shape as restore's `verifyRestoreCopy`.
-	const dir = mkdtempSync(join(dirname(backupFile), "jabbu-apply-schema-"));
 	try {
-		const copy = join(dir, "jabbu.db");
-		copyFileSync(backupFile, copy);
-		openBotStore(copy, { now: () => Date.now() }).close();
+		verifyRestoreCopy(backupFile);
 	} catch (error) {
 		throw new BackupUnusableError(
 			backupFile,
-			`this code cannot open the ledger snapshot: ${error instanceof Error ? error.message : error}`,
+			error instanceof RestoreError && error.code === "disk_full"
+				? error.message
+				: `this code cannot open the ledger snapshot: ${error instanceof Error ? error.message : error}`,
 		);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
 	}
 }
 

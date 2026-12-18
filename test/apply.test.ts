@@ -18,6 +18,7 @@ import { applyCommand, homeDeps, peerApplyOptions } from "../src/cli/apply";
 import { waitForDrain } from "../src/cli/drain";
 import { doctorCommand } from "../src/cli/index";
 import { APPLY_USAGE } from "../src/cli/usage";
+import { openBotStore } from "../src/core/origin";
 import { crashHook } from "../src/crash";
 import { checkCodeRollbackJournal } from "../src/daemon/doctor";
 import { startIpcServer } from "../src/daemon/ipc";
@@ -1001,7 +1002,8 @@ describe("apply", () => {
 		test("the CLI's real deps.backup() snapshots the db without a session bundle", () => {
 			// No config.json: homeDeps would refuse the fixture's placeholder config, and the bundle needs only one source.
 			rmSync(join(home, "config.json"));
-			new Database(join(home, "jabbu.db")).close();
+			// A real ledger: the backup check refuses a db without the core tables.
+			openBotStore(join(home, "jabbu.db"), { now: () => Date.now() }).close();
 			mkdirSync(join(home, "sessions"));
 			writeFileSync(join(home, "sessions", "s.jsonl"), "{}\n");
 
@@ -1019,7 +1021,9 @@ describe("apply", () => {
 			db.close();
 
 			expect(() => homeDeps(home, "jabbu", "/usr/bin").backup()).toThrow("this code cannot open the ledger snapshot");
-			expect(readdirSync(tmpdir()).filter((name) => name.startsWith("jabbu-apply-schema-"))).toEqual([]);
+			expect(readdirSync(join(home, "backups")).filter((name) => name.startsWith("jabbu-restore-migrate-"))).toEqual(
+				[],
+			);
 		});
 	});
 
@@ -1643,6 +1647,23 @@ describe("apply", () => {
 			expect(receipt.steps[0]?.detail).toContain("held by this apply");
 			expect(world.clock).toBe(T0);
 			expect(readFileSync(lockPath(), "utf8")).toBe(text);
+		});
+
+		test("a live apply lock with malformed or missing startedAt is protected and waited on", async () => {
+			for (const extra of [{ startedAt: 123 }, { startedAt: null }, {}]) {
+				const raw = `${JSON.stringify({ pid: 777, stamp: OTHER, ...extra })}\n`;
+				expect(parseApplyLock(raw)).toEqual({ pid: 777, stamp: OTHER, startedAt: "" });
+				writeFileSync(lockPath(), raw, { mode: 0o600 });
+				const { world, exitCode, receipt } = await applyIn({}, base, { processStartedAt: () => T0 });
+				expect(exitCode).toBe(1);
+				expect(receipt.steps[0]).toMatchObject({
+					name: "wait_apply",
+					ok: false,
+					detail: `apply ${OTHER} still running after 7 min`,
+				});
+				expect(world.drains).toBe(0);
+				expect(readFileSync(lockPath(), "utf8")).toBe(raw);
+			}
 		});
 
 		test("ok, failed, SKIP and a thrown apply all remove their own lock, only after the receipt carries the report", async () => {

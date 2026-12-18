@@ -114,7 +114,13 @@ export class DiscordRest {
 			payload = JSON.stringify(body.json);
 		} else if (body !== undefined) payload = body.form;
 		let res: Response;
-		const init = { method, headers, body: payload, signal: AbortSignal.timeout(timeoutMs) };
+		const init: RequestInit = {
+			method,
+			headers,
+			body: payload,
+			redirect: "error",
+			signal: AbortSignal.timeout(timeoutMs),
+		};
 		try {
 			res = await this.#fetch(`${this.#baseUrl}${path}`, init);
 		} catch (err) {
