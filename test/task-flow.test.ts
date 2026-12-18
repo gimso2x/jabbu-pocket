@@ -462,7 +462,8 @@ describe("TaskGateRunner second-kind exhaustion (r42 F7)", () => {
 		expect(end.blockers).toEqual([blocker]);
 		expect(end.landed).toBeUndefined();
 		expect(end.gate).toMatchObject({ review: { verdict: "CLEAR", confidence: 0.9 } });
-		expect(end.gate?.qa?.verdict).toBe(qaVerdict);
+		if (qaVerdict === undefined) expect(end.gate?.qa).toBeUndefined();
+		else expect(end.gate?.qa?.verdict).toBe(qaVerdict);
 		const notices = rig.ledger.require(rig.row.taskId).notices;
 		expect(`gate:${rig.tip}:${rt}:exhausted` in notices).toBe(qaVerdict === undefined);
 		expect(await runner.pending(rig.ledger.require(rig.row.taskId), rig.policy)).toBe(false);
