@@ -2,8 +2,15 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { acquireLock, currentBootId, holderAlive, LockHeldError, pidAlive } from "../src/lock";
-import { processStartedAt } from "../src/proc-start";
+import {
+	acquireLock,
+	currentBootId,
+	holderAlive,
+	LockHeldError,
+	pidAlive,
+	UNREADABLE_LOCK_GRACE_MS,
+} from "../src/lock";
+import { processStartedAt, startedAtMatches } from "../src/proc-start";
 
 // The stale-lock reclaim is serialized by an exclusive `<lock>.reclaim` barrier.
 
@@ -256,5 +263,49 @@ describe("stale lock reclaim", () => {
 		await Promise.all(starters.map((child) => child.exited));
 		expect(reports.filter((report) => report === "held")).toHaveLength(1);
 		expect(reports.filter((report) => report === "refused")).toHaveLength(starters.length - 1);
+	});
+});
+
+describe("malformed lock start time protection", () => {
+	test("startedAtMatches fails closed on non-finite recorded start time", () => {
+		expect(startedAtMatches(process.pid, Number.NaN, () => Date.now() + 60_000)).toBe(true);
+		expect(startedAtMatches(process.pid, Number.POSITIVE_INFINITY, () => Date.now() + 60_000)).toBe(true);
+	});
+
+	test("a live holder lock with malformed or missing startedAt is never broken past grace", () => {
+		const path = join(dir, "jabbu.lock");
+		const old = new Date(Date.now() - UNREADABLE_LOCK_GRACE_MS - 60_000);
+		for (const payload of [
+			{ pid: process.pid, bootId: currentBootId(), startedAt: "bad" },
+			{ pid: process.pid, bootId: currentBootId(), startedAt: null },
+			{ pid: process.pid, bootId: currentBootId(), startedAt: true },
+			{ pid: process.pid, bootId: currentBootId(), startedAt: [123] },
+			{ pid: process.pid, bootId: currentBootId() },
+		]) {
+			const text = JSON.stringify(payload);
+			writeFileSync(path, text);
+			utimesSync(path, old, old);
+			let caught: unknown;
+			try {
+				acquireLock(path);
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(LockHeldError);
+			expect((caught as LockHeldError).holder?.pid).toBe(process.pid);
+			expect(readFileSync(path, "utf8")).toBe(text);
+		}
+	});
+
+	test("invalid pid values (0, negative, non-integer) are not treated as valid holders", () => {
+		const path = join(dir, "jabbu.lock");
+		const old = new Date(Date.now() - UNREADABLE_LOCK_GRACE_MS - 60_000);
+		for (const pid of [0, -1, 1.5]) {
+			writeFileSync(path, JSON.stringify({ pid, bootId: currentBootId(), startedAt: Date.now() }));
+			utimesSync(path, old, old);
+			const lock = acquireLock(path);
+			expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ pid: process.pid });
+			lock.release();
+		}
 	});
 });

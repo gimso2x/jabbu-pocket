@@ -20,9 +20,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { checkBackupMigrates } from "../src/cli/check-backup-migrates";
 import { restoreCommand } from "../src/cli/restore";
 import { acquireLock } from "../src/lock";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
+import { BackupUnusableError } from "../src/ops/apply";
 import { readStamp, runBackup, STAMP_FILE } from "../src/ops/backup";
 import { reapStaleBackupTmps } from "../src/ops/backup-reap";
 import { startBootBackup } from "../src/ops/boot-backup";
@@ -1088,6 +1090,61 @@ describe("restore", () => {
 			expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
 			expect(await restoreCommand([file, "--yes"], home)).toBe(0);
 			expect(markerOf(join(home, "jabbu.db"))).toBe("good");
+		});
+	});
+
+	describe("untrusted SQLite schema rejection", () => {
+		test("rejects backups with triggers before openBotStore migration can fire them", () => {
+			const file = schema8Backup(false);
+			const db = new Database(file);
+			db.run(
+				"CREATE TRIGGER tr_origins_audit AFTER UPDATE ON origins BEGIN SELECT RAISE(ABORT, 'trigger_fired'); END;",
+			);
+			db.close();
+
+			let restoreErr: unknown;
+			try {
+				verifyRestoreCopy(file);
+			} catch (error) {
+				restoreErr = error;
+			}
+			expect(restoreErr).toBeInstanceOf(RestoreError);
+			expect((restoreErr as RestoreError).code).toBe("integrity_check_failed");
+			expect((restoreErr as RestoreError).message).toContain(
+				"untrusted sqlite schema objects: trigger:tr_origins_audit",
+			);
+			expect((restoreErr as RestoreError).message).not.toContain("trigger_fired");
+
+			let migrateErr: unknown;
+			try {
+				checkBackupMigrates(file);
+			} catch (error) {
+				migrateErr = error;
+			}
+			expect(migrateErr).toBeInstanceOf(BackupUnusableError);
+			expect((migrateErr as Error).message).toContain("untrusted sqlite schema objects: trigger:tr_origins_audit");
+			expect((migrateErr as Error).message).not.toContain("trigger_fired");
+		});
+
+		test("rejects backups with views or virtual tables (including whitespace-padded syntax)", () => {
+			const viewFile = schema8Backup(false);
+			const viewDb = new Database(viewFile);
+			viewDb.run("CREATE VIEW v_origins AS SELECT origin_key FROM origins");
+			viewDb.close();
+			expect(() => verifyRestoreCopy(viewFile)).toThrow(
+				/integrity_check_failed: untrusted sqlite schema objects: view:v_origins/,
+			);
+			expect(() => checkBackupMigrates(viewFile)).toThrow(/view:v_origins/);
+
+			const vtFile = join(home, "vt-backup.db");
+			copyFileSync(schema8Backup(false), vtFile);
+			const vtDb = new Database(vtFile);
+			vtDb.run("CREATE\n  VIRTUAL  TABLE vt_notes USING fts5(body)");
+			vtDb.close();
+			expect(() => verifyRestoreCopy(vtFile)).toThrow(
+				/integrity_check_failed: untrusted sqlite schema objects: table:vt_notes/,
+			);
+			expect(() => checkBackupMigrates(vtFile)).toThrow(/table:vt_notes/);
 		});
 	});
 });

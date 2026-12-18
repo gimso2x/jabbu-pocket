@@ -152,12 +152,13 @@ interface QuotaTurn {
 	rateLimit?: string;
 	rateLimitDetail?: string;
 	rateLimitResetMs?: number;
+	rateLimitResetAt?: number;
 	promptFingerprinted?: boolean;
 	promptRejected?: boolean;
 }
 
 /** Records a quota retry notice detail (`RESOURCE_EXHAUSTED …`) onto the active turn. */
-export function setQuotaNotice(turn: QuotaTurn, detail: string): void {
+export function setQuotaNotice(turn: QuotaTurn, detail: string, now: number = Date.now()): void {
 	turn.rateLimitDetail = detail;
 	if (isPromptFingerprintRejection(detail, turn.promptFingerprinted === true)) {
 		turn.promptRejected = true;
@@ -166,26 +167,34 @@ export function setQuotaNotice(turn: QuotaTurn, detail: string): void {
 	}
 	turn.rateLimit = `${AGY_RATE_LIMIT_HEAD}: ${detail}`;
 	turn.rateLimitResetMs = parseResetDurationMs(detail);
+	turn.rateLimitResetAt = now + turn.rateLimitResetMs;
 }
 
 /** Records a 429/RESOURCE_EXHAUSTED error failure onto the turn when no retry notice already did. */
-export function recordQuotaFailure(turn: QuotaTurn, failure: unknown): void {
+export function recordQuotaFailure(turn: QuotaTurn, failure: unknown, now: number = Date.now()): void {
 	if (failure === undefined || turn.rateLimit !== undefined) return;
 	const message = failure instanceof Error ? failure.message : String(failure);
 	if (!isQuotaErrorText(message)) return;
-	setQuotaNotice(turn, quotaRetryNotice(message) ?? message);
+	setQuotaNotice(turn, quotaRetryNotice(message) ?? message, now);
 }
 
 /** Records a final-line quota notice on a normal `end_turn` reply when no earlier notice or failure already did. */
 export function recordFinalQuotaNotice(
-	turn: { rateLimit?: string; rateLimitDetail?: string; rateLimitResetMs?: number; hadToolCall?: boolean },
+	turn: {
+		rateLimit?: string;
+		rateLimitDetail?: string;
+		rateLimitResetMs?: number;
+		rateLimitResetAt?: number;
+		hadToolCall?: boolean;
+	},
 	stopReason: string | undefined,
 	text: string,
+	now: number = Date.now(),
 ): boolean {
 	if (turn.rateLimit !== undefined || stopReason !== "end_turn") return false;
 	const detail = finalLineQuotaNotice(text, { standaloneOnly: turn.hadToolCall !== true });
 	if (detail === undefined) return false;
-	setQuotaNotice(turn, detail);
+	setQuotaNotice(turn, detail, now);
 	return true;
 }
 
