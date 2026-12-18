@@ -15,7 +15,7 @@ import { defaultGit } from "../src/lanes/verify";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
 import { HANDOFF_SCAN_BYTES, type HandoffVerdict, scanHandoffBrief } from "../src/safety/handoff-risk";
-import { floorsSystemPrompt } from "../src/safety/prompt";
+import { type PersonaFiles, spawnSystemPrompt } from "../src/safety/prompt";
 import type { LaneRow } from "../src/store/lane-rows";
 import { oneLine } from "../src/wiki/notes";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -336,12 +336,24 @@ describe("qa-z-safety", () => {
 
 	const DM = "discord/dm/200000000000000001";
 
+	/** The daemon child's system prompt (`spawnSystemPrompt`) for a DM with these workspace files, in a session dir of its own under `dir`. */
+	const dmPrompt = (dir: string, files: PersonaFiles, onPersonaError: (error: unknown, path: string) => void): string =>
+		spawnSystemPrompt({
+			secretsDir: join(dir, "secrets"),
+			originKey: DM,
+			sessionDir: join(dir, "sessions", "e1"),
+			files,
+			onPersonaError,
+			now: Date.now(),
+			log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+		});
+
 	test("#43 a NUL byte in soul.md is dropped from the prompt and the file is reported", () => {
 		const dir = tempDir("jabbu-qaz-nul-");
 		const soul = join(dir, "soul.md");
 		writeFileSync(soul, "S\0O\0U\0L-BODY");
 		const errors: { code: string | undefined; path: string }[] = [];
-		const prompt = floorsSystemPrompt(join(dir, "secrets"), DM, { soul }, (error, path) =>
+		const prompt = dmPrompt(dir, { soul }, (error, path) =>
 			errors.push({ code: (error as NodeJS.ErrnoException).code, path }),
 		);
 		expect(prompt).toContain("SOUL-BODY");
@@ -352,11 +364,8 @@ describe("qa-z-safety", () => {
 	function guarded(dir: string, soul: string) {
 		const secretsDir = join(dir, "secrets");
 		const errors: (string | undefined)[] = [];
-		const prompt = floorsSystemPrompt(
-			secretsDir,
-			DM,
-			{ soul, secrets: { secretsDir, configFile: join(dir, "config.json") } },
-			(error) => errors.push((error as NodeJS.ErrnoException).code),
+		const prompt = dmPrompt(dir, { soul, secrets: { secretsDir, configFile: join(dir, "config.json") } }, (error) =>
+			errors.push((error as NodeJS.ErrnoException).code),
 		);
 		return { prompt, errors };
 	}

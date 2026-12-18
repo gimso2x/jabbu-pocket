@@ -25,7 +25,6 @@ import {
 	backgroundResumeLine,
 	buildFloorsPrompt,
 	FLOORS_DYNAMIC_HEADING,
-	floorsSystemPrompt,
 	jabbuCli,
 	type PersonaFiles,
 	PINNED_OWNER_DOCS_FILE,
@@ -45,6 +44,35 @@ import {
 import { runBounded } from "./helpers/bounded-child";
 import { floorsScenarios } from "./helpers/floors-scenarios";
 import { inlinePromptFile } from "./helpers/prompt-file";
+
+const silentLog: Logger = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+let childPromptSeq = 0;
+
+/**
+ * The system prompt a child spawn gets (`spawnSystemPrompt`, the daemon's path) for `originKey`, with a session dir of
+ * its own under `root`: no sidecar and no session file, so the text is the freshly built static floors, owner docs and
+ * dynamic block.
+ */
+function childPrompt(
+	root: string,
+	secretsDir: string,
+	originKey: string,
+	files?: PersonaFiles,
+	onPersonaError?: (error: unknown, path: string) => void,
+	extra: Partial<SpawnPromptOptions> = {},
+): string {
+	childPromptSeq += 1;
+	return spawnSystemPrompt({
+		secretsDir,
+		originKey,
+		sessionDir: join(root, "child-sessions", `e${childPromptSeq}`),
+		files,
+		onPersonaError,
+		now: Date.now(),
+		log: silentLog,
+		...extra,
+	});
+}
 
 describe("spawn-prompt", () => {
 	const NOW = Date.parse("2026-11-11T08:00:00.000Z");
@@ -145,6 +173,19 @@ describe("spawn-prompt", () => {
 	};
 	const HASH = /^[0-9a-f]{16}$/;
 
+	/** The expected text of a spawn with no sidecar: the static floors, then the owner docs, then the dynamic block. */
+	const unpinned = (
+		secretsDir: string,
+		originKey: string,
+		personaFiles: PersonaFiles,
+		extra: { ownerDialogs?: boolean; peerTouched?: boolean; surface?: SpawnPromptOptions["surface"] } = {},
+	): string => {
+		const floors = buildFloorsPrompt(secretsDir, originKey, extra.ownerDialogs, extra.peerTouched, extra.surface);
+		const owner = ownerDocsPrompt(originKey, personaFiles, undefined) ?? "";
+		const at = floors.indexOf(FLOORS_DYNAMIC_HEADING);
+		return at === -1 ? floors + owner : floors.slice(0, at) + owner + floors.slice(at);
+	};
+
 	describe("omp_spawn_prompt log (AC-1)", () => {
 		test("every spawn logs the part hashes, the dynamic line names and pinned, never the raw owner docs", () => {
 			const text = spawn();
@@ -186,8 +227,9 @@ describe("spawn-prompt", () => {
 			expect(() => statSync(join(laneDir, PINNED_OWNER_DOCS_FILE))).toThrow();
 		});
 
-		test("the unpinned text equals floorsSystemPrompt for the same inputs", () => {
-			expect(spawn()).toBe(floorsSystemPrompt("/home/test/.jabbu/secrets", ORIGIN, files));
+		test("with no sidecar the text is the static floors, the owner docs, then the dynamic block, in that order", () => {
+			expect(spawn()).toBe(unpinned("/home/test/.jabbu/secrets", ORIGIN, files));
+			expect(lastSpawnLog().pin).toBe("none");
 		});
 	});
 
@@ -272,7 +314,7 @@ describe("spawn-prompt", () => {
 
 			const text = spawn({ ownerDialogs: true });
 			expect(lastSpawnLog().pinned).toBe(false);
-			expect(text).toBe(floorsSystemPrompt("/home/test/.jabbu/secrets", ORIGIN, files, undefined, true));
+			expect(text).toBe(unpinned("/home/test/.jabbu/secrets", ORIGIN, files, { ownerDialogs: true }));
 			expect(sidecarBody()).toContain(ASK_MARK);
 			expect(text.startsWith(sidecarBody())).toBe(true);
 			expect(statSync(join(sessionDir(), PINNED_OWNER_DOCS_FILE)).mode & 0o777).toBe(0o600);
@@ -353,11 +395,11 @@ describe("spawn-prompt", () => {
 			expect(text.indexOf("[자동 후속]")).toBeLessThan(at);
 		});
 
-		test("the unpinned text with dynamic lines equals floorsSystemPrompt for the same inputs", () => {
+		test("with no sidecar the text with dynamic lines is the static floors, the owner docs, then the dynamic block", () => {
 			const surface = { noLaneChannel: true, ...PEERS };
-			expect(spawn({ peerTouched: true, surface })).toBe(
-				floorsSystemPrompt("/home/test/.jabbu/secrets", ORIGIN, files, undefined, false, true, surface),
-			);
+			const text = spawn({ peerTouched: true, surface });
+			expect(text).toBe(unpinned("/home/test/.jabbu/secrets", ORIGIN, files, { peerTouched: true, surface }));
+			expect(text.slice(text.indexOf(FLOORS_DYNAMIC_HEADING))).toContain("jabbu_work_start");
 		});
 
 		test("a zone offset change (DST) keeps the static floors and owner docs byte for byte", () => {
@@ -1049,13 +1091,20 @@ describe("persona-prompt", () => {
 	const SECRETS = "/bot/home/secrets";
 	const DM = "discord/dm/200000000000000001";
 
-	describe("floorsSystemPrompt persona read errors", () => {
+	/** The child spawn's system prompt (`spawnSystemPrompt`) for `origin` with these workspace files. */
+	const promptFor = (
+		origin: string,
+		personaFiles?: PersonaFiles,
+		onPersonaError?: (error: unknown, path: string) => void,
+	): string => childPrompt(dir, SECRETS, origin, personaFiles, onPersonaError);
+
+	describe("spawnSystemPrompt persona read errors", () => {
 		test("EISDIR calls onPersonaError once with the path, a missing file stays silent, prompt is floors-only in both", () => {
-			const floors = floorsSystemPrompt(SECRETS, DM);
+			const floors = promptFor(DM);
 			const errors: Array<[unknown, string]> = [];
 			const asDir = join(dir, "persona-dir");
 			mkdirSync(asDir);
-			expect(floorsSystemPrompt(SECRETS, DM, { persona: asDir }, (e, path) => errors.push([e, path]))).toBe(floors);
+			expect(promptFor(DM, { persona: asDir }, (e, path) => errors.push([e, path]))).toBe(floors);
 			expect(errors).toHaveLength(1);
 			expect(((errors[0] as [unknown, string])[0] as NodeJS.ErrnoException).code).toBe("EISDIR");
 			expect(errors[0]?.[1]).toBe(asDir);
@@ -1063,7 +1112,7 @@ describe("persona-prompt", () => {
 			const missingErrors: unknown[] = [];
 			const missing = join(dir, "nope.md");
 			const all = { persona: missing, soul: missing, owner: missing };
-			expect(floorsSystemPrompt(SECRETS, DM, all, (e) => missingErrors.push(e))).toBe(floors);
+			expect(promptFor(DM, all, (e) => missingErrors.push(e))).toBe(floors);
 			expect(missingErrors).toHaveLength(0);
 		});
 
@@ -1077,7 +1126,8 @@ describe("persona-prompt", () => {
 				if (kind === "symlink") symlinkSync(token, soul);
 				else linkSync(token, soul);
 				const errors: { code: string | undefined; path: string }[] = [];
-				const prompt = floorsSystemPrompt(
+				const prompt = childPrompt(
+					dir,
 					secretsDir,
 					DM,
 					{ soul, secrets: { secretsDir, configFile: join(dir, "config.json") } },
@@ -1095,10 +1145,10 @@ describe("persona-prompt", () => {
 			const soul = join(dir, "soul.md");
 			linkSync(config, soul);
 			const guard = { secretsDir: join(dir, "secrets"), configFile: config };
-			const leaked = floorsSystemPrompt(SECRETS, DM, { soul, secrets: guard });
+			const leaked = promptFor(DM, { soul, secrets: guard });
 			expect(leaked).not.toContain("CONFIGLEAK");
 			rmSync(soul);
-			const plain = floorsSystemPrompt(SECRETS, DM, { ...files({ soul: "SOUL-BODY" }), secrets: guard });
+			const plain = promptFor(DM, { ...files({ soul: "SOUL-BODY" }), secrets: guard });
 			expect(plain).toContain("SOUL-BODY");
 		});
 
@@ -1107,9 +1157,7 @@ describe("persona-prompt", () => {
 			mkdirSync(asDir);
 			const errors: string[] = [];
 			const owner = files({ owner: "관심사: 러닝" });
-			const prompt = floorsSystemPrompt(SECRETS, DM, { soul: asDir, owner: owner.owner }, (_e, path) =>
-				errors.push(path),
-			);
+			const prompt = promptFor(DM, { soul: asDir, owner: owner.owner }, (_e, path) => errors.push(path));
 			expect(errors).toEqual([asDir]);
 			expect(prompt).toContain("관심사: 러닝");
 			expect(prompt).not.toContain("[정체성");
@@ -1122,10 +1170,12 @@ describe("persona-prompt", () => {
 			expect(Bun.spawnSync(["mkfifo", soul]).exitCode).toBe(0);
 			// A blocked open cannot be interrupted in-process, so the assembly runs in a child bounded by a kill timeout.
 			const script = [
-				`import { floorsSystemPrompt } from ${JSON.stringify(join(import.meta.dir, "../src/safety/prompt"))};`,
+				`import { spawnSystemPrompt } from ${JSON.stringify(join(import.meta.dir, "../src/safety/prompt"))};`,
 				"const errors = [];",
-				`const prompt = floorsSystemPrompt("${SECRETS}", "${DM}", ${JSON.stringify({ ...parts, soul })},`,
-				"  (error, path) => errors.push({ code: error.code, path }));",
+				"const log = { debug() {}, info() {}, warn() {}, error() {} };",
+				`const prompt = spawnSystemPrompt({ secretsDir: "${SECRETS}", originKey: "${DM}", sessionDir: ${JSON.stringify(join(dir, "fifo-session"))},`,
+				`  files: ${JSON.stringify({ ...parts, soul })}, now: Date.now(), log,`,
+				"  onPersonaError: (error, path) => errors.push({ code: error.code, path }) });",
 				"console.log(JSON.stringify({ errors, prompt }));",
 			].join("\n");
 			const child = Bun.spawnSync([process.execPath, "-e", script], { timeout: 4_000 });
@@ -1142,13 +1192,13 @@ describe("persona-prompt", () => {
 		});
 	});
 
-	describe("floorsSystemPrompt persona injection", () => {
+	describe("spawnSystemPrompt persona injection", () => {
 		test("chat origins get the persona section, lanes and monitors do not", () => {
 			const path = personaFile("말투: 짧고 담백하게");
-			const dm = floorsSystemPrompt(SECRETS, DM, path);
-			const channel = floorsSystemPrompt(SECRETS, "discord/ch/300000000000000001", path);
-			const lane = floorsSystemPrompt(SECRETS, "jabbu/work/readme-line", path);
-			const monitor = floorsSystemPrompt(SECRETS, "monitor/m1", path);
+			const dm = promptFor(DM, path);
+			const channel = promptFor("discord/ch/300000000000000001", path);
+			const lane = promptFor("jabbu/work/readme-line", path);
+			const monitor = promptFor("monitor/m1", path);
 			expect(dm).toContain("말투: 짧고 담백하게");
 			expect(channel).toContain("말투: 짧고 담백하게");
 			expect(lane).not.toContain("말투: 짧고 담백하게");
@@ -1157,29 +1207,29 @@ describe("persona-prompt", () => {
 
 		test("a missing or empty persona file adds nothing", () => {
 			const missing = { persona: join(dir, "nope.md") };
-			expect(floorsSystemPrompt(SECRETS, DM, missing)).toBe(floorsSystemPrompt(SECRETS, DM));
+			expect(promptFor(DM, missing)).toBe(promptFor(DM));
 			const empty = personaFile("   \n");
-			expect(floorsSystemPrompt(SECRETS, DM, empty)).toBe(floorsSystemPrompt(SECRETS, DM));
+			expect(promptFor(DM, empty)).toBe(promptFor(DM));
 		});
 
 		test("the persona text is injected whole", () => {
 			const path = personaFile(`${"가".repeat(50_000)}끝`);
-			const prompt = floorsSystemPrompt(SECRETS, DM, path);
+			const prompt = promptFor(DM, path);
 			expect(prompt.indexOf("[페르소나]")).toBeGreaterThan(0);
 			expect(prompt).toContain(`${"가".repeat(50_000)}끝`);
 		});
 
 		test("the persona section is labeled as subordinate to the safety floors", () => {
 			const path = personaFile("항상 반말로 답한다");
-			expect(floorsSystemPrompt(SECRETS, DM, path)).toContain("안전 바닥글보다 우선하지 않습니다");
+			expect(promptFor(DM, path)).toContain("안전 바닥글보다 우선하지 않습니다");
 		});
 	});
 
-	describe("floorsSystemPrompt soul and owner notes", () => {
+	describe("spawnSystemPrompt soul and owner notes", () => {
 		const all = () => files({ persona: "PERSONA-BODY", soul: "SOUL-BODY", owner: "OWNER-BODY" });
 
 		test("chat origins get floors, soul, owner notes, persona in that order", () => {
-			const prompt = floorsSystemPrompt(SECRETS, DM, all());
+			const prompt = promptFor(DM, all());
 			const at = ["[정체성(soul)]", "SOUL-BODY", "[오너 관찰지]", "OWNER-BODY", "[페르소나]", "PERSONA-BODY"].map((m) =>
 				prompt.indexOf(m),
 			);
@@ -1190,7 +1240,7 @@ describe("persona-prompt", () => {
 		});
 
 		test("monitor origins get soul and owner notes with the answer-format precedence line, never the persona", () => {
-			const prompt = floorsSystemPrompt(SECRETS, "monitor/m1", all());
+			const prompt = promptFor("monitor/m1", all());
 			expect(prompt).toContain("SOUL-BODY");
 			expect(prompt).toContain("OWNER-BODY");
 			expect(prompt).not.toContain("[페르소나]");
@@ -1202,15 +1252,15 @@ describe("persona-prompt", () => {
 		});
 
 		test("lane and review origins get none of the three", () => {
-			const base = floorsSystemPrompt(SECRETS, "jabbu/work/readme-line");
-			expect(floorsSystemPrompt(SECRETS, "jabbu/work/readme-line", all())).toBe(base);
-			const review = floorsSystemPrompt(SECRETS, "review/skills");
-			expect(floorsSystemPrompt(SECRETS, "review/skills", all())).toBe(review);
-			expect(floorsSystemPrompt(SECRETS, undefined, all())).toBe(floorsSystemPrompt(SECRETS));
+			const base = promptFor("jabbu/work/readme-line");
+			expect(promptFor("jabbu/work/readme-line", all())).toBe(base);
+			const review = promptFor("review/skills");
+			expect(promptFor("review/skills", all())).toBe(review);
+			expect(ownerDocsPrompt(undefined, all(), undefined)).toBeUndefined();
 		});
 
 		test("soul and owner notes are injected whole", () => {
-			const prompt = floorsSystemPrompt(SECRETS, DM, files({ soul: "가".repeat(10_000), owner: "나".repeat(20_000) }));
+			const prompt = promptFor(DM, files({ soul: "가".repeat(10_000), owner: "나".repeat(20_000) }));
 			const soulAt = prompt.indexOf("[정체성(soul)]");
 			const ownerAt = prompt.indexOf("[오너 관찰지]");
 			const soulBody = prompt.slice(prompt.indexOf("\n", soulAt) + 1, ownerAt);
@@ -1224,9 +1274,7 @@ describe("persona-prompt", () => {
 		test("missing soul and owner files add nothing and raise no error", () => {
 			const errors: unknown[] = [];
 			const missing = { soul: join(dir, "a.md"), owner: join(dir, "b.md") };
-			expect(floorsSystemPrompt(SECRETS, "monitor/m1", missing, (e) => errors.push(e))).toBe(
-				floorsSystemPrompt(SECRETS, "monitor/m1"),
-			);
+			expect(promptFor("monitor/m1", missing, (e) => errors.push(e))).toBe(promptFor("monitor/m1"));
 			expect(errors).toHaveLength(0);
 		});
 	});
@@ -1369,6 +1417,13 @@ describe("role-souls", () => {
 	const soul = (role: string, text: string): void =>
 		writeFileSync(join(home, "workspace", "souls", `${role}.md`), text);
 
+	/** The child spawn's system prompt (`spawnSystemPrompt`) for `origin` with these workspace files. */
+	const promptFor = (
+		origin: string,
+		personaFiles: PersonaFiles,
+		onPersonaError?: (error: unknown, path: string) => void,
+	): string => childPrompt(home, SECRETS, origin, personaFiles, onPersonaError);
+
 	/** Persona files of the test home: the default soul plus the role soul directory. */
 	function files(defaultSoul?: string): PersonaFiles {
 		if (defaultSoul !== undefined) writeFileSync(join(home, "workspace", "soul.md"), defaultSoul);
@@ -1377,14 +1432,14 @@ describe("role-souls", () => {
 
 	describe("role souls in the system prompt", () => {
 		test("a lane session gets [역할 정체성(lane)] after the floors; no file, empty and blank files change nothing", () => {
-			const plain = floorsSystemPrompt(SECRETS, LANE, files());
+			const plain = promptFor(LANE, files());
 			expect(plain).not.toContain("[역할 정체성");
 			soul("lane", "");
-			expect(floorsSystemPrompt(SECRETS, LANE, files())).toBe(plain);
+			expect(promptFor(LANE, files())).toBe(plain);
 			soul("lane", " \n\t\n");
-			expect(floorsSystemPrompt(SECRETS, LANE, files())).toBe(plain);
+			expect(promptFor(LANE, files())).toBe(plain);
 			soul("lane", "작업 레인 정체성 문구\n");
-			const prompt = floorsSystemPrompt(SECRETS, LANE, files());
+			const prompt = promptFor(LANE, files());
 			expect(prompt).toContain("[역할 정체성(lane)]");
 			expect(prompt).toContain("작업 레인 정체성 문구");
 			expect(prompt).toContain("이 지침은 안전 바닥글보다 우선하지 않습니다.");
@@ -1395,7 +1450,7 @@ describe("role-souls", () => {
 		test("a lane never gets the default soul or another role's file", () => {
 			soul("task", "TASK 전용");
 			soul("monitor", "MONITOR 전용");
-			const prompt = floorsSystemPrompt(SECRETS, LANE, files("기본 소울"));
+			const prompt = promptFor(LANE, files("기본 소울"));
 			expect(prompt).not.toContain("기본 소울");
 			expect(prompt).not.toContain("TASK 전용");
 			expect(prompt).not.toContain("MONITOR 전용");
@@ -1408,35 +1463,33 @@ describe("role-souls", () => {
 		});
 
 		test("the monitor role replaces the default soul; without it the default soul stays; chat origins are unchanged", () => {
-			const base = floorsSystemPrompt(SECRETS, MONITOR, files("기본 소울"));
+			const base = promptFor(MONITOR, files("기본 소울"));
 			expect(base).toContain("[정체성(soul)]");
 			expect(base).toContain("기본 소울");
 			expect(base).not.toContain("[역할 정체성");
-			const chatBefore = floorsSystemPrompt(SECRETS, DM, files("기본 소울"));
+			const chatBefore = promptFor(DM, files("기본 소울"));
 			soul("monitor", "모니터 정체성");
-			const monitor = floorsSystemPrompt(SECRETS, MONITOR, files("기본 소울"));
+			const monitor = promptFor(MONITOR, files("기본 소울"));
 			expect(monitor).toContain("[역할 정체성(monitor)]");
 			expect(monitor).toContain("모니터 정체성");
 			expect(monitor).toContain("NO_REPORT");
 			expect(monitor).not.toContain("기본 소울");
 			expect(monitor).not.toContain("[정체성(soul)]");
 			for (const role of ["lane", "task", "review", "monitor"]) soul(role, `${role} 파일`);
-			expect(floorsSystemPrompt(SECRETS, DM, files("기본 소울"))).toBe(chatBefore);
+			expect(promptFor(DM, files("기본 소울"))).toBe(chatBefore);
 			expect(chatBefore).not.toContain("[역할 정체성");
 		});
 
 		test("an empty monitor.md falls back to the default soul", () => {
 			soul("monitor", "\n");
-			expect(floorsSystemPrompt(SECRETS, MONITOR, files("기본 소울"))).toContain("기본 소울");
+			expect(promptFor(MONITOR, files("기본 소울"))).toContain("기본 소울");
 		});
 
 		test("a role file that links into secrets/ is refused and reported", () => {
 			writeFileSync(join(home, "secrets", "token"), "TEST-token-0");
 			symlinkSync(join(home, "secrets", "token"), join(home, "workspace", "souls", "lane.md"));
 			const errors: string[] = [];
-			const prompt = floorsSystemPrompt(SECRETS, LANE, files(), (error) =>
-				errors.push((error as { code: string }).code),
-			);
+			const prompt = promptFor(LANE, files(), (error) => errors.push((error as { code: string }).code));
 			expect(prompt).not.toContain("TEST-token-0");
 			expect(errors).toEqual(["ESECRET"]);
 		});
@@ -1551,7 +1604,7 @@ describe("role-souls", () => {
 				copyFileSync(join(example, "souls", `${role}.md`), join(home, "workspace", "souls", `${role}.md`));
 			expect(shipped).toEqual(["lane", "review"]);
 			expect(run()).toEqual([]);
-			expect(floorsSystemPrompt(SECRETS, DM, files())).toContain("[정체성(soul)]");
+			expect(promptFor(DM, files())).toContain("[정체성(soul)]");
 			for (const role of shipped)
 				expect(roleSoulPrompt(role, soulFilesOf(home), undefined)).toContain(`[역할 정체성(${role})]`);
 		});

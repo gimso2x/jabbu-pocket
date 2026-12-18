@@ -46,12 +46,12 @@ import { hiddenInstruction, injectionWarning, RULES, scanForInjection } from "..
 import {
 	backgroundResumeLine,
 	buildFloorsPrompt,
-	floorsSystemPrompt,
 	headlessFloorsPrompt,
 	JABBU_BUN,
 	JABBU_MAIN,
 	JABBU_NO_ENV_FILE,
 	jabbuCli,
+	spawnSystemPrompt,
 } from "../src/safety/prompt";
 import { ManualTimers } from "./helpers/approval-timers";
 import {
@@ -202,10 +202,24 @@ function click(ts: string, decision: "approve" | "deny", user = OWNER): DiscordI
 	};
 }
 
+/**
+ * The daemon child's system prompt (`spawnSystemPrompt`) with no workspace files: no owner docs, so nothing is read
+ * from or pinned in the session dir, which is never created.
+ */
+const childPrompt = (originKey: string, ownerDialogs = false, secretsDir = "/s"): string =>
+	spawnSystemPrompt({
+		secretsDir,
+		originKey,
+		sessionDir: join(tmpdir(), "jabbu-safety-prompt-unused", "e1"),
+		ownerDialogs,
+		now: Date.now(),
+		log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+	});
+
 describe("prompt and child environment", () => {
 	test("the appended system prompt carries the floors and names this bot home's secrets directory", () => {
-		const prompt = floorsSystemPrompt("/bot/home/secrets");
-		expect(prompt).toBe(buildFloorsPrompt("/bot/home/secrets"));
+		const prompt = childPrompt(ORIGIN, false, "/bot/home/secrets");
+		expect(prompt).toBe(buildFloorsPrompt("/bot/home/secrets", ORIGIN));
 		expect(prompt).toContain("/bot/home/secrets");
 		expect(prompt).toContain("jabbu_request_approval");
 		expect(prompt).toContain("discord_send_file");
@@ -273,7 +287,7 @@ describe("floors prompt answer format", () => {
 		}
 		for (const originKey of ["monitor/3", monitorOrigin("mabc12345")]) {
 			expect(buildFloorsPrompt("/s", originKey)).not.toContain(WAIT_INTERIM.both);
-			expect(floorsSystemPrompt("/s", originKey)).not.toContain(WAIT_INTERIM.both);
+			expect(childPrompt(originKey)).not.toContain(WAIT_INTERIM.both);
 		}
 	});
 
@@ -322,16 +336,16 @@ describe("floors prompt answer format", () => {
 			expect(prompt).toContain(ALLOWED);
 			expect(prompt).toContain("추천(없으면 첫 선택지)이 자동 선택");
 			expect(prompt).not.toContain(FORBIDDEN);
-			// The daemon's omp child of the same origin, with an answerer (run.ts passes `answerDialogsFor(origin)`).
-			expect(floorsSystemPrompt("/s", originKey, undefined, undefined, true)).toContain(ALLOWED);
+			// The daemon's omp child of the same origin, with an answerer (bot-driver.ts passes `answerDialogsFor(origin)`).
+			expect(childPrompt(originKey, true)).toContain(ALLOWED);
 		}
 		for (const originKey of ["monitor/3", "review/skills", undefined]) {
 			const prompt = buildFloorsPrompt("/s", originKey, true);
 			expect(prompt).toContain(FORBIDDEN);
 			expect(prompt).not.toContain(ALLOWED);
 		}
-		// The claude driver (run.ts: `floorsSystemPrompt` without an answerer) gets the ban even for a chat origin.
-		const claude = floorsSystemPrompt("/s", ORIGIN, undefined, () => undefined);
+		// A driver without an answerer (bot-driver.ts: `ownerDialogs` false) gets the ban even for a chat origin.
+		const claude = childPrompt(ORIGIN);
 		expect(claude).toContain(FORBIDDEN);
 		expect(claude).not.toContain(ALLOWED);
 	});

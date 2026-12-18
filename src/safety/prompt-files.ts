@@ -21,7 +21,7 @@ export const contextMapFile = (homeDir: string): string => join(homeDir, "worksp
 export const skillMapFile = (homeDir: string): string => join(homeDir, "workspace", "skill-map.md");
 
 /**
- * The workspace files `floorsSystemPrompt` injects, each whole (no size cap); each is optional and silently skipped
+ * The workspace files `spawnSystemPrompt` injects, each whole (no size cap); each is optional and silently skipped
  * when missing. `persona.md`: the owner's operating contract (chat origins only). `soul.md`: the bot's name, voice
  * and character (chat and monitor origins). `owner.md`: the owner-observation notes (chat and monitor origins).
  * `context-map.md`: where the owner's repositories, documents and servers are (chat origins; lanes get its path).

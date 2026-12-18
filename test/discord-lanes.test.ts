@@ -12,9 +12,9 @@ import { titledThreadName, withoutThreadWord } from "../src/discord/thread-statu
 import { type DiscordChannelInfo, parseChannelInfo } from "../src/discord/transport";
 import { laneDiscardActionId, laneMergeActionId, lanePauseActionId, laneResumeActionId } from "../src/lanes/card";
 import { PROGRESS_INTERVAL_MS } from "../src/lanes/manager-constants";
-import { createLogger, type LogFields } from "../src/log";
+import { createLogger, type LogFields, type Logger } from "../src/log";
 import { redact } from "../src/redact";
-import { floorsSystemPrompt } from "../src/safety/prompt";
+import { spawnSystemPrompt } from "../src/safety/prompt";
 import type { LaneRow } from "../src/store/lane-rows";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
@@ -38,6 +38,7 @@ describe("discord-lanes", () => {
 	const CHANNEL_ORIGIN = `discord/ch/${CH}`;
 	const DM_ORIGIN = `discord/dm/${DM}`;
 	const signal = new AbortController().signal;
+	const quietLog: Logger = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 	type Create = Extract<FakeDiscordCall, { method: "createMessage" }>;
 	type Edit = Extract<FakeDiscordCall, { method: "editMessage" }>;
@@ -205,15 +206,14 @@ describe("discord-lanes", () => {
 			// The lane session uploads and is told to upload with the Discord tool.
 			const names = daemon.hostToolsFor(lane.originKey).map((tool) => tool.name);
 			expect(names).toContain("discord_send_file");
-			const prompt = floorsSystemPrompt(
-				"/s",
-				lane.originKey,
-				undefined,
-				undefined,
-				false,
-				false,
-				daemon.floorsSurfaceFor(lane.originKey),
-			);
+			const prompt = spawnSystemPrompt({
+				secretsDir: "/s",
+				originKey: lane.originKey,
+				sessionDir: join(home.dir, "prompt-session"),
+				surface: daemon.floorsSurfaceFor(lane.originKey),
+				now: Date.now(),
+				log: quietLog,
+			});
 			expect(prompt).toContain("discord_send_file");
 		});
 
@@ -379,15 +379,14 @@ describe("discord-lanes", () => {
 			expect(names).toContain("jabbu_monitor_add");
 			// A server thread needs no setting: the lane opens in its own channel.
 			expect(daemon.hostToolsFor(THREAD_ORIGIN).map((tool) => tool.name)).toContain("jabbu_work_start");
-			const prompt = floorsSystemPrompt(
-				"/s",
-				DM_ORIGIN,
-				undefined,
-				undefined,
-				false,
-				false,
-				daemon.floorsSurfaceFor(DM_ORIGIN),
-			);
+			const prompt = spawnSystemPrompt({
+				secretsDir: "/s",
+				originKey: DM_ORIGIN,
+				sessionDir: join(home.dir, "prompt-session"),
+				surface: daemon.floorsSurfaceFor(DM_ORIGIN),
+				now: Date.now(),
+				log: quietLog,
+			});
 			expect(prompt).toContain("channels.discord.laneChannelId");
 
 			const repo = makeRepo(repos);
