@@ -5120,4 +5120,28 @@ describe("mailbox: injected [자동 후속] waits for idle instead of steering",
 		driver.release();
 		await router.mailbox(ORIGIN).sweepIdle();
 	});
+
+	test("a fatal RPC settlement or broken-stream final recycles the driver before draining the next queued row", async () => {
+		driverOptions = { holdTurns: true };
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("first"));
+		const firstDriver = drivers[0] as SteerFailingDriver;
+
+		const queued = msg("[자동 후속] 다음 턴", { injected: true });
+		await router.route(queued);
+		expect(store.getInbound(queued.platformMessageId)?.state).toBe("pending");
+
+		await untilFinal(mailbox, firstDriver, () => {
+			firstDriver.failTurn("get_last_assistant_text failed: invalid get_last_assistant_text response");
+			void firstDriver.stop();
+			firstDriver.crashWith(null, "", { expected: true });
+		});
+		// Wait for the serialized #onExit -> #drain to spawn the fresh second driver.
+		for (let i = 0; i < 20 && drivers.length < 2; i++) await Promise.resolve();
+		expect(drivers).toHaveLength(2);
+		const secondDriver = drivers[1] as SteerFailingDriver;
+		expect(secondDriver.calls).toEqual(["openSession", P("[자동 후속] 다음 턴")]);
+		await untilFinal(mailbox, secondDriver, () => secondDriver.release());
+		expect(store.getInbound(queued.platformMessageId)?.state).toBe("answered");
+	});
 });

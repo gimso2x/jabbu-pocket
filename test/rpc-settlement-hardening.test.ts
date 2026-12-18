@@ -99,6 +99,23 @@ for (const data of [{ text: 123 }, { text: { bad: true } }]) {
 	});
 }
 
+test("a fatal settlement read stops the broken child and emits expected exit so callers detach", async () => {
+	const peer = new FakeOmpPeer();
+	peer.replies.set("get_last_assistant_text", () => ({ data: { text: 123 } }));
+	const { driver, finals, untilFinals } = await startPeerDriver(peer);
+	const exits: Array<{ expected: boolean }> = [];
+	driver.onExit((info) => exits.push({ expected: info.expected }));
+	const opRef = await driver.prompt("go");
+	peer.push(completed(opRef));
+	await untilFinals(1);
+	expect(finals[0]?.status).toBe("error");
+	expect(exits).toEqual([{ expected: true }]);
+	await Promise.resolve();
+	const err = await driver.prompt("next").catch((e: unknown) => e);
+	expect(err).toBeInstanceOf(OmpDriverError);
+	expect(err).toMatchObject({ code: "not_started" });
+});
+
 test("a protocol error during a held read ends the turn with one 'omp stream broken' final", async () => {
 	const peer = new FakeOmpPeer();
 	peer.replies.set("get_last_assistant_text", () => "hold");

@@ -111,11 +111,11 @@ function timedOut(error: string, totalTimeoutMs: number, attempts: number, fatal
 	};
 }
 
-/** Reads the final assistant text onto `final`, demoting to `error` when the child exited or the read failed fatally. */
+/** Reads the final assistant text onto `final`, demoting to `error` when the child exited or the read failed fatally. Returns true when the child's RPC channel failed fatally and must be stopped. */
 export async function applySettlementTextRead(
 	final: OmpFinal,
 	options: Omit<SettlementReadOptions, "onRetry"> & { opRef: string; log?: Logger },
-): Promise<void> {
+): Promise<boolean> {
 	const read = await readSettlementText({
 		...options,
 		onRetry: (attempt, error) =>
@@ -123,21 +123,22 @@ export async function applySettlementTextRead(
 	});
 	if (read.ok) {
 		final.text = stripToolCallMarkup(read.text);
-		return;
+		return false;
 	}
 	if (read.protocol) {
 		final.status = "error";
 		final.error = read.error;
-		return;
+		return true;
 	}
 	if (read.exited || read.fatal) {
 		final.status = "error";
 		final.error = `get_last_assistant_text failed: ${read.error}`;
-		return;
+		return read.fatal === true;
 	}
 	options.log?.warn("get_last_assistant_text_failed", {
 		opRef: options.opRef,
 		error: read.error,
 		attempts: read.attempts,
 	});
+	return false;
 }
