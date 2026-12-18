@@ -1,3 +1,5 @@
+import { prevGraphemeBoundary } from "../channel/grapheme";
+import { cutCodePointSafe } from "../channel/text";
 import { APPROVAL_OUTCOME_WORDS, APPROVAL_OUTCOMES } from "../core/approval-outcomes";
 import { GATE_LIMITS, gateText } from "../ops/gate-text";
 import { formatTypicalRange, typicalNote } from "../store/turn-duration";
@@ -90,6 +92,7 @@ import {
 export const SCRIPT = `${stripClientComments(
 	`const GATE_LIMITS = ${JSON.stringify(GATE_LIMITS)}, TURN_LABELS = ${JSON.stringify(TURN_LABELS)}, TURN_STATE_LABELS = ${JSON.stringify(TURN_STATE_LABELS)}, JOB_LABELS = ${JSON.stringify(JOB_LABELS)}, MONITOR_STAGES = ${JSON.stringify(MONITOR_STAGES)}, APPROVAL_OUTCOMES = ${JSON.stringify(APPROVAL_OUTCOMES)}, APPROVAL_OUTCOME_WORDS = ${JSON.stringify(APPROVAL_OUTCOME_WORDS)};
 const esc = ${esc.toString()};
+const prevGraphemeBoundary = ${prevGraphemeBoundary.toString()}, cutCodePointSafe = ${cutCodePointSafe.toString()};
 const monitorTook = ${monitorTook.toString()};
 const gateText = ${gateText.toString()};
 const alertText = ${alertText.toString()};
