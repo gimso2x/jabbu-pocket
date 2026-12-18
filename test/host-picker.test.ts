@@ -853,20 +853,25 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 
 	test("maps a linked git worktree through its main checkout in entry.repos and lanes.land", async () => {
 		const root = makeTempRoot();
-		const mainRepo = join(root, "my-wiki");
-		const wtDir = join(root, "my-wiki-plan-dashboard");
-		const wtGitDir = join(mainRepo, ".git", "worktrees", "my-wiki-plan-dashboard");
+		const mainRepo = join(root, "app-repo");
+		const wtDir = join(root, "app-repo-plan-dashboard");
+		const wtGitDir = join(mainRepo, ".git", "worktrees", "app-repo-plan-dashboard");
 		mkdirSync(wtGitDir, { recursive: true });
 		mkdirSync(wtDir, { recursive: true });
 		writeFileSync(join(wtGitDir, "commondir"), "../..\n");
 		writeFileSync(join(wtDir, ".git"), `gitdir: ${wtGitDir}\n`);
 
-		expect(resolveRemoteRepo(wtDir, "oci2", { repos: { [mainRepo]: "/remote/my-wiki/" } })).toBe("/remote/my-wiki");
+		expect(resolveRemoteRepo(wtDir, "hostb", { repos: { [mainRepo]: "/remote/app-repo/" } })).toBe("/remote/app-repo");
 		expect(
-			resolveRemoteRepo(wtDir, "oci2", {}, { [mainRepo]: { mode: "pr", remotes: { oci2: "/remote/land/my-wiki" } } }),
-		).toBe("/remote/land/my-wiki");
+			resolveRemoteRepo(
+				wtDir,
+				"hostb",
+				{},
+				{ [mainRepo]: { mode: "pr", remotes: { hostb: "/remote/land/app-repo" } } },
+			),
+		).toBe("/remote/land/app-repo");
 		expect(
-			resolveRemoteRepo(wtDir, "oci2", { repos: { [mainRepo]: "/remote/my-wiki", [wtDir]: "/remote/explicit-wt" } }),
+			resolveRemoteRepo(wtDir, "hostb", { repos: { [mainRepo]: "/remote/app-repo", [wtDir]: "/remote/explicit-wt" } }),
 		).toBe("/remote/explicit-wt");
 
 		const run: ProcessRunner = async () => probeAnswer({ freeMemGiB: 20, totalMemGiB: 24, load15: 0.3, workers: 0 });
@@ -875,36 +880,36 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 				specRepo: wtDir,
 				dispatchPool: { defaultAuto: true, localPenalty: 20 },
 				dispatchHosts: {
-					oci2: {
-						ssh: "oci2",
+					hostb: {
+						ssh: "hostb",
 						runtime: "ssh-omp",
 						workDir: "/remote",
 						pool: { enabled: true, weight: 10, maxWorkers: 3 },
-						repos: { [mainRepo]: "/remote/my-wiki" },
+						repos: { [mainRepo]: "/remote/app-repo" },
 					},
 				},
 				hostLoad: idleHostLoad(16, 1.0),
 				now: () => NOW,
 			}),
 		);
-		expect(picked).toMatchObject({ kind: "picked", host: "oci2", repo: "/remote/my-wiki", auto: true });
+		expect(picked).toMatchObject({ kind: "picked", host: "hostb", repo: "/remote/app-repo", auto: true });
 	});
 
 	test("maps a linked worktree of a --separate-git-dir main repo, and a bare git dir maps to nothing", () => {
 		const root = makeTempRoot();
-		const { mainRepo, wtDir } = separateGitCheckout(root, "sepwork", "sep.git");
+		const { mainRepo, wtDir } = separateGitCheckout(root, "sepdir", "sep.git");
 		// git does not write core.worktree on --separate-git-dir (verified on git 2.43.0): the checkout is named
 		// there by configuration, which is what the fix reads.
 		git(mainRepo, "config", "core.worktree", mainRepo);
 
-		const entry = { repos: { [mainRepo]: "/remote/sepwork" } };
-		expect(resolveRemoteRepo(wtDir, "oci2", entry)).toBe("/remote/sepwork");
+		const entry = { repos: { [mainRepo]: "/remote/sepdir" } };
+		expect(resolveRemoteRepo(wtDir, "hostb", entry)).toBe("/remote/sepdir");
 
 		// Without core.worktree the main checkout is undiscoverable from the common dir (even `git worktree list`
 		// reports the git dir as the main worktree): the mapping stays undefined, local-only, as before.
-		const second = separateGitCheckout(root, "sepwork2", "sep2.git");
+		const second = separateGitCheckout(root, "sepdir2", "sep2.git");
 		expect(
-			resolveRemoteRepo(second.wtDir, "oci2", { repos: { [second.mainRepo]: "/remote/sepwork2" } }),
+			resolveRemoteRepo(second.wtDir, "hostb", { repos: { [second.mainRepo]: "/remote/sepdir2" } }),
 		).toBeUndefined();
 
 		// A bare git dir has no core.worktree: a linked worktree pointing at it maps to nothing, not to the git dir.
@@ -916,12 +921,12 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 		writeFileSync(join(bareGit, "config"), "[core]\n\tbare = true\n");
 		writeFileSync(join(bareWtGitDir, "commondir"), "../..\n");
 		writeFileSync(join(bareWt, ".git"), `gitdir: ${bareWtGitDir}\n`);
-		expect(resolveRemoteRepo(bareWt, "oci2", entry)).toBeUndefined();
+		expect(resolveRemoteRepo(bareWt, "hostb", entry)).toBeUndefined();
 	});
 
 	test("r70 F6: a duplicate core.worktree keeps the last value, under a commented [core] header", () => {
 		const root = makeTempRoot();
-		const { mainRepo, wtDir } = separateGitCheckout(root, "sepwork-dup", "sep-dup.git");
+		const { mainRepo, wtDir } = separateGitCheckout(root, "sepdir-dup", "sep-dup.git");
 		git(mainRepo, "config", "core.worktree", mainRepo);
 		// Hand-edit the config the way a moved checkout leaves it: a stale line above the corrected one,
 		// and a trailing comment on the [core] header. The first value would map to the stale checkout.
@@ -930,25 +935,25 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 			.replace("[core]", "[core] # moved checkout")
 			.replace(`\tworktree = ${mainRepo}\n`, `\tworktree = /stale/old\n\tworktree = ${mainRepo}\n`);
 		writeFileSync(configPath, edited);
-		expect(resolveRemoteRepo(wtDir, "oci2", { repos: { [mainRepo]: "/remote/sepwork-dup" } })).toBe(
-			"/remote/sepwork-dup",
+		expect(resolveRemoteRepo(wtDir, "hostb", { repos: { [mainRepo]: "/remote/sepdir-dup" } })).toBe(
+			"/remote/sepdir-dup",
 		);
 	});
 
 	test("does not falsely match a submodule or a non-worktree look-alike directory", () => {
 		const root = makeTempRoot();
-		const mainRepo = join(root, "my-wiki");
+		const mainRepo = join(root, "app-repo");
 		const subDir = join(mainRepo, "vendor", "sub");
 		const subGitDir = join(mainRepo, ".git", "modules", "sub");
-		const lookAlike = join(root, "my-wiki-lookalike");
+		const lookAlike = join(root, "app-repo-lookalike");
 		mkdirSync(subGitDir, { recursive: true });
 		mkdirSync(subDir, { recursive: true });
 		mkdirSync(lookAlike, { recursive: true });
 		writeFileSync(join(subDir, ".git"), `gitdir: ${subGitDir}\n`);
 
-		const entry = { repos: { [mainRepo]: "/remote/my-wiki" } };
-		expect(resolveRemoteRepo(subDir, "oci2", entry)).toBeUndefined();
-		expect(resolveRemoteRepo(lookAlike, "oci2", entry)).toBeUndefined();
+		const entry = { repos: { [mainRepo]: "/remote/app-repo" } };
+		expect(resolveRemoteRepo(subDir, "hostb", entry)).toBeUndefined();
+		expect(resolveRemoteRepo(lookAlike, "hostb", entry)).toBeUndefined();
 	});
 
 	test("core.worktree: case-insensitive key, quoted values with escapes, and trailing comments (r69 F3)", () => {
@@ -977,7 +982,7 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 		const quote = (path: string): string => `"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 		const resolve = (config: string): string | undefined => {
 			writeFileSync(join(mainGit, "config"), config);
-			return resolveRemoteRepo(wt, "oci2", entry);
+			return resolveRemoteRepo(wt, "hostb", entry);
 		};
 
 		// The key is case-insensitive (git config keys are); a relative value resolves against the git dir.
