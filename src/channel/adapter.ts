@@ -14,6 +14,7 @@ export interface ChannelPolicy {
 	mentionFreeChannels?: readonly string[];
 	requireMention?: boolean;
 	peerHopLimit?: { turns: number; windowMinutes: number };
+	presets?: Readonly<Record<string, { label?: string | undefined }>> | undefined;
 }
 
 /** An owner message the daemon itself puts in (an auto-merge, `inject`), as typed: not escaped. */

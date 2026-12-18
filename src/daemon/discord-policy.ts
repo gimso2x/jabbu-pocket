@@ -45,7 +45,7 @@ export function applyLiveChannelsReload(
 	return changed;
 }
 
-/** What a reload hands the Discord adapter: the live policy keys (the idle-thread sweep reads `idleThreadArchive` from config itself) and the top-level peer hop cap (`channels.discord.logChannelId` and friends stay put). */
+/** What a reload hands the Discord adapter: the live policy keys (the idle-thread sweep reads `idleThreadArchive` from config itself), the top-level peer hop cap, and `presets` for `/preset` slash choices (`channels.discord.logChannelId` and friends stay put). */
 export function discordPolicyOf(config: JabbuConfig): ChannelPolicy {
 	const discord: DiscordConfig | undefined = config.channels.discord;
 	return {
@@ -53,5 +53,6 @@ export function discordPolicyOf(config: JabbuConfig): ChannelPolicy {
 		mentionFreeChannels: discord?.mentionFreeChannels ?? [],
 		requireMention: discord?.requireMention === true,
 		...(config.peerHopLimit === undefined ? {} : { peerHopLimit: config.peerHopLimit }),
+		presets: config.presets,
 	};
 }
