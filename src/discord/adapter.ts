@@ -64,6 +64,7 @@ export type { DiscordAdapterOptions } from "./adapter-options";
 import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { type BackfillCursors, DiscordBackfill, snowflakeTime } from "./backfill";
 import { seedBackfillTarget } from "./backfill-targets";
+import type { DiscordEmbed } from "./card";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
 import { isKnownThread, throwIfThreadDeleted } from "./deleted-thread";
@@ -1343,6 +1344,8 @@ export class DiscordAdapter implements ChannelAdapter {
 						failed.attempt = {
 							channelId,
 							content: part.content,
+							...(part.embeds === undefined ? {} : { embeds: part.embeds }),
+							...(messageReference === undefined ? {} : { replyToMessageId: messageReference.messageId }),
 							parts: parts.length,
 							attemptedAt,
 							botUserId,
@@ -1377,6 +1380,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		const lookup = await lookupPostedMessage(this.#transport, {
 			channelId: attempt.channelId,
 			content: attempt.content,
+			embeds: attempt.embeds as readonly DiscordEmbed[] | undefined,
+			replyToMessageId: attempt.replyToMessageId,
 			botUserId,
 			attemptedAt: attempt.attemptedAt,
 			priorSameContent: attempt.priorSameContent ?? 0,

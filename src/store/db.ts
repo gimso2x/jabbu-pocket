@@ -1917,6 +1917,25 @@ export class Store {
 	}
 
 	/**
+	 * Write-ahead before a resend continues after channel history confirmed more of a multi-message answer: records
+	 * the new resume point (`sentParts`, `replyTs`) on the in-flight row without a state change, so a crash before the
+	 * rest goes out leaves the confirmed parts on the row. A row no longer in flight, or a point not past the stored
+	 * one, throws `invalid_transition`.
+	 */
+	markDeliveryProgress(deliveryId: number, sentParts: number, replyTs?: string): DeliveryRow {
+		return this.db.transaction(() => {
+			const row = this.requireDelivery(deliveryId);
+			if (row.state !== "inflight") throw new StoreError("invalid_transition", `delivery ${row.state} on progress`);
+			if (!Number.isInteger(sentParts) || sentParts <= row.sentParts)
+				throw new StoreError("invalid_transition", "delivery progress must move forward");
+			this.db
+				.query("UPDATE deliveries SET sent_parts = ?, reply_ts = COALESCE(?, reply_ts) WHERE delivery_id = ?")
+				.run(sentParts, replyTs ?? null, deliveryId);
+			return this.requireDelivery(deliveryId);
+		})();
+	}
+
+	/**
 	 * A send whose outcome is unknown. Sticky; never resent or expired automatically (the owner resolves it with
 	 * `jabbu-pocket deliveries ack|resend`). `sentParts` records how much of a multi-message answer was already out, so a
 	 * `resend` continues after them instead of posting them twice, and `replyTs` (the first part's id of a top-level

@@ -380,6 +380,9 @@ DAmbiguous ==
 (* 채널 이력에서 그 파트가 없음을 끝까지 확인한 뒤, 다시 보내기 전에 자동 재전송 표지를 원장에 쓴다. *)
 (* 표지가 이미 있으면 다시 쓰지 못하고 failed_ambiguous로 남는다(DAmbiguous). 봇 계정 불일치·중복· *)
 (* 이력 읽기 실패도 이 동작 없이 DAmbiguous로 간다. *)
+(* 이력 확인은 실패한 시도 직후 펌프 안에서 일어나므로 행은 아직 inflight다: 확정(DConfirm)과 이 동작이 모두 inflight에서 *)
+(* 시작하고, 붙잡힌 failed_ambiguous를 이력으로 다시 열지 않는다(그 길은 DAck·DResend뿐). 부분 확정의 진행 기록 *)
+(* (markDeliveryProgress)은 inflight를 유지하고 이 모델의 변수를 바꾸지 않아 별도 동작으로 두지 않는다. *)
 DAutoResend ==
     /\ DReady /\ dstate = "inflight" /\ (BugAutoResendRepeat \/ ~autoResent)
     /\ dstate' = "inflight" /\ autoResent' = TRUE /\ autoResends' = autoResends + 1

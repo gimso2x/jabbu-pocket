@@ -1,5 +1,7 @@
 // Reads Discord channel history newest-page first to decide whether an ambiguously failed post is already there.
 import { snowflakeTime } from "./backfill";
+import type { DiscordEmbed } from "./card";
+import type { DiscordInboundEmbed } from "./message-ref";
 import type { DiscordMessageEvent, DiscordTransport } from "./transport";
 
 const PAGE_LIMIT = 100;
@@ -15,17 +17,48 @@ export interface HistoryLookupInput {
 	channelId: string;
 	/** Exact rendered content of the part whose post failed. */
 	content: string;
+	/** Embeds of that part (a card); the message must carry the same ones, none when absent. */
+	embeds?: readonly DiscordEmbed[] | undefined;
+	/** The message the failed post replied to (`message_reference`); absent for a plain post. */
+	replyToMessageId?: string | undefined;
 	botUserId: string;
 	attemptedAt: number;
-	/** Earlier parts already out with this same exact content (must see one more message than that). */
+	/** Earlier parts already out with this same exact content: the part cannot be told from them, so it is unknown. */
 	priorSameContent?: number | undefined;
 }
 
+const embedKey = (embed: DiscordInboundEmbed): string =>
+	JSON.stringify([
+		embed.title ?? "",
+		embed.description ?? "",
+		(embed.fields ?? []).map((field) => [field.name ?? "", field.value ?? ""]),
+		embed.image?.url ?? "",
+		embed.color ?? 0,
+	]);
+
+function sameEmbeds(
+	posted: ReadonlyArray<DiscordInboundEmbed> | undefined,
+	expected: readonly DiscordEmbed[] | undefined,
+): boolean {
+	const want = expected ?? [];
+	const have = posted ?? [];
+	return want.length === have.length && want.every((embed, index) => embedKey(embed) === embedKey(have[index] ?? {}));
+}
+
+/** The kind and reply target this part was posted with: a plain post is type 0; a reply is type 19 naming its target. */
+function sameShape(message: DiscordMessageEvent, replyToMessageId: string | undefined): boolean {
+	if (replyToMessageId === undefined) return message.type === 0 && message.message_reference === undefined;
+	// `fail_if_not_exists: false` posts a plain message when the target is gone by then.
+	if (message.type === 0) return message.message_reference === undefined;
+	return message.type === 19 && message.message_reference?.message_id === replyToMessageId;
+}
+
 /**
- * Scans at most `MAX_PAGES` pages of channel history back to `attemptedAt - CLOCK_SKEW_MS` for a plain (type 0),
- * non-webhook message by this bot whose content exactly matches. One match confirms it; zero matches with a
- * complete range is an absence; duplicates, another author, unreadable/empty pages, bad ordering or a range that
- * hits the page cap are unknown, never "absent".
+ * Scans at most `MAX_PAGES` pages of channel history back to `attemptedAt - CLOCK_SKEW_MS` for a non-webhook message
+ * posted since then whose content, embeds and reply target all match what the part was posted with (a plain post is
+ * type 0, a reply type 19). One match confirms it; zero matches with a complete range is an absence; duplicates,
+ * another author, an earlier same-content part, unreadable/empty pages, bad ordering or a range that hits the page cap
+ * are unknown, never "absent".
  */
 export async function lookupPostedMessage(
 	transport: Pick<DiscordTransport, "listMessages">,
@@ -33,6 +66,8 @@ export async function lookupPostedMessage(
 ): Promise<HistoryLookup> {
 	const priorSame = input.priorSameContent ?? 0;
 	if (!Number.isInteger(priorSame) || priorSame < 0) return { kind: "unknown", reason: "invalid_prior" };
+	if (priorSame > 0) return { kind: "unknown", reason: "prior_same_content" };
+	const since = input.attemptedAt - CLOCK_SKEW_MS;
 	let before: string | undefined;
 	const matchedIds: string[] = [];
 	for (let pageNumber = 0; pageNumber < MAX_PAGES; pageNumber++) {
@@ -68,23 +103,20 @@ export async function lookupPostedMessage(
 			if (typeof message.content !== "string" || typeof message.type !== "number")
 				return { kind: "unknown", reason: "invalid_message" };
 			if (typeof message.author?.id !== "string") return { kind: "unknown", reason: "invalid_message" };
-			const plain = message.type === 0;
 			const webhook = message.webhook_id !== undefined && message.webhook_id !== null;
-			if (!plain || webhook || message.content !== input.content) continue;
+			if (webhook || message.content !== input.content) continue;
+			if (!sameShape(message, input.replyToMessageId) || !sameEmbeds(message.embeds, input.embeds)) continue;
+			if (snowflakeTime(message.id) < since) continue;
 			if (message.author.id !== input.botUserId) return { kind: "unknown", reason: "author_mismatch" };
 			matchedIds.push(message.id);
 		}
 		const oldest = direction === "desc" ? page[page.length - 1] : page[0];
 		if (oldest === undefined) return { kind: "unknown", reason: "empty_page" };
-		if (page.length < PAGE_LIMIT || snowflakeTime(oldest.id) <= input.attemptedAt - CLOCK_SKEW_MS) {
+		if (page.length < PAGE_LIMIT || snowflakeTime(oldest.id) <= since) {
 			if (!Number.isFinite(snowflakeTime(oldest.id))) return { kind: "unknown", reason: "invalid_id" };
-			if (matchedIds.length === priorSame) return { kind: "absent" };
-			if (matchedIds.length === priorSame + 1) {
-				let newest = matchedIds[0] as string;
-				for (const id of matchedIds) if (BigInt(id) > BigInt(newest)) newest = id;
-				return { kind: "found", messageId: newest };
-			}
-			return { kind: "unknown", reason: matchedIds.length > priorSame + 1 ? "duplicate" : "prior_mismatch" };
+			const [only, ...more] = matchedIds;
+			if (only === undefined) return { kind: "absent" };
+			return more.length === 0 ? { kind: "found", messageId: only } : { kind: "unknown", reason: "duplicate" };
 		}
 		before = oldest.id;
 	}

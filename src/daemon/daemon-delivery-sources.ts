@@ -70,6 +70,9 @@ export function deliverySources(
 		recordAutoResend: (deliveryId, sentParts, replyTs) => {
 			store.markAutoResend(deliveryId, sentParts, replyTs);
 		},
+		recordProgress: (deliveryId, sentParts, replyTs) => {
+			store.markDeliveryProgress(deliveryId, sentParts, replyTs);
+		},
 		defer: (deliveryId, error, retry) => store.deferDelivery(deliveryId, error, retry).state === "expired",
 	});
 }

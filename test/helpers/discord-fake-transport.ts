@@ -1,4 +1,5 @@
 import { DiscordCallError } from "../../src/channel/discord-errors";
+import { snowflakeAt } from "../../src/channel/discord-ids";
 import { downloadDiscordAttachment } from "../../src/discord/attachments";
 import type { CreateForumPostArgs } from "../../src/discord/forum-tags";
 import { FAKE_ID_BASE } from "../../src/discord/test-transport";
@@ -55,7 +56,7 @@ export class FakeDiscordTransport implements DiscordTransport {
 	readonly failNext: Partial<Record<FakeDiscordCall["method"] | "triggerTyping", Error[]>> = {};
 	/** Channels `triggerTyping` was called for, in order; kept apart from `calls`, which log the message path. */
 	readonly typing: string[] = [];
-	/** Canned channel history for `listMessages`: `history[<channel>]`, any order (served oldest-first). */
+	/** Canned channel history for `listMessages`: `history[<channel>]`, any order (served newest-first, or oldest-first after a cursor). */
 	readonly history: Map<string, DiscordMessageEvent[]> = new Map();
 	/** CDN files `downloadAttachment` serves, by URL (anything else is a 404). */
 	readonly downloads: Map<string, Uint8Array> = new Map();
@@ -78,6 +79,8 @@ export class FakeDiscordTransport implements DiscordTransport {
 	readonly #botUserId: string;
 	readonly #applicationId: string;
 	#seq = 0n;
+	/** Set: minted ids are snowflakes stamped with this clock (a history scan reads their time), else `FAKE_ID_BASE` + n. */
+	idClock: (() => number) | undefined;
 
 	constructor(ids: { botUserId?: string; applicationId?: string } = {}) {
 		this.#botUserId = ids.botUserId ?? "500000000000000000";
@@ -109,6 +112,7 @@ export class FakeDiscordTransport implements DiscordTransport {
 
 	#nextId(): string {
 		this.#seq += 1n;
+		if (this.idClock !== undefined) return String(BigInt(snowflakeAt(this.idClock())) + this.#seq);
 		return String(FAKE_ID_BASE + this.#seq);
 	}
 
@@ -224,9 +228,13 @@ export class FakeDiscordTransport implements DiscordTransport {
 		const matching = (this.history.get(args.channelId) ?? [])
 			.filter((m) => (after === undefined || BigInt(m.id) > after) && (before === undefined || BigInt(m.id) < before))
 			.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
-		// `after` pages from the oldest matching id (backfill); no cursor or `before` takes the newest page.
-		const page = after !== undefined ? matching.slice(0, limit) : matching.slice(-limit);
-		return page.map((m) => ({ ...m }));
+		// `after` pages from the oldest matching id (backfill, oldest first); no cursor or `before` takes the newest page,
+		// newest first, as Discord's `GET /channels/{id}/messages` does.
+		if (after !== undefined) return matching.slice(0, limit).map((m) => ({ ...m }));
+		return matching
+			.slice(-limit)
+			.reverse()
+			.map((m) => ({ ...m }));
 	}
 
 	async uploadFile(args: UploadFileArgs): Promise<{ id: string }> {

@@ -7,6 +7,10 @@ export interface DeliveryAttempt {
 	channelId: string;
 	/** The exact rendered content of the part whose post failed. */
 	content: string;
+	/** Embeds of that part (a card), none for a text part. */
+	embeds?: readonly unknown[] | undefined;
+	/** The message the failed post replied to; absent for a plain post. */
+	replyToMessageId?: string | undefined;
 	/** Total parts of the rendered answer. */
 	parts: number;
 	/** Epoch ms when the failed post was attempted (the history scan's floor is minus clock skew). */
@@ -15,7 +19,7 @@ export interface DeliveryAttempt {
 	botUserId?: string | undefined;
 	/** Top-level answer (part 1 sets the reply anchor for later parts). */
 	topLevel: boolean;
-	/** Earlier rendered parts of this answer with the same exact content already posted before this attempt. */
+	/** Earlier rendered parts of this answer with the same exact content already posted before this attempt (the history check holds then). */
 	priorSameContent?: number | undefined;
 }
 

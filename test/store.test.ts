@@ -678,6 +678,24 @@ describe("store", () => {
 			expect(() => store.markAutoResend(id)).toThrow(StoreError);
 		});
 
+		test("markDeliveryProgress moves the resume point of an in-flight row forward, and nothing else", () => {
+			const store = open();
+			const id = seedDelivery(store);
+			expect(() => store.markDeliveryProgress(id, 1, "1.1")).toThrow(StoreError);
+			store.claimDue();
+			expect(store.markDeliveryProgress(id, 1, "1.1")).toMatchObject({
+				state: "inflight",
+				autoResent: false,
+				sentParts: 1,
+				replyTs: "1.1",
+			});
+			expect(store.markDeliveryProgress(id, 2)).toMatchObject({ sentParts: 2, replyTs: "1.1" });
+			expect(() => store.markDeliveryProgress(id, 2)).toThrow(StoreError);
+			expect(() => store.markDeliveryProgress(id, 1)).toThrow(StoreError);
+			store.markAmbiguous(id, "timeout", 2, "1.1");
+			expect(() => store.markDeliveryProgress(id, 3)).toThrow(StoreError);
+		});
+
 		test("failed_ambiguous is sticky: more failures, claims, sweeps and 48h do not move it", () => {
 			const store = open();
 			const id = seedDelivery(store);
