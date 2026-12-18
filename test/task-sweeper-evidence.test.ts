@@ -25,6 +25,8 @@ export function repoOn(branch: string, prefix = "jabbu-overlap-"): string {
 	return repo;
 }
 
+const CHANGED = { ok: true as const, paths: ["README.md", "new file.txt", "src/a.ts"] };
+
 describe("taskChangedPaths", () => {
 	/** On a task branch: one committed file, one modified tracked file, one untracked file, one docs/tasks file. */
 	function work(repo: string): void {
@@ -42,10 +44,7 @@ describe("taskChangedPaths", () => {
 	test("AC-4b: a repository without main falls back to master", async () => {
 		const repo = repoOn("master");
 		work(repo);
-		expect(await taskChangedPaths(repo, realProcessRunner)).toEqual({
-			ok: true,
-			paths: ["README.md", "new file.txt", "src/a.ts"],
-		});
+		expect(await taskChangedPaths(repo, realProcessRunner)).toEqual(CHANGED);
 	});
 
 	test("AC-4b: a clone uses origin/HEAD before main or master", async () => {
@@ -54,10 +53,7 @@ describe("taskChangedPaths", () => {
 		repoRoots.push(clone);
 		gitFixture(tmpdir(), "clone", "-q", upstream, clone);
 		work(clone);
-		expect(await taskChangedPaths(clone, realProcessRunner)).toEqual({
-			ok: true,
-			paths: ["README.md", "new file.txt", "src/a.ts"],
-		});
+		expect(await taskChangedPaths(clone, realProcessRunner)).toEqual(CHANGED);
 	});
 
 	test("AC-4b: no base branch at all is a failure with a reason", async () => {

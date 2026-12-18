@@ -54,7 +54,10 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-hb-clock-"));
 	});
 
+	const stores: Store[] = [];
+
 	afterEach(() => {
+		for (const store of stores.splice(0)) store.close();
 		rmSync(dir, { recursive: true, force: true });
 	});
 
@@ -66,16 +69,13 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		expect(legacy?.seq).toBeUndefined();
 
 		const writer = new SweepHeartbeatWriter(dir);
-		try {
-			writer.beat(baseWall + 15_000, { draining: false });
-			expect(readSweepHeartbeat(dir)?.seq).toBe(1);
-			writer.beat(baseWall + 30_000, { draining: true });
-			const latest = readSweepHeartbeat(dir);
-			expect(latest?.seq).toBe(2);
-			expect(latest?.draining).toBe(true);
-		} finally {
-			writer.stop();
-		}
+		writer.beat(baseWall + 15_000, { draining: false });
+		expect(readSweepHeartbeat(dir)?.seq).toBe(1);
+		writer.beat(baseWall + 30_000, { draining: true });
+		const latest = readSweepHeartbeat(dir);
+		expect(latest?.seq).toBe(2);
+		expect(latest?.draining).toBe(true);
+		writer.stop();
 	});
 
 	test("judgeSweepHeartbeat tolerates forward NTP jump (+10m) within monotonic window and still trips on genuine monotonic stall", () => {
@@ -92,8 +92,13 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		});
 
 		// System wall clock jumps +10m forward while monotonic clock advanced only +1s -> live clock jump, NOT stalled.
-		const forward = judgeSweepHeartbeat(dir, beat, baseWall + 605_000, { observer, monoNow: 2_000 });
-		expect(forward).toEqual({ status: "fresh", rawAgeMs: 605_000, ageMs: 1_000, advanced: false, clockJump: true });
+		expect(judgeSweepHeartbeat(dir, beat, baseWall + 605_000, { observer, monoNow: 2_000 })).toEqual({
+			status: "fresh",
+			rawAgeMs: 605_000,
+			ageMs: 1_000,
+			advanced: false,
+			clockJump: true,
+		});
 
 		// Real freeze past SWEEP_STALLED_MS on the monotonic clock -> genuine stall opens despite jump tolerance.
 		const stalled = judgeSweepHeartbeat(dir, beat, baseWall + 655_000, {
@@ -110,8 +115,7 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		expect(judgeSweepHeartbeat(dir, beat1, baseWall + 1_000, { observer, monoNow: 10_000 }).status).toBe("fresh");
 
 		// Wall clock jumps backward 2 hours -> old beat appears 2h in the future, tolerated as clockJump while mono is fresh.
-		const jumpedBack = judgeSweepHeartbeat(dir, beat1, baseWall - 7_200_000, { observer, monoNow: 11_000 });
-		expect(jumpedBack).toEqual({
+		expect(judgeSweepHeartbeat(dir, beat1, baseWall - 7_200_000, { observer, monoNow: 11_000 })).toEqual({
 			status: "fresh",
 			rawAgeMs: 7_199_000 * -1 - 1_000,
 			ageMs: 1_000,
@@ -203,57 +207,36 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 	});
 
 	test("GateSweep uses options.monoNow so forward NTP wall jump does not trigger false sweep_stalled alert", async () => {
-		writeGateStamps(baseWall);
+		const { clocks, sweep, notices, expectStalled } = sweepFixture();
+		await sweep.sweep();
+		expect(notices).toEqual([]);
 
-		let wall = baseWall + 5_000;
-		let mono = 1_000;
-		const { sweep, notices, store } = gateSweepCtx(
-			() => wall,
-			() => mono,
-		);
-		try {
-			await sweep.sweep();
-			expect(notices).toEqual([]);
+		// Forward NTP jump (+10m wall, +2s mono): backup stamp also refreshed so only sweep_stalled is under test.
+		clocks.move(600_000, 2_000, true);
+		await sweep.sweep();
+		expect(notices).toEqual([]);
 
-			// Forward NTP jump (+10m wall, +2s mono): backup stamp also refreshed so only sweep_stalled is under test.
-			wall += 600_000;
-			mono += 2_000;
-			writeFileSync(
-				join(dir, "backups", STAMP_FILE),
-				`ts=${new Date(wall).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
-			);
-			await sweep.sweep();
-			expect(notices).toEqual([]);
-
-			// Genuine monotonic freeze past SWEEP_STALLED_MS: alert fires once.
-			wall += SWEEP_STALLED_MS + 1_000;
-			mono += SWEEP_STALLED_MS + 1_000;
-			await sweep.sweep();
-			expect(notices).toHaveLength(1);
-			expect(notices[0]).toContain("sweep_stalled");
-		} finally {
-			store.close();
-		}
+		// Genuine monotonic freeze past SWEEP_STALLED_MS: alert fires once.
+		clocks.move(SWEEP_STALLED_MS + 1_000, SWEEP_STALLED_MS + 1_000);
+		await expectStalled();
 	});
+
+	function refreshBackupStamp(stampTs: number): void {
+		const ts = new Date(stampTs).toISOString();
+		writeFileSync(
+			join(dir, "backups", STAMP_FILE),
+			`ts=${ts} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
+		);
+	}
 
 	/** Heartbeat + backup fixtures frozen at `stampTs`; the backup stamp refreshes to a new wall time. */
 	function writeGateStamps(stampTs: number): void {
 		mkdirSync(join(dir, "backups"), { recursive: true });
 		writeFileSync(join(dir, "backups", "jabbu-x.db"), "x");
-		writeFileSync(
-			join(dir, "backups", STAMP_FILE),
-			`ts=${new Date(stampTs).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
-		);
+		refreshBackupStamp(stampTs);
 		writeFileSync(
 			join(dir, SWEEP_HEARTBEAT_FILE),
 			`ts=${new Date(stampTs).toISOString()} loop_ms=2 seq=1 draining=0\n`,
-		);
-	}
-
-	function refreshBackupStamp(stampTs: number): void {
-		writeFileSync(
-			join(dir, "backups", STAMP_FILE),
-			`ts=${new Date(stampTs).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
 		);
 	}
 
@@ -293,56 +276,56 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		return { sweep: new GateSweep(ctx), notices, store };
 	}
 
-	test("GateSweep without options.monoNow reads the real monotonic clock, so a backward wall jump still opens sweep_stalled (r48 F1)", async () => {
+	/** A GateSweep over fixtures frozen at baseWall; `clocks` holds the wall/mono readings the test moves by hand. */
+	function sweepFixture(globalMono = false) {
 		writeGateStamps(baseWall);
-		let wall = baseWall + 5_000;
-		let mono = 1_000;
-		const { sweep, notices, store } = gateSweepCtx(() => wall);
+		const clocks = {
+			wall: baseWall + 5_000,
+			mono: 1_000,
+			move(dWall: number, dMono: number, refresh = false) {
+				this.wall += dWall;
+				this.mono += dMono;
+				if (refresh) refreshBackupStamp(this.wall);
+			},
+		};
+		const made = gateSweepCtx(() => clocks.wall, globalMono ? undefined : () => clocks.mono);
+		stores.push(made.store);
+		const expectStalled = async () => {
+			await made.sweep.sweep();
+			expect(made.notices).toHaveLength(1);
+			expect(made.notices[0]).toContain("sweep_stalled");
+		};
+		return { ...made, clocks, expectStalled };
+	}
+
+	test("GateSweep without options.monoNow reads the real monotonic clock, so a backward wall jump still opens sweep_stalled (r48 F1)", async () => {
+		const { clocks, sweep, notices, expectStalled } = sweepFixture(true);
 		// Production wires no monoNow: the only monotonic source is the global performance.now, driven here with a
 		// controllable fake (restored below) so the test can advance real time past SWEEP_STALLED_MS at once.
 		const realNow = performance.now;
 		try {
-			performance.now = () => mono;
+			performance.now = () => clocks.mono;
 			await sweep.sweep();
 			expect(notices).toEqual([]);
 
 			// Backward wall jump (-2h) with the stamp frozen: the wall falls behind the stamp while the monotonic
 			// clock keeps advancing, so the clock-jump escape expires and the dead sweep opens the gate.
-			wall -= 7_200_000;
-			mono += SWEEP_STALLED_MS + 1_000;
-			refreshBackupStamp(wall); // only sweep_stalled is under test
-			await sweep.sweep();
-			expect(notices).toHaveLength(1);
-			expect(notices[0]).toContain("sweep_stalled");
+			clocks.move(-7_200_000, SWEEP_STALLED_MS + 1_000, true);
+			await expectStalled();
 		} finally {
 			performance.now = realNow;
-			store.close();
 		}
 	});
 
 	test("GateSweep still evaluates gates after a backward wall jump while the monotonic clock advances (r48 F2)", async () => {
-		writeGateStamps(baseWall);
-		let wall = baseWall + 5_000;
-		let mono = 1_000;
-		const { sweep, notices, store } = gateSweepCtx(
-			() => wall,
-			() => mono,
-		);
-		try {
-			await sweep.sweep();
-			expect(notices).toEqual([]);
+		const { clocks, sweep, notices, expectStalled } = sweepFixture();
+		await sweep.sweep();
+		expect(notices).toEqual([]);
 
-			// Backward wall jump (-2h): the old wall-clock throttle would return early for ~2h; the monotonic
-			// throttle lets this sweep evaluate, and the frozen stamp opens sweep_stalled.
-			wall -= 7_200_000;
-			mono += SWEEP_STALLED_MS + 1_000;
-			refreshBackupStamp(wall); // only sweep_stalled is under test
-			await sweep.sweep();
-			expect(notices).toHaveLength(1);
-			expect(notices[0]).toContain("sweep_stalled");
-		} finally {
-			store.close();
-		}
+		// Backward wall jump (-2h): the old wall-clock throttle would return early for ~2h; the monotonic
+		// throttle lets this sweep evaluate, and the frozen stamp opens sweep_stalled.
+		clocks.move(-7_200_000, SWEEP_STALLED_MS + 1_000, true);
+		await expectStalled();
 	});
 
 	test("doctor checks (checkSweepHeartbeat & checkDiscordGateway) tolerate proven clock jumps", () => {
@@ -356,31 +339,22 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		const sweepWarns: string[] = [];
 		const gwReports: Array<{ ok: boolean; detail: string }> = [];
 
-		checkSweepHeartbeat(dir, (n, d) => sweepWarns.push(`${n}:${d}`), baseWall + 5_000, observer, 1_000);
-		checkDiscordGateway(
-			dir,
-			cfg,
-			(ok, _n, detail) => gwReports.push({ ok, detail }),
-			baseWall + 5_000,
-			observer,
-			1_000,
-		);
+		const sweepAt = (now: number, mono: number) =>
+			checkSweepHeartbeat(dir, (n, d) => sweepWarns.push(`${n}:${d}`), now, observer, mono);
+		const gatewayAt = (now: number, mono: number) =>
+			checkDiscordGateway(dir, cfg, (ok, _n, detail) => gwReports.push({ ok, detail }), now, observer, mono);
+
+		sweepAt(baseWall + 5_000, 1_000);
+		gatewayAt(baseWall + 5_000, 1_000);
 		expect(sweepWarns).toEqual([]);
 		expect(gwReports).toHaveLength(1);
 		expect(gwReports[0]?.ok).toBe(true);
 
 		// Forward NTP jump (+10m wall, +1s mono): sweep stay silent; backward NTP jump (-2h wall, +2s mono): gateway still reports connected.
-		checkSweepHeartbeat(dir, (n, d) => sweepWarns.push(`${n}:${d}`), baseWall + 605_000, observer, 2_000);
+		sweepAt(baseWall + 605_000, 2_000);
 		expect(sweepWarns).toEqual([]);
 
-		checkDiscordGateway(
-			dir,
-			cfg,
-			(ok, _n, detail) => gwReports.push({ ok, detail }),
-			baseWall - 7_200_000,
-			observer,
-			3_000,
-		);
+		gatewayAt(baseWall - 7_200_000, 3_000);
 		expect(gwReports).toHaveLength(2);
 		expect(gwReports[1]?.ok).toBe(true);
 	});
@@ -397,10 +371,14 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 			join(peerForged, SWEEP_HEARTBEAT_FILE),
 			`ts=${new Date(baseWall + 300_000).toISOString()} loop_ms=1 seq=1\n`,
 		);
-		const peers: PeerInstall[] = [
-			{ name: "jump", home: peerJump, workspaceDir: join(peerJump, "w"), timezone: "UTC" },
-			{ name: "forged", home: peerForged, workspaceDir: join(peerForged, "w"), timezone: "UTC" },
-		];
+		const peers = [peerJump, peerForged].map(
+			(home, i): PeerInstall => ({
+				name: ["jump", "forged"][i] ?? "",
+				home,
+				workspaceDir: join(home, "w"),
+				timezone: "UTC",
+			}),
+		);
 		const observer = new HeartbeatObserver();
 
 		// First poll: jump is alive (5s old), forged is NOT running with unclamped negative age.
@@ -419,8 +397,7 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 			join(peerForged, SWEEP_HEARTBEAT_FILE),
 			`ts=${new Date(baseWall + 315_000).toISOString()} loop_ms=1 seq=2\n`,
 		);
-		const third = readPeerHealth(peers, baseWall + 620_000, observer, 17_000);
-		expect(third[1]?.running).toBe(true);
+		expect(readPeerHealth(peers, baseWall + 620_000, observer, 17_000)[1]?.running).toBe(true);
 	});
 
 	test("readPeerHealth does not report a peer as running on a pid reused after its lock's startedAt (r43 F4)", () => {
@@ -449,52 +426,43 @@ describe("JumpGuardedClock: jump-guarded effective now (r50 F2/F3)", () => {
 	const WALL = 1_700_000_000_000;
 	const MONO = 5_000;
 	const HOUR = 3_600_000;
-
-	test("a forward wall jump is capped at the mono-implied wall time", () => {
+	/** A guard that has seen the first sample; `step(dWall, dMono)` moves both clocks and guards the new wall. */
+	function seeded(withMono = true) {
 		const guard = new JumpGuardedClock();
 		let wall = WALL;
 		let mono = MONO;
-		const clock = { now: () => wall, monoNow: () => mono };
-		expect(guard.guard(wall, clock)).toEqual({ effective: WALL, mono: MONO });
+		const clock = withMono ? { now: () => wall, monoNow: () => mono } : { now: () => wall };
+		const first = guard.guard(wall, clock);
+		const step = (dWall: number, dMono: number) => {
+			wall += dWall;
+			mono += dMono;
+			return guard.guard(wall, clock);
+		};
+		return { first, step };
+	}
+
+	test("a forward wall jump is capped at the mono-implied wall time", () => {
+		const { first, step } = seeded();
+		expect(first).toEqual({ effective: WALL, mono: MONO });
 		// +2h wall step with 1s really passing: the effective now advances ~1s, not 2h.
-		wall += 2 * HOUR;
-		mono += 1_000;
-		expect(guard.guard(wall, clock)).toEqual({ effective: WALL + 1_000 + 5_000, mono: MONO + 1_000 });
+		expect(step(2 * HOUR, 1_000)).toEqual({ effective: WALL + 1_000 + 5_000, mono: MONO + 1_000 });
 	});
 
 	test("a backward wall jump behaves like wall time", () => {
-		const guard = new JumpGuardedClock();
-		let wall = WALL;
-		let mono = MONO;
-		const clock = { now: () => wall, monoNow: () => mono };
-		guard.guard(wall, clock);
-		wall -= 2 * HOUR;
-		mono += 1_000;
-		expect(guard.guard(wall, clock)).toEqual({ effective: WALL - 2 * HOUR, mono: MONO + 1_000 });
+		expect(seeded().step(-2 * HOUR, 1_000)).toEqual({ effective: WALL - 2 * HOUR, mono: MONO + 1_000 });
 	});
 
 	test("without a mono source the guard passes wall time through", () => {
-		const guard = new JumpGuardedClock();
-		let wall = WALL;
-		const clock = { now: () => wall };
-		expect(guard.guard(wall, clock)).toEqual({ effective: WALL, mono: WALL });
-		wall += 2 * HOUR;
-		expect(guard.guard(wall, clock)).toEqual({ effective: WALL + 2 * HOUR, mono: WALL + 2 * HOUR });
+		const { first, step } = seeded(false);
+		expect(first).toEqual({ effective: WALL, mono: WALL });
+		expect(step(2 * HOUR, 0)).toEqual({ effective: WALL + 2 * HOUR, mono: WALL + 2 * HOUR });
 	});
 
 	test("a jump inside the 5s tolerance passes through", () => {
-		const guard = new JumpGuardedClock();
-		let wall = WALL;
-		let mono = MONO;
-		const clock = { now: () => wall, monoNow: () => mono };
-		guard.guard(wall, clock);
-		wall += 4_000;
-		mono += 4_000;
-		expect(guard.guard(wall, clock).effective).toBe(WALL + 4_000);
+		expect(seeded().step(4_000, 4_000).effective).toBe(WALL + 4_000);
 	});
 });
 
-const WATCHDOG = join(import.meta.dir, "..", "src", "daemon", "watchdog.ts");
 const STALL_MS = 1_000;
 
 /**
@@ -505,7 +473,7 @@ const STALL_MS = 1_000;
  * overrides the stall limit and the kill grace (`{ stallMs, killGraceMs }`).
  */
 const CHILD = `
-import { startWatchdog } from ${JSON.stringify(WATCHDOG)};
+import { startWatchdog } from ${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "watchdog.ts"))};
 const [mode, logPath, override] = process.argv.slice(2);
 const { stallMs = ${STALL_MS}, killGraceMs } = JSON.parse(override ?? "{}");
 const watchdog = startWatchdog({ stallMs, beatMs: 100, logPath, killGraceMs });
@@ -644,13 +612,18 @@ describe("runDaemon exit record (real daemon process)", () => {
 		home.remove();
 	});
 	const logFile = () => readFileSync(join(home.dir, "logs", "jabbu.log"), "utf8");
+	const expectLog = (has: string[], hasNot: string[] = []) => {
+		for (const line of has) expect(logFile()).toContain(line);
+		for (const line of hasNot) expect(logFile()).not.toContain(line);
+	};
+	const boot = (env?: Record<string, string>) => spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), env);
 
 	for (const [hook, kind] of [
 		["rejection", "unhandledRejection"],
 		["exception", "uncaughtException"],
 	] as const) {
 		test(`an ${kind} leaves one daemon_fatal line in jabbu.log and exits 1`, async () => {
-			const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_FATAL: hook });
+			const daemon = boot({ JABBU_TEST_FATAL: hook });
 			expect(await daemon.exited).toBe(1);
 			const fatal = logFile()
 				.split("\n")
@@ -658,28 +631,23 @@ describe("runDaemon exit record (real daemon process)", () => {
 			expect(fatal).toHaveLength(1);
 			expect(fatal[0]).toContain(`kind=${kind}`);
 			expect(fatal[0]).toContain("test_fatal");
-			expect(logFile()).toContain("event=daemon_exit code=1");
+			expectLog(["event=daemon_exit code=1"]);
 			await daemon.waitLog(/event=daemon_fatal/);
 		}, 30_000);
 	}
 
 	test("a main thread stuck while the daemon boots is killed by the watchdog too", async () => {
-		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), {
-			JABBU_TEST_START_STALL: "1",
-			JABBU_WATCHDOG_STALL_MS: "200",
-		});
-		const line = await daemon.waitLog(/watchdog_kill/, 15_000);
-		expect(line).toContain("watchdog_kill");
+		const daemon = boot({ JABBU_TEST_START_STALL: "1", JABBU_WATCHDOG_STALL_MS: "200" });
+		expect(await daemon.waitLog(/watchdog_kill/, 15_000)).toContain("watchdog_kill");
 		expect(await daemon.exited).toBe(137);
 	}, 30_000);
 
 	test("a SIGTERM stop records daemon_exit code=0", async () => {
-		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"));
+		const daemon = boot();
 		await daemon.waitLog(/event=daemon_ready/);
 		daemon.signal("SIGTERM");
 		expect(await daemon.exited).toBe(0);
-		expect(logFile()).toContain("event=daemon_exit code=0");
-		expect(logFile()).not.toContain("daemon_fatal");
+		expectLog(["event=daemon_exit code=0"], ["daemon_fatal"]);
 		await daemon.waitLog(/event=daemon_exit code=0/);
 	}, 30_000);
 
@@ -689,40 +657,33 @@ describe("runDaemon exit record (real daemon process)", () => {
 			join(home.dir, "config.json"),
 			JSON.stringify({ ...config, agent: "agy", ompExecutable: join(home.dir, "no-such-omp") }),
 		);
-		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"));
+		const daemon = boot();
 		await daemon.waitLog(/event=daemon_ready/);
-		expect(logFile()).not.toContain("omp_executable_missing");
+		expectLog([], ["omp_executable_missing"]);
 		daemon.signal("SIGTERM");
 		expect(await daemon.exited).toBe(0);
 	}, 30_000);
 
 	test("a second SIGTERM while the stop stalls force-exits 1 with stop_forced (no daemon_stop)", async () => {
-		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_STOP_STALL_MS: "5000" });
+		const daemon = boot({ JABBU_TEST_STOP_STALL_MS: "5000" });
 		await daemon.waitLog(/event=daemon_ready/);
 		daemon.signal("SIGTERM");
 		await daemon.waitLog(/event=signal signal=SIGTERM/);
 		daemon.signal("SIGTERM");
 		expect(await daemon.exited).toBe(1);
-		expect(logFile()).toContain("event=stop_forced signal=SIGTERM");
-		expect(logFile()).toContain("event=daemon_exit code=1");
-		expect(logFile()).not.toContain("event=daemon_stop");
+		expectLog(["event=stop_forced signal=SIGTERM", "event=daemon_exit code=1"], ["event=daemon_stop"]);
 	}, 30_000);
 
 	test("a stop stalled past the bound exits 1 with stop_timeout (no daemon_stop)", async () => {
-		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), {
-			JABBU_TEST_STOP_STALL_MS: "5000",
-			JABBU_TEST_SHUTDOWN_TIMEOUT_MS: "500",
-		});
+		const daemon = boot({ JABBU_TEST_STOP_STALL_MS: "5000", JABBU_TEST_SHUTDOWN_TIMEOUT_MS: "500" });
 		await daemon.waitLog(/event=daemon_ready/);
 		daemon.signal("SIGTERM");
 		expect(await daemon.exited).toBe(1);
-		expect(logFile()).toContain("event=stop_timeout boundMs=500");
-		expect(logFile()).toContain("event=daemon_exit code=1");
-		expect(logFile()).not.toContain("event=daemon_stop");
+		expectLog(["event=stop_timeout boundMs=500", "event=daemon_exit code=1"], ["event=daemon_stop"]);
 	}, 30_000);
 
 	test("a SIGTERM while the daemon is still booting exits 0 as an interrupted start, not a start failure", async () => {
-		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_START_DELAY_MS: "250" });
+		const daemon = boot({ JABBU_TEST_START_DELAY_MS: "250" });
 		await daemon.waitLog(/event=runtime_booted/);
 		// No log line marks signal-handler installation, which happens a few ms after runtime_booted: the kernel's
 		// caught-signal mask does (`SigCgt`), so the SIGTERM goes out inside the start delay and is handled, not fatal.
@@ -734,10 +695,10 @@ describe("runDaemon exit record (real daemon process)", () => {
 		await until(catchesSigterm, "the daemon's SIGTERM handler", 20_000);
 		daemon.signal("SIGTERM");
 		expect(await daemon.exited).toBe(0);
-		expect(logFile()).toContain("event=daemon_start_interrupted");
-		expect(logFile()).toContain("event=daemon_exit code=0");
-		expect(logFile()).not.toContain("event=daemon_start_failed");
-		expect(logFile()).not.toContain("event=daemon_ready");
+		expectLog(
+			["event=daemon_start_interrupted", "event=daemon_exit code=0"],
+			["event=daemon_start_failed", "event=daemon_ready"],
+		);
 	}, 30_000);
 });
 
@@ -767,8 +728,12 @@ function restartRows(homeDir: string): number {
 
 describe("evaluateSlo", () => {
 	test("a ledger with no gap is 100% with no restarts", () => {
-		const r = evaluateSlo(ticks(NOW - 7 * DAY, NOW), NOW);
-		expect(r).toMatchObject({ availabilityPct: 100, unplannedGaps: 0, maxGapMs: 0, restarts: 0 });
+		expect(evaluateSlo(ticks(NOW - 7 * DAY, NOW), NOW)).toMatchObject({
+			availabilityPct: 100,
+			unplannedGaps: 0,
+			maxGapMs: 0,
+			restarts: 0,
+		});
 	});
 
 	test("an empty ledger reports no availability", () => {
@@ -797,8 +762,7 @@ describe("evaluateSlo", () => {
 
 	test("the same planned gap without its window is counted", () => {
 		const planned = NOW - DAY;
-		const rows = [...ticks(NOW - 7 * DAY, NOW, [[planned, planned + 25 * MIN]])];
-		expect(evaluateSlo(rows, NOW).unplannedGaps).toBe(1);
+		expect(evaluateSlo(ticks(NOW - 7 * DAY, NOW, [[planned, planned + 25 * MIN]]), NOW).unplannedGaps).toBe(1);
 	});
 
 	test("a gap shorter than the threshold is not a gap, and a dead daemon's open stretch is", () => {
@@ -822,6 +786,14 @@ describe("evaluateSlo", () => {
 	});
 });
 
+function seedSlo(home: string, rows: SloRow[]): void {
+	const db = openSloDb(home);
+	db.run("BEGIN");
+	for (const row of rows) insertSloRow(db, row.at, row.kind);
+	db.run("COMMIT");
+	db.close();
+}
+
 describe("readSlo", () => {
 	let home: string;
 	beforeEach(() => {
@@ -837,11 +809,7 @@ describe("readSlo", () => {
 			[NOW - 8 * DAY, NOW - 6.8 * DAY],
 			[NOW - 2 * DAY, NOW - 2 * DAY + 40 * MIN],
 		]);
-		const db = openSloDb(home);
-		db.run("BEGIN");
-		for (const row of rows) insertSloRow(db, row.at, row.kind);
-		db.run("COMMIT");
-		db.close();
+		seedSlo(home, rows);
 		const full = evaluateSlo(rows, NOW);
 		const report = readSlo(home, NOW);
 		expect(report.availabilityPct).toBe(full.availabilityPct);
@@ -858,14 +826,15 @@ describe("readSlo", () => {
 			...ticks(restart + 25 * MIN, NOW, []),
 			{ at: restart + 25 * MIN, kind: "boot" },
 		];
-		const db = openSloDb(home);
-		db.run("BEGIN");
-		for (const row of rows) insertSloRow(db, row.at, row.kind);
-		db.run("COMMIT");
-		db.close();
+		seedSlo(home, rows);
 		expect(readSlo(home, NOW)).toMatchObject(evaluateSlo(rows, NOW));
 	});
 });
+
+function writeLock(home: string, fields: { pid: number; bootId?: string }): void {
+	const lock = { ...fields, stamp: "20261202-000000", startedAt: new Date(NOW - 2 * MIN).toISOString() };
+	writeFileSync(join(home, "apply.lock"), `${JSON.stringify(lock)}\n`);
+}
 
 describe("SloRecorder", () => {
 	let home: string;
@@ -877,18 +846,14 @@ describe("SloRecorder", () => {
 	afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 	test("writes a tick only when five minutes have passed, and a restart window from the held apply lock", () => {
-		writeFileSync(
-			join(home, "apply.lock"),
-			`${JSON.stringify({ pid: 1, stamp: "20261202-000000", startedAt: new Date(NOW - 2 * MIN).toISOString() })}\n`,
-		);
+		writeLock(home, { pid: 1 });
 		mkdirSync(join(home, "logs"));
 		const recorder = new SloRecorder(home, NOW, log);
 		expect(recorder.tick(NOW + MIN)).toBe(false);
 		expect(recorder.tick(NOW + SLO_TICK_MS)).toBe(true);
 		recorder.close();
 		// One run so far: its boot is not a restart.
-		const report = readSlo(home, NOW + SLO_TICK_MS);
-		expect(report).toMatchObject({ availabilityPct: 100, unplannedGaps: 0, restarts: 0 });
+		expect(readSlo(home, NOW + SLO_TICK_MS)).toMatchObject({ availabilityPct: 100, unplannedGaps: 0, restarts: 0 });
 		const second = new SloRecorder(home, NOW + 20 * MIN, log);
 		second.close();
 		// The second boot follows the tick at NOW+5 by 15 minutes: a restart, not a gap; the lock's window was recorded once.
@@ -929,23 +894,18 @@ describe("SloRecorder", () => {
 	});
 
 	test("a lock held by a dead process plans no restart (r43 F2)", () => {
-		writeFileSync(
-			join(home, "apply.lock"),
-			`${JSON.stringify({ pid: 999999, stamp: "20261202-000000", startedAt: new Date(NOW - 2 * MIN).toISOString() })}\n`,
-		);
+		writeLock(home, { pid: 999999 });
 		const recorder = new SloRecorder(home, NOW, log, { isAlive: () => false });
 		recorder.close();
 		expect(restartRows(home)).toBe(0);
 	});
 
 	test("a lock from a previous boot plans no restart, one from this boot does (r43 F2)", () => {
-		const lock = (bootId: string) =>
-			`${JSON.stringify({ pid: 1, stamp: "20261202-000000", startedAt: new Date(NOW - 2 * MIN).toISOString(), bootId })}\n`;
-		writeFileSync(join(home, "apply.lock"), lock("another-boot"));
+		writeLock(home, { pid: 1, bootId: "another-boot" });
 		const stale = new SloRecorder(home, NOW, log, { isAlive: () => true, bootId: "this-boot" });
 		stale.close();
 		expect(restartRows(home)).toBe(0);
-		writeFileSync(join(home, "apply.lock"), lock("this-boot"));
+		writeLock(home, { pid: 1, bootId: "this-boot" });
 		const live = new SloRecorder(home, NOW, log, { isAlive: () => true, bootId: "this-boot" });
 		live.close();
 		expect(restartRows(home)).toBe(1);

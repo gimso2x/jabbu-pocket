@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tasksQueueCommand } from "../src/cli/tasks-queue";
@@ -7,7 +7,7 @@ import { SCHEMA_VERSION } from "../src/store/schema-version";
 import { openTaskLedger, TaskLedger } from "../src/tasks/ledger";
 import { migrateTaskSchema } from "../src/tasks/ledger-schema";
 import { QUEUE_LIMITS, type QueueEnqueueResult, QueueError, type QueueSource } from "../src/tasks/queue";
-import { makeHome } from "./helpers/bot-home";
+import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runMain } from "./helpers/daemon-process";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -20,6 +20,14 @@ const opened: TaskLedger[] = [];
 afterEach(() => {
 	for (const ledger of opened.splice(0)) ledger.close();
 });
+
+type EnqueueExtra = {
+	spec?: Record<string, unknown>;
+	task?: string;
+	source?: QueueSource;
+	dedupeKey?: string;
+	ttlHours?: number;
+};
 
 function setup() {
 	const now = { ms: START };
@@ -39,13 +47,7 @@ function setup() {
 		...extra,
 	});
 	const add = (
-		extra: {
-			spec?: Record<string, unknown>;
-			task?: string;
-			source?: QueueSource;
-			dedupeKey?: string;
-			ttlHours?: number;
-		} = {},
+		extra: EnqueueExtra = {},
 		deps: { branchRules?: { repoPrefix: string; pattern: string; example: string }[] } = {},
 	): QueueEnqueueResult =>
 		ledger.queue.enqueue(
@@ -67,16 +69,26 @@ function setup() {
 	return { now, db, ledger, queue: ledger.queue, repo, homeDir, spec, add, queued };
 }
 
+/** A bare task row in the ledger (the task a queue row is dispatched as). */
+const registerTask = (ledger: TaskLedger, repo: string) =>
+	ledger.register({ title: "t", risk: "L1", originKey: "o", threadRef: "", host: null, repo, acceptance: [] });
+
+/** Narrows an enqueue result that must be held for approval to its row. */
+function heldRow(result: QueueEnqueueResult) {
+	expect(result.kind).toBe("needs_approval");
+	if (result.kind !== "needs_approval") throw new Error(`needs_approval expected: ${result.kind}`);
+	return result.row;
+}
+
 async function capture(run: () => Promise<number>): Promise<{ code: number; stdout: string }> {
-	const out: string[] = [];
-	const real = process.stdout.write;
+	const out: string[] = [],
+		real = process.stdout.write;
 	process.stdout.write = ((chunk: string | Uint8Array) => {
 		out.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
 		return true;
 	}) as typeof process.stdout.write;
 	try {
-		const code = await run();
-		return { code, stdout: out.join("") };
+		return { code: await run(), stdout: out.join("") };
 	} finally {
 		process.stdout.write = real;
 	}
@@ -88,9 +100,8 @@ describe("AC-1 schema", () => {
 		const { db } = setup();
 		expect(() => migrateTaskSchema(db)).not.toThrow();
 		expect(() => migrateTaskSchema(db)).not.toThrow();
-		const names = (
-			db.query("SELECT name FROM sqlite_master WHERE name LIKE 'task_queue%'").all() as { name: string }[]
-		).map((row) => row.name);
+		const rows = db.query("SELECT name FROM sqlite_master WHERE name LIKE 'task_queue%'").all() as { name: string }[];
+		const names = rows.map((row) => row.name);
 		for (const name of [
 			"task_queue",
 			"task_queue_state",
@@ -109,9 +120,7 @@ describe("AC-2 claim and reconcile", () => {
 		const first = queue.claimNext();
 		expect(first.kind).toBe("claimed");
 		if (first.kind !== "claimed") return;
-		expect(first.row.queueId).toBe(row.queueId);
-		expect(first.row.status).toBe("dispatching");
-		expect(first.row.claimedAt).toBe(now.ms);
+		expect(first.row).toMatchObject({ queueId: row.queueId, status: "dispatching", claimedAt: now.ms });
 		expect(queue.claimNext().kind).toBe("empty");
 	});
 
@@ -121,15 +130,7 @@ describe("AC-2 claim and reconcile", () => {
 		const kept = queued();
 		const stale = queued();
 		const spent = queued();
-		const task = ledger.register({
-			title: "t",
-			risk: "L1",
-			originKey: "o",
-			threadRef: "",
-			host: null,
-			repo,
-			acceptance: [],
-		});
+		const task = registerTask(ledger, repo);
 		db.query("UPDATE task_queue SET task_id = ? WHERE queue_id = ?").run(task.taskId, withTask.queueId);
 		db.query("UPDATE task_queue SET attempts = 1, max_attempts = 1 WHERE queue_id = ?").run(spent.queueId);
 		// One repo can only have one live claim, so the four stranded claims are set up directly.
@@ -143,8 +144,7 @@ describe("AC-2 claim and reconcile", () => {
 		expect(queue.reconcile()).toEqual({ dispatched: 1, requeued: 1, failed: 1, kept: 1 });
 		expect(queue.get(withTask.queueId)?.status).toBe("dispatched");
 		expect(queue.get(kept.queueId)?.status).toBe("dispatching");
-		expect(queue.get(stale.queueId)?.status).toBe("queued");
-		expect(queue.get(stale.queueId)?.claimedAt).toBeNull();
+		expect(queue.get(stale.queueId)).toMatchObject({ status: "queued", claimedAt: null });
 		expect(queue.get(spent.queueId)?.status).toBe("failed");
 	});
 });
@@ -177,15 +177,7 @@ describe("AC-2 dedupe and cooldown", () => {
 		const { queue, add, now, queued, ledger, repo } = setup();
 		const row = queued("done-key");
 		expect(queue.claimNext().kind).toBe("claimed");
-		const task = ledger.register({
-			title: "t",
-			risk: "L1",
-			originKey: "o",
-			threadRef: "",
-			host: null,
-			repo,
-			acceptance: [],
-		});
+		const task = registerTask(ledger, repo);
 		queue.markDispatched(row.queueId, task.taskId);
 		ledger.transition(task.taskId, "done", "human", "끝");
 		const blocked = add({ dedupeKey: "done-key" });
@@ -201,30 +193,22 @@ describe("AC-3 approval boundary", () => {
 	test("a protected scope path needs approval from manual and retro alike", () => {
 		const { add } = setup();
 		for (const source of ["manual", "retro"] as const) {
-			const result = add({ source, spec: { scope: ["src/safety/prompt.ts"], risk: "L1" } });
-			expect(result.kind).toBe("needs_approval");
-			if (result.kind === "needs_approval") {
-				expect(result.row.risk).toBe("L3");
-				expect(result.row.status).toBe("needs_approval");
-			}
+			const row = heldRow(add({ source, spec: { scope: ["src/safety/prompt.ts"], risk: "L1" } }));
+			expect(row.risk).toBe("L3");
+			expect(row.status).toBe("needs_approval");
 		}
 	});
 
 	test("a protected directory scope (with or without a trailing slash) needs approval", () => {
 		const { add } = setup();
 		for (const scope of ["src/store", "src/safety/"]) {
-			const result = add({ spec: { scope: [scope], risk: "L1" } });
-			expect(result.kind).toBe("needs_approval");
-			if (result.kind === "needs_approval") expect(result.row.risk).toBe("L3");
+			expect(heldRow(add({ spec: { scope: [scope], risk: "L1" } })).risk).toBe("L3");
 		}
 	});
 
 	test("an irreversible brief needs approval; the CLI cannot approve, the owner card can", () => {
 		const { add, queue } = setup();
-		const result = add({ task: "git push --force origin task/x" });
-		expect(result.kind).toBe("needs_approval");
-		if (result.kind !== "needs_approval") return;
-		const id = result.row.queueId;
+		const id = heldRow(add({ task: "git push --force origin task/x" })).queueId;
 		expect(() => queue.approve(id, "cli")).toThrow(QueueError);
 		expect(queue.get(id)?.status).toBe("needs_approval");
 		expect(queue.claimNext().kind).toBe("empty");
@@ -246,76 +230,57 @@ describe("AC-3 approval boundary", () => {
 });
 
 describe("AC-4 CLI", () => {
+	let home: TestHome;
+	beforeEach(() => {
+		home = makeHome();
+		openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul").close();
+	});
+	afterEach(() => home.remove());
+	const cli = (...args: string[]) => capture(() => tasksQueueCommand(args, home.dir));
+
 	test("add, list, cancel, resume and the approve refusal", async () => {
-		const home = makeHome();
-		try {
-			openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul").close();
-			const repo = tempDir("jabbu-queue-cli-repo-");
-			const specPath = join(home.dir, "spec.json");
-			const briefPath = join(home.dir, "brief.txt");
-			writeFileSync(
-				specPath,
-				JSON.stringify({
-					title: "CLI 시험",
-					risk: "L1",
-					goal: "g",
-					scope: [],
-					exclusions: [],
-					acceptance: ["AC-1: 동작한다"],
-					repo,
-				}),
-			);
-			writeFileSync(briefPath, "작업 지시: 확인한다");
-			const added = await capture(() =>
-				tasksQueueCommand(
-					["add", "--origin", "discord/ch/1", "--spec", specPath, "--task", briefPath, "--dedupe", "k1"],
-					home.dir,
-				),
-			);
-			expect(added.code).toBe(0);
-			const parsed = JSON.parse(added.stdout);
-			expect(parsed.kind).toBe("queued");
-			const id = parsed.queueId as string;
-			expect(typeof id).toBe("string");
-			const listed = await capture(() => tasksQueueCommand(["list", "--json"], home.dir));
-			expect(listed.code).toBe(0);
-			expect((JSON.parse(listed.stdout).queue as { queueId: string }[]).map((row) => row.queueId)).toContain(id);
-			expect((await capture(() => tasksQueueCommand(["resume"], home.dir))).code).toBe(0);
-			const cancelled = await capture(() => tasksQueueCommand(["cancel", id], home.dir));
-			expect(cancelled.code).toBe(0);
-			const check = openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul");
-			expect(check.queue.get(id)?.status).toBe("cancelled");
-			// A held row stays held when the CLI tries to approve it.
-			const held = check.queue.enqueue(
-				{
-					rawSpec: { title: "h", risk: "L1", goal: "g", scope: [], exclusions: [], acceptance: ["AC-1: x"], repo },
-					task: "git push --force origin task/x",
-					originKey: "o",
-				},
-				{ homeDir: home.dir },
-			);
-			expect(held.kind).toBe("needs_approval");
-			if (held.kind !== "needs_approval") return;
-			check.close();
-			const approve = await capture(() => tasksQueueCommand(["approve", held.row.queueId], home.dir));
-			expect(approve.code).toBe(2);
-			const after = openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul", undefined, { readonly: true });
-			expect(after.queue.get(held.row.queueId)?.status).toBe("needs_approval");
-			after.close();
-		} finally {
-			home.remove();
-		}
+		const repo = tempDir("jabbu-queue-cli-repo-");
+		const rawSpec = {
+			title: "CLI 시험",
+			risk: "L1",
+			goal: "g",
+			scope: [],
+			exclusions: [],
+			acceptance: ["AC-1: 동작한다"],
+			repo,
+		};
+		const specPath = join(home.dir, "spec.json"),
+			briefPath = join(home.dir, "brief.txt");
+		writeFileSync(specPath, JSON.stringify(rawSpec));
+		writeFileSync(briefPath, "작업 지시: 확인한다");
+		const flags = ["--origin", "discord/ch/1", "--spec", specPath, "--task", briefPath, "--dedupe", "k1"];
+		const added = await cli("add", ...flags);
+		expect(added.code).toBe(0);
+		const parsed = JSON.parse(added.stdout);
+		expect(parsed.kind).toBe("queued");
+		const id = parsed.queueId as string;
+		expect(typeof id).toBe("string");
+		const listed = await cli("list", "--json");
+		expect(listed.code).toBe(0);
+		expect((JSON.parse(listed.stdout).queue as { queueId: string }[]).map((row) => row.queueId)).toContain(id);
+		expect((await cli("resume")).code).toBe(0);
+		expect((await cli("cancel", id)).code).toBe(0);
+		const check = openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul");
+		expect(check.queue.get(id)?.status).toBe("cancelled");
+		// A held row stays held when the CLI tries to approve it.
+		const held = heldRow(
+			check.queue.enqueue({ rawSpec, task: "git push --force origin task/x", originKey: "o" }, { homeDir: home.dir }),
+		);
+		check.close();
+		expect((await cli("approve", held.queueId)).code).toBe(2);
+		const after = openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul", undefined, { readonly: true });
+		expect(after.queue.get(held.queueId)?.status).toBe("needs_approval");
+		after.close();
 	});
 
 	test("main delegates tasks queue to the queue command", async () => {
-		const home = makeHome();
-		try {
-			openTaskLedger(join(home.dir, "jabbu.db"), "Asia/Seoul").close();
-			const result = await runMain(home.dir, ["tasks", "queue", "list", "--status", "queued"]);
-			expect(result.code).toBe(0);
-		} finally {
-			home.remove();
-		}
+		const result = await runMain(home.dir, ["tasks", "queue", "list", "--status", "queued"]);
+		expect(result.code).toBe(0);
 	});
 });
 
@@ -339,9 +304,7 @@ describe("AC-4 limits", () => {
 		if (result.kind !== "queued") throw new Error("queued expected");
 		now.ms += 2 * HOUR;
 		expect(queue.claimNext().kind).toBe("empty");
-		const row = queue.get(result.row.queueId);
-		expect(row?.status).toBe("cancelled");
-		expect(row?.lastError).toBe("expired");
+		expect(queue.get(result.row.queueId)).toMatchObject({ status: "cancelled", lastError: "expired" });
 	});
 });
 

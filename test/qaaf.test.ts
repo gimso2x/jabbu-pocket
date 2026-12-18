@@ -43,26 +43,24 @@ const tempDir = (prefix: string): string => disposableTempDir(cleanups, prefix);
 // Regressions of the QA sweep over the Discord path: Slack link tokens on their way to Discord, an owner edit that
 // arrived during a downtime, attachment paths and redirect hops, a split peer answer cut by a backfill page, and the
 // gateway's heartbeat interval.
-describe("Slack link tokens to Discord", () => {
-	test("a label with brackets or parentheses becomes the link text", () => {
-		expect(mrkdwnToDiscord("see <https://x.test|a [b] c>")).toBe("see [a [b] c](https://x.test)");
-		expect(mrkdwnToDiscord("<https://x.test|f(x) [note]>")).toBe("[f(x) [note]](https://x.test)");
-	});
+test("a label with brackets or parentheses becomes the link text", () => {
+	expect(mrkdwnToDiscord("see <https://x.test|a [b] c>")).toBe("see [a [b] c](https://x.test)");
+	expect(mrkdwnToDiscord("<https://x.test|f(x) [note]>")).toBe("[f(x) [note]](https://x.test)");
+});
 
-	test("a label carrying `](` stays a raw token: the link target could move into the label", () => {
-		const raw = "<https://good.example|click](https://evil.example) [x]>";
-		expect(mrkdwnToDiscord(raw)).toBe(raw);
-	});
+test("a label carrying `](` stays a raw token: the link target could move into the label", () => {
+	const raw = "<https://good.example|click](https://evil.example) [x]>";
+	expect(mrkdwnToDiscord(raw)).toBe(raw);
+});
 
-	test("a bare link whose URL holds a raw `>` is left as written: no URL is synthesized across the cut", () => {
-		expect(mrkdwnToDiscord("<https://e.com/a>b>")).toBe("<https://e.com/a>b>");
-		expect(mrkdwnToDiscord("<https://e.com/a>b|label>")).toBe("<https://e.com/a>b|label>");
-	});
+test("a bare link whose URL holds a raw `>` is left as written: no URL is synthesized across the cut", () => {
+	expect(mrkdwnToDiscord("<https://e.com/a>b>")).toBe("<https://e.com/a>b>");
+	expect(mrkdwnToDiscord("<https://e.com/a>b|label>")).toBe("<https://e.com/a>b|label>");
+});
 
-	test("a bare link followed by a space, punctuation or another token converts as before", () => {
-		expect(mrkdwnToDiscord("<https://e.com/a> b>")).toBe("https://e.com/a b>");
-		expect(mrkdwnToDiscord("<https://e.com/a>,<https://b.com/>")).toBe("https://e.com/a,https://b.com/");
-	});
+test("a bare link followed by a space, punctuation or another token converts as before", () => {
+	expect(mrkdwnToDiscord("<https://e.com/a> b>")).toBe("https://e.com/a b>");
+	expect(mrkdwnToDiscord("<https://e.com/a>,<https://b.com/>")).toBe("https://e.com/a,https://b.com/");
 });
 
 const OWNER = "100000000000000001";
@@ -135,6 +133,22 @@ describe("an owner edit that arrived during a downtime", () => {
 	});
 	const editedAt = (afterMs: number) => new Date(snowflakeTime(ORIGINAL) + afterMs).toISOString();
 
+	/** The recorded original "old text" is live, then `edit` arrives from the history behind the cursor; all inbounds. */
+	async function editedWhileUp(edit: DiscordMessageEvent) {
+		const inbound: InboundMessage[] = [];
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		const cursors = new Map<string, string>();
+		const adapter = await boot(transport, inbound, cursors);
+		await transport.emitMessage(row("old text"));
+		expect(inbound.map((m) => m.text)).toEqual(["old text"]);
+		// The cursor stayed behind the live message; the history row carries the edit made while the bot was down.
+		cursors.set(`dc:${DM}`, snowflakeAt(snowflakeTime(ORIGINAL) - 1000));
+		transport.history.set(DM, [edit]);
+		adapter.recover();
+		await adapter.recoveryIdle();
+		return inbound;
+	}
+
 	/** Records `history` as the channel's rows behind the watermark and runs one recovery pass. */
 	async function recover(transport: FakeDiscordTransport, inbound: InboundMessage[], history: DiscordMessageEvent[]) {
 		const cursors = new Map<string, string>([[`dc:${DM}`, snowflakeAt(snowflakeTime(ORIGINAL) - 1000)]]);
@@ -146,17 +160,7 @@ describe("an owner edit that arrived during a downtime", () => {
 	}
 
 	test("the backfill takes it as an edit of the recorded original, under the original's keys", async () => {
-		const inbound: InboundMessage[] = [];
-		const transport = new FakeDiscordTransport({ botUserId: BOT });
-		const cursors = new Map<string, string>();
-		const adapter = await boot(transport, inbound, cursors);
-		await transport.emitMessage(row("old text"));
-		expect(inbound.map((m) => m.text)).toEqual(["old text"]);
-		// The cursor stayed behind the live message; the history row carries the edit made while the bot was down.
-		cursors.set(`dc:${DM}`, snowflakeAt(snowflakeTime(ORIGINAL) - 1000));
-		transport.history.set(DM, [row("new text", editedAt(60_000))]);
-		adapter.recover();
-		await adapter.recoveryIdle();
+		const inbound = await editedWhileUp(row("new text", editedAt(60_000)));
 		const edit = `${DM}:${ORIGINAL}#edit:${editedAt(60_000)}`;
 		expect(inbound.map((m) => [m.platformMessageId, m.text])).toEqual([
 			[`${DM}:${ORIGINAL}`, "old text"],
@@ -167,29 +171,11 @@ describe("an owner edit that arrived during a downtime", () => {
 	});
 
 	test("an edit later than the window is not taken: the row is the recorded original once more", async () => {
-		const inbound: InboundMessage[] = [];
-		const transport = new FakeDiscordTransport({ botUserId: BOT });
-		const cursors = new Map<string, string>();
-		const adapter = await boot(transport, inbound, cursors);
-		await transport.emitMessage(row("old text"));
-		cursors.set(`dc:${DM}`, snowflakeAt(snowflakeTime(ORIGINAL) - 1000));
-		transport.history.set(DM, [row("too late", editedAt(30 * 60_000 + 1))]);
-		adapter.recover();
-		await adapter.recoveryIdle();
-		expect(inbound.map((m) => m.text)).toEqual(["old text"]);
+		expect((await editedWhileUp(row("too late", editedAt(30 * 60_000 + 1)))).map((m) => m.text)).toEqual(["old text"]);
 	});
 
 	test("an edit into a command is not taken, as on the live path", async () => {
-		const inbound: InboundMessage[] = [];
-		const transport = new FakeDiscordTransport({ botUserId: BOT });
-		const cursors = new Map<string, string>();
-		const adapter = await boot(transport, inbound, cursors);
-		await transport.emitMessage(row("old text"));
-		cursors.set(`dc:${DM}`, snowflakeAt(snowflakeTime(ORIGINAL) - 1000));
-		transport.history.set(DM, [row("!model", editedAt(60_000))]);
-		adapter.recover();
-		await adapter.recoveryIdle();
-		expect(inbound.map((m) => m.text)).toEqual(["old text"]);
+		expect((await editedWhileUp(row("!model", editedAt(60_000)))).map((m) => m.text)).toEqual(["old text"]);
 	});
 
 	test("a row the bot never recorded is taken once as the message itself, edited text included", async () => {
@@ -222,9 +208,13 @@ describe("inbound attachment paths", () => {
 		return inbound[0]?.text ?? "";
 	}
 
-	test("a message id Discord never mints names a hashed directory under the media root, never a path out of it", async () => {
+	const attachDir = () => {
 		const dir = tempDir("jabbu-qaaf-attach-");
-		const mediaRoot = join(dir, "media");
+		return { dir, mediaRoot: join(dir, "media") };
+	};
+
+	test("a message id Discord never mints names a hashed directory under the media root, never a path out of it", async () => {
+		const { dir, mediaRoot } = attachDir();
 		const text = await takenAs(mediaRoot, withFile("../.."));
 		const path = /\[첨부: (.*?) \(/.exec(text)?.[1];
 		expect(path).toMatch(/^\/.*\/media\/inbound\/[0-9a-f]{16}\/doc_[0-9a-f]{12}\.txt$/);
@@ -234,15 +224,13 @@ describe("inbound attachment paths", () => {
 	});
 
 	test("a snowflake id names its own directory, as before", async () => {
-		const dir = tempDir("jabbu-qaaf-attach-");
-		const mediaRoot = join(dir, "media");
-		const text = await takenAs(mediaRoot, withFile("100000000000000001"));
-		expect(text).toMatch(/\[첨부: \/.*\/media\/inbound\/100000000000000001\/doc_[0-9a-f]{12}\.txt \(text\/plain\)\]/);
+		expect(await takenAs(attachDir().mediaRoot, withFile("100000000000000001"))).toMatch(
+			/\[첨부: \/.*\/media\/inbound\/100000000000000001\/doc_[0-9a-f]{12}\.txt \(text\/plain\)\]/,
+		);
 	});
 
 	test("a message directory that leaves the media root is refused before any file is saved", async () => {
-		const dir = tempDir("jabbu-qaaf-attach-");
-		const mediaRoot = join(dir, "media");
+		const { dir, mediaRoot } = attachDir();
 		const saved: number[] = [];
 		const notes = await collectInboundNotes({
 			mediaRoot,
@@ -272,8 +260,7 @@ describe("downloadFile redirect hops", () => {
 			const dir = tempDir("jabbu-qaaf-hop-");
 			const seen: string[] = [];
 			const fetchImpl = (async (input: string | URL | Request) => {
-				const url = String(input);
-				seen.push(url);
+				seen.push(String(input));
 				return new Response(null, { status: 302, headers: { location } });
 			}) as typeof fetch;
 			const result = await downloadFile({
@@ -335,379 +322,360 @@ describe("a split peer answer cut by a full backfill page", () => {
 		return { peers, logs, cursors };
 	}
 
-	test("the parts that open the next page join the one peer answer; none is dropped as unmentioned", async () => {
+	/** One mentioning head plus `count` parts through a recovery pass; the one answer must come out whole and kept. */
+	async function recoverSplit(count: number) {
 		const head = peerPost(`<@${BOT}> 긴 답`);
-		const parts = Array.from({ length: 101 }, (_, i) => peerPost(`조각 ${i}`));
+		const parts = Array.from({ length: count }, (_, i) => peerPost(`조각 ${i}`));
 		const { peers, logs, cursors } = await recover([head, ...parts]);
 		expect(peers.map((p) => p.platformMessageId)).toEqual([`${CH}:${head.id}`]);
-		const text = peers[0]?.text ?? "";
+		expect(logs.some((line) => line.includes("reason=peer_not_mentioned"))).toBe(false);
+		expect(cursors.get(`dc:${CH}`)).toBe(parts[count - 1]?.id);
+		return peers[0]?.text ?? "";
+	}
+
+	test("the parts that open the next page join the one peer answer; none is dropped as unmentioned", async () => {
+		const text = await recoverSplit(101);
 		expect(text).toContain("조각 98");
 		expect(text).toContain("조각 100");
-		expect(logs.some((line) => line.includes("reason=peer_not_mentioned"))).toBe(false);
-		expect(cursors.get(`dc:${CH}`)).toBe(parts[100]?.id);
 	});
 
 	test("a full page that is one peer answer and nothing after it is taken once, as before", async () => {
-		const head = peerPost(`<@${BOT}> 긴 답`);
-		const parts = Array.from({ length: 99 }, (_, i) => peerPost(`조각 ${i}`));
-		const { peers, logs, cursors } = await recover([head, ...parts]);
-		expect(peers.map((p) => p.platformMessageId)).toEqual([`${CH}:${head.id}`]);
-		expect(peers[0]?.text ?? "").toContain("조각 98");
-		expect(logs.some((line) => line.includes("reason=peer_not_mentioned"))).toBe(false);
-		expect(cursors.get(`dc:${CH}`)).toBe(parts[98]?.id);
+		expect(await recoverSplit(99)).toContain("조각 98");
 	});
 });
 
-describe("qaaf-ops", () => {
-	function tempHome(prefix: string): TestHome {
-		const h = makeHome(prefix);
-		cleanups.push(h.remove);
-		mkdirSync(join(h.dir, "scripts"), { recursive: true });
-		return h;
+function tempHome(prefix: string): TestHome {
+	const h = makeHome(prefix);
+	cleanups.push(h.remove);
+	mkdirSync(join(h.dir, "scripts"), { recursive: true });
+	return h;
+}
+
+function ctxOf(h: TestHome): SpecContext {
+	return { scriptsRoot: join(h.dir, "scripts"), workspaceDir: h.config.workspaceDir, defaultTimezone: "Asia/Seoul" };
+}
+
+/** A monitor of the owner's ledger with an owner home (so notices are recorded), its incident rows read raw. */
+function monitorOf(h: TestHome, store: Store): MonitorRow {
+	const origin = `discord/dm/${OWNER_DM}`;
+	store.ensureOrigin(origin, "sess/e1");
+	store.recordInbound({
+		originKey: origin,
+		platformMessageId: `${OWNER_DM}:1`,
+		textRef: "hi",
+		threadRef: `${OWNER_DM}:1`,
+	});
+	return store.monitors.addMonitor(
+		parseMonitorSpec({ name: "m", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "check" }, ctxOf(h)),
+	);
+}
+
+/** Five definitive failures expire a notice undelivered: the owner never saw it. */
+function expire(store: Store, advance: () => void, notice: DeliveryRow): void {
+	for (let i = 0; i < 5; i++) {
+		advance();
+		store.claimDue();
+		expect(store.failDelivery(notice.deliveryId, "down").state).toBe(i === 4 ? "expired" : "pending");
 	}
+}
 
-	function ctxOf(h: TestHome): SpecContext {
-		return { scriptsRoot: join(h.dir, "scripts"), workspaceDir: h.config.workspaceDir, defaultTimezone: "Asia/Seoul" };
-	}
-
-	/** A monitor of the owner's ledger with an owner home (so notices are recorded), its incident rows read raw. */
-	function monitorOf(h: TestHome, store: Store): MonitorRow {
-		const origin = `discord/dm/${OWNER_DM}`;
-		store.ensureOrigin(origin, "sess/e1");
-		store.recordInbound({
-			originKey: origin,
-			platformMessageId: `${OWNER_DM}:1`,
-			textRef: "hi",
-			threadRef: `${OWNER_DM}:1`,
-		});
-		return store.monitors.addMonitor(
-			parseMonitorSpec(
-				{ name: "m", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "check" },
-				ctxOf(h),
-			),
-		);
-	}
-
-	/** Five definitive failures expire a notice undelivered: the owner never saw it. */
-	function expire(store: Store, advance: () => void, notice: DeliveryRow): void {
-		for (let i = 0; i < 5; i++) {
-			advance();
-			store.claimDue();
-			expect(store.failDelivery(notice.deliveryId, "down").state).toBe(i === 4 ? "expired" : "pending");
-		}
-	}
-
-	describe("an expired monitor notice resolves only the incident it carried", () => {
-		const setup = (prefix: string) => {
-			const h = tempHome(prefix);
-			let now = 1_700_000_000_000;
-			const dbPath = join(h.dir, "jabbu.db");
-			const store = openStore({ path: dbPath, clock: { now: () => now }, timezone: "Asia/Seoul", redact });
-			cleanups.push(() => store.close());
-			const mon = monitorOf(h, store);
-			const raw = new Database(dbPath, { readonly: true, strict: true });
-			cleanups.push(() => raw.close());
-			const advance = () => {
-				now += 60_000;
-			};
-			/** The monitor's incident rows, oldest first. */
-			const incidents = () =>
-				raw
-					.query("SELECT signature, status FROM monitor_incidents WHERE monitor_id = ? ORDER BY incident_id")
-					.all(mon.id) as Array<{
-					signature: string;
-					status: string;
-				}>;
-			const checkErrorNotices = () =>
-				store
-					.listDeliveries({ originKey: monitorOrigin(mon.id) })
-					.filter((d) => d.opRef.startsWith(MONITOR_CHECK_ERROR_OP_PREFIX));
-			/** Three failed checks in a row: the owner is told once (a check-error incident and its notice). */
-			const alertCheckErrors = () => {
-				for (let i = 0; i < 3; i++) {
-					advance();
-					store.monitors.recordCheckError(mon.id, "check boom");
-				}
-				return checkErrorNotices()[0];
-			};
-			/** A terminal run failure: the owner is told once (a failure incident and its notice). */
-			const failTerminally = () => {
-				advance();
-				const event = store.monitors.admitManual(mon.id, "p");
-				store.monitors.markDispatched(event.eventId, `monitor:${mon.id}:${event.eventId}:1`);
-				return store.failMonitorEvent(event.eventId, "[turn failed] boom-term", { retry: false });
-			};
-			return { store, mon, advance, incidents, checkErrorNotices, alertCheckErrors, failTerminally };
-		};
-
-		test("the failure notice's expiry leaves the monitor's check-error incident open", () => {
-			const { store, mon, advance, incidents, alertCheckErrors, failTerminally } = setup("qaaf-a1-term-");
-			const checkNotice = alertCheckErrors();
-			const failureNotice = failTerminally();
-			if (checkNotice === undefined || failureNotice === undefined) throw new Error("no notice");
-			expect(incidents().map((row) => row.status)).toEqual(["alerted", "alerted"]);
-
-			expire(store, advance, failureNotice);
-
-			expect(incidents()).toEqual([
-				{ signature: incidentSignature(mon.id, "check_error: check boom"), status: "alerted" },
-				{ signature: incidentSignature(mon.id, "[turn failed] boom-term"), status: "resolved" },
-			]);
-		});
-
-		test("the check-error notice's expiry leaves the monitor's failure incident open and re-arms the streak", () => {
-			const { store, mon, advance, incidents, checkErrorNotices, alertCheckErrors, failTerminally } =
-				setup("qaaf-a1-check-");
-			const checkNotice = alertCheckErrors();
-			const failureNotice = failTerminally();
-			if (checkNotice === undefined || failureNotice === undefined) throw new Error("no notice");
-			expect(store.getDelivery(failureNotice.deliveryId)?.state).toBe("pending");
-
-			expire(store, advance, checkNotice);
-
-			expect(incidents().map((row) => row.status)).toEqual(["resolved", "alerted"]);
-			expect(store.monitors.getMonitor(mon.id)?.checkErrorStreak).toBe(2);
-			// The re-armed streak alerts again on the next error, as before.
+const setup = (prefix: string) => {
+	const h = tempHome(prefix);
+	let now = 1_700_000_000_000;
+	const dbPath = join(h.dir, "jabbu.db");
+	const store = openStore({ path: dbPath, clock: { now: () => now }, timezone: "Asia/Seoul", redact });
+	cleanups.push(() => store.close());
+	const mon = monitorOf(h, store);
+	const raw = new Database(dbPath, { readonly: true, strict: true });
+	cleanups.push(() => raw.close());
+	const advance = () => {
+		now += 60_000;
+	};
+	/** The monitor's incident rows, oldest first. */
+	const incidents = () =>
+		raw
+			.query("SELECT signature, status FROM monitor_incidents WHERE monitor_id = ? ORDER BY incident_id")
+			.all(mon.id) as Array<{
+			signature: string;
+			status: string;
+		}>;
+	const checkErrorNotices = () =>
+		store
+			.listDeliveries({ originKey: monitorOrigin(mon.id) })
+			.filter((d) => d.opRef.startsWith(MONITOR_CHECK_ERROR_OP_PREFIX));
+	/** Three failed checks in a row: the owner is told once (a check-error incident and its notice). */
+	const alertCheckErrors = () => {
+		for (let i = 0; i < 3; i++) {
 			advance();
 			store.monitors.recordCheckError(mon.id, "check boom");
-			expect(checkErrorNotices()).toHaveLength(2);
-		});
-
-		test("the check-error notice names the error that alerted, not a later one of the same streak", () => {
-			const { store, mon, advance, incidents, checkErrorNotices, alertCheckErrors } = setup("qaaf-a1-later-");
-			const checkNotice = alertCheckErrors();
-			if (checkNotice === undefined) throw new Error("no notice");
-			// A fourth error of the same streak is quiet but becomes the monitor's stored last error.
-			advance();
-			store.monitors.recordCheckError(mon.id, "later failure");
-			expect(store.monitors.getMonitor(mon.id)?.lastCheckError).toBe("later failure");
-			expect(incidents()).toEqual([
-				{ signature: incidentSignature(mon.id, "check_error: check boom"), status: "alerted" },
-			]);
-
-			expire(store, advance, checkNotice);
-
-			expect(incidents()).toEqual([
-				{ signature: incidentSignature(mon.id, "check_error: check boom"), status: "resolved" },
-			]);
-			advance();
-			store.monitors.recordCheckError(mon.id, "check boom");
-			expect(checkErrorNotices()).toHaveLength(2);
-		});
-	});
-
-	describe("session backup pruning stays inside the backups root", () => {
-		function backupsHome(prefix: string, linkOrigin: boolean): { home: string; outside: string; names: string[] } {
-			const root = tempDir(prefix);
-			const home = join(root, "home");
-			const outside = join(root, "outside");
-			mkdirSync(home);
-			mkdirSync(outside);
-			const backupsRoot = join(home, "session-backups");
-			mkdirSync(backupsRoot);
-			const origin = "discord%2Fdm%2F1";
-			const names = Array.from({ length: 7 }, (_, i) => `2026112${i + 1}T000000000Z.jsonl`);
-			for (const name of names) writeFileSync(join(outside, name), "{}\n");
-			if (linkOrigin) symlinkSync(outside, join(backupsRoot, origin));
-			else {
-				mkdirSync(join(backupsRoot, origin));
-				for (const name of names) writeFileSync(join(backupsRoot, origin, name), "{}\n");
-			}
-			return { home, outside, names };
 		}
+		return checkErrorNotices()[0];
+	};
+	/** A terminal run failure: the owner is told once (a failure incident and its notice). */
+	const failTerminally = () => {
+		advance();
+		const event = store.monitors.admitManual(mon.id, "p");
+		store.monitors.markDispatched(event.eventId, `monitor:${mon.id}:${event.eventId}:1`);
+		return store.failMonitorEvent(event.eventId, "[turn failed] boom-term", { retry: false });
+	};
+	return { store, mon, advance, incidents, checkErrorNotices, alertCheckErrors, failTerminally };
+};
 
-		test("an origin directory that links outside the home is skipped and keeps its files", () => {
-			const { home, outside, names } = backupsHome("qaaf-a2-link-", true);
+test("the failure notice's expiry leaves the monitor's check-error incident open", () => {
+	const { store, mon, advance, incidents, alertCheckErrors, failTerminally } = setup("qaaf-a1-term-");
+	const checkNotice = alertCheckErrors();
+	const failureNotice = failTerminally();
+	if (checkNotice === undefined || failureNotice === undefined) throw new Error("no notice");
+	expect(incidents().map((row) => row.status)).toEqual(["alerted", "alerted"]);
 
-			expect(pruneSessionBackups(home)).toEqual([]);
-			expect(readdirSync(outside).sort()).toEqual(names);
-		});
+	expire(store, advance, failureNotice);
 
-		test("a plain origin directory still prunes past the newest five", () => {
-			const { home, names } = backupsHome("qaaf-a2-plain-", false);
+	expect(incidents()).toEqual([
+		{ signature: incidentSignature(mon.id, "check_error: check boom"), status: "alerted" },
+		{ signature: incidentSignature(mon.id, "[turn failed] boom-term"), status: "resolved" },
+	]);
+});
 
-			expect(pruneSessionBackups(home)).toEqual(
-				names.slice(0, 2).map((name) => join("session-backups", "discord%2Fdm%2F1", name)),
-			);
-			expect(readdirSync(join(home, "session-backups", "discord%2Fdm%2F1")).sort()).toEqual(names.slice(2));
-		});
+test("the check-error notice's expiry leaves the monitor's failure incident open and re-arms the streak", () => {
+	const { store, mon, advance, incidents, checkErrorNotices, alertCheckErrors, failTerminally } =
+		setup("qaaf-a1-check-");
+	const checkNotice = alertCheckErrors();
+	const failureNotice = failTerminally();
+	if (checkNotice === undefined || failureNotice === undefined) throw new Error("no notice");
+	expect(store.getDelivery(failureNotice.deliveryId)?.state).toBe("pending");
 
-		test("a backups root that is itself a link still prunes the files that really live under it", () => {
-			const { home, outside } = backupsHome("qaaf-a2-root-", false);
-			const real = join(home, "session-backups");
-			rmSync(real, { recursive: true });
-			symlinkSync(outside, real);
-			mkdirSync(join(outside, "discord%2Fdm%2F1"));
-			const names = Array.from({ length: 7 }, (_, i) => `2026113${i}T000000000Z.jsonl`);
-			for (const name of names) writeFileSync(join(outside, "discord%2Fdm%2F1", name), "{}\n");
+	expire(store, advance, checkNotice);
 
-			expect(pruneSessionBackups(home)).toEqual(
-				names.slice(0, 2).map((name) => join("session-backups", "discord%2Fdm%2F1", name)),
-			);
-			expect(readdirSync(join(outside, "discord%2Fdm%2F1")).sort()).toEqual(names.slice(2));
-		});
+	expect(incidents().map((row) => row.status)).toEqual(["resolved", "alerted"]);
+	expect(store.monitors.getMonitor(mon.id)?.checkErrorStreak).toBe(2);
+	// The re-armed streak alerts again on the next error, as before.
+	advance();
+	store.monitors.recordCheckError(mon.id, "check boom");
+	expect(checkErrorNotices()).toHaveLength(2);
+});
+
+test("the check-error notice names the error that alerted, not a later one of the same streak", () => {
+	const { store, mon, advance, incidents, checkErrorNotices, alertCheckErrors } = setup("qaaf-a1-later-");
+	const checkNotice = alertCheckErrors();
+	if (checkNotice === undefined) throw new Error("no notice");
+	// A fourth error of the same streak is quiet but becomes the monitor's stored last error.
+	advance();
+	store.monitors.recordCheckError(mon.id, "later failure");
+	expect(store.monitors.getMonitor(mon.id)?.lastCheckError).toBe("later failure");
+	expect(incidents()).toEqual([{ signature: incidentSignature(mon.id, "check_error: check boom"), status: "alerted" }]);
+
+	expire(store, advance, checkNotice);
+
+	expect(incidents()).toEqual([
+		{ signature: incidentSignature(mon.id, "check_error: check boom"), status: "resolved" },
+	]);
+	advance();
+	store.monitors.recordCheckError(mon.id, "check boom");
+	expect(checkErrorNotices()).toHaveLength(2);
+});
+
+function backupsHome(prefix: string, linkOrigin: boolean): { home: string; outside: string; names: string[] } {
+	const root = tempDir(prefix);
+	const home = join(root, "home");
+	const outside = join(root, "outside");
+	mkdirSync(home);
+	mkdirSync(outside);
+	const backupsRoot = join(home, "session-backups");
+	mkdirSync(backupsRoot);
+	const origin = "discord%2Fdm%2F1";
+	const names = Array.from({ length: 7 }, (_, i) => `2026112${i + 1}T000000000Z.jsonl`);
+	for (const name of names) writeFileSync(join(outside, name), "{}\n");
+	if (linkOrigin) symlinkSync(outside, join(backupsRoot, origin));
+	else {
+		mkdirSync(join(backupsRoot, origin));
+		for (const name of names) writeFileSync(join(backupsRoot, origin, name), "{}\n");
+	}
+	return { home, outside, names };
+}
+
+test("an origin directory that links outside the home is skipped and keeps its files", () => {
+	const { home, outside, names } = backupsHome("qaaf-a2-link-", true);
+
+	expect(pruneSessionBackups(home)).toEqual([]);
+	expect(readdirSync(outside).sort()).toEqual(names);
+});
+
+test("a plain origin directory still prunes past the newest five", () => {
+	const { home, names } = backupsHome("qaaf-a2-plain-", false);
+
+	expect(pruneSessionBackups(home)).toEqual(
+		names.slice(0, 2).map((name) => join("session-backups", "discord%2Fdm%2F1", name)),
+	);
+	expect(readdirSync(join(home, "session-backups", "discord%2Fdm%2F1")).sort()).toEqual(names.slice(2));
+});
+
+test("a backups root that is itself a link still prunes the files that really live under it", () => {
+	const { home, outside } = backupsHome("qaaf-a2-root-", false);
+	const real = join(home, "session-backups");
+	rmSync(real, { recursive: true });
+	symlinkSync(outside, real);
+	mkdirSync(join(outside, "discord%2Fdm%2F1"));
+	const names = Array.from({ length: 7 }, (_, i) => `2026113${i}T000000000Z.jsonl`);
+	for (const name of names) writeFileSync(join(outside, "discord%2Fdm%2F1", name), "{}\n");
+
+	expect(pruneSessionBackups(home)).toEqual(
+		names.slice(0, 2).map((name) => join("session-backups", "discord%2Fdm%2F1", name)),
+	);
+	expect(readdirSync(join(outside, "discord%2Fdm%2F1")).sort()).toEqual(names.slice(2));
+});
+
+const T0 = Date.parse("2026-11-10T03:00:00Z");
+const message = (usage: unknown) => ({ role: "assistant", provider: "anthropic", model: "m", usage });
+const good = { input: 12, cacheRead: 300_000, cacheWrite: 30_000 };
+const call = (over: Partial<CacheCall>): CacheCall => ({
+	at: T0,
+	provider: "anthropic",
+	model: "m",
+	input: 12,
+	cacheRead: 300_000,
+	cacheWrite: 30_000,
+	costCacheWrite: 0,
+	...over,
+});
+
+test("an array in place of usage, or usage without the token counts, is no call", () => {
+	expect(cacheCallOf(message([]), T0)).toBeUndefined();
+	expect(cacheCallOf(message({}), T0)).toBeUndefined();
+	expect(cacheCallOf(message({ input: 12 }), T0)).toBeUndefined();
+	// All counts at zero is an interrupted request that never reached the model: no call.
+	expect(cacheCallOf(message({ input: 0, cacheRead: 0, cacheWrite: 0 }), T0)).toBeUndefined();
+	// The cost block stays optional.
+	expect(cacheCallOf(message({ input: 1, cacheRead: 0, cacheWrite: 0 }), T0)).toMatchObject({
+		input: 1,
+		costCacheWrite: 0,
 	});
+});
 
-	describe("the cache monitor reads only well-formed usage", () => {
-		const T0 = Date.parse("2026-11-10T03:00:00Z");
-		const message = (usage: unknown) => ({ role: "assistant", provider: "anthropic", model: "m", usage });
-		const good = { input: 12, cacheRead: 300_000, cacheWrite: 30_000 };
-		const call = (over: Partial<CacheCall>): CacheCall => ({
-			at: T0,
-			provider: "anthropic",
-			model: "m",
-			input: 12,
-			cacheRead: 300_000,
-			cacheWrite: 30_000,
-			costCacheWrite: 0,
-			...over,
-		});
+test("a negative count is no call, not a zero one", () => {
+	expect(cacheCallOf(message({ ...good, cacheRead: -5000 }), T0)).toBeUndefined();
+	expect(cacheCallOf(message({ ...good, input: -1 }), T0)).toBeUndefined();
+});
 
-		test("an array in place of usage, or usage without the token counts, is no call", () => {
-			expect(cacheCallOf(message([]), T0)).toBeUndefined();
-			expect(cacheCallOf(message({}), T0)).toBeUndefined();
-			expect(cacheCallOf(message({ input: 12 }), T0)).toBeUndefined();
-			// All counts at zero is an interrupted request that never reached the model: no call.
-			expect(cacheCallOf(message({ input: 0, cacheRead: 0, cacheWrite: 0 }), T0)).toBeUndefined();
-			// The cost block stays optional.
-			expect(cacheCallOf(message({ input: 1, cacheRead: 0, cacheWrite: 0 }), T0)).toMatchObject({
-				input: 1,
-				costCacheWrite: 0,
-			});
-		});
+test("a count beyond the safe integer range, NaN or Infinity is no call", () => {
+	const huge = { input: 1e308, cacheRead: 1e308, cacheWrite: 1e308 };
+	expect(cacheCallOf(message(huge), T0)).toBeUndefined();
+	expect(cacheCallOf(message({ ...good, cacheRead: Number.POSITIVE_INFINITY }), T0)).toBeUndefined();
+	expect(cacheCallOf(message({ ...good, cacheWrite: Number.NaN }), T0)).toBeUndefined();
+	expect(cacheCallOf(message({ ...good, cacheWrite: Number.MAX_SAFE_INTEGER + 2 }), T0)).toBeUndefined();
+	expect(cacheCallOf(message({ ...good, cost: { cacheWrite: "1.5" } }), T0)).toBeUndefined();
+});
 
-		test("a negative count is no call, not a zero one", () => {
-			expect(cacheCallOf(message({ ...good, cacheRead: -5000 }), T0)).toBeUndefined();
-			expect(cacheCallOf(message({ ...good, input: -1 }), T0)).toBeUndefined();
-		});
+test("a call whose prefix does not add up to a finite number leaves no baseline", () => {
+	const monitor = new CacheMonitor();
+	monitor.seed(call({ cacheRead: 1e308, cacheWrite: 1e308 }));
+	expect(monitor.baseline).toBeUndefined();
+	// Without the poisoned baseline the next good call is not an unexplained miss.
+	expect(monitor.observe(call({ at: T0 + 60_000 }))).toBeUndefined();
+});
 
-		test("a count beyond the safe integer range, NaN or Infinity is no call", () => {
-			const huge = { input: 1e308, cacheRead: 1e308, cacheWrite: 1e308 };
-			expect(cacheCallOf(message(huge), T0)).toBeUndefined();
-			expect(cacheCallOf(message({ ...good, cacheRead: Number.POSITIVE_INFINITY }), T0)).toBeUndefined();
-			expect(cacheCallOf(message({ ...good, cacheWrite: Number.NaN }), T0)).toBeUndefined();
-			expect(cacheCallOf(message({ ...good, cacheWrite: Number.MAX_SAFE_INTEGER + 2 }), T0)).toBeUndefined();
-			expect(cacheCallOf(message({ ...good, cost: { cacheWrite: "1.5" } }), T0)).toBeUndefined();
-		});
+test("a poisoned baseline does not survive a later call", () => {
+	const monitor = new CacheMonitor();
+	monitor.observe(call({ cacheRead: 1e308, cacheWrite: 1e308 }));
+	expect(monitor.baseline).toBeUndefined();
+	expect(monitor.observe(call({ at: T0 + 60_000, cacheRead: 0 }))).toBeUndefined();
+});
 
-		test("a call whose prefix does not add up to a finite number leaves no baseline", () => {
-			const monitor = new CacheMonitor();
-			monitor.seed(call({ cacheRead: 1e308, cacheWrite: 1e308 }));
-			expect(monitor.baseline).toBeUndefined();
-			// Without the poisoned baseline the next good call is not an unexplained miss.
-			expect(monitor.observe(call({ at: T0 + 60_000 }))).toBeUndefined();
-		});
+test("the miss line leaves out a token count or cost that is not a sane number", () => {
+	expect(
+		formatCacheMissNotice({
+			reason: "unexplained",
+			missedTokens: Number.POSITIVE_INFINITY,
+			cacheWrite: 0,
+			costCacheWrite: Number.NaN,
+		}),
+	).toBe("⚠️ 프롬프트 캐시 미스 — 원인 unexplained");
+	expect(
+		formatCacheMissNotice({ reason: "unexplained", missedTokens: -1, cacheWrite: 302_000, costCacheWrite: -2 }),
+	).toBe("⚠️ 프롬프트 캐시 재작성 302k 토큰 — 원인 unexplained");
+});
 
-		test("a poisoned baseline does not survive a later call", () => {
-			const monitor = new CacheMonitor();
-			monitor.observe(call({ cacheRead: 1e308, cacheWrite: 1e308 }));
-			expect(monitor.baseline).toBeUndefined();
-			expect(monitor.observe(call({ at: T0 + 60_000, cacheRead: 0 }))).toBeUndefined();
-		});
+test("the cold cache line leaves out a context, idle time or cost that is not a sane number", () => {
+	expect(formatColdCacheNotice({ prefixTokens: Number.NaN, idleMs: Number.NaN, estimatedCost: Number.NaN })).toBe(
+		"ℹ️ 캐시가 식은 대화입니다. 새로 시작하려면 /new-jabbu",
+	);
+	expect(formatColdCacheNotice({ prefixTokens: 312_000, idleMs: Number.POSITIVE_INFINITY, estimatedCost: 2.5 })).toBe(
+		"ℹ️ 캐시가 식은 대화입니다(컨텍스트 312k). 이번 턴에 약 $2.50 재작성 — 새로 시작하려면 /new-jabbu",
+	);
+	expect(formatColdCacheNotice({ prefixTokens: -5, idleMs: 2 * 60 * 60_000 })).toBe(
+		"ℹ️ 캐시가 식은 대화입니다(마지막 호출 2시간 전). 새로 시작하려면 /new-jabbu",
+	);
+});
 
-		test("the miss line leaves out a token count or cost that is not a sane number", () => {
-			expect(
-				formatCacheMissNotice({
-					reason: "unexplained",
-					missedTokens: Number.POSITIVE_INFINITY,
-					cacheWrite: 0,
-					costCacheWrite: Number.NaN,
-				}),
-			).toBe("⚠️ 프롬프트 캐시 미스 — 원인 unexplained");
-			expect(
-				formatCacheMissNotice({ reason: "unexplained", missedTokens: -1, cacheWrite: 302_000, costCacheWrite: -2 }),
-			).toBe("⚠️ 프롬프트 캐시 재작성 302k 토큰 — 원인 unexplained");
-		});
+test("diskLow is false when totalBytes is 0 however little is free", () => {
+	expect(diskLow({ path: "/proc", freeBytes: 0, totalBytes: 0 })).toBe(false);
+	// The real thing: a pseudo filesystem such as /proc reports 0 blocks.
+	const proc = diskHeadroom("/proc");
+	expect(proc.totalBytes).toBe(0);
+	expect(diskLow(proc)).toBe(false);
+});
 
-		test("the cold cache line leaves out a context, idle time or cost that is not a sane number", () => {
-			expect(formatColdCacheNotice({ prefixTokens: Number.NaN, idleMs: Number.NaN, estimatedCost: Number.NaN })).toBe(
-				"ℹ️ 캐시가 식은 대화입니다. 새로 시작하려면 /new-jabbu",
-			);
-			expect(
-				formatColdCacheNotice({ prefixTokens: 312_000, idleMs: Number.POSITIVE_INFINITY, estimatedCost: 2.5 }),
-			).toBe("ℹ️ 캐시가 식은 대화입니다(컨텍스트 312k). 이번 턴에 약 $2.50 재작성 — 새로 시작하려면 /new-jabbu");
-			expect(formatColdCacheNotice({ prefixTokens: -5, idleMs: 2 * 60 * 60_000 })).toBe(
-				"ℹ️ 캐시가 식은 대화입니다(마지막 호출 2시간 전). 새로 시작하려면 /new-jabbu",
-			);
-		});
+test("rows claimed past the budget are pending again, so recovery does not flag them redelivered", async () => {
+	let now = 1_800_000_000_000;
+	const store = openStore({
+		path: join(tempDir("qaaf-budget-"), "jabbu.db"),
+		clock: { now: () => now },
+		timezone: "Asia/Seoul",
+		redact,
 	});
-
-	describe("a filesystem that reports no size is not judged low", () => {
-		test("diskLow is false when totalBytes is 0 however little is free", () => {
-			expect(diskLow({ path: "/proc", freeBytes: 0, totalBytes: 0 })).toBe(false);
-			// The real thing: a pseudo filesystem such as /proc reports 0 blocks.
-			const proc = diskHeadroom("/proc");
-			expect(proc.totalBytes).toBe(0);
-			expect(diskLow(proc)).toBe(false);
+	cleanups.push(() => store.close());
+	for (let i = 0; i < 20; i++)
+		store.recordInterim({
+			originKey: `discord/dm/${DM}`,
+			opRef: `op-${i}`,
+			threadRef: `${DM}:-`,
+			index: 0,
+			body: `답 ${i}`,
 		});
+	const item = (row: DeliveryRow): DeliveryItem => ({
+		deliveryId: row.deliveryId,
+		originKey: row.originKey,
+		threadRef: row.threadRef,
+		body: row.body,
+		redelivered: row.redelivered,
+		sentParts: row.sentParts,
+		replyTs: row.replyTs,
 	});
-
-	describe("a pump that runs out of batch budget hands back the rows it did not attempt", () => {
-		test("rows claimed past the budget are pending again, so recovery does not flag them redelivered", async () => {
-			let now = 1_800_000_000_000;
-			const store = openStore({
-				path: join(tempDir("qaaf-budget-"), "jabbu.db"),
-				clock: { now: () => now },
-				timezone: "Asia/Seoul",
-				redact,
-			});
-			const DM = "123456789012345678";
-			cleanups.push(() => store.close());
-			for (let i = 0; i < 20; i++)
-				store.recordInterim({
-					originKey: `discord/dm/${DM}`,
-					opRef: `op-${i}`,
-					threadRef: `${DM}:-`,
-					index: 0,
-					body: `답 ${i}`,
-				});
-			const item = (row: DeliveryRow): DeliveryItem => ({
-				deliveryId: row.deliveryId,
-				originKey: row.originKey,
-				threadRef: row.threadRef,
-				body: row.body,
-				redelivered: row.redelivered,
-				sentParts: row.sentParts,
-				replyTs: row.replyTs,
-			});
-			const source: DeliverySource = {
-				claimDue: () => store.claimDue(undefined, "discord").map(item),
-				releaseClaimed: (ids) => void store.releaseClaimed(ids),
-				confirm: (id) => void store.confirmDelivery(id),
-				fail: (id, error, outcome, sentParts, replyTs) =>
-					outcome === "ambiguous"
-						? store.markAmbiguous(id, error, sentParts, replyTs) !== undefined
-						: store.failDelivery(id, error).state === "expired",
-				defer: (id, error, retry) => store.deferDelivery(id, error, retry).state === "expired",
-			};
-			const sent: number[] = [];
-			// A slow answer: 20s each, so two of the twenty fit the 30s batch budget.
-			const sender: DeliverySender = {
-				isBlocked: () => false,
-				blockedUntil: () => now,
-				blockedReason: () => "none",
-				send: async (d) => {
-					sent.push(d.deliveryId);
-					now += 20_000;
-					return { kind: "sent", parts: 1 };
-				},
-				afterSent: async () => undefined,
-				afterUndelivered: async () => undefined,
-			};
-			const pump = new DeliveryPump({
-				source,
-				sender,
-				clock: { now: () => now },
-				log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
-			});
-			expect(await pump.pump()).toBe(2);
-			expect(sent).toHaveLength(2);
-			const rows = store.listDeliveries();
-			expect(rows.filter((r) => r.state === "inflight")).toEqual([]);
-			expect(rows.filter((r) => r.state === "pending")).toHaveLength(18);
-			// Nothing is left in flight, so the sweep's recovery flags nothing as possibly duplicated.
-			expect(store.recoverInflight()).toBe(0);
-			expect(rows.filter((r) => r.redelivered)).toEqual([]);
-		});
+	const source: DeliverySource = {
+		claimDue: () => store.claimDue(undefined, "discord").map(item),
+		releaseClaimed: (ids) => void store.releaseClaimed(ids),
+		confirm: (id) => void store.confirmDelivery(id),
+		fail: (id, error, outcome, sentParts, replyTs) =>
+			outcome === "ambiguous"
+				? store.markAmbiguous(id, error, sentParts, replyTs) !== undefined
+				: store.failDelivery(id, error).state === "expired",
+		defer: (id, error, retry) => store.deferDelivery(id, error, retry).state === "expired",
+	};
+	const sent: number[] = [];
+	// A slow answer: 20s each, so two of the twenty fit the 30s batch budget.
+	const sender: DeliverySender = {
+		isBlocked: () => false,
+		blockedUntil: () => now,
+		blockedReason: () => "none",
+		send: async (d) => {
+			sent.push(d.deliveryId);
+			now += 20_000;
+			return { kind: "sent", parts: 1 };
+		},
+		afterSent: async () => undefined,
+		afterUndelivered: async () => undefined,
+	};
+	const pump = new DeliveryPump({
+		source,
+		sender,
+		clock: { now: () => now },
+		log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
 	});
+	expect(await pump.pump()).toBe(2);
+	expect(sent).toHaveLength(2);
+	const rows = store.listDeliveries();
+	expect(rows.filter((r) => r.state === "inflight")).toEqual([]);
+	expect(rows.filter((r) => r.state === "pending")).toHaveLength(18);
+	// Nothing is left in flight, so the sweep's recovery flags nothing as possibly duplicated.
+	expect(store.recoverInflight()).toBe(0);
+	expect(rows.filter((r) => r.redelivered)).toEqual([]);
 });

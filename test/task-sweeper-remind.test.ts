@@ -130,7 +130,10 @@ describe("TaskSweeper: freezes, stale PROGRESS and reminders", () => {
 
 		r.next.value = {
 			ok: true,
-			judgement: judgement({ updatedAtMs: r.clock.ms, updatedAt: localIso(r.clock.ms, "Asia/Seoul") }),
+			judgement: judgement({
+				updatedAtMs: r.clock.ms,
+				updatedAt: localIso(r.clock.ms, "Asia/Seoul"),
+			}),
 		};
 		await r.sweep({ after: 29 * MIN });
 		expect(r.reminders).toHaveLength(1);
@@ -142,7 +145,10 @@ describe("TaskSweeper: freezes, stale PROGRESS and reminders", () => {
 		const written = T0 + 10 * MIN + 3 * MIN;
 		r.next.value = {
 			ok: true,
-			judgement: judgement({ updatedAtMs: written, updatedAt: localIso(written, "Asia/Seoul") }),
+			judgement: judgement({
+				updatedAtMs: written,
+				updatedAt: localIso(written, "Asia/Seoul"),
+			}),
 		};
 		await r.sweep({ at: T0 + 10 * MIN });
 		expect(r.ledger.require(r.row.taskId).progressAt).toBe(T0 + 10 * MIN);
@@ -825,6 +831,9 @@ describe("task-progress-evidence", () => {
 		return dir;
 	}
 
+	const writeProgress = (dir: string, time: string, current: string): void =>
+		writeFileSync(join(dir, PROGRESS), PROGRESS_TEXT(`2026-11-20T${time}:00+09:00`, current));
+
 	const keyOf = async (dir: string, docsDir = join(dir, "docs/tasks", TASK)): Promise<string> => {
 		const evidence = await taskProgressEvidence({ worktree: dir, docsDir }, realRun);
 		if (!evidence.ok) throw new Error(`evidence failed: ${evidence.reason}`);
@@ -832,43 +841,37 @@ describe("task-progress-evidence", () => {
 	};
 
 	describe("taskProgressEvidence", () => {
-		test("a rewritten `updated` line leaves the key as it was", async () => {
+		test.each<[string, (dir: string) => void, boolean]>([
+			["a rewritten `updated` line leaves the key as it was", (dir) => writeProgress(dir, "10:20", "S1"), false],
+			["PROGRESS.md current·next moving is progress", (dir) => writeProgress(dir, "10:20", "S2"), true],
+			[
+				"a commit is progress",
+				(dir) => {
+					writeFileSync(join(dir, "src.txt"), "v2\n");
+					git(dir, "commit", "-q", "-am", "work");
+				},
+				true,
+			],
+			[
+				"an uncommitted change to the same path's content is progress",
+				(dir) => writeFileSync(join(dir, "src.txt"), "v2\n"),
+				true,
+			],
+			["a new untracked file is progress", (dir) => writeFileSync(join(dir, "new.txt"), "x\n"), true],
+		])("%s", async (_name, change, moves) => {
 			const dir = taskRepo();
 			const before = await keyOf(dir);
-			writeFileSync(join(dir, PROGRESS), PROGRESS_TEXT("2026-11-20T10:20:00+09:00", "S1"));
-			expect(await keyOf(dir)).toBe(before);
+			change(dir);
+			if (moves) expect(await keyOf(dir)).not.toBe(before);
+			else expect(await keyOf(dir)).toBe(before);
 		});
 
-		test("PROGRESS.md current·next moving is progress", async () => {
+		test("the next uncommitted change after an uncommitted one is progress too", async () => {
 			const dir = taskRepo();
-			const before = await keyOf(dir);
-			writeFileSync(join(dir, PROGRESS), PROGRESS_TEXT("2026-11-20T10:20:00+09:00", "S2"));
-			expect(await keyOf(dir)).not.toBe(before);
-		});
-
-		test("a commit is progress", async () => {
-			const dir = taskRepo();
-			const before = await keyOf(dir);
-			writeFileSync(join(dir, "src.txt"), "v2\n");
-			git(dir, "commit", "-q", "-am", "work");
-			expect(await keyOf(dir)).not.toBe(before);
-		});
-
-		test("an uncommitted change to the same path's content is progress, and so is the next one", async () => {
-			const dir = taskRepo();
-			const before = await keyOf(dir);
 			writeFileSync(join(dir, "src.txt"), "v2\n");
 			const changed = await keyOf(dir);
-			expect(changed).not.toBe(before);
 			writeFileSync(join(dir, "src.txt"), "v3\n");
 			expect(await keyOf(dir)).not.toBe(changed);
-		});
-
-		test("a new untracked file is progress", async () => {
-			const dir = taskRepo();
-			const before = await keyOf(dir);
-			writeFileSync(join(dir, "new.txt"), "x\n");
-			expect(await keyOf(dir)).not.toBe(before);
 		});
 
 		test("an unreadable worktree reports ok: false", async () => {

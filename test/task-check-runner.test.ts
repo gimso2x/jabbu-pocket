@@ -129,6 +129,24 @@ function untilAborted(signal: AbortSignal | undefined): Promise<never> {
 	return promise;
 }
 
+/** A count that resolves `until(n)` once it has reached `n`. */
+function counter(): { bump(): void; until(count: number): Promise<void> } {
+	let value = 0;
+	const waiters: Array<{ count: number; resolve(): void }> = [];
+	return {
+		bump() {
+			value += 1;
+			for (const waiter of waiters.filter((entry) => entry.count <= value)) waiter.resolve();
+		},
+		until(count) {
+			if (value >= count) return Promise.resolve();
+			const { promise, resolve } = Promise.withResolvers<void>();
+			waiters.push({ count, resolve });
+			return promise;
+		},
+	};
+}
+
 interface Rig {
 	sweeper: TaskSweeper;
 	runner: TaskCheckRunner;
@@ -154,27 +172,19 @@ function rig(
 ): Rig {
 	const fix = fixture(count, host, acceptance);
 	const done: string[] = [];
-	const waiters: Array<{ count: number; resolve(): void }> = [];
-	const starts = { count: 0, waiters: [] as Array<{ count: number; resolve(): void }> };
-	const wake = (list: typeof waiters, size: number) => {
-		for (const waiter of list.filter((entry) => entry.count <= size)) waiter.resolve();
-	};
-	const finished = { count: 0, waiters: [] as Array<{ count: number; resolve(): void }> };
-	const runnerLog = {
-		info(event: string) {
-			if (event !== "task_checks_done") return;
-			finished.count += 1;
-			wake(finished.waiters, finished.count);
-		},
-		warn() {},
-	};
+	const doneCount = counter();
+	const starts = counter();
+	const finished = counter();
 	const cache = ledgerTaskChecks(fix.ledger);
-	const counted: typeof run = (worktree, signal) => {
-		starts.count += 1;
-		wake(starts.waiters, starts.count);
-		return run(worktree, signal);
-	};
-	const ops = hostOps(fix.files, counted, head, headState);
+	const ops = hostOps(
+		fix.files,
+		(worktree, signal) => {
+			starts.bump();
+			return run(worktree, signal);
+		},
+		head,
+		headState,
+	);
 	const runner = new TaskCheckRunner({
 		execute: async (taskId, signal) => {
 			const row = fix.ledger.get(taskId);
@@ -183,10 +193,15 @@ function rig(
 		},
 		onDone: (taskId) => {
 			done.push(taskId);
-			wake(waiters, done.length);
+			doneCount.bump();
 		},
 		now: () => fix.clock.ms,
-		log: runnerLog,
+		log: {
+			info(event: string) {
+				if (event === "task_checks_done") finished.bump();
+			},
+			warn() {},
+		},
 	});
 	const reminders: string[] = [];
 	const sweeper = new TaskSweeper({
@@ -205,21 +220,15 @@ function rig(
 		now: () => fix.clock.ms,
 		log,
 	});
-	const until = (list: typeof waiters, size: () => number, count: number): Promise<void> => {
-		if (size() >= count) return Promise.resolve();
-		const { promise, resolve } = Promise.withResolvers<void>();
-		list.push({ count, resolve });
-		return promise;
-	};
 	return {
 		sweeper,
 		runner,
 		fix,
 		reminders,
 		done,
-		jobsDone: (count) => until(waiters, () => done.length, count),
-		started: (count) => until(starts.waiters, () => starts.count, count),
-		ended: (count) => until(finished.waiters, () => finished.count, count),
+		jobsDone: doneCount.until,
+		started: starts.until,
+		ended: finished.until,
 	};
 }
 
@@ -422,56 +431,41 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		}
 	});
 
-	test("a job whose HEAD moved while it ran is run again at the new HEAD", async () => {
+	/** A check run whose first process ends when `first` opens, having moved HEAD; later runs pass at once. */
+	function headMover() {
 		let head = HEAD;
 		const first = gate<{ code: number; output: string }>();
-		let runs = 0;
-		const r = rig(
-			1,
-			async () => {
-				runs += 1;
-				if (runs === 1) {
-					const result = await first.promise;
-					head = "b".repeat(40);
-					return result;
-				}
-				return { code: 0, output: "0 fail" };
-			},
-			() => head,
-		);
+		const started: string[] = [];
+		const run = async (worktree: string) => {
+			started.push(worktree);
+			if (started.length > 1) return { code: 0, output: "0 fail" };
+			const result = await first.promise;
+			head = "b".repeat(40);
+			return result;
+		};
+		return { first, started, run, head: () => head };
+	}
+
+	test("a job whose HEAD moved while it ran is run again at the new HEAD", async () => {
+		const mover = headMover();
+		const r = rig(1, mover.run, mover.head);
 		await r.sweeper.sweep();
-		first.open({ code: 0, output: "0 fail" });
+		mover.first.open({ code: 0, output: "0 fail" });
 		await r.jobsDone(1);
-		expect(runs).toBe(2);
+		expect(mover.started).toHaveLength(2);
 		expect(r.fix.ledger.get((r.fix.rows[0] as TaskRow).taskId)?.checks?.head).toBe("b".repeat(40));
 	});
 
 	test("a job whose HEAD moved re-queues at the front, ahead of tasks that arrived later", async () => {
-		let head = HEAD;
-		const first = gate<{ code: number; output: string }>();
-		const started: string[] = [];
-		let runs = 0;
-		const r = rig(
-			3,
-			async (worktree) => {
-				runs += 1;
-				started.push(worktree);
-				if (runs === 1) {
-					const result = await first.promise;
-					head = "b".repeat(40);
-					return result;
-				}
-				return { code: 0, output: "0 fail" };
-			},
-			() => head,
-		);
+		const mover = headMover();
+		const r = rig(3, mover.run, mover.head);
 		const [a] = r.fix.rows as [TaskRow, TaskRow, TaskRow];
 		await r.sweeper.sweep();
-		first.open({ code: 0, output: "0 fail" });
+		mover.first.open({ code: 0, output: "0 fail" });
 		await r.started(2);
-		expect(started[1]).toBe(a.worktree);
+		expect(mover.started[1]).toBe(a.worktree);
 		await r.jobsDone(3);
-		expect(runs).toBe(4);
+		expect(mover.started).toHaveLength(4);
 	});
 
 	test("r36 F1: a twice-stale job settles under the HEAD of its second run, so the retry window holds there", async () => {

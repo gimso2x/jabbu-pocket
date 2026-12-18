@@ -103,7 +103,28 @@ describe("preset model apply before turn", () => {
 		store.close();
 	});
 
-	function makeRouter(): OriginRouter {
+	function firstDriver(): SyncTestDriver {
+		const driver = drivers[0];
+		if (!driver) throw new Error("missing driver");
+		return driver;
+	}
+
+	async function start(text = "turn 1", originKey = DM, init?: (driver: SyncTestDriver) => void) {
+		const router = makeRouter(init);
+		await router.route(msg(text, originKey));
+		return { router, driver: firstDriver() };
+	}
+
+	function emitFallback(driver: FakeOmpDriver, from: string, to: string, reason: string): void {
+		driver.emitTestEvent({ type: "retry_fallback_applied", from, to, role: "default", reason });
+	}
+
+	function expectCallOrder(driver: FakeOmpDriver, first: string, second: string): void {
+		expect(driver.calls.indexOf(first)).toBeGreaterThanOrEqual(0);
+		expect(driver.calls.indexOf(second)).toBeGreaterThan(driver.calls.indexOf(first));
+	}
+
+	function makeRouter(init?: (driver: SyncTestDriver) => void): OriginRouter {
 		const router = new OriginRouter({
 			store,
 			clock,
@@ -125,6 +146,7 @@ describe("preset model apply before turn", () => {
 					sessionDir: sessionDir || sessionDirFor(join(dir, "sessions"), originKey, 1),
 					store: sessionStore,
 				});
+				init?.(driver);
 				drivers.push(driver);
 				return driver;
 			},
@@ -142,6 +164,19 @@ describe("preset model apply before turn", () => {
 		return lines.filter((line) => line.includes(`event=${name}`));
 	}
 
+	/** Seeds config default `def`, the preset map, DM's preset cursor and the driver's restored session. */
+	function configure(
+		map: typeof presets,
+		cursor: string,
+		def = GLM,
+		options: typeof driverOptions = { restoredModel: GLM },
+	): void {
+		defaultModel = def;
+		presets = map;
+		store.setCursor(presetCursorKey(DM), cursor);
+		driverOptions = options;
+	}
+
 	function setChannelPreset(name: string): void {
 		store.setCursor(presetCursorKey(CHANNEL), name);
 	}
@@ -155,12 +190,8 @@ describe("preset model apply before turn", () => {
 		const row = msg("hello", THREAD);
 		const routed = router.route(row);
 		await routed;
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
-		const setAt = driver.calls.indexOf(`setModel:${OPUS}`);
-		const promptAt = driver.calls.indexOf(promptCall("hello", THREAD));
-		expect(setAt).toBeGreaterThanOrEqual(0);
-		expect(promptAt).toBeGreaterThan(setAt);
+		const driver = firstDriver();
+		expectCallOrder(driver, `setModel:${OPUS}`, promptCall("hello", THREAD));
 		expect(store.getInbound(row.platformMessageId)?.state).not.toBe("pending");
 		expect(eventLines("model_mismatch")).toEqual([]);
 		expect(eventLines("model_check_unknown")).toEqual([]);
@@ -177,66 +208,38 @@ describe("preset model apply before turn", () => {
 		presets = { neon: { model: GLM }, claude: { model: OPUS }, hyeon: { model: HYEON } };
 		setChannelPreset("neon");
 		driverOptions = { restoredModel: GLM };
-		const router = makeRouter();
-
-		await router.route(msg("turn 1", THREAD));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		const { router, driver } = await start("turn 1", THREAD);
 		expect(driver.calls.some((call) => call.startsWith("setModel:"))).toBe(false);
 		await untilFinal(router, THREAD, driver, () => driver.release());
 
 		setChannelPreset("hyeon");
 		await router.route(msg("turn 2", THREAD));
 		expect(drivers).toHaveLength(1);
-		const setAt = driver.calls.indexOf(`setModel:${HYEON}`);
-		const promptAt = driver.calls.indexOf(promptCall("turn 2", THREAD));
-		expect(setAt).toBeGreaterThanOrEqual(0);
-		expect(promptAt).toBeGreaterThan(setAt);
+		expectCallOrder(driver, `setModel:${HYEON}`, promptCall("turn 2", THREAD));
 		expect(eventLines("model_mismatch")).toEqual([]);
 		expect(eventLines("preset_model_applied").at(-1)).toContain(`to=${HYEON}`);
 		await untilFinal(router, THREAD, driver, () => driver.release());
 	});
 
 	test("3. a pinned model wins over the preset; after the pin is cleared the next turn applies the preset", async () => {
-		defaultModel = GLM;
-		presets = { claude: { model: OPUS } };
-		store.setCursor(presetCursorKey(DM), "claude");
-		driverOptions = { restoredModel: GLM };
+		configure({ claude: { model: OPUS } }, "claude");
 		store.ensureOrigin(DM, sessionDirFor(join(dir, "sessions"), DM, 1));
 		store.setOriginSettings(DM, { model: GLM });
-		const router = makeRouter();
-
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		const { router, driver } = await start();
 		expect(driver.calls).not.toContain(`setModel:${OPUS}`);
 		await untilFinal(router, DM, driver, () => driver.release());
 
 		store.setOriginSettings(DM, { model: null });
 		await router.route(msg("turn 2"));
-		expect(driver.calls.indexOf(`setModel:${OPUS}`)).toBeGreaterThanOrEqual(0);
-		expect(driver.calls.indexOf(promptCall("turn 2", DM))).toBeGreaterThan(driver.calls.indexOf(`setModel:${OPUS}`));
+		expectCallOrder(driver, `setModel:${OPUS}`, promptCall("turn 2", DM));
 		expect(eventLines("model_mismatch")).toEqual([]);
 		await untilFinal(router, DM, driver, () => driver.release());
 	});
 
 	test("4a. an explained fallback active model is not overridden by the preset", async () => {
-		defaultModel = OPUS;
-		presets = { a: { model: OPUS }, b: { model: HYEON } };
-		store.setCursor(presetCursorKey(DM), "a");
-		driverOptions = { restoredModel: OPUS };
-		const router = makeRouter();
-
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
-		driver.emitTestEvent({
-			type: "retry_fallback_applied",
-			from: `${OPUS}:medium`,
-			to: `${GLM}:high`,
-			role: "default",
-			reason: "Request failed: 429 rate_limit_error",
-		});
+		configure({ a: { model: OPUS }, b: { model: HYEON } }, "a", OPUS, { restoredModel: OPUS });
+		const { router, driver } = await start();
+		emitFallback(driver, `${OPUS}:medium`, `${GLM}:high`, "Request failed: 429 rate_limit_error");
 		await untilFinal(router, DM, driver, () => driver.release());
 
 		store.setCursor(presetCursorKey(DM), "b");
@@ -247,61 +250,25 @@ describe("preset model apply before turn", () => {
 	});
 
 	test("4b. an abandoned preset model is not retried", async () => {
-		defaultModel = GLM;
-		presets = { claude: { model: OPUS } };
-		store.setCursor(presetCursorKey(DM), "claude");
-		driverOptions = { restoredModel: GLM };
+		configure({ claude: { model: OPUS } }, "claude");
 		for (let i = 0; i < 2; i += 1) {
 			recordPresetFailure(store, DM, "model", OPUS, new OmpDriverError("rpc_error", `Model not found: ${OPUS}`), log);
 		}
-		const router = makeRouter();
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		const { router, driver } = await start();
 		expect(driver.calls).not.toContain(`setModel:${OPUS}`);
 		expect(driver.calls.some((call) => call.startsWith("prompt:"))).toBe(true);
 		await untilFinal(router, DM, driver, () => driver.release());
 	});
 
 	test("4f. an abandoned refusal-fallback restore keeps the preset from overriding the fallback", async () => {
-		defaultModel = OPUS;
-		presets = { neon: { model: GLM }, hyeon: { model: HYEON } };
-		store.setCursor(presetCursorKey(DM), "neon");
-		const router = new OriginRouter({
-			store,
-			clock,
-			timezone: "Asia/Seoul",
-			log,
-			sessionsRoot: join(dir, "sessions"),
-			statusProvider: async () => "ok",
-			defaultModel,
-			presets: () => presets ?? {},
-			onTurnWarning: (info) => warnings.push(info),
-			driverFactory: (originKey, sessionDir) => {
-				const driver = new SyncTestDriver({
-					holdTurns: true,
-					models: MODELS,
-					restoredModel: GLM,
-					sessionDir: sessionDir || sessionDirFor(join(dir, "sessions"), originKey, 1),
-					store: sessionStore,
-				});
-				driver.failSetModels = 2;
-				drivers.push(driver);
-				return driver;
-			},
+		configure({ neon: { model: GLM }, hyeon: { model: HYEON } }, "neon", OPUS, { restoredModel: GLM });
+		const router = makeRouter((driver) => {
+			driver.failSetModels = 2;
 		});
-		routers.push(router);
 
 		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
-		driver.emitTestEvent({
-			type: "retry_fallback_applied",
-			from: `${OPUS}:low`,
-			to: `${GLM}:medium`,
-			role: "default",
-			reason: "Request failed: Refusal (no details provided)",
-		});
+		const driver = firstDriver();
+		emitFallback(driver, `${OPUS}:low`, `${GLM}:medium`, "Request failed: Refusal (no details provided)");
 		await untilFinal(router, DM, driver, () => driver.release());
 
 		await router.route(msg("turn 2"));
@@ -320,10 +287,7 @@ describe("preset model apply before turn", () => {
 	test("4c. an agy/ expected model is skipped without an RPC", async () => {
 		defaultModel = "agy/gemini-3-pro";
 		driverOptions = { restoredModel: GLM };
-		const router = makeRouter();
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		const { router, driver } = await start();
 		expect(driver.calls.some((call) => call.startsWith("setModel:"))).toBe(false);
 		expect(warnings).toEqual([]);
 		await untilFinal(router, DM, driver, () => driver.release());
@@ -342,39 +306,26 @@ describe("preset model apply before turn", () => {
 		const originKey = monitorOrigin(monitor.id);
 		store.setCursor(presetCursorKey(originKey), "neon");
 		driverOptions = { restoredModel: OPUS };
-		const router = makeRouter();
-		await router.route(msg("fire", originKey));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		const { router, driver } = await start("fire", originKey);
 		expect(driver.calls).not.toContain(`setModel:${GLM}`);
 		expect(driver.calls.some((call) => call.startsWith("prompt:"))).toBe(true);
 		await untilFinal(router, originKey, driver, () => driver.release());
 	});
 
 	test("4e. a model matching the expected base (sameModelBase) sends no setModel", async () => {
-		defaultModel = OPUS;
-		presets = { claude: { model: OPUS } };
-		store.setCursor(presetCursorKey(DM), "claude");
-		driverOptions = { restoredModel: `${OPUS}:high`, models: [...MODELS, `${OPUS}:high`] };
-		const router = makeRouter();
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		configure({ claude: { model: OPUS } }, "claude", OPUS, {
+			restoredModel: `${OPUS}:high`,
+			models: [...MODELS, `${OPUS}:high`],
+		});
+		const { router, driver } = await start();
 		expect(driver.calls).not.toContain(`setModel:${OPUS}`);
 		expect(warnings).toEqual([]);
 		await untilFinal(router, DM, driver, () => driver.release());
 	});
 
 	test("5. after a preset reset the next turn returns to the config default and a preset change clears failure guards", async () => {
-		defaultModel = OPUS;
-		presets = { neon: { model: GLM } };
-		store.setCursor(presetCursorKey(DM), "neon");
-		driverOptions = { restoredModel: GLM };
-		const router = makeRouter();
-
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		configure({ neon: { model: GLM } }, "neon", OPUS, { restoredModel: GLM });
+		const { router, driver } = await start();
 		expect(driver.calls.some((call) => call.startsWith("setModel:"))).toBe(false);
 		await untilFinal(router, DM, driver, () => driver.release());
 
@@ -386,22 +337,14 @@ describe("preset model apply before turn", () => {
 		expect(isPresetAbandoned(store, DM, "model", GLM)).toBe(false);
 
 		await router.route(msg("turn 2"));
-		const setAt = driver.calls.indexOf(`setModel:${OPUS}`);
-		expect(setAt).toBeGreaterThanOrEqual(0);
-		expect(driver.calls.indexOf(promptCall("turn 2", DM))).toBeGreaterThan(setAt);
+		expectCallOrder(driver, `setModel:${OPUS}`, promptCall("turn 2", DM));
 		expect(eventLines("model_mismatch")).toEqual([]);
 		await untilFinal(router, DM, driver, () => driver.release());
 	});
 
 	test("6a. a model-only preset applies the model and not thinking", async () => {
-		defaultModel = GLM;
-		presets = { claude: { model: OPUS } };
-		store.setCursor(presetCursorKey(DM), "claude");
-		driverOptions = { restoredModel: GLM };
-		const router = makeRouter();
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		configure({ claude: { model: OPUS } }, "claude");
+		const { router, driver } = await start();
 		expect(driver.calls).toContain(`setModel:${OPUS}`);
 		expect(driver.calls.some((call) => call.startsWith("setThinking:"))).toBe(false);
 		expect(warnings).toEqual([]);
@@ -409,40 +352,18 @@ describe("preset model apply before turn", () => {
 	});
 
 	test("6b. a thinking-only preset applies thinking before the prompt", async () => {
-		defaultModel = OPUS;
-		presets = { deep: { thinking: "high" } };
-		store.setCursor(presetCursorKey(DM), "deep");
-		driverOptions = { restoredModel: OPUS };
-		const router = makeRouter();
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
-		const thinkAt = driver.calls.indexOf("setThinking:high");
-		const promptAt = driver.calls.indexOf(promptCall("turn 1", DM));
-		expect(thinkAt).toBeGreaterThanOrEqual(0);
-		expect(promptAt).toBeGreaterThan(thinkAt);
+		configure({ deep: { thinking: "high" } }, "deep", OPUS, { restoredModel: OPUS });
+		const { router, driver } = await start();
+		expectCallOrder(driver, "setThinking:high", promptCall("turn 1", DM));
 		expect(driver.calls.some((call) => call.startsWith("setModel:"))).toBe(false);
 		expect(warnings).toEqual([]);
 		await untilFinal(router, DM, driver, () => driver.release());
 	});
 
 	test("6c. restoreBeforeTurn uses the preset thinking rather than the fallback's fromThinking", async () => {
-		defaultModel = OPUS;
-		presets = { claude: { model: OPUS, thinking: "high" } };
-		store.setCursor(presetCursorKey(DM), "claude");
-		driverOptions = { restoredModel: OPUS };
-		const router = makeRouter();
-
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
-		driver.emitTestEvent({
-			type: "retry_fallback_applied",
-			from: `${OPUS}:low`,
-			to: `${GLM}:medium`,
-			role: "default",
-			reason: "Request failed: Refusal (no details provided)",
-		});
+		configure({ claude: { model: OPUS, thinking: "high" } }, "claude", OPUS, { restoredModel: OPUS });
+		const { router, driver } = await start();
+		emitFallback(driver, `${OPUS}:low`, `${GLM}:medium`, "Request failed: Refusal (no details provided)");
 		await untilFinal(router, DM, driver, () => driver.release());
 
 		await router.route(msg("turn 2"));
@@ -454,36 +375,12 @@ describe("preset model apply before turn", () => {
 	});
 
 	test("7a. availableModels failure skips setModel and warns model_mismatch, not model_check_unknown", async () => {
-		defaultModel = OPUS;
-		presets = { claude: { model: OPUS } };
-		store.setCursor(presetCursorKey(DM), "claude");
-		const router = new OriginRouter({
-			store,
-			clock,
-			timezone: "Asia/Seoul",
-			log,
-			sessionsRoot: join(dir, "sessions"),
-			statusProvider: async () => "ok",
-			defaultModel,
-			presets: () => presets ?? {},
-			onTurnWarning: (info) => warnings.push(info),
-			driverFactory: (originKey, sessionDir) => {
-				const driver = new SyncTestDriver({
-					holdTurns: true,
-					models: MODELS,
-					restoredModel: GLM,
-					sessionDir: sessionDir || sessionDirFor(join(dir, "sessions"), originKey, 1),
-					store: sessionStore,
-				});
-				driver.failModelsList = true;
-				drivers.push(driver);
-				return driver;
-			},
+		configure({ claude: { model: OPUS } }, "claude", OPUS, { restoredModel: GLM });
+		const router = makeRouter((driver) => {
+			driver.failModelsList = true;
 		});
-		routers.push(router);
 		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		const driver = firstDriver();
 		expect(driver.calls.some((call) => call.startsWith("setModel:"))).toBe(false);
 		expect(eventLines("models_list_failed").length).toBeGreaterThan(0);
 		expect(eventLines("model_check_unknown")).toEqual([]);
@@ -496,14 +393,8 @@ describe("preset model apply before turn", () => {
 
 	test("7b. a preset model missing from availableModels logs model_apply_unavailable and warns", async () => {
 		const missing = "anthropic/claude-missing";
-		defaultModel = GLM;
-		presets = { claude: { model: missing } };
-		store.setCursor(presetCursorKey(DM), "claude");
-		driverOptions = { restoredModel: GLM };
-		const router = makeRouter();
-		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		configure({ claude: { model: missing } }, "claude");
+		const { router, driver } = await start();
 		expect(driver.calls).not.toContain(`setModel:${missing}`);
 		expect(eventLines("model_apply_unavailable")).toHaveLength(1);
 		expect(eventLines("model_mismatch")).toHaveLength(1);
@@ -517,8 +408,7 @@ describe("preset model apply before turn", () => {
 		const router = makeRouter();
 
 		await router.route(msg("turn 1"));
-		const first = drivers[0];
-		if (!first) throw new Error("missing driver");
+		const first = firstDriver();
 		await untilFinal(router, DM, first, () => first.release());
 
 		const ctx = {
@@ -530,51 +420,25 @@ describe("preset model apply before turn", () => {
 		} as unknown as DaemonContext;
 		const [tool] = buildPresetTool(ctx, DM);
 		if (tool === undefined) throw new Error("no preset tool");
-		const answer = await tool.execute({ preset: "claude" }, { signal: new AbortController().signal });
-		expect(answer).toContain("바꿨습니다");
+		expect(await tool.execute({ preset: "claude" }, { signal: new AbortController().signal })).toContain("바꿨습니다");
 		expect(store.getCursor(presetCursorKey(DM))).toBe("claude");
 
 		await router.route(msg("turn 2"));
 		const second = drivers.at(-1);
 		if (!second) throw new Error("missing driver");
-		expect(second.calls.indexOf(`setModel:${OPUS}`)).toBeGreaterThanOrEqual(0);
-		expect(second.calls.indexOf(promptCall("turn 2", DM))).toBeGreaterThan(second.calls.indexOf(`setModel:${OPUS}`));
+		expectCallOrder(second, `setModel:${OPUS}`, promptCall("turn 2", DM));
 		expect(eventLines("model_mismatch")).toEqual([]);
 		await untilFinal(router, DM, second, () => second.release());
 	});
 
 	test("8. a preset model whose setModel keeps failing is abandoned after the limit and retried only after a preset change", async () => {
-		defaultModel = GLM;
-		presets = { claude: { model: OPUS } };
-		store.setCursor(presetCursorKey(DM), "claude");
-		const router = new OriginRouter({
-			store,
-			clock,
-			timezone: "Asia/Seoul",
-			log,
-			sessionsRoot: join(dir, "sessions"),
-			statusProvider: async () => "ok",
-			defaultModel,
-			presets: () => presets ?? {},
-			onTurnWarning: (info) => warnings.push(info),
-			driverFactory: (originKey, sessionDir) => {
-				const driver = new SyncTestDriver({
-					holdTurns: true,
-					models: MODELS,
-					restoredModel: GLM,
-					sessionDir: sessionDir || sessionDirFor(join(dir, "sessions"), originKey, 1),
-					store: sessionStore,
-				});
-				driver.failSetModels = 2;
-				drivers.push(driver);
-				return driver;
-			},
+		configure({ claude: { model: OPUS } }, "claude");
+		const router = makeRouter((driver) => {
+			driver.failSetModels = 2;
 		});
-		routers.push(router);
 
 		await router.route(msg("turn 1"));
-		const driver = drivers[0];
-		if (!driver) throw new Error("missing driver");
+		const driver = firstDriver();
 		await untilFinal(router, DM, driver, () => driver.release());
 		await router.route(msg("turn 2"));
 		await untilFinal(router, DM, driver, () => driver.release());

@@ -47,10 +47,7 @@ const testLog = (sink: (line: string) => void = () => {}) => createLogger({ sink
 const noDeliveries: DeliverySource = { claimDue: () => [], confirm: () => {}, fail: () => {}, defer: () => {} };
 /** A core sink that records every inbound message into `inbound`; `extra` overrides the rest. */
 const recordingCore = (inbound: InboundMessage[], extra: Partial<CoreSink> = {}): CoreSink => ({
-	onInbound: (message) => {
-		inbound.push(message);
-		return undefined;
-	},
+	onInbound: (message) => void inbound.push(message),
 	onCommand: () => undefined,
 	onAction: () => {},
 	knowsThread: () => true,
@@ -65,308 +62,412 @@ const peerMessage = (id: string, content: string) => ({
 	content,
 	type: 0,
 });
+const GATEWAY_BOT = "500000000000000000";
 
-describe("qa-ab-discord-card", () => {
-	describe("qa-ab Discord·백필·카드·서식·선택지 수정", () => {
-		test("#9: renderStackedTables neutralizes ``` runs inside cells so Discord does not open a fence", () => {
-			const body = "| col | code |\n|---|---|\n| a | ``` |";
-			const [part] = renderDiscordParts(body, false);
-			expect(part).toBe("**col**: a\n- code: ``\u200B`");
-			expect(part).not.toContain("```");
+interface Frame {
+	op: number;
+	d: unknown;
+}
+
+interface Server {
+	port: number;
+	conns: Array<{ ws: ServerWebSocket<unknown>; received: Frame[]; closed: boolean; path: string }>;
+	/** What to send after a connection takes its IDENTIFY/RESUME; called with the connection index. */
+	onSession: (index: number) => void;
+	notify(): void;
+	until(cond: () => boolean): Promise<void>;
+	stop(): void;
+}
+
+function startServer(): Server {
+	const waiters: Array<() => void> = [];
+	const s: Server = {
+		port: 0,
+		conns: [],
+		onSession: () => {},
+		notify: () => {
+			for (const w of waiters.splice(0)) w();
+		},
+		until: async (cond) => {
+			const deadline = Date.now() + 5_000;
+			while (!cond()) {
+				const left = deadline - Date.now();
+				if (left <= 0) throw new Error("timed out waiting for condition");
+				const { promise, resolve } = Promise.withResolvers<void>();
+				const t = setTimeout(resolve, left);
+				waiters.push(() => {
+					clearTimeout(t);
+					resolve();
+				});
+				await promise;
+			}
+		},
+		stop: () => {},
+	};
+	const server = Bun.serve<{ path: string }>({
+		port: 0,
+		fetch(req, srv) {
+			return srv.upgrade(req, { data: { path: new URL(req.url).pathname } })
+				? undefined
+				: new Response("upgrade required", { status: 426 });
+		},
+		websocket: {
+			open(ws) {
+				s.conns.push({ ws, received: [], closed: false, path: ws.data.path });
+				ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 1_000 } }));
+				s.notify();
+			},
+			message(ws, raw) {
+				const index = s.conns.findIndex((c) => c.ws === ws);
+				const frame = JSON.parse(String(raw)) as Frame;
+				s.conns[index]?.received.push(frame);
+				if (frame.op === 2 || frame.op === 6) s.onSession(index);
+				s.notify();
+			},
+			close(ws) {
+				const conn = s.conns.find((c) => c.ws === ws);
+				if (conn) conn.closed = true;
+				s.notify();
+			},
+		},
+	});
+	s.port = server.port ?? 0;
+	s.stop = () => void server.stop(true);
+	return s;
+}
+
+const ready = (port: number) => ({
+	op: 0,
+	t: "READY",
+	s: 1,
+	d: {
+		v: 10,
+		session_id: "sess-1",
+		resume_gateway_url: `ws://localhost:${port}/resume`,
+		user: { id: GATEWAY_BOT, bot: true },
+		application: { id: "600000000000000001" },
+	},
+});
+
+class ManualTimers implements GatewayTimers {
+	#seq = 0;
+	readonly pending = new Map<number, number>();
+	set(_fn: () => void, ms: number): unknown {
+		this.#seq += 1;
+		this.pending.set(this.#seq, ms);
+		return this.#seq;
+	}
+	clear(handle: unknown): void {
+		this.pending.delete(handle as number);
+	}
+}
+
+const noHandlers: DiscordHandlers = { message: async () => {}, interaction: async () => {} };
+const BOT = "500000000000000000";
+const CH = "111111111111111111";
+const GUILD = "300000000000000001";
+
+function channelWithGuildChannel() {
+	const transport = new FakeDiscordTransport({ botUserId: BOT });
+	transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+	return { transport, channel: new DiscordChannel(transport, { ownerUserId: OWNER }) };
+}
+
+describe("qa-ab Discord·백필·카드·서식·선택지 수정", () => {
+	test("#9: renderStackedTables neutralizes ``` runs inside cells so Discord does not open a fence", () => {
+		const body = "| col | code |\n|---|---|\n| a | ``` |";
+		const [part] = renderDiscordParts(body, false);
+		expect(part).toBe("**col**: a\n- code: ``\u200B`");
+		expect(part).not.toContain("```");
+	});
+
+	test("#27: outsideCode preserves 3-backtick lines inside a 4-backtick fence and keeps inline spans untouched", () => {
+		const input = "````\n```\n*bold* &lt;@U1&gt;\n```\n````\noutside *bold* and ``*kept*``";
+		expect(mrkdwnToDiscord(input)).toBe("````\n```\n*bold* &lt;@U1&gt;\n```\n````\noutside **bold** and ``*kept*``");
+		const bigUnclosed = "`x ".repeat(22_000);
+		const t0 = performance.now();
+		outsideCode(bigUnclosed, (s) => s);
+		expect(performance.now() - t0).toBeLessThan(200);
+	});
+
+	test("#26: originKeyForMessage keeps channel root !home on the channel origin", () => {
+		expect(originKeyForMessage("111", "channel", "900", undefined, "!home", "discord")).toBe("discord/ch/111");
+		expect(originKeyForMessage("111", "channel", "900", undefined, "hello", "discord")).toBe("discord/ch/111/t/900");
+	});
+
+	test("#28: second mentioned peer post closes the earlier wait so unmentioned follow-up attaches to the latest mention", async () => {
+		const log = testLog();
+		const peerParts = new PeerParts(150);
+		const first = peerParts.gather("ch:peer", "msg1");
+		const second = peerParts.gather("ch:peer", "msg2");
+		expect(
+			peerParts.join(
+				"ch:peer",
+				{ id: "700000000000000003", channel_id: "ch", author: { id: "peer" }, content: "part2", type: 0 },
+				log,
+			),
+		).toBe(true);
+		expect(await first).toBe("msg1");
+		expect(await second).toBe("msg2\npart2");
+	});
+
+	test("#29: backfill skips the 8s peer split-answer wait", async () => {
+		const { dir, store } = openRecoveryStore(tempDirs, "jabbu-qa-ab-bf-peer-");
+		const [BOT, PEER, CH, GUILD] = [RECOVERY_BOT, RECOVERY_PEER, RECOVERY_CH, RECOVERY_GUILD];
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
+		store.setCursor(`dc:${CH}`, "699999999999999999");
+		transport.history.set(CH, [
+			peerMessage("700000000000000010", `<@${BOT}> p1`),
+			peerMessage("700000000000000011", `<@${BOT}> p2`),
+		]);
+		const recorded: string[] = [];
+		const adapter = createDiscordRecoveryAdapter({
+			dir,
+			store,
+			channel: new DiscordChannel(transport, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] }),
+			peerPartWaitMs: 8_000,
+			discordConfig: { peerBots: [{ userId: PEER, name: "peer" }] },
+			onPeerInbound: (m) => {
+				recorded.push(m.platformMessageId);
+				return {};
+			},
 		});
+		await adapter.start();
+		const t0 = performance.now();
+		adapter.recover?.();
+		await adapter.recoveryIdle?.();
+		expect(performance.now() - t0).toBeLessThan(1_000);
+		expect(recorded).toEqual([`${CH}:700000000000000010`, `${CH}:700000000000000011`]);
+		await adapter.stop();
+		store.close();
+	});
 
-		test("#27: outsideCode preserves 3-backtick lines inside a 4-backtick fence and keeps inline spans untouched", () => {
-			const input = "````\n```\n*bold* &lt;@U1&gt;\n```\n````\noutside *bold* and ``*kept*``";
-			expect(mrkdwnToDiscord(input)).toBe("````\n```\n*bold* &lt;@U1&gt;\n```\n````\noutside **bold** and ``*kept*``");
-			const bigUnclosed = "`x ".repeat(22_000);
-			const t0 = performance.now();
-			outsideCode(bigUnclosed, (s) => s);
-			expect(performance.now() - t0).toBeLessThan(200);
-		});
-
-		test("#26: originKeyForMessage keeps channel root !home on the channel origin", () => {
-			expect(originKeyForMessage("111", "channel", "900", undefined, "!home", "discord")).toBe("discord/ch/111");
-			expect(originKeyForMessage("111", "channel", "900", undefined, "hello", "discord")).toBe("discord/ch/111/t/900");
-		});
-
-		test("#28: second mentioned peer post closes the earlier wait so unmentioned follow-up attaches to the latest mention", async () => {
-			const log = testLog();
-			const peerParts = new PeerParts(150);
-			const first = peerParts.gather("ch:peer", "msg1");
-			const second = peerParts.gather("ch:peer", "msg2");
-			expect(
-				peerParts.join(
-					"ch:peer",
-					{ id: "700000000000000003", channel_id: "ch", author: { id: "peer" }, content: "part2", type: 0 },
-					log,
-				),
-			).toBe(true);
-			expect(await first).toBe("msg1");
-			expect(await second).toBe("msg2\npart2");
-		});
-
-		test("#29: backfill skips the 8s peer split-answer wait", async () => {
-			const { dir, store } = openRecoveryStore(tempDirs, "jabbu-qa-ab-bf-peer-");
-			const [BOT, PEER, CH, GUILD] = [RECOVERY_BOT, RECOVERY_PEER, RECOVERY_CH, RECOVERY_GUILD];
-			const transport = new FakeDiscordTransport({ botUserId: BOT });
-			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
-			store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
-			store.setCursor(`dc:${CH}`, "699999999999999999");
-			transport.history.set(CH, [
-				peerMessage("700000000000000010", `<@${BOT}> p1`),
-				peerMessage("700000000000000011", `<@${BOT}> p2`),
-			]);
-			const recorded: string[] = [];
-			const adapter = createDiscordRecoveryAdapter({
-				dir,
-				store,
-				channel: new DiscordChannel(transport, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] }),
-				peerPartWaitMs: 8_000,
-				discordConfig: { peerBots: [{ userId: PEER, name: "peer" }] },
-				onPeerInbound: (m) => {
-					recorded.push(m.platformMessageId);
-					return {};
+	test("#11: backfill attempt count persists across restarts so definitive failures still dead-letter on pass 3", async () => {
+		const { store } = openRecoveryStore(tempDirs, "jabbu-qa-ab-bf-dl-");
+		const CH = "111111111111111111";
+		store.setCursor(`dc:${CH}`, "99999999999999999");
+		const log = testLog();
+		const make = () =>
+			new DiscordBackfill({
+				transport: {
+					listMessages: async () => [
+						{ id: "100000000000000001", channel_id: CH, author: { id: OWNER }, content: "bad", type: 0 },
+					],
+				},
+				cursors: store,
+				log,
+				now: () => Date.now(),
+				targets: () => [{ channelId: CH, dm: true }],
+				ready: async () => true,
+				locate: async () => ({ dm: true }),
+				ingest: async () => {
+					throw new DiscordCallError("definitive", "bad_message");
 				},
 			});
-			await adapter.start();
-			const t0 = performance.now();
-			adapter.recover?.();
-			await adapter.recoveryIdle?.();
-			expect(performance.now() - t0).toBeLessThan(1_000);
-			expect(recorded).toEqual([`${CH}:700000000000000010`, `${CH}:700000000000000011`]);
-			await adapter.stop();
-			store.close();
-		});
+		const bf1 = make();
+		bf1.trigger();
+		await bf1.waitForIdle();
+		expect(store.getCursor(`bfa:dc:${CH}:100000000000000001`)).toBe("1");
 
-		test("#11: backfill attempt count persists across restarts so definitive failures still dead-letter on pass 3", async () => {
-			const { store } = openRecoveryStore(tempDirs, "jabbu-qa-ab-bf-dl-");
-			const CH = "111111111111111111";
-			store.setCursor(`dc:${CH}`, "99999999999999999");
-			const log = testLog();
-			const make = () =>
-				new DiscordBackfill({
-					transport: {
-						listMessages: async () => [
-							{ id: "100000000000000001", channel_id: CH, author: { id: OWNER }, content: "bad", type: 0 },
-						],
-					},
-					cursors: store,
-					log,
-					now: () => Date.now(),
-					targets: () => [{ channelId: CH, dm: true }],
-					ready: async () => true,
-					locate: async () => ({ dm: true }),
-					ingest: async () => {
-						throw new DiscordCallError("definitive", "bad_message");
-					},
-				});
-			const bf1 = make();
-			bf1.trigger();
-			await bf1.waitForIdle();
-			expect(store.getCursor(`bfa:dc:${CH}:100000000000000001`)).toBe("1");
+		const bf2 = make();
+		bf2.trigger();
+		await bf2.waitForIdle();
+		expect(store.getCursor(`bfa:dc:${CH}:100000000000000001`)).toBe("2");
 
-			const bf2 = make();
-			bf2.trigger();
-			await bf2.waitForIdle();
-			expect(store.getCursor(`bfa:dc:${CH}:100000000000000001`)).toBe("2");
+		const bf3 = make();
+		bf3.trigger();
+		await bf3.waitForIdle();
+		expect(store.getCursor(`bfa:dc:${CH}:100000000000000001`)).toBeUndefined();
+		expect(store.getCursor(`dc:${CH}`)).toBe("100000000000000001");
+		store.close();
+	});
 
-			const bf3 = make();
-			bf3.trigger();
-			await bf3.waitForIdle();
-			expect(store.getCursor(`bfa:dc:${CH}:100000000000000001`)).toBeUndefined();
-			expect(store.getCursor(`dc:${CH}`)).toBe("100000000000000001");
-			store.close();
-		});
-
-		test("#30: card graph rejects a shared child under a repeat via a nested plain parent", () => {
-			const spec = {
-				root: "c",
-				elements: {
-					c: { type: "Card", props: { title: "T" }, children: ["a", "b"] },
-					a: { type: "Section", props: {}, children: ["x"], repeat: { statePath: "/items", key: "id" } },
-					b: { type: "Section", props: {}, children: ["p"], repeat: { statePath: "/items", key: "id" } },
-					p: { type: "Section", props: {}, children: ["x"] },
-					x: { type: "Text", props: { content: "X" } },
-				},
-				state: { items: [{ id: "1" }] },
-			};
-			const res = validateCard(JSON.stringify(spec));
-			expect(res.ok).toBe(false);
-			if (!res.ok) expect(res.issues.some((i) => i.includes('"x"'))).toBe(true);
-		});
+	test("#30: card graph rejects a shared child under a repeat via a nested plain parent", () => {
+		const spec = {
+			root: "c",
+			elements: {
+				c: { type: "Card", props: { title: "T" }, children: ["a", "b"] },
+				a: { type: "Section", props: {}, children: ["x"], repeat: { statePath: "/items", key: "id" } },
+				b: { type: "Section", props: {}, children: ["p"], repeat: { statePath: "/items", key: "id" } },
+				p: { type: "Section", props: {}, children: ["x"] },
+				x: { type: "Text", props: { content: "X" } },
+			},
+			state: { items: [{ id: "1" }] },
+		};
+		const res = validateCard(JSON.stringify(spec));
+		expect(res.ok).toBe(false);
+		if (!res.ok) expect(res.issues.some((i) => i.includes('"x"'))).toBe(true);
 	});
 });
 
-describe("qa-ac-channel-discord", () => {
-	describe("qa-ac channel·discord 수정", () => {
-		test("#11: 표 바로 뒤 탭·4칸 들여쓴 코드 줄은 표 행으로 흡수되지 않는다", () => {
-			const md = ["| a | b |", "| --- | --- |", "| 1 | 2 |", "\t| tab | row |", "    | space | row |"].join("\n");
-			const [part] = renderDiscordParts(md, false);
-			expect(part).toContain("**a**: 1\n- b: 2");
-			expect(part).toContain("\t| tab | row |");
-			expect(part).toContain("    | space | row |");
+describe("qa-ac channel·discord 수정", () => {
+	test("#11: 표 바로 뒤 탭·4칸 들여쓴 코드 줄은 표 행으로 흡수되지 않는다", () => {
+		const md = ["| a | b |", "| --- | --- |", "| 1 | 2 |", "\t| tab | row |", "    | space | row |"].join("\n");
+		const [part] = renderDiscordParts(md, false);
+		expect(part).toContain("**a**: 1\n- b: 2");
+		expect(part).toContain("\t| tab | row |");
+		expect(part).toContain("    | space | row |");
+	});
+
+	test("#12: 표 셀에 500개 이상 백틱이 있어도 분할된 모든 파트의 코드 펜스가 정상으로 닫힌다", () => {
+		const bigBackticks = "`".repeat(520);
+		const rows = Array.from({ length: 45 }, (_, i) => `| ${i === 0 ? bigBackticks : `item-${i}`} | v-${i} |`);
+		const md = ["| col1 | col2 |", "| --- | --- |", ...rows].join("\n");
+		const parts = renderDiscordParts(md, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) {
+			expect(part.split("\n").filter((line) => /^`{3,}$/.test(line)).length % 2).toBe(0);
+		}
+	});
+
+	test("#13: splitCards가 닫힌·미닫힌 ```copy 펜스 수천 개를 선형 시간에 처리한다", () => {
+		const closed = Array.from({ length: 5000 }, () => "```copy\nhello\n```").join("\n");
+		const unclosed = Array.from({ length: 5000 }, () => "```copy\nhello").join("\n");
+		const t0 = performance.now();
+		expect(splitCards(closed)).toHaveLength(5000);
+		expect(splitCards(unclosed)).toHaveLength(1);
+		expect(performance.now() - t0).toBeLessThan(150);
+	});
+
+	test("#14: cardRuns가 수십만 개 카드 이슈에서도 RangeError 없이 상한(50)만 수집한다", () => {
+		const issues: string[] = [];
+		const bigIssues = Array.from({ length: 1_000_000 }, (_, i) => `issue-${i}`);
+		expect(cardRuns('```card\n{"root":"c"}\n```', issues, () => bigIssues, 4000)).toHaveLength(1);
+		expect(issues).toHaveLength(50);
+	});
+
+	test("#31/#33: escapeDiscordMarkdown은 []()# 를 이스케이프하고 mrkdwnToDiscord는 멘션 엔티티를 풀지 않는다", () => {
+		expect(escapeDiscordMarkdown("[클릭](https://x.test)\n# 제목\n  ## 부제")).toBe(
+			"\\[클릭\\]\\(https://x.test\\)\n\\# 제목\n  \\## 부제",
+		);
+		const converted = mrkdwnToDiscord("&lt;@U123&gt; &lt;!here&gt; &lt;#9&gt;");
+		expect(converted).toBe("\\<@U123> \\<!here> \\<#9>");
+		expect(converted).not.toMatch(/(?<!\\)<[@!#]/);
+	});
+
+	test("#35: 채널 404 음수 캐시가 있더라도 24시간 격리 만료 뒤 백필은 remember404=false로 재조회해 복구한다", async () => {
+		const { dir, store } = openRecoveryStore(tempDirs, "jabbu-qa-ac-404-");
+		const [BOT, CH, GUILD] = [RECOVERY_BOT, RECOVERY_CH, RECOVERY_GUILD];
+		let now = 1_000_000_000;
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+		// Populate negative 404 cache in channelInfo(CH) before recovery runs.
+		expect(await channel.channelInfo(CH)).toBeUndefined();
+		expect(await channel.channelInfo(CH)).toBeUndefined();
+		expect(transport.count("getChannel")).toBe(1);
+
+		const recorded: string[] = [];
+		const adapter = createDiscordRecoveryAdapter({
+			dir,
+			store,
+			channel,
+			clock: { now: () => now },
+			discordConfig: { mentionFreeChannels: [CH], requireMention: false },
+			onInbound: (m) => {
+				recorded.push(m.text);
+				return {};
+			},
 		});
+		await adapter.start();
+		store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
+		store.setCursor(`dc:${CH}`, "699999999999999999");
+		transport.history.set(CH, [
+			{ id: "700000000000000010", channel_id: CH, guild_id: GUILD, author: { id: OWNER }, content: "hi", type: 0 },
+		]);
 
-		test("#12: 표 셀에 500개 이상 백틱이 있어도 분할된 모든 파트의 코드 펜스가 정상으로 닫힌다", () => {
-			const bigBackticks = "`".repeat(520);
-			const rows = Array.from({ length: 45 }, (_, i) => `| ${i === 0 ? bigBackticks : `item-${i}`} | v-${i} |`);
-			const md = ["| col1 | col2 |", "| --- | --- |", ...rows].join("\n");
-			const parts = renderDiscordParts(md, false);
-			expect(parts.length).toBeGreaterThan(1);
-			for (const part of parts) {
-				const fenceLines = part.split("\n").filter((line) => /^`{3,}$/.test(line));
-				expect(fenceLines.length % 2).toBe(0);
-			}
+		// Pass 1: still 404 -> quarantined.
+		adapter.recover?.();
+		await adapter.recoveryIdle?.();
+		expect(recorded).toEqual([]);
+
+		// Channel recovers after quarantine expiry; pass 2 must bypass negative cache.
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		now += QUARANTINE_RETRY_MS + 1;
+		adapter.recover?.();
+		await adapter.recoveryIdle?.();
+		expect(transport.count("getChannel")).toBe(3);
+		expect(recorded).toEqual(["hi"]);
+		await adapter.stop();
+		store.close();
+	});
+
+	test("#37: 첨부 mimetype이 constructor여도 프로토타입 값을 확장자로 쓰지 않고 bin으로 저장한다", async () => {
+		const dir = trackedTempDir(tempDirs, "jabbu-qa-ac-mime-");
+		const log = testLog();
+		let savedDest = "";
+		const note = await saveInboundAttachment({
+			file: { id: "f1", name: "doc", mimetype: "constructor", url: "https://cdn.example/f1" },
+			dir,
+			where: { origin: "test" },
+			log,
+			download: async ({ destPath }) => {
+				savedDest = destPath;
+			},
 		});
+		expect(savedDest).toEndWith(".bin");
+		expect(savedDest).not.toContain("function");
+		expect(note).toContain(".bin (constructor)");
+	});
 
-		test("#13: splitCards가 닫힌·미닫힌 ```copy 펜스 수천 개를 선형 시간에 처리한다", () => {
-			const closed = Array.from({ length: 5000 }, () => "```copy\nhello\n```").join("\n");
-			const unclosed = Array.from({ length: 5000 }, () => "```copy\nhello").join("\n");
-			const t0 = performance.now();
-			expect(splitCards(closed)).toHaveLength(5000);
-			expect(splitCards(unclosed)).toHaveLength(1);
-			expect(performance.now() - t0).toBeLessThan(150);
+	test("#38: 백필 중 분할된 피어 답장의 무멘션 후속 조각들을 첫 멘션 메시지와 함께 합친다", async () => {
+		const { dir, store } = openRecoveryStore(tempDirs, "jabbu-qa-ac-bf-split-");
+		const [BOT, PEER, CH, GUILD] = [RECOVERY_BOT, RECOVERY_PEER, RECOVERY_CH, RECOVERY_GUILD];
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
+		store.setCursor(`dc:${CH}`, "699999999999999999");
+		transport.history.set(CH, [
+			peerMessage("700000000000000010", `<@${BOT}> part-one`),
+			peerMessage("700000000000000011", "part-two"),
+			peerMessage("700000000000000012", "part-three"),
+		]);
+
+		const texts: string[] = [];
+		const adapter = createDiscordRecoveryAdapter({
+			dir,
+			store,
+			channel: new DiscordChannel(transport, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] }),
+			discordConfig: { peerBots: [{ userId: PEER, name: "peer" }] },
+			onPeerInbound: (m) => {
+				texts.push(m.text);
+				return {};
+			},
 		});
+		await adapter.start();
+		adapter.recover?.();
+		await adapter.recoveryIdle?.();
+		expect(texts).toHaveLength(1);
+		expect(texts[0]).toContain("part-one\npart-two\npart-three");
+		expect(store.getCursor(`dc:${CH}`)).toBe("700000000000000012");
+		await adapter.stop();
+		store.close();
+	});
 
-		test("#14: cardRuns가 수십만 개 카드 이슈에서도 RangeError 없이 상한(50)만 수집한다", () => {
-			const issues: string[] = [];
-			const bigIssues = Array.from({ length: 1_000_000 }, (_, i) => `issue-${i}`);
-			const runs = cardRuns('```card\n{"root":"c"}\n```', issues, () => bigIssues, 4000);
-			expect(runs).toHaveLength(1);
-			expect(issues).toHaveLength(50);
-		});
+	test("#39: graphIssues는 plain 1회 + repeat 2회 이상 공유 자식을 거부하고 plain 1회 + repeat 1회는 허용한다", () => {
+		const specBad = {
+			root: "root",
+			elements: {
+				root: { type: "Card", props: {}, children: ["a", "r1", "r2"] },
+				a: { type: "Section", props: {}, children: ["leaf"] },
+				r1: { type: "Section", props: {}, repeat: { statePath: "/a" }, children: ["leaf"] },
+				r2: { type: "Section", props: {}, repeat: { statePath: "/b" }, children: ["leaf"] },
+				leaf: { type: "Text", props: { text: "hi" }, children: [] },
+			},
+		};
+		expect(graphIssues(specBad)).toEqual(['element "leaf" is referenced more than once (cycle or shared child)']);
 
-		test("#31/#33: escapeDiscordMarkdown은 []()# 를 이스케이프하고 mrkdwnToDiscord는 멘션 엔티티를 풀지 않는다", () => {
-			expect(escapeDiscordMarkdown("[클릭](https://x.test)\n# 제목\n  ## 부제")).toBe(
-				"\\[클릭\\]\\(https://x.test\\)\n\\# 제목\n  \\## 부제",
-			);
-			const converted = mrkdwnToDiscord("&lt;@U123&gt; &lt;!here&gt; &lt;#9&gt;");
-			expect(converted).toBe("\\<@U123> \\<!here> \\<#9>");
-			expect(converted).not.toMatch(/(?<!\\)<[@!#]/);
-		});
-
-		test("#35: 채널 404 음수 캐시가 있더라도 24시간 격리 만료 뒤 백필은 remember404=false로 재조회해 복구한다", async () => {
-			const { dir, store } = openRecoveryStore(tempDirs, "jabbu-qa-ac-404-");
-			const [BOT, CH, GUILD] = [RECOVERY_BOT, RECOVERY_CH, RECOVERY_GUILD];
-			let now = 1_000_000_000;
-			const transport = new FakeDiscordTransport({ botUserId: BOT });
-			const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
-			// Populate negative 404 cache in channelInfo(CH) before recovery runs.
-			expect(await channel.channelInfo(CH)).toBeUndefined();
-			expect(await channel.channelInfo(CH)).toBeUndefined();
-			expect(transport.count("getChannel")).toBe(1);
-
-			const recorded: string[] = [];
-			const adapter = createDiscordRecoveryAdapter({
-				dir,
-				store,
-				channel,
-				clock: { now: () => now },
-				discordConfig: { mentionFreeChannels: [CH], requireMention: false },
-				onInbound: (m) => {
-					recorded.push(m.text);
-					return {};
-				},
-			});
-			await adapter.start();
-			store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
-			store.setCursor(`dc:${CH}`, "699999999999999999");
-			transport.history.set(CH, [
-				{ id: "700000000000000010", channel_id: CH, guild_id: GUILD, author: { id: OWNER }, content: "hi", type: 0 },
-			]);
-
-			// Pass 1: still 404 -> quarantined.
-			adapter.recover?.();
-			await adapter.recoveryIdle?.();
-			expect(recorded).toEqual([]);
-
-			// Channel recovers after quarantine expiry; pass 2 must bypass negative cache.
-			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
-			now += QUARANTINE_RETRY_MS + 1;
-			adapter.recover?.();
-			await adapter.recoveryIdle?.();
-			expect(transport.count("getChannel")).toBe(3);
-			expect(recorded).toEqual(["hi"]);
-			await adapter.stop();
-			store.close();
-		});
-
-		test("#37: 첨부 mimetype이 constructor여도 프로토타입 값을 확장자로 쓰지 않고 bin으로 저장한다", async () => {
-			const dir = trackedTempDir(tempDirs, "jabbu-qa-ac-mime-");
-			const log = testLog();
-			let savedDest = "";
-			const note = await saveInboundAttachment({
-				file: { id: "f1", name: "doc", mimetype: "constructor", url: "https://cdn.example/f1" },
-				dir,
-				where: { origin: "test" },
-				log,
-				download: async ({ destPath }) => {
-					savedDest = destPath;
-				},
-			});
-			expect(savedDest).toEndWith(".bin");
-			expect(savedDest).not.toContain("function");
-			expect(note).toContain(".bin (constructor)");
-		});
-
-		test("#38: 백필 중 분할된 피어 답장의 무멘션 후속 조각들을 첫 멘션 메시지와 함께 합친다", async () => {
-			const { dir, store } = openRecoveryStore(tempDirs, "jabbu-qa-ac-bf-split-");
-			const [BOT, PEER, CH, GUILD] = [RECOVERY_BOT, RECOVERY_PEER, RECOVERY_CH, RECOVERY_GUILD];
-			const transport = new FakeDiscordTransport({ botUserId: BOT });
-			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
-			store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
-			store.setCursor(`dc:${CH}`, "699999999999999999");
-			transport.history.set(CH, [
-				peerMessage("700000000000000010", `<@${BOT}> part-one`),
-				peerMessage("700000000000000011", "part-two"),
-				peerMessage("700000000000000012", "part-three"),
-			]);
-
-			const texts: string[] = [];
-			const adapter = createDiscordRecoveryAdapter({
-				dir,
-				store,
-				channel: new DiscordChannel(transport, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] }),
-				discordConfig: { peerBots: [{ userId: PEER, name: "peer" }] },
-				onPeerInbound: (m) => {
-					texts.push(m.text);
-					return {};
-				},
-			});
-			await adapter.start();
-			adapter.recover?.();
-			await adapter.recoveryIdle?.();
-			expect(texts).toHaveLength(1);
-			expect(texts[0]).toContain("part-one\npart-two\npart-three");
-			expect(store.getCursor(`dc:${CH}`)).toBe("700000000000000012");
-			await adapter.stop();
-			store.close();
-		});
-
-		test("#39: graphIssues는 plain 1회 + repeat 2회 이상 공유 자식을 거부하고 plain 1회 + repeat 1회는 허용한다", () => {
-			const specBad = {
-				root: "root",
-				elements: {
-					root: { type: "Card", props: {}, children: ["a", "r1", "r2"] },
-					a: { type: "Section", props: {}, children: ["leaf"] },
-					r1: { type: "Section", props: {}, repeat: { statePath: "/a" }, children: ["leaf"] },
-					r2: { type: "Section", props: {}, repeat: { statePath: "/b" }, children: ["leaf"] },
-					leaf: { type: "Text", props: { text: "hi" }, children: [] },
-				},
-			};
-			expect(graphIssues(specBad)).toEqual(['element "leaf" is referenced more than once (cycle or shared child)']);
-
-			const specOk = {
-				root: "root",
-				elements: {
-					root: { type: "Card", props: {}, children: ["a", "r1"] },
-					a: { type: "Section", props: {}, children: ["leaf"] },
-					r1: { type: "Section", props: {}, repeat: { statePath: "/a" }, children: ["leaf"] },
-					leaf: { type: "Text", props: { text: "hi" }, children: [] },
-				},
-			};
-			expect(graphIssues(specOk)).toEqual([]);
-		});
+		const specOk = {
+			root: "root",
+			elements: {
+				root: { type: "Card", props: {}, children: ["a", "r1"] },
+				a: { type: "Section", props: {}, children: ["leaf"] },
+				r1: { type: "Section", props: {}, repeat: { statePath: "/a" }, children: ["leaf"] },
+				leaf: { type: "Text", props: { text: "hi" }, children: [] },
+			},
+		};
+		expect(graphIssues(specOk)).toEqual([]);
 	});
 });
 
@@ -375,8 +476,7 @@ describe("qa-ad-channel-discord", () => {
 
 	describe("qa-ad channel·discord 회귀", () => {
 		test("#16: DM·스레드·채널 루트 무인자 명령(!stop·!new·!status·!home)은 첨부 다운로드·노트 없이 실행되고 인자 명령은 첨부를 받는다", async () => {
-			const dir = makeTempDir("jabbu-qa-ad-16-");
-			const mediaRoot = join(dir, "media");
+			const mediaRoot = join(makeTempDir("jabbu-qa-ad-16-"), "media");
 			mkdirSync(mediaRoot, { recursive: true });
 			const BOT = "500000000000000000";
 			const GUILD = "300000000000000001";
@@ -479,9 +579,7 @@ describe("qa-ad-channel-discord", () => {
 			const rows = Array.from({ length: 40 }, (_, i) => `| v${i} | ${"내용".repeat(15)} |`);
 			const parts = renderDiscordParts(["| ``` | 설명 |", "| --- | --- |", ...rows].join("\n"), false);
 			expect(parts.length).toBeGreaterThan(1);
-			for (const part of parts) {
-				expect(part).not.toContain("```");
-			}
+			for (const part of parts) expect(part).not.toContain("```");
 			expect(parts[0]).toContain("**``\u200B`**: v0");
 		});
 
@@ -541,69 +639,8 @@ describe("qa-ad-channel-discord", () => {
 				}
 			}
 
-			const waiters: Array<() => void> = [];
-			const notify = () => {
-				for (const w of waiters.splice(0)) w();
-			};
-			const until = async (cond: () => boolean): Promise<void> => {
-				const deadline = Date.now() + 5_000;
-				while (!cond()) {
-					const left = deadline - Date.now();
-					if (left <= 0) throw new Error("timed out waiting for gateway condition");
-					const { promise, resolve } = Promise.withResolvers<void>();
-					const t = setTimeout(resolve, left); // sleep-ok: remaining time to the 5 s deadline; the waiter event wakes it first
-					waiters.push(() => {
-						clearTimeout(t);
-						resolve();
-					});
-					await promise;
-				}
-			};
-
-			const conns: Array<{ ws: ServerWebSocket<{ path: string }>; path: string; ops: number[] }> = [];
-			let sessions = 0;
-			const server = Bun.serve<{ path: string }>({
-				port: 0,
-				fetch(req, s) {
-					const url = new URL(req.url);
-					return s.upgrade(req, { data: { path: url.pathname } })
-						? undefined
-						: new Response("upgrade required", { status: 426 });
-				},
-				websocket: {
-					open(ws) {
-						conns.push({ ws, path: ws.data.path, ops: [] });
-						ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 1_000 } }));
-						notify();
-					},
-					message(ws, raw) {
-						const frame = JSON.parse(String(raw)) as { op: number };
-						const conn = conns.find((c) => c.ws === ws);
-						conn?.ops.push(frame.op);
-						if (frame.op === 1) ws.send(JSON.stringify({ op: 11 }));
-						if (frame.op === 2) {
-							sessions += 1;
-							ws.send(
-								JSON.stringify({
-									op: 0,
-									t: "READY",
-									s: 1,
-									d: {
-										v: 10,
-										session_id: `sess-${sessions}`,
-										resume_gateway_url: `ws://localhost:${server.port}/resume`,
-										user: { id: "500000000000000001", bot: true },
-										application: { id: "600000000000000001" },
-									},
-								}),
-							);
-						}
-						notify();
-					},
-				},
-			});
-			cleanups.push(() => void server.stop(true));
-
+			const srv = startServer();
+			cleanups.push(srv.stop);
 			const timers = new FakeTimers();
 			const readyEvents: Array<{ resumed: boolean }> = [];
 			const reconnects: string[] = [];
@@ -617,7 +654,7 @@ describe("qa-ad-channel-discord", () => {
 			};
 			const gw = new DiscordGateway({
 				token: ["TEST", "gateway", "token"].join("."),
-				url: `ws://localhost:${server.port}/gateway`,
+				url: `ws://localhost:${srv.port}/gateway`,
 				handlers,
 				timers,
 				now: () => timers.now,
@@ -627,26 +664,27 @@ describe("qa-ad-channel-discord", () => {
 				identifyGapMs: 0,
 				onReady: (info) => {
 					readyEvents.push(info);
-					notify();
+					srv.notify();
 				},
 				onReconnect: (reason) => {
 					reconnects.push(reason);
-					notify();
+					srv.notify();
 				},
 			});
 			cleanups.push(() => gw.stop());
+			srv.onSession = (index) => srv.conns[index]?.ws.send(JSON.stringify(ready(srv.port)));
 
 			await gw.start();
 			expect(readyEvents).toEqual([{ resumed: false }]);
 
-			conns[0]?.ws.close(4006, "Invalid session");
-			await until(() => reconnects.length === 1);
+			srv.conns[0]?.ws.close(4006, "Invalid session");
+			await srv.until(() => reconnects.length === 1);
 			expect(reconnects[0]).toBe("closed 4006");
 			timers.advance(100);
-			await until(() => conns.length === 2 && readyEvents.length === 2);
-			expect(conns[1]?.path).toBe("/gateway");
-			expect(conns[1]?.ops).toContain(2);
-			expect(conns[1]?.ops).not.toContain(6);
+			await srv.until(() => srv.conns.length === 2 && readyEvents.length === 2);
+			expect(srv.conns[1]?.path).toBe("/gateway");
+			expect(srv.conns[1]?.received.map((f) => f.op)).toContain(2);
+			expect(srv.conns[1]?.received.map((f) => f.op)).not.toContain(6);
 			expect(readyEvents).toEqual([{ resumed: false }, { resumed: false }]);
 		});
 
@@ -662,8 +700,7 @@ describe("qa-ad-channel-discord", () => {
 			expect(splitCards(cardInTilde)).toEqual([{ kind: "text", text: cardInTilde }]);
 			const nestedTilde = '~~~~\n~~~\n```card\n{"root":"c"}\n```\n~~~~';
 			expect(splitCards(nestedTilde)).toEqual([{ kind: "text", text: nestedTilde }]);
-			const closedThenCard = '~~~\nhi\n~~~\n```card\n{"root":"c"}\n```';
-			expect(splitCards(closedThenCard).map((s) => s.kind)).toEqual(["text", "card"]);
+			expect(splitCards('~~~\nhi\n~~~\n```card\n{"root":"c"}\n```').map((s) => s.kind)).toEqual(["text", "card"]);
 
 			const tableInTilde = "~~~\n| a | b |\n| --- | --- |\n| 1 | 2 |\n~~~";
 			expect(renderStackedTables(tableInTilde).text).toBe(tableInTilde);
@@ -785,8 +822,7 @@ describe("qa-ad-channel-discord", () => {
 			// Longer than one part: still a span, but the chunker must split it (unavoidable).
 			const long = `[${"L".repeat(1200)}](https://x.test/${"u".repeat(1200)})`;
 			expect(inlineSpans(long).map(([s, e]) => long.slice(s, e))).toEqual([long]);
-			const longParts = renderDiscordParts(`${"a".repeat(1800)}${long}`, false);
-			expect(longParts.some((p) => p.includes(long))).toBe(false);
+			expect(renderDiscordParts(`${"a".repeat(1800)}${long}`, false).some((p) => p.includes(long))).toBe(false);
 		});
 
 		test("#49: 탭·4칸 들여쓰기 2열·3열 표는 부분 변환되지 않고 원문 그대로 남는다", () => {
@@ -799,8 +835,7 @@ describe("qa-ad-channel-discord", () => {
 				expect(renderDiscordParts(md, false)).toEqual([md]);
 			}
 
-			const sp3 = "   | a | b |\n   | --- | --- |\n   | 1 | 2 |";
-			expect(renderDiscordParts(sp3, false)).toEqual(["**a**: 1\n- b: 2"]);
+			expect(renderDiscordParts("   | a | b |\n   | --- | --- |\n   | 1 | 2 |", false)).toEqual(["**a**: 1\n- b: 2"]);
 		});
 	});
 });
@@ -811,276 +846,157 @@ describe("qa-x-channel", () => {
 	const BOT = "500000000000000000";
 	const GUILD = "300000000000000001";
 	const CH = "111111111111111111";
-	const WAIT_MS = 5_000;
 	// Not a real token: assembled at runtime so no token-shaped literal sits in the repo.
 	const TOKEN = ["TEST", "qa-x", "token"].join(".");
 
-	describe("1. a quarantined channel is read again after a day without a restart", () => {
-		test("the in-memory mark expires with the ledger row", async () => {
-			const ledger = new Map<string, string>();
-			let now = 1_800_000_000_000;
-			let reads = 0;
-			const backfill = new DiscordBackfill({
-				transport: {
-					listMessages: async () => {
-						reads += 1;
-						throw new DiscordCallError("definitive", "discord_http_403:50001 Missing Access", 403, 50001);
-					},
+	test("the in-memory mark expires with the ledger row", async () => {
+		const ledger = new Map<string, string>();
+		let now = 1_800_000_000_000;
+		let reads = 0;
+		const backfill = new DiscordBackfill({
+			transport: {
+				listMessages: async () => {
+					reads += 1;
+					throw new DiscordCallError("definitive", "discord_http_403:50001 Missing Access", 403, 50001);
 				},
-				cursors: {
-					getCursor: (key) => ledger.get(key),
-					setCursor: (key, value) => void ledger.set(key, value),
-					deleteCursor: (key) => void ledger.delete(key),
-				},
-				log: testLog(),
-				now: () => now,
-				targets: () => [{ channelId: CH, dm: true }],
-				ready: async () => true,
-				locate: async () => ({ dm: true }),
-				ingest: async () => "recorded",
-			});
-			const pass = async (): Promise<void> => {
-				backfill.trigger();
-				await backfill.waitForIdle();
-			};
-			await pass();
-			expect(reads).toBe(1);
-			await pass();
-			expect(reads).toBe(1);
-			now += QUARANTINE_RETRY_MS + 1;
-			await pass();
-			expect(reads).toBe(2);
-		});
-	});
-
-	describe("2. an edit of a recorded channel-root command is dropped", () => {
-		test("a root command fixed into plain text is not recorded as a new thread origin", async () => {
-			const transport = new FakeDiscordTransport({ botUserId: BOT });
-			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
-			const inbound: InboundMessage[] = [];
-			const logs: string[] = [];
-			const core = recordingCore(inbound, {
-				knowsThread: (threadRef) => inbound.some((m) => m.threadRef === threadRef),
-				hasInbound: (id) => inbound.some((m) => m.platformMessageId === id),
-				inboundText: (id) => inbound.find((m) => m.platformMessageId === id)?.text,
-			});
-			const adapter = new DiscordAdapter({
-				channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
-				core,
-				deliveries: noDeliveries,
-				ownerUserId: OWNER,
-				clock: { now: () => 1_800_000_000_000 },
-				log: testLog((line) => logs.push(line)),
-				onInboundFailure: () => {},
-			});
-			await adapter.start();
-			const root: DiscordMessageEvent = {
-				id: "700000000000000001",
-				channel_id: CH,
-				guild_id: GUILD,
-				author: { id: OWNER },
-				content: `<@${BOT}> !model`,
-				type: 0,
-			};
-			await transport.emitMessage(root);
-			expect(inbound).toHaveLength(1);
-			const editedAt = new Date(Number((BigInt(root.id) >> 22n) + 1_420_070_400_000n) + 60_000).toISOString();
-			await transport.emitMessageUpdate({ ...root, content: `<@${BOT}> 그냥 문장`, edited_timestamp: editedAt });
-			expect(inbound).toHaveLength(1);
-			expect(logs.some((line) => line.includes("reason=edit_command"))).toBe(true);
-		});
-	});
-
-	describe("4. a 404 on a message id is not remembered as a missing channel", () => {
-		test("a thread opened later from that message is found", async () => {
-			const transport = new FakeDiscordTransport({ botUserId: BOT });
-			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
-			const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
-			const messageId = "700000000000000009";
-			expect(await channel.destination(CH, messageId)).toEqual({
-				channelId: CH,
-				messageReference: { messageId },
-			});
-			transport.setChannel({ id: messageId, type: 11, parentId: CH, guildId: GUILD });
-			expect(await channel.destination(CH, messageId)).toEqual({ channelId: messageId });
-			expect(await channel.channelInfo(messageId)).toMatchObject({ id: messageId, type: 11 });
-		});
-	});
-
-	describe("r69 F5. forgetMarks() drops plain-message marks after a reconnect that did not resume", () => {
-		test("a guildId-less server entry is dropped; DMs, server channels and threads are kept", async () => {
-			const transport = new FakeDiscordTransport({ botUserId: BOT });
-			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
-			const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
-			const threadId = "700000000000000009";
-			const dmId = "800000000000000009";
-			// The inline body root, cached as a server channel with no server.
-			channel.remember({ id: threadId, type: 0 });
-			channel.remember({ id: dmId, type: 1 });
-			channel.forgetMarks();
-			// The mark is gone, so the next read asks Discord again.
-			transport.setChannel({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
-			expect(await channel.channelInfo(threadId)).toMatchObject({ id: threadId, type: 11 });
-			// A DM and a server channel survive the sweep.
-			expect(await channel.channelInfo(dmId)).toMatchObject({ id: dmId, type: 1 });
-			expect(await channel.channelInfo(CH)).toMatchObject({ id: CH, type: 0, guildId: GUILD });
-		});
-	});
-
-	describe("5. the channel cache forgets the oldest entry past its cap", () => {
-		test("remembering past 1000 channels re-reads the evicted one", async () => {
-			const transport = new FakeDiscordTransport({ botUserId: BOT });
-			const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
-			const first = "100000000000000001";
-			transport.setChannel({ id: first, type: 0, guildId: GUILD });
-			channel.remember({ id: first, type: 0, guildId: GUILD });
-			for (let i = 0; i < 1000; i++)
-				channel.remember({ id: `200000000000000${String(i).padStart(3, "0")}`, type: 0, guildId: GUILD });
-			// The oldest entry was forgotten: the lookup goes to the transport again.
-			expect(await channel.channelInfo(first)).toMatchObject({ id: first, type: 0 });
-			expect(transport.calls.filter((c) => c.method === "getChannel")).toHaveLength(1);
-			// The newest entry is still cached: no transport call for it.
-			expect(await channel.channelInfo("200000000000000999")).toMatchObject({ type: 0 });
-			expect(transport.calls.filter((c) => c.method === "getChannel")).toHaveLength(1);
-		});
-	});
-
-	describe("11. a deleted thread fails instead of replying in the parent channel", () => {
-		test("a tombstoned thread id throws a definitive 404", async () => {
-			const transport = new FakeDiscordTransport({ botUserId: BOT });
-			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
-			const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
-			const threadId = "700000000000000009";
-			// Known only from the cache (the bot started it): Discord no longer has it.
-			channel.remember({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
-			expect(await channel.destination(CH, threadId)).toEqual({ channelId: threadId });
-			channel.noteDeleted(threadId);
-			expect(await channel.channelInfo(threadId, false)).toBeUndefined();
-			let error: unknown;
-			try {
-				await channel.destination(CH, threadId);
-			} catch (err) {
-				error = err;
-			}
-			expect(error).toBeInstanceOf(DiscordCallError);
-			expect((error as DiscordCallError).kind).toBe("definitive");
-			expect((error as DiscordCallError).status).toBe(404);
-		});
-
-		test("a thread recreated from the same message clears the tombstone", async () => {
-			const transport = new FakeDiscordTransport({ botUserId: BOT });
-			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
-			const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
-			const threadId = "700000000000000009";
-			channel.remember({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
-			channel.noteDeleted(threadId);
-			// The owner opens the thread again from the same message: a fresh lookup finds it.
-			transport.setChannel({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
-			expect(await channel.destination(CH, threadId)).toEqual({ channelId: threadId });
-			// And so does a remembered entry (a THREAD_CREATE the gateway reported).
-			channel.noteDeleted(threadId);
-			channel.remember({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
-			expect(await channel.destination(CH, threadId)).toEqual({ channelId: threadId });
-		});
-	});
-
-	interface Frame {
-		op: number;
-		d: unknown;
-	}
-
-	interface Server {
-		port: number;
-		conns: Array<{ ws: ServerWebSocket<unknown>; received: Frame[]; closed: boolean; path: string }>;
-		/** What to send after a connection takes its IDENTIFY/RESUME; called with the connection index. */
-		onSession: (index: number) => void;
-		notify(): void;
-		until(cond: () => boolean): Promise<void>;
-		stop(): void;
-	}
-
-	function startServer(): Server {
-		const waiters: Array<() => void> = [];
-		const s: Server = {
-			port: 0,
-			conns: [],
-			onSession: () => {},
-			notify: () => {
-				for (const w of waiters.splice(0)) w();
 			},
-			until: async (cond) => {
-				const deadline = Date.now() + WAIT_MS;
-				while (!cond()) {
-					const left = deadline - Date.now();
-					if (left <= 0) throw new Error("timed out waiting for condition");
-					const { promise, resolve } = Promise.withResolvers<void>();
-					const t = setTimeout(resolve, left);
-					waiters.push(() => {
-						clearTimeout(t);
-						resolve();
-					});
-					await promise;
-				}
+			cursors: {
+				getCursor: (key) => ledger.get(key),
+				setCursor: (key, value) => void ledger.set(key, value),
+				deleteCursor: (key) => void ledger.delete(key),
 			},
-			stop: () => {},
+			log: testLog(),
+			now: () => now,
+			targets: () => [{ channelId: CH, dm: true }],
+			ready: async () => true,
+			locate: async () => ({ dm: true }),
+			ingest: async () => "recorded",
+		});
+		const pass = async (): Promise<void> => {
+			backfill.trigger();
+			await backfill.waitForIdle();
 		};
-		const server = Bun.serve<{ path: string }>({
-			port: 0,
-			fetch(req, srv) {
-				return srv.upgrade(req, { data: { path: new URL(req.url).pathname } })
-					? undefined
-					: new Response("upgrade required", { status: 426 });
-			},
-			websocket: {
-				open(ws) {
-					s.conns.push({ ws, received: [], closed: false, path: ws.data.path });
-					ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 1_000 } }));
-					s.notify();
-				},
-				message(ws, raw) {
-					const index = s.conns.findIndex((c) => c.ws === ws);
-					const frame = JSON.parse(String(raw)) as Frame;
-					s.conns[index]?.received.push(frame);
-					if (frame.op === 2 || frame.op === 6) s.onSession(index);
-					s.notify();
-				},
-				close(ws) {
-					const conn = s.conns.find((c) => c.ws === ws);
-					if (conn) conn.closed = true;
-					s.notify();
-				},
-			},
-		});
-		s.port = server.port ?? 0;
-		s.stop = () => void server.stop(true);
-		return s;
-	}
-
-	const ready = (port: number) => ({
-		op: 0,
-		t: "READY",
-		s: 1,
-		d: {
-			v: 10,
-			session_id: "sess-1",
-			resume_gateway_url: `ws://localhost:${port}/resume`,
-			user: { id: BOT, bot: true },
-			application: { id: "600000000000000001" },
-		},
+		await pass();
+		expect(reads).toBe(1);
+		await pass();
+		expect(reads).toBe(1);
+		now += QUARANTINE_RETRY_MS + 1;
+		await pass();
+		expect(reads).toBe(2);
 	});
 
-	class ManualTimers implements GatewayTimers {
-		#seq = 0;
-		readonly pending = new Map<number, number>();
-		set(_fn: () => void, ms: number): unknown {
-			this.#seq += 1;
-			this.pending.set(this.#seq, ms);
-			return this.#seq;
+	test("a root command fixed into plain text is not recorded as a new thread origin", async () => {
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		const inbound: InboundMessage[] = [];
+		const logs: string[] = [];
+		const core = recordingCore(inbound, {
+			knowsThread: (threadRef) => inbound.some((m) => m.threadRef === threadRef),
+			hasInbound: (id) => inbound.some((m) => m.platformMessageId === id),
+			inboundText: (id) => inbound.find((m) => m.platformMessageId === id)?.text,
+		});
+		const adapter = new DiscordAdapter({
+			channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
+			core,
+			deliveries: noDeliveries,
+			ownerUserId: OWNER,
+			clock: { now: () => 1_800_000_000_000 },
+			log: testLog((line) => logs.push(line)),
+			onInboundFailure: () => {},
+		});
+		await adapter.start();
+		const root: DiscordMessageEvent = {
+			id: "700000000000000001",
+			channel_id: CH,
+			guild_id: GUILD,
+			author: { id: OWNER },
+			content: `<@${BOT}> !model`,
+			type: 0,
+		};
+		await transport.emitMessage(root);
+		expect(inbound).toHaveLength(1);
+		const editedAt = new Date(Number((BigInt(root.id) >> 22n) + 1_420_070_400_000n) + 60_000).toISOString();
+		await transport.emitMessageUpdate({ ...root, content: `<@${BOT}> 그냥 문장`, edited_timestamp: editedAt });
+		expect(inbound).toHaveLength(1);
+		expect(logs.some((line) => line.includes("reason=edit_command"))).toBe(true);
+	});
+
+	test("a thread opened later from that message is found", async () => {
+		const { transport, channel } = channelWithGuildChannel();
+		const messageId = "700000000000000009";
+		expect(await channel.destination(CH, messageId)).toEqual({
+			channelId: CH,
+			messageReference: { messageId },
+		});
+		transport.setChannel({ id: messageId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.destination(CH, messageId)).toEqual({ channelId: messageId });
+		expect(await channel.channelInfo(messageId)).toMatchObject({ id: messageId, type: 11 });
+	});
+
+	test("a guildId-less server entry is dropped; DMs, server channels and threads are kept", async () => {
+		const { transport, channel } = channelWithGuildChannel();
+		const threadId = "700000000000000009";
+		const dmId = "800000000000000009";
+		// The inline body root, cached as a server channel with no server.
+		channel.remember({ id: threadId, type: 0 });
+		channel.remember({ id: dmId, type: 1 });
+		channel.forgetMarks();
+		// The mark is gone, so the next read asks Discord again.
+		transport.setChannel({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.channelInfo(threadId)).toMatchObject({ id: threadId, type: 11 });
+		// A DM and a server channel survive the sweep.
+		expect(await channel.channelInfo(dmId)).toMatchObject({ id: dmId, type: 1 });
+		expect(await channel.channelInfo(CH)).toMatchObject({ id: CH, type: 0, guildId: GUILD });
+	});
+
+	test("remembering past 1000 channels re-reads the evicted one", async () => {
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+		const first = "100000000000000001";
+		transport.setChannel({ id: first, type: 0, guildId: GUILD });
+		channel.remember({ id: first, type: 0, guildId: GUILD });
+		for (let i = 0; i < 1000; i++)
+			channel.remember({ id: `200000000000000${String(i).padStart(3, "0")}`, type: 0, guildId: GUILD });
+		// The oldest entry was forgotten: the lookup goes to the transport again.
+		expect(await channel.channelInfo(first)).toMatchObject({ id: first, type: 0 });
+		expect(transport.calls.filter((c) => c.method === "getChannel")).toHaveLength(1);
+		// The newest entry is still cached: no transport call for it.
+		expect(await channel.channelInfo("200000000000000999")).toMatchObject({ type: 0 });
+		expect(transport.calls.filter((c) => c.method === "getChannel")).toHaveLength(1);
+	});
+
+	test("a tombstoned thread id throws a definitive 404", async () => {
+		const { channel } = channelWithGuildChannel();
+		const threadId = "700000000000000009";
+		// Known only from the cache (the bot started it): Discord no longer has it.
+		channel.remember({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.destination(CH, threadId)).toEqual({ channelId: threadId });
+		channel.noteDeleted(threadId);
+		expect(await channel.channelInfo(threadId, false)).toBeUndefined();
+		let error: unknown;
+		try {
+			await channel.destination(CH, threadId);
+		} catch (err) {
+			error = err;
 		}
-		clear(handle: unknown): void {
-			this.pending.delete(handle as number);
-		}
-	}
+		expect(error).toBeInstanceOf(DiscordCallError);
+		expect((error as DiscordCallError).kind).toBe("definitive");
+		expect((error as DiscordCallError).status).toBe(404);
+	});
+
+	test("a thread recreated from the same message clears the tombstone", async () => {
+		const { transport, channel } = channelWithGuildChannel();
+		const threadId = "700000000000000009";
+		channel.remember({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		channel.noteDeleted(threadId);
+		// The owner opens the thread again from the same message: a fresh lookup finds it.
+		transport.setChannel({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.destination(CH, threadId)).toEqual({ channelId: threadId });
+		// And so does a remembered entry (a THREAD_CREATE the gateway reported).
+		channel.noteDeleted(threadId);
+		channel.remember({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.destination(CH, threadId)).toEqual({ channelId: threadId });
+	});
 
 	let server: Server | undefined;
 	let gateway: DiscordGateway | undefined;
@@ -1095,119 +1011,107 @@ describe("qa-x-channel", () => {
 		server = undefined;
 	});
 
-	const noHandlers: DiscordHandlers = { message: async () => {}, interaction: async () => {} };
+	test("start() after stop() identifies anew and resolves", async () => {
+		const srv = startServer();
+		server = srv;
+		srv.onSession = (index) => {
+			const resume = srv.conns[index]?.received.some((f) => f.op === 6) === true;
+			srv.conns[index]?.ws.send(JSON.stringify(resume ? { op: 0, t: "RESUMED", s: 2, d: {} } : ready(srv.port)));
+		};
+		const gw = new DiscordGateway({
+			token: TOKEN,
+			url: `ws://localhost:${srv.port}/gateway`,
+			handlers: noHandlers,
+			timers: new ManualTimers(),
+			backoffBaseMs: 100,
+			backoffMaxMs: 1_000,
+		});
+		gateway = gw;
+		await gw.start();
+		gw.stop();
+		expect(gw.session().sessionId).toBeUndefined();
+		await gw.start();
+		expect(srv.conns).toHaveLength(2);
+		expect(srv.conns[1]?.received.map((f) => f.op)).toContain(2);
+		expect(srv.conns[1]?.received.map((f) => f.op)).not.toContain(6);
+	});
 
-	describe("5. a stopped gateway or transport cannot be revived on a stale session", () => {
-		test("start() after stop() identifies anew and resolves", async () => {
+	test("a second start() on a running transport is refused and opens no second socket", async () => {
+		const srv = startServer();
+		server = srv;
+		srv.onSession = (index) => srv.conns[index]?.ws.send(JSON.stringify(ready(srv.port)));
+		const fetchImpl = (async () =>
+			new Response(JSON.stringify({ url: `ws://localhost:${srv.port}/gateway` }), {
+				headers: { "content-type": "application/json" },
+			})) as unknown as typeof fetch;
+		transport = new DiscordSocketTransport({ botToken: TOKEN }, { baseUrl: "http://localhost/api/v10", fetchImpl });
+		await transport.start(noHandlers);
+		await expect(transport.start(noHandlers)).rejects.toThrow();
+		await srv.until(() => srv.conns.length >= 1);
+		expect(srv.conns).toHaveLength(1);
+		expect(srv.conns[0]?.closed).toBe(false);
+	});
+
+	test("`a<b` stays a<b", () => {
+		const shown = mrkdwnToDiscord(`> ${escapeDiscordMarkdown("`a<b`")}`);
+		expect(shown).not.toContain("&lt;");
+		expect(shown).toContain("a<b");
+	});
+
+	test("a fence closed on its own line opens nothing: the card after it is a card", () => {
+		const body = ["앞", "```js let a = 1;```", "```card", '{"title":"t"}', "```"].join("\n");
+		expect(splitCards(body).map((s) => s.kind)).toEqual(["text", "card"]);
+	});
+	test("a card line indented inside nothing and a longer fence quoting a card stay as before", () => {
+		const body = ["````", "```card", "{}", "```", "````"].join("\n");
+		expect(splitCards(body).map((s) => s.kind)).toEqual(["text"]);
+	});
+
+	for (const [name, frame] of [
+		["op 7", { op: 7, d: null }],
+		["op 9 d:true", { op: 9, d: true }],
+	] as const) {
+		test(`${name} frames after every session are throttled`, async () => {
 			const srv = startServer();
 			server = srv;
 			srv.onSession = (index) => {
-				const resume = srv.conns[index]?.received.some((f) => f.op === 6) === true;
-				srv.conns[index]?.ws.send(JSON.stringify(resume ? { op: 0, t: "RESUMED", s: 2, d: {} } : ready(srv.port)));
+				const conn = srv.conns[index];
+				if (conn === undefined) return;
+				const resume = conn.received.some((f) => f.op === 6);
+				if (!resume) conn.ws.send(JSON.stringify(ready(srv.port)));
+				// A replaying proxy: every session is answered with the frame again, up to a cap that ends a storm.
+				if (srv.conns.length < 20) conn.ws.send(JSON.stringify(frame));
 			};
+			const timers = new ManualTimers();
 			const gw = new DiscordGateway({
 				token: TOKEN,
 				url: `ws://localhost:${srv.port}/gateway`,
 				handlers: noHandlers,
-				timers: new ManualTimers(),
+				timers,
+				random: () => 0.25,
 				backoffBaseMs: 100,
 				backoffMaxMs: 1_000,
 			});
 			gateway = gw;
-			await gw.start();
-			gw.stop();
-			expect(gw.session().sessionId).toBeUndefined();
-			await gw.start();
+			void gw.start().catch(() => {});
+			await srv.until(() => srv.conns[1]?.closed === true);
+			// The throttled reconnect wait: the backoff base (100) or the 1-5 s invalid-session wait (random 0.25 -> 2000).
+			await srv.until(
+				() => [...timers.pending.values()].some((ms) => ms === 100 || ms === 2_000) || srv.conns.length >= 20,
+			);
+			expect(srv.conns.length).toBeLessThan(20);
 			expect(srv.conns).toHaveLength(2);
-			expect(srv.conns[1]?.received.map((f) => f.op)).toContain(2);
-			expect(srv.conns[1]?.received.map((f) => f.op)).not.toContain(6);
+			if (name === "op 9 d:true") {
+				const [wait] = [...timers.pending.values()];
+				expect(wait).toBeGreaterThanOrEqual(1_000);
+				expect(wait).toBeLessThanOrEqual(5_000);
+			}
 		});
+	}
 
-		test("a second start() on a running transport is refused and opens no second socket", async () => {
-			const srv = startServer();
-			server = srv;
-			srv.onSession = (index) => srv.conns[index]?.ws.send(JSON.stringify(ready(srv.port)));
-			const fetchImpl = (async () =>
-				new Response(JSON.stringify({ url: `ws://localhost:${srv.port}/gateway` }), {
-					headers: { "content-type": "application/json" },
-				})) as unknown as typeof fetch;
-			transport = new DiscordSocketTransport({ botToken: TOKEN }, { baseUrl: "http://localhost/api/v10", fetchImpl });
-			await transport.start(noHandlers);
-			await expect(transport.start(noHandlers)).rejects.toThrow();
-			await srv.until(() => srv.conns.length >= 1);
-			expect(srv.conns).toHaveLength(1);
-			expect(srv.conns[0]?.closed).toBe(false);
-		});
-	});
-
-	describe("6. an inject preview's code span shows no entity", () => {
-		test("`a<b` stays a<b", () => {
-			const shown = mrkdwnToDiscord(`> ${escapeDiscordMarkdown("`a<b`")}`);
-			expect(shown).not.toContain("&lt;");
-			expect(shown).toContain("a<b");
-		});
-	});
-
-	describe("8. splitCards follows the shared fence rule", () => {
-		test("a fence closed on its own line opens nothing: the card after it is a card", () => {
-			const body = ["앞", "```js let a = 1;```", "```card", '{"title":"t"}', "```"].join("\n");
-			expect(splitCards(body).map((s) => s.kind)).toEqual(["text", "card"]);
-		});
-		test("a card line indented inside nothing and a longer fence quoting a card stay as before", () => {
-			const body = ["````", "```card", "{}", "```", "````"].join("\n");
-			expect(splitCards(body).map((s) => s.kind)).toEqual(["text"]);
-		});
-	});
-
-	describe("9. repeated Reconnect / Invalid Session does not storm", () => {
-		for (const [name, frame] of [
-			["op 7", { op: 7, d: null }],
-			["op 9 d:true", { op: 9, d: true }],
-		] as const) {
-			test(`${name} frames after every session are throttled`, async () => {
-				const srv = startServer();
-				server = srv;
-				srv.onSession = (index) => {
-					const conn = srv.conns[index];
-					if (conn === undefined) return;
-					const resume = conn.received.some((f) => f.op === 6);
-					if (!resume) conn.ws.send(JSON.stringify(ready(srv.port)));
-					// A replaying proxy: every session is answered with the frame again, up to a cap that ends a storm.
-					if (srv.conns.length < 20) conn.ws.send(JSON.stringify(frame));
-				};
-				const timers = new ManualTimers();
-				const gw = new DiscordGateway({
-					token: TOKEN,
-					url: `ws://localhost:${srv.port}/gateway`,
-					handlers: noHandlers,
-					timers,
-					random: () => 0.25,
-					backoffBaseMs: 100,
-					backoffMaxMs: 1_000,
-				});
-				gateway = gw;
-				void gw.start().catch(() => {});
-				await srv.until(() => srv.conns[1]?.closed === true);
-				// The throttled reconnect wait: the backoff base (100) or the 1-5 s invalid-session wait (random 0.25 -> 2000).
-				await srv.until(
-					() => [...timers.pending.values()].some((ms) => ms === 100 || ms === 2_000) || srv.conns.length >= 20,
-				);
-				expect(srv.conns.length).toBeLessThan(20);
-				expect(srv.conns).toHaveLength(2);
-				if (name === "op 9 d:true") {
-					const [wait] = [...timers.pending.values()];
-					expect(wait).toBeGreaterThanOrEqual(1_000);
-					expect(wait).toBeLessThanOrEqual(5_000);
-				}
-			});
-		}
-	});
-
-	describe("10. a million-row table renders", () => {
-		test("tableToAscii does not overflow the argument stack", () => {
-			const rows = Array.from({ length: 1_000_000 }, () => ["x"]);
-			expect(() => tableToAscii({ headers: ["h"], rows })).not.toThrow();
-		});
+	test("tableToAscii does not overflow the argument stack", () => {
+		const rows = Array.from({ length: 1_000_000 }, () => ["x"]);
+		expect(() => tableToAscii({ headers: ["h"], rows })).not.toThrow();
 	});
 });
 

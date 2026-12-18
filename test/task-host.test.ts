@@ -46,8 +46,30 @@ import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { assertAsyncProp } from "./helpers/prop";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
+type Reply = Partial<RunProcessResult>;
+type Script = (words: string[]) => Reply | undefined;
+
+/**
+ * A fake ssh: every call is recorded (target and remote words, quotes taken off); `script` answers by the remote words,
+ * else exit 0 with no output. `merged` expects (and drops) the trailing `2>&1`.
+ */
+function sshFake(script: Script, merged = false): { run: ProcessRunner; calls: { target: string; words: string[] }[] } {
+	const calls: { target: string; words: string[] }[] = [];
+	const run: ProcessRunner = async (cmd) => {
+		expect(cmd.slice(0, 6)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--"]);
+		if (merged) expect(cmd.at(-1)).toBe("2>&1");
+		const words = cmd
+			.slice(7, merged ? -1 : undefined)
+			.map((word) => (word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word));
+		calls.push({ target: cmd[6] as string, words });
+		return { code: 0, stdout: "", timedOut: false, ...script(words) };
+	};
+	return { run, calls };
+}
+
 describe("task-host-hidden", () => {
 	const tempDir = useTempDirs();
+	const HIDING_FLAGS = ["--assume-unchanged", "--skip-worktree"];
 
 	const git = (dir: string, ...args: string[]): string =>
 		execFileSync("git", ["-C", dir, ...args], { env: dispatchEnv(process.env), encoding: "utf8" }).trim();
@@ -85,15 +107,8 @@ describe("task-host-hidden", () => {
 			expect((await headOf()).clean).toBe(false);
 		});
 
-		test("an --assume-unchanged edit status hides reads not clean", async () => {
-			git(repo, "update-index", "--assume-unchanged", "a.txt");
-			writeFileSync(join(repo, "a.txt"), "hidden edit\n");
-			expect(git(repo, "status", "--porcelain")).toBe("");
-			expect((await headOf()).clean).toBe(false);
-		});
-
-		test("a --skip-worktree edit status hides reads not clean", async () => {
-			git(repo, "update-index", "--skip-worktree", "a.txt");
+		test.each(HIDING_FLAGS)("an edit hidden by %s reads not clean", async (flag) => {
+			git(repo, "update-index", flag, "a.txt");
 			writeFileSync(join(repo, "a.txt"), "hidden edit\n");
 			expect(git(repo, "status", "--porcelain")).toBe("");
 			expect((await headOf()).clean).toBe(false);
@@ -136,16 +151,9 @@ describe("task-host-hidden", () => {
 			git(sub, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "-m", "sub moved");
 		};
 
-		test("an assume-unchanged but unmodified readable submodule reads clean", async () => {
+		test.each(HIDING_FLAGS)("an unmodified readable submodule flagged %s reads clean", async (flag) => {
 			addSubmodule();
-			git(repo, "update-index", "--assume-unchanged", "sub");
-			expect(git(repo, "status", "--porcelain")).toBe("");
-			expect((await headOf()).clean).toBe(true);
-		});
-
-		test("a skip-worktree unmodified readable submodule reads clean", async () => {
-			addSubmodule();
-			git(repo, "update-index", "--skip-worktree", "sub");
+			git(repo, "update-index", flag, "sub");
 			expect(git(repo, "status", "--porcelain")).toBe("");
 			expect((await headOf()).clean).toBe(true);
 		});
@@ -185,23 +193,6 @@ describe("task-host-read-cap", () => {
 });
 
 describe("task-host-remote-symlink", () => {
-	type Reply = Partial<RunProcessResult>;
-	type Script = (words: string[]) => Reply | undefined;
-
-	/** A fake ssh: every call is recorded (target and remote words, quotes taken off); `script` answers by the remote words. */
-	function fake(script: Script): { run: ProcessRunner; calls: { target: string; words: string[] }[] } {
-		const calls: { target: string; words: string[] }[] = [];
-		const run: ProcessRunner = async (cmd) => {
-			expect(cmd.slice(0, 6)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--"]);
-			const words = cmd
-				.slice(7)
-				.map((word) => (word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word));
-			calls.push({ target: cmd[6] as string, words });
-			return { code: 0, stdout: "", timedOut: false, ...script(words) };
-		};
-		return { run, calls };
-	}
-
 	const PATH = "/home/u/wt/results.json";
 	const SYMLINK_ERROR = `${PATH} is a symbolic link, not a regular file`;
 	/** The remote python read answers "is a symlink" (`ERROR SYMLINK`); a `cat`/`base64` would happily read through it. */
@@ -212,7 +203,7 @@ describe("task-host-remote-symlink", () => {
 
 	describe("remote readFile/readBytes refuse a symlink (r45 F1, r51 F1: one atomic step)", () => {
 		test("readFile fails with the local branch's ELOOP error in a single ssh call", async () => {
-			const { run, calls } = fake(symlinked(() => undefined));
+			const { run, calls } = sshFake(symlinked(() => undefined));
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
 			expect(await ops.readFile(PATH)).toEqual({ ok: false, error: SYMLINK_ERROR, deterministic: true });
 			expect(calls).toHaveLength(1);
@@ -221,7 +212,7 @@ describe("task-host-remote-symlink", () => {
 		});
 
 		test("readBytes fails the same way in a single ssh call", async () => {
-			const { run, calls } = fake(symlinked(() => undefined));
+			const { run, calls } = sshFake(symlinked(() => undefined));
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
 			expect(await ops.readBytes(PATH)).toEqual({ ok: false, error: SYMLINK_ERROR, deterministic: true });
 			expect(calls).toHaveLength(1);
@@ -229,7 +220,7 @@ describe("task-host-remote-symlink", () => {
 		});
 
 		test("readPlan delegates to readFile, so a symlinked plan is refused too", async () => {
-			const { run, calls } = fake(symlinked(() => undefined));
+			const { run, calls } = sshFake(symlinked(() => undefined));
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
 			const plan = "/home/u/wt/doc/plans/x.md";
 			expect(await ops.readPlan("doc/plans/x.md", "/home/u/wt")).toEqual({
@@ -242,7 +233,7 @@ describe("task-host-remote-symlink", () => {
 
 		test("a regular remote file still reads, in one atomic step per read", async () => {
 			let n = 0;
-			const { run, calls } = fake((words) => {
+			const { run, calls } = sshFake((words) => {
 				if (words[0] !== "python3") return undefined;
 				n += 1;
 				return { code: 0, stdout: `OK ${Buffer.from(n === 1 ? "hello\n" : "bytes").toString("base64")}\n` };
@@ -263,7 +254,9 @@ describe("task-host-remote-symlink", () => {
 		});
 
 		test("a missing remote file is still undefined, not a symlink error", async () => {
-			const { run, calls } = fake((words) => (words[0] === "python3" ? { code: 0, stdout: "MISSING\n" } : undefined));
+			const { run, calls } = sshFake((words) =>
+				words[0] === "python3" ? { code: 0, stdout: "MISSING\n" } : undefined,
+			);
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
 			expect(await ops.readFile(PATH)).toEqual({ ok: true, value: undefined });
 			expect(calls).toHaveLength(1);
@@ -274,7 +267,7 @@ describe("task-host-remote-symlink", () => {
 		const docPath = "/home/u/wt/docs/tasks/T-20261124-13/PROGRESS.md";
 
 		test("an existing path (or a symlink in its place) fails the write in one ssh call", async () => {
-			const { run, calls } = fake((words) =>
+			const { run, calls } = sshFake((words) =>
 				words[0] === "python3" ? { code: 1, stdout: "ERROR EXISTS\n" } : undefined,
 			);
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
@@ -293,7 +286,7 @@ describe("task-host-remote-symlink", () => {
 		});
 
 		test("a passing write still lands", async () => {
-			const { run, calls } = fake(() => ({ code: 0 }));
+			const { run, calls } = sshFake(() => ({ code: 0 }));
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
 			expect(await ops.writeFile(docPath, "progress\n")).toEqual({ ok: true, value: null });
 			expect(calls).toHaveLength(1);
@@ -428,7 +421,7 @@ describe("task-host-remote-symlink", () => {
 		});
 
 		test("readBytes with a base sends it over ssh; readFile sends none", async () => {
-			const { run, calls } = fake((words) =>
+			const { run, calls } = sshFake((words) =>
 				words[0] === "python3" ? { code: 0, stdout: `OK ${Buffer.from("bytes").toString("base64")}\n` } : undefined,
 			);
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
@@ -593,23 +586,6 @@ describe("task-host-removed", () => {
 describe("task-host-stat-files", () => {
 	const tempDir = useTempDirs();
 
-	type Reply = Partial<RunProcessResult>;
-	type Script = (words: string[]) => Reply | undefined;
-
-	/** A fake ssh: every call is recorded (target and remote words, quotes taken off); `script` answers by the remote words. */
-	function fake(script: Script): { run: ProcessRunner; calls: { target: string; words: string[] }[] } {
-		const calls: { target: string; words: string[] }[] = [];
-		const run: ProcessRunner = async (cmd) => {
-			expect(cmd.slice(0, 6)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--"]);
-			const words = cmd
-				.slice(7)
-				.map((word) => (word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word));
-			calls.push({ target: cmd[6] as string, words });
-			return { code: 0, stdout: "", timedOut: false, ...script(words) };
-		};
-		return { run, calls };
-	}
-
 	const A = "/home/u/wt/docs/tasks/T-20261207-01/spec.md";
 	const B = "/home/u/wt/docs/tasks/T-20261207-01/PROGRESS.md";
 
@@ -629,7 +605,7 @@ describe("task-host-stat-files", () => {
 		});
 
 		test("remote: one ssh call stats every path (OK + MISSING lines)", async () => {
-			const { run, calls } = fake((words) =>
+			const { run, calls } = sshFake((words) =>
 				words[0] === "python3" ? { stdout: "OK 5 1700000000000\nMISSING\n" } : undefined,
 			);
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
@@ -641,7 +617,7 @@ describe("task-host-stat-files", () => {
 		});
 
 		test("remote: a per-path ERROR fails the call (the caller reads instead)", async () => {
-			const { run, calls } = fake((words) =>
+			const { run, calls } = sshFake((words) =>
 				words[0] === "python3" ? { stdout: "ERROR SYMLINK\nMISSING\n" } : undefined,
 			);
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
@@ -653,7 +629,7 @@ describe("task-host-stat-files", () => {
 		});
 
 		test("remote: a timed-out ssh is an unreachable host", async () => {
-			const { run } = fake(() => ({ timedOut: true, stdout: "", stderr: "" }));
+			const { run } = sshFake(() => ({ timedOut: true, stdout: "", stderr: "" }));
 			const ops = createTaskHostOps({ sshTarget: "wsl", run });
 			const stats = await ops.statFiles?.([A]);
 			expect(stats?.ok).toBe(false);
@@ -687,25 +663,8 @@ describe("task-host-stat-files", () => {
 });
 
 describe("task-host-sync", () => {
-	/** The remote side of a call: ssh's argv minus `ssh -o … -o … -- <target>` and the trailing `2>&1`, quotes taken off. */
-	const remoteWords = (cmd: string[]): string[] =>
-		cmd.slice(7, -1).map((word) => (word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word));
-
-	type Reply = Partial<RunProcessResult>;
-	type Script = (words: string[]) => Reply | undefined;
-
-	/** A fake ssh: every call is recorded (target and remote words); `script` answers by the remote words, else exit 0 with no output. */
-	function fake(script: Script): { run: ProcessRunner; calls: { target: string; words: string[] }[] } {
-		const calls: { target: string; words: string[] }[] = [];
-		const run: ProcessRunner = async (cmd) => {
-			expect(cmd.slice(0, 6)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--"]);
-			expect(cmd.at(-1)).toBe("2>&1");
-			const words = remoteWords(cmd);
-			calls.push({ target: cmd[6] as string, words });
-			return { code: 0, stdout: "", timedOut: false, ...script(words) };
-		};
-		return { run, calls };
-	}
+	/** The sync calls merge stderr into stdout: every call ends in `2>&1`. */
+	const fake = (script: Script) => sshFake(script, true);
 
 	const has = (words: string[], ...needle: string[]) => needle.every((word) => words.includes(word));
 
