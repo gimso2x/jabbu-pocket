@@ -161,21 +161,14 @@ export function laneSubject(lane: LaneRow): GateSubject {
 /** `<dir>/<id>-<sha12>`: the stem of one review's (and QA overlay's) files. */
 export const gateFileStem = (dir: string, id: string, sha: string): string => join(dir, `${id}-${sha.slice(0, 12)}`);
 
-/** `reviewIsolationPaths` by subject id. */
-const isolationPaths = (reviewsDir: string, id: string, sha: string): { configPath: string; cwd: string } => {
+/**
+ * The isolation files of one review: the `--config` overlay `<reviewsDir>/<id>-<sha12>.omp.yml` and the empty cwd
+ * `<reviewsDir>/<id>-<sha12>.cwd/` (the worktree is never the reviewer's cwd: its `.env` would apply).
+ */
+export const isolationPaths = (reviewsDir: string, id: string, sha: string): { configPath: string; cwd: string } => {
 	const stem = gateFileStem(reviewsDir, id, sha);
 	return { configPath: `${stem}.omp.yml`, cwd: `${stem}.cwd` };
 };
-
-/**
- * The isolation files of one review: the `--config` overlay `<reviewsDir>/<laneId>-<sha12>.omp.yml` and the empty
- * cwd `<reviewsDir>/<laneId>-<sha12>.cwd/` (the worktree is never the reviewer's cwd: its `.env` would apply).
- */
-export const reviewIsolationPaths = (
-	reviewsDir: string,
-	lane: LaneRow,
-	sha: string,
-): { configPath: string; cwd: string } => isolationPaths(reviewsDir, laneSubject(lane).id, sha);
 
 /** The `[check:]` result lines of a review or QA prompt. */
 export const checkLines = (checks: readonly LaneCheckResult[]): string[] =>
@@ -184,13 +177,8 @@ export const checkLines = (checks: readonly LaneCheckResult[]): string[] =>
 			`- ${check.id}: ${check.ok ? "통과" : check.inconclusive ? "확인 불가" : "실패"} — ${redact(check.detail).slice(0, CHECK_DETAIL_MAX)}`,
 	);
 
-/** The reviewer's prompt: spec → diff → re-run checks → the lane's own report (for comparison only). */
-export function buildReviewPrompt(input: { lane: LaneRow; diff: string; diffPath: string }): string {
-	return reviewPrompt({ subject: laneSubject(input.lane), diff: input.diff, diffPath: input.diffPath });
-}
-
-/** `buildReviewPrompt` of any subject. */
-function reviewPrompt(input: { subject: GateSubject; diff: string; diffPath: string }): string {
+/** The reviewer's prompt: spec → diff → re-run checks → the subject's own report (for comparison only). */
+export function reviewPrompt(input: { subject: GateSubject; diff: string; diffPath: string }): string {
 	const { subject, diff, diffPath } = input;
 	const sha = subject.sha === "" ? "?" : subject.sha;
 	const { brief, acceptance, claim } = clipGateSections(subject);

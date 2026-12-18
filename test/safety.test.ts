@@ -31,7 +31,7 @@ import {
 	approvalActionId,
 	parseApprovalActionId,
 } from "../src/safety/approval";
-import { SUBAGENT_ACTION_FLOOR, WAIT_INTERIM_LINE } from "../src/safety/floors-text";
+import { SUBAGENT_ACTION_FLOOR, WAIT_INTERIM } from "../src/safety/floors-text";
 import { protectedDirs } from "../src/safety/forbidden-paths";
 import {
 	buildHostTools,
@@ -269,11 +269,11 @@ describe("floors prompt answer format", () => {
 
 	test("chat sessions are told a note next to `wait` reaches the owner right away; monitor sessions are not", () => {
 		for (const originKey of [ORIGIN, CHANNEL_ORIGIN, THREAD_ORIGIN]) {
-			expect(buildFloorsPrompt("/s", originKey)).toContain(WAIT_INTERIM_LINE);
+			expect(buildFloorsPrompt("/s", originKey)).toContain(WAIT_INTERIM.both);
 		}
 		for (const originKey of ["monitor/3", monitorOrigin("mabc12345")]) {
-			expect(buildFloorsPrompt("/s", originKey)).not.toContain(WAIT_INTERIM_LINE);
-			expect(floorsSystemPrompt("/s", originKey)).not.toContain(WAIT_INTERIM_LINE);
+			expect(buildFloorsPrompt("/s", originKey)).not.toContain(WAIT_INTERIM.both);
+			expect(floorsSystemPrompt("/s", originKey)).not.toContain(WAIT_INTERIM.both);
 		}
 	});
 

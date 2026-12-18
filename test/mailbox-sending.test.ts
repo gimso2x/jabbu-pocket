@@ -6,7 +6,7 @@ import { UNCERTAIN_REASON_TEXT, uncertainNoticeText } from "../src/core/mailbox-
 import { proveIdle } from "../src/core/native-idle";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
-import { MONITOR_ORIGIN_PREFIX, taskOriginKey } from "../src/core/origin-prefixes";
+import { MONITOR_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../src/core/origin-prefixes";
 import { proveToolFreeFailure } from "../src/core/tool-free-recovery";
 import type { InboundRecord } from "../src/core/types";
 import { recoverDispatched } from "../src/daemon/recovery";
@@ -302,7 +302,7 @@ describe("mailbox-sending", () => {
 			const closed = parkSilently("닫은 일");
 			store.discard(closed.id);
 			const monitorOrigin = `${MONITOR_ORIGIN_PREFIX}test/heartbeat`;
-			const taskOrigin = taskOriginKey("t-1");
+			const taskOrigin = `${TASK_ORIGIN_PREFIX}t-1`;
 			parkSilently("모니터 행", monitorOrigin);
 			parkSilently("태스크 행", taskOrigin);
 			let recordCalls = 0;

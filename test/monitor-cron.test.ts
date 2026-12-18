@@ -18,7 +18,7 @@ import { createLogger } from "../src/log";
 import { type MonitorLedger, openMonitorLedger } from "../src/monitors/ledger";
 import { buildMonitorTools } from "../src/monitors/tools";
 import { zonedToUtc } from "../src/monitors/zoned-time";
-import { readStatusFromDb, summarizeMonitors } from "../src/ops/status";
+import { readStatusFromDb, summarizeMonitorRows } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt } from "../src/safety/prompt";
 import { formatLocal } from "../src/time";
@@ -758,9 +758,9 @@ describe.skipIf(process.platform === "win32")("monitor-tools", () => {
 	});
 
 	describe("status shows monitors", () => {
-		test("summarizeMonitors counts enabled monitors only and names the soonest enabled fire", async () => {
+		test("summarizeMonitorRows counts enabled monitors only and names the soonest enabled fire", async () => {
 			const { add } = tools();
-			expect(summarizeMonitors(ledger.listMonitors())).toEqual({ count: 0, next: null });
+			expect(summarizeMonitorRows(ledger.listMonitorRows())).toEqual({ count: 0, next: null });
 			await add({ name: "later", trigger: { kind: "at", at: "2026-10-19T18:00:00+09:00" }, instruction: "x" });
 			await add({ name: "soon", trigger: AT, instruction: "x" });
 			await add({
@@ -769,7 +769,7 @@ describe.skipIf(process.platform === "win32")("monitor-tools", () => {
 				instruction: "x",
 				enabled: false,
 			});
-			expect(summarizeMonitors(ledger.listMonitors())).toEqual({
+			expect(summarizeMonitorRows(ledger.listMonitorRows())).toEqual({
 				count: 2,
 				next: { name: "soon", at: "2026-10-19T06:05:00.000Z" },
 			});

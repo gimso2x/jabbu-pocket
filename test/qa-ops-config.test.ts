@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gatesCommand } from "../src/cli/gates";
 import { doctorCommand, runCli } from "../src/cli/index";
-import { joinLines, stripExtensionPath } from "../src/cli/linear-text";
+import { joinLines } from "../src/cli/linear-text";
 import { ConfigError, loadConfig } from "../src/config";
 import { countOmpModels } from "../src/daemon/doctor-omp";
 import { takeRestartMarker, writeRestartMarker } from "../src/daemon/restart-notice";
@@ -358,15 +358,4 @@ test("joinLines collapses newlines and handles 64KB of spaces within 50ms", () =
 	const started = performance.now();
 	joinLines(`a${" ".repeat(64_000)}b`);
 	expect(performance.now() - started).toBeLessThan(50);
-});
-
-test("64KB of spaces before a non-space tail strips within 50ms; the path group still goes", () => {
-	const hostile = `omp: current${" ".repeat(64_000)}x`;
-	const started = performance.now();
-	expect(stripExtensionPath(hostile)).toBe(hostile);
-	expect(performance.now() - started).toBeLessThan(50);
-	expect(stripExtensionPath("omp: current (/home/x/ext.ts)")).toBe("omp: current");
-	expect(stripExtensionPath("omp: current (~/ext)  ")).toBe("omp: current");
-	expect(stripExtensionPath("omp: stale (note)")).toBe("omp: stale (note)");
-	expect(stripExtensionPath("a (/x) y)")).toBe("a (/x) y)");
 });

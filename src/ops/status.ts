@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { dirname } from "node:path";
-import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
+import { type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
 import { countInboundFailuresSince } from "../store/db-status";
@@ -80,15 +80,6 @@ export interface MonitorsStatus {
 	next: { name: string; at: string } | null;
 }
 
-export function summarizeMonitors(rows: MonitorRow[]): MonitorsStatus {
-	const enabled = rows.filter((row) => row.enabled).length;
-	let next: { name: string; at: number } | null = null;
-	for (const row of rows) {
-		const at = nextFireOf(row);
-		if (at !== null && (next === null || at < next.at)) next = { name: row.name, at };
-	}
-	return { count: enabled, next: next === null ? null : { name: next.name, at: new Date(next.at).toISOString() } };
-}
 export function summarizeMonitorRows(rows: MonitorSql[]): MonitorsStatus {
 	if (rows.length === 0) return { count: 0, next: null };
 	let count = 0;

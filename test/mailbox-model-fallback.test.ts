@@ -7,7 +7,7 @@ import { sameModelBase } from "../src/core/mailbox-model-hold";
 import { recordPresetFailure } from "../src/core/mailbox-session-guard";
 import { applyOriginSettings } from "../src/core/mailbox-settings";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
-import { laneOriginKey, monitorOrigin, taskOriginKey } from "../src/core/origin-prefixes";
+import { laneOriginKey, monitorOrigin, TASK_ORIGIN_PREFIX } from "../src/core/origin-prefixes";
 import { presetCursorKey } from "../src/core/presets";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger, type Logger } from "../src/log";
@@ -1088,7 +1088,7 @@ describe("mailbox-model-hold", () => {
 
 		for (const [label, originKey] of [
 			["lane", laneOriginKey("l-model-hold")],
-			["[TASK] worker", taskOriginKey("worker-model-hold")],
+			["[TASK] worker", `${TASK_ORIGIN_PREFIX}worker-model-hold`],
 		] as const) {
 			test(`9. a ${label} origin is never held: the message goes out and its own thread gets one warning`, async () => {
 				pinAbandoned(originKey, GLM);

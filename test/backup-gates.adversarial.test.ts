@@ -38,7 +38,7 @@ import {
 	LANE_STUCK_MS,
 	MONITOR_FAILURE_WINDOW_MS,
 } from "../src/ops/gates";
-import { MEDIA_MAX_AGE_MS, pruneMediaFiles } from "../src/ops/media";
+import { MEDIA_MAX_AGE_MS, pruneTree, sweepMedia } from "../src/ops/media-prune";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { dailyBackupNames, seedDb } from "./helpers/backup-fixtures";
 import { GATES_LEDGER_DDL as DDL, gateOf, seedLedger, writeStampAt } from "./helpers/gates-ledger";
@@ -879,7 +879,7 @@ function put(path: string, mtimeMs: number, content = "x"): void {
 	utimesSync(path, mtimeMs / 1000, mtimeMs / 1000);
 }
 
-describe("pruneMediaFiles adversarial", () => {
+describe("sweepMedia adversarial", () => {
 	const now = Math.floor(Date.now() / 1000) * 1000;
 	const old = now - MEDIA_MAX_AGE_MS - 60_000;
 
@@ -894,14 +894,14 @@ describe("pruneMediaFiles adversarial", () => {
 		mkdirSync(join(root, "inbound", "4_4"));
 		utimesSync(join(root, "inbound", "4_4"), old / 1000, old / 1000);
 
-		expect(pruneMediaFiles(root, now)).toBe(5);
+		expect(sweepMedia(root, now)).toBe(5);
 		expect(existsSync(join(root, "inbound", "1_1", "fresh.png"))).toBe(true);
 		expect(existsSync(join(root, "inbound", "1_1", "old.png"))).toBe(false);
 		for (const gone of ["2_2", "3_3", "4_4"]) expect(existsSync(join(root, "inbound", gone))).toBe(false);
 		expect(existsSync(join(root, "한글 폴더"))).toBe(false);
 		expect(existsSync(join(root, "top-old.txt"))).toBe(false);
 		expect(existsSync(root)).toBe(true);
-		expect(pruneMediaFiles(root, now)).toBe(0);
+		expect(sweepMedia(root, now)).toBe(0);
 	});
 
 	test("age boundary is strict, future mtimes are kept, maxAge=0 spares only files not older than now", () => {
@@ -910,7 +910,7 @@ describe("pruneMediaFiles adversarial", () => {
 		put(join(root, "at-cutoff"), cutoff);
 		put(join(root, "one-second-older"), cutoff - 1000);
 		put(join(root, "future"), now + 86_400_000);
-		expect(pruneMediaFiles(root, now)).toBe(1);
+		expect(sweepMedia(root, now)).toBe(1);
 		expect(existsSync(join(root, "at-cutoff"))).toBe(true);
 		expect(existsSync(join(root, "one-second-older"))).toBe(false);
 		expect(existsSync(join(root, "future"))).toBe(true);
@@ -918,18 +918,18 @@ describe("pruneMediaFiles adversarial", () => {
 		put(join(root, "just-before"), now - 1000);
 		put(join(root, "exactly-now"), now);
 		// at-cutoff and just-before are older than now; exactly-now and future are not.
-		expect(pruneMediaFiles(root, now, 0)).toBe(2);
+		expect(pruneTree(root, now)).toBe(2);
 		expect(existsSync(join(root, "exactly-now"))).toBe(true);
 		expect(existsSync(join(root, "future"))).toBe(true);
 		expect(existsSync(join(root, "just-before"))).toBe(false);
 	});
 
 	test("missing root, root that is a file and an empty root are all quiet no-ops", () => {
-		expect(pruneMediaFiles(join(home, "nope"), now)).toBe(0);
+		expect(sweepMedia(join(home, "nope"), now)).toBe(0);
 		writeFileSync(join(home, "file-root"), "x");
-		expect(pruneMediaFiles(join(home, "file-root"), now)).toBe(0);
+		expect(sweepMedia(join(home, "file-root"), now)).toBe(0);
 		mkdirSync(join(home, "empty-root"));
-		expect(pruneMediaFiles(join(home, "empty-root"), now)).toBe(0);
+		expect(sweepMedia(join(home, "empty-root"), now)).toBe(0);
 		expect(existsSync(join(home, "empty-root"))).toBe(true);
 	});
 
@@ -942,7 +942,7 @@ describe("pruneMediaFiles adversarial", () => {
 		symlinkSync(outside, join(root, "link-to-dir"));
 		symlinkSync(join(outside, "precious.txt"), join(root, "link-to-file"));
 		symlinkSync(root, join(root, "loop")); // would recurse forever if followed
-		pruneMediaFiles(root, now);
+		sweepMedia(root, now);
 		expect(existsSync(join(outside, "precious.txt"))).toBe(true);
 		expect(existsSync(join(outside, "nested", "also-precious.txt"))).toBe(true);
 	});
@@ -953,7 +953,7 @@ describe("pruneMediaFiles adversarial", () => {
 		const link = join(root, "dangling");
 		symlinkSync(join(home, "gone-target"), link);
 		lutimesSync(link, old / 1000, old / 1000);
-		pruneMediaFiles(root, now);
+		sweepMedia(root, now);
 		// existsSync follows the link, so list the directory instead.
 		expect(readdirSync(root)).not.toContain("dangling");
 	});
@@ -969,7 +969,7 @@ describe("pruneMediaFiles adversarial", () => {
 		let removed = -1;
 		let thrown: unknown;
 		try {
-			removed = pruneMediaFiles(root, now);
+			removed = sweepMedia(root, now);
 		} catch (error) {
 			thrown = error;
 		} finally {
@@ -988,7 +988,7 @@ describe("pruneMediaFiles adversarial", () => {
 		const stale = join(root, "inbound", "1600000000_000100");
 		mkdirSync(stale);
 		utimesSync(stale, old / 1000, old / 1000);
-		pruneMediaFiles(root, Date.now());
+		sweepMedia(root, Date.now());
 		expect(existsSync(stale)).toBe(false);
 		expect(existsSync(fresh)).toBe(true);
 	});
