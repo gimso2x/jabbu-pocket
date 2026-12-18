@@ -4,13 +4,19 @@
 
 ## Unreleased
 
-> ⚠️ DB 스키마 24 → 25(`promises` 표 추가, 자동 마이그레이션). TASK 경로가 제거되었습니다. 긴 구현은 작업 레인으로 합니다. TASK 제거로 지워지는 표는 없습니다. 지운 TASK 설정 키가 든 config는 거부됩니다.
+## 0.2.31 — 2026-12-18
+
+> ⚠️ DB 스키마 24 → 25(`promises` 표 추가, 자동 마이그레이션). TASK 경로가 제거되었습니다. 긴 구현은 작업 레인으로 합니다. TASK 제거로 지워지는 표는 없습니다. 지운 TASK 설정 키(`workerAgy`·`workerOmpArgs`·`dispatchHosts.<h>.recordsDir`·`dispatchHosts.<h>.branchRules`)가 든 config는 거부되니 올리기 전에 지우세요.
 
 - TASK 경로 제거: `jabbu_dispatch`의 `taskSpec`·`enqueueOnFull`·`force`·`host: "auto"`는 레인 안내와 함께 거부되고, TASK 카드·스윕·반영·백로그 큐와 `jabbu-pocket tasks`가 없어집니다(옛 버튼과 CLI는 제거 안내만 답하고 CLI는 종료 코드 2). 긴 구현은 작업 레인(`jabbu_work_start`·`작업:`)으로 하고 `jabbu_dispatch`는 simple·원격 worker만 맡습니다. 옛 TASK 표와 행은 지우지 않고(`task_rows_retained` 경고) 읽지도 않습니다.
 - TASK 설정 키 제거: `workerAgy`·`workerOmpArgs`·`dispatchHosts.<호스트>.recordsDir`·`dispatchHosts.<호스트>.branchRules`가 든 config는 키 이름과 지우라는 안내로 거부됩니다. `recordsRepo`·`taskAutoLand`·`dispatchPool`·`dispatchHosts`는 레인·원격 worker가 계속 씁니다.
 - 남는 DB 표: 옛 장부의 `tasks`·`task_transitions`·`task_queue`·`task_queue_state`는 그대로 두고, 새 장부는 이 표들을 만들지 않습니다. 현황판의 TASK·흐름 화면(`?task=`·`?view=flow`)은 기본 화면을 엽니다.
 - 역할 soul: `souls/task.md`는 더 붙을 곳이 없어 `jabbu-pocket doctor`가 `unknown role`로 경고합니다. 역할은 `lane`·`review`·`monitor`입니다.
 - 약속 감시(#1908): 모델이 오너에게 한 답에서 시각이 있는 약속("30분 뒤에 결과 알려드릴게요", "내일 9시에 다시 확인할게요", "I'll get back to you at 3pm")을 하고 턴을 끝냈는데 기한 + 5분까지 같은 대화에 다른 오너 턴의 답도, 그 대화의 새 타이머·모니터도 없으면 그 대화에 `[자동 후속] 약속 감시` 턴을 약속마다 한 번 넣습니다. 전달이 확정된 오너 턴의 답만 규칙으로 읽고(모델·외부 판정 없음) 숫자와 시각은 코드가 봇 시간대로 계산합니다. 시각 없는 약속·반복·과거형·질문·조건문·코드·인용은 읽지 않습니다. 설정 키·명령은 늘지 않습니다.
+- 대화 중지 보강(#1963): `jabbu-pocket inject`로 넣은 글은 중지 문구로 바꾸지 않고, 같은 메시지가 다시 들어오면 저장된 행이 같은 대화일 때만 `!stop`으로 봅니다.
+- 전달 확정 보강(#1967): 불확실하게 끝난 Discord 답을 채널 이력으로 확정할 때 답글(type 19)도 찾고, 시도 시각 이전 메시지는 후보에서 빼며, embed와 답글 대상까지 맞춰 봅니다. 부분 확정 진행은 다시 보내기 전에 장부에 먼저 기록합니다.
+- 개발(#1964): 도구 params 정합 검사가 어휘 범위·분기 합류·함수 호이스팅을 따르고, 따라갈 수 없는 `params` 전달(객체·배열·`new`·rest, 깊이 초과)은 통과 대신 실패로 냅니다.
+- 테스트(#1962·#1966): 테스트 묶음을 더 줄였고(동작 변경 없음), #1958에서 대체 없이 빠졌던 프로세스 종료 유예·해시 파일 보호·캐시율 게이트 테스트를 되살렸습니다.
 
 ## 0.2.30 — 2026-12-18
 
