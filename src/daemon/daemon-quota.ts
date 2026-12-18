@@ -275,7 +275,7 @@ export class DaemonQuotaGate {
 		void postThreadNotices(
 			this.#ctx,
 			[info.threadRef],
-			`⏸ 공급자 한도(${label})로 대기열을 보류했습니다. 여유 회복이 확인되면 자동 재개합니다(\`/model-jabbu\`로 즉시 전환 가능).`,
+			`⏸ 공급자 한도(${label})로 대기열을 보류했습니다. 여유 회복이 확인되면 자동 재개합니다(\`!model\`로 즉시 전환 가능).`,
 		)
 			.then((posted) => {
 				if (posted) this.#holdNoticed.add(noticeKey);

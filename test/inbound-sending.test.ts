@@ -266,7 +266,7 @@ describe("inbound-uncertain", () => {
 			expect(notices).toHaveLength(1);
 			expect(notices[0]).toContain("전달 불확실");
 			expect(notices[0]).toContain("이미 읽었을지 모르는 지시");
-			expect(notices[0]).toContain("/queue-jabbu");
+			expect(notices[0]).toContain("!queue");
 			expect(notices[0]).toContain("retry");
 			expect(notices[0]).toContain("close");
 			expect(notices[0]).toContain("두 번 나올 수 있습니다");
