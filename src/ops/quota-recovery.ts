@@ -315,7 +315,7 @@ export class QuotaRecoveryTracker {
 			resetSuffix = ` (예상 초기화 ${holdResetFormat(timezone).format(new Date(hold.resetAt))})`;
 		}
 		const target = hold.provider === "*" ? "현재 모델" : hold.provider;
-		return `공급자 한도(${target}) 복구 대기 중${resetSuffix} — 여유 회복 확인 시 자동 재개 (\`/model-jabbu\`로 즉시 전환)`;
+		return `공급자 한도(${target}) 복구 대기 중${resetSuffix} — 여유 회복 확인 시 자동 재개 (\`!model\`로 즉시 전환)`;
 	}
 
 	evaluateUsageRecovery(response: UsageResponse, holdPct: number, now: number): QuotaReleaseEvent[] {
