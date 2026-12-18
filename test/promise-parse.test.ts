@@ -139,3 +139,75 @@ describe("what looks like a promise and is not", () => {
 		expect(dues("169시간 뒤에 알려드릴게요")).toEqual([]);
 	});
 });
+
+// Review of the first version: a named date or weekday, a day-part word, `0시`, clock look-alikes, negations the
+// first rules missed, and past or estimate words that are only modifiers.
+describe("named dates and weekdays pin the day", () => {
+	// NOW is a Wednesday: Monday after next is 2026-12-21.
+	test.each([
+		["다음 주 월요일 오후 3시에 알려드릴게요", seoul("2026-12-21T15:00")],
+		["이번 주 금요일 오전 10시에 알려드릴게요", seoul("2026-12-18T10:00")],
+		["금요일 10시에 알려드릴게요", seoul("2026-12-18T10:00")],
+		["수요일 오후 3시에 알려드릴게요", seoul("2026-12-16T15:00")],
+		["수요일 오전 9시에 알려드릴게요", seoul("2026-12-23T09:00")],
+		["12월 20일 오후 3시에 알려드릴게요", seoul("2026-12-20T15:00")],
+		["I'll get back to you next Monday at 3pm", seoul("2026-12-21T15:00")],
+		["I'll let you know on Friday at 10am", seoul("2026-12-18T10:00")],
+		["I'll check back on Dec 20 at 3pm", seoul("2026-12-20T15:00")],
+	])("%s", (text, due) => {
+		expect(dues(text)).toEqual([due]);
+	});
+
+	test("a named day more than a week away or one the calendar does not have is no deadline, not today or tomorrow", () => {
+		expect(dues("12월 25일 3시에 알려드릴게요")).toEqual([]);
+		expect(dues("다음 주 목요일 오후 3시에 알려드릴게요")).toEqual([]);
+		expect(dues("2월 30일 3시에 알려드릴게요")).toEqual([]);
+		expect(dues("I'll get back to you on Dec 25 at 3pm")).toEqual([]);
+	});
+});
+
+describe("clock readings", () => {
+	test("the day-part word in front of an hour wins over an earlier one", () => {
+		expect(dues("저녁에 점검한 결과를 아침 9시에 알려드릴게요")).toEqual([seoul("2026-12-17T09:00")]);
+		expect(dues("밤새 돌린 결과를 오전 9시에 알려드릴게요")).toEqual([seoul("2026-12-17T09:00")]);
+		expect(dues("오전에 돌린 결과를 저녁 9시에 알려드릴게요")).toEqual([seoul("2026-12-16T21:00")]);
+	});
+
+	test("0시 is midnight, not noon", () => {
+		expect(dues("내일 0시에 알려드릴게요")).toEqual([seoul("2026-12-17T00:00")]);
+		expect(dues("0시 30분에 알려드릴게요")).toEqual([seoul("2026-12-17T00:30")]);
+	});
+
+	test.each([["12:30:45에 알려드릴게요"], ["12:345에 알려드릴게요"], ["I'll let you know at 12:30:45"]])(
+		"%s names no time of day",
+		(text) => {
+			expect(dues(text)).toEqual([]);
+		},
+	);
+});
+
+describe("negations and modifiers", () => {
+	test.each([
+		["30분 뒤에 안 알려드릴게요"],
+		["I'll never get back to you in 30 minutes"],
+		["I wouldn't check back in 30 minutes"],
+	])("%s promises nothing", (text) => {
+		expect(dues(text)).toEqual([]);
+	});
+
+	test("`안에`, `안으로` and `don't worry` are not negations", () => {
+		expect(dues("30분 안에 알려드릴게요")).toEqual([NOW + 30 * MIN]);
+		expect(dues("30분 안으로 알려드릴게요")).toEqual([NOW + 30 * MIN]);
+		expect(dues("Don't worry, I'll let you know in 30 minutes")).toEqual([NOW + 30 * MIN]);
+	});
+
+	test("a past form or `완료 예정` that only modifies a noun does not void the promise", () => {
+		expect(dues("확인했던 결과를 30분 뒤에 알려드릴게요")).toEqual([NOW + 30 * MIN]);
+		expect(dues("완료 예정인 작업 결과를 30분 뒤에 알려드릴게요")).toEqual([NOW + 30 * MIN]);
+	});
+
+	test("the clause's own predicate in the past or as an estimate still dates the time", () => {
+		expect(dues("30분 뒤에 끝났어요, 알려드릴게요")).toEqual([]);
+		expect(dues("배포는 30분 뒤 완료 예정이라 알려드릴게요")).toEqual([]);
+	});
+});

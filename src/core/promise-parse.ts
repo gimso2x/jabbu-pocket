@@ -112,23 +112,31 @@ function asks(sentence: string): boolean {
 	);
 }
 
-/** What the speaker says it will not do. */
+/** Phrases that say the speaker will not do it. */
+const NEGATIONS = [
+	"지 않을",
+	"지 않겠",
+	"지 않고",
+	"못 ",
+	"필요 없",
+	"필요없",
+	"won't",
+	"will not",
+	"not going to",
+	"i'll not",
+	"no need",
+];
+
+/**
+ * What the speaker says it will not do. `안 알려드릴게요` is the standalone adverb (`30분 안에`, `안으로` are
+ * not it); `never` and `wouldn't` are the English forms (`don't` stays: `don't worry, I'll let you know` promises).
+ */
 function negated(sentence: string): boolean {
-	return [
-		"지 않을",
-		"지 않겠",
-		"지 않고",
-		"안 할",
-		"안 볼",
-		"못 ",
-		"필요 없",
-		"필요없",
-		"won't",
-		"will not",
-		"not going to",
-		"i'll not",
-		"no need",
-	].some((word) => sentence.includes(word));
+	return (
+		NEGATIONS.some((word) => sentence.includes(word)) ||
+		/(?:^|\s)안\s+\S/.test(sentence) ||
+		/\b(?:never|wouldn't|not gonna)\b/.test(sentence)
+	);
 }
 
 /** A condition on the commitment or on the time ("끝나면", "if it fails"): not an unconditional promise. */
@@ -147,7 +155,8 @@ const KO_AFTER =
 const EN_AFTER =
 	/\b(?:in|within)\s+(?:about\s+|around\s+|roughly\s+|~\s*)?(\d+(?:\.\d+)?|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|forty|half an?)\s*(?:(minutes?|mins?|m)|(hours?|hrs?|h)(?:\s+(?:and\s+)?(\d+|one|two|three|four|five|six|ten|twelve|fifteen|twenty|thirty|forty)\s*(?:minutes?|mins?|m)|\s+and\s+(a half))?)\b/g;
 const KO_HOUR = /(오전|오후|밤|저녁|아침|새벽|낮)?\s?(\d{1,2})\s?시(?!간)(?:\s?(\d{1,2})\s?분|\s?(반))?/g;
-const CLOCK = /(\d{1,2}):(\d{2})(?:\s*(am|pm))?/g;
+/** `9:30`, `3:30 pm`; not the front of `12:30:45` or `12:345`. */
+const CLOCK = /(\d{1,2}):(\d{2})(?:\s*(am|pm))?(?!\d|:\d)/g;
 const EN_HOUR_AMPM = /(\d{1,2})\s*(am|pm)\b/g;
 const SPECIAL_TIME = /자정|정오|\bmidnight\b|\bnoon\b/g;
 const JOINTS = [
@@ -193,14 +202,19 @@ function clausesOf(sentence: string): string[] {
 
 const EN_PAST =
 	/\b(?:was|were|did|had|finished|started|ended|completed|posted|sent|ran|ago|yesterday)\b|\b(?:i|we)(?:'ve|\s+have)\s+(?:checked|confirmed|verified|reported|replied|answered|looked|told)\b/;
-const ESTIMATE = /\beta\b|예상|expected|estimated|projected|(?:종료|완료|끝날|마칠|도착|될)\s?예정/;
+/** Words that make a time the work's estimate. `완료 예정인 작업` only modifies a noun: `완료 예정이라`·`예정입니다` do not. */
+const ESTIMATE = /\beta\b|예상|expected|estimated|projected|(?:종료|완료|끝날|마칠|도착|될)\s?예정(?!인\s)/;
 
-/** Whether a clause's time may be the time of the follow-up, not of a past action or an estimate of the work. */
+/**
+ * Whether a clause's time may be the time of the follow-up, not of a past action or an estimate of the work. Korean
+ * puts the verb a time belongs to last, so only the clause's final word dates it (`30분 뒤에 끝났어요`); a past form
+ * further back is a modifier (`확인했던 결과를 30분 뒤에 알려드릴게요`).
+ */
 function timed(clause: string): boolean {
-	const chars = [...clause];
+	const chars = [...(clause.split(/\s+/).pop() ?? "")];
 	for (let i = 0; i < chars.length; i += 1) {
 		const c = chars[i] as string;
-		// A past-tense syllable (았/었/했…) dates something that already happened; `끝났나 확인할게요` only asks about it.
+		// A past-tense syllable (았/었/했…) dates something that already happened; `끝났나` only asks about it.
 		if (finalOf(c) === 20 && c !== "있" && c !== "겠") {
 			const next = chars[i + 1];
 			if (next !== "나" && !(next === "는" && chars[i + 2] === "지")) return false;
@@ -283,14 +297,26 @@ interface Clock {
 	midnight: boolean;
 }
 
-/** The day part nearest before an hour: `오후 3시`, `tonight at 10`. */
-function dayPartOf(prefix: string | undefined, before: string): DayPart {
-	const tail = [...before].slice(-12).join("");
-	const word = prefix ?? "";
-	if (/밤/.test(word) || /밤|tonight/.test(tail)) return "night";
-	if (/오후|저녁|낮/.test(word) || /오후|저녁|evening|afternoon/.test(tail)) return "pm";
-	if (/오전|아침|새벽/.test(word) || /오전|아침|새벽|morning/.test(tail)) return "am";
+const DAY_PART_WORD = /밤|tonight|오후|저녁|낮|evening|afternoon|오전|아침|새벽|morning/g;
+
+/** The day part a word names; `either` for none. */
+function partOfWord(word: string): DayPart {
+	if (/밤|tonight/.test(word)) return "night";
+	if (/오후|저녁|낮|evening|afternoon/.test(word)) return "pm";
+	if (/오전|아침|새벽|morning/.test(word)) return "am";
 	return "either";
+}
+
+/**
+ * The day part of an hour: the word written right in front of it (`오전 9시`), else the nearest one a few characters
+ * earlier (`tonight at 10`). A word further back (`저녁에 … 아침 9시`) never overrules the one in front.
+ */
+function dayPartOf(prefix: string | undefined, before: string): DayPart {
+	if (prefix !== undefined && prefix !== "") return partOfWord(prefix);
+	const tail = [...before].slice(-12).join("");
+	const words = [...tail.matchAll(DAY_PART_WORD)];
+	const last = words[words.length - 1];
+	return last === undefined ? "either" : partOfWord(last[0]);
 }
 
 /** The number at `[start,end)` stands alone: no letter, digit, `:`, `.` or `+` before it (`v1`, `12:30:45`), no digit after. */
@@ -355,12 +381,12 @@ function clocksIn(clause: string): Clock[] {
 }
 
 /**
- * Hours of the day a reading can mean. Without a day part a bare hour is read the way people say it: `12시` is noon,
+ * Hours of the day a reading can mean. `0시` is midnight whatever the words around it. Without a day part a bare hour is read the way people say it: `12시` is noon,
  * `1시`..`6시` are the afternoon (nobody promises a 3 a.m. report), `7시`..`11시` are either half (the next one wins).
  */
 function hoursOf(clock: Clock): number[] {
 	const { hour: h, part } = clock;
-	if (clock.exact || h > 12) return [h];
+	if (clock.exact || h > 12 || h === 0) return [h];
 	if (part === "pm") return [h < 12 ? h + 12 : 12];
 	if (part === "am") return [h === 12 ? 0 : h];
 	if (part === "night") return [h === 12 ? 0 : h >= 5 ? h + 12 : h];
@@ -384,9 +410,58 @@ function zonedInstant(y: number, mo: number, d: number, h: number, mi: number, z
 	return undefined;
 }
 
-/** The first instant after `now` a clock reading names: `내일` / `tomorrow` / `모레` pin the day, otherwise today or tomorrow. */
+const KO_DATE = /(\d{1,2})\s?월\s?(\d{1,2})\s?일/;
+const KO_WEEKDAY = /(?:(이번|다음|담)\s?주\s?)?([월화수목금토일])요일/;
+const EN_WEEKDAY = /\b(?:(next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/;
+const EN_DATE = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b/;
+const EN_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const KO_WEEKDAYS = "일월화수목금토";
+const EN_WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+/**
+ * The calendar days from today a clause names outright (`12월 25일`, `다음 주 월요일`, `on friday`), `[]` when it names
+ * one that cannot be read (`2월 30일`), `undefined` when it names none. A bare weekday is the next one (today's
+ * too while its time is ahead, so today and a week on are both offered); `이번 주` / `다음 주` / `next` pick the
+ * calendar week.
+ */
+function namedDays(clause: string, today: { year: number; month: number; day: number }): number[] | undefined {
+	const todayUtc = Date.UTC(today.year, today.month - 1, today.day);
+	const date = KO_DATE.exec(clause) ?? EN_DATE.exec(clause);
+	if (date !== null) {
+		const monthText = date[1] as string;
+		const month = EN_MONTHS.includes(monthText) ? EN_MONTHS.indexOf(monthText) + 1 : Number(monthText);
+		const day = Number(date[2]);
+		for (const year of [today.year, today.year + 1]) {
+			const at = new Date(Date.UTC(year, month - 1, day));
+			// A day the month does not have rolls over into the next one: not a date.
+			if (at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day) return [];
+			const offset = Math.round((at.getTime() - todayUtc) / DAY_MS);
+			if (offset >= 0) return [offset];
+		}
+		return [];
+	}
+	const korean = KO_WEEKDAY.exec(clause);
+	const english = korean === null ? EN_WEEKDAY.exec(clause) : null;
+	if (korean === null && english === null) return undefined;
+	const weekday =
+		korean !== null ? KO_WEEKDAYS.indexOf(korean[2] as string) : EN_WEEKDAYS.indexOf(english?.[2] as string);
+	const week = korean !== null ? korean[1] : english?.[1];
+	const mondayBased = (d: number): number => (d + 6) % 7;
+	const fromMonday = mondayBased(new Date(todayUtc).getUTCDay());
+	const ahead = mondayBased(weekday) - fromMonday;
+	if (week === "다음" || week === "담") return [ahead + 7];
+	if (week === "이번") return [ahead];
+	const next = (ahead + 7) % 7;
+	return next === 0 ? (week === "next" ? [7] : [0, 7]) : [next];
+}
+
+/**
+ * The first instant after `now` a clock reading names: a named date or weekday pins the day; `내일` / `tomorrow` /
+ * `모레` pin it relative to today; otherwise it is today or tomorrow.
+ */
 function nextOccurrence(clock: Clock, clause: string, now: number, zone: string): number | undefined {
 	const today = wallClock(now, zone);
+	const named = namedDays(clause, today);
 	const pinned = /모레/.test(clause)
 		? 2
 		: /내일|tomorrow/.test(clause)
@@ -395,7 +470,8 @@ function nextOccurrence(clock: Clock, clause: string, now: number, zone: string)
 				? 0
 				: undefined;
 	let days: number[];
-	if (clock.midnight) days = pinned === undefined ? [1, 2] : [pinned + 1];
+	if (named !== undefined) days = clock.midnight ? named.map((day) => day + 1) : named;
+	else if (clock.midnight) days = pinned === undefined ? [1, 2] : [pinned + 1];
 	else days = pinned === undefined ? [0, 1] : [pinned];
 	const instants: number[] = [];
 	for (const day of days)

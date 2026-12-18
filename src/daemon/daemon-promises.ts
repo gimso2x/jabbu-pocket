@@ -16,7 +16,7 @@ import type { Logger } from "../log";
 import { redact } from "../redact";
 import { INTERIM_INFIX, type Store } from "../store/db";
 import type { DeliveryRow } from "../store/db-rows";
-import type { PromiseRow } from "../store/promises";
+import type { PromiseRow, PromiseScope, TurnInboundRow } from "../store/promises";
 import { formatLocal } from "../time";
 import type { DaemonContext } from "./daemon-context";
 import { ingestOwnerText } from "./daemon-task-land-entry";
@@ -28,6 +28,10 @@ export const PROMISE_GRACE_MS = 5 * 60_000;
 const SAID_MAX = 160;
 /** Wake attempts of one promise: a post that keeps failing closes it instead of retrying for a week. */
 const WAKE_ATTEMPTS_MAX = 5;
+/** How long a claimed wake whose marker post has not become an inbound row yet is left alone before it counts as lost. */
+export const WAKE_RECONCILE_GRACE_MS = 10 * 60_000;
+/** Reads of one confirmed answer tried before it is given up on (the first one at confirm time, the others in sweeps). */
+const READ_ATTEMPTS_MAX = 5;
 
 /** The turn's op ref of a delivery: an interim delivery of a still-running turn carries `<op>:interim:<n>`. */
 const turnOpOf = (opRef: string): string => {
@@ -39,49 +43,109 @@ const turnOpOf = (opRef: string): string => {
 const isTurnOp = (turnOp: string): boolean =>
 	!COMMAND_OP_REF.test(turnOp) && !isSideOpRef(turnOp) && !turnOp.startsWith("compact:");
 
+/** The inbound rows of an owner's turn answered by `turnOp`; `undefined` for any other answer (a command, a notice, a turn the bot opened itself: a peer's message, `[자동 후속]`). */
+function ownerTurnOf(store: Store, originKey: string, turnOp: string): TurnInboundRow[] | undefined {
+	if (!isTurnOp(turnOp)) return undefined;
+	const turn = store.promises.turnInbound(originKey, turnOp);
+	return turn.length === 0 || turn.some((row) => isAutonomousRow(originKey, row)) ? undefined : turn;
+}
+
+/** Where a promise made in `originKey` counts as kept another way: its thread and its channel. */
+function scopeOf(originKey: string): PromiseScope | undefined {
+	const ref = parseChatOrigin(originKey);
+	return ref === undefined
+		? undefined
+		: { threadRef: threadRefOfOrigin(originKey), conversationId: ref.conversationId };
+}
+
 /**
- * A delivery just became `confirmed`: reads the promises of its text and stores them. Only the answer of an owner's
- * turn in a chat conversation counts: not a command or notice (core announcements), a monitor, a lane or a `[TASK]`
- * (no chat origin), nor a turn the bot opened itself (a peer's message, `[자동 후속]`). A turn that already armed a
- * follow-up row or a monitor kept its word another way, so nothing is stored. The same delivery read again stores
- * nothing new. Logs the ids and times, never the text.
+ * A delivery just became `confirmed`: reads the promises of its text and stores them (all of one answer in one
+ * transaction). Only the answer of an owner's turn in a chat conversation counts: not a command or notice (core
+ * announcements), a monitor, a lane or a `[TASK]` (no chat origin), nor a turn the bot opened itself (a peer's
+ * message, `[자동 후속]`). A turn that already armed a follow-up row or a monitor of this conversation kept its word
+ * another way, so nothing is stored. The same delivery read again stores nothing new, and a sentence the same turn
+ * already promised in the same words (interim, then final answer) is one promise. Logs the ids and times, never the text.
  */
 export function registerPromises(store: Store, delivery: DeliveryRow, now: number, zone: string, log: Logger): void {
 	const { originKey } = delivery;
 	const turnOp = turnOpOf(delivery.opRef);
-	if (parseChatOrigin(originKey) === undefined || !isTurnOp(turnOp)) return;
-	const turn = store.promises.turnInbound(originKey, turnOp);
-	if (turn.length === 0 || turn.some((row) => isAutonomousRow(originKey, row))) return;
+	const scope = scopeOf(originKey);
+	if (scope === undefined) return;
+	const turn = ownerTurnOf(store, originKey, turnOp);
+	if (turn === undefined) return;
 	const found = findPromises(delivery.body, now, zone);
 	if (found.length === 0) return;
 	const since = Math.min(delivery.createdAt, ...turn.flatMap((row) => row.dispatchedAt ?? []));
-	if (store.promises.coveredSince(threadRefOfOrigin(originKey), since)) {
+	if (store.promises.coveredSince(scope, since)) {
 		log.info("promise_skipped", { origin: originKey, delivery: delivery.deliveryId, reason: "covered" });
 		return;
 	}
 	const epoch = store.getOrigin(originKey)?.epoch ?? 0;
-	for (const promise of found) {
-		const said = cutCodePointSafe(redact(promise.said), SAID_MAX);
-		const id = store.promises.insert({
+	const ids = store.promises.insertAll(
+		found.map((promise) => ({
 			originKey,
 			deliveryId: delivery.deliveryId,
 			sentence: promise.sentence,
+			turnOp,
 			epoch,
-			said,
+			said: cutCodePointSafe(redact(promise.said), SAID_MAX),
 			dueAt: promise.dueAt,
 			since,
 			now,
-		});
-		if (id !== undefined) log.info("promise_registered", { id, origin: originKey, due: promise.dueAt });
+		})),
+	);
+	for (const id of ids) log.info("promise_registered", { id, origin: originKey });
+}
+
+/** Confirmed answers whose read failed (a busy ledger): the instant the owner had each and the reads tried; sweeps read them again. */
+const unread = new WeakMap<Store, Map<number, { at: number; tries: number }>>();
+const unreadOf = (store: Store): Map<number, { at: number; tries: number }> => {
+	const known = unread.get(store);
+	if (known !== undefined) return known;
+	const made = new Map<number, { at: number; tries: number }>();
+	unread.set(store, made);
+	return made;
+};
+
+/**
+ * The read at confirm time. A read is bookkeeping beside the ledger's confirm, which must not fail for it, so a
+ * failure is logged and the answer is queued for the sweep to read again (the deadline still counts from `now`).
+ */
+export function readPromises(store: Store, delivery: DeliveryRow, now: number, zone: string, log: Logger): void {
+	try {
+		registerPromises(store, delivery, now, zone, log);
+	} catch (error) {
+		log.warn("promise_register_failed", { id: delivery.deliveryId, ...errorFields(error) });
+		unreadOf(store).set(delivery.deliveryId, { at: now, tries: 1 });
 	}
 }
 
-/** Whether a turn other than the promising one answered in the same conversation after the promise. */
+/** Reads again the answers whose read failed; one that keeps failing is dropped after {@link READ_ATTEMPTS_MAX} reads. */
+function retryUnread(ctx: DaemonContext, store: Store): void {
+	const queue = unreadOf(store);
+	for (const [deliveryId, entry] of [...queue]) {
+		const delivery = store.getDelivery(deliveryId);
+		if (delivery === undefined || delivery.state !== "confirmed") {
+			queue.delete(deliveryId);
+			continue;
+		}
+		try {
+			registerPromises(store, delivery, entry.at, ctx.options.config.timezone, ctx.log);
+			queue.delete(deliveryId);
+		} catch (error) {
+			entry.tries += 1;
+			ctx.log.warn("promise_register_failed", { id: deliveryId, tries: entry.tries, ...errorFields(error) });
+			if (entry.tries >= READ_ATTEMPTS_MAX) queue.delete(deliveryId);
+		}
+	}
+}
+
+/** Whether an owner's turn other than the promising one answered in the same conversation after the promise. */
 function followedUp(store: Store, row: PromiseRow): boolean {
 	const promisedOp = turnOpOf(store.getDelivery(row.deliveryId)?.opRef ?? "");
 	return store.promises.laterConfirmedOps(row.originKey, row.deliveryId).some((opRef) => {
 		const turnOp = turnOpOf(opRef);
-		return turnOp !== promisedOp && isTurnOp(turnOp) && store.promises.turnInbound(row.originKey, turnOp).length > 0;
+		return turnOp !== promisedOp && ownerTurnOf(store, row.originKey, turnOp) !== undefined;
 	});
 }
 
@@ -94,7 +158,8 @@ function closeReasonOf(
 	if (origin === undefined || parseChatOrigin(row.originKey) === undefined) return "origin_gone";
 	if (origin.epoch !== row.epoch) return "origin_reset";
 	if (followedUp(store, row)) return "followed";
-	if (store.promises.coveredSince(threadRefOfOrigin(row.originKey), row.since)) return "covered";
+	const scope = scopeOf(row.originKey);
+	if (scope !== undefined && store.promises.coveredSince(scope, row.since)) return "covered";
 	return undefined;
 }
 
@@ -117,10 +182,14 @@ async function settleOne(ctx: DaemonContext, row: PromiseRow): Promise<void> {
 	const reason = closeReasonOf(store, row);
 	if (reason !== undefined || ref === undefined) return close(reason ?? "origin_gone");
 	if (row.attempts >= WAKE_ATTEMPTS_MAX) return close("wake_failed");
-	if (!store.promises.claim(row.id)) return;
+	if (!store.promises.claim(row.id, now)) return;
 	const channel = ref.conversationId;
+	let markerPosted = false;
 	const posted: { ts?: string; onPosted?: (markerTs: string) => void } = {
-		onPosted: (markerTs) => store.promises.recordMarker(row.id, `${channel}:${markerTs}`),
+		onPosted: (markerTs) => {
+			markerPosted = true;
+			store.promises.recordMarker(row.id, `${channel}:${markerTs}`);
+		},
 	};
 	const marker = `🧪 inject ${randomBytes(6).toString("hex")}\n> ${escapeDiscordMarkdown(`약속 감시 #${row.id}`)}`;
 	const woken = (): void => {
@@ -151,20 +220,25 @@ async function settleOne(ctx: DaemonContext, row: PromiseRow): Promise<void> {
 		}
 		ctx.log.warn("promise_wake_failed", { id: row.id, ...errorFields(error) });
 	}
-	// Not delivered: back to waiting, the next sweep tries again (a bounded number of times).
+	// The marker is up but the wake did not get in: it stays claimed, and the reconcile of a later sweep decides (it
+	// may still become an inbound row; waking again now would wake twice).
+	if (markerPosted) return;
+	// Nothing was posted: back to waiting, the next sweep tries again (a bounded number of times).
 	store.promises.release(row.id);
 }
 
 /**
- * A wake claimed before the daemon stopped: delivered when its marker post became an inbound row, else it never
- * reached the conversation and waits again. Never wakes twice.
+ * A wake claimed and not finished (the daemon stopped mid-wake, or the marker post never became a turn): delivered when
+ * its marker post became an inbound row, else it never reached the conversation and waits again. A claim younger than
+ * {@link WAKE_RECONCILE_GRACE_MS} is left alone: the inbound row of a marker that is up may only be late, and waking
+ * again would wake twice.
  */
 function reconcileWaking(ctx: DaemonContext, store: Store): void {
+	const now = ctx.clock.now();
 	for (const row of store.promises.waking()) {
 		if (row.markerTs !== null && store.getInbound(row.markerTs) !== undefined) {
-			if (store.promises.markWoken(row.id, ctx.clock.now()))
-				ctx.log.info("promise_woken", { id: row.id, origin: row.originKey });
-		} else store.promises.release(row.id);
+			if (store.promises.markWoken(row.id, now)) ctx.log.info("promise_woken", { id: row.id, origin: row.originKey });
+		} else if (row.claimedAt === null || now - row.claimedAt >= WAKE_RECONCILE_GRACE_MS) store.promises.release(row.id);
 	}
 }
 
@@ -173,6 +247,7 @@ export async function sweepPromises(ctx: DaemonContext): Promise<void> {
 	const store = ctx.store;
 	const draining = (): boolean => ctx.router?.draining === true;
 	if (store === undefined || draining()) return;
+	retryUnread(ctx, store);
 	reconcileWaking(ctx, store);
 	for (const row of store.promises.due(ctx.clock.now(), PROMISE_GRACE_MS)) {
 		// A drain that began during the previous row's post must not claim (and so lose) this one.

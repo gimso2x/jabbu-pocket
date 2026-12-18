@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { DiscordCallError } from "../src/channel/discord-errors";
 import type { Daemon } from "../src/daemon/daemon";
-import { PROMISE_GRACE_MS, registerPromises } from "../src/daemon/daemon-promises";
+import { PROMISE_GRACE_MS, registerPromises, WAKE_RECONCILE_GRACE_MS } from "../src/daemon/daemon-promises";
 import type { CreateMessageArgs } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
@@ -136,6 +136,17 @@ describe("promise watch", () => {
 			.map((row) => row.textRef)
 			.filter((text) => text.startsWith(WAKE_PREFIX));
 
+	function addMonitor(name: string, extra: { channel?: string; enabled?: boolean }) {
+		return daemon.store.monitors.addMonitor({
+			name,
+			trigger: { kind: "at", at: new Date(T0 + 25 * MIN).toISOString() },
+			instruction: "결과를 알려라",
+			overlap: "queue",
+			enabled: extra.enabled ?? true,
+			...(extra.channel === undefined ? {} : { channel: extra.channel }),
+		});
+	}
+
 	/** Moves the fake clock to `deadlineMs + grace` and sweeps once. */
 	async function sweepPastGrace(deadlineMs: number): Promise<void> {
 		clock.t = deadlineMs + PROMISE_GRACE_MS;
@@ -206,6 +217,63 @@ describe("promise watch", () => {
 		});
 	});
 
+	describe("registering, review fixes", () => {
+		test("an interim answer and the final answer of one turn saying the same promise are one promise, due at the later deadline", async () => {
+			await turn(PROMISE_TEXT, { opRef: "op-same" });
+			clock.t = T0 + 5 * MIN;
+			daemon.store.recordInterim({
+				originKey: ORIGIN,
+				opRef: "op-same",
+				threadRef: THREAD_REF,
+				index: 2,
+				body: PROMISE_TEXT,
+			});
+			await daemon.pump();
+			const rows = promises();
+			expect(rows).toHaveLength(1);
+			expect(rows[0]).toMatchObject({ state: "open", due_at: T0 + 35 * MIN });
+			await sweepPastGrace(T0 + 35 * MIN);
+			expect(wakes()).toHaveLength(1);
+		});
+
+		test("a read that fails at confirm time is read again by the next sweep, with the deadline counted from the confirm", async () => {
+			const ledger = daemon.store.promises;
+			const real = ledger.insertAll.bind(ledger);
+			let failing = true;
+			ledger.insertAll = (inputs) => {
+				if (failing) throw new Error("database is locked");
+				return real(inputs);
+			};
+			await turn(PROMISE_TEXT);
+			expect(promises()).toEqual([]);
+			failing = false;
+			clock.t = T0 + 2 * MIN;
+			await daemon.sweep();
+			expect(promises()).toHaveLength(1);
+			expect(promises()[0]).toMatchObject({ state: "open", due_at: T0 + 30 * MIN });
+			await daemon.sweep();
+			expect(promises()).toHaveLength(1);
+		});
+
+		test("the promises of one answer are stored together or not at all", () => {
+			const input = (sentence: number, said: string) => ({
+				originKey: ORIGIN,
+				deliveryId: 77,
+				sentence,
+				turnOp: "op-atomic",
+				epoch: 1,
+				said,
+				dueAt: T0 + 30 * MIN,
+				since: T0,
+				now: T0,
+			});
+			expect(() =>
+				daemon.store.promises.insertAll([input(0, "A 알려드릴게요"), input(1, null as unknown as string)]),
+			).toThrow();
+			expect(promises()).toEqual([]);
+		});
+	});
+
 	describe("closing without a wake", () => {
 		test("a later turn of the thread that answers closes it, and the deadline brings no wake", async () => {
 			clock.t = T0;
@@ -261,19 +329,108 @@ describe("promise watch", () => {
 			expect(promises()[0]).toMatchObject({ state: "closed", close_reason: "covered" });
 		});
 
-		test("a monitor registered after the promise closes it, even one that already fired (a one-shot is disabled then)", async () => {
+		test("a monitor of this conversation registered after the promise closes it", async () => {
 			await turn(PROMISE_TEXT);
 			clock.t = T0 + 5 * MIN;
-			daemon.store.monitors.addMonitor({
-				name: "결과 확인",
-				trigger: { kind: "at", at: new Date(T0 + 25 * MIN).toISOString() },
-				instruction: "결과를 알려라",
-				overlap: "queue",
-				enabled: true,
-			});
+			addMonitor("결과 확인", { channel: CHANNEL });
 			await sweepPastGrace(T0 + 30 * MIN);
 			expect(wakes()).toEqual([]);
 			expect(promises()[0]).toMatchObject({ state: "closed", close_reason: "covered" });
+		});
+
+		test("a one-shot monitor of this conversation that already fired (and so is disabled) still closes it", async () => {
+			await turn(PROMISE_TEXT);
+			clock.t = T0 + 5 * MIN;
+			const monitor = addMonitor("결과 확인", { channel: CHANNEL });
+			expect(daemon.store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + 25 * MIN }).status).toBe("admitted");
+			daemon.store.monitors.setEnabled(monitor.id, false);
+			await sweepPastGrace(T0 + 30 * MIN);
+			expect(wakes()).toEqual([]);
+			expect(promises()[0]).toMatchObject({ state: "closed", close_reason: "covered" });
+		});
+
+		test("a monitor of another conversation, or one that is off and never ran, does not close it", async () => {
+			await turn(PROMISE_TEXT);
+			clock.t = T0 + 5 * MIN;
+			addMonitor("다른 대화", { channel: "333333333333333333" }); // gitleaks:allow (fake snowflake)
+			addMonitor("꺼진 것", { channel: CHANNEL, enabled: false });
+			addMonitor("DM 기본", {});
+			await sweepPastGrace(T0 + 30 * MIN);
+			expect(wakes()).toHaveLength(1);
+			expect(promises()[0]).toMatchObject({ state: "woken" });
+		});
+
+		test("a timer of another thread, or one of this thread that was disarmed or expired, does not close it", async () => {
+			await turn(PROMISE_TEXT);
+			clock.t = T0 + 5 * MIN;
+			const arm = (threadRef: string, label: string): number =>
+				daemon.store.followups.timers.arm({
+					origin: `discord/ch/${CHANNEL}`,
+					threadRef,
+					label,
+					note: "확인해",
+					cron: null,
+					zone: null,
+					dueAt: T0 + 20 * MIN,
+					expiresAt: T0 + 20 * MIN + 24 * 60 * MIN,
+					closeOnPeer: false,
+					now: clock.t,
+				});
+			arm(`${CHANNEL}:999999999999999999`, "다른 스레드");
+			const disarmed = arm(THREAD_REF, "해제");
+			const expired = arm(THREAD_REF, "만료");
+			daemon.store.followups.close(disarmed, "disarmed", clock.t);
+			daemon.store.followups.close(expired, "expired", clock.t);
+			await sweepPastGrace(T0 + 30 * MIN);
+			expect(wakes()).toHaveLength(1);
+		});
+
+		test("a timer of this thread that already fired (and so is closed) still closes it", async () => {
+			await turn(PROMISE_TEXT);
+			clock.t = T0 + 5 * MIN;
+			const id = daemon.store.followups.timers.arm({
+				origin: `discord/ch/${CHANNEL}`,
+				threadRef: THREAD_REF,
+				label: "결과",
+				note: "결과 알려",
+				cron: null,
+				zone: null,
+				dueAt: T0 + 20 * MIN,
+				expiresAt: T0 + 20 * MIN + 24 * 60 * MIN,
+				closeOnPeer: false,
+				now: clock.t,
+			});
+			daemon.store.followups.close(id, "fired", T0 + 20 * MIN);
+			await sweepPastGrace(T0 + 30 * MIN);
+			expect(wakes()).toEqual([]);
+			expect(promises()[0]).toMatchObject({ state: "closed", close_reason: "covered" });
+		});
+
+		test("an answer of a turn the bot opened itself (a [자동 후속] turn) is not a follow-up", async () => {
+			await turn(PROMISE_TEXT);
+			clock.t = T0 + 10 * MIN;
+			await turn("타이머 점검 결과입니다.", { text: "[자동 후속] 타이머 점검 #1: 확인해", injected: true });
+			await sweepPastGrace(T0 + 30 * MIN);
+			expect(wakes()).toHaveLength(1);
+		});
+
+		test("a promise whose conversation no longer exists closes as origin_gone", async () => {
+			daemon.store.promises.insertAll([
+				{
+					originKey: `discord/ch/${CHANNEL}/t/444444444444444444`, // gitleaks:allow (fake snowflake)
+					deliveryId: 99_999,
+					sentence: 0,
+					turnOp: "op-gone",
+					epoch: 1,
+					said: PROMISE_TEXT,
+					dueAt: T0 + 30 * MIN,
+					since: T0,
+					now: T0,
+				},
+			]);
+			await sweepPastGrace(T0 + 30 * MIN);
+			expect(wakes()).toEqual([]);
+			expect(promises()[0]).toMatchObject({ state: "closed", close_reason: "origin_gone" });
 		});
 
 		test("a reset of the conversation (a new epoch) closes it", async () => {
@@ -330,8 +487,8 @@ describe("promise watch", () => {
 			await turn(PROMISE_TEXT);
 			const row = daemon.store.promises.due(T0 + 30 * MIN + PROMISE_GRACE_MS, PROMISE_GRACE_MS)[0];
 			expect(row).toBeDefined();
-			expect(daemon.store.promises.claim(row?.id ?? -1)).toBe(true);
-			expect(daemon.store.promises.claim(row?.id ?? -1)).toBe(false);
+			expect(daemon.store.promises.claim(row?.id ?? -1, clock.now())).toBe(true);
+			expect(daemon.store.promises.claim(row?.id ?? -1, clock.now())).toBe(false);
 			await restart();
 			await sweepPastGrace(T0 + 30 * MIN);
 			expect(wakes()).toHaveLength(1);
@@ -371,6 +528,74 @@ describe("promise watch", () => {
 			await daemon.sweep();
 			expect(wakes()).toHaveLength(1);
 			expect(promises()[0]).toMatchObject({ state: "woken", attempts: 2 });
+		});
+
+		test("a wake that never gets posted is tried five times, then the promise closes as wake_failed", async () => {
+			await turn(PROMISE_TEXT);
+			transport.createMessage = async () => {
+				throw new DiscordCallError("definitive", "discord_http_500", 500);
+			};
+			await sweepPastGrace(T0 + 30 * MIN);
+			for (let i = 1; i < 5; i += 1) await daemon.sweep();
+			expect(promises()[0]).toMatchObject({ state: "open", attempts: 5 });
+			await daemon.sweep();
+			expect(promises()[0]).toMatchObject({ state: "closed", close_reason: "wake_failed", attempts: 5 });
+			expect(wakes()).toEqual([]);
+		});
+
+		describe("a claimed wake that did not finish", () => {
+			async function claimedWithMarker(): Promise<{ id: number; markerTs: string }> {
+				await turn(PROMISE_TEXT);
+				clock.t = T0 + 30 * MIN + PROMISE_GRACE_MS;
+				const row = daemon.store.promises.due(clock.t, PROMISE_GRACE_MS)[0];
+				if (row === undefined) throw new Error("no due promise");
+				expect(daemon.store.promises.claim(row.id, clock.t)).toBe(true);
+				const markerTs = `${CHANNEL}:600000000000000001`;
+				daemon.store.promises.recordMarker(row.id, markerTs);
+				return { id: row.id, markerTs };
+			}
+
+			test("one whose marker became an inbound row counts as woken and never wakes again", async () => {
+				const { markerTs } = await claimedWithMarker();
+				daemon.store.recordInbound({
+					originKey: ORIGIN,
+					platformMessageId: markerTs,
+					textRef: "marker",
+					threadRef: THREAD_REF,
+				});
+				await daemon.sweep();
+				expect(promises()[0]).toMatchObject({ state: "woken" });
+				clock.t += 60 * MIN;
+				await daemon.sweep();
+				expect(wakes()).toEqual([]);
+			});
+
+			test("one whose marker is up but not yet an inbound row is left alone for the grace, then woken once", async () => {
+				const { markerTs } = await claimedWithMarker();
+				clock.t += WAKE_RECONCILE_GRACE_MS - 1;
+				await daemon.sweep();
+				await daemon.sweep();
+				expect(promises()[0]).toMatchObject({ state: "waking" });
+				expect(wakes()).toEqual([]);
+				// The late inbound row arrives inside the grace: delivered, not doubled.
+				daemon.store.recordInbound({
+					originKey: ORIGIN,
+					platformMessageId: markerTs,
+					textRef: "marker",
+					threadRef: THREAD_REF,
+				});
+				await daemon.sweep();
+				expect(promises()[0]).toMatchObject({ state: "woken" });
+				expect(wakes()).toEqual([]);
+			});
+
+			test("one that stays without an inbound row past the grace goes back to waiting and wakes once", async () => {
+				await claimedWithMarker();
+				clock.t += WAKE_RECONCILE_GRACE_MS;
+				await daemon.sweep();
+				expect(wakes()).toHaveLength(1);
+				expect(promises()[0]).toMatchObject({ state: "woken", attempts: 2 });
+			});
 		});
 
 		test("the log carries ids and times, never the promising text", async () => {

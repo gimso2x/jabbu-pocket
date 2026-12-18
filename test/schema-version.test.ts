@@ -336,17 +336,20 @@ describe("promise ledger (schema 25)", () => {
 		old.run("PRAGMA user_version = 24");
 		old.close();
 		const store = open();
-		const id = store.promises.insert({
-			originKey: "discord/dm/200000000000000001",
-			deliveryId: 1,
-			sentence: 0,
-			epoch: 1,
-			said: "30분 뒤에 알려드릴게요",
-			dueAt: 5_000,
-			since: 1_000,
-			now: 1_000,
-		});
-		expect(id).toBe(1);
+		const ids = store.promises.insertAll([
+			{
+				originKey: "discord/dm/200000000000000001",
+				deliveryId: 1,
+				sentence: 0,
+				turnOp: "op-1",
+				epoch: 1,
+				said: "30분 뒤에 알려드릴게요",
+				dueAt: 5_000,
+				since: 1_000,
+				now: 1_000,
+			},
+		]);
+		expect(ids).toEqual([1]);
 		expect(store.promises.due(5_000, 0).map((row) => row.said)).toEqual(["30분 뒤에 알려드릴게요"]);
 		store.close();
 		expect(userVersion(path)).toBe(SCHEMA_VERSION);

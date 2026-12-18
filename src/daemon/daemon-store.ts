@@ -1,4 +1,3 @@
-import { errorFields } from "../channel/text";
 import { type JabbuConfig, peerSilenceMinutes } from "../config";
 // Registers the ledger constructors Store calls; without it opening a store fails.
 import "../monitors/store-ledgers";
@@ -10,7 +9,7 @@ import { redact } from "../redact";
 import { type LogChannels, type PeerCallPolicy, Store } from "../store/db";
 import type { DeliveryRow, InboundRow } from "../store/db-rows";
 import { conflictLogFields } from "../store/inbound-conflict";
-import { registerPromises } from "./daemon-promises";
+import { readPromises } from "./daemon-promises";
 
 /** The peer call policy of a config: Discord peer bots with `peerSilenceAlert` on; `undefined` (off) otherwise. */
 export function peerCallPolicyOf(config: JabbuConfig): PeerCallPolicy | undefined {
@@ -79,18 +78,13 @@ export class DaemonStore extends Store {
 	/**
 	 * The send was confirmed: a promise in the answer's text ("30분 뒤에 알려드릴게요") is read now, at the instant the
 	 * owner has it. Only the first confirm of a row reads it. The read is bookkeeping beside the ledger's confirm
-	 * (which the pump already treats as done), so a failure is logged and never fails the confirm.
+	 * (which the pump already treats as done), so a failure is logged, never fails the confirm and is read again by a sweep.
 	 */
 	override confirmDelivery(...args: Parameters<Store["confirmDelivery"]>): DeliveryRow {
 		const before = this.getDelivery(args[0]);
 		const row = super.confirmDelivery(...args);
-		if (before !== undefined && before.state !== "confirmed" && row.state === "confirmed") {
-			try {
-				registerPromises(this, row, this.wall.now(), this.timezone, this.log);
-			} catch (error) {
-				this.log.warn("promise_register_failed", { id: row.deliveryId, ...errorFields(error) });
-			}
-		}
+		if (before !== undefined && before.state !== "confirmed" && row.state === "confirmed")
+			readPromises(this, row, this.wall.now(), this.timezone, this.log);
 		return row;
 	}
 
