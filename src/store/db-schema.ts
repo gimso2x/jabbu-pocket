@@ -1,5 +1,6 @@
 import { CARD_ANSWERS_DDL } from "./card-answers";
 import { FOLLOWUPS_DDL } from "./followups";
+import { PROMISES_DDL } from "./promises";
 
 /**
  * Approval card ledger. `origin_key`/`origin_thread_ref` map a card back to the conversation that asked (NULL on rows
@@ -281,4 +282,5 @@ ${LANE_BOARD_DDL}
 ${INBOUND_CONFLICTS_DDL}
 ${CARD_ANSWERS_DDL}
 ${FOLLOWUPS_DDL}
+${PROMISES_DDL}
 `;
