@@ -30,3 +30,13 @@ export function aliveNotZombie(pid: number): boolean {
 		return false;
 	}
 }
+
+/** Best-effort SIGKILL for test `finally` cleanup: ignores ESRCH when the process exited between check and kill. */
+export function killIfAlive(pid: number | undefined): void {
+	if (pid === undefined || pid <= 0) return;
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+	}
+}
