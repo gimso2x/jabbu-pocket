@@ -30,7 +30,9 @@ import {
 	parseResetDurationMs,
 	prependRotationContext,
 	QUOTA_RESET_BUFFER_MS,
+	setQuotaNotice,
 } from "../src/omp/agy-quota";
+import { prepareTurnForSwitch } from "../src/omp/agy-resume";
 import { createPendingTurn, handleAgyQuotaSwitch, type QuotaSwitchHost } from "../src/omp/agy-switch";
 import {
 	agyConversationDbPath,
@@ -907,4 +909,44 @@ describe("agy-usage-db", () => {
 			expect(readAgyModelStepsAfter(unreadable, -1)).toBeUndefined();
 		});
 	});
+});
+
+test("setQuotaNotice pins absolute rateLimitResetAt so cancel delay does not drift block deadline", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-quota-deadline-"));
+	try {
+		const t0 = 5_000_000;
+		const pool = new AgyAccountPool({
+			config: () => undefined,
+			statePath: join(dir, "quota.json"),
+			now: () => t0,
+			log: QUIET,
+		});
+		const turn = createPendingTurn("op-deadline", "hello");
+		setQuotaNotice(turn, "Individual quota reached. Resets in 2h30m", t0);
+		const expectedUntil = t0 + 9_000_000 + QUOTA_RESET_BUFFER_MS;
+		expect(turn.rateLimitResetAt).toBe(expectedUntil);
+
+		const finals: Array<{ status: string; error?: string }> = [];
+		const host = {
+			options: { accounts: pool, timezone: "Asia/Seoul" },
+			started: () => true,
+			activeTurn: () => turn,
+			activeClient: () => undefined,
+			currentAccount: () => ({ name: "a", tier: "primary", appDataDir: "x" }),
+			now: () => t0 + 15_000,
+			dropSession: () => {},
+			retireChild: () => {},
+			finish: (_turn: unknown, final: { status: string; error?: string }) => finals.push(final),
+		} as unknown as QuotaSwitchHost;
+		await handleAgyQuotaSwitch(host, turn, {} as never);
+		expect(finals).toHaveLength(1);
+		expect(pool.isBlocked("a", expectedUntil - 1)).toBe(true);
+		expect(pool.isBlocked("a", expectedUntil)).toBe(false);
+
+		prepareTurnForSwitch(turn, "pretool");
+		expect(turn.rateLimitResetAt).toBeUndefined();
+		expect(turn.rateLimitResetMs).toBeUndefined();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

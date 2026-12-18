@@ -8,14 +8,20 @@ export interface LockInfo {
 	startedAt: number;
 }
 
+type ParsedLock = {
+	pid: number;
+	bootId: string;
+	startedAt?: number;
+};
+
 /** An unreadable lock younger than this may be a starter between create and write: it is held, not stale. */
 export const UNREADABLE_LOCK_GRACE_MS = 10_000;
 
 export class LockHeldError extends Error {
 	/** Undefined: the lock file is unreadable but too fresh to be called stale. */
-	readonly holder: LockInfo | undefined;
+	readonly holder: Readonly<ParsedLock> | undefined;
 	/** `reclaim`: the barrier file another starter holds while it replaces a stale lock. */
-	constructor(path: string, holder: LockInfo | undefined, reclaim?: string, notFile = false) {
+	constructor(path: string, holder: Readonly<ParsedLock> | undefined, reclaim?: string, notFile = false) {
 		super(
 			notFile
 				? `already_running: lock path ${path} is not a regular file (remove or move it by hand)`
@@ -66,7 +72,7 @@ export function holderAlive(
 	return isAlive(pid) && (recordedStartedAt === undefined || startedAtMatches(pid, recordedStartedAt, startedAt));
 }
 
-function readLock(path: string): LockInfo | undefined {
+function readLock(path: string): ParsedLock | undefined {
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (
@@ -74,15 +80,23 @@ function readLock(path: string): LockInfo | undefined {
 			parsed !== null &&
 			"pid" in parsed &&
 			typeof parsed.pid === "number" &&
+			Number.isInteger(parsed.pid) &&
+			parsed.pid > 0 &&
 			"bootId" in parsed &&
 			typeof parsed.bootId === "string" &&
-			"startedAt" in parsed &&
-			typeof parsed.startedAt === "number"
+			parsed.bootId !== ""
 		) {
-			return { pid: parsed.pid, bootId: parsed.bootId, startedAt: parsed.startedAt };
+			const startedAt =
+				"startedAt" in parsed && typeof parsed.startedAt === "number" && Number.isFinite(parsed.startedAt)
+					? parsed.startedAt
+					: undefined;
+			return startedAt === undefined
+				? { pid: parsed.pid, bootId: parsed.bootId }
+				: { pid: parsed.pid, bootId: parsed.bootId, startedAt };
 		}
 		return undefined;
 	} catch {
+		// catch-ok: unreadable or malformed lock falls through to the grace-period check
 		return undefined;
 	}
 }

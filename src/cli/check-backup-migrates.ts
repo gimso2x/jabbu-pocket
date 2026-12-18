@@ -1,6 +1,7 @@
 // `jabbu-pocket check-backup-migrates <backup> [--home <dir>]`: exit 0 when this checkout's code can open the
 // ledger snapshot (schema migration included). apply spawns it in a fresh process when HEAD moved after preflight:
 // this process loaded its modules before the merge, so an in-process check would test the old code.
+import { Database } from "bun:sqlite";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -9,6 +10,7 @@ import { defaultHomeDir, timezoneOfHome } from "../config";
 import "../monitors/store-ledgers";
 import { openBotStore } from "../core/origin";
 import { BackupUnusableError, findBun, isExecutableFile, SYSTEMCTL_TIMEOUT_MS, spawnRunner } from "../ops/apply";
+import { findUntrustedSchemaObjects } from "../sqlite-mode";
 import { CHECK_BACKUP_MIGRATES_USAGE } from "./usage";
 
 /** Checkout holding this file's `src/main.ts` (src/cli/check-backup-migrates.ts → repo root). */
@@ -27,6 +29,18 @@ export function checkBackupMigrates(backupFile: string, timezone: string): void 
 	try {
 		const copy = join(dir, "jabbu.db");
 		copyFileSync(backupFile, copy);
+		const readonly = new Database(copy, { readonly: true, strict: true });
+		try {
+			readonly.run("PRAGMA trusted_schema = OFF");
+			const untrusted = findUntrustedSchemaObjects(readonly);
+			if (untrusted.length > 0) {
+				throw new Error(
+					`untrusted sqlite schema objects: ${untrusted.map((obj) => `${obj.type}:${obj.name}`).join(", ")}`,
+				);
+			}
+		} finally {
+			readonly.close();
+		}
 		openBotStore(copy, { now: () => Date.now() }, timezone).close();
 	} catch (error) {
 		throw new BackupUnusableError(

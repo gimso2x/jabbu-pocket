@@ -15,6 +15,7 @@ import { previewLine } from "../core/preview-line";
 import { COMMAND_OP_REF, parseCommand } from "../core/types";
 import { stripToolCallMarkup } from "../omp/tool-markup";
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
+import { prepareOwnerOnlySqlite } from "../sqlite-mode";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
 import { claimPendingDispatched, claimPendingSending, type DispatchInput, markRowDispatched } from "./db-claim";
 import { type DeliveryConflict, DeliveryConflictTracker } from "./db-delivery-conflict";
@@ -302,9 +303,11 @@ export class Store {
 		this.setLogChannel(options.logChannel);
 		this.redact = options.redact;
 		this.hooks = options.hooks ?? {};
+		prepareOwnerOnlySqlite(options.path);
 		this.db = new Database(options.path, { create: true, strict: true });
 		try {
 			this.db.run("PRAGMA busy_timeout = 5000");
+			this.db.run("PRAGMA trusted_schema = OFF");
 			checkSchemaVersion(this.db);
 		} catch (error) {
 			this.db.close();

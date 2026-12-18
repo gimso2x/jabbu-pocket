@@ -1645,6 +1645,23 @@ describe("apply", () => {
 			expect(readFileSync(lockPath(), "utf8")).toBe(text);
 		});
 
+		test("a live apply lock with malformed or missing startedAt is protected and waited on", async () => {
+			for (const extra of [{ startedAt: 123 }, { startedAt: null }, {}]) {
+				const raw = `${JSON.stringify({ pid: 777, stamp: OTHER, ...extra })}\n`;
+				expect(parseApplyLock(raw)).toEqual({ pid: 777, stamp: OTHER, startedAt: "" });
+				writeFileSync(lockPath(), raw, { mode: 0o600 });
+				const { world, exitCode, receipt } = await applyIn({}, base, { processStartedAt: () => T0 });
+				expect(exitCode).toBe(1);
+				expect(receipt.steps[0]).toMatchObject({
+					name: "wait_apply",
+					ok: false,
+					detail: `apply ${OTHER} still running after 7 min`,
+				});
+				expect(world.drains).toBe(0);
+				expect(readFileSync(lockPath(), "utf8")).toBe(raw);
+			}
+		});
+
 		test("ok, failed, SKIP and a thrown apply all remove their own lock, only after the receipt carries the report", async () => {
 			const cases: Array<[ApplyReceipt["status"], Partial<World>]> = [
 				["ok", {}],

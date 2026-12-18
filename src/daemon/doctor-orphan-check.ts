@@ -36,10 +36,14 @@ export function checkOrphanOmp(
 function liveDaemonPid(homeDir: string): number {
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(join(homeDir, "jabbu.lock"), "utf8"));
+		if (typeof parsed !== "object" || parsed === null) return -1;
 		const { pid, bootId, startedAt } = parsed as Partial<LockInfo>;
-		if (typeof pid !== "number" || typeof bootId !== "string" || typeof startedAt !== "number") return -1;
-		return holderAlive(pid, bootId, undefined, undefined, startedAt) ? pid : -1;
+		if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0 || typeof bootId !== "string" || bootId === "")
+			return -1;
+		const recordedStartedAt = typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : undefined;
+		return holderAlive(pid, bootId, undefined, undefined, recordedStartedAt) ? pid : -1;
 	} catch {
+		// catch-ok: unreadable or missing lock means no known live daemon pid
 		return -1;
 	}
 }

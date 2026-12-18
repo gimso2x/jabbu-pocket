@@ -225,6 +225,7 @@ export interface ResumeSwitchTurn extends NoticeScanState {
 	rateLimit?: string;
 	rateLimitDetail?: string;
 	rateLimitResetMs?: number;
+	rateLimitResetAt?: number;
 	cancelling?: Promise<void>;
 	switching: boolean;
 	promptRejected?: boolean;
@@ -350,6 +351,7 @@ export function prepareTurnForSwitch(
 	turn.rateLimit = undefined;
 	turn.rateLimitDetail = undefined;
 	turn.rateLimitResetMs = undefined;
+	turn.rateLimitResetAt = undefined;
 	turn.cancelling = undefined;
 	turn.switching = true;
 	// The retry always relaunches the child (agy-switch), which clears the entry log, so absolute indices

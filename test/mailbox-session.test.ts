@@ -541,6 +541,33 @@ describe("mailbox-session-guard", () => {
 			expect(await runBarrier(failures, d, deps)).toBe("escalated");
 		});
 
+		test("PreCompactionBarrier excludes proved-nothing failures from escalation budget", async () => {
+			const barrier = new PreCompactionBarrier();
+			const d = await started(new GuardTestDriver());
+			const deps = barrierDeps();
+			for (const message of [
+				"429 rate limit exceeded",
+				"401 unauthorized: invalid api key",
+				"529 overloaded_error",
+				"Request timed out",
+				"compaction aborted by host",
+			]) {
+				d.compactError = new Error(message);
+				expect(barrier.arm("pre", clock.now())).toEqual({ queued: true, status: "armed" });
+				expect(await runBarrier(barrier, d, deps)).toBe("failed");
+				expect(barrier.unresolved).toBe(0);
+				expect(barrier.escalated).toBe(false);
+			}
+			// Normal generic failures still escalate in 2 attempts.
+			d.compactError = new Error("corrupt summary payload");
+			expect(barrier.arm("gen-1", clock.now()).queued).toBe(true);
+			expect(await runBarrier(barrier, d, deps)).toBe("failed");
+			expect(barrier.unresolved).toBe(1);
+			expect(barrier.arm("gen-2", clock.now()).queued).toBe(true);
+			expect(await runBarrier(barrier, d, deps)).toBe("escalated");
+			expect(barrier.escalated).toBe(true);
+		});
+
 		test("unsupported latch clears when the driver side changes, then re-arms and re-probes (r56 C-F5)", async () => {
 			const barrier = new PreCompactionBarrier();
 			const d = new GuardTestDriver();
