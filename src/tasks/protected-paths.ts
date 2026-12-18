@@ -29,6 +29,7 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 			"src/tasks/ledger-schema.ts",
 			"src/tasks/queue-schema.ts",
 			"src/store/followups.ts",
+			"src/store/promises.ts",
 			"src/monitors/ledger.ts",
 			"src/dashboard/server.ts",
 			"src/dashboard/host-guard.ts",
