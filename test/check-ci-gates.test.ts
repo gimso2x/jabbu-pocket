@@ -88,6 +88,32 @@ describe("check-backup-migrates", () => {
 			expect(captured.written.join("")).toContain("this code cannot open the ledger snapshot");
 		});
 
+		test("a sqlite file that is not a jabbu ledger exits 1 (restore's required-table check)", () => {
+			const path = join(home, "foreign.db");
+			const db = new Database(path);
+			db.run("CREATE TABLE other (id INTEGER)");
+			db.close();
+			const captured = captureStderr();
+			try {
+				expect(checkBackupMigratesCommand([path, "--home", home])).toBe(1);
+			} finally {
+				captured.restore();
+			}
+			expect(captured.written.join("")).toContain("not a jabbu ledger: missing tables origins, inbound, deliveries");
+		});
+
+		test("a file that is not a database exits 1", () => {
+			const path = join(home, "garbage.db");
+			writeFileSync(path, "not a sqlite database, long enough to be read as a header".repeat(10));
+			const captured = captureStderr();
+			try {
+				expect(checkBackupMigratesCommand([path, "--home", home])).toBe(1);
+			} finally {
+				captured.restore();
+			}
+			expect(captured.written.join("")).toContain("integrity_check_failed");
+		});
+
 		test("no backup argument exits 2", () => {
 			const captured = captureStderr();
 			try {

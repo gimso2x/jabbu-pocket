@@ -67,7 +67,7 @@ export function verifyRestoreCopy(path: string): void {
 			`not a jabbu ledger: missing table${missing.length > 1 ? "s" : ""} ${missing.join(", ")}`,
 		);
 	}
-	// Same shape as apply's checkBackupMigrates: a throwaway copy opened with this checkout's code, discarded after.
+	// Also the check behind apply's `checkBackupMigrates`: a throwaway copy opened with this checkout's code, discarded after.
 	// The scratch lives next to the copy being checked (same filesystem, the home's headroom), never in os.tmpdir():
 	// on this VM /tmp is a 512 MB tmpfs, and a ledger bigger than its free space failed the check as a migration
 	// failure when it was only out of disk.
