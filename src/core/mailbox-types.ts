@@ -182,8 +182,6 @@ export interface MailboxDeps {
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
 	hostTools?: () => boolean;
 	presets?: () => Record<string, import("../config-presets").PresetConfig> | undefined;
-	/** `!preset` (list or switch) reached the origin's ledger: refresh the channel's preset card (best effort, never awaited). */
-	onPresetApplied?: (originKey: string) => void;
 	/** Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at 3x (`dailyUsd` is not read here); absent, or a key absent, = that ceiling is off. */
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
 	/** Live `turnTimeouts` from config (A-1): first-event stall and monitor first-event abort ceilings; absent = defaults. */
@@ -556,7 +554,7 @@ export interface PauseCheck {
 
 export type RouterMailboxDeps = Pick<
 	MailboxDeps,
-	"promptLanguage" | "sentAt" | "onDispatchFailed" | "presets" | "onPresetApplied" | "checkSessionLease"
+	"promptLanguage" | "sentAt" | "onDispatchFailed" | "presets" | "checkSessionLease"
 >;
 
 /**

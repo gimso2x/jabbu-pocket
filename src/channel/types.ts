@@ -115,6 +115,8 @@ export interface DeliveryItem {
 	replyTs?: string | null | undefined;
 	/** The one automatic resend after a channel-history check found the failed part absent. */
 	autoResent?: boolean | undefined;
+	/** Active preset tag (e.g. `프리셋: claude`) appended to the answer's footer line when a preset is in force. */
+	presetFooter?: string | undefined;
 }
 
 /** Where a rate-limited send stopped and when the platform takes posts again. */

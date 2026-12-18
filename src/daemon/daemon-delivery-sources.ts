@@ -1,7 +1,9 @@
+import { cutMarked } from "../channel/text";
 import type { DeliveryItem, DeliverySource } from "../channel/types";
 import { type JabbuConfig, primaryOwnerUserId } from "../config";
 import type { ChatPlatform } from "../core/origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { resolveOriginPreset } from "../core/presets";
 import type { CrashPoint } from "../crash";
 import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
 import type { DeliveryRow } from "../store/db-rows";
@@ -14,39 +16,48 @@ export function deliverySources(
 	config: JabbuConfig,
 	crash: (point: CrashPoint) => void,
 ): (platform: ChatPlatform) => DeliverySource {
-	const itemOf = (row: DeliveryRow): DeliveryItem => ({
-		deliveryId: row.deliveryId,
-		originKey: row.originKey,
-		threadRef: row.threadRef,
-		body: row.body,
-		redelivered: row.redelivered,
-		finishThreadRefs: store.threadsOfOp(row.originKey, row.opRef),
-		// A `queue drop` and a `!stop` re-link their targets (the dropped row; the waiting rows and the stopped
-		// turn's rows) to the command op: those threads end 🚫 취소됨, a `/new` keeps finishing its casualties ✅ 완료.
-		cancelThreadRefs:
-			row.opRef.startsWith("queue:") || row.opRef.startsWith("stop:")
-				? store.discardedThreadsOfOp(row.originKey, row.opRef)
-				: undefined,
+	const itemOf = (row: DeliveryRow): DeliveryItem => {
 		// A lane's own reports (no owner message behind them) must not stamp ✅ on its thread root, nor may a
 		// `!restart` answer or an apply `notify` line (side posts in a thread whose turn may still run).
-		finishUntracked:
+		const finishUntracked =
 			!isLaneOrigin(row.originKey) &&
 			!isTaskOrigin(row.originKey) &&
 			!row.originKey.startsWith(MONITOR_ORIGIN_PREFIX) &&
 			!row.opRef.endsWith(LOG_COPY_SUFFIX) &&
-			!isSideOpRef(row.opRef),
+			!isSideOpRef(row.opRef);
 		// Sent while its turn runs: the thread's ⏳ status and progress go on until the turn-end delivery. A peer
 		// silence alert, a `!restart` answer and an apply `notify` line answer no turn, so they never finish the
 		// thread's status either.
-		keepStatus:
+		const keepStatus =
 			row.opRef.includes(INTERIM_INFIX) ||
 			row.opRef.startsWith(PEER_SILENCE_OP_PREFIX) ||
 			row.opRef.startsWith(AMBIGUOUS_NOTICE_OP_PREFIX) ||
-			isSideOpRef(row.opRef),
-		sentParts: row.sentParts,
-		replyTs: row.replyTs,
-		autoResent: row.autoResent,
-	});
+			isSideOpRef(row.opRef);
+		const preset =
+			!keepStatus && finishUntracked ? resolveOriginPreset(store, config.presets, row.originKey) : undefined;
+		const presetFooter =
+			preset === undefined ? undefined : `프리셋: ${cutMarked(preset.name, 20).replaceAll("_", "_")}`;
+		return {
+			deliveryId: row.deliveryId,
+			originKey: row.originKey,
+			threadRef: row.threadRef,
+			body: row.body,
+			redelivered: row.redelivered,
+			finishThreadRefs: store.threadsOfOp(row.originKey, row.opRef),
+			// A `queue drop` and a `!stop` re-link their targets (the dropped row; the waiting rows and the stopped
+			// turn's rows) to the command op: those threads end 🚫 취소됨, a `/new` keeps finishing its casualties ✅ 완료.
+			cancelThreadRefs:
+				row.opRef.startsWith("queue:") || row.opRef.startsWith("stop:")
+					? store.discardedThreadsOfOp(row.originKey, row.opRef)
+					: undefined,
+			finishUntracked,
+			keepStatus,
+			sentParts: row.sentParts,
+			replyTs: row.replyTs,
+			autoResent: row.autoResent,
+			...(presetFooter === undefined ? {} : { presetFooter }),
+		};
+	};
 	return (platform: ChatPlatform): DeliverySource => ({
 		claimDue: () => store.claimDue(undefined, platform).map(itemOf),
 		releaseClaimed: (ids) => store.releaseClaimed(ids),
