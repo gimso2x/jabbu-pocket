@@ -4,6 +4,12 @@
 
 ## Unreleased
 
+## 0.2.35 — 2026-12-18
+
+- 출력 양끝 보존·페이로드 한계 축소 재시도(#1984): 레인 점검(`runCheck`)·QA·리뷰 명령 출력에 양끝 보존(`head-tail`) 모드를 적용해 마스킹 뒤에도 앞뒤 핵심을 유지합니다(JSON 스트리밍 호출자는 기존 `head` 유지). `FailureKind`에 `payload_too_large`를 추가하고, `agy`에서 도구 호출 전 페이로드·미디어 한계 오류가 나면 세션 이미지 상한(`4 → 2 → 1 → 0`, 총 12 MiB 상한)을 줄여 1회 자동 재시도합니다.
+- 치명적 RPC 정산·스트림 오류 복구(#1985): `get_last_assistant_text` 치명적 실패나 스트림 프로토콜 오류 시 깨진 `omp` 자식을 즉시 중지하고 `expected: true` exit를 1회 내보내 다음 턴이 새 자식으로 이어지게 합니다(정산 중 프로토콜 오류에서도 `final`이 `exit`보다 먼저 전달됨). `get_last_assistant_text failed:`·`omp stream broken:` 오류는 `unknown` 대신 `transient`로 분류합니다.
+- 정리·테스트(#1983·#1986): 제품 코드가 쓰지 않던 `floorsSystemPrompt`를 지우고 시험을 `spawnSystemPrompt`로 옮겼으며, 테스트 `finally` 프로세스 정리의 `ESRCH` 경합과 Biome `useTemplate` 안내를 정리했습니다. 동작 변경은 없습니다.
+
 ## 0.2.34 — 2026-12-18
 
 - 정리(#1980·#1981): 제품 코드가 부르지 않던 파일 3개(`agy-stderr-tail`·`capped-body`·`ops/media`), 시험만 쓰던 함수 11개, 읽는 곳 없던 필드와 SELECT 별칭, 연결된 적 없는 `onStuckLoop` 콜백을 지웠습니다. 동작 변경은 없습니다(반복 루프 턴은 전처럼 `stuck-loop:` 사유로 실패 처리됩니다).
