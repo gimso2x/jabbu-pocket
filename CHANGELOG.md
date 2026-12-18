@@ -4,6 +4,18 @@
 
 ## Unreleased
 
+## 0.2.30 — 2026-12-18
+
+> ⚠️ 설정 키 `lanes.maxConcurrent`(정수 1~64, 기본 4)가 추가되었습니다(#1934). DB 스키마는 그대로(24)입니다.
+
+- 레인 모델(#1957): 작업 레인이 시작한 대화의 프리셋 `presets.<name>.laneModels`를 먼저 쓰고, 없을 때만 `lanes.models`를 씁니다(`[TASK]` 위임과 같은 순서). `--after` 예약 레인은 예약한 대화의 프리셋을 따릅니다.
+- 레인 상한(#1934): 동시 작업 레인 상한을 `lanes.maxConcurrent`로 정합니다. 레인을 시작할 때마다 읽으므로 `reload`로 바로 적용됩니다. 호스트 세션 상한(`hostSessionCeiling`) 게이트는 그대로입니다.
+- 협의 리뷰(#1959): 도구 없는 협의 모델에 넣어 주는 참조 파일이 `~/`로 시작하는 경로도 인식합니다. 펼친 뒤 기존 비밀·보호 경로 차단을 그대로 거칩니다.
+- 보안 보강(#1956): 보호 구역 L3에 CI·에이전트 메타데이터 경로(`.github/workflows/**`, `.husky/**`, `.omp/**`, `.claude/**`, `.codex/**`, `.agents/**`, `.gitmodules`, `AGENTS.md`·`GEMINI.md`·`CLAUDE.md`)를 더했고, 자격증명 경로와 `DISCORD_` 환경변수 격리를 보강했습니다.
+- 레인 정리(#1955): 레인 worktree를 지우기 전에 루트에 홀로 남은 `PROGRESS.md`를 보관합니다.
+- 현황판(#1924): 설명 없는 `systemd-run` 유닛은 명령줄 대신 유닛 이름을 제목으로 씁니다.
+- 문서(#1932): `apply --cut-after` 기본값(15분)을 운영 문서에 맞췄습니다.
+- 테스트(#1945·#1958): 공용 픽스처로 테스트 묶음을 줄였습니다(동작 변경 없음, 뮤테이션 비열등 확인).
 - 재시작 복구(#1907, I1): 재시작으로 끊겨 `sending`으로 남은 입력을 세션 파일로 가립니다. 보내기 직전에 읽어 둔 세션 끝 entry(`entry_cursor`) 뒤에 그 입력의 user entry가 있으면 보류 없이 `dispatched`로 되돌려 기존 복구가 답이나 끊김 공지로 정리하고(`boot_send_reached`), 다시 보내지 않습니다. 다른 omp 프로세스가 세션을 잡고 있지 않고(`omp session lease`) 파일을 끝까지 읽었는데 그 뒤에 user entry가 하나도 없으면 입력이 닿지 않은 것이 확실하므로 `pending`으로 돌려 한 번만 자동으로 다시 보냅니다(`boot_send_resend`, 장부의 `uncertain_reason = boot_resend`가 기록이고 오너 `!queue retry`와 같은 한 번 예산을 씁니다). 파일·커서·점유 확인이 하나라도 모자라거나 같은 커서의 `sending` 행이 여럿이거나 이미 한 번 자동 재전송한 행(`uncertain_reason`이 이미 있는 행)이면 지금처럼 `uncertain`과 오너 공지입니다. 프롬프트에 표지를 넣지 않고 새 상태·전이도 없습니다. TLA+ `Mailbox.tla`의 `Boot`와 write-ahead 단계(`*_wa`)를 이에 맞췄고 `broken-boot-resend-reached.cfg`가 틀린 판정을 `DispatchAtMostOnce`로 잡습니다.
 - 질문 카드 취소: 오너가 열린 질문 카드에 `취소`로 답해 omp가 그 턴을 `aborted`로 끝내면 실패로 세지 않고 `answered`로 닫아 한 줄 안내만 보냅니다. 연속 실패 수는 오르지 않습니다.
 - 실패 분류: 같은 도구 호출 반복으로 멈춘 턴을 새 실패 종류 `stuck_loop`로 분류하고, 실패 안내와 현황판 실패 집계에 그 이름을 씁니다.
