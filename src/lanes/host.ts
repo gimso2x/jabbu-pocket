@@ -3,7 +3,7 @@ import { sep } from "node:path";
 import { dispatchEnv, isSshErrorText, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
-import { TASK_PATH_PATTERN } from "../ref-safety";
+import { SHELL_SAFE_PATH } from "../ref-safety";
 import { createBasedWorktree } from "./base-ref";
 import { assertBranchSafe } from "./branch";
 import { isFullTestArgv } from "./full-test";
@@ -24,7 +24,7 @@ export const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const SSH_FAILURE = 255;
 
 /** File and git operations of a lane on one machine (the bot's own, or a `dispatchHosts` entry over ssh). */
-export interface TaskHostOps {
+export interface LaneHostOps {
 	/** Forks `branch` into `worktree` from the repository's `HEAD`, `--no-track`; fails when the branch or path is unusable. */
 	createWorktree(input: { repo: string; worktree: string; branch: string }): Promise<HostResult<null>>;
 	/** Removal of a worktree and its branch (a failed registration, a landed or discarded lane); throws when a step fails, so the caller can say what survived. */
@@ -58,7 +58,7 @@ interface CheckRun {
 /** stdout kept of one check: a test runner's summary comes last, so the cap is far above the 64KB default. */
 const CHECK_STDOUT_CAP = 8_000_000;
 
-interface TaskHostOptions {
+interface LaneHostOptions {
 	/** ssh target; absent = the bot's own machine. */
 	sshTarget?: string;
 	run?: ProcessRunner;
@@ -77,7 +77,7 @@ export function sshCommand(sshTarget: string, remote: string[]): string[] {
 
 function assertPath(...paths: string[]): void {
 	for (const path of paths)
-		if (!TASK_PATH_PATTERN.test(path) || path.includes("..")) throw new Error(`unsafe path: ${path}`);
+		if (!SHELL_SAFE_PATH.test(path) || path.includes("..")) throw new Error(`unsafe path: ${path}`);
 }
 
 const fail = (error: unknown): { ok: false; error: string } => ({
@@ -91,7 +91,7 @@ const failRead = (error: unknown): { ok: false; error: string; deterministic?: t
 	return isFileGuardRejection(failed.error) ? { ...failed, deterministic: true } : failed;
 };
 
-export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps {
+export function createLaneHostOps(options: LaneHostOptions = {}): LaneHostOps {
 	const run = options.run ?? realProcessRunner;
 	const { sshTarget } = options;
 	const env = dispatchEnv(options.inheritedEnv ?? process.env);
@@ -249,14 +249,14 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps {
 }
 
 /** Host ops for a lane's `host` (null = local); an unknown host name is an error, not a fallback to local. */
-export function resolveTaskHost(
+export function resolveLaneHost(
 	host: string | null,
 	dispatchHosts: Record<string, { ssh: string }> | undefined,
-	options: Omit<TaskHostOptions, "sshTarget"> = {},
-): TaskHostOps {
-	if (host === null) return createTaskHostOps(options);
+	options: Omit<LaneHostOptions, "sshTarget"> = {},
+): LaneHostOps {
+	if (host === null) return createLaneHostOps(options);
 	// Own keys only: `constructor`/`__proto__` are not configured hosts.
 	const entry = dispatchHosts !== undefined && Object.hasOwn(dispatchHosts, host) ? dispatchHosts[host] : undefined;
 	if (entry === undefined) throw new Error(`알 수 없는 호스트: ${host}`);
-	return createTaskHostOps({ ...options, sshTarget: entry.ssh });
+	return createLaneHostOps({ ...options, sshTarget: entry.ssh });
 }

@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type OmpPrintOptions, ompPrintArgs, runOmpPrint } from "../dispatch/omp";
-import type { AcceptanceItem, TaskCheck } from "../lane-meta-deps";
+import type { AcceptanceItem, LaneCheckResult } from "../lane-meta-deps";
 import type { Logger } from "../log";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { byteLength, redact } from "../redact";
@@ -124,7 +124,7 @@ export interface LaneReviewInput {
  * What the independent review and the run QA read of the change they judge: a closed lane's claim (`laneSubject`).
  */
 export interface GateSubject {
-	/** The key of the review and QA file names: a lane's id (`laneId ?? name`), a task's id. */
+	/** The key of the review and QA file names: a lane's id (`laneId ?? name`). */
 	id: string;
 	title: string;
 	brief: string | undefined;
@@ -138,7 +138,7 @@ export interface GateSubject {
 	/** The implementer's own report, shown to the reviewer last and for comparison only. */
 	claim: { commit: string; summary: string } | undefined;
 	/** The `[check: …]` results the core re-ran at `sha`. */
-	checks: readonly TaskCheck[];
+	checks: readonly LaneCheckResult[];
 }
 
 /** A lane as the review and QA read it: its claim commit, and the re-run checks only when they ran at that commit. */
@@ -178,7 +178,7 @@ export const reviewIsolationPaths = (
 ): { configPath: string; cwd: string } => isolationPaths(reviewsDir, laneSubject(lane).id, sha);
 
 /** The `[check:]` result lines of a review or QA prompt. */
-export const checkLines = (checks: readonly TaskCheck[]): string[] =>
+export const checkLines = (checks: readonly LaneCheckResult[]): string[] =>
 	checks.map(
 		(check) =>
 			`- ${check.id}: ${check.ok ? "통과" : check.inconclusive ? "확인 불가" : "실패"} — ${redact(check.detail).slice(0, CHECK_DETAIL_MAX)}`,

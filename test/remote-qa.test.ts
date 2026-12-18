@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
 import { reviewerDeps } from "../src/daemon/daemon-reviewer";
-import { pickTaskHost } from "../src/dispatch/host-picker";
+import { pickLaneHost } from "../src/dispatch/host-picker";
 import { referencesLocalWorkspace, runSimpleWithOffload } from "../src/dispatch/simple-remote";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { AutoLandPolicy } from "../src/lanes/auto-land-policy";
@@ -564,7 +564,7 @@ describe("remote-qa-simple-offload", () => {
 			// The QA is blocked at setup with its reservation held: raw 0 workers + 1 reservation.
 			const mid = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => 1_700_000_000_000 });
 			expect(mid.activeWorkers).toBe(1);
-			const second = await pickTaskHost({
+			const second = await pickLaneHost({
 				specRepo: repo,
 				localRunnable: false,
 				dispatchPool: { qaOffload: true, qaFallbackLocal: false },

@@ -1,4 +1,4 @@
-import { TASK_RISKS } from "../lane-meta-deps";
+import { LANE_RISKS } from "../lane-meta-deps";
 import { LANE_MODEL_TIERS } from "../model-tiers";
 import type { HostToolDef } from "../safety/host-tools";
 import { WORKFLOW_NAMES } from "../workflow-names";
@@ -34,7 +34,7 @@ export function buildWorkStartTool(
 				},
 				risk: {
 					type: "string",
-					enum: [...TASK_RISKS],
+					enum: [...LANE_RISKS],
 					description: "Risk class L0 (trivial) .. L4 (dangerous); default L3",
 				},
 				scope: {

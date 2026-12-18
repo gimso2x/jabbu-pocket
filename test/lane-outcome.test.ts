@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard, laneHoldActionId, lanePublishActionId, parseLaneActionId } from "../src/lanes/card";
-import { createTaskHostOps, type TaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps, type LaneHostOps } from "../src/lanes/host";
 import {
 	createLaneLander,
 	EXTERNAL_PR_LANE,
@@ -956,7 +956,7 @@ describe("lane-owner-accept", () => {
 		const real = createLaneLander({
 			git: defaultGit,
 			pushGit: defaultGit,
-			removeWorktree: (input) => createTaskHostOps().removeWorktree(input),
+			removeWorktree: (input) => createLaneHostOps().removeWorktree(input),
 		});
 		const calls: LandRequest[] = [];
 		return {
@@ -1055,7 +1055,7 @@ describe("lane-owner-accept", () => {
 			const repo = makeRepo(repos);
 			const entered = Promise.withResolvers<void>();
 			const gate = Promise.withResolvers<void>();
-			const ops = createTaskHostOps();
+			const ops = createLaneHostOps();
 			const removeWorktree = ops.removeWorktree.bind(ops);
 			ops.removeWorktree = async (input) => {
 				entered.resolve();
@@ -1223,7 +1223,7 @@ describe("lane-owner-accept", () => {
 
 		test("refuses not-done lane whose checks are only inconclusive (timed out)", async () => {
 			const repo = makeRepo(repos);
-			const real = createTaskHostOps();
+			const real = createLaneHostOps();
 			const h = laneHarness(home.dir, {
 				hostOps: {
 					...real,
@@ -1247,11 +1247,11 @@ describe("lane-owner-accept", () => {
 
 		test("if lane transitions to working while headOf awaits, acceptByOwner returns handled:false and does not close", async () => {
 			const repo = makeRepo(repos);
-			const real = createTaskHostOps();
+			const real = createLaneHostOps();
 			const entered = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
 			let holdHead = false;
-			const ops: TaskHostOps = {
+			const ops: LaneHostOps = {
 				...real,
 				async headOf(worktree) {
 					if (holdHead) {

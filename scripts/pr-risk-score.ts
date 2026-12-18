@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import type { TaskRisk } from "../src/lane-meta-deps";
+import type { LaneRisk } from "../src/lane-meta-deps";
 import { pathRiskFloor, shownHits } from "../src/lanes/protected-paths";
 
 export interface DiffStat {
@@ -22,7 +22,7 @@ export interface RiskScore {
 	grade: RiskGrade;
 	signal: string;
 	route: string;
-	pathFloor: TaskRisk;
+	pathFloor: LaneRisk;
 	protectedHits: string[];
 	reasons: { points: number; label: string }[];
 }

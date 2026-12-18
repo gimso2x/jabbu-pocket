@@ -85,7 +85,7 @@ export interface CandidateEval {
 	reason?: string;
 }
 
-export interface PickTaskHostInput {
+export interface PickLaneHostInput {
 	specRepo: string;
 	localRunnable: boolean;
 	dispatchPool?: DispatchPoolConfig | undefined;
@@ -100,7 +100,7 @@ export interface PickTaskHostInput {
 	now?: (() => number) | undefined;
 }
 
-export type PickTaskHostResult =
+export type PickLaneHostResult =
 	| {
 			kind: "picked";
 			host: string | null;
@@ -206,7 +206,7 @@ export function compareCandidates(a: CandidateEval, b: CandidateEval): number {
 }
 
 export function evaluateLocal(
-	input: Pick<PickTaskHostInput, "hostLoad" | "diskHeadroom" | "hostSessions" | "localActiveWorkers">,
+	input: Pick<PickLaneHostInput, "hostLoad" | "diskHeadroom" | "hostSessions" | "localActiveWorkers">,
 	diskPath: string,
 	localPenalty: number,
 	repo: string,
@@ -238,7 +238,7 @@ export function evaluateLocal(
  * Auto-selects the host (`local` or a pooled `dispatchHosts` key) and its mapped repo path for a remote lane QA run:
  * every pool-enabled host with a repo mapping is probed and scored against the local candidate.
  */
-export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHostResult> {
+export async function pickLaneHost(input: PickLaneHostInput): Promise<PickLaneHostResult> {
 	const { specRepo, dispatchPool, dispatchHosts, lanesLand } = input;
 	const localPenalty = dispatchPool?.localPenalty ?? DEFAULT_LOCAL_PENALTY;
 	const timeoutMs = dispatchPool?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;

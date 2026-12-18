@@ -14,7 +14,7 @@ import {
 	writeHeavyRunState,
 } from "../src/heavy-run";
 import { isFullTestArgv } from "../src/lanes/full-test";
-import { createTaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps } from "../src/lanes/host";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 
 const FULL = [
@@ -67,7 +67,7 @@ describe("runCheck queues whole-suite runs on heavy-run", () => {
 
 	test("the runner goes in front of bun test, bun test test/ and bun run test, with the timeout plus 60 s", async () => {
 		withRunner();
-		const ops = createTaskHostOps({ run });
+		const ops = createLaneHostOps({ run });
 		for (const argv of [
 			["bun", "test"],
 			["bun", "test", "test/"],
@@ -87,7 +87,7 @@ describe("runCheck queues whole-suite runs on heavy-run", () => {
 
 	test("a file test and bun run check run as they are", async () => {
 		withRunner();
-		const ops = createTaskHostOps({ run });
+		const ops = createLaneHostOps({ run });
 		for (const argv of [
 			["bun", "test", "test/x.test.ts"],
 			["bun", "run", "check"],
@@ -100,13 +100,13 @@ describe("runCheck queues whole-suite runs on heavy-run", () => {
 	});
 
 	test("a worktree without the runner (another repository, an old commit) runs the argv as it is", async () => {
-		const ops = createTaskHostOps({ run });
+		const ops = createLaneHostOps({ run });
 		await ops.runCheck({ worktree: dir, argv: ["bun", "test"], timeoutMs: 900_000 });
 		expect(calls).toEqual([["bun", "test"]]);
 	});
 
 	test("over ssh the line picks the runner on the remote worktree, else the bare argv; a file test stays bare", async () => {
-		const ops = createTaskHostOps({ sshTarget: "wsl", run });
+		const ops = createLaneHostOps({ sshTarget: "wsl", run });
 		await ops.runCheck({ worktree: "/r/wt", argv: ["bun", "test"], timeoutMs: 120_000 });
 		await ops.runCheck({ worktree: "/r/wt", argv: ["bun", "test", "a.test.ts"], timeoutMs: 120_000 });
 		const line = (cmd: string[]): string => cmd.slice(cmd.indexOf("wsl") + 1).join(" ");

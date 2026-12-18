@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { LaneRow } from "../store/lane-rows";
 import { readRegularFile } from "./read-regular-file";
 
-/** How many plan files one task or lane brings in as declared text. */
+/** How many plan files one lane brings in as declared text. */
 const MAX_DECLARED_PLANS = 5;
 
 /** The repository-relative `doc/plans/<name>.md` paths `text` names, first `MAX_DECLARED_PLANS`, each once. */

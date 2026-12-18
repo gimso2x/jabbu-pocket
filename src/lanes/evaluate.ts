@@ -1,8 +1,8 @@
-import type { TaskCheck, TaskCheckRequest } from "../lane-meta-deps";
+import type { LaneCheckRequest, LaneCheckResult } from "../lane-meta-deps";
 import { redactThenClip } from "../redact";
 import { compileCommandGlob, matchDeniedArgv } from "../safety/command-glob";
-import type { TaskChecksRun } from "./checker";
-import type { TaskHostOps } from "./host";
+import type { LaneChecksRun } from "./checker";
+import type { LaneHostOps } from "./host";
 import {
 	CHECK_JOB_TIMEOUT_MS,
 	CHECK_TIMEOUT_MS,
@@ -29,14 +29,14 @@ const WORKTREE_MOVED = "판정 도중 worktree가 바뀌었습니다 — 다음 
  * throws before the next one (what ran is then no verdict). `verified` skips the start HEAD read.
  */
 export async function runWorktreeChecks(
-	ops: TaskHostOps,
+	ops: LaneHostOps,
 	worktree: string,
 	resultsAt: (head: string) => Map<string, SignalCheck>,
-	requests: readonly TaskCheckRequest[],
+	requests: readonly LaneCheckRequest[],
 	signal?: AbortSignal,
 	verified?: { sha: string; clean: boolean },
 	extraDenyCommands?: ExtraDenyCommands,
-): Promise<TaskChecksRun> {
+): Promise<LaneChecksRun> {
 	const startedAt = Date.now();
 	const head = verified ?? (await ops.headOf(worktree));
 	if (!head.clean) return { deferred: UNCOMMITTED, head: head.sha };
@@ -73,7 +73,7 @@ export async function runWorktreeChecks(
 			return read.value;
 		},
 	};
-	const results: TaskCheck[] = [];
+	const results: LaneCheckResult[] = [];
 	const ran: string[] = [];
 	// One at a time: two test suites racing in one worktree would judge each other.
 	for (const request of requests) {

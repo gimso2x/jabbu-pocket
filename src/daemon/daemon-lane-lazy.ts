@@ -3,7 +3,7 @@
 // its first read, like `createLaneManager` in `daemon-lanes.ts`.
 import type { JabbuConfig } from "../config";
 import type * as HostModule from "../lanes/host";
-import type { TaskHostOps } from "../lanes/host";
+import type { LaneHostOps } from "../lanes/host";
 import type * as LandModule from "../lanes/land";
 import type { LandLane } from "../lanes/land";
 import type * as QaModule from "../lanes/qa";
@@ -34,17 +34,17 @@ export class LazyLaneRuntime {
 	#lander: LandLane | undefined;
 	#slot: GateSlot | undefined;
 	#reviewer: Omit<LaneReviewDeps, "headOf" | "now"> | undefined;
-	#localOps: TaskHostOps | undefined;
+	#localOps: LaneHostOps | undefined;
 
 	constructor(ctx: DaemonContext, deps: LaneRuntimeDeps) {
 		this.#ctx = ctx;
 		this.#deps = deps;
 	}
 
-	get #hostOps(): TaskHostOps {
+	get #hostOps(): LaneHostOps {
 		if (this.#localOps === undefined) {
-			const { resolveTaskHost } = require("../lanes/host") as typeof HostModule;
-			this.#localOps = resolveTaskHost(null, undefined);
+			const { resolveLaneHost } = require("../lanes/host") as typeof HostModule;
+			this.#localOps = resolveLaneHost(null, undefined);
 		}
 		return this.#localOps;
 	}

@@ -4,7 +4,7 @@ import { parseThreadRef } from "../core/normalize";
 import type { LanePr } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { oneLine } from "./docs";
-import type { TaskHostOps } from "./host";
+import type { LaneHostOps } from "./host";
 import type { PrWatchRunner } from "./manager-pr-watch";
 import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
 import {
@@ -21,7 +21,7 @@ import {
 /** What the publish surface needs of its lane manager. */
 export interface PublishCtx {
 	deps: LaneManagerDeps;
-	ops: TaskHostOps;
+	ops: LaneHostOps;
 	landing: Set<string>;
 	publishing: Map<string, AbortController>;
 	prWatch: PrWatchRunner;

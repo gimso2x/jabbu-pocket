@@ -5,7 +5,7 @@ import { remoteSshArgv } from "../src/core/remote-shell";
 import { createDispatchAudit } from "../src/dispatch/audit";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
-import { createTaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps } from "../src/lanes/host";
 import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { RESERVATION_TTL_MS } from "../src/lanes/reservations";
@@ -842,7 +842,7 @@ describe("8-11. lane reservations", () => {
 	test("10. a start still running in this process is not taken for an orphan", async () => {
 		const a = await lane("first");
 		land("first");
-		const real = createTaskHostOps();
+		const real = createLaneHostOps();
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const gated = laneHarness(home.dir, {
@@ -1085,8 +1085,8 @@ describe("qa-tuv-secrets", () => {
 		for (const token of [SK, JWT]) {
 			const kind = token === SK ? "sk-" : "JWT";
 			test(`host: each git/ssh failure masks a ${kind} token across its cut`, async () => {
-				const ssh = (run: ProcessRunner) => createTaskHostOps({ sshTarget: "h", run });
-				const local = (run: ProcessRunner) => createTaskHostOps({ run });
+				const ssh = (run: ProcessRunner) => createLaneHostOps({ sshTarget: "h", run });
+				const local = (run: ProcessRunner) => createLaneHostOps({ run });
 				const errorOf = async (call: () => Promise<unknown>): Promise<string> => {
 					try {
 						const result = (await call()) as { ok?: boolean; error?: string };

@@ -5,7 +5,7 @@ import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
 import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
 import { REVIEW_BLOCK } from "./land";
-import { PR_MERGE_LABEL, type TaskCard } from "./notify";
+import { type LaneCard, PR_MERGE_LABEL } from "./notify";
 import { evidenceLabel } from "./progress-evidence";
 import { shownHits } from "./protected-paths";
 import { formatConfidence } from "./review";
@@ -159,7 +159,7 @@ function undoLine(lane: LaneRow): string {
 		: `되돌리기: 머지 전 \`${base}\`는 \`${preSha.slice(0, 12)}\`였습니다.`;
 }
 
-export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): TaskCard {
+export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCard {
 	const { meta } = lane;
 	const laneTitle = neutralizeMentions(lane.title);
 	const base = meta.baseBranch ?? "?";
@@ -268,7 +268,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): TaskCar
 		ownerUserId === undefined ? "" : ` ${mentionToken(ownerUserId)}`;
 	// A pointer to a newer card carries no state: every other card of a lane with parked rows heads with their count.
 	const parked = view.kind === "superseded" || !view.uncertain ? undefined : uncertainLine(view.uncertain);
-	const card = (title: string, lines: string[], extra: Pick<TaskCard, "buttons" | "note"> = {}): TaskCard => {
+	const card = (title: string, lines: string[], extra: Pick<LaneCard, "buttons" | "note"> = {}): LaneCard => {
 		const body = parked === undefined ? lines : [parked, ...lines];
 		return { text: [title, ...body].join("\n"), title, body: body.join("\n"), fields, ...extra };
 	};

@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { runWorktreeChecks } from "../src/lanes/evaluate";
-import { createTaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps } from "../src/lanes/host";
 import { laneLandBlockers } from "../src/lanes/land";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { assertCheckPlacement, runSignal, type SignalCheck, SignalSyntaxError } from "../src/lanes/signals";
@@ -138,7 +138,7 @@ describe("lane-worktree", () => {
 			h.close();
 		});
 
-		test("a repository path outside TASK_PATH_PATTERN (space, Hangul) is refused: no row, no worktree", async () => {
+		test("a repository path outside SHELL_SAFE_PATH (space, Hangul) is refused: no row, no worktree", async () => {
 			const repo = makeRepo(repos, "jabbu 레인 repo-");
 			const h = laneHarness(home.dir);
 			const refused = await h.manager.start({ title: "unsafe", cwd: repo, channel: CHANNEL }).catch((e: unknown) => e);
@@ -272,7 +272,7 @@ describe("lane-worktree", () => {
 		});
 
 		test("`lane/L-20261110-01` passes; `task/../x`, `lane/L-20261110-01 ;x` are unsafe", async () => {
-			const ops = createTaskHostOps({ run: okRunner });
+			const ops = createLaneHostOps({ run: okRunner });
 			const input = (branch: string) => ({ repo: "/srv/repo", worktree: "/srv/repo-l-20261110-01", branch });
 			expect(await ops.createWorktree(input("lane/L-20261110-01"))).toEqual({ ok: true, value: null });
 			await ops.removeWorktree(input("lane/L-20261110-01"));
@@ -295,7 +295,7 @@ describe("lane-worktree", () => {
 					};
 				return { code: 0, stdout: "", timedOut: false };
 			};
-			const ops = createTaskHostOps({ run });
+			const ops = createLaneHostOps({ run });
 			await expect(
 				ops.removeWorktree({ repo: "/srv/repo", worktree: "/srv/repo-l-20261110-01", branch: "lane/L-20261110-01" }),
 			).rejects.toThrow("/srv/repo-l-20261110-01 제거 실패");
@@ -305,7 +305,7 @@ describe("lane-worktree", () => {
 			const repo = makeRepo(repos);
 			const worktree = `${repo}-l-20261110-01`;
 			const branch = "lane/L-20261110-01";
-			const ops = createTaskHostOps();
+			const ops = createLaneHostOps();
 			expect(await ops.createWorktree({ repo, worktree, branch })).toEqual({ ok: true, value: null });
 			const frozen = join(worktree, ".upstream", "package");
 			mkdirSync(frozen, { recursive: true });
@@ -713,7 +713,7 @@ describe("lane-qa-j", () => {
 		test("a check that dirties the worktree defers the judgement and is not remembered (53)", async () => {
 			const repo = makeRepo(repos);
 			const known = new Map<string, SignalCheck>();
-			const run = await runWorktreeChecks(createTaskHostOps(), repo, () => known, [
+			const run = await runWorktreeChecks(createLaneHostOps(), repo, () => known, [
 				{ id: "AC-1", signal: 'command ["sh","-c","echo x > made-by-check.txt"]' },
 			]);
 			expect("deferred" in run).toBe(true);
@@ -723,7 +723,7 @@ describe("lane-qa-j", () => {
 
 		test("a tail-anchored stdout regex sees the end of an output larger than 64KB (54)", async () => {
 			const repo = makeRepo(repos);
-			const ops = createTaskHostOps();
+			const ops = createLaneHostOps();
 			const result = await runSignal('command ["sh","-c","yes line | head -c 200000; echo END"] stdout~"END\\\\s*$"', {
 				runCheck: (argv) => ops.runCheck({ worktree: repo, argv, timeoutMs: 20_000 }),
 				readBytes: async () => undefined,
@@ -748,7 +748,7 @@ describe("lane-qa-j", () => {
 			async () => {
 				const repo = makeRepo(repos);
 				const fifo = fifoIn(repo, "spec.md");
-				const ops = createTaskHostOps();
+				const ops = createLaneHostOps();
 				expect(await ops.readBytes(fifo)).toMatchObject({ ok: false });
 			},
 			HANG_LIMIT_MS,
@@ -764,7 +764,7 @@ describe("lane-qa-j", () => {
 				git(repo, "add", "link.txt", "linkdir");
 				git(repo, "commit", "-q", "-m", "links");
 				const fifo = fifoIn(repo, "pipe.txt");
-				const ops = createTaskHostOps();
+				const ops = createLaneHostOps();
 				const read = (path: string) =>
 					runWorktreeChecks(ops, repo, () => new Map(), [{ id: "AC-1", signal: `file ${path}` }]).then((run) =>
 						"results" in run ? run.results[0] : undefined,

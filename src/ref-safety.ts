@@ -3,7 +3,7 @@ const BRANCH_MAX = 200;
 const FORBIDDEN_CHARS = /[\p{Cc}\p{Cf}\s~^:?*[\]\\'"`$;&|<>(){}!#]/u;
 export const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** Absolute, shell-inert path: it is interpolated into ssh command lines, so nothing else is accepted. */
-export const TASK_PATH_PATTERN = /^\/[A-Za-z0-9_./-]+$/;
+export const SHELL_SAFE_PATH = /^\/[A-Za-z0-9_./-]+$/;
 
 /**
  * Why `branch` must not reach git or a remote shell, `undefined` when it may: `git check-ref-format --branch`'s rules

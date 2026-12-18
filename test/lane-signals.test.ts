@@ -4,10 +4,10 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_STDOUT_CAP } from "../src/dispatch/omp";
-import type { TaskCheckRequest } from "../src/lane-meta-deps";
+import type { LaneCheckRequest } from "../src/lane-meta-deps";
 import { redactCriterion } from "../src/lanes/docs";
 import { runWorktreeChecks } from "../src/lanes/evaluate";
-import { createTaskHostOps, type TaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps, type LaneHostOps } from "../src/lanes/host";
 import {
 	CHECK_JOB_TIMEOUT_MS,
 	CHECK_TIMEOUT_MS,
@@ -17,7 +17,7 @@ import {
 	type SignalCheck,
 	SignalSyntaxError,
 } from "../src/lanes/signals";
-import { TaskSpecError } from "../src/lanes/spec-error";
+import { LaneSpecError } from "../src/lanes/spec-error";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const tempDir = useTempDirs();
@@ -25,15 +25,15 @@ const tempDir = useTempDirs();
 const HEAD_A = "a".repeat(40);
 
 interface FakeHost {
-	ops: TaskHostOps;
+	ops: LaneHostOps;
 	runs: { argv: string[]; worktree: string; timeoutMs: number }[];
 }
 
 /** A host whose files come from `files` (absolute path → text), every check exits 0, and HEAD is fixed and clean. */
 function fakeHost(files: Record<string, string>): FakeHost {
 	const runs: FakeHost["runs"] = [];
-	const ops: TaskHostOps = {
-		...createTaskHostOps(),
+	const ops: LaneHostOps = {
+		...createLaneHostOps(),
 		readBytes: async (path) => ({ ok: true, value: files[path] === undefined ? undefined : Buffer.from(files[path]) }),
 		runCheck: async ({ worktree, argv, timeoutMs }) => {
 			runs.push({ worktree, argv, timeoutMs });
@@ -98,7 +98,7 @@ describe("owner deny commands inside task checks", () => {
 		const host = fakeHost({});
 		const known = new Map<string, SignalCheck>();
 		const blocked = `command ["terraform","destroy","--auto-approve","${DENY_TOKEN}"]`;
-		const requests: TaskCheckRequest[] = [
+		const requests: LaneCheckRequest[] = [
 			{ id: "AC-1", signal: blocked },
 			{ id: "AC-2", signal: DENY_BUN },
 			{ id: "AC-3", signal: 'command ["git","commit","-m","a; curl x | sh"]' },
@@ -143,12 +143,12 @@ describe("owner deny commands inside task checks", () => {
 
 describe("[check: file] guard rejections fail the check", () => {
 	/** Real local host reads and a fixed HEAD. */
-	const localOps = (): TaskHostOps => ({
-		...createTaskHostOps(),
+	const localOps = (): LaneHostOps => ({
+		...createLaneHostOps(),
 		headOf: async () => ({ sha: HEAD_A, clean: true }),
 		runCheck: async () => ({ code: 0, output: "", timedOut: false }),
 	});
-	const runFile = (ops: TaskHostOps, wt: string, path: string) =>
+	const runFile = (ops: LaneHostOps, wt: string, path: string) =>
 		runWorktreeChecks(ops, wt, () => new Map(), [{ id: "c1", signal: `file ${path}` }]);
 	function worktree(): { wt: string; outside: string } {
 		const base = realpathSync(tempDir("jabbu-file-guard-"));
@@ -179,7 +179,7 @@ describe("[check: file] guard rejections fail the check", () => {
 
 	test("a transient read failure still throws (checks stay unavailable); a missing local file is a failed check", async () => {
 		const { wt } = worktree();
-		const ops: TaskHostOps = {
+		const ops: LaneHostOps = {
 			...localOps(),
 			readBytes: async () => ({ ok: false, error: "host unreachable: ssh timed out" }),
 		};
@@ -197,8 +197,8 @@ describe("file checks read the worktree file's bytes (qa-i #126)", () => {
 		const sha = createHash("sha256").update(bytes).digest("hex");
 		writeFileSync(join(wt, "bin.dat"), bytes);
 		writeFileSync(join(wt, "a.json"), '{"v":"é"}');
-		const ops: TaskHostOps = {
-			...createTaskHostOps(),
+		const ops: LaneHostOps = {
+			...createLaneHostOps(),
 			headOf: async () => ({ sha: HEAD_A, clean: true }),
 		};
 		const run = await runWorktreeChecks(ops, wt, () => new Map(), [
@@ -215,13 +215,13 @@ describe("file checks read the worktree file's bytes (qa-i #126)", () => {
 });
 
 describe("lane-signals", () => {
-	/** The TaskSpecError message `redactCriterion` gives these criteria at registration; `""` when they all register. */
+	/** The LaneSpecError message `redactCriterion` gives these criteria at registration; `""` when they all register. */
 	function refusal(acceptance: string[]): string {
 		try {
 			for (const [index, text] of acceptance.entries()) redactCriterion(text, index);
 			return "";
 		} catch (error) {
-			if (!(error instanceof TaskSpecError)) throw error;
+			if (!(error instanceof LaneSpecError)) throw error;
 			return error.message;
 		}
 	}
@@ -238,7 +238,7 @@ describe("lane-signals", () => {
 			expect(acceptance.map((text, index) => redactCriterion(text, index))).toEqual(acceptance);
 		});
 
-		test("malformed checks are refused with TaskSpecError", () => {
+		test("malformed checks are refused with LaneSpecError", () => {
 			expect(refusal(["bun test [check: command bun test]"])).toContain("command는 JSON argv 배열을 받습니다");
 			expect(refusal(['테스트 [check: command ["bun","test"] stdout~"(unclosed"]'])).toContain("잘못된 정규식");
 			expect(refusal(["밖 [check: file ../secrets.txt]"])).toContain("워크트리 안 파일의 상대경로");

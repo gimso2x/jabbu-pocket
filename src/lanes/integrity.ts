@@ -24,7 +24,7 @@ export interface IntegrityInput {
 	summary: string;
 	/** Unified diff of the lane's commits (`--unified=0`), or "" when it could not be collected. */
 	diff: string;
-	/** What the work was asked to do: the task spec/context or lane brief and the `doc/plans/*.md` files they name */
+	/** What the work was asked to do: the lane brief and the `doc/plans/*.md` files they name */
 	/** (`planPathsIn` of `declared.ts`). An export named here was removed on purpose, like one named in the summary. */
 	declared?: string;
 	/** Whether old file line `oldLine` starts inside a block comment (undefined = unknown: a leading `*` stays code). */

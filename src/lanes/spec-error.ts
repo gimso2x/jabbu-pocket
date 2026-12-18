@@ -1,6 +1,6 @@
-export class TaskSpecError extends Error {
+export class LaneSpecError extends Error {
 	constructor(message: string) {
 		super(message);
-		this.name = "TaskSpecError";
+		this.name = "LaneSpecError";
 	}
 }

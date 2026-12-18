@@ -1,6 +1,6 @@
 // 소진 공급자 티어 우회: 시작하려는 티어 모델의 프로바이더가 쿼터 보류 중이면 다른 티어의 여유 모델로 그 티어를 옮긴다.
 // L3 이상은 high 고정이고 호출자가 고른 티어는 기본값이 아니므로 옮기지 않는다 — 그때는 시작이 예전처럼 거부된다.
-import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
+import { LANE_RISKS, type LaneRisk } from "../lane-meta-deps";
 import type { LaneModelTier, LaneModelTiers } from "../model-tiers";
 import type { QuotaRefusalCheck } from "../ops/quota-gate";
 import type { WorkerTier } from "./worker-tier";
@@ -17,7 +17,7 @@ const FALLBACK_TIERS: Partial<Record<LaneModelTier, readonly LaneModelTier[]>> =
 /** What the lane start path knows about the tier it is about to run on. */
 export interface QuotaSkipAsk {
 	/** The risk the start resolved (risk floor applied): L3 and above keep `high`. */
-	risk: TaskRisk;
+	risk: LaneRisk;
 	/** The caller named the tier (`requestedTier`): an explicit choice stays as it is. */
 	explicit: boolean;
 	/** The live `lanes.models`: the fallback tiers' models. */
@@ -32,7 +32,7 @@ export interface QuotaSkipAsk {
  */
 export function skipExhaustedWorkerTier(worker: WorkerTier, ask: QuotaSkipAsk): WorkerTier {
 	if (ask.explicit || ask.refusal === undefined) return worker;
-	if (TASK_RISKS.indexOf(ask.risk) >= TASK_RISKS.indexOf("L3")) return worker;
+	if (LANE_RISKS.indexOf(ask.risk) >= LANE_RISKS.indexOf("L3")) return worker;
 	const hold = ask.refusal(worker.model ?? undefined);
 	if (hold === undefined) return worker;
 	for (const tier of FALLBACK_TIERS[worker.tier] ?? []) {

@@ -20,7 +20,7 @@ import { basename, join, resolve } from "node:path";
 import { unitsCommand } from "../src/cli/units";
 import { remoteSshArgv } from "../src/core/remote-shell";
 import { dispatchEnv, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
-import { createTaskHostOps } from "../src/lanes/host";
+import { createLaneHostOps } from "../src/lanes/host";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { renderUnit } from "../src/ops/units-render";
 import { FakeClock } from "./helpers/fake-clock";
@@ -130,7 +130,7 @@ describe("test-infra", () => {
 			const repo = makeRepo(repos);
 			const bin = recordingChild(dir);
 			// The real ssh line, run by a real shell: argv is single-quoted there, so the element arrives as one word.
-			const ops = createTaskHostOps({
+			const ops = createLaneHostOps({
 				sshTarget: "some-host",
 				run: async (cmd) => {
 					const line = cmd.slice(7);
@@ -150,7 +150,7 @@ describe("test-infra", () => {
 			const repo = makeRepo(repos);
 			const home = scratch("jabbu-shim-home-");
 			const bin = recordingChild(dir);
-			const ops = createTaskHostOps({
+			const ops = createLaneHostOps({
 				sshTarget: "some-host",
 				run: async (cmd) => {
 					const child = spawnSync("sh", ["-c", cmd.slice(7).join(" ")], {
@@ -175,7 +175,7 @@ describe("test-infra", () => {
 				calls.push(cmd);
 				return { code: 0, stdout: "", timedOut: false };
 			};
-			const ops = createTaskHostOps({ sshTarget: "some-host", run });
+			const ops = createLaneHostOps({ sshTarget: "some-host", run });
 			await expect(
 				ops.runCheck({ worktree: `/tmp/${HOSTILE_PATH}`, argv: ["true"], timeoutMs: 20_000 }),
 			).rejects.toThrow(/unsafe path/);
@@ -269,7 +269,7 @@ describe("test-infra", () => {
 		test("a real local [check:] child sees exactly those variables", async () => {
 			const dir = scratch();
 			const bin = recordingChild(dir);
-			const ops = createTaskHostOps({
+			const ops = createLaneHostOps({
 				inheritedEnv: {
 					...process.env,
 					SLACK_BOT_TOKEN: "xoxb-TEST-0",

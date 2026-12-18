@@ -9,7 +9,7 @@ import type { InboundRecord } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
-import type { TaskHostOps } from "../src/lanes/host";
+import type { LaneHostOps } from "../src/lanes/host";
 import { LaneDiffUnavailable } from "../src/lanes/integrity";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { LaneManager } from "../src/lanes/manager";
@@ -542,7 +542,7 @@ describe("lane start and registry", () => {
 
 	test("a failed start whose worktree cleanup also fails still throws the start error and logs the leftover", async () => {
 		const removed: Array<{ repo: string; worktree: string; branch: string }> = [];
-		const ops: TaskHostOps = {
+		const ops: LaneHostOps = {
 			readBytes: async () => ({ ok: true, value: undefined }),
 			// Claims the worktree without creating one, so reading its HEAD fails the start after `created`.
 			createWorktree: async () => ({ ok: true, value: null }),

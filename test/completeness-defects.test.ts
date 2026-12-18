@@ -13,7 +13,7 @@ import { COUNCIL_CONTEXT_FILE, createCouncilService } from "../src/daemon/daemon
 import { DaemonStore } from "../src/daemon/daemon-store";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { DiscordChannel } from "../src/discord/channel";
-import type { TaskHostOps } from "../src/lanes/host";
+import type { LaneHostOps } from "../src/lanes/host";
 import { preserveLaneArtifacts } from "../src/lanes/lane-artifacts";
 import { cleanupStartLeftovers } from "../src/lanes/manager-host";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
@@ -586,7 +586,7 @@ describe("D5 artifact_drift is one verdict per file and looks in the lane work f
 		const ops = {
 			removeWorktree: async () => undefined,
 			hashFile: async () => ({ ok: true, value: undefined }),
-		} as unknown as TaskHostOps;
+		} as unknown as LaneHostOps;
 		await cleanupStartLeftovers(rig.deps, ops, { repo, worktree, branch: "lane-d5", laneId: "demo" });
 		expect(rig.warns.filter((event) => event === "artifact_drift")).toEqual(["artifact_drift"]);
 		expect(rig.history).toEqual(["artifact_drift"]);

@@ -1,4 +1,4 @@
-import { TASK_RISKS, type TaskRisk } from "../lane-meta-deps";
+import { LANE_RISKS, type LaneRisk } from "../lane-meta-deps";
 import type { LaneModelTier, LaneModelTiers } from "../model-tiers";
 
 /** The worker tier a new lane runs on. */
@@ -20,12 +20,12 @@ const DEFAULT_TIER_REASON = "기본값";
  * `models` is the live `lanes.models`.
  */
 export function resolveWorkerTier(
-	risk: TaskRisk,
+	risk: LaneRisk,
 	requested: { tier?: LaneModelTier | undefined; tierReason?: string | undefined },
 	models: LaneModelTiers | undefined,
 ): WorkerTier {
 	const reason = requested.tierReason ?? DEFAULT_TIER_REASON;
-	const pinned = TASK_RISKS.indexOf(risk) >= TASK_RISKS.indexOf("L3");
+	const pinned = LANE_RISKS.indexOf(risk) >= LANE_RISKS.indexOf("L3");
 	const raised = pinned && requested.tier !== undefined && requested.tier !== "high";
 	const tier: LaneModelTier = pinned ? "high" : (requested.tier ?? (risk === "L2" ? "middle" : "low"));
 	return {

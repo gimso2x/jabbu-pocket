@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import type { DiscordChannelConfig, JabbuConfig } from "../../src/config";
 import { parseThreadRef } from "../../src/core/normalize";
 import type { Daemon } from "../../src/daemon/daemon";
-import { createTaskHostOps } from "../../src/lanes/host";
+import { createLaneHostOps } from "../../src/lanes/host";
 import { createLaneLander, type LandLane, type LandRequest } from "../../src/lanes/land";
 import type { GitRunner } from "../../src/lanes/verify";
 import type { LaneRow } from "../../src/store/lane-rows";
@@ -75,7 +75,7 @@ export function realLander(git?: GitRunner, removals: string[][] = []): LandLane
 		...(git === undefined ? {} : { git, pushGit: git }),
 		removeWorktree: (input) => {
 			removals.push(["removeWorktree", input.branch]);
-			return createTaskHostOps().removeWorktree(input);
+			return createLaneHostOps().removeWorktree(input);
 		},
 	});
 }

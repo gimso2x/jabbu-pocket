@@ -18,9 +18,9 @@ export interface RemoteLandMode extends LaneLandMode {
 }
 
 /**
- * The `lanes.land` entry whose `remotes[host]` is `repo` (the task's repository on that host); `undefined` when no
+ * The `lanes.land` entry whose `remotes[host]` is `repo` (the lane's repository on that host); `undefined` when no
  * entry names it or the host is not configured. Without such a `remotes` entry the host's own `repos` mapping (this
- * machine's path → the host's, the one dispatch starts the task with) names the local clone, defaulting to `ff` when it
+ * machine's path → the host's) names the local clone, defaulting to `ff` when it
  * has no `lanes.land` entry.
  */
 export function landModeOfRemote(
