@@ -150,8 +150,9 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		// Not in #unsubscribers: the exit of a child being stopped is still reported (expected: true).
 		client.onExit((exit) => {
 			tap.close();
-			if (this.#active !== client) return;
+			if (this.#active !== client || this.#exited) return;
 			this.#unsettled.clear();
+			if (this.#protocolError !== undefined && this.#finalizing.size > 0) return;
 			this.#emitExit(exit);
 		});
 		this.#unsubscribers = [
@@ -226,7 +227,11 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		this.#early.clear();
 		for (const opRef of opRefs)
 			this.#emitFinal({ opRef, status: "error", text: "", error: `omp stream broken: ${error.message}` });
-		this.#stopBrokenChild();
+		if (this.#finalizing.size > 0) {
+			void this.stop().catch((e: unknown) => this.#options.log?.warn("omp_stop_failed", { error: String(e) }));
+		} else {
+			this.#stopBrokenChild();
+		}
 	}
 
 	/** Tears down a wedged or protocol-broken child and notifies exit listeners so Mailbox detaches before draining. */

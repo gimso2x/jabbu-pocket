@@ -109,8 +109,8 @@ test("a fatal settlement read stops the broken child and emits expected exit so 
 	peer.push(completed(opRef));
 	await untilFinals(1);
 	expect(finals[0]?.status).toBe("error");
+	await driver.stop();
 	expect(exits).toEqual([{ expected: true }]);
-	await Promise.resolve();
 	const err = await driver.prompt("next").catch((e: unknown) => e);
 	expect(err).toBeInstanceOf(OmpDriverError);
 	expect(err).toMatchObject({ code: "not_started" });
@@ -120,13 +120,18 @@ test("a protocol error during a held read ends the turn with one 'omp stream bro
 	const peer = new FakeOmpPeer();
 	peer.replies.set("get_last_assistant_text", () => "hold");
 	const { driver, finals, untilFinals } = await startPeerDriver(peer);
+	const order: string[] = [];
+	driver.onFinal(() => order.push("final"));
+	driver.onExit(() => order.push("exit"));
 	const opRef = await driver.prompt("go");
 	peer.push(completed(opRef));
 	await peer.command((c) => c.type === "get_last_assistant_text");
 	expect(finals).toEqual([]);
 	peer.push({ type: "rpc_chunk", chunkId: "c", index: 0, count: 300, byteLength: 65 * 1024 * 1024, data: "AAAA" });
 	await untilFinals(1);
+	await driver.stop();
 	expect(finals).toEqual([{ opRef, status: "error", text: "", error: expect.stringContaining("omp stream broken") }]);
+	expect(order).toEqual(["final", "exit"]);
 	expect(peer.commands.filter((c) => c.type === "get_last_assistant_text")).toHaveLength(1);
 });
 
