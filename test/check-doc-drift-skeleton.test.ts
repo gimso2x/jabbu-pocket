@@ -357,6 +357,7 @@ describe("check-doc-drift", () => {
 			"src/core/types.ts":
 				'export const COMMAND_TEXT: Record<CommandKind, string> = {\n\tstatus: "/status-jabbu",\n};\n',
 			"src/ops/gates.ts": 'export const GATE_NAMES = [\n\t"backup_age",\n\t"frozen",\n] as const;\n',
+			"src/config-removed-keys.ts": 'export const REMOVED_ROOT_KEYS = ["workerAgy"] as const;\n',
 			"src/cli/index.ts": 'parseArgs({ options: { keep: { type: "string" }, json: { type: "boolean" } } });\n',
 		};
 		for (const [rel, text] of Object.entries(files)) {
@@ -375,6 +376,14 @@ describe("check-doc-drift", () => {
 	describe("check-doc-drift", () => {
 		test("문서와 코드가 맞는 모형은 0건이다", () => {
 			expect(drift("")).toEqual([]);
+		});
+
+		test("REVIEW.md도 검사 대상이라 없는 파일 경로를 잡는다", () => {
+			writeFileSync(path.join(root, "REVIEW.md"), "`src/tasks/none.ts`\n");
+			expect(checkDocDrift(root, USAGE)).toEqual([
+				{ kind: "path", doc: "REVIEW.md:1", token: "src/tasks/none.ts", why: "없는 파일" },
+			]);
+			rmSync(path.join(root, "REVIEW.md"));
 		});
 
 		test("USAGE에 없는 명령·하위 명령·플래그와 파서에 없는 USAGE 플래그를 잡는다", () => {
@@ -399,6 +408,12 @@ describe("check-doc-drift", () => {
 			]);
 			expect(drift('```json\n{ "costCap": {}, "model": "x", "bogus": 1 }\n```')).toEqual(["config bogus"]);
 			expect(drift("`!nosuch`")).toEqual(["chat !nosuch"]);
+		});
+
+		test("제거된 설정 키를 기능처럼 적은 문서를 잡는다", () => {
+			expect(drift("`workerAgy`")).toEqual(["config workerAgy"]);
+			expect(drift("`workerAgy.some`")).toEqual(["config workerAgy.some"]);
+			expect(drift("`model`")).toEqual([]);
 		});
 
 		test("없는 경로와 없는 링크 대상·제목 앵커를 잡는다", () => {

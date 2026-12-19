@@ -694,15 +694,26 @@ describe("mailbox-stall-guard", () => {
 				}
 				router.sweepStalls();
 			};
+			const openStallIncidents = (): number => {
+				const ro = new Database(join(dir, "jabbu.db"), { readonly: true });
+				const row = ro
+					.query("SELECT COUNT(*) AS n FROM alert_incidents WHERE scope = ? AND status = 'alerted'")
+					.get(`stall:${opRef}`) as { n: number };
+				ro.close();
+				return row.n;
+			};
 
 			// Simulate 3 separate 2-min stalls separated by real work + full STALL_RELEASE_MS without re-stalling.
 			for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
 				clock.advance(STALL_MS);
 				expect(router.sweepStalls()).toBe(1);
+				// What `notifyStall` opens for this turn: a release must close it in the ledger.
+				store.recordAlertIncident(`stall:${opRef}`, "stall", clock.now());
 				clock.advance(10_000);
 				driver.emitEvent({ type: "tool_execution_end" });
 				expect(mailbox.lastTurnWorkAt).toBe(clock.now());
 				keepAliveThroughRelease(driver);
+				expect(openStallIncidents()).toBe(0);
 			}
 			expect(lines.filter((l) => l.includes("event=stall_released"))).toHaveLength(STALL_NOTIFY_COUNT);
 			expect(escalations).toEqual([]);

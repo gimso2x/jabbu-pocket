@@ -814,21 +814,22 @@ export class Daemon {
 		if (router !== undefined) this.#runBgSweep("idle", () => router.sweepIdle(), "sweep_idle_failed");
 	}
 
-	/** Records a finished sweep in the heartbeat stamp; a stale stamp opens the `sweep_stalled` gate. */
 	#beat(): void {
 		if (this.#heartbeat === undefined) return;
 		try {
-			const loopMs = this.#heartbeat.beat(this.#clock.now(), {
-				discord: stampDiscordState(this.#adapters, this.#detachedAdapters),
-				draining: this.#router?.draining === true,
-			});
+			const loopMs = this.#heartbeat.beat(
+				this.#clock.now(),
+				{
+					discord: stampDiscordState(this.#adapters, this.#detachedAdapters),
+					draining: this.#router?.draining === true,
+				},
+				this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? performance.now(),
+			);
 			if (loopMs > EVENT_LOOP_WARN_MS) this.#log.warn("event_loop_blocked", { loop_ms: loopMs });
 		} catch (error) {
 			this.#log.warn("heartbeat_failed", { error: String(error) });
 		}
 	}
-
-	/** First install without a backup stamp runs one boot backup before the first gate sweep, off-thread: a synchronous backup of a slow, large home would stall the watchdog beat and boot-loop. */
 
 	#sweepPeerSilence(): void {
 		if (!this.#peerSilenceArmed) return;
@@ -837,7 +838,6 @@ export class Daemon {
 		if (alerts !== 0) this.#nudgePump();
 	}
 
-	/** Once a minute, in the background: the wiki notes of conversation turns whose day (or turn) is over. */
 	#maybeFlushWikiTurns(): void {
 		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
 		if (this.#wikiNotes === undefined || mono - this.#lastWikiFlushAt < WIKI_FLUSH_MS) return;

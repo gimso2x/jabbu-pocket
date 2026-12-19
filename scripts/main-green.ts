@@ -2,7 +2,7 @@
 // 사용: `bun scripts/main-green.ts [--wait]`. 종료 코드 0 초록, 1 빨강, 2 아직 결과 없음(`--wait`이면 `ci-required`가 끝날 때까지 기다린다).
 // 모든 job이 끝난 가장 최근 main 실행에서 비필수 `test-wsl`이 실패했으면 경고 한 줄을 stderr에 내고, 종료 코드는 바꾸지 않는다.
 
-/** 필수 job(`test`·`static`·`e2e-omp-mock`)을 묶어 판정하는 CI job 이름. */
+/** 필수 job(`test`·`static`·`e2e-omp-mock`·`dashboard-smoke`)을 묶어 판정하는 CI job 이름. */
 export const GATE_JOB = "ci-required";
 
 export type MainVerdict = "green" | "red" | "pending";

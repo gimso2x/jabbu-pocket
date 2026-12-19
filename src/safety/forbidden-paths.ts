@@ -17,6 +17,9 @@ export const PROTECTED_HOME_DIRS = [
 	".npmrc",
 	".kube",
 	".docker",
+	".codex",
+	".claude",
+	".claude.json",
 ] as const;
 
 /** The real path of `path`; a path that is not there stays as given. */

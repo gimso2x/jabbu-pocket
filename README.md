@@ -12,7 +12,7 @@
 [![Agent](https://img.shields.io/badge/agent-omp%20%7C%20agy-58a6ff?style=flat-square&labelColor=black)](docs/usage.md#대화-에이전트-고르기)
 [![Discord](https://img.shields.io/badge/Discord-Gateway-5865F2?style=flat-square&labelColor=black&logo=discord)](https://discord.com/developers/docs/events/gateway)
 
-[빠른 시작](#빠른-시작) · [핵심 기능](#핵심-기능) · [작동 방식](#작동-방식) · [통제권](#통제권은-사용자에게-있습니다) · [명령](#명령-한눈에) · [사용 설명서](docs/guide.md) · [설계 코어](docs/architecture.md)
+[English](README.en.md) · [빠른 시작](#빠른-시작) · [핵심 기능](#핵심-기능) · [작동 방식](#작동-방식) · [통제권](#통제권은-사용자에게-있습니다) · [명령](#명령-한눈에) · [사용 설명서](docs/guide.md) · [설계 코어](docs/architecture.md)
 
 </div>
 
@@ -108,7 +108,7 @@ jb update --no-restart     # 재시작 없이 코드·의존성만
 - **[모니터](docs/monitors.md#모니터)·[자가진단](docs/monitors.md#건강-게이트와-자가-보고)**: cron·지정 시각·스크립트 조건으로 에이전트를 깨우고, 20개 건강 게이트(설정에 따라 일부만 켜짐)를 5분마다 판정해 문제·회복을 알립니다.
 - **[잃지 않는 장부](docs/operations.md#재시작과-drain)**: 모든 수신·전달을 SQLite에 기록해 꺼진 동안의 메시지를 다시 읽고 재시작 때 진행 중인 턴을 기다립니다. **[백업](docs/operations.md#백업)**은 매일 DB 스냅샷과 세션·설정 번들, `jb restore`로 복구.
 - **[현황판](docs/dashboard.md#현황판)**: 루프백에서만 열리는 읽기 전용 웹 화면. **[보안](docs/operations.md#보안-메모)**: 오너 외 입력 무시, 비밀 마스킹, 비밀 경로 업로드 차단, 킬스위치 `jb freeze`.
-- **선택**(설정 키를 넣어야 켜짐, [설정 파일](docs/install.md#5-설정-파일-jabbuconfigjson)): [자동 머지](docs/delegation.md#레인-자동-머지) `taskAutoLand`, agy 대화 `agent`([차이](docs/usage.md#대화-에이전트-고르기)), `costCap`, `quotaGate`, 원격 실행 `dispatchHosts`·`dispatchPool`, `!council <질문>`(`council`), `morningBrief`, `wikiNotes`, `workerAgy`.
+- **선택**(설정 키를 넣어야 켜짐, [설정 파일](docs/install.md#5-설정-파일-jabbuconfigjson)): [자동 머지](docs/delegation.md#레인-자동-머지) `taskAutoLand`, agy 대화 `agent`([차이](docs/usage.md#대화-에이전트-고르기)), `costCap`, `quotaGate`, 원격 실행 `dispatchHosts`·`dispatchPool`, `!council <질문>`(`council`), `morningBrief`, `wikiNotes`.
 
 ## 작동 방식
 

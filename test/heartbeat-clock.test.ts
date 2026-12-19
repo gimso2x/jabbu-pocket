@@ -78,6 +78,22 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		writer.stop();
 	});
 
+	test("a backward wall jump does not suppress heartbeat writes after the elapsed interval", () => {
+		const writer = new SweepHeartbeatWriter(dir);
+		try {
+			writer.beat(baseWall, { draining: false }, 0);
+			const wall = baseWall - 7_200_000;
+			writer.beat(wall, { draining: false }, 4_999);
+			expect(readSweepHeartbeat(dir)?.seq).toBe(1);
+			writer.beat(wall + 1, { draining: false }, 5_000);
+			const latest = readSweepHeartbeat(dir);
+			expect(latest?.seq).toBe(3);
+			expect(latest?.ts.getTime()).toBe(wall + 1);
+		} finally {
+			writer.stop();
+		}
+	});
+
 	test("judgeSweepHeartbeat tolerates forward NTP jump (+10m) within monotonic window and still trips on genuine monotonic stall", () => {
 		const observer = new HeartbeatObserver();
 		const beat = { ts: new Date(baseWall), seq: 10, loopMs: 2 };

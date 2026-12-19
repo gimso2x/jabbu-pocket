@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { checkRepoHygiene, MAX_BLOB_BYTES } from "../scripts/check-repo-hygiene";
 import { failedWslJobs, GATE_JOB, latestWslWarning, mainVerdict, waitVerdict } from "../scripts/main-green";
 import { TLC } from "../scripts/tla-check";
-import { WINDOWS_SMOKE_TESTS } from "../scripts/windows-smoke-tests";
+import { WINDOWS_SMOKE_BUN_ARGS, WINDOWS_SMOKE_TESTS } from "../scripts/windows-smoke-tests";
 import { makeInstallerRunner } from "./helpers/installer-shims";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
@@ -23,7 +23,13 @@ type Step = {
 	with?: Record<string, unknown>;
 };
 const LINUX_CORE_JOB_IDS = ["test-shard", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64"] as const;
-const WORKTREE_GUARDED_JOB_IDS = [...LINUX_CORE_JOB_IDS, "static", "test-wsl", "test-windows-smoke"] as const;
+const WORKTREE_GUARDED_JOB_IDS = [
+	...LINUX_CORE_JOB_IDS,
+	"dashboard-smoke",
+	"static",
+	"test-wsl",
+	"test-windows-smoke",
+] as const;
 const JOB_IDS = [...WORKTREE_GUARDED_JOB_IDS, "test", "finding-gate", "ci-required"] as const;
 type JobId = (typeof JOB_IDS)[number];
 type Job = {
@@ -218,6 +224,7 @@ describe("ci.yml", () => {
 			"test-arm64",
 			"e2e-omp-mock",
 			"e2e-omp-mock-arm64",
+			"dashboard-smoke",
 			"test-wsl",
 			"test-windows-smoke",
 			"finding-gate",
@@ -228,6 +235,22 @@ describe("ci.yml", () => {
 		expect(workflow.jobs.test["runs-on"]).toBe("ubuntu-24.04");
 		expect(workflow.jobs["e2e-omp-mock"]["runs-on"]).toBe("ubuntu-24.04");
 		expect(workflow.jobs["e2e-omp-mock-arm64"]["runs-on"]).toBe("ubuntu-24.04-arm");
+		// The dashboard smoke runs on every PR and main push (no `if`), uploads nothing, and ends with the guard.
+		const smoke = workflow.jobs["dashboard-smoke"];
+		expect(smoke["runs-on"]).toBe("ubuntu-24.04");
+		expect(smoke.if).toBeUndefined();
+		expect(smoke.needs).toBeUndefined();
+		expect(smoke.strategy).toBeUndefined();
+		expect(smoke.steps[0]?.with).toEqual({ "persist-credentials": false });
+		expect(smoke.steps.map((step) => step.run ?? step.uses)).toEqual([
+			expect.stringContaining("actions/checkout@"),
+			"./.github/actions/setup",
+			expect.stringContaining('bun run ui-smoke -- --out "$RUNNER_TEMP/ui-smoke"'),
+			"./.github/actions/check-clean-worktree",
+		]);
+		expect(smoke.steps.some((step) => step.uses?.startsWith("actions/upload-artifact@"))).toBe(false);
+		expect(smoke.steps.some((step) => step.run?.includes("curl"))).toBe(false);
+
 		expect(workflow.jobs["test-wsl"]["runs-on"]).toBe("windows-2025");
 		expect(workflow.jobs["test-wsl"].if).toBe("github.event_name != 'pull_request'");
 		expect(workflow.jobs["test-windows-smoke"]["runs-on"]).toBe("windows-2025");
@@ -314,10 +337,32 @@ describe("ci.yml", () => {
 		const required = workflow.jobs["ci-required"];
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
 		expect(required.if).toBe("${{ always() }}");
-		expect(required.needs).toEqual(["test-shard", "static", "e2e-omp-mock"]);
+		expect(required.needs).toEqual(["test-shard", "static", "e2e-omp-mock", "dashboard-smoke"]);
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		const TEST = "${{ needs.test-shard.result }}";
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		const STATIC = "${{ needs.static.result }}";
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		const E2E = "${{ needs.e2e-omp-mock.result }}";
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		const DASHBOARD_SMOKE = "${{ needs.dashboard-smoke.result }}";
+		const gateEnv = {
+			TEST_RESULT: TEST,
+			STATIC_RESULT: STATIC,
+			E2E_RESULT: E2E,
+			DASHBOARD_SMOKE_RESULT: DASHBOARD_SMOKE,
+		};
+		expect(required.steps[0]?.env).toEqual(gateEnv);
+		expect(Object.keys(required.steps[0]?.env ?? {})).toEqual([
+			"TEST_RESULT",
+			"STATIC_RESULT",
+			"E2E_RESULT",
+			"DASHBOARD_SMOKE_RESULT",
+		]);
 		expect(required.steps[0]?.run).toContain('test "$TEST_RESULT" = success');
 		expect(required.steps[0]?.run).toContain('test "$STATIC_RESULT" = success');
 		expect(required.steps[0]?.run).toContain('test "$E2E_RESULT" = success');
+		expect(required.steps[0]?.run).toContain('test "$DASHBOARD_SMOKE_RESULT" = success');
 	});
 
 	test("the static job installs temurin 21, runs TLA+ strictly, and caches tla2tools with main-only save", () => {
@@ -336,7 +381,7 @@ describe("ci.yml", () => {
 		expect(save?.if).toContain("refs/heads/main");
 		expect(save?.if).toContain("pull_request");
 		expect(save?.if).toContain("tla-cache.outputs.cache-hit != 'true'");
-		const others = [...LINUX_CORE_JOB_IDS, "test", "test-wsl", "test-windows-smoke"];
+		const others = [...LINUX_CORE_JOB_IDS, "dashboard-smoke", "test", "test-wsl", "test-windows-smoke"];
 		for (const job of others as JobId[])
 			expect(workflow.jobs[job].steps.some((step) => step.run?.includes("tla-check"))).toBe(false);
 	});
@@ -356,7 +401,7 @@ describe("ci.yml", () => {
 	});
 
 	test("every setup-action job installs dependencies through the shared setup action", () => {
-		for (const job of [...LINUX_CORE_JOB_IDS, "test-windows-smoke"] as const)
+		for (const job of [...LINUX_CORE_JOB_IDS, "dashboard-smoke", "test-windows-smoke"] as const)
 			expect(workflow.jobs[job].steps.some((step) => step.uses === "./.github/actions/setup")).toBe(true);
 	});
 
@@ -373,6 +418,19 @@ describe("ci.yml", () => {
 			expect(file).toMatch(/^test\/.*\.test\.ts$/);
 			expect(existsSync(join(root, file)), file).toBe(true);
 		}
+	});
+
+	test("the Windows smoke runner raises the per-test timeout above Bun's 5,000ms default", () => {
+		expect(WINDOWS_SMOKE_BUN_ARGS[0]).toBe("test");
+		expect(WINDOWS_SMOKE_BUN_ARGS).toContain("--parallel=3");
+		// 데몬을 띄우는 시험과 느린 러너의 파일 로드가 기본 5,000ms를 넘겨 가끔 실패했다(test-wsl 잡은 15,000ms).
+		const timeoutArg = WINDOWS_SMOKE_BUN_ARGS.find((arg) => arg.startsWith("--timeout="));
+		expect(timeoutArg).toBeDefined();
+		const timeoutMs = Number(timeoutArg?.slice("--timeout=".length));
+		expect(timeoutMs).toBeGreaterThanOrEqual(15_000);
+		expect(timeoutMs).toBeLessThanOrEqual(60_000);
+		const source = readFileSync(join(root, "scripts/windows-smoke-tests.ts"), "utf8");
+		expect(source).toContain("...WINDOWS_SMOKE_BUN_ARGS");
 	});
 
 	test("the e2e-omp-mock job checks its fixtures before running the real omp e2e", () => {

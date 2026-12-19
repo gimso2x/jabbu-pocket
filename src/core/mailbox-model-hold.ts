@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import type { PresetConfig } from "../config-presets";
 import type { Logger } from "../log";
 import type { OmpEvent, OmpSessionDriver } from "../omp/driver";
@@ -50,7 +51,7 @@ function oneLine(text: string | undefined): string {
 	const flat = redact(text ?? "")
 		.replace(/\s+/g, " ")
 		.trim();
-	return flat === "" ? "알 수 없음" : flat.length > REASON_MAX ? `${flat.slice(0, REASON_MAX)}…` : flat;
+	return flat === "" ? "알 수 없음" : flat.length > REASON_MAX ? `${cutCodePointSafe(flat, REASON_MAX)}…` : flat;
 }
 
 function holdNoticeText(expected: string, active: string): string {

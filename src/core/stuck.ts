@@ -57,13 +57,42 @@ export function toolFingerprint(toolName: string, args: unknown, result: unknown
 /** Paths of `read` calls that poll a background job or agent; the same answer there is normal waiting. */
 const POLLING_READ = /^(proc|agent):\/\//;
 
+/** Normalized fingerprint payload for empty `wait` polls so fluctuating relative times (e.g. `5s ago`) still match. */
+const EMPTY_WAIT_FINGERPRINT = { content: [{ type: "text", text: "empty-wait-poll" }] };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+/**
+ * True when a `wait` tool result reports nothing left to wait for: either `noop: true` (oh-my-pi PR #23194+) or
+ * omp 19.8.2's idle-empty shape (`useless: true` with `details: { op: "wait", jobs: [] }` and neither `expired` nor
+ * `interrupted`). Legitimate blocking waits (`expired: true` while a service runs, non-empty `jobs`, or interrupts)
+ * stay exempt.
+ */
+function isEmptyWaitPoll(toolName: string, result: unknown): boolean {
+	if (toolName !== "wait" || !isRecord(result)) return false;
+	if (result.noop === true) return true;
+	if (result.useless !== true) return false;
+	const details = result.details;
+	return (
+		isRecord(details) &&
+		details.op === "wait" &&
+		Array.isArray(details.jobs) &&
+		details.jobs.length === 0 &&
+		details.expired !== true &&
+		details.interrupted !== true
+	);
+}
+
 /**
  * Tools whose identical result is normal (waiting, polling), checked against omp 18.16's built-in tool list
- * (`BUILTIN_TOOL_NAMES`; it has `wait`, no `await`) and jabbu's host tools: `wait`, `jabbu_request_approval`, and
- * `read` of a `proc://` / `agent://` path.
+ * (`BUILTIN_TOOL_NAMES`; it has `wait`, no `await`) and jabbu's host tools: `wait` (except empty no-op polls),
+ * `jabbu_request_approval`, and `read` of a `proc://` / `agent://` path.
  */
-function isStuckExempt(toolName: string, args: unknown): boolean {
-	if (toolName === "wait" || toolName === "jabbu_request_approval") return true;
+function isStuckExempt(toolName: string, args: unknown, result?: unknown): boolean {
+	if (toolName === "jabbu_request_approval") return true;
+	if (toolName === "wait") return !isEmptyWaitPoll(toolName, result);
 	if (toolName !== "read" || args === null || typeof args !== "object") return false;
 	return "path" in args && typeof args.path === "string" && POLLING_READ.test(args.path);
 }
@@ -91,7 +120,7 @@ export interface StuckDetector {
 }
 
 export interface StuckDetectorOptions {
-	exempt?: (toolName: string, args: unknown) => boolean;
+	exempt?: (toolName: string, args: unknown, result?: unknown) => boolean;
 	/** Max distinct repeated-loop steers in one turn before the next escalates to cancel (default `STUCK_MAX_STEERS`). */
 	maxSteers?: number;
 }
@@ -122,9 +151,10 @@ export function createStuckDetector({
 			if (callId !== undefined) argsByCall.delete(callId);
 			const toolName = typeof event.toolName === "string" ? event.toolName : "";
 			// No result (agy's edit_file reports only its path): a repeat cannot be told from progress, so it is not counted.
-			if (event.result === undefined || exempt(toolName, args)) return null;
+			if (event.result === undefined || exempt(toolName, args, event.result)) return null;
 			const isError = event.isError === true;
-			const fingerprint = toolFingerprint(toolName, args, event.result, isError);
+			const fingerprintResult = isEmptyWaitPoll(toolName, event.result) ? EMPTY_WAIT_FINGERPRINT : event.result;
+			const fingerprint = toolFingerprint(toolName, args, fingerprintResult, isError);
 			const count = (counts.get(fingerprint) ?? 0) + 1;
 			counts.set(fingerprint, count);
 			const margin = isTransientError(event.result, isError) ? 2 : 1;

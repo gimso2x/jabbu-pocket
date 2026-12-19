@@ -1145,6 +1145,20 @@ describe("host tools", () => {
 		expect(protectedDirs(homeDir, userHome, ["rel-private"])).toContain("rel-private");
 	});
 
+	test("protects ~/.codex, ~/.claude, and ~/.claude.json from uploads", () => {
+		const dirs = protectedDirs(homeDir, userHome);
+		for (const rel of [".codex", ".claude", ".claude.json"]) {
+			expect(dirs).toContain(join(userHome, rel));
+		}
+		const deps = { homeDir, workspaceDir, userHome };
+		for (const rel of [".codex/auth.json", ".claude/credentials.json", ".claude.json"]) {
+			const file = join(userHome, rel);
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, "harmless\n");
+			expect(() => readUploadable(file, deps)).toThrow(/protected directory/);
+		}
+	});
+
 	test("readUploadable scans files past 3MB: a token at the head or only at the tail is refused", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const padding = "harmless line\n".repeat(Math.ceil((3 * 1024 * 1024 + 1) / 14));

@@ -160,6 +160,29 @@ describe("ledger identity and failure reason", () => {
 			store.recordInbound({ originKey: "o1", platformMessageId: "m2", textRef: raw });
 			expect(lines.filter((l) => l.includes("event=inbound_identity_conflict"))).toHaveLength(2);
 		});
+
+		test("D1 a completed turn resolves its open stall incident", () => {
+			const store = new DaemonStore(
+				dbPath,
+				clock,
+				() => {},
+				() => {},
+				createLogger({ sink: () => undefined, clock, redact: (s) => s }),
+				{},
+				"Asia/Seoul",
+			);
+			opened.push(store);
+			store.ensureOrigin("o1", "/s/o1");
+			store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: "x" });
+			store.markDispatched("m1", { opRef: "op-1", entryCursor: null });
+			store.recordAlertIncident("stall:op-1", "stall", clock.now());
+			store.recordAnswer({ originKey: "o1", opRef: "op-1", threadRef: "t", parts: ["ok"] });
+			const raw = new Database(dbPath, { readonly: true });
+			expect(raw.query("SELECT status AS s FROM alert_incidents WHERE scope = 'stall:op-1'").get()).toEqual({
+				s: "resolved",
+			});
+			raw.close();
+		});
 	});
 
 	describe("D3 failure reason", () => {

@@ -363,7 +363,7 @@ describe("daemon", () => {
 				{
 					config: { ...home.config, idleTimeoutMinutes: 1, idleKeepResident: false },
 					channels: [discordBinding(transport)],
-					clock: { now: () => now.t },
+					clock: { now: () => now.t, monoNow: () => now.t },
 					driverFactory: (_origin, sessionDir) => new StuckStopDriver({ sessionDir, store: sessions }),
 					...over,
 				},
@@ -381,7 +381,7 @@ describe("daemon", () => {
 			const verify = Promise.withResolvers<{ ok: false; reasons: string[] }>();
 			let verifyCalls = 0;
 			const daemon = buildDaemon({
-				clock: { now: () => now.t },
+				clock: { now: () => now.t, monoNow: () => now.t },
 				verifyClaim: () => {
 					verifyCalls += 1;
 					return verify.promise;
