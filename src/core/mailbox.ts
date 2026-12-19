@@ -397,6 +397,8 @@ export class OriginMailbox {
 			turn.stallShown = false;
 			log.info("stall_released", { origin: originKey, opRef: turn.opRef, count: turn.stallCount });
 			if (shouldResetStallOnRelease(originKey, turn)) turn.stallCount = turn.stallSilentMs = 0;
+			// The turn works again: the stall incident `notifyStall` opened for it is closed, so a later stall re-alerts.
+			this.#deps.store.resolveAlertIncidents(`stall:${turn.opRef}`);
 			onStall?.({ originKey, threadRef: turn.threadRef, stalled: false, silentMs });
 		}
 		void judgeStallTurn({
