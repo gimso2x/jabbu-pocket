@@ -87,7 +87,7 @@ export class SweepHeartbeatWriter {
 	}
 
 	/** Records a finished sweep: stamps the file with the max loop delay since the last beat, then resets. */
-	beat(now: number, state: BeatState = { draining: false }): number {
+	beat(now: number, state: BeatState = { draining: false }, monoNow = performance.now()): number {
 		const loopMs = Math.round(this.#histogram.max / 1e6);
 		this.#histogram.reset();
 		const discord = state.discord;
@@ -100,11 +100,11 @@ export class SweepHeartbeatWriter {
 		const written = `${connections} draining=${state.draining ? 1 : 0} loop_ms=${loopMs}`;
 		if (
 			this.#stampedAt === undefined ||
-			now - this.#stampedAt >= HEARTBEAT_STAMP_MS ||
+			monoNow - this.#stampedAt >= HEARTBEAT_STAMP_MS ||
 			written !== this.#writtenState
 		) {
 			writeFileAtomic(join(this.#homeDir, SWEEP_HEARTBEAT_FILE), line, PRIVATE_MODE);
-			this.#stampedAt = now;
+			this.#stampedAt = monoNow;
 			this.#writtenState = written;
 		}
 		this.slo?.tick(now);
