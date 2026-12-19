@@ -101,9 +101,9 @@ export const peerTouchedToolsLine = (fileTool: string | undefined): Bilingual =>
  * (the decision line; root `tone`). Each passes `parseCard`.
  */
 export const CARD_SKELETONS = [
-	'{"root":"c","elements":{"c":{"type":"Card","props":{"title":"요약"},"children":["f"]},"f":{"type":"Fields","children":["a"]},"a":{"type":"Field","props":{"label":"성공","value":"12"}}}}',
-	'{"root":"c","elements":{"c":{"type":"Card","props":{"title":"도구별 호출"},"children":["t"]},"t":{"type":"Table","props":{"headers":["도구","횟수"],"rows":[["bash","10"]]}}}}',
-	'{"root":"c","elements":{"c":{"type":"Card","props":{"title":"main에 바로 배포할까요?","tone":"warn"},"children":["f"]},"f":{"type":"Fields","children":["r","o"]},"r":{"type":"Field","props":{"label":"✅ 추천","value":"1번: 스테이징 먼저"}},"o":{"type":"Field","props":{"label":"선택지","value":"1. 스테이징\\n2. 바로"}}}}',
+	'{"root":"card","elements":{"card":{"type":"Card","props":{"title":"요약"},"children":["f"]},"f":{"type":"Fields","children":["a"]},"a":{"type":"Field","props":{"label":"성공","value":"12"}}}}',
+	'{"root":"card","elements":{"card":{"type":"Card","props":{"title":"도구별 호출"},"children":["t"]},"t":{"type":"Table","props":{"headers":["도구","횟수"],"rows":[["bash","10"]]}}}}',
+	'{"root":"card","elements":{"card":{"type":"Card","props":{"title":"main에 바로 배포할까요?","tone":"warn"},"children":["f"]},"f":{"type":"Fields","children":["r","o"]},"r":{"type":"Field","props":{"label":"✅ 추천","value":"1번: 스테이징 먼저"}},"o":{"type":"Field","props":{"label":"선택지","value":"1. 스테이징\\n2. 바로"}}}}',
 ] as const;
 
 /**

@@ -208,6 +208,97 @@ function withoutStrayClosers(json: string): string | undefined {
 	return undefined;
 }
 
+const SIMPLE_ESCAPES = '"\\/bfnrt';
+
+/**
+ * `json` with every non-standard string escape (`\.`) turned into a literal backslash plus that character; valid
+ * escapes and everything outside strings are copied as is. Undefined for a `\` at the end of input or a `\u` not
+ * followed by four hex digits.
+ */
+function fixStringEscapes(json: string): string | undefined {
+	let out = "";
+	let inString = false;
+	for (let i = 0; i < json.length; ) {
+		const ch = json[i] as string;
+		if (!inString) {
+			if (ch === '"') inString = true;
+			out += ch;
+			i++;
+		} else if (ch === '"') {
+			inString = false;
+			out += ch;
+			i++;
+		} else if (ch === "\\") {
+			const next = json[i + 1];
+			if (next === undefined) return undefined;
+			if (SIMPLE_ESCAPES.includes(next)) {
+				out += ch + next;
+				i += 2;
+			} else if (next === "u") {
+				const hex = json.slice(i + 2, i + 6);
+				if (!/^[0-9a-fA-F]{4}$/.test(hex)) return undefined;
+				out += json.slice(i, i + 6);
+				i += 6;
+			} else {
+				out += `\\\\${next}`;
+				i += 2;
+			}
+		} else {
+			out += ch;
+			i++;
+		}
+	}
+	return out;
+}
+
+/**
+ * `json` plus one closing `}` when exactly the top-level root object is left open at the end; undefined for a
+ * mismatched or reopened bracket, an unterminated string, or more than one open bracket. Expects valid escapes.
+ */
+function closeUnclosed(json: string): string | undefined {
+	const stack: string[] = [];
+	let inString = false;
+	let rootClosed = false;
+	for (let i = 0; i < json.length; i++) {
+		const ch = json[i] as string;
+		if (inString) {
+			if (ch === "\\") i++;
+			else if (ch === '"') inString = false;
+			continue;
+		}
+		if (rootClosed && !/\s/.test(ch)) return undefined;
+		if (ch === '"') inString = true;
+		else if (ch === "{" || ch === "[") stack.push(ch);
+		else if (ch === "}" || ch === "]") {
+			if (stack.pop() !== (ch === "}" ? "{" : "[")) return undefined;
+			if (stack.length === 0) rootClosed = true;
+		}
+	}
+	if (inString || stack.length !== 1 || stack[0] !== "{") return undefined;
+	const closed = `${json}}`;
+	try {
+		JSON.parse(closed);
+	} catch {
+		return undefined;
+	}
+	return closed;
+}
+
+/** The parsed value of the first of `candidates` that is valid JSON; undefined for none. */
+function parseFirst(candidates: Iterable<string | undefined>): { value: unknown } | undefined {
+	for (const candidate of candidates) {
+		if (candidate === undefined) continue;
+		let value: unknown;
+		try {
+			value = JSON.parse(candidate);
+		} catch {
+			continue;
+		}
+		return { value };
+	}
+	return undefined;
+}
+
 /**
  * One issue per URL (the card's own image, every Image and every Link, sections searched too) that is not an
  * `http(s)` URL, which no platform may be handed.
@@ -280,13 +371,19 @@ export function validateCard(json: string): ValidatedCard {
 	try {
 		spec = JSON.parse(json);
 	} catch (err) {
-		const trimmed = withoutStrayClosers(json);
-		try {
-			if (trimmed === undefined) throw err;
-			spec = JSON.parse(trimmed);
-		} catch {
-			return { ok: false, issues: [`JSON: ${err instanceof Error ? err.message : String(err)}`] };
-		}
+		const escaped = fixStringEscapes(json);
+		const repaired =
+			escaped === undefined
+				? undefined
+				: parseFirst(
+						(function* () {
+							yield escaped;
+							yield withoutStrayClosers(escaped);
+							yield closeUnclosed(escaped);
+						})(),
+					);
+		if (!repaired) return { ok: false, issues: [`JSON: ${err instanceof Error ? err.message : String(err)}`] };
+		spec = repaired.value;
 	}
 	if (!isRecord(spec) || Array.isArray(spec))
 		return { ok: false, issues: ["spec must be a JSON object with root and elements"] };
