@@ -174,6 +174,13 @@ describe("classifyFailure", () => {
 			limitScope: "rate_limited",
 			resetAt: "2m 뒤",
 		});
+		expect(classifyFailure("HTTP 403; retry-after: 120")).toEqual({
+			kind: "provider_limit",
+			limitScope: "rate_limited",
+			resetAt: "120s 뒤",
+		});
+		expect(classifyFailure("403 Forbidden; invalid_api_key; retry-after: 120")).toEqual({ kind: "auth" });
+		expect(classifyFailure("HTTP 403 Cloudflare challenge; retry-after: 120")).toEqual({ kind: "auth" });
 		expect(classifyFailure("HTTP 403 Forbidden, retry after 30s")).toEqual({
 			kind: "provider_limit",
 			limitScope: "rate_limited",
@@ -865,9 +872,54 @@ describe("classifyFailure: payload_too_large and media limits", () => {
 		["413 Forbidden", "unknown"],
 		["line 413 failed", "unknown"],
 		["port 413 closed", "unknown"],
+		["Response payload too large", "unknown"],
+		["Response payload size exceeds 50331648 bytes", "unknown"],
+		["Response: body size exceeds 50331648 bytes", "unknown"],
+		["Response content-length exceeds 50331648 bytes", "unknown"],
+		["Response decoded body exceeds 50331648 bytes", "unknown"],
+		["response_payload_too_large", "unknown"],
+		["response-payload too large", "unknown"],
+		["Response payload too large; request body too large", "payload_too_large"],
 		["413 Payload too large: maximum context length is 128000 tokens", "context_overflow"],
 		["401 Unauthorized: payload too large", "auth"],
 	] as const)("keeps non-payload / higher-priority %s as %s", (msg, expected) => {
 		expect(classifyFailure(msg)).toEqual({ kind: expected });
+	});
+});
+
+describe("extractResetDurationOrTime numeric and JSON fields", () => {
+	test("extracts epoch seconds/ms, quoted values, JSON ISO, and relative numeric seconds", () => {
+		const now = Date.parse("2025-12-19T12:00:00.000Z");
+		const epochSec = 1766150400;
+		const expectedIso = new Date(epochSec * 1000).toISOString();
+		expect(extractResetDurationOrTime(`429 {"error":{"resets_at":${epochSec},"resets_in_seconds":750}}`)).toBe(
+			expectedIso,
+		);
+		expect(extractResetDurationOrTime(`429 {"reset_at":"${epochSec}"}`)).toBe(expectedIso);
+		expect(extractResetDurationOrTime(`429 {"resets_at":${epochSec * 1000}}`)).toBe(expectedIso);
+		expect(extractResetDurationOrTime('429 {"resets_at":"2026-12-18T12:34:56.000Z"}')).toBe("2026-12-18T12:34:56.000Z");
+		expect(extractResetDurationOrTime('429 {"resets_in_seconds":"750"}')).toBe("750s 뒤");
+		expect(extractResetDurationOrTime("429 rate limited retry-after: 120")).toBe("120s 뒤");
+
+		expect(parseResetAtMs(extractResetDurationOrTime(`429 {"resets_at":${epochSec}}`), now, "Asia/Seoul")).toBe(
+			epochSec * 1000,
+		);
+		expect(parseResetAtMs(extractResetDurationOrTime("429 retry-after: 120"), now, "Asia/Seoul")).toBe(now + 120_000);
+		expect(formatResetHint(extractResetDurationOrTime("429 retry-after: 120") ?? "")).toBe("120s 뒤");
+	});
+
+	test("ignores invalid/out-of-range reset_at values and falls back to usable retry_after", () => {
+		for (const msg of [
+			'429 {"reset_at":"n/a","retry_after":750}',
+			'429 {"reset_at":"inf","retry_after":750}',
+			'429 {"resets_at":true,"retry_after":750}',
+			'429 {"resets_at":12345,"retry_after":750}',
+			'429 {"resets_at":99999999999999999999,"retry_after":750}',
+		]) {
+			expect(extractResetDurationOrTime(msg)).toBe("750s 뒤");
+		}
+		expect(extractResetDurationOrTime('429 {"resets_in_seconds":-5}')).toBeUndefined();
+		expect(extractResetDurationOrTime('429 {"resets_in_seconds":0}')).toBeUndefined();
+		expect(extractResetDurationOrTime('429 {"resets_at":12345}')).toBeUndefined();
 	});
 });
