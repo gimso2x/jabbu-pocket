@@ -11,9 +11,15 @@ import { isClosedLaneQuestion } from "../lanes/trigger";
 import type { Logger } from "../log";
 import { finalAnswerParts, lastAnswerParts } from "../omp/agy-last-answer";
 import { closingAnswer } from "../omp/answers";
-import type { OmpSessionDriver } from "../omp/driver";
+import type { OmpEntry, OmpSessionDriver } from "../omp/driver";
 import type { SessionLeaseCheck } from "../omp/session-lease";
-import { CONTINUE_NOTICE, continuePrompt, type RestartCutEntry, readRestartCut } from "../ops/recovery-restart-cut";
+import {
+	CONTINUE_NOTICE,
+	continuePrompt,
+	type RestartCutEntry,
+	readRestartCut,
+	unansweredToolCalls,
+} from "../ops/recovery-restart-cut";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { type CommittedTurn, flushDeadTurnHeads, sweepOrphanTurnHeads } from "../turn/turn-heads";
@@ -120,10 +126,12 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
 				const promptText = promptTextOf(lead.textRef);
 				let cursorRead = false;
+				let turnEntries: readonly OmpEntry[] | undefined;
 				let unknownReason = openError !== undefined ? "open_failed" : "no_cursor_no_file";
 				if (driver && cursor) {
 					try {
-						parts = finalAnswerParts((await driver.entriesSince(cursor)).entries, promptText, monitor);
+						turnEntries = (await driver.entriesSince(cursor)).entries;
+						parts = finalAnswerParts(turnEntries, promptText, monitor);
 						cursorRead = true; // entriesSince succeeded
 					} catch (error) {
 						log.warn("recovery_cursor_failed", { origin: originKey, id: lead.platformMessageId, error: String(error) });
@@ -150,13 +158,14 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					const id = `${CONTINUE_ID_PREFIX}${lead.platformMessageId}`;
 					const locks = [...new Set(deps.lockRepos?.(originKey) ?? [])].map(indexLockOf).filter(existsSync);
 					const auto = lead.injected && lead.textRef.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX);
+					const unanswered = turnEntries === undefined ? undefined : unansweredToolCalls(turnEntries, promptText);
 					store.recordContinuation({
 						originKey,
 						opRef,
 						threadRef: lead.threadRef,
 						notice: CONTINUE_NOTICE,
 						platformMessageId: id,
-						textRef: `${auto ? `${AUTO_FOLLOWUP_PREFIX}] ` : ""}${continuePrompt(resumed.approval, locks)}`,
+						textRef: `${auto ? `${AUTO_FOLLOWUP_PREFIX}] ` : ""}${continuePrompt(resumed.approval, locks, unanswered)}`,
 						peerUserId: lead.peerUserId,
 						injected: lead.injected,
 					});
