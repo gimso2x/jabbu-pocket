@@ -77,6 +77,7 @@ const WAF_BLOCKED =
 
 const HTTP_413 =
 	/(?:^|[[(])413(?=\s*(?:$|[\]):,-]|request[\s_-]?(?:entity|body|too)|payload|content|entity|too[\s_-]?large|error|status))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)413\b|\b413\s+(?:request[\s_-]?entity[\s_-]?too[\s_-]?large|payload[\s_-]?too[\s_-]?large|content[\s_-]?too[\s_-]?large|request[\s_-]?too[\s_-]?large|entity[\s_-]?too[\s_-]?large)\b/i;
+const RESPONSE_SIZE_SUBJECT = /\bresponse(?:[\s_-]+|:\s*)(?:decoded[\s_-]+)?(?:body|payload|content[\s_-]?length)\b/gi;
 const PAYLOAD_TOO_LARGE_WORDING =
 	/\b(?:request[\s_-]?entity[\s_-]?too[\s_-]?large|payload[\s_-]?too[\s_-]?large|content[\s_-]?too[\s_-]?large|request[\s_-]?too[\s_-]?large)\b|\b(?:request[\s_-]?body|payload)\s+(?:is\s+)?too\s+large\b|\b(?:request[\s_-]?body|payload|image|media|attachment)\s+(?:size\s+|body\s+)?exceeds\b|\bexceeds\s+(?:the\s+)?(?:max(?:imum)?\s+)?(?:payload|request[\s_-]?body|image|media|attachment)\s+(?:size|limit)\b/i;
 const MEDIA_LIMIT_EXCEEDED =
@@ -85,6 +86,10 @@ const MEDIA_LIMIT_EXCEEDED =
 const ISO_TIMESTAMP = "\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}:?\\d{2})?";
 const RESET_AT_PATTERN = new RegExp(`resets?\\s+at\\s+(${ISO_TIMESTAMP}|\\d{1,2}:\\d{2}(?::\\d{2})?)`, "i");
 const RETRY_AFTER_ISO_PATTERN = new RegExp(`\\bretry[-_\\s]after\\s*[:=]\\s*(${ISO_TIMESTAMP})`, "i");
+const RESET_AT_KV_ISO_PATTERN = new RegExp(`\\b(?:resets?_at)["']?\\s*[:=]\\s*["']?(${ISO_TIMESTAMP})["']?`, "i");
+const RESET_AT_EPOCH_PATTERN = /\b(?:resets?_at)["']?\s*[:=]\s*["']?(\d{10,16}(?:\.\d{1,6})?)["']?(?=$|[\s,}\])"';])/gi;
+const NUMERIC_SECONDS_PATTERN =
+	/\b(?:resets?_in_seconds|retry[-_]after)["']?\s*[:=]\s*["']?(\d{1,7}(?:\.\d{1,6})?)["']?(?=$|[\s,}\])"';])/gi;
 const DURATION_EXPR =
 	"(\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])(?:(?:\\s*(?:,\\s*)?and\\s+|\\s*)\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])){0,3})";
 const RESET_IN_PATTERN = new RegExp(`resets?\\s+(?:in|after)\\s+${DURATION_EXPR}`, "i");
@@ -114,10 +119,12 @@ export function isSoftThrottle403(reason: string): boolean {
 	return extractResetDurationOrTime(reason) !== undefined;
 }
 
-/** Whether `reason` indicates an HTTP 413 payload-too-large or provider media count/size rejection (hardened against line/port numbers). */
+/** Whether `reason` indicates an HTTP 413 payload-too-large or provider media count/size rejection (hardened against line/port numbers and response-scoped sizes). */
 export function isPayloadTooLarge(reason: string): boolean {
 	const trimmed = reason.trim();
-	return HTTP_413.test(trimmed) || PAYLOAD_TOO_LARGE_WORDING.test(reason) || MEDIA_LIMIT_EXCEEDED.test(reason);
+	if (HTTP_413.test(trimmed)) return true;
+	const sizeReason = reason.replace(RESPONSE_SIZE_SUBJECT, " ");
+	return PAYLOAD_TOO_LARGE_WORDING.test(sizeReason) || MEDIA_LIMIT_EXCEEDED.test(sizeReason);
 }
 
 /** Splits `provider_limit` into durable `quota` vs short-window `rate_limited`; defaults conservatively to `quota`. */
@@ -128,11 +135,34 @@ export function classifyLimitScope(reason: string): ProviderLimitScope {
 	return "quota";
 }
 
-/** Extracts a raw reset timestamp or `"<duration> 뒤"` from `resets at`, `resets in/after`, or `retry/try again in/after`. */
+function extractEpochResetIso(reason: string): string | undefined {
+	for (const match of reason.matchAll(RESET_AT_EPOCH_PATTERN)) {
+		const raw = Number(match[1]);
+		if (!Number.isFinite(raw)) continue;
+		const ms =
+			raw >= 1e9 && raw < 1e11 ? Math.round(raw * 1000) : raw >= 1e12 && raw < 1e14 ? Math.round(raw) : undefined;
+		if (ms === undefined) continue;
+		return new Date(ms).toISOString();
+	}
+	return undefined;
+}
+
+function extractNumericResetSeconds(reason: string): string | undefined {
+	for (const match of reason.matchAll(NUMERIC_SECONDS_PATTERN)) {
+		const secs = Number(match[1]);
+		if (Number.isFinite(secs) && secs > 0) return `${match[1]}s 뒤`;
+	}
+	return undefined;
+}
+
+/** Extracts a raw reset timestamp or `"<duration> 뒤"` from `resets at`, `resets in/after`, `retry/try again in/after`, or JSON/KV numeric fields. */
 export function extractResetDurationOrTime(reason: string): string | undefined {
-	const atMatch = RESET_AT_PATTERN.exec(reason) ?? RETRY_AFTER_ISO_PATTERN.exec(reason);
+	const atMatch =
+		RESET_AT_PATTERN.exec(reason) ?? RETRY_AFTER_ISO_PATTERN.exec(reason) ?? RESET_AT_KV_ISO_PATTERN.exec(reason);
 	if (atMatch?.[1] !== undefined) return atMatch[1];
+	const epochIso = extractEpochResetIso(reason);
+	if (epochIso !== undefined) return epochIso;
 	const inMatch = RESET_IN_PATTERN.exec(reason) ?? RETRY_IN_PATTERN.exec(reason);
 	if (inMatch?.[1] !== undefined) return `${inMatch[1].trim().slice(0, 40)} 뒤`;
-	return undefined;
+	return extractNumericResetSeconds(reason);
 }

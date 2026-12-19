@@ -83,6 +83,28 @@ describe("startIpcServer connection bounds", () => {
 		}
 	});
 
+	test("a connection trickling partial bytes without a newline still hits the idle timeout", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-trickle-"));
+		const path = join(dir, "s.sock");
+		const server = startIpcServer(path, async () => ({ ok: true }), { idleTimeoutMs: 60 });
+		let trickle: ReturnType<typeof setInterval> | undefined;
+		try {
+			const { ended, socket } = await rawClient(path, (s) => {
+				s.write(Buffer.from('{"op":"'));
+				// sleep-ok: trickle partial bytes faster than the 60 ms idle timeout to prove they do not refresh it.
+				trickle = setInterval(() => {
+					s.write(Buffer.from("x"));
+				}, 15);
+			});
+			expect(ended).toBe(true);
+			socket.end();
+		} finally {
+			if (trickle !== undefined) clearInterval(trickle);
+			await server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("a slow handler past the idle timeout is not cut off while its request is in flight", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-busy-"));
 		const path = join(dir, "s.sock");

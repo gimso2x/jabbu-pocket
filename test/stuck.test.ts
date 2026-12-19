@@ -118,6 +118,97 @@ test("waiting and polling tools never hit; a plain read of the same path still d
 	]);
 });
 
+test("empty wait polls hit steer and cancel even when relative timestamps fluctuate; real waits stay exempt", () => {
+	const emptyWait = (i: number): OmpEvent[] => {
+		const toolCallId = `ew${i}`;
+		return [
+			{ type: "tool_execution_start", toolCallId, toolName: "wait", args: {} },
+			{
+				type: "tool_execution_end",
+				toolCallId,
+				toolName: "wait",
+				result: {
+					content: [
+						{
+							type: "text",
+							text: `Nothing to wait for: no background job or service you started is running.\nFinished earlier:\n- bg_1 [bash] completed ${i * 5}s ago`,
+						},
+					],
+					details: { op: "wait", jobs: [] },
+					useless: true,
+				},
+				isError: false,
+			},
+		];
+	};
+	const hits = run(createStuckDetector(), 6, emptyWait);
+	expect(hits.map(({ i, action, toolName, count }) => ({ i, action, toolName, count }))).toEqual([
+		{ i: 3, action: "steer", toolName: "wait", count: 3 },
+		{ i: 6, action: "cancel", toolName: "wait", count: 6 },
+	]);
+	expect(hits[0]?.resultSummary).toContain("Nothing to wait for:");
+
+	const noopWait = (i: number): OmpEvent[] => {
+		const toolCallId = `nw${i}`;
+		return [
+			{ type: "tool_execution_start", toolCallId, toolName: "wait", args: {} },
+			{
+				type: "tool_execution_end",
+				toolCallId,
+				toolName: "wait",
+				result: { content: [{ type: "text", text: "Nothing to wait for." }], noop: true },
+				isError: false,
+			},
+		];
+	};
+	expect(run(createStuckDetector(), 6, noopWait).map(({ i, action }) => ({ i, action }))).toEqual([
+		{ i: 3, action: "steer" },
+		{ i: 6, action: "cancel" },
+	]);
+
+	// Legitimate waits stay exempt: active jobs, service-wait timeouts (`expired: true`), and interrupts.
+	const exemptDetector = createStuckDetector();
+	expect(
+		run(exemptDetector, 10, () => call("wait", {}, "running", { details: { op: "wait", jobs: [{ id: "bg_1" }] } })),
+	).toEqual([]);
+	expect(
+		run(exemptDetector, 10, (i) => [
+			{ type: "tool_execution_start", toolCallId: `ex${i}`, toolName: "wait", args: {} },
+			{
+				type: "tool_execution_end",
+				toolCallId: `ex${i}`,
+				toolName: "wait",
+				result: {
+					content: [{ type: "text", text: "No service finished" }],
+					details: { op: "wait", jobs: [], expired: true },
+					useless: true,
+				},
+				isError: false,
+			},
+		]),
+	).toEqual([]);
+	expect(
+		run(exemptDetector, 10, (i) => [
+			{ type: "tool_execution_start", toolCallId: `in${i}`, toolName: "wait", args: {} },
+			{
+				type: "tool_execution_end",
+				toolCallId: `in${i}`,
+				toolName: "wait",
+				result: {
+					content: [{ type: "text", text: "Wait interrupted by message." }],
+					details: { op: "wait", jobs: [], interrupted: true },
+					useless: true,
+				},
+				isError: false,
+			},
+		]),
+	).toEqual([]);
+
+	// Existing 2-arg custom exempt callbacks keep working.
+	const custom = createStuckDetector({ exempt: (tool, _args) => tool === "wait" });
+	expect(run(custom, 10, emptyWait)).toEqual([]);
+});
+
 test("caps distinct steers per turn at STUCK_MAX_STEERS (3) and cancels on the 4th loop", () => {
 	expect(STUCK_MAX_STEERS).toBe(3);
 	const detector = createStuckDetector();

@@ -72,7 +72,7 @@ export function armIdleTimer(socket: Bun.Socket<ServerConnection>, timeoutMs: nu
 		clearIdleTimer(socket);
 		return;
 	}
-	// Every request chunk re-arms the idle clock: restarting the live timer is one call where clear+set allocates two.
+	// Each completed request line re-arms the idle clock: restarting the live timer is one call where clear+set allocates two.
 	const armed = socket.data.idleTimer;
 	if (armed !== undefined) {
 		armed.refresh();
@@ -143,7 +143,6 @@ export function handleServerData(
 	handler: (request: unknown) => Promise<unknown>,
 	options: IpcServerOptions,
 ): void {
-	armIdleTimer(socket, options.idleTimeoutMs ?? IPC_IDLE_TIMEOUT_MS);
 	if (overCap(socket.data, chunk, IPC_MAX_LINE_BYTES)) {
 		socket.data.buffer = "";
 		socket.end();
@@ -152,9 +151,11 @@ export function handleServerData(
 	socket.data.buffer += socket.data.decoder.write(chunk);
 	// One request per line, answered in arrival order: the chain keeps a slow first request's
 	// reply (a second line used to overwrite it, or be dropped with the rest of the buffer).
+	let completedLine = false;
 	for (;;) {
 		const newline = socket.data.buffer.indexOf("\n");
-		if (newline === -1) return;
+		if (newline === -1) break;
+		completedLine = true;
 		const line = socket.data.buffer.slice(0, newline);
 		socket.data.buffer = socket.data.buffer.slice(newline + 1);
 		if (socket.data.pending >= (options.maxPending ?? IPC_MAX_PENDING)) {
@@ -164,6 +165,8 @@ export function handleServerData(
 		socket.data.pending += 1;
 		socket.data.queue = socket.data.queue.then(() => answerLine(socket, line, handler)).catch(() => undefined);
 	}
+	// Only a complete request line earns a fresh idle window; trickling partial bytes must still time out.
+	if (completedLine) armIdleTimer(socket, options.idleTimeoutMs ?? IPC_IDLE_TIMEOUT_MS);
 }
 
 /** Queues one reply line behind whatever is still draining: no copy when the queue is empty (the one-request case). */
