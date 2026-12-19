@@ -357,6 +357,7 @@ describe("check-doc-drift", () => {
 			"src/core/types.ts":
 				'export const COMMAND_TEXT: Record<CommandKind, string> = {\n\tstatus: "/status-jabbu",\n};\n',
 			"src/ops/gates.ts": 'export const GATE_NAMES = [\n\t"backup_age",\n\t"frozen",\n] as const;\n',
+			"src/config-removed-keys.ts": 'export const REMOVED_ROOT_KEYS = ["workerAgy"] as const;\n',
 			"src/cli/index.ts": 'parseArgs({ options: { keep: { type: "string" }, json: { type: "boolean" } } });\n',
 		};
 		for (const [rel, text] of Object.entries(files)) {
@@ -407,6 +408,12 @@ describe("check-doc-drift", () => {
 			]);
 			expect(drift('```json\n{ "costCap": {}, "model": "x", "bogus": 1 }\n```')).toEqual(["config bogus"]);
 			expect(drift("`!nosuch`")).toEqual(["chat !nosuch"]);
+		});
+
+		test("제거된 설정 키를 기능처럼 적은 문서를 잡는다", () => {
+			expect(drift("`workerAgy`")).toEqual(["config workerAgy"]);
+			expect(drift("`workerAgy.some`")).toEqual(["config workerAgy.some"]);
+			expect(drift("`model`")).toEqual([]);
 		});
 
 		test("없는 경로와 없는 링크 대상·제목 앵커를 잡는다", () => {

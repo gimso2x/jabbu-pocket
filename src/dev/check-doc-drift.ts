@@ -21,6 +21,8 @@ interface Facts {
 	srcText: string;
 	chatCommands: Set<string>;
 	rootKeys: string[];
+	/** `REMOVED_ROOT_KEYS`: a config holding one is refused, so a document must not present it as a setting. */
+	removedRootKeys: string[];
 	keyNames: Map<string, Set<string>>;
 	gates: string[];
 	codeFiles: string[];
@@ -166,6 +168,7 @@ function readFacts(root: string, usage: string): Facts {
 		srcText,
 		chatCommands: new Set([...chat.matchAll(/^\s*"?([a-z-]+)"?\s*:/gm)].map((m) => m[1] ?? "")),
 		rootKeys,
+		removedRootKeys: constStrings(read("src/config-removed-keys.ts"), "REMOVED_ROOT_KEYS"),
 		keyNames: configKeyNames(srcText, rootKeys),
 		gates: constStrings(read("src/ops/gates.ts"), "GATE_NAMES"),
 		codeFiles,
@@ -241,6 +244,9 @@ const checkConfigKeys: Check = (docs, f) => {
 	const known = new Set(f.rootKeys);
 	for (const doc of docs.filter((d) => !d.pathsOnly)) {
 		for (const line of doc.lines.filter((l) => l.fence === null && !l.text.includes("거부"))) {
+			for (const m of line.text.matchAll(/`([a-z][A-Za-z]*)(?:\.[a-z][A-Za-z]*)*`/g))
+				if (f.removedRootKeys.includes(m[1] ?? ""))
+					out.push(finding("config", doc, line.n, m[0].slice(1, -1), "제거된 설정 키(설정에 있으면 거부됨)"));
 			for (const m of line.text.matchAll(/`([a-z][A-Za-z]*)((?:\.[a-z][A-Za-z]*)+)`/g)) {
 				const root = m[1] ?? "";
 				const names = f.keyNames.get(root);
