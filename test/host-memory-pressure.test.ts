@@ -536,7 +536,7 @@ describe("idle-keep-resident", () => {
 		test("omp keeps resting children by default and feels both floors", () => {
 			const omp = wiring("omp");
 			expect(omp.keepResident).toBe(true);
-			expect(omp.maxResident).toBe(12);
+			expect(omp.maxResident).toBe(6);
 			expect(omp.hostPressure?.()).toEqual({ sessionFull: true, memoryLow: true });
 		});
 
