@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { CARD_TONE_COLORS, MAX_CARDS, splitCards, tableToAscii, validateCard } from "../src/channel/card";
+import { CARD_SKELETONS } from "../src/safety/floors-text";
 
 const el = (type: string, props: Record<string, unknown> = {}, children: string[] = []) => ({ type, props, children });
 const spec = (elements: Record<string, unknown>, root = "c"): string => JSON.stringify({ root, elements });
@@ -58,6 +59,68 @@ describe("validateCard", () => {
 		expect(validateCard(`${braceInString}}`)).toMatchObject({ ok: true, card: { title: "a}b" } });
 		expect(validateCard(`${FIELDS} 끝`).ok).toBe(false);
 		expect(validateCard(`${FIELDS}{}`).ok).toBe(false);
+	});
+
+	test('AC-1: every CARD_SKELETONS spec uses root "card" and validates', () => {
+		for (const skeleton of CARD_SKELETONS) {
+			expect(JSON.parse(skeleton).root).toBe("card");
+			expect(validateCard(skeleton).ok).toBe(true);
+		}
+	});
+
+	test("AC-2: exactly one missing closing brace is restored, also in a deeper spec", () => {
+		expect(validateCard(FIELDS.slice(0, -1))).toMatchObject({ ok: true, card: { title: "요약" } });
+		const deep = spec({
+			c: el("Card", { title: "깊이", subtitle: "부제" }, ["f", "t"]),
+			f: el("Fields", {}, ["a"]),
+			a: el("Field", { label: "x", value: "1" }),
+			t: el("Text", { content: "본문" }),
+		});
+		expect(validateCard(deep.slice(0, -1))).toMatchObject({ ok: true, card: { title: "깊이" } });
+	});
+
+	test("AC-3: a non-standard string escape is kept as backslash + char; valid escapes stay intact", () => {
+		const withContent = (raw: string): string =>
+			spec({ c: el("Card", { title: "t" }, ["x"]), x: el("Text", { content: "@@" }) }).replace("@@", () => raw);
+		const bad = withContent(String.raw`C:\.tmp`);
+		expect(() => JSON.parse(bad)).toThrow();
+		const fixed = validateCard(bad);
+		expect(fixed.ok).toBe(true);
+		if (fixed.ok) expect(JSON.stringify(fixed.card)).toContain("C:\\\\.tmp");
+		expect(validateCard(bad.slice(0, -1)).ok).toBe(true);
+		const valid = validateCard(withContent(String.raw`a\nb\\c\/d\u00e9`));
+		expect(valid.ok).toBe(true);
+		if (valid.ok) expect(JSON.stringify(valid.card)).toContain(JSON.stringify("a\nb\\c/dé").slice(1, -1));
+	});
+
+	test("AC-4: unrecoverable JSON fails with the original JSON.parse message", () => {
+		const elementsFirst = JSON.stringify({ elements: { c: el("Card", { title: "x" }) }, root: "c" });
+		const beforeRoot = elementsFirst.slice(0, elementsFirst.indexOf('"root":') + '"root":'.length);
+		const contentTo = (tail: string): string =>
+			`{"root":"c","elements":{"c":{"type":"Text","props":{"content":"${tail}`;
+		const cases = [
+			FIELDS.slice(0, -2),
+			FIELDS.slice(0, FIELDS.indexOf("요약") + 1),
+			contentTo("abc"),
+			contentTo("abc\\"),
+			`${FIELDS.slice(0, -1)}]`,
+			contentTo(String.raw`a\u12"}}}`),
+			`${FIELDS} {`,
+			beforeRoot,
+			`${beforeRoot}"c`,
+		];
+		for (const json of cases) {
+			let message = "";
+			try {
+				JSON.parse(json);
+			} catch (err) {
+				message = (err as Error).message;
+			}
+			expect(message).not.toBe("");
+			const result = validateCard(json);
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.issues[0]).toBe(`JSON: ${message}`);
+		}
 	});
 
 	test("root Text, unknown component, bad JSON, Button and two tables each fail with issues and never throw", () => {
