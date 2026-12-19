@@ -93,7 +93,7 @@ describe("validateCard", () => {
 		if (valid.ok) expect(JSON.stringify(valid.card)).toContain(JSON.stringify("a\nb\\c/dé").slice(1, -1));
 	});
 
-	test("AC-4: unrecoverable JSON fails with the original JSON.parse message", () => {
+	test("AC-4: validateCard rejects unrecoverable JSON with the original JSON.parse message", () => {
 		const elementsFirst = JSON.stringify({ elements: { c: el("Card", { title: "x" }) }, root: "c" });
 		const beforeRoot = elementsFirst.slice(0, elementsFirst.indexOf('"root":') + '"root":'.length);
 		const contentTo = (tail: string): string =>
