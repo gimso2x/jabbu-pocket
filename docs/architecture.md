@@ -255,7 +255,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 ## 6. 여러 PR이 동시에 들어올 때
 
-`main`은 PR 필수·선형 이력(squash만)이고 `strict`는 꺼져 있다(저장소 밖 GitHub 설정이라 게이트 없음. 2026-12-06에 읽어 확인했고 바꾸면 이 절을 고친다). 필수 체크(`test`·`static`·`e2e-omp-mock`, 묶음 `ci-required`)는 PR 브랜치 기준이라, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다.
+`main`은 PR 필수·선형 이력(squash만)이고 `strict`는 꺼져 있다(저장소 밖 GitHub 설정이라 게이트 없음. 2026-12-06에 읽어 확인했고 바꾸면 이 절을 고친다). 필수 체크(`test`·`static`·`e2e-omp-mock`·`dashboard-smoke`, 묶음 `ci-required`)는 PR 브랜치 기준이라, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다.
 
 1. **머지 직전에 최신 `main`을 합치고(merge. rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 여러 PR을 이어 머지할 때는 사이마다 `bun scripts/main-green.ts --wait`로 직전 머지의 main CI를 보고, 빨간 main 위에는 main을 고치는 PR만 합친다. 이 스크립트는 모든 job이 끝난 가장 최근 main 실행의 비필수 `test-wsl`이 실패했으면 경고 한 줄을 내지만 종료 코드는 바꾸지 않는다.
 2. **한 PR은 한 가지 일만 한다.** 리팩터·동작 변경·서로 다른 결함 수정을 섞지 않는다. 같은 결함을 두 PR이 고치면 먼저 머지된 쪽을 기준으로 뒤 PR을 닫거나 남은 차이만 남긴다.
@@ -381,7 +381,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 ## 12. 게이트 목록
 
-`bun run check`는 아래를 차례로 돌리고 하나라도 실패하면 멈춘다. CI(`.github/workflows/ci.yml`)의 필수 잡 `static`이 이것과 `bun run knip`, `bun scripts/check-repo-hygiene.ts`, `bun scripts/tla-check.ts --strict`를 돌리고, 필수 잡 `test`가 전체 시험을 같은 시각에 따로 돌린다.
+`bun run check`는 아래를 차례로 돌리고 하나라도 실패하면 멈춘다. CI(`.github/workflows/ci.yml`)의 필수 잡 `static`이 이것과 `bun run knip`, `bun scripts/check-repo-hygiene.ts`, `bun scripts/tla-check.ts --strict`를 돌리고, 필수 잡 `test`가 전체 시험을 같은 시각에 따로 돌린다. 필수 잡 `dashboard-smoke`는 `bun run ui-smoke`(헤드리스 Chrome으로 `docs/feature-map.md`의 현황판 경로 순회)을 모든 PR·main push에서 돌린다: `src/dashboard/` 클라이언트는 함수를 문자열로 조립해 브라우저에 보내므로 그 스크립트가 실제로 도는지는 여기서만 검사된다(#1978). 필수 잡은 모두 `ci-required`가 묶어 판정한다.
 
 | 게이트 | 막는 것 | 기준선·표지 |
 | --- | --- | --- |
@@ -396,7 +396,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/dev/check-doc-drift.ts` | 문서가 말하는 명령·설정 키·경로·링크·환경변수·게이트가 코드에 없기, 모듈 지도에 없는 디렉터리, 모듈 지도의 파일이 그 행의 디렉터리에 없기 | — |
 | `src/dev/check-doc-drift-skeleton.ts`(위 검사가 부른다) | 이 문서의 불변식 게이트 칸·TLA+ 이름·계층 규칙 표·보호 구역·이 목록이 코드와 다르기, §8 id 행이 지금 값과 다르기, 문서에 없는 명령·호스트 도구 | 이 문서의 표 |
 
-`bun run check` 밖: `bun run knip`(쓰이지 않는 export), `scripts/check-repo-hygiene.ts`(큰 파일·충돌 표지), `scripts/tla-check.ts`(모델 검사), `scripts/check-finding-gate.ts`(리뷰 지적 PR의 게이트 선언), `scripts/main-green.ts`(연속 머지), 야간 속성 시험·UI 스모크(`.github/workflows/nightly-quality.yml`), 벤치 보고(`.github/workflows/bench.yml`).
+`bun run check` 밖: `bun run knip`(쓰이지 않는 export), `scripts/check-repo-hygiene.ts`(큰 파일·충돌 표지), `scripts/tla-check.ts`(모델 검사), `scripts/check-finding-gate.ts`(리뷰 지적 PR의 게이트 선언), `scripts/main-green.ts`(연속 머지), 야간 속성 시험·스크린샷을 남기는 UI 스모크(`.github/workflows/nightly-quality.yml`), 벤치 보고(`.github/workflows/bench.yml`).
 
 게이트를 느슨하게 하는 변경(규칙·패턴 삭제, 기준선·예산 올리기, 건너뛰기 조건 추가)은 그것만 담은 PR로 보내고 이유를 본문에 적는다.
 
