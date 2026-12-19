@@ -27,7 +27,7 @@ interface Facts {
 }
 type Check = (docs: Doc[], facts: Facts) => Finding[];
 
-const DOC_FILES = ["README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CHANGELOG.md"];
+const DOC_FILES = ["README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "REVIEW.md", "CHANGELOG.md"];
 const FILE_EXT = /^(?:ts|js|json|md|db|lock|log|sh|yml|yaml|txt|ok|tmp|sock|pid)$/;
 const HELP_FLAGS = new Set(["--help", "--version"]);
 

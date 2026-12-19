@@ -5,6 +5,9 @@
 ## Unreleased
 
 - Windows 스모크 CI 잡의 시험·훅 상한을 20,000ms로 올림: 데몬을 띄우는 시험이 느린 Windows 러너에서 Bun 기본 5,000ms를 넘겨 가끔 실패하던 것을 막습니다. 제품 동작 변경은 없습니다.
+- 시험 비용 정리: 현황판 턴 보드 시험(`test/dashboard-turn-board.test.ts`)의 원시 시드 INSERT를 한 트랜잭션으로 묶어, WSL2 CI에서 행마다 자동 커밋되는 비용 때문에 15초를 넘기던 `the query count does not grow with the number of threads` 시간 초과를 없앴습니다. 제품 동작 변경은 없습니다.
+- CI: 헤드리스 Chrome으로 현황판을 순회하는 `bun run ui-smoke`가 모든 PR과 main push의 필수 잡 `dashboard-smoke`로 돌고, `ci-required`가 이 잡까지 묶어 판정합니다(#1978처럼 브라우저에서만 드러나는 클라이언트 오류를 PR 단계에서 막습니다). 야간 `ui-smoke` 잡은 스크린샷을 남기는 역할으로 그대로 둡니다.
+- 문서 정합성 검사 대상에 `REVIEW.md`를 더하고: 리뷰 규칙 R-02·R-04가 지워진 파일(`src/tasks/*`, 지워진 웹 인증 모듈)을 가리키던 것을 지금 코드에 맞췄습니다. 동작 변경은 없습니다.
 
 ## 0.2.36 — 2026-12-19
 
