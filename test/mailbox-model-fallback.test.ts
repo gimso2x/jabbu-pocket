@@ -974,6 +974,17 @@ describe("mailbox-model-hold", () => {
 			await settle(router, driver);
 		});
 
+		test("a long provider fallback reason does not split an emoji in the notice", async () => {
+			defaultModel = OPUS;
+			const { router, driver } = await firstTurn(msg("turn 1"));
+			const prefix = "Request failed: 429 ";
+			const detail = prefix + "가".repeat(119 - prefix.length);
+			fallbackEvent(driver, { reason: `${detail}🙂 재시도` });
+			await settle(router, driver);
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]?.text).toContain(`(사유: ${detail}…).`);
+		});
+
 		test("7a. a refusal fallback that is restored before the next turn neither holds nor warns", async () => {
 			const { router, driver } = await refusedFirstTurn();
 			await settle(router, driver);
