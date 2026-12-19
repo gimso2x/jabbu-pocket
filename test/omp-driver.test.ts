@@ -167,6 +167,7 @@ describe("omp-driver", () => {
 		expect(hosted).toBe(join(import.meta.dir, "..", "src", "omp", "hosted-overlay.yml"));
 		expect(existsSync(hosted)).toBe(true);
 		expect(readFileSync(hosted, "utf8")).toContain("shared: false");
+		expect(readFileSync(hosted, "utf8")).toContain("textToolCalls: false");
 		const base = { ompExecutable: "omp", cwd: "/ws", sessionDir: "/s" };
 		expect(buildRpcArgs({ ...base, baseOverlayConfig: hosted })).toEqual([
 			"--mode",

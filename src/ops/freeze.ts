@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, rmSync } from "node:fs";
+import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { unfrozenAtPath, unfrozenFromPath } from "./freeze-stamps";
@@ -29,12 +29,17 @@ const oneLine = (value: string): string => value.replace(/[\s\p{Cc}]+/gu, " ").t
 const oneToken = (value: string): string => value.replace(/[\s\p{Cc}]+/gu, "_");
 
 /**
- * The freeze state of a home; `undefined` when not frozen. A FROZEN file that cannot be parsed still means frozen
- * (fail closed): the file's mere presence is the switch, its content only explains it.
+ * The freeze state of a home; `undefined` when not frozen. A FROZEN file that cannot be inspected or parsed still means
+ * frozen (fail closed): only ENOENT means absent.
  */
 export function readFreeze(homeDir: string): FreezeState | undefined {
 	const path = freezePath(homeDir);
-	if (!existsSync(path)) return undefined;
+	try {
+		lstatSync(path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		return { since: "unknown", reason: "FROZEN unreadable", by: "unknown" };
+	}
 	try {
 		const raw = JSON.parse(readRegularText(path)) as Partial<FreezeState>;
 		return {
