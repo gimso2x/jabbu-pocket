@@ -23,7 +23,13 @@ type Step = {
 	with?: Record<string, unknown>;
 };
 const LINUX_CORE_JOB_IDS = ["test-shard", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64"] as const;
-const WORKTREE_GUARDED_JOB_IDS = [...LINUX_CORE_JOB_IDS, "static", "test-wsl", "test-windows-smoke"] as const;
+const WORKTREE_GUARDED_JOB_IDS = [
+	...LINUX_CORE_JOB_IDS,
+	"dashboard-smoke",
+	"static",
+	"test-wsl",
+	"test-windows-smoke",
+] as const;
 const JOB_IDS = [...WORKTREE_GUARDED_JOB_IDS, "test", "finding-gate", "ci-required"] as const;
 type JobId = (typeof JOB_IDS)[number];
 type Job = {
@@ -218,6 +224,7 @@ describe("ci.yml", () => {
 			"test-arm64",
 			"e2e-omp-mock",
 			"e2e-omp-mock-arm64",
+			"dashboard-smoke",
 			"test-wsl",
 			"test-windows-smoke",
 			"finding-gate",
@@ -228,6 +235,22 @@ describe("ci.yml", () => {
 		expect(workflow.jobs.test["runs-on"]).toBe("ubuntu-24.04");
 		expect(workflow.jobs["e2e-omp-mock"]["runs-on"]).toBe("ubuntu-24.04");
 		expect(workflow.jobs["e2e-omp-mock-arm64"]["runs-on"]).toBe("ubuntu-24.04-arm");
+		// The dashboard smoke runs on every PR and main push (no `if`), uploads nothing, and ends with the guard.
+		const smoke = workflow.jobs["dashboard-smoke"];
+		expect(smoke["runs-on"]).toBe("ubuntu-24.04");
+		expect(smoke.if).toBeUndefined();
+		expect(smoke.needs).toBeUndefined();
+		expect(smoke.strategy).toBeUndefined();
+		expect(smoke.steps[0]?.with).toEqual({ "persist-credentials": false });
+		expect(smoke.steps.map((step) => step.run ?? step.uses)).toEqual([
+			expect.stringContaining("actions/checkout@"),
+			"./.github/actions/setup",
+			expect.stringContaining('bun run ui-smoke -- --out "$RUNNER_TEMP/ui-smoke"'),
+			"./.github/actions/check-clean-worktree",
+		]);
+		expect(smoke.steps.some((step) => step.uses?.startsWith("actions/upload-artifact@"))).toBe(false);
+		expect(smoke.steps.some((step) => step.run?.includes("curl"))).toBe(false);
+
 		expect(workflow.jobs["test-wsl"]["runs-on"]).toBe("windows-2025");
 		expect(workflow.jobs["test-wsl"].if).toBe("github.event_name != 'pull_request'");
 		expect(workflow.jobs["test-windows-smoke"]["runs-on"]).toBe("windows-2025");
@@ -314,10 +337,32 @@ describe("ci.yml", () => {
 		const required = workflow.jobs["ci-required"];
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
 		expect(required.if).toBe("${{ always() }}");
-		expect(required.needs).toEqual(["test-shard", "static", "e2e-omp-mock"]);
+		expect(required.needs).toEqual(["test-shard", "static", "e2e-omp-mock", "dashboard-smoke"]);
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		const TEST = "${{ needs.test-shard.result }}";
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		const STATIC = "${{ needs.static.result }}";
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		const E2E = "${{ needs.e2e-omp-mock.result }}";
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
+		const DASHBOARD_SMOKE = "${{ needs.dashboard-smoke.result }}";
+		const gateEnv = {
+			TEST_RESULT: TEST,
+			STATIC_RESULT: STATIC,
+			E2E_RESULT: E2E,
+			DASHBOARD_SMOKE_RESULT: DASHBOARD_SMOKE,
+		};
+		expect(required.steps[0]?.env).toEqual(gateEnv);
+		expect(Object.keys(required.steps[0]?.env ?? {})).toEqual([
+			"TEST_RESULT",
+			"STATIC_RESULT",
+			"E2E_RESULT",
+			"DASHBOARD_SMOKE_RESULT",
+		]);
 		expect(required.steps[0]?.run).toContain('test "$TEST_RESULT" = success');
 		expect(required.steps[0]?.run).toContain('test "$STATIC_RESULT" = success');
 		expect(required.steps[0]?.run).toContain('test "$E2E_RESULT" = success');
+		expect(required.steps[0]?.run).toContain('test "$DASHBOARD_SMOKE_RESULT" = success');
 	});
 
 	test("the static job installs temurin 21, runs TLA+ strictly, and caches tla2tools with main-only save", () => {
@@ -336,7 +381,7 @@ describe("ci.yml", () => {
 		expect(save?.if).toContain("refs/heads/main");
 		expect(save?.if).toContain("pull_request");
 		expect(save?.if).toContain("tla-cache.outputs.cache-hit != 'true'");
-		const others = [...LINUX_CORE_JOB_IDS, "test", "test-wsl", "test-windows-smoke"];
+		const others = [...LINUX_CORE_JOB_IDS, "dashboard-smoke", "test", "test-wsl", "test-windows-smoke"];
 		for (const job of others as JobId[])
 			expect(workflow.jobs[job].steps.some((step) => step.run?.includes("tla-check"))).toBe(false);
 	});
@@ -356,7 +401,7 @@ describe("ci.yml", () => {
 	});
 
 	test("every setup-action job installs dependencies through the shared setup action", () => {
-		for (const job of [...LINUX_CORE_JOB_IDS, "test-windows-smoke"] as const)
+		for (const job of [...LINUX_CORE_JOB_IDS, "dashboard-smoke", "test-windows-smoke"] as const)
 			expect(workflow.jobs[job].steps.some((step) => step.uses === "./.github/actions/setup")).toBe(true);
 	});
 

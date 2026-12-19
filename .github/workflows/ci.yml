@@ -241,6 +241,24 @@ jobs:
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
 
+  # 현황판 클라이언트(src/dashboard/)은 함수를 문자열로 조립해 브라우저에 보내므로, 페이지가 실제로 도는지는
+  # 헤드리스 Chrome이 순회해야만 알 수 있다(v0.2.33 `cutCodePointSafe is not defined`, #1978). 야간 ui-smoke와 같은
+  # 명령을 모든 PR·main push에서 돌린다. 스크린샷 아티팩트는 올리지 않는다(야간 잡이 남긴다).
+  dashboard-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Run dashboard UI smoke
+        run: |
+          set -euo pipefail
+          bun run ui-smoke -- --out "$RUNNER_TEMP/ui-smoke" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always() && !cancelled()
+        uses: ./.github/actions/check-clean-worktree
+
   # WSL2 Ubuntu 24.04(systemd=true) 환경의 정적 게이트와 전체 테스트 (비필수).
   # 10분가량 걸려 PR에서는 건너뛰고 main push마다 돈다.
   test-wsl:
@@ -345,10 +363,11 @@ jobs:
       - run: bun scripts/check-finding-gate.ts --event "$GITHUB_EVENT_PATH"
 
   # 필수 체크 집계 게이트: 브랜치 보호에서 하위 잡 대신 이 단일 이름만 요구할 수 있다.
+  # 하위 잡은 test-shard·static·e2e-omp-mock·dashboard-smoke다(test/ci-workflow.test.ts가 고정한다).
   ci-required:
     name: ci-required
     if: ${{ always() }}
-    needs: [test-shard, static, e2e-omp-mock]
+    needs: [test-shard, static, e2e-omp-mock, dashboard-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -357,5 +376,7 @@ jobs:
           TEST_RESULT: ${{ needs.test-shard.result }}
           STATIC_RESULT: ${{ needs.static.result }}
           E2E_RESULT: ${{ needs.e2e-omp-mock.result }}
+          DASHBOARD_SMOKE_RESULT: ${{ needs.dashboard-smoke.result }}
         run: |
           test "$TEST_RESULT" = success && test "$STATIC_RESULT" = success && test "$E2E_RESULT" = success
+          test "$DASHBOARD_SMOKE_RESULT" = success
