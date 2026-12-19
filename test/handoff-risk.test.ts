@@ -1320,4 +1320,36 @@ describe("safety-regressions", () => {
 			},
 		);
 	});
+	describe("command wrapper scan cost", () => {
+		const fill = (unit: string) => unit.repeat(Math.floor((HANDOFF_SCAN_BYTES - 8) / unit.length));
+		test.each([
+			["env A=1", `${fill("env A=1 ")}ls`],
+			["sudo -n", `${fill("sudo -n ")}ls`],
+			["timeout 1", `${fill("timeout 1 ")}ls`],
+			["xargs -n1", `${fill("xargs -n1 ")}ls`],
+			["nice -n 1", `${fill("nice -n 1 ")}ls`],
+			["sudo -u ;", `${fill("sudo -u ; ")}ls`],
+		])("64KB of %s stays fast and is not high risk", (_name, brief) => {
+			const started = performance.now();
+			const result = scanHandoffBrief(brief);
+			expect(performance.now() - started).toBeLessThan(1000);
+			expect(result.verdict).not.toBe("high_risk");
+		});
+
+		test.each(["env -i A=1 B=2 reboot", "env -u X A=1 reboot", "env -- A=1 reboot", "env A=1 sudo reboot"])(
+			"%s is still service_control",
+			(brief) => {
+				expect(rulesOf(brief)).toContain("service_control");
+				expect(scanHandoffBrief(brief).verdict).toBe("high_risk");
+			},
+		);
+
+		test("env assignment before a secret path read is still found", () => {
+			expect(rulesOf("env A=1 cat ~/.jabbu/secrets/discord.json")).toContain("secret_path");
+		});
+
+		test.each(["env A=reboot", "env A=1 rebootx"])("%s is not a power command", (brief) => {
+			expect(rulesOf(brief)).not.toContain("service_control");
+		});
+	});
 });

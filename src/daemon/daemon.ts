@@ -66,7 +66,6 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { ingestOwnerText } from "./daemon-owner-ingest";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
-import { refreshPresetBoard } from "./daemon-preset-board";
 import { sweepPromises } from "./daemon-promises";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
@@ -464,7 +463,6 @@ export class Daemon {
 			hostTools: hasHostTools,
 			checkSessionLease,
 			presets: () => this.#options.config.presets,
-			onPresetApplied: (originKey) => void refreshPresetBoard(this.#ctx, originKey),
 			// Only where the board tools are (`#hostToolSet`): a host-tool-capable child of a lane or a peer-bot-free Discord conversation.
 			boardNotice: (originKey) =>
 				!hasHostTools() || this.peerTouched(originKey)

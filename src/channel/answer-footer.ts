@@ -10,5 +10,7 @@ export function answerFooter(
 	footerOf: (threadRef: string, originKey: string, outcome: "done" | "failed") => string | undefined,
 ): string | undefined {
 	if (delivery.keepStatus === true || (delivery.cancelThreadRefs ?? []).includes(delivery.threadRef)) return undefined;
-	return footerOf(delivery.threadRef, delivery.originKey, failureNoticeBody(delivery.body) ? "failed" : "done");
+	const status = footerOf(delivery.threadRef, delivery.originKey, failureNoticeBody(delivery.body) ? "failed" : "done");
+	if (status !== undefined && delivery.presetFooter !== undefined) return `${status} · ${delivery.presetFooter}`;
+	return status ?? delivery.presetFooter;
 }

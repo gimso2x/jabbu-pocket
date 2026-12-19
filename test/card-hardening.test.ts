@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { chartToAscii, tableToAscii, validateCard } from "../src/channel/card";
+import { repeatIssues } from "../src/channel/card-graph";
 
 const el = (type: string, props: Record<string, unknown> = {}, children: string[] = []) => ({ type, props, children });
 const chartSpec = (extra: Record<string, unknown>, type = "bar"): string =>
@@ -79,5 +80,101 @@ describe("chartToAscii", () => {
 		expect(lines[0]).toBe("t");
 		expect(lines[1]).toBe("cat | s");
 		expect(lines[2]).toBe("a   | 1");
+	});
+});
+
+describe("validateCard repeat expansion limit", () => {
+	const run = (spec: unknown) => {
+		const start = performance.now();
+		const result = validateCard(JSON.stringify(spec));
+		return { result, ms: performance.now() - start, issues: result.ok ? [] : result.issues };
+	};
+	const repeatEl = (statePath: unknown, children: string[]) => ({
+		type: "Card",
+		props: {},
+		children,
+		repeat: { statePath },
+	});
+
+	test("a same-path nested repeat chain is rejected quickly with the offending id and the limit", () => {
+		const depth = 100;
+		const elements: Record<string, unknown> = {};
+		for (let i = 0; i < depth; i++) elements[`r${i}`] = repeatEl("/items", [`r${i + 1}`]);
+		elements[`r${depth}`] = el("Text", { text: "x" });
+		const { result, ms, issues } = run({
+			root: "r0",
+			elements,
+			state: { items: Array.from({ length: 1000 }, (_, i) => i) },
+		});
+		expect(result.ok).toBe(false);
+		expect(ms).toBeLessThan(1000);
+		expect(issues.some((m) => /element "r\d+"/.test(m) && m.includes("repeat expansion exceeds limit (4000)"))).toBe(
+			true,
+		);
+	});
+
+	test("a repeat with a huge items array is rejected quickly with its element id", () => {
+		const { result, ms, issues } = run({
+			root: "r",
+			elements: { r: repeatEl("/items", ["leaf"]), leaf: el("Text", { content: "x" }) },
+			state: { items: new Array(2_000_000).fill(0) },
+		});
+		expect(result.ok).toBe(false);
+		expect(ms).toBeLessThan(1000);
+		expect(issues.some((m) => m.includes('element "r"') && m.includes("(4000)"))).toBe(true);
+	});
+
+	test("a repeat with empty children and a huge items array expands nothing and is not walked per item", () => {
+		const { result, ms, issues } = run({
+			root: "r",
+			elements: { r: { ...repeatEl("/items", []), props: { title: "t" } } },
+			state: { items: new Array(2_000_000).fill(0) },
+		});
+		expect(issues).toEqual([]);
+		expect(result.ok).toBe(true);
+		expect(ms).toBeLessThan(1000);
+	});
+
+	test("a non-repeat element with a huge children array is rejected quickly", () => {
+		const { result, ms, issues } = run({
+			root: "c",
+			elements: { c: el("Card", {}, new Array(2_000_000).fill("missing")) },
+		});
+		expect(result.ok).toBe(false);
+		expect(ms).toBeLessThan(1000);
+		expect(issues.some((m) => m.includes('element "c"'))).toBe(true);
+	});
+
+	test("repeatIssues accepts nested 50x50 and 100x20 expansions quickly", () => {
+		for (const [rows, cells] of [
+			[50, 50],
+			[100, 20],
+		] as const) {
+			const start = performance.now();
+			const issues = repeatIssues({
+				root: "outer",
+				elements: {
+					outer: repeatEl("/rows", ["inner"]),
+					inner: repeatEl({ $item: "cells" }, ["leaf"]),
+					leaf: el("Text", { content: "x" }),
+				},
+				state: { rows: Array.from({ length: rows }, () => ({ cells: new Array(cells).fill(0) })) },
+			});
+			expect(issues).toEqual([]);
+			expect(performance.now() - start).toBeLessThan(1000);
+		}
+	});
+
+	test("a nested repeat of 20x20 expansions still validates", () => {
+		const { result } = run({
+			root: "outer",
+			elements: {
+				outer: repeatEl("/rows", ["inner"]),
+				inner: repeatEl({ $item: "cells" }, ["leaf"]),
+				leaf: el("Text", { content: "x" }),
+			},
+			state: { rows: Array.from({ length: 20 }, () => ({ cells: new Array(20).fill(0) })) },
+		});
+		expect(result.ok).toBe(true);
 	});
 });

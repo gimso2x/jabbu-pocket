@@ -6,7 +6,6 @@
 import { applyOriginPreset, matchPresetArg, presetTitle } from "../core/presets";
 import type { HostToolDef } from "../safety/host-tools";
 import type { DaemonContext } from "./daemon-context";
-import { refreshPresetBoard } from "./daemon-preset-board";
 
 /** `!preset`'s reset answer, repeated here because only the tool answers it (the command owns its own copy). */
 const RESET_ANSWER = "↩️ 프리셋을 해제했습니다. 이 대화방의 다음 작업은 config 기본 설정으로 시작합니다.";
@@ -54,7 +53,6 @@ export function buildPresetTool(ctx: DaemonContext, originKey: string): HostTool
 				}
 				applyOriginPreset(store, originKey, pick);
 				ctx.log.info("preset_set", { origin: originKey, preset: pick.kind === "preset" ? pick.name : null });
-				await refreshPresetBoard(ctx, originKey);
 				await ctx.router?.mailbox(originKey)?.stopWhenIdle();
 				if (pick.kind === "reset") return RESET_ANSWER;
 				const chosen = presets[pick.name] ?? {};
