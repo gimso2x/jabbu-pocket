@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli/index";
@@ -100,6 +110,26 @@ describe("FROZEN file", () => {
 	test("an unparseable FROZEN still means frozen (fail closed)", () => {
 		writeFileSync(freezePath(dir), "{not json");
 		expect(readFreeze(dir)).toBeDefined();
+	});
+
+	test("a dangling FROZEN symlink still means frozen (fail closed) and unfreeze clears it", () => {
+		symlinkSync(join(dir, "missing-target"), freezePath(dir));
+		expect(readFreeze(dir)).toEqual({ since: "unknown", reason: "FROZEN unreadable", by: "unknown" });
+		expect(clearFreeze(dir)).toBe(true);
+		expect(readFreeze(dir)).toBeUndefined();
+	});
+
+	// skipIf(isRoot): root bypasses chmod 0o000 so lstat cannot fail with EACCES
+	// biome-ignore format: keeps the reason link on the skip line
+	test.skipIf(isRoot)("an unreadable parent directory fails closed as frozen", () => { // root ignores permission bits, so this setup cannot fail
+		const lockedHome = join(dir, "locked-home");
+		mkdirSync(lockedHome);
+		chmodSync(lockedHome, 0o000);
+		try {
+			expect(readFreeze(lockedHome)).toEqual({ since: "unknown", reason: "FROZEN unreadable", by: "unknown" });
+		} finally {
+			chmodSync(lockedHome, 0o700);
+		}
 	});
 
 	test("the probe re-reads after its cache window, so a freeze or unfreeze lands within seconds", () => {
