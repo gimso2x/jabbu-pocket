@@ -89,8 +89,10 @@ export interface FakeTurnMessage {
 	text: string;
 	/** Assistant messages only: `"stop"` ends the turn's answer, `"toolUse"` precedes a tool call. */
 	stopReason?: "stop" | "toolUse";
-	/** Assistant messages only: names of the tools it calls, as omp `{ type: "toolCall", name }` content blocks. */
-	toolCalls?: readonly string[];
+	/** Assistant messages only: names or call specs rendered as omp `{ type: "toolCall", id, name, arguments }` blocks. */
+	toolCalls?: readonly (string | { id?: string; name: string; arguments?: Record<string, unknown> })[];
+	/** Tool result messages only: id of the matching tool call block. */
+	toolCallId?: string;
 }
 
 export const FAKE_MODELS = ["fake/alpha", "fake/beta"] as const;
@@ -273,11 +275,18 @@ export class FakeOmpDriver implements OmpSessionDriver {
 		for (const step of steps) {
 			const content = [
 				{ type: "text", text: step.text },
-				...(step.toolCalls ?? []).map((name, i) => ({ type: "toolCall", id: `call-${i}`, name, arguments: {} })),
+				...(step.toolCalls ?? []).map((call, i) =>
+					typeof call === "string"
+						? { type: "toolCall", id: `call-${i}`, name: call, arguments: {} }
+						: { type: "toolCall", id: call.id ?? `call-${i}`, name: call.name, arguments: call.arguments ?? {} },
+				),
 			];
-			const message = step.stopReason
-				? { role: step.role, content, stopReason: step.stopReason }
-				: { role: step.role, content };
+			const message = {
+				role: step.role,
+				content,
+				...(step.stopReason === undefined ? {} : { stopReason: step.stopReason }),
+				...(step.toolCallId === undefined ? {} : { toolCallId: step.toolCallId }),
+			};
 			this.#append({ type: "message", message });
 			if (this.#options.messageEvents) this.#emit({ type: "message_end", message });
 			if (step.role === "assistant" && step.text !== "") last = step.text;

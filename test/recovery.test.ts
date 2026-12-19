@@ -661,6 +661,100 @@ describe("recovery", () => {
 		expect(bodies()).toEqual([CONTINUE_NOTICE]);
 	});
 
+	async function cutScriptedTurn(
+		id: string,
+		text: string,
+		script: () => FakeTurnMessage[],
+	): Promise<{ opRef: string }> {
+		const driver = new FakeOmpDriver({
+			sessionDir: SESSION_DIR,
+			store: sessions,
+			holdTurns: true,
+			messageEvents: true,
+			script,
+		});
+		await driver.start();
+		await driver.openSession();
+		const leaf = await driver.leafId();
+		const opRef = await driver.prompt(text);
+		dispatchedRow(id, text, { opRef, entryCursor: leaf });
+		await driver.untilScripted();
+		driver.crash(137);
+		await driver.stop();
+		return { opRef };
+	}
+
+	test("a cut turn names only unanswered tool calls with redacted, clipped args", async () => {
+		const ghToken = ["ghp", "A".repeat(36)].join("_");
+		const longTail = "z".repeat(320);
+		const { opRef } = await cutScriptedTurn("u1", "배포 점검", () => [
+			{
+				role: "assistant",
+				text: "",
+				stopReason: "toolUse",
+				toolCalls: [{ id: "done-1", name: "read", arguments: { path: "README.md" } }],
+			},
+			{ role: "toolResult", text: "ok", toolCallId: "done-1" },
+			{
+				role: "assistant",
+				text: "",
+				stopReason: "toolUse",
+				toolCalls: [
+					{ id: "open-1", name: "bash", arguments: { command: `curl -H xoxb-TEST-0 ${ghToken} ${longTail}` } },
+					{ id: "open-2", name: "wait", arguments: {} },
+				],
+			},
+		]);
+		writeCut([{ originKey: ORIGIN, opRef }]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		const textRef = store.getInbound("cut-u1")?.textRef ?? "";
+		expect(textRef).toContain("직전 턴의 미응답 도구 호출");
+		expect(textRef).not.toContain("README.md");
+		expect(textRef).not.toContain("xoxb-TEST-0");
+		expect(textRef).not.toContain(ghToken);
+		expect(textRef).toContain("- bash ");
+		expect(textRef).toContain("…");
+		expect(textRef).toContain("\n- wait");
+	});
+
+	test("unanswered tool calls match duplicate ids FIFO and cap the list at 8 with overflow count", async () => {
+		const { opRef } = await cutScriptedTurn("u2", "반복 호출", () => [
+			{
+				role: "assistant",
+				text: "",
+				stopReason: "toolUse",
+				toolCalls: [{ id: "call-0", name: "first_done", arguments: { step: 1 } }],
+			},
+			{
+				role: "assistant",
+				text: "",
+				stopReason: "toolUse",
+				toolCalls: Array.from({ length: 10 }, (_, i) => ({
+					id: i === 0 ? "call-0" : `open-${i}`,
+					name: `tool_${i}`,
+				})),
+			},
+			{ role: "toolResult", text: "ok", toolCallId: "call-0" },
+		]);
+		writeCut([{ originKey: ORIGIN, opRef }]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		const textRef = store.getInbound("cut-u2")?.textRef ?? "";
+		expect(textRef).not.toContain("first_done");
+		for (let i = 0; i < 8; i++) expect(textRef).toContain(`- tool_${i}`);
+		expect(textRef).not.toContain("- tool_8");
+		expect(textRef).toContain("- 외 2건");
+	});
+
+	test("a cut turn with only answered tool calls keeps CONTINUE_PROMPT unchanged", async () => {
+		const { opRef } = await cutScriptedTurn("u3", "도구 완료", () => [
+			{ role: "assistant", text: "", stopReason: "toolUse", toolCalls: [{ id: "done-1", name: "read" }] },
+			{ role: "toolResult", text: "ok", toolCallId: "done-1" },
+		]);
+		writeCut([{ originKey: ORIGIN, opRef }]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		expect(store.getInbound("cut-u3")?.textRef).toBe(CONTINUE_PROMPT);
+	});
+
 	test("an unknown turn is never resumed from the cut record: it may already have finished (r66 F5)", async () => {
 		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: true, cursor: () => "e-does-not-exist" });
 		writeCut([{ originKey: ORIGIN, opRef }]);

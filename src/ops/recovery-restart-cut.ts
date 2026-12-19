@@ -5,7 +5,11 @@ import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, write
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
 import { CUT_CALL_CHECK } from "../core/restart-check";
+import { isTurnPromptFor } from "../core/types";
 import type { Logger } from "../log";
+import { entryText, type OmpEntry } from "../omp/driver";
+import { isRecord } from "../omp/type-guards";
+import { redact } from "../redact";
 
 /** `<home>/restart-cut.json`: the turns a planned restart (`apply` past its drain cut limit) cut off. */
 export const RESTART_CUT_FILE = "restart-cut.json";
@@ -101,11 +105,106 @@ export function readRestartCut(homeDir: string, now: number, log: Logger): Map<s
 	return byOpRef;
 }
 
-/** The resume prompt: the fixed text, the cancelled approval card, then one line per git index lock left behind. */
-export function continuePrompt(approval: string | undefined, lockFiles: readonly string[]): string {
+const MAX_UNANSWERED_CALLS = 8;
+const UNANSWERED_ARGS_CHARS = 240;
+
+interface UnansweredToolCall {
+	name: string;
+	args?: string;
+}
+
+interface UnansweredToolCalls {
+	calls: UnansweredToolCall[];
+	overflow: number;
+}
+
+function formatCallArgs(raw: unknown): string | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	let serialized: string;
+	if (typeof raw === "string") {
+		serialized = raw;
+	} else {
+		try {
+			serialized = JSON.stringify(raw);
+		} catch {
+			// catch-ok: entries are JSON-parsed records; unserializable test payloads omit args
+			return undefined;
+		}
+		if (serialized === "{}" || serialized === "[]") return undefined;
+	}
+	const clean = redact(serialized).replace(/\s+/g, " ").trim();
+	if (clean === "") return undefined;
+	const clipped = cutCodePointSafe(clean, UNANSWERED_ARGS_CHARS);
+	return clipped.length < clean.length ? `${clipped}…` : clipped;
+}
+
+/**
+ * Extracts unanswered assistant tool calls (`toolCall` / `tool_use`) after `promptText` in FIFO id order, matching
+ * `toolResult.toolCallId` and user `tool_result.tool_use_id` blocks. Caps the list at `MAX_UNANSWERED_CALLS` and
+ * redacts/clips arguments before returning.
+ */
+export function unansweredToolCalls(entries: readonly OmpEntry[], promptText: string): UnansweredToolCalls {
+	const promptAt = entries.findIndex(
+		(entry) =>
+			entry.type === "message" && entry.message?.role === "user" && isTurnPromptFor(entryText(entry), promptText),
+	);
+	if (promptAt === -1) return { calls: [], overflow: 0 };
+	const open: Array<{ id?: string; name: string; args?: string }> = [];
+	const consume = (id: string): void => {
+		const idx = open.findIndex((item) => item.id === id);
+		if (idx !== -1) open.splice(idx, 1);
+	};
+	for (const entry of entries.slice(promptAt + 1)) {
+		if (entry.type !== "message" || !isRecord(entry.message)) continue;
+		const msg: Record<string, unknown> = entry.message;
+		if (msg.role === "assistant" && Array.isArray(msg.content)) {
+			for (const block of msg.content) {
+				if (!isRecord(block)) continue;
+				if ((block.type === "toolCall" || block.type === "tool_use") && typeof block.name === "string") {
+					const name = block.name.replace(/\s+/g, " ").trim();
+					if (name === "") continue;
+					const id = typeof block.id === "string" && block.id !== "" ? block.id : undefined;
+					const args = formatCallArgs(block.arguments ?? block.input);
+					open.push({ ...(id === undefined ? {} : { id }), name, ...(args === undefined ? {} : { args }) });
+				}
+			}
+		} else if (msg.role === "toolResult" && typeof msg.toolCallId === "string" && msg.toolCallId !== "") {
+			consume(msg.toolCallId);
+		} else if (msg.role === "user" && Array.isArray(msg.content)) {
+			for (const block of msg.content) {
+				if (
+					isRecord(block) &&
+					block.type === "tool_result" &&
+					typeof block.tool_use_id === "string" &&
+					block.tool_use_id !== ""
+				) {
+					consume(block.tool_use_id);
+				}
+			}
+		}
+	}
+	const calls = open
+		.slice(0, MAX_UNANSWERED_CALLS)
+		.map(({ name, args }) => (args === undefined ? { name } : { name, args }));
+	return { calls, overflow: Math.max(0, open.length - calls.length) };
+}
+
+/** The resume prompt: the fixed text, the cancelled approval card, git index locks, then unanswered tool calls. */
+export function continuePrompt(
+	approval: string | undefined,
+	lockFiles: readonly string[],
+	unanswered?: UnansweredToolCalls,
+): string {
 	const lines = [CONTINUE_PROMPT];
 	if (approval !== undefined)
 		lines.push(`직전 승인 카드(${cutCodePointSafe(approval.replace(/\s+/g, " ").trim(), 120)})는 취소됐습니다`);
 	for (const lock of lockFiles) lines.push(`잠금 파일 있음: ${lock} — 다른 git 프로세스가 없는지 확인한 뒤 처리하세요`);
+	if (unanswered !== undefined && unanswered.calls.length > 0) {
+		lines.push("직전 턴의 미응답 도구 호출(완료 여부 불명 — 다시 실행하기 전에 상태를 먼저 확인하세요):");
+		for (const call of unanswered.calls) {
+			lines.push(call.args === undefined ? `- ${call.name}` : `- ${call.name} ${call.args}`);
+		}
+		if (unanswered.overflow > 0) lines.push(`- 외 ${unanswered.overflow}건`);
+	}
 	return lines.join("\n");
 }
