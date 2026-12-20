@@ -600,7 +600,7 @@ export class Daemon {
 		for (const binding of this.#options.channels) {
 			const adapter = binding.createAdapter({
 				core,
-				deliveries: deliverySources(store, config, crash)(binding.port.platform),
+				deliveries: deliverySources(store, () => this.#options.config, crash)(binding.port.platform),
 				clock: this.#clock,
 				log,
 				config,

@@ -44,4 +44,5 @@ export const ROOT_KEYS = new Set([
 	"timezone",
 	"promptLanguage",
 	"apply",
+	"tern",
 ]);
