@@ -244,6 +244,7 @@ export async function answerForm(
 		answers[index] = read.answer;
 		touched = true;
 		warnings.delete(index);
+		recordFormClicks(broker, origin.originKey, field, read.answer);
 		if (answers.every((answer) => answer !== undefined)) {
 			const refused = firstProblem(form, answers);
 			if (refused !== undefined) {
@@ -259,6 +260,19 @@ export async function answerForm(
 			if (nextOpen !== -1)
 				await card.notice(nextFieldNotice(form, index, read.answer, nextOpen, buttoned.has(nextOpen)));
 		}
+	}
+}
+
+/** Records option labels the owner directly confirmed on a form card; deadline auto-picks and free-text Other never land here. */
+function recordFormClicks(broker: ApprovalBroker, originKey: string, field: FormField, answer: FormAnswer): void {
+	if (field.kind !== "choice" || !("checked" in answer) || answer.other !== undefined) return;
+	if (isToggle(field)) {
+		broker.ownerClicks.record(originKey, answer.checked.length > 0 ? "예" : "아니오");
+		return;
+	}
+	for (const option of answer.checked) {
+		const label = labelOf(field, option);
+		if (label !== "") broker.ownerClicks.record(originKey, label);
 	}
 }
 
