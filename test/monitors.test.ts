@@ -29,8 +29,10 @@ import {
 	type MonitorEventRow,
 	nextFireOf,
 	openMonitorLedger,
+	RETRY_BACKOFF_MS,
 	specOfRow,
 } from "../src/monitors/ledger";
+import { MONITOR_RESET_BACKOFF_CAP_MS } from "../src/monitors/retry-policy";
 import { CATCHUP_MAX_SLOTS, MAX_SKIPPED_RECORDED_PER_TICK, MonitorScheduler } from "../src/monitors/scheduler";
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
 import {
@@ -3072,4 +3074,85 @@ describe("monitors-boundaries", () => {
 			expect(row?.attempts).toBe(1);
 		},
 	);
+
+	test.each([
+		["auth", "[turn failed] 401 invalid api key — 다시 확인하세요"],
+		["model_rejected", "[turn failed] model_not_found: bad/m — 다른 모델로 바꾸세요"],
+		["payload_too_large", "[turn failed] 413 Payload Too Large — 첨부를 줄이세요"],
+		["request_too_large_429", "[turn failed] 429 Request too large for gpt-4o on TPM — 첨부를 줄이세요"],
+		["billing_402", "[turn failed] 402 Payment Required — 결제 확인"],
+		["billing_hard_limit", "[turn failed] billing_hard_limit_reached — 결제 확인"],
+	] as const)("permanent failure (%s) settles as failed_no_retry on attempt 1 with owner notice", (_label, error) => {
+		const { store } = rig;
+		store.setOwnerHome(OWNER_HOME);
+		const { event } = dispatchedEvent(`perm-${_label}`);
+
+		const notice = store.failMonitorEvent(event.eventId, error);
+		expect(notice).toBeDefined();
+		const row = store.monitors.getEvent(event.eventId);
+		expect(row?.stage).toBe("failed_no_retry");
+		expect(row?.attempts).toBe(1);
+		expect(row?.nextAttemptAt).toBeNull();
+	});
+
+	test("soft-throttle 403 and provider_limit reset hints extend backoff up to 6h cap while keeping floor and max attempts", () => {
+		const { store, clock } = rig;
+		store.setOwnerHome(OWNER_HOME);
+
+		const failAt = (name: string, error: string, options?: { retry?: boolean; minDelayMs?: number }) => {
+			const { event } = dispatchedEvent(name);
+			const now = clock.now();
+			const notice = store.failMonitorEvent(event.eventId, error, options);
+			return { notice, row: store.monitors.getEvent(event.eventId), now };
+		};
+
+		const soft403 = failAt("soft403", "[turn failed] HTTP 403 (reset after 2h)");
+		expect(soft403.notice).toBeUndefined();
+		expect(soft403.row?.stage).toBe("failed");
+		expect(soft403.row?.nextAttemptAt).toBe(soft403.now + 2 * HOUR);
+
+		const resets2h30 = failAt("resets-2h30", "[turn failed] agy rate limited (429): Resets in 2h30m");
+		expect(resets2h30.row?.stage).toBe("failed");
+		expect(resets2h30.row?.nextAttemptAt).toBe(resets2h30.now + 150 * MINUTE);
+
+		const retryMs = failAt("retry-ms", "[turn failed] 429 rate limited retry-after-ms=7200000");
+		expect(retryMs.row?.stage).toBe("failed");
+		expect(retryMs.row?.nextAttemptAt).toBe(retryMs.now + 2 * HOUR);
+
+		const clamped = failAt("clamped", "[turn failed] 429 usage limit Resets in 3d");
+		expect(clamped.row?.stage).toBe("failed");
+		expect(clamped.row?.nextAttemptAt).toBe(clamped.now + MONITOR_RESET_BACKOFF_CAP_MS);
+
+		const floored = failAt("floored", "[turn failed] 429 retry-after: 30");
+		expect(floored.row?.stage).toBe("failed");
+		expect(floored.row?.nextAttemptAt).toBe(floored.now + (RETRY_BACKOFF_MS[0] ?? 0));
+
+		const explicitMin = failAt("explicit-min", "[turn failed] temporary glitch", { minDelayMs: 90 * MINUTE });
+		expect(explicitMin.row?.stage).toBe("failed");
+		expect(explicitMin.row?.nextAttemptAt).toBe(explicitMin.now + 90 * MINUTE);
+
+		const explicitClamped = failAt("explicit-clamped", "[turn failed] temporary glitch", {
+			minDelayMs: 12 * HOUR,
+		});
+		expect(explicitClamped.row?.stage).toBe("failed");
+		expect(explicitClamped.row?.nextAttemptAt).toBe(explicitClamped.now + MONITOR_RESET_BACKOFF_CAP_MS);
+
+		// Attempt 4 still terminates even with a reset hint.
+		const finalEv = dispatchedEvent("attempt-4");
+		for (let i = 1; i <= 3; i += 1) {
+			expect(store.monitors.settleFailed(finalEv.event.eventId, "[turn failed] 429 Resets in 2h")?.terminal).toBe(
+				false,
+			);
+			expect(
+				store.monitors.markDispatched(
+					finalEv.event.eventId,
+					`monitor:${finalEv.monitor.id}:${finalEv.event.eventId}:${i + 1}`,
+				),
+			).toBe(true);
+		}
+		const fourth = store.monitors.settleFailed(finalEv.event.eventId, "[turn failed] 429 Resets in 2h");
+		expect(fourth?.terminal).toBe(true);
+		expect(fourth?.event.stage).toBe("failed_no_retry");
+		expect(fourth?.event.nextAttemptAt).toBeNull();
+	});
 });
