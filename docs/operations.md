@@ -131,6 +131,15 @@ jabbu-pocket apply                          # sync → drain → 재시작
 
 agy 드라이버는 이 설정을 쓰지 않습니다.
 
+## 외부 omp·Tern 공존과 세션 handoff
+
+Tern은 선택 사항입니다. 설치하지 않아도 Discord 대화·CLI·작업 레인은 그대로 동작합니다. 외부에서 띄운 대화형 `omp`(Tern pane 포함)가 같은 세션 파일을 잡고 있을 때 잡부가 그 파일을 덮어쓰지 않도록 세션 소유권을 먼저 확인합니다.
+
+- **세션 소유권(lease)**: `omp session lease --json`으로 세션 파일의 소유를 읽기 전용으로 확인합니다(`src/omp/session-lease.ts`). 외부 대화형 `omp`와 잡부 `omp --mode rpc-ui` 자식 모두 `held`로 감지하며, 확신할 수 없으면(`unknown`·`timed_out`·조회 실패) fail-closed로 멈춥니다. `src/core/mailbox-session-guard.ts`·`src/core/mailbox-boot-proof.ts`·`src/daemon/recovery.ts`가 이 판정으로 세션을 재개하지 않거나 턴을 보류합니다.
+- **attach 중 모델 heal 차단**: 세션에서 사라진 모델을 대체 모델로 고치는 `healSessionFileFor`는 `.jsonl` 파일을 쓰기 전에 같은 lease를 확인합니다. `status`가 `free`가 아니거나 확인이 예외를 내면 세션 파일과 백업을 건드리지 않고 `model_file_heal_skipped_lease`(`status`·`detail`) 경고를 남긴 뒤 건너뜁니다. `session lease`를 모르는 구버전 `omp`는 `unsupported_subcommand`로 `free`를 내므로 기존처럼 heal합니다.
+- **handoff**: `jabbu-pocket lanes attach <레인 ID>`는 데몬이 그 레인의 턴과 omp 자식을 멈춘 뒤 터미널의 `omp --resume`에 세션 파일을 넘깁니다. 터미널 omp를 끝내면 레인이 돌아와 이어 갑니다(`--keep-paused`면 멈춘 채). 넘겨준 동안 잡부는 그 세션의 lease가 잡혀 있어 재개·heal을 하지 않습니다.
+- **호스트 세션 상한(`hostSessionCeiling`)**: `/proc` argv를 1차로 `omp`와 `--mode`가 들어 있는지 거른 뒤(`realProcCmdlines`), 2차로 인자 하나의 basename이 `omp`이면서 공백으로 분리된 인자 쌍 `--mode rpc`·`--mode rpc-ui`인지 확인합니다(`isOmpRpcArgv`). 대화형 `omp --resume`은 집계하지 않고, 실제 호스트 자원을 쓰는 Tern 자식 `tern-ask`(`--mode rpc --no-session`)·`tern-carly`(`--mode rpc --no-tools`)는 상한에 포함합니다. `0`이면 이 검사를 끕니다.
+
 ## 동결(킬스위치)
 
 `jabbu-pocket freeze --reason "…"`는 `~/.jabbu/FROZEN`(JSON: `since`, `reason`, `by`, 0600)을 씁니다. 데몬이 2초 안에 다시 읽어 재시작이 필요 없습니다. 동결 중:

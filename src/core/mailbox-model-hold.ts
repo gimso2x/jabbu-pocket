@@ -4,6 +4,7 @@ import type { PresetConfig } from "../config-presets";
 import type { Logger } from "../log";
 import type { OmpEvent, OmpSessionDriver } from "../omp/driver";
 import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";
+import type { SessionLeaseCheck } from "../omp/session-lease";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
@@ -240,7 +241,7 @@ export class ModelHold {
 
 /** Rewrites a removed session model to the fallback after backing up the original session file; tells `threadRef`. */
 export async function healSessionFileFor(
-	deps: HoldDeps & Pick<MailboxDeps, "sessionBackupsRoot">,
+	deps: HoldDeps & Pick<MailboxDeps, "sessionBackupsRoot" | "checkSessionLease">,
 	threadRef?: string,
 ): Promise<HealedSessionModel | undefined> {
 	const { store, log, originKey, sessionBackupsRoot } = deps;
@@ -251,6 +252,23 @@ export async function healSessionFileFor(
 	if (fallback === undefined) return undefined;
 	const file = origin.sessionFile ?? newestSessionFile(origin.sessionDir);
 	if (file === undefined) return undefined;
+	if (deps.checkSessionLease !== undefined && file.endsWith(".jsonl")) {
+		let lease: SessionLeaseCheck;
+		try {
+			lease = await deps.checkSessionLease(originKey, file);
+		} catch (error) {
+			lease = { status: "unknown", detail: String(error) };
+		}
+		if (lease.status !== "free") {
+			log.warn("model_file_heal_skipped_lease", {
+				origin: originKey,
+				file,
+				status: lease.status,
+				...(lease.detail === undefined ? {} : { detail: lease.detail }),
+			});
+			return undefined;
+		}
+	}
 	try {
 		const healed = healSessionModelFile(file, fallback, join(sessionBackupsRoot, originDirName(originKey)));
 		if (healed !== undefined) {

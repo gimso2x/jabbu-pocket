@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import type { PresetConfig } from "../src/config-presets";
 import { isRefusalFallbackReason, parseFallbackSelector } from "../src/core/mailbox-fallback";
-import { sameModelBase } from "../src/core/mailbox-model-hold";
+import { healSessionFileFor, sameModelBase } from "../src/core/mailbox-model-hold";
 import { recordPresetFailure } from "../src/core/mailbox-session-guard";
 import { applyOriginSettings } from "../src/core/mailbox-settings";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
@@ -12,6 +12,7 @@ import { presetCursorKey } from "../src/core/presets";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger, type Logger } from "../src/log";
 import { OmpDriverError, type OmpOpenResult, type OmpState } from "../src/omp/driver";
+import type { SessionLeaseCheck } from "../src/omp/session-lease";
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
@@ -1181,6 +1182,103 @@ describe("mailbox-model-hold", () => {
 			expect(warnings[0]?.text).toContain("zai/glm-5.3");
 			await settle(router, restarted);
 		});
+	});
+
+	describe("healSessionFileFor", () => {
+		let dir: string;
+		let store: Store;
+		let lines: string[];
+		let log: Logger;
+		let file: string;
+		const clock = new FakeClock();
+
+		const savedSessionText = (model: string): string =>
+			`${[
+				'{"type":"session","version":1,"id":"5eed0000","timestamp":"2026-10-26T00:00:00.000Z","cwd":"/tmp"}',
+				'{"type":"message","id":"e1","parentId":null,"timestamp":"2026-10-27T08:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"이전 턴"}]}}',
+				JSON.stringify({
+					type: "model_change",
+					id: "e2",
+					parentId: "e1",
+					timestamp: "2026-10-27T09:00:00.000Z",
+					model,
+					role: "default",
+				}),
+			].join("\n")}\n`;
+
+		const filesInBackups = (): string[] => {
+			const root = join(dir, "session-backups");
+			return existsSync(root) ? readdirSync(root, { recursive: true }).map(String) : [];
+		};
+
+		const healWith = (lease: (originKey: string, sessionFile: string) => Promise<SessionLeaseCheck>) =>
+			healSessionFileFor({
+				store,
+				log,
+				originKey: ORIGIN,
+				sessionBackupsRoot: join(dir, "session-backups"),
+				checkSessionLease: lease,
+			});
+
+		beforeEach(() => {
+			dir = tempDir("jabbu-heal-lease-");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
+			lines = [];
+			log = createLogger({ sink: (line) => lines.push(line), clock, redact });
+			const sessionDir = sessionDirFor(join(dir, "sessions"), ORIGIN, 1);
+			store.ensureOrigin(ORIGIN, sessionDir);
+			store.setOriginSettings(ORIGIN, { model: GLM });
+			mkdirSync(sessionDir, { recursive: true });
+			file = join(sessionDir, "2026-10-27T09-00-00-000Z_5eed0000.jsonl");
+			writeFileSync(file, savedSessionText(OPUS));
+		});
+
+		afterEach(() => store.close());
+
+		test.each([
+			["held", "omp_session_held"],
+			["unknown", "session_header_unreadable"],
+			["timed_out", "timeout"],
+		] as const)("a %s lease leaves the session and backups untouched and warns", async (status, detail) => {
+			const before = readFileSync(file, "utf8");
+			const healed = await healWith(async () => ({ status, detail }));
+			expect(healed).toBeUndefined();
+			expect(readFileSync(file, "utf8")).toBe(before);
+			expect(filesInBackups()).toEqual([]);
+			expect(lines.some((line) => line.includes("model_file_healed"))).toBe(false);
+			const skipped = lines.find((line) => line.includes("event=model_file_heal_skipped_lease"));
+			expect(skipped).toBeDefined();
+			expect(skipped).toContain(`status=${status}`);
+			expect(skipped).toContain(`detail=${detail}`);
+		});
+
+		test("a throwing lease check fails closed as unknown and warns with the error", async () => {
+			const before = readFileSync(file, "utf8");
+			const healed = await healWith(async () => {
+				throw new Error("lease probe failed");
+			});
+			expect(healed).toBeUndefined();
+			expect(readFileSync(file, "utf8")).toBe(before);
+			expect(filesInBackups()).toEqual([]);
+			const skipped = lines.find((line) => line.includes("event=model_file_heal_skipped_lease"));
+			expect(skipped).toBeDefined();
+			expect(skipped).toContain("status=unknown");
+			expect(skipped).toContain("lease probe failed");
+		});
+
+		test.each([undefined, "unsupported_subcommand"] as const)(
+			"a free lease (detail: %s) heals the removed model and keeps a backup",
+			async (detail) => {
+				const healed = await healWith(async () =>
+					detail === undefined ? { status: "free" } : { status: "free", detail },
+				);
+				expect(healed).toEqual({ file, from: OPUS, to: GLM });
+				expect(readFileSync(file, "utf8")).toContain(`"model":"${GLM}"`);
+				expect(filesInBackups().some((name) => name.endsWith(".jsonl"))).toBe(true);
+				expect(lines.some((line) => line.includes("event=model_file_healed"))).toBe(true);
+				expect(lines.some((line) => line.includes("model_file_heal_skipped_lease"))).toBe(false);
+			},
+		);
 	});
 });
 
