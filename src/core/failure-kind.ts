@@ -47,6 +47,14 @@ export function formatResetHint(resetAt: string): string {
 export function classifyFailure(reason: string): FailureClassification {
 	if (reason.startsWith(STUCK_LOOP_PREFIX)) return { kind: "stuck_loop" };
 	if (p.PROMPT_FINGERPRINT_REJECTED.test(reason)) return { kind: "unknown" };
+	if (
+		p.REQUEST_TOO_LARGE_FOR.test(reason) &&
+		!p.isBillingExhausted(reason) &&
+		!p.CONTEXT_OVERFLOW.test(reason) &&
+		!p.isAuthError(reason)
+	) {
+		return { kind: "payload_too_large" };
+	}
 	if (p.isBillingExhausted(reason) || p.PROVIDER_LIMIT.test(reason)) {
 		const limitScope = p.classifyLimitScope(reason);
 		const resetAt = extractResetAt(reason);

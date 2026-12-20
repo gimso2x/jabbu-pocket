@@ -9,7 +9,10 @@ export const HTTP_402 =
 	/(?:^|[[(])402(?=\s*(?:$|[\]):,-]|payment|billing|credit|insufficient|quota|error))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)402\b|\b402\s+(?:payment[\s_-]?required|insufficient|credit|billing)\b/i;
 
 const BILLING_WORDING =
-	/insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required/i;
+	/insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required|billing[\s_-]?hard[\s_-]?limit(?:[\s_-]?reached)?/i;
+
+const DAILY_LIMIT =
+	/\b(?:requests?|tokens?)[\s_-]+per[\s_-]+day\b|\bfree-models-per-day\b|\bdaily[\s_-]+(?:limit|quota|cap)\b|\b[rt]pd\b/i;
 
 const USAGE_CAPPED =
 	/usage[\s_-]?(?:limit|cap)|quota(?:\s+(?:exceeded|exhausted|reached))?|limit\s+exhausted|weekly\s+limit|monthly\s+limit|쿼터\s*초과/i;
@@ -48,7 +51,10 @@ export const PROMPT_FINGERPRINT_REJECTED = /\bagy prompt rejected\b|prompt finge
 
 /** Provider usage/rate limits (429, rate-limit, too many requests, usage limit, quota, billing exhaustion). */
 export const PROVIDER_LIMIT =
-	/\b429\b|rate[\s_-]?limit|too\s+many\s+requests|usage[\s_-]?(?:limit|cap)|limit\s+exhausted|quota|쿼터\s*초과|resource[\s_-]?exhausted|throttl|insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required/i;
+	/\b429\b|rate[\s_-]?limit|too\s+many\s+requests|usage[\s_-]?(?:limit|cap)|limit\s+exhausted|quota|쿼터\s*초과|resource[\s_-]?exhausted|throttl|insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required|billing[\s_-]?hard[\s_-]?limit(?:[\s_-]?reached)?|(?:requests?|tokens?)[\s_-]+per[\s_-]+day|free-models-per-day|daily[\s_-]+(?:limit|quota|cap)/i;
+
+/** OpenAI-style 429 `"Request too large for <model> ... on tokens per min (TPM)"`: single-request size exceeds model limit. */
+export const REQUEST_TOO_LARGE_FOR = /\brequest\s+too\s+large\s+for\b/i;
 
 export const CONTEXT_OVERFLOW =
 	/context[\s_-]?(?:length|window|limit|size)|maximum\s+(?:context|prompt\s+length)|(?:prompt|input)\s+is\s+too\s+long|too\s+many\s+tokens|input\s+token\s+count[^.\n]{0,40}exceeds|reduce\s+the\s+length\s+of\s+the\s+(?:messages|prompt|input)/i;
@@ -88,6 +94,8 @@ const RESET_AT_PATTERN = new RegExp(`resets?\\s+at\\s+(${ISO_TIMESTAMP}|\\d{1,2}
 const RETRY_AFTER_ISO_PATTERN = new RegExp(`\\bretry[-_\\s]after\\s*[:=]\\s*(${ISO_TIMESTAMP})`, "i");
 const RESET_AT_KV_ISO_PATTERN = new RegExp(`\\b(?:resets?_at)["']?\\s*[:=]\\s*["']?(${ISO_TIMESTAMP})["']?`, "i");
 const RESET_AT_EPOCH_PATTERN = /\b(?:resets?_at)["']?\s*[:=]\s*["']?(\d{10,16}(?:\.\d{1,6})?)["']?(?=$|[\s,}\])"';])/gi;
+const NUMERIC_MS_PATTERN =
+	/\bretry[-_]after[-_]ms["']?\s*[:=]\s*["']?(\d{1,10}(?:\.\d{1,6})?)["']?(?=$|[\s,}\])"';])/gi;
 const NUMERIC_SECONDS_PATTERN =
 	/\b(?:resets?_in_seconds|retry[-_]after)["']?\s*[:=]\s*["']?(\d{1,7}(?:\.\d{1,6})?)["']?(?=$|[\s,}\])"';])/gi;
 const DURATION_EXPR =
@@ -129,7 +137,7 @@ export function isPayloadTooLarge(reason: string): boolean {
 
 /** Splits `provider_limit` into durable `quota` vs short-window `rate_limited`; defaults conservatively to `quota`. */
 export function classifyLimitScope(reason: string): ProviderLimitScope {
-	if (isBillingExhausted(reason)) return "quota";
+	if (isBillingExhausted(reason) || DAILY_LIMIT.test(reason)) return "quota";
 	if (SHORT_WINDOW_RATE_LIMIT.test(reason)) return "rate_limited";
 	if (THROTTLED.test(reason) && !USAGE_CAPPED.test(reason)) return "rate_limited";
 	return "quota";
@@ -143,6 +151,17 @@ function extractEpochResetIso(reason: string): string | undefined {
 			raw >= 1e9 && raw < 1e11 ? Math.round(raw * 1000) : raw >= 1e12 && raw < 1e14 ? Math.round(raw) : undefined;
 		if (ms === undefined) continue;
 		return new Date(ms).toISOString();
+	}
+	return undefined;
+}
+
+function extractNumericResetMs(reason: string): string | undefined {
+	for (const match of reason.matchAll(NUMERIC_MS_PATTERN)) {
+		const ms = Number(match[1]);
+		if (!Number.isFinite(ms) || ms <= 0) continue;
+		const rounded = Math.round(ms);
+		if (rounded <= 0) continue;
+		return rounded < 1000 ? `${rounded}ms 뒤` : `${rounded / 1000}s 뒤`;
 	}
 	return undefined;
 }
@@ -164,5 +183,5 @@ export function extractResetDurationOrTime(reason: string): string | undefined {
 	if (epochIso !== undefined) return epochIso;
 	const inMatch = RESET_IN_PATTERN.exec(reason) ?? RETRY_IN_PATTERN.exec(reason);
 	if (inMatch?.[1] !== undefined) return `${inMatch[1].trim().slice(0, 40)} 뒤`;
-	return extractNumericResetSeconds(reason);
+	return extractNumericResetMs(reason) ?? extractNumericResetSeconds(reason);
 }

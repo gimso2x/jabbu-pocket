@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ChannelAdapter } from "../src/channel/adapter";
+import { ChannelRegistry } from "../src/channel/registry";
 import { classifyFailure, exitReason, formatResetHint, PROVIDER_LIMIT } from "../src/core/failure-kind";
 import { ownerFailureTail, toolFreeFailureTail } from "../src/core/failure-notice";
 import {
@@ -21,6 +23,8 @@ import {
 } from "../src/core/mailbox";
 import { STUCK_LOOP_PREFIX, stuckCancelReason } from "../src/core/stuck";
 import { COMMAND_TEXT } from "../src/core/types";
+import type { DaemonContext } from "../src/daemon/daemon-context";
+import { notifyProviderLimit } from "../src/daemon/daemon-owner-post";
 import { DaemonStore } from "../src/daemon/daemon-store";
 import {
 	formatGateClosedNotice,
@@ -36,8 +40,10 @@ import { createLogger } from "../src/log";
 import type { Gate } from "../src/ops/gates";
 import { parseResetAtMs } from "../src/ops/quota-recovery";
 import { redact } from "../src/redact";
-import { OWNER_DM } from "./helpers/bot-home";
+import { makeHome, OWNER_DM } from "./helpers/bot-home";
+import { testDaemonOptions } from "./helpers/disk";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver } from "./helpers/fake-driver";
 
 describe("classifyFailure", () => {
 	test("provider_limit: zai 429 with reset timestamp extracts kind, limitScope=quota, and resetAt", () => {
@@ -921,5 +927,158 @@ describe("extractResetDurationOrTime numeric and JSON fields", () => {
 		expect(extractResetDurationOrTime('429 {"resets_in_seconds":-5}')).toBeUndefined();
 		expect(extractResetDurationOrTime('429 {"resets_in_seconds":0}')).toBeUndefined();
 		expect(extractResetDurationOrTime('429 {"resets_at":12345}')).toBeUndefined();
+	});
+
+	test("classifies billing_hard_limit_reached, daily limits, and 429 Request too large for ...", () => {
+		for (const msg of [
+			"billing_hard_limit_reached",
+			'{"error":{"code":"billing_hard_limit_reached","message":"Billing hard limit has been reached"}}',
+			'429 {"error":{"message":"Provider returned error","metadata":{"raw":"{\\"error\\":{\\"code\\":\\"billing_hard_limit_reached\\"}}"}}} try again in 10s',
+			"429 Rate limit reached for gpt-4o: requests per day (RPD): Limit 10000, Used 10000. Please try again in 8.64s.",
+			"429 Rate limit reached for gpt-4o on tokens per day (TPD): Limit 100000, Used 100000. Please try again in 10s.",
+			"429 free-models-per-day throttled",
+			"free-models-per-day limit exceeded",
+			"daily limit reached",
+		]) {
+			expect(classifyFailure(msg)).toMatchObject({ kind: "provider_limit", limitScope: "quota" });
+			expect(isProviderLimit(msg)).toBe(true);
+		}
+		expect(
+			classifyFailure(
+				"429 Request too large for gpt-4o in organization org-1 on tokens per min (TPM): Limit 30000, Requested 45000.",
+			),
+		).toEqual({ kind: "payload_too_large" });
+		expect(classifyFailure("401 Unauthorized: Request too large for gpt-4o")).toEqual({ kind: "auth" });
+		expect(
+			classifyFailure("429 rate_limit_error: tokens per min (TPM) exceeded; reduce the length of the messages"),
+		).toEqual({ kind: "provider_limit", limitScope: "rate_limited" });
+	});
+
+	test("extracts omp retry-after-ms with precedence over retry-after and ignores invalid values", () => {
+		const now = Date.parse("2025-12-19T12:00:00.000Z");
+		expect(extractResetDurationOrTime("429 rate limit retry-after-ms=13724000")).toBe("13724s 뒤");
+		expect(
+			parseResetAtMs(extractResetDurationOrTime("429 rate limit retry-after-ms=13724000"), now, "Asia/Seoul"),
+		).toBe(now + 13_724_000);
+		expect(extractResetDurationOrTime("429 rate limit retry-after-ms=250")).toBe("250ms 뒤");
+		expect(extractResetDurationOrTime("429 rate limit retry-after-ms=1500")).toBe("1.5s 뒤");
+		expect(extractResetDurationOrTime("429 retry-after-ms=1500 retry-after=30")).toBe("1.5s 뒤");
+		for (const msg of [
+			"429 retry-after-ms=0 retry-after=30",
+			"429 retry-after-ms=-5 retry-after=30",
+			"429 retry-after-ms=later retry-after=30",
+		]) {
+			expect(extractResetDurationOrTime(msg)).toBe("30s 뒤");
+		}
+	});
+});
+
+describe("notifyProviderLimit scope separation", () => {
+	test("rate_limited alert does not suppress quota or billing alerts, and real turn resolves all open tiers", async () => {
+		const home = makeHome("jabbu-limit-scope-");
+		const clock = new FakeClock(Date.parse("2026-12-20T00:00:00.000Z"));
+		const dbPath = join(home.dir, "jabbu.db");
+		const log = createLogger({ sink: () => {}, clock, redact });
+		const store = new DaemonStore(
+			dbPath,
+			clock,
+			() => {},
+			() => {},
+			log,
+			{},
+			"Asia/Seoul",
+		);
+		const notices: string[] = [];
+		const adapter: ChannelAdapter = {
+			platform: "discord",
+			botUserId: "500000000000000000",
+			start: async () => {},
+			stop: async () => {},
+			pumpDeliveries: async () => 0,
+			tick: async () => {},
+			setStalled: async () => {},
+			setProgress: async () => {},
+			postNotice: async (_ch, text) => {
+				notices.push(text);
+				return true;
+			},
+			ingestOwner: async () => "dropped",
+			setChannelPolicy: () => {},
+			connectionState: () => ({ state: "up", since: 0 }),
+			recover: () => {},
+		};
+		const channels = new ChannelRegistry();
+		const ctx: DaemonContext = {
+			options: testDaemonOptions({
+				config: home.config,
+				channels: [],
+				driverFactory: () => new FakeOmpDriver(),
+				log,
+			}),
+			clock,
+			clockFormat: new Intl.DateTimeFormat("ko-KR"),
+			log,
+			channels,
+			adapters: new Map([["discord", adapter]]),
+			frozen: () => undefined,
+			store,
+			router: undefined,
+			lanes: undefined,
+			lanesAvailable: false,
+			broker: undefined,
+			wikiNotes: undefined,
+			requestIdleSweep: () => {},
+		};
+		try {
+			store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
+			store.ensureOrigin(`discord/dm/${OWNER_DM}`, "/s/discord/dm/1");
+			const fire = (errorMessage: string) =>
+				notifyProviderLimit(ctx, {
+					originKey: `discord/dm/${OWNER_DM}`,
+					threadRef: `${OWNER_DM}:1`,
+					attempt: 1,
+					maxAttempts: 3,
+					errorMessage,
+				});
+
+			fire("429 Rate limit reached for requests per min (RPM). Please retry in 10s.");
+			fire("429 Rate limit reached for requests per min (RPM). Please retry in 20s.");
+			expect(notices).toHaveLength(1);
+
+			fire("429 Rate limit reached for gpt-4o: requests per day (RPD): try again in 10s.");
+			expect(notices).toHaveLength(2);
+
+			fire("402 Payment Required: billing_hard_limit_reached");
+			expect(notices).toHaveLength(3);
+
+			fire("insufficient_quota");
+			expect(notices).toHaveLength(3);
+
+			await Promise.resolve();
+			await Promise.resolve();
+
+			const db = new Database(dbPath, { readonly: true });
+			try {
+				const openBefore = db
+					.query("SELECT COUNT(*) AS n FROM alert_incidents WHERE scope = 'provider:limit' AND status = 'alerted'")
+					.get() as { n: number };
+				expect(openBefore.n).toBe(3);
+				store.recordAnswer({
+					originKey: `discord/dm/${OWNER_DM}`,
+					opRef: "op-ok",
+					threadRef: `${OWNER_DM}:1`,
+					parts: ["ok"],
+				});
+				const openAfter = db
+					.query("SELECT COUNT(*) AS n FROM alert_incidents WHERE scope = 'provider:limit' AND status = 'alerted'")
+					.get() as { n: number };
+				expect(openAfter.n).toBe(0);
+			} finally {
+				db.close();
+			}
+		} finally {
+			store.close();
+			home.remove();
+		}
 	});
 });
