@@ -51,7 +51,7 @@ export interface MonitorSettlement {
 	settleFailed(
 		eventId: number,
 		error: string,
-		options: { retry?: boolean },
+		options: { retry?: boolean; minDelayMs?: number },
 	): (Settled & { terminal: boolean }) | undefined;
 	attachDelivery(eventId: number, deliveryId: number): void;
 	clearCheckError(monitorId: string): void;

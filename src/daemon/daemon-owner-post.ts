@@ -1,4 +1,5 @@
 import { classifyFailure } from "../core/failure-kind";
+import { isBillingExhausted } from "../core/failure-patterns";
 import type { ProviderLimitInfo, StallEscalation, TurnFailureEscalation } from "../core/mailbox";
 import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { formatLaneOwnerAlert, type LaneAlertKind } from "../lanes/owner-alerts";
@@ -167,6 +168,15 @@ export function escalateTurnFailures(ctx: DaemonContext, info: TurnFailureEscala
 	}
 }
 
+function providerLimitIncidentSign(errorMessage: string): string {
+	if (isBillingExhausted(errorMessage)) return "provider-limit:billing";
+	const classified = classifyFailure(errorMessage);
+	if (classified.kind === "provider_limit" && classified.limitScope === "rate_limited") {
+		return "provider-limit:rate_limited";
+	}
+	return "provider-limit:quota";
+}
+
 /** Owner alert for provider usage limit events; routes work lanes into their threads in owner language. */
 export function notifyProviderLimit(ctx: DaemonContext, info: ProviderLimitInfo): void {
 	const store = ctx.store;
@@ -177,7 +187,7 @@ export function notifyProviderLimit(ctx: DaemonContext, info: ProviderLimitInfo)
 	const now = ctx.clock.now();
 	let incident = { notify: true, count: 1, firstAt: now };
 	try {
-		incident = store.recordAlertIncident("provider:limit", "provider-limit", now);
+		incident = store.recordAlertIncident("provider:limit", providerLimitIncidentSign(info.errorMessage), now);
 	} catch (error) {
 		ctx.log.warn("provider_limit_incident_failed", { origin: info.originKey, error: String(error) });
 	}

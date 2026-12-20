@@ -12,6 +12,7 @@ import {
 	type MonitorSettlement,
 } from "../store/monitor-settlement";
 import { checkSchemaVersion } from "../store/schema-version";
+import { monitorRetryDelayMs } from "./retry-policy";
 import {
 	MAX_MONITORS,
 	MONITOR_BACKLOG_MAX,
@@ -901,7 +902,11 @@ export class MonitorLedger implements MonitorSettlement {
 	 * false` (a cron command) ends it as failed_no_retry on the first failure. An `authored` event fails the same way when
 	 * its report had nowhere to go (no owner home); the retry re-runs the turn, the terminal failure posts the notice.
 	 */
-	settleFailed(eventId: number, error: string, options: { retry?: boolean } = {}): SettleFailure | undefined {
+	settleFailed(
+		eventId: number,
+		error: string,
+		options: { retry?: boolean; minDelayMs?: number } = {},
+	): SettleFailure | undefined {
 		const settled = this.#db.transaction((): SettleFailure | undefined => {
 			const event = this.getEvent(eventId);
 			if (event?.stage !== "dispatched" && event?.stage !== "authored") return undefined;
@@ -909,14 +914,23 @@ export class MonitorLedger implements MonitorSettlement {
 			// The backoff gate reads `next_attempt_at` in jump-guarded time (`dispatchable`), so it is stored in the same: a forward wall step must not push the retry out by the jump.
 			const { effective } = this.#guard.guard(now, this.#clock);
 			const attempts = event.attempts + 1;
-			const backoff = options.retry === false ? undefined : RETRY_BACKOFF_MS[attempts - 1];
+			const monitor = this.getMonitor(event.monitorId);
+			const timezone = monitor?.trigger.kind === "cron" ? monitor.trigger.timezone : "UTC";
+			const backoff = monitorRetryDelayMs({
+				error,
+				attempts,
+				baseBackoffs: RETRY_BACKOFF_MS,
+				now,
+				timezone,
+				...(options.retry === undefined ? {} : { retry: options.retry }),
+				...(options.minDelayMs === undefined ? {} : { minDelayMs: options.minDelayMs }),
+			});
 			const stage = backoff === undefined ? "failed_no_retry" : "failed";
 			this.#db
 				.query(
 					"UPDATE monitor_events SET stage = ?, attempts = ?, next_attempt_at = ?, error = ?, updated_at = ? WHERE event_id = ?",
 				)
 				.run(stage, attempts, backoff === undefined ? null : effective + backoff, this.#redact(error), now, eventId);
-			const monitor = this.getMonitor(event.monitorId);
 			return {
 				event: this.requireEvent(eventId),
 				monitorName: monitor?.name ?? event.monitorId,
