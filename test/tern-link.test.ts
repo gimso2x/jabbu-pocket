@@ -20,10 +20,10 @@ describe("config.tern", () => {
 		try {
 			const path = join(home.dir, "config.json");
 			const base = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-			writeFileSync(path, JSON.stringify({ ...base, tern: { host: "oci2", linkInFooter: true } }), {
+			writeFileSync(path, JSON.stringify({ ...base, tern: { host: "devbox", linkInFooter: true } }), {
 				mode: 0o600,
 			});
-			expect(loadConfig(home.dir).tern).toEqual({ host: "oci2", linkInFooter: true });
+			expect(loadConfig(home.dir).tern).toEqual({ host: "devbox", linkInFooter: true });
 			for (const [tern, field] of [
 				[{ host: "bad host" }, "tern.host"],
 				[{ host: "" }, "tern.host"],
@@ -72,7 +72,7 @@ describe("buildTernOmpLink", () => {
 
 describe("renderDiscordMessages tern link", () => {
 	const shortLink = buildTernOmpLink({ sessionFile: "/a.jsonl" }) ?? "";
-	const link = buildTernOmpLink({ sessionFile: "/tmp/session_under_score.jsonl", host: "oci2" }) ?? "";
+	const link = buildTernOmpLink({ sessionFile: "/tmp/session_under_score.jsonl", host: "devbox" }) ?? "";
 
 	test("appends an inline-code link to the last part after the footer, keeping underscores safe", () => {
 		expect(link).toContain("session_under_score.jsonl");
@@ -94,7 +94,7 @@ describe("renderDiscordMessages tern link", () => {
 		expect(withShort.length).toBe(noLink.length);
 		expect(withShort[0]?.content).toBe(`${noLink[0]?.content ?? ""}\n-# \`${shortLink}\``);
 		expect(withShort[0]?.content.length).toBeLessThanOrEqual(2000);
-		const longLink = buildTernOmpLink({ sessionFile: `/tmp/${"s".repeat(120)}.jsonl`, host: "oci2" }) ?? "";
+		const longLink = buildTernOmpLink({ sessionFile: `/tmp/${"s".repeat(120)}.jsonl`, host: "devbox" }) ?? "";
 		const withLong = renderDiscordMessages(body, true, undefined, longLink);
 		expect(withLong.length).toBe(noLink.length);
 		expect(withLong[0]?.content).toBe(noLink[0]?.content);
@@ -145,7 +145,7 @@ describe("deliverySources ternLink", () => {
 	};
 
 	test("attaches a link only for normal completed omp answers and follows a live config getter", () => {
-		let config = configOf({ tern: { host: "oci2", linkInFooter: true } });
+		let config = configOf({ tern: { host: "devbox", linkInFooter: true } });
 		const source = deliverySources(
 			store as unknown as DaemonStore,
 			() => config,
@@ -153,13 +153,13 @@ describe("deliverySources ternLink", () => {
 		)("discord");
 
 		const first = answer(source, "op-1");
-		expect(first.ternLink).toBe(buildTernOmpLink({ sessionFile, host: "oci2" }));
+		expect(first.ternLink).toBe(buildTernOmpLink({ sessionFile, host: "devbox" }));
 		expect(first.ternLink).toContain("session_under_score.jsonl");
 
-		config = configOf({ tern: { host: "oci2", linkInFooter: false } });
+		config = configOf({ tern: { host: "devbox", linkInFooter: false } });
 		expect(answer(source, "op-2").ternLink).toBeUndefined();
 
-		config = configOf({ agent: "agy", tern: { host: "oci2", linkInFooter: true } });
+		config = configOf({ agent: "agy", tern: { host: "devbox", linkInFooter: true } });
 		expect(answer(source, "op-3").ternLink).toBeUndefined();
 
 		config = configOf({ tern: { linkInFooter: true } });
@@ -171,8 +171,8 @@ describe("deliverySources ternLink", () => {
 		const pinned = join(sessionDir, "pinned.jsonl");
 		writeFileSync(pinned, '{"type":"session","id":"s2"}\n');
 		store.pinSessionFile(CHANNEL, pinned);
-		config = configOf({ tern: { host: "oci2", linkInFooter: true } });
-		expect(answer(source, "op-6").ternLink).toBe(buildTernOmpLink({ sessionFile: pinned, host: "oci2" }));
+		config = configOf({ tern: { host: "devbox", linkInFooter: true } });
+		expect(answer(source, "op-6").ternLink).toBe(buildTernOmpLink({ sessionFile: pinned, host: "devbox" }));
 
 		const lane = "jabbu/work/L-20261220-1";
 		store.ensureOrigin(lane, sessionDir);

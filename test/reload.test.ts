@@ -100,11 +100,11 @@ describe("reload", () => {
 
 		test("tern is live: host and linkInFooter change without a restart", () => {
 			const current = { ...home.config, tern: { host: "wsl" } };
-			const fresh = { ...home.config, tern: { host: "oci2", linkInFooter: true } };
+			const fresh = { ...home.config, tern: { host: "devbox", linkInFooter: true } };
 			const plan = planReload(current, fresh);
 			expect(plan.changed).toEqual(["tern"]);
 			expect(plan.restartRequired).toEqual([]);
-			expect(plan.next.tern).toEqual({ host: "oci2", linkInFooter: true });
+			expect(plan.next.tern).toEqual({ host: "devbox", linkInFooter: true });
 			expect(LIVE_FIELDS).toContain("tern");
 		});
 

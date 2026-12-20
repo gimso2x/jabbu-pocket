@@ -149,7 +149,7 @@ chmod 600 ~/.jabbu/secrets/*
 | `maxBundleBytes` | 아니요 | `jb backup` 번들 소스 합계 상한(기본 512MB). `sessions/`·`config.json`·`workspace/`·`scripts/`의 바이트 합이지 tar.gz 크기가 아닙니다. 아래 [`maxBundleBytes`](#maxbundlebytes) |
 | `offsite` | 아니요 | 오프사이트 백업 대상 `{ "ssh": "별칭 또는 user@host", "remoteDir": "/절대경로 또는 ~/경로", "keep": 14 }`. 아래 [`offsite`](#offsite) |
 | `apply` | 아니요 | `{"codeRollback": "detach"}`: `jb apply`가 기동에 실패하고 config 롤백으로도 못 살렸을 때 코드를 `head.last-good`으로 되돌리는 방식(`detach` 기본·`push`·`off`, 동작은 [재시작과 drain](operations.md#재시작과-drain) 7단계). **오너 저장소(봇이 머지하는 원격)는 `push`를 권합니다.** 다른 값·모르는 하위 키는 `config_invalid field=apply.…`. CLI 전용(`apply`가 실행할 때마다 읽음) |
-| `tern` | 아니요 | Tern 딥링크 `{"host": "oci2", "linkInFooter": true}`: 정상 완료된 omp 답변의 마지막 Discord 파트 끝에 `tern://omp` 링크를 인라인 코드(`-# ...`)로 붙입니다(2000자를 넘으면 생략). `linkInFooter`는 기본 꺼짐이고 `agent: "agy"`·중간 답변·레인 글에는 붙이지 않습니다. `tern.host`는 공백·제어문자 없는 비어 있지 않은 문자열, `tern.linkInFooter`는 boolean이며 모르는 하위 키·잘못된 값은 `config_invalid field=tern.…`. 링크에 세션 파일 절대경로가 들어가므로 비공개·오너 전용 채널에서만 쓰세요. reload |
+| `tern` | 아니요 | Tern 딥링크 `{"host": "devbox", "linkInFooter": true}`: 정상 완료된 omp 답변의 마지막 Discord 파트 끝에 `tern://omp` 링크를 인라인 코드(`-# ...`)로 붙입니다(2000자를 넘으면 생략). `linkInFooter`는 기본 꺼짐이고 `agent: "agy"`·중간 답변·레인 글에는 붙이지 않습니다. `tern.host`는 공백·제어문자 없는 비어 있지 않은 문자열, `tern.linkInFooter`는 boolean이며 모르는 하위 키·잘못된 값은 `config_invalid field=tern.…`. 링크에 세션 파일 절대경로가 들어가므로 비공개·오너 전용 채널에서만 쓰세요. reload |
 
 모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이름, 슬래시만 남는 `offsite.remoteDir`(예 `//`)는 거부하지 않고 기동 때 `config_warning field=<키 이름> reason=unknown_key|unsafe_name|unusable`만 남깁니다(값은 기록 안 함). 같은 경고가 `jb doctor`에는 `warn config: <키> (<사유>)`, `jb reload`에는 `config_warnings:` 줄로 나옵니다.
 
