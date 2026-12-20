@@ -367,6 +367,17 @@ describe("ompRpcSessions", () => {
 	test("a process table that cannot be listed reads as unknown", () => {
 		expect(ompRpcSessions(() => undefined)).toBeUndefined();
 	});
+
+	test("counts space-separated --mode rpc tern workers and skips an interactive omp --resume pane", () => {
+		const list: ProcCmdlineReader = () => [
+			["omp", "--resume", "/tmp/s.jsonl"], // interactive omp pane (Tern included): not an RPC session
+			["omp", "--mode", "rpc", "--no-tools"], // tern-carly
+			["omp", "--mode", "rpc", "--no-session"], // tern-ask
+			["omp", "--mode", "rpc-ui"],
+		];
+		expect(ompRpcSessions(list)).toBe(3);
+		expect(ompRpcSessions(() => [["omp", "--resume", "/tmp/s.jsonl"]])).toBe(0);
+	});
 });
 
 describe("ompRpcSessionsByHome", () => {
