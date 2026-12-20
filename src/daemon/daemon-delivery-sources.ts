@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { buildTernOmpLink } from "../channel/tern-link";
+import { buildTernOmpLink, ternOpenUrl } from "../channel/tern-link";
 import { cutMarked } from "../channel/text";
 import type { DeliveryItem, DeliverySource } from "../channel/types";
 import { type JabbuConfig, primaryOwnerUserId } from "../config";
@@ -55,7 +55,9 @@ export function deliverySources(
 			normalComplete && config.tern?.linkInFooter === true && config.agent !== "agy"
 				? sessionFileOf(store, row.originKey)
 				: undefined;
-		const ternLink = sessionFile === undefined ? undefined : buildTernOmpLink({ sessionFile, host: config.tern?.host });
+		const rawLink = sessionFile === undefined ? undefined : buildTernOmpLink({ sessionFile, host: config.tern?.host });
+		const openBase = config.tern?.openBase;
+		const ternLink = rawLink !== undefined && openBase !== undefined ? ternOpenUrl(openBase, rawLink) : rawLink;
 		return {
 			deliveryId: row.deliveryId,
 			originKey: row.originKey,

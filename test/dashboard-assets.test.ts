@@ -13,6 +13,7 @@ const ENDPOINTS = [
 	"api/thread/live/events",
 	"api/monitor/detail",
 	"api/diff",
+	"tern/omp",
 ];
 
 describe("dashboard-assets", () => {

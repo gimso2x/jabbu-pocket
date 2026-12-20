@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildTernOmpLink } from "../src/channel/tern-link";
+import { buildTernOmpLink, parseTernOmpQuery, ternOpenUrl } from "../src/channel/tern-link";
 import type { DeliveryItem, DeliverySource } from "../src/channel/types";
 import { type JabbuConfig, loadConfig } from "../src/config";
 import { ternOf } from "../src/config-validate";
@@ -9,7 +9,7 @@ import { openBotStore } from "../src/core/origin";
 import { deliverySources } from "../src/daemon/daemon-delivery-sources";
 import type { DaemonStore } from "../src/daemon/daemon-store";
 import { renderDiscordMessages } from "../src/discord/messages";
-import { DISCORD_PART_LIMIT } from "../src/discord/parts";
+import { DISCORD_PART_LIMIT, withTernLink } from "../src/discord/parts";
 import type { Store } from "../src/store/db";
 import { makeHome, OWNER } from "./helpers/bot-home";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -186,5 +186,186 @@ describe("deliverySources ternLink", () => {
 			() => {},
 		)("discord");
 		expect(answer(source, "op-direct").ternLink).toBe(buildTernOmpLink({ sessionFile, host: "wsl" }));
+	});
+});
+
+describe("buildTernOmpLink hardening", () => {
+	test("rejects unsafe session files and hosts, accepting a 4096-char session", () => {
+		for (const sessionFile of [
+			"/tmp/../x.jsonl",
+			"/tmp/a\rb.jsonl",
+			"/tmp/a\nb.jsonl",
+			"/tmp/a\0b.jsonl",
+			`/${"a".repeat(4091)}.jsonl`,
+		]) {
+			expect(buildTernOmpLink({ sessionFile })).toBeUndefined();
+		}
+		const exact = `/${"a".repeat(4089)}.jsonl`;
+		expect(exact.length).toBe(4096);
+		expect(buildTernOmpLink({ sessionFile: exact })).toBeDefined();
+		for (const host of ["-oX", "dev box", "dev\tbox", "dev\0box"]) {
+			expect(buildTernOmpLink({ sessionFile: "/tmp/s.jsonl", host })).toBeUndefined();
+		}
+	});
+});
+
+describe("parseTernOmpQuery", () => {
+	const parse = (query: string) => parseTernOmpQuery(new URLSearchParams(query));
+
+	test("accepts canonical queries", () => {
+		expect(parse("v=1&pane=0&session=%2Fx%2Fs.jsonl&host=devbox")).toEqual({
+			sessionFile: "/x/s.jsonl",
+			pane: 0,
+			host: "devbox",
+		});
+		expect(parse("v=1&pane=0&session=%2Fx%2Fs.jsonl")).toEqual({ sessionFile: "/x/s.jsonl", pane: 0 });
+	});
+
+	test("rejects malformed queries", () => {
+		const ok = "v=1&pane=0&session=%2Fx%2Fs.jsonl";
+		for (const query of [
+			"",
+			"v=2&pane=0&session=%2Fx%2Fs.jsonl",
+			"v=1&pane=-1&session=%2Fx%2Fs.jsonl",
+			"v=1&pane=01&session=%2Fx%2Fs.jsonl",
+			"v=1&pane=%2B1&session=%2Fx%2Fs.jsonl",
+			"v=1&pane=1e2&session=%2Fx%2Fs.jsonl",
+			"v=1&session=%2Fx%2Fs.jsonl",
+			`${ok}&host=`,
+			`${ok}&pane=1`,
+			`${ok}&extra=1`,
+			`${ok}&host=-oX`,
+			`${ok}&host=dev%20box`,
+		]) {
+			expect(parse(query)).toBeUndefined();
+		}
+	});
+});
+
+describe("ternOpenUrl", () => {
+	const link = buildTernOmpLink({ sessionFile: "/tmp/s.jsonl", host: "devbox" }) ?? "";
+	const query = "v=1&pane=0&session=%2Ftmp%2Fs.jsonl&host=devbox";
+
+	test("joins the base without double slashes", () => {
+		expect(ternOpenUrl("https://board.example.com", link)).toBe(`https://board.example.com/tern/omp?${query}`);
+		expect(ternOpenUrl("https://board.example.com/board", link)).toBe(
+			`https://board.example.com/board/tern/omp?${query}`,
+		);
+		expect(ternOpenUrl("https://board.example.com/base/", link)).toBe(
+			`https://board.example.com/base/tern/omp?${query}`,
+		);
+	});
+});
+
+describe("config.tern.openBase", () => {
+	const dashboard = { port: 7331, allowedHosts: ["board.example.com"] };
+
+	const load = (extra: Record<string, unknown>) => {
+		const home = makeHome("jabbu-tern-open-");
+		try {
+			const path = join(home.dir, "config.json");
+			const base = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+			writeFileSync(path, JSON.stringify({ ...base, ...extra }), { mode: 0o600 });
+			return loadConfig(home.dir);
+		} finally {
+			home.remove();
+		}
+	};
+
+	test("rejects non-https, credentialed, query, fragment, empty and non-string values", () => {
+		for (const openBase of [
+			"http://board.example.com",
+			"https://u:p@board.example.com",
+			"https://board.example.com/?q=1",
+			"https://board.example.com/#f",
+			"",
+			3,
+		]) {
+			expect(() => load({ dashboard, tern: { openBase } })).toThrow("tern.openBase");
+		}
+	});
+
+	test("requires the base host in dashboard.allowedHosts", () => {
+		expect(() => load({ dashboard, tern: { openBase: "https://other.example.com" } })).toThrow("tern.openBase");
+		expect(() => load({ tern: { openBase: "https://board.example.com" } })).toThrow("tern.openBase");
+		expect(() => load({ dashboard: { port: 7331 }, tern: { openBase: "https://board.example.com" } })).toThrow(
+			"tern.openBase",
+		);
+	});
+
+	test("loads a valid base unchanged", () => {
+		const openBase = "https://board.example.com/base/";
+		expect(load({ dashboard, tern: { openBase } }).tern?.openBase).toBe(openBase);
+	});
+
+	test("ternOf validates openBase on its own", () => {
+		const configPath = "/home/bot/config.json";
+		expect(ternOf(configPath, { openBase: "https://board.example.com" })).toEqual({
+			openBase: "https://board.example.com",
+		});
+		expect(() => ternOf(configPath, { openBase: "ftp://board.example.com" })).toThrow("tern.openBase");
+		expect(() => ternOf(configPath, { openBase: "not a url" })).toThrow("tern.openBase");
+	});
+});
+
+describe("https relay footer", () => {
+	const open = ternOpenUrl(
+		"https://board.example.com",
+		buildTernOmpLink({ sessionFile: "/tmp/session_under_score.jsonl", host: "devbox" }) ?? "",
+	);
+	const suffix = `\n-# [Tern에서 열기](<${open}>)`;
+
+	test("renders a clickable link on the last part", () => {
+		const parts = renderDiscordMessages("답변", false, "✅ 00:05", open);
+		const last = parts[parts.length - 1]?.content ?? "";
+		expect(last.endsWith(`\n_✅ 00:05_${suffix}`)).toBe(true);
+		expect(last).not.toContain("tern://");
+		expect(open).toContain("&host=devbox");
+	});
+
+	test("appends at exactly 2000 characters and skips at 2001", () => {
+		const fits = "a".repeat(2000 - suffix.length);
+		expect(withTernLink(fits, open)).toBe(`${fits}${suffix}`);
+		expect(withTernLink(fits, open).length).toBe(2000);
+		const over = "a".repeat(2001 - suffix.length);
+		expect(withTernLink(over, open)).toBe(over);
+	});
+});
+
+describe("deliverySources ternLink openBase", () => {
+	const tempDir = useTempDirs();
+	const CHANNEL = "discord/ch/300000000000000001";
+	const THREAD_REF = "300000000000000001:400000000000000001";
+
+	test("uses the https relay URL for normal omp answers only", () => {
+		const store = openBotStore(join(tempDir("jabbu-tern-open-store-"), "jabbu.db"), { now: () => 1_000_000 });
+		try {
+			const sessionDir = tempDir("jabbu-tern-open-sessions-");
+			const sessionFile = join(sessionDir, "s.jsonl");
+			writeFileSync(sessionFile, '{"type":"session","id":"s1"}\n');
+			store.ensureOrigin(CHANNEL, sessionDir);
+			const tern = { host: "devbox", linkInFooter: true, openBase: "https://board.example.com/board" };
+			const make = (over: Record<string, unknown> = {}) =>
+				deliverySources(
+					store as unknown as DaemonStore,
+					{ channels: { discord: { ownerUserId: OWNER } }, tern, ...over } as unknown as JabbuConfig,
+					() => {},
+				)("discord");
+			const claim = (source: DeliverySource, opRef: string): DeliveryItem => {
+				store.recordAnswer({ originKey: CHANNEL, opRef, threadRef: THREAD_REF, parts: ["답변"] });
+				const [row] = source.claimDue() as DeliveryItem[];
+				if (row === undefined) throw new Error("expected a due delivery");
+				store.confirmDelivery(row.deliveryId);
+				return row;
+			};
+			const raw = buildTernOmpLink({ sessionFile, host: "devbox" }) ?? "";
+			expect(claim(make(), "op-x").ternLink).toBe(
+				`https://board.example.com/board/tern/omp?${raw.slice("tern://omp?".length)}`,
+			);
+			expect(claim(make(), "op-x:interim:0").ternLink).toBeUndefined();
+			expect(claim(make({ agent: "agy" }), "op-y").ternLink).toBeUndefined();
+		} finally {
+			store.close();
+		}
 	});
 });

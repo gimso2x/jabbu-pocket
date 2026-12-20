@@ -1,4 +1,5 @@
 import type { Server } from "bun";
+import { buildTernOmpLink, parseTernOmpQuery } from "../channel/tern-link";
 import type { LiveView } from "../core/live-turn";
 import { guardRequest, hostAllowlist } from "../safety/host-guard";
 import { isLiveOrigin } from "./agy-conversation";
@@ -22,7 +23,7 @@ export interface DashboardServerOptions {
 	/** Hears a snapshot that could not be built (answered as 500). */
 	onError?: (error: unknown) => void;
 	/**
-	 * Hears one client request: `trace`, `conversation`, `monitor_detail` and `diff`, and the snapshot poll (`snapshot`, or `snapshot_hidden` with `hidden=1`; detail = the optional `view` query). Health, live, the event streams and the API index are not heard. A throw is ignored.
+	 * Hears one client request: `trace`, `conversation`, `monitor_detail` and `diff`, and the snapshot poll (`snapshot`, or `snapshot_hidden` with `hidden=1`; detail = the optional `view` query). Health, live, the event streams, the Tern relay page and the API index are not heard. A throw is ignored.
 	 */
 	onRequest?: (kind: string, detail?: string) => void;
 	/** `api/turn/<id>/trace`: one turn's waterfall (read per request, never cached); absent = 404 `trace_disabled`. */
@@ -76,6 +77,7 @@ const API_INDEX = {
 		"api/thread/live/events",
 		"api/monitor/detail",
 		"api/diff",
+		"tern/omp",
 	],
 };
 
@@ -84,6 +86,20 @@ const jsonReply = (body: unknown, status: number, head: boolean): Response =>
 		status,
 		headers: { ...COMMON_HEADERS, "content-type": "application/json; charset=utf-8" },
 	});
+
+const escapeAttribute = (value: string): string =>
+	value
+		.replaceAll("&", "&amp;")
+		.replaceAll('"', "&quot;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll("'", "&#39;");
+
+/** The https relay for a `tern://` link: a Discord footer cannot click a custom scheme, so this page redirects to it. No script, no external resource. */
+const ternOpenPage = (link: string): string => {
+	const target = escapeAttribute(link);
+	return `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${target}"><title>Tern에서 열기</title><p><a href="${target}">Tern에서 열기</a></p><p>Tern이 설치된 기기에서만 열립니다.</p>`;
+};
 
 const headEventStream = (): Response =>
 	new Response(null, { headers: { ...COMMON_HEADERS, "content-type": "text/event-stream; charset=utf-8" } });
@@ -175,7 +191,7 @@ function liveFanout(
 
 /**
  * Read-only: GET and HEAD of the API index, the snapshot JSON, a turn's trace, a monitor's detail, a conversation's
- * session and what its running turn is writing (one read or an event stream), and a health line. Nothing here changes any state.
+ * session and what its running turn is writing (one read or an event stream), the Tern relay page (`tern/omp`, an https hop to a `tern://` link), and a health line. Nothing here changes any state.
  */
 export function startDashboardServer(options: DashboardServerOptions): Server<undefined> {
 	const allowedHosts = hostAllowlist(options.allowedHosts);
@@ -201,6 +217,12 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 		if (request.method !== "GET" && !head)
 			return reply("method not allowed\n", "text/plain; charset=utf-8", { allow: "GET, HEAD" }, 405);
 		if (route.HEALTH.test(pathname)) return reply("ok", "text/plain; charset=utf-8");
+		if (route.TERN_OPEN.test(pathname)) {
+			const input = parseTernOmpQuery(url.searchParams);
+			const link = input === undefined ? undefined : buildTernOmpLink(input);
+			if (link === undefined) return jsonReply({ error: "invalid_link" }, 400, head);
+			return reply(ternOpenPage(link), "text/html; charset=utf-8", { "content-security-policy": "default-src 'none'" });
+		}
 		const trace = route.TRACE.exec(pathname);
 		if (trace !== null) {
 			heard("trace");
