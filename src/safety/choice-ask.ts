@@ -1,14 +1,20 @@
-import { cutCodePointSafe } from "../channel/text";
 import type { OmpAskQuestion } from "../omp/driver";
-import { MAX_CARD_BUTTONS, MAX_CHOICE_BUTTONS, optionOf, questionPrefix, recommendSuffix } from "./choice-common";
+import {
+	CARD_TEXT_LIMIT,
+	type CardBlockPart,
+	fitCardWindow,
+	MAX_CARD_BUTTONS,
+	MAX_CHOICE_BUTTONS,
+	optionOf,
+	questionPrefix,
+	recommendSuffix,
+} from "./choice-common";
 import type { ChoiceEvent } from "./choice-types";
 
 export interface AskAnswer {
 	selectedOptions: string[];
 	customInput?: string;
 }
-
-const ASK_TEXT_LIMIT = 2850;
 
 /** `1. label` lines of a numbered option list; the recommended one is marked. */
 export function numbered(labels: readonly string[], recommended?: number): string {
@@ -53,11 +59,10 @@ export function askText(
 	questions: readonly OmpAskQuestion[],
 	answers: ReadonlyArray<AskAnswer | undefined>,
 	buttoned: ReadonlySet<number>,
-	limit = ASK_TEXT_LIMIT,
+	limit = CARD_TEXT_LIMIT,
 ): string {
 	const many = questions.length > 1;
-	type Part = { head: string; block: string; options?: string | undefined; how?: string | undefined };
-	const parts: Part[] = questions.map((question, q) => {
+	const parts: CardBlockPart[] = questions.map((question, q) => {
 		const head = `*${questionPrefix(q, many)}${question.header === undefined ? "" : `[${question.header}] `}${question.question}*`;
 		const answer = answers[q];
 		if (answer !== undefined) return { head, block: `${head}\n→ ${answerLine(answer)}` };
@@ -73,59 +78,8 @@ export function askText(
 					: "번호로 답장해 주세요";
 		return { head, options, how, block: `${head}\n${options}\n${how}` };
 	});
-	const blocks = parts.map((part) => part.block);
 	const header = `❓ 질문 ${questions.length}개 — 답하지 않은 첫 질문부터 답장이 채워집니다`;
-	const full = `${header}\n${blocks.join("\n\n")}`;
-	if (full.length <= limit || blocks.length === 0) return full;
-
-	/** A block too tall for the window: keeps options and the reply hint, trimming the question prose (never over `avail`). */
-	const compact = (part: Part | undefined, avail: number): string => {
-		const block = part?.block ?? "";
-		const head = part?.head ?? "";
-		const options = part?.options ?? "";
-		const how = part?.how ?? "";
-		if (part?.options === undefined || how === "") return cutCodePointSafe(block, avail);
-		const whole = `${head}\n${options}\n${how}`;
-		if (whole.length <= avail) return whole;
-		const headBudget = avail - options.length - how.length - 2;
-		if (headBudget >= 20) return `${cutCodePointSafe(head, headBudget - 1)}…\n${options}\n${how}`;
-		if (avail <= how.length + 2) return cutCodePointSafe(how, avail);
-		const budget = Math.max(1, avail - how.length - 2);
-		const headLen = Math.min(head.length, Math.max(1, Math.floor(budget / 4)));
-		const trimmedHead = headLen >= head.length ? head : `${cutCodePointSafe(head, headLen - 1)}…`;
-		const rest = budget - trimmedHead.length;
-		if (rest <= 1) return `${trimmedHead}\n${how}`;
-		return `${trimmedHead}\n${cutCodePointSafe(options, rest - 1)}…\n${how}`;
-	};
-
-	const fitWindow = (start: number): { end: number; text: string } => {
-		const prefix = start > 0 ? `${header}\n✅ 1~${start}번 답변 완료` : header;
-		const footer = (endIdx: number) =>
-			endIdx < blocks.length - 1
-				? `\n\n… 외 질문 ${blocks.length - 1 - endIdx}개 (앞 질문에 답하면 이어서 표시됩니다)`
-				: "";
-		let out = prefix;
-		let end = start - 1;
-		for (let i = start; i < blocks.length; i++) {
-			const sep = i === start ? "\n" : "\n\n";
-			const candidate = `${out}${sep}${blocks[i]}`;
-			if (candidate.length + footer(i).length > limit) break;
-			out = candidate;
-			end = i;
-		}
-		if (end < start) {
-			const tail = footer(start);
-			const avail = Math.max(1, limit - prefix.length - 1 - tail.length);
-			out = `${prefix}\n${compact(parts[start], avail)}`;
-			end = start;
-		}
-		return { end, text: `${out}${footer(end)}` };
-	};
-
-	const firstOpen = answers.indexOf(undefined);
-	const win = fitWindow(0);
-	if (firstOpen > 0 && win.end < firstOpen) return fitWindow(firstOpen).text;
-	return win.text;
+	return fitCardWindow(header, parts, answers.indexOf(undefined), "질문", limit);
 }
 
 /** Multi-select candidates: comma-separated segments first, so a label may contain spaces; whitespace parts only when no comma segment names an option. */

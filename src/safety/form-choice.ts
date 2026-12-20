@@ -65,46 +65,57 @@ function formButtons(model: FormModel): FormButton[] {
 }
 
 /** One open field: its question, its defaults, and how to answer it. Only choices speak of numbers. */
-function fieldBlock(field: FormField, prefix: string, buttoned: boolean, warning: string | undefined): string {
-	const lines = [`*${prefix}${field.title}${field.required ? " (필수)" : ""}*`];
+function fieldBlock(
+	field: FormField,
+	prefix: string,
+	buttoned: boolean,
+	warning: string | undefined,
+): choice.CardBlockPart {
+	const head = `*${prefix}${field.title}${field.required ? " (필수)" : ""}*`;
 	const skip = hasDefault(field) ? " · 기본값을 쓰려면 -" : "";
+	const optLines: string[] = [];
+	let how: string;
 	if (field.kind === "text") {
-		if (field.value !== "") lines.push(`(기본값: ${cutCodePointSafe(field.value.replace(/\s+/g, " "), 60)})`);
+		if (field.value !== "") optLines.push(`(기본값: ${cutCodePointSafe(field.value.replace(/\s+/g, " "), 60)})`);
 		const numeric = field.type === "number" || field.type === "range";
 		const range =
 			numeric && (field.min !== undefined || field.max !== undefined) ? ` (${field.min ?? ""}~${field.max ?? ""})` : "";
-		lines.push(`${numeric ? "숫자를" : "답장으로"} 적어 주세요${range}${skip}`);
+		how = `${numeric ? "숫자를" : "답장으로"} 적어 주세요${range}${skip}`;
 	} else if (isToggle(field)) {
 		const recommend = field.options[0]?.checked === true ? " (추천: 예)" : "";
-		lines.push(`${buttoned ? "버튼을 누르거나 " : ""}예/아니오로 답해 주세요${recommend}${skip}`);
+		how = `${buttoned ? "버튼을 누르거나 " : ""}예/아니오로 답해 주세요${recommend}${skip}`;
 	} else {
 		const live = liveOptions(field);
 		const rec = (o: number) => choice.recommendSuffix(labelOf(field, o), field.options[o]?.checked === true);
-		for (const [n, o] of live.entries()) lines.push(`${n + 1}. ${labelOf(field, o)}${rec(o)}`);
-		const how = isArrayChoice(field)
+		for (const [n, o] of live.entries()) optLines.push(`${n + 1}. ${labelOf(field, o)}${rec(o)}`);
+		const base = isArrayChoice(field)
 			? "번호를 쉼표로 답장해 주세요(예: 1,3), 없음은 0"
 			: `${buttoned ? "버튼을 누르거나 " : ""}번호로 답장해 주세요`;
-		lines.push(`${how}${field.other ? " · 목록에 없는 글은 기타로 받습니다" : ""}${skip}`);
+		how = `${base}${field.other ? " · 목록에 없는 글은 기타로 받습니다" : ""}${skip}`;
 	}
-	if (warning !== undefined) lines.push(`⚠️ ${field.title}: ${warning}`);
-	return lines.join("\n");
+	if (warning !== undefined) how = `${how}\n⚠️ ${field.title}: ${warning}`;
+	const options = optLines.length > 0 ? optLines.join("\n") : undefined;
+	const block = options === undefined ? `${head}\n${how}` : `${head}\n${options}\n${how}`;
+	return { head, options, how, block };
 }
 
-function formText(
+export function formText(
 	model: FormModel,
 	answers: ReadonlyArray<FormAnswer | undefined>,
 	buttoned: ReadonlySet<number>,
 	warnings: ReadonlyMap<number, string>,
+	limit = choice.CARD_TEXT_LIMIT,
 ): string {
 	const intro = model.intro === "" ? "" : `${cutCodePointSafe(model.intro, INTRO_MAX)}\n`;
-	const blocks = model.fields.map((field, index) => {
+	const parts: choice.CardBlockPart[] = model.fields.map((field, index) => {
 		const answer = answers[index];
 		const prefix = choice.questionPrefix(index, model.fields.length > 1);
-		return answer === undefined
-			? fieldBlock(field, prefix, buttoned.has(index), warnings.get(index))
-			: `*${prefix}${field.title}*\n→ ${answerLabel(field, answer)}`;
+		if (answer === undefined) return fieldBlock(field, prefix, buttoned.has(index), warnings.get(index));
+		const head = `*${prefix}${field.title}*`;
+		return { head, block: `${head}\n→ ${answerLabel(field, answer)}` };
 	});
-	return `❓ ${intro}항목 ${model.fields.length}개 — 답하지 않은 첫 항목부터 답장이 채워집니다\n${blocks.join("\n\n")}`;
+	const header = `❓ ${intro}항목 ${model.fields.length}개 — 답하지 않은 첫 항목부터 답장이 채워집니다`;
+	return choice.fitCardWindow(header, parts, answers.indexOf(undefined), "항목", limit);
 }
 
 /** A reply to a choice field: option numbers or names (a free text where the group takes "Other"), or why it is none. */
@@ -206,11 +217,12 @@ export async function answerForm(
 		const result = await card.next();
 		if (result.kind === "cancelled") return choice.endUnanswered(card, "cancelled", FALLBACK);
 		if (result.kind === "timeout") {
-			if (!touched) return choice.endUnanswered(card, "timeout", FALLBACK);
-			const problem = firstProblem(form, answers);
-			if (problem !== undefined) {
-				await card.close(`⌛ 시간 초과: ${problem} — 비어 있는 필수 항목이 있어 omp의 기본값 처리에 맡깁니다`);
-				return { cancelled: true, timedOut: true };
+			if (touched) {
+				const problem = firstProblem(form, answers);
+				if (problem !== undefined) {
+					await card.close(`⌛ 시간 초과: ${problem} — 비어 있는 필수 항목이 있어 omp의 기본값 처리에 맡깁니다`);
+					return { cancelled: true, timedOut: true };
+				}
 			}
 			const open = form.fields.flatMap((field, index) => (answers[index] === undefined ? [{ field, index }] : []));
 			for (const { field, index } of open) answers[index] = defaultAnswer(field);
@@ -221,8 +233,8 @@ export async function answerForm(
 					chosen: answerLabel(field, answers[index] as FormAnswer),
 				})),
 			);
-			await card.close(`⌛ 시간 초과: 기본값으로 자동 선택 — ${summary()}`, summary());
-			return { data: formData(form, answered(form, answers)) };
+			await card.close(`⌛ 시간 초과: 기본값으로 자동 선택 — ${summary()}`, touched ? summary() : undefined);
+			return touched ? { data: formData(form, answered(form, answers)) } : { cancelled: true, timedOut: true };
 		}
 		const index = result.kind === "choice" ? (buttons[result.index]?.field ?? -1) : answers.indexOf(undefined);
 		const field = form.fields[index];
