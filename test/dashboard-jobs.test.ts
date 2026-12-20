@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderDetailTabs, renderItemDetail } from "../src/dashboard/detail";
-import { SCRIPT } from "../src/dashboard/html";
-import { renderDashboardMain } from "../src/dashboard/main-view";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { JobInfo } from "../src/dashboard/snapshot-jobs";
@@ -11,7 +8,6 @@ import { readCwdTrace, readJobTrace, readJobTraceByName, type TurnTrace } from "
 import { type HeavyRunState, heavyRunPaths, writeHeavyRunState } from "../src/heavy-run";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { createStore, openSeeded } from "./helpers/dashboard-db";
-import { clientRender } from "./helpers/dashboard-fixtures";
 import { useDashboardServers } from "./helpers/dashboard-server";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -48,13 +44,6 @@ describe("dashboard-jobs", () => {
 	function writeJob(name: string, body: unknown): void {
 		mkdirSync(join(home, "jobs"), { recursive: true });
 		writeFileSync(join(home, "jobs", name), typeof body === "string" ? body : JSON.stringify(body));
-	}
-
-	/** The turn view's side-menu count and whether it warns. */
-	function turnsNav(html: string): { count: number; warn: boolean } {
-		const match = /data-view="turns"[^>]*><span>턴<\/span><span class="nav-count( is-warn)?">(\d+)</.exec(html);
-		if (match === null) throw new Error("no turns menu item");
-		return { count: Number(match[2]), warn: match[1] !== undefined };
 	}
 
 	async function jobsOf(overrides: Partial<SnapshotDeps> = {}): Promise<JobInfo[]> {
@@ -214,14 +203,10 @@ describe("dashboard-jobs", () => {
 				createStore(join(home, "jabbu.db"), NOW);
 			});
 
-			test("AC-3: no jobs directory draws today's turn view; a running job alone gets the jobs block, counted in the head only", async () => {
+			test("AC-3: no jobs directory leaves jobs and turns empty; a running job alone lands in jobs, not in the thread board", async () => {
 				const empty = await buildSnapshot(deps());
 				expect(empty.jobs).toEqual({ ok: true, items: [] });
 				expect(empty.turns).toEqual({ ok: true, items: [], threads: [] });
-				const before = renderDashboardMain(empty, NOW, { view: "turns" });
-				expect(before).not.toContain("백그라운드 작업");
-				expect(before).toContain("최근 24시간 턴이 없어요");
-				expect(turnsNav(before)).toEqual({ count: 0, warn: false });
 
 				writeJob("a.json", {
 					title: "oh-my-pi 코드 지도",
@@ -235,48 +220,36 @@ describe("dashboard-jobs", () => {
 					log: "/tmp/hyeon-runs/oh-my-pi.log",
 				});
 				const snapshot = await buildSnapshot(deps());
-				const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-				expect(html).toContain("백그라운드 작업");
-				expect(html).toContain("290/10254 조각 (2.8%)");
-				expect(html).toContain('<span class="meter" role="img" aria-label="진행 2.8%">');
-				expect(html).toContain("스레드 C0123456789:1793795646.437279");
-				expect(html).toContain('data-row="job:a"');
-				expect(html).toContain(">진행 중<");
-				expect(html).not.toContain("최근 24시간 턴이 없어요");
-				// The menu counts threads like the 진행 중 column; the running job is named in the head instead.
-				expect(turnsNav(html)).toEqual({ count: 0, warn: false });
-				expect(html).toContain('진행 중 스레드 <b>0</b> · <a href="#jobs">백그라운드 작업 <b>1</b></a>');
-				// The page's own redraw draws the same, and the system view stays as it was.
-				expect(clientRender()(snapshot, NOW, { view: "turns" })).toBe(html);
-				expect(renderDashboardMain(snapshot, NOW, { view: "system" })).not.toContain("백그라운드 작업");
-
-				const detail = renderItemDetail(snapshot, "turns", "job:a");
-				expect(detail).toContain("oh-my-pi 코드 지도");
-				expect(detail).toContain(`<code>${LIVE_PID}</code>`);
-				expect(detail).toContain("<code>/tmp/hyeon-runs/oh-my-pi.log</code>");
-				expect(detail).toContain("tokens=3298706 retries=41 fail=0");
-				expect(renderItemDetail(snapshot, "turns", "job:gone")).toContain("지금 목록에 없는 항목");
+				expect(snapshot.turns).toEqual({ ok: true, items: [], threads: [] });
+				expect(snapshot.jobs.ok && snapshot.jobs.items).toHaveLength(1);
+				const job = snapshot.jobs.ok ? snapshot.jobs.items[0] : undefined;
+				expect(job).toMatchObject({
+					name: "a",
+					title: "oh-my-pi 코드 지도",
+					state: "running",
+					health: "ok",
+					pid: LIVE_PID,
+					done: 290,
+					total: 10254,
+					unit: "조각",
+					thread: "C0123456789:1793795646.437279",
+					detail: "tokens=3298706 retries=41 fail=0",
+					log: "/tmp/hyeon-runs/oh-my-pi.log",
+				});
 			});
 
-			test("a done job folds under the board uncounted; a stale job sits on top and lights the menu warning", async () => {
+			test("a done job reads done and ok; a stale job reads stale, both listed with the newest update first", async () => {
 				writeJob("finished.json", { state: "done", updatedAt: iso(NOW - MINUTE), done: 4, total: 4 });
-				const done = renderDashboardMain(await buildSnapshot(deps()), NOW, { view: "turns" });
-				expect(done).toContain(">완료<");
-				expect(done).toContain('<details class="closed" id="closed"><summary>끝난 백그라운드 작업');
-				expect(done).not.toContain('id="jobs"');
-				expect(done.indexOf("최근 24시간 턴이 없어요")).toBeLessThan(done.indexOf("끝난 백그라운드 작업"));
-				expect(done).not.toContain("백그라운드 작업 <b>");
-				expect(turnsNav(done)).toEqual({ count: 0, warn: false });
+				expect((await jobsOf()).map((job) => [job.name, job.state, job.health])).toEqual([["finished", "done", "ok"]]);
 
 				writeJob("late.json", { state: "running", updatedAt: iso(NOW - 11 * MINUTE) });
-				const stale = renderDashboardMain(await buildSnapshot(deps()), NOW, { view: "turns" });
-				expect(stale).toContain(">갱신 끊김<");
-				expect(stale.indexOf('id="jobs"')).toBeGreaterThan(-1);
-				expect(stale.indexOf('id="jobs"')).toBeLessThan(stale.indexOf("끝난 백그라운드 작업"));
-				expect(turnsNav(stale)).toEqual({ count: 0, warn: true });
+				expect((await jobsOf()).map((job) => [job.name, job.state, job.health])).toEqual([
+					["finished", "done", "ok"],
+					["late", "running", "stale"],
+				]);
 			});
 
-			test("a stopped job reads ok, folds with the finished ones, warns nothing and leaves after 24 hours", async () => {
+			test("a stopped job reads ok and leaves after 24 hours", async () => {
 				writeJob("halted.json", {
 					state: "stopped",
 					updatedAt: iso(NOW - MINUTE),
@@ -286,26 +259,15 @@ describe("dashboard-jobs", () => {
 					detail: "중단: 오너 지시",
 				});
 				writeJob("old-halted.json", { state: "stopped", updatedAt: iso(NOW - 25 * 60 * MINUTE) });
-				const snapshot = await buildSnapshot(deps());
 				const jobs = await jobsOf();
 				expect(jobs.map((job) => [job.name, job.state, job.health])).toEqual([["halted", "stopped", "ok"]]);
-				const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-				expect(html).toContain(">중단<");
-				expect(html).not.toContain(">파일 오류<");
-				expect(html).not.toContain('id="jobs"');
-				expect(html).toContain("끝난 백그라운드 작업");
-				expect(turnsNav(html)).toEqual({ count: 0, warn: false });
-				expect(clientRender()(snapshot, NOW, { view: "turns" })).toBe(html);
-				expect(renderItemDetail(snapshot, "turns", "job:halted")).toContain("중단 · stopped");
 			});
 
-			test("a jobs section that failed shows under its heading and leaves the turn list as it was", async () => {
+			test("a jobs section that failed leaves the turns section as it was", async () => {
 				writeFileSync(join(home, "jobs"), "not a directory");
 				const snapshot = await buildSnapshot(deps());
-				const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-				expect(html).toContain("최근 24시간 턴이 없어요");
-				expect(html).toMatch(/백그라운드 작업<\/h2><\/div><div class="notice is-danger">.*읽기 실패/);
-				expect(turnsNav(html).warn).toBe(true);
+				expect(snapshot.jobs.ok).toBe(false);
+				expect(snapshot.turns).toEqual({ ok: true, items: [], threads: [] });
 			});
 		});
 	});
@@ -434,18 +396,6 @@ describe("dashboard-jobs", () => {
 		db.close();
 	}
 
-	function hasNestedAnchors(html: string): boolean {
-		let depth = 0;
-		for (const tag of html.matchAll(/<\/?a(?:\s|>)/gi)) {
-			if (tag[0].startsWith("</")) depth = Math.max(0, depth - 1);
-			else {
-				if (depth > 0) return true;
-				depth += 1;
-			}
-		}
-		return false;
-	}
-
 	describe("dashboard jobs in thread board (AC-1, AC-2)", () => {
 		const HOUR = 60 * MINUTE;
 
@@ -563,7 +513,7 @@ describe("dashboard-jobs", () => {
 			}
 		});
 
-		test("AC-2: thread card renders 백그라운드 작업 N badge linking to newest job without nested <a>, and counts thread in head", async () => {
+		test("AC-2: a thread carries its running job names newest first, and both threads sit in the working column", async () => {
 			seedThreads([
 				{
 					origin: "discord/ch/300000000000000001/t/100000000000000001",
@@ -597,35 +547,12 @@ describe("dashboard-jobs", () => {
 			writeJob("newer-job.json", { ...LIVE, thread: "300000000000000002:100000000000000002" });
 
 			const snapshot = await buildSnapshot(deps());
-			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			expect(html).toContain("진행 중 스레드 <b>2</b>");
-			expect(hasNestedAnchors(html)).toBe(false);
-
-			const card1 =
-				/<article class="card[^"]*"[^>]*data-row="discord\/ch\/300000000000000001\/t\/100000000000000001"[\s\S]*?<\/article>/.exec(
-					html,
-				)?.[0] ?? "";
-			expect(card1).toContain('data-item="job:solo"');
-			expect(card1).toContain('href="?view=turns&amp;item=job%3Asolo"');
-			expect(card1).toContain(">백그라운드 작업 1<");
-
-			const card2 =
-				/<article class="card[^"]*"[^>]*data-row="discord\/ch\/300000000000000002\/t\/100000000000000002"[\s\S]*?<\/article>/.exec(
-					html,
-				)?.[0] ?? "";
-			expect(card2).toContain('data-item="job:newer-job"');
-			expect(card2).toContain('href="?view=turns&amp;item=job%3Anewer-job"');
-			expect(card2).toContain('title="newer-job, older-job"');
-			expect(card2).toContain(">백그라운드 작업 2<");
-
-			// List layout also has the badge link without nested anchors
-			const listHtml = renderDashboardMain(snapshot, NOW, { view: "turns", layout: "list" });
-			expect(hasNestedAnchors(listHtml)).toBe(false);
-			expect(listHtml).toContain('data-item="job:newer-job"');
-			expect(listHtml).toContain(">백그라운드 작업 2<");
-
-			// Client renderer matches SSR
-			expect(clientRender()(snapshot, NOW, { view: "turns" })).toBe(html);
+			const threads = snapshot.turns.ok ? snapshot.turns.threads : [];
+			expect(threads.filter((t) => t.column === "working")).toHaveLength(2);
+			const t1 = threads.find((t) => t.originKey === "discord/ch/300000000000000001/t/100000000000000001");
+			expect(t1?.jobs).toEqual(["solo"]);
+			const t2 = threads.find((t) => t.originKey === "discord/ch/300000000000000002/t/100000000000000002");
+			expect(t2?.jobs).toEqual(["newer-job", "older-job"]);
 		});
 	});
 
@@ -688,11 +615,7 @@ describe("dashboard-jobs", () => {
 			expect(okJob?.progressLines?.[35]).toBe("line-46 token=[REDACTED]");
 			expect(okJob?.progressLines?.[39]).toBe("line-50");
 
-			const detailOk = renderItemDetail(snapshot, "turns", "job:ok-progress");
-			expect(detailOk).toContain("진행 기록 (최근 40줄)");
-			expect(detailOk).toContain("line-46 token=[REDACTED]");
-			expect(detailOk).not.toContain("xoxb-TEST-0");
-			expect(detailOk).not.toContain("line-10\n");
+			expect(okJob?.progressLines?.join("\n")).not.toContain("xoxb-TEST-0");
 
 			const largeJob = byName.get("large-progress");
 			expect(largeJob?.progressLines).toHaveLength(40);
@@ -702,11 +625,6 @@ describe("dashboard-jobs", () => {
 			for (const blocked of ["outside", "in-secrets", "in-alt-secrets", "sym-secret", "sym-outside", "dir-progress"]) {
 				expect(byName.get(blocked)?.progressLines).toBeUndefined();
 				expect(byName.get(blocked)?.progress).toBeDefined();
-				const detail = renderItemDetail(snapshot, "turns", `job:${blocked}`);
-				expect(detail).not.toContain("진행 기록");
-				expect(detail).not.toContain("outside-secret-line");
-				expect(detail).not.toContain("secret-dir-line");
-				expect(detail).not.toContain("alt-secret-line");
 			}
 		});
 	});
@@ -825,18 +743,6 @@ describe("dashboard-jobs", () => {
 			const noCwdRes = await fetch(`${base}/api/job/trace?name=no-cwd`);
 			expect([noCwdRes.status, await noCwdRes.json()]).toEqual([404, { ok: false, error: "no_session" }]);
 
-			// SSR job detail page renders job tabs (개요, 트레이스) with 개요 selected
-			expect(renderDetailTabs("job", "head")).toContain('data-tab="trace"');
-			expect(renderDetailTabs("job", "head")).not.toContain('data-tab="conv"');
-			const page = await (await fetch(`${base}/?view=turns&item=job%3Alive-job`)).text();
-			const tabStrip = /<div id="detail-tabs"([^>]*)>([\s\S]*?)<\/div>/.exec(page);
-			expect(tabStrip?.[1]).not.toContain("hidden");
-			expect(tabStrip?.[2]).toContain('id="tab-head"');
-			expect(tabStrip?.[2]).toContain('id="tab-trace"');
-			expect(tabStrip?.[2]).not.toContain('id="tab-conv"');
-			expect(SCRIPT).toContain("api/job/trace?name=");
-			expect(SCRIPT).toContain("trace.reload()");
-
 			// Without jobTrace option -> 404 trace_disabled
 			const offRes = await fetch(`${serve({ snapshot: async () => snapshot }).base}/api/job/trace?name=live-job`);
 			expect([offRes.status, await offRes.json()]).toEqual([404, { error: "trace_disabled" }]);
@@ -900,21 +806,9 @@ describe("dashboard-heavy-run", () => {
 					"jabbu-t-wait-a",
 					"jabbu-t-wait-b",
 				]);
-
-				const html = renderDashboardMain(snapshot, NOW, { view: "inbox" });
-				expect(html).toContain("🧪 jabbu-t-run");
-				expect(html).toMatch(/🧪 jabbu-t-run [^<]*· 대기 2</);
-				expect(html).toContain("jabbu-t-wait-a");
-				expect(html).not.toContain("jabbu-t-dead");
 			} finally {
 				alive.kill();
 			}
-		});
-
-		test("nothing running or waiting: no chip", async () => {
-			const snapshot = await buildSnapshot(deps());
-			const html = renderDashboardMain(snapshot, NOW, { view: "inbox" });
-			expect(html).not.toContain("heavy-pop");
 		});
 	});
 });

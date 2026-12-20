@@ -3,12 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { snowflakeAt } from "../src/channel/discord-ids";
-import { BOOT_CLIENT } from "../src/dashboard/boot-client";
-import { buildUrlState, parseUrlState } from "../src/dashboard/client-ui-helpers";
-import { renderConversation, renderItemDetail } from "../src/dashboard/detail";
-import { renderDashboardPage } from "../src/dashboard/html";
-import { renderDashboardMain } from "../src/dashboard/main-view";
-import { renderMarkdown } from "../src/dashboard/markdown";
 import { resolvePeers } from "../src/dashboard/peers";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
@@ -16,7 +10,6 @@ import { readThreadConversation } from "../src/dashboard/thread-conversation";
 import { buildTurnsSection, type TurnsSectionDeps } from "../src/dashboard/turn-board";
 import { localIso } from "../src/time";
 import { openSeeded } from "./helpers/dashboard-db";
-import { shipped } from "./helpers/dashboard-fixtures";
 import { useDashboardServers } from "./helpers/dashboard-server";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -155,22 +148,6 @@ describe("dashboard-turn-board", () => {
 		return snapshot.turns.threads;
 	};
 
-	/** The detail tab bar of a page: whether it is hidden, its button words and the selected one. */
-	function tabsOf(html: string): { hidden: boolean; words: string[]; selected: string[] } {
-		const match = /<div id="detail-tabs"([^>]*)>([\s\S]*?)<\/div>/.exec(html);
-		if (match === null) throw new Error("no detail tabs");
-		const buttons = [...(match[2] ?? "").matchAll(/<button([^>]*)>([^<]*)<\/button>/g)].filter(
-			(button) => !/\shidden\b/.test(button[1] ?? ""),
-		);
-		return {
-			hidden: /\shidden\b/.test(match[1] ?? ""),
-			words: buttons.map((button) => button[2] ?? ""),
-			selected: buttons
-				.filter((button) => (button[1] ?? "").includes('aria-selected="true"'))
-				.map((button) => button[2] ?? ""),
-		};
-	}
-
 	describe("turn board snapshot", () => {
 		test("AC-1: threads sort into attention·working·done by their turns; one past 24 hours is gone", async () => {
 			seed(SIX);
@@ -237,9 +214,6 @@ describe("dashboard-turn-board", () => {
 			expect([thread?.column, thread?.openCount, thread?.latest.state]).toEqual(["attention", 1, "uncertain"]);
 			if (!snapshot.lanes.ok) throw new Error(`lanes section failed: ${snapshot.lanes.error}`);
 			expect(snapshot.lanes.items.map((lane) => [lane.name, lane.uncertainCount])).toEqual([["fix-login", 2]]);
-			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			expect(html).toContain("전달 불확실");
-			expect(renderDashboardMain(snapshot, NOW, { view: "lanes" })).toContain("보류 2건");
 		});
 
 		test("a closed lane's last failure leaves 확인 필요; a done-claimed lane's silent turn is not stalled", async () => {
@@ -281,7 +255,7 @@ describe("dashboard-turn-board", () => {
 			]);
 		});
 
-		test("a lane's progress evidence shows as the row tooltip; a lane without it has none", async () => {
+		test("a lane's progress evidence reaches the snapshot; a lane without it has none", async () => {
 			const LANE = "jabbu/work/proof";
 			seed([]);
 			const db = new Database(join(home, "jabbu.db"), { strict: true });
@@ -312,12 +286,9 @@ describe("dashboard-turn-board", () => {
 				["with-proof", "logs/run.txt"],
 				["no-proof", undefined],
 			]);
-			const html = renderDashboardMain(snapshot, NOW, { view: "lanes" });
-			expect(html).toContain(`<span title="진행 증거: logs/run.txt sha256 ${"ab".repeat(32)}">with-proof`);
-			expect(html.match(/진행 증거/g)).toHaveLength(1);
 		});
 
-		test("messages steered into one running turn read as one run with merged messages, not a queue", async () => {
+		test("messages steered into one running turn count as one run with merged messages, not a queue", async () => {
 			const origin = "discord/ch/300000000000000007/t/100000000000000001";
 			const sent = (text: string, ago: number, opRef: string): Row => ({
 				origin,
@@ -336,11 +307,6 @@ describe("dashboard-turn-board", () => {
 			const snapshot = await buildSnapshot(deps());
 			const [thread] = threadsOf(snapshot);
 			expect([thread?.openCount, thread?.runCount, thread?.pendingCount]).toEqual([4, 1, 1]);
-			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			expect(html).toContain("<span>실행 1 · 합쳐진 메시지 3 · 대기 1</span>");
-			expect(renderItemDetail(snapshot, "turns", origin)).toContain(
-				"<dt>턴</dt><dd>4 · 실행 1 · 합쳐진 메시지 3 · 대기 1</dd>",
-			);
 		});
 
 		test("AC-2: past the masked 80-char line no inbound body reaches the snapshot JSON, open or finished", async () => {
@@ -389,7 +355,7 @@ describe("dashboard-turn-board", () => {
 			expect(json).toContain(`${"가".repeat(79)}…`);
 		});
 
-		test("Discord origins: a DM card reads DM, a server thread card names Discord and its channel", async () => {
+		test("Discord origins: DM, server thread and channel main each become their own thread", async () => {
 			const dm = "discord/dm/123456789012345678";
 			const thread = "discord/ch/111111111111111111/t/222222222222222222";
 			const main = "discord/ch/111111111111111111";
@@ -410,22 +376,11 @@ describe("dashboard-turn-board", () => {
 					.map((t) => t.originKey)
 					.sort(),
 			).toEqual([dm, main, thread, "slack/dm/UY"].sort());
-			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			const eyebrow = (key: string): string => {
-				const at = html.indexOf(`data-row="${key}"`);
-				if (at < 0) throw new Error(`no card ${key}`);
-				const start = html.indexOf('<p class="card-eyebrow">', at);
-				return html.slice(start, html.indexOf("</p>", start)).replace(/<[^>]*>/g, "");
-			};
-			expect(eyebrow(dm)).toEndWith(" · DM");
-			expect(eyebrow("slack/dm/UY")).toEndWith(" · DM");
-			expect(eyebrow(thread)).toEndWith(" · Discord 111111111111111111");
-			expect(eyebrow(main)).toEndWith(" · Discord 111111111111111111 채널 메인");
 		});
 	});
 
 	describe("turn board model chip", () => {
-		test("threads carry the session model; the card and the detail draw its chip, a fallback with 폴백, none without", async () => {
+		test("threads carry the session model, a fallback flagged, none without", async () => {
 			seed([
 				{
 					origin: "discord/ch/300000000000000001/t/100000000000000001",
@@ -468,155 +423,6 @@ describe("dashboard-turn-board", () => {
 				CB: { model: "anthropic/claude-opus-5-5", thinking: "high", fallback: true },
 				CC: undefined,
 			});
-			const cardOf = (html: string, key: string): string =>
-				new RegExp(`<article class="card[^"]*"[^>]*data-row="${key}"[\\s\\S]*?</article>`).exec(html)?.[0] ?? "";
-			const board = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			expect(cardOf(board, "discord/ch/300000000000000001/t/100000000000000001")).toContain(
-				'<span class="badge model-chip" title="anthropic/claude-opus-5-5">claude-opus-5-5 · high</span>',
-			);
-			expect(cardOf(board, "discord/ch/300000000000000002/t/100000000000000001")).toContain(
-				'<span class="badge model-chip is-warning" title="anthropic/claude-opus-5-5">폴백 · claude-opus-5-5 · high</span>',
-			);
-			expect(cardOf(board, "discord/ch/300000000000000003/t/100000000000000001")).not.toContain("model-chip");
-			expect(renderItemDetail(snapshot, "turns", "discord/ch/300000000000000002/t/100000000000000001")).toContain(
-				"폴백 · claude-opus-5-5 · high",
-			);
-			expect(renderItemDetail(snapshot, "turns", "discord/ch/300000000000000003/t/100000000000000001")).not.toContain(
-				"model-chip",
-			);
-		});
-	});
-
-	describe("turn board page", () => {
-		const serve = useDashboardServers();
-		/** `query` fetched from a dashboard that serves `snapshot`, as page text. */
-		const pagesOf = (snapshot: DashboardSnapshot) => {
-			const { base } = serve({ snapshot: async () => snapshot });
-			return async (query: string): Promise<string> => await (await fetch(`${base}/${query}`)).text();
-		};
-
-		test("AC-8: ?view=turns draws three columns of cards; the thread detail has 개요·대화·트레이스 tabs, 대화 chosen", async () => {
-			seed(SIX);
-			const snapshot = await buildSnapshot(deps());
-			const page = pagesOf(snapshot);
-
-			const board = await page("?view=turns");
-			for (const label of ["확인 필요", "진행 중", "완료"]) {
-				expect(board).toMatch(new RegExp(`<section class="col" [^>]*><h2 class="col-head"><span>${label}</span>`));
-			}
-			expect(board).toMatch(
-				/<article class="card[^"]*"[^>]*data-row="discord\/ch\/300000000000000001\/t\/100000000000000001"/,
-			);
-
-			const thread = await page(
-				`?view=turns&item=${encodeURIComponent("discord/ch/300000000000000001/t/100000000000000001")}`,
-			);
-			expect(thread).toContain('<aside id="detail" class="detail is-open"');
-			expect(tabsOf(thread)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["대화"] });
-			expect(thread).not.toMatch(/<body class="[^"]*detail-trace/);
-
-			// The old address of one turn: that turn's conversation, on the trace tab, with the wide panel.
-			const old = await page("?view=turns&item=1");
-			expect(old).toContain('<aside id="detail" class="detail is-open"');
-			expect(old).toContain("discord/ch/300000000000000001/t/100000000000000001");
-			expect(tabsOf(old)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["트레이스"] });
-			expect(old).toMatch(/<body class="[^"]*detail-trace/);
-		});
-
-		test("AC-9: ?q=/?sort=/?desc= filter and sort the first paint; an unknown sort falls back (r67 F3)", async () => {
-			seed(SIX);
-			const snapshot = await buildSnapshot(deps());
-			const page = pagesOf(snapshot);
-
-			// q filters the first paint: only the A thread matches, before any client refresh.
-			const filtered = await page("?view=turns&q=A%20%EC%9A%94%EC%B2%AD");
-			expect(filtered).toContain('<span class="view-sum">검색 결과 <b>1</b>건</span>');
-			expect(filtered).not.toContain("B 첫 요청");
-			// list + sort=age: the freshest thread first; desc=1 turns it around.
-			const rowsOf = (html: string): string[] =>
-				[...html.matchAll(/<tr data-row="([^"]+)"/g)].map((match) => match[1] as string);
-			const asc = rowsOf(await page("?view=turns&layout=list&sort=age"));
-			const desc = rowsOf(await page("?view=turns&layout=list&sort=age&desc=1"));
-			expect(asc.length).toBeGreaterThan(1);
-			expect(asc).toEqual([...desc].reverse());
-			expect(asc[0]).toContain("300000000000000006");
-			expect(desc[0]).not.toContain("300000000000000006");
-			// An unknown sort key falls back to state instead of breaking the page.
-			const bogus = await page("?view=turns&layout=list&sort=bogus");
-			expect(bogus).toContain('<table class="list">');
-			expect(rowsOf(bogus).length).toBe(asc.length);
-		});
-	});
-
-	/** An old conversation (no \`running\` fields) drawn before the running badge existed. */
-	const OLD_BODY = {
-		turns: [
-			{ role: "user", ts: 1793872680000, parts: [{ kind: "text", text: "고쳐 줘" }] },
-			{
-				role: "assistant",
-				ts: 1793872740000,
-				parts: [
-					{ kind: "thinking", text: "생각 중" },
-					{ kind: "tool", name: "bash", summary: "ls", output: "a\nb", error: false },
-					{ kind: "tool", name: "read", summary: "x", output: "", error: true },
-					{ kind: "text", text: "**끝**" },
-				],
-			},
-		],
-		cursor: "c1",
-	};
-	const OLD_HTML =
-		'<h3 class="h2">대화</h3><button class="more" type="button" data-before="c1">이전 대화 더 보기</button><article class="turn is-user"><p class="turn-head"><b>나</b><span>2분 전</span></p><div class="md"><p>고쳐 줘</p></div></article><article class="turn"><p class="turn-head"><b>omp</b><span>1분 전</span></p><details class="fold"><summary>생각</summary><div class="md"><p>생각 중</p></div></details><details class="fold tool-call"><summary><code class="mono"><b>bash</b></code> <span>ls</span> <span class="badge is-success">완료</span></summary><pre class="md-code"><code>a\nb</code></pre></details><details class="fold tool-call"><summary><code class="mono"><b>read</b></code> <span>x</span> <span class="badge is-danger">실패</span></summary><p class="turn-note">출력 없음</p></details><div class="md"><p><strong>끝</strong></p></div></article>';
-
-	describe("conversation renderer", () => {
-		test("a tool output cut at 4000 units inside an emoji drops only the orphaned half and keeps the omitted count", () => {
-			const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-			const render = (output: string): string =>
-				renderConversation(
-					{ turns: [{ role: "assistant", ts: NOW, parts: [{ kind: "tool", name: "bash", summary: "ls", output }] }] },
-					"omp",
-					renderMarkdown,
-					NOW,
-				);
-			const split = render(`${"x".repeat(3_999)}😀 끝`);
-			expect(lone.test(split)).toBe(false);
-			expect(split).toContain(`<code>${"x".repeat(3_999)}</code>`);
-			expect(split).toContain("… 4자 생략");
-			expect(render(`${"x".repeat(3_998)}😀 끝`)).toContain(`<code>${"x".repeat(3_998)}😀</code>`);
-		});
-
-		test("AC-9: a tool part without its result reads 진행 중; conversations without running fields draw exactly as before", () => {
-			const running = renderConversation(
-				{
-					turns: [
-						{
-							role: "assistant",
-							ts: NOW,
-							parts: [{ kind: "tool", name: "bash", summary: "ls", output: "", running: true }],
-						},
-					],
-				},
-				"omp",
-				renderMarkdown,
-				NOW,
-			);
-			expect(running).toContain('<span class="badge is-info">진행 중</span>');
-			expect(running).not.toContain(">완료<");
-			expect(renderConversation(OLD_BODY, "omp", renderMarkdown, NOW)).toBe(OLD_HTML);
-		});
-
-		test("a failed older-page read keeps the read turns: only the first read wipes, the retry stays (r67 F2)", () => {
-			// The renderer puts the retry affordance on the page (the button the client disables while it reads).
-			expect(OLD_HTML).toContain('<button class="more" type="button" data-before="c1">이전 대화 더 보기</button>');
-			// boot() has no DOM harness in-repo (it needs a real browser), so the shipped failure path is pinned by
-			// its shape, the same way the fetch-timeout test pins its call sites: an older-page failure must not
-			// replace the read turns with one line — it re-enables the button and toasts, and only the first read
-			// wipes the conversation.
-			expect(BOOT_CLIENT).toContain('if (mode === "first") note(conv, failed);');
-			expect(BOOT_CLIENT).toContain('const more = conv.querySelector("[data-before]");');
-			expect(BOOT_CLIENT).toContain("if (more) more.disabled = false;");
-			expect(BOOT_CLIENT).toContain("showToast(failed);");
-			expect(BOOT_CLIENT).not.toContain('if (mode !== "refresh") note(conv, failed);');
 		});
 	});
 
@@ -797,25 +603,6 @@ describe("dashboard-turn-board", () => {
 			const json = JSON.stringify(body);
 			for (const gone of ["Orphan", "앞 글", "사용자 글"]) expect(json).not.toContain(gone);
 		});
-
-		test("AC-10: a script tag and a markdown image in the model's text draw as text, never as elements", () => {
-			const file = session();
-			put(file, user("u1", NOW - 50 * MINUTE, "<img src=x onerror=alert(1)>"));
-			put(
-				file,
-				assistant("a1", NOW - 49 * MINUTE, [
-					{ type: "text", text: "<script>alert(1)</script> 그리고 ![x](https://evil/x.png)" },
-					{ type: "toolCall", id: "c1", name: "<b>bash</b>", arguments: { i: "<script>alert(2)</script>" } },
-				]),
-			);
-			put(file, toolResult("c1", NOW - 48 * MINUTE, "<script>alert(3)</script>"));
-			const answer = readThreadConversation(home, ORIGIN);
-			const html = renderConversation(answer, "omp", renderMarkdown, NOW);
-			expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-			expect(html).not.toMatch(/<script/i);
-			expect(html).not.toMatch(/<img/i);
-			expect(html).not.toContain("<b>bash</b>");
-		});
 	});
 
 	describe("터미널에서 보기: watch / attach commands to paste (lane-attach 3단계)", () => {
@@ -840,7 +627,7 @@ describe("dashboard-turn-board", () => {
 			db.close();
 		}
 
-		test("AC-5: a lane shows watch and attach, a conversation watch only — no quotes or backticks — and nothing runs", async () => {
+		test("AC-5: the snapshot carries the jabbu command prefix and building it runs no jabbu command", async () => {
 			seedLane();
 			const ran: string[][] = [];
 			const snapshot = await buildSnapshot({
@@ -851,39 +638,7 @@ describe("dashboard-turn-board", () => {
 				},
 			});
 			expect(snapshot.jabbuCli).toEqual(["bun", "/srv/jabbu/src/main.ts"]);
-			const cli = "bun /srv/jabbu/src/main.ts";
-			const commandsIn = (html: string): string[] =>
-				[...html.matchAll(/data-copy="([^"]*)" data-copy-label="명령"/g)].map((match) => match[1] ?? "");
-
-			const lane = renderItemDetail(snapshot, "lanes", "fix-login");
-			expect(lane).toContain("터미널에서 보기");
-			expect(commandsIn(lane)).toEqual([`${cli} lanes watch fix-login`, `${cli} lanes attach fix-login`]);
-
-			// The lane's own conversation on the turn board offers the lane commands; any other conversation watch only.
-			expect(commandsIn(renderItemDetail(snapshot, "turns", LANE_ORIGIN))).toEqual([
-				`${cli} lanes watch fix-login`,
-				`${cli} lanes attach fix-login`,
-			]);
-			const chat = renderItemDetail(snapshot, "turns", "discord/ch/300000000000000001/t/100000000000000001");
-			expect(commandsIn(chat)).toEqual([`${cli} lanes watch discord/ch/300000000000000001/t/100000000000000001`]);
-			for (const command of [...commandsIn(lane), ...commandsIn(chat)]) {
-				expect(command).not.toMatch(/["'`]/);
-			}
-			// An argument that would need quoting drops the command instead of showing one that breaks when pasted.
-			expect(
-				commandsIn(
-					renderItemDetail({ ...snapshot, jabbuCli: ["bun", "/srv/my jabbu/src/main.ts"] }, "lanes", "fix-login"),
-				),
-			).toEqual([]);
-			// The page only shows the commands: building and rendering it ran no jabbu command.
 			expect(ran.some((argv) => argv.some((word) => word === "lanes" || word.endsWith("main.ts")))).toBe(false);
-
-			// The shipped client renderer draws the same panels.
-			const client = shipped<{ renderItemDetail: typeof renderItemDetail }>("renderItemDetail");
-			expect(client.renderItemDetail(snapshot, "lanes", "fix-login")).toBe(lane);
-			expect(client.renderItemDetail(snapshot, "turns", "discord/ch/300000000000000001/t/100000000000000001")).toBe(
-				chat,
-			);
 		});
 	});
 
@@ -942,47 +697,6 @@ describe("dashboard-turn-board", () => {
 				true,
 			);
 			expect(snapshot.turns.peerErrors?.map((error) => error.install)).toEqual(["bot-b"]);
-
-			const page = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			expect(page).toContain("bot-a · bot-a WSL 작업");
-			expect(page).toContain("Discord 300000000000000001");
-			// r67 F1: a peer whose turns could not be read is named on the turns view, not silently dropped.
-			expect(page).toContain("읽기 실패");
-			expect(page).toContain("bot-b 턴을 읽지 못함(jabbu.db가 없음)");
-
-			// UX-002: opening a peer thread shows 개요 + 대화 tabs (no 트레이스), while own thread keeps all three.
-			const peerHtml = renderDashboardPage(snapshot, { view: "turns", item: `bot-a:${THREAD}` });
-			expect(tabsOf(peerHtml)).toEqual({ hidden: false, words: ["개요", "대화"], selected: ["대화"] });
-			expect(peerHtml).not.toMatch(/id="detail-conv"[^>]*hidden/);
-			expect(peerHtml).not.toContain("피어 설치본 대화는 개요와 최근 턴 목록만 표시됩니다.");
-			expect(renderItemDetail(snapshot, "turns", `bot-a:${THREAD}`)).toContain('class="turn-recent-item" disabled>');
-			const ownHtml = renderDashboardPage(snapshot, { view: "turns", item: THREAD });
-			expect(tabsOf(ownHtml)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["대화"] });
-
-			// UX-007: search updates view-sum count and URL helpers round-trip q, sort, and desc.
-			const missed = renderDashboardMain(snapshot, NOW, { view: "turns", q: "없는검색어" });
-			expect(missed).toContain('<span class="view-sum">검색 결과 <b>0</b>건</span>');
-			const built = buildUrlState(
-				"http://127.0.0.1:7331/",
-				{ view: "turns", layout: "list", q: "bot-a", sort: "turns", desc: true, bot: "bot-a" },
-				null,
-			);
-			expect(parseUrlState(built.search)).toMatchObject({
-				view: "turns",
-				layout: "list",
-				q: "bot-a",
-				sort: "turns",
-				desc: true,
-				bot: "bot-a",
-			});
-			// r67 F3: the bot filter rides in the URL on the turns view and is dropped elsewhere.
-			expect(
-				buildUrlState(
-					"http://127.0.0.1:7331/",
-					{ view: "inbox", layout: "", q: "", sort: "", desc: false, bot: "bot-a" },
-					null,
-				).search,
-			).not.toContain("bot=");
 		});
 	});
 

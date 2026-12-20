@@ -1,11 +1,19 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { gunzipSync } from "node:zlib";
-import { appAssets, PAGE_CSS } from "../src/dashboard/assets";
-import { FETCH_TIMEOUT_CLIENT } from "../src/dashboard/client-ui-helpers";
-import { SCRIPT } from "../src/dashboard/html";
 import { startDashboardServer } from "../src/dashboard/server";
-import { SCRIPT_GZIP_BUDGET } from "./helpers/dashboard-budget";
 import { offSnapshot, runningDaemon } from "./helpers/dashboard-fixtures";
+
+const ENDPOINTS = [
+	"healthz",
+	"api/snapshot",
+	"api/turn/:id/trace",
+	"api/job/trace",
+	"api/thread/conversation",
+	"api/thread/live",
+	"api/thread/live/events",
+	"api/monitor/detail",
+	"api/diff",
+];
 
 describe("dashboard-assets", () => {
 	const KIB = 1024;
@@ -18,7 +26,6 @@ describe("dashboard-assets", () => {
 	const heard: string[] = [];
 	let base = "";
 	let stop = (): void => {};
-	const assets = appAssets(SCRIPT, PAGE_CSS);
 
 	beforeAll(() => {
 		const server = startDashboardServer({
@@ -40,36 +47,32 @@ describe("dashboard-assets", () => {
 		});
 
 	describe("gzip (AC-1)", () => {
-		test("page, script, style and snapshot go out gzip-encoded under their budgets", async () => {
-			const budgets: Array<[string, number]> = [
-				["/", 20 * KIB],
-				[`/${assets.js.name}`, SCRIPT_GZIP_BUDGET],
-				[`/${assets.css.name}`, 20 * KIB],
-				["/api/snapshot", 20 * KIB],
-			];
-			for (const [path, budget] of budgets) {
-				const response = await raw(path, "gzip, deflate");
-				expect([path, response.status, response.headers.get("content-encoding")]).toEqual([path, 200, "gzip"]);
-				expect(response.headers.get("vary")).toContain("accept-encoding");
-				const bytes = new Uint8Array(await response.arrayBuffer());
-				expect([path, bytes.byteLength < budget]).toEqual([path, true]);
-				expect(gunzipSync(bytes).byteLength).toBeGreaterThan(bytes.byteLength);
+		test("the snapshot goes out gzip-encoded under its budget", async () => {
+			const response = await raw("/api/snapshot", "gzip, deflate");
+			expect([response.status, response.headers.get("content-encoding")]).toEqual([200, "gzip"]);
+			expect(response.headers.get("vary")).toContain("accept-encoding");
+			const bytes = new Uint8Array(await response.arrayBuffer());
+			expect(bytes.byteLength).toBeLessThan(20 * KIB);
+			expect(gunzipSync(bytes).byteLength).toBeGreaterThan(bytes.byteLength);
+		});
+
+		test("without gzip in Accept-Encoding the same snapshot body comes uncompressed", async () => {
+			for (const accept of [undefined, "identity", "gzip;q=0", "br"]) {
+				const plain = await raw("/api/snapshot", accept);
+				expect([accept, plain.headers.get("content-encoding")]).toEqual([accept, null]);
+				const zipped = await raw("/api/snapshot", "gzip");
+				expect(await plain.text()).toBe(gunzipSync(new Uint8Array(await zipped.arrayBuffer())).toString("utf8"));
 			}
 		});
 
-		test("without gzip in Accept-Encoding the same bodies come uncompressed", async () => {
-			for (const accept of [undefined, "gzip;q=0", "br"]) {
-				for (const path of ["/", `/${assets.js.name}`, `/${assets.css.name}`, "/api/snapshot"]) {
-					const plain = await raw(path, accept);
-					expect([path, accept, plain.headers.get("content-encoding")]).toEqual([path, accept, null]);
-					const zipped = await raw(path, "gzip");
-					expect(await plain.text()).toBe(gunzipSync(new Uint8Array(await zipped.arrayBuffer())).toString("utf8"));
-				}
-			}
-		});
-
-		test("a body under 1 KB, an event stream and an icon are not compressed", async () => {
-			for (const path of ["/healthz", "/manifest.webmanifest", "/icons/icon-192.png", "/api/board/events"]) {
+		test("a body under 1 KB, an event stream and the retired UI files are not compressed", async () => {
+			for (const path of [
+				"/healthz",
+				"/api/board/events",
+				"/manifest.webmanifest",
+				"/icons/icon-192.png",
+				"/favicon.ico",
+			]) {
 				const response = await raw(path, "gzip");
 				expect([path, response.headers.get("content-encoding")]).toEqual([path, null]);
 				await response.body?.cancel();
@@ -77,49 +80,55 @@ describe("dashboard-assets", () => {
 		});
 	});
 
-	describe("script and style assets (AC-2)", () => {
-		test("the page has no inline script body or style block, links the hashed assets and allows script-src 'self'", async () => {
-			const response = await fetch(`${base}/`);
-			const html = await response.text();
-			expect(html).not.toMatch(/<script(?![^>]*\bsrc=)(?![^>]*type="application\/json")[^>]*>/);
-			expect(html).not.toContain("<style");
-			expect(html).toContain(`<script src="${assets.js.name}"></script>`);
-			expect(html).toContain(`<link rel="stylesheet" href="${assets.css.name}">`);
-			expect(response.headers.get("cache-control")).toBe("no-store");
-			const csp = response.headers.get("content-security-policy") ?? "";
-			expect(csp).toContain("script-src 'self'");
-			expect(csp).toContain("style-src 'self' 'unsafe-inline'");
-			expect(csp).toContain("img-src 'self' data:");
-			expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
-		});
-
-		test("the hashes are content hashes: 12 hex digits, equal to the served bodies' own", async () => {
-			expect(assets.js.name).toMatch(/^app-[0-9a-f]{12}\.js$/);
-			expect(assets.css.name).toMatch(/^app-[0-9a-f]{12}\.css$/);
-			expect(await (await raw(`/${assets.js.name}`)).text()).toBe(SCRIPT);
-			expect(await (await raw(`/${assets.css.name}`)).text()).toBe(PAGE_CSS);
-		});
-
-		test("the current hash is 200 and immutable; any other hash is 404 — also under a prefix", async () => {
-			const wrongJs = `app-${"f".repeat(12)}.js`;
-			const wrongCss = `app-${"0".repeat(12)}.css`;
+	describe("retired UI files (AC-2)", () => {
+		test("hashed app files, the favicon, manifest and icons are 404 — also under a prefix", async () => {
+			const names = [
+				"app-deadbeef.js",
+				"app-deadbeef.css",
+				`app-${"f".repeat(12)}.js`,
+				"app-0x12.css",
+				"app-short.js",
+				"app-deadbeef.jsx",
+				"favicon.ico",
+				"manifest.webmanifest",
+				"icons/icon-192.png",
+			];
 			for (const prefix of ["", "/task"]) {
-				for (const asset of [assets.js, assets.css]) {
-					const response = await fetch(`${base}${prefix}/${asset.name}`);
-					expect([prefix, asset.name, response.status]).toEqual([prefix, asset.name, 200]);
-					expect(response.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-					expect(response.headers.get("content-type")).toBe(asset.type);
-					await response.arrayBuffer();
-				}
-				for (const name of [wrongJs, wrongCss, "app-short.js", `${assets.js.name}x`]) {
+				for (const name of names) {
 					const response = await fetch(`${base}${prefix}/${name}`);
 					expect([prefix, name, response.status]).toEqual([prefix, name, 404]);
 					await response.arrayBuffer();
 				}
-				const page = await fetch(`${base}${prefix}/`);
-				expect([prefix, page.status]).toEqual([prefix, 200]);
-				await page.arrayBuffer();
 			}
+		});
+	});
+
+	describe("JSON index at / (AC-4)", () => {
+		const expected = { ok: true, mode: "api", endpoints: ENDPOINTS };
+		const common = (response: Response): void => {
+			expect(response.status).toBe(200);
+			expect(response.headers.get("content-type")).toStartWith("application/json");
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+			expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+		};
+
+		test("GET / and GET /task/ return the JSON index and are not logged", async () => {
+			heard.length = 0;
+			for (const path of ["/", "/task/"]) {
+				const response = await fetch(`${base}${path}`);
+				common(response);
+				expect(await response.json()).toEqual(expected);
+			}
+			expect(heard).toEqual([]);
+		});
+
+		test("HEAD / answers 200 with the same headers and an empty body, and is not logged", async () => {
+			heard.length = 0;
+			const response = await fetch(`${base}/`, { method: "HEAD" });
+			common(response);
+			expect(await response.text()).toBe("");
+			expect(heard).toEqual([]);
 		});
 	});
 
@@ -166,70 +175,5 @@ describe("dashboard-assets", () => {
 			expect(miss.headers.get("content-encoding")).toBe("gzip");
 			await miss.arrayBuffer();
 		});
-	});
-});
-
-/** The shipped helper as a callable, driven by `stubFetch`. */
-function loadFetchTimeout(
-	stubFetch: (url: string, init: { signal: AbortSignal }) => Promise<Response>,
-): (url: string, init: Record<string, unknown>, ms: number) => Promise<Response> {
-	const factory = new Function(
-		"fetch",
-		"setTimeout",
-		"clearTimeout",
-		`${FETCH_TIMEOUT_CLIENT}; return fetchTimeout;`,
-	) as (...args: unknown[]) => unknown;
-	return factory(stubFetch, setTimeout, clearTimeout) as (
-		url: string,
-		init: Record<string, unknown>,
-		ms: number,
-	) => Promise<Response>;
-}
-
-/** A fetch that only settles when its signal aborts (a server that never answers). */
-function hangingFetch(_url: string, init: { signal: AbortSignal }): Promise<Response> {
-	return new Promise((_resolve, reject) => {
-		init.signal.addEventListener("abort", () => reject(new DOMException("The operation timed out", "TimeoutError")), {
-			once: true,
-		});
-	});
-}
-
-describe("fetchTimeout", () => {
-	test("a server that never answers rejects within the budget", async () => {
-		const fetchTimeout = loadFetchTimeout(hangingFetch);
-		// Race with a deadline: `await expect(neverSettling).rejects` hangs Bun's runner past its test timeout,
-		// so the timeout branch below is what fails a helper that never aborts.
-		const outcome = await Promise.race([
-			fetchTimeout("http://127.0.0.1/x", {}, 50).then(
-				() => "resolved" as const,
-				(error: unknown) => (error instanceof Error ? error.message : String(error)),
-			),
-			// sleep-ok: the 1 s deadline is the assertion itself — it fires only when the helper never aborts.
-			new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), 1000)),
-		]);
-		expect(outcome).toContain("timed out");
-	}, 5000);
-
-	test("a fast response passes through", async () => {
-		const fetchTimeout = loadFetchTimeout(async () => new Response("{}", { status: 200 }));
-		const res = await fetchTimeout("http://127.0.0.1/x", { cache: "no-store" }, 8000);
-		expect(res.status).toBe(200);
-	});
-
-	test("every dashboard fetch site reads through fetchTimeout", () => {
-		// Dashboard page script: conversation, monitor, diff, trace load.
-		for (const site of [
-			`fetchTimeout("api/thread/conversation?" + query.toString(), { cache: "no-store" }, 8000)`,
-			`fetchTimeout("api/monitor/detail?" + new URLSearchParams({ id: id }).toString(), { cache: "no-store" }, 8000)`,
-			`fetchTimeout("api/diff?" + query.toString(), { cache: "no-store" }, 8000)`,
-			`fetchTimeout(url, { cache: "no-store" }, 8000)`,
-		]) {
-			expect(SCRIPT).toContain(site);
-		}
-		// getSnapshot keeps its own 8 s abort and is the only bare fetch left in the page script.
-		expect(SCRIPT).toContain("signal: controller.signal");
-		expect(SCRIPT).not.toContain(`fetch("api/thread/conversation?" + query.toString()`);
-		expect(SCRIPT).not.toContain(`fetch("api/diff?" + query.toString()`);
 	});
 });

@@ -2,7 +2,7 @@
 
 [← README](../README.md) · [사용 설명서](guide.md) · [기여 안내](../CONTRIBUTING.md)
 
-PR이 수십 개 붙어도 바뀌지 않아야 하는 결정만 적는다. 동작 설명은 [사용 설명서](guide.md), 화면 지도는 [기능 지도](feature-map.md), 성능 재는 법은 [성능 측정](measurements.md)에 있다.
+PR이 수십 개 붙어도 바뀌지 않아야 하는 결정만 적는다. 동작 설명은 [사용 설명서](guide.md), 현황판 API 지도는 [기능 지도](feature-map.md), 성능 재는 법은 [성능 측정](measurements.md)에 있다.
 
 1. **리뷰 근거.** 이 문서의 한 줄과 어긋나는 PR은 그 줄을 같은 PR에서 고치거나(§13) 받지 않는다. 문서에 없는 취향은 거절 사유가 아니다.
 2. **기계가 먼저 본다.** 불변식·계층 규칙·보호 구역·예산은 `bun run check`가 코드와 대조한다(§12). "게이트 없음"인 줄만 리뷰어가 직접 본다.
@@ -381,7 +381,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 ## 12. 게이트 목록
 
-`bun run check`는 아래를 차례로 돌리고 하나라도 실패하면 멈춘다. CI(`.github/workflows/ci.yml`)의 필수 잡 `static`이 이것과 `bun run knip`, `bun scripts/check-repo-hygiene.ts`, `bun scripts/tla-check.ts --strict`를 돌리고, 필수 잡 `test`가 전체 시험을 같은 시각에 따로 돌린다. 필수 잡 `dashboard-smoke`는 `bun run ui-smoke`(헤드리스 Chrome으로 `docs/feature-map.md`의 현황판 경로 순회)을 모든 PR·main push에서 돌린다: `src/dashboard/` 클라이언트는 함수를 문자열로 조립해 브라우저에 보내므로 그 스크립트가 실제로 도는지는 여기서만 검사된다(#1978). 필수 잡은 모두 `ci-required`가 묶어 판정한다.
+`bun run check`는 아래를 차례로 돌리고 하나라도 실패하면 멈춘다. CI(`.github/workflows/ci.yml`)의 필수 잡 `static`이 이것과 `bun run knip`, `bun scripts/check-repo-hygiene.ts`, `bun scripts/tla-check.ts --strict`를 돌리고, 필수 잡 `test`가 전체 시험을 같은 시각에 따로 돌린다. 필수 잡 `dashboard-smoke`는 `bun run ui-smoke`를 모든 PR·main push에서 돌린다: 임시 홈에 루프백 현황판 JSON API 서버를 띄워 `docs/feature-map.md`의 API 경로를 요청하고 `summary.json`·`summary.md`를 남긴다(Chrome·스크린샷·클라이언트 스크립트 없음). 필수 잡은 모두 `ci-required`가 묶어 판정한다.
 
 | 게이트 | 막는 것 | 기준선·표지 |
 | --- | --- | --- |
@@ -396,7 +396,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/dev/check-doc-drift.ts` | 문서가 말하는 명령·설정 키·경로·링크·환경변수·게이트가 코드에 없기, 모듈 지도에 없는 디렉터리, 모듈 지도의 파일이 그 행의 디렉터리에 없기 | — |
 | `src/dev/check-doc-drift-skeleton.ts`(위 검사가 부른다) | 이 문서의 불변식 게이트 칸·TLA+ 이름·계층 규칙 표·보호 구역·이 목록이 코드와 다르기, §8 id 행이 지금 값과 다르기, 문서에 없는 명령·호스트 도구 | 이 문서의 표 |
 
-`bun run check` 밖: `bun run knip`(쓰이지 않는 export), `scripts/check-repo-hygiene.ts`(큰 파일·충돌 표지), `scripts/tla-check.ts`(모델 검사), `scripts/check-finding-gate.ts`(리뷰 지적 PR의 게이트 선언), `scripts/main-green.ts`(연속 머지), 야간 속성 시험·스크린샷을 남기는 UI 스모크(`.github/workflows/nightly-quality.yml`), 벤치 보고(`.github/workflows/bench.yml`).
+`bun run check` 밖: `bun run knip`(쓰이지 않는 export), `scripts/check-repo-hygiene.ts`(큰 파일·충돌 표지), `scripts/tla-check.ts`(모델 검사), `scripts/check-finding-gate.ts`(리뷰 지적 PR의 게이트 선언), `scripts/main-green.ts`(연속 머지), 야간 속성 시험·API 스모크 요약(`summary.json`·`summary.md`)을 남기는 UI 스모크(`.github/workflows/nightly-quality.yml`), 벤치 보고(`.github/workflows/bench.yml`).
 
 게이트를 느슨하게 하는 변경(규칙·패턴 삭제, 기준선·예산 올리기, 건너뛰기 조건 추가)은 그것만 담은 PR로 보내고 이유를 본문에 적는다.
 

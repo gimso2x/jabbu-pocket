@@ -5,17 +5,12 @@ import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { previewLine } from "../src/core/preview-line";
 import { extractPeerPreview } from "../src/core/preview-peer";
-import { renderItemDetail } from "../src/dashboard/detail";
-import { contextBar } from "../src/dashboard/load-view";
-import { renderDashboardMain } from "../src/dashboard/main-view";
 import { readBotHealth, readPeerAlerts, readPeerHealth, withInstallSessions } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
-import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
+import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { openStore } from "../src/store/db";
 import type { HostSessionsInfo } from "../src/turn/host-sessions";
-import { clientRender, liveSnapshot, runningDaemon, threadMaker } from "./helpers/dashboard-fixtures";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -24,28 +19,6 @@ afterEach(closeReadDbs);
 const NOW = Date.parse("2026-11-26T12:00:00+09:00");
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-
-const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot =>
-	liveSnapshot(
-		"2026-11-26T12:00:00+09:00",
-		"2026-11-26T11:30:00+09:00",
-		runningDaemon({
-			ompVersion: "omp/19.2.1",
-			origins: 4,
-			ledger: { pending: 0, inflight: 0, confirmed: 10, ambiguous: 0, expired: 0 },
-			inbound: { pending: 0, dispatched: 0, answered: 10, failed_notified: 0, discarded: 0, uncertain: 0 },
-			monitors: { count: 1, next: null },
-			hostSessions: { count: 1, ceiling: 4 },
-		}),
-		extra,
-	);
-
-const threadOf = threadMaker({
-	column: "attention",
-	openCount: 0,
-	updatedAt: "2026-11-26T11:50:00+09:00",
-	latest: { state: "answered", createdAt: "2026-11-26T11:50:00+09:00", preview: "요청", ageMs: 60_000, silentMs: null },
-});
 
 const makeTempDir = useTempDirs();
 let tempDir: string;
@@ -130,9 +103,6 @@ describe("dashboard operational UX and config", () => {
 		expect(snapshot.monitors.items[0]?.destination).toBe("#테스트루트");
 		expect(snapshot.monitors.items[0]?.schedule).toBe("매일 09:00·21:00");
 		expect(snapshot.approvals.items[0]?.originLabel).toBe("#테스트루트 스레드");
-		const turnsHtml = renderDashboardMain(snapshot, NOW, { view: "turns" });
-		expect(turnsHtml).toContain("#테스트루트");
-		expect(turnsHtml).not.toContain(`Discord ${ch}`);
 	});
 
 	test("extractPeerPreview and previewLine unwrap peer wrappers and fold markdown links", () => {
@@ -146,59 +116,7 @@ describe("dashboard operational UX and config", () => {
 		expect(previewLine(quotedOnly)).toBe("bot-b 요청 · 첫 번째 핵심 줄");
 	});
 
-	test("idle inbox renders pulse KPI, uses timezone nextFireAt, keeps single id=closed, and respects search", () => {
-		const mon: MonitorInfo = {
-			id: "m1",
-			name: "아침 브리핑",
-			kind: "cron",
-			schedule: "매일 09:15",
-			cron: "15 9 * * * (Asia/Seoul)",
-			summary: "브리핑",
-			destination: "#리포트",
-			copyTo: null,
-			model: null,
-			thinking: null,
-			deliver: "verbatim",
-			overlap: "skip",
-			files: [],
-			nextFireAt: "2026-11-27T09:15:00+09:00",
-			lastStage: "delivered",
-			lastAt: "2026-11-26T09:15:00+09:00",
-			openIncidents: 0,
-			recent: [],
-			lastRun: null,
-			scheduledRun: true,
-			originKey: null,
-			running: false,
-			failStreak: 0,
-			stats: { days: 30, delivered: 1, quiet: 0, failed: 0, skipped: 0, medianMs: null },
-		};
-		const snap = baseSnap({
-			daemon: {
-				ok: true,
-				running: true,
-				ompVersion: "omp/19.2.1",
-				origins: 12,
-				busy: 0,
-				ledger: { pending: 0, inflight: 0, confirmed: 10, ambiguous: 0, expired: 0 },
-				inbound: { pending: 0, dispatched: 0, answered: 10, failed_notified: 0, discarded: 0, uncertain: 0 },
-				// UTC timestamp (00:15) should be ignored when s.monitors.items has local nextFireAt (09:15).
-				monitors: { count: 1, next: { name: "아침 브리핑", at: "2026-11-27T00:15:00.000Z" } },
-				openGates: [],
-			},
-			monitors: { ok: true, items: [mon] },
-			costLedger: { ok: true, days: [{ day: "11-26", cost: 42.5 }], total: 42.5, cacheWritePct: 10, top: [] },
-		});
-		const html = renderDashboardMain(snap, NOW, { view: "inbox" });
-		expect(html).toContain('class="inbox-pulse"');
-		expect(html).toContain('class="groups is-idle-inbox"');
-		expect(html).toContain("$42.50");
-		expect(html).toContain("09:15 아침 브리핑");
-		expect(html).not.toContain("00:15 아침 브리핑");
-		expect(renderDashboardMain(snap, NOW, { view: "inbox", q: "검색" })).not.toContain('class="inbox-pulse"');
-	});
-
-	test("readPeerHealth, readPeerAlerts, 피어 봇 card, and peer alert detail", () => {
+	test("readPeerHealth and readPeerAlerts", () => {
 		const peerOk = join(tempDir, "peer-ok");
 		const peerSecret = join(tempDir, "peer-secret");
 		const statePath = join(tempDir, "quota-state.json");
@@ -297,115 +215,6 @@ describe("dashboard operational UX and config", () => {
 		]);
 		expect(peerAlerts).toHaveLength(1);
 		expect(peerAlerts[0]).toMatchObject({ install: "bot-a", scope: "gate:turns_failing", gateState: "open" });
-
-		const snap = baseSnap({ peerHealth: { ok: true, items: health }, alerts: { ok: true, items: peerAlerts } });
-		const sysHtml = renderDashboardMain(snap, NOW, { view: "system" });
-		expect(sysHtml).toContain("봇 4");
-		expect(sysHtml).toContain("AGY acct-a (차단 1)");
-		expect(sysHtml).toContain("jabbu.db가 없음");
-		// The inbox head carries one pill per bot: dot by the 시스템 card level, in-flight turns, link to that card.
-		const inboxHtml = renderDashboardMain(snap, NOW, { view: "inbox" });
-		const pills = [...inboxHtml.matchAll(/<a class="host-ok bot-pill"[^>]*>.*?<\/a>/g)].map((m) => m[0]);
-		expect(pills).toHaveLength(4);
-		expect(pills[0]).toContain('href="?view=system" data-view="system"');
-		expect(pills[0]).toContain('<i class="sys-dot is-warning" aria-hidden="true"></i>bot-a · 진행 1</a>');
-		expect(pills[1]).toContain('title="bot-b · 꺼짐 · jabbu.db가 없음"');
-		expect(pills[1]).toContain('<i class="sys-dot is-danger" aria-hidden="true"></i>bot-b</a>');
-		expect(clientRender()(snap, NOW, { view: "inbox" })).toBe(inboxHtml);
-		expect(renderDashboardMain(baseSnap(), NOW, { view: "inbox" })).not.toContain("bot-pill");
-		const alertsHtml = renderDashboardMain(snap, NOW, { view: "alerts" });
-		expect(alertsHtml).toContain('data-item="bot-a:1"');
-		expect(renderItemDetail(snap, "alerts", "bot-a:1")).toContain("<dt>봇</dt><dd>bot-a</dd>");
-	});
-
-	test("turns bot filters, done >200k .ctx-hi badge, monitor fail chip, and SSR/client parity", () => {
-		const snap = baseSnap({
-			turns: {
-				ok: true,
-				items: [],
-				threads: [
-					threadOf({
-						title: "본체 확인 스레드",
-						latest: { state: "failed_notified" },
-						context: { percent: 85, tokens: 170_000 },
-					}),
-					threadOf({
-						originKey: "bot-a:discord/ch/300000000000000001/t/2",
-						title: "bot-a · 완료 스레드",
-						column: "done",
-						install: "bot-a",
-						context: { percent: 25, tokens: 250_000 },
-					}),
-				],
-			},
-			monitors: {
-				ok: true,
-				items: [
-					{
-						id: "m-fail",
-						name: "감시",
-						kind: "cron",
-						schedule: "매일 08:00",
-						cron: "0 8 * * * (Asia/Seoul)",
-						summary: "감시",
-						destination: "#경보",
-						copyTo: null,
-						model: null,
-						thinking: null,
-						deliver: "turn",
-						overlap: "skip",
-						files: [],
-						nextFireAt: "2026-11-27T08:00:00+09:00",
-						lastStage: "failed",
-						lastAt: "2026-11-26T08:00:00+09:00",
-						openIncidents: 0,
-						recent: [],
-						lastRun: null,
-						scheduledRun: true,
-						originKey: null,
-						running: false,
-						failStreak: 0,
-						stats: { days: 30, delivered: 5, quiet: 0, failed: 2, skipped: 0, medianMs: null },
-					},
-				],
-			},
-		});
-
-		const turnsAll = renderDashboardMain(snap, NOW, { view: "turns" });
-		expect(turnsAll).toContain('data-turn-bot="own"');
-		expect(turnsAll).toContain('data-turn-bot="bot-a"');
-		expect(turnsAll).toContain('data-turn-bot="attention"');
-		expect(turnsAll).toContain("250k");
-		expect(contextBar({ percent: 35, tokens: 350_000 }, "done")).toContain("is-danger ctx-hi");
-
-		const turnsPeerOnly = renderDashboardMain(snap, NOW, { view: "turns", bot: "bot-a", layout: "list" });
-		expect(turnsPeerOnly).toContain("bot-a · 완료 스레드");
-		expect(turnsPeerOnly).not.toContain("본체 확인 스레드");
-
-		const monitorsHtml = renderDashboardMain(snap, NOW, { view: "monitors" });
-		expect(monitorsHtml).toContain('<span class="mon-chip is-danger">최근 실패 2</span>');
-
-		const client = clientRender();
-		expect(client(snap, NOW, { view: "turns", bot: "bot-a" })).toBe(
-			renderDashboardMain(snap, NOW, { view: "turns", bot: "bot-a" }),
-		);
-		expect(client(baseSnap(), NOW, { view: "inbox" })).toBe(renderDashboardMain(baseSnap(), NOW, { view: "inbox" }));
-	});
-
-	test("botName renames the own-bot chip while data-turn-bot stays own, and unset falls back to 본체", () => {
-		const threads = [
-			threadOf({ title: "본체 확인 스레드" }),
-			threadOf({ originKey: "bot-a:discord/ch/300000000000000001/t/2", title: "bot-a 스레드", install: "bot-a" }),
-		];
-		const namedHtml = renderDashboardMain(baseSnap({ botName: "송박", turns: { ok: true, items: [], threads } }), NOW, {
-			view: "turns",
-		});
-		expect(namedHtml).toContain('data-turn-bot="own" aria-pressed="false">송박 <b>1</b></button>');
-		expect(namedHtml).not.toContain(">본체 <b>");
-		const fallbackHtml = renderDashboardMain(baseSnap({ turns: { ok: true, items: [], threads } }), NOW, {
-			view: "turns",
-		});
-		expect(fallbackHtml).toContain('data-turn-bot="own" aria-pressed="false">본체 <b>1</b></button>');
 	});
 });
 

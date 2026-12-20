@@ -1,128 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { LiveTurn, type LiveView } from "../src/core/live-turn";
-import { renderLiveTurn } from "../src/dashboard/detail";
-import { type InboxEntry, inboxEntries, tabSignal } from "../src/dashboard/inbox";
-import { renderDashboardMain } from "../src/dashboard/main-view";
-import { renderMarkdown } from "../src/dashboard/markdown";
 import { type DashboardServerOptions, startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
-import { turnOf } from "../src/dashboard/turn";
-import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { OmpEvent } from "../src/omp/driver";
-import { offSnapshot, threadMaker } from "./helpers/dashboard-fixtures";
 import { within } from "./helpers/within";
-
-const NOW = Date.parse("2026-11-25T03:00:00Z");
-
-const makeThread = threadMaker({ threadRef: null });
-const thread = (originKey: string, column: ThreadInfo["column"], title: string, extra: Partial<ThreadInfo> = {}) =>
-	makeThread({ originKey, column, title, ...extra });
-
-const lone = (info: ThreadInfo): InboxEntry => ({
-	id: info.originKey,
-	col: "done",
-	since: NOW,
-	title: info.title,
-	machine: info.install ?? "",
-	thread: info,
-});
-
-describe("turnOf: one group per fixed snapshot", () => {
-	test.each([
-		[
-			"실패한 마지막 턴 (attention) → 내 차례",
-			lone(thread("k:a", "attention", "확인해 주세요")),
-			{ group: "mine", word: "대화 확인", mark: "!", line: "확인해 주세요", reason: "마지막 턴 실패" },
-		],
-		[
-			"진행 중 (working) → 진행 중",
-			lone(thread("k:w", "working", "작업")),
-			{ group: "working", word: "대화 중", mark: "spin" },
-		],
-		["쉬는 중 (done) → 확인함", lone(thread("k:d", "done", "끝")), { group: "done", word: "쉬는 중", mark: "ring" }],
-	])("%s", (_title, entry, want) => {
-		expect(turnOf(entry)).toMatchObject(want);
-	});
-
-	test("a stalled thread says 멈춤 의심 whether it works or needs the owner", () => {
-		for (const column of ["working", "attention"] as const) {
-			const stalled = thread(`k:${column}`, column, "t");
-			stalled.latest.stalled = true;
-			expect(turnOf(lone(stalled)).reason).toBe("멈춤 의심");
-		}
-	});
-
-	test("inboxEntries stores the group turnOf gives without read marks", () => {
-		const s = snapshotOf([thread("k:a", "attention", "a"), thread("k:w", "working", "w"), thread("k:d", "done", "d")]);
-		expect(inboxEntries(s).map((entry) => [entry.id, entry.col])).toEqual([
-			["k:a", "mine"],
-			["k:w", "working"],
-		]);
-	});
-});
-
-function snapshotOf(threads: ThreadInfo[]): DashboardSnapshot {
-	return offSnapshot({
-		generatedAt: "2026-11-25T12:00:00+09:00",
-		turns: { ok: true, items: [], threads },
-	});
-}
-/** One `<a …>` row of the inbox by its `data-row`. */
-const rowHtml = (html: string, id: string): string => {
-	const at = html.indexOf(`data-row="${id}"`);
-	if (at < 0) throw new Error(`no row ${id}`);
-	return html.slice(html.lastIndexOf("<a ", at), html.indexOf("</a>", at) + 4);
-};
-const groupIds = (html: string, id: string): string[] => {
-	const start = html.indexOf(`id="col-${id}"`);
-	const section = html.slice(start, html.indexOf("</section>", start));
-	return [...section.matchAll(/<a class="card trow[^"]*"[^>]*data-row="([^"]+)"/g)].map((m) => m[1] ?? "");
-};
-
-const ASKED = "k:asked";
-const MIXED_SNAPSHOT = snapshotOf([
-	thread(ASKED, "attention", "A안으로 갈까요?"),
-	thread("k:failed", "attention", "다시 시도"),
-	thread("k:busy", "working", "진행 중인 대화"),
-]);
-describe("the inbox draws turnOf only", () => {
-	test("AC-2: a read 내 차례 question stays in 내 차례; reading only turns its unread dot off", () => {
-		const unread = renderDashboardMain(MIXED_SNAPSHOT, NOW, { unread: [ASKED] });
-		const read = renderDashboardMain(MIXED_SNAPSHOT, NOW, { unread: [] });
-		expect(groupIds(unread, "mine")).toContain(ASKED);
-		expect(groupIds(read, "mine")).toContain(ASKED);
-		expect(rowHtml(unread, ASKED)).toContain('class="unread-dot"');
-		expect(rowHtml(read, ASKED)).not.toContain("unread-dot");
-		expect(rowHtml(read, ASKED).replace(/ data-order="\d"|<span class="order-no">\d<\/span>/g, "")).toBe(
-			rowHtml(unread, ASKED)
-				.replace(/<span class="unread-dot"[^>]*><\/span>/, "")
-				.replace(/ data-order="\d"|<span class="order-no">\d<\/span>/g, ""),
-		);
-		expect(rowHtml(read, ASKED)).toContain('<span class="t1"><span class="order-no">');
-		expect(rowHtml(read, ASKED)).toContain("A안으로 갈까요?</span>");
-	});
-
-	test("AC-3: the inbox and the list show the same groups and counts; 확인 필요 is the 내 차례 row count", () => {
-		for (const unread of [[], [ASKED]]) {
-			const inbox = renderDashboardMain(MIXED_SNAPSHOT, NOW, { unread });
-			const list = renderDashboardMain(MIXED_SNAPSHOT, NOW, { view: "list", unread });
-			const sumOf = (html: string): string => /<p class="badges group-sum">[\s\S]*?<\/p>/.exec(html)?.[0] ?? "";
-			expect(sumOf(inbox)).not.toBe("");
-			expect(sumOf(list)).toBe(sumOf(inbox));
-			const listGroups = (group: string): string[] => groupIds(list, group);
-			for (const group of ["mine", "working", "done"]) {
-				const rows = groupIds(inbox, group);
-				expect([group, listGroups(group).sort()]).toEqual([group, rows.slice().sort()]);
-				expect(sumOf(inbox)).toContain(`href="#col-${group}">`);
-				expect(sumOf(inbox)).toMatch(new RegExp(`#col-${group}">[^<]+ <b>${rows.length}</b>`));
-			}
-			const mine = groupIds(inbox, "mine").length;
-			expect(mine).toBe(2);
-			expect(inbox).toContain(`<span class="view-sum">확인 필요 <b>${mine}</b></span>`);
-			expect(tabSignal(MIXED_SNAPSHOT, false).count).toBe(mine);
-		}
-	});
-});
 
 describe("dashboard-turn-live", () => {
 	const WAIT_MS = 5_000;
@@ -492,27 +372,6 @@ describe("dashboard-turn-live", () => {
 		});
 	});
 
-	describe("live block renderer", () => {
-		test("AC-8: script and image markdown in the streamed text render as text, never as elements", () => {
-			const html = renderLiveTurn(
-				{
-					...view(1, "<script>alert(1)</script>\n\n![x](https://evil/x.png)"),
-					thinking: "<img src=x onerror=alert(1)>",
-					toolCalls: [{ name: "<script>", summary: "<img src=y>" }],
-					running: [{ name: "bash", summary: "<b>빌드</b>", ageMs: 3000, outputTail: "<script>x</script>" }],
-					retry: { attempt: 1, error: "<img src=z>" },
-				},
-				renderMarkdown,
-				{ settling: false },
-			);
-			expect(html).toContain("is-live");
-			expect(html).not.toMatch(/<script/i);
-			expect(html).not.toMatch(/<img/i);
-			expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-			expect(html).toContain("재시도 1회");
-		});
-	});
-
 	describe("finished tool steps", () => {
 		const clock = {
 			t: 5_000,
@@ -575,43 +434,6 @@ describe("dashboard-turn-live", () => {
 			expect(live.view()?.done).toEqual([]);
 			live.feed(end("never-started"));
 			expect(live.view()?.seq).toBe(seq as number);
-		});
-
-		test("AC-1: the render shows finished and running steps in one live-steps list, in order", () => {
-			const html = renderLiveTurn(
-				{
-					...view(1, ""),
-					done: [
-						{ name: "read", summary: "<b>읽기</b>", ms: 1_200, failed: false },
-						{ name: "bash", summary: "빌드", ms: 62_000, failed: true },
-					],
-					running: [{ name: "grep", summary: "찾는 중", ageMs: 3_000, outputTail: "" }],
-				},
-				renderMarkdown,
-				{ settling: false },
-			);
-			expect(html).toContain('class="live-steps"');
-			const read = html.indexOf("<b>read</b>");
-			const bash = html.indexOf("<b>bash</b>");
-			const grep = html.indexOf("<b>grep</b>");
-			expect(read).toBeGreaterThan(0);
-			expect(bash).toBeGreaterThan(read);
-			expect(grep).toBeGreaterThan(bash);
-			expect(html).toContain("&lt;b&gt;읽기&lt;/b&gt;");
-			expect(html).toContain("1초");
-			expect(html).toContain("실패 · 1분 2초");
-			expect(html).toContain("live-step is-running");
-		});
-
-		test("AC-1: a view with no done, or an empty one, keeps today's running folds", () => {
-			const running = [{ name: "grep", summary: "찾는 중", ageMs: 3_000, outputTail: "" }];
-			const old = { ...view(1, ""), running } as Partial<LiveView>;
-			delete old.done;
-			for (const shown of [old, { ...old, done: [] }]) {
-				const html = renderLiveTurn(shown, renderMarkdown, { settling: false });
-				expect(html).not.toContain("live-steps");
-				expect(html).toContain("tool-call");
-			}
 		});
 	});
 });

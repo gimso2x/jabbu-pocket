@@ -95,7 +95,7 @@ export interface DaemonInfo {
 	hostSessions?: StatusReport["hostSessions"];
 }
 
-export type { PeerTurnError, ThreadInfo, TurnInfo, TurnKind, TurnWaitReason } from "./turn-board";
+export type { PeerTurnError, ThreadInfo, TurnInfo } from "./turn-board";
 export type { LaneInfo } from "./work-types";
 
 export interface AlertInfo {

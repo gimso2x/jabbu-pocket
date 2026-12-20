@@ -2,10 +2,9 @@ import type { Server } from "bun";
 import type { LiveView } from "../core/live-turn";
 import { guardRequest, hostAllowlist } from "../safety/host-guard";
 import { isLiveOrigin } from "./agy-conversation";
-import { appAssets, PAGE_CSS, serveAsset, serveSnapshot, WEB_MANIFEST, withGzip } from "./assets";
+import { serveSnapshot, withGzip } from "./assets";
 import type { DiffAnswer, DiffSubject } from "./diff";
 import { eventStream } from "./event-stream";
-import { type DashboardPageOptions, renderDashboardPage, SCRIPT } from "./html";
 import type { MonitorDetail } from "./monitor-detail";
 import * as route from "./routes";
 import type { DashboardSnapshot } from "./snapshot";
@@ -23,7 +22,7 @@ export interface DashboardServerOptions {
 	/** Hears a snapshot that could not be built (answered as 500). */
 	onError?: (error: unknown) => void;
 	/**
-	 * Hears one owner-opened request: `page` (detail = the `view` query), `trace`, `conversation`, `monitor_detail` and `diff`, and the snapshot poll (`snapshot`, or `snapshot_hidden` from a hidden tab; detail = the tab's `view`). Health, live and the event streams are not heard. A throw is ignored.
+	 * Hears one client request: `trace`, `conversation`, `monitor_detail` and `diff`, and the snapshot poll (`snapshot`, or `snapshot_hidden` with `hidden=1`; detail = the optional `view` query). Health, live, the event streams and the API index are not heard. A throw is ignored.
 	 */
 	onRequest?: (kind: string, detail?: string) => void;
 	/** `api/turn/<id>/trace`: one turn's waterfall (read per request, never cached); absent = 404 `trace_disabled`. */
@@ -63,8 +62,22 @@ const COMMON_HEADERS = {
 	"x-content-type-options": "nosniff",
 	"referrer-policy": "no-referrer",
 };
-const PAGE_CSP =
-	"default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/** `/` answers with this index; the endpoint names are relative to the base path, whatever prefix a tunnel adds. */
+const API_INDEX = {
+	ok: true,
+	mode: "api",
+	endpoints: [
+		"healthz",
+		"api/snapshot",
+		"api/turn/:id/trace",
+		"api/job/trace",
+		"api/thread/conversation",
+		"api/thread/live",
+		"api/thread/live/events",
+		"api/monitor/detail",
+		"api/diff",
+	],
+};
 
 const jsonReply = (body: unknown, status: number, head: boolean): Response =>
 	new Response(head ? null : JSON.stringify(body), {
@@ -161,23 +174,8 @@ function liveFanout(
 }
 
 /**
- * The page query params as {@link DashboardPageOptions}: only the ones present, nothing else.
- */
-function pageOptions(query: URLSearchParams): DashboardPageOptions {
-	const options: DashboardPageOptions = {};
-	for (const name of ["view", "item", "diff", "layout", "q", "sort", "desc"] as const) {
-		const value = query.get(name) || undefined;
-		if (value === undefined) continue;
-		// An unknown sort key never reaches the page: the turns view sorts by `state` for it (see `TURN_SORTS`).
-		if (name === "sort" && !["state", "title", "kind", "turns", "age", "updated"].includes(value)) continue;
-		options[name] = value;
-	}
-	return options;
-}
-
-/**
- * Read-only: GET and HEAD of the page, the snapshot JSON, a turn's trace, a monitor's detail, a conversation's session and what its running
- * turn is writing (one read or an event stream), a health line, the web app manifest and its icons. Nothing here changes any state.
+ * Read-only: GET and HEAD of the API index, the snapshot JSON, a turn's trace, a monitor's detail, a conversation's
+ * session and what its running turn is writing (one read or an event stream), and a health line. Nothing here changes any state.
  */
 export function startDashboardServer(options: DashboardServerOptions): Server<undefined> {
 	const allowedHosts = hostAllowlist(options.allowedHosts);
@@ -189,7 +187,6 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			// The request log is a usage count; failing to write it must not change the answer.
 		}
 	};
-	const assets = appAssets(SCRIPT, PAGE_CSS);
 	const handle = async (request: Request): Promise<Response> => {
 		const head = request.method === "HEAD";
 		const refused = guardRequest(request, allowedHosts, COMMON_HEADERS);
@@ -204,14 +201,6 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 		if (request.method !== "GET" && !head)
 			return reply("method not allowed\n", "text/plain; charset=utf-8", { allow: "GET, HEAD" }, 405);
 		if (route.HEALTH.test(pathname)) return reply("ok", "text/plain; charset=utf-8");
-		if (route.MANIFEST.test(pathname)) return reply(WEB_MANIFEST, "application/manifest+json; charset=utf-8");
-		const served = serveAsset(request, pathname, assets, COMMON_HEADERS);
-		if (served !== undefined) return served;
-		const icon = route.ICON.exec(pathname);
-		if (icon !== null)
-			return new Response(head ? null : Bun.file(new URL(`./icons/${icon[1]}.png`, import.meta.url)), {
-				headers: { ...COMMON_HEADERS, "content-type": "image/png", "cache-control": "max-age=86400" },
-			});
 		const trace = route.TRACE.exec(pathname);
 		if (trace !== null) {
 			heard("trace");
@@ -310,9 +299,9 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			}
 			return answer.ok ? jsonReply(answer, 200, head) : jsonReply({ error: answer.error }, 404, head);
 		}
-		const isPage = route.PAGE.test(pathname);
-		if (!isPage && !route.SNAPSHOT.test(pathname)) return reply("not found\n", "text/plain; charset=utf-8", {}, 404);
-		const kind = isPage ? "page" : url.searchParams.get("hidden") === "1" ? "snapshot_hidden" : "snapshot";
+		if (route.PAGE.test(pathname)) return jsonReply(API_INDEX, 200, head);
+		if (!route.SNAPSHOT.test(pathname)) return reply("not found\n", "text/plain; charset=utf-8", {}, 404);
+		const kind = url.searchParams.get("hidden") === "1" ? "snapshot_hidden" : "snapshot";
 		heard(kind, url.searchParams.get("view") || undefined);
 		let snapshot: DashboardSnapshot;
 		try {
@@ -321,15 +310,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			options.onError?.(error);
 			return reply("snapshot failed\n", "text/plain; charset=utf-8", {}, 500);
 		}
-		return isPage
-			? reply(
-					renderDashboardPage(snapshot, {
-						...pageOptions(url.searchParams),
-					}),
-					"text/html; charset=utf-8",
-					{ "content-security-policy": PAGE_CSP },
-				)
-			: serveSnapshot(request, snapshot, head, COMMON_HEADERS);
+		return serveSnapshot(request, snapshot, head, COMMON_HEADERS);
 	};
 	return Bun.serve({
 		port: options.port,

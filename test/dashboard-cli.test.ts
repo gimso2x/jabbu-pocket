@@ -97,15 +97,29 @@ async function stopDashboard(): Promise<string> {
 }
 
 describe("jabbu-pocket dashboard", () => {
-	test("AC-1: --port <p> serves HTML at / and the snapshot JSON at /api/snapshot and /x/api/snapshot", async () => {
+	test("AC-1: --port <p> serves the JSON index at / and the snapshot JSON at /api/snapshot and /x/api/snapshot", async () => {
 		const port = freePort();
 		const url = await startDashboard(["--port", String(port)]);
 		expect(url).toBe(`http://127.0.0.1:${port}/`);
 
-		const page = await fetch(url);
-		expect(page.status).toBe(200);
-		expect(page.headers.get("content-type")).toStartWith("text/html");
-		expect(await page.text()).toContain("jabbu 현황판");
+		const index = await fetch(url);
+		expect(index.status).toBe(200);
+		expect(index.headers.get("content-type")).toStartWith("application/json");
+		expect(await index.json()).toEqual({
+			ok: true,
+			mode: "api",
+			endpoints: [
+				"healthz",
+				"api/snapshot",
+				"api/turn/:id/trace",
+				"api/job/trace",
+				"api/thread/conversation",
+				"api/thread/live",
+				"api/thread/live/events",
+				"api/monitor/detail",
+				"api/diff",
+			],
+		});
 
 		for (const path of ["api/snapshot", "x/api/snapshot"]) {
 			const response = await fetch(`${url}${path}`);
@@ -126,7 +140,7 @@ describe("jabbu-pocket dashboard", () => {
 		expect(await (await fetch(`http://127.0.0.1:${port}/healthz`)).text()).toBe("ok");
 	});
 
-	test("each opened page and detail read writes one dashboard_request line; snapshot polls one summary at stop; never the origin, id or card", async () => {
+	test("each detail read writes one dashboard_request line and the index page none; snapshot polls one summary at stop; never the origin, id or card", async () => {
 		const url = await startDashboard(["--port", String(freePort())]);
 		for (const path of [
 			"?view=turns&origin=discord/dm/200000000000000099&id=ISECRET2&card=CSECRET3",
@@ -143,8 +157,6 @@ describe("jabbu-pocket dashboard", () => {
 		const stderr = await stopDashboard();
 		const lines = stderr.split("\n").filter((line) => line.startsWith("dashboard_request"));
 		expect(lines.slice(0, -1)).toEqual([
-			"dashboard_request kind=page view=turns",
-			"dashboard_request kind=page view=other",
 			"dashboard_request kind=trace",
 			"dashboard_request kind=conversation",
 			"dashboard_request kind=monitor_detail",
