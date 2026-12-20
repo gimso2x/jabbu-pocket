@@ -16,7 +16,7 @@ bun run test:omp-mock             # 진짜 omp와 가짜 모델로 RPC E2E(토�
 bun run smoke-omp                 # omp 업그레이드 뒤 RPC 계약·채팅 명령 확인(모델 비용 발생)
 bun run test:prop                 # 속성 기반 테스트(고정 seed; JABBU_PROP_SEED·JABBU_PROP_RUNS로 바꿈)
 bun scripts/tla-check.ts --strict # 메일박스·반영 TLA+ 모델 전부(Java 필요, CI와 같음)
-bun run ui-smoke                  # 루프백 현황판을 헤드리스 Chrome으로 순회(CI 필수 잡 dashboard-smoke)
+bun run ui-smoke                  # 루프백 현황판 JSON API 스모크(CI 필수 잡 dashboard-smoke)
 ```
 
 `bun run check`는 biome check → tsc → test-sleeps → check-layers → check-patterns → tla-covered → prompt-size → check-structural-perf → check-doc-drift 순서로 돕니다. check-doc-drift는 문서의 명령·설정 키·경로·링크·게이트 이름과 개수가 코드와 맞는지, 설계 코어의 표(모듈 지도·계층·보호 구역·예산)가 코드와 같은지 봅니다.
@@ -36,7 +36,7 @@ bun run ui-smoke                  # 루프백 현황판을 헤드리스 Chrome�
 | --- | --- |
 | `pbt-nightly` | 무작위 seed로 `bun run test:prop`. seed는 job summary에 남고 `JABBU_PROP_SEED=<seed>`로 재현됩니다 |
 | `fuzz-hotspots` | `scripts/hotspot-review.ts`로 반복 수정이 많은 디렉터리 표를 냅니다 |
-| `ui-smoke` | `bun run ui-smoke`로 화면을 순회하고 스크린샷을 아티팩트로 남깁니다(7일). 통과 여부만 보는 같은 순회는 모든 PR·main push의 필수 잡 `dashboard-smoke`(`.github/workflows/ci.yml`)가 이미 돌며, 이 야간 잡은 스크린샷을 남기는 역할입니다 |
+| `ui-smoke` | `bun run ui-smoke`로 현황판 JSON API 경로를 요청하고 `summary.json`·`summary.md`를 아티팩트로 남깁니다(7일). 같은 검사를 모든 PR·main push의 필수 잡 `dashboard-smoke`(`.github/workflows/ci.yml`)가 이미 돌며, 이 야간 잡은 요약을 아티팩트로 보관하는 역할입니다 |
 | `soak-nightly` | `bun scripts/soak.ts --cycles 200`(수동 실행은 `soak_cycles`)으로 구간 기울기 기반 FD·활성 리소스·SQLite 미결 행 누수를 검사합니다 |
 
 이력 지표는 보고 전용입니다(실패시키지 않음). 반복 결함 종류는 `src/dev/finding-classes.json`에 있고 `scripts/quality-metrics.ts`가 재발 횟수를 셉니다.

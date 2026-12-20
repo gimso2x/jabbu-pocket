@@ -6,7 +6,7 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 
 - `bun test`(전체는 `bun run test`), `bun run check`(biome·tsc·시험 sleep·계층 경계·패턴·TLA+ 덮인 파일·프롬프트 크기 `src/dev/prompt-size.ts`·구조 성능 `scripts/check-structural-perf.ts`·문서↔코드 정합성 `src/dev/check-doc-drift.ts`, 설계 코어의 표와 예산 `src/dev/check-doc-drift-skeleton.ts`), `bun run knip`(미사용 export). PR 전에 셋 모두 0으로 끝나야 한다.
 - 모든 PR과 main push에서 `.github/workflows/ci.yml`이 같은 명령을 돌린다.
-- `src/dashboard/`를 바꾸는 PR은 `bun run ui-smoke` 요약(Markdown)을 PR 본문에 붙인다. 화면 지도는 `docs/feature-map.md`. 같은 명령이 모든 PR과 main push에서 필수 잡 `dashboard-smoke`(`ci-required`가 묶는다)로 돌므로, Chrome이 없는 호스트에서는 로컬 요약 대신 그 잡의 결과를 본문에 적는다. 스크립트는 Chrome이 없으면 건너뛰지 않고 오류로 끝난다.
+- `src/dashboard/`를 바꾸는 PR은 `bun run ui-smoke` 요약(Markdown)을 PR 본문에 붙인다. 경로 지도는 `docs/feature-map.md`(읽기 전용 JSON API). 같은 명령이 모든 PR과 main push에서 필수 잡 `dashboard-smoke`(`ci-required`가 묶는다)로 돌며, 임시 홈에 루프백 JSON API 서버를 띄워 지도의 경로를 요청하고 `summary.json`·`summary.md`를 만든다. Chrome은 필요 없다.
 
 ## 범위 밖 (만들지 않는다)
 

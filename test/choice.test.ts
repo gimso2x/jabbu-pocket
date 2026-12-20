@@ -13,7 +13,6 @@ import type {
 	SecretModalOptions,
 } from "../src/channel/port";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
-import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { buttonRows, DiscordChannel } from "../src/discord/channel";
@@ -1250,7 +1249,7 @@ describe("ask-auto-choice", () => {
 	});
 
 	describe("auto choices are shown", () => {
-		test("the approvals view lists them with the thread link and the briefing counts the last 24 hours", async () => {
+		test("the snapshot counts the last 24 hours and lists them for 7 days", async () => {
 			await timeOut([
 				q("q1", "환경 토큰 xoxb-TEST-0", ["dev", "prod"], { recommended: 1 }),
 				q("q2", "알림", ["on", "off"]),
@@ -1269,14 +1268,6 @@ describe("ask-auto-choice", () => {
 			const snapshot = await buildSnapshot(deps);
 			if (!snapshot.autoChoices?.ok) throw new Error("autoChoices section missing");
 			expect(snapshot.autoChoices.last24h).toBe(2);
-
-			const html = renderDashboardMain(snapshot, now, { view: "approvals" });
-			const list = html.slice(html.indexOf('data-list="auto-choices"'));
-			expect(html).toContain("최근 자동 선택(7일)");
-			expect(list).toContain("→ prod");
-			expect(list).toContain("→ on");
-			expect(list).toContain(`https://discord.com/channels/@me/${OWNER_DM}/${ORIGIN.threadTs}`);
-			expect(html).not.toContain("xoxb-TEST-0");
 
 			// Past 24 hours: still listed (7 days), no longer counted in `last24h`.
 			const later = await buildSnapshot({ ...deps, now: () => START + 30 * HOUR });

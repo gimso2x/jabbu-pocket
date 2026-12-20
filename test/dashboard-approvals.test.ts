@@ -1,14 +1,11 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { renderItemDetail } from "../src/dashboard/detail";
-import { renderDashboardMain } from "../src/dashboard/main-view";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { ApprovalInfo } from "../src/dashboard/snapshot-approvals";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { openSeeded } from "./helpers/dashboard-db";
-import { anchorRow, textOf } from "./helpers/dashboard-html";
 import { useDashboardServers } from "./helpers/dashboard-server";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 
@@ -97,10 +94,6 @@ function approvalsOf(snapshot: DashboardSnapshot): ApprovalInfo[] {
 	if (!snapshot.approvals.ok) throw new Error(`approvals failed: ${snapshot.approvals.error}`);
 	return snapshot.approvals.items;
 }
-
-/** The list row of one approval, looked up in the rows part of the approvals view. */
-const approvalRow = (html: string) => (id: string) =>
-	anchorRow(html.slice(html.indexOf('<div class="rows">')), id, "data-item");
 
 const byId = (items: ApprovalInfo[], id: string): ApprovalInfo => {
 	const item = items.find((candidate) => candidate.approvalId === id);
@@ -244,108 +237,7 @@ describe("dashboard approvals", () => {
 		expect(title("onlyhead")).toBe("❓ 항목 1개 — 답하지 않은 첫 항목부터 답장이 채워집니다");
 	});
 
-	test("AC-6: the list shows the short title, remaining time and the irreversible badge, never the approval id", async () => {
-		seed();
-		const snapshot = await buildSnapshot(deps());
-		const html = renderDashboardMain(snapshot, NOW, { view: "approvals" });
-		const rowOf = approvalRow(html);
-		const full = rowOf(FULL);
-		expect(full).toContain('<p class="row-title">T-20261102-04 워크트리와 브랜치를 정리합니다.</p>');
-		expect(full).not.toContain("/home/user/work/jabbu-t-20261102-04");
-		expect(full).toContain("29분 남음");
-		expect(full).toContain("되돌릴 수 없음");
-		expect(full).toContain("Discord 채널 300000000000000002 스레드");
-		const broken = rowOf(BROKEN);
-		const title = /<p class="row-title">([^<]*)<\/p>/.exec(broken)?.[1] ?? "";
-		expect(title.length).toBeLessThanOrEqual(80);
-		expect(broken).toContain("만료 처리 중");
-		expect(broken).not.toContain("되돌릴 수 없음");
-		expect(rowOf(BARE)).toMatch(/is-warning[^>]*>[\s\S]*5분 남음/);
-		// Visible text only: tags and attributes (row ids in hrefs and data-item) dropped.
-		const text = textOf(html, " ");
-		for (const id of [FULL, BROKEN, BARE, LANE]) expect(text).not.toContain(id);
-		expect(text).not.toContain("discord/ch/300000000000000002/t/1793768647644509");
-	});
-
-	test("AC-2: the irreversible badge follows the rollback wording, not its presence", async () => {
-		const db = openSeeded(dbPath, NOW);
-		const insert = db.query(
-			`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, origin_key, detail_json)
-			 VALUES (?, 'C0123456789', ?, ?, 'pending', ?, ?, 'discord/dm/200000000000000001', ?)`,
-		);
-		const hints: Array<[string, string]> = [
-			["reversible", "되돌리기 가능"],
-			["close-pr", "PR을 닫고 원격 브랜치를 삭제하면 됩니다"],
-			["cannot", "되돌릴 수 없음"],
-			["reflog", "지운 브랜치는 reflog로만 살릴 수 있음"],
-		];
-		for (const [index, [id, rollback]] of hints.entries())
-			insert.run(
-				`C0123456789:${id}`,
-				`17937694${index}.000001`,
-				`요청 ${id}`,
-				NOW - MINUTE,
-				NOW + 20 * MINUTE,
-				JSON.stringify({ rollback }),
-			);
-		db.close();
-		const html = renderDashboardMain(await buildSnapshot(deps()), NOW, { view: "approvals" });
-		const rowOf = approvalRow(html);
-		for (const id of ["reversible", "close-pr"]) expect(rowOf(`C0123456789:${id}`)).not.toContain("되돌릴 수 없음");
-		for (const id of ["cannot", "reflog"]) expect(rowOf(`C0123456789:${id}`)).toContain("되돌릴 수 없음");
-	});
-
-	test("AC-7: the detail lists what, why, impact and rollback with card and thread links; ids sit in <details>", async () => {
-		seed();
-		const snapshot = await buildSnapshot(deps());
-		const full = renderItemDetail(snapshot, "approvals", FULL);
-		for (const [label, value] of [
-			["할 일", "git worktree remove /home/user/work/jabbu-t-20261102-04"],
-			["이유", "리뷰 끝 · 토큰 [REDACTED] 은 가려져야 함"],
-			["영향", "브랜치 task/T-20261102-04 삭제"],
-			["되돌리기", "지운 브랜치는 reflog로만 살릴 수 있음"],
-		] as const) {
-			expect(full).toContain(`<dt>${label}</dt><dd>${value}</dd>`);
-		}
-		expect(full).toMatch(new RegExp(`<a [^>]*href="${CARD_URL}"[^>]*rel="noopener[^"]*"[^>]*>카드 열기</a>`));
-		expect(full).toMatch(new RegExp(`<a [^>]*href="${THREAD_URL}"[^>]*>요청 스레드 열기</a>`));
-		expect(full).not.toContain("승인 메시지에서");
-		const details = /<details[^>]*>([\s\S]*)<\/details>/.exec(full)?.[1] ?? "";
-		expect(details).toContain("<summary>내부 정보</summary>");
-		expect(details).toContain(FULL);
-		expect(details).toContain("discord/ch/300000000000000002/t/1793768647644509");
-		expect(full.slice(0, full.indexOf("<details"))).not.toContain(FULL);
-		expect(full).toContain("<dt>남은 시간</dt><dd>29분</dd>");
-		expect(full).toContain("<dt>요청한 곳</dt><dd>Discord 채널 300000000000000002 스레드</dd>");
-		expect(full).toContain(FULL_SUMMARY);
-
-		const broken = renderItemDetail(snapshot, "approvals", BROKEN);
-		expect(broken).toContain("세부 내용 없음");
-		expect(broken).toContain("디스코드의 승인 메시지에서");
-		expect(broken).not.toContain("<dt>할 일</dt>");
-		expect(broken).not.toContain("javascript:");
-		expect(broken).not.toContain("http://insecure");
-		expect(broken).not.toContain("카드 열기");
-		expect(renderItemDetail(snapshot, "approvals", LANE)).toContain("채팅의 승인 메시지에서");
-
-		const db = new Database(dbPath, { strict: true });
-		db.run(
-			`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, origin_key, origin_thread_ref)
-			 VALUES ('D1:1', 'C0123456789', '1.9', '정리', 'pending', ?, ?, 'discord/ch/1700000000000000017/t/1572513180679147611', '1700000000000000017:1572513180679147611')`,
-			[NOW - MINUTE, NOW + MINUTE],
-		);
-		db.close();
-		const withDiscord = await buildSnapshot(deps());
-		const discord = renderItemDetail({ ...withDiscord, discordGuild: null }, "approvals", "D1:1");
-		expect(discord).toContain("디스코드의 승인 메시지에서");
-		expect(discord).not.toContain("슬랙");
-		const linked = renderItemDetail({ ...withDiscord, discordGuild: "1500000000000000001" }, "approvals", "D1:1");
-		expect(linked).toMatch(
-			/<a [^>]*href="https:\/\/discord\.com\/channels\/1500000000000000001\/1572513180679147611"[^>]*>요청 스레드 열기<\/a>/,
-		);
-	});
-
-	test("AC-8: settled approvals list newest first with outcome and answer time; 7-day counts and median; their panel", async () => {
+	test("AC-8: settled approvals list newest first with outcome and answer time; 7-day counts and median", async () => {
 		const db = openSeeded(dbPath, NOW);
 		const insert = db.query(
 			`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, decided_at, origin_key, detail_json, card_url)
@@ -399,32 +291,5 @@ describe("dashboard approvals", () => {
 			replied: 1,
 			medianAnswerMs: 2 * MINUTE,
 		});
-
-		const html = renderDashboardMain(snapshot, NOW, { view: "approvals" });
-		const text = textOf(html, " ");
-		expect(text).toContain("기다리는 승인이 없어요");
-		for (const word of ["최근 7일", "승인 1", "거절 1", "답장 1", "만료 1", "응답 중앙값 2분 0초", "최근 결정"]) {
-			expect(text).toContain(word);
-		}
-		const decided = html.slice(html.indexOf('data-list="decided"'));
-		expect(decided.match(/data-row="/g)).toHaveLength(5);
-		expect(decided.indexOf('data-row="C0123456789:1.2"')).toBeLessThan(decided.indexOf('data-row="C0123456789:1.1"'));
-		expect(decided).toContain("요청 11-04 12:20 · 40초 뒤 승인");
-		expect(decided).toContain("요청 11-04 13:20 · 6분 0초 뒤 거절");
-		expect(text).not.toContain("C0123456789:1.1");
-		expect(text).not.toContain("xoxb-TEST-0");
-		const none = renderDashboardMain(snapshot, NOW, { view: "approvals", q: "재시작" });
-		expect(none.match(/data-row="/g)).toHaveLength(1);
-
-		const panel = renderItemDetail(snapshot, "approvals", "C0123456789:1.1");
-		expect(panel).toContain('<p class="eyebrow">승인 결정</p>');
-		expect(panel).toContain("<dt>할 일</dt><dd>git push origin main</dd>");
-		expect(panel).toContain("<dt>결과</dt><dd>승인 · 요청 40초 뒤</dd>");
-		expect(panel).toContain("<dt>결정</dt><dd>2026-11-04 12:20</dd>");
-		expect(panel).toContain("카드 열기");
-		expect(panel).not.toContain("남은 시간");
-		const bare = renderItemDetail(snapshot, "approvals", "C0123456789:1.3");
-		expect(bare).toContain("<dt>결과</dt><dd>만료 · 요청 30분 0초 뒤</dd>");
-		expect(bare).not.toContain("슬랙의 승인 메시지에서");
 	});
 });

@@ -3,9 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { callDaemon } from "../src/daemon/ipc";
-import { renderItemDetail } from "../src/dashboard/detail";
-import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
-import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps, type TurnInfo } from "../src/dashboard/snapshot";
 import { createSnapshotCache, SNAPSHOT_TTL_MS } from "../src/dashboard/snapshot-cache";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
@@ -14,7 +11,6 @@ import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
 import type { StatusReport } from "../src/ops/status";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { openSeeded } from "./helpers/dashboard-db";
-import { clientRender } from "./helpers/dashboard-fixtures";
 import { useDashboardServers } from "./helpers/dashboard-server";
 import { FakeClock } from "./helpers/fake-clock";
 import { writeStampAt } from "./helpers/gates-ledger";
@@ -27,6 +23,17 @@ describe("dashboard", () => {
 	const DELIVERY_BODY = "DELIVERY-BODY-must-not-leak";
 	const REPLY_TEXT = "REPLY-TEXT-must-not-leak";
 	const XSS_TITLE = "<script>alert(1)</script>";
+	const API_ENDPOINTS = [
+		"healthz",
+		"api/snapshot",
+		"api/turn/:id/trace",
+		"api/job/trace",
+		"api/thread/conversation",
+		"api/thread/live",
+		"api/thread/live/events",
+		"api/monitor/detail",
+		"api/diff",
+	];
 
 	let home: TestHome;
 	let dbPath: string;
@@ -214,9 +221,6 @@ describe("dashboard", () => {
 				expect(removedTurns.map((turn) => turn.preview).sort()).toEqual(
 					[`old ${name} ${dm}`, `old ${name} ${thread}`].sort(),
 				);
-				const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-				expect(html).toContain(`old ${name} ${dm}`);
-				expect(html).not.toContain(`href="${name}://`);
 			},
 		);
 
@@ -451,16 +455,10 @@ describe("dashboard", () => {
 			expect([...long]).toHaveLength(80);
 			expect(long).toBe(`${"A".repeat(79)}…`);
 			expect([...(turns.get(1)?.preview ?? "")]).toHaveLength(80);
-			const html = [
-				renderDashboardMain(snapshot, NOW, { view: "turns" }),
-				renderItemDetail(snapshot, "turns", "9"),
-			].join("");
 			const json = JSON.stringify(snapshot);
 			for (const leak of ["xoxb-TEST-0", "sk-TESTKEY123", LONG_TAIL, "/home/x/media", "SECRET-MONITOR-PROMPT"]) {
 				expect(json).not.toContain(leak);
-				expect(html).not.toContain(leak);
 			}
-			expect(html).toContain("첫 줄 둘째 줄 [REDACTED] [REDACTED] [첨부] 끝");
 		});
 
 		test("AC-4: waitReason follows drain > freeze > followup > behind > queued; drain marks the running turns", async () => {
@@ -508,7 +506,6 @@ describe("dashboard", () => {
 			const snapshot = await buildSnapshot(deps());
 			expect(snapshot.daemon.ok).toBe(true);
 			if (snapshot.daemon.ok) expect(snapshot.daemon.heartbeat).toBeUndefined();
-			expect(renderDashboardMain(snapshot, NOW, { view: "system" })).toContain("하트비트 기록이 아직 없어요");
 		});
 
 		test("a sweep heartbeat a few minutes in the future still counts", async () => {
@@ -525,9 +522,6 @@ describe("dashboard", () => {
 			if (snapshot.backup.ok) expect(snapshot.backup.local).toBeUndefined();
 			const gates = snapshot.gates.ok ? snapshot.gates.items : [];
 			expect(gates.find((gate) => gate.name === "backup_age")).toMatchObject({ state: "open", detail: "ts_in_future" });
-			const html = renderDashboardMain(snapshot, NOW, { view: "system" });
-			expect(html).toContain('class="sys-card is-bad" data-card="backup"');
-			expect(html).toContain(">기록 없음<");
 		});
 
 		test("a backup stamp a few minutes in the future still counts (r52 F2)", async () => {
@@ -577,40 +571,31 @@ describe("dashboard", () => {
 			]).toEqual([false, "behind", "followup", "queued"]);
 		});
 
-		test("AC-6: thread cards show the first request as title, kind·place, the last turn's wait reason, and the drain line only while draining", async () => {
+		test("AC-6: thread cards carry the first request, kind, wait reason and the drain facts in the snapshot", async () => {
 			const draining = await buildSnapshot(deps(withStatus(DRAIN)));
-			const html = renderDashboardMain(draining, NOW, { view: "turns" });
-			expect(html).toContain('<p class="card-title">!new</p>');
-			expect(html).toContain('<p class="card-title">첫 줄 둘째 줄 [REDACTED] [REDACTED] [첨부] 끝</p>');
-			expect(html).toContain('<p class="card-title">nightly</p>');
-			for (const label of [
-				"대화",
-				"명령",
-				"모니터",
-				"재시작 대기",
-				"재시작이 기다리는 턴",
-				"Discord 300000000000000009 채널 메인",
-				"DM",
-			]) {
-				expect(html).toContain(`>${label}<`);
-			}
-			expect(html).toContain("진행 중인 턴 2개가 끝나면 재시작해요 (가장 오래된 턴 경과 1시간 0분)");
-			expect(html).toContain("그동안 들어온 요청은 재시작 후 처리돼요.");
-			const detail = renderItemDetail(draining, "turns", "4");
-			for (const fact of ["명령", "재시작 대기", "!new", "!followup 이어서 해 줘"]) expect(detail).toContain(fact);
+			const turns = turnsOf(draining);
+			expect([turns.get(4)?.kind, turns.get(4)?.preview, turns.get(4)?.waitReason]).toEqual([
+				"command",
+				"!new",
+				"restart",
+			]);
+			expect([turns.get(9)?.kind, turns.get(9)?.preview]).toEqual([
+				"message",
+				"첫 줄 둘째 줄 [REDACTED] [REDACTED] [첨부] 끝",
+			]);
+			expect([turns.get(6)?.kind, turns.get(6)?.blocksRestart]).toEqual(["monitor", true]);
+			expect([turns.get(1)?.blocksRestart, turns.get(8)?.waitReason]).toEqual([true, "restart"]);
+			expect(draining.daemon.ok && draining.daemon.drain).toEqual({ turns: 2, hostTools: 0, approvals: 0 });
 
-			const calm = await buildSnapshot(deps());
-			const plain = renderDashboardMain(calm, NOW, { view: "turns" });
-			expect(plain).not.toContain("재시작 준비 중");
-			expect(plain).not.toContain("재시작이 기다리는 턴");
-			for (const label of ["앞 턴 대기", "전달 대기", "팔로업 대기"]) expect(plain).toContain(`>${label}<`);
-			const frozen = renderDashboardMain(await buildSnapshot(deps(withStatus(FROZEN))), NOW, {
-				view: "turns",
-			});
-			expect(frozen).toContain(">동결 중<");
-
-			// The shipped client renderer draws the same turn view.
-			expect(clientRender()(draining, NOW, { view: "turns" })).toBe(html);
+			const calm = turnsOf(await buildSnapshot(deps()));
+			expect([...calm.values()].some((turn) => turn.waitReason === "restart" || turn.blocksRestart)).toBe(false);
+			expect([calm.get(2)?.waitReason, calm.get(8)?.waitReason, calm.get(9)?.waitReason]).toEqual([
+				"behind",
+				"followup",
+				"queued",
+			]);
+			const frozen = turnsOf(await buildSnapshot(deps(withStatus(FROZEN))));
+			expect(frozen.get(9)?.waitReason).toBe("frozen");
 		});
 	});
 
@@ -624,7 +609,39 @@ describe("dashboard", () => {
 			expect((await fetch(`${base}/api/snapshot`, { method: "HEAD" })).status).toBe(200);
 			expect(await (await fetch(`${base}/jabbu/healthz`)).text()).toBe("ok");
 			const prefixed = await fetch(`${base}/jabbu/`);
-			expect(prefixed.headers.get("content-type")).toContain("text/html");
+			expect([prefixed.status, prefixed.headers.get("content-type")]).toEqual([200, "application/json; charset=utf-8"]);
+			expect(await prefixed.json()).toEqual({ ok: true, mode: "api", endpoints: API_ENDPOINTS });
+		});
+
+		test("GET and HEAD / answer the JSON index with the common headers; retired UI paths are 404; the index is not heard", async () => {
+			const heard: string[] = [];
+			const base = start({
+				snapshot: () => buildSnapshot(deps()),
+				onRequest: (kind, detail) => heard.push(detail === undefined ? kind : `${kind} view=${detail}`),
+			}).base;
+			const head = (response: Response): unknown[] => [
+				response.status,
+				response.headers.get("content-type"),
+				response.headers.get("cache-control"),
+				response.headers.get("x-content-type-options"),
+				response.headers.get("referrer-policy"),
+			];
+			const expected = [200, "application/json; charset=utf-8", "no-store", "nosniff", "no-referrer"];
+			for (const path of ["/", "/?view=turns"]) {
+				const get = await fetch(`${base}${path}`);
+				expect([path, ...head(get)]).toEqual([path, ...expected]);
+				expect(await get.json()).toEqual({ ok: true, mode: "api", endpoints: API_ENDPOINTS });
+			}
+			const headReply = await fetch(`${base}/`, { method: "HEAD" });
+			expect(head(headReply)).toEqual(expected);
+			expect(await headReply.text()).toBe("");
+			expect(heard).toEqual([]);
+			await (await fetch(`${base}/api/snapshot?view=turns`)).arrayBuffer();
+			expect(heard).toEqual(["snapshot view=turns"]);
+			for (const path of ["/favicon.ico", "/manifest.webmanifest", "/icons/icon-192.png", "/app-deadbeef.js"]) {
+				const response = await fetch(`${base}${path}`);
+				expect([path, response.status]).toEqual([path, 404]);
+			}
 		});
 
 		// `fetch` cannot set `Host`; Bun.connect sends the raw request line and headers we want.
@@ -704,7 +721,7 @@ describe("dashboard", () => {
 			).toBe(200);
 		});
 
-		test("AC-7: a <script> request title is escaped in the page; the client renderer draws the same markup", async () => {
+		test("AC-7: a <script> request title travels as plain JSON data under nosniff", async () => {
 			const db = new Database(dbPath, { strict: true });
 			db.run(
 				"INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES ('discord/dm/200000000000000003', 1, '/s', ?)",
@@ -718,24 +735,24 @@ describe("dashboard", () => {
 			db.close();
 			const snapshot = await buildSnapshot(deps());
 			const base = await serve(async () => snapshot);
-			const html = await (await fetch(`${base}/`)).text();
-			expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-			expect(html).not.toContain(XSS_TITLE);
-			expect(SCRIPT).toContain('fetch("api/snapshot?view="');
-			expect(html).toBe(renderDashboardPage(snapshot));
-			// The shipped inline script must parse as served and its renderer must draw what the server drew.
-			expect(clientRender()(snapshot)).toBe(renderDashboardMain(snapshot));
+			const response = await fetch(`${base}/api/snapshot`);
+			expect(response.headers.get("content-type")).toStartWith("application/json");
+			expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+			const body = (await response.json()) as DashboardSnapshot;
+			if (!body.turns.ok) throw new Error(body.turns.error);
+			expect(body.turns.items.map((turn) => turn.preview)).toContain(XSS_TITLE);
 		});
 
-		test("page is / and a one-segment prefix only; api·healthz-prefixed or deeper slash paths are 404", async () => {
+		test("the JSON index is / and a one-segment prefix only; api·healthz-prefixed or deeper slash paths are 404", async () => {
 			const base = await serve(() => buildSnapshot(deps()));
 			for (const path of ["/", "/dash/"]) {
 				const response = await fetch(`${base}${path}`);
 				expect([path, response.status, response.headers.get("content-type")]).toEqual([
 					path,
 					200,
-					"text/html; charset=utf-8",
+					"application/json; charset=utf-8",
 				]);
+				expect(await response.json()).toEqual({ ok: true, mode: "api", endpoints: API_ENDPOINTS });
 			}
 			for (const path of ["/api/", "/api/board/", "/healthz/", "/a/b/"]) {
 				const response = await fetch(`${base}${path}`);
@@ -867,28 +884,14 @@ describe("dashboard", () => {
 			expect(turnsOf(await buildSnapshot(deps())).get(ids.silentEvent)?.stalled).toBe(true);
 		});
 
-		test("only the stalled thread gets 정체; the page script has copy failure, refresh→sync and the modal Tab trap", async () => {
-			seedStalls();
+		test("only the stalled thread's turn is stalled in the snapshot", async () => {
+			const ids = seedStalls();
 			const snapshot = await buildSnapshot(deps());
-			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			const stalledCards = html
-				.split('<article class="card')
-				.slice(1)
-				.filter((card) => card.includes(">정체<"))
-				.map((card) => /data-row="([^"]+)"/.exec(card)?.[1]);
-			expect(stalledCards).toEqual(["discord/ch/300000000000000007"]);
-
-			const source = await Bun.file(join(import.meta.dir, "..", "src", "dashboard", "html.ts")).text();
-			expect(source).not.toContain("STALL_MS");
-
-			const script = SCRIPT;
-			const copy = /const copyText = async[\s\S]*?\n\t};/.exec(script)?.[0] ?? "";
-			expect(copy).toContain("복사 실패");
-			const refresh = /async function refresh\(\) \{([\s\S]*?)\} catch/.exec(script)?.[1] ?? "";
-			expect(refresh).toMatch(/drawDetail\(\);\s*sync\(\);/);
-			expect(script).not.toContain("trapTab");
-			// The shipped script still parses and its renderer draws what the server drew.
-			expect(clientRender()(snapshot, NOW, { view: "turns" })).toBe(html);
+			if (!snapshot.turns.ok) throw new Error(snapshot.turns.error);
+			const stalled = snapshot.turns.items.filter((turn) => turn.stalled);
+			expect(stalled.map((turn) => [turn.inboundId, turn.originKey])).toEqual([
+				[ids.silentEvent, "discord/ch/300000000000000007"],
+			]);
 		});
 	});
 });

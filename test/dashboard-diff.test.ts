@@ -2,15 +2,12 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderDiffDetail } from "../src/dashboard/detail";
 import { DIFF_FILE_MAX, DIFF_TOTAL_MAX, parseDiff, readDiff } from "../src/dashboard/diff";
 import { unquoteGitPath } from "../src/dashboard/git-quoted-path";
-import { renderDashboardPage } from "../src/dashboard/html";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import { gitRunner } from "../src/lanes/verify";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { createStore } from "./helpers/dashboard-db";
-import { offSnapshot, runningDaemon } from "./helpers/dashboard-fixtures";
 import { useDashboardServers } from "./helpers/dashboard-server";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
@@ -188,38 +185,6 @@ describe("dashboard-diff", () => {
 			expect((await fetch(`${url}?lane=early`)).status).toBe(404);
 			expect(await (await fetch(`${url}?lane=broken`)).json()).toEqual({ ok: false, error: "diff_failed" });
 			expect((await fetch(url)).status).toBe(400);
-		});
-	});
-
-	const SNAPSHOT = offSnapshot({ generatedAt: "2026-11-12T10:00:00+09:00", daemon: runningDaemon() });
-
-	describe("diff page", () => {
-		test("?diff=lane:<name> opens the detail panel on that change, with the title escaped", async () => {
-			const { base } = serve({ snapshot: async () => SNAPSHOT });
-			const page = await (await fetch(`${base}/?diff=lane%3Afix`)).text();
-			expect(page).toContain('<aside id="detail" class="detail is-open" aria-label="변경 보기">');
-			expect(page).toContain('<h2 class="detail-title" id="detail-title" tabindex="-1">lane:fix</h2>');
-			expect(page).toContain('class="detail-open"');
-			expect(renderDashboardPage(SNAPSHOT, { diff: "lane:<b>" })).toContain("lane:&lt;b&gt;");
-		});
-
-		test("the answer is drawn as one folded block per file with coloured lines and a truncation note", () => {
-			const html = renderDiffDetail("lane:fix", {
-				base: "a".repeat(40),
-				sha: "b".repeat(40),
-				truncated: true,
-				files: [
-					{ path: "src/<a>.ts", added: 1, deleted: 1, binary: false, hunks: "@@ -1 +1 @@\n-old\n+new" },
-					{ path: "x.bin", added: 0, deleted: 0, binary: true, hunks: "" },
-				],
-			});
-			expect(html).toContain("파일 2개 · +1 −1");
-			expect(html).toContain('<span class="diff-path">src/&lt;a&gt;.ts</span>');
-			expect(html).toContain('<span class="da">+new</span>');
-			expect(html).toContain('<span class="dd">-old</span>');
-			expect(html).toContain("생략했어요");
-			expect(renderDiffDetail("lane:x", { error: "no_claim" })).toContain("no_claim");
-			expect(renderDiffDetail("lane:x")).toContain("불러오는 중");
 		});
 	});
 });

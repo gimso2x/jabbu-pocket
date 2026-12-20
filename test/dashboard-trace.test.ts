@@ -2,11 +2,10 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { SCRIPT } from "../src/dashboard/html";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { readCwdTrace, readTurnTrace, type TraceError, type TraceSpan, type TurnTrace } from "../src/dashboard/trace";
-import { flowDoing, renderFlow, renderTrace, type TraceViewState } from "../src/dashboard/trace-view";
+import { readTranscript } from "../src/dashboard/trace-transcript";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openSeeded } from "./helpers/dashboard-db";
 import { useDashboardServers } from "./helpers/dashboard-server";
@@ -328,18 +327,6 @@ describe("delegated workers in the turn trace", () => {
 		const trace = traceOf();
 		const workers = (trace.root.children ?? []).filter((span) => span.kind === "subagent");
 		expect(workers.map((span) => [span.id, span.status])).toEqual([["L-lane-p", "paused"]]);
-		const state: TraceViewState = { now: NOW, fold: {}, focus: null, open: null, title: "t" };
-		const flow = renderFlow(trace, state);
-		expect(flow).toContain("멈춤 <b>1</b>");
-		expect(flow).not.toContain("실패 <b>1</b>");
-		const waterfall = renderTrace(trace, state);
-		expect(waterfall).toContain("멈춤");
-		const paused = byId(trace, "L-lane-p");
-		if (paused === undefined) throw new Error("workers missing");
-		const doing = flowDoing(paused);
-		expect(doing).toContain("멈춤");
-		expect(doing).not.toContain("끝남");
-		expect(doing).not.toContain("실패");
 	});
 
 	test("a finished lane without a closed event ends its bar at its last history event, not now (r67 F5)", () => {
@@ -501,7 +488,6 @@ describe("a damaged lanes row in the turn trace", () => {
 		addLane(name, 5000, { parent: ORIGIN });
 		withDb((db) => db.run(`UPDATE lanes SET ${column} = ? WHERE name = ?`, [value, name]));
 	};
-	const view = (): TraceViewState => ({ now: NOW, fold: {}, focus: null, open: null, title: "t" });
 	const workerIds = (trace: Extract<TurnTrace, { ok: true }>): string[] =>
 		(trace.root.children ?? []).filter((span) => span.kind === "subagent").map((span) => span.id);
 
@@ -519,7 +505,6 @@ describe("a damaged lanes row in the turn trace", () => {
 		const trace = traceOf();
 		expect(workerIds(trace)).toEqual(["L-lane-ok"]);
 		expect(trace.skippedLanes).toBe(8);
-		expect(renderTrace(trace, view())).toContain("저장된 레인 8건을 읽지 못해");
 	});
 
 	test("an intact trace carries no skipped count and no note; valid history elements with extra fields still count as intact", () => {
@@ -536,7 +521,6 @@ describe("a damaged lanes row in the turn trace", () => {
 		const trace = traceOf();
 		expect(workerIds(trace)).toEqual(["L-lane-ok"]);
 		expect(trace.skippedLanes).toBeUndefined();
-		expect(renderTrace(trace, view())).not.toContain("읽지 못해");
 	});
 });
 
@@ -615,8 +599,64 @@ describe("api/turn/<id>/trace", () => {
 	});
 });
 
+describe("trace transcript previews", () => {
+	test("P2 trace-transcript: records cache tokens and masks argsPreview/resultPreview", () => {
+		const file = join(tempDir("jabbu-transcript-"), "s.jsonl");
+		const lines = [
+			{ type: "session", timestamp: "2026-11-26T02:00:00Z" },
+			{
+				type: "message",
+				id: "u1",
+				timestamp: "2026-11-26T02:00:01Z",
+				message: { role: "user", content: [{ type: "text", text: "점검" }] },
+			},
+			{
+				type: "message",
+				id: "m1",
+				timestamp: "2026-11-26T02:00:03Z",
+				message: {
+					role: "assistant",
+					model: "opus",
+					timestamp: Date.parse("2026-11-26T02:00:01Z"),
+					completedAt: Date.parse("2026-11-26T02:00:03Z"),
+					stopReason: "toolUse",
+					usage: { input: 100, cacheRead: 800, cacheWrite: 100, output: 50, cost: { total: 0.4 } },
+					content: [
+						{ type: "toolCall", id: "c1", name: "bash", arguments: { i: "run probe", cmd: "echo sk-TESTKEY123" } },
+					],
+				},
+			},
+			{
+				type: "message",
+				id: "r1",
+				timestamp: "2026-11-26T02:00:05Z",
+				message: {
+					role: "toolResult",
+					toolCallId: "c1",
+					isError: false,
+					content: [{ type: "text", text: "ok xoxb-TEST-0 done" }],
+				},
+			},
+		];
+		writeFileSync(file, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+		const tr = readTranscript(file, {
+			from: Date.parse("2026-11-26T02:00:00Z"),
+			to: Number.POSITIVE_INFINITY,
+			live: false,
+			origin: Date.parse("2026-11-26T02:00:00Z"),
+		});
+		const llm = tr.spans[0];
+		const tool = tr.spans[1];
+		expect(llm).toMatchObject({ tokensIn: 1000, tokensInput: 100, cacheRead: 800, cacheWrite: 100, tokensOut: 50 });
+		expect(tool?.argsPreview).toBe("cmd: echo [REDACTED]");
+		expect(tool?.resultPreview).toBe("ok [REDACTED] done");
+		expect(`${tool?.argsPreview} ${tool?.resultPreview}`).not.toContain("sk-TESTKEY123");
+		expect(`${tool?.argsPreview} ${tool?.resultPreview}`).not.toContain("xoxb-TEST-0");
+	});
+});
+
 describe("dashboard request log", () => {
-	test("hears the page with its view and each detail read once; the snapshot poll is heard, other polls and streams are not", async () => {
+	test("hears each detail read once and the snapshot poll; the index, health, other polls and streams are not", async () => {
 		seed("dispatched");
 		const heard: string[] = [];
 		const { base } = serve({
@@ -645,7 +685,7 @@ describe("dashboard request log", () => {
 		for (const path of ["/api/thread/live/events?origin=discord/dm/200000000000000003"]) {
 			await fetch(`${base}${path}`, { method: "HEAD" });
 		}
-		expect(heard).toEqual(["page:turns", "page", "trace", "conversation", "monitor_detail", "snapshot"]);
+		expect(heard).toEqual(["trace", "conversation", "monitor_detail", "snapshot"]);
 	});
 
 	test("a request log that throws leaves the answer as it was", async () => {
@@ -662,267 +702,5 @@ describe("dashboard request log", () => {
 		const ok = await fetch(`${base}/api/turn/1/trace`);
 		expect(ok.status).toBe(200);
 		expect(await ok.json()).toMatchObject({ ok: true, inboundId: 1 });
-	});
-});
-
-describe("waterfall renderer", () => {
-	const span = (
-		id: string,
-		kind: TraceSpan["kind"],
-		start: number,
-		end: number | undefined,
-		extra: Partial<TraceSpan> = {},
-	) =>
-		({
-			id,
-			name: id,
-			kind,
-			status: end === undefined ? "running" : "done",
-			start,
-			...(end === undefined ? {} : { end }),
-			...extra,
-		}) satisfies TraceSpan;
-	const answer = (children: TraceSpan[]): TurnTrace => ({
-		ok: true,
-		inboundId: 1,
-		startedAt: T0,
-		now: NOW,
-		live: true,
-		truncated: false,
-		root: { id: "turn", name: "턴", kind: "agent", status: "running", start: 0, children },
-	});
-	const base = [
-		span("m1", "llm", 0, 4000, { cost: 0.5 }),
-		span("t1", "tool", 4000, 9000),
-		span("agent:S", "subagent", 5000, 8000, { children: [span("agent:S/m1", "llm", 5000, 8000, { cost: 1.25 })] }),
-	];
-	const view = (state: Partial<TraceViewState> = {}): TraceViewState => ({
-		now: NOW,
-		fold: {},
-		focus: null,
-		open: null,
-		title: "요청",
-		...state,
-	});
-	const rows = (html: string): string[] => [...html.matchAll(/data-span="([^"]+)"/g)].map((match) => match[1] ?? "");
-	const sig = (html: string): string | undefined => /data-sig="([^"]+)"/.exec(html)?.[1];
-
-	test("a finished sub-agent starts folded with its cost rolled into the root, and the slowest finished call is tagged", () => {
-		const html = renderTrace(answer(base), view());
-		expect(rows(html)).toEqual(["turn", "m1", "t1", "agent:S"]);
-		expect(html).toMatch(/data-span="turn"[^>]*aria-label="턴, 턴, 실행 중, 1분, \$1\.75"/);
-		expect(html).toMatch(/data-span="t1"(?:(?!data-span=).)*class="tw-tag"/);
-		expect(rows(renderTrace(answer(base), view({ fold: { "agent:S": false } })))).toContain("agent:S/m1");
-	});
-
-	test("data-sig holds while only the clock moves and changes when a span arrives or a fold opens", () => {
-		const first = renderTrace(answer(base), view());
-		const later = renderTrace(answer(base), view({ now: NOW + 3000 }));
-		expect(later).not.toBe(first);
-		expect(sig(later)).toBe(sig(first));
-		expect(sig(renderTrace(answer([...base, span("t2", "tool", 9000, undefined)]), view()))).not.toBe(sig(first));
-		expect(sig(renderTrace(answer(base), view({ fold: { "agent:S": false } })))).not.toBe(sig(first));
-	});
-});
-
-describe("flow view", () => {
-	const worker = (tier: string | null, tierReason: string | null, tierConfidence: number | null) => ({
-		tier,
-		tierReason,
-		tierConfidence,
-	});
-	const span = (
-		id: string,
-		kind: TraceSpan["kind"],
-		start: number,
-		status: TraceSpan["status"],
-		extra: Partial<TraceSpan> = {},
-	) =>
-		({
-			id,
-			name: id,
-			kind,
-			status,
-			start,
-			...(status === "running" ? {} : { end: start + 1000 }),
-			...extra,
-		}) satisfies TraceSpan;
-	const tool = (id: string, start: number, detail: string, status: TraceSpan["status"] = "done") =>
-		span(id, "tool", start, status, { detail });
-
-	describe("flowDoing", () => {
-		test("no recorded steps wins over any status, and nothing is made up", () => {
-			for (const status of ["running", "done", "failed"] as const) {
-				expect(flowDoing(span("W", "subagent", 0, status, { detail: "agy:m · 단계 기록 없음", error: "x" }))).toBe(
-					"단계 기록 없음",
-				);
-			}
-			expect(flowDoing(span("W", "subagent", 0, "running", { detail: "agy:m · 단계 기록 없음", children: [] }))).toBe(
-				"단계 기록 없음",
-			);
-		});
-
-		test("running: newest tool's detail, else newest span, else waiting", () => {
-			const llm = span("l", "llm", 9000, "done", { detail: "모델이 호출을 요청" });
-			expect(
-				flowDoing(
-					span("W", "subagent", 0, "running", {
-						children: [tool("a", 1000, "첫 도구"), tool("b", 5000, "나중 도구"), llm],
-					}),
-				),
-			).toBe("나중 도구");
-			expect(flowDoing(span("W", "subagent", 0, "running", { children: [llm, span("n", "llm", 2000, "done")] }))).toBe(
-				"모델이 호출을 요청",
-			);
-			expect(flowDoing(span("W", "subagent", 0, "running", { children: [span("n", "llm", 2000, "done")] }))).toBe("n");
-			expect(flowDoing(span("W", "subagent", 0, "running"))).toBe("기다리는 중");
-			expect(flowDoing(span("W", "subagent", 0, "running", { children: [] }))).toBe("기다리는 중");
-		});
-
-		test("done and failed add the last step or the error; a long line is cut at 70", () => {
-			expect(flowDoing(span("W", "subagent", 0, "done", { children: [tool("a", 1000, "마지막 도구")] }))).toBe(
-				"완료 · 마지막 도구",
-			);
-			expect(flowDoing(span("W", "subagent", 0, "done"))).toBe("완료");
-			expect(
-				flowDoing(span("W", "subagent", 0, "failed", { error: "exit 1", children: [tool("a", 1000, "도구")] })),
-			).toBe("실패 · exit 1");
-			expect(flowDoing(span("W", "subagent", 0, "failed", { children: [tool("a", 1000, "도구")] }))).toBe(
-				"실패 · 도구",
-			);
-			expect(flowDoing(span("W", "subagent", 0, "failed"))).toBe("실패");
-			const long = flowDoing(span("W", "subagent", 0, "running", { children: [tool("a", 1000, "가".repeat(100))] }));
-			expect(long).toHaveLength(70);
-		});
-
-		test("on the root, a delegated worker's tools and the worker itself are not picked", () => {
-			const delegated = span("T-1", "subagent", 9000, "running", {
-				worker: worker("low", null, null),
-				children: [tool("T-1/x", 9500, "워커 도구", "running")],
-			});
-			const root = span("turn", "agent", 0, "running", { children: [tool("t", 1000, "봇 도구"), delegated] });
-			expect(flowDoing(root)).toBe("봇 도구");
-			expect(flowDoing(span("turn", "agent", 0, "running", { children: [delegated] }))).toBe("기다리는 중");
-		});
-	});
-
-	describe("renderFlow", () => {
-		const approval = (
-			id: string,
-			status: "pending" | "approved" | "denied" | "expired" | "replied",
-			at = 0,
-			decided: number | null = null,
-		) => ({
-			id,
-			summary: `요약 ${id}`,
-			status,
-			createdAt: T0 + at,
-			decidedAt: decided === null ? null : T0 + decided,
-		});
-		const flowAnswer = (): TurnTrace => ({
-			ok: true,
-			inboundId: 1,
-			startedAt: T0,
-			now: NOW,
-			live: true,
-			truncated: false,
-			root: {
-				id: "turn",
-				name: "턴",
-				kind: "agent",
-				status: "running",
-				start: 0,
-				model: "opus",
-				children: [
-					tool("t1", 500, "봇 도구"),
-					span("scout", "subagent", 800, "done", { model: "scout-model" }),
-					span("T-A", "subagent", 1000, "running", {
-						model: "sonnet",
-						cost: 0.5,
-						worker: worker("middle", "일반 구현 <b>", 0.88),
-						children: [tool("T-A/x", 1500, "bun test", "running")],
-					}),
-					span("T-B", "subagent", 2000, "done", {
-						detail: "agy:m · 단계 기록 없음",
-						model: "agy:m",
-						worker: worker(null, null, null),
-					}),
-					span("L-c", "subagent", 3000, "failed", { error: "boom", worker: worker("low", "기계적", 0.7) }),
-				],
-			},
-			approvals: [approval("P", "pending", 0), approval("E", "expired", 100), approval("A", "approved", 200, 300)],
-		});
-		const view = (): TraceViewState => ({ now: NOW, fold: {}, focus: null, open: null, title: "<요청> 한 줄" });
-		const cards = (html: string): string[] => [...html.matchAll(/data-flow-worker="([^"]+)"/g)].map((m) => m[1] ?? "");
-		const cardOf = (html: string, id: string): string =>
-			new RegExp(`<button[^>]*data-flow-worker="${id}"[\\s\\S]*?</button>`).exec(html)?.[0] ?? "";
-
-		test("one card per worker span (in-turn sub-agents are not cards), none of the waterfall's selectors, escaped text", () => {
-			const html = renderFlow(flowAnswer(), view());
-			expect(cards(html)).toEqual(["T-A", "T-B", "L-c"]);
-			expect(html).not.toContain("data-trace");
-			expect(html).not.toContain("data-part");
-			expect(html).toContain("&lt;요청&gt; 한 줄");
-			expect(html).toContain("일반 구현 &lt;b&gt;");
-			expect(html).not.toContain("<b>일반");
-		});
-
-		test("confidence 88% shows a bar and the percent; no judgement shows no bar; tier and doing lines", () => {
-			const html = renderFlow(flowAnswer(), view());
-			const a = cardOf(html, "T-A");
-			expect(a).toContain("확신 88%");
-			expect(a).toContain('class="fl-bar"');
-			expect(a).toContain("bun test");
-			expect(a).toContain("middle");
-			const b = cardOf(html, "T-B");
-			expect(b).toContain("판정 없음");
-			expect(b).not.toContain("fl-bar");
-			expect(b).toContain("등급 없음");
-			expect(b).toContain("단계 기록 없음");
-			expect(cardOf(html, "L-c")).toContain("실패 · boom");
-		});
-
-		test("approvals: pending is the warning branch with its wait, expired is faded, header chips match the fixture", () => {
-			const html = renderFlow(flowAnswer(), view());
-			expect(html).toMatch(/is-approvals is-pending/);
-			expect(html).toMatch(/fl-appr is-pending[^>]*>요약 P · 대기 1분/);
-			expect(html).toMatch(/fl-appr is-expired[^>]*>만료/);
-			expect(html).toMatch(/fl-appr is-approved[^>]*>승인됨 · \d\d:\d\d/);
-			const chips = /data-flow-card="chips"[^>]*>(.*?)<\/div>/.exec(html)?.[1] ?? "";
-			const numbers = [...chips.matchAll(/([가-힣 ]+) <b>(\d+)<\/b>/g)].map((m) => [m[1]?.trim(), m[2]]);
-			expect(numbers).toEqual([
-				["실행 중", "1"],
-				["완료", "1"],
-				["실패", "1"],
-				["멈춤", "0"],
-				["막힘", "0"],
-				["승인 대기", "1"],
-			]);
-		});
-
-		test("no workers and no approvals: the empty line, no branch, zero chips kept", () => {
-			const empty = { ...flowAnswer(), approvals: undefined } as TurnTrace;
-			if (empty.ok) empty.root = { ...empty.root, children: [tool("t1", 500, "봇 도구")] };
-			const html = renderFlow(empty, view());
-			expect(html).toContain("이 턴은 맡긴 워커가 없어요");
-			expect(html).not.toContain("is-approvals");
-			expect((html.match(/is-zero/g) ?? []).length).toBe(6);
-		});
-
-		test("a card's data-sig holds while the markup holds and changes with it", () => {
-			const sigs = (html: string): string[] =>
-				[...html.matchAll(/data-flow-card="[^"]+" data-sig="([^"]+)"/g)].map((m) => m[1] ?? "");
-			const first = renderFlow(flowAnswer(), view());
-			expect(sigs(renderFlow(flowAnswer(), view()))).toEqual(sigs(first));
-			const later = sigs(renderFlow(flowAnswer(), { ...view(), now: NOW + 120_000 }));
-			const before = sigs(first);
-			expect(later.filter((sig, i) => sig !== before[i])).toHaveLength(1);
-		});
-
-		test("the page script carries renderFlow and flowDoing, and the mode toggle", () => {
-			expect(SCRIPT).toContain(`const renderFlow = ${renderFlow.toString()}`);
-			expect(SCRIPT).toContain(`const flowDoing = ${flowDoing.toString()}`);
-			expect(SCRIPT).toContain('"trace-mode"');
-		});
 	});
 });

@@ -20,14 +20,12 @@ import {
 	readWrites,
 	shownOverlaps,
 } from "../src/dashboard/edit-overlap";
-import { renderDashboardMain } from "../src/dashboard/main-view";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
-import { STYLE } from "../src/dashboard/style";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { OmpState } from "../src/omp/driver";
 import { openStore } from "../src/store/db";
-import { clientRender, offSnapshot, threadMaker } from "./helpers/dashboard-fixtures";
+import { threadMaker } from "./helpers/dashboard-fixtures";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -102,36 +100,20 @@ describe("dashboard-context-load", () => {
 		if (!snapshot.turns.ok) throw new Error(snapshot.turns.error);
 		return snapshot.turns.threads;
 	};
-	const barOf = (html: string): string =>
-		/<span class="limit-row[^"]*" title="컨텍스트[\s\S]*?<\/b><\/span>/.exec(html)?.[0] ?? "";
-	const tone = (html: string): string =>
-		/class="limit-row( is-warn| is-danger)?"/.exec(barOf(html))?.[1]?.trim() ?? "none";
 
 	describe("context bar", () => {
-		test("a running turn's live context draws the bar: 79% plain, 80% warn, 90% danger", async () => {
-			for (const [percent, expected] of [
-				[79, "none"],
-				[80, "is-warn"],
-				[90, "is-danger"],
-			] as const) {
+		test("a running turn's live context reports its percent: 79, 80, 90", async () => {
+			for (const percent of [79, 80, 90]) {
 				clearContextLoad();
 				rmSync(join(home, "jabbu.db"), { force: true });
 				seed("dispatched", 1000);
 				const snapshot = await buildSnapshot(deps(view(context((percent * WINDOW) / 100, WINDOW, percent))));
 				expect(turnsOf(snapshot)[0]?.context?.percent).toBe(percent);
-				const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-				expect(tone(html)).toBe(expected);
-				expect(barOf(html)).toContain(`aria-label="컨텍스트 ${percent}%"`);
-				expect(barOf(html)).toContain(`style="width:${percent}%"`);
 			}
 		});
 
-		test("an ended attention turn's bar comes from the last assistant usage and the window a live answer taught", async () => {
-			for (const [tokens, expected] of [
-				[79_000, "none"],
-				[80_000, "is-warn"],
-				[90_000, "is-danger"],
-			] as const) {
+		test("an ended attention turn's context comes from the last assistant usage and the window a live answer taught", async () => {
+			for (const tokens of [79_000, 80_000, 90_000]) {
 				clearContextLoad();
 				rmSync(join(home, "jabbu.db"), { force: true });
 				seed("dispatched", tokens);
@@ -139,11 +121,10 @@ describe("dashboard-context-load", () => {
 				finish("failed_notified");
 				const snapshot = await buildSnapshot(deps(undefined));
 				expect(turnsOf(snapshot)[0]?.context).toEqual({ tokens, percent: (tokens / WINDOW) * 100 });
-				expect(tone(renderDashboardMain(snapshot, NOW, { view: "turns" }))).toBe(expected);
 			}
 		});
 
-		test("a long tool result after the last usage is skipped: the bar keeps the same tokens", async () => {
+		test("a long tool result after the last usage is skipped: the context keeps the same tokens", async () => {
 			clearContextLoad();
 			seed("dispatched", 40_000);
 			// The run's tool output lands after the last assistant message: long, and with no usage to find.
@@ -158,29 +139,19 @@ describe("dashboard-context-load", () => {
 			expect(turnsOf(snapshot)[0]?.context).toEqual({ tokens: 40_000, percent: 40 });
 		});
 
-		test("done cards compute context load in the snapshot but hide the bar in SSR and client renders", async () => {
+		test("done cards compute context load in the snapshot", async () => {
 			seed("dispatched", 90_000);
 			await buildSnapshot(deps(view(context(1, WINDOW, 1))));
 			finish("answered");
 			const snapshot = await buildSnapshot(deps(undefined));
 			expect(turnsOf(snapshot)[0]?.column).toBe("done");
 			expect(turnsOf(snapshot)[0]?.context).toEqual({ tokens: 90_000, percent: 90 });
-			const server = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			expect(barOf(server)).toBe("");
-			const client = clientRender();
-			expect(barOf(client(snapshot, NOW, { view: "turns" }))).toBe("");
 		});
 
-		test("card-meta overrides .limit-row's 4-column grid so the context bar stays inside the card", () => {
-			expect(STYLE).toContain(".card-meta .limit-row { display: inline-flex;");
-			expect(STYLE).toMatch(/\.card-meta \.limit-row \.meter\s*\{[^}]*width:\s*48px/);
-		});
-
-		test("no bar without a value: unknown window, tokens omp does not know yet, no live view", async () => {
+		test("no context without a value: unknown window, tokens omp does not know yet, no live view", async () => {
 			seed("answered", 90_000);
 			const noWindow = await buildSnapshot(deps(undefined));
 			expect(turnsOf(noWindow)[0]?.context).toBeUndefined();
-			expect(barOf(renderDashboardMain(noWindow, NOW, { view: "turns" }))).toBe("");
 
 			rmSync(join(home, "jabbu.db"), { force: true });
 			seed("dispatched", 90_000);
@@ -208,24 +179,12 @@ describe("dashboard-context-load", () => {
 			expect(turnsOf(snapshot)[0]?.context).toBeUndefined();
 		});
 
-		test("past 200k tokens the share carries `200k+`", async () => {
+		test("past 200k tokens the snapshot carries the percent and tokens", async () => {
 			seed("dispatched", 1000);
 			const snapshot = await buildSnapshot(deps(view(context(250_000, 1_000_000, 25))));
-			const html = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			expect(barOf(html)).toContain("25% · 200k+</b>");
-			expect(tone(html)).toBe("none");
+			expect(turnsOf(snapshot)[0]?.context).toEqual({ tokens: 250_000, percent: 25 });
 			const small = await buildSnapshot(deps(view(context(200_000, 1_000_000, 20))));
-			expect(barOf(renderDashboardMain(small, NOW, { view: "turns" }))).toContain("20%</b>");
-		});
-
-		test("the page script draws the same bar without an exception", async () => {
-			seed("dispatched", 1000);
-			const snapshot = await buildSnapshot(deps(view(context(260_000, 1_000_000, 91))));
-			const server = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			const client = clientRender();
-			expect(() => client(snapshot, NOW, { view: "turns" })).not.toThrow();
-			expect(barOf(server)).toContain("200k+");
-			expect(client(snapshot, NOW, { view: "turns" })).toBe(server);
+			expect(turnsOf(small)[0]?.context).toEqual({ tokens: 200_000, percent: 20 });
 		});
 
 		test("windows cache evicts the oldest origin past 1000 entries", async () => {
@@ -567,72 +526,6 @@ describe("dashboard-edit-overlap", () => {
 			expect(await readEditOverlaps({ db: undefined, now: NOW, peers: [], threads: [] })).toEqual({});
 		});
 	});
-
-	describe("display", () => {
-		const makeThread = threadMaker({
-			threadRef: null,
-			updatedAt: "2026-11-25T11:59:00+09:00",
-			latest: { createdAt: "2026-11-25T11:50:00+09:00" },
-		});
-		const thread = (originKey: string, title: string): ThreadInfo =>
-			makeThread({ originKey, title, latest: { preview: title } });
-		const snapshot: DashboardSnapshot = offSnapshot({
-			generatedAt: "2026-11-25T12:00:00+09:00",
-			turns: {
-				ok: true,
-				items: [],
-				threads: [thread("k1", "겹치는 턴"), thread("k2", "agy 턴"), thread("k3", "조용한 턴")],
-			},
-			lanes: {
-				ok: true,
-				items: [
-					{
-						name: "x",
-						originKey: "lane/x",
-						title: "레인 제목",
-						status: "working",
-						cwd: "/w/x",
-						updatedAt: "2026-11-25T11:59:00+09:00",
-						uncertainCount: 0,
-					},
-				],
-			},
-			alerts: { ok: true, items: [] },
-			overlaps: {
-				hints: { k1: "파일 겹침 /r/a.ts ↔ 레인 x", "lane/x": "파일 겹침 /r/a.ts ↔ 겹치는 턴" },
-				lines: ["파일 겹침 /r/a.ts · 겹치는 턴 ↔ 레인 x"],
-				agy: ["k2"],
-			},
-		});
-		const client = clientRender();
-
-		test("turn cards and lane rows carry the badge and hover; agy cards say they are not checked", () => {
-			const turns = renderDashboardMain(snapshot, NOW, { view: "turns" });
-			const card = (key: string): string =>
-				new RegExp(`<article[^>]*data-row="${key}"[\\s\\S]*?</article>`).exec(turns)?.[0] ?? "";
-			expect(card("k1")).toContain('<span title="파일 겹침 /r/a.ts ↔ 레인 x">겹침</span>');
-			expect(card("k2")).toContain(' title="agy 세션은 검사 안 함"');
-			expect(card("k2")).not.toContain("겹침</span>");
-			expect(card("k3")).not.toContain("겹침");
-			const lanes = renderDashboardMain(snapshot, NOW, { view: "lanes" });
-			expect(lanes).toContain('<span title="파일 겹침 /r/a.ts ↔ 겹치는 턴">겹침</span>');
-			const agyLanes = renderDashboardMain({ ...snapshot, overlaps: { hints: {}, lines: [], agy: ["lane/x"] } }, NOW, {
-				view: "lanes",
-			});
-			expect(agyLanes).toContain('<span title="agy 세션은 검사 안 함">/w/x</span>');
-			const alerts = renderDashboardMain(snapshot, NOW, { view: "alerts" });
-			expect(alerts).toContain("파일 겹침 /r/a.ts · 겹치는 턴 ↔ 레인 x");
-			expect(alerts).not.toContain("열린 알림이 없어요");
-		});
-
-		test("the page script renders the same marks without an exception", () => {
-			for (const view of ["turns", "lanes", "alerts"]) {
-				const ui = { view };
-				expect(() => client(snapshot, NOW, ui)).not.toThrow();
-				expect(client(snapshot, NOW, ui)).toBe(renderDashboardMain(snapshot, NOW, ui));
-			}
-		});
-	});
 });
 
 // T-20261125-08 item 4: the seven-day cost ledger — byte offsets per session file, a shrunk file read again,
@@ -812,33 +705,24 @@ describe("dashboard-cost-ledger", () => {
 			});
 			return buildSnapshot(deps);
 		};
-		const cardOf = (html: string): string =>
-			/<section class="sys-card[^"]*" data-card="cost"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
-
-		test("a day bar per day, the top sessions with their kind and the cache-write share; the client draws the same", async () => {
+		test("a day per day, the top sessions with their kind and the cache-write share ride on the snapshot", async () => {
 			writeFileSync(session("discord/ch/1/t/2"), user("배포 점검") + call(NOW - DAY, 4, 2) + call(NOW, 1));
 			writeFileSync(session("jabbu/work/ui-fix"), call(NOW, 3, 1));
-			const snapshot = await snapshotOf(true);
-			const server = renderDashboardMain(snapshot, NOW, { view: "system" });
-			const card = cardOf(server);
-			expect(card.match(/<button type="button" class="limit-row" data-day=/g)).toHaveLength(7);
-			expect(card).toContain('data-day="11-24" aria-pressed="false"><span class="limit-name">11-24</span>');
-			expect(card).toContain('<b class="limit-pct">$4.00</b>');
-			expect(card).toContain(
-				'<span class="gate-word">대화</span><span class="gate-label">배포 점검</span><code class="gate-detail">$5.00</code>',
-			);
-			expect(card).toContain('<span class="gate-word">레인</span><span class="gate-label">ui-fix</span>');
-			expect(card).toContain("7일 합계 $8.00 · 캐시 쓰기 38% · 이 기기 세션만 집계 (원격 호스트 제외)");
-			const client = clientRender();
-			expect(client(snapshot, NOW, { view: "system" })).toBe(server);
+			const ledger = (await snapshotOf(true)).costLedger;
+			if (!ledger?.ok) throw new Error("costLedger missing");
+			expect(ledger.days).toHaveLength(7);
+			expect(ledger.days.at(-2)).toEqual({ day: "11-24", cost: 4 });
+			expect(ledger.top.map((t) => [t.kind, t.title])).toEqual([
+				["대화", "배포 점검"],
+				["레인", "ui-fix"],
+			]);
+			expect(ledger.total).toBeCloseTo(8);
+			expect(ledger.cacheWritePct).toBe(38);
 		});
 
-		test("a failed read is the card's note; without the dashboard flag there is no card and no ledger file", async () => {
+		test("without the dashboard flag there is no card and no ledger file", async () => {
 			const snapshot = await snapshotOf(false);
 			expect(snapshot.costLedger).toBeUndefined();
-			expect(cardOf(renderDashboardMain(snapshot, NOW, { view: "system" }))).toBe("");
-			const failed = { ...snapshot, costLedger: { ok: false as const, error: "boom" } };
-			expect(cardOf(renderDashboardMain(failed, NOW, { view: "system" }))).toContain("읽지 못했어요: boom");
 		});
 
 		test("UX-005: strips Discord channel context header before [현재 요청] and keeps cost values unwrapped", async () => {
@@ -848,8 +732,6 @@ describe("dashboard-cost-ledger", () => {
 			const ledger = await readCostLedger(home, () => NOW, TZ);
 			if (!ledger.ok) throw new Error(ledger.error);
 			expect(ledger.top[0]?.title).toBe("실제 작업 제목");
-			expect(STYLE).toContain('[data-card="cost"] .limit-row');
-			expect(STYLE).toContain('[data-card="cost"] .limit-pct { white-space: nowrap; }');
 		});
 
 		test("streams lines across 256 KiB chunk boundaries without losing usage records", async () => {

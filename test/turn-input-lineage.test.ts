@@ -7,11 +7,9 @@ import { PURPOSE_HEADER, THREAD_CONTEXT_HEADER } from "../src/core/mailbox-threa
 import { wrapQuoted } from "../src/core/normalize";
 import { RECALL_HEADER } from "../src/core/recall";
 import { composeTurnPrompt, isTurnPromptFor } from "../src/core/types";
-import { renderDashboardPage } from "../src/dashboard/html";
 import { readSessionConversation } from "../src/dashboard/thread-conversation";
 import { readTurnTrace, type TraceSpan } from "../src/dashboard/trace";
 import { splitTurnPrompt } from "../src/dashboard/trace-transcript";
-import { renderTrace } from "../src/dashboard/trace-view";
 import { maskPersonal, redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { openStore } from "../src/store/db";
@@ -158,14 +156,6 @@ describe("trace input marks (AC-1)", () => {
 		const all = spans(traceOf().root);
 		expect(all.find((span) => span.id === "a2")?.compactedTools).toBe(2);
 		expect(all.find((span) => span.kind === "compaction")?.name).toBe("압축");
-	});
-
-	test("waterfall html shows the cut chip and the compaction row", () => {
-		const html = renderTrace(traceOf(), { now: NOW, fold: {}, focus: null, open: null, title: "t" });
-		expect(html).toContain("잘림 45/141줄");
-		expect(html).toContain("is-compaction");
-		expect(html).toContain("압축으로 요약만 1건");
-		expect(renderDashboardPage).toBeDefined();
 	});
 });
 

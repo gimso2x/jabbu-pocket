@@ -1,94 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { renderConversation } from "../src/dashboard/detail";
 import { eventStream } from "../src/dashboard/event-stream";
-import { SCRIPT } from "../src/dashboard/html";
-import { renderDashboardMain } from "../src/dashboard/main-view";
-import { renderMarkdown } from "../src/dashboard/markdown";
 import { closeReadDbs } from "../src/dashboard/read-db";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 
 /** Dashboard reads keep a read-only handle per database; release them so no temporary home keeps a file open. */
 afterEach(closeReadDbs);
-
-describe("dashboard detail rendering", () => {
-	const CONVERSATION = {
-		history_id: "h1",
-		source: "session",
-		cursor: "c-older",
-		turns: [{ role: "user", ts: "2026-11-04T00:00:00Z", parts: [{ kind: "text", text: "hello" }] }],
-	};
-
-	const SNAPSHOT: DashboardSnapshot = {
-		generatedAt: "2026-11-04T09:00:00+09:00",
-		timezone: "Asia/Seoul",
-		daemon: { ok: false, error: "no daemon" },
-		turns: { ok: true, items: [], threads: [] },
-		lanes: { ok: true, items: [] },
-		approvals: {
-			ok: true,
-			items: [],
-			recent: [],
-			stats: { days: 7, approved: 0, denied: 0, expired: 0, replied: 0, medianAnswerMs: null },
-		},
-		monitors: { ok: true, items: [] },
-		alerts: { ok: true, items: [] },
-		gates: { ok: true, items: [] },
-		backup: { ok: true, offsite: null },
-		jobs: { ok: true, items: [] },
-	};
-
-	const HOSTILE =
-		"<script>alert(1)</script>\n\n![x](https://evil/x.png)\n\n[ok](https://example.test/a) [bad](javascript:alert(1))";
-
-	test("AC-8: message markdown never yields a running script or a remote image", () => {
-		const html = renderMarkdown(HOSTILE);
-		expect(html).not.toMatch(/<script/i);
-		expect(html).not.toMatch(/<img/i);
-		expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-		expect(html).toContain('<a href="https://example.test/a" target="_blank" rel="noopener noreferrer">ok</a>');
-		expect(html).not.toContain('href="javascript');
-		const conversation = renderConversation(
-			{
-				turns: [
-					{
-						role: "assistant",
-						ts: 0,
-						parts: [
-							{ kind: "text", text: HOSTILE },
-							{ kind: "tool", name: "<b>x</b>", summary: "<img src=x>", output: "<script>1</script>" },
-							{ kind: "image", ref: "https://evil/x.png" },
-						],
-					},
-				],
-				cursor: '"><script>',
-			},
-			"<i>omp</i>",
-			renderMarkdown,
-			0,
-		);
-		expect(conversation).not.toMatch(/<script|<img|<i>omp/i);
-		expect(renderMarkdown("```\n<script>x</script>\n```\n| a | <b> |\n|---|---|\n| 1 | 2 |")).not.toMatch(
-			/<script|<b>/,
-		);
-	});
-
-	test("the page's inline script ships the same renderers the server uses", () => {
-		const client = new Function(
-			"document",
-			"setInterval",
-			`${SCRIPT}\nreturn { renderDashboardMain, renderConversation, renderMarkdown };`,
-		)({ getElementById: () => ({}) }, () => 0) as {
-			renderDashboardMain: typeof renderDashboardMain;
-			renderConversation: typeof renderConversation;
-			renderMarkdown: typeof renderMarkdown;
-		};
-		expect(client.renderDashboardMain(SNAPSHOT, 0)).toBe(renderDashboardMain(SNAPSHOT, 0));
-		expect(client.renderMarkdown(HOSTILE)).toBe(renderMarkdown(HOSTILE));
-		expect(client.renderConversation(CONVERSATION, "omp", client.renderMarkdown, 0)).toBe(
-			renderConversation(CONVERSATION, "omp", renderMarkdown, 0),
-		);
-	});
-});
 
 describe("dashboard-event-stream", () => {
 	test("AC-8: eventStream sheds a stalled reader and closes after too many shed data chunks", async () => {

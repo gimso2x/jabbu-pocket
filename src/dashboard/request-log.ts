@@ -1,5 +1,5 @@
-// The dashboard's usage log: one line per page or detail read; snapshot polls, which repeat every few seconds per
-// open tab, are counted per kind and view and written as one summary line by `flush` (hourly and at stop).
+// The dashboard's usage log: one line per detail read; snapshot polls, which repeat every few seconds per
+// client, are counted per kind and view and written as one summary line by `flush` (hourly and at stop).
 
 export const POLL_SUMMARY_MS = 60 * 60_000;
 

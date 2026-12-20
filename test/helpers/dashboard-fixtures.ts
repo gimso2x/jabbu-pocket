@@ -1,19 +1,5 @@
-import { SCRIPT } from "../../src/dashboard/html";
-import type { renderDashboardMain } from "../../src/dashboard/main-view";
 import type { DashboardSnapshot } from "../../src/dashboard/snapshot";
 import type { ThreadInfo } from "../../src/dashboard/turn-board";
-
-/**
- * The page's inline SCRIPT evaluated as the browser runs it, exposing the shipped globals in `names`
- * (`"renderDashboardMain, turnOf"`). `doc` replaces the stub `document`.
- */
-export function shipped<T>(names: string, doc: object = { getElementById: () => ({}) }): T {
-	return new Function("document", "setInterval", `${SCRIPT}\nreturn { ${names} };`)(doc, () => 0) as T;
-}
-
-/** The shipped client's renderDashboardMain: it must draw what the server draws. */
-export const clientRender = (): typeof renderDashboardMain =>
-	shipped<{ renderDashboardMain: typeof renderDashboardMain }>("renderDashboardMain").renderDashboardMain;
 
 /** The `{ ok: false }` section value of a snapshot that does not exercise the section. */
 export const OFF = { ok: false as const, error: "not in this test" };
@@ -57,7 +43,10 @@ export function runningDaemon(over: Partial<LiveDaemon> = {}): LiveDaemon {
 	};
 }
 
-/** A snapshot with every section ok and empty, a closed "daemon" gate and a backup 30 minutes old at `backupAt`. */
+/**
+ * @public
+ * A snapshot with every section ok and empty, a closed "daemon" gate and a backup 30 minutes old at `backupAt`.
+ */
 export function liveSnapshot(
 	generatedAt: string,
 	backupAt: string,

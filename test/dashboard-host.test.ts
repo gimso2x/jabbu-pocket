@@ -8,16 +8,13 @@ import { clearContextLoad, withContextLoad } from "../src/dashboard/context-load
 import {
 	clearHostChecksCache,
 	HOST_CHECKS_TTL_MS,
+	type HostCheckHost,
 	type HostChecksInfo,
+	hostChecksLevel,
 	readHostChecks,
 } from "../src/dashboard/host-checks";
-import { renderDashboardPage } from "../src/dashboard/html";
-import { contextBar, renderLimitsPop } from "../src/dashboard/load-view";
-import { renderDashboardMain } from "../src/dashboard/main-view";
-import { fmtContextRatio, renderActiveCards, renderQuotaGrid, renderQuotaSysCard } from "../src/dashboard/p0-renderers";
 import { type PeerHealthInfo, readPeerAlerts } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
-import type { PoolNodeInfo } from "../src/dashboard/pool-nodes";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import {
 	buildRemotePeerProbeScript,
@@ -33,23 +30,17 @@ import {
 } from "../src/dashboard/snapshot";
 import { snapshotReader } from "../src/dashboard/snapshot-assembly";
 import { homeChangeStamp } from "../src/dashboard/snapshot-cache";
-import type { UsageLimitsInfo, UsageRow, UsageSource } from "../src/dashboard/usage-limits";
+import type { UsageLimitsInfo, UsageRow } from "../src/dashboard/usage-limits";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import type { Gate } from "../src/ops/gates";
-import {
-	clearHostMetricsCache,
-	HOST_METRICS_TTL_MS,
-	type HostMetricsInfo,
-	parseMeminfo,
-	readHostMetrics,
-} from "../src/ops/host-metrics";
+import { clearHostMetricsCache, HOST_METRICS_TTL_MS, parseMeminfo, readHostMetrics } from "../src/ops/host-metrics";
 import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
 import type { Section } from "../src/ops/section";
 import type { StatusReport } from "../src/ops/status";
 import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/ops/usage-limits-agy";
 import { openStore } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";
-import { clientRender, liveSnapshot, runningDaemon, threadMaker } from "./helpers/dashboard-fixtures";
+import { threadMaker } from "./helpers/dashboard-fixtures";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { emptyStatus } from "./helpers/status-report";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -75,22 +66,6 @@ describe("dashboard-p0-upgrade", () => {
 		else process.env.HOME = ORIGINAL_HOME;
 	});
 
-	const baseSnap = (extra: Partial<DashboardSnapshot> = {}): DashboardSnapshot =>
-		liveSnapshot(
-			"2026-11-27T14:00:00+09:00",
-			"2026-11-27T13:30:00+09:00",
-			runningDaemon({
-				ompVersion: "omp/19.2.1",
-				origins: 4,
-				busy: 1,
-				ledger: { pending: 0, inflight: 0, confirmed: 10, ambiguous: 0, expired: 0 },
-				inbound: { pending: 0, dispatched: 1, answered: 10, failed_notified: 0, discarded: 0, uncertain: 0 },
-				monitors: { count: 1, next: null },
-				hostSessions: { count: 7, ceiling: 8 },
-			}),
-			extra,
-		);
-
 	const mkThread = threadMaker({
 		title: "활성 작업 스레드",
 		turnCount: 2,
@@ -103,24 +78,6 @@ describe("dashboard-p0-upgrade", () => {
 		},
 	});
 
-	/** The local host's metrics, shared by the hostMetrics section and the local pool node's `hm`. */
-	const LOCAL_HM: HostMetricsInfo = {
-		cpuCores: 4,
-		load1: 2.1,
-		load5: 1.5,
-		load15: 1.2,
-		cpuPct: 53,
-		memTotalMb: 24576,
-		memAvailMb: 14336,
-		memUsedPct: 42,
-		memAvailPct: 58,
-		swapTotalMb: 8192,
-		swapUsedMb: 2048,
-		pressure: "normal",
-		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
-	};
-	const hostMetrics: Section<HostMetricsInfo> = { ok: true, ...LOCAL_HM };
-
 	const gemini5h = (remainingPct: number, resetsAt: number): UsageRow => ({
 		label: "Gemini Models",
 		window: "5h",
@@ -128,8 +85,6 @@ describe("dashboard-p0-upgrade", () => {
 		remainingPct,
 		resetsAt,
 	});
-
-	const render = (snap: DashboardSnapshot, view = "inbox"): string => renderDashboardMain(snap, NOW, { view });
 
 	const initStore = (path: string): void =>
 		openStore({ path, clock: { now: () => NOW }, redact: (text) => text }).close();
@@ -271,7 +226,7 @@ describe("dashboard-p0-upgrade", () => {
 		});
 	});
 
-	describe("AGY blocked overlay and quota grid", () => {
+	describe("AGY blocked overlay", () => {
 		test("readAgyBlockedOverlay reads primary+peer state, skips secrets paths, and drops expired blocks", () => {
 			/** A peer home whose config.json points `agyAccounts.statePath` at `statePath`. */
 			const peerWith = (name: string, statePath: string): { home: string } => {
@@ -324,7 +279,7 @@ describe("dashboard-p0-upgrade", () => {
 			expect(Number.isNaN(hardened.blocked.toString)).toBe(false);
 		});
 
-		test("applyAgyBlockedOverlay does not mutate cached section and renders 차단 in popover + quota grid", () => {
+		test("applyAgyBlockedOverlay does not mutate the cached section and marks the blocked account", () => {
 			/** An Antigravity account's four rows; only the Gemini 5h row differs between accounts. */
 			const agyRows = (pct5h: number, resets5h: number): UsageRow[] => [
 				gemini5h(pct5h, resets5h),
@@ -377,23 +332,10 @@ describe("dashboard-p0-upgrade", () => {
 			expect(agy?.accounts?.[0]?.active).toBeUndefined();
 			expect(agy?.accounts?.[0]).toMatchObject({ name: "sgkim", blockedUntil: NOW + HOUR });
 			expect(agy?.accounts?.[1]).toMatchObject({ name: "ssukcode", active: true });
-
-			const pop = renderLimitsPop(overlaid, NOW, (_k, v) => String(v));
-			expect(pop).toContain("차단 1h0m");
-			expect(pop).toContain("차단 해제까지 1h0m");
-
-			const grid = renderQuotaGrid(overlaid, NOW);
-			expect(grid).toContain("quota-card");
-			expect(grid).toContain("사용 중");
-			expect(grid).toContain("차단 1h0m");
-			expect(grid).toContain("Gemini 5시간");
-			expect(grid).toContain("Claude·GPT 5시간");
-			expect(grid).not.toContain("limit-tile");
-			expect(grid).not.toContain('data-card="usage"');
 		});
 	});
 
-	describe("peer context load and tokensOnly rendering", () => {
+	describe("peer context load and tokensOnly data", () => {
 		test("withContextLoad reads peer live IPC and falls back to peer agy transcript.jsonl", async () => {
 			const own = join(tempDir, "own");
 			const peer = join(tempDir, "peer");
@@ -476,240 +418,6 @@ describe("dashboard-p0-upgrade", () => {
 			ownDb.close();
 			expect(res.threads[0]?.context).toEqual({ tokens: 54_690, percent: 5.469 });
 			expect(res.threads[1]?.context).toEqual({ tokens: 295_900, percent: 0, tokensOnly: true });
-			expect(fmtContextRatio(res.threads[0]?.context)).toBe("54.7k / 1.0M");
-			expect(fmtContextRatio(res.threads[1]?.context)).toBe("295.9k");
-			expect(contextBar(res.threads[1]?.context, "working")).toContain(">295.9k<");
-			expect(contextBar(res.threads[1]?.context, "working")).not.toContain("0%");
-			expect(contextBar({ tokens: 120_000, percent: 0, tokensOnly: true }, "done")).toBe("");
-		});
-	});
-
-	describe("P0 dashboard main-view rendering and SSR/client parity", () => {
-		test("renders live rail, active turns cards, quota section, turns ratio, and system cards identically on server & client", () => {
-			const claude: UsageSource = {
-				name: "Claude",
-				ok: true,
-				rows: [{ label: "Claude 5 Hour", window: "5h", windowLabel: "5h", remainingPct: 94, resetsAt: NOW + HOUR }],
-			};
-			const usageLimits: Section<UsageLimitsInfo> = {
-				ok: true,
-				sources: [
-					claude,
-					{
-						name: "Antigravity",
-						account: "ssukcode",
-						ok: true,
-						rows: [gemini5h(76, NOW + HOUR)],
-						accounts: [
-							{ name: "ssukcode", active: true, ok: true, rows: [gemini5h(76, NOW + HOUR)] },
-							{ name: "sgkim", blockedUntil: NOW + HOUR, ok: true, rows: [gemini5h(0, NOW + HOUR)] },
-						],
-					},
-				],
-			};
-			const snap = baseSnap({
-				channelNames: { "300000000000000001": "#루트" },
-				hostMetrics,
-				usageLimits,
-				peerHealth: {
-					ok: true,
-					items: [
-						{
-							name: "bot-a",
-							running: true,
-							discord: "up",
-							turns24h: { answered: 10, open: 1, failed: 0 },
-							openAlerts: 0,
-							agyAccount: { current: "ssukcode", blockedCount: 1 },
-						},
-					],
-				},
-				turns: {
-					ok: true,
-					items: [],
-					threads: [
-						mkThread({
-							title: "본체 작업",
-							model: { model: "anthropic/claude-opus-5-5", thinking: "medium", fallback: false },
-							context: { tokens: 54_690, percent: 5.469 },
-						}),
-						mkThread({
-							originKey: "bot-a:discord/ch/300000000000000001/t/2",
-							install: "bot-a",
-							title: "bot-a · 피어 작업",
-							context: { tokens: 295_900, percent: 0, tokensOnly: true },
-						}),
-					],
-				},
-			});
-
-			const inboxHtml = render(snap);
-			expect(inboxHtml).toContain('class="dash-home has-rail"');
-			expect(inboxHtml).toContain('class="dash-rail"');
-			expect(inboxHtml).toContain('class="active-sec"');
-			expect(inboxHtml).toContain('class="active-grid"');
-			expect(inboxHtml).toContain("quota-sec");
-			expect(inboxHtml).toContain("54.7k / 1.0M (5%)");
-			expect(inboxHtml).toContain("295.9k");
-			expect(inboxHtml).toContain("#루트");
-			expect(inboxHtml).toContain("차단 1h0m");
-			// Active cards navigate via href without data-row/data-item so j/k triage and detail view remain scoped cleanly.
-			const activeBlock = /<section class="active-sec"[\s\S]*?<\/section>/.exec(inboxHtml)?.[0] ?? "";
-			expect(activeBlock).not.toContain("data-row=");
-			expect(activeBlock).not.toContain("data-item=");
-			expect(activeBlock).toContain('href="?view=turns&amp;item=');
-			expect(inboxHtml).not.toMatch(/<main [^>]*>[\s\S]*limit-tile/);
-			// The blocked account keeps the quota line; folded, one line until opened.
-			expect(inboxHtml).toMatch(
-				/<details class="closed quota-sec" id="quota"><summary>계정 토큰 상태 <span class="badge is-danger">위험<\/span><\/summary>/,
-			);
-
-			// Nothing blocked or low: the inbox drops the quota line (the grid stays in 시스템).
-			expect(render({ ...snap, usageLimits: { ok: true, sources: [claude] } })).not.toContain("quota-sec");
-
-			const searched = renderDashboardMain(snap, NOW, { view: "inbox", q: "T-20261127-04" });
-			expect(searched).not.toContain('class="dash-rail"');
-			expect(searched).not.toContain('class="active-sec"');
-			expect(searched).not.toContain("quota-sec");
-
-			const turnsHtml = render(snap, "turns");
-			expect(turnsHtml).toContain('<small class="ctx-ratio">54.7k / 1.0M</small>');
-
-			const sysHtml = render(snap, "system");
-			expect(sysHtml).toContain('data-card="resources"');
-			expect(sysHtml).toContain('data-card="quota"');
-			expect(sysHtml).not.toContain('data-card="usage"');
-			expect(sysHtml).not.toMatch(/<main [^>]*>[\s\S]*limit-tile/);
-
-			const client = clientRender();
-			for (const view of ["inbox", "turns", "system"]) {
-				expect(client(snap, NOW, { view })).toBe(render(snap, view));
-			}
-		});
-
-		test("renderQuotaSysCard matches renderQuotaGrid accounts precedence and window filtering", () => {
-			/** The level renderQuotaSysCard reports for a usage section holding just `source`. */
-			const levelOf = (source: UsageSource): string => {
-				let captured = "";
-				renderQuotaSysCard({ ok: true, sources: [source] }, NOW, (_id, _title, level) => {
-					captured = level;
-				});
-				return captured;
-			};
-			expect(
-				levelOf({
-					name: "Antigravity",
-					ok: true,
-					rows: [{ label: "Stale", window: "5h", windowLabel: "5h", remainingPct: 0 }],
-					accounts: [
-						{
-							name: "acct-a",
-							ok: true,
-							rows: [
-								{ label: "Gemini Models", window: "5h", windowLabel: "5h", remainingPct: 80 },
-								{ label: "Other", window: "other", windowLabel: "other", remainingPct: 0 },
-							],
-						},
-					],
-				}),
-			).toBe("ok");
-			expect(
-				levelOf({
-					name: "Claude",
-					ok: true,
-					rows: [
-						{ label: "Claude 5h", window: "5h", windowLabel: "5h", remainingPct: 85 },
-						{ label: "Claude Extra", window: "other", windowLabel: "other", remainingPct: 0 },
-					],
-				}),
-			).toBe("ok");
-			expect(
-				levelOf({
-					name: "Custom",
-					ok: true,
-					rows: [{ label: "Quota", window: "other", windowLabel: "other", remainingPct: 0 }],
-				}),
-			).toBe("bad");
-		});
-
-		test("renderActiveCards clamps context percentages to 0..100", () => {
-			const snap = baseSnap({
-				turns: {
-					ok: true,
-					items: [],
-					threads: [
-						mkThread({
-							originKey: "discord/dm/300000000000000001",
-							title: "음수 클램프",
-							context: { tokens: 1_000, percent: -12 },
-						}),
-						mkThread({
-							originKey: "discord/dm/300000000000000002",
-							title: "상한 클램프",
-							context: { tokens: 100_000, percent: 145 },
-						}),
-					],
-				},
-			});
-			const cardsOf = (s: DashboardSnapshot) =>
-				renderActiveCards(
-					s,
-					() => "방금",
-					() => "1m",
-					(text, tone) => `<span class="badge ${tone}">${text}</span>`,
-				);
-			const { count, html } = cardsOf(snap);
-			expect(count).toBe(2);
-			expect(html).toContain('<span class="badge ">본체</span>');
-			expect(html).toContain('<span class="badge ">DM</span>');
-			expect(html).toContain('aria-label="컨텍스트 0%"');
-			expect(html).toContain('style="width:0%"');
-			expect(html).toContain('aria-label="컨텍스트 100%"');
-			expect(html).toContain('style="width:100%"');
-			expect(html).toContain("active-ctx is-danger");
-
-			const named = cardsOf(baseSnap({ botName: "송박", turns: snap.turns }));
-			expect(named.html).toContain('<span class="badge ">송박</span>');
-			expect(named.html).not.toContain('<span class="badge ">본체</span>');
-		});
-	});
-
-	describe("host session per-bot breakdown", () => {
-		test("the chip and rail show per-bot counts and the peer card shows session counts", () => {
-			const daemon = {
-				...baseSnap().daemon,
-				hostSessions: {
-					count: 3,
-					ceiling: 8,
-					byInstall: [
-						{ name: "송박", count: 2 },
-						{ name: "뚱기", count: 1 },
-					],
-				},
-			};
-			const snap = baseSnap({
-				daemon,
-				hostMetrics,
-				peerHealth: {
-					ok: true,
-					items: [
-						{ name: "뚱기", running: true, openAlerts: 0, sessions: 1 },
-						{ name: "서팍", running: false, openAlerts: 0 },
-					],
-				},
-			});
-			const inbox = render(snap);
-			expect(inbox).toContain("세션 3/8 (송박 2 · 뚱기 1)"); // top chip
-			expect(inbox).toContain("호스트 세션 3/8 (송박 2 · 뚱기 1)"); // right rail resource card
-			expect(inbox).toContain("세션 1개"); // peer rail card meta
-		});
-
-		test("without the breakdown the chip and rail keep the plain count and no peer session meta appears", () => {
-			const inbox = render(baseSnap({ hostMetrics }));
-			expect(inbox).toContain("세션 7/8</span>");
-			expect(inbox).toContain("호스트 세션 7/8</p>");
-			expect(inbox).not.toContain("(송박");
-			expect(inbox).not.toContain("세션 1개");
 		});
 	});
 
@@ -1015,142 +723,6 @@ describe("dashboard-p0-upgrade", () => {
 			expect(seen[1]).not.toContain("/opt/bot-a");
 		});
 	});
-
-	describe("live rail multi-host equal cards", () => {
-		/** The pool node of a reachable host: its metrics fields are the host's `hm` ones. */
-		const nodeOf = (
-			hm: HostMetricsInfo,
-			rest: Omit<
-				PoolNodeInfo,
-				"cpus" | "load1" | "load5" | "load15" | "cpuPct" | "swapTotalMb" | "swapUsedMb" | "memUsedPct"
-			>,
-		): PoolNodeInfo => ({
-			cpus: hm.cpuCores,
-			load1: hm.load1,
-			load5: hm.load5,
-			load15: hm.load15,
-			cpuPct: hm.cpuPct,
-			swapTotalMb: hm.swapTotalMb,
-			swapUsedMb: hm.swapUsedMb,
-			pressure: hm.pressure,
-			browsers: hm.browsers,
-			memUsedPct: hm.memUsedPct,
-			hm,
-			...rest,
-		});
-
-		const localNode = nodeOf(LOCAL_HM, {
-			host: "local",
-			label: "oci",
-			runtime: "local",
-			reachable: true,
-			enabled: true,
-			weight: -20,
-			activeWorkers: 2,
-			maxWorkers: 8,
-			freeMemGiB: 14,
-			totalMemGiB: 24,
-			freeDiskGiB: 55,
-			ompSessions: 3,
-		});
-
-		const remoteNode = nodeOf(
-			{
-				cpuCores: 8,
-				load1: 1.6,
-				load5: 0.9,
-				load15: 0.4,
-				cpuPct: 20,
-				memTotalMb: 16384,
-				memAvailMb: 5325,
-				memUsedPct: 67,
-				memAvailPct: 33,
-				swapTotalMb: 2048,
-				swapUsedMb: 512,
-				pressure: "some",
-				browsers: { total: 3, rssMb: 512, chrome: 1, headless: 2, playwright: 0, agentBrowser: 0 },
-			},
-			{
-				host: "node2",
-				runtime: "ssh-omp",
-				reachable: true,
-				enabled: true,
-				weight: 10,
-				activeWorkers: 1,
-				maxWorkers: 3,
-				freeMemGiB: 5.2,
-				totalMemGiB: 16,
-				freeDiskGiB: 40,
-				ompSessions: 1,
-			},
-		);
-
-		const offlineNode: PoolNodeInfo = {
-			host: "node3",
-			runtime: "ssh-omp",
-			reachable: false,
-			enabled: true,
-			weight: 0,
-			activeWorkers: 0,
-			maxWorkers: 3,
-			freeMemGiB: null,
-			totalMemGiB: null,
-			memUsedPct: null,
-			freeDiskGiB: null,
-			load15: null,
-			cpus: null,
-			load1: null,
-			load5: null,
-			cpuPct: null,
-			swapTotalMb: null,
-			swapUsedMb: null,
-			ompSessions: null,
-			error: "Connection refused",
-		};
-
-		const multiHost = baseSnap({
-			hostMetrics,
-			dispatchPool: { ok: true, defaultAuto: true, nodes: [localNode, remoteNode, offlineNode] },
-		});
-
-		test("with a pool and a remote node the rail renders one equal card per host", () => {
-			const inbox = render(multiHost);
-			// Local card: localLabel header, host-metrics body, node summary line.
-			expect(inbox).toContain("oci · 4코어");
-			expect(inbox).toContain("부하 5분 1.50 · 15분 1.20");
-			expect(inbox).toContain("세션 3 · 워커 2/8 · 디스크 55G");
-			// Remote card: same shape from the probe-mapped node, with pressure and browser bars.
-			expect(inbox).toContain("node2 · 8코어");
-			expect(inbox).toContain("1.60 / 8코어 · 20%");
-			expect(inbox).toContain("pressure some");
-			expect(inbox).toContain("Chrome 1 · headless 2 · Playwright 0 · agent-browser 0");
-			expect(inbox).toContain("세션 1 · 워커 1/3 · 디스크 40G");
-			// Unreachable remote renders an error card, not a collapsed one-line summary.
-			expect(inbox).toContain("node3 · 연결 불가");
-			expect(inbox).toContain("Connection refused");
-			// The single-host rail (호스트 세션 line) is replaced by the per-host cards.
-			expect(inbox).not.toContain("호스트 세션 7/8");
-			expect(inbox).not.toContain("로컬 시스템 · 30초 주기");
-		});
-
-		test("a local-only pool and a failed pool section keep the single-host rail", () => {
-			const localOnly = render(
-				baseSnap({ hostMetrics, dispatchPool: { ok: true, defaultAuto: false, nodes: [localNode] } }),
-			);
-			expect(localOnly).toContain("로컬 시스템 · 30초 주기");
-			expect(localOnly).toContain("호스트 세션 7/8</p>");
-			expect(localOnly).not.toContain("· 연결 불가");
-
-			const failedPool = render(baseSnap({ hostMetrics, dispatchPool: { ok: false, error: "pool boom" } }));
-			expect(failedPool).toContain("로컬 시스템 · 30초 주기");
-			expect(failedPool).toContain("pool boom");
-			expect(failedPool).not.toContain("· 4코어");
-		});
-
-		test("multi-host rail renders identically on server and client", () => {
-			expect(clientRender()(multiHost, NOW, { view: "inbox" })).toBe(render(multiHost));
-		});
-	});
 });
 
 // T-20261113-23: the system view's "호스트 점검" card from config
@@ -1262,27 +834,26 @@ describe("dashboard-host-checks", () => {
 		return stubSnapshotDeps({ homeDir: home, now: () => NOW, run: fakeRun(json(threeHosts())).run, ...overrides });
 	}
 
-	const system = (snapshot: DashboardSnapshot): string => renderDashboardMain(snapshot, NOW, { view: "system" });
-
-	/** The `data-card="hosts"` section of the system view, or undefined. */
-	function hostsCard(html: string): string | undefined {
-		return /<section class="sys-card[^"]*" data-card="hosts"[\s\S]*?<\/section>/.exec(html)?.[0];
+	/** The snapshot's hostChecks section, which must have been read successfully. */
+	function okChecks(snapshot: DashboardSnapshot): Extract<Section<HostChecksInfo>, { ok: true }> {
+		const section = snapshot.hostChecks;
+		if (section === undefined || !section.ok) throw new Error("expected an ok hostChecks section");
+		return section;
 	}
 
-	/** The card's level word in its head (정상/주의/문제). */
-	function levelOf(card: string): string | undefined {
-		return /<\/h3>(?:<a [^>]*>[^<]*<\/a>)?<span class="status-pill [^"]*">[\s\S]*?<span class="badge [^"]*">([^<]+)</.exec(
-			card,
-		)?.[1];
+	/** The named host's entry in a successful hostChecks section. */
+	function hostOf(snapshot: DashboardSnapshot, host: string): HostCheckHost {
+		const found = okChecks(snapshot).hosts.find((entry) => entry.host === host);
+		if (found === undefined) throw new Error(`no host ${host}`);
+		return found;
 	}
 
 	describe("AC-1: without dashboard.opsStatus nothing is run or shown", () => {
-		test("no hostChecks, no command run, no card", async () => {
+		test("no hostChecks, no command run", async () => {
 			const fake = fakeRun(json(threeHosts()));
 			for (const config of [undefined, { dashboard: { port: 7331 } }] as Array<DashboardConfig | undefined>) {
 				const snapshot = await buildSnapshot(deps({ config, run: fake.run }));
 				expect("hostChecks" in snapshot).toBe(false);
-				expect(system(snapshot)).not.toContain('data-card="hosts"');
 			}
 			expect(fake.calls).toHaveLength(0);
 		});
@@ -1294,39 +865,47 @@ describe("dashboard-host-checks", () => {
 			const snapshot = await buildSnapshot(deps({ config: withOps("https://hub.example.test/"), run: fake.run }));
 			expect(fake.calls).toHaveLength(1);
 			expect(fake.calls[0]?.cmd).toEqual(COMMAND);
-			const card = hostsCard(system(snapshot)) ?? "";
-			expect(card).not.toBe("");
-			expect(card).toContain("<dt>OCI</dt><dd>정상 2/3 · 1분 전</dd>");
-			expect(card).toContain(`<dt>${SECOND_OCI_HOST}</dt><dd>정상 2/3 · 2분 전 · 건너뜀 1</dd>`);
-			expect(card).toContain("<dt>WSL</dt><dd>정상 1/2 · 1분 전</dd>");
-			expect([...card.matchAll(/data-state="fail"/g)]).toHaveLength(2);
-			expect(card).toContain('data-check="oci:timer-kiro"');
-			expect(card).toContain('data-check="wsl:repo-risk"');
-			expect(card).not.toContain("chrome-cdp");
-			expect(card).toContain("미푸시 2 · 미커밋 1 · stash 3");
-			expect(card).toContain('<a class="sys-link" href="https://hub.example.test/"');
-			expect(levelOf(card)).toBe("문제");
-
-			for (const text of [JSON.stringify(snapshot), card, system(snapshot), renderDashboardPage(snapshot)]) {
-				expect(text).not.toContain(SECRET);
-			}
+			const oci = hostOf(snapshot, "oci");
+			expect(oci).toMatchObject({ okCount: 2, total: 3, skipped: 0, reportAgeMs: 60_000 });
+			expect(oci.issues).toEqual([
+				{ id: "timer-kiro", label: "timer-kiro 점검", detail: "timer-kiro 이상", severity: "alert", state: "fail" },
+			]);
+			expect(hostOf(snapshot, SECOND_OCI_HOST)).toMatchObject({
+				okCount: 2,
+				total: 3,
+				skipped: 1,
+				reportAgeMs: 120_000,
+				issues: [],
+			});
+			const wsl = hostOf(snapshot, "wsl");
+			expect(wsl).toMatchObject({ okCount: 1, total: 2, reportAgeMs: 90_000 });
+			expect(wsl.issues).toHaveLength(1);
+			expect(wsl.issues[0]).toMatchObject({
+				id: "repo-risk",
+				severity: "notice",
+				state: "fail",
+				detail: "미푸시 2 · 미커밋 1 · stash 3",
+			});
+			expect(wsl.repoCounts).toEqual({ unpushed: 2, dirty: 1, stash: 3 });
+			expect(
+				okChecks(snapshot)
+					.hosts.flatMap((host) => host.issues)
+					.map((issue) => issue.id),
+			).toEqual(["timer-kiro", "repo-risk"]);
+			expect(hostChecksLevel(okChecks(snapshot))).toBe("bad");
+			expect(JSON.stringify(snapshot)).not.toContain(SECRET);
 		});
 
 		test("an ok repository check shows its counts on the host line instead", async () => {
 			const report = threeHosts();
-			const wsl = report.hosts[2]?.checks[1];
-			if (wsl === undefined) throw new Error("fixture");
-			Object.assign(wsl, { state: "ok", ok: true });
+			const wslCheck = report.hosts[2]?.checks[1];
+			if (wslCheck === undefined) throw new Error("fixture");
+			Object.assign(wslCheck, { state: "ok", ok: true });
 			const snapshot = await buildSnapshot(deps({ config: withOps(), run: fakeRun(json(report)).run }));
-			const card = hostsCard(system(snapshot)) ?? "";
-			expect(card).toContain("<dt>WSL</dt><dd>정상 2/2 · 1분 전 · 저장소 미푸시 2 · 미커밋 1 · stash 3</dd>");
-			expect(card).not.toContain("<a ");
+			const wsl = hostOf(snapshot, "wsl");
+			expect(wsl).toMatchObject({ okCount: 2, total: 2, issues: [], reportAgeMs: 90_000 });
+			expect(wsl.repoCounts).toEqual({ unpushed: 2, dirty: 1, stash: 3 });
 			expect(JSON.stringify(snapshot)).not.toContain(SECRET);
-		});
-
-		test("the page script draws the same card (helpers shipped)", async () => {
-			const snapshot = await buildSnapshot(deps({ config: withOps() }));
-			expect(hostsCard(clientRender()(snapshot, NOW, { view: "system" }))).toBe(hostsCard(system(snapshot)));
 		});
 	});
 
@@ -1346,12 +925,10 @@ describe("dashboard-host-checks", () => {
 				],
 			};
 			const snapshot = await buildSnapshot(deps({ config: withOps(), run: fakeRun(json(report)).run }));
-			const card = hostsCard(system(snapshot)) ?? "";
-			expect(card).toContain("보고 끊김 · 3시간 0분 전");
-			expect([...card.matchAll(/data-state="stale"/g)]).toHaveLength(1);
-			expect(card).toContain("점검 3개 판정 보류");
-			expect(card).not.toContain("a 점검");
-			expect(levelOf(card)).toBe("주의");
+			const wsl = hostOf(snapshot, "wsl");
+			expect(wsl).toMatchObject({ online: false, reportAgeMs: 3 * 3600 * 1000, total: 3, okCount: 0 });
+			expect(wsl.issues.map((issue) => issue.state)).toEqual(["stale", "stale", "stale"]);
+			expect(hostChecksLevel(okChecks(snapshot))).toBe("warn");
 		});
 
 		test("skipped checks next to ok ones are ok", async () => {
@@ -1368,17 +945,15 @@ describe("dashboard-host-checks", () => {
 				],
 			};
 			const snapshot = await buildSnapshot(deps({ config: withOps(), run: fakeRun(json(report)).run }));
-			const card = hostsCard(system(snapshot)) ?? "";
-			expect(card).toContain("정상 1/2 · 1분 전 · 건너뜀 1");
-			expect(card).not.toContain("gate-row");
-			expect(levelOf(card)).toBe("정상");
+			expect(hostOf(snapshot, SECOND_OCI_HOST)).toMatchObject({ okCount: 1, total: 2, skipped: 1, issues: [] });
+			expect(hostChecksLevel(okChecks(snapshot))).toBe("ok");
 		});
 
-		test("a non-alert failure alone is 주의", async () => {
+		test("a non-alert failure alone is warn", async () => {
 			const report = threeHosts();
 			report.hosts.splice(0, 1);
 			const snapshot = await buildSnapshot(deps({ config: withOps(), run: fakeRun(json(report)).run }));
-			expect(levelOf(hostsCard(system(snapshot)) ?? "")).toBe("주의");
+			expect(hostChecksLevel(okChecks(snapshot))).toBe("warn");
 		});
 	});
 
@@ -1404,21 +979,15 @@ describe("dashboard-host-checks", () => {
 				"hosts[0].checks[0].state",
 			],
 		];
-		test.each(broken)("%s: card bad with the reason, other cards unchanged", async (_, result, reason) => {
+		test.each(broken)("%s: section bad with the reason", async (_, result, reason) => {
 			const gates: Gate[] = [{ name: "discord_disconnected", state: "open", detail: "x" }];
 			const snapshot = await buildSnapshot(
 				deps({ config: withOps(), run: fakeRun(result).run, collectGates: () => gates }),
 			);
 			expect(snapshot.hostChecks?.ok).toBe(false);
-			const html = system(snapshot);
-			const card = hostsCard(html) ?? "";
-			expect(levelOf(card)).toBe("문제");
-			expect(card).toContain("호스트 점검을 읽지 못했어요: ");
-			expect(card).toContain(reason);
-			const { hostChecks: _dropped, ...without } = snapshot;
-			const withoutStrip = (page: string): string =>
-				page.replace(/<div class="notice[^"]*sys-strip">[\s\S]*?<\/div>/, "");
-			expect(withoutStrip(html.replace(card, ""))).toBe(withoutStrip(system(without)));
+			if (snapshot.hostChecks === undefined || snapshot.hostChecks.ok) throw new Error("expected a failed section");
+			expect(hostChecksLevel(snapshot.hostChecks)).toBe("bad");
+			expect(snapshot.hostChecks.error).toContain(reason);
 		});
 	});
 

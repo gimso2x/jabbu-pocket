@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
-import { renderDashboardMain } from "../src/dashboard/main-view";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
 import { clearRemotePeerHealthCache } from "../src/dashboard/remote-peer-health";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
@@ -588,7 +587,7 @@ describe("host-picker invariants", () => {
 	});
 });
 
-describe("dashboard dispatchPool snapshot and card rendering", () => {
+describe("dashboard dispatchPool snapshot", () => {
 	const homes: Array<{ remove(): void }> = [];
 	beforeEach(() => {
 		clearHostMetricsCache();
@@ -629,7 +628,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		});
 	}
 
-	test("omits dispatchPool on single-node config and renders pool card on multi-node config", async () => {
+	test("omits dispatchPool on single-node config and reports pool nodes on multi-node config", async () => {
 		const home = createDashboardHome();
 		let sshCalls = 0;
 		const run: ProcessRunner = async (cmd) => {
@@ -637,8 +636,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 				sshCalls += 1;
 				const host = cmd[cmd.indexOf("--") + 1];
 				if (host === "node3") return { code: 255, stdout: "", stderr: "Connection refused", timedOut: false };
-				// Full probe (LAVG): a legacy LOAD-only answer leaves load1 null, so the rail would show
-				// "리소스 데이터 없음" instead of the metrics body asserted below (r57 F6).
+				// Full probe (LAVG): a legacy LOAD-only answer leaves load1 null (r57 F6).
 				return probeAnswer({ freeMemGiB: 20, totalMemGiB: 24, workers: 2, lavg: [1.6, 0.9, 0.4] });
 			}
 			return { code: 0, stdout: "", timedOut: false };
@@ -667,39 +665,6 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 				["node3", false, 0, 4],
 			]);
 		}
-
-		const html = renderDashboardMain(multiSnap, NOW, { view: "system" });
-		expect(html).toContain('data-card="pool"');
-		expect(html).toContain("워커 풀 · 자동");
-		expect(html).toContain("node2");
-		expect(html).toContain("워커 2/3");
-		expect(html).toContain("node3");
-		expect(html).toContain("연결 불가");
-
-		const inboxHtml = renderDashboardMain(multiSnap, NOW, { view: "inbox" });
-		expect(inboxHtml).toContain('class="dash-rail"');
-		// Multi-node rail: one equal card per host instead of the single-host system card.
-		expect(inboxHtml).toContain('aria-label="local"');
-		expect(inboxHtml).toContain("node2 · 4코어");
-		expect(inboxHtml).toContain("가용 20.0 GB / 24.0 GB");
-		expect(inboxHtml).toContain("브라우저 데이터 없음");
-		expect(inboxHtml).toContain("node3 · 연결 불가");
-		expect(inboxHtml).toContain("워커 2/3");
-		expect(inboxHtml).not.toContain("30초 주기");
-		expect(inboxHtml).toContain('aria-label="워커 풀"');
-		expect(inboxHtml).toContain("워커 풀 · 자동 · 20초 주기");
-
-		const singleInbox = renderDashboardMain({ ...multiSnap, dispatchPool: undefined }, NOW, {
-			view: "inbox",
-		});
-		expect(singleInbox).toContain("시스템 · 30초 주기");
-		expect(singleInbox).not.toContain('aria-label="워커 풀"');
-
-		const errInbox = renderDashboardMain({ ...multiSnap, dispatchPool: { ok: false, error: "probe failed" } }, NOW, {
-			view: "inbox",
-		});
-		expect(errInbox).toContain('aria-label="워커 풀"');
-		expect(errInbox).toContain("probe failed");
 	});
 
 	test("dashboard pool counts in-flight simple runs through the shared probe cache, surviving a re-probe", async () => {
@@ -762,7 +727,7 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		expect(sshCalls).toBe(3);
 	});
 
-	test("a partial remote probe renders '리소스 데이터 없음' instead of zero-filled metrics", async () => {
+	test("a partial remote probe leaves the node without host metrics", async () => {
 		const home = createDashboardHome();
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd[0] === "ssh")
@@ -783,10 +748,6 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 			expect(node2?.reachable).toBe(true);
 			expect(node2?.hm).toBeUndefined();
 		}
-		const inboxHtml = renderDashboardMain(snap, NOW, { view: "inbox" });
-		expect(inboxHtml).toContain("리소스 데이터 없음");
-		expect(inboxHtml).not.toContain("가용 0.0 GB");
-		expect(inboxHtml).not.toContain("0.00 / 4코어");
 	});
 
 	test("remote peer probe starts before the daemon answers, overlapping the IPC", async () => {

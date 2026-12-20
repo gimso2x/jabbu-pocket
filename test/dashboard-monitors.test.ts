@@ -2,8 +2,6 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderItemDetail, renderMonitorDetail } from "../src/dashboard/detail";
-import { renderDashboardMain } from "../src/dashboard/main-view";
 import { readMonitorDetail } from "../src/dashboard/monitor-detail";
 import { resolvePeers } from "../src/dashboard/peers";
 import { closeReadDbs } from "../src/dashboard/read-db";
@@ -11,8 +9,6 @@ import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src
 import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { localIso } from "../src/time";
 import { createStore } from "./helpers/dashboard-db";
-import { shipped } from "./helpers/dashboard-fixtures";
-import { anchorRow, textOf } from "./helpers/dashboard-html";
 import { useDashboardServers } from "./helpers/dashboard-server";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -136,8 +132,6 @@ const byName = (items: MonitorInfo[], name: string): MonitorInfo => {
 	if (found === undefined) throw new Error(`no monitor ${name}`);
 	return found;
 };
-
-const monitorsHtml = (snapshot: DashboardSnapshot): string => renderDashboardMain(snapshot, NOW, { view: "monitors" });
 
 describe("dashboard monitors snapshot", () => {
 	test("AC-1: cron in words in its time zone; at and script lines, and a stored webhook row as unsupported", async () => {
@@ -263,7 +257,7 @@ describe("dashboard monitors snapshot", () => {
 				instruction: LEDGER_SUMMARY,
 			},
 		]);
-		const { snapshot, items, json } = await monitorsOf();
+		const { items, json } = await monitorsOf();
 		expect(items.map((item) => [item.id, item.nextFireAt])).toEqual([
 			["early", "2026-11-06T02:00:00+09:00"],
 			["mid", "2026-11-06T03:00:00+09:00"],
@@ -288,10 +282,6 @@ describe("dashboard monitors snapshot", () => {
 		for (const leak of ["/home/owner/.jabbu/scripts", "/srv/elsewhere", "procedures/owner-distill.md"]) {
 			expect(json).not.toContain(leak);
 		}
-		const html = monitorsHtml(snapshot);
-		expect(anchorRow(html, "late")).toContain("+ 사본 로그 채널");
-		expect(anchorRow(html, "mid")).toContain("+ 사본 에스컬레이션 채널");
-		expect(anchorRow(html, "early")).not.toContain("+ 사본");
 	});
 
 	test("AC-4: last 7 events oldest first; lastRun duration and attempts; 지연 포함", async () => {
@@ -315,7 +305,7 @@ describe("dashboard monitors snapshot", () => {
 		addEvents("run", [{ slotAt: NOW - 5 * MINUTE, updatedAt: NOW - 4 * MINUTE, stage: "dispatched", attempts: 1 }]);
 		addEvents("wait", [{ slotAt: NOW - MINUTE, updatedAt: NOW - MINUTE, stage: "admitted" }]);
 		addEvents("skew", [{ slotAt: NOW, updatedAt: NOW - 1_000, stage: "no_report", manual: true }]);
-		const { snapshot, items } = await monitorsOf();
+		const { items } = await monitorsOf();
 		const mon = byName(items, "재시도");
 		expect(mon.recent).toEqual(
 			events
@@ -333,97 +323,10 @@ describe("dashboard monitors snapshot", () => {
 		expect(byName(items, "도는 중").lastRun).toMatchObject({ stage: "dispatched", durationMs: null, attempts: 1 });
 		expect(byName(items, "대기 중").lastRun).toMatchObject({ stage: "admitted", durationMs: null, attempts: 0 });
 		expect(byName(items, "시계").lastRun).toMatchObject({ stage: "no_report", durationMs: 0, manual: true });
-		const html = monitorsHtml(snapshot);
-		const retried = textOf(anchorRow(html, "mon"));
-		expect(retried).toContain("재시도 3회");
-		expect(retried).toContain("지연 포함 6시간 15분");
-		expect(textOf(anchorRow(html, "run"))).toContain("진행 중 · 시작 후 5분");
-		expect(textOf(anchorRow(html, "skew"))).not.toContain("재시도");
 	});
 });
 
 describe("dashboard monitors view", () => {
-	test("AC-5: rows show summary, schedule, destination; 조용히 끝남, 수동, labelled dots", async () => {
-		addMonitors([
-			{
-				id: "quiet",
-				name: "관찰지 증류",
-				trigger: cron("40 23 * * *"),
-				instruction: "오너 관찰지를 증류한다. 큰 변화가 없으면 정확히 [SILENT] 한 줄로만 답한다.",
-				model: "anthropic/claude-sonnet-5-5",
-				procedureFiles: ["procedures/owner-distill.md"],
-			},
-			{
-				id: "greet",
-				name: "아침 인사",
-				trigger: cron("30 7 * * *"),
-				instruction: "오너에게 아침 인사를 한다. 절차를 따른다.",
-				channel: "678901234567890123",
-			},
-			{ id: "busy", name: "수동 잦음", trigger: cron("0 9 * * *") },
-			// A verbatim monitor runs no turn: its stored model is not shown.
-			{
-				id: "wiki",
-				name: "스크립트 직행",
-				trigger: { ...cron("10 0 * * *"), command: ["/srv/scripts/wiki.sh"] },
-				model: "zai/glm-5.3-flash",
-				deliver: "verbatim",
-			},
-		]);
-		// The one scheduled run sits behind 8 manual ones, outside the 7 recent dots.
-		addEvents("busy", [
-			{ slotAt: NOW - 30 * HOUR, updatedAt: NOW - 30 * HOUR + MINUTE, stage: "delivered" },
-			...Array.from({ length: 8 }, (_, i) => ({
-				slotAt: NOW - (9 - i) * HOUR,
-				updatedAt: NOW - (9 - i) * HOUR + MINUTE,
-				stage: "delivered",
-				manual: true,
-			})),
-		]);
-		addEvents("quiet", [
-			{ slotAt: NOW - 26 * HOUR, updatedAt: NOW - 26 * HOUR + MINUTE, stage: "no_report" },
-			{ slotAt: NOW - 2 * HOUR, updatedAt: NOW - 2 * HOUR + 30_000, stage: "no_report" },
-		]);
-		addEvents("greet", [
-			{ slotAt: NOW - 15 * HOUR, updatedAt: NOW - 15 * HOUR + 59_000, stage: "delivered", manual: true },
-		]);
-		const { snapshot } = await monitorsOf();
-		const html = monitorsHtml(snapshot);
-		const quiet = anchorRow(html, "quiet");
-		const words = {
-			quiet: [
-				"오너 관찰지를 증류한다.",
-				"매일 23:40",
-				"→ 오너 DM",
-				"claude-sonnet-5-5",
-				"절차 owner-distill.md",
-				"보고 없음",
-			],
-			greet: ["오너에게 아침 인사를 한다.", "매일 07:30", "→ 로그 채널", "기본 모델", "수동", "정기 실행 아직 없음"],
-		};
-		for (const [id, list] of Object.entries(words))
-			for (const word of list) expect(textOf(anchorRow(html, id))).toContain(word);
-		const greet = anchorRow(html, "greet");
-		const busy = textOf(anchorRow(html, "busy"));
-		expect(busy).toContain("수동");
-		expect(busy).not.toContain("정기 실행 아직 없음");
-		const wiki = textOf(anchorRow(html, "wiki"));
-		expect(wiki).toContain("턴 없음");
-		expect(wiki).not.toContain("glm-5.3-flash");
-		expect(textOf(html)).not.toContain("no_report");
-		for (const row of [quiet, greet]) {
-			const dots = row.match(/<span class="mon-dot[ "][^>]*>/g) ?? [];
-			expect(dots).toHaveLength(7);
-			for (const dot of dots) expect(dot).toMatch(/aria-label="[^"]+"/);
-		}
-		expect(quiet).toContain(
-			`aria-label="${localIso(NOW - 2 * HOUR + 30_000, "Asia/Seoul")
-				.slice(5, 16)
-				.replace("T", " ")} 보고 없음"`,
-		);
-		expect(greet).toMatch(/aria-label="[^"]*전달 · 수동"/);
-	});
-
 	test("AC-6: api/monitor/detail: masked instruction, procedure heads, last 10 runs, errors", async () => {
 		const workspaceDir = join(home, "workspace");
 		const scriptsRoot = join(home, "scripts");
@@ -518,19 +421,6 @@ describe("dashboard monitors view", () => {
 		const disabled = await fetch(`${bare.base}/api/monitor/detail?id=mon-a`);
 		expect(disabled.status).toBe(404);
 		expect(await disabled.text()).toBe('{"error":"monitor_detail_disabled"}');
-
-		// The row links by id; an old link by name opens the same panel.
-		const html = monitorsHtml(snapshot);
-		expect(anchorRow(html, "mon-a")).toContain('href="?view=monitors&amp;item=mon-a"');
-		const byId = renderItemDetail(snapshot, "monitors", "mon-a");
-		expect(byId).toContain("점검");
-		expect(byId).toContain("하는 일");
-		expect(renderItemDetail(snapshot, "monitors", "점검")).toBe(byId);
-		const filled = renderItemDetail(snapshot, "monitors", "mon-a", renderMonitorDetail(detail));
-		expect(filled).toContain("토큰 [REDACTED]");
-		expect(filled).toContain("guide.md");
-		expect(filled).toContain("지연 포함");
-		expect(filled).toContain("재시도 2회");
 	});
 
 	test("a procedure file past the 64KiB head is never read whole: content past the head stays out", async () => {
@@ -564,47 +454,7 @@ describe("dashboard monitors view", () => {
 		expect(JSON.stringify(detail)).not.toContain("TAIL-MARKER-12345");
 	});
 
-	test("AC-7: a <script> in the instruction or a procedure file stays text", async () => {
-		const workspaceDir = join(home, "workspace");
-		mkdirSync(join(workspaceDir, "procedures"), { recursive: true });
-		writeFileSync(join(workspaceDir, "procedures", "x.md"), "<script>alert(2)</script> 절차");
-		addMonitors([
-			{
-				id: "xss",
-				name: "<img src=x onerror=alert(3)>",
-				trigger: cron("0 9 * * *"),
-				instruction: "<script>alert(1)</script> 를 본다. 다음",
-				procedureFiles: ["procedures/x.md"],
-			},
-		]);
-		addEvents("xss", [
-			{ slotAt: NOW - HOUR, updatedAt: NOW - HOUR, stage: "failed", error: "<script>alert(4)</script>" },
-		]);
-		const { snapshot, items } = await monitorsOf();
-		expect(byName(items, "<img src=x onerror=alert(3)>").summary).toBe("<script>alert(1)</script> 를 본다.");
-		const detail = readMonitorDetail(
-			home,
-			{ workspaceDir, scriptsRoot: join(home, "scripts"), timezone: "Asia/Seoul" },
-			"xss",
-		);
-		if (!detail.ok) throw new Error(detail.error);
-		const loading = renderItemDetail(snapshot, "monitors", "xss");
-		expect(loading).not.toContain("<script");
-		expect(loading).toContain("&lt;img src=x onerror=alert(3)&gt;");
-		for (const html of [
-			monitorsHtml(snapshot),
-			renderItemDetail(snapshot, "monitors", "xss", renderMonitorDetail(detail)),
-		]) {
-			expect(html).not.toContain("<script");
-			expect(html).not.toContain("<img");
-			expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-		}
-		const loaded = renderMonitorDetail(detail);
-		expect(loaded).toContain("&lt;script&gt;alert(2)&lt;/script&gt;");
-		expect(loaded).toContain("&lt;script&gt;alert(4)&lt;/script&gt;");
-	});
-
-	test("AC-8: 30-day outcome counts and median, fail streak and running flag; the list's summary line, badges, search and panel", async () => {
+	test("AC-8: 30-day outcome counts and median, fail streak and running flag", async () => {
 		addMonitors([
 			{ id: "bad", name: "실패 잦음", trigger: cron("0 1 * * *") },
 			{ id: "run", name: "도는 중", trigger: cron("0 1 * * *") },
@@ -630,7 +480,7 @@ describe("dashboard monitors view", () => {
 			ended(2 * day, "delivered", 30 * MINUTE, true),
 			ended(day, "no_report", 4 * MINUTE),
 		]);
-		const { snapshot, items } = await monitorsOf();
+		const { items } = await monitorsOf();
 		expect(byName(items, "실패 잦음")).toMatchObject({
 			originKey: "monitor/bad",
 			running: false,
@@ -649,48 +499,6 @@ describe("dashboard monitors view", () => {
 			failStreak: 0,
 			stats: { days: 30, delivered: 2, quiet: 1, failed: 0, skipped: 1, medianMs: 3 * MINUTE },
 		});
-
-		const html = monitorsHtml(snapshot);
-		const lead = /<p class="list-lead">(.*?)<\/p>/.exec(html)?.[1] ?? "";
-		expect(lead).toContain('<span class="is-danger">실패 2</span>');
-		for (const word of ["오늘 남은 실행 1", "최근 30일 전달 3", "보고 없음 1", "건너뜀 1", "지금 실행 중 있음"]) {
-			expect(textOf(lead)).toContain(word);
-		}
-		expect(textOf(anchorRow(html, "bad"))).toContain("연속 실패 2회");
-		expect(textOf(anchorRow(html, "run"))).toContain("실행 중");
-		expect(anchorRow(html, "ok")).not.toContain('class="badges"');
-		expect(html).toMatch(/data-view="monitors"[^>]*><span>모니터<\/span><span class="nav-count is-warn">3</);
-		const found = renderDashboardMain(snapshot, NOW, { view: "monitors", q: "glm-5.3" });
-		expect(found).toContain('data-row="ok"');
-		expect(found).not.toContain('data-row="bad"');
-
-		const panel = renderItemDetail(snapshot, "monitors", "bad");
-		expect(panel).toContain("<dt>상태</dt><dd>연속 실패 2회 · 열린 인시던트 없음</dd>");
-		expect(panel).toContain("<dt>최근 30일</dt><dd>전달 1 · 보고 없음 0 · 실패 2 · 정기 실행 중앙값 5분 0초</dd>");
-		// No conversation on the turn board yet: no link to it.
-		expect(panel).not.toContain("이 모니터의 대화 보기");
-		expect(renderItemDetail(snapshot, "monitors", "run")).toContain(
-			"<dt>상태</dt><dd>실행 중 · 열린 인시던트 없음</dd>",
-		);
-
-		// Once the monitor's run is a conversation on the turn board, the panel links to it.
-		insert("origins", [
-			{ origin_key: "monitor/bad", epoch: 1, session_dir: join(home, "sessions", "bad"), updated_at: NOW },
-		]);
-		insert("inbound", [
-			{
-				platform_message_id: "m0",
-				origin_key: "monitor/bad",
-				epoch: 1,
-				text_ref: "실패 잦음",
-				state: "answered",
-				created_at: NOW - day,
-				thread_ref: "678901234567890123:-",
-				op_ref: "op0",
-			},
-		]);
-		const linked = renderItemDetail((await monitorsOf()).snapshot, "monitors", "bad");
-		expect(linked).toContain('href="?view=turns&amp;item=monitor%2Fbad">이 모니터의 대화 보기</a>');
 	});
 });
 
@@ -811,13 +619,14 @@ describe("dashboard peer monitors", () => {
 				op_ref: "op0",
 			},
 		]);
-		const { snapshot } = await peerSnapshot();
-		const list = monitorsHtml(snapshot);
-		expect(textOf(anchorRow(list, "bot-b:same"))).toContain("bot-b · 후속 장부 정리");
-		expect(textOf(list)).toContain("bot-b 모니터를 읽지 못함(config.json이 없음)");
-		expect(renderItemDetail(snapshot, "monitors", "same")).toContain("이 모니터의 대화 보기");
-		expect(renderItemDetail(snapshot, "monitors", "bot-b:same")).not.toContain("이 모니터의 대화 보기");
-		expect(renderDashboardMain(snapshot, NOW, { view: "system" })).toContain("(+다른 봇 1)");
+		const { monitors } = await peerSnapshot();
+		expect(monitors.items.find((item) => item.id === "bot-b:same")).toMatchObject({
+			install: "bot-b",
+			name: "bot-b · 후속 장부 정리",
+			originKey: null,
+		});
+		expect(monitors.items.find((item) => item.id === "same")?.originKey).toBe("monitor/same");
+		expect(monitors.peerErrors).toEqual([{ install: "bot-b", error: "config.json이 없음" }]);
 	});
 
 	test("the server answers 404 for an unknown install", async () => {
@@ -829,30 +638,10 @@ describe("dashboard peer monitors", () => {
 		const response = await fetch(`${base}/api/monitor/detail?id=${encodeURIComponent("bot-c:x")}`);
 		expect(response.status).toBe(404);
 	});
-
-	test("UX-001: page SCRIPT evaluates monitor renderItemDetail without monitorModelDetail ReferenceError", async () => {
-		addMonitors([
-			{
-				id: "m1",
-				name: "정기 점검",
-				trigger: cron("0 9 * * *"),
-				model: "openai-codex/gpt-5.4",
-				thinking: "medium",
-			},
-		]);
-		const snapshot = await buildSnapshot(deps());
-		const html = shipped<{ renderItemDetail: typeof renderItemDetail }>("renderItemDetail").renderItemDetail(
-			snapshot,
-			"monitors",
-			"m1",
-		);
-		expect(html).toContain("정기 점검");
-		expect(html).toContain("openai-codex/gpt-5.4 · thinking medium");
-	});
 });
 
 describe("dashboard monitor checkError", () => {
-	test("lastCheckError populates masked checkError, renders danger badge with title, and increments troubled count", async () => {
+	test("lastCheckError populates masked checkError and none for a healthy monitor", async () => {
 		addMonitors([
 			{
 				id: "err-1",
@@ -904,15 +693,7 @@ describe("dashboard monitor checkError", () => {
 		expect(e3?.streak).toBe(3);
 		expect((e3?.message ?? "").length).toBeLessThanOrEqual(120);
 		expect(byId.get("ok-1")?.checkError).toBeUndefined();
-
-		const monitorsHtml = renderDashboardMain(snapshot, NOW, { view: "monitors" });
-		expect(monitorsHtml).toContain(">점검 오류</span>");
-		expect(monitorsHtml).toContain(">점검 오류 ×3</span>");
-		expect(monitorsHtml).toContain('<span title="');
-		expect(monitorsHtml).not.toContain("/home/private");
-
-		const sysHtml = renderDashboardMain(snapshot, NOW, { view: "system" });
-		expect(sysHtml).toContain("· 인시던트 2");
+		expect(JSON.stringify(snapshot.monitors)).not.toContain("/home/private");
 	});
 });
 
@@ -956,16 +737,6 @@ describe("dashboard owner-thread timers", () => {
 		]);
 		expect(json).not.toContain(TOKEN);
 		expect(json).not.toContain("둘째 줄");
-
-		const html = monitorsHtml(snapshot);
-		expect(textOf(html.slice(html.indexOf('data-row="timer:#2"')))).toContain("#2 빌드 확인");
-		expect(html.indexOf('data-row="timer:#2"')).toBeLessThan(html.indexOf('data-row="timer:#1"'));
-		expect(textOf(html)).toContain("다음 01-16 10:00");
-		expect(textOf(html)).toContain("1회 울림");
-		expect(html).not.toContain("닫힌 예약");
-		// No monitor needs attention, yet the tab stays in the nav while a timer is open.
-		const inbox = renderDashboardMain(snapshot, NOW, {});
-		expect(inbox).toMatch(/data-view="monitors"[^>]*><span>모니터<\/span><span class="nav-count">2</);
-		expect(renderDashboardMain(snapshot, NOW, { view: "monitors", q: "도메인" })).not.toContain("timer:#2");
+		expect(json).not.toContain("닫힌 예약");
 	});
 });
