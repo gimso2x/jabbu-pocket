@@ -7,7 +7,7 @@ import {
 	readBrowserBreakdown,
 	readMemoryPressure,
 	ZERO_BROWSERS,
-} from "../ops/host-signals";
+} from "./host-signals";
 import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
 

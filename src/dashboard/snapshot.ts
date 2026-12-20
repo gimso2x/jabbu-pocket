@@ -14,15 +14,17 @@ import type { FreezeState } from "../ops/freeze";
 import { BACKUP_FUTURE_TOLERANCE_MS } from "../ops/gate-thresholds";
 import { collectGates, type Gate, type GateState, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { readSweepHeartbeat } from "../ops/heartbeat";
+import { type HostMetricsInfo, readHostMetrics } from "../ops/host-metrics";
 import { OFFSITE_STAMP_FILE } from "../ops/offsite";
+import { type Section, section } from "../ops/section";
 import { type MonitorsStatus, type OpenGateSummary, readStatusFromDb, type StatusReport } from "../ops/status";
+import { withAgyBlockedOverlay } from "../ops/usage-limits-agy";
 import { redact } from "../redact";
 import { localIso } from "../time";
 import { withContextLoad } from "./context-load";
 import { type CostLedgerInfo, readCostLedger } from "./cost-ledger";
 import { type OverlapView, readEditOverlaps, shownOverlaps } from "./edit-overlap";
 import { type HostChecksInfo, readHostChecks } from "./host-checks";
-import { type HostMetricsInfo, readHostMetrics } from "./host-metrics";
 import {
 	type PeerAlertInfo,
 	type PeerHealthInfo,
@@ -34,7 +36,6 @@ import { buildLanesSection } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
 import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
-import { type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
 import {
 	type ApprovalDecision,
@@ -50,7 +51,6 @@ import { type MonitorInfo, readMonitorsSection, type TimerInfo } from "./snapsho
 import { readUnitJobs } from "./snapshot-unit-jobs";
 import { buildTurnsSection, type PeerTurnError, type ThreadInfo, type TurnInfo } from "./turn-board";
 import { readUsageLimits, type UsageLimitsInfo } from "./usage-limits";
-import { withAgyBlockedOverlay } from "./usage-limits-agy";
 import type { LaneInfo } from "./work-types";
 
 const IPC_TIMEOUT_MS = 10_000;

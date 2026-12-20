@@ -7,7 +7,6 @@ import { openBotStore } from "../src/core/origin";
 import { readBotUsageSummary } from "../src/daemon/bot-driver";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
-import { clampPct, collectAgyAccounts, parseAgy, resetAgyUsageCache } from "../src/dashboard/usage-limits-agy";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
@@ -26,6 +25,7 @@ import {
 	parseDisabledTold,
 	withDisabledTold,
 } from "../src/ops/oauth-disabled";
+import { clampPct, collectAgyAccounts, parseAgy, resetAgyUsageCache } from "../src/ops/usage-limits-agy";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import {

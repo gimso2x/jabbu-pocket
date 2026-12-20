@@ -5,7 +5,7 @@
  */
 import { closeSync, openSync, readSync } from "node:fs";
 import { cutCodePointSafe } from "../channel/text";
-import { readTailJsonlRecordsUntil, TAIL_WINDOW_BYTES } from "../dashboard/jsonl";
+import { readTailJsonlRecordsUntil, TAIL_WINDOW_BYTES } from "../omp/jsonl";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 

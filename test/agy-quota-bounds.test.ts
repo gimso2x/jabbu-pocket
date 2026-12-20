@@ -21,7 +21,6 @@ import { ROTATION_CONTEXT_HEADER, THREAD_QUESTION_LINE, THREAD_ROOT_LINE } from 
 import { openBotStore } from "../src/core/origin";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { renderStatusText } from "../src/daemon/status-render";
-import { collectAgyAccounts, resetAgyUsageCache } from "../src/dashboard/usage-limits-agy";
 import { createLogger } from "../src/log";
 import { AgyAccountPool, type AgyAccountPoolOptions, tokenExpiryMs } from "../src/omp/agy-account-pool";
 import {
@@ -43,6 +42,7 @@ import {
 } from "../src/omp/agy-usage-db";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import type { StatusReport } from "../src/ops/status";
+import { collectAgyAccounts, resetAgyUsageCache } from "../src/ops/usage-limits-agy";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { makeHome } from "./helpers/bot-home";

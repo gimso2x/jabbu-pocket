@@ -1,5 +1,5 @@
+import type { Section } from "../ops/section";
 import { type HostChecksInfo, hostChecksLevel, repoCountsText } from "./host-checks";
-import type { Section } from "./section";
 import { esc } from "./text";
 
 /** `호스트 점검` card in the `시스템` view; self-contained for `SCRIPT` (`html.ts`). */

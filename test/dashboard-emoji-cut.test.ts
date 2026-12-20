@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { message } from "../src/dashboard/section";
-import { cleanError } from "../src/dashboard/section-cache";
 import { oneLineText } from "../src/dashboard/trace-transcript";
+import { message } from "../src/ops/section";
+import { cleanError } from "../src/ops/section-cache";
 
 describe("dashboard-emoji-cut", () => {
 	const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;

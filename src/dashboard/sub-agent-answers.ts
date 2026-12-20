@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { type Json, readJsonlRecords } from "../omp/jsonl";
 import { isRecord } from "../omp/type-guards";
-import { type Json, readJsonlRecords } from "./jsonl";
 
 /**
  * Session-record shape readers shared by the conversation builder (`thread-conversation.ts`) and the sub-agent

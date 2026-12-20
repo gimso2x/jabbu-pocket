@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
-import { clearHostMetricsCache } from "../src/dashboard/host-metrics";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
 import { clearRemotePeerHealthCache } from "../src/dashboard/remote-peer-health";
@@ -14,6 +13,7 @@ import { evaluateRemote, type PickLaneHostInput, pickLaneHost, scoreHost } from 
 import { resolveRemoteRepo } from "../src/dispatch/remote-repo";
 import { sshOmpHostOptions } from "../src/dispatch/ssh-omp-runtime";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
+import { clearHostMetricsCache } from "../src/ops/host-metrics";
 import {
 	createRemoteProbeCache,
 	GIB,

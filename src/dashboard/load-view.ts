@@ -1,5 +1,5 @@
+import type { Section } from "../ops/section";
 import type { CostLedgerInfo } from "./cost-ledger";
-import type { Section } from "./section";
 import { esc } from "./text";
 import type { UsageLimitsInfo } from "./usage-limits";
 

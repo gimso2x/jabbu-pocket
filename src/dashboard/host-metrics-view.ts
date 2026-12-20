@@ -1,4 +1,4 @@
-import type { HostMetricsBodyView } from "./host-metrics";
+import type { HostMetricsBodyView } from "../ops/host-metrics";
 import { esc } from "./text";
 
 /**

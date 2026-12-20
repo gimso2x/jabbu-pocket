@@ -11,9 +11,9 @@ import {
 	statSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
+import { message } from "../ops/section";
 import { redact } from "../redact";
 import { localIso } from "../time";
-import { message } from "./section";
 
 /** `<home>/jobs/<name>.json` names the dashboard reads; any other entry of the directory is skipped unread. */
 export const JOB_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;

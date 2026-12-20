@@ -1,8 +1,8 @@
 import { isRecord } from "../omp/type-guards";
 import type { UsageLimit } from "../omp/usage-json";
 import { usedPercentOfLimit } from "../ops/quota-gate";
-import type { UsageRow } from "./usage-limits-agy";
-import { clampPct } from "./usage-limits-agy";
+import type { UsageRow } from "../ops/usage-limits-agy";
+import { clampPct } from "../ops/usage-limits-agy";
 
 /** Weekly `window.id`s: `7d` is Anthropic's, `1w` Zai's (2026-11-16 `omp usage --json`). */
 const WEEKLY_IDS: Record<string, true> = { weekly: true, "7d": true, "1w": true };

@@ -6,7 +6,6 @@ import { openBotStore } from "../src/core/origin";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { pollAgyLoginExpired, shouldPollAgy } from "../src/daemon/daemon-quota-agy";
-import type { UsageAccount } from "../src/dashboard/usage-limits-agy";
 import { createLogger } from "../src/log";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import {
@@ -16,6 +15,7 @@ import {
 	evaluateAgyLoginExpired,
 } from "../src/ops/agy-login-expired";
 import { DEFAULT_QUOTA_POLL_MINUTES } from "../src/ops/quota-gate";
+import type { UsageAccount } from "../src/ops/usage-limits-agy";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";

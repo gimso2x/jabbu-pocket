@@ -1,6 +1,5 @@
 // agy 로그인 만료·복구 알림: 계정별 /usage 조회로 새로 만료·복구된 계정을 오너 알림 대상에 1회 올린다.
 import type { JabbuConfig } from "../config";
-import { collectAgyAccounts } from "../dashboard/usage-limits-agy";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import {
 	AGY_LOGIN_EXPIRED_CURSOR,
@@ -11,6 +10,7 @@ import {
 	parseAgyLoginExpiredTold,
 } from "../ops/agy-login-expired";
 import { DEFAULT_QUOTA_POLL_MINUTES } from "../ops/quota-gate";
+import { collectAgyAccounts } from "../ops/usage-limits-agy";
 import { redact } from "../redact";
 import type { DaemonContext } from "./daemon-context";
 import { postOwnerText } from "./daemon-owner-post";

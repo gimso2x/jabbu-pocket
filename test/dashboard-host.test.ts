@@ -11,13 +11,6 @@ import {
 	type HostChecksInfo,
 	readHostChecks,
 } from "../src/dashboard/host-checks";
-import {
-	clearHostMetricsCache,
-	HOST_METRICS_TTL_MS,
-	type HostMetricsInfo,
-	parseMeminfo,
-	readHostMetrics,
-} from "../src/dashboard/host-metrics";
 import { renderDashboardPage } from "../src/dashboard/html";
 import { contextBar, renderLimitsPop } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
@@ -32,7 +25,6 @@ import {
 	parseRemotePeerProbeOutput,
 	probeRemotePeerHealth,
 } from "../src/dashboard/remote-peer-health";
-import type { Section } from "../src/dashboard/section";
 import {
 	buildSnapshot,
 	type DashboardConfig,
@@ -42,11 +34,19 @@ import {
 import { snapshotReader } from "../src/dashboard/snapshot-assembly";
 import { homeChangeStamp } from "../src/dashboard/snapshot-cache";
 import type { UsageLimitsInfo, UsageRow, UsageSource } from "../src/dashboard/usage-limits";
-import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/dashboard/usage-limits-agy";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import type { Gate } from "../src/ops/gates";
+import {
+	clearHostMetricsCache,
+	HOST_METRICS_TTL_MS,
+	type HostMetricsInfo,
+	parseMeminfo,
+	readHostMetrics,
+} from "../src/ops/host-metrics";
 import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
+import type { Section } from "../src/ops/section";
 import type { StatusReport } from "../src/ops/status";
+import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/ops/usage-limits-agy";
 import { openStore } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";
 import { clientRender, liveSnapshot, runningDaemon, threadMaker } from "./helpers/dashboard-fixtures";

@@ -7,9 +7,9 @@ import type { LiveView } from "../core/live-turn";
 import { parseChatOrigin } from "../core/origin-key";
 import { DEFAULT_APP_DATA_PREFIX } from "../omp/agy-account-pool";
 import { readAgyPointer } from "../omp/agy-quota";
+import { type Json, readTailJsonlRecords, TAIL_WINDOW_BYTES } from "../omp/jsonl";
 import { isRecord } from "../omp/type-guards";
 import { maskPersonal, redact } from "../redact";
-import { type Json, readTailJsonlRecords, TAIL_WINDOW_BYTES } from "./jsonl";
 import { gatedLive, type LiveRead } from "./live-gate";
 import type { PeerInstall } from "./peers";
 

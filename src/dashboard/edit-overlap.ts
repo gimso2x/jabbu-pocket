@@ -7,8 +7,8 @@
 import { Database } from "bun:sqlite";
 import { existsSync, type Stats, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { iterJsonlRecords } from "../omp/jsonl";
 import { isRecord } from "../omp/type-guards";
-import { iterJsonlRecords } from "./jsonl";
 import type { PeerInstall } from "./peers";
 import { rows } from "./read-db";
 import { scanSessionDir } from "./session-dir-scan";

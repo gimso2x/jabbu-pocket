@@ -7,12 +7,12 @@ import { previewLine } from "../core/preview-line";
 import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import { maskCheckErrorMessage } from "../monitors/monitor-text";
 import type { MonitorDeliver, MonitorOverlap } from "../monitors/spec";
+import { ERROR_CHARS, message } from "../ops/section";
 import { redact } from "../redact";
 import { FollowupTimerLedger } from "../store/followup-timers";
 import { formatLocal } from "../time";
 import type { PeerInstall } from "./peers";
 import { rows } from "./read-db";
-import { ERROR_CHARS, message } from "./section";
 import type { DashboardConfig } from "./snapshot";
 
 interface MonitorStats {
