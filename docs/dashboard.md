@@ -2,7 +2,7 @@
 
 [← 사용 설명서](guide.md)
 
-`jabbu-pocket dashboard`는 데몬과 따로 도는 읽기 전용 JSON API 서버입니다. HTML 화면은 내지 않으며, 화면은 이 API를 읽는 외부 클라이언트(Tern 등)의 몫이라 이 문서의 범위 밖입니다. 데몬이 죽어도 "데몬 꺼짐"과 DB에 남은 상태를 답합니다. 경로 지도는 [feature-map.md](feature-map.md)에 있습니다.
+`jabbu-pocket dashboard`는 데몬과 따로 도는 읽기 전용 JSON API 서버입니다. HTML은 Tern 딥링크 중계 페이지(`/tern/omp`) 하나뿐이고, 화면은 이 API를 읽는 외부 클라이언트(Tern 등)의 몫이라 이 문서의 범위 밖입니다. 데몬이 죽어도 "데몬 꺼짐"과 DB에 남은 상태를 답합니다. 경로 지도는 [feature-map.md](feature-map.md)에 있습니다.
 
 ```sh
 bun src/main.ts dashboard --port 7331          # http://127.0.0.1:7331/
@@ -16,7 +16,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
   - 서비스(`jabbu-dashboard.service`) 등록은 [7. 서비스 등록](install.md#7-서비스-등록)을 봅니다. 현황판은 시작할 때만 config.json을 읽으므로 `dashboard` 값을 바꾸면 `systemctl --user restart jabbu-dashboard`입니다(`jabbu-pocket reload`는 `restart_required=dashboard`로만 보고, [재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)).
 - **밖에서 쓰기**: 루프백에만 열고 자체 인증이 없습니다. 다른 컴퓨터에서는 `ssh -L 7331:127.0.0.1:7331 <서버>` 뒤 `http://127.0.0.1:7331/`가 가장 간단하고, 그 밖의 경로는 로그인을 앞에 둔 터널·리버스 프록시로만 엽니다(**보안**).
 - **경로**(GET·HEAD만, 그 밖의 메서드 405, 모르는 경로 404, `Host`가 루프백·`allowedHosts`가 아니면 421):
-  - `/`: API 색인 JSON `{ "ok": true, "mode": "api", "endpoints": [...] }`. `endpoints`는 `healthz`, `api/snapshot`, `api/turn/:id/trace`, `api/job/trace`, `api/thread/conversation`, `api/thread/live`, `api/thread/live/events`, `api/monitor/detail`, `api/diff`입니다.
+  - `/`: API 색인 JSON `{ "ok": true, "mode": "api", "endpoints": [...] }`. `endpoints`는 `healthz`, `api/snapshot`, `api/turn/:id/trace`, `api/job/trace`, `api/thread/conversation`, `api/thread/live`, `api/thread/live/events`, `api/monitor/detail`, `api/diff`, `tern/omp`입니다.
   - `/healthz`: 텍스트 `ok`.
   - `/api/snapshot`: 스냅샷 JSON. 숨은 탭 같은 저빈도 폴링은 `?hidden=1`을 붙이고, 사용 기록 분류용으로 `?view=<이름>`을 붙일 수 있습니다(응답 내용은 같음).
   - `/api/diff?lane=<레인 이름>`: 머지 전에 훑는 변경입니다. [작업 레인](delegation.md#작업-레인) `변경 칸`과 같은 범위(merge-base~클레임 커밋)이고 파일별 +/−와 헝크를 마스킹해 내며 전체 400 KB·파일당 60 KB를 넘으면 잘라 `truncated: true`입니다. 클레임 전 레인은 404 `no_claim`입니다.
@@ -24,7 +24,8 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
   - `/api/thread/conversation?origin=<대화 키>[&before=<cursor>]`: 그 대화의 omp·agy acp 세션. 장부에 없으면 404 `{"error":"unknown_origin"}`, 세션 파일이 없으면 404 `{"error":"no_session"}`.
   - `/api/thread/live?origin=<대화 키>`·`/api/thread/live/events?origin=<대화 키>`: 진행 중 턴의 `생성 중` 블록 JSON·SSE.
   - `/api/monitor/detail?id=<모니터 id>`: 지시 원문·절차 파일 앞 2000자·최근 실행 10개. 빈 id는 400 `{"error":"invalid_id"}`, 없으면 404 `{"error":"unknown_monitor"}`.
-  - 없는 경로: `/manifest.webmanifest`, `/icons/*`, `app-<해시>.js`·`app-<해시>.css`, `/favicon.ico`는 모두 404입니다(HTML 화면·PWA는 없음).
+  - `/tern/omp?v=1&pane=<n>&session=<세션 파일>[&host=<호스트>]`: Discord 푸터의 Tern 링크 중계([설정](install.md#5-설정-파일-jabbuconfigjson) `tern` 행 `openBase`). 쿼리는 키가 `v`·`pane`·`session`·`host`뿐이고 중복·빈 값이 없으며 `v=1`, `pane`은 앞자리 0 없는 0 이상 정수, `session`은 `..`·제어문자 없는 4096자 이하 절대경로 `.jsonl`, `host`는 `[A-Za-z0-9][A-Za-z0-9._-]*`여야 합니다. 맞으면 200과 작은 HTML(`content-security-policy: default-src 'none'`, 스크립트 없음)을 답하고, meta refresh와 수동 'Tern에서 열기' 링크가 같은 `tern://omp?…`로 갑니다. 틀리면 400 `{"error":"invalid_link"}`입니다. 접두는 없거나 한 단계(`/<접두사>/tern/omp`)만 받고 더 깊으면 404입니다.
+  - 없는 경로: `/manifest.webmanifest`, `/icons/*`, `app-<해시>.js`·`app-<해시>.css`, `/favicon.ico`는 모두 404입니다(`/tern/omp` 말고는 HTML 화면·PWA가 없음).
   - 접두사가 붙어도(`/<접두사>/api/snapshot`) API는 같은 응답이고, 색인 `/`는 `/`와 한 단계 접두 `/<접두사>/`에서만 200입니다(`/api/`·`/healthz/`·`/a/b/`는 404). 접두 없이 쓰는 것을 권장하고, 전용 호스트의 루트가 가장 단순합니다.
 - **압축·캐시·사용 기록**: JSON은 `Accept-Encoding`이 gzip을 허용하면 gzip입니다(1KB 미만·SSE 제외). `/api/snapshot`은 ETag를 달고 같은 ETag로 다시 물으면 304입니다. 색인 응답은 `cache-control: no-store`, `x-content-type-options: nosniff`, `referrer-policy: no-referrer`를 답니다. SSE는 그대로 스트림입니다.
   - 상세 읽기는 `dashboard_request kind=<trace|conversation|monitor_detail|diff>`로 한 줄씩 남습니다(`kind=page`는 없어졌습니다). 몇 초마다 오는 `api/snapshot` 폴링(`?hidden=1`은 `snapshot_hidden`)은 1시간마다와 종료 때 `dashboard_request_summary window_s=<초> snapshot:<view>=<횟수> snapshot_hidden:<view>=<횟수>` 한 줄로 모입니다(`view`는 `?view=`를 준 경우만 붙고, kind와 view 이름만 남음). `/`·`/healthz`는 기록하지 않습니다.

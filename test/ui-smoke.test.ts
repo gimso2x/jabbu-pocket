@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFeatureMap, renderSummaryMarkdown, summarize, type Visit, visitOk } from "../scripts/ui-smoke";
 
+/** The Tern relay smoke row: a valid query, so the visit is a 200. */
+const TERN_OPEN_ROUTE = "/tern/omp?v=1&pane=0&session=%2Fx%2Fs.jsonl";
+
 const visit = (overrides: Partial<Visit> = {}): Visit => ({
 	route: "/",
 	kind: "api",
@@ -39,9 +42,9 @@ describe("parseFeatureMap", () => {
 		expect(() => parseFeatureMap("## 스모크 대상\n\n설명만 있음")).toThrow();
 	});
 
-	test("the committed docs/feature-map.md parses to the three API routes", () => {
+	test("the committed docs/feature-map.md parses to the four API routes", () => {
 		const routes = parseFeatureMap(readFileSync(join(import.meta.dir, "..", "docs", "feature-map.md"), "utf8"));
-		expect(routes.map((route) => route.path)).toEqual(["/", "/healthz", "/api/snapshot"]);
+		expect(routes.map((route) => route.path)).toEqual(["/", "/healthz", "/api/snapshot", TERN_OPEN_ROUTE]);
 		expect(routes.every((route) => route.kind === "api")).toBe(true);
 	});
 });
@@ -82,7 +85,7 @@ describe("summary verdict", () => {
 });
 
 describe("ui-smoke against a temporary loopback dashboard", () => {
-	test("exits 0 with three clean 200 visits and writes summary.json and summary.md", async () => {
+	test("exits 0 with four clean 200 visits and writes summary.json and summary.md", async () => {
 		const out = mkdtempSync(join(tmpdir(), "jabbu-ui-smoke-"));
 		try {
 			const child = Bun.spawn([process.execPath, "scripts/ui-smoke.ts", "--out", out, "--json"], {
@@ -97,11 +100,12 @@ describe("ui-smoke against a temporary loopback dashboard", () => {
 			]);
 			expect([await child.exited, stderr.includes("요약:")]).toEqual([0, true]);
 			const summary = JSON.parse(stdout) as { ok: boolean; visits: number; errors: number; results: Visit[] };
-			expect(summary).toMatchObject({ ok: true, visits: 3, errors: 0 });
+			expect(summary).toMatchObject({ ok: true, visits: 4, errors: 0 });
 			expect(summary.results.map((result) => [result.route, result.status])).toEqual([
 				["/", 200],
 				["/healthz", 200],
 				["/api/snapshot", 200],
+				[TERN_OPEN_ROUTE, 200],
 			]);
 			expect(existsSync(join(out, "summary.json"))).toBe(true);
 			expect(JSON.parse(readFileSync(join(out, "summary.json"), "utf8"))).toEqual(summary);

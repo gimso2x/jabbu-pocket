@@ -6,6 +6,8 @@
 export const PAGE = /^\/(?:(?!(?:api|healthz)\/)[^/]+\/)?$/;
 export const SNAPSHOT = /^\/(?:.*\/)?api\/snapshot$/;
 export const HEALTH = /^\/(?:.*\/)?healthz$/;
+/** Tern relay page: `/tern/omp` with zero or one prefix segment (a deeper path is a 404). */
+export const TERN_OPEN = /^\/(?:[^/]+\/)?tern\/omp$/;
 export const JOB_TRACE = /^\/(?:.*\/)?api\/job\/trace$/;
 export const TRACE = /^\/(?:.*\/)?api\/turn\/(\d{1,15})\/trace$/;
 export const THREAD_CONVERSATION = /^\/(?:.*\/)?api\/thread\/conversation$/;

@@ -280,8 +280,12 @@ export interface JabbuConfig {
 	};
 	/** `jabbu-pocket apply` (CLI only). `codeRollback`: code fate when a failed apply's config rollback fails too; see `CodeRollbackMode`. */
 	apply?: { codeRollback?: CodeRollbackMode };
-	/** Optional `tern://omp` deep link in normal answer footers (`host` has no whitespace; `linkInFooter` defaults off). Read live on each delivery. */
-	tern?: { host?: string; linkInFooter?: boolean };
+	/**
+	 * Optional `tern://omp` deep link in normal answer footers (`host` has no whitespace; `linkInFooter` defaults off).
+	 * `openBase`: https base URL of the dashboard relay (its host must be in `dashboard.allowedHosts`); the footer then
+	 * carries a clickable `<openBase>/tern/omp?…` link instead of the raw `tern://` text. Read live on each delivery.
+	 */
+	tern?: { host?: string; linkInFooter?: boolean; openBase?: string };
 }
 
 /** An ssh alias or `user@host`: never starts with `-` (no option injection), no spaces or shell characters. */
@@ -1032,6 +1036,13 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		}
 		if (record.usageLimits !== undefined) dashboardUsageLimits = usageLimitsOf(configPath, record.usageLimits);
 		validateDashboardExtras(configPath, record);
+	}
+	if (tern?.openBase !== undefined) {
+		const allowed = asRecord(dashboard)?.allowedHosts;
+		const relayHost = new URL(tern.openBase).hostname.toLowerCase();
+		if (!Array.isArray(allowed) || !allowed.some((h) => String(h).toLowerCase() === relayHost)) {
+			invalid(configPath, "tern.openBase");
+		}
 	}
 
 	const config: JabbuConfig = {

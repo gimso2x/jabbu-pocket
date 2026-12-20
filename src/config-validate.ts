@@ -102,15 +102,21 @@ export function optionalBool(configPath: string, obj: Record<string, unknown>, k
 	return value;
 }
 
-/** Optional `tern` block: `host` is a non-empty string without whitespace/control chars; `linkInFooter` is a boolean. */
-export function ternOf(configPath: string, value: unknown): { host?: string; linkInFooter?: boolean } | undefined {
+/**
+ * Optional `tern` block: `host` is a non-empty string without whitespace/control chars; `linkInFooter` is a boolean;
+ * `openBase` is an https URL without credentials, query or fragment (its host must also be in `dashboard.allowedHosts`).
+ */
+export function ternOf(
+	configPath: string,
+	value: unknown,
+): { host?: string; linkInFooter?: boolean; openBase?: string } | undefined {
 	if (value === undefined) return undefined;
 	const record = asRecord(value);
 	if (record === undefined) invalid(configPath, "tern");
 	for (const key of Object.keys(record)) {
-		if (key !== "host" && key !== "linkInFooter") invalid(configPath, `tern.${key}`);
+		if (key !== "host" && key !== "linkInFooter" && key !== "openBase") invalid(configPath, `tern.${key}`);
 	}
-	const { host, linkInFooter } = record;
+	const { host, linkInFooter, openBase } = record;
 	if (host !== undefined) {
 		if (typeof host !== "string" || host === "" || /\s/u.test(host) || CONTROL_CHARS.test(host)) {
 			invalid(configPath, "tern.host");
@@ -119,10 +125,25 @@ export function ternOf(configPath: string, value: unknown): { host?: string; lin
 	if (linkInFooter !== undefined && typeof linkInFooter !== "boolean") {
 		invalid(configPath, "tern.linkInFooter");
 	}
+	if (openBase !== undefined && !httpsBase(openBase)) invalid(configPath, "tern.openBase");
 	return {
 		...(host === undefined ? {} : { host }),
 		...(linkInFooter === undefined ? {} : { linkInFooter }),
+		...(openBase === undefined ? {} : { openBase: openBase as string }),
 	};
+}
+
+/** A non-empty https URL string without credentials, query or fragment. */
+function httpsBase(value: unknown): boolean {
+	if (typeof value !== "string" || value === "" || /[?#]/u.test(value)) return false;
+	try {
+		const url = new URL(value);
+		return (
+			url.protocol === "https:" && url.username === "" && url.password === "" && url.search === "" && url.hash === ""
+		);
+	} catch {
+		return false;
+	}
 }
 
 /** An optional safe integer in `[min, max]`. */

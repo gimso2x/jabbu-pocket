@@ -13,10 +13,11 @@
 | `/` | api |
 | `/healthz` | api |
 | `/api/snapshot` | api |
+| `/tern/omp?v=1&pane=0&session=%2Fx%2Fs.jsonl` | api |
 
 ## 현황판 (`jabbu-pocket dashboard`)
 
-GET·HEAD만 받고 다른 메서드는 405이며 모르는 경로는 404입니다(`src/dashboard/server.ts`). `Host`가 루프백이거나 `allowedHosts`에 있는 값이 아니면 421입니다. HTML 화면·웹 앱 매니페스트·아이콘·해시 붙은 정적 파일·`/favicon.ico`는 없고 모두 404입니다.
+GET·HEAD만 받고 다른 메서드는 405이며 모르는 경로는 404입니다(`src/dashboard/server.ts`). `Host`가 루프백이거나 `allowedHosts`에 있는 값이 아니면 421입니다. `/tern/omp` 중계 페이지 말고는 HTML 화면이 없고, 웹 앱 매니페스트·아이콘·해시 붙은 정적 파일·`/favicon.ico`는 모두 404입니다.
 
 ### 라우트
 
@@ -24,7 +25,7 @@ GET·HEAD만 받고 다른 메서드는 405이며 모르는 경로는 404입니�
 
 | 경로 | 내용 |
 | --- | --- |
-| `/` | API 색인 JSON `{ "ok": true, "mode": "api", "endpoints": ["healthz","api/snapshot","api/turn/:id/trace","api/job/trace","api/thread/conversation","api/thread/live","api/thread/live/events","api/monitor/detail","api/diff"] }`. 사용 기록에는 남기지 않음 |
+| `/` | API 색인 JSON `{ "ok": true, "mode": "api", "endpoints": ["healthz","api/snapshot","api/turn/:id/trace","api/job/trace","api/thread/conversation","api/thread/live","api/thread/live/events","api/monitor/detail","api/diff","tern/omp"] }`. 사용 기록에는 남기지 않음 |
 | `/healthz` | 텍스트 `ok` |
 | `/api/snapshot` | 스냅샷 JSON. `hidden=1`은 숨은 탭 같은 저빈도 폴링 표시입니다. ETag·304를 지원 |
 | `/api/turn/<id>/trace`, `/api/job/trace?name=` | 턴·백그라운드 잡의 트레이스 |
@@ -32,6 +33,7 @@ GET·HEAD만 받고 다른 메서드는 405이며 모르는 경로는 404입니�
 | `/api/thread/live?origin=`, `/api/thread/live/events?origin=` | 실행 중 턴 내용(한 번 읽기·이벤트 스트림) |
 | `/api/monitor/detail?id=` | 모니터 상세 |
 | `/api/diff?lane=` | 병합하려는 레인의 변경 |
+| `/tern/omp?v=&pane=&session=[&host=]` | Tern 딥링크 중계 HTML(스크립트 없음, 잘못된 쿼리는 400) |
 
 ### 접두사
 
