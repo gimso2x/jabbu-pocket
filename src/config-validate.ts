@@ -102,6 +102,29 @@ export function optionalBool(configPath: string, obj: Record<string, unknown>, k
 	return value;
 }
 
+/** Optional `tern` block: `host` is a non-empty string without whitespace/control chars; `linkInFooter` is a boolean. */
+export function ternOf(configPath: string, value: unknown): { host?: string; linkInFooter?: boolean } | undefined {
+	if (value === undefined) return undefined;
+	const record = asRecord(value);
+	if (record === undefined) invalid(configPath, "tern");
+	for (const key of Object.keys(record)) {
+		if (key !== "host" && key !== "linkInFooter") invalid(configPath, `tern.${key}`);
+	}
+	const { host, linkInFooter } = record;
+	if (host !== undefined) {
+		if (typeof host !== "string" || host === "" || /\s/u.test(host) || CONTROL_CHARS.test(host)) {
+			invalid(configPath, "tern.host");
+		}
+	}
+	if (linkInFooter !== undefined && typeof linkInFooter !== "boolean") {
+		invalid(configPath, "tern.linkInFooter");
+	}
+	return {
+		...(host === undefined ? {} : { host }),
+		...(linkInFooter === undefined ? {} : { linkInFooter }),
+	};
+}
+
 /** An optional safe integer in `[min, max]`. */
 export function optionalInt(
 	configPath: string,
