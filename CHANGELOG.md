@@ -4,6 +4,15 @@
 
 ## Unreleased
 
+## 0.2.38 — 2026-12-21
+
+> ⚠️ 스키마 버전 변경 없음. 새 선택 설정 키 `tern`(`tern.host`, `tern.linkInFooter`, 기본 비활성)이 추가되었으며, 내장 대시보드 HTML·CSS·JS·PWA UI가 제거되어 현황판 서버는 읽기 전용 JSON API(`/`, `/healthz`, `/api/snapshot` 등)만 제공합니다.
+
+- 대시보드 공용 모듈 분리 및 읽기 전용 JSON API 전용화(#2011·#2013·#2014): `src/dashboard/`의 공용 모듈 6개(`host-guard`, `jsonl`, `section`, `section-cache`, `host-metrics`, `usage-limits-agy`)를 `safety`·`omp`·`ops`로 이동하고, HTML·CSS·클라이언트 JS·PWA UI 29파일 및 `icons/`를 제거해 읽기 전용 JSON API 전용으로 단순화했습니다(I10 보안 불변식 유지). `README.md`·`README.en.md`·`docs/guide.md`에 JSON API 전환과 Tern 등 외부 그래픽 클라이언트가 선택 사항임을 반영했습니다.
+- 카드 TSP v1 공용 어댑터 및 선택적 `tern://omp` 딥링크(#2016): 외부 패키지 추가 없이 ```` ```card ```` 펜스를 Tern TSP v1 `TspNodeJson`으로 변환(`MAX_CARDS=3`, 카드당 16,384바이트 상한)해 `/api/conversation`의 마스킹 완료된 어시스턴트 응답에 선택 `cards` 필드로 노출합니다. 선택 설정 `tern.linkInFooter`(라이브 리로드 지원)를 켜면 `omp` 절대 `.jsonl` 세션 응답 마지막 파트에 2000자 이내 조건으로 `tern://omp` 인라인 코드 딥링크를 붙입니다(`agy` 제외).
+- 세션 모델 heal lease 가드 및 외부 `omp`·Tern 공존 규칙 고정(#2015): `healSessionFileFor`가 `.jsonl` 세션 파일을 수정하기 전 fail-closed `checkSessionLease`를 확인해 외부 `omp`·Tern이 점유 중인 세션 덮어쓰기를 차단(`model_file_heal_skipped_lease`)하고, `docs/operations.md`와 단위 시험으로 공존·handoff·`hostSessionCeiling` 집계 계약을 고정했습니다.
+- 안정성·한도 분류·카드 복구 보강(#2008·#2010): `billing_hard_limit_reached`·일 단위 상한을 `quota`로 우선 분류하고 `retry-after-ms` 추출 및 모니터 영구 오류 즉시 종결·`provider_limit` 경보 분리를 추가했으며(#2010), 카드 JSON 경량 복구(이스케이프 보정·미닫힘 `}` 보완)와 골격 루트 키(`c → card`) 충돌 방지를 반영했습니다(#2008).
+
 ## 0.2.37 — 2026-12-19
 
 - 답장 푸터 프리셋 표시(#1997): 채널 고정글 프리셋 카드(`preset-board`)를 없애고, 프리셋이 켜진 대화(스레드는 채널 상속)의 최종 답장 맨 아래 푸터에 `프리셋: <이름>`을 표시합니다(중간 답장·레인·모니터·미설정 대화 생략).
