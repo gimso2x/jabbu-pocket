@@ -1,10 +1,10 @@
 import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { SWEEP_STALLED_MS } from "../ops/gate-thresholds";
+import { type Section, section } from "../ops/section";
 import { redactThenClip } from "../redact";
 import { type PeerHealthInfo, readBotHealth } from "./peer-health";
 import type { PeerInstall } from "./peers";
-import { type Section, section } from "./section";
 
 /** A `dashboard.peerHomes` entry with a mandatory ssh target: the only peers a remote probe accepts. */
 export type RemotePeerRef = { name: string; home: string; ssh: string };

@@ -3,6 +3,7 @@ import { cpus, loadavg } from "node:os";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import type { HostHealth } from "../ops/host-health";
+import { type HostMetricsBodyView, readMeminfo, round2 } from "../ops/host-metrics";
 import { type BrowserBreakdown, cpuPctOf, readBrowserBreakdown, readMemoryPressure } from "../ops/host-signals";
 import {
 	DEFAULT_MAX_WORKERS,
@@ -12,12 +13,11 @@ import {
 	type RemoteHostProbe,
 	type RemoteProbeCache,
 } from "../ops/remote-capacity";
+import { type Section, section } from "../ops/section";
+import { sectionCache } from "../ops/section-cache";
 import { diskHeadroom } from "../turn/host-resources";
 import { DEFAULT_HOST_SESSION_CEILING, ompRpcSessions } from "../turn/host-sessions";
-import { type HostMetricsBodyView, readMeminfo, round2 } from "./host-metrics";
 import { withPoolHealth } from "./pool-health";
-import { type Section, section } from "./section";
-import { sectionCache } from "./section-cache";
 
 export const POOL_CACHE_TTL_MS = 20_000;
 

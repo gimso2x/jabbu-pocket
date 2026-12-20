@@ -15,11 +15,10 @@ import { join } from "node:path";
 import { dispatchEnv } from "../dispatch/omp";
 import { tokenEmail, tokenExpiryMs } from "../omp/agy-account-pool";
 import type { ProcessRunner } from "../omp/process-runner-types";
-import { classifyAgyLogin } from "../ops/agy-login-expired";
 import { redact } from "../redact";
 import { protectedDirs } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";
-import type { PeerInstall } from "./peers";
+import { classifyAgyLogin } from "./agy-login-expired";
 import type { Section } from "./section";
 import { cleanError } from "./section-cache";
 
@@ -67,6 +66,12 @@ export type UsageAccount = { name: string; active?: boolean; blockedUntil?: numb
 export interface AgyBlockedOverlay {
 	current?: string;
 	blocked: Record<string, number>;
+}
+
+/** The fields of a peer install the blocked overlay reads. */
+export interface AgyPeerHome {
+	readonly home: string;
+	readonly ssh?: string;
 }
 
 export function clampPct(pct: number): number {
@@ -380,11 +385,7 @@ function safeOverlayFile(raw: string, homeDir: string, userHome = currentHome())
 }
 
 /** Reads `agyAccounts.statePath` (`{ current, blocked }`) across primary and peer homes; rejects symlinks & protected paths. */
-export function readAgyBlockedOverlay(
-	homeDir: string,
-	peers: readonly Pick<PeerInstall, "home" | "ssh">[],
-	now: number,
-): AgyBlockedOverlay {
+export function readAgyBlockedOverlay(homeDir: string, peers: readonly AgyPeerHome[], now: number): AgyBlockedOverlay {
 	const overlay: AgyBlockedOverlay = { blocked: {} };
 	for (const dir of [homeDir, ...peers.filter((p) => p.ssh === undefined).map((p) => p.home)]) {
 		let stateRaw: unknown;
@@ -455,11 +456,6 @@ export function applyAgyBlockedOverlay<
 /** Convenience wrapper combining {@link readAgyBlockedOverlay} and {@link applyAgyBlockedOverlay}. */
 export function withAgyBlockedOverlay<
 	T extends { sources: Array<{ name: string; account?: string; accounts?: UsageAccount[] }> },
->(
-	section: Section<T>,
-	homeDir: string,
-	peers: readonly Pick<PeerInstall, "home">[] | undefined,
-	now: number,
-): Section<T> {
+>(section: Section<T>, homeDir: string, peers: readonly AgyPeerHome[] | undefined, now: number): Section<T> {
 	return applyAgyBlockedOverlay(section, readAgyBlockedOverlay(homeDir, peers ?? [], now), now);
 }

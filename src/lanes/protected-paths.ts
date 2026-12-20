@@ -29,7 +29,6 @@ const ZONES: ReadonlyArray<{ floor: LaneRisk; globs: readonly string[] }> = [
 			"src/store/promises.ts",
 			"src/monitors/ledger.ts",
 			"src/dashboard/server.ts",
-			"src/dashboard/host-guard.ts",
 			"src/allowed-hosts.ts",
 			"src/daemon/ipc.ts",
 			"src/daemon/host-mcp-server.ts",

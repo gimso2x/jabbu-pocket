@@ -14,12 +14,6 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readWrites } from "../src/dashboard/edit-overlap";
-import {
-	iterJsonlRecords as iterJsonlRecordsFromJsonl,
-	readJsonlRecordsCounted,
-	readJsonlRecords as readJsonlRecordsFromJsonl,
-	readTailJsonlRecords,
-} from "../src/dashboard/jsonl";
 import { iterJsonlRecords, readBrief, readJsonlRecords } from "../src/dashboard/trace-transcript";
 import { realProcessRunner } from "../src/dispatch/omp";
 import {
@@ -28,6 +22,12 @@ import {
 	SESSION_TAIL_TIMEOUT_MS,
 } from "../src/dispatch/remote-session-tail";
 import { type SshOmpRow, sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";
+import {
+	iterJsonlRecords as iterJsonlRecordsFromJsonl,
+	readJsonlRecordsCounted,
+	readJsonlRecords as readJsonlRecordsFromJsonl,
+	readTailJsonlRecords,
+} from "../src/omp/jsonl";
 import type { RunProcessOptions } from "../src/omp/process-runner-types";
 import { healSessionModelFile, newestSessionFile } from "../src/omp/session-heal";
 import { LINE_GATE_MIN_BYTES, rawNeedle, skipsLine } from "../src/omp/session-line-gate";

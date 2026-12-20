@@ -1,13 +1,13 @@
+import type { HostMetricsInfo } from "../ops/host-metrics";
+import type { Section } from "../ops/section";
+import type { UsageRow } from "../ops/usage-limits-agy";
 import { isChannelMainOrigin } from "./channel-meta";
-import type { HostMetricsInfo } from "./host-metrics";
 import { renderHostMetricsBody } from "./host-metrics-view";
 import { limitName, limitRows, resetIn, usageLevel, worstLevel } from "./load-view";
 import type { DispatchPoolInfo, PoolNodeInfo } from "./pool-nodes";
-import type { Section } from "./section";
 import type { DashboardSnapshot } from "./snapshot";
 import { esc } from "./text";
 import type { UsageLimitsInfo } from "./usage-limits";
-import type { UsageRow } from "./usage-limits-agy";
 
 /**
  * Self-contained P0 dashboard renderers shipped into `SCRIPT` (`html.ts`) beside `renderDashboardMain`.

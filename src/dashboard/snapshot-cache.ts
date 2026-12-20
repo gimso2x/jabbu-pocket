@@ -1,8 +1,8 @@
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { heavyRunPaths } from "../heavy-run";
+import { cleanError } from "../ops/section-cache";
 import { ledgerVersion } from "./ledger-version";
-import { cleanError } from "./section-cache";
 import type { DashboardSnapshot } from "./snapshot";
 import { withTimeout } from "./work-types";
 

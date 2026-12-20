@@ -7,6 +7,8 @@ import { holderAlive } from "../lock";
 import type { Gate, GateState, GatesOptions } from "../ops/gates";
 import { readSweepHeartbeat } from "../ops/heartbeat";
 import { HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-clock";
+import type { Section } from "../ops/section";
+import { cleanError } from "../ops/section-cache";
 import { redact } from "../redact";
 import {
 	type HostSessionInstallCount,
@@ -17,8 +19,6 @@ import {
 } from "../turn/host-sessions";
 import type { PeerInstall } from "./peers";
 import { readDb } from "./read-db";
-import type { Section } from "./section";
-import { cleanError } from "./section-cache";
 
 const TURN_WINDOW_MS = 24 * 3_600_000;
 const ERROR_CHARS = 160;

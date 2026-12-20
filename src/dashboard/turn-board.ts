@@ -8,11 +8,11 @@ import { previewMemo } from "../core/preview-line";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { INBOUND_STARVATION_MS } from "../ops/gates";
+import { cleanError } from "../ops/section-cache";
 import type { ContextLoad } from "./context-load";
 import { readLaneTitleMap } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { readDb, rows } from "./read-db";
-import { cleanError } from "./section-cache";
 import type { SessionModel } from "./session-model";
 
 const TURN_LIMIT = 200;

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../../src/atomic-write";
 import { updateCostLedger } from "../../src/dashboard/cost-ledger";
 import { readWrites } from "../../src/dashboard/edit-overlap";
-import { iterJsonlRecords, readJsonlRecords } from "../../src/dashboard/jsonl";
+import { iterJsonlRecords, readJsonlRecords } from "../../src/omp/jsonl";
 import { healSessionModelFile } from "../../src/omp/session-heal";
 import { parseSessionLine } from "../../src/omp/session-tail";
 import { isRecord } from "../../src/omp/type-guards";

@@ -1,8 +1,8 @@
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { skipsLine } from "../omp/session-line-gate";
-import { staysInDir } from "../omp/session-tail";
-import { isRecord } from "../omp/type-guards";
+import { skipsLine } from "./session-line-gate";
+import { staysInDir } from "./session-tail";
+import { isRecord } from "./type-guards";
 
 export type Json = Record<string, unknown>;
 

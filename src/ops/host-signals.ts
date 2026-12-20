@@ -1,4 +1,4 @@
-// Host-signal parsing shared by the local metrics probe (`dashboard/host-metrics`) and the single-shot
+// Host-signal parsing shared by the local metrics probe (`ops/host-metrics`) and the single-shot
 // remote SSH probe (`ops/remote-capacity`), so local and pool nodes classify pressure and browsers identically.
 import { readFileSync } from "node:fs";
 import type { ProcessRunner } from "../omp/process-runner-types";

@@ -1,10 +1,10 @@
 import type { Server } from "bun";
 import type { LiveView } from "../core/live-turn";
+import { guardRequest, hostAllowlist } from "../safety/host-guard";
 import { isLiveOrigin } from "./agy-conversation";
 import { appAssets, PAGE_CSS, serveAsset, serveSnapshot, WEB_MANIFEST, withGzip } from "./assets";
 import type { DiffAnswer, DiffSubject } from "./diff";
 import { eventStream } from "./event-stream";
-import { guardRequest, hostAllowlist } from "./host-guard";
 import { type DashboardPageOptions, renderDashboardPage, SCRIPT } from "./html";
 import type { MonitorDetail } from "./monitor-detail";
 import * as route from "./routes";

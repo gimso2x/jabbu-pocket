@@ -1,9 +1,9 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
+import { iterJsonlRecords, readJsonlRecords, readJsonlRecordsCounted } from "../omp/jsonl";
 import { isRecord } from "../omp/type-guards";
 import { byteLength, maskPersonal, redact } from "../redact";
-import { iterJsonlRecords, readJsonlRecords, readJsonlRecordsCounted } from "./jsonl";
 import type { TraceInput, TraceSpan } from "./trace";
 import { splitTurnPrompt } from "./trace-prompt";
 

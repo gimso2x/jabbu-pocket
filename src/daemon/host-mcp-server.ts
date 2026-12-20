@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { guardRequest, hostAllowlist } from "../dashboard/host-guard";
 import type { Logger } from "../log";
+import { guardRequest, hostAllowlist } from "../safety/host-guard";
 import type { HostToolDef } from "../safety/host-tools";
 
 const MAX_BODY_BYTES = 1024 * 1024;

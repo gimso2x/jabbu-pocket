@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
 import { cutCodePointSafe } from "../channel/text";
+import { readTailJsonlRecordsUntil } from "../omp/jsonl";
 import { newestSessionFile } from "../omp/session-heal";
 import { isRecord } from "../omp/type-guards";
 import { maskPersonal, redact } from "../redact";
 import * as agy from "./agy-conversation";
-import { readTailJsonlRecordsUntil } from "./jsonl";
 import { contentOf, messageOf, subAgentAnswers, type TaskCall, textOf, timeOf } from "./sub-agent-answers";
 
 /**

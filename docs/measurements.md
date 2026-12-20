@@ -88,7 +88,7 @@ OCI arm64(4코어), Bun 1.4.5, 15.12MB·1441줄, 2026-12-10:
 | `cursor-search`(`src/turn/session-tail.ts`) | 37.0 ms | 27.9 ms | 1.33 |
 | `ledger-appended`(`src/dashboard/cost-ledger.ts`) | 41.9 ms | 35.3 ms | 1.19 |
 | `write-tools`(`src/dashboard/edit-overlap.ts`) | 41.5 ms | 35.8 ms | 1.16 |
-| `jsonl-stream`(`src/dashboard/jsonl.ts`) | 42.6 ms | 35.7 ms | 1.19 |
+| `jsonl-stream`(`src/omp/jsonl.ts`) | 42.6 ms | 35.7 ms | 1.19 |
 | `heal-recovery`(`src/omp/session-heal.ts`) | 90.7 ms | 74.9 ms | 1.21 |
 
 공유 4코어라 배율은 ±0.2 안에서 움직인다. 파일 읽기와 UTF-8 디코딩이 15MB에 10~16ms를 차지해 배율의 바닥이 되고, 파싱만 떼어 재면 2배 안팎이다.
