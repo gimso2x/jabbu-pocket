@@ -34,6 +34,13 @@ export function renderDiscordParts(body: string, redelivered: boolean, footer?: 
 	return parts.map((part, i) => `${i === 0 ? prefix : ""}${part}${i === parts.length - 1 ? suffix : ""}`);
 }
 
+/** Appends the `tern://omp` deep link to the last part in inline code only when the combined content stays within Discord's limit. */
+export function withTernLink(content: string, ternLink: string | undefined): string {
+	if (ternLink === undefined || ternLink === "") return content;
+	const suffixed = `${content}\n-# \`${ternLink}\``;
+	return suffixed.length <= MESSAGE_CONTENT_LIMIT ? suffixed : content;
+}
+
 /** Plain text in parts of at most `limit`: stacked tables kept whole when they fit, fences closed in each part. */
 export function chunkPlain(body: string, limit: number): string[] {
 	const { text, spans } = renderStackedTables(body);

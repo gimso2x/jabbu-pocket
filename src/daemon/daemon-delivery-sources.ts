@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { buildTernOmpLink } from "../channel/tern-link";
 import { cutMarked } from "../channel/text";
 import type { DeliveryItem, DeliverySource } from "../channel/types";
 import { type JabbuConfig, primaryOwnerUserId } from "../config";
@@ -5,18 +7,30 @@ import type { ChatPlatform } from "../core/origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { resolveOriginPreset } from "../core/presets";
 import type { CrashPoint } from "../crash";
+import { newestSessionFile } from "../omp/session-heal";
 import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
 import type { DeliveryRow } from "../store/db-rows";
 import type { DaemonStore } from "./daemon-store";
 import { isSideOpRef } from "./restart";
 
+/** The origin's pinned session file, else its newest session file when the directory exists. */
+function sessionFileOf(store: DaemonStore, originKey: string): string | undefined {
+	const origin = store.getOrigin(originKey);
+	if (origin === undefined) return undefined;
+	if (origin.sessionFile !== null) return origin.sessionFile;
+	if (!existsSync(origin.sessionDir)) return undefined;
+	return newestSessionFile(origin.sessionDir);
+}
+
 /** Each adapter takes only the deliveries whose thread ref is an id of its own platform. */
 export function deliverySources(
 	store: DaemonStore,
-	config: JabbuConfig,
+	configOrGet: JabbuConfig | (() => JabbuConfig),
 	crash: (point: CrashPoint) => void,
 ): (platform: ChatPlatform) => DeliverySource {
+	const getConfig = typeof configOrGet === "function" ? configOrGet : () => configOrGet;
 	const itemOf = (row: DeliveryRow): DeliveryItem => {
+		const config = getConfig();
 		// A lane's own reports (no owner message behind them) must not stamp ✅ on its thread root, nor may a
 		// `!restart` answer or an apply `notify` line (side posts in a thread whose turn may still run).
 		const finishUntracked =
@@ -33,10 +47,15 @@ export function deliverySources(
 			row.opRef.startsWith(PEER_SILENCE_OP_PREFIX) ||
 			row.opRef.startsWith(AMBIGUOUS_NOTICE_OP_PREFIX) ||
 			isSideOpRef(row.opRef);
-		const preset =
-			!keepStatus && finishUntracked ? resolveOriginPreset(store, config.presets, row.originKey) : undefined;
+		const normalComplete = !keepStatus && finishUntracked;
+		const preset = normalComplete ? resolveOriginPreset(store, config.presets, row.originKey) : undefined;
 		const presetFooter =
 			preset === undefined ? undefined : `프리셋: ${cutMarked(preset.name, 20).replaceAll("_", "_")}`;
+		const sessionFile =
+			normalComplete && config.tern?.linkInFooter === true && config.agent !== "agy"
+				? sessionFileOf(store, row.originKey)
+				: undefined;
+		const ternLink = sessionFile === undefined ? undefined : buildTernOmpLink({ sessionFile, host: config.tern?.host });
 		return {
 			deliveryId: row.deliveryId,
 			originKey: row.originKey,
@@ -56,6 +75,7 @@ export function deliverySources(
 			replyTs: row.replyTs,
 			autoResent: row.autoResent,
 			...(presetFooter === undefined ? {} : { presetFooter }),
+			...(ternLink === undefined ? {} : { ternLink }),
 		};
 	};
 	return (platform: ChatPlatform): DeliverySource => ({
@@ -73,7 +93,7 @@ export function deliverySources(
 			if (outcome === "ambiguous") {
 				// The parts already posted stay on the row: an owner `jabbu-pocket deliveries resend` sends only the rest.
 				// Hold and notice commit together: a notice failure leaves the row inflight for boot recovery to retry.
-				store.markAmbiguousWithNotice(deliveryId, error, sentParts, replyTs, primaryOwnerUserId(config.channels));
+				store.markAmbiguousWithNotice(deliveryId, error, sentParts, replyTs, primaryOwnerUserId(getConfig().channels));
 				return true;
 			}
 			return store.failDelivery(deliveryId, error).state === "expired";

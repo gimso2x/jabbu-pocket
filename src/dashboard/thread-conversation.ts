@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { extractTspCards, type TspNodeJson } from "../channel/card-tsp";
 import { cutCodePointSafe } from "../channel/text";
 import { readTailJsonlRecordsUntil } from "../omp/jsonl";
 import { newestSessionFile } from "../omp/session-heal";
@@ -21,7 +22,8 @@ const SUMMARY_CHARS = 120;
 const SUB_AGENT_CHARS = 1000;
 
 export type ConversationPart =
-	| { kind: "text" | "thinking"; text: string }
+	| { kind: "text"; text: string; cards?: TspNodeJson[] }
+	| { kind: "thinking"; text: string }
 	| { kind: "tool"; name: string; summary: string; output: string; error: boolean; running?: true };
 
 export interface ConversationTurn {
@@ -169,7 +171,9 @@ export function conversationFromRecords(
 			for (const part of contentOf(message)) {
 				if (!isRecord(part)) continue;
 				if (part.type === "text" && typeof part.text === "string" && part.text.trim() !== "") {
-					parts.push({ kind: "text", text: mask(part.text) });
+					const masked = mask(part.text);
+					const { cards } = extractTspCards(masked);
+					parts.push({ kind: "text", text: masked, ...(cards.length > 0 ? { cards } : {}) });
 				} else if (part.type === "thinking" && typeof part.thinking === "string" && part.thinking.trim() !== "") {
 					parts.push({ kind: "thinking", text: mask(part.thinking) });
 				} else if (part.type === "toolCall") {

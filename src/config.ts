@@ -51,6 +51,7 @@ import {
 	optionalString,
 	promptLanguageOf,
 	requiredString,
+	ternOf,
 } from "./config-validate";
 import type { LaneReviewConfident } from "./lane-meta-deps";
 import { LANE_RISKS, type LaneRisk } from "./lane-meta-deps";
@@ -279,6 +280,8 @@ export interface JabbuConfig {
 	};
 	/** `jabbu-pocket apply` (CLI only). `codeRollback`: code fate when a failed apply's config rollback fails too; see `CodeRollbackMode`. */
 	apply?: { codeRollback?: CodeRollbackMode };
+	/** Optional `tern://omp` deep link in normal answer footers (`host` has no whitespace; `linkInFooter` defaults off). Read live on each delivery. */
+	tern?: { host?: string; linkInFooter?: boolean };
 }
 
 /** An ssh alias or `user@host`: never starts with `-` (no option injection), no spaces or shell characters. */
@@ -997,6 +1000,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		}
 	}
 
+	const tern = ternOf(configPath, root.tern);
+
 	const applyRaw = root.apply;
 	let apply: NonNullable<JabbuConfig["apply"]> | undefined;
 	if (applyRaw !== undefined) {
@@ -1070,6 +1075,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (hostTools !== undefined) config.hostTools = hostTools;
 	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
 	if (apply !== undefined) config.apply = apply;
+	if (tern !== undefined) config.tern = tern;
 	if (dashboard !== undefined) {
 		const dash = dashboard as NonNullable<JabbuConfig["dashboard"]>;
 		config.dashboard = dashboardUsageLimits === undefined ? dash : { ...dash, usageLimits: dashboardUsageLimits };
