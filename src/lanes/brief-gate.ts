@@ -20,6 +20,7 @@ export async function gateLaneBrief(
 		/** The parsed acceptance items (`parseStartArgs`); their texts go to the worker verbatim. */
 		acceptance?: readonly AcceptanceItem[] | undefined;
 		channel: string;
+		cwd?: string | undefined;
 		parentOrigin?: string;
 		borrowThread?: BorrowThreadRequest | undefined;
 	},
@@ -31,6 +32,7 @@ export async function gateLaneBrief(
 		const scanned = [input.title ?? "", input.brief ?? "", ...(input.acceptance ?? []).map((item) => item.text)]
 			.filter((part) => part !== "")
 			.join("\n");
+		const target = input.cwd === undefined || input.cwd.trim() === "" ? "작업 레인" : `작업 레인 (${input.cwd})`;
 		const gate = await gateHandoff(
 			{
 				originKey: parentOrigin ?? input.channel,
@@ -59,6 +61,7 @@ export async function gateLaneBrief(
 			},
 			scanned,
 			new AbortController().signal,
+			target,
 		);
 		return gate.suffix;
 	} catch (error) {

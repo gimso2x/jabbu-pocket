@@ -474,6 +474,7 @@ export class LaneManager {
 			// A lane brief reaches an unattended worker: the handoff risk scan gates it first (a reuse sends none).
 			const gateSuffix = await (require("./brief-gate") as typeof import("./brief-gate")).gateLaneBrief(this.#deps, {
 				...input,
+				cwd,
 				acceptance,
 			});
 			const found = await resolveLaneRepo(cwd);

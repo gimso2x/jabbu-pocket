@@ -9,7 +9,7 @@ import { buildDispatchTool, type DispatchToolDeps, LONG_WORK_ROUTE } from "../sr
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
-import type { ApprovalResult } from "../src/safety/approval";
+import type { ApprovalDetail, ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { buildFloorsPrompt, spawnSystemPrompt } from "../src/safety/prompt";
 import { openStore } from "../src/store/db";
@@ -427,6 +427,57 @@ describe("simple mode risk gate", () => {
 		expect(runs.map((cmd) => [...cmd.slice(0, 2), ...cmd.slice(-2)])).toEqual([["omp", "-p", "--", HIGH]]);
 		expect(approvals).toEqual(["워커 위임 지시문에 고위험 명령이 있습니다"]);
 		expect(out).toBe("결과 요약\n위험 검사: high_risk 승인됨 (git_push_force, git_push_protected)");
+	});
+
+	test("high_risk approval card impact names the execution target and cwd", async () => {
+		const details: ApprovalDetail[] = [];
+		const localTool = buildTool({
+			workspaceDir: "/h/ws",
+			approve: async (_summary, detail) => {
+				details.push(detail);
+				return "denied";
+			},
+		});
+		await expect(localTool.execute({ task: HIGH }, { signal })).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
+		expect(details[0]?.impact).toBe(
+			"실행 대상: simple (로컬, /h/ws)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
+		);
+
+		const offloadTool = buildTool({
+			workspaceDir: "/h/ws",
+			dispatchPool: () => ({ simpleOffload: true }),
+			dispatchHosts: () => ({ oci2: { ssh: "oci2", workDir: "/srv/work", pool: { enabled: true } } }),
+			approve: async (_summary, detail) => {
+				details.push(detail);
+				return "denied";
+			},
+		});
+		await expect(offloadTool.execute({ task: HIGH }, { signal })).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
+		expect(details[1]?.impact).toBe(
+			"실행 대상: simple (로컬 또는 오프로드 풀, /h/ws)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
+		);
+
+		const workerHost = new FakeSshHost();
+		const workerTool = buildTool({
+			run: workerHost.run,
+			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh", workDir: "/srv/default" } }),
+			approve: async (_summary, detail) => {
+				details.push(detail);
+				return "denied";
+			},
+		});
+		await expect(workerTool.execute({ host: "wsl", name: "w1", task: HIGH }, { signal })).rejects.toThrow(
+			"위험 검사에서 막혔습니다(denied)",
+		);
+		expect(details[2]?.impact).toBe(
+			"실행 대상: worker wsl/w1 (/srv/default)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
+		);
+		await expect(
+			workerTool.execute({ host: "wsl", name: "w2", cwd: "/srv/custom", task: HIGH }, { signal }),
+		).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
+		expect(details[3]?.impact).toBe(
+			"실행 대상: worker wsl/w2 (/srv/custom)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
+		);
 	});
 
 	test("a clear task never asks and returns the unchanged output", async () => {
