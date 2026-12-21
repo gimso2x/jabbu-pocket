@@ -15,7 +15,7 @@ import { parseChatOrigin } from "./origin-key";
 export const IDLE_CONTEXT_STOP_PERCENT = 50;
 
 /** Default cap on resting (due) conversation children kept resident; oldest-rested beyond this are released. */
-export const DEFAULT_IDLE_MAX_RESIDENT = 12;
+export const DEFAULT_IDLE_MAX_RESIDENT = 6;
 
 /** Why an idle child was stopped (log `idle_stop` `reason`). */
 export type IdleStopReason = "context" | "omp_changed" | "host_pressure" | "legacy";
