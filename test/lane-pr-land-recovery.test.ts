@@ -6,7 +6,7 @@ import { runPrLanding } from "../src/lanes/pr-land";
 import type { PrLandCrashPoint, PrLandDeps, PrLandInput } from "../src/lanes/pr-land-steps";
 import { checkLeaks } from "../src/release/leak-check";
 import { FakeGh } from "./helpers/fake-gh";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { git, makeRepoWithRemote } from "./helpers/git-fixtures";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 // AC-11: a PR landing whose process dies at any point finishes on the next run from what was saved, without a second
@@ -60,12 +60,8 @@ interface World {
 
 /** A repository on `main` with a GitHub-address remote backed by a bare repository, and a closed lane worktree. */
 function world(): World {
-	const repo = makeRepo(repos);
 	const bare = tempDir("jabbu-recovery-bare-");
-	git(bare, "init", "-q", "--bare");
-	git(repo, "remote", "add", "origin", GITHUB_URL);
-	git(repo, "config", `url.${bare}.insteadOf`, GITHUB_URL);
-	git(repo, "push", "-q", "origin", "main");
+	const repo = makeRepoWithRemote(repos, bare, { url: GITHUB_URL, push: true });
 	const records = tempDir("jabbu-recovery-records-");
 	const denylistFile = join(records, "denylist.txt");
 	writeFileSync(denylistFile, "# none\nplanted-owner-marker-7310\n");

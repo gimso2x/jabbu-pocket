@@ -44,7 +44,7 @@ import {
 } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
-import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo, makeRepoWithRemote } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
@@ -180,11 +180,9 @@ describe("lane-external-pr", () => {
 		} = {},
 	): Promise<Setup> {
 		// A local bare repository is the `fork` remote (the push target of every test).
-		const repo = makeRepo(repos);
 		const fork = tempDir("jabbu-lane-xpr-fork-");
-		git(fork, "init", "-q", "--bare");
-		git(repo, "remote", "add", "fork", fork);
-		const base = git(repo, "symbolic-ref", "--short", "HEAD");
+		const repo = makeRepoWithRemote(repos, fork, { name: "fork", push: false });
+		const base = "main";
 		options.prep?.(repo);
 		const gh = fakeGh();
 		// The real git with every argv recorded.
@@ -748,10 +746,8 @@ describe("lane-external-pr", () => {
 
 	describe("through the daemon: `!pr` in a closed lane's thread", () => {
 		test("`!pr owner/name` records externalPr and redraws the card without reaching the lane session; bare `!pr` on a non-GitHub origin is refused", async () => {
-			const repo = makeRepo(repos);
 			const bare = tempDir("jabbu-lane-xpr-origin-");
-			git(bare, "init", "-q", "--bare");
-			git(repo, "remote", "add", "origin", bare);
+			const repo = makeRepoWithRemote(repos, bare, { push: false });
 			const transport = new WaitingDiscordTransport();
 			transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 			const sessions = new FakeSessionStore();
