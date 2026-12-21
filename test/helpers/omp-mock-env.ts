@@ -53,9 +53,10 @@ export function createOmpMockEnv(baseUrl: string): OmpMockEnv {
 	writeFileSync(join(agentDir, "models.yml"), mockModelsYml(baseUrl));
 	// Skills off: each discovered skill costs one background "compress description" request to the smol model.
 	// Compaction at 50k tokens (the model window is 128k), mid-turn like production: only a `[[usage:…]]` script reaches it.
+	// Retry off: omp waits 30s between up to 10 attempts on a 429, so an `[[error:…]]` turn would outlive any deadline.
 	writeFileSync(
 		join(agentDir, "config.yml"),
-		"skills:\n  enabled: false\ncompaction:\n  enabled: true\n  midTurnEnabled: true\n  asyncEnabled: true\n  thresholdTokens: 50000\n",
+		"skills:\n  enabled: false\ncompaction:\n  enabled: true\n  midTurnEnabled: true\n  asyncEnabled: true\n  thresholdTokens: 50000\nretry:\n  enabled: false\n",
 	);
 	return {
 		root,

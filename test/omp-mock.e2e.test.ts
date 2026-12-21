@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, readFileSync, watch } from "node:fs";
 import { dirname, join } from "node:path";
+import { classifyFailure } from "../src/core/failure-kind";
 import { sessionToResume } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { laneOriginKey } from "../src/core/origin-prefixes";
@@ -391,4 +392,25 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 		},
 		DEADLINE_MS * 2,
 	);
+
+	// The mailbox classifies failed turns from omp's error text with regexes (src/core/failure-patterns.ts): a provider
+	// limit picks the quota notice and fallback, an overflow the compaction path. These pin that the text this omp
+	// version reports for a real provider error still lands on the right kind.
+	for (const [status, message, kind] of [
+		[429, "Rate limit reached for requests", "provider_limit"],
+		[400, "This model's maximum context length is 128000 tokens", "context_overflow"],
+	] as const) {
+		test(
+			`7: a provider ${status} ends the turn with an error the mailbox classifies as ${kind}`,
+			async () => {
+				const record = msg(`[[error:${status} ${message}]] fail please`);
+				const final = nextFinal(finals.length);
+				await router.route(record);
+				const settled = await final;
+				expect(settled.status).toBe("error");
+				expect(classifyFailure(settled.error ?? "")).toMatchObject({ kind });
+			},
+			DEADLINE_MS * 2,
+		);
+	}
 });

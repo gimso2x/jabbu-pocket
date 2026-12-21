@@ -11,6 +11,8 @@
  * - `[[usage:PROMPT:CACHED]]` — the first response to that message (and only a request that offers tools, so not a
  *   compaction summary) reports `PROMPT` input tokens of which `CACHED` came from the cache; omp compacts a session
  *   whose reported context passes `compaction.thresholdTokens`. Every other response reports a tiny usage.
+ * - `[[error:STATUS MESSAGE]]` — every response to that message is HTTP `STATUS` with an OpenAI-style error body
+ *   carrying `MESSAGE`, so the turn ends in the provider error omp reports (failure classification tests).
  * The plan always counts from the LAST user message carrying a script, so steer/reminder messages that arrive in
  * between never break the tool sequence. A user message without a script gets `MOCK_PLAIN_REPLY`.
  */
@@ -34,6 +36,8 @@ export interface MockPlan {
 	sleepMs: number;
 	/** `[[usage:PROMPT:CACHED]]` of the script, on its first response only. */
 	usage?: { prompt: number; cached: number };
+	/** `[[error:STATUS MESSAGE]]` of the script: the response is this HTTP error instead of a completion. */
+	error?: { status: number; message: string };
 }
 
 export interface MockChatMessage {
@@ -76,7 +80,7 @@ export interface MockLlm {
 	close(): Promise<void>;
 }
 
-const SCRIPT = /\[\[(tool|sleep|usage):/;
+const SCRIPT = /\[\[(tool|sleep|usage|error):/;
 
 /** Concatenated text of an OpenAI message `content` (string or content-part array). */
 export function textOf(content: unknown): string {
@@ -115,6 +119,8 @@ export function planReply(messages: MockChatMessage[]): MockPlan {
 	let at = messages.findLastIndex((m) => m.role === "user" && SCRIPT.test(textOf(m.content)));
 	if (at < 0) at = messages.findLastIndex((m) => m.role === "user");
 	const user = at >= 0 ? textOf(messages[at]?.content) : "";
+	const failure = /\[\[error:(\d{3}) ([^\]]*)\]\]/.exec(user);
+	if (failure) return { error: { status: Number(failure[1]), message: failure[2] ?? "" }, sleepMs: 0 };
 	const steps = toolSteps(user);
 	const after = messages.slice(at + 1);
 	const answered = after.some((m) => m.role === "assistant");
@@ -193,6 +199,10 @@ export function startMockLlm(): MockLlm {
 			if (req.signal.aborted) {
 				record.aborted = true;
 				return new Response(null, { status: 499 });
+			}
+			if (plan.error) {
+				const { status, message } = plan.error;
+				return Response.json({ error: { message, type: "mock_error", code: String(status) } }, { status });
 			}
 
 			const base = { id: "mock-1", object: "chat.completion.chunk", created: 0, model: "scripted" };
