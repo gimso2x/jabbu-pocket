@@ -40,8 +40,7 @@ export interface OutboundMessage {
 }
 
 export type SecretModalResult =
-	| { ok: true; value: string }
-	| { ok: false; reason: "expired" | "cancelled" | "disposed" };
+	{ ok: true; value: string } | { ok: false; reason: "expired" | "cancelled" | "disposed" };
 
 export interface SecretModalOptions {
 	title: string;

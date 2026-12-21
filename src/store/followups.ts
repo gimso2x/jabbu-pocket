@@ -44,14 +44,7 @@ export const FOLLOWUP_TIMER_COLUMNS: ReadonlyArray<readonly [string, string]> = 
 ];
 
 export type FollowupCloseReason =
-	| "injected"
-	| "disarmed"
-	| "expired"
-	| "reset"
-	| "fired"
-	| "peer_reply"
-	| "missed"
-	| "thread_gone";
+	"injected" | "disarmed" | "expired" | "reset" | "fired" | "peer_reply" | "missed" | "thread_gone";
 
 export interface FollowupRow {
 	id: number;

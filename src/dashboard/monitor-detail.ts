@@ -32,8 +32,7 @@ export interface MonitorDetailRun {
 
 /** A procedure file by name: its masked head, or `unreadable` when it cannot be resolved or read now. */
 export type MonitorProcedure =
-	| { name: string; text: string; truncated: boolean }
-	| { name: string; error: "unreadable" };
+	{ name: string; text: string; truncated: boolean } | { name: string; error: "unreadable" };
 
 export type MonitorDetail =
 	| { ok: true; instruction: string; procedures: MonitorProcedure[]; runs: MonitorDetailRun[] }

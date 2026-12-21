@@ -12,11 +12,7 @@ type SteerReason = "steer_threw" | "turn_ended_after_steer";
  * again (`resendSending`), so a non-null reason on a row means its one automatic resend is spent.
  */
 export type UncertainReason =
-	| SteerReason
-	| "dispatch_record_failed"
-	| "prompt_timeout"
-	| "send_interrupted"
-	| "boot_resend";
+	SteerReason | "dispatch_record_failed" | "prompt_timeout" | "send_interrupted" | "boot_resend";
 export type DeliveryState = "pending" | "inflight" | "confirmed" | "failed_ambiguous" | "expired";
 
 export type StoreErrorCode = "invalid_transition" | "not_found" | "unknown_origin" | "invalid_argument";

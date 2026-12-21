@@ -34,14 +34,7 @@ export const MONITOR_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
 export const RETRY_BACKOFF_MS: readonly number[] = [10 * 60_000, 60 * 60_000, 4 * 60 * 60_000];
 
 export type EventStage =
-	| "admitted"
-	| "dispatched"
-	| "authored"
-	| "delivered"
-	| "failed"
-	| "failed_no_retry"
-	| "skipped"
-	| "no_report";
+	"admitted" | "dispatched" | "authored" | "delivered" | "failed" | "failed_no_retry" | "skipped" | "no_report";
 
 export interface MonitorClock {
 	now(): number;

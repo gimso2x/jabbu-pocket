@@ -34,8 +34,7 @@ export interface SettleOutcome {
 
 /** The core's rebase of a not-ff lane; `superseded`: it rebased, but the lane had left `working` (paused) meanwhile. */
 export type LaneCoreRebase =
-	| CoreRebaseResult
-	| { state: "superseded"; status: LaneStatus; oldSha: string; newSha: string };
+	CoreRebaseResult | { state: "superseded"; status: LaneStatus; oldSha: string; newSha: string };
 
 /** What a merge or discard request did: `handled` false = the lane was not in a state that takes it (nothing changed). */
 export interface LaneRequestOutcome {

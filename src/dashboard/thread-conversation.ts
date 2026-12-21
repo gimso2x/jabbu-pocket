@@ -34,8 +34,7 @@ export interface ConversationTurn {
 export type ConversationError = "no_database" | "unknown_origin" | "no_session";
 
 export type ThreadConversation =
-	| { ok: true; turns: ConversationTurn[]; cursor?: string }
-	| { ok: false; error: ConversationError };
+	{ ok: true; turns: ConversationTurn[]; cursor?: string } | { ok: false; error: ConversationError };
 
 type Json = Record<string, unknown>;
 

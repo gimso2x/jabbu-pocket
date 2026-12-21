@@ -7,7 +7,7 @@ b704872e7e46e15e9ce5c90a25de1f395b2e4031  src/core/mailbox-types.ts
 20928d32104c75d2a5e7540555f2f4c4d3b405c7  src/core/mailbox-boot-proof.ts
 e5dfee035bec5cf5d509868be8a58d684809e370  src/core/mailbox-park.ts
 97a5a62e61fe0ee455e92cdc2a6d1d498ccb0d38  src/core/mailbox-model-hold.ts
-80252dd3b99a632505fe5c03e961a9d78f1e6591  src/store/transitions.ts
+d579336dddda4712e106275a32e3f3644cabf8a4  src/store/transitions.ts
 5b0054582adfee804557baaa31569a65c1761ae5  src/store/db.ts
 36ad081e2d06e3816b5748ec535b39185b6c97ab  src/daemon/recovery.ts
 65a9e2cb61219c1b4f742a8baf92b4c35cf99138  src/channel/pump.ts

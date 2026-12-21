@@ -82,9 +82,7 @@ export function splitCards(body: string): CardSegment[] {
 }
 
 export type CardRun<T> =
-	| { kind: "text"; text: string }
-	| { kind: "copy"; text: string }
-	| ({ kind: "card"; raw: string } & T);
+	{ kind: "text"; text: string } | { kind: "copy"; text: string } | ({ kind: "card"; raw: string } & T);
 
 /** `body` as text runs and validated cards (`issues` collects `card <n>: <issue>` for refused cards; blank/long `copy` stays text). */
 export function cardRuns<T extends object>(

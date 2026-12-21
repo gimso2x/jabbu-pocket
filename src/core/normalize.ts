@@ -173,8 +173,7 @@ export interface NormalizedPeerInbound {
 }
 
 export type NormalizePeerResult =
-	| { accept: false; reason: "subtype" | "empty" }
-	| { accept: true; inbound: NormalizedPeerInbound };
+	{ accept: false; reason: "subtype" | "empty" } | { accept: true; inbound: NormalizedPeerInbound };
 
 /** Peer messages are channel-only (the adapter drops a DM before this); the owner gate is never involved. */
 export function normalizePeerInbound(input: NormalizePeerInput): NormalizePeerResult {

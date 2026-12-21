@@ -85,12 +85,7 @@ export interface TraceApproval {
 }
 
 export type TraceError =
-	| "no_database"
-	| "unknown_turn"
-	| "not_dispatched"
-	| "no_session"
-	| "unsupported_card"
-	| "unknown_job";
+	"no_database" | "unknown_turn" | "not_dispatched" | "no_session" | "unsupported_card" | "unknown_job";
 
 export type TurnTrace =
 	| {

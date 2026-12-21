@@ -18,13 +18,7 @@ import { DAY_MS, type LedgerEvent, parseLedger } from "./ledger";
 export const OPS_SECTION = "## 운영 변경 기록";
 
 export type OpsChangeKind =
-	| "skill-install"
-	| "skill-patch"
-	| "skill-rollback"
-	| "apply"
-	| "omp-update"
-	| "omp-superkit"
-	| "config-reload";
+	"skill-install" | "skill-patch" | "skill-rollback" | "apply" | "omp-update" | "omp-superkit" | "config-reload";
 
 /**
  * Routine automatic refreshes stay out of the ledger: apply receipts (`apply-*.json`), `omp`·`omp-superkit` updates

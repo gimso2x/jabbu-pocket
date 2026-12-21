@@ -4,9 +4,7 @@
 import { readRegularText } from "./stamp";
 
 export type StateLoadResult<T> =
-	| { kind: "missing" }
-	| { kind: "ok"; value: T }
-	| { kind: "unreadable"; reason: "io" | "corrupt"; detail: string };
+	{ kind: "missing" } | { kind: "ok"; value: T } | { kind: "unreadable"; reason: "io" | "corrupt"; detail: string };
 
 function errorCode(error: unknown): string | undefined {
 	if (typeof error !== "object" || error === null || !("code" in error)) return undefined;

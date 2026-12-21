@@ -30,12 +30,7 @@ export const PROMISES_DDL = `CREATE TABLE IF NOT EXISTS promises (
 CREATE INDEX IF NOT EXISTS promises_open_due ON promises(due_at) WHERE state = 'open';`;
 
 export type PromiseCloseReason =
-	| "followed"
-	| "covered"
-	| "origin_gone"
-	| "origin_reset"
-	| "thread_gone"
-	| "wake_failed";
+	"followed" | "covered" | "origin_gone" | "origin_reset" | "thread_gone" | "wake_failed";
 
 export interface PromiseRow {
 	id: number;

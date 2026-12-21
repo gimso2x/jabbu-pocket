@@ -24,9 +24,7 @@ export interface SessionLeaseCheck {
 }
 
 export type SessionHeaderRead =
-	| { kind: "ok"; sessionId: string }
-	| { kind: "missing" }
-	| { kind: "invalid"; reason: string };
+	{ kind: "ok"; sessionId: string } | { kind: "missing" } | { kind: "invalid"; reason: string };
 
 function errorReason(error: unknown): string {
 	if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
