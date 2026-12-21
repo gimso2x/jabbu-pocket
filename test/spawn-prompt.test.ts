@@ -291,7 +291,7 @@ describe("spawn-prompt", () => {
 		return raw.slice(0, raw.indexOf("\n"));
 	};
 	const sha16 = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
-	const ASK_MARK = "오너는 디스코드 버튼이나 답장으로 답한다";
+	const ASK_MARK = "디스코드 버튼·답장";
 
 	describe("static floors pinned with the owner docs while the cache is warm (AC-1)", () => {
 		test("a changed static floors input on a warm respawn keeps the first spawn's text byte for byte", () => {
@@ -821,17 +821,17 @@ describe("spawn-prompt", () => {
 		});
 	});
 
-	/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. The subagent action floor (no unauthorized merge·deploy·delete·spend, `SUBAGENT_ACTION_FLOOR`) replaced the worker's narrower push·merge line and joined the host-tools-less floors, so `worker`, `noOrigin` and `dmNoHostTools` changed. The prompt-diet P2 pass shortened the static footer (approval floor 7, the ask/decision lines, the card line, the monitor·thread-lookup·wait lines, and the daemon line), so every scenario changed again; the ko-only lines and the Korean halves of the bilingual ones carried the cut. Removing the worker-delegation intake line changed the two scenarios that rendered it (dmAskable, threadPeerTouched). Renaming the card skeleton root key from `c` to `card` changed the six scenarios that render the card line (dmAskable, dmForbidden, dmNoHostTools, dmNoZone, threadPeerTouched, threadNoLane). */
+	/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. The subagent action floor (no unauthorized merge·deploy·delete·spend, `SUBAGENT_ACTION_FLOOR`) replaced the worker's narrower push·merge line and joined the host-tools-less floors, so `worker`, `noOrigin` and `dmNoHostTools` changed. The prompt-diet P2 pass shortened the static footer (approval floor 7, the ask/decision lines, the card line, the monitor·thread-lookup·wait lines, and the daemon line), so every scenario changed again; the ko-only lines and the Korean halves of the bilingual ones carried the cut. Removing the worker-delegation intake line changed the two scenarios that rendered it (dmAskable, threadPeerTouched). Renaming the card skeleton root key from `c` to `card` changed the six scenarios that render the card line (dmAskable, dmForbidden, dmNoHostTools, dmNoZone, threadPeerTouched, threadNoLane). A 12-21 headroom trim shortened wording on the ask, decision, card, thread-lookup, monitor, wait, approval, upload, daemon and plain-resume lines, so every scenario rendering those changed. */
 	const BOTH_GOLDEN: Record<string, string> = {
-		noOrigin: "aa1420059bd4b858223597edb0c3ca3ba292a8dd25d3f9a9847b73272e4fff03",
-		dmAskable: "b85ac5e608ac92fc6de78d59e4f589bcc7d789679c901620cd17cc26dcce0503",
-		dmForbidden: "cdba9614fc2226a028310cf408eb115abcf41d959d15f1704570f13944c92998",
-		dmNoHostTools: "f348efdb7c550d6444e1b52fee71041062c5969f7eb599faaaabec84fc228748",
-		dmNoZone: "7f8d5f8cd5347f55d665a5342c53b94710f6f88d65fdcc9aaef34d1d9d5da6af",
-		threadPeerTouched: "7870cc4a772951eef4f21a64c60b2f14a977cf50488a150105ac0eda9afb1600",
-		threadNoLane: "a861ed184be9b5734ef8ce98739b1c6a85c2a6fdc0a7866aeecd5eb512ea8441",
-		lane: "e3db161f3472482d5ae934b4fa4c2d318064aa07854f044f0303ed77327c060f",
-		monitor: "56709cc1ee4b54aa83cee42bf927aae4644a0ed1400411894ca5bbd8df9465bd",
+		noOrigin: "1f1b10d99fe0e83fb488ad5bf50d60314fe1b9453c4f3c41ff976d1193e9784a",
+		dmAskable: "f8efee52fde9a5fa9b355fa9d0fd2e149757bfca3b0e66e89665d24edea8fc48",
+		dmForbidden: "18a0c6ea9ff912731bb48b916aa97ae9c107f376d54b2c2b76565b585e665e66",
+		dmNoHostTools: "fd81d3b8eabba2262963e1d76d5e1988061e355a75685f01dd3fe11e3336daf6",
+		dmNoZone: "314c7bb665c5a9f2151d9fee05d717c8bcdd78907331f4c23fd3b3203a1dc524",
+		threadPeerTouched: "31af87e9aed30663bf9a9c31ce78bb2a74c4971a4a61d548978f75efd039e333",
+		threadNoLane: "eb5ae65452c61ea62b517ceade7a18c1724d62a4ab23d26b236ef70e937d2b88",
+		lane: "67cbfb7e0419927aac8018d6b3dd32cc05ae866dfcc9ed300d606d3d5037a1ec",
+		monitor: "d6250944abc1eda01b5bef6dfc3fd36ed369c1400a01b03317ec4c7a91c427ca",
 		peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
 		resume: "9d308cf94678b7329604cf498e72cec582cf9b576b183b39a29ff8cdd9621447",
 	};
@@ -1336,12 +1336,12 @@ describe("persona-prompt", () => {
 				expect(discord).toContain("`file://`");
 				expect(discord).not.toContain("<URL|표시명>");
 				expect(discord).toContain("```card 펜스로 json-render spec");
-				expect(discord).toContain("검증에 실패한 카드는 코드블록으로 나간다");
+				expect(discord).toContain("검증 실패 카드는 코드블록");
 				expect(discord).toContain("디스코드 스레드");
 			}
 			// Its `ask` line says the owner answers with buttons.
 			const askable = buildFloorsPrompt(BASE_SECRETS, "discord/dm/123456789012345678", true); // gitleaks:allow (fake snowflake)
-			expect(askable).toContain("오너는 디스코드 버튼이나 답장으로 답한다");
+			expect(askable).toContain("디스코드 버튼·답장");
 		});
 
 		test("Discord chat sessions ask decisions with ask buttons alone (decision card without ask); monitor and lane sessions neither", () => {
@@ -1388,9 +1388,9 @@ describe("persona-prompt", () => {
 				const prompt = buildFloorsPrompt(BASE_SECRETS, origin, true);
 				expect(prompt).not.toContain("되돌리는 법");
 				expect(prompt).not.toContain("how to undo");
-				expect(prompt).toContain("보고에 한 일을 적는다");
+				expect(prompt).toContain("보고에 적는다");
 				expect(prompt).toContain("jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)");
-				expect(prompt).toContain("되돌릴 수 없으면 rollback·impact를");
+				expect(prompt).toContain("되돌릴 수 없으면 rollback·impact");
 			}
 		});
 	});

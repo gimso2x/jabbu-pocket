@@ -79,6 +79,8 @@ export interface GatesOptions {
 	hostLoad?: Partial<HostLoadReader>;
 	/** Test seam: whether a pid runs, for `drain_orphaned` (default `pidAlive`). */
 	isAlive?: (pid: number) => boolean;
+	/** Test seam: a pid's start time (ms) for `drain_orphaned`'s reused-pid check (default: the `/proc` read). */
+	startedAt?: (pid: number) => number | undefined;
 	/**
 	 * `costCap.dailyUsd` and the bot's zone (`config.timezone`, where "today" is). With a ceiling the `cost_cap` gate
 	 * exists and opens while today's ledger total has reached it (a warning only); without
@@ -185,6 +187,7 @@ function drainOrphanedGate(
 	heartbeat: ReturnType<typeof readSweepHeartbeat>,
 	now: number,
 	isAlive: ((pid: number) => boolean) | undefined,
+	startedAtProbe: ((pid: number) => number | undefined) | undefined,
 ): Gate | undefined {
 	const name = "drain_orphaned";
 	let lockText: string | undefined;
@@ -200,7 +203,16 @@ function drainOrphanedGate(
 	if (holder === undefined) return gate(name, false, lockText === undefined ? "apply=none" : "apply_lock=unreadable");
 	const startedAt = Date.parse(holder.startedAt);
 	// A reused pid started after the lock was written, so it is not the holder (same check as apply-lock-wait).
-	if (holderAlive(holder.pid, holder.bootId, isAlive, currentBootId(), Number.isNaN(startedAt) ? undefined : startedAt))
+	if (
+		holderAlive(
+			holder.pid,
+			holder.bootId,
+			isAlive,
+			currentBootId(),
+			Number.isNaN(startedAt) ? undefined : startedAt,
+			startedAtProbe,
+		)
+	)
 		return gate(name, false, `apply=${holder.stamp} running`);
 	const minutes = Number.isNaN(startedAt) ? undefined : Math.max(0, Math.floor((now - startedAt) / 60_000));
 	const orphaned = Number.isNaN(startedAt) || now - startedAt >= DRAIN_ORPHANED_MS;
@@ -380,7 +392,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 			: `since=${freeze.since}${freeze.reason === "" ? "" : ` reason=${freeze.reason.replace(/\s+/g, "_")}`}`;
 	gates.push(gate("frozen", freeze !== undefined, frozenDetail));
 
-	const orphaned = drainOrphanedGate(homeDir, heartbeat, now, options.isAlive);
+	const orphaned = drainOrphanedGate(homeDir, heartbeat, now, options.isAlive, options.startedAt);
 	if (orphaned !== undefined) gates.push(orphaned);
 
 	if (options.ompExecutable !== undefined) gates.push(ompRuntimeGate(options.ompExecutable));
