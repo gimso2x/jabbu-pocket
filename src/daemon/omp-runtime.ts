@@ -12,6 +12,7 @@ import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { usageLimitsBlock } from "../omp/usage-json";
 import { recordSpawnPrompt } from "../turn/cache-miss-cause";
 import { allSessionFiles, conversationSessionFiles, renderUsage, summarizeSessionFiles } from "../turn/usage";
+import { checkOmpConfigModels } from "./doctor-models";
 import { checkOmpPromptFileSupport, listOmpModels, readJudgeRole } from "./doctor-omp";
 import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
 import {
@@ -89,6 +90,9 @@ export const ompRuntime: AgentRuntime = {
 				`modelRoles.judge is empty (set it in omp: /models → Roles → Judge, or modelRoles.judge in ${config.ompConfigOverlay ?? "the omp config"})`,
 			);
 		else warn("omp judge", `확인 불가 (${judge.unreadable})`);
+		if (Array.isArray(models) && models.length > 0) {
+			checkOmpConfigModels(config, models, warn, "model" in judge ? judge.model : undefined);
+		}
 	},
 
 	resolveDefaultProvider(provider: string | undefined): string | undefined {

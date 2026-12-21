@@ -1056,28 +1056,66 @@ export class Daemon {
 		return this.#stopPromise;
 	}
 	async #shutdown(): Promise<void> {
+		let hasError = false;
+		let firstError: unknown;
+		const recordError = (error: unknown): void => {
+			if (!hasError) {
+				hasError = true;
+				firstError = error;
+			}
+		};
+		const runSync = (run: () => void): void => {
+			try {
+				run();
+			} catch (error) {
+				recordError(error);
+			}
+		};
+		const step = async (run: () => unknown): Promise<void> => {
+			try {
+				await run();
+			} catch (error) {
+				recordError(error);
+			}
+		};
+		const settleAll = async (tasks: readonly (() => unknown)[]): Promise<void> => {
+			await Promise.allSettled(tasks.map((run) => step(run)));
+		};
 		this.#bootBackup?.terminate();
 		clearInterval(this.#timer);
-		await Promise.all([this.#ipc?.stop(), this.#hostMcp?.stop()]);
-		this.#lanesValue?.stop();
-		this.#heartbeat?.slo?.close();
-		this.#heartbeat?.stop();
-		this.#heartbeat = undefined;
-		installProcessAudit(undefined);
-		this.#secret?.stop();
-		await this.#boundedIdle(this.#secret?.idle() ?? Promise.resolve(), "stop_secret_timeout");
-		for (const adapter of this.#adapters.values()) await adapter.stop();
-		await this.#pumping;
-		await this.#boundedIdle(this.#sweeping, "stop_sweep_timeout");
-		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
-		await this.#monitors?.idle();
-		await this.#drainRunningTurns();
-		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
-		await this.#morningBrief.idle();
-		await this.#releaseNotice.idle();
-		await this.#quota.idle();
-		await this.#router?.close();
-		this.#store?.close();
+		try {
+			await settleAll([() => this.#ipc?.stop(), () => this.#hostMcp?.stop()]);
+			runSync(() => this.#lanesValue?.stop());
+			runSync(() => this.#heartbeat?.slo?.close());
+			runSync(() => this.#heartbeat?.stop());
+			this.#heartbeat = undefined;
+			runSync(() => installProcessAudit(undefined));
+			runSync(() => this.#secret?.stop());
+			await step(() => this.#boundedIdle(this.#secret?.idle() ?? Promise.resolve(), "stop_secret_timeout"));
+			await settleAll([...this.#adapters.values()].map((adapter) => () => adapter.stop()));
+			await step(() => this.#pumping);
+			await step(() => this.#boundedIdle(this.#sweeping, "stop_sweep_timeout"));
+			await step(() => this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout"));
+			await step(() => this.#monitors?.idle());
+			await step(() => this.#drainRunningTurns());
+			await step(() => this.#boundedIdle(this.#review.idle(), "stop_review_timeout"));
+			await step(() => this.#morningBrief.idle());
+			await step(() => this.#releaseNotice.idle());
+			await step(() => this.#quota.idle());
+		} finally {
+			try {
+				await this.#router?.close();
+			} catch (error) {
+				recordError(error);
+			} finally {
+				try {
+					this.#store?.close();
+				} catch (error) {
+					recordError(error);
+				}
+			}
+		}
+		if (hasError) throw firstError;
 		this.#log.info("daemon_stop", { boot: this.#options.bootId });
 	}
 

@@ -387,8 +387,21 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 	async stop(): Promise<void> {
 		if (this.#stopped) return;
 		this.#stopped = true;
-		await this.#cutLaunch();
-		await this.#retireFallback();
-		await this.#agy.stop();
+		let hasError = false;
+		let firstError: unknown;
+		const run = async (task: () => Promise<void>): Promise<void> => {
+			try {
+				await task();
+			} catch (error) {
+				if (!hasError) {
+					hasError = true;
+					firstError = error;
+				}
+			}
+		};
+		await run(() => this.#cutLaunch());
+		await run(() => this.#retireFallback());
+		await run(() => this.#agy.stop());
+		if (hasError) throw firstError;
 	}
 }
