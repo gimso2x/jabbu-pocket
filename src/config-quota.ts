@@ -1,5 +1,5 @@
 // `quotaGate` 및 `costCap` 설정 검증기: `config.ts` 줄 수 상한을 지키기 위해 분리한다.
-import { asRecord, invalid, optionalInt } from "./config-validate";
+import { definedOnly, invalid, optionalInt, recordAt, rejectUnknownKeys } from "./config-validate";
 
 /** 프로바이더별 쿼터 게이트 동작 모드: `hold`(새 작업 차단, 기본값) 또는 `warn`(경보·기록 전용). */
 export type QuotaGateMode = "hold" | "warn";
@@ -18,20 +18,10 @@ const PROVIDER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 /** `quotaGate`: `{ holdPct?: 1..100, pollMinutes?: 1..60, providers?: string[], mode?: "hold" | "warn" }`. */
 export function quotaGateOf(configPath: string, value: unknown): QuotaGateConfig | undefined {
 	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "quotaGate");
-	for (const key of Object.keys(record)) {
-		if (!QUOTA_GATE_KEYS.has(key)) invalid(configPath, `quotaGate.${key}`);
-	}
-	const intField = (key: "holdPct" | "pollMinutes", min: number, max: number): number | undefined => {
-		try {
-			return optionalInt(configPath, record, key, min, max);
-		} catch {
-			invalid(configPath, `quotaGate.${key}`);
-		}
-	};
-	const holdPct = intField("holdPct", 1, 100);
-	const pollMinutes = intField("pollMinutes", 1, 60);
+	const record = recordAt(configPath, value, "quotaGate");
+	rejectUnknownKeys(configPath, record, "quotaGate", QUOTA_GATE_KEYS);
+	const holdPct = optionalInt(configPath, record, "holdPct", 1, 100, "quotaGate.holdPct");
+	const pollMinutes = optionalInt(configPath, record, "pollMinutes", 1, 60, "quotaGate.pollMinutes");
 	let providers: string[] | undefined;
 	if (record.providers !== undefined) {
 		if (
@@ -43,24 +33,15 @@ export function quotaGateOf(configPath: string, value: unknown): QuotaGateConfig
 		}
 		providers = [...new Set((record.providers as string[]).map((item) => item.toLowerCase()))];
 	}
-	let mode: QuotaGateMode | undefined;
-	if (record.mode !== undefined) {
-		if (record.mode !== "hold" && record.mode !== "warn") invalid(configPath, "quotaGate.mode");
-		mode = record.mode;
-	}
-	return {
-		...(holdPct === undefined ? {} : { holdPct }),
-		...(pollMinutes === undefined ? {} : { pollMinutes }),
-		...(providers === undefined ? {} : { providers }),
-		...(mode === undefined ? {} : { mode }),
-	};
+	const mode = record.mode;
+	if (mode !== undefined && mode !== "hold" && mode !== "warn") invalid(configPath, "quotaGate.mode");
+	return definedOnly({ holdPct, pollMinutes, providers, mode });
 }
 
 /** `costCap`: `{ turnUsd?: >0, dailyUsd?: >0 }`. */
 export function costCapOf(configPath: string, value: unknown): { turnUsd?: number; dailyUsd?: number } | undefined {
 	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "costCap");
+	const record = recordAt(configPath, value, "costCap");
 	for (const key of Object.keys(record)) {
 		if (key !== "turnUsd" && key !== "dailyUsd") invalid(configPath, `costCap.${key}`);
 		const limit = record[key];
@@ -68,12 +49,10 @@ export function costCapOf(configPath: string, value: unknown): { turnUsd?: numbe
 			invalid(configPath, `costCap.${key}`);
 		}
 	}
-	const turnUsd = record.turnUsd as number | undefined;
-	const dailyUsd = record.dailyUsd as number | undefined;
-	return {
-		...(turnUsd === undefined ? {} : { turnUsd }),
-		...(dailyUsd === undefined ? {} : { dailyUsd }),
-	};
+	return definedOnly({
+		turnUsd: record.turnUsd as number | undefined,
+		dailyUsd: record.dailyUsd as number | undefined,
+	});
 }
 
 /** 턴 타임아웃 설정(`config.turnTimeouts`): 첫 응답 대기와 모니터 첫 이벤트 중단 한도(초). */
@@ -87,24 +66,23 @@ const TURN_TIMEOUTS_KEYS = new Set(["firstEventSeconds", "monitorFirstEventAbort
 /** `turnTimeouts`: `{ firstEventSeconds?: 10..600, monitorFirstEventAbortSeconds?: 30..1200 }`. */
 export function turnTimeoutsOf(configPath: string, value: unknown): TurnTimeoutsConfig | undefined {
 	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "turnTimeouts");
-	for (const key of Object.keys(record)) if (!TURN_TIMEOUTS_KEYS.has(key)) invalid(configPath, `turnTimeouts.${key}`);
-	const seconds = (
-		key: "firstEventSeconds" | "monitorFirstEventAbortSeconds",
-		min: number,
-		max: number,
-	): number | undefined => {
-		try {
-			return optionalInt(configPath, record, key, min, max);
-		} catch {
-			invalid(configPath, `turnTimeouts.${key}`);
-		}
-	};
-	const firstEventSeconds = seconds("firstEventSeconds", 10, 600);
-	const monitorFirstEventAbortSeconds = seconds("monitorFirstEventAbortSeconds", 30, 1200);
-	return {
-		...(firstEventSeconds === undefined ? {} : { firstEventSeconds }),
-		...(monitorFirstEventAbortSeconds === undefined ? {} : { monitorFirstEventAbortSeconds }),
-	};
+	const record = recordAt(configPath, value, "turnTimeouts");
+	rejectUnknownKeys(configPath, record, "turnTimeouts", TURN_TIMEOUTS_KEYS);
+	const firstEventSeconds = optionalInt(
+		configPath,
+		record,
+		"firstEventSeconds",
+		10,
+		600,
+		"turnTimeouts.firstEventSeconds",
+	);
+	const monitorFirstEventAbortSeconds = optionalInt(
+		configPath,
+		record,
+		"monitorFirstEventAbortSeconds",
+		30,
+		1200,
+		"turnTimeouts.monitorFirstEventAbortSeconds",
+	);
+	return definedOnly({ firstEventSeconds, monitorFirstEventAbortSeconds });
 }

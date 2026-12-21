@@ -5,7 +5,7 @@ import { cleanError, sectionCache } from "../ops/section-cache";
 import { redact } from "../redact";
 
 /**
- * The "호스트 점검" card's data: config `dashboard.opsStatus.command` prints the ops-status JSON
+ * The `hostChecks` section: config `dashboard.opsStatus.command` prints the ops-status JSON
  * (`{generated, hosts:[{host,label,ts,online,checks:[{id,label,ok,detail,severity,state,requires_host,data?}]}]}`,
  * times in epoch seconds), read here at this boundary (outside-controlled JSON). Only counts and the abnormal checks
  * leave: a check's `data` never does, and a check carrying `data.repos` (repository names) has its `detail` replaced by
@@ -63,7 +63,7 @@ const cache = sectionCache<HostChecksInfo>(HOST_CHECKS_TTL_MS);
 /** Test seam: the module-level cache (shared TTL, real clock) would carry one test's run into the next, so tests drop it. */
 export const clearHostChecksCache = (): void => cache.clear();
 
-/** The card's section, one run per command within {@link HOST_CHECKS_TTL_MS}. Never rejects. */
+/** The section, one run per command within {@link HOST_CHECKS_TTL_MS}. Never rejects. */
 export function readHostChecks(
 	command: string[],
 	run: ProcessRunner,
@@ -162,29 +162,9 @@ function repoCounts(repos: unknown): RepoCounts {
 	return counts;
 }
 
-/** The repository counts as one phrase; self-contained, it is also shipped in the page script. */
-export function repoCountsText(counts: { unpushed: number; dirty: number; stash: number }): string {
+/** The repository counts as one phrase. */
+function repoCountsText(counts: { unpushed: number; dirty: number; stash: number }): string {
 	return `미푸시 ${counts.unpushed} · 미커밋 ${counts.dirty} · stash ${counts.stash}`;
-}
-
-/**
- * The card's level: bad for an unreadable report or an `alert` failure; warn for an offline host (a PC switched off
- * after hours is routine; ops-check itself alerts on a host that stays offline) and any other `fail` or `stale`; ok
- * otherwise (`skipped` alone is ok). Self-contained, it is also shipped in the page script.
- */
-export function hostChecksLevel(
-	section: { ok: true; hosts: HostCheckHost[] } | { ok: false; error: string },
-): "ok" | "warn" | "bad" {
-	if (!section.ok) return "bad";
-	let level: "ok" | "warn" | "bad" = "ok";
-	for (const host of section.hosts) {
-		if (!host.online) level = "warn";
-		for (const issue of host.issues) {
-			if (issue.state === "fail" && issue.severity === "alert") return "bad";
-			level = "warn";
-		}
-	}
-	return level;
 }
 
 function fail(error: string): Section<HostChecksInfo> {
