@@ -250,6 +250,8 @@ export class OriginRouter {
 	}
 
 	async close(): Promise<void> {
-		await Promise.all([...this.#mailboxes.values()].map((m) => m.close()));
+		const results = await Promise.allSettled([...this.#mailboxes.values()].map((m) => m.close()));
+		const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+		if (failed !== undefined) throw failed.reason;
 	}
 }

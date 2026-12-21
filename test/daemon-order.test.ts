@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
-import { openBotStore } from "../src/core/origin";
+import { OriginRouter, openBotStore } from "../src/core/origin";
 import type { Daemon } from "../src/daemon/daemon";
 import {
 	DEFAULT_GATE_SWEEP_MS,
@@ -220,6 +220,84 @@ describe("daemon-order", () => {
 			} finally {
 				check.close();
 			}
+		});
+
+		test("OriginRouter.close() still stops remaining mailboxes when one rejects and rethrows the first error", async () => {
+			const store = openBotStore(join(home.dir, "router.db"), clock);
+			const log = createLogger({ sink: () => {}, clock, redact });
+			const stopped: string[] = [];
+			const router = new OriginRouter({
+				store,
+				clock,
+				log,
+				timezone: "Asia/Seoul",
+				sessionsRoot: join(home.dir, "sessions"),
+				statusProvider: async () => "ok",
+				driverFactory: (origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+					const stop = driver.stop.bind(driver);
+					driver.stop = async () => {
+						stopped.push(origin);
+						await stop();
+						if (origin === DEAD) throw new Error("mailbox 1 stop boom");
+					};
+					return driver;
+				},
+			});
+			try {
+				await router.route({
+					originKey: DEAD,
+					platformMessageId: `${OWNER_DM}:${MSG(3)}`,
+					ownerVerified: true,
+					text: "first",
+					threadRef: `${OWNER_DM}:${MSG(3)}`,
+				});
+				await router.route({
+					originKey: FRESH,
+					platformMessageId: `${FRESH_DM}:${MSG(4)}`,
+					ownerVerified: true,
+					text: "second",
+					threadRef: `${FRESH_DM}:${MSG(4)}`,
+				});
+				await until(() => router.busyTurns() === 0, "both mailboxes settled");
+				await expect(router.close()).rejects.toThrow("mailbox 1 stop boom");
+				expect(stopped).toContain(DEAD);
+				expect(stopped).toContain(FRESH);
+			} finally {
+				store.close();
+			}
+		});
+
+		test("stop: still closes router and store when an adapter rejects, without logging daemon_stop", async () => {
+			const transport = new WaitingDiscordTransport();
+			let driverStopped = false;
+			daemon = build({
+				binding: observedBinding(
+					transport,
+					() => `socket=${existsSync(daemon?.socketPath ?? "")}`,
+					async () => {
+						throw new Error("adapter stop boom");
+					},
+				),
+				driver: (sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+					const stop = driver.stop.bind(driver);
+					driver.stop = async () => {
+						driverStopped = true;
+						await stop();
+					};
+					return driver;
+				},
+			});
+			await daemon.start();
+			await daemon.inject({ origin: DEAD, asOwner: true, text: "open driver" });
+			await until(() => daemon?.drainCounts().turns === 0, "turn finished");
+			const stoppedDaemon = daemon;
+			daemon = undefined;
+			await expect(stoppedDaemon.stop()).rejects.toThrow("adapter stop boom");
+			expect(driverStopped).toBe(true);
+			expect(events).not.toContain("log daemon_stop");
+			expect(() => stoppedDaemon.store.listInbound({})).toThrow();
 		});
 	});
 });

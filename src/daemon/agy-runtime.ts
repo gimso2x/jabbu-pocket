@@ -8,10 +8,13 @@ import type { OmpSessionDriver } from "../omp/driver";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { readVersion } from "../ops/read-version";
+import { checkAgyConfigModels, checkOmpConfigModels, collectOmpConfigModels } from "./doctor-models";
+import { listOmpModels } from "./doctor-omp";
 import {
 	type AgentRuntime,
 	type CreateOriginDriverInput,
 	type DoctorReportFn,
+	type DoctorWarnFn,
 	withUnattendedEnv,
 } from "./runtime-types";
 
@@ -42,14 +45,16 @@ export const agyRuntime: AgentRuntime = {
 		// agy spawns no omp child at boot
 	},
 
-	async runDoctorChecks(config: JabbuConfig, report: DoctorReportFn): Promise<void> {
+	async runDoctorChecks(config: JabbuConfig, report: DoctorReportFn, warn: DoctorWarnFn): Promise<void> {
 		const given = config.agyExecutable ?? "agy";
+		let agyBin: string | undefined;
 		try {
 			const executable = given.includes("/") ? given : (Bun.which(given) ?? "");
 			if (executable === "") throw new Error("not on PATH");
 			accessSync(executable, constants.X_OK);
 			const version = await readVersion([executable, "--version"]);
 			report(version !== "unknown", "agy", `${executable} ${version}`);
+			agyBin = executable;
 		} catch {
 			report(false, "agy", `${given} not executable`);
 		}
@@ -70,6 +75,14 @@ export const agyRuntime: AgentRuntime = {
 					? `${order} readable`
 					: `${order} is not a readable file (check "agyAccounts.dir" in ${config.configPath})`,
 			);
+		}
+		if (agyBin !== undefined) await checkAgyConfigModels(config, agyBin, report, warn);
+		const ompRefs = collectOmpConfigModels(config);
+		if (ompRefs.size > 0 && existsSync(config.ompExecutable)) {
+			const ompModels = await listOmpModels(config.ompExecutable, 30_000, config.ompProfile);
+			if (Array.isArray(ompModels) && ompModels.length > 0) checkOmpConfigModels(config, ompModels, warn);
+			else if (typeof ompModels === "string") warn("config model", `omp 모델 목록 확인 불가 (${ompModels})`);
+			else warn("config model", `omp 모델 목록이 비어 있어 설정 모델 ${ompRefs.size}건을 검증하지 못했습니다`);
 		}
 	},
 

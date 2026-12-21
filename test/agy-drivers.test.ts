@@ -656,3 +656,39 @@ describe("fallbackSystemPrompt (qa-ai n=49)", () => {
 		}
 	});
 });
+
+test("AgyFallbackDriver.stop() still stops agy and rethrows when retiring the fallback throws synchronously", async () => {
+	const store = new FakeSessionStore();
+	const clock = new FakeClock();
+	const accounts = {
+		selectAvailable: (): AgyAccountEntry | null => null,
+		soonestReset: () => ({ name: "TEST-acct", until: clock.t + 3_600_000 }),
+	};
+	let agyStopped = 0;
+	const agy = new FakeAgy({ sessionDir: "sess/agy", store }, accounts as unknown as AgyAccountPool, clock);
+	agy.blocked = true;
+	const origAgyStop = agy.stop.bind(agy);
+	agy.stop = async () => {
+		agyStopped += 1;
+		await origAgyStop();
+	};
+	const fallback = new FakeFallback({ sessionDir: "sess/fb", store });
+	const wrapper = new AgyFallbackDriver({
+		agy,
+		createFallback: () => fallback,
+		fallbackModel: MODEL,
+		accounts,
+		now: () => clock.t,
+		rotationContext: () => null,
+		originKey: ORIGIN,
+	});
+	await wrapper.start();
+	await wrapper.prompt("triggers fallback");
+	fallback.stop = () => {
+		fallback.stops += 1;
+		throw new Error("fallback sync stop boom");
+	};
+	await expect(wrapper.stop()).rejects.toThrow("fallback sync stop boom");
+	expect(fallback.stops).toBe(1);
+	expect(agyStopped).toBe(1);
+});

@@ -6,6 +6,7 @@ import type { JabbuConfig } from "../src/config";
 import { checkCoreDumpLimit } from "../src/daemon/core-dump";
 import { checkBackupBundle, checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
 import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
+import { checkOmpConfigModels, listAgyModels } from "../src/daemon/doctor-models";
 import { checkOmpPromptFileSupport, countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
 import { checkSupervisor } from "../src/daemon/doctor-supervisor";
@@ -708,6 +709,118 @@ fi`);
 			probedModels();
 			expect(await modelLine()).toBeUndefined();
 		}, 60_000);
+	});
+
+	describe("doctor: config model validation", () => {
+		const fakeAgy = (body: string): string => {
+			const path = join(home.dir, "fake-agy");
+			writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+			return path;
+		};
+
+		test("listAgyModels parses tab-separated ids and reports exit code, empty output, and timeout", async () => {
+			const ok = fakeAgy(
+				"printf 'gemini-4-neon\\tGemini Neon\\n\\ngemini-pro-orchestrator-neon\\tOrchestrator (Neon)\\n'",
+			);
+			expect(await listAgyModels(ok)).toEqual(["gemini-4-neon", "gemini-pro-orchestrator-neon"]);
+			expect(await listAgyModels(fakeAgy("echo 'not signed in' >&2; exit 2"))).toBe(
+				"agy models exited 2: not signed in",
+			);
+			expect(await listAgyModels(fakeAgy("printf '\\n  \\n'"))).toBe("unparsable output");
+			expect(await listAgyModels(fakeAgy("exec sleep 5"), 200)).toBe("timeout after 0.2s");
+		});
+
+		test("checkOmpConfigModels warns with field names, deduplicates repeats, and handles thinking suffixes", () => {
+			const config = {
+				agent: "omp" as const,
+				model: "missing/top-level",
+				lanes: { models: { low: "old/retired", high: "anthropic/claude-opus-5-5:high" } },
+				council: {
+					models: ["old/retired", "openrouter/openai/gpt-6-luna:batch"],
+					fallbacks: { "old/retired": "old/fallback" },
+					synthModel: "old/synth",
+				},
+				taskAutoLand: {
+					repos: [],
+					review: { model: "old/review" },
+					qa: { overlay: "/tmp/o.yml", model: "old/qa" },
+				},
+				presets: {
+					work: {
+						model: "old/preset",
+						laneModels: { low: "old/preset-lane" },
+					},
+					badSuffix: { model: "anthropic/claude-opus-5-5:bogus" },
+				},
+				agyAccounts: { dir: "/tmp/agy", fallbackModel: "old/agy-fb" },
+			};
+			const listed = ["anthropic/claude-opus-5-5", "openrouter/openai/gpt-6-luna:batch"];
+			checkOmpConfigModels(config, listed, warn, "old/judge");
+			expect(lines).toEqual([
+				"warn config model: old/retired is not among the 2 models omp lists (check lanes.models.low, council.models)",
+				"warn config model: old/fallback is not among the 2 models omp lists (check council.fallbacks.old/retired)",
+				"warn config model: old/synth is not among the 2 models omp lists (check council.synthModel)",
+				"warn config model: old/review is not among the 2 models omp lists (check taskAutoLand.review.model)",
+				"warn config model: old/qa is not among the 2 models omp lists (check taskAutoLand.qa.model)",
+				"warn config model: old/preset-lane is not among the 2 models omp lists (check presets.work.laneModels.low)",
+				"warn config model: old/preset is not among the 2 models omp lists (check presets.work.model)",
+				"warn config model: anthropic/claude-opus-5-5:bogus is not among the 2 models omp lists (check presets.badSuffix.model)",
+				"warn config model: old/agy-fb is not among the 2 models omp lists (check agyAccounts.fallbackModel)",
+				"warn config model: old/judge is not among the 2 models omp lists (check modelRoles.judge)",
+			]);
+			lines = [];
+			checkOmpConfigModels(config, [], warn, "old/judge");
+			expect(lines).toEqual([]);
+		});
+
+		test("omp doctor warns on missing auxiliary and judge models without failing exit code", async () => {
+			setConfigKey("model", "anthropic/claude-ok");
+			setConfigKey("lanes", { models: { low: "old/low-model" } });
+			setConfigKey("council", { models: ["anthropic/claude-ok", "old/council-model"] });
+			writeOverlay("modelRoles:\n  judge: old/judge-model\n");
+			probedOmp('{"models":[{"provider":"anthropic","id":"claude-ok"}]}', '{"modelRoles":{"value":{}}}');
+			const out = await childDoctorLines("model");
+			expect(out).toContain("ok omp model: anthropic/claude-ok");
+			expect(out).toContain(
+				"warn config model: old/low-model is not among the 1 models omp lists (check lanes.models.low)",
+			);
+			expect(out).toContain(
+				"warn config model: old/council-model is not among the 1 models omp lists (check council.models)",
+			);
+			expect(out).toContain(
+				"warn config model: old/judge-model is not among the 1 models omp lists (check modelRoles.judge)",
+			);
+			expect(await childDoctorLines(" omp judge: ")).toEqual(["ok omp judge: old/judge-model"]);
+		}, 60_000);
+
+		test("agy doctor checks agy model with effort suffix, warns on missing/unreadable models and fallbackModel", async () => {
+			const accountsDir = join(home.dir, "agy-accounts");
+			mkdirSync(accountsDir);
+			writeFileSync(join(accountsDir, "order"), "default\n");
+			const agyBin = fakeAgy(
+				'case "$1" in\n--version) echo "agy 1.5.16" ;;\nmodels) printf "gemini-4-neon\\tGemini Neon\\n" ;;\nesac',
+			);
+			setConfigKey("agent", "agy");
+			setConfigKey("agyExecutable", agyBin);
+			setConfigKey("agyAccounts", { dir: accountsDir, fallbackModel: "old/fallback-model" });
+			setConfigKey("model", "agy/gemini-4-neon-high");
+			probedOmp('{"models":[{"provider":"anthropic","id":"claude-ok"}]}', '{"modelRoles":{"value":{}}}');
+			const okOut = (await runOffline()).out;
+			expect(okOut).toContain("ok agy model: agy/gemini-4-neon-high");
+			expect(okOut).toContain(
+				"warn config model: old/fallback-model is not among the 1 models omp lists (check agyAccounts.fallbackModel)",
+			);
+
+			const configPath = setConfigKey("model", "agy/retired-model");
+			const missingOut = (await runOffline()).out;
+			expect(missingOut).toContain(
+				`warn agy model: agy/retired-model is not among the 1 models agy lists (check "model" in ${configPath})`,
+			);
+
+			fakeAgy('case "$1" in\n--version) echo "agy 1.5.16" ;;\nmodels) echo "auth expired" >&2; exit 1 ;;\nesac');
+			const errOut = (await runOffline()).out;
+			expect(errOut).toContain("warn agy model: 확인 불가 (agy models exited 1: auth expired)");
+		});
 	});
 
 	describe("doctor: code rollback journal", () => {
