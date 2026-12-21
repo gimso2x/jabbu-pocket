@@ -1015,6 +1015,35 @@ describe("recovery", () => {
 		expect(drivers.flatMap((d) => d.calls).filter((call) => call.startsWith("prompt:"))).toHaveLength(1);
 	});
 
+	test("a message held by the restart drain waits behind the resume row, whose 직전 턴 is the cut one", async () => {
+		const { opRef } = await dispatchedTurn("m1", "A 저장소 배포", { finish: false });
+		store.recordInbound({ originKey: ORIGIN, platformMessageId: "m2", textRef: "B 문서 요약", threadRef: "t-m2" });
+		writeCut([{ originKey: ORIGIN, opRef }]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		drivers.length = 0;
+		const router = new OriginRouter({
+			timezone: "Asia/Seoul",
+			store,
+			clock,
+			sessionsRoot: join(dir, "sessions"),
+			log: log(),
+			statusProvider: () => "status",
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
+				drivers.push(driver);
+				return driver;
+			},
+		});
+		await router.mailbox(ORIGIN).resumePending();
+		const sent = drivers.flatMap((d) => d.calls).filter((call) => /^(prompt|steer):/.test(call));
+		await router.close();
+		expect(sent).toHaveLength(2);
+		expect(sent[0]).toStartWith("prompt:");
+		expect(sent[0]).toEndWith(CONTINUE_PROMPT);
+		expect(sent[1]).toStartWith("steer:");
+		expect(sent[1]).toEndWith("B 문서 요약");
+	});
+
 	test("the resume prompt names a cancelled approval card and each repository with a .git/index.lock", async () => {
 		const locked = join(dir, "repo-locked");
 		const clean = join(dir, "repo-clean");
