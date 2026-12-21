@@ -3,13 +3,16 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import {
-	asRecord,
 	CONTROL_CHARS,
 	type ConfigWarning,
 	checkTopModel,
+	definedOnly,
 	invalid,
 	OMP_THINKING_LEVELS,
+	optionalBool,
 	optionalString,
+	recordAt,
+	rejectUnknownKeys,
 } from "./config-validate";
 
 /** `thinking` levels the agy driver accepts (`thought_level` values of agy 1.5.16; a model may offer fewer, or none). */
@@ -65,18 +68,14 @@ export function agyExecutableOf(configPath: string, root: Record<string, unknown
 /** `agyAccounts`: `{ dir, appDataPrefix?, statePath?, autoResumeMidTurn?, fallbackModel? }`; expands `~/` in `dir`/`statePath` and refuses unsafe paths. */
 export function agyAccountsOf(configPath: string, value: unknown): AgyAccountsConfig | undefined {
 	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "agyAccounts");
-	for (const key of Object.keys(record)) {
-		if (
-			key !== "dir" &&
-			key !== "appDataPrefix" &&
-			key !== "statePath" &&
-			key !== "autoResumeMidTurn" &&
-			key !== "fallbackModel"
-		)
-			invalid(configPath, `agyAccounts.${key}`);
-	}
+	const record = recordAt(configPath, value, "agyAccounts");
+	rejectUnknownKeys(configPath, record, "agyAccounts", [
+		"dir",
+		"appDataPrefix",
+		"statePath",
+		"autoResumeMidTurn",
+		"fallbackModel",
+	]);
 	const dir = resolveUserDir(configPath, "agyAccounts.dir", record.dir);
 	const appDataPrefix = record.appDataPrefix;
 	if (
@@ -87,10 +86,7 @@ export function agyAccountsOf(configPath: string, value: unknown): AgyAccountsCo
 	}
 	const statePath =
 		record.statePath === undefined ? undefined : resolveUserFile(configPath, "agyAccounts.statePath", record.statePath);
-	const autoResumeMidTurn = record.autoResumeMidTurn;
-	if (autoResumeMidTurn !== undefined && typeof autoResumeMidTurn !== "boolean") {
-		invalid(configPath, "agyAccounts.autoResumeMidTurn");
-	}
+	const autoResumeMidTurn = optionalBool(configPath, record, "autoResumeMidTurn", "agyAccounts.autoResumeMidTurn");
 	const fallbackModel = record.fallbackModel;
 	if (fallbackModel !== undefined) {
 		const slash = typeof fallbackModel === "string" ? fallbackModel.indexOf("/") : -1;
@@ -104,20 +100,13 @@ export function agyAccountsOf(configPath: string, value: unknown): AgyAccountsCo
 			invalid(configPath, "agyAccounts.fallbackModel");
 		}
 	}
-	return {
-		dir,
-		...(appDataPrefix === undefined ? {} : { appDataPrefix }),
-		...(statePath === undefined ? {} : { statePath }),
-		...(autoResumeMidTurn === undefined ? {} : { autoResumeMidTurn }),
-		...(fallbackModel === undefined ? {} : { fallbackModel }),
-	};
+	return { dir, ...definedOnly({ appDataPrefix, statePath, autoResumeMidTurn, fallbackModel }) };
 }
 
 /** `dashboard.usageLimits`: validates `omp`, `agy`, `agyAccount`, and optional `agyAccountsDir` (`~/` expanded). */
 export function usageLimitsOf(configPath: string, value: unknown): DashboardUsageLimitsConfig | undefined {
 	if (value === undefined) return undefined;
-	const limits = asRecord(value);
-	if (limits === undefined) invalid(configPath, "dashboard.usageLimits");
+	const limits = recordAt(configPath, value, "dashboard.usageLimits");
 	if (limits.omp !== undefined && !(Array.isArray(limits.omp) && limits.omp.every(argvOk))) {
 		invalid(configPath, "dashboard.usageLimits.omp");
 	}
@@ -129,17 +118,13 @@ export function usageLimitsOf(configPath: string, value: unknown): DashboardUsag
 		limits.agyAccountsDir === undefined
 			? undefined
 			: resolveUserDir(configPath, "dashboard.usageLimits.agyAccountsDir", limits.agyAccountsDir);
-	for (const key of Object.keys(limits)) {
-		if (key !== "omp" && key !== "agy" && key !== "agyAccount" && key !== "agyAccountsDir") {
-			invalid(configPath, `dashboard.usageLimits.${key}`);
-		}
-	}
-	return {
-		...(limits.omp === undefined ? {} : { omp: limits.omp as string[][] }),
-		...(limits.agy === undefined ? {} : { agy: limits.agy as string[] }),
-		...(limits.agyAccount === undefined ? {} : { agyAccount: limits.agyAccount as string[] }),
-		...(agyAccountsDir === undefined ? {} : { agyAccountsDir }),
-	};
+	rejectUnknownKeys(configPath, limits, "dashboard.usageLimits", ["omp", "agy", "agyAccount", "agyAccountsDir"]);
+	return definedOnly({
+		omp: limits.omp as string[][] | undefined,
+		agy: limits.agy as string[] | undefined,
+		agyAccount: limits.agyAccount as string[] | undefined,
+		agyAccountsDir,
+	});
 }
 
 /**

@@ -1,4 +1,4 @@
-import { profileExportLines } from "../ops/host-health";
+import { profileExportLines } from "../core/remote-shell";
 import { remoteShellQuote } from "./omp";
 
 /** The remote runner script: drains the pending prompt queue through `omp -p` under a flock. */

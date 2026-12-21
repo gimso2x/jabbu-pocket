@@ -43,7 +43,7 @@ export interface PeerHealthInfo {
 }
 
 /** One alerted incident read from the primary or a peer install's `jabbu.db`. */
-export interface PeerAlertInfo {
+export interface AlertInfo {
 	install?: string;
 	scope: string;
 	signature: string;
@@ -52,6 +52,7 @@ export interface PeerAlertInfo {
 	incidentId: number;
 	firstAt: string;
 	status: string;
+	/** `gate:<name>` rows only: that gate in this snapshot's `gates`; `unknown` when gates failed or lack it. */
 	gateState?: GateState | "unknown";
 }
 
@@ -178,7 +179,7 @@ export function readPeerHealth(
 
 /**
  * Reads this bot and every peer install as one equal list: a synthetic primary entry (`workspaceDir` unused by
- * {@link readPeerHealth}) joins the peers, so the `시스템` view shows them with the same shape and labels.
+ * {@link readPeerHealth}) joins the peers, so both come out with the same shape and labels.
  */
 export function readBotHealth(
 	homeDir: string,
@@ -229,7 +230,7 @@ export function readInstallAlerts(
 	iso: (ms: number) => string,
 	getGates: () => readonly Gate[] | undefined,
 	install?: string,
-): PeerAlertInfo[] {
+): AlertInfo[] {
 	const rows = db
 		.query(
 			"SELECT incident_id, scope, signature, status, count, first_at, last_at FROM alert_incidents WHERE status = 'alerted' ORDER BY last_at DESC",
@@ -275,8 +276,8 @@ export function readPeerAlerts(
 	now: number,
 	iso: (ms: number) => string,
 	collect: (options: GatesOptions) => Gate[],
-): PeerAlertInfo[] {
-	const out: PeerAlertInfo[] = [];
+): AlertInfo[] {
+	const out: AlertInfo[] = [];
 	for (const peer of peers) {
 		// A remote peer's jabbu.db is not on this host's filesystem; its alerts arrive through the ssh peer view.
 		if (peer.ssh !== undefined) continue;

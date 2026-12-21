@@ -10,7 +10,6 @@ import {
 	HOST_CHECKS_TTL_MS,
 	type HostCheckHost,
 	type HostChecksInfo,
-	hostChecksLevel,
 	readHostChecks,
 } from "../src/dashboard/host-checks";
 import { type PeerHealthInfo, readPeerAlerts } from "../src/dashboard/peer-health";
@@ -892,7 +891,6 @@ describe("dashboard-host-checks", () => {
 					.hosts.flatMap((host) => host.issues)
 					.map((issue) => issue.id),
 			).toEqual(["timer-kiro", "repo-risk"]);
-			expect(hostChecksLevel(okChecks(snapshot))).toBe("bad");
 			expect(JSON.stringify(snapshot)).not.toContain(SECRET);
 		});
 
@@ -910,7 +908,7 @@ describe("dashboard-host-checks", () => {
 	});
 
 	describe("AC-3: offline host and skipped-only", () => {
-		test("online:false is 보고 끊김 with its stale checks bundled into one line; level warn", async () => {
+		test("online:false is 보고 끊김 with its stale checks bundled into one line", async () => {
 			const report = {
 				generated: NOW / 1000,
 				hosts: [
@@ -928,7 +926,6 @@ describe("dashboard-host-checks", () => {
 			const wsl = hostOf(snapshot, "wsl");
 			expect(wsl).toMatchObject({ online: false, reportAgeMs: 3 * 3600 * 1000, total: 3, okCount: 0 });
 			expect(wsl.issues.map((issue) => issue.state)).toEqual(["stale", "stale", "stale"]);
-			expect(hostChecksLevel(okChecks(snapshot))).toBe("warn");
 		});
 
 		test("skipped checks next to ok ones are ok", async () => {
@@ -946,14 +943,6 @@ describe("dashboard-host-checks", () => {
 			};
 			const snapshot = await buildSnapshot(deps({ config: withOps(), run: fakeRun(json(report)).run }));
 			expect(hostOf(snapshot, SECOND_OCI_HOST)).toMatchObject({ okCount: 1, total: 2, skipped: 1, issues: [] });
-			expect(hostChecksLevel(okChecks(snapshot))).toBe("ok");
-		});
-
-		test("a non-alert failure alone is warn", async () => {
-			const report = threeHosts();
-			report.hosts.splice(0, 1);
-			const snapshot = await buildSnapshot(deps({ config: withOps(), run: fakeRun(json(report)).run }));
-			expect(hostChecksLevel(okChecks(snapshot))).toBe("warn");
 		});
 	});
 
@@ -986,7 +975,6 @@ describe("dashboard-host-checks", () => {
 			);
 			expect(snapshot.hostChecks?.ok).toBe(false);
 			if (snapshot.hostChecks === undefined || snapshot.hostChecks.ok) throw new Error("expected a failed section");
-			expect(hostChecksLevel(snapshot.hostChecks)).toBe("bad");
 			expect(snapshot.hostChecks.error).toContain(reason);
 		});
 	});
