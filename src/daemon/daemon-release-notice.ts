@@ -14,9 +14,9 @@ import {
 	RELEASE_CHECK_FIRST_MS,
 	RELEASE_CHECK_RETRY_MS,
 	RELEASE_NOTICE_FILE,
-	RELEASE_UPDATE_ACTION,
 	releaseNoticeText,
 	releasePageUrl,
+	releaseUpdateActionId,
 } from "../ops/release-notice";
 import type { Runner, RunResult } from "../ops/run-types";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
@@ -98,7 +98,7 @@ export class DaemonReleaseNotice {
 		}
 		const remote = await git("remote", "get-url", "origin");
 		const url = remote.code === 0 ? releasePageUrl(remote.stdout, newest.tag) : undefined;
-		if (!(await this.#post(releaseNoticeText(current, newest.tag, url)))) {
+		if (!(await this.#post(releaseNoticeText(current, newest.tag, url), newest.tag))) {
 			log.warn("release_notice_post_failed", { tag: newest.tag });
 			return false;
 		}
@@ -108,14 +108,14 @@ export class DaemonReleaseNotice {
 	}
 
 	/** Posts the notice with its update button to the owner's notice target; false when there is none or the post failed. */
-	async #post(text: string): Promise<boolean> {
+	async #post(text: string, tag: string): Promise<boolean> {
 		const owner = ownerTarget(this.#ctx, "release_notice");
 		const route = owner === undefined ? undefined : this.#ctx.channels.forConversation(owner.channel);
 		if (route === undefined) return false;
 		try {
 			await route.port.post(route.target, {
 				text,
-				buttons: [{ actionId: RELEASE_UPDATE_ACTION, label: "⬆️ 업데이트", value: text, style: "primary" }],
+				buttons: [{ actionId: releaseUpdateActionId(tag), label: "⬆️ 업데이트", value: text, style: "primary" }],
 			});
 			return true;
 		} catch (error) {
@@ -162,11 +162,17 @@ export interface ReleaseUpdateClick {
 	messageTs?: string | undefined;
 	/** The button's value: the notice text. */
 	value?: string | undefined;
+	/** The stable release tag pinned on the button action id; absent on legacy untagged notices. */
+	tag?: string | undefined;
 	replyEphemeral?: ((text: string) => void) | undefined;
 }
 
 /** Starts the update for `origin`, reporting under `threadRef`: `RestartLauncher.launch` with kind `update`. */
-export type ReleaseUpdateLaunch = (origin: string, threadRef: string) => Promise<{ text: string; launched: boolean }>;
+export type ReleaseUpdateLaunch = (
+	origin: string,
+	threadRef: string,
+	tag?: string,
+) => Promise<{ text: string; launched: boolean }>;
 
 /**
  * The update button: launches `update` with the notice message as the report thread. Launched, the notice is redrawn
@@ -184,7 +190,7 @@ export async function handleReleaseUpdateClick(
 	const platform = route.port.platform;
 	// The report origin names the conversation the notice sits in: the owner's DM, or a channel (alert channel, `!home`).
 	const kind = ctx.store?.getOrigin(`${platform}/dm/${channel}`) === undefined ? "ch" : "dm";
-	const answer = await launch(`${platform}/${kind}/${channel}`, threadRefOf(channel, messageTs));
+	const answer = await launch(`${platform}/${kind}/${channel}`, threadRefOf(channel, messageTs), click.tag);
 	if (answer.launched && click.value !== undefined) {
 		try {
 			await route.port.edit(

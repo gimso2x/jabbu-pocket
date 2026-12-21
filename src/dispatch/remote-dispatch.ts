@@ -22,7 +22,7 @@ export interface RemoteHostDispatchInput {
 	extraForbiddenPaths?: readonly string[];
 	run?: ProcessRunner;
 	recordPrompt?: (input: WorkerPromptInput) => void;
-	gateWork: (text: string, signal: AbortSignal) => Promise<{ suffix: string }>;
+	gateWork: (text: string, signal: AbortSignal, target?: string) => Promise<{ suffix: string }>;
 	/** Clock of the start preflight's host health cache (tests); default wall clock. */
 	now?: () => number;
 	log: {
@@ -52,7 +52,7 @@ export async function remoteHostDispatch(input: RemoteHostDispatchInput): Promis
 		if (!read.ok) return `읽기 실패: ${read.error ?? "unknown"}`;
 		return `▸ ${host}/${name} 최근 출력:\n${redact(read.output ?? "")}`;
 	}
-	const gate = await input.gateWork(task, signal);
+	const gate = await input.gateWork(task, signal, `worker ${host}/${name} (${cwd})`);
 	const existing = await sshRt.exists(sshRow);
 	if (!existing.ok) return `시작 실패: ${existing.error}`;
 	if (existing.exists) {

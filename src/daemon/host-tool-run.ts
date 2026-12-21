@@ -5,6 +5,9 @@ import type { HostToolDef } from "../safety/host-tools";
 import type { Store } from "../store/db";
 
 export const PEER_DISPATCH_DENIED = "피어 봇 턴에서는 jabbu_dispatch를 실행할 수 없습니다";
+/** Peer turns never post approval cards that could block the mailbox waiting on a human. */
+export const PEER_APPROVAL_DENIED =
+	"피어 봇 턴에서는 jabbu_request_approval을 실행할 수 없습니다. 승인 없이 진행하지 말고, 건너뛴 작업과 이유를 최종 답변 끝에 적으세요.";
 /** Autonomous turns (injected/cron/auto follow-ups, peer rows) never get a secret modal card. */
 export const AUTONOMOUS_SECRET_DENIED =
 	"오너가 보낸 글이 아닌 턴(자동 후속·피어 봇)에서는 jabbu_request_secret을 실행할 수 없습니다";
@@ -90,6 +93,9 @@ export function runHostTool<T>(
 	if (options?.toolName === "jabbu_dispatch" && turnAutonomyOf(options.store, mailbox, originKey).peer) {
 		return Promise.reject(new Error(PEER_DISPATCH_DENIED));
 	}
+	if (options?.toolName === "jabbu_request_approval" && turnAutonomyOf(options.store, mailbox, originKey).peer) {
+		return Promise.reject(new Error(PEER_APPROVAL_DENIED));
+	}
 	if (options?.toolName === "jabbu_request_secret" && turnAutonomyOf(options.store, mailbox, originKey).autonomous) {
 		return Promise.reject(new Error(AUTONOMOUS_SECRET_DENIED));
 	}
@@ -98,7 +104,7 @@ export function runHostTool<T>(
 	return mailbox ? mailbox.trackHostTool(run) : run();
 }
 
-/** Wraps every host tool of `originKey` with turn auditing, stall-pause tracking and peer dispatch guard. */
+/** Wraps every host tool of `originKey` with turn auditing, stall-pause tracking and peer dispatch/approval guards. */
 export function wrapHostTools(
 	tools: readonly HostToolDef[],
 	mailbox: OriginMailbox | undefined,

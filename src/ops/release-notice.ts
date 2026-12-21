@@ -10,8 +10,28 @@ export const RELEASE_CHECK_FIRST_MS = 10 * 60_000;
 export const RELEASE_CHECK_EVERY_MS = 24 * 60 * 60_000;
 export const RELEASE_CHECK_RETRY_MS = 60 * 60_000;
 
-/** Action id of the notice's update button; its value is the notice text, so a click can redraw the notice without it. */
+/** Action id prefix of the notice's update button; new notices append `:<vX.Y.Z>` to pin the announced tag. */
 export const RELEASE_UPDATE_ACTION = "release:update";
+
+/** Whether `tag` is a stable release tag (`vX.Y.Z`). */
+export function isStableReleaseTag(tag: string): boolean {
+	return STABLE_TAG.test(tag);
+}
+
+/** Button action id pinned to a specific stable release tag. */
+export function releaseUpdateActionId(tag: string): string {
+	if (!isStableReleaseTag(tag)) throw new Error(`invalid release tag: ${tag}`);
+	return `${RELEASE_UPDATE_ACTION}:${tag}`;
+}
+
+/** Parses a release update button action id: `{ tag }` for pinned tags, `{}` for legacy untagged buttons, else undefined. */
+export function parseReleaseUpdateActionId(actionId: string): { tag?: string | undefined } | undefined {
+	if (actionId === RELEASE_UPDATE_ACTION) return {};
+	const prefix = `${RELEASE_UPDATE_ACTION}:`;
+	if (!actionId.startsWith(prefix)) return undefined;
+	const tag = actionId.slice(prefix.length);
+	return isStableReleaseTag(tag) ? { tag } : undefined;
+}
 
 /** `<home>/release-notice.json`: the newest tag already announced (`{"announced":"vX.Y.Z"}`). */
 export const RELEASE_NOTICE_FILE = "release-notice.json";

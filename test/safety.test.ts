@@ -702,6 +702,47 @@ describe("ApprovalBroker", () => {
 			await result;
 		}
 	});
+
+	test("a none-ish `external` does not suppress GitHub publish detection", async () => {
+		for (const external of ["없음", "없습니다", "해당 없음", "none", "N/A"]) {
+			for (const action of ["gh issue create --repo a/b --title x", "gh pr create --title x"]) {
+				transport = new ButtonTransport();
+				broker = make();
+				const result = broker.request(CHANNEL, "게시", undefined, { external, action });
+				await transport.shown.promise;
+				const text = createdContent();
+				expect(text.startsWith("🌐 외부 공개 승인 요청\n"), `${external} / ${action}`).toBe(true);
+				expect(text, `${external} / ${action}`).toContain("• 🌐 외부 공개: GitHub에 게시합니다.");
+				timers.fireAll();
+				await result;
+			}
+		}
+	});
+
+	test("gh -R/--repo before subcommand and release delete are flagged as external; read-only stays plain", async () => {
+		for (const action of [
+			"gh pr -R owner/repo create --title x",
+			"gh --repo=owner/repo issue comment 1",
+			"gh -R owner/repo pr merge 1",
+			"gh release delete v1.0.0",
+			"gh release -R owner/repo delete v1.0.0",
+		]) {
+			transport = new ButtonTransport();
+			broker = make();
+			const result = broker.request(CHANNEL, "GitHub 작업", undefined, { action });
+			await transport.shown.promise;
+			expect(createdContent().startsWith("🌐 외부 공개 승인 요청\n"), action).toBe(true);
+			timers.fireAll();
+			await result;
+		}
+		transport = new ButtonTransport();
+		broker = make();
+		const plain = broker.request(CHANNEL, "조회", undefined, { action: "gh pr -R owner/repo view 1" });
+		await transport.shown.promise;
+		expect(createdContent().startsWith("🔐 승인 요청\n")).toBe(true);
+		timers.fireAll();
+		await plain;
+	});
 });
 
 describe("host tools", () => {
@@ -974,6 +1015,21 @@ describe("host tools", () => {
 			const file = join(workspaceDir, "cookie.txt");
 			writeFileSync(file, `token ${["xo", "xc-", "1234567890", "-abcdefghijKLMNOP"].join("")}\n`);
 			expect(() => readUploadable(file, deps())).toThrow(/token-like secret/);
+		});
+
+		test("(f) a file holding a URL-encoded xoxd- cookie or dotted xoxe.xoxp- token is refused", () => {
+			const encoded = join(workspaceDir, "xoxd-cookie.txt");
+			writeFileSync(encoded, `d=${["xo", "xd-", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D"].join("")}\n`);
+			expect(() => readUploadable(encoded, deps())).toThrow(/token-like secret/);
+			const rotating = join(workspaceDir, "xoxe-rotating.txt");
+			writeFileSync(rotating, `tok=${["xo", "xe.", "xo", "xp-1-Mi0yLTEyMzQ1Njc4"].join("")}\n`);
+			expect(() => readUploadable(rotating, deps())).toThrow(/token-like secret/);
+		});
+
+		test("(g) a file holding only a plain percent-encoded URL passes", () => {
+			const urlFile = join(workspaceDir, "url.txt");
+			writeFileSync(urlFile, "https://example.com/a%2Fb+c=d\n");
+			expect(readUploadable(urlFile, deps()).path).toBe(urlFile);
 		});
 	});
 

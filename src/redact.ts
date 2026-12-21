@@ -34,14 +34,22 @@ const WEBHOOK_URL_SHAPES =
 	"https?://hooks\\.slack\\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]+|https?://(?:(?:canary|ptb)\\.)?discord(?:app)?\\.com/api/(?:webhooks)/\\d+/[A-Za-z0-9_-]+";
 
 /**
- * xox[a-z]- (Slack bot/user/app/refresh/client/cookie tokens), xapp-, sk-ant-, sk-, GitHub tokens
+ * Slack tokens: browser cookie (`xoxd-`, URL-encoded or raw base64 body of 10+ chars, ahead of the generic branch so
+ * `%+/=` never splits it), dotted rotating tokens (`xoxe.xoxp-…`), standard `xox<letter>-` tokens, and `xapp-`.
+ */
+const SLACK_TOKEN_SHAPES =
+	"(?<![A-Za-z0-9_])xoxd-[A-Za-z0-9%+/=_-]{10,}|(?<![A-Za-z0-9_])xoxe\\.xox[a-z]-[A-Za-z0-9_-]*|xox[a-z]-[A-Za-z0-9_-]*|xapp-[A-Za-z0-9_-]*";
+
+/**
+ * xox[a-z]- (Slack bot/user/app/refresh/client/cookie tokens, including URL-encoded xoxd- and dotted xoxe.xox*-),
+ * xapp-, sk-ant-, sk-, GitHub tokens
  * (ghp_/gho_/ghu_/ghs_/ghr_, fine-grained github_pat_), Discord bot tokens, Entra client secrets, cloud keys, webhook
  * URLs and PEM private key blocks as one regex source. `sk-` needs a non-alphanumeric left edge so words like
  * "task-1" or "risk-free" survive; `skRun` is the quantifier of the key body after `sk-` / `sk-ant-`, the only part
  * the upload check (`safety/host-tools.ts`) sets differently.
  */
 export const secretShapes = (skRun: string): string =>
-	`${PEM_PRIVATE_KEY_SHAPE}|${WEBHOOK_URL_SHAPES}|xox[a-z]-[A-Za-z0-9_-]*|xapp-[A-Za-z0-9_-]*|(?<![A-Za-z0-9])sk-(?:ant-)?[A-Za-z0-9_-]${skRun}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|${CLOUD_KEY_SHAPES}|${DISCORD_TOKEN_SHAPE}|${ENTRA_SECRET_SHAPE}|${GOOGLE_OAUTH_TOKEN_SHAPE}`;
+	`${PEM_PRIVATE_KEY_SHAPE}|${WEBHOOK_URL_SHAPES}|${SLACK_TOKEN_SHAPES}|(?<![A-Za-z0-9])sk-(?:ant-)?[A-Za-z0-9_-]${skRun}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|${CLOUD_KEY_SHAPES}|${DISCORD_TOKEN_SHAPE}|${ENTRA_SECRET_SHAPE}|${GOOGLE_OAUTH_TOKEN_SHAPE}`;
 const SECRET_PATTERN = new RegExp(secretShapes("+"), "g");
 
 export type Redactor = (text: string) => string;

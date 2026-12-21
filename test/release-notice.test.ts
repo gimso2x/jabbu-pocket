@@ -11,7 +11,9 @@ import { createLogger } from "../src/log";
 import { CODE_ROLLBACK_JOURNAL } from "../src/ops/apply";
 import {
 	isNewerVersion,
+	isStableReleaseTag,
 	newestStableRelease,
+	parseReleaseUpdateActionId,
 	RELEASE_CHECK_EVERY_MS,
 	RELEASE_CHECK_FIRST_MS,
 	RELEASE_CHECK_RETRY_MS,
@@ -19,6 +21,7 @@ import {
 	RELEASE_UPDATE_ACTION,
 	releaseNoticeText,
 	releasePageUrl,
+	releaseUpdateActionId,
 } from "../src/ops/release-notice";
 import type { RunResult } from "../src/ops/run-types";
 import { redact } from "../src/redact";
@@ -68,6 +71,21 @@ describe("release-notice: model-free parts", () => {
 			"🆕 새 버전이 나왔습니다: v0.2.19 → v0.2.21\n버튼을 누르면 설치하고 재시작합니다.",
 		);
 	});
+
+	test("release update action ids pin stable tags, keep legacy untagged compatibility and reject malformed tags", () => {
+		expect(isStableReleaseTag("v0.2.21")).toBe(true);
+		expect(isStableReleaseTag("v0.2.21-rc.1")).toBe(false);
+		expect(isStableReleaseTag("0.2.21")).toBe(false);
+		expect(releaseUpdateActionId("v0.2.21")).toBe(`${RELEASE_UPDATE_ACTION}:v0.2.21`);
+		expect(() => releaseUpdateActionId("v0.2.21-rc.1")).toThrow(/invalid release tag/);
+		expect(() => releaseUpdateActionId("--no-code-rollback")).toThrow(/invalid release tag/);
+		expect(parseReleaseUpdateActionId(`${RELEASE_UPDATE_ACTION}:v0.2.21`)).toEqual({ tag: "v0.2.21" });
+		expect(parseReleaseUpdateActionId(RELEASE_UPDATE_ACTION)).toEqual({});
+		expect(parseReleaseUpdateActionId(`${RELEASE_UPDATE_ACTION}:`)).toBeUndefined();
+		expect(parseReleaseUpdateActionId(`${RELEASE_UPDATE_ACTION}:v0.2.21-rc.1`)).toBeUndefined();
+		expect(parseReleaseUpdateActionId(`${RELEASE_UPDATE_ACTION}:--no-code-rollback`)).toBeUndefined();
+		expect(parseReleaseUpdateActionId("jabbu:approval:approve:c:1")).toBeUndefined();
+	});
 });
 
 describe("release-notice: daemon check", () => {
@@ -81,11 +99,12 @@ describe("release-notice: daemon check", () => {
 	let lsRemoteRc: number;
 	let postOk: boolean;
 	let posts: Array<{ target: PostTarget; msg: OutboundMessage }>;
-	/** `<channel>|<text>` of each posted notice, after checking it carries the update button with its own text. */
-	const notices = (): string[] =>
-		posts.map(({ target, msg }) => {
+	/** `<channel>|<text>` of each posted notice, after checking it carries the update button pinned to its tag. */
+	const notices = (expectedTags: readonly string[] = ["v0.2.21"]): string[] =>
+		posts.map(({ target, msg }, index) => {
+			const tag = expectedTags[index] ?? expectedTags.at(-1) ?? "v0.2.21";
 			expect(msg.buttons).toEqual([
-				{ actionId: RELEASE_UPDATE_ACTION, label: "⬆️ 업데이트", value: msg.text, style: "primary" },
+				{ actionId: releaseUpdateActionId(tag), label: "⬆️ 업데이트", value: msg.text, style: "primary" },
 			]);
 			return `${target.conversationId}|${msg.text}`;
 		});
@@ -175,8 +194,9 @@ describe("release-notice: daemon check", () => {
 		// A newer tag the day after is announced.
 		tags += `${sha(3)}\trefs/tags/v0.2.22\n`;
 		await tickAt(start + RELEASE_CHECK_FIRST_MS + 2 * RELEASE_CHECK_EVERY_MS);
-		expect(notices()).toHaveLength(2);
-		expect(notices()[1]).toContain("v0.2.19 → v0.2.22");
+		const both = notices(["v0.2.21", "v0.2.22"]);
+		expect(both).toHaveLength(2);
+		expect(both[1]).toContain("v0.2.19 → v0.2.22");
 		expect(announced()).toEqual({ announced: "v0.2.22" });
 	});
 
@@ -233,7 +253,7 @@ describe("release-notice: update button", () => {
 
 	let edits: Array<{ ref: MessageRef; msg: OutboundMessage }>;
 	let ephemeral: string[];
-	let launches: Array<[string, string]>;
+	let launches: Array<[string, string, string | undefined]>;
 	let dmOrigins: Set<string>;
 
 	const ctxOf = (): DaemonContext => {
@@ -249,14 +269,20 @@ describe("release-notice: update button", () => {
 		} as unknown as DaemonContext;
 	};
 
-	const click = (answer: { text: string; launched: boolean }) =>
+	const click = (answer: { text: string; launched: boolean }, tag?: string) =>
 		handleReleaseUpdateClick(
 			ctxOf(),
-			async (origin, threadRef) => {
-				launches.push([origin, threadRef]);
+			async (origin, threadRef, launchedTag) => {
+				launches.push([origin, threadRef, launchedTag]);
 				return answer;
 			},
-			{ channel: CHANNEL, messageTs: NOTICE_ID, value: NOTICE, replyEphemeral: (text) => void ephemeral.push(text) },
+			{
+				channel: CHANNEL,
+				messageTs: NOTICE_ID,
+				value: NOTICE,
+				...(tag === undefined ? {} : { tag }),
+				replyEphemeral: (text) => void ephemeral.push(text),
+			},
 		);
 
 	beforeEach(() => {
@@ -267,8 +293,8 @@ describe("release-notice: update button", () => {
 	});
 
 	test("a launched update redraws the notice with the answer and without the button; the notice is the report thread", async () => {
-		await click({ text: "🔄 업데이트를 접수했습니다(update-x).", launched: true });
-		expect(launches).toEqual([[`discord/ch/${CHANNEL}`, `${CHANNEL}:${NOTICE_ID}`]]);
+		await click({ text: "🔄 업데이트를 접수했습니다(update-x).", launched: true }, "v0.2.21");
+		expect(launches).toEqual([[`discord/ch/${CHANNEL}`, `${CHANNEL}:${NOTICE_ID}`, "v0.2.21"]]);
 		expect(edits).toEqual([
 			{
 				ref: { platform: "discord", conversationId: CHANNEL, messageId: NOTICE_ID },
@@ -280,6 +306,7 @@ describe("release-notice: update button", () => {
 
 	test("a refused update keeps the button and tells only the owner why", async () => {
 		await click({ text: "이미 재시작이 진행 중입니다(apply-x)", launched: false });
+		expect(launches).toEqual([[`discord/ch/${CHANNEL}`, `${CHANNEL}:${NOTICE_ID}`, undefined]]);
 		expect(edits).toEqual([]);
 		expect(ephemeral).toEqual(["이미 재시작이 진행 중입니다(apply-x)"]);
 	});
@@ -287,6 +314,6 @@ describe("release-notice: update button", () => {
 	test("a notice in the owner's DM reports to the DM origin", async () => {
 		dmOrigins.add(`discord/dm/${CHANNEL}`);
 		await click({ text: "🔄", launched: true });
-		expect(launches).toEqual([[`discord/dm/${CHANNEL}`, `${CHANNEL}:${NOTICE_ID}`]]);
+		expect(launches).toEqual([[`discord/dm/${CHANNEL}`, `${CHANNEL}:${NOTICE_ID}`, undefined]]);
 	});
 });

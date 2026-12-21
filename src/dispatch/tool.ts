@@ -93,6 +93,7 @@ export async function gateHandoff(
 	deps: Pick<DispatchToolDeps, "originKey" | "approve" | "log" | "extraDenyCommands"> & { afterApproval?: () => void },
 	text: string,
 	signal: AbortSignal,
+	target?: string,
 ): Promise<{ suffix: string; approved: boolean }> {
 	const denyGlobs = deps.extraDenyCommands?.();
 	const scan = scanHandoffBrief(text, denyGlobs !== undefined && denyGlobs.length > 0 ? { denyGlobs } : {});
@@ -113,12 +114,17 @@ export async function gateHandoff(
 	const rest = scan.findings.filter((finding) => finding.severity !== "high_risk");
 	const rules = [...new Set([...high.map((finding) => finding.rule), ...(scan.truncated ? ["truncated"] : [])])];
 	deps.log.warn("dispatch_risk_high", { origin, rules });
+	const cleanTarget = target?.trim();
+	const impact =
+		cleanTarget === undefined || cleanTarget === ""
+			? "승인하면 이 지시문이 사람 없이 워커에서 실행됩니다"
+			: `실행 대상: ${redact(cleanTarget)}\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다`;
 	const detail: ApprovalDetail = {
 		action: [...high, ...rest]
 			.slice(0, 5)
 			.map((finding) => `L${finding.line} ${finding.rule}: ${redact(finding.excerpt)}`)
 			.join("\n"),
-		impact: "승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
+		impact,
 	};
 	const summary = scan.truncated
 		? "워커 위임 지시문이 64KiB를 넘어 끝까지 검사하지 못했습니다"
@@ -189,10 +195,14 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 	 * The one gate every work-sending branch passes: the handoff risk scan of its brief (no brief → nothing to scan).
 	 * Only a high_risk brief asks the owner; a peer bot having written in the thread asks nothing more (owner, 11-09).
 	 */
-	function gateWork(text: string | undefined, signal: AbortSignal): Promise<{ suffix: string; approved: boolean }> {
+	function gateWork(
+		text: string | undefined,
+		signal: AbortSignal,
+		target?: string,
+	): Promise<{ suffix: string; approved: boolean }> {
 		return text === undefined || text === ""
 			? Promise.resolve(CLEAR_GATE)
-			: gateHandoff({ ...deps, afterApproval: refuseIfFrozen }, text, signal);
+			: gateHandoff({ ...deps, afterApproval: refuseIfFrozen }, text, signal, target);
 	}
 
 	async function executeDispatch(params: Record<string, unknown>, signal: AbortSignal): Promise<string> {
@@ -257,7 +267,15 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		}
 
 		if (task === undefined || task === "") throw new Error("task is required");
-		const gate = await gateWork(task, signal);
+		const pool = deps.dispatchPool?.();
+		const canOffload =
+			rawHost !== "local" &&
+			pool?.simpleOffload === true &&
+			Object.values(hosts ?? {}).some((entry) => entry.pool?.enabled === true);
+		const simpleTarget = canOffload
+			? `simple (로컬 또는 오프로드 풀, ${deps.workspaceDir})`
+			: `simple (로컬, ${deps.workspaceDir})`;
+		const gate = await gateWork(task, signal, simpleTarget);
 		const secrets = join(deps.homeDir, "secrets");
 		const result = await runSimpleWithOffload(
 			{
@@ -276,7 +294,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				homeDir: deps.homeDir,
 				workspaceDir: deps.workspaceDir,
 				pinnedLocal: rawHost === "local",
-				dispatchPool: deps.dispatchPool?.(),
+				dispatchPool: pool,
 				dispatchHosts: hosts,
 				hostLoad: deps.offload?.hostLoad,
 				diskHeadroom: deps.offload?.diskHeadroom,

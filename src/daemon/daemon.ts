@@ -596,7 +596,12 @@ export class Daemon {
 			pending: this.#pending,
 			picker: this.#picker,
 			releaseUpdate: (click) =>
-				handleReleaseUpdateClick(this.#ctx, (origin, threadRef) => restart.launch(origin, threadRef, "update"), click),
+				handleReleaseUpdateClick(
+					this.#ctx,
+					(origin, threadRef, tag) =>
+						restart.launch(origin, threadRef, "update", tag === undefined ? undefined : { tag }),
+					click,
+				),
 			monitorRefresh: async (monitorId, replyEphemeral) => {
 				const outcome = await monitors.refresh(monitorId);
 				await replyEphemeral?.(refreshReply(outcome));

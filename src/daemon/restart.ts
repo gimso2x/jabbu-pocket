@@ -19,6 +19,7 @@ import {
 } from "../ops/apply";
 import { APPLY_LOCK_FILE, parseApplyLock } from "../ops/apply-lock";
 import { backupStamp } from "../ops/backup";
+import { isStableReleaseTag } from "../ops/release-notice";
 import type { Runner } from "../ops/run-types";
 import { readRegularText } from "../ops/stamp";
 import { withNoUserSessionHint } from "../ops/user-session";
@@ -107,25 +108,37 @@ export class RestartLauncher {
 	}
 
 	/** The answer line of one `!restart` (or the release notice's update button) from `originKey`, in `threadRef`. */
-	async request(originKey: string, threadRef: string, kind: LaunchKind): Promise<string> {
-		return (await this.launch(originKey, threadRef, kind)).text;
+	async request(
+		originKey: string,
+		threadRef: string,
+		kind: LaunchKind,
+		options?: { tag?: string | undefined },
+	): Promise<string> {
+		return (await this.launch(originKey, threadRef, kind, options)).text;
 	}
 
 	/** `request` plus whether a unit was started (the update button then takes itself off the notice). */
-	async launch(originKey: string, threadRef: string, kind: LaunchKind): Promise<{ text: string; launched: boolean }> {
+	async launch(
+		originKey: string,
+		threadRef: string,
+		kind: LaunchKind,
+		options?: { tag?: string | undefined },
+	): Promise<{ text: string; launched: boolean }> {
 		const { log } = this.#deps;
 		const now = this.#deps.now();
 		// Taken before the first await: two launches from different conversations never both pass the checks.
 		if (this.#launch !== undefined && now - this.#launch.at < RESTART_LAUNCH_GUARD_MS)
 			return { text: inProgress(this.#launch.what), launched: false };
 		this.#launch = { what: "접수 중", at: now };
+		const tag = kind === "update" ? options?.tag : undefined;
 		let launched = false;
 		try {
-			const answer = await this.#launchFor(originKey, threadRef, kind);
+			const answer = await this.#launchFor(originKey, threadRef, kind, options);
 			launched = answer.unit !== undefined;
 			if (answer.unit !== undefined) this.#launch = { what: answer.unit, at: now };
 			log.info(launched ? `${kind}_launched` : `${kind}_refused`, {
 				origin: originKey,
+				...(tag === undefined ? {} : { tag }),
 				...(answer.unit === undefined ? { reason: answer.text } : { unit: answer.unit }),
 			});
 			return { text: answer.text, launched };
@@ -134,9 +147,17 @@ export class RestartLauncher {
 		}
 	}
 
-	async #launchFor(originKey: string, threadRef: string, kind: LaunchKind): Promise<{ text: string; unit?: string }> {
+	async #launchFor(
+		originKey: string,
+		threadRef: string,
+		kind: LaunchKind,
+		options?: { tag?: string | undefined },
+	): Promise<{ text: string; unit?: string }> {
 		const { repoDir, pathEnv, run } = this.#deps;
 		const refused = (reason: string): string => refusedBy(kind, reason);
+		const tag = kind === "update" ? options?.tag : undefined;
+		if (tag !== undefined && !isStableReleaseTag(tag))
+			return { text: refused(`유효하지 않은 릴리즈 태그입니다(${tag})`) };
 		const env = { env: { PATH: pathEnv } };
 		const holder = this.#lockHolder();
 		if (holder !== undefined) return { text: inProgress(`apply-${holder}`) };
@@ -181,7 +202,14 @@ export class RestartLauncher {
 		const bun = findBun(pathEnv, this.#deps.isExecutable);
 		if (bun === undefined) return { text: refused(`bun을 PATH에서 찾지 못했습니다(${pathEnv})`) };
 		const stamp = backupStamp(new Date(this.#deps.now()));
-		const childArgs = [kind === "update" ? "update" : "apply", "--stamp", stamp, "--report-origin", target.origin];
+		const childArgs = [
+			kind === "update" ? "update" : "apply",
+			...(tag === undefined ? [] : ["--tag", tag]),
+			"--stamp",
+			stamp,
+			"--report-origin",
+			target.origin,
+		];
 		if (target.thread !== undefined) childArgs.push("--report-thread", target.thread);
 		childArgs.push("--report-plain");
 		const { unit, argv } = detachedApplyCommand({
@@ -202,7 +230,9 @@ export class RestartLauncher {
 		const turns = this.#deps.turnsRunning();
 		const text = [
 			kind === "update"
-				? `🔄 업데이트를 접수했습니다(update-${stamp}). 가장 새 안정 릴리즈로 옮긴 뒤 재시작합니다.`
+				? tag === undefined
+					? `🔄 업데이트를 접수했습니다(update-${stamp}). 가장 새 안정 릴리즈로 옮긴 뒤 재시작합니다.`
+					: `🔄 업데이트를 접수했습니다(update-${stamp}). ${tag} 릴리즈로 옮긴 뒤 재시작합니다.`
 				: `🔄 재시작을 접수했습니다(apply-${stamp}).`,
 			...(turns ? ["돌고 있는 턴은 최대 5분 기다린 뒤 끊고 재시작 뒤 이어갑니다."] : []),
 			"결과는 이 스레드에 알립니다.",
