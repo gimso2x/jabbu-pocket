@@ -1,10 +1,7 @@
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
-import { profileExportLines } from "../core/remote-shell";
-import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { remoteShellQuote } from "../dispatch/omp";
 import type { ProcessRunner } from "../omp/process-runner-types";
-import { redactThenClip } from "../redact";
-
-export { profileExportLines };
+import { runSshScript } from "./ssh-script";
 
 export const DEFAULT_HEALTH_TTL_MS = 600_000;
 /** After a failed ssh check the host is not asked again for this long, whatever the TTL. */
@@ -126,37 +123,20 @@ export async function checkHostHealth(
 ): Promise<HostHealth> {
 	const now = opts.now ?? Date.now;
 	if (entry.ssh.startsWith("-")) return unreachable(host, entry.ssh, now(), "unsafe ssh target");
-	const timeoutMs = opts.timeoutMs ?? HEALTH_TIMEOUT_MS;
 	const script = buildHostHealthScript({
 		...(opts.cwd === undefined ? {} : { cwd: opts.cwd }),
 		ompBin: entry.ompBin ?? "omp",
 		...(entry.ompProfile === undefined ? {} : { ompProfile: entry.ompProfile }),
 	});
-	const argv = [
-		"ssh",
-		"-o",
-		"BatchMode=yes",
-		"-o",
-		`ConnectTimeout=${Math.max(1, Math.ceil(timeoutMs / 1000))}`,
-		"--",
-		entry.ssh,
-		"bash",
-		"-lc",
-		remoteShellQuote(script),
-	];
-	try {
-		const res = await (opts.run ?? realProcessRunner)(argv, { timeoutMs, env: dispatchEnv(process.env) });
-		const checkedAt = now();
-		if (res.timedOut) return unreachable(host, entry.ssh, checkedAt, "timed out");
-		if (res.code !== 0) {
-			const why = res.stderr?.trim() || res.stdout.trim() || `exit ${res.code}`;
-			return unreachable(host, entry.ssh, checkedAt, redactThenClip(why, 160));
-		}
-		return parseHostHealth(host, entry.ssh, res.stdout, checkedAt);
-	} catch (error) {
-		const why = error instanceof Error ? error.message : String(error);
-		return unreachable(host, entry.ssh, now(), redactThenClip(why, 160));
-	}
+	const res = await runSshScript(entry.ssh, script, {
+		timeoutMs: opts.timeoutMs ?? HEALTH_TIMEOUT_MS,
+		errorChars: 160,
+		...(opts.run === undefined ? {} : { run: opts.run }),
+	});
+	const checkedAt = now();
+	return "error" in res
+		? unreachable(host, entry.ssh, checkedAt, res.error)
+		: parseHostHealth(host, entry.ssh, res.stdout, checkedAt);
 }
 
 export interface HostHealthCache {
