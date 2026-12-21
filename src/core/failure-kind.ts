@@ -69,7 +69,12 @@ export function classifyFailure(reason: string): FailureClassification {
 	if (p.isPayloadTooLarge(reason)) return { kind: "payload_too_large" };
 	if (p.MODEL_REJECTED.test(reason)) return { kind: "model_rejected" };
 	if (p.TOOL_HISTORY_REJECTED.test(reason)) return { kind: "tool_history_rejected" };
-	if (TRANSIENT.test(reason) || p.SERVER_UNAVAILABLE.test(reason) || p.OMP_RPC_BROKEN.test(reason))
+	if (
+		TRANSIENT.test(reason) ||
+		p.SERVER_UNAVAILABLE.test(reason) ||
+		p.OMP_RPC_BROKEN.test(reason) ||
+		p.MALFORMED_PROVIDER_STREAM.test(reason)
+	)
 		return { kind: "transient" };
 	if (p.OMP_SILENT_EXIT.test(reason)) return { kind: "omp_silent_exit" };
 	return { kind: "unknown" };

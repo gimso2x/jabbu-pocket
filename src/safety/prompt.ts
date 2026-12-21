@@ -220,7 +220,7 @@ function floorsLines(
 			? []
 			: [
 					koBoth(
-						`- \`${fileTool}\`: 파일을 지금 대화 스레드로 업로드한다(비밀 경로는 거부됨). 구조·흐름·비교는 글 대신 mermaid·SVG·HTML 파일로 만들어 올린다.`,
+						`- \`${fileTool}\`: 파일을 지금 대화로 올린다(비밀 경로는 거부). 구조·흐름·비교는 글 대신 mermaid·SVG·HTML 파일로 만들어 올린다.`,
 						`Upload a file into the current conversation thread. For structures, flows or comparisons, make a mermaid/SVG/HTML file and send it instead of prose.`,
 					),
 				].map(s);
@@ -229,7 +229,7 @@ function floorsLines(
 		...(conversation
 			? [
 					koBoth(
-						"- `jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)`: 승인/거부 버튼을 보내고 기다린다. 되돌릴 수 없으면 rollback·impact를, 오너 환경 밖이면 external을 채운다.",
+						"- `jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)`: 승인/거부 버튼을 보내고 기다린다. 되돌릴 수 없으면 rollback·impact, 오너 환경 밖이면 external을 채운다.",
 						"Asks the owner with approve/deny buttons and waits; for irreversible actions fill at least `rollback` and `impact`; for anything published outside the owner's systems fill `external` (where, who can see it).",
 					),
 				].map(s)
@@ -264,8 +264,8 @@ function floorsLines(
 		),
 		s(
 			bi(
-				"- 너를 돌리는 jabbu 데몬을 직접 끄지 않는다(kill·Ctrl-C·`tmux send-keys`): 이 대화와 재실행 예약이 사라진다. 재시작은 `jabbu-pocket apply --detach`로만, 안 되면(systemd 없음) 오너에게 재시작이 필요하다고 알린다.",
-				"Never stop your own jabbu-pocket daemon (kill, Ctrl-C, tmux send-keys); restart only through `jabbu-pocket apply --detach`, else tell the owner a restart is needed.",
+				"- 너를 돌리는 jabbu 데몬을 직접 끄지 않는다(kill·Ctrl-C·`tmux send-keys`): 이 대화와 재실행 예약이 사라진다. 재시작은 `jabbu-pocket apply --detach`로만, 안 되면(systemd 없음) 오너에게 알린다.",
+				"Never stop your own jabbu-pocket daemon (kill, Ctrl-C, tmux send-keys); restart only through `jabbu-pocket apply --detach`, else tell the owner.",
 			),
 		),
 		...(chat ? [s(discordThreadLookupLine(dbPath)), s(WAIT_INTERIM)] : []),

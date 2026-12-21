@@ -6,12 +6,16 @@ import { isRecord } from "../omp/type-guards";
 /** Ids json-render would store with `out[id] = …`, where they hit the prototype instead of an own key. */
 const RESERVED_IDS = new Set(["__proto__", "constructor", "prototype"]);
 
+/** The most element visits `repeatIssues` allows; a longer children array is rejected without being scanned. */
+const MAX_REPEAT_VISITS = 4000;
+
 /** The reserved ids the spec uses as its root, an element key or a child reference, each once in order. */
 export function reservedIds(spec: Record<string, unknown>): string[] {
 	const elements = isRecord(spec.elements) ? spec.elements : {};
 	const ids = [spec.root, ...Object.keys(elements)];
 	for (const element of Object.values(elements))
-		if (isRecord(element) && Array.isArray(element.children)) for (const child of element.children) ids.push(child);
+		if (isRecord(element) && Array.isArray(element.children) && element.children.length <= MAX_REPEAT_VISITS)
+			for (const child of element.children) ids.push(child);
 	return [...new Set(ids.filter((id): id is string => typeof id === "string" && RESERVED_IDS.has(id)))];
 }
 
@@ -25,10 +29,19 @@ export function graphIssues(spec: Record<string, unknown>): string[] {
 	const issues = Object.keys(elements)
 		.filter((id) => id.includes("#"))
 		.map((id) => `element id "${id}" must not contain "#"`);
-	// `children` is a list of element ids; a string would be read as one reference per character.
-	for (const [id, element] of Object.entries(elements))
-		if (isRecord(element) && !(Array.isArray(element.children) && element.children.every((c) => typeof c === "string")))
+	// `children` is a list of element ids; a string would be read as one reference per character. An over-limit
+	// array is rejected by `repeatIssues`, so it is not scanned here.
+	for (const [id, element] of Object.entries(elements)) {
+		if (!isRecord(element)) continue;
+		const children = element.children;
+		if (
+			!(
+				Array.isArray(children) &&
+				(children.length > MAX_REPEAT_VISITS || children.every((c) => typeof c === "string"))
+			)
+		)
 			issues.push(`element "${id}": children must be an array of element ids`);
+	}
 	// A `repeat` parent draws its child once per item under `id#n` keys, so that child may also have one plain parent;
 	// two plain parents, or two `repeat` ones (their `id#n` keys collide), would drop content. `reached`: id → via repeat.
 	const reached = new Map<string, { plain: boolean; repeat: boolean }>();
@@ -46,14 +59,12 @@ export function graphIssues(spec: Record<string, unknown>): string[] {
 		else seen.plain = true;
 		reached.set(id, seen);
 		const element = elements[id];
-		if (!isRecord(element) || !Array.isArray(element.children)) continue;
+		if (!isRecord(element) || !Array.isArray(element.children) || element.children.length > MAX_REPEAT_VISITS) continue;
 		const childViaRepeat = viaRepeat || isRecord(element.repeat);
 		for (let i = element.children.length - 1; i >= 0; i--) pending.push([element.children[i], childViaRepeat]);
 	}
 	return [...new Set(issues)];
 }
-
-const MAX_REPEAT_VISITS = 4000;
 
 /**
  * One issue per element whose `repeat` is not an object with a `statePath` pointing at an array of the spec's state:
