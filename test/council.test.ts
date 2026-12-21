@@ -318,12 +318,15 @@ describe("CouncilService", () => {
 				return { ok: true, output: input.stage };
 			},
 		});
+		expect(service.running).toBe(0);
 		await service.request("o1", "t", "Q?");
 		expect(await service.request("o1", "t", "again")).toContain("이미");
 		expect(await service.request("o2", "t", "Q?")).toContain("협의를 시작했습니다");
+		expect(service.running).toBe(2);
 		expect(calls).toEqual([]);
 		release();
 		await service.idle();
+		expect(service.running).toBe(0);
 		expect(await service.request("o1", "t", "after")).toContain("협의를 시작했습니다");
 		release();
 		await service.idle();

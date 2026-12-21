@@ -163,6 +163,11 @@ export class CouncilService {
 		this.#abort.abort();
 	}
 
+	/** 돌고 있는 협의 수. 협의는 데몬 메모리에서만 돌아 재시작이 끊으므로 반영 전 drain이 기다린다. */
+	get running(): number {
+		return this.#running.size;
+	}
+
 	/** 돌고 있는 협의가 모두 끝날 때까지(시험·종료 동기화용). */
 	async idle(): Promise<void> {
 		await Promise.all([...this.#running.values()]);
