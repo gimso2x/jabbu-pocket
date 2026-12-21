@@ -132,6 +132,34 @@ describe("dashboard-assets", () => {
 		});
 	});
 
+	describe("status page at / for browsers", () => {
+		const accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+		test("an HTML client gets the page, also under a prefix; its script may only talk to this server", async () => {
+			heard.length = 0;
+			for (const path of ["/", "/task/"]) {
+				const response = await fetch(`${base}${path}`, { headers: { accept } });
+				expect([path, response.status]).toEqual([path, 200]);
+				expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+				expect(response.headers.get("cache-control")).toBe("no-store");
+				const policy = response.headers.get("content-security-policy") ?? "";
+				expect(policy).toContain("default-src 'none'");
+				expect(policy).toContain("connect-src 'self'");
+				const html = await response.text();
+				expect(html).toContain("api/snapshot?view=page");
+				expect(html).not.toMatch(/\.innerHTML|insertAdjacentHTML|document\.write/);
+			}
+			expect(heard).toEqual([]);
+		});
+
+		test("the page's inline script parses", async () => {
+			const html = await (await fetch(`${base}/`, { headers: { accept } })).text();
+			const script = /<script>\n([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+			expect(script).not.toBe("");
+			expect(() => new Bun.Transpiler({ loader: "js" }).transformSync(script)).not.toThrow();
+		});
+	});
+
 	describe("snapshot usage log (AC-3)", () => {
 		test("api/snapshot?view= is heard as snapshot with the view; a hidden tab as snapshot_hidden", async () => {
 			heard.length = 0;

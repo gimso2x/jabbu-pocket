@@ -22,7 +22,7 @@ export interface DashboardServerOptions {
 	/** Hears a snapshot that could not be built (answered as 500). */
 	onError?: (error: unknown) => void;
 	/**
-	 * Hears one client request: `trace`, `conversation`, `monitor_detail` and `diff`, and the snapshot poll (`snapshot`, or `snapshot_hidden` with `hidden=1`; detail = the optional `view` query). Health, live, the event streams and the API index are not heard. A throw is ignored.
+	 * Hears one client request: `trace`, `conversation`, `monitor_detail` and `diff`, and the snapshot poll (`snapshot`, or `snapshot_hidden` with `hidden=1`; detail = the optional `view` query). Health, live, the event streams, the page and the API index are not heard. A throw is ignored.
 	 */
 	onRequest?: (kind: string, detail?: string) => void;
 	/** `api/turn/<id>/trace`: one turn's waterfall (read per request, never cached); absent = 404 `trace_disabled`. */
@@ -62,7 +62,13 @@ const COMMON_HEADERS = {
 	"x-content-type-options": "nosniff",
 	"referrer-policy": "no-referrer",
 };
-/** `/` answers with this index; the endpoint names are relative to the base path, whatever prefix a tunnel adds. */
+/** The status page: one file without a build step; it reads `api/snapshot` and nothing else. */
+const PAGE_FILE = new URL("page.html", import.meta.url);
+const PAGE_HEADERS = {
+	"content-security-policy":
+		"default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+};
+/** `/` answers with this index unless the client asks for HTML; the endpoint names are relative to the base path, whatever prefix a tunnel adds. */
 const API_INDEX = {
 	ok: true,
 	mode: "api",
@@ -174,7 +180,7 @@ function liveFanout(
 }
 
 /**
- * Read-only: GET and HEAD of the API index, the snapshot JSON, a turn's trace, a monitor's detail, a conversation's
+ * Read-only: GET and HEAD of the status page or API index, the snapshot JSON, a turn's trace, a monitor's detail, a conversation's
  * session and what its running turn is writing (one read or an event stream), and a health line. Nothing here changes any state.
  */
 export function startDashboardServer(options: DashboardServerOptions): Server<undefined> {
@@ -299,7 +305,10 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			}
 			return answer.ok ? jsonReply(answer, 200, head) : jsonReply({ error: answer.error }, 404, head);
 		}
-		if (route.PAGE.test(pathname)) return jsonReply(API_INDEX, 200, head);
+		if (route.PAGE.test(pathname))
+			return request.headers.get("accept")?.includes("text/html")
+				? reply(await Bun.file(PAGE_FILE).text(), "text/html; charset=utf-8", PAGE_HEADERS)
+				: jsonReply(API_INDEX, 200, head);
 		if (!route.SNAPSHOT.test(pathname)) return reply("not found\n", "text/plain; charset=utf-8", {}, 404);
 		const kind = url.searchParams.get("hidden") === "1" ? "snapshot_hidden" : "snapshot";
 		heard(kind, url.searchParams.get("view") || undefined);

@@ -1,7 +1,7 @@
 /**
  * Path patterns of the dashboard server. A tunnel may mount the dashboard under a prefix (`/board/…`); every API route
- * matches with or without one. The JSON API index is `/` or a one-segment prefix only, and never `/api/` or `/healthz/`:
- * any other path ending in `/` is a 404.
+ * matches with or without one. The status page (JSON API index for non-HTML clients) is `/` or a one-segment prefix
+ * only, and never `/api/` or `/healthz/`: any other path ending in `/` is a 404.
  */
 export const PAGE = /^\/(?:(?!(?:api|healthz)\/)[^/]+\/)?$/;
 export const SNAPSHOT = /^\/(?:.*\/)?api\/snapshot$/;
