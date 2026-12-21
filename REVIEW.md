@@ -5,7 +5,7 @@ jabbu-pocket 코드 리뷰·QA 판정 기준이다. 상세 불변식(I1~I29)과 
 ## 규칙 / Rules
 
 - **R-01** · `src/core/mailbox*.ts`, `src/store/transitions.ts`, `src/daemon/recovery.ts`, `src/channel/pump.ts` · 메일박스·전달 불변식(I1~I5, I15~I17, I29)과 `Mailbox.tla` 덮개(`COVERED`)를 깨지 않는다. · 확인: `bun scripts/tla-check.ts --strict && bun scripts/tla-covered.ts`
-- **R-02** · `src/lanes/pr-land*.ts`, `src/lanes/protected-paths.ts` · 자동 착지 불변식(I19)과 보호 구역 위험 하한(L3/L4)을 낮추지 않는다. · 확인: `bun test test/lane-pr-land.test.ts test/protected-paths.test.ts`
+- **R-02** · `src/lanes/pr-land*.ts`, `src/lanes/protected-paths.ts` · 자동 착지 불변식(I19)과 보호 구역 위험 하한(L3/L4)을 낮추지 않는다. · 확인: `bun test test/lane-pr-land-open.test.ts test/lane-pr-land-poll.test.ts test/protected-paths.test.ts`
 - **R-03** · `src/redact.ts`, `src/safety/**`, `src/release/leak-check.ts` · 비밀값 마스킹(I9)과 승인 카드 영속성(I11, I28)을 우회·완화하지 않는다. · 확인: `bun test test/redact.test.ts test/release-leak-check.test.ts test/approval-durable.test.ts`
 - **R-04** · `src/dashboard/**`, `src/daemon/ipc.ts`, `src/lock.ts` · 루프백 전용 바인드·Host 검사·자체 인증 없이 GET/HEAD만 받는 현황판·0600 IPC(I10)를 유지한다. · 확인: `bun test test/dashboard.test.ts test/dashboard-host.test.ts test/lock.test.ts`
 - **R-05** · `src/store/*schema*.ts`, `src/store/schema-version.ts` · DB 스키마 변경 시 `SCHEMA_VERSION`을 1 올리고 이전 시험을 넣는다(I6). · 확인: `bun test test/schema-version.test.ts`

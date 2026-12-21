@@ -974,7 +974,7 @@ describe("done claims are verified by the core", () => {
 		expect(closed?.status).toBe("closed");
 		expect(closed?.meta.sha).toBe(head);
 		expect(closed?.history.at(-1)).toMatchObject({ event: "closed", sha: head });
-		// Closed is not merged yet: ✅ comes with the landing (test/lane-land.test.ts).
+		// Closed is not merged yet: ✅ comes with the landing (test/lane-land-*.test.ts).
 		expect(h.updates(rootTs).at(-1)).toBe("🔍 readme-line");
 		expect(h.updates(lane.meta.statusTs ?? "").at(-1)).toBe("🔍 readme-line · 머지 대기");
 		// The child outlives the closing turn: a landing sent back to work resumes it on a warm prompt cache.
