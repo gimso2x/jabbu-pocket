@@ -446,7 +446,7 @@ describe("simple mode risk gate", () => {
 		const offloadTool = buildTool({
 			workspaceDir: "/h/ws",
 			dispatchPool: () => ({ simpleOffload: true }),
-			dispatchHosts: () => ({ oci2: { ssh: "oci2", workDir: "/srv/work", pool: { enabled: true } } }),
+			dispatchHosts: () => ({ hostb: { ssh: "hostb", workDir: "/srv/work", pool: { enabled: true } } }),
 			approve: async (_summary, detail) => {
 				details.push(detail);
 				return "denied";
