@@ -3,12 +3,17 @@ import { HERDR_RUNTIME_REMOVED, REMOVED_HOST_KEYS, TASK_CONFIG_REMOVED } from ".
 import {
 	asRecord,
 	type ConfigWarning,
+	definedOnly,
 	invalid,
 	isRecordsPath,
 	type LaneLandRepoConfig,
 	OMP_PROFILE_PATTERN,
 	optionalArgList,
+	optionalBool,
+	optionalInt,
 	optionalString,
+	recordAt,
+	rejectUnknownKeys,
 	SSH_TARGET,
 } from "./config-validate";
 
@@ -98,9 +103,8 @@ const FORBIDDEN_HOST_NAMES = new Set(["__proto__", "constructor", "prototype", "
 export const trimTrailing = (path: string): string => path.replace(/(?<=.)\/+$/, "");
 
 function checkHostPool(configPath: string, value: unknown, field: string): DispatchHostPoolConfig {
-	const pool = asRecord(value);
-	if (pool === undefined) invalid(configPath, field);
-	for (const key of Object.keys(pool)) if (!POOL_KEYS.has(key)) invalid(configPath, `${field}.${key}`);
+	const pool = recordAt(configPath, value, field);
+	rejectUnknownKeys(configPath, pool, field, POOL_KEYS);
 	if (typeof pool.enabled !== "boolean") invalid(configPath, `${field}.enabled`);
 	const bounds: Record<string, [number, number]> = {
 		weight: [-100, 100],
@@ -110,10 +114,8 @@ function checkHostPool(configPath: string, value: unknown, field: string): Dispa
 	};
 	const out: DispatchHostPoolConfig = { enabled: pool.enabled };
 	for (const [key, [min, max]] of Object.entries(bounds)) {
-		const raw = pool[key];
-		if (raw !== undefined && (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < min || raw > max))
-			invalid(configPath, `${field}.${key}`);
-		if (typeof raw === "number") Object.assign(out, { [key]: raw });
+		const number = optionalInt(configPath, pool, key, min, max, `${field}.${key}`);
+		if (number !== undefined) Object.assign(out, { [key]: number });
 	}
 	for (const key of ["memoryHigh", "memoryMax"] as const) {
 		const raw = pool[key];
@@ -127,14 +129,12 @@ function checkHostPool(configPath: string, value: unknown, field: string): Dispa
 /** `dispatchPool`: global auto-host selection, probe timeout/TTL, local penalty and offload flags. */
 export function dispatchPoolOf(configPath: string, value: unknown): DispatchPoolConfig | undefined {
 	if (value === undefined) return undefined;
-	const pool = asRecord(value);
-	if (pool === undefined) invalid(configPath, "dispatchPool");
-	for (const key of Object.keys(pool)) if (!DISPATCH_POOL_KEYS.has(key)) invalid(configPath, `dispatchPool.${key}`);
+	const pool = recordAt(configPath, value, "dispatchPool");
+	rejectUnknownKeys(configPath, pool, "dispatchPool", DISPATCH_POOL_KEYS);
 	const out: DispatchPoolConfig = {};
 	for (const key of ["defaultAuto", "simpleOffload", "qaOffload", "qaFallbackLocal"] as const) {
-		const raw = pool[key];
-		if (raw !== undefined && typeof raw !== "boolean") invalid(configPath, `dispatchPool.${key}`);
-		if (typeof raw === "boolean") out[key] = raw;
+		const flag = optionalBool(configPath, pool, key, `dispatchPool.${key}`);
+		if (flag !== undefined) out[key] = flag;
 	}
 	const bounds: Record<"probeTimeoutMs" | "probeTtlMs" | "healthTtlMs" | "localPenalty", [number, number]> = {
 		probeTimeoutMs: [500, 30_000],
@@ -143,10 +143,8 @@ export function dispatchPoolOf(configPath: string, value: unknown): DispatchPool
 		localPenalty: [-200, 500],
 	};
 	for (const [key, [min, max]] of Object.entries(bounds) as Array<[keyof typeof bounds, [number, number]]>) {
-		const raw = pool[key];
-		if (raw !== undefined && (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < min || raw > max))
-			invalid(configPath, `dispatchPool.${key}`);
-		if (typeof raw === "number") out[key] = raw;
+		const number = optionalInt(configPath, pool, key, min, max, `dispatchPool.${key}`);
+		if (number !== undefined) out[key] = number;
 	}
 	const label = optionalString(configPath, pool, "localLabel", "dispatchPool.localLabel");
 	if (label !== undefined) {
@@ -159,8 +157,7 @@ export function dispatchPoolOf(configPath: string, value: unknown): DispatchPool
 }
 
 function checkHostRepos(configPath: string, value: unknown, field: string): Record<string, string> {
-	const repos = asRecord(value);
-	if (repos === undefined) invalid(configPath, field);
+	const repos = recordAt(configPath, value, field);
 	const out: Record<string, string> = {};
 	const seen = new Set<string>();
 	for (const [localRepo, remoteRepo] of Object.entries(repos)) {
@@ -202,8 +199,7 @@ export function dispatchHostsOf(
 	warnings: ConfigWarning[],
 ): Record<string, DispatchHostConfig> | undefined {
 	if (value === undefined) return undefined;
-	const hosts = asRecord(value);
-	if (hosts === undefined) invalid(configPath, "dispatchHosts");
+	const hosts = recordAt(configPath, value, "dispatchHosts");
 	const out: Record<string, DispatchHostConfig> = {};
 	for (const [name, entry] of Object.entries(hosts)) {
 		if (name.trim() === "" || FORBIDDEN_HOST_NAMES.has(name)) invalid(configPath, `dispatchHosts.${name}`);
@@ -225,17 +221,13 @@ export function dispatchHostsOf(
 			record.pool === undefined ? undefined : checkHostPool(configPath, record.pool, `dispatchHosts.${name}.pool`);
 		const repos =
 			record.repos === undefined ? undefined : checkHostRepos(configPath, record.repos, `dispatchHosts.${name}.repos`);
-		for (const key of Object.keys(record))
-			if (!DISPATCH_HOST_KEYS.has(key)) invalid(configPath, `dispatchHosts.${name}.${key}`);
+		rejectUnknownKeys(configPath, record, `dispatchHosts.${name}`, DISPATCH_HOST_KEYS);
 		out[name] = {
 			ssh: record.ssh,
 			...Object.fromEntries(
 				Object.keys(HOST_STRING_RULES).flatMap((key) => (record[key] === undefined ? [] : [[key, record[key]]])),
 			),
-			...(runtime !== undefined ? { runtime } : {}),
-			...(ompArgs !== undefined ? { ompArgs } : {}),
-			...(pool !== undefined ? { pool } : {}),
-			...(repos !== undefined ? { repos } : {}),
+			...definedOnly({ runtime, ompArgs, pool, repos }),
 		};
 	}
 	if (Object.keys(hosts).some((name) => /[\p{Cc}\p{Cf}]/u.test(name))) {
