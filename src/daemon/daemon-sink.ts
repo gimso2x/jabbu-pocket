@@ -22,7 +22,7 @@ import {
 import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
 import { parsePickerActionId } from "../ops/picker";
-import { RELEASE_UPDATE_ACTION } from "../ops/release-notice";
+import { parseReleaseUpdateActionId } from "../ops/release-notice";
 import { parseApprovalRetryActionId } from "../safety/approval";
 import { DISCORD_LANE_CHANNEL_MISSING } from "../safety/floors-text";
 import type { InboundRow } from "../store/db-rows";
@@ -56,7 +56,7 @@ export interface CoreSinkDeps {
 	drainDeferNoticed: Set<string>;
 	pending: PendingDispatchSweep;
 	picker?: DaemonCommandPicker;
-	/** The release notice's update button (`RELEASE_UPDATE_ACTION`); absent = the click is ignored. */
+	/** The release notice's update button (`parseReleaseUpdateActionId`); absent = the click is ignored. */
 	releaseUpdate?: (click: ReleaseUpdateClick) => Promise<void>;
 	statusText: (originKey: string) => Promise<string>;
 }
@@ -304,13 +304,14 @@ export class DaemonInbound {
 					replyEphemeral?.(TASK_REMOVED_NOTICE);
 					return;
 				}
-				if (actionId === RELEASE_UPDATE_ACTION) {
+				const releaseUpdate = parseReleaseUpdateActionId(actionId);
+				if (releaseUpdate !== undefined) {
 					if (!isOwnerAction(ctx, userId)) {
 						log.info("release_update_non_owner_ignored", { user: userId });
 						replyEphemeral?.("오너만 이 버튼을 누를 수 있습니다.");
 						return;
 					}
-					return deps.releaseUpdate?.({ channel, messageTs, value, replyEphemeral });
+					return deps.releaseUpdate?.({ channel, messageTs, value, tag: releaseUpdate.tag, replyEphemeral });
 				}
 				const reservationAction = parseReservationActionId(actionId);
 				if (reservationAction !== undefined)
