@@ -3,10 +3,10 @@
  * read backwards line by line on this machine or, through {@link LAST_ASSISTANT_PY}, on a remote one. Shared by the
  * remote worker runtime (`ssh-omp-runtime.ts`), lane evidence, the core session readers and the dashboard.
  */
-import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { sep } from "node:path";
 import { redactThenClip } from "../redact";
-import { scanLinesBackward, splitLines, TAIL_SCAN_CHUNK_BYTES } from "./tail-scan";
+import { scanLinesBackward, TAIL_SCAN_CHUNK_BYTES } from "./tail-scan";
 import { isRecord } from "./type-guards";
 
 export type JsonRecord = Record<string, unknown>;
@@ -57,34 +57,27 @@ export function lastAssistantIn(lines: ReadonlyArray<JsonRecord | undefined>): A
 
 /**
  * The last assistant message of a local session file and the lines after it, read backwards line by line
- * {@link TAIL_SCAN_CHUNK_BYTES} at a time: a line cut by a chunk start waits for the earlier bytes, so lines are
- * decoded whole (UTF-8 safe); at the file start the first line is whole too. Undefined when no assistant message is
- * within the last {@link SESSION_TAIL_MAX_BYTES}. Throws when the file cannot be opened or read.
+ * ({@link scanLinesBackward}): lines are decoded whole (UTF-8 safe), a half-written one is skipped. Undefined when no
+ * assistant message is within the last {@link SESSION_TAIL_MAX_BYTES}. Throws when the file cannot be opened or read.
  */
 export function readLastAssistant(path: string): AssistantTail | undefined {
-	const fd = openSync(path, "r");
-	try {
-		let pos = fstatSync(fd).size;
-		let consumed = 0;
-		let head: Buffer = Buffer.alloc(0); // the front of a line whose start is still unread
-		let after: JsonRecord[] = [];
-		while (pos > 0 && consumed < SESSION_TAIL_MAX_BYTES) {
-			const step = Math.min(TAIL_SCAN_CHUNK_BYTES, SESSION_TAIL_MAX_BYTES - consumed, pos);
-			pos -= step;
-			consumed += step;
-			const chunk = Buffer.alloc(step);
-			readSync(fd, chunk, 0, step, pos);
-			const parts = splitLines(head.length === 0 ? chunk : Buffer.concat([chunk, head]));
-			head = pos > 0 ? (parts.shift() ?? Buffer.alloc(0)) : Buffer.alloc(0);
-			const lines = parts.filter((line) => line.length > 0).map((line) => parseSessionLine(line.toString("utf8")));
-			const found = lastAssistantIn(lines);
-			if (found !== undefined) return { message: found.message, after: [...found.after, ...after] };
-			after = [...lines.filter((line): line is JsonRecord => line !== undefined), ...after];
-		}
-		return undefined;
-	} finally {
-		closeSync(fd);
-	}
+	const newest: JsonRecord[] = []; // the readable lines after the assistant message, newest first
+	let message: JsonRecord | undefined;
+	scanLinesBackward(
+		path,
+		(line) => {
+			const record = parseSessionLine(line);
+			const found = messageOf(record);
+			if (found?.role === "assistant") {
+				message = found;
+				return false;
+			}
+			if (record !== undefined) newest.push(record);
+			return true;
+		},
+		SESSION_TAIL_MAX_BYTES,
+	);
+	return message === undefined ? undefined : { message, after: newest.reverse() };
 }
 
 /**
