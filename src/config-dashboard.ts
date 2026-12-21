@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { asRecord, CONTROL_CHARS, invalid, SSH_TARGET } from "./config-validate";
+import { asRecord, CONTROL_CHARS, invalid, recordAt, rejectUnknownKeys, SSH_TARGET } from "./config-validate";
 
 const DASHBOARD_KEYS = new Set([
 	"port",
@@ -14,8 +14,7 @@ const DASHBOARD_KEYS = new Set([
 /** Validates optional `dashboard` sub-blocks (`opsStatus`, `peerHomes`, `channelNames`) and rejects unknown keys. */
 export function validateDashboardExtras(configPath: string, record: Record<string, unknown>): void {
 	if (record.opsStatus !== undefined) {
-		const ops = asRecord(record.opsStatus);
-		if (ops === undefined) invalid(configPath, "dashboard.opsStatus");
+		const ops = recordAt(configPath, record.opsStatus, "dashboard.opsStatus");
 		if (
 			!Array.isArray(ops.command) ||
 			ops.command.length === 0 ||
@@ -26,19 +25,14 @@ export function validateDashboardExtras(configPath: string, record: Record<strin
 		if (ops.url !== undefined && (typeof ops.url !== "string" || !/^https?:\/\/\S+$/.test(ops.url))) {
 			invalid(configPath, "dashboard.opsStatus.url");
 		}
-		for (const key of Object.keys(ops)) {
-			if (key !== "command" && key !== "url") invalid(configPath, `dashboard.opsStatus.${key}`);
-		}
+		rejectUnknownKeys(configPath, ops, "dashboard.opsStatus", ["command", "url"]);
 	}
 	if (record.peerHomes !== undefined) {
 		if (!Array.isArray(record.peerHomes)) invalid(configPath, "dashboard.peerHomes");
 		const names = new Set<string>();
 		record.peerHomes.forEach((entry: unknown, i: number) => {
-			const peer = asRecord(entry);
-			if (peer === undefined) invalid(configPath, `dashboard.peerHomes.${i}`);
-			for (const key of Object.keys(peer)) {
-				if (key !== "name" && key !== "home" && key !== "ssh") invalid(configPath, `dashboard.peerHomes.${i}.${key}`);
-			}
+			const peer = recordAt(configPath, entry, `dashboard.peerHomes.${i}`);
+			rejectUnknownKeys(configPath, peer, `dashboard.peerHomes.${i}`, ["name", "home", "ssh"]);
 			const { name, home, ssh } = peer;
 			if (typeof name !== "string" || name === "" || name.length > 20 || /[:\s]/.test(name) || names.has(name)) {
 				invalid(configPath, `dashboard.peerHomes.${i}.name`);
@@ -58,5 +52,5 @@ export function validateDashboardExtras(configPath: string, record: Record<strin
 			invalid(configPath, "dashboard.channelNames");
 		}
 	}
-	for (const key of Object.keys(record)) if (!DASHBOARD_KEYS.has(key)) invalid(configPath, `dashboard.${key}`);
+	rejectUnknownKeys(configPath, record, "dashboard", DASHBOARD_KEYS);
 }
