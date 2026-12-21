@@ -35,6 +35,14 @@ export function refreshReply(outcome: RefreshOutcome): string {
 			return "동결 중이라 새로고침을 실행하지 않았습니다.";
 		case "suppressed":
 			return "스크립트가 올릴 내용이 없다고 답해 게시하지 않았습니다.";
+		case "unmet":
+			return `스크립트가 조건 미충족(종료 코드 ${outcome.exitCode})으로 답해 게시하지 않았습니다.`;
+		case "retrying":
+			return "앞선 실행이 재시도 대기 중이라 새로고침하지 않았습니다. 재시도가 끝나면 다시 눌러 주세요.";
+		case "disabled":
+			return "꺼진 모니터라 새로고침을 실행하지 않았습니다.";
+		case "restarting":
+			return "봇이 재시작 중이라 새로고침을 실행하지 않았습니다. 잠시 뒤 다시 눌러 주세요.";
 		case "check_failed":
 			return `새로고침 스크립트가 실패했습니다: ${outcome.reason}`;
 		case "unavailable":

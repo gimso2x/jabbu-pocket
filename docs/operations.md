@@ -52,7 +52,7 @@ bun src/main.ts dashboard [--port N] [--bind 127.0.0.1|::1]   # 읽기 전용 �
 journalctl --user -u jabbu -f
 ```
 
-**DB 스키마 버전**: `jabbu.db`는 `PRAGMA user_version`에 스키마 세대를 기록합니다(코드의 `SCHEMA_VERSION`, 지금은 24). 데몬이 열 때 이행이 끝나면 옛 DB(0)가 현재 버전으로 올라갑니다.
+**DB 스키마 버전**: `jabbu.db`는 `PRAGMA user_version`에 스키마 세대를 기록합니다(코드의 `SCHEMA_VERSION`, 지금은 26). 데몬이 열 때 이행이 끝나면 옛 DB(0)가 현재 버전으로 올라갑니다.
 
 - 표를 지운 버전 7(Teams 표 두 개)·13(옛 표 다섯 개)·15(`conversation_purposes`)·21(`web_messages`) 이전 코드로 되돌릴 때는 그 전 백업 복원이 필요합니다.
 - 코드보다 새 버전의 DB는 쓰기 열기(데몬·`gc`·CLI 쓰기)가 `newer_schema`로 거부하고 파일을 건드리지 않습니다. 읽기 전용 열기(`status`·대시보드 등)는 됩니다.

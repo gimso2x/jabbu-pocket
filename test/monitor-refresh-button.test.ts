@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
 import { snowflakeAt } from "../src/channel/discord-ids";
@@ -11,7 +11,7 @@ import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordInteraction } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { type MonitorRow, specOfRow } from "../src/monitors/ledger";
-import { monitorRefreshActionId, parseMonitorRefreshActionId } from "../src/monitors/refresh-button";
+import { monitorRefreshActionId, parseMonitorRefreshActionId, refreshReply } from "../src/monitors/refresh-button";
 import { MonitorSpecError, mergeMonitorSpec, parseMonitorSpec, type SpecContext } from "../src/monitors/spec";
 import { redact } from "../src/redact";
 import { GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
@@ -100,14 +100,17 @@ describe("refreshButton: the scheduler's manual fire", () => {
 	const bodies = (monitorId: string): string[] =>
 		rig.store.listDeliveries({ originKey: monitorOrigin(monitorId) }).map((row) => row.body);
 
-	const scriptMonitor = (script: string, extra: { refreshButton?: boolean; suppressUnchanged?: boolean } = {}) =>
+	const scriptMonitor = (
+		script: string,
+		extra: { refreshButton?: boolean; suppressUnchanged?: boolean; fire?: "every" | "edge" } = {},
+	) =>
 		rig.store.monitors.addMonitor({
 			name: "board",
 			trigger: {
 				kind: "script",
 				command: [script],
 				intervalMs: MINUTE,
-				fire: "every",
+				fire: extra.fire ?? "every",
 				...(extra.suppressUnchanged === true ? { suppressUnchanged: true } : {}),
 			},
 			instruction: "x",
@@ -136,6 +139,37 @@ describe("refreshButton: the scheduler's manual fire", () => {
 		expect([event?.manual, event?.refresh, event?.stage]).toEqual([true, true, "authored"]);
 	});
 
+	test("a refresh records the output it posted, so the next scheduled check of the same output posts nothing (fire every + suppressUnchanged)", async () => {
+		const stateFile = join(rig.dir, "state.txt");
+		writeFileSync(stateFile, "A\n");
+		const monitor = scriptMonitor(rig.writeScript("cat.sh", `#!/bin/sh\ncat ${stateFile}\n`), {
+			refreshButton: true,
+			suppressUnchanged: true,
+		});
+		rig.clock.advance(MINUTE);
+		await rig.tick();
+		writeFileSync(stateFile, "B\n");
+		expect(await rig.scheduler.refresh(monitor.id)).toEqual({ kind: "started" });
+		rig.clock.advance(MINUTE);
+		await rig.tick();
+		expect(bodies(monitor.id)).toEqual(["⏰ board\nA", "⏰ board\nB"]);
+	});
+
+	test("a refresh that met the condition arms the edge, so the next scheduled check does not fire it again (fire edge)", async () => {
+		const stateFile = join(rig.dir, "met.txt");
+		const monitor = scriptMonitor(rig.writeScript("edge.sh", `#!/bin/sh\n[ -f ${stateFile} ] && echo up || exit 1\n`), {
+			refreshButton: true,
+			fire: "edge",
+		});
+		rig.clock.advance(MINUTE);
+		await rig.tick(); // unmet
+		writeFileSync(stateFile, "");
+		expect(await rig.scheduler.refresh(monitor.id)).toEqual({ kind: "started" });
+		rig.clock.advance(MINUTE);
+		await rig.tick();
+		expect(bodies(monitor.id)).toEqual(["⏰ board\nup"]);
+	});
+
 	test("a refresh of a monitor that still owes an event says it is busy and queues nothing", async () => {
 		const monitor = scriptMonitor(rig.writeScript("board.sh", ECHO_REFRESH), { refreshButton: true });
 		rig.store.monitors.admitManual(monitor.id, "queued"); // not dispatched yet
@@ -145,7 +179,7 @@ describe("refreshButton: the scheduler's manual fire", () => {
 		expect(await rig.scheduler.refresh(monitor.id)).toEqual({ kind: "started" });
 	});
 
-	test("a monitor without the option, a failing script and a script that answers wakeAgent false post nothing", async () => {
+	test("a monitor without the option, a script that exits non-zero and a script that answers wakeAgent false post nothing", async () => {
 		const plain = scriptMonitor(rig.writeScript("board.sh", ECHO_REFRESH));
 		expect(await rig.scheduler.refresh(plain.id)).toEqual({ kind: "unavailable" });
 		expect(await rig.scheduler.refresh("m00000000")).toEqual({ kind: "unavailable" });
@@ -159,7 +193,7 @@ describe("refreshButton: the scheduler's manual fire", () => {
 			deliver: "verbatim",
 			refreshButton: true,
 		});
-		expect(await rig.scheduler.refresh(failing.id)).toEqual({ kind: "check_failed", reason: "exit 3" });
+		expect(await rig.scheduler.refresh(failing.id)).toEqual({ kind: "unmet", exitCode: 3 });
 
 		const quiet = rig.store.monitors.addMonitor({
 			name: "quiet",
@@ -178,6 +212,43 @@ describe("refreshButton: the scheduler's manual fire", () => {
 		for (const monitor of [plain, failing, quiet]) {
 			expect(rig.store.monitors.listEvents({ monitorId: monitor.id })).toEqual([]);
 		}
+	});
+
+	test("a turned-off monitor's old button fires nothing", async () => {
+		const monitor = scriptMonitor(rig.writeScript("board.sh", ECHO_REFRESH), { refreshButton: true });
+		rig.store.monitors.setEnabled(monitor.id, false);
+		expect(await rig.scheduler.refresh(monitor.id)).toEqual({ kind: "disabled" });
+		expect(rig.store.monitors.listEvents({ monitorId: monitor.id })).toEqual([]);
+		expect(refreshReply({ kind: "disabled" })).toContain("꺼진 모니터");
+	});
+
+	test("a check cut off by shutdown is a restart notice, not a failure; a hard error is still a failure", async () => {
+		const monitor = scriptMonitor(rig.writeScript("slow.sh", "#!/bin/sh\nsleep 30\n"), { refreshButton: true });
+		const pending = rig.scheduler.refresh(monitor.id);
+		rig.scheduler.stop();
+		expect(await pending).toEqual({ kind: "restarting" });
+		expect(await rig.scheduler.refresh(monitor.id)).toEqual({ kind: "restarting" });
+		expect(rig.store.monitors.listEvents({ monitorId: monitor.id })).toEqual([]);
+		expect(rig.logLines.filter((line) => line.includes("monitor_refresh_check_failed"))).toEqual([]);
+	});
+
+	test("a script that dies on a signal is a failure, a clean non-zero exit is 'condition not met'", async () => {
+		const monitor = scriptMonitor(rig.writeScript("kill.sh", "#!/bin/sh\nkill -9 $$\n"), { refreshButton: true });
+		expect(await rig.scheduler.refresh(monitor.id)).toMatchObject({ kind: "check_failed" });
+		expect(refreshReply({ kind: "unmet", exitCode: 3 })).toContain("조건 미충족");
+		expect(refreshReply({ kind: "check_failed", reason: "timed out" })).toContain("실패");
+	});
+
+	test("an event waiting for its retry is told apart from one that is running", async () => {
+		const monitor = scriptMonitor(rig.writeScript("board.sh", ECHO_REFRESH), { refreshButton: true });
+		const event = rig.store.monitors.admitManual(monitor.id, "p");
+		expect(rig.store.monitors.markDispatched(event.eventId, "inbound-x")).toBe(true);
+		expect(await rig.scheduler.refresh(monitor.id)).toEqual({ kind: "busy" });
+		expect(rig.store.monitors.settleFailed(event.eventId, "boom")?.terminal).toBe(false);
+		expect(rig.store.monitors.getEvent(event.eventId)?.stage).toBe("failed");
+		expect(await rig.scheduler.refresh(monitor.id)).toEqual({ kind: "retrying" });
+		expect(rig.store.monitors.listEvents({ monitorId: monitor.id })).toHaveLength(1);
+		expect(refreshReply({ kind: "retrying" })).toContain("재시도 대기");
 	});
 
 	test("a cron command runs with the variable only for the refresh event; an ordinary manual fire runs without it", async () => {

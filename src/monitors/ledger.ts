@@ -537,6 +537,11 @@ export class MonitorLedger implements MonitorSettlement {
 		return (this.#db.query(PENDING_COUNT_SQL).get(monitorId) as { n: number }).n;
 	}
 
+	/** Stage of the oldest event that still owes an authoring turn (`failed` = waiting for its retry); `undefined` when none does. */
+	owedHeadStage(monitorId: string): string | undefined {
+		return (this.#db.query(HEAD_STAGE_SQL).get(monitorId) as { stage: string } | null)?.stage;
+	}
+
 	/** Running cron commands (`commands`, opRef `…:verbatim`) or running turns: each has its own dispatch cap. */
 	countDispatched(commands: boolean): number {
 		const sql = `SELECT COUNT(*) AS n FROM monitor_events WHERE stage = 'dispatched' AND (COALESCE(inbound_id, '') LIKE '%:verbatim') = ?`;
@@ -777,14 +782,27 @@ export class MonitorLedger implements MonitorSettlement {
 
 	/**
 	 * Manual fire (`monitors test`, or the 새로고침 button with `refresh`): never skipped by overlap and never collides
-	 * with a real slot.
+	 * with a real slot. A refreshed script check passes `scriptHash`, its output's hash: the event and the "met, this
+	 * output seen" state are one transaction (as `recordScriptCheck` writes them), so the next scheduled check of the
+	 * same output is `no_change` for `suppressUnchanged` and not a new edge for `fire: "edge"`.
 	 */
-	admitManual(monitorId: string, payload?: string, refresh = false): MonitorEventRow {
-		for (let slotAt = this.#clock.now(); ; slotAt += 1) {
-			const claim = this.claimSlot({ monitorId, slotAt, payload, manual: true, refresh });
-			if ("event" in claim) return claim.event;
-			if (claim.status === "missing") throw new Error(`monitor not found: ${monitorId}`);
-		}
+	admitManual(
+		monitorId: string,
+		payload?: string,
+		options: { refresh?: boolean; scriptHash?: string } = {},
+	): MonitorEventRow {
+		return this.#db.transaction((): MonitorEventRow => {
+			for (let slotAt = this.#clock.now(); ; slotAt += 1) {
+				const claim = this.claimSlot({ monitorId, slotAt, payload, manual: true, refresh: options.refresh ?? false });
+				if (claim.status === "missing") throw new Error(`monitor not found: ${monitorId}`);
+				if (!("event" in claim)) continue;
+				if (options.scriptHash !== undefined)
+					this.#db
+						.query("UPDATE monitors SET last_script_state = 'met', last_output_hash = ? WHERE id = ?")
+						.run(options.scriptHash, monitorId);
+				return claim.event;
+			}
+		})();
 	}
 
 	listSlots(monitorId: string): Array<{ slotAt: number; state: "claimed" | "skipped"; reason: string | null }> {
