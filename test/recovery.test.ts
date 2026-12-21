@@ -755,6 +755,34 @@ describe("recovery", () => {
 		expect(store.getInbound("cut-u3")?.textRef).toBe(CONTINUE_PROMPT);
 	});
 
+	/** A cut `/skill:` turn as omp records it: a user-attributed custom entry, then `tail`. */
+	function cutSkillTurn(id: string, tail: readonly FakeTurnMessage[]): void {
+		const { entries } = sessions.open(SESSION_DIR);
+		const text = "/skill:deploy 운영";
+		entries.push({ id: `${id}-p`, type: "custom_message", attribution: "user", details: { prompt: text } });
+		for (const [i, step] of tail.entries()) {
+			const calls = (step.toolCalls ?? []).map((call) => ({ type: "toolCall", ...(call as { name: string }) }));
+			const content = [{ type: "text", text: step.text }, ...calls];
+			entries.push({ id: `${id}-${i}`, type: "message", message: { ...step, content } });
+		}
+		dispatchedRow(id, text, { opRef: `op-${id}`, entryCursor: FRESH_LEAF });
+		writeCut([{ originKey: ORIGIN, opRef: `op-${id}` }]);
+	}
+
+	test("a cut /skill: turn resumes with its unanswered tool calls named", async () => {
+		const call = { id: "c1", name: "bash", arguments: { command: "deploy --prod" } };
+		cutSkillTurn("s1", [{ role: "assistant", text: "", stopReason: "toolUse", toolCalls: [call] }]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		expect(store.getInbound("cut-s1")?.textRef).toContain('- bash {"command":"deploy --prod"}');
+	});
+
+	test("a cut /skill: turn that already ended with an answer is answered, not resumed", async () => {
+		cutSkillTurn("s2", [{ role: "assistant", text: "배포 끝", stopReason: "stop" }]);
+		expect(await recover()).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		expect(resumeRows()).toEqual([]);
+		expect(bodies()).toEqual(["배포 끝"]);
+	});
+
 	test("an unknown turn is never resumed from the cut record: it may already have finished (r66 F5)", async () => {
 		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: true, cursor: () => "e-does-not-exist" });
 		writeCut([{ originKey: ORIGIN, opRef }]);

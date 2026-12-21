@@ -4,7 +4,7 @@
 b704872e7e46e15e9ce5c90a25de1f395b2e4031  src/core/mailbox-types.ts
 87436d999a80445d1467756370af8f00abb809e6  src/core/mailbox-commands.ts
 47f7063ce80b764d627e419ab037f4aac439af38  src/core/mailbox-sending.ts
-20928d32104c75d2a5e7540555f2f4c4d3b405c7  src/core/mailbox-boot-proof.ts
+998ae70211390427a44d2aa06dd77d4d20ddc616  src/core/mailbox-boot-proof.ts
 e5dfee035bec5cf5d509868be8a58d684809e370  src/core/mailbox-park.ts
 97a5a62e61fe0ee455e92cdc2a6d1d498ccb0d38  src/core/mailbox-model-hold.ts
 80252dd3b99a632505fe5c03e961a9d78f1e6591  src/store/transitions.ts

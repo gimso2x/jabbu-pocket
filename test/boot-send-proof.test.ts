@@ -24,6 +24,15 @@ const assistant = (id: string, text: string): OmpEntry => ({
 	type: "message",
 	message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" },
 });
+/** What omp writes for a `/skill:<name> <args>` prompt: no user message, the sent text in `details.prompt`. */
+const skillPrompt = (id: string, prompt: string): OmpEntry => ({
+	id,
+	type: "custom_message",
+	customType: "skill-prompt",
+	attribution: "user",
+	content: "[IMPORTANT: User invoked the skill]",
+	details: { name: "deploy", prompt },
+});
 const HEAD: OmpEntry[] = [
 	{ id: "e1", parentId: null, type: "model_change" },
 	{ id: "e2", parentId: "e1", type: "thinking_level_change" },
@@ -125,6 +134,30 @@ describe("proveBootSend", () => {
 		const proof = proveBootSend(input, given);
 		if (reason === "not_reached") expect(proof.verdict).toBe("not_reached");
 		else expect(proof).toEqual({ verdict: "unknown", reason });
+	});
+
+	test("a /skill: prompt omp recorded as a user-attributed custom entry is this row's (I1: never sent twice)", () => {
+		const input = row({ textRef: "/skill:deploy 운영 " });
+		const entries = [skillPrompt("e3", "/skill:deploy 운영"), assistant("e4", "배포 끝")];
+		expect(proveBootSend(input, evidence({ entries }))).toEqual({
+			verdict: "reached",
+			reason: "user_entry_found",
+		});
+		// Another skill call, or one whose request omp did not keep, is some other input: never read as absent.
+		const other = { verdict: "unknown", reason: "other_user_entry" };
+		expect(proveBootSend(input, evidence({ entries: [skillPrompt("e3", "/skill:deploy 개발")] }))).toMatchObject(other);
+		const { details: _dropped, ...bare } = skillPrompt("e3", "");
+		expect(proveBootSend(input, evidence({ entries: [bare] }))).toMatchObject(other);
+		// Nothing recorded at all still proves the skill call never arrived; an agent notice is no input.
+		const notice: OmpEntry = { id: "e3", type: "custom_message", customType: "notice", attribution: "agent" };
+		expect(proveBootSend(input, evidence({ entries: [notice] })).verdict).toBe("not_reached");
+	});
+
+	test("an omp command sent as is may run without a user entry: parked, not resent", () => {
+		const parked = { verdict: "unknown", reason: "omp_command" };
+		expect(proveBootSend(row({ textRef: "/review main" }), evidence())).toMatchObject(parked);
+		// A Superstack call goes out behind context blocks as an ordinary prompt, so its absence is still proof.
+		expect(proveBootSend(row({ textRef: "/super-plan 설계해 줘" }), evidence()).verdict).toBe("not_reached");
 	});
 
 	test("two rows with the same text are bound by cursor: the first row's entry is no evidence for the second", () => {
@@ -257,6 +290,20 @@ describe("boot recovery of sending rows", () => {
 		expect(prompts()).toEqual([]);
 		expect(events("boot_send_reached")).toHaveLength(1);
 		expect(events("inbound_uncertain")).toHaveLength(0);
+	});
+
+	test("a /skill: row whose turn ended is answered from the session, never run again", async () => {
+		const id = sendingRow("/skill:deploy 운영");
+		const journal = [...HEAD, skillPrompt("e3", "/skill:deploy 운영"), assistant("e4", "배포 끝났습니다")];
+		writeSession(journal);
+		sessions.open(sessionDir).entries.push(...journal.slice(2));
+
+		expect(await boot()).toMatchObject({ answered: 1, interrupted: 0 });
+
+		expect(store.getInbound(id)?.state).toBe("answered");
+		expect(store.listDeliveries({ originKey: ORIGIN }).map((delivery) => delivery.body)).toEqual(["배포 끝났습니다"]);
+		expect(events("boot_send_resend")).toHaveLength(0);
+		expect(prompts()).toEqual([]);
 	});
 
 	test("the row's entry is in the file but its turn never ended: the dead-turn notice, still nothing sent again", async () => {

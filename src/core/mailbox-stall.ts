@@ -13,9 +13,9 @@ import {
 } from "./mailbox-types";
 import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { hasToolBlock, readSessionEntriesSince } from "./tool-free-recovery";
+import { isTurnEntryFor } from "./turn-entry";
 import {
 	FIRST_EVENT_STALL_MS,
-	isTurnPromptFor,
 	MONITOR_FIRST_EVENT_ABORT_MS,
 	MONITOR_STALL_ABORT_MS,
 	promptTextOf,
@@ -53,12 +53,7 @@ export function proveCompletedAnswer(
 		let matchedAt = -1;
 		for (let i = searchFrom; i < entries.length; i++) {
 			const entry = entries[i];
-			if (
-				entry !== undefined &&
-				entry.type === "message" &&
-				entry.message?.role === "user" &&
-				isTurnPromptFor(entryText(entry), prompt)
-			) {
+			if (entry !== undefined && isTurnEntryFor(entry, prompt)) {
 				matchedAt = i;
 				break;
 			}

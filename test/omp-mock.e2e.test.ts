@@ -1,12 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, readFileSync, watch } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { classifyFailure } from "../src/core/failure-kind";
 import { sessionToResume } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { laneOriginKey } from "../src/core/origin-prefixes";
+import { isUserInput } from "../src/core/turn-entry";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
+import { finalAnswerParts } from "../src/omp/agy-last-answer";
 import type { OmpEvent, OmpFinal } from "../src/omp/driver";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
@@ -391,6 +393,47 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 				await laneRouter.close();
 				laneStore.close();
 				laneEnv.close();
+			}
+		},
+		DEADLINE_MS * 2,
+	);
+
+	test(
+		"8: a /skill: prompt is recorded so that recovery recognizes it as the row's own turn",
+		async () => {
+			const skillEnv = createOmpMockEnv(llm.baseUrl);
+			mkdirSync(join(skillEnv.agentDir, "skills", "probe"), { recursive: true });
+			writeFileSync(
+				join(skillEnv.agentDir, "skills", "probe", "SKILL.md"),
+				"---\nname: probe\ndescription: probe skill\n---\n\nReply with one line.\n",
+			);
+			writeFileSync(join(skillEnv.agentDir, "config.yml"), "skills:\n  enabled: true\nretry:\n  enabled: false\n");
+			const driver = new RpcOmpDriver({
+				ompExecutable: OMP_EXECUTABLE ?? "omp",
+				cwd: skillEnv.workspace,
+				sessionDir: join(skillEnv.sessionsRoot, "skill"),
+				provider: "mock",
+				model: "scripted",
+				env: skillEnv.env,
+			});
+			try {
+				const settled = Promise.withResolvers<OmpFinal>();
+				driver.onFinal((final) => settled.resolve(final));
+				await driver.start();
+				await driver.openSession();
+				await driver.ensureSessionOnDisk();
+				const cursor = await driver.leafId();
+				const text = "/skill:probe  운영 배포 ";
+				await driver.prompt(text);
+				const final = await within(settled.promise, DEADLINE_MS, `skill turn final (${OMP_VERSION})`);
+				expect(final).toMatchObject({ status: "completed", text: MOCK_PLAIN_REPLY });
+				const { entries } = await driver.entriesSince(cursor ?? undefined);
+				expect(entries.filter(isUserInput)).toHaveLength(1);
+				expect(finalAnswerParts(entries, text, false)).toEqual([MOCK_PLAIN_REPLY]);
+				expect(finalAnswerParts(entries, "/skill:probe 개발 배포", false)).toBeUndefined();
+			} finally {
+				await driver.stop();
+				skillEnv.close();
 			}
 		},
 		DEADLINE_MS * 2,

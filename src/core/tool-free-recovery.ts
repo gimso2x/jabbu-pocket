@@ -2,7 +2,7 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import type { Logger } from "../log";
 import { untagCursor } from "../omp/agy-fallback-parts";
-import { entryText, type OmpEntry } from "../omp/driver";
+import type { OmpEntry } from "../omp/driver";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
@@ -11,7 +11,8 @@ import { readSessionTailLinesSync } from "../turn/session-tail";
 import { classifyFailure, type FailureKind } from "./failure-kind";
 import { toolFreeFailureTail } from "./failure-notice";
 import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
-import { isTurnPromptFor, promptTextOf } from "./types";
+import { isTurnEntryFor, isUserInput } from "./turn-entry";
+import { promptTextOf } from "./types";
 
 export const TOOL_FREE_OP_PREFIX = "failed:toolfree:";
 
@@ -128,14 +129,11 @@ export function proveToolFreeFailure(
 	entries: readonly OmpEntry[],
 	promptText: string,
 ): ToolFreeFailureProof | undefined {
-	const promptAt = entries.findIndex(
-		(entry) =>
-			entry.type === "message" && entry.message?.role === "user" && isTurnPromptFor(entryText(entry), promptText),
-	);
+	const promptAt = entries.findIndex((entry) => isTurnEntryFor(entry, promptText));
 	if (promptAt === -1) return undefined;
 	const after = entries.slice(promptAt + 1);
 	if (after.length === 0) return undefined;
-	const nextUserAt = after.findIndex((entry) => entry.type === "message" && entry.message?.role === "user");
+	const nextUserAt = after.findIndex(isUserInput);
 	const turn = nextUserAt === -1 ? after : after.slice(0, nextUserAt);
 	if (turn.length === 0) return undefined;
 

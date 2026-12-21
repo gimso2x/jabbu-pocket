@@ -3,13 +3,14 @@
 // session leaf read right before the send, so what follows that entry is exactly what this send (and nothing earlier)
 // put there. No marker is added to the prompt; `uncertain` stays the answer to everything the file cannot settle.
 import type { Logger } from "../log";
-import { entryText, type OmpEntry } from "../omp/driver";
+import type { OmpEntry } from "../omp/driver";
 import type { SessionLeaseCheck } from "../omp/session-lease";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { sessionToResume } from "./mailbox-types";
 import { readSessionEntriesSince } from "./tool-free-recovery";
-import { isTurnPromptFor, promptTextOf } from "./types";
+import { isTurnEntryFor, isUserInput } from "./turn-entry";
+import { composeTurnPrompt, promptTextOf } from "./types";
 
 /** `reached`: the child persisted this send. `not_reached`: proven absent, so it may go once more. `unknown`: park it. */
 export type BootSendVerdict = "reached" | "not_reached" | "unknown";
@@ -32,7 +33,12 @@ export interface BootSendEvidence {
 
 const unproven = (reason: string): BootSendProof => ({ verdict: "unknown", reason });
 
-const isUserMessage = (entry: OmpEntry): boolean => entry.type === "message" && entry.message?.role === "user";
+/**
+ * A `/…` text omp gets as is (context blocks never go in front of it) and may run as a command that leaves no user entry,
+ * so a missing entry proves nothing. `/skill:` is not one: omp records it as user input (`isUserInput`).
+ */
+const isRawCommand = (text: string): boolean =>
+	/^\s*\/(?!skill:)/.test(text) && composeTurnPrompt(["-"], text) === text;
 
 /**
  * Whether a `sending` row's input reached the session, from the entries after its cursor.
@@ -40,8 +46,8 @@ const isUserMessage = (entry: OmpEntry): boolean => entry.type === "message" && 
  * `reached`: the first user entry after the cursor is this row's prompt (a steer's entry follows its cursor directly)
  * and no model or tool message sits between (with one between, the user entry may belong to another turn: `unknown`).
  * `not_reached`: all of — the file read through to its end after the cursor entry, the lease says no other omp process
- * holds it, no user entry at all follows the cursor (a mutated steer text must not read as absent), and the row was not
- * parked or resent before (`uncertainReason`: the one automatic resend per row, shared with the owner's `/queue retry`).
+ * holds it, no user entry at all follows the cursor (a mutated steer text must not read as absent), the text is no omp
+ * command that may run without a user entry (`isRawCommand`), and the row was not parked or resent before (`uncertainReason`: the one automatic resend per row, shared with the owner's `/queue retry`).
  * Everything else is `unknown`.
  */
 export function proveBootSend(row: InboundRow, evidence: BootSendEvidence): BootSendProof {
@@ -49,16 +55,17 @@ export function proveBootSend(row: InboundRow, evidence: BootSendEvidence): Boot
 	if (evidence.sharedCursor) return unproven("shared_cursor");
 	const { entries, lease } = evidence;
 	if (entries === undefined) return unproven("session_unreadable");
-	const firstUser = entries.findIndex(isUserMessage);
+	const prompt = promptTextOf(row.textRef);
+	const firstUser = entries.findIndex(isUserInput);
 	if (firstUser !== -1) {
 		const entry = entries[firstUser];
-		if (entry === undefined || !isTurnPromptFor(entryText(entry), promptTextOf(row.textRef)))
-			return unproven("other_user_entry");
+		if (entry === undefined || !isTurnEntryFor(entry, prompt)) return unproven("other_user_entry");
 		const midTurn = entries
 			.slice(0, firstUser)
 			.some((before) => before.type === "message" && before.message?.role !== "developer");
 		return midTurn ? unproven("mid_turn_entry") : { verdict: "reached", reason: "user_entry_found" };
 	}
+	if (isRawCommand(prompt)) return unproven("omp_command");
 	if (lease === undefined) return unproven("lease_not_checked");
 	if (lease.status !== "free") return unproven(`lease_${lease.status}`);
 	// `free` without a probe (an omp without `session lease`) proves nothing about another holder.
