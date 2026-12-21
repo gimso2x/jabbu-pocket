@@ -1299,7 +1299,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			const body = await resolveThreadLinks(renderMentions(delivery.body, this.#port), links, this.#log, (id, root) =>
 				this.#port.permalink({ platform: "discord", conversationId: id, messageId: root, threadId: root }),
 			);
-			parts = renderDiscordMessages(body, delivery.redelivered, footer, delivery.ternLink);
+			parts = renderDiscordMessages(body, delivery.redelivered, footer);
 			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
 			// A resume past every re-rendered part is held, never confirmed; every part already out confirms (no endless hold).

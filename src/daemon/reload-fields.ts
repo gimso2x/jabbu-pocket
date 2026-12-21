@@ -42,8 +42,6 @@ export const LIVE_FIELDS = [
 	"lanes",
 	// Each `!preset`/`jabbu_set_preset` and the per-child overrides read it live, so a reload changes the list and the settings at once.
 	"presets",
-	// Every delivery reads `tern.host`/`linkInFooter`/`openBase` through the config getter, so footer deep links change at once.
-	"tern",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;
 
 /** Bound when the daemon starts (tokens, socket, omp children, scheduler). */

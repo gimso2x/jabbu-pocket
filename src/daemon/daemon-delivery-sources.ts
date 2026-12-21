@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-import { buildTernOmpLink, ternOpenUrl } from "../channel/tern-link";
 import { cutMarked } from "../channel/text";
 import type { DeliveryItem, DeliverySource } from "../channel/types";
 import { type JabbuConfig, primaryOwnerUserId } from "../config";
@@ -7,20 +5,10 @@ import type { ChatPlatform } from "../core/origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { resolveOriginPreset } from "../core/presets";
 import type { CrashPoint } from "../crash";
-import { newestSessionFile } from "../omp/session-heal";
 import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
 import type { DeliveryRow } from "../store/db-rows";
 import type { DaemonStore } from "./daemon-store";
 import { isSideOpRef } from "./restart";
-
-/** The origin's pinned session file, else its newest session file when the directory exists. */
-function sessionFileOf(store: DaemonStore, originKey: string): string | undefined {
-	const origin = store.getOrigin(originKey);
-	if (origin === undefined) return undefined;
-	if (origin.sessionFile !== null) return origin.sessionFile;
-	if (!existsSync(origin.sessionDir)) return undefined;
-	return newestSessionFile(origin.sessionDir);
-}
 
 /** Each adapter takes only the deliveries whose thread ref is an id of its own platform. */
 export function deliverySources(
@@ -47,17 +35,10 @@ export function deliverySources(
 			row.opRef.startsWith(PEER_SILENCE_OP_PREFIX) ||
 			row.opRef.startsWith(AMBIGUOUS_NOTICE_OP_PREFIX) ||
 			isSideOpRef(row.opRef);
-		const normalComplete = !keepStatus && finishUntracked;
-		const preset = normalComplete ? resolveOriginPreset(store, config.presets, row.originKey) : undefined;
+		const preset =
+			!keepStatus && finishUntracked ? resolveOriginPreset(store, config.presets, row.originKey) : undefined;
 		const presetFooter =
 			preset === undefined ? undefined : `프리셋: ${cutMarked(preset.name, 20).replaceAll("_", "_")}`;
-		const sessionFile =
-			normalComplete && config.tern?.linkInFooter === true && config.agent !== "agy"
-				? sessionFileOf(store, row.originKey)
-				: undefined;
-		const rawLink = sessionFile === undefined ? undefined : buildTernOmpLink({ sessionFile, host: config.tern?.host });
-		const openBase = config.tern?.openBase;
-		const ternLink = rawLink !== undefined && openBase !== undefined ? ternOpenUrl(openBase, rawLink) : rawLink;
 		return {
 			deliveryId: row.deliveryId,
 			originKey: row.originKey,
@@ -77,7 +58,6 @@ export function deliverySources(
 			replyTs: row.replyTs,
 			autoResent: row.autoResent,
 			...(presetFooter === undefined ? {} : { presetFooter }),
-			...(ternLink === undefined ? {} : { ternLink }),
 		};
 	};
 	return (platform: ChatPlatform): DeliverySource => ({

@@ -51,7 +51,6 @@ import {
 	optionalString,
 	promptLanguageOf,
 	requiredString,
-	ternOf,
 } from "./config-validate";
 import type { LaneReviewConfident } from "./lane-meta-deps";
 import { LANE_RISKS, type LaneRisk } from "./lane-meta-deps";
@@ -280,12 +279,6 @@ export interface JabbuConfig {
 	};
 	/** `jabbu-pocket apply` (CLI only). `codeRollback`: code fate when a failed apply's config rollback fails too; see `CodeRollbackMode`. */
 	apply?: { codeRollback?: CodeRollbackMode };
-	/**
-	 * Optional `tern://omp` deep link in normal answer footers (`host` has no whitespace; `linkInFooter` defaults off).
-	 * `openBase`: https base URL of the dashboard relay (its host must be in `dashboard.allowedHosts`); the footer then
-	 * carries a clickable `<openBase>/tern/omp?…` link instead of the raw `tern://` text. Read live on each delivery.
-	 */
-	tern?: { host?: string; linkInFooter?: boolean; openBase?: string };
 }
 
 /** An ssh alias or `user@host`: never starts with `-` (no option injection), no spaces or shell characters. */
@@ -691,7 +684,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	}
 	const warnings: ConfigWarning[] = [];
 	for (const key of Object.keys(root)) {
-		if (key === "routines") warnings.push({ field: key, reason: "config_key_ignored" });
+		// 제거된 최상위 키(루틴, Tern 연동): 옛 파일에 남아 있으면 경고만 남기고 무시한다.
+		if (key === "routines" || key === "tern") warnings.push({ field: key, reason: "config_key_ignored" });
 		else if (!ROOT_KEYS.has(key)) warnings.push({ field: key, reason: "unknown_key" });
 	}
 
@@ -1004,8 +998,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		}
 	}
 
-	const tern = ternOf(configPath, root.tern);
-
 	const applyRaw = root.apply;
 	let apply: NonNullable<JabbuConfig["apply"]> | undefined;
 	if (applyRaw !== undefined) {
@@ -1036,13 +1028,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		}
 		if (record.usageLimits !== undefined) dashboardUsageLimits = usageLimitsOf(configPath, record.usageLimits);
 		validateDashboardExtras(configPath, record);
-	}
-	if (tern?.openBase !== undefined) {
-		const allowed = asRecord(dashboard)?.allowedHosts;
-		const relayHost = new URL(tern.openBase).hostname.toLowerCase();
-		if (!Array.isArray(allowed) || !allowed.some((h) => String(h).toLowerCase() === relayHost)) {
-			invalid(configPath, "tern.openBase");
-		}
 	}
 
 	const config: JabbuConfig = {
@@ -1086,7 +1071,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (hostTools !== undefined) config.hostTools = hostTools;
 	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
 	if (apply !== undefined) config.apply = apply;
-	if (tern !== undefined) config.tern = tern;
 	if (dashboard !== undefined) {
 		const dash = dashboard as NonNullable<JabbuConfig["dashboard"]>;
 		config.dashboard = dashboardUsageLimits === undefined ? dash : { ...dash, usageLimits: dashboardUsageLimits };

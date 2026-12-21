@@ -368,11 +368,11 @@ describe("ompRpcSessions", () => {
 		expect(ompRpcSessions(() => undefined)).toBeUndefined();
 	});
 
-	test("counts space-separated --mode rpc tern workers and skips an interactive omp --resume pane", () => {
+	test("counts space-separated --mode rpc workers and skips an interactive omp --resume pane", () => {
 		const list: ProcCmdlineReader = () => [
-			["omp", "--resume", "/tmp/s.jsonl"], // interactive omp pane (Tern included): not an RPC session
-			["omp", "--mode", "rpc", "--no-tools"], // tern-carly
-			["omp", "--mode", "rpc", "--no-session"], // tern-ask
+			["omp", "--resume", "/tmp/s.jsonl"], // interactive omp pane: not an RPC session
+			["omp", "--mode", "rpc", "--no-tools"], // rpc worker without tools
+			["omp", "--mode", "rpc", "--no-session"], // rpc worker without session
 			["omp", "--mode", "rpc-ui"],
 		];
 		expect(ompRpcSessions(list)).toBe(3);

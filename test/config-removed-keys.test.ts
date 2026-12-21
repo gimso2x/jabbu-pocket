@@ -13,11 +13,12 @@ import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 const REMOVED_KEYS = [
 	{ field: "routines", reason: "config_key_ignored" },
+	{ field: "tern", reason: "config_key_ignored" },
 	{ field: "channels.discord.awayAfter", reason: "config_key_ignored" },
 	{ field: "channels.discord.awayChannelIds", reason: "config_key_ignored" },
 ] as const;
 
-describe("removed config keys (routines, away)", () => {
+describe("removed config keys (routines, tern, away)", () => {
 	let home: TestHome;
 	let daemon: Daemon | undefined;
 
@@ -48,7 +49,7 @@ describe("removed config keys (routines, away)", () => {
 
 	function startOldKeysConfig(): void {
 		writeConfig(
-			{ routines: { selfRetro: { enabled: true } } },
+			{ routines: { selfRetro: { enabled: true } }, tern: { host: "x", linkInFooter: true } },
 			{ awayAfter: "90m", awayChannelIds: ["678901234567890123"] },
 		);
 	}
@@ -60,6 +61,7 @@ describe("removed config keys (routines, away)", () => {
 		for (const warning of REMOVED_KEYS) expect(cfg.warnings).toContainEqual(warning);
 		expect(cfg.warnings).toContainEqual({ field: "bogusKey", reason: "unknown_key" });
 		expect("routines" in cfg).toBe(false);
+		expect("tern" in cfg).toBe(false);
 		const discord = cfg.channels.discord as unknown as Record<string, unknown>;
 		expect(discord.awayAfter).toBeUndefined();
 		expect(discord.awayChannelIds).toBeUndefined();
