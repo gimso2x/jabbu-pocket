@@ -1,7 +1,7 @@
 name: omp-latest
 
-# Daily check that the newest published omp still speaks the RPC contract (the fixture pin in
-# ci.yml only moves through dependabot). Not a required check, so the PR path filter is fine;
+# Daily check that the newest published omp still speaks the RPC contract, so a breaking release shows up on days
+# without a PR (ci.yml's e2e-omp-mock installs the same version). Not a required check, so the PR path filter is fine;
 # the PR trigger exists because workflow_dispatch needs the file on the default branch.
 # test/ci-workflow.test.ts pins the hardening below.
 on:
@@ -11,7 +11,6 @@ on:
   pull_request:
     paths:
       - .github/workflows/omp-latest.yml
-      - test/fixtures/omp-host/**
       - src/dev/check-test-fixtures.ts
       - test/omp-mock.e2e.test.ts
       - test/omp-unanswered-tool-call.test.ts
@@ -40,7 +39,7 @@ jobs:
             exit 1
           fi
           echo "JABBU_OMP_EXPECT_VERSION=$version" >> "$GITHUB_ENV"
-      - name: Install the latest omp outside the fixture
+      - name: Install the latest omp
         run: |
           dir="$RUNNER_TEMP/omp-latest"
           mkdir -p "$dir"

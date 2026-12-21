@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { checkFindingGate, type FindingGateInput, isFindingPr } from "../scripts/check-finding-gate";
@@ -233,7 +233,7 @@ describe("checkFindingGate", () => {
 	});
 });
 
-// CI 픽스처 점검: 고정된 omp와 gitleaks가 실제로 도는지 확인하지 못하면
+// CI 픽스처 점검: 설치한 omp와 gitleaks가 실제로 도는지 확인하지 못하면
 // 실패한다. e2e가 도구 없이 조용히 skip되면 CI가 초록인 채로 RPC 규약이 깨진 omp를 놓치기 때문이다.
 describe("check-test-fixtures", () => {
 	const REPO = resolve(import.meta.dir, "..");
@@ -243,17 +243,6 @@ describe("check-test-fixtures", () => {
 	});
 
 	const tempDir = (prefix: string): string => trackedTempDir(scratch, prefix);
-
-	/** A repo-shaped root whose only content is the omp-host fixture manifest, pinned to `pin`. */
-	const fixtureRoot = (pin = "19.0.1"): string => {
-		const root = tempDir("fixtures-root-");
-		mkdirSync(join(root, "test", "fixtures", "omp-host"), { recursive: true });
-		writeFileSync(
-			join(root, "test", "fixtures", "omp-host", "package.json"),
-			JSON.stringify({ private: true, dependencies: { "@oh-my-pi/pi-coding-agent": pin } }),
-		);
-		return root;
-	};
 
 	/** An executable script that prints `stdout` and exits `code`. */
 	const script = (dir: string, name: string, stdout: string, code = 0): string => {
@@ -274,66 +263,52 @@ describe("check-test-fixtures", () => {
 	const envOf = (overrides: Record<string, string | undefined>): Record<string, string | undefined> => ({
 		PATH: binDir("ok"),
 		JABBU_OMP_EXECUTABLE: undefined,
+		JABBU_OMP_EXPECT_VERSION: "19.0.1",
 		JABBU_GITLEAKS: undefined,
 		...overrides,
 	});
 
 	describe("checkTestFixtures", () => {
-		test("the pinned omp and a working gitleaks pass the check without touching the real tools", async () => {
-			const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.0.1");
+		const ompAt = (version: string): string => script(tempDir("fixtures-omp-"), "omp", `omp/${version}`);
+
+		test("the expected omp and a working gitleaks pass the check without touching the real tools", () => {
+			const omp = ompAt("19.0.1");
 			const gitleaks = script(binDir("absent"), "gitleaks", "8.28.0");
-			await expect(
-				checkTestFixtures(fixtureRoot(), envOf({ JABBU_OMP_EXECUTABLE: omp, JABBU_GITLEAKS: gitleaks })),
-			).resolves.toEqual({ omp, version: "19.0.1", gitleaks });
+			const env = envOf({ JABBU_OMP_EXECUTABLE: omp, JABBU_GITLEAKS: gitleaks });
+			expect(checkTestFixtures(env)).toEqual({ omp, version: "19.0.1", gitleaks });
 		});
 
-		test("the fixture pins omp to an exact version, so the check has one answer", async () => {
-			const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.0.1");
-			const env = envOf({ JABBU_OMP_EXECUTABLE: omp });
-			await expect(checkTestFixtures(fixtureRoot("^19.0.1"), env)).rejects.toThrow("정확한 버전");
-			await expect(checkTestFixtures(fixtureRoot("19.x"), env)).rejects.toThrow("정확한 버전");
-		});
-
-		test("gitleaks on PATH counts when JABBU_GITLEAKS is unset", async () => {
-			const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.0.1");
+		test("gitleaks on PATH counts when JABBU_GITLEAKS is unset", () => {
 			const path = binDir("ok");
-			const report = await checkTestFixtures(fixtureRoot(), envOf({ JABBU_OMP_EXECUTABLE: omp, PATH: path }));
+			const report = checkTestFixtures(envOf({ JABBU_OMP_EXECUTABLE: ompAt("19.0.1"), PATH: path }));
 			expect(report.gitleaks).toBe(join(path, "gitleaks"));
 		});
 
-		test.each(["unset", "relative", "missing", "directory"])("an omp executable that is %s fails", async (kind) => {
+		test.each(["unset", "relative", "missing", "directory"])("an omp executable that is %s fails", (kind) => {
 			const dir = tempDir("fixtures-omp-");
 			const executable =
 				kind === "unset" ? undefined : kind === "relative" ? "omp" : kind === "missing" ? join(dir, "nope") : dir;
-			await expect(checkTestFixtures(fixtureRoot(), envOf({ JABBU_OMP_EXECUTABLE: executable }))).rejects.toThrow();
+			expect(() => checkTestFixtures(envOf({ JABBU_OMP_EXECUTABLE: executable }))).toThrow();
 		});
 
-		test("checkTestFixtures: an omp of another version than the pinned one fails", async () => {
-			const omp = script(tempDir("fixtures-omp-"), "omp", "omp/18.0.0");
-			await expect(checkTestFixtures(fixtureRoot(), envOf({ JABBU_OMP_EXECUTABLE: omp }))).rejects.toThrow(
-				"픽스처 고정 19.0.1",
-			);
+		test("checkTestFixtures: an omp of another version than the expected one fails", () => {
+			const env = envOf({ JABBU_OMP_EXECUTABLE: ompAt("18.0.0") });
+			expect(() => checkTestFixtures(env)).toThrow("기대 버전 19.0.1");
 		});
 
-		test("an omp whose --version fails is refused", async () => {
+		test("an omp whose --version fails is refused", () => {
 			const omp = script(tempDir("fixtures-omp-"), "omp", "", 1);
-			await expect(checkTestFixtures(fixtureRoot(), envOf({ JABBU_OMP_EXECUTABLE: omp }))).rejects.toThrow(
-				"omp/<버전>",
-			);
+			expect(() => checkTestFixtures(envOf({ JABBU_OMP_EXECUTABLE: omp }))).toThrow("omp/<버전>");
 		});
 
-		test("a missing gitleaks fails instead of letting the release export tests skip", async () => {
-			const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.0.1");
-			await expect(
-				checkTestFixtures(fixtureRoot(), envOf({ JABBU_OMP_EXECUTABLE: omp, PATH: binDir("absent") })),
-			).rejects.toThrow("gitleaks를 찾지 못했습니다");
+		test("a missing gitleaks fails instead of letting the release export tests skip", () => {
+			const env = envOf({ JABBU_OMP_EXECUTABLE: ompAt("19.0.1"), PATH: binDir("absent") });
+			expect(() => checkTestFixtures(env)).toThrow("gitleaks를 찾지 못했습니다");
 		});
 
-		test("a gitleaks that does not run fails", async () => {
-			const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.0.1");
-			await expect(
-				checkTestFixtures(fixtureRoot(), envOf({ JABBU_OMP_EXECUTABLE: omp, PATH: binDir("broken") })),
-			).rejects.toThrow("gitleaks가 실행되지 않습니다");
+		test("a gitleaks that does not run fails", () => {
+			const env = envOf({ JABBU_OMP_EXECUTABLE: ompAt("19.0.1"), PATH: binDir("broken") });
+			expect(() => checkTestFixtures(env)).toThrow("gitleaks가 실행되지 않습니다");
 		});
 	});
 
@@ -341,7 +316,7 @@ describe("check-test-fixtures", () => {
 		const cli = (env: Record<string, string | undefined>) => {
 			const p = Bun.spawnSync([process.execPath, join(REPO, "src", "dev", "check-test-fixtures.ts")], {
 				cwd: REPO,
-				env: { PATH: binDir("ok"), ...env },
+				env: { PATH: binDir("ok"), JABBU_OMP_EXPECT_VERSION: "19.0.1", ...env },
 				stdout: "pipe",
 				stderr: "pipe",
 			});
@@ -358,19 +333,16 @@ describe("check-test-fixtures", () => {
 		});
 
 		test("the real CLI prints the OK marker and exits 0 when both tools are present", () => {
-			// The real CLI reads the repo's own pin, which dependabot bumps: the stub reports whatever is pinned.
-			const manifest = JSON.parse(readFileSync(join(REPO, "test", "fixtures", "omp-host", "package.json"), "utf8"));
-			const pin: string = manifest.dependencies["@oh-my-pi/pi-coding-agent"];
-			const omp = script(tempDir("fixtures-omp-"), "omp", `omp/${pin}`);
+			const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.0.1");
 			const result = cli({ JABBU_OMP_EXECUTABLE: omp });
 			expect(result.code).toBe(0);
-			expect(result.out).toContain(`CI_FIXTURES_OK omp=${pin} gitleaks=`);
+			expect(result.out).toContain("CI_FIXTURES_OK omp=19.0.1 gitleaks=");
 			expect(result.err).toBe("");
 		});
 	});
 
-	describe("checkOmpOnly (latest-omp job: no gitleaks, version from JABBU_OMP_EXPECT_VERSION)", () => {
-		test("an omp equal to the expected version passes, even when it differs from the fixture pin and no gitleaks exists", () => {
+	describe("checkOmpOnly (omp-latest job: no gitleaks)", () => {
+		test("an omp equal to the expected version passes even when no gitleaks exists", () => {
 			const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.1.1");
 			const env = envOf({ JABBU_OMP_EXECUTABLE: omp, JABBU_OMP_EXPECT_VERSION: "19.1.1", PATH: binDir("absent") });
 			expect(checkOmpOnly(env)).toEqual({ omp, version: "19.1.1" });
@@ -382,14 +354,11 @@ describe("check-test-fixtures", () => {
 			expect(() => checkOmpOnly(env)).toThrow("19.1.1");
 		});
 
-		test.each([undefined, "", "latest", "^19.1.1", "19.1"])(
-			"expected version %p fails without falling back to the pin",
-			(expected) => {
-				const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.0.1");
-				const env = envOf({ JABBU_OMP_EXECUTABLE: omp, JABBU_OMP_EXPECT_VERSION: expected });
-				expect(() => checkOmpOnly(env)).toThrow("JABBU_OMP_EXPECT_VERSION");
-			},
-		);
+		test.each([undefined, "", "latest", "^19.1.1", "19.1"])("expected version %p is refused", (expected) => {
+			const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.0.1");
+			const env = envOf({ JABBU_OMP_EXECUTABLE: omp, JABBU_OMP_EXPECT_VERSION: expected });
+			expect(() => checkOmpOnly(env)).toThrow("JABBU_OMP_EXPECT_VERSION");
+		});
 
 		test("a missing omp executable fails", () => {
 			expect(() => checkOmpOnly(envOf({ JABBU_OMP_EXPECT_VERSION: "19.1.1" }))).toThrow("JABBU_OMP_EXECUTABLE");

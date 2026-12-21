@@ -1,7 +1,6 @@
 name: dependency-audit
 
 # 매일 루트 런타임·개발 의존성의 high 이상 취약점을 검사한다.
-# test/fixtures/omp-host는 업스트림 테스트 픽스처 전용이므로 제외한다.
 on:
   schedule:
     - cron: "23 22 * * *" # 07:23 KST

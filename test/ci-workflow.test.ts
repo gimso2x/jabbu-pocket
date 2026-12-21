@@ -386,16 +386,27 @@ describe("ci.yml", () => {
 			expect(workflow.jobs[job].steps.some((step) => step.run?.includes("tla-check"))).toBe(false);
 	});
 
-	test("e2e-omp-mock restores omp-host cache, saves only on main, and never sets --omp-only", () => {
+	test("e2e-omp-mock installs the npm latest omp, caches it by version, saves only on main, and never sets --omp-only", () => {
 		const text = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
-		expect(text).not.toContain("JABBU_OMP_EXPECT_VERSION");
 		expect(text).not.toContain("--omp-only");
 		const steps = workflow.jobs["e2e-omp-mock"].steps;
+		const at = (needle: string) => steps.findIndex((step) => step.run?.includes(needle));
+		const resolveAt = at("npm view");
+		const installAt = at("JABBU_OMP_EXECUTABLE=");
+		// omp-latest.yml's daily run must judge the same version the same way.
+		expect(steps[resolveAt]?.run).toBe(
+			ompLatest.jobs["omp-latest"]?.steps.find((step) => step.run?.includes("npm view"))?.run as string,
+		);
+		expect(steps[installAt]?.run).toContain("@oh-my-pi/pi-coding-agent@$JABBU_OMP_EXPECT_VERSION");
+		expect(steps[installAt]?.run).toContain('dir="$RUNNER_TEMP/');
+		expect(resolveAt).toBeGreaterThanOrEqual(0);
+		expect(resolveAt).toBeLessThan(steps.findIndex((step) => step.id === "omp-host-cache"));
+		expect(resolveAt).toBeLessThan(installAt);
 		const restore = steps.find((step) => step.uses?.includes("actions/cache/restore@"));
 		const save = steps.find((step) => step.uses?.includes("actions/cache/save@"));
 		expect(restore?.id).toBe("omp-host-cache");
 		expect(restore?.with?.path).toBe("~/.cache/jabbu-omp-host-bun");
-		expect(String(restore?.with?.key)).toContain("hashFiles('test/fixtures/omp-host/bun.lock')");
+		expect(String(restore?.with?.key)).toContain("env.JABBU_OMP_EXPECT_VERSION");
 		expect(save?.if).toContain("refs/heads/main");
 		expect(save?.if).toContain("omp-host-cache.outputs.cache-hit != 'true'");
 	});
@@ -455,7 +466,6 @@ describe("omp-latest.yml", () => {
 			[
 				".github/workflows/omp-latest.yml",
 				"src/dev/check-test-fixtures.ts",
-				"test/fixtures/omp-host/**",
 				"test/omp-mock.e2e.test.ts",
 				"test/omp-unanswered-tool-call.test.ts",
 			].sort(),
@@ -472,7 +482,7 @@ describe("omp-latest.yml", () => {
 		expect(job.steps.some((step) => step.uses === "./.github/actions/setup")).toBe(true);
 	});
 
-	test("resolves the npm latest as an exact x.y.z without curl and installs only that version outside the fixture", () => {
+	test("resolves the npm latest as an exact x.y.z without curl and installs only that version", () => {
 		const resolve = stepRun("npm view");
 		expect(resolve?.run).toContain("@oh-my-pi/pi-coding-agent");
 		expect(resolve?.run).toContain("JABBU_OMP_EXPECT_VERSION");
@@ -480,7 +490,6 @@ describe("omp-latest.yml", () => {
 		const install = stepRun("JABBU_OMP_EXECUTABLE");
 		expect(install?.run).toContain("@oh-my-pi/pi-coding-agent@$JABBU_OMP_EXPECT_VERSION");
 		expect(install?.run).toContain("$RUNNER_TEMP");
-		expect(install?.run).not.toContain("test/fixtures/omp-host");
 		for (const step of job.steps) expect(step.run ?? "").not.toContain("curl");
 	});
 
@@ -585,9 +594,7 @@ describe("dependabot.yml", () => {
 	test("github-actions and bun directories are all declared weekly on Monday", () => {
 		expect(dependabot.version).toBe(2);
 		const keys = dependabot.updates.map((u) => `${u["package-ecosystem"]} ${u.directory}`).sort();
-		expect(keys).toEqual(
-			["bun /", "bun /test/fixtures/omp-host", "github-actions /", "github-actions /.github/actions/setup"].sort(),
-		);
+		expect(keys).toEqual(["bun /", "github-actions /", "github-actions /.github/actions/setup"].sort());
 		for (const update of dependabot.updates) {
 			expect(update.schedule).toEqual({ interval: "weekly", day: "monday" });
 			expect(update["open-pull-requests-limit"]).toBe(5);
@@ -596,10 +603,9 @@ describe("dependabot.yml", () => {
 	});
 
 	test("bun updates skip semver-major", () => {
-		for (const directory of ["/", "/test/fixtures/omp-host"])
-			expect(find("bun", directory)?.ignore).toEqual([
-				{ "dependency-name": "*", "update-types": ["version-update:semver-major"] },
-			]);
+		expect(find("bun", "/")?.ignore).toEqual([
+			{ "dependency-name": "*", "update-types": ["version-update:semver-major"] },
+		]);
 	});
 });
 

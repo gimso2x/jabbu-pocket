@@ -1,8 +1,0 @@
-{
-	"name": "jabbu-omp-host-fixture",
-	"private": true,
-	"type": "module",
-	"dependencies": {
-		"@oh-my-pi/pi-coding-agent": "19.8.2"
-	}
-}

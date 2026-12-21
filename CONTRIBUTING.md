@@ -23,7 +23,7 @@ bun run ui-smoke                  # 루프백 현황판 JSON API 스모크(CI �
 
 실제 omp를 띄우는 E2E는 `JABBU_E2E_OMP=1 bun test`로 돌립니다(모델 호출 비용 발생). 시험·개발 도구가 읽는 환경변수는 다음과 같고, 이 목록도 문서 정합성 검사가 코드와 맞춥니다.
 
-- `JABBU_OMP_EXECUTABLE`(omp 실행 파일 절대경로), `JABBU_OMP_EXPECT_VERSION`(정확한 `x.y.z`): `src/dev/check-test-fixtures.ts`가 고정 omp·최신 omp 검사에 씁니다.
+- `JABBU_OMP_EXECUTABLE`(omp 실행 파일 절대경로), `JABBU_OMP_EXPECT_VERSION`(정확한 `x.y.z`): `src/dev/check-test-fixtures.ts`가 CI에 설치된 omp를 검사할 때 씁니다.
 - `JABBU_GITLEAKS`(gitleaks 경로): 같은 검사와 누출 검사가 씁니다. 없으면 PATH에서 찾고, 누출 검사는 `~/.local/bin/gitleaks`까지 봅니다.
 
 운영자용 환경변수(`JABBU_HOME`·`JABBU_LOG_LEVEL` 등)는 [운영 안내](docs/operations.md#환경변수)에 있습니다.
