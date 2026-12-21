@@ -19,6 +19,7 @@ import { buttonRows, DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
 import { createLogger } from "../src/log";
 import type { OmpAskQuestion, OmpDialogAnswerer, OmpDialogRequest, OmpDialogResponse } from "../src/omp/driver";
+import { parseForm } from "../src/omp/form";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { clearSecretIndex, redact } from "../src/redact";
 import {
@@ -35,6 +36,7 @@ import {
 } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
 import { deadlineOf } from "../src/safety/choice-common";
+import { formText } from "../src/safety/form-choice";
 import { openStore, type Store } from "../src/store/db";
 import { CardTransport, ManualTimers } from "./helpers/approval-timers";
 import { makeHome, OWNER, OWNER_DM, type TestHome } from "./helpers/bot-home";
@@ -946,12 +948,39 @@ describe("choice", () => {
 			await h.expectReply("f3", { data: { slug: "abc", note: "bye" } });
 		});
 
-		test("deadline, nothing answered: cancelled+timedOut so omp submits the form's defaults", async () => {
+		test("deadline, nothing answered: cancelled+timedOut, card shows defaults and ledger records auto_choices", async () => {
 			h.send({ method: "form", id: "f4", html: FORM, timeout: 30_000 });
 			const shown = await h.card(true);
 			h.timers.fireAll();
 			await h.expectReply("f4", { cancelled: true, timedOut: true });
-			expect((await h.finalEdit(shown.ts)).msg.text).toContain("⌛ 시간 초과");
+			const finalText = (await h.finalEdit(shown.ts)).msg.text;
+			expect(finalText).toContain("⌛ 시간 초과: 기본값으로 자동 선택");
+			expect(h.store.autoChoices.map((row) => [row.question, row.chosen])).toEqual([
+				["db", "SQLite"],
+				["Run tests", "아니오"],
+				["Features", "(없음)"],
+				["Replicas", "(빈 답)"],
+				["Service name", "(빈 답)"],
+			]);
+		});
+
+		test("long formText fits within 2850 chars and slides to the first unanswered field", () => {
+			const fields = Array.from(
+				{ length: 30 },
+				(_, i) =>
+					`<fieldset><legend>항목 ${i + 1}: ${"긴 설명 문장 ".repeat(14)}</legend><label><input type="radio" name="f${i}" value="a" checked> 선택지 A</label><label><input type="radio" name="f${i}" value="b"> 선택지 B</label></fieldset>`,
+			).join("");
+			const parsed = parseForm(`<form>${fields}</form>`);
+			if (parsed === undefined) throw new Error("form fixture did not parse");
+			const answers = parsed.fields.map(() => undefined) as Array<{ checked: number[] } | undefined>;
+			const initial = formText(parsed, answers, new Set(), new Map());
+			expect(initial.length).toBeLessThanOrEqual(2850);
+			expect(initial).toContain("… 외 항목");
+			for (let i = 0; i < 25; i++) answers[i] = { checked: [0] };
+			const slid = formText(parsed, answers, new Set(), new Map());
+			expect(slid.length).toBeLessThanOrEqual(2850);
+			expect(slid).toContain("✅ 1~25번 답변 완료");
+			expect(slid).toContain("Q26.");
 		});
 
 		test("deadline, partly answered: the rest take the form's defaults, the card says so and the ledger gets rows", async () => {

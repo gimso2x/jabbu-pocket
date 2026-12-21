@@ -1,6 +1,9 @@
+import { cutCodePointSafe } from "../channel/text";
 import type { OmpDialogRequest, OmpDialogResponse } from "../omp/driver";
 import type { ChoiceCardHandle } from "./choice-types";
 
+/** Max characters of a choice card body before windowing to unanswered items. */
+export const CARD_TEXT_LIMIT = 2850;
 /** More options than this: a numbered list and "번호로 답장" instead of buttons. */
 export const MAX_CHOICE_BUTTONS = 5;
 /** A card allows at most 25 elements in one actions block; an `ask` question past it is answered by number. */
@@ -43,3 +46,70 @@ export async function endUnanswered(
 export const questionPrefix = (index: number, many: boolean): string => (many ? `Q${index + 1}. ` : "");
 export const recommendSuffix = (s: string, on: boolean) =>
 	on && !/\((?:추천|recommended)\)/i.test(s) ? " (추천)" : "";
+
+export interface CardBlockPart {
+	head: string;
+	block: string;
+	options?: string | undefined;
+	how?: string | undefined;
+}
+
+/** Fits choice-card blocks within `limit`, sliding to `firstOpen` and trimming prose before options/hints. */
+export function fitCardWindow(
+	header: string,
+	parts: readonly CardBlockPart[],
+	firstOpen: number,
+	itemWord: string,
+	limit = CARD_TEXT_LIMIT,
+): string {
+	const blocks = parts.map((part) => part.block);
+	const full = `${header}\n${blocks.join("\n\n")}`;
+	if (full.length <= limit || blocks.length === 0) return full;
+
+	const compact = (part: CardBlockPart | undefined, avail: number): string => {
+		const block = part?.block ?? "";
+		const head = part?.head ?? "";
+		const options = part?.options ?? "";
+		const how = part?.how ?? "";
+		if (part?.options === undefined || how === "") return cutCodePointSafe(block, avail);
+		const whole = `${head}\n${options}\n${how}`;
+		if (whole.length <= avail) return whole;
+		const headBudget = avail - options.length - how.length - 2;
+		if (headBudget >= 20) return `${cutCodePointSafe(head, headBudget - 1)}…\n${options}\n${how}`;
+		if (avail <= how.length + 2) return cutCodePointSafe(how, avail);
+		const budget = Math.max(1, avail - how.length - 2);
+		const headLen = Math.min(head.length, Math.max(1, Math.floor(budget / 4)));
+		const trimmedHead = headLen >= head.length ? head : `${cutCodePointSafe(head, headLen - 1)}…`;
+		const rest = budget - trimmedHead.length;
+		if (rest <= 1) return `${trimmedHead}\n${how}`;
+		return `${trimmedHead}\n${cutCodePointSafe(options, rest - 1)}…\n${how}`;
+	};
+
+	const fitWindow = (start: number): { end: number; text: string } => {
+		const prefix = start > 0 ? `${header}\n✅ 1~${start}번 답변 완료` : header;
+		const footer = (endIdx: number) =>
+			endIdx < blocks.length - 1
+				? `\n\n… 외 ${itemWord} ${blocks.length - 1 - endIdx}개 (앞 ${itemWord}에 답하면 이어서 표시됩니다)`
+				: "";
+		let out = prefix;
+		let end = start - 1;
+		for (let i = start; i < blocks.length; i++) {
+			const sep = i === start ? "\n" : "\n\n";
+			const candidate = `${out}${sep}${blocks[i]}`;
+			if (candidate.length + footer(i).length > limit) break;
+			out = candidate;
+			end = i;
+		}
+		if (end < start) {
+			const tail = footer(start);
+			const avail = Math.max(1, limit - prefix.length - 1 - tail.length);
+			out = `${prefix}\n${compact(parts[start], avail)}`;
+			end = start;
+		}
+		return { end, text: `${out}${footer(end)}` };
+	};
+
+	const win = fitWindow(0);
+	if (firstOpen > 0 && win.end < firstOpen) return fitWindow(firstOpen).text;
+	return win.text;
+}

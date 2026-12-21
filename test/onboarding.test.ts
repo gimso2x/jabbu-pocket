@@ -13,6 +13,7 @@ import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
 import type { OmpAskQuestion } from "../src/omp/driver";
+import { parseForm } from "../src/omp/form";
 import {
 	ONBOARDING_CURSOR,
 	ONBOARDING_TOOL_DENIED,
@@ -922,6 +923,16 @@ describe("ask buttons as the consent and tool answers (the daemon's wiring)", ()
 		expect(stateOf().tools.calendar?.answer).toBe("allowed");
 	});
 
+	/** Shows an HTML `<form>` ask card (`method: "form"`), lets `act` answer it, and returns the dialog result. */
+	async function askedForm(html: string, act: (card: Card) => void | Promise<void>) {
+		const form = parseForm(html);
+		if (form === undefined) throw new Error("form fixture did not parse");
+		const seen = port.cards.length;
+		const done = answerDialog(broker, ORIGIN_OF, { method: "form", id: "f", form }, new AbortController().signal);
+		await act(await port.next(seen));
+		return done;
+	}
+
 	test("AC-3: one confirmed label is evidence for one record only", async () => {
 		await asked([q("c", "읽어도 될까요?", ["네", "아니요"])], (card) => void click(card, 0));
 		await consent("네");
@@ -931,6 +942,41 @@ describe("ask buttons as the consent and tool answers (the daemon's wiring)", ()
 		await tool("허용", "calendar");
 		await expect(tool("허용", "mail")).rejects.toBeInstanceOf(OnboardingError);
 		expect(Object.keys(stateOf().tools)).toEqual(["calendar"]);
+	});
+
+	test("omp 19.1 HTML form ask: button click, number reply and many-field prefix carry consent/tool once", async () => {
+		const consentForm = `<form><fieldset><legend>온보딩을 진행할까?</legend><label><input type="radio" name="c" value="네"> 네</label><label><input type="radio" name="c" value="아니요" checked> 아니요</label></fieldset></form>`;
+		await askedForm(consentForm, (card) => void click(card, 0));
+		await consent("네");
+		expect(stateOf().consent?.message).toBe("네");
+		now += 100;
+		const toolForm = `<form><fieldset><legend>read 허용?</legend><label><input type="radio" name="t" value="허용"> 허용</label><label><input type="radio" name="t" value="거절" checked> 거절</label></fieldset></form>`;
+		await askedForm(toolForm, (card) => void click(card, 0));
+		await tool("허용", "read");
+		await expect(tool("허용", "mail")).rejects.toBeInstanceOf(OnboardingError);
+		now += 100;
+		const manyForm = `<form><fieldset><legend>캘린더 허용?</legend><label><input type="radio" name="t" value="허용"> 허용</label><label><input type="radio" name="t" value="거절" checked> 거절</label></fieldset><fieldset><legend>추가</legend><label><input type="radio" name="x" value="a"> a</label><label><input type="radio" name="x" value="b"> b</label></fieldset></form>`;
+		await askedForm(manyForm, async () => {
+			expect(await broker.answerDialog(ORIGIN, "1")).toBe(true);
+			expect(await broker.answerDialog(ORIGIN, "1")).toBe(true);
+		});
+		await tool("1. 허용", "calendar");
+		expect(stateOf().tools.read?.answer).toBe("allowed");
+		expect(stateOf().tools.calendar?.answer).toBe("allowed");
+	});
+
+	test("omp 19.1 HTML form ask: deadline auto-pick (whole or partial) does not carry consent", async () => {
+		const consentForm = `<form><fieldset><legend>진행?</legend><label><input type="radio" name="c" value="네" checked> 네</label><label><input type="radio" name="c" value="아니요"> 아니요</label></fieldset></form>`;
+		const timedOut = await askedForm(consentForm, () => timers.fireAll());
+		expect(timedOut).toEqual({ cancelled: true, timedOut: true });
+		await expect(consent("네")).rejects.toBeInstanceOf(OnboardingError);
+		const partialForm = `<form><fieldset><legend>하나</legend><label><input type="radio" name="a" value="왼쪽"> 왼쪽</label><label><input type="radio" name="a" value="오른쪽"> 오른쪽</label></fieldset><fieldset><legend>동의?</legend><label><input type="radio" name="b" value="허용" checked> 허용</label><label><input type="radio" name="b" value="거절"> 거절</label></fieldset></form>`;
+		await askedForm(partialForm, (card) => {
+			click(card, 1);
+			timers.fireAll();
+		});
+		await expect(consent("허용")).rejects.toBeInstanceOf(OnboardingError);
+		expect(stateOf().consent).toBeUndefined();
 	});
 });
 
