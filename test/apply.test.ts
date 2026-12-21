@@ -53,7 +53,7 @@ import { RESTART_CUT_FILE } from "../src/ops/recovery-restart-cut";
 import type { RunResult } from "../src/ops/run-types";
 import { SCHEMA_VERSION } from "../src/store/schema-version";
 import { discordConfig } from "./helpers/core-fixtures-c";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { copyRepo, fixtureTemplate, git, makeRepo } from "./helpers/git-fixtures";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { treeSnapshot } from "./helpers/tree-snapshot";
 import { within } from "./helpers/within";
@@ -2013,33 +2013,44 @@ describe("apply", () => {
 			origin: string;
 		}
 
-		/** main: good (recorded as head.last-good) → bad; origin is a local bare repository holding both. */
+		/**
+		 * main: good (recorded as head.last-good) → bad; origin is a local bare repository holding both. Built with real
+		 * git once per test process for each `opts` and copied into the test's `root` (`fixtureTemplate`).
+		 */
 		function initRepo(opts: { lockChanges?: boolean; schemaVersions?: { good: number; bad: number } } = {}): Repo {
+			const template = fixtureTemplate(`apply-rollback ${JSON.stringify(opts)}`, (dir) => {
+				const at = join(dir, "repo");
+				sh(`git init -q --bare -b main ${join(dir, "origin.git")}`, dir);
+				mkdirSync(join(at, "src"), { recursive: true });
+				sh("git init -q -b main && git config commit.gpgsign false", at);
+				writeFileSync(join(at, "package.json"), '{"name":"x"}\n');
+				writeFileSync(join(at, "bun.lock"), "lock-1\n");
+				writeFileSync(join(at, "src", "main.ts"), "good\n");
+				const schema = opts.schemaVersions;
+				const schemaPath = join(at, "src", "store", "schema-version.ts");
+				const schemaFile = schema === undefined ? "" : " src/store/schema-version.ts";
+				if (schema !== undefined) {
+					mkdirSync(join(at, "src", "store"), { recursive: true });
+					writeFileSync(schemaPath, `export const SCHEMA_VERSION = ${schema.good};\n`);
+				}
+				sh(`git add package.json bun.lock src/main.ts${schemaFile} && git commit -qm good`, at);
+				writeFileSync(join(at, "src", "main.ts"), "bad\n");
+				if (opts.lockChanges === true) writeFileSync(join(at, "bun.lock"), "lock-2\n");
+				if (schema !== undefined) writeFileSync(schemaPath, `export const SCHEMA_VERSION = ${schema.bad};\n`);
+				sh(`git add src/main.ts bun.lock${schemaFile} && git commit -qm bad`, at);
+				sh(`git remote add origin ${join(dir, "origin.git")} && git push -q origin main`, at);
+				const [good, bad] = sh("git rev-parse HEAD^ HEAD", at).split("\n");
+				writeFileSync(join(dir, "commits.json"), JSON.stringify({ good, bad }));
+			});
 			const origin = join(root, "origin.git");
-			sh(`git init -q --bare -b main ${origin}`, root);
-			sh("git init -q -b main && git config commit.gpgsign false");
-			writeFileSync(join(repo, "package.json"), '{"name":"x"}\n');
-			writeFileSync(join(repo, "bun.lock"), "lock-1\n");
-			writeFileSync(join(repo, "src", "main.ts"), "good\n");
-			const schema = opts.schemaVersions;
-			const schemaPath = join(repo, "src", "store", "schema-version.ts");
-			const schemaFile = schema === undefined ? "" : " src/store/schema-version.ts";
-			if (schema !== undefined) {
-				mkdirSync(join(repo, "src", "store"), { recursive: true });
-				writeFileSync(schemaPath, `export const SCHEMA_VERSION = ${schema.good};\n`);
-			}
-			sh(`git add package.json bun.lock src/main.ts${schemaFile} && git commit -qm good`);
-			const good = sh("git rev-parse HEAD");
-			writeFileSync(join(repo, "src", "main.ts"), "bad\n");
-			if (opts.lockChanges === true) writeFileSync(join(repo, "bun.lock"), "lock-2\n");
-			if (schema !== undefined) writeFileSync(schemaPath, `export const SCHEMA_VERSION = ${schema.bad};\n`);
-			sh(`git add src/main.ts bun.lock${schemaFile} && git commit -qm bad`);
-			sh(`git remote add origin ${origin} && git push -q origin main`);
+			copyRepo(join(template, "origin.git"), origin);
+			copyRepo(join(template, "repo"), repo, [[join(template, "origin.git"), origin]]);
+			const { good, bad } = JSON.parse(readFileSync(join(template, "commits.json"), "utf8")) as Omit<Repo, "origin">;
 			writeFileSync(join(repo, "scratch.txt"), "untracked\n");
 			writeFileSync(join(home, "head.last-good"), `${good}\n`, { mode: 0o600 });
 			// The running (bad) code's deps are installed; a rollback to a tree with another lockfile has to install.
 			markDepsInstalled();
-			return { good, bad: sh("git rev-parse HEAD"), origin };
+			return { good, bad, origin };
 		}
 
 		/** Real git in `repo`; systemctl from the fake world; `bun install` recorded and answered with `installRc`. */

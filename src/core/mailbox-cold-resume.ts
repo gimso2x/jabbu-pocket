@@ -3,11 +3,12 @@
  * new epoch's empty session instead of rewriting the whole old context into the cache. The pending row keeps its place
  * (`Store.rotateEpochKeepPending`); the first prompt re-feeds the thread head and the previous epoch's latest exchanges.
  */
-import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import { cutCodePointSafe } from "../channel/text";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
+import { scanLinesBackward } from "../omp/tail-scan";
 import type { InboundRow } from "../store/db-rows";
 import {
 	type CacheBaseline,
@@ -71,33 +72,29 @@ export function formatColdResumeNotice(info: { prefixTokens: number; sessionByte
  * be read. An aborted record or one with no usage or zero tokens says nothing about the cache: the call before it counts.
  */
 function sessionBaseline(file: string): CacheBaseline | undefined {
-	const fd = openSync(file, "r");
-	try {
-		const size = fstatSync(fd).size;
-		const start = Math.max(0, size - SESSION_TAIL_MAX_BYTES);
-		const buffer = Buffer.alloc(size - start);
-		readSync(fd, buffer, 0, buffer.length, start);
-		const lines = buffer.toString("utf8").split("\n");
-		for (let i = lines.length - 1; i >= 0; i--) {
+	let baseline: CacheBaseline | undefined;
+	scanLinesBackward(
+		file,
+		(line) => {
 			let entry: { timestamp?: unknown; message?: { role?: unknown } } | undefined;
 			try {
-				entry = JSON.parse(lines[i] ?? "");
+				entry = JSON.parse(line);
 			} catch {
-				continue;
+				return true;
 			}
-			if (entry?.message?.role !== "assistant") continue;
+			if (entry?.message?.role !== "assistant") return true;
 			const stamp = entry.timestamp;
 			const at = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
 			const call = Number.isNaN(at) ? undefined : cacheCallOf(entry.message, at);
-			if (call === undefined) continue;
+			if (call === undefined) return true;
 			const monitor = new CacheMonitor();
 			monitor.seed(call);
-			if (monitor.baseline !== undefined) return monitor.baseline;
-		}
-		return undefined;
-	} finally {
-		closeSync(fd);
-	}
+			baseline = monitor.baseline;
+			return baseline === undefined;
+		},
+		SESSION_TAIL_MAX_BYTES,
+	);
+	return baseline;
 }
 
 /**

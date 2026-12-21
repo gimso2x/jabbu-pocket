@@ -1,11 +1,11 @@
 /**
- * Session `.jsonl` lines for `lanes watch`: one record rendered as watch lines, byte-range reads, and the tail
+ * Session `.jsonl` lines for `lanes watch`: one record rendered as watch lines, and the tail
  * backlog. Split out of `lanes.ts` (r36 F4): the backlog is read from the tail with the dashboard's tail reader
  * instead of the whole file, and the rendering moved with it so the split has no import cycle.
  */
-import { closeSync, openSync, readSync } from "node:fs";
 import { cutCodePointSafe } from "../channel/text";
 import { readTailJsonlRecordsUntil, TAIL_WINDOW_BYTES } from "../omp/jsonl";
+import { readFileRange } from "../omp/tail-scan";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 
@@ -62,29 +62,12 @@ export function summarizeEntry(record: unknown, timezone: string): string[] {
 	return lines;
 }
 
-/** Bytes `[from, to)` of `file`, read through a read-only descriptor. */
-export function readRange(file: string, from: number, to: number): Buffer {
-	const buffer = Buffer.alloc(to - from);
-	const fd = openSync(file, "r");
-	try {
-		let done = 0;
-		while (done < buffer.length) {
-			const n = readSync(fd, buffer, done, buffer.length - done, from + done);
-			if (n === 0) break;
-			done += n;
-		}
-		return buffer.subarray(0, done);
-	} finally {
-		closeSync(fd);
-	}
-}
-
 /** The offset just after the file's last newline (0 when it has none): where `follow` starts. The window doubles
  * from the tail-read size, so one huge last line costs its own length, not the whole file. */
 function afterLastNewline(file: string, size: number): number {
 	let window = Math.min(size, TAIL_WINDOW_BYTES);
 	for (;;) {
-		const chunk = readRange(file, size - window, size);
+		const chunk = readFileRange(file, size - window, size);
 		const at = chunk.lastIndexOf(0x0a);
 		if (at !== -1) return size - window + at + 1;
 		if (window >= size) return 0;
@@ -106,7 +89,7 @@ export function tailBacklog(
 ): { lines: string[]; start: number } {
 	const start = afterLastNewline(file, size);
 	if (backlog <= 0) return { lines: [], start };
-	const lastLine = readRange(file, start, size).toString("utf8");
+	const lastLine = readFileRange(file, start, size).toString("utf8");
 	let lastRecord: unknown;
 	try {
 		lastRecord = JSON.parse(lastLine);

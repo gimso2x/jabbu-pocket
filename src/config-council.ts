@@ -1,5 +1,5 @@
 // `council` 설정 검증기(`!council` 협의 명령): `config.ts` 줄 수 상한을 지키기 위해 분리한다.
-import { asRecord, invalid, optionalInt, optionalString } from "./config-validate";
+import { definedOnly, invalid, optionalInt, optionalString, recordAt, rejectUnknownKeys } from "./config-validate";
 
 /** `!council` 설정: 협의에 참여할 omp 모델 2~4개와 종합 모델·비판 라운드·호출당 제한 시간·대체 모델. */
 export interface CouncilConfig {
@@ -22,9 +22,8 @@ const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 /** `council`: `{ models: 2..4개 모델 id, fallbacks?: { 참여 모델: 대체 모델 }, synthModel?, critiqueRounds?: 0|1, timeoutSec?: 10..3600 }`. */
 export function councilOf(configPath: string, value: unknown): CouncilConfig | undefined {
 	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "council");
-	for (const key of Object.keys(record)) if (!COUNCIL_KEYS.has(key)) invalid(configPath, `council.${key}`);
+	const record = recordAt(configPath, value, "council");
+	rejectUnknownKeys(configPath, record, "council", COUNCIL_KEYS);
 	const models = record.models;
 	if (
 		!Array.isArray(models) ||
@@ -45,27 +44,17 @@ export function councilOf(configPath: string, value: unknown): CouncilConfig | u
 	const noToolModels = noToolModelsOf(configPath, record.noToolModels, allowed);
 	const rounds = record.critiqueRounds;
 	if (rounds !== undefined && rounds !== 0 && rounds !== 1) invalid(configPath, "council.critiqueRounds");
-	let timeoutSec: number | undefined;
-	try {
-		timeoutSec = optionalInt(configPath, record, "timeoutSec", 10, 3600);
-	} catch {
-		invalid(configPath, "council.timeoutSec");
-	}
+	const timeoutSec = optionalInt(configPath, record, "timeoutSec", 10, 3600, "council.timeoutSec");
 	return {
 		models: models as string[],
-		...(fallbacks === undefined ? {} : { fallbacks }),
-		...(noToolModels === undefined ? {} : { noToolModels }),
-		...(synthModel === undefined ? {} : { synthModel }),
-		...(rounds === undefined ? {} : { critiqueRounds: rounds }),
-		...(timeoutSec === undefined ? {} : { timeoutSec }),
+		...definedOnly({ fallbacks, noToolModels, synthModel, critiqueRounds: rounds, timeoutSec }),
 	};
 }
 
 /** `council.fallbacks`: 키는 `models`에 있는 모델, 값은 `models`에 없는 모델 id — 값은 서로 달라야 한다. */
 function fallbacksOf(configPath: string, value: unknown, models: string[]): Record<string, string> | undefined {
 	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "council.fallbacks");
+	const record = recordAt(configPath, value, "council.fallbacks");
 	for (const [model, fallback] of Object.entries(record)) {
 		if (
 			!models.includes(model) ||

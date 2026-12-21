@@ -30,7 +30,7 @@ export interface HostMetricsInfo {
 	browsers: BrowserBreakdown;
 }
 
-/** What {@link renderHostMetricsBody} renders; pool nodes map into this view, so browsers may be unknown. */
+/** Pool nodes map their probe fields into this view (`hm`), so browsers may be unknown. */
 export type HostMetricsBodyView = Omit<HostMetricsInfo, "browsers"> & { browsers?: BrowserBreakdown };
 
 export interface HostMetricsOptions {
@@ -106,35 +106,33 @@ export function readMeminfo(opts?: HostMetricsOptions): NonNullable<ReturnType<t
 	};
 }
 
-/** Reads CPU load, memory/swap/pressure, and browser process RSS on the local host (30s cache). Never throws. */
+/** Reads CPU load, memory/swap/pressure, and browser process RSS on the local host, uncached. */
+export async function collectHostMetrics(run: ProcessRunner, opts?: HostMetricsOptions): Promise<HostMetricsInfo> {
+	const platform = opts?.platform ?? process.platform;
+	const cpuCores = Math.max(1, opts?.cpus ? opts.cpus() : cpus().length || 1);
+	const [l1 = 0, l5 = 0, l15 = 0] = opts?.loadavg ? opts.loadavg() : loadavg();
+	const pressure = platform === "win32" ? undefined : readMemoryPressure(opts?.pressurePath);
+	const browsers = platform === "win32" ? { ...ZERO_BROWSERS } : await readBrowserBreakdown(run);
+	return {
+		cpuCores,
+		load1: round2(l1),
+		load5: round2(l5),
+		load15: round2(l15),
+		cpuPct: cpuPctOf(l1, cpuCores),
+		...readMeminfo(opts),
+		...(pressure === undefined ? {} : { pressure }),
+		browsers,
+	};
+}
+
+/** {@link collectHostMetrics} behind a 30s cache. Never throws. */
 export function readHostMetrics(
 	run: ProcessRunner,
 	now: () => number,
 	opts?: HostMetricsOptions,
 ): Promise<Section<HostMetricsInfo>> {
-	const key = opts?.cacheKey ?? "local";
-	return cache.read(key, now, async () => {
-		const platform = opts?.platform ?? process.platform;
-		const cpuCores = Math.max(1, opts?.cpus ? opts.cpus() : cpus().length || 1);
-		const [l1 = 0, l5 = 0, l15 = 0] = opts?.loadavg ? opts.loadavg() : loadavg();
-		const cpuPct = cpuPctOf(l1, cpuCores);
-
-		const mem = readMeminfo(opts);
-
-		const pressure = platform === "win32" ? undefined : readMemoryPressure(opts?.pressurePath);
-
-		const browsers = platform === "win32" ? { ...ZERO_BROWSERS } : await readBrowserBreakdown(run);
-
-		return {
-			ok: true,
-			cpuCores,
-			load1: round2(l1),
-			load5: round2(l5),
-			load15: round2(l15),
-			cpuPct,
-			...mem,
-			...(pressure === undefined ? {} : { pressure }),
-			browsers,
-		};
-	});
+	return cache.read(opts?.cacheKey ?? "local", now, async () => ({
+		ok: true,
+		...(await collectHostMetrics(run, opts)),
+	}));
 }

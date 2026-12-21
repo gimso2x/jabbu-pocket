@@ -47,7 +47,7 @@ import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, discordBinding, GUILD, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
-import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo, makeRepoWithRemote } from "./helpers/git-fixtures";
 import {
 	CHECK_A,
 	cardPosts,
@@ -92,18 +92,10 @@ describe("lane-land", () => {
 	const baseOf = (repo: string): string => git(repo, "symbolic-ref", "--short", "HEAD");
 	const headOf = (repo: string, ref = "HEAD"): string => git(repo, "rev-parse", ref);
 
-	/** A local bare repository added to `repo` as `origin`, holding its current branch. */
-	function addOrigin(repo: string): string {
-		const bare = tempDir("jabbu-lane-land-bare-");
-		git(bare, "init", "-q", "--bare");
-		git(repo, "remote", "add", "origin", bare);
-		git(repo, "push", "-q", "origin", baseOf(repo));
-		return bare;
-	}
-
+	/** A fresh repository on `main` with a local bare repository as `origin`, holding `main`. */
 	function repoWithOrigin(): { repo: string; bare: string; base: string } {
-		const repo = makeRepo(repos);
-		return { repo, bare: addOrigin(repo), base: baseOf(repo) };
+		const bare = tempDir("jabbu-lane-land-bare-");
+		return { repo: makeRepoWithRemote(repos, bare, { push: true }), bare, base: "main" };
 	}
 
 	/** `defaultGit` with every argv recorded; `intercept` may replace one call (to fail after it ran). */

@@ -362,20 +362,6 @@ describe("remote-capacity probe & TTL cache", () => {
 		cache.noteInflightEnded("node2");
 		expect(await activeAt(NOW + 30_000)).toBe(1);
 	});
-
-	test("inflightCount reports the live reservation count and never goes negative (r74 F2)", () => {
-		const cache = createRemoteProbeCache();
-		expect(cache.inflightCount("node2")).toBe(0);
-		cache.noteInflightStarted("node2");
-		cache.noteInflightStarted("node2");
-		expect(cache.inflightCount("node2")).toBe(2);
-		expect(cache.inflightCount("node3")).toBe(0);
-		cache.noteInflightEnded("node2");
-		expect(cache.inflightCount("node2")).toBe(1);
-		cache.noteInflightEnded("node2");
-		cache.noteInflightEnded("node2"); // ending twice never goes negative
-		expect(cache.inflightCount("node2")).toBe(0);
-	});
 });
 
 describe("host-picker invariants", () => {

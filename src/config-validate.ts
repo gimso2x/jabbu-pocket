@@ -67,6 +67,31 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
 	return record ? (value as Record<string, unknown>) : undefined;
 }
 
+/** `value` as a record, else `field` is invalid. */
+export function recordAt(configPath: string, value: unknown, field: string): Record<string, unknown> {
+	const record = asRecord(value);
+	if (record === undefined) invalid(configPath, field);
+	return record;
+}
+
+/** Refuses the first key of `record` that is not in `allowed`, as `<field>.<key>`. */
+export function rejectUnknownKeys(
+	configPath: string,
+	record: Record<string, unknown>,
+	field: string,
+	allowed: Iterable<string>,
+): void {
+	const known = new Set(allowed);
+	for (const key of Object.keys(record)) if (!known.has(key)) invalid(configPath, `${field}.${key}`);
+}
+
+/** `fields` without its `undefined` values: the optional parts of a parsed block, in their given order. */
+export function definedOnly<T extends object>(fields: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
+	return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as {
+		[K in keyof T]?: Exclude<T[K], undefined>;
+	};
+}
+
 /** Control characters (NUL included) never belong in a path, argument or name that later reaches spawn or the filesystem. */
 export const CONTROL_CHARS = /\p{Cc}/u;
 
@@ -95,10 +120,30 @@ export function optionalString(
 }
 
 /** An optional boolean field; rejects any other non-undefined value as `field`. */
-export function optionalBool(configPath: string, obj: Record<string, unknown>, key: string): boolean | undefined {
+export function optionalBool(
+	configPath: string,
+	obj: Record<string, unknown>,
+	key: string,
+	field = key,
+): boolean | undefined {
 	const value = obj[key];
 	if (value === undefined) return undefined;
-	if (typeof value !== "boolean") invalid(configPath, key);
+	if (typeof value !== "boolean") invalid(configPath, field);
+	return value;
+}
+
+/** A required safe integer in `[min, max]`; any other value (absent included) is invalid as `field`. */
+export function requiredInt(
+	configPath: string,
+	obj: Record<string, unknown>,
+	key: string,
+	min: number,
+	max = Number.MAX_SAFE_INTEGER,
+	field = key,
+): number {
+	const value = obj[key];
+	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max)
+		invalid(configPath, field);
 	return value;
 }
 
@@ -109,11 +154,9 @@ export function optionalInt(
 	key: string,
 	min: number,
 	max = Number.MAX_SAFE_INTEGER,
+	field = key,
 ): number | undefined {
-	const value = obj[key];
-	if (value === undefined) return undefined;
-	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) invalid(configPath, key);
-	return value;
+	return obj[key] === undefined ? undefined : requiredInt(configPath, obj, key, min, max, field);
 }
 
 /** An optional argument list: an array of non-empty strings without a NUL byte (copied), else `field` is invalid. */
@@ -143,8 +186,7 @@ export const MODEL_ID = /^[^/\s\p{Cc}]+\/[^\s\p{Cc}]+$/u;
 
 /** `lanes.models`: each tier one of `LANE_MODEL_TIERS`, each model `provider/id`. */
 export function checkLaneModels(configPath: string, value: unknown, field: string = "lanes.models"): void {
-	const models = asRecord(value);
-	if (models === undefined) invalid(configPath, field);
+	const models = recordAt(configPath, value, field);
 	for (const [tier, model] of Object.entries(models)) {
 		if (!(LANE_MODEL_TIERS as readonly string[]).includes(tier)) invalid(configPath, `${field}.${tier}`);
 		if (typeof model !== "string" || !MODEL_ID.test(model)) invalid(configPath, `${field}.${tier}`);
@@ -210,20 +252,18 @@ const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 /** `lanes.land`, keyed by absolute repository path (trailing slashes dropped). */
 export function laneLandOf(configPath: string, value: unknown): Record<string, LaneLandRepoConfig> {
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "lanes.land");
+	const record = recordAt(configPath, value, "lanes.land");
 	const land: Record<string, LaneLandRepoConfig> = {};
 	const seen = new Set<string>();
 	for (const [repo, raw] of Object.entries(record)) {
 		const field = `lanes.land.${repo}`;
 		const entry = asRecord(raw);
 		if (!isAbsolute(repo) || CONTROL_CHARS.test(repo) || entry === undefined) invalid(configPath, field);
-		for (const key of Object.keys(entry)) if (!LANE_LAND_KEYS.has(key)) invalid(configPath, `${field}.${key}`);
+		rejectUnknownKeys(configPath, entry, field, LANE_LAND_KEYS);
 		const mode = entry.mode ?? "ff";
 		if (mode !== "ff" && mode !== "pr") invalid(configPath, `${field}.mode`);
-		const autoMerge = entry.autoMerge;
-		if (autoMerge !== undefined && (typeof autoMerge !== "boolean" || mode !== "pr"))
-			invalid(configPath, `${field}.autoMerge`);
+		const autoMerge = optionalBool(configPath, entry, "autoMerge", `${field}.autoMerge`);
+		if (autoMerge !== undefined && mode !== "pr") invalid(configPath, `${field}.autoMerge`);
 		const remote = optionalString(configPath, entry, "remote", `${field}.remote`);
 		if (remote !== undefined && !REMOTE_NAME.test(remote)) invalid(configPath, `${field}.remote`);
 		const ms = (key: "ciGraceMs" | "ciTimeoutMs"): number | undefined => {
@@ -246,8 +286,8 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 		) {
 			invalid(configPath, `${field}.requiredChecks`);
 		}
-		const remotesRaw = entry.remotes === undefined ? undefined : asRecord(entry.remotes);
-		if (entry.remotes !== undefined && remotesRaw === undefined) invalid(configPath, `${field}.remotes`);
+		const remotesRaw =
+			entry.remotes === undefined ? undefined : recordAt(configPath, entry.remotes, `${field}.remotes`);
 		const remotes = Object.entries(remotesRaw ?? {}).map(([host, path]) => {
 			if (!isRecordsPath(path)) invalid(configPath, `${field}.remotes.${host}`);
 			return [host, (path as string).replace(/(?<=.)\/+$/, "")] as const;
@@ -258,12 +298,14 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 		seen.add(key);
 		land[key] = {
 			mode,
-			...(remote === undefined ? {} : { remote }),
-			...(ciGraceMs === undefined ? {} : { ciGraceMs }),
-			...(ciTimeoutMs === undefined ? {} : { ciTimeoutMs }),
-			...(required === undefined ? {} : { requiredChecks: [...(required as string[])] }),
-			...(autoMerge === undefined ? {} : { autoMerge }),
-			...(remotesRaw === undefined ? {} : { remotes: Object.fromEntries(remotes) }),
+			...definedOnly({
+				remote,
+				ciGraceMs,
+				ciTimeoutMs,
+				requiredChecks: required === undefined ? undefined : [...(required as string[])],
+				autoMerge,
+				remotes: remotesRaw === undefined ? undefined : Object.fromEntries(remotes),
+			}),
 		};
 	}
 	return land;

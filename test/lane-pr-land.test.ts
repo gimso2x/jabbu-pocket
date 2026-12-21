@@ -24,7 +24,7 @@ import type { LaneLand, LaneMeta } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeGh } from "./helpers/fake-gh";
-import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo, makeRepoWithRemote } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
@@ -81,12 +81,8 @@ describe("lane-pr-land", () => {
 
 	/** A repository whose `origin` is a GitHub address backed by a local bare repository, plus the fake `gh` over it. */
 	function fixture(config: Partial<LaneLandRepoConfig> = {}): Fixture {
-		const repo = makeRepo(repos);
 		const bare = tempDir("jabbu-pr-land-bare-");
-		git(bare, "init", "-q", "--bare");
-		git(repo, "remote", "add", "origin", GITHUB_URL);
-		git(repo, "config", `url.${bare}.insteadOf`, GITHUB_URL);
-		git(repo, "push", "-q", "origin", "main");
+		const repo = makeRepoWithRemote(repos, bare, { url: GITHUB_URL, push: true });
 		const records = tempDir("jabbu-pr-land-records-");
 		const denylistFile = join(records, "denylist.txt");
 		writeFileSync(denylistFile, `# planted\n${PLANTED}\n`);
