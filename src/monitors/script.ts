@@ -69,7 +69,7 @@ function notRun(error: string): ScriptResult {
 /**
  * Runs a watch script once. The command is re-checked against the scripts root on every run (a symlink swapped
  * after `add` must not escape), it gets a minimal environment (`PATH`, `LANG`, `HOME`, `JABBU_HOME` = `homeDir`,
- * `JABBU_MONITOR_ID`), and the whole process tree is killed on timeout or when `signal` aborts.
+ * `JABBU_MONITOR_ID`, plus `JABBU_MONITOR_REFRESH=1` on a 새로고침 button fire), and the whole process tree is killed on timeout or when `signal` aborts.
  */
 export async function runScript(
 	command: readonly string[],
@@ -78,6 +78,8 @@ export async function runScript(
 		timeoutMs?: number;
 		cwd: string;
 		monitorId?: string;
+		/** A 새로고침 button fire: the script gets `JABBU_MONITOR_REFRESH=1` and skips its own unchanged-output gate. */
+		refresh?: boolean;
 		homeDir?: string;
 		signal?: AbortSignal;
 		streamCloseGraceMs?: number;
@@ -104,6 +106,7 @@ export async function runScript(
 				...(process.env.HOME === undefined ? {} : { HOME: process.env.HOME }),
 				...(options.homeDir === undefined ? {} : { JABBU_HOME: options.homeDir }),
 				...(options.monitorId === undefined ? {} : { JABBU_MONITOR_ID: options.monitorId }),
+				...(options.refresh === true ? { JABBU_MONITOR_REFRESH: "1" } : {}),
 			},
 		});
 	} catch (error) {

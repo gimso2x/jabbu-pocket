@@ -1099,7 +1099,7 @@ async function openUnderForeignLock<T extends { close(): void }>(
 // race by scheduling luck, so the race is repeated: all rounds must pass.
 const RACE_MONITOR_COLUMNS = [
 	// `last_output_hash` is not in MONITOR_SCHEMA's CREATE TABLE at all (only the migration adds it), so there
-	// is nothing to drop for it; the other ten columns are the race window.
+	// is nothing to drop for it; the other eleven columns are the race window.
 	"last_script_state",
 	"channel",
 	"copy_channel",
@@ -1107,6 +1107,7 @@ const RACE_MONITOR_COLUMNS = [
 	"thinking",
 	"deliver",
 	"procedure_files",
+	"refresh_button",
 	"last_check_error",
 	"last_check_error_at",
 	"check_error_streak",
@@ -1117,6 +1118,7 @@ function unmigratedLedger(path: string): void {
 	const db = new Database(path, { create: true, strict: true });
 	db.run(MONITOR_SCHEMA);
 	for (const column of RACE_MONITOR_COLUMNS) db.run(`ALTER TABLE monitors DROP COLUMN ${column}`);
+	db.run("ALTER TABLE monitor_events DROP COLUMN refresh");
 	db.close();
 }
 

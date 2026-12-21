@@ -37,9 +37,9 @@ export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) =
 	return `script ${trigger.command.join(" ")} every ${trigger.intervalMs / 1000}s fire=${fire}${once ? " once" : ""}${fire === "every" ? "" : ` state=${row.lastScriptState ?? "-"}`}`;
 }
 
-/** The `channel=` / `copyChannel=` / `model=` / `thinking=` tail of a monitor row, each part prefixed by `sep`. */
+/** The `channel=` / `copyChannel=` / `model=` / `thinking=` / `procedureFiles=` / `refreshButton` tail of a monitor row, each part prefixed by `sep`. */
 export function monitorOptionSuffixes(
-	row: Pick<MonitorRow, "channel" | "copyChannel" | "model" | "thinking" | "procedureFiles">,
+	row: Pick<MonitorRow, "channel" | "copyChannel" | "model" | "thinking" | "procedureFiles" | "refreshButton">,
 	sep: string,
 ): string {
 	return [
@@ -48,5 +48,6 @@ export function monitorOptionSuffixes(
 		row.model === null ? "" : `${sep}model=${row.model}`,
 		row.thinking === null ? "" : `${sep}thinking=${row.thinking}`,
 		row.procedureFiles.length === 0 ? "" : `${sep}procedureFiles=${row.procedureFiles.length}`,
+		row.refreshButton ? `${sep}refreshButton` : "",
 	].join("");
 }

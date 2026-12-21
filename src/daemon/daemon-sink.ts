@@ -21,6 +21,7 @@ import {
 } from "../lanes/trigger";
 import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
+import { parseMonitorRefreshActionId } from "../monitors/refresh-button";
 import { parsePickerActionId } from "../ops/picker";
 import { parseReleaseUpdateActionId } from "../ops/release-notice";
 import { parseApprovalRetryActionId } from "../safety/approval";
@@ -58,6 +59,8 @@ export interface CoreSinkDeps {
 	picker?: DaemonCommandPicker;
 	/** The release notice's update button (`parseReleaseUpdateActionId`); absent = the click is ignored. */
 	releaseUpdate?: (click: ReleaseUpdateClick) => Promise<void>;
+	/** A `refreshButton` monitor's 새로고침 button: fires that monitor by hand and tells the owner (ephemeral) how it went; absent = the click is ignored. */
+	monitorRefresh?: (monitorId: string, replyEphemeral: ((text: string) => Promise<void>) | undefined) => Promise<void>;
 	statusText: (originKey: string) => Promise<string>;
 }
 
@@ -312,6 +315,15 @@ export class DaemonInbound {
 						return;
 					}
 					return deps.releaseUpdate?.({ channel, messageTs, value, tag: releaseUpdate.tag, replyEphemeral });
+				}
+				const refreshMonitor = parseMonitorRefreshActionId(actionId);
+				if (refreshMonitor !== undefined) {
+					if (!isOwnerAction(ctx, userId)) {
+						log.info("monitor_refresh_non_owner_ignored", { user: userId });
+						replyEphemeral?.("오너만 이 버튼을 누를 수 있습니다.");
+						return;
+					}
+					return deps.monitorRefresh?.(refreshMonitor, replyEphemeral);
 				}
 				const reservationAction = parseReservationActionId(actionId);
 				if (reservationAction !== undefined)

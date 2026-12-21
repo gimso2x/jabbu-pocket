@@ -52,7 +52,7 @@ bun src/main.ts dashboard [--port N] [--bind 127.0.0.1|::1]   # 읽기 전용 �
 journalctl --user -u jabbu -f
 ```
 
-**DB 스키마 버전**: `jabbu.db`는 `PRAGMA user_version`에 스키마 세대를 기록합니다(코드의 `SCHEMA_VERSION`, 지금은 24). 데몬이 열 때 이행이 끝나면 옛 DB(0)가 현재 버전으로 올라갑니다.
+**DB 스키마 버전**: `jabbu.db`는 `PRAGMA user_version`에 스키마 세대를 기록합니다(코드의 `SCHEMA_VERSION`, 지금은 26). 데몬이 열 때 이행이 끝나면 옛 DB(0)가 현재 버전으로 올라갑니다.
 
 - 표를 지운 버전 7(Teams 표 두 개)·13(옛 표 다섯 개)·15(`conversation_purposes`)·21(`web_messages`) 이전 코드로 되돌릴 때는 그 전 백업 복원이 필요합니다.
 - 코드보다 새 버전의 DB는 쓰기 열기(데몬·`gc`·CLI 쓰기)가 `newer_schema`로 거부하고 파일을 건드리지 않습니다. 읽기 전용 열기(`status`·대시보드 등)는 됩니다.
@@ -90,7 +90,7 @@ journalctl --user -u jabbu -f
 | `JABBU_SECRET_GUARD_FILES` | 비밀 색인에 더할 파일 목록(콜론 구분). 그 값도 마스킹([보안 메모](#보안-메모)) | 없음 | `safety/secret-index.ts` |
 | `JABBU_GITLEAKS` | 공개 변경 누출 검사가 쓸 gitleaks 실행 파일 경로 | PATH의 `gitleaks`, 없으면 `~/.local/bin/gitleaks` | `release/leak-check.ts` |
 
-`JABBU_MONITOR_ID`는 설정값이 아니라 script 모니터 실행 때 코어가 넘기는 모니터 id입니다. 시험·개발용(`JABBU_OMP_EXECUTABLE`·`JABBU_E2E_OMP` 등)은 [CONTRIBUTING.md](../CONTRIBUTING.md)를 봅니다.
+`JABBU_MONITOR_ID`는 설정값이 아니라 script 모니터 실행 때 코어가 넘기는 모니터 id입니다(`refreshButton`으로 발사한 실행에는 `JABBU_MONITOR_REFRESH=1`도 더해집니다). 시험·개발용(`JABBU_OMP_EXECUTABLE`·`JABBU_E2E_OMP` 등)은 [CONTRIBUTING.md](../CONTRIBUTING.md)를 봅니다.
 
 ### 봇 전용 omp: 프로필과 업데이트 시험
 

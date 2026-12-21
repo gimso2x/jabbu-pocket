@@ -2522,6 +2522,17 @@ describe("monitors", () => {
 			]);
 		});
 
+		test("rows from before the refresh columns read refreshButton=false / refresh=false, and a refresh fire still works", () => {
+			const monitor = addWatch();
+			const old = store.monitors.admitManual(monitor.id, "old");
+			reopenAfter("ALTER TABLE monitors DROP COLUMN refresh_button", "ALTER TABLE monitor_events DROP COLUMN refresh");
+			store.ensureOrigin(OWNER_DM_ORIGIN, "sess/owner-dm");
+			expect(store.monitors.getMonitor(monitor.id)?.refreshButton).toBe(false);
+			expect(store.monitors.getEvent(old.eventId)?.refresh).toBe(false);
+			const fresh = store.monitors.admitManual(monitor.id, "again", { refresh: true });
+			expect([fresh.manual, fresh.refresh]).toEqual([true, true]);
+		});
+
 		test("spec: fire defaults to edge, once to false; merge inherits; bad values are rejected", () => {
 			const ctx = { scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" };
 			const script = flagScript();

@@ -22,6 +22,7 @@ import type { LaneManager } from "../lanes/manager";
 import { pidAlive } from "../lock";
 import type { Logger } from "../log";
 import { turnWarningNotice } from "../monitors/monitor-warning";
+import { refreshReply } from "../monitors/refresh-button";
 import { MonitorScheduler } from "../monitors/scheduler";
 import { latestRotationContext } from "../omp/agy-quota";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
@@ -575,7 +576,7 @@ export class Daemon {
 				qaWorktreesDir,
 				quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
 			});
-		this.#monitors = new MonitorScheduler({
+		const monitors = new MonitorScheduler({
 			store,
 			router: this.#router,
 			clock: this.#clock,
@@ -585,7 +586,8 @@ export class Daemon {
 			homeDir: config.homeDir,
 			frozen: this.#frozen,
 		});
-		this.#monitors.start();
+		this.#monitors = monitors;
+		monitors.start();
 
 		const core = this.#inbound.coreSink({
 			store,
@@ -600,6 +602,10 @@ export class Daemon {
 						restart.launch(origin, threadRef, "update", tag === undefined ? undefined : { tag }),
 					click,
 				),
+			monitorRefresh: async (monitorId, replyEphemeral) => {
+				const outcome = await monitors.refresh(monitorId);
+				await replyEphemeral?.(refreshReply(outcome));
+			},
 			statusText: (originKey) => this.#statusText(originKey),
 		});
 		for (const binding of this.#options.channels) {

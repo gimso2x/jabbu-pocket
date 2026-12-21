@@ -55,6 +55,19 @@ export interface MonitorSchedulerDeps {
 	/** Timers of every script and command run (`runScript`'s seam); real timers when absent. */
 	scriptTimers?: ScriptTimers | undefined;
 }
+/** What a click on the 새로고침 button came to. `started`: a manual event is queued (its answer follows as the monitor's post). */
+export type RefreshOutcome =
+	| { kind: "started" }
+	| { kind: "unavailable" }
+	| { kind: "disabled" }
+	| { kind: "restarting" }
+	| { kind: "busy" }
+	| { kind: "retrying" }
+	| { kind: "frozen" }
+	| { kind: "suppressed" }
+	| { kind: "unmet"; exitCode: number }
+	| { kind: "check_failed"; reason: string };
+
 export interface TickSummary {
 	claimed: number;
 	skippedOverlap: number;
@@ -125,6 +138,66 @@ export class MonitorScheduler {
 			this.#deps.log.error("monitor_kick_failed", { ...errorFields(error) });
 			return 0;
 		}
+	}
+
+	/**
+	 * The 새로고침 button: fires `monitorId` by hand with `JABBU_MONITOR_REFRESH=1` — the manual event `monitors test`
+	 * makes, so overlap, edge and `suppressUnchanged` never hold it back. A script trigger runs its check here (its
+	 * stdout is the payload, as in `monitors test`); a cron command runs at dispatch, told by the event's `refresh`.
+	 * Refused while the monitor still owes an event or its check runs (the owner is told it is already running).
+	 */
+	async refresh(monitorId: string): Promise<RefreshOutcome> {
+		const { store, log } = this.#deps;
+		const monitor = store.monitors.getMonitor(monitorId);
+		if (monitor === undefined || !monitor.refreshButton || monitor.trigger.kind === "unsupported")
+			return { kind: "unavailable" };
+		if (this.#stopping) return { kind: "restarting" };
+		if (!monitor.enabled) return { kind: "disabled" };
+		if (this.#deps.frozen?.() !== undefined) return { kind: "frozen" };
+		const owedHead = store.monitors.owedHeadStage(monitor.id);
+		if (owedHead === "failed") return { kind: "retrying" };
+		if (this.#scriptsRunning.has(monitor.id) || owedHead !== undefined) return { kind: "busy" };
+		let payload: string | undefined;
+		let scriptHash: string | undefined;
+		if (monitor.trigger.kind === "script") {
+			this.#scriptsRunning.add(monitor.id);
+			const controller = new AbortController();
+			this.#commands.add(controller);
+			try {
+				const result = await runScript(monitor.trigger.command, {
+					scriptsRoot: this.#deps.scriptsRoot,
+					cwd: this.#deps.workspaceDir,
+					monitorId: monitor.id,
+					refresh: true,
+					homeDir: this.#deps.homeDir,
+					signal: controller.signal,
+					timers: this.#deps.scriptTimers,
+				});
+				// Cut off by shutdown: the owner clicks again once the daemon is back; nothing to log or report as a failure.
+				if (result.aborted === true || this.#stopping) return { kind: "restarting" };
+				if (!result.fired) {
+					// A clean non-zero exit is the check saying "condition not met" (as in `#kickScript`), not a failure.
+					if (result.exitCode !== null && !result.timedOut && result.error === undefined)
+						return { kind: "unmet", exitCode: result.exitCode };
+					const reason = result.error ?? (result.timedOut ? "timed out" : "killed before exiting");
+					log.warn("monitor_refresh_check_failed", { monitor: monitor.id, reason });
+					return { kind: "check_failed", reason };
+				}
+				if (result.wakeOff) return { kind: "suppressed" };
+				payload = result.stdout;
+				scriptHash = result.outputHash;
+			} finally {
+				this.#commands.delete(controller);
+				this.#scriptsRunning.delete(monitor.id);
+			}
+		}
+		const event = store.monitors.admitManual(monitor.id, payload, {
+			refresh: true,
+			...(scriptHash === undefined ? {} : { scriptHash }),
+		});
+		log.info("monitor_refresh", { monitor: monitor.id, event: event.eventId });
+		this.kick();
+		return { kind: "started" };
 	}
 
 	tick(): Promise<TickSummary> {
@@ -484,6 +557,7 @@ export class MonitorScheduler {
 						scriptsRoot: this.#deps.scriptsRoot,
 						cwd: this.#deps.workspaceDir,
 						monitorId: monitor.id,
+						refresh: event.refresh,
 						homeDir: this.#deps.homeDir,
 						timeoutMs,
 						signal: controller.signal,
