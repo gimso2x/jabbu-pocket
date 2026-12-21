@@ -27,7 +27,7 @@ import { OmpDriverError } from "../src/omp/driver";
 import { detachedApplyCommand, isReportOrigin, reportThreadPattern } from "../src/ops/apply";
 import { APPLY_LOCK_FILE } from "../src/ops/apply-lock";
 import { CONTINUE_PROMPT } from "../src/ops/recovery-restart-cut";
-import { RELEASE_UPDATE_ACTION } from "../src/ops/release-notice";
+import { RELEASE_UPDATE_ACTION, releaseUpdateActionId } from "../src/ops/release-notice";
 import type { RunResult } from "../src/ops/run-types";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
@@ -231,6 +231,34 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 		expect(argv?.[3]).toMatch(/^--unit=jabbu-apply-20261114-191500-[0-9a-f]{4}$/);
 	});
 
+	test("!update with a pinned tag passes --tag and names that tag; invalid tags refuse before running anything", async () => {
+		const answer = await launcher().request(DM_ORIGIN, dmRef(1), "update", { tag: "v0.2.42" });
+		expect(answer).toBe(
+			"🔄 업데이트를 접수했습니다(update-20261114-191500). v0.2.42 릴리즈로 옮긴 뒤 재시작합니다. 결과는 이 스레드에 알립니다.",
+		);
+		const [argv] = spawns(host);
+		expect(argv?.slice(-11)).toEqual([
+			join("/r", "src", "main.ts"),
+			"update",
+			"--tag",
+			"v0.2.42",
+			"--stamp",
+			"20261114-191500",
+			"--report-origin",
+			DM_ORIGIN,
+			"--report-thread",
+			ts(1),
+			"--report-plain",
+		]);
+		for (const bad of ["v0.2.42-rc.1", "--no-code-rollback"]) {
+			const before = host.commands.length;
+			expect(await launcher().request(DM_ORIGIN, dmRef(1), "update", { tag: bad })).toBe(
+				`⚠️ 업데이트하지 않았습니다: 유효하지 않은 릴리즈 태그입니다(${bad})`,
+			);
+			expect(host.commands).toHaveLength(before);
+		}
+	});
+
 	test("!update: a refusal names the update, not the restart", async () => {
 		host.systemdRunRc = 1;
 		expect(await launcher().request(DM_ORIGIN, dmRef(1), "update")).toStartWith("⚠️ 업데이트를 시작하지 못했습니다");
@@ -419,7 +447,7 @@ describe("!restart through the daemon", () => {
 
 	test("the release notice's update button launches one update unit reporting under the notice; nobody else can press it", async () => {
 		daemon = await boot();
-		const press = (userId: string, id: string) =>
+		const press = (userId: string, id: string, customId = RELEASE_UPDATE_ACTION) =>
 			discord.emitInteraction({
 				id,
 				application_id: "600000000000000000",
@@ -427,12 +455,42 @@ describe("!restart through the daemon", () => {
 				token: `tok-${id}`,
 				channel_id: OWNER_DM,
 				user: { id: userId },
-				data: { custom_id: RELEASE_UPDATE_ACTION, component_type: 2 },
+				data: { custom_id: customId, component_type: 2 },
 				message: { id: ts(7), channel_id: OWNER_DM },
 			});
 		await press("100000000000000099", "850000000000000001");
+		await press(OWNER, "850000000000000003", `${RELEASE_UPDATE_ACTION}:--no-code-rollback`);
 		expect(spawns(host)).toHaveLength(0);
-		await press(OWNER, "850000000000000002");
+		await press(OWNER, "850000000000000002", releaseUpdateActionId("v0.2.42"));
+		const [argv] = spawns(host);
+		const at = argv?.indexOf("update") ?? -1;
+		expect(argv?.slice(at, at + 10)).toEqual([
+			"update",
+			"--tag",
+			"v0.2.42",
+			"--stamp",
+			argv?.[at + 4] ?? "",
+			"--report-origin",
+			`discord/ch/${OWNER_DM}`,
+			"--report-thread",
+			ts(7),
+			"--report-plain",
+		]);
+		expect(drivers).toHaveLength(0);
+	});
+
+	test("the legacy untagged release update button still launches update without --tag", async () => {
+		daemon = await boot();
+		await discord.emitInteraction({
+			id: "850000000000000004",
+			application_id: "600000000000000000",
+			type: 3,
+			token: "tok-legacy",
+			channel_id: OWNER_DM,
+			user: { id: OWNER },
+			data: { custom_id: RELEASE_UPDATE_ACTION, component_type: 2 },
+			message: { id: ts(7), channel_id: OWNER_DM },
+		});
 		const [argv] = spawns(host);
 		const at = argv?.indexOf("update") ?? -1;
 		expect(argv?.slice(at, at + 8)).toEqual([

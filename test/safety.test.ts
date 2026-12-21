@@ -1016,6 +1016,21 @@ describe("host tools", () => {
 			writeFileSync(file, `token ${["xo", "xc-", "1234567890", "-abcdefghijKLMNOP"].join("")}\n`);
 			expect(() => readUploadable(file, deps())).toThrow(/token-like secret/);
 		});
+
+		test("(f) a file holding a URL-encoded xoxd- cookie or dotted xoxe.xoxp- token is refused", () => {
+			const encoded = join(workspaceDir, "xoxd-cookie.txt");
+			writeFileSync(encoded, `d=${["xo", "xd-", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D"].join("")}\n`);
+			expect(() => readUploadable(encoded, deps())).toThrow(/token-like secret/);
+			const rotating = join(workspaceDir, "xoxe-rotating.txt");
+			writeFileSync(rotating, `tok=${["xo", "xe.", "xo", "xp-1-Mi0yLTEyMzQ1Njc4"].join("")}\n`);
+			expect(() => readUploadable(rotating, deps())).toThrow(/token-like secret/);
+		});
+
+		test("(g) a file holding only a plain percent-encoded URL passes", () => {
+			const urlFile = join(workspaceDir, "url.txt");
+			writeFileSync(urlFile, "https://example.com/a%2Fb+c=d\n");
+			expect(readUploadable(urlFile, deps()).path).toBe(urlFile);
+		});
 	});
 
 	test("readUploadable refuses a hard link to a file 3 directories deep under secrets (r24 safety F6)", () => {

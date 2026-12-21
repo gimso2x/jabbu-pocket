@@ -79,6 +79,26 @@ describe("redact", () => {
 		const plain = "v1.2.3 api.discord.com a.b.c jabbu.config.json eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.abc";
 		expect(redact(plain)).toBe(plain);
 	});
+
+	test("URL-encoded and raw base64 Slack xoxd cookies and dotted xoxe rotating tokens are masked whole", () => {
+		const xoxdEncoded = ["xo", "xd-", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D"].join("");
+		const xoxdRaw = ["xo", "xd-", "abc+def/ghi=jkl"].join("");
+		const xoxeRotating = ["xo", "xe.", "xo", "xp-1-Mi0yLTEyMzQ1Njc4"].join("");
+		const xoxeBotRotating = ["xo", "xe.", "xo", "xb-1-TEST_0"].join("");
+		for (const token of [xoxdEncoded, xoxdRaw, xoxeRotating, xoxeBotRotating]) {
+			expect(redact(`before ${token} after`)).toBe(`before ${REDACTED} after`);
+			expect(redact(`SLACK_TOKEN=${token}`)).toBe(`SLACK_TOKEN=${REDACTED}`);
+		}
+		expect(redact(`d=${xoxdEncoded}; Path=/`)).toBe(`d=${REDACTED}; Path=/`);
+	});
+
+	test("Slack xoxd/xoxe boundaries avoid false positives and leave surrounding text intact", () => {
+		const plain = `https://example.com/a%2Fb+c=d q=foo%2Fbar%3D ${["xo", "xe."].join("")}plain ${["xo", "xe.", "xo", "xp"].join("")}`;
+		expect(redact(plain)).toBe(plain);
+		expect(redact(`${["xo", "xd-"].join("")}a/b`)).toBe(`${REDACTED}/b`);
+		expect(redact(`my${["xo", "xe.", "xo", "xp-1-TEST"].join("")}`)).toBe(`my${["xo", "xe."].join("")}${REDACTED}`);
+		expect(redact(`my_${["xo", "xd-"].join("")}1234567890/path`)).toBe(`my_${REDACTED}/path`);
+	});
 });
 
 describe("fable IMP-13: cloud keys, webhook URLs and private keys", () => {

@@ -9,9 +9,11 @@ import {
 	autonomousDialogAnswer,
 	autonomousDialogRefusal,
 	isAutonomousDialogRefused,
+	PEER_APPROVAL_DENIED,
 	PEER_DISPATCH_DENIED,
 	runHostTool,
 	turnAutonomyOf,
+	wrapHostTools,
 } from "../src/daemon/host-tool-run";
 import { effectiveProviderOfOrigin } from "../src/daemon/provider-resolve";
 import { botRpcEnv } from "../src/daemon/run";
@@ -540,8 +542,42 @@ test("peer and injected turns block ask/form and peer dispatch via store ledger,
 		await expect(runHostTool(peerBox, origin, async () => "ok", { toolName: "jabbu_dispatch", store })).rejects.toThrow(
 			PEER_DISPATCH_DENIED,
 		);
+		let approvalCalls = 0;
 		await expect(
-			runHostTool(peerBox, origin, async () => "ok", { toolName: "jabbu_request_approval", store }),
+			runHostTool(
+				peerBox,
+				origin,
+				async () => {
+					approvalCalls += 1;
+					return "ok";
+				},
+				{ toolName: "jabbu_request_approval", store },
+			),
+		).rejects.toThrow(PEER_APPROVAL_DENIED);
+		expect(approvalCalls).toBe(0);
+		const [wrappedApproval] = wrapHostTools(
+			[
+				{
+					name: "jabbu_request_approval",
+					label: "approval",
+					description: "approval",
+					parameters: {},
+					execute: async () => {
+						approvalCalls += 1;
+						return "ok";
+					},
+				},
+			],
+			peerBox,
+			origin,
+			store,
+		);
+		await expect(wrappedApproval?.execute({}, { signal: new AbortController().signal })).rejects.toThrow(
+			PEER_APPROVAL_DENIED,
+		);
+		expect(approvalCalls).toBe(0);
+		await expect(
+			runHostTool(peerBox, origin, async () => "ok", { toolName: "discord_send_file", store }),
 		).resolves.toBe("ok");
 
 		// Owner steer clears autonomy.
@@ -552,6 +588,9 @@ test("peer and injected turns block ask/form and peer dispatch via store ledger,
 		await expect(runHostTool(peerBox, origin, async () => "ok", { toolName: "jabbu_dispatch", store })).resolves.toBe(
 			"ok",
 		);
+		await expect(
+			runHostTool(peerBox, origin, async () => "ok", { toolName: "jabbu_request_approval", store }),
+		).resolves.toBe("ok");
 
 		// 2. Injected turn
 		store.recordInbound({
@@ -579,6 +618,9 @@ test("peer and injected turns block ask/form and peer dispatch via store ledger,
 		await expect(runHostTool(injBox, origin, async () => "ok", { toolName: "jabbu_dispatch", store })).resolves.toBe(
 			"ok",
 		);
+		await expect(
+			runHostTool(injBox, origin, async () => "ok", { toolName: "jabbu_request_approval", store }),
+		).resolves.toBe("ok");
 
 		// Fake unit check with rowOf helper.
 		const fakeStore = { listInbound: () => [rowOf({ peerUserId: "p", opRef: "op-1" })] };

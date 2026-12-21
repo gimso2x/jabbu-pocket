@@ -594,7 +594,12 @@ export class Daemon {
 			pending: this.#pending,
 			picker: this.#picker,
 			releaseUpdate: (click) =>
-				handleReleaseUpdateClick(this.#ctx, (origin, threadRef) => restart.launch(origin, threadRef, "update"), click),
+				handleReleaseUpdateClick(
+					this.#ctx,
+					(origin, threadRef, tag) =>
+						restart.launch(origin, threadRef, "update", tag === undefined ? undefined : { tag }),
+					click,
+				),
 			statusText: (originKey) => this.#statusText(originKey),
 		});
 		for (const binding of this.#options.channels) {
