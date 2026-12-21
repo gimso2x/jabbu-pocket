@@ -12,7 +12,7 @@ import { readStamp } from "../ops/backup";
 import type { DrainCounts } from "../ops/drain-types";
 import type { FreezeState } from "../ops/freeze";
 import { BACKUP_FUTURE_TOLERANCE_MS } from "../ops/gate-thresholds";
-import { collectGates, type Gate, type GateState, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
+import { collectGates, type Gate, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { readSweepHeartbeat } from "../ops/heartbeat";
 import { type HostMetricsInfo, readHostMetrics } from "../ops/host-metrics";
 import { OFFSITE_STAMP_FILE } from "../ops/offsite";
@@ -26,7 +26,7 @@ import { type CostLedgerInfo, readCostLedger } from "./cost-ledger";
 import { type OverlapView, readEditOverlaps, shownOverlaps } from "./edit-overlap";
 import { type HostChecksInfo, readHostChecks } from "./host-checks";
 import {
-	type PeerAlertInfo,
+	type AlertInfo,
 	type PeerHealthInfo,
 	readInstallAlerts,
 	readPeerAlerts,
@@ -97,19 +97,6 @@ export interface DaemonInfo {
 
 export type { PeerTurnError, ThreadInfo, TurnInfo } from "./turn-board";
 export type { LaneInfo } from "./work-types";
-
-export interface AlertInfo {
-	install?: string;
-	scope: string;
-	signature: string;
-	count: number;
-	lastAt: string;
-	incidentId: number;
-	firstAt: string;
-	status: string;
-	/** `gate:<name>` rows only: that gate in this snapshot's `gates`; `unknown` when gates failed or lack it. */
-	gateState?: GateState | "unknown";
-}
 
 /** A backup stamp's time and age. */
 interface StampAge {
@@ -414,7 +401,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 
 		const alerts = section(() => {
 			const own = readInstallAlerts(needDb(), iso, () => (gates.ok ? gates.items : undefined));
-			const peer: PeerAlertInfo[] = readPeerAlerts(deps.peers ?? [], now, iso, deps.collectGates ?? collectGates);
+			const peer: AlertInfo[] = readPeerAlerts(deps.peers ?? [], now, iso, deps.collectGates ?? collectGates);
 			return { items: [...own, ...peer].sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt)) };
 		});
 		const botName = config?.channels?.discord?.displayName;
