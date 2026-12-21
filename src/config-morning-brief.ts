@@ -1,6 +1,6 @@
 // 아침 브리핑 설정(`config.morningBrief`)과 `--since` 기간 문자열 검증기.
 
-import { asRecord, invalid } from "./config-validate";
+import { definedOnly, invalid, recordAt, rejectUnknownKeys } from "./config-validate";
 import { CronError, parseCron } from "./cron";
 
 /** 기본 발송 시각: 매일 09:00(설정 시간대). */
@@ -31,10 +31,8 @@ export interface MorningBriefConfig {
 /** `morningBrief` 블록을 파싱·검증한다. 없으면 undefined(꺼짐). */
 export function morningBriefOf(configPath: string, value: unknown): MorningBriefConfig | undefined {
 	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "morningBrief");
-	for (const key of Object.keys(record))
-		if (key !== "cron" && key !== "since" && key !== "channel") invalid(configPath, `morningBrief.${key}`);
+	const record = recordAt(configPath, value, "morningBrief");
+	rejectUnknownKeys(configPath, record, "morningBrief", ["cron", "since", "channel"]);
 	const cron = record.cron ?? DEFAULT_MORNING_BRIEF_CRON;
 	if (typeof cron !== "string") invalid(configPath, "morningBrief.cron");
 	try {
@@ -51,5 +49,5 @@ export function morningBriefOf(configPath: string, value: unknown): MorningBrief
 	if (channel !== undefined && (typeof channel !== "string" || !/^\d+$/.test(channel))) {
 		invalid(configPath, "morningBrief.channel");
 	}
-	return { cron, ...(since === undefined ? {} : { since }), ...(channel === undefined ? {} : { channel }) };
+	return { cron, ...definedOnly({ since, channel }) };
 }

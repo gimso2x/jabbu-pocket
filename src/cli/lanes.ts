@@ -6,11 +6,12 @@ import { loadConfig, timezoneOfHome } from "../config";
 import { sessionToResume } from "../core/mailbox-types";
 import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
 import { withOmpProfile } from "../omp/env";
+import { readFileRange } from "../omp/tail-scan";
 import { isRecord } from "../omp/type-guards";
 import type { OriginRow } from "../store/db-rows";
 import { orUnreadable } from "./db-error";
 import { agentsCommand } from "./lanes-agents";
-import { readRange, summarizeEntry, tailBacklog } from "./session-lines";
+import { summarizeEntry, tailBacklog } from "./session-lines";
 import { LANES_USAGE } from "./usage";
 
 /** How often the followed file is re-stat'ed; new entries show well within 2 s. */
@@ -142,7 +143,7 @@ function follow(
 				return;
 			}
 			if (size === offset) return;
-			const data = Buffer.concat([pending, readRange(file, offset, size)]);
+			const data = Buffer.concat([pending, readFileRange(file, offset, size)]);
 			offset = size;
 			const cut = data.lastIndexOf(0x0a);
 			pending = cut === -1 ? data : data.subarray(cut + 1);

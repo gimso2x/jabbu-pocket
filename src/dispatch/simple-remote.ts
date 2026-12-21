@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
+import { profileExportLines } from "../core/remote-shell";
 import { SSH_FAILURE, sshCommand } from "../lanes/host";
 import { asFilePrompt } from "../omp/system-prompt-file";
-import { type HostHealthCache, profileExportLines } from "../ops/host-health";
+import type { HostHealthCache } from "../ops/host-health";
 import {
 	DEFAULT_PROBE_TIMEOUT_MS,
 	DEFAULT_PROBE_TTL_MS,
