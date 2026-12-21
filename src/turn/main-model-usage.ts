@@ -2,10 +2,9 @@
 // priced `model_usage` records to the main session file mid-turn, which `#accrueTurnCost` never sees (it only counts
 // assistant `message_end` usage). The ledger charges these records at turn end (`sessionWindowCost`), so the live
 // total must count them too, windowed by the turn, or the cap judges a smaller spend than the ledger will charge.
-import { open } from "node:fs/promises";
 import { skipsLine } from "../omp/session-line-gate";
 import { bucketFor, type DayShare, daySplitTotals, ledgerDay, timestampOf, type WindowCost } from "./cost-cap";
-import { SESSION_TAIL_GROWTH, SESSION_TAIL_INITIAL_BYTES, tailWindowLines } from "./session-tail";
+import { scanTailWindows } from "./session-tail";
 import { num, usageOf } from "./usage";
 
 const MODEL_USAGE_NEEDLE = ['"model_usage"']; // the record's type as `JSON.stringify` writes it: the text is enough
@@ -26,37 +25,24 @@ function lineTimestamp(line: string): number {
  * caller can count. When no such record shows up the window grows to the whole file, which is the full read.
  * A window whose first complete record is at or after `from` grows: the in-window records may start before it.
  */
-async function readTailLinesFrom(
+function readTailLinesFrom(
 	file: string,
 	from: number,
 ): Promise<{ lines: string[]; firstAt: number; firstIndex: number }> {
-	const handle = await open(file, "r");
-	try {
-		const size = (await handle.stat()).size;
-		let window = SESSION_TAIL_INITIAL_BYTES;
-		for (;;) {
-			const start = Math.max(0, size - window);
-			const buffer = Buffer.alloc(size - start);
-			const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-			const lines = tailWindowLines(buffer.subarray(0, bytesRead).toString("utf8"), start);
-			let earliest = Number.NaN;
-			let earliestIndex = -1;
-			for (const [index, line] of lines.entries()) {
-				const at = lineTimestamp(line);
-				if (Number.isFinite(at)) {
-					earliest = at;
-					earliestIndex = index;
-					break;
-				}
+	return scanTailWindows(file, (lines, start) => {
+		let earliest = Number.NaN;
+		let earliestIndex = -1;
+		for (const [index, line] of lines.entries()) {
+			const at = lineTimestamp(line);
+			if (Number.isFinite(at)) {
+				earliest = at;
+				earliestIndex = index;
+				break;
 			}
-			const tail = { lines, firstAt: earliest, firstIndex: earliestIndex };
-			if (Number.isFinite(earliest) && earliest < from) return tail;
-			if (start === 0) return tail;
-			window *= SESSION_TAIL_GROWTH;
 		}
-	} finally {
-		await handle.close();
-	}
+		const covered = Number.isFinite(earliest) && earliest < from;
+		return covered || start === 0 ? { lines, firstAt: earliest, firstIndex: earliestIndex } : undefined;
+	});
 }
 
 /**

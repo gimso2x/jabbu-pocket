@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { skipsLine } from "./session-line-gate";
 import { staysInDir } from "./session-tail";
+import { readFdRange } from "./tail-scan";
 import { isRecord } from "./type-guards";
 
 export type Json = Record<string, unknown>;
@@ -157,20 +158,10 @@ export function readTailJsonlRecords(
 	try {
 		const { size } = fstatSync(fd);
 		const start = Math.max(0, size - maxBytes);
-		const bytes = Buffer.allocUnsafe(size - start);
-		let filled = 0;
-		while (filled < bytes.length) {
-			const read = readSync(fd, bytes, filled, bytes.length - filled, start + filled);
-			if (read === 0) break;
-			filled += read;
-		}
-		const lines = new TextDecoder().decode(bytes.subarray(0, filled)).split("\n");
-		if (start > 0) {
-			// The first line is torn only when the window starts mid-line; on an exact line boundary it is
-			// complete and must be kept.
-			const prev = Buffer.allocUnsafe(1);
-			if (readSync(fd, prev, 0, 1, start - 1) !== 1 || prev[0] !== 0x0a) lines.shift();
-		}
+		const lines = new TextDecoder().decode(readFdRange(fd, start, size)).split("\n");
+		// The first line is torn only when the window starts mid-line; on an exact line boundary it is
+		// complete and must be kept.
+		if (start > 0 && readFdRange(fd, start - 1, start)[0] !== 0x0a) lines.shift();
 		const records: Json[] = [];
 		let droppedLines = 0;
 		for (const [index, line] of lines.entries()) {
