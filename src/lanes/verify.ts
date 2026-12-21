@@ -200,25 +200,39 @@ export interface RevParseBatch {
  * Several lookups in `dir` with one `git rev-parse [--show-toplevel] <revs…> --` (the `--` makes each a revision,
  * never a path). `undefined` unless every one resolves: the caller then asks git one name at a time as before, so a
  * name that does not resolve is reported exactly as it always was. A git that cannot run rejects, as a single call would.
+ * `maybeRef`, a full ref name (`refs/<letter>…`), may be missing without failing the call: it is then left out of
+ * `ids`, as `rev-parse --verify --quiet <maybeRef>` would find nothing.
  */
 export async function revParseBatch(
 	git: GitRunner,
 	dir: string,
 	revs: readonly string[],
 	withTop: boolean,
+	maybeRef?: string,
 ): Promise<RevParseBatch | undefined> {
-	const result = await git(["-C", dir, "rev-parse", ...(withTop ? ["--show-toplevel"] : []), ...revs, "--"]);
+	// `--glob` prints the ref's id, or nothing when it is absent. One bracketed character makes it a pattern that matches
+	// exactly that name: without a glob character git would match only the refs below it (`<name>/*`). A ref name holds
+	// no `*`, `?` or `[` (`git check-ref-format`), so the rest of it matches itself.
+	const glob = maybeRef === undefined ? [] : [`--glob=refs/[${maybeRef.charAt(5)}]${maybeRef.slice(6)}`];
+	const top = withTop ? ["--show-toplevel"] : [];
+	const result = await git(["-C", dir, "rev-parse", ...top, ...revs, ...glob, "--"]);
 	if (result.code !== 0) return undefined;
 	const lines = result.stdout.split("\n");
-	const top = withTop ? realDir((lines.shift() ?? "").trim()) : undefined;
-	if (lines[revs.length] !== "--") return undefined;
+	const topDir = withTop ? realDir((lines.shift() ?? "").trim()) : undefined;
 	const ids = new Map<string, string>();
 	for (const [index, rev] of revs.entries()) {
 		const id = lines[index] ?? "";
 		if (!SHA_PATTERN.test(id)) return undefined;
 		ids.set(rev, id);
 	}
-	return { top, ids };
+	let end = revs.length;
+	if (maybeRef !== undefined && lines[end] !== "--") {
+		const id = lines[end] ?? "";
+		if (!SHA_PATTERN.test(id)) return undefined;
+		ids.set(maybeRef, id);
+		end += 1;
+	}
+	return lines[end] === "--" ? { top: topDir, ids } : undefined;
 }
 
 /** `git(args)`, the single lookup of `rev`, unless `batch` already resolved it: then what git prints for it alone. */

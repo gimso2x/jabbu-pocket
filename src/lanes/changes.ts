@@ -69,6 +69,24 @@ async function namesChanged(git: GitRunner, repo: string, what: string, range: s
 }
 
 /**
+ * The files `tip` changed since its merge-base with `baseBranch`. One call: `<base>...<tip>` diffs from the merge-base
+ * `git merge-base <base> <tip>` prints (the first of several). When it fails, the merge-base and the diff are asked
+ * apart, so the failure is reported as it always was.
+ */
+async function namesSinceBase(
+	git: GitRunner,
+	repo: string,
+	what: string,
+	baseBranch: string,
+	tip: string,
+): Promise<string[]> {
+	const atOnce = await namesChanged(git, repo, what, `refs/heads/${baseBranch}...${tip}`).catch(() => undefined);
+	if (atOnce !== undefined) return atOnce;
+	const mb = await mergeBase(git, repo, baseBranch, tip);
+	return namesChanged(git, repo, what, `${mb}..${tip}`);
+}
+
+/**
  * Every file the claim commit `sha` changed since its merge-base with `baseBranch` (no `top` cap: the scope check of
  * `src/lanes/scope.ts` reads them all). Throws one short redacted line when git fails.
  */
@@ -79,8 +97,7 @@ export async function laneChangedFiles(
 	git: GitRunner = changesGit,
 ): Promise<string[]> {
 	try {
-		const mb = await mergeBase(git, repo, baseBranch, sha);
-		return await namesChanged(git, repo, "diff --name-only 실패", `${mb}..${sha}`);
+		return await namesSinceBase(git, repo, "diff --name-only 실패", baseBranch, sha);
 	} catch (error) {
 		throw new Error(messageOf(error));
 	}
@@ -160,9 +177,8 @@ export async function computeLaneChanges(
 			// `--quiet` exits 1 with no output when the branch does not exist (landed or removed meanwhile).
 			if (tip.code === 1 && tip.stdout.trim() === "") continue;
 			if (tip.code !== 0) throw new ChangesGitError(reasonOf(`레인 ${other.name} 브랜치 조회 실패`, tip.stderr));
-			const otherMb = await mergeBase(git, at, otherBase, `refs/heads/${branch}`);
 			const files = shared(
-				await namesChanged(git, at, `레인 ${other.name} diff 실패`, `${otherMb}..refs/heads/${branch}`),
+				await namesSinceBase(git, at, `레인 ${other.name} diff 실패`, otherBase, `refs/heads/${branch}`),
 			);
 			if (files.length > 0) {
 				overlaps.push({ lane: other.name, files: files.slice(0, OVERLAP_FILES_MAX).map((path) => redact(path)) });

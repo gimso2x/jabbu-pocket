@@ -13,7 +13,8 @@ export async function repoMatchesCommonDir(
 ): Promise<boolean> {
 	const own = await gitCommonDir(path, run);
 	if (own === undefined) return false;
-	for (const repo of repos) if ((await gitCommonDir(repo, run)) === own) return true;
+	// `path` itself among `repos` is the question just asked.
+	for (const repo of repos) if ((repo === path ? own : await gitCommonDir(repo, run)) === own) return true;
 	return false;
 }
 

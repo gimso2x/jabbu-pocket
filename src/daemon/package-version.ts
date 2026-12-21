@@ -1,16 +1,44 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { readGitHeadFast } from "../turn/turn-heads";
+
+const FULL_SHA1 = /^[0-9a-f]{40}$/;
+/** Variables that point git at another repository than the checkout's own `.git`. */
+const GIT_LOCATION_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"];
+
+/**
+ * HEAD of the checkout at `root` read from its `.git` directory, where git would read the same: a loose ref or a
+ * detached HEAD, the checkout and `.git` owned by the (non-root) user, as git's `safe.directory` check needs, and no
+ * variable redirecting git. `undefined` (git is asked) for anything else: a `.git` file (linked worktree), a packed
+ * or reftable ref, sha256.
+ */
+function headFromFiles(root: string): string | undefined {
+	const uid = process.geteuid?.();
+	if (uid === undefined || uid === 0 || GIT_LOCATION_ENV.some((key) => process.env[key] !== undefined))
+		return undefined;
+	try {
+		const dotGit = statSync(join(root, ".git"));
+		if (!dotGit.isDirectory() || dotGit.uid !== uid || statSync(root).uid !== uid) return undefined;
+	} catch {
+		return undefined;
+	}
+	const head = readGitHeadFast(root);
+	return head !== undefined && FULL_SHA1.test(head) ? head : undefined;
+}
 
 /** The HEAD commit of this checkout; `unknown` when git cannot say (not a repo, no git, wedged git). */
 export function checkoutHead(): string {
+	const root = join(import.meta.dir, "..", "..");
+	const fromFiles = headFromFiles(root);
+	if (fromFiles !== undefined) return fromFiles;
 	try {
-		const proc = Bun.spawnSync(["git", "-C", join(import.meta.dir, "..", ".."), "rev-parse", "HEAD"], {
+		const proc = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"], {
 			stdout: "pipe",
 			stderr: "pipe",
 			timeout: 10_000,
 		});
 		const head = proc.exitCode === 0 ? proc.stdout.toString().trim() : "";
-		return /^[0-9a-f]{40}$/.test(head) ? head : "unknown";
+		return FULL_SHA1.test(head) ? head : "unknown";
 	} catch {
 		return "unknown";
 	}

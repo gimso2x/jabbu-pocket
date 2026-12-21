@@ -5,7 +5,7 @@ import { LANE_RISKS, type LaneRisk } from "../lane-meta-deps";
 import { SHELL_SAFE_PATH } from "../ref-safety";
 import { acceptanceItems, oneLine, redactCriterion } from "./docs";
 import { LaneSpecError } from "./spec-error";
-import { defaultGit, type GitRunner } from "./verify";
+import { defaultGit, type GitRunner, SHA_PATTERN } from "./verify";
 
 /**
  * Lane ids, branches and the checks a start passes before anything is created. A lane works in its own worktree
@@ -62,12 +62,17 @@ export interface LaneRepo {
  * least one commit. Git that cannot run at all rejects (`VerifyUnavailableError`).
  */
 export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit): Promise<LaneCheck<LaneRepo>> {
-	// One call: the top level, then — inside a submodule only — the superproject's work tree on a second line.
-	const top = await git(["-C", cwd, "rev-parse", "--show-toplevel", "--show-superproject-working-tree"]);
-	if (top.code !== 0) {
-		return { ok: false, problem: `git 저장소가 아닙니다: ${cwd} — 레인은 git 저장소 안에서만 시작합니다.` };
+	const plain = await plainLaneRepo(cwd, git);
+	let topLine = plain?.top ?? "";
+	let superproject = "";
+	if (plain === undefined) {
+		// One call: the top level, then — inside a submodule only — the superproject's work tree on a second line.
+		const top = await git(["-C", cwd, "rev-parse", "--show-toplevel", "--show-superproject-working-tree"]);
+		if (top.code !== 0) {
+			return { ok: false, problem: `git 저장소가 아닙니다: ${cwd} — 레인은 git 저장소 안에서만 시작합니다.` };
+		}
+		[topLine = "", superproject = ""] = top.stdout.split("\n").map((line) => line.trim());
 	}
-	const [topLine = "", superproject = ""] = top.stdout.split("\n").map((line) => line.trim());
 	let repo: string;
 	try {
 		repo = realpathSync(topLine);
@@ -99,6 +104,7 @@ export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit):
 			problem: `저장소 경로에 영숫자·_ . / - 밖의 문자가 있어 레인 worktree를 만들 수 없습니다: ${repo}`,
 		};
 	}
+	if (plain !== undefined) return { ok: true, value: { repo, baseBranch: plain.branch, sub: relative(repo, cwd) } };
 	const branch = await git(["-C", repo, "symbolic-ref", "--short", "-q", "HEAD"]);
 	const baseBranch = branch.stdout.trim();
 	if (branch.code !== 0 || baseBranch === "") {
@@ -110,6 +116,33 @@ export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit):
 	const head = await git(["-C", repo, "rev-parse", "--verify", "-q", "HEAD^{commit}"]);
 	if (head.code !== 0) return { ok: false, problem: `커밋이 없는 저장소입니다: ${repo}` };
 	return { ok: true, value: { repo, baseBranch, sub: relative(repo, cwd) } };
+}
+
+/**
+ * The top level and the checked-out branch of `cwd` in one call, when the repository is the plain case: not a
+ * submodule, a branch checked out, HEAD a commit. `--abbrev-ref=loose` names the branch as `symbolic-ref --short`
+ * does and comes after `HEAD^{commit}`, which it would otherwise print as a name. Any other shape (`undefined`) takes
+ * the one-question calls of `resolveLaneRepo`, whose answers name the problem.
+ */
+async function plainLaneRepo(cwd: string, git: GitRunner): Promise<{ top: string; branch: string } | undefined> {
+	const result = await git([
+		"-C",
+		cwd,
+		"rev-parse",
+		"--show-toplevel",
+		"--show-superproject-working-tree",
+		"HEAD^{commit}",
+		"--abbrev-ref=loose",
+		"HEAD",
+		"--",
+	]);
+	if (result.code !== 0) return undefined;
+	// top, commit, branch, `--`: a superproject line, or no branch line (an ambiguous `HEAD`), breaks this shape.
+	const [top = "", sha = "", branch = "", end, ...rest] = result.stdout.split("\n").map((line) => line.trim());
+	if (end !== "--" || rest.some((line) => line !== "")) return undefined;
+	// A detached HEAD prints `HEAD`.
+	if (top === "" || !SHA_PATTERN.test(sha) || branch === "" || branch === "HEAD") return undefined;
+	return { top, branch };
 }
 
 /** Lane ids that already have a `lane/*` branch in `repo`. */
