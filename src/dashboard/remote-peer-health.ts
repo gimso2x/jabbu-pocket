@@ -1,26 +1,21 @@
-import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { remoteShellQuote } from "../dispatch/omp";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { SWEEP_STALLED_MS } from "../ops/gate-thresholds";
 import { type Section, section } from "../ops/section";
-import { redactThenClip } from "../redact";
+import { runSshScript } from "../ops/ssh-script";
 import { type PeerHealthInfo, readBotHealth } from "./peer-health";
 import type { PeerInstall } from "./peers";
 
 /** A `dashboard.peerHomes` entry with a mandatory ssh target: the only peers a remote probe accepts. */
 export type RemotePeerRef = { name: string; home: string; ssh: string };
 
+type RemotePeerProbeOptions = { timeoutMs?: number; ttlMs?: number; run?: ProcessRunner; now?: () => number };
+
 /** One ssh round trip per remote peer; sqlite and ps stay well inside it. */
 export const REMOTE_PEER_PROBE_TIMEOUT_MS = 8_000;
 /** A remote peer's health is re-probed after this long; polls in between share the last answer. */
 export const REMOTE_PEER_PROBE_TTL_MS = 20_000;
 const ERROR_CHARS = 120;
-
-interface RemotePeerRunResult {
-	code: number;
-	stdout: string;
-	stderr?: string;
-	timedOut: boolean;
-}
 
 /** Local `STARTED_AT_TOLERANCE_MS` (5s) plus 1s: `ps -o etimes=` and `date +%s` are second-precision, so a computed
  * process start can read up to a second later than the real one. */
@@ -119,7 +114,6 @@ export function parseRemotePeerProbeOutput(name: string, ssh: string, stdout: st
 
 	const heartbeatAgeMs = beatTs === undefined ? undefined : now - beatTs;
 	const fresh = heartbeatAgeMs !== undefined && heartbeatAgeMs >= 0 && heartbeatAgeMs <= SWEEP_STALLED_MS;
-	const error = dbError === undefined ? undefined : dbError;
 	return {
 		name,
 		host: ssh,
@@ -130,12 +124,12 @@ export function parseRemotePeerProbeOutput(name: string, ssh: string, stdout: st
 		...(turns24h === undefined ? {} : { turns24h }),
 		...(sessions === undefined ? {} : { sessions }),
 		openAlerts,
-		...(error === undefined ? {} : { error }),
+		...(dbError === undefined ? {} : { error: dbError }),
 	};
 }
 
 function failedPeerHealth(name: string, ssh: string, error: string): PeerHealthInfo {
-	return { name, host: ssh, running: false, openAlerts: 0, error: redactThenClip(error, ERROR_CHARS) };
+	return { name, host: ssh, running: false, openAlerts: 0, error };
 }
 
 /** The stale-or-missing answer of one remote peer kept in the cache (per ssh target and home). */
@@ -149,10 +143,7 @@ export function createRemotePeerHealthCache() {
 	const cached = new Map<string, CacheEntry>();
 	const inflight = new Map<string, Promise<PeerHealthInfo>>();
 
-	async function probePeer(
-		peer: RemotePeerRef,
-		opts: { timeoutMs?: number; ttlMs?: number; run?: ProcessRunner; now?: () => number } = {},
-	): Promise<PeerHealthInfo> {
+	async function probePeer(peer: RemotePeerRef, opts: RemotePeerProbeOptions = {}): Promise<PeerHealthInfo> {
 		const ttlMs = opts.ttlMs ?? REMOTE_PEER_PROBE_TTL_MS;
 		const now = opts.now ?? Date.now;
 		const key = `${peer.ssh}\0${peer.home}`;
@@ -161,36 +152,16 @@ export function createRemotePeerHealthCache() {
 		if (known !== undefined && at >= known.at && at - known.at < ttlMs) return known.health;
 		const pending = inflight.get(key);
 		if (pending !== undefined) return pending;
-		const run = opts.run ?? realProcessRunner;
-		const timeoutMs = opts.timeoutMs ?? REMOTE_PEER_PROBE_TIMEOUT_MS;
-		const connectSec = Math.max(1, Math.ceil(timeoutMs / 1000));
-		const argv = [
-			"ssh",
-			"-o",
-			"BatchMode=yes",
-			"-o",
-			`ConnectTimeout=${connectSec}`,
-			"--",
-			peer.ssh,
-			"bash",
-			"-lc",
-			remoteShellQuote(buildRemotePeerProbeScript(peer.home, at - 24 * 3_600_000)),
-		];
 		const flight = (async (): Promise<PeerHealthInfo> => {
 			try {
-				const res = (await run(argv, { timeoutMs, env: dispatchEnv(process.env) })) as RemotePeerRunResult;
-				if (res.timedOut) return failedPeerHealth(peer.name, peer.ssh, "timed out");
-				if (res.code !== 0) {
-					const msg = redactThenClip(res.stderr?.trim() || res.stdout.trim() || `exit ${res.code}`, ERROR_CHARS);
-					return failedPeerHealth(peer.name, peer.ssh, msg);
-				}
-				return parseRemotePeerProbeOutput(peer.name, peer.ssh, res.stdout, now());
-			} catch (error) {
-				return failedPeerHealth(
-					peer.name,
-					peer.ssh,
-					redactThenClip(error instanceof Error ? error.message : String(error), ERROR_CHARS),
-				);
+				const res = await runSshScript(peer.ssh, buildRemotePeerProbeScript(peer.home, at - 24 * 3_600_000), {
+					timeoutMs: opts.timeoutMs ?? REMOTE_PEER_PROBE_TIMEOUT_MS,
+					errorChars: ERROR_CHARS,
+					...(opts.run === undefined ? {} : { run: opts.run }),
+				});
+				return "error" in res
+					? failedPeerHealth(peer.name, peer.ssh, res.error)
+					: parseRemotePeerProbeOutput(peer.name, peer.ssh, res.stdout, now());
 			} finally {
 				inflight.delete(key);
 			}
@@ -204,10 +175,7 @@ export function createRemotePeerHealthCache() {
 	return {
 		probePeer,
 		/** Every remote peer, in parallel; each answer cached per ssh target and home. */
-		async probeAll(
-			peers: ReadonlyArray<RemotePeerRef>,
-			opts: { timeoutMs?: number; ttlMs?: number; run?: ProcessRunner; now?: () => number } = {},
-		): Promise<PeerHealthInfo[]> {
+		async probeAll(peers: ReadonlyArray<RemotePeerRef>, opts: RemotePeerProbeOptions = {}): Promise<PeerHealthInfo[]> {
 			return Promise.all(peers.map((peer) => probePeer(peer, opts)));
 		},
 		clear(): void {
@@ -223,7 +191,7 @@ const defaultRemotePeerHealth = createRemotePeerHealthCache();
 /** Merges every remote peer's cached ssh probe into the peer health list. */
 export function probeRemotePeerHealth(
 	peers: ReadonlyArray<RemotePeerRef>,
-	opts: { timeoutMs?: number; ttlMs?: number; run?: ProcessRunner; now?: () => number } = {},
+	opts: RemotePeerProbeOptions = {},
 ): Promise<PeerHealthInfo[]> {
 	return defaultRemotePeerHealth.probeAll(peers, opts);
 }

@@ -80,7 +80,7 @@ describe("remote-capacity", () => {
 			expect(dfArgs.at(-1)).toBe(work);
 			const probe = parseRemoteProbeOutput("h", "ssh-h", out.stdout.toString(), 5);
 			expect(probe.reachable).toBe(true);
-			expect([probe.freeDiskBytes, probe.totalDiskBytes]).toEqual([900, 1000]);
+			expect(probe.freeDiskBytes).toBe(900);
 		});
 	});
 });

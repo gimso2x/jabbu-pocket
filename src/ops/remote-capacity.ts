@@ -1,8 +1,8 @@
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
-import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { remoteShellQuote } from "../dispatch/omp";
 import type { ProcessRunner } from "../omp/process-runner-types";
-import { redactThenClip } from "../redact";
 import { type BrowserBreakdown, parseBrowserPs, parseMemoryPressure } from "./host-signals";
+import { runSshScript } from "./ssh-script";
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 3_000;
 export const DEFAULT_PROBE_TTL_MS = 20_000;
@@ -23,7 +23,6 @@ export interface RemoteHostProbe {
 	load15: number | null;
 	cpus: number | null;
 	freeDiskBytes: number | null;
-	totalDiskBytes: number | null;
 	freeDiskRatio: number | null;
 	activeWorkers: number;
 	/** 1/5-minute load averages (`null` when the remote sent only the legacy single-number `LOAD`). */
@@ -59,8 +58,6 @@ export interface RemoteProbeCache {
 	/** Optimistic reservation for a worker the probe cannot see yet (a simple (`omp -p`) run, or a worker pick awaiting start): counted in `activeWorkers` until `noteInflightEnded`. */
 	noteInflightStarted(host: string): void;
 	noteInflightEnded(host: string): void;
-	/** In-flight reservations for `host` (picked but not started yet). */
-	inflightCount(host: string): number;
 	clear(): void;
 }
 
@@ -99,7 +96,6 @@ function emptyProbe(host: string, ssh: string, probedAt: number, error?: string)
 		load15: null,
 		cpus: null,
 		freeDiskBytes: null,
-		totalDiskBytes: null,
 		freeDiskRatio: null,
 		activeWorkers: 0,
 		load1: null,
@@ -119,7 +115,6 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 	let load5: number | null = null;
 	let cpus: number | null = null;
 	let freeDiskBytes: number | null = null;
-	let totalDiskBytes: number | null = null;
 	let freeDiskRatio: number | null = null;
 	let activeWorkers = 0;
 	let swapTotalMb: number | null = null;
@@ -160,7 +155,6 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 			const total = Number(parts[2]);
 			if (Number.isFinite(avail) && Number.isFinite(total) && avail >= 0 && total > 0) {
 				freeDiskBytes = Math.min(total, avail);
-				totalDiskBytes = total;
 				freeDiskRatio = Math.min(1, Math.max(0, freeDiskBytes / total));
 			}
 		} else if (tag === "WORKERS" && parts.length >= 2) {
@@ -217,7 +211,6 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 		load15,
 		cpus,
 		freeDiskBytes,
-		totalDiskBytes,
 		freeDiskRatio,
 		activeWorkers,
 		load1,
@@ -238,37 +231,15 @@ export async function probeRemoteHost(
 ): Promise<RemoteHostProbe> {
 	const now = opts.now ?? Date.now;
 	if (entry.ssh.startsWith("-")) return emptyProbe(host, entry.ssh, now(), "unsafe ssh target");
-	const timeoutMs = opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-	const connectSec = Math.max(1, Math.ceil(timeoutMs / 1000));
-	const argv = [
-		"ssh",
-		"-o",
-		"BatchMode=yes",
-		"-o",
-		`ConnectTimeout=${connectSec}`,
-		"--",
-		entry.ssh,
-		"bash",
-		"-lc",
-		remoteShellQuote(buildRemoteProbeScript(entry.workDir)),
-	];
-	try {
-		const res = await (opts.run ?? realProcessRunner)(argv, { timeoutMs, env: dispatchEnv(process.env) });
-		const probedAt = now();
-		if (res.timedOut) return emptyProbe(host, entry.ssh, probedAt, "timed out");
-		if (res.code !== 0) {
-			const msg = redactThenClip(res.stderr?.trim() || res.stdout.trim() || `exit ${res.code}`, 160);
-			return emptyProbe(host, entry.ssh, probedAt, msg);
-		}
-		return parseRemoteProbeOutput(host, entry.ssh, res.stdout, probedAt);
-	} catch (error) {
-		return emptyProbe(
-			host,
-			entry.ssh,
-			now(),
-			redactThenClip(error instanceof Error ? error.message : String(error), 160),
-		);
-	}
+	const res = await runSshScript(entry.ssh, buildRemoteProbeScript(entry.workDir), {
+		timeoutMs: opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
+		errorChars: 160,
+		...(opts.run === undefined ? {} : { run: opts.run }),
+	});
+	const probedAt = now();
+	return "error" in res
+		? emptyProbe(host, entry.ssh, probedAt, res.error)
+		: parseRemoteProbeOutput(host, entry.ssh, res.stdout, probedAt);
 }
 
 /** Creates an isolated TTL + inflight-deduped cache with optimistic worker reservation (`noteWorkerStarted`). */
@@ -345,9 +316,6 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		if (next <= 0) inflightExtra.delete(host);
 		else inflightExtra.set(host, next);
 	}
-	function inflightCount(host: string): number {
-		return inflightExtra.get(host) ?? 0;
-	}
 
 	function clear(): void {
 		cached.clear();
@@ -355,7 +323,7 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		inflightExtra.clear();
 	}
 
-	return { probeHost, probeMany, noteWorkerStarted, noteInflightStarted, noteInflightEnded, inflightCount, clear };
+	return { probeHost, probeMany, noteWorkerStarted, noteInflightStarted, noteInflightEnded, clear };
 }
 
 export const defaultRemoteProbeCache = createRemoteProbeCache();

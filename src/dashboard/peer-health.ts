@@ -178,7 +178,7 @@ export function readPeerHealth(
 
 /**
  * Reads this bot and every peer install as one equal list: a synthetic primary entry (`workspaceDir` unused by
- * {@link readPeerHealth}) joins the peers, so the `시스템` view shows them with the same shape and labels.
+ * {@link readPeerHealth}) joins the peers, so both come out with the same shape and labels.
  */
 export function readBotHealth(
 	homeDir: string,
