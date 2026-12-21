@@ -36,9 +36,11 @@ import {
 import { ROOT_KEYS } from "./config-root-keys";
 import {
 	asRecord,
+	CONTROL_CHARS,
 	ConfigError,
 	type ConfigWarning,
 	checkLaneModels,
+	definedOnly,
 	gateTimeoutMs,
 	invalid,
 	isRecordsPath,
@@ -50,6 +52,9 @@ import {
 	optionalInt,
 	optionalString,
 	promptLanguageOf,
+	recordAt,
+	rejectUnknownKeys,
+	requiredInt,
 	requiredString,
 } from "./config-validate";
 import type { LaneReviewConfident } from "./lane-meta-deps";
@@ -296,6 +301,13 @@ export function isOffsiteDir(dir: string): boolean {
 	return collapsed !== "" && collapsed !== "~";
 }
 
+/** A review/QA gate's `model`: a non-blank string; `cursor/` is a discovery provider the reviewer's isolation overlay disables, so its models cannot run there. */
+function gateModelOf(configPath: string, model: unknown, field: string): string {
+	if (typeof model !== "string" || model.trim() === "" || model.trim().startsWith("cursor/"))
+		invalid(configPath, field);
+	return model;
+}
+
 function isValidCommandGlobSyntax(pattern: string): boolean {
 	if (pattern.length === 0 || pattern.length > 256 || /\p{Cc}/u.test(pattern)) return false;
 	const lower = pattern.toLowerCase();
@@ -353,8 +365,7 @@ function parseChannels(
 	for (const key of SLACK_KEYS) {
 		if (root[key] !== undefined) slackRemoved(configPath, key === "slack" ? "channels.slack" : key);
 	}
-	const channels = asRecord(root.channels ?? {});
-	if (channels === undefined) invalid(configPath, "channels");
+	const channels = recordAt(configPath, root.channels ?? {}, "channels");
 	for (const key of Object.keys(channels)) {
 		if (key === "slack") slackRemoved(configPath, "channels.slack");
 		if (key === "teams") {
@@ -389,18 +400,11 @@ const DISCORD_KEYS: Record<string, true> = {
 
 function parseIdleThreadArchive(configPath: string, value: unknown): IdleThreadArchiveConfig | undefined {
 	if (value === undefined) return undefined;
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "channels.discord.idleThreadArchive");
-	for (const key of Object.keys(record)) {
-		if (key !== "hours" && key !== "dryRun") invalid(configPath, `channels.discord.idleThreadArchive.${key}`);
-	}
-	const hours = record.hours;
-	if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 23)
-		invalid(configPath, "channels.discord.idleThreadArchive.hours");
-	const dryRun = record.dryRun;
-	if (dryRun !== undefined && typeof dryRun !== "boolean")
-		invalid(configPath, "channels.discord.idleThreadArchive.dryRun");
-	return { hours, ...(dryRun === undefined ? {} : { dryRun }) };
+	const field = "channels.discord.idleThreadArchive";
+	const record = recordAt(configPath, value, field);
+	rejectUnknownKeys(configPath, record, field, ["hours", "dryRun"]);
+	const hours = requiredInt(configPath, record, "hours", 1, 23, `${field}.hours`);
+	return { hours, ...definedOnly({ dryRun: optionalBool(configPath, record, "dryRun", `${field}.dryRun`) }) };
 }
 
 function parseDiscordChannel(
@@ -409,8 +413,7 @@ function parseDiscordChannel(
 	home: string,
 	warnings: ConfigWarning[],
 ): DiscordChannelConfig {
-	const record = asRecord(value);
-	if (record === undefined) invalid(configPath, "channels.discord");
+	const record = recordAt(configPath, value, "channels.discord");
 	for (const key of Object.keys(record)) {
 		if (key === "awayAfter" || key === "awayChannelIds") {
 			// 제거된 자리비움 다이제스트 설정: 옛 파일이 남아 있으면 경고만 남기고 무시한다.
@@ -424,6 +427,8 @@ function parseDiscordChannel(
 		if (typeof id !== "string" || !SNOWFLAKE.test(id)) invalid(configPath, `channels.discord.${key}`);
 		return id;
 	};
+	const optionalSnowflake = (key: string): string | undefined =>
+		record[key] === undefined ? undefined : snowflake(key);
 	const snowflakes = (key: string): string[] | undefined => {
 		const ids = record[key];
 		if (ids === undefined) return undefined;
@@ -441,10 +446,10 @@ function parseDiscordChannel(
 	const guildIds = snowflakes("guildIds");
 	const mentionFreeChannels = snowflakes("mentionFreeChannels");
 	const inlineReplyChannels = snowflakes("inlineReplyChannels");
-	const laneChannelId = record.laneChannelId === undefined ? undefined : snowflake("laneChannelId");
-	const logChannelId = record.logChannelId === undefined ? undefined : snowflake("logChannelId");
-	const escalationChannelId = record.escalationChannelId === undefined ? undefined : snowflake("escalationChannelId");
-	const alertChannelId = record.alertChannelId === undefined ? undefined : snowflake("alertChannelId");
+	const laneChannelId = optionalSnowflake("laneChannelId");
+	const logChannelId = optionalSnowflake("logChannelId");
+	const escalationChannelId = optionalSnowflake("escalationChannelId");
+	const alertChannelId = optionalSnowflake("alertChannelId");
 	// Inbound in the log channel is dropped, so it cannot also be where cards are answered, lanes open, chats run or
 	// alerts are answered.
 	if (
@@ -458,9 +463,7 @@ function parseDiscordChannel(
 		invalid(configPath, "channels.discord.logChannelId");
 	}
 	const laneForumId = parseLaneForumId(configPath, record);
-	const requireMention = record.requireMention;
-	if (requireMention !== undefined && typeof requireMention !== "boolean")
-		invalid(configPath, "channels.discord.requireMention");
+	const requireMention = optionalBool(configPath, record, "requireMention", "channels.discord.requireMention");
 	const idleThreadArchive = parseIdleThreadArchive(configPath, record.idleThreadArchive);
 	const displayName = record.displayName;
 	if (
@@ -474,18 +477,20 @@ function parseDiscordChannel(
 		ownerUserId,
 		botTokenFile,
 		applicationId,
-		...(guildIds === undefined ? {} : { guildIds }),
-		...(mentionFreeChannels === undefined ? {} : { mentionFreeChannels }),
-		...(inlineReplyChannels === undefined ? {} : { inlineReplyChannels }),
-		...(requireMention === undefined ? {} : { requireMention }),
-		...(idleThreadArchive === undefined ? {} : { idleThreadArchive }),
-		...(laneChannelId === undefined ? {} : { laneChannelId }),
-		...(logChannelId === undefined ? {} : { logChannelId }),
-		...(escalationChannelId === undefined ? {} : { escalationChannelId }),
-		...(alertChannelId === undefined ? {} : { alertChannelId }),
-		...(laneForumId === undefined ? {} : { laneForumId }),
-		...(displayName === undefined ? {} : { displayName }),
-		...(peerBots === undefined ? {} : { peerBots }),
+		...definedOnly({
+			guildIds,
+			mentionFreeChannels,
+			inlineReplyChannels,
+			requireMention,
+			idleThreadArchive,
+			laneChannelId,
+			logChannelId,
+			escalationChannelId,
+			alertChannelId,
+			laneForumId,
+			displayName: displayName as string | undefined,
+			peerBots,
+		}),
 	};
 }
 
@@ -716,8 +721,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const idleTimeoutMinutes = optionalInt(configPath, root, "idleTimeoutMinutes", 0);
 	const approvalTimeoutMinutes = optionalInt(configPath, root, "approvalTimeoutMinutes", 1, 10_080);
 	const coldResumeRotateTokens = optionalInt(configPath, root, "coldResumeRotateTokens", 0);
-	const idleKeepResident = root.idleKeepResident;
-	if (idleKeepResident !== undefined && typeof idleKeepResident !== "boolean") invalid(configPath, "idleKeepResident");
+	const idleKeepResident = optionalBool(configPath, root, "idleKeepResident");
 	const hostSessionCeiling = optionalInt(configPath, root, "hostSessionCeiling", 0);
 
 	const channels = parseChannels(configPath, root, home, warnings);
@@ -731,8 +735,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const lanes = root.lanes;
 	const keptLanes: Record<string, unknown> = {};
 	if (lanes !== undefined) {
-		const record = asRecord(lanes);
-		if (record === undefined) invalid(configPath, "lanes");
+		const record = recordAt(configPath, lanes, "lanes");
 		for (const key of Object.keys(record)) {
 			const value = record[key];
 			if (key === "completionNudges") {
@@ -741,11 +744,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 				continue;
 			}
 			if (key === "models") checkLaneModels(configPath, value);
-			else if (key === "maxConcurrent") {
-				// Each open lane is a resident omp session on this host; `hostSessionCeiling` still gates every start.
-				if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 64)
-					invalid(configPath, "lanes.maxConcurrent");
-			} else if (key !== "land") invalid(configPath, `lanes.${key}`);
+			// Each open lane is a resident omp session on this host; `hostSessionCeiling` still gates every start.
+			else if (key === "maxConcurrent") requiredInt(configPath, record, key, 1, 64, "lanes.maxConcurrent");
+			else if (key !== "land") invalid(configPath, `lanes.${key}`);
 			keptLanes[key] = key === "land" ? laneLandOf(configPath, value) : value;
 			if (key === "land" && options.bootChecks !== false)
 				for (const repo of Object.keys(asRecord(value) ?? {})) requireGitRepo(configPath, repo, `lanes.land.${repo}`);
@@ -754,25 +755,18 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 
 	const peerHopLimit = root.peerHopLimit;
 	if (peerHopLimit !== undefined) {
-		const record = asRecord(peerHopLimit);
-		if (record === undefined) invalid(configPath, "peerHopLimit");
+		const record = recordAt(configPath, peerHopLimit, "peerHopLimit");
 		for (const key of ["turns", "windowMinutes"])
-			if (!Number.isSafeInteger(record[key]) || (record[key] as number) < 1) invalid(configPath, `peerHopLimit.${key}`);
-		for (const key of Object.keys(record)) {
-			if (key !== "turns" && key !== "windowMinutes") invalid(configPath, `peerHopLimit.${key}`);
-		}
+			requiredInt(configPath, record, key, 1, Number.MAX_SAFE_INTEGER, `peerHopLimit.${key}`);
+		rejectUnknownKeys(configPath, record, "peerHopLimit", ["turns", "windowMinutes"]);
 	}
 	let peerSilenceAlert: { minutes: number } | undefined;
 	if (root.peerSilenceAlert !== undefined) {
-		const record = asRecord(root.peerSilenceAlert);
-		if (record === undefined) invalid(configPath, "peerSilenceAlert");
-		for (const key of Object.keys(record)) {
-			if (key !== "minutes") invalid(configPath, `peerSilenceAlert.${key}`);
-		}
-		const minutes = record.minutes;
-		if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 0 || minutes > PEER_SILENCE_MAX_MINUTES)
-			invalid(configPath, "peerSilenceAlert.minutes");
-		peerSilenceAlert = { minutes };
+		const record = recordAt(configPath, root.peerSilenceAlert, "peerSilenceAlert");
+		rejectUnknownKeys(configPath, record, "peerSilenceAlert", ["minutes"]);
+		peerSilenceAlert = {
+			minutes: requiredInt(configPath, record, "minutes", 0, PEER_SILENCE_MAX_MINUTES, "peerSilenceAlert.minutes"),
+		};
 	}
 
 	const dispatchPool = dispatchPoolOf(configPath, root.dispatchPool);
@@ -790,31 +784,22 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		if (record === undefined || typeof record.ssh !== "string" || !OFFSITE_SSH.test(record.ssh))
 			invalid(configPath, "offsite.ssh");
 		if (
-			typeof record?.remoteDir !== "string" ||
+			typeof record.remoteDir !== "string" ||
 			!OFFSITE_DIR.test(record.remoteDir) ||
 			record.remoteDir.split("/").some((part) => part === "..")
 		)
 			invalid(configPath, "offsite.remoteDir");
 		// `~//x` would make scp's path absolute and `//` leave no directory: repeated slashes are collapsed here.
-		const remoteDir = (record.remoteDir as string).replace(/\/{2,}/g, "/");
+		const remoteDir = record.remoteDir.replace(/\/{2,}/g, "/");
 		if (!isOffsiteDir(remoteDir)) warnings.push({ field: "offsite.remoteDir", reason: "unusable" });
-		if (record?.keep !== undefined && (!Number.isSafeInteger(record.keep) || (record.keep as number) < 1)) {
-			invalid(configPath, "offsite.keep");
-		}
-		for (const key of Object.keys(record ?? {})) {
-			if (key !== "ssh" && key !== "remoteDir" && key !== "keep") invalid(configPath, `offsite.${key}`);
-		}
-		offsite = {
-			ssh: record?.ssh as string,
-			remoteDir,
-			...(record?.keep === undefined ? {} : { keep: record.keep as number }),
-		};
+		const keep = optionalInt(configPath, record, "keep", 1, Number.MAX_SAFE_INTEGER, "offsite.keep");
+		rejectUnknownKeys(configPath, record, "offsite", ["ssh", "remoteDir", "keep"]);
+		offsite = { ssh: record.ssh, remoteDir, ...definedOnly({ keep }) };
 	}
 
 	let taskAutoLand: JabbuConfig["taskAutoLand"];
 	if (root.taskAutoLand !== undefined) {
-		const record = asRecord(root.taskAutoLand);
-		if (record === undefined) invalid(configPath, "taskAutoLand");
+		const record = recordAt(configPath, root.taskAutoLand, "taskAutoLand");
 		const repos = record.repos;
 		if (!Array.isArray(repos) || repos.length === 0) invalid(configPath, "taskAutoLand.repos");
 		for (const [i, repo] of repos.entries())
@@ -833,13 +818,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		}
 		let qa: NonNullable<JabbuConfig["taskAutoLand"]>["qa"];
 		if (record.qa !== undefined) {
-			const qaRecord = asRecord(record.qa);
-			if (qaRecord === undefined) invalid(configPath, "taskAutoLand.qa");
-			for (const key of Object.keys(qaRecord)) {
-				if (key !== "minRisk" && key !== "overlay" && key !== "model" && key !== "timeoutMs") {
-					invalid(configPath, `taskAutoLand.qa.${key}`);
-				}
-			}
+			const qaRecord = recordAt(configPath, record.qa, "taskAutoLand.qa");
+			rejectUnknownKeys(configPath, qaRecord, "taskAutoLand.qa", ["minRisk", "overlay", "model", "timeoutMs"]);
 			const minRisk = qaRecord.minRisk;
 			if (minRisk !== undefined && !(LANE_RISKS as readonly unknown[]).includes(minRisk)) {
 				invalid(configPath, "taskAutoLand.qa.minRisk");
@@ -849,38 +829,19 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			const overlayIssue = overlayProblem(overlay);
 			if (overlayIssue !== undefined && options.bootChecks !== false)
 				throw new ConfigError("config_invalid", overlay, `field=taskAutoLand.qa.overlay ${overlayIssue}`);
-			const model = qaRecord.model;
-			// Like the reviewer: `cursor` is a discovery provider the isolation overlay disables.
-			if (typeof model !== "string" || model.trim() === "" || model.trim().startsWith("cursor/")) {
-				invalid(configPath, "taskAutoLand.qa.model");
-			}
+			const model = gateModelOf(configPath, qaRecord.model, "taskAutoLand.qa.model");
 			const timeoutMs = gateTimeoutMs(configPath, qaRecord.timeoutMs, "taskAutoLand.qa.timeoutMs");
-			qa = {
-				overlay,
-				model,
-				...(minRisk === undefined ? {} : { minRisk: minRisk as LaneRisk }),
-				...(timeoutMs === undefined ? {} : { timeoutMs }),
-			};
+			qa = { overlay, model, ...definedOnly({ minRisk: minRisk as LaneRisk | undefined, timeoutMs }) };
 		}
 		let review: NonNullable<JabbuConfig["taskAutoLand"]>["review"];
 		if (record.review !== undefined) {
-			const reviewRecord = asRecord(record.review);
-			if (reviewRecord === undefined) invalid(configPath, "taskAutoLand.review");
-			const model = reviewRecord.model;
-			// `cursor` is in the reviewer's disabledProviders overlay (its discovery), which also disables that model provider.
-			if (typeof model !== "string" || model.trim() === "" || model.trim().startsWith("cursor/")) {
-				invalid(configPath, "taskAutoLand.review.model");
-			}
+			const reviewRecord = recordAt(configPath, record.review, "taskAutoLand.review");
+			const model = gateModelOf(configPath, reviewRecord.model, "taskAutoLand.review.model");
 			const timeoutMs = gateTimeoutMs(configPath, reviewRecord.timeoutMs, "taskAutoLand.review.timeoutMs");
-			for (const key of Object.keys(reviewRecord)) {
-				if (key !== "model" && key !== "timeoutMs" && key !== "confident") {
-					invalid(configPath, `taskAutoLand.review.${key}`);
-				}
-			}
+			rejectUnknownKeys(configPath, reviewRecord, "taskAutoLand.review", ["model", "timeoutMs", "confident"]);
 			let confident: LaneReviewConfident | undefined;
 			if (reviewRecord.confident !== undefined) {
-				const confidentRecord = asRecord(reviewRecord.confident);
-				if (confidentRecord === undefined) invalid(configPath, "taskAutoLand.review.confident");
+				const confidentRecord = recordAt(configPath, reviewRecord.confident, "taskAutoLand.review.confident");
 				const confidentRisk = confidentRecord.maxRisk;
 				// The band starts above `maxRisk`: at or below it the lane already merges on a plain CLEAR.
 				if (
@@ -898,22 +859,14 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 				) {
 					invalid(configPath, "taskAutoLand.review.confident.minConfidence");
 				}
-				for (const key of Object.keys(confidentRecord)) {
-					if (key !== "maxRisk" && key !== "minConfidence") invalid(configPath, `taskAutoLand.review.confident.${key}`);
-				}
+				rejectUnknownKeys(configPath, confidentRecord, "taskAutoLand.review.confident", ["maxRisk", "minConfidence"]);
 				confident = { maxRisk: confidentRisk as LaneRisk, minConfidence };
 			}
-			review = {
-				model,
-				...(timeoutMs === undefined ? {} : { timeoutMs }),
-				...(confident === undefined ? {} : { confident }),
-			};
+			review = { model, ...definedOnly({ timeoutMs, confident }) };
 		}
 		taskAutoLand = {
 			repos: (repos as string[]).map((repo) => repo.replace(/(?<=.)\/+$/, "")),
-			...(maxRisk === undefined ? {} : { maxRisk: maxRisk as LaneRisk }),
-			...(review === undefined ? {} : { review }),
-			...(qa === undefined ? {} : { qa }),
+			...definedOnly({ maxRisk: maxRisk as LaneRisk | undefined, review, qa }),
 		};
 	}
 
@@ -923,17 +876,14 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const hostToolsRaw = root.hostTools;
 	let hostTools: JabbuConfig["hostTools"];
 	if (hostToolsRaw !== undefined) {
-		const record = asRecord(hostToolsRaw);
-		if (record === undefined) invalid(configPath, "hostTools");
-		for (const key of Object.keys(record)) {
-			if (key !== "extraForbiddenPaths" && key !== "extraDenyCommands") invalid(configPath, `hostTools.${key}`);
-		}
+		const record = recordAt(configPath, hostToolsRaw, "hostTools");
+		rejectUnknownKeys(configPath, record, "hostTools", ["extraForbiddenPaths", "extraDenyCommands"]);
 		const extra = record.extraForbiddenPaths;
 		if (extra !== undefined) {
 			if (!Array.isArray(extra)) invalid(configPath, "hostTools.extraForbiddenPaths");
 			// `~/…` resolves against the user's home where it is checked; anything else must be absolute.
 			extra.forEach((path: unknown, i: number) => {
-				if (typeof path !== "string" || !(path.startsWith("~/") || isAbsolute(path)) || /\p{Cc}/u.test(path)) {
+				if (typeof path !== "string" || !(path.startsWith("~/") || isAbsolute(path)) || CONTROL_CHARS.test(path)) {
 					invalid(configPath, `hostTools.extraForbiddenPaths.${i}`);
 				}
 			});
@@ -943,41 +893,28 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		if (denyRaw !== undefined) {
 			if (!Array.isArray(denyRaw)) invalid(configPath, "hostTools.extraDenyCommands");
 			extraDenyCommands = denyRaw.map((cmd: unknown, i: number) => {
-				if (typeof cmd !== "string" || /\p{Cc}/u.test(cmd)) invalid(configPath, `hostTools.extraDenyCommands.${i}`);
+				if (typeof cmd !== "string" || CONTROL_CHARS.test(cmd)) invalid(configPath, `hostTools.extraDenyCommands.${i}`);
 				const trimmed = cmd.trim();
 				if (!isValidCommandGlobSyntax(trimmed)) invalid(configPath, `hostTools.extraDenyCommands.${i}`);
 				return trimmed;
 			});
 		}
-		hostTools = {
-			...(extra === undefined ? {} : { extraForbiddenPaths: extra as string[] }),
-			...(extraDenyCommands === undefined ? {} : { extraDenyCommands }),
-		};
+		hostTools = definedOnly({ extraForbiddenPaths: extra as string[] | undefined, extraDenyCommands });
 	}
 
 	const wikiNotesRaw = root.wikiNotes;
 	let wikiNotes: { client: string; agentDir?: string; repos?: string[]; turns?: boolean } | undefined;
 	if (wikiNotesRaw !== undefined) {
-		const record = asRecord(wikiNotesRaw);
-		if (record === undefined) invalid(configPath, "wikiNotes");
-		for (const key of Object.keys(record)) {
-			if (!["client", "agentDir", "repos", "turns"].includes(key)) invalid(configPath, `wikiNotes.${key}`);
-		}
-		const { client, agentDir, repos, turns } = record;
-		if (turns !== undefined && typeof turns !== "boolean") invalid(configPath, "wikiNotes.turns");
-		if (typeof client !== "string" || client.trim() === "" || /\p{Cc}/u.test(client)) {
-			invalid(configPath, "wikiNotes.client");
-		}
-		if (
-			agentDir !== undefined &&
-			(typeof agentDir !== "string" || agentDir.trim() === "" || /\p{Cc}/u.test(agentDir))
-		) {
-			invalid(configPath, "wikiNotes.agentDir");
-		}
+		const record = recordAt(configPath, wikiNotesRaw, "wikiNotes");
+		rejectUnknownKeys(configPath, record, "wikiNotes", ["client", "agentDir", "repos", "turns"]);
+		const repos = record.repos;
+		const turns = optionalBool(configPath, record, "turns", "wikiNotes.turns");
+		const client = requiredString(configPath, record, "client", "wikiNotes.client");
+		const agentDir = optionalString(configPath, record, "agentDir", "wikiNotes.agentDir");
 		if (
 			repos !== undefined &&
 			(!Array.isArray(repos) ||
-				repos.some((repo) => typeof repo !== "string" || repo.trim() === "" || /\p{Cc}/u.test(repo)))
+				repos.some((repo) => typeof repo !== "string" || repo.trim() === "" || CONTROL_CHARS.test(repo)))
 		) {
 			invalid(configPath, "wikiNotes.repos");
 		}
@@ -988,22 +925,23 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			if (path.startsWith("~") || !isAbsolute(path)) invalid(configPath, `wikiNotes.${field}`);
 			return resolve(path);
 		};
-		wikiNotes = { client: home(client as string, "client") };
-		if (agentDir !== undefined) wikiNotes.agentDir = home(agentDir as string, "agentDir");
-		if (turns !== undefined) wikiNotes.turns = turns as boolean;
-		if (repos !== undefined) {
-			wikiNotes.repos = (repos as string[]).map((repo) => home(repo, "repos"));
-			if (options.bootChecks !== false)
-				for (const repo of wikiNotes.repos) requireGitRepo(configPath, repo, "wikiNotes.repos");
-		}
+		wikiNotes = {
+			client: home(client, "client"),
+			...definedOnly({
+				agentDir: agentDir === undefined ? undefined : home(agentDir, "agentDir"),
+				turns,
+				repos: repos === undefined ? undefined : (repos as string[]).map((repo) => home(repo, "repos")),
+			}),
+		};
+		if (options.bootChecks !== false)
+			for (const repo of wikiNotes.repos ?? []) requireGitRepo(configPath, repo, "wikiNotes.repos");
 	}
 
 	const applyRaw = root.apply;
 	let apply: NonNullable<JabbuConfig["apply"]> | undefined;
 	if (applyRaw !== undefined) {
-		const record = asRecord(applyRaw);
-		if (record === undefined) invalid(configPath, "apply");
-		for (const key of Object.keys(record)) if (key !== "codeRollback") invalid(configPath, `apply.${key}`);
+		const record = recordAt(configPath, applyRaw, "apply");
+		rejectUnknownKeys(configPath, record, "apply", ["codeRollback"]);
 		const mode = record.codeRollback;
 		if (mode !== undefined && !CODE_ROLLBACK_MODES.some((known) => known === mode)) {
 			invalid(configPath, "apply.codeRollback");
@@ -1014,11 +952,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const dashboard = root.dashboard;
 	let dashboardUsageLimits: DashboardUsageLimitsConfig | undefined;
 	if (dashboard !== undefined) {
-		const record = asRecord(dashboard);
-		if (record === undefined) invalid(configPath, "dashboard");
-		if (!Number.isInteger(record.port) || (record.port as number) < 1 || (record.port as number) > 65535) {
-			invalid(configPath, "dashboard.port");
-		}
+		const record = recordAt(configPath, dashboard, "dashboard");
+		requiredInt(configPath, record, "port", 1, 65535, "dashboard.port");
 		if (record.bind !== undefined && record.bind !== "127.0.0.1" && record.bind !== "::1") {
 			invalid(configPath, "dashboard.bind");
 		}
@@ -1030,6 +965,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		validateDashboardExtras(configPath, record);
 	}
 
+	const { model, thinking } = modelThinkingOf(configPath, root, agent as string | undefined, warnings);
+	const promptLanguage = promptLanguageOf(configPath, root.promptLanguage);
+	const dash = dashboard as NonNullable<JabbuConfig["dashboard"]> | undefined;
 	const config: JabbuConfig = {
 		schemaVersion: 1,
 		homeDir: home,
@@ -1038,49 +976,50 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		ompExecutable,
 		workspaceDir,
 		timezone: timezoneRaw ?? hostTimezone(),
+		...definedOnly({
+			model,
+			thinking,
+			warnings: warnings.length > 0 ? warnings : undefined,
+			agent,
+			promptLanguage,
+			agyExecutable,
+			agyAccounts,
+			ompProfile,
+			ompConfigOverlay,
+			sessionRetentionDays,
+			offsite,
+			approvalTimeoutMinutes,
+			maxBundleBytes,
+			idleTimeoutMinutes,
+			idleKeepResident,
+			idStart,
+			hostSessionCeiling,
+			restartNotice,
+			recallEnabled,
+			releaseNotice,
+			coldResumeRotateTokens,
+			peerHopLimit: peerHopLimit as JabbuConfig["peerHopLimit"],
+			peerSilenceAlert,
+			costCap,
+			turnTimeouts,
+			quotaGate,
+			morningBrief,
+			council,
+			hostTools,
+			wikiNotes,
+			apply,
+			dashboard:
+				dash === undefined || dashboardUsageLimits === undefined
+					? dash
+					: { ...dash, usageLimits: dashboardUsageLimits },
+			dispatchPool,
+			dispatchHosts,
+			presets,
+			recordsRepo: root.recordsRepo as string | undefined,
+			taskAutoLand,
+			lanes: lanes === undefined ? undefined : (keptLanes as NonNullable<JabbuConfig["lanes"]>),
+		}),
 	};
-	const { model, thinking } = modelThinkingOf(configPath, root, agent as string | undefined, warnings);
-	if (model !== undefined) config.model = model;
-	if (thinking !== undefined) config.thinking = thinking;
-	if (warnings.length > 0) config.warnings = warnings;
-	if (agent !== undefined) config.agent = agent;
-	const promptLanguage = promptLanguageOf(configPath, root.promptLanguage);
-	if (promptLanguage !== undefined) config.promptLanguage = promptLanguage;
-	if (agyExecutable !== undefined) config.agyExecutable = agyExecutable;
-	if (agyAccounts !== undefined) config.agyAccounts = agyAccounts;
-	if (ompProfile !== undefined) config.ompProfile = ompProfile;
-	if (ompConfigOverlay !== undefined) config.ompConfigOverlay = ompConfigOverlay;
-	if (sessionRetentionDays !== undefined) config.sessionRetentionDays = sessionRetentionDays;
-	if (offsite !== undefined) config.offsite = offsite;
-	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, hostSessionCeiling };
-	if (approvalTimeoutMinutes !== undefined) config.approvalTimeoutMinutes = approvalTimeoutMinutes;
-	for (const [key, value] of Object.entries(plain)) if (value !== undefined) Object.assign(config, { [key]: value });
-	for (const [k, v] of Object.entries({ restartNotice, recallEnabled, releaseNotice }))
-		if (v !== undefined) config[k as "restartNotice"] = v;
-	if (coldResumeRotateTokens !== undefined) config.coldResumeRotateTokens = coldResumeRotateTokens;
-	if (peerHopLimit !== undefined) config.peerHopLimit = peerHopLimit as { turns: number; windowMinutes: number };
-	if (peerSilenceAlert !== undefined) config.peerSilenceAlert = peerSilenceAlert;
-	for (const [key, value] of Object.entries({
-		costCap,
-		turnTimeouts,
-		quotaGate,
-		morningBrief,
-		council,
-	}))
-		if (value !== undefined) Object.assign(config, { [key]: value });
-	if (hostTools !== undefined) config.hostTools = hostTools;
-	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
-	if (apply !== undefined) config.apply = apply;
-	if (dashboard !== undefined) {
-		const dash = dashboard as NonNullable<JabbuConfig["dashboard"]>;
-		config.dashboard = dashboardUsageLimits === undefined ? dash : { ...dash, usageLimits: dashboardUsageLimits };
-	}
-	if (dispatchPool !== undefined) config.dispatchPool = dispatchPool;
-	if (dispatchHosts !== undefined) config.dispatchHosts = dispatchHosts;
-	if (presets !== undefined) config.presets = presets;
-	if (root.recordsRepo !== undefined) config.recordsRepo = root.recordsRepo as string;
-	if (taskAutoLand !== undefined) config.taskAutoLand = taskAutoLand;
-	if (lanes !== undefined) config.lanes = keptLanes as NonNullable<JabbuConfig["lanes"]>;
 
 	if (options.checkTokens !== false) {
 		// Fail at startup on permissions/prefix/shape; values are discarded here.
