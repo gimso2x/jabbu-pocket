@@ -1391,7 +1391,7 @@ describe("safety-regressions", () => {
 		});
 
 		test("gateHandoff redacts secrets inside target", async () => {
-			const secret = "sk-proj-1234567890abcdefghijklmnop";
+			const secret = "sk-proj-TEST0000000000000000000000";
 			const details: ApprovalDetail[] = [];
 			await expect(
 				gateHandoff(
@@ -1405,10 +1405,10 @@ describe("safety-regressions", () => {
 					},
 					HIGH,
 					new AbortController().signal,
-					`worker oci2/w1 (/tmp/${secret})`,
+					`worker hostb/w1 (/tmp/${secret})`,
 				),
 			).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
-			expect(details[0]?.impact).toContain("실행 대상: worker oci2/w1 (/tmp/");
+			expect(details[0]?.impact).toContain("실행 대상: worker hostb/w1 (/tmp/");
 			expect(details[0]?.impact).not.toContain(secret);
 		});
 	});
