@@ -73,6 +73,11 @@ export interface MonitorSpec {
 	 * so a long procedure lives on disk instead of in the 4000-character instruction. Absent = none.
 	 */
 	procedureFiles?: string[];
+	/**
+	 * `verbatim` only: the monitor's posted answer (its last message) carries an owner-only 🔄 새로고침 button; a click
+	 * fires the monitor by hand with `JABBU_MONITOR_REFRESH=1` in the script's environment. Absent = no button.
+	 */
+	refreshButton?: boolean;
 }
 
 export type MonitorDeliver = "turn" | "verbatim";
@@ -105,6 +110,7 @@ export const SPEC_KEYS = [
 	"thinking",
 	"deliver",
 	"procedureFiles",
+	"refreshButton",
 ];
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type MonitorThinking = (typeof THINKING_LEVELS)[number];
@@ -442,6 +448,14 @@ export function mergeMonitorSpec(
 	if (cronCommand && deliver !== "verbatim") {
 		throw new MonitorSpecError('a cron trigger with a command needs deliver "verbatim"');
 	}
+	// `refreshButton: null` (or false) drops the button.
+	const refreshButton = obj.refreshButton === null ? false : (obj.refreshButton ?? current?.refreshButton ?? false);
+	if (typeof refreshButton !== "boolean") throw new MonitorSpecError("refreshButton must be true or false");
+	if (refreshButton && deliver !== "verbatim") {
+		throw new MonitorSpecError(
+			'refreshButton needs deliver "verbatim" (a script trigger or a cron trigger with a command)',
+		);
+	}
 	// `procedureFiles: null` (or an empty list) detaches them all.
 	// Only a supplied list is checked: an unrelated edit must not fail because a kept file has since moved.
 	let procedureFiles: string[] | undefined = current?.procedureFiles;
@@ -465,5 +479,6 @@ export function mergeMonitorSpec(
 		...(thinking === undefined ? {} : { thinking: thinking as MonitorThinking }),
 		...(deliver === "turn" ? {} : { deliver }),
 		...(procedureFiles === undefined ? {} : { procedureFiles }),
+		...(refreshButton ? { refreshButton } : {}),
 	};
 }

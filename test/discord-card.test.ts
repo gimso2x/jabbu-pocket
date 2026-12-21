@@ -66,7 +66,7 @@ const source: DeliverySource = {
 };
 const core: CoreSink = { onInbound: () => undefined, onCommand: () => undefined, onAction: () => {} };
 
-async function deliver(body: string): Promise<Create[]> {
+async function deliver(body: string, buttons?: DeliveryItem["buttons"]): Promise<Create[]> {
 	const adapter = new DiscordAdapter({
 		channel,
 		core,
@@ -76,7 +76,14 @@ async function deliver(body: string): Promise<Create[]> {
 		log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => 0 }, redact }),
 	});
 	await adapter.start();
-	queue.push({ deliveryId: 1, originKey: "monitor/x", threadRef: `${CH}:-`, body, redelivered: false });
+	queue.push({
+		deliveryId: 1,
+		originKey: "monitor/x",
+		threadRef: `${CH}:-`,
+		body,
+		redelivered: false,
+		...(buttons === undefined ? {} : { buttons }),
+	});
 	expect(await adapter.pumpDeliveries()).toBe(1);
 	expect(confirmed).toEqual([1]);
 	return creates();
@@ -199,6 +206,17 @@ describe("```card fence in an answer → embed", () => {
 		expect(embed?.fields?.map((f) => [f.name, f.value])).toEqual([["성공", "12"]]);
 		expect(posts.every((p) => !(p.content ?? "").includes("```card"))).toBe(true);
 		expect(logs.some((line) => line.includes("card_spec_invalid"))).toBe(false);
+	});
+
+	test("a delivery's buttons go under its last message only", async () => {
+		const posts = await deliver(`앞 문장\n${fence(CARD_SKELETONS[0])}\n${fence(CARD_SKELETONS[1])}`, [
+			{ actionId: "monitor-refresh:m0123abcd", label: "🔄 새로고침" },
+		]);
+		expect(posts.length).toBeGreaterThanOrEqual(3);
+		expect(posts.slice(0, -1).every((p) => p.components === undefined)).toBe(true);
+		expect(posts.at(-1)?.components).toEqual([
+			{ type: 1, components: [{ type: 2, style: 2, label: "🔄 새로고침", custom_id: "monitor-refresh:m0123abcd" }] },
+		]);
 	});
 
 	test("tone: a card without one is the same embed as before; danger colours it 0xE01E5A; an unknown one is ignored", async () => {

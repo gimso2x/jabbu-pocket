@@ -68,6 +68,8 @@ export interface MonitorRow {
 	deliver: MonitorDeliver;
 	/** Files (inside workspaceDir or the scripts root) re-read into every fire's prompt. */
 	procedureFiles: string[];
+	/** `verbatim` only: the monitor's posted answer carries an owner-only 🔄 새로고침 button that fires it by hand. */
+	refreshButton: boolean;
 	/** Every cron slot at or before the cursor has been claimed or skipped; for scripts, the start of the last check. */
 	cursorAt: number;
 	/** Script monitors: the result of the last definitive check (exit 0 = met), or null before the first one. */
@@ -96,6 +98,7 @@ export function specBaseOfRow(row: MonitorRow): Omit<MonitorSpec, "trigger"> {
 		...(row.thinking === null ? {} : { thinking: row.thinking }),
 		...(row.deliver === "turn" ? {} : { deliver: row.deliver }),
 		...(row.procedureFiles.length === 0 ? {} : { procedureFiles: row.procedureFiles }),
+		...(row.refreshButton ? { refreshButton: true } : {}),
 	};
 }
 
@@ -120,6 +123,8 @@ export interface MonitorEventRow {
 	deliveryId: number | null;
 	skippedBy: number | null;
 	manual: boolean;
+	/** A manual fire from the 새로고침 button: the script or command runs with `JABBU_MONITOR_REFRESH=1`. */
+	refresh: boolean;
 	createdAt: number;
 	updatedAt: number;
 }
@@ -142,6 +147,7 @@ CREATE TABLE IF NOT EXISTS monitors (
 	thinking TEXT,
 	deliver TEXT NOT NULL DEFAULT 'turn' CHECK (deliver IN ('turn','verbatim')),
 	procedure_files TEXT,
+	refresh_button INTEGER NOT NULL DEFAULT 0,
 	cursor_at INTEGER NOT NULL,
 	last_script_state TEXT CHECK (last_script_state IN ('met','unmet')),
 	last_check_error TEXT,
@@ -173,6 +179,7 @@ CREATE TABLE IF NOT EXISTS monitor_events (
 	delivery_id INTEGER,
 	skipped_by INTEGER,
 	manual INTEGER NOT NULL DEFAULT 0,
+	refresh INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
@@ -206,7 +213,10 @@ const LATER_MONITOR_COLUMNS: Array<readonly [string, string]> = [
 	["last_check_error", "TEXT"],
 	["last_check_error_at", "INTEGER"],
 	["check_error_streak", "INTEGER NOT NULL DEFAULT 0"],
+	["refresh_button", "INTEGER NOT NULL DEFAULT 0"],
 ];
+/** Columns added to `monitor_events` after its first schema; rows that predate them read 0 (not a refresh fire). */
+const LATER_EVENT_COLUMNS: Array<readonly [string, string]> = [["refresh", "INTEGER NOT NULL DEFAULT 0"]];
 
 /** Creates the monitor tables in a database that may predate them (every statement is idempotent, so opening an old
  * ledger only adds what is missing and never touches its rows). */
@@ -215,10 +225,15 @@ export function migrateMonitorSchema(db: Database): void {
 	// BEGIN IMMEDIATE, then re-read the columns inside it: two openers on an unmigrated ledger used to race their
 	// ADD COLUMNs (`duplicate column name`); now the second waits on the write lock and re-reads, so its adds are no-ops.
 	db.transaction(() => {
-		const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
-		for (const [column, ddl] of LATER_MONITOR_COLUMNS)
-			if (!columns.some((existing) => existing.name === column))
-				db.run(`ALTER TABLE monitors ADD COLUMN ${column} ${ddl}`);
+		for (const [table, later] of [
+			["monitors", LATER_MONITOR_COLUMNS],
+			["monitor_events", LATER_EVENT_COLUMNS],
+		] as const) {
+			const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+			for (const [column, ddl] of later)
+				if (!columns.some((existing) => existing.name === column))
+					db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+		}
 	}).immediate();
 }
 
@@ -235,6 +250,7 @@ export interface MonitorSql {
 	thinking: MonitorThinking | null;
 	deliver: MonitorDeliver;
 	procedure_files: string | null;
+	refresh_button: number;
 	cursor_at: number;
 	created_at: number;
 	last_script_state: ScriptState | null;
@@ -259,6 +275,7 @@ interface EventSql {
 	delivery_id: number | null;
 	skipped_by: number | null;
 	manual: number;
+	refresh: number;
 	created_at: number;
 	updated_at: number;
 }
@@ -276,6 +293,7 @@ export const toMonitor = (r: MonitorSql): MonitorRow => ({
 	thinking: r.thinking,
 	deliver: r.deliver,
 	procedureFiles: r.procedure_files ? (JSON.parse(r.procedure_files) as string[]) : [],
+	refreshButton: r.refresh_button === 1,
 	cursorAt: r.cursor_at,
 	lastScriptState: r.last_script_state,
 	lastOutputHash: r.last_output_hash,
@@ -300,6 +318,7 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 	deliveryId: r.delivery_id,
 	skippedBy: r.skipped_by,
 	manual: r.manual === 1,
+	refresh: r.refresh === 1,
 	createdAt: r.created_at,
 	updatedAt: r.updated_at,
 });
@@ -322,7 +341,7 @@ const STREAK_EVENTS_SQL = `SELECT stage, attempts FROM monitor_events WHERE moni
 const procedureJson = (spec: MonitorSpec): string | null =>
 	spec.procedureFiles === undefined || spec.procedureFiles.length === 0 ? null : JSON.stringify(spec.procedureFiles);
 
-/** The spec's bound columns, from `name` through `procedure_files`, in the order both monitor writes bind them. */
+/** The spec's bound columns, from `name` through `refresh_button`, in the order both monitor writes bind them. */
 const specColumns = (spec: MonitorSpec, triggerJson: string): Array<string | number | null> => [
 	spec.name,
 	triggerJson,
@@ -335,6 +354,7 @@ const specColumns = (spec: MonitorSpec, triggerJson: string): Array<string | num
 	spec.thinking ?? null,
 	spec.deliver ?? "turn",
 	procedureJson(spec),
+	spec.refreshButton === true ? 1 : 0,
 ];
 
 export interface SettleFailure {
@@ -420,7 +440,7 @@ export class MonitorLedger implements MonitorSettlement {
 		const id = `m${randomBytes(4).toString("hex")}`;
 		this.#db
 			.query(
-				"INSERT INTO monitors (id, name, trigger_json, instruction, overlap, enabled, channel, copy_channel, model, thinking, deliver, procedure_files, cursor_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				"INSERT INTO monitors (id, name, trigger_json, instruction, overlap, enabled, channel, copy_channel, model, thinking, deliver, procedure_files, refresh_button, cursor_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			)
 			.run(id, ...specColumns(spec, JSON.stringify(spec.trigger)), now, now, now);
 		return this.requireMonitor(id);
@@ -459,7 +479,7 @@ export class MonitorLedger implements MonitorSettlement {
 		const outputHash = resetCursor ? null : current.lastOutputHash;
 		this.#db
 			.query(
-				"UPDATE monitors SET name = ?, trigger_json = ?, instruction = ?, overlap = ?, enabled = ?, channel = ?, copy_channel = ?, model = ?, thinking = ?, deliver = ?, procedure_files = ?, cursor_at = ?, last_script_state = ?, last_output_hash = ?, updated_at = ? WHERE id = ?",
+				"UPDATE monitors SET name = ?, trigger_json = ?, instruction = ?, overlap = ?, enabled = ?, channel = ?, copy_channel = ?, model = ?, thinking = ?, deliver = ?, procedure_files = ?, refresh_button = ?, cursor_at = ?, last_script_state = ?, last_output_hash = ?, updated_at = ? WHERE id = ?",
 			)
 			.run(...specColumns(spec, triggerJson), cursor, scriptState, outputHash, now, id);
 		// Open incidents and check error streak end when a monitor is disabled or its trigger changes.
@@ -537,6 +557,8 @@ export class MonitorLedger implements MonitorSettlement {
 		slotAt: number;
 		payload?: string | undefined;
 		manual?: boolean;
+		/** A manual fire from the 새로고침 button (implies `manual`). */
+		refresh?: boolean;
 		/** Records the event as skipped with this reason prefix — a fired check that must not wake the agent. */
 		forceSkipReason?: string | undefined;
 	}): ClaimResult {
@@ -573,7 +595,7 @@ export class MonitorLedger implements MonitorSettlement {
 				input.forceSkipReason === undefined ? input.payload : `${input.forceSkipReason}\n${input.payload ?? ""}`;
 			const result = this.#db
 				.query(
-					"INSERT INTO monitor_events (monitor_id, slot_at, stage, payload, skipped_by, manual, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+					"INSERT INTO monitor_events (monitor_id, slot_at, stage, payload, skipped_by, manual, refresh, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 				)
 				.run(
 					monitor.id,
@@ -582,6 +604,7 @@ export class MonitorLedger implements MonitorSettlement {
 					payload === undefined ? null : this.#redact(payload),
 					skip ? (predecessor?.event_id ?? null) : null,
 					input.manual === true ? 1 : 0,
+					input.refresh === true ? 1 : 0,
 					now,
 					now,
 				);
@@ -752,10 +775,13 @@ export class MonitorLedger implements MonitorSettlement {
 		)();
 	}
 
-	/** Manual fire (`monitors test`): never skipped by overlap and never collides with a real slot. */
-	admitManual(monitorId: string, payload?: string): MonitorEventRow {
+	/**
+	 * Manual fire (`monitors test`, or the 새로고침 button with `refresh`): never skipped by overlap and never collides
+	 * with a real slot.
+	 */
+	admitManual(monitorId: string, payload?: string, refresh = false): MonitorEventRow {
 		for (let slotAt = this.#clock.now(); ; slotAt += 1) {
-			const claim = this.claimSlot({ monitorId, slotAt, payload, manual: true });
+			const claim = this.claimSlot({ monitorId, slotAt, payload, manual: true, refresh });
 			if ("event" in claim) return claim.event;
 			if (claim.status === "missing") throw new Error(`monitor not found: ${monitorId}`);
 		}

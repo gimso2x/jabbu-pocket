@@ -90,7 +90,7 @@ journalctl --user -u jabbu -f
 | `JABBU_SECRET_GUARD_FILES` | 비밀 색인에 더할 파일 목록(콜론 구분). 그 값도 마스킹([보안 메모](#보안-메모)) | 없음 | `safety/secret-index.ts` |
 | `JABBU_GITLEAKS` | 공개 변경 누출 검사가 쓸 gitleaks 실행 파일 경로 | PATH의 `gitleaks`, 없으면 `~/.local/bin/gitleaks` | `release/leak-check.ts` |
 
-`JABBU_MONITOR_ID`는 설정값이 아니라 script 모니터 실행 때 코어가 넘기는 모니터 id입니다. 시험·개발용(`JABBU_OMP_EXECUTABLE`·`JABBU_E2E_OMP` 등)은 [CONTRIBUTING.md](../CONTRIBUTING.md)를 봅니다.
+`JABBU_MONITOR_ID`는 설정값이 아니라 script 모니터 실행 때 코어가 넘기는 모니터 id입니다(`refreshButton`으로 발사한 실행에는 `JABBU_MONITOR_REFRESH=1`도 더해집니다). 시험·개발용(`JABBU_OMP_EXECUTABLE`·`JABBU_E2E_OMP` 등)은 [CONTRIBUTING.md](../CONTRIBUTING.md)를 봅니다.
 
 ### 봇 전용 omp: 프로필과 업데이트 시험
 

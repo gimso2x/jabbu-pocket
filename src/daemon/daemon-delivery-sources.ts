@@ -5,6 +5,7 @@ import type { ChatPlatform } from "../core/origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { resolveOriginPreset } from "../core/presets";
 import type { CrashPoint } from "../crash";
+import { monitorRefreshButton, verbatimOpRefMonitor } from "../monitors/refresh-button";
 import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
 import type { DeliveryRow } from "../store/db-rows";
 import type { DaemonStore } from "./daemon-store";
@@ -39,6 +40,11 @@ export function deliverySources(
 			!keepStatus && finishUntracked ? resolveOriginPreset(store, config.presets, row.originKey) : undefined;
 		const presetFooter =
 			preset === undefined ? undefined : `프리셋: ${cutMarked(preset.name, 20).replaceAll("_", "_")}`;
+		const refreshMonitor = verbatimOpRefMonitor(row.opRef);
+		const refreshButton =
+			refreshMonitor !== undefined && store.monitors.getMonitor(refreshMonitor)?.refreshButton === true
+				? monitorRefreshButton(refreshMonitor)
+				: undefined;
 		return {
 			deliveryId: row.deliveryId,
 			originKey: row.originKey,
@@ -58,6 +64,7 @@ export function deliverySources(
 			replyTs: row.replyTs,
 			autoResent: row.autoResent,
 			...(presetFooter === undefined ? {} : { presetFooter }),
+			...(refreshButton === undefined ? {} : { buttons: [refreshButton] }),
 		};
 	};
 	return (platform: ChatPlatform): DeliverySource => ({

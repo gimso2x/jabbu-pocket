@@ -1,6 +1,7 @@
 // Platform-neutral contract between an adapter and the core (inbound, verdicts, delivery ledger).
 import type { CommandKind } from "../core/types";
 import type { PeerInboundOutcome } from "./peer-outcome";
+import type { ActionButton } from "./port";
 
 /** What the core receives for an accepted owner message. Structurally what the store's recordInbound needs, plus the thread. */
 export interface InboundMessage {
@@ -115,6 +116,8 @@ export interface DeliveryItem {
 	replyTs?: string | null | undefined;
 	/** The one automatic resend after a channel-history check found the failed part absent. */
 	autoResent?: boolean | undefined;
+	/** Buttons under the answer's last message (a `refreshButton` monitor's verbatim answer); an adapter without buttons ignores them. */
+	buttons?: readonly ActionButton[] | undefined;
 	/** Active preset tag (e.g. `프리셋: claude`) appended to the answer's footer line when a preset is in force. */
 	presetFooter?: string | undefined;
 }

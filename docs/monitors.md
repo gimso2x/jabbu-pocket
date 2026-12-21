@@ -33,7 +33,7 @@ bun src/main.ts monitors remove <id|이름>
 - `at`: ISO 시각. 오프셋이 없으면 설정 `timezone` 벽시계로 읽고 한 번 발사 뒤 꺼집니다. 24시간 넘게 지난 시각은 실행하지 않습니다.
 - `script`: `~/.jabbu/scripts` 아래 실행 파일만. `intervalMs`는 60000 이상 366일 이하 정수, 실행은 60초 제한입니다.
   - exit 0이면 조건 성립으로 보고 stdout(8000자까지)을 자료로 전달합니다. stderr는 판정에 안 쓰고 마지막 2000자를 `monitor_script` 로그에 붙입니다(로그 줄은 결과가 바뀔 때·성립·오류·시간 초과·stderr가 있을 때만).
-  - 스크립트는 데몬 환경을 물려받지 않고 `PATH`·`LANG`·`HOME`·`JABBU_HOME`(봇 홈)·`JABBU_MONITOR_ID`(모니터 id)만 받습니다.
+  - 스크립트는 데몬 환경을 물려받지 않고 `PATH`·`LANG`·`HOME`·`JABBU_HOME`(봇 홈)·`JABBU_MONITOR_ID`(모니터 id)만 받습니다. 🔄 새로고침 버튼(`refreshButton`)으로 발사한 실행에만 `JABBU_MONITOR_REFRESH=1`이 더해집니다(스크립트가 이 값을 보고 자기 '바뀐 게 없으면 건너뜀' 판정을 건너뛰게 하는 용도이며, 예약 실행·`monitors test`에는 없습니다).
   - `fire`(기본 `"edge"`): 성립하지 않던 상태(exit≠0 또는 첫 관찰)에서 성립으로 바뀔 때 한 번 발사하고 다시 실패하면 재무장합니다. `"every"`는 성립한 검사마다 발사합니다.
   - `once: true`: 첫 발사 뒤 꺼집니다(일회성 "…되면 알려줘").
   - `suppressUnchanged: true`: 성립한 실행의 stdout이 직전과 sha256까지 같으면 에이전트를 깨우지 않고 `no_change:<해시8>`로 기록합니다. 해시는 호출 전에 저장되어 omp가 실패해도 같은 변경을 다시 알리지 않고, 재무장 뒤(미성립 뒤 성립)는 같은 stdout이어도 다시 발사합니다.
@@ -51,8 +51,9 @@ bun src/main.ts monitors remove <id|이름>
 | `model`, `thinking` | 모니터 세션의 모델(`provider/id`)·thinking(`off\|minimal\|low\|medium\|high\|xhigh\|max`) 고정. 필드별로 대화방 선택보다 우선 |
 | `deliver` | `turn`(기본) · `verbatim`. 아래 참고 |
 | `procedureFiles` | 최대 5개 파일 경로(절대, 또는 workspaceDir 기준 상대). 긴 절차를 4000자 지시 밖에 두는 용도 |
+| `refreshButton` | `true`면 verbatim 글 맨 아래에 오너 전용 🔄 새로고침 버튼을 답니다(기본 꺼짐). `deliver: "verbatim"`일 때만 허용 |
 
-`monitors update`에서 `channel`·`copyChannel`·`model`·`thinking`·`procedureFiles`를 `null`로 주면 해제합니다. 모니터는 최대 100개입니다.
+`monitors update`에서 `channel`·`copyChannel`·`model`·`thinking`·`procedureFiles`·`refreshButton`을 `null`로 주면 해제합니다. 모니터는 최대 100개입니다.
 
 #### 옵션 상세
 
@@ -60,13 +61,14 @@ bun src/main.ts monitors remove <id|이름>
 - `copyChannel`: 조용히 넘어간 실행은 마커 줄을 뺀 답(남는 게 없으면 `알릴 내용 없음`)으로 올리고 실패 알림은 복사하지 않습니다.
 - `procedureFiles`: workspaceDir 또는 `~/.jabbu/scripts` 안의 일반 파일만(심볼릭 링크는 실제 경로로 판정, 밖이면 거부). 발사마다 디스크에서 다시 읽어 `[절차 파일 <경로>]` 블록으로 지시 뒤에 붙이고, 합계 64KiB까지(넘으면 잘림 표시)이며 못 읽는 파일은 `읽기 실패` 줄로 남기고 발사는 계속합니다.
 
-`monitors list`는 cron 명령(`command=`·`timeout=`)과 설정한 옵션(`channel=`·`copyChannel=`·`model=`·`thinking=`·`procedureFiles=<개수>`·`fire=`·`once`·`state=`·`deliver=verbatim`)을 보이고 `monitors list --json`·`jabbu_monitor_list`는 `deliver`를 늘 보입니다. 장부가 없는 홈(데몬을 한 번도 안 띄운 새 설치)에서는 `list`·`show`·`update`·`remove`·`test`가 장부를 만들지 않고 빈 결과(`no monitors`, `monitor not found`)를 답하며 `add`가 장부를 만듭니다.
+`monitors list`는 cron 명령(`command=`·`timeout=`)과 설정한 옵션(`channel=`·`copyChannel=`·`model=`·`thinking=`·`procedureFiles=<개수>`·`refreshButton`·`fire=`·`once`·`state=`·`deliver=verbatim`)을 보이고 `monitors list --json`·`jabbu_monitor_list`는 `deliver`를 늘 보입니다. 장부가 없는 홈(데몬을 한 번도 안 띄운 새 설치)에서는 `list`·`show`·`update`·`remove`·`test`가 장부를 만들지 않고 빈 결과(`no monitors`, `monitor not found`)를 답하며 `add`가 장부를 만듭니다.
 
 ### 실행과 전달
 
 - **매 발사 새 세션**: 쉬고 있던 모니터는 발사마다 새 세션으로 시작합니다(`!new`와 같음). 상태는 파일·스크립트 출력에 둡니다. 앞 턴이 도는 중 대기열로 들어온 발사는 그 세션을 이어 씁니다.
 - **응답 억제**: 답의 첫 줄이나 마지막 줄(한 줄 답이면 전체)이 `NO_REPORT` 또는 `[SILENT]`면 게시하지 않고 결과만 저장합니다.
 - **`deliver: "verbatim"`**(script 트리거, 또는 `command` 있는 cron — 이쪽은 필수): payload(스크립트 stdout 그대로)를 omp 턴 없이 `⏰ <이름>\n<payload>`로 올려 모델·provider 장애가 전달을 막지 않습니다. 채널·사본·재시도·전달 확인은 턴 모니터와 같고 쌓인 이벤트는 한 점검 주기에 모두 나갑니다. `NO_REPORT`·`[SILENT]`는 해석하지 않고(빈 payload만 `no_report`), `instruction`은 필수이나 설명으로만 남고 `model`·`thinking`은 저장만 됩니다. trigger를 script가 아닌 것으로 바꾸려면 같은 update에 `"deliver":"turn"`을 줍니다.
+- **`refreshButton: true`**(verbatim만, 켜진 채 `deliver`를 `turn`으로 바꾸면 거부 — 같은 update에 `"refreshButton":null`을 함께): 글이 카드 여러 장으로 나뉘어도 **마지막 메시지 하나**에만 `🔄 새로고침` 버튼이 붙습니다(사본 채널의 글에는 없음). 오너가 누르면 그 모니터를 `monitors test`와 같은 수동 이벤트로 바로 발사하므로 overlap·`fire=edge`·`suppressUnchanged`에 막히지 않고, script는 `JABBU_MONITOR_REFRESH=1`을 받아 자기 비교를 건너뛴 채 결과를 올립니다(`{"wakeAgent": false}`로 끝나면 올리지 않음). 누른 사람에게만 보이는 답이 접수·이미 실행 중(이벤트가 아직 남았거나 점검이 도는 중이면 새 이벤트를 넣지 않음)·동결·점검 실패를 알려 줍니다. 오너가 아니면 다른 버튼과 같이 거절합니다. 새로 올라온 글에도 버튼이 다시 붙습니다.
 - **실패**: 10분·1시간·4시간 뒤 재시도(`command` 있는 cron은 첫 실패에서 멈춤)하고 그래도 실패하면 알림 한 번 뒤 멈춥니다(`failed_no_retry`). 빈 답도 실패입니다. 같은 모니터가 같은 오류(지속시간·4자리 이상 숫자를 정규화, 3자리 코드는 그대로 비교)로 다시 실패하면 24시간은 조용하고, 성공 실행이 인시던트를 해소하면 다음 실패부터 다시 알립니다.
 - `!status`·`jabbu-pocket status`는 모니터 개수와 다음 발사(이름·봇 시간대 시각), 이어 7일 가용성 두 줄을 보입니다(`status --json`의 `slo`: `availabilityPct`·`unplannedGaps`·`maxGapMs`·`restarts`·`failedTurnsByCause`). `status --json`의 `inboundFailures24h`는 최근 24시간에 실패로 끝난 대화 턴을 실패 사유 코드별로 셉니다(기록된 사유가 없으면 `unknown`).
   - 기록: 데몬이 스윕 때 5분마다 살아 있음 행을 `~/.jabbu/slo.db`(`jabbu.db`와 별개)에 남기고 시작 때 `boot`와 진행 중이거나 30분 안에 시작한 `apply`의 재시작 창을 기록합니다.

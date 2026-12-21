@@ -152,6 +152,11 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 						description:
 							"turn (default) runs a session on every fire; verbatim (script trigger, or cron trigger with command, which requires it) posts the script's stdout as the result word for word without running a session, so instruction/model/thinking are not used; a failed cron command is reported once, not retried",
 					},
+					refreshButton: {
+						type: "boolean",
+						description:
+							"deliver=verbatim only: put an owner-only 🔄 새로고침 button on the result's last message; a click fires the monitor now (JABBU_MONITOR_REFRESH=1 in the script's environment, so it can skip its own unchanged check); default false",
+					},
 				},
 				required: ["name", "trigger", "instruction"],
 				additionalProperties: false,

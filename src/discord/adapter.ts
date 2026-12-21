@@ -56,6 +56,7 @@ import { isHomeCommand, parseCommand, TAKES_ARG } from "../core/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { DiscordAdapterOptions } from "./adapter-options";
+import { buttonRows } from "./components";
 import { forwardedTexts, refInOtherChannel, refMismatch } from "./message-ref";
 import { type PeerWake, peerWakeFor } from "./peer-wake";
 
@@ -1333,6 +1334,9 @@ export class DiscordAdapter implements ChannelAdapter {
 							messageReference,
 							allowedMentions: this.#port.allowedMentions(part.content, part.embeds),
 							...(part.embeds === undefined ? {} : { embeds: part.embeds }),
+							...(delivery.buttons === undefined || index < parts.length - 1
+								? {}
+								: { components: buttonRows(delivery.buttons) }),
 							// A repost of the same delivery part (a restart's drain) carries the same nonce, so Discord drops it.
 							nonce: deliveryNonce(`${delivery.deliveryId}:${index}`),
 						}),
