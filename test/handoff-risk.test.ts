@@ -4,8 +4,11 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type AttachmentDownload, saveInboundAttachment } from "../src/channel/attachments";
+import { gateHandoff } from "../src/dispatch/tool";
+import { gateLaneBrief } from "../src/lanes/brief-gate";
 import { createLogger } from "../src/log";
 import { isProceduralInterim } from "../src/omp/interim-speech";
+import type { ApprovalDetail } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES, type HandoffVerdict, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { backgroundResumeLine } from "../src/safety/prompt";
 
@@ -1350,6 +1353,63 @@ describe("safety-regressions", () => {
 
 		test.each(["env A=reboot", "env A=1 rebootx"])("%s is not a power command", (brief) => {
 			expect(rulesOf(brief)).not.toContain("service_control");
+		});
+	});
+
+	describe("gateLaneBrief and gateHandoff execution target boundary", () => {
+		const HIGH = "git push --force origin main";
+
+		test("gateLaneBrief includes cwd when provided and falls back to bare lane label", async () => {
+			const details: ApprovalDetail[] = [];
+			const deps = {
+				log: { debug() {}, info() {}, warn() {}, error() {} },
+				requestApproval: async (req: { detail: ApprovalDetail }) => {
+					details.push(req.detail);
+					return "denied" as const;
+				},
+			};
+			await expect(
+				gateLaneBrief(deps, {
+					channel: "1",
+					parentOrigin: "discord/ch/1",
+					cwd: "/srv/repo",
+					brief: HIGH,
+				}),
+			).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
+			expect(details[0]?.impact).toBe(
+				"실행 대상: 작업 레인 (/srv/repo)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
+			);
+
+			await expect(
+				gateLaneBrief(deps, {
+					channel: "1",
+					parentOrigin: "discord/ch/1",
+					brief: HIGH,
+				}),
+			).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
+			expect(details[1]?.impact).toBe("실행 대상: 작업 레인\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다");
+		});
+
+		test("gateHandoff redacts secrets inside target", async () => {
+			const secret = "sk-proj-1234567890abcdefghijklmnop";
+			const details: ApprovalDetail[] = [];
+			await expect(
+				gateHandoff(
+					{
+						originKey: "discord/ch/1",
+						log: { info() {}, warn() {} },
+						approve: async (_summary, detail) => {
+							details.push(detail);
+							return "denied";
+						},
+					},
+					HIGH,
+					new AbortController().signal,
+					`worker oci2/w1 (/tmp/${secret})`,
+				),
+			).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
+			expect(details[0]?.impact).toContain("실행 대상: worker oci2/w1 (/tmp/");
+			expect(details[0]?.impact).not.toContain(secret);
 		});
 	});
 });

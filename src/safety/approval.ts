@@ -61,13 +61,17 @@ function shownDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
 	return shown;
 }
 
+const GH_REPO_FLAG = "(?:(?:-R|--repo)(?:\\s+|=)[^\\s;&|`\\n]+\\s+)*";
 /** `gh` commands that write to GitHub where others can see it (issue/PR/comment/release/gist/repo, mutating `gh api`: an explicit method, or a field/`--input`/`graphql`, which make `gh api` POST by itself). The `\b` closes only the keyword branches: a `gh api` match can end on a flag followed by a quote or path. */
-const GITHUB_PUBLISH =
-	/\bgh\s+(?:(?:(?:issue|pr)\s+(?:create|comment|edit|close|reopen|review|merge)|release\s+(?:create|edit|upload)|gist\s+create|repo\s+(?:create|edit|rename))\b|api\b[^\n]*?(?:(?:-X|--method)[\s=]*(?:POST|PATCH|PUT|DELETE)\b|(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)|(?:^|\s)graphql(?:\s|$)))/i;
+const GITHUB_PUBLISH = new RegExp(
+	`\\bgh\\s+${GH_REPO_FLAG}(?:(?:(?:issue|pr)\\s+${GH_REPO_FLAG}(?:create|comment|edit|close|reopen|review|merge)|release\\s+${GH_REPO_FLAG}(?:create|delete|edit|upload)|gist\\s+create|repo\\s+${GH_REPO_FLAG}(?:create|edit|rename))\\b|api\\b[^\\n]*?(?:(?:-X|--method)[\\s=]*(?:POST|PATCH|PUT|DELETE)\\b|(?:^|\\s)(?:-f|-F|--field|--raw-field|--input)(?:[\\s=]|$)|(?:^|\\s)graphql(?:\\s|$)))`,
+	"i",
+);
 
-/** Fill `external` when empty but the action/summary publishes to GitHub so public posts never look like local approvals. */
+/** Fill `external` when empty (or none-ish) but the action/summary publishes to GitHub so public posts never look like local approvals. */
 function withExposure(summary: string, detail: ApprovalDetail | undefined): ApprovalDetail | undefined {
-	if (detail?.external !== undefined && detail.external.trim() !== "") return detail;
+	if (detail?.external !== undefined && detail.external.trim() !== "" && !NONE_EXTERNAL.test(detail.external))
+		return detail;
 	const hit = GITHUB_PUBLISH.exec(`${detail?.action ?? ""}\n${summary}`);
 	if (hit === null) return detail;
 	return { ...detail, external: `GitHub에 게시합니다. 공개 저장소면 누구나 봅니다(감지: ${hit[0]})` };
