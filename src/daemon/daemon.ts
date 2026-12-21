@@ -855,10 +855,10 @@ export class Daemon {
 		};
 	}
 
-	/** Unfinished work a restart drain waits for (a running skill review counts as a turn). */
+	/** Unfinished work a restart drain waits for (a running skill review or `!council` counts as a turn: both live in this process only, so a restart loses them). */
 	drainCounts() {
 		return {
-			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0),
+			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0) + (this.#council?.running ?? 0),
 			hostTools: this.#router?.hostToolsRunning() ?? 0,
 			approvals: this.#broker?.pendingCount ?? 0,
 		};
