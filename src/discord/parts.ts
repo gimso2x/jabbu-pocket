@@ -34,18 +34,6 @@ export function renderDiscordParts(body: string, redelivered: boolean, footer?: 
 	return parts.map((part, i) => `${i === 0 ? prefix : ""}${part}${i === parts.length - 1 ? suffix : ""}`);
 }
 
-/**
- * Appends the Tern deep link to the last part only when the combined content stays within Discord's limit: an `https://`
- * relay link as a clickable `[Tern에서 열기](<url>)` footer line, a raw `tern://omp` link in inline code.
- */
-export function withTernLink(content: string, ternLink: string | undefined): string {
-	if (ternLink === undefined || ternLink === "") return content;
-	const suffixed = ternLink.startsWith("https://")
-		? `${content}\n-# [Tern에서 열기](<${ternLink}>)`
-		: `${content}\n-# \`${ternLink}\``;
-	return suffixed.length <= MESSAGE_CONTENT_LIMIT ? suffixed : content;
-}
-
 /** Plain text in parts of at most `limit`: stacked tables kept whole when they fit, fences closed in each part. */
 export function chunkPlain(body: string, limit: number): string[] {
 	const { text, spans } = renderStackedTables(body);

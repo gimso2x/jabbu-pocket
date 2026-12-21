@@ -118,7 +118,6 @@ describe("jabbu-pocket dashboard", () => {
 				"api/thread/live/events",
 				"api/monitor/detail",
 				"api/diff",
-				"tern/omp",
 			],
 		});
 

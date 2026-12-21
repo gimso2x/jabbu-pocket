@@ -117,8 +117,6 @@ export interface DeliveryItem {
 	autoResent?: boolean | undefined;
 	/** Active preset tag (e.g. `프리셋: claude`) appended to the answer's footer line when a preset is in force. */
 	presetFooter?: string | undefined;
-	/** Optional `tern://omp` deep link for the last part of a normal completed answer (Discord appends it inline-code when it fits). */
-	ternLink?: string | undefined;
 }
 
 /** Where a rate-limited send stopped and when the platform takes posts again. */

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { callDaemon } from "../src/daemon/ipc";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps, type TurnInfo } from "../src/dashboard/snapshot";
 import { createSnapshotCache, SNAPSHOT_TTL_MS } from "../src/dashboard/snapshot-cache";
+import { conversationFromRecords } from "../src/dashboard/thread-conversation";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
@@ -33,7 +34,6 @@ describe("dashboard", () => {
 		"api/thread/live/events",
 		"api/monitor/detail",
 		"api/diff",
-		"tern/omp",
 	];
 
 	let home: TestHome;
@@ -643,6 +643,47 @@ describe("dashboard", () => {
 				const response = await fetch(`${base}${path}`);
 				expect([path, response.status]).toEqual([path, 404]);
 			}
+		});
+
+		test("the retired /tern/omp route is 404 and the index does not list it", async () => {
+			const base = await serve(() => buildSnapshot(deps()));
+			const response = await fetch(`${base}/tern/omp?v=1&pane=0&session=%2Fx%2Fs.jsonl`);
+			expect(response.status).toBe(404);
+			await response.arrayBuffer();
+			const index = (await (await fetch(`${base}/`)).json()) as { endpoints: string[] };
+			expect(index.endpoints).not.toContain("tern/omp");
+		});
+
+		test("conversation text parts carry no cards key even when the reply holds a card fence", () => {
+			const cardSpec = JSON.stringify({
+				root: "c",
+				elements: {
+					c: { type: "Card", props: { title: "요약" }, children: ["f"] },
+					f: { type: "Fields", props: {}, children: ["a"] },
+					a: { type: "Field", props: { label: "성공", value: "12" }, children: [] },
+				},
+			});
+			const reply = `before\n\`\`\`card\n${cardSpec}\n\`\`\`\nafter`;
+			const page = conversationFromRecords(
+				[
+					{
+						type: "message",
+						id: "u1",
+						timestamp: "2026-11-04T00:00:00Z",
+						message: { role: "user", content: [{ type: "text", text: "q" }] },
+					},
+					{
+						type: "message",
+						id: "a1",
+						timestamp: "2026-11-04T00:00:01Z",
+						message: { role: "assistant", content: [{ type: "text", text: reply }] },
+					},
+				],
+				true,
+			);
+			const parts = page.turns.flatMap((turn) => turn.parts);
+			expect(parts.some((part) => part.kind === "text" && part.text.includes("```card"))).toBe(true);
+			for (const part of parts) expect("cards" in part).toBe(false);
 		});
 
 		// `fetch` cannot set `Host`; Bun.connect sends the raw request line and headers we want.

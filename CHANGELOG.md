@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Tern 연동 제거: `tern://omp` 답 푸터 링크, 현황판 `GET /tern/omp` 중계, `/api/thread/conversation` 텍스트 파트의 `cards` 필드, 설정 키 `tern`을 없앴습니다. `config.json`에 `tern`이 남아 있으면 기동은 막히지 않고 `config_key_ignored` 경고만 남긴 뒤 무시합니다. 세션 lease와 호스트 세션 상한 동작은 그대로입니다.
+
 ## 0.2.40 — 2026-12-21
 
 > ⚠️ 스키마 버전 변경 없음. 설정 키 변경 없음.

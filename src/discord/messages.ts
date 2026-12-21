@@ -2,7 +2,7 @@
 import { cardRuns, validateCard } from "../channel/card";
 import { errorText, REDELIVERED_PREFIX } from "../channel/text";
 import { cardToEmbed, type DiscordEmbed } from "./card";
-import { chunkPlain, DISCORD_PART_LIMIT, renderDiscordParts, withTernLink } from "./parts";
+import { chunkPlain, DISCORD_PART_LIMIT, renderDiscordParts } from "./parts";
 
 /** One Discord message of an answer: text or a card's embed (whose content is only the redelivered/footer lines). */
 export interface DiscordPart {
@@ -19,12 +19,7 @@ export type DiscordParts = DiscordPart[] & { cardIssues?: readonly string[] };
  * in the text. Text around cards is split as usual; a card that fails validation or throws stays text with its issues
  * in `cardIssues`. Without a card the result equals `renderDiscordParts`.
  */
-export function renderDiscordMessages(
-	body: string,
-	redelivered: boolean,
-	footer?: string,
-	ternLink?: string,
-): DiscordParts {
+export function renderDiscordMessages(body: string, redelivered: boolean, footer?: string): DiscordParts {
 	const issues: string[] = [];
 	const prefix = redelivered ? `${REDELIVERED_PREFIX}\n` : "";
 	const suffix = footer === undefined ? "" : `\n_${footer}_`;
@@ -64,8 +59,6 @@ export function renderDiscordMessages(
 					: { content: `${head}${piece.text}${tail}` };
 			})
 		: renderDiscordParts(body, redelivered, footer).map((content) => ({ content }));
-	const lastPart = parts[parts.length - 1];
-	if (lastPart !== undefined) lastPart.content = withTernLink(lastPart.content, ternLink);
 	if (issues.length > 0) parts.cardIssues = issues;
 	return parts;
 }
