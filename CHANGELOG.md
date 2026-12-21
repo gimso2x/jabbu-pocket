@@ -4,6 +4,12 @@
 
 ## Unreleased
 
+## 0.2.39 — 2026-12-21
+
+> ⚠️ 스키마 버전 변경 없음. 새 선택 설정 키 `tern.openBase`(https 기준 주소, 호스트가 `dashboard.allowedHosts`에 있어야 함)가 추가되었고, 현황판 서버에 읽기 전용 `GET /tern/omp` 중계 페이지가 생겼습니다. `tern.openBase`가 없으면 동작은 이전과 같습니다.
+
+- Discord에서 바로 열리는 Tern 중계 링크(#2018): `tern.openBase`를 설정하면 답 푸터의 `tern://omp` 인라인 코드 대신 누를 수 있는 `-# [Tern에서 열기](<openBase/tern/omp?…>)` 링크를 붙입니다. 현황판 서버의 `GET`/`HEAD /tern/omp`(접두 0~1칸)는 쿼리를 검증해 `tern://omp?…`로 자동 이동하는 스크립트 없는 작은 HTML(수동 링크 포함, `content-security-policy: default-src 'none'`)을 돌려주고, 잘못된 쿼리는 400 `invalid_link`로 거부합니다. `tern://omp` 링크 생성도 세션 경로(`..`·제어문자·4096자 초과)와 호스트 이름 문자셋을 더 엄격히 검사합니다.
+
 ## 0.2.38 — 2026-12-21
 
 > ⚠️ 스키마 버전 변경 없음. 새 선택 설정 키 `tern`(`tern.host`, `tern.linkInFooter`, 기본 비활성)이 추가되었으며, 내장 대시보드 HTML·CSS·JS·PWA UI가 제거되어 현황판 서버는 읽기 전용 JSON API(`/`, `/healthz`, `/api/snapshot` 등)만 제공합니다.
