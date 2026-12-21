@@ -1122,7 +1122,10 @@ describe("gates", () => {
 	});
 
 	describe("drain_orphaned", () => {
-		const orphanGate = (isAlive: (pid: number) => boolean = () => false) => findGate("drain_orphaned", { isAlive });
+		const orphanGate = (
+			isAlive: (pid: number) => boolean = () => false,
+			startedAt?: (pid: number) => number | undefined,
+		) => findGate("drain_orphaned", { isAlive, startedAt });
 		const beat = (draining: 0 | 1) => writeFields(`draining=${draining}`);
 		const lock = (startedAgoMs: number, bootId = currentBootId(), pid = 4242) =>
 			writeFileSync(
@@ -1143,7 +1146,16 @@ describe("gates", () => {
 			expect(orphanGate()).toMatchObject({ state: "closed" });
 			lock(DRAIN_ORPHANED_MS + 60_000);
 			expect(orphanGate()).toEqual(judged("drain_orphaned", "open", "apply=20261121-020000 pid=4242 gone minutes=11"));
-			expect(orphanGate(() => true)).toMatchObject({ state: "closed", detail: "apply=20261121-020000 running" });
+			// The fake pid 4242 may run on a real host, so its start time is pinned to the lock's recorded start.
+			expect(
+				orphanGate(
+					() => true,
+					() => now - DRAIN_ORPHANED_MS - 60_000,
+				),
+			).toMatchObject({
+				state: "closed",
+				detail: "apply=20261121-020000 running",
+			});
 			beat(0);
 			expect(orphanGate()).toMatchObject({ state: "closed", detail: "draining=0" });
 			expect(gateText("drain_orphaned").label).toContain("10분");

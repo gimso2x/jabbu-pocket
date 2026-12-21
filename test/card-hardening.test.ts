@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { chartToAscii, tableToAscii, validateCard } from "../src/channel/card";
-import { repeatIssues } from "../src/channel/card-graph";
+import { graphIssues, repeatIssues, reservedIds } from "../src/channel/card-graph";
 
 const el = (type: string, props: Record<string, unknown> = {}, children: string[] = []) => ({ type, props, children });
 const chartSpec = (extra: Record<string, unknown>, type = "bar"): string =>
@@ -135,14 +135,28 @@ describe("validateCard repeat expansion limit", () => {
 		expect(ms).toBeLessThan(1000);
 	});
 
-	test("a non-repeat element with a huge children array is rejected quickly", () => {
-		const { result, ms, issues } = run({
+	test("a non-repeat element with an over-limit children array is rejected with its element id", () => {
+		const { result, issues } = run({
 			root: "c",
-			elements: { c: el("Card", {}, new Array(2_000_000).fill("missing")) },
+			elements: { c: el("Card", {}, new Array(4001).fill("missing")) },
 		});
 		expect(result.ok).toBe(false);
-		expect(ms).toBeLessThan(1000);
-		expect(issues.some((m) => m.includes('element "c"'))).toBe(true);
+		expect(issues.some((m) => m.includes('element "c"') && m.includes("(4000)"))).toBe(true);
+	});
+
+	test("a huge children array is rejected without reading its elements", () => {
+		let reads = 0;
+		const huge = new Proxy(new Array(2_000_000).fill("missing"), {
+			get(target, prop, receiver) {
+				if (typeof prop === "string" && /^\d+$/.test(prop)) reads++;
+				return Reflect.get(target, prop, receiver);
+			},
+		});
+		const spec = { root: "c", elements: { c: el("Card", {}, huge) } };
+		expect(reservedIds(spec)).toEqual([]);
+		const issues = [...graphIssues(spec), ...repeatIssues(spec)];
+		expect(issues.some((m) => m.includes('element "c"') && m.includes("(4000)"))).toBe(true);
+		expect(reads).toBe(0);
 	});
 
 	test("repeatIssues accepts nested 50x50 and 100x20 expansions quickly", () => {

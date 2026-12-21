@@ -252,6 +252,7 @@ describe("classifyFailure", () => {
 			"get_last_assistant_text failed: invalid get_last_assistant_text response",
 			"get_last_assistant_text failed: no response to get_last_assistant_text within 5s",
 			"omp stream broken: bad chunk",
+			"invalid DeepSeek snapshot: malformed input at position 22049: invalid JSON",
 		]) {
 			expect(classifyFailure(msg)).toEqual({ kind: "transient" });
 		}

@@ -191,7 +191,10 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 			const record = msg('[[tool:bash {"command":"echo hi"}]]');
 			const final = nextFinal(finals.length);
 			await router.route(record);
-			expect(await final).toMatchObject({ status: "completed", text: `${MOCK_DONE_PREFIX}hi` });
+			const settled = await final;
+			expect(settled).toMatchObject({ status: "completed" });
+			// omp appends a "\n\n[took <duration>]" footer to the final text when the tool call ran over a second.
+			expect(settled.text.replace(/\n+\[took [^\]]+\]\s*$/, "")).toBe(`${MOCK_DONE_PREFIX}hi`);
 			expect(llm.requests.length - before).toBe(2);
 
 			const tools = events

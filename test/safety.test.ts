@@ -353,11 +353,11 @@ describe("floors prompt answer format", () => {
 	test("the send-file guidance names the conversation thread and the mermaid/SVG/HTML push for every origin with a conversation", () => {
 		for (const originKey of [undefined, ORIGIN] as const) {
 			const prompt = buildFloorsPrompt("/s", originKey);
-			expect(prompt).toContain("지금 대화 스레드로 업로드");
+			expect(prompt).toContain("지금 대화로 올린다");
 			expect(prompt).toContain("mermaid·SVG·HTML");
 		}
 		// A monitor session has no conversation and no upload tool (qa-j #47).
-		expect(buildFloorsPrompt("/s", "monitor/3")).not.toContain("지금 대화 스레드로 업로드");
+		expect(buildFloorsPrompt("/s", "monitor/3")).not.toContain("지금 대화로 올린다");
 	});
 });
 
