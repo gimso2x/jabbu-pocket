@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import { isTurnPromptFor } from "../core/types";
+import { isTurnEntryFor } from "../core/turn-entry";
 import type { Logger } from "../log";
 import { turnAnswerParts } from "./answers";
 import { entryText, type OmpEntry, type OmpFinal } from "./driver";
@@ -19,10 +19,7 @@ export function finalAnswerParts(
 	promptText: string,
 	lastOnly: boolean,
 ): string[] | undefined {
-	const promptAt = entries.findIndex(
-		(entry) =>
-			entry.type === "message" && entry.message?.role === "user" && isTurnPromptFor(entryText(entry), promptText),
-	);
+	const promptAt = entries.findIndex((entry) => isTurnEntryFor(entry, promptText));
 	if (promptAt === -1) return undefined;
 	const turn = entries.slice(promptAt + 1);
 	const last = turn.filter((entry) => entry.type === "message").at(-1);
