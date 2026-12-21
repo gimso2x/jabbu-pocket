@@ -7,7 +7,7 @@ import type { Store } from "../src/store/db";
 import { oneLine } from "../src/wiki/notes";
 import { spawnDetached } from "../src/wiki/outbox";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
-import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo, makeRepoWithRemote } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { type WikiFixture, wikiFixture } from "./helpers/wiki-fixture";
 
@@ -35,16 +35,11 @@ describe("wiki-lane", () => {
 		for (const fixture of fixtures) fixture.remove();
 	});
 
-	const baseOf = (repo: string): string => git(repo, "symbolic-ref", "--short", "HEAD");
-
+	/** A fresh repository on `main` with a local bare repository as `origin`, holding `main`. */
 	function repoWithOrigin(): { repo: string; bare: string; base: string } {
-		const repo = makeRepo(repos);
 		const bare = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-wiki-bare-")));
 		scratch.push(bare);
-		git(bare, "init", "-q", "--bare");
-		git(repo, "remote", "add", "origin", bare);
-		git(repo, "push", "-q", "origin", baseOf(repo));
-		return { repo, bare, base: baseOf(repo) };
+		return { repo: makeRepoWithRemote(repos, bare, { push: true }), bare, base: "main" };
 	}
 
 	/** A harness whose lanes report to a `WikiNotes` over the harness's own store. */
