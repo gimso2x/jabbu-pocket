@@ -106,8 +106,9 @@ export class WikiNotes {
 		return result.code === 0 ? result.stdout : undefined;
 	}
 
+	/** The commits made on this branch in `range`: `--first-parent` leaves out the base-branch commits a merge brought in. */
 	async #commitsOf(dir: string, range: string): Promise<DraftCommit[]> {
-		const out = await this.#git(dir, ["log", "--reverse", "--format=%H%x09%s", range]);
+		const out = await this.#git(dir, ["log", "--first-parent", "--reverse", "--format=%H%x09%s", range]);
 		const lines = (out ?? "").split("\n").slice(0, COMMITS_MAX);
 		return lines
 			.filter((line) => line.includes("\t"))

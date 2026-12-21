@@ -108,6 +108,31 @@ describe("wiki-lane", () => {
 			h.close();
 		});
 
+		test("a lane that merged its base branch lists only its own commits, not the base branch's", async () => {
+			const { repo, base } = repoWithOrigin();
+			const { h, wiki } = withNotes();
+			const started = await h.manager.start({
+				title: "a.txt 추가",
+				cwd: repo,
+				channel: CHANNEL,
+				acceptance: [CHECK_A],
+				risk: "L2",
+			});
+			await h.settle();
+			commitIn(started.cwd, "a.txt");
+			commitIn(repo, "b.txt"); // someone else's work lands on the base branch meanwhile
+			git(started.cwd, "merge", "-q", "--no-edit", base);
+			await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" });
+			await h.settle();
+
+			await h.manager.requestLand(started.name, "owner");
+			await h.settle();
+			const summary = wiki.read(`jabbu-lane-${started.meta.laneId}`).summary;
+			expect(summary).toContain("add a.txt");
+			expect(summary).not.toContain("add b.txt");
+			h.close();
+		});
+
 		test("AC-1: merged-not-pushed writes nothing until the origin catches up; then it is written once", async () => {
 			const { repo, bare, base } = repoWithOrigin();
 			const { h, wiki } = withNotes();
