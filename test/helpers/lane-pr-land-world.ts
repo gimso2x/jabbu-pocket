@@ -40,7 +40,7 @@ export function usePrLandWorld() {
 	const GITHUB_URL = `https://github.com/${SLUG}.git`;
 	// Planted denylist marker (not an owner identifier: the real denylist is never read here).
 	const PLANTED = "planted-owner-marker-7310";
-	const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
+	const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
 
 	const home = {} as TestHome;
 	const repos: string[] = [];
