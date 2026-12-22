@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>jabbu 현황</title>
+<style>
+:root{--bg:#f5f5f3;--card:#fff;--ink:#1c1c1a;--sub:#6e6e68;--line:#e6e5e0;--accent:#2f6f5e;--warn:#b26a00;--bad:#b3372b;--track:#ecebe6}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#1f1f1d;--ink:#ecebe6;--sub:#9a9992;--line:#2e2e2b;--accent:#6bbfa6;--warn:#e0a248;--bad:#e5796c;--track:#2c2c29}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,"Noto Sans KR","Noto Sans CJK KR",sans-serif}
+main{max-width:1080px;margin:0 auto;padding:20px 16px 48px}
+header{display:flex;align-items:baseline;gap:12px;margin-bottom:16px}
+h1{font-size:20px;margin:0}
+header .when{color:var(--sub);font-size:13px;margin-left:auto}
+.grid{display:grid;gap:12px;grid-template-columns:1.4fr 1fr;align-items:start}
+.col{display:grid;gap:12px;min-width:0}
+@media (max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
+h2{font-size:14px;margin:0 0 8px;display:flex;gap:6px}
+h2 span{color:var(--sub);font-weight:400}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;gap:10px;padding:7px 0;border-top:1px solid var(--line);align-items:baseline}
+li:first-child{border-top:0}
+li .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+li .m{color:var(--sub);font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
+a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}
+.empty{color:var(--sub);font-size:14px;margin:0}
+.need{border-left:3px solid var(--warn)}
+.bar{display:grid;grid-template-columns:8.5em 1fr 3.2em;gap:10px;align-items:center;padding:5px 0;font-size:14px}
+.bar .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar .v{text-align:right;font-variant-numeric:tabular-nums}
+.track{height:6px;border-radius:3px;background:var(--track);overflow:hidden}
+.fill{height:100%;background:var(--accent)}
+.warn .fill{background:var(--warn)}.bad .fill{background:var(--bad)}
+.note{color:var(--sub);font-size:12px;margin:0 0 4px}
+.cost{display:flex;align-items:flex-end;gap:8px;height:86px}
+.cost div{flex:1;text-align:center;font-size:11px;color:var(--sub)}
+.cost i{display:block;background:var(--accent);opacity:.75;border-radius:3px 3px 0 0;margin-bottom:4px}
+</style>
+</head>
+<body>
+<main>
+<header><h1 id="name">jabbu 현황</h1><span class="when" id="when">불러오는 중</span></header>
+<div class="grid"><div class="col" id="left"></div><div class="col" id="right"></div></div>
+</main>
+<script>
+// 글자는 모두 text node로만 넣는다(innerHTML 없음).
+const h = (tag, cls, ...kids) => {
+	const e = document.createElement(tag);
+	if (cls) e.className = cls;
+	e.append(...kids.filter((k) => k != null));
+	return e;
+};
+const dur = (ms) => {
+	const m = Math.floor(ms / 6e4);
+	if (m < 1) return "방금";
+	if (m < 60) return `${m}분`;
+	if (m < 1440) return `${Math.floor(m / 60)}시간 ${m % 60}분`;
+	return `${Math.floor(m / 1440)}일 ${Math.floor((m % 1440) / 60)}시간`;
+};
+const hm = (iso) => (iso ? iso.slice(11, 16) : "");
+/** 오늘이 아닌 시각은 날짜를 붙인다. */
+const at = (iso, today) => (iso.slice(0, 10) === today ? hm(iso) : `${iso.slice(5, 10)} ${hm(iso)}`);
+const box = (title, count, cls, ...kids) =>
+	h("section", cls, h("h2", "", title, count == null ? null : h("span", "", String(count))), ...kids);
+const note = (text) => h("p", "empty", text);
+const list = (rows, empty) =>
+	rows.length === 0
+		? note(empty)
+		: h("ul", "", ...rows.map(([text, meta, href]) => {
+				const label = href ? Object.assign(h("a", "", text), { href, target: "_blank", rel: "noreferrer" }) : text;
+				return h("li", "", h("span", "t", label), h("span", "m", meta));
+			}));
+const bar = (name, pct, tone) => {
+	const fill = h("div", "fill");
+	fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+	return h("div", `bar ${tone}`, h("span", "n", name), h("div", "track", fill), h("span", "v", `${pct}%`));
+};
+const low = (pct) => (pct < 5 ? "bad" : pct < 20 ? "warn" : "");
+const high = (pct, warn, bad) => (pct >= bad ? "bad" : pct >= warn ? "warn" : "");
+const items = (section) => (section?.ok ? section.items : []);
+const SECTIONS = { turns: "대화", approvals: "승인", alerts: "경보", monitors: "예약", jobs: "작업" };
+
+function usageBars(source) {
+	if (!source.ok) return [note(`${source.name} · 읽지 못함`)];
+	return source.rows.filter((r) => r.window !== "other").map((r) => {
+		const group = (r.label.match(/\((.*)\)/) || [])[1];
+		const name = source.name === "Antigravity"
+			? r.label.replace(/ models$/i, "").replace(" and ", "·")
+			: source.name + (group ? ` ${group}` : "");
+		return bar(name + (r.window === "5h" ? " 5시간" : " 주간"), r.remainingPct, low(r.remainingPct));
+	});
+}
+function serverBars(n) {
+	const name = n.label || n.host;
+	if (!n.reachable) return [note(`${name} · 꺼져 있음`)];
+	if (!n.hm) return [note(`${name} · 수치 없음`)];
+	return [
+		bar(`${name} CPU`, n.hm.cpuPct, high(n.hm.cpuPct, 80, 100)),
+		bar(`${name} 메모리`, n.hm.memUsedPct, high(n.hm.memUsedPct, 75, 90)),
+	];
+}
+function costBars(days) {
+	const max = Math.max(1, ...days.map((d) => d.cost));
+	return h("div", "cost", ...days.map((d) => {
+		const column = h("i");
+		column.style.height = `${Math.round((d.cost / max) * 44) + 2}px`;
+		return h("div", "", `$${Math.round(d.cost)}`, column, d.day);
+	}));
+}
+
+function draw(s) {
+	const today = s.generatedAt.slice(0, 10);
+	const link = (ref) => {
+		const id = (ref || "").split(":").pop();
+		return s.discordGuild && /^\d+$/.test(id) ? `https://discord.com/channels/${s.discordGuild}/${id}` : null;
+	};
+	const threads = s.turns.ok ? s.turns.threads : [];
+	const column = (name) => threads.filter((t) => t.column === name);
+	const bots = s.peerHealth?.ok ? s.peerHealth.items : [];
+	const need = [
+		...(s.daemon.ok && s.daemon.running ? [] : [["데몬이 꺼져 있음", ""]]),
+		...bots.filter((b) => b.name !== s.botName && !b.running).map((b) => [`${b.name} 응답 없음`, b.host || ""]),
+		...items(s.approvals).map((a) => [a.summary.split("\n")[0], "답 기다림", link(a.originThreadRef)]),
+		...column("attention").map((t) => [t.title, `멈춤 · ${dur(Date.now() - Date.parse(t.updatedAt))}`, link(t.threadRef)]),
+		...items(s.alerts).filter((a) => a.gateState === "open").map((a) => [a.scope, "경보"]),
+		...items(s.monitors).filter((m) => m.failStreak > 0 || m.openIncidents > 0).map((m) => [m.name, "예약 실패"]),
+		...items(s.jobs).filter((j) => j.health !== "ok").map((j) => [j.title, "작업 확인"]),
+	];
+	const unread = Object.keys(SECTIONS).filter((key) => !s[key]?.ok).map((key) => SECTIONS[key]);
+	const work = [
+		...column("working").map((t) => [t.title, dur(t.latest.ageMs || 0), link(t.threadRef)]),
+		...items(s.jobs).filter((j) => j.state === "running" && j.health === "ok")
+			.map((j) => [j.title, j.percent == null ? "도는 중" : `${j.percent}%`]),
+	];
+	const done = column("done").sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).slice(0, 8)
+		.map((t) => [t.title, at(t.updatedAt, today), link(t.threadRef)]);
+	const next = items(s.monitors).filter((m) => m.nextFireAt).sort((a, b) => (a.nextFireAt < b.nextFireAt ? -1 : 1))
+		.slice(0, 5).map((m) => [m.name, at(m.nextFireAt, today)]);
+	const usage = s.usageLimits;
+	const pool = s.dispatchPool;
+	const cost = s.costLedger;
+	const nodes = pool?.ok ? pool.nodes
+		: s.hostMetrics?.ok ? [{ host: s.botName || "서버", reachable: true, hm: s.hostMetrics }] : [];
+
+	document.getElementById("name").textContent = `${s.botName || "jabbu"} 현황`;
+	document.getElementById("left").replaceChildren(
+		...(need.length > 0 ? [box("확인 필요", need.length, "need", list(need, ""))] : []),
+		box("작업 중", work.length, "", list(work, "지금 도는 작업 없음")),
+		box("최근 끝난 일", null, "", list(done, "최근 24시간 안에 없음")),
+		box("다음 예약", null, "", list(next, "없음")),
+		...(unread.length > 0 ? [note(`읽지 못한 항목: ${unread.join(", ")}`)] : []),
+	);
+	document.getElementById("right").replaceChildren(
+		...(usage ? [box("모델 남은 양", null, "", ...(usage.ok ? usage.sources.flatMap(usageBars) : [note("읽지 못함")]))] : []),
+		box("서버", null, "", ...(nodes.length > 0 ? nodes.flatMap(serverBars) : [note("읽지 못함")])),
+		...(cost ? [box("7일 비용", null, "", cost.ok ? costBars(cost.days) : note("읽지 못함"))] : []),
+	);
+	document.getElementById("when").textContent = `${hm(s.generatedAt)} 기준`;
+}
+
+async function tick() {
+	try {
+		const response = await fetch(`api/snapshot?view=page${document.hidden ? "&hidden=1" : ""}`);
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		draw(await response.json());
+	} catch (error) {
+		console.error(error);
+		document.getElementById("when").textContent = "연결 다시 시도 중";
+	}
+}
+tick();
+setInterval(tick, 15000);
+document.addEventListener("visibilitychange", () => document.hidden || tick());
+</script>
+</body>
+</html>
