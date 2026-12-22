@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 백업을 하루 한 번만: `jabbu-gc.service`의 `Requires=`가 04:30 백업을 04:45에 한 번 더 돌리고 오프사이트에도 다시 올렸습니다. 이제 유닛은 `gc --after-backup`으로 돌아 1시간 이내의 백업이 있으면 그대로 쓰고, 없으면 백업부터 만들며, 백업이 실패하면 아무것도 지우지 않습니다. 손으로 부르는 `jabbu-pocket gc`는 그대로입니다. 설치된 유닛은 `jabbu-gc.service`를 옮겨 두고 `jabbu-pocket units render`와 `systemctl --user daemon-reload`를 실행해야 바뀝니다.
+
 ## 0.2.49 — 2026-12-22
 
 > ⚠️ 스키마 버전 변경 없음. 새 설정 키 `standbyOmp`(기본 꺼짐). 필요한 Bun이 1.4.4에서 1.5.0 이상으로 올랐습니다(#2073) — 올리기 전에 `bun --version`을 확인하세요.
