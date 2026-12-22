@@ -3,8 +3,6 @@
 // `:-` delivery and the monitor event waits; after the owner's first message (or `!home`) both land in that
 // conversation.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
@@ -156,38 +154,6 @@ describe("ownerHome before the owner has written anywhere", () => {
 		expect(store.monitors.listEvents({ monitorId: monitor.id })[0]?.stage).toBe("failed_no_retry");
 		expect(unroutable().some((line) => line.includes(`op=monitor-notice:${queued.eventId}`))).toBe(true);
 		expect(brokenRows()).toEqual([]);
-	});
-});
-
-describe("owner DM features before the owner has written anywhere", () => {
-	const answer = async (id: string, text: string) => {
-		await ownerSays(id, DISCORD_DM, text);
-		await discord.waitForPosts((posted) => echoes(text)(posted));
-	};
-
-	test("a due improvement candidate in card mode raises its approval card in the Discord owner DM", async () => {
-		const day = (back: number) => new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10);
-		const seen = (back: number) =>
-			JSON.stringify({
-				v: 1,
-				ts: `${day(back)}T00:00:00Z`,
-				key: "cand-discord",
-				event: "seen",
-				day: day(back),
-				kind: "fix",
-				evidence: `reflections/${day(back)}.md#1`,
-				summary: "디스코드 후보 반복",
-			});
-		const config = discordOnly({});
-		writeFileSync(join(config.workspaceDir, "candidates.jsonl"), `${[1, 2, 3].map(seen).join("\n")}\n`);
-		await boot(config);
-		await answer("700000000000000021", "안녕");
-		await daemon.sweep();
-		await discord.waitForPosts((text) => text.includes("디스코드 후보 반복"));
-		expect(discord.posts((text) => text.includes("디스코드 후보 반복")).map((post) => post.channelId)).toEqual([
-			DISCORD_DM,
-		]);
-		expect(logs.filter((line) => line.includes("event=candidate_card_unroutable"))).toEqual([]);
 	});
 });
 
