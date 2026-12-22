@@ -1,4 +1,13 @@
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import {
+	closeSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	readSync,
+	realpathSync,
+	statSync,
+} from "node:fs";
 import type { PresetConfig } from "../config-presets";
 import { resolveOriginPreset } from "../core/presets";
 import type { Logger } from "../log";
@@ -78,6 +87,37 @@ export function readSessionIdFromFile(sessionFile: string): SessionHeaderRead {
 	return { kind: "invalid", reason: corrupt ? "corrupt_json" : "session_header_missing" };
 }
 
+/** `/proc/<pid>/fdinfo`의 `flags`(8진수)에서 접근 방식(O_WRONLY 1 · O_RDWR 2)을 가리키는 비트. */
+const ACCESS_MODE = 0b11;
+
+/**
+ * 세션 파일을 쓰기로 열어 둔 프로세스의 pid. omp는 세션을 열고 있는 동안 파일을 추가 쓰기로 잡고 있어, 소유권을 기억하는 omp 데몬이
+ * 죽어 `session lease`가 비어도 남는 증거다. 읽기만 하는 프로세스는 세지 않는다. `/proc`이 없거나 볼 수 없는 프로세스면 증거가 없는 것으로 본다.
+ */
+function sessionFileWriter(sessionFile: string): number | undefined {
+	const list = (dir: string): string[] => {
+		try {
+			return readdirSync(dir);
+		} catch {
+			return []; // 그 사이 끝난 프로세스, 다른 사용자의 프로세스, /proc이 없는 OS
+		}
+	};
+	const target = realpathSync(sessionFile);
+	for (const pid of list("/proc")) {
+		if (!/^\d+$/.test(pid)) continue;
+		for (const fd of list(`/proc/${pid}/fd`)) {
+			try {
+				if (readlinkSync(`/proc/${pid}/fd/${fd}`) !== target) continue;
+				const flags = /^flags:\s*([0-7]+)/m.exec(readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8"))?.[1];
+				if (flags !== undefined && (Number.parseInt(flags, 8) & ACCESS_MODE) !== 0) return Number(pid);
+			} catch {
+				// 훑는 사이 닫힌 fd
+			}
+		}
+	}
+	return undefined;
+}
+
 export interface OmpSessionLeaseOptions {
 	executable: string;
 	sessionFile: string;
@@ -119,12 +159,27 @@ function statusFromJson(stdout: string, sessionId: string): SessionLeaseCheck {
 	return { status: "free" };
 }
 
-/** omp가 이 세션 파일을 다른 프로세스(터미널 등)와 잡고 있는지 읽기 전용으로 확인한다. 확신 못 하면 fail-closed. */
+/**
+ * omp가 이 세션 파일을 다른 프로세스(터미널 등)와 잡고 있는지 읽기 전용으로 확인한다. 확신 못 하면 fail-closed.
+ * omp의 `free`는 소유권을 기억하는 omp 데몬이 막 새로 떠도 나오므로, 파일을 쓰기로 연 프로세스가 없을 때만 믿는다.
+ */
 export async function checkOmpSessionLease(options: OmpSessionLeaseOptions): Promise<SessionLeaseCheck> {
 	const header = readSessionIdFromFile(options.sessionFile);
 	if (header.kind === "missing") return { status: "free", detail: "missing_session_file" };
 	if (header.kind === "invalid") return { status: "unknown", detail: header.reason };
-	const { sessionId } = header;
+	const lease = await askOmpLease(options, header.sessionId);
+	if (lease.status !== "free") return lease;
+	let writer: number | undefined;
+	try {
+		writer = sessionFileWriter(options.sessionFile);
+	} catch (error) {
+		return { status: "unknown", detail: errorReason(error) };
+	}
+	return writer === undefined ? lease : { status: "held", detail: `open_for_write_by_pid_${writer}` };
+}
+
+/** `omp session lease --json`에 이 세션을 묻는다. */
+async function askOmpLease(options: OmpSessionLeaseOptions, sessionId: string): Promise<SessionLeaseCheck> {
 	const argv = [
 		options.executable,
 		...(options.profile ? [`--profile=${options.profile}`] : []),

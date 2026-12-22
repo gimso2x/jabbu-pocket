@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { presetCursorKey } from "../src/core/presets";
 import { createLogger, type Logger } from "../src/log";
@@ -9,6 +9,7 @@ import {
 	createDaemonSessionLeaseChecker,
 	readSessionIdFromFile,
 	SESSION_LEASE_TIMEOUT_MS,
+	type SessionLeaseCheck,
 } from "../src/omp/session-lease";
 import { redact } from "../src/redact";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
@@ -213,6 +214,35 @@ describe("checkOmpSessionLease", () => {
 		expect(calls).toHaveLength(2);
 		expect(lines.filter((line) => line.includes("omp_session_lease_unsupported"))).toHaveLength(1);
 	});
+
+	test.skipIf(!existsSync("/proc/self/fd"))(
+		"omp says free but a process holds the file open for writing: held (a fresh omp daemon forgets live sessions)",
+		async () => {
+			const file = writeSession();
+			const link = `${file}.link.jsonl`;
+			symlinkSync(file, link);
+			const old = { code: 1, stdout: "", stderr: "unknown command: session", timedOut: false };
+			const status = async (sessionFile: string, answer = ok(FREE_JSON)) => {
+				const { run } = fakeRunner([answer]);
+				return checkOmpSessionLease({ executable: "omp-bin", sessionFile, run, log: makeLog().log });
+			};
+			const held: SessionLeaseCheck = { status: "held", detail: `open_for_write_by_pid_${process.pid}` };
+			const writer = openSync(file, "a");
+			try {
+				expect(await status(file)).toEqual(held);
+				expect(await status(link)).toEqual(held);
+				expect(await status(file, old)).toEqual(held);
+			} finally {
+				closeSync(writer);
+			}
+			const reader = openSync(file, "r");
+			try {
+				expect((await status(file)).status).toBe("free");
+			} finally {
+				closeSync(reader);
+			}
+		},
+	);
 
 	test("generic non-zero exit is unknown", async () => {
 		const { run } = fakeRunner([{ code: 2, stdout: "", stderr: "boom", timedOut: false }]);
