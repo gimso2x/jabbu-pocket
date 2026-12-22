@@ -3,6 +3,7 @@ import type { OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 import type { MailboxDeps } from "./mailbox-types";
 import { proveIdle } from "./native-idle";
+import { parseCommand } from "./types";
 
 /** The raw Discord snowflake inside a plain `<channel>:<snowflake>` id (a resumed `cut-` row by its original id); `undefined` for handoffs, lanes, web ids — and for edited rows, whose `#edit:` time is not a snowflake. */
 function snowflakeOf(platformMessageId: string): bigint | undefined {
@@ -160,4 +161,74 @@ export function newEpochKeeping(deps: MailboxDeps, sessionDir: string, opRef: st
 		if (!keep.has(pending.platformMessageId)) store.discard(pending.platformMessageId, opRef);
 	}
 	store.rotateEpochKeepPending(originKey, sessionDir);
+}
+
+/** Durable pre-admission cancellation watermark recorded by `!stop` / `!new` (`slack_cursors`). */
+export interface CancelWatermark {
+	id: string;
+	opRef: string;
+}
+
+/** Ledger cursor key holding an origin's latest monotonic `!stop` / `!new` cancellation watermark. */
+export const cancelWatermarkKey = (originKey: string): string => `cancel:${originKey}`;
+
+/** True when `platformMessageId` carries a platform send timestamp (Discord snowflake or `sentAt` result). */
+function hasPlatformSendTime(sentAt: MailboxDeps["sentAt"], platformMessageId: string): boolean {
+	return snowflakeOf(platformMessageId) !== undefined || sentAt?.(platformMessageId) !== undefined;
+}
+
+/** Reads the persisted cancel watermark for `originKey`; malformed entries degrade to `undefined`. */
+export function readCancelWatermark(
+	store: Pick<MailboxDeps["store"], "getCursor">,
+	originKey: string,
+): CancelWatermark | undefined {
+	const raw = store.getCursor(cancelWatermarkKey(originKey));
+	if (raw === undefined) return undefined;
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+		const { id, opRef } = parsed as Record<string, unknown>;
+		if (typeof id !== "string" || id === "" || typeof opRef !== "string" || opRef === "") return undefined;
+		return { id, opRef };
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Persists `(cancelId, opRef)` when it has a platform send time and strictly advances past any existing watermark,
+ * so a backfilled older `!stop`/`!new` never regresses a newer boundary and live-only commands never block future turns.
+ */
+export function recordCancelWatermark(
+	deps: Pick<MailboxDeps, "store" | "originKey" | "sentAt">,
+	cancelId: string,
+	opRef: string,
+	current?: CancelWatermark,
+): CancelWatermark | undefined {
+	if (!hasPlatformSendTime(deps.sentAt, cancelId)) return current;
+	const prev = current ?? readCancelWatermark(deps.store, deps.originKey);
+	if (prev !== undefined && !sentAfterOf(deps.sentAt, prev.id)(cancelId)) return prev;
+	const next: CancelWatermark = { id: cancelId, opRef };
+	deps.store.setCursor(cancelWatermarkKey(deps.originKey), JSON.stringify(next));
+	return next;
+}
+
+/**
+ * True when `platformMessageId` carries a platform send time and was NOT sent strictly after `watermark.id`.
+ * Live-only rows without platform send times (`lane:`, `w_`, `slash:`, `monitor:`, `inject`) are never dropped.
+ */
+export function isCancelledByWatermark(
+	sentAt: MailboxDeps["sentAt"],
+	watermark: CancelWatermark | undefined,
+	platformMessageId: string,
+): boolean {
+	if (watermark === undefined || platformMessageId === watermark.id) return false;
+	if (!hasPlatformSendTime(sentAt, watermark.id) || !hasPlatformSendTime(sentAt, platformMessageId)) return false;
+	return !sentAfterOf(sentAt, watermark.id)(platformMessageId);
+}
+
+/** Control commands that remain eligible even when their send time precedes a cancel watermark. */
+export function isExemptFromCancelWatermark(text: string): boolean {
+	const kind = parseCommand(text)?.kind;
+	return kind === "restart" || kind === "status" || kind === "stop" || kind === "new";
 }

@@ -97,7 +97,18 @@ import {
 	shouldResetStallOnRelease,
 	stallPhaseOf,
 } from "./mailbox-stall";
-import { abortForStop, lateNewScope, newEpochKeeping, settleStaleNew, stopScopeOf } from "./mailbox-stop";
+import {
+	abortForStop,
+	type CancelWatermark,
+	isCancelledByWatermark,
+	isExemptFromCancelWatermark,
+	lateNewScope,
+	newEpochKeeping,
+	readCancelWatermark,
+	recordCancelWatermark,
+	settleStaleNew,
+	stopScopeOf,
+} from "./mailbox-stop";
 import {
 	OWN_ANSWER_LINE,
 	ownerThreadRootBlock,
@@ -231,6 +242,8 @@ export class OriginMailbox {
 	#coldResume: { previousEpoch: number; previousFile: string | undefined } | undefined;
 	/** The session file's digests when the live child was spawned: `child_restart` misses name their cause from it. */
 	#spawn: SpawnSnapshot | undefined;
+	/** Cached pre-admission cancel watermark (`undefined` = not loaded yet, `null` = none stored). */
+	#cancelWatermark: CancelWatermark | null | undefined = undefined;
 
 	constructor(deps: MailboxDeps & IdleKeepDeps) {
 		this.#deps = deps;
@@ -898,6 +911,7 @@ export class OriginMailbox {
 			log.info("inbound_duplicate", { origin: originKey, id: record.platformMessageId });
 			return;
 		}
+		if (this.#discardIfPreAdmissionCancelled(row)) return;
 		const command = parseCommand(record.text);
 		// Before the drain and attach deferrals: a held `!restart` would run again in the next process.
 		if (command?.kind === "restart") return this.#runCommand(row, command);
@@ -933,6 +947,7 @@ export class OriginMailbox {
 		for (const row of inDrainOrder(store.listInbound({ originKey, state: "pending" }))) {
 			// Checked per row so a drain already mid-loop stops too when shutdown flips the flag.
 			if (!this.#acceptingDispatch) return;
+			if (this.#discardIfPreAdmissionCancelled(row)) continue;
 			// A frozen bot's autonomous rows wait without blocking the owner's rows behind them.
 			if (this.#frozenHold(row)) continue;
 			if (row.peerUserId !== null || isAutoFollowupRow(row)) {
@@ -1887,6 +1902,32 @@ export class OriginMailbox {
 		});
 	}
 
+	#getCancelWatermark(): CancelWatermark | undefined {
+		if (this.#cancelWatermark === undefined) {
+			this.#cancelWatermark = readCancelWatermark(this.#deps.store, this.#deps.originKey) ?? null;
+		}
+		return this.#cancelWatermark ?? undefined;
+	}
+
+	#noteCancelWatermark(cancelId: string, opRef: string): void {
+		const next = recordCancelWatermark(this.#deps, cancelId, opRef, this.#getCancelWatermark());
+		if (next !== undefined) this.#cancelWatermark = next;
+	}
+
+	#discardIfPreAdmissionCancelled(row: InboundRow): boolean {
+		const wm = this.#getCancelWatermark();
+		if (wm === undefined) return false;
+		if (row.peerUserId === null && isExemptFromCancelWatermark(row.textRef)) return false;
+		if (!isCancelledByWatermark(this.#deps.sentAt, wm, row.platformMessageId)) return false;
+		this.#deps.store.discard(row.platformMessageId, wm.opRef);
+		this.#deps.log.info("inbound_cancelled_pre_admission", {
+			origin: this.#deps.originKey,
+			id: row.platformMessageId,
+			cancelOpRef: wm.opRef,
+		});
+		return true;
+	}
+
 	/** Stops running turn while keeping the session; cancels earlier waiting rows and settles the turn on the stop op. */
 	async #stopTurn(row: InboundRow, opRef: string): Promise<void> {
 		const { store, originKey, log, sentAt } = this.#deps;
@@ -1908,6 +1949,7 @@ export class OriginMailbox {
 		const turn = this.#turn;
 		const driver = this.#driver;
 		if (turn === undefined || driver === undefined) {
+			this.#noteCancelWatermark(row.platformMessageId, opRef);
 			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length });
 			answer(NOTHING_TO_STOP_TEXT);
 			return;
@@ -1917,6 +1959,7 @@ export class OriginMailbox {
 			answer(STALE_STOP_TEXT);
 			return;
 		}
+		this.#noteCancelWatermark(row.platformMessageId, opRef);
 		this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, OWNER_STOP_ERROR);
 		const { stopChild, droppedSteers } = await abortForStop(driver, turn, log, originKey);
 		if (droppedSteers > 0) note += ` 아직 모델에 전달되지 않은 끼워넣기 ${droppedSteers}건도 취소했습니다.`;
@@ -1938,6 +1981,7 @@ export class OriginMailbox {
 		const { store, originKey, log } = this.#deps;
 		const late = lateNewScope(this.#deps, row, this.#turn?.rootId);
 		if (late.turnLater) return settleStaleNew(this.#deps, row, opRef, threadRef);
+		this.#noteCancelWatermark(row.platformMessageId, opRef);
 		const turn = this.#turn;
 		this.#turn = undefined;
 		this.#wakeTurnEndWaiters();

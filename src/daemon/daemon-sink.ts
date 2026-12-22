@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { errorFields } from "../channel/text";
 import type { CoreSink } from "../channel/types";
+import { isCancelledByWatermark, isExemptFromCancelWatermark, readCancelWatermark } from "../core/mailbox-stop";
 import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { parseChatOrigin } from "../core/origin-key";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
+import { discordSentAt } from "../discord/backfill";
 import { isRemovedTaskButton, TASK_REMOVED_NOTICE } from "../dispatch/removed-args";
 import { borrowThreadOf, chatStartReplyFor } from "../lanes/borrow-thread";
 import { classifyLaneControl, isConversationStopPhrase } from "../lanes/control";
@@ -128,6 +130,21 @@ export class DaemonInbound {
 					injected: message.injected === true,
 				});
 				if (!inserted) return { duplicate: true };
+				const cancelWm = readCancelWatermark(store, originKey);
+				if (
+					cancelWm !== undefined &&
+					!stopAsCommand &&
+					!isExemptFromCancelWatermark(message.text) &&
+					isCancelledByWatermark(discordSentAt, cancelWm, row.platformMessageId)
+				) {
+					store.discard(row.platformMessageId, cancelWm.opRef);
+					log.info("inbound_cancelled_pre_admission", {
+						origin: originKey,
+						id: row.platformMessageId,
+						cancelOpRef: cancelWm.opRef,
+					});
+					return { held: true };
+				}
 				if (stopAsCommand) log.info("conversation_stop", { origin: originKey, id: row.platformMessageId });
 				// An owner message lets a peer-capped thread continue (the cap counts peer rows after it).
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
