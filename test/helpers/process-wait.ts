@@ -1,14 +1,18 @@
 import { readFileSync } from "node:fs";
 
-/** Yields to the event loop up to `hops` times until `ready()`; throws `never happened: <what>` when it never is. */
-export async function until(ready: () => boolean, what: string, hops = 2000): Promise<void> {
-	for (let hop = 0; hop < hops; hop += 1) {
-		if (ready()) return;
+/**
+ * Resolves when `ready()` holds, checked between event-loop hops; throws `never happened within <ms>ms: <what>` when it
+ * never does. `ms` is a failure deadline (default under Bun's 5s test timeout), never a wait for time to pass. It is a
+ * time, not a hop count: 2000 hops take about 2ms, less than a killed process takes to leave `/proc` on a busy host.
+ */
+export async function until(ready: () => boolean, what: string, ms = 4_000): Promise<void> {
+	const end = performance.now() + ms;
+	while (!ready()) {
+		if (performance.now() > end) throw new Error(`never happened within ${ms}ms: ${what}`);
 		const { promise, resolve } = Promise.withResolvers<void>();
 		setTimeout(resolve, 0);
 		await promise;
 	}
-	throw new Error(`never happened: ${what}`);
 }
 
 /** Whether a process with this pid exists (signal 0). A zombie still counts as alive. */

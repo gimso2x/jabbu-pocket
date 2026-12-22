@@ -254,17 +254,6 @@ describe("terminate-tree", () => {
 	/** The test timeout, leaving room for one bounded wait after a failure. */
 	const TEST_TIMEOUT_MS = 20_000;
 
-	/** Resolves when `ready` holds, checked between event-loop hops; rejects when it never does within `ms`. */
-	async function until(ready: () => boolean, what: string, ms: number): Promise<void> {
-		const end = performance.now() + ms;
-		while (!ready()) {
-			if (performance.now() > end) throw new Error(`never happened within ${ms}ms: ${what}`);
-			const { promise, resolve } = Promise.withResolvers<void>();
-			setTimeout(resolve, 0);
-			await promise;
-		}
-	}
-
 	/** AC-1's "dead": no such pid any more, or a zombie (dead, waiting to be reaped). */
 	function gone(pid: number): boolean {
 		try {
