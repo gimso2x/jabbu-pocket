@@ -124,6 +124,7 @@ import {
 	RECENT_TOOLS,
 	sessionToResume,
 	todoProgress,
+	todoProgressFromPhases,
 } from "./mailbox-types";
 import { proveIdle } from "./native-idle";
 import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
@@ -672,6 +673,14 @@ export class OriginMailbox {
 			const todo = todoProgress(event.result);
 			if (todo !== undefined) {
 				turn.progress.todo = todo;
+				this.#reportProgress(turn);
+			}
+		}
+		if (event.type === "todo_updated" && turn) {
+			const todo = todoProgressFromPhases(event.phases);
+			if (todo !== undefined) {
+				if (todo.total === 0) delete turn.progress.todo;
+				else turn.progress.todo = todo;
 				this.#reportProgress(turn);
 			}
 		}

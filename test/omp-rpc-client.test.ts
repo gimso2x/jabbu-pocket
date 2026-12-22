@@ -19,6 +19,7 @@ import { type OmpCliDeps, ompCommand } from "../src/cli/omp";
 import { loadConfig } from "../src/config";
 import { createLogger } from "../src/log";
 import { type OmpDialogRequest, OmpDriverError, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
+import { IdleVersion } from "../src/omp/idle-version";
 import { type RpcChild, type RpcExit, spawnProcessGroup } from "../src/omp/rpc-child";
 import {
 	MAX_RPC_FRAME_BYTES,
@@ -31,6 +32,7 @@ import {
 	readLines,
 } from "../src/omp/rpc-client";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
+import { stateOf } from "../src/omp/rpc-helpers";
 import { OMP_UPDATE_LOCK } from "../src/ops/omp-update-lock";
 import { OMP_UPDATE_STATE, type OmpUpdaterDeps, readOmpUpdateSnapshot, runOmpUpdate } from "../src/ops/omp-updater";
 import { redact } from "../src/redact";
@@ -1231,6 +1233,111 @@ for await (const chunk of Bun.stdin.stream()) {
 			} finally {
 				await driver2.stop();
 			}
+		});
+	});
+
+	describe("todo_updated, loop_updated, and goal/loop state", () => {
+		test("OmpRpcClient delivers todo_updated and loop_updated to onSessionEvent", async () => {
+			const peer = new FakeOmpPeer();
+			const client = await startedClient(peer);
+			const events: unknown[] = [];
+			client.onSessionEvent((event) => events.push(event));
+			try {
+				peer.push({ type: "todo_updated", phases: [{ name: "p1", tasks: [{ content: "a", status: "pending" }] }] });
+				peer.push({ type: "loop_updated", loop: { state: "running" } });
+				await until(() => events.length === 2, "todo_updated and loop_updated");
+				expect(events).toEqual([
+					{ type: "todo_updated", phases: [{ name: "p1", tasks: [{ content: "a", status: "pending" }] }] },
+					{ type: "loop_updated", loop: { state: "running" } },
+				]);
+			} finally {
+				await client.stop();
+			}
+		});
+
+		test("RpcOmpDriver forwards todo_updated and bumps idleVersion on loop_updated", async () => {
+			const peer = new FakeOmpPeer();
+			peer.replies.set("get_state", () => ({
+				data: {
+					sessionId: "s-live",
+					isStreaming: false,
+					isCompacting: false,
+					isSettled: true,
+					queuedMessageCount: 0,
+					messageCount: 0,
+				},
+			}));
+			const driver = await startedDriver(peer);
+			const events: unknown[] = [];
+			driver.onEvent((event) => events.push(event));
+			try {
+				const v0 = (await driver.state()).idleVersion ?? -1;
+				peer.push({ type: "todo_updated", phases: [] });
+				await until(() => events.length === 1, "forwarded todo_updated");
+				expect((await driver.state()).idleVersion).toBe(v0);
+				peer.push({ type: "loop_updated", loop: { state: "running" } });
+				peer.push({ type: "todo_updated", phases: [] });
+				await until(() => events.length === 2, "todo_updated after loop_updated");
+				expect((await driver.state()).idleVersion).toBe(v0 + 1);
+			} finally {
+				await driver.stop();
+			}
+		});
+
+		test("IdleVersion increments on loop_updated but not on todo_updated", () => {
+			const idle = new IdleVersion();
+			idle.note({ type: "todo_updated", phases: [] });
+			expect(idle.value).toBe(0);
+			idle.note({ type: "loop_updated", loop: { state: "running" } });
+			expect(idle.value).toBe(1);
+		});
+
+		test("stateOf normalizes goal and loop fields and omits disabled/null/malformed values", () => {
+			const base = {
+				sessionId: "s-1",
+				isStreaming: false,
+				isCompacting: false,
+				isSettled: true,
+				queuedMessageCount: 0,
+				messageCount: 0,
+			};
+			expect(
+				stateOf({
+					...base,
+					goal: { enabled: true, mode: "exiting", goal: { status: "active", objective: "  finish tests  " } },
+					loop: {
+						state: "running",
+						limit: { kind: "iterations", initial: 5, remaining: 2 },
+						condition: { command: "bun test", until: true },
+					},
+				}),
+			).toMatchObject({
+				goal: { status: "active", mode: "exiting", objective: "finish tests" },
+				loop: {
+					state: "running",
+					limit: { kind: "iterations", initial: 5, remaining: 2 },
+					condition: { command: "bun test", until: true },
+				},
+			});
+			expect(
+				stateOf({
+					...base,
+					loop: { state: "paused", limit: { kind: "duration", durationMs: 60_000, deadlineMs: 123_456 } },
+				}),
+			).toMatchObject({
+				loop: { state: "paused", limit: { kind: "duration", durationMs: 60_000, deadlineMs: 123_456 } },
+			});
+			expect(stateOf({ ...base, loop: { state: "waiting" } })).toMatchObject({ loop: { state: "waiting" } });
+			const cleared = stateOf({
+				...base,
+				goal: { enabled: false, mode: "active", goal: { status: "active", objective: "old" } },
+				loop: null,
+			});
+			expect(cleared.goal).toBeUndefined();
+			expect(cleared.loop).toBeUndefined();
+			const nulled = stateOf({ ...base, goal: null, loop: { state: "invalid" } });
+			expect(nulled.goal).toBeUndefined();
+			expect(nulled.loop).toBeUndefined();
 		});
 	});
 });

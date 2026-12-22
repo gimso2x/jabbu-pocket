@@ -4,8 +4,13 @@
 import type { OmpEvent } from "./driver";
 import { DIALOG_METHODS } from "./rpc-ui-tap";
 
-/** 세션을 다시 바쁘게 만들 수 있는 이벤트: 목표가 열리거나 에이전트/도구 실행이 시작된 순간. */
-const STALE_IDLE_EVENTS: ReadonlySet<string> = new Set(["goal_updated", "agent_start", "tool_execution_start"]);
+/** 세션을 다시 바쁘게 만들 수 있는 이벤트: 목표·루프가 갱신되거나 에이전트/도구 실행이 시작된 순간. */
+const STALE_IDLE_EVENTS: ReadonlySet<string> = new Set([
+	"goal_updated",
+	"loop_updated",
+	"agent_start",
+	"tool_execution_start",
+]);
 
 /** Native activity counter: an idle snapshot is only trustworthy while this number did not move across its read. */
 export class IdleVersion {

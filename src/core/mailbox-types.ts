@@ -352,18 +352,13 @@ export const RECENT_TOOLS = 3;
 /** Owner messages steered into one turn at most (later ones wait); follows dinobot-labs/dinobot fc54718 (설계 참고, 코드 미복사). */
 export const MAX_STEERS = 4;
 
-/** To-do summary of the omp to-do list tool's result (`details: {op, phases}`); undefined for `view` reads, errors and shapes it does not know. */
-export function todoProgress(result: unknown): TurnProgress["todo"] | undefined {
-	if (typeof result !== "object" || result === null || !("details" in result)) return undefined;
-	const details = result.details;
-	if (typeof details !== "object" || details === null || !("phases" in details) || !Array.isArray(details.phases)) {
-		return undefined;
-	}
-	if ("op" in details && details.op === "view") return undefined;
+/** To-do summary from omp's `TodoPhase[]` (`abandoned` tasks excluded); undefined on malformed shapes. */
+export function todoProgressFromPhases(phases: unknown): TurnProgress["todo"] | undefined {
+	if (!Array.isArray(phases)) return undefined;
 	let done = 0;
 	let total = 0;
 	let current: string | undefined;
-	for (const phase of details.phases as unknown[]) {
+	for (const phase of phases as unknown[]) {
 		if (typeof phase !== "object" || phase === null || !("tasks" in phase) || !Array.isArray(phase.tasks))
 			return undefined;
 		for (const task of phase.tasks as unknown[]) {
@@ -382,6 +377,17 @@ export function todoProgress(result: unknown): TurnProgress["todo"] | undefined 
 		}
 	}
 	return current === undefined ? { done, total } : { done, total, current };
+}
+
+/** To-do summary of the omp to-do list tool's result (`details: {op, phases}`); undefined for `view` reads, errors and shapes it does not know. */
+export function todoProgress(result: unknown): TurnProgress["todo"] | undefined {
+	if (typeof result !== "object" || result === null || !("details" in result)) return undefined;
+	const details = result.details;
+	if (typeof details !== "object" || details === null || !("phases" in details)) {
+		return undefined;
+	}
+	if ("op" in details && details.op === "view") return undefined;
+	return todoProgressFromPhases(details.phases);
 }
 
 export interface SessionMismatchInfo {
