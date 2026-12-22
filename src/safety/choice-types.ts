@@ -45,6 +45,8 @@ export interface ChoiceSource {
 
 export interface ChoicePending {
 	originKey: string;
+	/** Running turn's opRef when the choice card was opened (absent for standalone callers). */
+	opRef?: string | undefined;
 	buttons: number;
 	buttonLabels: readonly string[];
 	recommended?: readonly number[] | undefined;

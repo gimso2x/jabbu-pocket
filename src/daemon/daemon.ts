@@ -548,8 +548,9 @@ export class Daemon {
 			onDispatchFailed: (i) => this.#runtime.handleWorktreeMissing(i),
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
-				open: (originKey) => this.#approval.openDialogs(originKey),
-				answer: (originKey, text) => this.#approval.answerDialog(originKey, text),
+				open: (originKey, opRef) => this.#approval.openDialogs(originKey, opRef),
+				answer: (originKey, text, opRef) => this.#approval.answerDialog(originKey, text, opRef),
+				withdraw: (originKey, opRef, reason) => this.#approval.withdrawForTurn(originKey, opRef, reason),
 				ambiguous: (info) => postThreadNotices(this.#ctx, [info.threadRef], DIALOG_AMBIGUOUS_NOTICE),
 			},
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),

@@ -16,14 +16,14 @@ export async function answerOwnerDialog(host: MailboxHost, row: InboundRow): Pro
 	const driver = host.driver();
 	if (dialogs === undefined || turn === undefined || driver === undefined || row.injected) return false;
 	if (turn.capDeferred.has(row.platformMessageId)) return false;
-	const open = dialogs.open(originKey);
+	const open = dialogs.open(originKey, turn.opRef);
 	if (open === 0) return false;
 	if (open > 1) {
 		log.info("dialog_reply_ambiguous", { origin: originKey, id: row.platformMessageId, open });
 		dialogs.ambiguous({ originKey, threadRef: row.threadRef });
 		return false;
 	}
-	if (!(await dialogs.answer(originKey, row.textRef))) {
+	if (!(await dialogs.answer(originKey, row.textRef, turn.opRef))) {
 		// The card closed under the message (a click a moment earlier): it is steered or starts the next turn.
 		log.info("dialog_reply_unconsumed", { origin: originKey, id: row.platformMessageId });
 		return false;

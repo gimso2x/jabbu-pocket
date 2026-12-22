@@ -312,6 +312,7 @@ export class OriginMailbox {
 			const driver = this.#driver;
 			if (driver !== undefined) {
 				const turn = this.#turn;
+				if (turn !== undefined) this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, "lane_paused");
 				// An abort that failed may leave the run going: stop the child before the drain, like `#abortTurnWith`.
 				let abortFailed = false;
 				try {
@@ -427,6 +428,7 @@ export class OriginMailbox {
 	async #abortTurnWith(turn: ActiveTurn, error: string, stopFirst: boolean, warnEvent: string): Promise<void> {
 		const driver = this.#driver;
 		if (!driver || this.#turn !== turn) return;
+		this.#deps.dialogs?.withdraw?.(this.#deps.originKey, turn.opRef, error);
 		let abortFailed = false;
 		try {
 			await driver.abort();
@@ -1674,9 +1676,10 @@ export class OriginMailbox {
 					await this.#noteTurnFailure(turn.threadRef, rawReason);
 				}
 			}
-			const open = this.#deps.dialogs?.open(originKey) ?? 0;
+			const open = this.#deps.dialogs?.open(originKey, turn.opRef) ?? 0;
 			this.#deps.onTurnSettled?.(turnSettledInfo(originKey, turn, final, answerEmpty, open));
 		} finally {
+			this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, final.error ?? final.status);
 			if (stopFirst) await this.#stopDriver();
 			// Record heads after saving answer and before draining so any newly opened turn sees this turn's commits.
 			await this.#recordHeadsAfter(turn, final.status === "completed");
@@ -1725,6 +1728,7 @@ export class OriginMailbox {
 		const turn = this.#turn;
 		this.#turn = undefined;
 		this.#wakeTurnEndWaiters();
+		if (turn !== undefined) this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, "omp_exited");
 		try {
 			// The dispatched rows of the dead turn are answered with one notice; the prompt is never resent.
 			if (turn) {
@@ -1913,6 +1917,7 @@ export class OriginMailbox {
 			answer(STALE_STOP_TEXT);
 			return;
 		}
+		this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, OWNER_STOP_ERROR);
 		const { stopChild, droppedSteers } = await abortForStop(driver, turn, log, originKey);
 		if (droppedSteers > 0) note += ` 아직 모델에 전달되지 않은 끼워넣기 ${droppedSteers}건도 취소했습니다.`;
 		log.info("owner_stop", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length, stopChild });
@@ -1936,6 +1941,7 @@ export class OriginMailbox {
 		const turn = this.#turn;
 		this.#turn = undefined;
 		this.#wakeTurnEndWaiters();
+		if (turn !== undefined) this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, "epoch_new");
 		const driver = this.#driver;
 		if (driver) {
 			let wedged = false;

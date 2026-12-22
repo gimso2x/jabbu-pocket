@@ -100,6 +100,7 @@ export function buildSecretTool(
 	originKey: string,
 	channel: string,
 	threadTs: () => string | undefined,
+	turnOpRef?: () => string | undefined,
 ): HostToolDef {
 	return {
 		name: "jabbu_request_secret",
@@ -152,10 +153,12 @@ export function buildSecretTool(
 			}
 			try {
 				const threadTsValue = threadTs();
+				const opRef = turnOpRef?.();
 				const origin: ApprovalOrigin = {
 					originKey,
 					channel,
 					...(threadTsValue === undefined ? {} : { threadTs: threadTsValue }),
+					...(opRef === undefined ? {} : { opRef }),
 				};
 				const rawLabel = typeof params.label === "string" ? params.label.trim() : "";
 				const label =
