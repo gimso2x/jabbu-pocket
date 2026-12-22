@@ -198,7 +198,7 @@ const MODELS_CACHE_TTL_MS = 5 * 60_000;
 const modelsCache = new Map<string, { models: string[]; expiresAt: number }>();
 
 /** `path`'s inode, mtime and size: another file under the same name differs; "" when there is none. */
-export const fileStamp = (path: string | undefined): string => {
+const fileStamp = (path: string | undefined): string => {
 	if (!path) return "";
 	try {
 		const s = statSync(path);

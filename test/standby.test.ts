@@ -1,5 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	linkSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import {
@@ -8,6 +19,7 @@ import {
 	idleKeepOptions,
 	sweepIdleMailboxes,
 } from "../src/core/idle-keep";
+import { rotationCursorKey } from "../src/core/mailbox-log-text";
 import { openOriginWithBudget, readSessionCreateBudget } from "../src/core/mailbox-session-guard";
 import type { DriverStartOptions } from "../src/core/mailbox-types";
 import { openBotStore } from "../src/core/origin";
@@ -21,7 +33,14 @@ import type { Daemon } from "../src/daemon/daemon";
 import { evaluateLocal } from "../src/dispatch/host-picker";
 import { createLogger, type Logger } from "../src/log";
 import type { OmpFinal, OmpSessionDriver } from "../src/omp/driver";
-import { OmpStandby, STANDBY_MAX_AGE_MS, STANDBY_PAUSE_MS, type StandbyRecipe } from "../src/omp/standby";
+import {
+	OmpStandby,
+	STANDBY_MAX_AGE_MS,
+	STANDBY_PAUSE_MS,
+	STANDBY_SETTLE_MS,
+	type StandbyRecipe,
+} from "../src/omp/standby";
+import { readSweepHeartbeat } from "../src/ops/heartbeat";
 import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { type HostLoadReader, IDLE_HOST_LOAD } from "../src/turn/host-resources";
@@ -33,6 +52,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
+import { killSpawned, spawnDaemon } from "./helpers/daemon-process";
 import { ROOMY_STATFS, testDaemon } from "./helpers/disk";
 import { FakeOmpDriver } from "./helpers/fake-driver";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
@@ -67,12 +87,21 @@ describe("OmpStandby hands a child over only when a new one would read the same"
 	const SECRET = "TEST-standby-secret-value";
 	const PROMPT = "TEST prompt body nobody may log";
 
-	/** A ready standby over an in-memory peer, its recipe, and the clock its age is read on. */
-	async function readyStandby() {
+	interface Places {
+		/** The child's HOME. */
+		dir: string;
+		profile: string;
+		/** Two levels below `dir`. */
+		cwd: string;
+	}
+
+	/** A standby over an in-memory peer asked for a child once, its recipe, and the clock its age is read on. */
+	function openRig(setup?: (at: Places) => void) {
 		const dir = trackedTempDir(dirs, "jabbu-standby-");
 		const profile = join(dir, ".omp", "profiles", "p");
-		const cwd = join(dir, "ws");
-		mkdirSync(cwd);
+		const cwd = join(dir, "up", "ws");
+		mkdirSync(cwd, { recursive: true });
+		setup?.({ dir, profile, cwd });
 		const time = { ms: 0 };
 		const { lines, log } = recordingLog();
 		const peers: FakeOmpPeer[] = [];
@@ -100,8 +129,13 @@ describe("OmpStandby hands a child over only when a new one would read the same"
 			day: "20261222",
 		};
 		standby.prepare(() => recipe);
-		await until(() => eventsOf(lines, "standby_ready").length === 1, "the standby child to be ready");
 		return { dir, profile, cwd, time, lines, peers, standby, recipe, overlay, baseOverlay };
+	}
+
+	async function readyStandby(setup?: (at: Places) => void) {
+		const rig = openRig(setup);
+		await until(() => eventsOf(rig.lines, "standby_ready").length === 1, "the standby child to be ready");
+		return rig;
 	}
 	type Rig = Awaited<ReturnType<typeof readyStandby>>;
 
@@ -174,6 +208,266 @@ describe("OmpStandby hands a child over only when a new one would read the same"
 			await rig.standby.close();
 		});
 
+	/** The child is refused over `part`, the only thing the line names. */
+	const refusedOver = (rig: Rig, part: string) => {
+		expect(rig.standby.claim(rig.recipe)).toBeUndefined();
+		expect(eventsOf(rig.lines, "standby_missed").map((line) => line.split("event=")[1])).toEqual([
+			`standby_missed reason=key key=${part}`,
+		]);
+	};
+
+	const edits: ReadonlyArray<readonly [part: string, path: (at: Places) => string]> = [
+		["extensions", (at) => join(at.profile, "agent/extensions/foo/index.ts")],
+		["cwd/.omp/extensions", (at) => join(at.cwd, ".omp/extensions/bar.ts")],
+		["home/.agents/skills", (at) => join(at.dir, ".agents/skills/a/SKILL.md")],
+		["cwd/.claude/skills", (at) => join(at.cwd, ".claude/skills/a/SKILL.md")],
+		["cwd/.agents/skills", (at) => join(at.cwd, ".agents/skills/a/SKILL.md")],
+		// The rest of what omp reads at start only.
+		["extensions", (at) => join(at.profile, "agent/extensions/foo/src/deep/lib.ts")],
+		["extensions", (at) => join(at.profile, "agent/extensions/@at.ts")],
+		["hooks", (at) => join(at.profile, "agent/hooks/pre/bash.ts")],
+		["tools", (at) => join(at.profile, "agent/tools/t/index.ts")],
+		["agents", (at) => join(at.profile, "agent/agents/a.md")],
+		["config.yaml", (at) => join(at.profile, "agent/config.yaml")],
+		["settings.json", (at) => join(at.profile, "agent/settings.json")],
+		[".mcp.json", (at) => join(at.profile, "agent/.mcp.json")],
+		["skills.lock.json", (at) => join(at.profile, "agent/skills.lock.json")],
+		["../.env", (at) => join(at.profile, ".env")],
+		["plugins/package.json", (at) => join(at.profile, "plugins/package.json")],
+		["home/.env", (at) => join(at.dir, ".env")],
+		["home/.agent/skills", (at) => join(at.dir, ".agent/skills/a/SKILL.md")],
+		["cwd/.env", (at) => join(at.cwd, ".env")],
+		["cwd/mcp.json", (at) => join(at.cwd, "mcp.json")],
+		["cwd/.mcp.json", (at) => join(at.cwd, ".mcp.json")],
+		["cwd/.claude/mcp.json", (at) => join(at.cwd, ".claude/mcp.json")],
+		["cwd/.claude/.mcp.json", (at) => join(at.cwd, ".claude/.mcp.json")],
+		["cwd/.codex/config.toml", (at) => join(at.cwd, ".codex/config.toml")],
+		["cwd/opencode.json", (at) => join(at.cwd, "opencode.json")],
+		["cwd/opencode.jsonc", (at) => join(at.cwd, "opencode.jsonc")],
+		["cwd/.opencode/opencode.json", (at) => join(at.cwd, ".opencode/opencode.json")],
+		["cwd/.opencode/opencode.jsonc", (at) => join(at.cwd, ".opencode/opencode.jsonc")],
+		["cwd/.omp/hooks", (at) => join(at.cwd, ".omp/hooks/post/bash.ts")],
+		["cwd/.omp/tools", (at) => join(at.cwd, ".omp/tools/t.ts")],
+		["cwd/.omp/agents", (at) => join(at.cwd, ".omp/agents/a.md")],
+		["cwd/.agent/skills", (at) => join(at.cwd, ".agent/skills/a/SKILL.md")],
+		["cwd/.codex/skills", (at) => join(at.cwd, ".codex/skills/a/SKILL.md")],
+		["cwd/.opencode/skills", (at) => join(at.cwd, ".opencode/skills/a/SKILL.md")],
+		["cwd/../.omp/skills", (at) => join(at.cwd, "../.omp/skills/a/SKILL.md")],
+		["cwd/../.agents/skills", (at) => join(at.cwd, "../.agents/skills/a/SKILL.md")],
+		["cwd/../.agent/skills", (at) => join(at.cwd, "../.agent/skills/a/SKILL.md")],
+		["cwd/../.claude/skills", (at) => join(at.cwd, "../.claude/skills/a/SKILL.md")],
+		["cwd/../.omp/agents", (at) => join(at.cwd, "../.omp/agents/a.md")],
+		["cwd/../.omp/skills.lock.json", (at) => join(at.cwd, "../.omp/skills.lock.json")],
+		["cwd/../.omp/plugins/installed_plugins.json", (at) => join(at.cwd, "../.omp/plugins/installed_plugins.json")],
+		["cwd/../.omp/plugins", (at) => join(at.cwd, "../.omp/plugins/node_modules/p/index.ts")],
+	];
+	test.each(edits)("a file edited in place under %s starts cold and logs that name only", async (part, path) => {
+		const rig = await readyStandby((at) => put(path(at), "one"));
+		put(path(rig), "one, edited");
+		refusedOver(rig, part);
+		await rig.standby.close();
+	});
+
+	const configured: ReadonlyArray<
+		readonly [part: string, config: string, text: (path: string) => string, file: string]
+	> = [
+		["config:extensions", "agent/config.yml", (path) => `extensions:\n  - ${path}\n`, "index.ts"],
+		["config:extensions", "agent/settings.json", (path) => JSON.stringify({ extensions: [path] }), "lib/a.ts"],
+		["config:skills", "agent/config.yml", (path) => `skills:\n  customDirectories: ["${path}"]\n`, "a/SKILL.md"],
+	];
+	for (const [part, config, text, file] of configured)
+		for (const path of ["~/elsewhere", "../../elsewhere"])
+			test(`${file} in ${path}, a ${part} entry of ${config}, edited in place is a change too`, async () => {
+				const rig = await readyStandby((at) => {
+					put(join(at.profile, config), text(path));
+					put(join(at.dir, "elsewhere", file), "one");
+				});
+				put(join(rig.dir, "elsewhere", file), "one, edited");
+				refusedOver(rig, part);
+				await rig.standby.close();
+			});
+
+	test("an extension named by its file is watched with the files beside it", async () => {
+		const rig = await readyStandby((at) => {
+			put(join(at.profile, "agent/config.yml"), "extensions: [~/elsewhere/main.ts]\n");
+			for (const name of ["main.ts", "helper.ts"]) put(join(at.dir, "elsewhere", name), "one");
+		});
+		put(join(rig.dir, "elsewhere/helper.ts"), "one, edited");
+		refusedOver(rig, "config:extensions");
+		await rig.standby.close();
+	});
+
+	test("the folder installed_plugins.json points to is watched", async () => {
+		const at = (rig: Places) => join(rig.dir, "cache/pm/1.0.0");
+		const rig = await readyStandby((places) => {
+			const plugins = { "pm@mk": [{ scope: "user", installPath: at(places), version: "1.0.0" }] };
+			put(join(places.profile, "plugins/installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
+			put(join(at(places), "skills/a/SKILL.md"), "one");
+		});
+		put(join(at(rig), "skills/a/SKILL.md"), "one, edited");
+		refusedOver(rig, "plugins");
+		await rig.standby.close();
+	});
+
+	describe("a plugin linked into plugins/node_modules", () => {
+		const linked = (at: Places) => join(at.profile, "plugins/node_modules/@s/p");
+		const plugin = (at: Places) => {
+			for (const file of ["index.ts", "src/lib.ts", "node_modules/dep/index.js", ".git/HEAD", "sub/.git", "sub/a.ts"])
+				put(join(at.dir, "repo", file), "one");
+			// Leads back up to where it is: walked once, not for ever.
+			symlinkSync("..", join(at.dir, "repo/src/loop"));
+			mkdirSync(dirname(linked(at)), { recursive: true });
+			symlinkSync(join(at.dir, "repo"), linked(at));
+		};
+
+		test.each(["index.ts", "src/lib.ts"])("%s edited in the linked repository starts cold", async (file) => {
+			const rig = await readyStandby(plugin);
+			put(join(rig.dir, "repo", file), "one, edited");
+			refusedOver(rig, "plugins");
+			await rig.standby.close();
+		});
+
+		test("the link moved to another folder starts cold, even over the very same files", async () => {
+			const rig = await readyStandby((at) => {
+				plugin(at);
+				mkdirSync(join(at.dir, "copy/src"), { recursive: true });
+				for (const file of ["index.ts", "src/lib.ts"]) linkSync(join(at.dir, "repo", file), join(at.dir, "copy", file));
+			});
+			rmSync(linked(rig));
+			symlinkSync(join(rig.dir, "copy"), linked(rig));
+			refusedOver(rig, "plugins");
+			await rig.standby.close();
+		});
+
+		test("nothing changed but its dependencies, its history or a repository inside it: the child is handed over", async () => {
+			const rig = await readyStandby(plugin);
+			for (const file of ["node_modules/dep/index.js", ".git/HEAD", "sub/a.ts"])
+				put(join(rig.dir, "repo", file), "one, edited");
+			const client = rig.standby.claim(rig.recipe);
+			expect(client).toBeDefined();
+			await client?.stop();
+		});
+	});
+
+	test("a working directory that is the home directory itself still has its own skills", async () => {
+		const skill = (at: Places) => join(at.dir, ".omp/skills/a/SKILL.md");
+		const rig = await readyStandby((at) => put(skill(at), "one"));
+		await rig.standby.stop("test");
+		const recipe = withOptions(rig, { cwd: rig.dir });
+		rig.standby.prepare(() => recipe);
+		await until(() => eventsOf(rig.lines, "standby_ready").length === 2, "the child in the home directory");
+		put(skill(rig), "one, edited");
+		expect(rig.standby.claim(recipe)).toBeUndefined();
+		expect(eventsOf(rig.lines, "standby_missed").at(-1)).toMatch(/ reason=key key=cwd\/\.omp\/skills$/);
+		await rig.standby.close();
+	});
+
+	const repositories: ReadonlyArray<readonly [part: string, own: (at: Places) => string]> = [
+		["extensions", (at) => join(at.profile, "agent/extensions/foo")],
+		["config:extensions", (at) => join(at.dir, "elsewhere/foo")],
+	];
+	test.each(repositories)("%s: one that is a repository of its own is watched like any other", async (part, own) => {
+		const rig = await readyStandby((at) => {
+			put(join(at.profile, "agent/config.yml"), "extensions: [~/elsewhere]\n");
+			for (const file of [".git/HEAD", "index.ts"]) put(join(own(at), file), "one");
+		});
+		put(join(own(rig), "index.ts"), "one, edited");
+		refusedOver(rig, part);
+		await rig.standby.close();
+	});
+
+	// Both ways and several names, for whether the folder or the file is read first is up to the file system.
+	const moves = ["a", "lib", "src", "z"].flatMap((sub) => [
+		[`${sub}/index.ts`, "index.ts"],
+		["index.ts", `${sub}/index.ts`],
+	]);
+	test.each(moves)("%s of an extension moved to %s, itself unchanged, is a change", async (from, to) => {
+		const foo = (at: Places) => join(at.profile, "agent/extensions/foo");
+		const rig = await readyStandby((at) => {
+			put(join(foo(at), from), "one");
+			mkdirSync(dirname(join(foo(at), to)), { recursive: true });
+		});
+		renameSync(join(foo(rig), from), join(foo(rig), to));
+		refusedOver(rig, "extensions");
+		await rig.standby.close();
+	});
+
+	describe("what omp keeps outside the agent folder is looked for where omp does, not beside that folder", () => {
+		const moved: ReadonlyArray<readonly [part: string, file: string, env: Record<string, string>]> = [
+			["plugins", ".omp/plugins/node_modules/p/index.ts", {}],
+			["plugins/omp-plugins.lock.json", ".omp/plugins/omp-plugins.lock.json", {}],
+			["../.env", ".omp/.env", {}],
+			["marketplaces.json", ".omp/marketplaces.json", {}],
+			["xdg/plugins", "data/omp/profiles/p/plugins/node_modules/p/index.ts", { OMP_PROFILE: "p" }],
+			["xdg/plugins", "data/omp/plugins/node_modules/p/index.ts", {}],
+		];
+		test.each(moved)("%s: %s edited in place", async (part, path, env) => {
+			const rig = await readyStandby((at) => put(join(at.dir, path), "one"));
+			await rig.standby.stop("test");
+			const agent: Record<string, string> =
+				env.OMP_PROFILE === undefined ? { PI_CODING_AGENT_DIR: join(rig.dir, "custom/agent") } : {};
+			const recipe = withOptions(rig, {
+				env: { HOME: rig.dir, XDG_DATA_HOME: join(rig.dir, "data"), ...agent, ...env },
+			});
+			rig.standby.prepare(() => recipe);
+			await until(() => eventsOf(rig.lines, "standby_ready").length === 2, "the child of that layout");
+			put(join(rig.dir, path), "one, edited");
+			expect(rig.standby.claim(recipe)).toBeUndefined();
+			expect(eventsOf(rig.lines, "standby_missed").at(-1)?.split(" key=")[1]).toBe(part);
+			await rig.standby.close();
+		});
+	});
+
+	describe("inputs that cannot be compared", () => {
+		const foo = (at: Places) => join(at.profile, "agent/extensions/foo");
+		const many = (at: Places) => {
+			mkdirSync(foo(at), { recursive: true });
+			for (let i = 0; i <= 2_000; i++) writeFileSync(join(foo(at), `${i}.ts`), "");
+		};
+		const loop = (at: Places) => {
+			mkdirSync(foo(at), { recursive: true });
+			symlinkSync("self", join(foo(at), "self"));
+		};
+		const locked = (at: Places) => {
+			mkdirSync(join(foo(at), "locked"), { recursive: true });
+			chmodSync(join(foo(at), "locked"), 0);
+		};
+		const cases = [
+			["limit", "more than 2,000 files", many],
+			["unreadable", "a link to itself", loop],
+			["unreadable", "a folder without permission", locked],
+		] as const;
+		const told = (rig: Pick<Rig, "lines">) => rig.lines.filter((line) => line.includes("key=extensions"));
+
+		for (const [reason, name, setup] of cases) {
+			const skip = setup === locked && process.getuid?.() === 0; // root reads everything
+			test.skipIf(skip)(`${name}: no child is started, told once with ${reason}, until it is gone`, async () => {
+				const rig = openRig(setup);
+				for (let sweep = 0; sweep < 3; sweep++) rig.standby.prepare(() => rig.recipe);
+				expect(rig.standby.claim(rig.recipe)).toBeUndefined();
+				expect(rig.peers).toHaveLength(0);
+				expect(told(rig)).toEqual([expect.stringContaining(`reason=${reason} key=extensions`)]);
+
+				if (setup === locked) chmodSync(join(foo(rig), "locked"), 0o700);
+				rmSync(foo(rig), { recursive: true });
+				rig.standby.prepare(() => rig.recipe);
+				await until(() => eventsOf(rig.lines, "standby_ready").length === 1, "a child once it can be compared");
+				await rig.standby.close();
+			});
+
+			test.skipIf(skip)(`${name} appearing under a ready child: not handed over, told once`, async () => {
+				const rig = await readyStandby();
+				setup(rig);
+				expect(rig.standby.claim(rig.recipe)).toBeUndefined();
+				for (let sweep = 0; sweep < 3; sweep++) rig.standby.prepare(() => rig.recipe);
+				expect(rig.peers).toHaveLength(1);
+				expect(told(rig)).toEqual([expect.stringContaining(`event=standby_missed reason=${reason} key=extensions`)]);
+				if (setup === locked) chmodSync(join(foo(rig), "locked"), 0o700);
+				await rig.standby.close();
+			});
+		}
+	});
+
 	test("the same inputs hand the child over once, and its directory goes when it exits", async () => {
 		const rig = await readyStandby();
 		const client = rig.standby.claim(rig.recipe);
@@ -195,6 +489,7 @@ describe("OmpStandby hands a child over only when a new one would read the same"
 		await old.standby.close();
 
 		const rig = await readyStandby();
+		rig.time.ms += STANDBY_SETTLE_MS;
 		rig.peers[0]?.exit(1);
 		await until(() => readdirSync(rig.standby.root).length === 0, "the exit to be noticed");
 		expect(rig.standby.claim(rig.recipe)).toBeUndefined();
@@ -207,6 +502,67 @@ describe("OmpStandby hands a child over only when a new one would read the same"
 		rig.standby.prepare(() => rig.recipe);
 		await rig.standby.stop("test");
 		expect(rig.peers).toHaveLength(2); // closed for good
+	});
+
+	const gone = (rig: Rig) => until(() => readdirSync(rig.standby.root).length === 0, "the exit to be noticed");
+
+	test("files that keep changing under a new child, as an extension writing beside itself does, pause it for 10 minutes", async () => {
+		const state = (rig: Rig, text: string) => put(join(rig.profile, "agent/extensions/foo/state.json"), text);
+		const rig = await readyStandby();
+		state(rig, "written while it started");
+		for (let sweep = 0; sweep < 3; sweep++) rig.standby.prepare(() => rig.recipe);
+		await gone(rig);
+		rig.time.ms += STANDBY_PAUSE_MS - 1;
+		rig.standby.prepare(() => rig.recipe);
+		expect(rig.peers).toHaveLength(1);
+		expect(eventsOf(rig.lines, "standby_failed").map((line) => line.split("event=")[1])).toEqual([
+			"standby_failed reason=key key=extensions",
+		]);
+		rig.time.ms += 1;
+		rig.standby.prepare(() => rig.recipe);
+		await until(() => eventsOf(rig.lines, "standby_ready").length === 2, "a child after the pause");
+		// Later than a minute it is an edit like any other, and so is another recipe at any time: replaced at once.
+		rig.time.ms += STANDBY_SETTLE_MS;
+		state(rig, "edited by the owner");
+		rig.standby.prepare(() => rig.recipe);
+		await until(() => eventsOf(rig.lines, "standby_ready").length === 3, "a child after the edit");
+		rig.standby.prepare(() => withOptions(rig, { model: "fake/beta" }));
+		await until(() => eventsOf(rig.lines, "standby_ready").length === 4, "a child for the other model");
+		await rig.standby.close();
+	});
+
+	test("a child that dies within a minute of being ready is not started again for 10 minutes", async () => {
+		const rig = await readyStandby();
+		rig.time.ms += STANDBY_SETTLE_MS - 1;
+		rig.peers[0]?.exit(1);
+		await gone(rig);
+		// Judged when it died, not when a sweep comes by.
+		rig.time.ms += STANDBY_PAUSE_MS - 1;
+		for (let sweep = 0; sweep < 3; sweep++) rig.standby.prepare(() => rig.recipe);
+		expect(rig.peers).toHaveLength(1);
+		expect(eventsOf(rig.lines, "standby_failed")).toHaveLength(1);
+		rig.time.ms += 1;
+		rig.standby.prepare(() => rig.recipe);
+		await until(() => eventsOf(rig.lines, "standby_ready").length === 2, "a child after the pause");
+		await rig.standby.close();
+	});
+
+	test("a child we ended, or one already handed over, may die at once without a pause", async () => {
+		const ended = await readyStandby();
+		await ended.standby.stop("test");
+		await gone(ended);
+		ended.standby.prepare(() => ended.recipe);
+		await until(() => eventsOf(ended.lines, "standby_ready").length === 2, "a child after our own stop");
+		await ended.standby.close();
+
+		const given = await readyStandby();
+		expect(given.standby.claim(given.recipe)).toBeDefined();
+		given.peers[0]?.exit(1);
+		await gone(given);
+		given.standby.prepare(() => given.recipe);
+		await until(() => eventsOf(given.lines, "standby_ready").length === 2, "a child after the handed-over one died");
+		for (const { lines } of [ended, given]) expect(eventsOf(lines, "standby_failed")).toEqual([]);
+		await given.standby.close();
 	});
 
 	test("host pressure keeps it away for a while; a drain until it is cancelled", async () => {
@@ -611,6 +967,8 @@ describe("standby child through the driver factory and the daemon", () => {
 				hostToolsFor: (origin) => running.hostToolsFor(origin),
 				answerDialogsFor: (origin) => running.answerDialogsFor(origin),
 			});
+			const keeper = createStandbyKeeper(deps, standby, () => latestConversation(running.store) ?? DM);
+			const prepared: Array<string | undefined> = [];
 			const running: Daemon = testDaemon({
 				config: home.config,
 				channels: [discordBinding(transport)],
@@ -618,7 +976,13 @@ describe("standby child through the driver factory and the daemon", () => {
 				sweepMs: 3_600_000,
 				statfs: ROOMY_STATFS,
 				driverFactory: createBotDriverFactory(deps),
-				standby: createStandbyKeeper(deps, standby, () => latestConversation(running.store) ?? DM),
+				standby: {
+					...keeper,
+					prepare: (originKey) => {
+						prepared.push(originKey);
+						keeper.prepare(originKey);
+					},
+				},
 			});
 			daemon = running;
 			await running.start();
@@ -629,7 +993,7 @@ describe("standby child through the driver factory and the daemon", () => {
 				await running.inject({ origin: DM, asOwner: true, text });
 				await transport.waitForPosts((post) => post.includes(`answer from ${pid()}`), asked, 4_000);
 			};
-			return { running, ask };
+			return { running, ask, prepared };
 		}
 		const budget = () => readSessionCreateBudget((daemon as Daemon).store, DM)?.failures ?? 0;
 
@@ -644,6 +1008,22 @@ describe("standby child through the driver factory and the daemon", () => {
 			expect(eventsOf(rec.lines, "turn_start")[1]).not.toContain("standby");
 			await running.stop();
 			expect(omp.running).toEqual([]);
+		});
+
+		test("a rotated conversation that takes the child over marks its first turn only, and the next child keeps its channel", async () => {
+			const { running, ask, prepared } = await startDaemon();
+			const pid = lastPid();
+			const origin = running.store.ensureOrigin(DM, sessionDir("rotated"));
+			running.store.setCursor(rotationCursorKey(DM), String(origin.epoch));
+			prepared.length = 0;
+			await ask("hello", () => pid);
+			expect(eventsOf(rec.lines, "turn_start")[0]).toContain("standby=1");
+			expect(prepared).toEqual([undefined]);
+			await ready(2);
+			await ask("again", () => pid);
+			expect(eventsOf(rec.lines, "turn_start")).toHaveLength(2);
+			expect(eventsOf(rec.lines, "turn_start")[1]).not.toContain("standby");
+			expect(prepared).toHaveLength(1);
 		});
 
 		test("a drain ends the child, a cancelled one lets it come back", async () => {
@@ -693,6 +1073,34 @@ describe("standby child through the driver factory and the daemon", () => {
 			expect(omp.spawns).toHaveLength(2);
 		});
 	});
+
+	// Root removes the entry all the same.
+	test.skipIf(process.getuid?.() === 0)(
+		"a standby directory that cannot be made leaves the daemon running without one, told once",
+		async () => {
+			const stuck = join(home.dir, "standby");
+			await standby.close();
+			mkdirSync(join(stuck, "left-over"), { recursive: true });
+			chmodSync(stuck, 0o500); // its entry cannot be removed
+			const config = JSON.parse(readFileSync(home.config.configPath, "utf8")) as Record<string, unknown>;
+			writeFileSync(home.config.configPath, JSON.stringify({ ...config, standbyOmp: true }));
+			try {
+				const process = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_SWEEP_MS: "20" });
+				await process.waitLog(/event=daemon_ready/);
+				// The heartbeat is written every 5s, with the count of the sweeps since.
+				await until(() => (readSweepHeartbeat(home.dir)?.seq ?? 0) >= 5, "several sweeps", 15_000);
+				process.signal("SIGTERM");
+				expect(await process.exited).toBe(0);
+				expect(eventsOf(process.logs().split("\n"), "standby_")).toEqual([
+					expect.stringMatching(/level=warn.*event=standby_failed/),
+				]);
+			} finally {
+				killSpawned();
+				chmodSync(stuck, 0o700);
+			}
+		},
+		30_000,
+	);
 
 	test("what a dead daemon left under standby/ goes at the next start", () => {
 		const root = join(home.dir, "standby");
