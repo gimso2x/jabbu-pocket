@@ -140,22 +140,31 @@ export function stripTrailingQuotaNotice(text: string): string {
 	return isNotice ? lines.slice(0, lastIdx).join("\n").trim() : text.trim();
 }
 
-/** Incremental cursor state for streaming `agent_message_chunk` scans in O(chunk) time. */
+/**
+ * Incremental state for streaming `agent_message_chunk` scans. `text` is `lines + tail`. The scan reads `tail` only:
+ * indexing or slicing a string built by `+=` first copies all of it, which per line would make a long answer quadratic.
+ */
 export interface NoticeScanState {
+	/** Everything received so far. */
 	text: string;
-	lastNewline: number;
-	quotaScanFrom: number;
+	/** The completed lines, the last newline included. */
+	lines: string;
+	/** The live line, after the last newline. */
+	tail: string;
+	/** The live line cannot become a notice any more: later chunks skip it. */
 	quotaLineDead: boolean;
 	fenceChar?: "`" | "~";
 	fenceLen?: number;
 }
 
-/** Clears accumulated turn text and resets the incremental retry-notice scan cursors. */
+/** The scan state before the first chunk. */
+export function emptyNoticeScan(): NoticeScanState {
+	return { text: "", lines: "", tail: "", quotaLineDead: false };
+}
+
+/** Clears accumulated turn text and resets the incremental retry-notice scan. */
 export function resetTurnText(state: NoticeScanState): void {
-	state.text = "";
-	state.lastNewline = -1;
-	state.quotaScanFrom = 0;
-	state.quotaLineDead = false;
+	Object.assign(state, emptyNoticeScan());
 	delete state.fenceChar;
 	delete state.fenceLen;
 }
@@ -200,58 +209,51 @@ function skipNoticePrefix(text: string, start: number): number {
 }
 
 /**
- * Appends `chunk` and updates line/notice cursors in O(chunk.length), returning `{ quota, shown }`:
- * only newly completed lines and the live trailing line outside code fences are inspected.
+ * Appends `chunk` and returns `{ quota, shown }`: only newly completed lines and the live trailing line outside code
+ * fences are inspected, so the cost follows the chunk and the live line, not the answer so far.
  */
 export function appendTurnChunk(state: NoticeScanState, chunk: string): { quota?: string; shown: string } {
-	const prevLen = state.text.length;
+	const before = state.text;
 	state.text += chunk;
-	let lineStart = state.lastNewline + 1;
+	let lineStart = 0;
 	let nl = chunk.indexOf("\n");
 	while (nl !== -1) {
-		const lineEnd = prevLen + nl;
-		const line = state.text.slice(lineStart, lineEnd);
+		const line = state.tail + chunk.slice(lineStart, nl);
 		if (!advanceFence(state, line) && state.fenceChar === undefined) {
 			const quota = quotaRetryNoticeLine(line);
 			if (quota !== undefined) return { quota, shown: state.text };
 		}
-		state.lastNewline = lineEnd;
-		state.quotaScanFrom = lineEnd + 1;
+		state.tail = "";
 		state.quotaLineDead = false;
-		lineStart = lineEnd + 1;
-		nl = chunk.indexOf("\n", nl + 1);
+		lineStart = nl + 1;
+		nl = chunk.indexOf("\n", lineStart);
 	}
+	if (lineStart > 0) state.lines = before + chunk.slice(0, lineStart);
+	state.tail += chunk.slice(lineStart);
 	if (state.fenceChar !== undefined) {
 		state.quotaLineDead = true;
 		return { shown: state.text };
 	}
-	const tailStart = state.lastNewline + 1;
-	if (!state.quotaLineDead) {
-		const quota = quotaRetryNoticeLine(state.text.slice(tailStart));
-		if (quota !== undefined) return { quota, shown: state.text };
-	}
 	if (state.quotaLineDead) return { shown: state.text };
+	const { tail } = state;
+	const quota = quotaRetryNoticeLine(tail);
+	if (quota !== undefined) return { quota, shown: state.text };
 	// An indented live line is quoted code: it can never become a notice. Mark the tail dead so later chunks stop
 	// inspecting it, and show it instead of withholding it as a pending notice. This runs only while the tail is
 	// live (the dead tail returns above), so no per-chunk scan of a long tail happens here.
-	if (state.text[tailStart] === "\t" || state.text.startsWith("    ", tailStart)) {
+	if (INDENTED_CODE.test(tail)) {
 		state.quotaLineDead = true;
 		return { shown: state.text };
 	}
-	let ws = Math.max(tailStart, state.quotaScanFrom);
-	while (isInlineSpace(state.text[ws])) ws += 1;
-	if (ws === state.text.length) {
-		state.quotaScanFrom = ws;
-		return { shown: state.text.slice(0, tailStart) };
-	}
-	if (state.text[ws] !== "⚠") state.quotaScanFrom = ws;
-	const hasWarn = state.text[ws] === "⚠";
-	const head = skipNoticePrefix(state.text, ws);
-	const rest = state.text.slice(head);
+	let ws = 0;
+	while (isInlineSpace(tail[ws])) ws += 1;
+	if (ws === tail.length) return { shown: state.lines };
+	const hasWarn = tail[ws] === "⚠";
+	const rest = tail.slice(skipNoticePrefix(tail, ws));
 	const pending =
 		pendingHead(rest, NOTICE_HEAD, NOTICE_ATTEMPT) || (hasWarn && pendingHead(rest, EXHAUSTED_HEAD, EXHAUSTED_ATTEMPT));
 	if (!pending) state.quotaLineDead = true;
-	return { shown: pending ? state.text.slice(0, tailStart) : state.text };
+	return { shown: pending ? state.lines : state.text };
 }
 
 /** Warns that agy opened a different conversation than `session/load` was asked for (like the print driver's `agy.print.conversation_lost`). */
