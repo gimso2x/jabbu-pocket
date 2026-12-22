@@ -1919,6 +1919,8 @@ export class OriginMailbox {
 		if (wm === undefined) return false;
 		if (row.peerUserId === null && isExemptFromCancelWatermark(row.textRef)) return false;
 		if (!isCancelledByWatermark(this.#deps.sentAt, wm, row.platformMessageId)) return false;
+		// `#drain` iterates a snapshot taken before earlier rows ran (`!stop` may have already discarded this row).
+		if (this.#deps.store.getInbound(row.platformMessageId)?.state !== "pending") return true;
 		this.#deps.store.discard(row.platformMessageId, wm.opRef);
 		this.#deps.log.info("inbound_cancelled_pre_admission", {
 			origin: this.#deps.originKey,

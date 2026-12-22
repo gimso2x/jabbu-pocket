@@ -230,7 +230,7 @@ const UNPROVING_FLAGS = new Set([
 ]);
 
 /** Refusal reason when `argv` is a direct shell wrapper (`-c`/`-lc`) or uses info-only, error-ignoring, or mutating flags that make exit 0 unproven. */
-export function unprovingCommandReason(argv: readonly string[]): string | undefined {
+function unprovingCommandReason(argv: readonly string[]): string | undefined {
 	const cmd = basename(argv[0] ?? "").toLowerCase();
 	const sep = argv.indexOf("--", 1);
 	const flags = sep === -1 ? argv.slice(1) : argv.slice(1, sep);

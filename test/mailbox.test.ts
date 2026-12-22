@@ -4181,12 +4181,16 @@ describe("mailbox: lane todos and turn-end report", () => {
 		const { mailbox, first, driver } = await laneTurn({ respond: () => "끝났나요?" });
 		openDialogs = 1;
 		await untilFinal(mailbox, driver, () => driver.release());
-		expect(settled).toEqual([{ originKey: LANE, text: "끝났나요?", openDialogs: 1 }]);
+		expect(settled).toHaveLength(1);
+		expect(settled[0]).toMatchObject({ originKey: LANE, text: "끝났나요?", openDialogs: 1 });
+		expect(settled[0]?.opRef).toBeTruthy();
+		expect(settled[0]?.error).toBeUndefined();
 
 		openDialogs = 0;
 		await mailbox.enqueue(msg("둘째 턴", { originKey: LANE, threadRef: first.threadRef }));
 		await untilFinal(mailbox, driver, () => void driver.abort());
-		expect(settled[1]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "aborted" });
+		expect(settled[1]).toMatchObject({ originKey: LANE, text: "", openDialogs: 0, error: "aborted" });
+		expect(settled[1]?.opRef).toBeTruthy();
 
 		await mailbox.enqueue(msg("셋째 턴", { originKey: LANE, threadRef: first.threadRef }));
 		await mailbox.pauseTurn();
@@ -4200,7 +4204,8 @@ describe("mailbox: lane todos and turn-end report", () => {
 			throw new OmpDriverError("rpc_error", "abort timed out");
 		};
 		await mailbox.pauseTurn();
-		expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
+		expect(settled[0]).toMatchObject({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
+		expect(settled[0]?.opRef).toBeTruthy();
 		expect(mailbox.state.driverRunning).toBe(false);
 		// The next message opens a fresh driver instead of prompting the wedged one.
 		await mailbox.enqueue(msg("다음 턴", { originKey: LANE, threadRef: first.threadRef }));
@@ -4216,7 +4221,8 @@ describe("mailbox: lane todos and turn-end report", () => {
 		// The abort itself succeeded and the turn settled as lane_paused; only the closing re-read failed,
 		// so the pause resolves unconfirmed (the lane manager reports that) instead of rejecting.
 		await expect(mailbox.pauseTurn()).resolves.toEqual({ busy: false, settled: false });
-		expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
+		expect(settled[0]).toMatchObject({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
+		expect(settled[0]?.opRef).toBeTruthy();
 	});
 });
 

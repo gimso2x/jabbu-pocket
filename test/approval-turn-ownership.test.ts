@@ -124,7 +124,7 @@ describe("approval and dialog turn opRef ownership", () => {
 		await port.waitForButtons(approvalTs);
 		const choice = await broker.choose(op1Origin, { text: "❓ pick", buttons: ["A", "B"], fallback: "A" });
 		const choiceTs = await port.waitForPost(1);
-		let secretPosted = Promise.withResolvers<void>();
+		const secretPosted = Promise.withResolvers<void>();
 		const secretPromise = broker.requestSecret(
 			op1Origin,
 			{ title: "op1-key", label: "key" },
@@ -221,7 +221,8 @@ describe("approval and dialog turn opRef ownership", () => {
 					await port.waitForButtons(ts);
 					dispatchOriginOp = broker.pendingRequests().find((r) => r.approvalId === `${OWNER_DM}:${ts}`)?.originKey;
 					expect(broker.withdrawForTurn(ORIGIN_KEY, "op-tool-1", "test")).toBe(1);
-					return await wait;
+					const res = await wait;
+					return typeof res === "string" ? res : res.replied;
 				},
 			}),
 		});

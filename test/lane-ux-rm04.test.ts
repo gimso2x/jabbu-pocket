@@ -439,6 +439,7 @@ describe("RM-04 owner-language alert routing & no-report last utterance (#448, #
 		);
 		handleTurnSettled(daemonCtx, {
 			originKey: lane.originKey,
+			opRef: "op-rm04-1",
 			text: "",
 			openDialogs: 0,
 			startedAt: 1_900_000_000_000,

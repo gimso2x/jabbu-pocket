@@ -170,7 +170,7 @@ export interface CancelWatermark {
 }
 
 /** Ledger cursor key holding an origin's latest monotonic `!stop` / `!new` cancellation watermark. */
-export const cancelWatermarkKey = (originKey: string): string => `cancel:${originKey}`;
+const cancelWatermarkKey = (originKey: string): string => `cancel:${originKey}`;
 
 /** True when `platformMessageId` carries a platform send timestamp (Discord snowflake or `sentAt` result). */
 function hasPlatformSendTime(sentAt: MailboxDeps["sentAt"], platformMessageId: string): boolean {
