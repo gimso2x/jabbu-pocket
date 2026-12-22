@@ -57,7 +57,7 @@ const PRIVATE_KEY_HEADER = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
 const LONE_NUL = /(?<=[^\0])\0(?=[^\0])/g;
 /** How deep and how many files of one protected directory the hard-link check walks. */
 const HARD_LINK_SCAN_DEPTH = 8;
-const HARD_LINK_SCAN_FILES = 2000;
+const HARD_LINK_SCAN_FILES = 20_000;
 
 /**
  * The upload verdict on one scanned span: a token-shaped string, a private key header or a fragment of an indexed
@@ -68,39 +68,55 @@ export function hasUploadSecret(text: string, contextChars = 0): boolean {
 	return UPLOAD_SECRET_PATTERN.test(text) || PRIVATE_KEY_HEADER.test(text) || maskKnownFragments(text) !== text;
 }
 
+type InodeScan = "match" | "too_many" | "none";
+
 /**
- * Whether a regular file under `root` (the root itself when it is a file; depth 8, at most 2,000 files, symlinks not
- * followed) is the same inode as `target`. An exhausted scan fails closed, like a match; a missing entry is not a match.
+ * Looks for the inode of `target` among the regular files under `root` (the root itself when it is a file; depth 8,
+ * symlinks not followed). `too_many`: `maxFiles` files were walked with more left; a missing entry is not a match.
  */
-function protectedInodeMatches(root: string, target: { dev: number; ino: number }): boolean {
-	let budget = HARD_LINK_SCAN_FILES;
-	// The walk reports 1 for a match, -1 for an exhausted budget, 0 otherwise.
-	const visit = (path: string, depth: number): number => {
+function scanForInode(root: string, target: { dev: number; ino: number }, maxFiles: number): InodeScan {
+	let budget = maxFiles;
+	const visit = (path: string, depth: number): InodeScan => {
 		let entry: Stats;
 		try {
 			entry = lstatSync(path);
 		} catch {
-			return 0;
+			return "none";
 		}
 		if (entry.isFile()) {
 			budget--;
-			return entry.dev === target.dev && entry.ino === target.ino ? 1 : 0;
+			return entry.dev === target.dev && entry.ino === target.ino ? "match" : "none";
 		}
-		if (!entry.isDirectory() || depth >= HARD_LINK_SCAN_DEPTH) return 0;
+		if (!entry.isDirectory() || depth >= HARD_LINK_SCAN_DEPTH) return "none";
 		let names: string[];
 		try {
 			names = readdirSync(path);
 		} catch {
-			return 0;
+			return "none";
 		}
 		for (const name of names) {
-			if (budget <= 0) return -1;
-			const hit = visit(join(path, name), depth + 1);
-			if (hit !== 0) return hit;
+			if (budget <= 0) return "too_many";
+			const found = visit(join(path, name), depth + 1);
+			if (found !== "none") return found;
 		}
-		return 0;
+		return "none";
 	};
-	return visit(root, 0) !== 0;
+	return visit(root, 0);
+}
+
+/**
+ * Refuses a hard link to a file in any of `dirs`. A directory with too many files to walk refuses as well, but only
+ * after every directory was looked at: a real match elsewhere is the reason given. Files below the depth limit are not
+ * compared and do not refuse.
+ */
+function refuseProtectedInode(dirs: readonly string[], target: { dev: number; ino: number }, maxFiles: number): void {
+	let unchecked = false;
+	for (const dir of dirs) {
+		const found = scanForInode(dir, target, maxFiles);
+		if (found === "match") throw new Error("upload refused: hard link to a file in a protected directory");
+		if (found === "too_many") unchecked = true;
+	}
+	if (unchecked) throw new Error("upload refused: too many files in a protected directory to check this hard link");
 }
 
 /** How a tool description names each platform. */
@@ -131,6 +147,8 @@ export interface HostToolDeps {
 	userHome?: string;
 	/** Read on every upload (a reload changes it): config `hostTools.extraForbiddenPaths`, refused on top of the built-ins. */
 	extraForbiddenPaths?: () => readonly string[];
+	/** Files the hard-link check walks per protected directory (tests lower it); default `HARD_LINK_SCAN_FILES`. */
+	hardLinkScanFiles?: number;
 }
 
 /** The owner approval card of a high_risk dispatch brief, on the session's conversation. */
@@ -162,7 +180,7 @@ function refuseIrregular(stat: Stats): void {
  */
 export function readUploadable(
 	rawPath: string,
-	deps: Pick<HostToolDeps, "homeDir" | "workspaceDir" | "userHome" | "extraForbiddenPaths">,
+	deps: Pick<HostToolDeps, "homeDir" | "workspaceDir" | "userHome" | "extraForbiddenPaths" | "hardLinkScanFiles">,
 ): UploadableFile {
 	const userHome = deps.userHome ?? homedir();
 	const absolute = isAbsolute(rawPath) ? rawPath : resolve(deps.workspaceDir, rawPath);
@@ -204,9 +222,7 @@ export function readUploadable(
 		// costs nothing), and never refuse on the count alone (pnpm stores and other tools hard-link ordinary files).
 		// The count is read after the path verdict, so a link made around the open is counted.
 		const linked = fstatSync(fd);
-		if (linked.nlink > 1 && forbidden.some((dir) => protectedInodeMatches(dir, linked))) {
-			throw new Error("upload refused: hard link to a file in a protected directory");
-		}
+		if (linked.nlink > 1) refuseProtectedInode(forbidden, linked, deps.hardLinkScanFiles ?? HARD_LINK_SCAN_FILES);
 		const decoder = new TextDecoder();
 		const chunks: Uint8Array[] = [];
 		let total = 0;

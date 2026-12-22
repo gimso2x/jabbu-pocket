@@ -220,8 +220,8 @@ function floorsLines(
 			? []
 			: [
 					koBoth(
-						`- \`${fileTool}\`: 파일을 지금 대화로 올린다(비밀 경로는 거부). 구조·흐름·비교는 글 대신 mermaid·SVG·HTML 파일로 만들어 올린다.`,
-						`Upload a file into the current conversation thread. For structures, flows or comparisons, make a mermaid/SVG/HTML file and send it instead of prose.`,
+						`- \`${fileTool}\`: 파일을 지금 대화로 올린다(비밀 경로는 거부). 구조·흐름·비교는 글 대신 PNG 이미지로 그려 올리고, 이미지로 못 만들면 HTML 파일로 올린다.`,
+						`Upload a file into the current conversation thread. For structures, flows or comparisons, draw a PNG image and send it instead of prose; send an HTML file only if you cannot make an image.`,
 					),
 				].map(s);
 	const hostToolLines: FloorsLine[] = [
