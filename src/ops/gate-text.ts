@@ -52,6 +52,10 @@ export function gateText(name: string): { label: string; todo: string } {
 			`Discord 게이트웨이가 ${span(limits.socketDownMs)} 넘게 끊김`,
 			"네트워크·Discord 토큰과 데몬 로그 확인",
 		],
+		discord_channels_unreadable: [
+			"설정한 Discord 채널을 읽지 못해 백필 격리됨",
+			"Discord 채널 보기·메시지 기록 권한 확인 뒤 `jabbu-pocket reload`",
+		],
 		inbound_starved: [`턴이 ${span(limits.inboundStarvationMs)} 넘게 응답 없음`, "`jabbu-pocket status`로 턴 확인"],
 		origin_silent: [`받은 메시지가 ${span(limits.originSilentMs)} 넘게 대기`, "`jabbu-pocket status`로 대화 확인"],
 		deliveries_overdue: [`전달이 ${span(limits.deliveryOverdueMs)} 넘게 밀림`, "데몬 로그에서 전달 실패 사유 확인"],

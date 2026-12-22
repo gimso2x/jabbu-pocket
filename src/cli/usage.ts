@@ -58,7 +58,8 @@ export const GATES_USAGE = `  gates [--json] [--strict] [--ko]
                                  --ko writes the last line in Korean (dashboard labels) for alerts a person reads; it cannot
                                  be combined with --json (JSON output has no Korean last line).
                                  gates: backup_age, offsite_age (only with config offsite), sweep_stalled,
-                                 discord_disconnected (only with config channels.discord), frozen,
+                                 discord_disconnected (only with config channels.discord),
+                                 discord_channels_unreadable (only with config channels.discord channel ids), frozen,
                                  omp_runtime (only with agent omp),
                                  disk_low, host_pressure, inbound_starved, origin_silent, deliveries_overdue,
                                  deliveries_ambiguous_stuck, lanes_stuck, monitors_failed, monitors_stalled, turns_failing, ledger_unreadable,

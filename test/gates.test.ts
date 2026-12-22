@@ -456,6 +456,58 @@ describe("gates", () => {
 			});
 		});
 
+		test("discord_channels_unreadable: opens only for actively quarantined configured channels", () => {
+			const configured = "111111111111111111";
+			const thread = "222222222222222222";
+			const unreadGate = (options: Partial<GatesOptions>) => findGate("discord_channels_unreadable", options);
+			expect(unreadGate({ discordConfigured: false, discordChannelIds: [configured] })).toBeUndefined();
+			expect(unreadGate({ discordConfigured: true })).toBeUndefined();
+			expect(unreadGate({ discordConfigured: true, discordChannelIds: [] })).toBeUndefined();
+			expect(unreadGate({ discordConfigured: true, discordChannelIds: [configured] })).toEqual(
+				judged("discord_channels_unreadable", "unknown", "db=missing"),
+			);
+
+			seedDb((db) => {
+				db.run(
+					"CREATE TABLE slack_cursors (cursor_key TEXT PRIMARY KEY, last_ts TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+				);
+				db.run("INSERT INTO slack_cursors (cursor_key, last_ts, updated_at) VALUES (?, ?, ?)", [
+					`bfq:dc:${configured}`,
+					String(now - 60_000),
+					now,
+				]);
+				db.run("INSERT INTO slack_cursors (cursor_key, last_ts, updated_at) VALUES (?, ?, ?)", [
+					`bfq:dc:${thread}`,
+					String(now - 60_000),
+					now,
+				]);
+			});
+			expect(unreadGate({ discordConfigured: true, discordChannelIds: [configured] })).toEqual(
+				judged("discord_channels_unreadable", "open", `unreadable=1 channels=${configured}`),
+			);
+
+			editDb((db) => {
+				db.run("DELETE FROM slack_cursors WHERE cursor_key = ?", [`bfq:dc:${configured}`]);
+			});
+			expect(unreadGate({ discordConfigured: true, discordChannelIds: [configured] })).toEqual(
+				judged("discord_channels_unreadable", "closed", "unreadable=0 checked=1"),
+			);
+
+			editDb((db) => {
+				db.run("INSERT INTO slack_cursors (cursor_key, last_ts, updated_at) VALUES (?, ?, ?)", [
+					`bfq:dc:${configured}`,
+					String(now - 24 * 60 * 60 * 1000),
+					now,
+				]);
+			});
+			expect(unreadGate({ discordConfigured: true, discordChannelIds: [configured] })).toEqual(
+				judged("discord_channels_unreadable", "closed", "unreadable=0 checked=1"),
+			);
+			const text = gateText("discord_channels_unreadable");
+			expect(text.label).not.toBe("discord_channels_unreadable");
+			expect(text.todo).toContain("reload");
+		});
+
 		describe("monitors_stalled", () => {
 			const CRON = '{"kind":"cron","schedule":"*/5 * * * *","timezone":"UTC"}';
 			const INTERVAL = '{"kind":"script","command":["/bin/true"],"intervalMs":300000}';
@@ -1206,6 +1258,24 @@ describe("gates", () => {
 				}),
 			).toEqual({ ompProfile: "work", offsiteConfigured: true, discordConfigured: true, hostSessionCeiling: 8 });
 			expect(gateOptionsFromConfig(undefined)).toEqual({});
+		});
+
+		test("deduplicates configured Discord text channel ids and excludes laneForumId", () => {
+			const options = gateOptionsFromConfig({
+				timezone: "Asia/Seoul",
+				channels: {
+					discord: {
+						mentionFreeChannels: ["101", "102", "101"],
+						inlineReplyChannels: ["102", "103"],
+						laneChannelId: "104",
+						escalationChannelId: "105",
+						logChannelId: "106",
+						alertChannelId: "104",
+						laneForumId: "999",
+					},
+				},
+			});
+			expect(options.discordChannelIds).toEqual(["101", "102", "103", "104", "105", "106"]);
 		});
 
 		test("an omp_runtime gate the sweep opens is listed by the status fallback too", () => {

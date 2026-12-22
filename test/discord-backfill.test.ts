@@ -285,6 +285,43 @@ describe("recover()", () => {
 		expect(store.getCursor(`bfq:dc:${LOCKED}`)).toBeUndefined();
 	});
 
+	test("recheckUnreadableChannels clears requested quarantine immediately and leaves unrequested threads quarantined", async () => {
+		const thread = "222222222222222222";
+		transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
+		store.ensureOrigin(`discord/ch/${CH}`, join(home.dir, "s1"));
+		store.ensureOrigin(`discord/ch/${CH}/t/${thread}`, join(home.dir, "s2"));
+		store.setCursor(`dc:${CH}`, WATERMARK);
+		store.setCursor(`dc:${thread}`, WATERMARK);
+		transport.history.set(CH, [
+			{ id: "100000000000000001", channel_id: CH, author: { id: OWNER }, content: `<@${BOT}> 복구됨`, type: 0 },
+		]);
+		const adapter = await boot();
+		const realGetChannel = transport.getChannel.bind(transport);
+		transport.getChannel = async (channelId) => {
+			if (channelId === CH || channelId === thread) {
+				transport.calls.push({ method: "getChannel", channelId });
+				throw new DiscordCallError("definitive", "discord_http_403:50001 Missing Access", 403, 50001);
+			}
+			return realGetChannel(channelId);
+		};
+		await recover(adapter);
+		expect(store.getCursor(`bfq:dc:${CH}`)).toBeDefined();
+		expect(store.getCursor(`bfq:dc:${thread}`)).toBeDefined();
+
+		// Access to CH is restored while the quarantined thread stays untouched.
+		transport.getChannel = realGetChannel;
+		const cleared = adapter.recheckUnreadableChannels([CH]);
+		expect(cleared).toBe(1);
+		await adapter.recoveryIdle();
+
+		expect(store.getCursor(`bfq:dc:${CH}`)).toBeUndefined();
+		expect(store.getCursor(`bfq:dc:${thread}`)).toBeDefined();
+		expect(calls("listMessages").filter((c) => c.channelId === CH)).toHaveLength(1);
+		expect(calls("listMessages").filter((c) => c.channelId === thread)).toHaveLength(0);
+		expect(inbound).toEqual([`${CH}:100000000000000001`]);
+		expect(store.getCursor(`dc:${CH}`)).toBe("100000000000000001");
+	});
+
 	test("transient ingest failures (rate limit, 5xx, busy ledger) never count toward the dead letter", async () => {
 		store.ensureOrigin(`discord/dm/${DM}`, join(home.dir, "s1"));
 		store.setCursor(`dc:${DM}`, WATERMARK);

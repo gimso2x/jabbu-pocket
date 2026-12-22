@@ -9,6 +9,36 @@ export const MAX_PAGES = 10;
 /** Definitive per-message failures before the message is dead-lettered and skipped. */
 export const MAX_MESSAGE_ATTEMPTS = 3;
 
+/** Ledger prefix holding the epoch ms a Discord channel was quarantined at (distinct from `dc:` watermarks). */
+export const DISCORD_QUARANTINE_PREFIX = "bfq:dc:";
+
+/** Ledger key for a Discord channel's unreadable-channel quarantine timestamp. */
+export const discordQuarantineKey = (channelId: string): string => `${DISCORD_QUARANTINE_PREFIX}${channelId}`;
+
+/** A quarantined Discord channel is retried once a day unless cleared earlier (e.g. via reload). */
+export const DISCORD_QUARANTINE_RETRY_MS = 24 * 60 * 60 * 1000;
+
+interface ConfiguredDiscordChannels {
+	mentionFreeChannels?: readonly string[] | undefined;
+	inlineReplyChannels?: readonly string[] | undefined;
+	laneChannelId?: string | undefined;
+	escalationChannelId?: string | undefined;
+	logChannelId?: string | undefined;
+	alertChannelId?: string | undefined;
+}
+
+/** Deduplicated configured Discord text channel IDs (excludes `laneForumId`, which is a forum). */
+export function configuredDiscordChannelIds(discord: ConfiguredDiscordChannels | undefined): string[] {
+	if (discord === undefined) return [];
+	const ids = new Set<string>();
+	for (const id of discord.mentionFreeChannels ?? []) if (id !== "") ids.add(id);
+	for (const id of discord.inlineReplyChannels ?? []) if (id !== "") ids.add(id);
+	for (const id of [discord.laneChannelId, discord.escalationChannelId, discord.logChannelId, discord.alertChannelId]) {
+		if (id !== undefined && id !== "") ids.add(id);
+	}
+	return [...ids];
+}
+
 /** The notice a pass posts under the oldest message it recovered: the answers it brought back are being processed. */
 export const recoveryNotice = (recovered: number): string =>
 	`⏬ 봇이 응답하지 못한 동안 도착한 메시지 ${recovered}건을 처리합니다`;
