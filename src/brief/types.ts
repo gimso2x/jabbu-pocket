@@ -15,7 +15,7 @@ export interface BriefSection {
 	items: BriefItem[];
 }
 
-/** `jabbu-pocket brief --json`의 출력이기도 하다. 비어 있는 절은 `sections`에 없다. */
+/** 비어 있는 절은 `sections`에 없다. */
 export interface BriefReport {
 	version: 1;
 	since: string;

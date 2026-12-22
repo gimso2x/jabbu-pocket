@@ -313,7 +313,7 @@ describe("check-doc-drift", () => {
 		"usage: jabbu-pocket <command>",
 		"  status [--json]                ledger counts",
 		"  backup [--keep N]              snapshot",
-		"  omp status                     omp version",
+		"  omp sync                       profile sync",
 		"  gates [--json]",
 		`${SPACES}gates: backup_age, frozen (only with config x)`,
 	].join("\n");

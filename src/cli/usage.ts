@@ -160,19 +160,11 @@ export const APPLY_USAGE = `  apply [--detach] [--stamp <YYYYMMDD-HHMMSS>] [--ti
 
 export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp named by --executable (default: config ompExecutable) with the bot's env (runtime check, one RPC
                                  turn, one omp -p; the answer must contain OK); exit 0 when all three pass, else the failed
-                                 stage and the log tail, exit 1. Run it after every omp update
-  omp status                     global omp version, ompExecutable, the profile dir, last sync and pending changes, and
-                                 whether that omp reads the login (models --json > 0, bot env); exit 1 when that check fails
+                                 stage and the log tail, exit 1. Run it after every omp upgrade
   omp sync [--init]              copy the owner's omp agent dir into the bot profile (config ompProfile): RULES.md,
                                  extensions/, skills/, models.yml, mcp.json mirrored, config.yml with its agent-dir paths
                                  rewritten, agent.db(-shm,-wal) as symlinks to the owner's login, managed-skills/ added
                                  and updated (the bot's own kept); --init also copies the mnemopi memory once
-  omp update [--target <abs>] [--dry-run] [--rollback]
-                                 snapshot the bot's omp (install point, link target, version) to <home>/omp-update.json,
-                                 re-point ompExecutable at the candidate (--target, absolute; else the PATH omp) with one
-                                 atomic rename, and trial it; a failed trial rolls the link back at once and reports the
-                                 restore. --dry-run prints the plan without touching a file; --rollback restores the
-                                 snapshot target and removes it (exit 1 when none is readable). exit 0 ok, 1 failed, 2 usage
   omp embedding setup --local [--port <n>] [--no-backfill]
   omp embedding setup --url <http(s)://…/v1> [--model <id>] [--key-file <path>] [--no-backfill]
                                  optional mnemopi embedding of the bot's omp. --local downloads harrier-oss-v1-0.6b (sha256
@@ -230,10 +222,6 @@ export const SKILLS_USAGE = `  skills rollback <name>         restore an install
                                  SKILL.md under revisions/)
 `;
 
-export const SKILLMAP_USAGE = `  skillmap [--days 30] [--write]  table of which tier and worker worked for which kind of finished lane work;
-                                 --write also saves workspace/skill-map.md (generated; jabbu_dispatch points to it)
-`;
-
 export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
                                  read-only status page on a loopback port until SIGTERM: HTML at /, JSON at
                                  /api/snapshot, a turn's waterfall at /api/turn/<id>/trace, a background job's
@@ -245,11 +233,5 @@ export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
                                  dashboard {port, bind?, allowedHosts?, opsStatus?, usageLimits?, peerHomes?}; no port in either → exit 2
 `;
 
-export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
-                                 read-only overnight summary without a model turn: finished/discarded/held lanes, done/failed/rework lane counts,
-                                 approval card outcomes, what needs the owner now (open cards, handoff waits, failed_ambiguous and uncertain rows),
-                                 open health gates, default window 24h; empty sections are left out
-`;
-
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${BRIEF_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}`;

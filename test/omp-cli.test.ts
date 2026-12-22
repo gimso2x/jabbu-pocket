@@ -70,9 +70,6 @@ describe("omp-cli", () => {
 		runtime: "ok" | "fail";
 		rpc: TrialResult;
 		print: RunProcessResult;
-		/** `omp --version` answer for `omp status`' global line. */
-		version: RunProcessResult;
-		models: number | string;
 		calls: Array<{ cmd: string[]; opts: RunProcessOptions }>;
 		rpcCalls: Array<{ cliPath: string; profile?: string; model?: string }>;
 		lines: string[];
@@ -83,8 +80,6 @@ describe("omp-cli", () => {
 			runtime: "ok",
 			rpc: { ok: true, detail: "ok" },
 			print: { code: 0, stdout: "OK\n", timedOut: false },
-			version: { code: 0, stdout: "omp/1.2.3\n", timedOut: false },
-			models: 3,
 			calls: [],
 			rpcCalls: [],
 			lines: [],
@@ -104,7 +99,6 @@ describe("omp-cli", () => {
 			run: async (cmd, opts) => {
 				f.calls.push({ cmd, opts });
 				if (cmd[1] === "-p") return f.print;
-				if (cmd[1] === "--version") return f.version;
 				throw new Error(`unexpected command ${cmd.join(" ")}`);
 			},
 			runtimeCheck: async () =>
@@ -119,7 +113,6 @@ describe("omp-cli", () => {
 				f.rpcCalls.push(input);
 				return f.rpc;
 			},
-			countModels: async () => f.models,
 			out: (line) => f.lines.push(line),
 			now: () => 1_000,
 		};
@@ -204,79 +197,21 @@ describe("omp-cli", () => {
 			const f = fake();
 			expect(await omp(f, "trial")).toBe(1);
 			expect(f.lines.join("\n")).toContain("no config.json");
-			for (const args of [["trial", "x"], ["install", "18.18.9"], ["use", "18.18.9"], ["rollback"], ["prune"]]) {
+			for (const args of [
+				["trial", "x"],
+				["install", "18.18.9"],
+				["use", "18.18.9"],
+				["rollback"],
+				["prune"],
+				["update"],
+				["status"],
+			]) {
 				expect(await omp(f, ...args)).toBe(2);
 			}
 		});
 	});
 
 	describe("AC-6b: login check and profile-aware doctor/gates", () => {
-		test("omp status fails when the omp reads no login (models=0), passes with models", async () => {
-			writeConfig({ ompProfile: "jabbu" });
-			const f = fake();
-			f.models = 0;
-			expect(await omp(f, "status")).toBe(1);
-			expect(f.lines.join("\n")).toContain("login fail models=0");
-			f.models = "omp models exited 1";
-			expect(await omp(f, "status")).toBe(1);
-			f.lines.length = 0;
-			f.models = 5;
-			expect(await omp(f, "status")).toBe(0);
-			expect(f.lines).toContain("ompExecutable=/usr/local/bin/omp");
-			expect(f.lines).toContain("login ok models=5");
-			expect(f.lines.some((l) => l.startsWith(`profile=jabbu dir=${profileAgentDir(userHome, "jabbu")}`))).toBe(true);
-			expect(f.lines).toContain(
-				"last_sync=never pending_changes=unknown (source agent dir /inherited/agent does not exist)",
-			);
-			expect(f.lines.some((l) => /current|previous|installed/.test(l))).toBe(false);
-		});
-
-		test("omp status shows last_sync=never for a torn stamp (r38 F8)", async () => {
-			writeConfig({ ompProfile: "jabbu" });
-			const f = fake();
-			// A torn stamp (no parseable ts=) reads as never, not as raw garbage.
-			mkdirSync(join(home, "omp"), { recursive: true });
-			writeFileSync(join(home, "omp", "last-sync"), "2026-11-12T00:00:00.000Z changed=\n");
-			expect(await omp(f, "status")).toBe(0);
-			expect(f.lines).toContain(
-				"last_sync=never pending_changes=unknown (source agent dir /inherited/agent does not exist)",
-			);
-		});
-
-		test("omp status without a config checks the omp on PATH, and fails when there is none", async () => {
-			const f = fake();
-			expect(await ompCommand(["status"], home, {}, deps(f, { HOME: userHome, PATH: "/nonexistent" }))).toBe(1);
-			expect(f.lines).toContain("global=none");
-			expect(f.lines.join("\n")).toContain("login fail: no omp");
-		});
-
-		test("omp status reports unknown when the global omp's --version fails (r40 F2)", async () => {
-			writeConfig({ ompProfile: "jabbu" });
-			const bin = join(root, "fakebin");
-			mkdirSync(bin);
-			const ompPath = join(bin, "omp");
-			writeFileSync(ompPath, "#!/bin/sh\nexit 0\n");
-			chmodSync(ompPath, 0o755);
-			const f = fake();
-			// --version prints a version but exits 1: the global line must not report it as healthy.
-			f.version = { code: 1, stdout: "omp/9.9.9\n", timedOut: false };
-			const d = deps(f, { HOME: userHome, PATH: bin, PI_CODING_AGENT_DIR: "/inherited/agent" });
-			expect(await ompCommand(["status"], home, {}, d)).toBe(0);
-			expect(f.lines).toContain(`global=unknown (${ompPath}: --version failed)`);
-			expect(f.lines.some((l) => l.startsWith("global=omp/9.9.9"))).toBe(false);
-			// A zero exit with empty output is unknown too, not a bare `global= (path)`.
-			f.version = { code: 0, stdout: "", timedOut: false };
-			f.lines.length = 0;
-			expect(await ompCommand(["status"], home, {}, d)).toBe(0);
-			expect(f.lines).toContain(`global=unknown (${ompPath}: --version failed)`);
-			expect(f.lines.some((l) => /^global= \(/.test(l))).toBe(false);
-			// A clean --version still reports its first line.
-			f.version = { code: 0, stdout: "omp/1.2.3\n", timedOut: false };
-			f.lines.length = 0;
-			expect(await ompCommand(["status"], home, {}, d)).toBe(0);
-			expect(f.lines).toContain(`global=omp/1.2.3 (${ompPath})`);
-		});
-
 		test("countOmpModels (doctor) gives the child OMP_PROFILE and drops PI_CODING_AGENT_DIR", async () => {
 			const script = join(root, "omp-models");
 			writeFileSync(

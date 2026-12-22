@@ -16,7 +16,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { skillmapCommand } from "../src/cli/skillmap";
 import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import type { OmpFinal, OmpSessionDriver } from "../src/omp/driver";
@@ -1012,7 +1011,7 @@ describe("skill-map", () => {
 			for (let i = 0; i < 3; i++) lane({ meta: landed });
 			lane({ meta: landed, history: [{ at: 1, event: "reopened" }] });
 			lane({ meta: { tier: "low", risk: "L0", land: { state: "landed" } } });
-			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
+			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30);
 			expect(text).toContain("| 레인 | high | omp | L3 | 4 | 75% (3/4) | 1 | 0 | 0 | 30분 |");
 			expect(text).toContain("| 레인 | low | omp | L0 | 1 | 표본 부족 |");
 		});
@@ -1025,7 +1024,7 @@ describe("skill-map", () => {
 				history: [{ at: 1, event: "reopened" }],
 			});
 			lane({});
-			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
+			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30);
 			expect(text).toContain("| 레인 | middle | omp | L2 | 3 | 0% (0/3) | 1 | 1 | 1 |");
 			expect(text).toContain("| 레인 | 미지정 | omp | 미지정 | 1 | 표본 부족 |");
 		});
@@ -1034,7 +1033,7 @@ describe("skill-map", () => {
 			lane({ meta: { tier: "middle", risk: "L2", land: { state: "landed" } } });
 			lane({ meta: { tier: "middle", risk: "L2", land: { state: "pending" } } });
 			lane({ meta: { tier: "middle", risk: "L2", land: { state: "pr-open" } } });
-			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
+			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30);
 			expect(text).toContain("| 레인 | middle | omp | L2 | 1 | 표본 부족 | 0 | 0 | 0 | 30분 |");
 		});
 
@@ -1043,7 +1042,7 @@ describe("skill-map", () => {
 				meta: { tier: "middle", risk: "L2", land: { state: "landed" } },
 				history: [{ at: "2026-12-01T00:00:00Z", event: "closed" }],
 			});
-			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
+			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30);
 			expect(text).toContain("| 레인 | middle | omp | L2 | 1 | 표본 부족 | 0 | 0 | 0 | 30분 |");
 			expect(text).not.toContain("NaN분");
 		});
@@ -1051,7 +1050,7 @@ describe("skill-map", () => {
 		test("a lane with unparseable meta contributes no run (r51 skillmap F6)", () => {
 			lane({ meta: { tier: "middle", risk: "L2", land: { state: "landed" } } });
 			lane({ metaRaw: "{not json" });
-			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
+			const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30);
 			expect(text).toContain("| 레인 | middle | omp | L2 | 1 |");
 			expect(text).not.toContain("미지정");
 		});
@@ -1079,37 +1078,23 @@ describe("skill-map", () => {
 			lane({ meta, updatedAgo: 5 * DAY });
 			lane({ meta, updatedAgo: 40 * DAY });
 			lane({ meta, updatedAgo: 45 * DAY });
-			expect(buildSkillMap(join(home, "jabbu.db"), NOW, 30, false)).toContain("| 레인 | middle | omp | L1 | 1 |");
-			const wide = buildSkillMap(join(home, "jabbu.db"), NOW, 60, false);
+			expect(buildSkillMap(join(home, "jabbu.db"), NOW, 30)).toContain("| 레인 | middle | omp | L1 | 1 |");
+			const wide = buildSkillMap(join(home, "jabbu.db"), NOW, 60);
 			expect(wide).toContain("| 레인 | middle | omp | L1 | 3 |");
 		});
 
 		test("no finished work prints an explicit empty row", () => {
-			expect(buildSkillMap(join(home, "jabbu.db"), NOW, 30, false)).toContain("종결된 작업 없음");
+			expect(buildSkillMap(join(home, "jabbu.db"), NOW, 30)).toContain("종결된 작업 없음");
 		});
 	});
 
-	describe("skillmap command and daily refresh", () => {
-		test("--write saves a generated-file head and the table to workspace/skill-map.md; plain run writes nothing", () => {
+	describe("daily refresh", () => {
+		test("the refresh writes a generated-file head and the table to workspace/skill-map.md", () => {
 			lane({ meta: { tier: "middle", risk: "L1", land: { state: "landed" } } });
-			expect(skillmapCommand(["--days", "30"], home, NOW)).toBe(0);
-			expect(existsSync(skillMapFile(home))).toBe(false);
-			expect(skillmapCommand(["--write"], home, NOW)).toBe(0);
+			expect(refreshSkillMapIfDue(home, NOW)).toBe(true);
 			const text = readFileSync(skillMapFile(home), "utf8");
 			expect(text.startsWith("<!-- 생성 파일")).toBe(true);
 			expect(text).toContain("| 레인 | middle | omp | L1 | 1 | 표본 부족 |");
-		});
-
-		test("a bad --days is a usage error and writes nothing", () => {
-			expect(skillmapCommand(["--days", "0", "--write"], home, NOW)).toBe(2);
-			expect(existsSync(skillMapFile(home))).toBe(false);
-		});
-
-		test("hex, scientific, spaced and empty --days are usage errors and write nothing (r48 CLI F2)", () => {
-			for (const days of ["0x10", "1e2", " 30 ", ""]) {
-				expect(skillmapCommand(["--days", days, "--write"], home, NOW)).toBe(2);
-				expect(existsSync(skillMapFile(home))).toBe(false);
-			}
 		});
 
 		test("the refresh writes when missing, skips within a day, and rewrites after one", () => {

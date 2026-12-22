@@ -1,6 +1,6 @@
 /**
  * `jabbu-pocket omp sync`: the profile-sync half of the omp CLI (split out of `omp.ts`, which keeps
- * trial/status/command). Mirrors the owner's agent dir into the bot profile.
+ * trial/command). Mirrors the owner's agent dir into the bot profile.
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -17,7 +17,6 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import { readStampFields } from "../ops/stamp";
 import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
 import { initMemory } from "./omp-sync-memory";
@@ -26,14 +25,7 @@ import { attachPartialSyncResult, printPartialSyncResult, type SyncContext, type
 import { skillTreesDiffer } from "./omp-sync-trees";
 
 /** `<home>/omp/last-sync`: when `omp sync` last ran. */
-export const lastSyncPath = (homeDir: string): string => join(homeDir, "omp", "last-sync");
-/** The `last-sync` stamp as `omp status` prints it (`<ISO> changed=<n>`), or `never` when no valid stamp exists:
- * a torn or half-written stamp is never printed raw, and a stamp deleted between the check and the read never fails
- * the whole status command. */
-export function lastSyncText(homeDir: string): string {
-	const stamp = readStampFields(lastSyncPath(homeDir));
-	return stamp === undefined ? "never" : `${stamp.ts.toISOString()} changed=${stamp.fields.get("changed") ?? "?"}`;
-}
+const lastSyncPath = (homeDir: string): string => join(homeDir, "omp", "last-sync");
 /** omp's agent dir of `OMP_PROFILE=<profile>` (`~/.omp/profiles/<profile>/agent`). */
 export const profileAgentDir = (userHome: string, profile: string): string =>
 	join(userHome, ".omp", "profiles", profile, "agent");
@@ -337,9 +329,8 @@ export function runProfileSync(input: {
 	}
 	for (const warning of result.warnings) input.out(`warn ${warning}`);
 	for (const line of result.changed) input.out(line);
-	// The stamp is atomic (temp + fsync + rename), so a half-written stamp is never observable, and it carries a
-	// `ts=` field so `lastSyncText` can validate it. The sync already applied: a stamp failure warns instead of
-	// reporting the sync itself as failed.
+	// The stamp is atomic (temp + fsync + rename), so a half-written stamp is never observable. The sync already
+	// applied: a stamp failure warns instead of reporting the sync itself as failed.
 	try {
 		mkdirSync(dirname(lastSyncPath(input.homeDir)), { recursive: true, mode: 0o700 });
 		writeFileAtomic(

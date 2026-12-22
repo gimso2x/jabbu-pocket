@@ -746,7 +746,7 @@ describe("r27-i18n-f2", () => {
 	}
 
 	test("allowPositionals commands no longer print Node's positional hint with mangled quoting", async () => {
-		const cases = ["skills lock", "omp status", "monitors list", "quota status", "quota lift", "lanes watch"];
+		const cases = ["skills lock", "omp trial", "monitors list", "quota status", "quota lift", "lanes watch"];
 		const runs = cases.map((c) => {
 			const args = [...c.split(" "), "--help"];
 			return runMain(home.dir, args).then((run) => ({ args, command: args[0] ?? "", run }));

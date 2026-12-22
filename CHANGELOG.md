@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 안 쓰는 CLI 명령 제거: `omp update`·`omp status`, `brief`, `skillmap`을 지웠습니다. 전역 omp는 omp 자체 업데이트로 올리고 `omp trial`로 확인합니다. 아침 브리핑 정기 발송(`morningBrief`)과 데몬이 하루에 한 번 만드는 `skill-map.md`는 그대로입니다.
+
 ## 0.2.49 — 2026-12-22
 
 > ⚠️ 스키마 버전 변경 없음. 새 설정 키 `standbyOmp`(기본 꺼짐). 필요한 Bun이 1.4.4에서 1.5.0 이상으로 올랐습니다(#2073) — 올리기 전에 `bun --version`을 확인하세요.
