@@ -15,6 +15,7 @@ import { resolveWorkerTier } from "../src/lanes/worker-tier";
 import { skipExhaustedWorkerTier } from "../src/lanes/worker-tier-quota";
 import { createLogger } from "../src/log";
 import type { LaneModelTiers } from "../src/model-tiers";
+import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { parseUsageResponse, type UsageLimit, type UsageReport, type UsageResponse } from "../src/omp/usage-json";
 import {
@@ -738,6 +739,29 @@ describe("quota-gate", () => {
 
 			const badMinutes = await runCliCapture(tmp, ["quota", "lift", "anthropic", "--minutes", "0"]);
 			expect(badMinutes.code).toBe(2);
+		});
+
+		test("quota lift also unblocks the accounts of an agy bot, read by a pool that is already open", async () => {
+			const liveNow = Date.now();
+			const configPath = join(home.dir, "config.json");
+			const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+			writeFileSync(
+				configPath,
+				JSON.stringify({ ...config, agent: "agy", agyAccounts: { dir: join(home.dir, "agy") } }),
+			);
+			const statePath = join(home.dir, "agy-quota-state.json");
+			const daemonPool = new AgyAccountPool({ config: () => undefined, statePath, now: () => liveNow });
+			for (const name of ["Acct1", "acct2", "acct3"]) daemonPool.markExhausted(name, liveNow + 3_600_000);
+
+			const one = await runCliCapture(home.dir, ["quota", "lift", "Acct1"]);
+			expect(one.code).toBe(0);
+			expect(one.stdout).toContain("agy_unblocked accounts=Acct1\n");
+			expect(["Acct1", "acct2", "acct3"].map((name) => daemonPool.isBlocked(name))).toEqual([false, true, true]);
+
+			const all = await runCliCapture(home.dir, ["quota", "lift"]);
+			expect(all.stdout).toContain("agy_unblocked accounts=acct2,acct3\n");
+			expect(["acct2", "acct3"].map((name) => daemonPool.isBlocked(name))).toEqual([false, false]);
+			expect((await runCliCapture(home.dir, ["quota", "lift"])).stdout).toContain("agy_unblocked accounts=none\n");
 		});
 
 		test("quota status lists runtime holds restored from the store cursor", async () => {

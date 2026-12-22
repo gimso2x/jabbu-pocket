@@ -217,6 +217,8 @@ export interface LaneMeta {
 	renderedRoot?: string;
 	/** The lane runs in the conversation thread it was started from (no root of its own, never archived; given back at close). */
 	borrowedThread?: true;
+	/** Rows of the removed forum lanes only: the thread is a forum post, so there is no root message to draw. */
+	forumPost?: true;
 	renderedStatus?: string;
 	/** The state word the thread name was last given (`working`·`waiting`·`done`); the same word is not set again. */
 	renderedThreadWord?: "working" | "waiting" | "done";

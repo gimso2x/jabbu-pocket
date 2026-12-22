@@ -18,10 +18,15 @@ export function closedTexts(lane: LaneRow): { root: string; status: string } {
 	return { root: `${mark} ${title}`, status: `${mark} ${title}${waiting === "" ? "" : ` · ${waiting}`}` };
 }
 
+/** A borrowed thread's first message is the owner's, an old forum lane's is the post itself: no root to draw. */
+function isRootless(lane: LaneRow): boolean {
+	return lane.meta.borrowedThread === true || lane.meta.forumPost === true;
+}
+
 /** Whether the chat shows `lane` (closed) as it is now: root and status both drawn (no root: the status). */
 export function closedDrawn(lane: LaneRow): boolean {
 	const { root, status } = closedTexts(lane);
-	return (lane.meta.borrowedThread === true || lane.meta.renderedRoot === root) && lane.meta.renderedStatus === status;
+	return (isRootless(lane) || lane.meta.renderedRoot === root) && lane.meta.renderedStatus === status;
 }
 
 /**
@@ -114,8 +119,7 @@ export async function syncLane(
 	const renderCooling = lane.meta.renderRetryAt !== undefined && lane.meta.renderRetryAt > now;
 	if (!renderCooling) {
 		try {
-			// A borrowed thread's first message is the owner's: no root to draw, only the status.
-			if (lane.meta.borrowedThread !== true && lane.meta.renderedRoot !== rootText) {
+			if (!isRootless(lane) && lane.meta.renderedRoot !== rootText) {
 				await port.edit({ platform: port.platform, conversationId: channel, messageId: rootTs }, { text: rootText });
 				patch.renderedRoot = rootText;
 			}

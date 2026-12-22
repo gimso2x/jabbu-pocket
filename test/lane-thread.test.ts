@@ -5,6 +5,7 @@ import type { DiscordChannelConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { WEB_LANE_REFUSED } from "../src/daemon/thread-target";
 import { PROGRESS_INTERVAL_MS } from "../src/lanes/manager-constants";
+import { closedDrawn } from "../src/lanes/sync";
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { isClosedLaneQuestion } from "../src/lanes/trigger";
 import { laneTriggerRefusal } from "../src/lanes/trigger-format";
@@ -290,6 +291,21 @@ describe("lane-borrow-thread", () => {
 			expect(edits().length).toBeGreaterThan(0);
 			expect(edits((call) => call.messageId !== lane.meta.statusTs)).toEqual([]);
 			expect(h.store.getLane(lane.name)?.meta.renderedRoot).toBeUndefined();
+		});
+
+		test("a lane an older version opened as a forum post draws only its status", async () => {
+			h = harness();
+			const lane = await borrowStart("old-forum");
+			await h.settle();
+			h.store.patchLane(lane.name, undefined, { borrowedThread: undefined, forumPost: true });
+			h.store.transitionLane(lane.name, "done-claimed", { event: "claimed" });
+			h.store.transitionLane(lane.name, "closed", { event: "landed" }, { land: { state: "landed", attempts: 0 } });
+			await h.manager.tick();
+			await h.settle();
+			expect(edits().length).toBeGreaterThan(0);
+			expect(edits((call) => call.messageId !== lane.meta.statusTs)).toEqual([]);
+			const closed = h.store.getLane(lane.name);
+			expect(closed && closedDrawn(closed)).toBe(true);
 		});
 
 		test("failLaunch archives nothing and posts its ❌ notice in the thread", async () => {

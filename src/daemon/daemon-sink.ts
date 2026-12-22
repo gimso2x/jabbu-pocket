@@ -49,8 +49,9 @@ import { inlineBorrowThreadRef, laneChannelOf, WEB_LANE_REFUSED } from "./thread
 /** The session command an ordinary-conversation stop phrase is handled as. */
 const CONVERSATION_STOP_COMMAND = "!stop";
 
-/** Answer to a button or menu nothing handles any more. */
-const EXPIRED_ACTION_TEXT = "⌛ 만료된 버튼입니다. 명령을 다시 보내세요.";
+/** The controls of the removed command picker: its cards are still in the chat. */
+const REMOVED_PICKER_PREFIX = "jabbu:picker:";
+const EXPIRED_PICKER_TEXT = "⌛ 만료된 버튼입니다. 명령을 다시 보내세요.";
 
 /** What the core sink needs beyond the daemon context: the boot's ledger and the state other daemon parts share. */
 export interface CoreSinkDeps {
@@ -344,9 +345,9 @@ export class DaemonInbound {
 					return this.#handleReservationButton(reservationAction, channel, messageTs);
 				const laneHandled = routeLaneButtonAction(ctx, { actionId, userId, channel, messageTs, replyEphemeral });
 				if (laneHandled !== undefined) return laneHandled;
-				// A control an older version posted (the removed command picker's menus): say so instead of a silent click.
 				log.info("action_ignored", { action: actionId, user: userId });
-				return replyEphemeral?.(EXPIRED_ACTION_TEXT);
+				// Only the picker's: a settled approval card clicked twice also ends here, and its command must not be sent again.
+				if (actionId.startsWith(REMOVED_PICKER_PREFIX)) return replyEphemeral?.(EXPIRED_PICKER_TEXT);
 			},
 		};
 		return core;

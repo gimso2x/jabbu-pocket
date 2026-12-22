@@ -12,6 +12,7 @@ import { MESSAGE_CONTENT_LIMIT } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { redact } from "../src/redact";
+import { approvalActionId } from "../src/safety/approval";
 import { discordBinding, makeHome, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { cpuNow } from "./helpers/cpu-time";
 import { testDaemon } from "./helpers/disk";
@@ -684,6 +685,20 @@ describe("discord-mobile-ui", () => {
 			]);
 			expect(fresh.filter((call) => call.method === "createMessage" || call.method === "editMessage")).toEqual([]);
 		}
+		// A settled approval card clicked again is not a removed picker: no "명령을 다시 보내세요" after an approved command.
+		const before = transport.calls.length;
+		await transport.emitInteraction({
+			id: snowflake(clicks.length),
+			application_id: "600000000000000000",
+			type: 3,
+			token: "tok-approve",
+			channel_id: OWNER_DM,
+			user: { id: OWNER, username: "owner" },
+			data: { custom_id: approvalActionId("approve", OWNER_DM, "710000000000000009"), component_type: 2 },
+			message: { id: "710000000000000009", channel_id: OWNER_DM },
+		});
+		expect(lines.filter((line) => line.includes("event=action_ignored") && line.includes("approval"))).toHaveLength(1);
+		expect(transport.calls.slice(before).filter((call) => call.method === "followupInteraction")).toEqual([]);
 		expect(drivers).toEqual([]);
 		expect(lines.filter((line) => line.includes("level=error"))).toEqual([]);
 	});
