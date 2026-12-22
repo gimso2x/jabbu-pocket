@@ -351,11 +351,12 @@ export class ApprovalBroker {
 	}
 
 	/**
-	 * A planned restart cut: every pending request's ledger row is expired (a later click is ignored and the next boot
-	 * leaves its card alone) and its cards say {@link RESTART_CUT_CARD_TEXT} without buttons; a card that cannot be
-	 * edited gets the line as a reply in its thread instead. Open choice dialogs are withdrawn the same way: their
-	 * rows expire, their cards say the restart line, and a later answer is no longer taken. The waiting tool calls
-	 * stay open — the restart ends them. Returns how many requests were withdrawn.
+	 * A planned restart cut: every pending request's ledger row is expired (the next boot leaves its card alone), a later
+	 * click or reply is no longer taken as its answer (even when the row could not be expired) and its cards say
+	 * {@link RESTART_CUT_CARD_TEXT} without buttons; a card that cannot be edited gets the line as a reply in its thread
+	 * instead. Open choice dialogs are withdrawn the same way: their rows expire, their cards say the restart line, and a
+	 * later answer is no longer taken. The waiting tool calls stay open — the restart ends them. Returns how many
+	 * requests were withdrawn.
 	 */
 	async cancelForRestart(): Promise<number> {
 		const { store, log } = this.#options;
@@ -391,8 +392,9 @@ export class ApprovalBroker {
 			if (epoch !== this.#cutEpoch) break;
 			expireRow(key);
 			this.#cutChoices.add(choice);
-			await cutCard(portFor, log, choice.card, { text: RESTART_CUT_CARD_TEXT, buttons: [] }, RESTART_CUT_CARD_TEXT);
+			// Before the edit: an answer that arrives while it is in flight must not reach the dying turn.
 			this.#choices.delete(key);
+			await cutCard(portFor, log, choice.card, { text: RESTART_CUT_CARD_TEXT, buttons: [] }, RESTART_CUT_CARD_TEXT);
 			log.info("approval_cut", { id: key });
 		}
 		const secrets = [...this.#secretDialogs.entries()].filter(([, d]) => !d.isSettled());
@@ -1077,8 +1079,8 @@ export class ApprovalBroker {
 	 * The owner's reply in the thread of an approval card (`approvalId` = `<card channel>:<card ts>`). A still-pending
 	 * card with a live waiter is settled as `replied` (the waiting tool call returns the text); a settled one — or a
 	 * pending one whose asking turn is gone (no live waiter: the turn died with a restart and the boot sweep has not
-	 * expired the row yet), or one past its deadline but not yet swept — hands the reply back as a `route` to the
-	 * asking conversation, so the ledger never records an answer nobody waited on and a genuine late reply is never
+	 * expired the row yet), one withdrawn at a restart cut, or one past its deadline but not yet swept — hands the reply
+	 * back as a `route` to the asking conversation, so the ledger never records an answer nobody waited on and a genuine late reply is never
 	 * dropped as a `duplicate` (the card itself stays unsettled: past deadline). `undefined`: not a card this ledger knows (or nowhere to route a late reply).
 	 * An `injected` message (`jabbu-pocket inject`, which anyone with the socket can send) never answers a card: in the thread
 	 * of a real choice card or of any approval row (pending or settled) it is `injected_rejected`, the card untouched.
@@ -1119,8 +1121,9 @@ export class ApprovalBroker {
 		// No live waiter means no turn is left to answer: the asking turn died with a restart and the boot sweep has
 		// not expired the row yet. Settling here would record `replied` for a request that never runs, and the sweep
 		// only touches `pending` rows, so the card would keep live-looking buttons forever. Route instead; the sweep
-		// expires the row and rewrites the card.
-		if (row.status === "pending" && pending !== undefined && !pending.isSettled()) {
+		// expires the row and rewrites the card. A card withdrawn at a restart cut is the same: its turn is about to die.
+		const waiting = pending !== undefined && !pending.isSettled() && !this.#cut.has(reply.approvalId);
+		if (row.status === "pending" && waiting) {
 			if (!store.replyApproval(reply.approvalId, reply.ts, reply.text, this.#clock.now()))
 				return row.originKey === null ? undefined : { kind: "route", originKey: row.originKey };
 			recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
@@ -1239,6 +1242,11 @@ export class ApprovalBroker {
 		if (pending === undefined || pending.isSettled()) {
 			const reason = pending === undefined ? "no_pending_request" : "already_decided";
 			log.info("approval_click_ignored", { user: action.userId, reason });
+			return false;
+		}
+		// Withdrawn at a restart cut. The ledger cannot be relied on for this: the row may be missing or still pending.
+		if (this.#cut.has(cardId)) {
+			log.info("approval_click_ignored", { user: action.userId, reason: "restart_cut" });
 			return false;
 		}
 		const outcome: ApprovalOutcome = parsed.decision === "approve" ? "approved" : "denied";
