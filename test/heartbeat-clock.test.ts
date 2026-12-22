@@ -708,7 +708,7 @@ describe("runDaemon exit record (real daemon process)", () => {
 			const mask = /^SigCgt:\s*([0-9a-f]+)$/m.exec(readFileSync(`/proc/${daemon.pid}/status`, "utf8"))?.[1];
 			return mask !== undefined && (BigInt(`0x${mask}`) & sigterm) !== 0n;
 		};
-		await until(catchesSigterm, "the daemon's SIGTERM handler", 20_000);
+		await until(catchesSigterm, "the daemon's SIGTERM handler");
 		daemon.signal("SIGTERM");
 		expect(await daemon.exited).toBe(0);
 		expectLog(
