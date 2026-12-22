@@ -51,6 +51,9 @@ const events: OmpEvent[] = [];
 const logs: string[] = [];
 const finalWaiters = new Set<() => void>();
 
+/** `text` without the "\n\n[took <duration>]" footer omp appends to the result of a tool call that ran over a second. */
+const withoutTook = (text: string): string => text.replace(/\s*\[took [^\]]+\]\s*$/, "").trim();
+
 /** Resolves with final #`seen`+1 once the mailbox settled it (armed before the triggering message). */
 function nextFinal(seen: number): Promise<OmpFinal> {
 	const { promise, resolve, reject } = Promise.withResolvers<OmpFinal>();
@@ -195,8 +198,7 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 			await router.route(record);
 			const settled = await final;
 			expect(settled).toMatchObject({ status: "completed" });
-			// omp appends a "\n\n[took <duration>]" footer to the final text when the tool call ran over a second.
-			expect(settled.text.replace(/\n+\[took [^\]]+\]\s*$/, "")).toBe(`${MOCK_DONE_PREFIX}hi`);
+			expect(withoutTook(settled.text)).toBe(`${MOCK_DONE_PREFIX}hi`);
 			expect(llm.requests.length - before).toBe(2);
 
 			const tools = events
@@ -207,10 +209,12 @@ describe.skipIf(!runnable)(`omp + scripted mock model (${OMP_VERSION})`, () => {
 				["tool_execution_end", "bash"],
 			]);
 			expect(tools[0]?.args).toEqual({ command: "echo hi" });
-			expect(tools[1]).toMatchObject({ isError: false, result: { content: [{ type: "text", text: "hi\n" }] } });
+			expect(tools[1]).toMatchObject({ isError: false, result: { content: [{ type: "text" }] } });
+			const { content } = (tools[1]?.result ?? {}) as { content?: unknown };
+			expect(withoutTook(textOf(content))).toBe("hi");
 			// The tool result reached the model on the follow-up request.
 			const toolMessages = llm.requests[before + 1]?.messages.filter((m) => m.role === "tool") ?? [];
-			expect(toolMessages.map((m) => textOf(m.content).trim()).at(-1)).toBe("hi");
+			expect(toolMessages.map((m) => withoutTook(textOf(m.content))).at(-1)).toBe("hi");
 			expect(replyIn(record.threadRef)).toContain(`${MOCK_DONE_PREFIX}hi`);
 		},
 		DEADLINE_MS * 2,
