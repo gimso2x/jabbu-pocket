@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ChannelAdapter } from "../src/channel/adapter";
 import { ConfigError, loadConfig } from "../src/config";
 import type { FileWatchOptions } from "../src/core/file-watch";
 import { remoteSshArgv } from "../src/core/remote-shell";
+import { ConfigStatusTracker, runConfigReload } from "../src/daemon/config-status";
 import { startConfigWatch } from "../src/daemon/config-watch";
 import type { Daemon } from "../src/daemon/daemon";
 import { checkCodeRollbackJournal, runDoctor } from "../src/daemon/doctor";
@@ -230,6 +232,58 @@ describe("config-reload-qa-i-low", () => {
 			} finally {
 				rmSync(repo, { recursive: true, force: true });
 			}
+		});
+	});
+
+	describe("quarantine recheck on reload", () => {
+		test("unchanged config reload still calls recheckUnreadableChannels with configured ids and logs when cleared", () => {
+			writeConfig({
+				channels: {
+					discord: {
+						ownerUserId: "100000000000000001",
+						applicationId: "600000000000000000",
+						botTokenFile: "secrets/discord-bot-token",
+						mentionFreeChannels: ["100000000000000011", "100000000000000012"],
+						laneChannelId: "100000000000000012",
+						alertChannelId: "100000000000000013",
+						laneForumId: "100000000000000099",
+					},
+				},
+			});
+			let current = load(home.dir);
+			const lines: string[] = [];
+			const log = createLogger({ sink: (line) => lines.push(line), clock: { now: () => 0 }, redact });
+			const rechecked: Array<readonly string[] | undefined> = [];
+			const adapter = {
+				setChannelPolicy: () => {},
+				recheckUnreadableChannels: (channelIds?: readonly string[]) => {
+					rechecked.push(channelIds);
+					return 1;
+				},
+			} as unknown as ChannelAdapter;
+
+			const result = runConfigReload(
+				{
+					current: () => current,
+					apply: (next) => {
+						current = next;
+					},
+					log,
+					store: undefined,
+					quota: undefined,
+					broker: undefined,
+					adapters: new Map([["discord", adapter]]),
+					status: new ConfigStatusTracker(),
+				},
+				"ipc",
+			);
+
+			expect(result.ok).toBe(true);
+			expect(result.ok && result.changed).toEqual([]);
+			expect(rechecked).toEqual([["100000000000000011", "100000000000000012", "100000000000000013"]]);
+			expect(
+				lines.some((line) => line.includes("event=discord_quarantine_recheck") && line.includes("cleared=1")),
+			).toBe(true);
 		});
 	});
 });

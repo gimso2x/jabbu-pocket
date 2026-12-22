@@ -1,8 +1,14 @@
 import { Database } from "bun:sqlite";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
+import {
+	configuredDiscordChannelIds,
+	DISCORD_QUARANTINE_PREFIX,
+	DISCORD_QUARANTINE_RETRY_MS,
+	discordQuarantineKey,
+} from "../channel/backfill";
 import { failureNoticeBody, isProviderLimitFailureNotice } from "../channel/failure-notice";
-import type { JabbuConfig } from "../config";
+import type { DiscordChannelConfig, JabbuConfig } from "../config";
 import { currentBootId, holderAlive } from "../lock";
 import { HEAD_STAGE_SQL, nextFireOf, PENDING_COUNT_SQL, toMonitor } from "../monitors/ledger";
 import { MONITOR_BACKLOG_MAX } from "../monitors/spec";
@@ -67,6 +73,8 @@ export interface GatesOptions {
 	offsiteConfigured?: boolean;
 	/** True when config.json has `channels.discord`; only then does the `discord_disconnected` gate exist. */
 	discordConfigured?: boolean;
+	/** Configured Discord text channel IDs whose unreadable-channel quarantine `discord_channels_unreadable` checks. */
+	discordChannelIds?: readonly string[];
 	/** Paths whose filesystems `disk_low` judges; default `defaultDiskPaths` plus open lane repos. */
 	diskPaths?: string[];
 	/** Repos of open lanes; their filesystems join the `disk_low` paths when `diskPaths` is unset (default: read from the ledger). */
@@ -104,7 +112,13 @@ export interface GatesOptions {
 /** The part of {@link GatesOptions} config.json decides. */
 export type ConfigGateOptions = Pick<
 	GatesOptions,
-	"ompExecutable" | "ompProfile" | "offsiteConfigured" | "discordConfigured" | "dailyCap" | "hostSessionCeiling"
+	| "ompExecutable"
+	| "ompProfile"
+	| "offsiteConfigured"
+	| "discordConfigured"
+	| "discordChannelIds"
+	| "dailyCap"
+	| "hostSessionCeiling"
 >;
 
 /**
@@ -121,14 +135,15 @@ export function gateOptionsFromConfig(
 					"agent" | "ompExecutable" | "ompProfile" | "offsite" | "costCap" | "hostSessionCeiling" | "timezone"
 				>
 		  > & {
-				/** Only whether `discord` is there is read (the dashboard's config carries a partial `channels`). */
-				channels?: { discord?: object | undefined } | undefined;
+				/** Only `discord` presence and configured channel ids are read (the dashboard's config carries a partial `channels`). */
+				channels?: { discord?: Partial<DiscordChannelConfig> | undefined } | undefined;
 		  })
 		| undefined,
 	timezone: string | undefined = config?.timezone,
 ): ConfigGateOptions {
 	if (config === undefined) return {};
 	const dailyUsd = config.costCap?.dailyUsd;
+	const discordChannelIds = configuredDiscordChannelIds(config.channels?.discord);
 	return {
 		...((config.agent ?? "omp") === "omp" && config.ompExecutable !== undefined
 			? { ompExecutable: config.ompExecutable }
@@ -136,6 +151,7 @@ export function gateOptionsFromConfig(
 		...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
 		offsiteConfigured: config.offsite !== undefined,
 		discordConfigured: config.channels?.discord !== undefined,
+		...(discordChannelIds.length > 0 ? { discordChannelIds } : {}),
 		hostSessionCeiling: config.hostSessionCeiling ?? DEFAULT_HOST_SESSION_CEILING,
 		...(dailyUsd === undefined || timezone === undefined ? {} : { dailyCap: { usd: dailyUsd, timezone } }),
 	};
@@ -159,7 +175,12 @@ const LEDGER_GATES = [
 
 // Ledger gates plus `cost_cap` and `ledger_unreadable`: the names the sweep drops from `unevaluated` when a sweep opens
 // `ledger_unreadable` — absent ledger gates were never judged, not removed.
-export const LEDGER_GATE_NAMES = new Set<string>([...LEDGER_GATES, "cost_cap", "ledger_unreadable"]);
+export const LEDGER_GATE_NAMES = new Set<string>([
+	...LEDGER_GATES,
+	"discord_channels_unreadable",
+	"cost_cap",
+	"ledger_unreadable",
+]);
 
 /** Every known gate `collectGates` can emit; the dashboard's `gateText` must have a real label for each. */
 export const GATE_NAMES = [
@@ -169,6 +190,7 @@ export const GATE_NAMES = [
 	"offsite_age",
 	"sweep_stalled",
 	"discord_disconnected",
+	"discord_channels_unreadable",
 	"omp_runtime",
 	"frozen",
 	"ledger_unreadable",
@@ -406,9 +428,16 @@ export function collectGates(options: GatesOptions): Gate[] {
 	gates.push(diskGate(diskPaths, options.statfs));
 	gates.push(hostPressureGate(options.hostLoad));
 
+	const discordChannelIds =
+		options.discordConfigured === true &&
+		options.discordChannelIds !== undefined &&
+		options.discordChannelIds.length > 0
+			? [...new Set(options.discordChannelIds)]
+			: [];
 	const dbPath = join(homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) {
 		for (const name of LEDGER_GATES) gates.push(unknownGate(name, "db=missing"));
+		if (discordChannelIds.length > 0) gates.push(unknownGate("discord_channels_unreadable", "db=missing"));
 		if (options.dailyCap !== undefined) gates.push(unknownGate("cost_cap", "db=missing"));
 		return gates;
 	}
@@ -577,6 +606,39 @@ export function collectGates(options: GatesOptions): Gate[] {
 			? scalar(db, `SELECT COUNT(*) AS n FROM inbound_conflicts WHERE created_at > ${conflictSince}`)
 			: 0;
 		ledger.push(gate("inbound_identity_conflicts", false, `last24h=${conflicts}`));
+
+		// Configured Discord text channels quarantined by backfill as unreadable (10003/50001).
+		if (discordChannelIds.length > 0) {
+			if (
+				!hasTable(db, "slack_cursors") ||
+				!columnExists(db, "slack_cursors", "cursor_key") ||
+				!columnExists(db, "slack_cursors", "last_ts")
+			) {
+				ledger.push(gate("discord_channels_unreadable", false, "schema=old"));
+			} else {
+				const keys = discordChannelIds.map(discordQuarantineKey);
+				const rows = db
+					.query(`SELECT cursor_key, last_ts FROM slack_cursors WHERE cursor_key IN (${keys.map(() => "?").join(",")})`)
+					.all(...keys) as Array<{ cursor_key: string; last_ts: string }>;
+				const active: string[] = [];
+				for (const row of rows) {
+					const at = Number(row.last_ts);
+					if (Number.isFinite(at) && windowNow - at < DISCORD_QUARANTINE_RETRY_MS) {
+						active.push(row.cursor_key.slice(DISCORD_QUARANTINE_PREFIX.length));
+					}
+				}
+				active.sort();
+				ledger.push(
+					gate(
+						"discord_channels_unreadable",
+						active.length > 0,
+						active.length > 0
+							? `unreadable=${active.length} channels=${active.slice(0, 5).join(",")}`
+							: `unreadable=0 checked=${discordChannelIds.length}`,
+					),
+				);
+			}
+		}
 
 		// The daily cost ceiling (`costCap.dailyUsd`): open while today's spend has reached it (a warning only, nothing is
 		// stopped). A ledger without the table (a daemon that never finished a turn) reads as zero spend.

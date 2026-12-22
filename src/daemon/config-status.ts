@@ -3,6 +3,7 @@
 
 import { createHash } from "node:crypto";
 import type { ChannelAdapter } from "../channel/adapter";
+import { configuredDiscordChannelIds } from "../channel/backfill";
 import { type JabbuConfig, loadConfig } from "../config";
 import type { ChatPlatform } from "../core/origin-key";
 import type { Logger } from "../log";
@@ -103,6 +104,13 @@ export function runConfigReload(deps: ConfigReloadDeps, trigger: ReloadTrigger):
 		step("escalationChannelId", () => deps.broker?.setEscalationChannel({ discord: discord?.escalationChannelId }));
 		// The reload-carried Discord policy: `channels.discord`'s connection keys plus the top-level peer hop cap.
 		step("channels.discord", () => deps.adapters.get("discord")?.setChannelPolicy(discordPolicyOf(plan.next)));
+		const channelIds = configuredDiscordChannelIds(discord);
+		if (channelIds.length > 0) {
+			step("channels.discord.quarantine", () => {
+				const cleared = deps.adapters.get("discord")?.recheckUnreadableChannels?.(channelIds) ?? 0;
+				if (cleared > 0) deps.log.info("discord_quarantine_recheck", { trigger, cleared, channels: channelIds.length });
+			});
+		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		const partial = deps.current() !== current;

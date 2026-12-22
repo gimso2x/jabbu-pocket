@@ -417,6 +417,12 @@ export class DiscordAdapter implements ChannelAdapter {
 	recover = (): void => this.#recovery?.trigger();
 	/** Resolves once no recovery pass runs or waits (tests, shutdown). */
 	recoveryIdle = (): Promise<void> => this.#recovery?.waitForIdle() ?? Promise.resolve();
+	/** Clears quarantine for the named channels (or all known targets) and triggers recovery if any were cleared. */
+	recheckUnreadableChannels = (channelIds?: readonly string[]): number => {
+		const cleared = this.#recovery?.clearQuarantine(channelIds) ?? 0;
+		if (cleared > 0) this.recover();
+		return cleared;
+	};
 	/** Config reload: `peerHopLimit`, Discord's `channels.discord` policy keys, and `/preset` slash choices apply live. */
 	setChannelPolicy(policy: ChannelPolicy): void {
 		const prevChoices = presetChoices(this.#slash.presets);

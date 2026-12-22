@@ -54,6 +54,8 @@ export interface ChannelAdapter {
 	recover(): void;
 	/** Resolves once no recovery pass runs or waits; absent where nothing waits on it (only Discord's is awaited). */
 	recoveryIdle?(): Promise<void>;
+	/** Clears unreadable-channel quarantine for the given IDs (or all known targets) and triggers recovery if cleared. */
+	recheckUnreadableChannels?(channelIds?: readonly string[]): number;
 	resumeTyping?(threadRef: string): void;
 	/** A follow-up of the thread closed while no turn runs: re-derive its title word (Discord only). */
 	settleThread?(threadRef: string): Promise<void>;

@@ -2,6 +2,8 @@
 import {
 	BOOTSTRAP_LOOKBACK_MS,
 	countsTowardDeadLetter,
+	DISCORD_QUARANTINE_RETRY_MS,
+	discordQuarantineKey,
 	MAX_MESSAGE_ATTEMPTS,
 	MAX_PAGES,
 	SingleFlightBackfill,
@@ -33,14 +35,8 @@ export function discordSentAt(platformMessageId: string): number | undefined {
 	return at === undefined || Number.isNaN(at) ? undefined : at;
 }
 
-/**
- * Ledger row holding the epoch ms a channel was quarantined at, so a deleted or left channel is not read again on
- * every daemon restart. Not under the `dc:` prefix: it is not a watermark.
- */
-export const discordQuarantineKey = (channelId: string): string => `bfq:dc:${channelId}`;
-
 /** A quarantined channel is read again once a day, so a restored channel or re-invited bot comes back by itself. */
-export const QUARANTINE_RETRY_MS = 24 * 60 * 60 * 1000;
+export const QUARANTINE_RETRY_MS = DISCORD_QUARANTINE_RETRY_MS;
 
 export interface BackfillCursors {
 	getCursor(key: string): string | undefined;
@@ -98,6 +94,23 @@ export class DiscordBackfill extends SingleFlightBackfill {
 
 	protected failed(err: unknown): void {
 		this.#deps.log.error("discord_backfill_failed", { ...errorFields(err) });
+	}
+
+	/** Clears unreadable-channel quarantine for `channelIds` (or all known targets); returns the count cleared. */
+	clearQuarantine(channelIds?: readonly string[]): number {
+		const targets =
+			channelIds !== undefined
+				? new Set(channelIds)
+				: new Set([...this.#quarantined.keys(), ...this.#deps.targets().map((t) => t.channelId)]);
+		let cleared = 0;
+		for (const channelId of targets) {
+			const key = discordQuarantineKey(channelId);
+			const inMemory = this.#quarantined.delete(channelId);
+			const inLedger = this.#deps.cursors.getCursor(key) !== undefined;
+			if (inLedger) this.#deps.cursors.deleteCursor(key);
+			if (inMemory || inLedger) cleared += 1;
+		}
+		return cleared;
 	}
 
 	protected async pass(): Promise<void> {

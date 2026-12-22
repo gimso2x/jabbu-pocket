@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Discord 설정 채널 읽기 불가 게이트·즉시 복구: 읽기 권한 부족 등으로 백필 격리된 설정 채널을 감지하는 `discord_channels_unreadable` 건강 게이트(총 21개)를 추가하고, `jabbu-pocket reload` 실행 시 변경이 없어도 설정 채널의 백필 격리를 바로 해제해 누락 메시지를 다시 읽도록 했습니다.
+
 - RPC 실시간 상태(`todo_updated`·`loop_updated`·`!status`): `eval` 셀·`/todo`·`set_todos`가 보낸 `todo_updated` 이벤트를 진행 상태 메시지에 바로 반영합니다(stall 시계는 연장하지 않음). `loop_updated` 수신 시 `IdleVersion`이 올라가 낡은 settled 스냅샷 오판을 막고, 활성 `/goal`·`/loop`가 있으면 `!status` 대화 상태에 한 줄로 표시합니다.
 - 모니터 안전성·실패 분류: 도구를 1회 이상 실행한 모니터 턴이 실패하면 중복 부작용을 막기 위해 자동 재시도 없이 1회차에 `failed_no_retry`로 멈춥니다. 공급자 거절·콘텐츠 필터는 `provider_refusal`로 분류해 `!new` 새 세션 안내를 표시하고 모니터 재시도를 생략합니다.
 - `/skill:` 요청과 omp 안내 구분: omp가 요청에 붙이는 안내를 오너 요청으로 잘못 봐서, 재시작 때 이미 전달된 요청을 불명으로 두거나 도구 없이 실패한 요청을 닫지 못할 수 있었습니다. 이제 안내는 세지 않습니다. 세션 보기·저장 세션 미리보기·비용 제목·대화 탭·흐름 화면·`lanes attach` 턴 수·스킬 회고 요약에는 `/skill:` 요청이 보낸 글 그대로 나옵니다(스킬 전문은 나오지 않습니다).
