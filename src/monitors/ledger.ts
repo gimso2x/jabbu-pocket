@@ -949,7 +949,7 @@ export class MonitorLedger implements MonitorSettlement {
 	settleFailed(
 		eventId: number,
 		error: string,
-		options: { retry?: boolean; minDelayMs?: number } = {},
+		options: { retry?: boolean; minDelayMs?: number; toolsMayHaveRun?: boolean } = {},
 	): SettleFailure | undefined {
 		const settled = this.#db.transaction((): SettleFailure | undefined => {
 			const event = this.getEvent(eventId);
@@ -968,6 +968,7 @@ export class MonitorLedger implements MonitorSettlement {
 				timezone,
 				...(options.retry === undefined ? {} : { retry: options.retry }),
 				...(options.minDelayMs === undefined ? {} : { minDelayMs: options.minDelayMs }),
+				...(options.toolsMayHaveRun === undefined ? {} : { toolsMayHaveRun: options.toolsMayHaveRun }),
 			});
 			const stage = backoff === undefined ? "failed_no_retry" : "failed";
 			this.#db

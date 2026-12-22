@@ -1654,7 +1654,11 @@ export class OriginMailbox {
 				this.#logTurnFailed(rawReason);
 				if (classifyFailure(rawReason).kind === "context_overflow") this.#compaction.noteOverflow(this.#deps);
 				const notice = noticeWithProgress(failedNotice(rawReason, turn.peer, this.#threadSource()), turn);
-				store.recordTurnFailure({ ...base, notice }, classifyFailure(rawReason).kind);
+				const toolsMayHaveRun = turn.progress.tools > 0;
+				store.recordTurnFailure(
+					{ ...base, notice, ...(toolsMayHaveRun ? { toolsMayHaveRun: true } : {}) },
+					classifyFailure(rawReason).kind,
+				);
 				// A spend brake, not a breakage: the notice carries the reason, the failure run stays as it was.
 				if (!rawReason.startsWith(COST_CAP_STOP_PREFIX)) {
 					this.#noteQuotaErrorIfLimit(turn.threadRef, rawReason, turn.model);
@@ -1726,7 +1730,17 @@ export class OriginMailbox {
 					failedNotice(codeReason, turn.peer, this.#threadSource(), classifyReason),
 					turn,
 				);
-				store.recordTurnFailure({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, notice }, "omp_exited");
+				const toolsMayHaveRun = turn.progress.tools > 0;
+				store.recordTurnFailure(
+					{
+						originKey,
+						opRef: turn.opRef,
+						threadRef: turn.threadRef,
+						notice,
+						...(toolsMayHaveRun ? { toolsMayHaveRun: true } : {}),
+					},
+					"omp_exited",
+				);
 				this.#noteQuotaErrorIfLimit(turn.threadRef, classifyReason, turn.model);
 				await this.#noteTurnFailure(turn.threadRef, codeReason);
 			}

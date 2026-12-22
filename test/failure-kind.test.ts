@@ -1083,3 +1083,29 @@ describe("notifyProviderLimit scope separation", () => {
 		}
 	});
 });
+
+describe("classifyFailure: provider_refusal", () => {
+	test.each([
+		"omp run ended with stopReason refusal",
+		"omp run ended with stopReason content_filter",
+		"Provider finish_reason: content_filter",
+		"incomplete: content_filter",
+		"Request was blocked by content filters",
+		"Message flagged by safety filters",
+		"Refusal (cyber): policy",
+	])("classifies %s as provider_refusal with !new guidance", (msg) => {
+		expect(classifyFailure(msg)).toEqual({ kind: "provider_refusal" });
+		expect(ownerFailureTail(msg)).toContain("!new");
+		expect(ownerFailureTail(msg)).toContain("자동 재전송 안 함");
+		expect(toolFreeFailureTail(msg)).toContain("!new");
+		expect(toolFreeFailureTail(msg)).toContain("자동 재전송 안 함");
+	});
+
+	test.each([
+		["prompt fingerprint refused", "unknown"],
+		["401 unauthorized", "auth"],
+		["429 rate limit exceeded", "provider_limit"],
+	] as const)("keeps %s as %s", (msg, expected) => {
+		expect(classifyFailure(msg).kind).toBe(expected);
+	});
+});

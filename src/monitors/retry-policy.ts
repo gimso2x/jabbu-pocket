@@ -15,9 +15,9 @@ function extractMonitorFailureCore(error: string): string {
 
 /**
  * Decides the retry delay (ms) for a failed monitor event, or `undefined` when it must settle terminally as
- * `failed_no_retry`. Permanent errors (`auth`, `model_rejected`, `payload_too_large`, billing exhaustion) end
- * immediately unless `retry: true` is explicitly passed; `provider_limit` reset hints extend the base backoff up to
- * `MONITOR_RESET_BACKOFF_CAP_MS`.
+ * `failed_no_retry`. Permanent errors (`auth`, `model_rejected`, `payload_too_large`, `provider_refusal`, billing
+ * exhaustion) and turns where tools may have run (`toolsMayHaveRun: true`) end immediately unless `retry: true` is
+ * explicitly passed; `provider_limit` reset hints extend the base backoff up to `MONITOR_RESET_BACKOFF_CAP_MS`.
  */
 export function monitorRetryDelayMs(input: {
 	error: string;
@@ -27,6 +27,7 @@ export function monitorRetryDelayMs(input: {
 	timezone: string;
 	retry?: boolean;
 	minDelayMs?: number;
+	toolsMayHaveRun?: boolean;
 }): number | undefined {
 	if (input.retry === false) return undefined;
 	const core = extractMonitorFailureCore(input.error);
@@ -35,8 +36,9 @@ export function monitorRetryDelayMs(input: {
 		classified.kind === "auth" ||
 		classified.kind === "model_rejected" ||
 		classified.kind === "payload_too_large" ||
+		classified.kind === "provider_refusal" ||
 		(classified.kind === "provider_limit" && isBillingExhausted(core));
-	if (input.retry !== true && permanent) return undefined;
+	if (input.retry !== true && (input.toolsMayHaveRun === true || permanent)) return undefined;
 	const base = input.baseBackoffs[input.attempts - 1];
 	if (base === undefined) return undefined;
 	const explicitMin =
