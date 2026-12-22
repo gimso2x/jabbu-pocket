@@ -111,6 +111,7 @@ import {
 	type ActiveTurn,
 	DEFAULT_ESCALATE_AFTER,
 	failureSign,
+	inDrainOrder,
 	isAutoFollowupRow,
 	isAutonomousRow,
 	isModelFailureSign,
@@ -905,7 +906,7 @@ export class OriginMailbox {
 		else await this.#drain();
 	}
 
-	/** Dispatch pending rows in arrival order; unsteerable rows wait and block later ones (`followup` waits for idle). */
+	/** Dispatch pending rows in arrival order (`inDrainOrder`); unsteerable rows wait and block later ones (`followup` waits for idle). */
 	async #drain(): Promise<void> {
 		const { store, originKey } = this.#deps;
 		// Restart drain or paused lane: pending rows wait, while `!restart` and the read-only `!status` still run now.
@@ -918,7 +919,7 @@ export class OriginMailbox {
 		}
 		// The listed rows are one snapshot and are not re-read: a row another writer takes first (a nested drain, another
 		// process) is skipped by its claim, so a backlog costs one write per row that acts, not a read per row that waits.
-		for (const row of store.listInbound({ originKey, state: "pending" })) {
+		for (const row of inDrainOrder(store.listInbound({ originKey, state: "pending" }))) {
 			// Checked per row so a drain already mid-loop stops too when shutdown flips the flag.
 			if (!this.#acceptingDispatch) return;
 			// A frozen bot's autonomous rows wait without blocking the owner's rows behind them.

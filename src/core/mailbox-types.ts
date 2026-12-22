@@ -101,6 +101,15 @@ export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolea
 	);
 }
 
+/**
+ * Pending rows in the order a drain takes them: a resume row (`cut-<original id>`) stands where its cut turn stood, ahead
+ * of what arrived while the restart held it. Behind them, its "직전 턴" would name a later request's turn.
+ */
+export function inDrainOrder(pending: readonly InboundRow[]): InboundRow[] {
+	const resumes = (row: InboundRow): boolean => row.platformMessageId.startsWith(CONTINUE_ID_PREFIX);
+	return [...pending.filter(resumes), ...pending.filter((row) => !resumes(row))];
+}
+
 export function isProviderLimit(message: string): boolean {
 	return PROVIDER_LIMIT.test(message);
 }
