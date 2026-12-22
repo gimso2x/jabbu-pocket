@@ -9,7 +9,7 @@ import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AGY_ACP_ARGS, AgyAcpClient, watchChildExit } from "../src/omp/agy-acp-client";
 import { AgyOmpDriver, type AgyOmpDriverOptions } from "../src/omp/agy-driver";
 import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-last-answer";
-import { appendTurnChunk, type NoticeScanState } from "../src/omp/agy-notice";
+import { appendTurnChunk, emptyNoticeScan } from "../src/omp/agy-notice";
 import {
 	AGY_TOOL_KEEPALIVE_EVENT,
 	AGY_TOOL_KEEPALIVE_INTERVAL_MS,
@@ -3240,7 +3240,7 @@ describe("agy keeps the old session when the config step after session/new|load 
 });
 
 describe("appendTurnChunk quota-line scan", () => {
-	const fresh = (): NoticeScanState => ({ text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false });
+	const fresh = emptyNoticeScan;
 
 	test("does not rescan an endless numeric retry line, and an over-long retry detail marks the tail dead", () => {
 		const state = fresh();

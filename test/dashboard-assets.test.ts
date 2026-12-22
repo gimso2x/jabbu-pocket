@@ -3,6 +3,57 @@ import { gunzipSync } from "node:zlib";
 import { startDashboardServer } from "../src/dashboard/server";
 import { offSnapshot, runningDaemon } from "./helpers/dashboard-fixtures";
 
+type Drawn = string | { cls: string; href?: string; kids: Drawn[]; append(...k: Drawn[]): void };
+
+/** Runs the page's inline script over a stand-in DOM and returns every element it drew for `snapshot`. */
+async function drawPage(snapshot: unknown): Promise<{ text: (n: Drawn) => string; all: Exclude<Drawn, string>[] }> {
+	const html = await Bun.file(new URL("../src/dashboard/page.html", import.meta.url)).text();
+	const script = /<script>\n([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+	const done = Promise.withResolvers<string>();
+	const element = () => ({
+		cls: "",
+		kids: [] as Drawn[],
+		style: {},
+		set className(value: string) {
+			this.cls = value;
+		},
+		set textContent(value: string) {
+			this.kids = [value];
+		},
+		append(...k: Drawn[]) {
+			this.kids.push(...k);
+		},
+		replaceChildren(...k: Drawn[]) {
+			this.kids = k;
+		},
+		setAttribute() {},
+	});
+	const roots = new Map<string, ReturnType<typeof element>>();
+	const document = {
+		hidden: false,
+		createElement: element,
+		addEventListener() {},
+		getElementById(id: string) {
+			const root = roots.get(id) ?? element();
+			roots.set(id, root);
+			// The script writes the clock last, after a successful draw or a failed one.
+			if (id === "when")
+				Object.defineProperty(root, "textContent", { configurable: true, set: (v: string) => done.resolve(v) });
+			return root;
+		},
+	};
+	new Function("document", "fetch", "setInterval", "console", script)(
+		document,
+		async () => Response.json(snapshot),
+		() => 0,
+		{ error: (error: unknown) => done.reject(error) },
+	);
+	await done.promise;
+	const walk = (n: Drawn): Exclude<Drawn, string>[] => (typeof n === "string" ? [] : [n, ...n.kids.flatMap(walk)]);
+	const text = (n: Drawn): string => (typeof n === "string" ? n : n.kids.map(text).join(""));
+	return { text, all: [...roots.values()].flatMap((root) => walk(root as unknown as Drawn)) };
+}
+
 const ENDPOINTS = [
 	"healthz",
 	"api/snapshot",
@@ -145,9 +196,13 @@ describe("dashboard-assets", () => {
 				const policy = response.headers.get("content-security-policy") ?? "";
 				expect(policy).toContain("default-src 'none'");
 				expect(policy).toContain("connect-src 'self'");
+				expect(policy).toContain("img-src data:");
 				const html = await response.text();
 				expect(html).toContain("api/snapshot?view=page");
 				expect(html).not.toMatch(/\.innerHTML|insertAdjacentHTML|document\.write/);
+				expect(html).toMatch(/<meta name="viewport" content="[^"]*viewport-fit=cover"/);
+				expect(html).toContain("env(safe-area-inset-top)");
+				for (const tag of ["og:title", "og:description", "og:type"]) expect(html).toContain(`property="${tag}"`);
 			}
 			expect(heard).toEqual([]);
 		});
@@ -157,6 +212,56 @@ describe("dashboard-assets", () => {
 			const script = /<script>\n([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
 			expect(script).not.toBe("");
 			expect(() => new Bun.Transpiler({ loader: "js" }).transformSync(script)).not.toThrow();
+		});
+	});
+
+	describe("what the status page draws", () => {
+		const guild = "1500000000000000000";
+		const channel = "1500000000000000001";
+		const thread = "1500000000000000002";
+		const turn = (title: string, originKey: string, threadRef: string) => ({
+			title,
+			originKey,
+			threadRef,
+			column: "done",
+			updatedAt: "2026-11-25T09:00:00+09:00",
+		});
+
+		test("a thread title opens its thread and a channel body title opens its channel", async () => {
+			const page = await drawPage({
+				...SNAPSHOT,
+				discordGuild: guild,
+				turns: {
+					ok: true,
+					threads: [
+						turn("in a thread", `discord:discord/ch/${channel}/t/${thread}`, `${channel}:${thread}`),
+						turn("in the channel", `discord:discord/ch/${channel}`, `${channel}:-`),
+						turn("in a DM", `discord:discord/dm/${channel}`, `${channel}:-`),
+					],
+				},
+			});
+			const href = (title: string) => page.all.find((n) => n.href !== undefined && page.text(n).includes(title))?.href;
+			expect([href("in a thread"), href("in the channel"), href("in a DM")]).toEqual([
+				`https://discord.com/channels/${guild}/${thread}`,
+				`https://discord.com/channels/${guild}/${channel}`,
+				`https://discord.com/channels/@me/${channel}`,
+			]);
+		});
+
+		test("unread and absent sections and a switched-off server still draw, without the error text", async () => {
+			const off = { ok: false, error: "raw-read-error" };
+			const broken = offSnapshot({}, off as { ok: false; error: string });
+			for (const extra of [
+				{},
+				{ usageLimits: off, dispatchPool: off, costLedger: off, peerHealth: off },
+				{ dispatchPool: { ok: true, nodes: [{ host: "spare", reachable: false }] } },
+			]) {
+				const page = await drawPage({ ...broken, ...extra });
+				const shown = page.all.map(page.text).join("\n");
+				expect(shown).toContain("읽지 못한 항목: 대화, 승인, 경보, 예약, 작업");
+				expect(shown).not.toContain("raw-read-error");
+				if (extra.dispatchPool?.ok) expect(shown).toContain("꺼져 있음");
+			}
 		});
 	});
 

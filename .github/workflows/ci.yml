@@ -402,5 +402,8 @@ jobs:
           E2E_RESULT: ${{ needs.e2e-omp-mock.result }}
           DASHBOARD_SMOKE_RESULT: ${{ needs.dashboard-smoke.result }}
         run: |
-          test "$TEST_RESULT" = success && test "$STATIC_RESULT" = success && test "$E2E_RESULT" = success
+          # 한 줄에 하나씩: `bash -e`는 `&&` 왼쪽의 실패로 멈추지 않는다.
+          test "$TEST_RESULT" = success
+          test "$STATIC_RESULT" = success
+          test "$E2E_RESULT" = success
           test "$DASHBOARD_SMOKE_RESULT" = success

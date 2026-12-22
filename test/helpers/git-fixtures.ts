@@ -35,6 +35,9 @@ writeFileSync(
 		"\tfsmonitor = false",
 		"[advice]",
 		"\tdetachedHead = false",
+		// `git commit` would leave a background `git maintenance` whose lock file vanishes under `copyRepo`.
+		"[maintenance]",
+		"\tauto = false",
 		"",
 	].join("\n"),
 );

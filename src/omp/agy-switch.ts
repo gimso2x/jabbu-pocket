@@ -1,7 +1,7 @@
 import type { Logger } from "../log";
 import type { AgyAccountEntry, AgyAccountPool } from "./agy-account-pool";
 import { type AcpMcpServerHttp, type AcpTimers, type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
-import type { NoticeScanState } from "./agy-notice";
+import { emptyNoticeScan, type NoticeScanState } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Resume from "./agy-resume";
 import type { AgyToolKeepaliveOptions } from "./agy-tool-keepalive";
@@ -106,10 +106,7 @@ export function createPendingTurn(opRef: string, originalPrompt: string, entrySt
 		entryStartIndex,
 		midTurnResumes: 0,
 		usage: { calls: 0, input: 0, cacheRead: 0, output: 0, rotated: false },
-		text: "",
-		lastNewline: -1,
-		quotaScanFrom: 0,
-		quotaLineDead: false,
+		...emptyNoticeScan(),
 		settled: Promise.withResolvers<void>(),
 		promptReplied: Promise.withResolvers<void>(),
 		finished: false,
