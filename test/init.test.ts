@@ -407,7 +407,7 @@ describe("units", () => {
 		for (const [name, command] of [
 			["jabbu.service", "daemon"],
 			["jabbu-backup.service", "backup"],
-			["jabbu-gc.service", "gc"],
+			["jabbu-gc.service", "gc --after-backup"],
 			["jabbu-dashboard.service", "dashboard"],
 		] as const) {
 			// `--no-env-file`: the daemon took `~/.env` in through Bun's automatic loading and handed it to every omp
@@ -419,9 +419,12 @@ describe("units", () => {
 		expect(units.get("jabbu.service")?.split("\n")).toEqual(
 			expect.arrayContaining(["KillMode=mixed", "TimeoutStopSec=90"]),
 		);
-		// r34 F1: gc must pull the backup into the same transaction (After= alone orders
-		// nothing when no backup job is running), so it never prunes what was not just backed up.
-		expect(units.get("jabbu-gc.service")).toContain("\nRequires=jabbu-backup.service\n");
+		// r34 F1: gc never prunes what was not just backed up. `--after-backup` keeps that; Requires= would run the
+		// backup a second time every day. The timeout covers a backup and off-site copy that gc makes itself.
+		expect(units.get("jabbu-gc.service")).not.toContain("Requires=");
+		expect(units.get("jabbu-gc.service")?.split("\n")).toEqual(
+			expect.arrayContaining(["After=jabbu-backup.service", "TimeoutStartSec=20min"]),
+		);
 		const path =
 			units
 				.get("jabbu.service")
@@ -492,8 +495,12 @@ describe("units", () => {
 			expect(units.get(name)?.split("\n")).toContain(`Environment=JABBU_HOME=${jabbuHome}`);
 		}
 		expect(units.get("jabbu-tteok.service")).toContain("Description=jabbu-tteok (chat bot");
-		expect(units.get("jabbu-tteok-gc.service")).toContain("\nAfter=jabbu-tteok-backup.service\n");
-		expect(units.get("jabbu-tteok-gc.service")).toContain("\nRequires=jabbu-tteok-backup.service\n");
+		const gcUnit = units.get("jabbu-tteok-gc.service");
+		expect(gcUnit).not.toContain("Requires=");
+		expect(gcUnit).toMatch(/^ExecStart=.* gc --after-backup$/m);
+		expect(gcUnit?.split("\n")).toEqual(
+			expect.arrayContaining(["After=jabbu-tteok-backup.service", "TimeoutStartSec=20min"]),
+		);
 		expect(units.get("jabbu-tteok-backup.timer")).toContain("Description=jabbu-tteok daily backup timer");
 	});
 
@@ -629,7 +636,7 @@ describe("units", () => {
 		// `@BUN@ @REPO_DIR@` would drop it, and the field list below names every service template on disk.
 		for (const name of SERVICES) {
 			const template = readFileSync(join(REPO, "packaging", name), "utf8");
-			expect(template).toMatch(/^ExecStart=@BUN@ --no-env-file @REPO_DIR@\/src\/main\.ts \S+$/m);
+			expect(template).toMatch(/^ExecStart=@BUN@ --no-env-file @REPO_DIR@\/src\/main\.ts \S/m);
 			const text = renderUnit(name, template, { bun: "/opt/bun", repoDir: "/srv/repo", home: "/home/a" });
 			expect(text).toContain("\nExecStart=/opt/bun --no-env-file /srv/repo/src/main.ts ");
 			expect(text).not.toContain("--no-env-file --no-env-file");

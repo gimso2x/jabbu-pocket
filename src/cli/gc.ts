@@ -1,15 +1,44 @@
+import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { readStamp } from "../ops/backup";
 import { DEFAULT_SESSION_RETENTION_DAYS, gcSessions } from "../ops/gc";
-import { hasHomeDatabase, loadConfigIfPresent } from "./home-config";
+import { backupCommand } from "./backup";
+import { hasHomeDatabase, loadConfigIfPresent, lstatSafe } from "./home-config";
 
-/** `jabbu-pocket gc [--dry-run]`: removes what the retention windows have outlived and prints one line per removal. */
+/** How old the last backup may be for `gc --after-backup` to prune on it; the timers run 15 minutes apart. */
+const FRESH_BACKUP_MS = 60 * 60 * 1000;
+
+/** Whether the last backup is recent, not dated in the future, and its files are still there. */
+function justBackedUp(homeDir: string, now: number): boolean {
+	const backupsDir = join(homeDir, "backups");
+	const stamp = readStamp(backupsDir);
+	if (stamp?.file === undefined) return false;
+	const ageMs = now - stamp.ts.getTime();
+	if (ageMs < 0 || ageMs > FRESH_BACKUP_MS) return false;
+	// A home with nothing to bundle stamps no `bundle=`: that backup is complete without one.
+	const files = stamp.bundle === undefined ? [stamp.file] : [stamp.file, stamp.bundle];
+	return files.every((name) => lstatSafe(join(backupsDir, name))?.isFile() === true);
+}
+
+/**
+ * `jabbu-pocket gc [--dry-run]`: removes what the retention windows have outlived and prints one line per removal.
+ * `--after-backup` (the systemd unit's flag) prunes only what was just backed up: without a fresh backup it makes one
+ * first, and when that fails it deletes nothing and returns the backup's exit code.
+ */
 export async function gcCommand(args: string[], homeDir: string): Promise<number> {
-	const { values } = parseArgs({ args, options: { "dry-run": { type: "boolean" } } });
+	const { values } = parseArgs({
+		args,
+		options: { "dry-run": { type: "boolean" }, "after-backup": { type: "boolean" } },
+	});
 	if (!hasHomeDatabase("gc", homeDir)) return 1;
 	const dryRun = values["dry-run"] === true;
 	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
 	const retentionDays = config?.sessionRetentionDays ?? DEFAULT_SESSION_RETENTION_DAYS;
 	const now = Date.now();
+	if (values["after-backup"] === true && !dryRun && !justBackedUp(homeDir, now)) {
+		const code = await backupCommand([], homeDir);
+		if (code !== 0) return code;
+	}
 	const result = gcSessions({ homeDir, retentionDays, now, dryRun });
 	const verb = dryRun ? "would_remove" : "removed";
 	for (const path of result.removed) process.stdout.write(`gc ${verb} path=${path}\n`);
