@@ -1,34 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	statSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import type { LaneRisk } from "../src/lane-meta-deps";
 import type { AutoLandPolicy } from "../src/lanes/auto-land-policy";
-import { type LandLane, laneLandBlockers, QA_FAIL, QA_MISSING } from "../src/lanes/land";
-import { parseQaVerdict } from "../src/lanes/qa";
-import {
-	cleanQaWorktrees,
-	createOvnfsRunner,
-	createQaCopy,
-	defaultOvnfsBin,
-	OVNFS_MARKER_SUFFIX,
-	type OvnfsRunner,
-	removeQaCopy,
-	resolveOvnfsRunner,
-} from "../src/lanes/qa-copy";
+import { type LandLane, laneLandBlockers } from "../src/lanes/land";
 import {
 	ISOLATION_OVERLAY_YAML,
 	isolationPaths,
@@ -43,8 +19,8 @@ import {
 	reviewPrompt,
 } from "../src/lanes/review";
 import { bootRuntime, overlayHash } from "../src/lanes/runtime";
-import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
-import { createLogger, type Logger } from "../src/log";
+import { defaultGit, type GitRunner } from "../src/lanes/verify";
+import { createLogger } from "../src/log";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { byteLength, redact } from "../src/redact";
 import type { LaneRow } from "../src/store/lane-rows";
@@ -61,7 +37,7 @@ import {
 	rootIdOf,
 	useLaneWorld,
 } from "./helpers/lane-fixtures-a";
-import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import type { LaneHarness } from "./helpers/lane-harness";
 
 describe("lane-review", () => {
 	// The independent review before a lane's auto-merge. Git is real (temp
@@ -98,13 +74,11 @@ describe("lane-review", () => {
 		fakeRunner(() => ({ code: 0, stdout, timedOut: false, ...over }));
 
 	const reviewsDir = (): string => join(home.dir, "reviews");
-	const qaDir = (): string => join(home.dir, "qa-worktrees");
-
-	/** A lane harness with `run` as the reviewer (closed after the test); `qa` gives it the QA copies' directory. */
+	/** A lane harness with `run` as the reviewer (closed after the test). */
 	function harness(
 		run: ProcessRunner,
 		policy: AutoLandPolicy | undefined,
-		extra: { git?: GitRunner; land?: LandLane; qa?: boolean; laneBusy?: () => boolean } = {},
+		extra: { git?: GitRunner; land?: LandLane; laneBusy?: () => boolean } = {},
 	): LaneHarness {
 		const h = world.harness({
 			...(extra.land === undefined ? {} : { land: extra.land }),
@@ -117,7 +91,6 @@ describe("lane-review", () => {
 				run,
 				...(extra.git === undefined ? {} : { git: extra.git }),
 			},
-			...(extra.qa === true ? { qaWorktreesDir: qaDir() } : {}),
 		});
 		return h;
 	}
@@ -128,12 +101,12 @@ describe("lane-review", () => {
 	async function closedLane<P extends AutoLandPolicy | undefined>(
 		run: ProcessRunner,
 		policyOf: (repo: string) => P,
-		opts: { git?: GitRunner; qa?: boolean; settle?: boolean; risk?: LaneRisk; title?: string } = {},
+		opts: { git?: GitRunner; settle?: boolean; risk?: LaneRisk; title?: string } = {},
 	) {
 		const repo = makeRepo(repos);
 		const counted = countingLand();
 		const policy = policyOf(repo);
-		const h = harness(run, policy, { land: counted.land, git: opts.git, qa: opts.qa });
+		const h = harness(run, policy, { land: counted.land, git: opts.git });
 		return { repo, counted, policy, h, ...(await closeLane(h, repo, opts.settle, opts.risk, opts.title)) };
 	}
 
@@ -585,286 +558,15 @@ describe("lane-review", () => {
 			] as const) {
 				writeFileSync(join(reviewsDir(), `${id}-${s}.diff`), "x");
 				writeFileSync(join(reviewsDir(), `${id}-${s}.omp.yml`), "x");
-				writeFileSync(join(reviewsDir(), `${id}-${s}.qa.omp.yml`), "x");
 				mkdirSync(join(reviewsDir(), `${id}-${s}.cwd`, "sub"), { recursive: true });
 				writeFileSync(join(reviewsDir(), `${id}-${s}.cwd`, "sub", "f"), "x");
 			}
 			expect((await h.manager.discard(lane.name)).handled).toBe(true);
 			expect(requireLane(h, lane.name).meta.land?.state).toBe("discarded");
 			expect(readdirSync(reviewsDir()).sort()).toEqual(
-				[
-					`foo-bar-${otherSha}.diff`,
-					`foo-bar-${otherSha}.omp.yml`,
-					`foo-bar-${otherSha}.qa.omp.yml`,
-					`foo-bar-${otherSha}.cwd`,
-				].sort(),
+				[`foo-bar-${otherSha}.diff`, `foo-bar-${otherSha}.omp.yml`, `foo-bar-${otherSha}.cwd`].sort(),
 			);
 			expect(readFileSync(join(reviewsDir(), `foo-bar-${otherSha}.cwd`, "sub", "f"), "utf8")).toBe("x");
-		});
-	});
-
-	describe("run QA after the review", () => {
-		const QA_MODEL = "zai/test-qa:high";
-		const CLEAR = "스펙 충족\nCONFIDENCE: 0.90\nVERDICT: CLEAR";
-		const isQa = (call: ReviewCall): boolean => argOf(call.cmd, "--model") === QA_MODEL;
-		const pass = (finding = "bun test 통과"): RunProcessResult => ({
-			code: 0,
-			stdout: `실행함\n${JSON.stringify({ verdict: "PASS", findings: [finding] })}`,
-			timedOut: false,
-		});
-
-		function qaOverlay(): string {
-			const path = join(home.dir, "qa.omp.yml");
-			writeFileSync(path, "modelRoles:\n  default: zai/test-qa:high\n");
-			return path;
-		}
-
-		/** Review (confident band up to L3) and QA from L3, as the primary bot will set them after the merge. */
-		function qaPolicy(repo: string, withQa = true): AutoLandPolicy {
-			return {
-				repos: [repo],
-				maxRisk: "L2",
-				review: { ...REVIEW, confident: { maxRisk: "L3", minConfidence: 0.8 } },
-				...(withQa ? { qa: { minRisk: "L3" as const, overlay: qaOverlay(), model: QA_MODEL, timeoutMs: 60_000 } } : {}),
-			};
-		}
-
-		/** Linked worktrees of `repo` as `git worktree list` names them. */
-		const worktreeList = (repo: string): string => git(repo, "worktree", "list", "--porcelain");
-		const leftCopies = (): string[] => (existsSync(qaDir()) ? readdirSync(qaDir()) : []);
-
-		test("AC-1·AC-5·AC-6: an L3 lane is reviewed, then QA'd once in a detached copy of its sha; PASS frees it and it lands", async () => {
-			const repo = makeRepo(repos);
-			const order: string[] = [];
-			let atQa: { exists: boolean; head: string; laneHead: string; laneStatus: string } | undefined;
-			let h: LaneHarness | undefined;
-			const fake = fakeRunner((call) => {
-				if (!isQa(call)) {
-					order.push("review");
-					return { code: 0, stdout: CLEAR, timedOut: false };
-				}
-				order.push("qa");
-				const cwd = call.opts.cwd ?? "";
-				const laneWorktree = h?.store.listLanes()[0]?.meta.worktree ?? "";
-				atQa = {
-					exists: existsSync(cwd),
-					head: git(cwd, "rev-parse", "HEAD"),
-					laneHead: git(laneWorktree, "rev-parse", "HEAD"),
-					laneStatus: git(laneWorktree, "status", "--porcelain"),
-				};
-				return pass();
-			});
-			const counted = countingLand();
-			const policy = qaPolicy(repo);
-			h = harness(fake.run, policy, { land: counted.land, qa: true });
-			const { lane, sha } = await closeLane(h, repo, true, "L3");
-			// AC-5: review → CLEAR → QA → PASS → merge, in one go.
-			expect(order).toEqual(["review", "qa"]);
-			const call = fake.calls.find(isQa) as ReviewCall;
-			const copy = join(qaDir(), `${lane.meta.laneId ?? lane.name}-${sha}`);
-			expect(copy).toBe(join(home.dir, "qa-worktrees", `${lane.meta.laneId ?? lane.name}-${sha}`));
-			expect(call.opts.cwd).toBe(copy);
-			expect(call.opts.timeoutMs).toBe(60_000);
-			// AC-6: --model <qa.model>, the reviewer's isolation overlay and then qa.overlay; the default tools (bash).
-			const at = call.cmd.indexOf("--no-session");
-			expect(call.cmd.slice(at + 1, at + 9)).toEqual([
-				"--config",
-				join(reviewsDir(), `${lane.meta.laneId ?? lane.name}-${sha.slice(0, 12)}.qa.omp.yml`),
-				...ISOLATION_FLAGS,
-				"--config",
-				policy.qa?.overlay ?? "",
-			]);
-			expect(argOf(call.cmd, "--model")).toBe(QA_MODEL);
-			expect(call.cmd).not.toContain("--tools");
-			expect(call.cmd.at(-1)).toContain("a.txt가 있다");
-			// The copy held the claim commit; the lane worktree stayed at it, clean.
-			expect(atQa).toEqual({ exists: true, head: sha, laneHead: sha, laneStatus: "" });
-			const after = requireLane(h, lane.name);
-			expect(after.meta.qa).toMatchObject({ sha, verdict: "PASS", findings: ["bun test 통과"], model: QA_MODEL });
-			expect(after.meta.qa?.runtime).toMatchObject({ head: sha, os: process.platform, arch: process.arch });
-			expect(after.meta.qa?.runtime?.overlay).toMatch(/^[0-9a-f]{16}$/);
-			expect(after.history.some((entry) => entry.event === "qa" && entry.detail === `PASS · ${QA_MODEL}`)).toBe(true);
-			expect(laneLandBlockers(after, policy, true, false)).toEqual([]);
-			expect(counted.calls).toHaveLength(1);
-			expect(after.meta.land?.state).toBe("landed");
-			const cards = cardPosts(h.transport, lane);
-			expect(cards).toHaveLength(1);
-			expect(cards[0]?.content).toContain("🧪 실행 QA(test-qa): PASS");
-			// AC-6: the copy is gone, from disk and from git's worktree list.
-			expect(leftCopies()).toEqual([]);
-			expect(worktreeList(repo)).not.toContain(copy);
-			await h.manager.tick();
-			await h.settle();
-			expect(fake.calls).toHaveLength(2);
-		});
-
-		test.each([
-			["FAIL", { code: 0, stdout: '{"verdict":"FAIL","findings":["bun test 3 fail"]}', timedOut: false }, QA_FAIL],
-			["a timeout", { code: null, stdout: "", timedOut: true }, "실행 QA 확인 불가(시간 초과)"],
-			[
-				"an unparsable last line",
-				{ code: 0, stdout: "다 돌려 봤다\nPASS", timedOut: false },
-				"실행 QA 확인 불가(마지막 줄이 JSON 아님)",
-			],
-		] as const)(
-			"AC-2·AC-6: %s holds the merge, the copy goes, the lane worktree is untouched",
-			async (_name, answer, reason) => {
-				const fake = fakeRunner((call) => (isQa(call) ? { ...answer } : { code: 0, stdout: CLEAR, timedOut: false }));
-				const { h, lane, sha, counted, policy, repo } = await closedLane(fake.run, qaPolicy, { qa: true, risk: "L3" });
-				expect(fake.calls.filter(isQa)).toHaveLength(1);
-				const after = requireLane(h, lane.name);
-				expect(after.meta.qa?.sha).toBe(sha);
-				expect(laneLandBlockers(after, policy, true, false)).toEqual([reason]);
-				expect(counted.calls).toHaveLength(0);
-				expect(after.meta.land?.state).toBe("pending");
-				const cards = cardPosts(h.transport, lane);
-				expect(cards).toHaveLength(1);
-				expect(cards[0]?.content).toContain(`자동 머지 안 함: ${reason}`);
-				expect(leftCopies()).toEqual([]);
-				expect(worktreeList(repo)).not.toContain(join(qaDir(), `${lane.meta.laneId ?? lane.name}-${sha}`));
-				const worktree = after.meta.worktree ?? "";
-				expect(git(worktree, "rev-parse", "HEAD")).toBe(sha);
-				expect(git(worktree, "status", "--porcelain")).toBe("");
-				// One commit is run once: the tick after does not run it again.
-				await h.manager.tick();
-				await h.settle();
-				expect(fake.calls.filter(isQa)).toHaveLength(1);
-			},
-		);
-
-		test.each([
-			["an L2 lane with qa set", "L2" as const, true],
-			["an L3 lane without qa", "L3" as const, false],
-		])("AC-4: %s is never QA'd and lands on its review alone", async (_name, risk, withQa) => {
-			const fake = says(CLEAR);
-			const { h, lane, counted } = await closedLane(fake.run, (repo) => qaPolicy(repo, withQa), { qa: true, risk });
-			expect(fake.calls).toHaveLength(1);
-			expect(fake.calls.filter(isQa)).toHaveLength(0);
-			const after = requireLane(h, lane.name);
-			expect(after.meta.qa).toBeUndefined();
-			expect(counted.calls).toHaveLength(1);
-			expect(cardPosts(h.transport, lane)[0]?.content).not.toContain("실행 QA");
-		});
-
-		test("AC-5: an L4 (unreviewable) lane is neither reviewed nor QA'd and asks for its risk only", async () => {
-			const fake = says(CLEAR);
-			const { h, lane, counted } = await closedLane(fake.run, qaPolicy, { qa: true, risk: "L4" });
-			expect(fake.calls).toHaveLength(0);
-			expect(counted.calls).toHaveLength(0);
-			const text = cardPosts(h.transport, lane)[0]?.content ?? "";
-			expect(text).toContain("자동 머지 안 함: 위험 L4 > L2");
-			expect(text).not.toContain("실행 QA");
-		});
-
-		test.each([
-			["the owner's 머지", "land"],
-			["폐기", "discard"],
-		] as const)("AC-7: %s during the QA aborts it; no receipt is written and the copy goes", async (_name, action) => {
-			const started = Promise.withResolvers<string>();
-			const aborted: boolean[] = [];
-			const fake = fakeRunner((call) => {
-				if (!isQa(call)) return { code: 0, stdout: CLEAR, timedOut: false };
-				const signal = call.opts.signal;
-				// Ends only when the core aborts it (like a long QA run killed by its abort switch).
-				const ended = Promise.withResolvers<RunProcessResult>();
-				signal?.addEventListener("abort", () => {
-					aborted.push(true);
-					ended.resolve({ code: null, stdout: "", timedOut: false });
-				});
-				started.resolve(call.opts.cwd ?? "");
-				return ended.promise;
-			});
-			const { h, lane, repo } = await closedLane(fake.run, qaPolicy, { qa: true, settle: false, risk: "L3" });
-			const copy = await started.promise;
-			expect(existsSync(copy)).toBe(true);
-			const outcome =
-				action === "land" ? await h.manager.requestLand(lane.name, "owner") : await h.manager.discard(lane.name);
-			await h.settle();
-			expect(outcome.handled).toBe(true);
-			expect(aborted).toEqual([true]);
-			const after = requireLane(h, lane.name);
-			expect(after.meta.qa).toBeUndefined();
-			expect(after.history.some((entry) => entry.event === "qa")).toBe(false);
-			expect(after.meta.land?.state).toBe(action === "land" ? "landed" : "discarded");
-			expect(existsSync(copy)).toBe(false);
-			expect(worktreeList(repo)).not.toContain(copy);
-			expect(h.logs.some((line) => line.includes("lane_qa_stopped"))).toBe(true);
-		});
-
-		test("AC-7: a receipt whose lane moved to another sha meanwhile is dropped", async () => {
-			const repo = makeRepo(repos);
-			let h: LaneHarness | undefined;
-			const fake = fakeRunner((call) => {
-				if (!isQa(call)) return { code: 0, stdout: CLEAR, timedOut: false };
-				const name = h?.store.listLanes()[0]?.name ?? "";
-				h?.store.patchLane(name, undefined, { sha: "f".repeat(40) });
-				return pass();
-			});
-			const counted = countingLand();
-			h = harness(fake.run, qaPolicy(repo), { land: counted.land, qa: true });
-			const { lane } = await closeLane(h, repo, true, "L3");
-			expect(fake.calls.filter(isQa)).toHaveLength(1);
-			const after = requireLane(h, lane.name);
-			expect(after.meta.qa).toBeUndefined();
-			expect(h.logs.some((line) => line.includes("lane_qa_stale"))).toBe(true);
-			expect(counted.calls).toHaveLength(0);
-			expect(leftCopies()).toEqual([]);
-		});
-
-		test("AC-7: copies left in qa-worktrees are removed when the manager starts, from disk and git's list", async () => {
-			const repo = makeRepo(repos);
-			const sha = git(repo, "rev-parse", "HEAD");
-			const leftover = join(qaDir(), `L-20270115-01-${sha}`);
-			mkdirSync(qaDir(), { recursive: true });
-			git(repo, "worktree", "add", "--detach", leftover, sha);
-			writeFileSync(join(leftover, "untracked.txt"), "x");
-			const broken = join(qaDir(), "not-a-worktree");
-			mkdirSync(broken);
-			expect(worktreeList(repo)).toContain(leftover);
-			const h = harness(says(CLEAR).run, qaPolicy(repo), { qa: true });
-			await h.settle();
-			expect(leftCopies()).toEqual([]);
-			expect(worktreeList(repo)).not.toContain(leftover);
-		});
-
-		test("parseQaVerdict: the last line only; a closing fence is skipped; findings are capped and redacted", () => {
-			expect(parseQaVerdict('a\n{"verdict":"PASS","findings":["ok"]}\n```\n')).toEqual({
-				verdict: "PASS",
-				findings: ["ok"],
-			});
-			expect(parseQaVerdict('{"verdict":"FAIL"}')).toEqual({ verdict: "FAIL", findings: [] });
-			expect(parseQaVerdict('{"verdict":"PASS","findings":["x"]}\n끝')).toEqual({ reason: "마지막 줄이 JSON 아님" });
-			expect(parseQaVerdict('{"verdict":"OK"}')).toEqual({ reason: "verdict가 PASS·FAIL 아님" });
-			expect(parseQaVerdict('{"verdict":"PASS","findings":"x"}')).toEqual({ reason: "findings가 배열 아님" });
-			expect(parseQaVerdict("")).toEqual({ reason: "마지막 줄 없음" });
-			const many = parseQaVerdict(
-				JSON.stringify({ verdict: "FAIL", findings: Array.from({ length: 12 }, (_, i) => `${i}${"x".repeat(300)}`) }),
-			);
-			expect("findings" in many && many.findings).toHaveLength(10);
-			expect("findings" in many && many.findings[0]).toHaveLength(200);
-			const token = ["xoxb", "TEST", "0"].join("-");
-			expect(parseQaVerdict(JSON.stringify({ verdict: "FAIL", findings: [`leak ${token}`] }))).toEqual({
-				verdict: "FAIL",
-				findings: [redact(`leak ${token}`)],
-			});
-		});
-
-		test("AC-3: a receipt of the previous claim commit holds the lane as 실행 QA 없음", async () => {
-			const fake = fakeRunner((call) => (isQa(call) ? pass() : { code: 0, stdout: CLEAR, timedOut: false }));
-			const { h, lane, sha, policy } = await closedLane(fake.run, qaPolicy, { qa: true, settle: false, risk: "L3" });
-			h.close();
-			const next = "e".repeat(40);
-			const reclaimed: LaneRow = {
-				...lane,
-				meta: {
-					...lane.meta,
-					sha: next,
-					checks: { head: next, results: lane.meta.checks?.results ?? [] },
-					review: { sha: next, verdict: "CLEAR", model: MODEL, at: 0, notes: "", confidence: 0.9 },
-					qa: { sha, verdict: "PASS", findings: [], model: QA_MODEL, at: 0 },
-				},
-			};
-			expect(laneLandBlockers(reclaimed, policy, true, false)).toEqual([QA_MISSING]);
 		});
 	});
 
@@ -1244,20 +946,14 @@ describe("lane-review", () => {
 			expect(fake.calls).toHaveLength(1);
 		});
 
-		test("64KB 초과 리뷰·QA 출력에서도 끝부분의 CONFIDENCE/VERDICT·JSON 판정을 보존하고 시크릿을 마스킹한다", async () => {
+		test("64KB 초과 리뷰 출력에서도 끝부분의 CONFIDENCE/VERDICT 판정을 보존하고 시크릿을 마스킹한다", async () => {
 			const padding = "검토 로그 줄입니다.\n".repeat(6_000);
+			const ghp = `ghp_${"a1B2c3D4".repeat(4)}abcd`;
 			const fake = fakeRunner((call) => {
 				expect(call.opts.stdoutMode).toBe("head-tail");
-				if (call.cmd.includes("--tools")) {
-					return {
-						code: 0,
-						stdout: `${padding}secret=ghp_0123456789abcdefghij\n근거 확인 완료\nCONFIDENCE: 0.92\nVERDICT: CLEAR\n`,
-						timedOut: false,
-					};
-				}
 				return {
 					code: 0,
-					stdout: `${padding}secret=xoxb-TEST-0123456789\n{"verdict":"PASS","findings":["64KB 초과 QA 통과"]}\n`,
+					stdout: `${padding}secret=${ghp}\n근거 확인 완료\nCONFIDENCE: 0.92\nVERDICT: CLEAR\n`,
 					timedOut: false,
 				};
 			});
@@ -1269,368 +965,14 @@ describe("lane-review", () => {
 					repos: [repo],
 					maxRisk: "L3",
 					review: REVIEW,
-					qa: { minRisk: "L3", overlay: join(home.dir, "qa-empty.yml"), model: "zai/qa", timeoutMs: 60_000 },
 				},
-				{ land: counted.land, qa: true },
+				{ land: counted.land },
 			);
-			writeFileSync(join(home.dir, "qa-empty.yml"), "");
 			const { lane } = await closeLane(h, repo, true, "L3");
 			const after = requireLane(h, lane.name);
 			expect(after.meta.review).toMatchObject({ verdict: "CLEAR", confidence: 0.92 });
-			expect(after.meta.review?.notes).not.toContain("ghp_0123456789abcdefghij");
-			expect(after.meta.qa).toMatchObject({ verdict: "PASS", findings: ["64KB 초과 QA 통과"] });
+			expect(after.meta.review?.notes).not.toContain(ghp);
 			expect(counted.calls).toHaveLength(1);
 		});
-	});
-});
-
-describe("lane-qa-abort", () => {
-	// A run QA waiting for the review slot ends at once when a landing or discard aborts it, and the slot it queued for is
-	// given back when it comes, so the queue behind it keeps moving.
-
-	const QA_MODEL = "zai/test-qa:high";
-	const CLEAR = "스펙 충족\nCONFIDENCE: 0.90\nVERDICT: CLEAR";
-	const PASS: RunProcessResult = {
-		code: 0,
-		stdout: `실행함\n${JSON.stringify({ verdict: "PASS", findings: ["bun test 통과"] })}`,
-		timedOut: false,
-	};
-
-	const { home, repos } = useLaneWorld("jabbu-lane-qa-abort-");
-
-	/** One macrotask turn: every microtask queued before it (an `await` continuation) has run. */
-	async function nextTurn(): Promise<void> {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setImmediate(resolve);
-		await promise;
-	}
-
-	/** Resolves once `cond` holds; yields to the event loop, bounded by a deadline (never a fixed wait). */
-	async function until(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
-		for (const deadline = Date.now() + timeoutMs; !cond() && Date.now() < deadline; ) await nextTurn();
-		expect(cond()).toBeTrue();
-	}
-
-	/** Starts an L3 lane titled `title` and commits `a.txt` in its worktree. */
-	async function startLane(h: LaneHarness, repo: string, title: string): Promise<LaneRow> {
-		const started = await h.manager.start({
-			title,
-			cwd: repo,
-			channel: CHANNEL,
-			brief: "a.txt를 만든다",
-			acceptance: [CHECK_A],
-			risk: "L3",
-		});
-		writeFileSync(join(started.cwd, "a.txt"), "a.txt\n");
-		git(started.cwd, "add", "--", "a.txt");
-		git(started.cwd, "commit", "-q", "-m", "add a.txt");
-		return requireLane(h, started.name);
-	}
-
-	/** Claims the lane's commit; the review and QA the claim starts keep running in the background. */
-	async function claim(h: LaneHarness, lane: LaneRow): Promise<void> {
-		expect(
-			await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a.txt 추가" }),
-		).toContain("검증 통과");
-	}
-
-	describe("run QA aborted while it waits for the review slot", () => {
-		test("a discard ends the waiting QA at once; the slot it queued for is given back to the next QA", async () => {
-			const repoA = makeRepo(repos);
-			const repoB = makeRepo(repos);
-			const reviewA = Promise.withResolvers<void>();
-			const reviewB = Promise.withResolvers<void>();
-			const reviewBStarted = Promise.withResolvers<void>();
-			const reviews: string[] = [];
-			const qaRuns: string[] = [];
-			const run: ProcessRunner = async (cmd: string[], opts: RunProcessOptions) => {
-				if (cmd[cmd.indexOf("--model") + 1] === QA_MODEL) {
-					qaRuns.push(opts.cwd ?? "");
-					return PASS;
-				}
-				reviews.push(cmd.at(-1) ?? "");
-				if (reviews.length === 1) await reviewA.promise;
-				else {
-					reviewBStarted.resolve();
-					await reviewB.promise;
-				}
-				return { code: 0, stdout: CLEAR, timedOut: false };
-			};
-			let matches = 0;
-			const overlay = join(home.dir, "qa.omp.yml");
-			writeFileSync(overlay, "modelRoles:\n  default: zai/test-qa:high\n");
-			const policy: AutoLandPolicy = {
-				repos: [repoA, repoB],
-				maxRisk: "L2",
-				review: { model: "test/reviewer", timeoutMs: 60_000, confident: { maxRisk: "L3", minConfidence: 0.8 } },
-				qa: { minRisk: "L3", overlay, model: QA_MODEL, timeoutMs: 60_000 },
-			};
-			const h = laneHarness(home.dir, {
-				autoLandPolicy: () => policy,
-				// Counts each announce's repo check: what follows it up to the review or QA start runs without another await.
-				repoMatches: async () => {
-					matches += 1;
-					return true;
-				},
-				reviewer: {
-					ompBin: "/bin/omp-fake",
-					systemPromptAppendix: "FLOORS",
-					reviewsDir: join(home.dir, "reviews"),
-					run,
-				},
-				qaWorktreesDir: join(home.dir, "qa-worktrees"),
-			});
-			try {
-				// A's review holds the slot; B's review queues behind it. A start's own repo check (qa-z same-repo lanes)
-				// is not part of a segment: each segment counts exactly the one announce check it waits for.
-				const a = await startLane(h, repoA, "qa-a");
-				const b = await startLane(h, repoB, "qa-b");
-				await h.settle();
-				matches = 0;
-				await claim(h, a);
-				await until(() => reviews.length === 1 && matches === 1);
-				matches = 0;
-				await claim(h, b);
-				await until(() => matches === 1);
-				await nextTurn();
-				// A's review ends: B's review takes the slot and A's QA queues behind it.
-				matches = 0;
-				reviewA.resolve();
-				await reviewBStarted.promise;
-				await until(() => matches === 1);
-				await nextTurn();
-				expect(h.store.getLane(a.name)?.meta.review?.verdict).toBe("CLEAR");
-
-				let discarded = false;
-				const discarding = h.manager.discard(a.name).then((outcome) => {
-					discarded = true;
-					return outcome;
-				});
-				// B's review still holds the slot: the discard must not wait for it.
-				await until(() => discarded);
-				expect((await discarding).handled).toBe(true);
-				expect(h.store.getLane(a.name)?.meta.land?.state).toBe("discarded");
-				expect(h.logs.some((line) => line.includes("lane_qa_aborted") && line.includes(a.name))).toBe(true);
-				expect(h.logs.some((line) => line.includes("lane_qa_stopped") && line.includes(a.name))).toBe(true);
-				expect(qaRuns).toEqual([]);
-
-				// B's review ends: its QA gets the slot past A's abandoned turn, runs and records its receipt.
-				reviewB.resolve();
-				await h.settle();
-				expect(qaRuns).toHaveLength(1);
-				expect(h.store.getLane(b.name)?.meta.qa).toMatchObject({ verdict: "PASS", model: QA_MODEL });
-				expect(h.store.getLane(a.name)?.meta.qa).toBeUndefined();
-			} finally {
-				reviewA.resolve();
-				reviewB.resolve();
-				await h.settle();
-				h.close();
-			}
-		}, 30_000);
-	});
-});
-
-describe("lane-qa-ovnfs", () => {
-	// QA 사본은 ovnfs 체크아웃으로 뜨고, ovnfs가 없거나 실패하면 detached 워크트리로 되돌아간다. 체크아웃 이름은
-	// `<사본>.ovnfs` 마커에 남아 정리 때 그대로 다시 쓰이며, 마커가 있으면 git은 건드리지 않는다.
-
-	/** QA가 실제로 만드는 체크아웃 이름: `qa-<줄기>-<8 hex>`, 전부 소문자. */
-	const COPY_NAME = /^qa-[a-z0-9._-]+-[0-9a-f]{8}$/;
-
-	let scratch: string;
-	let repos: string[];
-	/** 실제 ovnfs가 만든 체크아웃: 테스트가 정리를 놓쳐도 ~/checkouts에 남기지 않는 안전망. */
-	let leftovers: Array<{ bin: string; name: string }>;
-
-	beforeEach(() => {
-		scratch = mkdtempSync(join(tmpdir(), "jabbu-qa-ovnfs-"));
-		repos = [];
-		leftovers = [];
-	});
-
-	afterEach(async () => {
-		for (const entry of leftovers) {
-			try {
-				await createOvnfsRunner(entry.bin)(["rm", entry.name, "--force"]);
-			} catch {
-				// catch-ok: 안전망일 뿐이라 정리 실패로 테스트 결과를 바꾸지 않는다
-			}
-		}
-		leftovers = [];
-		for (const repo of repos) removeRepoAndWorktrees(repo);
-		rmSync(scratch, { recursive: true, force: true });
-	});
-
-	/** `warn`만 모으는 로거: 어떤 이벤트가 기록됐는지 본다. */
-	function warnLog(): { log: Pick<Logger, "warn">; events: string[] } {
-		const events: string[] = [];
-		return { log: { warn: (event: string) => void events.push(event) }, events };
-	}
-
-	interface OvnfCopy {
-		copy: string;
-		checkout: string;
-		calls: string[][];
-		ovnfs: OvnfsRunner;
-	}
-
-	/** ovnfs 성공 경로로 사본 하나를 만든다: 체크아웃은 스크래치 안의 실제 디렉터리다. */
-	async function makeOvnfsCopy(repo: string, sha: string, label: string): Promise<OvnfCopy> {
-		const checkout = realpathSync(mkdtempSync(join(scratch, `checkout-${label}-`)));
-		const calls: string[][] = [];
-		const ovnfs: OvnfsRunner = async (args) => {
-			calls.push(args);
-			return { code: 0, stdout: `${checkout}\n`, stderr: "" };
-		};
-		const copy = join(scratch, `copy-${label}`);
-		const result = await createQaCopy({ repo, sha, copy, git: defaultGit, ovnfs, log: warnLog().log });
-		expect(result).toEqual({ ok: true, via: "ovnfs" });
-		return { copy, checkout, calls, ovnfs };
-	}
-
-	describe("QA 사본: ovnfs 체크아웃", () => {
-		test("성공하면 체크아웃을 가리키는 심링크와 0600 마커를 남긴다", async () => {
-			const repo = makeRepo(repos);
-			const sha = git(repo, "rev-parse", "HEAD");
-			const { copy, checkout, calls } = await makeOvnfsCopy(repo, sha, "ok");
-
-			expect(calls).toHaveLength(1);
-			const argv = calls[0] ?? [];
-			expect(argv.slice(0, 4)).toEqual(["new", "--rev", sha, "--name"]);
-			expect(argv[5]).toBe(repo);
-			const name = argv[4] ?? "";
-			expect(name).toMatch(COPY_NAME);
-			expect(name).toBe(name.toLowerCase());
-
-			const marker = `${copy}${OVNFS_MARKER_SUFFIX}`;
-			expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual({ name, path: checkout });
-			expect(statSync(marker).mode & 0o777).toBe(0o600);
-			expect(lstatSync(copy).isSymbolicLink()).toBeTrue();
-			expect(realpathSync(copy)).toBe(checkout);
-		});
-
-		test("정리하면 마커 이름으로 ovnfs에 rm을 한 번 보내고 git은 부르지 않는다", async () => {
-			const repo = makeRepo(repos);
-			const sha = git(repo, "rev-parse", "HEAD");
-			const { copy, calls, ovnfs } = await makeOvnfsCopy(repo, sha, "remove");
-			const name = calls[0]?.[4] ?? "";
-			const gitCalls: string[][] = [];
-			const gitStub: GitRunner = async (args) => {
-				gitCalls.push(args);
-				return { code: 0, stdout: "", stderr: "" };
-			};
-
-			await removeQaCopy(copy, gitStub, warnLog().log, ovnfs);
-
-			expect(calls.filter((args) => args[0] === "rm")).toEqual([["rm", name, "--force"]]);
-			expect(existsSync(copy)).toBeFalse();
-			expect(existsSync(`${copy}${OVNFS_MARKER_SUFFIX}`)).toBeFalse();
-			expect(gitCalls).toHaveLength(0);
-		});
-
-		const failures: Array<[string, OvnfsRunner]> = [
-			["0이 아닌 코드로 끝난다", async (): Promise<GitResult> => ({ code: 1, stdout: "", stderr: "fuse: no mount" })],
-			[
-				"실행 자체가 예외로 끝난다",
-				async (): Promise<GitResult> => {
-					throw new Error("ovnfs missing");
-				},
-			],
-		];
-		for (const [label, fail] of failures) {
-			test(`ovnfs가 ${label}: worktree로 되돌아가고 흔적을 남기지 않는다`, async () => {
-				const repo = makeRepo(repos);
-				const sha = git(repo, "rev-parse", "HEAD");
-				const calls: string[][] = [];
-				const ovnfs: OvnfsRunner = async (args) => {
-					calls.push(args);
-					return fail(args);
-				};
-				const copy = join(scratch, "copy-fallback");
-				const { log, events } = warnLog();
-
-				const result = await createQaCopy({ repo, sha, copy, git: defaultGit, ovnfs, log });
-
-				expect(result).toEqual({ ok: true, via: "worktree" });
-				expect(statSync(copy).isDirectory()).toBeTrue();
-				expect(git(copy, "rev-parse", "HEAD")).toBe(sha);
-				expect(git(copy, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
-				expect(existsSync(`${copy}${OVNFS_MARKER_SUFFIX}`)).toBeFalse();
-				expect(calls).toContainEqual(["rm", calls[0]?.[4] ?? "", "--force"]);
-				expect(events).toContain("lane_qa_ovnfs_fallback");
-			});
-		}
-	});
-
-	describe("QA 사본: 작업 디렉터리 청소", () => {
-		test("마커 있는 사본·끊긴 심링크·평범한 worktree를 모두 지운다", async () => {
-			const repo = makeRepo(repos);
-			const sha = git(repo, "rev-parse", "HEAD");
-			const dir = join(scratch, "worktrees");
-			mkdirSync(dir);
-			const checkout = mkdtempSync(join(scratch, "checkout-a-"));
-			const gone = join(scratch, "checkout-gone");
-			symlinkSync(checkout, join(dir, "a-copy"));
-			symlinkSync(gone, join(dir, "b-copy"));
-			writeFileSync(
-				join(dir, `a-copy${OVNFS_MARKER_SUFFIX}`),
-				`${JSON.stringify({ name: "qa-alpha-0123abcd", path: checkout })}\n`,
-			);
-			writeFileSync(
-				join(dir, `b-copy${OVNFS_MARKER_SUFFIX}`),
-				`${JSON.stringify({ name: "qa-beta-deadbeef", path: gone })}\n`,
-			);
-			git(repo, "worktree", "add", "--detach", join(dir, "c-copy"), sha);
-			const calls: string[][] = [];
-			const ovnfs: OvnfsRunner = async (args) => {
-				calls.push(args);
-				return { code: 0, stdout: "", stderr: "" };
-			};
-			const { log, events } = warnLog();
-
-			await cleanQaWorktrees(dir, defaultGit, log, ovnfs);
-
-			expect(readdirSync(dir)).toEqual([]);
-			expect(calls.map((args) => args[1]).sort()).toEqual(["qa-alpha-0123abcd", "qa-beta-deadbeef"]);
-			expect(events).not.toContain("lane_qa_worktrees_unreadable");
-		});
-	});
-
-	describe("QA 사본: ovnfs 실행기 선택", () => {
-		test("false·직접 준 실행기·직접 준 git 순서로 우선한다", () => {
-			const mine: OvnfsRunner = async () => ({ code: 0, stdout: "", stderr: "" });
-			const customGit: GitRunner = async () => ({ code: 0, stdout: "", stderr: "" });
-
-			expect(resolveOvnfsRunner({ ovnfs: false })).toBeUndefined();
-			expect(resolveOvnfsRunner({ ovnfs: mine })).toBe(mine);
-			expect(resolveOvnfsRunner({ git: customGit })).toBeUndefined();
-			// 설치 여부는 호스트마다 다르다: 이 호스트의 탐지 결과와 같은지만 본다.
-			expect(typeof resolveOvnfsRunner({})).toBe(defaultOvnfsBin() === undefined ? "undefined" : "function");
-		});
-	});
-
-	const bin = defaultOvnfsBin();
-	test.skipIf(bin === undefined)("실제 ovnfs: 체크아웃이 sha를 가리키고 정리 뒤 흔적이 없다", async () => {
-		if (bin === undefined) return;
-		const repo = makeRepo(repos);
-		const sha = git(repo, "rev-parse", "HEAD");
-		const copy = join(scratch, "copy-real");
-		const real = createOvnfsRunner(bin);
-		const calls: string[][] = [];
-		const ovnfs: OvnfsRunner = async (args) => {
-			calls.push(args);
-			return real(args);
-		};
-		const { log } = warnLog();
-
-		const result = await createQaCopy({ repo, sha, copy, git: defaultGit, ovnfs, log });
-
-		expect(result).toEqual({ ok: true, via: "ovnfs" });
-		expect(git(copy, "rev-parse", "HEAD")).toBe(sha);
-		const name = calls[0]?.[4];
-		if (name !== undefined) leftovers.push({ bin, name });
-		await removeQaCopy(copy, defaultGit, log, ovnfs);
-		expect(existsSync(copy)).toBeFalse();
-		expect(existsSync(`${copy}${OVNFS_MARKER_SUFFIX}`)).toBeFalse();
 	});
 });

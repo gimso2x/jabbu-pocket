@@ -1,3 +1,5 @@
+import type { ConfigWarning } from "./config-validate";
+
 /**
  * Keys of the removed Slack channel: a config that still has one is refused with a note (no migration), so a Slack
  * setting never loads as a silent no-op.
@@ -25,3 +27,30 @@ export const REMOVED_ROOT_KEYS = ["workerOmpArgs", "workerAgy"] as const;
 
 /** `dispatchHosts.<h>` keys of the removed TASK records and branch rules. */
 export const REMOVED_HOST_KEYS = ["recordsDir", "branchRules"] as const;
+
+/**
+ * Keys of removed features that an old file may still hold, by block: each is dropped with a `config_key_ignored` warning
+ * whatever its value, so the daemon still starts. `taskAutoLand.qa` takes the whole block with it (`config.ts`): lanes that
+ * were to merge only after a QA must not merge without one.
+ */
+const IGNORED_KEYS = {
+	"channels.discord": ["awayAfter", "awayChannelIds", "laneForumId"],
+	taskAutoLand: ["qa"],
+	dispatchPool: ["qaOffload", "qaFallbackLocal"],
+	wikiNotes: ["turns"],
+} as const;
+
+/** `record` (the `block` of the file) without its removed keys; each one found is warned. */
+export function dropIgnoredKeys(
+	block: keyof typeof IGNORED_KEYS,
+	record: Record<string, unknown>,
+	warnings: ConfigWarning[],
+): Record<string, unknown> {
+	const kept = { ...record };
+	for (const key of IGNORED_KEYS[block]) {
+		if (!Object.hasOwn(kept, key)) continue;
+		delete kept[key];
+		warnings.push({ field: `${block}.${key}`, reason: "config_key_ignored" });
+	}
+	return kept;
+}

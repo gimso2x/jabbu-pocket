@@ -74,8 +74,6 @@ export interface ChannelPort {
 	mentionUser(userId: string): string;
 	/** Starts a thread from `ref` (its id becomes the thread id); absent where replies already thread. */
 	openThread?(ref: MessageRef, name: string): Promise<void>;
-	/** Opens a post (thread + starter message) in forum `forumId`, a server forum of `from`'s server; absent: no forums. */
-	openForumThread?(forum: { forumId: string; from: string }, name: string, startText: string): Promise<MessageRef>;
 	/** Archives the thread of `ref` (Discord: the thread id is `ref.threadId ?? ref.messageId`); absent where there is no such state. */
 	archiveThread?(ref: MessageRef): Promise<void>;
 	/** Open threads this bot owns, with their last known activity (idle-archive sweep); absent where there is no such state. */

@@ -17,7 +17,6 @@ import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import { localDay } from "../time";
 import { diskHeadroom } from "../turn/host-resources";
 import { startCapacity } from "../turn/start-capacity";
-import type { LaneQaPolicy } from "./auto-land-policy";
 import { type BoardWakeResult, wakeForBoardMention } from "./board-mentions";
 import {
 	claimBorrowedThread,
@@ -30,6 +29,7 @@ import { computeLaneChanges } from "./changes";
 import { resolveClaimSha } from "./claim-sha";
 import { planLocations } from "./declared";
 import { oneLine, worktreePathOf } from "./docs";
+import { createGateSlot, type GateSlot } from "./gate-slot";
 import { createLaneHostOps, type LaneHostOps } from "./host";
 import type { IntegrityRefusal } from "./integrity";
 import {
@@ -49,7 +49,6 @@ import {
 	type LandLane,
 	type LandResult,
 	laneLandBlockers,
-	laneQaRisk,
 	receiptNowOf,
 	receiptStaleOf,
 } from "./land";
@@ -91,15 +90,7 @@ import { PublishHost } from "./manager-publish";
 import { type LaneReserveInput, type LaneStartInput, ReservationHost } from "./manager-reservations";
 import { heldByFreeze, showLaneResult } from "./manager-result";
 import { discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
-import {
-	archiveForumPost,
-	editCard,
-	ownerOf,
-	postCard,
-	postInThread,
-	retireStaleCards,
-	threadLink,
-} from "./manager-thread-io";
+import { editCard, ownerOf, postCard, postInThread, retireStaleCards, threadLink } from "./manager-thread-io";
 import type {
 	LaneAttachOutcome,
 	LaneCoreRebase,
@@ -113,7 +104,6 @@ import { type LaneProgressOptions, tickOwnerSilence } from "./owner-silence";
 import { defaultPrTools, resolveExternalPr } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { resetRunMeta, rewindStaleLanding } from "./proof-card-guard";
-import { cleanQaWorktrees, createGateSlot, type GateSlot } from "./qa";
 import { repoMatchesCommonDir } from "./repo-match";
 import { supersedeLaneReservations } from "./reservation-supersede";
 import { applyRiskFloor } from "./risk-floor";
@@ -130,7 +120,7 @@ import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
 import { type ClaimEvidence, defaultGit, type VerifyResult, verifyClaim } from "./verify";
 import { resolveWorkerTier } from "./worker-tier";
 import { skipExhaustedWorkerTier } from "./worker-tier-quota";
-import { DEFAULT_LANE_RISK, laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
+import { laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
 
 /** A landing deferred because the lane's turn is running (the tick retries it). */
 const LAND_DEFERRED_TEXT =
@@ -177,12 +167,8 @@ export class LaneManager {
 	readonly #background = new Set<Promise<void>>();
 	/** Lanes whose independent review is running (in the background: a tick never waits for one). */
 	readonly #reviewing = new Set<string>();
-	/** Lanes whose run QA is running: its abort switch and when its run (not the announce after it) has ended.
-	 * A landing, discard or `!reopen` aborts it first. */
-	readonly #qaRunning = new Map<string, { abort: AbortController; ended: Promise<void> }>();
-	/** The review slot (two at once) and the QA's own (one at a time: a QA clears every copy in `qa-worktrees` when it starts). */
+	/** The review slot (the daemon gives two at once). */
 	readonly #reviewSlot: GateSlot;
-	readonly #qaSlot: GateSlot;
 	/** Lanes whose channel was found unregistered by a draw: the skip is logged once per lane per process. */
 	readonly #unroutableWarned = new Set<string>();
 	/** Origins whose lane worktree is under an operation that forbids turns — a core rebase, or a discard removing it (the two never overlap: both hold `#landing`, and `discard` refuses under it). Their mailbox holds its rows (`isCoreRebasing`). */
@@ -204,7 +190,6 @@ export class LaneManager {
 	constructor(deps: LaneManagerDeps) {
 		this.#deps = deps;
 		this.#reviewSlot = deps.gateSlot ?? createGateSlot();
-		this.#qaSlot = deps.qaSlot ?? this.#reviewSlot;
 		this.#ops = deps.hostOps ?? createLaneHostOps();
 		const ops = this.#ops;
 		this.#land = deps.land ?? createLaneLander({ removeWorktree: (input) => ops.removeWorktree(input) });
@@ -245,14 +230,12 @@ export class LaneManager {
 			send: (name, kind, text) => this.#send(name, kind, text),
 			sync: (row, reason) => this.#sync(row, reason),
 			spawn: (lane, work) => this.#spawn(lane, work),
-			stopQa: (name) => this.#stopQa(name),
 			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
 			abortChecks: (name) => this.#checks.abortChecks(name),
 		});
 		this.#owner = new OwnerHost({
 			deps,
 			reopenRefusal: (lane) => this.reopenRefusal(lane),
-			stopQa: (name) => this.#stopQa(name),
 			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
 			sync: (row, reason) => this.#sync(row, reason),
 			spawn: (lane, work) => this.#spawn(lane, work),
@@ -264,12 +247,9 @@ export class LaneManager {
 			deps,
 			ops,
 			reviewing: this.#reviewing,
-			qaRunning: this.#qaRunning,
 			checkAborts: this.#checkAborts,
 			stopped: () => this.#stopped,
 			reviewSlot: this.#reviewSlot,
-			qaSlot: this.#qaSlot,
-			spawn: (lane, work) => this.#spawn(lane, work),
 			announce: (name) => this.#announce(name),
 			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
 		});
@@ -301,17 +281,6 @@ export class LaneManager {
 			matcher: this.#matcher,
 			start: (input) => this.start(input),
 		});
-		// QA copies a stop or crash left behind go at start, in the QA slot so no QA starts before they are gone.
-		const qaDir = deps.qaWorktreesDir;
-		if (qaDir !== undefined)
-			this.#spawn("qa-worktrees", async () => {
-				const free = await this.#qaSlot();
-				try {
-					await cleanQaWorktrees(qaDir, deps.reviewer?.git, deps.log);
-				} finally {
-					free();
-				}
-			});
 	}
 
 	/** Resolves once the background work started so far (Outcome cards, auto-merges) has finished. */
@@ -542,8 +511,6 @@ export class LaneManager {
 					channel: input.channel,
 					title: `[working] ${title}`,
 					shown,
-					forumId: this.#deps.laneForumId?.(),
-					parentOrigin: input.parentOrigin,
 				};
 				const {
 					channel: laneChannel,
@@ -640,7 +607,7 @@ export class LaneManager {
 				// The borrowed thread is the conversation: its status (when it was posted) says ❌, nothing is archived.
 				if (borrowed !== undefined && statusRef !== undefined)
 					await failBorrowedStatus(channels.portFor(statusRef.conversationId), log, statusRef, shown);
-				// The root stays in the channel and says the lane never started (a forum post is only archived).
+				// The root stays in the channel and says the lane never started.
 				await failLaneRoot(this.#deps, opened, shown);
 				if (created)
 					await cleanupStartLeftovers(this.#deps, this.#ops, {
@@ -974,9 +941,8 @@ export class LaneManager {
 	 */
 	async #announce(name: string): Promise<void> {
 		const { store, log } = this.#deps;
-		// A running review or QA announces the lane itself when it ends.
-		if (this.#announcing.has(name) || this.#landing.has(name) || this.#reviewing.has(name) || this.#qaRunning.has(name))
-			return;
+		// A running review announces the lane itself when it ends.
+		if (this.#announcing.has(name) || this.#landing.has(name) || this.#reviewing.has(name)) return;
 		this.#announcing.add(name);
 		try {
 			const lane = store.getLane(name);
@@ -995,17 +961,15 @@ export class LaneManager {
 			if (policy !== undefined) {
 				await primeGateChanges(lane.meta);
 				const now = receiptNowOf(policy);
-				const reviewStale = receiptStaleOf("review", lane.meta.review, now);
-				const qaStale = receiptStaleOf("qa", lane.meta.qa, now);
+				const reviewStale = receiptStaleOf(lane.meta.review, now);
 				const matched = await this.#repoMatches(repo, policy.repos);
 				const frozen = this.#deps.frozen?.() !== undefined;
 				const held = this.#autoLandHeld(name);
-				// The review is judged without both receipts (a QA reason would hold it forever: the QA waits for the review),
-				// the QA without its own only — so the order is review → CLEAR → QA → merge.
-				const { review, qa, ...withoutReceipts } = policy;
+				// Whether to review is judged without the review's own reasons: its missing receipt would hold it forever.
+				const { review, ...withoutReview } = policy;
 				// A lane in the confident band is held back by its risk only until its review: judge it at that band's top.
 				const band = confidentBand(lane.meta.risk, policy);
-				const gate = band === undefined ? withoutReceipts : { ...withoutReceipts, maxRisk: band.maxRisk };
+				const gate = band === undefined ? withoutReview : { ...withoutReview, maxRisk: band.maxRisk };
 				// Only a lane the review alone holds back is reviewed, one commit once; a malformed VERDICT line gets one retry.
 				if (
 					review !== undefined &&
@@ -1019,19 +983,6 @@ export class LaneManager {
 					this.#reviewing.add(name);
 					if (reviewStale !== undefined) log.info("receipt_stale", { lane: name, kind: "review", reason: reviewStale });
 					this.#spawn(name, () => this.#review(name, review, reviewStale));
-					return;
-				}
-				// Only a lane the QA alone holds back is run (an unreviewable one never is), one commit only once.
-				const withoutQa = review === undefined ? withoutReceipts : { ...withoutReceipts, review };
-				if (
-					qa !== undefined &&
-					held.length === 0 &&
-					(lane.meta.qa?.sha !== lane.meta.sha || qaStale !== undefined) &&
-					laneQaRisk(lane.meta.risk ?? DEFAULT_LANE_RISK, policy) &&
-					laneLandBlockers(lane, withoutQa, matched, frozen, now, prMode).length === 0
-				) {
-					if (qaStale !== undefined) log.info("receipt_stale", { lane: name, kind: "qa", reason: qaStale });
-					this.#startQa(name, qa, qaStale);
 					return;
 				}
 				skipped = [...held, ...laneLandBlockers(lane, policy, matched, frozen, now, prMode)];
@@ -1099,16 +1050,6 @@ export class LaneManager {
 		return this.#gate.review(name, review, staleReason);
 	}
 
-	/** Starts the run QA in the background, registered before any await (a landing or discard finds it at once). */
-	#startQa(name: string, qa: LaneQaPolicy, staleReason?: string): void {
-		this.#gate.startQa(name, qa, staleReason);
-	}
-
-	/** Aborts the lane's running QA and waits until its run ended (its copy removed); at once when none runs. */
-	async #stopQa(name: string): Promise<void> {
-		return this.#gate.stopQa(name);
-	}
-
 	/**
 	 * A merged lane's non-blocking leftovers go to the follow-up ledger (`followupsFile`), each once per lane, commit and
 	 * text (a landing run again adds none), and the thread gets one line when any was written. A write that fails is
@@ -1130,15 +1071,14 @@ export class LaneManager {
 	}
 
 	/**
-	 * Removes the lane's review files (`<reviewsDir>/<laneId>-<12 hex>.diff`, `.omp.yml`, `.qa.omp.yml` and the
+	 * Removes the lane's review files (`<reviewsDir>/<laneId>-<12 hex>.diff`, `.omp.yml` and the
 	 * `.cwd` directories); the match is anchored to the file shape, so dropping `foo` never takes `foo-bar`'s
 	 * files. A missing one is no error, a failure is logged.
 	 */
 	#dropReviewFiles(lane: LaneRow): void {
 		const dir = this.#deps.reviewer?.reviewsDir;
 		if (dir === undefined) return;
-		const suffixes = REVIEW_FILE_SUFFIXES.map((suffix) => escapeRegExp(suffix.slice(1)));
-		const suffix = [...suffixes, "qa\\.omp\\.yml"].join("|");
+		const suffix = REVIEW_FILE_SUFFIXES.map((suffix) => escapeRegExp(suffix.slice(1))).join("|");
 		const reviewFile = new RegExp(`^${escapeRegExp(lane.meta.laneId ?? lane.name)}-[0-9a-f]{12}\\.(?:${suffix})$`);
 		let entries: string[];
 		try {
@@ -1205,8 +1145,6 @@ export class LaneManager {
 		if (this.#landing.has(name)) return { handled: false, text: "이미 머지가 진행 중입니다." };
 		this.#landing.add(name);
 		try {
-			// A running QA is aborted (its receipt is never written) and its copy removed before the landing.
-			await this.#stopQa(name);
 			// Recorded before any git runs: a restart finds the landing begun and the tick finishes it.
 			this.#patchLand(
 				name,
@@ -1388,7 +1326,6 @@ export class LaneManager {
 		this.#dropReviewFiles(row);
 		await this.#showResult(await this.#sync(row, "transition"), false);
 		await this.#recordFollowups(row);
-		await archiveForumPost(this.#deps, row);
 		return `✅ 머지했습니다: ${baseBranch} ← ${sha.slice(0, 12)} · ${result.pushed === undefined ? "push 없음(origin 원격 없음)" : `push ${result.pushed}`} · ${cleanup === undefined ? "worktree 정리" : `⚠️ ${cleanup}`}`;
 	}
 
@@ -1541,7 +1478,6 @@ export class LaneManager {
 		// Hold the lane against new turns across the removal (the rebase hold): a steer arriving now stays pending.
 		this.#coreRebasing.add(lane.originKey);
 		try {
-			await this.#stopQa(name);
 			// An idle child of this lane still has the worktree as its cwd.
 			await this.#deps.stopWhenIdle(lane.originKey);
 			// A turn may have started while the discard was prepared: leave the worktree, the owner retries.
@@ -1569,7 +1505,6 @@ export class LaneManager {
 			log.info("lane_discarded", { lane: name });
 			this.#dropReviewFiles(row);
 			await this.#showResult(await this.#sync(row, "transition"), false);
-			await archiveForumPost(this.#deps, row);
 			const note = stranded.length === 0 ? "" : `\n폐기 중 조종 ${stranded.length}건은 보내지 않았습니다.`;
 			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) + note };
 		} finally {

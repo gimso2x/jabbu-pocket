@@ -11,8 +11,7 @@ export function hostedOmpOverlayPath(): string {
 
 /**
  * `options` with `baseOverlayConfig` set to the hosted overlay, unless the run is isolated (`isolation`: its own
- * overlay already carries the isolation rules) or already carries a base overlay. Isolated runs must not get a local
- * path: the lane QA's argv is built for a remote host, where this file does not exist.
+ * overlay already carries the isolation rules) or already carries a base overlay.
  */
 export function withHostedBaseOverlay<T extends { isolation?: unknown; baseOverlayConfig?: string }>(
 	options: T,

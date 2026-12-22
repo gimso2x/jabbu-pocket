@@ -16,7 +16,6 @@ import { type DiscordEmbed, embedMentionText } from "./card";
 import { buttonRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
 import { mrkdwnToDiscord, outsideCode } from "./format";
-import { openForumLaneThread } from "./forum-post";
 import { isCard, messageOf } from "./message-of";
 import { ReactionPacer } from "./reaction-pacer";
 
@@ -103,7 +102,7 @@ export class DiscordChannel implements ChannelPort {
 	readonly platform = "discord";
 	readonly transport: DiscordTransport;
 	readonly #ownerUserId: string;
-	readonly log: Pick<Logger, "warn"> | undefined; // forum-post warnings; unset: not logged
+	readonly log: Pick<Logger, "warn"> | undefined; // idle-archive warnings; unset: not logged
 	/** Peer bots (`channels.discord.peerBots`): they listen for mentions only, so a mention of one must notify. */
 	readonly #peerUserIds: readonly string[];
 	/** `null`: Discord said there is no such channel (a message id taken for a thread). */
@@ -423,11 +422,6 @@ export class DiscordChannel implements ChannelPort {
 		await this.transport.addThreadMember?.(ref.messageId, this.#ownerUserId).catch(() => undefined); // best effort
 		const parent = await this.channelInfo(ref.conversationId).catch(() => undefined);
 		if (parent?.guildId !== undefined) this.remember({ ...thread, guildId: parent.guildId });
-	}
-
-	/** Opens a lane thread as a post in the forum `forum.forumId` (see `openForumLaneThread`). */
-	openForumThread(forum: { forumId: string; from: string }, name: string, startText: string): Promise<MessageRef> {
-		return openForumLaneThread(this, forum, name, startText, this.#ownerUserId);
 	}
 
 	/** `https://discord.com/channels/<guild|@me>/<channel>/<message>`; a thread's starter links into the thread. */

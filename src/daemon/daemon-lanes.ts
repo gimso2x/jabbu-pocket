@@ -19,15 +19,12 @@ export interface LaneWiring {
 	/** The one lander of lanes (already built by boot: a lander of its own would race it). */
 	lander: LaneManagerDeps["land"];
 	reviewer: LaneManagerDeps["reviewer"];
-	/** The one-at-a-time QA slot. */
-	qaSlot: LaneManagerDeps["qaSlot"];
-	qaWorktreesDir: string;
 	quotaRefusal: (model: string | undefined, originKey?: string) => string | undefined;
 }
 
 /**
  * The lane manager, built on the first lane use: the manager and every host it pulls in (worktrees, review, PR
- * landing, QA) are a large module graph, and a home that runs no lanes never needs any of it. `require` keeps that
+ * landing) are a large module graph, and a home that runs no lanes never needs any of it. `require` keeps that
  * graph out of boot's import work, which is why this lives beside `daemon.ts` instead of inside it.
  */
 export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneManager {
@@ -39,7 +36,6 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		wikiNotes: wiring.wikiNotes,
 		recordsRepo: () => ctx.options.config.recordsRepo,
 		idStart: () => ctx.options.config.idStart,
-		laneForumId: () => ctx.options.config.channels.discord?.laneForumId,
 		landMode: (repo) =>
 			(require("../lanes/manager-pr-land") as typeof import("../lanes/manager-pr-land")).landModeOf(
 				ctx.options.config,
@@ -81,11 +77,8 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		followupsFile: join(config.homeDir, "followups.jsonl"),
 		lanesDir: join(config.homeDir, "lanes"),
 		reviewer: wiring.reviewer,
-		// The run QA (`taskAutoLand.qa`) runs in detached copies here, under the reviewer's omp setup.
-		qaWorktreesDir: wiring.qaWorktreesDir,
-		// Two reviews at once; the QA keeps the one-at-a-time slot.
-		gateSlot: (require("../lanes/qa") as typeof import("../lanes/qa")).createGateSlot(2),
-		qaSlot: wiring.qaSlot,
+		// Two reviews at once.
+		gateSlot: (require("../lanes/gate-slot") as typeof import("../lanes/gate-slot")).createGateSlot(2),
 		// Live like `lanes.models`: a reload changes the cap for the next start (the `maxLanes` option is a test seam).
 		maxLanes: () => ctx.options.maxLanes ?? ctx.options.config.lanes?.maxConcurrent,
 		hostSessions: {

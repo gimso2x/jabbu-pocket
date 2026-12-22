@@ -121,10 +121,10 @@ export interface LaneReviewInput {
 }
 
 /**
- * What the independent review and the run QA read of the change they judge: a closed lane's claim (`laneSubject`).
+ * What the independent review reads of the change it judges: a closed lane's claim (`laneSubject`).
  */
 export interface GateSubject {
-	/** The key of the review and QA file names: a lane's id (`laneId ?? name`). */
+	/** The key of the review file names: a lane's id (`laneId ?? name`). */
 	id: string;
 	title: string;
 	brief: string | undefined;
@@ -133,7 +133,7 @@ export interface GateSubject {
 	sha: string;
 	baseBranch: string | undefined;
 	repo: string | undefined;
-	/** The worktree at `sha`: the reviewer reads it, the QA links its `node_modules`. */
+	/** The worktree at `sha`: the reviewer reads it. */
 	worktree: string | undefined;
 	/** The implementer's own report, shown to the reviewer last and for comparison only. */
 	claim: { commit: string; summary: string } | undefined;
@@ -141,7 +141,7 @@ export interface GateSubject {
 	checks: readonly LaneCheckResult[];
 }
 
-/** A lane as the review and QA read it: its claim commit, and the re-run checks only when they ran at that commit. */
+/** A lane as the review reads it: its claim commit, and the re-run checks only when they ran at that commit. */
 export function laneSubject(lane: LaneRow): GateSubject {
 	const { meta } = lane;
 	return {
@@ -158,7 +158,7 @@ export function laneSubject(lane: LaneRow): GateSubject {
 	};
 }
 
-/** `<dir>/<id>-<sha12>`: the stem of one review's (and QA overlay's) files. */
+/** `<dir>/<id>-<sha12>`: the stem of one review's files. */
 export const gateFileStem = (dir: string, id: string, sha: string): string => join(dir, `${id}-${sha.slice(0, 12)}`);
 
 /**
@@ -170,7 +170,7 @@ export const isolationPaths = (reviewsDir: string, id: string, sha: string): { c
 	return { configPath: `${stem}.omp.yml`, cwd: `${stem}.cwd` };
 };
 
-/** The `[check:]` result lines of a review or QA prompt. */
+/** The `[check:]` result lines of a review prompt. */
 export const checkLines = (checks: readonly LaneCheckResult[]): string[] =>
 	checks.map(
 		(check) =>

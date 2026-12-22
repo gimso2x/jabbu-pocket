@@ -1,6 +1,6 @@
 import { type ActionButton, mentionToken } from "../channel/port";
 import { escapeMrkdwn as baseEscapeMrkdwn, cutCodePointSafe } from "../channel/text";
-import { cardReason, redact } from "../redact";
+import { redact } from "../redact";
 import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
 import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
@@ -33,8 +33,6 @@ const LANE_NAME = /^[a-z0-9가-힣-]{1,64}$/;
 const SUMMARY_MAX = 300;
 /** Characters of the reviewer's findings quoted on an ask card. */
 const REVIEW_NOTES_SHOWN = 600;
-/** Run QA findings quoted on a card. */
-const QA_FINDINGS_SHOWN = 3;
 /** Paths outside the lane's scope named on a card (the rest are counted). */
 const SCOPE_SHOWN = 5;
 const EVIDENCE_SHOWN = 5;
@@ -223,17 +221,6 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 					]),
 	];
 	const leftoverCount = `${leftovers.length}개${blockingLeft === 0 ? "" : `(막는 것 ${blockingLeft}개)`}`;
-	// The run QA (`taskAutoLand.qa`) of this very commit: its verdict under the review line, at most three findings.
-	const qa = meta.qa !== undefined && meta.qa.sha === meta.sha ? meta.qa : undefined;
-	const qaLines =
-		qa === undefined
-			? []
-			: [
-					`🧪 실행 QA(${qa.model.replace(/^.*\//, "").replace(/:[^:]*$/, "")}): ${
-						qa.verdict === "inconclusive" ? `확인 불가(${escapeMrkdwn(cardReason(qa.reason))})` : qa.verdict
-					}`,
-					...qa.findings.slice(0, QA_FINDINGS_SHOWN).map((finding) => `> ${escapeMrkdwn(clip(redact(finding), 200))}`),
-				];
 	const held = meta.land?.autoLandHeld;
 	const integrity =
 		held === INTEGRITY_APPROVED
@@ -340,7 +327,6 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 			`📤 PR ${verb} 대기 · ${laneTitle}`,
 			[
 				...summary,
-				...qaLines,
 				...integrity,
 				...checkLine,
 				...changeLines,
@@ -369,16 +355,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 							.map((line) => `> ${line}`),
 					]
 				: [];
-		const common = [
-			...summary,
-			...skipped,
-			...findings,
-			...qaLines,
-			...integrity,
-			...checkLine,
-			...changeLines,
-			...scopeLines,
-		];
+		const common = [...summary, ...skipped, ...findings, ...integrity, ...checkLine, ...changeLines, ...scopeLines];
 		// Blocking leftovers: no merge button; the owner's "머지해" stays (an explicit decision in words).
 		if (blockingItems.length > 0) {
 			return card(
@@ -411,7 +388,6 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 						`🔎 독립 리뷰 CLEAR${review.confidence === undefined ? "" : ` ${formatConfidence(review.confidence)}`} · ${review.model}`,
 					]
 				: []),
-			...qaLines,
 			...summary,
 		]);
 	}

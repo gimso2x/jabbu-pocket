@@ -27,7 +27,7 @@ interface ConfiguredDiscordChannels {
 	alertChannelId?: string | undefined;
 }
 
-/** Deduplicated configured Discord text channel IDs (excludes `laneForumId`, which is a forum). */
+/** Deduplicated configured Discord text channel IDs. */
 export function configuredDiscordChannelIds(discord: ConfiguredDiscordChannels | undefined): string[] {
 	if (discord === undefined) return [];
 	const ids = new Set<string>();

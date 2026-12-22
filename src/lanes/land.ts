@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { type CrashPoint, crashHook } from "../crash";
 import { LANE_RISKS, type LaneReviewConfident, type LaneRisk } from "../lane-meta-deps";
 import { cardReason } from "../redact";
-import type { LaneQa, LaneReview, RuntimeIdentity } from "../store/lane-meta";
+import type { LaneReview, RuntimeIdentity } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { type AutoLandPolicy, checkBlockers } from "./auto-land-policy";
 import { hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
@@ -443,36 +443,19 @@ export const REVIEW_STALE = "독립 리뷰 영수증 오래됨";
 export const reviewUnsure = (confidence: number | undefined, minConfidence: number, risk: string): string =>
 	`독립 리뷰 CLEAR(${confidence === undefined ? "확신도 없음" : `확신도 ${formatConfidence(confidence)} < ${formatConfidence(minConfidence)}`}, 위험 ${risk})`;
 
-/** `laneLandBlockers` reasons of the run QA (`taskAutoLand.qa`); all start with `실행 QA`. */
-export const QA_MISSING = "실행 QA 없음";
-export const QA_FAIL = "실행 QA FAIL";
-export const QA_INCONCLUSIVE = "실행 QA 확인 불가";
-export const QA_STALE = "실행 QA 영수증 오래됨";
-
 /** What a receipt is compared against: this process's runtime and the model and overlay the policy asks for now. */
 export interface ReceiptNow {
 	identity: RuntimeIdentity;
 	review?: { model: string; overlay: string };
-	/** `overlay` is `undefined` when `qa.overlay` cannot be read now (nothing to compare). */
-	qa?: { model: string; overlay: string | undefined };
 }
 
-/** `ReceiptNow` of `policy` (reads `qa.overlay`'s content: a receipt's overlay hash covers it). */
+/** `ReceiptNow` of `policy`. */
 export function receiptNowOf(policy: AutoLandPolicy): ReceiptNow {
-	let qaOverlay: string | undefined;
-	if (policy.qa !== undefined) {
-		try {
-			qaOverlay = overlayHash(REVIEW_OVERLAY_YAML, readFileSync(policy.qa.overlay, "utf8"));
-		} catch {
-			qaOverlay = undefined;
-		}
-	}
 	return {
 		identity: currentRuntime(),
 		...(policy.review === undefined
 			? {}
 			: { review: { model: policy.review.model, overlay: overlayHash(REVIEW_OVERLAY_YAML) } }),
-		...(policy.qa === undefined ? {} : { qa: { model: policy.qa.model, overlay: qaOverlay } }),
 	};
 }
 
@@ -480,24 +463,13 @@ export function receiptNowOf(policy: AutoLandPolicy): ReceiptNow {
  * Why `receipt` was made on a runtime that no longer counts (`undefined`: it counts, or there is none). The gate-source
  * part reads what `primeGateChanges` cached: callers prime the receipts first.
  */
-export function receiptStaleOf(
-	kind: "review" | "qa",
-	receipt: LaneReview | LaneQa | undefined,
-	now: ReceiptNow,
-): string | undefined {
+export function receiptStaleOf(receipt: LaneReview | undefined, now: ReceiptNow): string | undefined {
 	if (receipt === undefined) return undefined;
-	const expected = kind === "review" ? now.review : now.qa;
-	return receiptStale(kind, receipt, now.identity, {
-		model: expected?.model,
-		overlay: expected?.overlay,
+	return receiptStale(receipt, now.identity, {
+		model: now.review?.model,
+		overlay: now.review?.overlay,
 		gateSourceChanged: gateChangedOf(receipt.runtime?.source),
 	});
-}
-
-/** Whether `taskAutoLand.qa` is set and `risk` is at its `minRisk` or above. */
-export function laneQaRisk(risk: LaneRisk, policy: AutoLandPolicy): boolean {
-	const qa = policy.qa;
-	return qa !== undefined && LANE_RISKS.indexOf(risk) >= LANE_RISKS.indexOf(qa.minRisk);
 }
 
 /**
@@ -514,10 +486,10 @@ export function confidentBand(risk: LaneRisk | undefined, policy: AutoLandPolicy
 }
 
 /**
- * The review and QA reasons of a reviewable change at `sha` (a lane's claim): with `policy.review` only a `CLEAR` receipt for `sha` lets it through, and in the `confidentBand` of `risk` only one of at least `minConfidence`; with `policy.qa` and `risk` at its `minRisk` or above it needs a `PASS` receipt for `sha` too.
+ * The review reasons of a reviewable change at `sha` (a lane's claim): with `policy.review` only a `CLEAR` receipt for `sha` lets it through, and in the `confidentBand` of `risk` only one of at least `minConfidence`.
  */
 export function receiptBlockers(
-	receipts: { review?: LaneReview | undefined; qa?: LaneQa | undefined },
+	review: LaneReview | undefined,
 	sha: string | undefined,
 	risk: LaneRisk,
 	policy: AutoLandPolicy,
@@ -526,8 +498,7 @@ export function receiptBlockers(
 	const blockers: string[] = [];
 	const band = confidentBand(risk, policy);
 	if (policy.review !== undefined) {
-		const { review } = receipts;
-		const stale = receiptStaleOf("review", review, now);
+		const stale = receiptStaleOf(review, now);
 		if (review === undefined || review.sha !== sha) blockers.push(REVIEW_MISSING);
 		else if (stale !== undefined) blockers.push(`${REVIEW_STALE}(${stale})`);
 		else if (review.verdict === "BLOCK") blockers.push(REVIEW_BLOCK);
@@ -535,14 +506,6 @@ export function receiptBlockers(
 		else if (band !== undefined && !(review.confidence !== undefined && review.confidence >= band.minConfidence)) {
 			blockers.push(reviewUnsure(review.confidence, band.minConfidence, risk));
 		}
-	}
-	if (laneQaRisk(risk, policy)) {
-		const { qa } = receipts;
-		const stale = receiptStaleOf("qa", qa, now);
-		if (qa === undefined || qa.sha !== sha) blockers.push(QA_MISSING);
-		else if (stale !== undefined) blockers.push(`${QA_STALE}(${stale})`);
-		else if (qa.verdict === "FAIL") blockers.push(QA_FAIL);
-		else if (qa.verdict === "inconclusive") blockers.push(`${QA_INCONCLUSIVE}(${cardReason(qa.reason)})`);
 	}
 	return blockers;
 }
@@ -555,10 +518,8 @@ export function receiptBlockers(
  * the claim commit (`meta.review.sha === meta.sha`) lets the lane through; a lane in the `confidentBand` has no risk
  * reason and needs that receipt's confidence to reach `minConfidence`. A lane above `maxRisk` outside the band gets the
  * risk reason only: it is never reviewed, so a missing review is no reason of its own. Files of the claim outside the
- * lane's `scope`, a scope check that failed, and leftovers the claim marked `blocking` hold the merge too. With
- * `policy.qa` a reviewable lane at its `minRisk` or above needs the claim commit's `PASS` QA receipt; an unreviewable
- * one gets no QA reason (it is never run). Without `policy.qa` nothing here changes. A receipt made on another runtime
- * (`receiptStale`) holds the merge until it is re-made.
+ * lane's `scope`, a scope check that failed, and leftovers the claim marked `blocking` hold the merge too.
+ * A receipt made on another runtime (`receiptStale`) holds the merge until it is re-made.
  */
 export function laneLandBlockers(
 	lane: LaneRow,
@@ -601,10 +562,7 @@ export function laneLandBlockers(
 	}
 	const blocking = (leftovers ?? []).filter((item) => item.blocking).length;
 	if (blocking > 0) blockers.push(`막는 남은 일 ${blocking}개`);
-	if (!unreviewable) {
-		const receipts = { review: lane.meta.review, qa: lane.meta.qa };
-		blockers.push(...receiptBlockers(receipts, lane.meta.sha, risk, policy, now));
-	}
+	if (!unreviewable) blockers.push(...receiptBlockers(lane.meta.review, lane.meta.sha, risk, policy, now));
 	if (frozen) blockers.push("동결 중");
 	return blockers;
 }

@@ -56,15 +56,7 @@ describe("wiki-config", () => {
 		});
 
 		test("AC-4: unknown keys and wrong types are config_invalid", () => {
-			write({ wikiNotes: { client: "/c", turns: false } });
-			expect(loadConfig(home).wikiNotes).toEqual({ client: "/c", turns: false });
-			for (const bad of [
-				{ client: "" },
-				{ client: "/c", extra: 1 },
-				{ client: "/c", repos: "x" },
-				{ client: "/c", turns: "no" },
-				"yes",
-			]) {
+			for (const bad of [{ client: "" }, { client: "/c", extra: 1 }, { client: "/c", repos: "x" }, "yes"]) {
 				write({ wikiNotes: bad });
 				try {
 					loadConfig(home);

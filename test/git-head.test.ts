@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readGitHeadFast } from "../src/turn/turn-heads";
+import { readGitHeadFast } from "../src/daemon/git-head";
 
 const repoRoot = join(import.meta.dir, "..");
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 function makeRepo(): string {
-	const repo = mkdtempSync(join(tmpdir(), "turn-heads-"));
+	const repo = mkdtempSync(join(tmpdir(), "git-head-"));
 	dirs.push(repo);
 	mkdirSync(join(repo, ".git", "refs", "heads"), { recursive: true });
 	return repo;
@@ -26,7 +26,7 @@ function mkfifo(path: string): void {
 
 /** Runs readGitHeadFast in a child with a hard timeout, so a blocking read fails the test instead of hanging it. */
 function headInChild(repo: string): { exitCode: number; out: string } {
-	const script = `import { readGitHeadFast } from "./src/turn/turn-heads"; console.log(JSON.stringify(readGitHeadFast(${JSON.stringify(repo)}) ?? null));`;
+	const script = `import { readGitHeadFast } from "./src/daemon/git-head"; console.log(JSON.stringify(readGitHeadFast(${JSON.stringify(repo)}) ?? null));`;
 	const run = Bun.spawnSync(["timeout", "5", "bun", "-e", script], { cwd: repoRoot });
 	return { exitCode: run.exitCode ?? -1, out: run.stdout.toString().trim() };
 }
@@ -53,7 +53,7 @@ describe("readGitHeadFast hardening", () => {
 	});
 
 	test("a FIFO as the .git file returns undefined without blocking", () => {
-		const repo = mkdtempSync(join(tmpdir(), "turn-heads-"));
+		const repo = mkdtempSync(join(tmpdir(), "git-head-"));
 		dirs.push(repo);
 		mkfifo(join(repo, ".git"));
 		expect(headInChild(repo)).toEqual({ exitCode: 0, out: "null" });

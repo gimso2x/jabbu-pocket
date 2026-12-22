@@ -54,8 +54,7 @@ export interface RemoteProbeCache {
 		entries: ReadonlyArray<readonly [string, Pick<DispatchHostConfig, "ssh" | "workDir">]>,
 		opts?: RemoteProbeOptions,
 	): Promise<Map<string, RemoteHostProbe>>;
-	noteWorkerStarted(host: string): void;
-	/** Optimistic reservation for a worker the probe cannot see yet (a simple (`omp -p`) run, or a worker pick awaiting start): counted in `activeWorkers` until `noteInflightEnded`. */
+	/** Optimistic reservation for a worker the probe cannot see yet (a simple (`omp -p`) run): counted in `activeWorkers` until `noteInflightEnded`. */
 	noteInflightStarted(host: string): void;
 	noteInflightEnded(host: string): void;
 	clear(): void;
@@ -242,13 +241,12 @@ export async function probeRemoteHost(
 		: parseRemoteProbeOutput(host, entry.ssh, res.stdout, probedAt);
 }
 
-/** Creates an isolated TTL + inflight-deduped cache with optimistic worker reservation (`noteWorkerStarted`). */
+/** Creates an isolated TTL + inflight-deduped cache with optimistic reservations (`noteInflightStarted`). */
 export function createRemoteProbeCache(): RemoteProbeCache {
 	const cached = new Map<string, { ssh: string; workDir: string | undefined; probe: RemoteHostProbe }>();
 	const inflight = new Map<string, Promise<RemoteHostProbe>>();
-	/** Workers in flight per host that the probe cannot see yet — simple (`omp -p`) runs (no worker unit) and
-	 * worker picks reserved at pick time (not started yet): added to `activeWorkers` on every return (a fresh
-	 * probe would otherwise forget them at the TTL boundary). */
+	/** Workers in flight per host that the probe cannot see — simple (`omp -p`) runs (no worker unit): added to
+	 * `activeWorkers` on every return (a fresh probe would otherwise forget them at the TTL boundary). */
 	const inflightExtra = new Map<string, number>();
 
 	/** `probe` with this host's in-flight workers counted in `activeWorkers`. */
@@ -301,12 +299,6 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		);
 	}
 
-	function noteWorkerStarted(host: string): void {
-		const hit = cached.get(host);
-		if (hit?.probe.reachable)
-			cached.set(host, { ...hit, probe: { ...hit.probe, activeWorkers: hit.probe.activeWorkers + 1 } });
-	}
-
 	function noteInflightStarted(host: string): void {
 		inflightExtra.set(host, (inflightExtra.get(host) ?? 0) + 1);
 	}
@@ -323,7 +315,7 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		inflightExtra.clear();
 	}
 
-	return { probeHost, probeMany, noteWorkerStarted, noteInflightStarted, noteInflightEnded, clear };
+	return { probeHost, probeMany, noteInflightStarted, noteInflightEnded, clear };
 }
 
 export const defaultRemoteProbeCache = createRemoteProbeCache();

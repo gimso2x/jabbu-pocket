@@ -1260,7 +1260,7 @@ describe("gates", () => {
 			expect(gateOptionsFromConfig(undefined)).toEqual({});
 		});
 
-		test("deduplicates configured Discord text channel ids and excludes laneForumId", () => {
+		test("deduplicates configured Discord text channel ids", () => {
 			const options = gateOptionsFromConfig({
 				timezone: "Asia/Seoul",
 				channels: {
@@ -1271,7 +1271,6 @@ describe("gates", () => {
 						escalationChannelId: "105",
 						logChannelId: "106",
 						alertChannelId: "104",
-						laneForumId: "999",
 					},
 				},
 			});

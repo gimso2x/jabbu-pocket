@@ -21,12 +21,12 @@ import {
 	dispatchPoolOf,
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
-import { parseLaneForumId } from "./config-lane-forum";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
 import { type PeerBotConfig, parsePeerBots } from "./config-peer-bots";
 import { type PresetConfig, presetsOf } from "./config-presets";
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
 import {
+	dropIgnoredKeys,
 	HERDR_BOARD_REMOVED,
 	HERDR_RUNTIME_REMOVED,
 	REMOVED_ROOT_KEYS,
@@ -104,8 +104,6 @@ export interface DiscordChannelConfig {
 	escalationChannelId?: string;
 	/** Server text channel for owner alerts (gate, failing/stalled turns, stuck dispatch, limits, monitors); absent: owner home. */
 	alertChannelId?: string;
-	/** Server forum (type 15/16) where lanes open as posts instead of a 🔄 root in the lane channel; absent: off. Restart to apply. */
-	laneForumId?: string;
 	/** The bot's global display name, applied once at daemon start (`PATCH /users/@me`); 1-32 characters, a server nickname wins. */
 	displayName?: string;
 	/** Peer bots whose server channel messages that mention this bot are taken as review requests; a restart applies it. */
@@ -232,16 +230,11 @@ export interface JabbuConfig {
 	 * carries a confidence of at least `minConfidence` (0 < x ≤ 1). A lane without a risk is never in that band. A lane
 	 * at or below `maxRisk` is never reviewed. Turn `review` on alone first and watch the confidences for two
 	 * weeks, then add `confident`.
-	 * `qa` (`{ minRisk, overlay, model, timeoutMs }`): a reviewed lane at `minRisk` (default L3) or above is
-	 * also run once by `omp -p --model <model>` under the `overlay` omp yml (absolute, an existing file) in a detached
-	 * copy of its claim commit, and only that commit's `PASS` receipt lets it merge unasked (`timeoutMs` default
-	 * 600000, at most 1800000). Unset → no QA.
 	 */
 	taskAutoLand?: {
 		repos: string[];
 		maxRisk?: LaneRisk;
 		review?: { model: string; timeoutMs?: number; confident?: LaneReviewConfident };
-		qa?: { minRisk?: LaneRisk; overlay: string; model: string; timeoutMs?: number };
 	};
 	/**
 	 * Work lanes. `models`: the model (`provider/id`) of each tier the session may pick when it starts a lane
@@ -262,7 +255,7 @@ export interface JabbuConfig {
 	 * `agentDir` the omp agent dir whose `wiki-outbox/` it drains (default `~/.omp/agent`), `repos` limits the notes to
 	 * work in those repositories. Absent = no note is written.
 	 */
-	wikiNotes?: { client: string; agentDir?: string; repos?: string[]; turns?: boolean };
+	wikiNotes?: { client: string; agentDir?: string; repos?: string[] };
 	/** Host tools (`jabbu_*`). `extraForbiddenPaths`: paths (`~/…` or absolute) the file tools refuse on top of the built-in list, matched the same way (symlinks resolved, everything under them included). `extraDenyCommands`: owner fnmatch command globs enforced fail-closed ahead of approval cards, queues, agy worker settings, and `[check: command …]` signals. */
 	hostTools?: { extraForbiddenPaths?: string[]; extraDenyCommands?: string[] };
 	/**
@@ -303,7 +296,7 @@ export function isOffsiteDir(dir: string): boolean {
 	return collapsed !== "" && collapsed !== "~";
 }
 
-/** A review/QA gate's `model`: a non-blank string; `cursor/` is a discovery provider the reviewer's isolation overlay disables, so its models cannot run there. */
+/** The review gate's `model`: a non-blank string; `cursor/` is a discovery provider the reviewer's isolation overlay disables, so its models cannot run there. */
 function gateModelOf(configPath: string, model: unknown, field: string): string {
 	if (typeof model !== "string" || model.trim() === "" || model.trim().startsWith("cursor/"))
 		invalid(configPath, field);
@@ -395,7 +388,6 @@ const DISCORD_KEYS: Record<string, true> = {
 	logChannelId: true,
 	escalationChannelId: true,
 	alertChannelId: true,
-	laneForumId: true,
 	displayName: true,
 	peerBots: true,
 };
@@ -415,13 +407,8 @@ function parseDiscordChannel(
 	home: string,
 	warnings: ConfigWarning[],
 ): DiscordChannelConfig {
-	const record = recordAt(configPath, value, "channels.discord");
+	const record = dropIgnoredKeys("channels.discord", recordAt(configPath, value, "channels.discord"), warnings);
 	for (const key of Object.keys(record)) {
-		if (key === "awayAfter" || key === "awayChannelIds") {
-			// 제거된 자리비움 다이제스트 설정: 옛 파일이 남아 있으면 경고만 남기고 무시한다.
-			warnings.push({ field: `channels.discord.${key}`, reason: "config_key_ignored" });
-			continue;
-		}
 		if (!Object.hasOwn(DISCORD_KEYS, key)) invalid(configPath, `channels.discord.${key}`);
 	}
 	const snowflake = (key: string): string => {
@@ -464,7 +451,6 @@ function parseDiscordChannel(
 	) {
 		invalid(configPath, "channels.discord.logChannelId");
 	}
-	const laneForumId = parseLaneForumId(configPath, record);
 	const requireMention = optionalBool(configPath, record, "requireMention", "channels.discord.requireMention");
 	const idleThreadArchive = parseIdleThreadArchive(configPath, record.idleThreadArchive);
 	const displayName = record.displayName;
@@ -489,7 +475,6 @@ function parseDiscordChannel(
 			logChannelId,
 			escalationChannelId,
 			alertChannelId,
-			laneForumId,
 			displayName: displayName as string | undefined,
 			peerBots,
 		}),
@@ -772,7 +757,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		};
 	}
 
-	const dispatchPool = dispatchPoolOf(configPath, root.dispatchPool);
+	const dispatchPool = dispatchPoolOf(configPath, root.dispatchPool, warnings);
 	const dispatchHosts = dispatchHostsOf(configPath, root.dispatchHosts, warnings);
 	const presets = presetsOf(configPath, home, root.presets, { overlayProblem, ...options, dispatchHosts });
 	checkLaneLandRemotes(configPath, keptLanes.land as Record<string, LaneLandRepoConfig> | undefined, dispatchHosts);
@@ -801,8 +786,10 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	}
 
 	let taskAutoLand: JabbuConfig["taskAutoLand"];
-	if (root.taskAutoLand !== undefined) {
-		const record = recordAt(configPath, root.taskAutoLand, "taskAutoLand");
+	const autoLandRaw = root.taskAutoLand === undefined ? {} : recordAt(configPath, root.taskAutoLand, "taskAutoLand");
+	const record = dropIgnoredKeys("taskAutoLand", autoLandRaw, warnings);
+	if (Object.hasOwn(autoLandRaw, "qa")) warnings.push({ field: "taskAutoLand", reason: "config_key_ignored" });
+	else if (root.taskAutoLand !== undefined) {
 		const repos = record.repos;
 		if (!Array.isArray(repos) || repos.length === 0) invalid(configPath, "taskAutoLand.repos");
 		for (const [i, repo] of repos.entries())
@@ -816,25 +803,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			if (key === "commitEmails") {
 				// Removed (the leak check's author denylist covers it): an old file still loads, the setting does nothing.
 				warnings.push({ field: `taskAutoLand.${key}`, reason: "config_key_ignored" });
-			} else if (key !== "repos" && key !== "maxRisk" && key !== "review" && key !== "qa")
-				invalid(configPath, `taskAutoLand.${key}`);
-		}
-		let qa: NonNullable<JabbuConfig["taskAutoLand"]>["qa"];
-		if (record.qa !== undefined) {
-			const qaRecord = recordAt(configPath, record.qa, "taskAutoLand.qa");
-			rejectUnknownKeys(configPath, qaRecord, "taskAutoLand.qa", ["minRisk", "overlay", "model", "timeoutMs"]);
-			const minRisk = qaRecord.minRisk;
-			if (minRisk !== undefined && !(LANE_RISKS as readonly unknown[]).includes(minRisk)) {
-				invalid(configPath, "taskAutoLand.qa.minRisk");
-			}
-			const overlay = qaRecord.overlay;
-			if (typeof overlay !== "string" || !isAbsolute(overlay)) invalid(configPath, "taskAutoLand.qa.overlay");
-			const overlayIssue = overlayProblem(overlay);
-			if (overlayIssue !== undefined && options.bootChecks !== false)
-				throw new ConfigError("config_invalid", overlay, `field=taskAutoLand.qa.overlay ${overlayIssue}`);
-			const model = gateModelOf(configPath, qaRecord.model, "taskAutoLand.qa.model");
-			const timeoutMs = gateTimeoutMs(configPath, qaRecord.timeoutMs, "taskAutoLand.qa.timeoutMs");
-			qa = { overlay, model, ...definedOnly({ minRisk: minRisk as LaneRisk | undefined, timeoutMs }) };
+			} else if (key !== "repos" && key !== "maxRisk" && key !== "review") invalid(configPath, `taskAutoLand.${key}`);
 		}
 		let review: NonNullable<JabbuConfig["taskAutoLand"]>["review"];
 		if (record.review !== undefined) {
@@ -869,7 +838,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		}
 		taskAutoLand = {
 			repos: (repos as string[]).map((repo) => repo.replace(/(?<=.)\/+$/, "")),
-			...definedOnly({ maxRisk: maxRisk as LaneRisk | undefined, review, qa }),
+			...definedOnly({ maxRisk: maxRisk as LaneRisk | undefined, review }),
 		};
 	}
 
@@ -906,12 +875,11 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	}
 
 	const wikiNotesRaw = root.wikiNotes;
-	let wikiNotes: { client: string; agentDir?: string; repos?: string[]; turns?: boolean } | undefined;
+	let wikiNotes: { client: string; agentDir?: string; repos?: string[] } | undefined;
 	if (wikiNotesRaw !== undefined) {
-		const record = recordAt(configPath, wikiNotesRaw, "wikiNotes");
-		rejectUnknownKeys(configPath, record, "wikiNotes", ["client", "agentDir", "repos", "turns"]);
+		const record = dropIgnoredKeys("wikiNotes", recordAt(configPath, wikiNotesRaw, "wikiNotes"), warnings);
+		rejectUnknownKeys(configPath, record, "wikiNotes", ["client", "agentDir", "repos"]);
 		const repos = record.repos;
-		const turns = optionalBool(configPath, record, "turns", "wikiNotes.turns");
 		const client = requiredString(configPath, record, "client", "wikiNotes.client");
 		const agentDir = optionalString(configPath, record, "agentDir", "wikiNotes.agentDir");
 		if (
@@ -932,7 +900,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			client: home(client, "client"),
 			...definedOnly({
 				agentDir: agentDir === undefined ? undefined : home(agentDir, "agentDir"),
-				turns,
 				repos: repos === undefined ? undefined : (repos as string[]).map((repo) => home(repo, "repos")),
 			}),
 		};

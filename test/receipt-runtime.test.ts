@@ -3,8 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AutoLandPolicy } from "../src/lanes/auto-land-policy";
-import { QA_STALE, REVIEW_STALE, receiptBlockers } from "../src/lanes/land";
-import { runQa } from "../src/lanes/qa";
+import { REVIEW_STALE, receiptBlockers } from "../src/lanes/land";
 import { type GateSubject, REVIEW_OVERLAY_YAML, reviewSubject } from "../src/lanes/review";
 import {
 	bootRuntime,
@@ -19,15 +18,13 @@ import {
 	receiptStale,
 	type StaleContext,
 } from "../src/lanes/runtime";
-import { defaultGit, type GitRunner } from "../src/lanes/verify";
+import type { GitRunner } from "../src/lanes/verify";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
-import { byteLength } from "../src/redact";
-import type { LaneQa, LaneReview, ReceiptRuntime, RuntimeIdentity } from "../src/store/lane-meta";
+import type { LaneReview, ReceiptRuntime, RuntimeIdentity } from "../src/store/lane-meta";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 const SHA = "a".repeat(40);
 const MODEL = "test/reviewer";
-const QA_MODEL = "test/qa";
 const SOURCE = "1".repeat(40);
 const NOW: RuntimeIdentity = { omp: "omp 18.18.7", source: SOURCE, os: "linux", arch: "arm64" };
 const REVIEW_HASH = overlayHash(REVIEW_OVERLAY_YAML);
@@ -51,16 +48,6 @@ const reviewOf = (runtime?: ReceiptRuntime, over: Partial<LaneReview> = {}): Lan
 	...(runtime === undefined ? {} : { runtime }),
 	...over,
 });
-const qaOf = (runtime?: ReceiptRuntime, over: Partial<LaneQa> = {}): LaneQa => ({
-	sha: SHA,
-	verdict: "PASS",
-	findings: [],
-	model: QA_MODEL,
-	at: 1,
-	...(runtime === undefined ? {} : { runtime }),
-	...over,
-});
-
 const tmps: string[] = [];
 const repos: string[] = [];
 const tmp = (): string => {
@@ -83,25 +70,21 @@ afterEach(async () => {
 
 describe("receiptStale (pure)", () => {
 	const ok: StaleContext = { model: MODEL, overlay: REVIEW_HASH, gateSourceChanged: false };
-	const qaOk = { model: QA_MODEL, overlay: REVIEW_HASH, gateSourceChanged: false };
 
-	test("stale: overlay, model, omp major.minor, QA os/arch, changed gate source", () => {
+	test("stale: overlay, model, omp major.minor, changed gate source", () => {
 		const review = (runtime: ReceiptRuntime, now = NOW, ctx = ok, over: Partial<LaneReview> = {}) =>
-			receiptStale("review", reviewOf(runtime, over), now, ctx);
+			receiptStale(reviewOf(runtime, over), now, ctx);
 		expect(review(runtimeOf({ overlay: "0".repeat(16) }))).toContain("오버레이");
 		expect(review(runtimeOf(), NOW, { ...ok, model: "other/model" })).toContain("모델");
 		expect(review(runtimeOf({ omp: "omp 18.17.9" }))).toBe("omp 18.17 → 18.18");
 		expect(review(runtimeOf({ omp: "omp 17.18.7" }))).toBe("omp 17.18 → 18.18");
 		expect(review(runtimeOf(), NOW, { ...ok, gateSourceChanged: true })).toContain("게이트 소스");
 		expect(review(runtimeOf({ head: "b".repeat(40) }))).toContain("커밋");
-		const qa = (runtime: ReceiptRuntime, now = NOW) => receiptStale("qa", qaOf(runtime), now, qaOk);
-		expect(qa(runtimeOf({ os: "darwin" }))).toBe("OS/arch darwin/arm64 → linux/arm64");
-		expect(qa(runtimeOf({ arch: "x64" }))).toBe("OS/arch linux/x64 → linux/arm64");
 	});
 
 	test("valid: patch version, outside-gate source change, unknown, no runtime, review on another OS", () => {
 		const review = (runtime: ReceiptRuntime | undefined, now = NOW, ctx = ok) =>
-			receiptStale("review", reviewOf(runtime), now, ctx);
+			receiptStale(reviewOf(runtime), now, ctx);
 		expect(review(runtimeOf({ omp: "omp 18.18.2" }))).toBeUndefined();
 		expect(review(runtimeOf({ omp: "omp 18.18.7-rc1" }))).toBeUndefined();
 		expect(review(runtimeOf({ source: "2".repeat(40) }), NOW, { ...ok, gateSourceChanged: false })).toBeUndefined();
@@ -111,7 +94,6 @@ describe("receiptStale (pure)", () => {
 		expect(review(runtimeOf({ os: "darwin", arch: "x64" }))).toBeUndefined();
 		// An earlier receipt has no runtime: it counts, whatever the policy says now.
 		expect(review(undefined, NOW, { model: "other/model", overlay: "x", gateSourceChanged: true })).toBeUndefined();
-		expect(receiptStale("qa", qaOf(undefined), NOW, { ...qaOk, gateSourceChanged: true })).toBeUndefined();
 	});
 
 	test("ompMinor reads major.minor of a version text", () => {
@@ -258,83 +240,6 @@ describe("receipts are bound to the runtime they were made on", () => {
 		expect(receipt.runtime).toBeUndefined();
 	});
 
-	const qaDeps = (git: GitRunner = defaultGit) => ({
-		ompBin: "/bin/omp-fake",
-		systemPromptAppendix: "FLOORS",
-		worktreesDir: join(tmp(), "qa-worktrees"),
-		overlaysDir: join(tmp(), "reviews"),
-		now: () => 7,
-		git,
-		run: says('{"verdict":"PASS","findings":["ok"]}'),
-	});
-
-	test("qa: runtime reads the copy's HEAD and hashes the isolation overlay with qa.overlay's content", async () => {
-		await bootRuntime({ omp: "omp 18.18.7", sourceDir: makeRepo(repos) });
-		const { subject, sha } = reviewFixture();
-		const overlay = join(tmp(), "qa.omp.yml");
-		writeFileSync(overlay, "retry:\n  maxRetries: 1\n");
-		const policy = { minRisk: "L3" as const, overlay, model: QA_MODEL, timeoutMs: 1000 };
-		const receipt = await runQa({ subject, policy }, qaDeps());
-		expect(receipt.verdict).toBe("PASS");
-		expect(receipt.runtime).toMatchObject({
-			head: sha,
-			omp: "omp 18.18.7",
-			os: process.platform,
-			arch: process.arch,
-			overlay: overlayHash(REVIEW_OVERLAY_YAML, "retry:\n  maxRetries: 1\n"),
-		});
-		expect(receipt.runtime?.argv?.filter((arg) => arg === "--config")).toHaveLength(2);
-		expect(receipt.runtime?.argv).toContain(overlay);
-		// Changing the overlay's content changes the hash a later receipt carries.
-		writeFileSync(overlay, "retry:\n  maxRetries: 2\n");
-		const again = await runQa({ subject, policy }, qaDeps());
-		expect(again.runtime?.overlay).not.toBe(receipt.runtime?.overlay);
-	});
-
-	test("qa: a 200 KiB brief is clipped, so the QA prompt stays under the argv limit", async () => {
-		await bootRuntime({ omp: "omp 18.18.7", sourceDir: makeRepo(repos) });
-		const { subject } = reviewFixture();
-		const overlay = join(tmp(), "qa.omp.yml");
-		writeFileSync(overlay, "retry:\n  maxRetries: 1\n");
-		const policy = { minRisk: "L3" as const, overlay, model: QA_MODEL, timeoutMs: 1000 };
-		let prompt = "";
-		const capture: ProcessRunner = async (cmd) => {
-			prompt = cmd.at(-1) ?? "";
-			return { code: 0, stdout: '{"verdict":"PASS","findings":["ok"]}', timedOut: false };
-		};
-		const receipt = await runQa(
-			{
-				subject: {
-					...subject,
-					brief: "x".repeat(200_000),
-					acceptance: [{ id: "AC-1", text: "y".repeat(10_000) }],
-				},
-				policy,
-			},
-			{ ...qaDeps(), run: capture },
-		);
-		expect(receipt.verdict).toBe("PASS");
-		expect(byteLength(prompt)).toBeLessThanOrEqual(131_072);
-		expect(prompt.length).toBeLessThan(200_000);
-	});
-
-	test("qa: an unreadable qa.overlay or a copy HEAD other than the sha is inconclusive", async () => {
-		const { subject } = reviewFixture();
-		const policy = { minRisk: "L3" as const, overlay: "/nonexistent/qa.omp.yml", model: QA_MODEL, timeoutMs: 1000 };
-		const unreadable = await runQa({ subject, policy }, qaDeps());
-		expect(unreadable).toMatchObject({ verdict: "inconclusive", reason: "QA 오버레이 읽기 실패" });
-		const overlay = join(tmp(), "qa.omp.yml");
-		writeFileSync(overlay, "{}\n");
-		const moved: GitRunner = async (args) =>
-			args[2] === "rev-parse" && args[3] === "HEAD" && args[1] !== subject.repo
-				? { code: 0, stdout: `${"c".repeat(40)}\n`, stderr: "" }
-				: defaultGit(args);
-		const wrongHead = await runQa({ subject, policy: { ...policy, overlay } }, qaDeps(moved));
-		expect(wrongHead.verdict).toBe("inconclusive");
-		expect(wrongHead.reason).toContain("클레임 커밋이 아님");
-		expect(wrongHead.runtime).toBeUndefined();
-	});
-
 	test("receiptRuntime copies the process identity and the observed fields", () => {
 		expect(receiptRuntime({ head: SHA }, NOW)).toEqual({
 			head: SHA,
@@ -351,24 +256,17 @@ describe("a stale receipt holds the merge and is made again", () => {
 		repos: ["/r"],
 		maxRisk: "L2",
 		review: { model: MODEL, timeoutMs: 1 },
-		qa: { minRisk: "L3", overlay: "/nonexistent-qa-overlay", model: QA_MODEL, timeoutMs: 1 },
 	};
 	const now = {
 		identity: NOW,
 		review: { model: MODEL, overlay: REVIEW_HASH },
-		qa: { model: QA_MODEL, overlay: REVIEW_HASH },
 	};
 
-	test("receiptBlockers: REVIEW_STALE / QA_STALE for a stale receipt, nothing for a current or earlier one", () => {
-		const current = { review: reviewOf(runtimeOf()), qa: qaOf(runtimeOf()) };
-		expect(receiptBlockers(current, SHA, "L3", policy, now)).toEqual([]);
-		const staleReview = { ...current, review: reviewOf(runtimeOf({ omp: "omp 18.17.0" })) };
-		const [review] = receiptBlockers(staleReview, SHA, "L3", policy, now);
-		expect(review).toStartWith(REVIEW_STALE);
-		const staleQa = { ...current, qa: qaOf(runtimeOf({ os: "darwin" })) };
-		const [qa] = receiptBlockers(staleQa, SHA, "L3", policy, now);
-		expect(qa).toStartWith(QA_STALE);
-		expect(receiptBlockers({ review: reviewOf(), qa: qaOf() }, SHA, "L3", policy, now)).toEqual([]);
+	test("receiptBlockers: REVIEW_STALE for a stale receipt, nothing for a current or earlier one", () => {
+		expect(receiptBlockers(reviewOf(runtimeOf()), SHA, "L2", policy, now)).toEqual([]);
+		const [stale] = receiptBlockers(reviewOf(runtimeOf({ omp: "omp 18.17.0" })), SHA, "L2", policy, now);
+		expect(stale).toStartWith(REVIEW_STALE);
+		expect(receiptBlockers(reviewOf(), SHA, "L2", policy, now)).toEqual([]);
 	});
 
 	test("a gate source change reported by the cache makes it stale; the new receipt (this runtime) lifts it", async () => {
@@ -384,44 +282,36 @@ describe("a stale receipt holds the merge and is made again", () => {
 		expect(gateChangedOf(before)).toBe(true);
 		const identity = currentRuntime();
 		const live = { ...now, identity };
-		expect(receiptBlockers({ review: old }, SHA, "L2", { ...policy, qa: undefined }, live)[0]).toStartWith(
-			REVIEW_STALE,
-		);
+		expect(receiptBlockers(old, SHA, "L2", policy, live)[0]).toStartWith(REVIEW_STALE);
 		const fresh = reviewOf(runtimeOf({ source: identity.source }));
-		expect(receiptBlockers({ review: fresh }, SHA, "L2", { ...policy, qa: undefined }, live)).toEqual([]);
+		expect(receiptBlockers(fresh, SHA, "L2", policy, live)).toEqual([]);
 	});
 });
 
-describe("gate receipt reasons and findings are masked and clipped (qa-ae B4)", () => {
+describe("gate receipt reasons are masked and clipped (qa-ae B4)", () => {
 	const TOKEN = ["xoxb", "TEST", "0"].join("-");
 	const reason = `${TOKEN} ${"가".repeat(400)}`;
 	const reviewPolicy: AutoLandPolicy = {
 		repos: ["/r"],
 		maxRisk: "L2",
 		review: { model: MODEL, timeoutMs: 1 },
-		qa: { minRisk: "L2", overlay: "/nonexistent-qa-overlay", model: QA_MODEL, timeoutMs: 1 },
 	};
 	const now = {
 		identity: NOW,
 		review: { model: MODEL, overlay: REVIEW_HASH },
-		qa: { model: QA_MODEL, overlay: REVIEW_HASH },
 	};
 
-	test("receiptBlockers masks and cuts the inconclusive reasons that reach the card's 자동 머지 안 함 line", () => {
-		const blockers = receiptBlockers(
-			{
-				review: reviewOf(undefined, { verdict: "inconclusive", reason }),
-				qa: qaOf(undefined, { verdict: "inconclusive", reason }),
-			},
+	test("receiptBlockers masks and cuts the inconclusive reason that reaches the card's 자동 머지 안 함 line", () => {
+		const [blocker = "", ...others] = receiptBlockers(
+			reviewOf(undefined, { verdict: "inconclusive", reason }),
 			SHA,
 			"L2",
 			reviewPolicy,
 			now,
 		);
-		expect(blockers.length).toBeGreaterThanOrEqual(2);
-		for (const blocker of blockers) {
-			expect(blocker).not.toContain("xoxb-TEST-0");
-			expect(blocker.length).toBeLessThan(260);
-		}
+		expect(others).toEqual([]);
+		expect(blocker).not.toBe("");
+		expect(blocker).not.toContain("xoxb-TEST-0");
+		expect(blocker.length).toBeLessThan(260);
 	});
 });

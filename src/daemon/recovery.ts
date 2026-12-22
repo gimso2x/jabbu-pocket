@@ -23,7 +23,6 @@ import {
 } from "../ops/recovery-restart-cut";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
-import { type CommittedTurn, flushDeadTurnHeads, sweepOrphanTurnHeads } from "../turn/turn-heads";
 import { indexLockOf } from "./index-lock";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
 
@@ -43,8 +42,6 @@ export interface RecoveryDeps {
 	checkSessionLease?: (originKey: string, sessionFile: string) => Promise<SessionLeaseCheck>;
 	/** Repositories whose `.git/index.lock` a resumed turn of this origin is told about (its cwd). */
 	lockRepos?: (originKey: string) => readonly string[];
-	/** A dead turn's wiki turn note: the daemon's `recordTurn`; absent = the turn leaves no turn note. */
-	recordDeadTurnHeads?: (turn: CommittedTurn) => Promise<void>;
 }
 
 export interface RecoveryResult {
@@ -79,7 +76,6 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 		unproven = new Map();
 	}
 	settleDeadProcessRows(store, log, (deps.now ?? Date.now)(), unproven);
-	sweepOrphanTurnHeads({ store, log });
 	const byOrigin = new Map<string, Map<string, InboundRow[]>>();
 	for (const row of store.listInbound({ state: "dispatched" })) {
 		const opRef = row.opRef ?? `row:${row.platformMessageId}`;
@@ -211,11 +207,6 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					result.answered += 1;
 					log.info("recovery_answered", { origin: originKey, id: lead.platformMessageId, opRef });
 				}
-				// The dead turn's commits reach the wiki turn notes either way: a resumed turn starts after them,
-				// so its own range starts at the resume HEAD and the dead range is disjoint from it. `answered` is
-				// false for a resumed turn (its `parts` are undefined by construction).
-				const heads = { endedAt: lead.dispatchedAt ?? lead.createdAt, answered: parts !== undefined };
-				await flushDeadTurnHeads(deps, originKey, opRef, lead.threadRef, heads);
 			}
 		} catch (error) {
 			// One origin's settle failure must not abort the boot: its rows stay dispatched for the next start.

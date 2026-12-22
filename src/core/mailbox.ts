@@ -28,7 +28,6 @@ import {
 	classifyCacheEconomics,
 } from "../turn/cache-monitor";
 import { COST_CAP_STOP_PREFIX, messageCost } from "../turn/turn-cap";
-import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../turn/turn-heads";
 import { relayCostWarning } from "./cost-warning-relay";
 import { classifyFailure, exitReason } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
@@ -1125,42 +1124,6 @@ export class OriginMailbox {
 		return "sent";
 	}
 
-	/** The HEADs of `turnHeads.headRepos()` before this conversation turn (none for a lane turn or a monitor). */
-	async #captureHeadsBefore(originKey: string): Promise<ActiveTurn["headsBefore"]> {
-		const turnHeads = this.#deps.turnHeads;
-		if (turnHeads === undefined || parseChatOrigin(originKey) === undefined) return undefined;
-		const repos = turnHeads.headRepos();
-		if (repos.length === 0) return undefined;
-		const heads = await captureHeads(repos, { run: turnHeads.run, log: this.#deps.log });
-		return heads.size === 0 ? undefined : heads;
-	}
-
-	/** After a turn: repos it committed in (since `#captureHeadsBefore`) go to `onTurnEnded`; none too if `answered`. The cursor drops only after the record (or the no-rows decision); a failed capture or record keeps it, and no recorder keeps it too — the same rule as `flushDeadTurnHeads`. */
-	async #recordHeadsAfter(turn: ActiveTurn, answered = false): Promise<void> {
-		const before = turn.headsBefore;
-		const { originKey, log, turnHeads } = this.#deps;
-		const chat = answered && parseChatOrigin(originKey) !== undefined;
-		if (before === undefined && !chat) return;
-		if (turnHeads?.onTurnEnded === undefined) return;
-		try {
-			const after = await captureHeads([...(before?.keys() ?? [])], { run: turnHeads.run, log });
-			const rows = before === undefined ? [] : changedHeadRows(before, after, this.#deps.clock.now());
-			if (rows.length > 0 || chat)
-				await turnHeads.onTurnEnded({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, rows, answered });
-			if (before === undefined) return;
-			const failedBefore = new Map([...before].filter(([repo]) => !after.has(repo)));
-			if (failedBefore.size === 0) {
-				dropTurnHeads(this.#deps.store, turn.opRef);
-				return;
-			}
-			// A repo whose HEAD could not be read keeps its before-HEAD for a later flush.
-			saveTurnHeads(this.#deps.store, turn.opRef, failedBefore);
-			log.warn("turn_head_capture_partial", { origin: originKey, opRef: turn.opRef, repos: [...failedBefore.keys()] });
-		} catch (error) {
-			log.warn("turn_head_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
-		}
-	}
-
 	/**
 	 * Opens the origin's session in a driver and starts one turn for the row; nothing is recorded on failure. False: the
 	 * `sending` write-ahead failed, so nothing was sent and the row stays pending.
@@ -1262,8 +1225,6 @@ export class OriginMailbox {
 		if (this.#freshSession) await this.#plantTodos(driver);
 		const entryCursor = await readEntryCursor(this.#deps, driver, row, "open_turn_cursor_failed");
 		if (entryCursor === undefined) return false;
-		// Before the prompt, not after: the first tool call would otherwise race the capture and land in no turn's note.
-		const headsBefore = await this.#captureHeadsBefore(originKey);
 		const board = this.#deps.boardNotice?.();
 		const newConversation = this.#freshSession;
 		const { prompt, recallBlock } = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
@@ -1290,8 +1251,7 @@ export class OriginMailbox {
 			if (!recorded) await this.#stopDriver().catch(() => undefined);
 		}
 		if (!recorded) return true;
-		this.#turn = newActiveTurn(this.#deps.clock, row, { opRef, entryCursor, headsBefore });
-		saveTurnHeads(store, opRef, headsBefore);
+		this.#turn = newActiveTurn(this.#deps.clock, row, { opRef, entryCursor });
 		const turnModel = this.#turnModel();
 		if (turnModel !== undefined) this.#turn.model = turnModel;
 		this.#lastEventAt = this.#deps.clock.monoNow?.() ?? this.#deps.clock.now();
@@ -1703,8 +1663,6 @@ export class OriginMailbox {
 		} finally {
 			this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, final.error ?? final.status);
 			if (stopFirst) await this.#stopDriver();
-			// Record heads after saving answer and before draining so any newly opened turn sees this turn's commits.
-			await this.#recordHeadsAfter(turn, final.status === "completed");
 			await this.#sweepToolFreeUncertain();
 			await this.#drain();
 			if (this.#stopAfterTurn && !this.#turn) {
@@ -1780,7 +1738,6 @@ export class OriginMailbox {
 				await this.#noteTurnFailure(turn.threadRef, codeReason);
 			}
 		} finally {
-			if (turn) await this.#recordHeadsAfter(turn);
 			await this.#sweepToolFreeUncertain();
 			await this.#drain();
 		}
@@ -1968,7 +1925,6 @@ export class OriginMailbox {
 			if (turn) await recordDailyCost(this.#deps, driver, turn, wedged);
 			await this.#stopDriver();
 		}
-		if (turn) await this.#recordHeadsAfter(turn);
 		this.#modelHold.clear();
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);

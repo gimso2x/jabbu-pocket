@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { readGitHeadFast } from "../turn/turn-heads";
+import { readGitHeadFast } from "./git-head";
 
 const FULL_SHA1 = /^[0-9a-f]{40}$/;
 /** Variables that point git at another repository than the checkout's own `.git`. */

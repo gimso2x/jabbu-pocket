@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -273,12 +274,6 @@ describe("wiki-retry", () => {
 		for (const repo of repos) removeRepoAndWorktrees(repo);
 	});
 
-	const setClient = (dir: string): void => {
-		wiki.config = { ...(wiki.config as NonNullable<typeof wiki.config>), client: join(wiki.dir, dir) };
-	};
-	const missingClient = (): void => setClient("missing-client");
-	const restoreClient = (): void => setClient("client");
-
 	async function withClaimedLaneWiki(
 		fn: (ctx: {
 			repo: string;
@@ -330,23 +325,6 @@ describe("wiki-retry", () => {
 		}
 	}
 
-	async function seedPruningTurn(): Promise<void> {
-		const repo = makeRepo(repos);
-		store.saveWikiDraft("jabbu-task-old", "{}");
-		store.markWikiNoteSent("jabbu-task-sent");
-		missingClient();
-		const headBefore = git(repo, "rev-parse", "HEAD");
-		git(repo, "commit", "-q", "--allow-empty", "-m", "fix: 하나");
-		await wiki.notes.recordTurn({
-			originKey: "discord/dm/200000000000000001",
-			opRef: "op1",
-			threadRef: "200000000000000001:400000000000000001",
-			rows: [{ repo, headBefore, headAfter: git(repo, "rev-parse", "HEAD"), endedAt: now }],
-		});
-		await wiki.notes.flushTurns();
-		expect(store.listUnsentWikiTurns()).toHaveLength(1);
-	}
-
 	describe("failed wiki note retry", () => {
 		test("a lane note whose write failed is retried at the next flush", async () => {
 			await withClaimedLaneWiki(async ({ h, laneWiki, lane, setLaneClient }) => {
@@ -360,7 +338,7 @@ describe("wiki-retry", () => {
 				expect(h.store.wikiNoteState(id)?.state).toBe("draft");
 
 				setLaneClient("client");
-				await laneWiki.notes.flushTurns();
+				await laneWiki.notes.flush();
 				expect(h.store.wikiNoteState(id)).toEqual({ state: "sent" });
 				expect(laneWiki.sweeps).toHaveLength(1);
 				expect(laneWiki.read(id).summary).toContain("add a.txt");
@@ -383,7 +361,7 @@ describe("wiki-retry", () => {
 				expect(h.store.wikiNoteState(id)?.state).toBe("draft");
 
 				setLaneClient("client");
-				await laneWiki.notes.flushTurns();
+				await laneWiki.notes.flush();
 				expect(h.store.wikiNoteState(id)).toEqual({ state: "sent" });
 				expect(laneWiki.sweeps).toHaveLength(1);
 				expect(laneWiki.read(id).summary).toContain("add a.txt");
@@ -392,29 +370,25 @@ describe("wiki-retry", () => {
 	});
 
 	describe("wiki note pruning", () => {
-		test("a draft is never pruned, while a sent note and an unsent turn row are", async () => {
-			await seedPruningTurn();
+		test("a draft is never pruned, while a sent note and a turn row an older version left are", async () => {
+			store.saveWikiDraft("jabbu-task-old", "{}");
+			store.markWikiNoteSent("jabbu-task-sent");
+			const raw = new Database(join(home.dir, "jabbu.db"));
+			raw
+				.query(
+					"INSERT INTO wiki_turn_notes (origin_key, op_ref, repo, thread_ref, group_key, day, inbound, conclusion, commits_json, ended_at) VALUES ('o', 'op1', '', 't', 'g', '20270115', '', '', '[]', ?)",
+				)
+				.run(now);
+			const turnRows = () => raw.query("SELECT op_ref FROM wiki_turn_notes").all();
+			await wiki.notes.flush();
+			expect(turnRows()).toEqual([{ op_ref: "op1" }]);
 
 			now += 31 * DAY_MS;
-			await wiki.notes.flushTurns();
+			await wiki.notes.flush();
 			expect(store.wikiNoteState("jabbu-task-old")).toEqual({ state: "draft", draft: "{}" });
 			expect(store.wikiNoteState("jabbu-task-sent")).toBeUndefined();
-			expect(store.listUnsentWikiTurns()).toEqual([]);
-		});
-
-		test("turns false still prunes, while writing no turn note", async () => {
-			await seedPruningTurn();
-
-			wiki.config = { ...(wiki.config as NonNullable<typeof wiki.config>), turns: false };
-			restoreClient();
-			// The turn's day is over at the next flush; turns off must not write its note.
-			const outboxBefore = wiki.outbox();
-			now += 31 * DAY_MS;
-			await wiki.notes.flushTurns();
-			expect(store.wikiNoteState("jabbu-task-old")).toEqual({ state: "draft", draft: "{}" });
-			expect(store.wikiNoteState("jabbu-task-sent")).toBeUndefined();
-			expect(store.listUnsentWikiTurns()).toEqual([]);
-			expect(wiki.outbox()).toEqual(outboxBefore);
+			expect(turnRows()).toEqual([]);
+			raw.close();
 		});
 	});
 

@@ -1,6 +1,5 @@
 import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { type ApplicationInfo, parseApplicationInfo } from "./app-check";
-import type { CreateForumPostArgs } from "./forum-tags";
 import { parseJsonOrUndefined, readCappedResponseText } from "./response-body";
 import { GLOBAL_EXEMPT, routeKey } from "./rest-route";
 import type { PatchChannelArgs } from "./thread-status";
@@ -251,21 +250,12 @@ export class DiscordRest {
 		return { id: messageId(body, "start thread") };
 	}
 
-	/** `POST /channels/{forum}/threads`: a forum post whose first message is `content`; resolves the new thread. */
-	async createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo> {
-		checkContent(args.content);
-		const message = { content: args.content, allowed_mentions: { parse: [] } };
-		const json = { name: args.name, auto_archive_duration: 1440, message, applied_tags: args.appliedTags ?? [] };
-		return channelInfo(await this.#request("POST", `/channels/${args.channelId}/threads`, { json }), "POST /threads");
-	}
-
 	async addThreadMember(threadId: string, userId: string): Promise<void> {
 		await this.#request("PUT", `/channels/${threadId}/thread-members/${userId}`);
 	}
 
-	async patchChannel({ channelId, appliedTags, ...json }: PatchChannelArgs): Promise<void> {
-		const tags = appliedTags === undefined ? {} : { applied_tags: appliedTags };
-		await this.#request("PATCH", `/channels/${channelId}`, { json: { ...json, ...tags } });
+	async patchChannel({ channelId, ...json }: PatchChannelArgs): Promise<void> {
+		await this.#request("PATCH", `/channels/${channelId}`, { json });
 	}
 
 	async getChannel(channelId: string): Promise<DiscordChannelInfo> {

@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Logger } from "../log";
-import type { LaneQa, LaneReview, ReceiptRuntime, RuntimeIdentity } from "../store/lane-meta";
+import type { LaneReview, ReceiptRuntime, RuntimeIdentity } from "../store/lane-meta";
 import { defaultGit, type GitRunner } from "./verify";
 
 /**
- * What a review, QA or check run was observed on: the identity of this process
+ * What a review or check run was observed on: the identity of this process
  * (`omp` version, source checkout commit, OS/arch) fixed at the daemon's start, and `receiptStale` — the pure rule that
  * tells whether a receipt made on another runtime no longer counts. Everything else a receipt records (`head`, `base`,
  * `overlay`, `argv`) is what its maker observed.
@@ -13,9 +13,7 @@ import { defaultGit, type GitRunner } from "./verify";
 /** Paths whose change between two source commits can change what a receipt means (the gates and how they run `omp -p`). */
 export const GATE_PATHS = [
 	"src/lanes/review.ts",
-	"src/lanes/qa.ts",
-	"src/lanes/qa-copy.ts",
-	"src/lanes/qa-remote.ts",
+	"src/lanes/gate-slot.ts",
 	"src/lanes/land.ts",
 	"src/lanes/verify.ts",
 	"src/lanes/integrity.ts",
@@ -81,13 +79,12 @@ export function argvForReceipt(args: readonly string[]): string[] {
 
 /** The receipt's runtime of one run: what this process is plus what the run observed. */
 export function receiptRuntime(
-	observed: { head: string; base?: string; overlay?: string; argv?: string[]; host?: string },
+	observed: { head: string; base?: string; overlay?: string; argv?: string[] },
 	now: RuntimeIdentity = identity,
 ): ReceiptRuntime {
 	return {
 		head: observed.head,
 		...(observed.base === undefined ? {} : { base: observed.base }),
-		...(observed.host === undefined ? {} : { host: observed.host }),
 		omp: now.omp,
 		source: now.source,
 		...(observed.overlay === undefined ? {} : { overlay: observed.overlay }),
@@ -116,19 +113,12 @@ export interface StaleContext {
 /**
  * Why a receipt made on another runtime no longer counts (`undefined`: it does). Pure — no git, files or processes. A
  * receipt without `runtime` (an earlier one) is always current. Stale: the model or overlay content differs, the omp
- * `major.minor` differs, a QA's OS or arch differs, the gate source changed. A receipt made on another host
- * (`runtime.host`: a remote QA) is compared by its head, model, overlay and gate source only — its omp, OS and arch are
- * that host's. Patch versions, source changes outside the gate paths and anything `unknown` are recorded only.
+ * `major.minor` differs, the gate source changed. OS and arch, patch versions, source changes outside the gate paths and
+ * anything `unknown` are recorded only.
  */
-export function receiptStale(
-	kind: "review" | "qa",
-	receipt: LaneReview | LaneQa,
-	now: RuntimeIdentity,
-	ctx: StaleContext,
-): string | undefined {
+export function receiptStale(receipt: LaneReview, now: RuntimeIdentity, ctx: StaleContext): string | undefined {
 	const recorded = receipt.runtime;
 	if (recorded === undefined) return undefined;
-	const remote = recorded.host !== undefined;
 	if (recorded.head !== receipt.sha) return "검사한 커밋이 영수증 커밋과 다름";
 	if (ctx.model !== undefined && receipt.model !== ctx.model) return `모델 ${receipt.model} → ${ctx.model}`;
 	if (ctx.overlay !== undefined && recorded.overlay !== undefined && recorded.overlay !== ctx.overlay) {
@@ -136,10 +126,7 @@ export function receiptStale(
 	}
 	const before = ompMinor(recorded.omp);
 	const after = ompMinor(now.omp);
-	if (!remote && before !== undefined && after !== undefined && before !== after) return `omp ${before} → ${after}`;
-	if (kind === "qa" && !remote && (recorded.os !== now.os || recorded.arch !== now.arch)) {
-		return `OS/arch ${recorded.os}/${recorded.arch} → ${now.os}/${now.arch}`;
-	}
+	if (before !== undefined && after !== undefined && before !== after) return `omp ${before} → ${after}`;
 	if (ctx.gateSourceChanged === true) return "게이트 소스가 바뀜";
 	return undefined;
 }
@@ -170,12 +157,8 @@ export function gateChangedOf(recorded: string | undefined): boolean | undefined
 	return gateChanges.get(`${recorded}\0${identity.source}`);
 }
 
-/** Computes (and caches) the gate-path change of the receipts' source commits against the current one. */
-export async function primeGateChanges(receipts: {
-	review?: LaneReview | undefined;
-	qa?: LaneQa | undefined;
-}): Promise<void> {
-	for (const receipt of [receipts.review, receipts.qa]) {
-		if (receipt?.runtime !== undefined) await gatePathsChanged(receipt.runtime.source, identity.source);
-	}
+/** Computes (and caches) the gate-path change of the review receipt's source commit against the current one. */
+export async function primeGateChanges(receipts: { review?: LaneReview | undefined }): Promise<void> {
+	const runtime = receipts.review?.runtime;
+	if (runtime !== undefined) await gatePathsChanged(runtime.source, identity.source);
 }

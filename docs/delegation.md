@@ -82,11 +82,6 @@
 - `confident.maxRisk`는 `maxRisk`보다 높아야 하고 `minConfidence`는 0 초과 1 이하. 등급 없이 연 레인(`L3` 취급)과 `confident.maxRisk` 초과 레인은 리뷰 없이 위험 사유만 단 버튼 카드로 갑니다.
 - 켜는 순서: `review`만 켜 2주 동안 카드의 확신도 분포를 본 뒤 `confident`를 더합니다.
 
-#### 실행 QA(`qa`)
-`taskAutoLand`에 `qa`를 넣으면 리뷰가 `CLEAR`인 레인 중 위험등급이 `minRisk`(기본 `L3`) 이상인 것은 실행 QA를 거칩니다(`qa` 없으면 QA 없음). 클레임 커밋만 꺼낸 임시 사본에서 `omp -p --model <model>`을 `--config <overlay>`로 한 번 돌려 `PASS` 영수증이 있어야 묻지 않고 머지합니다. `FAIL`·시간 초과는 `자동 머지 안 함` 카드.
-- 사본은 `ovnfs`가 있으면 CoW 체크아웃(`ovnfs new --rev <커밋>`; 옆 `*.ovnfs` 표식이 이름을 들고 있어 정리도 `ovnfs rm`), 없거나 실패하면 분리된 `git worktree`(`--detach`)로 대신하며 `lane_qa_ovnfs_fallback`을 남깁니다.
-- `overlay`는 존재하는 절대경로 파일, `model`·`timeoutMs` 제약은 `review`와 같습니다. `qa.overlay`가 다른 설치본 홈의 파일이면 그 홈을 옮기거나 지울 때 이쪽 config 로드·apply도 막힙니다(`config_invalid field=taskAutoLand.qa.overlay`).
-
 #### 리뷰어 격리
 리뷰어는 빈 임시 디렉터리(`reviews/<레인 ID>-<커밋 12자>.cwd/`, 0700)에서 돕니다. `--config <overlay>`(`.omp.yml`, 0600: 디스커버리 공급자·프로젝트 MCP·autolearn·memory 끔)와 `--no-extensions --no-skills --no-rules --no-context-files`를 받아, worktree의 `.omp/extensions`·`.mcp.json`·`AGENTS.md`·`SYSTEM.md`·`.env`가 리뷰어의 설정·확장·지시·환경이 되지 않고 worktree 파일은 절대경로 read·grep·glob으로만 읽힙니다. overlay와 임시 디렉터리는 어떻게 끝나든 지워집니다.
 - 한계: OS 샌드박스가 아니라서 리뷰어가 `read`로 worktree 밖 시스템 파일(데몬 OS 사용자가 읽을 수 있는 모든 파일)을 조회하는 위험은 막히지 않습니다. `[check:]`는 원래 레인 코드를 데몬 권한으로 실행합니다.

@@ -743,7 +743,6 @@ fi`);
 				taskAutoLand: {
 					repos: [],
 					review: { model: "old/review" },
-					qa: { overlay: "/tmp/o.yml", model: "old/qa" },
 				},
 				presets: {
 					work: {
@@ -761,7 +760,6 @@ fi`);
 				"warn config model: old/fallback is not among the 2 models omp lists (check council.fallbacks.old/retired)",
 				"warn config model: old/synth is not among the 2 models omp lists (check council.synthModel)",
 				"warn config model: old/review is not among the 2 models omp lists (check taskAutoLand.review.model)",
-				"warn config model: old/qa is not among the 2 models omp lists (check taskAutoLand.qa.model)",
 				"warn config model: old/preset-lane is not among the 2 models omp lists (check presets.work.laneModels.low)",
 				"warn config model: old/preset is not among the 2 models omp lists (check presets.work.model)",
 				"warn config model: anthropic/claude-opus-5-5:bogus is not among the 2 models omp lists (check presets.badSuffix.model)",

@@ -5,15 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GateSweep } from "../src/daemon/daemon-sweeps";
 import type { AutoLandPolicy } from "../src/lanes/auto-land-policy";
-import { createGateSlot, type GateSlot } from "../src/lanes/qa";
-import { remoteIdentityOf } from "../src/lanes/qa-remote";
-import { currentRuntime, ompMinor, receiptStale } from "../src/lanes/runtime";
+import { createGateSlot, type GateSlot } from "../src/lanes/gate-slot";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { STAMP_FILE } from "../src/ops/backup";
 import { ROOMY_STATFS } from "../src/ops/test-host-hooks";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
-import type { LaneQa, LaneReview } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
 import { localDay } from "../src/time";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -586,20 +583,13 @@ describe("GateSweep owner warn throttle", () => {
 });
 
 describe("gate-slots", () => {
-	// The gates before an auto-merge: the review slot (two at once) is separate from the QA slot (one at a time), a
-	// review whose only fault was a malformed VERDICT line runs once more, and a remote QA receipt records the host it
-	// ran on so its OS, machine type and omp are not compared with this daemon's.
+	// The gate before an auto-merge: reviews take the review slot (two at once in the daemon), and a review whose only
+	// fault was a malformed VERDICT line runs once more.
 
 	const REVIEW_MODEL = "test/reviewer";
-	const QA_MODEL = "zai/test-qa:high";
 	const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
 	const CLEAR = "스펙 충족\nCONFIDENCE: 0.90\nVERDICT: CLEAR";
 	const NO_VERDICT = "확인함\n문제는 없어 보인다";
-	const PASS: RunProcessResult = {
-		code: 0,
-		stdout: `실행함\n${JSON.stringify({ verdict: "PASS", findings: ["bun test 통과"] })}`,
-		timedOut: false,
-	};
 
 	let home: TestHome;
 	let repos: string[];
@@ -682,7 +672,7 @@ describe("gate-slots", () => {
 	function harness(
 		policy: AutoLandPolicy,
 		run: ProcessRunner,
-		slots: { gateSlot?: GateSlot; qaSlot?: GateSlot },
+		slots: { gateSlot?: GateSlot },
 	): {
 		h: LaneHarness;
 	} {
@@ -694,14 +684,13 @@ describe("gate-slots", () => {
 				reviewsDir: join(home.dir, "reviews"),
 				run,
 			},
-			qaWorktreesDir: join(home.dir, "qa-worktrees"),
 			...slots,
 		});
 		harnesses.push(h);
 		return { h };
 	}
 
-	/** Starts a lane, commits `a.txt` and claims it; the review and QA the claim starts keep running in the background. */
+	/** Starts a lane, commits `a.txt` and claims it; the review the claim starts keeps running in the background. */
 	async function startAndClaim(h: LaneHarness, repo: string, title: string, risk: "L2" | "L3"): Promise<LaneRow> {
 		const started = await h.manager.start({
 			title,
@@ -722,7 +711,7 @@ describe("gate-slots", () => {
 		return lane;
 	}
 
-	/** Parks every review (or QA) run and remembers how to let it go. */
+	/** Parks every review run and remembers how to let it go. */
 	function parking(after: () => RunProcessResult): { run: () => Promise<RunProcessResult>; gates: (() => void)[] } {
 		const gates: (() => void)[] = [];
 		return {
@@ -742,7 +731,7 @@ describe("gate-slots", () => {
 		review: { model: REVIEW_MODEL, timeoutMs: 60_000 },
 	});
 
-	describe("the review slot and the QA slot are separate (AC-1)", () => {
+	describe("the review slot (AC-1)", () => {
 		test("a review slot of two runs two lanes' reviews at once (the third would wait)", async () => {
 			const repoA = makeRepo(repos);
 			const repoB = makeRepo(repos);
@@ -786,57 +775,6 @@ describe("gate-slots", () => {
 				await h.settle();
 			} finally {
 				for (const free of parked.gates) free();
-				await h.settle();
-			}
-		});
-
-		test("a QA holds the QA slot without holding the review slot: another lane's review starts meanwhile", async () => {
-			const repoA = makeRepo(repos);
-			const repoB = makeRepo(repos);
-			const qaParked = parking(() => PASS);
-			const reviewParked = parking(() => ({ code: 0, stdout: CLEAR, timedOut: false }));
-			const reviews: string[] = [];
-			const qas: string[] = [];
-			const run: ProcessRunner = async (cmd, opts) => {
-				if (modelOf(cmd) === QA_MODEL) {
-					qas.push(opts.cwd ?? "");
-					return qaParked.run();
-				}
-				reviews.push(cmd.at(-1) ?? "");
-				return reviewParked.run();
-			};
-			const overlay = join(home.dir, "qa.omp.yml");
-			writeFileSync(overlay, "modelRoles:\n  default: zai/test-qa:high\n");
-			const policy: AutoLandPolicy = {
-				repos: [repoA, repoB],
-				maxRisk: "L2",
-				review: { model: REVIEW_MODEL, timeoutMs: 60_000, confident: { maxRisk: "L3", minConfidence: 0.8 } },
-				qa: { minRisk: "L3", overlay, model: QA_MODEL, timeoutMs: 60_000 },
-			};
-			const { h } = harness(policy, run, { gateSlot: createGateSlot(), qaSlot: createGateSlot() });
-			try {
-				const a = await startAndClaim(h, repoA, "gate-a", "L3");
-				await until(() => reviewParked.gates.length === 1);
-				reviewParked.gates[0]?.();
-				await until(() => qaParked.gates.length === 1);
-				// A's QA holds the QA slot; B's review must not wait behind it on the review slot.
-				const b = await startAndClaim(h, repoB, "gate-b", "L3");
-				await until(() => reviewParked.gates.length === 2);
-				expect(qaParked.gates).toHaveLength(1);
-				reviewParked.gates[1]?.();
-				await until(() => h.store.getLane(b.name)?.meta.review?.verdict === "CLEAR");
-				// B's QA queues behind A's: the QA slot stays one at a time.
-				await nextTurn();
-				expect(qaParked.gates).toHaveLength(1);
-				qaParked.gates[0]?.();
-				await until(() => qaParked.gates.length === 2);
-				qaParked.gates[1]?.();
-				await h.settle();
-				expect(h.store.getLane(a.name)?.meta.qa).toMatchObject({ verdict: "PASS", model: QA_MODEL });
-				expect(h.store.getLane(b.name)?.meta.qa).toMatchObject({ verdict: "PASS", model: QA_MODEL });
-				expect(qas).toHaveLength(2);
-			} finally {
-				for (const free of [...reviewParked.gates, ...qaParked.gates]) free();
 				await h.settle();
 			}
 		});
@@ -913,74 +851,6 @@ describe("gate-slots", () => {
 			} finally {
 				await h.settle();
 			}
-		});
-	});
-
-	describe("a remote QA receipt records the host it ran on (AC-3)", () => {
-		const stdout = "JABBU_QA_HEAD=abc\nJABBU_QA_OS=Linux\nJABBU_QA_ARCH=x86_64\nJABBU_QA_OMP=omp 19.4.1\n";
-
-		test("the setup script's lines become the host's own runtime", () => {
-			expect(remoteIdentityOf(stdout)).toEqual({
-				omp: "omp 19.4.1",
-				source: currentRuntime().source,
-				os: "linux",
-				arch: "x64",
-			});
-			expect(remoteIdentityOf("JABBU_QA_ARCH=aarch64\n")).toMatchObject({
-				omp: "unknown",
-				os: "unknown",
-				arch: "arm64",
-			});
-		});
-
-		const sha = "a".repeat(40);
-		const local = { omp: "omp 19.4.1", source: "s", os: "linux", arch: "x64" };
-		const review: LaneReview = { sha, verdict: "CLEAR", model: "m", at: 1, notes: "" };
-		const remoteQa: LaneQa = {
-			sha,
-			verdict: "PASS",
-			findings: [],
-			model: "m",
-			at: 1,
-			runtime: { head: sha, host: "node3", omp: "omp 17.0.0", source: "s", os: "darwin", arch: "arm64" },
-		};
-
-		test("another host's omp, OS and arch are not stale against this daemon; model and overlay still are", () => {
-			expect(
-				receiptStale("qa", remoteQa, local, { model: "m", overlay: "o", gateSourceChanged: false }),
-			).toBeUndefined();
-			expect(
-				receiptStale("qa", remoteQa, local, { model: "m2", overlay: undefined, gateSourceChanged: false }),
-			).toContain("모델");
-			const oldOverlay: LaneQa = {
-				...remoteQa,
-				runtime: { head: sha, host: "node3", omp: "omp 19.4.1", source: "s", os: "linux", arch: "x64", overlay: "old" },
-			};
-			expect(receiptStale("qa", oldOverlay, local, { model: "m", overlay: "new", gateSourceChanged: false })).toBe(
-				"오버레이 내용이 바뀜",
-			);
-		});
-
-		test("a local receipt with another OS or arch is still stale (the local path is unchanged)", () => {
-			const localQa: LaneQa = {
-				sha,
-				verdict: "PASS",
-				findings: [],
-				model: "m",
-				at: 1,
-				runtime: { head: sha, omp: "omp 19.4.1", source: "s", os: "darwin", arch: "arm64" },
-			};
-			expect(receiptStale("qa", localQa, local, { model: "m", overlay: undefined, gateSourceChanged: false })).toBe(
-				`OS/arch darwin/arm64 → linux/x64`,
-			);
-			const olderOmp: LaneReview = {
-				...review,
-				runtime: { head: sha, omp: "omp 18.1.0", source: "s", os: "linux", arch: "x64" },
-			};
-			expect(
-				receiptStale("review", olderOmp, local, { model: "m", overlay: undefined, gateSourceChanged: false }),
-			).toBe(`omp 18.1 → 19.4`);
-			expect(ompMinor("omp 19.4.1")).toBe("19.4");
 		});
 	});
 });

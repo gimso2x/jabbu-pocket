@@ -7,6 +7,10 @@
 - 안 쓰는 CLI 명령 제거: `omp update`·`omp status`, `brief`, `skillmap`을 지웠습니다. 전역 omp는 omp 자체 업데이트로 올리고 `omp trial`로 확인합니다. 아침 브리핑 정기 발송(`morningBrief`)과 데몬이 하루에 한 번 만드는 `skill-map.md`는 그대로입니다.
 - 안 쓰는 채팅 명령 제거: `!distill`·`!handoff`·`!usage`·`!usage-reset`·`!thinking`·`!fast`를 지웠습니다. 치면 모델로 보내지 않고 대신할 방법을 한 줄로 답합니다. 인자 없는 `!model`은 드롭다운 카드 대신 모델 목록을 글로 답하고, 예전 카드의 버튼을 누르면 만료 안내가 나옵니다. `!fast`로 켜 둔 값은 더 적용하지 않습니다. 업데이트 전에 `!handoff`로 남긴 맥락은 다음 턴에 그대로 실립니다.
 - 스킬 리뷰·개선 후보 카드 제거: `jabbu-pocket skills rollback`, 데몬의 개선 후보 승인 카드, 주간 수선 초안, 스킬 설치 기록을 지웠습니다. 데몬은 `candidates.jsonl`을 접어 크기를 줄이는 일과 끝난 실험의 월별 보관만 합니다.
+- 레인 실행 QA 제거: `taskAutoLand.qa`와 원격 QA(`dispatchPool.qaOffload`·`qaFallbackLocal`)를 지웠습니다. 자동 머지 전 확인은 독립 리뷰(`taskAutoLand.review`)로 합니다. `taskAutoLand.qa`가 남아 있으면 QA 없이 머지하지 않도록 `taskAutoLand` 전체를 무시해 자동 머지가 꺼집니다. 계속 쓰려면 `qa`를 지우세요. `lanes.land.*.remotes`와 `dispatchHosts.*.repos`는 형식만 검사하고 이제 쓰는 곳이 없습니다.
+- 포럼형 레인 제거: `channels.discord.laneForumId`를 지웠습니다. 레인은 채널의 `🔄` 루트 글과 스레드에서만 열립니다.
+- 대화 턴 위키 노트 제거: `wikiNotes.turns`와 하루치 대화 노트를 지웠습니다. 아직 보내지 않은 턴 기록은 보내지 않고 30일 뒤 지웁니다. 작업 레인 노트는 그대로입니다.
+- 위 세 가지에서 지운 설정 키 다섯 개(`taskAutoLand.qa`, `dispatchPool.qaOffload`, `dispatchPool.qaFallbackLocal`, `channels.discord.laneForumId`, `wikiNotes.turns`)는 남아 있어도 데몬이 뜨고, 키마다 `config_key_ignored` 경고 한 줄을 냅니다.
 
 ## 0.2.49 — 2026-12-22
 

@@ -808,33 +808,10 @@ describe("config", () => {
 				{ logChannelId: "678901234567890123", mentionFreeChannels: ["456789012345678901", "678901234567890123"] },
 				"channels.discord.logChannelId",
 			],
-			["a non-snowflake laneForumId", { laneForumId: "C0FORUM01" }, "channels.discord.laneForumId"],
-			["a numeric laneForumId", { laneForumId: 9012345 }, "channels.discord.laneForumId"],
-			[
-				"laneForumId equal to laneChannelId",
-				{ laneForumId: "901234567890123456", laneChannelId: "901234567890123456" },
-				"channels.discord.laneForumId",
-			],
-			[
-				"laneForumId equal to logChannelId",
-				{ laneForumId: "901234567890123456", logChannelId: "901234567890123456" },
-				"channels.discord.laneForumId",
-			],
-			[
-				"laneForumId equal to alertChannelId",
-				{ laneForumId: "901234567890123456", alertChannelId: "901234567890123456" },
-				"channels.discord.laneForumId",
-			],
 			// The Discord forum board is gone: a config that still names its forum does not start.
 			["a leftover boardForumId", { boardForumId: "890123456789012345" }, "channels.discord.boardForumId"],
 		])("%s is config_invalid", (_name, overrides, field) => {
 			expectInvalid(withDiscord(overrides), `field=${field}`);
-		});
-
-		test("laneForumId: a snowflake is taken; absent leaves the key out (off)", () => {
-			writeConfig(withDiscord({ laneForumId: "901234567890123456" }));
-			expect(loadConfig(home).channels.discord?.laneForumId).toBe("901234567890123456");
-			expect(Object.hasOwn(load(withDiscord()).channels.discord ?? {}, "laneForumId")).toBe(false);
 		});
 
 		test("readDiscordToken returns the one-line value", () => {
@@ -1272,38 +1249,6 @@ describe("config", () => {
 				withLand({ repos: [makeRepo(repoDirs)], review: { model: "m", confident: 0.9 } }),
 				"(field=taskAutoLand.review.confident)",
 			);
-		});
-
-		test("run QA (bot-org-risk-gates 단계 3): qa is kept as written (minRisk and timeoutMs optional)", () => {
-			const overlay = join(home, "qa.omp.yml");
-			writeFileSync(overlay, "modelRoles: {}\n");
-			const repo = makeRepo(repoDirs);
-			const qa = { minRisk: "L3" as const, overlay, model: "zai/glm-5.3-flash:high", timeoutMs: 1_200_000 };
-			expect(load(withLand({ repos: [repo], qa })).taskAutoLand?.qa).toEqual(qa);
-			writeConfig(withLand({ repos: [repo], qa: { overlay, model: "m" } }));
-			expect(loadConfig(home).taskAutoLand?.qa).toEqual({ overlay, model: "m" });
-		});
-
-		test.each([
-			["a relative overlay", { overlay: "qa.omp.yml", model: "m" }, "(field=taskAutoLand.qa.overlay)"],
-			["a missing overlay file", { overlay: "/nonexistent/qa.omp.yml", model: "m" }, "field=taskAutoLand.qa.overlay"],
-			["no overlay", { model: "m" }, "(field=taskAutoLand.qa.overlay)"],
-			["no model", { overlay: "<file>" }, "(field=taskAutoLand.qa.model)"],
-			["a cursor/ model", { overlay: "<file>", model: "cursor/x" }, "(field=taskAutoLand.qa.model)"],
-			["minRisk outside L0~L4", { overlay: "<file>", model: "m", minRisk: "L5" }, "(field=taskAutoLand.qa.minRisk)"],
-			[
-				"timeoutMs 1800001",
-				{ overlay: "<file>", model: "m", timeoutMs: 1_800_001 },
-				"(field=taskAutoLand.qa.timeoutMs)",
-			],
-			["an unknown key", { overlay: "<file>", model: "m", tools: "bash" }, "(field=taskAutoLand.qa.tools)"],
-			["a non-object", "m", "(field=taskAutoLand.qa)"],
-		])("run QA: %s is rejected", (_name, qa, field) => {
-			const overlay = join(home, "qa.omp.yml");
-			writeFileSync(overlay, "modelRoles: {}\n");
-			const shaped =
-				typeof qa === "string" ? qa : { ...qa, ...("overlay" in qa && qa.overlay === "<file>" ? { overlay } : {}) };
-			expectInvalid(withLand({ repos: [makeRepo(repoDirs)], qa: shaped }), field);
 		});
 
 		test("AC-5: taskAutoLand is a live field (jabbu-pocket reload applies it without a restart)", () => {

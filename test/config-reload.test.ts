@@ -246,7 +246,6 @@ describe("config-reload-qa-i-low", () => {
 						mentionFreeChannels: ["100000000000000011", "100000000000000012"],
 						laneChannelId: "100000000000000012",
 						alertChannelId: "100000000000000013",
-						laneForumId: "100000000000000099",
 					},
 				},
 			});

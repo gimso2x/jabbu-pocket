@@ -15,7 +15,7 @@ function clipReceiptText(raw: string): string {
 	return cutCodePointSafe(redact(raw).replace(/\s+/g, " ").trim(), RECEIPT_DETAIL_MAX);
 }
 
-/** Summarizes same-commit verification receipts (`checks`, `review`, `qa`) for the parent conversation. */
+/** Summarizes same-commit verification receipts (`checks`, `review`) for the parent conversation. */
 export function formatParentReceipts(meta: LaneMeta): string | undefined {
 	const sha = meta.sha;
 	if (sha === undefined || sha === "") return undefined;
@@ -49,17 +49,6 @@ export function formatParentReceipts(meta: LaneMeta): string | undefined {
 		} else {
 			const reason = meta.review.reason === undefined ? "" : clipReceiptText(meta.review.reason);
 			parts.push(reason === "" ? "리뷰 확인불가" : `리뷰 확인불가(${reason})`);
-		}
-	}
-
-	if (meta.qa !== undefined && meta.qa.sha === sha) {
-		if (meta.qa.verdict === "PASS") {
-			parts.push("QA PASS");
-		} else if (meta.qa.verdict === "FAIL") {
-			parts.push("QA FAIL");
-		} else {
-			const reason = meta.qa.reason === undefined ? "" : clipReceiptText(meta.qa.reason);
-			parts.push(reason === "" ? "QA 확인불가" : `QA 확인불가(${reason})`);
 		}
 	}
 

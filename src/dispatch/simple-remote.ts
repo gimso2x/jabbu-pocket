@@ -95,12 +95,12 @@ async function pickSimpleHost(
 	const localPenalty = pool.localPenalty ?? DEFAULT_LOCAL_PENALTY;
 	const candidates: { eval: CandidateEval; entry?: DispatchHostConfig }[] = [];
 	for (const [host, entry] of remoteEntries) {
-		const { eval: remote } = evaluateRemote(host, entry, "", probes.get(host), localPenalty);
+		const remote = evaluateRemote(host, entry, probes.get(host), localPenalty);
 		if (remote.passed) candidates.push({ eval: remote, entry });
 	}
 	if (candidates.length === 0) return null;
 
-	const local = await evaluateLocal(ctx, ctx.workspaceDir, localPenalty, "");
+	const local = await evaluateLocal(ctx, ctx.workspaceDir, localPenalty);
 	if (local.passed) candidates.push({ eval: local });
 
 	const winner = candidates.sort((a, b) => compareCandidates(a.eval, b.eval))[0];

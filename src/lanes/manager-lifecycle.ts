@@ -27,7 +27,6 @@ export interface LifecycleCtx {
 	send(name: string, kind: string, text: string): Promise<boolean>;
 	sync(row: LaneRow, reason: "transition" | "milestone" | "tick"): Promise<LaneRow>;
 	spawn(lane: string, work: () => Promise<void>): void;
-	stopQa(name: string): Promise<void>;
 	dropReviewFiles(lane: LaneRow): void;
 	abortChecks(name: string): void;
 }

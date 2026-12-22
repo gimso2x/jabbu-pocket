@@ -1,5 +1,5 @@
 // `dispatchHosts` 및 `lanes.land.*.remotes` 설정 검증기: `config-validate.ts` 줄 수 상한을 지키기 위해 분리한다.
-import { HERDR_RUNTIME_REMOVED, REMOVED_HOST_KEYS, TASK_CONFIG_REMOVED } from "./config-removed-keys";
+import { dropIgnoredKeys, HERDR_RUNTIME_REMOVED, REMOVED_HOST_KEYS, TASK_CONFIG_REMOVED } from "./config-removed-keys";
 import {
 	asRecord,
 	type ConfigWarning,
@@ -40,8 +40,6 @@ export interface DispatchPoolConfig {
 	/** Display name of the local node on the dashboard (`"local"` when unset, e.g. `"oci"`). */
 	localLabel?: string;
 	simpleOffload?: boolean;
-	qaOffload?: boolean;
-	qaFallbackLocal?: boolean;
 }
 
 /** One `dispatchHosts` entry: ssh target, remote work directory, runtime, remote binaries, pool and repo mappings. */
@@ -55,6 +53,7 @@ export interface DispatchHostConfig {
 	memoryHigh?: string;
 	memoryMax?: string;
 	pool?: DispatchHostPoolConfig;
+	/** Local repository path → its path on this host. Checked at load and kept; nothing reads it now. */
 	repos?: Record<string, string>;
 }
 
@@ -87,8 +86,6 @@ const DISPATCH_POOL_KEYS = new Set([
 	"localPenalty",
 	"localLabel",
 	"simpleOffload",
-	"qaOffload",
-	"qaFallbackLocal",
 ]);
 const isHostPath = (value: unknown): boolean => typeof value === "string" && /^[^\p{Cc}]+$/u.test(value);
 export const MEMORY_LIMIT = /^[1-9]\d*[KMG]$/;
@@ -127,12 +124,16 @@ function checkHostPool(configPath: string, value: unknown, field: string): Dispa
 }
 
 /** `dispatchPool`: global auto-host selection, probe timeout/TTL, local penalty and offload flags. */
-export function dispatchPoolOf(configPath: string, value: unknown): DispatchPoolConfig | undefined {
+export function dispatchPoolOf(
+	configPath: string,
+	value: unknown,
+	warnings: ConfigWarning[],
+): DispatchPoolConfig | undefined {
 	if (value === undefined) return undefined;
-	const pool = recordAt(configPath, value, "dispatchPool");
+	const pool = dropIgnoredKeys("dispatchPool", recordAt(configPath, value, "dispatchPool"), warnings);
 	rejectUnknownKeys(configPath, pool, "dispatchPool", DISPATCH_POOL_KEYS);
 	const out: DispatchPoolConfig = {};
-	for (const key of ["defaultAuto", "simpleOffload", "qaOffload", "qaFallbackLocal"] as const) {
+	for (const key of ["defaultAuto", "simpleOffload"] as const) {
 		const flag = optionalBool(configPath, pool, key, `dispatchPool.${key}`);
 		if (flag !== undefined) out[key] = flag;
 	}

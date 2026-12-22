@@ -256,7 +256,6 @@ omp와의 차이:
 - **모니터**: Discord DM 세션도 모니터 도구(`jabbu_monitor_add/list/remove`)와 프롬프트 안내를 받습니다(서버 스레드 세션은 없음). `channel`·`copyChannel` 값과 `channel` 미지정 때의 도착지는 [모니터](monitors.md#모니터)의 옵션 표.
 - **작업 레인**: 레인은 서버 텍스트 채널의 Discord 스레드에서 돕니다([작업 레인](delegation.md#작업-레인)).
   - 부모 채널에 `🔄 제목` 루트를 올리고 그 루트로 스레드를 만듭니다(스레드 ID = 루트 ID, 레인 `threadRef`는 `<부모 채널>:<루트 ID>`). 상태 메시지(⏸ 버튼)·Outcome 카드는 스레드 안에 올라가고 스레드를 못 만들면 루트를 `❌ 제목`으로 고치고 worktree·브랜치를 지웁니다.
-  - `laneForumId`를 넣으면 레인이 그 포럼의 글에서 돌고 `🔄` 루트 글이 없습니다(상태 글·Outcome 카드가 글 안에 올라가고 반영이 끝나면 글 보관).
   - 스레드 이름 앞 상태 단어: 시작 `[working]`, 멈춤·완료 주장·미완료 보고 `[waiting]`, 닫힘 `[done]`(다른 대화 스레드를 빌린 레인도 같음). 스레드 안 오너 글은 멘션 없이 레인으로 가고(`멈춰`·`계속`·`!reopen`은 [명령](#명령)) 요청한 곳에 레인 스레드 링크를 답합니다.
   - 대화 스레드 안에서 요청했고 그 스레드를 쓰는 열린 레인이 없으면 새 루트 없이 그 대화 스레드를 레인 스레드로 씁니다. `laneChannelId`가 없으면 DM 세션에는 `jabbu_work_start`가 없고 프롬프트와 `작업: …` 답이 설정을 안내합니다. 레인 세션은 `discord_send_file`로 레인 스레드에 파일을 올립니다.
 - **inject**: `jabbu-pocket inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text …`가 그 대화에 `🧪 inject` 마커를 올리고 오너 글로 접수합니다(DM의 `--thread <메시지 ID>`는 그 메시지에 대한 답장, DM 대화로 접수). 긴 작업의 자동 후속(`[자동 후속]`)에도 `inject`를 씁니다.

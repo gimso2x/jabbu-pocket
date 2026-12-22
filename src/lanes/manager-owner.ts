@@ -20,7 +20,6 @@ import { advertisedWorkflow, isUlwWorkflow } from "./workflow";
 export interface OwnerCtx {
 	deps: LaneManagerDeps;
 	reopenRefusal(lane: LaneRow): string | undefined;
-	stopQa(name: string): Promise<void>;
 	dropReviewFiles(lane: LaneRow): void;
 	sync(row: LaneRow, reason: "transition" | "milestone" | "tick"): Promise<LaneRow>;
 	spawn(lane: string, work: () => Promise<void>): void;
@@ -65,15 +64,12 @@ export class OwnerHost {
 					// Only a PR that exists is kept: the next close asks `PR 갱신` for the same PR.
 					pr: lane.meta.pr?.url === undefined ? undefined : { ...lane.meta.pr, state: "published", reason: undefined },
 					review: undefined,
-					qa: undefined,
 					scopeViolations: undefined,
 					scopeError: undefined,
 					leftovers: undefined,
 				},
 			);
 			this.#ctx.deps.log.info("lane_reopened", { lane: lane.name });
-			// A running QA stops; its receipt would not be written anyway (the lane has no claim commit now).
-			void this.#ctx.stopQa(lane.name);
 			this.#ctx.dropReviewFiles(reopened);
 			void this.#ctx.sync(reopened, "transition");
 			const cardTs = lane.meta.land?.cardTs;

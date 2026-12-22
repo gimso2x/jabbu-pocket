@@ -76,8 +76,6 @@ export interface OriginRouterDeps extends RouterMailboxDeps {
 	onTurnWarning?: MailboxDeps["onTurnWarning"];
 	/** Owner dialogs a plain message may answer; see `MailboxDeps.dialogs`. */
 	dialogs?: MailboxDeps["dialogs"];
-	/** Turn HEADs for the wiki turn notes; passed to every mailbox (`MailboxDeps.turnHeads`). */
-	turnHeads?: MailboxDeps["turnHeads"];
 	/** `!restart` launcher; passed to every mailbox (`MailboxDeps.restartProvider`). */
 	restartProvider?: MailboxDeps["restartProvider"];
 	/** Whether an origin's work is held (a paused lane); passed per mailbox (`MailboxDeps.isHeld`). */

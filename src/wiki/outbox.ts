@@ -13,7 +13,7 @@ import { redact } from "../redact";
  */
 
 export interface WikiNote {
-	/** One per unit of work (`jabbu-lane-<id>`, `jabbu-turns-…`): the same unit is the same file. */
+	/** One per unit of work (`jabbu-lane-<id>`): the same unit is the same file. */
 	sourceId: string;
 	title: string;
 	summary: string;

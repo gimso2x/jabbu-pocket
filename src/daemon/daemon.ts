@@ -44,7 +44,6 @@ import type { Store } from "../store/db";
 import { retainedTaskRows } from "../store/retained-task-rows";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
 import { hostSessionsInfo } from "../turn/host-sessions";
-import { turnNoteRepos } from "../turn/turn-heads";
 import type * as WikiNotesModule from "../wiki/notes";
 import type { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
@@ -119,7 +118,7 @@ export class Daemon {
 	#ipc: IpcServer | undefined;
 	#hostMcp: HostMcpServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
-	#laneRuntime: LazyLaneRuntime | undefined; // lanes 경계(랜더·리뷰어·QA 슬롯): 첫 사용에 만든다
+	#laneRuntime: LazyLaneRuntime | undefined; // lanes 경계(랜더·리뷰어): 첫 사용에 만든다
 	#wikiNotes: WikiNotes | undefined;
 	#lastWikiFlushAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	readonly #drainDeferNoticed = new Set<string>(); // threads told "재시작 뒤에 처리" for a message held by the current drain: once each
@@ -362,7 +361,6 @@ export class Daemon {
 						store,
 						log,
 						clock: this.#clock,
-						timezone: config.timezone,
 					});
 				}
 				const value = Reflect.get(wikiNotesValue, prop);
@@ -414,7 +412,6 @@ export class Daemon {
 					return []; // an open lane without its worktree: nothing there to hold a lock
 				}
 			},
-			recordDeadTurnHeads: (turn) => wikiNotes.recordTurn(turn),
 		});
 		const { answered, interrupted, continued, unknown = 0 } = recovered;
 		log.info("recovery_done", { answered, interrupted, continued, unknown });
@@ -485,11 +482,6 @@ export class Daemon {
 					.find((binding) => binding.port.platform === "discord")
 					?.port.conversationContext?.(ref.conversationId, ref.threadId);
 			},
-			// Reloadable repository list; real git runs here (no test seam in production).
-			turnHeads: {
-				headRepos: () => turnNoteRepos(this.#options.config),
-				onTurnEnded: (turn) => wikiNotes.recordTurn(turn),
-			},
 			threadSource: this.#threadSources(),
 			idleStopMs: config.idleTimeoutMinutes === undefined ? undefined : config.idleTimeoutMinutes * 60_000,
 			idleKeep: idleKeepOptions(
@@ -551,7 +543,6 @@ export class Daemon {
 			driverFactory: (origin, dir, options) => this.#makeDriver(origin, dir, options),
 		});
 		// The lanes boundary waits for its first use (`daemon-lane-lazy.ts`): boot's static imports leave `lanes/*` out.
-		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
 		this.#laneRuntime = new LazyLaneRuntime(this.#ctx, {
 			store,
 			reviewerConfig: () => this.#options.config,
@@ -567,9 +558,6 @@ export class Daemon {
 				wikiNotes,
 				lander: this.#runtime.lander,
 				reviewer: this.#runtime.reviewer,
-				// One QA at a time (it clears every copy in qa-worktrees).
-				qaSlot: this.#runtime.qaSlot,
-				qaWorktreesDir,
 				quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
 			});
 		const monitors = new MonitorScheduler({
@@ -743,7 +731,7 @@ export class Daemon {
 			await run("followup_sweep", () => sweepFollowups(this.#ctx));
 			await run("promise_sweep", () => sweepPromises(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
-			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
+			await run("wiki_notes", () => this.#maybeFlushWikiNotes());
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
@@ -844,11 +832,11 @@ export class Daemon {
 		if (alerts !== 0) this.#nudgePump();
 	}
 
-	#maybeFlushWikiTurns(): void {
+	#maybeFlushWikiNotes(): void {
 		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
 		if (this.#wikiNotes === undefined || mono - this.#lastWikiFlushAt < WIKI_FLUSH_MS) return;
 		this.#lastWikiFlushAt = mono;
-		void this.#wikiNotes.flushTurns();
+		void this.#wikiNotes.flush();
 	}
 
 	/** The cheap counts the hourly `service_alive` log line carries. */

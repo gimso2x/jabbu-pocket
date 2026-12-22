@@ -93,7 +93,6 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
       "requireMention": false,
       "idleThreadArchive": { "hours": 12 },
       "laneChannelId": "<4절 5단계의 채널 ID>",
-      "laneForumId": "<레인 글을 열 서버 포럼 채널 ID>",
       "logChannelId": "<#log 서버 텍스트 채널 ID>",
       "escalationChannelId": "<승인 카드를 받을 채널 ID>",
       "alertChannelId": "<경보를 받을 채널 ID>",
@@ -115,11 +114,6 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
   - 아래 중 하나라도 있으면 건너뜁니다: 대기·처리 중인 수신 글이나 턴, 대기·전송 중인 발송, 닫히지 않은 레인, 반영·폐기 상태가 아니거나 카드가 없는 닫힌 레인, 열린 후속 작업, 그 스레드를 가리키는 대기 중 승인.
   - `dryRun: true`면 보관하지 않고 후보마다 `idle_thread_archive_candidate`(스레드 ID·유휴 분)를 로그에 남깁니다.
 - `laneChannelId`: 없으면 DM 세션에 `jabbu_work_start`가 없고 DM의 `작업: …`에는 이 설정이 필요하다는 답이 옵니다. 서버 채널·스레드에서 요청한 레인은 설정 없이 그 채널에 열립니다.
-- `laneForumId`(기본 꺼짐): 레인을 `🔄` 루트·스레드 대신 이 포럼·미디어 채널의 글로 엽니다([사용법](usage.md#discord)의 작업 레인). 재시작해야 반영됩니다. 봇에게 View Channel·Send Messages·Send Messages in Threads·Manage Threads(끝난 레인 글 보관)가 필요합니다.
-  - 요청 대화와 같은 서버의 포럼이 아니면 `laneForumId가 같은 서버의 포럼이 아님`으로 거부됩니다(레인 채널로 넘어가지 않음).
-  - 태그 필수 포럼은 고를 수 있는 태그(moderated 제외)가 정확히 하나일 때만 자동으로 붙이고, 둘 이상이면 태그 이름을 사유에 적어 거부합니다.
-  - 글 생성이 타임아웃·5xx로 모호하면 재시도 없이 `포럼 글을 만들었는지 알 수 없음(포럼 …, 글이 생겼을 수 있음)`으로 알립니다. 모호한 실패·부모 불일치는 포럼·제목·글 id를 로그에 남기고, 부모가 다른 글은 보관한 뒤 거부합니다.
-  - `laneChannelId`·`logChannelId`·`escalationChannelId`·`alertChannelId`와 같은 ID면 `config_invalid field=channels.discord.laneForumId`.
 - `logChannelId`: Discord 대화·스레드 레인의 답 첫 줄이 `✅ 완료`면 `📒 완료 보고 사본 · <요청 위치 + 원 스레드 링크>` 머리말과 함께 사본이 이 채널에 한 번 올라옵니다. 이 채널·스레드의 글은 멘션이 있어도 턴이 되지 않습니다(`inbound_dropped reason=log_channel`). `escalationChannelId`·`alertChannelId`·`laneChannelId`·`mentionFreeChannels`·`inlineReplyChannels`와 겹치면 `config_invalid field=channels.discord.logChannelId`.
 - `inlineReplyChannels`(채널 ID 목록): 이 서버 채널은 스레드 없이 본문에 답장으로 답합니다([사용법](usage.md#대화)).
 - `alertChannelId`: 오너 경보(게이트 열림·회복, 턴 연속 실패·멈춤, 처리 정체, 공급자 한도, 모니터 실패)가 DM 대신 이 채널 최상위에 올라갑니다. 답장으로 이어 물으려면 `mentionFreeChannels`에도 넣습니다.
@@ -142,7 +136,7 @@ jb apply --detach  # 재시작
 - DM에 질문 → 👀 → 진행 표시 → 답 → ✅, 멤버 목록에서 봇이 온라인. `!status`가 답하고 인자 없는 `!model`은 모델 목록을 글로 답합니다.
 - 서버 채널에서 봇 멘션 → 스레드가 생기고 답이 거기 옵니다(`inlineReplyChannels` 채널은 본문 답장). 승인이 필요한 일은 버튼 카드로 옵니다.
 - DM `1분 뒤에 물 마시라고 알려줘` → 모니터가 등록되고(`모니터 목록 보여줘`) 1분 뒤 그 DM에 새 글로 옵니다.
-- DM `작업: 테스트 @/home/<user>/work/<repo>` → `laneChannelId` 채널에 `🔄 테스트` 루트와 레인 스레드가 생기고 DM에 스레드 링크가 옵니다. `laneForumId`를 넣었다면 그 포럼에 레인 이름의 글이 생기고(`🔄` 루트 없음) 머지·폐기 뒤 보관됩니다.
+- DM `작업: 테스트 @/home/<user>/work/<repo>` → `laneChannelId` 채널에 `🔄 테스트` 루트와 레인 스레드가 생기고 DM에 스레드 링크가 옵니다.
 - 레인 스레드 안의 `작업: 다음 @/home/<user>/work/<repo>` → 같은 채널에 새 레인 스레드(`🔄 다음`)가 생기고 시작 답은 쓴 스레드에 옵니다. 쓴 레인은 그 줄을 받지 않습니다(닫힌 레인도 같음).
 - `jb inject --origin discord/dm/<DM 채널 ID> --as-owner --text '안녕'` → DM에 `🧪 inject` 마커와 답. 재시작 중 보낸 DM은 다시 뜬 뒤 답합니다.
 
@@ -175,7 +169,6 @@ jb apply --detach  # 재시작
 | 서버 채널에서 반응 없음 | 멘션 안 함, `guildIds`에 그 서버 없음, 또는 채널 권한에서 봇의 View Channels가 막힘 |
 | 스레드를 못 만듦 | 그 채널에서 봇의 Create Public Threads·Send Messages in Threads 꺼짐 |
 | 작업 레인 루트가 `❌ 제목`으로 바뀜 | 레인 채널에서 스레드를 못 만듦(위와 같은 권한). 권한을 켜고 다시 요청 |
-| 레인 시작이 포럼 때문에 거부됨 | `laneForumId가 같은 서버의 포럼이 아님`: 요청 대화와 같은 서버의 포럼 ID인지 확인 후 재시작. 포럼 태그 거부: 고를 태그가 둘 이상이니 필수 태그를 하나만 남기거나 관리자 전용으로 바꿈. `포럼 글을 만들었는지 알 수 없음`: 타임아웃·5xx이니 글이 생겼는지 확인(재시도 안 함) |
 | DM `작업: …`에 `laneChannelId`가 필요하다는 답 | 5절에 `laneChannelId`를 넣고 재시작 |
 | Public Bot을 끌 때 "기본 승인 링크" 오류 | Install Link가 Discord Provided Link임. None으로 저장한 뒤 다시 끔(1절 3단계) |
 | 예전 버전의 `/…-jabbu` 슬래시 명령이 보이고 누르면 "애플리케이션이 응답하지 않았어요" | `guildIds` 서버는 기동 때 명령 목록을 10종으로 덮어써 사라집니다. 전역에 남은 것은 `PUT /applications/<APP_ID>/commands`에 본문 `[]`(헤더 `Authorization: Bot <토큰>`)로 지웁니다. 보이는 것 말고 해는 없습니다 |

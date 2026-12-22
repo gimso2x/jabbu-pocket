@@ -71,53 +71,6 @@ export interface RecallCandidate {
 	opRef: string | null;
 }
 
-export interface WikiTurnInput {
-	originKey: string;
-	opRef: string;
-	repo: string;
-	threadRef: string;
-	/** Notes of one group go out as one: `thread:<threadRef>` for a channel thread, `turn:<originKey>:<opRef>` otherwise. */
-	groupKey: string;
-	/** The turn's end as a `YYYYMMDD` day in the bot's time zone. */
-	day: string;
-	inbound: string;
-	conclusion: string;
-	commits: { sha: string; subject: string }[];
-	endedAt: number;
-}
-
-export interface WikiTurnRow extends WikiTurnInput {
-	id: number;
-}
-
-export interface WikiTurnSql {
-	id: number;
-	origin_key: string;
-	op_ref: string;
-	repo: string;
-	thread_ref: string;
-	group_key: string;
-	day: string;
-	inbound: string;
-	conclusion: string;
-	commits_json: string;
-	ended_at: number;
-}
-
-export const toWikiTurn = (r: WikiTurnSql): WikiTurnRow => ({
-	id: r.id,
-	originKey: r.origin_key,
-	opRef: r.op_ref,
-	repo: r.repo,
-	threadRef: r.thread_ref,
-	groupKey: r.group_key,
-	day: r.day,
-	inbound: r.inbound,
-	conclusion: r.conclusion,
-	commits: JSON.parse(r.commits_json) as { sha: string; subject: string }[],
-	endedAt: r.ended_at,
-});
-
 /** start: a new agent (a resume that starts one too) · followup: a prompt to a running one · remind: the sweep's nudge. */
 type WorkerPromptKind = "start" | "followup" | "remind";
 

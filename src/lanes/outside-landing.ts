@@ -3,7 +3,6 @@ import type { LaneLand } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { CLAIM_SHA, type LandProbeCache, probeLandedOutside, pushedOutside } from "./land-outside";
 import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
-import { archiveForumPost } from "./manager-thread-io";
 import type { LaneManagerDeps } from "./manager-types";
 import { defaultGit } from "./verify";
 
@@ -131,7 +130,6 @@ export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string,
 	// As on every landing path: refresh the Outcome card (no stale 머지 대기 buttons) and record leftovers.
 	if (row !== undefined) await ctx.showResult(await ctx.sync(row, "transition"), false);
 	if (row !== undefined) await ctx.recordFollowups(row);
-	if (row !== undefined) await archiveForumPost(ctx.deps, row);
 }
 
 /**
@@ -170,5 +168,4 @@ export async function markPushedOutside(ctx: OutsideLandingCtx, name: string): P
 	log.info("lane_pushed_outside", { lane: name, sha, pushed: `origin/${baseBranch}` });
 	await ctx.deps.wikiNotes?.laneLanded(row);
 	await ctx.showResult(await ctx.sync(row, "transition"), false);
-	await archiveForumPost(ctx.deps, row);
 }

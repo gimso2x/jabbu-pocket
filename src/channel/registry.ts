@@ -43,7 +43,6 @@ function redacting(port: ChannelPort): ChannelPort {
 	const archiveThread = port.archiveThread?.bind(port);
 	const idleThreadCandidates = port.idleThreadCandidates?.bind(port);
 	const threadActivity = port.threadActivity?.bind(port);
-	const openForumThread = port.openForumThread?.bind(port);
 	const conversationContext = port.conversationContext?.bind(port);
 	const requestSecretModal = port.requestSecretModal?.bind(port);
 	return {
@@ -62,9 +61,6 @@ function redacting(port: ChannelPort): ChannelPort {
 		permalink: (ref) => port.permalink(ref),
 		mentionUser: (userId) => port.mentionUser(userId),
 		...(openThread === undefined ? {} : { openThread: (ref, name) => openThread(ref, redact(name)) }),
-		...(openForumThread === undefined
-			? {}
-			: { openForumThread: (forum, name, text) => openForumThread(forum, redact(name), redact(text)) }),
 		...(archiveThread === undefined ? {} : { archiveThread: (ref) => archiveThread(ref) }),
 		...(idleThreadCandidates === undefined ? {} : { idleThreadCandidates: () => idleThreadCandidates() }),
 		...(threadActivity === undefined ? {} : { threadActivity: (ref) => threadActivity(ref) }),

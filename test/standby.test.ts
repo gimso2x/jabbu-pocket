@@ -946,9 +946,9 @@ describe("standby child through the driver factory and the daemon", () => {
 			await ready();
 			const input = { hostLoad, hostSessions: gate(), diskHeadroom: () => roomyDisk };
 			expect(
-				(await evaluateLocal({ ...input, hostSessions: { ...gate(), releaseStandby: undefined } }, "/", 0, "")).passed,
+				(await evaluateLocal({ ...input, hostSessions: { ...gate(), releaseStandby: undefined } }, "/", 0)).passed,
 			).toBe(false);
-			expect((await evaluateLocal(input, "/", 0, "")).passed).toBe(true);
+			expect((await evaluateLocal(input, "/", 0)).passed).toBe(true);
 			expect(omp.running).toEqual([]);
 		});
 		const roomyDisk = { path: "/", freeBytes: 60 * 2 ** 30, totalBytes: 100 * 2 ** 30 };

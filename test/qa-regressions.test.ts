@@ -26,11 +26,10 @@ import { LogDirError, openLogSink } from "../src/ops/logfile";
 import { buildStatus, readStatusFromDb } from "../src/ops/status";
 import { redact } from "../src/redact";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
-import { runGit } from "../src/turn/turn-heads";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { runMain } from "./helpers/daemon-process";
 import { ROOMY_STATFS } from "./helpers/disk";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { isRoot } from "./helpers/privileges";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -464,35 +463,6 @@ describe("medium-qa-j", () => {
 		);
 		writeFileSync(join(root, "notes.md"), "ok\n");
 		expect(resolveProcedureFile("notes.md", root, join(home, "scripts"))).toBe(join(root, "notes.md"));
-	});
-
-	test("a clean filter whose child holds the pipes cannot push the call past its deadline", async () => {
-		const repo = makeRepo(repos);
-		git(repo, "config", "filter.slow.clean", "sleep 20");
-		writeFileSync(join(repo, ".gitattributes"), "*.txt filter=slow\n");
-		writeFileSync(join(repo, "a.txt"), "x\n");
-		const started = performance.now();
-		// The deadline itself is the behavior under test: the filter sleeps 20s, the call must come back near 300ms.
-		expect((await runGit(repo, ["add", "-A", "--", "."], { timeoutMs: 300 })).code).not.toBe(0);
-		// Far under the filter's 20s, with room for a loaded machine running the full suite in parallel.
-		expect(performance.now() - started).toBeLessThan(10_000);
-	}, 30_000);
-
-	test("an inherited GIT_DIR does not redirect the call to another repository", async () => {
-		const mine = makeRepo(repos);
-		const other = makeRepo(repos);
-		writeFileSync(join(other, "b.md"), "b\n");
-		git(other, "add", "b.md");
-		git(other, "commit", "-q", "-m", "other");
-		const saved = process.env.GIT_DIR;
-		process.env.GIT_DIR = join(other, ".git");
-		try {
-			const outcome = await runGit(mine, ["rev-parse", "HEAD"]);
-			expect(outcome.stdout.trim()).toBe(git(mine, "--git-dir", join(mine, ".git"), "rev-parse", "HEAD"));
-		} finally {
-			if (saved === undefined) delete process.env.GIT_DIR;
-			else process.env.GIT_DIR = saved;
-		}
 	});
 });
 

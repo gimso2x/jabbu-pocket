@@ -31,7 +31,7 @@ import {
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
 } from "../src/core/mailbox-notices";
 import { readSessionCreateBudget, recordSessionCreateFailure } from "../src/core/mailbox-session-guard";
-import { type MailboxDeps, openOriginSession, type TurnHeadsDeps } from "../src/core/mailbox-types";
+import { type MailboxDeps, openOriginSession } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { laneOriginKey, monitorOrigin } from "../src/core/origin-prefixes";
 import {
@@ -70,7 +70,6 @@ import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
 import { formatChargedCursor } from "../src/turn/cost-cap";
-import type { GitRunner } from "../src/turn/turn-heads";
 import { registryOf } from "./helpers/channels";
 import { FakeClock } from "./helpers/fake-clock";
 import {
@@ -351,7 +350,6 @@ let threadBot: { id: string | undefined } | undefined;
 /** Set: the router's `hostTools` answer (false = an agy child without host tools). */
 let hostTools: boolean | undefined;
 /** Set: the router reads turn HEADs through it (the wiki turn notes). */
-let turnHeads: TurnHeadsDeps | undefined;
 /** Set: the router reads when a row was sent through it (a platform that knows send times). */
 let sentTimes: Map<string, number> | undefined;
 /** Mailboxes, routers and stores a test opens beside `router`: `afterEach` closes them before that router and the store. */
@@ -368,7 +366,6 @@ function buildRouter(): OriginRouter {
 		...(escalateAfter === undefined ? {} : { escalateAfter }),
 		...(hostTools === undefined ? {} : { hostTools: () => hostTools ?? true }),
 		...(sessionBackupsRoot === undefined ? {} : { sessionBackupsRoot }),
-		...(turnHeads === undefined ? {} : { turnHeads }),
 		...(sentTimes === undefined ? {} : { sentAt: (id: string) => sentTimes?.get(id) }),
 		...(threadBot === undefined
 			? {}
@@ -437,7 +434,6 @@ beforeEach(() => {
 	sessionBackupsRoot = undefined;
 	threadBot = undefined;
 	hostTools = undefined;
-	turnHeads = undefined;
 	sentTimes = undefined;
 	extras = [];
 	router = buildRouter();
@@ -784,182 +780,6 @@ describe("mailbox: prompt vs steer", () => {
 		expect((drivers[0] as SteerFailingDriver).calls.filter((c) => c.startsWith("prompt:"))).toHaveLength(1);
 		expect(store.listInbound({ originKey: ORIGIN })).toHaveLength(1);
 		expect(store.listDeliveries({ originKey: ORIGIN })).toHaveLength(1);
-	});
-});
-
-describe("mailbox: turn HEADs", () => {
-	/** A scripted git: `rev-parse HEAD` answers `heads[repo]`; every call is recorded. */
-	function scriptedGit(heads: Record<string, string>) {
-		const calls: string[][] = [];
-		const run: GitRunner = async (repo, args) => {
-			calls.push([repo, ...args]);
-			return { code: 0, stdout: `${heads[repo] ?? ""}\n`, stderr: "" };
-		};
-		return { calls, run };
-	}
-
-	/** Rebuilds the router with turn HEADs over `heads` (scripted git, a recording `onTurnEnded`; `deps` overrides). */
-	async function watchHeads(
-		heads: Record<string, string>,
-		opts: { holdTurns?: boolean; respond?: () => string; failLeafIds?: number; deps?: Partial<TurnHeadsDeps> } = {},
-	) {
-		const git = scriptedGit(heads);
-		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[]; answered: boolean }> = [];
-		turnHeads = {
-			headRepos: () => Object.keys(heads),
-			run: git.run,
-			onTurnEnded: async (turn) => {
-				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows, answered: turn.answered });
-			},
-			...opts.deps,
-		};
-		driverOptions = {
-			...(opts.holdTurns ? { holdTurns: true } : {}),
-			...(opts.respond ? { respond: opts.respond } : {}),
-		};
-		if (opts.failLeafIds !== undefined) failLeafIds = opts.failLeafIds;
-		await router.close();
-		router = buildRouter();
-		return { git, committed };
-	}
-
-	/** A child answer that first moves `/r/a` to `aaa2`, like a turn that committed. */
-	const committing = (heads: Record<string, string>) => () => {
-		heads["/r/a"] = "aaa2";
-		return "커밋했습니다";
-	};
-
-	test("a conversation turn that moved a repository's HEAD reaches onTurnEnded as one {repo, headBefore, headAfter} row", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1", "/r/b": "bbb1" };
-		const { git, committed } = await watchHeads(heads, { respond: committing(heads) });
-		await routeSettled("커밋해줘");
-		expect(committed).toHaveLength(1);
-		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
-		expect(committed[0]?.answered).toBe(true);
-		expect(git.calls.every((call) => call.slice(1).join(" ") === "rev-parse HEAD")).toBe(true);
-	});
-
-	test("no repository listed: git is never run, and an answered turn still reaches onTurnEnded with no rows", async () => {
-		const { git, committed } = await watchHeads({});
-		await routeSettled("hello");
-		expect(git.calls).toEqual([]);
-		expect(committed.map(({ rows, answered }) => ({ rows, answered }))).toEqual([{ rows: [], answered: true }]);
-	});
-
-	test("no repository listed: a turn killed by a driver exit does not reach onTurnEnded", async () => {
-		const { committed } = await watchHeads({}, { holdTurns: true });
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("hello"));
-		(drivers[0] as SteerFailingDriver).crash(137);
-		await mailbox.sweepIdle();
-		expect(committed).toHaveLength(0);
-	});
-
-	test("a live turn whose re-capture lost one repo records the other and leaves only the lost before-HEAD in the cursor", async () => {
-		const heads: Record<string, string> = { "/r/a": "a1", "/r/b": "b1" };
-		const failing = new Set<string>();
-		const { committed } = await watchHeads(heads, {
-			respond: () => {
-				heads["/r/a"] = "a2";
-				heads["/r/b"] = "b2";
-				failing.add("/r/b"); // the turn's final re-capture cannot read B
-				return "커밋했습니다";
-			},
-			deps: {
-				run: async (repo, args) =>
-					failing.has(repo)
-						? { code: 128, stdout: "", stderr: "fatal: not a git repository" }
-						: await scriptedGit(heads).run(repo, args),
-			},
-		});
-		const inbound = msg("커밋해줘");
-		await router.route(inbound);
-		await router.mailbox(ORIGIN).sweepIdle();
-		const opRef = store.getInbound(inbound.platformMessageId)?.opRef ?? "missing";
-		expect(committed).toHaveLength(1);
-		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "a1", headAfter: "a2", endedAt: clock.now() }]);
-		expect(JSON.parse(store.getCursor(`wiki-turn-heads:${opRef}`) ?? "null")).toEqual([["/r/b", "b1"]]);
-		expect(logLines.some((line) => line.includes("turn_head_capture_partial"))).toBe(true);
-	});
-
-	test("a turn killed by a driver exit still reaches onTurnEnded with the commits it made", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const { committed } = await watchHeads(heads, { holdTurns: true });
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("커밋해줘"));
-		heads["/r/a"] = "aaa2";
-		(drivers[0] as SteerFailingDriver).crash(137);
-		await mailbox.sweepIdle();
-		expect(committed).toHaveLength(1);
-		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
-	});
-
-	test("a turn aborted by /new still reaches onTurnEnded with the commits it made", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const { committed } = await watchHeads(heads, { holdTurns: true, failLeafIds: 1 });
-		await router.route(msg("커밋해줘"));
-		heads["/r/a"] = "aaa2";
-		await routeSettled("/new-jabbu");
-		expect(committed).toHaveLength(1);
-		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
-	});
-
-	test("a recorded turn drops its before-HEADs cursor", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const { committed } = await watchHeads(heads, { respond: committing(heads) });
-		await routeSettled("커밋해줘");
-		expect(committed).toHaveLength(1);
-		expect(store.listCursorKeys("wiki-turn-heads:")).toEqual([]);
-	});
-
-	test("a turn with no commits still drops its before-HEADs cursor", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const { committed } = await watchHeads(heads, { holdTurns: true });
-		const mailbox = router.mailbox(ORIGIN);
-		await router.route(msg("커밋해줘"));
-		(drivers[0] as SteerFailingDriver).crash(137);
-		await mailbox.sweepIdle();
-		expect(committed).toEqual([]);
-		expect(store.listCursorKeys("wiki-turn-heads:")).toEqual([]);
-	});
-
-	test("a failing onTurnEnded keeps the before-HEADs cursor for the next boot", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		let attempts = 0;
-		const onTurnEnded = async () => {
-			attempts += 1;
-			throw new Error("wiki down");
-		};
-		await watchHeads(heads, { respond: committing(heads), deps: { onTurnEnded } });
-		await routeSettled("커밋해줘");
-		expect(attempts).toBe(1);
-		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
-		expect(logLines.some((line) => line.includes("turn_head_failed"))).toBe(true);
-	});
-
-	test("a failing HEAD capture keeps the before-HEADs cursor", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const git = scriptedGit(heads);
-		let failAfter = false;
-		const run: GitRunner = async (repo, args) => {
-			if (failAfter) throw new Error("git down");
-			return git.run(repo, args);
-		};
-		const respond = () => {
-			failAfter = true;
-			return "커밋했습니다";
-		};
-		const { committed } = await watchHeads(heads, { respond, deps: { run } });
-		await routeSettled("커밋해줘");
-		expect(committed).toHaveLength(0);
-		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
-		expect(logLines.some((line) => line.includes("turn_head_failed"))).toBe(true);
-	});
-
-	test("without a recorder the before-HEADs cursor is kept, like the boot path", async () => {
-		await watchHeads({ "/r/a": "aaa1" }, { deps: { onTurnEnded: undefined } });
-		await routeSettled("커밋해줘");
-		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
 	});
 });
 
