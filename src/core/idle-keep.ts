@@ -39,6 +39,18 @@ export interface IdleHostPressure {
 	memoryLow: boolean | undefined;
 }
 
+/** The omp child kept ready for the next new conversation (`standbyOmp`). */
+export interface StandbyKeeper {
+	/** Starts or renews it in the background. `originKey`: a conversation that just began; the next one is expected in its channel. */
+	prepare(originKey?: string): void;
+	/** Ends it to give the host its session slot and memory back; true when there was one. */
+	release(): Promise<boolean>;
+	/** While on (a drain), there is none and none is started. */
+	hold(on: boolean): void;
+	/** Ends it for good; resolves once its process is gone. */
+	close(): Promise<void>;
+}
+
 /** What the daemon wires for idle keep-resident; absent (or `keepResident` false) = the plain idle stop. */
 export interface IdleKeepOptions {
 	keepResident: boolean;
@@ -48,6 +60,8 @@ export interface IdleKeepOptions {
 	ompIdentity?: () => OmpFileIdentity | undefined;
 	/** Read fresh when resting children are weighed against the host (router only). */
 	hostPressure?: () => IdleHostPressure;
+	/** Renewed by every sweep, and the first to go under host pressure; absent = `standbyOmp` is off. */
+	standby?: StandbyKeeper;
 }
 
 /** The identity of the file `path` points at; `undefined` when it cannot be stat'ed. */
@@ -69,11 +83,13 @@ export function idleKeepOptions(
 	config: Pick<JabbuConfig, "idleKeepResident" | "agent" | "ompExecutable">,
 	ceiling: number | undefined,
 	hostLoad: Partial<HostLoadReader> | undefined,
+	standby?: StandbyKeeper,
 ): IdleKeepOptions {
 	const agy = config.agent === "agy";
 	const keepResident = config.idleKeepResident ?? !agy;
 	return {
 		keepResident,
+		...(standby === undefined ? {} : { standby }),
 		...(keepResident ? { maxResident: DEFAULT_IDLE_MAX_RESIDENT } : {}),
 		...(agy ? {} : { ompIdentity: () => ompFileIdentity(config.ompExecutable) }),
 		hostPressure: () => {
@@ -245,6 +261,10 @@ export async function sweepIdleMailboxes(
 	let stopped = judged.filter(Boolean).length;
 	const hostPressure = keep?.hostPressure;
 	const maxResident = keep?.maxResident;
+	// Before any resting conversation: the child nobody talks to yet goes first, and the pressure below is read after it.
+	const pressed = keep?.standby === undefined ? undefined : hostPressure?.();
+	if (pressed?.sessionFull === true || pressed?.memoryLow === true) await keep?.standby?.release();
+	else keep?.standby?.prepare();
 	if (hostPressure === undefined && maxResident === undefined) return stopped;
 	const resting = mailboxes
 		.flatMap(([origin, mailbox]) => {

@@ -20,6 +20,7 @@ export const ROOT_KEYS = new Set([
 	"approvalTimeoutMinutes",
 	"coldResumeRotateTokens",
 	"idleKeepResident",
+	"standbyOmp",
 	"idStart",
 	"peerHopLimit",
 	"peerSilenceAlert",

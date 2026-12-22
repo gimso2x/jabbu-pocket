@@ -97,11 +97,16 @@ export function assertSessionCreateAllowed(store: Store, originKey: string, log:
 	throw new SessionCreateHeldError(held.failures, held.reason);
 }
 
-/** Spawns a driver and opens the origin session while enforcing and updating the session-create failure budget. */
+/**
+ * Spawns a driver and opens the origin session while enforcing and updating the session-create failure budget. A child
+ * taken over ready (`standbyOmp`) that fails either step is replaced once by one started now, and only that one's
+ * failure counts. Only a new session is offered one; `stopping` (the mailbox opens nothing anymore) skips the replacement.
+ */
 export async function openOriginWithBudget(
 	deps: Pick<MailboxDeps, "store" | "originKey" | "driverFactory" | "clock" | "log" | "checkSessionLease">,
 	origin: OriginRow,
 	expected: string | undefined,
+	stopping: () => boolean = () => false,
 ): Promise<{ driver: OmpSessionDriver; check: SessionOpenCheck }> {
 	const { store, originKey, driverFactory, clock, log } = deps;
 	assertSessionCreateAllowed(store, originKey, log);
@@ -115,20 +120,27 @@ export async function openOriginWithBudget(
 		}
 		leaseFree = lease?.status === "free";
 	}
-	const driver = driverFactory(originKey, origin.sessionDir);
-	let started = false;
-	try {
-		await driver.start();
-		started = true;
-		const check = await openOriginSession(driver, origin, expected, { leaseFree });
-		if (check.healed === true && check.skipped !== undefined)
-			log.info("session_resume_healed", { origin: originKey, expected: check.expected, skipped: check.skipped });
-		clearSessionCreateBudget(store, originKey);
-		return { driver, check };
-	} catch (error) {
-		if (started) await driver.stop().catch(() => undefined);
-		recordSessionCreateFailure(store, originKey, failureSign(error), clock.now(), log);
-		throw error;
+	for (let standby = expected === undefined && origin.sessionFile === null; ; standby = false) {
+		const driver = driverFactory(originKey, origin.sessionDir, { standby });
+		let started = false;
+		try {
+			await driver.start();
+			started = true;
+			const check = await openOriginSession(driver, origin, expected, { leaseFree });
+			if (check.healed === true && check.skipped !== undefined)
+				log.info("session_resume_healed", { origin: originKey, expected: check.expected, skipped: check.skipped });
+			clearSessionCreateBudget(store, originKey);
+			return { driver, check };
+		} catch (error) {
+			const adopted = standby && driver.adopted === true;
+			if (started || adopted) await driver.stop().catch(() => undefined);
+			if (!adopted) {
+				recordSessionCreateFailure(store, originKey, failureSign(error), clock.now(), log);
+				throw error;
+			}
+			if (stopping()) throw error;
+			log.warn("standby_cold_retry", { origin: originKey, error: failureSign(error) });
+		}
 	}
 }
 

@@ -169,7 +169,7 @@ describe("omp-driver", () => {
 		expect(readFileSync(hosted, "utf8")).toContain("shared: false");
 		expect(readFileSync(hosted, "utf8")).toContain("textToolCalls: false");
 		const base = { ompExecutable: "omp", cwd: "/ws", sessionDir: "/s" };
-		expect(buildRpcArgs({ ...base, baseOverlayConfig: hosted })).toEqual([
+		expect(buildRpcArgs({ ...base, baseOverlayConfig: hosted }, false)).toEqual([
 			"--mode",
 			"rpc",
 			"--no-title",
@@ -178,7 +178,7 @@ describe("omp-driver", () => {
 			"--config",
 			hosted,
 		]);
-		expect(buildRpcArgs({ ...base, baseOverlayConfig: hosted, overlayConfig: "/o.yml" }).slice(-4)).toEqual([
+		expect(buildRpcArgs({ ...base, baseOverlayConfig: hosted, overlayConfig: "/o.yml" }, false).slice(-4)).toEqual([
 			"--config",
 			hosted,
 			"--config",

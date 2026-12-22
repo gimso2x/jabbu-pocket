@@ -205,13 +205,18 @@ export function compareCandidates(a: CandidateEval, b: CandidateEval): number {
 	);
 }
 
-export function evaluateLocal(
+export async function evaluateLocal(
 	input: Pick<PickLaneHostInput, "hostLoad" | "diskHeadroom" | "hostSessions" | "localActiveWorkers">,
 	diskPath: string,
 	localPenalty: number,
 	repo: string,
-): CandidateEval {
-	const cap = startCapacity(input.hostLoad, [(input.diskHeadroom ?? diskHeadroom)(diskPath)], input.hostSessions);
+): Promise<CandidateEval> {
+	const measure = () =>
+		startCapacity(input.hostLoad, [(input.diskHeadroom ?? diskHeadroom)(diskPath)], input.hostSessions);
+	let cap = measure();
+	// The child kept ready for a conversation must not cost a delegated run its place: end it, then measure once more.
+	if ((cap.sessionFull === true || cap.memoryLow === true) && (await input.hostSessions?.releaseStandby?.()) === true)
+		cap = measure();
 	const freeMemGiB = localFreeMemGiB(input.hostLoad);
 	const activeWorkers = input.localActiveWorkers ?? 0;
 	return {
@@ -285,7 +290,7 @@ export async function pickLaneHost(input: PickLaneHostInput): Promise<PickLaneHo
 	const localActive = input.localActiveWorkers ?? 0;
 	if (!input.localRunnable)
 		candidates.push(refusedEval("local", 0, localActive, specRepo, "local: 로컬 워커 런타임 없음"));
-	else candidates.push(evaluateLocal(input, dirname(specRepo), localPenalty, specRepo));
+	else candidates.push(await evaluateLocal(input, dirname(specRepo), localPenalty, specRepo));
 
 	const passing = candidates.filter((candidate) => candidate.passed).sort(compareCandidates);
 	const winner = passing[0];

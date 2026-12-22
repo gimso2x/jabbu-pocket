@@ -36,6 +36,10 @@ export class NamespacedDriver implements OmpSessionDriver {
 		return "pid" in this.inner && typeof this.inner.pid === "number" ? this.inner.pid : undefined;
 	}
 
+	get adopted(): boolean {
+		return this.inner.adopted === true;
+	}
+
 	start = (): Promise<void> => this.inner.start();
 
 	async prompt(text: string): Promise<string> {

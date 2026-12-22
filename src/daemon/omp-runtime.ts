@@ -7,9 +7,12 @@ import type { OmpSessionDriver } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { hostedOmpOverlayPath } from "../omp/hosted-overlay";
 import { RpcOmpDriver } from "../omp/rpc-driver";
+import { systemPromptArgs } from "../omp/rpc-helpers";
 import { checkOmpRuntime } from "../omp/runtime-check";
+import type { StandbyRecipe } from "../omp/standby";
 import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { usageLimitsBlock } from "../omp/usage-json";
+import { hostTimezone, localDay } from "../time";
 import { recordSpawnPrompt } from "../turn/cache-miss-cause";
 import { allSessionFiles, conversationSessionFiles, renderUsage, summarizeSessionFiles } from "../turn/usage";
 import { checkOmpConfigModels } from "./doctor-models";
@@ -29,6 +32,36 @@ function recordSpawnPromptHash(log: Logger, sessionDir: string, prompt: string):
 	} catch (error) {
 		log.warn("spawn_prompt_hash_failed", { sessionDir, error: String(error) });
 	}
+}
+
+/** What a child of `origin` starts from, whether it is started now or was kept ready (`OmpStandby`). */
+export function ompStartRecipe({
+	deps,
+	config,
+	origin,
+	systemPrompt,
+	unattended,
+	dialogs,
+}: Pick<CreateOriginDriverInput, "deps" | "config" | "origin" | "systemPrompt" | "unattended"> & {
+	dialogs: boolean;
+}): StandbyRecipe {
+	const overlayConfig = config.ompConfigOverlay;
+	const now = deps.clock.now();
+	return {
+		options: {
+			ompExecutable: config.ompExecutable,
+			cwd: deps.cwdFor(origin),
+			...deps.ompModel,
+			...(config.thinking === undefined ? {} : { thinking: config.thinking }),
+			...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
+			baseOverlayConfig: hostedOmpOverlayPath(),
+			...(overlayConfig === undefined ? {} : { overlayConfig }),
+		},
+		dialogs,
+		systemPrompt,
+		// The bot's day and the host's: omp writes the date of its own zone, which is the host's.
+		day: `${localDay(now, config.timezone)} ${localDay(now, hostTimezone())}`,
+	};
 }
 
 export const ompRuntime: AgentRuntime = {
@@ -100,19 +133,14 @@ export const ompRuntime: AgentRuntime = {
 	},
 
 	createDriver(input: CreateOriginDriverInput): OmpSessionDriver {
-		const { deps, config, origin, sessionDir, systemPrompt, unattended, answerDialog } = input;
+		const { deps, origin, sessionDir, systemPrompt, answerDialog, standby } = input;
 		recordSpawnPromptHash(deps.log, sessionDir, systemPrompt);
-		const overlayConfig = config.ompConfigOverlay;
+		const recipe = ompStartRecipe({ ...input, dialogs: answerDialog !== undefined });
 		return new RpcOmpDriver({
-			ompExecutable: config.ompExecutable,
-			cwd: deps.cwdFor(origin),
+			...recipe.options,
 			sessionDir,
-			...deps.ompModel,
-			...(config.thinking === undefined ? {} : { thinking: config.thinking }),
-			...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
-			baseOverlayConfig: hostedOmpOverlayPath(),
-			...(overlayConfig === undefined ? {} : { overlayConfig }),
-			extraArgs: ["--append-system-prompt", writeSystemPromptFile(sessionDir, systemPrompt)],
+			extraArgs: systemPromptArgs(writeSystemPromptFile(sessionDir, systemPrompt)),
+			...(standby === undefined ? {} : { claimStandby: () => standby.claim(recipe) }),
 			hostTools: deps.hostToolsFor(origin),
 			answerDialog,
 			log: deps.log,

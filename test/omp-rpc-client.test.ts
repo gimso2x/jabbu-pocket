@@ -81,8 +81,14 @@ describe("omp-rpc-client", () => {
 			requestTimeoutMs?: number;
 		} = {},
 	) {
-		const client = clientOf(peer, extra);
+		const { hostTools = [], requestTimeoutMs, ...observer } = extra;
+		const client = clientOf(peer, requestTimeoutMs === undefined ? {} : { requestTimeoutMs });
+		client.observe(observer);
 		await client.start();
+		await client.registerHostTools(hostTools).catch(async (error: unknown) => {
+			await client.stop();
+			throw error;
+		});
 		return client;
 	}
 
@@ -240,9 +246,9 @@ describe("omp-rpc-client", () => {
 					exited: exited.promise,
 					signal: () => undefined,
 				}),
-				hostTools: [tool],
 			});
 			await client.start();
+			await client.registerHostTools([tool]);
 			const onExit = new Promise<void>((resolve) => client.onExit(() => resolve()));
 			exited.resolve(9);
 			await within(onExit, 2000, "onExit");

@@ -70,6 +70,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	/** The client whose child is (or was last) running: its exit and stream reports count until `stop()` ends. */
 	#active: OmpRpcClient | undefined;
 	#stopping = false;
+	#adopted = false;
 	/** The stop() in flight: a re-entering stop() awaits it instead of returning. */
 	#stopPromise: Promise<void> | undefined;
 	/** The live child exited: a `#finalize` read that fails then is a dead session, not a slow one. */
@@ -106,6 +107,11 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		return this.#active?.pid;
 	}
 
+	/** The last start took over a child that was already up (`claimStandby`) instead of starting one. */
+	get adopted(): boolean {
+		return this.#adopted;
+	}
+
 	async start(): Promise<void> {
 		if (this.#client || this.#starting) throw new OmpDriverError("already_started", "driver already started");
 		this.#stopping = false;
@@ -120,19 +126,25 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		const problem = await checkOmpRuntime(options.ompExecutable, env);
 		if (problem) throw new OmpDriverError(problem.code, problem.message);
 		for (const dir of [options.cwd, options.sessionDir]) mkdirSync(resolve(dir), { recursive: true });
-		// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
-		const args = buildRpcArgs(options);
+		const dialogs = options.answerDialog !== undefined;
 
 		// No `#stopping = false` here: start() cleared it, and a stop() issued during the runtime check above must survive.
 		this.#exited = false;
 		this.#protocolError = undefined;
-		const client: OmpRpcClient = new OmpRpcClient({
-			executable: options.ompExecutable,
-			args,
-			cwd: options.cwd,
-			env,
-			...(options.hostTools === undefined ? {} : { hostTools: options.hostTools }),
-			...(options.spawn === undefined ? {} : { spawn: options.spawn }),
+		// No await from here to `onExit`: a claimed child that dies in between would go unnoticed.
+		const claimed = options.claimStandby?.();
+		this.#adopted = claimed !== undefined;
+		const client: OmpRpcClient =
+			claimed ??
+			new OmpRpcClient({
+				executable: options.ompExecutable,
+				// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
+				args: buildRpcArgs(options, dialogs),
+				cwd: options.cwd,
+				env,
+				...(options.spawn === undefined ? {} : { spawn: options.spawn }),
+			});
+		client.observe({
 			// A stdout line that is not one JSON object is skipped by the client; it is only logged.
 			onUnreadable: (line) => {
 				if (this.#active === client)
@@ -173,8 +185,11 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			}),
 		];
 		try {
-			await client.start();
+			if (claimed === undefined) await client.start();
+			else if (claimed.exitError !== undefined) throw claimed.exitError;
+			await client.registerHostTools(options.hostTools ?? []);
 		} catch (error) {
+			await client.stop();
 			for (const off of this.#unsubscribers) off();
 			this.#unsubscribers = [];
 			if (this.#active === client) this.#active = undefined;
@@ -190,7 +205,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		}
 		this.#client = client;
 		// `ask` is a dialog only when someone answers it; else explicit false, so a default change cannot enable one.
-		this.#writeRaw(client, askDialogFrame(options.answerDialog !== undefined));
+		this.#writeRaw(client, askDialogFrame(dialogs));
 	}
 
 	#emit(event: OmpEvent): void {

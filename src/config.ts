@@ -196,6 +196,8 @@ export interface JabbuConfig {
 	coldResumeRotateTokens?: number;
 	/** Keeps idle conversation children resident until 50% context, binary change, or pressure (default true; false for `agent: "agy"`). */
 	idleKeepResident?: boolean;
+	/** Keeps one omp child ready for the next new conversation (default false; omp agent only). Applies from next boot. */
+	standbyOmp?: boolean;
 	idStart?: number; // first daily lane number: bots working the same repo split the day (default 1)
 	/** Peer input cap per thread: more than `turns` peer messages within `windowMinutes` are dropped. Default 3 per 30. */
 	peerHopLimit?: { turns: number; windowMinutes: number };
@@ -722,6 +724,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const approvalTimeoutMinutes = optionalInt(configPath, root, "approvalTimeoutMinutes", 1, 10_080);
 	const coldResumeRotateTokens = optionalInt(configPath, root, "coldResumeRotateTokens", 0);
 	const idleKeepResident = optionalBool(configPath, root, "idleKeepResident");
+	const standbyOmp = optionalBool(configPath, root, "standbyOmp");
 	const hostSessionCeiling = optionalInt(configPath, root, "hostSessionCeiling", 0);
 
 	const channels = parseChannels(configPath, root, home, warnings);
@@ -992,6 +995,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			maxBundleBytes,
 			idleTimeoutMinutes,
 			idleKeepResident,
+			standbyOmp,
 			idStart,
 			hostSessionCeiling,
 			restartNotice,

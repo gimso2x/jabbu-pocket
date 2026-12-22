@@ -124,6 +124,7 @@ chmod 600 ~/.jabbu/secrets/*
 | `idleTimeoutMinutes` | 아니요 | 이 분 동안 안 쓴 omp 프로세스가 내림 후보(0 이상 정수, 기본 30, `0`이면 끔, 모니터도 안 내림, 재시작). 세션은 유지되고 다음 메시지에 다시 띄웁니다. 대화 자식은 `idleKeepResident` 조건에 따라, 레인은 바로, 모니터 자식은 일 끝나고 2분(이 값이 더 짧으면 이 값) 뒤 내립니다 |
 | `approvalTimeoutMinutes` | 아니요 | 승인 카드의 오너 답 대기(분, 1~10080, 기본 30). 넘으면 거부 처리하고 카드에 마감 시각을 적습니다. 재시작 |
 | `idleKeepResident` | 아니요 | 기본 `true`. 아래 [`idleKeepResident`](#idlekeepresident) |
+| `standbyOmp` | 아니요 | 기본 `false`. `true`면 새 대화가 쓸 omp 하나를 미리 띄워 둡니다. omp 봇 전용, 재시작. 아래 [`standbyOmp`](#standbyomp) |
 | `coldResumeRotateTokens` | 아니요 | 식은 캐시 대화가 이 토큰 수 이상이면 새 epoch로 회전(0 이상 정수, 기본 150000). `0`은 식은 캐시 회전만 끄고 세션 파일 32MB 회전은 그대로. 채팅 대화·omp 전용, reload([식은 캐시 회전](monitors.md#프롬프트-캐시-감시)) |
 | `hostSessionCeiling` | 아니요 | 같은 호스트의 omp 세션 수 상한(0 이상 정수, 기본 8). `idleKeepResident`의 호스트 압박 판정과 새 작업 레인 시작 용량 게이트가 씁니다. 재시작 |
 | `peerHopLimit` | 아니요 | 스레드마다 피어 입력 상한: `windowMinutes` 안에 `turns`개를 넘는 피어 글은 버립니다. 기본 `{"turns": 3, "windowMinutes": 30}`. 키를 두면 `turns`·`windowMinutes` 둘 다 1 이상 정수여야 합니다(`config_invalid field=peerHopLimit.<키>`). reload |
@@ -177,6 +178,16 @@ chmod 600 ~/.jabbu/secrets/*
 - ③ 호스트 압박: omp 세션 수 ≥ `hostSessionCeiling`이면 오래 쉰 자식부터 상한 미만이 될 때까지, 호스트·cgroup 메모리 여유 10% 미만이면 sweep마다 1개.
 
 `agent: "agy"` 봇은 기본 `false`입니다(agy 자식은 omp 세션이 아니라 세션 상한이 쉬는 자식 수를 묶지 못하고 내려도 세션 수가 안 줄기 때문). agy 봇이 `true`면 호스트 압박은 메모리만 봅니다. 로그 `idle_stop`의 `reason`은 `context`·`omp_changed`·`host_pressure`·`legacy`, 남겨 둔 구간은 `idle_kept`로 한 번만 찍습니다. `false`면 쉬는 시간이 지나면 무조건 내립니다(`reason=legacy`). 레인 시작이 세션 상한·메모리로 거부되면 sweep을 바로 한 번 돌립니다. 재시작.
+
+#### `standbyOmp`
+
+새 대화의 첫 메시지가 omp 시작을 기다리지 않게, 데몬이 omp 프로세스를 하나만 미리 띄워 두고 새 대화가 이어받습니다. 대기 하나가 메모리를 250~300MB쯤 씁니다. 재개하는 대화·작업 레인·모니터·위임 작업과 `agent: "agy"` 봇은 쓰지 않습니다.
+
+- 지금 새로 띄울 때와 입력이 모두 같을 때만 이어받습니다: omp 실행 파일, 인자, 시스템 프롬프트, 작업 폴더, 환경 변수, 날짜, omp 설정·플러그인·스킬 파일. 하나라도 다르거나 60분이 지났거나 아직 준비 중이면 지금처럼 새로 띄웁니다.
+- 마지막으로 새 대화가 열린 채널에서 다음 새 대화가 열린다고 보고 준비합니다. 데몬 시작 직후, 새 대화의 첫 턴이 시작된 뒤, 15초마다 도는 유휴 점검 때 확인합니다.
+- 이어받은 프로세스가 도구 등록이나 세션 열기에서 실패하면 새로 띄워 한 번 더 합니다(`standby_cold_retry`). 세션 생성 실패 횟수에는 두 번째 결과만 셉니다.
+- 대기도 호스트 omp 세션 수에 들어갑니다. 세션 상한이나 메모리 10% 미만에 걸리면 쉬는 대화보다 먼저 내리고, 레인·위임 시작이 그 때문에 거부될 때도 내린 뒤 한 번 다시 잽니다. 이렇게 내렸거나 띄우지 못했으면 10분 동안 다시 띄우지 않습니다.
+- 로그: `standby_ready`(`ms`), `standby_claimed`(`ageMs`), `standby_missed`(`reason`은 `empty`·`not_ready`·`age`·`dead`·`key`, `key`면 달라진 입력의 이름만 `key=`에), `standby_stopped`, `standby_failed`. 이어받은 대화의 첫 `turn_start`에는 `standby=1`이 붙습니다.
 
 #### `dispatchPool`
 

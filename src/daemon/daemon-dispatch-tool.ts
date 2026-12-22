@@ -38,6 +38,7 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 				hostSessions: {
 					ceiling: resolvedCeiling(ctx.options.config.hostSessionCeiling),
 					onPressure: () => ctx.requestIdleSweep(),
+					releaseStandby: async () => (await ctx.options.standby?.release()) === true,
 				},
 				now: () => ctx.clock.now(),
 			},

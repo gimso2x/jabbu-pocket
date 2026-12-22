@@ -1,5 +1,6 @@
 import type { ChannelBinding } from "../channel/adapter";
 import type { JabbuConfig } from "../config";
+import type { StandbyKeeper } from "../core/idle-keep";
 import type { DriverFactory } from "../core/mailbox";
 import type { MailboxClock } from "../core/types";
 import type { CrashPoint } from "../crash";
@@ -21,6 +22,8 @@ export interface DaemonOptions {
 	channels: readonly ChannelBinding[];
 	/** Builds the raw driver for (origin, sessionDir); the daemon namespaces its opRefs. */
 	driverFactory: DriverFactory;
+	/** Keeps the omp child `driverFactory` may hand a new conversation; absent = `standbyOmp` is off. */
+	standby?: StandbyKeeper;
 	log: Logger;
 	ompVersion: string;
 	/** Id of this daemon boot (also written to the lock file). */

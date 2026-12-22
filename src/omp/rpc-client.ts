@@ -140,6 +140,14 @@ export interface RpcHostTool {
 	): Promise<string | RpcToolResult> | string | RpcToolResult;
 }
 
+/** Where the owner of a client hears about stdout it cannot use (`OmpRpcClient.observe`). */
+export interface RpcClientObserver {
+	/** Every non-blank stdout line that is not one JSON object; the line is skipped. */
+	onUnreadable?: (line: string) => void;
+	/** A `host_tool_call` frame too malformed to answer (no usable `id`), as truncated JSON; nothing is sent for it. */
+	onMalformedToolCall?: (frame: string) => void;
+}
+
 export interface OmpRpcClientOptions {
 	/** The omp executable, started as is (`dist/cli.js` through its shebang, or the standalone binary). */
 	executable: string;
@@ -148,11 +156,6 @@ export interface OmpRpcClientOptions {
 	cwd: string;
 	/** The child's whole environment (not merged with this process's). */
 	env: Record<string, string>;
-	hostTools?: readonly RpcHostTool[];
-	/** Every non-blank stdout line that is not one JSON object; the line is skipped. */
-	onUnreadable?: (line: string) => void;
-	/** A `host_tool_call` frame too malformed to answer (no usable `id`), as truncated JSON; nothing is sent for it. */
-	onMalformedToolCall?: (frame: string) => void;
 	/** Process launcher (tests); default `spawnProcessGroup`. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** Response deadline per command (tests); default 30 s. */
@@ -164,6 +167,8 @@ export interface OmpRpcClientOptions {
 /** One omp child over stdio RPC: `start()` resolves once it is ready; `stop()` ends the process group. Not restartable. */
 export class OmpRpcClient {
 	readonly #options: OmpRpcClientOptions;
+	#observer: RpcClientObserver = {};
+	#hostTools: readonly RpcHostTool[] = [];
 	#child: RpcChild | undefined;
 	#stopping: Promise<void> | undefined;
 	/** The SIGKILL wave #onExit arms when a child dies on its own; stop() clears it. */
@@ -196,6 +201,16 @@ export class OmpRpcClient {
 
 	get pid(): number | undefined {
 		return this.#child?.pid;
+	}
+
+	/** Set once the child has exited, by itself or through `stop()`. */
+	get exitError(): OmpDriverError | undefined {
+		return this.#exitError;
+	}
+
+	/** Replaces who hears about unusable stdout: a client handed on (`OmpStandby`) reports to its new owner. */
+	observe(observer: RpcClientObserver): void {
+		this.#observer = observer;
 	}
 
 	/** A host tool call is waiting on this process (e.g. an owner approval card) and has not been cancelled. */
@@ -251,19 +266,6 @@ export class OmpRpcClient {
 			if (negotiated.protocolVersion !== 2) {
 				throw new OmpDriverError("omp_rpc_unsupported", "omp refused RPC protocol 2");
 			}
-			const tools = options.hostTools ?? [];
-			if (tools.length > 0) {
-				const seen = new Set<string>();
-				const definitions = tools.map(({ name, label, description, parameters }) => {
-					if (seen.has(name)) throw new Error(`host tool "${name}" is registered twice`);
-					seen.add(name);
-					if (!isRecord(parameters)) throw new Error(`host tool "${name}" declares no parameters record`);
-					if (parameters.additionalProperties === false && !isRecord(parameters.properties))
-						throw new Error(`host tool "${name}" forbids extra parameters but declares no properties record`);
-					return { name, label, description, parameters };
-				});
-				this.#data(await this.#request({ type: "set_host_tools", tools: definitions }));
-			}
 		} catch (error) {
 			await this.stop();
 			throw error;
@@ -271,6 +273,22 @@ export class OmpRpcClient {
 			clearTimeout(timer);
 			this.#ready = undefined;
 		}
+	}
+
+	/** Hands the ready child the tools this process runs for it (`set_host_tools`; nothing is sent for none). */
+	async registerHostTools(tools: readonly RpcHostTool[]): Promise<void> {
+		if (tools.length === 0) return;
+		const seen = new Set<string>();
+		const definitions = tools.map(({ name, label, description, parameters }) => {
+			if (seen.has(name)) throw new Error(`host tool "${name}" is registered twice`);
+			seen.add(name);
+			if (!isRecord(parameters)) throw new Error(`host tool "${name}" declares no parameters record`);
+			if (parameters.additionalProperties === false && !isRecord(parameters.properties))
+				throw new Error(`host tool "${name}" forbids extra parameters but declares no properties record`);
+			return { name, label, description, parameters };
+		});
+		this.#hostTools = tools;
+		this.#data(await this.#request({ type: "set_host_tools", tools: definitions }));
 	}
 
 	/** Ends the process group (SIGTERM, SIGKILL after the grace) and rejects what still waits. Idempotent. */
@@ -346,7 +364,7 @@ export class OmpRpcClient {
 				this.#lastAt = Date.now();
 				const value = parseObject(line);
 				if (value === undefined) {
-					this.#options.onUnreadable?.(line);
+					this.#observer.onUnreadable?.(line);
 					continue;
 				}
 				if (this.#ready !== undefined && value.type === "ready") {
@@ -403,7 +421,7 @@ export class OmpRpcClient {
 			const reason =
 				typeof toolCallId !== "string" ? "toolCallId" : typeof toolName !== "string" ? "toolName" : "arguments";
 			if (typeof id === "string") this.#toolError(id, `malformed host_tool_call: ${reason} has the wrong type`);
-			else this.#options.onMalformedToolCall?.(JSON.stringify(frame).slice(0, 200));
+			else this.#observer.onMalformedToolCall?.(JSON.stringify(frame).slice(0, 200));
 			return;
 		}
 		// A re-delivered frame replays the stored result; a duplicate still in flight is ignored.
@@ -412,7 +430,7 @@ export class OmpRpcClient {
 			return;
 		}
 		if (this.#toolCalls.has(id)) return;
-		const tool = this.#options.hostTools?.find((candidate) => candidate.name === toolName);
+		const tool = this.#hostTools.find((candidate) => candidate.name === toolName);
 		if (tool === undefined) {
 			this.#toolError(id, `Host tool "${toolName}" is not registered`);
 			return;
