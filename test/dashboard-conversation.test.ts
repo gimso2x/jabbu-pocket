@@ -850,7 +850,7 @@ describe("dashboard-session-model", () => {
 			expect(read(origin())).toEqual({ model: "anthropic/claude-opus-5-5", thinking: "high", fallback: false });
 		});
 
-		test("AC-2: the origin's !model and !thinking win when not on a fallback", () => {
+		test("AC-2: the origin's own model and thinking win when not on a fallback", () => {
 			session("a.jsonl", BASE);
 			expect(read(origin({ model: "zai/glm-5.3", thinking: "low" }))).toEqual({
 				model: "zai/glm-5.3",

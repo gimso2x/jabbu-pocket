@@ -25,7 +25,6 @@ bun src/main.ts quota status [--json]            # 프로바이더별 쿼터 보
 bun src/main.ts quota lift [provider] [--minutes N] # 지정 프로바이더(생략 시 전체) 쿼터 보류 한시 해제(기본 60분, 최대 1440분)
 bun src/main.ts quota clear [provider]           # 수동 쿼터 해제 삭제
 bun src/main.ts daemon            # 데몬 본체(systemd 서비스가 실행)
-bun src/main.ts skills rollback <이름>           # 스킬을 직전 개정으로 되돌림
 bun src/main.ts inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text "…" [--quoted "…"] [--thread <메시지 ID>] [--followup-id <id>]
                                   # 로컬 소켓으로 오너 메시지 주입(시험용·자동 후속, 답은 실제 Discord에 올라감). --thread: 그 스레드(루트 ts·Discord 스레드 ID, DM은 그 메시지)의 답글로.
                                   # 승인·질문 카드 스레드에는 못 넣음(inject_rejected, 표식만 남음). --followup-id: `followup arm`의 대기 행을 접수 시점에 닫음(그 턴 안에서 새로 건 arm은 안 닫음)
@@ -61,7 +60,7 @@ journalctl --user -u jabbu -f
   2. 데몬이 꺼진 상태에서 그 코드가 만든 백업으로 `bun src/main.ts restore <백업 db 경로> --yes`를 실행합니다.
 
 - **CLI 입력 오류**: 모르는 옵션·값 없는 옵션·`--days -1`처럼 `-`로 시작하는 값은 `<명령>: <사유> (jabbu-pocket --help)` 한 줄과 종료 코드 2로 거부됩니다(음수는 `--days=-1`).
-  - `<명령> --help`(다른 인자 없이)는 usage를 stdout에 내고 0, `skills rollback --help`처럼 하위 명령 뒤의 `--help`는 2입니다.
+  - `<명령> --help`(다른 인자 없이)는 usage를 stdout에 내고 0, `quota lift --help`처럼 하위 명령 뒤의 `--help`는 2입니다.
   - `reload`는 데몬이 없으면 `reload: daemon not reachable (…)`와 1, `inject --text`가 비었거나 공백뿐이면 2입니다. `drain --timeout`은 숫자여야 합니다(빈 값 거부).
 - **데몬 없을 때 `status`**: 토큰 파일을 읽지 않고 DB로 답하며, config.json이 없는 홈에서는 omp 버전이 `unknown`입니다. `jabbu.db`가 0바이트·손상·테이블 누락이면 `ledger_unreadable` 보고를 냅니다(`--json`도 같음, [건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)).
 - **붙잡아 둔 전달(`failed_ambiguous`)**: 보냈는지 알 수 없는 Discord 답은 붙잡기 전에 채널 이력에서 시도 시각 뒤에 올라온 이 봇의 같은 본문·embed·답글 대상 메시지를 찾습니다. 정확히 하나면 확정하고, 0건이고 범위를 끝까지 읽었으면 원장에 표지를 먼저 쓴 뒤 한 번만 다시 보냅니다. 중복·같은 본문의 앞 파트·읽기 실패·빈 페이지·범위 부족·순서 이상·봇 계정 불일치처럼 확정할 수 없는 답과 다른 플랫폼의 불확실한 답은 자동 재전송하지 않고 붙잡습니다. 오너가 `deliveries list`로 보고 `ack`(도착함)·`resend`(안 옴)로 한 건씩 정리합니다. 스레드 안내·24시간 뒤 `deliveries_ambiguous_stuck` 게이트·재시작 때 큐 제외는 [건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)를 봅니다.
@@ -140,8 +139,7 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 
 - `jabbu_dispatch`는 모든 모드(원격 포함)에서 "동결 중" 오류를 내고 아무것도 실행하지 않습니다.
 - 모니터가 발사되지 않습니다. 시각이 된 발사는 `skipped`(사유 `frozen`)로만 남고 커서가 앞으로 가 해제해도 몰아서 쏘지 않으며, 큐에 있던 이벤트도 `skipped`(`error=frozen`)가 되고 script 점검은 안 돕니다. 한 번짜리 `at` 모니터는 기다렸다가(`monitor_at_held_frozen`) 해제 뒤 한 번 발사됩니다(동결 중 재시작으로 보류 기록이 사라진 채 24시간이 지났을 때만 `catchup_age`로 꺼짐). `monitors test`는 출력에 `"frozen":true`가 붙고 데몬이 `skipped`로 처리합니다.
-- 새 작업 레인 시작은 거부(`lane_refused_frozen`), 실행 중 레인에는 not-done 뒤 자동 재프롬프트를 안 보냅니다(`lane_send_held_frozen`). 재판정 도중 동결되면 not-done을 확정하지 않고(`lane_verdict_held_frozen`) 해제 뒤 첫 점검에서 다시 판정합니다.
-  `!distill`의 [스킬 리뷰](monitors.md#스킬-리뷰)도 안 돕니다(`skill_review_skipped_frozen`). 레인 점검의 자율 부수효과(예약 시작 카드·만료 알림, PR 추적, 머지된 레인 정리, 죽은 `lanes attach` 회수)도 멈추고 해제 뒤 첫 점검이 처리합니다.
+- 새 작업 레인 시작은 거부(`lane_refused_frozen`), 실행 중 레인에는 not-done 뒤 자동 재프롬프트를 안 보냅니다(`lane_send_held_frozen`). 재판정 도중 동결되면 not-done을 확정하지 않고(`lane_verdict_held_frozen`) 해제 뒤 첫 점검에서 다시 판정합니다. 레인 점검의 자율 부수효과(예약 시작 카드·만료 알림, PR 추적, 머지된 레인 정리, 죽은 `lanes attach` 회수)도 멈추고 해제 뒤 첫 점검이 처리합니다.
 - 이미 `pending`인 자율 행(피어 봇 멘션, `monitor/` 오리진 행, 레인 자동 지시, `inject`로 넣은 `[자동 후속]` 글)은 턴을 안 돌고 해제 뒤 첫 스윕이 순서대로 처리합니다. 오너 메시지는 바로 돕니다(피어 멘션은 기록만 되어 ⏳ 글이 안 올라가고 오너의 `!stop`도 이 행을 취소하지 않음). 백그라운드 일이 끝나 끼워 넣은 `[자동 후속]` 글은 턴이 돌고 있어도 합류하지 않고 해제까지 기다립니다(`🧪 inject` 표시 글·접두 없이 손으로 넣은 글·오너 글은 계속 돎).
 - 오너 메시지에 답하는 대화 턴은 계속 동작해 오너가 원인을 묻고 풀 수 있습니다. 해제는 `jabbu-pocket unfreeze`뿐이고 채팅 명령은 없습니다.
 - `frozen` 게이트가 열려 있어(`gates` exit 1, 5분 안에 `🚨 [자가진단]` DM) 잊지 않습니다. `status`/`!status`에는 `FROZEN · <since> · <by> · <reason>` 줄이 나옵니다([건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)).
@@ -207,7 +205,7 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
   bash -lc 'cd ~/opt/jabbu && bun src/main.ts drain --wait --timeout 60 && systemctl --user restart jabbu'
 ```
 
-- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사·스킬 리뷰를 하지 않습니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
+- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사를 하지 않습니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
 - 진행 중 턴·실행 중 호스트 도구(승인 대기·업로드·dispatch)·대기 중 승인이 모두 0이면 `drain --wait`가 0으로 끝납니다. 시간 초과(기본 60분)면 drain을 풀고 1로 끝나므로 위 명령은 재시작하지 않습니다. SIGINT·SIGTERM·SIGHUP을 받아도 drain을 풀고 128+신호 번호로 끝납니다.
   - `drain --cancel`로 풀면 쌓인 pending 메시지를 바로 처리합니다. drain 중에는 멈춘 대기 메시지 재시도 스윕도 쉬어, 일부러 붙잡아 둔 메시지가 자가보고로 잘못 알려지지 않습니다.
   - drain 중 `작업: …` 레인 요청은 시작하지 않고 '재시작이 끝난 뒤 같은 메시지를 다시 보내 주세요'로 답하며, `jabbu-pocket status`·`!status`에 `재시작 대기(drain) 중 · 진행 턴 N · 호스트 도구 N · 승인 대기 N`이 보입니다.

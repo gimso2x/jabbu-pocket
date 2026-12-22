@@ -3,16 +3,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { JabbuConfig } from "../src/config";
 import { extractResetAt } from "../src/core/failure-kind";
 import { threadContextBlock } from "../src/core/mailbox-thread-context";
 import type { ColdCacheInfo } from "../src/core/mailbox-types";
 import { isThreadOrigin, normalizeInbound, threadRefOfOrigin } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
-import type { DaemonContext } from "../src/daemon/daemon-context";
-import { DaemonCommandPicker } from "../src/daemon/daemon-picker";
-import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger, type Logger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
@@ -31,7 +27,6 @@ import { parseDialogRequest } from "../src/omp/rpc-dialog";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { checkOmpRuntime, checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { gcSessions } from "../src/ops/gc";
-import { parsePickerActionId } from "../src/ops/picker";
 import { redact } from "../src/redact";
 import { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
@@ -472,54 +467,6 @@ describe("qa-ad-core-agy", () => {
 		expect(resetAt).toBeDefined();
 		expect(resetAt?.length).toBeLessThanOrEqual(43);
 		expect(resetAt).toEndWith(" 뒤");
-	});
-
-	test("#50: DaemonCommandPicker가 선택(sel) 갱신 시 session.busy 안내를 유지한다", async () => {
-		const home = newHome("jabbu-qa50-");
-		const now = 1_795_500_000_000;
-		const log = createLogger({ sink: () => undefined, clock: { now: () => now }, redact });
-		const transport = new FakeDiscordTransport();
-		const channels = registryOf(new DiscordChannel(transport, { ownerUserId: OWNER }));
-		const config: JabbuConfig = { ...home.config };
-		const ctx = {
-			options: { config },
-			clock: { now: () => now },
-			log,
-			channels,
-		} as unknown as DaemonContext;
-		const picker = new DaemonCommandPicker(ctx, new DaemonQuotaGate(ctx));
-
-		const pickerDriver = new FakeOmpDriver({ sessionDir: join(home.dir, "s"), models: ["fake/a", "fake/b"] });
-		await pickerDriver.start();
-		const opened = await picker.open({
-			kind: "model",
-			originKey: `discord/dm/${OWNER_DM}`,
-			threadRef: `${OWNER_DM}:1`,
-			busy: true,
-			ensureDriver: async () => pickerDriver,
-		});
-		expect(opened).toBe(true);
-
-		const created = transport.calls.find((c) => c.method === "createMessage");
-		expect(created?.method).toBe("createMessage");
-		if (created?.method !== "createMessage") throw new Error("expected createMessage");
-		expect(created.content).toContain("⏳ 작업 중에는 바꿀 수 없습니다");
-
-		const rows = (created.components ?? []) as Array<{ components?: Array<{ custom_id?: string }> }>;
-		const customId = rows
-			.flatMap((r) => r.components ?? [])
-			.find((c) => c.custom_id?.startsWith("jabbu:picker:sel:"))?.custom_id;
-		const action = customId === undefined ? undefined : parsePickerActionId(customId);
-		expect(action?.op).toBe("sel");
-		if (action === undefined) throw new Error("missing picker sel action");
-
-		await picker.handleAction(action, { values: ["0"] });
-		const edited = transport.calls.findLast((c) => c.method === "editMessage");
-		expect(edited?.method).toBe("editMessage");
-		if (edited?.method === "editMessage") {
-			expect(edited.content).toContain("선택한 항목: **fake/a**");
-			expect(edited.content).toContain("⏳ 작업 중에는 바꿀 수 없습니다");
-		}
 	});
 
 	test("#51: AgyOmpDriver가 미전달 steer를 droppedSteers로 보고하고, pre-tool 풀 전환 시에는 유지한다", async () => {

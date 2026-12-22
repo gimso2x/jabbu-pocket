@@ -26,7 +26,6 @@ import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 import {
 	ApprovalBroker,
 	type ApprovalBrokerOptions,
-	type ApprovalOutcome,
 	type ApprovalStore,
 	approvalActionId,
 	parseApprovalActionId,
@@ -402,7 +401,7 @@ describe("ApprovalBroker", () => {
 	});
 
 	test("buttons carry the jabbu action ids of the request message; the owner's approve resolves it", async () => {
-		const result = broker.request(CHANNEL, "git push --force");
+		const result = broker.ask(CHANNEL, "git push --force");
 		const { ts, components } = await transport.shown.promise;
 		const ids = JSON.stringify(components);
 		expect(ids).toContain(approvalActionId("approve", CHANNEL, ts));
@@ -461,14 +460,14 @@ describe("ApprovalBroker", () => {
 	});
 
 	test("deny resolves as denied", async () => {
-		const result = broker.request(CHANNEL, "rm -rf build");
+		const result = broker.ask(CHANNEL, "rm -rf build");
 		const { ts } = await transport.shown.promise;
 		broker.handleAction({ actionId: approvalActionId("deny", CHANNEL, ts), userId: OWNER });
 		expect(await result).toBe("denied");
 	});
 
 	test("a click by a non-owner is ignored and the request stays pending until the owner clicks", async () => {
-		const result = broker.request(CHANNEL, "deploy");
+		const result = broker.ask(CHANNEL, "deploy");
 		const { ts } = await transport.shown.promise;
 		expect(
 			broker.handleAction({ actionId: approvalActionId("approve", CHANNEL, ts), userId: "100000000000000009" }),
@@ -479,7 +478,7 @@ describe("ApprovalBroker", () => {
 	});
 
 	test("clicks for another message, a repeated click and foreign action ids do nothing", async () => {
-		const result = broker.request(CHANNEL, "x");
+		const result = broker.ask(CHANNEL, "x");
 		const { ts } = await transport.shown.promise;
 		expect(broker.handleAction({ actionId: approvalActionId("approve", CHANNEL, "99"), userId: OWNER })).toBe(false);
 		expect(broker.handleAction({ actionId: "something:else", userId: OWNER })).toBe(false);
@@ -490,7 +489,7 @@ describe("ApprovalBroker", () => {
 	});
 
 	test("no click before the timeout resolves as timeout (denied) and clears the buttons", async () => {
-		const result: Promise<ApprovalOutcome> = broker.request(CHANNEL, "slow");
+		const result = broker.ask(CHANNEL, "slow");
 		await transport.shown.promise;
 		timers.fireAll();
 
@@ -505,7 +504,7 @@ describe("ApprovalBroker", () => {
 
 	test("an aborted tool call counts as denied", async () => {
 		const abort = new AbortController();
-		const result = broker.request(CHANNEL, "cancelled", abort.signal);
+		const result = broker.ask(CHANNEL, "cancelled", { signal: abort.signal });
 		await transport.shown.promise;
 		abort.abort();
 		expect(await result).toBe("denied");
@@ -513,7 +512,7 @@ describe("ApprovalBroker", () => {
 
 	test("a timeout past the timer's limit is cut to it, so the card does not expire at once", async () => {
 		broker = make({ timeoutMs: Number.MAX_SAFE_INTEGER });
-		const result = broker.request(CHANNEL, "git push --force");
+		const result = broker.ask(CHANNEL, "git push --force");
 		await transport.shown.promise;
 		// setTimeout fires at once past 2^31-1 ms, which would settle the request as `timeout` the moment it shows.
 		expect(timers.delays).toEqual([2 ** 31 - 1]);
@@ -523,19 +522,19 @@ describe("ApprovalBroker", () => {
 
 	test("a failure to attach the buttons is denied, never approved", async () => {
 		transport.failNext.editMessage = [new Error("boom")];
-		expect(await broker.request(CHANNEL, "x")).toBe("denied");
+		expect(await broker.ask(CHANNEL, "x")).toBe("denied");
 	});
 
 	test("token-like text in the summary is masked before it is posted", async () => {
-		const result = broker.request(CHANNEL, "use xoxb-TEST-SECRET-0 to push");
+		const result = broker.ask(CHANNEL, "use xoxb-TEST-SECRET-0 to push");
 		await transport.shown.promise;
 		expect(JSON.stringify(transport.calls)).not.toContain("xoxb-TEST-SECRET-0");
 		timers.fireAll();
 		await result;
 	});
 
-	test("a summary-only request (the skill-review path) renders exactly the header and the summary", async () => {
-		const result = broker.request(CHANNEL, "📝 스킬 제안 1건 — 승인하면 lint-fix를 설치합니다.");
+	test("a summary-only request renders exactly the header and the summary", async () => {
+		const result = broker.ask(CHANNEL, "📝 스킬 제안 1건 — 승인하면 lint-fix를 설치합니다.");
 		await transport.shown.promise;
 		expect(transport.calls.find((c) => c.method === "createMessage")).toMatchObject({
 			content: "🔐 승인 요청\n📝 스킬 제안 1건 — 승인하면 lint-fix를 설치합니다.",
@@ -545,11 +544,13 @@ describe("ApprovalBroker", () => {
 	});
 
 	test("structured detail renders labeled sections in order; empty sections and tokens are handled", async () => {
-		const result = broker.request(CHANNEL, "main 브랜치 강제 푸시", undefined, {
-			action: "git push --force origin main",
-			why: "rebase 이력 정리",
-			impact: "토큰 xoxb-TEST-SECRET-0 노출 위험과 원격 커밋 3개 손실",
-			rollback: "force push는 원격 히스토리를 덮어써 되돌릴 수 없음",
+		const result = broker.ask(CHANNEL, "main 브랜치 강제 푸시", {
+			detail: {
+				action: "git push --force origin main",
+				why: "rebase 이력 정리",
+				impact: "토큰 xoxb-TEST-SECRET-0 노출 위험과 원격 커밋 3개 손실",
+				rollback: "force push는 원격 히스토리를 덮어써 되돌릴 수 없음",
+			},
 		});
 		await transport.shown.promise;
 		expect(createdContent()).toBe(
@@ -568,7 +569,7 @@ describe("ApprovalBroker", () => {
 	});
 
 	test("blank detail sections are omitted, so an all-empty detail equals a summary-only card", async () => {
-		const result = broker.request(CHANNEL, "요약만 있는 요청", undefined, { action: "   ", impact: "" });
+		const result = broker.ask(CHANNEL, "요약만 있는 요청", { detail: { action: "   ", impact: "" } });
 		await transport.shown.promise;
 		expect(createdContent()).toBe("🔐 승인 요청\n요약만 있는 요청");
 		timers.fireAll();
@@ -579,7 +580,7 @@ describe("ApprovalBroker", () => {
 	const ROLLBACK_LABEL = "되돌리기";
 	type RollbackDetail = { rollback: string; external?: string };
 	const rollbackCard = async (summary: string, detail: RollbackDetail): Promise<string> => {
-		const result = broker.request(CHANNEL, summary, undefined, detail);
+		const result = broker.ask(CHANNEL, summary, { detail });
 		await transport.shown.promise;
 		const content = createdContent();
 		timers.fireAll();
@@ -626,8 +627,10 @@ describe("ApprovalBroker", () => {
 	});
 
 	test("a gh publish command without `external` still gets the 🌐 title and a leading exposure section", async () => {
-		const result = broker.request(CHANNEL, "업스트림에 버그 이슈 등록", undefined, {
-			action: "gh issue create --repo can1357/oh-my-pi --title 'x' --body-file /tmp/b.md",
+		const result = broker.ask(CHANNEL, "업스트림에 버그 이슈 등록", {
+			detail: {
+				action: "gh issue create --repo can1357/oh-my-pi --title 'x' --body-file /tmp/b.md",
+			},
 		});
 		await transport.shown.promise;
 		const post = transport.calls.find((c) => c.method === "createMessage");
@@ -656,7 +659,7 @@ describe("ApprovalBroker", () => {
 		]) {
 			transport = new ButtonTransport();
 			broker = make();
-			const result = broker.request(CHANNEL, "이슈 등록", undefined, { action });
+			const result = broker.ask(CHANNEL, "이슈 등록", { detail: { action } });
 			await transport.shown.promise;
 			expect(createdContent().startsWith("🌐 외부 공개 승인 요청\n"), action).toBe(true);
 			timers.fireAll();
@@ -665,9 +668,11 @@ describe("ApprovalBroker", () => {
 	});
 
 	test("an explicit `external` wins over detection; read-only gh and local git stay a plain card", async () => {
-		const explicit = broker.request(CHANNEL, "메일 발송", undefined, {
-			external: "외부 메일 a@example.com",
-			action: "gh pr comment 1 --body hi",
+		const explicit = broker.ask(CHANNEL, "메일 발송", {
+			detail: {
+				external: "외부 메일 a@example.com",
+				action: "gh pr comment 1 --body hi",
+			},
 		});
 		await transport.shown.promise;
 		expect(createdContent()).toContain("• 🌐 외부 공개: 외부 메일 a@example.com\n");
@@ -681,7 +686,7 @@ describe("ApprovalBroker", () => {
 		]) {
 			transport = new ButtonTransport();
 			broker = make();
-			const plain = broker.request(CHANNEL, "확인", undefined, { action });
+			const plain = broker.ask(CHANNEL, "확인", { detail: { action } });
 			await transport.shown.promise;
 			const text = createdContent();
 			expect(text.startsWith("🔐 승인 요청\n"), action).toBe(true);
@@ -694,7 +699,7 @@ describe("ApprovalBroker", () => {
 		for (const external of ["없음", "없습니다", "해당 없음", "none", "N/A"]) {
 			transport = new ButtonTransport();
 			broker = make();
-			const result = broker.request(CHANNEL, "로컬 정리", undefined, { external, action: "git status" });
+			const result = broker.ask(CHANNEL, "로컬 정리", { detail: { external, action: "git status" } });
 			await transport.shown.promise;
 			const text = createdContent();
 			expect(text.startsWith("🔐 승인 요청\n"), external).toBe(true);
@@ -709,7 +714,7 @@ describe("ApprovalBroker", () => {
 			for (const action of ["gh issue create --repo a/b --title x", "gh pr create --title x"]) {
 				transport = new ButtonTransport();
 				broker = make();
-				const result = broker.request(CHANNEL, "게시", undefined, { external, action });
+				const result = broker.ask(CHANNEL, "게시", { detail: { external, action } });
 				await transport.shown.promise;
 				const text = createdContent();
 				expect(text.startsWith("🌐 외부 공개 승인 요청\n"), `${external} / ${action}`).toBe(true);
@@ -730,7 +735,7 @@ describe("ApprovalBroker", () => {
 		]) {
 			transport = new ButtonTransport();
 			broker = make();
-			const result = broker.request(CHANNEL, "GitHub 작업", undefined, { action });
+			const result = broker.ask(CHANNEL, "GitHub 작업", { detail: { action } });
 			await transport.shown.promise;
 			expect(createdContent().startsWith("🌐 외부 공개 승인 요청\n"), action).toBe(true);
 			timers.fireAll();
@@ -738,7 +743,7 @@ describe("ApprovalBroker", () => {
 		}
 		transport = new ButtonTransport();
 		broker = make();
-		const plain = broker.request(CHANNEL, "조회", undefined, { action: "gh pr -R owner/repo view 1" });
+		const plain = broker.ask(CHANNEL, "조회", { detail: { action: "gh pr -R owner/repo view 1" } });
 		await transport.shown.promise;
 		expect(createdContent().startsWith("🔐 승인 요청\n")).toBe(true);
 		timers.fireAll();

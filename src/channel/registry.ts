@@ -1,7 +1,6 @@
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { type ChatPlatform, platformOfConversationId } from "../core/origin-key";
 import { redact } from "../redact";
-import { redactSelectMenus } from "./components";
 import type { ChannelPort, OutboundMessage, PostTarget, SecretModalHandle, SecretModalOptions } from "./port";
 import { cutCodePointSafe } from "./text";
 
@@ -34,12 +33,11 @@ function redactMessage(msg: OutboundMessage): OutboundMessage {
 		...(msg.title === undefined ? {} : { title: redact(msg.title) }),
 		...(msg.body === undefined ? {} : { body: redact(msg.body) }),
 		...(fields === undefined ? {} : { fields }),
-		...(msg.selectMenus === undefined ? {} : { selectMenus: redactSelectMenus(msg.selectMenus, redact) }),
 		...(buttons === undefined ? {} : { buttons }),
 	};
 }
 
-// Single outbound writer: masks every text, card, button, selectMenu, and upload field before an adapter sees it.
+// Single outbound writer: masks every text, card, button, and upload field before an adapter sees it.
 function redacting(port: ChannelPort): ChannelPort {
 	const openThread = port.openThread?.bind(port);
 	const archiveThread = port.archiveThread?.bind(port);

@@ -273,7 +273,7 @@ describe("mailbox-fallback", () => {
 			});
 		});
 
-		test("restores defaultThinking when from has no suffix, and explicit /thinking wins", async () => {
+		test("restores defaultThinking when from has no suffix, and the conversation's own thinking wins", async () => {
 			defaultThinking = "high";
 			await withRouter(async (router, driver) => {
 				fallbackEvent(driver, "Request failed: Refusal (no details provided)", {
@@ -285,14 +285,14 @@ describe("mailbox-fallback", () => {
 				await router.route(msg("turn 2"));
 				await settle(router, driver);
 
-				// Second refusal followed by explicit !thinking low between turns: explicit thinking must win.
+				// Second refusal, then a thinking level of the conversation's own between turns: that one must win.
 				await router.route(msg("turn 3"));
 				fallbackEvent(driver, "Request failed: Content flagged by safety filters", {
 					from: "anthropic/claude-opus-5-5:high",
 				});
 				await settle(router, driver);
 
-				await router.route(msg("!thinking low"));
+				store.setOriginSettings(ORIGIN, { thinking: "low" });
 				await router.route(msg("turn 4"));
 				await settle(router, driver);
 
@@ -304,7 +304,6 @@ describe("mailbox-fallback", () => {
 					"setThinking:high",
 					promptCall("turn 2"),
 					promptCall("turn 3"),
-					"setThinking:low",
 					"setModel:anthropic/claude-opus-5-5",
 					"setThinking:low",
 					promptCall("turn 4"),

@@ -13,7 +13,7 @@ import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import type { Logger } from "../log";
 import { ButtonEditGuard, type ButtonValueLedger, buttonKeyPrefix, writeButtonValues } from "./button-values";
 import { type DiscordEmbed, embedMentionText } from "./card";
-import { buttonRows, componentRows } from "./components";
+import { buttonRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
 import { mrkdwnToDiscord, outsideCode } from "./format";
 import { openForumLaneThread } from "./forum-post";
@@ -276,7 +276,6 @@ export class DiscordChannel implements ChannelPort {
 	async post(target: PostTarget, msg: OutboundMessage): Promise<MessageRef> {
 		const { content, embeds } = messageOf(msg);
 		const buttons = msg.buttons ?? [];
-		const selectMenus = msg.selectMenus ?? [];
 		const destination = await this.destination(target.conversationId, target.threadId);
 		const { id } = await this.transport.createMessage({
 			channelId: destination.channelId,
@@ -284,7 +283,7 @@ export class DiscordChannel implements ChannelPort {
 			messageReference: destination.messageReference,
 			allowedMentions: this.allowedMentions(content, embeds),
 			...(embeds === undefined ? {} : { embeds }),
-			...(buttons.length === 0 && selectMenus.length === 0 ? {} : { components: componentRows(buttons, selectMenus) }),
+			...(buttons.length === 0 ? {} : { components: buttonRows(buttons) }),
 		});
 		this.rememberMessage(id, destination.channelId);
 		if (buttons.length > 0 && this.#buttonValues !== undefined) writeButtonValues(this.#buttonValues, id, buttons);
@@ -298,10 +297,10 @@ export class DiscordChannel implements ChannelPort {
 
 	async edit(ref: MessageRef, msg: OutboundMessage): Promise<void> {
 		const { content, embeds } = messageOf(msg);
-		// Explicit `buttons`/`selectMenus` or a card without them clears earlier components (`components: []`).
-		const clearComponents = isCard(msg) || msg.buttons !== undefined || msg.selectMenus !== undefined;
+		// Explicit `buttons` or a card without them clears earlier components (`components: []`).
+		const clearComponents = isCard(msg) || msg.buttons !== undefined;
 		const buttons = clearComponents ? (msg.buttons ?? []) : undefined;
-		const components = clearComponents ? componentRows(buttons ?? [], msg.selectMenus ?? []) : undefined;
+		const components = buttons === undefined ? undefined : buttonRows(buttons);
 		// Values are staged before the edit, so a racing click reads the new ones. A definitive failure (or a 429,
 		// which means Discord kept the old message) restores them; ambiguous edits may still land, so their values stay.
 		const staged =

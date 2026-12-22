@@ -59,7 +59,6 @@ export interface DiscordInteraction {
 		| {
 				custom_id?: string | undefined;
 				component_type?: number | undefined;
-				values?: readonly string[] | undefined;
 				components?: readonly unknown[] | undefined;
 				name?: string | undefined; // application command: its name, and the options it was run with
 				options?: readonly { name?: string | undefined; value?: unknown }[] | undefined;

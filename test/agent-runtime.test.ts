@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentKind, type JabbuConfig, loadConfig } from "../src/config";
-import { isUnattendedOrigin, readBotUsageSummary, withUnattendedEnv } from "../src/daemon/bot-driver";
+import { isUnattendedOrigin, withUnattendedEnv } from "../src/daemon/bot-driver";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import {
 	AUTONOMOUS_DIALOG_NOTICE,
@@ -49,9 +49,9 @@ test("routes undefined/omp/agy to their runtimes with expected capabilities", ()
 	const agy = getRuntime("agy");
 	expect(def).toBe(omp);
 	expect(omp.kind).toBe("omp");
-	expect(omp.capabilities).toEqual({ hostTools: true, hostMcp: false, ownerDialogs: true, usageMetering: true });
+	expect(omp.capabilities).toEqual({ hostTools: true, hostMcp: false, ownerDialogs: true });
 	expect(agy.kind).toBe("agy");
-	expect(agy.capabilities).toEqual({ hostTools: true, hostMcp: true, ownerDialogs: false, usageMetering: false });
+	expect(agy.capabilities).toEqual({ hostTools: true, hostMcp: true, ownerDialogs: false });
 });
 
 test("throws on unknown runtime kind", () => {
@@ -74,11 +74,6 @@ test("preserves effectiveProviderOfOrigin behavior for omp and agy", () => {
 	);
 	expect(effectiveProviderOfOrigin(ctxOf({ agent: "omp", model: "openai/gpt-5" }), "discord/dm/1")).toBe("openai");
 	expect(effectiveProviderOfOrigin(ctxOf({ agent: "omp" }), "discord/dm/1")).toBeUndefined();
-});
-
-test("readBotUsageSummary reports agy as unmetered", async () => {
-	const summary = await readBotUsageSummary(stubConfig({ agent: "agy" }), "/tmp/s/e1", "/tmp/s");
-	expect(summary).toBe("agy 세션은 집계하지 않습니다");
 });
 
 // 프로바이더 해석: agy 기본값과 모델 접두 해석.

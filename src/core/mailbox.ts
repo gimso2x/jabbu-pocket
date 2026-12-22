@@ -83,9 +83,7 @@ import {
 	applyOriginSettings,
 	effectiveOriginSettings,
 	healStaleSessionModel,
-	isPickerCommand,
 	originDefaultModel,
-	runPickerCommand,
 } from "./mailbox-settings";
 import {
 	classifyDriverEvent,
@@ -1588,7 +1586,7 @@ export class OriginMailbox {
 		return this.#activeModel ?? this.#pinnedModel() ?? originDefaultModel(this.#deps);
 	}
 
-	/** After `!model`/the picker: only a choice that took effect ends the model hold (its rows go out in this sweep) and drops the pending refusal-fallback restore; a bare listing, an unpickable arg, or a busy refusal changes nothing. */
+	/** After `!model`: only a choice that took effect ends the model hold (its rows go out in this sweep) and drops the pending refusal-fallback restore; a bare listing, an unpickable arg, or a busy refusal changes nothing. */
 	#modelChosen(withArg: boolean): void {
 		const applied = this.#appliedModel;
 		this.#appliedModel = undefined;
@@ -1808,25 +1806,6 @@ export class OriginMailbox {
 		if (command.kind === "stop") return this.#stopTurn(row, opRef);
 		// The claim, before anything else: unlike a fresh read, the conditional write itself says whether the row is ours.
 		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;
-		if (command.arg === "" && this.#deps.commandPicker !== undefined && isPickerCommand(command.kind)) {
-			const kind = command.kind;
-			const handled = await this.#deps
-				.commandPicker({
-					kind,
-					originKey,
-					threadRef,
-					busy: this.#turn !== undefined,
-					ensureDriver: () => this.#ensureDriver(threadRef),
-				})
-				.catch((error: unknown) => {
-					log.warn("command_picker_failed", { origin: originKey, command: kind, error: String(error) });
-					return false;
-				});
-			if (handled) {
-				store.discard(row.platformMessageId, opRef);
-				return;
-			}
-		}
 		let text: string;
 		try {
 			text = await this.#commandReplyHealing(command, opRef, threadRef);
@@ -1866,26 +1845,6 @@ export class OriginMailbox {
 			releaseSessionCreateBudgetForRetry(this.#deps.store, this.#deps.originKey);
 			return commands().commandReply(this.#host, command, opRef, threadRef);
 		}
-	}
-
-	/** Applies one confirmed SelectMenu picker choice on this origin's serial actor chain. */
-	applyPickerCommand(
-		command: ParsedCommand,
-		threadRef: string,
-	): Promise<{ ok: boolean; busy?: boolean; text: string }> {
-		return this.#serial(() =>
-			runPickerCommand(
-				this.#host,
-				command,
-				(cmd, opRef) => this.#commandReplyHealing(cmd, opRef, threadRef),
-				async () => {
-					this.#modelChosen(true);
-					if (!this.#redrain) return;
-					this.#redrain = false;
-					await this.#drain();
-				},
-			),
-		);
 	}
 
 	/**

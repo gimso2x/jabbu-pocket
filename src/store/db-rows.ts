@@ -11,7 +11,7 @@ export interface OriginRow {
 	sessionFile: string | null;
 	/** `provider/model` chosen with `/model-jabbu`; applied every time the omp child opens the session. */
 	model: string | null;
-	/** Thinking level chosen with `/thinking-jabbu`; applied like `model`. */
+	/** Thinking level chosen for this conversation; applied like `model`, cleared by `!preset`. */
 	thinking: string | null;
 }
 

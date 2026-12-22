@@ -34,7 +34,6 @@ export const agyRuntime: AgentRuntime = {
 		hostTools: true,
 		hostMcp: true,
 		ownerDialogs: false,
-		usageMetering: false,
 	},
 
 	async readBootVersion(): Promise<string> {
@@ -137,9 +136,5 @@ export const agyRuntime: AgentRuntime = {
 			log: deps.log,
 			originKey: origin,
 		});
-	},
-
-	async readUsageSummary(): Promise<string> {
-		return "agy 세션은 집계하지 않습니다";
 	},
 };

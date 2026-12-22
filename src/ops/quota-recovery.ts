@@ -367,14 +367,6 @@ export class QuotaRecoveryTracker {
 		return now - lastPollAt >= Math.min(pollMs, RECOVERY_PROBE_MAX_MS);
 	}
 
-	clearProvider(provider: string): QuotaReleaseEvent | undefined {
-		const key = provider.trim().toLowerCase() || "*";
-		const hold = this.#holds.get(key);
-		if (hold === undefined) return undefined;
-		this.#holds.delete(key);
-		return { provider: key, origins: [...hold.origins].sort(), reason: "headroom_recovered" };
-	}
-
 	serialize(): string {
 		return JSON.stringify({ version: 1, holds: this.listHolds() });
 	}

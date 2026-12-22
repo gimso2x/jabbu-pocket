@@ -1,3 +1,4 @@
+import { REMOVED_COMMAND_NAMES, type RemovedCommand } from "./removed-commands";
 import { guardedPrompt } from "./turn-prompt-guard";
 
 /** Already-normalized inbound message handed to the core (the channel adapters and `jabbu-pocket inject` produce the same shape). */
@@ -18,16 +19,10 @@ export type CommandKind =
 	| "new"
 	| "status"
 	| "model"
-	| "thinking"
-	| "fast"
 	| "compact"
-	| "handoff"
 	| "resume"
 	| "queue"
 	| "followup"
-	| "usage"
-	| "usage-reset"
-	| "distill"
 	| "council"
 	| "repair"
 	| "secret"
@@ -41,16 +36,10 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 	new: "!new",
 	status: "!status",
 	model: "!model",
-	thinking: "!thinking",
-	fast: "!fast",
 	compact: "!compact",
-	handoff: "!handoff",
 	resume: "!resume",
 	queue: "!queue",
 	followup: "!followup",
-	usage: "!usage",
-	"usage-reset": "!usage-reset",
-	distill: "!distill",
 	council: "!council",
 	repair: "!repair",
 	secret: "!secret",
@@ -63,9 +52,9 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 /** First half of a peer failure notice (`failedNotice`): a peer turn opened by it never mentions back, and it is no recorded `peer_calls` call. */
 export const PEER_FAILURE_MARK = "응답 실패(";
 
-/** Ledger op refs of chat commands, bookkeeping answers and refused launches: not a prompt that reached omp. */
+/** Ledger op refs of chat commands (removed ones included), bookkeeping answers and refused launches: not a prompt that reached omp. */
 export const COMMAND_OP_REF = new RegExp(
-	`^(failed|lane|task|home|purpose|notify|refused|uncertain|${(Object.keys(COMMAND_TEXT) as CommandKind[]).join("|")}):`,
+	`^(failed|lane|task|home|purpose|notify|refused|uncertain|removed|${[...Object.keys(COMMAND_TEXT), ...REMOVED_COMMAND_NAMES].join("|")}):`,
 );
 
 /** Op ref suffix of a `!status` answer in the thread of a running turn: a side post (`isSideOpRef`). */
@@ -77,14 +66,17 @@ export const HOME_COMMAND = "!home";
 export const isHomeCommand = (text: string): boolean => text.trim() === HOME_COMMAND;
 
 /** Kinds that take an argument after the command word; the others only count when they are the whole message. */
-const ARG_WORDS = "model thinking fast compact handoff resume queue followup usage-reset council repair secret preset";
+const ARG_WORDS = "model compact resume queue followup council repair secret preset";
 export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(ARG_WORDS.split(" ") as CommandKind[]);
 
-export interface ParsedCommand {
-	kind: CommandKind;
-	/** Trimmed text after the command word; `""` when none. */
-	arg: string;
-}
+export type ParsedCommand =
+	| {
+			kind: CommandKind;
+			/** Trimmed text after the command word; `""` when none. */
+			arg: string;
+	  }
+	/** A command that no longer exists (`src/core/removed-commands.ts`), with or without an argument. */
+	| { kind: "removed"; arg: ""; name: RemovedCommand };
 
 /** A message is a command when it starts with `/<name>-jabbu` or `!<name>` (`!model` works typed as text in a DM or channel without a registered slash command). */
 export function parseCommand(text: string): ParsedCommand | undefined {
@@ -98,7 +90,8 @@ export function parseCommand(text: string): ParsedCommand | undefined {
 		if (arg !== "" && !TAKES_ARG.has(kind)) return undefined;
 		return { kind, arg };
 	}
-	return undefined;
+	const name = REMOVED_COMMAND_NAMES.find((removed) => word === `!${removed}` || word === `/${removed}-jabbu`);
+	return name === undefined ? undefined : { kind: "removed", arg: "", name };
 }
 
 /**

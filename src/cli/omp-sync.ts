@@ -17,8 +17,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import { withSkillLock } from "../review/skill-io";
-import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
+import { backupSkillRevision, SKILL_REVISIONS_DIR, withSkillLock } from "../review/skill-io";
 import { initMemory } from "./omp-sync-memory";
 import { ensureRealDir, lstatOrUndefined, mirror, readLink, remove, stashDeletedProfileOnly } from "./omp-sync-mirror";
 import { attachPartialSyncResult, printPartialSyncResult, type SyncContext, type SyncResult } from "./omp-sync-partial";

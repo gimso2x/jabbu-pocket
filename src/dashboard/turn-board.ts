@@ -193,7 +193,7 @@ function readInstallTurns(
 		const cached = turnCache.get(r.inbound_id);
 		if (cached !== undefined) return cached;
 		const slash = r.platform_message_id.startsWith("slash:");
-		// Every command word starts with `/` or `!`: skip parseCommand's word scan and 19-kind loop for plain requests.
+		// Every command word starts with `/` or `!`: skip parseCommand's word scan for plain requests.
 		const head = r.text_ref.trimStart();
 		const command = head.startsWith("/") || head.startsWith("!") ? parseCommand(r.text_ref) : undefined;
 		const kind: TurnKind = r.origin_key.startsWith(MONITOR_ORIGIN_PREFIX)
@@ -204,7 +204,7 @@ function readInstallTurns(
 					? "auto"
 					: "message";
 		const request =
-			command === undefined
+			command === undefined || command.kind === "removed"
 				? r.text_ref
 				: `${COMMAND_TEXT[command.kind]}${command.arg === "" ? "" : ` ${command.arg}`}`;
 		let waitReason: TurnWaitReason | null = null;

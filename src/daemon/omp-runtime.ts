@@ -1,20 +1,15 @@
 import { existsSync } from "node:fs";
-import { dirname } from "node:path";
 import type { JabbuConfig } from "../config";
-import { realProcessRunner } from "../dispatch/omp";
 import type { Logger } from "../log";
 import type { OmpSessionDriver } from "../omp/driver";
-import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { hostedOmpOverlayPath } from "../omp/hosted-overlay";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { systemPromptArgs } from "../omp/rpc-helpers";
 import { checkOmpRuntime } from "../omp/runtime-check";
 import type { StandbyRecipe } from "../omp/standby";
 import { writeSystemPromptFile } from "../omp/system-prompt-file";
-import { usageLimitsBlock } from "../omp/usage-json";
 import { hostTimezone, localDay } from "../time";
 import { recordSpawnPrompt } from "../turn/cache-miss-cause";
-import { allSessionFiles, conversationSessionFiles, renderUsage, summarizeSessionFiles } from "../turn/usage";
 import { checkOmpConfigModels } from "./doctor-models";
 import { checkOmpPromptFileSupport, listOmpModels, readJudgeRole } from "./doctor-omp";
 import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
@@ -70,7 +65,6 @@ export const ompRuntime: AgentRuntime = {
 		hostTools: true,
 		hostMcp: false,
 		ownerDialogs: true,
-		usageMetering: true,
 	},
 
 	readBootVersion(config: JabbuConfig, log: Logger): Promise<string> {
@@ -145,24 +139,5 @@ export const ompRuntime: AgentRuntime = {
 			answerDialog,
 			log: deps.log,
 		});
-	},
-
-	async readUsageSummary(config: JabbuConfig, sessionDir: string, sessionsRoot: string): Promise<string> {
-		const limitsPromise = usageLimitsBlock({
-			executable: config.ompExecutable,
-			...(config.timezone === undefined ? {} : { timezone: config.timezone }),
-			...(config.ompProfile === undefined ? {} : { profile: config.ompProfile }),
-			...(config.ompConfigOverlay === undefined ? {} : { overlayConfig: config.ompConfigOverlay }),
-			env: buildChildEnv({}, withOmpProfile(process.env, config.ompProfile)),
-			run: realProcessRunner,
-		});
-		const [conversation, overall, limits] = await Promise.all([
-			summarizeSessionFiles(conversationSessionFiles(dirname(sessionDir))),
-			summarizeSessionFiles(allSessionFiles(sessionsRoot)),
-			limitsPromise,
-		]);
-		return `${renderUsage(conversation, overall)}
-
-${limits}`;
 	},
 };

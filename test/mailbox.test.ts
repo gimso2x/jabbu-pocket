@@ -1177,12 +1177,6 @@ describe("mailbox: read-only commands survive a wedged child (r52 F3)", () => {
 		});
 	});
 
-	test("bare /thinking-jabbu lists levels with the current one unknown", async () => {
-		await onWedgedChild("/thinking-jabbu", (bodies) => {
-			expect(bodies.some((body) => body.startsWith("현재 thinking: (알 수 없음)"))).toBe(true);
-		});
-	});
-
 	test("bare /resume-jabbu lists sessions with no current mark", async () => {
 		await onWedgedChild("/resume-jabbu", (bodies) => expect(bodies).toContain("저장된 세션이 없습니다."));
 	});
@@ -1774,27 +1768,6 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 			expect(lastModelChangeOf(file)).toBe(FALLBACK);
 			expect(healed()).toBe(true);
 			expect(bodies().some((body) => body.includes("이어갑니다"))).toBe(true);
-		});
-
-		test("the picker's model choice heals the session once and retries once", async () => {
-			driverOptions = { models: [FALLBACK] };
-			const { file } = savedSession({ defaultModel: FALLBACK, restoreListed: [FALLBACK] });
-			store.ensureOrigin(ORIGIN, dirname(file));
-			const result = await router.mailbox(ORIGIN).applyPickerCommand({ kind: "model", arg: FALLBACK }, "picker-thread");
-			expect(result.ok).toBe(true);
-			expect(result.text).toContain(FALLBACK);
-			expect(lastModelChangeOf(file)).toBe(FALLBACK);
-			expect(healed()).toBe(true);
-			expect(drivers).toHaveLength(2);
-		});
-
-		test("a picker choice whose retry fails again propagates the error after one heal", async () => {
-			const { file } = savedSession({ defaultModel: FALLBACK, restoreListed: [] });
-			store.ensureOrigin(ORIGIN, dirname(file));
-			await expect(
-				router.mailbox(ORIGIN).applyPickerCommand({ kind: "model", arg: FALLBACK }, "picker-thread"),
-			).rejects.toThrow("Could not restore model");
-			expect(drivers).toHaveLength(2);
 		});
 	});
 

@@ -15,7 +15,7 @@ import { readDb } from "./read-db";
 
 /**
  * The system view's "7일 비용" card (from modulor `modulor-cost`): model cost per day, the five costliest
- * sessions and the cache-write share, from the session files under `<home>/sessions` (the `/usage-jabbu` reading,
+ * sessions and the cache-write share, from the session files under `<home>/sessions` (read with
  * `turn/usage.ts` `usageOf`). A byte offset per file lives in this process only (a `Map` keyed by home) so a refresh
  * reads only the lines appended since; a file that shrank or got a new inode is read again from the start. The card
  * writes nothing: a dashboard GET leaves no file behind (`docs/architecture.md` §7).

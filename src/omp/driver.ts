@@ -197,7 +197,6 @@ export interface OmpState {
 		condition?: { command: string; until: boolean };
 	};
 	fastModeEnabled?: boolean;
-	fastModeActive?: boolean;
 }
 
 export interface OmpCompactResult {
@@ -270,7 +269,6 @@ export interface OmpSessionDriver {
 	/** Slash commands the omp session offers (omp RPC `get_available_commands`); drivers without any report none. */
 	availableCommands(): Promise<OmpCommand[]>;
 	setThinking(level: string): Promise<void>;
-	setFastMode?(enabled: boolean): Promise<{ enabled: boolean; active: boolean }>;
 	/** Replaces the session's task list (omp RPC `set_todos`); drivers without todos log `set_todos_unsupported`. */
 	setTodos(phases: TodoPhase[]): Promise<void>;
 	/** Summarize older context while idle. */

@@ -28,8 +28,6 @@ describe("chat-commands", () => {
 	let driverOptions: FakeOmpDriverOptions;
 	let sessionStore: FakeSessionStore;
 	let idleStopMs: number | undefined;
-	let usageProvider: ((originKey: string) => Promise<string>) | undefined;
-	let distillProvider: ((originKey: string) => Promise<string>) | undefined;
 	let secretProvider: ((originKey: string, threadRef: string, arg: string) => Promise<string>) | undefined;
 	let router: OriginRouter;
 
@@ -44,8 +42,6 @@ describe("chat-commands", () => {
 			log: createLogger({ sink: () => undefined, clock, redact }),
 			statusProvider: () => "status",
 			...(idleStopMs === undefined ? {} : { idleStopMs }),
-			...(usageProvider === undefined ? {} : { usageProvider }),
-			...(distillProvider === undefined ? {} : { distillProvider }),
 			...(secretProvider === undefined ? {} : { secretProvider }),
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ ...driverOptions, sessionDir, store: sessionStore });
@@ -64,8 +60,6 @@ describe("chat-commands", () => {
 		driverOptions = {};
 		sessionStore = new FakeSessionStore();
 		idleStopMs = undefined;
-		usageProvider = undefined;
-		distillProvider = undefined;
 		secretProvider = undefined;
 		router = makeRouter();
 	});
@@ -118,7 +112,7 @@ describe("chat-commands", () => {
 	describe("command parsing", () => {
 		test("slash form and ! form, arguments only for kinds that take one", () => {
 			expect(parseCommand("/model-jabbu fake/beta")).toEqual({ kind: "model", arg: "fake/beta" });
-			expect(parseCommand("  !thinking   high ")).toEqual({ kind: "thinking", arg: "high" });
+			expect(parseCommand("  !model   beta ")).toEqual({ kind: "model", arg: "beta" });
 			expect(parseCommand("!followup 다음에\n이것도")).toEqual({ kind: "followup", arg: "다음에\n이것도" });
 			expect(parseCommand("/queue-jabbu")).toEqual({ kind: "queue", arg: "" });
 			expect(parseCommand("!queue drop 1")).toEqual({ kind: "queue", arg: "drop 1" });
@@ -177,7 +171,63 @@ describe("chat-commands", () => {
 		});
 	});
 
-	describe("① model and thinking", () => {
+	describe("commands removed after they had been in use", () => {
+		const removed = ["distill", "handoff", "usage", "usage-reset", "thinking", "fast"];
+		const forms = removed.flatMap((name) =>
+			[`!${name}`, `/${name}-jabbu`].flatMap((word) => [word, `${word} high 지금`]),
+		);
+
+		test.each(forms)("%s is answered with one line and never reaches the model", async (text) => {
+			const reply = await send(text);
+			const name = removed.filter((n) => text.startsWith(`!${n}`) || text.startsWith(`/${n}-jabbu`)).at(-1);
+			expect(reply).toContain(`!${name}`);
+			expect(reply).toContain("지웠습니다");
+			expect(reply.split("\n")).toHaveLength(1);
+			expect(drivers).toHaveLength(0);
+		});
+
+		test("they answer at once while a turn runs, without steering it", async () => {
+			driverOptions = { holdTurns: true };
+			await router.route(msg("long job"));
+			for (const text of forms) expect(await send(text)).toContain("지웠습니다");
+			expect(lastDriver().calls.filter((c) => /^(prompt|steer|set)/.test(c))).toEqual([
+				`prompt:${turnText("long job")}`,
+			]);
+		});
+
+		test("a row left pending by the previous version is answered, and the prompt behind it still runs", async () => {
+			const old = msg("!usage");
+			store.ensureOrigin(ORIGIN, sessionDirFor(sessionsRoot, ORIGIN, 1));
+			store.recordInbound({ ...old, textRef: old.text });
+			const next = msg("이어서 해줘");
+			await router.route(next);
+			await router.mailbox(ORIGIN).sweepIdle();
+			expect(replyIn(old.threadRef)).toContain("지웠습니다");
+			expect(replyIn(next.threadRef)).toBe(`ECHO ${turnText("이어서 해줘")}`);
+		});
+
+		test("a longer word that only starts like one is an ordinary message; a peer bot's fenced text never parses as one", () => {
+			expect(parseCommand("!usages")).toBeUndefined();
+			expect(parseCommand("사용량 !usage")).toBeUndefined();
+			const peer = normalizePeerInbound({
+				peer: { userId: "UPEER00001", name: "떡" },
+				text: "!distill",
+				quoted: [],
+				platformMessageId: "300000000000000001:700000000000000001",
+				originKey: "discord/ch/300000000000000001/t/700000000000000001",
+				threadRef: "300000000000000001:700000000000000001",
+			});
+			if (!peer.accept) throw new Error("rejected");
+			expect(parseCommand(peer.inbound.text)).toBeUndefined();
+		});
+
+		test("!help lists none of them", async () => {
+			const help = await send("!help");
+			for (const name of removed) expect(help).not.toContain(`!${name}`);
+		});
+	});
+
+	describe("① model", () => {
 		test("list shows the current model; a unique fragment switches it and the choice is stored", async () => {
 			const listed = await send("/model-jabbu");
 			expect(listed).toContain("현재 모델: fake/alpha");
@@ -197,28 +247,15 @@ describe("chat-commands", () => {
 			expect(store.getOrigin(ORIGIN)?.model).toBeNull();
 		});
 
-		test("thinking accepts only the model's levels", async () => {
-			expect(await send("/thinking-jabbu")).toContain("가능: off, low, medium, high");
-			expect(await send("/thinking-jabbu ultra")).toContain("지원하지 않습니다");
-			await send("/thinking-jabbu HIGH");
-			expect(lastDriver().calls).toContain("setThinking:high");
-			expect(store.getOrigin(ORIGIN)?.thinking).toBe("high");
-		});
-
-		test("read-only commands answer while a turn runs; model and thinking are refused", async () => {
+		test("read-only commands answer while a turn runs; a model change is refused", async () => {
 			driverOptions = { holdTurns: true };
 			await router.route(msg("long job"));
 			expect(await send("/model-jabbu fake/beta")).toContain("작업 중에는");
-			expect(await send("/thinking-jabbu low")).toContain("작업 중에는");
 			expect(lastDriver().calls.filter((c) => c.startsWith("set"))).toEqual([]);
 			const h = await send("!help");
 			expect(h.length <= 2000).toBe(true);
 			for (const k of Object.keys(COMMAND_TEXT)) expect(h.includes(`/${k}`) || h.includes(`!${k}`)).toBe(true);
-			expect([h.includes("!usage"), h.includes("!prwatch off <레인>"), h.includes("작업:")]).toEqual([
-				true,
-				true,
-				true,
-			]);
+			expect([h.includes("!prwatch off <레인>"), h.includes("작업:")]).toEqual([true, true]);
 		});
 	});
 
@@ -372,7 +409,7 @@ describe("chat-commands", () => {
 			await router.close();
 			router = makeRouter();
 			await send("/model-jabbu fake/beta");
-			await send("/thinking-jabbu low");
+			store.setOriginSettings(ORIGIN, { thinking: "low" });
 			await router.route(msg("first"));
 			const first = lastDriver();
 			const sessionId = (await first.state()).sessionId;
@@ -481,36 +518,6 @@ describe("chat-commands", () => {
 		});
 	});
 
-	describe("⑤ usage", () => {
-		test("!usage and /usage-jabbu parse without an argument", () => {
-			expect(parseCommand("!usage")).toEqual({ kind: "usage", arg: "" });
-			expect(parseCommand(" /usage-jabbu ")).toEqual({ kind: "usage", arg: "" });
-			expect(parseCommand("!usage 오늘")).toBeUndefined();
-		});
-
-		test("answers from the provider while a turn runs, without prompting omp", async () => {
-			await router.close();
-			const asked: string[] = [];
-			usageProvider = async (originKey) => {
-				asked.push(originKey);
-				return "이 대화: 모델 호출 1회";
-			};
-			driverOptions = { holdTurns: true };
-			router = makeRouter();
-			await router.route(msg("long job"));
-			const prompts = lastDriver().calls.filter((c) => c.startsWith("prompt:")).length;
-			expect(await send("!usage")).toBe("이 대화: 모델 호출 1회");
-			expect(await send("/usage-jabbu")).toBe("이 대화: 모델 호출 1회");
-			expect(asked).toEqual([ORIGIN, ORIGIN]);
-			expect(lastDriver().calls.filter((c) => c.startsWith("prompt:")).length).toBe(prompts);
-			expect(lastDriver().calls.filter((c) => c.startsWith("steer:"))).toEqual([]);
-		});
-
-		test("without a provider it says the count is not wired", async () => {
-			expect(await send("!usage")).toBe("사용량 집계가 연결되지 않았습니다");
-		});
-	});
-
 	describe("secret", () => {
 		test("!secret, !secret test and /secret-jabbu parse with their argument", () => {
 			expect(parseCommand("!secret")).toEqual({ kind: "secret", arg: "" });
@@ -545,41 +552,6 @@ describe("chat-commands", () => {
 
 		test("!help lists !secret", async () => {
 			expect(await send("!help")).toContain("!secret");
-		});
-	});
-
-	describe("⑥ distill", () => {
-		test("!distill and /distill-jabbu parse without an argument; a peer bot's fenced text never parses as it", () => {
-			expect(parseCommand("!distill")).toEqual({ kind: "distill", arg: "" });
-			expect(parseCommand(" /distill-jabbu ")).toEqual({ kind: "distill", arg: "" });
-			expect(parseCommand("!distill 지금")).toBeUndefined();
-			const peer = normalizePeerInbound({
-				peer: { userId: "UPEER00001", name: "떡" },
-				text: "!distill",
-				quoted: [],
-				platformMessageId: "300000000000000001:700000000000000001",
-				originKey: "discord/ch/300000000000000001/t/700000000000000001",
-				threadRef: "300000000000000001:700000000000000001",
-			});
-			if (!peer.accept) throw new Error("rejected");
-			expect(parseCommand(peer.inbound.text)).toBeUndefined();
-		});
-
-		test("answers from the provider with this origin's key, without prompting omp", async () => {
-			await router.close();
-			const asked: string[] = [];
-			distillProvider = async (originKey) => {
-				asked.push(originKey);
-				return "스킬 리뷰를 시작했습니다";
-			};
-			router = makeRouter();
-			expect(await send("!distill")).toBe("스킬 리뷰를 시작했습니다");
-			expect(asked).toEqual([ORIGIN]);
-			expect(drivers.flatMap((d) => d.calls).filter((c) => c.startsWith("prompt:"))).toEqual([]);
-		});
-
-		test("without a provider it says the review is not wired", async () => {
-			expect(await send("!distill")).toBe("스킬 리뷰가 연결되지 않았습니다");
 		});
 	});
 });

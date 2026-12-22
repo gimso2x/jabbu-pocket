@@ -11,7 +11,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
-import { dateIn } from "./candidates";
 import { DAY_MS } from "./ledger";
 
 /**
@@ -42,6 +41,10 @@ const ENTRY_RE = /^## E-((\d{4})(\d{2})(\d{2})-\d+)/;
 const VERDICT_RE = /^(효과|미달|반증|보류|대기)(?=$|[\s(:])/;
 const SETTLED = new Set<ExperimentVerdict>(["효과", "미달", "반증", "보류(종결)"]);
 const VERDICT_LINE_RE = /^- 판정(?!일)[ \t]*:?[ \t]*\S/m;
+
+/** `YYYY-MM-DD` of `ms` in `timeZone`. */
+const dateIn = (ms: number, timeZone: string): string =>
+	new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
 
 function parseEntry(raw: string, start: number, head: RegExpMatchArray): ExperimentEntry {
 	let verdict: ExperimentVerdict = "none";

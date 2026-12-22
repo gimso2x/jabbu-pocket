@@ -780,9 +780,9 @@ describe("root-thread-isolation", () => {
 		test("AC-5: the same root event twice is one row, one origin, one turn, one answer", async () => {
 			await boot(() => false);
 			// A channel-level command first: it keeps the channel origin.
-			const command = channelMessage(tsAt(50), "!thinking high");
+			const command = channelMessage(tsAt(50), "!model fake/beta");
 			await transport.emitMessage(command);
-			await transport.waitForPosts((text) => text.includes("high"));
+			await transport.waitForPosts((text) => text.includes("fake/beta"));
 			const x = tsAt(100);
 			const root = channelMessage(x, "중복 테스트");
 			await transport.emitMessage(root);
@@ -833,8 +833,7 @@ describe("root-thread-isolation", () => {
 			await boot(() => false);
 			await transport.emitMessage(channelMessage(tsAt(10), "!model fake/beta"));
 			await transport.waitForPosts((text) => text.includes("fake/beta"));
-			await transport.emitMessage(channelMessage(tsAt(20), "!thinking high"));
-			await transport.waitForPosts((text) => text.includes("high"));
+			daemon.store.setOriginSettings(CHANNEL_ORIGIN, { thinking: "high" });
 
 			const x = tsAt(100);
 			await transport.emitMessage(channelMessage(x, "새 루트 질문"));

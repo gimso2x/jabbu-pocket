@@ -746,7 +746,7 @@ describe("r27-i18n-f2", () => {
 	}
 
 	test("allowPositionals commands no longer print Node's positional hint with mangled quoting", async () => {
-		const cases = ["skills lock", "omp trial", "monitors list", "quota status", "quota lift", "lanes watch"];
+		const cases = ["omp trial", "monitors list", "quota status", "quota lift", "lanes watch"];
 		const runs = cases.map((c) => {
 			const args = [...c.split(" "), "--help"];
 			return runMain(home.dir, args).then((run) => ({ args, command: args[0] ?? "", run }));
@@ -760,7 +760,7 @@ describe("r27-i18n-f2", () => {
 	});
 
 	test("a bare --help after these commands prints their usage (exit 0) instead of an unknown-option line", async () => {
-		const commands = ["skills", "omp", "restore", "unfreeze", "units"];
+		const commands = ["omp", "restore", "unfreeze", "units"];
 		const runs = commands.map((command) => runMain(home.dir, [command, "--help"]).then((run) => ({ command, run })));
 		for (const { command, run } of await Promise.all(runs)) {
 			expect(run.code, command).toBe(0);

@@ -59,7 +59,6 @@ export interface CoreSink {
 	onAction(action: {
 		actionId: string;
 		value?: string | undefined;
-		values?: readonly string[] | undefined;
 		userId: string;
 		channel?: string | undefined;
 		messageTs?: string | undefined;

@@ -952,6 +952,19 @@ describe("recovery", () => {
 		expect(resumeRows()).toEqual([]);
 	});
 
+	test("a removed chat command's old row still counts as a command: only the prompt after it is resumed", async () => {
+		const removed = ["distill", "handoff", "usage", "usage-reset", "thinking", "fast"];
+		for (const name of removed)
+			dispatchedRow(`old-${name}`, `!${name}`, { opRef: `${name}:old-${name}`, entryCursor: FRESH_LEAF });
+		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: false });
+		writeCut([
+			...removed.map((name) => ({ originKey: ORIGIN, opRef: `${name}:old-${name}` })),
+			{ originKey: ORIGIN, opRef },
+		]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: removed.length, continued: 1 });
+		expect(resumeRows().map((row) => row.platformMessageId)).toEqual(["cut-m1"]);
+	});
+
 	test("a cut turn whose final answer is already in the session is answered, not resumed (AC-4)", async () => {
 		const { opRef } = await dispatchedTurn("m1", "done already", { finish: true });
 		writeCut([{ originKey: ORIGIN, opRef }]);

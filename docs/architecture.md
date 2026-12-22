@@ -74,7 +74,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | 턴 글(새 턴) | 게시판 새 글 | 위와 같다 | `BOARD_NOTICE_POSTS`·`BOARD_NOTICE_POST_CHARS` | `src/lanes/board-notice.ts` |
 | 턴 글(새 턴) | `[현재 요청]` + 오너 원문(답장 대상·인용·첨부 경로 포함) | 위와 같다 | 상한 없음 | `src/core/mailbox.ts`, `src/core/turn-prompt-guard.ts` |
 
-맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`(`src/core/origin-key.ts`)이고 origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 `!new`, `!handoff`, `!resume`, 콜드 재개 회전(`coldResumeRotateTokens`: 식은 캐시 위의 큰 대화), 세션 파일 크기 회전, 모니터 발사뿐이다(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.
+맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`(`src/core/origin-key.ts`)이고 origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 `!new`, `!resume`, 콜드 재개 회전(`coldResumeRotateTokens`: 식은 캐시 위의 큰 대화), 세션 파일 크기 회전, 모니터 발사뿐이다(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.
 
 일을 어디서 할지는 두 군데서만 정한다. **코드:** 채팅 명령(`src/core/types.ts`의 `parseCommand`), `작업:` 첫 줄(`src/lanes/trigger-format.ts`), 레인 스레드의 `멈춰`·`계속`, 일반 대화에서 도는 턴이 있을 때 메시지 전체가 `멈춰`·`그만`·`중지`·`중단`·`stop`이면 `!stop`으로 처리(첨부·편집 글 제외). **모델:** `jabbu_work_start`(작업 레인)와 `jabbu_dispatch`(단발·원격 호스트 자유 형식 worker). 모델이 고르는 갈림길의 기준 문장은 한 곳에만 둔다(I26).
 
@@ -117,7 +117,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용·턴 상한, 캐시 감시, 시작 여유, 사용량 읽기, 턴 머리 기록 (파일: `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`) |
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts`) |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판 (파일: `server.ts`, `snapshot.ts`) |
-| `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox |
+| `src/review/`, `src/wiki/` | 개선 후보 장부 접기·실험 장부 보관·`omp sync`의 스킬 파일 보호, 위키 노트 outbox |
 | `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 (파일: `state.ts`, `guard.ts`, `tools.ts`) |
 | `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 (파일: `collect.ts`, `render.ts`) |
 | `src/release/` | 공개로 나가는 변경의 누출 검사 (파일: `leak-check.ts`) |
@@ -282,7 +282,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - **"읽기 전용"인 현황판의 부수 효과.** 사용량 조회를 켜면 GET이 바깥 `agy` 프로세스를 띄운다(`src/ops/usage-limits-agy.ts`). 비용 원장(`src/dashboard/cost-ledger.ts`)은 증분 오프셋을 메모리(`Map`)에만 두어 GET이 파일을 쓰지 않는다. `jabbu.db`는 바꾸지 않는다.
 - **상한 없는 조각.** 오너 본문·오너 문서·세션 맥락·동적 블록·도구 스키마 길이에는 상한이 없다. `[자동 후속]` 글도 길이 상한이 없어 거부하거나 자르지 않는다. 횟수 상한은 없고 `notify`(코드가 올리는 한 줄)로 줄인다(I26). 7일간 114건이 턴 112개를 썼다(턴이 도는 동안 합류한 것 2건, 15분 안에 이어진 30건은 턴이 빈 때 와서 묶을 수 없었다, D19). 코드가 만든 반영 결과 알림 3건은 이제 코드가 직접 올리고, 실패한 반영만 원인 읽는 턴을 연다(I27). 나머지는 모델이 건 감시가 보낸 것이라 줄이려면 바닥글의 끼워 넣기 안내를 고쳐야 한다(정하지 않았다).
 - **같은 지시의 중복.** 승인 카드·질문 카드·파일 올리기·모니터 등록·스레드 분리 규칙이 바닥글과 도구 설명 양쪽에 있다.
-- **학습 루프 계약 분리.** 개선 후보 장부(`<workspaceDir>/candidates.jsonl`)의 `seen` 생산자는 코드 밖 자체회고 모니터·스킬에 있고, 데몬 접기·제안 경로(`src/daemon/daemon-review.ts` → `src/review/candidates.ts`·`src/review/ledger.ts`)만 저장소 안에 있다. 생산자를 코드로 강제하는 단일 진입점이 없다.
+- **학습 루프 계약 분리.** 개선 후보 장부(`<workspaceDir>/candidates.jsonl`)의 `seen` 생산자는 코드 밖 자체회고 모니터·스킬에 있고, 데몬 접기 경로(`src/daemon/daemon-review.ts` → `src/review/ledger.ts`)만 저장소 안에 있다. 생산자를 코드로 강제하는 단일 진입점이 없다.
 
 ## 8. 품질 예산
 
@@ -309,8 +309,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | CLI 콜드 스타트: 도움말(`--help`, `<명령> --help`) / 짧은 명령(`status`) | 0.10초 / 0.31초(2026-12-07) | 0.5초 | 같은 호스트에서 번갈아 9회 | 없음 |
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
-| CLI 최상위 명령 (`cli-commands`) | 32 | 28 | 사용법 출력의 명령 수 | `bun run check` |
-| 채팅 명령 (`chat-commands`) | 16 | 20 | `COMMAND_TEXT`의 키 수 | `bun run check` |
+| CLI 최상위 명령 (`cli-commands`) | 27 | 27 | 사용법 출력의 명령 수 | `bun run check` |
+| 채팅 명령 (`chat-commands`) | 14 | 14 | `COMMAND_TEXT`의 키 수 | `bun run check` |
 | 설정 최상위 키 (`config-root-keys`) | 43 | 43 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 13 | 14 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 20 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |

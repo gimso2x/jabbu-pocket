@@ -56,8 +56,6 @@ export interface RuntimeCapabilities {
 	readonly hostMcp: boolean;
 	/** `extension_ui_request` 기반 ask/form 대화형 카드 지원 여부 */
 	readonly ownerDialogs: boolean;
-	/** `/usage-jabbu` 세션 비용·토큰 집계 지원 여부 */
-	readonly usageMetering: boolean;
 }
 
 export interface CreateOriginDriverInput {
@@ -86,5 +84,4 @@ export interface AgentRuntime {
 	runDoctorChecks(config: JabbuConfig, report: DoctorReportFn, warn: DoctorWarnFn): Promise<void>;
 	resolveDefaultProvider(provider: string | undefined): string | undefined;
 	createDriver(input: CreateOriginDriverInput): OmpSessionDriver;
-	readUsageSummary(config: JabbuConfig, sessionDir: string, sessionsRoot: string): Promise<string>;
 }

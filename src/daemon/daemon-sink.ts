@@ -24,7 +24,6 @@ import {
 import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
 import { parseMonitorRefreshActionId } from "../monitors/refresh-button";
-import { parsePickerActionId } from "../ops/picker";
 import { parseReleaseUpdateActionId } from "../ops/release-notice";
 import { parseApprovalRetryActionId } from "../safety/approval";
 import { DISCORD_LANE_CHANNEL_MISSING } from "../safety/floors-text";
@@ -40,7 +39,6 @@ import {
 } from "./daemon-constants";
 import { approvalOf, type DaemonContext, dispatchPending, postThreadNotices, startedStore } from "./daemon-context";
 import { closeThreadFollowups, closeTimersOnPeerReply } from "./daemon-followups";
-import type { DaemonCommandPicker } from "./daemon-picker";
 import type { ReleaseUpdateClick } from "./daemon-release-notice";
 import type { DaemonStore } from "./daemon-store";
 import type { PendingDispatchSweep } from "./daemon-sweeps";
@@ -51,6 +49,9 @@ import { inlineBorrowThreadRef, laneChannelOf, WEB_LANE_REFUSED } from "./thread
 /** The session command an ordinary-conversation stop phrase is handled as. */
 const CONVERSATION_STOP_COMMAND = "!stop";
 
+/** Answer to a button or menu nothing handles any more. */
+const EXPIRED_ACTION_TEXT = "⌛ 만료된 버튼입니다. 명령을 다시 보내세요.";
+
 /** What the core sink needs beyond the daemon context: the boot's ledger and the state other daemon parts share. */
 export interface CoreSinkDeps {
 	store: DaemonStore;
@@ -58,7 +59,6 @@ export interface CoreSinkDeps {
 	/** Threads told "재시작 뒤에 처리" for an owner message held by the current drain: once per thread per drain. */
 	drainDeferNoticed: Set<string>;
 	pending: PendingDispatchSweep;
-	picker?: DaemonCommandPicker;
 	/** The release notice's update button (`parseReleaseUpdateActionId`); absent = the click is ignored. */
 	releaseUpdate?: (click: ReleaseUpdateClick) => Promise<void>;
 	/** A `refreshButton` monitor's 새로고침 button: fires that monitor by hand and tells the owner (ephemeral) how it went; absent = the click is ignored. */
@@ -307,11 +307,8 @@ export class DaemonInbound {
 				const ts = parseThreadRef(platformMessageId)?.threadTs ?? platformMessageId;
 				return approvalOf(ctx).handleCardReply({ approvalId: threadRef, ts, text, injected });
 			},
-			onAction: ({ actionId, value, values, userId, channel, messageTs, interactionId, replyEphemeral }) => {
+			onAction: ({ actionId, value, userId, channel, messageTs, interactionId, replyEphemeral }) => {
 				if (approvalOf(ctx).handleAction({ actionId, userId, answerId: interactionId })) return;
-				const pickerAction = parsePickerActionId(actionId);
-				if (pickerAction !== undefined)
-					return deps.picker?.handleAction(pickerAction, { values, channel, messageTs, replyEphemeral });
 				const retry = parseApprovalRetryActionId(actionId);
 				if (retry !== undefined) return this.#approvalRetry.handle(`${retry.channel}:${retry.ts}`, channel, messageTs);
 				if (isRemovedTaskButton(actionId)) {
@@ -347,7 +344,9 @@ export class DaemonInbound {
 					return this.#handleReservationButton(reservationAction, channel, messageTs);
 				const laneHandled = routeLaneButtonAction(ctx, { actionId, userId, channel, messageTs, replyEphemeral });
 				if (laneHandled !== undefined) return laneHandled;
+				// A control an older version posted (the removed command picker's menus): say so instead of a silent click.
 				log.info("action_ignored", { action: actionId, user: userId });
+				return replyEphemeral?.(EXPIRED_ACTION_TEXT);
 			},
 		};
 		return core;

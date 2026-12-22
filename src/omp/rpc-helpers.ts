@@ -337,7 +337,6 @@ export function stateOf(raw: RpcState): OmpState {
 		...goalOf(raw.goal),
 		...loopOf(raw.loop),
 		...(typeof raw.fastModeEnabled === "boolean" ? { fastModeEnabled: raw.fastModeEnabled } : {}),
-		...(typeof raw.fastModeActive === "boolean" ? { fastModeActive: raw.fastModeActive } : {}),
 	};
 }
 

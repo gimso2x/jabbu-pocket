@@ -101,7 +101,7 @@ If it is already current, it ends with `이미 최신` (already latest). It stop
 
 ## Features
 
-- **[A separate session per thread](docs/usage.md#대화)**: its own omp session for every DM, channel and thread. Steering into a running turn, `!followup`, attachments, model and thinking switching, `!handoff`.
+- **[A separate session per thread](docs/usage.md#대화)**: its own omp session for every DM, channel and thread. Steering into a running turn, `!followup`, attachments, model switching.
 - **[Approval gate](docs/usage.md#승인) and [question cards](docs/usage.md#질문-카드)**: button cards only in front of actions that are hard to undo (deletion, force push, key changes, public posting). Timeouts and double clicks count as denial and expiry.
 - **[Delegation](docs/delegation.md#작업-위임) and [work lanes](docs/delegation.md#작업-레인)**: long jobs and multi-step implementations are handed to `작업: <title> @<path>` lanes (4 at a time by default, `lanes.maxConcurrent`), and completion is judged by acceptance criteria with commit and test evidence. `jabbu_dispatch` is for one-shot jobs and remote host workers.
 - **[Peer bots](docs/usage.md#피어-봇)**: cross-review in the same thread with a second bot on another provider's model.
@@ -130,9 +130,9 @@ It processes only messages sent from the owner's Discord user ID, and nothing is
 | --- | --- |
 | Any message | Gives omp a job (steered into the running turn if one is in progress) |
 | `!followup <message>` | Sends it once the current job has finished |
-| `!model` · `!thinking` · `!fast` | Show or change the settings of this conversation (no argument opens a dropdown picker) |
-| `!status` · `!usage` | Context, ledger and gate summary; usage and cost |
-| `!new` · `!handoff` | Starts a new conversation; hands recent context over to a new session |
+| `!model` | Show or change the model of this conversation (no argument lists them) |
+| `!status` | Context, ledger and gate summary |
+| `!new` | Starts a new conversation |
 | `!queue` · `!stop` | Shows the queue; stops the running turn and queued messages (the session is kept). During a running turn in an ordinary conversation, a message that is exactly `멈춰`, `그만`, `중지`, `중단` or `stop` is handled like `!stop` |
 | `!restart` | Restarts the daemon without a model turn |
 | `작업: <title> @<path>` | Opens a work lane |

@@ -27,9 +27,6 @@ import {
 	type TurnTimeouts,
 } from "./types";
 
-/** Commands that offer an interactive SelectMenu picker when invoked without arguments on Discord. */
-export type PickerCommandKind = "model" | "thinking" | "fast" | "usage-reset";
-
 /** What the mailbox (`OriginMailbox`) needs from the daemon. */
 export type DriverFactory = (originKey: string, sessionDir: string, options?: DriverStartOptions) => OmpSessionDriver;
 
@@ -181,10 +178,6 @@ export interface MailboxDeps {
 	timezone: string;
 	promptLanguage?: import("../prompt-language").PromptLanguage;
 	statusProvider: StatusProvider;
-	/** `/usage-jabbu` answer: token and cost totals of jabbu's session files, then `omp usage` account limits; absent = not wired. */
-	usageProvider?: (originKey: string) => Promise<string>;
-	/** `!distill` answer for an origin: starts a skill review of its session and says so (or why not); absent = not wired. */
-	distillProvider?: (originKey: string) => Promise<string>;
 	/** `!council <질문>` answer: starts a read-only multi-model deliberation and says so (or why not); absent = not wired. */
 	councilProvider?: (originKey: string, threadRef: string, question: string) => Promise<string>;
 	/** `!repair [초점]` answer: starts one bounded diagnosis in an isolated stock OMP session and says so; absent = not wired. */
@@ -279,16 +272,6 @@ export interface MailboxDeps {
 	turnHeads?: TurnHeadsDeps;
 	/** `!restart`: called with the row's origin and thread, its line becomes the answer. Absent = not wired. */
 	restartProvider?: RestartProvider;
-	/** `/usage-reset-jabbu`: resets quota holds/usage blocks; absent = not wired. */
-	usageResetProvider?: (arg: string, originKey: string) => Promise<string>;
-	/** Interactive command picker for bare commands (`/model`, `/thinking`, `/fast`, `/usage-reset`). */
-	commandPicker?: (info: {
-		kind: PickerCommandKind;
-		originKey: string;
-		threadRef: string;
-		busy: boolean;
-		ensureDriver: () => Promise<OmpSessionDriver>;
-	}) => Promise<boolean>;
 }
 
 /** What the turn HEAD reading needs from the daemon (the mailbox only decides when to read). */

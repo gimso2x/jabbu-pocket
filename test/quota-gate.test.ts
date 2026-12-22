@@ -42,7 +42,6 @@ import {
 	withTold,
 } from "../src/ops/quota-pace";
 import { QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker } from "../src/ops/quota-recovery";
-import { executeQuotaReset } from "../src/ops/quota-reset";
 import { redact } from "../src/redact";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
@@ -833,67 +832,6 @@ describe("quota-gate", () => {
 			} finally {
 				store.close();
 			}
-		});
-
-		test("single-provider reset saves the snapshot and re-polls at once", () => {
-			const tmp = trackedTempDir(tempDirs, "jabbu-quota-reset-");
-			const now = BASE_NOW;
-			const gate = new ProviderQuotaGate();
-			gate.updateFromUsage(usagePayload(report("anthropic", "5h", 0.97)), { holdPct: 95 }, now);
-			expect(gate.hasHolds).toBe(true);
-			const recovery = new QuotaRecoveryTracker();
-			let saved = 0;
-			let polled = 0;
-			let liftsCleared = 0;
-			const result = executeQuotaReset({
-				rawArg: "anthropic",
-				homeDir: tmp,
-				now,
-				isAgy: false,
-				agyPool: undefined,
-				recovery,
-				gate,
-				log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
-				resetSnapshot: () => ({ providers: [], holdCount: 0, liftCount: 0, isAgy: false }),
-				onClearLifts: () => {
-					liftsCleared += 1;
-				},
-				onReleaseEvents: () => {},
-				onSaveSnapshot: () => {
-					saved += 1;
-				},
-				onPollNow: () => {
-					polled += 1;
-				},
-			});
-			expect(result).toContain("게이트 1시간 수동 해제(anthropic)");
-			expect(readQuotaLifts(tmp, now).has("anthropic")).toBe(true);
-			expect(liftsCleared).toBe(1);
-			expect(saved).toBe(1);
-			expect(polled).toBe(1);
-		});
-
-		test("DaemonQuotaGate.resetUsage for one provider re-polls at once, so a recovered provider clears now", async () => {
-			const now = BASE_NOW;
-			const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
-			let usedFraction = 0.97;
-			const daemonQuota = daemonQuotaOf(
-				() => currentConfig,
-				() => now,
-				usageRunner(() => usagePayload(report("anthropic", "5h", usedFraction))),
-			);
-			await daemonQuota.pollNow();
-			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeDefined();
-			expect(readQuotaGateSnapshot(home.dir, now).held.map((entry) => entry.provider)).toEqual(["anthropic"]);
-
-			// The owner resets one provider; usage has since recovered, so the immediate re-poll clears the hold now
-			// instead of up to `pollMinutes` later.
-			usedFraction = 0.35;
-			const result = await daemonQuota.resetUsage("anthropic");
-			expect(result).toContain("게이트 1시간 수동 해제(anthropic)");
-			await daemonQuota.idle();
-			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeUndefined();
-			expect(readQuotaGateSnapshot(home.dir, now).held).toEqual([]);
 		});
 
 		test("quotaGate mode=warn records snapshot and logs without blocking starts, and switches live to hold", async () => {

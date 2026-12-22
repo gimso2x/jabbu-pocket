@@ -126,8 +126,6 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return TASK_REMOVED_EXIT;
 			case "lanes":
 				return await (await import("./lanes")).lanesCommand(rest, homeDir);
-			case "skills":
-				return (await import("./skills")).skillsCommand(rest, env);
 			case "dashboard":
 				return await (await import("./dashboard")).dashboardCommand(rest, homeDir);
 			default:

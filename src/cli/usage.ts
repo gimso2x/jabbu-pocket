@@ -43,8 +43,8 @@ export const BACKUP_USAGE = `  backup [--keep N] [--max-bundle-bytes N]    consi
 `;
 
 export const FREEZE_USAGE = `  freeze [--reason <t>]          write <home>/FROZEN: remote dispatch, monitor fires, new work lanes, running lanes' automatic
-                                 re-prompts, pending autonomous rows (peer mentions, monitor and lane-directive rows)
-                                 and skill reviews stop within seconds (owner chat turns keep
+                                 re-prompts and pending autonomous rows (peer mentions, monitor and lane-directive rows)
+                                 stop within seconds (owner chat turns keep
                                  working); a due 'at' monitor waits and fires once after unfreeze; the 'frozen' gate stays
                                  open until unfreeze
 `;
@@ -218,10 +218,6 @@ export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a l
                                  wait meanwhile. The daemon must be running; if this process dies the lane is taken back
 `;
 
-export const SKILLS_USAGE = `  skills rollback <name>         restore an installed skill's previous revision (every install keeps the replaced
-                                 SKILL.md under revisions/)
-`;
-
 export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
                                  read-only status page on a loopback port until SIGTERM: HTML at /, JSON at
                                  /api/snapshot, a turn's waterfall at /api/turn/<id>/trace, a background job's
@@ -234,4 +230,4 @@ export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
 `;
 
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${LANES_USAGE}${DASHBOARD_USAGE}`;

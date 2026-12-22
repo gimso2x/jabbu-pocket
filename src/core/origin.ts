@@ -29,10 +29,6 @@ export interface OriginRouterDeps extends RouterMailboxDeps {
 	/** Passed to every mailbox: the bot's zone (`config.timezone`); see `MailboxDeps.timezone`. */
 	timezone: string;
 	statusProvider: StatusProvider;
-	/** Passed to every mailbox: the `/usage-jabbu` answer; see `MailboxDeps`. */
-	usageProvider?: MailboxDeps["usageProvider"];
-	/** Passed to every mailbox: the `!distill` answer; see `MailboxDeps`. */
-	distillProvider?: MailboxDeps["distillProvider"];
 	councilProvider?: MailboxDeps["councilProvider"];
 	/** Passed to every mailbox: the `!repair [초점]` answer; see `MailboxDeps`. */
 	repairProvider?: MailboxDeps["repairProvider"];
@@ -84,10 +80,6 @@ export interface OriginRouterDeps extends RouterMailboxDeps {
 	turnHeads?: MailboxDeps["turnHeads"];
 	/** `!restart` launcher; passed to every mailbox (`MailboxDeps.restartProvider`). */
 	restartProvider?: MailboxDeps["restartProvider"];
-	/** `/usage-reset-jabbu` handler; passed to every mailbox (`MailboxDeps.usageResetProvider`). */
-	usageResetProvider?: MailboxDeps["usageResetProvider"];
-	/** Interactive command picker for bare commands; passed to every mailbox (`MailboxDeps.commandPicker`). */
-	commandPicker?: MailboxDeps["commandPicker"];
 	/** Whether an origin's work is held (a paused lane); passed per mailbox (`MailboxDeps.isHeld`). */
 	isHeld?: (originKey: string) => boolean;
 	/** Reason an origin's queued turns are held by a provider quota limit; absent when open. */

@@ -14,6 +14,7 @@ import {
 	assertSessionCreateAllowed,
 	clearSessionCreateBudget,
 	dispatchFailureOutcome,
+	isPresetAbandoned,
 	isSessionCreateHeld,
 	openOriginWithBudget,
 	PRESET_MAX_NON_TRANSIENT_FAILURES,
@@ -25,7 +26,7 @@ import {
 	SessionCreateHeldError,
 	SessionLeaseHeldError,
 } from "../src/core/mailbox-session-guard";
-import { applyFastSetting, applyOriginSettings, FAST_CURSOR_PREFIX } from "../src/core/mailbox-settings";
+import { applyOriginSettings } from "../src/core/mailbox-settings";
 import { COMPACTION_FAILED_REFRESH_MAX } from "../src/core/mailbox-stall";
 import type { MailboxDeps, MailboxHost } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore } from "../src/core/origin";
@@ -309,55 +310,41 @@ describe("mailbox-session-guard", () => {
 		test("non-transient preset failures abandon after 2 attempts, commands clear guard, and transient errors preserve preset", async () => {
 			store.ensureOrigin(ORIGIN, join(dir, "s"));
 			const origin = store.setOriginSettings(ORIGIN, { model: "fake/removed", thinking: "xhigh" });
-			store.setCursor(`${FAST_CURSOR_PREFIX}${ORIGIN}`, "on");
 
 			const apply = (driver: OmpSessionDriver, originKey = ORIGIN, row = origin) =>
 				applyOriginSettings({ driver, store, originKey, origin: row, defaultModel: undefined, log: log() });
 
-			// Two non-transient failures abandon model, thinking, and fast guards.
+			// Two non-transient failures abandon the model and thinking guards.
 			const narrow: FakeOmpDriverOptions = {
 				models: ["fake/alpha"],
 				thinkingLevels: ["off", "low"],
-				fastModeSupported: false,
 			};
 			const d1 = await started(new FakeOmpDriver(narrow));
 			await apply(d1);
 			await apply(d1);
 			expect(lines.some((l) => l.includes("preset_apply_abandoned") && l.includes("kind=model"))).toBe(true);
 			expect(lines.some((l) => l.includes("preset_apply_abandoned") && l.includes("kind=thinking"))).toBe(true);
-			expect(lines.some((l) => l.includes("preset_apply_abandoned") && l.includes("kind=fast"))).toBe(true);
 
-			// 3rd spawn skips setThinking/setFastMode/model warnings completely.
+			// 3rd spawn skips setThinking and the model warnings completely.
 			lines = [];
 			const spyDriver = await started(new GuardTestDriver(narrow));
 			let setThinkingCalls = 0;
-			let setFastCalls = 0;
 			spyDriver.setThinking = async () => {
 				setThinkingCalls += 1;
 			};
-			spyDriver.setFastMode = async () => {
-				setFastCalls += 1;
-				return { enabled: true, active: false };
-			};
 			await apply(spyDriver);
 			expect(setThinkingCalls).toBe(0);
-			expect(setFastCalls).toBe(0);
 			expect(lines.some((l) => l.includes("thinking_apply_failed"))).toBe(false);
 			expect(lines.some((l) => l.includes("model_apply_unavailable"))).toBe(false);
-			expect(lines.some((l) => l.includes("fast_apply_failed"))).toBe(false);
 
-			// Explicit /model, /thinking, /fast commands clear preset abandonment guards.
+			// An explicit /model clears its preset abandonment guard; the thinking one stays until a preset is picked.
 			nextDriverConfig = () => ({ models: ["fake/alpha", "fake/beta"], thinkingLevels: ["off", "high"] });
 			await router.route(msg(`${COMMAND_TEXT.model} fake/beta`));
-			await router.route(msg(`${COMMAND_TEXT.thinking} high`));
-			await router.route(msg(`${COMMAND_TEXT.fast} off`));
 			const refreshed = store.getOrigin(ORIGIN);
 			expect(refreshed?.model).toBe("fake/beta");
-			expect(refreshed?.thinking).toBe("high");
+			expect(isPresetAbandoned(store, ORIGIN, "model", "fake/removed")).toBe(false);
+			expect(isPresetAbandoned(store, ORIGIN, "thinking", "xhigh")).toBe(true);
 			await router.mailbox(ORIGIN).stopWhenIdle();
-			const fastDriver = await started(new FakeOmpDriver({ models: ["fake/alpha", "fake/beta"] }));
-			await applyFastSetting(fastDriver, store, ORIGIN, log());
-			expect(fastDriver.calls).toContain("setFastMode:false");
 
 			// Transient failures (timeout / 429) must NOT abandon persisted model presets.
 			const transientOrigin = "discord/dm/200000000000000003";

@@ -266,7 +266,7 @@ export async function runDaemon(
 		...(hostLoad === undefined ? {} : { hostLoad }),
 		...(statfs === undefined ? {} : { statfs }),
 		sweepMs: env.JABBU_TEST_HOOKS === "1" && env.JABBU_SWEEP_MS ? Number(env.JABBU_SWEEP_MS) : undefined,
-		...(agyPool === undefined ? {} : { agyPool, agyStatus: () => agyPool.status(clock.now()) }),
+		...(agyPool === undefined ? {} : { agyStatus: () => agyPool.status(clock.now()) }),
 		// The checkout this file runs from (src/daemon/run.ts → repo root): its version is the running one, its origin is asked.
 		releaseCheck: { repoDir: join(import.meta.dir, "..", ".."), pathEnv: applyPathEnv(env), run: spawnRunner },
 		driverFactory: createBotDriverFactory(driverDeps),

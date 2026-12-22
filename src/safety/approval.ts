@@ -442,17 +442,6 @@ export class ApprovalBroker {
 		this.#escalation = { ...channel };
 	}
 
-	/** Like `ask`, for callers with no use for a free-text reply (a reply counts as not approved). */
-	async request(
-		channel: string,
-		summary: string,
-		signal?: AbortSignal,
-		detail?: ApprovalDetail,
-	): Promise<ApprovalOutcome> {
-		const result = await this.ask(channel, summary, { signal, detail });
-		return typeof result === "string" ? result : "denied";
-	}
-
 	/** `채널·스레드 링크` text of the requesting conversation; without a thread link it is the channel alone. */
 	#whereOf(origin: ApprovalOrigin, threadUrl: string | undefined): string {
 		// A Discord DM id is a snowflake, so only the origin's kind tells it.

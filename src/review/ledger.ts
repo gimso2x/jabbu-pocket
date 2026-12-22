@@ -1,12 +1,12 @@
-import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { writeFileAtomic } from "../atomic-write";
 import type { Logger } from "../log";
 
 /**
  * The improvement-candidate ledger (`<workspace>/candidates.jsonl`): one JSON line per event, appended by the
- * self-retro (`seen`) and by the daemon pass (`proposed`/`approved`/`rejected`). This module owns the ledger
- * format — parsing and compaction — so the pass in `./candidates.ts` never re-reads history that can no longer
- * become due.
+ * self-retro (`seen`; ledgers from before the approval cards were removed also hold `proposed`/`failed`/`approved`/
+ * `rejected` lines). This module owns the ledger format — parsing and compaction — so a reader's fold never re-reads
+ * history that can no longer change its result.
  */
 
 export type CandidateKind = "rule" | "fix" | "persona";
@@ -235,20 +235,4 @@ export function compactLedger(
 		bytesAfter: Buffer.byteLength(compacted),
 	});
 	return kept;
-}
-
-/** Appends one event line; a ledger whose last line lacks its newline gets one first so the lines do not fuse. */
-export function appendEvent(path: string, event: LedgerEvent): void {
-	let prefix = "";
-	if (existsSync(path)) {
-		const fd = openSync(path, "r");
-		try {
-			const { size } = fstatSync(fd);
-			const last = Buffer.alloc(1);
-			if (size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) prefix = "\n";
-		} finally {
-			closeSync(fd);
-		}
-	}
-	appendFileSync(path, `${prefix}${JSON.stringify(event)}\n`);
 }

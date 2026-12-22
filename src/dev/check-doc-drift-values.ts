@@ -31,7 +31,6 @@ export const INTERNAL_ENV: Record<string, string> = {
 	JABBU_HEAVY_RUN_DIR: "시험 전용: heavy-run 잠금 디렉터리를 옮김(`heavy-run.ts`)",
 	JABBU_SWEEP_MS: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`daemon/run.ts`)",
 	JABBU_WATCHDOG_STALL_MS: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`daemon/watchdog.ts`)",
-	JABBU_SKILLS_DIR: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`cli/skills.ts`)",
 };
 
 /** 하위 키가 한 행·한 절에 모여 설명되는 설정 루트: 이 아래 속성 이름은 전부 문서에 있어야 한다. */

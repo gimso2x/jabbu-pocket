@@ -1,16 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import {
-	chmodSync,
-	existsSync,
-	linkSync,
-	mkdirSync,
-	readFileSync,
-	realpathSync,
-	statSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
@@ -39,7 +29,6 @@ import { parseLaneAcceptance, resolveLaneRepo } from "../src/lanes/worktree";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
-import { installSkill, rollbackSkill, type SkillProposal } from "../src/review/skills";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -118,18 +107,6 @@ test("#41: checkSignalsOf and withoutCheckTail stay linear on repeated [check: i
 });
 
 describe("qa-ac-lanes-tasks-ops", () => {
-	const proposal = (action: "create" | "patch", name = "demo"): SkillProposal => ({
-		action,
-		name,
-		description: "demo skill",
-		content: `# ${action} body\n`,
-		evidence: "verified in thread",
-		checks: [
-			{ situation: "fires", expect: "does X" },
-			{ situation: "unrelated", expect: "skips" },
-		],
-	});
-
 	test("#20: parseLaneTrigger와 laneTriggerRefusal은 긴 공백·@ 반복 입력에서도 선형 시간(<50ms)이다", () => {
 		const nastySpaces = `작업: t${" ".repeat(40_000)}y`;
 		const nastyAts = `작업: t${" @".repeat(20_000)}y`;
@@ -150,41 +127,6 @@ describe("qa-ac-lanes-tasks-ops", () => {
 		expect(laneTriggerRefusal("작업: 제목 @./rel")).toContain("@<절대경로>");
 		expect(laneTriggerRefusal("작업: 제목 @../rel")).toContain("@<절대경로>");
 		expect(laneTriggerRefusal("작업: <@123> user@x.test @types/bun\n@~/later")).toBeUndefined();
-	});
-
-	test("#22/#23: rollbackSkill·installSkill은 임시·대상 경로의 심링크·다중 하드링크를 거부하고 밖을 건드리지 않는다", () => {
-		const root = tempDir("jabbu-qa-ac-skill-");
-		const outside = join(root, "outside.txt");
-		writeFileSync(outside, "TOP_SECRET");
-
-		// #23: installSkill refuses symlink/hardlink targets (including dangling SKILL.md symlink) for create & patch.
-		const danglingSkill = join(root, "dangling");
-		mkdirSync(danglingSkill, { recursive: true });
-		symlinkSync(join(root, "not-there.md"), join(danglingSkill, "SKILL.md"));
-		expect(() => installSkill(danglingSkill, proposal("create", "dangling"), 1000)).toThrow("install refused");
-
-		const liveSkill = join(root, "live");
-		mkdirSync(liveSkill, { recursive: true });
-		symlinkSync(outside, join(liveSkill, "SKILL.md"));
-		expect(() => installSkill(liveSkill, proposal("patch", "live"), 1000)).toThrow("install refused");
-		expect(readFileSync(outside, "utf8")).toBe("TOP_SECRET");
-
-		const hardSkill = join(root, "hard");
-		mkdirSync(hardSkill, { recursive: true });
-		linkSync(outside, join(hardSkill, "SKILL.md"));
-		expect(() => installSkill(hardSkill, proposal("patch", "hard"), 1000)).toThrow("install refused");
-		expect(readFileSync(outside, "utf8")).toBe("TOP_SECRET");
-
-		// Normal create -> patch -> rollback ignoring pre-planted *.rollback-tmp symlinks (#22).
-		const okSkill = join(root, "demo");
-		expect(installSkill(okSkill, proposal("create"), 1000)).toBeUndefined();
-		const rev = installSkill(okSkill, proposal("patch"), 2000) as string;
-		expect(statSync(join(okSkill, "SKILL.md")).mode & 0o777).toBe(0o600);
-		symlinkSync(outside, `${rev}.rollback-tmp`);
-		symlinkSync(outside, `${join(okSkill, "SKILL.md")}.rollback-tmp`);
-		expect(rollbackSkill(okSkill)).toBe(rev);
-		expect(readFileSync(outside, "utf8")).toBe("TOP_SECRET");
-		expect(readFileSync(join(okSkill, "SKILL.md"), "utf8")).toContain("# create body");
 	});
 });
 

@@ -4,19 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
-import { readBotUsageSummary } from "../src/daemon/bot-driver";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
-import {
-	formatLimits,
-	ompUsageArgs,
-	parseUsageResponse,
-	type UsageResponse,
-	usageLimitsBlock,
-} from "../src/omp/usage-json";
+import { ompUsageArgs, parseUsageResponse, readOmpUsage } from "../src/omp/usage-json";
 import {
 	disabledProvidersOf,
 	formatDisabledNotice,
@@ -28,13 +21,7 @@ import {
 import { clampPct, collectAgyAccounts, parseAgy, resetAgyUsageCache } from "../src/ops/usage-limits-agy";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
-import {
-	allSessionFiles,
-	conversationSessionFiles,
-	renderUsage,
-	summarizeSessionFiles,
-	type UsageTotals,
-} from "../src/turn/usage";
+import { allSessionFiles, conversationSessionFiles, summarizeSessionFiles, type UsageTotals } from "../src/turn/usage";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 
 describe("usage", () => {
@@ -127,42 +114,6 @@ describe("usage", () => {
 		});
 	});
 
-	describe("renderUsage", () => {
-		test("two total lines and the gc caveat", () => {
-			const conversation: UsageTotals = {
-				calls: 3,
-				input: 1116,
-				output: 69,
-				cacheRead: 1000,
-				cacheWrite: 50,
-				costTotal: 0.754,
-				files: 1,
-				badLines: 0,
-			};
-			const overall: UsageTotals = { ...conversation, calls: 4548, input: 12345678, files: 120, costTotal: 12.3 };
-			expect(renderUsage(conversation, overall)).toBe(
-				[
-					"이 대화: 모델 호출 3회 · 입력 1,116 (캐시 읽기 46%) · 출력 69 · 비용 $0.75",
-					"전체(보관 중인 세션 파일 120개): 모델 호출 4,548회 · 입력 12,345,678 (캐시 읽기 0%) · 출력 69 · 비용 $12.30",
-					"보관 중인 세션 기준이라 gc로 지운 옛 세션은 빠집니다.",
-				].join("\n"),
-			);
-			expect(renderUsage(ZERO, ZERO).split("\n")[0]).toBe(
-				"이 대화: 모델 호출 0회 · 입력 0 (캐시 읽기 0%) · 출력 0 · 비용 $0.00",
-			);
-		});
-	});
-
-	/** A `usage --json` answer as omp 19 writes it, cut to the fields the formatter reads. */
-	const response = (over: Partial<UsageResponse> = {}): UsageResponse => ({
-		generatedAt: new Date(2026, 10, 21, 3, 0, 0).getTime(),
-		reports: [],
-		...over,
-	});
-
-	const fmt = (reports: UsageResponse["reports"], over: Partial<UsageResponse> = {}, tz?: string) =>
-		formatLimits(response({ reports, ...over }), tz);
-
 	/** A stand-in omp that answers `usage` with `body` (a shell script body). */
 	function fakeOmp(body: string): string {
 		const path = join(dir, "fake-omp");
@@ -171,159 +122,8 @@ describe("usage", () => {
 		return path;
 	}
 
-	const limits = (executable: string, run = realProcessRunner) => usageLimitsBlock({ executable, env: {}, run });
-
-	describe("formatLimits / limitLine", () => {
-		test("a 5-hour window is named 5시간, an exhausted one says 한도 도달, and today's reset names the hour", () => {
-			const resetsAt = new Date(2026, 10, 21, 8, 30, 0).getTime();
-			const text = fmt([
-				{
-					provider: "zai",
-					limits: [
-						{
-							label: "ZAI 5 Hours Token Quota",
-							amount: { unit: "tokens", usedFraction: 1, remainingFraction: 0 },
-							window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
-							status: "exhausted",
-						},
-					],
-				},
-			]);
-			// The reset time is the owner's zone (the formatter's), so the hour is matched, not pinned.
-			expect(text).toMatch(
-				/^OMP 사용량 · .+\n\nZAI\n• ZAI 5시간 Token Quota {2}0% 남음 · 한도 도달 · 오늘 \d{2}:\d{2} 충전$/,
-			);
-			expect(text).not.toContain("계정 1");
-		});
-
-		test("a passed timezone renders the reset in that zone, and names it in the header", () => {
-			const resetsAt = Date.UTC(2026, 10, 21, 8, 30, 0);
-			const text = fmt(
-				[
-					{
-						provider: "zai",
-						limits: [
-							{
-								label: "ZAI 5 Hours Token Quota",
-								amount: { unit: "tokens", usedFraction: 1, remainingFraction: 0 },
-								window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
-								status: "exhausted",
-							},
-						],
-					},
-				],
-				{ generatedAt: Date.UTC(2026, 10, 21, 0, 0, 0) },
-				"Asia/Seoul",
-			);
-			expect(text).toContain("OMP 사용량 · Asia/Seoul");
-			// 08:30 UTC is 17:30 in Seoul, on the same Seoul day as the 00:00 UTC generation.
-			expect(text).toContain("오늘 17:30 충전");
-		});
-
-		test("a reset past midnight in the passed zone is a date, not 오늘", () => {
-			const resetsAt = Date.UTC(2026, 10, 20, 16, 30, 0);
-			const text = fmt(
-				[
-					{
-						provider: "zai",
-						limits: [
-							{
-								label: "ZAI 5 Hours Token Quota",
-								amount: { unit: "tokens", remainingFraction: 0.5 },
-								window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
-							},
-						],
-					},
-				],
-				{ generatedAt: Date.UTC(2026, 10, 20, 14, 0, 0) },
-				"Asia/Seoul",
-			);
-			// 14:00 UTC is 23:00 in Seoul on the 20th; the 01:30 reset is already the next Seoul day,
-			// while both instants are still the 20th in UTC — the host zone would say 오늘.
-			expect(text).toContain("11. 21. (토) 01:30 충전");
-			expect(text).not.toContain("오늘");
-		});
-
-		test("a weekly window is 주간; a remaining count is shown; expires/tick pick 만료/충전", () => {
-			const resetsAt = new Date(2026, 10, 21, 8, 30, 0).getTime();
-			const text = fmt([
-				{
-					provider: "zai",
-					limits: [
-						{
-							label: "ZAI Weekly Token Quota",
-							amount: { unit: "tokens", remainingFraction: 0.6 },
-							window: { id: "1w", label: "Weekly", resetsAt },
-						},
-						{
-							label: "ZAI Zread Quota",
-							amount: { unit: "requests", used: 0, limit: 1000, remaining: 1000 },
-							window: { id: "1mo", label: "Monthly", resetsAt, resetLabel: "expires" },
-						},
-					],
-				},
-			]);
-			expect(text).toContain("• ZAI 주간 Token Quota  60% 남음 · 오늘 ");
-			expect(text).toContain("• Monthly (ZAI Zread Quota)  100% 남음 · 1,000 requests 남음 · 오늘 ");
-			expect(text).toMatch(/• Monthly \(ZAI Zread Quota\).*만료/);
-		});
-
-		test("nothing readable says 남은 한도 미확인; percent is not repeated as a count", () => {
-			const text = fmt([
-				{
-					provider: "anthropic",
-					limits: [
-						{ label: "Claude 5 Hours", amount: { unit: "unknown" } },
-						{ label: "Claude Weekly", amount: { unit: "percent", remaining: 35 } },
-					],
-				},
-			]);
-			expect(text).toContain("• Claude 5 Hours  남은 한도 미확인");
-			// No window on the record: the label stays as omp wrote it.
-			expect(text).toContain("• Claude Weekly  35% 남음");
-			expect(text).not.toContain("35 percent");
-		});
-
-		test("accounts split per provider, unreadable and disabled accounts get their own line", () => {
-			const one = { label: "Claude Weekly", amount: { unit: "percent", remainingFraction: 0.5 } };
-			const text = fmt(
-				[
-					{ provider: "anthropic", limits: [one] },
-					{ provider: "anthropic", limits: [one] },
-					{ provider: "openai-codex", limits: [] },
-				],
-				{
-					accountsWithoutUsage: [{ provider: "google-antigravity" }, { provider: "anthropic", usageAuthRejected: 401 }],
-					disabledCredentials: [{ provider: "zai" }],
-				},
-			);
-			expect(text).toContain("Claude · 계정 1\n• Claude Weekly  50% 남음");
-			expect(text).toContain("Claude · 계정 2\n• Claude Weekly  50% 남음");
-			expect(text).toContain("Claude · 계정 3\n• 인증 거절 (401 · 재로그인 필요)");
-			expect(text).toContain("Codex\n• 남은 한도 미확인");
-			expect(text).toContain("google-antigravity\n• 남은 한도 미확인");
-			expect(text).toContain("ZAI\n• 계정 비활성화됨");
-		});
-
-		test("no account at all says so instead of printing an empty block", () => {
-			expect(fmt([])).toBe("OMP 사용량\n\n설정된 OMP 프로필에서 보고된 계정 한도가 없습니다.");
-		});
-
-		test("an out-of-range remaining fraction clamps to 0-100%, never 150% 남음", () => {
-			const text = fmt([
-				{
-					provider: "zai",
-					limits: [
-						{ label: "Over", amount: { unit: "percent", remainingFraction: 1.5 } },
-						{ label: "Under", amount: { unit: "percent", remainingFraction: -0.5 } },
-					],
-				},
-			]);
-			expect(text).toContain("• Over  100% 남음");
-			expect(text).toContain("• Under  0% 남음");
-			expect(text).not.toContain("150%");
-		});
-	});
+	const read = (body: string, timeoutMs?: number) =>
+		readOmpUsage({ executable: fakeOmp(body), env: {}, timeoutMs, run: realProcessRunner });
 
 	describe("parseUsageResponse", () => {
 		test("a limit carrying only usedFraction is accepted (the dashboard parser needs more)", () => {
@@ -360,7 +160,7 @@ describe("usage", () => {
 			]);
 		});
 
-		test("a shape this formatter cannot read is undefined, not an empty report list", () => {
+		test("a shape its readers cannot use is undefined, not an empty report list", () => {
 			expect(parseUsageResponse({})).toBeUndefined();
 			expect(parseUsageResponse({ reports: [{ provider: "zai", limits: [{ label: "L" }] }] })).toBeUndefined();
 			expect(parseUsageResponse({ reports: [{ limits: [] }] })).toBeUndefined();
@@ -390,114 +190,34 @@ describe("usage", () => {
 		});
 	});
 
-	describe("usageLimitsBlock (a fake omp executable)", () => {
-		test("formats the limits omp prints; the token and cost totals are not this block's business", async () => {
-			const payload = JSON.stringify({
-				generatedAt: Date.UTC(2026, 10, 21, 3, 0, 0),
-				reports: [
-					{
-						provider: "anthropic",
-						limits: [{ label: "Claude Weekly", amount: { unit: "percent", remainingFraction: 0.42 } }],
-					},
-				],
-			});
-			const text = await limits(fakeOmp(`echo '${payload}'`));
-			expect(text).toContain("• Claude Weekly  42% 남음");
-			expect(text).not.toContain("확인 실패");
+	describe("readOmpUsage (a fake omp executable)", () => {
+		test("answers the limits omp prints", async () => {
+			const reports = [
+				{
+					provider: "anthropic",
+					limits: [{ label: "Claude Weekly", amount: { unit: "percent", remainingFraction: 0.42 } }],
+				},
+			];
+			const generatedAt = Date.UTC(2026, 10, 21, 3, 0, 0);
+			expect(await read(`echo '${JSON.stringify({ generatedAt, reports })}'`)).toEqual({ generatedAt, reports });
 		});
 
-		test("a passed timezone reaches the reset times (the !usage caller passes config.timezone)", async () => {
-			const payload = JSON.stringify({
-				generatedAt: Date.UTC(2026, 10, 21, 0, 0, 0),
-				reports: [
-					{
-						provider: "zai",
-						limits: [
-							{
-								label: "ZAI 5 Hours Token Quota",
-								amount: { unit: "tokens", remainingFraction: 0.5 },
-								window: { id: "5h", label: "5 Hours", resetsAt: Date.UTC(2026, 10, 21, 8, 30, 0), resetLabel: "tick" },
-							},
-						],
-					},
-				],
-			});
-			const text = await usageLimitsBlock({
-				executable: fakeOmp(`echo '${payload}'`),
-				env: {},
-				timezone: "Asia/Seoul",
-				run: realProcessRunner,
-			});
-			expect(text).toContain("OMP 사용량 · Asia/Seoul");
-			expect(text).toContain("오늘 17:30 충전");
-		});
-
-		test("a failing, garbled or unsupported answer is one 확인 실패 line with the reason", async () => {
-			expect(await limits(fakeOmp("exit 3"))).toBe("모델 한도: 확인 실패 (omp usage exited 3)");
-			expect(await limits(fakeOmp("echo not-json"))).toBe("모델 한도: 확인 실패 (omp usage answered no JSON)");
-			expect(await limits(fakeOmp(`echo '{"reports":[{"provider":"zai","limits":[{"label":"L"}]}]}'`))).toBe(
-				"모델 한도: 확인 실패 (unsupported omp usage response)",
+		test("a failing, garbled or unsupported answer rejects with the reason", async () => {
+			await expect(read("exit 3")).rejects.toThrow(/^omp usage exited 3$/);
+			await expect(read("echo not-json")).rejects.toThrow("omp usage answered no JSON");
+			await expect(read(`echo '{"reports":[{"provider":"zai","limits":[{"label":"L"}]}]}'`)).rejects.toThrow(
+				"unsupported omp usage response",
 			);
 		});
 
-		test("a failing omp's last stderr line joins the 확인 실패 reason", async () => {
-			expect(await limits(fakeOmp("echo auth-failed >&2; exit 3"))).toBe(
-				"모델 한도: 확인 실패 (omp usage exited 3: auth-failed)",
-			);
+		test("a failing omp's last stderr line joins the reason", async () => {
+			await expect(read("echo auth-failed >&2; exit 3")).rejects.toThrow(/^omp usage exited 3: auth-failed$/);
 			// Only the last line: earlier lines stay out of the one-line reason.
-			expect(await limits(fakeOmp("echo first >&2; echo last >&2; exit 3"))).toBe(
-				"모델 한도: 확인 실패 (omp usage exited 3: last)",
-			);
+			await expect(read("echo first >&2; echo last >&2; exit 3")).rejects.toThrow(/^omp usage exited 3: last$/);
 		});
 
-		test("the 30 s deadline is enforced with the real runner", async () => {
-			const text = await usageLimitsBlock({
-				executable: fakeOmp("exec sleep 30"),
-				env: {},
-				timeoutMs: 300,
-				run: realProcessRunner,
-			});
-			expect(text).toBe("모델 한도: 확인 실패 (omp usage timed out after 0.3s)");
-		});
-	});
-});
-
-// `/usage-jabbu`: the conversation and overall totals come from the local session files.
-describe("bot-usage", () => {
-	const ORIGIN = "jabbu/work/local-lane";
-	const SESSION_DIR = `${encodeURIComponent(ORIGIN)}/e1`;
-
-	let home: string;
-	let sessionsRoot: string;
-
-	beforeEach(() => {
-		home = mkdtempSync(join(tmpdir(), "bot-usage-"));
-		sessionsRoot = join(home, "sessions");
-	});
-
-	afterEach(() => {
-		rmSync(home, { recursive: true, force: true });
-	});
-
-	const rec = (cost: number, calls = 1) =>
-		`${JSON.stringify({
-			type: "message",
-			message: { role: "assistant", usage: { cost: { total: cost }, input: 100 * calls, output: 50 } },
-		})}\n`;
-
-	const config = (): JabbuConfig =>
-		({ agent: "omp", ompExecutable: "omp-missing", timezone: "Asia/Seoul", homeDir: home }) as unknown as JabbuConfig;
-
-	describe("readBotUsageSummary", () => {
-		test("a local origin reads its conversation and the overall total from local sessions", async () => {
-			const dir = join(sessionsRoot, encodeURIComponent(ORIGIN), "e1");
-			mkdirSync(dir, { recursive: true });
-			writeFileSync(join(dir, "s.jsonl"), rec(0.5));
-			const summary = await readBotUsageSummary(config(), join(sessionsRoot, SESSION_DIR), sessionsRoot);
-			const [conversation, overall] = summary.split("\n");
-			expect(conversation).toContain("비용 $0.50");
-			expect(overall).toContain("비용 $0.50");
-			expect(summary).not.toContain("확인할 수 없습니다");
+		test("the deadline is enforced with the real runner", async () => {
+			await expect(read("exec sleep 30", 300)).rejects.toThrow("omp usage timed out after 0.3s");
 		});
 	});
 });

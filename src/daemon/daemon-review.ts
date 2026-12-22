@@ -1,156 +1,42 @@
-import { basename, join } from "node:path";
-import { sessionDirFor } from "../core/origin";
-import { parseChatOrigin } from "../core/origin-key";
-import type { OmpSessionDriver } from "../omp/driver";
-import { DEFAULT_CANDIDATES, runCandidateProposals } from "../review/candidates";
-import {
-	installSkill,
-	readSessionDigest,
-	runSkillReview,
-	SKILL_REVIEW_ORIGIN,
-	savePendingProposals,
-	skillDirOf,
-} from "../review/skills";
-import { recordOpsChange } from "../review/weekly-draft";
-import type { Store } from "../store/db";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { compactLedger } from "../review/ledger";
 import { DEFAULT_GATE_SWEEP_MS } from "./daemon-constants";
-import { adapterOfConversation, approvalOf, type DaemonContext } from "./daemon-context";
+import type { DaemonContext } from "./daemon-context";
 import { refreshSkillMap } from "./daemon-skillmap";
 
-/** The background skill review (`!distill`) and the improvement-candidate pass of the sweep. */
-export class DaemonSkillReview {
+/** Days of `seen` lines the ledger keeps whole: the window the self-retro reads repeats in. */
+const LEDGER_WINDOW_DAYS = 14;
+
+/** The sweep's upkeep of what the self-retro reads: the daily skill map and the improvement-candidate ledger. */
+export class DaemonReviewSweep {
 	readonly #ctx: DaemonContext;
-	readonly #makeDriver: (originKey: string, sessionDir: string) => OmpSessionDriver;
-	#stopped = false; // set at shutdown: no new review or candidate pass starts
-	#reviewPromise: Promise<unknown> | undefined;
-	/** A candidate pass (and so its approval cards) is running. */
-	#candidatePromise: Promise<unknown> | undefined;
-	#lastCandidatePassAt = 0;
+	#stopped = false; // set at shutdown: nothing is written after it
+	#lastCompactedAt = 0;
 
-	constructor(ctx: DaemonContext, makeDriver: (originKey: string, sessionDir: string) => OmpSessionDriver) {
+	constructor(ctx: DaemonContext) {
 		this.#ctx = ctx;
-		this.#makeDriver = makeDriver;
 	}
 
-	/** A skill review is running (a restart drain counts it as a turn): the promise itself is the flag. */
-	get reviewing(): boolean {
-		return this.#reviewPromise !== undefined;
-	}
-
-	/** Shutdown: no new review or candidate pass starts; `idle()` waits out a running review only. */
 	stop(): void {
 		this.#stopped = true;
 	}
 
-	idle(): Promise<void> {
-		return this.#reviewPromise === undefined ? Promise.resolve() : this.#reviewPromise.then(() => undefined);
-	}
-
-	/** The owner's live DM origin on the platform of `ownerHome()`; undefined before the owner has a home. */
-	#ownerDmOrigin(store: Store): string | undefined {
-		const platform = store.ownerHome()?.platform;
-		return platform === undefined ? undefined : store.ownerDmOrigin(platform);
-	}
-
 	/**
-	 * Improvement-candidate pass (`src/review/candidates.ts`): every `DEFAULT_GATE_SWEEP_MS` folds
-	 * `<workspace>/candidates.jsonl` and raises due candidates as owner approval cards. Skipped while
-	 * frozen, draining or a previous pass (its cards) is still running. The daemon never edits rules or persona here.
+	 * Refreshes the skill map, then every `DEFAULT_GATE_SWEEP_MS` folds `<workspace>/candidates.jsonl` (`compactLedger`) so
+	 * the append-only file stays small. Skipped while frozen or draining. The daemon raises nothing from the ledger.
 	 */
-	maybeProposeCandidates(): void {
-		refreshSkillMap(this.#ctx, this.#stopped); // the daily skill map rides on the same sweep step
-		const config = this.#ctx.options.config;
-		const gate = {
-			frozen: this.#ctx.frozen() !== undefined,
-			draining: this.#ctx.router?.draining === true,
-			openCards: this.#candidatePromise !== undefined ? 1 : 0,
-		};
-		if (this.#stopped || gate.frozen || gate.draining || gate.openCards > 0) return;
-		if (this.#ctx.clock.now() - this.#lastCandidatePassAt < DEFAULT_GATE_SWEEP_MS) return;
-		this.#lastCandidatePassAt = this.#ctx.clock.now();
-		const dmOrigin = this.#ctx.store === undefined ? undefined : this.#ownerDmOrigin(this.#ctx.store);
-		const ownerChannel = dmOrigin === undefined ? undefined : parseChatOrigin(dmOrigin)?.conversationId;
-		const approvable = ownerChannel !== undefined && adapterOfConversation(this.#ctx, ownerChannel) !== undefined;
-		const dest = approvable ? ownerChannel : undefined;
-		this.#candidatePromise = runCandidateProposals(
-			{
-				ledgerPath: join(config.workspaceDir, "candidates.jsonl"),
-				experimentsPath: join(config.workspaceDir, "experiments.md"),
-				settings: DEFAULT_CANDIDATES,
-				timezone: config.timezone,
-				now: () => this.#ctx.clock.now(),
-				requestApproval: dest === undefined ? undefined : (summary) => approvalOf(this.#ctx).request(dest, summary),
-				log: this.#ctx.log,
-			},
-			gate,
-		)
-			.catch((error) => this.#ctx.log.warn("candidate_pass_failed", { error: String(error) }))
-			.finally(() => {
-				this.#candidatePromise = undefined;
-			});
-	}
-
-	/**
-	 * `!distill`: an immediate skill review of this conversation's session, using the shared review function,
-	 * approval card and `skills-pending` storage. Returns the command's answer; the review itself runs in the
-	 * background (its approval can wait for the owner's click).
-	 */
-	async distill(originKey: string): Promise<string> {
-		const channel = parseChatOrigin(originKey)?.conversationId;
-		const adapter = channel === undefined ? undefined : adapterOfConversation(this.#ctx, channel);
-		if (this.#ctx.store === undefined || channel === undefined || adapter === undefined) {
-			return "이 대화에서는 스킬 리뷰를 시작할 수 없습니다.";
+	maybeSweep(): void {
+		refreshSkillMap(this.#ctx, this.#stopped);
+		if (this.#stopped || this.#ctx.frozen() !== undefined || this.#ctx.router?.draining === true) return;
+		const now = this.#ctx.clock.now();
+		if (now - this.#lastCompactedAt < DEFAULT_GATE_SWEEP_MS) return;
+		this.#lastCompactedAt = now;
+		const path = join(this.#ctx.options.config.workspaceDir, "candidates.jsonl");
+		try {
+			if (existsSync(path)) compactLedger(path, now, { windowDays: LEDGER_WINDOW_DAYS }, this.#ctx.log);
+		} catch (error) {
+			this.#ctx.log.warn("candidate_pass_failed", { error: String(error) });
 		}
-		if (this.reviewing) return "이미 리뷰 중입니다. 끝나면 결과를 알려 드립니다.";
-		if (this.#ctx.frozen() !== undefined) {
-			this.#ctx.log.info("skill_review_skipped_frozen", { origin: originKey, trigger: "distill" });
-			return "동결 중이라 하지 않았습니다.";
-		}
-		// A channel top-level `!distill` stays on the channel origin, whose session holds none of the thread talks:
-		// refuse an empty digest instead of paying a model turn to review nothing.
-		const sessionDir = this.#ctx.store.getOrigin(originKey)?.sessionDir;
-		const digest = sessionDir === undefined ? "" : await readSessionDigest(sessionDir);
-		if (digest.trim() === "") {
-			return "이 대화방에는 리뷰할 세션 내용이 없습니다. 대화한 스레드 안에서 `!distill`을 보내 주세요.";
-		}
-		if (this.#stopped) return "종료 중이라 스킬 리뷰를 시작할 수 없습니다.";
-		if (this.reviewing) return "이미 리뷰 중입니다. 끝나면 결과를 알려 드립니다.";
-		// !distill is an explicit ask: a no-proposal ending must still reach the thread, not just the log.
-		this.#startSkillReview(originKey, channel, true);
-		return "스킬 리뷰를 시작했습니다. 제안이 있으면 승인 카드로 알립니다.";
-	}
-
-	/** Background review of `sourceOrigin`'s session digest; the caller has checked `#reviewing` and the freeze. */
-	#startSkillReview(sourceOrigin: string, channel: string, announceEmpty = false): void {
-		const store = this.#ctx.store;
-		const adapter = adapterOfConversation(this.#ctx, channel);
-		if (store === undefined || adapter === undefined) return;
-		const origin = store.getOrigin(sourceOrigin);
-		this.#reviewPromise = runSkillReview(
-			{
-				makeDriver: (reviewOrigin, sessionDir) => this.#makeDriver(reviewOrigin, sessionDir),
-				readDigest: async () => (origin?.sessionDir === undefined ? "" : await readSessionDigest(origin.sessionDir)),
-				savePending: (proposals) => savePendingProposals(this.#ctx.options.config.homeDir, proposals, Date.now()),
-				install: async (proposal) => {
-					const revision = installSkill(skillDirOf(proposal.name), proposal, Date.now());
-					if (revision !== undefined)
-						this.#ctx.log.info("skill_revision_saved", { name: proposal.name, revision: basename(revision) });
-					recordOpsChange(this.#ctx.log, this.#ctx.options.config, proposal, Date.now());
-				},
-				profileSyncPending: this.#ctx.options.config.ompProfile !== undefined,
-				requestApproval: (summary) => approvalOf(this.#ctx).request(channel, summary),
-				notify: async (text) => void (await adapter.postNotice(channel, text)),
-				log: this.#ctx.log,
-				now: () => Date.now(),
-			},
-			{
-				sessionDir: sessionDirFor(join(this.#ctx.options.config.homeDir, "sessions"), SKILL_REVIEW_ORIGIN, 1),
-				announceEmpty,
-			},
-		)
-			.catch((error) => this.#ctx.log.warn("skill_review_failed", { error: String(error) }))
-			.finally(() => {
-				this.#reviewPromise = undefined;
-			});
 	}
 }

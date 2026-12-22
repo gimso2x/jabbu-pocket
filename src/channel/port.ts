@@ -1,6 +1,5 @@
 import type { ChatPlatform } from "../core/origin-key";
 import type { CardTone } from "./card";
-import type { ActionSelectMenu } from "./components";
 
 export interface MessageRef {
 	platform: ChatPlatform;
@@ -21,15 +20,12 @@ export interface ActionButton {
 	/** Payload the platform hands back with the click. */
 	value?: string;
 	style?: "primary" | "danger";
-	disabled?: boolean;
 }
 
 export interface OutboundMessage {
 	text: string;
 	/** Buttons under the text. `[]` on an edit removes the buttons an earlier version had. */
 	buttons?: readonly ActionButton[];
-	/** Select menus under/over the text. `[]` on an edit removes menus an earlier version had. */
-	selectMenus?: readonly ActionSelectMenu[];
 	/** One small line under components; a plain message shows it only with components, a card on its own too. */
 	buttonsNote?: string;
 	title?: string;

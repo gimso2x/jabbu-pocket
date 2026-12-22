@@ -79,7 +79,7 @@ export type ClosedLaneMessage = "reopen" | "control" | "question" | "land" | "di
 
 /**
  * What an owner message does in a closed lane's thread: `!reopen` reopens it; a chat command without work in it
- * (`!model`, `!new`, `!queue`, `!thinking`…) keeps its meaning; `머지해` / `폐기해` as the whole message land or
+ * (`!model`, `!new`, `!queue`, `!preset`…) keeps its meaning; `머지해` / `폐기해` as the whole message land or
  * discard the lane — only while its landing is `pending` or `blocked` (`landState`), and never as part of a longer
  * sentence (the code decides, not a model: `머지해 줘`, `머지해야 하나?` are questions); anything else that would
  * reach omp as a prompt — plain text or a `!followup <message>` payload — is a question the lane answers while it

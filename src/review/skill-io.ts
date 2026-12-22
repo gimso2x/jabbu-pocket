@@ -1,7 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { writeExclusiveNoFollow } from "../atomic-write";
 import { acquireLock } from "../lock";
+
+/** Earlier versions of one skill live at `<skills>/<name>/revisions/<time>.md`. */
+export const SKILL_REVISIONS_DIR = "revisions";
 
 export interface SafeSkillPathOpts {
 	requireFile?: boolean;
@@ -20,11 +23,6 @@ export function assertSafeSkillPath(path: string, action: string, opts: SafeSkil
 	return true;
 }
 
-/** Unpredictable temp file path next to `target`. */
-export function stageTempPath(target: string, tag: string): string {
-	return `${target}.${randomUUID()}.${tag}`;
-}
-
 /**
  * The inter-process lock for one skill (`<agent>/.skill_locks/<name>.lock`): next to the skills root, outside the
  * hashed tree, so the lock file itself never shows up in a skill content hash.
@@ -35,8 +33,8 @@ export function skillLockPath(dir: string): string {
 
 /**
  * Runs `fn` holding the skill's inter-process lock (the daemon's `acquireLock`: exclusive create, stale-holder
- * reclaim). The check-backup-write span of an install/rollback and a sync mirror of one skill cannot interleave with
- * another writer of the same skill. Throws `LockHeldError` when another process holds it.
+ * reclaim). The check-backup-write span of a sync mirror of one skill cannot interleave with another writer of it. Throws
+ * `LockHeldError` when another process holds it.
  */
 export function withSkillLock<T>(dir: string, fn: () => T): T {
 	const path = skillLockPath(dir);
@@ -46,5 +44,27 @@ export function withSkillLock<T>(dir: string, fn: () => T): T {
 		return fn();
 	} finally {
 		lock.release();
+	}
+}
+
+/** Copies the skill's current SKILL.md to `revisions/<timestamp>.md` so a sync overwrites a saved copy, not
+ * the only one. Returns the revision path, or undefined when there is nothing to keep (first copy). */
+export function backupSkillRevision(dir: string, now: number): string | undefined {
+	const current = join(dir, "SKILL.md");
+	assertSafeSkillPath(dir, "backup", { requireDir: true });
+	if (!assertSafeSkillPath(current, "backup", { requireFile: true, checkHardLink: true })) return undefined;
+	const revisions = join(dir, SKILL_REVISIONS_DIR);
+	assertSafeSkillPath(revisions, "backup", { requireDir: true });
+	mkdirSync(revisions, { recursive: true, mode: 0o700 });
+	const content = readFileSync(current);
+	const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
+	for (let n = 1; ; n += 1) {
+		const path = join(revisions, n === 1 ? `${stamp}.md` : `${stamp}-${n}.md`);
+		try {
+			writeExclusiveNoFollow(path, content, { mode: 0o600 });
+			return path;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		}
 	}
 }
