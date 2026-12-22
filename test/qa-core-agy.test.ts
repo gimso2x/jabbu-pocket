@@ -20,8 +20,8 @@ import { AgyOmpDriver, type AgyOmpDriverOptions } from "../src/omp/agy-driver";
 import { promptImageBlocks } from "../src/omp/agy-images";
 import {
 	appendTurnChunk,
+	emptyNoticeScan,
 	finalLineQuotaNotice,
-	type NoticeScanState,
 	quotaRetryNotice,
 	resetTurnText,
 } from "../src/omp/agy-notice";
@@ -109,35 +109,33 @@ describe("qa-ab-agy", () => {
 		store.close();
 	});
 
-	test("#31: appendTurnChunk scans 300k chars of small chunks in linear time while still catching split retry notices", () => {
-		const stream = (total: number, newlineEvery: number) => {
-			const state: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
-			const unit = "가".repeat(20);
-			const t0 = performance.now();
-			let chunks = 0;
-			while (state.text.length < total) {
-				expect(
-					appendTurnChunk(state, newlineEvery > 0 && chunks % newlineEvery === newlineEvery - 1 ? "\n" : unit).quota,
-				).toBeUndefined();
-				chunks += 1;
+	test("#31: appendTurnChunk scans 2.4M chars of small chunks in linear time while still catching split retry notices", () => {
+		const unit = "가".repeat(20);
+		/** CPU ms, not elapsed: a busy host's waits do not count. No `expect` per chunk, which would cost more than the scan. */
+		const stream = (first: string, newlineEvery: number) => {
+			const state = emptyNoticeScan();
+			let quotas = 0;
+			const start = process.cpuUsage();
+			appendTurnChunk(state, first);
+			for (let chunks = 1; state.text.length < 2_400_000; chunks += 1) {
+				if (appendTurnChunk(state, chunks % newlineEvery === 0 ? "\n" : unit).quota !== undefined) quotas += 1;
 			}
-			return performance.now() - t0;
+			const { user, system } = process.cpuUsage(start);
+			expect(quotas).toBe(0);
+			return (user + system) / 1000;
 		};
-		// Scale the bound by this machine's own 30k pass instead of a fixed 200 ms. Twenty times the input costs a
-		// linear scan about twenty times and a quadratic one about four hundred; 60× separates them on any disk speed.
-		// A fixed bound failed on slow CI disks (WSL2 measured 251 ms for the 40-chunk pass).
-		for (const newlineEvery of [0, 40]) {
-			const base = stream(30_000, newlineEvery);
-			expect(stream(600_000, newlineEvery)).toBeLessThan(Math.max(base * 60, 800));
-		}
+		// Measured: 3-10 ms here, about 3,000 ms for a scan that reads the accumulated text once per line.
+		expect(stream("", Number.POSITIVE_INFINITY)).toBeLessThan(500);
+		expect(stream("", 40)).toBeLessThan(500);
+		expect(stream("```\n", 40)).toBeLessThan(500);
 
-		const state: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const state = emptyNoticeScan();
 		expect(appendTurnChunk(state, "앞 줄\n⚠️ API error (attempt 1): ")).toEqual({ shown: "앞 줄\n" });
 		expect(appendTurnChunk(state, "RESOURCE_EXHAUSTED (code 429)\n").quota).toBe("RESOURCE_EXHAUSTED (code 429)");
 		resetTurnText(state);
-		expect(state).toEqual({ text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false });
+		expect(state).toEqual(emptyNoticeScan());
 
-		const nbsp: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const nbsp = emptyNoticeScan();
 		expect(appendTurnChunk(nbsp, "앞 줄\n\u00A0⚠️\u00A0API error (attempt 1): ")).toEqual({ shown: "앞 줄\n" });
 		expect(appendTurnChunk(nbsp, "RESOURCE_EXHAUSTED (code 429)\n").quota).toBe("RESOURCE_EXHAUSTED (code 429)");
 	});
@@ -220,29 +218,19 @@ describe("qa-ac-core-agy", () => {
 		);
 
 		// Streaming chunks inside fences never trigger quota cancel and never withhold shown text.
-		const st: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const st = emptyNoticeScan();
 		expect(appendTurnChunk(st, "인용:\n```txt\n").quota).toBeUndefined();
 		const inside = appendTurnChunk(st, `${fakeLine}\n`);
 		expect(inside.quota).toBeUndefined();
 		expect(inside.shown).toContain(fakeLine);
 		expect(appendTurnChunk(st, "```\n정상 결론").quota).toBeUndefined();
 		resetTurnText(st);
-		expect(st).toEqual({ text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false });
+		expect(st).toEqual(emptyNoticeScan());
 
 		// Real unquoted 429 after closing a fence still triggers immediately.
-		const st2: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const st2 = emptyNoticeScan();
 		expect(appendTurnChunk(st2, ["```", fakeLine, "```", ""].join("\n")).quota).toBeUndefined();
 		expect(appendTurnChunk(st2, `⚠️ ${fakeLine}\n`).quota).toBe("RESOURCE_EXHAUSTED (code 429): retry");
-
-		// Large fenced stream stays linear time.
-		const perf: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
-		appendTurnChunk(perf, "```\n");
-		const unit = `${"x".repeat(50)}\n`;
-		const t0 = performance.now();
-		for (let i = 0; i < 4000; i += 1) {
-			expect(appendTurnChunk(perf, unit).quota).toBeUndefined();
-		}
-		expect(performance.now() - t0).toBeLessThan(200);
 	});
 
 	test("들여쓴(4-space/tab) 재시도 알림 줄은 인용된 코드라 한도 전환을 일으키지 않는다", () => {
@@ -254,17 +242,17 @@ describe("qa-ac-core-agy", () => {
 		// An unindented notice still triggers.
 		expect(quotaRetryNotice(fakeLine)).toBe("RESOURCE_EXHAUSTED (code 429): retry");
 		// Streaming: a completed indented line never triggers and stays shown.
-		const quoted: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const quoted = emptyNoticeScan();
 		const done = appendTurnChunk(quoted, `인용:\n    ${fakeLine}\n`);
 		expect(done.quota).toBeUndefined();
 		expect(done.shown).toContain(fakeLine);
 		// A live trailing indented line is shown, not withheld as a pending notice.
-		const live: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const live = emptyNoticeScan();
 		const tail = appendTurnChunk(live, `    ${fakeLine}`);
 		expect(tail.quota).toBeUndefined();
 		expect(tail.shown).toContain(fakeLine);
 		// A real unindented notice still triggers mid-stream.
-		const real: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const real = emptyNoticeScan();
 		expect(appendTurnChunk(real, `⚠️ ${fakeLine}\n`).quota).toBe("RESOURCE_EXHAUSTED (code 429): retry");
 	});
 
