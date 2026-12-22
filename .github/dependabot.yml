@@ -1,5 +1,5 @@
 version: 2
-# Weekly bumps for the pinned actions and the Bun lockfiles (the omp test host fixture included).
+# Weekly bumps for the pinned actions and the Bun lockfile. CI installs the newest omp by itself (ci.yml).
 # No `labels`: the repository has no `dependencies` label, so it would be ignored.
 updates:
   - package-ecosystem: github-actions
@@ -12,13 +12,6 @@ updates:
     open-pull-requests-limit: 5
   - package-ecosystem: bun
     directory: /
-    schedule: { interval: weekly, day: monday }
-    open-pull-requests-limit: 5
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-  - package-ecosystem: bun
-    directory: /test/fixtures/omp-host
     schedule: { interval: weekly, day: monday }
     open-pull-requests-limit: 5
     ignore:

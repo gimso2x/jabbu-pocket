@@ -154,8 +154,8 @@ jobs:
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
 
-  # Real `omp --mode rpc` answered by the scripted mock model: an omp release that breaks the RPC
-  # contract fails here. The prerequisite check fails the job instead of letting the e2e skip.
+  # Real `omp --mode rpc` answered by the scripted mock model, on the newest published omp: a release that breaks
+  # the RPC contract fails here. The prerequisite check fails the job instead of letting the e2e skip.
   e2e-omp-mock:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -168,22 +168,34 @@ jobs:
         run: |
           bash scripts/ci-install-gitleaks.sh "$RUNNER_TEMP/bin"
           echo "JABBU_GITLEAKS=$RUNNER_TEMP/bin/gitleaks" >> "$GITHUB_ENV"
+      - name: Resolve the latest omp version
+        run: |
+          version=$(npm view @oh-my-pi/pi-coding-agent version)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "latest omp version is not an exact x.y.z: '$version'" >&2
+            exit 1
+          fi
+          echo "JABBU_OMP_EXPECT_VERSION=$version" >> "$GITHUB_ENV"
       - id: omp-host-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/jabbu-omp-host-bun
-          key: ${{ runner.os }}-${{ runner.arch }}-omp-host-${{ hashFiles('test/fixtures/omp-host/bun.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-omp-host-${{ env.JABBU_OMP_EXPECT_VERSION }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-omp-host-
-      - name: Install pinned omp test host
+      - name: Install the latest omp test host
         run: |
-          cd test/fixtures/omp-host
-          if ! bun install --frozen-lockfile --cache-dir="$HOME/.cache/jabbu-omp-host-bun"; then
+          dir="$RUNNER_TEMP/omp-host"
+          mkdir -p "$dir"
+          cd "$dir"
+          echo '{"private":true}' > package.json
+          omp="@oh-my-pi/pi-coding-agent@$JABBU_OMP_EXPECT_VERSION"
+          if ! bun add --exact --cache-dir="$HOME/.cache/jabbu-omp-host-bun" "$omp"; then
             echo "::warning::omp-host cache install failed; retrying with a clean cache dir"
-            retry_cache="$(mktemp -d "${RUNNER_TEMP:-/tmp}/omp-host-retry.XXXXXX")"
-            bun install --frozen-lockfile --cache-dir="$retry_cache"
+            retry_cache="$(mktemp -d "$RUNNER_TEMP/omp-host-retry.XXXXXX")"
+            bun add --exact --cache-dir="$retry_cache" "$omp"
           fi
-          echo "JABBU_OMP_EXECUTABLE=$GITHUB_WORKSPACE/test/fixtures/omp-host/node_modules/.bin/omp" >> "$GITHUB_ENV"
+          echo "JABBU_OMP_EXECUTABLE=$dir/node_modules/.bin/omp" >> "$GITHUB_ENV"
       - if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.ref == 'refs/heads/main' && steps.omp-host-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -211,22 +223,34 @@ jobs:
         run: |
           bash scripts/ci-install-gitleaks.sh "$RUNNER_TEMP/bin"
           echo "JABBU_GITLEAKS=$RUNNER_TEMP/bin/gitleaks" >> "$GITHUB_ENV"
+      - name: Resolve the latest omp version
+        run: |
+          version=$(npm view @oh-my-pi/pi-coding-agent version)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "latest omp version is not an exact x.y.z: '$version'" >&2
+            exit 1
+          fi
+          echo "JABBU_OMP_EXPECT_VERSION=$version" >> "$GITHUB_ENV"
       - id: omp-host-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/jabbu-omp-host-bun
-          key: ${{ runner.os }}-${{ runner.arch }}-omp-host-${{ hashFiles('test/fixtures/omp-host/bun.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-omp-host-${{ env.JABBU_OMP_EXPECT_VERSION }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-omp-host-
-      - name: Install pinned omp test host
+      - name: Install the latest omp test host
         run: |
-          cd test/fixtures/omp-host
-          if ! bun install --frozen-lockfile --cache-dir="$HOME/.cache/jabbu-omp-host-bun"; then
+          dir="$RUNNER_TEMP/omp-host"
+          mkdir -p "$dir"
+          cd "$dir"
+          echo '{"private":true}' > package.json
+          omp="@oh-my-pi/pi-coding-agent@$JABBU_OMP_EXPECT_VERSION"
+          if ! bun add --exact --cache-dir="$HOME/.cache/jabbu-omp-host-bun" "$omp"; then
             echo "::warning::omp-host cache install failed; retrying with a clean cache dir"
-            retry_cache="$(mktemp -d "${RUNNER_TEMP:-/tmp}/omp-host-retry.XXXXXX")"
-            bun install --frozen-lockfile --cache-dir="$retry_cache"
+            retry_cache="$(mktemp -d "$RUNNER_TEMP/omp-host-retry.XXXXXX")"
+            bun add --exact --cache-dir="$retry_cache" "$omp"
           fi
-          echo "JABBU_OMP_EXECUTABLE=$GITHUB_WORKSPACE/test/fixtures/omp-host/node_modules/.bin/omp" >> "$GITHUB_ENV"
+          echo "JABBU_OMP_EXECUTABLE=$dir/node_modules/.bin/omp" >> "$GITHUB_ENV"
       - if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.ref == 'refs/heads/main' && steps.omp-host-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
