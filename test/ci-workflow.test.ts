@@ -132,6 +132,27 @@ describe("ci.yml", () => {
 		}
 	});
 
+	test.each(["test", "ci-required"] as const)(
+		"the %s gate script passes only when every job it needs succeeded",
+		(id) => {
+			const job = workflow.jobs[id];
+			const step = job.steps[0];
+			const names = Object.keys(step?.env ?? {});
+			expect(names).toHaveLength(job.needs?.length ?? 0);
+			// GitHub runs a `run` step without `shell` as `bash -e`, which a failure left of `&&` does not stop.
+			expect(step?.shell).toBeUndefined();
+			const exitCode = (results: Record<string, string>): number =>
+				Bun.spawnSync(["bash", "-e", "-c", step?.run ?? ""], { env: { PATH: process.env.PATH, ...results } }).exitCode;
+			const allGreen = Object.fromEntries(names.map((name) => [name, "success"]));
+			expect(exitCode(allGreen)).toBe(0);
+			for (const name of names) {
+				for (const result of ["failure", "cancelled", "skipped"]) {
+					expect(exitCode({ ...allGreen, [name]: result }), `${name}=${result}`).not.toBe(0);
+				}
+			}
+		},
+	);
+
 	test("no path filter: every PR and every main push runs CI", () => {
 		for (const trigger of ["push", "pull_request"] as const) {
 			const config = workflow.on[trigger] as Record<string, unknown>;
@@ -359,10 +380,6 @@ describe("ci.yml", () => {
 			"E2E_RESULT",
 			"DASHBOARD_SMOKE_RESULT",
 		]);
-		expect(required.steps[0]?.run).toContain('test "$TEST_RESULT" = success');
-		expect(required.steps[0]?.run).toContain('test "$STATIC_RESULT" = success');
-		expect(required.steps[0]?.run).toContain('test "$E2E_RESULT" = success');
-		expect(required.steps[0]?.run).toContain('test "$DASHBOARD_SMOKE_RESULT" = success');
 	});
 
 	test("the static job installs temurin 21, runs TLA+ strictly, and caches tla2tools with main-only save", () => {
