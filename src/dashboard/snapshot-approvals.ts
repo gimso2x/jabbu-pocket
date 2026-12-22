@@ -28,36 +28,18 @@ export interface ApprovalInfo {
 
 type ApprovalOutcomeStatus = "approved" | "denied" | "expired" | "replied";
 
-/** Columns the pending and recent approval queries share. */
+/** Columns of the pending approvals query. */
 type ApprovalRow = {
 	approval_id: string;
 	summary: string;
 	created_at: number;
+	expires_at: number;
 	origin_key: string | null;
 	origin_thread_ref: string | null;
 	detail_json: string | null;
 	card_url: string | null;
 	origin_url: string | null;
 };
-
-/** A settled approval, as the 최근 결정 list shows it; the fields it shares with {@link ApprovalInfo} read the same. */
-export interface ApprovalDecision {
-	approvalId: string;
-	summary: string;
-	title: string;
-	status: ApprovalOutcomeStatus;
-	createdAt: string;
-	/** null on a row settled without a time. */
-	decidedAt: string | null;
-	/** Card up to its settling (`decided_at − created_at`, ≥ 0); null without `decidedAt`. */
-	tookMs: number | null;
-	originKey: string | null;
-	originThreadRef: string | null;
-	originLabel: string | null;
-	detail: ApprovalInfo["detail"];
-	cardUrl: string | null;
-	originUrl: string | null;
-}
 
 /** Approvals settled in the last {@link APPROVAL_STATS_DAYS} days, by outcome. */
 export interface ApprovalStats {
@@ -90,7 +72,6 @@ export interface AutoChoices {
 const APPROVAL_STATS_DAYS = 7;
 const AUTO_CHOICE_DAYS = 7;
 const AUTO_CHOICE_LINES = 20;
-const APPROVAL_RECENT = 20;
 
 /** The stored card sections, masked again; null when absent, unparsable or empty. */
 function approvalDetail(json: string | null): ApprovalInfo["detail"] {
@@ -142,7 +123,7 @@ export function readApprovalsSection(
 		iso: (ms: number) => string;
 		channelNames?: Record<string, string>;
 	},
-): { items: ApprovalInfo[]; recent: ApprovalDecision[]; stats: ApprovalStats } {
+): { items: ApprovalInfo[]; stats: ApprovalStats } {
 	const { now, iso, channelNames } = opts;
 	// A daemon still on the old code has not added the dashboard columns yet: read them as NULL.
 	const present = new Set(rows<{ name: string }>(handle, "PRAGMA table_info(approvals)").map((c) => c.name));
@@ -150,7 +131,7 @@ export function readApprovalsSection(
 		.map((c) => (present.has(c) ? c : `NULL AS ${c}`))
 		.join(", ");
 	return {
-		items: rows<ApprovalRow & { expires_at: number }>(
+		items: rows<ApprovalRow>(
 			handle,
 			`SELECT approval_id, summary, created_at, expires_at, origin_key, origin_thread_ref, ${optional} FROM approvals WHERE status = 'pending' ORDER BY created_at`,
 		).map((r): ApprovalInfo => {
@@ -168,29 +149,6 @@ export function readApprovalsSection(
 				originUrl: r.origin_url?.startsWith("https://") ? r.origin_url : null,
 				remainingMs: Math.max(0, r.expires_at - now),
 				originLabel: originLabel(r.origin_key, channelNames),
-			};
-		}),
-		recent: rows<ApprovalRow & { status: ApprovalOutcomeStatus; decided_at: number | null }>(
-			handle,
-			`SELECT approval_id, summary, status, created_at, decided_at, origin_key, origin_thread_ref, ${optional} FROM approvals
-			WHERE status != 'pending' ORDER BY COALESCE(decided_at, created_at) DESC, created_at DESC LIMIT ?`,
-			APPROVAL_RECENT,
-		).map((r): ApprovalDecision => {
-			const summary = redact(r.summary);
-			return {
-				approvalId: r.approval_id,
-				summary,
-				title: approvalTitle(summary),
-				status: r.status,
-				createdAt: iso(r.created_at),
-				decidedAt: r.decided_at === null ? null : iso(r.decided_at),
-				tookMs: r.decided_at === null ? null : Math.max(0, r.decided_at - r.created_at),
-				originKey: r.origin_key,
-				originThreadRef: r.origin_thread_ref,
-				originLabel: originLabel(r.origin_key, channelNames),
-				detail: approvalDetail(r.detail_json),
-				cardUrl: r.card_url?.startsWith("https://") ? r.card_url : null,
-				originUrl: r.origin_url?.startsWith("https://") ? r.origin_url : null,
 			};
 		}),
 		stats: approvalStats(handle, now),

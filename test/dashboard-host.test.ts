@@ -454,7 +454,7 @@ describe("dashboard-p0-upgrade", () => {
 		afterEach(() => clearRemotePeerHealthCache());
 
 		test("buildRemotePeerProbeScript quotes the home and reads lock, heartbeat, db, and sessions", () => {
-			const script = buildRemotePeerProbeScript("/opt/my bot", 1_000);
+			const script = buildRemotePeerProbeScript("/opt/my bot", 1_000, NOW);
 			expect(script.split("\n")[0]).toBe("H='/opt/my bot'");
 			expect(script).toContain("SINCE=1000");
 			expect(script).toContain("jabbu.lock");
@@ -567,7 +567,7 @@ describe("dashboard-p0-upgrade", () => {
 		});
 
 		test("buildRemotePeerProbeScript expands a ~/ home against the remote $HOME", () => {
-			const script = buildRemotePeerProbeScript("~/peer", 1_000);
+			const script = buildRemotePeerProbeScript("~/peer", 1_000, NOW);
 			expect(script.split("\n")[0]).toBe("H='~/peer'");
 			expect(script).toContain('case "$H" in ""|"~") H="$HOME"');
 			// The strip pattern is quoted: an unquoted `${H#~/}` tilde-expands the pattern to `$HOME/` and never strips.
@@ -619,12 +619,12 @@ describe("dashboard-p0-upgrade", () => {
 			const peer = join(home, "peer");
 			mkdirSync(peer, { recursive: true });
 			writeFileSync(join(peer, "sweep-heartbeat"), `ts=${HB_TS} discord=up draining=0\n`);
-			const out = runProbeScript(buildRemotePeerProbeScript("~/peer", 1_000), { home });
+			const out = runProbeScript(buildRemotePeerProbeScript("~/peer", 1_000, NOW), { home });
 			expect(out).toContain(`HB ts=${HB_TS} discord=up draining=0`);
 		});
 
 		test("remote probe script counts only this home's omp sessions", () => {
-			const out = runProbeScript(buildRemotePeerProbeScript("/home/remote/peer", 1_000), {
+			const out = runProbeScript(buildRemotePeerProbeScript("/home/remote/peer", 1_000, NOW), {
 				home: join(tempDir, "home"),
 				psArgs: [
 					"/usr/bin/omp --mode rpc --session-dir /home/remote/peer/sessions/abc",
@@ -663,12 +663,102 @@ describe("dashboard-p0-upgrade", () => {
 			incident("s2", "b", "alerted");
 			incident("s3", "c", "resolved");
 			db.close();
-			const out = runProbeScript(buildRemotePeerProbeScript(peer, 1_000), { home: join(tempDir, "home") });
+			const out = runProbeScript(buildRemotePeerProbeScript(peer, 1_000, NOW), { home: join(tempDir, "home") });
 			// sqlite3's default list separator is `|`; the script must emit the comma form the parser splits on.
 			expect(out).toContain("DB 2,1,1 2");
 			const health = parseRemotePeerProbeOutput("bot-r", "bot-r.host", out, NOW);
 			expect(health.turns24h).toEqual({ answered: 2, open: 1, failed: 1 });
 			expect(health.openAlerts).toBe(2);
+		});
+
+		/** A peer home with a ledger holding two live pending approvals, one expired pending, one approved and one denied. */
+		const peerWithApprovals = (name: string): string => {
+			const peer = join(tempDir, "home", name);
+			mkdirSync(peer, { recursive: true });
+			initStore(join(peer, "jabbu.db"));
+			const db = new Database(join(peer, "jabbu.db"), { strict: true });
+			const rows: Array<[string, string, number]> = [
+				["live-1", "pending", NOW + HOUR],
+				["live-2", "pending", NOW + MINUTE],
+				["overdue", "pending", NOW - MINUTE],
+				["decided", "approved", NOW + HOUR],
+				["refused", "denied", NOW + HOUR],
+			];
+			for (const [id, status, expiresAt] of rows) {
+				db.run(
+					"INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at) VALUES (?, 'C1', ?, 'push', ?, ?, ?)",
+					[`C1:${id}`, id, status, NOW - HOUR, expiresAt],
+				);
+			}
+			db.close();
+			return peer;
+		};
+
+		/** A snapshot of this home plus one same-host and one ssh peer, the ssh side run by a local bash. */
+		const snapshotPeers = async (localHome: string, remoteHome: string): Promise<PeerHealthInfo[]> => {
+			const home = makeHome("jabbu-p0-pending-");
+			try {
+				initStore(join(home.dir, "jabbu.db"));
+				const run: ProcessRunner = async (argv) => {
+					if (argv[0] !== "ssh") return { code: 1, stdout: "", timedOut: false };
+					// ssh hands everything after the host to the remote shell as one command line.
+					const out = Bun.spawnSync(["bash", "-c", argv.slice(argv.indexOf("bot-r.host") + 1).join(" ")], {
+						env: { ...process.env, HOME: join(tempDir, "home") },
+					});
+					return { code: out.exitCode, stdout: out.stdout.toString(), timedOut: false };
+				};
+				const snap = await buildSnapshot(
+					stubSnapshotDeps({
+						homeDir: home.dir,
+						now: () => NOW,
+						run,
+						peers: [{ ...remotePeerOf(localHome), name: "bot-l", ssh: undefined }, remotePeerOf(remoteHome)],
+					}),
+				);
+				if (!snap.peerHealth?.ok) throw new Error("no peerHealth section");
+				return snap.peerHealth.items.filter((peer) => peer.name === "bot-l" || peer.name === "bot-r");
+			} finally {
+				home.remove();
+			}
+		};
+
+		test("a same-host bot and an ssh bot count only pending approvals, rejecting expired, approved and denied ones", async () => {
+			const bots = await snapshotPeers(peerWithApprovals("local"), peerWithApprovals("remote"));
+			expect(bots.map((bot) => [bot.name, bot.pendingApprovals])).toEqual([
+				["bot-l", 2],
+				["bot-r", 2],
+			]);
+		});
+
+		test("a ledger without an approvals table has no pending count and keeps every other value", async () => {
+			const homes = ["local", "remote"].map((name) => {
+				const peer = peerWithApprovals(name);
+				const db = new Database(join(peer, "jabbu.db"), { strict: true });
+				db.run(
+					"INSERT INTO alert_incidents (scope, signature, status, first_at, last_at, alerted_at) VALUES ('s', 'a', 'alerted', ?, ?, ?)",
+					[NOW - HOUR, NOW - MINUTE, NOW - MINUTE],
+				);
+				db.run("DROP TABLE approvals");
+				db.close();
+				return peer;
+			});
+			const bots = await snapshotPeers(homes[0] as string, homes[1] as string);
+			expect(bots).toHaveLength(2);
+			for (const bot of bots) {
+				expect(bot).not.toHaveProperty("pendingApprovals");
+				expect(bot).not.toHaveProperty("error");
+				expect(bot.turns24h).toEqual({ answered: 0, open: 0, failed: 0 });
+				expect(bot.openAlerts).toBe(1);
+			}
+		});
+
+		test("parseRemotePeerProbeOutput takes only a digit APPROVALS line as the pending count", () => {
+			const parse = (line: string) => parseRemotePeerProbeOutput("bot-r", "bot-r.host", `${UP_PROBE}${line}\n`, NOW);
+			expect(parse("APPROVALS 2")).toEqual({ ...UP_HEALTH, pendingApprovals: 2 });
+			expect(parse("APPROVALS 0")).toEqual({ ...UP_HEALTH, pendingApprovals: 0 });
+			for (const line of ["", "APPROVALS", "APPROVALS ERR", "APPROVALS 3x", "APPROVALS -1", "APPROVALS 1.5"]) {
+				expect(parse(line)).toEqual(UP_HEALTH);
+			}
 		});
 
 		test("remote probe script refuses a lock whose pid was reused after the lock was written", () => {
@@ -681,7 +771,7 @@ describe("dashboard-p0-upgrade", () => {
 				);
 			const now = Date.now();
 			const probe = (etimes: string, alivePid = 1234) =>
-				runProbeScript(buildRemotePeerProbeScript(home, 1_000), { home, alivePid, etimes });
+				runProbeScript(buildRemotePeerProbeScript(home, 1_000, NOW), { home, alivePid, etimes });
 			// The holder, started a minute ago and still running: the lock holds.
 			lock(now - 60_000);
 			expect(probe("60")).toContain("LOCK 1");

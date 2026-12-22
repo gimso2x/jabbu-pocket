@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 현황판에 다른 봇의 승인 대기 보이기: `dashboard.peerHomes`의 봇(같은 호스트·ssh)이 승인을 기다리면 "확인 필요"에 `<봇> 승인 N건`이 나옵니다(`peerHealth.items[].pendingApprovals`, 승인 내용은 가져오지 않음). 화면이 읽지 않던 `/api/snapshot`의 `approvals.recent`(끝난 요청 20개)는 없앴습니다. `approvals.items`·`stats`는 그대로입니다.
+
 - 백업을 하루 한 번만: `jabbu-gc.service`의 `Requires=`가 04:30 백업을 04:45에 한 번 더 돌리고 오프사이트에도 다시 올렸습니다. 이제 유닛은 `gc --after-backup`으로 돌아 1시간 이내의 백업이 있으면 그대로 쓰고, 없으면 백업부터 만들며, 백업이 실패하면 아무것도 지우지 않습니다. 손으로 부르는 `jabbu-pocket gc`는 그대로입니다. 설치된 유닛은 `jabbu-gc.service`를 옮겨 두고 `jabbu-pocket units render`와 `systemctl --user daemon-reload`를 실행해야 바뀝니다.
 
 ## 0.2.49 — 2026-12-22
