@@ -87,6 +87,22 @@ describe("classifyLaneCompletion", () => {
 		expect(categories("done", hunk(" const a = b", "-\t* !ok && deny()"))).toEqual([GUARD]);
 	});
 
+	test("a deleted CSS `block` declaration is no guard; a guard on the same line or in a script still is", () => {
+		const GUARD = "guard_deletion_without_adversarial_regression";
+		for (const [file, line] of [
+			["src/a.css", "-.a{display:block}"],
+			["src/a.scss", "-  display: inline-block;"],
+			["src/a.css", "-  margin-block-start: 4px;"],
+			["src/page.html", "-<style>.a { display : block; }</style>"],
+		] as const)
+			expect(categories("done", DIFF(file, line))).toEqual([]);
+		expect(categories("done", DIFF("src/page.html", "-.a{display:block} if (!ok) throw new Error('x');"))).toEqual([
+			GUARD,
+		]);
+		expect(categories("done", DIFF("src/page.html", "-if (bad) block(request);"))).toEqual([GUARD]);
+		expect(categories("done", DIFF("src/a.ts", "-const rule = { display: block };"))).toEqual([GUARD]);
+	});
+
 	test("a deleted source line naming a variable `blocks` is no guard; in a test file it still names a case", () => {
 		const GUARD = "guard_deletion_without_adversarial_regression";
 		const signature = DIFF(
