@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 레인 부모 `[자동 후속]` 검증 영수증 요약: 레인이 끝났을 때 부모 대화로 가는 `[자동 후속]` 알림에 같은 커밋(`meta.sha`)의 검사(`checks`)·독립 리뷰(`review`)·실행 QA(`qa`) 영수증 한 줄을 붙여 중복 재실행을 줄입니다.
+
 - Discord 설정 채널 읽기 불가 게이트·즉시 복구: 읽기 권한 부족 등으로 백필 격리된 설정 채널을 감지하는 `discord_channels_unreadable` 건강 게이트(총 21개)를 추가하고, `jabbu-pocket reload` 실행 시 변경이 없어도 설정 채널의 백필 격리를 바로 해제해 누락 메시지를 다시 읽도록 했습니다.
 
 - RPC 실시간 상태(`todo_updated`·`loop_updated`·`!status`): `eval` 셀·`/todo`·`set_todos`가 보낸 `todo_updated` 이벤트를 진행 상태 메시지에 바로 반영합니다(stall 시계는 연장하지 않음). `loop_updated` 수신 시 `IdleVersion`이 올라가 낡은 settled 스냅샷 오판을 막고, 활성 `/goal`·`/loop`가 있으면 `!status` 대화 상태에 한 줄로 표시합니다.
