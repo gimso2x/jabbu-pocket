@@ -671,7 +671,7 @@ describe("dashboard-p0-upgrade", () => {
 			expect(health.openAlerts).toBe(2);
 		});
 
-		/** A peer home with a ledger holding two live pending approvals, one expired pending and one decided. */
+		/** A peer home with a ledger holding two live pending approvals, one expired pending, one approved and one denied. */
 		const peerWithApprovals = (name: string): string => {
 			const peer = join(tempDir, "home", name);
 			mkdirSync(peer, { recursive: true });
@@ -682,6 +682,7 @@ describe("dashboard-p0-upgrade", () => {
 				["live-2", "pending", NOW + MINUTE],
 				["overdue", "pending", NOW - MINUTE],
 				["decided", "approved", NOW + HOUR],
+				["refused", "denied", NOW + HOUR],
 			];
 			for (const [id, status, expiresAt] of rows) {
 				db.run(
@@ -721,7 +722,7 @@ describe("dashboard-p0-upgrade", () => {
 			}
 		};
 
-		test("a same-host bot and an ssh bot report their pending approvals, expired ones aside", async () => {
+		test("a same-host bot and an ssh bot count only pending approvals, rejecting expired, approved and denied ones", async () => {
 			const bots = await snapshotPeers(peerWithApprovals("local"), peerWithApprovals("remote"));
 			expect(bots.map((bot) => [bot.name, bot.pendingApprovals])).toEqual([
 				["bot-l", 2],
