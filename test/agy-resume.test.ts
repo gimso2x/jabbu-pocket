@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { OWN_ANSWER_LINE, ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import type { AgyAccountEntry, AgyAccountPool } from "../src/omp/agy-account-pool";
-import { stripTrailingQuotaNotice } from "../src/omp/agy-notice";
+import { emptyNoticeScan, stripTrailingQuotaNotice } from "../src/omp/agy-notice";
 import {
 	buildMidTurnResumePrompt,
 	canMidTurnAutoResume,
@@ -240,10 +240,7 @@ function switchTurn(overrides: Partial<ResumeSwitchTurn> = {}): ResumeSwitchTurn
 		midTurnResumes: 0,
 		usage: { calls: 0 },
 		switching: false,
-		text: "",
-		lastNewline: -1,
-		quotaScanFrom: 0,
-		quotaLineDead: false,
+		...emptyNoticeScan(),
 		...overrides,
 	};
 }
