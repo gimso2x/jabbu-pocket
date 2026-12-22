@@ -301,7 +301,7 @@ jobs:
       # already installed, so a second call after dropping a half-registered distribution starts clean.
       - id: wsl
         uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
-        timeout-minutes: 5
+        timeout-minutes: 1
         continue-on-error: true
         with:
           distribution: Ubuntu-24.04
