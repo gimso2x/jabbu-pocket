@@ -50,6 +50,9 @@ const TEST_DECLARATION =
 export const NEGATIVE_TEST = /\b(?:refuses?|rejects?|denies?|blocks?|invalid)|권한 없음|거부/i;
 /** NEGATIVE_TEST for deleted source lines, minus the plural noun "blocks" (a list of text blocks, not a case). */
 const SOURCE_NEGATIVE = /\b(?:refuses?|rejects?|denies?|invalid)|\bblock(?!s\b)|권한 없음|거부/i;
+/** Files that hold CSS, and its declarations that say "block" as a layout keyword (`display: block`, `margin-block:`). */
+const STYLE_EXT = /\.(?:css|scss|html|vue|svelte)$/i;
+const CSS_BLOCK = /\bdisplay\s*:\s*(?:inline-)?block\b|\b[a-z-]*(?:-block|block-)[a-z-]*\s*:/gi;
 /** A script file whose export declarations are public API; re-export lists and other languages are not judged. */
 const EXPORT_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 const EXPORT_DECLARATION =
@@ -313,7 +316,8 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	const deletedGuards = removed.filter((line) => {
 		// Words in a log or message string are no guard; a test's name is its string, so test files keep it.
 		const test = TEST_PATH.test(line.file);
-		const code = test ? (line.code ?? line.text) : withoutStrings(line.code ?? line.text);
+		const source = test ? (line.code ?? line.text) : withoutStrings(line.code ?? line.text);
+		const code = STYLE_EXT.test(line.file) ? source.replace(CSS_BLOCK, "") : source;
 		return GUARD_WORD.test(code) || (test ? NEGATIVE_TEST : SOURCE_NEGATIVE).test(code);
 	});
 	// A guard moved as it was (re-added as code anywhere) or edited in place (same file and hunk; a renamed file's new
