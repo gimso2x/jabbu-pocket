@@ -66,7 +66,7 @@ const COMMON_HEADERS = {
 const PAGE_FILE = new URL("page.html", import.meta.url);
 const PAGE_HEADERS = {
 	"content-security-policy":
-		"default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+		"default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 /** `/` answers with this index unless the client asks for HTML; the endpoint names are relative to the base path, whatever prefix a tunnel adds. */
 const API_INDEX = {
