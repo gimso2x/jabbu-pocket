@@ -350,11 +350,15 @@ describe("floors prompt answer format", () => {
 		expect(claude).not.toContain(ALLOWED);
 	});
 
-	test("the send-file guidance names the conversation thread and the mermaid/SVG/HTML push for every origin with a conversation", () => {
+	test("the send-file guidance names the conversation thread and asks for a PNG, HTML as the fallback, in both languages", () => {
 		for (const originKey of [undefined, ORIGIN] as const) {
-			const prompt = buildFloorsPrompt("/s", originKey);
-			expect(prompt).toContain("지금 대화로 올린다");
-			expect(prompt).toContain("mermaid·SVG·HTML");
+			const korean = buildFloorsPrompt("/s", originKey);
+			expect(korean).toContain("지금 대화로 올린다");
+			const english = buildFloorsPrompt("/s", originKey, false, false, {}, true, "en");
+			for (const prompt of [korean, english]) {
+				expect(prompt).toMatch(/PNG[^\n]*HTML/); // PNG first, HTML as the fallback on the same line
+				expect(prompt).not.toMatch(/mermaid[·/]SVG[·/]HTML/);
+			}
 		}
 		// A monitor session has no conversation and no upload tool (qa-j #47).
 		expect(buildFloorsPrompt("/s", "monitor/3")).not.toContain("지금 대화로 올린다");
@@ -1051,18 +1055,55 @@ describe("host tools", () => {
 		expect(() => readUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
 	});
 
-	test("readUploadable refuses a hard link when a protected directory is too big to scan (r24 safety F6)", () => {
-		const deps = { homeDir, workspaceDir, userHome };
-		const big = join(homeDir, "secrets", "big");
-		mkdirSync(big, { recursive: true });
-		for (let i = 0; i < 2001; i++) writeFileSync(join(big, `decoy-${String(i).padStart(4, "0")}.txt`), "decoy\n");
-		// The link target is outside every protected directory: the refusal comes from the exhausted scan alone
-		// (with more than 2,000 files, some entry is always left unscanned, whatever the readdir order).
-		const outside = join(workspaceDir, "outside.txt");
-		writeFileSync(outside, "ordinary\n");
-		const link = join(workspaceDir, "outside-link.txt");
-		linkSync(outside, link);
-		expect(() => readUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
+	describe("readUploadable: how many protected files the hard-link check walks", () => {
+		const decoys = (count: number) => {
+			const big = join(homeDir, "secrets", "big");
+			mkdirSync(big, { recursive: true });
+			for (let i = 0; i < count; i++) writeFileSync(join(big, `decoy-${i}.txt`), "decoy\n");
+		};
+		/** A file outside every protected directory with a second name, as package managers leave them. */
+		const outsideLink = () => {
+			const outside = join(workspaceDir, "outside.txt");
+			writeFileSync(outside, "ordinary\n");
+			const link = join(workspaceDir, "outside-link.txt");
+			linkSync(outside, link);
+			return link;
+		};
+
+		test("an outside hard link uploads past 2,001 protected files under the operating limit", () => {
+			decoys(2001);
+			const link = outsideLink();
+			expect(readUploadable(link, { homeDir, workspaceDir, userHome }).path).toBe(link);
+		});
+
+		test("still refuses a hard link to a protected file whose directory holds more than 2,000 files", () => {
+			decoys(2001);
+			const link = join(workspaceDir, "harmless.txt");
+			linkSync(join(homeDir, "secrets", "big", "decoy-0.txt"), link);
+			expect(() => readUploadable(link, { homeDir, workspaceDir, userHome })).toThrow(
+				"upload refused: hard link to a file in a protected directory",
+			);
+		});
+
+		test("refuses an outside hard link past the limit, saying the directory is too big to check", () => {
+			decoys(4);
+			const link = outsideLink();
+			expect(() => readUploadable(link, { homeDir, workspaceDir, userHome, hardLinkScanFiles: 3 })).toThrow(
+				"upload refused: too many files in a protected directory to check this hard link",
+			);
+		});
+
+		test("a real match in a later directory wins over an earlier one that exhausted the limit", () => {
+			decoys(4); // under secrets, the first protected directory
+			mkdirSync(join(userHome, ".ssh"), { recursive: true });
+			const key = join(userHome, ".ssh", "key.txt");
+			writeFileSync(key, "plain private material, no token shapes\n");
+			const link = join(workspaceDir, "harmless.txt");
+			linkSync(key, link);
+			expect(() => readUploadable(link, { homeDir, workspaceDir, userHome, hardLinkScanFiles: 3 })).toThrow(
+				"upload refused: hard link to a file in a protected directory",
+			);
+		});
 	});
 
 	test.skipIf(process.platform !== "linux")(
