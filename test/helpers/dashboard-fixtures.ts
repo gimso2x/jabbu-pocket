@@ -62,7 +62,6 @@ export function liveSnapshot(
 		approvals: {
 			ok: true,
 			stats: { days: 7, approved: 0, denied: 0, expired: 0, replied: 0, medianAnswerMs: null },
-			recent: [],
 			items: [],
 		},
 		monitors: { ok: true, items: [] },

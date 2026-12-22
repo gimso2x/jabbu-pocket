@@ -244,7 +244,7 @@ function botBlock(bots) {
 	if (!bots.ok) return block("봇", null, note("읽지 못함"));
 	const rows = bots.items.map((p) => {
 		const bad = !p.running || p.discord === "down" || p.error !== undefined;
-		const warn = p.openAlerts > 0 || p.turns24h?.failed > 0 || p.draining === true;
+		const warn = p.openAlerts > 0 || p.pendingApprovals > 0 || p.turns24h?.failed > 0 || p.draining === true;
 		const failed = p.turns24h?.failed > 0 ? ` · 실패 ${p.turns24h.failed}` : "";
 		const info = [
 			p.host ? `@${p.host}` : "",
@@ -304,11 +304,16 @@ function draw(s) {
 	const column = (name) => threads.filter((t) => t.column === name);
 	const bots = s.peerHealth?.ok ? s.peerHealth.items : [];
 	const up = s.daemon.ok && s.daemon.running;
+	// The snapshot lists this bot as "본 봇" when it has no display name, and leaves `botName` out.
+	const own = s.botName ?? "본 봇";
+	const others = bots.filter((b) => b.name !== own);
 	const need = [
 		...(up ? [] : [["데몬이 꺼져 있음", "", null]]),
-		...bots.filter((b) => b.name !== s.botName && !b.running)
+		...others.filter((b) => !b.running)
 			.map((b) => [`${b.name} 응답 없음`, b.host || "", null, "is-danger"]),
 		...items(s.approvals).map((a) => [a.summary.split("\n")[0], "답 기다림", link(a.originThreadRef, a.originKey), "is-warning"]),
+		...others.filter((b) => b.pendingApprovals > 0)
+			.map((b) => [`${b.name} 승인 ${b.pendingApprovals}건`, "답 기다림", null, "is-warning"]),
 		...column("attention").map((t) =>
 			[t.title, `멈춤 · ${dur(Date.now() - Date.parse(t.updatedAt))}`, link(t.threadRef, t.originKey), "is-warning"]),
 		...items(s.alerts).filter((a) => a.gateState === "open").map((a) => [a.scope, "경보", null, "is-danger"]),
