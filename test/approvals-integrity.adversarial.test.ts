@@ -34,6 +34,7 @@ import { normalizeIncidentError } from "../src/store/incidents";
 import { ManualTimers } from "./helpers/approval-timers";
 import { CHANNEL, hasButtons, OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
+import { cpuNow } from "./helpers/cpu-time";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { FakeClock } from "./helpers/fake-clock";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -1403,11 +1404,11 @@ describe("review-integrity-redact.adversarial", () => {
 
 		test("huge diffs classify quickly and CRLF content lines still match", () => {
 			const many = Array.from({ length: 200_000 }, (_, i) => `+export const v${i} = ${i};`);
-			const started = performance.now();
+			const started = cpuNow();
 			expect(cats("bun test 통과", DIFF("src/big.ts", ...many))).toEqual([]);
-			expect(performance.now() - started).toBeLessThan(5_000);
+			expect(cpuNow() - started).toBeLessThan(5_000);
 			expect(cats("done", DIFF("src/a.ts", "+// TODO: crlf\r"))).toEqual(["unfinished_work_marker"]);
-		});
+		}, 60_000);
 	});
 
 	// ---------------------------------------------------------------------------
@@ -1556,12 +1557,12 @@ describe("review-integrity-redact.adversarial", () => {
 			const filler = "lorem ipsum dolor sit amet, consectetur adipiscing elit 0123456789\n";
 			const text = `${filler.repeat(40_000)}${TOKEN}\n${filler.repeat(10)}`;
 			expect(text.length).toBeGreaterThan(2_500_000);
-			const started = performance.now();
+			const started = cpuNow();
 			const out = redact(text);
-			const elapsed = performance.now() - started;
+			const elapsed = cpuNow() - started;
 			expect(out.includes(TOKEN)).toBe(false);
 			expect(out.includes(REDACTED)).toBe(true);
 			expect(elapsed).toBeLessThan(15_000);
-		});
+		}, 60_000);
 	});
 });

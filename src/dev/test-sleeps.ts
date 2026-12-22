@@ -1,7 +1,10 @@
-// 테스트에 새로 들어오는 고정 sleep을 걸러낸다.
+// 테스트에 새로 들어오는 고정 sleep과 벽시계 예산(`expect(performance.now() - t).toBeLess…`)을 걸러낸다.
 export type SleepHit = { file: string; line: number; text: string };
 
 const SLEEP_OK = /\/\/\s*sleep-ok:\s*\S/;
+/** 동기 계산의 상한은 `cpuNow()`로 잰다. 기다림 자체를 재는 시험만 표지를 붙인다. */
+const WALL_BUDGET = /\b(?:performance|Date)\.now\(\)\s*-\s*\w+\s*\)\s*\.toBeLess/;
+const WALL_OK = /\/\/\s*wall-ok:\s*\S/;
 const NUM = String.raw`(?:0[xX][\da-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?|\.\d[\d_]*)`;
 const BUN_SLEEP = new RegExp(String.raw`\bBun\.sleep(?:Sync)?\s*\(\s*(${NUM})\s*[,)]`, "g");
 const SET_TIMEOUT = new RegExp(String.raw`\b(?:setTimeout|setInterval)\s*\([\s\S]*,\s*(${NUM})\s*[,)]`);
@@ -24,6 +27,8 @@ export function unjustifiedSleeps(diff: string): SleepHit[] {
 			[line, prev, span] = [Number(/^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw)?.[1] ?? line), "", ""];
 		} else if (raw.startsWith("+")) {
 			const text = raw.slice(1);
+			if (target && WALL_BUDGET.test(codeOnly(text)) && !WALL_OK.test(text) && !WALL_OK.test(prev))
+				hits.push({ file, line, text });
 			if (target && !SLEEP_OK.test(text) && !SLEEP_OK.test(prev)) span = span === "" ? text : `${span}\n${text}`;
 			else span = "";
 			const code = codeOnly(span);
@@ -57,7 +62,9 @@ if (import.meta.main) {
 	const hits = unjustifiedSleeps(diff.stdout.toString());
 	for (const h of hits) console.log(`${h.file}:${h.line}: ${h.text.trim()}`);
 	if (hits.length > 0) {
-		console.error(`[test-sleeps] 고정 sleep ${hits.length}건 추가됨. '// sleep-ok: <이유>' 또는 이벤트 대기 사용.`);
+		console.error(
+			`[test-sleeps] 고정 sleep·벽시계 예산 ${hits.length}건 추가됨. sleep은 이벤트 대기나 '// sleep-ok: <이유>', 동기 계산 상한은 test/helpers/cpu-time.ts의 cpuNow()나 '// wall-ok: <이유>' 사용.`,
+		);
 		process.exit(1);
 	}
 }

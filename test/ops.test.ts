@@ -72,6 +72,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
+import { cpuNow } from "./helpers/cpu-time";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
@@ -2797,9 +2798,9 @@ describe("jabbu-pocket gc: closed lane origins", () => {
 describe("normalizeIncidentError linear-time scan", () => {
 	test("stays linear on long digit runs and keeps its output", () => {
 		const timed = (n: number): number => {
-			const start = performance.now();
+			const start = cpuNow();
 			normalizeIncidentError("1".repeat(n));
-			return performance.now() - start;
+			return cpuNow() - start;
 		};
 		expect(["timeout after 603s", "timeout after 611s", "code 42"].map(normalizeIncidentError)).toEqual([
 			"timeout after N",

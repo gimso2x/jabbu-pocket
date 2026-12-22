@@ -13,6 +13,7 @@ import {
 	truncateUtf8,
 } from "../src/redact";
 import { maskHomePath } from "../src/redact-home";
+import { cpuNow } from "./helpers/cpu-time";
 
 describe("redact", () => {
 	test.each([
@@ -380,9 +381,9 @@ describe("redact on a long unbroken run", () => {
 	test("a long run of scheme-like characters is masked in linear time and a real URL password still is", () => {
 		// Before the scheme match was anchored at the start of its run, every word boundary in the run rescanned the rest of it: ~21 s at 400 KB.
 		const run = "a-".repeat(200_000);
-		const start = performance.now();
+		const start = cpuNow();
 		expect(redact(run)).toBe(run);
-		expect(performance.now() - start).toBeLessThan(2_000);
+		expect(cpuNow() - start).toBeLessThan(2_000);
 		const password = "hunter2-correct-horse-9";
 		expect(redact(`${run} https://deploy:${password}@git.example.com/o/r.git`)).toBe(
 			`${run} https://deploy:${REDACTED}@git.example.com/o/r.git`,
@@ -583,12 +584,12 @@ describe("maskPersonal", () => {
 	});
 
 	test("a long unbroken run takes linear time", () => {
-		const started = performance.now();
+		const started = cpuNow();
 		for (const text of ["a".repeat(300_000), `${"1".repeat(300_000)}@`, "-.".repeat(150_000), "a@".repeat(150_000)]) {
 			expect(maskPersonal(text)).toBe(text);
 		}
 		// The regex it replaced took about 6s for the first input alone on this size class.
-		expect(performance.now() - started).toBeLessThan(3000);
+		expect(cpuNow() - started).toBeLessThan(3000);
 	});
 });
 

@@ -45,6 +45,7 @@ import { injectTargetLine } from "../src/safety/inject-target";
 import { skillMapFile } from "../src/safety/prompt-files";
 import { LANES_DDL } from "../src/store/db-schema";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { cpuNow } from "./helpers/cpu-time";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
@@ -1066,12 +1067,12 @@ describe("skill-map", () => {
 				minutes: 10,
 			};
 			const runs = Array.from({ length: 100_000 }, () => run);
-			const started = Date.now();
+			const started = cpuNow();
 			const cells = aggregateSkillRuns(runs);
-			expect(Date.now() - started).toBeLessThan(5000);
+			expect(cpuNow() - started).toBeLessThan(5000);
 			expect(cells).toHaveLength(1);
 			expect(cells[0]).toMatchObject({ runs: 100_000, clean: 100_000, medianMinutes: 10 });
-		});
+		}, 60_000);
 
 		test("the period filter drops work that ended before the window", () => {
 			const meta = { tier: "middle", risk: "L1", land: { state: "landed" } };

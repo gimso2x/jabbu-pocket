@@ -11,6 +11,7 @@ import { isProceduralInterim } from "../src/omp/interim-speech";
 import type { ApprovalDetail } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES, type HandoffVerdict, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { backgroundResumeLine } from "../src/safety/prompt";
+import { cpuNow } from "./helpers/cpu-time";
 
 describe("handoff-risk", () => {
 	/** A GitHub account name, put together at run time so the public core carries no account literal. */
@@ -28,9 +29,9 @@ describe("handoff-risk", () => {
 		const fastest = (text: string): number => {
 			let best = Number.POSITIVE_INFINITY;
 			for (let run = 0; run < 3; run++) {
-				const started = performance.now();
+				const started = cpuNow();
 				scanHandoffBrief(text);
-				best = Math.min(best, performance.now() - started);
+				best = Math.min(best, cpuNow() - started);
 			}
 			return best;
 		};
@@ -516,11 +517,11 @@ describe("handoff-risk", () => {
 		});
 
 		test("#101 repeated git -C stays fast", () => {
-			const started = performance.now();
+			const started = cpuNow();
 			expect(scanHandoffBrief("git -C ".repeat(Math.floor(HANDOFF_SCAN_BYTES / 7))).verdict).toBe("clear");
 			// The old nested option group took about 30s here; the bound only catches a return of that blow-up.
-			expect(performance.now() - started).toBeLessThan(5000);
-		});
+			expect(cpuNow() - started).toBeLessThan(5000);
+		}, 60_000);
 
 		test("#41 #97 #103 #104 checkout, restore and switch forms that discard the work tree", () => {
 			highRisk(
@@ -1333,9 +1334,9 @@ describe("safety-regressions", () => {
 			["nice -n 1", `${fill("nice -n 1 ")}ls`],
 			["sudo -u ;", `${fill("sudo -u ; ")}ls`],
 		])("64KB of %s stays fast and is not high risk", (_name, brief) => {
-			const started = performance.now();
+			const started = cpuNow();
 			const result = scanHandoffBrief(brief);
-			expect(performance.now() - started).toBeLessThan(1000);
+			expect(cpuNow() - started).toBeLessThan(1000);
 			expect(result.verdict).not.toBe("high_risk");
 		});
 

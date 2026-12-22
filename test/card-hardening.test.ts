@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { chartToAscii, tableToAscii, validateCard } from "../src/channel/card";
 import { graphIssues, repeatIssues, reservedIds } from "../src/channel/card-graph";
+import { cpuNow } from "./helpers/cpu-time";
 
 const el = (type: string, props: Record<string, unknown> = {}, children: string[] = []) => ({ type, props, children });
 const chartSpec = (extra: Record<string, unknown>, type = "bar"): string =>
@@ -85,9 +86,9 @@ describe("chartToAscii", () => {
 
 describe("validateCard repeat expansion limit", () => {
 	const run = (spec: unknown) => {
-		const start = performance.now();
+		const start = cpuNow();
 		const result = validateCard(JSON.stringify(spec));
-		return { result, ms: performance.now() - start, issues: result.ok ? [] : result.issues };
+		return { result, ms: cpuNow() - start, issues: result.ok ? [] : result.issues };
 	};
 	const repeatEl = (statePath: unknown, children: string[]) => ({
 		type: "Card",
@@ -164,7 +165,7 @@ describe("validateCard repeat expansion limit", () => {
 			[50, 50],
 			[100, 20],
 		] as const) {
-			const start = performance.now();
+			const start = cpuNow();
 			const issues = repeatIssues({
 				root: "outer",
 				elements: {
@@ -175,7 +176,7 @@ describe("validateCard repeat expansion limit", () => {
 				state: { rows: Array.from({ length: rows }, () => ({ cells: new Array(cells).fill(0) })) },
 			});
 			expect(issues).toEqual([]);
-			expect(performance.now() - start).toBeLessThan(1000);
+			expect(cpuNow() - start).toBeLessThan(1000);
 		}
 	});
 

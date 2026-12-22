@@ -26,6 +26,7 @@ import { freezePath, readFreeze, writeFreeze } from "../src/ops/freeze";
 import { collectGates, GATE_NAMES, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { turnCapWarnText, usd } from "../src/turn/turn-cap";
+import { cpuNow } from "./helpers/cpu-time";
 import { makeRepo } from "./helpers/git-fixtures";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
@@ -355,7 +356,7 @@ test("a hard link at FROZEN.tmp keeps its other name's content", () => {
 
 test("joinLines collapses newlines and handles 64KB of spaces within 50ms", () => {
 	expect(joinLines("a\n  b  \nc")).toBe("a b c");
-	const started = performance.now();
+	const started = cpuNow();
 	joinLines(`a${" ".repeat(64_000)}b`);
-	expect(performance.now() - started).toBeLessThan(50);
+	expect(cpuNow() - started).toBeLessThan(50);
 });

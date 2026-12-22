@@ -29,6 +29,7 @@ import { QuotaRecoveryTracker } from "../src/ops/quota-recovery";
 import { executeQuotaReset } from "../src/ops/quota-reset";
 import { redact } from "../src/redact";
 import { discordBinding, GUILD, makeHome, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
+import { cpuNow } from "./helpers/cpu-time";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver } from "./helpers/fake-driver";
@@ -448,9 +449,9 @@ describe("quadratic input (qa-z #30, #33, #34)", () => {
 	const SIZE = 65_536;
 	const table = (cell: string): string => `| a | b |\n|---|---|\n| x | ${cell} |`;
 	const elapsed = (run: () => unknown): number => {
-		const start = performance.now();
+		const start = cpuNow();
 		run();
-		return performance.now() - start;
+		return cpuNow() - start;
 	};
 
 	test.each(["<!a", "<#1|", "<http:a", "<https://x|"])(

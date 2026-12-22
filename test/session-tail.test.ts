@@ -43,6 +43,7 @@ import { scanLinesBackward } from "../src/omp/tail-scan";
 import { isRecord } from "../src/omp/type-guards";
 import { readSessionTailLines, readSessionTailLinesSync } from "../src/turn/session-tail";
 import { jsonlRecords, num, summarizeSessionFiles, USAGE_NEEDLE, usageOf } from "../src/turn/usage";
+import { cpuNow } from "./helpers/cpu-time";
 import { jsonl, skillEntry, withNotices } from "./helpers/skill-entries";
 
 describe("session-tail", () => {
@@ -416,9 +417,9 @@ describe("trace-jsonl-stream", () => {
 		const time = (read: () => unknown) => {
 			read(); // warm the cache and the JIT
 			const samples = [0, 1, 2].map(() => {
-				const start = performance.now();
+				const start = cpuNow();
 				read();
-				return performance.now() - start;
+				return cpuNow() - start;
 			});
 			samples.sort((a, b) => a - b);
 			return samples[1] ?? 0;

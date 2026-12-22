@@ -3,6 +3,7 @@ import { findLinkSpans } from "../src/channel/fence";
 import { clampFenceRuns, outsideCode } from "../src/discord/code-spans";
 import { mrkdwnToDiscord } from "../src/discord/format";
 import { closerCheck } from "../src/discord/opener-count";
+import { cpuNow } from "./helpers/cpu-time";
 
 /**
  * Direct coverage for the code-span scanner behind `format.ts`: what it calls
@@ -125,9 +126,9 @@ describe("URL tail with a span closer", () => {
 
 	test("a 128KB body of such URLs converts in linear time", () => {
 		const n = Math.ceil(131072 / unit.length);
-		const started = performance.now();
+		const started = cpuNow();
 		const out = mrkdwnToDiscord(unit.repeat(n));
-		const elapsed = performance.now() - started;
+		const elapsed = cpuNow() - started;
 		expect(out).toBe(mrkdwnToDiscord(unit).repeat(n));
 		expect(elapsed).toBeLessThan(1000);
 	});
@@ -149,8 +150,8 @@ describe("findLinkSpans URL bound", () => {
 
 	test("1MB of unclosed link openers is scanned in linear time", () => {
 		const text = "[a](".repeat(262144);
-		const started = performance.now();
+		const started = cpuNow();
 		expect(findLinkSpans(text)).toEqual([]);
-		expect(performance.now() - started).toBeLessThan(1000);
+		expect(cpuNow() - started).toBeLessThan(1000);
 	});
 });

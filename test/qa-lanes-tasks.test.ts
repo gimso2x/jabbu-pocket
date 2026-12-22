@@ -43,6 +43,7 @@ import { installSkill, rollbackSkill, type SkillProposal } from "../src/review/s
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
+import { cpuNow } from "./helpers/cpu-time";
 import type { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { ROOMY_STATFS } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
@@ -90,9 +91,9 @@ const ownerChannels = (transport: FakeDiscordTransport) =>
 
 test("#39: guardCode handles deep unclosed templates linearly without stack overflow", () => {
 	const nasty = "`${".repeat(10_000);
-	const t0 = performance.now();
+	const t0 = cpuNow();
 	const actual = guardCode(nasty);
-	expect(performance.now() - t0).toBeLessThan(200);
+	expect(cpuNow() - t0).toBeLessThan(200);
 	expect(actual).toBe(nasty);
 	const dollar = "$";
 	const interp = (expr: string) => `${dollar}{${expr}}`;
@@ -103,14 +104,14 @@ test("#39: guardCode handles deep unclosed templates linearly without stack over
 
 test("#41: checkSignalsOf and withoutCheckTail stay linear on repeated [check: inputs", () => {
 	const repeatedOpen = "[check: ".repeat(10_000);
-	const t0 = performance.now();
+	const t0 = cpuNow();
 	expect(() => checkSignalsOf(repeatedOpen)).toThrow(SignalSyntaxError);
 	expect(checkSignalsOf(`${repeatedOpen}] tail`)).toEqual([]);
 	expect(withoutCheckTail(`${repeatedOpen}] tail`)).toBe(`${repeatedOpen}] tail`);
 	expect(checkSignalsOf(`${repeatedOpen}] [foo]`)).toEqual([]);
 	expect(withoutCheckTail(`${repeatedOpen}] [foo]`)).toBe(`${repeatedOpen}] [foo]`);
 	expect(() => checkSignalsOf(`[check: ${"[".repeat(10_000)}]`)).toThrow(SignalSyntaxError);
-	expect(performance.now() - t0).toBeLessThan(200);
+	expect(cpuNow() - t0).toBeLessThan(200);
 
 	expect(parseChecks('say "hello [check: file a]" [check: file b]')).toEqual([{ kind: "file", path: "b" }]);
 	expect(checkSignalsOf('[check: command ["grep","[check:"]]')).toEqual(['command ["grep","[check:"]']);
@@ -132,12 +133,12 @@ describe("qa-ac-lanes-tasks-ops", () => {
 	test("#20: parseLaneTrigger와 laneTriggerRefusal은 긴 공백·@ 반복 입력에서도 선형 시간(<50ms)이다", () => {
 		const nastySpaces = `작업: t${" ".repeat(40_000)}y`;
 		const nastyAts = `작업: t${" @".repeat(20_000)}y`;
-		const t0 = performance.now();
+		const t0 = cpuNow();
 		expect(parseLaneTrigger(nastySpaces)).toBeUndefined();
 		expect(laneTriggerRefusal(nastySpaces)).toBeUndefined();
 		expect(parseLaneTrigger(nastyAts)).toBeUndefined();
 		expect(laneTriggerRefusal(nastyAts)).toBeUndefined();
-		expect(performance.now() - t0).toBeLessThan(50);
+		expect(cpuNow() - t0).toBeLessThan(50);
 
 		expect(parseLaneTrigger("작업: 제목 @/tmp/repo 브리프\n둘째 줄")).toEqual({
 			title: "제목",
@@ -478,12 +479,12 @@ describe("qa-y 41: core.fileMode=false", () => {
 describe("qa-aa 27: trigger regex", () => {
 	test("a long run of blanks after `작업:` that never becomes a trigger is refused in linear time", () => {
 		const blanks = " ".repeat(4_000);
-		const start = performance.now();
+		const start = cpuNow();
 		// No path, a path glued to the title, a path on the next line: each took seconds with the title group `(.+?)`.
 		for (const text of [`작업:${blanks}@x`, `작업:${blanks}x@/p`, `작업:${blanks}x\n @/p`]) {
 			expect(parseLaneTrigger(text)).toBeUndefined();
 		}
-		expect(performance.now() - start).toBeLessThan(1_000);
+		expect(cpuNow() - start).toBeLessThan(1_000);
 	});
 
 	test("leading blanks and a no-break space before the title still parse", () => {

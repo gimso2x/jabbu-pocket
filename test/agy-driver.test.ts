@@ -19,6 +19,7 @@ import {
 import { turnAnswerParts } from "../src/omp/answers";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
 import { redact } from "../src/redact";
+import { cpuNow } from "./helpers/cpu-time";
 import { until } from "./helpers/process-wait";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
@@ -3246,10 +3247,10 @@ describe("appendTurnChunk quota-line scan", () => {
 		const state = fresh();
 		appendTurnChunk(state, "API error (attempt ");
 		let quota: string | undefined;
-		const start = performance.now();
+		const start = cpuNow();
 		for (let i = 0; i < 10000; i += 1) quota ??= appendTurnChunk(state, String(i % 10)).quota;
 		expect(quota).toBeUndefined();
-		expect(performance.now() - start).toBeLessThan(500);
+		expect(cpuNow() - start).toBeLessThan(500);
 		expect(state.quotaLineDead).toBe(true);
 
 		const long = fresh();

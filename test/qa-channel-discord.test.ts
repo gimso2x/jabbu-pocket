@@ -25,6 +25,7 @@ import type { DiscordAttachment, DiscordHandlers, DiscordMessageEvent } from "..
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { OWNER } from "./helpers/bot-home";
+import { cpuNow } from "./helpers/cpu-time";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import {
 	createDiscordRecoveryAdapter,
@@ -185,9 +186,9 @@ describe("qa-ab Discord·백필·카드·서식·선택지 수정", () => {
 		const input = "````\n```\n*bold* &lt;@U1&gt;\n```\n````\noutside *bold* and ``*kept*``";
 		expect(mrkdwnToDiscord(input)).toBe("````\n```\n*bold* &lt;@U1&gt;\n```\n````\noutside **bold** and ``*kept*``");
 		const bigUnclosed = "`x ".repeat(22_000);
-		const t0 = performance.now();
+		const t0 = cpuNow();
 		outsideCode(bigUnclosed, (s) => s);
-		expect(performance.now() - t0).toBeLessThan(200);
+		expect(cpuNow() - t0).toBeLessThan(200);
 	});
 
 	test("#26: originKeyForMessage keeps channel root !home on the channel origin", () => {
@@ -325,10 +326,10 @@ describe("qa-ac channel·discord 수정", () => {
 	test("#13: splitCards가 닫힌·미닫힌 ```copy 펜스 수천 개를 선형 시간에 처리한다", () => {
 		const closed = Array.from({ length: 5000 }, () => "```copy\nhello\n```").join("\n");
 		const unclosed = Array.from({ length: 5000 }, () => "```copy\nhello").join("\n");
-		const t0 = performance.now();
+		const t0 = cpuNow();
 		expect(splitCards(closed)).toHaveLength(5000);
 		expect(splitCards(unclosed)).toHaveLength(1);
-		expect(performance.now() - t0).toBeLessThan(150);
+		expect(cpuNow() - t0).toBeLessThan(150);
 	});
 
 	test("#14: cardRuns가 수십만 개 카드 이슈에서도 RangeError 없이 상한(50)만 수집한다", () => {
@@ -806,9 +807,9 @@ describe("qa-ad-channel-discord", () => {
 
 			for (const unit of ["[a](", "[a [b ", "[[[["]) {
 				const hostile = unit.repeat(Math.ceil(65_536 / unit.length));
-				const t0 = performance.now();
+				const t0 = cpuNow();
 				findLinkSpans(hostile, 0);
-				expect(performance.now() - t0).toBeLessThan(100);
+				expect(cpuNow() - t0).toBeLessThan(100);
 			}
 		});
 

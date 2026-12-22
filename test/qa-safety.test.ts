@@ -19,6 +19,7 @@ import { type PersonaFiles, spawnSystemPrompt } from "../src/safety/prompt";
 import type { LaneRow } from "../src/store/lane-rows";
 import { oneLine } from "../src/wiki/notes";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
+import { cpuNow } from "./helpers/cpu-time";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -77,9 +78,9 @@ describe("qa-ab-handoff-risk", () => {
 			["service_control"],
 		);
 
-		const t0 = performance.now();
+		const t0 = cpuNow();
 		expect(scanHandoffBrief(`sudo ${"-u ".repeat(30)}ls`).verdict).toBe("clear");
-		expect(performance.now() - t0).toBeLessThan(500);
+		expect(cpuNow() - t0).toBeLessThan(500);
 	});
 
 	test("#17: $PWD and braced PWD under bot home or subdirs trigger secret_path without false positives", () => {
@@ -153,9 +154,9 @@ describe("qa-ac-handoff-risk", () => {
 			`timeout ${"-k ".repeat(30)}ls`,
 			`exec ${"-a ".repeat(30)}ls`,
 		];
-		const t0 = performance.now();
+		const t0 = cpuNow();
 		for (const input of inputs) expect(scanHandoffBrief(input).verdict).toBe("clear");
-		expect(performance.now() - t0).toBeLessThan(200);
+		expect(cpuNow() - t0).toBeLessThan(200);
 	});
 });
 
@@ -169,9 +170,9 @@ describe("qa-ad-handoff-risk", () => {
 		const worst = `systemctl${" --x".repeat(500)} status`;
 		// JIT 웜업 뒤 측정해 CI/부하 편차를 줄인다.
 		scanHandoffBrief("systemctl --x status");
-		const started = performance.now();
+		const started = cpuNow();
 		const slowScan = scanHandoffBrief(worst);
-		const elapsedMs = performance.now() - started;
+		const elapsedMs = cpuNow() - started;
 		expect(slowScan.verdict).toBe("clear");
 		expect(elapsedMs).toBeLessThan(20);
 
@@ -290,9 +291,9 @@ describe("qa-z-safety", () => {
 	const WORST_CASE_MS = 250;
 
 	function timed(run: () => unknown): number {
-		const start = performance.now();
+		const start = cpuNow();
 		run();
-		return performance.now() - start;
+		return cpuNow() - start;
 	}
 
 	test("64 KB of one blank run, tabs, or `- ` marks scans in under 250 ms", () => {
