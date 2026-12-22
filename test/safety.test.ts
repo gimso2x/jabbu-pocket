@@ -1071,7 +1071,16 @@ describe("host tools", () => {
 			expect(readUploadable(link, { homeDir, workspaceDir, userHome }).path).toBe(link);
 		});
 
-		test("past the limit the refusal says the directory is too big to check", () => {
+		test("still refuses a hard link to a protected file whose directory holds more than 2,000 files", () => {
+			decoys(2001);
+			const link = join(workspaceDir, "harmless.txt");
+			linkSync(join(homeDir, "secrets", "big", "decoy-0.txt"), link);
+			expect(() => readUploadable(link, { homeDir, workspaceDir, userHome })).toThrow(
+				"upload refused: hard link to a file in a protected directory",
+			);
+		});
+
+		test("refuses an outside hard link past the limit, saying the directory is too big to check", () => {
 			decoys(4);
 			const link = outsideLink();
 			expect(() => readUploadable(link, { homeDir, workspaceDir, userHome, hardLinkScanFiles: 3 })).toThrow(
