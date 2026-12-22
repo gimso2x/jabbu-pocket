@@ -21,6 +21,8 @@ type Step = {
 	shell?: string;
 	env?: Record<string, string>;
 	with?: Record<string, unknown>;
+	"timeout-minutes"?: number;
+	"continue-on-error"?: boolean;
 };
 const LINUX_CORE_JOB_IDS = ["test-shard", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64"] as const;
 const WORKTREE_GUARDED_JOB_IDS = [
@@ -324,7 +326,18 @@ describe("ci.yml", () => {
 		expect(workflow.jobs["e2e-omp-mock-arm64"].steps).toEqual(workflow.jobs["e2e-omp-mock"].steps);
 
 		const wslSteps = workflow.jobs["test-wsl"].steps;
-		const setupWsl = wslSteps.find((step) => step.uses?.startsWith("Vampire/setup-wsl@"));
+		const wslSetups = wslSteps.filter((step) => step.uses?.startsWith("Vampire/setup-wsl@"));
+		const [setupWsl, retryWsl] = wslSetups;
+		// 멈춘 설치는 단계 상한에서 끊고 한 번만 다시 한다. 두 번째 실패는 잡을 실패시킨다.
+		expect(wslSetups).toHaveLength(2);
+		expect(setupWsl).toMatchObject({ id: "wsl", "continue-on-error": true });
+		expect(retryWsl).toEqual({
+			if: "steps.wsl.outcome == 'failure'",
+			uses: setupWsl?.uses,
+			"timeout-minutes": setupWsl?.["timeout-minutes"],
+			with: setupWsl?.with,
+		});
+		expect(wslSteps.find((step) => step.run?.includes("wsl --unregister"))?.if).toBe("steps.wsl.outcome == 'failure'");
 		expect(setupWsl?.with).toMatchObject({
 			distribution: "Ubuntu-24.04",
 			"wsl-version": "2",

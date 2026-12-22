@@ -297,7 +297,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+      # The WSL install sometimes hangs until the job limit; a normal one takes about a minute. The action skips what is
+      # already installed, so a second call after dropping a half-registered distribution starts clean.
+      - id: wsl
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: "2"
+          use-cache: "false"
+          wsl-shell-user: runner
+          additional-packages: curl git unzip ca-certificates sqlite3
+          wsl-conf: |
+            [boot]
+            systemd=true
+      - name: Drop the half-installed WSL distribution
+        if: steps.wsl.outcome == 'failure'
+        timeout-minutes: 2
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          echo "::warning::WSL setup failed or hung; retrying once"
+          wsl --shutdown
+          wsl --unregister Ubuntu-24.04
+          exit 0
+      - if: steps.wsl.outcome == 'failure'
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        timeout-minutes: 5
         with:
           distribution: Ubuntu-24.04
           wsl-version: "2"
