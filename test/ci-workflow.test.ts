@@ -142,7 +142,8 @@ describe("ci.yml", () => {
 			// GitHub runs a `run` step without `shell` as `bash -e`, which a failure left of `&&` does not stop.
 			expect(step?.shell).toBeUndefined();
 			const exitCode = (results: Record<string, string>): number =>
-				Bun.spawnSync(["bash", "-e", "-c", step?.run ?? ""], { env: { PATH: process.env.PATH, ...results } }).exitCode;
+				Bun.spawnSync(["bash", "-e", "-c", step?.run ?? ""], { env: { PATH: process.env.PATH, ...results } })
+					.exitCode ?? -1;
 			const allGreen = Object.fromEntries(names.map((name) => [name, "success"]));
 			expect(exitCode(allGreen)).toBe(0);
 			for (const name of names) {
@@ -747,12 +748,12 @@ mkdir -p "$dir/$(dirname "$member")"
 printf '#!/bin/sh\\nexit 0\\n' > "$dir/$member"\n`,
 			},
 			archiveName: "bun.zip",
-			sha: "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c",
+			sha: "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e",
 			arm64Label: "aarch64",
-			arm64Asset: "bun-v1.4.4/bun-linux-aarch64.zip",
+			arm64Asset: "bun-v1.5.0/bun-linux-aarch64.zip",
 			arm64NotAsset: "bun-linux-x64",
-			arm64Sha: "baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e",
-			x64Asset: "bun-v1.4.4/bun-linux-x64.zip",
+			arm64Sha: "24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159",
+			x64Asset: "bun-v1.5.0/bun-linux-x64.zip",
 			x64NotAsset: "bun-linux-aarch64",
 			extractCmd: "unzip ",
 		},

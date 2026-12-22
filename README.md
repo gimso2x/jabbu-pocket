@@ -8,7 +8,7 @@
 대화, 승인, 위임, 모니터, 자가진단까지 한곳에서 다루는 에이전트 봇
 
 [![License](https://img.shields.io/badge/license-MIT-white?style=flat-square&labelColor=black)](LICENSE)
-[![Bun](https://img.shields.io/badge/bun-1.4.4%2B-f9f1e1?style=flat-square&labelColor=black&logo=bun)](https://bun.sh)
+[![Bun](https://img.shields.io/badge/bun-1.5.0%2B-f9f1e1?style=flat-square&labelColor=black&logo=bun)](https://bun.sh)
 [![Agent](https://img.shields.io/badge/agent-omp%20%7C%20agy-58a6ff?style=flat-square&labelColor=black)](docs/usage.md#대화-에이전트-고르기)
 [![Discord](https://img.shields.io/badge/Discord-Gateway-5865F2?style=flat-square&labelColor=black&logo=discord)](https://discord.com/developers/docs/events/gateway)
 
@@ -38,7 +38,7 @@ jabbu-pocket는 Discord DM과 채널에서 받은 요청을 내 서버의 [omp](
 
 ## 빠른 시작
 
-**필요한 것:** systemd user 세션이 있는 Linux(없으면 [systemd 없는 호스트](docs/install.md#systemd-없는-호스트)), `git`, `curl`, [Bun](https://bun.sh) 1.4.4 이상, `PATH`의 `~/.bun/bin`, Discord 봇을 만들고 초대할 권한([요구 사항](docs/install.md#요구-사항)). 손으로 할 일은 `omp login`(1), 봇 만들기(3), 토큰 붙여넣기(4)뿐입니다. 설치를 AI 에이전트에게 맡기려면 [AI 에이전트에게 설치 맡기기](docs/install.md#ai-에이전트에게-설치-맡기기)의 프롬프트를 씁니다.
+**필요한 것:** systemd user 세션이 있는 Linux(없으면 [systemd 없는 호스트](docs/install.md#systemd-없는-호스트)), `git`, `curl`, [Bun](https://bun.sh) 1.5.0 이상, `PATH`의 `~/.bun/bin`, Discord 봇을 만들고 초대할 권한([요구 사항](docs/install.md#요구-사항)). 손으로 할 일은 `omp login`(1), 봇 만들기(3), 토큰 붙여넣기(4)뿐입니다. 설치를 AI 에이전트에게 맡기려면 [AI 에이전트에게 설치 맡기기](docs/install.md#ai-에이전트에게-설치-맡기기)의 프롬프트를 씁니다.
 
 **0. 아무것도 없는 터미널이면** (Debian·Ubuntu 기준. bun 설치기는 `unzip`이 있어야 하고, 설치한 셸에는 `~/.bun/bin`이 아직 `PATH`에 없습니다)
 

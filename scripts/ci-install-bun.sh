@@ -3,18 +3,18 @@
 # 태그 설치나 파이프 다운로드 대신, 검증한 바이트만 옮긴다.
 set -euo pipefail
 
-VERSION=1.4.4
+VERSION=1.5.0
 
 # 아키텍처마다 자산과 체크섬이 따로다. 목록에 없는 아키텍처는 내려받기 전에 실패한다.
 machine=$(uname -m)
 case "$machine" in
 x86_64 | amd64)
 	ASSET=bun-linux-x64
-	SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+	SHA256=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
 	;;
 aarch64 | arm64)
 	ASSET=bun-linux-aarch64
-	SHA256=baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
+	SHA256=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159
 	;;
 *)
 	echo "ci-install-bun: unsupported architecture: $machine" >&2

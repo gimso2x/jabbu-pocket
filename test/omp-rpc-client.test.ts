@@ -1829,10 +1829,10 @@ describe("omp-updater", () => {
 			expect(await omp(f, "update", "--target", "relative/omp")).toBe(2);
 			expect(await omp(f, "update", "--rollback", "--dry-run")).toBe(2);
 			expect(await omp(f, "update", "--rollback", "--target", v2)).toBe(2);
-			expect(omp(f, "update", "extra")).rejects.toThrow();
+			await expect(omp(f, "update", "extra")).rejects.toThrow();
 			expect(readlinkSync(link)).toBe(v1);
 			expect(existsSync(state())).toBe(false);
-			expect(omp(f, "update", "--unknown")).rejects.toThrow();
+			await expect(omp(f, "update", "--unknown")).rejects.toThrow();
 		});
 	});
 });

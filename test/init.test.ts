@@ -41,7 +41,7 @@ describe("init", () => {
 		const run = Bun.spawnSync([process.execPath, MAIN, "init", ...args], {
 			env: { HOME: join(home, ".."), JABBU_HOME: home, PATH: path },
 		});
-		return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
+		return { code: run.exitCode ?? -1, out: run.stdout.toString(), err: run.stderr.toString() };
 	}
 
 	const mode = (path: string): number => statSync(path).mode & 0o777;

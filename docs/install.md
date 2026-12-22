@@ -9,7 +9,7 @@
 - Linux + systemd user 세션. 재부팅 뒤 자동 시작은 `loginctl enable-linger $USER`.
   - WSL2: `/etc/wsl.conf`의 `[boot]`에 `systemd=true`, Windows에서 `wsl --shutdown` 뒤 `systemctl --user status`가 응답해야 합니다. 마지막 창을 닫으면 멈출 수 있어 상시 운영은 Linux 서버가 낫습니다.
   - systemd user 세션이 없어도 돕니다: [systemd 없는 호스트](#systemd-없는-호스트).
-- `git`, `curl`, [Bun](https://bun.sh) 1.4.4 이상(`package.json`의 `engines.bun`). 낮으면 `bun upgrade`하고, `jb doctor`의 `bun` 줄이 `(needs bun >=1.4.4)`로 알려 줍니다.
+- `git`, `curl`, [Bun](https://bun.sh) 1.5.0 이상(`package.json`의 `engines.bun`). 낮으면 `bun upgrade`하고, `jb doctor`의 `bun` 줄이 `(needs bun >=1.5.0)`로 알려 줍니다.
   - 아무것도 없는 터미널(새 VM·컨테이너): bun 설치기는 `unzip`이 있어야 하고, 설치기를 돌린 그 셸에는 `~/.bun/bin`이 아직 `PATH`에 없습니다(설치기가 `~/.bashrc`에 넣은 줄은 새 셸부터). `install.sh`는 `~/.bun/bin/bun`이 있으면 그대로 쓰고, `git`·`bun`(과 `unzip`)이 없으면 설치 명령을 한꺼번에 보여 주고 아무것도 받지 않고 멈춥니다.
 
     ```sh

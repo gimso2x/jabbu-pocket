@@ -59,7 +59,7 @@ describe("weekly-improvement", () => {
 			stderr: "pipe",
 			env: { ...process.env, JABBU_TZ: "Asia/Seoul" },
 		});
-		return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
+		return { code: run.exitCode ?? -1, out: run.stdout.toString(), err: run.stderr.toString() };
 	}
 
 	const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
