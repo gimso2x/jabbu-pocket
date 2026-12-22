@@ -327,16 +327,52 @@ describe("recovery", () => {
 		expect(store.listDeliveries({ originKey: HEAL_ORIGIN }).map((d) => d.body)).toEqual(["ECHO 이어서"]);
 	});
 
-	test("AC-5: a held lease does not switch and recovery proceeds as before", async () => {
-		const lease: SessionLeaseCheck = { status: "held", detail: "held by another omp" };
-		const { result, switched } = await healRecovery("discord/dm/200000000000000003", lease);
-		expect(switched).toEqual([]);
-		expect(logLines.filter((line) => line.includes("event=session_resume_healed"))).toEqual([]);
-		const mismatch = logLines.filter((line) => line.includes("event=session_resume_mismatch"));
-		expect(mismatch).toHaveLength(1);
-		expect(mismatch[0]).toContain("heal=skipped_lease");
-		expect(logLines.some((line) => line.includes("event=recovery_cursor_failed"))).toBe(true);
-		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
+	describe("a session whose lease is not free is read from its file, never opened by a second omp", () => {
+		const HELD_ORIGIN = "discord/dm/200000000000000003";
+		const HELD: SessionLeaseCheck = { status: "held" };
+
+		/** A cut turn "배포" of an origin whose session file holds the prompt and `tail`, recovered under `lease`. */
+		async function recoverUnder(lease: SessionLeaseCheck, tail: readonly object[]) {
+			const sessionDir = join(dir, "sess-held");
+			mkdirSync(sessionDir, { recursive: true });
+			const prompt = { id: "p", type: "message", message: { role: "user", content: "배포" } };
+			const lines = [{ id: "c", type: "model_change" }, prompt, ...tail].map((entry) => JSON.stringify(entry));
+			writeFileSync(join(sessionDir, "held.jsonl"), `${lines.join("\n")}\n`);
+			store.ensureOrigin(HELD_ORIGIN, sessionDir);
+			dispatchedRow("h1", "배포", { opRef: "op-h1", entryCursor: "c" }, { originKey: HELD_ORIGIN });
+			writeCut([{ originKey: HELD_ORIGIN, opRef: "op-h1" }]);
+			const result = await recoverDispatched({
+				store,
+				driverFactory: factory(),
+				log: log(),
+				homeDir: dir,
+				now: clock.now,
+				checkSessionLease: async () => lease,
+			});
+			expect(drivers).toHaveLength(0);
+			expect(logLines.filter((line) => line.includes("event=recovery_session_not_opened"))).toHaveLength(1);
+			return result;
+		}
+
+		test("held with the answer on disk: answered", async () => {
+			const message = { role: "assistant", content: [{ type: "text", text: "끝" }], stopReason: "stop" };
+			const answer = { id: "a", type: "message", message };
+			expect(await recoverUnder(HELD, [answer])).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+			expect(bodies()).toEqual(["끝"]);
+		});
+
+		test("held without an answer: it may still run, so it is unknown, neither interrupted nor resumed", async () => {
+			expect(await recoverUnder(HELD, [])).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
+			expect(bodies()).toEqual([UNKNOWN_NOTICE]);
+			expect(resumeRows()).toEqual([]);
+			expect(logLines.some((line) => line.includes("reason=session_held"))).toBe(true);
+		});
+
+		test("a lease that cannot be told still resumes the cut turn (its own open asks the lease again)", async () => {
+			const result = await recoverUnder({ status: "timed_out", detail: "timeout" }, []);
+			expect(result).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+			expect(resumeRows()).toHaveLength(1);
+		});
 	});
 
 	test("one origin's settle failure does not abort the boot: its rows stay dispatched, the other origin recovers", async () => {
@@ -755,6 +791,34 @@ describe("recovery", () => {
 		expect(store.getInbound("cut-u3")?.textRef).toBe(CONTINUE_PROMPT);
 	});
 
+	/** A cut `/skill:` turn as omp records it: a user-attributed custom entry, then `tail`. */
+	function cutSkillTurn(id: string, tail: readonly FakeTurnMessage[]): void {
+		const { entries } = sessions.open(SESSION_DIR);
+		const text = "/skill:deploy 운영";
+		entries.push({ id: `${id}-p`, type: "custom_message", attribution: "user", details: { prompt: text } });
+		for (const [i, step] of tail.entries()) {
+			const calls = (step.toolCalls ?? []).map((call) => ({ type: "toolCall", ...(call as { name: string }) }));
+			const content = [{ type: "text", text: step.text }, ...calls];
+			entries.push({ id: `${id}-${i}`, type: "message", message: { ...step, content } });
+		}
+		dispatchedRow(id, text, { opRef: `op-${id}`, entryCursor: FRESH_LEAF });
+		writeCut([{ originKey: ORIGIN, opRef: `op-${id}` }]);
+	}
+
+	test("a cut /skill: turn resumes with its unanswered tool calls named", async () => {
+		const call = { id: "c1", name: "bash", arguments: { command: "deploy --prod" } };
+		cutSkillTurn("s1", [{ role: "assistant", text: "", stopReason: "toolUse", toolCalls: [call] }]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		expect(store.getInbound("cut-s1")?.textRef).toContain('- bash {"command":"deploy --prod"}');
+	});
+
+	test("a cut /skill: turn that already ended with an answer is answered, not resumed", async () => {
+		cutSkillTurn("s2", [{ role: "assistant", text: "배포 끝", stopReason: "stop" }]);
+		expect(await recover()).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		expect(resumeRows()).toEqual([]);
+		expect(bodies()).toEqual(["배포 끝"]);
+	});
+
 	test("an unknown turn is never resumed from the cut record: it may already have finished (r66 F5)", async () => {
 		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: true, cursor: () => "e-does-not-exist" });
 		writeCut([{ originKey: ORIGIN, opRef }]);
@@ -985,6 +1049,35 @@ describe("recovery", () => {
 		expect(store.getInbound("cut-lane:work:task:1")?.state).toBe("pending");
 		expect(store.getInbound("cut-o1")?.state).not.toBe("pending");
 		expect(drivers.flatMap((d) => d.calls).filter((call) => call.startsWith("prompt:"))).toHaveLength(1);
+	});
+
+	test("a message held by the restart drain waits behind the resume row, whose 직전 턴 is the cut one", async () => {
+		const { opRef } = await dispatchedTurn("m1", "A 저장소 배포", { finish: false });
+		store.recordInbound({ originKey: ORIGIN, platformMessageId: "m2", textRef: "B 문서 요약", threadRef: "t-m2" });
+		writeCut([{ originKey: ORIGIN, opRef }]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		drivers.length = 0;
+		const router = new OriginRouter({
+			timezone: "Asia/Seoul",
+			store,
+			clock,
+			sessionsRoot: join(dir, "sessions"),
+			log: log(),
+			statusProvider: () => "status",
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
+				drivers.push(driver);
+				return driver;
+			},
+		});
+		await router.mailbox(ORIGIN).resumePending();
+		const sent = drivers.flatMap((d) => d.calls).filter((call) => /^(prompt|steer):/.test(call));
+		await router.close();
+		expect(sent).toHaveLength(2);
+		expect(sent[0]).toStartWith("prompt:");
+		expect(sent[0]).toEndWith(CONTINUE_PROMPT);
+		expect(sent[1]).toStartWith("steer:");
+		expect(sent[1]).toEndWith("B 문서 요약");
 	});
 
 	test("the resume prompt names a cancelled approval card and each repository with a .git/index.lock", async () => {

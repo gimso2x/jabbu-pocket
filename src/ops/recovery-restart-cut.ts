@@ -5,9 +5,9 @@ import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, write
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
 import { CUT_CALL_CHECK } from "../core/restart-check";
-import { isTurnPromptFor } from "../core/types";
+import { isTurnEntryFor } from "../core/turn-entry";
 import type { Logger } from "../log";
-import { entryText, type OmpEntry } from "../omp/driver";
+import type { OmpEntry } from "../omp/driver";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 
@@ -144,10 +144,7 @@ function formatCallArgs(raw: unknown): string | undefined {
  * redacts/clips arguments before returning.
  */
 export function unansweredToolCalls(entries: readonly OmpEntry[], promptText: string): UnansweredToolCalls {
-	const promptAt = entries.findIndex(
-		(entry) =>
-			entry.type === "message" && entry.message?.role === "user" && isTurnPromptFor(entryText(entry), promptText),
-	);
+	const promptAt = entries.findIndex((entry) => isTurnEntryFor(entry, promptText));
 	if (promptAt === -1) return { calls: [], overflow: 0 };
 	const open: Array<{ id?: string; name: string; args?: string }> = [];
 	const consume = (id: string): void => {

@@ -2,7 +2,7 @@
 
 [← README](../README.md) · [사용 설명서](guide.md) · [설계 코어](architecture.md)
 
-루프백 현황판(`src/dashboard/`)은 읽기 전용 JSON API 서버입니다. 이 문서는 서버가 내는 경로의 지도이고, 응답의 의미는 [현황판](dashboard.md)에 있습니다. 경로를 더하거나 바꾸는 PR은 이 표와 `bun run ui-smoke`(`scripts/ui-smoke.ts`)의 대상 표를 같이 고칩니다.
+루프백 현황판(`src/dashboard/`)은 읽기 전용 현황 화면 하나와 JSON API를 내는 서버입니다. 이 문서는 서버가 내는 경로의 지도이고, 응답의 의미는 [현황판](dashboard.md)에 있습니다. 경로를 더하거나 바꾸는 PR은 이 표와 `bun run ui-smoke`(`scripts/ui-smoke.ts`)의 대상 표를 같이 고칩니다.
 
 ## 스모크 대상
 
@@ -16,7 +16,7 @@
 
 ## 현황판 (`jabbu-pocket dashboard`)
 
-GET·HEAD만 받고 다른 메서드는 405이며 모르는 경로는 404입니다(`src/dashboard/server.ts`). `Host`가 루프백이거나 `allowedHosts`에 있는 값이 아니면 421입니다. HTML 화면·웹 앱 매니페스트·아이콘·해시 붙은 정적 파일·`/favicon.ico`는 없고 모두 404입니다.
+GET·HEAD만 받고 다른 메서드는 405이며 모르는 경로는 404입니다(`src/dashboard/server.ts`). `Host`가 루프백이거나 `allowedHosts`에 있는 값이 아니면 421입니다. 화면은 `/`의 HTML 한 장뿐이고 웹 앱 매니페스트·아이콘·해시 붙은 정적 파일·`/favicon.ico`는 없고 모두 404입니다.
 
 ### 라우트
 
@@ -24,7 +24,7 @@ GET·HEAD만 받고 다른 메서드는 405이며 모르는 경로는 404입니�
 
 | 경로 | 내용 |
 | --- | --- |
-| `/` | API 색인 JSON `{ "ok": true, "mode": "api", "endpoints": ["healthz","api/snapshot","api/turn/:id/trace","api/job/trace","api/thread/conversation","api/thread/live","api/thread/live/events","api/monitor/detail","api/diff"] }`. 사용 기록에는 남기지 않음 |
+| `/` | `Accept: text/html`이면 현황 화면(`page.html`), 아니면 API 색인 JSON `{ "ok": true, "mode": "api", "endpoints": ["healthz","api/snapshot","api/turn/:id/trace","api/job/trace","api/thread/conversation","api/thread/live","api/thread/live/events","api/monitor/detail","api/diff"] }`. 사용 기록에는 남기지 않음 |
 | `/healthz` | 텍스트 `ok` |
 | `/api/snapshot` | 스냅샷 JSON. `hidden=1`은 숨은 탭 같은 저빈도 폴링 표시입니다. ETag·304를 지원 |
 | `/api/turn/<id>/trace`, `/api/job/trace?name=` | 턴·백그라운드 잡의 트레이스 |
@@ -39,7 +39,7 @@ GET·HEAD만 받고 다른 메서드는 405이며 모르는 경로는 404입니�
 
 ### 응답 헤더·압축
 
-- 색인 응답은 `cache-control: no-store`, `x-content-type-options: nosniff`, `referrer-policy: no-referrer`를 답니다.
+- 색인과 화면 응답은 `cache-control: no-store`, `x-content-type-options: nosniff`, `referrer-policy: no-referrer`를 답니다. 화면에는 같은 서버로만 요청할 수 있는 `content-security-policy`가 더 붙습니다.
 - JSON은 `Accept-Encoding`이 gzip을 허용하고 1KB를 넘으면 gzip으로 보냅니다(SSE 제외).
 
 ### 주요 상태
