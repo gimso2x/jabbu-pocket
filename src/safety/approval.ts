@@ -248,10 +248,19 @@ interface Pending {
 	recorded: boolean;
 	/** The asking conversation, when the request came from one. */
 	originKey: string | undefined;
+	/** The running turn's opRef when the request was opened (absent for standalone callers). */
+	opRef?: string | undefined;
+	/** Marks the wait aborted and settles it as denied when its turn ends or is withdrawn. */
+	withdraw: () => void;
 	/** The request text as the card shows it. */
 	summary: string;
 	/** The card and its mirror in the asking thread (once posted). */
 	cards: () => MessageRef[];
+}
+
+/** Matches an entry against an optional turn opRef: omitted opRef matches whole-origin (legacy), while a turn opRef excludes cards owned by another turn. */
+function matchesTurnOp(entryOpRef: string | undefined, opRef: string | undefined): boolean {
+	return opRef === undefined || entryOpRef === undefined || entryOpRef === opRef;
 }
 
 /** Choice-card ledger rows expire this long after the card deadline so approval sweepers never race them. */
@@ -296,6 +305,8 @@ interface SecretRequestOptions {
 /** A secret modal request waiting for its result: the button card, the modal handle and how a restart cut ends it. */
 interface PendingSecretDialog {
 	originKey: string;
+	/** The running turn's opRef when the secret modal was opened (absent for standalone `!secret`). */
+	opRef?: string | undefined;
 	card: MessageRef;
 	handle: SecretModalHandle;
 	trackDialog: boolean;
@@ -558,6 +569,8 @@ export class ApprovalBroker {
 			isSettled: () => settled,
 			recorded,
 			originKey: origin?.originKey,
+			opRef: origin?.opRef,
+			withdraw: onAbort,
 			summary: shown,
 			cards: () => (mirror === undefined ? [card] : [card, mirror]),
 		});
@@ -736,6 +749,7 @@ export class ApprovalBroker {
 			labels.map((l) => cutCodePointSafe(redact(l), BUTTON_LABEL_LIMIT));
 		const pending: ChoicePending = {
 			originKey: origin.originKey,
+			opRef: origin.opRef,
 			buttons: card.buttons.length,
 			buttonLabels: clipLabels(card.buttons),
 			recommended: card.recommended,
@@ -841,13 +855,17 @@ export class ApprovalBroker {
 		this.#options.onOwnerAnswered?.({ originKey: origin.originKey, threadRef: `${origin.channel}:${origin.threadTs}` });
 	}
 
-	/** Choice cards of `originKey` still waiting for the owner. */
-	openDialogs(originKey: string): number {
+	/** Choice and tracked secret cards of `originKey` still waiting for the owner (scoped to `opRef` when given). */
+	openDialogs(originKey: string, opRef?: string): number {
 		const choices = [...this.#choices.values()].filter(
-			(choice) => choice.originKey === originKey && choice.isOpen(),
+			(choice) => choice.originKey === originKey && choice.isOpen() && matchesTurnOp(choice.opRef, opRef),
 		).length;
 		const secrets = [...this.#secretDialogs.values()].filter(
-			(dialog) => dialog.originKey === originKey && dialog.trackDialog && !dialog.isSettled(),
+			(dialog) =>
+				dialog.originKey === originKey &&
+				dialog.trackDialog &&
+				!dialog.isSettled() &&
+				matchesTurnOp(dialog.opRef, opRef),
 		).length;
 		return choices + secrets;
 	}
@@ -907,6 +925,7 @@ export class ApprovalBroker {
 		const key = `${posted.conversationId}:${posted.messageId}`;
 		const dialog: PendingSecretDialog = {
 			originKey: origin.originKey,
+			opRef: origin.opRef,
 			card: posted,
 			handle,
 			trackDialog: opts.trackDialog !== false,
@@ -1009,19 +1028,69 @@ export class ApprovalBroker {
 		}
 	}
 
-	/** Drops a held text that will not be used (the next dialog is no `input`, or the turn ended). */
-	dropInput(originKey: string, reason: string): void {
-		if (this.#heldInput.delete(originKey))
-			this.#options.log.info("dialog_pending_text_dropped", { origin: originKey, reason });
+	/** Drops a held text that will not be used (the next dialog is no `input`, or the turn ended); scoped to `opRef` when given. */
+	dropInput(originKey: string, reason: string, opRef?: string): void {
+		const held = this.#heldInput.get(originKey);
+		if (held === undefined) return;
+		if (opRef !== undefined && held.opRef !== opRef) return;
+		this.#heldInput.delete(originKey);
+		this.#options.log.info("dialog_pending_text_dropped", { origin: originKey, reason });
 	}
 
 	/**
-	 * The owner's plain message in the asking conversation answers its one open choice card. Resolves true once the
-	 * card has read it; false when there is no single open card or the card closed before reading it (a select
-	 * answered by a click a moment earlier) — the caller then delivers the message the normal way.
+	 * Synchronously withdraws every pending approval, choice card, secret dialog and held input owned strictly by
+	 * `(originKey, opRef)`. Cards without an `opRef` (standalone `!secret`) or belonging to another turn stay open.
 	 */
-	answerDialog(originKey: string, text: string): Promise<boolean> {
-		const open = [...this.#choices.values()].filter((choice) => choice.originKey === originKey && choice.isOpen());
+	withdrawForTurn(originKey: string, opRef: string, reason = "turn_ended"): number {
+		const { store, log } = this.#options;
+		const now = this.#clock.now();
+		let count = 0;
+		for (const [key, pending] of [...this.#pending]) {
+			if (pending.originKey !== originKey || pending.opRef !== opRef || pending.isSettled()) continue;
+			this.#pending.delete(key);
+			if (pending.recorded) {
+				try {
+					store.decideApproval(key, "expired", now);
+				} catch (error) {
+					log.warn("approval_withdraw_ledger_failed", { id: key, error: String(error) });
+				}
+			}
+			pending.withdraw();
+			count += 1;
+		}
+		for (const [key, choice] of [...this.#choices]) {
+			if (choice.originKey !== originKey || choice.opRef !== opRef || !choice.isOpen()) continue;
+			this.#choices.delete(key);
+			try {
+				store.decideApproval(key, "expired", now);
+			} catch (error) {
+				log.warn("approval_withdraw_ledger_failed", { id: key, error: String(error) });
+			}
+			choice.end({ kind: "cancelled" });
+			count += 1;
+		}
+		for (const [key, dialog] of [...this.#secretDialogs]) {
+			if (dialog.originKey !== originKey || dialog.opRef !== opRef || dialog.isSettled()) continue;
+			this.#secretDialogs.delete(key);
+			dialog.handle.cancel();
+			dialog.settle({ ok: false, reason: "cancelled" });
+			count += 1;
+		}
+		this.dropInput(originKey, reason, opRef);
+		if (count > 0) log.info("turn_approvals_withdrawn", { origin: originKey, opRef, count, reason });
+		return count;
+	}
+
+	/**
+	 * The owner's plain message in the asking conversation answers its one open choice card (scoped to `opRef` when
+	 * given). Resolves true once the card has read it; false when there is no single open card or the card closed
+	 * before reading it (a select answered by a click a moment earlier) — the caller then delivers the message the
+	 * normal way.
+	 */
+	answerDialog(originKey: string, text: string, opRef?: string): Promise<boolean> {
+		const open = [...this.#choices.values()].filter(
+			(choice) => choice.originKey === originKey && choice.isOpen() && matchesTurnOp(choice.opRef, opRef),
+		);
 		const only = open.length === 1 ? open[0] : undefined;
 		const read = Promise.withResolvers<boolean>();
 		return only?.push({ kind: "text", text }, { onRead: read.resolve }) === true

@@ -15,7 +15,7 @@ describe("wiki-lane", () => {
 	// The wiki result note of a landed lane: real git repositories in temp
 	// directories, the wiki client's `--sweep` replaced by a recorder.
 
-	const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
+	const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
 
 	let homes: TestHome[];
 	let repos: string[];
@@ -311,7 +311,7 @@ describe("wiki-retry", () => {
 				title: "a.txt 추가",
 				cwd: repo,
 				channel: CHANNEL,
-				acceptance: ['a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]'],
+				acceptance: ['a.txt가 있다 [check: command ["test","-f","a.txt"]]'],
 				risk: "L2",
 			});
 			await h.settle();

@@ -392,3 +392,64 @@ describe("redactCriterion [check:] home paths vs secrets (AC-2)", () => {
 		expect(() => redactCriterion(text, 0)).toThrow(/비밀값/);
 	});
 });
+
+describe("shell wrappers and unproving check flags are refused", () => {
+	const rejectedArgvs: string[][] = [
+		["sh", "-c", "bun test || true"],
+		["bash", "-lc", "pytest | tail"],
+		["/bin/sh", "-c", "true"],
+		["zsh", "-c", "true"],
+		["dash", "-c", "true"],
+		["pytest", "--exit-zero"],
+		["bun", "test", "--pass-with-no-tests"],
+		["vitest", "run", "--passWithNoTests"],
+		["pytest", "--collect-only"],
+		["bun", "test", "--help"],
+		["bun", "test", "-h"],
+		["bun", "test", "--version"],
+		["make", "--ignore-errors", "test"],
+		["make", "-i", "test"],
+		["npm", "run", "--if-present", "test"],
+		["eslint", "--fix", "."],
+		["ruff", "check", "--unsafe-fixes", "."],
+		["vitest", "--watch"],
+		["ruff", "format", "src"],
+		["biome", "check", "--write", "."],
+		["biome", "check", "--unsafe", "."],
+	];
+
+	test.each(rejectedArgvs.map((argv) => [argv] as const))(
+		"refuses %j at parse, registration, and run time without executing",
+		async (argv) => {
+			const signal = `command ${JSON.stringify(argv)}`;
+			expect(() => parseSignal(signal)).toThrow(SignalSyntaxError);
+			expect(() => redactCriterion(`검사 통과 [check: ${signal}]`, 0)).toThrow(LaneSpecError);
+			let ran = false;
+			const result = await runSignal(signal, {
+				runCheck: async () => {
+					ran = true;
+					return { code: 0, output: "", timedOut: false };
+				},
+				readBytes: async () => undefined,
+			});
+			expect(result.ok).toBe(false);
+			expect(result.inconclusive).toBeUndefined();
+			expect(ran).toBe(false);
+		},
+	);
+
+	const allowedArgvs: string[][] = [
+		["bash", "scripts/run_tests.sh"],
+		["ruff", "format", "--check", "src"],
+		["ruff", "format", "--diff", "src"],
+		["grep", "-i", "needle", "file.txt"],
+		["bun", "test", "--", "--help"],
+		["bun", "run", "check"],
+		["bun", "test"],
+	];
+
+	test.each(allowedArgvs.map((argv) => [argv] as const))("allows direct proving command %j", (argv) => {
+		const signal = `command ${JSON.stringify(argv)}`;
+		expect(parseSignal(signal)).toEqual({ kind: "command", argv });
+	});
+});

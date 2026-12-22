@@ -12,7 +12,7 @@ import type { FakeDiscordCall } from "./discord-fake-transport";
 import { type LaneHarness, type LaneHarnessExtra, laneHarness, removeRepoAndWorktrees } from "./lane-harness";
 import { trackedRealTempDir } from "./tracked-temp-dir";
 
-export const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
+export const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
 
 export type Post = Extract<FakeDiscordCall, { method: "createMessage" }>;
 

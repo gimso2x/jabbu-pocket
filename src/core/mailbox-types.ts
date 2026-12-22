@@ -134,6 +134,8 @@ export interface TurnFailureEscalation {
 /** A turn that ended through the final path (`MailboxDeps.onTurnSettled`). */
 export interface TurnSettledInfo {
 	originKey: string;
+	/** The settled turn's opRef, used to scope cleanup such as `dropInput`. */
+	opRef: string;
 	/** Why the turn did not end normally: omp's error, `lane_paused`, a stall/stuck/cost-cap stop reason, or the status (`aborted`/`error`) when omp named none. Absent = the turn completed. */
 	error?: string;
 	/** The turn's final assistant text (`""` when there is none). */
@@ -315,10 +317,12 @@ export interface TurnHeads {
 
 /** The owner-facing omp dialogs of each origin (`ApprovalBroker.choose` cards), as the mailbox sees them. */
 export interface OpenDialogs {
-	/** Dialogs of the origin still waiting for an answer. */
-	open(originKey: string): number;
-	/** Gives the owner's text to the origin's one open dialog: true once read; false if not exactly one was open or it closed first (normal path then). */
-	answer(originKey: string, text: string): Promise<boolean>;
+	/** Dialogs of the origin (scoped to `opRef` when given) still waiting for an answer. */
+	open(originKey: string, opRef?: string): number;
+	/** Gives the owner's text to the origin's one open dialog (scoped to `opRef` when given): true once read; false if not exactly one was open or it closed first (normal path then). */
+	answer(originKey: string, text: string, opRef?: string): Promise<boolean>;
+	/** Synchronously withdraws every pending approval, choice card, secret dialog and held input owned by `(originKey, opRef)`. */
+	withdraw?(originKey: string, opRef: string, reason: string): number;
 	/** A plain message arrived while 2+ dialogs wait: tell the owner where to answer (never awaits the platform). */
 	ambiguous(info: { originKey: string; threadRef: string }): void;
 }

@@ -123,6 +123,8 @@ export interface HostToolDeps {
 	 * knows platform ts values, the host owns them). Absent/unresolvable → the channel's main view.
 	 */
 	threadTs?: () => string | undefined;
+	/** Running turn's opRef when a host tool opens an approval card; absent for standalone callers. */
+	turnOpRef?: () => string | undefined;
 	/** The dispatch tool around this module's approval card (the daemon wires `dispatch/tool`); chat origins only. */
 	dispatchTool?: (approve: DispatchApprove) => HostToolDef;
 	/** Home of the user running the bot (tests override); default `os.homedir()`. */
@@ -254,10 +256,16 @@ export function buildHostTools(deps: HostToolDeps): HostToolDef[] {
 			? // A high_risk worker brief asks the owner on the same card as `jabbu_request_approval`.
 				deps.dispatchTool((summary, detail, signal) => {
 					const target = needChannel();
+					const opRef = deps.turnOpRef?.();
 					return deps.broker.ask(target, summary, {
 						signal,
 						detail,
-						origin: { originKey: deps.originKey, channel: target, threadTs: deps.threadTs?.() },
+						origin: {
+							originKey: deps.originKey,
+							channel: target,
+							threadTs: deps.threadTs?.(),
+							...(opRef === undefined ? {} : { opRef }),
+						},
 					});
 				})
 			: undefined;
@@ -349,10 +357,16 @@ export function buildHostTools(deps: HostToolDeps): HostToolDef[] {
 								rollback: stringParam(params, "rollback"),
 							};
 							const threadTs = deps.threadTs?.();
+							const opRef = deps.turnOpRef?.();
 							const outcome = await deps.broker.ask(target, summary, {
 								signal: context.signal,
 								detail,
-								origin: { originKey: deps.originKey, channel: target, threadTs },
+								origin: {
+									originKey: deps.originKey,
+									channel: target,
+									threadTs,
+									...(opRef === undefined ? {} : { opRef }),
+								},
 							});
 							if (typeof outcome === "object") return `replied: ${outcome.replied}`;
 							return outcome === "timeout" ? "denied (timeout)" : outcome;

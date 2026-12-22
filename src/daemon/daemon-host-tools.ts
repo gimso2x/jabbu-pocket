@@ -98,6 +98,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 	// With a peer bot in the conversation only file upload, approval and dispatch remain (no lane or monitor tools).
 	const { buildHostTools } = lazy<typeof import("../safety/host-tools")>("../safety/host-tools");
 	const { dispatchToolOf } = require("./daemon-dispatch-tool") as typeof import("./daemon-dispatch-tool");
+	const turnOpRef = () => ctx.router?.mailbox(originKey).turnOpRef;
 	const base = buildHostTools({
 		originKey,
 		channels: ctx.channels,
@@ -110,6 +111,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 		...(channel === undefined ? {} : { channel }),
 		// Resolved when the tool runs: the upload thread follows the origin's current conversation, not driver start.
 		threadTs: () => uploadThreadTs(ctx, originKey, lane?.threadRef),
+		turnOpRef,
 	});
 	const { lanes, store } = ctx;
 	// Monitors are the owner-DM persona session's alone (`buildMonitorTools` refuses every other origin too); not
@@ -163,6 +165,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 						originKey,
 						channel,
 						() => uploadThreadTs(ctx, originKey, lane?.threadRef),
+						turnOpRef,
 					),
 				]
 			: [];

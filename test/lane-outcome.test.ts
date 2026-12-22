@@ -53,7 +53,7 @@ describe("lane-external-pr", () => {
 	// External PR lanes: every push goes to a local bare repository and gh is a fake;
 	// nothing reaches GitHub.
 
-	const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
+	const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
 	const UPSTREAM = "up/proj";
 	const LOGIN = "me";
 
@@ -929,8 +929,8 @@ describe("lane-external-pr", () => {
 });
 
 describe("lane-owner-accept", () => {
-	const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
-	const CHECK_B = 'b.txt가 있다 [check: command ["sh","-c","test -f b.txt"]]';
+	const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
+	const CHECK_B = 'b.txt가 있다 [check: command ["test","-f","b.txt"]]';
 
 	let home: TestHome;
 	let repos: string[];

@@ -66,6 +66,7 @@ export function turnSettledInfo(
 	const error = final.status === "completed" && final.error === undefined ? undefined : (final.error ?? final.status);
 	return {
 		originKey,
+		opRef: turn.opRef,
 		text: final.text,
 		openDialogs,
 		...(error === undefined ? {} : { error }),

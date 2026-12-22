@@ -1,6 +1,9 @@
 /**
  * Lane acceptance-criterion helpers: whitespace collapsing, secret masking of a criterion (a `[check: …]` block stays
  * byte for byte), the `AC-<n>` snapshot, tier-confidence parsing and the worker worktree path.
+ * `[check: command …]` rejects direct shell wrappers (`sh`/`bash`/`zsh`/`dash` with `-c`/`-lc`) and info-only,
+ * error-ignoring, or mutating flags (`--exit-zero`, `--pass-with-no-tests`, `--collect-only`, `--fix`, `--watch`,
+ * `make -i`, bare `ruff format`, `biome --write`/`--unsafe`, etc.) at registration and run time.
  */
 import type { AcceptanceItem } from "../lane-meta-deps";
 import { redact, redactSecrets } from "../redact";
@@ -53,7 +56,8 @@ function criterionLine(text: string): string {
 }
 
 /**
- * One acceptance criterion at registration: a malformed `[check: …]` is refused here; the prose before the block is
+ * One acceptance criterion at registration: a malformed `[check: …]` (or a direct shell wrapper / info-only /
+ * error-ignoring / mutating flag inside `command`) is refused here; the prose before the block is
  * masked; the block is never changed (the sweep re-runs it as written), so one `redact` would change is refused.
  */
 export function redactCriterion(text: string, index: number): string {
