@@ -327,16 +327,52 @@ describe("recovery", () => {
 		expect(store.listDeliveries({ originKey: HEAL_ORIGIN }).map((d) => d.body)).toEqual(["ECHO 이어서"]);
 	});
 
-	test("AC-5: a held lease does not switch and recovery proceeds as before", async () => {
-		const lease: SessionLeaseCheck = { status: "held", detail: "held by another omp" };
-		const { result, switched } = await healRecovery("discord/dm/200000000000000003", lease);
-		expect(switched).toEqual([]);
-		expect(logLines.filter((line) => line.includes("event=session_resume_healed"))).toEqual([]);
-		const mismatch = logLines.filter((line) => line.includes("event=session_resume_mismatch"));
-		expect(mismatch).toHaveLength(1);
-		expect(mismatch[0]).toContain("heal=skipped_lease");
-		expect(logLines.some((line) => line.includes("event=recovery_cursor_failed"))).toBe(true);
-		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
+	describe("a session whose lease is not free is read from its file, never opened by a second omp", () => {
+		const HELD_ORIGIN = "discord/dm/200000000000000003";
+		const HELD: SessionLeaseCheck = { status: "held" };
+
+		/** A cut turn "배포" of an origin whose session file holds the prompt and `tail`, recovered under `lease`. */
+		async function recoverUnder(lease: SessionLeaseCheck, tail: readonly object[]) {
+			const sessionDir = join(dir, "sess-held");
+			mkdirSync(sessionDir, { recursive: true });
+			const prompt = { id: "p", type: "message", message: { role: "user", content: "배포" } };
+			const lines = [{ id: "c", type: "model_change" }, prompt, ...tail].map((entry) => JSON.stringify(entry));
+			writeFileSync(join(sessionDir, "held.jsonl"), `${lines.join("\n")}\n`);
+			store.ensureOrigin(HELD_ORIGIN, sessionDir);
+			dispatchedRow("h1", "배포", { opRef: "op-h1", entryCursor: "c" }, { originKey: HELD_ORIGIN });
+			writeCut([{ originKey: HELD_ORIGIN, opRef: "op-h1" }]);
+			const result = await recoverDispatched({
+				store,
+				driverFactory: factory(),
+				log: log(),
+				homeDir: dir,
+				now: clock.now,
+				checkSessionLease: async () => lease,
+			});
+			expect(drivers).toHaveLength(0);
+			expect(logLines.filter((line) => line.includes("event=recovery_session_not_opened"))).toHaveLength(1);
+			return result;
+		}
+
+		test("held with the answer on disk: answered", async () => {
+			const message = { role: "assistant", content: [{ type: "text", text: "끝" }], stopReason: "stop" };
+			const answer = { id: "a", type: "message", message };
+			expect(await recoverUnder(HELD, [answer])).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+			expect(bodies()).toEqual(["끝"]);
+		});
+
+		test("held without an answer: it may still run, so it is unknown, neither interrupted nor resumed", async () => {
+			expect(await recoverUnder(HELD, [])).toEqual({ answered: 0, interrupted: 0, continued: 0, unknown: 1 });
+			expect(bodies()).toEqual([UNKNOWN_NOTICE]);
+			expect(resumeRows()).toEqual([]);
+			expect(logLines.some((line) => line.includes("reason=session_held"))).toBe(true);
+		});
+
+		test("a lease that cannot be told still resumes the cut turn (its own open asks the lease again)", async () => {
+			const result = await recoverUnder({ status: "timed_out", detail: "timeout" }, []);
+			expect(result).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+			expect(resumeRows()).toHaveLength(1);
+		});
 	});
 
 	test("one origin's settle failure does not abort the boot: its rows stay dispatched, the other origin recovers", async () => {

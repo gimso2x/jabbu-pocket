@@ -6,6 +6,7 @@ import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { markRestartCheck } from "../core/restart-check";
+import { readSessionEntriesSince } from "../core/tool-free-recovery";
 import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, promptTextOf } from "../core/types";
 import { isClosedLaneQuestion } from "../lanes/trigger";
 import type { Logger } from "../log";
@@ -38,7 +39,7 @@ export interface RecoveryDeps {
 	/** Home holding {@link RESTART_CUT_FILE}; absent, no turn is resumed (every unfinished one is interrupted). */
 	homeDir?: string;
 	now?: () => number;
-	/** The daemon's session lease check; absent, no `sending` row is proven never sent (only proven sent); only a `free` answer lets recovery switch a fresh mismatch back to the expected session. */
+	/** The daemon's session lease check; absent, no `sending` row is proven never sent (only proven sent); recovery opens the session (and switches a fresh mismatch back) only on a `free` answer, else it reads the file alone. */
 	checkSessionLease?: (originKey: string, sessionFile: string) => Promise<SessionLeaseCheck>;
 	/** Repositories whose `.git/index.lock` a resumed turn of this origin is told about (its cwd). */
 	lockRepos?: (originKey: string) => readonly string[];
@@ -91,25 +92,33 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 		const lane = store.getLaneByOrigin(originKey);
 		let driver: OmpSessionDriver | undefined;
 		let openError: unknown;
+		// Set when the lease is not free: the turn is judged from this file, and no second omp opens the session.
+		let journal: string | undefined;
+		let held = false;
 		if (origin) {
 			try {
 				const { openOriginSession, sessionToResume } = require("../core/mailbox") as typeof import("../core/mailbox");
 				const expected = sessionToResume(origin);
 				const lease = expected === undefined ? undefined : await deps.checkSessionLease?.(originKey, expected);
-				const leaseFree = lease?.status === "free";
-				driver = deps.driverFactory(originKey, origin.sessionDir);
-				await driver.start();
-				const check = await openOriginSession(driver, origin, expected, { leaseFree });
-				if (check.healed === true && check.skipped !== undefined)
-					log.info("session_resume_healed", { origin: originKey, expected: check.expected, skipped: check.skipped });
-				// Log only: every settled row below already gets its own answer or interrupted notice in the thread.
-				if (check.mismatch)
-					log.warn("session_resume_mismatch", {
-						origin: originKey,
-						expected: check.expected,
-						actual: check.actual,
-						...(check.heal === undefined ? {} : { heal: check.heal }),
-					});
+				if (lease !== undefined && lease.status !== "free") {
+					journal = expected;
+					held = lease.status === "held";
+					log.warn("recovery_session_not_opened", { origin: originKey, status: lease.status, detail: lease.detail });
+				} else {
+					driver = deps.driverFactory(originKey, origin.sessionDir);
+					await driver.start();
+					const check = await openOriginSession(driver, origin, expected, { leaseFree: lease !== undefined });
+					if (check.healed === true && check.skipped !== undefined)
+						log.info("session_resume_healed", { origin: originKey, expected: check.expected, skipped: check.skipped });
+					// Log only: every settled row below already gets its own answer or interrupted notice in the thread.
+					if (check.mismatch)
+						log.warn("session_resume_mismatch", {
+							origin: originKey,
+							expected: check.expected,
+							actual: check.actual,
+							...(check.heal === undefined ? {} : { heal: check.heal }),
+						});
+				}
 			} catch (error) {
 				openError = error;
 				log.warn("recovery_open_failed", { origin: originKey, error: String(error) });
@@ -128,11 +137,16 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				let cursorRead = false;
 				let turnEntries: readonly OmpEntry[] | undefined;
 				let unknownReason = openError !== undefined ? "open_failed" : "no_cursor_no_file";
-				if (driver && cursor) {
+				if (cursor && (driver !== undefined || journal !== undefined)) {
 					try {
-						turnEntries = (await driver.entriesSince(cursor)).entries;
-						parts = finalAnswerParts(turnEntries, promptText, monitor);
-						cursorRead = true; // entriesSince succeeded
+						turnEntries =
+							driver !== undefined
+								? (await driver.entriesSince(cursor)).entries
+								: readSessionEntriesSince(journal ?? "", cursor);
+						if (turnEntries !== undefined) parts = finalAnswerParts(turnEntries, promptText, monitor);
+						// A turn without an answer yet may still be running in the omp that holds the session: neither cut nor resumable.
+						cursorRead = turnEntries !== undefined && !held;
+						if (!cursorRead) unknownReason = held ? "session_held" : "session_unreadable";
 					} catch (error) {
 						log.warn("recovery_cursor_failed", { origin: originKey, id: lead.platformMessageId, error: String(error) });
 						unknownReason = "cursor_failed";
