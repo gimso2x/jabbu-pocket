@@ -1,4 +1,5 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { isUserInput } from "../core/turn-entry";
 import { isRecord } from "../omp/type-guards";
 import type { GitRunner } from "./verify";
 
@@ -48,9 +49,10 @@ export function sessionDelta(file: string, from: number): SessionDelta {
 		} catch {
 			continue; // a partial last line (still being written) carries nothing countable yet
 		}
-		if (!isRecord(record) || record.type !== "message" || !isRecord(record.message)) continue;
+		if (!isRecord(record)) continue;
+		if (isUserInput(record)) turns += 1;
+		if (record.type !== "message" || !isRecord(record.message)) continue;
 		const { role, usage } = record.message;
-		if (role === "user") turns += 1;
 		if (role === "assistant" && isRecord(usage) && isRecord(usage.cost) && typeof usage.cost.total === "number") {
 			costUsd += usage.cost.total;
 		}

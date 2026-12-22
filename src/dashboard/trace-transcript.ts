@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
+import { isUserInput, userInputText } from "../core/turn-entry";
 import { iterJsonlRecords, readJsonlRecords, readJsonlRecordsCounted } from "../omp/jsonl";
 import { isRecord } from "../omp/type-guards";
 import { byteLength, maskPersonal, redact } from "../redact";
@@ -45,13 +46,11 @@ export function messageText(message: Json): string {
 		.join("\n");
 }
 
-/** The first user message of a session file (what its agent was told to do): its size and masked first words. */
+/** The first owner request with text of a session file (what its agent was told to do): its size and masked first words. */
 export function readBrief(file: string): { text: string; bytes: number; preview: string } | undefined {
 	for (const entry of iterJsonlRecords(file)) {
-		const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
-		if (message?.role !== "user") continue;
-		const body = messageText(message);
-		if (body.trim() === "") continue;
+		const body = userInputText(entry, messageText);
+		if (body === undefined || body.trim() === "") continue;
 		return { text: body, bytes: byteLength(body), preview: oneLineText(body, BRIEF_PREVIEW_CHARS) ?? "" };
 	}
 	return undefined;
@@ -80,13 +79,12 @@ export interface Transcript {
 	inputs?: TraceInput[];
 }
 
-/** When the last `user` message of a session was written (undefined: no such message). */
+/** When the last owner request of a session was written (undefined: no such request). */
 export function lastUserAt(records: Json[]): number | undefined {
 	let at: number | undefined;
 	for (const entry of records) {
 		const time = Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "");
-		if (entry.type === "message" && isRecord(entry.message) && entry.message.role === "user" && !Number.isNaN(time))
-			at = time;
+		if (isUserInput(entry) && !Number.isNaN(time)) at = time;
 	}
 	return at;
 }
@@ -233,6 +231,13 @@ export function readTranscript(
 			});
 			continue;
 		}
+		const sent = userInputText(entry, messageText);
+		if (sent !== undefined) {
+			lastIn = at;
+			tail = "other";
+			if (scope.depth === 0 && result.inputs === undefined && sent.trim() !== "") result.inputs = splitTurnPrompt(sent);
+			continue;
+		}
 		const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
 		if (message === undefined) continue;
 		lastIn = at;
@@ -255,12 +260,8 @@ export function readTranscript(
 				calls.set(part.id, tool);
 				result.spans.push(tool);
 			}
-		} else if (message.role === "toolResult" || message.role === "user") {
+		} else if (message.role === "toolResult") {
 			tail = "other";
-			if (message.role === "user" && scope.depth === 0 && result.inputs === undefined) {
-				const prompt = messageText(message);
-				if (prompt.trim() !== "") result.inputs = splitTurnPrompt(prompt);
-			}
 			let tool = typeof message.toolCallId === "string" ? calls.get(message.toolCallId) : undefined;
 			if (tool === undefined && typeof message.toolCallId === "string") {
 				tool = before.get(message.toolCallId);

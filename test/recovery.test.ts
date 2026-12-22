@@ -11,6 +11,7 @@ import { isAutonomousRow } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { laneOriginKey, MONITOR_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../src/core/origin-prefixes";
 import { RECALL_HEADER } from "../src/core/recall";
+import { proveToolFreeFailure } from "../src/core/tool-free-recovery";
 import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, composeTurnPrompt } from "../src/core/types";
 import { PENDING_ALERT_AFTER, PENDING_RETRY_MS } from "../src/daemon/daemon-constants";
 import type { DaemonContext } from "../src/daemon/daemon-context";
@@ -21,7 +22,7 @@ import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
 import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-last-answer";
 import { INTERIM_CLOSING } from "../src/omp/answers";
-import { OmpDriverError, type OmpFinal, type OmpOpenResult, type OmpState } from "../src/omp/driver";
+import { OmpDriverError, type OmpEntry, type OmpFinal, type OmpOpenResult, type OmpState } from "../src/omp/driver";
 import type { SessionLeaseCheck } from "../src/omp/session-lease";
 import {
 	CONTINUE_NOTICE,
@@ -43,6 +44,7 @@ import {
 	type FakeTurnMessage,
 } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
+import { noticeEntry, skillEntry } from "./helpers/skill-entries";
 
 describe("recovery", () => {
 	const ORIGIN = "discord/dm/200000000000000001";
@@ -795,7 +797,7 @@ describe("recovery", () => {
 	function cutSkillTurn(id: string, tail: readonly FakeTurnMessage[]): void {
 		const { entries } = sessions.open(SESSION_DIR);
 		const text = "/skill:deploy 운영";
-		entries.push({ id: `${id}-p`, type: "custom_message", attribution: "user", details: { prompt: text } });
+		entries.push(skillEntry(`${id}-p`, text));
 		for (const [i, step] of tail.entries()) {
 			const calls = (step.toolCalls ?? []).map((call) => ({ type: "toolCall", ...(call as { name: string }) }));
 			const content = [{ type: "text", text: step.text }, ...calls];
@@ -1446,6 +1448,50 @@ describe("recovery-prompt", () => {
 });
 
 /** A `dispatch:` incident left standing across a restart must not swallow the next stuck-dispatch outage (r48 F3). */
+describe("a tool-free failure with omp notices around the request", () => {
+	const REQUEST = "상태 확인해 줘";
+	const message = (id: string, body: Record<string, unknown>): OmpEntry => ({ id, type: "message", message: body });
+	const user = (text: string): OmpEntry => message("u1", { role: "user", content: [{ type: "text", text }] });
+	const failed = message("a1", {
+		role: "assistant",
+		content: [],
+		stopReason: "error",
+		errorMessage: "503 upstream overloaded",
+	});
+	const plain = proveToolFreeFailure([user(REQUEST), failed], REQUEST);
+
+	test("a notice before or after the request leaves the verdict as it is without one", () => {
+		expect(plain).toMatchObject({ assistantEntryId: "a1", reason: "503 upstream overloaded" });
+		const before = noticeEntry("n1", "orchestrate-notice");
+		const after = noticeEntry("n2", "omp-super:directive");
+		for (const entries of [
+			[user(REQUEST), after, failed],
+			[before, user(REQUEST), failed],
+			[before, user(REQUEST), after, failed],
+		])
+			expect(proveToolFreeFailure(entries, REQUEST)).toEqual(plain);
+		const skill = "/skill:deploy 운영";
+		expect(proveToolFreeFailure([skillEntry("u1", skill), after, failed], skill)).toEqual(plain);
+	});
+
+	test("an agent message, one of unknown origin or an unknown entry type inside the turn still proves nothing", () => {
+		const { attribution: _dropped, ...unattributed } = noticeEntry("n1", "async-result");
+		for (const inside of [
+			{ ...unattributed, attribution: "agent" },
+			unattributed,
+			{ id: "n1", type: "a_later_type", attribution: "user" },
+		])
+			expect(proveToolFreeFailure([user(REQUEST), inside, failed], REQUEST)).toBeUndefined();
+	});
+
+	test("the next owner input still ends the turn, also when it is a skill request", () => {
+		const done = message("a2", { role: "assistant", content: [], stopReason: "stop" });
+		expect(proveToolFreeFailure([user(REQUEST), failed, skillEntry("u2", "/skill:deploy"), done], REQUEST)).toEqual(
+			plain,
+		);
+	});
+});
+
 describe("PendingDispatchSweep restart incident", () => {
 	const ORIGIN = "discord/dm/200000000000000001";
 	let dir: string;

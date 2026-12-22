@@ -11,6 +11,7 @@ import {
 	ApprovalBroker,
 	type ApprovalStore,
 	type ApprovalTimers,
+	approvalActionId,
 	CHOICE_ACTION_PREFIX,
 	RESTART_CUT_CARD_TEXT,
 } from "../src/safety/approval";
@@ -476,6 +477,7 @@ describe("approval-r48", () => {
 		timers: ApprovalTimers,
 		now: () => number = () => 1_000,
 		escalationChannel?: string,
+		ledger: Store = store,
 	): ApprovalBroker {
 		return new ApprovalBroker({
 			timezone: "Asia/Seoul",
@@ -490,7 +492,7 @@ describe("approval-r48", () => {
 				clock: { now: () => 0 },
 				redact,
 			}),
-			store: store as unknown as ApprovalStore,
+			store: ledger as unknown as ApprovalStore,
 			clock: { now },
 			timers,
 		});
@@ -605,5 +607,133 @@ describe("approval-r48", () => {
 			timers.fireAll();
 			expect(await asked2).toBe("timeout");
 		});
+	});
+
+	describe("a withdrawn card takes no answer, whatever the ledger says", () => {
+		/** The ledger with one write that fails: the card's record, or its expiry at the cut (first try only). */
+		function ledgerFailing(write: "record" | "expiry"): Store {
+			let failed = false;
+			return new Proxy(store, {
+				get(target, property) {
+					if (write === "record" && property === "createApproval")
+						return () => {
+							throw new Error("db down");
+						};
+					if (write === "expiry" && property === "decideApproval" && !failed)
+						return () => {
+							failed = true;
+							throw new Error("db down");
+						};
+					const value = Reflect.get(target, property);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			});
+		}
+
+		const click = (broker: ApprovalBroker, decision: "approve" | "deny", ts: string): boolean =>
+			broker.handleAction({ actionId: approvalActionId(decision, OWNER_DM, ts), userId: OWNER });
+		const pick = (broker: ApprovalBroker, ts: string): boolean =>
+			broker.handleAction({ actionId: `${CHOICE_ACTION_PREFIX}:0:${OWNER_DM}:${ts}`, userId: OWNER });
+		const reply = (broker: ApprovalBroker, ts: string) =>
+			broker.handleCardReply({ approvalId: `${OWNER_DM}:${ts}`, ts: "9.9", text: "승인해" });
+		const cutClicks = () =>
+			lines.filter((line) => line.includes("event=approval_click_ignored") && line.includes("reason=restart_cut"));
+		const routed = { kind: "route", originKey: origin.originKey } as const;
+
+		for (const write of ["record", "expiry"] as const) {
+			for (const input of ["approve", "deny", "reply"] as const) {
+				for (const end of ["timer", "cancelled restart"] as const) {
+					test(`failed ${write} write: ${input} after the cut is not taken; the wait ends by ${end}`, async () => {
+						const transport = new CardTransport();
+						const timers = new ManualTimers();
+						const broker = makeBroker(transport, timers, undefined, undefined, ledgerFailing(write));
+						const asked = broker.ask(OWNER_DM, "force push main", { origin });
+						const ts = await transport.shown.promise;
+						expect(await broker.cancelForRestart()).toBe(1);
+
+						const answer = () => (input === "reply" ? reply(broker, ts) : click(broker, input, ts));
+						const refused = input !== "reply" ? false : write === "record" ? undefined : routed;
+						expect(answer()).toEqual(refused);
+						expect(cutClicks()).toHaveLength(input === "reply" ? 0 : 1);
+
+						if (end === "timer") timers.fireAll();
+						else broker.settleCutWaits();
+						expect(answer()).toEqual(refused);
+						expect(await asked).toBe("timeout");
+						expect(answer()).toEqual(refused);
+						expect(store.getApproval(`${OWNER_DM}:${ts}`)?.status).toBe(write === "record" ? undefined : "expired");
+					});
+				}
+			}
+		}
+
+		test("an approval refuses answers while its card is still being withdrawn, then ends as timeout on a cancel", async () => {
+			const transport = new GatedCutTransport();
+			const broker = makeBroker(transport, new ManualTimers(), undefined, undefined, ledgerFailing("record"));
+			const asked = broker.ask(OWNER_DM, "force push main", { origin });
+			await transport.waitShown(1);
+			const ts = transport.shown[0] as string;
+			const cutting = broker.cancelForRestart();
+			await transport.cutEntered.promise;
+			expect(click(broker, "approve", ts)).toBe(false);
+			expect(cutClicks()).toHaveLength(1);
+			broker.settleCutWaits();
+			expect(click(broker, "approve", ts)).toBe(false);
+			transport.cutRelease.resolve();
+			await cutting;
+			expect(await asked).toBe("timeout");
+		});
+
+		test("a card the cut has not reached yet still takes its answer, and so does one answered before the cut", async () => {
+			const transport = new GatedCutTransport();
+			const broker = makeBroker(transport, new ManualTimers(), undefined, undefined, ledgerFailing("record"));
+			const answeredFirst = broker.ask(OWNER_DM, "delete branch x", { origin });
+			await transport.waitShown(1);
+			expect(click(broker, "approve", transport.shown[0] as string)).toBe(true);
+			expect(await answeredFirst).toBe("approved");
+
+			const first = broker.ask(OWNER_DM, "force push main", { origin });
+			await transport.waitShown(2);
+			const second = broker.ask(OWNER_DM, "delete branch y", { origin });
+			await transport.waitShown(3);
+			const cutting = broker.cancelForRestart();
+			await transport.cutEntered.promise;
+			expect(click(broker, "approve", transport.shown[2] as string)).toBe(true);
+			expect(await second).toBe("approved");
+			broker.settleCutWaits();
+			transport.cutRelease.resolve();
+			await cutting;
+			expect(await first).toBe("timeout");
+		});
+
+		for (const cancelled of ["during", "after"] as const) {
+			test(`a choice card refuses answers from the start of its withdrawal; a cancel ${cancelled} it ends the wait`, async () => {
+				const transport = new GatedCutTransport();
+				const broker = makeBroker(transport, new ManualTimers(), undefined, undefined, ledgerFailing("expiry"));
+				const choice = await broker.choose(origin, {
+					text: "❓ 어느 쪽?",
+					buttons: ["왼쪽", "오른쪽"],
+					fallback: "왼쪽",
+				});
+				await transport.waitShown(1);
+				const ts = transport.shown[0] as string;
+				const refusesAnswers = async (): Promise<void> => {
+					expect(pick(broker, ts)).toBe(false);
+					expect(reply(broker, ts)).toEqual(routed);
+					expect(await broker.answerDialog(origin.originKey, "왼쪽")).toBe(false);
+				};
+
+				const cutting = broker.cancelForRestart();
+				await transport.cutEntered.promise;
+				await refusesAnswers();
+				if (cancelled === "during") broker.settleCutWaits();
+				await refusesAnswers();
+				transport.cutRelease.resolve();
+				expect(await cutting).toBe(1);
+				if (cancelled === "after") broker.settleCutWaits();
+				await refusesAnswers();
+				expect(await choice.next()).toEqual({ kind: "timeout" });
+			});
+		}
 	});
 });

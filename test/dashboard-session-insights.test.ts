@@ -27,6 +27,7 @@ import type { OmpState } from "../src/omp/driver";
 import { openStore } from "../src/store/db";
 import { threadMaker } from "./helpers/dashboard-fixtures";
 import { stubSnapshotDeps } from "./helpers/dashboard-snapshot";
+import { jsonl, skillEntry, withNotices } from "./helpers/skill-entries";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
@@ -732,6 +733,23 @@ describe("dashboard-cost-ledger", () => {
 			const ledger = await readCostLedger(home, () => NOW, TZ);
 			if (!ledger.ok) throw new Error(ledger.error);
 			expect(ledger.top[0]?.title).toBe("실제 작업 제목");
+		});
+
+		test("a session opened by a /skill: request is titled with the text it was sent, or the next request with text", async () => {
+			const wrapped = "[이 방의 자리와 용도]\n자리: #bot-a\n\n[현재 요청]\n/skill:deploy 운영";
+			const later = { id: "u2", ...JSON.parse(user("다음 요청")) };
+			const cases: Array<[string, Array<{ id: string }>]> = [
+				["/skill:deploy 운영", [skillEntry("s1", "/skill:deploy 운영"), later]],
+				["/skill:deploy 운영", [skillEntry("s1", wrapped), later]],
+				["다음 요청", [skillEntry("s1", undefined), later]],
+			];
+			for (const [title, entries] of cases) {
+				for (const records of [entries, withNotices(entries, () => true)]) {
+					clearCostLedgerCache();
+					writeFileSync(session("discord/ch/1/t/skill"), jsonl(records) + call(NOW, 1));
+					expect((await updateCostLedger(home, NOW, TZ)).info.top.map((top) => top.title)).toEqual([title]);
+				}
+			}
 		});
 
 		test("streams lines across 256 KiB chunk boundaries without losing usage records", async () => {

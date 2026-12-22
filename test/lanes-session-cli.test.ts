@@ -15,6 +15,7 @@ import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransp
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { fakeDaemon } from "./helpers/lane-fixtures-c";
+import { noticeEntry, skillEntry } from "./helpers/skill-entries";
 
 // AC-1 of the lane `omp-작업-세션-신호-중계`: `jabbu-pocket lanes agents <lane|origin>` lists the sub-agents the
 // session has now, read from its transcript folder (no omp RPC, no child, daemon not required).
@@ -388,6 +389,14 @@ describe("lanes-watch", () => {
 				[],
 			);
 			expect(summarizeEntry({ type: "model_change", model: "x/y" }, "Asia/Seoul")).toEqual([]);
+		});
+
+		test("a /skill: request prints the text it was sent, never the skill's; an omp notice prints nothing", () => {
+			const lines = (record: unknown) => summarizeEntry(record, "Asia/Seoul");
+			expect(lines(skillEntry("s1", "/skill:deploy 운영"))).toEqual(["19:00:00 user: /skill:deploy 운영"]);
+			expect(lines(skillEntry("s2", undefined))).toEqual([]);
+			for (const kind of ["orchestrate-notice", "omp-super:directive"])
+				expect(lines(noticeEntry("n1", kind))).toEqual([]);
 		});
 	});
 

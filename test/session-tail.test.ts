@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { describeSessionHead } from "../src/core/sessions";
 import { readWrites } from "../src/dashboard/edit-overlap";
 import { iterJsonlRecords, readBrief, readJsonlRecords } from "../src/dashboard/trace-transcript";
 import { realProcessRunner } from "../src/dispatch/omp";
@@ -42,6 +43,7 @@ import { scanLinesBackward } from "../src/omp/tail-scan";
 import { isRecord } from "../src/omp/type-guards";
 import { readSessionTailLines, readSessionTailLinesSync } from "../src/turn/session-tail";
 import { jsonlRecords, num, summarizeSessionFiles, USAGE_NEEDLE, usageOf } from "../src/turn/usage";
+import { jsonl, skillEntry, withNotices } from "./helpers/skill-entries";
 
 describe("session-tail", () => {
 	const dir = mkdtempSync(join(tmpdir(), "session-tail-"));
@@ -384,6 +386,27 @@ describe("trace-jsonl-stream", () => {
 		const it = iterJsonlRecords(file);
 		expect(it.next().done).toBe(false);
 		it.return(undefined);
+	});
+
+	test("the saved-session preview and the first brief are the first request with text, a /skill: one included", () => {
+		const message = (id: string, content: string) => ({ type: "message", id, message: { role: "user", content } });
+		const requests = {
+			"/skill:deploy 운영": [skillEntry("s1", "/skill:deploy 운영"), message("u1", "다음 요청")],
+			"다음 요청": [skillEntry("s1", undefined), message("u1", "다음 요청")],
+			"/skill:review": [message("u0", "  "), skillEntry("s1", "/skill:review")],
+		};
+		for (const [expected, entries] of Object.entries(requests)) {
+			for (const records of [entries, withNotices(entries, () => true)]) {
+				expect(describeSessionHead(jsonl([{ type: "session", id: "sid" }, ...records]))).toEqual({
+					id: "sid",
+					preview: expected,
+				});
+				const file = sessionFile(records.map((record) => JSON.stringify(record)));
+				tempDirs.push(dirname(file));
+				expect(readBrief(file)?.text).toBe(expected);
+			}
+		}
+		expect(describeSessionHead(jsonl([skillEntry("s1", undefined)])).preview).toBe("");
 	});
 
 	test("one very long line stays near whole-file read time, not quadratic in its length", () => {

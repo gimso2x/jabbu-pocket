@@ -49,6 +49,7 @@ import { killSpawned, runMain } from "./helpers/daemon-process";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { isRoot } from "./helpers/privileges";
+import { jsonl, skillEntry, withNotices } from "./helpers/skill-entries";
 
 describe("skill-review", () => {
 	let dir: string;
@@ -278,6 +279,22 @@ describe("skill-review", () => {
 			writeFileSync(join(sessionDir, "s.jsonl"), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n{"torn":`);
 			const digest = await readSessionDigest(sessionDir, 24, 800, 12_000, 7);
 			expect(digest).toBe("오너: 완전한 질문\n봇: 완전한 답");
+		});
+
+		test("a /skill: request reads as the owner's sent text; the skill's text and omp notices stay out", async () => {
+			const said = (id: string, role: string, content: string) => ({ type: "message", id, message: { role, content } });
+			const entries = [
+				said("u1", "user", "첫 질문"),
+				said("a1", "assistant", "첫 답"),
+				skillEntry("s1", "/skill:deploy 운영"),
+				said("a2", "assistant", "배포 끝"),
+				skillEntry("s2", undefined),
+			];
+			const expected = "오너: 첫 질문\n봇: 첫 답\n오너: /skill:deploy 운영\n봇: 배포 끝";
+			for (const records of [entries, withNotices(entries, (entry) => !entry.id.startsWith("a"))]) {
+				writeFileSync(join(sessionDir, "s.jsonl"), jsonl(records));
+				expect(await readSessionDigest(sessionDir, 4)).toBe(expected);
+			}
 		});
 
 		test("an empty newest file falls back to the older file with content", async () => {

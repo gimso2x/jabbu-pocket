@@ -11,7 +11,7 @@ import { readSessionTailLinesSync } from "../turn/session-tail";
 import { classifyFailure, type FailureKind } from "./failure-kind";
 import { toolFreeFailureTail } from "./failure-notice";
 import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
-import { isTurnEntryFor, isUserInput } from "./turn-entry";
+import { isRequestNotice, isTurnEntryFor, isUserInput } from "./turn-entry";
 import { promptTextOf } from "./types";
 
 export const TOOL_FREE_OP_PREFIX = "failed:toolfree:";
@@ -124,6 +124,7 @@ export function hasToolBlock(content: unknown): boolean {
  * `entries` 안에서 `promptText`에 대응하는 턴이 도구 실행 없이 오류/중단으로 끝났는지 검증한다.
  * 그 턴의 첫 사용자 메시지부터 다음 사용자 메시지 전까지가 한 런이다: 뒤에 다른 런이 있어도 이 런의 오류는 그대로
  * 증명되지만, 이 창 안에 도구 호출 흔적·정상 `stop`·알 수 없는 엔트리 타입이 하나라도 있으면 `undefined`다.
+ * omp가 요청에 붙인 안내(`isRequestNotice`)는 건너뛴다. 그 밖의 `custom_message`는 알 수 없는 엔트리다.
  */
 export function proveToolFreeFailure(
 	entries: readonly OmpEntry[],
@@ -140,7 +141,7 @@ export function proveToolFreeFailure(
 	let lastAssistant: { id: string; message: Record<string, unknown> } | undefined;
 	for (const entry of turn) {
 		if (entry.type !== "message") {
-			if (!SAFE_NON_MESSAGE_TYPES.has(entry.type)) return undefined;
+			if (!SAFE_NON_MESSAGE_TYPES.has(entry.type) && !isRequestNotice(entry)) return undefined;
 			continue;
 		}
 		if (!isRecord(entry.message)) return undefined;

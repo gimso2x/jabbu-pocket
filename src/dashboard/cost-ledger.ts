@@ -2,6 +2,7 @@ import { closeSync, openSync, readSync, type Stats, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { LANE_ORIGIN_PREFIX, MONITOR_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
+import { userInputText } from "../core/turn-entry";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
 import { iterJsonlRecords } from "../omp/jsonl";
 import { skipsLine } from "../omp/session-line-gate";
@@ -186,7 +187,13 @@ function stripPromptHeader(text: string): string {
 	return text.startsWith(`${CURRENT_REQUEST_MARKER}\n`) ? text.slice(CURRENT_REQUEST_MARKER.length + 1) : text;
 }
 
-/** The session's omp title, else its first user text, else the origin key — one masked line. */
+/** The text of a message's first content part (`""` when it is no text). */
+function firstPartText(message: Record<string, unknown>): string {
+	const part = Array.isArray(message.content) ? message.content.find(isRecord) : undefined;
+	return typeof part?.text === "string" ? part.text : "";
+}
+
+/** The session's omp title, else its first owner request with text, else the origin key — one masked line. */
 function titleOf(origin: string, files: string[]): string {
 	const prefix = [TASK_ORIGIN_PREFIX, LANE_ORIGIN_PREFIX].find((p) => origin.startsWith(p));
 	if (prefix !== undefined) return origin.slice(prefix.length);
@@ -196,11 +203,8 @@ function titleOf(origin: string, files: string[]): string {
 				if (record.type === "title" && typeof record.title === "string" && record.title.trim() !== "") {
 					return previewLine(record.title, origin);
 				}
-				const message = record.message;
-				if (record.type !== "message" || !isRecord(message) || message.role !== "user") continue;
-				const part = Array.isArray(message.content) ? message.content.find(isRecord) : undefined;
-				if (typeof part?.text === "string") return previewLine(stripPromptHeader(part.text), origin);
-				break;
+				const request = stripPromptHeader(userInputText(record, firstPartText) ?? "");
+				if (request.trim() !== "") return previewLine(request, origin);
 			}
 		} catch {
 			// gone since listing

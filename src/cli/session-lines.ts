@@ -4,6 +4,7 @@
  * instead of the whole file, and the rendering moved with it so the split has no import cycle.
  */
 import { cutCodePointSafe } from "../channel/text";
+import { userInputText } from "../core/turn-entry";
 import { readTailJsonlRecordsUntil, TAIL_WINDOW_BYTES } from "../omp/jsonl";
 import { readFileRange } from "../omp/tail-scan";
 import { isRecord } from "../omp/type-guards";
@@ -33,21 +34,23 @@ function toolSummary(part: Record<string, unknown>): string {
 }
 
 /**
- * One omp session record as watch lines: a user message, each assistant text part and each tool call get one line
+ * One omp session record as watch lines: an owner request, each assistant text part and each tool call get one line
  * (`HH:MM:SS user: …`, `assistant: …`, `tool: <name> <intent or arguments>`); every other record prints nothing.
  */
 export function summarizeEntry(record: unknown, timezone: string): string[] {
-	if (!isRecord(record) || record.type !== "message" || !isRecord(record.message)) return [];
-	const { role, content } = record.message;
+	if (!isRecord(record)) return [];
 	const at = typeof record.timestamp === "string" ? new Date(record.timestamp) : undefined;
 	const clock =
 		at === undefined || Number.isNaN(at.getTime())
 			? "--:--:--"
 			: at.toLocaleTimeString("en-GB", { timeZone: timezone, hour12: false });
-	if (role === "user") {
-		const text = preview(textOf(content));
+	const sent = userInputText(record, (message) => textOf(message.content));
+	if (sent !== undefined) {
+		const text = preview(sent);
 		return text === "" ? [] : [`${clock} user: ${text}`];
 	}
+	if (record.type !== "message" || !isRecord(record.message)) return [];
+	const { role, content } = record.message;
 	if (role !== "assistant" || !Array.isArray(content)) return [];
 	const lines: string[] = [];
 	for (const part of content) {

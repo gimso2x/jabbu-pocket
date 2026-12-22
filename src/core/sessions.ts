@@ -1,6 +1,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
-import { messageOf, parseSessionLine } from "../omp/session-tail";
+import { parseSessionLine } from "../omp/session-tail";
+import { userInputText } from "./turn-entry";
 import { CURRENT_REQUEST_MARKER } from "./types";
 
 /** One omp session file of an origin, as listed by `/resume-jabbu`. */
@@ -12,7 +13,7 @@ export interface SavedSession {
 	/** Epoch directory (`e<N>`) the file lives in. */
 	epochDir: string;
 	modifiedAt: number;
-	/** First user message, shortened; `""` when the session has none yet. */
+	/** First owner request with text, shortened; `""` when the session has none yet. */
 	preview: string;
 }
 
@@ -50,7 +51,7 @@ function requestOf(prompt: string): string {
 	return at === -1 ? prompt : prompt.slice(at + marker.length);
 }
 
-/** Session id and first user message from the first 64 KiB of a session file (complete lines only). */
+/** Session id and first owner request with text from the first 64 KiB of a session file (complete lines only). */
 export function describeSessionHead(head: string): { id: string | undefined; preview: string } {
 	let id: string | undefined;
 	let preview = "";
@@ -60,11 +61,10 @@ export function describeSessionHead(head: string): { id: string | undefined; pre
 		const record = parseSessionLine(line);
 		if (record === undefined || !("type" in record)) continue;
 		if (record.type === "session" && "id" in record && typeof record.id === "string") id = record.id;
-		const message = messageOf(record);
-		if (message?.role === "user") {
-			preview = requestOf(textOf(message.content)).replace(/\s+/g, " ").trim();
-			break;
-		}
+		preview = requestOf(userInputText(record, (message) => textOf(message.content)) ?? "")
+			.replace(/\s+/g, " ")
+			.trim();
+		if (preview !== "") break;
 	}
 	if (preview.length > PREVIEW_CHARS) preview = `${preview.slice(0, PREVIEW_CHARS)}…`;
 	return { id, preview };
