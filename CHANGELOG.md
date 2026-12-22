@@ -11,6 +11,7 @@
 - 포럼형 레인 제거: `channels.discord.laneForumId`를 지웠습니다. 레인은 채널의 `🔄` 루트 글과 스레드에서만 열립니다.
 - 대화 턴 위키 노트 제거: `wikiNotes.turns`와 하루치 대화 노트를 지웠습니다. 아직 보내지 않은 턴 기록은 보내지 않고 30일 뒤 지웁니다. 작업 레인 노트는 그대로입니다.
 - 위 세 가지에서 지운 설정 키 다섯 개(`taskAutoLand.qa`, `dispatchPool.qaOffload`, `dispatchPool.qaFallbackLocal`, `channels.discord.laneForumId`, `wikiNotes.turns`)는 남아 있어도 데몬이 뜨고, 키마다 `config_key_ignored` 경고 한 줄을 냅니다.
+- 백업을 하루 한 번만: `jabbu-gc.service`의 `Requires=`가 04:30 백업을 04:45에 한 번 더 돌리고 오프사이트에도 다시 올렸습니다. 이제 유닛은 `gc --after-backup`으로 돌아 1시간 이내의 백업이 있으면 그대로 쓰고, 없으면 백업부터 만들며, 백업이 실패하면 아무것도 지우지 않습니다. 손으로 부르는 `jabbu-pocket gc`는 그대로입니다. 설치된 유닛은 `jabbu-gc.service`를 옮겨 두고 `jabbu-pocket units render`와 `systemctl --user daemon-reload`를 실행해야 바뀝니다.
 
 ## 0.2.49 — 2026-12-22
 

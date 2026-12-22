@@ -307,6 +307,7 @@ jb doctor
 
 - 서비스 `ExecStart`는 bun에 `--no-env-file`을 붙입니다(bun이 작업 디렉터리·`~/.env`를 읽어 자식에게 물려주면 omp 자식 환경에 그 키가 한 번 더 섞임. omp는 자기 `~/.env`를 스스로 읽음).
 - `JABBU_HOME`을 지정했으면 서비스마다 `Environment=JABBU_HOME=<경로>`가 들어갑니다.
+- `jabbu-gc.service`는 `gc --after-backup`으로 돌아, 04:30 백업이 있으면 그대로 쓰고 없거나 1시간이 지났으면 백업부터 만듭니다([백업](operations.md#백업)). `Requires=jabbu-backup.service`가 든 예전 유닛은 매일 백업을 두 번 돌리니, 그 파일을 옮겨 두고 `jb units render`와 `systemctl --user daemon-reload`를 다시 실행합니다.
 
 ```sh
 jb units render --dry-run   # 쓰지 않고 '# <파일 이름>'과 내용을 출력
