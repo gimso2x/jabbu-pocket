@@ -3,47 +3,150 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>jabbu 현황</title>
 <style>
-:root{--bg:#f5f5f3;--card:#fff;--ink:#1c1c1a;--sub:#6e6e68;--line:#e6e5e0;--accent:#2f6f5e;--warn:#b26a00;--bad:#b3372b;--track:#ecebe6}
-@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#1f1f1d;--ink:#ecebe6;--sub:#9a9992;--line:#2e2e2b;--accent:#6bbfa6;--warn:#e0a248;--bad:#e5796c;--track:#2c2c29}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,"Noto Sans KR","Noto Sans CJK KR",sans-serif}
-main{max-width:1080px;margin:0 auto;padding:20px 16px 48px}
-header{display:flex;align-items:baseline;gap:12px;margin-bottom:16px}
-h1{font-size:20px;margin:0}
-header .when{color:var(--sub);font-size:13px;margin-left:auto}
-.grid{display:grid;gap:12px;grid-template-columns:1.4fr 1fr;align-items:start}
-.col{display:grid;gap:12px;min-width:0}
-@media (max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
-section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
-h2{font-size:14px;margin:0 0 8px;display:flex;gap:6px}
-h2 span{color:var(--sub);font-weight:400}
-ul{list-style:none;margin:0;padding:0}
-li{display:flex;gap:10px;padding:7px 0;border-top:1px solid var(--line);align-items:baseline}
-li:first-child{border-top:0}
-li .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-li .m{color:var(--sub);font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
-a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}
-.empty{color:var(--sub);font-size:14px;margin:0}
-.need{border-left:3px solid var(--warn)}
-.bar{display:grid;grid-template-columns:8.5em 1fr 3.2em;gap:10px;align-items:center;padding:5px 0;font-size:14px}
-.bar .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bar .v{text-align:right;font-variant-numeric:tabular-nums}
-.track{height:6px;border-radius:3px;background:var(--track);overflow:hidden}
-.fill{height:100%;background:var(--accent)}
-.warn .fill{background:var(--warn)}.bad .fill{background:var(--bad)}
-.note{color:var(--sub);font-size:12px;margin:0 0 4px}
-.cost{display:flex;align-items:flex-end;gap:8px;height:86px}
-.cost div{flex:1;text-align:center;font-size:11px;color:var(--sub)}
-.cost i{display:block;background:var(--accent);opacity:.75;border-radius:3px 3px 0 0;margin-bottom:4px}
+/* 색·그림자·모서리 값 참고: affectUI (https://github.com/flohoeller/affectui), MIT, Copyright (c) 2026 Florian Höller (adfects). */
+:root{color-scheme:dark;
+--canvas:#111113;--card:#1c1c1e;--strong:#fff;--ink:rgba(255,255,255,.9);--text:rgba(255,255,255,.62);
+--line:rgba(255,255,255,.08);--wash:rgba(255,255,255,.06);--fill:rgba(255,255,255,.46);--solid:rgba(255,255,255,.9);
+--amber:#e6c24d;--amber-ink:#e6c24d;--red:#ff6b5f;--red-ink:#ff8a7a;--ok:#5fc88a;--focus:rgba(77,141,255,.8);
+--shadow:0 0 0 .5px rgba(255,255,255,.1),0 1px 2px 0 rgba(0,0,0,.4);
+--shadow-hover:0 0 0 .5px rgba(255,255,255,.16),0 2px 6px rgba(0,0,0,.4);
+--font:"Inter","InterVariable","Pretendard Variable","Pretendard",ui-sans-serif,system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%}
+body{font:400 13px/20px var(--font);color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:anywhere}
+a{color:inherit;text-decoration:none}
+b{font-weight:500;color:var(--strong)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:8px}
+
+.topbar{position:sticky;top:0;z-index:10;background:var(--canvas)}
+.topbar>div{display:flex;align-items:center;gap:12px;max-width:1120px;height:60px;margin:0 auto;padding:0 24px}
+.crumbs{display:flex;gap:8px;font-size:14px;font-weight:400;color:var(--text);white-space:nowrap}
+.crumbs [aria-current]{color:var(--strong);font-weight:500}
+.status-pill,.badge{display:inline-flex;align-items:center;font-size:12px;white-space:nowrap;color:var(--text)}
+.status-pill{padding:2px 10px;border-radius:999px;background:var(--card);box-shadow:var(--shadow)}
+.status-pill.is-warning{color:var(--amber-ink)}
+.badge{padding:0 8px;border-radius:6px;background:var(--wash)}
+.badges{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.rail-live{display:inline-flex;align-items:center;gap:8px;margin-left:auto;font-size:12px;color:var(--text)}
+.sys-dot{flex:none;width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.2)}
+.sys-dot.is-success{background:var(--ok)}
+.sys-dot.is-warning{background:var(--amber)}
+.sys-dot.is-danger{background:var(--red)}
+
+main{display:flex;flex-direction:column;gap:32px;max-width:1120px;margin:0 auto;padding:12px 24px 72px}
+.dash-home{display:grid;gap:32px}
+.dash-main,.dash-rail,.wide{display:flex;flex-direction:column;gap:32px;min-width:0}
+.pulse-kpi,.rows,.panel,.active-card{border-radius:10px;background:var(--card);box-shadow:var(--shadow)}
+.pulse-kpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));overflow:hidden}
+.pulse-stat{display:flex;flex-direction:column;gap:4px;min-width:0;padding:20px 24px}
+.pulse-stat+.pulse-stat{border-left:.5px solid var(--line)}
+.pulse-stat span,.pulse-stat small{font-size:12px;color:var(--text)}
+.pulse-stat b{font-size:28px;font-weight:500;letter-spacing:-.6px;line-height:34px}
+.pulse-stat small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.sec{display:flex;flex-direction:column;gap:10px}
+.col-head{display:flex;gap:8px;padding:0 2px;font-size:13px;font-weight:500;color:var(--strong)}
+.count-chip{color:var(--text);font-weight:400}
+.res-sub,.where,.card-time{font-size:12px;color:var(--text)}
+.where,.card-time{flex:none;white-space:nowrap}
+.col-head .res-sub{margin-left:auto;font-weight:400}
+.note{color:var(--text)}
+.one{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.rows{overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;min-width:0;padding:12px 16px}
+.row+.row{border-top:.5px solid var(--line)}
+a.row:hover,a.active-card:hover{background:#202023;box-shadow:var(--shadow-hover)}
+.row-main{flex:1;display:flex;align-items:center;gap:12px;min-width:0}
+.row-title{min-width:0}
+
+.need-head{display:flex;align-items:center;gap:8px;height:44px;padding:0 16px;border-bottom:.5px solid var(--line);font-size:13px;font-weight:500}
+.need-head::before{content:"!";width:16px;height:15px;clip-path:polygon(50% 0,100% 100%,0 100%);background:var(--amber);color:#161618;font:700 10px/18px var(--font);text-align:center}
+.need .row{padding:14px 16px 16px}
+.need .row-main{flex-direction:column;align-items:flex-start;gap:2px}
+.need .row-title{font-weight:500;color:var(--strong)}
+.detail{color:var(--text)}
+.detail.is-warning{color:var(--amber-ink)}
+.detail.is-danger{color:var(--red-ink)}
+.btn{display:inline-flex;align-items:center;min-height:28px;margin-top:10px;padding:4px 10px;border-radius:6px;background:var(--solid);color:#161618;font-weight:500}
+
+.active-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.active-card{display:flex;flex-direction:column;gap:10px;min-width:0;padding:16px}
+.active-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.active-age{display:inline-flex;align-items:center;gap:6px;flex:none}
+.active-age::before{content:"";width:12px;height:12px;border-radius:50%;border:1.5px solid rgba(255,255,255,.2);border-top-color:var(--solid)}
+.active-title{font-weight:500;color:var(--strong)}
+.active-ctx{display:flex;align-items:center;gap:10px;margin-top:auto}
+.ctx-ratio{flex:none;font-size:12px;color:var(--text)}
+
+.meter{display:block;width:100%;height:4px;border-radius:999px;background:var(--line);overflow:hidden}
+.active-ctx .meter{flex:1}
+.meter i{display:block;height:100%;border-radius:999px;background:var(--fill)}
+
+.panel{padding:14px 16px}
+.rail-peer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 0}
+.rail-peer b{font-weight:400;color:var(--ink)}
+.rail-peer-name{display:inline-flex;align-items:center;gap:8px}
+.rail-peer-meta{font-size:12px;color:var(--text)}
+.bars{position:relative;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;gap:8px;height:96px}
+.bars i{display:block;min-height:2px;border-radius:4px 4px 0 0;background:rgba(255,255,255,.14)}
+.bars i.today{background:var(--solid)}
+.bars em{position:absolute;left:0;right:0;border-top:1px dashed rgba(255,255,255,.3)}
+.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:8px;font-size:11px;line-height:16px;color:var(--text);text-align:center}
+.days b{display:block;color:var(--ink);font-weight:400}
+
+.cols{display:grid}
+.cols>*{display:flex;flex-direction:column;gap:12px;min-width:0;padding:16px}
+.cell-head{display:flex;justify-content:space-between;gap:8px}
+.gauge{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:baseline;gap:4px 8px;font-size:12px;color:var(--text)}
+.gauge b{grid-column:3;min-width:38px;text-align:right;font-size:13px}
+.gauge .meter{grid-column:1 / -1}
+.is-warn>.meter i{background:var(--amber)}
+.is-danger>.meter i{background:var(--red)}
+.is-warn>:is(b,.ctx-ratio){color:var(--amber-ink)}
+.is-danger>:is(b,.ctx-ratio){color:var(--red-ink)}
+
+@media (min-width:1000px){
+.dash-home{grid-template-columns:minmax(0,1fr) 320px;align-items:start}
+.cols{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+.cols>*+*{border-left:.5px solid var(--line)}
+}
+@media (max-width:999px){.cols>*+*{border-top:.5px solid var(--line)}}
+@media (max-width:639px){
+main{gap:24px;padding:8px 16px 48px}
+.dash-home,.dash-main,.dash-rail,.wide{gap:24px}
+.topbar>div{padding:0 16px}
+.pulse-kpi,.cols.srv{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pulse-stat{padding:14px 16px}
+.pulse-stat b{font-size:24px;line-height:30px}
+.pulse-stat:nth-child(3){border-left:0}
+.pulse-stat:nth-child(n+3){border-top:.5px solid var(--line)}
+.active-grid{grid-template-columns:minmax(0,1fr)}
+.cols.srv>*{border:0}
+.cols.srv>:nth-child(even){border-left:.5px solid var(--line)}
+.cols.srv>:nth-child(n+3){border-top:.5px solid var(--line)}
+.cols.srv .cell-head{flex-direction:column;gap:0}
+}
+@media (prefers-reduced-motion:no-preference){
+a.row,a.active-card{transition:background-color 140ms ease,box-shadow 140ms ease}
+.active-age::before{animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+}
 </style>
 </head>
 <body>
+<header class="topbar"><div>
+<h1 class="crumbs"><span id="name">jabbu</span><span aria-hidden="true">/</span><span aria-current="page">현황</span></h1>
+<span id="state"></span>
+<span class="rail-live"><i class="sys-dot" id="dot" aria-hidden="true"></i><span id="when">불러오는 중</span></span>
+</div></header>
 <main>
-<header><h1 id="name">jabbu 현황</h1><span class="when" id="when">불러오는 중</span></header>
-<div class="grid"><div class="col" id="left"></div><div class="col" id="right"></div></div>
+<div class="pulse-kpi" id="kpi"></div>
+<div class="dash-home"><div class="dash-main" id="left"></div><aside class="dash-rail" id="right"></aside></div>
+<div class="wide" id="wide"></div>
 </main>
 <script>
 // 글자는 모두 text node로만 넣는다(innerHTML 없음).
@@ -53,6 +156,9 @@ const h = (tag, cls, ...kids) => {
 	e.append(...kids.filter((k) => k != null));
 	return e;
 };
+/** 디스코드 링크가 있으면 새 탭 링크, 없으면 `tag`. */
+const linked = (href, tag, cls, ...kids) =>
+	href ? Object.assign(h("a", cls, ...kids), { href, target: "_blank", rel: "noreferrer" }) : h(tag, cls, ...kids);
 const dur = (ms) => {
 	const m = Math.floor(ms / 6e4);
 	if (m < 1) return "방금";
@@ -63,101 +169,242 @@ const dur = (ms) => {
 const hm = (iso) => (iso ? iso.slice(11, 16) : "");
 /** 오늘이 아닌 시각은 날짜를 붙인다. */
 const at = (iso, today) => (iso.slice(0, 10) === today ? hm(iso) : `${iso.slice(5, 10)} ${hm(iso)}`);
-const box = (title, count, cls, ...kids) =>
-	h("section", cls, h("h2", "", title, count == null ? null : h("span", "", String(count))), ...kids);
-const note = (text) => h("p", "empty", text);
-const list = (rows, empty) =>
-	rows.length === 0
-		? note(empty)
-		: h("ul", "", ...rows.map(([text, meta, href]) => {
-				const label = href ? Object.assign(h("a", "", text), { href, target: "_blank", rel: "noreferrer" }) : text;
-				return h("li", "", h("span", "t", label), h("span", "m", meta));
-			}));
-const bar = (name, pct, tone) => {
-	const fill = h("div", "fill");
-	fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-	return h("div", `bar ${tone}`, h("span", "n", name), h("div", "track", fill), h("span", "v", `${pct}%`));
+const usd = (n) => `$${n.toFixed(n >= 100 ? 0 : 2)}`;
+/** 초기화까지 남은 시간: `4d6h`, `1h46m`, `12m`. 지났거나 없으면 빈 글. */
+const resetIn = (resetsAt) => {
+	const m = Math.floor((resetsAt - Date.now()) / 6e4);
+	if (!(m >= 0)) return "";
+	if (m < 60) return `${m}m`;
+	return m < 1440 ? `${Math.floor(m / 60)}h${m % 60}m` : `${Math.floor(m / 1440)}d${Math.floor((m % 1440) / 60)}h`;
 };
-const low = (pct) => (pct < 5 ? "bad" : pct < 20 ? "warn" : "");
-const high = (pct, warn, bad) => (pct >= bad ? "bad" : pct >= warn ? "warn" : "");
+const tokens = (n) =>
+	n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
+const note = (text) => h("p", "note", text);
+const badge = (text) => h("span", "badge", text);
+/** 제목 줄 옆: 숫자는 건수, 글은 오른쪽 끝 설명. */
+const sec = (title, aside, body) => {
+	const extra = aside == null ? null : h("span", typeof aside === "number" ? "count-chip" : "res-sub", String(aside));
+	return h("section", "sec", h("h2", "col-head", h("span", "", title), extra), body);
+};
+const card = (title, aside, ...body) => sec(title, aside, h("div", "panel", ...body));
+const meter = (pct, label) => {
+	const fill = h("i");
+	fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+	const bar = h("span", "meter", fill);
+	bar.setAttribute("role", "img");
+	bar.setAttribute("aria-label", label);
+	return bar;
+};
+const gauge = (name, pct, tone, label, reset) =>
+	h("div", `gauge ${tone}`,
+		h("span", "one", name),
+		reset == null ? null : h("span", "res-sub", reset),
+		h("b", "", `${pct}%`),
+		meter(pct, label));
+const low = (pct) => (pct < 5 ? "is-danger" : pct < 20 ? "is-warn" : "");
+const high = (pct, warn, bad) => (pct >= bad ? "is-danger" : pct >= warn ? "is-warn" : "");
 const items = (section) => (section?.ok ? section.items : []);
 const SECTIONS = { turns: "대화", approvals: "승인", alerts: "경보", monitors: "예약", jobs: "작업" };
 
-function usageBars(source) {
-	if (!source.ok) return [note(`${source.name} · 읽지 못함`)];
-	return source.rows.filter((r) => r.window !== "other").map((r) => {
-		const group = (r.label.match(/\((.*)\)/) || [])[1];
-		const name = source.name === "Antigravity"
-			? r.label.replace(/ models$/i, "").replace(" and ", "·")
-			: source.name + (group ? ` ${group}` : "");
-		return bar(name + (r.window === "5h" ? " 5시간" : " 주간"), r.remainingPct, low(r.remainingPct));
+const needRow = ([title, meta, href, tone]) =>
+	linked(href, "div", "row", h("div", "row-main", h("p", "row-title", title),
+		meta ? h("p", `detail ${tone || ""}`, meta) : null, href ? h("span", "btn", "디스코드에서 열기") : null));
+/** 대화 키에서 읽는 자리 이름: 채널 이름·DM·레인·모니터. 모르면 빈 글. */
+function place(originKey, channelNames) {
+	const raw = (originKey || "").replace(/^[^/:]+:/, "");
+	if (raw.startsWith("jabbu/work/")) return "레인";
+	if (/^[a-z]+\/dm\//.test(raw)) return "DM";
+	const channel = /^(?:slack|discord)\/ch\/([^/]+)/.exec(raw);
+	if (channel) return channelNames?.[channel[1]] ?? "";
+	return raw.startsWith("monitor/") ? "모니터" : "";
+}
+function contextGauge(context) {
+	if (!context) return null;
+	const used = tokens(context.tokens);
+	if (context.tokensOnly) return h("div", "active-ctx", h("span", "res-sub", "컨텍스트"), h("span", "ctx-ratio", used));
+	const pct = Math.max(0, Math.min(100, Math.round(context.percent)));
+	const ratio = context.percent > 0 ? `${used} / ${tokens(Math.round(context.tokens / (context.percent / 100)))}` : used;
+	const label = h("span", "ctx-ratio", `${ratio} (${pct}%)`);
+	return h("div", `active-ctx ${high(pct, 80, 90)}`, meter(pct, `컨텍스트 ${pct}%`), label);
+}
+function activeCard({ title, href, badges, time, context }) {
+	return linked(href, "div", "active-card",
+		h("div", "active-head", h("span", "badges", ...badges), h("span", "active-age", h("span", "card-time", time))),
+		h("p", "active-title one", title),
+		contextGauge(context));
+}
+function quotaCard(source) {
+	const account = source.account ? h("span", "res-sub", source.account) : null;
+	const head = h("div", "cell-head", h("b", "one", source.name), account);
+	if (!source.ok) return h("div", "", head, note("읽지 못함"));
+	const rows = source.rows.filter((r) => r.window !== "other").map((r) => {
+		const paren = /\(([^)]+)\)/.exec(r.label);
+		const group = paren ? paren[1]
+			: source.name === "Antigravity" ? r.label.replace(/\s+models$/i, "").replace(/\s+and\s+/i, "·") : "";
+		return { ...r, group };
 	});
-}
-function serverBars(n) {
-	const name = n.label || n.host;
-	if (!n.reachable) return [note(`${name} · 꺼져 있음`)];
-	if (!n.hm) return [note(`${name} · 수치 없음`)];
-	return [
-		bar(`${name} CPU`, n.hm.cpuPct, high(n.hm.cpuPct, 80, 100)),
-		bar(`${name} 메모리`, n.hm.memUsedPct, high(n.hm.memUsedPct, 75, 90)),
-	];
-}
-function costBars(days) {
-	const max = Math.max(1, ...days.map((d) => d.cost));
-	return h("div", "cost", ...days.map((d) => {
-		const column = h("i");
-		column.style.height = `${Math.round((d.cost / max) * 44) + 2}px`;
-		return h("div", "", `$${Math.round(d.cost)}`, column, d.day);
+	const groups = [...new Set(rows.map((r) => r.group))];
+	const rank = (r) => groups.indexOf(r.group) * 2 + (r.window === "5h" ? 0 : 1);
+	rows.sort((a, b) => rank(a) - rank(b));
+	return h("div", "", head, ...rows.map((r) => {
+		const name = `${r.group} ${r.window === "5h" ? "5시간" : "주간"}`.trim();
+		return gauge(name, r.remainingPct, low(r.remainingPct), `${name} 남음 ${r.remainingPct}%`, resetIn(r.resetsAt));
 	}));
+}
+function botCard(bots) {
+	if (!bots.ok) return card("봇", null, note("읽지 못함"));
+	const rows = bots.items.map((p) => {
+		const bad = !p.running || p.discord === "down" || p.error !== undefined;
+		const warn = p.openAlerts > 0 || p.turns24h?.failed > 0 || p.draining === true;
+		const failed = p.turns24h?.failed > 0 ? ` · 실패 ${p.turns24h.failed}` : "";
+		const info = [
+			p.host ? `@${p.host}` : "",
+			p.turns24h ? `진행 ${p.turns24h.open}${failed}` : p.running ? "켜짐" : "꺼짐",
+			p.sessions === undefined ? "" : `세션 ${p.sessions}개`,
+		].filter(Boolean).join(" · ");
+		const dot = h("i", `sys-dot ${bad ? "is-danger" : warn ? "is-warning" : "is-success"}`);
+		const name = h("span", "rail-peer-name", dot, h("b", "one", p.name));
+		return h("div", "rail-peer", name, h("span", "rail-peer-meta", info));
+	});
+	return card(`봇 ${rows.length}`, null, ...rows);
+}
+function serverCard(n) {
+	const name = n.label || n.host;
+	const head = (meta) => h("div", "cell-head", h("b", "", name), meta ? h("span", "res-sub", meta) : null);
+	if (!n.reachable || !n.hm) return h("div", "", head(), note(n.reachable ? "수치 없음" : "꺼져 있음"));
+	const res = (label, pct, tone) => gauge(label, pct, tone, `${name} ${label} ${pct}%`);
+	const cpus = n.cpus ?? n.hm.cpuCores;
+	const meta = [cpus ? `${cpus}코어` : "", n.freeDiskGiB == null ? "" : `여유 ${Math.round(n.freeDiskGiB)}GB`];
+	return h("div", "",
+		head(meta.filter(Boolean).join(" · ")),
+		res("CPU", n.hm.cpuPct, high(n.hm.cpuPct, 80, 100)),
+		res("메모리", n.hm.memUsedPct, high(n.hm.memUsedPct, 75, 90)));
+}
+function costCard(cost) {
+	if (!cost.ok) return card("7일 비용", null, note("읽지 못함"));
+	const total = cost.days.reduce((sum, d) => sum + d.cost, 0);
+	const peak = Math.max(0.01, ...cost.days.map((d) => d.cost));
+	const avg = total / (cost.days.length || 1);
+	const bars = h("div", "bars", ...cost.days.map((d, i) => {
+		const bar = h("i", i === cost.days.length - 1 ? "today" : "");
+		bar.style.height = `${(d.cost / peak) * 100}%`;
+		bar.title = `${d.day} ${usd(d.cost)}`;
+		return bar;
+	}));
+	if (total > 0) {
+		const mark = h("em");
+		mark.style.bottom = `${(avg / peak) * 100}%`;
+		bars.append(mark);
+	}
+	const days = h("div", "days",
+		...cost.days.map((d) => h("span", "", h("b", "", `$${Math.round(d.cost)}`), d.day.slice(3))));
+	return card("7일 비용", `하루 평균 ${usd(avg)} · 합계 ${usd(total)}`, bars, days);
 }
 
 function draw(s) {
 	const today = s.generatedAt.slice(0, 10);
-	const link = (ref) => {
-		const id = (ref || "").split(":").pop();
-		return s.discordGuild && /^\d+$/.test(id) ? `https://discord.com/channels/${s.discordGuild}/${id}` : null;
+	// `<채널>:<스레드>`는 그 스레드로, 채널 본문 `<채널>:-`는 그 채널로 간다(DM 본문은 서버가 없어 `@me`).
+	const link = (ref, originKey) => {
+		const [channel, thread] = (ref || "").split(":");
+		const body = thread === "-";
+		const id = body ? channel : thread;
+		const guild = body && /(^|:)discord\/dm\//.test(originKey || "") ? "@me" : s.discordGuild;
+		return guild && /^\d+$/.test(id) ? `https://discord.com/channels/${guild}/${id}` : null;
 	};
 	const threads = s.turns.ok ? s.turns.threads : [];
 	const column = (name) => threads.filter((t) => t.column === name);
 	const bots = s.peerHealth?.ok ? s.peerHealth.items : [];
+	const up = s.daemon.ok && s.daemon.running;
 	const need = [
-		...(s.daemon.ok && s.daemon.running ? [] : [["데몬이 꺼져 있음", ""]]),
-		...bots.filter((b) => b.name !== s.botName && !b.running).map((b) => [`${b.name} 응답 없음`, b.host || ""]),
-		...items(s.approvals).map((a) => [a.summary.split("\n")[0], "답 기다림", link(a.originThreadRef)]),
-		...column("attention").map((t) => [t.title, `멈춤 · ${dur(Date.now() - Date.parse(t.updatedAt))}`, link(t.threadRef)]),
-		...items(s.alerts).filter((a) => a.gateState === "open").map((a) => [a.scope, "경보"]),
-		...items(s.monitors).filter((m) => m.failStreak > 0 || m.openIncidents > 0).map((m) => [m.name, "예약 실패"]),
-		...items(s.jobs).filter((j) => j.health !== "ok").map((j) => [j.title, "작업 확인"]),
+		...(up ? [] : [["데몬이 꺼져 있음", "", null]]),
+		...bots.filter((b) => b.name !== s.botName && !b.running)
+			.map((b) => [`${b.name} 응답 없음`, b.host || "", null, "is-danger"]),
+		...items(s.approvals).map((a) => [a.summary.split("\n")[0], "답 기다림", link(a.originThreadRef, a.originKey), "is-warning"]),
+		...column("attention").map((t) =>
+			[t.title, `멈춤 · ${dur(Date.now() - Date.parse(t.updatedAt))}`, link(t.threadRef, t.originKey), "is-warning"]),
+		...items(s.alerts).filter((a) => a.gateState === "open").map((a) => [a.scope, "경보", null, "is-danger"]),
+		...items(s.monitors).filter((m) => m.failStreak > 0 || m.openIncidents > 0)
+			.map((m) => [m.name, "예약 실패", null, "is-danger"]),
+		...items(s.jobs).filter((j) => j.health !== "ok").map((j) => [j.title, "작업 확인", null, "is-warning"]),
 	];
 	const unread = Object.keys(SECTIONS).filter((key) => !s[key]?.ok).map((key) => SECTIONS[key]);
 	const work = [
-		...column("working").map((t) => [t.title, dur(t.latest.ageMs || 0), link(t.threadRef)]),
-		...items(s.jobs).filter((j) => j.state === "running" && j.health === "ok")
-			.map((j) => [j.title, j.percent == null ? "도는 중" : `${j.percent}%`]),
+		...column("working").map((t) => {
+			const where = place(t.originKey, s.channelNames);
+			const thinking = t.model?.thinking ? ` · ${t.model.thinking}` : "";
+			const model = t.model ? t.model.model.slice(t.model.model.lastIndexOf("/") + 1) + thinking : "";
+			return {
+				title: t.title,
+				href: link(t.threadRef, t.originKey),
+				badges: [where ? badge(where) : null, model ? badge(model) : null],
+				time: dur(t.latest.ageMs || 0),
+				context: t.context,
+			};
+		}),
+		...items(s.jobs).filter((j) => j.state === "running" && j.health === "ok").map((j) => ({
+			title: j.title,
+			badges: [badge("백그라운드")],
+			time: j.percent == null ? "도는 중" : `${j.percent}%`,
+		})),
 	];
-	const done = column("done").sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).slice(0, 8)
-		.map((t) => [t.title, at(t.updatedAt, today), link(t.threadRef)]);
+	const finished = column("done").sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
 	const next = items(s.monitors).filter((m) => m.nextFireAt).sort((a, b) => (a.nextFireAt < b.nextFireAt ? -1 : 1))
-		.slice(0, 5).map((m) => [m.name, at(m.nextFireAt, today)]);
+		.slice(0, 5);
 	const usage = s.usageLimits;
 	const pool = s.dispatchPool;
 	const cost = s.costLedger;
 	const nodes = pool?.ok ? pool.nodes
 		: s.hostMetrics?.ok ? [{ host: s.botName || "서버", reachable: true, hm: s.hostMetrics }] : [];
+	const todayCost = cost?.ok ? cost.days.at(-1)?.cost : undefined;
+	const avgCost = cost?.ok ? cost.days.reduce((sum, d) => sum + d.cost, 0) / (cost.days.length || 1) : 0;
+	const stat = (label, value, sub, cls = "") =>
+		h("div", `pulse-stat ${cls}`, h("span", "", label), h("b", "", value), h("small", "", sub));
+	const doneRow = (t) => {
+		const title = h("span", "row-main", h("span", "row-title one", t.title));
+		const where = place(t.originKey, s.channelNames);
+		return linked(link(t.threadRef, t.originKey), "div", "row",
+			title, where ? h("span", "where", where) : null, h("span", "card-time", at(t.updatedAt, today)));
+	};
+	const nextRow = (m) =>
+		h("div", "rail-peer", h("b", "one", m.name), h("span", "card-time", at(m.nextFireAt, today)));
 
-	document.getElementById("name").textContent = `${s.botName || "jabbu"} 현황`;
+	document.getElementById("name").textContent = s.botName || "jabbu";
+	document.getElementById("state").replaceChildren(
+		need.length > 0
+			? h("span", "status-pill is-warning", `확인 필요 ${need.length}`)
+			: h("span", "status-pill", "정상"),
+	);
+	document.getElementById("kpi").replaceChildren(
+		stat("작업 중", String(work.length), `최근 끝난 일 ${finished.length}건`),
+		need.length > 0
+			? stat("확인 필요", String(need.length), need[0][1] || need[0][0], "is-warn")
+			: stat("확인 필요", "0", "없음"),
+		todayCost === undefined
+			? stat("최근 끝난 일", String(finished.length), "24시간")
+			: stat("오늘 비용", usd(todayCost), `하루 평균 ${usd(avgCost)}`),
+		stat("다음 예약", next.length > 0 ? at(next[0].nextFireAt, today) : "없음", next[0]?.name ?? ""),
+	);
 	document.getElementById("left").replaceChildren(
-		...(need.length > 0 ? [box("확인 필요", need.length, "need", list(need, ""))] : []),
-		box("작업 중", work.length, "", list(work, "지금 도는 작업 없음")),
-		box("최근 끝난 일", null, "", list(done, "최근 24시간 안에 없음")),
-		box("다음 예약", null, "", list(next, "없음")),
+		...(need.length > 0 ? [h("section", "rows need", h("h2", "need-head", `${need.length}건 확인 필요`), ...need.map(needRow))] : []),
+		sec("작업 중", work.length,
+			work.length > 0 ? h("div", "active-grid", ...work.map(activeCard)) : note("지금 도는 작업 없음")),
+		sec("최근 끝난 일", null,
+			finished.length > 0 ? h("div", "rows", ...finished.slice(0, 8).map(doneRow)) : note("최근 24시간 안에 없음")),
 		...(unread.length > 0 ? [note(`읽지 못한 항목: ${unread.join(", ")}`)] : []),
 	);
 	document.getElementById("right").replaceChildren(
-		...(usage ? [box("모델 남은 양", null, "", ...(usage.ok ? usage.sources.flatMap(usageBars) : [note("읽지 못함")]))] : []),
-		box("서버", null, "", ...(nodes.length > 0 ? nodes.flatMap(serverBars) : [note("읽지 못함")])),
-		...(cost ? [box("7일 비용", null, "", cost.ok ? costBars(cost.days) : note("읽지 못함"))] : []),
+		card("다음 예약", null, ...(next.length > 0 ? next.map(nextRow) : [note("없음")])),
+		...(s.peerHealth ? [botCard(s.peerHealth)] : []),
+		...(cost ? [costCard(cost)] : []),
 	);
+	document.getElementById("wide").replaceChildren(
+		...(usage
+			? [sec("모델 남은 양", null,
+				usage.ok ? h("div", "rows cols", ...usage.sources.map(quotaCard)) : note("읽지 못함"))]
+			: []),
+		sec("서버", null, nodes.length > 0 ? h("div", "rows cols srv", ...nodes.map(serverCard)) : note("읽지 못함")),
+	);
+	document.getElementById("dot").className = `sys-dot ${up ? "is-success" : "is-danger"}`;
 	document.getElementById("when").textContent = `${hm(s.generatedAt)} 기준`;
 }
 
@@ -168,6 +415,7 @@ async function tick() {
 		draw(await response.json());
 	} catch (error) {
 		console.error(error);
+		document.getElementById("dot").className = "sys-dot is-warning";
 		document.getElementById("when").textContent = "연결 다시 시도 중";
 	}
 }
