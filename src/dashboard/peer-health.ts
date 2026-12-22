@@ -38,6 +38,8 @@ export interface PeerHealthInfo {
 	/** This install's running omp RPC sessions (`세션 N개`); absent when the snapshot did not aggregate per-bot counts. */
 	sessions?: number;
 	openAlerts: number;
+	/** Approvals this install is still waiting on (pending and not past their deadline); absent when unreadable, never 0 for that. */
+	pendingApprovals?: number;
 	agyAccount?: { current: string; blockedCount: number };
 	error?: string;
 }
@@ -110,7 +112,20 @@ function safeCount(db: Database, sql: string, ...params: Array<string | number>)
 	}
 }
 
-/** Collects read-only health, 24h turn outcomes, open alert counts, and active AGY quota slot per peer install. Remote
+/** Expired rows stay `pending` while their daemon is down, so the deadline is part of the count. */
+function readPendingApprovals(db: Database, now: number): number | undefined {
+	try {
+		const row = db
+			.query("SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending' AND expires_at > ?")
+			.get(now) as { n: number };
+		return Number(row.n);
+	} catch {
+		// database predates the approvals table: unknown, not zero
+		return undefined;
+	}
+}
+
+/** Collects read-only health, 24h turn outcomes, open alert and pending approval counts, and active AGY quota slot per peer install. Remote
  * peers (with `ssh`) never reach the local filesystem here; the snapshot probes them through `remote-peer-health.ts`. */
 export function readPeerHealth(
 	peers: readonly PeerInstall[],
@@ -134,6 +149,7 @@ export function readPeerHealth(
 		const dbPath = join(peer.home, "jabbu.db");
 		let turns24h: PeerHealthInfo["turns24h"];
 		let openAlerts = 0;
+		let pendingApprovals: number | undefined;
 		let error = peer.configError ? cutCodePointSafe(redact(peer.configError), ERROR_CHARS) : undefined;
 		if (existsSync(dbPath)) {
 			try {
@@ -155,6 +171,7 @@ export function readPeerHealth(
 					// database predates inbound table
 				}
 				openAlerts = safeCount(db, "SELECT COUNT(*) AS n FROM alert_incidents WHERE status = 'alerted'");
+				pendingApprovals = readPendingApprovals(db, now);
 			} catch (err) {
 				const msg = cleanError(err instanceof Error ? err.message : String(err), ERROR_CHARS);
 				error = error === undefined ? msg : cutCodePointSafe(`${error}; ${msg}`, ERROR_CHARS);
@@ -171,6 +188,7 @@ export function readPeerHealth(
 			...(turns24h === undefined ? {} : { turns24h }),
 			...(sessions === undefined ? {} : { sessions: sessions.get(peer.name) ?? 0 }),
 			openAlerts,
+			...(pendingApprovals === undefined ? {} : { pendingApprovals }),
 			...(agyAccount === undefined ? {} : { agyAccount }),
 			...(error === undefined ? {} : { error }),
 		};

@@ -38,7 +38,6 @@ import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nod
 import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
 import { createSessionModelReader } from "./session-model";
 import {
-	type ApprovalDecision,
 	type ApprovalInfo,
 	type ApprovalStats,
 	type AutoChoices,
@@ -121,8 +120,8 @@ export interface DashboardSnapshot {
 	/** `peerErrors`: one line per peer install whose open turns could not be read; absent without any. */
 	turns: Section<{ items: TurnInfo[]; threads: ThreadInfo[]; peerErrors?: PeerTurnError[] }>;
 	lanes: Section<{ items: LaneInfo[] }>;
-	/** `items`: the pending ones, oldest first; `recent`: the last settled ones, newest first. */
-	approvals: Section<{ items: ApprovalInfo[]; recent: ApprovalDecision[]; stats: ApprovalStats }>;
+	/** `items`: the pending ones, oldest first. */
+	approvals: Section<{ items: ApprovalInfo[]; stats: ApprovalStats }>;
 	/** The `ask` questions the deadline answered; optional so hand-made snapshots still type. */
 	autoChoices?: Section<AutoChoices>;
 	/** `timers`: open owner-thread timers, next first; `peerErrors`: one line per peer install whose monitors could not be read in full; both absent without any. */

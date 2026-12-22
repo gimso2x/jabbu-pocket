@@ -1,14 +1,15 @@
 [Unit]
 Description=jabbu-pocket gc: prune old conversation and expired thread sessions
 # Both timers are Persistent=true and can fire together after downtime; the backup bundles
-# the sessions/ tree that gc prunes, so run gc only after the backup finished.
-# After= alone orders nothing when no backup job is running, so Requires= pulls the
-# backup into the same transaction first (a failed backup fails gc too, by design).
+# the sessions/ tree that gc prunes, so After= lets a running backup finish first.
+# When no backup job is running, --after-backup checks the last backup itself: older than
+# an hour or missing, gc makes one first, and a failed backup fails gc before it prunes.
+# (Requiring the backup unit here would run the whole backup a second time every day.)
 After=jabbu-backup.service
-Requires=jabbu-backup.service
 
 [Service]
 Type=oneshot
 Environment=PATH=@PATH@
-ExecStart=@BUN@ --no-env-file @REPO_DIR@/src/main.ts gc
-TimeoutStartSec=10min
+ExecStart=@BUN@ --no-env-file @REPO_DIR@/src/main.ts gc --after-backup
+# Room for a backup and its off-site copy when gc makes them itself.
+TimeoutStartSec=20min

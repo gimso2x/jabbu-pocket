@@ -6,6 +6,10 @@
 
 - 파일 올리기 오거부: 하드링크된 파일(bun·pnpm이 설치한 파일 등)을 올릴 때 보호 폴더 하나에 파일이 2,000개를 넘으면 무엇이든 "보호 폴더 파일의 하드링크"라며 거부했습니다. 한도를 20,000개로 올렸고, 그래도 넘으면 "파일이 너무 많아 확인할 수 없다"는 별도 문구로 거부합니다. 그림 안내도 디스코드에서 미리 보이지 않는 mermaid·SVG·HTML 대신 PNG 먼저(못 만들면 HTML)로 바꿨습니다.
 
+- 현황판에 다른 봇의 승인 대기 보이기: `dashboard.peerHomes`의 봇(같은 호스트·ssh)이 승인을 기다리면 "확인 필요"에 `<봇> 승인 N건`이 나옵니다(`peerHealth.items[].pendingApprovals`, 승인 내용은 가져오지 않음). 화면이 읽지 않던 `/api/snapshot`의 `approvals.recent`(끝난 요청 20개)는 없앴습니다. `approvals.items`·`stats`는 그대로입니다.
+
+- 백업을 하루 한 번만: `jabbu-gc.service`의 `Requires=`가 04:30 백업을 04:45에 한 번 더 돌리고 오프사이트에도 다시 올렸습니다. 이제 유닛은 `gc --after-backup`으로 돌아 1시간 이내의 백업이 있으면 그대로 쓰고, 없으면 백업부터 만들며, 백업이 실패하면 아무것도 지우지 않습니다. 손으로 부르는 `jabbu-pocket gc`는 그대로입니다. 설치된 유닛은 `jabbu-gc.service`를 옮겨 두고 `jabbu-pocket units render`와 `systemctl --user daemon-reload`를 실행해야 바뀝니다.
+
 ## 0.2.49 — 2026-12-22
 
 > ⚠️ 스키마 버전 변경 없음. 새 설정 키 `standbyOmp`(기본 꺼짐). 필요한 Bun이 1.4.4에서 1.5.0 이상으로 올랐습니다(#2073) — 올리기 전에 `bun --version`을 확인하세요.

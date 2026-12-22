@@ -265,6 +265,50 @@ describe("dashboard-assets", () => {
 		});
 	});
 
+	describe("approvals another bot is waiting on", () => {
+		const bot = (name: string, over: Record<string, unknown> = {}) => ({
+			name,
+			running: true,
+			openAlerts: 0,
+			...over,
+		});
+		const drawBots = async (botName: string | undefined, bots: unknown[]) => {
+			const page = await drawPage({ ...SNAPSHOT, botName, peerHealth: { ok: true, items: bots } });
+			const need = page.all
+				.filter((n) => n.cls === "row-main")
+				.map((n) => n.kids.map(page.text))
+				.filter(([title]) => /승인|응답 없음/.test(title ?? ""));
+			const dots = page.all
+				.filter((n) => n.cls === "rail-peer-name")
+				.map((n) => [page.text(n), (n.kids[0] as Exclude<Drawn, string>).cls]);
+			return { need, dots };
+		};
+
+		test("one line per other bot that is waiting, and a warning dot", async () => {
+			const { need, dots } = await drawBots("primary", [
+				bot("primary", { pendingApprovals: 1 }),
+				bot("waiting", { pendingApprovals: 2 }),
+				bot("idle", { pendingApprovals: 0 }),
+				bot("unread"),
+			]);
+			expect(need).toEqual([["waiting 승인 2건", "답 기다림"]]);
+			expect(dots).toEqual([
+				["primary", "sys-dot is-warning"],
+				["waiting", "sys-dot is-warning"],
+				["idle", "sys-dot is-success"],
+				["unread", "sys-dot is-success"],
+			]);
+		});
+
+		test("an install without a display name draws no line for its own bot", async () => {
+			const { need } = await drawBots(undefined, [
+				bot("본 봇", { running: false, pendingApprovals: 1 }),
+				bot("waiting", { pendingApprovals: 3 }),
+			]);
+			expect(need).toEqual([["waiting 승인 3건", "답 기다림"]]);
+		});
+	});
+
 	describe("snapshot usage log (AC-3)", () => {
 		test("api/snapshot?view= is heard as snapshot with the view; a hidden tab as snapshot_hidden", async () => {
 			heard.length = 0;
