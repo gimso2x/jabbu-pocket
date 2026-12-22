@@ -237,26 +237,16 @@ describe("dashboard approvals", () => {
 		expect(title("onlyhead")).toBe("❓ 항목 1개 — 답하지 않은 첫 항목부터 답장이 채워집니다");
 	});
 
-	test("AC-8: settled approvals list newest first with outcome and answer time; 7-day counts and median", async () => {
+	test("AC-8: settled approvals are counted over 7 days with the median answer time, not listed", async () => {
 		const db = openSeeded(dbPath, NOW);
 		const insert = db.query(
-			`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, decided_at, origin_key, detail_json, card_url)
-			 VALUES (?, 'C0123456789', ?, ?, ?, ?, ?, ?, 'discord/dm/200000000000000001', ?, ?)`,
+			`INSERT INTO approvals (approval_id, channel, message_ts, summary, status, created_at, expires_at, decided_at, origin_key)
+			 VALUES (?, 'C0123456789', ?, ?, ?, ?, ?, ?, 'discord/dm/200000000000000001')`,
 		);
 		const HOUR = 60 * MINUTE;
-		const settle = (ts: string, summary: string, status: string, createdAt: number, tookMs: number, card = false) =>
-			insert.run(
-				`C0123456789:${ts}`,
-				ts,
-				summary,
-				status,
-				createdAt,
-				createdAt + 30 * MINUTE,
-				createdAt + tookMs,
-				card ? JSON.stringify({ action: "git push origin main" }) : null,
-				card ? CARD_URL : null,
-			);
-		settle("1.1", "main을 push합니다. 토큰 xoxb-TEST-0 포함", "approved", NOW - 2 * HOUR, 40_000, true);
+		const settle = (ts: string, summary: string, status: string, createdAt: number, tookMs: number) =>
+			insert.run(`C0123456789:${ts}`, ts, summary, status, createdAt, createdAt + 30 * MINUTE, createdAt + tookMs);
+		settle("1.1", "main을 push합니다.", "approved", NOW - 2 * HOUR, 40_000);
 		settle("1.2", "서비스 재시작", "denied", NOW - HOUR, 6 * MINUTE);
 		settle("1.3", "브랜치 삭제", "expired", NOW - 3 * HOUR, 30 * MINUTE);
 		settle("1.4", "배포 방식 확인", "replied", NOW - 26 * HOUR, 2 * MINUTE);
@@ -266,22 +256,7 @@ describe("dashboard approvals", () => {
 		const snapshot = await buildSnapshot(deps());
 		if (!snapshot.approvals.ok) throw new Error(snapshot.approvals.error);
 		expect(snapshot.approvals.items).toEqual([]);
-		expect(snapshot.approvals.recent.map((item) => [item.approvalId, item.status, item.tookMs])).toEqual([
-			["C0123456789:1.2", "denied", 6 * MINUTE],
-			["C0123456789:1.1", "approved", 40_000],
-			["C0123456789:1.3", "expired", 30 * MINUTE],
-			["C0123456789:1.4", "replied", 2 * MINUTE],
-			["C0123456789:1.5", "approved", 10_000],
-		]);
-		expect(snapshot.approvals.recent[1]).toMatchObject({
-			summary: "main을 push합니다. 토큰 [REDACTED] 포함",
-			title: "main을 push합니다.",
-			createdAt: "2026-11-04T12:20:00+09:00",
-			decidedAt: "2026-11-04T12:20:40+09:00",
-			detail: { action: "git push origin main" },
-			cardUrl: CARD_URL,
-			originLabel: "DM",
-		});
+		expect(snapshot.approvals).not.toHaveProperty("recent");
 		// The week: the 8-day-old row is out; the median is of the owner's three answers, the timeout aside.
 		expect(snapshot.approvals.stats).toEqual({
 			days: 7,

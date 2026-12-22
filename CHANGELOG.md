@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 현황판에 다른 봇의 승인 대기 보이기: `dashboard.peerHomes`의 봇(같은 호스트·ssh)이 승인을 기다리면 "확인 필요"에 `<봇> 승인 N건`이 나옵니다(`peerHealth.items[].pendingApprovals`, 승인 내용은 가져오지 않음). 화면이 읽지 않던 `/api/snapshot`의 `approvals.recent`(끝난 요청 20개)는 없앴습니다. `approvals.items`·`stats`는 그대로입니다.
+
 ## 0.2.49 — 2026-12-22
 
 > ⚠️ 스키마 버전 변경 없음. 새 설정 키 `standbyOmp`(기본 꺼짐). 필요한 Bun이 1.4.4에서 1.5.0 이상으로 올랐습니다(#2073) — 올리기 전에 `bun --version`을 확인하세요.
