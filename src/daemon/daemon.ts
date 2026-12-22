@@ -8,6 +8,7 @@ import { primaryOwnerUserId } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
+import type { DriverStartOptions } from "../core/mailbox-types";
 import { threadRefOf } from "../core/normalize";
 import { OriginRouter } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
@@ -324,10 +325,10 @@ export class Daemon {
 		return this.#broker;
 	}
 
-	#makeDriver(originKey: string, sessionDir: string): OmpSessionDriver {
+	#makeDriver(originKey: string, sessionDir: string, options?: DriverStartOptions): OmpSessionDriver {
 		this.#driverCount += 1;
 		return new NamespacedDriver(
-			this.#options.driverFactory(originKey, sessionDir),
+			this.#options.driverFactory(originKey, sessionDir, options),
 			`${this.#incarnation}-${this.#driverCount}`,
 		);
 	}
@@ -502,7 +503,12 @@ export class Daemon {
 			},
 			threadSource: this.#threadSources(),
 			idleStopMs: config.idleTimeoutMinutes === undefined ? undefined : config.idleTimeoutMinutes * 60_000,
-			idleKeep: idleKeepOptions(config, gateOptionsFromConfig(config).hostSessionCeiling, this.#options.hostLoad),
+			idleKeep: idleKeepOptions(
+				config,
+				gateOptionsFromConfig(config).hostSessionCeiling,
+				this.#options.hostLoad,
+				this.#options.standby,
+			),
 			...(config.model === undefined ? {} : { defaultModel: config.model }),
 			...(config.thinking === undefined ? {} : { defaultThinking: config.thinking }),
 			onStall: (info) =>
@@ -553,7 +559,7 @@ export class Daemon {
 				withdraw: (originKey, opRef, reason) => this.#approval.withdrawForTurn(originKey, opRef, reason),
 				ambiguous: (info) => postThreadNotices(this.#ctx, [info.threadRef], DIALOG_AMBIGUOUS_NOTICE),
 			},
-			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
+			driverFactory: (origin, dir, options) => this.#makeDriver(origin, dir, options),
 		});
 		// The lanes boundary waits for its first use (`daemon-lane-lazy.ts`): boot's static imports leave `lanes/*` out.
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
@@ -686,6 +692,7 @@ export class Daemon {
 			driver: config.agent ?? "omp",
 			discord: this.#adapters.has("discord") ? "on" : "off",
 		});
+		this.#options.standby?.prepare();
 		if (bootConfigText === undefined) log.warn("last_good_config_skipped", { reason: "config_unreadable" });
 		else if (readConfigText(config.homeDir) === bootConfigText)
 			recordLastGoodConfig(config.homeDir, (error) => log.warn("last_good_config_failed", { error }), bootConfigText);
@@ -880,6 +887,7 @@ export class Daemon {
 	setDraining(on: boolean): void {
 		if (this.#router === undefined || this.#router.draining === on) return;
 		this.#router.draining = on;
+		this.#options.standby?.hold(on);
 		this.#drainDeferNoticed.clear();
 		this.#log.info(on ? "drain_started" : "drain_cancelled", { ...this.drainCounts() });
 		if (on) this.#announceDrain();
@@ -1084,6 +1092,7 @@ export class Daemon {
 		};
 		this.#bootBackup?.terminate();
 		clearInterval(this.#timer);
+		const standbyClosed = step(() => this.#options.standby?.close()); // from now on none is started; awaited below
 		try {
 			await settleAll([() => this.#ipc?.stop(), () => this.#hostMcp?.stop()]);
 			runSync(() => this.#lanesValue?.stop());
@@ -1104,6 +1113,7 @@ export class Daemon {
 			await step(() => this.#releaseNotice.idle());
 			await step(() => this.#quota.idle());
 		} finally {
+			await standbyClosed;
 			try {
 				await this.#router?.close();
 			} catch (error) {

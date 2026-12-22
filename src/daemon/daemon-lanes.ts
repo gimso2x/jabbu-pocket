@@ -91,6 +91,7 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 		hostSessions: {
 			ceiling: resolvedCeiling(gateOptionsFromConfig(config).hostSessionCeiling),
 			onPressure: () => ctx.requestIdleSweep(),
+			releaseStandby: async () => (await ctx.options.standby?.release()) === true,
 		},
 		quotaRefusal: wiring.quotaRefusal,
 		extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,

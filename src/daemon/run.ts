@@ -20,6 +20,7 @@ import { acquireLock, type Lock, LockHeldError } from "../lock";
 import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import { withOmpProfile } from "../omp/env";
+import { OmpStandby } from "../omp/standby";
 import { applyPathEnv, readConfigText, spawnRunner } from "../ops/apply";
 import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } from "../ops/log-hygiene";
 import { LogDirError, openLogSink } from "../ops/logfile";
@@ -28,7 +29,12 @@ import { redact } from "../redact";
 import { contextMapFile } from "../safety/prompt-files";
 import { indexRuntimeSecrets } from "../safety/secret-index";
 import { NewerSchemaError, SCHEMA_VERSION } from "../store/schema-version";
-import { createBotDriverFactory } from "./bot-driver";
+import {
+	type BotDriverFactoryDeps,
+	createBotDriverFactory,
+	createStandbyKeeper,
+	latestConversation,
+} from "./bot-driver";
 import { reloadGuarded, startConfigWatch } from "./config-watch";
 import { Daemon } from "./daemon";
 import { withHostMark } from "./daemon-orphan-sweep";
@@ -214,6 +220,28 @@ export async function runDaemon(
 					log,
 				})
 			: undefined;
+	const standby = config.standbyOmp === true ? new OmpStandby(join(config.homeDir, "standby"), log) : undefined;
+	const driverDeps: BotDriverFactoryDeps = {
+		getConfig: () => daemonOptions.config,
+		secretsDir: join(config.homeDir, "secrets"),
+		personaFiles,
+		onPersonaError: (error: unknown, path: string) => log.warn("persona_unreadable", { path, error: String(error) }),
+		clock,
+		log,
+		agyModel: model.provider === undefined || model.provider === "agy" ? model.model : undefined,
+		ompModel: model,
+		agyPool,
+		cwdFor: (origin) => daemon.cwdFor(origin),
+		peerTouched: (origin) => daemon.peerTouched(origin),
+		floorsSurfaceFor: (origin) => daemon.floorsSurfaceFor(origin),
+		hostToolsFor: (origin) => daemon.hostToolsFor(origin),
+		registerHostMcp: (origin, tools) => daemon.hostMcp?.register(origin, tools),
+		answerDialogsFor: (origin) => daemon.answerDialogsFor(origin),
+		rotationContextFor: (origin) => daemon.rotationContextFor(origin),
+		botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
+		presetFor: (origin) => resolveOriginPreset(daemon.store, daemonOptions.config.presets, origin),
+		...(standby === undefined ? {} : { standby }),
+	};
 	const daemonOptions: ConstructorParameters<typeof Daemon>[0] = {
 		config,
 		bootConfigText,
@@ -231,26 +259,10 @@ export async function runDaemon(
 		...(agyPool === undefined ? {} : { agyPool, agyStatus: () => agyPool.status(clock.now()) }),
 		// The checkout this file runs from (src/daemon/run.ts → repo root): its version is the running one, its origin is asked.
 		releaseCheck: { repoDir: join(import.meta.dir, "..", ".."), pathEnv: applyPathEnv(env), run: spawnRunner },
-		driverFactory: createBotDriverFactory({
-			getConfig: () => daemonOptions.config,
-			secretsDir: join(config.homeDir, "secrets"),
-			personaFiles,
-			onPersonaError: (error: unknown, path: string) => log.warn("persona_unreadable", { path, error: String(error) }),
-			clock,
-			log,
-			agyModel: model.provider === undefined || model.provider === "agy" ? model.model : undefined,
-			ompModel: model,
-			agyPool,
-			cwdFor: (origin) => daemon.cwdFor(origin),
-			peerTouched: (origin) => daemon.peerTouched(origin),
-			floorsSurfaceFor: (origin) => daemon.floorsSurfaceFor(origin),
-			hostToolsFor: (origin) => daemon.hostToolsFor(origin),
-			registerHostMcp: (origin, tools) => daemon.hostMcp?.register(origin, tools),
-			answerDialogsFor: (origin) => daemon.answerDialogsFor(origin),
-			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
-			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
-			presetFor: (origin) => resolveOriginPreset(daemon.store, daemonOptions.config.presets, origin),
-		}),
+		driverFactory: createBotDriverFactory(driverDeps),
+		...(standby === undefined
+			? {}
+			: { standby: createStandbyKeeper(driverDeps, standby, () => latestConversation(daemon.store)) }),
 	};
 	const daemon = new Daemon(daemonOptions);
 	// The daemon stops its children and settles the ledger before it exits. SIGHUP (and `jabbu-pocket reload`) re-reads config.json.

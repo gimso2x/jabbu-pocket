@@ -1265,6 +1265,7 @@ export class OriginMailbox {
 		// Before the prompt, not after: the first tool call would otherwise race the capture and land in no turn's note.
 		const headsBefore = await this.#captureHeadsBefore(originKey);
 		const board = this.#deps.boardNotice?.();
+		const newConversation = this.#freshSession;
 		const { prompt, recallBlock } = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
 		// The write-ahead and claim: a failed write sends nothing; a row another writer took since the list is skipped.
 		const claim = beginSend(this.#deps, row, entryCursor);
@@ -1296,7 +1297,9 @@ export class OriginMailbox {
 		this.#lastEventAt = this.#deps.clock.monoNow?.() ?? this.#deps.clock.now();
 		this.#eventPersistedAt = this.#deps.clock.now();
 		this.#stalled = false;
-		log.info("turn_start", { origin: originKey, epoch: row.epoch, opRef });
+		const standby = newConversation && driver.adopted === true ? { standby: 1 } : {};
+		log.info("turn_start", { origin: originKey, epoch: row.epoch, opRef, ...standby });
+		if (newConversation) this.#deps.idleKeep?.standby?.prepare(originKey);
 		try {
 			this.#coldWarned = warnColdCache(this.#deps, this.#cache, this.#coldWarned, row.threadRef);
 		} catch (error) {
@@ -1491,7 +1494,7 @@ export class OriginMailbox {
 		this.#spawn = spawnSnapshot(origin.sessionDir, expected);
 		const peerTouched = store.originHasPeerInbound(originKey);
 		const spawnIdentity = this.#idle.identity();
-		const { driver, check } = await openOriginWithBudget(this.#deps, origin, expected);
+		const { driver, check } = await openOriginWithBudget(this.#deps, origin, expected, () => !this.#acceptingDispatch);
 		this.#sessionFile = check.actual;
 		if (check.mismatch) {
 			log.warn("session_resume_mismatch", {

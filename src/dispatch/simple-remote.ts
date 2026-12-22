@@ -100,7 +100,7 @@ async function pickSimpleHost(
 	}
 	if (candidates.length === 0) return null;
 
-	const local = evaluateLocal(ctx, ctx.workspaceDir, localPenalty, "");
+	const local = await evaluateLocal(ctx, ctx.workspaceDir, localPenalty, "");
 	if (local.passed) candidates.push({ eval: local });
 
 	const winner = candidates.sort((a, b) => compareCandidates(a.eval, b.eval))[0];

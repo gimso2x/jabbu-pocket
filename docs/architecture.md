@@ -105,7 +105,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령 모듈은 실행할 때 읽는다(§8 콜드 스타트). 사용법 줄은 잎 모듈 `usage.ts`에만 있어 도움말이 명령 모듈을 읽지 않는다 (파일: `src/cli/index.ts`, `help.ts`, `usage.ts`) |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머, 시작 시 복구·종료 시 drain, 대화별 호스트 도구 선택, 드라이버 팩토리 (파일: `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts`, `daemon-promises.ts`) |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)·origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 트리 종료, 파일 감시 (파일: `mailbox.ts`, `origin.ts`, `recall.ts`, `terminate-tree.ts`, `promise-parse.ts`) |
-| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 (파일: `driver.ts`, `rpc-client.ts`, `rpc-child.ts`, `agy-driver.ts`) |
+| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다. 새 대화용으로 미리 띄운 omp 하나도 여기서 쥔다 (파일: `driver.ts`, `rpc-client.ts`, `rpc-child.ts`, `standby.ts`, `agy-driver.ts`) |
 | `src/channel/` | 플랫폼 무관 어댑터 계약과 공용 전달 펌프 (파일: `adapter.ts`, `port.ts`, `pump.ts`) |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필), 포럼 글 레인 (파일: `adapter.ts`, `forum-post.ts`) |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 (파일: `db.ts`, `transitions.ts`, `schema-version.ts`) |
@@ -311,7 +311,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 30 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 16 | 20 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 44 | 42 | `ROOT_KEYS`의 원소 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 43 | 43 | `ROOT_KEYS`의 원소 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 13 | 14 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 20 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 3 | `package.json`의 `dependencies` 수 | `bun run check` |
@@ -330,7 +330,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 ## 9. 상태와 저장
 
 - **장부가 기준이다.** 받은 글·보낸 답·승인·작업·모니터의 상태는 `jabbu.db`(SQLite, WAL) 하나에 있다. 메모리 상태는 장부의 캐시이고 재시작하면 버린다. 장부에 없는 것을 기억해야 하면 장부에 칸을 만든다.
-- **장부 밖 상태는 파일 하나에 일 하나다.** 설정(`config.json`), 동결 표지, 잠금, 반영 영수증, 세션 디렉터리(origin·epoch마다), 데몬 생존 기록(`slo.db`, 스키마 세대와 무관). 파일은 원자적으로 쓴다(I21).
+- **장부 밖 상태는 파일 하나에 일 하나다.** 설정(`config.json`), 동결 표지, 잠금, 반영 영수증, 세션 디렉터리(origin·epoch마다), 데몬 생존 기록(`slo.db`, 스키마 세대와 무관), 미리 띄운 omp의 시작 파일(`standby/`, 데몬이 시작할 때 비운다). 파일은 원자적으로 쓴다(I21).
 - **다른 사실을 섞지 않는다.** 받았다(inbound 행) / omp에 넘겼다(`dispatched`) / 답을 만들었다(`answered`) / 플랫폼에 보냈다(delivery `confirmed`) / 일이 검증됐다(레인 증거 판정)는 서로 증명하지 않는다. 보고·카드·현황판은 자기가 아는 사실만 말한다.
 - **상태 전이.** inbound는 7개 상태·12개 전이, 끝 상태는 `answered`·`failed_notified`·`discarded`. delivery는 5개 상태를 사건 11종으로 옮기고 끝 상태는 `confirmed`·`expired`(`src/store/transitions.ts`). `auto_resend`는 `inflight`를 유지한 채 자동 재전송 표지(`deliveries.auto_resent`)를 남긴다. `uncertain`·`failed_ambiguous`는 멈춤 상태다: `failed_ambiguous`는 오너가 `ack`·`resend`로 풀어야 한다(Discord 답은 붙잡기 전, 실패한 시도 직후 같은 펌프 안에서 행이 `inflight`인 채로 채널 이력을 보아 확정하거나 부재가 증명되면 한 번만 다시 보내므로, 붙잡힌 행을 이력으로 다시 열지 않는다). `uncertain`은 오너가 풀거나 닿지 않았음이 증명될 때만 닫힌다(I1·I4).
 - **스키마.** 세대는 `PRAGMA user_version`이고 지금 값은 `SCHEMA_VERSION`(`src/store/schema-version.ts`)이다. 바꾸는 커밋은 1 올리고 주석의 버전 목록에 한 줄을 더한다(I6). 이전은 데몬이 쓰기로 열 때 한 번 돌고 더 새 DB는 거부한다. 코드를 되돌리면 반영 직전 스냅샷으로 장부도 되돌린다(I22).

@@ -481,7 +481,13 @@ export class LaneManager {
 			if (!found.ok) throw new LaneInputError(found.problem);
 			const { repo, baseBranch, sub } = found.value;
 			const disk = diskHeadroom(repo, this.#deps.statfs);
-			const capacity = startCapacity(this.#deps.hostLoad, [disk], this.#deps.hostSessions);
+			let capacity = startCapacity(this.#deps.hostLoad, [disk], this.#deps.hostSessions);
+			// The child kept ready for a conversation must not cost a lane its place: end it, then measure once more.
+			if (
+				(capacity.sessionFull === true || capacity.memoryLow === true) &&
+				(await this.#deps.hostSessions?.releaseStandby?.()) === true
+			)
+				capacity = startCapacity(this.#deps.hostLoad, [disk], this.#deps.hostSessions);
 			const quotaHold = this.#deps.quotaRefusal?.(model?.model);
 			const refusals = [...capacity.refusals, ...(quotaHold === undefined ? [] : [quotaHold])];
 			// `force` is the model's claim the owner ordered it: each refusal asks the owner on a card (no approver → refused).

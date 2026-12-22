@@ -121,6 +121,8 @@ export interface SessionCeilingGate {
 	list?: ProcCmdlineReader;
 	/** Called by `startCapacity` when the ceiling is reached or memory is low, so resting conversation children can be swept at once. */
 	onPressure?: () => void;
+	/** Ends the omp child kept ready for the next conversation (`standbyOmp`); true when there was one, so a refused start measures again. */
+	releaseStandby?: () => Promise<boolean>;
 }
 
 /** The host-wide session numbers `jabbu-pocket status --json` and the dashboard host chip show. */

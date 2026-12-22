@@ -31,7 +31,12 @@ import {
 export type PickerCommandKind = "model" | "thinking" | "fast" | "usage-reset";
 
 /** What the mailbox (`OriginMailbox`) needs from the daemon. */
-export type DriverFactory = (originKey: string, sessionDir: string) => OmpSessionDriver;
+export type DriverFactory = (originKey: string, sessionDir: string, options?: DriverStartOptions) => OmpSessionDriver;
+
+export interface DriverStartOptions {
+	/** A new conversation may take over the child kept ready (`standbyOmp`); the caller retries without it when an `adopted` driver fails. */
+	standby?: boolean;
+}
 
 /** Consecutive failed turns (dispatch, failed final, mid-turn exit) before the owner escalation fires. */
 export const DEFAULT_ESCALATE_AFTER = 3;

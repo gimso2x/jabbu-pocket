@@ -138,7 +138,7 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 - **세션 소유권(lease)**: `omp session lease --json`으로 세션 파일의 소유를 읽기 전용으로 확인합니다(`src/omp/session-lease.ts`). 외부 대화형 `omp`와 잡부 `omp --mode rpc-ui` 자식 모두 `held`로 감지하며, 확신할 수 없으면(`unknown`·`timed_out`·조회 실패) fail-closed로 멈춥니다. omp의 데몬이 새로 뜨면 살아 있는 세션도 `free`로 답하므로, `free`일 때는 `/proc`에서 그 파일을 쓰기로 연 프로세스를 찾아 있으면 `held`(`open_for_write_by_pid_<pid>`)로 봅니다(Linux만). `src/core/mailbox-session-guard.ts`·`src/core/mailbox-boot-proof.ts`·`src/daemon/recovery.ts`가 이 판정으로 세션을 재개하지 않거나 턴을 보류합니다.
 - **attach 중 모델 heal 차단**: 세션에서 사라진 모델을 대체 모델로 고치는 `healSessionFileFor`는 `.jsonl` 파일을 쓰기 전에 같은 lease를 확인합니다. `status`가 `free`가 아니거나 확인이 예외를 내면 세션 파일과 백업을 건드리지 않고 `model_file_heal_skipped_lease`(`status`·`detail`) 경고를 남긴 뒤 건너뜁니다. `session lease`를 모르는 구버전 `omp`는 파일을 쓰기로 연 프로세스가 없으면 `unsupported_subcommand`로 `free`를 내므로 기존처럼 heal합니다.
 - **handoff**: `jabbu-pocket lanes attach <레인 ID>`는 데몬이 그 레인의 턴과 omp 자식을 멈춘 뒤 터미널의 `omp --resume`에 세션 파일을 넘깁니다. 터미널 omp를 끝내면 레인이 돌아와 이어 갑니다(`--keep-paused`면 멈춘 채). 넘겨준 동안 잡부는 그 세션의 lease가 잡혀 있어 재개·heal을 하지 않습니다.
-- **호스트 세션 상한(`hostSessionCeiling`)**: `/proc` argv를 1차로 `omp`와 `--mode`가 들어 있는지 거른 뒤(`realProcCmdlines`), 2차로 인자 하나의 basename이 `omp`이면서 공백으로 분리된 인자 쌍 `--mode rpc`·`--mode rpc-ui`인지 확인합니다(`isOmpRpcArgv`). 대화형 `omp --resume`은 집계하지 않고, 실제 호스트 자원을 쓰는 다른 도구의 rpc 자식(`--mode rpc --no-session`·`--mode rpc --no-tools` 등)은 상한에 포함합니다. `0`이면 이 검사를 끕니다.
+- **호스트 세션 상한(`hostSessionCeiling`)**: `/proc` argv를 1차로 `omp`와 `--mode`가 들어 있는지 거른 뒤(`realProcCmdlines`), 2차로 인자 하나의 basename이 `omp`이면서 공백으로 분리된 인자 쌍 `--mode rpc`·`--mode rpc-ui`인지 확인합니다(`isOmpRpcArgv`). 대화형 `omp --resume`은 집계하지 않고, 실제 호스트 자원을 쓰는 다른 도구의 rpc 자식(`--mode rpc --no-session`·`--mode rpc --no-tools` 등)은 상한에 포함합니다. 새 대화용으로 미리 띄운 omp(`standbyOmp`)도 셉니다. `0`이면 이 검사를 끕니다.
 
 ## 동결(킬스위치)
 
@@ -266,7 +266,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`.
   - `dispatchHosts`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
-  - 키: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.
+  - 키: `channels`(위 세 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `standbyOmp`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.
   - `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
 - **CLI 전용(`cli`)**: `sessionRetentionDays`, `maxBundleBytes`는 `gc`·`backup`이 실행할 때마다 읽습니다(데몬은 `maxBundleBytes`를 첫 부팅 백업 때 한 번만 읽어 바뀐 값은 재시작 뒤 그 백업에 닿음). `apply`도 실행할 때마다 읽습니다.
 - 파일이 없거나 JSON·검증 오류가 있으면 변경 없이 `config_reload_failed`를 남기며 `reload`는 1로 끝납니다. 반영 중 일부만 적용됐으면 `reload partially applied`와 1이고, 경고가 있으면 `config_reloaded` 줄 뒤에 `config_warnings: <필드> (<이유>)` 줄이 붙습니다.

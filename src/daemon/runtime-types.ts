@@ -4,6 +4,7 @@ import type { MailboxClock } from "../core/types";
 import type { Logger } from "../log";
 import type { AgyAccountPool } from "../omp/agy-account-pool";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
+import type { OmpStandby } from "../omp/standby";
 import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
 import type { McpServerRegistration } from "./host-mcp-server";
@@ -41,6 +42,8 @@ export interface BotDriverFactoryDeps {
 	answerDialogsFor: (originKey: string) => OmpDialogAnswerer | undefined;
 	rotationContextFor: (originKey: string) => string | null;
 	botRpcEnv: (ompProfile: string | undefined) => BotRpcEnv;
+	/** The omp child kept ready for the next new conversation; absent unless `standbyOmp` is on. */
+	standby?: OmpStandby;
 }
 
 export const withUnattendedEnv = (rpc: BotRpcEnv, unattended: boolean): BotRpcEnv =>
@@ -68,6 +71,8 @@ export interface CreateOriginDriverInput {
 	readonly unattended: boolean;
 	readonly answerDialog?: OmpDialogAnswerer;
 	readonly mcpReg?: McpServerRegistration;
+	/** Where this child may be taken from instead of started (a new conversation's first child only). */
+	readonly standby?: OmpStandby;
 }
 
 export type DoctorReportFn = (ok: boolean, label: string, detail: string) => void;

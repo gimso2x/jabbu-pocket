@@ -277,6 +277,8 @@ export interface OmpSessionDriver {
 	compact(instructions?: string): Promise<OmpCompactResult>;
 	/** Pid of the omp child when the driver runs one (`RpcOmpDriver`/`AgyDriver`); absent otherwise (agy print). */
 	pid?: number;
+	/** The last `start()` took over an omp child that was already up (`standbyOmp`); absent or false: it started one. */
+	readonly adopted?: boolean;
 	state(): Promise<OmpState>;
 	/** Current cursor (`get_entries.leafId`); `null` for an empty session. */
 	leafId(): Promise<string | null>;

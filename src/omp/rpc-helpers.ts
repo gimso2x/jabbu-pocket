@@ -41,6 +41,11 @@ export interface RpcOmpDriverOptions {
 	tailWaitMs?: number;
 	/** `get_state` interval during that wait; default `TAIL_POLL_MS`. */
 	tailPollMs?: number;
+	/**
+	 * A child started earlier for the next conversation (`OmpStandby.claim`), asked once per start; `undefined` starts a
+	 * new one. Synchronous: the driver listens for its exit before anything else runs.
+	 */
+	claimStandby?: () => OmpRpcClient | undefined;
 	/** Where `omp_stream_unreadable` and `omp_tool_call_malformed` warnings go. */
 	log?: Logger;
 	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
@@ -172,9 +177,9 @@ function loopOf(raw: unknown): Pick<OmpState, "loop"> {
 	};
 }
 
-/** Builds CLI arguments for spawning `omp --mode rpc` / `rpc-ui`. */
-export function buildRpcArgs(options: RpcOmpDriverOptions): string[] {
-	const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];
+/** Builds CLI arguments for spawning `omp --mode rpc` / `rpc-ui` (`dialogs`: the child's dialogs reach the owner). */
+export function buildRpcArgs(options: Omit<RpcOmpDriverOptions, "answerDialog">, dialogs: boolean): string[] {
+	const args = ["--mode", dialogs ? "rpc-ui" : "rpc", "--no-title"];
 	if (options.provider) args.push("--provider", options.provider);
 	if (options.model) args.push("--model", options.model);
 	args.push("--session-dir", options.sessionDir);
@@ -185,11 +190,15 @@ export function buildRpcArgs(options: RpcOmpDriverOptions): string[] {
 	return args;
 }
 
+/** The arguments that append the system prompt in `file` (`writeSystemPromptFile`). */
+export const systemPromptArgs = (file: string): string[] => ["--append-system-prompt", file];
+
 /** Switches the active RPC session's model (`provider/id`) and returns the applied `provider/id`. */
 const MODELS_CACHE_TTL_MS = 5 * 60_000;
 const modelsCache = new Map<string, { models: string[]; expiresAt: number }>();
 
-const fileStamp = (path: string | undefined): string => {
+/** `path`'s inode, mtime and size: another file under the same name differs; "" when there is none. */
+export const fileStamp = (path: string | undefined): string => {
 	if (!path) return "";
 	try {
 		const s = statSync(path);
@@ -207,25 +216,25 @@ export type ModelsCacheOptions = Pick<
 const envOf = (options: ModelsCacheOptions, key: string): string =>
 	options.env?.[key] ?? options.baseEnv?.[key] ?? process.env[key] ?? "";
 
+/** The `agent/` directory of the omp profile a child under this environment uses; "" when it names none. */
+export function ompAgentDir(env: (key: string) => string | undefined): string {
+	const agentDir = env("PI_CODING_AGENT_DIR") || env("OMP_CODING_AGENT_DIR");
+	if (agentDir) return agentDir;
+	const home = env("HOME");
+	const profile = env("OMP_PROFILE");
+	return home ? join(home, ".omp", ...(profile ? ["profiles", profile] : []), "agent") : "";
+}
+
 const modelsCacheKey = (options: ModelsCacheOptions): string | undefined => {
 	if (options.spawn !== undefined) return undefined;
-	const profile = envOf(options, "OMP_PROFILE");
-	const agentDir = envOf(options, "PI_CODING_AGENT_DIR") || envOf(options, "OMP_CODING_AGENT_DIR");
-	const home = envOf(options, "HOME");
-	const modelsFile = agentDir
-		? join(agentDir, "models.yml")
-		: home
-			? join(home, ".omp", ...(profile ? ["profiles", profile] : []), "agent", "models.yml")
-			: "";
+	const agentDir = ompAgentDir((key) => envOf(options, key));
 	return JSON.stringify([
 		options.ompExecutable,
 		fileStamp(options.ompExecutable),
 		options.overlayConfig ?? "",
 		fileStamp(options.overlayConfig),
-		profile,
 		agentDir,
-		home,
-		fileStamp(modelsFile),
+		fileStamp(agentDir && join(agentDir, "models.yml")),
 	]);
 };
 

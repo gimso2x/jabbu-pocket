@@ -67,6 +67,8 @@ export const RESTART_FIELDS = [
 	"approvalTimeoutMinutes",
 	// Read when the daemon builds the router, like the idle time itself.
 	"idleKeepResident",
+	// The child kept ready is built with the driver factory at boot.
+	"standbyOmp",
 	// The lane manager and the dispatch tool deps take the ceiling when the daemon starts.
 	"hostSessionCeiling",
 	// The daemon reads it only to decide whether the `offsite_age` gate exists; the CLI re-reads it on every run.

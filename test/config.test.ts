@@ -362,6 +362,7 @@ describe("config", () => {
 			["recallEnabled", baseConfig({ recallEnabled: "false" })],
 			["recallEnabled", baseConfig({ recallEnabled: 0 })],
 			["idleKeepResident", baseConfig({ idleKeepResident: "false" })],
+			["standbyOmp", baseConfig({ standbyOmp: 1 })],
 			["idStart", baseConfig({ idStart: 0 })],
 			["idStart", baseConfig({ idStart: 9001 })],
 			["idStart", baseConfig({ idStart: 1.5 })],
@@ -432,6 +433,7 @@ describe("config", () => {
 		test.each([
 			["recallEnabled is optional and accepts a boolean", {}, "recallEnabled", [false, true]],
 			["idleKeepResident is optional and accepts a boolean", {}, "idleKeepResident", [false]],
+			["standbyOmp is optional and accepts a boolean", {}, "standbyOmp", [true, false]],
 			["AC-5: idStart is optional and accepts 1..9000", {}, "idStart", [101]],
 			["peerHopLimit is optional and read as written", {}, "peerHopLimit", [{ turns: 2, windowMinutes: 10 }]],
 			[
