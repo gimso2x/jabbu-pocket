@@ -3,10 +3,12 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { writeExclusiveNoFollow, writeFileAtomic } from "../atomic-write";
+import { userInputText } from "../core/turn-entry";
 import type { Logger } from "../log";
 import type { OmpFinal, OmpSessionDriver } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
 import { splitLines } from "../omp/tail-scan";
+import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 import { assertSafeSkillPath, withSkillLock } from "./skill-io";
 import { jsonListCandidates } from "./skill-json";
@@ -325,21 +327,23 @@ export async function runSkillReview(
 	return { proposals: proposals.length, installed: installed.length };
 }
 
-/** One digest entry: a user/assistant session message trimmed to `perMessage` (undefined for any other line). */
+/** The text parts of a session message (a string content is its text). */
+function messageText(message: { content?: unknown } | undefined): string {
+	const content = message?.content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content.map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : "")).join("");
+}
+
+/** One digest entry: an owner request or assistant message trimmed to `perMessage` (undefined for any other line). */
 function digestMessage(line: string, perMessage: number): { role: string; text: string } | undefined {
 	if (line.trim() === "") return undefined;
 	try {
-		const entry = JSON.parse(line) as { message?: { role?: string; content?: unknown } };
-		const role = entry.message?.role;
+		const entry = JSON.parse(line) as { message?: { role?: string; content?: unknown } } & Record<string, unknown>;
+		const sent = userInputText(entry, messageText);
+		const role = sent === undefined ? entry.message?.role : "user";
 		if (role !== "user" && role !== "assistant") return undefined;
-		const content = entry.message?.content;
-		let text = "";
-		if (typeof content === "string") text = content;
-		else if (Array.isArray(content))
-			for (const part of content)
-				if (typeof part === "object" && part !== null && "text" in part && typeof part.text === "string")
-					text += part.text;
-		text = text.trim();
+		const text = (sent ?? messageText(entry.message)).trim();
 		if (text === "") return undefined;
 		// Cut by UTF-16 units but never leave half of a surrogate pair at the cut.
 		let head = text.slice(0, perMessage);

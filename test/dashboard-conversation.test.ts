@@ -14,6 +14,7 @@ import { readSessionConversation, readThreadConversation } from "../src/dashboar
 import { readSessionTrace } from "../src/dashboard/trace";
 import { openSeeded } from "./helpers/dashboard-db";
 import { useDashboardServers } from "./helpers/dashboard-server";
+import { jsonl, skillEntry, withNotices } from "./helpers/skill-entries";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
@@ -620,6 +621,50 @@ describe("dashboard-tail-reads", () => {
 			const third = readSessionConversation(file, second.cursor);
 			expect(userTexts(third)).toEqual(Array.from({ length: 20 }, (_, i) => `user-${i + 1}`));
 			expect(third.cursor).toBeUndefined();
+		});
+
+		test("a /skill: request is a dialog of its own showing the sent text; omp notices change nothing", () => {
+			dir = tempDir("jabbu-tail-reads-");
+			const file = join(dir, "s.jsonl");
+			const entries = [
+				userEntry("u1", 1000, "첫 요청"),
+				assistantEntry("a1", 1010, [textPart("첫 답")]),
+				skillEntry("s1", "/skill:deploy 운영", iso(2000)),
+				assistantEntry("a2", 2010, [textPart("배포 끝")]),
+				skillEntry("s2", undefined, iso(3000)),
+				assistantEntry("a3", 3010, [textPart("글 없는 요청의 답")]),
+			];
+			const turn = (role: string, at: number, text?: string) => ({
+				role,
+				ts: T0 + at,
+				parts: text === undefined ? [] : [{ kind: "text", text }],
+			});
+			for (const records of [entries, withNotices(entries, (entry) => !entry.id.startsWith("a"))]) {
+				writeFileSync(file, jsonl(records));
+				expect(readSessionConversation(file).turns as unknown[]).toEqual([
+					turn("user", 1000, "첫 요청"),
+					turn("assistant", 1010, "첫 답"),
+					turn("user", 2000, "/skill:deploy 운영"),
+					turn("assistant", 2010, "배포 끝"),
+					turn("user", 3000),
+					turn("assistant", 3010, "글 없는 요청의 답"),
+				]);
+				expect(readSessionConversation(file, "s1").turns).toHaveLength(2);
+			}
+		});
+
+		test("paging counts /skill: requests as dialogs and cursors on them", () => {
+			dir = tempDir("jabbu-tail-reads-");
+			const file = join(dir, "s.jsonl");
+			const entries = Array.from({ length: 30 }, (_, i) =>
+				skillEntry(`s${i + 1}`, `/skill:deploy ${i + 1}`, iso(i * 1000)),
+			);
+			writeFileSync(file, jsonl(withNotices(entries, () => true)));
+			const last = readSessionConversation(file);
+			expect([last.turns.length, last.cursor]).toEqual([20, "s11"]);
+			const first = readSessionConversation(file, last.cursor);
+			expect([first.turns.length, first.cursor]).toEqual([10, undefined]);
+			expect(first.turns[0]?.parts).toEqual([{ kind: "text", text: "/skill:deploy 1" }]);
 		});
 
 		test("readAgyConversation pages 60 turns from the tail", () => {

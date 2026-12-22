@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { cutCodePointSafe } from "../channel/text";
+import { userInputText } from "../core/turn-entry";
 import { readTailJsonlRecordsUntil } from "../omp/jsonl";
 import { newestSessionFile } from "../omp/session-heal";
 import { isRecord } from "../omp/type-guards";
@@ -13,7 +14,7 @@ import { contentOf, messageOf, subAgentAnswers, type TaskCall, textOf, timeOf } 
  * `readonly` database handle, the session's tail read per request, nothing cached; sub-agent files still read whole).
  */
 
-/** Dialog turns (a user message up to the next one) per page. */
+/** Dialog turns (an owner request up to the next one) per page. */
 export const CONVERSATION_PAGE = 20;
 const OUTPUT_CHARS = 4000;
 const SUMMARY_CHARS = 120;
@@ -50,10 +51,10 @@ const taskNames = (call: Json): string[] =>
 		? call.arguments.tasks.flatMap((task) => (isRecord(task) && typeof task.name === "string" ? [task.name] : []))
 		: [];
 
-/** A dialog turn: the user message that opened it (absent for what precedes the first one) and what followed. */
+/** A dialog turn: the owner request that opened it (absent for what precedes the first one) and what followed. */
 interface Dialog {
 	firstId: string;
-	user?: { at: number; message: Json };
+	user?: { at: number; text: string };
 	rest: Array<{ at: number; message: Json }>;
 }
 
@@ -63,14 +64,16 @@ function buildDialogs(entries: Json[]): { dialogs: Dialog[]; results: Map<string
 	const results = new Map<string, Json>();
 	const calls: TaskCall[] = [];
 	entries.forEach((entry, index) => {
-		const message = messageOf(entry);
 		const at = timeOf(entry);
-		if (message === undefined || Number.isNaN(at)) return;
+		if (Number.isNaN(at)) return;
 		const id = typeof entry.id === "string" ? entry.id : `#${index}`;
-		if (message.role === "user") {
-			dialogs.push({ firstId: id, user: { at, message }, rest: [] });
+		const sent = userInputText(entry, textOf);
+		if (sent !== undefined) {
+			dialogs.push({ firstId: id, user: { at, text: sent }, rest: [] });
 			return;
 		}
+		const message = messageOf(entry);
+		if (message === undefined) return;
 		if (message.role === "toolResult" && typeof message.toolCallId === "string") {
 			results.set(message.toolCallId, message);
 			return;
@@ -157,10 +160,10 @@ export function conversationFromRecords(
 	const turns: ConversationTurn[] = [];
 	for (const dialog of page) {
 		if (dialog.user !== undefined) {
-			const text = textOf(dialog.user.message);
+			const { at, text } = dialog.user;
 			turns.push({
 				role: "user",
-				ts: dialog.user.at,
+				ts: at,
 				parts: text === "" ? [] : [{ kind: "text", text: mask(text) }],
 			});
 		}

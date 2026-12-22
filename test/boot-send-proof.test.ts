@@ -12,6 +12,7 @@ import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import type { InboundRow } from "../src/store/db-rows";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import { noticeEntry } from "./helpers/skill-entries";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const user = (id: string, text: string): OmpEntry => ({
@@ -151,6 +152,20 @@ describe("proveBootSend", () => {
 		// Nothing recorded at all still proves the skill call never arrived; an agent notice is no input.
 		const notice: OmpEntry = { id: "e3", type: "custom_message", customType: "notice", attribution: "agent" };
 		expect(proveBootSend(input, evidence({ entries: [notice] })).verdict).toBe("not_reached");
+	});
+
+	test("a notice omp put before the prompt is no owner input: the row's own message behind it is still found", () => {
+		const reached = { verdict: "reached", reason: "user_entry_found" } as const;
+		for (const customType of ["orchestrate-notice", "workflow-notice", "a-later-notice"]) {
+			const entries = [noticeEntry("e3", customType), user("e4", "배포해 줘")];
+			expect(proveBootSend(row(), evidence({ entries, lease: undefined }))).toEqual(reached);
+		}
+		// Another request behind the notice is still another request.
+		const other = [noticeEntry("e3", "orchestrate-notice"), user("e4", "다른 글")];
+		expect(proveBootSend(row(), evidence({ entries: other }))).toEqual({
+			verdict: "unknown",
+			reason: "other_user_entry",
+		});
 	});
 
 	test("an omp command sent as is may run without a user entry: parked, not resent", () => {

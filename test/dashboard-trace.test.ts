@@ -4,11 +4,19 @@ import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { closeReadDbs } from "../src/dashboard/read-db";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
-import { readCwdTrace, readTurnTrace, type TraceError, type TraceSpan, type TurnTrace } from "../src/dashboard/trace";
+import {
+	readCwdTrace,
+	readSessionTrace,
+	readTurnTrace,
+	type TraceError,
+	type TraceSpan,
+	type TurnTrace,
+} from "../src/dashboard/trace";
 import { readTranscript } from "../src/dashboard/trace-transcript";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openSeeded } from "./helpers/dashboard-db";
 import { useDashboardServers } from "./helpers/dashboard-server";
+import { jsonl, noticeEntry, skillEntry, withNotices } from "./helpers/skill-entries";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 afterEach(closeReadDbs);
@@ -596,6 +604,60 @@ describe("api/turn/<id>/trace", () => {
 		expect([pending.status, await pending.json()]).toEqual([404, { ok: false, error: "not_dispatched" }]);
 		const off = await fetch(`${serve({ snapshot }).base}/api/turn/1/trace`);
 		expect([off.status, await off.json()]).toEqual([404, { error: "trace_disabled" }]);
+	});
+});
+
+describe("a /skill: request in the trace", () => {
+	const window = { from: T0, to: Number.POSITIVE_INFINITY, live: true, origin: T0 };
+	const plain = (prompt: string) => ({
+		type: "message",
+		id: "u1",
+		timestamp: iso(200),
+		message: { role: "user", content: [{ type: "text", text: prompt }] },
+	});
+	const step = assistant("a1", 1000, 2000, { stopReason: "toolUse", content: [call("t1", "bash", "x")] });
+	const write = (records: unknown[]): string => {
+		const file = join(tempDir("jabbu-trace-skill-"), "s.jsonl");
+		writeFileSync(file, jsonl(records));
+		return file;
+	};
+
+	test("its sent text is the turn's input and the spans are those of a plain request; notices change nothing", () => {
+		const prompt = "/skill:deploy 운영";
+		for (const tail of [[], [step], [step, result("t1", 3000)]]) {
+			const expected = readTranscript(write([plain(prompt), ...tail]), window);
+			const skill = skillEntry("s1", prompt, iso(200));
+			for (const records of [[skill], withNotices([skill], () => true)]) {
+				const got = readTranscript(write([...records, ...tail]), window);
+				expect(got).toEqual(expected);
+			}
+		}
+		expect(readTranscript(write([skillEntry("s1", prompt, iso(200))]), window)).toMatchObject({
+			lastIn: T0 + 200,
+			inputs: [{ label: "현재 요청", bytes: Buffer.byteLength(prompt), warned: false }],
+			spans: [{ id: "pending-model", start: 200 }],
+		});
+	});
+
+	test("a request without its sent text leaves the inputs to the next one with text", () => {
+		const records = [skillEntry("s1", undefined, iso(100)), plain("다음 요청")];
+		expect(readTranscript(write(records), window).inputs?.map((input) => input.bytes)).toEqual([
+			Buffer.byteLength("다음 요청"),
+		]);
+	});
+
+	test("a worker's last turn starts at its last request, a /skill: one included, and not at a notice", () => {
+		const records = [
+			plain("첫 요청"),
+			assistant("a0", 500, 900, { stopReason: "stop", content: [] }),
+			skillEntry("s1", "/skill:deploy 운영", iso(5000)),
+			noticeEntry("n1", "omp-super:directive", iso(5500)),
+			assistant("a1", 6000, 7000, { stopReason: "stop", content: [] }),
+		];
+		const trace = readSessionTrace(write(records), NOW, false);
+		if (!trace.ok) throw new Error(trace.error);
+		expect(trace.startedAt).toBe(T0 + 5000);
+		expect((trace.root.children ?? []).map((span) => span.id)).toEqual(["a1"]);
 	});
 });
 

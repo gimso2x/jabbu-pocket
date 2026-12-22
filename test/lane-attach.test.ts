@@ -5,6 +5,7 @@ import { lanesCommand } from "../src/cli/lanes";
 import { LANES_USAGE } from "../src/cli/usage";
 import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
+import { sessionDelta } from "../src/lanes/attach";
 import { parseLaneActionId } from "../src/lanes/card";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
@@ -27,6 +28,8 @@ import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./he
 import { makeRepo } from "./helpers/git-fixtures";
 import { fakeDaemon } from "./helpers/lane-fixtures-c";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { jsonl, skillEntry, withNotices } from "./helpers/skill-entries";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 // a lane's session is handed to a terminal omp over IPC (lane_attach / lane_detach) and
 // taken back — never by guessing from files. The fake omp below opens real files like omp does: at start the newest
@@ -98,6 +101,24 @@ async function until(cond: () => boolean, timeoutMs = 20_000): Promise<void> {
 	}
 	expect(cond()).toBeTrue();
 }
+
+describe("what the terminal appended to the session file", () => {
+	const tempDir = useTempDirs();
+
+	test("a /skill: request is a turn, with or without its sent text; omp notices are not", () => {
+		const file = join(tempDir("jabbu-session-delta-"), "s.jsonl");
+		const before = jsonl([skillEntry("s0", "/skill:deploy 이전")]);
+		const requests = [
+			{ id: "u1", ...JSON.parse(entry("user", "터미널 질문")) },
+			skillEntry("s1", "/skill:deploy 운영"),
+			skillEntry("s2", undefined),
+		];
+		for (const records of [requests, withNotices(requests, () => true)]) {
+			writeFileSync(file, before + jsonl(records) + entry("assistant", "답"));
+			expect(sessionDelta(file, Buffer.byteLength(before))).toEqual({ turns: 3, costUsd: 0.25 });
+		}
+	});
+});
 
 describe("lane attach / detach through the daemon", () => {
 	let home: TestHome;
