@@ -127,6 +127,16 @@ export function fatalHandler(
 	};
 }
 
+/** The standby child's holder; without its directory the daemon runs as with `standbyOmp` off. */
+function openStandby(homeDir: string, log: Logger): OmpStandby | undefined {
+	try {
+		return new OmpStandby(join(homeDir, "standby"), log);
+	} catch (error) {
+		log.warn("standby_failed", { ...errorFields(error) });
+		return undefined;
+	}
+}
+
 /** `jabbu-pocket daemon`: holds the single-instance lock, runs until SIGTERM/SIGINT, then stops gracefully. Resolves with the process exit code. */
 export async function runDaemon(
 	config: JabbuConfig,
@@ -220,7 +230,7 @@ export async function runDaemon(
 					log,
 				})
 			: undefined;
-	const standby = config.standbyOmp === true ? new OmpStandby(join(config.homeDir, "standby"), log) : undefined;
+	const standby = config.standbyOmp === true ? openStandby(config.homeDir, log) : undefined;
 	const driverDeps: BotDriverFactoryDeps = {
 		getConfig: () => daemonOptions.config,
 		secretsDir: join(config.homeDir, "secrets"),

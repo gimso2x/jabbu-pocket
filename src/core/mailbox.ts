@@ -222,6 +222,8 @@ export class OriginMailbox {
 	#freshSession = false;
 	/** The driver dropped a full conversation after the last turn (agy rotation): the next prompt re-feeds the thread. */
 	#rotatedSession = false;
+	/** The child was taken over ready (`standbyOmp`) and has not run a turn yet. */
+	#adoptedUnused = false;
 	/** Whether the live child already knows about peer taint or has no host tools. */
 	#skipPeerNotice = false;
 	/** Host tool calls (approval wait, upload, dispatch) running for this origin's child; no omp events come meanwhile. */
@@ -1297,9 +1299,12 @@ export class OriginMailbox {
 		this.#lastEventAt = this.#deps.clock.monoNow?.() ?? this.#deps.clock.now();
 		this.#eventPersistedAt = this.#deps.clock.now();
 		this.#stalled = false;
-		const standby = newConversation && driver.adopted === true ? { standby: 1 } : {};
-		log.info("turn_start", { origin: originKey, epoch: row.epoch, opRef, ...standby });
+		const adopted = this.#adoptedUnused;
+		this.#adoptedUnused = false;
+		log.info("turn_start", { origin: originKey, epoch: row.epoch, opRef, ...(adopted ? { standby: 1 } : {}) });
+		// A rotated conversation is not new: the next one is still expected where it was.
 		if (newConversation) this.#deps.idleKeep?.standby?.prepare(originKey);
+		else if (adopted) this.#deps.idleKeep?.standby?.prepare();
 		try {
 			this.#coldWarned = warnColdCache(this.#deps, this.#cache, this.#coldWarned, row.threadRef);
 		} catch (error) {
@@ -1531,6 +1536,7 @@ export class OriginMailbox {
 			driver.onEvent((event) => this.#onDriverEvent(event)),
 		];
 		this.#driver = this.#context.watch(driver);
+		this.#adoptedUnused = driver.adopted === true;
 		this.#idle.spawned(spawnIdentity);
 		// A child without host tools has nothing to be told about them.
 		this.#skipPeerNotice = peerTouched || this.#deps.hostTools?.() === false;
