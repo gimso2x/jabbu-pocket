@@ -335,6 +335,8 @@ describe("mailbox-stall-guard", () => {
 				{ type: "thinking_level_changed" },
 				{ type: "model_changed" },
 				{ type: "goal_updated" },
+				{ type: "loop_updated" },
+				{ type: "todo_updated" },
 				{ type: "activity", idle: true },
 				{ type: "activity", state: "idle" },
 				{ type: "activity", opRef: "op-1", idle: true },

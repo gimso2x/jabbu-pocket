@@ -52,10 +52,13 @@ export const TAIL_WAIT_END_EVENT = "tail_wait_end";
 
 /**
  * Session-only omp events jabbu reads: `auto_retry_end` (an over-delay retry ends with `finalError` and no
- * `auto_retry_start`), the two `auto_compaction_*`, and `notice` (omp's own spend warning).
+ * `auto_retry_start`), the two `auto_compaction_*`, `todo_updated` (live task-list commits outside the `todo` tool),
+ * and `notice` (omp's own spend warning).
  */
 const FORWARDED_SESSION_EVENTS: ReadonlySet<string> = new Set(
-	"auto_retry_start auto_retry_end retry_fallback_applied auto_compaction_start auto_compaction_end notice".split(" "),
+	"auto_retry_start auto_retry_end retry_fallback_applied auto_compaction_start auto_compaction_end todo_updated notice".split(
+		" ",
+	),
 );
 
 export class RpcOmpDriver implements OmpSessionDriver {
@@ -160,7 +163,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			client.onEvent((event) => this.#emit(event)),
 			// Session events also include the agent events `onEvent` delivers, so only the session-only types pass.
 			client.onSessionEvent((event) => {
-				if (event.type === "goal_updated") this.#idle.note(event);
+				if (event.type === "goal_updated" || event.type === "loop_updated") this.#idle.note(event);
 				if (FORWARDED_SESSION_EVENTS.has(event.type)) this.#emit(event);
 				this.#unsettled.onEvent(event);
 			}),

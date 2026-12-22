@@ -126,6 +126,52 @@ export function todosOf(phases: unknown): Pick<OmpState, "todos"> {
 	return { todos: { done, total, ...(current === undefined ? {} : { current }) } };
 }
 
+function goalOf(raw: unknown): Pick<OmpState, "goal"> {
+	if (!isRecord(raw) || raw.enabled === false) return {};
+	if (!isRecord(raw.goal) || typeof raw.goal.status !== "string") return {};
+	const mode = typeof raw.mode === "string" ? raw.mode : undefined;
+	const objective =
+		typeof raw.goal.objective === "string" && raw.goal.objective.trim() !== "" ? raw.goal.objective.trim() : undefined;
+	return {
+		goal: {
+			status: raw.goal.status,
+			...(mode === undefined ? {} : { mode }),
+			...(objective === undefined ? {} : { objective }),
+		},
+	};
+}
+
+function loopOf(raw: unknown): Pick<OmpState, "loop"> {
+	if (!isRecord(raw)) return {};
+	if (raw.state !== "waiting" && raw.state !== "running" && raw.state !== "paused") return {};
+	let limit: NonNullable<OmpState["loop"]>["limit"];
+	if (isRecord(raw.limit)) {
+		if (raw.limit.kind === "iterations") {
+			const initial = countOf(raw.limit.initial, 0);
+			const remaining = countOf(raw.limit.remaining, 0);
+			if (initial !== undefined && remaining !== undefined) limit = { kind: "iterations", initial, remaining };
+		} else if (raw.limit.kind === "duration") {
+			const durationMs = countOf(raw.limit.durationMs, 0);
+			const deadlineMs = countOf(raw.limit.deadlineMs, 0);
+			if (durationMs !== undefined && deadlineMs !== undefined) limit = { kind: "duration", durationMs, deadlineMs };
+		}
+	}
+	const condition =
+		isRecord(raw.condition) &&
+		typeof raw.condition.command === "string" &&
+		raw.condition.command.trim() !== "" &&
+		typeof raw.condition.until === "boolean"
+			? { command: raw.condition.command, until: raw.condition.until }
+			: undefined;
+	return {
+		loop: {
+			state: raw.state,
+			...(limit === undefined ? {} : { limit }),
+			...(condition === undefined ? {} : { condition }),
+		},
+	};
+}
+
 /** Builds CLI arguments for spawning `omp --mode rpc` / `rpc-ui`. */
 export function buildRpcArgs(options: RpcOmpDriverOptions): string[] {
 	const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];
@@ -279,6 +325,8 @@ export function stateOf(raw: RpcState): OmpState {
 		...(typeof configured === "string" && configured !== raw.thinkingLevel ? { configuredThinking: configured } : {}),
 		...contextOf(raw.contextUsage),
 		...todosOf(raw.todoPhases),
+		...goalOf(raw.goal),
+		...loopOf(raw.loop),
 		...(typeof raw.fastModeEnabled === "boolean" ? { fastModeEnabled: raw.fastModeEnabled } : {}),
 		...(typeof raw.fastModeActive === "boolean" ? { fastModeActive: raw.fastModeActive } : {}),
 	};

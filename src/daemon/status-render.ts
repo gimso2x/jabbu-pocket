@@ -54,10 +54,37 @@ export function renderTodoLine(state: OmpState | "idle" | "unknown"): string {
 	return `📋 할 일 ${todos.done}/${todos.total} (${percent}%) · 현재 ${current}`;
 }
 
+function renderGoalLine(state: OmpState | "idle" | "unknown"): string {
+	if (typeof state === "string" || state.goal === undefined) return "";
+	const { goal } = state;
+	const objective = goal.objective === undefined ? "" : cutCodePointSafe(redact(goal.objective), TODO_CURRENT_CHARS);
+	return `🎯 목표 ${goal.status}${goal.mode === "exiting" ? " (종료 중)" : ""}${objective === "" ? "" : ` · ${objective}`}`;
+}
+
+function renderLoopLine(state: OmpState | "idle" | "unknown"): string {
+	if (typeof state === "string" || state.loop === undefined) return "";
+	const { loop } = state;
+	const parts = [`🔁 루프 ${loop.state}`];
+	if (loop.limit?.kind === "iterations") parts.push(`남은 ${loop.limit.remaining}/${loop.limit.initial}회`);
+	else if (loop.limit?.kind === "duration") {
+		parts.push(
+			loop.limit.durationMs < 60_000
+				? `기한 ${Math.max(1, Math.round(loop.limit.durationMs / 1000))}초`
+				: `기한 ${Math.max(1, Math.round(loop.limit.durationMs / 60_000))}분`,
+		);
+	}
+	if (loop.condition !== undefined) {
+		parts.push(
+			`${loop.condition.until ? "--until" : "--while"} ${cutCodePointSafe(redact(loop.condition.command), 40)}`,
+		);
+	}
+	return parts.join(" · ");
+}
+
 /**
  * First line of a conversation's `!status` / `/status-jabbu`: its context use
- * and model, plus the task-list line when the same snapshot carries one. `idle`: no child runs (its state is read at
- * the next message); `unknown`: the child did not answer.
+ * and model, plus the task-list, goal, and loop lines when the same snapshot carries them. `idle`: no child runs (its
+ * state is read at the next message); `unknown`: the child did not answer.
  */
 export function renderContextLine(state: OmpState | "idle" | "unknown"): string {
 	const head = "이 대화 컨텍스트:";
@@ -74,8 +101,8 @@ export function renderContextLine(state: OmpState | "idle" | "unknown"): string 
 			line = `${head} ${kilo(context.tokens)} / ${kilo(context.window)} (${percent}%)${model}`;
 		}
 	}
-	const todo = renderTodoLine(state);
-	return todo === "" ? line : `${line}\n${todo}`;
+	const extra = [renderTodoLine(state), renderGoalLine(state), renderLoopLine(state)].filter((s) => s !== "");
+	return extra.length === 0 ? line : [line, ...extra].join("\n");
 }
 
 /** The applied config body, the last reload's failure and the held-back restart keys on one line; absent when the report carries none (an older daemon, the database fallback). */

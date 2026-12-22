@@ -265,6 +265,8 @@ const UNCORRELATED_HINT_TYPES: ReadonlySet<string> = new Set([
 	"thinking_level_changed",
 	"model_changed",
 	"goal_updated",
+	"loop_updated",
+	"todo_updated",
 ]);
 
 function isIdleActivityEvent(event: OmpEvent): boolean {

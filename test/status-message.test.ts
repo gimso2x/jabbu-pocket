@@ -489,4 +489,42 @@ describe("renderTodoLine", () => {
 			`이 대화 컨텍스트: 120k / 200k (60%) · 모델 fake/alpha\n📋 할 일 0/1 (0%) · 현재 ${REDACTED} 확인`,
 		);
 	});
+
+	test("renderContextLine shows active goal and loop lines with redaction and keeps idle/plain unchanged", () => {
+		expect(
+			renderContextLine(
+				state({
+					todos: undefined,
+					goal: { status: "active", mode: "exiting", objective: "xoxb-TEST-0 점검" },
+					loop: {
+						state: "running",
+						limit: { kind: "iterations", initial: 5, remaining: 3 },
+						condition: { command: "echo xoxb-TEST-0", until: true },
+					},
+				}),
+			),
+		).toBe(
+			[
+				"이 대화 컨텍스트: 120k / 200k (60%) · 모델 fake/alpha",
+				`🎯 목표 active (종료 중) · ${REDACTED} 점검`,
+				`🔁 루프 running · 남은 3/5회 · --until echo ${REDACTED}`,
+			].join("\n"),
+		);
+		expect(
+			renderContextLine(
+				state({
+					todos: undefined,
+					loop: { state: "paused", limit: { kind: "duration", durationMs: 120_000, deadlineMs: 1_000_000 } },
+				}),
+			),
+		).toBe("이 대화 컨텍스트: 120k / 200k (60%) · 모델 fake/alpha\n🔁 루프 paused · 기한 2분");
+		expect(
+			renderContextLine(
+				state({
+					todos: undefined,
+					loop: { state: "waiting", limit: { kind: "duration", durationMs: 30_000, deadlineMs: 1_000_000 } },
+				}),
+			),
+		).toBe("이 대화 컨텍스트: 120k / 200k (60%) · 모델 fake/alpha\n🔁 루프 waiting · 기한 30초");
+	});
 });

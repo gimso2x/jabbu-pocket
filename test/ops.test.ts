@@ -660,6 +660,34 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		expect(activities.every((a) => a.threadRef === record.threadRef)).toBe(true);
 	});
 
+	test("progress: todo_updated updates live progress, clears on empty phases, and does not reset stall clock", async () => {
+		await router.route(msg("job"));
+		const driver = firstDriver(drivers);
+		driver.emitEvent({
+			type: "todo_updated",
+			phases: [
+				{
+					name: "작업",
+					tasks: [
+						{ content: "초안", status: "completed" },
+						{ content: "검증", status: "in_progress" },
+						{ content: "폐기", status: "abandoned" },
+					],
+				},
+			],
+		});
+		driver.emitEvent({ type: "todo_updated", phases: [] });
+		expect(activities.map((a) => a.progress.todo)).toEqual([{ done: 1, total: 2, current: "검증" }, undefined]);
+		clock.advance(FIRST_EVENT_STALL_MS - 1);
+		driver.emitEvent({
+			type: "todo_updated",
+			phases: [{ name: "작업", tasks: [{ content: "마무리", status: "in_progress" }] }],
+		});
+		clock.advance(1);
+		expect(router.sweepStalls()).toBe(1);
+		expect(lines.some((l) => l.includes("event=stall_alert"))).toBe(true);
+	});
+
 	const ZAI_LIMIT_ERROR =
 		'429 {"type":"error","error":{"type":"rate_limit_error","code":"1310","message":"[1310][Weekly/Monthly Limit Exhausted]"}}';
 	const TIMEOUT_ERROR = "OpenAI completions stream timed out while waiting for the first event";

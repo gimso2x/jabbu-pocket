@@ -186,6 +186,16 @@ export interface OmpState {
 	context?: { tokens: number | null; window: number; percent: number | null };
 	/** The session's task list (`get_state.todoPhases`); undefined without a list, so the status line leaves it out. */
 	todos?: { done: number; total: number; current?: string };
+	/** Active goal mode (`get_state.goal`); undefined when the session has no goal. */
+	goal?: { status: string; mode?: string; objective?: string };
+	/** Active loop mode (`get_state.loop`); undefined when loop mode is off. */
+	loop?: {
+		state: "waiting" | "running" | "paused";
+		limit?:
+			| { kind: "iterations"; initial: number; remaining: number }
+			| { kind: "duration"; durationMs: number; deadlineMs: number };
+		condition?: { command: string; until: boolean };
+	};
 	fastModeEnabled?: boolean;
 	fastModeActive?: boolean;
 }

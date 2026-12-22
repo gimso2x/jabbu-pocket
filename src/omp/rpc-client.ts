@@ -63,7 +63,7 @@ const AGENT_EVENT_TYPES: ReadonlySet<string> = new Set(
 /** Session-level events (`onSessionEvent`), on top of the agent events. */
 const SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
 	...AGENT_EVENT_TYPES,
-	..."auto_compaction_start auto_compaction_end manual_compaction_start manual_compaction_end auto_retry_start auto_retry_end cache_warming_start cache_warming_end retry_fallback_applied retry_fallback_succeeded ttsr_triggered todo_reminder todo_auto_clear irc_message notice thinking_level_changed model_changed goal_updated queue_update".split(
+	..."auto_compaction_start auto_compaction_end manual_compaction_start manual_compaction_end auto_retry_start auto_retry_end cache_warming_start cache_warming_end retry_fallback_applied retry_fallback_succeeded ttsr_triggered todo_reminder todo_auto_clear todo_updated irc_message notice thinking_level_changed model_changed goal_updated loop_updated queue_update".split(
 		" ",
 	),
 	// The session is done: the run ended and nothing is live, queued or scheduled (once per stretch of activity).
@@ -109,6 +109,10 @@ export interface RpcState {
 	contextUsage?: unknown;
 	/** `TodoPhase[]` (`{ name, tasks: [{ content, status }] }`); read field by field, never trusted as typed. */
 	todoPhases?: unknown;
+	/** Current goal-mode state (`GoalModeState | null`); read field by field. */
+	goal?: unknown;
+	/** Current loop-mode state (`RpcLoopState | null`); read field by field. */
+	loop?: unknown;
 	fastModeEnabled?: unknown;
 	fastModeActive?: unknown;
 }
