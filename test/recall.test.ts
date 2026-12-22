@@ -554,6 +554,22 @@ describe("recall", () => {
 			expect(texts.sort()).toEqual(["delivery:합친 답 1부", "inbound:첫 요청 본문", "inbound:합쳐진 요청 본문"]);
 		});
 
+		test("(9a) removed chat commands and their recorded answers stay out, the request after them stays in", () => {
+			const origin = "discord/ch/300000000000000001";
+			let ts = 1000001;
+			for (const name of ["distill", "handoff", "usage", "usage-reset", "thinking", "fast"]) {
+				for (const text of [`!${name}`, `!${name} 지금 high`, `/${name}-jabbu`]) {
+					const threadRef = `300000000000000001:${ts++}`;
+					inbound(origin, threadRef, text);
+					answer(origin, threadRef, [`${name} 답`], `${name}:${ts}`);
+				}
+			}
+			inbound(origin, `300000000000000001:${ts}`, "그 뒤의 정상 요청");
+			expect(candidatesOf("300000000000000001").map((c) => `${c.kind}:${c.text}`)).toEqual([
+				"inbound:그 뒤의 정상 요청",
+			]);
+		});
+
 		test("(9b) a peer failure notice (mention-first) is not a candidate either", () => {
 			store.ensureOrigin("discord/ch/300000000000000001/t/1000002", join(dir, "sessions", "p"));
 			store.recordTurnFailure({

@@ -25,7 +25,6 @@ import { clearFreeze, createFreezeProbe, freezePath, readFreeze, writeFreeze } f
 import { collectGates, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { CONTINUE_PROMPT } from "../src/ops/recovery-restart-cut";
 import { redact } from "../src/redact";
-import { SKILL_REVIEW_ORIGIN } from "../src/review/skills";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
@@ -373,33 +372,6 @@ describe("daemon under freeze", () => {
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();
-	});
-
-	test("!distill does not start a skill review while frozen (skill_review_skipped_frozen)", async () => {
-		writeFreeze(home.dir, { reason: "test", by: "cli", now: Date.now() });
-		const sessions = new FakeSessionStore();
-		const transport = new WaitingDiscordTransport();
-		const lines: string[] = [];
-		const origins: string[] = [];
-		const clock = { now: () => Date.now() };
-		daemon = testDaemon({
-			config: home.config,
-			channels: [discordBinding(transport)],
-			clock,
-			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			driverFactory: (origin, sessionDir) => {
-				origins.push(origin);
-				return new FakeOmpDriver({ sessionDir, store: sessions });
-			},
-		});
-		await daemon.start();
-		await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: "!distill" });
-		await transport.waitForPosts((posted) => posted.includes("동결 중"));
-		expect(origins).not.toContain(SKILL_REVIEW_ORIGIN);
-		expect(lines.filter((line) => line.includes("event=skill_review_skipped_frozen"))).toHaveLength(1);
-		expect(daemon.drainCounts().turns).toBe(0);
 	});
 });
 

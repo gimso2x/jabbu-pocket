@@ -1,7 +1,7 @@
 import { byteLength, redact, truncateUtf8 } from "../redact";
 
 /**
- * Bytes a review/QA prompt keeps of the brief, one acceptance item, and the claim: the head must leave room for
+ * Bytes a review prompt keeps of the brief, one acceptance item, and the claim: the head must leave room for
  * the diff under the argv limit (one argument stays under 128 KiB).
  */
 export const GATE_BRIEF_BYTES_MAX = 48_000;
@@ -10,7 +10,7 @@ export const GATE_CLAIM_BYTES_MAX = 8_000;
 
 /**
  * A gate subject's long sections clipped to their byte budgets (UTF-8, never splitting a code point), ready for
- * a review or QA prompt. The claim is the implementer's report.
+ * a review prompt. The claim is the implementer's report.
  */
 export function clipGateSections(input: {
 	brief: string | undefined;

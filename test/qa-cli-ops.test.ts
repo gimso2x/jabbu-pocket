@@ -18,7 +18,6 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
 import { initCommand } from "../src/cli/init";
-import { skillsCommand } from "../src/cli/skills";
 import { unitsCommand } from "../src/cli/units";
 import { defaultHomeDir, loadConfig, workspaceOverlapsHome } from "../src/config";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
@@ -935,10 +934,5 @@ describe("qa-residue-ops", () => {
 		writeFileSync(source, "x");
 		writeFileSync(`${source}-journal`, "j");
 		expect(() => resolveRestoreSource(home, source)).toThrow("-journal");
-	});
-
-	test("a second name is a usage error, not silently dropped", () => {
-		const root = tmp("jabbu-skills-extra-");
-		expect(skillsCommand(["rollback", "a", "b"], { JABBU_TEST_HOOKS: "1", JABBU_SKILLS_DIR: root })).toBe(2);
 	});
 });

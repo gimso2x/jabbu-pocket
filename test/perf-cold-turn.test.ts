@@ -2,9 +2,9 @@ import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:tes
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readGitHeadFast } from "../src/daemon/git-head";
 import { cachedAvailableModels, clearAvailableModelsCache, setRpcModel } from "../src/omp/rpc-helpers";
-import { captureHeads, readGitHeadFast, runGit } from "../src/turn/turn-heads";
-import { makeRepo } from "./helpers/git-fixtures";
+import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 const repos: string[] = [];
@@ -17,23 +17,19 @@ afterEach(() => {
 });
 
 describe("readGitHeadFast", () => {
-	test("matches git rev-parse HEAD on a normal repo and a worktree", async () => {
+	test("matches git rev-parse HEAD on a normal repo and a worktree", () => {
 		const repo = makeRepo(repos);
-		const expected = (await runGit(repo, ["rev-parse", "HEAD"])).stdout.trim();
+		const expected = git(repo, "rev-parse", "HEAD");
 		expect(readGitHeadFast(repo)).toBe(expected);
 
 		const wt = mkdtempSync(join(tmpdir(), "jabbu-head-wt-"));
 		dirs.push(wt);
 		const wtDir = join(wt, "child");
-		const added = await runGit(repo, ["worktree", "add", "--detach", wtDir, "HEAD"]);
-		expect(added.code).toBe(0);
+		git(repo, "worktree", "add", "-q", "--detach", wtDir, "HEAD");
 		expect(readGitHeadFast(wtDir)).toBe(expected);
-		const heads = await captureHeads([repo, wtDir]);
-		expect(heads.get(repo)).toBe(expected);
-		expect(heads.get(wtDir)).toBe(expected);
 	});
 
-	test("returns undefined for non-git dirs so captureHeads falls back cleanly", () => {
+	test("returns undefined for non-git dirs", () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-nogit-"));
 		dirs.push(dir);
 		expect(readGitHeadFast(dir)).toBeUndefined();

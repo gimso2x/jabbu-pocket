@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { collectBrief } from "../src/brief/collect";
 import { BRIEF_EMPTY_LINE, renderBrief } from "../src/brief/render";
 import type { BriefReport } from "../src/brief/types";
-import { briefCommand } from "../src/cli/brief";
 import { type JabbuConfig, loadConfig } from "../src/config";
 import { morningBriefOf, parseBriefSince } from "../src/config-morning-brief";
 import { ConfigError } from "../src/config-validate";
@@ -213,7 +212,7 @@ describe("morning-brief", () => {
 		});
 	});
 
-	describe("renderBrief and the command", () => {
+	describe("renderBrief", () => {
 		test("text carries the title, the lane and the link per item", () => {
 			seedLane("alpha", [{ at: now - HOUR, event: "landed" }]);
 			const text = renderBrief(brief(24 * HOUR, GUILD), "UTC");
@@ -222,44 +221,17 @@ describe("morning-brief", () => {
 			expect(text).not.toContain("**승인");
 		});
 
-		function run(args: string[]): { code: number; out: string; err: string } {
-			let out = "";
-			let err = "";
-			const realOut = process.stdout.write;
-			const realErr = process.stderr.write;
-			process.stdout.write = ((chunk: string) => {
-				out += chunk;
-				return true;
-			}) as typeof process.stdout.write;
-			process.stderr.write = ((chunk: string) => {
-				err += chunk;
-				return true;
-			}) as typeof process.stderr.write;
-			try {
-				return { code: briefCommand(args, home, { ...GATE_DEPS, now: () => now }), out, err };
-			} finally {
-				process.stdout.write = realOut;
-				process.stderr.write = realErr;
-			}
-		}
-
-		test("--json prints the report object; --since narrows the window; a bad --since is a usage error", () => {
+		test("sinceMs narrows the window; an empty window renders the single empty line", () => {
 			seedLane("alpha", [{ at: now - 2 * HOUR, event: "landed" }]);
-			const wide = run(["--json"]);
-			expect(wide.code).toBe(0);
-			const parsed = JSON.parse(wide.out) as BriefReport;
-			expect(parsed).toMatchObject({
-				version: 1,
+			const wide = brief();
+			expect(wide).toMatchObject({
 				since: new Date(now - 24 * HOUR).toISOString(),
 				until: new Date(now).toISOString(),
 			});
-			expect(parsed.sections.map((s) => s.id)).toEqual(["lanes"]);
-			expect(JSON.parse(run(["--json", "--since", "1h"]).out).sections).toEqual([]);
-			const bad = run(["--since", "soon"]);
-			expect(bad.code).toBe(2);
-			expect(bad.err).toContain("--since");
-			expect(run([]).out.trim()).toContain("반영");
-			expect(run(["--since", "30m"]).out.trim()).toBe(BRIEF_EMPTY_LINE);
+			expect(wide.sections.map((s) => s.id)).toEqual(["lanes"]);
+			const narrow = brief(HOUR);
+			expect(narrow.sections).toEqual([]);
+			expect(renderBrief(narrow, "UTC").trim()).toBe(BRIEF_EMPTY_LINE);
 		});
 	});
 

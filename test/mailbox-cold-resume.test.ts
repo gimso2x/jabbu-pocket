@@ -13,7 +13,7 @@ import { HANDOFF_CONTEXT_HEADER } from "../src/core/mailbox-handoff";
 import { ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { laneOriginKey, monitorOrigin, TASK_ORIGIN_PREFIX } from "../src/core/origin-prefixes";
-import { type InboundRecord, parseCommand } from "../src/core/types";
+import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { redact } from "../src/redact";
@@ -620,52 +620,36 @@ describe("mailbox-handoff", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	describe("!handoff command", () => {
-		test("parseCommand recognizes !handoff and /handoff-jabbu with optional note", () => {
-			expect(parseCommand("!handoff")).toEqual({ kind: "handoff", arg: "" });
-			expect(parseCommand("!handoff 다음은 테스트부터")).toEqual({ kind: "handoff", arg: "다음은 테스트부터" });
-			expect(parseCommand("/handoff-jabbu")).toEqual({ kind: "handoff", arg: "" });
-			expect(parseCommand("/handoff-jabbu 메모")).toEqual({ kind: "handoff", arg: "메모" });
-		});
+	// `!handoff` is gone, but a handoff an older version recorded may still wait for its conversation's next turn.
+	describe("a handoff recorded before the update", () => {
+		/** What `!handoff` left behind: a new epoch and the cursor that names the one before it. */
+		async function recordHandoff(note?: string): Promise<void> {
+			await send("!new");
+			const targetEpoch = store.getOrigin(ORIGIN)?.epoch ?? 0;
+			store.setCursor(`handoff:${ORIGIN}`, JSON.stringify({ previousEpoch: targetEpoch - 1, targetEpoch, note }));
+		}
 
-		test("refuses empty conversation without note and keeps epoch unchanged", async () => {
-			const reply = await send("!handoff");
-			expect(reply).toContain("인계할 이전 대화나 메모가 없습니다");
-			expect(store.getOrigin(ORIGIN)?.epoch).toBe(1);
-			expect(drivers.length).toBe(0);
-		});
-
-		test("carries prior exchanges and owner note into next epoch once without a model turn", async () => {
+		test("the next turn carries the prior exchanges and the owner's note, once", async () => {
 			driverOptions = { holdTurns: true, respond: (text) => `답변:${text.slice(-12)}` };
 			await chatTurn("첫 번째 작업 정리해줘");
-			expect(drivers.length).toBe(1);
 			expect(store.getOrigin(ORIGIN)?.epoch).toBe(1);
-
-			const handoffReply = await send("!handoff 다음 세대에서는 배포 체크부터 시작");
-			expect(handoffReply).toContain("세대 1 → 2");
-			expect(handoffReply).toContain("이전 대화 1건");
-			expect(handoffReply).toContain("인계 메모 포함");
+			await recordHandoff("다음 세대에서는 배포 체크부터 시작");
 			expect(store.getOrigin(ORIGIN)?.epoch).toBe(2);
-			expect(drivers.length).toBe(1);
 
 			await chatTurn("이어서 진행해줘");
-			expect(drivers.length).toBe(2);
-			const nextPrompts = promptsOf(drivers[1]);
-			const firstPrompt = nextPrompts[0] ?? "";
+			const firstPrompt = promptsOf(drivers.at(-1))[0] ?? "";
 			expect(firstPrompt).toContain(HANDOFF_CONTEXT_HEADER);
 			expect(firstPrompt).toContain("오너 인계 메모: 다음 세대에서는 배포 체크부터 시작");
 			expect(firstPrompt).toContain("첫 번째 작업 정리해줘");
 			expect(firstPrompt).toContain("이어서 진행해줘");
 
 			await chatTurn("두 번째 질문");
-			const secondPrompt = promptsOf(drivers[1])[1] ?? "";
-			expect(secondPrompt).not.toContain(HANDOFF_CONTEXT_HEADER);
+			expect(promptsOf(drivers.at(-1))[1] ?? "").not.toContain(HANDOFF_CONTEXT_HEADER);
 		});
 
-		test("persists pending handoff across daemon restart (new OriginRouter)", async () => {
+		test("it survives a daemon restart (new OriginRouter)", async () => {
 			driverOptions = { holdTurns: true, respond: () => "ok" };
-			const reply = await send("!handoff 재시작 뒤에도 이어받을 메모");
-			expect(reply).toContain("세대 1 → 2");
+			await recordHandoff("재시작 뒤에도 이어받을 메모");
 			await router.close();
 
 			router = makeRouter();
@@ -675,39 +659,15 @@ describe("mailbox-handoff", () => {
 			expect(prompt).toContain("재시작 뒤에도 이어받을 메모");
 		});
 
-		test("!new after !handoff invalidates the pending handoff", async () => {
+		test("!new drops it", async () => {
 			driverOptions = { holdTurns: true, respond: () => "ok" };
-			await send("!handoff 버려질 메모");
-			expect(store.getOrigin(ORIGIN)?.epoch).toBe(2);
+			await recordHandoff("버려질 메모");
 			await send("!new");
-			expect(store.getOrigin(ORIGIN)?.epoch).toBe(3);
 
 			await chatTurn("완전히 새 질문");
 			const prompt = promptsOf(drivers.at(-1))[0] ?? "";
 			expect(prompt).not.toContain(HANDOFF_CONTEXT_HEADER);
 			expect(prompt).not.toContain("버려질 메모");
-		});
-
-		test("refuses !handoff while a turn is running", async () => {
-			driverOptions = { holdTurns: true, respond: () => "done" };
-			const running = router.route(msg("긴 작업"));
-			await Promise.resolve();
-			const handoffReply = await send("!handoff 도중에 시도");
-			expect(handoffReply).toContain("작업 중에는 쓸 수 없습니다");
-			expect(store.getOrigin(ORIGIN)?.epoch).toBe(1);
-			drivers[0]?.release();
-			await running;
-		});
-
-		test("refuses !handoff on monitor, lane, and task origins", async () => {
-			const laneReply = await send("!handoff 메모", "jabbu/work/demo");
-			expect(laneReply).toContain("쓸 수 없습니다");
-			for (const originKey of ["monitor/m1", "jabbu/work/demo", "jabbu/task/t-1"]) {
-				if (originKey !== "jabbu/work/demo") await send("!handoff 메모", originKey);
-				expect(store.getOrigin(originKey)?.epoch).toBe(1);
-				expect(store.getCursor(`handoff:${originKey}`)).toBeUndefined();
-			}
-			expect(drivers.length).toBe(0);
 		});
 	});
 });

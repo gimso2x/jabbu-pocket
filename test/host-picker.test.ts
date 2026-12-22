@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
@@ -8,8 +7,13 @@ import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
 import { clearRemotePeerHealthCache } from "../src/dashboard/remote-peer-health";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
-import { evaluateRemote, type PickLaneHostInput, pickLaneHost, scoreHost } from "../src/dispatch/host-picker";
-import { resolveRemoteRepo } from "../src/dispatch/remote-repo";
+import {
+	type CandidateEval,
+	compareCandidates,
+	evaluateLocal,
+	evaluateRemote,
+	scoreHost,
+} from "../src/dispatch/host-picker";
 import { sshOmpHostOptions } from "../src/dispatch/ssh-omp-runtime";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { clearHostMetricsCache } from "../src/ops/host-metrics";
@@ -19,11 +23,11 @@ import {
 	parseRemoteProbeOutput,
 	probeRemoteHost,
 	type RemoteHostProbe,
+	type RemoteProbeCache,
 } from "../src/ops/remote-capacity";
 import { openStore } from "../src/store/db";
 import type { HostLoadReader } from "../src/turn/host-resources";
 import { makeHome, type TestHome } from "./helpers/bot-home";
-import { git } from "./helpers/git-fixtures";
 
 const NOW = Date.parse("2026-12-03T02:00:00Z");
 
@@ -78,17 +82,6 @@ const idleHostLoad = (availGiB = 12, load15 = 0.5): Partial<HostLoadReader> => (
 
 const healthyDisk = (path = "/home/worker/work") => ({ path, freeBytes: 60 * GIB, totalBytes: 100 * GIB });
 
-/** A pick for the jabbu-pocket checkout on an idle, roomy local host with a fresh probe cache; `over` replaces fields. */
-const pickInput = (run: ProcessRunner, over: Partial<PickLaneHostInput> = {}): PickLaneHostInput => ({
-	specRepo: "/home/worker/work/jabbu-pocket",
-	localRunnable: true,
-	hostLoad: idleHostLoad(),
-	diskHeadroom: () => healthyDisk(),
-	probeCache: createRemoteProbeCache(),
-	run,
-	...over,
-});
-
 describe("dispatchPool config & live reload", () => {
 	const homes: Array<{ remove(): void }> = [];
 	afterEach(() => {
@@ -112,8 +105,6 @@ describe("dispatchPool config & live reload", () => {
 				probeTtlMs: 20000,
 				localPenalty: 20,
 				simpleOffload: true,
-				qaOffload: true,
-				qaFallbackLocal: false,
 				localLabel: "oci",
 			},
 			dispatchHosts: {
@@ -133,8 +124,6 @@ describe("dispatchPool config & live reload", () => {
 			probeTtlMs: 20000,
 			localPenalty: 20,
 			simpleOffload: true,
-			qaOffload: true,
-			qaFallbackLocal: false,
 			localLabel: "oci",
 		});
 		expect(loaded.dispatchHosts?.node2?.repos).toEqual({
@@ -260,7 +249,7 @@ describe("remote-capacity probe & TTL cache", () => {
 		expect(broken.error).toBe("probe parse failed");
 	});
 
-	test("handles SSH failure/timeout, runs probeMany in parallel, caches with TTL, dedupes inflight, and bumps activeWorkers", async () => {
+	test("handles SSH failure/timeout, runs probeMany in parallel, caches with TTL, dedupes inflight, and counts a reservation without a probe", async () => {
 		let now = NOW;
 		let node2Calls = 0;
 		const gate = Promise.withResolvers<void>();
@@ -294,13 +283,14 @@ describe("remote-capacity probe & TTL cache", () => {
 		expect(first.get("node3")?.reachable).toBe(false);
 		expect(node2Calls).toBe(1);
 
-		cache.noteWorkerStarted("node2");
+		cache.noteInflightStarted("node2");
 		const hit = await cache.probeHost(
 			"node2",
 			{ ssh: "node2", workDir: "~/work" },
 			{ ttlMs: 20_000, run, now: () => now + 5_000 },
 		);
 		expect(hit.activeWorkers).toBe(2);
+		cache.noteInflightEnded("node2");
 		expect(node2Calls).toBe(1);
 
 		// Changing workDir or ssh invalidates cache immediately.
@@ -365,62 +355,42 @@ describe("remote-capacity probe & TTL cache", () => {
 });
 
 describe("host-picker invariants", () => {
+	const poolHost = (ssh: string, pool: Partial<NonNullable<DispatchHostConfig["pool"]>>): DispatchHostConfig => ({
+		ssh,
+		runtime: "ssh-omp",
+		workDir: "/home/worker/work",
+		pool: { enabled: true, minFreeMemGiB: 4, minFreeDiskGiB: 10, ...pool },
+	});
 	const baseHosts: Record<string, DispatchHostConfig> = {
-		node2: {
-			ssh: "node2",
-			runtime: "ssh-omp",
-			workDir: "/home/worker/work",
-			pool: { enabled: true, weight: 10, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-			repos: { "/home/worker/work/jabbu-pocket": "/home/worker/work/jabbu-pocket" },
-		},
-		node3: {
-			ssh: "node3",
-			runtime: "ssh-omp",
-			workDir: "/home/worker/work",
-			pool: { enabled: true, weight: 25, maxWorkers: 4, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-			repos: { "/home/worker/work/jabbu-pocket": "/remote/node3/jabbu-pocket" },
-		},
+		node2: poolHost("node2", { weight: 10, maxWorkers: 3 }),
+		node3: poolHost("node3", { weight: 25, maxWorkers: 4 }),
 	};
 
-	test("uses entry.repos and lanes.land remotes fallback, skips unmapped hosts and disabled pools without SSH", async () => {
-		const probedHosts: string[] = [];
-		const run: ProcessRunner = async (cmd) => {
-			const sshHost = cmd[cmd.indexOf("--") + 1] ?? "";
-			probedHosts.push(sshHost);
-			return { code: 0, stdout: probeStdout({ freeMemGiB: 18 }), timedOut: false };
-		};
-		const node2Host: DispatchHostConfig = {
-			ssh: "node2",
-			runtime: "ssh-omp",
-			pool: { enabled: true, weight: 10 },
-		};
-		const hosts: Record<string, DispatchHostConfig> = {
-			node2: node2Host,
-			unmapped: {
-				ssh: "unmapped",
-				runtime: "ssh-omp",
-				pool: { enabled: true, weight: 50 },
-			},
-			disabledPool: {
-				ssh: "disabled",
-				runtime: "ssh-omp",
-				pool: { enabled: false, weight: 99 },
-				repos: { "/home/worker/work/app": "/srv/app" },
-			},
-		};
-		const picked = await pickLaneHost(
-			pickInput(run, {
-				specRepo: "/home/worker/work/app/",
-				dispatchHosts: hosts,
-				lanesLand: { "/home/worker/work/app": { mode: "pr", remotes: { node2: "/node2/work/app/" } } },
-			}),
+	/** Every host of `hosts` probed through `cache` plus the local host, evaluated as the simple-run pick does, best first. */
+	async function ranked(
+		run: ProcessRunner,
+		over: { hosts?: Record<string, DispatchHostConfig>; cache?: RemoteProbeCache; load?: Partial<HostLoadReader> } = {},
+	): Promise<CandidateEval[]> {
+		const entries = Object.entries(over.hosts ?? baseHosts);
+		const probes = await (over.cache ?? createRemoteProbeCache()).probeMany(entries, {
+			ttlMs: 20_000,
+			run,
+			now: () => NOW,
+		});
+		const local = await evaluateLocal(
+			{ hostLoad: over.load ?? idleHostLoad(16, 0.4), diskHeadroom: () => healthyDisk() },
+			"/home/worker/work",
+			20,
 		);
-		expect(probedHosts).toEqual(["node2"]);
-		expect(picked).toMatchObject({ kind: "picked", host: "node2", repo: "/node2/work/app", auto: true });
-		expect(resolveRemoteRepo("/a/b/", "node2", { repos: { "/a/b": "/r/b/" } })).toBe("/r/b");
-	});
+		return [...entries.map(([host, entry]) => evaluateRemote(host, entry, probes.get(host), 20)), local].sort(
+			compareCandidates,
+		);
+	}
+	const passing = (evals: readonly CandidateEval[]): string[] => evals.filter((ev) => ev.passed).map((ev) => ev.host);
+	const reasonOf = (evals: readonly CandidateEval[], host: string): string =>
+		evals.find((ev) => ev.host === host)?.reason ?? "";
 
-	test("skips unreachable node3, orders equal nodes by weight/localPenalty, and spreads bursts via noteWorkerStarted", async () => {
+	test("an unreachable host is refused, equal hosts order by weight and localPenalty, and reservations spread a burst", async () => {
 		const cache = createRemoteProbeCache();
 		let node3Reachable = false;
 		const run: ProcessRunner = async (cmd) => {
@@ -430,28 +400,21 @@ describe("host-picker invariants", () => {
 			}
 			return probeAnswer({ freeMemGiB: 16, totalMemGiB: 24, load15: 0.4, workers: 0 });
 		};
-		const common = pickInput(run, {
-			dispatchPool: { defaultAuto: true, localPenalty: 20, probeTtlMs: 20_000 },
-			dispatchHosts: baseHosts,
-			hostLoad: idleHostLoad(16, 0.4),
-			probeCache: cache,
-			now: () => NOW,
-		});
 
 		// node3 unreachable -> node2 wins over local (localPenalty=20 vs node2 weight=+10)
-		const first = await pickLaneHost(common);
-		expect(first).toMatchObject({ kind: "picked", host: "node2", repo: "/home/worker/work/jabbu-pocket", auto: true });
+		const first = await ranked(run, { cache });
+		expect(passing(first)).toEqual(["node2", "local"]);
+		expect(reasonOf(first, "node3")).toStartWith("node3: unreachable");
 
-		// Now bring node3 online with a fresh cache and verify burst spreading: node3 (+25) -> node2 (+10) -> node3 (1 vs 1, +25 wins)
+		// node3 online with a fresh cache: node3 (+25) -> node2 (+10) once node3 holds a reservation -> node3 (1 vs 2)
 		cache.clear();
 		node3Reachable = true;
-		const pick1 = await pickLaneHost(common);
-		expect(pick1).toMatchObject({ kind: "picked", host: "node3", repo: "/remote/node3/jabbu-pocket" });
-		cache.noteWorkerStarted("node3");
-		const pick2 = await pickLaneHost(common);
-		expect(pick2).toMatchObject({ kind: "picked", host: "node2" });
-		cache.noteWorkerStarted("node2");
-		cache.noteWorkerStarted("node2");
+		expect(passing(await ranked(run, { cache }))[0]).toBe("node3");
+		cache.noteInflightStarted("node3");
+		expect(passing(await ranked(run, { cache }))[0]).toBe("node2");
+		cache.noteInflightStarted("node2");
+		cache.noteInflightStarted("node2");
+		expect(passing(await ranked(run, { cache }))[0]).toBe("node3");
 		// Verify local score formula directly
 		expect(
 			scoreHost({ freeMemGiB: 16, activeWorkers: 0, load15: 0.4, cpus: 4, weight: 0, isLocal: true, localPenalty: 20 }),
@@ -472,77 +435,39 @@ describe("host-picker invariants", () => {
 	test("a pick-time reservation fills the host for the next pick, and releasing it frees the slot again (r73 F6)", async () => {
 		const cache = createRemoteProbeCache();
 		const run: ProcessRunner = async () => probeAnswer({ freeMemGiB: 16, totalMemGiB: 24, workers: 0 });
-		const common = pickInput(run, {
-			localRunnable: false,
-			dispatchPool: { defaultAuto: true, probeTtlMs: 20_000 },
-			dispatchHosts: {
-				node2: {
-					ssh: "node2",
-					runtime: "ssh-omp",
-					workDir: "/home/worker/work",
-					pool: { enabled: true, weight: 10, maxWorkers: 1, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
-					repos: { "/home/worker/work/jabbu-pocket": "/home/worker/work/jabbu-pocket" },
-				},
-			},
-			probeCache: cache,
-			now: () => NOW,
-		});
-		const first = await pickLaneHost(common);
-		expect(first).toMatchObject({ kind: "picked", host: "node2", auto: true });
-		// The dispatch caller reserves the pick until the worker starts (or the start fails).
+		const hosts = { node2: poolHost("node2", { weight: 10, maxWorkers: 1 }) };
+		expect(passing(await ranked(run, { cache, hosts }))).toContain("node2");
 		cache.noteInflightStarted("node2");
-		const second = await pickLaneHost(common);
-		expect(second.kind).toBe("refused");
-		if (second.kind === "refused") {
-			expect(second.reasons.some((r) => r.includes("node2: activeWorkers 1/1"))).toBe(true);
-		}
-		// A failed start releases the reservation: the slot opens again.
+		const full = await ranked(run, { cache, hosts });
+		expect(passing(full)).not.toContain("node2");
+		expect(reasonOf(full, "node2")).toBe("node2: activeWorkers 1/1");
 		cache.noteInflightEnded("node2");
-		const third = await pickLaneHost(common);
-		expect(third).toMatchObject({ kind: "picked", host: "node2", auto: true });
+		expect(passing(await ranked(run, { cache, hosts }))).toContain("node2");
 	});
 
 	test("refuses with per-node reasons when all candidates violate capacity floors", async () => {
-		const run: ProcessRunner = async (cmd) => {
-			const host = cmd[cmd.indexOf("--") + 1];
-			if (host === "node3") return { code: 255, stdout: "", stderr: "unreachable", timedOut: false };
-			return { code: 0, stdout: probeStdout({ freeMemGiB: 16, totalMemGiB: 24, workers: 3 }), timedOut: false };
-		};
-		const res = await pickLaneHost(
-			pickInput(run, {
-				dispatchPool: { defaultAuto: true },
-				dispatchHosts: baseHosts,
-				hostLoad: idleHostLoad(1.5, 0.5), // 1.5/24 = 6.25% < 10%
-			}),
+		const res = await ranked(
+			async (cmd) => {
+				const host = cmd[cmd.indexOf("--") + 1];
+				if (host === "node3") return { code: 255, stdout: "", stderr: "unreachable", timedOut: false };
+				return probeAnswer({ freeMemGiB: 16, totalMemGiB: 24, workers: 3 });
+			},
+			{ load: idleHostLoad(1.5, 0.5) }, // 1.5/24 = 6.25% < 10%
 		);
-		expect(res.kind).toBe("refused");
-		if (res.kind !== "refused") return;
-		expect(res.reasons.some((r) => r.includes("node3: unreachable"))).toBe(true);
-		expect(res.reasons.some((r) => r.includes("node2: activeWorkers 3/3"))).toBe(true);
-		expect(res.reasons.some((r) => r.includes("local: 호스트 메모리 여유"))).toBe(true);
-		expect(res.fallback).toEqual({ host: "node2", repo: "/home/worker/work/jabbu-pocket" });
+		expect(passing(res)).toEqual([]);
+		expect(reasonOf(res, "node3")).toContain("node3: unreachable");
+		expect(reasonOf(res, "node2")).toContain("node2: activeWorkers 3/3");
+		expect(reasonOf(res, "local")).toContain("local: 호스트 메모리 여유");
 
-		// Also reject remote disk/mem floors and localRunnable=false
-		const lowDiskRun: ProcessRunner = async (cmd) => {
+		// Also the remote disk and memory floors
+		const low = await ranked(async (cmd) => {
 			const host = cmd[cmd.indexOf("--") + 1];
-			if (host === "node3") {
-				return probeAnswer({ freeMemGiB: 2, totalMemGiB: 24, freeDiskGiB: 30 });
-			}
+			if (host === "node3") return probeAnswer({ freeMemGiB: 2, totalMemGiB: 24, freeDiskGiB: 30 });
 			return probeAnswer({ freeMemGiB: 16, freeDiskGiB: 5, totalDiskGiB: 100 });
-		};
-		const lowRes = await pickLaneHost(
-			pickInput(lowDiskRun, {
-				localRunnable: false,
-				dispatchPool: { defaultAuto: true },
-				dispatchHosts: baseHosts,
-			}),
-		);
-		expect(lowRes.kind).toBe("refused");
-		if (lowRes.kind === "refused") {
-			expect(lowRes.reasons.some((r) => r.includes("node3: 여유 메모리"))).toBe(true);
-			expect(lowRes.reasons.some((r) => r.includes("node2: 여유 디스크"))).toBe(true);
-			expect(lowRes.reasons.some((r) => r.includes("local: 로컬 워커 런타임 없음"))).toBe(true);
-		}
+		});
+		expect(passing(low)).toEqual(["local"]);
+		expect(reasonOf(low, "node3")).toContain("node3: 여유 메모리");
+		expect(reasonOf(low, "node2")).toContain("node2: 여유 디스크");
 	});
 
 	/** A nodeH probe with no worker units and, unless undefined, `sessions` omp rpc sessions. */
@@ -555,8 +480,7 @@ describe("host-picker invariants", () => {
 		);
 	/** nodeH's pool: up to 3 workers. */
 	const nodeHPool = { enabled: true, weight: 0, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 };
-	const evalNodeH = (entry: DispatchHostConfig, probe: RemoteHostProbe) =>
-		evaluateRemote("nodeH", entry, "/remote/repo", probe, 20).eval;
+	const evalNodeH = (entry: DispatchHostConfig, probe: RemoteHostProbe) => evaluateRemote("nodeH", entry, probe, 20);
 
 	test("ssh-omp hosts, with or without an explicit runtime, do not count omp sessions as workers", () => {
 		const probe = nodeHProbe(3);
@@ -771,178 +695,5 @@ describe("dashboard dispatchPool snapshot", () => {
 			expect(peer7?.running).toBe(true);
 			expect(peer7?.sessions).toBe(2);
 		}
-	});
-});
-
-describe("resolveRemoteRepo linked worktree fallback", () => {
-	const temps: string[] = [];
-	afterEach(() => {
-		for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
-	});
-
-	const makeTempRoot = (): string => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-host-picker-wt-"));
-		temps.push(dir);
-		return dir;
-	};
-
-	/** `root/<name>`: one commit in a checkout whose git dir is `root/<gitDir>`, plus its linked worktree `root/<name>-plan`. */
-	function separateGitCheckout(root: string, name: string, gitDir: string): { mainRepo: string; wtDir: string } {
-		const mainRepo = join(root, name);
-		const wtDir = join(root, `${name}-plan`);
-		git(root, "init", "-q", "--separate-git-dir", join(root, gitDir), name);
-		writeFileSync(join(mainRepo, "README.md"), "hello\n");
-		git(mainRepo, "add", "--", "README.md");
-		git(mainRepo, "commit", "-q", "-m", "init");
-		git(mainRepo, "worktree", "add", "-q", wtDir);
-		return { mainRepo, wtDir };
-	}
-
-	test("maps a linked git worktree through its main checkout in entry.repos and lanes.land", async () => {
-		const root = makeTempRoot();
-		const mainRepo = join(root, "app-repo");
-		const wtDir = join(root, "app-repo-plan-dashboard");
-		const wtGitDir = join(mainRepo, ".git", "worktrees", "app-repo-plan-dashboard");
-		mkdirSync(wtGitDir, { recursive: true });
-		mkdirSync(wtDir, { recursive: true });
-		writeFileSync(join(wtGitDir, "commondir"), "../..\n");
-		writeFileSync(join(wtDir, ".git"), `gitdir: ${wtGitDir}\n`);
-
-		expect(resolveRemoteRepo(wtDir, "hostb", { repos: { [mainRepo]: "/remote/app-repo/" } })).toBe("/remote/app-repo");
-		expect(
-			resolveRemoteRepo(
-				wtDir,
-				"hostb",
-				{},
-				{ [mainRepo]: { mode: "pr", remotes: { hostb: "/remote/land/app-repo" } } },
-			),
-		).toBe("/remote/land/app-repo");
-		expect(
-			resolveRemoteRepo(wtDir, "hostb", { repos: { [mainRepo]: "/remote/app-repo", [wtDir]: "/remote/explicit-wt" } }),
-		).toBe("/remote/explicit-wt");
-
-		const run: ProcessRunner = async () => probeAnswer({ freeMemGiB: 20, totalMemGiB: 24, load15: 0.3, workers: 0 });
-		const picked = await pickLaneHost(
-			pickInput(run, {
-				specRepo: wtDir,
-				dispatchPool: { defaultAuto: true, localPenalty: 20 },
-				dispatchHosts: {
-					hostb: {
-						ssh: "hostb",
-						runtime: "ssh-omp",
-						workDir: "/remote",
-						pool: { enabled: true, weight: 10, maxWorkers: 3 },
-						repos: { [mainRepo]: "/remote/app-repo" },
-					},
-				},
-				hostLoad: idleHostLoad(16, 1.0),
-				now: () => NOW,
-			}),
-		);
-		expect(picked).toMatchObject({ kind: "picked", host: "hostb", repo: "/remote/app-repo", auto: true });
-	});
-
-	test("maps a linked worktree of a --separate-git-dir main repo, and a bare git dir maps to nothing", () => {
-		const root = makeTempRoot();
-		const { mainRepo, wtDir } = separateGitCheckout(root, "sepdir", "sep.git");
-		// git does not write core.worktree on --separate-git-dir (verified on git 2.43.0): the checkout is named
-		// there by configuration, which is what the fix reads.
-		git(mainRepo, "config", "core.worktree", mainRepo);
-
-		const entry = { repos: { [mainRepo]: "/remote/sepdir" } };
-		expect(resolveRemoteRepo(wtDir, "hostb", entry)).toBe("/remote/sepdir");
-
-		// Without core.worktree the main checkout is undiscoverable from the common dir (even `git worktree list`
-		// reports the git dir as the main worktree): the mapping stays undefined, local-only, as before.
-		const second = separateGitCheckout(root, "sepdir2", "sep2.git");
-		expect(
-			resolveRemoteRepo(second.wtDir, "hostb", { repos: { [second.mainRepo]: "/remote/sepdir2" } }),
-		).toBeUndefined();
-
-		// A bare git dir has no core.worktree: a linked worktree pointing at it maps to nothing, not to the git dir.
-		const bareGit = join(root, "bare.git");
-		const bareWtGitDir = join(bareGit, "worktrees", "wt1");
-		const bareWt = join(root, "bare-wt");
-		mkdirSync(bareWtGitDir, { recursive: true });
-		mkdirSync(bareWt, { recursive: true });
-		writeFileSync(join(bareGit, "config"), "[core]\n\tbare = true\n");
-		writeFileSync(join(bareWtGitDir, "commondir"), "../..\n");
-		writeFileSync(join(bareWt, ".git"), `gitdir: ${bareWtGitDir}\n`);
-		expect(resolveRemoteRepo(bareWt, "hostb", entry)).toBeUndefined();
-	});
-
-	test("r70 F6: a duplicate core.worktree keeps the last value, under a commented [core] header", () => {
-		const root = makeTempRoot();
-		const { mainRepo, wtDir } = separateGitCheckout(root, "sepdir-dup", "sep-dup.git");
-		git(mainRepo, "config", "core.worktree", mainRepo);
-		// Hand-edit the config the way a moved checkout leaves it: a stale line above the corrected one,
-		// and a trailing comment on the [core] header. The first value would map to the stale checkout.
-		const configPath = join(root, "sep-dup.git", "config");
-		const edited = readFileSync(configPath, "utf8")
-			.replace("[core]", "[core] # moved checkout")
-			.replace(`\tworktree = ${mainRepo}\n`, `\tworktree = /stale/old\n\tworktree = ${mainRepo}\n`);
-		writeFileSync(configPath, edited);
-		expect(resolveRemoteRepo(wtDir, "hostb", { repos: { [mainRepo]: "/remote/sepdir-dup" } })).toBe(
-			"/remote/sepdir-dup",
-		);
-	});
-
-	test("does not falsely match a submodule or a non-worktree look-alike directory", () => {
-		const root = makeTempRoot();
-		const mainRepo = join(root, "app-repo");
-		const subDir = join(mainRepo, "vendor", "sub");
-		const subGitDir = join(mainRepo, ".git", "modules", "sub");
-		const lookAlike = join(root, "app-repo-lookalike");
-		mkdirSync(subGitDir, { recursive: true });
-		mkdirSync(subDir, { recursive: true });
-		mkdirSync(lookAlike, { recursive: true });
-		writeFileSync(join(subDir, ".git"), `gitdir: ${subGitDir}\n`);
-
-		const entry = { repos: { [mainRepo]: "/remote/app-repo" } };
-		expect(resolveRemoteRepo(subDir, "hostb", entry)).toBeUndefined();
-		expect(resolveRemoteRepo(lookAlike, "hostb", entry)).toBeUndefined();
-	});
-
-	test("core.worktree: case-insensitive key, quoted values with escapes, and trailing comments (r69 F3)", () => {
-		const root = makeTempRoot();
-		const main = join(root, "main");
-		const spaced = join(root, "with space");
-		const quoted = join(root, 'a"b');
-		const backslash = join(join(root, "main.git"), "C:\\repo");
-		const mainGit = join(root, "main.git");
-		const wtGit = join(root, "wt-git");
-		const wt = join(root, "wt");
-		mkdirSync(mainGit, { recursive: true });
-		mkdirSync(wtGit, { recursive: true });
-		mkdirSync(wt, { recursive: true });
-		writeFileSync(join(wtGit, "commondir"), "../main.git\n");
-		writeFileSync(join(wt, ".git"), `gitdir: ${wtGit}\n`);
-		const entry = {
-			repos: {
-				[main]: "/remote/main",
-				[spaced]: "/remote/spaced",
-				[quoted]: "/remote/quoted",
-				[backslash]: "/remote/backslash",
-			},
-		};
-		/** A git-config quoting of a path: backslashes and quotes escaped, the value wrapped in quotes. */
-		const quote = (path: string): string => `"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-		const resolve = (config: string): string | undefined => {
-			writeFileSync(join(mainGit, "config"), config);
-			return resolveRemoteRepo(wt, "hostb", entry);
-		};
-
-		// The key is case-insensitive (git config keys are); a relative value resolves against the git dir.
-		expect(resolve(`[core]\n\tWorktree = ${main}\n`)).toBe("/remote/main");
-		expect(resolve("[core]\n\tworktree = ../main\n")).toBe("/remote/main");
-		// A quoted value keeps its space; an escaped quote inside it unescapes; a trailing comment is ignored.
-		expect(resolve(`[core]\n\tworktree = ${quote(spaced)}\n`)).toBe("/remote/spaced");
-		expect(resolve(`[core]\n\tworktree = ${quote(quoted)} # the checkout\n`)).toBe("/remote/quoted");
-		// An unquoted value still ends at the comment (the old behaviour).
-		expect(resolve(`[core]\n\tworktree = ${main} ; a comment\n`)).toBe("/remote/main");
-		// A doubled backslash inside quotes is one backslash (a Windows-style path).
-		expect(resolve(`[core]\n\tworktree = ${quote("C:\\repo")}\n`)).toBe("/remote/backslash");
-		// Outside [core] the key means nothing.
-		expect(resolve(`[other]\n\tworktree = ${main}\n`)).toBeUndefined();
 	});
 });

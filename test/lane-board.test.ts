@@ -724,7 +724,6 @@ describe("lane-tick-list", () => {
 			listed: false,
 		},
 		{ name: "borrowed-drawn", close: { meta: { borrowedThread: true }, drawn: "all" }, listed: false },
-		{ name: "forum-drawn", close: { meta: { forumPost: true }, drawn: "all" }, listed: false },
 		{ name: "pending-drawn", close: { meta: land("pending"), drawn: "all" }, listed: true },
 		{ name: "blocked-drawn", close: { meta: land("blocked"), drawn: "all" }, listed: true },
 		{ name: "pr-open-drawn", close: { meta: land("pr-open"), drawn: "all" }, listed: true },

@@ -113,20 +113,10 @@ export function dispatchPending(ctx: DaemonContext, originKey: string): void {
 export function autoLandPolicy(ctx: DaemonContext): AutoLandPolicy | undefined {
 	const policy = ctx.options.config.taskAutoLand;
 	if (policy === undefined) return undefined;
-	const { review, qa } = policy;
+	const { review } = policy;
 	return {
 		repos: policy.repos,
 		maxRisk: policy.maxRisk ?? "L2",
-		...(qa === undefined
-			? {}
-			: {
-					qa: {
-						minRisk: qa.minRisk ?? "L3",
-						overlay: qa.overlay,
-						model: qa.model,
-						timeoutMs: qa.timeoutMs ?? LANE_REVIEW_TIMEOUT_MS,
-					},
-				}),
 		...(review === undefined
 			? {}
 			: {

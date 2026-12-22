@@ -228,8 +228,6 @@ function clearSessionFile(driver: FakeOmpDriver): void {
 		messageCount: 0,
 		model: "agy",
 		thinking: "low",
-		fastModeEnabled: false,
-		fastModeActive: false,
 	});
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
@@ -11,7 +11,7 @@ import {
 	DRAIN_DEFERRED_COMMAND_TEXT,
 } from "../src/daemon/daemon-constants";
 import type { DaemonContext } from "../src/daemon/daemon-context";
-import { DaemonSkillReview } from "../src/daemon/daemon-review";
+import { DaemonReviewSweep } from "../src/daemon/daemon-review";
 import { callDaemon } from "../src/daemon/ipc";
 import { packageVersion } from "../src/daemon/package-version";
 import { UNKNOWN_NOTICE } from "../src/daemon/recovery";
@@ -779,86 +779,56 @@ describe("daemon-double-fault", () => {
 	});
 });
 
-// The skill review vs shutdown: the fence in `stop()` and the `idle()` wait for a running review.
-describe("daemon-review-shutdown", () => {
-	const DM = `discord/dm/${OWNER_DM}`;
+// The sweep step that keeps the improvement-candidate ledger small: it folds the file and refreshes the skill map, no cards.
+describe("daemon-review-sweep", () => {
 	const NOW = Date.parse("2026-11-12T00:00:00Z");
-
 	let dir: string;
-	let sessionDir: string;
+	let ledger: string;
 	let now: number;
-	let answered: number;
 	let lines: string[];
-	let built: Array<{ origin: string; sessionDir: string; driver: FakeOmpDriver }>;
-	let sessions: FakeSessionStore;
+	let frozen: boolean;
+	let draining: boolean;
+	let cards: number;
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "jabbu-review-stop-"));
-		sessionDir = join(dir, "sessions", "dm");
-		mkdirSync(sessionDir, { recursive: true });
-		// One answered DM turn's session, so `!distill` has a digest to read.
-		writeFileSync(
-			join(sessionDir, "s.jsonl"),
-			`${JSON.stringify({ message: { role: "user", content: "릴리스 절차를 또 물어봤다" } })}\n`,
-		);
+		dir = mkdtempSync(join(tmpdir(), "jabbu-review-sweep-"));
+		mkdirSync(join(dir, "workspace"));
+		ledger = join(dir, "workspace", "candidates.jsonl");
 		now = NOW;
-		answered = 5;
 		lines = [];
-		built = [];
-		sessions = new FakeSessionStore();
+		frozen = false;
+		draining = false;
+		cards = 0;
 	});
 
-	afterEach(() => {
-		for (const b of built) b.driver.release();
-		rmSync(dir, { recursive: true, force: true });
-	});
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-	function makeCtx(frozenReason?: string): DaemonContext {
-		const store = {
-			ownerHome: () => ({ platform: "discord", conversationId: OWNER_DM }),
-			ownerDmOrigin: () => DM,
-			countAnswered: () => answered,
-			getOrigin: () => ({ sessionDir }),
-		};
-		return {
-			options: {
-				config: {
-					homeDir: dir,
-					workspaceDir: dir,
-					timezone: "UTC",
-					channels: {},
-					ompProfile: undefined,
-				},
-			},
+	function makeReview(): DaemonReviewSweep {
+		const ctx = {
+			options: { config: { homeDir: dir, workspaceDir: join(dir, "workspace"), timezone: "UTC", channels: {} } },
 			clock: { now: () => now },
 			log: createLogger({ sink: (line) => lines.push(line), clock: { now: () => now }, redact }),
 			adapters: new Map([["discord", {}]]),
-			frozen: () => (frozenReason === undefined ? undefined : { since: "now", reason: frozenReason, by: "cli" }),
-			store,
-			router: undefined,
+			frozen: () => (frozen ? { since: "now", reason: "점검", by: "cli" } : undefined),
+			store: {
+				ownerHome: () => ({ platform: "discord", conversationId: OWNER_DM }),
+				ownerDmOrigin: () => `discord/dm/${OWNER_DM}`,
+			},
+			get router() {
+				return { draining };
+			},
+			broker: {
+				request: () => {
+					cards += 1;
+					return Promise.resolve("timeout");
+				},
+			},
 		} as unknown as DaemonContext;
+		return new DaemonReviewSweep(ctx);
 	}
 
-	function makeReview(holdReview: boolean): DaemonSkillReview {
-		return new DaemonSkillReview(makeCtx(), (origin, sd) => {
-			const driver = new FakeOmpDriver({ sessionDir: sd, store: sessions, holdTurns: holdReview });
-			built.push({ origin, sessionDir: sd, driver });
-			return driver;
-		});
-	}
-
-	/** Resolves once `done()` holds, or after 100 macrotask hops (the work is a few microtasks plus sync file IO). */
-	async function untilDone(done: () => boolean): Promise<boolean> {
-		for (let i = 0; i < 100; i++) {
-			if (done()) return true;
-			await Bun.sleep(0);
-		}
-		return done();
-	}
-
-	/** One `seen` ledger line for `key` on `day`. */
-	function seen(key: string, day: string): string {
-		return JSON.stringify({
+	const seen = (key: string, day: string): string =>
+		JSON.stringify({
 			v: 1,
 			ts: `${day}T14:30:00Z`,
 			key,
@@ -868,63 +838,62 @@ describe("daemon-review-shutdown", () => {
 			evidence: `reflections/${day}.md#문제1`,
 			summary: `${key} 반복`,
 		});
-	}
+	/** Three old days (only the first and the latest line of a key matter to a fold) and three days inside the window. */
+	const OLD = ["2026-09-01", "2026-09-02", "2026-09-03"].map((day) => seen("fix-old", day));
+	const RECENT = ["2026-11-09", "2026-11-10", "2026-11-11"].map((day) => seen("fix-a", day));
+	const FOLDED = `${[OLD[0], OLD[2], ...RECENT].join("\n")}\n`;
+	const writeLedger = (): void => writeFileSync(ledger, `${[...OLD, ...RECENT].join("\n")}\n`);
+	const has = (event: string): boolean => lines.some((line) => line.includes(`event=${event}`));
 
-	describe("skill review vs shutdown", () => {
-		test("idle() waits for a running review and resolves once it finishes", async () => {
-			const review = makeReview(true);
-			const reply = await review.distill(DM);
-			expect(reply).toContain("스킬 리뷰를 시작했습니다");
-			expect(built).toHaveLength(1);
-			expect(review.reviewing).toBe(true);
+	test("a sweep folds candidates.jsonl and refreshes the skill map, and raises no card for a repeated problem", async () => {
+		writeLedger();
+		makeReview().maybeSweep();
+		await Bun.sleep(0);
+		expect(readFileSync(ledger, "utf8")).toBe(FOLDED);
+		expect(has("candidate_ledger_compacted")).toBe(true);
+		expect(existsSync(join(dir, "workspace", "skill-map.md")) || has("skill_map_refresh_failed")).toBe(true);
+		expect(cards).toBe(0);
+		expect(has("candidate_proposed")).toBe(false);
+		expect(existsSync(join(dir, "workspace", "experiments.md"))).toBe(false);
+	});
 
-			const idling = review.idle();
-			// sleep-ok: the review is held, so idle() must still be pending after this window.
-			expect(await Promise.race([idling.then(() => "done"), Bun.sleep(100).then(() => "waiting")])).toBe("waiting");
-			built[0]?.driver.release();
-			await idling;
-			expect(review.reviewing).toBe(false);
-			expect(lines.some((line) => line.includes("event=skill_review_no_proposal"))).toBe(true);
-		});
+	test("the ledger is folded at most once per gate-sweep interval, and a missing ledger is not an error", () => {
+		const review = makeReview();
+		review.maybeSweep();
+		expect(has("candidate_pass_failed")).toBe(false);
+		writeLedger();
+		const raw = readFileSync(ledger, "utf8");
+		now += DEFAULT_GATE_SWEEP_MS - 1;
+		review.maybeSweep();
+		expect(readFileSync(ledger, "utf8")).toBe(raw);
+		now += 1;
+		review.maybeSweep();
+		expect(readFileSync(ledger, "utf8")).toBe(FOLDED);
+	});
 
-		test("after stop(), !distill refuses while candidate pass stops too", async () => {
-			const review = makeReview(false);
-			await review.distill(DM);
-			expect(built).toHaveLength(1);
-			await review.idle();
-			expect(review.reviewing).toBe(false);
+	test("a frozen, draining or stopped daemon leaves the ledger alone", () => {
+		writeLedger();
+		const raw = readFileSync(ledger, "utf8");
+		const review = makeReview();
+		frozen = true;
+		review.maybeSweep();
+		frozen = false;
+		draining = true;
+		review.maybeSweep();
+		draining = false;
+		expect(readFileSync(ledger, "utf8")).toBe(raw);
+		const stopped = makeReview();
+		stopped.stop();
+		stopped.maybeSweep();
+		expect(readFileSync(ledger, "utf8")).toBe(raw);
+		review.maybeSweep();
+		expect(readFileSync(ledger, "utf8")).toBe(FOLDED);
+	});
 
-			review.stop();
-			expect(await review.distill(DM)).toContain("종료 중");
-			expect(built).toHaveLength(1);
-		});
-
-		test("after stop(), the candidate pass does not run, while a fresh review still would", async () => {
-			const ledger = join(dir, "candidates.jsonl");
-			writeFileSync(ledger, ["2026-11-09", "2026-11-10", "2026-11-11"].map((day) => seen("fix-a", day)).join("\n"));
-			const review = makeReview(false);
-			review.maybeProposeCandidates();
-			expect(
-				await untilDone(() => lines.some((line) => line.includes("candidate_proposed") && line.includes("fix-a"))),
-			).toBe(true);
-
-			appendFileSync(
-				ledger,
-				// fix-b is seen on one more day than fix-a, so it is the one candidate the single card slot picks.
-				`\n${["2026-11-08", "2026-11-09", "2026-11-10", "2026-11-11"].map((day) => seen("fix-b", day)).join("\n")}`,
-			);
-			now += DEFAULT_GATE_SWEEP_MS + 1;
-			review.stop();
-			review.maybeProposeCandidates();
-			for (let i = 0; i < 10; i++) await Bun.sleep(0);
-			expect(lines.some((line) => line.includes("candidate_proposed") && line.includes("fix-b"))).toBe(false);
-
-			const control = makeReview(false);
-			control.maybeProposeCandidates();
-			expect(
-				await untilDone(() => lines.some((line) => line.includes("candidate_proposed") && line.includes("fix-b"))),
-			).toBe(true);
-		});
+	test("an unreadable ledger is a warning, not a failed sweep", () => {
+		mkdirSync(ledger);
+		makeReview().maybeSweep();
+		expect(has("candidate_pass_failed")).toBe(true);
 	});
 });
 

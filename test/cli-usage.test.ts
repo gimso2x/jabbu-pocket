@@ -1,14 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
@@ -84,7 +75,6 @@ describe("cli-help", () => {
 		"restore",
 		"reload",
 		"monitors",
-		"skills",
 		"dashboard",
 		"units",
 		"upload",
@@ -140,7 +130,6 @@ describe("cli-help", () => {
 
 		test("--help after a subcommand stays a usage error", async () => {
 			const runs = await Promise.all([
-				runMain(home.dir, ["skills", "lock", "--help"]),
 				runMain(home.dir, ["quota", "status", "--help"]),
 				runMain(home.dir, ["monitors", "list", "--help"]),
 			]);
@@ -169,8 +158,6 @@ describe("cli-help", () => {
 });
 
 describe("cli-low", () => {
-	const MAIN = join(import.meta.dir, "..", "src", "main.ts");
-
 	let home: TestHome;
 	beforeEach(() => {
 		home = makeHome("jabbu-cli-low-");
@@ -510,24 +497,6 @@ describe("cli-low", () => {
 			const dbOnly = await runMain(home.dir, ["status", "--json"]);
 			expect(dbOnly.code, dbOnly.stderr).toBe(0);
 			expect(JSON.parse(dbOnly.stdout).ompVersion).toBe("unknown");
-		});
-	});
-
-	describe("jabbu-pocket skills rollback", () => {
-		test("an empty JABBU_SKILLS_DIR is unset: the agent skills root, never the current directory", () => {
-			const cwd = join(home.dir, "cwd");
-			mkdirSync(join(cwd, "foo", "revisions"), { recursive: true });
-			writeFileSync(join(cwd, "foo", "SKILL.md"), "current\n");
-			writeFileSync(join(cwd, "foo", "revisions", "20260101-000000.md"), "old\n");
-			const run = Bun.spawnSync([process.execPath, MAIN, "skills", "rollback", "foo"], {
-				env: { HOME: home.dir, PATH: "/usr/bin:/bin", JABBU_TEST_HOOKS: "1", JABBU_SKILLS_DIR: "" },
-				cwd,
-				stdout: "pipe",
-				stderr: "pipe",
-			});
-			expect(run.exitCode).toBe(1);
-			expect(run.stderr.toString()).toContain(join(home.dir, ".omp", "agent", "managed-skills", "foo"));
-			expect(readFileSync(join(cwd, "foo", "SKILL.md"), "utf8")).toBe("current\n");
 		});
 	});
 

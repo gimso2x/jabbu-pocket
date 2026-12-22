@@ -44,16 +44,12 @@ export async function failLaneLaunch(
 	log.warn("lane_launch_failed", { lane: lane.name, reason });
 	if (left.length > 0) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: left.join(", ") });
 	const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${left.length === 0 ? "고 worktree와 브랜치를 지웠습니다." : `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`}`;
-	const noticed = await postInThread(deps, closed, notice);
+	await postInThread(deps, closed, notice);
 	const synced = await seams.sync(closed, "transition");
-	// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open. A forum post has no root to carry the ❌, so the notice is its only marker: archive it once the notice was attempted, whatever the status draw did.
+	// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open.
 	const parsed = parseThreadRef(synced.threadRef);
-	const forum = synced.meta.forumPost === true;
-	if (parsed !== undefined && synced.meta.borrowedThread !== true && (closedDrawn(synced) || forum)) {
+	if (parsed !== undefined && synced.meta.borrowedThread !== true && closedDrawn(synced)) {
 		const platform = deps.channels.portFor(parsed.channel).platform;
 		await archiveThreadOf(deps, { platform, conversationId: parsed.channel, messageId: parsed.threadTs }, lane.name);
-		// Both markers failed: the post carries no visible failure sign, so leave where to find it.
-		if (forum && !noticed && !closedDrawn(synced))
-			log.warn("lane_forum_post_unarchived", { lane: lane.name, forum: parsed.channel, thread: parsed.threadTs });
 	}
 }

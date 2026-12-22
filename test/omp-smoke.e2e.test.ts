@@ -12,7 +12,7 @@ import type { Store } from "../src/store/db";
 import { pickE2eModel } from "./helpers/omp-model";
 
 /**
- * omp version compatibility smoke: the chat commands (model, thinking, compact, resume, queue/followup) and idle release
+ * omp version compatibility smoke: the chat commands (model, compact, resume, queue/followup) and idle release
  * run through the real mailbox against a REAL `omp --mode rpc` child in an isolated temp session root. Costs tokens, so it
  * only runs with JABBU_E2E_OMP=1 (`bun run smoke-omp`); pick the binary with JABBU_OMP_EXECUTABLE.
  */
@@ -114,16 +114,13 @@ afterAll(async () => {
 
 describe.skipIf(!enabled || picked?.model === undefined)(`omp smoke (${OMP_EXECUTABLE})`, () => {
 	test(
-		"model, thinking, prompt, compact, followup, queue, idle release and resume against the real omp",
+		"model, prompt, compact, followup, queue, idle release and resume against the real omp",
 		async () => {
-			// ① model and thinking
+			// ① model
 			expect(await command("/model-jabbu")).toContain("현재 모델: ");
 			expect(await command(`/model-jabbu ${MODEL.split("/")[0]}`)).toContain(MODEL); // ambiguous fragment lists candidates
 			expect(await command(`/model-jabbu ${MODEL}`)).toContain(`${MODEL}(으)로 바꿨습니다`);
-			const thinking = await command("/thinking-jabbu");
-			expect(thinking).toContain("가능:");
-			expect(await command("/thinking-jabbu off")).toContain("off(으)로 바꿨습니다");
-			expect(store.getOrigin(ORIGIN)).toMatchObject({ model: MODEL, thinking: "off" });
+			expect(store.getOrigin(ORIGIN)).toMatchObject({ model: MODEL });
 
 			// ④ followup waits for the running turn; the queue shows it meanwhile
 			const first = msg("Reply with exactly the word ALPHA and nothing else.");

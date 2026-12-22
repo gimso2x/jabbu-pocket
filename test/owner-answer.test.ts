@@ -91,7 +91,7 @@ describe("answer-idempotency", () => {
 		test("AC-3: the same answer id again changes nothing; the first answer stands", async () => {
 			const transport = new CardTransport();
 			const broker = makeBroker(transport, new ManualTimers());
-			const done = broker.request(OWNER_DM, "git push");
+			const done = broker.ask(OWNER_DM, "git push");
 			const ts = await transport.shown.promise;
 			expect(click(broker, "approve", ts, "i-1")).toBe(true);
 			expect(await done).toBe("approved");
@@ -105,7 +105,7 @@ describe("answer-idempotency", () => {
 		test("AC-3: another value on a settled card is an answer_conflict that changes nothing and says so", async () => {
 			const transport = new CardTransport();
 			const broker = makeBroker(transport, new ManualTimers());
-			const done = broker.request(OWNER_DM, "git push");
+			const done = broker.ask(OWNER_DM, "git push");
 			const ts = await transport.shown.promise;
 			click(broker, "approve", ts, "i-1");
 			expect(await done).toBe("approved");
@@ -125,7 +125,7 @@ describe("answer-idempotency", () => {
 		test("AC-3: after a restart the ledger gives the same verdicts", async () => {
 			const transport = new CardTransport();
 			const first = makeBroker(transport, new ManualTimers());
-			const done = first.request(OWNER_DM, "git push");
+			const done = first.ask(OWNER_DM, "git push");
 			const ts = await transport.shown.promise;
 			click(first, "deny", ts, "i-1");
 			expect(await done).toBe("denied");
@@ -157,7 +157,7 @@ describe("answer-idempotency", () => {
 			const transport = new CardTransport();
 			const timers = new ManualTimers();
 			const broker = makeBroker(transport, timers);
-			const done = broker.request(OWNER_DM, "git push");
+			const done = broker.ask(OWNER_DM, "git push");
 			const ts = await transport.shown.promise;
 			timers.fireAll();
 			expect(await done).toBe("timeout");
@@ -169,7 +169,7 @@ describe("answer-idempotency", () => {
 		test("AC-3: a click without an answer id is judged by the card alone, as before", async () => {
 			const transport = new CardTransport();
 			const broker = makeBroker(transport, new ManualTimers());
-			const done = broker.request(OWNER_DM, "git push");
+			const done = broker.ask(OWNER_DM, "git push");
 			const ts = await transport.shown.promise;
 			expect(click(broker, "approve", ts)).toBe(true);
 			expect(await done).toBe("approved");

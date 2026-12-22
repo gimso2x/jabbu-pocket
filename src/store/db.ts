@@ -38,9 +38,6 @@ import {
 	toLane,
 	toLaneReservation,
 	toOrigin,
-	toWikiTurn,
-	type WikiTurnInput,
-	type WikiTurnRow,
 	type WorkerPromptInput,
 } from "./db-rows";
 import { PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
@@ -1583,56 +1580,10 @@ export class Store {
 			.run(sourceId, this.clock.now());
 	}
 
-	/** Records a committing turn once per repository (a turn is never recorded twice); `true` = a new row. */
-	addWikiTurn(input: WikiTurnInput): boolean {
-		return (
-			this.db
-				.query(
-					`INSERT INTO wiki_turn_notes (origin_key, op_ref, repo, thread_ref, group_key, day, inbound, conclusion, commits_json, ended_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(origin_key, op_ref, repo) DO NOTHING`,
-				)
-				.run(
-					input.originKey,
-					input.opRef,
-					input.repo,
-					input.threadRef,
-					input.groupKey,
-					input.day,
-					this.redact(input.inbound),
-					this.redact(input.conclusion),
-					JSON.stringify(input.commits),
-					input.endedAt,
-				).changes > 0
-		);
-	}
-	/** Turns not yet part of a written note, oldest first. */
-	listUnsentWikiTurns(): WikiTurnRow[] {
-		return this.selectRows("SELECT * FROM wiki_turn_notes WHERE sent_at IS NULL ORDER BY ended_at, id", toWikiTurn);
-	}
-	markWikiTurnsSent(ids: readonly number[]): void {
-		const mark = this.db.query("UPDATE wiki_turn_notes SET sent_at = ? WHERE id = ?");
-		const now = this.clock.now();
-		this.db.transaction(() => ids.forEach((id) => void mark.run(now, id)))();
-	}
-
-	/** Drops sent turn rows and `sent` notes older than `before`, and unsent rows that never went out for as long. Drafts are never dropped: the note is the only copy of the work. */
+	/** Drops `sent` notes older than `before`, and the turn rows an older version left behind. Drafts are never dropped: the note is the only copy of the work. */
 	pruneWikiNotes(before: number): void {
 		this.db.query("DELETE FROM wiki_turn_notes WHERE COALESCE(sent_at, ended_at) < ?").run(before);
 		this.db.query("DELETE FROM wiki_notes WHERE at < ? AND state = 'sent'").run(before);
-	}
-
-	/**
-	 * What a turn was asked and how it ended: the first inbound of the op (`text_ref` is already redacted) and the
-	 * body of its first delivery part (both `""` when the rows are gone).
-	 */
-	turnTexts(originKey: string, opRef: string): { inbound: string; conclusion: string } {
-		const inbound = this.db
-			.query("SELECT text_ref FROM inbound WHERE origin_key = ? AND op_ref = ? ORDER BY inbound_id LIMIT 1")
-			.get(originKey, opRef) as { text_ref: string } | null;
-		const delivery = this.db
-			.query("SELECT body FROM deliveries WHERE origin_key = ? AND op_ref = ? ORDER BY part ASC LIMIT 1")
-			.get(originKey, opRef) as { body: string } | null;
-		return { inbound: inbound?.text_ref ?? "", conclusion: delivery?.body ?? "" };
 	}
 
 	// ---- deliveries ----

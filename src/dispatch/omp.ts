@@ -36,7 +36,7 @@ export interface OmpPrintOptions {
 	signal?: AbortSignal;
 	/** A run that must not take anything from its cwd or the user's discovery (the lane reviewer): `--config <configPath>` (an overlay) and the four `--no-*` flags right after `--no-session`. */
 	isolation?: { configPath: string };
-	/** `--config <overlayConfig>` (config `ompConfigOverlay`), read after `baseOverlayConfig` so it wins; both come after the isolation flags (the lane QA run: isolation first, then `taskAutoLand.qa.overlay`). */
+	/** `--config <overlayConfig>` (config `ompConfigOverlay`), read after `baseOverlayConfig` so it wins; both come after the isolation flags. */
 	overlayConfig?: string;
 	/** The hosted defaults ahead of the owner's overlay (`hostedOmpOverlayPath`); `withHostedBaseOverlay` sets it. */
 	baseOverlayConfig?: string;

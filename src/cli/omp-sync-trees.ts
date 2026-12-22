@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { SKILL_REVISIONS_DIR } from "../review/skills";
+import { SKILL_REVISIONS_DIR } from "../review/skill-io";
 
 /**
  * Whether the owner's skill tree `src` differs from the profile copy `dst` anywhere: entry sets plus file contents

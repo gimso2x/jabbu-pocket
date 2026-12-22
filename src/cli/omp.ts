@@ -4,7 +4,6 @@ import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { type JabbuConfig, loadConfig } from "../config";
 import { withHostMark } from "../daemon/daemon-orphan-sweep";
-import { countOmpModels } from "../daemon/doctor-omp";
 import { botRpcEnv, splitModel } from "../daemon/run";
 import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
 import type { OmpFinal } from "../omp/driver";
@@ -13,8 +12,7 @@ import type { ProcessRunner } from "../omp/process-runner-types";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime, type OmpRuntimeProblem } from "../omp/runtime-check";
 import { ompEmbeddingCommand } from "./omp-embedding";
-import { lastSyncText, profileAgentDir, runProfileSync, sourceAgentDir, syncProfile, userHomeOf } from "./omp-sync";
-import { ompUpdateCommand } from "./omp-update";
+import { runProfileSync } from "./omp-sync";
 import { OMP_USAGE } from "./usage";
 
 /** Profile-sync helpers, still reachable from `omp.ts` for the other CLI modules that import them here. */
@@ -44,8 +42,6 @@ export interface OmpCliDeps {
 	runtimeCheck: (cliPath: string) => Promise<OmpRuntimeProblem | undefined>;
 	/** Trial ②: one RPC turn through the driver the daemon uses. */
 	rpcTrial: (input: { cliPath: string; cwd: string; profile?: string; model?: string }) => Promise<TrialResult>;
-	/** `models --json` count with the bot env (number) or why it could not be read (string). */
-	countModels: (cliPath: string, profile: string | undefined) => Promise<number | string>;
 	out: (line: string) => void;
 	now: () => number;
 }
@@ -97,49 +93,6 @@ async function ompTrial(deps: OmpCliDeps, executable: string | undefined): Promi
 	}
 	deps.out(`omp_trial ok executable=${cliPath}`);
 	return 0;
-}
-
-/** `jabbu-pocket omp status`; exit 1 when the omp of `ompExecutable` (else the global one) cannot read the login. */
-async function ompStatus(deps: OmpCliDeps): Promise<number> {
-	const profile = deps.config?.ompProfile;
-	const globalOmp = Bun.which("omp", { PATH: deps.env.PATH ?? "" });
-	if (globalOmp === null) deps.out("global=none");
-	else {
-		const result = await deps.run([globalOmp, "--version"], { timeoutMs: 30_000, env: dispatchEnv(deps.env) });
-		const line = result.code === 0 && !result.timedOut ? (result.stdout.trim().split("\n")[0] ?? "") : "";
-		deps.out(line === "" ? `global=unknown (${globalOmp}: --version failed)` : `global=${line} (${globalOmp})`);
-	}
-	if (deps.config !== undefined) deps.out(`ompExecutable=${deps.config.ompExecutable}`);
-	if (profile === undefined) deps.out("profile=none (config ompProfile not set)");
-	else {
-		const target = profileAgentDir(userHomeOf(deps.env), profile);
-		deps.out(`profile=${profile} dir=${target} exists=${existsSync(target) ? "yes" : "no"}`);
-		const lastSync = lastSyncText(deps.homeDir);
-		let pending: string;
-		try {
-			pending = String(
-				syncProfile({ source: sourceAgentDir(deps.env), target, userHome: userHomeOf(deps.env), dryRun: true }).changed
-					.length,
-			);
-		} catch (error) {
-			pending = `unknown (${error instanceof Error ? error.message : String(error)})`;
-		}
-		deps.out(`last_sync=${lastSync} pending_changes=${pending}`);
-	}
-	const loginOmp = deps.config?.ompExecutable ?? globalOmp;
-	if (loginOmp === null || loginOmp === undefined) {
-		deps.out("login fail: no omp (config ompExecutable unset, no omp on PATH)");
-		return 1;
-	}
-	const models = await deps.countModels(loginOmp, profile);
-	if (typeof models === "number" && models > 0) {
-		deps.out(`login ok models=${models}`);
-		return 0;
-	}
-	deps.out(
-		`login fail ${typeof models === "number" ? "models=0 (this omp reads no login: agent.db schema or provider login)" : models}`,
-	);
-	return 1;
 }
 
 // ---------------------------------------------------------------- real trial and command
@@ -195,7 +148,6 @@ function realDeps(homeDir: string, env: Record<string, string | undefined>, out:
 		run: realProcessRunner,
 		runtimeCheck: (cliPath) => checkOmpRuntime(cliPath, buildChildEnv(undefined, env)),
 		rpcTrial: (input) => realRpcTrial(input, env, homeDir),
-		countModels: (cliPath, profile) => countOmpModels(cliPath, 30_000, profile, env),
 		out,
 		now: () => Date.now(),
 	};
@@ -212,8 +164,6 @@ export async function ompCommand(
 		process.stderr.write(`usage:\n${OMP_USAGE}`);
 		return 2;
 	};
-	// `omp update` owns its flags: dispatch before this command's strict parse would reject --target/--dry-run/--rollback.
-	if (args[0] === "update") return ompUpdateCommand(args.slice(1), deps, ompTrial);
 	if (args[0] === "embedding")
 		return ompEmbeddingCommand(args.slice(1), {
 			...(deps.config === undefined ? {} : { config: deps.config }),
@@ -236,8 +186,6 @@ export async function ompCommand(
 	switch (sub) {
 		case "trial":
 			return version === undefined ? await ompTrial(deps, values.executable) : usage();
-		case "status":
-			return version === undefined ? await ompStatus(deps) : usage();
 		case "sync":
 			if (version !== undefined) return usage();
 			runProfileSync({

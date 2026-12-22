@@ -229,8 +229,8 @@ export interface LaneLandRepoConfig {
 	/** `false`: the PR is left open after CI (the owner merges it); omitted means the core squash-merges it. */
 	autoMerge?: boolean;
 	/**
-	 * Where this repository lives on a `dispatchHosts` host (host name → absolute path): a lane of that host's
-	 * repository lands by this entry's mode.
+	 * Where this repository lives on a `dispatchHosts` host (host name → absolute path). Checked at load and kept;
+	 * nothing reads it now.
 	 */
 	remotes?: Record<string, string>;
 }

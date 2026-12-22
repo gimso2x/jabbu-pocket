@@ -19,7 +19,6 @@ import { runScript } from "../src/monitors/script";
 import { spawnProcessGroup } from "../src/omp/rpc-child";
 import { checkOmpRuntime } from "../src/omp/runtime-check";
 import { readVersion } from "../src/ops/read-version";
-import { runGit } from "../src/turn/turn-heads";
 import { runBounded } from "./helpers/bounded-child";
 import { alive, killIfAlive, until } from "./helpers/process-wait";
 import { within } from "./helpers/within";
@@ -615,26 +614,6 @@ describe("r30-f6-tree-kills", () => {
 				expect(performance.now() - started).toBeLessThan(2_000);
 				await expectSleeperDead(pidFile);
 			} finally {
-				rmSync(dir, { recursive: true, force: true });
-			}
-		});
-
-		test("runGit: code 124 promptly, and the setsid sleeper is dead", async () => {
-			const dir = tempDir("jabbu-r30-f6-turn-heads-");
-			const bin = join(dir, "bin");
-			mkdirSync(bin);
-			const { pidFile } = leaverScript(bin, "git");
-			const savedPath = process.env.PATH;
-			try {
-				process.env.PATH = `${bin}:${savedPath ?? ""}`;
-				const started = performance.now();
-				const outcome = await runGit(dir, ["rev-parse", "HEAD"], { timeoutMs: 200 });
-				expect(outcome.code).toBe(124);
-				expect(performance.now() - started).toBeLessThan(2_000);
-				await expectSleeperDead(pidFile);
-			} finally {
-				if (savedPath === undefined) delete process.env.PATH;
-				else process.env.PATH = savedPath;
 				rmSync(dir, { recursive: true, force: true });
 			}
 		});

@@ -79,7 +79,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	#defaultThinking: string | undefined;
 	/** Model explicitly chosen via `/model` (persists across rotations, switches, and restarts). */
 	#userModel: string | undefined;
-	/** Thinking level explicitly chosen via `/thinking`. */
+	/** Thinking level explicitly chosen for this session. */
 	#userThinking: string | undefined;
 	#configOptions: AcpConfigOption[] = [];
 	/** Latest `usage_update` of the live session. */

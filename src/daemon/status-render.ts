@@ -150,7 +150,7 @@ export function renderStatusText(report: StatusReport & { readiness?: ReadinessR
 	if (report.frozen !== undefined) {
 		const { since, reason, by } = report.frozen;
 		lines.push(
-			`FROZEN · ${since} · ${by}${reason === "" ? "" : ` · ${reason}`} · 모니터·위임·새 레인 시작·실행 중 레인 자동 재프롬프트·스킬 리뷰 중지, 오너 대화만 계속 (jabbu-pocket unfreeze로 해제)`,
+			`FROZEN · ${since} · ${by}${reason === "" ? "" : ` · ${reason}`} · 모니터·위임·새 레인 시작·실행 중 레인 자동 재프롬프트 중지, 오너 대화만 계속 (jabbu-pocket unfreeze로 해제)`,
 		);
 	}
 	if (report.drain !== undefined) {

@@ -46,7 +46,6 @@ export function collectOmpConfigModels(config: ModelConfigSlice, judgeModel?: st
 	}
 	addModelRef(refs, config.council?.synthModel, "council.synthModel");
 	addModelRef(refs, config.taskAutoLand?.review?.model, "taskAutoLand.review.model");
-	addModelRef(refs, config.taskAutoLand?.qa?.model, "taskAutoLand.qa.model");
 	for (const [name, preset] of Object.entries(config.presets ?? {})) {
 		for (const [tier, model] of Object.entries(preset.laneModels ?? {})) {
 			if (typeof model === "string") addModelRef(refs, model, `presets.${name}.laneModels.${tier}`);

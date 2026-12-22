@@ -49,8 +49,8 @@ export interface SlashCommand {
 }
 
 /**
- * The commands registered as guild slash commands. The rest of `CommandKind` stays typed-only (`!thinking`,
- * `!handoff` …): they are rare enough that a server-wide menu entry would be noise.
+ * The commands registered as guild slash commands. The rest of `CommandKind` stays typed-only (`!compact`,
+ * `!resume` …): they are rare enough that a server-wide menu entry would be noise.
  */
 export const ESSENTIAL_SLASH_COMMANDS: readonly SlashCommand[] = [
 	{ name: "help", description: "사용 가능한 명령어 목록을 보여줍니다" },

@@ -166,10 +166,13 @@ export function presetListText(
  */
 export async function presetCommand(host: MailboxHost, arg: string): Promise<string> {
 	const { originKey, store, log } = host.deps;
-	const presets = host.deps.presets?.();
-	if (presets === undefined) return "프리셋이 설정되어 있지 않습니다 (config.json `presets`).";
-	if (arg === "") return presetListText(presets, store, originKey);
+	const configured = host.deps.presets?.();
+	const presets = configured ?? {};
 	const pick = matchPresetArg(presets, arg);
+	// A reset works without `presets`: no other chat command clears a thinking value the removed `!thinking` pinned.
+	if (configured === undefined && pick.kind !== "reset")
+		return "프리셋이 설정되어 있지 않습니다 (config.json `presets`).";
+	if (arg === "") return presetListText(presets, store, originKey);
 	if (pick.kind === "ambiguous") return [`프리셋을 하나로 고를 수 없습니다: ${arg}`, ...pick.candidates].join("\n");
 	if (pick.kind === "missing") {
 		return [`그런 프리셋이 없습니다: ${arg}`, `있는 프리셋: ${Object.keys(presets).join(", ")}`].join("\n");

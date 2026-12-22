@@ -159,7 +159,7 @@ describe("approval-durable", () => {
 			const transport = new CardTransport();
 			const timers = new ManualTimers();
 			const broker1 = makeBroker(transport, timers, () => 1_000);
-			void broker1.request(OWNER_DM, "git push --force");
+			void broker1.ask(OWNER_DM, "git push --force");
 			const { ts } = await transport.shown.promise;
 
 			// New broker over the same ledger (the old process is gone): the boot sweep expires and relabels the card.
@@ -176,7 +176,7 @@ describe("approval-durable", () => {
 			const transport = new CardTransport();
 			const timers = new ManualTimers();
 			const broker = makeBroker(transport, timers, () => 1_000);
-			const done = broker.request(OWNER_DM, "s");
+			const done = broker.ask(OWNER_DM, "s");
 			const { ts } = await transport.shown.promise;
 			timers.fireAll();
 			expect(await done).toBe("timeout");
@@ -205,7 +205,7 @@ describe("approval-durable", () => {
 			transport.failNext.editMessage = [new Error("discord down")];
 			const timers = new ManualTimers();
 			const broker = makeBroker(transport, timers, () => 1_000);
-			const done = broker.request(OWNER_DM, "deploy");
+			const done = broker.ask(OWNER_DM, "deploy");
 			// The tool call still fails closed, exactly as the pinned test expects.
 			expect(await done).toBe("denied");
 			const ts = transport.calls.find((call) => call.method === "createMessage")?.id ?? "";
@@ -327,7 +327,7 @@ describe("approval-durable", () => {
 					"200000000000000002",
 					(broker: ApprovalBroker) => broker.ask("200000000000000002", "plain ask", { detail: { action: "  " } }),
 				],
-				["200000000000000003", (broker: ApprovalBroker) => broker.request("200000000000000003", "plain request")],
+				["200000000000000003", (broker: ApprovalBroker) => broker.ask("200000000000000003", "plain request")],
 			] as const) {
 				const next = new CardTransport();
 				const nextTimers = new ManualTimers();
@@ -382,7 +382,7 @@ describe("approval-durable", () => {
 		test("a ledger that throws on the click fails closed: approve is refused, deny still settles", async () => {
 			const transport = new CardTransport();
 			const broker = makeBroker(transport, new ManualTimers(), () => 1_000);
-			const done = broker.request(OWNER_DM, "git push --force");
+			const done = broker.ask(OWNER_DM, "git push --force");
 			const { ts } = await transport.shown.promise;
 			store.decideApproval = () => {
 				throw new Error("database is locked");
@@ -396,7 +396,7 @@ describe("approval-durable", () => {
 			const transport = new CardTransport();
 			const timers = new ManualTimers();
 			const askedAt = Date.parse("2026-10-27T00:03:00+09:00");
-			const done = makeBroker(transport, timers, () => askedAt).request(OWNER_DM, "git push");
+			const done = makeBroker(transport, timers, () => askedAt).ask(OWNER_DM, "git push");
 			const { embeds } = await transport.shown.promise;
 			expect(JSON.stringify(embeds)).toContain("00:33");
 			timers.fireAll();

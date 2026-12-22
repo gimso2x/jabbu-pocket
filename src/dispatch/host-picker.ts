@@ -1,19 +1,12 @@
 import { readFileSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
-import { dirname } from "node:path";
-import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
-import type { LaneLandRepoConfig } from "../config-validate";
-import type { ProcessRunner } from "../omp/process-runner-types";
+import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import {
 	DEFAULT_MAX_WORKERS,
 	DEFAULT_MIN_FREE_DISK_GIB,
 	DEFAULT_MIN_FREE_MEM_GIB,
-	DEFAULT_PROBE_TIMEOUT_MS,
-	DEFAULT_PROBE_TTL_MS,
-	defaultRemoteProbeCache,
 	GIB,
 	type RemoteHostProbe,
-	type RemoteProbeCache,
 } from "../ops/remote-capacity";
 import {
 	DISK_MIN_FREE_RATIO,
@@ -24,7 +17,6 @@ import {
 } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import { startCapacity } from "../turn/start-capacity";
-import { resolveRemoteRepo } from "./remote-repo";
 
 export const DEFAULT_LOCAL_PENALTY = 20;
 
@@ -81,75 +73,45 @@ export interface CandidateEval {
 	weight: number;
 	activeWorkers: number;
 	freeMemGiB: number | null;
-	repo?: string;
 	reason?: string;
 }
 
-export interface PickLaneHostInput {
-	specRepo: string;
-	localRunnable: boolean;
-	dispatchPool?: DispatchPoolConfig | undefined;
-	dispatchHosts?: Record<string, DispatchHostConfig> | undefined;
-	lanesLand?: Record<string, LaneLandRepoConfig> | undefined;
-	localActiveWorkers?: number;
+/** What the local candidate is measured with. */
+interface LocalMeasureInput {
 	hostLoad?: Partial<HostLoadReader> | undefined;
 	diskHeadroom?: ((path: string) => DiskView) | undefined;
 	hostSessions?: SessionCeilingGate | undefined;
-	probeCache?: RemoteProbeCache | undefined;
-	run?: ProcessRunner | undefined;
-	now?: (() => number) | undefined;
 }
 
-export type PickLaneHostResult =
-	| {
-			kind: "picked";
-			host: string | null;
-			repo: string;
-			reason: string;
-			score?: number;
-			auto: boolean;
-			candidates: CandidateEval[];
-	  }
-	| {
-			kind: "refused";
-			reasons: string[];
-			candidates: CandidateEval[];
-			fallback: { host: string | null; repo: string };
-	  };
-
-/** A refused candidate: the early exits (unreachable, unreadable memory, no local runtime) share this shape. */
-function refusedEval(host: string, weight: number, activeWorkers: number, repo: string, reason: string): CandidateEval {
-	return { host, passed: false, weight, activeWorkers, freeMemGiB: null, repo, reason };
-}
+/** A refused candidate: the early exits (unreachable, unreadable memory) share this shape. */
+const refusedEval = (host: string, weight: number, activeWorkers: number, reason: string): CandidateEval => ({
+	host,
+	passed: false,
+	weight,
+	activeWorkers,
+	freeMemGiB: null,
+	reason,
+});
 
 export function evaluateRemote(
 	host: string,
 	entry: DispatchHostConfig,
-	repo: string,
 	probe: RemoteHostProbe | undefined,
 	localPenalty: number,
-): { eval: CandidateEval; reachableMapped: boolean } {
+): CandidateEval {
 	const weight = entry.pool?.weight ?? 0;
 	const maxWorkers = entry.pool?.maxWorkers ?? DEFAULT_MAX_WORKERS;
 	const minFreeMemGiB = entry.pool?.minFreeMemGiB ?? DEFAULT_MIN_FREE_MEM_GIB;
 	const minFreeDiskGiB = entry.pool?.minFreeDiskGiB ?? DEFAULT_MIN_FREE_DISK_GIB;
 
-	if (probe === undefined || !probe.reachable) {
-		return {
-			reachableMapped: false,
-			eval: refusedEval(host, weight, 0, repo, `${host}: unreachable${probe?.error ? ` (${probe.error})` : ""}`),
-		};
-	}
+	if (probe === undefined || !probe.reachable)
+		return refusedEval(host, weight, 0, `${host}: unreachable${probe?.error ? ` (${probe.error})` : ""}`);
 
 	const freeMemGiB = probe.freeMemBytes === null ? null : probe.freeMemBytes / GIB;
 	const freeDiskGiB = probe.freeDiskBytes === null ? null : probe.freeDiskBytes / GIB;
 	const { activeWorkers } = probe;
-	if (freeMemGiB === null || probe.freeMemRatio === null) {
-		return {
-			reachableMapped: true,
-			eval: refusedEval(host, weight, activeWorkers, repo, `${host}: 메모리 조회 실패`),
-		};
-	}
+	if (freeMemGiB === null || probe.freeMemRatio === null)
+		return refusedEval(host, weight, activeWorkers, `${host}: 메모리 조회 실패`);
 
 	const score = scoreHost({
 		freeMemGiB,
@@ -181,17 +143,13 @@ export function evaluateRemote(
 	if (activeWorkers >= maxWorkers) failures.push(`activeWorkers ${activeWorkers}/${maxWorkers}`);
 
 	return {
-		reachableMapped: true,
-		eval: {
-			host,
-			passed: failures.length === 0,
-			score,
-			weight,
-			activeWorkers,
-			freeMemGiB,
-			repo,
-			...(failures.length === 0 ? {} : { reason: `${host}: ${failures.join("; ")}` }),
-		},
+		host,
+		passed: failures.length === 0,
+		score,
+		weight,
+		activeWorkers,
+		freeMemGiB,
+		...(failures.length === 0 ? {} : { reason: `${host}: ${failures.join("; ")}` }),
 	};
 }
 
@@ -206,10 +164,9 @@ export function compareCandidates(a: CandidateEval, b: CandidateEval): number {
 }
 
 export async function evaluateLocal(
-	input: Pick<PickLaneHostInput, "hostLoad" | "diskHeadroom" | "hostSessions" | "localActiveWorkers">,
+	input: LocalMeasureInput,
 	diskPath: string,
 	localPenalty: number,
-	repo: string,
 ): Promise<CandidateEval> {
 	const measure = () =>
 		startCapacity(input.hostLoad, [(input.diskHeadroom ?? diskHeadroom)(diskPath)], input.hostSessions);
@@ -218,13 +175,12 @@ export async function evaluateLocal(
 	if ((cap.sessionFull === true || cap.memoryLow === true) && (await input.hostSessions?.releaseStandby?.()) === true)
 		cap = measure();
 	const freeMemGiB = localFreeMemGiB(input.hostLoad);
-	const activeWorkers = input.localActiveWorkers ?? 0;
 	return {
 		host: "local",
 		passed: cap.refusals.length === 0,
 		score: scoreHost({
 			freeMemGiB: freeMemGiB ?? 0,
-			activeWorkers,
+			activeWorkers: 0,
 			load15: (input.hostLoad?.loadavg ?? loadavg)()[2] ?? 0,
 			cpus: Math.max(1, (input.hostLoad?.cpuCount ?? (() => cpus().length))()),
 			weight: 0,
@@ -232,91 +188,8 @@ export async function evaluateLocal(
 			localPenalty,
 		}),
 		weight: 0,
-		activeWorkers,
+		activeWorkers: 0,
 		freeMemGiB,
-		repo,
 		...(cap.refusals.length === 0 ? {} : { reason: `local: ${cap.refusals.join("; ")}` }),
-	};
-}
-
-/**
- * Auto-selects the host (`local` or a pooled `dispatchHosts` key) and its mapped repo path for a remote lane QA run:
- * every pool-enabled host with a repo mapping is probed and scored against the local candidate.
- */
-export async function pickLaneHost(input: PickLaneHostInput): Promise<PickLaneHostResult> {
-	const { specRepo, dispatchPool, dispatchHosts, lanesLand } = input;
-	const localPenalty = dispatchPool?.localPenalty ?? DEFAULT_LOCAL_PENALTY;
-	const timeoutMs = dispatchPool?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-	const ttlMs = dispatchPool?.probeTtlMs ?? DEFAULT_PROBE_TTL_MS;
-	const candidates: CandidateEval[] = [];
-	const toProbe: Array<{ host: string; entry: DispatchHostConfig; repo: string }> = [];
-
-	for (const [host, entry] of Object.entries(dispatchHosts ?? {})) {
-		if (entry.pool?.enabled !== true) continue;
-		const weight = entry.pool.weight ?? 0;
-		const mappedRepo = resolveRemoteRepo(specRepo, host, entry, lanesLand);
-		if (mappedRepo === undefined) {
-			candidates.push({
-				host,
-				passed: false,
-				weight,
-				activeWorkers: 0,
-				freeMemGiB: null,
-				reason: `${host}: 저장소 매핑 없음`,
-			});
-			continue;
-		}
-		toProbe.push({ host, entry, repo: mappedRepo });
-	}
-
-	const cache = input.probeCache ?? defaultRemoteProbeCache;
-	const probes = await cache.probeMany(
-		toProbe.map((item) => [item.host, item.entry] as const),
-		{
-			timeoutMs,
-			ttlMs,
-			...(input.run === undefined ? {} : { run: input.run }),
-			...(input.now === undefined ? {} : { now: input.now }),
-		},
-	);
-
-	const reachableMappedRemotes: CandidateEval[] = [];
-	for (const item of toProbe) {
-		const res = evaluateRemote(item.host, item.entry, item.repo, probes.get(item.host), localPenalty);
-		candidates.push(res.eval);
-		if (res.reachableMapped) reachableMappedRemotes.push(res.eval);
-	}
-
-	const localActive = input.localActiveWorkers ?? 0;
-	if (!input.localRunnable)
-		candidates.push(refusedEval("local", 0, localActive, specRepo, "local: 로컬 워커 런타임 없음"));
-	else candidates.push(await evaluateLocal(input, dirname(specRepo), localPenalty, specRepo));
-
-	const passing = candidates.filter((candidate) => candidate.passed).sort(compareCandidates);
-	const winner = passing[0];
-	if (winner !== undefined) {
-		return {
-			kind: "picked",
-			host: winner.host === "local" ? null : winner.host,
-			repo: winner.repo ?? specRepo,
-			reason: `auto:${winner.host}(score=${winner.score?.toFixed(1) ?? "0"})`,
-			...(winner.score === undefined ? {} : { score: winner.score }),
-			auto: true,
-			candidates,
-		};
-	}
-
-	const bestRemote = reachableMappedRemotes.sort(compareCandidates)[0];
-	const reasons = candidates
-		.map((candidate) => candidate.reason)
-		.filter((reason): reason is string => reason !== undefined);
-	return {
-		kind: "refused",
-		reasons: reasons.length > 0 ? reasons : ["사용 가능한 호스트 없음"],
-		candidates,
-		fallback:
-			bestRemote !== undefined
-				? { host: bestRemote.host, repo: bestRemote.repo ?? specRepo }
-				: { host: null, repo: specRepo },
 	};
 }

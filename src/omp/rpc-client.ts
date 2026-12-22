@@ -114,7 +114,6 @@ export interface RpcState {
 	/** Current loop-mode state (`RpcLoopState | null`); read field by field. */
 	loop?: unknown;
 	fastModeEnabled?: unknown;
-	fastModeActive?: unknown;
 }
 
 /** A tool result as omp's `AgentToolResult`; a tool may return a plain string instead. */

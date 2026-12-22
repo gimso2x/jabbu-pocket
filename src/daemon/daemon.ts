@@ -44,11 +44,9 @@ import type { Store } from "../store/db";
 import { retainedTaskRows } from "../store/retained-task-rows";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
 import { hostSessionsInfo } from "../turn/host-sessions";
-import { turnNoteRepos } from "../turn/turn-heads";
 import type * as WikiNotesModule from "../wiki/notes";
 import type { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
-import { botUsageProvider } from "./bot-driver";
 import { ConfigStatusTracker, type ReloadTrigger, runConfigReload } from "./config-status";
 import { BootBackupStep } from "./daemon-boot-backup";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
@@ -67,7 +65,6 @@ import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { ingestOwnerText } from "./daemon-owner-ingest";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
-import { DaemonCommandPicker } from "./daemon-picker";
 import { sweepPromises } from "./daemon-promises";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
@@ -121,7 +118,7 @@ export class Daemon {
 	#ipc: IpcServer | undefined;
 	#hostMcp: HostMcpServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
-	#laneRuntime: LazyLaneRuntime | undefined; // lanes 경계(랜더·리뷰어·QA 슬롯): 첫 사용에 만든다
+	#laneRuntime: LazyLaneRuntime | undefined; // lanes 경계(랜더·리뷰어): 첫 사용에 만든다
 	#wikiNotes: WikiNotes | undefined;
 	#lastWikiFlushAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	readonly #drainDeferNoticed = new Set<string>(); // threads told "재시작 뒤에 처리" for a message held by the current drain: once each
@@ -155,14 +152,12 @@ export class Daemon {
 	readonly #channels: ChannelRegistry; // outbound core posts (cards, lanes, uploads), redacted on the way
 	readonly #ctx: DaemonContext; // live view of this daemon's state read by the sibling daemon-*.ts parts
 	readonly #inbound: DaemonInbound;
-	#reviewValue: DaemonReviewModule.DaemonSkillReview | undefined;
-	/** 스킬 리뷰 모듈은 첫 사용(status·스윕) 때 불러온다: 부팅 import 그래프에서 `review/*`를 뺀다. */
-	get #review(): DaemonReviewModule.DaemonSkillReview {
+	#reviewValue: DaemonReviewModule.DaemonReviewSweep | undefined;
+	/** 후보 장부·스킬 지도 모듈은 첫 스윕/종료 때 불러온다: 부팅 import 그래프에서 `review/*`를 뺀다. */
+	get #review(): DaemonReviewModule.DaemonReviewSweep {
 		if (this.#reviewValue === undefined) {
-			const { DaemonSkillReview } = require("./daemon-review") as typeof DaemonReviewModule;
-			this.#reviewValue = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) =>
-				this.#makeDriver(originKey, sessionDir),
-			);
+			const { DaemonReviewSweep } = require("./daemon-review") as typeof DaemonReviewModule;
+			this.#reviewValue = new DaemonReviewSweep(this.#ctx);
 		}
 		return this.#reviewValue;
 	}
@@ -197,7 +192,6 @@ export class Daemon {
 		return this.#experimentsValue;
 	}
 	readonly #orphans: DaemonOrphanSweep;
-	readonly #picker: DaemonCommandPicker;
 	constructor(options: DaemonOptions) {
 		const daemon = this;
 		this.#ctx = {
@@ -252,12 +246,10 @@ export class Daemon {
 		this.#gates = new GateSweep(this.#ctx);
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
-		this.#quota.setAgyPool(options.agyPool);
 		this.#releaseNotice = new DaemonReleaseNotice(this.#ctx, options.releaseCheck);
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#threadArchive = new DaemonThreadArchiveSweep(this.#ctx);
 		this.#orphans = new DaemonOrphanSweep(this.#ctx);
-		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
 		this.#channels = new ChannelRegistry();
 		for (const binding of options.channels) this.#channels.register(binding.port);
@@ -369,7 +361,6 @@ export class Daemon {
 						store,
 						log,
 						clock: this.#clock,
-						timezone: config.timezone,
 					});
 				}
 				const value = Reflect.get(wikiNotesValue, prop);
@@ -421,7 +412,6 @@ export class Daemon {
 					return []; // an open lane without its worktree: nothing there to hold a lock
 				}
 			},
-			recordDeadTurnHeads: (turn) => wikiNotes.recordTurn(turn),
 		});
 		const { answered, interrupted, continued, unknown = 0 } = recovered;
 		log.info("recovery_done", { answered, interrupted, continued, unknown });
@@ -458,7 +448,6 @@ export class Daemon {
 			sessionsRoot,
 			sessionBackupsRoot: join(config.homeDir, "session-backups"),
 			statusProvider: (originKey) => this.#statusText(originKey),
-			usageProvider: botUsageProvider(() => this.#options.config, store, sessionsRoot),
 			// Read on every turn: a reload replaces this.#options.config, a captured local config would not follow it.
 			recallEnabled: () => this.#options.config.recallEnabled !== false,
 			// Matches bot-driver.ts (runtimeHasHostTools): capabilities + live HostMcpServer.
@@ -472,9 +461,6 @@ export class Daemon {
 					: require("../lanes/board-notice").boardNoticeFor(store, originKey),
 			costCap: () => this.#options.config.costCap,
 			restartProvider: (originKey, threadRef) => restart.request(originKey, threadRef, "restart"),
-			usageResetProvider: (arg) => this.#quota.resetUsage(arg),
-			commandPicker: (info) => this.#picker.open(info),
-			distillProvider: (originKey) => this.#review.distill(originKey),
 			councilProvider: (o, t, q) => {
 				if (!this.#council) this.#council = require("./daemon-council").createCouncilService(this.#ctx);
 				return (this.#council as CouncilService).request(o, t, q);
@@ -495,11 +481,6 @@ export class Daemon {
 				return this.#options.channels
 					.find((binding) => binding.port.platform === "discord")
 					?.port.conversationContext?.(ref.conversationId, ref.threadId);
-			},
-			// Reloadable repository list; real git runs here (no test seam in production).
-			turnHeads: {
-				headRepos: () => turnNoteRepos(this.#options.config),
-				onTurnEnded: (turn) => wikiNotes.recordTurn(turn),
 			},
 			threadSource: this.#threadSources(),
 			idleStopMs: config.idleTimeoutMinutes === undefined ? undefined : config.idleTimeoutMinutes * 60_000,
@@ -562,7 +543,6 @@ export class Daemon {
 			driverFactory: (origin, dir, options) => this.#makeDriver(origin, dir, options),
 		});
 		// The lanes boundary waits for its first use (`daemon-lane-lazy.ts`): boot's static imports leave `lanes/*` out.
-		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
 		this.#laneRuntime = new LazyLaneRuntime(this.#ctx, {
 			store,
 			reviewerConfig: () => this.#options.config,
@@ -578,9 +558,6 @@ export class Daemon {
 				wikiNotes,
 				lander: this.#runtime.lander,
 				reviewer: this.#runtime.reviewer,
-				// One QA at a time (it clears every copy in qa-worktrees).
-				qaSlot: this.#runtime.qaSlot,
-				qaWorktreesDir,
 				quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
 			});
 		const monitors = new MonitorScheduler({
@@ -601,7 +578,6 @@ export class Daemon {
 			sessionsRoot,
 			drainDeferNoticed: this.#drainDeferNoticed,
 			pending: this.#pending,
-			picker: this.#picker,
 			releaseUpdate: (click) =>
 				handleReleaseUpdateClick(
 					this.#ctx,
@@ -755,12 +731,11 @@ export class Daemon {
 			await run("followup_sweep", () => sweepFollowups(this.#ctx));
 			await run("promise_sweep", () => sweepPromises(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
-			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
+			await run("wiki_notes", () => this.#maybeFlushWikiNotes());
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("release_notice", () => this.#releaseNotice.maybeTick());
-			await run("picker_prune", () => this.#picker.pruneExpired());
 			await run("feature_health", () => this.#featureHealth.sweep());
 			step = "gate_sweep";
 			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
@@ -782,7 +757,7 @@ export class Daemon {
 			await run("thread_archive", () => this.#threadArchive.maybeSweep());
 			await run("orphan_reap", () => this.#orphans.maybeSweep());
 			await run("experiments_rotate", () => this.#experiments.maybeSweep());
-			await run("review_candidates", () => this.#review.maybeProposeCandidates());
+			await run("review_sweep", () => this.#review.maybeSweep());
 			await run("beat", () => this.#beat());
 		} catch (error) {
 			this.#featureHealth.recordFailure(step, error, this.#clock.now());
@@ -857,11 +832,11 @@ export class Daemon {
 		if (alerts !== 0) this.#nudgePump();
 	}
 
-	#maybeFlushWikiTurns(): void {
+	#maybeFlushWikiNotes(): void {
 		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
 		if (this.#wikiNotes === undefined || mono - this.#lastWikiFlushAt < WIKI_FLUSH_MS) return;
 		this.#lastWikiFlushAt = mono;
-		void this.#wikiNotes.flushTurns();
+		void this.#wikiNotes.flush();
 	}
 
 	/** The cheap counts the hourly `service_alive` log line carries. */
@@ -874,16 +849,16 @@ export class Daemon {
 		};
 	}
 
-	/** Unfinished work a restart drain waits for (a running skill review or `!council` counts as a turn: both live in this process only, so a restart loses them). */
+	/** Unfinished work a restart drain waits for (a running `!council` counts as a turn: it lives in this process only, so a restart loses it). */
 	drainCounts() {
 		return {
-			turns: (this.#router?.busyTurns() ?? 0) + (this.#review.reviewing ? 1 : 0) + (this.#council?.running ?? 0),
+			turns: (this.#router?.busyTurns() ?? 0) + (this.#council?.running ?? 0),
 			hostTools: this.#router?.hostToolsRunning() ?? 0,
 			approvals: this.#broker?.pendingCount ?? 0,
 		};
 	}
 
-	/** `jabbu-pocket drain`: hold new turns, steers, monitor fires and skill reviews back so a restart cuts nothing (inbound stays `pending`; memory only, the restart ends it, ending it early dispatches what waited). */
+	/** `jabbu-pocket drain`: hold new turns, steers and monitor fires back so a restart cuts nothing (inbound stays `pending`; memory only, the restart ends it, ending it early dispatches what waited). */
 	setDraining(on: boolean): void {
 		if (this.#router === undefined || this.#router.draining === on) return;
 		this.#router.draining = on;
@@ -1108,7 +1083,6 @@ export class Daemon {
 			await step(() => this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout"));
 			await step(() => this.#monitors?.idle());
 			await step(() => this.#drainRunningTurns());
-			await step(() => this.#boundedIdle(this.#review.idle(), "stop_review_timeout"));
 			await step(() => this.#morningBrief.idle());
 			await step(() => this.#releaseNotice.idle());
 			await step(() => this.#quota.idle());

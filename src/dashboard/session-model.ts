@@ -16,7 +16,7 @@ export interface SessionModel {
 export interface SessionModelOrigin {
 	sessionDir: string;
 	sessionFile: string | null;
-	/** The origin's `!model` / `!thinking` settings (null = none). */
+	/** The origin's own model / thinking settings (null = none). */
 	model: string | null;
 	thinking: string | null;
 }
@@ -112,7 +112,7 @@ function readSessionModel(
 		scan(cut < 0 ? "" : tail.slice(cut + 1), seen);
 	}
 	const fallback = seen.modelChange?.fallback === true;
-	// `!model`/`!thinking` changes in the unread middle are covered by the origin's own settings, unless on a fallback.
+	// Model/thinking changes in the unread middle are covered by the origin's own settings, unless on a fallback.
 	const model = (!fallback ? origin.model : null) ?? seen.assistant ?? seen.modelChange?.model ?? null;
 	if (model === null) return undefined;
 	const thinking = (!fallback ? origin.thinking : null) ?? seen.thinking ?? null;

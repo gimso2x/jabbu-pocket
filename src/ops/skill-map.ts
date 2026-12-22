@@ -6,8 +6,8 @@ import { agyModelOf } from "../lanes/worker-tier";
 import { skillMapFile } from "../safety/prompt-files";
 import { parseJson } from "../store/rename-migration";
 
-/** Window of the generated map unless `--days` says otherwise. */
-export const SKILL_MAP_DEFAULT_DAYS = 30;
+/** Window of the generated map. */
+const SKILL_MAP_DEFAULT_DAYS = 30;
 /** Cells with fewer finished runs than this say `표본 부족` instead of a rate. */
 export const SKILL_MAP_MIN_SAMPLES = 3;
 /** The daemon rewrites the file when it is older than this. */
@@ -145,14 +145,8 @@ const rateOf = (cell: SkillCell): string =>
 		? "표본 부족"
 		: `${Math.round((cell.clean / cell.runs) * 100)}% (${cell.clean}/${cell.runs})`;
 
-/** The table (and its note); `generatedAt` set → the head says the file is generated, and when. */
-function renderSkillMap(cells: readonly SkillCell[], days: number, generatedAt?: Date): string {
-	const head =
-		generatedAt === undefined
-			? []
-			: [
-					`<!-- 생성 파일: jabbu-pocket skillmap --write 가 만듭니다. 직접 고치지 마세요 (${generatedAt.toISOString()}) -->`,
-				];
+/** The table and its note, under a head that says the file is generated, and when. */
+function renderSkillMap(cells: readonly SkillCell[], days: number, generatedAt: Date): string {
 	const note = `최근 ${days}일에 끝난 작업 레인. 성공률은 재작업 없이 완료한 비율이고, 종결이 ${SKILL_MAP_MIN_SAMPLES}건 미만인 칸은 표본 부족입니다. 반영이 정해지지 않은 레인(land pending·pr-open)과 meta를 읽을 수 없는 행은 표에서 빠집니다.`;
 	const rows =
 		cells.length === 0
@@ -162,7 +156,7 @@ function renderSkillMap(cells: readonly SkillCell[], days: number, generatedAt?:
 						`| ${cell.kind} | ${cell.tier} | ${cell.worker} | ${cell.risk} | ${cell.runs} | ${rateOf(cell)} | ${cell.rework} | ${cell.failed} | ${cell.discarded} | ${Math.round(cell.medianMinutes)}분 |`,
 				);
 	return [
-		...head,
+		`<!-- 생성 파일: jabbu 데몬이 하루에 한 번 만듭니다. 직접 고치지 마세요 (${generatedAt.toISOString()}) -->`,
 		"# 스킬맵: 어떤 일에 어떤 등급·워커가 통했나",
 		"",
 		note,
@@ -174,14 +168,14 @@ function renderSkillMap(cells: readonly SkillCell[], days: number, generatedAt?:
 	].join("\n");
 }
 
-/** Reads the ledger and returns the rendered map; `generated` adds the generated-file head. */
-export function buildSkillMap(dbPath: string, now: number, days: number, generated: boolean): string {
+/** Reads the ledger and returns the rendered map. */
+export function buildSkillMap(dbPath: string, now: number, days: number): string {
 	const cells = aggregateSkillRuns(readSkillRuns(dbPath, now, days));
-	return renderSkillMap(cells, days, generated ? new Date(now) : undefined);
+	return renderSkillMap(cells, days, new Date(now));
 }
 
 /** Writes `text` to `<home>/workspace/skill-map.md` (temp file, then rename). Returns the path. */
-export function writeSkillMap(homeDir: string, text: string): string {
+function writeSkillMap(homeDir: string, text: string): string {
 	const path = skillMapFile(homeDir);
 	mkdirSync(dirname(path), { recursive: true });
 	return writeFileAtomic(path, text);
@@ -191,6 +185,6 @@ export function writeSkillMap(homeDir: string, text: string): string {
 export function refreshSkillMapIfDue(homeDir: string, now: number, days = SKILL_MAP_DEFAULT_DAYS): boolean {
 	const written = statSync(skillMapFile(homeDir), { throwIfNoEntry: false });
 	if (written !== undefined && now - written.mtimeMs < SKILL_MAP_REFRESH_MS) return false;
-	writeSkillMap(homeDir, buildSkillMap(join(homeDir, "jabbu.db"), now, days, true));
+	writeSkillMap(homeDir, buildSkillMap(join(homeDir, "jabbu.db"), now, days));
 	return true;
 }

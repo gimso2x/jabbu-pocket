@@ -14,6 +14,7 @@ import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import type { WikiNotes } from "../wiki/notes";
 import type { AutoLandPolicy } from "./auto-land-policy";
+import type { GateSlot } from "./gate-slot";
 import type { LaneHostOps } from "./host";
 import type { IntegrityInput, IntegrityRefusal, LaneDiffRange } from "./integrity";
 import type { CoreRebaseResult, LandLane } from "./land";
@@ -21,7 +22,6 @@ import type { LaneDiff } from "./lane-diff";
 import type { LaneAttachOutcome } from "./manager-session";
 import type { PrTools } from "./pr";
 import type { LaneLandMode, PrLandSeams } from "./pr-land-steps";
-import type { GateSlot } from "./qa";
 import type { LaneReviewDeps } from "./review";
 import type { ClaimEvidence, GitRunner, VerifyResult } from "./verify";
 
@@ -46,7 +46,6 @@ export interface LaneRequestOutcome {
 export interface LaneManagerDeps {
 	/** `recordsRepo` as of now (live config): the lane's `doc/plans/*.md` are read from there. */
 	recordsRepo?(): string | undefined;
-	laneForumId?(): string | undefined; // channels.discord.laneForumId as of now: lanes open as posts there
 	idStart?(): number | undefined; // `idStart` as of now (live config): the first daily lane number
 	store: Store;
 	channels: ChannelRegistry;
@@ -113,12 +112,8 @@ export interface LaneManagerDeps {
 	laneBusy?: (originKey: string) => boolean;
 	/** How the independent review (`taskAutoLand.review`) runs `omp -p`: the omp binary, safety floors, `<jabbu home>/reviews`. Absent: `inconclusive`. */
 	reviewer?: Omit<LaneReviewDeps, "headOf" | "now">;
-	/** `<jabbu home>/qa-worktrees`: the run QA's copies (leftovers removed at start). Absent: a QA policy finds no runner (`inconclusive`). */
-	qaWorktreesDir?: string;
-	/** The one review-or-QA slot (default: a slot of the manager's own). */
+	/** The review slot (default: a one-at-a-time slot of the manager's own). */
 	gateSlot?: GateSlot;
-	/** The QA's own slot (`createGateSlot(1)`); default: `gateSlot`, so reviews and QAs still share one. */
-	qaSlot?: GateSlot;
 	/** Git for the Outcome card's change summary (test seam; default 10 seconds per call, `computeLaneChanges`). */
 	changesGit?: GitRunner;
 	/** `$JABBU_HOME/followups.jsonl`: a merged lane's non-blocking leftovers are appended there (`appendFollowups`); absent: none. */

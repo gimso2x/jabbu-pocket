@@ -66,8 +66,6 @@ export interface FakeOmpDriverOptions {
 	sessionFile?: string;
 	/** Reported as `state().context` (omp `contextUsage`); absent = the driver cannot tell. */
 	context?: OmpState["context"];
-	fastMode?: boolean;
-	fastModeSupported?: boolean;
 	/** Emitted in order right after each turn starts, before `toolCalls` (omp payload shape, e.g. `auto_retry_start`). */
 	events?: readonly OmpEvent[];
 	/** Reported as `tool_execution_start` events right after each turn starts (omp payload shape). */
@@ -122,7 +120,6 @@ export class FakeOmpDriver implements OmpSessionDriver {
 	#opCounter = 0;
 	#model: string;
 	#thinking = "medium";
-	#fastMode: boolean;
 	readonly #finalListeners = new Set<(final: OmpFinal) => void>();
 	readonly #eventListeners = new Set<(event: OmpEvent) => void>();
 	readonly #exitListeners = new Set<(info: OmpExitInfo) => void>();
@@ -137,7 +134,6 @@ export class FakeOmpDriver implements OmpSessionDriver {
 		this.#store = options.store ?? new FakeSessionStore();
 		this.#sessionDir = options.sessionDir ?? "fake-session-dir";
 		this.#model = options.restoredModel ?? (options.models ?? FAKE_MODELS)[0] ?? "fake/alpha";
-		this.#fastMode = options.fastMode ?? false;
 	}
 
 	get pid(): number | undefined {
@@ -364,15 +360,6 @@ export class FakeOmpDriver implements OmpSessionDriver {
 		this.#append({ type: "thinking_level_change" });
 	}
 
-	async setFastMode(enabled: boolean): Promise<{ enabled: boolean; active: boolean }> {
-		this.#require();
-		this.calls.push(`setFastMode:${enabled}`);
-		const active = enabled && this.#options.fastModeSupported !== false;
-		if (enabled && !active) throw new OmpDriverError("rpc_error", "Fast mode is unavailable for the current model.");
-		this.#fastMode = enabled;
-		return { enabled, active };
-	}
-
 	async setTodos(phases: TodoPhase[]): Promise<void> {
 		this.#require();
 		this.calls.push("setTodos");
@@ -400,8 +387,6 @@ export class FakeOmpDriver implements OmpSessionDriver {
 			messageCount: session.entries.length,
 			model: this.#model,
 			thinking: this.#thinking,
-			fastModeEnabled: this.#fastMode,
-			fastModeActive: this.#fastMode && this.#options.fastModeSupported !== false,
 			...(this.#options.sessionFile === undefined ? {} : { sessionFile: this.#options.sessionFile }),
 			...(this.#options.context === undefined ? {} : { context: this.#options.context }),
 		};

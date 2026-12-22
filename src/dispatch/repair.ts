@@ -69,7 +69,7 @@ export function repairPrompt(status: string, focus: string): string {
 		"- `REPAIR <id>` — 오너가 직접 할 제한된 다음 조치가 있다. id는 아래에서만 고른다.",
 		"- `BLOCKED` — 근거가 모자라거나 이 진단으로는 풀 수 없다. 막힌 것과 다음 확인을 적는다.",
 		"",
-		"id: `restart_bot`(데몬 재시작: `!restart` 또는 `jabbu-pocket apply --detach`), `rotate_model`(`!model`로 모델을 바꾸거나 omp 재로그인 확인), `clear_quota_hold`(`!usage-reset`), `inspect_logs`(오너가 로그를 직접 확인).",
+		"id: `restart_bot`(데몬 재시작: `!restart` 또는 `jabbu-pocket apply --detach`), `rotate_model`(`!model`로 모델을 바꾸거나 omp 재로그인 확인), `clear_quota_hold`(`jabbu-pocket quota lift`), `inspect_logs`(오너가 로그를 직접 확인).",
 		"설명은 5줄 이내로, 관찰과 추측을 구분해 쓴다.",
 	].join("\n");
 }

@@ -21,7 +21,7 @@ export function messageOf(msg: OutboundMessage): { content: string; embeds?: Dis
 		});
 		return { content: cutSpanMarked(mrkdwnToDiscord(msg.text), MESSAGE_CONTENT_LIMIT), embeds: [embed] };
 	}
-	const hasComponents = (msg.buttons?.length ?? 0) > 0 || (msg.selectMenus?.length ?? 0) > 0;
+	const hasComponents = (msg.buttons?.length ?? 0) > 0;
 	const lines = [
 		mrkdwnToDiscord(msg.text),
 		...(msg.buttonsNote !== undefined && hasComponents ? [mrkdwnToDiscord(msg.buttonsNote)] : []),

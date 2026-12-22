@@ -498,10 +498,8 @@ describe("removed TASK path: removed config keys", () => {
 		});
 	}
 
-	test("recordsRepo, taskAutoLand (repos, maxRisk, review, qa), dispatchPool and dispatchHosts without the removed keys still load", () => {
+	test("recordsRepo, taskAutoLand (repos, maxRisk, review), dispatchPool and dispatchHosts without the removed keys still load", () => {
 		const repo = makeRepo(repos);
-		const overlay = join(tmp, "qa-overlay.yml");
-		writeFileSync(overlay, "{}\n");
 		const config = load(
 			{
 				recordsRepo: "/srv/records-private",
@@ -509,7 +507,6 @@ describe("removed TASK path: removed config keys", () => {
 					repos: [repo],
 					maxRisk: "L1",
 					review: { model: "glm/glm-5.4:low" },
-					qa: { overlay, model: "glm/glm-5.4:low", minRisk: "L1" },
 				},
 				dispatchPool: { defaultAuto: true },
 				dispatchHosts: { wsl: { ...HOST, workDir: "/work" } },
@@ -520,7 +517,6 @@ describe("removed TASK path: removed config keys", () => {
 		expect(config.taskAutoLand?.repos).toEqual([repo]);
 		expect(config.taskAutoLand?.maxRisk).toBe("L1");
 		expect(config.taskAutoLand?.review?.model).toBe("glm/glm-5.4:low");
-		expect(config.taskAutoLand?.qa?.overlay).toBe(overlay);
 		expect(config.dispatchPool).toBeDefined();
 		expect(config.dispatchHosts?.wsl?.workDir).toBe("/work");
 		expect(config.dispatchHosts?.wsl).not.toHaveProperty("recordsDir");

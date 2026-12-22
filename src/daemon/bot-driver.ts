@@ -3,7 +3,6 @@ import type { JabbuConfig } from "../config";
 import type { StandbyKeeper } from "../core/idle-keep";
 import type { DriverFactory } from "../core/mailbox";
 import type { DriverStartOptions } from "../core/mailbox-types";
-import { sessionDirFor } from "../core/origin";
 import { chatOriginKey, parseChatOrigin } from "../core/origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { presetOmpModel, type ResolvedPreset, withPresetConfig } from "../core/presets";
@@ -152,26 +151,5 @@ export function createStandbyKeeper(
 		release: () => standby.release(),
 		hold: (on) => standby.hold(on),
 		close: () => standby.close(),
-	};
-}
-
-/** Formats `/usage-jabbu` via the active `AgentRuntime`. */
-export async function readBotUsageSummary(
-	config: JabbuConfig,
-	sessionDir: string,
-	sessionsRoot: string,
-): Promise<string> {
-	return getRuntime(config.agent).readUsageSummary(config, sessionDir, sessionsRoot);
-}
-
-/** The daemon's `usageProvider`: reads config fresh per call (a reload replaces it). */
-export function botUsageProvider(
-	getConfig: () => JabbuConfig,
-	store: Pick<Store, "getOrigin">,
-	sessionsRoot: string,
-): (originKey: string) => Promise<string> {
-	return async (originKey) => {
-		const sessionDir = store.getOrigin(originKey)?.sessionDir ?? sessionDirFor(sessionsRoot, originKey, 1);
-		return readBotUsageSummary(getConfig(), sessionDir, sessionsRoot);
 	};
 }

@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { AgyAccountPool } from "../omp/agy-account-pool";
 import {
 	clearQuotaLift,
 	type QuotaLiftEntry,
@@ -11,6 +12,7 @@ import {
 	writeQuotaLift,
 } from "../ops/quota-gate";
 import { QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker, type RuntimeQuotaHold } from "../ops/quota-recovery";
+import { loadConfigIfPresent } from "./home-config";
 import { QUOTA_USAGE } from "./usage";
 
 const DEFAULT_LIFT_MINUTES = 60;
@@ -49,6 +51,28 @@ function readRuntimeQuotaHolds(
 	const tracker = new QuotaRecoveryTracker();
 	tracker.restore(raw);
 	return tracker.listHolds().filter((hold) => tracker.holdForProvider(hold.provider, now, lifts) !== undefined);
+}
+
+/**
+ * Unblocks the exhausted accounts of an `agent: "agy"` bot (`account`, or `*` for all): its pool knows no provider
+ * hold, only the blocks in its state file, which the daemon reads again before every pick. `undefined` = no agy bot.
+ */
+function unblockAgyAccounts(
+	homeDir: string,
+	account: string,
+	now: number,
+): { cleared: string[]; stuck: string[] } | undefined {
+	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
+	if (config?.agent !== "agy") return undefined;
+	const pool = new AgyAccountPool({
+		config: () => config.agyAccounts,
+		// The daemon's own pool file (src/daemon/run.ts); `agyAccounts.statePath` replaces both.
+		statePath: join(homeDir, "agy-quota-state.json"),
+		now: () => now,
+	});
+	const cleared = pool.clearBlocked(account, now);
+	// The pool only logs a failed save: read the file back so a block that stayed is not reported as cleared.
+	return { cleared, stuck: cleared.filter((name) => pool.isBlocked(name, now)) };
 }
 
 function validProviderArg(raw: string): boolean {
@@ -131,6 +155,15 @@ export function quotaCommand(args: string[], homeDir: string, now: () => number 
 		process.stdout.write(
 			`quota_lifted provider=${entry.provider} minutes=${minutes} until=${new Date(entry.untilMs).toISOString()}\n`,
 		);
+		const agy = unblockAgyAccounts(homeDir, rawProvider ?? "*", at);
+		if (agy === undefined) return 0;
+		if (agy.stuck.length > 0) {
+			process.stderr.write(
+				`quota lift: could not save the agy account state (still blocked: ${agy.stuck.join(",")})\n`,
+			);
+			return 1;
+		}
+		process.stdout.write(`agy_unblocked accounts=${agy.cleared.join(",") || "none"}\n`);
 		return 0;
 	}
 	if (sub === "clear") {

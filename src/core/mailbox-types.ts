@@ -11,7 +11,6 @@ import type { InboundRow, OriginRow } from "../store/db-rows";
 import type { TypicalDuration } from "../store/turn-duration";
 import type { CacheMiss } from "../turn/cache-monitor";
 import type { SubAgentCostCache } from "../turn/cost-cap";
-import type { GitRunner } from "../turn/turn-heads";
 import { PROVIDER_LIMIT } from "./failure-kind";
 import type { LiveTurn } from "./live-turn";
 import type { TurnPeer } from "./mailbox-notices";
@@ -26,9 +25,6 @@ import {
 	type StatusProvider,
 	type TurnTimeouts,
 } from "./types";
-
-/** Commands that offer an interactive SelectMenu picker when invoked without arguments on Discord. */
-export type PickerCommandKind = "model" | "thinking" | "fast" | "usage-reset";
 
 /** What the mailbox (`OriginMailbox`) needs from the daemon. */
 export type DriverFactory = (originKey: string, sessionDir: string, options?: DriverStartOptions) => OmpSessionDriver;
@@ -181,10 +177,6 @@ export interface MailboxDeps {
 	timezone: string;
 	promptLanguage?: import("../prompt-language").PromptLanguage;
 	statusProvider: StatusProvider;
-	/** `/usage-jabbu` answer: token and cost totals of jabbu's session files, then `omp usage` account limits; absent = not wired. */
-	usageProvider?: (originKey: string) => Promise<string>;
-	/** `!distill` answer for an origin: starts a skill review of its session and says so (or why not); absent = not wired. */
-	distillProvider?: (originKey: string) => Promise<string>;
 	/** `!council <질문>` answer: starts a read-only multi-model deliberation and says so (or why not); absent = not wired. */
 	councilProvider?: (originKey: string, threadRef: string, question: string) => Promise<string>;
 	/** `!repair [초점]` answer: starts one bounded diagnosis in an isolated stock OMP session and says so; absent = not wired. */
@@ -275,44 +267,8 @@ export interface MailboxDeps {
 	conversationContext?: () => ConversationContext | undefined;
 	/** Every turn that ended through the final path (completed, failed, paused, aborted), after its answer or failure was recorded and before the next queued row starts. Called on the actor chain: it must never await. */
 	onTurnSettled?: (info: TurnSettledInfo) => void;
-	/** The repository HEADs around a conversation turn (wiki turn notes); absent = no git is started. */
-	turnHeads?: TurnHeadsDeps;
 	/** `!restart`: called with the row's origin and thread, its line becomes the answer. Absent = not wired. */
 	restartProvider?: RestartProvider;
-	/** `/usage-reset-jabbu`: resets quota holds/usage blocks; absent = not wired. */
-	usageResetProvider?: (arg: string, originKey: string) => Promise<string>;
-	/** Interactive command picker for bare commands (`/model`, `/thinking`, `/fast`, `/usage-reset`). */
-	commandPicker?: (info: {
-		kind: PickerCommandKind;
-		originKey: string;
-		threadRef: string;
-		busy: boolean;
-		ensureDriver: () => Promise<OmpSessionDriver>;
-	}) => Promise<boolean>;
-}
-
-/** What the turn HEAD reading needs from the daemon (the mailbox only decides when to read). */
-export interface TurnHeadsDeps {
-	/** Read every turn (reloadable): repositories whose HEAD is read before and after it. Empty = no git at all. */
-	headRepos: () => readonly string[];
-	/** Git runner (tests inject one that counts or fails); absent = the real git. */
-	run?: GitRunner;
-	/** A turn ended (`src/wiki` turns): with the repos it committed in, or none if `answered` (completed); no throw. */
-	onTurnEnded?: (turn: {
-		originKey: string;
-		opRef: string;
-		threadRef: string;
-		rows: readonly TurnHeads[];
-		answered: boolean;
-	}) => Promise<void>;
-}
-
-/** A repository's head before and after one turn. */
-export interface TurnHeads {
-	repo: string;
-	headBefore: string;
-	headAfter: string;
-	endedAt: number;
 }
 
 /** The owner-facing omp dialogs of each origin (`ApprovalBroker.choose` cards), as the mailbox sees them. */
@@ -489,11 +445,6 @@ export interface ActiveTurn {
 	live: LiveTurn;
 	/** Texts this turn already sent as interim deliveries, in order (`<opRef>:interim:<index>`). */
 	interim: string[];
-	/**
-	 * The HEADs of `turnHeads.headRepos()` right before the prompt (the wiki turn notes): absent when none is configured
-	 * or this turn is not a conversation turn. The after-state is read in `#onFinal`.
-	 */
-	headsBefore?: ReadonlyMap<string, string>;
 	pendingAnswer: string | undefined;
 	/** The owner consumed the turn's open dialog with the bare cancel word (`취소`/`cancel`): its aborted final is a stop, not a failure. */
 	dialogCancelled?: boolean;

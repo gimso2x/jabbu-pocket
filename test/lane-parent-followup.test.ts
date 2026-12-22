@@ -49,7 +49,6 @@ describe("formatParentReceipts", () => {
 				baseMeta({
 					checks: { head: OTHER_SHA, results: [{ id: "AC-1", signal: "test", ok: true, detail: "exit 0" }] },
 					review: { sha: OTHER_SHA, verdict: "CLEAR", model: "m", at: 1, notes: "" },
-					qa: { sha: OTHER_SHA, verdict: "PASS", findings: [], model: "m", at: 1 },
 				}),
 			),
 		).toBeUndefined();
@@ -59,7 +58,7 @@ describe("formatParentReceipts", () => {
 		expect(formatParentReceipts(baseMeta({ checks: { head: SHA, results: [] } }))).toBeUndefined();
 	});
 
-	test("summarizes checks (capped at 4 items), review, and qa for the same commit", () => {
+	test("summarizes checks (capped at 4 items) and review for the same commit", () => {
 		const line = formatParentReceipts(
 			baseMeta({
 				checks: {
@@ -73,21 +72,19 @@ describe("formatParentReceipts", () => {
 					],
 				},
 				review: { sha: SHA, verdict: "CLEAR", confidence: 0.92, model: "m", at: 1, notes: "" },
-				qa: { sha: SHA, verdict: "PASS", findings: [], model: "m", at: 1 },
 			}),
 		);
 		expect(line).toBe(
-			`검증 영수증(${SHA.slice(0, 12)}): 검사 3/5 통과 · 확인불가 1 · 실패 1(AC-1 ✓ exit 0, AC-2 ? timeout, AC-3 ✗ exit 1, AC-4 ✓ 외 1건) · 리뷰 CLEAR(0.92) · QA PASS`,
+			`검증 영수증(${SHA.slice(0, 12)}): 검사 3/5 통과 · 확인불가 1 · 실패 1(AC-1 ✓ exit 0, AC-2 ? timeout, AC-3 ✗ exit 1, AC-4 ✓ 외 1건) · 리뷰 CLEAR(0.92)`,
 		);
 	});
 
-	test("handles review and qa variants independently and drops stale receipts", () => {
+	test("handles the review variants and drops stale receipts", () => {
 		expect(
 			formatParentReceipts(
 				baseMeta({
 					checks: { head: OTHER_SHA, results: [{ id: "AC-1", signal: "cmd", ok: true, detail: "exit 0" }] },
 					review: { sha: SHA, verdict: "CLEAR", model: "m", at: 1, notes: "" },
-					qa: { sha: OTHER_SHA, verdict: "PASS", findings: [], model: "m", at: 1 },
 				}),
 			),
 		).toBe(`검증 영수증(${SHA.slice(0, 12)}): 리뷰 CLEAR`);
@@ -96,19 +93,17 @@ describe("formatParentReceipts", () => {
 			formatParentReceipts(
 				baseMeta({
 					review: { sha: SHA, verdict: "BLOCK", model: "m", at: 1, notes: "bad" },
-					qa: { sha: SHA, verdict: "FAIL", findings: ["boom"], model: "m", at: 1 },
 				}),
 			),
-		).toBe(`검증 영수증(${SHA.slice(0, 12)}): 리뷰 BLOCK · QA FAIL`);
+		).toBe(`검증 영수증(${SHA.slice(0, 12)}): 리뷰 BLOCK`);
 
 		expect(
 			formatParentReceipts(
 				baseMeta({
 					review: { sha: SHA, verdict: "inconclusive", reason: "VERDICT 없음", model: "m", at: 1, notes: "" },
-					qa: { sha: SHA, verdict: "inconclusive", reason: "", model: "m", at: 1, findings: [] },
 				}),
 			),
-		).toBe(`검증 영수증(${SHA.slice(0, 12)}): 리뷰 확인불가(VERDICT 없음) · QA 확인불가`);
+		).toBe(`검증 영수증(${SHA.slice(0, 12)}): 리뷰 확인불가(VERDICT 없음)`);
 	});
 
 	test("redacts secret-shaped tokens and caps the summary line length at 400 chars", () => {
@@ -124,7 +119,6 @@ describe("formatParentReceipts", () => {
 					],
 				},
 				review: { sha: SHA, verdict: "inconclusive", reason: `err ${SECRET}`, model: "m", at: 1, notes: "" },
-				qa: { sha: SHA, verdict: "inconclusive", reason: `qa ${SECRET}`, model: "m", at: 1, findings: [] },
 			}),
 		);
 		expect(line).toBeDefined();

@@ -1,6 +1,5 @@
 import {
 	BACKUP_USAGE,
-	BRIEF_USAGE,
 	DAEMON_USAGE,
 	DASHBOARD_USAGE,
 	DELIVERIES_USAGE,
@@ -17,8 +16,6 @@ import {
 	QUOTA_USAGE,
 	RELOAD_USAGE,
 	RESTORE_USAGE,
-	SKILLMAP_USAGE,
-	SKILLS_USAGE,
 	STATUS_USAGE,
 	UNFREEZE_USAGE,
 	UNITS_USAGE,
@@ -54,10 +51,7 @@ const COMMAND_USAGE: Readonly<Record<string, string>> = {
 	restore: RESTORE_USAGE,
 	reload: RELOAD_USAGE,
 	monitors: MONITORS_USAGE,
-	skills: SKILLS_USAGE,
-	skillmap: SKILLMAP_USAGE,
 	dashboard: DASHBOARD_USAGE,
-	brief: BRIEF_USAGE,
 	units: UNITS_USAGE,
 	upload: UPLOAD_USAGE,
 };

@@ -129,11 +129,11 @@ chmod 600 ~/.jabbu/secrets/*
 | `hostSessionCeiling` | 아니요 | 같은 호스트의 omp 세션 수 상한(0 이상 정수, 기본 8). `idleKeepResident`의 호스트 압박 판정과 새 작업 레인 시작 용량 게이트가 씁니다. 재시작 |
 | `peerHopLimit` | 아니요 | 스레드마다 피어 입력 상한: `windowMinutes` 안에 `turns`개를 넘는 피어 글은 버립니다. 기본 `{"turns": 3, "windowMinutes": 30}`. 키를 두면 `turns`·`windowMinutes` 둘 다 1 이상 정수여야 합니다(`config_invalid field=peerHopLimit.<키>`). reload |
 | `peerSilenceAlert` | 아니요 | `{"minutes": 10}`(0~1440, 0이면 끔). Discord 스레드에서 `channels.discord.peerBots`를 멘션한 봇 글이 나간 뒤 `minutes` 안에 그 피어가 글을 안 쓰면 오너를 멘션해 한 번 알립니다 |
-| `dispatchPool` | 아니요 | 자동 호스트 선택기 정책. 기본 `{"defaultAuto": false, "probeTimeoutMs": 3000, "probeTtlMs": 20000, "healthTtlMs": 600000, "localPenalty": 20, "simpleOffload": false, "qaOffload": false, "qaFallbackLocal": false}`. 아래 [`dispatchPool`](#dispatchpool) |
+| `dispatchPool` | 아니요 | 자동 호스트 선택기 정책. 기본 `{"defaultAuto": false, "probeTimeoutMs": 3000, "probeTtlMs": 20000, "healthTtlMs": 600000, "localPenalty": 20, "simpleOffload": false}`. 아래 [`dispatchPool`](#dispatchpool) |
 | `dispatchHosts` | 아니요 | 원격 위임 대상(`ssh-omp` 호스트). 아래 [`dispatchHosts`](#dispatchhosts) |
 | `recordsRepo` | 아니요 | 계획 문서(`doc/plans/*.md`)·PR 반영 누출 검사 denylist(`release/denylist.txt`)를 코드 저장소 밖 기록 저장소에서 읽게 하는 절대경로(jabbu는 여기에 쓰지 않는다. 오너가 손으로 두며, 백업 밖이면 doctor가 `records` 경고)(셸 특수문자·`..` 불가). reload |
 | `idStart` | 아니요 | 정수 1~9000, 기본 1. 그날 레인 번호를 이 값부터 매기고(`L-<날짜>-101`) 그날 최대 번호가 더 크면 최대+1. 같은 저장소를 쓰는 봇끼리 값을 달리하면 안 겹칩니다. reload |
-| `taskAutoLand` | 아니요 | 조건을 채운 개인 저장소의 작업 레인은 닫힐 때 봇이 머지합니다. `{"repos": ["/절대경로/저장소", …], "maxRisk": "L2"}`(`repos`는 1개 이상 절대경로이고 기동 때 커밋이 하나 이상 있는 git 저장소여야 하며 reload는 이 검사를 안 함, `maxRisk`는 `L0`~`L4`, 기본 `L2`). reload. 선택 `review`는 머지 전 [독립 리뷰](delegation.md#레인-자동-머지-전-독립-리뷰-review), `qa`는 그 뒤 실행 QA([레인 자동 머지](delegation.md#레인-자동-머지)·[작업 레인](delegation.md#작업-레인)) |
+| `taskAutoLand` | 아니요 | 조건을 채운 개인 저장소의 작업 레인은 닫힐 때 봇이 머지합니다. `{"repos": ["/절대경로/저장소", …], "maxRisk": "L2"}`(`repos`는 1개 이상 절대경로이고 기동 때 커밋이 하나 이상 있는 git 저장소여야 하며 reload는 이 검사를 안 함, `maxRisk`는 `L0`~`L4`, 기본 `L2`). reload. 선택 `review`는 머지 전 [독립 리뷰](delegation.md#레인-자동-머지-전-독립-리뷰-review)([레인 자동 머지](delegation.md#레인-자동-머지)·[작업 레인](delegation.md#작업-레인)) |
 | `lanes` | 아니요 | 작업 레인 설정. 아래 [`lanes`](#lanes) |
 | `presets` | 아니요 | 대화별 프리셋 `{"<이름>": {"label"?, "model"?, "thinking"?, "ompProfile"?, "ompConfigOverlay"?, "laneModels"?, "defaultDispatchHost"?}}`. 아래 [`presets`](#presets) |
 | `restartNotice` | 아니요 | `false`면 drain 재시작 알림을 안 보냅니다(기본 `true`, [재시작과 drain](operations.md#재시작과-drain)) |
@@ -194,7 +194,7 @@ chmod 600 ~/.jabbu/secrets/*
 
 #### `dispatchPool`
 
-- `simpleOffload`·`qaOffload`는 `true`일 때만 켜지며, 미설정이면 단순 위임과 레인 QA는 로컬입니다.
+- `simpleOffload`는 `true`일 때만 켜지며, 미설정이면 단순 위임은 로컬입니다.
 - `defaultAuto`: 자동 선택 정책 플래그입니다(`true`이면 현황판 워커 풀 카드에 `자동`이 붙습니다). 후보는 `dispatchHosts.*.pool.enabled` 원격 노드입니다.
 - `"local"`·`"auto"`는 예약 키워드라 `dispatchHosts` 이름(`localLabel`도)으로 못 씁니다.
 - `localLabel`: 현황판 실시간 레일에서 로컬 노드 이름(문자열, 예 `"oci"`, 기본 `"local"`, 제어 문자 거부).
@@ -204,12 +204,12 @@ chmod 600 ~/.jabbu/secrets/*
 
 #### `dispatchHosts`
 
-예: `{"wsl": {"ssh": "wsl", "workDir": "/home/<user>/work"}}`. `runtime`은 `"ssh-omp"`(기본이자 유일한 값), 호스트마다 `ompBin`·`memoryHigh`·`memoryMax`·`pool`·`repos`도 받습니다.
+예: `{"wsl": {"ssh": "wsl", "workDir": "/home/<user>/work"}}`. `runtime`은 `"ssh-omp"`(기본이자 유일한 값), 호스트마다 `ompBin`·`memoryHigh`·`memoryMax`·`pool`·`repos`도 받습니다(`repos`는 형식만 검사하고 지금은 쓰는 곳이 없습니다).
 
 - `ssh`: 공백·제어문자 없고 `-`로 시작하지 않아야 합니다(`config_invalid field=dispatchHosts.<이름>.ssh`).
 - `memoryHigh`·`memoryMax`: `ssh-omp` 워커 단위의 systemd-run `MemoryHigh=`·`MemoryMax=`(`<양의 정수>K|M|G`, 예 `"4G"`, 틀리면 `config_invalid`). `pool.memoryHigh`·`pool.memoryMax`보다 우선합니다.
 - `ompArgs`: 문자열 배열(예 `["--prewalk"]`), 그 호스트 원격 omp 워커에 덧붙습니다. 그 호스트의 omp 설정으로 해석되므로(`--prewalk`면 그 호스트 smol 모델) smol을 먼저 맞춥니다.
-- `ompProfile`(`^[a-z0-9][a-z0-9._-]{0,63}$`): 그 호스트 원격 omp 워커(`ssh-omp`·simple·QA 위임)의 프로필. 없으면 봇의 `ompProfile`, 그것도 없으면 원격 계정 기본 에이전트 디렉터리. 호스트에 프로필이 없으면 시작을 거부합니다(`omp sync` 필요).
+- `ompProfile`(`^[a-z0-9][a-z0-9._-]{0,63}$`): 그 호스트 원격 omp 워커(`ssh-omp`·simple 위임)의 프로필. 없으면 봇의 `ompProfile`, 그것도 없으면 원격 계정 기본 에이전트 디렉터리. 호스트에 프로필이 없으면 시작을 거부합니다(`omp sync` 필요).
 
 `pool` 모양 `{"enabled": true, "weight": 10, "maxWorkers": 3, "minFreeMemGiB": 4, "minFreeDiskGiB": 10}`:
 
@@ -221,7 +221,7 @@ chmod 600 ~/.jabbu/secrets/*
 
 - `models`(`{"high"?, "middle"?, "low"?}`): 워커·레인 모델을 등급별로(생략한 등급은 봇 기본). 값 `provider/model`, 끝에 `:<thinking>`(예 `anthropic/claude-sonnet-5-5:medium`)으로 thinking 수준을 나눕니다.
 - `land`(`{"<저장소 절대경로>": {...}}`): 저장소별 반영 방식. `mode`는 `"ff"`(기본, 로컬 fast-forward)·`"pr"`(PR을 열고 CI 초록 뒤 머지), `remote`는 push할 원격(기본 `origin`), `requiredChecks`는 초록이어야 하는 체크 이름 배열(생략하면 push한 커밋의 `ci.yml` job), `ciGraceMs`(기본 300000)는 체크가 하나도 안 보일 때 기다리는 시간, `ciTimeoutMs`(기본 3600000)는 CI 대기 상한, `autoMerge`(`mode: "pr"`에서만, 생략=자동 머지, `false`=PR만 열고 머지는 오너가 확인 후). `ciGraceMs`·`ciTimeoutMs`는 양의 정수이고 `ciGraceMs`가 `ciTimeoutMs`보다 크면 `config_invalid`. 키는 저장소 절대경로로, 기동 때 커밋이 있는 git 저장소여야 합니다(reload는 검사 안 함).
-- `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`): 원격 호스트 이름별 그 호스트의 저장소 절대경로입니다.
+- `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`): 원격 호스트 이름별 그 호스트의 저장소 절대경로입니다. 형식만 검사하고 지금은 쓰는 곳이 없습니다.
 - `maxConcurrent`(정수 1~64, 기본 4): 동시에 열어 둘 수 있는 레인 수(`closed`가 아닌 레인을 셉니다). 레인 세션은 모두 봇 호스트에서 돌고 `hostSessionCeiling` 시작 게이트는 그대로 적용됩니다. 다음 레인 시작부터 적용.
 - reload([작업 레인](delegation.md#작업-레인)).
 
@@ -256,11 +256,7 @@ chmod 600 ~/.jabbu/secrets/*
 `client`(필수): `integrations/omp/omp-wiki-session-note.py`가 있는 위키 클라이언트 루트(`client`·`agentDir`·`repos`는 절대경로 또는 `~/…`, 상대경로는 `config_invalid field=wikiNotes.<키>`이고 `repos`는 기동 때 git 저장소여야 함). `agentDir`(생략 시 `~/.omp/agent`): `wiki-outbox/` 위치. `repos`가 있으면 그 저장소(같은 git 공통 디렉터리라 워크트리 포함) 작업의 노트만, 없거나 비면 전부 씁니다. 노트는 `<agentDir>/wiki-outbox/<sourceId>.json`에 쓰고 `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행해 가져가게 합니다.
 
 - **작업 레인**: 반영할 때 씁니다. worktree·브랜치가 반영으로 지워지므로 내용(목표·수락기준별 결과·커밋·반영 결과)은 반영 시작 때 DB(`wiki_notes`)에 초안으로 모읍니다.
-- **대화 턴**(레인 스레드 제외): 커밋한 턴과, 커밋 없이 정상 완료돼 답 본문(` ```card ` 펜스 제외)이 300자 이상인 턴(실패·중단 턴은 커밋이 있을 때만)을 채널 스레드·스레드 없는 채널·DM마다 하루치씩 `wiki_turn_notes` 장부에 모아 그날이 지난 뒤 첫 정리(약 1분 간격) 때 한 장으로 씁니다.
-  - 턴마다 요청(최대 1,000자)·답 본문(최대 6,000자, 넘으면 `…(잘림)`)을 비밀값을 가린 뒤 넣고 `#`·`##` 헤딩은 `###`로 낮춥니다(출처는 `### 출처`). 노트 하나에 턴 20개까지 넣고, 넘으면 `-2`, `-3` 후속 노트로 나눕니다.
-  - 태그 `jabbu`·`session-log`·`turns`, project는 그날 첫 커밋 저장소(없으면 기본값). 커밋은 턴 앞뒤 `repos`(비면 `taskAutoLand.repos`) 저장소의 HEAD만 읽으므로 그 밖 저장소의 커밋은 안 들어갑니다.
-  - `"turns": false`는 대화 턴 노트만 끕니다(레인 노트는 씀).
-- `cancelled`·`merged-not-pushed`·`discarded`와 모니터 턴은 안 보냅니다. 쓰기·sweep 실패는 `wiki_note_failed` 경고만 남깁니다. reload.
+- `cancelled`·`merged-not-pushed`·`discarded` 레인은 안 보냅니다. 쓰기·sweep 실패는 `wiki_note_failed` 경고만 남깁니다. reload.
 
 #### `dashboard`
 

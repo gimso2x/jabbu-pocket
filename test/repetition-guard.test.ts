@@ -177,7 +177,7 @@ describe("stop-path answer guards", () => {
 			});
 			const row = store.getInbound("m1");
 			if (!row) throw new Error("missing inbound row");
-			const turn = newActiveTurn(clock, row, { opRef: "op-1", entryCursor: null, headsBefore: undefined });
+			const turn = newActiveTurn(clock, row, { opRef: "op-1", entryCursor: null });
 			const runaway = "Looping settled text repeating identically past the stop path minimum.\n".repeat(300);
 			const res = await collectTurnAnswer(
 				{ store, log: createLogger({ sink: (line) => logs.push(line), clock, redact }), originKey },

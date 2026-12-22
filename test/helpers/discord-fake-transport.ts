@@ -1,7 +1,6 @@
 import { DiscordCallError } from "../../src/channel/discord-errors";
 import { snowflakeAt } from "../../src/channel/discord-ids";
 import { downloadDiscordAttachment } from "../../src/discord/attachments";
-import type { CreateForumPostArgs } from "../../src/discord/forum-tags";
 import { FAKE_ID_BASE } from "../../src/discord/test-transport";
 import type { PatchChannelArgs } from "../../src/discord/thread-status";
 import type {
@@ -36,7 +35,6 @@ export type FakeDiscordCall =
 	| ({ method: "addReaction" | "removeReaction" } & ReactionArgs)
 	| ({ method: "startThread"; id: string } & StartThreadArgs)
 	| ({ method: "patchChannel" } & PatchChannelArgs)
-	| ({ method: "createForumPost"; id: string } & CreateForumPostArgs)
 	| { method: "addThreadMember"; threadId: string; userId: string }
 	| ({ method: "uploadFile"; id: string } & UploadFileArgs)
 	| ({ method: "downloadAttachment" } & DownloadAttachmentArgs)
@@ -70,8 +68,6 @@ export class FakeDiscordTransport implements DiscordTransport {
 	readonly downloadRequests: Array<{ url: string; headers: Record<string, string> }> = [];
 	/** Every retry backoff the downloads asked for, in ms (the fake records it instead of waiting). */
 	readonly downloadWaits: number[] = [];
-	/** Fields laid over the thread `createForumPost` returns (e.g. a `parentId` that is not the forum). */
-	forumPostOverride: Partial<DiscordChannelInfo> = {};
 	handlers: DiscordHandlers | undefined;
 	/** Threads `listActiveThreads` returns, by guild id (default: none). */
 	readonly activeThreads: Map<string, DiscordChannelInfo[]> = new Map();
@@ -169,24 +165,6 @@ export class FakeDiscordTransport implements DiscordTransport {
 		return { id };
 	}
 
-	/** A post in the forum: a public thread under it (the forum's server), which later `getChannel` calls find. */
-	async createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo> {
-		const id = this.#nextId();
-		this.calls.push({ method: "createForumPost", ...args, id });
-		this.#maybeFail("createForumPost");
-		const thread = {
-			id,
-			type: PUBLIC_THREAD,
-			parentId: args.channelId,
-			guildId: this.#channels.get(args.channelId)?.guildId,
-			name: args.name,
-			...(args.appliedTags === undefined ? {} : { appliedTags: [...args.appliedTags] }),
-			...this.forumPostOverride,
-		};
-		this.#channels.set(thread.id, thread);
-		return { ...thread };
-	}
-
 	async patchChannel(args: PatchChannelArgs): Promise<void> {
 		this.calls.push({ method: "patchChannel", ...args });
 		this.#maybeFail("patchChannel");
@@ -195,7 +173,6 @@ export class FakeDiscordTransport implements DiscordTransport {
 			this.#channels.set(args.channelId, {
 				...info,
 				...(args.name === undefined ? {} : { name: args.name }),
-				...(args.appliedTags === undefined ? {} : { appliedTags: args.appliedTags }),
 			});
 	}
 

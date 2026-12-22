@@ -1,5 +1,4 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import type { CreateForumPostArgs } from "./forum-tags";
 import type { PatchChannelArgs } from "./thread-status";
 import type {
 	CreateMessageArgs,
@@ -21,7 +20,7 @@ import type {
 export const FAKE_ID_BASE = 900_000_000_000_000_000n;
 
 /** Calls that mint an id; their log lines also count the ids already handed out. */
-const ID_METHODS = /"method":"(createMessage|uploadFile|createForumPost)"/;
+const ID_METHODS = /"method":"(createMessage|uploadFile)"/;
 
 /** Test-only transport (`JABBU_TEST_DISCORD_TRANSPORT=<file>`): calls go to a JSONL file that survives restarts; ids resume from it. */
 export class FileFakeDiscordTransport implements DiscordTransport {
@@ -90,11 +89,6 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	async listActiveThreads(guildId: string): Promise<DiscordChannelInfo[]> {
 		this.#log({ method: "listActiveThreads", guildId });
 		return [];
-	}
-	async createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo> {
-		const id = this.#nextId();
-		this.#log({ method: "createForumPost", ...args, id });
-		return { id, type: 11, parentId: args.channelId };
 	}
 
 	async listMessages(): Promise<DiscordMessageEvent[]> {

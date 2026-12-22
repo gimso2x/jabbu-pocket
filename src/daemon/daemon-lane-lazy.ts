@@ -1,13 +1,10 @@
-// The lanes' lander, reviewer and QA slot are built at first use: they pull a large module graph (git hosts, review,
-// QA) that a home which runs no lanes never needs, so boot's static imports leave it out. `require` builds each on
+// The lanes' lander and reviewer are built at first use: they pull a large module graph (git hosts, review) that a home which runs no lanes never needs, so boot's static imports leave it out. `require` builds each on
 // its first read, like `createLaneManager` in `daemon-lanes.ts`.
 import type { JabbuConfig } from "../config";
 import type * as HostModule from "../lanes/host";
 import type { LaneHostOps } from "../lanes/host";
 import type * as LandModule from "../lanes/land";
 import type { LandLane } from "../lanes/land";
-import type * as QaModule from "../lanes/qa";
-import type { GateSlot } from "../lanes/qa";
 import type { LaneReviewDeps } from "../lanes/review";
 import type * as MissingModule from "../lanes/worktree-missing";
 import type { LaneWorktreeMissingInfo } from "../lanes/worktree-missing";
@@ -32,7 +29,6 @@ export class LazyLaneRuntime {
 	readonly #ctx: DaemonContext;
 	readonly #deps: LaneRuntimeDeps;
 	#lander: LandLane | undefined;
-	#slot: GateSlot | undefined;
 	#reviewer: Omit<LaneReviewDeps, "headOf" | "now"> | undefined;
 	#localOps: LaneHostOps | undefined;
 
@@ -52,7 +48,7 @@ export class LazyLaneRuntime {
 	get reviewer(): Omit<LaneReviewDeps, "headOf" | "now"> {
 		if (this.#reviewer === undefined) {
 			const { reviewerDeps } = require("./daemon-reviewer") as typeof ReviewerModule;
-			this.#reviewer = reviewerDeps(this.#deps.reviewerConfig, this.#deps.log, this.#deps.laneReviewRun);
+			this.#reviewer = reviewerDeps(this.#deps.reviewerConfig(), this.#deps.log, this.#deps.laneReviewRun);
 		}
 		return this.#reviewer;
 	}
@@ -64,14 +60,6 @@ export class LazyLaneRuntime {
 				this.#deps.landLane ?? createLaneLander({ removeWorktree: (input) => this.#hostOps.removeWorktree(input) });
 		}
 		return this.#lander;
-	}
-
-	/** The one-at-a-time QA slot (it clears every copy in qa-worktrees). */
-	get qaSlot(): GateSlot {
-		if (this.#slot === undefined) {
-			this.#slot = (require("../lanes/qa") as typeof QaModule).createGateSlot();
-		}
-		return this.#slot;
 	}
 
 	/** The notice of a dispatch failure of a lane whose worktree is gone (`worktree-missing`). */

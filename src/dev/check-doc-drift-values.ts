@@ -22,16 +22,10 @@ export const INTERNAL_ENV: Record<string, string> = {
 	JABBU_BUN: "환경변수가 아니라 `safety/prompt.ts`의 상수(실행 중인 bun 경로)",
 	JABBU_MAIN: "환경변수가 아니라 `safety/prompt.ts`의 상수(`main.ts` 경로)",
 	JABBU_NO_ENV_FILE: "환경변수가 아니라 `safety/prompt.ts`의 상수(`--no-env-file` 인자)",
-	JABBU_QA_ARCH: "원격 QA 준비 스크립트가 stdout에 쓰는 표지(`lanes/qa-remote.ts`)",
-	JABBU_QA_COPY: "원격 QA 준비 스크립트가 stdout에 쓰는 표지(`lanes/qa-remote.ts`)",
-	JABBU_QA_HEAD: "원격 QA 준비 스크립트가 stdout에 쓰는 표지(`lanes/qa-remote.ts`)",
-	JABBU_QA_OMP: "원격 QA 준비 스크립트가 stdout에 쓰는 표지(`lanes/qa-remote.ts`)",
-	JABBU_QA_OS: "원격 QA 준비 스크립트가 stdout에 쓰는 표지(`lanes/qa-remote.ts`)",
 	JABBU_RUNNER__: "ssh-omp 원격 러너를 올리는 heredoc 구분자(`dispatch/ssh-omp-runtime.ts`)",
 	JABBU_HEAVY_RUN_DIR: "시험 전용: heavy-run 잠금 디렉터리를 옮김(`heavy-run.ts`)",
 	JABBU_SWEEP_MS: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`daemon/run.ts`)",
 	JABBU_WATCHDOG_STALL_MS: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`daemon/watchdog.ts`)",
-	JABBU_SKILLS_DIR: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`cli/skills.ts`)",
 };
 
 /** 하위 키가 한 행·한 절에 모여 설명되는 설정 루트: 이 아래 속성 이름은 전부 문서에 있어야 한다. */

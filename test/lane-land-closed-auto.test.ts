@@ -5,15 +5,7 @@ import { DiscordCallError } from "../src/channel/discord-errors";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { createLaneHostOps } from "../src/lanes/host";
 import type { IntegrityRefusal } from "../src/lanes/integrity";
-import {
-	type LandLane,
-	type LandRequest,
-	laneLandBlockers,
-	QA_FAIL,
-	QA_MISSING,
-	REVIEW_BLOCK,
-	REVIEW_MISSING,
-} from "../src/lanes/land";
+import { type LandLane, type LandRequest, laneLandBlockers, REVIEW_BLOCK, REVIEW_MISSING } from "../src/lanes/land";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { resetRunMeta } from "../src/lanes/proof-card-guard";
 import { INCONCLUSIVE_APPROVED } from "../src/lanes/status";
@@ -542,94 +534,6 @@ describe("lane-land", () => {
 			expect(shown(0.9)).toContain("🔎 독립 리뷰 CLEAR 0.90 · m/x");
 			// An older receipt without a confidence reads as before.
 			expect(shown()).toContain("🔎 독립 리뷰 CLEAR · m/x");
-		});
-
-		test("run QA AC-2·AC-3·AC-4·AC-5 (bot-org-risk-gates 단계 3): the QA reasons of laneLandBlockers", async () => {
-			const { repo, lane, sha } = await closedLane({}, { risk: "L3" });
-			const review = { model: "m", timeoutMs: 1000, confident: { maxRisk: "L3" as const, minConfidence: 0.8 } };
-			const qa = { minRisk: "L3" as const, overlay: "/qa.omp.yml", model: "zai/glm-5.3-flash:high", timeoutMs: 1000 };
-			const policy = { repos: [repo], maxRisk: "L2" as const, review, qa };
-			const cleared: LaneRow = {
-				...lane,
-				meta: {
-					...lane.meta,
-					review: { sha, verdict: "CLEAR", model: "m", at: 0, notes: "", confidence: 0.9 },
-				},
-			};
-			const withQa = (row: LaneRow, over: Partial<NonNullable<LaneRow["meta"]["qa"]>> | undefined): LaneRow => ({
-				...row,
-				meta: {
-					...row.meta,
-					qa: over === undefined ? undefined : { sha, verdict: "PASS", findings: [], model: qa.model, at: 0, ...over },
-				},
-			});
-			// AC-1: the claim commit's PASS lets it through.
-			expect(laneLandBlockers(withQa(cleared, {}), policy, true, false)).toEqual([]);
-			expect(laneLandBlockers(withQa(cleared, undefined), policy, true, false)).toEqual([QA_MISSING]);
-			// AC-2
-			expect(laneLandBlockers(withQa(cleared, { verdict: "FAIL" }), policy, true, false)).toEqual([QA_FAIL]);
-			expect(
-				laneLandBlockers(withQa(cleared, { verdict: "inconclusive", reason: "시간 초과" }), policy, true, false),
-			).toEqual(["실행 QA 확인 불가(시간 초과)"]);
-			// AC-3: a new claim commit (its checks and review follow it) is not freed by the old commit's PASS.
-			const next = "f".repeat(40);
-			const passed = withQa(cleared, {});
-			const reclaimed: LaneRow = {
-				...passed,
-				meta: {
-					...passed.meta,
-					sha: next,
-					checks: { head: next, results: passed.meta.checks?.results ?? [] },
-					review: { sha: next, verdict: "CLEAR", model: "m", at: 0, notes: "", confidence: 0.9 },
-				},
-			};
-			expect(laneLandBlockers(reclaimed, policy, true, false)).toEqual([QA_MISSING]);
-			// AC-4: an L2 lane, and any lane without policy.qa, has no QA reason.
-			const l2: LaneRow = { ...cleared, meta: { ...cleared.meta, risk: "L2" } };
-			expect(laneLandBlockers(l2, policy, true, false)).toEqual([]);
-			const { qa: _off, ...withoutQa } = policy;
-			expect(laneLandBlockers(withQa(cleared, undefined), withoutQa, true, false)).toEqual([]);
-			expect(laneLandBlockers(withQa(cleared, { verdict: "FAIL" }), withoutQa, true, false)).toEqual([]);
-			// AC-5: an L4 (unreviewable) lane and an unrated one outside the band get the risk only, never a QA reason.
-			const l4: LaneRow = { ...cleared, meta: { ...cleared.meta, risk: "L4", review: undefined } };
-			expect(laneLandBlockers(l4, policy, true, false)).toEqual(["위험 L4 > L2"]);
-			const unrated: LaneRow = { ...cleared, meta: { ...cleared.meta, risk: undefined } };
-			expect(laneLandBlockers(unrated, policy, true, false)).toEqual(["위험 L3 > L2"]);
-		});
-
-		test("run QA: the cards show the receipt under the review line with at most three redacted findings", async () => {
-			const { lane, sha } = await closedLane({}, { risk: "L3" });
-			const token = ["xoxb", "TEST", "0"].join("-");
-			const findings = ["bun test → 3 fail", `token ${token} 노출`, "셋째", "넷째"];
-			const row = (verdict: "PASS" | "FAIL" | "inconclusive", reason?: string): LaneRow => ({
-				...lane,
-				meta: {
-					...lane.meta,
-					review: { sha, verdict: "CLEAR", model: "m/x", at: 0, notes: "" },
-					qa: {
-						sha,
-						verdict,
-						findings,
-						model: "zai/glm-5.3-flash:high",
-						at: 0,
-						...(reason === undefined ? {} : { reason }),
-					},
-				},
-			});
-			const auto = buildLaneOutcomeCard(row("PASS"), { kind: "auto" }).text;
-			expect(auto).toContain("🔎 독립 리뷰 CLEAR · m/x\n🧪 실행 QA(glm-5.3-flash): PASS");
-			const ask = buildLaneOutcomeCard(row("FAIL"), { kind: "ask", skipped: [QA_FAIL] }).text;
-			expect(ask).toContain("🧪 실행 QA(glm-5.3-flash): FAIL");
-			expect(ask).toContain("> bun test → 3 fail");
-			expect(ask).toContain("> 셋째");
-			expect(ask).not.toContain("넷째");
-			expect(ask).not.toContain(token);
-			expect(ask).toContain("> token [REDACTED] 노출");
-			const unsure = buildLaneOutcomeCard(row("inconclusive", "시간 초과"), { kind: "ask" }).text;
-			expect(unsure).toContain("🧪 실행 QA(glm-5.3-flash): 확인 불가(시간 초과)");
-			// A receipt of another commit is not shown.
-			const stale: LaneRow = { ...row("PASS"), meta: { ...row("PASS").meta, sha: "f".repeat(40) } };
-			expect(buildLaneOutcomeCard(stale, { kind: "auto" }).text).not.toContain("실행 QA");
 		});
 	});
 

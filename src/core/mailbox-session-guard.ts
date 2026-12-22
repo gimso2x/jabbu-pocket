@@ -224,7 +224,7 @@ export const PRESET_MAX_TRANSIENT_FAILURES = 3;
 /** Cursor key prefix tracking per-origin preset application failures. */
 export const PRESET_GUARD_CURSOR_PREFIX = "preset_guard:";
 
-export type PresetKind = "model" | "thinking" | "fast";
+export type PresetKind = "model" | "thinking";
 
 interface PresetGuardEntry {
 	value: string;

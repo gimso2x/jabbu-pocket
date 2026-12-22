@@ -16,9 +16,14 @@ const REMOVED_KEYS = [
 	{ field: "tern", reason: "config_key_ignored" },
 	{ field: "channels.discord.awayAfter", reason: "config_key_ignored" },
 	{ field: "channels.discord.awayChannelIds", reason: "config_key_ignored" },
+	{ field: "channels.discord.laneForumId", reason: "config_key_ignored" },
+	{ field: "taskAutoLand.qa", reason: "config_key_ignored" },
+	{ field: "dispatchPool.qaOffload", reason: "config_key_ignored" },
+	{ field: "dispatchPool.qaFallbackLocal", reason: "config_key_ignored" },
+	{ field: "wikiNotes.turns", reason: "config_key_ignored" },
 ] as const;
 
-describe("removed config keys (routines, tern, away)", () => {
+describe("removed config keys (routines, tern, away, lane forum, lane QA, turn notes)", () => {
 	let home: TestHome;
 	let daemon: Daemon | undefined;
 
@@ -49,8 +54,14 @@ describe("removed config keys (routines, tern, away)", () => {
 
 	function startOldKeysConfig(): void {
 		writeConfig(
-			{ routines: { selfRetro: { enabled: true } }, tern: { host: "x", linkInFooter: true } },
-			{ awayAfter: "90m", awayChannelIds: ["678901234567890123"] },
+			{
+				routines: { selfRetro: { enabled: true } },
+				tern: { host: "x", linkInFooter: true },
+				taskAutoLand: { repos: ["/srv/not-checked-out"], qa: { overlay: "/srv/qa.omp.yml", model: "m" } },
+				dispatchPool: { defaultAuto: true, qaOffload: true, qaFallbackLocal: false },
+				wikiNotes: { client: "/srv/wiki-client", turns: false },
+			},
+			{ awayAfter: "90m", awayChannelIds: ["678901234567890123"], laneForumId: "901234567890123456" },
 		);
 	}
 
@@ -58,13 +69,43 @@ describe("removed config keys (routines, tern, away)", () => {
 		startOldKeysConfig();
 		writeConfig({ bogusKey: true });
 		const cfg = loadConfig(home.dir, { checkTokens: false });
-		for (const warning of REMOVED_KEYS) expect(cfg.warnings).toContainEqual(warning);
+		for (const warning of REMOVED_KEYS)
+			expect(cfg.warnings?.filter((entry) => entry.field === warning.field)).toEqual([warning]);
 		expect(cfg.warnings).toContainEqual({ field: "bogusKey", reason: "unknown_key" });
 		expect("routines" in cfg).toBe(false);
 		expect("tern" in cfg).toBe(false);
 		const discord = cfg.channels.discord as unknown as Record<string, unknown>;
 		expect(discord.awayAfter).toBeUndefined();
 		expect(discord.awayChannelIds).toBeUndefined();
+		expect("laneForumId" in discord).toBe(false);
+		// The rest of each block still counts.
+		expect(cfg.dispatchPool).toEqual({ defaultAuto: true });
+		expect(cfg.wikiNotes).toEqual({ client: "/srv/wiki-client" });
+	});
+
+	test("a taskAutoLand that asked for the removed QA is off as a whole: its lanes must not merge without the QA", () => {
+		const repos = ["/srv/not-checked-out"];
+		writeConfig({ taskAutoLand: { repos, maxRisk: "L1", review: { model: "m" }, qa: { model: "m" } } });
+		const cfg = loadConfig(home.dir, { checkTokens: false });
+		expect("taskAutoLand" in cfg).toBe(false);
+		expect(cfg.warnings).toEqual([
+			{ field: "taskAutoLand.qa", reason: "config_key_ignored" },
+			{ field: "taskAutoLand", reason: "config_key_ignored" },
+		]);
+	});
+
+	test("the removed keys are ignored whatever value they hold", () => {
+		writeConfig(
+			{ dispatchPool: { qaOffload: "yes", qaFallbackLocal: 1 }, wikiNotes: { client: "/c", turns: "no" } },
+			{ laneForumId: 7 },
+		);
+		const cfg = loadConfig(home.dir, { checkTokens: false });
+		expect(cfg.warnings?.map((warning) => warning.field).sort()).toEqual([
+			"channels.discord.laneForumId",
+			"dispatchPool.qaFallbackLocal",
+			"dispatchPool.qaOffload",
+			"wikiNotes.turns",
+		]);
 	});
 
 	test("daemon start succeeds and logs each removed key as config_key_ignored", async () => {
@@ -124,7 +165,8 @@ describe("removed config keys (routines, tern, away)", () => {
 		const result = started.reloadConfig("ipc");
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
-		for (const warning of REMOVED_KEYS) expect(result.warnings).toContainEqual(warning);
+		for (const warning of REMOVED_KEYS)
+			expect(result.warnings?.filter((entry) => entry.field === warning.field)).toEqual([warning]);
 		const warnings = lines.filter((line) => line.includes("event=config_warning"));
 		for (const { field, reason } of REMOVED_KEYS) {
 			expect(warnings.some((line) => line.includes(`field=${field}`) && line.includes(`reason=${reason}`))).toBe(true);

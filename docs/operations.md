@@ -22,11 +22,9 @@ bun src/main.ts freeze [--reason <이유>]  # 킬스위치: ~/.jabbu/FROZEN 작�
 bun src/main.ts unfreeze          # FROZEN 삭제, 해제 시각을 ~/.jabbu/unfrozen-at에 기록
 bun src/main.ts reload            # 실행 중인 데몬이 config.json을 다시 읽음(SIGHUP과 같음)
 bun src/main.ts quota status [--json]            # 프로바이더별 쿼터 보류·수동 해제 상태 조회
-bun src/main.ts quota lift [provider] [--minutes N] # 지정 프로바이더(생략 시 전체) 쿼터 보류 한시 해제(기본 60분, 최대 1440분)
+bun src/main.ts quota lift [provider] [--minutes N] # 지정 프로바이더(생략 시 전체) 쿼터 보류 한시 해제(기본 60분, 최대 1440분). agy 봇이면 막힌 계정도 푼다(이름을 주면 그 계정만)
 bun src/main.ts quota clear [provider]           # 수동 쿼터 해제 삭제
 bun src/main.ts daemon            # 데몬 본체(systemd 서비스가 실행)
-bun src/main.ts skills rollback <이름>           # 스킬을 직전 개정으로 되돌림
-bun src/main.ts skillmap [--days N] [--write]    # 닫힌 작업 레인의 등급·워커별 성공률 표(--write: workspace/skill-map.md로도 저장)
 bun src/main.ts inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text "…" [--quoted "…"] [--thread <메시지 ID>] [--followup-id <id>]
                                   # 로컬 소켓으로 오너 메시지 주입(시험용·자동 후속, 답은 실제 Discord에 올라감). --thread: 그 스레드(루트 ts·Discord 스레드 ID, DM은 그 메시지)의 답글로.
                                   # 승인·질문 카드 스레드에는 못 넣음(inject_rejected, 표식만 남음). --followup-id: `followup arm`의 대기 행을 접수 시점에 닫음(그 턴 안에서 새로 건 arm은 안 닫음)
@@ -62,7 +60,7 @@ journalctl --user -u jabbu -f
   2. 데몬이 꺼진 상태에서 그 코드가 만든 백업으로 `bun src/main.ts restore <백업 db 경로> --yes`를 실행합니다.
 
 - **CLI 입력 오류**: 모르는 옵션·값 없는 옵션·`--days -1`처럼 `-`로 시작하는 값은 `<명령>: <사유> (jabbu-pocket --help)` 한 줄과 종료 코드 2로 거부됩니다(음수는 `--days=-1`).
-  - `<명령> --help`(다른 인자 없이)는 usage를 stdout에 내고 0, `skills rollback --help`처럼 하위 명령 뒤의 `--help`는 2입니다.
+  - `<명령> --help`(다른 인자 없이)는 usage를 stdout에 내고 0, `quota lift --help`처럼 하위 명령 뒤의 `--help`는 2입니다.
   - `reload`는 데몬이 없으면 `reload: daemon not reachable (…)`와 1, `inject --text`가 비었거나 공백뿐이면 2입니다. `drain --timeout`은 숫자여야 합니다(빈 값 거부).
 - **데몬 없을 때 `status`**: 토큰 파일을 읽지 않고 DB로 답하며, config.json이 없는 홈에서는 omp 버전이 `unknown`입니다. `jabbu.db`가 0바이트·손상·테이블 누락이면 `ledger_unreadable` 보고를 냅니다(`--json`도 같음, [건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)).
 - **붙잡아 둔 전달(`failed_ambiguous`)**: 보냈는지 알 수 없는 Discord 답은 붙잡기 전에 채널 이력에서 시도 시각 뒤에 올라온 이 봇의 같은 본문·embed·답글 대상 메시지를 찾습니다. 정확히 하나면 확정하고, 0건이고 범위를 끝까지 읽었으면 원장에 표지를 먼저 쓴 뒤 한 번만 다시 보냅니다. 중복·같은 본문의 앞 파트·읽기 실패·빈 페이지·범위 부족·순서 이상·봇 계정 불일치처럼 확정할 수 없는 답과 다른 플랫폼의 불확실한 답은 자동 재전송하지 않고 붙잡습니다. 오너가 `deliveries list`로 보고 `ack`(도착함)·`resend`(안 옴)로 한 건씩 정리합니다. 스레드 안내·24시간 뒤 `deliveries_ambiguous_stuck` 게이트·재시작 때 큐 제외는 [건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)를 봅니다.
@@ -75,7 +73,7 @@ journalctl --user -u jabbu -f
 - **상태 저장**: `~/.jabbu/jabbu.db`(SQLite WAL), 대화별 omp 세션은 `~/.jabbu/sessions/`. 데몬은 단일 인스턴스 잠금(`jabbu.lock`)과 0600 유닉스 소켓(`jabbu.sock`)을 씁니다.
 - **봇 전용 omp**: [봇 전용 omp](#봇-전용-omp-프로필과-업데이트-시험) 참고. 시작 때 omp 버전이 바뀌면 `omp_version_changed`를 남깁니다.
 - **omp 업그레이드**: `ompExecutable`이 디렉터리·읽을 수 없는 파일이거나 `--version`에 `omp/<버전>`을 내지 않으면 omp를 띄울 때마다 `omp_executable_missing`으로 실패하고 `doctor`·`gates`의 `omp_runtime`에도 같은 이름으로 나옵니다(업데이트 직후 5분 안 자가진단 DM은 [건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)).
-  - jabbu-pocket는 omp 내부 파일을 불러오지 않고 공개 stdio RPC 규약(`negotiate_protocol` v2)으로만 말하므로 `dist/cli.js`든 `omp update`의 단독 실행 파일이든 띄웁니다. v2를 내지 않는 omp는 `omp_rpc_unsupported`로 거부합니다.
+  - jabbu-pocket는 omp 내부 파일을 불러오지 않고 공개 stdio RPC 규약(`negotiate_protocol` v2)으로만 말하므로 `dist/cli.js`든 omp 자체 업데이트로 받은 단독 실행 파일이든 띄웁니다. v2를 내지 않는 omp는 `omp_rpc_unsupported`로 거부합니다.
   - 업그레이드 뒤 `bun run smoke-omp`로 호환성을 확인합니다(모델 비용 발생). 임시 세션 디렉터리에서 실제 omp로 RPC 계약과 채팅 명령(모델·thinking·compact·followup·queue·idle 해제·resume)을 돌립니다. 다른 omp는 `JABBU_OMP_EXECUTABLE=/경로/omp`, 모델은 `JABBU_E2E_OMP_PROVIDER`·`JABBU_E2E_OMP_MODEL`로 고릅니다.
 - ops-check 점검 항목 예시(`svc-jabbu.service`, `jabbu-status`, `jabbu-backup-age`, `jabbu-gates`)는 [`examples/ops-check-jabbu.json`](../examples/ops-check-jabbu.json)에 있습니다. `@BUN@`·`@REPO_DIR@`·`@HOME@`·`@HOST@`를 바꿔 ops-check 설정의 `checks`에 합칩니다.
 
@@ -94,25 +92,20 @@ journalctl --user -u jabbu -f
 
 ### 봇 전용 omp: 프로필과 업데이트 시험
 
-봇은 전역 omp(`ompExecutable`)를 씁니다. 데몬은 대화마다 omp 자식을 띄우고 유휴 시간이 지나면 내리므로 `omp update`로 전역 omp가 바뀌면 다음에 뜨는 자식부터 새 버전이며 데몬 재시작은 필요 없습니다. 기본으로는 사람의 에이전트 폴더(`~/.omp/agent`)도 함께 써서 사람·QA 세션과 봇이 같은 기억(mnemopi)·규칙을 씁니다. 아래 명령으로 시험하고, 필요하면 봇 프로필(`ompProfile`, [설정 파일](install.md#5-설정-파일-jabbuconfigjson))로 떼어 냅니다.
+봇은 전역 omp(`ompExecutable`)를 씁니다. 데몬은 대화마다 omp 자식을 띄우고 유휴 시간이 지나면 내리므로 전역 omp를 업데이트하면 다음에 뜨는 자식부터 새 버전이며 데몬 재시작은 필요 없습니다. 기본으로는 사람의 에이전트 폴더(`~/.omp/agent`)도 함께 써서 사람·QA 세션과 봇이 같은 기억(mnemopi)·규칙을 씁니다. 아래 명령으로 시험하고, 필요하면 봇 프로필(`ompProfile`, [설정 파일](install.md#5-설정-파일-jabbuconfigjson))로 떼어 냅니다.
 
 - `jabbu-pocket omp trial [--executable <절대경로>]`: `--executable`(없으면 `ompExecutable`)의 omp를 봇과 같은 env(`ompProfile`, `model`)로 시험합니다. 아무것도 바꾸거나 재시작하지 않고 세 단계를 돌립니다.
   - ① 런타임 점검(`--version`이 `omp/<버전>`).
   - ② 대화 턴과 같은 RPC 드라이버로 "정확히 OK 라고만 답해(다른 글자 없이)" 한 턴(120초): 완료되고 답에 `OK`(또는 `네`)가 있어야 합니다.
   - ③ `omp -p --no-title`로 같은 질문(120초): 종료 코드 0에 답에 `OK`(또는 `네`).
   - 셋 다 통과하면 0, 하나라도 실패하면 실패한 단계와 출력 끝 20줄을 보이며 1입니다. ②·③은 omp가 공유 로그인(`agent.db`)을 읽는지도 확인합니다.
-- `jabbu-pocket omp status`: 전역 omp 버전·`ompExecutable`·프로필 폴더, 마지막 sync 시각과 지금 sync하면 바뀔 파일 수, 그 omp가 봇 env로 `models --json`에 모델을 1개 이상 내는지(로그인 판독; 대상은 `ompExecutable`, `config.json`이 없으면 PATH의 `omp`)를 보입니다. 마지막 점검이 실패하면(omp가 `agent.db` 스키마를 올린 경우 등) 1입니다. `jabbu-pocket doctor`의 `omp models` 줄도 `ompProfile`이 있으면 같은 env로 봅니다.
 - `jabbu-pocket omp sync [--init]`: 사람 omp의 에이전트 폴더(`PI_CODING_AGENT_DIR`, 없으면 `~/.omp/agent`)를 봇 프로필 `~/.omp/profiles/<ompProfile>/agent`(0700)로 맞춥니다.
   - `RULES.md`·`extensions/`·`skills/`·`models.yml`·`mcp.json`은 미러입니다(원본에 없으면 지움, `*.bak*` 제외, symlink는 원본 기준 실제 경로의 절대경로 링크, 깨진 링크는 `warn` 뒤 건너뜀). `config.yml`은 `~/.omp/agent`·`<HOME>/.omp/agent` 경로를 프로필 폴더로 바꿔 씁니다. 로그인 `agent.db`(`-shm`·`-wal`)는 복사하지 않고 원본을 가리키는 symlink입니다(OAuth 갱신 토큰을 두 사본이 따로 갱신하지 않게).
   - `managed-skills/`는 원본에만 있는 스킬을 더하고, 원본 `SKILL.md`가 다르고 더 새것이면 프로필 쪽을 그 스킬의 `revisions/`에 보존한 뒤 덮고, 더 오래됐으면 덮지 않고 경고합니다(봇이 만든 스킬은 안 지움). `--init`이면 managed-skills를 원본과 같게 맞추고 프로필에 기억이 없을 때 한 번만 `memories/mnemopi`(본 DB와 `banks/`)를 `VACUUM INTO`로 복사합니다(세션·캐시·`history.db`·`models.db`·백업은 안 옮김).
   - 바뀐 항목마다 한 줄, 마지막 줄은 `omp_profile_sync changed=<n>`이며 시각은 `<홈>/omp/last-sync`에 남습니다.
-- `jabbu-pocket omp update [--target <절대경로>] [--dry-run] [--rollback]`: `ompExecutable`(심볼릭 링크여야 함)을 후보 omp(`--target`, 없으면 PATH의 omp)로 바꿉니다.
-  - ① 현재 설치점·링크 타깃·버전을 `<홈>/omp-update.json`(0600)에 기록 → ② 후보를 `omp trial`로 검증(실패하면 교체 없이 끝) → ③ 링크를 후보로 원자적 교체(예측할 수 없는 임시 이름으로 링크를 만들어 rename) → ④ 설치점 확인(런타임 점검·`--version`). 실패하면 링크를 직전 타깃으로 즉시 되돌리고 원복 성패까지 보고합니다.
-  - `--dry-run`은 아무것도 바꾸지 않고 현재·후보 경로와 버전, 수행할 단계만 보입니다. `--rollback`은 저장된 스냅샷의 직전 타깃으로 수동 원복하고 스냅샷을 지웁니다(스냅샷이 없으면 1).
-  - 링크가 이미 후보를 가리키면 교체 없이 trial만 돌립니다. 종료 코드는 0 성공, 1 실패, 2 사용법 오류입니다.
 - `jabbu-pocket omp embedding setup|status|backfill`: 봇 omp 기억(mnemopi)의 선택형 임베딩을 켜고(로컬 docker 서버 또는 이미 있는 주소), 상태를 보고, 벡터가 없는 기억을 다시 임베딩합니다. 봇과 같은 env의 omp 설정에 `omp config set`으로 씁니다([메모리 임베딩(선택)](install.md#8-메모리-임베딩선택)). `ompProfile`을 쓰면 `omp sync`(와 sync를 돌리는 `apply`)가 프로필 `config.yml`을 사람 쪽 원본으로 다시 쓰므로, 임베딩 설정이 사라지지 않게 사람 쪽 `~/.omp/agent`에도 같은 `mnemopi.*` 값을 두거나 sync 뒤에 `setup --url … --no-backfill`을 다시 돌립니다.
 - `jabbu-pocket apply`는 `ompProfile`이 있으면 drain 전에 sync를 돌려 영수증 `omp_sync` 단계에 `changed=<n>`을 남깁니다. sync가 실패하면 drain·재시작 없이 멈춥니다(돌고 있는 봇은 그대로).
-- 데몬은 기동마다 `ompExecutable --version` 출력을 `<홈>/omp-version`(0600)에 기록하고, 이전 값과 다르면 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 `omp update`가 다음 기동에 닿았다는 신호이니 그때 `jabbu-pocket omp trial`을 돌립니다.
+- 데몬은 기동마다 `ompExecutable --version` 출력을 `<홈>/omp-version`(0600)에 기록하고, 이전 값과 다르면 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 omp 업데이트가 다음 기동에 닿았다는 신호이니 그때 `jabbu-pocket omp trial`을 돌립니다.
 
 처음 프로필을 쓰는 절차:
 
@@ -123,7 +116,7 @@ jabbu-pocket omp trial                      # 시험 실행 세 단계
 jabbu-pocket apply                          # sync → drain → 재시작
 ```
 
-심볼릭 링크 설치는 `omp update`가 확인 실패 때 직전 타깃으로 되돌리므로 대개 수동 복원이 필요 없습니다. 링크 설치가 아니면 전역 omp(`omp update`, npm)를 직접 되돌립니다(`~/.bun/bin/omp`를 미리 백업: 심링크면 링크, 단독 실행 파일이면 파일 사본). 1·2는 설치 형태에 맞는 하나만, 3은 공통입니다.
+새 전역 omp가 시험을 통과하지 못하면 직접 되돌립니다(`~/.bun/bin/omp`를 미리 백업: 심링크면 링크, 단독 실행 파일이면 파일 사본). 1·2는 설치 형태에 맞는 하나만, 3은 공통입니다.
 
 1. 단독 실행 파일이었다면 백업 파일을 복원합니다.
 2. 링크 설치였다면 `bun install -g --no-cache --minimum-release-age=0 @oh-my-pi/pi-coding-agent@<v> @oh-my-pi/pi-natives@<n> @oh-my-pi/pi-natives-linux-arm64@<n>`(전역 `package.json`의 이전 버전)을 실행합니다.
@@ -146,8 +139,7 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 
 - `jabbu_dispatch`는 모든 모드(원격 포함)에서 "동결 중" 오류를 내고 아무것도 실행하지 않습니다.
 - 모니터가 발사되지 않습니다. 시각이 된 발사는 `skipped`(사유 `frozen`)로만 남고 커서가 앞으로 가 해제해도 몰아서 쏘지 않으며, 큐에 있던 이벤트도 `skipped`(`error=frozen`)가 되고 script 점검은 안 돕니다. 한 번짜리 `at` 모니터는 기다렸다가(`monitor_at_held_frozen`) 해제 뒤 한 번 발사됩니다(동결 중 재시작으로 보류 기록이 사라진 채 24시간이 지났을 때만 `catchup_age`로 꺼짐). `monitors test`는 출력에 `"frozen":true`가 붙고 데몬이 `skipped`로 처리합니다.
-- 새 작업 레인 시작은 거부(`lane_refused_frozen`), 실행 중 레인에는 not-done 뒤 자동 재프롬프트를 안 보냅니다(`lane_send_held_frozen`). 재판정 도중 동결되면 not-done을 확정하지 않고(`lane_verdict_held_frozen`) 해제 뒤 첫 점검에서 다시 판정합니다.
-  `!distill`의 [스킬 리뷰](monitors.md#스킬-리뷰)도 안 돕니다(`skill_review_skipped_frozen`). 레인 점검의 자율 부수효과(예약 시작 카드·만료 알림, PR 추적, 머지된 레인 정리, 죽은 `lanes attach` 회수)도 멈추고 해제 뒤 첫 점검이 처리합니다.
+- 새 작업 레인 시작은 거부(`lane_refused_frozen`), 실행 중 레인에는 not-done 뒤 자동 재프롬프트를 안 보냅니다(`lane_send_held_frozen`). 재판정 도중 동결되면 not-done을 확정하지 않고(`lane_verdict_held_frozen`) 해제 뒤 첫 점검에서 다시 판정합니다. 레인 점검의 자율 부수효과(예약 시작 카드·만료 알림, PR 추적, 머지된 레인 정리, 죽은 `lanes attach` 회수)도 멈추고 해제 뒤 첫 점검이 처리합니다.
 - 이미 `pending`인 자율 행(피어 봇 멘션, `monitor/` 오리진 행, 레인 자동 지시, `inject`로 넣은 `[자동 후속]` 글)은 턴을 안 돌고 해제 뒤 첫 스윕이 순서대로 처리합니다. 오너 메시지는 바로 돕니다(피어 멘션은 기록만 되어 ⏳ 글이 안 올라가고 오너의 `!stop`도 이 행을 취소하지 않음). 백그라운드 일이 끝나 끼워 넣은 `[자동 후속]` 글은 턴이 돌고 있어도 합류하지 않고 해제까지 기다립니다(`🧪 inject` 표시 글·접두 없이 손으로 넣은 글·오너 글은 계속 돎).
 - 오너 메시지에 답하는 대화 턴은 계속 동작해 오너가 원인을 묻고 풀 수 있습니다. 해제는 `jabbu-pocket unfreeze`뿐이고 채팅 명령은 없습니다.
 - `frozen` 게이트가 열려 있어(`gates` exit 1, 5분 안에 `🚨 [자가진단]` DM) 잊지 않습니다. `status`/`!status`에는 `FROZEN · <since> · <by> · <reason>` 줄이 나옵니다([건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)).
@@ -213,7 +205,7 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
   bash -lc 'cd ~/opt/jabbu && bun src/main.ts drain --wait --timeout 60 && systemctl --user restart jabbu'
 ```
 
-- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사·스킬 리뷰를 하지 않습니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
+- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사를 하지 않습니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
 - 진행 중 턴·실행 중 호스트 도구(승인 대기·업로드·dispatch)·대기 중 승인이 모두 0이면 `drain --wait`가 0으로 끝납니다. 시간 초과(기본 60분)면 drain을 풀고 1로 끝나므로 위 명령은 재시작하지 않습니다. SIGINT·SIGTERM·SIGHUP을 받아도 drain을 풀고 128+신호 번호로 끝납니다.
   - `drain --cancel`로 풀면 쌓인 pending 메시지를 바로 처리합니다. drain 중에는 멈춘 대기 메시지 재시도 스윕도 쉬어, 일부러 붙잡아 둔 메시지가 자가보고로 잘못 알려지지 않습니다.
   - drain 중 `작업: …` 레인 요청은 시작하지 않고 '재시작이 끝난 뒤 같은 메시지를 다시 보내 주세요'로 답하며, `jabbu-pocket status`·`!status`에 `재시작 대기(drain) 중 · 진행 턴 N · 호스트 도구 N · 승인 대기 N`이 보입니다.

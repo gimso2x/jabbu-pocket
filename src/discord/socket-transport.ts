@@ -1,7 +1,6 @@
 import { DiscordCallError } from "../channel/discord-errors";
 import { type GatewayLifecycleEvent, preflightApplication } from "./app-check";
 import { downloadDiscordAttachment } from "./attachments";
-import type { CreateForumPostArgs } from "./forum-tags";
 import { DiscordGateway } from "./gateway";
 import { DiscordRest } from "./rest";
 import type { PatchChannelArgs } from "./thread-status";
@@ -52,7 +51,6 @@ export class DiscordSocketTransport implements DiscordTransport {
 	readonly pinMessage = (args: MessageTarget): Promise<void> => this.#rest.pinMessage(args);
 	readonly addThreadMember = (threadId: string, userId: string): Promise<void> =>
 		this.#rest.addThreadMember(threadId, userId);
-	readonly createForumPost = (args: CreateForumPostArgs) => this.#rest.createForumPost(args);
 	readonly triggerTyping = (channelId: string): Promise<void> => this.#rest.triggerTyping(channelId);
 	readonly putGuildCommands = (args: { applicationId: string; guildId: string; commands: readonly object[] }) =>
 		this.#rest.putGuildCommands(args);

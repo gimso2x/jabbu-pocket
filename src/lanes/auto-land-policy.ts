@@ -8,17 +8,6 @@ export interface AutoLandPolicy {
 	 * The independent review a lane's claim commit needs a `CLEAR` receipt from before it merges unasked.
 	 */
 	review?: { model: string; timeoutMs: number; confident?: LaneReviewConfident };
-	/** The run QA a reviewed lane at `minRisk` or above needs a `PASS` receipt from for that commit. */
-	qa?: LaneQaPolicy;
-}
-
-/** `taskAutoLand.qa` as the lanes apply it (`minRisk` defaults to L3, `timeoutMs` to the review's default). */
-export interface LaneQaPolicy {
-	minRisk: LaneRisk;
-	/** Absolute path of the omp yml overlay the QA run gets after the isolation overlay. */
-	overlay: string;
-	model: string;
-	timeoutMs: number;
 }
 
 /** The auto-merge blockers of re-run checks: failed (a violation) and inconclusive (timed out) counted apart. */

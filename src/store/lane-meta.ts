@@ -51,18 +51,15 @@ export interface RuntimeIdentity {
 }
 
 /**
- * What a review, QA or check run observed (src/lanes/runtime.ts): `head` is the checked worktree's or copy's HEAD, `base`
+ * What a review or check run observed (src/lanes/runtime.ts): `head` is the checked worktree's HEAD, `base`
  * the base branch tip at the time, `overlay` the content hash of the `--config` overlay, `argv` the `omp -p` arguments
- * without the prompt (review and QA only), `host` the ssh host a remote QA ran on. Recorded on receipts and checks; only
- * receipts are judged by it.
+ * without the prompt (review only). Recorded on receipts and checks; only receipts are judged by it.
  */
 export interface ReceiptRuntime extends RuntimeIdentity {
 	head: string;
 	base?: string;
 	overlay?: string;
 	argv?: string[];
-	/** The remote QA host the run happened on (absent: this daemon's own machine). */
-	host?: string;
 }
 
 /**
@@ -97,24 +94,6 @@ export function isRetryableReviewFormatFailure(review: LaneReview | undefined, s
 		(review.attempts ?? 1) < 2 &&
 		(review.reason === "VERDICT 없음" || review.reason === "VERDICT 여러 줄")
 	);
-}
-
-/**
- * The run QA of a closed lane's claim commit (`taskAutoLand.qa`): a receipt for `sha` only, like `LaneReview`.
- * Auto-merge needs `PASS`; `FAIL` and `inconclusive` (timed out, unparsable last line, no copy) go to the owner.
- */
-export interface LaneQa {
-	/** The commit run (`meta.sha` at the time). */
-	sha: string;
-	verdict: "PASS" | "FAIL" | "inconclusive";
-	/** What the QA run reported (redacted, at most 10 of 200 characters each). */
-	findings: string[];
-	model: string;
-	at: number;
-	/** Why the QA is `inconclusive`. */
-	reason?: string;
-	/** What the QA ran on; absent on receipts made before it was recorded (they count as current). */
-	runtime?: ReceiptRuntime;
 }
 
 /**
@@ -238,7 +217,7 @@ export interface LaneMeta {
 	renderedRoot?: string;
 	/** The lane runs in the conversation thread it was started from (no root of its own, never archived; given back at close). */
 	borrowedThread?: true;
-	/** The lane thread is a post in the `laneForumId` forum: no root message, and the thread is the lane's (archived once its landing is final, so the Outcome card's buttons still work while it waits). */
+	/** Rows of the removed forum lanes only: the thread is a forum post, so there is no root message to draw. */
 	forumPost?: true;
 	renderedStatus?: string;
 	/** The state word the thread name was last given (`working`·`waiting`·`done`); the same word is not set again. */
@@ -291,8 +270,6 @@ export interface LaneMeta {
 	leftovers?: LaneLeftover[];
 	/** The independent review of the claim commit (`taskAutoLand.review`); `!reopen` drops it. */
 	review?: LaneReview;
-	/** The run QA of the claim commit (`taskAutoLand.qa`); `!reopen` drops it. */
-	qa?: LaneQa;
 	/** What the claim commit changed, computed once per claim commit when its card goes up; `!reopen` drops it. */
 	changes?: LaneChanges;
 	/**

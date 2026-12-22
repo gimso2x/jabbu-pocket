@@ -1,6 +1,6 @@
-// `/usage-jabbu`: token and cost totals read straight from the omp session JSONL files jabbu keeps — no ledger
+// Token and cost totals read straight from the omp session JSONL files jabbu keeps — no ledger
 // table, no omp call. Assistant messages carry `message.usage`; extension model calls are `model_usage` records with
-// a top-level `usage` (same fields). Sessions gc already removed are not counted, and the answer says so.
+// a top-level `usage` (same fields). Sessions gc already removed are not counted.
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -121,19 +121,4 @@ export function conversationSessionFiles(originDir: string): string[] {
 export function allSessionFiles(sessionsRoot: string): string[] {
 	if (!existsSync(sessionsRoot)) return [];
 	return [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: sessionsRoot })].map((rel) => join(sessionsRoot, rel));
-}
-
-function usageLine(totals: UsageTotals): string {
-	const prompt = totals.input + totals.cacheRead + totals.cacheWrite;
-	const cachePct = prompt === 0 ? 0 : Math.round((totals.cacheRead / prompt) * 100);
-	const n = (value: number): string => value.toLocaleString("en-US");
-	return `모델 호출 ${n(totals.calls)}회 · 입력 ${n(totals.input)} (캐시 읽기 ${cachePct}%) · 출력 ${n(totals.output)} · 비용 $${totals.costTotal.toFixed(2)}`;
-}
-
-export function renderUsage(conversation: UsageTotals, overall: UsageTotals): string {
-	return [
-		`이 대화: ${usageLine(conversation)}`,
-		`전체(보관 중인 세션 파일 ${overall.files.toLocaleString("en-US")}개): ${usageLine(overall)}`,
-		"보관 중인 세션 기준이라 gc로 지운 옛 세션은 빠집니다.",
-	].join("\n");
 }

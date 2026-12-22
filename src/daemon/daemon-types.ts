@@ -7,7 +7,7 @@ import type { CrashPoint } from "../crash";
 import type { LandLane } from "../lanes/land";
 import type { ClaimEvidence, VerifyResult } from "../lanes/verify";
 import type { Logger } from "../log";
-import type { AgyAccountPool, AgyAccountsStatus } from "../omp/agy-account-pool";
+import type { AgyAccountsStatus } from "../omp/agy-account-pool";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import type { BackupOptions, BackupResult } from "../ops/backup";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
@@ -74,8 +74,6 @@ export interface DaemonOptions {
 	usageLimitsRun?: ProcessRunner;
 	/** Live `agy` account pool status when `agent: "agy"` uses an account pool. */
 	agyStatus?: () => AgyAccountsStatus | undefined;
-	/** Shared `agy` account pool for `/usage-reset-jabbu` unblock actions. */
-	agyPool?: AgyAccountPool | undefined;
 }
 
 export interface InjectRequest {

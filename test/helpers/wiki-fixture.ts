@@ -66,7 +66,6 @@ export function wikiFixture(
 		store,
 		log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
 		clock,
-		timezone: "Asia/Seoul",
 		...(options.run === undefined ? {} : { run: options.run }),
 		spawnSweep: (argv) => {
 			spawns += 1;

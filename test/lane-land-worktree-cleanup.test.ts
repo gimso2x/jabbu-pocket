@@ -19,7 +19,7 @@ import { MAX_EVIDENCE_FILE_BYTES } from "../src/lanes/manager-constants";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import { createLogger, type Logger } from "../src/log";
 import { redact } from "../src/redact";
-import type { LaneChanges, LaneQa } from "../src/store/lane-meta";
+import type { LaneChanges } from "../src/store/lane-meta";
 import type { LaneRow } from "../src/store/lane-rows";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { cardPosts, realLander, requireLane } from "./helpers/lane-fixtures-a";
@@ -663,17 +663,6 @@ describe("lane-land", () => {
 		});
 		const bodyLines = (lane: LaneRow): string[] => (buildLaneOutcomeCard(lane, { kind: "ask" }).body ?? "").split("\n");
 		const askIndex = (lines: string[]): number => lines.findIndex((line) => line.includes("머지할까요?"));
-
-		test("qa-ae B4: a token-shaped QA reason is masked and cut on the lane card", async () => {
-			const { lane, sha } = await closedLane();
-			const reason = `${["xoxb", "TEST", "0"].join("-")} ${"가".repeat(400)}`;
-			const qa: LaneQa = { sha, verdict: "inconclusive", reason, findings: [], model: "p/m", at: 1 };
-			const text = buildLaneOutcomeCard({ ...lane, meta: { ...lane.meta, qa } }, { kind: "ask" }).body ?? "";
-			const line = text.split("\n").find((l) => l.includes("확인 불가")) ?? "";
-			expect(line).not.toBe("");
-			expect(line).not.toContain("xoxb-TEST-0");
-			expect(line.length).toBeLessThan(260);
-		});
 
 		test("AC-6b: the first ask card is posted with the 변경 field and the top line, computed at the close", async () => {
 			const { h, lane, sha } = await closedLane();

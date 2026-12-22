@@ -577,7 +577,6 @@ export class DiscordAdapter implements ChannelAdapter {
 				await this.#core.onAction({
 					actionId: customId,
 					value: this.#port.buttonValue(message.id, customId),
-					...(Array.isArray(interaction.data?.values) ? { values: interaction.data.values } : {}),
 					userId,
 					channel,
 					messageTs: message.id,
@@ -842,7 +841,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		}
 		// An argless command (`!stop`, `!status`, `!home`, …) would break with notes appended: no files fetched or noted.
 		const command = parseCommand(inbound.text);
-		const argless = (command !== undefined && !TAKES_ARG.has(command.kind)) || isHomeCommand(inbound.text);
+		const argless =
+			(command !== undefined && (command.kind === "removed" || !TAKES_ARG.has(command.kind))) ||
+			isHomeCommand(inbound.text);
 		if (!argless && (opensThread || files.length > 0)) {
 			const notes = files.length === 0 ? [] : await collectDiscordAttachments(this.#attachments, event, files);
 			const body = [text.trim(), ...forwardNote, ...notes].filter((line) => line !== "").join("\n");

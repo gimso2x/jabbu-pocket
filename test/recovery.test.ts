@@ -36,14 +36,12 @@ import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import { Store } from "../src/store/db";
-import { WikiNotes } from "../src/wiki/notes";
 import {
 	FakeOmpDriver,
 	type FakeOmpDriverOptions,
 	FakeSessionStore,
 	type FakeTurnMessage,
 } from "./helpers/fake-driver";
-import { git, makeRepo } from "./helpers/git-fixtures";
 import { noticeEntry, skillEntry } from "./helpers/skill-entries";
 
 describe("recovery", () => {
@@ -237,38 +235,6 @@ describe("recovery", () => {
 			.listDeliveries({ originKey: ORIGIN })
 			.filter((d) => !d.opRef.includes(":interim:"))
 			.map((d) => [d.opRef, d.body]);
-
-	const wikiNotes = (repo: string) =>
-		new WikiNotes({
-			config: () => ({ client: join(dir, "wiki-client"), repos: [repo] }),
-			store,
-			log: log(),
-			clock,
-			timezone: "Asia/Seoul",
-		});
-
-	/** The one unsent wiki turn row is `opRef`'s in `repo` and lists `subjects` as its commits. */
-	function expectOneWikiTurn(repo: string, opRef: string, subjects: string[]) {
-		const rows = store.listUnsentWikiTurns();
-		expect(rows).toHaveLength(1);
-		expect(rows[0]).toMatchObject({ repo, opRef });
-		expect(rows[0]?.commits.map((commit) => commit.subject)).toEqual(subjects);
-		return rows[0];
-	}
-
-	/** Dead turn m1 whose fresh repo's before-HEAD was persisted, after which the repo committed `subject` (if given). */
-	async function committedTurn(
-		text: string,
-		finish: boolean,
-		subject?: string,
-	): Promise<{ repo: string; opRef: string }> {
-		const repo = makeRepo(repos);
-		const headBefore = git(repo, "rev-parse", "HEAD");
-		const { opRef } = await dispatchedTurn("m1", text, { finish });
-		store.setCursor(`wiki-turn-heads:${opRef}`, JSON.stringify([[repo, headBefore]]));
-		if (subject !== undefined) git(repo, "commit", "-q", "--allow-empty", "-m", subject);
-		return { repo, opRef };
-	}
 
 	test("a child that opened another session than the pinned one: a warn line, no extra notice in the thread", async () => {
 		await pinnedTurn("sess/e1/old-session.jsonl", "sess/e1", "이어서");
@@ -952,6 +918,19 @@ describe("recovery", () => {
 		expect(resumeRows()).toEqual([]);
 	});
 
+	test("a removed chat command's old row still counts as a command: only the prompt after it is resumed", async () => {
+		const removed = ["distill", "handoff", "usage", "usage-reset", "thinking", "fast"];
+		for (const name of removed)
+			dispatchedRow(`old-${name}`, `!${name}`, { opRef: `${name}:old-${name}`, entryCursor: FRESH_LEAF });
+		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: false });
+		writeCut([
+			...removed.map((name) => ({ originKey: ORIGIN, opRef: `${name}:old-${name}` })),
+			{ originKey: ORIGIN, opRef },
+		]);
+		expect(await recover()).toEqual({ answered: 0, interrupted: removed.length, continued: 1 });
+		expect(resumeRows().map((row) => row.platformMessageId)).toEqual(["cut-m1"]);
+	});
+
 	test("a cut turn whose final answer is already in the session is answered, not resumed (AC-4)", async () => {
 		const { opRef } = await dispatchedTurn("m1", "done already", { finish: true });
 		writeCut([{ originKey: ORIGIN, opRef }]);
@@ -959,24 +938,6 @@ describe("recovery", () => {
 		expect(store.getInbound("m1")?.state).toBe("answered");
 		expect(resumeRows()).toEqual([]);
 		expect(bodies()).toEqual(["ECHO done already"]);
-	});
-
-	test("a resumed turn still records its dead turn's commits in the wiki turn notes (r57 recovery F2)", async () => {
-		const { repo, opRef } = await committedTurn("긴 작업", false, "feat: 죽은 턴의 커밋");
-		writeCut([{ originKey: ORIGIN, opRef }]);
-		const notes = wikiNotes(repo);
-		const result = await recoverDispatched({
-			store,
-			driverFactory: factory(),
-			log: log(),
-			homeDir: dir,
-			now: clock.now,
-			recordDeadTurnHeads: (turn) => notes.recordTurn(turn),
-		});
-		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 1 });
-		expect(resumeRows()).toHaveLength(1);
-		expectOneWikiTurn(repo, opRef, ["feat: 죽은 턴의 커밋"]);
-		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
 	});
 
 	test("an unreadable record warns restart_cut_unreadable and the turn is interrupted as before (AC-7)", async () => {
@@ -1115,109 +1076,6 @@ describe("recovery", () => {
 			`잠금 파일 있음: ${join(gitdir, "index.lock")} — 다른 git 프로세스가 없는지 확인한 뒤 처리하세요`,
 		]);
 		expect(existsSync(join(gitdir, "index.lock"))).toBe(true);
-	});
-
-	const recoverWiki = (repo: string, homeDir?: string) =>
-		recoverDispatched({
-			store,
-			driverFactory: factory(),
-			log: log(),
-			now: clock.now,
-			recordDeadTurnHeads: (turn) => wikiNotes(repo).recordTurn(turn),
-			...(homeDir === undefined ? {} : { homeDir }),
-		});
-
-	test("an interrupted turn that committed reaches the wiki turn notes from its persisted before-HEADs", async () => {
-		const { repo, opRef } = await committedTurn("커밋해줘", false, "feat: 죽은 턴의 커밋");
-		expect(await recoverWiki(repo)).toEqual({ answered: 0, interrupted: 1, continued: 0 });
-		expect(expectOneWikiTurn(repo, opRef, ["feat: 죽은 턴의 커밋"])?.conclusion).toBe(INTERRUPTED_NOTICE);
-		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
-	});
-
-	test("a recovered answer's turn also records its commits, with the answer as the conclusion", async () => {
-		const { repo, opRef } = await committedTurn("ECHO abc", true, "feat: 답한 턴의 커밋");
-		expect(await recoverWiki(repo)).toEqual({ answered: 1, interrupted: 0, continued: 0 });
-		expect(expectOneWikiTurn(repo, opRef, ["feat: 답한 턴의 커밋"])?.conclusion).toBe("ECHO ECHO abc");
-		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
-	});
-
-	test("no HEAD change -> no turn row, but the cursor is still dropped", async () => {
-		const { repo, opRef } = await committedTurn("lost", false);
-		expect(await recoverWiki(repo)).toEqual({ answered: 0, interrupted: 1, continued: 0 });
-		expect(store.listUnsentWikiTurns()).toEqual([]);
-		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
-	});
-
-	test("an unreadable before-HEADs cursor is dropped with a warning and no turn row", async () => {
-		const repo = makeRepo(repos);
-		const { opRef } = await dispatchedTurn("m1", "lost", { finish: false });
-		store.setCursor(`wiki-turn-heads:${opRef}`, "not json");
-		expect(await recoverWiki(repo)).toEqual({ answered: 0, interrupted: 1, continued: 0 });
-		expect(store.listUnsentWikiTurns()).toEqual([]);
-		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
-		expect(logLines.some((line) => line.includes("turn_head_cursor_bad"))).toBe(true);
-	});
-
-	test("a resumed (continued) turn still records its dead turn's commits: the new turn owns only its own range (r57 recovery F2)", async () => {
-		const { repo, opRef } = await committedTurn("긴 작업", false, "feat: 죽은 턴의 커밋");
-		writeCut([{ originKey: ORIGIN, opRef }]);
-		expect(await recoverWiki(repo, dir)).toEqual({ answered: 0, interrupted: 0, continued: 1 });
-		expectOneWikiTurn(repo, opRef, ["feat: 죽은 턴의 커밋"]);
-		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
-	});
-
-	test("an orphan wiki-turn-heads cursor with only settled rows is swept at boot, a live turn's cursor is kept (r57 F-4)", async () => {
-		const repo = makeRepo(repos);
-		const headBefore = git(repo, "rev-parse", "HEAD");
-		const { opRef } = await dispatchedTurn("m1", "살아있는 턴", { finish: false });
-		store.setCursor(`wiki-turn-heads:${opRef}`, JSON.stringify([[repo, headBefore]]));
-		const settledOp = "op-settled";
-		store.setCursor(`wiki-turn-heads:${settledOp}`, JSON.stringify([[repo, headBefore]]));
-		dispatchedRow("settled-1", "끝난 요청", { opRef: settledOp, entryCursor: null }, { threadRef: "t-settled-1" });
-		store.discard("settled-1");
-		// No recorder: flushDeadTurnHeads keeps the live turn's cursor, so only the sweep may drop one.
-		const result = await recoverDispatched({ store, driverFactory: factory(), log: log(), now: clock.now });
-		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
-		expect(store.getCursor(`wiki-turn-heads:${settledOp}`)).toBeUndefined();
-		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeDefined();
-		expect(logLines.some((line) => line.includes("turn_head_orphan_swept"))).toBe(true);
-	});
-
-	/** Dispatches a committing dead turn at `dispatchAt`, recovers it at `recoverAt`; returns its one turn row's day. */
-	async function deadTurnDay(dispatchAt: number, recoverAt: number): Promise<string | undefined> {
-		const restore = clock.now;
-		try {
-			clock.now = () => dispatchAt;
-			const { repo } = await committedTurn("커밋해줘", false, "feat: 죽은 턴의 커밋");
-			clock.now = () => recoverAt;
-			expect(await recoverWiki(repo)).toEqual({ answered: 0, interrupted: 1, continued: 0 });
-			const rows = store.listUnsentWikiTurns();
-			expect(rows).toHaveLength(1);
-			return rows[0]?.day;
-		} finally {
-			clock.now = restore;
-		}
-	}
-
-	test("a dead turn's note is dated at dispatch, not at recovery across midnight", async () => {
-		const dispatchAt = Date.parse("2026-11-30T01:00:00Z"); // 2026-11-30 10:00 KST
-		const recoverAt = Date.parse("2026-12-02T01:00:00Z"); // two days later
-		expect(await deadTurnDay(dispatchAt, recoverAt)).toBe("20261130");
-	});
-
-	test("a dead turn recovered the same day is dated that day", async () => {
-		const dispatchAt = Date.parse("2026-11-30T01:00:00Z"); // 2026-11-30 10:00 KST
-		expect(await deadTurnDay(dispatchAt, dispatchAt)).toBe("20261130");
-	});
-
-	test("a recovered answer with no commits still leaves a turn row", async () => {
-		const longText = `ECHO ${"가".repeat(400)}`;
-		const { repo, opRef } = await committedTurn(longText, true);
-		expect(await recoverWiki(repo)).toEqual({ answered: 1, interrupted: 0, continued: 0 });
-		const rows = store.listUnsentWikiTurns();
-		expect(rows).toHaveLength(1);
-		expect(rows[0]).toMatchObject({ repo: "", opRef });
-		expect(rows[0]?.conclusion).toBe(`ECHO ${longText}`);
 	});
 
 	test("recordInbound persists threadRef and defaults it to the platform message id", () => {

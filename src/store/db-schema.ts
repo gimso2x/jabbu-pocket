@@ -63,8 +63,8 @@ CREATE INDEX IF NOT EXISTS lane_reservations_state ON lane_reservations(state);`
 /**
  * Wiki result notes (`src/wiki`). `wiki_notes`: one row per note `source_id`, a `draft` (collected before a landing
  * removes its worktree and branch) until the note is written, then `sent`: a unit is written once, restarts included.
- * `wiki_turn_notes`: one row per committing conversation turn and repository, kept at the turn's end; the grouping into
- * one note per thread and day is made when the day is over.
+ * `wiki_turn_notes`: conversation turns an older version recorded. Nothing writes it now; the old rows are only pruned
+ * by age (`pruneWikiNotes`).
  */
 const WIKI_NOTES_DDL = `CREATE TABLE IF NOT EXISTS wiki_notes (
 	source_id TEXT PRIMARY KEY,

@@ -15,6 +15,7 @@ import { resolveWorkerTier } from "../src/lanes/worker-tier";
 import { skipExhaustedWorkerTier } from "../src/lanes/worker-tier-quota";
 import { createLogger } from "../src/log";
 import type { LaneModelTiers } from "../src/model-tiers";
+import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { parseUsageResponse, type UsageLimit, type UsageReport, type UsageResponse } from "../src/omp/usage-json";
 import {
@@ -42,7 +43,6 @@ import {
 	withTold,
 } from "../src/ops/quota-pace";
 import { QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker } from "../src/ops/quota-recovery";
-import { executeQuotaReset } from "../src/ops/quota-reset";
 import { redact } from "../src/redact";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
@@ -741,6 +741,29 @@ describe("quota-gate", () => {
 			expect(badMinutes.code).toBe(2);
 		});
 
+		test("quota lift also unblocks the accounts of an agy bot, read by a pool that is already open", async () => {
+			const liveNow = Date.now();
+			const configPath = join(home.dir, "config.json");
+			const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+			writeFileSync(
+				configPath,
+				JSON.stringify({ ...config, agent: "agy", agyAccounts: { dir: join(home.dir, "agy") } }),
+			);
+			const statePath = join(home.dir, "agy-quota-state.json");
+			const daemonPool = new AgyAccountPool({ config: () => undefined, statePath, now: () => liveNow });
+			for (const name of ["Acct1", "acct2", "acct3"]) daemonPool.markExhausted(name, liveNow + 3_600_000);
+
+			const one = await runCliCapture(home.dir, ["quota", "lift", "Acct1"]);
+			expect(one.code).toBe(0);
+			expect(one.stdout).toContain("agy_unblocked accounts=Acct1\n");
+			expect(["Acct1", "acct2", "acct3"].map((name) => daemonPool.isBlocked(name))).toEqual([false, true, true]);
+
+			const all = await runCliCapture(home.dir, ["quota", "lift"]);
+			expect(all.stdout).toContain("agy_unblocked accounts=acct2,acct3\n");
+			expect(["acct2", "acct3"].map((name) => daemonPool.isBlocked(name))).toEqual([false, false]);
+			expect((await runCliCapture(home.dir, ["quota", "lift"])).stdout).toContain("agy_unblocked accounts=none\n");
+		});
+
 		test("quota status lists runtime holds restored from the store cursor", async () => {
 			const tmp = trackedTempDir(tempDirs, "jabbu-quota-runtime-");
 			const liveNow = Date.now();
@@ -833,67 +856,6 @@ describe("quota-gate", () => {
 			} finally {
 				store.close();
 			}
-		});
-
-		test("single-provider reset saves the snapshot and re-polls at once", () => {
-			const tmp = trackedTempDir(tempDirs, "jabbu-quota-reset-");
-			const now = BASE_NOW;
-			const gate = new ProviderQuotaGate();
-			gate.updateFromUsage(usagePayload(report("anthropic", "5h", 0.97)), { holdPct: 95 }, now);
-			expect(gate.hasHolds).toBe(true);
-			const recovery = new QuotaRecoveryTracker();
-			let saved = 0;
-			let polled = 0;
-			let liftsCleared = 0;
-			const result = executeQuotaReset({
-				rawArg: "anthropic",
-				homeDir: tmp,
-				now,
-				isAgy: false,
-				agyPool: undefined,
-				recovery,
-				gate,
-				log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
-				resetSnapshot: () => ({ providers: [], holdCount: 0, liftCount: 0, isAgy: false }),
-				onClearLifts: () => {
-					liftsCleared += 1;
-				},
-				onReleaseEvents: () => {},
-				onSaveSnapshot: () => {
-					saved += 1;
-				},
-				onPollNow: () => {
-					polled += 1;
-				},
-			});
-			expect(result).toContain("게이트 1시간 수동 해제(anthropic)");
-			expect(readQuotaLifts(tmp, now).has("anthropic")).toBe(true);
-			expect(liftsCleared).toBe(1);
-			expect(saved).toBe(1);
-			expect(polled).toBe(1);
-		});
-
-		test("DaemonQuotaGate.resetUsage for one provider re-polls at once, so a recovered provider clears now", async () => {
-			const now = BASE_NOW;
-			const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
-			let usedFraction = 0.97;
-			const daemonQuota = daemonQuotaOf(
-				() => currentConfig,
-				() => now,
-				usageRunner(() => usagePayload(report("anthropic", "5h", usedFraction))),
-			);
-			await daemonQuota.pollNow();
-			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeDefined();
-			expect(readQuotaGateSnapshot(home.dir, now).held.map((entry) => entry.provider)).toEqual(["anthropic"]);
-
-			// The owner resets one provider; usage has since recovered, so the immediate re-poll clears the hold now
-			// instead of up to `pollMinutes` later.
-			usedFraction = 0.35;
-			const result = await daemonQuota.resetUsage("anthropic");
-			expect(result).toContain("게이트 1시간 수동 해제(anthropic)");
-			await daemonQuota.idle();
-			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeUndefined();
-			expect(readQuotaGateSnapshot(home.dir, now).held).toEqual([]);
 		});
 
 		test("quotaGate mode=warn records snapshot and logs without blocking starts, and switches live to hold", async () => {

@@ -459,9 +459,6 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	setThinking = (level: string): Promise<void> => this.#call((c) => c.setThinkingLevel(level));
 
-	setFastMode = (enabled: boolean): Promise<{ enabled: boolean; active: boolean }> =>
-		this.#call((client) => client.setFastMode(enabled));
-
 	setTodos = (phases: TodoPhase[]): Promise<void> => this.#call((c) => c.setTodos(phases)).then(() => undefined);
 
 	compact = (instructions?: string): Promise<OmpCompactResult> =>

@@ -3,14 +3,13 @@ import { dirname, join } from "node:path";
 import type { InboundRow } from "../store/db-rows";
 import { helpCommandText } from "./command-help";
 import { compactCommand } from "./mailbox-compaction-barrier";
-import { handoffCommand } from "./mailbox-handoff";
 import { pickOption } from "./mailbox-helpers";
 import { restartCommand } from "./mailbox-restart";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
 import { clearPresetFailure, clearSessionCreateBudget } from "./mailbox-session-guard";
-import { fastCommand, usageResetCommand } from "./mailbox-settings";
 import { MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { presetCommand } from "./presets";
+import { removedCommandText } from "./removed-commands";
 import { pickResumeSession, recordResumeSnapshot } from "./resume-pick";
 import { listSavedSessions } from "./sessions";
 import { COMMAND_TEXT, type ParsedCommand, parseCommand } from "./types";
@@ -18,22 +17,18 @@ import { COMMAND_TEXT, type ParsedCommand, parseCommand } from "./types";
 /** @public Answer text of a command; throws when omp refuses it (the caller turns that into a `[turn failed]` notice). */
 export async function commandReply(
 	host: MailboxHost,
-	{ kind, arg }: ParsedCommand,
+	command: ParsedCommand,
 	opRef: string,
 	threadRef: string,
 ): Promise<string> {
+	if (command.kind === "removed") return removedCommandText(command.name);
+	const { kind, arg } = command;
 	const busyText = `⏳ 작업 중에는 쓸 수 없습니다. 끝난 뒤 다시 보내거나 \`${COMMAND_TEXT.queue}\`로 확인하세요.`;
 	switch (kind) {
 		case "help":
 			return helpCommandText();
 		case "status":
 			return await host.deps.statusProvider(host.deps.originKey);
-		case "usage":
-			if (host.deps.usageProvider === undefined) return "사용량 집계가 연결되지 않았습니다";
-			return await host.deps.usageProvider(host.deps.originKey);
-		case "distill":
-			if (host.deps.distillProvider === undefined) return "스킬 리뷰가 연결되지 않았습니다";
-			return await host.deps.distillProvider(host.deps.originKey);
 		case "council":
 			return (await host.deps.councilProvider?.(host.deps.originKey, threadRef, arg)) ?? "협의가 연결되지 않았습니다";
 		case "repair":
@@ -52,20 +47,9 @@ export async function commandReply(
 		case "model":
 			if (arg !== "" && host.turn()) return busyText;
 			return await modelCommand(host, arg, threadRef);
-		case "thinking":
-			if (arg !== "" && host.turn()) return busyText;
-			return await thinkingCommand(host, arg, threadRef);
-		case "fast":
-			if (arg !== "" && host.turn()) return busyText;
-			return await fastCommand(host, arg, threadRef);
-		case "usage-reset":
-			return await usageResetCommand(host, arg);
 		case "compact":
 			if (host.turn()) return busyText;
 			return await compactCommand(host, arg, opRef, threadRef);
-		case "handoff":
-			if (host.turn()) return busyText;
-			return await handoffCommand(host, arg);
 		case "resume":
 			if (arg !== "" && host.turn()) return busyText;
 			return await resumeCommand(host, arg, threadRef);
@@ -107,27 +91,6 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	host.deps.log.info("model_set", { origin: host.deps.originKey, model: applied });
 	if (waitingRows(host).length > 0 && host.quotaHoldReason() === undefined) host.requestRedrain();
 	return `🔀 모델을 ${applied}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.`;
-}
-
-export async function thinkingCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
-	const driver = await host.ensureDriver(threadRef);
-	const levels = await driver.thinkingLevels();
-	if (arg === "") {
-		// A wedged child must not turn a read-only listing into a `[turn failed]` notice: unknown thinking, list anyway.
-		const state = await driver.state().catch(() => undefined);
-		return [
-			`현재 thinking: ${state?.configuredThinking === undefined ? (state?.thinking ?? "(알 수 없음)") : `${state.configuredThinking} (실효 ${state.thinking ?? "알 수 없음"})`} · 모델 ${state?.model ?? "?"}`,
-			`가능: ${levels.join(", ")}`,
-			`바꾸기: \`${COMMAND_TEXT.thinking} <수준>\``,
-		].join("\n");
-	}
-	const level = arg.toLowerCase();
-	if (!levels.includes(level)) return `지금 모델은 thinking ${arg}을(를) 지원하지 않습니다. 가능: ${levels.join(", ")}`;
-	await driver.setThinking(level);
-	host.deps.store.setOriginSettings(host.deps.originKey, { thinking: level });
-	clearPresetFailure(host.deps.store, host.deps.originKey, "thinking");
-	host.deps.log.info("thinking_set", { origin: host.deps.originKey, thinking: level });
-	return `🧠 thinking을 ${level}(으)로 바꿨습니다.`;
 }
 
 export async function resumeCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {

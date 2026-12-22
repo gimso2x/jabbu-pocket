@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
@@ -13,14 +13,6 @@ import { MonitorScheduler } from "../src/monitors/scheduler";
 import { isWakeGateOff, runScript } from "../src/monitors/script";
 import { type MonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
 import { clearSecretIndex, indexSecretValue, REDACTED, redact } from "../src/redact";
-import {
-	extractProposals,
-	MAX_PROPOSALS,
-	readSessionDigest,
-	renderSkillFile,
-	type SkillProposal,
-	savePendingProposals,
-} from "../src/review/skills";
 import {
 	APPROVAL_ACTION_PREFIX,
 	ApprovalBroker,
@@ -762,7 +754,7 @@ describe("monitors-approvals.adversarial", () => {
 			const transport = new CardTransport();
 			const timers = new ManualTimers();
 			const broker = makeBroker(transport, timers, opts.now ?? (() => 1_000), opts.store, opts.timeoutMs);
-			const done = broker.request(OWNER_DM, "git push --force", opts.signal);
+			const done = broker.ask(OWNER_DM, "git push --force", { signal: opts.signal });
 			const { ts } = await transport.shown.promise;
 			return { transport, timers, broker, done, ts, id: `${OWNER_DM}:${ts}` };
 		}
@@ -863,7 +855,7 @@ describe("monitors-approvals.adversarial", () => {
 			const transport = new CardTransport();
 			const timers = new ManualTimers();
 			const broker = makeBroker(transport, timers, () => 1_000);
-			expect(await broker.request(OWNER_DM, "rm -rf /", controller.signal)).toBe("denied");
+			expect(await broker.ask(OWNER_DM, "rm -rf /", { signal: controller.signal })).toBe("denied");
 			expect(broker.pendingCount).toBe(0);
 			expect(timers.callbacks.size).toBe(0);
 			const ts = transport.calls.find((c) => c.method === "createMessage")?.id ?? "";
@@ -876,7 +868,7 @@ describe("monitors-approvals.adversarial", () => {
 			transport.failNext.editMessage = [new Error("discord down")];
 			const timers = new ManualTimers();
 			const broker = makeBroker(transport, timers, () => 1_000);
-			expect(await broker.request(OWNER_DM, "deploy")).toBe("denied");
+			expect(await broker.ask(OWNER_DM, "deploy")).toBe("denied");
 			expect(broker.pendingCount).toBe(0);
 			expect(timers.callbacks.size).toBe(0);
 		});
@@ -932,7 +924,7 @@ describe("monitors-approvals.adversarial", () => {
 			const other = new CardTransport();
 			const otherTimers = new ManualTimers();
 			const broker = makeBroker(other, otherTimers, () => 1_000);
-			const pending = broker.request(OWNER_DM, summary);
+			const pending = broker.ask(OWNER_DM, summary);
 			await other.shown.promise;
 			const posted = other.calls.find((c) => c.method === "createMessage");
 			otherTimers.fireAll();
@@ -948,11 +940,10 @@ describe("monitors-approvals.adversarial", () => {
 	});
 });
 
-// A4 adversarial pass: skill review (extractProposals/renderSkillFile/savePending/digest), lane integrity
-// classifier, and the secret value index in redact.ts.
+// A4 adversarial pass: lane integrity classifier and the secret value index in redact.ts.
 // Regression suite: each DEFECT comment names the defect a test once pinned; all are fixed.
 //
-describe("review-integrity-redact.adversarial", () => {
+describe("integrity-redact.adversarial", () => {
 	let dir: string;
 
 	beforeEach(() => {
@@ -963,273 +954,6 @@ describe("review-integrity-redact.adversarial", () => {
 	afterEach(() => {
 		clearSecretIndex();
 		rmSync(dir, { recursive: true, force: true });
-	});
-
-	const item = (over: Partial<Record<string, unknown>> = {}): Record<string, unknown> => ({
-		action: "create",
-		name: "release-checklist",
-		description: "릴리스 전 점검 절차. 배포 직전에 사용.",
-		content: "1. 테스트 실행\n2. 태그",
-		evidence: "이 대화에서 릴리스 절차를 두 번 통과시켰다",
-		checks: [
-			{ situation: "릴리스를 요청할 때", expect: "발동한다" },
-			{ situation: "평소 수정 요청", expect: "발동하지 않는다" },
-		],
-		...over,
-	});
-
-	const arr = (...items: Array<Record<string, unknown>>): string => JSON.stringify(items);
-
-	// ---------------------------------------------------------------------------
-	// extractProposals
-	// ---------------------------------------------------------------------------
-	describe("extractProposals adversarial", () => {
-		test("bracketed prose BEFORE the fenced JSON must not discard the proposals", () => {
-			// DEFECT (src/review/skills.ts:65): start = first "[" or "{" anywhere, so a leading "[결과]" tag (the prompt
-			// itself uses "[스킬 리뷰]"/"[대화]" style) makes JSON.parse fail and every proposal is silently dropped.
-			const answer = `[결과] 제안 1건입니다.\n\`\`\`json\n${arr(item())}\n\`\`\``;
-			expect(extractProposals(answer).map((p) => p.name)).toEqual(["release-checklist"]);
-		});
-
-		test("bracket/brace prose AFTER the JSON must not discard the proposals", () => {
-			// DEFECT (src/review/skills.ts:67-69): end = last "]" or "}" in the whole answer, so trailing prose like
-			// "(위 [1] 참고)" extends the slice past the JSON and the parse fails.
-			const answer = `${arr(item())}\n\n위 제안은 {일반화한 절차} 입니다 [1].`;
-			expect(extractProposals(answer).map((p) => p.name)).toEqual(["release-checklist"]);
-		});
-
-		test("prose + fence mix without brackets works; single object accepted; wrapper object yields nothing", () => {
-			const fenced = `검토 결과입니다.\n\`\`\`json\n${arr(item())}\n\`\`\`\n이상입니다.`;
-			expect(extractProposals(fenced)).toHaveLength(1);
-			expect(extractProposals(JSON.stringify(item()))).toHaveLength(1);
-			// A {"proposals":[...]} wrapper is not understood: documented silent drop (no throw).
-			expect(extractProposals(JSON.stringify({ proposals: [item()] }))).toEqual([]);
-			expect(extractProposals("NO_PROPOSAL.")).toEqual([]);
-			expect(extractProposals("[]")).toEqual([]);
-			expect(extractProposals("][")).toEqual([]);
-			expect(extractProposals("}{")).toEqual([]);
-		});
-
-		test("action: missing defaults to create, but unknown actions must not become create", () => {
-			const noAction = item();
-			delete noAction.action;
-			expect(extractProposals(arr(noAction))[0]?.action).toBe("create");
-			expect(extractProposals(arr(item({ action: "patch" })))[0]?.action).toBe("patch");
-			// DEFECT (src/review/skills.ts:82): everything that is not exactly "patch" is coerced to "create", so a
-			// proposal asking for "delete"/"remove" (or "PATCH") is silently turned into an install of a new skill.
-			const coerced = ["delete", "remove", "overwrite"].filter(
-				(action) => extractProposals(arr(item({ action })))[0]?.action === "create",
-			);
-			expect(coerced).toEqual([]);
-		});
-
-		test("names: traversal, unicode, case, dots, length boundary, embedded control chars", () => {
-			const bad = [
-				"../../etc/passwd",
-				"..",
-				".hidden",
-				"a/b",
-				"a\\b",
-				"revisions",
-				"한글-스킬",
-				"Release",
-				"release checklist",
-				"a\nb",
-				"a\u0000b",
-				"é",
-				"-lead",
-				"x".repeat(65),
-				"",
-			];
-			const accepted = bad.filter((name) => extractProposals(arr(item({ name }))).length > 0);
-			expect(accepted).toEqual([]);
-			const ok = ["x".repeat(64), "a", "0day", "a.b_c-d", "a..b"];
-			expect(ok.filter((name) => extractProposals(arr(item({ name }))).length === 0)).toEqual([]);
-			// Surrounding whitespace is trimmed rather than rejected.
-			expect(extractProposals(arr(item({ name: "  padded\n" })))[0]?.name).toBe("padded");
-		});
-
-		test("description and content size boundaries (trim happens before the limit)", () => {
-			const d = (n: number) => "d".repeat(n);
-			expect(extractProposals(arr(item({ description: d(1024) })))).toHaveLength(1);
-			expect(extractProposals(arr(item({ description: d(1025) })))).toHaveLength(0);
-			// 1030 chars of which 6 are padding trim down to 1024 and are accepted.
-			expect(extractProposals(arr(item({ description: `   ${d(1024)}   ` })))).toHaveLength(1);
-			expect(extractProposals(arr(item({ description: "   \n\t " })))).toHaveLength(0);
-			// 1024 astral chars = 2048 UTF-16 units: counted in units, so rejected (documents unit semantics).
-			expect(extractProposals(arr(item({ description: "😀".repeat(1024) })))).toHaveLength(0);
-			expect(extractProposals(arr(item({ content: "c".repeat(100_000) })))).toHaveLength(1);
-			expect(extractProposals(arr(item({ content: "c".repeat(100_001) })))).toHaveLength(0);
-			expect(extractProposals(arr(item({ content: `${"c".repeat(100_000)}\n\n` })))).toHaveLength(1);
-			expect(extractProposals(arr(item({ content: 5, description: null, name: ["x"] })))).toEqual([]);
-		});
-
-		test("duplicate names are collapsed to one proposal", () => {
-			// DEFECT (src/review/skills.ts:79-92): no de-duplication by name. Two proposals with the same name are both
-			// approved/installed (second overwrites the first) and both counted against MAX_PROPOSALS.
-			const out = extractProposals(
-				arr(item({ content: "first" }), item({ content: "second" }), item({ name: "other", content: "third" })),
-			);
-			expect(out.map((p) => p.name)).toEqual(["release-checklist", "other"]);
-		});
-
-		test("MAX_PROPOSALS applies after filtering invalid entries and keeps order", () => {
-			const entries = [
-				item({ name: "BAD" }),
-				item({ name: "n1" }),
-				item({ name: "n2", description: "" }),
-				item({ name: "n3" }),
-				item({ name: "n4" }),
-				item({ name: "n5" }),
-			];
-			expect(extractProposals(arr(...entries)).map((p) => p.name)).toEqual(["n1", "n3", "n4"]);
-			expect(MAX_PROPOSALS).toBe(3);
-		});
-
-		test("an indexed secret is rejected from the description alone, from content alone, and split by formatting", () => {
-			const secret = ["Zq8LmN4vTr2X", "cBw7YpH3sKd9"].join(""); // runtime-assembled: keeps gitleaks quiet, same value
-			expect(indexSecretValue(secret)).toBe(true);
-			expect(extractProposals(arr(item({ description: `사용법: 키는 ${secret}` })))).toEqual([]);
-			expect(extractProposals(arr(item({ content: `export KEY=${secret}` })))).toEqual([]);
-			const split = `${secret.slice(0, 10)} ${secret.slice(10)}`;
-			expect(extractProposals(arr(item({ description: split })))).toEqual([]);
-			// JSON \u escapes decode before the check.
-			const escaped = secret.replace(/^Zq8/, "\\u005aq8");
-			expect(extractProposals(`[{"name":"a","description":"k ${escaped}","content":"x"}]`)).toEqual([]);
-			// Clean proposals still pass with the index populated.
-			expect(extractProposals(arr(item()))).toHaveLength(1);
-		});
-
-		test("an indexed secret smuggled through the NAME field is rejected", () => {
-			// DEFECT (src/review/skills.ts:90): only description+content go through redact(); `name` (allowed [a-z0-9._-],
-			// 64 chars) is not checked, yet it lands in the pending filename, the approval text and the skills dir.
-			const secret = ["9f86d081884c7d65", "9a2feaa0c55ad015"].join(""); // runtime-assembled: keeps gitleaks quiet, same value
-			expect(indexSecretValue(secret)).toBe(true);
-			expect(extractProposals(arr(item({ name: secret })))).toEqual([]);
-		});
-	});
-
-	// ---------------------------------------------------------------------------
-	// renderSkillFile / savePendingProposals / readSessionDigest
-	// ---------------------------------------------------------------------------
-	function frontmatter(file: string): string {
-		const match = /^---\n([\s\S]*?)\n---\n/.exec(file);
-		if (match === null) throw new Error("no frontmatter");
-		return match[1] ?? "";
-	}
-
-	function proposal(over: Partial<SkillProposal> = {}): SkillProposal {
-		return {
-			action: "create",
-			name: "demo",
-			description: "desc",
-			content: "body",
-			evidence: "이 대화에서 통한 근거",
-			checks: [
-				{ situation: "s1", expect: "e1" },
-				{ situation: "s2", expect: "e2" },
-			],
-			...over,
-		};
-	}
-
-	describe("renderSkillFile adversarial", () => {
-		test("description cannot break out of the frontmatter via any line break or ---", () => {
-			// DEFECT (src/review/skills.ts:98): only "\n" is replaced. "\r", U+2028/U+2029 and U+0085 survive and are line
-			// breaks to YAML/other frontmatter readers, so `description: a\r---\rinjected: 1` escapes the block.
-			const breaks = ["\r", "\u2028", "\u2029", "\u0085", "\r\n", "\n"];
-			const leaked: string[] = [];
-			for (const br of breaks) {
-				const file = renderSkillFile(proposal({ description: `legit${br}---${br}injected: true${br}name: evil` }));
-				const lines = file.split(/\r\n|[\r\u2028\u2029\u0085]|\n/);
-				// Expected head: ---, name, description, --- ; a break surviving in the description adds lines before the
-				// closing ---. The appended adoption-check section only adds lines after it.
-				const close = lines.indexOf("---", 1);
-				if (close !== 3) leaked.push(JSON.stringify(br));
-			}
-			expect(leaked).toEqual([]);
-		});
-
-		test("newline injection with '\\n---\\n' stays inside a single description line", () => {
-			const file = renderSkillFile(proposal({ description: "a\n---\nname: evil\n---\nmore" }));
-			expect(frontmatter(file).split("\n")).toHaveLength(2);
-			// The body keeps its place; the adoption-check section follows it, never between frontmatter and body.
-			expect(file).toContain("---\n\nbody\n\n## 채택 검증");
-		});
-
-		test("rendered frontmatter parses back to the same name/description (YAML-special descriptions)", () => {
-			// DEFECT (src/review/skills.ts:98): the description is emitted as a plain YAML scalar with no quoting. The prompt
-			// asks the model for "무엇을 하는 스킬인지 + 언제 쓰는지", so ": " / leading "[" / " #" are routine and break parsing.
-			const descriptions = [
-				"배포 점검: 릴리스 전에 사용",
-				"[draft] release helper",
-				"use when #release is near",
-				"*important* steps",
-				"> folded?",
-				"- dash start",
-				"'quoted' start",
-				"@at-sign",
-			];
-			const broken: string[] = [];
-			for (const description of descriptions) {
-				try {
-					const parsed = Bun.YAML.parse(frontmatter(renderSkillFile(proposal({ description })))) as {
-						name?: unknown;
-						description?: unknown;
-					};
-					if (parsed.description !== description) broken.push(description);
-				} catch {
-					broken.push(description);
-				}
-			}
-			expect(broken).toEqual([]);
-		});
-
-		test("names that YAML reads as non-strings (null/true/numbers) round-trip as strings", () => {
-			// DEFECT (src/review/skills.ts:31,98): NAME_PATTERN admits "null", "true", "123", "1.5", "0x1f" which an unquoted
-			// frontmatter turns into null/bool/number, so the installed skill has no usable string name.
-			const names = ["null", "true", "no", "123", "1.5", "0x1f", "1e3"];
-			const wrong: string[] = [];
-			for (const name of names) {
-				expect(extractProposals(arr(item({ name }))).map((p) => p.name)).toEqual([name]);
-				const parsed = Bun.YAML.parse(frontmatter(renderSkillFile(proposal({ name })))) as { name?: unknown };
-				if (parsed.name !== name) wrong.push(name);
-			}
-			expect(wrong).toEqual([]);
-		});
-	});
-
-	describe("skill persistence adversarial", () => {
-		test("two proposals with the same name do not overwrite each other's pending file", () => {
-			// DEFECT (src/review/skills.ts:170-172): file name is `<stamp>-<name>.json`, so same-name proposals in one batch
-			// collide and the second silently replaces the first while two identical paths are returned.
-			const paths = savePendingProposals(
-				dir,
-				[proposal({ name: "same", content: "first" }), proposal({ name: "same", content: "second" })],
-				Date.UTC(2026, 9, 24, 1, 2, 3, 456),
-			);
-			expect(new Set(paths).size).toBe(2);
-			expect(readdirSync(join(dir, "skills-pending"))).toHaveLength(2);
-		});
-
-		test("readSessionDigest never emits lone surrogates when it truncates astral text", async () => {
-			// DEFECT (src/review/skills.ts:213,217): `text.slice(0, perMessage)` and `digest.slice(-totalCap)` cut by UTF-16
-			// units, so an emoji can be split and the digest handed to the child (JSON-encoded) carries a lone surrogate.
-			const rows = [
-				{ message: { role: "user", content: "😀😀😀😀😀😀" } },
-				{ message: { role: "assistant", content: [{ type: "text", text: "😀".repeat(40) }] } },
-			];
-			writeFileSync(join(dir, "s.jsonl"), `${rows.map((r) => JSON.stringify(r)).join("\n")}\n{"torn":`);
-			for (const [perMessage, totalCap] of [
-				[5, 12_000],
-				[7, 12_000],
-				[800, 11],
-				[800, 12],
-			] as const) {
-				const digest = await readSessionDigest(dir, 24, perMessage, totalCap);
-				expect(digest.isWellFormed()).toBe(true);
-			}
-		});
 	});
 
 	// ---------------------------------------------------------------------------
@@ -1421,7 +1145,7 @@ describe("review-integrity-redact.adversarial", () => {
 		test("indexing does not corrupt ordinary text, including this very source file", () => {
 			indexSecretValue(TOKEN);
 			// Source files that mention token shapes (xapp-, sk-) are masked by the pattern layer by design; use ones that don't.
-			const corpus = ["src/lanes/integrity.ts", "src/review/skills.ts"]
+			const corpus = ["src/lanes/integrity.ts", "src/review/skill-io.ts"]
 				.map((file) => readFileSync(join(import.meta.dir, "..", file), "utf8"))
 				.join("\n");
 			expect(redact(corpus)).toBe(corpus);

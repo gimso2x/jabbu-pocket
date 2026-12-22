@@ -2501,7 +2501,7 @@ describe("discord-adapter", () => {
 
 		test("a channel-origin answer (a root command) still replies in the channel", async () => {
 			// A root command never opened a thread, but its inbound is recorded: the ledger knows the id, yet the 404
-			// means not-yet-created, not deleted (the AC-5 shape: `!thinking` at a channel root).
+			// means not-yet-created, not deleted (the AC-5 shape: `!model` at a channel root).
 			seedKnownThread(`discord/ch/${CH}`);
 			expectChannelReply(await deliverOnce(`discord/ch/${CH}`));
 		});
