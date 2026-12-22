@@ -662,8 +662,9 @@ describe("standby child through the driver factory and the daemon", () => {
 			const { ask } = await startDaemon();
 			const pid = lastPid();
 			killIfAlive(pid);
-			await ask("hello", lastPid);
-			expect(lastPid()).not.toBe(pid);
+			// The next standby child may start before the answer, so the last spawn is not always the one that answers.
+			await ask("hello", () => omp.spawns[1]?.pid);
+			expect(omp.spawns[1]?.pid).not.toBe(pid);
 			expect(budget()).toBe(0);
 		});
 
