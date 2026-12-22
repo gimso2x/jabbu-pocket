@@ -7,6 +7,7 @@
  *   file <worktree-relative path> [sha256=<hex>] [json:.a.b=<json value>]
  */
 import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import { redactThenClip } from "../redact";
 import { failedCommandDetail, hasNonFiniteNumber, signalTail, testRegexBounded, verifyJsonField } from "./signal-eval";
 import { CHECK_OPEN, closingBracket, skipString, trailingCheckOpen, unescapedQuotes } from "./signal-scan";
@@ -195,11 +196,81 @@ function readOptions(s: string, from: number, kind: string, allowed: (key: strin
 	return options;
 }
 
+const SHELL_WRAPPERS = new Set(["sh", "bash", "zsh", "dash"]);
+const SHELL_COMMAND_FLAG = /^-[a-zA-Z]*c[a-zA-Z]*$/;
+const MAKE_IGNORE_FLAG = /^-[a-zA-Z]*i[a-zA-Z]*$/;
+const INFO_ONLY_FLAGS = new Set([
+	"--help",
+	"-h",
+	"--version",
+	"--collect-only",
+	"--co",
+	"--list",
+	"--list-tests",
+	"--listTests",
+	"--setup-only",
+	"--setup-plan",
+	"--print-config",
+	"--showConfig",
+	"--show-config",
+	"--no-run",
+	"--notest",
+]);
+const UNPROVING_FLAGS = new Set([
+	"--exit-zero",
+	"--ignore-errors",
+	"--passWithNoTests",
+	"--pass-with-no-tests",
+	"--suppress-no-test-exit-code",
+	"--if-present",
+	"--fix",
+	"--unsafe-fixes",
+	"--watch",
+	"--install-types",
+]);
+
+/** Refusal reason when `argv` is a direct shell wrapper (`-c`/`-lc`) or uses info-only, error-ignoring, or mutating flags that make exit 0 unproven. */
+export function unprovingCommandReason(argv: readonly string[]): string | undefined {
+	const cmd = basename(argv[0] ?? "").toLowerCase();
+	const sep = argv.indexOf("--", 1);
+	const flags = sep === -1 ? argv.slice(1) : argv.slice(1, sep);
+	if (SHELL_WRAPPERS.has(cmd)) {
+		const flag = flags.find((arg) => SHELL_COMMAND_FLAG.test(arg));
+		if (flag !== undefined) {
+			return `쉘 래퍼(${cmd} ${flag})는 [check: command]에 쓸 수 없습니다 — 실행할 명령을 argv 배열로 직접 적으세요`;
+		}
+	}
+	for (const arg of flags) {
+		const flagName = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+		if (INFO_ONLY_FLAGS.has(flagName)) {
+			return `정보 전용 플래그(${flagName})는 [check: command] 검증에 쓸 수 없습니다`;
+		}
+		if (UNPROVING_FLAGS.has(flagName)) {
+			return `실패 무시·변조 플래그(${flagName})는 [check: command] 검증에 쓸 수 없습니다`;
+		}
+		if (cmd === "make" && MAKE_IGNORE_FLAG.test(arg)) {
+			return `실패 무시 플래그(make ${arg})는 [check: command] 검증에 쓸 수 없습니다`;
+		}
+		if (cmd === "biome" && (flagName === "--write" || flagName === "--unsafe")) {
+			return `파일 변조 플래그(biome ${flagName})는 [check: command] 검증에 쓸 수 없습니다`;
+		}
+	}
+	if (cmd === "ruff" && flags.includes("format")) {
+		const flagNames = flags.map((arg) => (arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg));
+		if (!flagNames.includes("--check") && !flagNames.includes("--diff")) {
+			return "ruff format은 --check 또는 --diff 없이 [check: command] 검증에 쓸 수 없습니다";
+		}
+	}
+	return undefined;
+}
+
 function parseCommand(s: string, at: number): Signal {
 	if (s[at] !== "[") throw new SignalSyntaxError('command는 JSON argv 배열을 받습니다(예: command ["bun","test"])');
 	const { value, end } = readValue(s, at);
 	if (!Array.isArray(value) || value.length === 0 || !value.every((arg) => typeof arg === "string" && arg !== ""))
 		throw new SignalSyntaxError("command argv는 비어 있지 않은 문자열 배열이어야 합니다");
+	const unproving = unprovingCommandReason(value as string[]);
+	if (unproving !== undefined) throw new SignalSyntaxError(unproving);
 	const stdout = readOptions(s, end, "command", (key) => key === "stdout")[0];
 	if (stdout === undefined) return { kind: "command", argv: value as string[] };
 	if (stdout.op !== "~" || typeof stdout.value !== "string" || stdout.value === "")

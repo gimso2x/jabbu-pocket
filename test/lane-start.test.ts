@@ -714,7 +714,7 @@ describe("lane-qa-j", () => {
 			const repo = makeRepo(repos);
 			const known = new Map<string, SignalCheck>();
 			const run = await runWorktreeChecks(createLaneHostOps(), repo, () => known, [
-				{ id: "AC-1", signal: 'command ["sh","-c","echo x > made-by-check.txt"]' },
+				{ id: "AC-1", signal: 'command ["bun","-e","require(\\"node:fs\\").writeFileSync(\\"made-by-check.txt\\",\\"x\\")"]' },
 			]);
 			expect("deferred" in run).toBe(true);
 			if ("deferred" in run) expect(run.deferred).toContain("worktree");
@@ -724,7 +724,7 @@ describe("lane-qa-j", () => {
 		test("a tail-anchored stdout regex sees the end of an output larger than 64KB (54)", async () => {
 			const repo = makeRepo(repos);
 			const ops = createLaneHostOps();
-			const result = await runSignal('command ["sh","-c","yes line | head -c 200000; echo END"] stdout~"END\\\\s*$"', {
+			const result = await runSignal('command ["bun","-e","process.stdout.write(\\"line\\\\n\\".repeat(40000)+\\"END\\\\n\\")"] stdout~"END\\\\s*$"', {
 				runCheck: (argv) => ops.runCheck({ worktree: repo, argv, timeoutMs: 20_000 }),
 				readBytes: async () => undefined,
 			});

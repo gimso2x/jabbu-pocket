@@ -18,10 +18,10 @@ import {
 } from "./helpers/lane-harness";
 import { within } from "./helpers/within";
 
-const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
-const CHECK_B = 'b.txt가 있다 [check: command ["sh","-c","test -f b.txt"]]';
-const SLOW_ARGV = ["sh", "-c", "exit 0 # slow"];
-const CHECK_SLOW = 'bun test가 통과한다 [check: command ["sh","-c","exit 0 # slow"]]';
+const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
+const CHECK_B = 'b.txt가 있다 [check: command ["test","-f","b.txt"]]';
+const SLOW_ARGV = ["test", "-n", "slow"];
+const CHECK_SLOW = 'bun test가 통과한다 [check: command ["test","-n","slow"]]';
 
 let home: TestHome;
 let repos: string[];
@@ -118,8 +118,8 @@ describe("a lane claim re-runs the acceptance checks in its worktree (AC-4)", ()
 		const closed = h.store.getLane(lane.name);
 		expect(closed?.status).toBe("closed");
 		expect(rec.calls.map((call) => call.argv)).toEqual([
-			["sh", "-c", "test -f a.txt"],
-			["sh", "-c", "test -f b.txt"],
+			["test", "-f", "a.txt"],
+			["test", "-f", "b.txt"],
 		]);
 		expect(rec.calls.every((call) => call.worktree === lane.meta.worktree)).toBe(true);
 		expect(rec.maxInFlight()).toBe(1);
@@ -371,8 +371,8 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 		expect(closed?.meta.checks).toEqual({
 			head: sha,
 			results: [
-				{ id: "AC-1", signal: 'command ["sh","-c","test -f a.txt"]', ok: true, detail: "exit 0" },
-				{ id: "AC-2", signal: 'command ["sh","-c","exit 0 # slow"]', ok: true, detail: "exit 0" },
+				{ id: "AC-1", signal: 'command ["test","-f","a.txt"]', ok: true, detail: "exit 0" },
+				{ id: "AC-2", signal: 'command ["test","-n","slow"]', ok: true, detail: "exit 0" },
 			],
 			runtime: { head: sha, omp: "unknown", source: "unknown", os: process.platform, arch: process.arch },
 		});
@@ -393,7 +393,7 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 		await h.settle();
 		expect(host.slowRuns()).toBe(2);
 		expect(asked.asked).toEqual([
-			`레인 ${lane.name} 재실행 검사 확인 불가(900초 초과 2회) — 승인하면 이 검사 없이 닫습니다.\n- check AC-1: command ["sh","-c","exit 0 # slow"]`,
+			`레인 ${lane.name} 재실행 검사 확인 불가(900초 초과 2회) — 승인하면 이 검사 없이 닫습니다.\n- check AC-1: command ["test","-n","slow"]`,
 		]);
 		const closed = h.store.getLane(lane.name);
 		expect(closed?.status).toBe("closed");

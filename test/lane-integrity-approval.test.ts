@@ -26,8 +26,8 @@ describe("lane-integrity-approval", () => {
 	/** What a lane card asks the approval surface. */
 	type ApprovalRequest = Parameters<NonNullable<LaneManagerDeps["requestApproval"]>>[0];
 
-	const CHECK_SLOW = 'bun test가 통과한다 [check: command ["sh","-c","exit 0 # slow"]]';
-	const SLOW = "exit 0 # slow";
+	const CHECK_SLOW = 'bun test가 통과한다 [check: command ["test","-n","slow"]]';
+	const SLOW = "slow";
 
 	let home: TestHome;
 	let repos: string[];

@@ -623,7 +623,7 @@ describe("lane-land", () => {
 	});
 
 	describe("lane scope and leftovers", () => {
-		const CHECK_IN = 'src/lanes/in.ts가 있다 [check: command ["sh","-c","test -f src/lanes/in.ts"]]';
+		const CHECK_IN = 'src/lanes/in.ts가 있다 [check: command ["test","-f","src/lanes/in.ts"]]';
 
 		/** Writes `files` (repository-relative, directories made) in `dir` and commits them; returns the new HEAD. */
 		function commitPaths(dir: string, files: string[]): string {

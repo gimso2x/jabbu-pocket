@@ -290,14 +290,14 @@ describe("lane-land", () => {
 		});
 
 		test("a lane closed past timed-out checks (확인 불가 승인): never auto-merged; the card asks with the ⚠️ and ⏳ lines", async () => {
-			const slow = 'bun test [check: command ["sh","-c","exit 0 # slow"]]';
+			const slow = 'bun test [check: command ["test","-n","slow"]]';
 			const real = createLaneHostOps();
 			const { repo, counted, h } = autoLandHarness({
 				requestApproval: async () => "approved" as const,
 				hostOps: {
 					...real,
 					runCheck: async (input) =>
-						input.argv.at(-1) === "exit 0 # slow" ? { code: null, output: "", timedOut: true } : real.runCheck(input),
+						input.argv.at(-1) === "slow" ? { code: null, output: "", timedOut: true } : real.runCheck(input),
 				},
 			});
 			const started = await startLandLane(h, repo, { acceptance: [CHECK_A, slow] });

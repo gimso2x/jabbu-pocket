@@ -26,7 +26,7 @@ describe("lane-after-queue", () => {
 	// lane tick reads the prerequisite lanes again and posts a start card once all have landed; the owner starts or cancels.
 
 	const signal = new AbortController().signal;
-	const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
+	const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
 
 	type Post = Extract<FakeDiscordCall, { method: "createMessage" }>;
 
@@ -184,7 +184,7 @@ describe("lane-after-queue", () => {
 		test("rejects a secret inside a [check:] block at reservation time", async () => {
 			const a = await lane("first");
 			const ghp = `ghp_${"a1B2c3D4".repeat(4)}abcd`;
-			const leaky = `ok [check: command ["sh","-c","echo ${ghp}"]]`;
+			const leaky = `ok [check: command ["echo","${ghp}"]]`;
 			await expect(reserve(a, ["first"], { acceptance: [leaky] })).rejects.toThrow(LaneInputError);
 		});
 

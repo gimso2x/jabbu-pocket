@@ -592,7 +592,7 @@ describe("gate-slots", () => {
 
 	const REVIEW_MODEL = "test/reviewer";
 	const QA_MODEL = "zai/test-qa:high";
-	const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
+	const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
 	const CLEAR = "스펙 충족\nCONFIDENCE: 0.90\nVERDICT: CLEAR";
 	const NO_VERDICT = "확인함\n문제는 없어 보인다";
 	const PASS: RunProcessResult = {
