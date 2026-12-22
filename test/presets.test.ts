@@ -300,6 +300,23 @@ describe("presets", () => {
 			expect(stopped).toBe(2);
 		});
 
+		test("without `presets` a reset still clears what the chat pinned; a name is refused and clears nothing", async () => {
+			dir = tempDir("jabbu-presets-cmd3-");
+			store = openBotStore(join(dir, "jabbu.db"), clock);
+			store.ensureOrigin(CHANNEL, join(dir, "sessions"));
+			store.setOriginSettings(CHANNEL, { thinking: "low" });
+			stopped = 0;
+			lines = [];
+
+			expect(await presetCommand(hostOf(undefined), "claude")).toContain("프리셋이 설정되어 있지 않습니다");
+			expect(store.getOrigin(CHANNEL)?.thinking).toBe("low");
+			expect(stopped).toBe(0);
+
+			expect(await presetCommand(hostOf(undefined), "기본")).toContain("프리셋을 해제했습니다");
+			expect(store.getOrigin(CHANNEL)?.thinking).toBeNull();
+			expect(stopped).toBe(1);
+		});
+
 		test("an unknown or ambiguous name changes nothing", async () => {
 			dir = tempDir("jabbu-presets-cmd2-");
 			store = openBotStore(join(dir, "jabbu.db"), clock);

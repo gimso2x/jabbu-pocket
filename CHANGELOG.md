@@ -7,7 +7,7 @@
 - 파일 올리기 오거부: 하드링크된 파일(bun·pnpm이 설치한 파일 등)을 올릴 때 보호 폴더 하나에 파일이 2,000개를 넘으면 무엇이든 "보호 폴더 파일의 하드링크"라며 거부했습니다. 한도를 20,000개로 올렸고, 그래도 넘으면 "파일이 너무 많아 확인할 수 없다"는 별도 문구로 거부합니다. 그림 안내도 디스코드에서 미리 보이지 않는 mermaid·SVG·HTML 대신 PNG 먼저(못 만들면 HTML)로 바꿨습니다.
 
 - 안 쓰는 CLI 명령 제거: `omp update`·`omp status`, `brief`, `skillmap`을 지웠습니다. 전역 omp는 omp 자체 업데이트로 올리고 `omp trial`로 확인합니다. 아침 브리핑 정기 발송(`morningBrief`)과 데몬이 하루에 한 번 만드는 `skill-map.md`는 그대로입니다.
-- 안 쓰는 채팅 명령 제거: `!distill`·`!handoff`·`!usage`·`!usage-reset`·`!thinking`·`!fast`를 지웠습니다. 치면 모델로 보내지 않고 대신할 방법을 한 줄로 답합니다. 인자 없는 `!model`은 드롭다운 카드 대신 모델 목록을 글로 답하고, 예전 카드의 버튼을 누르면 만료 안내가 나옵니다. `!fast`로 켜 둔 값은 더 적용하지 않습니다. 업데이트 전에 `!handoff`로 남긴 맥락은 다음 턴에 그대로 실립니다.
+- 안 쓰는 채팅 명령 제거: `!distill`·`!handoff`·`!usage`·`!usage-reset`·`!thinking`·`!fast`를 지웠습니다. 치면 모델로 보내지 않고 대신할 방법을 한 줄로 답합니다. 인자 없는 `!model`은 드롭다운 카드 대신 모델 목록을 글로 답하고, 예전 카드의 버튼을 누르면 만료 안내가 나옵니다. `!fast`로 켜 둔 값은 더 적용하지 않습니다. `!thinking`으로 고정해 둔 값은 남으며, 고정한 채널·스레드에서 `!preset 기본`을 치면 `presets` 설정이 없어도 풀립니다. 업데이트 전에 `!handoff`로 남긴 맥락은 다음 턴에 그대로 실립니다.
 - 스킬 리뷰·개선 후보 카드 제거: `jabbu-pocket skills rollback`, 데몬의 개선 후보 승인 카드, 주간 수선 초안, 스킬 설치 기록을 지웠습니다. 데몬은 `candidates.jsonl`을 접어 크기를 줄이는 일과 끝난 실험의 월별 보관만 합니다.
 - 레인 실행 QA 제거: `taskAutoLand.qa`와 원격 QA(`dispatchPool.qaOffload`·`qaFallbackLocal`)를 지웠습니다. 자동 머지 전 확인은 독립 리뷰(`taskAutoLand.review`)로 합니다. `taskAutoLand.qa`가 남아 있으면 QA 없이 머지하지 않도록 `taskAutoLand` 전체를 무시해 자동 머지가 꺼집니다. 계속 쓰려면 `qa`를 지우세요. `lanes.land.*.remotes`와 `dispatchHosts.*.repos`는 형식만 검사하고 이제 쓰는 곳이 없습니다.
 - 포럼형 레인 제거: `channels.discord.laneForumId`를 지웠습니다. 레인은 채널의 `🔄` 루트 글과 스레드에서만 열립니다.
