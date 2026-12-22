@@ -68,7 +68,7 @@ describe("install-script", () => {
 				stdout: "pipe",
 				stderr: "pipe",
 			});
-			return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+			return { code: r.exitCode ?? -1, out: r.stdout.toString(), err: r.stderr.toString() };
 		}
 
 		test("installs the newest stable tag (no pre-release) on main, then bun install and bun link", () => {

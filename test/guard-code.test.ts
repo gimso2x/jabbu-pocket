@@ -207,7 +207,11 @@ describe.skipIf(process.platform === "win32")("integrity-block-comment", () => {
 			const { dir, base, head } = scenario("p");
 			const collected = await collectLaneDiff(dir, { baseSha: base }, head, async (args) => {
 				const real = Bun.spawnSync(["git", ...args]);
-				return { code: args.includes("show") ? 128 : real.exitCode, stdout: real.stdout.toString(), stderr: "" };
+				return {
+					code: args.includes("show") ? 128 : (real.exitCode ?? -1),
+					stdout: real.stdout.toString(),
+					stderr: "",
+				};
 			});
 			expect(collected.oldBlockAt).toBeUndefined();
 			expect(await laneGuardRefusals(dir, base, head, async () => collected)).toHaveLength(1);

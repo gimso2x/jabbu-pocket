@@ -8,7 +8,7 @@
 One bot for chat, approvals, delegation, monitors and self-diagnosis
 
 [![License](https://img.shields.io/badge/license-MIT-white?style=flat-square&labelColor=black)](LICENSE)
-[![Bun](https://img.shields.io/badge/bun-1.4.4%2B-f9f1e1?style=flat-square&labelColor=black&logo=bun)](https://bun.sh)
+[![Bun](https://img.shields.io/badge/bun-1.5.0%2B-f9f1e1?style=flat-square&labelColor=black&logo=bun)](https://bun.sh)
 [![Agent](https://img.shields.io/badge/agent-omp%20%7C%20agy-58a6ff?style=flat-square&labelColor=black)](docs/usage.md#대화-에이전트-고르기)
 [![Discord](https://img.shields.io/badge/Discord-Gateway-5865F2?style=flat-square&labelColor=black&logo=discord)](https://discord.com/developers/docs/events/gateway)
 
@@ -38,7 +38,7 @@ This is an illustration; the bot itself answers in Korean. The approval wait (30
 
 ## Quick start
 
-**Requirements:** Linux with a systemd user session (otherwise see [Hosts without systemd](docs/install.md#systemd-없는-호스트)), `git`, `curl`, [Bun](https://bun.sh) 1.4.4 or later, `~/.bun/bin` on `PATH`, and the right to create and invite a Discord bot ([Requirements](docs/install.md#요구-사항)). Only three steps need your hands: `omp login` (1), creating the bot (3) and pasting the token (4). To leave the installation to an AI agent, use the prompt under [Let an AI agent install it](docs/install.md#ai-에이전트에게-설치-맡기기).
+**Requirements:** Linux with a systemd user session (otherwise see [Hosts without systemd](docs/install.md#systemd-없는-호스트)), `git`, `curl`, [Bun](https://bun.sh) 1.5.0 or later, `~/.bun/bin` on `PATH`, and the right to create and invite a Discord bot ([Requirements](docs/install.md#요구-사항)). Only three steps need your hands: `omp login` (1), creating the bot (3) and pasting the token (4). To leave the installation to an AI agent, use the prompt under [Let an AI agent install it](docs/install.md#ai-에이전트에게-설치-맡기기).
 
 **0. From a bare terminal** (Debian/Ubuntu. The bun installer needs `unzip`, and `~/.bun/bin` is not on `PATH` yet in the shell you installed from)
 
