@@ -19,6 +19,8 @@ const FAILURE_TAILS: Record<FailureKind, string> = {
 		"첨부 이미지·파일 크기나 개수가 공급자 한도를 넘었습니다. 첨부를 줄이거나 `!compact`(또는 `!new`) 뒤 다시 보내 주세요",
 	model_rejected: "설정한 모델을 공급자가 거부했습니다. `!model`로 다른 모델로 바꾼 뒤 다시 보내 주세요",
 	tool_history_rejected: "세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `!new`로 새 세션을 연 뒤 다시 보내 주세요",
+	provider_refusal:
+		"공급자 거절 또는 콘텐츠 필터로 중단됐습니다. 이미 끝난 작업을 확인한 뒤 `!new`로 새 세션을 열어 필요한 요청만 다시 보내 주세요(자동 재전송 안 함)",
 	transient: "다시 보내 주세요",
 	omp_silent_exit: "omp가 오류 출력 없이 스스로 끝났습니다. 다시 보내 주세요",
 	stuck_loop: "같은 도구 호출이 반복돼 턴을 멈췄습니다. 지시를 바꿔 다시 보내 주세요",

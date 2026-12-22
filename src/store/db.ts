@@ -206,7 +206,13 @@ export interface InboundConflict {
 }
 
 /** A turn closed as failed: the dialog line it answers and the notice the owner gets instead. */
-type FailureInput = { originKey: string; opRef: string; threadRef: string; notice: string };
+type FailureInput = {
+	originKey: string;
+	opRef: string;
+	threadRef: string;
+	notice: string;
+	toolsMayHaveRun?: boolean;
+};
 
 /** Where owner notices go when nothing else names a conversation (`Store.ownerHome()`). */
 interface OwnerHome {
@@ -1309,7 +1315,8 @@ export class Store {
 			const eventIds = this.monitorEventsOfOp(input.originKey, input.opRef);
 			this.closeDispatched(input.originKey, input.opRef, "failed_notified", reason);
 			let notice: DeliveryRow | undefined;
-			for (const eventId of eventIds) notice = this.failMonitorEvent(eventId, input.notice) ?? notice;
+			const failOpts = input.toolsMayHaveRun ? { toolsMayHaveRun: true } : {};
+			for (const eventId of eventIds) notice = this.failMonitorEvent(eventId, input.notice, failOpts) ?? notice;
 			return notice;
 		})();
 	}
@@ -1341,7 +1348,11 @@ export class Store {
 	 * Counts one failed attempt; the final failure (retries spent, or the first one with `retry: false`) posts a single
 	 * notice to the owner DM.
 	 */
-	failMonitorEvent(eventId: number, error: string, options: { retry?: boolean } = {}): DeliveryRow | undefined {
+	failMonitorEvent(
+		eventId: number,
+		error: string,
+		options: { retry?: boolean; toolsMayHaveRun?: boolean } = {},
+	): DeliveryRow | undefined {
 		return this.db.transaction(() => {
 			const settled = this.settlement.settleFailed(eventId, error, options);
 			if (!settled?.terminal) return undefined;
@@ -1357,6 +1368,7 @@ export class Store {
 			const incident = this.settlement.recordMonitorIncident(settled.event.monitorId, incidentError, this.clock.now());
 			if (!incident.notify) return undefined;
 			const reason = error.replace(/^\[(?:turn|command) failed\]\s*/, "").replace(/\s+—.*$/, "");
+			const toolNote = options.toolsMayHaveRun === true ? " · 도구 실행 후 실패로 자동 재시도 생략" : "";
 			const repeat = incident.count > 1 ? ` · 반복 ${incident.count}회차` : "";
 			// Another monitor already alerting on this error folds in: one notice names every affected monitor.
 			// The first monitor is the notice's origin; folded ones are named in its op ref.
@@ -1372,7 +1384,7 @@ export class Store {
 			return this.insertDelivery(
 				{ ...target, threadRef },
 				0,
-				`⏰ ${settled.monitorName}\n⚠️ 모니터 실행이 ${settled.event.attempts}번 실패해 재시도를 멈췄습니다 (failed_no_retry${repeat}): ${reason}`,
+				`⏰ ${settled.monitorName}\n⚠️ 모니터 실행이 ${settled.event.attempts}번 실패해 재시도를 멈췄습니다 (failed_no_retry${repeat}): ${reason}${toolNote}`,
 			);
 		})();
 	}

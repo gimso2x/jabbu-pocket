@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { OriginMailbox } from "../src/core/mailbox";
+import { sessionDirFor } from "../src/core/origin";
 import { monitorOrigin } from "../src/core/origin-prefixes";
 import { createLogger, type Logger } from "../src/log";
 import type { MonitorEventRow, MonitorRow } from "../src/monitors/ledger";
 import { turnWarningNotice } from "../src/monitors/monitor-warning";
+import { monitorRetryDelayMs } from "../src/monitors/retry-policy";
 import { MonitorScheduler } from "../src/monitors/scheduler";
 import {
 	consecutiveTurnFailures,
@@ -16,11 +19,14 @@ import {
 	SessionRoller,
 	sessionBytesOf,
 } from "../src/monitors/session-roll";
+import type { OmpFinal } from "../src/omp/driver";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import type { OriginRow } from "../src/store/db-rows";
 import { OWNER_DM } from "./helpers/bot-home";
 import { FakeClock } from "./helpers/fake-clock";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
+import { within } from "./helpers/within";
 
 describe("monitor-session-roll", () => {
 	const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
@@ -384,5 +390,196 @@ describe("turnWarningNotice", () => {
 	test("a removed monitor's model warning still names its id", () => {
 		const text = turnWarningNotice({ originKey: "monitor/gone", text: "w", kind: "model" }, nameOf);
 		expect(text?.startsWith("[모니터 gone] w\n")).toBe(true);
+	});
+});
+
+class FailingTurnDriver extends FakeOmpDriver {
+	lastOpRef: string | undefined;
+	readonly started = Promise.withResolvers<void>();
+	readonly #finals = new Set<(final: OmpFinal) => void>();
+
+	override async prompt(text: string): Promise<string> {
+		this.lastOpRef = await super.prompt(text);
+		this.started.resolve();
+		return this.lastOpRef;
+	}
+
+	override onFinal(listener: (final: OmpFinal) => void): () => void {
+		this.#finals.add(listener);
+		const off = super.onFinal(listener);
+		return () => {
+			this.#finals.delete(listener);
+			off();
+		};
+	}
+
+	failTurn(error: string): void {
+		for (const listener of [...this.#finals]) {
+			listener({ opRef: this.lastOpRef ?? "", status: "error", text: "", error });
+		}
+	}
+}
+
+describe("monitorRetryDelayMs: toolsMayHaveRun and provider_refusal", () => {
+	const BASE_BACKOFFS = [10 * 60_000, 60 * 60_000, 4 * 60 * 60_000] as const;
+	const NOW = Date.UTC(2026, 11, 22, 6, 0, 0);
+
+	test.each([
+		["transient", "[turn failed] socket hang up"],
+		["rate_limited", "[turn failed] 429 RPM limit exceeded, retry in 20s"],
+		["omp_exited", "[turn failed] omp_exited code=1: boom"],
+		["unknown", "[turn failed] unexpected error"],
+	] as const)("disables automatic retry when toolsMayHaveRun=true (%s)", (_label, error) => {
+		expect(
+			monitorRetryDelayMs({
+				error,
+				attempts: 1,
+				baseBackoffs: BASE_BACKOFFS,
+				now: NOW,
+				timezone: "UTC",
+				toolsMayHaveRun: true,
+			}),
+		).toBeUndefined();
+		expect(
+			monitorRetryDelayMs({
+				error,
+				attempts: 1,
+				baseBackoffs: BASE_BACKOFFS,
+				now: NOW,
+				timezone: "UTC",
+				toolsMayHaveRun: true,
+				retry: true,
+			}),
+		).toBe(BASE_BACKOFFS[0]);
+		expect(
+			monitorRetryDelayMs({
+				error,
+				attempts: 1,
+				baseBackoffs: BASE_BACKOFFS,
+				now: NOW,
+				timezone: "UTC",
+				toolsMayHaveRun: false,
+			}),
+		).toBe(BASE_BACKOFFS[0]);
+		expect(monitorRetryDelayMs({ error, attempts: 1, baseBackoffs: BASE_BACKOFFS, now: NOW, timezone: "UTC" })).toBe(
+			BASE_BACKOFFS[0],
+		);
+	});
+
+	test.each([
+		"[turn failed] omp run ended with stopReason refusal",
+		"[turn failed] Provider finish_reason: content_filter",
+	])("treats provider_refusal as permanent on attempt 1 (%s)", (error) => {
+		expect(
+			monitorRetryDelayMs({ error, attempts: 1, baseBackoffs: BASE_BACKOFFS, now: NOW, timezone: "UTC" }),
+		).toBeUndefined();
+	});
+});
+
+describe("OriginMailbox monitor failure with tool execution", () => {
+	const T0 = Date.UTC(2026, 11, 22, 6, 0, 0);
+	let dir: string;
+	let store: Store;
+	let clock: FakeClock;
+	let mailbox: OriginMailbox | undefined;
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-mon-tool-fail-"));
+		clock = new FakeClock(T0, 0);
+		store = openStore({ path: join(dir, "jabbu.db"), clock, redact });
+		store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
+	});
+
+	afterEach(async () => {
+		await mailbox?.close();
+		mailbox = undefined;
+		store.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	async function runMonitorTurn(opts: { name: string; withTool: boolean; failMode: "onFinal" | "onExit" }) {
+		const monitor = store.monitors.addMonitor({
+			name: opts.name,
+			trigger: { kind: "cron", schedule: "* * * * *", timezone: "UTC" },
+			instruction: "check",
+			overlap: "queue",
+			enabled: true,
+		});
+		const event = store.monitors.admitManual(monitor.id, "run");
+		if (!event) throw new Error("expected event");
+		const inboundId = `monitor:${monitor.id}:${event.eventId}:1`;
+		expect(store.monitors.markDispatched(event.eventId, inboundId)).toBe(true);
+		const originKey = monitorOrigin(monitor.id);
+		const sessionStore = new FakeSessionStore();
+		const drivers: FailingTurnDriver[] = [];
+		const toolStarted = Promise.withResolvers<void>();
+		const mb = new OriginMailbox({
+			timezone: "UTC",
+			originKey,
+			store,
+			clock,
+			log: createLogger({ sink: () => {}, clock, redact }),
+			statusProvider: () => "ok",
+			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+			driverFactory: (sessionDir) => {
+				const driver = new FailingTurnDriver({
+					sessionDir,
+					store: sessionStore,
+					holdTurns: true,
+					...(opts.withTool ? { toolCalls: [{ name: "bash", args: { command: "echo run" } }] } : {}),
+				});
+				if (opts.withTool) {
+					driver.onEvent((event) => {
+						if (event.type === "tool_execution_start") toolStarted.resolve();
+					});
+				}
+				drivers.push(driver);
+				return driver;
+			},
+		});
+		mailbox = mb;
+		const row = {
+			originKey,
+			platformMessageId: inboundId,
+			text: "run monitor",
+			threadRef: `${OWNER_DM}:1`,
+			ownerVerified: true as const,
+		};
+		store.ensureOrigin(originKey, sessionDirFor(join(dir, "sessions"), originKey, 1));
+		await mb.enqueue(row);
+		const driver = drivers[0];
+		if (!driver) throw new Error("expected driver");
+		await within(driver.started.promise, 2_000, "driver prompt start");
+		if (opts.withTool) await within(toolStarted.promise, 2_000, "tool_execution_start");
+		if (opts.failMode === "onFinal") driver.failTurn("socket hang up");
+		else driver.crash(1);
+		await mb.sweepIdle();
+		const settled = store.monitors.getEvent(event.eventId);
+		const notices = store.listDeliveries({ state: "pending" });
+		return { settled, notices };
+	}
+
+	test("onFinal error after tool_execution_start stops retrying immediately with notice", async () => {
+		const { settled, notices } = await runMonitorTurn({ name: "m-final-tool", withTool: true, failMode: "onFinal" });
+		expect(settled?.stage).toBe("failed_no_retry");
+		expect(settled?.attempts).toBe(1);
+		expect(settled?.nextAttemptAt).toBeNull();
+		expect(notices.some((d) => d.body.includes("도구 실행 후 실패로 자동 재시도 생략"))).toBe(true);
+	});
+
+	test("onExit crash after tool_execution_start stops retrying immediately with notice", async () => {
+		const { settled, notices } = await runMonitorTurn({ name: "m-exit-tool", withTool: true, failMode: "onExit" });
+		expect(settled?.stage).toBe("failed_no_retry");
+		expect(settled?.attempts).toBe(1);
+		expect(settled?.nextAttemptAt).toBeNull();
+		expect(notices.some((d) => d.body.includes("도구 실행 후 실패로 자동 재시도 생략"))).toBe(true);
+	});
+
+	test("onFinal error with 0 tools keeps backoff retry", async () => {
+		const { settled, notices } = await runMonitorTurn({ name: "m-final-clean", withTool: false, failMode: "onFinal" });
+		expect(settled?.stage).toBe("failed");
+		expect(settled?.attempts).toBe(1);
+		expect(settled?.nextAttemptAt).not.toBeNull();
+		expect(notices).toHaveLength(0);
 	});
 });

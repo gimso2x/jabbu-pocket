@@ -72,6 +72,10 @@ export const MODEL_REJECTED =
 export const TOOL_HISTORY_REJECTED =
 	/no\s+tool\s+output\s+found\s+for\s+(?:function|tool)\s+call|tool_call_ids?[^.\n]{0,60}(?:response|respond)|tool_use(?:_id)?[^.\n]{0,60}tool_result|tool_result[^.\n]{0,60}tool_use(?:_id)?/i;
 
+/** Provider content filter, safety guardrail, or refusal stop reason (replaying the same context repeats the refusal). */
+export const PROVIDER_REFUSAL =
+	/\bstopReason\s+(?:refusal|content_filter)\b|\b(?:finish_reason|incomplete)\s*:\s*content_filter\b|\bblocked\s+by\s+content\s+filters?\b|\bflagged\s+by\s+safety\s+filters?\b|\b(?:safety|content)\s+guardrails?\b|^refusal(?:\s*\([^)]*\))?\s*:/im;
+
 export const SERVER_UNAVAILABLE =
 	/(?:^|[[(])(?:500|529)(?=\s*(?:$|[\]):,-]|internal|server|overloaded|error|service))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)(?:500|529)\b|\b(?:500|529)\s+(?:internal[\s_-]?server|server[\s_-]?error|overloaded(?:_error)?)\b|internal[\s_-]?server[\s_-]?error|server_error|overloaded(?:_error)?|deadline[\s_-]?exceeded/i;
 
