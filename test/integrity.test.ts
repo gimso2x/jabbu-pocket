@@ -9,6 +9,7 @@ import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { skippedTest, stubThrow } from "../src/lanes/line-scan";
 import { GitOutputCapError, gitRunner } from "../src/lanes/verify";
 import type { LaneRow } from "../src/store/lane-rows";
+import { cpuNow } from "./helpers/cpu-time";
 
 const DIFF = (file: string, ...lines: string[]): string =>
 	[`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -0,0 +1,1 @@", ...lines].join("\n");
@@ -268,13 +269,13 @@ describe("qa-ai n=10 n=30 linear judgements", () => {
 		const added = Array.from({ length: 20_000 }, (_, i) => `+\tassert ok, "no ${i}"`);
 		const gone = ["one", "two", "three"].map((m) => `-\tassert ok, "${m}"`);
 		const diff = (add: string[], remove: number): string => DIFF("src/a.py", ...add, ...gone.slice(0, remove));
-		const reads = performance.now();
+		const reads = cpuNow();
 		expect([skippedTest(line), stubThrow("throw ".repeat(40_000))]).toEqual([true, false]);
-		expect(performance.now() - reads).toBeLessThan(200);
-		const pairs = performance.now();
+		expect(cpuNow() - reads).toBeLessThan(200);
+		const pairs = cpuNow();
 		expect(categories("done", diff(added, 2))).toEqual([]);
 		// 20k 추가 줄에서 옛 구현(버킷마다 배열 복사)은 약 780ms, 커서 구현은 약 70ms다.
-		expect(performance.now() - pairs).toBeLessThan(300);
+		expect(cpuNow() - pairs).toBeLessThan(300);
 		expect(categories("done", diff(added.slice(0, 2), 3))).toEqual(["guard_deletion_without_adversarial_regression"]);
 	});
 });
@@ -652,9 +653,9 @@ describe("qa-z lane integrity edges", () => {
 		// pattern on this 64KB line takes seconds.
 		let best = Number.POSITIVE_INFINITY;
 		for (let run = 0; run < 3; run++) {
-			const started = performance.now();
+			const started = cpuNow();
 			categories("done", hunk);
-			best = Math.min(best, performance.now() - started);
+			best = Math.min(best, cpuNow() - started);
 		}
 		expect(best).toBeLessThan(200);
 	});

@@ -24,7 +24,7 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 ## 작업 규칙
 
 - 커밋은 파일 이름을 지정해 add한다. `git add -A`, `git add .`, `git commit -a`를 쓰지 않는다.
-- 시간 의존 시험 금지: 고정 sleep 대신 이벤트를 구독하고 제한 시간을 둔 대기를 쓴다. 새 시험의 고정 sleep은 `bun run check`(`src/dev/test-sleeps.ts`)가 막는다. 부득이하면 그 줄이나 바로 앞 줄에 `// sleep-ok: <이유>` 표지를 붙인다.
+- 시간 의존 시험 금지: 고정 sleep 대신 이벤트를 구독하고 제한 시간을 둔 대기를 쓴다. 새 시험의 고정 sleep은 `bun run check`(`src/dev/test-sleeps.ts`)가 막는다. 부득이하면 그 줄이나 바로 앞 줄에 `// sleep-ok: <이유>` 표지를 붙인다. 동기 계산의 상한은 벽시계가 아니라 `cpuNow()`(`test/helpers/cpu-time.ts`)로 재고, 기다림 자체를 재는 단언만 `// wall-ok: <이유>`를 붙인다.
 - 시험 임시 파일은 `tmpdir()` 밑에 두고 실행이 끝나면 통째로 지운다.
 - 스키마(표·컬럼·인덱스)를 바꾸는 커밋은 `src/store/schema-version.ts`의 `SCHEMA_VERSION`을 1 올린다. 더 새 스키마 DB는 쓰기 열기에서 `newer_schema`로 거부된다.
 - 새 export는 쓰이거나 `@public`이어야 한다(`bun run knip`).

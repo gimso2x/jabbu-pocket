@@ -12,6 +12,7 @@ import {
 	toolFingerprint,
 } from "../src/core/stuck";
 import type { OmpEvent } from "../src/omp/driver";
+import { cpuNow } from "./helpers/cpu-time";
 
 let seq = 0;
 /** One tool call as omp reports it: a start event with the args, an end event with the result. */
@@ -357,9 +358,9 @@ test("the counter note is stripped when the path inside it contains a closing br
 
 test("a long input without the counter mark fingerprints in linear time", () => {
 	const text = `${"\n".repeat(20000)}${"line\n".repeat(40000)}x]`;
-	const started = performance.now();
+	const started = cpuNow();
 	toolFingerprint("read", {}, { content: [{ type: "text", text }] }, false);
-	expect(performance.now() - started).toBeLessThan(50);
+	expect(cpuNow() - started).toBeLessThan(50);
 	const base = "head\n\n\n";
 	const note = "[You have received this identical output 9 times. again]";
 	expect(fingerprintOf(`${base}${note}  \n`)).toBe(fingerprintOf("head"));
@@ -369,9 +370,9 @@ test("a long input without the counter mark fingerprints in linear time", () => 
 test("many counter marks on one line without newlines fingerprint in linear time (qa-aa #41)", () => {
 	const mark = "[You have received this identical output";
 	const text = `x${mark.repeat(40000)}]`;
-	const started = performance.now();
+	const started = cpuNow();
 	toolFingerprint("read", {}, { content: [{ type: "text", text }] }, false);
-	expect(performance.now() - started).toBeLessThan(50);
+	expect(cpuNow() - started).toBeLessThan(50);
 	// Only a note on the last line of its own is stripped; one followed by more text or mid-line stays.
 	expect(fingerprintOf(`head\n${mark} 3 times. again]`)).toBe(fingerprintOf("head"));
 	expect(fingerprintOf(`head\n${mark} 3 times. again]\nmore]`)).not.toBe(fingerprintOf("head"));

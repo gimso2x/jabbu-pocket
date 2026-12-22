@@ -193,7 +193,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이고 두 번 눌러도 한 번만 반영한다 (지키는 곳: `src/safety/approval.ts`, `src/safety/answer-ledger.ts`) | `test/approval-durable.test.ts`. "모두 카드를 거친다"는 쪽은 게이트 없음(리뷰) |
 | I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS`(`src/daemon/reload-fields.ts`) 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다(`src/config-removed-keys.ts`). `config.json` 저장(파일 감시)·SIGHUP·`reload`는 같은 `reloadConfig` 규칙으로 반영한다 (지키는 곳: `src/daemon/reload.ts`(`UnclassifiedField`)) | 컴파일(`bun run check`의 tsc, `UnclassifiedField`), `test/reload.test.ts` |
 | I13 | 모듈 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 (지키는 곳: `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts`) | `bun run check`, `bun run knip` |
-| I14 | 시험은 시간 운에 기대지 않는다(고정 sleep 금지) (지키는 곳: `src/dev/test-sleeps.ts`) | `src/dev/test-sleeps.ts`, `test/test-sleeps.test.ts` |
+| I14 | 시험은 시간 운에 기대지 않는다(고정 sleep·동기 계산의 벽시계 상한 금지) (지키는 곳: `src/dev/test-sleeps.ts`) | `src/dev/test-sleeps.ts`, `test/test-sleeps.test.ts` |
 | I15 | 같은 플랫폼 메시지 id는 inbound 행 하나다(`recordInbound`). 다시 들어오면 첫 행을 두고, 내용이 다르면 충돌로 적는다 (지키는 곳: `src/store/db.ts`(`recordInbound`)) | `test/mailbox.test.ts`, `test/channel-routing.test.ts` |
 | I16 | 세션 epoch가 오르면(`!new` 등) 옛 자식의 뒤늦은 답은 버리고(`final_ignored`), 옛 epoch의 행은 닫아 답을 만들지 않는다. epoch 올림과 pending 행 처리(버림·새 epoch로 이동)는 한 트랜잭션이다(`src/store/db-epoch.ts`) (지키는 곳: `src/core/mailbox.ts`(`final_ignored`)) | `test/mailbox.test.ts`, `test/store.test.ts` |
 | I17 | 시작 순서: 잠금 → 장부 복구(죽은 프로세스의 `inflight`·`sending`·`dispatched` 정리, 복구용 자식 포함) → 어댑터 → IPC → 새 자식. 종료는 IPC·어댑터를 먼저 멈추고 도는 턴을 제한 시간 안에서 기다린 뒤 장부를 닫는다 (지키는 곳: `src/daemon/daemon.ts`, `src/daemon/recovery.ts`, `src/daemon/shutdown.ts`) | `test/recovery.test.ts`, `test/daemon.test.ts`(잠금 거부 때 장부 그대로) |
@@ -386,7 +386,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 게이트 | 막는 것 | 기준선·표지 |
 | --- | --- | --- |
 | biome, tsc | 형식·린트·타입 오류, import 순환 | `biome.json` |
-| `src/dev/test-sleeps.ts` | 시험에 새로 넣은 고정 sleep | `// sleep-ok: <이유>` |
+| `src/dev/test-sleeps.ts` | 시험에 새로 넣은 고정 sleep과 벽시계 상한(`expect(performance.now() - t).toBeLess…`) | `// sleep-ok: <이유>`, `// wall-ok: <이유>` |
 | `src/dev/check-layers.ts` | §2.1 표의 계층 역참조, omp 패키지 import | `src/dev/layer-baseline.json` |
 | `src/dev/check-patterns.ts` | 빈 catch, `as unknown as`, 손으로 짠 tmp+rename | `src/dev/pattern-baseline.json`, `// catch-ok:`, `// atomic-ok:` |
 | `src/dev/check-tool-params.ts` | 호스트 도구 스키마(`parameters.properties`)와 실행 함수의 `params.*` 읽기 불일치, 따라갈 수 없는 `params` 통째 전달 | `// unused-param: <이유>` |

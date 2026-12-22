@@ -8,6 +8,7 @@ import { LaneInputError } from "../src/lanes/manager-constants";
 import { compileCommandGlob, matchCommandGlobInText } from "../src/safety/command-glob";
 import { HANDOFF_SCAN_BYTES, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { makeHome } from "./helpers/bot-home";
+import { cpuNow } from "./helpers/cpu-time";
 
 describe("owner-deny-floor", () => {
 	describe("config hostTools.extraDenyCommands validation and live reload", () => {
@@ -103,9 +104,9 @@ describe("owner-deny-floor", () => {
 			const bestMs = (text: string, reps: number): number => {
 				let best = Number.POSITIVE_INFINITY;
 				for (let trial = 0; trial < 3; trial++) {
-					const start = performance.now();
+					const start = cpuNow();
 					for (let i = 0; i < reps; i++) matchCommandGlobInText(glob, text);
-					best = Math.min(best, performance.now() - start);
+					best = Math.min(best, cpuNow() - start);
 				}
 				return best;
 			};

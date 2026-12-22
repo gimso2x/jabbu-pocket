@@ -13,6 +13,7 @@ import { isProceduralInterim } from "../src/omp/interim-speech";
 import { TOOLCALL_LEAK_NOTICE as NOTICE, stripToolCallMarkup, type ToolcallLeakKind } from "../src/omp/tool-markup";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import { cpuNow } from "./helpers/cpu-time";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 /** `wait` 호출이 붙은 진행 중 메시지(`interimOf`의 `waitNote` 입력 모양). */
@@ -195,9 +196,9 @@ describe("stripToolCallMarkup", () => {
 	test("#53: many orphan closing tokens cost one pass, not one per brace", () => {
 		const braces = "{".repeat(5_000);
 		const nasty = braces + "</|tool▁call▁end|>".repeat(1_000);
-		const t0 = performance.now();
+		const t0 = cpuNow();
 		expect(stripToolCallMarkup(nasty)).toBe(braces);
-		expect(performance.now() - t0).toBeLessThan(200);
+		expect(cpuNow() - t0).toBeLessThan(200);
 	});
 });
 

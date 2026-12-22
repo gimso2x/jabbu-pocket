@@ -25,6 +25,7 @@ import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import { INJECTION_WARNING_HEAD, injectionWarning, scanForInjection } from "../src/safety/injection";
 import { openStore, type Store } from "../src/store/db";
 import type { RecallCandidate } from "../src/store/db-rows";
+import { cpuNow } from "./helpers/cpu-time";
 import { FakeClock } from "./helpers/fake-clock";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
@@ -1501,8 +1502,8 @@ describe("recall line scaffolding", () => {
 describe("recallTokens linear-time scan", () => {
 	test("long repeated Hangul tokens stay linear and keep their output", () => {
 		const timed = <T>(fn: () => T): [T, number] => {
-			const start = performance.now();
-			return [fn(), performance.now() - start];
+			const start = cpuNow();
+			return [fn(), cpuNow() - start];
 		};
 		const build = (count: number) => `${"가".repeat(1200)} `.repeat(count);
 		const words = (stem: string, suffix: string) =>

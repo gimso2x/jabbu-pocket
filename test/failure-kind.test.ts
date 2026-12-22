@@ -41,6 +41,7 @@ import type { Gate } from "../src/ops/gates";
 import { parseResetAtMs } from "../src/ops/quota-recovery";
 import { redact } from "../src/redact";
 import { makeHome, OWNER_DM } from "./helpers/bot-home";
+import { cpuNow } from "./helpers/cpu-time";
 import { testDaemonOptions } from "./helpers/disk";
 import { FakeClock } from "./helpers/fake-clock";
 import { FakeOmpDriver } from "./helpers/fake-driver";
@@ -526,10 +527,10 @@ describe("failure patterns: whitespace gaps", () => {
 			"403 reset after 1 m",
 			"retry again in 1 m",
 		]) {
-			const started = performance.now();
+			const started = cpuNow();
 			expect(isAuthError(`${keyword}${run}x`)).toBe(false);
 			classifyFailure(`omp_exited code=1: ${keyword}${run}x`);
-			expect(performance.now() - started).toBeLessThan(1000);
+			expect(cpuNow() - started).toBeLessThan(1000);
 		}
 	});
 

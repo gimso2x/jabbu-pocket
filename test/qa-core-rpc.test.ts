@@ -17,6 +17,7 @@ import { redact } from "../src/redact";
 import type { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
 import type { Store } from "../src/store/db";
+import { cpuNow } from "./helpers/cpu-time";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { isRoot } from "./helpers/privileges";
@@ -193,9 +194,9 @@ describe("qa-z-core-rpc", () => {
 			`${"<a".repeat(32 * 1024 - 1)}>`,
 		];
 		for (const html of worst) {
-			const started = performance.now();
+			const started = cpuNow();
 			parseForm(html);
-			expect(performance.now() - started).toBeLessThan(PARSE_FORM_CEILING_MS);
+			expect(cpuNow() - started).toBeLessThan(PARSE_FORM_CEILING_MS);
 		}
 	});
 
@@ -207,9 +208,9 @@ describe("qa-z-core-rpc", () => {
 
 	test("qa-z #88: 20000 nested divs neither throw nor take long", () => {
 		const html = `<form>${"<div>".repeat(20_000)}<input name="a">${"</div>".repeat(20_000)}</form>`;
-		const started = performance.now();
+		const started = cpuNow();
 		expect(() => parseForm(html)).not.toThrow();
-		expect(performance.now() - started).toBeLessThan(PARSE_FORM_CEILING_MS);
+		expect(cpuNow() - started).toBeLessThan(PARSE_FORM_CEILING_MS);
 	});
 
 	describe("session list and heal", () => {

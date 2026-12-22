@@ -41,6 +41,22 @@ describe("unjustifiedSleeps", () => {
 		]);
 	});
 
+	test("벽시계 예산은 걸리고, CPU 시간·표지·문자열 속 코드·하한 단언은 통과한다", () => {
+		const diff = diffOf([
+			...hunk(
+				"-0,0 +1,7",
+				"+expect(performance.now() - started).toBeLessThan(50);",
+				"+expect(Date.now() - t0).toBeLessThanOrEqual(1_000);",
+				"+expect(cpuNow() - started).toBeLessThan(50);",
+				"+expect(performance.now() - started).toBeLessThan(2_000); // wall-ok: 자식 프로세스 종료 대기",
+				'+const code = "expect(performance.now() - t).toBeLessThan(5)";',
+				"+expect(performance.now() - started).toBeGreaterThan(40);",
+				"+expect(performance.now() - started).toBeLessThan(9); // wall-ok:",
+			),
+		]);
+		expect(unjustifiedSleeps(diff).map((hit) => hit.line)).toEqual([1, 2, 7]);
+	});
+
 	test("여러 줄에 걸친 고정 sleep(지연이 다음 줄에 있는 setTimeout·Bun.sleep)도 걸린다", () => {
 		const timeout = diffOf([...hunk("-0,0 +1,3", "+setTimeout(", "+  () => { resolve(); },", "+  500);")]);
 		expect(unjustifiedSleeps(timeout).map((hit) => [hit.file, hit.line, hit.text])).toEqual([
