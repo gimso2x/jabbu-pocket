@@ -196,9 +196,13 @@ describe("dashboard-assets", () => {
 				const policy = response.headers.get("content-security-policy") ?? "";
 				expect(policy).toContain("default-src 'none'");
 				expect(policy).toContain("connect-src 'self'");
+				expect(policy).toContain("img-src data:");
 				const html = await response.text();
 				expect(html).toContain("api/snapshot?view=page");
 				expect(html).not.toMatch(/\.innerHTML|insertAdjacentHTML|document\.write/);
+				expect(html).toMatch(/<meta name="viewport" content="[^"]*viewport-fit=cover"/);
+				expect(html).toContain("env(safe-area-inset-top)");
+				for (const tag of ["og:title", "og:description", "og:type"]) expect(html).toContain(`property="${tag}"`);
 			}
 			expect(heard).toEqual([]);
 		});
