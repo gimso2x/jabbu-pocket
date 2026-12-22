@@ -24,11 +24,12 @@ const REMOTE_LOCK_STARTED_AT_TOLERANCE_MS = 6_000;
 /**
  * Single-shot remote bash script reading one peer home: the daemon lock (pid alive and started no later than the
  * lock's `startedAt` plus tolerance), the sweep heartbeat stamp, the 24h turn outcomes and open alerts out of
- * `jabbu.db` (read-only sqlite), and this home's omp RPC session count (only sessions whose `--session-dir` sits
+ * `jabbu.db` (read-only sqlite), the approvals still pending at `nowMs` (a second sqlite call, so a ledger without
+ * that table only loses this line), and this home's omp RPC session count (only sessions whose `--session-dir` sits
  * under this home). A `~`/`~/` home expands against the remote `$HOME`, like the capacity probe. Every answer is
  * one `TAG value` line; the dashboard side parses them (`parseRemotePeerProbeOutput`).
  */
-export function buildRemotePeerProbeScript(homeDir: string, sinceMs: number): string {
+export function buildRemotePeerProbeScript(homeDir: string, sinceMs: number, nowMs: number): string {
 	const h = remoteShellQuote(homeDir);
 	return [
 		`H=${h}`,
@@ -54,6 +55,7 @@ export function buildRemotePeerProbeScript(homeDir: string, sinceMs: number): st
 		"  if command -v sqlite3 >/dev/null 2>&1; then",
 		"    ROW=$(cd \"$H\" && sqlite3 -separator \",\" \"file:jabbu.db?mode=ro\" \"SELECT COALESCE(SUM(CASE WHEN state='answered' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state IN ('pending','sending','dispatched','uncertain') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state='failed_notified' THEN 1 ELSE 0 END),0) FROM inbound WHERE COALESCE(last_event_at, dispatched_at, created_at) >= $SINCE; SELECT COUNT(*) FROM alert_incidents WHERE status='alerted';\" 2>/dev/null | tr \"\\n\" \" \")",
 		"    if [ -n \"$ROW\" ]; then printf 'DB %s\\n' \"$ROW\"; else printf 'DB ERR\\n'; fi",
+		`    PENDING=$(cd "$H" && sqlite3 "file:jabbu.db?mode=ro" "SELECT COUNT(*) FROM approvals WHERE status='pending' AND expires_at > ${String(Math.floor(nowMs))};" 2>/dev/null) && printf 'APPROVALS %s\\n' "$PENDING"`,
 		"  else printf 'DB NOSQL\\n'; fi",
 		"else printf 'DB NOFILE\\n'; fi",
 		'SESSIONS=$(ps -eo args= 2>/dev/null | awk -v H="$H" \'{n=split($0,t," "); o=0; m=0; d=""; s=0; for(i=1;i<=n;i++){a=t[i]; sub(/.*\\//,"",a); if(a=="omp")o=1; if(t[i]=="--mode"&&(t[i+1]=="rpc"||t[i+1]=="rpc-ui"))m=1; if(!s&&t[i]=="--session-dir"){d=t[i+1]; s=1} else if(!s&&substr(t[i],1,14)=="--session-dir="){d=substr(t[i],15); s=1}} if(o&&m&&d!=""&&(d==H||substr(d,1,length(H)+1)==(H"/")))c++} END{print c+0}\')',
@@ -69,6 +71,7 @@ export function parseRemotePeerProbeOutput(name: string, ssh: string, stdout: st
 	let draining: boolean | undefined;
 	let turns24h: PeerHealthInfo["turns24h"];
 	let openAlerts = 0;
+	let pendingApprovals: number | undefined;
 	let dbError: string | undefined;
 	let sessions: number | undefined;
 
@@ -106,6 +109,8 @@ export function parseRemotePeerProbeOutput(name: string, ssh: string, stdout: st
 				openAlerts = Number(alerts);
 			} else if (values[0] === "ERR") dbError = "jabbu.db를 읽지 못함";
 			else if (values[0] === "NOSQL") dbError = "sqlite3가 없음";
+		} else if (tag === "APPROVALS") {
+			if (/^\d+$/.test(rest)) pendingApprovals = Number(rest);
 		} else if (tag === "SESSIONS") {
 			const count = Number.parseInt(rest, 10);
 			if (Number.isInteger(count) && count >= 0) sessions = count;
@@ -124,6 +129,7 @@ export function parseRemotePeerProbeOutput(name: string, ssh: string, stdout: st
 		...(turns24h === undefined ? {} : { turns24h }),
 		...(sessions === undefined ? {} : { sessions }),
 		openAlerts,
+		...(pendingApprovals === undefined ? {} : { pendingApprovals }),
 		...(dbError === undefined ? {} : { error: dbError }),
 	};
 }
@@ -154,7 +160,7 @@ export function createRemotePeerHealthCache() {
 		if (pending !== undefined) return pending;
 		const flight = (async (): Promise<PeerHealthInfo> => {
 			try {
-				const res = await runSshScript(peer.ssh, buildRemotePeerProbeScript(peer.home, at - 24 * 3_600_000), {
+				const res = await runSshScript(peer.ssh, buildRemotePeerProbeScript(peer.home, at - 24 * 3_600_000, at), {
 					timeoutMs: opts.timeoutMs ?? REMOTE_PEER_PROBE_TIMEOUT_MS,
 					errorChars: ERROR_CHARS,
 					...(opts.run === undefined ? {} : { run: opts.run }),

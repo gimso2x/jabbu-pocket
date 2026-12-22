@@ -191,6 +191,7 @@ describe("dashboard operational UX and config", () => {
 				draining: false,
 				turns24h: { answered: 1, open: 1, failed: 1 },
 				openAlerts: 1,
+				pendingApprovals: 0,
 				agyAccount: { current: "acct-a", blockedCount: 1 },
 			},
 			{ name: "bot-b", running: false, openAlerts: 0, error: "jabbu.db가 없음" },
@@ -200,6 +201,7 @@ describe("dashboard operational UX and config", () => {
 				heartbeatAgeMs: 2 * MINUTE,
 				turns24h: { answered: 0, open: 0, failed: 0 },
 				openAlerts: 0,
+				pendingApprovals: 0,
 			},
 			{
 				name: "future-beat",
@@ -207,6 +209,7 @@ describe("dashboard operational UX and config", () => {
 				heartbeatAgeMs: -5 * MINUTE,
 				turns24h: { answered: 0, open: 0, failed: 0 },
 				openAlerts: 0,
+				pendingApprovals: 0,
 			},
 		]);
 		const iso = (ms: number) => new Date(ms).toISOString();
