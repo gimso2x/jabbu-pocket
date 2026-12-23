@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import type { ChannelAdapter } from "../channel/adapter";
+import type { ChannelAdapter, NoticeProgress } from "../channel/adapter";
 import { DEFAULT_BRIEF_SINCE, parseBriefSince } from "../config-morning-brief";
 import { firesBetween, parseCron } from "../cron";
 import { readStampFields } from "../ops/stamp";
@@ -19,6 +19,8 @@ export class DaemonMorningBrief {
 	readonly #ctx: DaemonContext;
 	#queue: Promise<void> = Promise.resolve();
 	#busy = false;
+	/** 일부만 올라간 회차: 다시 렌더하면 조각 경계가 달라지므로 글을 그대로 들고 남은 조각만 올린다(메모리에만). */
+	#pending: { slot: number; channel: string; text: string; sections: number; progress: NoticeProgress } | undefined;
 
 	constructor(ctx: DaemonContext) {
 		this.#ctx = ctx;
@@ -49,7 +51,7 @@ export class DaemonMorningBrief {
 	}
 
 	async #tick(): Promise<void> {
-		const { config, statfs, hostLoad } = this.#ctx.options;
+		const { config } = this.#ctx.options;
 		const brief = config.morningBrief;
 		if (brief === undefined) return;
 		const now = this.#ctx.clock.now();
@@ -69,7 +71,25 @@ export class DaemonMorningBrief {
 		}
 		const owner = this.#target(brief.channel);
 		if (owner === undefined) return;
-		const sinceMs = parseBriefSince(brief.since ?? DEFAULT_BRIEF_SINCE) ?? parseBriefSince(DEFAULT_BRIEF_SINCE) ?? 0;
+		if (this.#pending?.slot !== slot || this.#pending.channel !== owner.channel) {
+			const { text, sections } = this.#render(brief.since, now);
+			const progress = { sent: 0, nonceKey: `morning-brief:${slot}:${now}` };
+			this.#pending = { slot, channel: owner.channel, text, sections, progress };
+		}
+		const { text, sections, progress } = this.#pending;
+		// 실패하면 도장을 갱신하지 않아 다음 스윕이 같은 회차의 남은 조각을 다시 시도한다(유예 시간 안에서만).
+		if (!(await owner.adapter.postNotice(owner.channel, text, undefined, progress))) {
+			this.#ctx.log.warn("morning_brief_post_failed", { slot: new Date(slot).toISOString() });
+			return;
+		}
+		this.#pending = undefined;
+		writeFileAtomic(stamp, `ts=${new Date(now).toISOString()}\n`, PRIVATE_DURABLE);
+		this.#ctx.log.info("morning_brief_sent", { slot: new Date(slot).toISOString(), sections });
+	}
+
+	#render(since: string | undefined, now: number): { text: string; sections: number } {
+		const { config, statfs, hostLoad } = this.#ctx.options;
+		const sinceMs = parseBriefSince(since ?? DEFAULT_BRIEF_SINCE) ?? parseBriefSince(DEFAULT_BRIEF_SINCE) ?? 0;
 		const { collectBrief } = require("../brief/collect") as typeof import("../brief/collect");
 		const { renderBrief } = require("../brief/render") as typeof import("../brief/render");
 		const report = collectBrief({
@@ -79,12 +99,6 @@ export class DaemonMorningBrief {
 			config,
 			gateDeps: { ...(statfs === undefined ? {} : { statfs }), ...(hostLoad === undefined ? {} : { hostLoad }) },
 		});
-		// 실패하면 도장을 갱신하지 않아 다음 스윕이 같은 회차를 다시 시도한다(유예 시간 안에서만).
-		if (!(await owner.adapter.postNotice(owner.channel, renderBrief(report, config.timezone)))) {
-			this.#ctx.log.warn("morning_brief_post_failed", { slot: new Date(slot).toISOString() });
-			return;
-		}
-		writeFileAtomic(stamp, `ts=${new Date(now).toISOString()}\n`, PRIVATE_DURABLE);
-		this.#ctx.log.info("morning_brief_sent", { slot: new Date(slot).toISOString(), sections: report.sections.length });
+		return { text: renderBrief(report, config.timezone), sections: report.sections.length };
 	}
 }

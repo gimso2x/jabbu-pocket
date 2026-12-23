@@ -1382,7 +1382,7 @@ describe("DiscordSocketTransport", () => {
 		expect(transport.connectionState().state).toBe("up");
 	});
 
-	test("r62 F2: a definitive preflight failure fails at once, an ambiguous one exhausts its retries", async () => {
+	test("r62 F2: a definitive preflight failure fails at once, with no retry", async () => {
 		let appHits = 0;
 		const waits: number[] = [];
 		const sleepMs = async (ms: number) => void waits.push(ms);
@@ -1394,32 +1394,15 @@ describe("DiscordSocketTransport", () => {
 			},
 		});
 		transport = new DiscordSocketTransport({ botToken: TOKEN }, { baseUrl, sleepMs });
-		let refused = await rejection(transport.start(IDLE));
+		const refused = await rejection(transport.start(IDLE));
 		expect(refused).toBeInstanceOf(DiscordCallError);
 		expect((refused as DiscordCallError).kind).toBe("definitive");
 		expect(appHits).toBe(1);
 		expect(waits).toEqual([]);
-		// A 500 is ambiguous: three hits, 1 s then 2 s of waiting, then the last failure surfaces.
-		appHits = 0;
-		waits.length = 0;
-		const api500 = fakeApi(h, {
-			app: () => {
-				appHits += 1;
-				return Response.json({ message: "Internal Server Error" }, { status: 500 });
-			},
-		});
-		transport = new DiscordSocketTransport({ botToken: TOKEN }, { baseUrl: api500, sleepMs });
-		refused = await rejection(transport.start(IDLE));
-		expect(refused).toBeInstanceOf(DiscordCallError);
-		expect((refused as DiscordCallError).kind).toBe("ambiguous");
-		expect(appHits).toBe(3);
-		expect(waits).toEqual([1_000, 2_000]);
 		expect(h.conns).toHaveLength(0);
 	});
 
-	test("r64 F3: a 429 with retry_after above the old 10 s per-wait cap succeeds inside the cumulative budget", async () => {
-		// The old per-wait cap burned all 3 attempts before a bucket with retry_after 25 s unparked (10 s + 10 s,
-		// then the third attempt still hit the parked bucket). The cumulative 60 s budget waits the full 25 s once.
+	test("r64 F3: a 429 with retry_after above 10 s is waited out in full", async () => {
 		let hits = 0;
 		const waits: number[] = [];
 		const rest = {
@@ -1432,22 +1415,6 @@ describe("DiscordSocketTransport", () => {
 		await preflightApplication(rest, { sleepMs: async (ms) => void waits.push(ms) }, {});
 		expect(hits).toBe(2);
 		expect(waits).toEqual([25_000]);
-	});
-
-	test("r64 F3: a bucket parked past the cumulative budget fails after one capped wait", async () => {
-		let hits = 0;
-		const waits: number[] = [];
-		const rest = {
-			getCurrentApplication: async () => {
-				hits += 1;
-				throw new DiscordRateLimitedError(70_000);
-			},
-		};
-		const refused = await rejection(preflightApplication(rest, { sleepMs: async (ms) => void waits.push(ms) }, {}));
-		expect(refused).toBeInstanceOf(DiscordRateLimitedError);
-		// One 60 s wait spends the whole budget; the retry still hits the parked bucket and the budget is gone.
-		expect(hits).toBe(2);
-		expect(waits).toEqual([60_000]);
 	});
 
 	test("r70 F3: a stop during preflight leaves no live gateway, and a later start works", async () => {

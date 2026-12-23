@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
 	type AttachmentDownload,
+	baseMimetype,
 	collectInboundNotes,
 	MAX_INBOUND_DOC_BYTES,
 	MAX_INBOUND_IMAGE_BYTES,
@@ -43,7 +44,7 @@ export function collectDiscordAttachments(
 			const where = { channel: event.channel_id, id: event.id };
 			// SVG is saved as a document (20 MiB cap) by saveInboundAttachment, so the pre-check must
 			// use the doc cap for it too — otherwise a 21–25 MiB SVG streams ~20 MiB before failing.
-			const contentType = file.content_type ?? "";
+			const contentType = baseMimetype(file.content_type);
 			const cap =
 				contentType.startsWith("image/") && contentType !== "image/svg+xml"
 					? MAX_INBOUND_IMAGE_BYTES

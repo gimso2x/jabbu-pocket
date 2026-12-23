@@ -21,6 +21,8 @@ const CHANNEL_MESSAGE = 4;
 const EPHEMERAL = 64;
 /** Ephemeral answer when the server is not one `channels.discord.guildIds` lists. */
 const GUILD_DENIED_TEXT = "이 서버에서는 슬래시 명령을 받지 않습니다";
+/** Ephemeral answer in the log channel or its threads: a ledger, not a conversation (the message path drops those too). */
+const LOG_CHANNEL_DENIED_TEXT = "로그 채널과 그 스레드에서는 슬래시 명령을 받지 않습니다";
 /** Discord caps option choices at 25; leave 1 slot for the reset choice (`기본`). */
 const MAX_PRESET_CHOICES = 24;
 const CHOICE_LABEL_MAX = 100;
@@ -149,6 +151,8 @@ export interface SlashCommandDeps {
 	ownerUserId: string;
 	/** Servers whose commands are taken (`channels.discord.guildIds`), read per interaction: a reload changes it. */
 	guildIds(): ReadonlySet<string> | undefined;
+	/** `channels.discord.logChannelId`: commands there or in its threads never run. */
+	logChannelId?: string | undefined;
 	/** Interaction ids already handled (gateway replays), shared with the button path. */
 	seen: Set<string>;
 	/** The port's channel cache (a thread knows its parent); `undefined` on 404, other errors reach the caller. */
@@ -187,6 +191,12 @@ export async function handleSlashInteraction(deps: SlashCommandDeps, interaction
 	const text = slashCommandText(interaction);
 	const channelId = interaction.channel_id;
 	if (text === undefined || channelId === undefined) return;
+	const denied = { id: interaction.id, channel: channelId };
+	if (channelId === deps.logChannelId) {
+		log.warn("slash_log_channel_denied", denied);
+		await respond({ type: CHANNEL_MESSAGE, data: { content: LOG_CHANNEL_DENIED_TEXT, flags: EPHEMERAL } });
+		return;
+	}
 	const ackContent = `✓ ${text.length > ACK_TEXT_MAX ? `${text.slice(0, ACK_TEXT_MAX)}…` : text}`;
 	if (
 		(await respond({ type: CHANNEL_MESSAGE, data: { content: ackContent, flags: EPHEMERAL } })) === "failed-definitive"
@@ -209,6 +219,21 @@ export async function handleSlashInteraction(deps: SlashCommandDeps, interaction
 	if (info === undefined) return log.error("slash_failed", { id: interaction.id, channel: channelId, error: "404" });
 	// A thread's command is the thread's: the conversation is the parent channel, the thread the channel it ran in.
 	const parentId = !dm && info !== undefined && isThreadChannel(info) ? info.parentId : undefined;
+	// A thread's parent is only known after the ACK, so its refusal is a second ephemeral message.
+	if (parentId !== undefined && parentId === deps.logChannelId) {
+		log.warn("slash_log_channel_denied", denied);
+		try {
+			await deps.transport.followupInteraction({
+				applicationId: interaction.application_id,
+				token: interaction.token,
+				content: LOG_CHANNEL_DENIED_TEXT,
+				flags: EPHEMERAL,
+			});
+		} catch (err) {
+			log.warn("slash_followup_failed", { id: interaction.id, error: errorText(err) });
+		}
+		return;
+	}
 	const conversationId = parentId ?? channelId;
 	const threadId = parentId === undefined ? undefined : channelId;
 	try {

@@ -6,12 +6,18 @@ import { DiscordAdapter } from "./adapter";
 import { discordBackfillTargets } from "./backfill-targets";
 import type { DiscordChannel } from "./channel";
 import { threadMessage } from "./thread-message";
+import type { TypingTimers } from "./typing";
 
 /** Pages of a thread read for a whole-thread context (oldest first); a longer thread is cut. */
 const THREAD_CONTEXT_MAX_PAGES = 5;
 const THREAD_PAGE_LIMIT = 100;
 
-type BindingOptions = { backfillMaxPages?: number; startWaitMs?: number; peerPartWaitMs?: number };
+type BindingOptions = {
+	backfillMaxPages?: number;
+	backfillTimers?: TypingTimers;
+	startWaitMs?: number;
+	peerPartWaitMs?: number;
+};
 export class DiscordBinding implements ChannelBinding {
 	readonly port: DiscordChannel;
 	readonly #options: BindingOptions;
@@ -48,9 +54,20 @@ export class DiscordBinding implements ChannelBinding {
 			// Status-blind like `wasManagedThread`: a closed row still proves its thread existed, so a
 			// notice recorded in the same transaction that closed the row is not replied in the parent.
 			hasFollowups: (threadRef) => store.followups.hasRow(threadRef),
+			// No confirm time is stored: a row is claimed right after it is written or its retry falls due.
+			confirmedBodies: (since, channel, threadRef) =>
+				store
+					.listDeliveries({ state: "confirmed" })
+					.filter(
+						(row) =>
+							Math.max(row.createdAt, row.nextAt) >= since &&
+							(threadRef === undefined ? row.threadRef.startsWith(`${channel}:`) : row.threadRef === threadRef),
+					)
+					.map((row) => row.body),
 			onInboundFailure: () => adapter.recover(),
 			startWaitMs: this.#options.startWaitMs,
 			peerPartWaitMs: this.#options.peerPartWaitMs,
+			backfillTimers: this.#options.backfillTimers,
 			onFatal: deps.detach,
 			mediaRoot: join(deps.config.homeDir, "media"),
 			recovery: {
