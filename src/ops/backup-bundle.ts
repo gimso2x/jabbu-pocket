@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, lstatSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { BackupError } from "./backup-error";
-import { refuseSecretHardLink, secretInodes, treeBytes } from "./backup-tree";
+import { refuseSecretFile, secretInodes, secretLinkProblem, treeBytes } from "./backup-tree";
 
 /**
  * What the daily bundle carries next to the ledger: the omp session originals (the bot's conversation memory), the
@@ -27,17 +27,28 @@ export const TAR_LIST_TIMEOUT_MS = 5 * 60_000;
 export interface PendingBundle {
 	tmp: string;
 	target: string;
+	/** Files and directories (from the home) that were deleted while the bundle was made, so it does not carry them. */
+	skipped: string[];
 }
 
-/** GNU tar's only warning that still leaves a complete archive: a file (a live session log) grew while it was read. */
-const FILE_CHANGED_WARNING = /^tar: .+: file changed as we read it$/;
+/** GNU tar's warnings that still leave a complete archive of what is there: a live file grew or went, a socket was left out. */
+const LIVE_FILE_WARNING = /^tar: (.+): (?:file changed as we read it|socket ignored|(File removed before we read it))$/;
+/** tar runs per bundle: another one while files go missing, since a file only renamed is reported as removed too. */
+const TAR_ATTEMPTS = 3;
+/** Those warnings in English whatever the host's language, with names still printed as UTF-8. */
+const TAR_LOCALE = { LC_ALL: "C.UTF-8", LANGUAGE: "" };
 
-/** `tar -c` exit 0, or exit 1 whose every stderr line is the file-changed warning; anything else is a failure. */
-function tarCreateSucceeded(exitCode: number | null, stderr: string): boolean {
-	if (exitCode === 0) return true;
-	if (exitCode !== 1) return false;
+/**
+ * The names tar found deleted when `tar -c` made a complete archive: exit 0, or exit 1 whose every stderr line is a
+ * live-file warning. `undefined` for anything else, a failure.
+ */
+function tarCreateSkipped(exitCode: number | null, stderr: string): string[] | undefined {
+	if (exitCode === 0) return [];
+	if (exitCode !== 1) return undefined;
 	const lines = stderr.split("\n").filter((line) => line.trim() !== "");
-	return lines.length > 0 && lines.every((line) => FILE_CHANGED_WARNING.test(line));
+	const warnings = lines.map((line) => LIVE_FILE_WARNING.exec(line));
+	if (lines.length === 0 || warnings.includes(null)) return undefined;
+	return warnings.flatMap((match) => (match?.[2] === undefined ? [] : [match[1] as string]));
 }
 
 /**
@@ -87,8 +98,9 @@ export function createPendingBundle(
 		/** Real path of every source seen so far, plain ones included: a link into a plain source would archive it twice. */
 		const reals = new Map<string, string>();
 		const homeReal = realpathSync(homeDir);
-		/** Directory sources that had entries before tar ran: their archive must carry at least one member below them. */
+		/** Directory sources that had entries before tar ran: unless all went meanwhile, their archive must carry one. */
 		const nonEmpty = new Set<string>();
+		const skipped: string[] = [];
 		let bytes = 0;
 		for (const source of sources) {
 			const path = join(homeDir, source);
@@ -126,11 +138,10 @@ export function createPendingBundle(
 			if (stat.isDirectory()) {
 				// The session temp dirs are excluded from the count too: a tar-only `--exclude` would still trip the cap
 				// below on a home whose blobs/ outgrew it.
-				bytes += treeBytes(real, source, secrets, source === "sessions" ? sessionTempDir : undefined);
-				// tar skips sockets ("socket ignored"): a source holding only those archives no member below itself.
-				if (readdirSync(real, { withFileTypes: true }).some((entry) => !entry.isSocket())) nonEmpty.add(source);
+				bytes += treeBytes(real, source, secrets, skipped, source === "sessions" ? sessionTempDir : undefined);
+				if (hasMembers(real)) nonEmpty.add(source);
 			} else {
-				refuseSecretHardLink(stat, source, secrets);
+				refuseSecretFile(stat, real, source, secrets);
 				bytes += stat.size;
 			}
 		}
@@ -158,25 +169,37 @@ export function createPendingBundle(
 			...[...linked].filter(([source]) => source === "sessions").map(([, real]) => `.${real}`),
 		];
 		const excludes = sessionsRoots.flatMap(sessionTempExcludes);
-		const create = Bun.spawnSync(
-			[
-				tarBin,
-				"-czf",
-				tmp,
-				// GNU tar unquotes backslash escapes in member names given on the command line: a literal `\` in a real path must stay one.
-				"--no-unquote",
-				...(excludes.length > 0 ? ["--anchored", "--no-wildcards-match-slash", ...excludes] : []),
-				...transforms,
-				...(plain.length > 0 ? ["-C", homeDir, ...plain] : []),
-				...(linked.size > 0 ? ["-C", "/", ...[...linked.values()].map((real) => `.${real}`)] : []),
-			],
-			{ stdout: "pipe", stderr: "pipe", timeout: createTimeoutMs },
-		);
-		if (tarTimedOut(create)) {
-			throw new BackupError("bundle_failed", `tar -czf timed out after ${createTimeoutMs}ms`);
+		const command = [
+			tarBin,
+			"-czf",
+			tmp,
+			// GNU tar unquotes backslash escapes in member names given on the command line: a literal `\` in a real path must stay one.
+			"--no-unquote",
+			...(excludes.length > 0 ? ["--anchored", "--no-wildcards-match-slash", ...excludes] : []),
+			...transforms,
+			...(plain.length > 0 ? ["-C", homeDir, ...plain] : []),
+			...(linked.size > 0 ? ["-C", "/", ...[...linked.values()].map((real) => `.${real}`)] : []),
+		];
+		const env = { ...process.env, ...TAR_LOCALE };
+		const started = Date.now();
+		const gone: string[] = [];
+		for (let attempt = 1; ; attempt += 1) {
+			const create = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe", timeout: createTimeoutMs, env });
+			if (tarTimedOut(create)) {
+				throw new BackupError("bundle_failed", `tar -czf timed out after ${createTimeoutMs}ms`);
+			}
+			const removed = tarCreateSkipped(create.exitCode, create.stderr.toString());
+			if (removed === undefined) {
+				throw new BackupError("bundle_failed", create.stderr.toString().trim().slice(0, 200));
+			}
+			gone.push(...removed);
+			// A slow tar is not repeated: the backup service has ten minutes for the whole run.
+			if (removed.length === 0 || attempt === TAR_ATTEMPTS || Date.now() - started > createTimeoutMs / 4) break;
 		}
-		if (!tarCreateSucceeded(create.exitCode, create.stderr.toString())) {
-			throw new BackupError("bundle_failed", create.stderr.toString().trim().slice(0, 200));
+		// tar names a linked source by its real path, the rest of the run by its name in the home.
+		for (const name of gone) {
+			const link = [...linked].find(([, real]) => isWithin(name, `.${real}`));
+			skipped.push(link === undefined ? name : `${link[0]}${name.slice(link[1].length + 1)}`);
 		}
 		const list = Bun.spawnSync([tarBin, "-tzf", tmp], { stdout: "pipe", stderr: "pipe", timeout: listTimeoutMs });
 		if (tarTimedOut(list)) {
@@ -191,13 +214,14 @@ export function createPendingBundle(
 			if (!listed) throw new BackupError("bundle_failed", `archive is missing ${source}`);
 			if (
 				nonEmpty.has(source) &&
-				!entries.some((line) => line.startsWith(`${source}/`) && line.length > source.length + 1)
+				!entries.some((line) => line.startsWith(`${source}/`) && line.length > source.length + 1) &&
+				hasMembers(linked.get(source) ?? join(homeDir, source))
 			) {
 				throw new BackupError("bundle_failed", `archive is missing the contents of ${source}`);
 			}
 		}
 		chmodSync(tmp, 0o600);
-		return { tmp, target };
+		return { tmp, target, skipped: [...new Set(skipped)] };
 	} catch (error) {
 		if (tmp !== undefined) rmSync(tmp, { force: true });
 		if (error instanceof BackupError) throw error;
@@ -208,4 +232,30 @@ export function createPendingBundle(
 /** `child` is `parent` or below it (`/` as parent holds everything: `${parent}/` would be `//`). */
 function isWithin(child: string, parent: string): boolean {
 	return child === parent || child.startsWith(parent === "/" ? "/" : `${parent}/`);
+}
+
+/** Whether tar has anything to archive below `dir`: it leaves sockets out. */
+function hasMembers(dir: string): boolean {
+	return readdirSync(dir, { withFileTypes: true }).some((entry) => !entry.isSocket());
+}
+
+/**
+ * Why the next bundle of `homeDir` fails on a `secrets/` symlink, for `doctor`: the failed backup leaves the last good
+ * stamp in place, which stays fresh for a day. `undefined` when no link leads into a bundled source.
+ */
+export function bundledSecretLink(homeDir: string): string | undefined {
+	const real = (path: string): string | undefined => (existsSync(path) ? realpathSync(path) : undefined);
+	const secrets = real(join(homeDir, "secrets"));
+	if (secrets === undefined) return undefined;
+	const sources = BUNDLE_SOURCES.map((name) => ({ name, root: real(join(homeDir, name)) }));
+	for (const { real: file, link } of secretInodes(secrets).values()) {
+		if (link === undefined) continue;
+		for (const { name, root } of sources) {
+			if (root === undefined || !isWithin(file, root)) continue;
+			// A session's temp dirs are left out of the bundle, and so is everything below them.
+			const below = file.slice(root.length).split("/").slice(0, 5).join("/");
+			if (name !== "sessions" || !sessionTempDir(below)) return secretLinkProblem(link);
+		}
+	}
+	return undefined;
 }

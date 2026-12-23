@@ -112,7 +112,9 @@ function renderConfigLine(report: StatusReport): string | undefined {
 	if (report.configDigest !== undefined) parts.push(`적용 ${report.configDigest.slice(0, 12)}`);
 	if (report.configError !== undefined) parts.push(`리로드 오류 ${escapeControl(report.configError)}`);
 	if (report.restartRequired !== undefined && report.restartRequired.length > 0)
-		parts.push(`재시작 필요 ${report.restartRequired.join(",")}`);
+		parts.push(
+			`재시작 필요 ${report.restartRequired.join(",")}${report.restartRequired.includes("channels") ? "(함께 고친 접속 정책 키도 재시작 때 반영)" : ""}`,
+		);
 	return parts.length === 0 ? undefined : `설정 ${parts.join(" · ")}`;
 }
 

@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { renderUnits } from "../ops/units-render";
+import { instanceConflict, renderUnits } from "../ops/units-render";
 import { UNITS_USAGE } from "./usage";
 
 const CONTROL_CHARS = /\p{Cc}/u;
@@ -26,7 +26,11 @@ function usage(message: string): number {
 }
 
 /** `jabbu-pocket units render`: writes only when no target differs, so an installed unit is never silently replaced. */
-export function unitsCommand(args: string[], env: Record<string, string | undefined>): number {
+export function unitsCommand(
+	args: string[],
+	env: Record<string, string | undefined>,
+	bun: string = process.execPath,
+): number {
 	const [sub, ...rest] = args;
 	// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
 	if (sub === undefined) return usage("missing subcommand");
@@ -50,6 +54,10 @@ export function unitsCommand(args: string[], env: Record<string, string | undefi
 	if (jabbuHome !== undefined && CONTROL_CHARS.test(jabbuHome))
 		return usage("JABBU_HOME contains a control character; a unit file cannot carry it");
 	if (values.out === "") return usage("--out is empty; leave it out to use ~/.config/systemd/user");
+	// An empty HOME is unset (as JABBU_HOME above): a relative one would put PATH entries and --out under the cwd.
+	const home = env.HOME || homedir();
+	if (CONTROL_CHARS.test(home)) return usage("HOME contains a control character; a unit file cannot carry it");
+	if (!isAbsolute(home)) return usage("HOME is a relative path; unit files need an absolute one");
 	const instance = values.instance;
 	if (instance !== undefined) {
 		if (!INSTANCE_NAME.test(instance)) return usage(`--instance must match ${INSTANCE_NAME.source}`);
@@ -61,21 +69,21 @@ export function unitsCommand(args: string[], env: Record<string, string | undefi
 		if (suffix !== undefined)
 			return usage(`--instance ${instance} ends in -${suffix}, the name of another instance's ${suffix} units`);
 		if (jabbuHome === undefined) return usage("--instance needs JABBU_HOME (a second install needs its own home)");
+		const conflict = instanceConflict(instance, jabbuHome, home);
+		if (conflict !== undefined) return usage(conflict);
 	}
-	// An empty HOME is unset (as JABBU_HOME above): a relative one would put PATH entries and --out under the cwd.
-	const home = env.HOME || homedir();
-	if (CONTROL_CHARS.test(home)) return usage("HOME contains a control character; a unit file cannot carry it");
-	if (!isAbsolute(home)) return usage("HOME is a relative path; unit files need an absolute one");
 	// bun and the checkout land in ExecStart= like HOME in Environment=: a line break would split the directive.
 	for (const [label, value] of [
-		["bun", process.execPath],
+		["bun", bun],
 		["the checkout path", REPO_DIR],
 	] as const) {
 		if (CONTROL_CHARS.test(value)) return usage(`${label} contains a control character; a unit file cannot carry it`);
 	}
+	if (/["'\\]/.test(bun))
+		return usage(`bun is at ${bun}; systemd refuses a command path with a quote or backslash: install bun elsewhere`);
 	const units = renderUnits(
 		{
-			bun: process.execPath,
+			bun,
 			repoDir: REPO_DIR,
 			home,
 			...(jabbuHome === undefined ? {} : { jabbuHome }),

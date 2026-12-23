@@ -1160,7 +1160,7 @@ async function warnings(host: Host, unit = "jabbu", files: UnitFiles = NO_UNIT_F
 		{
 			run,
 			pathEnv: "/usr/bin",
-			homeDir: HOME,
+			homeDir: host.unitHome ?? HOME,
 			repoDir: files.repo,
 			defaultHome: "/h/.jabbu",
 			unitFiles: { dir: files.dir, home: "/h", bun: "/b/bun" },
@@ -1218,6 +1218,8 @@ describe("checkSupervisor", () => {
 describe("checkSupervisor: installed unit files against packaging/", () => {
 	const CHECKOUT = join(import.meta.dir, "..");
 	const healthy: Host = { session: true, unitHome: HOME, inactiveTimers: [] };
+	const INSTANCE_HOME = `${HOME}-x`;
+	const healthyInstance: Host = { ...healthy, unitHome: INSTANCE_HOME };
 	const dirs: string[] = [];
 	afterEach(() => {
 		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -1239,22 +1241,32 @@ describe("checkSupervisor: installed unit files against packaging/", () => {
 	};
 
 	test("installed units equal to the rendered ones: no units line", async () => {
-		expect(await warnings(healthy, "jabbu-x", { dir: install("x", HOME), repo: CHECKOUT })).toEqual([]);
+		expect(await warnings(healthyInstance, "jabbu-x", { dir: install("x", INSTANCE_HOME), repo: CHECKOUT })).toEqual(
+			[],
+		);
 	});
 
 	test("a daemon unit without the packaged OOMPolicy=continue is named with its set's render command", async () => {
 		let packaged = "";
-		const dir = install("x", HOME, {
+		const dir = install("x", INSTANCE_HOME, {
 			"jabbu-x.service": (text) => {
 				packaged = text;
 				return text.replace("OOMPolicy=continue\n", "");
 			},
 		});
 		expect(packaged).toContain("OOMPolicy=continue\n");
-		const render = `JABBU_HOME=${HOME} jabbu-pocket units render --instance x`;
-		expect(await warnings(healthy, "jabbu-x", { dir, repo: CHECKOUT })).toEqual([
+		const render = `JABBU_HOME=${INSTANCE_HOME} jabbu-pocket units render --instance x`;
+		expect(await warnings(healthyInstance, "jabbu-x", { dir, repo: CHECKOUT })).toEqual([
 			`units: jabbu-x.service differs from packaging/ (compare: ${render} --dry-run; replace: move it away, ${render}, systemctl --user daemon-reload)`,
 		]);
+	});
+
+	test("an instance on the default install's home: the reason units render refuses it instead of its command", async () => {
+		const dir = install("x", HOME, { "jabbu-x-gc.service": (text) => `${text}# local edit\n` });
+		const [line, ...rest] = await warnings(healthy, "jabbu-x", { dir, repo: CHECKOUT });
+		expect(line).toStartWith("units: jabbu-x-gc.service differs from packaging/ and units render no longer takes");
+		expect(line).toContain(`JABBU_HOME is the default install's home ${HOME}`);
+		expect(rest).toEqual([]);
 	});
 
 	test("a default install's differing gc unit: the render command has no JABBU_HOME and no --instance", async () => {
@@ -1265,12 +1277,12 @@ describe("checkSupervisor: installed unit files against packaging/", () => {
 	});
 
 	test("a unit of the set that is not installed is not named; an installed differing one still is", async () => {
-		const dir = install("x", HOME, {
+		const dir = install("x", INSTANCE_HOME, {
 			"jabbu-x-backup.service": () => undefined,
 			"jabbu-x-gc.service": () => undefined,
 			"jabbu-x-gc.timer": (text) => `${text}# local edit\n`,
 		});
-		const lines = await warnings(healthy, "jabbu-x", { dir, repo: CHECKOUT });
+		const lines = await warnings(healthyInstance, "jabbu-x", { dir, repo: CHECKOUT });
 		expect(lines.map((line) => line.split(" ")[1])).toEqual(["jabbu-x-gc.timer"]);
 	});
 });

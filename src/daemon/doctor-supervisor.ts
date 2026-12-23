@@ -81,7 +81,7 @@ export async function checkSupervisor(
 		}
 		warn("timers", `${timer} ${state} (systemctl --user enable --now ${timer})`);
 	}
-	const { differing, render } = differingUnits({
+	const { differing, render, refused } = differingUnits({
 		unitDir: unitFiles.dir,
 		unit: found.unit,
 		homeDir: found.homeDir,
@@ -90,7 +90,9 @@ export async function checkSupervisor(
 	for (const name of differing)
 		warn(
 			UNITS_WARN,
-			`${name} differs from packaging/ (compare: ${render} --dry-run; replace: move it away, ${render}, systemctl --user daemon-reload)`,
+			refused === undefined
+				? `${name} differs from packaging/ (compare: ${render} --dry-run; replace: move it away, ${render}, systemctl --user daemon-reload)`
+				: `${name} differs from packaging/ and units render no longer takes this install: ${refused}`,
 		);
 }
 

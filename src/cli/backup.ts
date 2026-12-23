@@ -60,7 +60,7 @@ export async function backupCommand(args: string[], homeDir: string): Promise<nu
 		flagBytes = parsed;
 	}
 	// The operator lever for homes whose sessions outgrew the 512MB default: config sets it, the flag overrides.
-	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
+	const config = loadConfigIfPresent(homeDir);
 	const maxBundleBytes = flagBytes ?? config?.maxBundleBytes;
 	let result: BackupResult;
 	try {

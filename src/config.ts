@@ -21,7 +21,7 @@ import {
 	dispatchPoolOf,
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
-import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
+import { type MorningBriefConfig, morningBriefNeverFires, morningBriefOf } from "./config-morning-brief";
 import { type PeerBotConfig, parsePeerBots } from "./config-peer-bots";
 import { type PresetConfig, presetsOf } from "./config-presets";
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
@@ -490,7 +490,7 @@ function parseDiscordChannel(
  * The realpath of `path`, or of its deepest existing ancestor with the missing rest appended (it may not exist yet).
  * `undefined` when a symlink loop (ELOOP) makes it unresolvable: such a path can never be created or used.
  */
-function realOrPending(path: string, depth = 0): string | undefined {
+export function realOrPending(path: string, depth = 0): string | undefined {
 	if (depth >= 40) return undefined;
 	const absolute = resolve(path);
 	try {
@@ -531,6 +531,31 @@ export function workspaceOverlapsHome(homeDir: string, workspaceDir: string): bo
 	return (
 		within(workspace, home) || within(workspace, secrets) || within(configFile, workspace) || within(secrets, workspace)
 	);
+}
+
+/** Home directories jabbu fills and empties itself: a workspace sharing one loses files to `gc`, a prune or a daemon start, or is backed up twice. */
+const MANAGED_DIRS = [
+	"lanes",
+	"media",
+	"sessions",
+	"backups",
+	"session-backups",
+	"logs",
+	"standby",
+	"reviews",
+	"repair",
+] as const;
+
+/** Why `workspaceDir` cannot be the workspace of `homeDir` and what to set instead; undefined when it can. */
+export function workspaceConflict(homeDir: string, workspaceDir: string): string | undefined {
+	const advice = `set it to ${join(homeDir, "workspace")} or a directory outside the home`;
+	if (workspaceOverlapsHome(homeDir, workspaceDir)) return `overlaps the home, config.json or secrets/; ${advice}`;
+	const workspace = realOrPending(workspaceDir);
+	const managed = MANAGED_DIRS.find((name) => {
+		const dir = realOrPending(join(homeDir, name));
+		return workspace !== undefined && dir !== undefined && (within(dir, workspace) || within(workspace, dir));
+	});
+	return managed === undefined ? undefined : `overlaps ${managed}/, which jabbu fills and prunes; ${advice}`;
 }
 
 /** Why `overlay` cannot be handed to omp as `--config`: not a regular file or not readable (qa-l #1/#2), else undefined. */
@@ -622,18 +647,24 @@ export function requireGitRepo(configPath: string, repo: string, field: string, 
 }
 
 /**
- * Loads and validates `<homeDir>/config.json`. Credential-file and workspace paths resolve against the config dir.
- * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) and the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys (live-field reload; callers that report those repos themselves).
+ * For a command that reads settings and starts nothing: a missing token file, repository or overlay must not stop a
+ * backup, a prune or a report. Broken JSON and wrong values still throw.
  */
+export const SETTINGS_ONLY: LoadConfigOptions = { checkTokens: false, bootChecks: false };
+
 /** A CLI's zone: the home's `config.timezone`, or the zone a config without the key gets when there is no usable one. */
 export function timezoneOfHome(homeDir: string): string {
 	try {
-		return loadConfig(homeDir, { checkTokens: false }).timezone;
+		return loadConfig(homeDir, SETTINGS_ONLY).timezone;
 	} catch {
 		return hostTimezone();
 	}
 }
 
+/**
+ * Loads and validates `<homeDir>/config.json`. Credential-file and workspace paths resolve against the config dir.
+ * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) and the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys (live-field reload; callers that report those repos themselves).
+ */
 export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConfigOptions = {}): JabbuConfig {
 	const home = resolve(homeDir);
 	checkHome(home);
@@ -691,7 +722,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const ompExecutable = requiredString(configPath, root, "ompExecutable");
 	if (!isAbsolute(ompExecutable)) invalid(configPath, "ompExecutable");
 	const workspaceDir = resolve(home, requiredString(configPath, root, "workspaceDir"));
-	if (workspaceOverlapsHome(home, workspaceDir)) invalid(configPath, "workspaceDir");
+	const conflict = workspaceConflict(home, workspaceDir);
+	if (conflict !== undefined) invalid(configPath, `workspaceDir ${conflict}`);
 	const ompProfile = optionalString(configPath, root, "ompProfile");
 	if (ompProfile !== undefined && !OMP_PROFILE_PATTERN.test(ompProfile)) invalid(configPath, "ompProfile");
 	const overlayValue = optionalString(configPath, root, "ompConfigOverlay");
@@ -725,6 +757,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const turnTimeouts = turnTimeoutsOf(configPath, root.turnTimeouts);
 	const quotaGate = quotaGateOf(configPath, root.quotaGate);
 	const morningBrief = morningBriefOf(configPath, root.morningBrief);
+	if (morningBrief !== undefined && morningBriefNeverFires(morningBrief, timezoneRaw ?? hostTimezone()))
+		warnings.push({ field: "morningBrief.cron", reason: "never_fires" });
 	const council = councilOf(configPath, root.council);
 
 	const lanes = root.lanes;

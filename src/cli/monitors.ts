@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { oneLine } from "../channel/text";
-import { type JabbuConfig, loadConfig } from "../config";
+import { type JabbuConfig, loadConfig, SETTINGS_ONLY } from "../config";
 import {
 	describeMonitorTrigger,
 	type MonitorEventRow,
@@ -67,7 +67,7 @@ function need(ledger: MonitorLedger, idOrName: string | undefined): MonitorRow {
  * permissions) has none and the ledger commands still work there. */
 function configOf(homeDir: string): JabbuConfig | undefined {
 	try {
-		return loadConfig(homeDir);
+		return loadConfig(homeDir, SETTINGS_ONLY);
 	} catch {
 		return undefined;
 	}

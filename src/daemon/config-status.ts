@@ -14,6 +14,7 @@ import type { ApprovalBroker } from "../safety/approval";
 import type { Store } from "../store/db";
 import { peerCallPolicyOf } from "./daemon-store";
 import { discordPolicyOf } from "./discord-policy";
+import { workspaceProblem } from "./doctor-checks";
 import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
 
 /** 리로드를 부른 경로 (IPC `reload`, SIGHUP, config.json 감시). */
@@ -99,6 +100,15 @@ function requireBootFiles(fresh: JabbuConfig): void {
 	if (tokenFile !== undefined && !isFile(tokenFile)) throw new ConfigError("secret_missing", tokenFile);
 }
 
+/** Why a daemon start would refuse the config on disk; undefined when it would not. */
+function bootCheckError(homeDir: string): string | undefined {
+	try {
+		return workspaceProblem(loadConfig(homeDir).workspaceDir);
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+
 /**
  * `jabbu-pocket reload` / SIGHUP 본문: 새 config.json을 읽어 live 필드를 적용하고 restart-bound 필드는 보고만 한다
  * (실패한 파일은 실행 중인 config를 건드리지 않는다).
@@ -145,11 +155,15 @@ export function runConfigReload(deps: ConfigReloadDeps, trigger: ReloadTrigger):
 	const restartFields = plan.restartRequired.join(",");
 	const cli = plan.cli.join(",") || "-";
 	deps.log.info("config_reloaded", { trigger, changed, restart_required: restartFields || "-", cli });
-	// Only a file the running daemon fully applies is a rollback target: restart-bound fields were never booted on.
+	// Only a file the running daemon fully applies and would boot on is a rollback target: a reload skips the boot
+	// checks (token files, repositories, preset overlays, the workspace), and apply's rollback restarts on this very file.
+	const bootError = restartFields === "" ? bootCheckError(current.homeDir) : undefined;
 	const stale = text === undefined || readConfigText(current.homeDir) !== text;
 	if (restartFields !== "")
 		deps.log.info("last_good_config_skipped", { reason: "restart_required", fields: restartFields });
 	else if (stale) deps.log.warn("last_good_config_skipped", { reason: "config_changed_during_reload" });
+	else if (bootError !== undefined)
+		deps.log.warn("last_good_config_skipped", { reason: "boot_check_failed", error: bootError });
 	else if (text !== undefined)
 		recordLastGoodConfig(current.homeDir, (error) => deps.log.warn("last_good_config_failed", { error }), text);
 	const warnings = plan.next.warnings ?? [];

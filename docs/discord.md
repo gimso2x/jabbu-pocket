@@ -104,7 +104,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
 
 - 필수: `ownerUserId`·`botTokenFile`·`applicationId`. ID는 모두 숫자 17~20자리. `botTokenFile`은 `~/.jabbu` 기준 상대경로이고, 파일이 없으면 `secret_missing`, 권한이 0600이 아니면 `secret_permissions`로 기동하지 않습니다.
 - `displayName`(1~32자, 제어문자나 공백뿐인 값은 `config_invalid`): 기동 때 봇의 글로벌 표시 이름을 바꿉니다(`PATCH /users/@me`; DM·별명 없는 서버에서 보이고 서버 별명이 우선). 실패해도 경고 로그만 남고 기동합니다.
-- `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`는 `reload`로 다음 메시지(보관은 다음 점검)부터 반영됩니다.
+- `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`는 `reload`로 다음 메시지(보관은 다음 점검)부터 반영됩니다. `channels.discord`의 다른 키와 함께 고치면 재시작할 때 같이 반영됩니다.
   - `guildIds`가 비면 봇이 들어간 모든 서버의 글을 받습니다(처리는 오너 글만).
   - 채널 본문의 새 글을 멘션 없이 받으려면 `mentionFreeChannels`에 넣어야 합니다(`requireMention: false`만으로는 안 됨).
   - `requireMention`은 봇이 아는 스레드에만 적용됩니다. false면 어느 채널의 스레드든 멘션 없이, true면 `mentionFreeChannels` 채널의 스레드만 멘션 없이 받습니다.
@@ -119,7 +119,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
 - `alertChannelId`: 오너 경보(게이트 열림·회복, 턴 연속 실패·멈춤, 처리 정체, 공급자 한도, 모니터 실패)가 DM 대신 이 채널 최상위에 올라갑니다. 답장으로 이어 물으려면 `mentionFreeChannels`에도 넣습니다.
 - `escalationChannelId`: 승인 카드가 이 채널에 뜹니다. 요청 대화에 스레드가 있으면 그곳에 버튼 달린 사본 카드, 없으면 요청 대화에 카드가 뜹니다([승인](usage.md#승인)).
 - 지정한 `laneChannelId`·`logChannelId`·`escalationChannelId`·`alertChannelId`는 모두 봇이 View Channel·Send Messages를 할 수 있어야 합니다.
-- `channels`는 재시작이 필요한 키이고, `reload`는 `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`만 바로 반영합니다(토큰 파일·채널 지정·`peerBots` 등은 재시작).
+- `channels`는 재시작이 필요한 키이고, `reload`는 `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`만 바로 반영합니다(토큰 파일·채널 지정·`peerBots` 등은 재시작). 둘을 함께 고치면 모두 재시작을 기다립니다.
 
 반영과 확인:
 

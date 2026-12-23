@@ -113,7 +113,7 @@ chmod 600 ~/.jabbu/secrets/*
 | `ompExecutable` | 예 | omp 절대경로(`command -v omp`). omp를 올린 뒤 `jb omp trial`로 시험([봇 전용 omp](operations.md#봇-전용-omp-프로필과-업데이트-시험)) |
 | `ompProfile` | 아니요 | omp 자식의 `OMP_PROFILE`(대화·레인·모니터 턴, 레인 리뷰, 단순 위임, `doctor` 모델 점검). 에이전트 폴더가 `~/.omp/profiles/<이름>/agent`가 되고 `PI_CODING_AGENT_DIR`는 뺍니다. `^[a-z0-9][a-z0-9._-]{0,63}$`를 어기면 `config_invalid field=ompProfile`. 비우면 `~/.omp/agent`. 재시작 |
 | `ompConfigOverlay` | 아니요 | omp 자식에 `--config`로 붙일 설정 파일(홈 기준 상대·절대경로). 대화·레인·모니터 턴, 단순 위임, omp `task` 하위 에이전트에 적용(agy 자식은 제외). 파일이 없으면 `config_invalid field=ompConfigOverlay`. 내용은 새 omp 자식부터, 키는 재시작. 홈의 `<이름>.omp.yml`은 이 키로 연결해야 효과가 있습니다 |
-| `workspaceDir` | 예 | 일반 대화에서 omp가 일하는 디렉터리(상대경로는 홈 기준). 홈·`config.json`·`secrets/`이거나 그 안, 또는 홈·`secrets/`를 품은 상위 폴더면 `config_invalid field=workspaceDir`. 폴더가 없거나 디렉터리가 아니면 `jb doctor`의 `workspace` 줄이 실패하고 데몬이 기동을 거부합니다 |
+| `workspaceDir` | 예 | 일반 대화에서 omp가 일하는 디렉터리(상대경로는 홈 기준). 홈·`config.json`·`secrets/`이거나 그 안, 또는 홈·`secrets/`를 품은 상위 폴더면 `config_invalid field=workspaceDir`. 홈의 `lanes/`·`media/`·`sessions/`·`backups/`·`session-backups/`·`logs/`·`standby/`·`reviews/`·`repair/`와 겹쳐도 같습니다(jabbu가 채우고 지우는 폴더). 오류에 바꿀 값이 나옵니다. 폴더가 없거나 디렉터리가 아니면 `jb doctor`의 `workspace` 줄이 실패하고 데몬이 기동을 거부합니다 |
 | `timezone` | 아니요 | IANA 이름(`"Asia/Seoul"`·`"America/New_York"`) 또는 고정 오프셋(`"+09:00"`, DST 지역은 IANA). 하루 비용 상한 경계, 레인 ID 날짜, 브리핑·현황판 시각, 시간대 없는 cron·오프셋 없는 `at`이 따릅니다. 없으면 호스트 시간대, 틀린 이름은 설정 오류. 재시작. 이미 등록한 cron은 등록 때 시간대를 유지 |
 | `promptLanguage` | 아니요 | 시스템 프롬프트 안전 바닥글 언어. 아래 [`promptLanguage`](#promptlanguage) |
 | `agent` | 아니요 | 대화 자식 에이전트 `"omp"`(기본)·`"agy"`. 그 밖의 값(제거된 `"claude"`·`"gjc"` 포함)은 `config_invalid field=agent`([agy 에이전트](usage.md#agy-에이전트)). 재시작 |
@@ -151,10 +151,11 @@ chmod 600 ~/.jabbu/secrets/*
 | `offsite` | 아니요 | 오프사이트 백업 대상 `{ "ssh": "별칭 또는 user@host", "remoteDir": "/절대경로 또는 ~/경로", "keep": 14 }`. 아래 [`offsite`](#offsite) |
 | `apply` | 아니요 | `{"codeRollback": "detach"}`: `jb apply`가 기동에 실패하고 config 롤백으로도 못 살렸을 때 코드를 `head.last-good`으로 되돌리는 방식(`detach` 기본·`push`·`off`, 동작은 [재시작과 drain](operations.md#재시작과-drain) 7단계). **오너 저장소(봇이 머지하는 원격)는 `push`를 권합니다.** 다른 값·모르는 하위 키는 `config_invalid field=apply.…`. CLI 전용(`apply`가 실행할 때마다 읽음) |
 
-모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이름, 슬래시만 남는 `offsite.remoteDir`(예 `//`)는 거부하지 않고 기동 때 `config_warning field=<키 이름> reason=unknown_key|unsafe_name|unusable`만 남깁니다(값은 기록 안 함). 같은 경고가 `jb doctor`에는 `warn config: <키> (<사유>)`, `jb reload`에는 `config_warnings:` 줄로 나옵니다. `agent: "agy"`인데 `model`이 `agy/`가 아닌 provider면 `config_warning field=model reason=non_agy_model`이 납니다(거부하지 않고 agy 기본 모델로 돕니다).
+모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이름, 슬래시만 남는 `offsite.remoteDir`(예 `//`)는 거부하지 않고 기동 때 `config_warning field=<키 이름> reason=unknown_key|unsafe_name|unusable`만 남깁니다(값은 기록 안 함). 오지 않는 날짜라 한 번도 돌지 않을 `morningBrief.cron`(예 `0 9 31 2 *`)은 `reason=never_fires`입니다. 같은 경고가 `jb doctor`에는 `warn config: <키> (<사유>)`, `jb reload`에는 `config_warnings:` 줄로 나옵니다. `agent: "agy"`인데 `model`이 `agy/`가 아닌 provider면 `config_warning field=model reason=non_agy_model`이 납니다(거부하지 않고 agy 기본 모델로 돕니다).
 
 - 없어진 옛 키(webhook 리스너·watcher·턴 스냅샷·커밋 이메일·오너 웹 대화)가 남아도 `unknown_key`·`config_key_ignored` 경고만 남기고 뜹니다. `lanes.completionNudges`(없어진 자동 재촉)와 `taskAutoLand`의 없어진 커밋 이메일 키도 같습니다(`config_warning` `reason=config_key_ignored`). omp 쪽 `thinking`이 모르는 값이면 `reason=unknown_thinking_level` 경고입니다.
 - `offsite.remoteDir`의 연속 슬래시는 하나로 접고 파일 앞 UTF-8 BOM은 무시합니다.
+- 저장소(`taskAutoLand`·`lanes`)·overlay·토큰 파일이 있는지는 데몬 기동과 `doctor`만 봅니다. `backup`·`gc`·`gates`·`status`·`dashboard`·`monitors`·`quota`·`omp`·`lanes attach`는 그 파일이 없어도 돌고, 깨진 JSON과 틀린 값은 똑같이 거부합니다.
 - 읽을 수 없으면(디렉터리·권한) `config_unreadable: <경로> (<errno>)`, 파일이 없을 때만 `config_missing`. JSON 문법 오류와 같은 키 중복은 `config_invalid_json`, 홈이 없거나 0700이 아니면 `home_missing`·`home_permissions`입니다.
 
 #### `promptLanguage`
@@ -321,7 +322,7 @@ systemctl --user status jabbu
 `units render`는 systemctl을 실행하지 않고 명령만 출력합니다.
 
 - 대상에 내용이 다른 유닛 파일이 있으면 아무것도 안 쓰고 그 이름을 알린 뒤 종료 코드 2(직접 고친 유닛을 덮어쓰지 않음), 내용이 같으면 두고 0.
-- `JABBU_HOME`에 공백·`"`·`\`·`%` 같은 문자가 있으면 `Environment="JABBU_HOME=<경로>"`로 인용하고, `bun`·체크아웃·`HOME` 경로의 `%`는 `%%`로 씁니다. `JABBU_HOME`·`HOME`에 개행·탭 같은 제어문자가 있거나 `HOME`이 상대경로면 종료 코드 2.
+- `JABBU_HOME`에 공백·`"`·`\`·`%` 같은 문자가 있으면 `Environment="JABBU_HOME=<경로>"`로 인용하고, `bun`·체크아웃·`HOME` 경로의 `%`는 `%%`로 씁니다. `$`는 명령 인자에서만 `$$`로 쓰고 `bun` 경로에는 그대로 둡니다. `bun` 경로에 따옴표나 `\`가 있으면 systemd가 실행 파일로 받지 않아 종료 코드 2. `JABBU_HOME`·`HOME`에 개행·탭 같은 제어문자가 있거나 `HOME`이 상대경로면 종료 코드 2.
 - 종료 코드 2: `--out ''`, 파일인 `--out`(또는 상위), 디렉터리인 유닛 경로, 끊어진 심볼릭 링크인 `--out`·유닛 경로.
 
 `jabbu.service`는 `Restart=on-failure`(5초 뒤)이지만 Discord가 시작을 영구 거절해 종료 코드 78이면(토큰·intents 오류) 같은 거절만 되풀이하므로 다시 띄우지 않습니다(`RestartPreventExitStatus=78`).
@@ -343,7 +344,8 @@ systemctl --user enable --now jabbu-<이름> jabbu-<이름>-backup.timer jabbu-<
 ```
 
 - `--instance`는 `JABBU_HOME`이 필요합니다(없으면 종료 코드 2). 파일은 `jabbu-<이름>.service`·`jabbu-<이름>-backup.service/.timer`·`jabbu-<이름>-gc.service/.timer`이고 현황판 유닛은 안 만듭니다. `--instance` 없는 출력은 전과 같습니다.
-- 이름이 `backup`·`gc`·`dashboard`이거나 `-backup`·`-gc`·`-dashboard`로 끝나면 유닛 이름이 겹쳐 종료 코드 2.
+- 이름이 `backup`·`gc`·`dashboard`이거나 `-backup`·`-gc`·`-dashboard`로 끝나면 유닛 이름이 겹쳐 종료 코드 2. `apply`·`w`·`lane`이거나 `apply-`·`w-`·`lane-`로 시작해도 jabbu가 스스로 띄우는 임시 유닛과 섞여 종료 코드 2.
+- `JABBU_HOME`이 기본 설치본의 홈 `~/.jabbu`(그곳을 가리키는 링크 포함)면 종료 코드 2. 데몬 둘이 한 홈을 함께 쓸 수 없습니다. 이미 설치한 유닛은 건드리지 않습니다.
 - `jb apply`는 자기 설치본을 반영한 뒤 같은 체크아웃의 다른 설치본(`jabbu-<이름>`)도 차례로 반영하므로([재시작과 drain](operations.md#재시작과-drain) 8단계) 따로 재시작할 필요가 없습니다.
 
 #### systemd 없는 호스트

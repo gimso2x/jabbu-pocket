@@ -63,7 +63,7 @@ function unblockAgyAccounts(
 	account: string,
 	now: number,
 ): { cleared: string[]; stuck: string[] } | undefined {
-	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
+	const config = loadConfigIfPresent(homeDir);
 	if (config?.agent !== "agy") return undefined;
 	const pool = new AgyAccountPool({
 		config: () => config.agyAccounts,

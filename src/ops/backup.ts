@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { escapeControl } from "../escape-control";
 import { createPendingBundle, type PendingBundle, TAR_CREATE_TIMEOUT_MS, TAR_LIST_TIMEOUT_MS } from "./backup-bundle";
 import { BackupError } from "./backup-error";
 import { fsyncFile, fsyncPath, placeFile, sha256File } from "./backup-files";
@@ -60,6 +61,8 @@ export interface BackupResult {
 	stamp: string | undefined;
 	kept: string[];
 	removed: string[];
+	/** Files (from the home) deleted while the bundle was made and so not in it; each was also written to stderr. */
+	skipped: string[];
 }
 
 function pad(n: number): string {
@@ -209,6 +212,11 @@ export function runBackup(options: BackupOptions): BackupResult {
 		.reverse()
 		.map((name) => join(backupsDir, name));
 
+	// Here, not in the callers: the daemon's first-install backup has no other way to its log.
+	const skipped = bundle?.skipped ?? [];
+	for (const name of skipped)
+		process.stderr.write(`backup skipped path=${escapeControl(name)} reason=deleted_while_reading\n`);
+
 	return {
 		file: target,
 		bytes,
@@ -219,6 +227,7 @@ export function runBackup(options: BackupOptions): BackupResult {
 		stamp: stampPath,
 		kept,
 		removed,
+		skipped,
 	};
 }
 
@@ -261,12 +270,15 @@ export function retentionDoomed(
 /**
  * Applies `retentionDoomed` to the db snapshots and the bundles separately (`keep` days per kind, `protect` = the
  * absolute paths this run made), deleting newest-first by name. The patterns only match the timestamped daily
- * names, so manual copies (`jabbu-pre-upgrade-…db`, `.bak-…`) and the stamp are never touched.
+ * names, so manual copies (`jabbu-pre-upgrade-…db`, `.bak-…`) and the stamp are never touched. The files the success
+ * stamp names stay too, whatever their day: `backup_age` and doctor judge the backup by them, and a `skipBundle` run
+ * later the same day would otherwise push them out.
  */
 export function pruneBackups(backupsDir: string, keep: number, protect: string | readonly string[]): string[] {
 	const guarded = (typeof protect === "string" ? [protect] : protect).map((path) => basename(path));
 	const entries = readdirSync(backupsDir, { withFileTypes: true });
 	const names = entries.filter((e) => e.isFile()).map((e) => e.name);
+	const stamped = readStamp(backupsDir);
 	const removed: string[] = [];
 	const remove = (path: string): void => {
 		try {
@@ -277,7 +289,8 @@ export function pruneBackups(backupsDir: string, keep: number, protect: string |
 		}
 	};
 	for (const kind of [BACKUP_FILE_PATTERN, BUNDLE_FILE_PATTERN])
-		for (const name of retentionDoomed(names, keep, guarded, kind)) remove(join(backupsDir, name));
+		for (const name of retentionDoomed(names, keep, guarded, kind))
+			if (name !== stamped?.file && name !== stamped?.bundle) remove(join(backupsDir, name));
 	// `pre-restore-*` generations are directories, so the file retention above never sees them: keep the newest few.
 	const preRestore = entries
 		.filter((e) => e.isDirectory() && PRE_RESTORE_PATTERN.test(e.name))

@@ -1,8 +1,9 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { acquireLock, LockHeldError } from "../lock";
+import { errorCode } from "./apply-lock";
 import { backupStamp, fsyncPath, PRE_RESTORE_KEEP, PRE_RESTORE_PATTERN, readStamp, sha256File } from "./backup";
-import { linkFile } from "./backup-files";
+import { copyDurably, linkFile } from "./backup-files";
 import { reapStaleBackupTmps } from "./backup-reap";
 import { rollbackFailureSuffix } from "./restore-cleanup";
 import { resolveRestoreSource } from "./restore-source";
@@ -68,7 +69,7 @@ function prunePreRestoreGenerations(backupsDir: string): void {
 
 /**
  * Replaces `<home>/jabbu.db` with a verified backup while no daemon runs. The copy is made next to the target and
- * checked, the current db (+wal/shm) is hard-linked into `backups/pre-restore-<stamp>/`, and a rename installs the
+ * checked, the current db (+wal/shm) is hard-linked (across filesystems: copied) into `backups/pre-restore-<stamp>/`, and a rename installs the
  * copy — the rename overwrites the target atomically, so `jabbu.db` is never absent on disk, even on SIGKILL or
  * power loss mid-install. The single-instance lock is held throughout so a daemon cannot start halfway.
  */
@@ -119,10 +120,29 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 		lock.release();
 	}
 }
+
+/** Renames a parked file back over the live name; from another filesystem it goes through a full copy beside it. */
+function putBack(parked: string, live: string, rename: (from: string, to: string) => void): void {
+	try {
+		rename(parked, live);
+	} catch (error) {
+		if (errorCode(error) !== "EXDEV") throw error;
+		const tmp = join(dirname(live), `jabbu.db.restore-${crypto.randomUUID()}.tmp`);
+		copyDurably(parked, tmp);
+		try {
+			rename(tmp, live);
+		} catch (failed) {
+			rmSync(tmp, { force: true });
+			throw failed;
+		}
+		fsyncPath(dirname(live));
+	}
+}
+
 function install(plan: RestorePlan, rename: (from: string, to: string) => void): void {
 	const { source, target, preRestoreDir } = plan;
 	const tmp = join(dirname(target), `jabbu.db.restore-${crypto.randomUUID()}.tmp`);
-	// Hard links to the current files, parked before anything moves: the old generation stays reachable from
+	// Hard links to (or copies of) the current files, parked before anything moves: the old generation stays reachable from
 	// preRestoreDir, and the install rename then overwrites the target atomically — jabbu.db is never absent.
 	const parked: Array<{ from: string; to: string }> = [];
 	let placed = false;
@@ -153,7 +173,7 @@ function install(plan: RestorePlan, rename: (from: string, to: string) => void):
 		for (const { from, to } of parked.reverse()) {
 			if (!existsSync(to) || (!placed && (from === target || existsSync(from)))) continue;
 			try {
-				rename(to, from);
+				putBack(to, from, rename);
 			} catch (e) {
 				rollbackErrors.push(`${basename(to)}: ${e instanceof Error ? e.message : String(e)}`);
 			}

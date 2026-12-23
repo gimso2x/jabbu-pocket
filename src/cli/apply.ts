@@ -182,7 +182,8 @@ export function peerApplyOptions(options: ApplyOptions, afterCodeRollback: boole
  * `ompProfile`, the profile sync. With `guard`, its drain and restart are reported to the signal handler.
  */
 export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?: DrainSignalGuard): ApplyDeps {
-	const config = loadConfigIfPresent(homeDir);
+	// The restart below loads all of it: refuse here, before the drain, what the new daemon would refuse at boot.
+	const config = loadConfigIfPresent(homeDir, {});
 	const socketPath = join(homeDir, "jabbu.sock");
 	return {
 		homeDir,

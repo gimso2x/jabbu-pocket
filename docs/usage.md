@@ -251,7 +251,7 @@ omp와의 차이:
 
 오너 한 명의 DM·서버 채널 대화를 받습니다(`init --platform discord`, [설치 3절](install.md#3-홈과-설정-만들기-init)). 봇 만들기·권한·초대·`channels.discord` 설정 키·문제 해결은 [Discord 봇 만들기](discord.md)가 정본이고 이 절은 Discord에서 보이는 동작만 모읍니다.
 
-- **설정**: 키 설명은 [Discord 안내 5절](discord.md#5-jabbu-pocket-설정-channelsdiscord). `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`만 `reload`로 반영되고 나머지 `channels` 값은 재시작이 필요합니다([재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)).
+- **설정**: 키 설명은 [Discord 안내 5절](discord.md#5-jabbu-pocket-설정-channelsdiscord). `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`만 `reload`로 반영되고 나머지 `channels` 값은 재시작이 필요합니다. 함께 고치면 모두 재시작 때 반영됩니다([재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)).
 - **인텐트**: Message Content Intent(`MESSAGE_CONTENT`)만 켭니다. 꺼져 있으면 Gateway가 4014로 끊고 Discord만 멈춥니다.
 - **다시 붙기**: 연결 뒤 30초 안에 HELLO가 없거나, READY에 세션·resume 주소가 빠졌거나, `/gateway/bot`·resume 주소가 URL이 아니면 로그에 남기고 백오프(1초부터 최대 60초) 뒤 다시 붙습니다(Discord 기동 실패로 처리하지 않음).
   - 기동 때 Discord 앱 조회가 429·5xx·네트워크 오류로 실패해도 연결을 떼지 않습니다. 데몬은 뜬 채로 최대 60초 간격(429는 Discord가 알려 준 시간)으로 붙을 때까지 다시 시도합니다. 토큰·권한 거절(401·403)은 바로 실패합니다.

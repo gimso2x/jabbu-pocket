@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Server } from "bun";
-import { loadConfig } from "../config";
+import { loadConfig, SETTINGS_ONLY } from "../config";
 import { callDaemon } from "../daemon/ipc";
 import { readThreadLive } from "../dashboard/agy-conversation";
 import { readDiff } from "../dashboard/diff";
@@ -42,7 +42,7 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 		return usage("--bind must be 127.0.0.1 or ::1");
 	}
 
-	const config = hasConfig(homeDir) ? loadConfig(homeDir, { checkTokens: false }) : undefined;
+	const config = hasConfig(homeDir) ? loadConfig(homeDir, SETTINGS_ONLY) : undefined;
 	const port = flagPort ?? config?.dashboard?.port;
 	if (port === undefined) return usage("no port: pass --port or set config dashboard.port");
 	const hostname = values.bind ?? config?.dashboard?.bind ?? "127.0.0.1";

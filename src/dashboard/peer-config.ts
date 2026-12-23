@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig } from "../config";
+import { loadConfig, SETTINGS_ONLY } from "../config";
 import type { PeerInstall } from "./peers";
 
 /** A peer already read, with the config.json it was read from: the live tick asks for the peers every second. */
@@ -37,7 +37,7 @@ export function resolvePeer(name: string, home: string, timezone: string, ssh?: 
 		peer = { ...fallback, configError: "config.json이 없음" };
 	} else {
 		try {
-			const config = loadConfig(home, { checkTokens: false });
+			const config = loadConfig(home, SETTINGS_ONLY);
 			peer = { name, home, workspaceDir: config.workspaceDir, timezone: config.timezone };
 		} catch (error) {
 			peer = {
