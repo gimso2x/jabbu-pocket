@@ -44,6 +44,7 @@ import {
 import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, IngestOutcome } from "../channel/types";
 import type { TurnProgress } from "../core/mailbox";
 import {
+	isCommandText,
 	isOwner,
 	normalizeInbound,
 	normalizePeerInbound,
@@ -53,7 +54,7 @@ import {
 	threadRefOf,
 } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
-import { isHomeCommand, parseCommand, TAKES_ARG } from "../core/types";
+import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { DiscordAdapterOptions } from "./adapter-options";
@@ -821,12 +822,16 @@ export class DiscordAdapter implements ChannelAdapter {
 			channelType: dm ? "im" : "channel",
 			platform: "discord" as const,
 		};
+		// A command is judged and run on the owner's words alone: a note after them would become its argument or hide an
+		// argless one. No files are fetched for it; only `!followup` keeps them, as its instruction's material.
+		const takesFiles = !isCommandText(text) || parseCommand(text)?.kind === "followup";
+		const bodyNotes = takesFiles ? forwardNote : [];
 		// The owner gate and addressing are settled above, before any download; the placeholder stands in for the notes.
 		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
 			...args,
 			log: this.#log,
-			text: [files.length > 0 && text.trim() === "" ? "[file]" : text, ...forwardNote]
+			text: [files.length > 0 && text.trim() === "" ? "[file]" : text, ...bodyNotes]
 				.filter((line) => line.trim() !== "")
 				.join("\n"),
 		});
@@ -840,14 +845,9 @@ export class DiscordAdapter implements ChannelAdapter {
 			await this.#startThread(conversationId, event, text.trim() === "" ? (forwarded[0] ?? "") : text);
 			onThread?.();
 		}
-		// An argless command (`!stop`, `!status`, `!home`, …) would break with notes appended: no files fetched or noted.
-		const command = parseCommand(inbound.text);
-		const argless =
-			(command !== undefined && (command.kind === "removed" || !TAKES_ARG.has(command.kind))) ||
-			isHomeCommand(inbound.text);
-		if (!argless && (opensThread || files.length > 0)) {
+		if (takesFiles && (opensThread || files.length > 0)) {
 			const notes = files.length === 0 ? [] : await collectDiscordAttachments(this.#attachments, event, files);
-			const body = [text.trim(), ...forwardNote, ...notes].filter((line) => line !== "").join("\n");
+			const body = [text.trim(), ...bodyNotes, ...notes].filter((line) => line !== "").join("\n");
 			const final = normalizeInbound({
 				...args,
 				log: this.#log,
