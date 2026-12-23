@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+## 0.2.51 — 2026-12-23
+
 > ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음. 다음 값은 이제 `config_invalid`로 거부되어 데몬이 뜨지 않습니다: 공백·제어문자가 든 `taskAutoLand.review.model`, provider나 id가 빈 `x/`·`/x` 꼴의 `taskAutoLand.review.model`, `provider/id` 꼴이 아닌 `agyAccounts.fallbackModel`, 제어문자가 있거나 공백뿐인 `channels.discord.peerBots[].name`·`displayName`, `null`로 적은 `morningBrief.cron`·`lanes.land.<repo>.mode`. `guildIds: []`(빈 목록)로 서버를 막아 두었다면 이제 열립니다.
 
 - 자동 후속(`inject`) 턴의 `ask`·폼도 버튼 카드로 뜹니다. 마감까지 답이 없으면 추천·기본값을 고르지 않고 '보류'로 닫으며, 카드 없이 안내 답을 주는 것은 피어 봇이 부른 턴뿐입니다. 글 칸에 `<select>`·체크박스 하나가 섞인 폼의 안내 답이 omp에 거부되던 것도 고쳤습니다.
