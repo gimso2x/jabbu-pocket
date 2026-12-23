@@ -23,7 +23,7 @@ import {
 	pushRefusal,
 	rerunOrRework,
 	shortSha,
-	syncLocalBase,
+	syncStep,
 	tool,
 	trackingRef,
 	tryViewPr,
@@ -349,12 +349,9 @@ export async function pollPrLanding(input: PrLandInput, deps: PrLandDeps): Promi
 			case "merging":
 				stop = await mergePr(run);
 				break;
-			case "merged": {
-				const syncNote = await syncLocalBase(run);
-				deps.crash?.("ff-done");
-				advance(run, { ...(syncNote === undefined ? {} : { syncNote }), step: "synced" });
+			case "merged":
+				stop = await syncStep(run);
 				break;
-			}
 			case "synced":
 				return await finish(run);
 			default:

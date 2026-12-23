@@ -5,7 +5,7 @@ import type { LaneLandRepoConfig } from "../config-validate";
 import type { LanePrLand, PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import { redact } from "../redact";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
-import { checkoutOf, type LanderDeps, type LandHooks, statusOf } from "./land";
+import { checkoutOf, type LanderDeps, type LandHooks, overwriteRefusal, statusOf } from "./land";
 import { workLanded } from "./land-outside";
 import type { ProcResult, PrTools } from "./pr";
 import type { CiRead } from "./pr-ci";
@@ -357,27 +357,55 @@ async function revParse(git: GitRunner, repo: string, ref: string): Promise<stri
 	return result.code === 0 ? result.stdout.trim() : undefined;
 }
 
+const notSynced = (run: PrRun, why: string): string =>
+	`merged-not-synced: 로컬 ${run.input.baseBranch} 갱신 필요 — ${why}`;
+
+/** Sync runs in a row that could not read git or the remote before the landing ends without the sync. */
+const SYNC_FAILS_MAX = 3;
+
 /**
- * Brings the local base branch up to the remote one after the merge (a checkout of it: `merge --ff-only`; none:
+ * `merged`: the local base branch follows, then `synced`. The PR is merged already, so a fetch or git that fails here
+ * is never the landing's failure: the next polls try again, then the landing ends with the reason as its `syncNote`.
+ */
+export async function syncStep(run: PrRun): Promise<PrLandOutcome | undefined> {
+	let syncNote: string | undefined;
+	try {
+		await fetchBase(run);
+		syncNote = await syncLocalBase(run);
+	} catch (error) {
+		const warn = String(error).slice(0, REASON_MAX);
+		const readFails = (run.state.readFails ?? 0) + 1;
+		if (readFails < SYNC_FAILS_MAX) {
+			run.deps.save({ ...run.state, lastPolledAt: run.deps.now(), readFails });
+			return { kind: "waiting", warn };
+		}
+		syncNote = notSynced(run, warn);
+	}
+	run.deps.crash?.("ff-done");
+	advance(run, { ...(syncNote === undefined ? {} : { syncNote }), step: "synced" });
+	return undefined;
+}
+
+/**
+ * Brings the local base branch up to the fetched remote one after the merge (a checkout of it: `merge --ff-only`; none:
  * `update-ref`). The merge stands whatever happens here: what could not be done is the returned `syncNote`.
  */
-export async function syncLocalBase(run: PrRun): Promise<string | undefined> {
+async function syncLocalBase(run: PrRun): Promise<string | undefined> {
 	const { git } = run.deps;
 	const { repo, baseBranch } = run.input;
-	await fetchBase(run);
 	const tracking = trackingRef(run);
 	// The base before the sync is saved first: a run cut off after the ff would otherwise read the moved one.
 	if (run.state.preSha === undefined) {
 		advance(run, { preSha: (await revParse(git, repo, `refs/heads/${baseBranch}`)) ?? "unknown" });
 	}
-	const note = (why: string) => `merged-not-synced: 로컬 ${baseBranch} 갱신 필요 — ${why}`;
+	const note = (why: string) => notSynced(run, why);
 	const checkout = await checkoutOf(git, repo, baseBranch);
 	if (checkout !== undefined) {
 		const status = await statusOf(git, checkout);
 		if ("failed" in status) return note(status.failed);
 		if (status.dirty.length > 0) return note(`${checkout}에 미커밋 변경 ${status.dirty.length}건`);
-		const merged = await git(["-C", checkout, "merge", "--ff-only", tracking]);
-		return merged.code === 0 ? undefined : note(failureOf(merged));
+		const merged = await git(["-C", checkout, "merge", "--ff-only", "--no-overwrite-ignore", tracking]);
+		return merged.code === 0 ? undefined : note(overwriteRefusal(merged) ?? failureOf(merged));
 	}
 	const current = await revParse(git, repo, `refs/heads/${baseBranch}`);
 	const target = await revParse(git, repo, tracking);
@@ -414,6 +442,7 @@ export async function mergedStep(run: PrRun, view: PrView): Promise<PrLandOutcom
 	advance(run, {
 		...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }),
 		step: "merged",
+		readFails: 0,
 		mergeReadFails: 0,
 	});
 	return undefined;

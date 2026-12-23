@@ -12,7 +12,7 @@ import { laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
-import { batchedOr, defaultGit, failureLine, type GitRunner, gitRunner, revParseBatch } from "./verify";
+import { batchedOr, defaultGit, failureLine, type GitResult, type GitRunner, gitRunner, revParseBatch } from "./verify";
 import { DEFAULT_LANE_RISK } from "./worktree";
 
 /**
@@ -97,6 +97,17 @@ export async function statusOf(git: GitRunner, dir: string): Promise<{ dirty: st
 
 const shownOf = (dirty: string[]): string =>
 	`${dirty.slice(0, DIRTY_SHOWN).join("; ")}${dirty.length > DIRTY_SHOWN ? "; …" : ""}`;
+
+/**
+ * Why `git merge --no-overwrite-ignore` refused: the untracked (ignored) files of the checkout the merge would have
+ * replaced, which git lists tab-indented under its error. `undefined` = it failed for something else.
+ */
+export function overwriteRefusal(result: GitResult): string | undefined {
+	const text = `${result.stderr}\n${result.stdout}`;
+	if (!/untracked (?:working tree )?files (?:would be overwritten|in them)/.test(text)) return undefined;
+	const files = [...text.matchAll(/^\t(.+)$/gm)].map((match) => String(match[1]));
+	return `체크아웃의 추적 안 되는(무시된) 파일을 덮어쓰게 됩니다: ${shownOf(files)} — 옮기거나 지운 뒤 다시 하세요`;
+}
 
 /**
  * What in the lane's worktree is not the claim: uncommitted changes, or a HEAD that moved (a commit on a detached
@@ -284,9 +295,9 @@ export async function landLane(request: LandRequest, deps: LanderDeps, hooks: La
 		// A checked-out base branch follows with its index and working tree; any other is moved as a bare ref.
 		const moved =
 			checkout !== undefined
-				? await git(["-C", checkout, "merge", "--ff-only", sha])
+				? await git(["-C", checkout, "merge", "--ff-only", "--no-overwrite-ignore", sha])
 				: await git(["-C", repo, "update-ref", baseRef, sha, oldSha]);
-		if (moved.code !== 0) return blocked(`머지 실패: ${failureLine(moved)}`);
+		if (moved.code !== 0) return blocked(`머지 실패: ${overwriteRefusal(moved) ?? failureLine(moved)}`);
 		preSha = oldSha;
 		hooks.onMerged?.(preSha);
 	}
