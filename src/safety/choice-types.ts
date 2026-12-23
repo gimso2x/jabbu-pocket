@@ -15,13 +15,19 @@ export interface ChoiceCard {
 	/**
 	 * Which reply texts the card takes as an answer. A text it refuses is not consumed (the conversation message goes
 	 * its normal way, a card-thread reply is ignored) and the card shows `rejectHint` once. Default: every text.
+	 * `text` is only what the owner typed; `hasFiles` says files came with it.
 	 */
-	acceptsText?: ((text: string) => boolean) | undefined;
+	acceptsText?: ((text: string, hasFiles: boolean) => boolean) | undefined;
+	/**
+	 * Whether the card reads `text` as free input, so files sent with it belong to the answer. Default: never, and the
+	 * owner is told the files were not taken.
+	 */
+	takesFiles?: ((text: string) => boolean) | undefined;
 	rejectHint?: string | undefined;
 }
 
-/** One owner input on a choice card: a button click or a text answer (card-thread or conversation reply). */
-export type ChoiceEvent = { kind: "choice"; index: number } | { kind: "text"; text: string };
+/** One owner input on a choice card: a button click or a text answer (card-thread or conversation reply) with the notes of its files. */
+export type ChoiceEvent = { kind: "choice"; index: number } | { kind: "text"; text: string; files?: readonly string[] };
 /** What waiting on a choice card yields: owner input, or the end of the wait (deadline, withdrawn by the caller). */
 export type ChoiceResult = ChoiceEvent | { kind: "timeout" } | { kind: "cancelled" };
 
@@ -87,6 +93,8 @@ export type CardReplyResult =
 	 * is a command, which never answers a card. `threadRef` (a command): the asking thread, whose lane or turn it is for.
 	 */
 	| { kind: "route"; originKey: string; threadRef?: string | undefined }
+	/** Nothing happened yet: the reply came with files (`files: "unfetched"`); fetch them and hand it over again. */
+	| { kind: "needs_files" }
 	/** An injected message (`jabbu-pocket inject`) in a card's thread: the card is not answered and nothing is routed. */
 	| { kind: "injected_rejected" };
 

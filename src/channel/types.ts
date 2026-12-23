@@ -70,11 +70,14 @@ export interface CoreSink {
 		threadRef: string;
 		platformMessageId: string;
 		text: string;
+		/** Notes of the files sent with it; `"unfetched"`: there are some, fetched only if the answer is `needs_files`. */
+		files?: readonly string[] | "unfetched" | undefined;
 		injected?: boolean | undefined;
 	}):
 		| { kind: "settled" }
 		| { kind: "duplicate" }
 		| { kind: "route"; originKey: string; threadRef?: string | undefined }
+		| { kind: "needs_files" }
 		| { kind: "injected_rejected" }
 		| undefined;
 	/** Whether the bot already takes part in this thread, so an unaddressed owner reply in a channel thread counts. */

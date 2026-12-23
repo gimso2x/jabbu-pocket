@@ -304,9 +304,9 @@ export class DaemonInbound {
 			inboundOrigin: (platformMessageId) => store.getInbound(platformMessageId)?.originKey,
 			isDraining: () => ctx.router?.draining === true,
 			// The thread of an approval card is `<card channel>:<card ts>` — the ledger's approval id.
-			onCardReply: ({ threadRef, platformMessageId, text, injected }) => {
+			onCardReply: ({ threadRef, platformMessageId, text, files, injected }) => {
 				const ts = parseThreadRef(platformMessageId)?.threadTs ?? platformMessageId;
-				return approvalOf(ctx).handleCardReply({ approvalId: threadRef, ts, text, injected });
+				return approvalOf(ctx).handleCardReply({ approvalId: threadRef, ts, text, files, injected });
 			},
 			onAction: ({ actionId, value, userId, channel, messageTs, interactionId, replyEphemeral }) => {
 				if (approvalOf(ctx).handleAction({ actionId, userId, answerId: interactionId })) return;

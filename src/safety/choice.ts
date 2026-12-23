@@ -1,7 +1,17 @@
 import { cutCodePointSafe } from "../channel/text";
+import { shownAnswer, withFiles } from "../core/normalize";
 import type { OmpDialogRequest, OmpDialogResponse } from "../omp/driver";
 import type { ApprovalBroker, ApprovalOrigin } from "./approval";
-import { type AskAnswer, answerLine, applyAskEvent, askAcceptsText, askButtons, askText, numbered } from "./choice-ask";
+import {
+	type AskAnswer,
+	answerLine,
+	applyAskEvent,
+	askAcceptsText,
+	askButtons,
+	askTakesFiles,
+	askText,
+	numbered,
+} from "./choice-ask";
 import {
 	CANCELLED_LINE,
 	deadlineOf,
@@ -57,6 +67,7 @@ async function answerSelect(
 	// "checkbox"; a required one has no "Done" row to tell it by) a text naming no option is not an answer: the card
 	// refuses it and stays open. A blank text never picks "Other": omp would reopen its input loop on it.
 	const other = !multi && options.at(-1) === OTHER_ROW ? OTHER_ROW : undefined;
+	const namedOption = (reply: string) => optionOf(options, reply) ?? optionOf(heads, reply);
 	const card = await broker.choose(
 		origin,
 		{
@@ -64,13 +75,14 @@ async function answerSelect(
 			buttons: asButtons ? heads : [],
 			fallback: "취소",
 			timeoutMs: deadlineOf(request),
-			acceptsText: (reply: string) => {
+			acceptsText: (reply, hasFiles) => {
 				const trimmed = reply.trim();
 				// A bare number naming no option is a mistyped pick, not Other free text.
-				const named = optionOf(options, trimmed) ?? optionOf(heads, trimmed);
+				const named = namedOption(trimmed);
 				if (/^\d+$/.test(trimmed) && named === undefined) return false;
-				return other === undefined ? named !== undefined : trimmed !== "";
+				return other === undefined ? named !== undefined : trimmed !== "" || hasFiles;
 			},
+			takesFiles: (reply) => other !== undefined && namedOption(reply) === undefined,
 			rejectHint: OPTION_ONLY_HINT,
 		},
 		{ signal },
@@ -78,14 +90,15 @@ async function answerSelect(
 	const result = await card.next();
 	if (result.kind === "timeout" || result.kind === "cancelled") return endUnanswered(card, result.kind, "취소");
 	const reply = result.kind === "text" ? result.text.trim() : "";
-	const index = result.kind === "choice" ? result.index : (optionOf(options, reply) ?? optionOf(heads, reply));
+	const index = result.kind === "choice" ? result.index : namedOption(reply);
 	const picked = index === undefined ? undefined : options[index];
 	if (picked === undefined && other !== undefined) {
 		// Text outside the options: pick the "other" row, and answer the `input` omp opens next with the text itself.
-		broker.holdInput(origin.originKey, origin.opRef, reply);
+		const text = withFiles(reply, result.kind === "text" ? result.files : []);
+		broker.holdInput(origin.originKey, origin.opRef, text);
 		await broker.cardWrite(
 			origin,
-			card.close(`✅ 선택: 기타 — ${cutCodePointSafe(reply.replace(/\s+/g, " "), 40)}`, other),
+			card.close(`✅ 선택: 기타 — ${cutCodePointSafe(shownAnswer(text).replace(/\s+/g, " "), 40)}`, other),
 		);
 		return { value: other };
 	}
@@ -164,6 +177,7 @@ async function answerText(
 			buttons: [],
 			fallback: "취소",
 			timeoutMs: deadlineOf(request),
+			takesFiles: () => true,
 		},
 		{ signal },
 	);
@@ -171,8 +185,9 @@ async function answerText(
 		const result = await card.next();
 		if (result.kind === "timeout" || result.kind === "cancelled") return endUnanswered(card, result.kind, "취소");
 		if (result.kind !== "text") continue; // no buttons on this card; a stale click is not an answer
-		await broker.cardWrite(origin, card.close("✅ 답장을 받았습니다", result.text));
-		return { value: result.text };
+		const value = withFiles(result.text, result.files);
+		await broker.cardWrite(origin, card.close("✅ 답장을 받았습니다", value));
+		return { value };
 	}
 }
 
@@ -199,6 +214,7 @@ async function answerAsk(
 			fallback: origin.noAutoPick === true ? HOLD_FALLBACK : ASK_FALLBACK,
 			timeoutMs: deadlineOf(request),
 			acceptsText: (reply: string) => askAcceptsText(questions, answers, reply),
+			takesFiles: (reply) => askTakesFiles(questions, answers, reply),
 			rejectHint: OPTION_ONLY_HINT,
 		},
 		{ signal },

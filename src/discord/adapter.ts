@@ -1119,7 +1119,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		spot: MessageSpot,
 		injected: boolean,
 	): Promise<IngestOutcome | undefined> {
-		if (this.#core.onCardReply === undefined || text === "") return undefined;
+		const files = event.attachments ?? [];
+		if (this.#core.onCardReply === undefined || (text.trim() === "" && files.length === 0)) return undefined;
+		const collect = files.length === 0 ? undefined : () => collectDiscordAttachments(this.#attachments, event, files);
 		const cards = [refInOtherChannel(event) ? undefined : event.message_reference?.message_id, threadId].filter(
 			(id): id is string => id !== undefined && id !== event.id,
 		);
@@ -1129,6 +1131,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				this.#core,
 				this.#log,
 				{ threadRef, platformMessageId: threadRefOf(conversationId, event.id), text, injected },
+				collect,
 				(ref, originKey, showStatus) => {
 					const root = parseThreadRef(ref) ?? { channel: conversationId, threadTs: card };
 					return this.#beginStatus(ref, root.channel, root.threadTs, spot, originKey, {

@@ -1,3 +1,4 @@
+import { shownAnswer, withFiles } from "../core/normalize";
 import type { OmpAskQuestion } from "../omp/driver";
 import {
 	CARD_TEXT_LIMIT,
@@ -45,8 +46,9 @@ export function askButtons(
 
 export function answerLine(answer: AskAnswer): string {
 	return (
-		[...answer.selectedOptions, ...(answer.customInput === undefined ? [] : [answer.customInput])].join(", ") ||
-		"(빈 답)"
+		[...answer.selectedOptions, ...(answer.customInput === undefined ? [] : [shownAnswer(answer.customInput)])].join(
+			", ",
+		) || "(빈 답)"
 	);
 }
 
@@ -129,7 +131,22 @@ export function applyAskEvent(
 	const question = questions[first];
 	if (question === undefined) return;
 	const answer = textAnswer(question, event.text);
-	if (answer !== undefined) answers[first] = answer;
+	const files = event.files ?? [];
+	if (files.length > 0)
+		answers[first] = { selectedOptions: [], ...answer, customInput: withFiles(answer?.customInput ?? "", files) };
+	else if (answer !== undefined) answers[first] = answer;
+}
+
+/** Whether files sent with `reply` go into the `ask` answer: its open question gets free text, or nothing but the files. */
+export function askTakesFiles(
+	questions: readonly OmpAskQuestion[],
+	answers: ReadonlyArray<AskAnswer | undefined>,
+	reply: string,
+): boolean {
+	const question = questions[answers.indexOf(undefined)];
+	if (question === undefined) return false;
+	const answer = textAnswer(question, reply);
+	return answer === undefined || answer.customInput !== undefined;
 }
 
 /**
