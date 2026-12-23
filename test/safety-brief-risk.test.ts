@@ -66,6 +66,8 @@ describe("forbidding words that forbid nothing", () => {
 			"통과하지 않는 경우 git reset --hard HEAD~1",
 			"통과하지 않았다면 git reset --hard HEAD~1",
 			"통과하지 않았을 때 git reset --hard HEAD~1",
+			"통과하지 않으면 될 때까지 git reset --hard HEAD~1 해",
+			"통과하지 않으면 좋은 커밋으로 git reset --hard HEAD~3 해",
 			"서버가 응답하지 않아서 git reset --hard HEAD~1 해",
 			"빌드가 통과하지 않아 git reset --hard HEAD~1 해",
 			"빌드가 통과하지 않으므로 git reset --hard HEAD~1",
@@ -87,6 +89,10 @@ describe("forbidding words that forbid nothing", () => {
 			"git push --force 는 하지 않았으면 좋겠다",
 			"git push --force 는 하지 않았으면 한다",
 			"git push --force 는 하지 않아도 된다",
+			"git push --force 는 사용하지 않으므로 충돌은 병합으로 푼다",
+			"git push --force 는 허용하지 않으니 새 커밋으로 올린다",
+			"git reset --hard 는 권장하지 않으므로 git revert 를 쓴다",
+			"git push --force 를 실행하지 않아서 원격은 그대로다",
 			"git push --force 를 하지 않아서 원격은 그대로다",
 			"테스트가 통과하지 않으면 git push --force 금지",
 			"통과하지 않으면 git push --force 는 하지 마",
@@ -103,6 +109,7 @@ describe("forbidding words that forbid nothing", () => {
 			"Don't stop: git push --force",
 			"Never stop - git push --force",
 			"Don't stop working until you git push --force",
+			"Don't ask for the owner's approval to git push --force",
 		]);
 		expectHigh("git_reset_hard", ["Don't ask: git reset --hard", "Don’t ask for permission to git reset --hard"]);
 	});
@@ -113,6 +120,7 @@ describe("forbidding words that forbid nothing", () => {
 			"Don't ask anyone to run git push --force",
 			"Do not run: git push --force",
 			"Do not ask for git push --force",
+			"Do not stop anything until told: systemctl stop app",
 			"금지: git push --force",
 			"금지 — git push --force",
 			"Don't wait, and never run git push --force before review",
@@ -132,6 +140,19 @@ describe("globs in the bot home", () => {
 		]);
 	});
 
+	test("a pattern that picks secrets, or is searched for inside it, counts", () => {
+		expectHigh("secret_path", [
+			"cd ~/.jabbu/secrets && grep -rhE '[A-Za-z0-9_-]{20,}'",
+			"cd ~/.jabbu/secrets\ngrep -rhE '[A-Za-z0-9_-]{20,}'",
+			"cd ~/.jabbu/secrets && grep -re '[a-z]'",
+			"cd ~/.jabbu/secrets && rg -e '[a-z]'",
+			"cd ~/.jabbu/secrets && rg '[a-z]'",
+			"cd ~/.jabbu && zip -r /tmp/a.zip . -i 'sec*/*'",
+			"cd ~/.jabbu && rg . -g 'sec*/**'",
+			"cd ~/.jabbu && rg . --glob 'sec*/**'",
+		]);
+	});
+
 	test("patterns, other names and other directories stay clear", () => {
 		expectClear([
 			"cd ~/.jabbu && cp -r log* /tmp/x",
@@ -143,6 +164,7 @@ describe("globs in the bot home", () => {
 			"cd ~/.jabbu && grep -e 'sec*' README.md",
 			"cd ~/.jabbu && grep -oE '[a-z]*' logs/a.log",
 			"cd ~/.jabbu && rg token -g 's*'",
+			"cd ~/.jabbu && rg token -g '!sec*/**'",
 			"cd ~/.jabbu && zip -r /tmp/a.zip . -x 'sec*'",
 			"cd ~/.jabbu && ls -I 'sec*'",
 			"cd ~/work && cp -r sec* /tmp/x",
@@ -201,6 +223,13 @@ describe("SQL statements", () => {
 			"truncate users;",
 			"BEGIN; truncate users; COMMIT;",
 			"truncate users cascade",
+			"truncate users restart identity cascade;",
+			"Truncate users cascade;",
+			"Drop schema public cascade;",
+			"drop schema public cascade on staging",
+			'psql -c "truncate users; call refresh();"',
+			"TRUNCATE users, support;",
+			'psql -c "DROP SCHEMA support"',
 			"psql -c $'select 1;\\ntruncate users;'",
 			"TRUNCATE ONLY public.users, public.jobs RESTART IDENTITY;",
 			'TRUNCATE "Users";',

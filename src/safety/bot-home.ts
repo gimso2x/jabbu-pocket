@@ -40,7 +40,9 @@ export function botHomeReader(homeDir: string): (spelling: Spelling) => Spelling
 		return [absolute, `(?:~|\\$HOME|\\$\\{HOME\\})${tail}`];
 	});
 	if (spelled.length === 0) return (spelling) => spelling;
-	const pattern = new RegExp(`(?<![\\w./~$}-])(?:${spelled.join("|")})(?:["'](?=/))?(?![\\w-]|\\.\\w)`, "g");
+	const home = `(?:${spelled.join("|")})`;
+	// Quotes around the home alone (`"/srv/my bot"/secrets`) go with it, both or neither.
+	const pattern = new RegExp(`(["'])${home}\\1(?=/)|(?<![\\w./~$}-])${home}(?![\\w-]|\\.\\w)`, "g");
 	return (spelling) => {
 		const edits = Array.from(spelling.text.matchAll(pattern), (m) => ({
 			start: m.index,

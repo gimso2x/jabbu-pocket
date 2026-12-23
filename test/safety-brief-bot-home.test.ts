@@ -112,6 +112,7 @@ describe("a brief that reaches into a bot home's secrets", () => {
 			'cat "/srv/my bot (1)"/secrets/x',
 			"cd /srv/my\\ bot\\ \\(1\\) && cat secrets/x",
 			"cd '/srv/my bot (1)'\ncat secrets/x",
+			'cd "/srv/my bot (1)"/ && cat "secrets/my key"',
 		])
 			expect({ brief, verdict: judge(brief) }).toEqual({ brief, verdict: "high_risk" });
 		for (const brief of ['cat "/srv/my bot (1)"/doc/x.md', "cat /srv/my\\ bot/secrets/x"])

@@ -228,11 +228,11 @@ const FORBIDDING =
  * Phrases that contain a forbidding marker but order or urge the command: "don't hesitate to", "don't be afraid to", "do not forget / skip /
  * fail to", "never forget", "don't wait", "don't ask first", "do not stop until" (not "do not stop <the service>"), a double negative
  * "…않으면 안" / "하지 않을 수 없다", "잊지 말고", "…말고는 (방법이) 없다". A condition ("통과하지 않으면", "풀리지 않는다면", "응답하지 않을 때")
- * forbids nothing either, nor does a reason ("응답하지 않아서", but "<the command> 하지 않아서" says it was not run); "하지 않으면 된다"
+ * forbids nothing either, nor does a reason ("응답하지 않아서", but "<the command> 하지 않아서" and "… 사용하지 않으므로" say it is not run); "하지 않으면 된다"
  * and "하지 않았으면 좋겠다" still do.
  */
 const NOT_FORBIDDING =
-	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|leave\s+out|be\s+afraid|worry|fear|wait|hold\s+(?:back|off)|(?:ask|stop)(?=\s*(?:[–—:;,.!]|-{1,2}\s|$)|(?:\s+\w+ing)?\s+(?:until|till|first|again|there|here|now|for\s+(?:(?:a|an|any|my|the)\s+)?(?:permission|approval|confirmation|consent|review))\b))\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않(?:으면(?!\s*(?:된|될|됨|됩|돼|되(?!돌)|좋))|는다면|았(?:다면|으면(?!\s*(?:좋|한다|합니다|해(?![가-힣])))|을\s*(?:때|경우))|거든|[는은을]\s*경우|을\s*(?:때|땐|시(?![가-힣]))|는\s*(?:한|이상)(?![가-힣]))|(?<=[가-힣])하지\s*않(?:아서|아(?=\s)|으니|으므로|더라도|기\s*때문)|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/gi;
+	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|leave\s+out|be\s+afraid|worry|fear|wait|hold\s+(?:back|off)|(?:ask|stop)(?=\s*(?:[–—:;,.!]|-{1,2}\s|$)|(?:\s+(?!\w*thing\b)\w+ing)?\s+(?:until|till|first|again|there|here|now|for\s+(?:(?:an?|any|my|your|the|explicit|further|more|\w+['’]s)\s+){0,3}(?:permission|approval|confirmation|consent|review))\b))\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않(?:으면(?!\s*(?:된|될(?!\s*때)|됨|됩|돼|되(?!돌)|좋(?!은|도록)))|는다면|았(?:다면|으면(?!\s*(?:좋|한다|합니다|해(?![가-힣])))|을\s*(?:때|경우))|거든|[는은을]\s*경우|을\s*(?:때|땐|시(?![가-힣]))|는\s*(?:한|이상)(?![가-힣]))|(?<=[가-힣])(?<!사용|이용|실행|수행|호출|허용|허락|권장|추천|진행|시도|강행|필요로)하지\s*않(?:아서|아(?=\s)|으니|으므로|더라도|기\s*때문)|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/gi;
 
 const HIGH_RISK_RULES = new Set([
 	...HIGH_RISK_PATTERNS.map(({ rule }) => rule),
@@ -690,11 +690,12 @@ const FILE_COMMAND = new RegExp(
 	"gi",
 );
 
-/** The options of a file command whose next word is a pattern, not a path (`rg -g 's*'`, `zip -x 's*'`, `tar --exclude 's*'`). */
+/** The options of a file command whose next word is a pattern, not a path (`grep -e 's*'`, `zip -x 's*'`, `tar --exclude 's*'`). `zip -i` is
+ * not one: it picks what goes in. */
 const PATTERN_OPTION: readonly (readonly [command: RegExp, option: RegExp])[] = [
 	[/^/, /^--(?:exclude(?:-dir)?|ignore)$/],
-	[/^(?:grep|rg)$/i, /^(?:-[A-Za-z]*e|-g|--(?:i?glob|include|regexp))$/],
-	[/^zip$/i, /^-[xi]$/],
+	[/^(?:grep|rg)$/i, /^(?:-[A-Za-z]*e|--(?:include|regexp))$/],
+	[/^zip$/i, /^-x$/],
 	[/^ls$/i, /^-I$/],
 ];
 
@@ -717,7 +718,11 @@ function patternWords(command: string, words: readonly string[]): (at: number) =
 		if (from > 0) to = words.length;
 	}
 	const options = PATTERN_OPTION.filter(([of]) => of.test(command)).map(([, option]) => option);
-	return (at) => (from >= 0 && at >= from && at <= to) || options.some((option) => option.test(words[at - 1] ?? ""));
+	// `rg -g` picks files too: one with a slash (`sec*/**`) goes into a directory, unless `!` leaves it out.
+	const isGlob = (at: number) =>
+		/^rg$/i.test(command) && /^(?:-g|--i?glob)$/.test(words[at - 1] ?? "") && !/^[^!].*\//.test(words[at] ?? "");
+	return (at) =>
+		(from >= 0 && at >= from && at <= to) || options.some((option) => option.test(words[at - 1] ?? "")) || isGlob(at);
 }
 
 /** The first piece of a relative path holding a glob and a letter (`sec?ets/x`, `sec*`): a bare `*` names no one file. */
@@ -735,15 +740,15 @@ function secretsFromHome(text: string): Hit[] {
 	return [...named, ...fileArgumentHits(text, (word) => globMaySpellSecrets(GLOB_CHILD.exec(word)?.[1] ?? "-"))];
 }
 
-/** `secret_path` hits of the file commands of a stretch with an argument `reads` accepts, quotes off and `$PWD` as `.`. */
-function fileArgumentHits(text: string, reads: (word: string) => boolean): Hit[] {
+/** `secret_path` hits of the file commands of a stretch with an argument `reads` accepts, quotes off and `$PWD` as `.`; `anyWord` counts patterns too. */
+function fileArgumentHits(text: string, reads: (word: string) => boolean, anyWord = false): Hit[] {
 	const hits: Hit[] = [];
 	for (const m of text.matchAll(FILE_COMMAND)) {
 		const words = (m[2] ?? "")
 			.split(/\s+/)
 			.map((word) => word.replace(/^["']|["']$/g, "").replace(/^(?:\$\{PWD\}|\$PWD)(?=\/|$)/, "."));
 		const isPattern = patternWords(m[1] ?? "", words);
-		const reaches = words.some((word, at) => reads(word) && !(/[*?[{]/.test(word) && isPattern(at)));
+		const reaches = words.some((word, at) => reads(word) && (anyWord || !(/[*?[{]/.test(word) && isPattern(at))));
 		if (reaches) hits.push({ rule: "secret_path", start: m.index, end: m.index + m[0].length });
 	}
 	return hits;
@@ -751,10 +756,15 @@ function fileArgumentHits(text: string, reads: (word: string) => boolean): Hit[]
 
 /**
  * `secret_path` in a stretch that runs in a directory below the bot home: a file command with a relative, non-option
- * argument that lands in `secrets` (`cat token.json` inside `secrets`, `cat ../secrets/x` inside `logs`).
+ * argument that lands in `secrets` (`cat token.json` inside `secrets`, `cat ../secrets/x` inside `logs`). Inside `secrets` a
+ * pattern counts as well: `grep -rE '[a-z]'` reads the directory it runs in.
  */
 function secretsFromSubdir(text: string, cwd: string): Hit[] {
-	return fileArgumentHits(text, (word) => word !== "" && !/^[-/~$]/.test(word) && reachesSecrets(`${cwd}/${word}`));
+	return fileArgumentHits(
+		text,
+		(word) => word !== "" && !/^[-/~$]/.test(word) && reachesSecrets(`${cwd}/${word}`),
+		reachesSecrets(`${cwd}/.`),
+	);
 }
 
 /**
