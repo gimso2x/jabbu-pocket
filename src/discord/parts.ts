@@ -17,7 +17,8 @@ const FOOTER_RESERVE = 64;
  * depend on this render's mark or footer: after a restart the status is gone (no footer at all) while the resume
  * carries the redelivered mark, and a per-render limit would move every boundary, silently losing the slice between
  * the old and the new cut or posting it twice (round 14 F1). The reserve keeps every assembled part within the
- * 2000-character limit: first part ≤ 13 + limit, last part ≤ limit + 64, a single part ≤ 13 + limit + 64 = 2000.
+ * 2000-character limit wherever the mark lands: a marked part ≤ 13 + limit, the last part ≤ limit + 64, a marked last
+ * part ≤ 13 + limit + 64 = 2000.
  */
 export const DISCORD_PART_LIMIT = MESSAGE_CONTENT_LIMIT - (REDELIVERED_PREFIX.length + 1) - FOOTER_RESERVE;
 
@@ -25,13 +26,14 @@ export const DISCORD_PART_LIMIT = MESSAGE_CONTENT_LIMIT - (REDELIVERED_PREFIX.le
  * One delivery body as Discord messages: GFM tables rendered as stacked Markdown for mobile readability and split into
  * parts of at most 2000 characters with code fences closed in each part and surrogate pairs kept whole. The body is
  * chunked at {@link DISCORD_PART_LIMIT}, never at this render's own mark/footer budget, so a resume re-renders the
- * same chunks the first send did.
+ * same chunks the first send did. The redelivered mark leads part `from`, the first one this send posts: parts before
+ * it are out already, and a mark on them would be seen by nobody.
  */
-export function renderDiscordParts(body: string, redelivered: boolean, footer?: string): string[] {
+export function renderDiscordParts(body: string, redelivered: boolean, footer?: string, from = 0): string[] {
 	const prefix = redelivered ? `${REDELIVERED_PREFIX}\n` : "";
 	const suffix = footer === undefined ? "" : `\n_${footer}_`;
 	const parts = chunkPlain(body, DISCORD_PART_LIMIT);
-	return parts.map((part, i) => `${i === 0 ? prefix : ""}${part}${i === parts.length - 1 ? suffix : ""}`);
+	return parts.map((part, i) => `${i === from ? prefix : ""}${part}${i === parts.length - 1 ? suffix : ""}`);
 }
 
 /** Plain text in parts of at most `limit`: stacked tables kept whole when they fit, fences closed in each part. */

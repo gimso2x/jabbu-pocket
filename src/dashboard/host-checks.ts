@@ -3,6 +3,7 @@ import { isRecord } from "../omp/type-guards";
 import type { Section } from "../ops/section";
 import { cleanError, sectionCache } from "../ops/section-cache";
 import { redact } from "../redact";
+import { maskText } from "./trace-transcript";
 
 /**
  * The `hostChecks` section: config `dashboard.opsStatus.command` prints the ops-status JSON
@@ -109,7 +110,7 @@ function parseReport(value: unknown, now: number): HostChecksInfo | string {
 		if (!Array.isArray(raw.checks)) return `${where}.checks`;
 		const host: HostCheckHost = {
 			host: redact(raw.host),
-			label: redact(typeof raw.label === "string" && raw.label !== "" ? raw.label : raw.host),
+			label: maskText(typeof raw.label === "string" && raw.label !== "" ? raw.label : raw.host),
 			reportAgeMs: typeof raw.ts === "number" ? Math.max(0, now - raw.ts * 1000) : null,
 			online: raw.online,
 			total: raw.checks.length,
@@ -133,9 +134,9 @@ function parseReport(value: unknown, now: number): HostChecksInfo | string {
 			else {
 				host.issues.push({
 					id: redact(check.id),
-					label: redact(check.label),
+					label: maskText(check.label),
 					// Repository names live in this check's detail: only the counts are shown.
-					detail: counts === undefined ? redact(check.detail) : repoCountsText(counts),
+					detail: counts === undefined ? maskText(check.detail) : repoCountsText(counts),
 					severity: redact(check.severity),
 					state: check.state as HostCheckIssue["state"],
 				});
@@ -168,5 +169,5 @@ function repoCountsText(counts: { unpushed: number; dirty: number; stash: number
 }
 
 function fail(error: string): Section<HostChecksInfo> {
-	return { ok: false, error: cleanError(error) };
+	return { ok: false, error: cleanError(maskText(error)) };
 }

@@ -4,7 +4,7 @@ import type { PeerBotConfig } from "../config-peer-bots";
 import { parseThreadRef, THREAD_LINK_PREFIX } from "../core/normalize";
 import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
-import { errorFields, errorText } from "./text";
+import { errorFields, errorText, withoutRedeliveredMark } from "./text";
 import type { CoreSink, InboundMessage, IngestOutcome, PeerInboundMessage } from "./types";
 
 /** Posted once in a thread whose peer-input cap was hit; mentions no bot. */
@@ -131,29 +131,73 @@ export async function recordPeerInbound(
 	return "dropped";
 }
 
+/** Longest permalink an adapter returns: `https://discord.com/channels/` and three ids of up to 20 digits. */
+const PERMALINK_MAX = 91;
+const LINK_LABEL = "스레드 보기";
 /**
- * Swaps each `{{thread-link:<conversation>:<id>}}` the ledger left (log copy, steered-thread pointer) for
- * ` · [스레드 보기](<permalink>)`; none when the permalink fails.
+ * A link's label and URL are each held by copies of one Unicode noncharacter, which no text carries: a split or a cut
+ * through them still leaves pieces known as this link's. There are 16 for labels (from U+FDD0) and 16 for URLs (from
+ * U+FDE0), so a body's links past the 16th are dropped.
+ */
+const HOLDER_COUNT = 16;
+const LABEL_HOLDER = 0xfdd0;
+const URL_HOLDER = LABEL_HOLDER + HOLDER_COUNT;
+const HOLDER_RUN = /([\uFDD0-\uFDEF])\1*/g;
+/** A link left without its permalink: whole, cut at a part's or a field's end, a table cell's label, or the rest of a split one. */
+const EMPTY_LINK = /(?: ·)? ?\[?[\uFDD0-\uFDDF]+(?:\]\(?(?:[\uFDE0-\uFDEF]+[)…]?)?)?|[\uFDE0-\uFDEF]+\)?/g;
+/** What a part or a card field made of nothing but a failed link says: a chat refuses an empty one. */
+const LINK_MISSING_TEXT = "(스레드 링크를 찾지 못했습니다)";
+
+/**
+ * Each `{{thread-link:<conversation>:<id>}}` the ledger left (log copy, steered-thread pointer) as a link of one fixed
+ * length in `body`. The caller renders and chunks `body`, then runs `fill` over every part in order: it puts in
+ * ` · [스레드 보기](<permalink>)`, or nothing when the permalink failed. So the part boundaries never depend on whether
+ * a lookup worked this time, and a resume (`sentParts` counts the first send's parts) cuts where the first send did.
  */
 export async function resolveThreadLinks(
 	body: string,
 	pattern: RegExp,
 	log: Logger,
 	permalink: (conversationId: string, id: string) => Promise<string | undefined>,
-): Promise<string> {
-	if (!body.includes(THREAD_LINK_PREFIX)) return body;
+): Promise<{ body: string; fill: (part: string) => string }> {
+	if (!body.includes(THREAD_LINK_PREFIX)) return { body, fill: (part) => part };
+	const urls: Array<string | undefined> = [];
 	let out = "";
 	let last = 0;
 	for (const match of body.matchAll(pattern)) {
 		out += body.slice(last, match.index);
 		last = match.index + match[0].length;
 		const [, conversationId = "", id = ""] = match;
+		if (urls.length === HOLDER_COUNT) {
+			log.warn("thread_link_dropped", { channel: conversationId, limit: HOLDER_COUNT });
+			continue;
+		}
+		const held = (from: number, length: number) => String.fromCharCode(from + urls.length).repeat(length);
+		out += ` · [${held(LABEL_HOLDER, LINK_LABEL.length)}](${held(URL_HOLDER, PERMALINK_MAX)})`;
+		let url: string | undefined;
 		try {
-			const url = await permalink(conversationId, id);
-			if (url !== undefined) out += ` · [스레드 보기](${url})`;
+			url = await permalink(conversationId, id);
 		} catch (err) {
 			log.warn("permalink_failed", { channel: conversationId, error: errorText(err) });
 		}
+		urls.push(url);
 	}
-	return out + body.slice(last);
+	/** How much of a label or URL split across parts is out already, by its holder. */
+	const placed = new Map<string, number>();
+	const fill = (part: string): string => {
+		const filled = part
+			.replace(HOLDER_RUN, (run, holder: string) => {
+				const at = holder.charCodeAt(0);
+				const url = urls[(at - LABEL_HOLDER) % HOLDER_COUNT];
+				if (url === undefined) return run;
+				const [text, length] = at < URL_HOLDER ? [LINK_LABEL, LINK_LABEL.length] : [url, PERMALINK_MAX];
+				const from = run.length === length ? 0 : (placed.get(holder) ?? 0);
+				placed.set(holder, (from + run.length) % length);
+				return text.slice(from, from + run.length);
+			})
+			.replace(EMPTY_LINK, "");
+		if (withoutRedeliveredMark(filled).trim() !== "" || withoutRedeliveredMark(part).trim() === "") return filled;
+		return `${filled.trimEnd()}${filled.trim() === "" ? "" : "\n"}${LINK_MISSING_TEXT}`;
+	};
+	return { body: out + body.slice(last), fill };
 }

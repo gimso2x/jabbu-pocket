@@ -123,6 +123,22 @@ describe("runCouncil", () => {
 		expect(synth).not.toContain("### C");
 	});
 
+	test("each progress line names the models that failed that stage, and only those", async () => {
+		const linesOf = async (fail: Record<string, string>) => {
+			const lines: string[] = [];
+			await runCouncil({
+				config: { models: MODELS },
+				question: "Q?",
+				call: fakeCall(fail).call,
+				progress: (line) => void lines.push(line),
+			});
+			return lines.map((line) => MODELS.filter((model) => line.includes(model)));
+		};
+		expect(await linesOf({})).toEqual([[], []]);
+		expect(await linesOf({ "b/two": "timeout" })).toEqual([["b/two"], []]);
+		expect(await linesOf({ "c/three:critique": "종료 코드 1" })).toEqual([[], ["c/three"]]);
+	});
+
 	test("a failed answer retries once on its fallback model, which then takes the model's place", async () => {
 		const { call, calls } = fakeCall({ "b/two": "429 usage limit" });
 		const outcome = await runCouncil({

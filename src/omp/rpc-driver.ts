@@ -1,5 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { headTailReason } from "../core/mailbox-log-text";
+import { redact } from "../redact";
 import { writeOmpLastAnswer } from "./agy-last-answer";
 import {
 	type OmpCommand,
@@ -35,7 +37,7 @@ import {
 } from "./rpc-helpers";
 import { applySettlementTextRead } from "./rpc-settle";
 import { ExtensionUiTap } from "./rpc-ui-tap";
-import { UnsettledTurnCoordinator } from "./rpc-unsettled-tail";
+import { type UnsettledHooks, UnsettledTurnCoordinator } from "./rpc-unsettled-tail";
 import { checkOmpRuntime } from "./runtime-check";
 
 export type { RpcOmpDriverOptions } from "./rpc-helpers";
@@ -77,6 +79,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	#exited = false;
 	/** Set when the stream broke the RPC protocol; a settlement read then fails at once instead of waiting. */
 	#protocolError: string | undefined;
+	/** The real exit of a broken child seen while a final was still being read: the report to send instead of a blank one. */
+	#heldExit: RpcExit | undefined;
 	/** True after a fresh `openSession()` (`resumed: false`) until materialized on disk or replaced. */
 	#freshUnpersisted = false;
 	readonly #finalListeners = new Set<(final: OmpFinal) => void>();
@@ -131,6 +135,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		// No `#stopping = false` here: start() cleared it, and a stop() issued during the runtime check above must survive.
 		this.#exited = false;
 		this.#protocolError = undefined;
+		this.#heldExit = undefined;
 		// No await from here to `onExit`: a claimed child that dies in between would go unnoticed.
 		const claimed = options.claimStandby?.();
 		this.#adopted = claimed !== undefined;
@@ -167,8 +172,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			tap.close();
 			if (this.#active !== client || this.#exited) return;
 			this.#unsettled.clear();
-			if (this.#protocolError !== undefined && this.#finalizing.size > 0) return;
-			this.#emitExit(exit);
+			if (this.#protocolError !== undefined && this.#finalizing.size > 0) this.#heldExit = exit;
+			else this.#emitExit(exit);
 		});
 		this.#unsubscribers = [
 			client.onFrame((frame) => tap.frame(frame)),
@@ -252,20 +257,36 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	/** Tears down a wedged or protocol-broken child and notifies exit listeners so Mailbox detaches before draining. */
+	/**
+	 * Tears down a wedged or protocol-broken child and notifies exit listeners so Mailbox detaches before draining.
+	 * A child still alive is reported at once with blank figures; its real exit is logged when it comes.
+	 */
 	#stopBrokenChild(): void {
+		const client = this.#active;
 		void this.stop().catch((e: unknown) => this.#options.log?.warn("omp_stop_failed", { error: String(e) }));
-		if (!this.#exited) {
-			this.#emitExit({
-				code: null,
-				signal: null,
-				stderr: "",
-				uptimeMs: 0,
-				readBytes: 0,
-				maxFrame: 0,
-				sinceLastMs: 0,
-			});
+		if (this.#exited) return;
+		if (this.#heldExit !== undefined) {
+			this.#emitExit(this.#heldExit);
+			return;
 		}
+		// The listeners have detached by the time the child ends, so the driver writes that report itself.
+		client?.onExit((exit) => {
+			const { stderr, ...figures } = exit;
+			this.#options.log?.warn("omp_exit", {
+				...figures,
+				expected: true,
+				...(stderr === "" ? {} : { stderr: headTailReason(redact(stderr)) }),
+			});
+		});
+		this.#emitExit({
+			code: null,
+			signal: null,
+			stderr: "",
+			uptimeMs: 0,
+			readBytes: 0,
+			maxFrame: 0,
+			sinceLastMs: 0,
+		});
 	}
 
 	#onPromptResult(frame: PromptResultFrame): void {
@@ -275,17 +296,18 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			if (this.#admitted.has(id)) this.#onUnsettledComplete(id);
 			else if (this.#prompting > 0) {
 				this.#options.log?.warn("prompt_result_unadmitted", { opRef: id });
-				this.#early.set(id, () => this.#onUnsettledComplete(id));
+				this.#early.set(id, () => this.#onUnsettledComplete(id, true));
 			}
 			return;
 		}
 		this.#endTurn(id, frame);
 	}
 
-	#onUnsettledComplete(opRef: string): void {
+	/** `early`: the caller of `prompt()` does not hold the turn yet. */
+	#onUnsettledComplete(opRef: string, early = false): void {
 		const client = this.#client;
 		if (client === undefined) return;
-		this.#unsettled.start(opRef, {
+		const hooks: UnsettledHooks = {
 			isStopped: () => this.#stopping || this.#client !== client,
 			log: this.#options.log,
 			getState: async () => stateOf(await client.getState()),
@@ -301,7 +323,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			endEvent: TAIL_WAIT_END_EVENT,
 			emitEvent: (event) => this.#emit(event),
 			endTurn: (id, end) => this.#endTurn(id, end),
-		});
+		};
+		this.#unsettled.start(opRef, hooks, early);
 	}
 
 	/** The final of `opRef` now, or on admission when `prompt()` has not resolved yet. */

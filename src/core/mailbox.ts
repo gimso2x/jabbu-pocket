@@ -47,6 +47,7 @@ import { toolActivityText } from "./mailbox-helpers";
 import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
 import { healSessionFileFor, ModelHold, planTurnModelSync, syncOriginSettingsBeforeTurn } from "./mailbox-model-hold";
 import {
+	CUT_TURN_ENDED_TEXT,
 	DIALOG_CANCELLED_LINE,
 	failedNotice,
 	NO_MODEL_NOTICE,
@@ -188,7 +189,7 @@ function seedCallOf(entry: OmpEntry | undefined): CacheCall | undefined {
  * What `#dispatch` did: `taken` (another writer's claim went through it first — nothing sent, go on), `sent`, or
  * `pending` (nothing was sent and the row still waits — a drain stops, so no later row is reordered ahead of it).
  */
-type DispatchOutcome = "sent" | "pending" | "taken";
+type DispatchOutcome = "sent" | "pending" | "taken" | "refused";
 
 /** Serial actor per origin: processes inbound messages, driver finals, and exits on one promise chain. */
 export class OriginMailbox {
@@ -1000,7 +1001,7 @@ export class OriginMailbox {
 	}
 
 	#blocks(outcome: DispatchOutcome): boolean {
-		return outcome === "pending" && this.#holdReason() === undefined;
+		return outcome === "refused" || (outcome === "pending" && this.#holdReason() === undefined);
 	}
 
 	/** Whether the bot is frozen and `row` is autonomous work that must not start a turn now. */
@@ -1078,7 +1079,7 @@ export class OriginMailbox {
 			}
 		};
 		let sent = await attempt();
-		if (sent === "taken") return "taken"; // claimed by another writer while the turn was being opened
+		if (sent === "taken" || sent === "refused") return sent; // claimed by another writer or launch refused while opening
 		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
 			// Restored missing model: rewrite last model_change to fallback and retry once; dead/timed-out live child: drop and retry once.
 			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
@@ -1128,7 +1129,7 @@ export class OriginMailbox {
 	 * Opens the origin's session in a driver and starts one turn for the row; nothing is recorded on failure. False: the
 	 * `sending` write-ahead failed, so nothing was sent and the row stays pending.
 	 */
-	async #startTurn(row: InboundRow, text: string): Promise<boolean | "taken"> {
+	async #startTurn(row: InboundRow, text: string): Promise<boolean | "taken" | "refused"> {
 		this.#starting += 1;
 		try {
 			return await this.#openTurn(row, text);
@@ -1194,7 +1195,7 @@ export class OriginMailbox {
 		}
 	}
 
-	async #openTurn(startRow: InboundRow, text: string): Promise<boolean | "taken"> {
+	async #openTurn(startRow: InboundRow, text: string): Promise<boolean | "taken" | "refused"> {
 		const { store, log, originKey } = this.#deps;
 		const row = await this.#coldResumeRotate(startRow);
 		const driver = await this.#ensureDriver(row.threadRef);
@@ -1219,7 +1220,7 @@ export class OriginMailbox {
 		const peerNotice = !this.#skipPeerNotice && store.originHasPeerInbound(originKey);
 		// Only a lane's first prompt has anything to check; every other turn goes on without an extra await.
 		const refusal = this.#freshSession ? this.#deps.launchRefusal?.(driver) : undefined;
-		if (refusal !== undefined && (await this.#refuseLaunch(row, await refusal))) return true;
+		if (refusal !== undefined && (await this.#refuseLaunch(row, await refusal))) return "refused";
 		if (driver.ensureSessionOnDisk) this.#sessionFile = (await persistFresh(driver, this.#deps)) ?? this.#sessionFile;
 		// Before `#firstTurnPrompt` clears the fresh flag: a continued session already has its todos.
 		if (this.#freshSession) await this.#plantTodos(driver);
@@ -1292,6 +1293,13 @@ export class OriginMailbox {
 			await onLaunchRefused?.(reason);
 		} catch (error) {
 			log.error("launch_refused_failed", { origin: originKey, ...errorFields(error) });
+		}
+		const remaining = store.listInbound({ originKey, state: "pending" });
+		for (const pending of remaining) {
+			store.discard(pending.platformMessageId, `${REFUSED_OP_PREFIX}${pending.platformMessageId}`);
+		}
+		if (remaining.length > 0) {
+			log.warn("launch_refused_pending_discarded", { origin: originKey, count: remaining.length });
 		}
 		return true;
 	}
@@ -1868,6 +1876,8 @@ export class OriginMailbox {
 			.filter((waiting) => earlier.has(waiting.row.platformMessageId));
 		// Mark first so a failing command never leaves its text pending; a row another writer took first is not marked twice.
 		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;
+		// Rows already closed on this stop: the start after a restart ended the turn it cut (`recoverDispatched`).
+		const recovered = store.discardedThreadsOfOp(originKey, opRef).length > 0;
 		for (const waiting of cancelled) store.discard(waiting.row.platformMessageId, opRef);
 		let note = cancelled.length === 0 ? "" : ` 대기 ${cancelled.length}개를 취소했습니다.`;
 		const answer = (text: string): void => {
@@ -1877,13 +1887,13 @@ export class OriginMailbox {
 		const driver = this.#driver;
 		if (turn === undefined || driver === undefined) {
 			this.#noteCancelWatermark(row.platformMessageId, opRef);
-			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length });
-			answer(NOTHING_TO_STOP_TEXT);
+			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length, recovered });
+			answer(recovered ? OWNER_STOPPED_TEXT : NOTHING_TO_STOP_TEXT);
 			return;
 		}
 		if (sentAfterStop(turn.rootId)) {
 			log.info("owner_stop_stale", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length });
-			answer(STALE_STOP_TEXT);
+			answer(recovered ? `${CUT_TURN_ENDED_TEXT}${STALE_STOP_TEXT}` : STALE_STOP_TEXT);
 			return;
 		}
 		this.#noteCancelWatermark(row.platformMessageId, opRef);

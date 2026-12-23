@@ -146,13 +146,18 @@ describe("recordPeerInbound", () => {
 test("resolveThreadLinks swaps each token for a link and drops one whose permalink fails", async () => {
 	const log = recordingLog();
 	const body = "a{{thread-link:C1:1.5}}b{{thread-link:C2:2.5}}c";
-	const out = await resolveThreadLinks(body, /\{\{thread-link:([A-Z0-9]+):([0-9.]+)\}\}/g, log, async (channel, ts) => {
-		if (channel === "C2") throw new Error("nope");
-		return `https://x/${channel}/${ts}`;
-	});
-	expect(out).toBe("a · [스레드 보기](https://x/C1/1.5)bc");
+	const linked = await resolveThreadLinks(
+		body,
+		/\{\{thread-link:([A-Z0-9]+):([0-9.]+)\}\}/g,
+		log,
+		async (channel, ts) => {
+			if (channel === "C2") throw new Error("nope");
+			return `https://x/${channel}/${ts}`;
+		},
+	);
+	expect(linked.fill(linked.body)).toBe("a · [스레드 보기](https://x/C1/1.5)bc");
 	expect(log.lines).toEqual([["permalink_failed", { channel: "C2", error: "nope" }]]);
-	expect(await resolveThreadLinks("plain", /x/g, log, async () => "u")).toBe("plain");
+	expect((await resolveThreadLinks("plain", /x/g, log, async () => "u")).body).toBe("plain");
 });
 
 test("cardRuns keeps a refused card as text and numbers its issues", () => {

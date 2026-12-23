@@ -3964,6 +3964,108 @@ describe("mailbox: lane todos and turn-end report", () => {
 		expect(store.listDeliveries()).toEqual([]);
 	});
 
+	test("a refused first prompt discards follow-up pending rows in the same drain snapshot and stops the drain loop", async () => {
+		const reasons: string[] = [];
+		const mailbox = laneMailbox(
+			{},
+			{
+				launchRefusal: () => Promise.resolve("출발 게이트 거절"),
+				onLaunchRefused: async (reason) => {
+					reasons.push(reason);
+				},
+			},
+		);
+		const first = msg("첫 턴", { originKey: LANE });
+		const second = msg("후속 오너 메시지", { originKey: LANE, threadRef: first.threadRef });
+		const statusCmd = msg("!status", { originKey: LANE, threadRef: first.threadRef });
+		store.ensureOrigin(LANE, sessionDirFor(join(dir, "sessions"), LANE, 1));
+		store.recordInbound({
+			originKey: LANE,
+			platformMessageId: first.platformMessageId,
+			textRef: first.text,
+			threadRef: first.threadRef,
+		});
+		store.recordInbound({
+			originKey: LANE,
+			platformMessageId: second.platformMessageId,
+			textRef: second.text,
+			threadRef: second.threadRef,
+		});
+		store.recordInbound({
+			originKey: LANE,
+			platformMessageId: statusCmd.platformMessageId,
+			textRef: statusCmd.text,
+			threadRef: statusCmd.threadRef,
+		});
+		await mailbox.resumePending();
+		expect(reasons).toEqual(["출발 게이트 거절"]);
+		expect(opened).toHaveLength(1);
+		expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(false);
+		for (const row of [first, second, statusCmd]) {
+			expect(store.getInbound(row.platformMessageId)).toMatchObject({
+				state: "discarded",
+				opRef: `refused:${row.platformMessageId}`,
+			});
+		}
+		expect(store.listInbound({ originKey: LANE, state: "pending" })).toEqual([]);
+		expect(store.listInbound({ state: "dispatched" })).toEqual([]);
+		expect(store.listDeliveries()).toEqual([]);
+		expect(logLines.some((line) => line.includes("launch_refused_pending_discarded"))).toBe(true);
+	});
+
+	test("a refused first prompt discards follow-up rows queued while launchRefusal or onLaunchRefused awaits", async () => {
+		const refusalGate = Promise.withResolvers<string>();
+		const hookEntered = Promise.withResolvers<void>();
+		const hookGate = Promise.withResolvers<void>();
+		const reasons: string[] = [];
+		const mailbox = laneMailbox(
+			{},
+			{
+				launchRefusal: () => refusalGate.promise,
+				onLaunchRefused: async (reason) => {
+					reasons.push(reason);
+					hookEntered.resolve();
+					await hookGate.promise;
+				},
+			},
+		);
+		const first = msg("첫 턴", { originKey: LANE });
+		const duringRefusal = msg("거절 대기 중 메시지", { originKey: LANE, threadRef: first.threadRef });
+		const duringHook = msg("훅 대기 중 메시지", { originKey: LANE, threadRef: first.threadRef });
+		const firstDrain = mailbox.enqueue(first);
+		await Promise.resolve();
+		// Record into store as the daemon does while the actor chain awaits launchRefusal.
+		store.recordInbound({
+			originKey: LANE,
+			platformMessageId: duringRefusal.platformMessageId,
+			textRef: duringRefusal.text,
+			threadRef: duringRefusal.threadRef,
+		});
+		const secondResume = mailbox.resumePending();
+		refusalGate.resolve("출발 게이트 거절");
+		await hookEntered.promise;
+		store.recordInbound({
+			originKey: LANE,
+			platformMessageId: duringHook.platformMessageId,
+			textRef: duringHook.text,
+			threadRef: duringHook.threadRef,
+		});
+		const thirdResume = mailbox.resumePending();
+		hookGate.resolve();
+		await Promise.all([firstDrain, secondResume, thirdResume]);
+		expect(reasons).toEqual(["출발 게이트 거절"]);
+		expect(opened).toHaveLength(1);
+		expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(false);
+		for (const row of [first, duringRefusal, duringHook]) {
+			expect(store.getInbound(row.platformMessageId)).toMatchObject({
+				state: "discarded",
+				opRef: `refused:${row.platformMessageId}`,
+			});
+		}
+		expect(store.listInbound({ originKey: LANE, state: "pending" })).toEqual([]);
+		expect(store.listDeliveries()).toEqual([]);
+	});
+
 	test("AC-4: a refused set_todos is logged and the turn goes on", async () => {
 		await laneTurn({ setTodosError: new OmpDriverError("rpc_error", "no set_todos") });
 		expect(opened[0]?.calls).toEqual(["openSession", "setTodos", "prompt:첫 턴"]);

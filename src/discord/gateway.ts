@@ -284,6 +284,9 @@ export class DiscordGateway {
 		if (typeof frame.s === "number") this.#seq = frame.s;
 		switch (frame.op) {
 			case OP.HELLO: {
+				// 같은 소켓의 반복 HELLO는 무시한다(하트비트 타이머가 있으면 이미 받았다): 다시 Identify/Resume하지 않고,
+				// 처음 건 하트비트 타이머 하나와 READY 대기 시간도 그대로 둔다.
+				if (this.#heartbeatTimer !== undefined) return;
 				this.#clearHello();
 				// HELLO alone proves nothing: the session must come up (Ready/Resumed) within the same wait.
 				this.#helloTimer = this.#timers.set(() => {

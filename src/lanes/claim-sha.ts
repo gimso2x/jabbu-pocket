@@ -3,8 +3,8 @@ import {
 	COMMIT_ARG,
 	checkRepoPath,
 	claimedTopLevel,
-	defaultGit,
 	type GitRunner,
+	localReadGit,
 	revParseBatch,
 } from "./verify";
 
@@ -16,7 +16,7 @@ import {
 export async function resolveClaimSha(
 	evidence: ClaimEvidence,
 	laneCwd: string,
-	git: GitRunner = defaultGit,
+	git: GitRunner = localReadGit,
 ): Promise<string | undefined> {
 	const claimed = checkRepoPath(evidence.repo);
 	if ("problem" in claimed || !COMMIT_ARG.test(evidence.commit)) return undefined;

@@ -11,7 +11,7 @@ export const AGY_ENTRIES_CAP = 2000;
  *
  * Entries of the CURRENT child only: cleared on every (re)spawn, cursors before it become `unknown_since`.
  * Absolute indices never change once recorded: trimming drops from the front and shifts `#base`, so a turn
- * that started before a trim still slices from its own start (or from the window's head when that start is
+ * that started before a trim still slices from its own start (or slices to nothing when that start is
  * itself trimmed away). Shared helpers append to the live array directly; the driver calls `sync()` after
  * them so the index and the cap stay current.
  */
@@ -117,8 +117,9 @@ export class AgyEntryLog {
 		return { entries: this.#entries.slice(index - this.#base + 1), leafId };
 	}
 
-	/** Entries from absolute index `start` on (a turn's handoff slice); a trimmed-away start reads from the head. */
+	/** Entries from absolute index `start` on (a turn's handoff slice); empty when `start` itself was dropped, since a
+	 * partial turn must not pass for the whole one. */
 	sliceFrom(start: number): readonly OmpEntry[] {
-		return this.#entries.slice(Math.max(0, start - this.#base));
+		return start < this.#base ? [] : this.#entries.slice(start - this.#base);
 	}
 }

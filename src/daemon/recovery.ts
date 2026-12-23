@@ -3,11 +3,14 @@ import { INTERRUPTED_NOTICE } from "../channel/failure-notice";
 import type { DriverFactory } from "../core/mailbox";
 import { settleBootSendingRows } from "../core/mailbox-boot-proof";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
+import { sentAfterOf } from "../core/mailbox-stop";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
+import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { markRestartCheck } from "../core/restart-check";
 import { readSessionEntriesSince } from "../core/tool-free-recovery";
-import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, promptTextOf } from "../core/types";
+import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, parseCommand, promptTextOf } from "../core/types";
+import { discordSentAt } from "../discord/backfill";
 import { isClosedLaneQuestion } from "../lanes/trigger";
 import type { Logger } from "../log";
 import { finalAnswerParts, lastAnswerParts } from "../omp/agy-last-answer";
@@ -52,6 +55,37 @@ export interface RecoveryResult {
 	toolFreeClosed?: number;
 }
 
+/**
+ * Where a row was written: its thread, or the conversation's top level (a DM or channel message that is its own root).
+ * A row the bot made itself (a lane's follow-up) answers under some message of the conversation and is where that one is.
+ */
+function placeOf(store: Store, row: InboundRow): string {
+	const id = row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)
+		? row.platformMessageId.slice(CONTINUE_ID_PREFIX.length)
+		: row.platformMessageId;
+	const ref = parseThreadRef(row.threadRef);
+	const own = id.split("#")[0] === row.threadRef;
+	return ref !== undefined && (own || (row.injected && store.getInbound(row.threadRef)?.originKey === row.originKey))
+		? threadRefOf(ref.channel, TOP_LEVEL_TS)
+		: row.threadRef;
+}
+
+/**
+ * The first `!stop` or `/new` the owner sent after the unfinished turn (or waiting resume row) of `lead`, in the same
+ * thread, that the restart held: the op ref its answer will carry. The turn is closed on it instead of being resumed.
+ */
+function heldCancelOf(store: Store, lead: InboundRow): { kind: "stop" | "new"; opRef: string } | undefined {
+	for (const row of store.listInbound({ originKey: lead.originKey, state: "pending" })) {
+		const kind = row.peerUserId === null ? parseCommand(row.textRef)?.kind : undefined;
+		if (kind !== "stop" && kind !== "new") continue;
+		// The thread's root message opened the thread its answers and every later message are in.
+		if (row.threadRef !== lead.threadRef && placeOf(store, row) !== placeOf(store, lead)) continue;
+		if (sentAfterOf(discordSentAt, row.platformMessageId, () => lead.createdAt)(lead.platformMessageId)) continue;
+		return { kind, opRef: `${kind}:${row.platformMessageId}` };
+	}
+	return undefined;
+}
+
 /** Startup rule (2): settle dead-process `sending`/`dispatched` rows and resume cut turns without resending prompts. */
 export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryResult> {
 	const { store, log } = deps;
@@ -76,6 +110,15 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 		unproven = new Map();
 	}
 	settleDeadProcessRows(store, log, (deps.now ?? Date.now)(), unproven);
+	// A resume row an earlier start left waiting (quota, freeze) is ended by a later command like the turn it stands for.
+	for (const row of store.listInbound({ state: "pending" })) {
+		if (!row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)) continue;
+		const cancel = heldCancelOf(store, row);
+		if (cancel === undefined) continue;
+		if (cancel.kind === "stop") markRestartCheck(store, row.originKey, cancel.opRef);
+		store.discard(row.platformMessageId, cancel.opRef);
+		log.info("recovery_cancelled", { origin: row.originKey, id: row.platformMessageId, by: cancel.opRef });
+	}
 	const byOrigin = new Map<string, Map<string, InboundRow[]>>();
 	for (const row of store.listInbound({ state: "dispatched" })) {
 		const opRef = row.opRef ?? `row:${row.platformMessageId}`;
@@ -163,8 +206,15 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					markable &&
 					!group.some((row) => row.platformMessageId.startsWith(CONTINUE_ID_PREFIX));
 				const resumed = resumable ? cutTurnsOf().get(opRef) : undefined;
+				// Also when its session could not be read; not while another omp holds it, where the turn may still be running.
+				const cancel = parts === undefined && !held && markable ? heldCancelOf(store, lead) : undefined;
 				const failed = { originKey, opRef, threadRef: lead.threadRef }; // closed as failed: the dialog line, its notice below
-				if (parts === undefined && resumed !== undefined) {
+				if (cancel !== undefined) {
+					// The owner already ended this turn: no notice of ours, the command answers for it when the origin drains.
+					if (cancel.kind === "stop") markRestartCheck(store, originKey, opRef); // the session goes on, its last call may be half done
+					for (const row of group) store.discard(row.platformMessageId, cancel.opRef);
+					log.info("recovery_cancelled", { origin: originKey, id: lead.platformMessageId, opRef, by: cancel.opRef });
+				} else if (parts === undefined && resumed !== undefined) {
 					const id = `${CONTINUE_ID_PREFIX}${lead.platformMessageId}`;
 					const locks = [...new Set(deps.lockRepos?.(originKey) ?? [])].map(indexLockOf).filter(existsSync);
 					const auto = lead.injected && lead.textRef.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX);

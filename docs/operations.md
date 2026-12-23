@@ -27,7 +27,8 @@ bun src/main.ts quota clear [provider]           # 수동 쿼터 해제 삭제
 bun src/main.ts daemon            # 데몬 본체(systemd 서비스가 실행)
 bun src/main.ts inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text "…" [--quoted "…"] [--thread <메시지 ID>] [--followup-id <id>]
                                   # 로컬 소켓으로 오너 메시지 주입(시험용·자동 후속, 답은 실제 Discord에 올라감). --thread: 그 스레드(루트 ts·Discord 스레드 ID, DM은 그 메시지)의 답글로.
-                                  # 승인·질문 카드 스레드에는 못 넣음(inject_rejected, 표식만 남음). --followup-id: `followup arm`의 대기 행을 접수 시점에 닫음(그 턴 안에서 새로 건 arm은 안 닫음)
+                                  # 승인·질문 카드 스레드에는 못 넣음(inject_rejected, 표식만 남음). --followup-id: `followup arm`의 대기 행을 접수 시점에 닫음(그 턴 안에서 새로 건 arm은 안 닫음).
+                                  # 그 id가 타이머이거나 다른 대화·스레드에서 건 대기 행이면 글을 올리지 않고 거절(종료 코드 1). 타이머는 `followup disarm`으로 닫음
 bun src/main.ts notify --origin discord/dm/<ID>|discord/ch/<ID> --text "…" [--thread <메시지 ID>] [--stamp YYYYMMDD-HHMMSS]
                                   # 모델 턴 없이 한 줄을 올리고 opRef를 찍음(스레드 제목 불변). --stamp 없이는 부를 때마다 올라가고 같은 stamp 반복은 안 올림. 데몬이 없으면 2초 간격 최대 3분 재시도 뒤 종료 코드 1
 bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --label "…" [--ttl-min N]
@@ -41,7 +42,7 @@ bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --
 bun src/main.ts followup list [--origin discord/ch/<ID>]   # 열린 타이머: id·라벨·다음 시각·cron/once·발사 횟수·메모 앞부분(없으면 `타이머 없음`). 타이머 열은 DB 스키마 18이라 0.2.2(스키마 17)로 되돌리려면 이 버전의 백업으로 `jabbu-pocket restore`
 bun src/main.ts deliveries list    # 붙잡아 둔(failed_ambiguous) 전달: id·스레드·시각·60자 미리보기
 bun src/main.ts deliveries ack <id>     # 도착했으면: confirmed로 닫음(되돌릴 수 없음)
-bun src/main.ts deliveries resend <id>  # 안 왔으면: 지금 다시 큐에 넣음(이미 올라간 파트는 다시 안 올림, 중복 가능 머리말; 24시간 지난 행은 거절)
+bun src/main.ts deliveries resend <id>  # 안 왔으면: 지금 다시 큐에 넣음(이미 올라간 파트는 다시 안 올림, 이번에 올리는 첫 파트에 중복 가능 머리말; 24시간 지난 행은 거절)
 bun src/main.ts lanes watch|attach|agents …   # 작업 레인 세션 지켜보기·넘겨받기·하위 에이전트 보기
 bun src/main.ts monitors …        # 모니터
 bun src/main.ts omp trial|status|sync  # 봇 전용 omp 시험·상태·프로필 동기화
@@ -139,6 +140,7 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 
 - `jabbu_dispatch`는 모든 모드(원격 포함)에서 "동결 중" 오류를 내고 아무것도 실행하지 않습니다.
 - 모니터가 발사되지 않습니다. 시각이 된 발사는 `skipped`(사유 `frozen`)로만 남고 커서가 앞으로 가 해제해도 몰아서 쏘지 않으며, 큐에 있던 이벤트도 `skipped`(`error=frozen`)가 되고 script 점검은 안 돕니다. 한 번짜리 `at` 모니터는 기다렸다가(`monitor_at_held_frozen`) 해제 뒤 한 번 발사됩니다(동결 중 재시작으로 보류 기록이 사라진 채 24시간이 지났을 때만 `catchup_age`로 꺼짐). `monitors test`는 출력에 `"frozen":true`가 붙고 데몬이 `skipped`로 처리합니다.
+- 약속 감시는 깨우거나 닫지 않고 해제 뒤 첫 스윕이 밀린 약속을 한 번씩 처리합니다. 스킬맵도 다시 쓰지 않습니다.
 - 새 작업 레인 시작은 거부(`lane_refused_frozen`), 실행 중 레인에는 not-done 뒤 자동 재프롬프트를 안 보냅니다(`lane_send_held_frozen`). 재판정 도중 동결되면 not-done을 확정하지 않고(`lane_verdict_held_frozen`) 해제 뒤 첫 점검에서 다시 판정합니다. 레인 점검의 자율 부수효과(예약 시작 카드·만료 알림, PR 추적, 머지된 레인 정리, 죽은 `lanes attach` 회수)도 멈추고 해제 뒤 첫 점검이 처리합니다.
 - 이미 `pending`인 자율 행(피어 봇 멘션, `monitor/` 오리진 행, 레인 자동 지시, `inject`로 넣은 `[자동 후속]` 글)은 턴을 안 돌고 해제 뒤 첫 스윕이 순서대로 처리합니다. 오너 메시지는 바로 돕니다(피어 멘션은 기록만 되어 ⏳ 글이 안 올라가고 오너의 `!stop`도 이 행을 취소하지 않음). 백그라운드 일이 끝나 끼워 넣은 `[자동 후속]` 글은 턴이 돌고 있어도 합류하지 않고 해제까지 기다립니다(`🧪 inject` 표시 글·접두 없이 손으로 넣은 글·오너 글은 계속 돎).
 - 오너 메시지에 답하는 대화 턴은 계속 동작해 오너가 원인을 묻고 풀 수 있습니다. 해제는 `jabbu-pocket unfreeze`뿐이고 채팅 명령은 없습니다.
@@ -164,7 +166,7 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
 2. **백업** — `jabbu-pocket backup`과 같은 스냅샷에 더해 `config.json`을 `config.json.bak-<stamp>-apply`(0600)로 복사합니다(롤백 대상 아님).
    - DB 스냅샷 사본을 임시 디렉터리에서 이 코드로 열어 봅니다(스키마 이행 포함). 못 열면 `this code cannot open the ledger snapshot: …`으로 실패(1)하고 drain·재시작 없이 옛 데몬이 그대로 돕니다.
    - config가 가장 최근 `*-apply` 사본과 같으면 새로 만들지 않고 그 경로를 영수증 `configBackup`에 적고, 새로 만들면 `*-apply` 사본을 최신 10개만 남깁니다. 손으로 만든 `config.json.bak-<라벨>`은 보존 규칙이 없어 쌓이니 `archive/<날짜>-hygiene/` 같은 곳에 MANIFEST(라벨·날짜·이유)와 옮깁니다.
-3. **drain** — `drain --wait`와 같은 경로(`--timeout` 분, 기본 60)입니다. `--cut-after <분>`(기본 15)까지 턴이 남으면 끊고 재시작하며 끊긴 턴은 `<홈>/restart-cut.json`에 남겨 새 프로세스가 한 번씩 잇습니다. `--cut-after 0`이면 끊지 않아 시간 초과·소켓 불통은 재시작 없이 실패(1)이고 시간 초과는 drain을 풉니다.
+3. **drain** — `drain --wait`와 같은 경로(`--timeout` 분, 기본 60)입니다. `--cut-after <분>`(기본 15)까지 턴이 남으면 끊고 재시작하며 끊긴 턴은 `<홈>/restart-cut.json`에 남겨 새 프로세스가 한 번씩 잇습니다. 다만 끊긴 턴 뒤에 온 `!stop`·`!new`가 같은 스레드에서 기다리고 있으면 잇지 않고 원래 메시지를 취소로 닫습니다(`recovery_cancelled`, "이어서 진행합니다" 안내 없음. 세션을 읽지 못한 턴도 같고, 다른 스레드의 명령은 세지 않음). `--cut-after 0`이면 끊지 않아 시간 초과·소켓 불통은 재시작 없이 실패(1)이고 시간 초과는 drain을 풉니다.
    - **3b. 의존성** — `package.json`·`bun.lock`의 sha256이 설치 마커 `node_modules/.jabbu-deps`와 다르거나 마커가 없으면 마커를 지우고 `bun install --frozen-lockfile`(5분 상한)을 돌려 성공했을 때만 마커를 새로 씁니다. 같은 체크아웃의 설치본은 `<git dir>/jabbu-install.lock`으로 한 번에 하나만 설치하고 먼저 끝난 설치본이 설치했으면 건너뜁니다. 영수증 `deps` 단계는 설치했거나 실패했을 때만 남고, 실패하면 drain을 풀고 재시작 없이 실패(1)하며 출력 끝 20줄과 손으로 할 명령을 남깁니다.
 4. **재시작** — `systemctl --user restart <유닛>`. 유닛은 활성 `jabbu*.service` 중 ExecStart가 이 체크아웃의 `src/main.ts daemon`이고 `JABBU_HOME`(없으면 `~/.jabbu`)이 이 홈인 것입니다(못 찾으면 `jabbu`).
 5. **준비 대기** — `ready`: 최대 2분. IPC `status`가 응답하고 `jabbu.lock`의 `startedAt`이 재시작 요청 시각보다 뒤인 새 프로세스일 때만 통과합니다. 이어 `transports`: 재시작 뒤에 쓴 스윕 하트비트가 나오고 Discord 연결이 `down`이 아닐 때까지 최대 2분(IPC `status`의 `phase`가 `boot_backup`이면 부팅 백업 시간만큼 마감이 밀림) 기다립니다.
@@ -269,7 +271,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 
 - 워터마크(`dc:<채널 ID>` 키, 공용 키·값 테이블 `slack_cursors`: 옛 이름 그대로)가 없는 처음 패스는 최대 24시간(`BOOTSTRAP_LOOKBACK_MS`, `src/channel/backfill.ts`)까지만 거슬러 올라갑니다. 페이지당 100건(`PAGE_LIMIT`, `src/discord/backfill.ts`), 패스당 최대 10페이지(`MAX_PAGES`)입니다.
 - 워터마크는 처리가 끝난 최신 메시지 ID로 전진합니다. 페이지 한도에 걸리면 멈춘 지점의 워터마크가 남아 다음 패스가 그 뒤부터 읽고, 살아있는 트래픽은 워터마크를 올리지 않습니다.
-- 중복은 `inbound`의 `<채널>:<메시지 ID>` UNIQUE가 막아 백필과 실시간이 겹쳐도 한 번만 처리됩니다. 새로 기록된 메시지가 있으면 그 방에 `⏬ 봇이 응답하지 못한 동안 도착한 메시지 N건을 처리합니다`를 한 번 올립니다.
+- 중복은 `inbound`의 `<채널>:<메시지 ID>` UNIQUE가 막아 백필과 실시간이 겹쳐도 한 번만 처리됩니다. 새로 기록된 메시지(스레드를 연 피어 봇 글 포함)가 있으면 그 방에 `⏬ 봇이 응답하지 못한 동안 도착한 메시지 N건을 처리합니다`를 한 번 올립니다.
 - 메시지별로 일시적이지 않은 오류가 3번 쌓이면(`MAX_MESSAGE_ATTEMPTS`, 3번째 실패에 넘김) dead-letter로 넘깁니다. 시도 횟수는 `bfa:dc:<채널 ID>:<메시지 ID>` 커서로 저장돼 재시작 뒤에도 이어지며 로그는 `backfill_dead_letter`입니다. ledger의 busy·locked·full·io 오류는 예산을 쓰지 않습니다.
 - 읽을 수 없는 채널(Unknown Channel·Missing Access)은 격리 시각을 장부(`bfq:dc:<채널 ID>` 키)에 남겨 재시작 뒤에도 건너뛰고 하루 한 번(`QUARANTINE_RETRY_MS`, 24시간)만 다시 읽습니다(로그 `backfill_quarantined`).
 - 놓친 메시지는 살아있는 메시지와 같은 경로(steer/큐)로 들어가 자기 대화방에서 처리·답하고 같은 방의 여러 건은 한 턴에 모입니다. 평시 한 줄 로그는 `discord_backfill …`입니다.

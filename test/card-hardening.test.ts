@@ -125,14 +125,14 @@ describe("validateCard repeat expansion limit", () => {
 		expect(issues.some((m) => m.includes('element "r"') && m.includes("(4000)"))).toBe(true);
 	});
 
-	test("a repeat with empty children and a huge items array expands nothing and is not walked per item", () => {
+	test("a repeat with empty children and a huge items array is rejected, not walked per item", () => {
 		const { result, ms, issues } = run({
 			root: "r",
 			elements: { r: { ...repeatEl("/items", []), props: { title: "t" } } },
 			state: { items: new Array(2_000_000).fill(0) },
 		});
-		expect(issues).toEqual([]);
-		expect(result.ok).toBe(true);
+		expect(issues).toEqual(['element "r": repeat expansion exceeds limit (4000)']);
+		expect(result.ok).toBe(false);
 		expect(ms).toBeLessThan(1000);
 	});
 

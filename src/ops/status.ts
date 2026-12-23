@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { dirname } from "node:path";
 import { type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
+import { redact } from "../redact";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
 import { countInboundFailuresSince } from "../store/db-status";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
@@ -94,7 +95,7 @@ export function summarizeMonitorRows(rows: MonitorSql[]): MonitorsStatus {
 			// bad rows still count when enabled above
 		}
 	}
-	return { count, next: next === null ? null : { name: next.name, at: new Date(next.at).toISOString() } };
+	return { count, next: next === null ? null : { name: redact(next.name), at: new Date(next.at).toISOString() } };
 }
 
 const DAY_MS = 24 * 3_600_000;

@@ -9,7 +9,7 @@ import type { LaneReview, ReceiptRuntime } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { clipGateSections, diffCutNote, showDiff } from "./gate-sections";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
-import { defaultGit, type GitRunner } from "./verify";
+import { type GitRunner, localReadGit } from "./verify";
 
 /**
  * The independent review of a closed lane before its auto-merge (`taskAutoLand.review`): a fresh `omp -p` with read-only
@@ -294,7 +294,7 @@ export async function reviewSubject(input: GateReviewInput, deps: LaneReviewDeps
 	try {
 		const head = await deps.headOf(worktree);
 		if (head.sha !== sha) return inconclusive(`worktree HEAD ${head.sha.slice(0, 12)}가 클레임 커밋이 아님`);
-		const git = deps.git ?? defaultGit;
+		const git = deps.git ?? localReadGit;
 		// Not `meta.baseSha`: `!reopen` moves it to the previous claim, and the review must see the lane's whole work.
 		const base = await git(["-C", repo, "merge-base", `refs/heads/${baseBranch}`, sha]);
 		const baseSha = base.stdout.trim();

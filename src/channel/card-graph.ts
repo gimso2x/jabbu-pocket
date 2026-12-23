@@ -76,9 +76,13 @@ export function repeatIssues(spec: Record<string, unknown>): string[] {
 	if (!isRecord(spec.elements)) return [];
 	const elements = spec.elements;
 	const issues: string[] = [];
-	for (const [id, element] of Object.entries(elements))
-		if (isRecord(element) && Object.hasOwn(element, "repeat") && !isRecord(element.repeat))
-			issues.push(`element "${id}": repeat must be an object with a statePath`);
+	for (const [id, element] of Object.entries(elements)) {
+		if (!isRecord(element) || !Object.hasOwn(element, "repeat")) continue;
+		if (!isRecord(element.repeat)) issues.push(`element "${id}": repeat must be an object with a statePath`);
+		// json-render expands a repeat Table's rows and drops its children without a word; without repeat it refuses them.
+		if (element.type === "Table" && Array.isArray(element.children) && element.children.length > 0)
+			issues.push(`${id}: Table cannot have children`);
+	}
 	const visited = new Set<string>();
 	const pending: Array<[id: unknown, base: string | undefined]> = [[spec.root, undefined]];
 	let enqueued = 1;
@@ -86,7 +90,7 @@ export function repeatIssues(spec: Record<string, unknown>): string[] {
 	while (pending.length > 0) {
 		const [id, base] = pending.pop() ?? [];
 		if (typeof id !== "string") continue;
-		const key = `${id}\u0000${base ?? ""}`;
+		const key = JSON.stringify([id, base ?? null]);
 		if (visited.has(key)) continue;
 		visited.add(key);
 		const element = elements[id];
@@ -113,12 +117,14 @@ export function repeatIssues(spec: Record<string, unknown>): string[] {
 			issues.push(`element "${id}": repeat.statePath must point at an array in state`);
 			continue;
 		}
-		if (items.length === 0 || children.length === 0) continue;
-		if (items.length > Math.floor((MAX_REPEAT_VISITS - enqueued) / children.length)) {
+		if (items.length === 0) continue;
+		// The renderer evaluates `visible` once per item even with no children, so a childless item costs one visit.
+		const perItem = Math.max(1, children.length);
+		if (items.length > Math.floor((MAX_REPEAT_VISITS - enqueued) / perItem)) {
 			issues.push(overflow(id));
 			break;
 		}
-		enqueued += items.length * children.length;
+		enqueued += items.length * perItem;
 		for (let index = 0; index < items.length; index++)
 			for (const child of children) pending.push([child, resolveRepeatItemStatePath(resolved as string, index)]);
 	}
