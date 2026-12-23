@@ -1,4 +1,5 @@
 import type { RunProcessResult } from "../omp/process-runner-types";
+import { blobId } from "./hidden-changes";
 
 /** One command on a lane's host (`exec` of `host.ts`). */
 export type HostExec = (argv: string[], timeoutMs: number) => Promise<RunProcessResult>;
@@ -9,9 +10,9 @@ const HIDDEN_PATHS_MAX = 200;
  * Whether a host worktree carries an edit `git status` cannot see: an index flag (`--assume-unchanged`,
  * `--skip-worktree`) hides a path whose disk content or mode differs from HEAD's. The local path asks
  * `hiddenChanges` (src/lanes/hidden-changes.ts), which stats the disk itself — a host worktree's disk is not
- * the bot's, so every probe here is a host command (git, plus `stat` for the disk mode). `true` also when a
- * probe cannot answer: a cleanliness gate that cannot tell must refuse, never assume clean. A path missing on
- * disk differs only under assume-unchanged; a sparse checkout leaves skip-worktree paths out on purpose.
+ * the bot's, so every probe here is a host command (git, plus `stat` for the disk mode and `readlink`).
+ * `true` also when a probe cannot answer: a cleanliness gate that cannot tell must refuse, never assume clean.
+ * A path missing on disk differs only under assume-unchanged; a sparse checkout leaves skip-worktree paths out on purpose.
  */
 export async function hiddenOnHost(exec: HostExec, worktree: string, timeoutMs: number): Promise<boolean> {
 	const git = (...args: string[]) => exec(["git", "-C", worktree, ...args], timeoutMs);
@@ -37,29 +38,35 @@ export async function hiddenOnHost(exec: HostExec, worktree: string, timeoutMs: 
 				return true;
 			continue;
 		}
-		const [disk, head] = await Promise.all([
-			git("hash-object", "--", path),
+		// The raw mode (`%f`) says the kind of file in any locale, without following a link.
+		const [stat, head] = await Promise.all([
+			exec(["stat", "-c", "%f", `${worktree}/${path}`], timeoutMs),
 			git("rev-parse", "-q", "--verify", `HEAD:${path}`),
 		]);
-		if (disk.code !== 0) {
+		if (stat.timedOut) return true;
+		if (stat.code !== 0) {
 			if (tag !== "S" && tag !== "s") return true;
 			continue;
 		}
-		if (head.code !== 0 || disk.stdout.trim() !== head.stdout.trim()) return true;
+		if (head.code !== 0) return true;
+		const recorded = head.stdout.trim();
+		const bits = Number.parseInt(stat.stdout.trim(), 16);
+		const kind = bits & 0o170000;
 		if (looked >= HIDDEN_PATHS_MAX) return true;
 		looked += 1;
+		// `hash-object` follows a link and blocks on a FIFO or a device: only a regular file the index also holds as one.
+		if (kind === 0o120000) {
+			const link = await exec(["readlink", "-n", `${worktree}/${path}`], timeoutMs);
+			if (mode !== "120000" || link.code !== 0 || blobId(Buffer.from(link.stdout), recorded) !== recorded) return true;
+			continue;
+		}
+		if (kind !== 0o100000 || mode === "120000") return true;
+		const disk = await git("hash-object", "--", path);
+		if (disk.code !== 0 || disk.stdout.trim() !== recorded) return true;
 		fileMode ??= (await git("config", "--bool", "core.fileMode")).stdout.trim() !== "false";
 		// Without `core.fileMode` the disk's execute bit is not read, so the index's is not compared.
 		const indexMode = !fileMode && mode === "100755" ? "100644" : mode;
-		const stat = await exec(["stat", "-c", "%a %F", `${worktree}/${path}`], timeoutMs);
-		if (stat.code !== 0 || stat.timedOut) return true;
-		const [perms = "0", ...kind] = stat.stdout.trim().split(" ");
-		const diskMode = kind.join(" ").startsWith("symbolic")
-			? "120000"
-			: fileMode && (Number.parseInt(perms, 8) & 0o100) !== 0
-				? "100755"
-				: "100644";
-		if (diskMode !== indexMode) return true;
+		if ((fileMode && (bits & 0o100) !== 0 ? "100755" : "100644") !== indexMode) return true;
 	}
 	return false;
 }
