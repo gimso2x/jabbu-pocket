@@ -2,35 +2,47 @@
 import { escapeMrkdwn } from "../channel/text";
 
 /**
- * Breaks `{{mention:…}}` tokens (the lanes' own, rendered before posting) and, with a zero-width space, every `<` or
- * `&lt;` that opens a `<@…>`, `<!…>` or `<#…>` token: the adapter finds pings by substring, even behind a backslash or
- * inside embed text, and its conversion of `<!x|label>` and `&lt;` can build one. Enough where the text is shown as typed.
+ * Breaks `{{mention:…}}` tokens (the lanes' own, rendered before posting) and, with a zero-width space, every place a
+ * `<@…>` stands or the adapter's conversion would build one (`&lt;@…>`, `<<!x|@…>>`, `<!x|<>@…>`): it finds pings by substring, even
+ * behind a backslash or inside embed text. Enough where the text is shown as typed.
  */
 export const unmention = (text: string): string =>
-	text.replace(/\{\{mention:/gi, "{ {mention:").replace(/(?:<|&lt;)(?=[@!#])/g, "$&\u200b");
+	text.replace(/\{\{mention:/gi, "{ {mention:").replace(/(?:<|&lt;|>)(?=@)|\|(?=\s*@)/g, "$&\u200b");
 
-/** `convert` on the text outside backtick spans: a run of backticks closes at the next run as long as itself. */
+/** End of the code span opened by `run` just before `from`, or -1: closed as the adapter does, on the same line below three. */
+function spanEnd(text: string, from: number, run: string): number {
+	const marks = /`+|\n/g;
+	marks.lastIndex = from;
+	for (let mark = marks.exec(text); mark !== null; mark = marks.exec(text)) {
+		if (mark[0] === run) return marks.lastIndex;
+		if (mark[0] === "\n" && run.length < 3) return -1;
+	}
+	return -1;
+}
+
+/** `convert` on the text outside backtick spans; a run length that found no closer is not searched for again. */
 function outsideSpans(text: string, convert: (plain: string) => string): string {
-	const parts = text.split(/(`+)/);
+	const marks = /\\[^\n]|`+|\n/g;
 	const unclosed = new Set<number>();
 	let out = "";
-	for (let i = 0; i < parts.length; i++) {
-		const part = parts[i] as string;
-		if (i % 2 === 0) {
-			out += convert(part);
-			continue;
+	let last = 0;
+	for (let mark = marks.exec(text); mark !== null; mark = marks.exec(text)) {
+		const run = mark[0];
+		if (run === "\n") {
+			unclosed.delete(1);
+			unclosed.delete(2);
+		} else if (run[0] === "`" && !unclosed.has(run.length)) {
+			const end = spanEnd(text, marks.lastIndex, run);
+			if (end < 0) {
+				unclosed.add(run.length);
+				continue;
+			}
+			out += convert(text.slice(last, mark.index)) + text.slice(mark.index, end);
+			last = end;
+			marks.lastIndex = end;
 		}
-		let close = unclosed.has(part.length) ? parts.length : i + 2;
-		while (close < parts.length && parts[close] !== part) close += 2;
-		if (close >= parts.length) {
-			unclosed.add(part.length);
-			out += part;
-			continue;
-		}
-		out += parts.slice(i, close + 1).join("");
-		i = close;
 	}
-	return out;
+	return out + convert(text.slice(last));
 }
 
 /** For a place in a message body where mrkdwn is read. The adapter leaves code spans alone, so they stay unescaped. */

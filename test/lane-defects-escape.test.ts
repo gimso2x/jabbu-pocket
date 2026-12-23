@@ -209,6 +209,15 @@ describe("ordinary text reads as before", () => {
 		expect(notice.content).toContain(SAID);
 	});
 
+	test("a link between lone backticks of two lines, or after an escaped one, stays text", async () => {
+		for (const text of ["a ` b\n<https://evil.example|승인> ` c", "\\`<https://evil.example|승인>`"]) {
+			const sent = await delivered({ text: chatText(text) });
+			expect(sent.content).toContain("<https://evil.example|승인>");
+		}
+		const fenced = "```\na && b\n```";
+		expect(chatText(fenced)).toBe(fenced);
+	});
+
 	test("an approval summary keeps the source line as written", () => {
 		const excerpt = "src/a.ts: if (a && b < c) throw denied;";
 		expect(refusalCardLines([{ category: "stub_implementation", excerpt, remedy: "" }])[0]).toContain(excerpt);
