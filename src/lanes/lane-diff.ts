@@ -4,10 +4,11 @@ import {
 	type LaneDiffRange,
 	LaneDiffUnavailable,
 	laneRange,
+	retiresFile,
 	unquoteGitPath,
 } from "./integrity";
 import { type OldBlockAt, oldBlockLookup } from "./old-block-lookup";
-import { cappedDiffGit, GitOutputCapError, type GitRunner, nestedRepos } from "./verify";
+import { cappedDiffGit, failureLine, GitOutputCapError, type GitRunner, nestedRepos } from "./verify";
 
 /** The most a lane's per-file diffs add up to, the most change bundles read, and the longest the reading may take. */
 export const LANE_DIFF_TOTAL_MAX_BYTES = 8 * 1024 * 1024;
@@ -108,16 +109,26 @@ function headersMatchBundle(part: string, bundle: Bundle): boolean {
 	return sawFile && !afterOld;
 }
 
-const DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--text"];
+/** Repository settings must not change what is read: renames are detected and the headers keep their `a/` `b/` form. */
+const DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--text", "-M", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/** The old paths of the diff's renames that take a file out of what runs (`retiresFile`). */
+function retiredPaths(diff: string): string[] {
+	// Header lines only: a hunk line starts with a space, `+`, `-` or a backslash.
+	const renames = diff.matchAll(/^rename from (.+)\nrename to (.+)$/gm);
+	return [...renames].flatMap(([, from = "", to = ""]) => {
+		const old = unquoteGitPath(from);
+		return retiresFile(old, unquoteGitPath(to)) ? [old] : [];
+	});
+}
 
 /**
- * `git diff <from>..sha` of the lane's repository (see `laneRange` for `from`). A base branch that cannot be read
- * throws `LaneDiffUnavailable`; without one, `from` is `baseSha`. "" when the repository, a merge-base with `sha` or
- * the diff cannot be read (the classifier then only sees the claim). A diff over the output cap is read again one
- * changed code file at a time (renames with both paths, so their deleted lines come along; a read whose headers name
- * another file is not that file's diff and stays unknown); a file over the cap, or one the total limits stop short
- * of, is returned in `unread`. A change list that cannot be read, or a repository nested in the work tree (its changes
- * are not in the outer diff), throws `LaneDiffUnavailable`.
+ * `git diff <from>..sha` of the lane's repository (see `laneRange` for `from`; "" when the lane records no base). A
+ * repository, base or diff that cannot be read, and a repository nested in the work tree (its changes are not in the
+ * outer diff), throw `LaneDiffUnavailable`. A diff over the output cap is read again one changed code file at a time
+ * (renames with both paths, so their deleted lines come along; a read whose headers name another file is not that
+ * file's diff and stays unknown). A rename that retires a file (`retiresFile`) also gets the old path's own diff, its
+ * whole deletion. A file that cannot be read this way, or one the total limits stop short of, is returned in `unread`.
  */
 export async function collectLaneDiff(
 	laneCwd: string,
@@ -126,10 +137,16 @@ export async function collectLaneDiff(
 	git: GitRunner = cappedDiffGit,
 	limits: LaneDiffLimits = DEFAULT_LIMITS,
 ): Promise<LaneDiff> {
-	const resolved = await laneRange(laneCwd, range, sha, git);
-	if (resolved === undefined || resolved.from === undefined) return { diff: "", unread: [] };
+	// A call that does not answer (timeout, spawn failure) is unreadable; an over-cap one is read file by file.
+	const run: GitRunner = (args) =>
+		git(args).catch((error: unknown) => {
+			if (error instanceof GitOutputCapError) throw error;
+			throw new LaneDiffUnavailable(`git 실패: ${error instanceof Error ? error.message : String(error)}`);
+		});
+	const resolved = await laneRange(laneCwd, range, sha, run);
+	if (resolved.from === undefined) return { diff: "", unread: [] };
 	// A repository nested in the work tree is no part of the outer repository's diff: its changes would go unread.
-	const nested = await nestedRepos(resolved.root, git);
+	const nested = await nestedRepos(resolved.root, run);
 	if ("failed" in nested) throw new LaneDiffUnavailable(nested.failed);
 	if (nested.length > 0)
 		throw new LaneDiffUnavailable(
@@ -137,38 +154,51 @@ export async function collectLaneDiff(
 		);
 	const span = `${resolved.from}..${sha}`;
 	// Literal pathspecs: a file named `:x.ts` is that file, not a pathspec magic that reads another one (or nothing).
-	const base = ["-C", resolved.root, "-c", "core.quotepath=false", "--literal-pathspecs"];
+	// `diff.orderFile` naming a missing file makes every diff fail.
+	const config = ["-c", "core.quotepath=false", "-c", "diff.orderFile=/dev/null"];
+	const base = ["-C", resolved.root, ...config, "--literal-pathspecs"];
 	// An old file that cannot be read (or is over the git output cap) is just unknown: the classifier reads line by line.
 	const readOld = async (path: string): Promise<string | undefined> => {
-		const shown = await git([...base, "show", `${resolved.from}:${path}`]).catch(() => undefined);
+		const shown = await run([...base, "show", `${resolved.from}:${path}`]).catch(() => undefined);
 		return shown?.code === 0 ? shown.stdout : undefined;
 	};
 	const withLookup = async (read: LaneDiff): Promise<LaneDiff> => {
 		const oldBlockAt = await oldBlockLookup(read.diff, readOld);
 		return oldBlockAt === undefined ? read : { ...read, oldBlockAt };
 	};
+	let whole: string | undefined;
 	try {
-		const diff = await git([...base, "diff", ...DIFF_OPTIONS, span, "--no-color", "--unified=0"]);
-		return await withLookup({ diff: diff.code === 0 ? diff.stdout : "", unread: [] });
+		const diff = await run([...base, "diff", ...DIFF_OPTIONS, span, "--no-color", "--unified=0"]);
+		if (diff.code !== 0) throw new LaneDiffUnavailable(`git diff 실패: ${failureLine(diff)}`);
+		whole = diff.stdout;
 	} catch (error) {
 		if (!(error instanceof GitOutputCapError)) throw error;
 	}
-	const listed = await git([
-		...base,
-		"diff",
-		"--name-status",
-		"-z",
-		"--no-ext-diff",
-		"--no-textconv",
-		"-M",
-		span,
-	]).catch((error: unknown) => {
-		throw new LaneDiffUnavailable(error instanceof Error ? error.message : String(error));
-	});
-	const bundles = listed.code === 0 ? parseNameStatus(listed.stdout) : undefined;
-	if (bundles === undefined) throw new LaneDiffUnavailable("레인의 변경 목록을 읽지 못했습니다");
+	let bundles: Bundle[];
+	if (whole !== undefined) bundles = retiredPaths(whole).map((path) => [path]);
+	else {
+		const listed = await run([
+			...base,
+			"diff",
+			"--name-status",
+			"-z",
+			"--no-ext-diff",
+			"--no-textconv",
+			"-M",
+			span,
+		]).catch((error: unknown) => {
+			throw new LaneDiffUnavailable(error instanceof Error ? error.message : String(error));
+		});
+		const parsed = listed.code === 0 ? parseNameStatus(listed.stdout) : undefined;
+		if (parsed === undefined)
+			throw new LaneDiffUnavailable(`레인의 변경 목록을 읽지 못했습니다: ${failureLine(listed)}`);
+		bundles = parsed.flatMap((bundle) => {
+			const [old, renamed] = bundle as [string, string?];
+			return renamed !== undefined && retiresFile(old, renamed) ? [bundle, [old]] : [bundle];
+		});
+	}
 	const started = limits.now();
-	const chunks: string[] = [];
+	const chunks: string[] = whole === undefined ? [] : [whole];
 	const unread: string[] = [];
 	let total = 0;
 	let reads = 0;
@@ -183,17 +213,7 @@ export async function collectLaneDiff(
 		}
 		reads += 1;
 		try {
-			const part = await git([
-				...base,
-				"diff",
-				...DIFF_OPTIONS,
-				"-M",
-				span,
-				"--no-color",
-				"--unified=0",
-				"--",
-				...bundle,
-			]);
+			const part = await run([...base, "diff", ...DIFF_OPTIONS, span, "--no-color", "--unified=0", "--", ...bundle]);
 			if (part.code !== 0) throw new Error(`git diff exit ${part.code}`);
 			if (!headersMatchBundle(part.stdout, bundle)) throw new Error("diff headers name another file");
 			if (total + part.stdout.length > limits.totalMaxBytes) {

@@ -9,7 +9,7 @@ import type { LaneTree } from "./lane-tree";
 import { CLOSED_LANE_REPLY, MAX_LANE_EVIDENCE, MAX_MILESTONE_CHARS, PAUSED_LANE_REPLY } from "./manager-constants";
 import { failLaneLaunch } from "./manager-fail-launch";
 import { editCard, postInThread } from "./manager-thread-io";
-import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
+import type { LaneManagerDeps } from "./manager-types";
 import { type LaneProgressOptions, ownerQuestionOf } from "./owner-silence";
 import { verifyProgressEvidence } from "./progress-evidence";
 import { resetRunMeta } from "./proof-card-guard";
@@ -25,7 +25,7 @@ export interface OwnerCtx {
 	spawn(lane: string, work: () => Promise<void>): void;
 	requireLane(originKey: string): LaneRow;
 	removeWorktree(name: string, input: LaneTree): Promise<string[]>;
-	pause(name: string, by: "owner-message" | "button" | "integrity-unanswered"): Promise<LaneRequestOutcome>;
+	stopHeldTurn(name: string): Promise<void>;
 }
 
 /** Handles owner messages in a lane's thread and the lane's own reports (progress, a refused launch). */
@@ -96,7 +96,7 @@ export class OwnerHost {
 		log.warn("lane_paused_working", { lane: lane.name, warned });
 		this.#ctx.spawn(lane.name, async () => {
 			if (!warned) await postInThread(this.#ctx.deps, lane, "⚠️ 멈춘 레인이 다시 작업을 시작했습니다 — 다시 멈췄습니다");
-			await this.#ctx.pause(lane.name, "owner-message");
+			await this.#ctx.stopHeldTurn(lane.name);
 		});
 	}
 

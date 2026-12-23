@@ -13,7 +13,7 @@ import { detachSummary } from "./manager-text";
 import { editCard, ownerOf, postInThread, postInThreadWith } from "./manager-thread-io";
 import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
 import { nextGuardOnResume } from "./proof-card-guard";
-import { isCoreSteerId, OWNER_PAUSE_HELD } from "./status";
+import { isCoreSteerId, OWNER_PAUSE_HELD, resumesAfterTerminal } from "./status";
 import { buildNotDonePrompt } from "./trigger";
 import { defaultGit } from "./verify";
 
@@ -40,6 +40,15 @@ export class LifecycleHost {
 		this.#ctx = ctx;
 	}
 
+	/** Stops the turn of a held lane again (its driver went on by itself): the core's own retry, so who holds it stays as it is. */
+	async stopHeldTurn(name: string): Promise<void> {
+		const lane = this.#ctx.deps.store.getLane(name);
+		if (lane?.status !== "paused") return;
+		this.#ctx.abortChecks(name);
+		const check = await this.#ctx.deps.pauseTurn(lane.originKey);
+		if (check.busy || !check.settled) this.#ctx.deps.log.warn("lane_pause_unconfirmed", { lane: name, ...check });
+	}
+
 	/**
 	 * The owner stops this one lane (`멈춰` in the thread or the ⏸ button). The registry goes to `paused` first —
 	 * everything downstream (steers, verdicts, the mailbox's dispatch hold) reads the row, so a restart keeps it —
@@ -60,34 +69,7 @@ export class LifecycleHost {
 				handled: false,
 				text: "레인을 폐기하는 중이라 멈출 턴이 없습니다. 폐기에 실패하면 다시 말해 주세요.",
 			};
-		// A closed lane has no turn to stop: only its auto-merge is held; `머지해` and the buttons keep working.
-		if (lane.status === "closed") {
-			const land = lane.meta.land;
-			if (land === undefined || (land.state !== "pending" && land.state !== "blocked"))
-				return { handled: false, text: "이 레인은 이미 완료(closed)되어 멈출 턴이 없습니다." };
-			if (this.#ctx.landing.has(name)) return { handled: false, text: "머지가 이미 진행 중이라 보류하지 못했습니다." };
-			// An auto-merge that already began and waits for the lane's turn is withdrawn with it: the card asks again.
-			const withdrawn = land.requestedBy === "auto";
-			if (land.autoLandHeld === undefined || withdrawn) {
-				const held = this.#ctx.patchLand(
-					name,
-					{ autoLandHeld: land.autoLandHeld ?? OWNER_PAUSE_HELD, ...(withdrawn ? { requestedBy: undefined } : {}) },
-					{ event: "auto_land_held", detail: OWNER_PAUSE_HELD },
-				);
-				const cardTs = held.meta.land?.cardTs;
-				if (withdrawn && cardTs !== undefined) {
-					await editCard(this.#ctx.deps, held, cardTs, {
-						kind: "ask",
-						ownerUserId: ownerOf(this.#ctx.deps, held),
-						skipped: [OWNER_PAUSE_HELD],
-					});
-				}
-			}
-			return {
-				handled: true,
-				text: "⏸ 레인이 이미 완료되어 멈출 턴이 없습니다. 자동 머지만 보류합니다 — `머지해`·`머지` 버튼은 계속 동작합니다.",
-			};
-		}
+		if (lane.status === "closed") return this.#holdLanding(lane);
 		if (lane.status !== "paused") {
 			const paused = store.transitionLane(
 				name,
@@ -97,6 +79,10 @@ export class LifecycleHost {
 			);
 			log.info("lane_paused", { lane: name, from: lane.status, by });
 			await this.#ctx.sync(paused, "transition");
+		} else if (by !== "integrity-unanswered" && lane.meta.pausedBy === "attach") {
+			// Held only for the terminal so far: the hold is now the owner's and outlives the hand-back (`detach`).
+			store.patchLane(name, { event: "paused", detail }, { pausedBy: by });
+			log.info("lane_paused", { lane: name, from: lane.status, by });
 		}
 		// The lane's running `[check: …]` stops with it; the registry is `paused` already, so no late result is recorded.
 		this.#ctx.abortChecks(name);
@@ -113,7 +99,69 @@ export class LifecycleHost {
 				text: `⚠️ 멈추지 못했습니다: ${wrong.join(" · ")} — 레인은 멈춘 상태로 두었습니다. 다시 말하면 다시 멈춥니다.`,
 			};
 		}
+		if (store.getLane(name)?.meta.attach !== undefined)
+			return {
+				handled: true,
+				text: "⏸ 터미널이 이 레인을 쓰는 중이라 코어가 멈출 턴은 없습니다. 터미널을 끝내도 이어 가지 않고 멈춘 채로 둡니다 — 그 뒤 `계속`이나 ▶ 재개로 다시 맡깁니다.",
+			};
 		return { handled: true, text: "⏸ 멈췄습니다 (확인: 레인 멈춤 · 턴 없음 · omp 정리됨)" };
+	}
+
+	/**
+	 * `멈춰` on a closed lane: it has no turn to stop, only its merge is held. A landing whose merge has not begun — one
+	 * waiting for the lane's turn, whoever asked for it, or a pull request waiting for its CI — is withdrawn and the card
+	 * asks again; a PR run in this process reads that before it merges (`landWithdrawn`). The PR stays open, and
+	 * `머지해` or the button goes on from the saved step. A merge that has begun is only reported.
+	 */
+	async #holdLanding(lane: LaneRow): Promise<LaneRequestOutcome> {
+		const { deps, landing } = this.#ctx;
+		const { name } = lane;
+		const land = lane.meta.land;
+		if (land === undefined || (land.state !== "pending" && land.state !== "blocked" && land.state !== "pr-open"))
+			return { handled: false, text: "이 레인은 이미 완료(closed)되어 멈출 턴이 없습니다." };
+		const step = land.prLand?.step;
+		const begun = land.preSha !== undefined || step === "merging" || step === "merged" || step === "synced";
+		if ((begun && land.state !== "blocked") || (landing.has(name) && land.mode !== "pr"))
+			return { handled: false, text: "머지가 이미 진행 중이라 보류하지 못했습니다." };
+		const prOpen = land.state === "pr-open";
+		// A PR landing of this process that is still opening its PR ends that step; only its merge is held.
+		const opening = !prOpen && landing.has(name);
+		const withdrawn = prOpen || land.requestedBy !== undefined;
+		if (land.autoLandHeld === undefined || withdrawn || land.cardTs === undefined) {
+			// Before the card is up the hold itself keeps the auto-merge away; an owner-approved hold would let a PR through.
+			const autoLandHeld = land.cardTs === undefined ? OWNER_PAUSE_HELD : (land.autoLandHeld ?? OWNER_PAUSE_HELD);
+			const held = this.#ctx.patchLand(
+				name,
+				{ autoLandHeld, ...(withdrawn ? { state: "pending", requestedBy: undefined } : {}) },
+				{ event: "auto_land_held", detail: OWNER_PAUSE_HELD },
+			);
+			const shown = prOpen ? await this.#ctx.sync(held, "transition") : held;
+			const cardTs = held.meta.land?.cardTs;
+			if (withdrawn && cardTs !== undefined) {
+				await editCard(deps, shown, cardTs, {
+					kind: "ask",
+					ownerUserId: ownerOf(deps, held),
+					skipped: [OWNER_PAUSE_HELD],
+				});
+			}
+		}
+		if (prOpen)
+			return {
+				handled: true,
+				text: "⏸ 머지를 보류했습니다. PR은 닫지 않고 열어 둡니다 — `머지해`나 `머지` 버튼으로 이어 갑니다.",
+			};
+		if (opening)
+			return {
+				handled: true,
+				text: "⏸ 머지를 보류했습니다. 이미 시작한 PR 올리기는 끝까지 가고 PR은 열어 둡니다 — `머지해`나 `머지` 버튼으로 이어 갑니다.",
+			};
+		return {
+			handled: true,
+			text:
+				land.requestedBy === "owner"
+					? "⏸ 아직 시작하지 않은 머지 예약을 거뒀습니다 — 다시 머지하려면 `머지해`라고 답하거나 `머지` 버튼을 누르세요."
+					: "⏸ 레인이 이미 완료되어 멈출 턴이 없습니다. 자동 머지만 보류합니다 — `머지해`·`머지` 버튼은 계속 동작합니다.",
+		};
 	}
 
 	/** The owner gives the lane back (`계속`/▶), the only way out of `paused`: back to where it was (an unanswered integrity hold goes to `working` with the fix list), the answer from the re-read registry. */
@@ -126,7 +174,7 @@ export class LifecycleHost {
 		if (lane.meta.attach !== undefined) {
 			return {
 				handled: false,
-				text: `터미널 omp가 이 레인 세션을 쓰는 중입니다 (pid ${lane.meta.attach.pid}) — 터미널을 끝내면 돌아옵니다.`,
+				text: `터미널 omp가 이 레인 세션을 쓰는 중입니다 (pid ${lane.meta.attach.pid}) — ${resumesAfterTerminal(lane.meta) ? "터미널을 끝내면 돌아옵니다." : "이 레인은 터미널을 끝내도 멈춘 채입니다. 끝낸 뒤 `계속`이라고 다시 말해 주세요."}`,
 			};
 		}
 		// A held owner message answers a pending claim as `onOwnerMessage` would: back to working, claim void.
@@ -200,8 +248,9 @@ export class LifecycleHost {
 			const sessionFile = existingSessionFile(candidate);
 			if (sessionFile === undefined) return { ok: false, error: `lane ${name} has no session file yet` };
 			const head = await headOf(this.#ctx.deps.changesGit ?? defaultGit, lane.cwd);
-			// A discard may have started (or already closed the lane) during these reads.
-			if (this.#ctx.discarding.has(name) || store.getLane(name)?.status === "closed")
+			// A discard may have started (or already closed the lane), or the owner paused or resumed it, during these reads.
+			const current = store.getLane(name) ?? lane;
+			if (this.#ctx.discarding.has(name) || current.status === "closed")
 				return { ok: false, error: `lane ${name} is being discarded or already closed; nothing was handed over` };
 			const now = clock.now();
 			const attach: LaneAttach = {
@@ -211,12 +260,12 @@ export class LifecycleHost {
 				sessionFile,
 				size: fileSize(sessionFile),
 				...(head === undefined ? {} : { head }),
-				wasPaused: lane.status === "paused",
+				wasPaused: current.status === "paused",
 				keepPaused: request.keepPaused,
 			};
 			// Held before the child stops: a message arriving in between waits, and no child starts for a command.
 			const held =
-				lane.status === "paused"
+				current.status === "paused"
 					? store.patchLane(
 							name,
 							{ event: "attached", detail: String(request.pid) },
@@ -226,7 +275,7 @@ export class LifecycleHost {
 							name,
 							"paused",
 							{ event: "attached", detail: String(request.pid) },
-							{ pausedFrom: lane.status, pausedAt: now, pausedBy: "attach", attach, sessionChoices: undefined },
+							{ pausedFrom: current.status, pausedAt: now, pausedBy: "attach", attach, sessionChoices: undefined },
 						);
 			if (request.wait) await session.whenTurnEnds(lane.originKey);
 			else await this.#ctx.deps.pauseTurn(lane.originKey);
@@ -256,8 +305,9 @@ export class LifecycleHost {
 	/**
 	 * The terminal omp ended (`by: "cli"`) or its `jabbu-pocket lanes attach` process is gone (`"orphan"`): the attached file is
 	 * pinned as the file the next child resumes — no new epoch, no child started here (the next message starts it
-	 * through the mailbox) — and the lane is resumed unless it was paused before, `--keep-paused` was given, or the
-	 * terminal left new session files (`newFiles`, listed by the CLI): then it stays paused and the owner picks the file.
+	 * through the mailbox) — and the lane is resumed unless the owner paused it before or meanwhile, `--keep-paused` was
+	 * given, or the terminal left new session files (`newFiles`, listed by the CLI): then it stays paused and the owner
+	 * picks the file.
 	 */
 	async detach(
 		name: string,
@@ -276,17 +326,14 @@ export class LifecycleHost {
 		}
 		store.pinSessionFile(lane.originKey, attach.sessionFile);
 		const newFiles = request.newFiles.filter((file) => file !== attach.sessionFile);
-		const stay = newFiles.length > 0 || attach.keepPaused || attach.wasPaused;
-		const choices =
-			newFiles.length > 0
-				? { files: [attach.sessionFile, ...newFiles], resume: !attach.keepPaused && !attach.wasPaused }
-				: undefined;
+		const keep = attach.keepPaused || attach.wasPaused;
+		const choices = newFiles.length > 0 ? { files: [attach.sessionFile, ...newFiles], resume: !keep } : undefined;
 		const back = store.patchLane(
 			name,
 			{ event: "detached", detail: request.by },
 			{ attach: undefined, ...(choices === undefined ? {} : { sessionChoices: choices }) },
 		);
-		log.info("lane_detached", { lane: name, by: request.by, newFiles: newFiles.length, stay });
+		log.info("lane_detached", { lane: name, by: request.by, newFiles: newFiles.length, stay: keep });
 		const delta = sessionDelta(attach.sessionFile, attach.size);
 		const changed = await changedFilesSince(this.#ctx.deps.changesGit ?? defaultGit, lane.cwd, attach.head);
 		let cost: { usd: number; calls: number } | undefined;
@@ -313,7 +360,7 @@ export class LifecycleHost {
 			});
 			return { handled: true, text: summary };
 		}
-		if (stay) {
+		if (keep || this.#ownerPaused(name)) {
 			await this.#ctx.sync(back, "transition");
 			await postInThread(
 				this.#ctx.deps,
@@ -331,6 +378,12 @@ export class LifecycleHost {
 		return { handled: true, text: summary };
 	}
 
+	/** Whether an attached lane's hold is no longer only the terminal's (`멈춰` during the hand-over); read after awaits. */
+	#ownerPaused(name: string): boolean {
+		const lane = this.#ctx.deps.store.getLane(name);
+		return lane?.status === "paused" && lane.meta.pausedBy !== "attach";
+	}
+
 	/** The owner picked the session file a lane continues after a terminal hand-back that left new files. */
 	async pickSession(name: string, index: number): Promise<LaneRequestOutcome> {
 		const { store, log } = this.#ctx.deps;
@@ -342,7 +395,7 @@ export class LifecycleHost {
 		store.pinSessionFile(lane.originKey, file);
 		store.patchLane(name, { event: "session_picked", detail: file }, { sessionChoices: undefined });
 		log.info("lane_session_picked", { lane: name, file });
-		if (!choices.resume)
+		if (!choices.resume || this.#ownerPaused(name))
 			return { handled: true, text: `이어 쓸 파일을 \`${file}\`로 정했습니다 — 레인은 멈춘 채입니다.` };
 		const resumed = await this.resume(name, "attach");
 		return { handled: true, text: `이어 쓸 파일을 \`${file}\`로 정했습니다. ${resumed.text}` };

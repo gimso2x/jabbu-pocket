@@ -92,6 +92,7 @@ describe("lane-pr-land", () => {
 				deps: {
 					clock: { now: () => NOW },
 					frozen: () => undefined,
+					store: { getLane: () => lane },
 					prLandSeams: { git: async () => ({ code: 0, stdout: "", stderr: "" }) },
 					prTools: tools,
 				} as unknown as LaneManagerDeps,
@@ -108,6 +109,7 @@ describe("lane-pr-land", () => {
 				editCard: async () => {},
 				post: async () => {},
 				send: async () => false,
+				holdRework: async () => undefined,
 			});
 			return {
 				host,
@@ -350,7 +352,7 @@ describe("lane-pr-land", () => {
 			} as unknown as LaneRow;
 			const ctx = {
 				deps: {
-					store: { transitionLane: () => row },
+					store: { transitionLane: () => row, getLane: () => row },
 					clock: { now: () => 1000 },
 					log: {
 						info: () => {},
@@ -376,6 +378,7 @@ describe("lane-pr-land", () => {
 					sends.push({ kind, text });
 					return sendResult;
 				},
+				holdRework: async () => undefined,
 			} as unknown as PrLandCtx;
 			return { host: new PrLandHost(ctx), row, posts, patches, sends, warns };
 		}
