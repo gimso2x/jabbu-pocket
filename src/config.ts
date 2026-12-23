@@ -533,6 +533,31 @@ export function workspaceOverlapsHome(homeDir: string, workspaceDir: string): bo
 	);
 }
 
+/** Home directories jabbu fills and empties itself: a workspace sharing one loses files to `gc`, a prune or a daemon start, or is backed up twice. */
+const MANAGED_DIRS = [
+	"lanes",
+	"media",
+	"sessions",
+	"backups",
+	"session-backups",
+	"logs",
+	"standby",
+	"reviews",
+	"repair",
+] as const;
+
+/** Why `workspaceDir` cannot be the workspace of `homeDir` and what to set instead; undefined when it can. */
+export function workspaceConflict(homeDir: string, workspaceDir: string): string | undefined {
+	const advice = `set it to ${join(homeDir, "workspace")} or a directory outside the home`;
+	if (workspaceOverlapsHome(homeDir, workspaceDir)) return `overlaps the home, config.json or secrets/; ${advice}`;
+	const workspace = realOrPending(workspaceDir);
+	const managed = MANAGED_DIRS.find((name) => {
+		const dir = realOrPending(join(homeDir, name));
+		return workspace !== undefined && dir !== undefined && (within(dir, workspace) || within(workspace, dir));
+	});
+	return managed === undefined ? undefined : `overlaps ${managed}/, which jabbu fills and prunes; ${advice}`;
+}
+
 /** Why `overlay` cannot be handed to omp as `--config`: not a regular file or not readable (qa-l #1/#2), else undefined. */
 function overlayProblem(overlay: string): string | undefined {
 	try {
@@ -697,7 +722,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const ompExecutable = requiredString(configPath, root, "ompExecutable");
 	if (!isAbsolute(ompExecutable)) invalid(configPath, "ompExecutable");
 	const workspaceDir = resolve(home, requiredString(configPath, root, "workspaceDir"));
-	if (workspaceOverlapsHome(home, workspaceDir)) invalid(configPath, "workspaceDir");
+	const conflict = workspaceConflict(home, workspaceDir);
+	if (conflict !== undefined) invalid(configPath, `workspaceDir ${conflict}`);
 	const ompProfile = optionalString(configPath, root, "ompProfile");
 	if (ompProfile !== undefined && !OMP_PROFILE_PATTERN.test(ompProfile)) invalid(configPath, "ompProfile");
 	const overlayValue = optionalString(configPath, root, "ompConfigOverlay");

@@ -1,7 +1,7 @@
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { defaultHomeDir, HOME_MODE, SECRET_MODE, workspaceOverlapsHome } from "../config";
+import { defaultHomeDir, HOME_MODE, SECRET_MODE, workspaceConflict } from "../config";
 import { remoteShellQuote } from "../dispatch/omp";
 import { lstatSafe } from "./home-config";
 import { INIT_USAGE } from "./usage";
@@ -66,8 +66,8 @@ export function initCommand(args: string[], env: Record<string, string | undefin
 	if (hasControlChars(values.workspace) || hasControlChars(workspaceDir))
 		return fail("--workspace contains control chars");
 	const secretsDir = join(homeDir, "secrets");
-	if (workspaceOverlapsHome(homeDir, workspaceDir))
-		return fail(`--workspace ${workspaceDir} is the home, config.json or inside secrets/; pick another directory`);
+	const conflict = workspaceConflict(homeDir, workspaceDir);
+	if (conflict !== undefined) return fail(`--workspace ${workspaceDir} ${conflict}`);
 	// mkdir fails halfway (raw EEXIST/ENOTDIR, a bare home left behind) when a file or dangling link sits in the path.
 	for (const [label, dir] of [
 		["home", homeDir],
