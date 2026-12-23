@@ -27,8 +27,8 @@ async function offsiteRun(config: JabbuConfig, homeDir: string, json: boolean): 
 		process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
 	} else {
 		for (const file of result.files)
-			process.stdout.write(`offsite ${file.status} file=${file.name} sha256=${file.sha256}\n`);
-		for (const name of result.removed) process.stdout.write(`offsite pruned file=${name}\n`);
+			process.stdout.write(`offsite ${file.status} file=${escapeControl(file.name)} sha256=${file.sha256}\n`);
+		for (const name of result.removed) process.stdout.write(`offsite pruned file=${escapeControl(name)}\n`);
 		process.stdout.write(
 			`offsite_done files=${result.files.length} removed=${result.removed.length} stamp=${escapeControl(result.stamp)}\n`,
 		);

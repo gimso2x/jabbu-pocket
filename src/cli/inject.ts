@@ -1,9 +1,10 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { callDaemonWhenUp } from "../daemon/ipc";
+import { escapeControl } from "../escape-control";
 import { IpcNoResponse } from "../ipc-errors";
 import { isRecord } from "../omp/type-guards";
+import { lacksConfig } from "./home-config";
 
 /** How long `inject` keeps trying while no daemon listens (a restart takes up to about two minutes). */
 const WAIT_MS = 180_000;
@@ -37,8 +38,10 @@ export async function injectCommand(args: string[], homeDir: string): Promise<nu
 	}
 	// A detached follow-up started without JABBU_HOME lands on the default home, where no daemon will ever come up:
 	// say so now instead of waiting out WAIT_MS and failing as if the daemon were restarting.
-	if (!existsSync(join(homeDir, "config.json"))) {
-		process.stderr.write(`inject: ${homeDir} is not a jabbu home (no config.json); set JABBU_HOME to the bot's home\n`);
+	if (lacksConfig(homeDir)) {
+		process.stderr.write(
+			`inject: ${escapeControl(homeDir)} is not a jabbu home (no config.json); set JABBU_HOME to the bot's home\n`,
+		);
 		return 1;
 	}
 	let response: unknown;

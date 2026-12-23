@@ -13,7 +13,7 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 	}
 	if (typeof answer === "object" && answer !== null && "ok" in answer && answer.ok === false) {
 		const why = "error" in answer ? escapeControl(String(answer.error)) : "unknown";
-		const suffix = ipcErrorSuffix(answer);
+		const suffix = escapeControl(ipcErrorSuffix(answer));
 		if (suffix !== "") process.stderr.write(`reload refused by an older daemon: ${why}${suffix}\n`);
 		else if ("partial" in answer && answer.partial === true)
 			process.stderr.write(`reload partially applied: ${why} — check the running config; restart to apply cleanly\n`);

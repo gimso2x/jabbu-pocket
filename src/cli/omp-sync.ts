@@ -17,6 +17,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { escapeControl } from "../escape-control";
 import { assertSkillBackupSafe, backupSkillRevision, SKILL_REVISIONS_DIR, withSkillLock } from "../review/skill-io";
 import { initMemory } from "./omp-sync-memory";
 import { ensureRealDir, lstatOrUndefined, mirror, readLink, remove, stashDeletedProfileOnly } from "./omp-sync-mirror";
@@ -336,8 +337,8 @@ export function runProfileSync(input: {
 		printPartialSyncResult(error, input.out);
 		throw error;
 	}
-	for (const warning of result.warnings) input.out(`warn ${warning}`);
-	for (const line of result.changed) input.out(line);
+	for (const warning of result.warnings) input.out(`warn ${escapeControl(warning)}`);
+	for (const line of result.changed) input.out(escapeControl(line));
 	// The stamp is atomic (temp + fsync + rename), so a half-written stamp is never observable. The sync already
 	// applied: a stamp failure warns instead of reporting the sync itself as failed.
 	try {
@@ -348,7 +349,9 @@ export function runProfileSync(input: {
 			PRIVATE_DURABLE,
 		);
 	} catch (error) {
-		input.out(`warn last-sync stamp not written: ${error instanceof Error ? error.message : String(error)}`);
+		input.out(
+			`warn last-sync stamp not written: ${escapeControl(error instanceof Error ? error.message : String(error))}`,
+		);
 	}
 	input.out(`omp_profile_sync changed=${result.changed.length}`);
 	return result.changed.length;
