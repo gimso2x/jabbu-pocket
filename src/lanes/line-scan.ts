@@ -5,6 +5,45 @@
  * only moves forward.
  */
 
+/** What a line starts in: code, a slash-star comment, or a backtick string that spans lines. */
+export type CodeState = "code" | "block" | "template";
+
+/**
+ * The state after `line`, which started in `state`. A comment and a backtick string exclude each other: a comment opener
+ * inside a template is text, a backtick inside a comment opens nothing. Quoted strings and `//` comments end with their
+ * line; `js`: backtick strings exist in this file.
+ */
+export function codeStateAfter(line: string, state: CodeState, js: boolean): CodeState {
+	let now = state;
+	let noCloser = "";
+	for (let i = 0; i < line.length; i++) {
+		const ch = line[i] as string;
+		if (now === "block") {
+			const close = line.indexOf("*/", i);
+			if (close < 0) return now;
+			now = "code";
+			i = close + 1;
+		} else if (ch === "\\") {
+			i += 1;
+		} else if (now === "template") {
+			if (ch === "`") now = "code";
+		} else if (ch === "/" && line[i + 1] === "/") {
+			return now;
+		} else if (ch === "/" && line[i + 1] === "*") {
+			now = "block";
+			i += 1;
+		} else if (js && ch === "`") {
+			now = "template";
+		} else if ((ch === '"' || ch === "'") && !noCloser.includes(ch)) {
+			let end = i + 1;
+			while (end < line.length && line[end] !== ch) end += line[end] === "\\" ? 2 : 1;
+			if (end < line.length) i = end;
+			else noCloser += ch;
+		}
+	}
+	return now;
+}
+
 /** `\w` of a pattern without the `u` flag, which is what `\b` looks at. */
 function isWord(code: number): boolean {
 	return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;

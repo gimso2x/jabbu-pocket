@@ -1,7 +1,7 @@
 import { redactThenClip } from "../redact";
 import { deletedAsDeclared } from "./declared";
 import { guardCode } from "./guard-code";
-import { skippedTest, stubThrow } from "./line-scan";
+import { type CodeState, codeStateAfter, skippedTest, stubThrow } from "./line-scan";
 import { capRefusals } from "./refusal-cap";
 import { batchedOr, type GitRunner, revParseBatch } from "./verify";
 
@@ -27,8 +27,8 @@ export interface IntegrityInput {
 	/** What the work was asked to do: the lane brief and the `doc/plans/*.md` files they name */
 	/** (`planPathsIn` of `declared.ts`). An export named here was removed on purpose, like one named in the summary. */
 	declared?: string;
-	/** Whether old file line `oldLine` starts inside a block comment (undefined = unknown: a leading `*` stays code). */
-	oldBlockAt?: (oldPath: string, oldLine: number) => boolean | undefined;
+	/** Whether old file line `oldLine` starts inside a block comment or a template (undefined = unknown: a leading `*` stays code). */
+	oldBlockAt?: (oldPath: string, oldLine: number) => boolean | "template" | undefined;
 }
 
 /** Files whose added lines are judged: code only. Markdown/docs are not code and stay exempt; code under docs/ or examples/ is judged. */
@@ -107,8 +107,8 @@ function parseDiff(diff: string, oldBlockAt: IntegrityInput["oldBlockAt"]): { ad
 	let newFile = "";
 	let inHunk = false;
 	let hunk = 0;
-	// Block-comment state of the old side (context and removed lines); a hunk starts where `oldBlockAt` says, else outside.
-	let oldInBlock = false;
+	// Comment/template state of the old side (context and removed lines); a hunk starts where `oldBlockAt` says, else in code.
+	let old: CodeState = "code";
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] as string;
 		if (line.startsWith("diff ")) {
@@ -127,7 +127,8 @@ function parseDiff(diff: string, oldBlockAt: IntegrityInput["oldBlockAt"]): { ad
 		if (line.startsWith("@@")) {
 			inHunk = true;
 			hunk += 1;
-			oldInBlock = oldBlockAt?.(oldFile, Number(/^@@ -(\d+)/.exec(line)?.[1])) ?? false;
+			const start = oldBlockAt?.(oldFile, Number(/^@@ -(\d+)/.exec(line)?.[1])) ?? false;
+			old = start === true ? "block" : start || "code";
 			continue;
 		}
 		if (line.startsWith("+")) {
@@ -135,14 +136,14 @@ function parseDiff(diff: string, oldBlockAt: IntegrityInput["oldBlockAt"]): { ad
 		} else if (line.startsWith("-")) {
 			if (CODE_EXT.test(oldFile)) {
 				const text = line.slice(1);
-				const scan = isUnfinishedMarker(text, oldInBlock, JS_EXT.test(oldFile));
+				const scan = scanLine(text, old, JS_EXT.test(oldFile));
 				// A leading `*` outside a seen block comment may be a continued multiplication, so it stays code.
-				const code = !oldInBlock && /^\s*\*/.test(text) ? text : scan.code;
-				oldInBlock = scan.inBlock;
+				const code = old !== "block" && /^\s*\*/.test(text) ? text : scan.code;
+				old = scan.next;
 				removed.push({ file: oldFile, text, hunk, code, newFile });
 			}
 		} else if (line.startsWith(" ") && inHunk) {
-			oldInBlock = isUnfinishedMarker(line.slice(1), oldInBlock, JS_EXT.test(oldFile)).inBlock;
+			old = scanLine(line.slice(1), old, JS_EXT.test(oldFile)).next;
 		}
 	}
 	return { added, removed };
@@ -221,26 +222,10 @@ function isUnfinishedMarker(
 	}
 }
 
-/** Whether a backtick string is still open after `text` (`open`: open before it); quotes and comments are skipped. */
-function templateOpenAfter(text: string, open: boolean): boolean {
-	let inside = open;
-	for (let i = 0; i < text.length; i++) {
-		const ch = text[i];
-		if (ch === "\\") i += 1;
-		else if (inside) inside = ch !== "`";
-		else if (ch === "`") inside = true;
-		else if (ch === '"' || ch === "'") {
-			let end = i + 1;
-			while (end < text.length && text[end] !== ch) end += text[end] === "\\" ? 2 : 1;
-			i = end;
-		} else if (ch === "/" && text[i + 1] === "/") return false;
-		else if (ch === "/" && text[i + 1] === "*") {
-			const close = text.indexOf("*/", i + 2);
-			if (close < 0) return false;
-			i = close + 1;
-		}
-	}
-	return inside;
+/** `isUnfinishedMarker` of a line that starts in `state`, and the state the next line starts in. */
+function scanLine(text: string, state: CodeState, js: boolean): { marker: boolean; code: string; next: CodeState } {
+	const { marker, code, inBlock } = isUnfinishedMarker(text, state === "block", js);
+	return { marker, code, next: js ? codeStateAfter(text, state, true) : inBlock ? "block" : "code" };
 }
 
 /** Blanks string literals so words inside quotes are not read as code. */
@@ -279,8 +264,7 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	const { added, removed } = parseDiff(input.diff, input.oldBlockAt);
 
 	let blockKey = "";
-	let inBlock = false;
-	let inTemplate = false;
+	let state: CodeState = "code";
 	/** Added lines in a block comment or multi-line backtick string are text: pasting a deleted guard there is no move or edit (qa-x #72). */
 	const inText = new Set<DiffLine>();
 	/** An added test line whose code (comments cut away) declares or asserts a negative case. */
@@ -291,14 +275,11 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 		const key = `${line.file}\0${line.hunk}`;
 		if (key !== blockKey) {
 			blockKey = key;
-			inBlock = false;
-			inTemplate = false;
+			state = "code";
 		}
-		const js = JS_EXT.test(line.file);
-		if (inBlock || inTemplate) inText.add(line);
-		if (js) inTemplate = templateOpenAfter(line.text, inTemplate);
-		const scan = isUnfinishedMarker(line.text, inBlock, js);
-		inBlock = scan.inBlock;
+		if (state !== "code") inText.add(line);
+		const scan = scanLine(line.text, state, JS_EXT.test(line.file));
+		state = scan.next;
 		if (TEST_PATH.test(line.file) && NEGATIVE_TEST.test(scan.code) && TEST_DECLARATION.test(scan.code))
 			hasAdversarialTest = true;
 		// An issue link is a reason for a marker or a skip; a stub body has no such remedy.

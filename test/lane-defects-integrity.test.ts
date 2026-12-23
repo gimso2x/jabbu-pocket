@@ -119,6 +119,53 @@ describe("the CSS word `block`", () => {
 	}, 20_000);
 });
 
+describe("block comments and template strings exclude each other", () => {
+	const edit = ['-  throw new Error("a");', '+  throw new Error("b");'];
+
+	test("a backtick in an added block comment opens no template", () => {
+		for (const comment of [["+/*", "+ * note `x", "+ */"], ["+/* note `x */"], ["+/*", "+ note ` */ const a = 1;"]]) {
+			expect(judge(diffOf("src/a.ts", ...comment, ...edit))).toEqual([]);
+			expect(judge(diffOf("src/a.ts", "-export const foo = 1;", ...comment, "+export const foo = 1;"))).toEqual([]);
+		}
+	});
+
+	test("a comment opener in an added template opens no comment", () => {
+		const template = ["+const glob = `", "+src/**/*.ts", "+`;"];
+		expect(judge(diffOf("src/a.ts", ...template, ...edit))).toEqual([]);
+		expect(judge(diffOf("src/a.ts", ...template, "+// TODO finish"))).toEqual(["unfinished_work_marker"]);
+	});
+
+	test("a deleted guard pasted as text of a comment or template is still gone", () => {
+		const guard = "  if (!ok) throw new Error('x');";
+		expect(judge(diffOf("src/a.ts", `-${guard}`, "+const t = `", `+${guard}`, "+`;"))).toEqual([GUARD]);
+		expect(judge(diffOf("src/a.ts", `-${guard}`, "+/* `", `+${guard}`, "+*/"))).toEqual([GUARD]);
+	});
+
+	test("a comment opener in a deleted template does not hide the guard deleted after it", () => {
+		const removed = ["-const glob = `", "-src/**/*.ts", "-`;", "-if (!ok) throw denied;"];
+		expect(judge(diffOf("src/a.ts", ...removed))).toEqual([GUARD]);
+	});
+
+	test("a hunk that starts inside a template reads the comment after it as a comment", async () => {
+		const before = [
+			"const t = `",
+			"one",
+			"two`;",
+			"/* throw is described here",
+			" * and refused */",
+			"const a = 1;",
+			"",
+		];
+		const { diff, oldBlockAt } = await commitDiff(
+			"template-start",
+			{ "a.ts": before.join("\n") },
+			{ "a.ts": ["const t = `", "one`;", "const a = 1;", ""].join("\n") },
+		);
+		expect(diff).toContain("-two`;");
+		expect(classifyLaneCompletion({ summary: "done", diff, oldBlockAt })).toEqual([]);
+	});
+});
+
 test("a secret in a title is masked before the lane name is made from it", () => {
 	const { title } = normalizeLaneTitle("배포 키 xoxb-TEST-0 교체");
 	expect(slugify(title)).toBe("배포-키-redacted-교체");
