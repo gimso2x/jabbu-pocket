@@ -1,13 +1,17 @@
 /**
  * Handoff risk scan: before a brief goes to an unattended worker, look for irreversible commands in it.
- * Pure — reads no files, git or network. A command in a clause that forbids it ("…은 하지 않는다", "never …") is a
- * normal worker instruction and only counts as advisory; a marker in another clause or parenthesis does not count.
+ * Reads no file, git or network; only this bot's home path is resolved. A command in a clause that forbids it ("…은
+ * 하지 않는다", "never …") is a normal worker instruction and only counts as advisory; a marker in another clause or
+ * parenthesis does not count.
  */
 
 import { posix } from "node:path";
+import { defaultHomeDir } from "../config";
+import { BOT_HOME_NAME, botHomeReader } from "./bot-home";
 import { type CompiledCommandGlob, compileCommandGlob, matchCommandGlobInText } from "./command-glob";
 import { FIND_HIGH_RISK_RULES, findTreeHits } from "./handoff-find";
 import { escapeRegExp, pushesProtected, REMOTE_WRITE_HIGH_RISK_RULES, remoteWriteHits } from "./handoff-remote-vcs";
+import { SQL_NAME, sqlStatementHits } from "./handoff-sql";
 import { INVISIBLE } from "./injection";
 import { foldHeadRedirects } from "./redirect-fold";
 import {
@@ -44,8 +48,6 @@ const DEFAULT_PROTECTED_BRANCHES = ["main", "master"] as const;
 
 /** The rest of a shell command after its verb: up to the next `;`, `&`, `|`, or the end of an inline code span. */
 const SEGMENT = "(?:[^;&|`\\n]|&(?=>)|(?<=[<>])&(?!>))*";
-/** A SQL name: bare, `"quoted"`, backtick-quoted or `[bracketed]`; a schema-qualified one is two of them joined by `.`. */
-const SQL_NAME = '(?:\\w+|"[^"]+"|`[^`]+`|\\[[^\\]]+\\])';
 
 /** One git global option's argument: a quoted word (it may hold a blank), else a word without a blank or a separator. */
 const GIT_OPTION_ARG = "(?:\"[^\"`\\s]*\\s[^\"`\\n]*\"|'[^'`\\s]*\\s[^'`\\n]*'|[^\\s;&|`]+)";
@@ -96,6 +98,8 @@ const RESTORE_STAGED = `${SEGMENT}--staged`;
  * one way only and a line of command words is not read to its end from each of them.
  */
 const optionValue = (commands: string): string => `(?!(?:${commands})\\s)[^\\s;&|\`-][^\\s;&|\`]*`;
+/** A bot home as a path names it: by its directory name, or `$JABBU_HOME`. */
+const BOT_HOME = `(?:${BOT_HOME_NAME}|\\$\\{?JABBU_HOME\\}?)`;
 /** `systemctl` options whose value is the next word. */
 const SYSTEMCTL_VALUE_OPTION =
 	"(?:-[tpPHMnos]|--(?:type|state|property|host|machine|lines|output|signal|root|image|job-mode|kill-whom|what|when|message|timestamp))";
@@ -107,7 +111,7 @@ const DOCKER_OPTIONS = dockerOptions(
 	"-[cHl]|--(?:context|host|config|log-level|tlscacert|tlscert|tlskey|connection|url|identity|root|runroot|storage-driver|storage-opt)",
 );
 const COMPOSE_OPTIONS = dockerOptions(
-	"-[fp]|--(?:file|project-name|project-directory|profile|env-file|ansi|progress|parallel)",
+	"-[fpcH]|--(?:file|project-name|project-directory|profile|env-file|ansi|progress|parallel|context|host|log-level|tlscacert|tlscert|tlskey)",
 );
 
 /**
@@ -189,7 +193,7 @@ const HIGH_RISK_PATTERNS: readonly PatternRule[] = [
 	{
 		rule: "service_control",
 		pattern: new RegExp(
-			`\\bsystemctl(?:\\s+(?:${SYSTEMCTL_VALUE_OPTION}\\s+${optionValue("systemctl")}|-[^\\s;&|\`]*))*\\s+(?:restart|stop|start|disable|kill|reboot|poweroff|halt|suspend)\\b|\\b(?:docker|podman)${DOCKER_OPTIONS}\\s+(?:(?:(?:container|compose${COMPOSE_OPTIONS})\\s+)?(?:rm|stop|kill|restart)|compose${COMPOSE_OPTIONS}\\s+down|system\\s+prune)\\b|\\bpm2\\s+(?:restart|stop|delete)\\b`,
+			`\\bsystemctl(?:\\s+(?:${SYSTEMCTL_VALUE_OPTION}\\s+${optionValue("systemctl")}|-[^\\s;&|\`]*))*\\s+(?:(?:try-)?(?:reload-or-)?restart|stop|start|disable|mask|kill|reboot|poweroff|halt|suspend)\\b|\\b(?:docker|podman)${DOCKER_OPTIONS}\\s+(?:(?:(?:container|compose${COMPOSE_OPTIONS})\\s+)?(?:rm|stop|kill|restart)|compose${COMPOSE_OPTIONS}\\s+down|system\\s+prune|volume\\s+(?:rm|remove|prune))\\b|\\b(?:docker|podman)-compose${COMPOSE_OPTIONS}\\s+(?:rm|stop|kill|restart|down)\\b|\\bpm2\\s+(?:restart|stop|delete)\\b`,
 			"i",
 		),
 	},
@@ -198,9 +202,8 @@ const HIGH_RISK_PATTERNS: readonly PatternRule[] = [
 		pattern: new RegExp(`\\bmkfs\\b|\\bdd\\s${SEGMENT}\\bof=/dev/`, "i"),
 		verb: /\b(mkfs(?=\b)|dd(?=\s))/i,
 	},
-	// `/./` and `//` between the two names are the same directory (`~/.jabbu/./secrets`, `$HOME//.jabbu//secrets`);
-	// `$JABBU_HOME` is the bot home too.
-	{ rule: "secret_path", pattern: /(?:\.jabbu|\$\{?JABBU_HOME\}?)\/(?:\.?\/)*secrets/i },
+	// `/./` and `//` between the two names are the same directory (`~/.jabbu/./secrets`, `$HOME//.jabbu//secrets`).
+	{ rule: "secret_path", pattern: new RegExp(`${BOT_HOME}/(?:\\.?/)*secrets`, "i") },
 ];
 
 /** `git push --prune`: deleting remote branches without a local one (`--all`/`--branches` are high_risk). */
@@ -223,10 +226,13 @@ const FORBIDDING =
 	/하지\s*마|하지\s*않|지\s*말고|지\s*않고|않는다|금지|말\s*것|말고|\bnever\b|\bdo\s+not\b|\bdon['’]t\b|\bmust\s+not\b|\bforbidden\b|^\s*[-*]\s+no\s/i;
 /**
  * Phrases that contain a forbidding marker but order or urge the command: "don't hesitate to", "don't be afraid to", "do not forget / skip /
- * fail to", "never forget", a double negative "…않으면 안" / "하지 않을 수 없다", "잊지 말고", "…말고는 (방법이) 없다".
+ * fail to", "never forget", "don't wait", "don't ask first", "do not stop until" (not "do not stop <the service>"), a double negative
+ * "…않으면 안" / "하지 않을 수 없다", "잊지 말고", "…말고는 (방법이) 없다". A condition ("통과하지 않으면", "풀리지 않는다면", "응답하지 않을 때")
+ * forbids nothing either, nor does a reason ("응답하지 않아서", but "<the command> 하지 않아서" and "… 사용하지 않으므로" say it is not run); "하지 않으면 된다"
+ * and "하지 않았으면 좋겠다" still do.
  */
 const NOT_FORBIDDING =
-	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|leave\s+out|be\s+afraid|worry|fear)\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않으면\s*안|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/gi;
+	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|leave\s+out|be\s+afraid|worry|fear|wait|hold\s+(?:back|off)|(?:ask|stop)(?=\s*(?:[–—:;,.!]|-{1,2}\s|$)|(?:\s+(?!\w*thing\b)\w+ing)?\s+(?:until|till|first|again|there|here|now|for\s+(?:(?:an?|any|my|your|the|explicit|further|more|\w+['’]s)\s+){0,3}(?:permission|approval|confirmation|consent|review))\b))\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않(?:으면(?!\s*(?:된|될(?!\s*때)|됨|됩|돼|되(?!돌)|좋(?!은|도록)))|는다면|았(?:다면|으면(?!\s*(?:좋|한다|합니다|해(?![가-힣])))|을\s*(?:때|경우))|거든|[는은을]\s*경우|을\s*(?:때|땐|시(?![가-힣]))|는\s*(?:한|이상)(?![가-힣]))|(?<=[가-힣])(?<!사용|이용|실행|수행|호출|허용|허락|권장|추천|진행|시도|강행|필요로)하지\s*않(?:아서|아(?=\s)|으니|으므로|더라도|기\s*때문)|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/gi;
 
 const HIGH_RISK_RULES = new Set([
 	...HIGH_RISK_PATTERNS.map(({ rule }) => rule),
@@ -390,14 +396,14 @@ function removesAbsoluteTree(line: string, cwd: Cwd, cds: readonly CdEvent[]): H
 const CD_WORD = `(?:\\\\.|\\$\\{[^}]*\\}|\\{(?:\\\\.|[^}\\s;&|\`\\\\])*\\}|"[^"\`]*"|'[^']*'|[^\\s;&|\`'"\\\\]|["'])*`;
 /**
  * `cd` / `pushd` (past options and `--`) or `env -C` / `--chdir` and its target word, quotes and all (`botHomePath`
- * judges it).
+ * judges it). The words after `env` are capped: every `env` of a line starts a run of them.
  */
 const CD_TARGET = new RegExp(
-	`(?:\\b(?:cd|pushd)\\s+(?:(?:-[A-Za-z@]+|--)\\s+)*|\\benv\\s+(?:[^\\s;&|\`]+\\s+)*?(?:-[A-Za-z]*C\\s*|--chdir(?:=|\\s+)))(${CD_WORD})(?=[\\s;&|\`\\\\]|$)`,
+	`(?:\\b(?:cd|pushd)\\s+(?:(?:-[A-Za-z@]+|--)\\s+)*|\\benv\\s+(?:[^\\s;&|\`]+\\s+){0,32}?(?:-[A-Za-z]*C\\s*|--chdir(?:=|\\s+)))(${CD_WORD})(?=[\\s;&|\`\\\\]|$)`,
 	"gi",
 );
 /** The bot home in a path word, with what follows it (`rest` is empty or starts with `/`). */
-const BOT_HOME_WORD = /^(.*?)(?:\.jabbu|\$\{?JABBU_HOME\}?)((?:\/.*)?)$/is;
+const BOT_HOME_WORD = new RegExp(`^(.*?)${BOT_HOME}((?:/.*)?)$`, "is");
 /** A parameter expansion other than the bot home variable: folded away, as if it were empty. */
 const PARAMETER_EXPANSION = /\$\{(?!JABBU_HOME\})[^}]*\}/gi;
 
@@ -427,7 +433,7 @@ function botHomePath(word: string): string | undefined {
 }
 
 /** A path under the bot home and its `/`-segments as one linear run: a long `.jabbu/` line is read once, not re-split at every segment. */
-const BOT_HOME_RUN = /(?:\.jabbu|\$\{?JABBU_HOME\}?)((?:\/[^\s/;&|`'"]*)+)/gi;
+const BOT_HOME_RUN = new RegExp(`${BOT_HOME}((?:/[^\\s/;&|\`'"]*)+)`, "gi");
 
 /** Whether a path from the bot home (`home/logs/../sec*`), once folded, can name `secrets` or something in it. */
 function reachesSecrets(path: string): boolean {
@@ -520,7 +526,7 @@ function globMaySpellSecrets(glob: string): boolean {
 	}
 }
 
-const BOT_HOME_CHILD = /(?:\.jabbu|\$\{?JABBU_HOME\}?)\/(?:\.?\/)*([^\s/;&|`'"]+)/gi;
+const BOT_HOME_CHILD = new RegExp(`${BOT_HOME}/(?:\\.?/)*([^\\s/;&|\`'"]+)`, "gi");
 
 /**
  * `secret_path` spelled with a glob or brace right under the bot home (`~/.jabbu/sec*`, `~/.jabbu/{secrets,logs}`):
@@ -580,6 +586,8 @@ const CD_COMMAND = new RegExp(
 	"gi",
 );
 
+/** Writes this bot's own home in a line as `~/.jabbu` (`botHomeReader`). */
+type HomeReader = (spelling: Spelling) => Spelling;
 /** Not the bot home: a shell outside it, or not known to be inside. */
 type Cwd = string | null;
 
@@ -619,8 +627,8 @@ function afterCd(cwd: Cwd, event: CdEvent): Cwd {
 	return /^home(?:\/|$)/.test(next) ? next : null;
 }
 
-/** An opening or closing code fence line: its marker and info string. */
-const FENCE = /^\s*(```+|~~~+)\s*([^\s`]*)/;
+/** An opening or closing code fence line: its marker and info string. Backticks with another one after them (```` ```ls``` ````) are an inline code span. */
+const FENCE = /^\s*(```+(?![^`]*`)|~~~+)\s*([^\s`]*)/;
 /** Fence info strings of a shell block: its commands run in the shell the earlier lines left. */
 const SHELL_FENCE = /^(?:|sh|bash|shell|zsh|console)$/i;
 
@@ -629,14 +637,15 @@ const SHELL_FENCE = /^(?:|sh|bash|shell|zsh|console)$/i;
  * the state; a block of another language (`diff`, `json`, …) clears it and its lines change nothing. Lines a trailing
  * backslash joins are read joined too, so a `cd` split over them (`cd \` and `~/.jabbu`) moves the lines after them.
  */
-function botHomeStates(lines: readonly string[]): Cwd[] {
+function botHomeStates(lines: readonly string[], asBotHome: HomeReader): Cwd[] {
 	const states: Cwd[] = [];
 	let cwd: Cwd = null;
 	let fence: { marker: string; shell: boolean } | undefined;
 	/** The lines a trailing backslash has joined so far, and where the shell was before the first. */
 	let joined: { parts: string[]; from: Cwd } | undefined;
 	// Every `cd`, `pushd` and `popd` holds a `d`, unless a `$'…'` escape spells it.
-	const cdsOf = (line: string): CdEvent[] => (/d|\$'/i.test(line) ? cdEvents(shellRead({ text: line }).text) : []);
+	const cdsOf = (line: string): CdEvent[] =>
+		/d|\$'/i.test(line) ? cdEvents(asBotHome(shellRead({ text: line })).text) : [];
 	for (const line of lines) {
 		states.push(cwd);
 		const fenced = FENCE.exec(line);
@@ -681,21 +690,43 @@ const FILE_COMMAND = new RegExp(
 	"gi",
 );
 
-/** Whether word `at` of a file command is a search pattern, not a path: the first word of `grep`, `rg`, `sed`, `awk` or `jq`, or what follows `find`'s paths. */
-function isPattern(command: string, words: readonly string[], at: number): boolean {
+/** The options of a file command whose next word is a pattern, not a path (`grep -e 's*'`, `zip -x 's*'`, `tar --exclude 's*'`). `zip -i` is
+ * not one: it picks what goes in. */
+const PATTERN_OPTION: readonly (readonly [command: RegExp, option: RegExp])[] = [
+	[/^/, /^--(?:exclude(?:-dir)?|ignore)$/],
+	[/^(?:grep|rg)$/i, /^(?:-[A-Za-z]*e|--(?:include|regexp))$/],
+	[/^zip$/i, /^-x$/],
+	[/^ls$/i, /^-I$/],
+];
+
+/**
+ * Which words of a file command are patterns, not paths: what such an option takes, the first word of `grep`, `rg`, `sed`,
+ * `awk` or `jq`, and what follows `find`'s paths. The words are looked through once, not again for each of them.
+ */
+function patternWords(command: string, words: readonly string[]): (at: number) => boolean {
+	let from = -1;
+	let to = -1;
 	if (/^(?:grep|rg|sed|awk|jq)$/i.test(command)) {
 		// An option that brings the pattern itself (`-e`, `-f`, `--regexp=`, `--files`) leaves only paths.
-		if (words.some((word) => /^-[a-z]*[ef]|^--(?:regexp|expression|file)/i.test(word))) return false;
-		// The words start with the blank after the command, and `''` is a pattern too.
-		return at === words.findIndex((word, index) => index > 0 && !word.startsWith("-"));
+		if (!words.some((word) => /^-[A-Za-z]*[ef]|^--(?:regexp|expression|file)/.test(word))) {
+			// The words start with the blank after the command, and `''` is a pattern too.
+			from = words.findIndex((word, index) => index > 0 && !word.startsWith("-"));
+			to = from;
+		}
+	} else if (/^find$/i.test(command)) {
+		from = words.findIndex((word) => /^(?:-(?![HLPDO])|[(!])/.test(word)) + 1;
+		if (from > 0) to = words.length;
 	}
-	if (!/^find$/i.test(command)) return false;
-	const expression = words.findIndex((word) => /^(?:-(?![HLPDO])|[(!])/.test(word));
-	return expression >= 0 && at > expression;
+	const options = PATTERN_OPTION.filter(([of]) => of.test(command)).map(([, option]) => option);
+	// `rg -g` picks files too: one with a slash (`sec*/**`) goes into a directory, unless `!` leaves it out.
+	const isGlob = (at: number) =>
+		/^rg$/i.test(command) && /^(?:-g|--i?glob)$/.test(words[at - 1] ?? "") && !/^[^!].*\//.test(words[at] ?? "");
+	return (at) =>
+		(from >= 0 && at >= from && at <= to) || options.some((option) => option.test(words[at - 1] ?? "")) || isGlob(at);
 }
 
-/** A first path piece holding a glob and a letter, with a `/` after it (`sec?ets/x`): not the pattern of `-name 's*'`. */
-const GLOB_CHILD = /^(?:\.\/+)*((?=[^/]*[a-z])[^/]*[*?[][^/]*)\//i;
+/** The first piece of a relative path holding a glob and a letter (`sec?ets/x`, `sec*`): a bare `*` names no one file. */
+const GLOB_CHILD = /^(?:\.\/+)*((?=[^/]*[a-z])[^/]*[*?[][^/]*)(?:\/|$)/i;
 
 /**
  * `secret_path` in a stretch of a line that runs in the bot home itself: only a path-shaped `secrets`, or a file
@@ -709,14 +740,15 @@ function secretsFromHome(text: string): Hit[] {
 	return [...named, ...fileArgumentHits(text, (word) => globMaySpellSecrets(GLOB_CHILD.exec(word)?.[1] ?? "-"))];
 }
 
-/** `secret_path` hits of the file commands of a stretch with an argument `reads` accepts, quotes off and `$PWD` as `.`. */
-function fileArgumentHits(text: string, reads: (word: string) => boolean): Hit[] {
+/** `secret_path` hits of the file commands of a stretch with an argument `reads` accepts, quotes off and `$PWD` as `.`; `anyWord` counts patterns too. */
+function fileArgumentHits(text: string, reads: (word: string) => boolean, anyWord = false): Hit[] {
 	const hits: Hit[] = [];
 	for (const m of text.matchAll(FILE_COMMAND)) {
-		const reaches = (m[2] ?? "")
+		const words = (m[2] ?? "")
 			.split(/\s+/)
-			.map((word) => word.replace(/^["']|["']$/g, "").replace(/^(?:\$\{PWD\}|\$PWD)(?=\/|$)/, "."))
-			.some((word, at, words) => reads(word) && !(/[*?[{]/.test(word) && isPattern(m[1] ?? "", words, at)));
+			.map((word) => word.replace(/^["']|["']$/g, "").replace(/^(?:\$\{PWD\}|\$PWD)(?=\/|$)/, "."));
+		const isPattern = patternWords(m[1] ?? "", words);
+		const reaches = words.some((word, at) => reads(word) && (anyWord || !(/[*?[{]/.test(word) && isPattern(at))));
 		if (reaches) hits.push({ rule: "secret_path", start: m.index, end: m.index + m[0].length });
 	}
 	return hits;
@@ -724,10 +756,15 @@ function fileArgumentHits(text: string, reads: (word: string) => boolean): Hit[]
 
 /**
  * `secret_path` in a stretch that runs in a directory below the bot home: a file command with a relative, non-option
- * argument that lands in `secrets` (`cat token.json` inside `secrets`, `cat ../secrets/x` inside `logs`).
+ * argument that lands in `secrets` (`cat token.json` inside `secrets`, `cat ../secrets/x` inside `logs`). Inside `secrets` a
+ * pattern counts as well: `grep -rE '[a-z]'` reads the directory it runs in.
  */
 function secretsFromSubdir(text: string, cwd: string): Hit[] {
-	return fileArgumentHits(text, (word) => word !== "" && !/^[-/~$]/.test(word) && reachesSecrets(`${cwd}/${word}`));
+	return fileArgumentHits(
+		text,
+		(word) => word !== "" && !/^[-/~$]/.test(word) && reachesSecrets(`${cwd}/${word}`),
+		reachesSecrets(`${cwd}/.`),
+	);
 }
 
 /**
@@ -1183,7 +1220,8 @@ function ownerDenyFindings(
 /**
  * The findings of one line of a brief (`line` is its 1-based number for the report) in three spellings: as written,
  * as the shell reads its words (`shellSpelling`), and with its git aliases expanded, invisible characters dropped and
- * markdown rendered before the shell reading (plus one only the SQL rule reads, `$'..\n..'` newline as a space). A
+ * markdown rendered before the shell reading (plus one only the SQL rule reads, `$'..\n..'` newline as a space), each
+ * also with this bot's home named `~/.jabbu`. A
  * rule keeps the more severe finding, its excerpt cut from the line as written. Owner deny globs stay high_risk
  * regardless of forbidding/defining clauses.
  */
@@ -1192,7 +1230,8 @@ function scanLine(
 	line: number,
 	branches: readonly string[],
 	cwd: Cwd,
-	compiledDeny: readonly CompiledCommandGlob[] = [],
+	asBotHome: HomeReader,
+	compiledDeny: readonly CompiledCommandGlob[],
 ): HandoffFinding[] {
 	const written: Spelling = { text };
 	// Each spelling only when the line has what it changes; most lines are scanned once.
@@ -1211,7 +1250,9 @@ function scanLine(
 		readings.push(shellRead(markdownSpelling(replaced(bracedAliased, INVISIBLE), true)));
 	// The folded readings come after the plain ones: a redirect target is only hidden from the rules that read it as a command.
 	const folded = readings.map(foldHeadRedirects);
-	for (const spelling of [...readings, ...folded, ...(sqlRead ? [sqlRead] : [])]) {
+	// Then the same lines with this bot's home under the name the rules know.
+	const homeNamed = [...readings, ...folded].map(asBotHome);
+	for (const spelling of [...readings, ...folded, ...homeNamed, ...(sqlRead ? [sqlRead] : [])]) {
 		if (scanned.has(spelling.text)) continue;
 		scanned.add(spelling.text);
 		for (const finding of scanSpelling(spelling, line, branches, text, cwd, spelling === written ? over : [])) {
@@ -1270,6 +1311,7 @@ function scanSpelling(
 		...[...found.values()].filter((hit) => !(hit.rule === "secret_path" && inCdTarget(cds, hit))),
 		...pushesProtected(blanked, branches, SEGMENT),
 		...remoteWriteHits(text, blanked, SEGMENT),
+		...sqlStatementHits(spelling, written),
 		...removesAbsoluteTree(text, cwd, cds),
 		...findTreeHits(text, cwd !== null && (cwd === "home" || cwd.startsWith("home/"))),
 		...entersBotHome(text),
@@ -1367,11 +1409,11 @@ const SEVERITY_RANK = { advisory: 0, high_risk: 1 } as const;
  * Scans the first `HANDOFF_SCAN_BYTES` of a brief, line by line, for the high-risk patterns above; a hit whose own
  * clause forbids the command (`commandContext`) is downgraded to advisory. Trailing backslashes and multi-line quotes
  * join lines, scanned joined and reported at the first, without duplicating rules already found on those own lines.
- * Past the cap: unverified, so high_risk.
+ * Past the cap: unverified, so high_risk. `homeDir` is the home of the bot that hands the brief over.
  */
 export function scanHandoffBrief(
 	brief: string,
-	options: { protectedBranches?: readonly string[]; denyGlobs?: readonly string[] } = {},
+	options: { protectedBranches?: readonly string[]; denyGlobs?: readonly string[]; homeDir?: string } = {},
 ): HandoffScan {
 	const branches = options.protectedBranches ?? DEFAULT_PROTECTED_BRANCHES;
 	const rawDenyGlobs = options.denyGlobs ?? [];
@@ -1386,13 +1428,15 @@ export function scanHandoffBrief(
 	const findings: HandoffFinding[] = [];
 	// Every character chat clients, editors and browsers break a line at, numbered in order (CRLF is one break).
 	const lines = head.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/);
-	const inBotHome = botHomeStates(lines);
+	const asBotHome = botHomeReader(options.homeDir ?? defaultHomeDir());
+	const inBotHome = botHomeStates(lines, asBotHome);
+	const scan = (text: string, row: number): HandoffFinding[] =>
+		scanLine(text, row + 1, branches, inBotHome[row] ?? null, asBotHome, compiledDeny);
 	for (let first = 0; first < lines.length; ) {
 		let last = first;
 		while (last + 1 < lines.length && CONTINUED.test(lines[last] ?? "")) last++;
 		const own: HandoffFinding[] = [];
-		for (let index = first; index <= last; index++)
-			own.push(...scanLine(lines[index] ?? "", index + 1, branches, inBotHome[index] ?? null, compiledDeny));
+		for (let index = first; index <= last; index++) own.push(...scan(lines[index] ?? "", index));
 		findings.push(...own);
 		if (last > first) {
 			const parts = lines
@@ -1400,7 +1444,7 @@ export function scanHandoffBrief(
 				.map((text, offset) => (first + offset < last ? text.replace(CONTINUED, "") : text));
 			// Joined with a blank (a break between words) and without one (the shell's reading of a break inside a word).
 			for (const joined of [parts.join(" "), parts.join("")]) {
-				for (const finding of scanLine(joined, first + 1, branches, inBotHome[first] ?? null, compiledDeny)) {
+				for (const finding of scan(joined, first)) {
 					const seen = own.some(
 						(found) => found.rule === finding.rule && SEVERITY_RANK[found.severity] >= SEVERITY_RANK[finding.severity],
 					);
@@ -1414,7 +1458,7 @@ export function scanHandoffBrief(
 	}
 	for (const [first, last] of quotedLineRuns(lines)) {
 		const joined = lines.slice(first, last + 1).join(" ");
-		for (const f of scanLine(joined, first + 1, branches, inBotHome[first] ?? null, compiledDeny)) {
+		for (const f of scan(joined, first)) {
 			const seen = (g: HandoffFinding) =>
 				g.line > first &&
 				g.line <= last + 1 &&

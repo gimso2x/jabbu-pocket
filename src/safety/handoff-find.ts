@@ -7,6 +7,8 @@
  * the verb rules' own finding.
  */
 
+import { BOT_HOME_NAME } from "./bot-home";
+
 export interface FindHit {
 	rule: string;
 	start: number;
@@ -28,8 +30,9 @@ const VERB_WRAPPERS = new Set(["command", "doas", "env", "nice", "nohup", "sudo"
 /** A root the delete reaches whole (`rm`'s own absolute test: `/`, `~`, `$HOME`, `$JABBU_HOME`, `${HOME…}`, and below them). */
 const ABSOLUTE_ROOT = /^(?:\\?["'])?(?:\/|~\/?|\$(?:JABBU_)?HOME(?!\w)\/?|\$\{(?:JABBU_)?HOME(?!\w)[^}]*\})/;
 /** A root word that is a whole tree: `/`, `~`, `$HOME`, `${HOME…}`, the bot home and below it. */
-const TREE_ROOT =
-	/^(?:\\?["'])?(?:\/|~\/?|\$HOME(?!\w)\/?|\$\{HOME(?!\w)[^}]*\}|(?:~\/?|\$HOME\/?)?(?:\.jabbu|\$JABBU_HOME(?!\w)|\$\{JABBU_HOME(?!\w)[^}]*\})(?:\/.*)?)(?:["']?)$/;
+const TREE_ROOT = new RegExp(
+	`^(?:\\\\?["'])?(?:/|~/?|\\$HOME(?!\\w)/?|\\$\\{HOME(?!\\w)[^}]*\\}|(?:~/?|\\$HOME/?)?(?:${BOT_HOME_NAME}|\\$JABBU_HOME(?!\\w)|\\$\\{JABBU_HOME(?!\\w)[^}]*\\})(?:/.*)?)(?:["']?)$`,
+);
 /** A root word that is the tree here: `.`, `..`, `*` or `./*`, which is the bot home's own tree only inside it. */
 const HERE_ROOT = /^(?:\\?["'])?(?:\.{1,2}\/?|\*|\.\/\*)(?:["']?)$/;
 /** `rm`'s recursive and force flags, GNU's unique long-option prefixes included (`--recurs`, `--forc`, `--r`). */
