@@ -11,10 +11,10 @@ import { headlessFloorsPrompt } from "../safety/prompt";
 import { skillMapNote } from "../safety/prompt-files";
 import type { WorkerPromptInput } from "../store/db-rows";
 import { MAX_TASK_BYTES } from "./omp";
-import { remoteHostDispatch } from "./remote-dispatch";
 import { LOCAL_WORKER_REMOVED, removedDispatchArg } from "./removed-args";
 import { secretsCwdProblem } from "./secrets-cwd";
 import { runSimpleWithOffload, type SimpleOffloadContext } from "./simple-remote";
+import { sshOmpDispatch } from "./ssh-omp-dispatch";
 import { hasSshOmpHost } from "./ssh-omp-runtime";
 
 export interface DispatchToolDeps {
@@ -258,7 +258,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			if (problem !== undefined) throw new Error(problem);
 		}
 		if (host !== undefined) {
-			return remoteHostDispatch({
+			return sshOmpDispatch({
 				host,
 				hostEntry,
 				knownHosts: Object.keys(hosts ?? {}),
