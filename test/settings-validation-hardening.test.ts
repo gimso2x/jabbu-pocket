@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
+import { runDoctor } from "../src/daemon/doctor";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import {
@@ -201,5 +202,40 @@ describe("null is not a default", () => {
 	test("absent keys still take their defaults", () => {
 		expect(load({ morningBrief: {} }).morningBrief).toEqual({ cron: "0 9 * * *" });
 		expect(loadLand({}).lanes?.land?.[repo]).toEqual({ mode: "ff" });
+	});
+});
+
+describe("agent agy with a non-agy model", () => {
+	const warning = { field: "model", reason: "non_agy_model" } as const;
+
+	/** `runDoctor` over the home with a stub agy CLI and no network. */
+	async function doctorLines(): Promise<string[]> {
+		const lines: string[] = [];
+		const fetchImpl = (async () => new Response("{}", { status: 401 })) as unknown as typeof fetch;
+		await runDoctor(home.dir, (line) => void lines.push(line), undefined, { fetchImpl });
+		return lines;
+	}
+
+	function agyBot(model: string) {
+		const agy = join(home.dir, "fake-agy");
+		writeFileSync(agy, "#!/bin/sh\necho gemini-3\n", { mode: 0o755 });
+		return load({ agent: "agy", agyExecutable: agy, model });
+	}
+
+	test("loads, and both the config warnings and doctor name it", async () => {
+		const config = agyBot("google/gemini-3");
+		expect(config.model).toBe("google/gemini-3");
+		expect(config.warnings).toEqual([warning]);
+		expect(await doctorLines()).toContain("warn config: model (non_agy_model)");
+	});
+
+	test.each(["agy/gemini-3", "gemini-3"])("no warning for %p", async (model) => {
+		expect(agyBot(model).warnings).toBeUndefined();
+		expect((await doctorLines()).join("\n")).not.toContain("non_agy_model");
+	});
+
+	test("no warning for the omp agent", () => {
+		expect(load({ model: "google/gemini-3" }).warnings).toBeUndefined();
+		expect(load({ agent: "omp", model: "google/gemini-3" }).warnings).toBeUndefined();
 	});
 });
