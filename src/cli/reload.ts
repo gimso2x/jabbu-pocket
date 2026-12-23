@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
+import { escapeControl } from "../escape-control";
 
 /** `jabbu-pocket reload`: the running daemon re-reads config.json (same as SIGHUP); exit 1 when it kept the old config. */
 export async function reloadCommand(homeDir: string): Promise<number> {
@@ -11,7 +12,7 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 		return 1;
 	}
 	if (typeof answer === "object" && answer !== null && "ok" in answer && answer.ok === false) {
-		const why = "error" in answer ? String(answer.error) : "unknown";
+		const why = "error" in answer ? escapeControl(String(answer.error)) : "unknown";
 		const suffix = ipcErrorSuffix(answer);
 		if (suffix !== "") process.stderr.write(`reload refused by an older daemon: ${why}${suffix}\n`);
 		else if ("partial" in answer && answer.partial === true)
@@ -54,7 +55,7 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 	// config right now — a typo'd key must not pass as a silent success.
 	const warnings = response.warnings ?? [];
 	if (warnings.length > 0) {
-		process.stdout.write(`config_warnings: ${warnings.map((w) => `${w.field} (${w.reason})`).join(", ")}\n`);
+		process.stdout.write(`config_warnings: ${warnings.map((w) => `${escapeControl(w.field)} (${escapeControl(w.reason)})`).join(", ")}\n`);
 	}
 	return 0;
 }

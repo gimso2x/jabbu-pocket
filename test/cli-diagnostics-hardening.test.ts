@@ -45,3 +45,52 @@ describe("a config.json link that leads nowhere", () => {
 		expect(loadConfigIfPresent(home.dir)).toBeUndefined();
 	});
 });
+
+describe("control characters in values the daemon reports", () => {
+	const reloadAgainst = async (reply: unknown) => {
+		const server = Bun.listen({
+			unix: join(home.dir, "jabbu.sock"),
+			socket: {
+				data(socket) {
+					socket.write(`${JSON.stringify(reply)}\n`);
+					socket.end();
+				},
+			},
+		});
+		try {
+			return await cli(["reload"]);
+		} finally {
+			server.stop(true);
+		}
+	};
+
+	test("reload keeps each warning on the one warnings line", async () => {
+		const run = await reloadAgainst({
+			ok: true,
+			changed: [],
+			restartRequired: [],
+			cli: [],
+			warnings: [{ field: "a\nconfig_reloaded", reason: "unknown\rkey" }],
+		});
+		expect(run.stdout).toBe(
+			"config_reloaded changed=- restart_required=- cli=-\nconfig_warnings: a\\u000aconfig_reloaded (unknown\\u000dkey)\n",
+		);
+	});
+
+	test("reload keeps a failure reason on one line", async () => {
+		const run = await reloadAgainst({ ok: false, error: "config_invalid: a\nb" });
+		expect(run.stderr).toBe("reload failed, config unchanged: config_invalid: a\\u000ab\n");
+	});
+
+	test("status text keeps the reload error and the log path on their own lines", () => {
+		seedDb(home.dir);
+		const report = readStatusFromDb(dbOf(home.dir), "unknown", "UTC");
+		const text = renderStatusText({
+			...report,
+			configError: "config_invalid: a\nFROZEN",
+			log: { path: "/x\ny/jabbu.log", sizeBytes: 1, rotated: 0, writable: true },
+		});
+		expect(text).toContain("리로드 오류 config_invalid: a\\u000aFROZEN");
+		expect(text).toContain("로그 /x\\u000ay/jabbu.log 1바이트");
+	});
+});
