@@ -6,12 +6,18 @@ import { DiscordAdapter } from "./adapter";
 import { discordBackfillTargets } from "./backfill-targets";
 import type { DiscordChannel } from "./channel";
 import { threadMessage } from "./thread-message";
+import type { TypingTimers } from "./typing";
 
 /** Pages of a thread read for a whole-thread context (oldest first); a longer thread is cut. */
 const THREAD_CONTEXT_MAX_PAGES = 5;
 const THREAD_PAGE_LIMIT = 100;
 
-type BindingOptions = { backfillMaxPages?: number; startWaitMs?: number; peerPartWaitMs?: number };
+type BindingOptions = {
+	backfillMaxPages?: number;
+	backfillTimers?: TypingTimers;
+	startWaitMs?: number;
+	peerPartWaitMs?: number;
+};
 export class DiscordBinding implements ChannelBinding {
 	readonly port: DiscordChannel;
 	readonly #options: BindingOptions;
@@ -61,6 +67,7 @@ export class DiscordBinding implements ChannelBinding {
 			onInboundFailure: () => adapter.recover(),
 			startWaitMs: this.#options.startWaitMs,
 			peerPartWaitMs: this.#options.peerPartWaitMs,
+			backfillTimers: this.#options.backfillTimers,
 			onFatal: deps.detach,
 			mediaRoot: join(deps.config.homeDir, "media"),
 			recovery: {

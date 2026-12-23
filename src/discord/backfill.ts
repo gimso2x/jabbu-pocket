@@ -14,13 +14,22 @@ import { errorFields, errorText } from "../channel/text";
 import type { IngestOutcome } from "../channel/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
+import { isTransientStorageError } from "../store/sqlite-error";
 import { type BackfillBatch, type BackfillPage, plainPage } from "./backfill-page";
 import type { DiscordMessageEvent, DiscordTransport } from "./transport";
+import type { TypingTimers } from "./typing";
 
 /** Discord's `limit` maximum for a channel's message list. */
 export const PAGE_LIMIT = 100;
 /** Discord JSON error codes of a channel the bot cannot read: Unknown Channel, Missing Access. */
 const UNREADABLE_CODES: ReadonlySet<number> = new Set([10003, 50001]);
+/** A channel stopped by a transient failure is read again after this long, doubled each time up to the cap. */
+const RETRY_BASE_MS = 5_000;
+const RETRY_MAX_MS = 5 * 60_000;
+const TIMEOUT_TIMERS: TypingTimers = {
+	set: (fn, ms) => setTimeout(fn, ms).unref(),
+	clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
 
 /** The watermark key of a channel; the removed Slack backfill used `ch:` / `thr:`, so the two never share a row. */
 export const discordCursorKey = (channelId: string): string => `dc:${channelId}`;
@@ -74,6 +83,8 @@ export interface DiscordBackfillDeps {
 	 */
 	notify?(target: { channelId: string; dm: boolean; recovered: readonly string[] }): Promise<void>;
 	maxPages?: number | undefined;
+	/** One-shot timers of the retry after a transient failure (tests fire them by hand). Default `setTimeout`, unref'd. */
+	timers?: TypingTimers | undefined;
 }
 
 /** Unknown Channel / Missing Access: the bot cannot read the channel at all. */
@@ -86,10 +97,38 @@ export class DiscordBackfill extends SingleFlightBackfill {
 	readonly #deps: DiscordBackfillDeps;
 	/** Channel → epoch ms it was quarantined at; an entry older than `QUARANTINE_RETRY_MS` is dropped when next asked. */
 	readonly #quarantined = new Map<string, number>();
+	readonly #timers: TypingTimers;
+	/** The one pending retry timer of a channel, and its consecutive transient failures (the backoff step). */
+	readonly #retries = new Map<string, unknown>();
+	readonly #failures = new Map<string, number>();
+	/** What the next pass reads: every target after `trigger()`, else the channels whose retry timer fired. */
+	#all = false;
+	#due = new Set<string>();
+	#stopped = false;
 
 	constructor(deps: DiscordBackfillDeps) {
 		super();
 		this.#deps = deps;
+		this.#timers = deps.timers ?? TIMEOUT_TIMERS;
+	}
+
+	override trigger(): void {
+		if (this.#stopped) return;
+		this.#all = true;
+		super.trigger();
+	}
+
+	/** Cancels every pending retry; nothing is read until `resume()`. */
+	stop(): void {
+		this.#stopped = true;
+		for (const handle of this.#retries.values()) this.#timers.clear(handle);
+		this.#retries.clear();
+		this.#failures.clear();
+		this.#due.clear();
+	}
+
+	resume(): void {
+		this.#stopped = false;
 	}
 
 	protected failed(err: unknown): void {
@@ -113,16 +152,59 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		return cleared;
 	}
 
+	/** Schedules one read of the channel after a transient failure: Discord's `retryAfterMs`, else capped backoff. */
+	#retry(channelId: string, err: unknown): void {
+		if (this.#stopped || this.#retries.has(channelId)) return;
+		let delay: number;
+		if (err instanceof DiscordRateLimitedError) delay = err.retryAfterMs;
+		else {
+			const failures = this.#failures.get(channelId) ?? 0;
+			this.#failures.set(channelId, failures + 1);
+			delay = Math.min(RETRY_BASE_MS * 2 ** failures, RETRY_MAX_MS);
+		}
+		const handle = this.#timers.set(() => {
+			if (this.#stopped) return;
+			this.#retries.delete(channelId);
+			this.#due.add(channelId);
+			super.trigger();
+		}, delay);
+		this.#retries.set(channelId, handle);
+	}
+
+	/** The channel needs no retry any more (read to the end, or quarantined). */
+	#settled(channelId: string): void {
+		if (this.#retries.has(channelId)) this.#timers.clear(this.#retries.get(channelId));
+		this.#retries.delete(channelId);
+		this.#failures.delete(channelId);
+	}
+
+	/** A failed Discord read: an unreadable channel is quarantined, anything but a definitive refusal is retried. */
+	#readFailed(key: string, channelId: string, err: unknown): void {
+		if (unreadable(err)) this.#quarantine(key, channelId, redact(errorText(err)));
+		else {
+			this.#deps.log.warn("backfill_read_failed", { target: key, error: redact(errorText(err)) });
+			if (!(err instanceof DiscordCallError && err.kind === "definitive")) this.#retry(channelId, err);
+		}
+	}
+
 	protected async pass(): Promise<void> {
 		const { log } = this.#deps;
+		if (this.#stopped) return;
 		if (!(await this.#deps.ready())) return log.warn("discord_backfill_skipped", { reason: "not_ready" });
+		const all = this.#all;
+		const due = this.#due;
+		this.#all = false;
+		this.#due = new Set();
 		const targets = new Map<string, BackfillTarget>();
 		for (const target of this.#deps.targets())
-			if (targets.get(target.channelId)?.dm === undefined) targets.set(target.channelId, target);
+			if ((all || due.has(target.channelId)) && targets.get(target.channelId)?.dm === undefined)
+				targets.set(target.channelId, target);
 		let scanned = 0,
 			recovered = 0,
 			skipped = 0;
-		for (const target of targets.values()) {
+		const queue = [...targets.values()];
+		for (const [index, target] of queue.entries()) {
+			if (this.#stopped) return;
 			if (this.#isQuarantined(target.channelId)) {
 				skipped += 1;
 				continue;
@@ -133,7 +215,12 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				recovered += result.recovered;
 			} catch (err) {
 				// A rate limit stops the pass: the route is parked, so the next target would fail the same way.
-				if (!(err instanceof DiscordRateLimitedError)) throw err;
+				const limited = err instanceof DiscordRateLimitedError;
+				// This target and the ones not reached are read again later.
+				if (limited || isTransientStorageError(err))
+					for (const rest of queue.slice(index))
+						if (!this.#isQuarantined(rest.channelId)) this.#retry(rest.channelId, err);
+				if (!limited) throw err;
 				log.warn("backfill_rate_limited", { channelId: target.channelId, retryAfterMs: err.retryAfterMs });
 				break;
 			}
@@ -159,6 +246,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 	/** A channel that cannot be read (deleted or revoked) is skipped for a day; logged as info. */
 	#quarantine(key: string, channelId: string, error: string): void {
 		const at = this.#deps.now();
+		this.#settled(channelId);
 		this.#quarantined.set(channelId, at);
 		this.#deps.cursors.setCursor(discordQuarantineKey(channelId), String(at));
 		this.#deps.log.info("backfill_quarantined", { target: key, error });
@@ -204,8 +292,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 			} catch (err) {
 				// After a restart the channel cache is empty, so a left server answers here first (403 50001).
 				if (err instanceof DiscordRateLimitedError) throw err;
-				if (unreadable(err)) this.#quarantine(key, target.channelId, redact(errorText(err)));
-				else log.warn("backfill_read_failed", { target: key, error: redact(errorText(err)) });
+				this.#readFailed(key, target.channelId, err);
 				return done.scanned;
 			}
 		}
@@ -213,7 +300,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		let watermark = stored ?? snowflakeAt(this.#deps.now() - BOOTSTRAP_LOOKBACK_MS);
 		const maxPages = this.#deps.maxPages ?? MAX_PAGES;
 		let carried: BackfillBatch | undefined;
-		for (let page = 0; page < maxPages; page++) {
+		for (let page = 0; page < maxPages && !this.#stopped; page++) {
 			let messages: DiscordMessageEvent[];
 			try {
 				messages = await this.#deps.transport.listMessages({
@@ -223,8 +310,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				});
 			} catch (err) {
 				if (err instanceof DiscordRateLimitedError) throw err;
-				if (unreadable(err)) this.#quarantine(key, target.channelId, redact(errorText(err)));
-				else log.warn("backfill_read_failed", { target: key, error: redact(errorText(err)) });
+				this.#readFailed(key, target.channelId, err);
 				return done.scanned;
 			}
 			// Readable again (restored channel, re-invited bot): drop the day-long quarantine left by an earlier failure.
@@ -249,6 +335,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 					if (!countsTowardDeadLetter(err, platform)) {
 						// Rate limit, Discord 5xx/network or a busy ledger: not the message's fault, the next pass retries it.
 						log.warn("backfill_message_retryable", { target: key, id: message.id, error: redact(errorText(err)) });
+						this.#retry(target.channelId, err);
 						if (watermark !== stored) cursors.setCursor(key, watermark);
 						return done.scanned;
 					}
@@ -277,6 +364,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 			if (page === maxPages - 1) log.warn("backfill_page_capped", { target: key, watermark });
 			if (page === maxPages - 1) this.trigger();
 		}
+		this.#settled(target.channelId);
 		return done.scanned;
 	}
 }

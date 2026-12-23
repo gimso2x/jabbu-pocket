@@ -310,6 +310,7 @@ export class DiscordAdapter implements ChannelAdapter {
 						now: () => options.clock.now(),
 						targets: () => recovery.targets(),
 						maxPages: recovery.maxPages,
+						timers: options.backfillTimers,
 						ready: async () => (await this.#ready) !== undefined,
 						locate: (channelId) => this.#port.locate(channelId),
 						preparePage: (msgs, carried, hold) =>
@@ -377,6 +378,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		};
 		this.#fatalReported = false;
 		this.#startError = undefined;
+		this.#recovery?.resume();
 		this.#ready = this.#transport.start(handlers).then(
 			({ botUserId, applicationId }) => {
 				this.#botUserId = botUserId;
@@ -412,6 +414,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	async stop(): Promise<void> {
+		this.#recovery?.stop();
 		this.#peerWake.stopAll();
 		for (const typing of this.#typing.values()) this.#haltTyping(typing);
 		this.#typing.clear();

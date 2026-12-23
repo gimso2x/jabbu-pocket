@@ -51,6 +51,8 @@ export interface DiscordAdapterOptions {
 	 * Absent: `recover()` does nothing.
 	 */
 	recovery?: { cursors: BackfillCursors; targets(): BackfillTarget[]; maxPages?: number | undefined } | undefined;
+	/** The one-shot timers of the recovery's retry (tests fire them by hand). Default `setTimeout`. */
+	backfillTimers?: TypingTimers | undefined;
 	/** Directory for downloaded inbound attachments (`<home>/media`); without it attachments are skipped with a note. */
 	mediaRoot?: string | undefined;
 	/** The typing indicator's interval timer (tests fire it by hand). Default `setInterval`/`clearInterval`, unref'd. */
