@@ -40,6 +40,7 @@ import {
 	ConfigError,
 	type ConfigWarning,
 	checkLaneModels,
+	checkTopModel,
 	definedOnly,
 	gateTimeoutMs,
 	invalid,
@@ -296,10 +297,10 @@ export function isOffsiteDir(dir: string): boolean {
 	return collapsed !== "" && collapsed !== "~";
 }
 
-/** The review gate's `model`: a non-blank string; `cursor/` is a discovery provider the reviewer's isolation overlay disables, so its models cannot run there. */
+/** The review gate's `model`: the top-level `model` shape; `cursor/` is a discovery provider the reviewer's isolation overlay disables, so its models cannot run there. */
 function gateModelOf(configPath: string, model: unknown, field: string): string {
-	if (typeof model !== "string" || model.trim() === "" || model.trim().startsWith("cursor/"))
-		invalid(configPath, field);
+	if (typeof model !== "string" || model.startsWith("cursor/")) invalid(configPath, field);
+	checkTopModel(configPath, model, field);
 	return model;
 }
 

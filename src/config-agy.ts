@@ -8,6 +8,7 @@ import {
 	checkTopModel,
 	definedOnly,
 	invalid,
+	MODEL_ID,
 	OMP_THINKING_LEVELS,
 	optionalBool,
 	optionalString,
@@ -88,17 +89,8 @@ export function agyAccountsOf(configPath: string, value: unknown): AgyAccountsCo
 		record.statePath === undefined ? undefined : resolveUserFile(configPath, "agyAccounts.statePath", record.statePath);
 	const autoResumeMidTurn = optionalBool(configPath, record, "autoResumeMidTurn", "agyAccounts.autoResumeMidTurn");
 	const fallbackModel = record.fallbackModel;
-	if (fallbackModel !== undefined) {
-		const slash = typeof fallbackModel === "string" ? fallbackModel.indexOf("/") : -1;
-		if (
-			typeof fallbackModel !== "string" ||
-			fallbackModel === "" ||
-			CONTROL_CHARS.test(fallbackModel) ||
-			slash <= 0 ||
-			slash >= fallbackModel.length - 1
-		) {
-			invalid(configPath, "agyAccounts.fallbackModel");
-		}
+	if (fallbackModel !== undefined && (typeof fallbackModel !== "string" || !MODEL_ID.test(fallbackModel))) {
+		invalid(configPath, "agyAccounts.fallbackModel");
 	}
 	return { dir, ...definedOnly({ appDataPrefix, statePath, autoResumeMidTurn, fallbackModel }) };
 }
