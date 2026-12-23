@@ -8,6 +8,6 @@ a05325b010bf166bbe3cdd32a884ddeba7de40e4  src/core/mailbox-commands.ts
 e5dfee035bec5cf5d509868be8a58d684809e370  src/core/mailbox-park.ts
 97a5a62e61fe0ee455e92cdc2a6d1d498ccb0d38  src/core/mailbox-model-hold.ts
 80252dd3b99a632505fe5c03e961a9d78f1e6591  src/store/transitions.ts
-d619da33d8e6740b6aab539ef17b2374c298e417  src/store/db.ts
+356879d7c52fe6d77a96a2d30788dcd4a0577fea  src/store/db.ts
 380296b96d0631a36b684f748f4940ab1041c22b  src/daemon/recovery.ts
 65a9e2cb61219c1b4f742a8baf92b4c35cf99138  src/channel/pump.ts
