@@ -6,6 +6,7 @@ import { escapeControl } from "../escape-control";
 import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
 import { shellPathArg } from "../ops/apply-shell-arg";
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
+import { bundledSecretLink } from "../ops/backup-bundle";
 import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS } from "../ops/gates";
 import { readSweepHeartbeat } from "../ops/heartbeat";
 import { type HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-clock";
@@ -160,6 +161,14 @@ export function refuseMissingWorkspace(config: Pick<JabbuConfig, "workspaceDir">
 export function checkBackupBundle(homeDir: string, report: Report, warn: (name: string, detail: string) => void): void {
 	// No home yet: the `fail home` line already says to run init, and a first-install warn here would contradict it.
 	if (!existsSync(homeDir)) return;
+	let secretLink: string | undefined;
+	try {
+		secretLink = bundledSecretLink(homeDir);
+	} catch (error) {
+		// The scan is the backup's own first step: what stops it here stops the next backup too.
+		secretLink = error instanceof Error ? error.message : String(error);
+	}
+	if (secretLink !== undefined) report(false, "backup bundle", `the next backup fails: ${escapeControl(secretLink)}`);
 	const stamp = readStamp(join(homeDir, "backups"));
 	const bundleSources = BUNDLE_SOURCES.filter((name) => existsSync(join(homeDir, name)));
 	if (stamp === undefined && !existsSync(join(homeDir, "jabbu.db"))) {

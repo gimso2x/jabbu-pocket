@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { escapeControl } from "../escape-control";
 import { createPendingBundle, type PendingBundle, TAR_CREATE_TIMEOUT_MS, TAR_LIST_TIMEOUT_MS } from "./backup-bundle";
 import { BackupError } from "./backup-error";
 import { fsyncFile, fsyncPath, placeFile, sha256File } from "./backup-files";
@@ -60,6 +61,8 @@ export interface BackupResult {
 	stamp: string | undefined;
 	kept: string[];
 	removed: string[];
+	/** Files (from the home) deleted while the bundle was made and so not in it; each was also written to stderr. */
+	skipped: string[];
 }
 
 function pad(n: number): string {
@@ -209,6 +212,11 @@ export function runBackup(options: BackupOptions): BackupResult {
 		.reverse()
 		.map((name) => join(backupsDir, name));
 
+	// Here, not in the callers: the daemon's first-install backup has no other way to its log.
+	const skipped = bundle?.skipped ?? [];
+	for (const name of skipped)
+		process.stderr.write(`backup skipped path=${escapeControl(name)} reason=deleted_while_reading\n`);
+
 	return {
 		file: target,
 		bytes,
@@ -219,6 +227,7 @@ export function runBackup(options: BackupOptions): BackupResult {
 		stamp: stampPath,
 		kept,
 		removed,
+		skipped,
 	};
 }
 

@@ -120,6 +120,7 @@ function makeDeps(spec: WorldSpec): ApplyDeps {
 			stamp: undefined,
 			kept: [],
 			removed: [],
+			skipped: [],
 		};
 	};
 	const gates: Gate[] = [];
