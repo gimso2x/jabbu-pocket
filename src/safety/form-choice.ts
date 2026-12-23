@@ -243,7 +243,10 @@ export async function answerForm(
 			if (touched) {
 				const problem = firstProblem(form, answers);
 				if (problem !== undefined) {
-					await card.close(`⌛ 시간 초과: ${problem} — 비어 있는 필수 항목이 있어 omp의 기본값 처리에 맡깁니다`);
+					await broker.cardWrite(
+						origin,
+						card.close(`⌛ 시간 초과: ${problem} — 비어 있는 필수 항목이 있어 omp의 기본값 처리에 맡깁니다`),
+					);
 					return { cancelled: true, timedOut: true };
 				}
 			}
@@ -256,14 +259,17 @@ export async function answerForm(
 					chosen: answerLabel(field, answers[index] as FormAnswer),
 				})),
 			);
-			await card.close(`⌛ 시간 초과: 기본값으로 자동 선택 — ${summary()}`, touched ? summary() : undefined);
+			await broker.cardWrite(
+				origin,
+				card.close(`⌛ 시간 초과: 기본값으로 자동 선택 — ${summary()}`, touched ? summary() : undefined),
+			);
 			return touched ? { data: formData(form, answered(form, answers)) } : { cancelled: true, timedOut: true };
 		}
 		const index = result.kind === "choice" ? (buttons[result.index]?.field ?? -1) : answers.indexOf(undefined);
 		const field = form.fields[index];
 		if (field === undefined || answers[index] !== undefined) continue; // a stale click answers nothing
 		if (result.kind === "text" && isCancelReply(field, result.text)) {
-			await card.close("🚫 취소됨");
+			await broker.cardWrite(origin, card.close("🚫 취소됨"));
 			return { cancelled: true };
 		}
 		const read =
@@ -272,8 +278,8 @@ export async function answerForm(
 				: readAnswer(field, result.text);
 		if ("problem" in read) {
 			warnings.set(index, read.problem);
-			await card.update(text(), labels);
-			if (result.kind === "text") await card.notice(problemNotice(form, index, read.problem));
+			await broker.cardWrite(origin, card.update(text(), labels));
+			if (result.kind === "text") await broker.cardWrite(origin, card.notice(problemNotice(form, index, read.problem)));
 			continue;
 		}
 		answers[index] = read.answer;
@@ -283,17 +289,20 @@ export async function answerForm(
 		if (answers.every((answer) => answer !== undefined)) {
 			const refused = firstProblem(form, answers);
 			if (refused !== undefined) {
-				await card.close(`🚫 취소됨: ${refused}`);
+				await broker.cardWrite(origin, card.close(`🚫 취소됨: ${refused}`));
 				return { cancelled: true };
 			}
-			await card.close(`✅ 답: ${summary()}`, summary());
+			await broker.cardWrite(origin, card.close(`✅ 답: ${summary()}`, summary()));
 			return { data: formData(form, answered(form, answers)) };
 		}
-		await card.update(text(), labels);
+		await broker.cardWrite(origin, card.update(text(), labels));
 		if (result.kind === "text") {
 			const nextOpen = answers.indexOf(undefined);
 			if (nextOpen !== -1)
-				await card.notice(nextFieldNotice(form, index, read.answer, nextOpen, buttoned.has(nextOpen)));
+				await broker.cardWrite(
+					origin,
+					card.notice(nextFieldNotice(form, index, read.answer, nextOpen, buttoned.has(nextOpen))),
+				);
 		}
 	}
 }

@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 질문 카드·폼에 답한 뒤 카드를 고쳐 쓰다 봇 안에서 오류가 나도 받은 답을 버리지 않고 남은 질문을 이어 갑니다. 전에는 자동 후속 턴의 답이 '답 없음'으로, 다른 턴의 답이 취소로 넘어갔습니다.
+
 ## 0.2.51 — 2026-12-23
 
 > ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음. 다음 값은 이제 `config_invalid`로 거부되어 데몬이 뜨지 않습니다: 공백·제어문자가 든 `taskAutoLand.review.model`, provider나 id가 빈 `x/`·`/x` 꼴의 `taskAutoLand.review.model`, `provider/id` 꼴이 아닌 `agyAccounts.fallbackModel`, 제어문자가 있거나 공백뿐인 `channels.discord.peerBots[].name`·`displayName`, `null`로 적은 `morningBrief.cron`·`lanes.land.<repo>.mode`. `guildIds: []`(빈 목록)로 서버를 막아 두었다면 이제 열립니다.

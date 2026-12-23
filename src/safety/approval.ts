@@ -1001,6 +1001,15 @@ export class ApprovalBroker {
 		return held.text;
 	}
 
+	/** Waits for a card write behind an answer the owner gave: a failure is logged and never costs that answer. */
+	async cardWrite(origin: ApprovalOrigin, write: Promise<void>): Promise<void> {
+		try {
+			await write;
+		} catch (error) {
+			this.#options.log.warn("choice_card_write_failed", { origin: origin.originKey, error: String(error) });
+		}
+	}
+
 	/** Files the `ask` questions the deadline answered for the dashboard; a ledger failure is logged, the dialog goes on. */
 	recordAutoChoices(origin: ApprovalOrigin, picks: ReadonlyArray<{ question: string; chosen: string }>): void {
 		const createdAt = this.#clock.now();
