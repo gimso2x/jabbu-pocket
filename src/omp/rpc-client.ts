@@ -204,7 +204,10 @@ export class OmpRpcClient {
 	/** Set once the child has exited: later requests fail with it instead of waiting for an answer that cannot come. */
 	#exitError: OmpDriverError | undefined;
 	#requestId = 0;
-	readonly #pending = new Map<string, { resolve: (response: Response) => void; reject: (error: Error) => void }>();
+	readonly #pending = new Map<
+		string,
+		{ command: string; resolve: (response: Response) => void; reject: (error: Error) => void }
+	>();
 	readonly #toolCalls = new Map<string, AbortController>();
 	/** Results of recently completed host tool calls, by frame id: a re-delivered call replays its result. */
 	readonly #completedToolCalls = new Map<string, { result: RpcToolResult; isError?: boolean }>();
@@ -440,9 +443,11 @@ export class OmpRpcClient {
 			return;
 		}
 		if (frame.type === "response" && typeof frame.id === "string") {
-			// The answer to a waiting command, but unreadable: waiting out the deadline could not improve it.
-			const invalid = new OmpDriverError("rpc_error", "omp sent an invalid response");
-			this.#pending.get(frame.id)?.reject(invalid);
+			// The answer to a waiting command, but unreadable: waiting out the deadline could not improve it. Whether omp
+			// took a prompt stays unknown, which is what a timeout means to the caller (never sent again).
+			const waiting = this.#pending.get(frame.id);
+			const code = waiting?.command === "prompt" ? "request_timeout" : "rpc_error";
+			waiting?.reject(new OmpDriverError(code, "omp sent an invalid response"));
 			this.#pending.delete(frame.id);
 			return;
 		}
@@ -556,7 +561,7 @@ export class OmpRpcClient {
 						const message = `no response to ${command.type} within ${deadlineMs / 1000}s: ${stderr}`;
 						answered.reject(new OmpDriverError("request_timeout", message));
 					}, deadlineMs);
-		this.#pending.set(id, answered);
+		this.#pending.set(id, { ...answered, command: command.type });
 		try {
 			this.write({ ...command, id });
 		} catch (error) {

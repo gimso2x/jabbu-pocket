@@ -83,14 +83,20 @@ describe("an unanswered command", () => {
 });
 
 describe("a malformed response to a waiting command", () => {
-	const malformed: Array<[string, Record<string, unknown>, string]> = [
-		["a refusal without an error", { success: false }, "omp refused prompt"],
-		["a refusal whose error is an object", { success: false, error: { message: "model is busy" } }, "model is busy"],
-		["a success flag that is not a boolean", { success: "false" }, "omp sent an invalid response"],
-		["a response without a command", { command: 7, success: true }, "omp sent an invalid response"],
+	// An answer that does not say whether omp took the prompt counts as a timeout: the caller must not send it again.
+	const unreadable = { code: "request_timeout", message: "omp sent an invalid response" };
+	const malformed: Array<[string, Record<string, unknown>, { code: string; message: string }]> = [
+		["a refusal without an error", { success: false }, { code: "rpc_error", message: "omp refused prompt" }],
+		[
+			"a refusal whose error is an object",
+			{ success: false, error: { message: "model is busy" } },
+			{ code: "rpc_error", message: "model is busy" },
+		],
+		["a success flag that is not a boolean", { success: "false" }, unreadable],
+		["a response without a command", { command: 7, success: true }, unreadable],
 	];
 
-	for (const [name, shape, message] of malformed)
+	for (const [name, shape, error] of malformed)
 		test(`${name} fails the prompt at once`, async () => {
 			const peer = new FakeOmpPeer();
 			peer.replies.set("prompt", (command) => {
@@ -98,10 +104,20 @@ describe("a malformed response to a waiting command", () => {
 				return "hold";
 			});
 			const { driver } = await startDriver(peer);
-			await expect(soon(driver.prompt("hi"), "the rejection")).rejects.toMatchObject({ code: "rpc_error", message });
+			await expect(soon(driver.prompt("hi"), "the rejection")).rejects.toMatchObject(error);
 			peer.replies.delete("prompt");
 			expect(await soon(driver.prompt("again"), "the next prompt")).not.toBe("");
 		});
+
+	test("an unreadable answer to another command fails it as a refusal", async () => {
+		const peer = new FakeOmpPeer();
+		const client = await startClient(peer);
+		peer.replies.set("get_state", (command) => {
+			queueMicrotask(() => peer.push({ type: "response", id: command.id, command: "get_state", success: "true" }));
+			return "hold";
+		});
+		await expect(soon(client.getState(), "the failure")).rejects.toMatchObject({ code: "rpc_error" });
+	});
 
 	test("a response for an id nothing waits for is ignored and the real answer still counts", async () => {
 		const peer = new FakeOmpPeer();
