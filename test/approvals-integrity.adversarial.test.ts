@@ -121,6 +121,8 @@ describe("monitors-approvals.adversarial", () => {
 	// ---------------------------------------------------------------------------------------------------------------
 
 	describe("suppressUnchanged (script end to end)", () => {
+		// A fire with nowhere to report to is skipped before `suppressUnchanged` matters.
+		beforeEach(() => store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM }));
 		const outFile = () => join(dir, "out.txt");
 		const emit = (text: string) => writeFileSync(outFile(), text);
 		const addEmitter = (trigger: ScriptTriggerOverrides = {}) => {

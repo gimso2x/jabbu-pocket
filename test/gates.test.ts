@@ -589,7 +589,7 @@ describe("gates", () => {
 				resetDb();
 				seedAtMonitor(2 * 3_600_000, "skip", 0);
 				expect(gateState("monitors_stalled")).toEqual({ state: "open", detail: "overdue=1" });
-				// `queue` never holds a one-shot: it fires (and disables) past its predecessor, so it still counts.
+				// `queue` short of a full backlog fires (and disables) past its predecessor, so it still counts.
 				resetDb();
 				seedAtMonitor(2 * 3_600_000, "queue", 1);
 				expect(gateState("monitors_stalled")).toEqual({ state: "open", detail: "overdue=1" });

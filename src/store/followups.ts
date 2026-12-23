@@ -129,11 +129,23 @@ export class FollowupLedger {
 		return rows.map((row) => row.ref);
 	}
 
-	/** Closes one open row; the row it closed, or `undefined` when it is unknown or was closed already. */
+	/** The open row of that id, or `undefined` when it is unknown or closed. */
+	open(id: number): FollowupRow | undefined {
+		const raw = this.#db
+			.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND closed_at IS NULL`)
+			.get(id) as RawRow | null;
+		return raw === null ? undefined : toRow(raw);
+	}
+
+	/**
+	 * Closes one open row; the row it closed, or `undefined` when it is unknown or was closed already. `injected` closes
+	 * wait rows only: a timer does not end by an inject.
+	 */
 	close(id: number, reason: FollowupCloseReason, now: number): FollowupRow | undefined {
+		const waitOnly = reason === "injected" ? " AND set_at IS NULL" : "";
 		const raw = this.#db
 			.query(
-				`UPDATE followups SET closed_at = ?, close_reason = ? WHERE id = ? AND closed_at IS NULL RETURNING ${COLUMNS}`,
+				`UPDATE followups SET closed_at = ?, close_reason = ? WHERE id = ? AND closed_at IS NULL${waitOnly} RETURNING ${COLUMNS}`,
 			)
 			.get(now, reason, id) as RawRow | null;
 		return raw === null ? undefined : toRow(raw);

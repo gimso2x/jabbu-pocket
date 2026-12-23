@@ -1,9 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { approvalTitle } from "../core/approval-title";
-import { redact } from "../redact";
 import { originLabel } from "./peer-work";
 import { rows } from "./read-db";
 import { median } from "./snapshot-monitors";
+import { maskText } from "./trace-transcript";
 
 export interface ApprovalInfo {
 	approvalId: string;
@@ -87,7 +87,7 @@ function approvalDetail(json: string | null): ApprovalInfo["detail"] {
 	const detail: NonNullable<ApprovalInfo["detail"]> = {};
 	for (const key of ["action", "why", "impact", "rollback"] as const) {
 		const value = fields.get(key);
-		if (typeof value === "string" && value.trim() !== "") detail[key] = redact(value);
+		if (typeof value === "string" && value.trim() !== "") detail[key] = maskText(value);
 	}
 	return Object.keys(detail).length === 0 ? null : detail;
 }
@@ -135,7 +135,7 @@ export function readApprovalsSection(
 			handle,
 			`SELECT approval_id, summary, created_at, expires_at, origin_key, origin_thread_ref, ${optional} FROM approvals WHERE status = 'pending' ORDER BY created_at`,
 		).map((r): ApprovalInfo => {
-			const summary = redact(r.summary);
+			const summary = maskText(r.summary);
 			return {
 				approvalId: r.approval_id,
 				summary,
@@ -179,8 +179,8 @@ export function readAutoChoicesSection(
 			at: iso(r.created_at),
 			originKey: r.origin_key,
 			threadRef: r.thread_ref,
-			question: redact(r.question),
-			chosen: redact(r.chosen),
+			question: maskText(r.question),
+			chosen: maskText(r.chosen),
 		}),
 	);
 	const [{ n = 0 } = {}] = rows<{ n: number }>(

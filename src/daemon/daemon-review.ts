@@ -27,8 +27,8 @@ export class DaemonReviewSweep {
 	 * the append-only file stays small. Skipped while frozen or draining. The daemon raises nothing from the ledger.
 	 */
 	maybeSweep(): void {
-		refreshSkillMap(this.#ctx, this.#stopped);
 		if (this.#stopped || this.#ctx.frozen() !== undefined || this.#ctx.router?.draining === true) return;
+		refreshSkillMap(this.#ctx);
 		const now = this.#ctx.clock.now();
 		if (now - this.#lastCompactedAt < DEFAULT_GATE_SWEEP_MS) return;
 		this.#lastCompactedAt = now;

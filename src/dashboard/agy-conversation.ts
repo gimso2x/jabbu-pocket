@@ -38,7 +38,7 @@ export function isLiveOrigin(key: string): boolean {
 }
 
 export interface ThreadConversationOptions {
-	peers?: readonly Pick<PeerInstall, "name" | "home">[];
+	peers?: readonly Pick<PeerInstall, "name" | "home" | "ssh">[];
 	geminiDir?: string;
 	appDataPrefix?: string;
 }
@@ -65,31 +65,52 @@ const cut = (text: string, limit: number): string => {
 const isValidPrefix = (value: unknown): value is string =>
 	typeof value === "string" && APP_DATA_PREFIX.test(value) && !value.includes("..");
 
-/** Resolves `<peer>:<origin>` to `{ homeDir, originKey }`; returns `undefined` for an unknown peer prefix. */
+/**
+ * Resolves `<peer>:<origin>` to `{ homeDir, originKey }`; returns `undefined` for an unknown peer prefix, and for a
+ * remote (`ssh`) peer, whose home is a path on another host.
+ */
 export function resolvePeerOrigin(
 	homeDir: string,
 	originKey: string,
-	peers: readonly Pick<PeerInstall, "name" | "home">[] = [],
+	peers: readonly Pick<PeerInstall, "name" | "home" | "ssh">[] = [],
 ): { homeDir: string; originKey: string } | undefined {
 	const colon = originKey.indexOf(":");
 	if (colon >= 0 && !originKey.slice(0, colon).includes("/")) {
 		const peer = peers.find((candidate) => candidate.name === originKey.slice(0, colon));
-		if (peer !== undefined) return { homeDir: peer.home, originKey: originKey.slice(colon + 1) };
+		if (peer !== undefined) {
+			if (peer.ssh !== undefined) return undefined;
+			return { homeDir: peer.home, originKey: originKey.slice(colon + 1) };
+		}
 		if (peers.length > 0) return undefined;
 	}
 	return { homeDir, originKey };
 }
 
-/** Reads `live` view from the own or peer daemon socket; returns `null` for an unknown peer prefix. */
+/** The dashboard's copy of a live view: personal data masked too (chat reads the same view without it). */
+const maskLive = (view: LiveView): LiveView => ({
+	...view,
+	text: maskPersonal(view.text),
+	thinking: maskPersonal(view.thinking),
+	toolCalls: view.toolCalls.map((call) => ({ ...call, summary: maskPersonal(call.summary) })),
+	running: view.running.map((tool) => ({
+		...tool,
+		summary: maskPersonal(tool.summary),
+		outputTail: maskPersonal(tool.outputTail),
+	})),
+	done: view.done.map((tool) => ({ ...tool, summary: maskPersonal(tool.summary) })),
+	...(view.retry === undefined ? {} : { retry: { ...view.retry, error: maskPersonal(view.retry.error) } }),
+});
+
+/** Reads `live` view from the own or peer daemon socket; returns `null` for a peer {@link resolvePeerOrigin} refuses. */
 export async function readThreadLive(
 	homeDir: string,
 	originKey: string,
 	ask: (socketPath: string, request: unknown, timeoutMs?: number) => Promise<unknown>,
-	peers: readonly Pick<PeerInstall, "name" | "home">[] = [],
+	peers: readonly Pick<PeerInstall, "name" | "home" | "ssh">[] = [],
 ): Promise<LiveView | null> {
 	const target = resolvePeerOrigin(homeDir, originKey, peers);
 	if (target === undefined) return null;
-	return gatedLive(target.homeDir, target.originKey, async () => {
+	const view = await gatedLive(target.homeDir, target.originKey, async () => {
 		let answer: unknown;
 		try {
 			answer = await ask(join(target.homeDir, "jabbu.sock"), { op: "live", origin: target.originKey }, 800);
@@ -108,13 +129,14 @@ export async function readThreadLive(
 		};
 		return outcome;
 	});
+	return view === null ? null : maskLive(view);
 }
 
 /** Opens the own or peer `jabbu.db` read-only and returns `{ homeDir, sessionDir, sessionFile }` for `originKey`. */
 export function lookupOriginSession(
 	homeDir: string,
 	originKey: string,
-	peers?: readonly Pick<PeerInstall, "name" | "home">[],
+	peers?: readonly Pick<PeerInstall, "name" | "home" | "ssh">[],
 ):
 	| { ok: true; homeDir: string; sessionDir: string; sessionFile: string | null }
 	| { ok: false; error: "no_database" | "unknown_origin" } {

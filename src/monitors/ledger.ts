@@ -131,7 +131,11 @@ export interface MonitorEventRow {
 
 export type ClaimResult =
 	| { status: "admitted" | "skipped_overlap"; event: MonitorEventRow; overlapSkipped: boolean }
-	| { status: "duplicate" | "missing" | "disabled" };
+	/** `held`: `holdOnOverlap` left the slot unclaimed. `unroutable`: recorded as a skipped slot, no event. */
+	| { status: "duplicate" | "missing" | "disabled" | "held" | "unroutable" };
+
+/** What became of a manual script check: dropped as `changed`, recorded without an event (`quiet`), or queued. */
+type ManualCheckResult = { status: "changed" } | { status: "quiet" } | { status: "admitted"; event: MonitorEventRow };
 
 export const MONITOR_SCHEMA = `
 CREATE TABLE IF NOT EXISTS monitors (
@@ -482,8 +486,9 @@ export class MonitorLedger implements MonitorSettlement {
 				"UPDATE monitors SET name = ?, trigger_json = ?, instruction = ?, overlap = ?, enabled = ?, channel = ?, copy_channel = ?, model = ?, thinking = ?, deliver = ?, procedure_files = ?, refresh_button = ?, cursor_at = ?, last_script_state = ?, last_output_hash = ?, updated_at = ? WHERE id = ?",
 			)
 			.run(...specColumns(spec, triggerJson), cursor, scriptState, outputHash, now, id);
-		// Open incidents and check error streak end when a monitor is disabled or its trigger changes.
-		if (!spec.enabled || triggerJson !== JSON.stringify(current.trigger)) this.#closeIncidents(id);
+		// Open incidents and check error streak end when a monitor is turned off or on or its trigger changes: a turn that
+		// failed while the monitor was off must not silence the first failure after it is back on.
+		if (!spec.enabled || !current.enabled || triggerJson !== JSON.stringify(current.trigger)) this.#closeIncidents(id);
 		if (!spec.enabled) {
 			// Fires already queued for an owner-disabled monitor must not run later (one-shot disables go through setEnabled).
 			const queued = this.#db
@@ -515,8 +520,8 @@ export class MonitorLedger implements MonitorSettlement {
 		this.#db
 			.query("UPDATE monitors SET enabled = ?, updated_at = ? WHERE id = ?")
 			.run(enabled ? 1 : 0, this.#clock.now(), id);
-		// Like `updateMonitor`: disabling closes the monitor's open incidents.
-		if (!enabled) this.#closeIncidents(id);
+		// Like `updateMonitor`: turning a monitor off or on closes its open incidents.
+		this.#closeIncidents(id);
 	}
 
 	#closeIncidents(id: string): void {
@@ -547,11 +552,6 @@ export class MonitorLedger implements MonitorSettlement {
 		const sql = `SELECT COUNT(*) AS n FROM monitor_events WHERE stage = 'dispatched' AND (COALESCE(inbound_id, '') LIKE '%:verbatim') = ?`;
 		return this.#db.query<{ n: number }, [number]>(sql).get(commands ? 1 : 0)?.n ?? 0;
 	}
-	/** Whether a `skip` fire would be skipped by an owed predecessor — the read side of `claimSlot`'s skip rule. */
-	skipBlocked(monitorId: string): boolean {
-		const head = this.#db.query(HEAD_STAGE_SQL).get(monitorId) as { stage: string } | null;
-		return head !== null && (head.stage !== "failed" || this.pendingEventCount(monitorId) >= MONITOR_BACKLOG_MAX);
-	}
 
 	/**
 	 * Claims `(monitorId, slotAt)` exactly once: slot row, event and overlap decision are one transaction (the UNIQUE slot
@@ -566,6 +566,8 @@ export class MonitorLedger implements MonitorSettlement {
 		refresh?: boolean;
 		/** Records the event as skipped with this reason prefix — a fired check that must not wake the agent. */
 		forceSkipReason?: string | undefined;
+		/** Answers `held` and leaves the slot unclaimed where the overlap rule would skip it: a one-shot has no next slot. */
+		holdOnOverlap?: boolean;
 	}): ClaimResult {
 		// Whether the overlap rule itself skipped this claim — set inside the transaction, read by the caller below.
 		let overlapSkip = false;
@@ -584,7 +586,6 @@ export class MonitorLedger implements MonitorSettlement {
 				event_id: number;
 				stage: string;
 			} | null;
-			// The predecessor is the head event `skipBlocked` reads, so its rule is evaluated here, not re-queried.
 			const skipBlocked =
 				predecessor !== null &&
 				(predecessor.stage !== "failed" || this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
@@ -595,6 +596,10 @@ export class MonitorLedger implements MonitorSettlement {
 				(monitor.overlap === "queue" &&
 					input.manual !== true &&
 					this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
+			if (overlapSkip && input.holdOnOverlap === true) {
+				this.#db.query("DELETE FROM monitor_slots WHERE monitor_id = ? AND slot_at = ?").run(monitor.id, input.slotAt);
+				return { status: "held" };
+			}
 			const skip = input.forceSkipReason !== undefined || overlapSkip;
 			const payload =
 				input.forceSkipReason === undefined ? input.payload : `${input.forceSkipReason}\n${input.payload ?? ""}`;
@@ -644,6 +649,8 @@ export class MonitorLedger implements MonitorSettlement {
 		hash?: string | undefined;
 		/** A fired check that must not wake the agent (`wake_gate` from the script itself, or `no_change`). */
 		suppressReason?: string | undefined;
+		/** The owner has no home yet: a fire of a monitor without a `channel` is skipped as `unroutable`, like a cron slot. */
+		noOwnerHome?: boolean;
 	}): ClaimResult | undefined {
 		// An `error` check only bumps a streak, so its staleness check stays outside the transaction. A definitive check's staleness check lives inside it: an edit landing between the outer read and the transaction opens must not slip a stale result in.
 		if (input.outcome === "error") {
@@ -672,6 +679,11 @@ export class MonitorLedger implements MonitorSettlement {
 				monitor.id,
 			);
 			if (input.outcome !== "met" || (fire === "edge" && monitor.lastScriptState === "met")) return undefined;
+			// Queued fires would all run at once when the owner first writes. A `once` monitor's only fire waits instead.
+			if (input.noOwnerHome === true && monitor.channel === null && !once && suppressReason === undefined) {
+				this.recordSkippedSlot(monitor.id, input.slotAt, "unroutable");
+				return { status: "unroutable" };
+			}
 			const claim = this.claimSlot({
 				monitorId: monitor.id,
 				slotAt: input.slotAt,
@@ -781,28 +793,53 @@ export class MonitorLedger implements MonitorSettlement {
 	}
 
 	/**
-	 * Manual fire (`monitors test`, or the 새로고침 button with `refresh`): never skipped by overlap and never collides
-	 * with a real slot. A refreshed script check passes `scriptHash`, its output's hash: the event and the "met, this
-	 * output seen" state are one transaction (as `recordScriptCheck` writes them), so the next scheduled check of the
-	 * same output is `no_change` for `suppressUnchanged` and not a new edge for `fire: "edge"`.
+	 * Applies the script check behind a manual fire (`monitors test`, the 새로고침 button) under `recordScriptCheck`'s
+	 * rules, in one transaction: `changed` drops the result when the monitor was removed, turned on or off, or given
+	 * another trigger while the script ran (`ran` is the row read before it); a definitive check ends the check error
+	 * streak and stores its state and hash, so an unmet one re-arms the edge and a met one is not repeated by the next
+	 * scheduled check. The event itself is manual, so overlap, edge and `suppressUnchanged` never hold it back.
 	 */
-	admitManual(
-		monitorId: string,
-		payload?: string,
-		options: { refresh?: boolean; scriptHash?: string } = {},
-	): MonitorEventRow {
-		return this.#db.transaction((): MonitorEventRow => {
-			for (let slotAt = this.#clock.now(); ; slotAt += 1) {
-				const claim = this.claimSlot({ monitorId, slotAt, payload, manual: true, refresh: options.refresh ?? false });
-				if (claim.status === "missing") throw new Error(`monitor not found: ${monitorId}`);
-				if (!("event" in claim)) continue;
-				if (options.scriptHash !== undefined)
-					this.#db
-						.query("UPDATE monitors SET last_script_state = 'met', last_output_hash = ? WHERE id = ?")
-						.run(options.scriptHash, monitorId);
-				return claim.event;
-			}
+	recordManualCheck(input: {
+		ran: MonitorRow;
+		outcome: ScriptState;
+		payload?: string | undefined;
+		hash?: string | undefined;
+		refresh?: boolean;
+		/**
+		 * Why a met check does not reach the owner: `empty` printed nothing to post, `wake_gate` asked for silence, `frozen`
+		 * queues an event the daemon will skip. The last two leave the edge armed, as a skipped scheduled check does.
+		 */
+		unseen?: "empty" | "wake_gate" | "frozen" | undefined;
+	}): ManualCheckResult {
+		return this.#db.transaction((): ManualCheckResult => {
+			const { ran, outcome, unseen } = input;
+			const monitor = this.getMonitor(ran.id);
+			if (
+				monitor?.trigger.kind !== "script" ||
+				monitor.enabled !== ran.enabled ||
+				JSON.stringify(monitor.trigger) !== JSON.stringify(ran.trigger)
+			)
+				return { status: "changed" };
+			this.clearCheckError(monitor.id);
+			const { fire = "edge" } = monitor.trigger;
+			const edgeKept = unseen === "frozen" || (unseen === "wake_gate" && fire === "edge");
+			if (outcome === "unmet" || !edgeKept)
+				this.#db
+					.query("UPDATE monitors SET last_script_state = ?, last_output_hash = ? WHERE id = ?")
+					.run(outcome, outcome === "unmet" ? null : (input.hash ?? null), monitor.id);
+			if (outcome === "unmet" || unseen === "empty" || unseen === "wake_gate") return { status: "quiet" };
+			const event = this.admitManual(monitor.id, input.payload, { refresh: input.refresh ?? false });
+			return { status: "admitted", event };
 		})();
+	}
+
+	/** Manual fire (`monitors test`, or the 새로고침 button with `refresh`): never skipped by overlap and never collides with a real slot. */
+	admitManual(monitorId: string, payload?: string, options: { refresh?: boolean } = {}): MonitorEventRow {
+		for (let slotAt = this.#clock.now(); ; slotAt += 1) {
+			const claim = this.claimSlot({ monitorId, slotAt, payload, manual: true, refresh: options.refresh ?? false });
+			if (claim.status === "missing") throw new Error(`monitor not found: ${monitorId}`);
+			if ("event" in claim) return claim.event;
+		}
 	}
 
 	listSlots(monitorId: string): Array<{ slotAt: number; state: "claimed" | "skipped"; reason: string | null }> {
