@@ -8,7 +8,7 @@ import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } f
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
 import { commandFailure } from "./command-failure";
-import { type MonitorEventRow, type MonitorRow, toMonitor } from "./ledger";
+import { DISABLED_MARK, type MonitorEventRow, type MonitorRow, toMonitor } from "./ledger";
 import { buildMonitorPrompt, buildProcedureBlocks } from "./procedure-blocks";
 import { runScript, type ScriptTimers } from "./script";
 import { freshEpochIfIdle, SessionRoller } from "./session-roll";
@@ -54,6 +54,8 @@ export interface MonitorSchedulerDeps {
 	frozen?: (() => FreezeState | undefined) | undefined;
 	/** Timers of every script and command run (`runScript`'s seam); real timers when absent. */
 	scriptTimers?: ScriptTimers | undefined;
+	/** True while the daemon drains for a restart: nothing is dispatched or skipped and the button starts nothing. */
+	draining?: (() => boolean) | undefined;
 }
 /** What a click on the 새로고침 button came to. `started`: a manual event is queued (its answer follows as the monitor's post). */
 export type RefreshOutcome =
@@ -119,8 +121,20 @@ export class MonitorScheduler {
 		this.#stopping = false;
 		const requeued = this.#deps.store.monitors.reconcileDispatched();
 		if (requeued > 0) this.#deps.log.info("monitor_requeued", { count: requeued });
+		this.#discardDisabledPrompts();
 		this.#failInterruptedDispatches();
 		return requeued;
+	}
+
+	/** A prompt never sent for a monitor turned off meanwhile is discarded before the daemon re-sends pending rows. */
+	#discardDisabledPrompts(): void {
+		const { store } = this.#deps;
+		for (const event of store.monitors.listEvents({ stage: "dispatched" })) {
+			if (event.error !== DISABLED_MARK || event.inboundId === null) continue;
+			if (store.getInbound(event.inboundId)?.state !== "pending") continue;
+			store.discard(event.inboundId);
+			store.monitors.skipDisabledDispatch(event.eventId);
+		}
 	}
 
 	/** Fails every dispatched event whose inbound row is `uncertain` or `discarded`; shared by `start()` and each dispatch pass, so a runtime transition never leaves its monitor head-blocked. */
@@ -152,7 +166,7 @@ export class MonitorScheduler {
 		const monitor = store.monitors.getMonitor(monitorId);
 		if (monitor === undefined || !monitor.refreshButton || monitor.trigger.kind === "unsupported")
 			return { kind: "unavailable" };
-		if (this.#stopping) return { kind: "restarting" };
+		if (this.#stopping || this.#deps.draining?.() === true) return { kind: "restarting" };
 		if (!monitor.enabled) return { kind: "disabled" };
 		if (this.#deps.frozen?.() !== undefined) return { kind: "frozen" };
 		const owedHead = store.monitors.owedHeadStage(monitor.id);
@@ -463,8 +477,8 @@ export class MonitorScheduler {
 	#dispatchReady(): number {
 		// Stopping: a tick may still claim (the event stays admitted for the next boot), but nothing is marked dispatched
 		// or routed once shutdown has begun, else `idle()` is defeated by a turn that never runs and the owner sees a
-		// `monitor_dispatch` for a fire that never ran.
-		if (this.#stopping) return 0;
+		// `monitor_dispatch` for a fire that never ran. Draining: what waits runs after the restart.
+		if (this.#stopping || this.#deps.draining?.() === true) return 0;
 		let dispatched = 0;
 		for (let pass = this.#dispatchPass(0); ; pass = this.#dispatchPass(pass.verbatimSettled)) {
 			dispatched += pass.dispatched;

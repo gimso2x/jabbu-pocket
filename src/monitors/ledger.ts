@@ -331,6 +331,8 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 const OWING = "('admitted','dispatched','failed')";
 export const HEAD_STAGE_SQL = `SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
 export const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
+/** `error` of an event the owner turned its monitor off under: it is never run again. No failure text equals it. */
+export const DISABLED_MARK = "disabled";
 const DISPATCHABLE_SQL = `SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`;
 const SKIP_EVENT_SQL =
 	"UPDATE monitor_events SET stage = 'skipped', next_attempt_at = NULL, error = ?, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')";
@@ -472,6 +474,14 @@ export class MonitorLedger implements MonitorSettlement {
 	 * schedule edit or a pause never replays the time in between.
 	 */
 	updateMonitor(id: string, spec: MonitorSpec): MonitorRow {
+		// One write transaction: the daemon (another process than the CLI) cannot dispatch an event in between.
+		const skipped = this.#db.transaction(() => this.#writeMonitor(id, spec)).immediate();
+		for (const eventId of skipped) this.#emit(eventId);
+		return this.requireMonitor(id);
+	}
+
+	/** `updateMonitor`'s writes; returns the queued events it skipped. */
+	#writeMonitor(id: string, spec: MonitorSpec): number[] {
 		const current = this.requireMonitor(id);
 		if (spec.name !== current.name && this.getMonitor(spec.name) !== undefined)
 			throw new MonitorSpecError(`monitor name already exists: ${spec.name}`);
@@ -489,14 +499,18 @@ export class MonitorLedger implements MonitorSettlement {
 		// Open incidents and check error streak end when a monitor is turned off or on or its trigger changes: a turn that
 		// failed while the monitor was off must not silence the first failure after it is back on.
 		if (!spec.enabled || !current.enabled || triggerJson !== JSON.stringify(current.trigger)) this.#closeIncidents(id);
-		if (!spec.enabled) {
-			// Fires already queued for an owner-disabled monitor must not run later (one-shot disables go through setEnabled).
-			const queued = this.#db
-				.query("SELECT event_id FROM monitor_events WHERE monitor_id = ? AND stage IN ('admitted','failed')")
-				.all(id) as Array<{ event_id: number }>;
-			for (const { event_id } of queued) this.skipEvent(event_id, "disabled");
-		}
-		return this.requireMonitor(id);
+		// Only the owner turning it off drops work: a spent one-shot (already off) keeps its retry through later edits.
+		if (spec.enabled || !current.enabled) return [];
+		// Fires already queued must not run later (one-shot disables go through setEnabled).
+		const queued = this.#db
+			.query("SELECT event_id FROM monitor_events WHERE monitor_id = ? AND stage IN ('admitted','failed')")
+			.all(id) as Array<{ event_id: number }>;
+		for (const { event_id } of queued) this.#db.query(SKIP_EVENT_SQL).run(DISABLED_MARK, now, event_id);
+		// A run already started finishes, but is not run again after a failure or restart.
+		this.#db
+			.query("UPDATE monitor_events SET error = ? WHERE monitor_id = ? AND stage IN ('dispatched','authored')")
+			.run(DISABLED_MARK, id);
+		return queued.map((row) => row.event_id);
 	}
 
 	/** Deletes the monitor with its slots, events and incidents. */
@@ -939,9 +953,11 @@ export class MonitorLedger implements MonitorSettlement {
 			const event = this.getEvent(eventId);
 			if (event?.stage !== "dispatched") return undefined;
 			const report = !isSilentAnswer(answer);
+			// An unposted report keeps the mark: its expiry would otherwise run the turn again.
+			const mark = report && event.error === DISABLED_MARK ? DISABLED_MARK : null;
 			this.#db
-				.query("UPDATE monitor_events SET stage = ?, answer = ?, error = NULL, updated_at = ? WHERE event_id = ?")
-				.run(report ? "authored" : "no_report", this.#redact(answer), this.#clock.now(), eventId);
+				.query("UPDATE monitor_events SET stage = ?, answer = ?, error = ?, updated_at = ? WHERE event_id = ?")
+				.run(report ? "authored" : "no_report", this.#redact(answer), mark, this.#clock.now(), eventId);
 			const monitor = this.getMonitor(event.monitorId);
 			return { event: this.requireEvent(eventId), monitorName: monitor?.name ?? event.monitorId, report };
 		})();
@@ -966,11 +982,12 @@ export class MonitorLedger implements MonitorSettlement {
 			if (!waiting) return undefined;
 			const payload = output === undefined ? (event.payload ?? "") : this.#redact(output);
 			const report = payload.trim() !== "";
+			const mark = report && event.error === DISABLED_MARK ? DISABLED_MARK : null;
 			this.#db
 				.query(
-					"UPDATE monitor_events SET stage = ?, inbound_id = ?, next_attempt_at = NULL, payload = ?, answer = ?, error = NULL, updated_at = ? WHERE event_id = ?",
+					"UPDATE monitor_events SET stage = ?, inbound_id = ?, next_attempt_at = NULL, payload = ?, answer = ?, error = ?, updated_at = ? WHERE event_id = ?",
 				)
-				.run(report ? "authored" : "no_report", opRef, payload, payload, this.#clock.now(), eventId);
+				.run(report ? "authored" : "no_report", opRef, payload, payload, mark, this.#clock.now(), eventId);
 			const monitor = this.getMonitor(event.monitorId);
 			return { event: this.requireEvent(eventId), monitorName: monitor?.name ?? event.monitorId, report };
 		})();
@@ -981,7 +998,9 @@ export class MonitorLedger implements MonitorSettlement {
 	/**
 	 * dispatched|authored -> failed (retry after the backoff) or failed_no_retry once the retries are spent; `retry:
 	 * false` (a cron command) ends it as failed_no_retry on the first failure. An `authored` event fails the same way when
-	 * its report had nowhere to go (no owner home); the retry re-runs the turn, the terminal failure posts the notice.
+	 * its report expired or had nowhere to go (no owner home); the retry re-runs the turn, the terminal failure posts the
+	 * notice. A cron command's `authored` event is never retried (that would run the command again), and an event marked
+	 * `DISABLED_MARK` is skipped instead of waiting for a retry.
 	 */
 	settleFailed(
 		eventId: number,
@@ -992,27 +1011,36 @@ export class MonitorLedger implements MonitorSettlement {
 			const event = this.getEvent(eventId);
 			if (event?.stage !== "dispatched" && event?.stage !== "authored") return undefined;
 			const now = this.#clock.now();
-			// The backoff gate reads `next_attempt_at` in jump-guarded time (`dispatchable`), so it is stored in the same: a forward wall step must not push the retry out by the jump.
-			const { effective } = this.#guard.guard(now, this.#clock);
 			const attempts = event.attempts + 1;
 			const monitor = this.getMonitor(event.monitorId);
 			const timezone = monitor?.trigger.kind === "cron" ? monitor.trigger.timezone : "UTC";
+			const commandRan =
+				event.stage === "authored" && monitor?.trigger.kind === "cron" && monitor.trigger.command !== undefined;
+			const retry = commandRan ? false : options.retry;
 			const backoff = monitorRetryDelayMs({
 				error,
 				attempts,
 				baseBackoffs: RETRY_BACKOFF_MS,
 				now,
 				timezone,
-				...(options.retry === undefined ? {} : { retry: options.retry }),
+				...(retry === undefined ? {} : { retry }),
 				...(options.minDelayMs === undefined ? {} : { minDelayMs: options.minDelayMs }),
 				...(options.toolsMayHaveRun === undefined ? {} : { toolsMayHaveRun: options.toolsMayHaveRun }),
 			});
-			const stage = backoff === undefined ? "failed_no_retry" : "failed";
+			const dropped = backoff !== undefined && event.error === DISABLED_MARK;
+			const stage = backoff === undefined ? "failed_no_retry" : dropped ? "skipped" : "failed";
 			this.#db
 				.query(
 					"UPDATE monitor_events SET stage = ?, attempts = ?, next_attempt_at = ?, error = ?, updated_at = ? WHERE event_id = ?",
 				)
-				.run(stage, attempts, backoff === undefined ? null : effective + backoff, this.#redact(error), now, eventId);
+				.run(
+					stage,
+					attempts,
+					backoff === undefined || dropped ? null : now + backoff,
+					dropped ? DISABLED_MARK : this.#redact(error),
+					now,
+					eventId,
+				);
 			return {
 				event: this.requireEvent(eventId),
 				monitorName: monitor?.name ?? event.monitorId,
@@ -1054,18 +1082,43 @@ export class MonitorLedger implements MonitorSettlement {
 		return rows.length;
 	}
 
+	/** dispatched -> skipped, for an event marked `DISABLED_MARK` whose run will not happen. */
+	skipDisabledDispatch(eventId: number): void {
+		const changed = this.#db
+			.query(
+				"UPDATE monitor_events SET stage = 'skipped', updated_at = ? WHERE event_id = ? AND stage = 'dispatched' AND error = ?",
+			)
+			.run(this.#clock.now(), eventId, DISABLED_MARK).changes;
+		if (changed === 1) this.#emit(eventId);
+	}
+
 	/**
 	 * Startup: an event marked dispatched whose inbound message was never recorded (the process died in between) goes back
-	 * to admitted. Events whose inbound row exists are settled by the daemon's own inbound recovery.
+	 * to admitted, or to skipped when marked `DISABLED_MARK`. Events whose inbound row exists are settled by the daemon's
+	 * own inbound recovery. Returns how many were admitted again.
 	 */
 	reconcileDispatched(): number {
-		const rows = this.#db
-			.query(
-				"UPDATE monitor_events SET stage = 'admitted', inbound_id = NULL, updated_at = ? WHERE stage = 'dispatched' AND (inbound_id IS NULL OR inbound_id NOT IN (SELECT platform_message_id FROM inbound)) RETURNING event_id",
-			)
-			.all(this.#clock.now()) as Array<{ event_id: number }>;
-		for (const row of rows) this.#emit(row.event_id);
-		return rows.length;
+		const lost =
+			"stage = 'dispatched' AND (inbound_id IS NULL OR inbound_id NOT IN (SELECT platform_message_id FROM inbound))";
+		const { skipped, requeued } = this.#db
+			.transaction(() => {
+				const now = this.#clock.now();
+				return {
+					skipped: this.#db
+						.query(
+							`UPDATE monitor_events SET stage = 'skipped', updated_at = ? WHERE ${lost} AND error = ? RETURNING event_id`,
+						)
+						.all(now, DISABLED_MARK) as Array<{ event_id: number }>,
+					requeued: this.#db
+						.query(
+							`UPDATE monitor_events SET stage = 'admitted', inbound_id = NULL, updated_at = ? WHERE ${lost} RETURNING event_id`,
+						)
+						.all(now) as Array<{ event_id: number }>,
+				};
+			})
+			.immediate();
+		for (const row of [...skipped, ...requeued]) this.#emit(row.event_id);
+		return requeued.length;
 	}
 
 	close(): void {

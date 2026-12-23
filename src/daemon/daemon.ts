@@ -578,6 +578,7 @@ export class Daemon {
 			workspaceDir: config.workspaceDir,
 			homeDir: config.homeDir,
 			frozen: this.#frozen,
+			draining: () => this.#router?.draining === true,
 		});
 		this.#monitors = monitors;
 		monitors.start();
