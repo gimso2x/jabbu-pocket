@@ -55,7 +55,7 @@ const STYLE_EXT = /\.(?:css|scss|html|vue|svelte)$/i;
 /** NEGATIVE_TEST for deleted lines of those files: the word "block" alone says nothing there. */
 const STYLE_NEGATIVE = /\b(?:refuses?|rejects?|denies?|invalid)|권한 없음|거부/i;
 /** "block" as script in one that also holds markup: called (`blocked.has(…)`), assigned, compared or combined, … */
-const BLOCK_THEN_CODE = /\bblock(?!s\b)\w*(?:(?:\??\.\w+)?\(|\s*(?:&&|\|\||[=!]==?|=\s)|\s+\?\s)/i;
+const BLOCK_THEN_CODE = /\bblock(?!s\b)\w*(?:\??\.\w+){0,3}(?:\(|\s*(?:&&|\|\||[=!]==?|=\s)|\s+\?\s)/i;
 /** … or right after an operator or keyword that takes a value (`!blocked`, `&& user.blocked`, `return blocked`). */
 const CODE_THEN_BLOCK =
 	/(?:!|&&|\|\||=>?\s|\?\s|\b(?:return|if|while|const|let|var)\b)\s*\(?(?:[\w$]{1,60}\??\.){0,4}block(?!s\b)/i;

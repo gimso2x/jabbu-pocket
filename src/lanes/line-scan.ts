@@ -10,7 +10,7 @@ export type CodeState = "code" | "block" | "template";
 
 /** What a `/` follows when it opens a regular expression rather than dividing or closing a tag. */
 const BEFORE_REGEX =
-	/(?:^|[(,=:[!&|?{;+\-*%~^]|=>|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|await|yield))\s{0,80}$/;
+	/(?:^|[(,=:[!&|?{;*%~^]|(?<!\+)\+|(?<!-)-|=>|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|await|yield))\s{0,80}$/;
 
 /** Index of the `/` that closes the regular expression opened at `start` on this line, or -1; a `/` in `[…]` is text. */
 function regexEnd(line: string, start: number): number {

@@ -81,6 +81,9 @@ describe("the CSS word `block`", () => {
 			["src/Card.svelte", "-{#if blocked}"],
 			["src/Card.vue", "-    user.blocked &&"],
 			["src/Card.vue", "-    !user.blocked"],
+			["src/Card.vue", "-    user.blocked.value &&"],
+			["src/Card.vue", "-  blocked.value ? leave() : go();"],
+			["src/Card.vue", "-  blocked.value = true;"],
 			["src/Card.vue", "-  const blocked = isBad(user);"],
 			["src/Card.vue", "-  return blocked;"],
 			["src/page.html", "-  while (blocked) wait();"],
@@ -182,6 +185,7 @@ describe("block comments and template strings exclude each other", () => {
 		);
 		const doc = ["/**", " * Refuses an invalid name.", " */"];
 		expect(judge(diffOf("src/a.ts", ...lines("-", glob[0] as string, ...doc)))).toEqual([]);
+		expect(judge(diffOf("src/a.ts", ...lines("-", "x = i++ / 2; /* note", " * refuses invalid", " */")))).toEqual([]);
 		// A division and a closing tag are no regular expression.
 		expect(judge(diffOf("src/a.ts", ...lines("-", "const r = a / b; const t = `", "/* x", "`;", throwing)))).toEqual([
 			GUARD,
