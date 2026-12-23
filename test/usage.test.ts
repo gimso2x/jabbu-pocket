@@ -9,7 +9,13 @@ import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
-import { ompUsageArgs, parseUsageResponse, readOmpUsage } from "../src/omp/usage-json";
+import {
+	mergeResetCredits,
+	ompUsageArgs,
+	parseResetCredits,
+	parseUsageResponse,
+	readOmpUsage,
+} from "../src/omp/usage-json";
 import {
 	disabledProvidersOf,
 	formatDisabledNotice,
@@ -165,6 +171,88 @@ describe("usage", () => {
 			expect(parseUsageResponse({ reports: [{ provider: "zai", limits: [{ label: "L" }] }] })).toBeUndefined();
 			expect(parseUsageResponse({ reports: [{ limits: [] }] })).toBeUndefined();
 			expect(parseUsageResponse("nope")).toBeUndefined();
+		});
+
+		test("parses resetCredits counts and soonest still-banked expiry without leaking PII or text", () => {
+			const early = "2026-12-25T07:59:00.000Z";
+			const later = "2027-03-09T07:59:00.000Z";
+			const parsed = parseUsageResponse({
+				reports: [
+					{
+						provider: "anthropic",
+						limits: [],
+						resetCredits: {
+							availableCount: 2,
+							redeemableCount: 1,
+							nextCreditId: "secret-credit-id",
+							reason: "owner@example.test",
+							credits: [
+								{
+									id: "c1",
+									title: "Private Reset",
+									status: "redeemed",
+									remainingCount: 0,
+									expiresAt: "2026-12-24T00:00:00.000Z",
+								},
+								{
+									id: "c2",
+									title: "Expired",
+									status: "expired",
+									remainingCount: 1,
+									expiresAt: "2026-12-24T01:00:00.000Z",
+								},
+								{
+									id: "c3",
+									title: "Zero",
+									status: "available",
+									remainingCount: 0,
+									expiresAt: "2026-12-24T02:00:00.000Z",
+								},
+								{ id: "c4", title: "Later", status: "unavailable", remainingCount: 1, expiresAt: later },
+								{ id: "c5", title: "Soonest", status: "available", remainingCount: 1, expiresAt: early },
+							],
+						},
+					},
+					{
+						provider: "zai",
+						limits: [],
+						resetCredits: { availableCount: 0, redeemableCount: 0 },
+					},
+				],
+			});
+			expect(parsed?.reports[0]?.resetCredits).toEqual({
+				availableCount: 2,
+				redeemableCount: 1,
+				soonestExpiryAt: Date.parse(early),
+			});
+			expect(parsed?.reports[1]?.resetCredits).toBeUndefined();
+			expect(JSON.stringify(parsed)).not.toMatch(/secret-credit-id|owner@example\.test|Private Reset|Soonest/);
+		});
+
+		test("clamps redeemableCount, falls back to soonestExpiry, ignores malformed resetCredits, and merges multi-account counts", () => {
+			expect(parseResetCredits({ availableCount: 2, soonestExpiry: "2026-12-26T00:00:00Z" })).toEqual({
+				availableCount: 2,
+				redeemableCount: 2,
+				soonestExpiryAt: Date.parse("2026-12-26T00:00:00Z"),
+			});
+			expect(parseResetCredits({ availableCount: 2, redeemableCount: 5 })).toEqual({
+				availableCount: 2,
+				redeemableCount: 2,
+			});
+			expect(parseResetCredits({ availableCount: 2, redeemableCount: -1 })).toEqual({
+				availableCount: 2,
+				redeemableCount: 0,
+			});
+			expect(parseResetCredits("bad")).toBeUndefined();
+			expect(parseResetCredits({ availableCount: 0 })).toBeUndefined();
+			expect(parseResetCredits({ availableCount: Number.NaN })).toBeUndefined();
+			expect(
+				mergeResetCredits([
+					{ availableCount: 1, redeemableCount: 0, soonestExpiryAt: 200 },
+					{ availableCount: 2, redeemableCount: 1, soonestExpiryAt: 100 },
+				]),
+			).toEqual({ availableCount: 3, redeemableCount: 1, soonestExpiryAt: 100 });
+			expect(mergeResetCredits([])).toBeUndefined();
 		});
 	});
 

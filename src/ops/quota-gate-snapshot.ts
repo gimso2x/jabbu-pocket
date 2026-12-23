@@ -2,6 +2,7 @@
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { QuotaGateMode } from "../config-quota";
+import type { UsageResetCredits } from "../omp/usage-json";
 import { loadJsonFileState, type StateLoadResult } from "./state-load";
 
 export interface ProviderHoldCause {
@@ -15,6 +16,7 @@ export interface ProviderHoldCause {
 export interface ProviderHold {
 	provider: string;
 	causes: readonly ProviderHoldCause[];
+	resetCredits?: UsageResetCredits;
 }
 
 export interface QuotaGateSnapshot {
@@ -22,10 +24,32 @@ export interface QuotaGateSnapshot {
 	mode?: QuotaGateMode;
 	lastError?: string;
 	held: ProviderHold[];
+	resetCredits?: Record<string, UsageResetCredits>;
 }
 
 export function quotaGatePath(homeDir: string): string {
 	return join(homeDir, "quota-gate.json");
+}
+
+function parseResetCreditsEntry(raw: unknown): UsageResetCredits | undefined {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+	const entry = raw as Partial<UsageResetCredits>;
+	if (
+		typeof entry.availableCount !== "number" ||
+		!Number.isFinite(entry.availableCount) ||
+		typeof entry.redeemableCount !== "number" ||
+		!Number.isFinite(entry.redeemableCount)
+	) {
+		return undefined;
+	}
+	const availableCount = Math.trunc(entry.availableCount);
+	if (availableCount < 1) return undefined;
+	const redeemableCount = Math.min(availableCount, Math.max(0, Math.trunc(entry.redeemableCount)));
+	const soonestExpiryAt =
+		typeof entry.soonestExpiryAt === "number" && Number.isFinite(entry.soonestExpiryAt)
+			? entry.soonestExpiryAt
+			: undefined;
+	return { availableCount, redeemableCount, ...(soonestExpiryAt === undefined ? {} : { soonestExpiryAt }) };
 }
 
 function parseGateSnapshot(raw: unknown, now: number): QuotaGateSnapshot | undefined {
@@ -52,13 +76,25 @@ function parseGateSnapshot(raw: unknown, now: number): QuotaGateSnapshot | undef
 						c.releaseAt > now,
 				)
 			: [];
-		if (causes.length > 0) held.push({ provider: entry.provider, causes });
+		const credits = parseResetCreditsEntry((entry as Partial<ProviderHold>).resetCredits);
+		if (causes.length > 0) {
+			held.push({ provider: entry.provider, causes, ...(credits === undefined ? {} : { resetCredits: credits }) });
+		}
+	}
+	const resetCredits: Record<string, UsageResetCredits> = {};
+	if (typeof parsed.resetCredits === "object" && parsed.resetCredits !== null && !Array.isArray(parsed.resetCredits)) {
+		for (const [provider, value] of Object.entries(parsed.resetCredits as Record<string, unknown>)) {
+			const entry = parseResetCreditsEntry(value);
+			const key = provider.trim().toLowerCase();
+			if (key !== "" && entry !== undefined) resetCredits[key] = entry;
+		}
 	}
 	return {
 		updatedAt,
 		...(mode === undefined ? {} : { mode }),
 		...(lastError === undefined ? {} : { lastError }),
 		held,
+		...(Object.keys(resetCredits).length === 0 ? {} : { resetCredits }),
 	};
 }
 

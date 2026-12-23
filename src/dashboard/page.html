@@ -222,8 +222,17 @@ function workRow({ title, href, detail, time, context }) {
 		contextGauge(context),
 		h("span", "card-time", time));
 }
+function resetCreditsLabel(rc) {
+	if (!rc || !(rc.availableCount > 0)) return "";
+	const count = rc.redeemableCount === rc.availableCount
+		? `리셋 ${rc.availableCount}`
+		: `리셋 ${rc.redeemableCount}/${rc.availableCount}`;
+	const exp = rc.soonestExpiryAt ? resetIn(rc.soonestExpiryAt) : "";
+	return exp ? `${count} · 만료 ${exp}` : count;
+}
 function quotaCol(source) {
-	const account = source.account ? h("span", "res-sub", source.account) : null;
+	const sub = [source.account, source.ok ? resetCreditsLabel(source.resetCredits) : ""].filter(Boolean).join(" · ");
+	const account = sub ? h("span", "res-sub", sub) : null;
 	const head = h("div", "cell-head", h("b", "one", source.name), account);
 	if (!source.ok) return h("div", "", head, note("읽지 못함"));
 	const rows = source.rows.filter((r) => r.window !== "other").map((r) => {

@@ -1,5 +1,5 @@
 import { isRecord } from "../omp/type-guards";
-import type { UsageLimit } from "../omp/usage-json";
+import { mergeResetCredits, parseResetCredits, type UsageLimit, type UsageResetCredits } from "../omp/usage-json";
 import { usedPercentOfLimit } from "../ops/quota-gate";
 import type { UsageRow } from "../ops/usage-limits-agy";
 import { clampPct } from "../ops/usage-limits-agy";
@@ -41,4 +41,16 @@ export function parseOmp(value: unknown): UsageRow[] | string {
 		}
 	}
 	return value.reports.length === 0 ? "reports" : rows;
+}
+
+/** Merges saved reset credit inventories across every report in an `omp usage --json` response. */
+export function parseOmpResetCredits(value: unknown): UsageResetCredits | undefined {
+	if (!isRecord(value) || !Array.isArray(value.reports)) return undefined;
+	const entries: UsageResetCredits[] = [];
+	for (const report of value.reports) {
+		if (!isRecord(report)) continue;
+		const parsed = parseResetCredits(report.resetCredits);
+		if (parsed !== undefined) entries.push(parsed);
+	}
+	return mergeResetCredits(entries);
 }

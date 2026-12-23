@@ -3,7 +3,7 @@ import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { QuotaGateConfig, QuotaGateMode } from "../config-quota";
-import type { UsageLimit, UsageResponse } from "../omp/usage-json";
+import { mergeResetCredits, type UsageLimit, type UsageResetCredits, type UsageResponse } from "../omp/usage-json";
 import { type FileLockWait, withFileLock } from "./file-lock";
 import type { ProviderHold, ProviderHoldCause, QuotaGateSnapshot } from "./quota-gate-snapshot";
 import { readRegularText } from "./stamp";
@@ -139,6 +139,17 @@ export const holdResetFormat = (timezone: string): Intl.DateTimeFormat =>
 		hourCycle: "h23",
 	});
 
+function formatResetCreditsHint(credits: UsageResetCredits, timezone: string): string {
+	const base =
+		credits.redeemableCount > 0
+			? credits.redeemableCount === credits.availableCount
+				? `저장된 리셋 ${credits.availableCount}개 사용 가능`
+				: `저장된 리셋 ${credits.redeemableCount}/${credits.availableCount}개 사용 가능`
+			: `저장된 리셋 ${credits.availableCount}개(현재 사용 불가)`;
+	if (credits.soonestExpiryAt === undefined) return base;
+	return `${base} · ${holdResetFormat(timezone).format(new Date(credits.soonestExpiryAt))} 만료`;
+}
+
 /** 보류 사유를 한국어 1줄 거절 문구로 포맷한다. */
 export function formatHoldRefusal(hold: ProviderHold, timezone: string): string {
 	const fmt = holdResetFormat(timezone);
@@ -146,7 +157,8 @@ export function formatHoldRefusal(hold: ProviderHold, timezone: string): string 
 		(cause) =>
 			`${cause.label} ${Math.round(cause.usedPct)}% 사용 · ${fmt.format(new Date(cause.releaseAt))} 초기화 예정`,
 	);
-	return `프로바이더 쿼터 보류(${hold.provider}: ${details.join(", ")} — 해제: jabbu-pocket quota lift ${hold.provider})`;
+	const creditHint = hold.resetCredits === undefined ? "" : ` · ${formatResetCreditsHint(hold.resetCredits, timezone)}`;
+	return `프로바이더 쿼터 보류(${hold.provider}: ${details.join(", ")}${creditHint} — 해제: jabbu-pocket quota lift ${hold.provider})`;
 }
 
 function parseLiftRecord(raw: unknown): Map<string, QuotaLiftEntry> {
@@ -243,6 +255,7 @@ export function clearQuotaLift(homeDir: string, provider?: string, lockWait?: Fi
 /** 프로바이더별 쿼터 보류 상태 머신. */
 export class ProviderQuotaGate {
 	readonly #holds = new Map<string, ProviderHoldCause[]>();
+	readonly #resetCredits = new Map<string, UsageResetCredits>();
 	#updatedAt: number | null = null;
 	#lastError: string | undefined;
 	#unreadable: string | undefined;
@@ -254,6 +267,7 @@ export class ProviderQuotaGate {
 	/** 부팅 시 스냅샷 파일이 손상·읽기 불가면 다음 정상 폴링·수동 해제 전까지 보수적으로 차단한다. */
 	markUnreadable(detail: string): void {
 		this.#holds.clear();
+		this.#resetCredits.clear();
 		this.#unreadable = detail;
 		this.#lastError = `quota-gate.json unreadable: ${detail}`;
 	}
@@ -261,10 +275,16 @@ export class ProviderQuotaGate {
 	/** 부팅 시 저장된 스냅샷으로 보류를 되살린다(만료된 원인은 버린다). */
 	restore(snapshot: QuotaGateSnapshot, now: number): void {
 		this.#holds.clear();
+		this.#resetCredits.clear();
 		this.#unreadable = undefined;
 		for (const hold of snapshot.held) {
 			const causes = hold.causes.filter((cause) => cause.releaseAt > now);
 			if (causes.length > 0) this.#holds.set(hold.provider, [...causes]);
+		}
+		if (snapshot.resetCredits !== undefined) {
+			for (const [provider, credits] of Object.entries(snapshot.resetCredits)) {
+				this.#resetCredits.set(provider.trim().toLowerCase(), credits);
+			}
 		}
 		this.#updatedAt = snapshot.updatedAt;
 	}
@@ -282,21 +302,42 @@ export class ProviderQuotaGate {
 			for (const provider of this.#holds.keys()) {
 				if (!allowed.has(provider)) this.#holds.delete(provider);
 			}
+			for (const provider of this.#resetCredits.keys()) {
+				if (!allowed.has(provider)) this.#resetCredits.delete(provider);
+			}
 		}
 		const evaluated = evaluateUsageResponse(response, config, now);
+		const seenProviders = new Set<string>();
+		const creditsByProvider = new Map<string, UsageResetCredits[]>();
 		for (const report of response.reports) {
 			const provider = report.provider.trim().toLowerCase();
 			if (provider === "") continue;
+			seenProviders.add(provider);
 			const next = evaluated.get(provider);
 			if (next !== undefined && next.length > 0) this.#holds.set(provider, next);
 			else if (report.limits.length > 0) this.#holds.delete(provider);
+			if ((allowed === undefined || allowed.has(provider)) && report.resetCredits !== undefined) {
+				const bucket = creditsByProvider.get(provider) ?? [];
+				bucket.push(report.resetCredits);
+				creditsByProvider.set(provider, bucket);
+			}
+		}
+		for (const provider of seenProviders) {
+			if (allowed !== undefined && !allowed.has(provider)) continue;
+			const bucket = creditsByProvider.get(provider);
+			const merged = bucket === undefined ? undefined : mergeResetCredits(bucket);
+			if (merged !== undefined) this.#resetCredits.set(provider, merged);
+			else this.#resetCredits.delete(provider);
 		}
 		this.#updatedAt = now;
 		this.#lastError = undefined;
 		this.#unreadable = undefined;
 		const opened: ProviderHold[] = [];
 		for (const [provider, causes] of this.#holds) {
-			if (!prevHeld.has(provider)) opened.push({ provider, causes: [...causes] });
+			if (!prevHeld.has(provider)) {
+				const resetCredits = this.#resetCredits.get(provider);
+				opened.push({ provider, causes: [...causes], ...(resetCredits === undefined ? {} : { resetCredits }) });
+			}
 		}
 		const cleared = [...prevHeld].filter((provider) => !this.#holds.has(provider));
 		return { opened, cleared };
@@ -323,6 +364,7 @@ export class ProviderQuotaGate {
 
 	clearAll(): void {
 		this.#holds.clear();
+		this.#resetCredits.clear();
 		this.#lastError = undefined;
 		this.#unreadable = undefined;
 	}
@@ -344,19 +386,29 @@ export class ProviderQuotaGate {
 			};
 		}
 		const causes = this.#holds.get(provider);
-		return causes === undefined || causes.length === 0 ? undefined : { provider, causes: [...causes] };
+		if (causes === undefined || causes.length === 0) return undefined;
+		const resetCredits = this.#resetCredits.get(provider);
+		return { provider, causes: [...causes], ...(resetCredits === undefined ? {} : { resetCredits }) };
 	}
 
 	snapshot(now: number, mode?: QuotaGateMode): QuotaGateSnapshot {
 		this.pruneExpired(now);
 		const held = [...this.#holds.entries()]
 			.sort(([a], [b]) => a.localeCompare(b))
-			.map(([provider, causes]) => ({ provider, causes: [...causes] }));
+			.map(([provider, causes]) => {
+				const resetCredits = this.#resetCredits.get(provider);
+				return { provider, causes: [...causes], ...(resetCredits === undefined ? {} : { resetCredits }) };
+			});
+		const resetCredits =
+			this.#resetCredits.size === 0
+				? undefined
+				: Object.fromEntries([...this.#resetCredits.entries()].sort(([a], [b]) => a.localeCompare(b)));
 		return {
 			updatedAt: this.#updatedAt,
 			...(mode === undefined ? {} : { mode }),
 			...(this.#lastError === undefined ? {} : { lastError: this.#lastError }),
 			held,
+			...(resetCredits === undefined ? {} : { resetCredits }),
 		};
 	}
 }

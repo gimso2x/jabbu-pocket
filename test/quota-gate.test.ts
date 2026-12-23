@@ -22,6 +22,7 @@ import {
 	clearQuotaLift,
 	evaluateUsageResponse,
 	FALLBACK_QUOTA_RELEASE_MS,
+	formatHoldRefusal,
 	type ProviderHold,
 	ProviderQuotaGate,
 	providerOfModel,
@@ -244,6 +245,60 @@ describe("quota-gate", () => {
 				BASE_NOW,
 			);
 			expect(filtered.size).toBe(0);
+		});
+
+		test("tracks, snapshots, restores, clears, and formats resetCredits without blocking or losing old snapshots", () => {
+			const expiry = BASE_NOW + 2 * 86_400_000;
+			const resetAt = BASE_NOW + 3_600_000;
+			const gate = new ProviderQuotaGate();
+			const withCredits: UsageReport = {
+				...report("anthropic", "5h", 0.98, resetAt),
+				resetCredits: { availableCount: 2, redeemableCount: 1, soonestExpiryAt: expiry },
+			};
+			const { opened } = gate.updateFromUsage(usagePayload(withCredits), { holdPct: 95 }, BASE_NOW);
+			expect(opened[0]?.resetCredits).toEqual({ availableCount: 2, redeemableCount: 1, soonestExpiryAt: expiry });
+
+			const snap = gate.snapshot(BASE_NOW, "hold");
+			expect(snap.resetCredits).toEqual({
+				anthropic: { availableCount: 2, redeemableCount: 1, soonestExpiryAt: expiry },
+			});
+			expect(snap.held[0]?.resetCredits).toEqual({ availableCount: 2, redeemableCount: 1, soonestExpiryAt: expiry });
+
+			const restored = new ProviderQuotaGate();
+			restored.restore(snap, BASE_NOW);
+			const hold = restored.checkModel("anthropic/claude-opus-5-5", BASE_NOW);
+			expect(hold?.resetCredits).toEqual({ availableCount: 2, redeemableCount: 1, soonestExpiryAt: expiry });
+			expect(formatHoldRefusal(hold as ProviderHold, "Asia/Seoul")).toContain("저장된 리셋 1/2개 사용 가능");
+			expect(formatHoldRefusal(hold as ProviderHold, "Asia/Seoul")).toContain("만료");
+
+			expect(
+				formatHoldRefusal(
+					{
+						provider: "anthropic",
+						causes: [{ provider: "anthropic", label: "5시간", usedPct: 98, releaseAt: resetAt }],
+						resetCredits: { availableCount: 2, redeemableCount: 0 },
+					},
+					"Asia/Seoul",
+				),
+			).toContain("저장된 리셋 2개(현재 사용 불가)");
+			expect(
+				formatHoldRefusal(
+					{
+						provider: "anthropic",
+						causes: [{ provider: "anthropic", label: "5시간", usedPct: 98, releaseAt: resetAt }],
+					},
+					"Asia/Seoul",
+				),
+			).not.toContain("저장된 리셋");
+
+			// A later report without resetCredits clears the cached inventory.
+			restored.updateFromUsage(
+				usagePayload(report("anthropic", "5h", 0.98, resetAt)),
+				{ holdPct: 95 },
+				BASE_NOW + 1000,
+			);
+			expect(restored.snapshot(BASE_NOW + 1000).resetCredits).toBeUndefined();
+			expect(restored.checkModel("anthropic/claude-opus-5-5", BASE_NOW + 1000)?.resetCredits).toBeUndefined();
 		});
 
 		test("supports provider-specific and wildcard manual lifts with expiry and clear", () => {
@@ -728,6 +783,27 @@ describe("quota-gate", () => {
 			};
 			expect(parsed.held.map((entry) => entry.provider)).toEqual(["anthropic"]);
 			expect(parsed.lifts.some((lift) => lift.provider === "anthropic")).toBe(true);
+
+			const expiry = liveNow + 86_400_000;
+			writeFileSync(
+				quotaGatePath(tmp),
+				JSON.stringify({
+					updatedAt: liveNow,
+					held: savedHolds(liveNow, false),
+					resetCredits: { anthropic: { availableCount: 2, redeemableCount: 1, soonestExpiryAt: expiry } },
+				}),
+				{ mode: 0o600 },
+			);
+			const textRes = await runCliCapture(tmp, ["quota", "status"]);
+			expect(textRes.code).toBe(0);
+			expect(textRes.stdout).toContain(
+				`reset_credits provider=anthropic available=2 redeemable=1 soonest_expiry=${new Date(expiry).toISOString()}\n`,
+			);
+			const jsonRes = await runCliCapture(tmp, ["quota", "status", "--json"]);
+			expect(jsonRes.code).toBe(0);
+			expect(JSON.parse(jsonRes.stdout).resetCredits).toEqual({
+				anthropic: { availableCount: 2, redeemableCount: 1, soonestExpiryAt: expiry },
+			});
 
 			const clearRes = await runCliCapture(tmp, ["quota", "clear", "anthropic"]);
 			expect(clearRes.code).toBe(0);

@@ -154,6 +154,7 @@ export class DaemonQuotaGate {
 						provider: hold.provider,
 						mode: afterCfg.mode ?? "hold",
 						causes: hold.causes.map((cause) => `${cause.label}:${Math.round(cause.usedPct)}%`),
+						...(hold.resetCredits === undefined ? {} : { resetCredits: hold.resetCredits }),
 					});
 				}
 				for (const provider of cleared) {

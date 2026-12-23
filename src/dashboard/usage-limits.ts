@@ -1,11 +1,12 @@
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { isRecord } from "../omp/type-guards";
+import type { UsageResetCredits } from "../omp/usage-json";
 import type { Section } from "../ops/section";
 import { cleanError, sectionCache } from "../ops/section-cache";
 import { collectAgyAccounts, parseAgy, runBounded, type UsageAccount, type UsageRow } from "../ops/usage-limits-agy";
 import { redact } from "../redact";
 import { maskText } from "./trace-transcript";
-import { parseOmp } from "./usage-limits-omp";
+import { parseOmp, parseOmpResetCredits } from "./usage-limits-omp";
 
 export { parseAgy, parseOmp, type UsageAccount, type UsageRow };
 
@@ -21,7 +22,7 @@ const STDOUT_CAP = 1_000_000;
 
 /** `account`: the Antigravity account label from config `agyAccount` (the agy output names none). */
 export type UsageSource = { name: string; account?: string; accounts?: UsageAccount[]; stale?: true } & (
-	| { ok: true; rows: UsageRow[] }
+	| { ok: true; rows: UsageRow[]; resetCredits?: UsageResetCredits }
 	| { ok: false; error: string }
 );
 
@@ -143,7 +144,10 @@ async function readSource(kind: Kind, argv: string[], run: ProcessRunner): Promi
 		return failed("JSON이 아닌 출력");
 	}
 	const rows = parseOmp(parsed);
-	if (typeof rows !== "string") return { name, ok: true, rows };
+	if (typeof rows !== "string") {
+		const resetCredits = parseOmpResetCredits(parsed);
+		return { name, ok: true, rows, ...(resetCredits === undefined ? {} : { resetCredits }) };
+	}
 	return failed((rows === "reports" ? ompEmptyReason(parsed) : undefined) ?? `응답 형식 오류: ${rows}`);
 }
 
