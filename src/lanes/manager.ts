@@ -118,7 +118,7 @@ import { syncLane } from "./sync";
 import { tickLanes } from "./tick-lanes";
 import { buildLanePrompt, buildNotDonePrompt, buildRebasePrompt } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
-import { type ClaimEvidence, defaultGit, type VerifyResult, verifyClaim } from "./verify";
+import { type ClaimEvidence, defaultGit, localReadGit, type VerifyResult, verifyClaim } from "./verify";
 import { resolveWorkerTier } from "./worker-tier";
 import { skipExhaustedWorkerTier } from "./worker-tier-quota";
 import { laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
@@ -748,7 +748,7 @@ export class LaneManager {
 		if (!leftovers.ok) return `claim not recorded: ${leftovers.problem}`;
 		const claimedAt = this.#claimStamp(lane);
 		const claim = { ...claimed, claimedAt };
-		const resolving = resolveClaimSha(claimed, lane.cwd, defaultGit);
+		const resolving = resolveClaimSha(claimed, lane.cwd, localReadGit);
 		const entry = { event: "claim", detail: `${evidence.repo}@${evidence.commit}: ${evidence.summary}` };
 		// A new claim is judged afresh: the last close's scope result and the last claim's leftovers go with it.
 		const patch = {
@@ -789,7 +789,7 @@ export class LaneManager {
 			try {
 				const verify = this.#deps.verify ?? verifyClaim;
 				const { baseSha, baseBranch } = lane.meta;
-				result = await verify(claim, lane.cwd, baseSha, baseBranch, defaultGit);
+				result = await verify(claim, lane.cwd, baseSha, baseBranch, localReadGit);
 			} catch (error) {
 				log.warn("lane_verify_unavailable", { lane: name, error: String(error) });
 				store.patchLane(name, { event: "verify_unavailable", detail: String(error) }, {});

@@ -1,4 +1,5 @@
 import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import { LOCAL_GIT_READ_ARGS, LOCAL_GIT_READ_ENV } from "../git-safe";
 import { gitCommonDir, repoMatchesCommonDir } from "../lanes/repo-match";
 import type { Logger } from "../log";
 import type { ProcessRunner } from "../omp/process-runner-types";
@@ -83,8 +84,11 @@ export class WikiNotes {
 	// ---- git helpers ----
 
 	async #git(dir: string, args: string[]): Promise<string | undefined> {
-		const argv = ["git", "-C", dir, ...args];
-		const result = await this.#run(argv, { timeoutMs: GIT_TIMEOUT_MS, env: dispatchEnv(process.env) });
+		const argv = ["git", ...LOCAL_GIT_READ_ARGS, "-C", dir, ...args];
+		const result = await this.#run(argv, {
+			timeoutMs: GIT_TIMEOUT_MS,
+			env: { ...dispatchEnv(process.env), ...LOCAL_GIT_READ_ENV },
+		});
 		return result.code === 0 ? result.stdout : undefined;
 	}
 

@@ -100,7 +100,7 @@ function resolveLane(db: Database, name: string): Range | Miss {
 export async function readDiff(
 	homeDir: string,
 	subject: DiffSubject,
-	git: GitRunner = gitRunner(GIT_TIMEOUT_MS, DIFF_TOTAL_MAX * 4),
+	git: GitRunner = gitRunner(GIT_TIMEOUT_MS, DIFF_TOTAL_MAX * 4, { localReadOnly: true }),
 ): Promise<DiffAnswer> {
 	const dbPath = join(homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) return { ok: false, error: "no_database" };

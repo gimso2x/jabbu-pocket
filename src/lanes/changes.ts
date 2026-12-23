@@ -12,7 +12,7 @@ import { type GitResult, type GitRunner, gitRunner } from "./verify";
 
 /** Each git call of the computation gets 10 seconds. */
 export const CHANGES_GIT_TIMEOUT_MS = 10_000;
-const changesGit: GitRunner = gitRunner(CHANGES_GIT_TIMEOUT_MS);
+const changesGit: GitRunner = gitRunner(CHANGES_GIT_TIMEOUT_MS, Number.POSITIVE_INFINITY, { localReadOnly: true });
 
 const TOP_MAX = 5;
 const OVERLAP_LANES_MAX = 3;

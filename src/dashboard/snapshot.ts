@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
+import { dispatchEnv } from "../dispatch/omp";
+import { LOCAL_GIT_READ_ARGS, LOCAL_GIT_READ_ENV } from "../git-safe";
 import { heavyRunPaths, readHeavyRunStates } from "../heavy-run";
 import { IpcNoResponse } from "../ipc-errors";
 import { pidAlive } from "../lock";
@@ -309,7 +311,10 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 					...(beat.draining === undefined ? {} : { draining: beat.draining }),
 				};
 			}
-			const head = await run(["git", "-C", repoDir, "rev-parse", "--short", "HEAD"], { timeoutMs: GIT_TIMEOUT_MS });
+			const head = await run(["git", ...LOCAL_GIT_READ_ARGS, "-C", repoDir, "rev-parse", "--short", "HEAD"], {
+				timeoutMs: GIT_TIMEOUT_MS,
+				env: { ...dispatchEnv(process.env), ...LOCAL_GIT_READ_ENV },
+			});
 			const commit = head.stdout.trim();
 			if (head.code === 0 && !head.timedOut && /^[0-9a-f]{4,40}$/.test(commit)) info.commit = commit;
 			const startedAt = info.running ? readLockStartedAt(deps.homeDir) : undefined;

@@ -12,6 +12,7 @@
 - 무결성 검사의 CSS `block`: `.block`·`.blockquote` 같은 선택자를 지운 것을 가드 삭제로 보지 않습니다. HTML·Vue·Svelte 안의 `throw`·`block(...)`·`if (blocked)` 삭제는 전처럼 잡습니다. `block-`가 길게 이어진 줄에서 검사가 수십 초 멈추던 것도 고쳤습니다.
 - 무결성 검사의 주석·템플릿 읽기: 블록 주석 안의 백틱이 템플릿을 열어 뒤의 가드 편집과 옮긴 export를 거부하던 것을 고쳤습니다.
 - 무결성 검사의 파일 삭제 선언: 완료 보고에 적고 지운 파일의 경로에 공백·따옴표가 있어도 선언으로 인정합니다.
+- 로컬 읽기 전용 git 호출(`verify`·`changes`·`review`·`council`·`runtime`·`dashboard`·`repo-match`·`leak-check`·`wiki/notes`)에 `core.fsmonitor=false`·`log.showSignature=false`·`GIT_NO_LAZY_FETCH=1`·`GIT_ALLOW_PROTOCOL=""` 및 `git status` 저장소 `filter.*` 무력화를 적용해 저장소 설정 명령 실행을 막았습니다(원격 `fetch`/`push`/`ls-remote` 경로는 유지).
 - 레인 시작 거부(`launchRefusal`) 시 거부된 첫 행뿐 아니라 대기 중이던 후속 인바운드 행도 함께 `discarded` 처리하고 현재 drain 루프를 중단해 닫힌 레인으로 재시도나 오류가 이어지지 않게 했습니다.
 
 - 재시작 중에 친 `!stop`·`!new`: 재시작을 기다리는 동안 같은 스레드에 `!stop`이나 `!new`를 치면, 재시작 뒤 끊긴 턴을 "이어서 진행합니다"라며 다시 돌리지 않습니다. 원래 메시지는 취소로 닫혀 다음 재시작에서도 되살아나지 않고, `!stop`에는 "멈출 작업이 없습니다" 대신 멈췄다고 답합니다. 다른 스레드의 명령은 세지 않으며, 그런 명령이 없으면 전처럼 끊긴 턴부터 잇습니다.
