@@ -293,7 +293,9 @@ async function checkBeforeMerge(run: PrRun, view: PrView, pinned: string): Promi
 async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
 	const pinned = String(run.state.pushedSha);
-	if (isFrozen(input)) return { kind: "waiting" };
+	// Read again after each await. A `merging` re-entry finishes the merge it began, so a pause no longer stops it.
+	const stopped = (): boolean => isFrozen(input) || (run.state.step === "ci-green" && input.withdrawn?.() === true);
+	if (stopped()) return { kind: "waiting" };
 	const first = await tryViewPr(run);
 	if (!first.ok) return mergeReadFailed(run, first.warn);
 	const { view } = first;
@@ -307,7 +309,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (run.state.step === "ci-green" || run.state.step === "merging") {
 		const stop = await checkBeforeMerge(run, view, pinned);
 		if (stop !== undefined) return stop;
-		if (isFrozen(input)) return { kind: "waiting" }; // frozen during the checks: no `merging`, no `gh pr merge`
+		if (stopped()) return { kind: "waiting" }; // stopped during the checks: no `merging`, no `gh pr merge`
 		if (run.state.step === "ci-green") advance(run, { step: "merging", mergeReadFails: 0 });
 	}
 	const merged = await tool(run, "gh", [

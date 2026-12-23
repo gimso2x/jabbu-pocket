@@ -64,9 +64,8 @@ export interface IntegrityReaders {
 }
 
 /**
- * Collects the lane's diff (from the merge-base with its base branch) and judges the claim text + diff. A base branch that cannot be read is a
- * refusal of its own, and so are code files too large to read (the rest is judged); any other unreadable diff
- * degrades to text-only.
+ * Collects the lane's diff (from the merge-base with its base branch) and judges the claim text + diff. A diff that
+ * cannot be read is a refusal of its own, and so are code files too large to read (the rest is judged).
  */
 export async function integrityRefusalsOf(
 	readers: IntegrityReaders,
@@ -90,9 +89,8 @@ export async function integrityRefusalsOf(
 			));
 		} catch (error) {
 			readers.warn("lane_diff_unavailable", { lane: lane.name, error: String(error) });
-			if (error instanceof LaneDiffUnavailable) {
-				return capRefusals([laneDiffUnavailableRefusal(error), ...classify({ summary: claim.summary, diff: "" })]);
-			}
+			const unavailable = error instanceof LaneDiffUnavailable ? error : new LaneDiffUnavailable(String(error));
+			return capRefusals([laneDiffUnavailableRefusal(unavailable), ...classify({ summary: claim.summary, diff: "" })]);
 		}
 	}
 	const refusals = classify({

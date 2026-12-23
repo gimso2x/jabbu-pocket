@@ -65,7 +65,7 @@ const QUOTED_END = /<<<end-quoted-[^>\n]*>>>/g;
  * (the block is appended after it, after an optional injection-warning line) or, for a block placed first, the text
  * after its last end fence. Text without the quote header is returned unchanged.
  */
-function ownerWords(text: string): string {
+export function ownerWords(text: string): string {
 	const at = text.indexOf(QUOTED_HEADER);
 	if (at < 0) return text;
 	const lines = text.slice(0, at).replace(/\n$/, "").split("\n");
