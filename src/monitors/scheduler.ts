@@ -8,7 +8,7 @@ import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } f
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
 import { commandFailure } from "./command-failure";
-import { type MonitorEventRow, type MonitorRow, toMonitor } from "./ledger";
+import { DISABLED_MARK, type MonitorEventRow, type MonitorRow, toMonitor } from "./ledger";
 import { buildMonitorPrompt, buildProcedureBlocks } from "./procedure-blocks";
 import { runScript, type ScriptTimers } from "./script";
 import { freshEpochIfIdle, SessionRoller } from "./session-roll";
@@ -54,6 +54,8 @@ export interface MonitorSchedulerDeps {
 	frozen?: (() => FreezeState | undefined) | undefined;
 	/** Timers of every script and command run (`runScript`'s seam); real timers when absent. */
 	scriptTimers?: ScriptTimers | undefined;
+	/** True while the daemon drains for a restart: nothing is dispatched or skipped and the button starts nothing. */
+	draining?: (() => boolean) | undefined;
 }
 /** What a click on the 새로고침 button came to. `started`: a manual event is queued (its answer follows as the monitor's post). */
 export type RefreshOutcome =
@@ -96,7 +98,7 @@ export class MonitorScheduler {
 	/** Monotonic clock for the freeze-lift grace age (r50 F6); observes the frozen→unfrozen transition. */
 	readonly #liftClock: FreezeLiftClock;
 	readonly #commands = new Set<AbortController>(); // aborts of the cron commands running now; `stop()` fires them all
-	#guard = new JumpGuardedClock(); // jump-guarded effective now for the script interval gate (r50 F3a)
+	#guard = new JumpGuardedClock(); // time really passed since a check, for the script interval gate (r50 F3a)
 	#stopping = false; // set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one
 	readonly #rolls = new SessionRoller(); // idle-fenced rolls for oversized / failure-streaked sessions (session-roll)
 
@@ -119,8 +121,20 @@ export class MonitorScheduler {
 		this.#stopping = false;
 		const requeued = this.#deps.store.monitors.reconcileDispatched();
 		if (requeued > 0) this.#deps.log.info("monitor_requeued", { count: requeued });
+		this.#discardDisabledPrompts();
 		this.#failInterruptedDispatches();
 		return requeued;
+	}
+
+	/** A prompt never sent for a monitor turned off meanwhile is discarded before the daemon re-sends pending rows. */
+	#discardDisabledPrompts(): void {
+		const { store } = this.#deps;
+		for (const event of store.monitors.listEvents({ stage: "dispatched" })) {
+			if (event.error !== DISABLED_MARK || event.inboundId === null) continue;
+			if (store.getInbound(event.inboundId)?.state !== "pending") continue;
+			store.discard(event.inboundId);
+			store.monitors.skipDisabledDispatch(event.eventId);
+		}
 	}
 
 	/** Fails every dispatched event whose inbound row is `uncertain` or `discarded`; shared by `start()` and each dispatch pass, so a runtime transition never leaves its monitor head-blocked. */
@@ -152,7 +166,7 @@ export class MonitorScheduler {
 		const monitor = store.monitors.getMonitor(monitorId);
 		if (monitor === undefined || !monitor.refreshButton || monitor.trigger.kind === "unsupported")
 			return { kind: "unavailable" };
-		if (this.#stopping) return { kind: "restarting" };
+		if (this.#stopping || this.#deps.draining?.() === true) return { kind: "restarting" };
 		if (!monitor.enabled) return { kind: "disabled" };
 		if (this.#deps.frozen?.() !== undefined) return { kind: "frozen" };
 		const owedHead = store.monitors.owedHeadStage(monitor.id);
@@ -375,13 +389,13 @@ export class MonitorScheduler {
 	}
 
 	#kickScript(monitor: MonitorRow, trigger: { command: string[]; intervalMs: number }, now: number): void {
-		const { effective } = this.#guard.guard(now, this.#deps.clock); // interval gate runs on guarded now (r50 F3a)
-		if (effective < monitor.cursorAt + trigger.intervalMs || this.#scriptsRunning.has(monitor.id) || this.#stopping)
-			return;
+		const { elapsed } = this.#guard.guard(now, this.#deps.clock);
+		if (this.#scriptsRunning.has(monitor.id) || this.#stopping) return;
+		if (elapsed.since(monitor.cursorAt) < trigger.intervalMs) return; // judged in time that really passed (r50 F3a)
 		if (this.#scriptsRunning.size >= MAX_MONITOR_SCRIPTS) return; // global cap: the due check waits for the next tick
 		const { store, log } = this.#deps;
 		// The cursor moves before the run, so a crash mid-check never causes an immediate rerun.
-		store.monitors.setCursor(monitor.id, effective, monitor.cursorAt);
+		store.monitors.setCursor(monitor.id, now, monitor.cursorAt);
 		this.#scriptsRunning.add(monitor.id);
 		const controller = new AbortController();
 		this.#commands.add(controller);
@@ -400,7 +414,7 @@ export class MonitorScheduler {
 					// The cursor moved before the run, so it is restored here (CAS on this run's start time), else the
 					// interval gate would refuse the re-run for a full interval. A crash mid-check never reaches this line.
 					if (result.aborted === true || this.#stopping) {
-						store.monitors.setCursor(monitor.id, monitor.cursorAt, effective);
+						store.monitors.setCursor(monitor.id, monitor.cursorAt, now);
 						log.info("monitor_script_aborted", { monitor: monitor.id, exit: result.exitCode });
 						return;
 					}
@@ -463,8 +477,8 @@ export class MonitorScheduler {
 	#dispatchReady(): number {
 		// Stopping: a tick may still claim (the event stays admitted for the next boot), but nothing is marked dispatched
 		// or routed once shutdown has begun, else `idle()` is defeated by a turn that never runs and the owner sees a
-		// `monitor_dispatch` for a fire that never ran.
-		if (this.#stopping) return 0;
+		// `monitor_dispatch` for a fire that never ran. Draining: what waits runs after the restart.
+		if (this.#stopping || this.#deps.draining?.() === true) return 0;
 		let dispatched = 0;
 		for (let pass = this.#dispatchPass(0); ; pass = this.#dispatchPass(pass.verbatimSettled)) {
 			dispatched += pass.dispatched;

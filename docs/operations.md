@@ -207,7 +207,7 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
   bash -lc 'cd ~/opt/jabbu && bun src/main.ts drain --wait --timeout 60 && systemctl --user restart jabbu'
 ```
 
-- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사를 하지 않습니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
+- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사를 하지 않습니다. 줄 서 있던 모니터 실행(cron `command` 포함)은 남겨 두었다가 재시작 뒤 한 번 돌고, 🔄 새로고침 버튼은 재시작 중이라고 답합니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
 - 진행 중 턴·실행 중 호스트 도구(승인 대기·업로드·dispatch)·대기 중 승인이 모두 0이면 `drain --wait`가 0으로 끝납니다. 시간 초과(기본 60분)면 drain을 풀고 1로 끝나므로 위 명령은 재시작하지 않습니다. SIGINT·SIGTERM·SIGHUP을 받아도 drain을 풀고 128+신호 번호로 끝납니다.
   - `drain --cancel`로 풀면 쌓인 pending 메시지를 바로 처리합니다. drain 중에는 멈춘 대기 메시지 재시도 스윕도 쉬어, 일부러 붙잡아 둔 메시지가 자가보고로 잘못 알려지지 않습니다.
   - drain 중 `작업: …` 레인 요청은 시작하지 않고 '재시작이 끝난 뒤 같은 메시지를 다시 보내 주세요'로 답하며, `jabbu-pocket status`·`!status`에 `재시작 대기(drain) 중 · 진행 턴 N · 호스트 도구 N · 승인 대기 N`이 보입니다.
@@ -259,6 +259,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
   - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `agyAccounts`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `council`, `presets`, 그리고
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`·`channels.discord.idleThreadArchive`(보관은 다음 점검부터).
   - `dispatchHosts`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
+  - `presets`에서 대화가 쓰는 프리셋(채널에서 물려받은 것 포함)의 `ompProfile`·`ompConfigOverlay` 경로가 바뀌거나 프리셋이 없어지면 그 대화의 omp 자식을 새로 띄웁니다. 도는 턴은 끊지 않고 끝난 뒤에 바꿉니다. 다른 대화의 자식은 그대로이고, 같은 경로의 overlay 내용만 고친 것은 알아채지 못합니다.
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
   - 키: `channels`(위 네 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `standbyOmp`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.
   - `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
