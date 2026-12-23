@@ -748,8 +748,9 @@ export class ApprovalBroker {
 			ended = result;
 			enqueue(result);
 		};
-		// A `noAutoPick` card must end before omp's own timer picks the defaults: the time the post took comes out.
-		const held = origin.noAutoPick === true ? this.#clock.now() - posting : 0;
+		// A card with omp's deadline must end before omp's own timer, which picks the defaults and drops the answers given
+		// so far: the time the post took comes out.
+		const held = origin.noAutoPick === true || card.timeoutMs !== undefined ? this.#clock.now() - posting : 0;
 		const timer = this.#timers.set(() => end({ kind: "timeout" }), Math.max(timeoutMs - held, 0));
 		const onAbort = () => end({ kind: "cancelled" });
 		signal?.addEventListener("abort", onAbort, { once: true });
