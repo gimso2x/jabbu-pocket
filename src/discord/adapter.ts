@@ -39,10 +39,12 @@ import {
 	oneLine,
 	progressLine,
 	STATUS_MIN_INTERVAL_MS,
+	withoutRedeliveredMark,
 } from "../channel/text";
 import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, IngestOutcome } from "../channel/types";
 import type { TurnProgress } from "../core/mailbox";
 import {
+	isCommandText,
 	isOwner,
 	normalizeInbound,
 	normalizePeerInbound,
@@ -52,7 +54,7 @@ import {
 	threadRefOf,
 } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
-import { isHomeCommand, parseCommand, TAKES_ARG } from "../core/types";
+import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { DiscordAdapterOptions } from "./adapter-options";
@@ -75,7 +77,7 @@ import { lookupPostedMessage } from "./history-match";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction, SEEN_INTERACTIONS_MAX } from "./interaction-ack";
-import { type DiscordParts, renderDiscordMessages } from "./messages";
+import { type DiscordPart, renderDiscordMessages } from "./messages";
 import { capQuoted, chunkPlain } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, peerText } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
@@ -442,20 +444,27 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** An owner message the daemon puts in, fed through the live path as the owner's own message. */
 	async ingestOwner(input: OwnerIngest): Promise<IngestOutcome> {
 		const botUserId = await this.#ready;
-		// `kind` is the daemon's guess (`ch` for a thread ref); a Discord DM is told by its channel having no server.
-		const conversation = input.kind === "ch" ? await this.#port.channelInfo(input.conversationId) : undefined;
+		const where = { id: input.messageId, channel_id: input.conversationId };
+		// `kind` is the caller's guess (`ch` for a thread ref, whatever an inject was given); the channel itself tells a DM.
+		// A DM whose lookup fails for the moment is taken at the caller's word, as an unknown (404) one is.
+		const conversation = await this.#port.channelInfo(input.conversationId).catch((err: unknown) => {
+			if (input.kind === "ch") throw err;
+			this.#log.warn("inject_dm_unverified", { channel: input.conversationId, error: errorText(err) });
+			return undefined;
+		});
 		// A `ch` lookup that fails is not a DM: dropping it beats taking a server channel's inject for one.
-		if (input.kind === "ch" && conversation === undefined)
-			return this.#drop({ id: input.messageId, channel_id: input.conversationId }, "channel_lookup_failed");
+		if (input.kind === "ch" && conversation === undefined) return this.#drop(where, "channel_lookup_failed");
 		const inChannel = conversation?.guildId !== undefined;
-		if (input.kind === "dm" || !inChannel) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
+		// A server channel named as a DM is refused: remembered as one, its threads would be answered in the channel body.
+		if (input.kind === "dm" && inChannel) return this.#drop(where, "not_a_dm");
+		if (!inChannel) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
 		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
 			{
 				id: input.messageId,
 				channel_id: dest.channelId,
 				...(dest.messageReference ? { message_reference: { message_id: dest.messageReference.messageId } } : {}),
-				guild_id: inChannel ? conversation?.guildId : undefined,
+				guild_id: conversation?.guildId,
 				author: { id: this.#owner },
 				content: `${inChannel && botUserId !== undefined ? `<@${botUserId}> ` : ""}${input.text}`,
 				type: 0,
@@ -635,7 +644,6 @@ export class DiscordAdapter implements ChannelAdapter {
 			const editedMs = Date.parse(editedAt);
 			if (Number.isNaN(editedMs)) return drop("edit_partial");
 			if (editedMs - snowflakeTime(event.id) > EDIT_WINDOW_MS) return drop("edit_too_late");
-			if (parseCommand(content) !== undefined) return drop("edit_command");
 			await this.#processMessage(event, [], false, undefined, editedAt);
 		});
 	}
@@ -681,7 +689,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (event.author.id === botUserId) return this.#drop(event, "bot_message");
 		// A peer is told by its id, whatever the bot flag says.
 		const peer = this.#peerBots.find((p) => p.userId === event.author.id);
-		if (peer !== undefined) return this.#processPeerMessage(event, botUserId, peer, fromBackfill);
+		if (peer !== undefined) return this.#processPeerMessage(event, botUserId, peer, fromBackfill, onThread);
 		if (event.author.bot === true) return this.#drop(event, "bot_message");
 		// The owner gate comes before any lookup, so a stranger's message costs no API call.
 		if (!isOwner(event.author.id, this.#owner)) return this.#drop(event, "not_owner");
@@ -716,19 +724,39 @@ export class DiscordAdapter implements ChannelAdapter {
 		// One thread's intake runs in arrival order (an edit never overtakes its original, a reply never records before its root).
 		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
+		// An inline-reply channel's body is one session: its roots also run one after another, commands included (a `!stop`
+		// passing the post before it would stop nothing). Taken inside the root's own turn, so an edit still follows its original.
+		const inOrder = <T>(work: () => Promise<T>): Promise<T> =>
+			!dm &&
+			threadId === undefined &&
+			this.#inline.sharesSession(conversationId, event.id, this.#withoutMention(event.content, botUserId))
+				? this.#chain(this.#chains, threadRefOf(conversationId, TOP_LEVEL_TS), work)
+				: work();
 		const recorded = () => this.#core.hasInbound?.(threadRefOf(conversationId, event.id)) === true;
 		return this.#chain(this.#chains, intakeKey, () =>
-			this.#processMessagePlaced(
-				event,
-				quoted,
-				injected,
-				onThread,
-				// Inside the chain, like the edit checks below it: a row the owner edited meanwhile goes the edit way.
-				fromBackfill ? backfillEditAt(event, recorded()) : editedAt,
-				{ conversationId, threadId, dm, botUserId },
-				fromBackfill && isUnrecordedBackfillEdit(event, recorded()),
+			inOrder(() =>
+				this.#processMessagePlaced(
+					event,
+					quoted,
+					injected,
+					onThread,
+					// Inside the chain, like the edit checks below it: a row the owner edited meanwhile goes the edit way.
+					fromBackfill ? backfillEditAt(event, recorded()) : editedAt,
+					{ conversationId, threadId, dm, botUserId },
+					fromBackfill && isUnrecordedBackfillEdit(event, recorded()),
+				),
 			),
 		);
+	}
+	/** The ways a server message names this bot; its managed role (`<@&role>`, what the @ autocomplete often picks) counts. */
+	#mentionTokens(botUserId: string): string[] {
+		return [`<@${botUserId}>`, `<@!${botUserId}>`, ...this.#roleTokensOf(botUserId)];
+	}
+	/** A server message's text without this bot's mentions. */
+	#withoutMention(content: string, botUserId: string): string {
+		return this.#mentionTokens(botUserId)
+			.reduce((text, token) => text.split(token).join(" "), content)
+			.trim();
 	}
 	/** The rest of `#processMessage` once the thread is known, run serialized per thread ref (see there). */
 	async #processMessagePlaced(
@@ -747,23 +775,19 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (this.#core.hasInbound?.(original) !== true) return this.#drop(event, "edit_no_original");
 			// A command is never run again: an original that was one stays one, whatever it was fixed into.
 			const originalText = this.#core.inboundText?.(original);
-			if (originalText !== undefined && parseCommand(originalText) !== undefined)
-				return this.#drop(event, "edit_command");
+			if (originalText !== undefined && isCommandText(originalText)) return this.#drop(event, "edit_command");
 		}
 		const spot: MessageSpot = { channelId: event.channel_id, messageId: event.id };
 		let text = event.content;
 		if (!dm) {
-			// The bot's managed role (`<@&role>`, what the @ autocomplete often picks) counts as a mention of the bot.
-			const tokens = [`<@${botUserId}>`, `<@!${botUserId}>`, ...this.#roleTokensOf(botUserId)];
 			const repliesToBot = !refMismatch(event) && event.referenced_message?.author?.id === botUserId;
 			// A pinging reply lists its target under `mentions`: for a reply to this bot only a mention in the text counts.
 			const mentioned =
-				tokens.some((token) => text.includes(token)) ||
+				this.#mentionTokens(botUserId).some((token) => text.includes(token)) ||
 				(!repliesToBot && (event.mentions?.some((user) => user.id === botUserId) ?? false));
-			for (const token of tokens) text = text.split(token).join(" ");
-			text = text.trim();
+			text = this.#withoutMention(text, botUserId);
 			// The original of this edited backfill row was never received: a command in it is dropped whole, not run as a new one.
-			if (unrecordedEdit && parseCommand(text) !== undefined) return this.#drop(event, "edit_command");
+			if (unrecordedEdit && isCommandText(text)) return this.#drop(event, "edit_command");
 			const cardReply =
 				editedAt === undefined
 					? await this.#processCardReply(event, conversationId, threadId, text, spot, injected)
@@ -791,13 +815,14 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (!addressed && editedAt === undefined) return this.#drop(event, "not_addressed");
 		} else {
 			// Same as the server path: the whole message is dropped on purpose, as its original was never received.
-			if (unrecordedEdit && parseCommand(text) !== undefined) return this.#drop(event, "edit_command");
+			if (unrecordedEdit && isCommandText(text)) return this.#drop(event, "edit_command");
 			const cardReply =
 				editedAt === undefined
 					? await this.#processCardReply(event, conversationId, undefined, text, spot, injected)
 					: undefined;
 			if (cardReply !== undefined) return cardReply;
 		}
+		if (editedAt !== undefined && isCommandText(text)) return this.#drop(event, "edit_command");
 		if (editedAt !== undefined)
 			return this.#recordEdit(event, text, { conversationId, threadId, dm, botUserId }, spot, editedAt);
 		const mismatched = refMismatch(event);
@@ -820,12 +845,16 @@ export class DiscordAdapter implements ChannelAdapter {
 			channelType: dm ? "im" : "channel",
 			platform: "discord" as const,
 		};
+		// A command is judged and run on the owner's words alone: a note after them would become its argument or hide an
+		// argless one. No files are fetched for it; only `!followup` keeps them, as its instruction's material.
+		const takesFiles = !isCommandText(text) || parseCommand(text)?.kind === "followup";
+		const bodyNotes = takesFiles ? forwardNote : [];
 		// The owner gate and addressing are settled above, before any download; the placeholder stands in for the notes.
 		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
 			...args,
 			log: this.#log,
-			text: [files.length > 0 && text.trim() === "" ? "[file]" : text, ...forwardNote]
+			text: [files.length > 0 && text.trim() === "" ? "[file]" : text, ...bodyNotes]
 				.filter((line) => line.trim() !== "")
 				.join("\n"),
 		});
@@ -839,14 +868,9 @@ export class DiscordAdapter implements ChannelAdapter {
 			await this.#startThread(conversationId, event, text.trim() === "" ? (forwarded[0] ?? "") : text);
 			onThread?.();
 		}
-		// An argless command (`!stop`, `!status`, `!home`, …) would break with notes appended: no files fetched or noted.
-		const command = parseCommand(inbound.text);
-		const argless =
-			(command !== undefined && (command.kind === "removed" || !TAKES_ARG.has(command.kind))) ||
-			isHomeCommand(inbound.text);
-		if (!argless && (opensThread || files.length > 0)) {
+		if (takesFiles && (opensThread || files.length > 0)) {
 			const notes = files.length === 0 ? [] : await collectDiscordAttachments(this.#attachments, event, files);
-			const body = [text.trim(), ...forwardNote, ...notes].filter((line) => line !== "").join("\n");
+			const body = [text.trim(), ...bodyNotes, ...notes].filter((line) => line !== "").join("\n");
 			const final = normalizeInbound({
 				...args,
 				log: this.#log,
@@ -917,6 +941,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		botUserId: string,
 		peer: { userId: string; name: string },
 		fromBackfill = false,
+		onThread?: () => void,
 	): Promise<IngestOutcome> {
 		const drop = (reason: string): IngestOutcome => this.#drop(event, reason, peer.userId);
 		if (event.guild_id === undefined) return drop("peer_dm");
@@ -969,6 +994,7 @@ export class DiscordAdapter implements ChannelAdapter {
 					// A live post whose thread is rate limited is read again by the recovery its failure triggers.
 					if (!fromBackfill) seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id);
 					await this.#startThread(conversationId, event, text, false);
+					onThread?.();
 				}
 			} catch (err) {
 				if (err instanceof DiscordRateLimitedError) throw err;
@@ -1300,15 +1326,22 @@ export class DiscordAdapter implements ChannelAdapter {
 				},
 			};
 		};
-		let parts: DiscordParts, destination: Destination | undefined;
+		let parts: DiscordPart[], destination: Destination | undefined;
 		try {
 			// Mention tokens in the port's syntax, then thread-link tokens.
 			const links = /\{\{thread-link:([0-9]+):([0-9]+)\}\}/g;
-			const body = await resolveThreadLinks(renderMentions(delivery.body, this.#port), links, this.#log, (id, root) =>
+			const linked = await resolveThreadLinks(renderMentions(delivery.body, this.#port), links, this.#log, (id, root) =>
 				this.#port.permalink({ platform: "discord", conversationId: id, messageId: root, threadId: root }),
 			);
-			parts = renderDiscordMessages(body, delivery.redelivered, footer);
-			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
+			const rendered = renderDiscordMessages(linked.body, delivery.redelivered, footer, sent);
+			// Links go in after the split, so a lookup that fails on a resume cannot move a part's boundaries.
+			const fillEmbeds = (embeds: DiscordEmbed[]): DiscordEmbed[] =>
+				JSON.parse(JSON.stringify(embeds), (_, value) => (typeof value === "string" ? linked.fill(value) : value));
+			parts = rendered.map(({ content, embeds }) => ({
+				content: linked.fill(content),
+				...(embeds === undefined ? {} : { embeds: fillEmbeds(embeds) }),
+			}));
+			const issues = rendered.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
 			// A resume past every re-rendered part is held, never confirmed; every part already out confirms (no endless hold).
 			if (sent > parts.length)
@@ -1316,7 +1349,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (sent === parts.length && parts.length > 0) return { kind: "sent", parts: parts.length };
 			// A known thread Discord no longer has is deleted (a restart lost the tombstone): fail before `destination()` replies in the parent.
 			if (!topLevel) await throwIfThreadDeleted(this.#port, this.#core, target, delivery.originKey);
-			if (!topLevel) await this.#peerThread(delivery, target, body);
+			if (!topLevel) await this.#peerThread(delivery, target, linked.fill(linked.body));
 			destination = topLevel ? undefined : await this.#port.destination(target.channel, target.threadTs);
 		} catch (err) {
 			// Definitive only when nothing is out yet and Discord said so (4xx): a 5xx, or a resume with parts posted, holds.
@@ -1357,9 +1390,11 @@ export class DiscordAdapter implements ChannelAdapter {
 						replyTo,
 					);
 					if (failed.outcome === "ambiguous") {
+						// An earlier part may have gone out under the redelivered mark of its own resume: compare without the mark.
+						const content = withoutRedeliveredMark(part.content);
 						let priorSameContent = 0;
 						for (let earlier = 0; earlier < sent; earlier++) {
-							if (parts[earlier]?.content === part.content) priorSameContent += 1;
+							if (withoutRedeliveredMark(parts[earlier]?.content ?? "") === content) priorSameContent += 1;
 						}
 						failed.attempt = {
 							channelId,
