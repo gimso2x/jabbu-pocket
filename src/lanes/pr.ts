@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
+import { NO_REPLACE_ENV } from "../git-safe";
 import { buildChildEnv } from "../omp/env";
 import { branchProblem } from "../ref-safety";
 import type { LaneExternalPr } from "../store/lane-meta";
@@ -62,7 +63,10 @@ function spawnRunner(program: string): ProcRunner {
 		if (signal.aborted) throw new Error(`${program} aborted`);
 		const result = await runTreeProc([program, ...argv], {
 			cwd,
-			env: buildChildEnv({ GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", LC_ALL: "C" }, envWithoutGit()),
+			env: buildChildEnv(
+				{ ...NO_REPLACE_ENV, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", LC_ALL: "C" },
+				envWithoutGit(),
+			),
 			signal,
 			timeoutMs: PR_TIMEOUT_MS,
 			program,

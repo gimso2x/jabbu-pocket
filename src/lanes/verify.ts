@@ -5,6 +5,7 @@ import {
 	extractGitStatusRepoDir,
 	LOCAL_GIT_READ_ARGS,
 	LOCAL_GIT_READ_ENV,
+	NO_REPLACE_ENV,
 	parseRepoFilterOverrides,
 	STATUS_FILTER_CONFIG_PATTERN,
 } from "../git-safe";
@@ -44,7 +45,13 @@ export const COMMIT_ARG = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 function gitEnv(localReadOnly = false): Record<string, string> {
 	const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
 	return buildChildEnv(
-		{ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...(localReadOnly ? LOCAL_GIT_READ_ENV : {}) },
+		{
+			...NO_REPLACE_ENV,
+			GIT_OPTIONAL_LOCKS: "0",
+			GIT_TERMINAL_PROMPT: "0",
+			LC_ALL: "C",
+			...(localReadOnly ? LOCAL_GIT_READ_ENV : {}),
+		},
 		inherited,
 	);
 }

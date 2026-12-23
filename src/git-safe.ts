@@ -7,8 +7,15 @@
 
 export const LOCAL_GIT_READ_ARGS = ["-c", "core.fsmonitor=false", "-c", "log.showSignature=false"] as const;
 
+/**
+ * A `git replace` ref shows one object as another, while a push still sends the real one: every git the core runs (or
+ * starts through a check or gh) reads real objects. Not set for the lane workers.
+ */
+export const NO_REPLACE_ENV: Readonly<Record<string, string>> = { GIT_NO_REPLACE_OBJECTS: "1" };
+
 /** OCI git 2.43 ignores `GIT_NO_LAZY_FETCH`; empty `GIT_ALLOW_PROTOCOL` blocks fetches on older git too. */
 export const LOCAL_GIT_READ_ENV: Readonly<Record<string, string>> = {
+	...NO_REPLACE_ENV,
 	GIT_NO_LAZY_FETCH: "1",
 	GIT_ALLOW_PROTOCOL: "",
 };
