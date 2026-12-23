@@ -180,3 +180,46 @@ describe("버전·인코딩 쿼리가 붙은 게이트웨이 주소", () => {
 	});
 });
 
+describe("한 소켓에 반복해서 오는 HELLO", () => {
+	test("READY 전의 두 번째 HELLO는 다시 Identify하지 않고 기존 타이머를 그대로 둔다", async () => {
+		const { conns, reconnects, timers, until, send, settle, start } = boot();
+		start();
+		await until(() => conns[0]?.ops.includes(2) === true);
+		expect(timers.delays()).toEqual([30_000, INTERVAL * 0.25]);
+		timers.advance(20_000);
+		send(0, hello(400_000));
+		await settle(0);
+		expect(conns[0]?.ops).toEqual([2, 1]);
+		expect(timers.delays()).toEqual([30_000, INTERVAL * 0.25]);
+		timers.advance(10_000);
+		expect(reconnects).toEqual(["ready timeout"]);
+	});
+
+	test("READY 뒤의 HELLO는 아무것도 다시 보내지 않고 대기 시간도 새로 걸지 않는다", async () => {
+		const { conns, readies, timers, until, send, ready, settle, start } = boot();
+		start();
+		await until(() => conns[0]?.ops.includes(2) === true);
+		ready(0);
+		await until(() => readies.length === 1);
+		send(0, hello(INTERVAL));
+		await settle(0);
+		expect(conns[0]?.ops).toEqual([2, 1]);
+		expect(timers.delays()).toEqual([INTERVAL * 0.25]);
+	});
+
+	test("다시 연결한 새 소켓의 첫 HELLO에는 Resume이나 Identify를 정상으로 보낸다", async () => {
+		const { conns, readies, timers, until, ready, start } = boot();
+		start();
+		await until(() => conns[0]?.ops.includes(2) === true);
+		ready(0);
+		await until(() => readies.length === 1);
+		conns[0]?.ws.close(4000);
+		await until(() => timers.delays().includes(100));
+		timers.advance(100);
+		await until(() => conns[1]?.ops.includes(6) === true);
+		conns[1]?.ws.close(4009);
+		await until(() => timers.delays().includes(200));
+		timers.advance(200);
+		await until(() => conns[2]?.ops.includes(2) === true);
+	});
+});
