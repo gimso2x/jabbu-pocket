@@ -65,6 +65,7 @@ export type RefreshOutcome =
 	| { kind: "retrying" }
 	| { kind: "frozen" }
 	| { kind: "suppressed" }
+	| { kind: "changed" }
 	| { kind: "unmet"; exitCode: number }
 	| { kind: "check_failed"; reason: string };
 
@@ -142,8 +143,8 @@ export class MonitorScheduler {
 
 	/**
 	 * The 새로고침 button: fires `monitorId` by hand with `JABBU_MONITOR_REFRESH=1` — the manual event `monitors test`
-	 * makes, so overlap, edge and `suppressUnchanged` never hold it back. A script trigger runs its check here (its
-	 * stdout is the payload, as in `monitors test`); a cron command runs at dispatch, told by the event's `refresh`.
+	 * makes, so overlap, edge and `suppressUnchanged` never hold it back. A script trigger runs its check here and applies
+	 * it with `recordManualCheck`, as `monitors test` does; a cron command runs at dispatch, told by the event's `refresh`.
 	 * Refused while the monitor still owes an event or its check runs (the owner is told it is already running).
 	 */
 	async refresh(monitorId: string): Promise<RefreshOutcome> {
@@ -157,8 +158,7 @@ export class MonitorScheduler {
 		const owedHead = store.monitors.owedHeadStage(monitor.id);
 		if (owedHead === "failed") return { kind: "retrying" };
 		if (this.#scriptsRunning.has(monitor.id) || owedHead !== undefined) return { kind: "busy" };
-		let payload: string | undefined;
-		let scriptHash: string | undefined;
+		let event: MonitorEventRow;
 		if (monitor.trigger.kind === "script") {
 			this.#scriptsRunning.add(monitor.id);
 			const controller = new AbortController();
@@ -175,26 +175,39 @@ export class MonitorScheduler {
 				});
 				// Cut off by shutdown: the owner clicks again once the daemon is back; nothing to log or report as a failure.
 				if (result.aborted === true || this.#stopping) return { kind: "restarting" };
-				if (!result.fired) {
-					// A clean non-zero exit is the check saying "condition not met" (as in `#kickScript`), not a failure.
-					if (result.exitCode !== null && !result.timedOut && result.error === undefined)
-						return { kind: "unmet", exitCode: result.exitCode };
+				// Frozen while it ran: its event would be skipped unseen, so nothing is recorded and the edge stays armed.
+				if (this.#deps.frozen?.() !== undefined) return { kind: "frozen" };
+				// A clean non-zero exit is the check saying "condition not met" (as in `#kickScript`), not a failure.
+				const unmet = !result.fired && result.exitCode !== null && !result.timedOut && result.error === undefined;
+				if (!result.fired && !unmet) {
 					const reason = result.error ?? (result.timedOut ? "timed out" : "killed before exiting");
 					log.warn("monitor_refresh_check_failed", { monitor: monitor.id, reason });
 					return { kind: "check_failed", reason };
 				}
-				if (result.wakeOff) return { kind: "suppressed" };
-				payload = result.stdout;
-				scriptHash = result.outputHash;
+				// `refreshButton` is verbatim only, and an empty verbatim payload is never posted.
+				const empty = result.stdout.trim() === "" ? "empty" : undefined;
+				const recorded = store.monitors.recordManualCheck({
+					ran: monitor,
+					outcome: unmet ? "unmet" : "met",
+					payload: result.stdout,
+					hash: result.outputHash,
+					refresh: true,
+					unseen: result.wakeOff ? "wake_gate" : empty,
+				});
+				if (recorded.status === "changed") {
+					const current = store.monitors.getMonitor(monitor.id);
+					log.info("monitor_refresh_dropped", { monitor: monitor.id });
+					if (current === undefined) return { kind: "unavailable" };
+					return { kind: current.enabled ? "changed" : "disabled" };
+				}
+				if (unmet) return { kind: "unmet", exitCode: result.exitCode as number };
+				if (recorded.status === "quiet") return { kind: "suppressed" };
+				event = recorded.event;
 			} finally {
 				this.#commands.delete(controller);
 				this.#scriptsRunning.delete(monitor.id);
 			}
-		}
-		const event = store.monitors.admitManual(monitor.id, payload, {
-			refresh: true,
-			...(scriptHash === undefined ? {} : { scriptHash }),
-		});
+		} else event = store.monitors.admitManual(monitor.id, undefined, { refresh: true });
 		log.info("monitor_refresh", { monitor: monitor.id, event: event.eventId });
 		this.kick();
 		return { kind: "started" };

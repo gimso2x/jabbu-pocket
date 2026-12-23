@@ -133,6 +133,9 @@ export type ClaimResult =
 	| { status: "admitted" | "skipped_overlap"; event: MonitorEventRow; overlapSkipped: boolean }
 	| { status: "duplicate" | "missing" | "disabled" };
 
+/** What became of a manual script check: dropped as `changed`, recorded without an event (`quiet`), or queued. */
+type ManualCheckResult = { status: "changed" } | { status: "quiet" } | { status: "admitted"; event: MonitorEventRow };
+
 export const MONITOR_SCHEMA = `
 CREATE TABLE IF NOT EXISTS monitors (
 	id TEXT PRIMARY KEY,
@@ -781,28 +784,53 @@ export class MonitorLedger implements MonitorSettlement {
 	}
 
 	/**
-	 * Manual fire (`monitors test`, or the 새로고침 button with `refresh`): never skipped by overlap and never collides
-	 * with a real slot. A refreshed script check passes `scriptHash`, its output's hash: the event and the "met, this
-	 * output seen" state are one transaction (as `recordScriptCheck` writes them), so the next scheduled check of the
-	 * same output is `no_change` for `suppressUnchanged` and not a new edge for `fire: "edge"`.
+	 * Applies the script check behind a manual fire (`monitors test`, the 새로고침 button) under `recordScriptCheck`'s
+	 * rules, in one transaction: `changed` drops the result when the monitor was removed, turned on or off, or given
+	 * another trigger while the script ran (`ran` is the row read before it); a definitive check ends the check error
+	 * streak and stores its state and hash, so an unmet one re-arms the edge and a met one is not repeated by the next
+	 * scheduled check. The event itself is manual, so overlap, edge and `suppressUnchanged` never hold it back.
 	 */
-	admitManual(
-		monitorId: string,
-		payload?: string,
-		options: { refresh?: boolean; scriptHash?: string } = {},
-	): MonitorEventRow {
-		return this.#db.transaction((): MonitorEventRow => {
-			for (let slotAt = this.#clock.now(); ; slotAt += 1) {
-				const claim = this.claimSlot({ monitorId, slotAt, payload, manual: true, refresh: options.refresh ?? false });
-				if (claim.status === "missing") throw new Error(`monitor not found: ${monitorId}`);
-				if (!("event" in claim)) continue;
-				if (options.scriptHash !== undefined)
-					this.#db
-						.query("UPDATE monitors SET last_script_state = 'met', last_output_hash = ? WHERE id = ?")
-						.run(options.scriptHash, monitorId);
-				return claim.event;
-			}
+	recordManualCheck(input: {
+		ran: MonitorRow;
+		outcome: ScriptState;
+		payload?: string | undefined;
+		hash?: string | undefined;
+		refresh?: boolean;
+		/**
+		 * Why a met check does not reach the owner: `empty` printed nothing to post, `wake_gate` asked for silence, `frozen`
+		 * queues an event the daemon will skip. The last two leave the edge armed, as a skipped scheduled check does.
+		 */
+		unseen?: "empty" | "wake_gate" | "frozen" | undefined;
+	}): ManualCheckResult {
+		return this.#db.transaction((): ManualCheckResult => {
+			const { ran, outcome, unseen } = input;
+			const monitor = this.getMonitor(ran.id);
+			if (
+				monitor?.trigger.kind !== "script" ||
+				monitor.enabled !== ran.enabled ||
+				JSON.stringify(monitor.trigger) !== JSON.stringify(ran.trigger)
+			)
+				return { status: "changed" };
+			this.clearCheckError(monitor.id);
+			const { fire = "edge" } = monitor.trigger;
+			const edgeKept = unseen === "frozen" || (unseen === "wake_gate" && fire === "edge");
+			if (outcome === "unmet" || !edgeKept)
+				this.#db
+					.query("UPDATE monitors SET last_script_state = ?, last_output_hash = ? WHERE id = ?")
+					.run(outcome, outcome === "unmet" ? null : (input.hash ?? null), monitor.id);
+			if (outcome === "unmet" || unseen === "empty" || unseen === "wake_gate") return { status: "quiet" };
+			const event = this.admitManual(monitor.id, input.payload, { refresh: input.refresh ?? false });
+			return { status: "admitted", event };
 		})();
+	}
+
+	/** Manual fire (`monitors test`, or the 새로고침 button with `refresh`): never skipped by overlap and never collides with a real slot. */
+	admitManual(monitorId: string, payload?: string, options: { refresh?: boolean } = {}): MonitorEventRow {
+		for (let slotAt = this.#clock.now(); ; slotAt += 1) {
+			const claim = this.claimSlot({ monitorId, slotAt, payload, manual: true, refresh: options.refresh ?? false });
+			if (claim.status === "missing") throw new Error(`monitor not found: ${monitorId}`);
+			if ("event" in claim) return claim.event;
+		}
 	}
 
 	listSlots(monitorId: string): Array<{ slotAt: number; state: "claimed" | "skipped"; reason: string | null }> {

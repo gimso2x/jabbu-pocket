@@ -5,6 +5,7 @@ import { oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig } from "../config";
 import {
 	describeMonitorTrigger,
+	type MonitorEventRow,
 	type MonitorLedger,
 	type MonitorRow,
 	monitorOptionSuffixes,
@@ -155,7 +156,10 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 			process.stderr.write(`monitors test: ${row.name}: 지원하지 않는 트리거라 실행할 수 없습니다\n`);
 			return 1;
 		}
-		let payload: string | undefined;
+		// Read when the event is made: a script can run long enough for a freeze to start or end.
+		const isFrozen = () => readFreeze(homeDir) !== undefined;
+		let frozen: boolean;
+		let event: MonitorEventRow;
 		if (row.trigger.kind === "script") {
 			const result = await runScript(row.trigger.command, {
 				scriptsRoot,
@@ -163,6 +167,23 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 				monitorId: row.id,
 				homeDir,
 			});
+			const unmet = !result.fired && result.exitCode !== null && !result.timedOut && result.error === undefined;
+			frozen = isFrozen();
+			// A check that could not decide (timeout, spawn failure) changes nothing in the ledger.
+			const recorded =
+				result.fired || unmet
+					? ledger.recordManualCheck({
+							ran: row,
+							outcome: unmet ? "unmet" : "met",
+							payload: result.stdout,
+							hash: result.outputHash,
+							unseen: result.wakeOff ? "wake_gate" : frozen ? "frozen" : undefined,
+						})
+					: undefined;
+			if (recorded?.status === "changed") {
+				out({ fired: false, dropped: "monitor_changed" });
+				return 1;
+			}
 			if (!result.fired) {
 				out({
 					fired: false,
@@ -174,19 +195,21 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 				return 1;
 			}
 			// The scheduler drops a check whose last stdout line is the wake gate; a manual fire follows the same rule.
-			if (result.wakeOff) {
+			if (recorded?.status !== "admitted") {
 				out({ fired: false, suppressed: "wake_gate" });
 				return 0;
 			}
-			payload = result.stdout;
+			event = recorded.event;
+		} else {
+			frozen = isFrozen();
+			event = ledger.admitManual(row.id);
 		}
-		const event = ledger.admitManual(row.id, payload);
 		// While frozen the daemon skips this event instead of prompting it; say so (the exit code stays 0).
 		out({
 			fired: true,
 			eventId: event.eventId,
 			stage: event.stage,
-			...(readFreeze(homeDir) === undefined ? {} : { frozen: true }),
+			...(frozen ? { frozen: true } : {}),
 		});
 		return 0;
 	} catch (error) {
