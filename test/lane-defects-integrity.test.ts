@@ -1,0 +1,125 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { classifyLaneCompletion } from "../src/lanes/integrity";
+import { collectLaneDiff } from "../src/lanes/lane-diff";
+import { slugify } from "../src/lanes/manager-text";
+import { normalizeLaneTitle } from "../src/lanes/trigger-format";
+import { gitRunner } from "../src/lanes/verify";
+import { cpuNow } from "./helpers/cpu-time";
+
+const GUARD = "guard_deletion_without_adversarial_regression";
+const REMOVED = "undeclared_feature_removal";
+
+const diffOf = (file: string, ...lines: string[]): string =>
+	[`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -1,9 +1,9 @@", ...lines].join("\n");
+
+const judge = (diff: string, summary = "done", declared?: string): string[] =>
+	classifyLaneCompletion({ summary, diff, declared }).map((refusal) => refusal.category);
+
+const root = mkdtempSync(join(tmpdir(), "lane-integrity-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+/** A repository whose first commit holds `before` and whose second is `after` (undefined deletes); its lane diff. */
+async function commitDiff(name: string, before: Record<string, string>, after: Record<string, string | undefined>) {
+	const repo = join(root, name);
+	mkdirSync(repo);
+	const git = (...args: string[]) =>
+		execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], {
+			encoding: "utf8",
+		}).trim();
+	const write = (files: Record<string, string | undefined>) => {
+		for (const [path, text] of Object.entries(files)) {
+			mkdirSync(dirname(join(repo, path)), { recursive: true });
+			if (text === undefined) rmSync(join(repo, path));
+			else writeFileSync(join(repo, path), text);
+		}
+	};
+	git("init", "-q", "-b", "main");
+	write(before);
+	git("add", "--all");
+	git("commit", "-qm", "before");
+	const baseSha = git("rev-parse", "HEAD");
+	write(after);
+	git("add", "--all");
+	git("commit", "-qm", "after");
+	return collectLaneDiff(repo, { baseSha }, git("rev-parse", "HEAD"), gitRunner(20_000));
+}
+
+describe("the CSS word `block`", () => {
+	test("deleting a rule whose selector or value says block is no guard deletion", () => {
+		for (const [file, line] of [
+			["src/a.css", "-.block{display:grid}"],
+			["src/a.css", "-.blockquote{margin:0}"],
+			["src/a.css", "-.card__block:hover, #block > p {"],
+			["src/a.scss", "-  @include block($gap);"],
+			["src/a.scss", "-  &.block { display: inline-block; }"],
+			["src/a.css", "-.a { min-block-size: calc(100% - 2px); }"],
+			["test/fixtures/a.css", "-.block{display:grid}"],
+			["src/page.html", "-<style>.block{display:grid}</style>"],
+			["src/page.html", '-<div class="block">'],
+			["src/Card.vue", "-  div.block {"],
+			["src/Card.svelte", "-  .is-blocked { color: red; }"],
+		] as const)
+			expect({ line, out: judge(diffOf(file, line)) }).toEqual({ line, out: [] });
+	});
+
+	test("a guard deleted from a file that holds CSS is still refused", () => {
+		for (const [file, line] of [
+			["src/page.html", "-if (bad) block(request);"],
+			["src/Card.vue", '-  .block{display:grid} if (!ok) throw new Error("x");'],
+			["src/Card.vue", "-  block(request);"],
+			["src/Card.vue", "-  blockUser(id);"],
+			["src/Card.vue", "-  this.blockedUsers.has(id) && leave();"],
+			["src/Card.svelte", "-  if (blocked) return;"],
+			["src/Card.svelte", "-  throw denied;"],
+			["src/a.css", "-/* x */ .a { content: attr(x) } @layer validate;"],
+			["src/a.ts", "-  if (blocked) return;"],
+			["src/a.ts", "-  const block = true;"],
+		] as const)
+			expect({ line, out: judge(diffOf(file, line)) }).toEqual({ line, out: [GUARD] });
+	});
+
+	test("a long `block-` run costs time in proportion to its length", () => {
+		const cost = (file: string, sign: string, chars: number, runs = 5): number => {
+			const diff = diffOf(file, `${sign}${"block-".repeat(chars / 6)}`);
+			let best = Number.POSITIVE_INFINITY;
+			for (let i = 0; i < runs; i++) {
+				const started = cpuNow();
+				classifyLaneCompletion({ summary: "done", diff });
+				best = Math.min(best, cpuNow() - started);
+			}
+			return best;
+		};
+		for (const file of ["src/a.css", "src/a.html", "src/a.vue"])
+			for (const sign of ["-", "+"]) {
+				// Warm-up, and an early end for a scan that backtracks: the ratios below would take it many minutes.
+				expect(cost(file, sign, 9_600, 1)).toBeLessThan(2_000);
+				const [one, two, four] = [9_600, 19_200, 38_400].map((chars) => cost(file, sign, chars)) as [
+					number,
+					number,
+					number,
+				];
+				// A quadratic scan takes 4x and 16x; the floor keeps clock noise out of a sub-millisecond ratio.
+				const floor = Math.max(one, 2);
+				expect(two / floor).toBeLessThan(3.5);
+				expect(four / floor).toBeLessThan(7);
+			}
+	}, 20_000);
+
+	test("other long lines of a style file stay cheap too", () => {
+		for (const unit of ["block", "block.", "block?.", "block ", ".block{", "if(block ", "blocked.x"]) {
+			const diff = diffOf("src/a.vue", `-${unit.repeat(Math.ceil(200_000 / unit.length))}`);
+			const started = cpuNow();
+			classifyLaneCompletion({ summary: "done", diff });
+			expect({ unit, slow: cpuNow() - started > 1_500 }).toEqual({ unit, slow: false });
+		}
+	}, 20_000);
+});
+
+test("a secret in a title is masked before the lane name is made from it", () => {
+	const { title } = normalizeLaneTitle("배포 키 xoxb-TEST-0 교체");
+	expect(slugify(title)).toBe("배포-키-redacted-교체");
+});

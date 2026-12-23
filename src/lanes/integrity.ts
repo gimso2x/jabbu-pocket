@@ -50,9 +50,14 @@ const TEST_DECLARATION =
 export const NEGATIVE_TEST = /\b(?:refuses?|rejects?|denies?|blocks?|invalid)|권한 없음|거부/i;
 /** NEGATIVE_TEST for deleted source lines, minus the plural noun "blocks" (a list of text blocks, not a case). */
 const SOURCE_NEGATIVE = /\b(?:refuses?|rejects?|denies?|invalid)|\bblock(?!s\b)|권한 없음|거부/i;
-/** Files that hold CSS, and its declarations that say "block" as a layout keyword (`display: block`, `margin-block:`). */
+/** Files that hold CSS, where the word "block" is a layout keyword or a class name (`display: block`, `.blockquote`). */
 const STYLE_EXT = /\.(?:css|scss|html|vue|svelte)$/i;
-const CSS_BLOCK = /\bdisplay\s*:\s*(?:inline-)?block\b|\b[a-z-]*(?:-block|block-)[a-z-]*\s*:/gi;
+/** NEGATIVE_TEST for deleted lines of those files: the word "block" alone says nothing there. */
+const STYLE_NEGATIVE = /\b(?:refuses?|rejects?|denies?|invalid)|권한 없음|거부/i;
+/** "block" as code in one that also holds a script: a call (`block(…)`, `blocked.has(…)`) or a line with an `if (`. */
+const BLOCK_CALL = /\bblock(?!s\b)\w*(?:\??\.\w+)?\(/i;
+const blocksInScript = (file: string, code: string): boolean =>
+	!/\.s?css$/i.test(file) && (BLOCK_CALL.test(code) || (/\bif\s*\(/.test(code) && SOURCE_NEGATIVE.test(code)));
 /** A script file whose export declarations are public API; re-export lists and other languages are not judged. */
 const EXPORT_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 const EXPORT_DECLARATION =
@@ -316,9 +321,10 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	const deletedGuards = removed.filter((line) => {
 		// Words in a log or message string are no guard; a test's name is its string, so test files keep it.
 		const test = TEST_PATH.test(line.file);
-		const source = test ? (line.code ?? line.text) : withoutStrings(line.code ?? line.text);
-		const code = STYLE_EXT.test(line.file) ? source.replace(CSS_BLOCK, "") : source;
-		return GUARD_WORD.test(code) || (test ? NEGATIVE_TEST : SOURCE_NEGATIVE).test(code);
+		const code = test ? (line.code ?? line.text) : withoutStrings(line.code ?? line.text);
+		if (GUARD_WORD.test(code)) return true;
+		if (STYLE_EXT.test(line.file)) return STYLE_NEGATIVE.test(code) || blocksInScript(line.file, code);
+		return (test ? NEGATIVE_TEST : SOURCE_NEGATIVE).test(code);
 	});
 	// A guard moved as it was (re-added as code anywhere) or edited in place (same file and hunk; a renamed file's new
 	// path) only in a plain string or trailing comment is kept: each added line answers for one deleted guard at most
