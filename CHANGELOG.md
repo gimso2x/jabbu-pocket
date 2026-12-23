@@ -11,7 +11,7 @@
 - `agent: "agy"`에서 `agy/`가 아닌 provider의 `model`은 `non_agy_model` 설정 경고를 냅니다(로그·`reload`·`doctor`).
 - `reload`: 최상위 `ompConfigOverlay`나 `botTokenFile`이 가리키는 파일이 없으면 성공이라 하지 않고 실패로 알린 뒤 지금 설정으로 계속 돕니다.
 - `omp sync --init`이 원본에서 지운 스킬의 `SKILL.md`를 `revisions/`에 남긴 뒤 프로필에서도 지웁니다.
-- `config.json`이 순환·끊긴 링크면 설정 없는 홈이 아니라 설정 오류로 처리합니다.
+- `config.json`이 순환·끊긴 링크면 `gates`·`backup`·`gc`·`status`·`omp`가 설정 없는 홈이 아니라 설정 오류로 처리합니다.
 - `gc`·`backup`이 SQLite 파일이 아니거나 읽을 수 없는 `jabbu.db`를 `jabbu.db cannot be opened`로 알리고, 끊기거나 순환하는 `jabbu.db` 링크에서 `gc`가 거짓 성공하지 않습니다.
 - `units render`는 `HOME`이 상대경로면 종료 코드 2로 거부합니다.
 - 설정 경고·리로드 오류·상태의 키 이름과 `status`·`backup`·`gc` 등 CLI 진단의 홈 경로에 든 제어문자를 이스케이프해 출력 줄이 갈라지거나 위조되지 않습니다.
