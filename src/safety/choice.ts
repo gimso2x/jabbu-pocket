@@ -20,6 +20,7 @@ import {
 	HOLD_NOTICE,
 	HOLD_TIMEOUT_LINE,
 	MAX_CHOICE_BUTTONS,
+	NUMBERS_ONLY,
 	optionOf,
 } from "./choice-common";
 import { ASK_FALLBACK, ASK_TIMEOUT_LINE } from "./choice-types";
@@ -31,7 +32,16 @@ const OPTION_ONLY_HINT = "↪ 번호나 선택지 이름으로 답해 주세요"
 const OTHER_ROW = "Other (type your own)";
 /** Splits a select row `label — description`: the button shows the label, the card text lists the whole row. */
 const DESCRIPTION_SEP = " — ";
-const YES = /^(예|네|응|ㅇㅇ|ㅇ|좋아|yes|y|ok|확인)$/i;
+const YES = /^(예|네|넵|응|ㅇㅇ|ㅇ|ㅇㅋ|좋아|yes|y|ok|확인)$/i;
+const NO = /^(아니오|아니요|아니|아뇨|ㄴㄴ|ㄴ|no|n|취소|cancel)$/i;
+const YES_NO_HINT = "↪ 예 또는 아니오로 다시 답해 주세요";
+
+/** A clear yes or no, end punctuation aside; undefined for anything else (`네?` asks back). */
+function yesOrNo(reply: string): boolean | undefined {
+	const word = reply.replace(/[\s.!~…。！]+$/, "").trimStart();
+	if (YES.test(word)) return true;
+	return NO.test(word) ? false : undefined;
+}
 
 /** A multi-select row's marker: its checkbox state, or "▶" for an action row (Done, Other) past `markableCount`. */
 function checkMarkOf(request: Extract<OmpDialogRequest, { method: "select" }>, index: number): string {
@@ -77,9 +87,9 @@ async function answerSelect(
 			timeoutMs: deadlineOf(request),
 			acceptsText: (reply, hasFiles) => {
 				const trimmed = reply.trim();
-				// A bare number naming no option is a mistyped pick, not Other free text.
+				// Bare numbers naming no option are a mistyped pick, not Other free text.
 				const named = namedOption(trimmed);
-				if (/^\d+$/.test(trimmed) && named === undefined) return false;
+				if (NUMBERS_ONLY.test(trimmed) && named === undefined) return false;
 				return other === undefined ? named !== undefined : trimmed !== "" || hasFiles;
 			},
 			takesFiles: (reply) => other !== undefined && namedOption(reply) === undefined,
@@ -121,13 +131,14 @@ async function answerConfirm(
 			// omp reads a timed-out (or withdrawn) confirm as `false`: the owner sees that outcome, not a cancel.
 			fallback: "아니오",
 			timeoutMs: deadlineOf(request),
+			acceptsText: (reply) => yesOrNo(reply) !== undefined,
+			rejectHint: YES_NO_HINT,
 		},
 		{ signal },
 	);
 	const result = await card.next();
 	if (result.kind === "timeout" || result.kind === "cancelled") return endUnanswered(card, result.kind, "아니오");
-	// Anything but a clear yes is a no (fail-closed).
-	const confirmed = result.kind === "choice" ? result.index === 0 : YES.test(result.text.trim());
+	const confirmed = result.kind === "choice" ? result.index === 0 : yesOrNo(result.text) === true;
 	const label = confirmed ? "예" : "아니오";
 	await broker.cardWrite(origin, card.close(`✅ 선택: ${label}`, label));
 	return { confirmed };

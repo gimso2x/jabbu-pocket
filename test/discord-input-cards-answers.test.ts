@@ -132,7 +132,10 @@ function dialog(request: OmpDialogRequest, origin = DM_ORIGIN, parent = OWNER_DM
 	const answer = daemon.answerDialogsFor(origin);
 	if (answer === undefined) throw new Error("no dialog answerer");
 	const result = answer(request, new AbortController().signal);
-	const free = request.method === "input" || request.method === "form";
+	const free =
+		request.method === "input" ||
+		request.method === "form" ||
+		(request.method === "ask" && request.questions[0]?.multi === true);
 	return shown("고를 것", !free, result, parent);
 }
 
@@ -365,6 +368,105 @@ describe("an answer sent in each way, with and without a file", () => {
 			attachments: [{ id: nextId(), filename: "a.txt", size: 1, content_type: "text/plain", url: FILE_URL }],
 		});
 		expect(fetched).toBe(0);
+	});
+});
+
+describe("a yes/no card takes only a clear yes or no", () => {
+	for (const way of ["card", "thread", "other"] as const) {
+		const openIn = () => (way === "thread" ? open("confirm", CH_ORIGIN, CHANNEL) : open("confirm"));
+
+		test.each([
+			["네.", true],
+			["예!", true],
+			["yes.", true],
+			["OK", true],
+			["넵", true],
+			["ㅇㅋ", true],
+			["ㅇㅇ~", true],
+			["아니", false],
+			["아니요.", false],
+			["No!", false],
+		])(`"%s" → %p (${way})`, async (content, confirmed) => {
+			if (way === "other") await runningTurn();
+			const card = await openIn();
+			await answerCard(card, way, content);
+			expect(await card.result).toEqual({ confirmed });
+		});
+
+		for (const content of ["근데 테스트는 돌렸어?", "네?"])
+			test(`"${content}"는 확정하지 않고 다시 답해 달라고 하며, 다음 답을 받는다 (${way})`, async () => {
+				if (way === "other") await runningTurn();
+				const card = await openIn();
+				await answerCard(card, way, content);
+				await until(() => cardText(card).includes("예 또는 아니오로 다시 답해 주세요"), "the hint");
+				expect(card.done()).toBe(false);
+				if (way === "other") expect(rows()).toHaveLength(2);
+				await answerCard(card, way, "네");
+				expect(await card.result).toEqual({ confirmed: true });
+			});
+	}
+
+	test("승인 카드의 판정은 넓어지지 않는다: `네.`는 전처럼 답장 글로 전해진다", async () => {
+		const card = await approval();
+		await answerCard(card, "card", "네.");
+		expect(await card.result).toBe("replied: 네.");
+	});
+});
+
+describe("a reply of bare numbers names only rows that exist", () => {
+	const ask = (labels: string[], multi = false): Promise<Card> =>
+		dialog({
+			method: "ask",
+			id: "d",
+			questions: [
+				{ id: "q", question: "고를 것", options: labels.map((label) => ({ label })), ...(multi ? { multi } : {}) },
+			],
+		});
+	const FRUIT = ["apple", "banana", "cherry"];
+
+	test.each([
+		["1,7", true],
+		["7,8", true],
+		["1 7", true],
+		["4.", true],
+		["1,2", false],
+		["7", false],
+	])('"%s" (여러 개 고르기 %p)는 거절하고 카드는 열려 있다', async (content, multi) => {
+		const card = await ask(FRUIT, multi);
+		await answerCard(card, "card", content);
+		await until(() => cardText(card).includes("번호나 선택지 이름으로 답해 주세요"), "the hint");
+		expect(card.done()).toBe(false);
+		await answerCard(card, "card", "2");
+		expect(await card.result).toEqual(ASKED(["banana"]));
+	});
+
+	test.each<[string, boolean, string[], string[]]>([
+		["1.", false, FRUIT, ["apple"]],
+		["1, 3", true, FRUIT, ["apple", "cherry"]],
+		["1. 3.", true, FRUIT, ["apple", "cherry"]],
+		["1 2, 3", true, FRUIT, FRUIT],
+		["2025, 2026", true, ["2025", "2026"], ["2025", "2026"]],
+		["10 20, 30", true, ["10 20", "30"], ["10 20", "30"]],
+		["1,2", false, ["1,2", "3,4"], ["1,2"]],
+		["4.", false, ["3.", "4."], ["4."]],
+	])('"%s" (여러 개 고르기 %p)는 고른 답이다', async (content, multi, labels, picked) => {
+		const card = await ask(labels, multi);
+		await answerCard(card, "card", content);
+		expect(await card.result).toEqual(ASKED(picked));
+	});
+
+	test.each(["1.2 버전으로", "1.2", "3개 다"])('번호만이 아닌 "%s"는 전처럼 자유 입력이다', async (content) => {
+		const card = await ask(FRUIT, true);
+		await answerCard(card, "card", content);
+		expect(await freeText("ask", await card.result)).toBe(content);
+	});
+
+	test("선택 카드의 기타 칸도 `9.`을 글로 받지 않는다", async () => {
+		const card = await open("other");
+		await answerCard(card, "card", "9.");
+		await until(() => cardText(card).includes("번호나 선택지 이름으로 답해 주세요"), "the hint");
+		await answerCard(card, "card", "2.");
+		expect(await card.result).toEqual({ value: "prod" });
 	});
 });
 
