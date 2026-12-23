@@ -21,6 +21,8 @@ export function dispatchEnv(inherited: Record<string, string | undefined>): Reco
 export interface OmpPrintOptions {
 	task: string;
 	cwd: string;
+	/** `--system-prompt <text>`: replaces omp's own default system prompt (absent: the default stays). */
+	systemPrompt?: string;
 	/** Extra system-prompt text (the same safety floors the daemon's children get). */
 	systemPromptAppendix: string;
 	ompBin: string;
@@ -65,7 +67,14 @@ export interface OmpPrintResult {
 export function ompPrintArgs(
 	options: Pick<
 		OmpPrintOptions,
-		"ompBin" | "isolation" | "overlayConfig" | "baseOverlayConfig" | "systemPromptAppendix" | "model" | "tools"
+		| "ompBin"
+		| "isolation"
+		| "overlayConfig"
+		| "baseOverlayConfig"
+		| "systemPrompt"
+		| "systemPromptAppendix"
+		| "model"
+		| "tools"
 	>,
 ): string[] {
 	return [
@@ -75,6 +84,7 @@ export function ompPrintArgs(
 		...(options.isolation === undefined ? [] : ["--config", options.isolation.configPath, ...OMP_ISOLATION_FLAGS]),
 		...(options.baseOverlayConfig === undefined ? [] : ["--config", options.baseOverlayConfig]),
 		...(options.overlayConfig === undefined ? [] : ["--config", options.overlayConfig]),
+		...(options.systemPrompt === undefined ? [] : ["--system-prompt", options.systemPrompt]),
 		"--append-system-prompt",
 		options.systemPromptAppendix,
 		...(options.model === undefined ? [] : ["--model", options.model]),
