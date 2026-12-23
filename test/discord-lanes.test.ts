@@ -7,7 +7,13 @@ import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { titledThreadName, withoutThreadWord } from "../src/discord/thread-status";
-import { laneDiscardActionId, laneMergeActionId, lanePauseActionId, laneResumeActionId } from "../src/lanes/card";
+import {
+	laneDiscardActionId,
+	laneFixActionId,
+	laneMergeActionId,
+	lanePauseActionId,
+	laneResumeActionId,
+} from "../src/lanes/card";
 import { PROGRESS_INTERVAL_MS } from "../src/lanes/manager-constants";
 import { createLogger, type Logger } from "../src/log";
 import { redact } from "../src/redact";
@@ -305,6 +311,107 @@ describe("discord-lanes", () => {
 			const redrawn = edits(discord, (call) => call.messageId === dropCard.id).at(-1);
 			expect(redrawn?.channelId).toBe(dropped.root.id);
 			expect(redrawn?.components).toEqual([]);
+		});
+	});
+
+	describe("고쳐서 다시 올리기 on a blocked landing's card", () => {
+		const FIX_MARKER = "🔘 고쳐서 다시 올리기 (버튼)";
+
+		/** A closed lane whose landing the dirty base checkout blocked; `card` is its `머지 막힘` card. */
+		async function blockedLane(title: string) {
+			const discord = discordTransport();
+			const daemon = await boot(discord);
+			const { lane, root } = await startLane(daemon, discord, title);
+			const asked = await claim(daemon, discord, lane, "x.txt");
+			const card = { id: asked.id, channelId: root.id };
+			writeFileSync(join(lane.meta.repo ?? "", "README.md"), "owner's uncommitted edit\n");
+			await click(discord, laneMergeActionId(title), card);
+			const blocked = await discord.waitForCall(
+				(call) =>
+					call.method === "editMessage" && call.messageId === card.id && (call.content ?? "").includes("머지 막힘"),
+			);
+			return { discord, daemon, lane, root, card, blocked: blocked as Edit };
+		}
+
+		const marks = (discord: WaitingDiscordTransport) => creates(discord, (call) => call.content === FIX_MARKER);
+		const requests = (daemon: Daemon) => daemon.store.listInbound().filter((row) => row.textRef.startsWith("!reopen"));
+
+		test("reopens the lane with the block reason as quoted material; the next claim asks for the merge again", async () => {
+			const { discord, daemon, lane, root, card, blocked } = await blockedLane("f-lane");
+			expect(customIds(blocked.components)).toEqual([
+				laneMergeActionId("f-lane"),
+				laneFixActionId("f-lane"),
+				laneDiscardActionId("f-lane"),
+			]);
+			const reason = daemon.store.getLane("f-lane")?.meta.land?.reason ?? "";
+			expect(reason).toContain("README.md");
+
+			await click(discord, laneFixActionId("f-lane"), card);
+			await discord.waitForPosts((text) => text.includes("ECHO !reopen"));
+			expect(marks(discord).map((call) => call.channelId)).toEqual([root.id]);
+			const reopened = daemon.store.getLane("f-lane");
+			expect(reopened?.status).toBe("working");
+			expect(reopened?.meta.land).toBeUndefined();
+			expect(reopened?.history.at(-1)?.event).toBe("reopened");
+			const [request, ...more] = requests(daemon);
+			expect(more).toEqual([]);
+			expect(request?.originKey).toBe(lane.originKey);
+			// The reason sits inside the fence, never in the instruction above it.
+			const [instruction, fence] = (request?.textRef ?? "").split(/<<<quoted-[^>\n]*>>>/);
+			expect(instruction).not.toContain(reason);
+			expect(fence).toContain(reason);
+			const redrawn = await discord.waitForCall(
+				(call) =>
+					call.method === "editMessage" &&
+					call.messageId === card.id &&
+					(call.content ?? "").includes("다시 열었습니다"),
+			);
+			expect(customIds((redrawn as Edit).components)).toEqual([]);
+
+			const next = await claim(daemon, discord, lane, "fixed.txt");
+			expect(customIds(next.components)).toEqual([laneMergeActionId("f-lane"), laneDiscardActionId("f-lane")]);
+			expect(daemon.store.getLane("f-lane")?.meta.land?.state).toBe("pending");
+		});
+
+		test("a double click asks once, and a later click on the old card asks nothing", async () => {
+			const { discord, daemon, card } = await blockedLane("twice-lane");
+			await Promise.all([
+				click(discord, laneFixActionId("twice-lane"), card),
+				click(discord, laneFixActionId("twice-lane"), card),
+			]);
+			await discord.waitForPosts((text) => text.includes("ECHO !reopen"));
+			await click(discord, laneFixActionId("twice-lane"), card);
+			await discord.waitForCall(
+				(call) =>
+					call.method === "editMessage" && call.messageId === card.id && (call.content ?? "").includes("이전 카드"),
+			);
+			expect(marks(discord)).toHaveLength(1);
+			expect(requests(daemon)).toHaveLength(1);
+		});
+
+		test("a lane whose landing is not blocked is left closed", async () => {
+			const discord = discordTransport();
+			const daemon = await boot(discord);
+			const { lane, root } = await startLane(daemon, discord, "ask-lane");
+			const asked = await claim(daemon, discord, lane, "x.txt");
+			await click(discord, laneFixActionId("ask-lane"), { id: asked.id, channelId: root.id });
+			await discord.waitForPosts((text) => text.includes("머지가 막힌 레인이 아니라"));
+			expect(daemon.store.getLane("ask-lane")?.status).toBe("closed");
+			expect(requests(daemon)).toEqual([]);
+		});
+
+		test("a post Discord refuses leaves the lane blocked, says so, and the button works again", async () => {
+			const { discord, daemon, card } = await blockedLane("retry-lane");
+			discord.failNext.createMessage = [new DiscordCallError("definitive", "discord_http_403:50013", 403, 50013)];
+			await click(discord, laneFixActionId("retry-lane"), card);
+			await discord.waitForPosts((text) => text.includes("레인에 다시 맡기지 못했습니다"));
+			expect(daemon.store.getLane("retry-lane")).toMatchObject({
+				status: "closed",
+				meta: { land: { state: "blocked" } },
+			});
+			await click(discord, laneFixActionId("retry-lane"), card);
+			await discord.waitForPosts((text) => text.includes("ECHO !reopen"));
+			expect(daemon.store.getLane("retry-lane")?.status).toBe("working");
 		});
 	});
 

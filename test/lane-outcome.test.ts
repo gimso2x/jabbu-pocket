@@ -3,7 +3,13 @@ import { existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync 
 import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
-import { buildLaneOutcomeCard, laneHoldActionId, lanePublishActionId, parseLaneActionId } from "../src/lanes/card";
+import {
+	buildLaneOutcomeCard,
+	laneFixActionId,
+	laneHoldActionId,
+	lanePublishActionId,
+	parseLaneActionId,
+} from "../src/lanes/card";
 import { createLaneHostOps, type LaneHostOps } from "../src/lanes/host";
 import {
 	createLaneLander,
@@ -25,13 +31,13 @@ import {
 	resolvePushTarget,
 } from "../src/lanes/pr";
 import { OWNER_ACCEPTED } from "../src/lanes/status";
-import { notDoneLaneCommand, parsePrCommand } from "../src/lanes/trigger";
+import { buildFixRequest, isReopenCommand, notDoneLaneCommand, parsePrCommand } from "../src/lanes/trigger";
 import { defaultGit } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import type { ApprovalResult } from "../src/safety/approval";
 import type { LaneMeta } from "../src/store/lane-meta";
-import type { LaneRow } from "../src/store/lane-rows";
+import type { LaneLandState, LaneRow } from "../src/store/lane-rows";
 import {
 	CHANNEL,
 	discordBinding,
@@ -328,12 +334,44 @@ describe("lane-external-pr", () => {
 			expect(card.note).toStartWith("PR 올리기 = ");
 		});
 
+		test("③c only a blocked landing's card offers 고쳐서 다시 올리기, before 폐기", () => {
+			const land = (state: LaneLandState, mode?: "pr"): Partial<LaneMeta> => ({
+				land: { state, attempts: 0, ...(mode === undefined ? {} : { mode }) },
+			});
+			const blocking = { leftovers: [{ text: "남은 일", blocking: true }] };
+			expect(labels(land("blocked"), "result")).toEqual(["머지", "고쳐서 다시 올리기", "폐기"]);
+			expect(labels(land("blocked", "pr"), "result")).toEqual(["PR 올리기", "고쳐서 다시 올리기", "폐기"]);
+			expect(labels({ ...land("blocked"), ...blocking }, "result")).toEqual(["고쳐서 다시 올리기", "폐기"]);
+			for (const state of ["pending", "pr-open", "landed", "merged-not-pushed", "discarded"] as const)
+				expect(labels(land(state), "result")).not.toContain("고쳐서 다시 올리기");
+			expect(labels(land("pending"))).toEqual(["머지", "폐기"]);
+		});
+
+		test("③d the fix request quotes the masked reason and the blocking leftovers only", () => {
+			const reason = "누출 검사 실패 1건: xoxb-TEST-0000000000";
+			const { text, quoted } = buildFixRequest(
+				laneRow({
+					land: { state: "blocked", attempts: 1, mode: "pr", reason },
+					leftovers: [
+						{ text: "막는 일", blocking: true },
+						{ text: "나중 일", blocking: false },
+					],
+				}),
+			);
+			expect(isReopenCommand(text)).toBe(true);
+			expect(quoted).toContain("누출 검사 실패 1건");
+			expect(quoted).not.toContain("xoxb-TEST-0000000000");
+			expect(quoted).toContain("막는 일");
+			expect(quoted).not.toContain("나중 일");
+		});
+
 		test("④ parseLaneActionId reads publish and hold ids and refuses a bad name", () => {
 			expect(parseLaneActionId(lanePublishActionId("ext-pr-오너-프로필"))).toEqual({
 				kind: "publish",
 				name: "ext-pr-오너-프로필",
 			});
 			expect(parseLaneActionId(laneHoldActionId("ext-2"))).toEqual({ kind: "hold", name: "ext-2" });
+			expect(parseLaneActionId(laneFixActionId("ext-2"))).toEqual({ kind: "fix", name: "ext-2" });
 			expect(parseLaneActionId("jabbu:lane:publish:Bad Name")).toBeUndefined();
 			expect(parseLaneActionId("jabbu:lane:hold:")).toBeUndefined();
 		});

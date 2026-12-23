@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { LanePrLand, PrStep } from "../src/lane-meta-deps";
 import type { AutoLandPolicy } from "../src/lanes/auto-land-policy";
+import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { laneLandBlockers } from "../src/lanes/land";
 import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
@@ -926,6 +927,12 @@ describe("lane-pr-land", () => {
 			expect(landOf(h, lane.name)?.state).toBe("blocked");
 			expect(reasonOf(h, lane.name)).toMatch(/^보류: CI 통과 — 자동 머지 꺼짐/);
 			expect(reasonOf(h, lane.name)).toContain("/pull/");
+			// Only the owner's go is missing: the card offers the merge, not a way back to work.
+			const row = h.store.getLane(lane.name);
+			if (row === undefined) throw new Error("lane row missing");
+			const card = buildLaneOutcomeCard(row, { kind: "result" });
+			expect(card.text).toContain("머지 막힘");
+			expect((card.buttons ?? []).map((button) => button.label)).toEqual(["PR 올리기", "폐기"]);
 			expect(landOf(h, lane.name)?.prLand).toMatchObject({ step: "ci-green" });
 			expect(landOf(h, lane.name)?.prLand?.mergeApproved).toBeUndefined();
 			expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
