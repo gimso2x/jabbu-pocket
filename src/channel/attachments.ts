@@ -36,11 +36,16 @@ const KNOWN_MIME_EXT: Record<string, string> = {
 	"application/zip": "zip",
 };
 
-function attachmentExtension(name: string | undefined, mimetype: string | undefined): string {
+/** A declared mimetype without its parameters, lowercased (`Image/PNG; charset=binary` → `image/png`). */
+export function baseMimetype(mimetype: string | undefined): string {
+	return (mimetype ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
+
+function attachmentExtension(name: string | undefined, mimetype: string): string {
 	const fromName = name === undefined ? undefined : /\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase();
 	if (fromName !== undefined) return fromName;
-	if (mimetype !== undefined && Object.hasOwn(KNOWN_MIME_EXT, mimetype)) return KNOWN_MIME_EXT[mimetype] as string;
-	return (mimetype?.startsWith("image/") ? mimetype.slice(6).replace(/[^a-z0-9]/g, "") : "").slice(0, 5) || "bin";
+	if (Object.hasOwn(KNOWN_MIME_EXT, mimetype)) return KNOWN_MIME_EXT[mimetype] as string;
+	return (mimetype.startsWith("image/") ? mimetype.slice(6).replace(/[^a-z0-9]/g, "") : "").slice(0, 5) || "bin";
 }
 
 const RIFF_HEAD = { offset: 0, bytes: [0x52, 0x49, 0x46, 0x46] };
@@ -130,6 +135,8 @@ export interface DownloadFileArgs {
 	maxBytes: number;
 	/** Require the body to start with a known image magic (for image/* mimetypes). */
 	requireImageMagic?: boolean | undefined;
+	/** The file is declared as HTML: an HTML body is the file itself, not a login page. */
+	allowHtml?: boolean | undefined;
 	/** The hosts this download may reach, checked on the URL and on every redirect hop; https holds on each one. */
 	hostAllowed: (url: URL) => boolean;
 	/** Request headers (an allowed host is the only kind ever contacted). */
@@ -208,7 +215,7 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 			}
 
 			const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-			if (contentType.includes("text/html")) {
+			if (!args.allowHtml && contentType.includes("text/html")) {
 				await response.body?.cancel();
 				return await cleanup("html_response_scope_error");
 			}
@@ -288,6 +295,7 @@ export type AttachmentDownload = (args: {
 	destPath: string;
 	maxBytes: number;
 	requireImageMagic: boolean;
+	allowHtml: boolean;
 }) => Promise<void>;
 
 export interface InboundFile {
@@ -314,9 +322,11 @@ export async function saveInboundAttachment(input: {
 	const url = file.url;
 	if (url === undefined) return `[첨부 실패: ${name} — url 없음]`;
 	// SVG is XML text, not raster magic: it is saved as a document instead of failing `not_an_image`.
-	const isImage = (file.mimetype ?? "").startsWith("image/") && file.mimetype !== "image/svg+xml";
+	const mime = baseMimetype(file.mimetype);
+	const isImage = mime.startsWith("image/") && mime !== "image/svg+xml";
 	const maxBytes = isImage ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
-	const ext = attachmentExtension(file.name, file.mimetype);
+	const ext = attachmentExtension(file.name, mime);
+	const isHtml = mime === "text/html" || mime === "application/xhtml+xml" || ["html", "htm", "xhtml"].includes(ext);
 	// The destination is derived from the file identity: a redelivered copy — same message or another one — is
 	// reused from disk (newest first, bounded scan; the copy keeps its mtime, so the 24h sweep still expires it).
 	const fileKey = createHash("sha256")
@@ -333,7 +343,7 @@ export async function saveInboundAttachment(input: {
 		try {
 			if ((await stat(found)).size > MAX_SCANNED_TEXT_BYTES) return note;
 			// A listed type is read as text whatever its bytes; any other file only when its bytes are text (as on the web).
-			const listed = (file.mimetype ?? "").startsWith("text/") || SCANNED_TEXT_EXT.has(ext);
+			const listed = mime.startsWith("text/") || SCANNED_TEXT_EXT.has(ext);
 			const bytes = await readFile(found);
 			const text = listed ? decodeListedText(bytes) : sniffedText(bytes);
 			if (text === undefined) return note;
@@ -348,7 +358,7 @@ export async function saveInboundAttachment(input: {
 	};
 	if (await fileExists(found)) return await flagged();
 	try {
-		await input.download({ url, destPath: dest, maxBytes, requireImageMagic: isImage });
+		await input.download({ url, destPath: dest, maxBytes, requireImageMagic: isImage, allowHtml: isHtml });
 		log.info("attachment_saved", { ...where, path: dest });
 		return await flagged();
 	} catch (err) {
