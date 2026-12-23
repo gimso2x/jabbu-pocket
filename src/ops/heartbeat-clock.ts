@@ -5,34 +5,101 @@ import type { SweepHeartbeat } from "./heartbeat";
 /** Minimum divergence between wall-clock delta and monotonic delta treated as a system clock jump. */
 export const CLOCK_JUMP_DETECT_MS = 5_000;
 
+/** One stretch of wall time between two clock jumps: `offset` is wall minus monotonic, `end` its last wall value. */
+interface WallStretch {
+	start: number;
+	end: number;
+	offset: number;
+}
+
+/** Older stretches are dropped past this many jumps (bounded memory); the oldest kept one then covers what came before. */
+const MAX_WALL_STRETCHES = 32;
+
 /**
- * Wall `now` guarded against a forward clock jump: never ahead of the wall time the monotonic clock implies
- * (anchor wall + monotonic elapsed + tolerance). Persisted wall stamps stay wall; only the elapsed comparison is
- * guarded, so a forward jump cannot manufacture age while a backward jump behaves like wall time (r50 F2).
+ * How long ago persisted wall stamps were written, in time that really passed. Without a clock jump this is `now - stamp`.
+ * After one, a stamp is read on the wall stretch it was written in, so a jump neither ages the rows stored before it
+ * nor hides them. A backward jump repeats wall times: a stamp both stretches cover counts as the newer (younger) one.
  */
-function jumpGuardedNow(wallNow: number, anchor: { wall: number; mono: number }, monoNow: number): number {
-	return Math.min(wallNow, anchor.wall + Math.max(0, monoNow - anchor.mono) + CLOCK_JUMP_DETECT_MS);
+export class WallElapsed {
+	readonly #now: number;
+	readonly #mono: number;
+	/** Wall value at which the current stretch began; stretches before it, newest first. */
+	readonly #start: number;
+	readonly #past: readonly WallStretch[];
+
+	constructor(now: number, mono = now, start: number = Number.MIN_SAFE_INTEGER, past: readonly WallStretch[] = []) {
+		this.#now = now;
+		this.#mono = mono;
+		this.#start = start;
+		this.#past = past;
+	}
+
+	/** Milliseconds since `stamp`; negative for a time still ahead. */
+	since(stamp: number): number {
+		if (stamp >= this.#start && stamp <= this.#now) return this.#now - stamp;
+		const past = this.#past.find((stretch) => stamp >= stretch.start && stamp <= stretch.end);
+		if (past !== undefined) return this.#nowOn(past) - stamp;
+		// Still ahead, or a wall time the jump skipped over: such a due time cannot be overdue for longer than the jump is old.
+		return this.#now - Math.max(stamp, this.#start);
+	}
+
+	/** SQL condition: at least `ms` passed since the stamp in `column` (`since(column) >= ms`). */
+	atLeast(column: string, ms: number): string {
+		return this.#past.length === 0 ? `${column} <= ${this.#now - ms}` : `${this.#sinceSql(column)} >= ${ms}`;
+	}
+
+	/** SQL condition: less than `ms` passed since the stamp in `column` (`since(column) < ms`). */
+	under(column: string, ms: number): string {
+		return this.#past.length === 0 ? `${column} > ${this.#now - ms}` : `${this.#sinceSql(column)} < ${ms}`;
+	}
+
+	/** What the wall clock would read now had `stretch` never ended. */
+	#nowOn(stretch: WallStretch): number {
+		return Math.round(this.#mono + stretch.offset);
+	}
+
+	#sinceSql(column: string): string {
+		const cases = this.#past.map(
+			(s) => `WHEN ${column} BETWEEN ${s.start} AND ${s.end} THEN ${this.#nowOn(s)} - ${column}`,
+		);
+		return `(CASE WHEN ${column} BETWEEN ${this.#start} AND ${this.#now} THEN ${this.#now} - ${column} ${cases.join(" ")} ELSE ${this.#now} - MAX(${column}, ${this.#start}) END)`;
+	}
 }
 
 /**
- * A jump-guarded wall clock for one stateful consumer: anchors (wall, mono) at first use and caps the effective
- * now at the mono-implied wall time. `guard` returns the effective now for age checks and the monotonic reading
- * for throttles; the mono source is `options.monoNow` (production, wired in `run.ts`) else `clock.monoNow`
- * (fake clocks in tests) else the wall clock itself. One instance per consumer: the anchor is that consumer's
- * first observation (r50 F2, shared by the F3/F4/F6/F7 guards).
+ * Notices wall-clock jumps for one stateful consumer by comparing each observation with the one before it: a wall step
+ * more than `CLOCK_JUMP_DETECT_MS` off the monotonic one starts a new wall stretch. `guard` returns the elapsed-time
+ * reading for persisted wall stamps and the monotonic reading for throttles; the mono source is `options.monoNow`
+ * (production, wired in `run.ts`) else `clock.monoNow` (fake clocks in tests) else the wall clock itself, which never
+ * shows a jump. One instance per consumer, observed on every pass: a jump is only dated to between two observations.
  */
 export class JumpGuardedClock {
-	#anchor: { wall: number; mono: number } | undefined;
+	#last: { wall: number; mono: number } | undefined;
+	#start: number | undefined;
+	#past: WallStretch[] = [];
+
 	guard(
 		wallNow: number,
 		clock: { monoNow?: () => number; now(): number },
 		options: { monoNow?: () => number } = {},
-	): { effective: number; mono: number } {
+	): { elapsed: WallElapsed; mono: number } {
 		const mono = options.monoNow?.() ?? clock.monoNow?.() ?? wallNow;
-		this.#anchor ??= { wall: wallNow, mono };
-		return { effective: jumpGuardedNow(wallNow, this.#anchor, mono), mono };
+		const last = this.#last;
+		if (last !== undefined) {
+			const passed = mono - last.mono;
+			const jump = wallNow - last.wall - passed;
+			if (Math.abs(jump) > CLOCK_JUMP_DETECT_MS) {
+				const start = this.#start ?? Number.MIN_SAFE_INTEGER;
+				const ended = { start, end: Math.round(last.wall + passed), offset: last.wall - last.mono };
+				this.#past = [ended, ...this.#past].slice(0, MAX_WALL_STRETCHES);
+				this.#start = Math.round(last.wall + jump);
+			}
+		}
+		this.#last = { wall: wallNow, mono };
+		return { elapsed: new WallElapsed(wallNow, mono, this.#start, this.#past), mono };
 	}
 }
+
 /** Maximum distinct home/peer keys kept in one observer (bounded memory). */
 export const MAX_OBSERVED_HOMES = 64;
 

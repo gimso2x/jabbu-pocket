@@ -10,9 +10,12 @@
 
 - `mode`는 `simple`·`worker` 둘입니다. `mode=simple`(기본): `omp -p` 한 번, 최종 출력만 반환(10분 상한, 출력 8천자). `mode`를 생략해도 `name`·`cwd`가 있으면 worker로 보고, 명시한 `mode=simple`에 `name`·`cwd`·`host`(`local` 제외)를 같이 주면 오류입니다.
 - `mode=worker`: 원격 호스트의 자유 형식 omp 에이전트입니다. 로컬 worker는 없으므로 `host`가 꼭 필요합니다(없으면 오류). 답은 채팅에 가지 않고 알림만 올라옵니다.
-  - 시작: `host`+`name`+`task`(`cwd`는 선택). 같은 `name`에 `task`를 다시 보내면 후속 지시, `task` 없이 `host`+`name`만 주면 최근 출력 조회입니다.
+  - 시작: `host`+`name`+`task`(`cwd`는 선택). 같은 `name`에 `task`를 다시 보내면 후속 지시, `task` 없이 `host`+`name`만 주면 최근 출력 조회입니다(호스트에 없는 이름이면 `그런 worker가 없습니다`).
+  - 후속 지시에 `cwd`를 주면 호스트에서 worker의 실제 디렉터리와 견줍니다. 같은 곳이면(`~/…`·심볼릭 링크 표기 포함) 전달하고, 다르면 지시를 보내지 않고 실제 디렉터리를 알려 줍니다. 다른 디렉터리에서 일하려면 새 `name`으로 시작합니다.
+  - 시작이 실패하면 이번 시작이 만든 폴더와 지시만 지웁니다. 같은 `name`으로 다시 시작해도 실패한 지시는 실행되지 않고, 이미 있던 worker의 폴더와 대기 지시는 그대로입니다.
   - 시작하면 도구 결과에 접수 모양이 실립니다.
 - `host`(예: `host=wsl`·`host=local`): `dispatchHosts` 호스트에서 ssh로 띄웁니다. `runtime`은 `"ssh-omp"`(원격 `omp`)뿐이고 생략하면 같은 값입니다. `local`은 simple을 로컬에 고정합니다(`dispatchPool.simpleOffload`가 켜져 있으면 simple을 원격으로 넘길 수 있습니다, [`dispatchPool`](install.md#dispatchpool)).
+  - 원격 omp(simple·worker)도 로컬 자식과 같은 기본 오버레이(`lsp.shared`·`mcp.shared`·`tools.textToolCalls` 끔)를 먼저 받습니다. 호스트에 임시 파일로 만들어 넘기고 실행이 끝나면 지우며, 오너의 오버레이·`ompArgs`가 뒤에 와서 이깁니다.
   - 원격 인자(cwd·지시문)는 하나씩 작은따옴표로 감싸 보냅니다. cwd(와 호스트 `workDir`)의 `~`와 맨 앞 `~/`는 원격 홈으로 풀리고, `~user`나 `$HOME`은 글자 그대로입니다.
   - 새 원격 시작 전에 `cwd`(없으면 호스트 `workDir`, 그것도 없으면 `~`)를 호스트에서 `realpath`로 확인합니다(후속·읽기는 점검 없음). 없거나 파일이면 `시작 거부: <호스트> <사유>`이며 `$HOME`으로 대신하지 않습니다. 통과하면 호스트가 돌려준 실제 경로에서 시작하고(비밀 디렉터리 규칙 재적용) 결과의 `cwd`도 그 경로입니다.
 - 원격 호스트가 없으면 simple만 쓸 수 있습니다.

@@ -9,6 +9,7 @@ import { readSweepHeartbeat } from "../ops/heartbeat";
 import { HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-clock";
 import type { Section } from "../ops/section";
 import { cleanError } from "../ops/section-cache";
+import { readAgyStatePath } from "../ops/usage-limits-agy";
 import { redact } from "../redact";
 import {
 	type HostSessionInstallCount,
@@ -82,11 +83,9 @@ function expandHomePath(raw: string): string | undefined {
 
 function readAgyAccount(homeDir: string, now: number): PeerHealthInfo["agyAccount"] {
 	try {
-		const cfg = JSON.parse(readFileSync(join(homeDir, "config.json"), "utf8")) as unknown;
-		if (typeof cfg !== "object" || cfg === null) return undefined;
-		const stateRaw = (cfg as { agyAccounts?: { statePath?: unknown } }).agyAccounts?.statePath;
-		if (typeof stateRaw !== "string" || stateRaw.trim() === "") return undefined;
-		const resolved = expandHomePath(stateRaw.trim());
+		const configured = readAgyStatePath(homeDir);
+		if (configured === undefined) return undefined;
+		const resolved = expandHomePath(configured);
 		if (resolved === undefined || !existsSync(resolved)) return undefined;
 		const state = JSON.parse(readFileSync(resolved, "utf8")) as unknown;
 		if (typeof state !== "object" || state === null) return undefined;

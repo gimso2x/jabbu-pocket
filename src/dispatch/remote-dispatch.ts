@@ -50,12 +50,15 @@ export async function remoteHostDispatch(input: RemoteHostDispatchInput): Promis
 	if (task === undefined || task === "") {
 		const read = await sshRt.read(sshRow);
 		if (!read.ok) return `읽기 실패: ${read.error ?? "unknown"}`;
+		if (read.missing === true) return `그런 worker가 없습니다: ${host}/${name}`;
 		return `▸ ${host}/${name} 최근 출력:\n${redact(read.output ?? "")}`;
 	}
 	const gate = await input.gateWork(task, signal, `worker ${host}/${name} (${cwd})`);
-	const existing = await sshRt.exists(sshRow);
+	const existing = await sshRt.exists(sshRow, givenCwd);
 	if (!existing.ok) return `시작 실패: ${existing.error}`;
 	if (existing.exists) {
+		if (existing.otherCwd !== undefined)
+			return `전달하지 않았습니다: ${host}/${name}의 작업 디렉터리는 ${existing.otherCwd}인데 요청한 cwd는 ${givenCwd}입니다. 그 디렉터리에서 이어가려면 cwd를 빼고 다시 보내고, 다른 디렉터리에서 일하려면 새 name을 쓰세요.`;
 		const follow = await sshRt.prompt(sshRow, task);
 		const check = `진행 확인: jabbu_dispatch {host:"${host}", name:"${name}"}`;
 		if (follow.ok || follow.unconfirmed === true)

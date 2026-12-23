@@ -1364,7 +1364,9 @@ export class Store {
 			// the error as the event stores it, so this notice (`monitor-notice:<event>`) can name it back on expiry.
 			const incident = this.settlement.recordMonitorIncident(settled.event.monitorId, incidentError, this.clock.now());
 			if (!incident.notify) return undefined;
-			const reason = error.replace(/^\[(?:turn|command) failed\]\s*/, "").replace(/\s+—.*$/, "");
+			// Only a turn failure carries a `— detail` tail; a command's line is its own output.
+			const detail = error.replace(/^\[(?:turn|command) failed\]\s*/, "");
+			const reason = error.startsWith("[turn failed]") ? detail.replace(/\s+—.*$/, "") : detail;
 			const toolNote = options.toolsMayHaveRun === true ? " · 도구 실행 후 실패로 자동 재시도 생략" : "";
 			const repeat = incident.count > 1 ? ` · 반복 ${incident.count}회차` : "";
 			// Another monitor already alerting on this error folds in: one notice names every affected monitor.

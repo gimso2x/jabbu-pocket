@@ -38,6 +38,7 @@ import {
 	SWEEP_STALLED_MS,
 } from "../src/ops/gates";
 import { readSweepHeartbeat, SweepHeartbeatWriter } from "../src/ops/heartbeat";
+import { WallElapsed } from "../src/ops/heartbeat-clock";
 import { readStatusFromDb, type StatusReport } from "../src/ops/status";
 import { ROOMY_STATFS, testHostLoad, testStatfs } from "../src/ops/test-host-hooks";
 import { redact } from "../src/redact";
@@ -806,7 +807,7 @@ describe("gates", () => {
 			expect(gateState("lanes_stuck").state).toBe("open");
 		});
 
-		test("windowNow (r50 F7): the SQL windows judge the guarded now while cost_cap still reads the wall day", () => {
+		test("elapsed (r50 F7): the SQL windows judge the guarded now while cost_cap still reads the wall day", () => {
 			writeStamp(0);
 			// A forward wall jump past the lane's 24 h window: by raw wall time the lane is 25 h stale.
 			const jumped = now + 25 * 3_600_000;
@@ -816,8 +817,13 @@ describe("gates", () => {
 				usageLedger(db, [day, 12.5, 3]);
 			});
 			const cap = { usd: 10, timezone: "Asia/Seoul" };
-			const gates = (windowNow: number | undefined) =>
-				collectGates({ homeDir: home, now: jumped, ...(windowNow === undefined ? {} : { windowNow }), dailyCap: cap });
+			const gates = (guardedNow: number | undefined) =>
+				collectGates({
+					homeDir: home,
+					now: jumped,
+					...(guardedNow === undefined ? {} : { elapsed: new WallElapsed(guardedNow) }),
+					dailyCap: cap,
+				});
 			// Control: raw wall now opens the lane gate — the jump manufactures 25 h of age.
 			expect(gates(undefined).find((g) => g.name === "lanes_stuck")?.state).toBe("open");
 			// Guarded: the lane is fresh at the guarded now, so the gate stays closed — but the cost ceiling still

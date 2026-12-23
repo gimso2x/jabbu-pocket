@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { errorText, oneLine } from "../channel/text";
@@ -9,6 +9,7 @@ import { DEFAULT_APP_DATA_PREFIX } from "../omp/agy-account-pool";
 import { readAgyPointer } from "../omp/agy-quota";
 import { type Json, readTailJsonlRecords, TAIL_WINDOW_BYTES } from "../omp/jsonl";
 import { isRecord } from "../omp/type-guards";
+import { readAgyAccountsBlock } from "../ops/usage-limits-agy";
 import { maskPersonal, redact } from "../redact";
 import { gatedLive, type LiveRead } from "./live-gate";
 import type { PeerInstall } from "./peers";
@@ -158,21 +159,6 @@ export function lookupOriginSession(
 	}
 }
 
-function readAppDataPrefix(homeDir: string): { present: boolean; valid: boolean; value?: string } {
-	const path = join(homeDir, "config.json");
-	if (!existsSync(path)) return { present: false, valid: true };
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-		if (!isRecord(parsed) || !isRecord(parsed.agyAccounts) || parsed.agyAccounts.appDataPrefix === undefined) {
-			return { present: false, valid: true };
-		}
-		const prefix = parsed.agyAccounts.appDataPrefix;
-		return isValidPrefix(prefix) ? { present: true, valid: true, value: prefix } : { present: true, valid: false };
-	} catch {
-		return { present: false, valid: true };
-	}
-}
-
 /** Resolves `<geminiDir>/<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl` from `agy-conversation.json`. */
 export function agyTranscriptFile(
 	sessionDir: string,
@@ -189,9 +175,10 @@ export function agyTranscriptFile(
 			if (!isValidPrefix(options.appDataPrefix)) return undefined;
 			prefix = options.appDataPrefix;
 		} else {
-			const configured = readAppDataPrefix(homeDir);
-			if (configured.present && !configured.valid) return undefined;
-			prefix = configured.value ?? DEFAULT_APP_DATA_PREFIX;
+			const configured = readAgyAccountsBlock(homeDir)?.appDataPrefix;
+			if (configured === undefined) prefix = DEFAULT_APP_DATA_PREFIX;
+			else if (isValidPrefix(configured)) prefix = configured;
+			else return undefined;
 		}
 		appDataDir = `${prefix}${pointer.account}`;
 	}
