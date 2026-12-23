@@ -1321,9 +1321,7 @@ export class OriginMailbox {
 			log.error("launch_refused_failed", { origin: originKey, ...errorFields(error) });
 		}
 		const remaining = store.listInbound({ originKey, state: "pending" });
-		for (const pending of remaining) {
-			store.discard(pending.platformMessageId, `${REFUSED_OP_PREFIX}${pending.platformMessageId}`);
-		}
+		discardRefusedBacklog(this.#deps, remaining);
 		if (remaining.length > 0) {
 			log.warn("launch_refused_pending_discarded", { origin: originKey, count: remaining.length });
 		}

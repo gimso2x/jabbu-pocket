@@ -3996,15 +3996,17 @@ describe("mailbox: lane todos and turn-end report", () => {
 		expect(reasons).toEqual(["출발 게이트 거절"]);
 		expect(opened).toHaveLength(1);
 		expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(false);
-		for (const row of [first, second, statusCmd]) {
-			expect(store.getInbound(row.platformMessageId)).toMatchObject({
-				state: "discarded",
-				opRef: `refused:${row.platformMessageId}`,
-			});
+		const notified = `queue:launch_refused:${second.platformMessageId}`;
+		for (const [row, opRef] of [
+			[first, `refused:${first.platformMessageId}`],
+			[second, notified],
+			[statusCmd, notified],
+		] as const) {
+			expect(store.getInbound(row.platformMessageId)).toMatchObject({ state: "discarded", opRef });
 		}
 		expect(store.listInbound({ originKey: LANE, state: "pending" })).toEqual([]);
 		expect(store.listInbound({ state: "dispatched" })).toEqual([]);
-		expect(store.listDeliveries()).toEqual([]);
+		expect(store.listDeliveries().map((d) => d.opRef)).toEqual([notified]);
 		expect(logLines.some((line) => line.includes("launch_refused_pending_discarded"))).toBe(true);
 	});
 
@@ -4051,14 +4053,16 @@ describe("mailbox: lane todos and turn-end report", () => {
 		expect(reasons).toEqual(["출발 게이트 거절"]);
 		expect(opened).toHaveLength(1);
 		expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(false);
-		for (const row of [first, duringRefusal, duringHook]) {
-			expect(store.getInbound(row.platformMessageId)).toMatchObject({
-				state: "discarded",
-				opRef: `refused:${row.platformMessageId}`,
-			});
+		const notified = `queue:launch_refused:${duringRefusal.platformMessageId}`;
+		for (const [row, opRef] of [
+			[first, `refused:${first.platformMessageId}`],
+			[duringRefusal, notified],
+			[duringHook, notified],
+		] as const) {
+			expect(store.getInbound(row.platformMessageId)).toMatchObject({ state: "discarded", opRef });
 		}
 		expect(store.listInbound({ originKey: LANE, state: "pending" })).toEqual([]);
-		expect(store.listDeliveries()).toEqual([]);
+		expect(store.listDeliveries().map((d) => d.opRef)).toEqual([notified]);
 	});
 
 	test("AC-4: a refused set_todos is logged and the turn goes on", async () => {
