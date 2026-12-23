@@ -4,6 +4,7 @@ import { byteLength, redact, redactThenClip, truncateUtf8 } from "../redact";
 import type { AgyAccountEntry, AgyAccountPool } from "./agy-account-pool";
 import { type NoticeScanState, resetTurnText, stripTrailingQuotaNotice } from "./agy-notice";
 import * as Quota from "./agy-quota";
+import { isReadOnlyCommand } from "./agy-readonly-command";
 import { entryText, type OmpEntry, type OmpEvent } from "./driver";
 import { isRecord } from "./type-guards";
 
@@ -34,12 +35,6 @@ const SAFE_TOOLS = new Set([
 	"ask_question",
 ]);
 const SHELL_TOOLS = new Set(["run_command", "bash", "shell"]);
-const UNSAFE_COMMAND_PATTERNS: readonly RegExp[] = [
-	/\bgit\b[\s\S]*\b(push|reset\s+--hard|rebase|merge|cherry-pick|tag\s+-[df])\b/i,
-	/\bgh\b[\s\S]*\b(pr\s+(create|merge|close|comment|review|edit)|issue\s+(create|close|comment|edit)|release\b|api\b[\s\S]*(-X|--method)[\s=]*(POST|PUT|PATCH|DELETE))\b/i,
-	/\b(jabbu-pocket\s+apply|systemctl\b[\s\S]*\b(restart|stop|start|enable|disable|mask)|systemd-run|curl\b[\s\S]*(-X\s*(POST|PUT|PATCH|DELETE)|-d\b|--data\b)|wget\b[\s\S]*--post|ssh\b|scp\b|rsync\b|npm\s+publish|bun\s+publish|rm\s+(?:-[a-z]*r[a-z]*|--recursive))\b/i,
-	/\binject\b[\s\S]*--text\b/i,
-];
 
 interface ParsedToolCall {
 	id: string;
@@ -104,9 +99,7 @@ export function canMidTurnAutoResume(turnEntries: readonly OmpEntry[]): { ok: tr
 		if (SHELL_TOOLS.has(call.name)) {
 			const cmd = extractCommand(call.args);
 			if (cmd === undefined || cmd.trim() === "") return { ok: false, reason: "uninspectable_command" };
-			if (UNSAFE_COMMAND_PATTERNS.some((pattern) => pattern.test(cmd))) {
-				return { ok: false, reason: "unsafe_command" };
-			}
+			if (!isReadOnlyCommand(cmd)) return { ok: false, reason: "unsafe_command" };
 			continue;
 		}
 		return { ok: false, reason: `unsafe_tool:${call.name}` };
