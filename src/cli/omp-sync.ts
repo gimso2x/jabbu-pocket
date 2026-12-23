@@ -17,7 +17,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import { backupSkillRevision, SKILL_REVISIONS_DIR, withSkillLock } from "../review/skill-io";
+import { assertSkillBackupSafe, backupSkillRevision, SKILL_REVISIONS_DIR, withSkillLock } from "../review/skill-io";
 import { initMemory } from "./omp-sync-memory";
 import { ensureRealDir, lstatOrUndefined, mirror, readLink, remove, stashDeletedProfileOnly } from "./omp-sync-mirror";
 import { attachPartialSyncResult, printPartialSyncResult, type SyncContext, type SyncResult } from "./omp-sync-partial";
@@ -79,18 +79,19 @@ function mtimeOf(path: string): number {
 }
 
 /**
- * Saves the profile copy's current SKILL.md into its own revisions/ before a sync overwrites it — the same safety net
- * as an install, so a destructive overwrite stays reversible. Returns false when the snapshot cannot be taken, in
- * which case the caller must not overwrite: a warning preserves no content, and the profile copy is often the only
- * copy of bot-side edits.
+ * Saves the profile copy's current SKILL.md into its own revisions/ before a sync overwrites or removes it — the same
+ * safety net as an install, so the change stays reversible. Returns false when the snapshot cannot be taken, in
+ * which case the caller must not overwrite or remove: a warning preserves no content, and the profile copy is often the only
+ * copy of bot-side edits. A dry run writes nothing and only checks for the paths a snapshot refuses.
  */
 function snapshotProfileSkill(dst: string, rel: string, ctx: SyncContext): boolean {
 	try {
-		backupSkillRevision(dst, ctx.now());
+		if (ctx.dryRun) assertSkillBackupSafe(dst);
+		else backupSkillRevision(dst, ctx.now());
 		return true;
 	} catch (error) {
 		ctx.result.warnings.push(
-			`${rel}: could not snapshot the profile SKILL.md before overwrite: ${error instanceof Error ? error.message : String(error)}`,
+			`${rel}: could not snapshot the profile SKILL.md, profile copy kept: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		return false;
 	}
@@ -101,15 +102,20 @@ function snapshotProfileSkill(dst: string, rel: string, ctx: SyncContext): boole
  * `revisions/` is profile-owned. When a snapshot was taken, profile-only files stay too: the snapshot covers
  * SKILL.md only, so deleting them would destroy bot-side work with no backup. When the snapshot fails the mirror
  * is skipped, so a later sync can retry once the cause is fixed.
+ *
+ * A source skill without a SKILL.md never costs the profile its other files. With `init` the profile's own
+ * SKILL.md (that one file, never a nested one) is removed after its snapshot.
  */
-function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, snapshot: boolean): void {
+function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, snapshot: boolean, init: boolean): void {
 	// Only a real profile directory has a SKILL.md to snapshot: a plain-file or symlinked entry has none, so
 	// skipping the snapshot and letting mirror() replace it is the repair, not a backup failure (r52 F4).
-	if (snapshot && !ctx.dryRun && lstatOrUndefined(dst)?.isDirectory() === true && !snapshotProfileSkill(dst, rel, ctx))
-		return;
+	const profileDir = lstatOrUndefined(dst)?.isDirectory() === true;
+	if (snapshot && profileDir && !snapshotProfileSkill(dst, rel, ctx)) return;
+	// lstat, not existsSync: a broken source link is still there, so it is not a removal.
+	const ownerRemoved = profileDir && lstatOrUndefined(join(src, "SKILL.md")) === undefined;
 	// Companion-only changes (SKILL.md untouched) still mirror fully, including owner deletions; preservation
 	// applies only where the snapshot cannot restore a bot-side file.
-	const preserveProfileOnly = snapshot && !ctx.dryRun;
+	const preserveProfileOnly = snapshot || ownerRemoved;
 	// Without a snapshot the mirror deletes every destination-only entry, and the mirror cannot tell a bot-created
 	// file from an owner-deleted one: stash them first, so the deletion stays reversible. With a snapshot the
 	// mirror preserves destination-only entries, but it still deletes type-changed ones (a directory where the
@@ -117,14 +123,16 @@ function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, sn
 	// When the stash cannot be taken the mirror is skipped, like a failed snapshot.
 	if (!ctx.dryRun && !stashDeletedProfileOnly(src, dst, rel, ctx, { includeDstOnly: !preserveProfileOnly })) return;
 	mirror(src, dst, rel, ctx, (child, inSrc) => child === SKILL_REVISIONS_DIR || (preserveProfileOnly && !inSrc));
+	const dstSkill = join(dst, "SKILL.md");
+	if (init && ownerRemoved && lstatOrUndefined(dstSkill) !== undefined) remove(dstSkill, `${rel}/SKILL.md`, ctx);
 }
 
 /**
  * `managed-skills/`: a skill only the owner has is copied; one both have is replaced when the skill trees differ
- * and the owner's SKILL.md is not older (`init`: whenever the trees differ); one only the profile has (the bot made
- * it) stays. An overwrite first snapshots the profile copy, and a differing but older source SKILL.md warns instead
- * of silently diverging; symlinked or non-directory entries are skipped with a warning instead of being mirrored
- * into the profile.
+ * and the owner's SKILL.md is not older (`init`: whenever the trees differ, and a SKILL.md the owner removed is
+ * removed here too); one only the profile has (the bot made it) stays. An overwrite first snapshots the profile copy,
+ * and a differing but older source SKILL.md warns instead of silently diverging; symlinked or non-directory entries
+ * are skipped with a warning instead of being mirrored into the profile.
  */
 function syncManagedSkills(source: string, target: string, init: boolean, ctx: SyncContext): void {
 	const srcRoot = join(source, "managed-skills");
@@ -160,7 +168,7 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 		const srcSkill = join(src, "SKILL.md");
 		const run = (): void => {
 			if (lstatOrUndefined(dst) === undefined) {
-				mirrorSkill(src, dst, rel, ctx, false);
+				mirrorSkill(src, dst, rel, ctx, false, init);
 				return;
 			}
 			const dstSkill = join(dst, "SKILL.md");
@@ -168,7 +176,7 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 			newer = mtimeOf(srcSkill) > mtimeOf(dstSkill);
 			// Mirror on any tree difference -- a changed companion file, not just SKILL.md -- but a differing
 			// but older SKILL.md keeps the whole skill: warn below instead of overwriting.
-			if (skillTreesDiffer(src, dst) && (init || !differ || newer)) mirrorSkill(src, dst, rel, ctx, differ);
+			if (skillTreesDiffer(src, dst) && (init || !differ || newer)) mirrorSkill(src, dst, rel, ctx, differ, init);
 		};
 		if (ctx.dryRun) run();
 		else withSkillLock(dst, run);
@@ -178,7 +186,7 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 		// drop the profile copy rather than install the owner's version.
 		if (differ && !init && !newer)
 			ctx.result.warnings.push(
-				!existsSync(srcSkill)
+				lstatOrUndefined(srcSkill) === undefined
 					? `${rel}: owner's SKILL.md is gone; profile copy kept (omp sync --init to drop it)`
 					: `${rel}: owner's SKILL.md differs but is not newer than the profile copy; profile version kept (omp sync --init to force)`,
 			);
