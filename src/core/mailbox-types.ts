@@ -414,6 +414,8 @@ export interface ActiveTurn {
 	costRecorded: boolean;
 	/** Leaf read right before the prompt; the turn's answers are the entries after it. */
 	entryCursor: string | null;
+	/** A steer-time cursor read timed out: nothing more is steered into this turn, so no later `!stop` waits on it. */
+	cursorTimedOut?: boolean;
 	/** Child sent this turn's final while `#onFinal` waits on the actor chain; steers defer to next drain. */
 	finalArrived: boolean;
 	/** A `completed` final arrived (not the `aborted` one an abort itself produces): a stuck abort then yields to it. */

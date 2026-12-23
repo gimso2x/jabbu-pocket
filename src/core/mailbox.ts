@@ -66,6 +66,8 @@ import { markOrPark, parkUncertain } from "./mailbox-park";
 import { purposeMemo, setHome } from "./mailbox-purpose";
 import {
 	beginSend,
+	discardRefusedBacklog,
+	EntryCursorError,
 	parkInterruptedSends,
 	REFUSED_OP_PREFIX,
 	readEntryCursor,
@@ -933,7 +935,7 @@ export class OriginMailbox {
 		else await this.#drain();
 	}
 
-	/** Dispatch pending rows in arrival order (`inDrainOrder`); unsteerable rows wait and block later ones (`followup` waits for idle). */
+	/** Dispatch pending rows in arrival order (`inDrainOrder`); unsteerable rows wait and block later messages (`followup` waits for idle). */
 	async #drain(): Promise<void> {
 		const { store, originKey } = this.#deps;
 		// Restart drain or paused lane: pending rows wait, while `!restart` and the read-only `!status` still run now.
@@ -946,6 +948,7 @@ export class OriginMailbox {
 		}
 		// The listed rows are one snapshot and are not re-read: a row another writer takes first (a nested drain, another
 		// process) is skipped by its claim, so a backlog costs one write per row that acts, not a read per row that waits.
+		let blocked = false; // a plain row could not be steered into the running turn: later ones wait, commands run
 		for (const row of inDrainOrder(store.listInbound({ originKey, state: "pending" }))) {
 			// Checked per row so a drain already mid-loop stops too when shutdown flips the flag.
 			if (!this.#acceptingDispatch) return;
@@ -954,7 +957,7 @@ export class OriginMailbox {
 			if (this.#frozenHold(row)) continue;
 			if (row.peerUserId !== null || isAutoFollowupRow(row)) {
 				// Peer bot requests and injected `[자동 후속` reports never steer a running turn; they wait for idle like followup.
-				if (this.#turn || this.#holdReason() !== undefined) continue;
+				if (blocked || this.#turn || this.#holdReason() !== undefined) continue;
 				if (this.#blocks(await this.#dispatch(row))) break;
 				continue;
 			}
@@ -964,11 +967,13 @@ export class OriginMailbox {
 			}
 			const command = parseCommand(row.textRef);
 			if (command?.kind === "followup" && command.arg !== "") {
-				if (this.#turn || this.#holdReason() !== undefined) continue;
+				if (blocked || this.#turn || this.#holdReason() !== undefined) continue;
 				if (this.#blocks(await this.#dispatch(row, command.arg))) break;
 				continue;
 			}
 			if (command) {
+				// A nested drain (`!stop` settles its turn through `#onFinal`) may have run this row: `!new` has no claim.
+				if (store.getInbound(row.platformMessageId)?.state !== "pending") continue;
 				const busyBefore = this.#turn !== undefined;
 				const modelHeld = this.#modelHold.reason() !== undefined;
 				await this.#runCommand(row, command);
@@ -977,6 +982,7 @@ export class OriginMailbox {
 				if (modelHeld && command.kind === "model" && this.#modelHold.reason() === undefined) return;
 				continue;
 			}
+			if (blocked) continue;
 			// Dialog answer path before steering: every pending drain hits here; drain return above bounds card timeout.
 			if (await answerOwnerDialog(this.#host, row)) continue;
 			if (this.#holdReason() !== undefined) continue;
@@ -993,7 +999,11 @@ export class OriginMailbox {
 				}
 				continue;
 			}
-			if (this.#blocks(await this.#dispatch(row))) break;
+			if (this.#blocks(await this.#dispatch(row))) {
+				// Behind a running turn the commands still go (`!stop`). Once its final is in, `#onFinal` drains next.
+				if (!this.#turn || this.#turn.finalArrived) break;
+				blocked = true;
+			}
 		}
 	}
 
@@ -1020,6 +1030,7 @@ export class OriginMailbox {
 		if (this.#frozenHold(row)) return "pending"; // frozen: an autonomous row stays pending for the unfreeze
 		const turn = this.#turn;
 		if (turn && this.#driver) {
+			if (turn.cursorTimedOut) return "pending";
 			// The owner's first reply in a thread opened by this bot carries that root even when it is steered: the
 			// thread's later replies no longer qualify, so this is its only chance. Peer rows are never steered.
 			const context = row.peerUserId === null ? await this.#threadContextBlock(row) : null;
@@ -1038,8 +1049,14 @@ export class OriginMailbox {
 			const ended = (): "settled" | "final" | undefined =>
 				this.#turn !== turn || this.#driver !== driver ? "settled" : turn.finalArrived ? "final" : undefined;
 			// Before the steer nothing was sent: a failed read leaves the row pending (safe to retry). From the steer on it is parked `uncertain`.
-			const entryCursor = await readEntryCursor(this.#deps, driver, row, "steer_failed");
-			if (entryCursor === undefined) return "pending";
+			let entryCursor: string | null;
+			try {
+				entryCursor = await readEntryCursor(this.#deps, driver, row, "steer_failed");
+			} catch (error) {
+				const cause = error instanceof EntryCursorError ? error.cause : error;
+				if (cause instanceof OmpDriverError && cause.code === "request_timeout") turn.cursorTimedOut = true;
+				return "pending";
+			}
 			const late = ended();
 			if (late !== undefined) {
 				log.info("steer_turn_ended", { origin: originKey, id: row.platformMessageId, opRef: turn.opRef, late });
@@ -1071,19 +1088,22 @@ export class OriginMailbox {
 			return "sent";
 		}
 		let failure: unknown;
+		let cursorFailed = false;
 		// A try that throws settles its write-ahead first: only an `unsent` row may be tried again (mailbox-sending.ts).
 		const attempt = async () => {
 			try {
 				return await this.#startTurn(row, text);
 			} catch (error) {
-				failure = error;
-				return settleFailedSend(this.#deps, row, error);
+				cursorFailed = error instanceof EntryCursorError;
+				failure = error instanceof EntryCursorError ? error.cause : error;
+				return settleFailedSend(this.#deps, row, failure);
 			}
 		};
 		let sent = await attempt();
 		if (sent === "taken" || sent === "refused") return sent; // claimed by another writer or launch refused while opening
 		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
-			// Restored missing model: rewrite last model_change to fallback and retry once; dead/timed-out live child: drop and retry once.
+			// Restored missing model: rewrite last model_change to fallback and retry once; a dead or timed-out live child,
+			// or one that cannot read its cursor: drop and retry once.
 			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
 				if ((await healSessionFileFor(this.#deps, row.threadRef)) !== undefined) {
 					// The failed restores counted toward the create hold: lift one so the healed file gets its one retry.
@@ -1092,13 +1112,18 @@ export class OriginMailbox {
 				}
 			} else if (
 				this.#driver !== undefined &&
-				failure instanceof OmpDriverError &&
-				(failure.code === "not_started" || failure.code === "request_timeout")
+				(cursorFailed ||
+					(failure instanceof OmpDriverError && (failure.code === "not_started" || failure.code === "request_timeout")))
 			) {
 				await this.#stopDriver();
 				sent = await attempt();
 			}
 		}
+		// The new child could not read its cursor either: the next message must not inherit it.
+		if (sent === "unsent" && cursorFailed)
+			await this.#stopDriver().catch((error: unknown) =>
+				this.#deps.log.warn("driver_stop_failed", { origin: this.#deps.originKey, ...errorFields(error) }),
+			);
 		if (typeof sent === "boolean") return sent ? "sent" : "pending";
 		if (sent === "timeout_sending" || sent === "parked") {
 			const model = this.#turnModel();
@@ -1227,7 +1252,6 @@ export class OriginMailbox {
 		// Before `#firstTurnPrompt` clears the fresh flag: a continued session already has its todos.
 		if (this.#freshSession) await this.#plantTodos(driver);
 		const entryCursor = await readEntryCursor(this.#deps, driver, row, "open_turn_cursor_failed");
-		if (entryCursor === undefined) return false;
 		const board = this.#deps.boardNotice?.();
 		const newConversation = this.#freshSession;
 		const { prompt, recallBlock } = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
