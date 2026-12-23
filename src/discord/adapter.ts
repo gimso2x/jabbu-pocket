@@ -244,6 +244,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			core: this.#core,
 			ownerUserId: this.#owner,
 			guildIds: () => this.#guildIds,
+			logChannelId: this.#logChannel,
 			seen: this.#seenInteractions,
 			channelInfo: (id) => this.#port.channelInfo(id),
 			presets: options.presets,
