@@ -56,6 +56,9 @@ export function originKeyForChannel(channel: string, channelType: string | undef
 /** The ts of the thread a message belongs to: its own `ts` when `threadTs` is absent or empty (a root, a pseudo-thread parent), else `threadTs`. */
 const threadRootTs = (ts: string, threadTs: string | undefined) => threadTs || ts;
 
+/** Whether `text` is a chat command the core runs instead of a request to omp: a `!…` command, a removed one or `!home`. */
+export const isCommandText = (text: string): boolean => parseCommand(text) !== undefined || isHomeCommand(text);
+
 /**
  * Session origin of one inbound message. In a channel every thread — a new root (`threadTs` absent, empty or equal
  * to `ts`) and every reply under it — is its own origin `<platform>/ch/<C>/t/<rootTs>`: its own omp session and
@@ -74,7 +77,7 @@ export function originKeyForMessage(
 	const base = originKeyForChannel(channel, channelType, platform);
 	if (channelType === undefined || channelType === "im") return base;
 	const rootTs = threadRootTs(ts, threadTs);
-	if (rootTs === ts && (parseCommand(text) !== undefined || isHomeCommand(text))) return base;
+	if (rootTs === ts && isCommandText(text)) return base;
 	return chatOriginKey({ platform, kind: "ch", conversationId: channel, threadId: rootTs });
 }
 

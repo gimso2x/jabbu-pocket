@@ -157,9 +157,11 @@ function parseGatewayUrl(value: string | undefined): GatewayUrl | undefined {
 	try {
 		const parsed = new URL(value);
 		// A query or fragment can carry credentials outside userinfo (the allowlist's "credentials refuse at
-		// once" rule), so any of them refuses the URL outright. The stored URLs never carry either: the
-		// version/encoding query is added at connect time only (`withQuery` in `gateway.ts`).
-		if (parsed.search !== "" || parsed.hash !== "") return undefined;
+		// once" rule), so it refuses the URL outright. The exception is the version/encoding query `withQuery`
+		// adds, which a configured or looked-up URL may already carry: a numeric `v` and `encoding=json` only.
+		if (parsed.hash !== "") return undefined;
+		for (const [key, value] of parsed.searchParams)
+			if (!(key === "v" && /^[0-9]+$/.test(value)) && !(key === "encoding" && value === "json")) return undefined;
 		// `hostname` lower cases the host and brackets IPv6; the brackets come off before the loopback test.
 		const host = parsed.hostname.replace(/^\[/, "").replace(/\]$/, "");
 		return {
@@ -175,7 +177,7 @@ function parseGatewayUrl(value: string | undefined): GatewayUrl | undefined {
 }
 
 /** A resume URL is followed only when it belongs with the base lookup: credentials refuse at once (userinfo,
- * query or fragment — the stored URLs never carry a query or fragment), a loopback base (tests, tunnels) may
+ * a fragment or any query but the version/encoding one), a loopback base (tests, tunnels) may
  * resume on a loopback ws/wss address only, and the production base only on wss with the discord.gg host
  * family. Anything else — or an unreadable base or resume — refuses with one fixed line. */
 export function resumeGatewayError(url: string | undefined, baseUrl: string | undefined): string | undefined {
