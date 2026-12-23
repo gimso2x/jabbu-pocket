@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { loadConfig, timezoneOfHome } from "../config";
 import { sessionToResume } from "../core/mailbox-types";
 import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
+import { escapeControl } from "../escape-control";
 import { withOmpProfile } from "../omp/env";
 import { readFileRange } from "../omp/tail-scan";
 import { isRecord } from "../omp/type-guards";
@@ -193,7 +194,7 @@ async function watchCommand(args: string[], homeDir: string, deps: LanesDeps): P
 		return 2;
 	}
 	if (!existsSync(join(homeDir, "jabbu.db"))) {
-		error(`lanes watch: no jabbu.db in ${homeDir}`);
+		error(`lanes watch: no jabbu.db in ${escapeControl(homeDir)}`);
 		return 1;
 	}
 	const picked = await orUnreadable(

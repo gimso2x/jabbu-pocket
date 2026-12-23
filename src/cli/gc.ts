@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { escapeControl } from "../escape-control";
 import { readStamp } from "../ops/backup";
 import { DEFAULT_SESSION_RETENTION_DAYS, type GcResult, gcSessions } from "../ops/gc";
 import { backupCommand } from "./backup";
@@ -48,10 +49,10 @@ export async function gcCommand(args: string[], homeDir: string): Promise<number
 		throw error;
 	}
 	const verb = dryRun ? "would_remove" : "removed";
-	for (const path of result.removed) process.stdout.write(`gc ${verb} path=${path}\n`);
+	for (const path of result.removed) process.stdout.write(`gc ${verb} path=${escapeControl(path)}\n`);
 	for (const key of result.threadOriginsRemoved) process.stdout.write(`gc thread_${verb} origin=${key}\n`);
 	for (const key of result.monitorOriginsRemoved) process.stdout.write(`gc monitor_${verb} origin=${key}\n`);
-	for (const path of result.laneArtifactsRemoved) process.stdout.write(`gc lane_artifacts_${verb} path=${path}\n`);
+	for (const path of result.laneArtifactsRemoved) process.stdout.write(`gc lane_artifacts_${verb} path=${escapeControl(path)}\n`);
 	for (const name of result.applyReceiptsRemoved) process.stdout.write(`gc apply_receipt_${verb} name=${name}\n`);
 	for (const name of result.sessionBackupsRemoved) process.stdout.write(`gc session_backup_${verb} name=${name}\n`);
 	process.stdout.write(

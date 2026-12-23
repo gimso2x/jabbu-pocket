@@ -1,6 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { type JabbuConfig, loadConfig } from "../config";
+import { escapeControl } from "../escape-control";
 
 /**
  * Config for the CLI levers (bundle cap, off-site target). A home without a config.json keeps the defaults —
@@ -17,7 +18,7 @@ export function hasHomeDatabase(command: string, homeDir: string): boolean {
 	const dbPath = join(homeDir, "jabbu.db");
 	// `existsSync` follows links: a looping or dangling `jabbu.db` is not a database.
 	if (!existsSync(dbPath)) {
-		process.stderr.write(`${command}: no database at ${dbPath}\n`);
+		process.stderr.write(`${command}: no database at ${escapeControl(dbPath)}\n`);
 		return false;
 	}
 	return true;

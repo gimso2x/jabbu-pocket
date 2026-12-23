@@ -156,3 +156,57 @@ describe("gc and a linked jabbu.db", () => {
 		expect(run.stdout).toContain("gc_done removed=0");
 	});
 });
+
+describe("a home path with a newline", () => {
+	let odd: string;
+	let shown: string;
+	beforeEach(() => {
+		odd = join(scratch, "a\nb");
+		shown = join(scratch, "a\\u000ab");
+	});
+	const oddHome = () => {
+		cpSync(home.dir, odd, { recursive: true });
+		chmodSync(odd, 0o700);
+	};
+
+	for (const args of [["gc"], ["status"], ["backup"], ["onboarding"], ["deliveries", "list"]]) {
+		test(`${args.join(" ")} without a ledger prints one line`, async () => {
+			mkdirSync(odd, { mode: 0o700 });
+			const run = await cli(args, odd);
+			expect(run.code).not.toBe(0);
+			expect(run.stderr).toContain(shown);
+			expect(run.stderr.trimEnd().split("\n")).toHaveLength(1);
+		});
+	}
+
+	test("the missing-config diagnostic prints one line", async () => {
+		mkdirSync(odd, { mode: 0o700 });
+		const run = await cli(["daemon"], odd);
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain(shown);
+		expect(run.stderr.trimEnd().split("\n")).toHaveLength(1);
+	});
+
+	for (const args of [["upload", "--origin", "o", "--path", "p"], ["notify", "--origin", "o", "--text", "t"]]) {
+		test(`${args[0]} on a folder that is no home prints one line`, async () => {
+			mkdirSync(odd, { mode: 0o700 });
+			const run = await cli(args, odd);
+			expect(run.stderr).toContain(shown);
+			expect(run.stderr.trimEnd().split("\n")).toHaveLength(1);
+		});
+	}
+
+	test("backup and gc success lines keep the path on one line", async () => {
+		oddHome();
+		seedDb(odd);
+		const backup = await cli(["backup"], odd);
+		expect(backup.code, backup.stderr).toBe(0);
+		expect(backup.stdout).toContain(`backup written file=${shown}`);
+		for (const line of backup.stdout.trimEnd().split("\n")) expect(line).toStartWith("backup");
+		const old = join(odd, "apply-receipts");
+		const gc = await cli(["gc"], odd);
+		expect(existsSync(old)).toBe(false);
+		expect(gc.code, gc.stderr).toBe(0);
+		for (const line of gc.stdout.trimEnd().split("\n")) expect(line).toStartWith("gc");
+	});
+});

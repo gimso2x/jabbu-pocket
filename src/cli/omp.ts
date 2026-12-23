@@ -6,6 +6,7 @@ import { type JabbuConfig, loadConfig } from "../config";
 import { withHostMark } from "../daemon/daemon-orphan-sweep";
 import { botRpcEnv, splitModel } from "../daemon/run";
 import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import { escapeControl } from "../escape-control";
 import type { OmpFinal } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import type { ProcessRunner } from "../omp/process-runner-types";
@@ -52,7 +53,7 @@ const tail = (text: string): string => text.trimEnd().split("\n").slice(-FAIL_TA
 /** `jabbu-pocket omp trial`: the omp named by `--executable`, else config `ompExecutable`, with the bot's env: runtime check, one RPC turn, one `omp -p`. */
 async function ompTrial(deps: OmpCliDeps, executable: string | undefined): Promise<number> {
 	if (deps.config === undefined) {
-		deps.out(`omp trial failed: no config.json in ${deps.homeDir} (ompExecutable unknown)`);
+		deps.out(`omp trial failed: no config.json in ${escapeControl(deps.homeDir)} (ompExecutable unknown)`);
 		return 1;
 	}
 	const cliPath = executable ?? deps.config.ompExecutable;

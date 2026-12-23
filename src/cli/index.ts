@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { TASK_REMOVED_EXIT, TASK_REMOVED_NOTICE } from "../dispatch/removed-args";
+import { escapeControl } from "../escape-control";
 import type { doctorCommand as DoctorCommand } from "./doctor";
 import type { GatesCommandDeps } from "./gates";
 import { joinLines, parseArgsReason } from "./linear-text";
@@ -140,15 +141,15 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 		}
 		// A relative JABBU_HOME names a different home per cwd: a usage error, like a bad flag.
 		if (isConfigError(error) && error.code === "home_relative") {
-			process.stderr.write(`${command}: ${error.message}\n`);
+			process.stderr.write(`${command}: ${escapeControl(error.message)}\n`);
 			return 2;
 		}
 		// A missing home (or config) before `init` names the next command: the bare `home_missing: <path>` does not.
 		if (isConfigError(error) && (error.code === "home_missing" || error.code === "config_missing")) {
-			process.stderr.write(`${command}: ${error.message} (no home yet: run the \`init\` command first)\n`);
+			process.stderr.write(`${command}: ${escapeControl(error.message)} (no home yet: run the \`init\` command first)\n`);
 			return 1;
 		}
-		process.stderr.write(`${command}: ${isConfigError(error) ? error.message : String(error)}\n`);
+		process.stderr.write(`${command}: ${escapeControl(isConfigError(error) ? error.message : String(error))}\n`);
 		return 1;
 	}
 }

@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { escapeControl } from "../escape-control";
 import { type DeliveryLedger, openDeliveryLedger } from "../store/db";
 
 /** Whether the file already holds the `deliveries` table: a home where only `monitors add` wrote `jabbu.db` has none. */
@@ -23,11 +24,11 @@ function hasDeliveriesTable(path: string): boolean {
 export function openDeliveriesLedgerFor(homeDir: string): DeliveryLedger | undefined {
 	const path = join(homeDir, "jabbu.db");
 	if (!existsSync(path)) {
-		process.stderr.write(`deliveries: no ledger at ${path} (run the daemon once)\n`);
+		process.stderr.write(`deliveries: no ledger at ${escapeControl(path)} (run the daemon once)\n`);
 		return undefined;
 	}
 	if (!hasDeliveriesTable(path)) {
-		process.stderr.write(`deliveries: ${path} has no deliveries table yet (run the daemon once)\n`);
+		process.stderr.write(`deliveries: ${escapeControl(path)} has no deliveries table yet (run the daemon once)\n`);
 		return undefined;
 	}
 	return openDeliveryLedger(path);

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { callDaemon } from "../daemon/ipc";
+import { escapeControl } from "../escape-control";
 import { RestoreError, runRestore } from "../ops/restore";
 import { parseArgsReason } from "./linear-text";
 import { RESTORE_USAGE } from "./usage";
@@ -44,7 +45,7 @@ export async function restoreCommand(args: string[], homeDir: string): Promise<n
 		return 0;
 	} catch (error) {
 		if (error instanceof RestoreError) {
-			process.stderr.write(`restore failed: ${error.message}\n`);
+			process.stderr.write(`restore failed: ${escapeControl(error.message)}\n`);
 			return error.code === "bad_source" ? 2 : 1;
 		}
 		throw error;
