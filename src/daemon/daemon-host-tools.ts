@@ -184,27 +184,40 @@ export function answerDialogsFor(
 	return (request, signal) => {
 		const threadTs = uploadThreadTs(ctx, originKey, lane?.threadRef);
 		const mailbox = ctx.router?.mailbox(originKey);
-		const { autonomousDialogRefusal } = lazy<typeof import("./host-tool-run")>("./host-tool-run");
-		const refusal = autonomousDialogRefusal(ctx.store, mailbox, originKey, request);
+		const { peerDialogRefusal, turnAutonomyOf } = lazy<typeof import("./host-tool-run")>("./host-tool-run");
+		const refusal = peerDialogRefusal(ctx.store, mailbox, originKey, request);
 		if (refusal !== undefined) return Promise.resolve(refusal);
 		const opRef = mailbox?.turnOpRef;
+		// Read before the flush: the turn that asked, not one that replaced it meanwhile.
+		const noAutoPick = turnAutonomyOf(ctx.store, mailbox, originKey).autonomous;
+		const asked = performance.now();
 		const ask = async () => {
 			const late = Promise.withResolvers<"late">();
 			const timer = setTimeout(() => late.resolve("late"), DIALOG_FLUSH_MS);
 			const flushed = await Promise.race([flush(), late.promise]);
 			clearTimeout(timer);
 			if (flushed === "late") ctx.log.warn("dialog_flush_late", { origin: originKey, ms: DIALOG_FLUSH_MS });
-			return lazy<typeof import("../safety/choice")>("../safety/choice").answerDialog(
+			const common = lazy<typeof import("../safety/choice-common")>("../safety/choice-common");
+			const answered = lazy<typeof import("../safety/choice")>("../safety/choice").answerDialog(
 				approvalOf(ctx),
 				{
 					originKey,
 					channel,
 					...(threadTs === undefined ? {} : { threadTs }),
 					...(opRef === undefined ? {} : { opRef }),
+					noAutoPick,
 				},
-				request,
+				noAutoPick ? common.withElapsed(request, performance.now() - asked) : request,
 				signal,
 			);
+			if (!noAutoPick) return answered;
+			// A card that cannot be posted must not cancel the turn: omp aborts it on `cancelled`.
+			return answered.catch((error: unknown) => {
+				const held = common.noticeAnswer(request, common.HOLD_NOTICE);
+				if (held === undefined) throw error;
+				ctx.log.warn("dialog_card_failed", { origin: originKey, error: String(error) });
+				return held;
+			});
 		};
 		// Like host tools: the owner can take minutes, so stall alerts rest and `drain` counts the wait.
 		return mailbox ? mailbox.trackHostTool(ask) : ask();

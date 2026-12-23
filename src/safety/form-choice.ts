@@ -177,7 +177,8 @@ function firstProblem(model: FormModel, answers: ReadonlyArray<FormAnswer | unde
 /**
  * Asks an omp 19.1 `ask` form on one choice card and answers `{ data }` (omp's `parseFormDialogResponse` shape). A
  * click answers its field; a reply the first open one; a rule-breaking answer is re-asked with a `⚠️` line; at the
- * deadline the rest is filled with defaults unless a required field would stay empty.
+ * deadline the rest is filled with defaults unless a required field would stay empty. A `noAutoPick` card fills none:
+ * the open fields carry the hold notice instead (`noticeData`).
  */
 export async function answerForm(
 	broker: ApprovalBroker,
@@ -209,13 +210,35 @@ export async function answerForm(
 		form.fields.map((f, i) => `${i + 1}) ${answerLabel(f, answers[i] ?? defaultAnswer(f))}`).join(" · ");
 	const card = await broker.choose(
 		origin,
-		{ text: text(), buttons: labels, recommended, fallback: FALLBACK, timeoutMs: choice.deadlineOf(request) },
+		{
+			text: text(),
+			buttons: labels,
+			recommended,
+			fallback: origin.noAutoPick === true ? choice.HOLD_FALLBACK : FALLBACK,
+			timeoutMs: choice.deadlineOf(request),
+		},
 		{ signal },
 	);
 	let touched = false;
 	for (;;) {
 		const result = await card.next();
 		if (result.kind === "cancelled") return choice.endUnanswered(card, "cancelled", FALLBACK);
+		if (result.kind === "timeout" && origin.noAutoPick === true) {
+			const open = form.fields.filter((_, index) => answers[index] === undefined);
+			// What the owner answered, a text in full (`answerLabel` cuts it for the card); a prefilled field is not theirs.
+			const kept = form.fields
+				.flatMap((field, i) => {
+					const answer = answers[i];
+					if (answer === undefined || (field.kind === "choice" && liveOptions(field).length === 0)) return [];
+					return [`${field.title}: ${"text" in answer ? answer.text : answerLabel(field, answer)}`];
+				})
+				.join(" · ");
+			const data = formData(form, answered(form, answers));
+			for (const field of open) delete data[field.name];
+			Object.assign(data, choice.noticeData(open, choice.HOLD_NOTICE, kept));
+			void card.close(choice.HOLD_TIMEOUT_LINE); // Not awaited: omp's timer is about to pick the defaults.
+			return { data };
+		}
 		if (result.kind === "timeout") {
 			if (touched) {
 				const problem = firstProblem(form, answers);

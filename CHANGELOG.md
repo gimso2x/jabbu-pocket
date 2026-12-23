@@ -6,6 +6,7 @@
 
 > ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음. 다음 값은 이제 `config_invalid`로 거부되어 데몬이 뜨지 않습니다: 공백·제어문자가 든 `taskAutoLand.review.model`, provider나 id가 빈 `x/`·`/x` 꼴의 `taskAutoLand.review.model`, `provider/id` 꼴이 아닌 `agyAccounts.fallbackModel`, 제어문자가 있거나 공백뿐인 `channels.discord.peerBots[].name`·`displayName`, `null`로 적은 `morningBrief.cron`·`lanes.land.<repo>.mode`. `guildIds: []`(빈 목록)로 서버를 막아 두었다면 이제 열립니다.
 
+- 자동 후속(`inject`) 턴의 `ask`·폼도 버튼 카드로 뜹니다. 마감까지 답이 없으면 추천·기본값을 고르지 않고 '보류'로 닫으며, 카드 없이 안내 답을 주는 것은 피어 봇이 부른 턴뿐입니다. 글 칸에 `<select>`·체크박스 하나가 섞인 폼의 안내 답이 omp에 거부되던 것도 고쳤습니다.
 - `🚧 머지 막힘` 카드에 `고쳐서 다시 올리기` 버튼이 생겼습니다. 누르면 막힌 사유를 옮겨 적지 않아도 레인이 `!reopen`한 것과 같이 다시 열려 고칩니다. 머지는 고친 뒤 올라오는 새 카드에서 다시 정합니다.
 - 위임 전 위험 검사가 놓치던 표기: 펼치면 위험해지는 브레이스(`rm -rf {/var/lib/x,/tmp/y}`), `rm -rf $JABBU_HOME`, `${JABBU_HOME:-…}/secrets`, `builtin cd`·`X=1 cd`·줄 끝 `\`로 나뉜 `cd` 뒤의 `secrets/…`, `logs/../sec*`, 코드 스팬·HTML 태그로 쪼갠 명령, 값이 딸린 옵션이 낀 `systemctl`·`docker compose`를 이제 고위험으로 봅니다. 한 낱말이 너무 많이 펼쳐지면 새 규칙 `brace_expansion_limit`으로 막습니다.
 - 위임 승인 카드: 고위험 항목을 앞에 싣고, 카드에 못 실은 항목이 있으면 그 수와 규칙 이름을 요약에 적습니다. 전에는 6번째부터, 또는 글자 제한 뒤의 항목이 말없이 빠졌습니다.

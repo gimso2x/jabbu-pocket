@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { DiscordCallError } from "../src/channel/discord-errors";
 import { composeTurnPrompt } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import type { DiscordInteraction } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import type { OmpDialogResponse } from "../src/omp/driver";
-import { approvalActionId } from "../src/safety/approval";
+import { approvalActionId, choiceActionId } from "../src/safety/approval";
 import { INJECT_TARGET_HEAD, injectTargetLine } from "../src/safety/inject-target";
 import {
 	discordBinding,
@@ -37,6 +38,9 @@ describe("inject-card-guard", () => {
 	let lines: string[];
 	let replySeq: number;
 	let clickSeq: number;
+	/** Set before the first message of a test: its turn then stays running until the daemon stops. */
+	let holdTurns: boolean;
+	let drivers: FakeOmpDriver[];
 
 	beforeEach(async () => {
 		home = makeHome("jabbu-inject-card-guard-");
@@ -44,6 +48,8 @@ describe("inject-card-guard", () => {
 		lines = [];
 		replySeq = 0;
 		clickSeq = 0;
+		holdTurns = false;
+		drivers = [];
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
 			config: home.config,
@@ -52,12 +58,17 @@ describe("inject-card-guard", () => {
 			log: createLogger({ sink: (line) => lines.push(line), clock: { now: () => Date.now() }, redact: (text) => text }),
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
-			driverFactory: () => new FakeOmpDriver({ sessionDir: join(home.dir, "s"), store: sessions }),
+			driverFactory: () => {
+				const driver = new FakeOmpDriver({ sessionDir: join(home.dir, "s"), store: sessions, holdTurns });
+				drivers.push(driver);
+				return driver;
+			},
 		});
 		await daemon.start();
 	});
 
 	afterEach(async () => {
+		for (const driver of drivers) driver.release();
 		await daemon.stop();
 		home.remove();
 	});

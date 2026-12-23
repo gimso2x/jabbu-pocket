@@ -2,7 +2,16 @@ import { cutCodePointSafe } from "../channel/text";
 import type { OmpDialogRequest, OmpDialogResponse } from "../omp/driver";
 import type { ApprovalBroker, ApprovalOrigin } from "./approval";
 import { type AskAnswer, answerLine, applyAskEvent, askAcceptsText, askButtons, askText, numbered } from "./choice-ask";
-import { CANCELLED_LINE, deadlineOf, endUnanswered, MAX_CHOICE_BUTTONS, optionOf } from "./choice-common";
+import {
+	CANCELLED_LINE,
+	deadlineOf,
+	endUnanswered,
+	HOLD_FALLBACK,
+	HOLD_NOTICE,
+	HOLD_TIMEOUT_LINE,
+	MAX_CHOICE_BUTTONS,
+	optionOf,
+} from "./choice-common";
 import { ASK_FALLBACK, ASK_TIMEOUT_LINE } from "./choice-types";
 import { answerForm } from "./form-choice";
 
@@ -184,7 +193,7 @@ async function answerAsk(
 			text: askText(questions, answers, buttoned),
 			buttons: labels,
 			recommended,
-			fallback: ASK_FALLBACK,
+			fallback: origin.noAutoPick === true ? HOLD_FALLBACK : ASK_FALLBACK,
 			timeoutMs: deadlineOf(request),
 			acceptsText: (reply: string) => askAcceptsText(questions, answers, reply),
 			rejectHint: OPTION_ONLY_HINT,
@@ -206,6 +215,13 @@ async function answerAsk(
 	for (;;) {
 		const result = await card.next();
 		if (result.kind === "cancelled") return endUnanswered(card, "cancelled", ASK_FALLBACK);
+		if (result.kind === "timeout" && origin.noAutoPick === true) {
+			questions.forEach((_question, q) => {
+				answers[q] ??= { selectedOptions: [], customInput: HOLD_NOTICE };
+			});
+			void card.close(HOLD_TIMEOUT_LINE); // Not awaited: omp's timer is about to pick the defaults.
+			return toResponse();
+		}
 		if (result.kind === "timeout") {
 			const untouched = answers.every((answer) => answer === undefined);
 			const autoPicked: Array<{ question: string; chosen: string }> = [];
