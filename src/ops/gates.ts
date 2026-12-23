@@ -406,7 +406,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 	const unfrozenAt = readUnfrozenAt(homeDir);
 	// A stamp from the future (clock jump, corruption) would hide stalls until then: ignore it.
 	const thawedAt = unfrozenAt !== undefined && unfrozenAt <= now ? unfrozenAt : undefined;
-	const graceFloor = thawedAt !== undefined && now - thawedAt < ORIGIN_SILENT_MS ? thawedAt : 0;
+	const graceFloor = thawedAt !== undefined && windowNow - thawedAt < ORIGIN_SILENT_MS ? thawedAt : 0;
 	const frozenDetail =
 		freeze === undefined
 			? "off"
