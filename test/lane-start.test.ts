@@ -586,6 +586,45 @@ describe("lane-start-idempotent", () => {
 			expect(archives()).toHaveLength(0);
 		});
 
+		test("owner messages queued during a refused lane launch are discarded without dispatch_failed or missing-worktree notices", async () => {
+			const hookEntered = Promise.withResolvers<void>();
+			const hookGate = Promise.withResolvers<void>();
+			h = refusingHarness();
+			const originalFailLaunch = h.manager.failLaunch.bind(h.manager);
+			h.manager.failLaunch = async (originKey, reason) => {
+				hookEntered.resolve();
+				await hookGate.promise;
+				await originalFailLaunch(originKey, reason);
+			};
+			const lane = await launchRefusedStart("refused-owner-race");
+			await hookEntered.promise;
+			const ownerMsg = {
+				platform: "discord" as const,
+				originKey: lane.originKey,
+				threadRef: lane.threadRef,
+				platformMessageId: "owner-during-refusal",
+				text: "추가 지시",
+				userId: "owner-1",
+				ownerVerified: true as const,
+				createdAt: Date.now(),
+			};
+			const queued = h.route(ownerMsg);
+			hookGate.resolve();
+			await queued;
+			await h.settle();
+			expect(h.store.getLane(lane.name)?.status).toBe("closed");
+			expect(h.store.getInbound("owner-during-refusal")).toMatchObject({
+				state: "discarded",
+				opRef: "refused:owner-during-refusal",
+			});
+			expect(h.store.listInbound({ originKey: lane.originKey, state: "pending" })).toEqual([]);
+			const postedTexts = h.transport.calls
+				.filter((call) => call.method === "createMessage")
+				.map((call) => String(call.content ?? ""));
+			expect(postedTexts.some((text) => text.includes("작업 폴더가 없습니다"))).toBe(false);
+			expect(h.logs.some((line) => line.includes("dispatch_failed"))).toBe(false);
+		});
+
 		test("start failing after openThread archives the thread once", async () => {
 			h = laneHarness(home.dir);
 			const original = h.transport.createMessage.bind(h.transport);
