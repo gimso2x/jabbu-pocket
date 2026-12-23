@@ -79,11 +79,18 @@ export type SendClaim = "claimed" | "taken" | "failed";
 export class EntryCursorError extends Error {}
 
 /** Cursor read before anything is sent; a failure is logged as `event` and thrown as `EntryCursorError`. */
-export async function readEntryCursor(deps: SendDeps, driver: OmpSessionDriver, row: InboundRow, event: string) {
+export async function readEntryCursor(
+	deps: SendDeps,
+	driver: OmpSessionDriver,
+	row: InboundRow,
+	event: "steer_failed" | "open_turn_cursor_failed",
+) {
 	try {
 		return await driver.leafId();
 	} catch (error) {
-		deps.log.warn(event, { origin: deps.originKey, id: row.platformMessageId, error: String(error) });
+		// A steer that failed waits for the turn to end; an opening turn is retried on a new child.
+		const action = event === "steer_failed" ? { action: "defer" } : {};
+		deps.log.warn(event, { origin: deps.originKey, id: row.platformMessageId, ...action, error: String(error) });
 		throw new EntryCursorError("entry cursor read failed", { cause: error });
 	}
 }
