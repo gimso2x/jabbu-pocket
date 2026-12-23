@@ -135,3 +135,15 @@ describe("다른 코드 블록 안의 카드 펜스", () => {
 	});
 });
 
+describe("tableToAscii 셀 정리", () => {
+	test("줄바꿈·제어 문자는 공백 하나, 세로줄은 이스케이프한 뒤 폭을 잰다", () => {
+		const out = tableToAscii({
+			headers: ["a\nb", "n"],
+			rows: [
+				["x|y", "1\r\n\t2"],
+				["z\u0000w", "3\u20284"],
+			],
+		});
+		expect(out.split("\n")).toEqual(["a b  | n", "x\\|y | 1 2", "z w  | 3 4"]);
+	});
+});

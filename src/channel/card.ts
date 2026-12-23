@@ -441,6 +441,9 @@ export function validateCard(json: string): ValidatedCard {
 	}
 }
 
+/** A cell on one line with no column separator of its own: either would shift the rest of the table. */
+const tableCell = (cell: string): string => cell.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replaceAll("|", "\\|");
+
 /** Padding/rule width cap: one huge cell must not pad every other row of its column to that width. */
 const MAX_TABLE_COLUMN_WIDTH = 120;
 
@@ -453,7 +456,7 @@ export function tableToAscii(
 	table: { headers: readonly string[]; rows: ReadonlyArray<readonly string[]> },
 	options?: { rule?: boolean; align?: readonly ColumnAlign[] | undefined },
 ): string {
-	const rows = [table.headers, ...table.rows];
+	const rows = [table.headers, ...table.rows].map((row) => row.map(tableCell));
 	// A loop, not `Math.max(...)`: a spread of a huge table's rows overflows the argument stack.
 	const widths = table.headers.map((_, column) => {
 		let widest = 0;
@@ -464,8 +467,7 @@ export function tableToAscii(
 	});
 	const lines = rows.map((row) =>
 		row
-			.map((cell, column) => {
-				const text = cell ?? "";
+			.map((text, column) => {
 				const missing = Math.max(0, (widths[column] ?? 0) - displayWidth(text));
 				const align = options?.align?.[column] ?? "left";
 				// from dbc-hbin/omp-superagent (MIT): `pad` in src/discord-markdown.ts (center splits the gap, left half down)
