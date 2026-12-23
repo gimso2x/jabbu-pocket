@@ -10,6 +10,7 @@ import {
 } from "../channel/port";
 import type { ChannelRegistry } from "../channel/registry";
 import { cutCodePointSafe } from "../channel/text";
+import { isCommandText } from "../core/normalize";
 import { type ChatPlatform, parseChatOrigin, platformOfConversationId } from "../core/origin-key";
 import type { Logger } from "../log";
 import { indexSecretValue, redact } from "../redact";
@@ -1154,6 +1155,8 @@ export class ApprovalBroker {
 	 * dropped as a `duplicate` (the card itself stays unsettled: past deadline). `undefined`: not a card this ledger knows (or nowhere to route a late reply).
 	 * An `injected` message (`jabbu-pocket inject`, which anyone with the socket can send) never answers a card: in the thread
 	 * of a real choice card or of any approval row (pending or settled) it is `injected_rejected`, the card untouched.
+	 * A chat command (`!stop`) never answers a card either: it goes to the asking conversation, and the card closes only
+	 * if that command closes it.
 	 */
 	handleCardReply(reply: {
 		approvalId: string;
@@ -1171,6 +1174,11 @@ export class ApprovalBroker {
 			log.warn("inject_card_reply_refused", { id: reply.approvalId, ts: reply.ts });
 			return { kind: "injected_rejected" };
 		}
+		const row = store.getApproval(reply.approvalId);
+		// A backfill replay of a reply the card took: consumed already.
+		if (row?.replyTs === reply.ts || this.#answers.store.hasCardAnswer(reply.approvalId, reply.ts))
+			return { kind: "duplicate" };
+		if (isCommandText(reply.text)) return this.#routeCommand(reply.approvalId, row);
 		// An open choice card takes every reply in its thread as one more answer (an `ask` card may need several).
 		const choice = this.#choices.get(reply.approvalId);
 		if (choice?.replies.has(reply.ts)) return { kind: "duplicate" };
@@ -1182,11 +1190,7 @@ export class ApprovalBroker {
 		}
 		// An open card that refused the text stays open: the reply is ignored, never settled as the card's answer.
 		if (choice?.isOpen()) return { kind: "duplicate" };
-		const row = store.getApproval(reply.approvalId);
 		if (row === undefined) return undefined;
-		// A backfill replay of the reply that settled the card: consumed already.
-		if (row.replyTs === reply.ts || this.#answers.store.hasCardAnswer(reply.approvalId, reply.ts))
-			return { kind: "duplicate" };
 		const pending = this.#pending.get(reply.approvalId);
 		// No live waiter means no turn is left to answer: the asking turn died with a restart and the boot sweep has
 		// not expired the row yet. Settling here would record `replied` for a request that never runs, and the sweep
@@ -1202,6 +1206,16 @@ export class ApprovalBroker {
 			return { kind: "settled" };
 		}
 		return row.originKey === null ? undefined : { kind: "route", originKey: row.originKey };
+	}
+
+	/** Where a command written on the card `approvalId` runs: the conversation and thread that asked. */
+	#routeCommand(approvalId: string, row: ReturnType<ApprovalStore["getApproval"]>): CardReplyResult | undefined {
+		// A card whose ledger write failed is still known while it is open.
+		const originKey =
+			row?.originKey ?? this.#choices.get(approvalId)?.originKey ?? this.#pending.get(approvalId)?.originKey;
+		return originKey === undefined
+			? undefined
+			: { kind: "route", originKey, threadRef: row?.originThreadRef ?? undefined };
 	}
 
 	/**

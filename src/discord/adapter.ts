@@ -1109,7 +1109,8 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	/** An owner reply to an approval card settles it: in a DM or channel the reply points at the card message, inside a
-	 * thread started from the card the thread is the card. `undefined`: no card behind it, the normal path goes on. */
+	 * thread started from the card the thread is the card. A command there runs in the asking conversation instead.
+	 * `undefined`: no card behind it, the normal path goes on. */
 	async #processCardReply(
 		event: DiscordMessageEvent,
 		conversationId: string,
@@ -1128,8 +1129,13 @@ export class DiscordAdapter implements ChannelAdapter {
 				this.#core,
 				this.#log,
 				{ threadRef, platformMessageId: threadRefOf(conversationId, event.id), text, injected },
-				(originKey) =>
-					this.#beginStatus(threadRef, conversationId, card, spot, originKey, { showStatus: true, typing: true }),
+				(ref, originKey, showStatus) => {
+					const root = parseThreadRef(ref) ?? { channel: conversationId, threadTs: card };
+					return this.#beginStatus(ref, root.channel, root.threadTs, spot, originKey, {
+						showStatus,
+						typing: showStatus,
+					});
+				},
 			);
 			if (settled === undefined) continue;
 			// A reply the card consumed or refused leaves no row: the recovery must not run it once the card is gone.

@@ -62,14 +62,14 @@ export function isChannelMessageAddressed(
 }
 
 /**
- * An owner reply in a card's thread: a pending card is settled by it, a settled card's reply goes to the asking
- * conversation (`begin` starts its status). `undefined`: no card behind the thread.
+ * An owner reply in a card's thread: a pending card is settled by it, a settled card's reply and a command go to the
+ * asking conversation (`begin` starts their status). `undefined`: no card behind the thread.
  */
 export async function settleCardReply(
 	core: CoreSink,
 	log: Logger,
 	reply: { threadRef: string; platformMessageId: string; text: string; injected: boolean },
-	begin: (originKey: string) => Promise<void>,
+	begin: (threadRef: string, originKey: string, showStatus: boolean) => Promise<void>,
 ): Promise<IngestOutcome | undefined> {
 	const result = core.onCardReply?.(reply);
 	if (result === undefined) return undefined;
@@ -77,16 +77,15 @@ export async function settleCardReply(
 	if (result.kind === "duplicate") return duplicate(log, reply.platformMessageId);
 	if (result.kind === "settled") return "recorded";
 	const { threadRef, platformMessageId, text } = reply;
-	const outcome = await core.onInbound({
+	const routed = result.threadRef ?? threadRef;
+	const inbound = {
 		platformMessageId,
 		originKey: result.originKey,
 		text,
-		threadRef,
+		threadRef: routed,
 		ownerVerified: true,
-	});
-	if (outcome?.duplicate) return duplicate(log, platformMessageId);
-	await begin(core.inboundOrigin?.(platformMessageId) ?? result.originKey);
-	return "recorded";
+	} as const;
+	return recordInbound(core, log, inbound, (_thread, showStatus, originKey) => begin(routed, originKey, showStatus));
 }
 
 /** Records an owner message; a new one gets its status, shown unless it is a command other than a follow-up. */

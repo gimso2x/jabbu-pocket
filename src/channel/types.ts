@@ -74,7 +74,7 @@ export interface CoreSink {
 	}):
 		| { kind: "settled" }
 		| { kind: "duplicate" }
-		| { kind: "route"; originKey: string }
+		| { kind: "route"; originKey: string; threadRef?: string | undefined }
 		| { kind: "injected_rejected" }
 		| undefined;
 	/** Whether the bot already takes part in this thread, so an unaddressed owner reply in a channel thread counts. */

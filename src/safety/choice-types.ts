@@ -82,8 +82,11 @@ export interface ApprovalOrigin {
 export type CardReplyResult =
 	| { kind: "settled" }
 	| { kind: "duplicate" }
-	/** The card is already settled: deliver the reply as a normal owner message of the asking conversation. */
-	| { kind: "route"; originKey: string }
+	/**
+	 * Deliver the reply as a normal owner message of the asking conversation: the card is already settled, or the reply
+	 * is a command, which never answers a card. `threadRef` (a command): the asking thread, whose lane or turn it is for.
+	 */
+	| { kind: "route"; originKey: string; threadRef?: string | undefined }
 	/** An injected message (`jabbu-pocket inject`) in a card's thread: the card is not answered and nothing is routed. */
 	| { kind: "injected_rejected" };
 
