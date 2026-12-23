@@ -144,6 +144,9 @@ describe("the core's git ignores replace refs", () => {
 	test("the workers' environment is left alone", async () => {
 		const { repo, sha } = replacedBlobRepo(repos);
 		await defaultGit(["-C", repo, "show", `${sha}:src/a.ts`]);
-		expect(buildChildEnv().GIT_NO_REPLACE_OBJECTS).toBeUndefined();
+		// A `[check:]` child runs this file with the variable already set: only what the core adds is judged.
+		const { GIT_NO_REPLACE_OBJECTS: inherited, ...rest } = process.env;
+		expect(buildChildEnv({}, rest).GIT_NO_REPLACE_OBJECTS).toBeUndefined();
+		expect(process.env.GIT_NO_REPLACE_OBJECTS).toBe(inherited);
 	});
 });

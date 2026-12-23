@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { classifyLaneCompletion, LaneDiffUnavailable } from "../src/lanes/integrity";
+import { classifyLaneCompletion, LaneDiffUnavailable, retiresFile } from "../src/lanes/integrity";
 import { integrityRefusalsOf } from "../src/lanes/integrity-approval";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
-import { defaultGit, type GitRunner } from "../src/lanes/verify";
+import { defaultGit, GitOutputCapError, type GitRunner } from "../src/lanes/verify";
 import type { LaneRow } from "../src/store/lane-rows";
 import { git } from "./helpers/git-fixtures";
 import { requireLane } from "./helpers/lane-fixtures-a";
@@ -142,6 +142,22 @@ describe("lane diff integrity", () => {
 			await expect(gone).rejects.toBeInstanceOf(LaneDiffUnavailable);
 		});
 
+		test("a recorded submodule in a repository whose index is over the output cap is still read", async () => {
+			const c = changed((dir) => {
+				write(dir, { "src/more.ts": "export const more = 1;\n" });
+				mkdirSync(join(dir, "sub"));
+				git(join(dir, "sub"), "init", "-q");
+				git(join(dir, "sub"), "commit", "-q", "--allow-empty", "-m", "sub");
+			});
+			expect(git(c.dir, "ls-files", "-s", "sub")).toStartWith("160000 ");
+			const capped: GitRunner = async (args) => {
+				const result = await defaultGit(args);
+				if (args.includes("ls-files") && result.stdout.length > 100) throw new GitOutputCapError(100);
+				return result;
+			};
+			expect((await collectLaneDiff(c.dir, { baseSha: c.base }, c.head, capped)).diff).toContain("more = 1");
+		});
+
 		test("a really empty diff still passes and merges", async () => {
 			const c = changed(() => {});
 			expect((await collectLaneDiff(c.dir, { baseSha: c.base }, c.head)).diff).toBe("");
@@ -214,8 +230,27 @@ describe("lane diff integrity", () => {
 			["test/auth.test.ts", "test/login.test.ts"],
 			["test/auth.test.ts", "test/deep/dir/auth.spec.ts"],
 			["src/auth.ts", "lib/core/auth.ts"],
+			["src/auth.ts", "src/auth.mts"],
+			["test/auth.test.ts", "test/auth.test.mts"],
+			["test/auth.test.ts", "test/auth.e2e-spec.ts"],
+			["test/auth.test.ts", "test/auth.cy.ts"],
 		])("%s -> %s is only a rename", async (from, to) => {
 			expect(await categoriesOf(changed((dir) => mv(dir, from, to)))).toEqual([]);
+		});
+
+		test.each([
+			["scripts/deploy.sh", "bin/deploy", false],
+			["src/__tests__/helper.ts", "src/testing/helper.ts", false],
+			["include/a.h", "include/a.hxx", false],
+			["src/p.html", "src/p.hbs", false],
+			["data/big.json", "data/big.geojson", false],
+			["src/auth.ts", "src/auth.bak", true],
+			["src/auth.ts", "src/auth.json", true],
+			["src/__tests__/auth.test.ts", "src/__tests__/auth.ts", true],
+			[".github/workflows/ci.yml", ".github/workflows/ci.yml.disabled", true],
+			["README.md", "README.txt", false],
+		])("%s -> %s retires the file: %p", (from, to, retired) => {
+			expect(retiresFile(from, to)).toBe(retired);
 		});
 
 		test("a plain rename merges", async () => {

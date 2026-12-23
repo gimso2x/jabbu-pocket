@@ -40,9 +40,15 @@ const TEST_PATH =
 	/(?:^|\/)(?:tests?|__tests__|specs?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:go|py|rs)$/i;
 /** File names a test runner picks up: moved off such a name, a test no longer runs. */
 const RUN_TEST_PATH =
-	/[._](?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/.*\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:go|py|rb)$|_spec\.rb$|(?:^|\/)tests\/.*\.rs$/i;
+	/[._-](?:test|spec|cy)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:go|py|rb)$|_spec\.rb$|(?:^|\/)tests\/[^/]*\.rs$/i;
 /** `CODE_EXT` files that hold data or markup: a script renamed to one is not run. */
 const DATA_EXT = /\.(?:json|toml|yaml|yml|css|scss|html)$/i;
+/** Code names `CODE_EXT` does not judge: a file renamed to one still runs. */
+const OTHER_CODE_EXT = /\.(?:mts|cts|hh|hxx|h\+\+|c\+\+|inl|ipp|pyi|pyx|pyw|cu|fish|ksh|astro|mdx)$/i;
+/** Scripts a shebang can start under a name without extension (`deploy.sh` → `bin/deploy`). */
+const SCRIPT_EXT = /\.(?:sh|bash|zsh|py|rb|pl|php|lua|js|mjs|cjs|ts)$/i;
+const NO_EXT = /(?:^|\/)[^/.]+$/;
+const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 const LINKED_REASON = /(?:#\d+|https?:\/\/)/;
 const UNFINISHED = /\b(?:TODO|FIXME|XXX|HACK|WIP|TBD)\b/i;
 /** A stub is a throwing/panicking body, judged on the raw line (its message is a string), or a stub macro/call outside string literals. */
@@ -108,12 +114,17 @@ export function unquoteGitPath(raw: string): string {
 	return path.replace(/\\(["\\tnrabfv])/g, (_, ch: string) => simple[ch] ?? ch);
 }
 
-/** Whether renaming `from` to `to` takes a code or test file out of what runs: it counts as deleting `from`. */
-export const retiresFile = (from: string, to: string): boolean =>
-	CODE_EXT.test(from) &&
-	(!CODE_EXT.test(to) ||
-		(DATA_EXT.test(to) && !DATA_EXT.test(from)) ||
-		(RUN_TEST_PATH.test(from) && !RUN_TEST_PATH.test(to)));
+/**
+ * Whether renaming `from` to `to` takes a code or test file out of what runs: it counts as deleting `from`. A data or
+ * markup file has no name that runs, so only a suffix put after its own name (`ci.yml.disabled`) retires it.
+ */
+export function retiresFile(from: string, to: string): boolean {
+	if (!CODE_EXT.test(from)) return false;
+	if (DATA_EXT.test(from)) return !CODE_EXT.test(to) && baseName(to).startsWith(`${baseName(from)}.`);
+	if (RUN_TEST_PATH.test(from) && !RUN_TEST_PATH.test(to)) return true;
+	if (DATA_EXT.test(to)) return true;
+	return !(CODE_EXT.test(to) || OTHER_CODE_EXT.test(to) || (NO_EXT.test(to) && SCRIPT_EXT.test(from)));
+}
 
 /**
  * Splits a unified diff into added/removed code lines, dropping non-code files. `--- ` is a file header only in a file's

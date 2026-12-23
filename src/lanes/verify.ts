@@ -232,7 +232,8 @@ export async function nestedRepos(top: string, git: GitRunner): Promise<string[]
 		}
 	}
 	if (found.length === 0) return found;
-	const listed = await git(["-C", top, "ls-files", "-s", "-z"]);
+	// Only the found paths: the whole index of a large repository is over the lane diff's output cap.
+	const listed = await git(["-C", top, "--literal-pathspecs", "ls-files", "-s", "-z", "--", ...found]);
 	if (listed.code !== 0) return { failed: `git ls-files failed in ${top}: ${failureLine(listed)}` };
 	const submodules = new Set(
 		listed.stdout
