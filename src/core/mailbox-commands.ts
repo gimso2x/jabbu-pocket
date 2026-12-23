@@ -4,10 +4,14 @@ import type { InboundRow } from "../store/db-rows";
 import { helpCommandText } from "./command-help";
 import { compactCommand } from "./mailbox-compaction-barrier";
 import { pickOption } from "./mailbox-helpers";
-import { unopenedResumes } from "./mailbox-model-hold";
+import { healSessionFileFor } from "./mailbox-model-hold";
 import { restartCommand } from "./mailbox-restart";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
-import { clearPresetFailure, clearSessionCreateBudget } from "./mailbox-session-guard";
+import {
+	clearPresetFailure,
+	clearSessionCreateBudget,
+	releaseSessionCreateBudgetForRetry,
+} from "./mailbox-session-guard";
 import { failureSign, isModelFailureSign, MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { presetCommand } from "./presets";
 import { removedCommandText } from "./removed-commands";
@@ -120,17 +124,15 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	await host.stopDriver();
 	clearSessionCreateBudget(store, originKey);
 	host.resetCache();
-	const retried = unopenedResumes.get(host.deps);
-	unopenedResumes.delete(host.deps);
 	const target = { sessionDir: dirname(picked.file), sessionFile: picked.file };
 	try {
 		await host.ensureDriver(threadRef, target);
 	} catch (error) {
-		// One heal per command: a session still unopenable after its repair leaves nothing behind.
-		const repairedAlready = retried?.healed === true && retried.file === picked.file;
-		if (isModelFailureSign(failureSign(error)) && !repairedAlready)
-			unopenedResumes.set(host.deps, { file: picked.file, healed: false });
-		throw error;
+		// A model that is gone is repaired in the picked file, once; the current session's file is not touched.
+		if (!isModelFailureSign(failureSign(error))) throw error;
+		if ((await healSessionFileFor(host.deps, threadRef, picked.file)) === undefined) throw error;
+		releaseSessionCreateBudgetForRetry(store, originKey);
+		await host.ensureDriver(threadRef, target);
 	}
 	// Committed only now: a session omp cannot open leaves the conversation, its epoch and its waiting rows as they were.
 	store.newEpoch(originKey, target.sessionDir, undefined, picked.file);

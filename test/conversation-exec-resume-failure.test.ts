@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { createLogger } from "../src/log";
@@ -136,6 +136,23 @@ describe("!resume that cannot open the picked session", () => {
 			sessionDir: join(file, ".."),
 			sessionFile: file,
 		});
+	});
+
+	test("a failed resume with nothing to repair leaves later repairs to the current session", async () => {
+		await send("first");
+		const own = join(tempDir("jabbu-resume-own-"), "own.jsonl");
+		writeFileSync(own, readFileSync(saved("gone/model"), "utf8"));
+		store.pinSessionFile(ORIGIN, own);
+		// Already on the default model: there is nothing to repair in the picked file.
+		saved("fake/alpha");
+		await send("!resume");
+		options = () => ({ switchError: new OmpDriverError("rpc_error", "Could not restore model: fake/alpha") });
+		expect(await send("!resume 1111")).toContain("[turn failed]");
+		let failures = 1;
+		options = () =>
+			failures-- > 0 ? { switchError: new OmpDriverError("rpc_error", "Could not restore model: gone/model") } : {};
+		await send("next");
+		expect(lines.filter((line) => line.includes("event=model_file_healed"))).toEqual([expect.stringContaining(own)]);
 	});
 
 	test("stays on the current session when the repaired session still does not open", async () => {

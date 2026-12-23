@@ -222,6 +222,8 @@ export class OriginMailbox {
 	#stalled = false;
 	/** True until the first prompt of a freshly created session (`openSession` resumed=false): the one turn that may carry injected thread context. */
 	#freshSession = false;
+	/** The epoch of a fresh session that has not been sent a prompt yet: it stays fresh when its child is replaced. */
+	#unpromptedEpoch: number | undefined;
 	/** The driver dropped a full conversation after the last turn (agy rotation): the next prompt re-feeds the thread. */
 	#rotatedSession = false;
 	/** The child was taken over ready (`standbyOmp`) and has not run a turn yet. */
@@ -1092,16 +1094,21 @@ export class OriginMailbox {
 		let failure: unknown;
 		let cursorFailed = false;
 		// A try that throws settles its write-ahead first: only an `unsent` row may be tried again (mailbox-sending.ts).
-		const attempt = async () => {
+		const attempt = async (current: InboundRow) => {
 			try {
-				return await this.#startTurn(row, text);
+				return await this.#startTurn(current, text);
 			} catch (error) {
 				cursorFailed = error instanceof EntryCursorError;
 				failure = error instanceof EntryCursorError ? error.cause : error;
 				return settleFailedSend(this.#deps, row, failure);
 			}
 		};
-		let sent = await attempt();
+		// A rotation in the first try moved the row to the new epoch.
+		const again = () => attempt(store.getInbound(row.platformMessageId) ?? row);
+		let sent = await attempt(row);
+		// Shutting down: nothing was sent, and the next process sends the row.
+		if (sent === "unsent" && cursorFailed && (!this.#acceptingDispatch || this.#deps.isDraining?.() === true))
+			return "pending";
 		if (sent === "taken" || sent === "refused") return sent; // claimed by another writer or launch refused while opening
 		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
 			// Restored missing model: rewrite last model_change to fallback and retry once; a dead or timed-out live child,
@@ -1110,7 +1117,7 @@ export class OriginMailbox {
 				if ((await healSessionFileFor(this.#deps, row.threadRef)) !== undefined) {
 					// The failed restores counted toward the create hold: lift one so the healed file gets its one retry.
 					releaseSessionCreateBudgetForRetry(store, originKey);
-					sent = await attempt();
+					sent = await again();
 				}
 			} else if (
 				this.#driver !== undefined &&
@@ -1118,7 +1125,7 @@ export class OriginMailbox {
 					(failure instanceof OmpDriverError && (failure.code === "not_started" || failure.code === "request_timeout")))
 			) {
 				await this.#stopDriver();
-				sent = await attempt();
+				sent = await again();
 			}
 		}
 		// The new child could not read its cursor either: the next message must not inherit it.
@@ -1247,6 +1254,8 @@ export class OriginMailbox {
 		);
 		// A child started before a peer bot wrote here is kept: it is told once, in front of its next prompt.
 		const peerNotice = !this.#skipPeerNotice && store.originHasPeerInbound(originKey);
+		// Its file exists from here on, so a child that replaces this one could not tell that nothing was prompted yet.
+		if (this.#freshSession) this.#unpromptedEpoch = row.epoch;
 		// Only a lane's first prompt has anything to check; every other turn goes on without an extra await.
 		const refusal = this.#freshSession ? this.#deps.launchRefusal?.(driver) : undefined;
 		if (refusal !== undefined && (await this.#refuseLaunch(row, await refusal))) return "refused";
@@ -1263,6 +1272,7 @@ export class OriginMailbox {
 			await this.#stopDriver().catch(() => undefined);
 			return claim === "taken" ? "taken" : false;
 		}
+		this.#unpromptedEpoch = undefined;
 		const opRef = await driver.prompt(prompt);
 		// Only once the prompt went through: a failed one leaves the notices and the rotation context for the next turn.
 		this.#held = held;
@@ -1508,7 +1518,7 @@ export class OriginMailbox {
 		// `!resume` opens the picked session as the next epoch before the ledger is moved to it.
 		const origin = picked === undefined ? stored : { ...stored, ...picked, epoch: stored.epoch + 1 };
 		// Freshness must be read before the child exists: an empty epoch dir means this session is brand-new.
-		this.#freshSession = epochDirIsFresh(origin.sessionDir);
+		this.#freshSession = epochDirIsFresh(origin.sessionDir) || origin.epoch === this.#unpromptedEpoch;
 		// The marker the rotation wrote is the only durable record of it; derive the flag from it on every child start,
 		// so an epoch bump (`/new`, `/resume`, cold-resume) drops a stale flag instead of re-feeding its context.
 		this.#rotatedSession = store.getCursor(rotationCursorKey(originKey)) === String(origin.epoch);
@@ -1859,15 +1869,16 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * `commandReply`, except that `!model` / `!resume` on a dead restored model session heal the session file once and
-	 * retry once: the failed restores counted toward the create hold, so one is released for the retry.
+	 * `commandReply`, except that `!model` on a dead restored model session heals the session file once and retries once
+	 * (`!resume` repairs the file it picked itself): the failed restores counted toward the create hold, so one is
+	 * released for the retry.
 	 */
 	async #commandReplyHealing(command: ParsedCommand, opRef: string, threadRef: string): Promise<string> {
 		try {
 			return await commands().commandReply(this.#host, command, opRef, threadRef);
 		} catch (error) {
 			if (
-				(command.kind !== "model" && command.kind !== "resume") ||
+				command.kind !== "model" ||
 				this.#driver !== undefined ||
 				!isModelFailureSign(failureSign(error)) ||
 				(await healSessionFileFor(this.#deps, threadRef)) === undefined

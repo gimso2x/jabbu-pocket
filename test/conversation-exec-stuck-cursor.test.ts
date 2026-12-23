@@ -2,8 +2,9 @@
 // tries, and `!stop` / `!new` / `!status` behind it must still run. Rows are recorded first and drained by
 // `resumePending`, as the daemon does.
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import { OriginRouter, type OriginRouterDeps, openBotStore, sessionDirFor } from "../src/core/origin";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { redact } from "../src/redact";
@@ -20,8 +21,21 @@ class CursorDriver extends FakeOmpDriver {
 	promptTimeout = false;
 	cursorReads = 0;
 	stops = 0;
+	onCursorRead: (() => void) | undefined;
+	constructor(readonly options: FakeOmpDriverOptions) {
+		super(options);
+	}
+	/** The session file real omp has on disk before the first prompt. */
+	async ensureSessionOnDisk(): Promise<string> {
+		const dir = this.options.sessionDir ?? "";
+		const file = join(dir, "session.jsonl");
+		mkdirSync(dir, { recursive: true });
+		if (!existsSync(file)) writeFileSync(file, '{"type":"session","id":"s1"}\n');
+		return file;
+	}
 	override async leafId(): Promise<string | null> {
 		this.cursorReads++;
+		this.onCursorRead?.();
 		if (this.cursorFault !== undefined) throw new OmpDriverError(this.cursorFault, "no response to get_entries");
 		return super.leafId();
 	}
@@ -43,7 +57,11 @@ class CursorDriver extends FakeOmpDriver {
 const tempDir = useTempDirs();
 
 /** `setUp(driver, index)` prepares the index-th child before the mailbox sees it. */
-function rig(setUp: (driver: CursorDriver, index: number) => void, options: FakeOmpDriverOptions = {}) {
+function rig(
+	setUp: (driver: CursorDriver, index: number) => void,
+	options: FakeOmpDriverOptions = {},
+	deps: Partial<OriginRouterDeps> = {},
+) {
 	const dir = tempDir("jabbu-cursor-");
 	const clock = new FakeClock();
 	const store = openBotStore(join(dir, "j.db"), clock);
@@ -62,6 +80,7 @@ function rig(setUp: (driver: CursorDriver, index: number) => void, options: Fake
 			drivers.push(driver);
 			return driver;
 		},
+		...deps,
 	});
 	const box = router.mailbox(ORIGIN);
 	let n = 0;
@@ -147,6 +166,43 @@ describe("cursor read fails with no turn running", () => {
 		expect(h.state(first)).not.toBe("pending");
 		expect(h.state(cmd)).not.toBe("pending");
 		expect(h.bodies().some((body) => body.includes(answer))).toBe(true);
+		await h.box.close();
+	});
+
+	test("a new session stays new on the child that replaces the first one", async () => {
+		const checked: number[] = [];
+		const h = rig(
+			(d, i) => {
+				if (i < 2) d.cursorFault = "request_timeout";
+			},
+			{},
+			{
+				launchRefusal: async () => {
+					checked.push(h.drivers.length);
+					return undefined;
+				},
+			},
+		);
+		await h.send("first");
+		await h.drain();
+		// Neither child was prompted, so the next message still opens the session.
+		await h.send("second");
+		await h.drain();
+		await h.send("third");
+		expect(h.calls("prompt")).toHaveLength(2);
+		expect(checked).toEqual([1, 2, 3]);
+		await h.box.close();
+	});
+
+	test("a read that fails while the daemon shuts down leaves the message for the next process", async () => {
+		const h = rig((d) => {
+			d.cursorFault = "request_timeout";
+			d.onCursorRead = () => h.box.stopDispatching();
+		});
+		const [id = ""] = await h.send("hello");
+		expect(h.state(id)).toBe("pending");
+		expect(h.drivers).toHaveLength(1);
+		expect(h.bodies()).toEqual([]);
 		await h.box.close();
 	});
 
