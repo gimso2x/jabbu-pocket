@@ -98,7 +98,7 @@ export class MonitorScheduler {
 	/** Monotonic clock for the freeze-lift grace age (r50 F6); observes the frozen→unfrozen transition. */
 	readonly #liftClock: FreezeLiftClock;
 	readonly #commands = new Set<AbortController>(); // aborts of the cron commands running now; `stop()` fires them all
-	#guard = new JumpGuardedClock(); // jump-guarded effective now for the script interval gate (r50 F3a)
+	#guard = new JumpGuardedClock(); // time really passed since a check, for the script interval gate (r50 F3a)
 	#stopping = false; // set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one
 	readonly #rolls = new SessionRoller(); // idle-fenced rolls for oversized / failure-streaked sessions (session-roll)
 
@@ -389,13 +389,13 @@ export class MonitorScheduler {
 	}
 
 	#kickScript(monitor: MonitorRow, trigger: { command: string[]; intervalMs: number }, now: number): void {
-		const { effective } = this.#guard.guard(now, this.#deps.clock); // interval gate runs on guarded now (r50 F3a)
-		if (effective < monitor.cursorAt + trigger.intervalMs || this.#scriptsRunning.has(monitor.id) || this.#stopping)
-			return;
+		const { elapsed } = this.#guard.guard(now, this.#deps.clock);
+		if (this.#scriptsRunning.has(monitor.id) || this.#stopping) return;
+		if (elapsed.since(monitor.cursorAt) < trigger.intervalMs) return; // judged in time that really passed (r50 F3a)
 		if (this.#scriptsRunning.size >= MAX_MONITOR_SCRIPTS) return; // global cap: the due check waits for the next tick
 		const { store, log } = this.#deps;
 		// The cursor moves before the run, so a crash mid-check never causes an immediate rerun.
-		store.monitors.setCursor(monitor.id, effective, monitor.cursorAt);
+		store.monitors.setCursor(monitor.id, now, monitor.cursorAt);
 		this.#scriptsRunning.add(monitor.id);
 		const controller = new AbortController();
 		this.#commands.add(controller);
@@ -414,7 +414,7 @@ export class MonitorScheduler {
 					// The cursor moved before the run, so it is restored here (CAS on this run's start time), else the
 					// interval gate would refuse the re-run for a full interval. A crash mid-check never reaches this line.
 					if (result.aborted === true || this.#stopping) {
-						store.monitors.setCursor(monitor.id, monitor.cursorAt, effective);
+						store.monitors.setCursor(monitor.id, monitor.cursorAt, now);
 						log.info("monitor_script_aborted", { monitor: monitor.id, exit: result.exitCode });
 						return;
 					}

@@ -381,7 +381,7 @@ export interface SettleAnswer {
 export class MonitorLedger implements MonitorSettlement {
 	readonly #db: Database;
 	readonly #clock: MonitorClock;
-	#guard = new JumpGuardedClock(); // jump-guarded effective now for the backoff gate (r50 F3b)
+	#guard = new JumpGuardedClock(); // time really passed since a failure, for the backoff gate (r50 F3b)
 	readonly #redact: (text: string) => string;
 	readonly #listeners = new Set<(event: MonitorEventRow) => void>();
 	readonly #cronCache = new Map<string, CronSchedule>();
@@ -922,11 +922,13 @@ export class MonitorLedger implements MonitorSettlement {
 	 */
 	dispatchable(now: number): MonitorEventRow[] {
 		const heads = this.#db.query(DISPATCHABLE_SQL).all() as EventSql[];
-		// A failed event retries only once its backoff has passed in jump-guarded time: a forward wall step must not
-		// end the backoff early, and a backward step must not extend it (r50 F3b). The persisted `nextAttemptAt` stays wall.
-		const { effective } = this.#guard.guard(now, this.#clock);
+		// A failed event retries only once its backoff has really passed: a forward wall step must not end it early, and a
+		// backward step must not extend it (r50 F3b). Both stamps are written by the same failure, so their difference is
+		// the backoff whatever the wall clock did since.
+		const { elapsed } = this.#guard.guard(now, this.#clock);
 		const isDue = (e: MonitorEventRow) =>
-			e.stage === "admitted" || (e.stage === "failed" && (e.nextAttemptAt ?? 0) <= effective);
+			e.stage === "admitted" ||
+			(e.stage === "failed" && elapsed.since(e.updatedAt) >= (e.nextAttemptAt ?? 0) - e.updatedAt);
 		return heads.map(toEvent).filter(isDue);
 	}
 

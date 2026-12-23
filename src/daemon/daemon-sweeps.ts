@@ -50,7 +50,7 @@ export class GateSweep {
 		const gates = collectGates({
 			homeDir: this.#ctx.options.config.homeDir,
 			now,
-			windowNow: this.#jumpGuarded.guard(now, this.#ctx.clock, { monoNow: () => mono }).effective,
+			elapsed: this.#jumpGuarded.guard(now, this.#ctx.clock, { monoNow: () => mono }).elapsed,
 			...gateOptionsFromConfig(this.#ctx.options.config),
 			heartbeatObserver: this.#heartbeatObserver,
 			monoNow: mono,
