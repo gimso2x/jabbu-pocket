@@ -9,6 +9,7 @@ import { cutCodePointSafe } from "../channel/text";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
 import { scanLinesBackward } from "../omp/tail-scan";
+import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
 import {
 	type CacheBaseline,
@@ -17,12 +18,7 @@ import {
 	isColdCache,
 	shouldRotateOnColdResume,
 } from "../turn/cache-monitor";
-import {
-	MAX_ROTATION_EXCHANGES,
-	OWN_ANSWER_LINE,
-	ROTATION_CONTEXT_HEADER,
-	threadHeadLines,
-} from "./mailbox-thread-context";
+import { OWN_ANSWER_LINE, ROTATION_CONTEXT_HEADER, sessionExchanges, threadHeadLines } from "./mailbox-thread-context";
 import { type MailboxDeps, sessionToResume } from "./mailbox-types";
 import { threadRefOfOrigin } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
@@ -210,10 +206,12 @@ export function noticeColdResumeRotated(
 }
 
 /**
- * `text` on one line, cut to `EXCHANGE_PREVIEW_CHARS` characters (not bytes: a Korean answer survives whole). A cut
- * that would split an emoji drops its high half too: the block is a model prompt, and a lone surrogate is invalid in it.
+ * `text` on one line, secrets masked and past attachment handles washed out, then cut to `EXCHANGE_PREVIEW_CHARS`
+ * characters (not bytes: a Korean answer survives whole). A cut that would split an emoji drops its high half too: the
+ * block is a model prompt, and a lone surrogate is invalid in it.
  */
-const preview = (text: string): string => cutCodePointSafe(text.replace(/\s+/g, " ").trim(), EXCHANGE_PREVIEW_CHARS);
+const preview = (text: string): string =>
+	cutCodePointSafe(redactHistoricalAttachments(redact(text)).replace(/\s+/g, " ").trim(), EXCHANGE_PREVIEW_CHARS);
 
 /**
  * The first prompt's context of a rotated omp session: the thread head and the previous epoch's latest exchanges
@@ -223,17 +221,15 @@ const preview = (text: string): string => cutCodePointSafe(text.replace(/\s+/g, 
 export function coldResumeContextBlock(
 	deps: Pick<RotationDeps, "store" | "originKey">,
 	current: InboundRow,
-	previous: Pick<ColdResumeRotation, "previousEpoch">,
+	previous: Pick<ColdResumeRotation, "previousEpoch" | "previousFile">,
 ): string | null {
 	const { store, originKey } = deps;
 	const threadRef = threadRefOfOrigin(originKey);
 	const head = threadRef === undefined ? [] : threadHeadLines(store, threadRef, originKey, current);
-	const pairs = store
-		.listOriginExchanges(originKey, previous.previousEpoch, MAX_ROTATION_EXCHANGES)
-		.map((exchange) => [
-			`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${preview(redactHistoricalAttachments(exchange.question))}`,
-			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${preview(redactHistoricalAttachments(exchange.answer))}`,
-		]);
+	const pairs = sessionExchanges(store, originKey, previous.previousEpoch, previous.previousFile).map((exchange) => [
+		`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${preview(exchange.question)}`,
+		`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${preview(exchange.answer)}`,
+	]);
 	if (head.length + pairs.length === 0) return null;
 	return [ROTATION_CONTEXT_HEADER, ...head, ...pairs.flat()].join("\n");
 }

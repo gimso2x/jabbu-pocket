@@ -436,8 +436,6 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	): Promise<void> {
 		const options = this.#options;
 		const picked = Switch.selectLaunchAccount(options, this.#options.now?.() ?? Date.now());
-		this.#account = picked.account;
-		this.#appDataDir = picked.appDataDir;
 		this.#entries.clear();
 		this.#tools.clear();
 		this.#toolKeepalive.clear(); // a cut turn's open tool must not keep ticking on the new child
@@ -466,6 +464,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				onExit: (code, stderr) => this.#onChildExit(client, code, stderr),
 			},
 		);
+		// Only once the child exists: a spawn that failed leaves the account the session was last on.
+		this.#account = picked.account;
+		this.#appDataDir = picked.appDataDir;
 		this.#client = client;
 		this.#launching = client;
 		const timeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;

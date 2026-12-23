@@ -289,8 +289,8 @@ export function planAgyQuotaSwitch(
 	) {
 		const entries = host.turnEntries?.(turn.entryStartIndex) ?? [];
 		// A turn that ran tools must hand its history over: an empty slice here means the start index is
-		// stale (a pretool retry relaunched the child, clearing the entry log), so the gate below would
-		// pass vacuously. Skip the resume instead of resuming blind.
+		// stale (a pretool retry relaunched the child, clearing the entry log) or the turn's start was
+		// trimmed out of the window, so the gate below would pass on calls it never saw. Skip the resume instead of resuming blind.
 		const check =
 			turn.hadToolCall && entries.length === 0
 				? { ok: false, reason: "empty_turn_entries" }

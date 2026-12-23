@@ -1,6 +1,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { parseSessionLine } from "../omp/session-tail";
+import { redact } from "../redact";
 import { userInputText } from "./turn-entry";
 import { CURRENT_REQUEST_MARKER } from "./types";
 
@@ -61,7 +62,8 @@ export function describeSessionHead(head: string): { id: string | undefined; pre
 		const record = parseSessionLine(line);
 		if (record === undefined || !("type" in record)) continue;
 		if (record.type === "session" && "id" in record && typeof record.id === "string") id = record.id;
-		preview = requestOf(userInputText(record, (message) => textOf(message.content)) ?? "")
+		// Masked before the cut below: a secret cut in half no longer matches and its head would stay readable.
+		preview = redact(requestOf(userInputText(record, (message) => textOf(message.content)) ?? ""))
 			.replace(/\s+/g, " ")
 			.trim();
 		if (preview !== "") break;
@@ -78,9 +80,9 @@ export function listSavedSessions(originDir: string): SavedSession[] {
 	for (const epochDir of readdirSync(originDir)) {
 		if (!/^e\d+$/.test(epochDir)) continue;
 		const dir = join(originDir, epochDir);
-		if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
 		let names: string[];
 		try {
+			if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
 			names = readdirSync(dir);
 		} catch {
 			continue;
