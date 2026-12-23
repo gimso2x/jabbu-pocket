@@ -121,6 +121,17 @@ export function quotaCommand(args: string[], homeDir: string, now: () => number 
 		for (const lift of lifts) {
 			process.stdout.write(`lift provider=${lift.provider} until=${new Date(lift.untilMs).toISOString()}\n`);
 		}
+		if (snapshot.resetCredits !== undefined) {
+			for (const [provider, credits] of Object.entries(snapshot.resetCredits).sort(([a], [b]) => a.localeCompare(b))) {
+				const expiry =
+					credits.soonestExpiryAt === undefined
+						? ""
+						: ` soonest_expiry=${new Date(credits.soonestExpiryAt).toISOString()}`;
+				process.stdout.write(
+					`reset_credits provider=${provider} available=${credits.availableCount} redeemable=${credits.redeemableCount}${expiry}\n`,
+				);
+			}
+		}
 		return 0;
 	}
 	if (sub === "lift") {

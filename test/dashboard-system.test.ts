@@ -231,6 +231,31 @@ describe("dashboard-usage-limits", () => {
 			expect(section.sources[0]).toEqual({ name: "Claude", ok: false, error: "종료 코드 1: login required" });
 		});
 
+		test("carries sanitized resetCredits on omp sources and omits it when absent", async () => {
+			const expiry = "2026-12-25T07:59:00.000Z";
+			const withReset = ompJson({
+				...report("anthropic", [limit("5h", "Claude 5 Hour", "5h", 0.07, NOW + 6_360_000)]),
+				resetCredits: {
+					availableCount: 2,
+					redeemableCount: 1,
+					credits: [
+						{ id: "full", title: `secret ${EMAIL}`, status: "available", remainingCount: 1, expiresAt: expiry },
+						{ id: "used", status: "redeemed", remainingCount: 0, expiresAt: "2026-12-20T00:00:00.000Z" },
+					],
+				},
+			});
+			const fake = fakeRun({ ...healthy, anthropic: { stdout: withReset } });
+			const section = await readUsageLimits(CONFIG, fake.run, () => NOW);
+			if (!section.ok) throw new Error(section.error);
+			expect(section.sources[0]).toMatchObject({
+				name: "Claude",
+				ok: true,
+				resetCredits: { availableCount: 2, redeemableCount: 1, soonestExpiryAt: Date.parse(expiry) },
+			});
+			expect(section.sources[1]?.ok === true && "resetCredits" in section.sources[1]).toBe(false);
+			expect(JSON.stringify(section)).not.toMatch(/sg\*|secret|full|redeemed/i);
+		});
+
 		test("agyAccount labels only the Antigravity source; a failed account command reads 계정 확인 실패", async () => {
 			const withAccount = { ...CONFIG, agyAccount: ["cat", "/accounts/current"] };
 			const fake = fakeRun({ ...healthy, cat: { stdout: "\n setall \nsecond\n" } });
