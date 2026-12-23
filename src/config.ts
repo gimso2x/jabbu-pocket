@@ -490,7 +490,7 @@ function parseDiscordChannel(
  * The realpath of `path`, or of its deepest existing ancestor with the missing rest appended (it may not exist yet).
  * `undefined` when a symlink loop (ELOOP) makes it unresolvable: such a path can never be created or used.
  */
-function realOrPending(path: string, depth = 0): string | undefined {
+export function realOrPending(path: string, depth = 0): string | undefined {
 	if (depth >= 40) return undefined;
 	const absolute = resolve(path);
 	try {

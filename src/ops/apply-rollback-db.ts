@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readSchemaVersion } from "../store/schema-version";
+import { shellPathArg } from "./apply-shell-arg";
 import { runRestore } from "./restore";
 import type { Runner } from "./run-types";
 
@@ -50,7 +51,9 @@ function readCheckoutSchemaVersion(repoDir: string): number | undefined {
 
 /** The manual recovery for a ledger newer than the rolled-back code: `jabbu-pocket restore <backup>`. */
 function restoreCommand(backupFile: string | undefined): string {
-	return backupFile === undefined ? "jabbu-pocket restore <backup db>" : `jabbu-pocket restore ${backupFile}`;
+	return backupFile === undefined
+		? "jabbu-pocket restore <backup db>"
+		: `jabbu-pocket restore ${shellPathArg(backupFile)}`;
 }
 
 /**

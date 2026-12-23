@@ -2,6 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import {
 	chmodSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -656,7 +657,7 @@ describe("units", () => {
 		expect(text).toContain("Environment=PATH=/opt/@REPO_DIR@:/home/@PATH@/.local/bin:");
 	});
 
-	test("r44 F2: a `$` in the bun/checkout path is doubled in ExecStart, literal in Environment=", () => {
+	test("r44 F2: a `$` in the checkout path is doubled in ExecStart, literal in the bun path and Environment=", () => {
 		const template =
 			"[Service]\nEnvironment=PATH=@PATH@\nExecStart=@BUN@ --no-env-file @REPO_DIR@/src/main.ts daemon\n";
 		const text = renderUnit("jabbu.service", template, {
@@ -665,8 +666,8 @@ describe("units", () => {
 			home: "/home/$user",
 			jabbuHome: "/home/$user/.jabbu",
 		});
-		// Command lines expand `$VAR` (systemd.service(5)): a literal dollar goes out doubled.
-		expect(text).toContain('ExecStart="/opt/$$bin/bun" --no-env-file "/srv/$$work/repo/src/main.ts" daemon');
+		// Arguments expand `$VAR` (systemd.service(5)), so a literal dollar goes out doubled; the command path does not.
+		expect(text).toContain('ExecStart="/opt/$bin/bun" --no-env-file "/srv/$$work/repo/src/main.ts" daemon');
 		// Environment= performs no variable expansion (systemd.exec(5)): the dollar stays single.
 		expect(text).toContain(
 			'Environment="PATH=/opt/$bin:/home/$user/.local/bin:/home/$user/.bun/bin:/usr/local/bin:/usr/bin:/bin"',
@@ -677,15 +678,9 @@ describe("units", () => {
 	test("#8: a checkout path with a newline is refused like a HOME with one", async () => {
 		const root = tempDir("jabbu-units-nl-");
 		const dir = join(root, "a\nExecStartPre=/bin/false", "src", "cli");
-		mkdirSync(dir, { recursive: true });
+		// The module imports from the config and `ops/` too, so the whole tree is copied.
+		cpSync(join(REPO, "src"), join(dir, ".."), { recursive: true });
 		const copy = join(dir, "units.ts");
-		const src = (rel: string) => readFileSync(join(REPO, "src", rel), "utf8");
-		writeFileSync(copy, src("cli/units.ts"));
-		// The module names its usage line from the leaf `usage.ts` beside it and renders through `ops/units-render.ts`:
-		// the copy needs both.
-		writeFileSync(join(dir, "usage.ts"), src("cli/usage.ts"));
-		mkdirSync(join(dir, "..", "ops"));
-		writeFileSync(join(dir, "..", "ops", "units-render.ts"), src("ops/units-render.ts"));
 		const mod = (await import(copy)) as typeof import("../src/cli/units");
 		let err = "";
 		const write = process.stderr.write.bind(process.stderr);

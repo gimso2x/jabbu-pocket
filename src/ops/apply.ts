@@ -28,6 +28,7 @@ import { APPLY_LOCK_FILE, type ApplyLockInfo, errorCode, releaseApplyLock } from
 import { acquireApplyLock, type LockWaitResult } from "./apply-lock-wait";
 import { sendApplyReport } from "./apply-report";
 import type { RollbackDbResult } from "./apply-rollback-db";
+import { shellPathArg } from "./apply-shell-arg";
 import { waitTransports } from "./apply-wait";
 import { type EnsureDepsResult, ensureDeps } from "./deps";
 import type { Gate } from "./gates";
@@ -319,8 +320,7 @@ export function findBun(pathEnv: string, isExecutable: (path: string) => boolean
  * `read-tree -m -u HEAD prev` only touches paths that differ between the two, so unrelated local edits and untracked
  * files survive (and a conflicting local edit makes it refuse instead of overwriting). */
 export function revertCommandFor(repoDir: string, prev: string): string {
-	// The owner pastes this into a shell: a checkout path with a space or a shell character goes out single-quoted.
-	const dir = /^[\w/.,:@+=-]+$/.test(repoDir) ? repoDir : `'${repoDir.replaceAll("'", `'\\''`)}'`;
+	const dir = shellPathArg(repoDir);
 	// Staged changes would ride along in the revert commit (its tree would no longer be prev's): refuse instead.
 	return `git -C ${dir} diff --cached --quiet && git -C ${dir} read-tree -m -u HEAD ${prev} && git -C ${dir} commit -m "revert: restore tree of ${prev}"`;
 }
@@ -593,11 +593,6 @@ export async function runApply(options: ApplyOptions, deps: ApplyDeps): Promise<
 			}
 		}
 	}
-}
-
-/** A path for a command the owner pastes into a shell: plain paths stay as they are, anything else is single-quoted. */
-function shellPathArg(path: string): string {
-	return /^[\w/.,:@+=-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
 }
 
 /**

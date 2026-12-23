@@ -4,6 +4,7 @@ import { ConfigError, type JabbuConfig, readDiscordToken, requireGitRepo, SECRET
 import { DiscordRest } from "../discord/rest";
 import { escapeControl } from "../escape-control";
 import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
+import { shellPathArg } from "../ops/apply-shell-arg";
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
 import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS } from "../ops/gates";
 import { readSweepHeartbeat } from "../ops/heartbeat";
@@ -132,7 +133,8 @@ export function workspaceProblem(workspaceDir: string): string | undefined {
 /** The `workspace` doctor line: a missing workspace fails here instead of on the first DM. */
 export function checkWorkspaceDir(config: Pick<JabbuConfig, "workspaceDir">, report: Report): void {
 	const problem = workspaceProblem(config.workspaceDir);
-	if (problem !== undefined) report(false, "workspace", `${problem} (mkdir -p ${config.workspaceDir} to recreate it)`);
+	if (problem !== undefined)
+		report(false, "workspace", `${problem} (mkdir -p ${shellPathArg(config.workspaceDir)} to recreate it)`);
 }
 
 /**
@@ -143,7 +145,7 @@ export function refuseMissingWorkspace(config: Pick<JabbuConfig, "workspaceDir">
 	const problem = workspaceProblem(config.workspaceDir);
 	if (problem === undefined) return undefined;
 	process.stderr.write(
-		`jabbu-pocket daemon: refusing to start: workspace ${problem} (mkdir -p ${config.workspaceDir} to recreate it)\n`,
+		`jabbu-pocket daemon: refusing to start: workspace ${problem} (mkdir -p ${shellPathArg(config.workspaceDir)} to recreate it)\n`,
 	);
 	return 1;
 }
