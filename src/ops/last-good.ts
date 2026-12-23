@@ -2,9 +2,22 @@
 // rollback step restores. Both directions pin the validated text, never whatever `config.json` holds now.
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import { loadConfig, workspaceConflict } from "../config";
+import { loadConfig, SETTINGS_ONLY, workspaceConflict } from "../config";
+
+/**
+ * `text` (a config that already loaded) with every relative `ompConfigOverlay`, top-level and per preset, pinned to
+ * the real home: the daemon resolves it there, while the check below runs from a temp home that has no such file.
+ */
+function withHomeOverlays(text: string, homeDir: string): string {
+	const root = JSON.parse(text.replace(/^\uFEFF/, "")) as { presets?: Record<string, object> };
+	for (const holder of [root, ...Object.values(root.presets ?? {})] as Array<{ ompConfigOverlay?: string }>) {
+		const overlay = holder.ompConfigOverlay;
+		if (overlay !== undefined && !isAbsolute(overlay)) holder.ompConfigOverlay = resolve(homeDir, overlay);
+	}
+	return JSON.stringify(root);
+}
 
 /**
  * Whether `bytes` load as a config: checked from a temp home (token files are not copied, so they are not
@@ -15,7 +28,11 @@ function lastGoodConfigValid(bytes: string, homeDir: string): boolean {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-last-good-"));
 	try {
 		chmodSync(dir, 0o700);
-		writeFileSync(join(dir, "config.json"), bytes);
+		const configPath = join(dir, "config.json");
+		writeFileSync(configPath, bytes);
+		// The recorded text itself first: a duplicated key or bad syntax would not survive the rewrite below.
+		loadConfig(dir, SETTINGS_ONLY);
+		writeFileSync(configPath, withHomeOverlays(bytes, homeDir));
 		const { workspaceDir } = loadConfig(dir, { checkTokens: false });
 		// Judged against the real home: from the temp one, a workspace inside the real home's lanes/ looks like any other.
 		const inside = relative(dir, workspaceDir);
