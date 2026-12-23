@@ -169,7 +169,7 @@ describe("lane-land", () => {
 			expect(told).toHaveLength(1);
 		});
 
-		test("frozen: the owner's not-ff landing sends the lane back to work, the core does not rebase and the steer is held (qa50b M-2)", async () => {
+		test("frozen: the owner's not-ff landing stays closed until the unfreeze, the core does not rebase and nothing is steered (qa50b M-2)", async () => {
 			let frozen = false;
 			const { repo, h, lane, sha } = await closedLane({
 				frozen: () => (frozen ? { since: "2027-01-15T00:00:00.000Z", reason: "", by: "test" } : undefined),
@@ -177,13 +177,19 @@ describe("lane-land", () => {
 			commitIn(repo, "elsewhere.txt");
 			frozen = true;
 			const outcome = await ownerLand(h, lane.name);
-			const working = requireLane(h, lane.name);
-			expect(working.status).toBe("working");
-			expect(working.history.some((entry) => entry.event === "core_rebased")).toBe(false);
+			const held = requireLane(h, lane.name);
+			expect(held.status).toBe("closed");
+			expect(held.meta.land).toMatchObject({ state: "pending", requestedBy: "owner" });
+			expect(held.history.some((entry) => entry.event === "core_rebased")).toBe(false);
 			expect(headOf(lane.cwd)).toBe(sha);
 			expect(h.steers(lane.originKey)).toHaveLength(0);
-			expect(h.logs.some((line) => line.includes("event=lane_send_held_frozen"))).toBe(true);
+			expect(h.logs.some((line) => line.includes("event=lane_land_rework_held_frozen"))).toBe(true);
 			expect(outcome.text).toContain("동결");
+			// The first check after the unfreeze goes on where it stopped: the core rebases the lane and judges it again.
+			frozen = false;
+			await tick(h);
+			expect(requireLane(h, lane.name).history.filter((entry) => entry.event === "core_rebased")).toHaveLength(1);
+			expect(h.steers(lane.originKey)).toHaveLength(0);
 		});
 	});
 
