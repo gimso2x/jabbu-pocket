@@ -65,6 +65,7 @@ export type RefreshOutcome =
 	| { kind: "retrying" }
 	| { kind: "frozen" }
 	| { kind: "suppressed" }
+	| { kind: "changed" }
 	| { kind: "unmet"; exitCode: number }
 	| { kind: "check_failed"; reason: string };
 
@@ -142,8 +143,8 @@ export class MonitorScheduler {
 
 	/**
 	 * The 새로고침 button: fires `monitorId` by hand with `JABBU_MONITOR_REFRESH=1` — the manual event `monitors test`
-	 * makes, so overlap, edge and `suppressUnchanged` never hold it back. A script trigger runs its check here (its
-	 * stdout is the payload, as in `monitors test`); a cron command runs at dispatch, told by the event's `refresh`.
+	 * makes, so overlap, edge and `suppressUnchanged` never hold it back. A script trigger runs its check here and applies
+	 * it with `recordManualCheck`, as `monitors test` does; a cron command runs at dispatch, told by the event's `refresh`.
 	 * Refused while the monitor still owes an event or its check runs (the owner is told it is already running).
 	 */
 	async refresh(monitorId: string): Promise<RefreshOutcome> {
@@ -157,8 +158,7 @@ export class MonitorScheduler {
 		const owedHead = store.monitors.owedHeadStage(monitor.id);
 		if (owedHead === "failed") return { kind: "retrying" };
 		if (this.#scriptsRunning.has(monitor.id) || owedHead !== undefined) return { kind: "busy" };
-		let payload: string | undefined;
-		let scriptHash: string | undefined;
+		let event: MonitorEventRow;
 		if (monitor.trigger.kind === "script") {
 			this.#scriptsRunning.add(monitor.id);
 			const controller = new AbortController();
@@ -175,26 +175,39 @@ export class MonitorScheduler {
 				});
 				// Cut off by shutdown: the owner clicks again once the daemon is back; nothing to log or report as a failure.
 				if (result.aborted === true || this.#stopping) return { kind: "restarting" };
-				if (!result.fired) {
-					// A clean non-zero exit is the check saying "condition not met" (as in `#kickScript`), not a failure.
-					if (result.exitCode !== null && !result.timedOut && result.error === undefined)
-						return { kind: "unmet", exitCode: result.exitCode };
+				// Frozen while it ran: its event would be skipped unseen, so nothing is recorded and the edge stays armed.
+				if (this.#deps.frozen?.() !== undefined) return { kind: "frozen" };
+				// A clean non-zero exit is the check saying "condition not met" (as in `#kickScript`), not a failure.
+				const unmet = !result.fired && result.exitCode !== null && !result.timedOut && result.error === undefined;
+				if (!result.fired && !unmet) {
 					const reason = result.error ?? (result.timedOut ? "timed out" : "killed before exiting");
 					log.warn("monitor_refresh_check_failed", { monitor: monitor.id, reason });
 					return { kind: "check_failed", reason };
 				}
-				if (result.wakeOff) return { kind: "suppressed" };
-				payload = result.stdout;
-				scriptHash = result.outputHash;
+				// `refreshButton` is verbatim only, and an empty verbatim payload is never posted.
+				const empty = result.stdout.trim() === "" ? "empty" : undefined;
+				const recorded = store.monitors.recordManualCheck({
+					ran: monitor,
+					outcome: unmet ? "unmet" : "met",
+					payload: result.stdout,
+					hash: result.outputHash,
+					refresh: true,
+					unseen: result.wakeOff ? "wake_gate" : empty,
+				});
+				if (recorded.status === "changed") {
+					const current = store.monitors.getMonitor(monitor.id);
+					log.info("monitor_refresh_dropped", { monitor: monitor.id });
+					if (current === undefined) return { kind: "unavailable" };
+					return { kind: current.enabled ? "changed" : "disabled" };
+				}
+				if (unmet) return { kind: "unmet", exitCode: result.exitCode as number };
+				if (recorded.status === "quiet") return { kind: "suppressed" };
+				event = recorded.event;
 			} finally {
 				this.#commands.delete(controller);
 				this.#scriptsRunning.delete(monitor.id);
 			}
-		}
-		const event = store.monitors.admitManual(monitor.id, payload, {
-			refresh: true,
-			...(scriptHash === undefined ? {} : { scriptHash }),
-		});
+		} else event = store.monitors.admitManual(monitor.id, undefined, { refresh: true });
 		log.info("monitor_refresh", { monitor: monitor.id, event: event.eventId });
 		this.kick();
 		return { kind: "started" };
@@ -257,9 +270,11 @@ export class MonitorScheduler {
 	}
 
 	/** Claims one slot and counts it in the summary; a claim made while held counts as held back, not claimed. */
-	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined) {
-		const claim = this.#deps.store.monitors.claimSlot({ monitorId: monitor.id, slotAt, forceSkipReason: skip });
-		if (claim.status === "skipped_overlap") summary[skip === undefined ? "skippedOverlap" : "skippedFrozen"] += 1;
+	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined, holdOnOverlap = false) {
+		const { monitors } = this.#deps.store;
+		const claim = monitors.claimSlot({ monitorId: monitor.id, slotAt, forceSkipReason: skip, holdOnOverlap });
+		if (claim.status === "held") summary.skippedOverlap += 1;
+		else if (claim.status === "skipped_overlap") summary[skip === undefined ? "skippedOverlap" : "skippedFrozen"] += 1;
 		else if (skip === undefined && claim.status === "admitted") summary.claimed += 1;
 		return claim.status;
 	}
@@ -330,7 +345,9 @@ export class MonitorScheduler {
 		// A freeze lifted while the daemon was down leaves no in-memory hold; the lift stamp is the durable evidence. A
 		// slot due during the freeze came due at the lift, so the catch-up age runs from there (a day at most). A slot
 		// stale from before the freeze was never held by it, so the grace also needs the freeze's start stamp.
-		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
+		// A one-shot held by its own queue has its cursor parked on the slot (below): it waited, so it is never stale.
+		const waited = monitor.cursorAt === slotAt;
+		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !waited && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
 		const liftIsRecent = this.#liftClock.ageMs(unfrozenAt, now) <= CATCHUP_MAX_AGE_MS;
@@ -339,12 +356,20 @@ export class MonitorScheduler {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
 			summary.skippedCatchUp += 1;
 			log.warn("monitor_slots_skipped", { monitor: monitor.id, count: 1, replayed: 0 });
-		} else if (monitor.overlap === "skip" && store.monitors.skipBlocked(monitor.id)) {
-			// Held like the frozen one-shot: claiming would consume the slot as skipped and disabling would lose the only fire.
-			summary.skippedOverlap += 1;
-			return;
-		} else if (this.#claim(monitor, slotAt, summary, skip) === "duplicate")
-			log.info("monitor_at_already_fired", { monitor: monitor.id });
+		} else {
+			const status = this.#claim(monitor, slotAt, summary, skip, true);
+			if (status === "held") {
+				// Held like the frozen one-shot: an owed predecessor (`skip`) or a full backlog (`queue`) would consume the slot as
+				// skipped, and disabling would lose the only fire. An `at` monitor has no other use for its cursor, so parking it
+				// on the slot is the wait's durable evidence: it outlives a restart, and a new time or re-enable resets it.
+				if (!waited) {
+					store.monitors.setCursor(monitor.id, slotAt, monitor.cursorAt);
+					log.info("monitor_at_held_backlog", { monitor: monitor.id });
+				}
+				return;
+			}
+			if (status === "duplicate") log.info("monitor_at_already_fired", { monitor: monitor.id });
+		}
 		// One-shot: done whether it ran or was too late.
 		store.monitors.setEnabled(monitor.id, false);
 	}
@@ -393,11 +418,18 @@ export class MonitorScheduler {
 						payload: result.stdout,
 						...(result.fired ? { hash: result.outputHash } : {}),
 						...(suppressReason === undefined ? {} : { suppressReason }),
+						noOwnerHome: store.ownerHome() === undefined,
 					});
+					const unroutable = claim?.status === "unroutable";
+					if (!unroutable && claim !== undefined) this.#unroutableSkippedWarned.delete(monitor.id);
+					else if (unroutable && !this.#unroutableSkippedWarned.has(monitor.id)) {
+						this.#unroutableSkippedWarned.add(monitor.id);
+						log.warn("monitor_slots_skipped", { monitor: monitor.id, count: 1, replayed: 0, reason: "unroutable" });
+					}
 					// An unchanged, quiet check is the steady state, not logged. A met check counts as fired only when it
 					// claimed an event; `lastScriptState` is the tick-time snapshot (the claim above already moved it).
 					const logIt =
-						(result.fired && claim !== undefined) ||
+						(result.fired && claim !== undefined && !unroutable) ||
 						outcome !== monitor.lastScriptState ||
 						result.timedOut ||
 						result.error !== undefined ||

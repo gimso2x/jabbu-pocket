@@ -8,12 +8,12 @@ import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../moni
 import { maskCheckErrorMessage } from "../monitors/monitor-text";
 import type { MonitorDeliver, MonitorOverlap } from "../monitors/spec";
 import { ERROR_CHARS, message } from "../ops/section";
-import { redact } from "../redact";
 import { FollowupTimerLedger } from "../store/followup-timers";
 import { formatLocal } from "../time";
 import type { PeerInstall } from "./peers";
 import { rows } from "./read-db";
 import type { DashboardConfig } from "./snapshot";
+import { maskText } from "./trace-transcript";
 
 interface MonitorStats {
 	days: number;
@@ -204,7 +204,7 @@ function monitorSchedule(trigger: MonitorRow["trigger"], timezone: string): stri
 
 /** The first sentence ({@link SENTENCE_END}) of the masked instruction's first line, as a `previewLine`. */
 function monitorSummary(instruction: string): string {
-	const line = redact(instruction).trim().split("\n")[0] ?? "";
+	const line = maskText(instruction).trim().split("\n")[0] ?? "";
 	const end = SENTENCE_END.exec(line);
 	return previewLine(end === null ? line : line.slice(0, end.index + 2));
 }
@@ -217,7 +217,7 @@ function monitorFiles(row: MonitorRow): MonitorFile[] {
 		...Array.from(row.instruction.matchAll(SCRIPT_PATH), (m): [MonitorFile["kind"], string] => ["script", m[0]]),
 	];
 	for (const [kind, path] of paths) {
-		const name = redact(path.slice(path.lastIndexOf("/") + 1));
+		const name = maskText(path.slice(path.lastIndexOf("/") + 1));
 		if (name !== "" && !files.some((file) => file.name === name)) files.push({ kind, name });
 	}
 	return files.slice(0, MONITOR_FILES);
@@ -267,7 +267,7 @@ function monitorInfos(
 		const { trigger } = monitor;
 		const info: MonitorInfo = {
 			id: install === undefined ? monitor.id : `${install}:${monitor.id}`,
-			name: install === undefined ? redact(monitor.name) : `${install} · ${redact(monitor.name)}`,
+			name: install === undefined ? maskText(monitor.name) : `${install} · ${maskText(monitor.name)}`,
 			kind: trigger.kind,
 			schedule: monitorSchedule(trigger, timezone),
 			cron: trigger.kind === "cron" ? `${trigger.schedule} (${trigger.timezone})` : null,
@@ -311,7 +311,8 @@ function monitorInfos(
 				? {}
 				: {
 						checkError: {
-							message: maskCheckErrorMessage(monitor.lastCheckError),
+							// Masked before its own length cut.
+							message: maskCheckErrorMessage(maskText(monitor.lastCheckError)),
 							streak: monitor.checkErrorStreak,
 							at: monitor.lastCheckErrorAt === null ? "" : iso(monitor.lastCheckErrorAt),
 						},
@@ -326,13 +327,13 @@ function monitorInfos(
 function timerInfos(handle: Database, timezone: string, iso: (ms: number) => string, install?: string): TimerInfo[] {
 	return new FollowupTimerLedger(handle).open().map((timer) => ({
 		id: install === undefined ? `#${timer.id}` : `${install} #${timer.id}`,
-		label: redact(timer.label),
+		label: maskText(timer.label),
 		schedule:
 			timer.cron === null
 				? `한 번 · ${timer.dueAt === null ? "-" : formatLocal(timer.dueAt, timezone).slice(5, 16)}`
 				: cronWords(timer.cron, timer.zone ?? timezone, timezone),
 		nextAt: timer.dueAt === null ? null : iso(timer.dueAt),
-		summary: previewLine(redact(timer.note).trim().split("\n")[0] ?? ""),
+		summary: previewLine(maskText(timer.note).trim().split("\n")[0] ?? ""),
 		fired: timer.fired,
 	}));
 }
@@ -371,7 +372,7 @@ export function readMonitorsSection(
 			}
 		} else problems.push("jabbu.db가 없음");
 		if (problems.length > 0)
-			peerErrors.push({ install: peer.name, error: cutCodePointSafe(redact(problems.join("; ")), ERROR_CHARS) });
+			peerErrors.push({ install: peer.name, error: cutCodePointSafe(maskText(problems.join("; ")), ERROR_CHARS) });
 	}
 	// Next to fire first, monitors with no next fire last, then by name.
 	listed.sort(

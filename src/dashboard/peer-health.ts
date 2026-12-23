@@ -19,6 +19,7 @@ import {
 } from "../turn/host-sessions";
 import type { PeerInstall } from "./peers";
 import { readDb } from "./read-db";
+import { maskText } from "./trace-transcript";
 
 const TURN_WINDOW_MS = 24 * 3_600_000;
 const ERROR_CHARS = 160;
@@ -150,7 +151,7 @@ export function readPeerHealth(
 		let turns24h: PeerHealthInfo["turns24h"];
 		let openAlerts = 0;
 		let pendingApprovals: number | undefined;
-		let error = peer.configError ? cutCodePointSafe(redact(peer.configError), ERROR_CHARS) : undefined;
+		let error = peer.configError ? cutCodePointSafe(maskText(peer.configError), ERROR_CHARS) : undefined;
 		if (existsSync(dbPath)) {
 			try {
 				const db = readDb(dbPath);
@@ -173,7 +174,7 @@ export function readPeerHealth(
 				openAlerts = safeCount(db, "SELECT COUNT(*) AS n FROM alert_incidents WHERE status = 'alerted'");
 				pendingApprovals = readPendingApprovals(db, now);
 			} catch (err) {
-				const msg = cleanError(err instanceof Error ? err.message : String(err), ERROR_CHARS);
+				const msg = cleanError(maskText(err instanceof Error ? err.message : String(err)), ERROR_CHARS);
 				error = error === undefined ? msg : cutCodePointSafe(`${error}; ${msg}`, ERROR_CHARS);
 			}
 		} else {
@@ -277,7 +278,7 @@ export function readInstallAlerts(
 		return {
 			...(install === undefined ? {} : { install }),
 			scope: r.scope,
-			signature: redact(r.signature),
+			signature: maskText(r.signature),
 			count: r.count,
 			lastAt: iso(r.last_at),
 			incidentId: r.incident_id,

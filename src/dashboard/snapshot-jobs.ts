@@ -12,8 +12,9 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { message } from "../ops/section";
-import { redact } from "../redact";
+import { type Redactor, redact } from "../redact";
 import { localIso } from "../time";
+import { maskText } from "./trace-transcript";
 
 /** `<home>/jobs/<name>.json` names the dashboard reads; any other entry of the directory is skipped unread. */
 export const JOB_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -73,10 +74,13 @@ export interface JobInfo {
 	health: JobHealth;
 }
 
-/** Masked and cut to `limit` chars (the last one `…` when cut); undefined for a missing or blank value. */
-export function jobText(value: unknown, limit: number): string | undefined {
+/**
+ * Masked and cut to `limit` chars (the last one `…` when cut); undefined for a missing or blank value. `mask` is
+ * `redact` alone for refs and paths, which are not prose.
+ */
+export function jobText(value: unknown, limit: number, mask: Redactor = maskText): string | undefined {
 	if (typeof value !== "string" || value.trim() === "") return undefined;
-	const chars = Array.from(redact(value));
+	const chars = Array.from(mask(value));
 	return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}…` : chars.join("");
 }
 
@@ -171,7 +175,7 @@ function readProgressTail(rawPath: string, roots: readonly string[]): string[] |
 		}
 		const rawText = buf.subarray(0, offset).toString("utf8");
 		const clean = start > 0 ? rawText.replace(/^\uFFFD+/, "") : rawText;
-		const masked = redact(clean).replace(/\r?\n$/, "");
+		const masked = maskText(clean).replace(/\r?\n$/, "");
 		if (masked === "") return [];
 		return masked.split(/\r?\n/).slice(-PROGRESS_TAIL_LINES);
 	} catch {
@@ -238,15 +242,15 @@ function readJobEntry(
 						? "stale"
 						: "ok";
 	const unit = jobText(fields.unit, JOB_FIELD_CHARS);
-	const thread = jobText(fields.thread, JOB_FIELD_CHARS);
+	const thread = jobText(fields.thread, JOB_FIELD_CHARS, redact);
 	const detail = jobText(fields.detail, JOB_DETAIL_CHARS);
-	const log = jobText(fields.log, JOB_FIELD_CHARS);
-	const progress = jobText(fields.progress, JOB_FIELD_CHARS);
+	const log = jobText(fields.log, JOB_FIELD_CHARS, redact);
+	const progress = jobText(fields.progress, JOB_FIELD_CHARS, redact);
 	const progressLines =
 		typeof fields.progress === "string" && fields.progress.trim() !== "" && allowedRoots !== undefined
 			? readProgressTail(fields.progress, allowedRoots)
 			: undefined;
-	const cwd = jobText(fields.cwd, JOB_FIELD_CHARS);
+	const cwd = jobText(fields.cwd, JOB_FIELD_CHARS, redact);
 	const rawCwd = typeof fields.cwd === "string" && fields.cwd.trim() !== "" ? fields.cwd : undefined;
 	return {
 		job: {
