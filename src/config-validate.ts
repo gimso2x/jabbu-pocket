@@ -1,6 +1,7 @@
 // Config field-validation primitives (the `ConfigError` contract and the field parsers `loadConfig` judges with):
 // messages carry the offending path and field names only, never file contents or values.
 import { isAbsolute } from "node:path";
+import { escapeControl } from "./escape-control";
 import { LANE_MODEL_TIERS } from "./model-tiers";
 import { PROMPT_LANGUAGES, type PromptLanguage } from "./prompt-language";
 import { SHELL_SAFE_PATH } from "./ref-safety";
@@ -43,7 +44,8 @@ export interface LoadConfigOptions {
 }
 
 export function invalid(path: string, field: string): never {
-	throw new ConfigError("config_invalid", path, `field=${field}`);
+	// `field` can carry a key name out of the file, which the CLI and status print as it is.
+	throw new ConfigError("config_invalid", path, `field=${escapeControl(field)}`);
 }
 
 /** `promptLanguage`: one of `PROMPT_LANGUAGES`; absent stays absent (the floors read it as "both"). */

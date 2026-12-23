@@ -239,3 +239,16 @@ describe("agent agy with a non-agy model", () => {
 		expect(load({ agent: "omp", model: "google/gemini-3" }).warnings).toBeUndefined();
 	});
 });
+
+describe("config errors stay one line", () => {
+	test("control characters in a key name are escaped in the field", () => {
+		let message = "";
+		try {
+			load({ hostTools: { "x\nconfig_reloaded\u001b": 1 } });
+		} catch (error) {
+			message = (error as Error).message;
+		}
+		expect(message).toContain("field=hostTools.x\\u000aconfig_reloaded\\u001b");
+		expect(message).not.toContain("\n");
+	});
+});
