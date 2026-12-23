@@ -179,7 +179,11 @@ export async function presetCommand(host: MailboxHost, arg: string): Promise<str
 	}
 	applyOriginPreset(store, originKey, pick);
 	log.info("preset_set", { origin: originKey, preset: pick.kind === "preset" ? pick.name : null });
+	// Only an idle conversation gets here. Inheriting threads are the daemon's to compare (and to leave mid-turn).
 	await host.stopDriver();
+	host.deps.onPresetApplied?.(originKey);
+	// Rows held for the former model's provider go out now.
+	host.requestRedrain();
 	if (pick.kind === "reset") return "↩️ 프리셋을 해제했습니다. 이 대화방의 다음 작업은 config 기본 설정으로 시작합니다.";
 	const chosen = presets[pick.name] ?? {};
 	return `🔀 프리셋을 ${presetTitle(pick.name, chosen)}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.`;

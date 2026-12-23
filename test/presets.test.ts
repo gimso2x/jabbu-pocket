@@ -274,6 +274,7 @@ describe("presets", () => {
 				stopDriver: async () => {
 					stopped += 1;
 				},
+				requestRedrain: () => {},
 			}) as unknown as MailboxHost;
 
 		afterEach(() => {
@@ -446,18 +447,31 @@ describe("presets", () => {
 			const signal = new AbortController().signal;
 			expect(await tool.execute({ preset: "claude" }, { signal })).toContain("바꿨습니다");
 			expect(store.getCursor(presetCursorKey(CHANNEL))).toBe("claude");
-			expect(stopped[0]).toBe(1);
+			// The calling turn keeps its child; the daemon replaces it when the turn ends.
+			expect(stopped[0]).toBeUndefined();
 			expect(lines.some((line) => line.includes("preset_set"))).toBe(true);
 
 			expect(await tool.execute({ preset: "기본" }, { signal })).toContain("해제");
 			expect(store.getCursor(presetCursorKey(CHANNEL))).toBeUndefined();
-			expect(stopped[0]).toBe(2);
+			expect(stopped[0]).toBeUndefined();
 
 			expect(await tool.execute({ preset: "gemini" }, { signal })).toContain("그런 프리셋이 없습니다");
-			expect(stopped[0]).toBe(2);
+			expect(stopped[0]).toBeUndefined();
 			expect(store.getCursor(presetCursorKey(CHANNEL))).toBeUndefined();
 
 			await expect(tool.execute({ preset: "  " }, { signal })).rejects.toThrow();
+		});
+
+		test("a switch that clears a pinned model asks for the child's stop itself", async () => {
+			openStore();
+			store.setOriginSettings(CHANNEL, { model: "pinned/model", thinking: null });
+			const [tool] = buildPresetTool(ctxOf(PRESETS), CHANNEL);
+			if (tool === undefined) throw new Error("no preset tool");
+
+			await tool.execute({ preset: "기본" }, { signal: new AbortController().signal });
+
+			expect(store.getOrigin(CHANNEL)?.model).toBeNull();
+			expect(stopped[0]).toBe(1);
 		});
 	});
 

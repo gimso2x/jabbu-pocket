@@ -457,6 +457,7 @@ export class Daemon {
 			hostTools: hasHostTools,
 			checkSessionLease,
 			presets: () => this.#options.config.presets,
+			onPresetApplied: () => this.#presetReload.recheck(),
 			// Only where the board tools are (`#hostToolSet`): a host-tool-capable child of a lane or a peer-bot-free Discord conversation.
 			boardNotice: (originKey) =>
 				!hasHostTools() || this.peerTouched(originKey)
@@ -536,7 +537,7 @@ export class Daemon {
 			onLaunchRefused: (originKey, reason) => this.#lanes?.failLaunch(originKey, reason) ?? Promise.resolve(),
 			onTurnSettled: (info) => {
 				handleTurnSettled(this.#ctx, info);
-				this.#presetReload.turnSettled(info.originKey);
+				this.#presetReload.recheck();
 			},
 			onDispatchFailed: (i) => this.#runtime.handleWorktreeMissing(i),
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
@@ -741,7 +742,7 @@ export class Daemon {
 			await run("followup_sweep", () => sweepFollowups(this.#ctx));
 			await run("promise_sweep", () => sweepPromises(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
-			await run("preset_reload", () => this.#presetReload.sweep());
+			await run("preset_reload", () => this.#presetReload.recheck());
 			await run("wiki_notes", () => this.#maybeFlushWikiNotes());
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
@@ -934,7 +935,7 @@ export class Daemon {
 			},
 			trigger,
 		);
-		if (this.#options.config !== previous) this.#presetReload.reloaded(previous, this.#options.config);
+		if (this.#options.config !== previous) this.#presetReload.recheck();
 		return result;
 	}
 
