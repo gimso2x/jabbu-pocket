@@ -66,6 +66,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
   - 호스트마다 정상 수 n/m·보고 나이·건너뜀 수와 `fail`·`stale` 점검(라벨·detail)이 담기고 `skipped`는 수만 셉니다. `online:false` 호스트는 보고 끊김과 나이로 표시되고 그 호스트의 `stale` 점검은 판정 보류로 묶입니다.
   - 읽기 실패·alert `fail`은 문제, 오프라인 호스트와 그 밖의 `fail`·`stale`은 주의입니다(오래 꺼진 호스트 알림은 ops-check가 보냄). `data.repos`가 있는 점검은 `detail`·`data`를 버리고 안 올림·미커밋·stash 수만 남깁니다. `url`이 있으면 그 링크가 함께 담깁니다.
   - 같은 명령은 성공·실패 모두 60초에 한 번만 돕니다. 알림 개수·게이트에는 넣지 않습니다.
+- **agy 계정·차단 표시**: 설치마다 `config.json`에 `agyAccounts`가 있으면 데몬이 쓰는 상태 파일을 읽어 지금 계정과 차단된 계정을 담습니다. `statePath`를 생략했으면 데몬의 기본값인 `<홈>/agy-quota-state.json`입니다.
 - **모델 한도**: config에 `"dashboard": {"port": 7331, "usageLimits": {"omp": [["omp","usage","--json","-r","-p","anthropic"],["omp","usage","--json","-r","-p","zai"]], "agy": ["agy","-p","/usage","--print-timeout","25s"], "agyAccountsDir": "/home/me/.agy-accounts"}}`를 넣으면 스냅샷에 소스마다 한도 자료가 담깁니다. `omp`는 provider마다 명령 하나(Claude·GLM), `agy`는 Antigravity입니다.
   - agy 출력에는 계정 이름이 없으므로 첫 줄에 계정 이름을 찍는 명령을 `"agyAccount": ["cat","/home/me/.agy-accounts/current"]`처럼 줍니다(실패하면 `계정 확인 실패`). `agyAccountsDir`를 함께 주면 그 디렉터리의 `order` 파일에 적힌 계정(`<이름>.token` 존재분, 최대 32개)을 임시 `HOME`으로 한 번에 4개까지 병렬 조회해 계정별 `5시간`·`주간`·`초기화` 값을 냅니다(소스 대표값은 현재 활성 계정). `order`가 없거나 비면 현재 계정 하나입니다.
   - 5시간·주간 창만 남은 양과 초기화까지 시간(`1h46m`)으로 담고 다른 창(월간 등)은 뺍니다. 한 소스·계정이 실패해도 나머지는 담기고, 결과는 15분 캐시됩니다(현황판 서비스만 명령을 실행).

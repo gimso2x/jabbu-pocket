@@ -10,6 +10,7 @@ import { refreshReply } from "../src/monitors/refresh-button";
 import { MONITOR_BACKLOG_MAX, type MonitorSpec } from "../src/monitors/spec";
 import { clearFreeze, readFreeze, writeFreeze } from "../src/ops/freeze";
 import { collectGates } from "../src/ops/gates";
+import { WallElapsed } from "../src/ops/heartbeat-clock";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
 import { type MonitorRig, makeMonitorRig } from "./helpers/monitor-rig";
@@ -54,13 +55,13 @@ function scriptMonitor(
 	});
 }
 
-/** The gate as the running daemon sees it now: a fresh heartbeat, `windowNow` the jump-guarded clock. */
-function gate(name: string, windowNow = rig.clock.now()) {
+/** The gate as the running daemon sees it now: a fresh heartbeat, `guardedNow` the jump-guarded clock. */
+function gate(name: string, guardedNow = rig.clock.now()) {
 	const now = rig.clock.now();
 	writeFileSync(join(rig.dir, "sweep-heartbeat"), `ts=${new Date(now).toISOString()} loop_ms=0 draining=0\n`, {
 		mode: 0o600,
 	});
-	return collectGates({ homeDir: rig.dir, now, windowNow }).find((one) => one.name === name);
+	return collectGates({ homeDir: rig.dir, now, elapsed: new WallElapsed(guardedNow) }).find((one) => one.name === name);
 }
 
 async function nextCheck(): Promise<void> {
@@ -487,9 +488,9 @@ describe("origin_silent after a freeze", () => {
 		});
 		clock.advance(20 * MINUTE);
 		writeFileSync(join(dir, "unfrozen-at"), `${new Date(clock.now()).toISOString()}\n`, { mode: 0o600 });
-		const windowNow = clock.now() + mono;
+		const guardedNow = clock.now() + mono;
 		clock.advance(wall);
-		return gate("origin_silent", windowNow);
+		return gate("origin_silent", guardedNow);
 	}
 
 	test("a forward wall-clock jump does not end the grace of rows the freeze held", () => {

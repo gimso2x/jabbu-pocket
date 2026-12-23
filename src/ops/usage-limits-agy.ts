@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { dispatchEnv } from "../dispatch/omp";
 import { tokenEmail, tokenExpiryMs } from "../omp/agy-account-pool";
 import type { ProcessRunner } from "../omp/process-runner-types";
+import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 import { protectedDirs } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";
@@ -384,20 +385,31 @@ function safeOverlayFile(raw: string, homeDir: string, userHome = currentHome())
 	return realPath;
 }
 
-/** Reads `agyAccounts.statePath` (`{ current, blocked }`) across primary and peer homes; rejects symlinks & protected paths. */
+/** `agyAccounts` of `<homeDir>/config.json`, BOM stripped as `loadConfig` does; `undefined` without a readable block. */
+export function readAgyAccountsBlock(homeDir: string): Record<string, unknown> | undefined {
+	try {
+		const cfg: unknown = JSON.parse(readFileSync(join(homeDir, "config.json"), "utf8").replace(/^\uFEFF/, ""));
+		return isRecord(cfg) && isRecord(cfg.agyAccounts) && !Array.isArray(cfg.agyAccounts) ? cfg.agyAccounts : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The daemon's quota-state file: `agyAccounts.statePath`, or `<homeDir>/agy-quota-state.json` when it is omitted. */
+export function readAgyStatePath(homeDir: string): string | undefined {
+	const block = readAgyAccountsBlock(homeDir);
+	if (block === undefined) return undefined;
+	const raw = block.statePath === undefined ? join(homeDir, "agy-quota-state.json") : block.statePath;
+	return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : undefined;
+}
+
+/** Reads the quota-state file (`{ current, blocked }`) across primary and peer homes; rejects symlinks & protected paths. */
 export function readAgyBlockedOverlay(homeDir: string, peers: readonly AgyPeerHome[], now: number): AgyBlockedOverlay {
 	const overlay: AgyBlockedOverlay = { blocked: {} };
 	for (const dir of [homeDir, ...peers.filter((p) => p.ssh === undefined).map((p) => p.home)]) {
-		let stateRaw: unknown;
-		try {
-			const cfg = JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) as unknown;
-			if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) continue;
-			stateRaw = (cfg as { agyAccounts?: { statePath?: unknown } }).agyAccounts?.statePath;
-		} catch {
-			continue;
-		}
-		if (typeof stateRaw !== "string" || stateRaw.trim() === "") continue;
-		const statePath = safeOverlayFile(stateRaw.trim(), dir);
+		const configured = readAgyStatePath(dir);
+		if (configured === undefined) continue;
+		const statePath = safeOverlayFile(configured, dir);
 		if (statePath === undefined) continue;
 		try {
 			const state = JSON.parse(readFileSync(statePath, "utf8")) as unknown;

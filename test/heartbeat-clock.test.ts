@@ -438,7 +438,7 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 	});
 });
 
-describe("JumpGuardedClock: jump-guarded effective now (r50 F2/F3)", () => {
+describe("JumpGuardedClock: elapsed time across wall jumps (r50 F2/F3)", () => {
 	const WALL = 1_700_000_000_000;
 	const MONO = 5_000;
 	const HOUR = 3_600_000;
@@ -457,25 +457,31 @@ describe("JumpGuardedClock: jump-guarded effective now (r50 F2/F3)", () => {
 		return { first, step };
 	}
 
-	test("a forward wall jump is capped at the mono-implied wall time", () => {
+	test("a forward wall jump adds nothing to the age of an earlier stamp", () => {
 		const { first, step } = seeded();
-		expect(first).toEqual({ effective: WALL, mono: MONO });
-		// +2h wall step with 1s really passing: the effective now advances ~1s, not 2h.
-		expect(step(2 * HOUR, 1_000)).toEqual({ effective: WALL + 1_000 + 5_000, mono: MONO + 1_000 });
+		expect([first.elapsed.since(WALL), first.mono]).toEqual([0, MONO]);
+		// +2h wall step with 1s really passing: the stamp is 1s old, not 2h.
+		const { elapsed, mono } = step(2 * HOUR, 1_000);
+		expect([elapsed.since(WALL), mono]).toEqual([1_000, MONO + 1_000]);
 	});
 
-	test("a backward wall jump behaves like wall time", () => {
-		expect(seeded().step(-2 * HOUR, 1_000)).toEqual({ effective: WALL - 2 * HOUR, mono: MONO + 1_000 });
+	test("a backward wall jump does not put an earlier stamp in the future", () => {
+		expect(
+			seeded()
+				.step(-2 * HOUR, 1_000)
+				.elapsed.since(WALL),
+		).toBe(1_000);
 	});
 
 	test("without a mono source the guard passes wall time through", () => {
 		const { first, step } = seeded(false);
-		expect(first).toEqual({ effective: WALL, mono: WALL });
-		expect(step(2 * HOUR, 0)).toEqual({ effective: WALL + 2 * HOUR, mono: WALL + 2 * HOUR });
+		expect(first.mono).toBe(WALL);
+		const { elapsed, mono } = step(2 * HOUR, 0);
+		expect([elapsed.since(WALL), mono]).toEqual([2 * HOUR, WALL + 2 * HOUR]);
 	});
 
 	test("a jump inside the 5s tolerance passes through", () => {
-		expect(seeded().step(4_000, 4_000).effective).toBe(WALL + 4_000);
+		expect(seeded().step(4_000, 0).elapsed.since(WALL)).toBe(4_000);
 	});
 });
 
