@@ -34,13 +34,22 @@ const BLOCK_FENCE: FenceMark = { char: "`", len: 3 };
  * For every card/copy opener line, its closing line (absent when it never closes) and the next opener line, in one
  * pass. An opener inside an open copy block is content and takes the next closing line for itself, so the copy block only
  * closes when a closing line is left over. Another fence opening after such a nested block means the outer never closed;
- * so does an opener inside a card block, whose JSON has no such line.
+ * so do bare fence lines that pair up among themselves (a plain code block), and an opener inside a card block, whose
+ * JSON has no such line.
  */
 function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nextOpener: Array<number | undefined> } {
 	const closes = new Map<number, number>();
 	const nextOpener = new Array<number | undefined>(lines.length);
 	const open: Array<{ line: number; card: boolean; nested: boolean }> = [];
 	let previous: number | undefined;
+	/** From each line on, the bare fence lines before the next fence that opens with an info string. */
+	const bareLeft: number[] = [];
+	for (let i = lines.length - 1, left = 0; i >= 0; i--) {
+		const line = lines[i] ?? "";
+		if (fenceCloses(line, BLOCK_FENCE)) left += 1;
+		else if (fenceOpen(line) !== undefined) left = 0;
+		bareLeft[i] = left;
+	}
 	for (const [i, line] of lines.entries()) {
 		if (BLOCK_OPENER.test(line)) {
 			if (open.at(-1)?.card) open.pop();
@@ -50,6 +59,9 @@ function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nex
 			if (previous !== undefined) nextOpener[previous] = i;
 			previous = i;
 		} else if (fenceCloses(line, BLOCK_FENCE)) {
+			// More closing lines than open blocks, by an odd number: the last two are a block of their own.
+			const spare = (bareLeft[i] ?? 0) - open.length;
+			if (open.at(-1)?.nested && spare > 0 && spare % 2 === 1) open.shift();
 			const top = open.pop();
 			if (top !== undefined) closes.set(top.line, i);
 		} else if (open.at(-1)?.nested && fenceOpen(line) !== undefined) {

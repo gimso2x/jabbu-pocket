@@ -175,3 +175,22 @@ describe("그대로인 조각 경계", () => {
 			);
 		});
 });
+
+describe("닫지 않은 copy 뒤의 카드", () => {
+	const kinds = (...body: string[]) => splitCards(body.join("\n")).map((segment) => segment.kind);
+	const plain = [F, "ls -al", F];
+
+	test("뒤에 일반 코드블록이 이어져도 카드는 카드다", () => {
+		const body = [`${F}copy`, "닫는 걸 잊은 초안", CARD, "", "예:", ...plain];
+		expect(kinds(...body)).toEqual(["text", "card", "text"]);
+		expect(kinds(...body, CARD)).toEqual(["text", "card", "text", "card"]);
+		expect(kinds(...body, "", ...plain)).toEqual(["text", "card", "text"]);
+		const parts = renderDiscordMessages(body.join("\n"), false);
+		expect(parts.filter((part) => part.embeds !== undefined)).toHaveLength(1);
+	});
+
+	test("닫힌 copy 안의 카드 예시는 뒤에 일반 코드블록이 와도 copy 내용이다", () => {
+		expect(kinds(`${F}copy`, "예시:", CARD, F, "", ...plain)).toEqual(["copy", "text"]);
+		expect(kinds(`${F}copy`, `${F}copy`, CARD, F, F, ...plain)).toEqual(["copy", "text"]);
+	});
+});
