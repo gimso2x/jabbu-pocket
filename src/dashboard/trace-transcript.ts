@@ -5,6 +5,7 @@ import { isUserInput, userInputText } from "../core/turn-entry";
 import { iterJsonlRecords, readJsonlRecords, readJsonlRecordsCounted } from "../omp/jsonl";
 import { isRecord } from "../omp/type-guards";
 import { byteLength, maskPersonal, redact } from "../redact";
+import { maskingReplacer } from "../redact-json";
 import type { TraceInput, TraceSpan } from "./trace";
 import { splitTurnPrompt } from "./trace-prompt";
 
@@ -123,15 +124,18 @@ function modelSpan(message: Json, at: number, origin: number): Omit<TraceSpan, "
 	};
 }
 
-const argsText = (args: unknown): string =>
-	isRecord(args)
-		? Object.entries(args)
-				.filter(([k]) => k !== "i")
-				.map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
-				.join(" · ")
-		: typeof args === "string"
-			? args
-			: "";
+/** `key: value` pairs, masked per field; a string value shows bare, anything else as JSON. */
+const argsText = (args: unknown): string => {
+	if (!isRecord(args)) return typeof args === "string" ? args : "";
+	const mask = maskingReplacer();
+	return Object.entries(args)
+		.filter(([k]) => k !== "i")
+		.map(([k, v]) => {
+			const shown = mask.call(args, k, v);
+			return `${redact(k)}: ${typeof shown === "string" ? shown : JSON.stringify(shown, mask)}`;
+		})
+		.join(" · ");
+};
 
 /** A tool span for one `toolCall` part, starting when its model call ended (`start` is already on the turn's clock). */
 function toolSpan(part: Json, start: number, prefix: string): TraceSpan | undefined {

@@ -1,7 +1,9 @@
+import { join } from "node:path";
 import { errorFields, errorText, oneLine } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
+import { sessionDirFor } from "../core/origin";
 import { monitorOrigin } from "../core/origin-prefixes";
-import type { InboundRecord, MailboxClock } from "../core/types";
+import type { MailboxClock } from "../core/types";
 import { countFiresBetween, firesBetween } from "../cron";
 import type { Logger } from "../log";
 import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
@@ -30,9 +32,9 @@ const MAX_MONITOR_SCRIPTS = MAX_MONITOR_TURNS, // script checks share the turn c
 
 export interface MonitorSchedulerDeps {
 	store: Store;
-	/** Hands a record to the mailbox of `record.originKey`; resolves once the prompt was admitted. */
+	/** The scheduler records a prompt itself; its origin's mailbox sends the recorded `pending` rows. */
 	router: {
-		route(record: InboundRecord): Promise<void>;
+		mailbox(originKey: string): { resumePending(): Promise<void> };
 		/** Bumps the origin's session epoch when no turn runs; false keeps the current session (see `OriginRouter`). */
 		newEpochIfIdle(originKey: string): Promise<boolean>;
 	};
@@ -126,7 +128,7 @@ export class MonitorScheduler {
 		return requeued;
 	}
 
-	/** A prompt never sent for a monitor turned off meanwhile is discarded before the daemon re-sends pending rows. */
+	/** Unsent prompts of turned-off monitors that older builds left pending are discarded before the daemon re-sends. */
 	#discardDisabledPrompts(): void {
 		const { store } = this.#deps;
 		for (const event of store.monitors.listEvents({ stage: "dispatched" })) {
@@ -553,19 +555,23 @@ export class MonitorScheduler {
 						// Every fire would otherwise pay the session's whole accumulated context again, and monitor
 						// directives keep their state in files and script output, not in the session: when idle, each
 						// fire starts a fresh session (`/new`'s mechanism). A fire queued behind a running turn stays.
-						const staleSession = !(await freshEpochIfIdle(router, monitorOrigin(monitor.id), log, monitor.id));
-						await router
-							.route({
-								platformMessageId: inboundId,
-								originKey: monitorOrigin(monitor.id),
-								ownerVerified: true,
-								text: buildMonitorPrompt(monitor, event, procedures, staleSession),
-								threadRef: threadRefOf(destination, TOP_LEVEL_TS),
-							})
-							.catch((error: unknown) => {
-								log.error("monitor_route_failed", { monitor: monitor.id, event: event.eventId, ...errorFields(error) });
-								store.failMonitorEvent(event.eventId, `[turn failed] route_error: ${oneLine(errorText(error), 120)}`);
+						const originKey = monitorOrigin(monitor.id);
+						const staleSession = !(await freshEpochIfIdle(router, originKey, log, monitor.id));
+						try {
+							store.ensureOrigin(originKey, sessionDirFor(join(this.#deps.homeDir, "sessions"), originKey, 1));
+							const recorded = store.monitors.recordPrompt(event.eventId, inboundId, () => {
+								store.recordInbound({
+									originKey,
+									platformMessageId: inboundId,
+									textRef: buildMonitorPrompt(monitor, event, procedures, staleSession),
+									threadRef: threadRefOf(destination, TOP_LEVEL_TS),
+								});
 							});
+							if (recorded) await router.mailbox(originKey).resumePending();
+						} catch (error) {
+							log.error("monitor_route_failed", { monitor: monitor.id, event: event.eventId, ...errorFields(error) });
+							store.failMonitorEvent(event.eventId, `[turn failed] route_error: ${oneLine(errorText(error), 120)}`);
+						}
 					})(),
 				);
 			} catch (error) {

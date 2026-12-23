@@ -14,6 +14,7 @@ export const CARD_LIMITS = {
 	tables: 1,
 	charts: 2,
 	tableRows: 100,
+	tableColumns: 50,
 	chartLabel: 20,
 	chartTitle: 50,
 	chartPoints: 200,
@@ -442,7 +443,7 @@ export function validateCard(json: string): ValidatedCard {
 	if (graph.length > 0) return { ok: false, issues: graph };
 	const tone = takeTone(spec);
 	holdTableHeaders(spec);
-	const { mod, components } = loadJsonRender();
+	const { mod, components } = loadJsonRender(CARD_LIMITS);
 	try {
 		// The spec's shape is checked by toCard itself (zod catalog and structure validation).
 		const card = mod.toCard(spec as unknown as Parameters<typeof mod.toCard>[0], {
@@ -458,8 +459,14 @@ export function validateCard(json: string): ValidatedCard {
 		return tone === undefined ? { ok: true, card } : { ok: true, card, tone };
 	} catch (err) {
 		// json-render measures titles and labels in UTF-16 units (an emoji counts 2) but calls them characters.
+		// A table refused for its size is reported against the whole props: named like json-render's own limit issues.
 		if (err instanceof mod.CardSpecError)
-			return { ok: false, issues: err.issues.map((issue) => issue.replace(/ characters$/, " UTF-16 units")) };
+			return {
+				ok: false,
+				issues: err.issues.map((issue) =>
+					issue.replace(/ characters$/, " UTF-16 units").replace(/\.props\.(?=: at most \d+ )/, ""),
+				),
+			};
 		return { ok: false, issues: [err instanceof Error ? err.message : String(err)] };
 	}
 }

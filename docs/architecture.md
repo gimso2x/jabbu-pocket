@@ -109,7 +109,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필) (파일: `adapter.ts`) |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 (파일: `db.ts`, `transitions.ts`, `schema-version.ts`) |
 | `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 (파일: `approval.ts`, `host-tools.ts`, `prompt.ts`) |
-| `src/redact.ts` | 비밀 마스킹(로그·DB·전송 전부) |
+| `src/redact.ts`, `src/redact-json.ts` | 비밀 마스킹(로그·DB·전송 전부). 도구 인자는 `redact-json.ts`가 JSON으로 바꾸기 전에 가린다 |
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
 | `src/lanes/`, `src/dispatch/` | 작업 위임: 작업 레인(worktree·검사 판정·PR·머지), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: `manager.ts`, `checker.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
@@ -376,7 +376,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | D19 | 그대로 전하면 되는 알림(반영 결과)은 코드가 올린다(I27). 끼워 넣은 글은 그 대화의 턴이 도는 동안 오면 합류하고, 합치려고 기다리지는 않는다 |
 | D20 | 동결은 `[자동 후속]` 글도 멈춘다(I18). 오너가 손으로 끼워 넣은 글은 멈추지 않는다 |
 | D21 | 회고·교정은 오너 승인·증거·반증선을 거쳐 규칙·코드·스킬로 닫는다. 봇이 규칙·성격을 자동으로 고치지 않는다 |
-| D22 | 답 속 시각 약속("30분 뒤에 알려드릴게요")은 규칙으로 읽고(모델·외부 LLM 판정 없음), 전달이 확정된 오너 턴의 답만 장부(`promises`)에 올린다. 기한 + 유예에도 같은 대화에 다른 오너 턴의 답·그 스레드의 타이머·그 채널의 모니터가 없으면 그 대화에 `[자동 후속]` 턴을 약속마다 한 번만 넣는다. 반복·작업 종료 약속은 읽지 않는다 |
+| D22 | 답 속 시각 약속("30분 뒤에 알려드릴게요")은 규칙으로 읽고(모델·외부 LLM 판정 없음), 전달이 확정된 오너 턴의 답만 장부(`promises`)에 올린다. 기한 + 유예에도 같은 대화에 다른 오너 턴의 답·그 스레드의 타이머·그 채널의 모니터가 없으면 그 대화에 `[자동 후속]` 턴을 약속마다 한 번만 넣는다. 약속한 턴이 아직 돌면 그 점검은 건너뛰고, `!stop`·`!new`는 그 대화의 열린 약속을 닫는다. 반복·작업 종료 약속은 읽지 않는다 |
 
 ## 12. 게이트 목록
 
