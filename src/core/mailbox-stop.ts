@@ -1,6 +1,7 @@
 import type { Logger } from "../log";
 import type { OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
+import { CUT_TURN_ENDED_TEXT } from "./mailbox-notices";
 import type { MailboxDeps } from "./mailbox-types";
 import { proveIdle } from "./native-idle";
 import { parseCommand } from "./types";
@@ -145,9 +146,11 @@ export function lateNewScope(
 /** A stale `/new` changes nothing but its own row, which is consumed so it is never dispatched again. */
 export function settleStaleNew(deps: MailboxDeps, row: InboundRow, opRef: string, threadRef: string): void {
 	const { store, originKey } = deps;
+	const recovered = store.discardedThreadsOfOp(originKey, opRef).length > 0;
 	store.discard(row.platformMessageId, opRef);
 	deps.log.info("owner_new_stale", { origin: originKey });
-	store.recordAnswer({ originKey, opRef, threadRef, parts: [STALE_NEW_TEXT] });
+	const text = recovered ? `${CUT_TURN_ENDED_TEXT}${STALE_NEW_TEXT}` : STALE_NEW_TEXT;
+	store.recordAnswer({ originKey, opRef, threadRef, parts: [text] });
 }
 
 /** `store.newEpoch`, except that the pending rows in `keep` stay pending in the new epoch. */
