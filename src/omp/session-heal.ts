@@ -1,17 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import { skipsLine } from "./session-line-gate";
-import { parseSessionLine, staysInDir } from "./session-tail";
+import { messageOf, parseSessionLine, staysInDir } from "./session-tail";
 
 const MODEL_CHANGE_NEEDLE = ['"model_change"']; // the record's type as `JSON.stringify` writes it: the text is enough
 
 /** What `healSessionModelFile` changed: the patched file and the model swap it made. */
 export interface HealedSessionModel {
 	file: string;
-	/** The dead model of the `model_change` omp restores from. */
-	from: string;
-	/** The live fallback the record was rewritten to. */
+	/** The dead model omp restores from; absent when the session names none. */
+	from?: string;
+	/** The live fallback the record now names. */
 	to: string;
 }
 
@@ -105,12 +106,48 @@ function rewriteModel(line: string, from: string, to: string): string {
 }
 
 /**
+ * The `model_change` to append to a session that has none, under the leaf omp resumes: the last entry, or the
+ * `activeLeafId` it recorded when it was written off the active branch. omp then restores the last assistant
+ * message's model on that branch, which is `from`. `undefined` when there is no entry to hang it on (header only,
+ * cleared leaf) or that model already is `fallback`.
+ */
+function missingModelChange(lines: readonly string[], fallback: string, now: Date) {
+	const entries = new Map<string, Record<string, unknown>>();
+	let last: Record<string, unknown> | undefined;
+	for (const line of lines) {
+		const record = parseSessionLine(line);
+		if (record === undefined || record.type === "session" || typeof record.id !== "string") continue;
+		entries.set(record.id, record);
+		last = record;
+	}
+	const leafId = last?.activeLeafId === undefined ? last?.id : last.activeLeafId;
+	if (typeof leafId !== "string" || !entries.has(leafId)) return undefined;
+	let from: string | undefined;
+	const seen = new Set<string>();
+	for (let id: unknown = leafId; typeof id === "string" && !seen.has(id); id = entries.get(id)?.parentId) {
+		seen.add(id);
+		const message = messageOf(entries.get(id));
+		if (message?.role !== "assistant" || message.model === "<synthetic>") continue;
+		if (typeof message.provider === "string" && typeof message.model === "string")
+			from = `${message.provider}/${message.model}`;
+		break;
+	}
+	if (from === fallback) return undefined;
+	let id = randomUUID().slice(0, 8);
+	while (entries.has(id)) id = randomUUID().slice(0, 8);
+	const record = { type: "model_change", id, parentId: leafId, timestamp: now.toISOString() };
+	return { from, line: JSON.stringify({ ...record, model: fallback, role: "default" }) };
+}
+
+/**
  * Rewrites the `model_change` omp's restore reads to `fallback`, so the restore (newest record first, the first model
  * it knows) succeeds again. The record is picked by omp's rule (a record's role is `role ?? "default"`): when the last `model_change` has role `"fallback"` (a retry hop) omp restores only the
  * default model, so the last record whose role is default is rewritten; otherwise the last record is. Every other byte
  * stays as it was: the pristine original is copied to `<backupDir>/<UTC timestamp>.jsonl` first, and the corrected text
  * lands through a temp file (a copy of the original mode) + rename, leaving no new `*.jsonl` in the session dir.
- * Returns `undefined` (touching nothing) when there is no such record or it already names `fallback`.
+ * A session with no `model_change` at all gets one appended ({@link missingModelChange}), the bytes before it
+ * untouched. Returns `undefined` (touching nothing) when the record to change already names `fallback`, or when
+ * there is nothing to append under.
  */
 export function healSessionModelFile(
 	file: string,
@@ -118,7 +155,8 @@ export function healSessionModelFile(
 	backupDir: string,
 	now = new Date(),
 ): HealedSessionModel | undefined {
-	const lines = readFileSync(file, "utf8").split("\n");
+	const original = readFileSync(file);
+	const lines = original.toString("utf8").split("\n");
 	const changes: Array<{ index: number; model: string; role: string }> = [];
 	for (const [index, line] of lines.entries()) {
 		if (skipsLine(line, MODEL_CHANGE_NEEDLE)) continue;
@@ -126,15 +164,28 @@ export function healSessionModelFile(
 		if (record === undefined || record.type !== "model_change" || typeof record.model !== "string") continue;
 		changes.push({ index, model: record.model, role: typeof record.role === "string" ? record.role : "default" });
 	}
-	const target =
-		changes.at(-1)?.role === "fallback" ? changes.findLast((change) => change.role === "default") : changes.at(-1);
-	if (target === undefined || target.model === fallback) return undefined;
+	let from: string | undefined;
+	let healed: Buffer | string;
+	if (changes.length === 0) {
+		const missing = missingModelChange(lines, fallback, now);
+		if (missing === undefined) return undefined;
+		from = missing.from;
+		// Appended as bytes: a torn multi-byte tail must not be re-encoded.
+		const separator = original.at(-1) === 0x0a ? "" : "\n";
+		healed = Buffer.concat([original, Buffer.from(`${separator}${missing.line}\n`)]);
+	} else {
+		const target =
+			changes.at(-1)?.role === "fallback" ? changes.findLast((change) => change.role === "default") : changes.at(-1);
+		if (target === undefined || target.model === fallback) return undefined;
+		from = target.model;
+		lines[target.index] = rewriteModel(lines[target.index] ?? "", target.model, fallback);
+		healed = lines.join("\n");
+	}
 	const stamp = now.toISOString().replaceAll(":", "").replaceAll(".", "");
-	lines[target.index] = rewriteModel(lines[target.index] ?? "", target.model, fallback);
 	mkdirSync(backupDir, { recursive: true });
 	// Atomic like the heal's own write below: the UUID temp + rename replaces a symlink at the predictable
 	// timestamp name instead of copying the session through it into the link target.
-	writeFileAtomic(join(backupDir, `${stamp}.jsonl`), readFileSync(file), { mode: statSync(file).mode & 0o777 });
-	writeFileAtomic(file, lines.join("\n"), { mode: statSync(file).mode & 0o777 });
-	return { file, from: target.model, to: fallback };
+	writeFileAtomic(join(backupDir, `${stamp}.jsonl`), original, { mode: statSync(file).mode & 0o777 });
+	writeFileAtomic(file, healed, { mode: statSync(file).mode & 0o777 });
+	return { file, ...(from === undefined ? {} : { from }), to: fallback };
 }

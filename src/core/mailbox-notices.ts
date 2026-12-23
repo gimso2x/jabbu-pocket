@@ -2,7 +2,9 @@ import { mentionToken, renderMentions } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
+import { classifyFailure } from "./failure-kind";
 import { ownerFailureTail } from "./failure-notice";
+import { headTailReason } from "./mailbox-log-text";
 import type { ThreadSource } from "./mailbox-thread-context";
 import type { ActiveTurn, TurnProgress } from "./mailbox-types";
 import { PEER_FAILURE_MARK } from "./types";
@@ -55,16 +57,37 @@ export function turnPeerOf(row: InboundRow): TurnPeer | undefined {
 	return { userId: row.peerUserId, fromFailureNotice: marked };
 }
 
+/** Characters of the cut-out middle kept when only they name the failure kind. */
+const KIND_EXCERPT_CHARS = 300;
+
+/**
+ * An owner notice's reason: redacted, then head + tail. The monitor retry, the gates and the failure counters read the
+ * kind back from the notice, so when only the middle names it, that spot stays in too.
+ */
+function ownerReason(reason: string): string {
+	const text = redact(reason);
+	const shown = headTailReason(text);
+	const { kind } = classifyFailure(text);
+	if (shown === text || classifyFailure(shown).kind === kind) return shown;
+	for (let at = 0; at < text.length; at += KIND_EXCERPT_CHARS / 2) {
+		const excerpt = text.slice(at, at + KIND_EXCERPT_CHARS).toWellFormed();
+		if (classifyFailure(excerpt).kind === kind)
+			return shown.replace(/…\[truncated \d+ chars\]…/, (mark) => `${mark}${excerpt}…`);
+	}
+	return shown;
+}
+
 /**
  * The notice of a failed turn. A turn a peer bot opened answers that bot by mention on one line (`<@peer> <@this bot>
  * 응답 실패(<reason, redacted, 80 chars>) — …`), since a peer hears only messages that mention it; the owner's turns,
- * and a peer turn opened by a peer failure notice, keep the plain `[turn failed]` line. `botUserId` unknown (not yet
+ * and a peer turn opened by a peer failure notice, keep the plain `[turn failed]` line, its reason redacted and then
+ * capped to head + tail (the kind is still judged on the whole text). `botUserId` unknown (not yet
  * connected): the second mention is left out. When the visible `reason` is a short code (`omp_exited code=1`),
  * `rawReason` carries the underlying error/stderr for failure-kind classification.
  */
 export function failedNotice(reason: string, peer?: TurnPeer, source?: ThreadSource, rawReason?: string): string {
 	if (peer === undefined || peer.fromFailureNotice) {
-		return `[turn failed] ${reason} — ${ownerFailureTail(rawReason ?? reason)}`;
+		return `[turn failed] ${ownerReason(reason)} — ${ownerFailureTail(rawReason ?? reason)}`;
 	}
 	const chars = [...redact(reason).replace(/\s+/g, " ").trim()];
 	const short = chars.length > PEER_REASON_MAX ? `${chars.slice(0, PEER_REASON_MAX - 1).join("")}…` : chars.join("");
