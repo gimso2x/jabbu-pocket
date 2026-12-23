@@ -36,6 +36,7 @@ import {
 	toDriverError,
 } from "./rpc-helpers";
 import { applySettlementTextRead } from "./rpc-settle";
+import { TurnEndWaiters } from "./rpc-turn-end";
 import { ExtensionUiTap } from "./rpc-ui-tap";
 import { type UnsettledHooks, UnsettledTurnCoordinator } from "./rpc-unsettled-tail";
 import { checkOmpRuntime } from "./runtime-check";
@@ -47,6 +48,9 @@ export const TAIL_WAIT_MS = 15 * 60 * 1000;
 
 /** How often the wait asks `get_state` whether the session settled, for an omp that sends no `session_settled`. */
 export const TAIL_POLL_MS = 10_000;
+
+/** How long an accepted abort waits for the turn's end before the child counts as wedged. */
+export const ABORT_END_GRACE_MS = 5_000;
 
 /** Driver events (not omp's) around that wait: its silence is no stall (`checkStall`); the end comes before the final. */
 export const TAIL_WAIT_START_EVENT = "tail_wait_start";
@@ -98,6 +102,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	/** Unsettled completion coordinator: optional early foreground reply probe or tail wait polling. */
 	readonly #unsettled = new UnsettledTurnCoordinator();
 	readonly #idle = new IdleVersion();
+	readonly #abortedEnd = new TurnEndWaiters();
 	#tap: ExtensionUiTap | undefined;
 	readonly #compacting: { current?: Promise<OmpCompactResult> } = {};
 	#unsubscribers: Array<() => void> = [];
@@ -171,6 +176,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		client.onExit((exit) => {
 			tap.close();
 			if (this.#active !== client || this.#exited) return;
+			this.#abortedEnd.release(false);
 			this.#unsettled.clear();
 			if (this.#protocolError !== undefined && this.#finalizing.size > 0) this.#heldExit = exit;
 			else this.#emitExit(exit);
@@ -248,6 +254,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		this.#options.log?.warn("omp_stream_protocol_error", { error: error.message, prompts: opRefs.length });
 		this.#admitted.clear();
 		this.#early.clear();
+		this.#abortedEnd.release(false);
 		for (const opRef of opRefs)
 			this.#emitFinal({ opRef, status: "error", text: "", error: `omp stream broken: ${error.message}` });
 		if (this.#finalizing.size > 0) {
@@ -292,7 +299,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	#onPromptResult(frame: PromptResultFrame): void {
 		const id = frame.id;
 		if (id === undefined) return;
-		if (frame.status === "completed" && frame.sessionSettled === false && !this.#unsettled.active) {
+		const tailDue = frame.status === "completed" && frame.sessionSettled === false && !this.#abortedEnd.waiting;
+		if (tailDue && !this.#unsettled.active) {
 			if (this.#admitted.has(id)) this.#onUnsettledComplete(id);
 			else if (this.#prompting > 0) {
 				this.#options.log?.warn("prompt_result_unadmitted", { opRef: id });
@@ -349,7 +357,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		if (this.#active !== client) return; // a stale tap's command belongs to a previous child
 		const deliver = () => {
 			this.#admitted.delete(id);
-			this.#emitFinal({ opRef: id, status: "completed", text: output });
+			this.#deliverFinal({ opRef: id, status: "completed", text: output });
 		};
 		if (this.#admitted.has(id)) deliver();
 		else if (this.#prompting > 0) this.#early.set(id, deliver);
@@ -383,8 +391,18 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		} finally {
 			this.#finalizing.delete(opRef);
 		}
-		this.#emitFinal(final);
-		if (fatalSettlement) this.#stopBrokenChild();
+		this.#deliverFinal(final, fatalSettlement);
+	}
+
+	#deliverFinal(final: OmpFinal, fatalSettlement = false): void {
+		const deliver = () => {
+			this.#emitFinal(final);
+			if (fatalSettlement) this.#stopBrokenChild();
+		};
+		const ended = this.#admitted.size === 0 && this.#finalizing.size === 0;
+		// The aborting caller settles the turn itself once `abort` resolves: it goes first, as when the end came later.
+		if (ended && this.#abortedEnd.release(true)) setImmediate(deliver);
+		else deliver();
 	}
 
 	#sessionPath = (f: string): string => resolve(f);
@@ -427,15 +445,30 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		await this.#call((c) => c.steer(text));
 	};
 
-	abort(): Promise<void> {
+	async abort(): Promise<void> {
 		this.#unsettled.clear(this.#dropWait);
-		return this.#call((client) => client.abort());
+		await this.#call((client) => client.abort());
+		await this.#awaitAbortedEnd();
 	}
 
 	async abortAndClearQueue(): Promise<void> {
 		this.#unsettled.clear(this.#dropWait);
 		// The withdrawn queue is dropped: those messages are ledger rows of the stopped turn, settled with it.
 		await this.#call((client) => client.abortAndRestoreQueue());
+		await this.#awaitAbortedEnd();
+	}
+
+	/**
+	 * An accepted abort must still end the turn (`prompt_result`): until then no further prompt is taken. Throws when
+	 * that does not come, so the caller stops the child.
+	 */
+	async #awaitAbortedEnd(): Promise<void> {
+		// A result that raced the abort may have started a tail wait: the abort ends that too.
+		this.#unsettled.clear(this.#dropWait);
+		if (this.#admitted.size === 0 && this.#finalizing.size === 0) return;
+		const graceMs = this.#options.abortGraceMs ?? ABORT_END_GRACE_MS;
+		if (this.#exited || this.#stopping || !(await this.#abortedEnd.wait(graceMs)))
+			throw new OmpDriverError("request_timeout", "omp accepted the abort but the turn did not end");
 	}
 
 	async #resetSession<T extends { cancelled: boolean }>(run: (client: OmpRpcClient) => Promise<T>): Promise<T> {
@@ -508,6 +541,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		this.#stopping = true;
 		this.#freshUnpersisted = false;
 		this.#compacting.current = undefined;
+		this.#abortedEnd.release(false);
 		await this.#starting?.catch(() => undefined);
 		const client = this.#client;
 		if (!client) return;
