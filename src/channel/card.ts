@@ -19,6 +19,9 @@ export const CARD_LIMITS = {
 	chartPoints: 200,
 } as const;
 
+/** The longest image URL an embed takes (UTF-16 units). */
+const IMAGE_URL_LIMIT = 2048;
+
 /** Card fences one answer turns into card parts at most; later ones stay text. */
 export const MAX_CARDS = 3;
 
@@ -197,7 +200,8 @@ function takeTone(spec: Record<string, unknown>): CardTone | undefined {
 
 /**
  * Light repair before validation: an element without `children` gets `[]`, without `props` `{}`; a spec without
- * `root` whose elements hold exactly one `Card` gets that key as root. Nothing else is touched.
+ * `root` whose elements hold exactly one `Card` gets that key as root; a null `visible` or `repeat` counts as absent.
+ * Nothing else is touched.
  */
 function repairSpec(spec: Record<string, unknown>): void {
 	const elements = spec.elements;
@@ -206,6 +210,8 @@ function repairSpec(spec: Record<string, unknown>): void {
 		if (!isRecord(element)) continue;
 		element.children ??= [];
 		element.props ??= {};
+		if (element.visible === null) delete element.visible;
+		if (element.repeat === null) delete element.repeat;
 	}
 	if (spec.root === undefined) {
 		const cards = Object.entries(elements).filter(([, element]) => isRecord(element) && element.type === "Card");
@@ -333,12 +339,17 @@ function parseFirst(candidates: Iterable<string | undefined>): { value: unknown 
 
 /**
  * One issue per URL (the card's own image, every Image and every Link, sections searched too) that is not an
- * `http(s)` URL, which no platform may be handed.
+ * `http(s)` URL, which no platform may be handed, plus one when the image the card shows (its own, else the first Image)
+ * has a longer URL than an embed takes. Later images are plain links and have no such limit.
  */
 export function cardUrlIssues(card: CardElement): string[] {
 	const issues: string[] = [];
+	let shown = false;
 	const check = (k: "image" | "link", u: string): void => {
 		if (!/^https?:\/\/[^\s\p{Cc}]*$/iu.test(u)) issues.push(`${k} url "${u.slice(0, 60)}" must be an http(s) URL`);
+		else if (k === "image" && !shown && u.length > IMAGE_URL_LIMIT)
+			issues.push(`image url is ${u.length} UTF-16 units (limit ${IMAGE_URL_LIMIT})`);
+		if (k === "image") shown = true;
 	};
 	const walk = (children: readonly CardChild[]): void => {
 		for (const child of children) {

@@ -21,10 +21,26 @@ export function reservedIds(spec: Record<string, unknown>): string[] {
 	return [...new Set(ids.filter((id): id is string => typeof id === "string" && RESERVED_IDS.has(id)))];
 }
 
+/** Props that only style an element: alone they are nothing a reader would miss. */
+const STYLE_PROPS = new Set(["style", "tone", "align"]);
+
+/** Whether an element's props hold any text or number. A stack, not recursion: props may be nested arbitrarily deep. */
+function holdsContent(props: unknown): boolean {
+	if (!isRecord(props)) return false;
+	const pending = Object.entries(props).flatMap(([key, value]) => (STYLE_PROPS.has(key) ? [] : [value]));
+	while (pending.length > 0) {
+		const value = pending.pop();
+		if (typeof value === "number" || (typeof value === "string" && value.trim() !== "")) return true;
+		if (typeof value === "object" && value !== null) for (const inner of Object.values(value)) pending.push(inner);
+	}
+	return false;
+}
+
 /**
  * One issue per element id the spec cannot express without losing content. json-render keeps each output key once and
  * drops a revisit silently, so a reference to an element already reached (a cycle, a self reference, a second parent)
- * and an id with `#` (the key `repeat` gives its n-th copy, `id#n`) would make part of the card vanish.
+ * and an id with `#` (the key `repeat` gives its n-th copy, `id#n`) would make part of the card vanish. So would an
+ * element with text or values that no `children` list leads to; an empty one (a Divider, a bare Section) is let go.
  */
 export function graphIssues(spec: Record<string, unknown>): string[] {
 	const elements = isRecord(spec.elements) ? spec.elements : {};
@@ -65,6 +81,14 @@ export function graphIssues(spec: Record<string, unknown>): string[] {
 		const childViaRepeat = viaRepeat || isRecord(element.repeat);
 		for (let i = element.children.length - 1; i >= 0; i--) pending.push([element.children[i], childViaRepeat]);
 	}
+	// Only when every children list was followed: a missing root, a bad list or an over-limit one has an issue of its own.
+	const followed = Object.values(elements).every(
+		(element) => !isRecord(element) || !Array.isArray(element.children) || element.children.length <= MAX_REPEAT_VISITS,
+	);
+	if (issues.length === 0 && followed && typeof spec.root === "string" && isRecord(elements[spec.root]))
+		for (const [id, element] of Object.entries(elements))
+			if (!reached.has(id) && isRecord(element) && holdsContent(element.props))
+				issues.push(`element "${id}" has content but is in no children list the root leads to`);
 	return [...new Set(issues)];
 }
 

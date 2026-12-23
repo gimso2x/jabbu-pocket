@@ -283,3 +283,111 @@ describe("객체로 적은 표 행", () => {
 		expect(cells(table(["서비스", "CPU"], [{ 서비스: "api", cpu: 4 }]))).toEqual([["api", "4"]]);
 	});
 });
+
+test("표의 caption은 표 아래 작은 글씨로 나온다", () => {
+	const card = (caption: string | null) =>
+		check({
+			c: el("Card", { title: "지연" }, ["t"]),
+			t: el("Table", { headers: ["api", "p95"], rows: [["a", "1200"]], caption }),
+		});
+	expect(embedOf(card("단위: ms · 스테이징 값")).description).toBe(
+		"**api**: a\n- p95: 1200\n-# 단위: ms · 스테이징 값",
+	);
+	for (const none of [null, " "]) expect(embedOf(card(none)).description).toBe("**api**: a\n- p95: 1200");
+});
+
+test("visible·repeat가 null이면 없는 것으로 본다", () => {
+	const text = (extra: object) =>
+		check({ c: el("Card", { title: "T" }, ["x"], extra), x: el("Text", { content: "ok" }, [], extra) });
+	for (const extra of [{ visible: null }, { repeat: null }, { visible: null, repeat: null }])
+		expect(embedOf(text(extra))).toEqual({ title: "T", description: "ok" });
+	expect(issuesOf(text({ repeat: 3 })).length).toBeGreaterThan(0);
+});
+
+describe("Discord가 거절할 embed", () => {
+	const url = (length: number) => "https://example.com/".padEnd(length, "a");
+
+	test("embed에 실릴 이미지 주소는 2048자까지다", () => {
+		const root = (length: number) => check({ c: el("Card", { title: "T", imageUrl: url(length) }) });
+		const child = (length: number) =>
+			check({
+				c: el("Card", { title: "T" }, ["s"]),
+				s: el("Section", {}, ["i"]),
+				i: el("Image", { url: url(length), alt: "a" }),
+			});
+		for (const card of [root, child]) {
+			expect(card(2048).ok).toBe(true);
+			expect(issuesOf(card(2049))).toEqual(["image url is 2049 UTF-16 units (limit 2048)"]);
+		}
+	});
+
+	test("긴 이미지 주소의 카드는 원문으로 남고 앞뒤 글은 그대로 나간다", () => {
+		const json = JSON.stringify({ root: "c", elements: { c: el("Card", { title: "T", imageUrl: url(3000) }) } });
+		const parts = renderDiscordMessages(`앞 글\n${F}card\n${json}\n${F}\n뒤 결론`, false);
+		expect(parts.every((part) => part.embeds === undefined)).toBe(true);
+		expect(parts.at(-1)?.content).toContain("뒤 결론");
+		expect(parts.cardIssues).toHaveLength(1);
+	});
+
+	test("링크로만 나가는 두 번째 이미지에는 상한이 없다", () => {
+		const image = (length: number) => el("Image", { url: url(length), alt: "a" });
+		expect(check({ c: el("Card", { title: "T" }, ["a", "b"]), a: image(30), b: image(2100) }).ok).toBe(true);
+	});
+
+	test("공백뿐인 제목은 빼고, 공백뿐인 칸은 보이지 않는 글자로 채운다", () => {
+		const fields = [
+			{ name: " ", value: "\n" },
+			{ name: " 이름 ", value: "값" },
+		];
+		expect(fitEmbed({ title: "  ", description: "d", fields })).toEqual({
+			description: "d",
+			fields: [
+				{ name: "\u200b", value: "\u200b" },
+				{ name: " 이름 ", value: "값" },
+			],
+		});
+	});
+});
+
+describe("어디에도 연결하지 않은 요소", () => {
+	const loose = (element: object) =>
+		check({ c: el("Card", { title: "T" }, ["a"]), a: el("Text", { content: "ok" }), loose: element });
+
+	test("글이나 값이 있으면 버리지 않고 거부한다", () => {
+		for (const element of [
+			el("Text", { content: "실패 3건" }),
+			el("Field", { label: "실패", value: 3 }),
+			el("Table", { headers: ["a"], rows: [["1"]] }),
+			el("Text", { content: { $state: "/x" } }),
+		])
+			expect(issuesOf(loose(element))).toEqual([
+				'element "loose" has content but is in no children list the root leads to',
+			]);
+	});
+
+	test("연결 안 된 묶음 안의 글도 찾는다", () => {
+		const result = check({
+			c: el("Card", { title: "T" }),
+			s: el("Section", {}, ["x"]),
+			x: el("Text", { content: "경고" }),
+		});
+		expect(issuesOf(result)).toEqual([expect.stringContaining('element "x" has content')]);
+	});
+
+	test("빈 요소·구분선·모양만 정한 요소는 전처럼 넘어간다", () => {
+		for (const element of [el("Divider"), el("Section"), el("Fields"), el("Text", { content: " ", style: "muted" })])
+			expect(loose(element).ok).toBe(true);
+	});
+
+	test("root가 없거나 children이 잘못된 카드는 그 이유만 알린다", () => {
+		const text = el("Text", { content: "x" });
+		expect(
+			issuesOf(
+				validateCard(JSON.stringify({ root: "zz", elements: { c: el("Card", { title: "T" }), x: text } })),
+			).join(),
+		).not.toContain("has content");
+		expect(issuesOf(check({ c: { type: "Card", props: { title: "T" }, children: "x" }, x: text }))).toEqual([
+			'element "c": children must be an array of element ids',
+		]);
+	});
+});

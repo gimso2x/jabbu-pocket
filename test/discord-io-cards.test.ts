@@ -66,7 +66,7 @@ describe("repeat 확장 검사", () => {
 			{
 				c: card(["tb"]),
 				tb: el("Table", { headers: ["a"], rows: [["1"]] }, children, { repeat: { statePath: "/items" } }),
-				t: el("Text", { content: "x" }),
+				...(children.length > 0 ? { t: el("Text", { content: "x" }) } : {}),
 			},
 			{ items: [1, 2] },
 		);

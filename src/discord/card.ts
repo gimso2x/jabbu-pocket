@@ -31,7 +31,7 @@ export interface DiscordEmbed {
 	color?: number;
 }
 
-/** A field name or value Discord requires non-empty: a zero-width space stands in. */
+/** Discord trims a field name or value and refuses an empty one: a zero-width space stands in for a blank. */
 const EMPTY = "\u200b";
 
 /**
@@ -66,14 +66,14 @@ function cutFenced(text: string, limit: number, marker = ""): string {
  */
 export function fitEmbed(embed: DiscordEmbed): DiscordEmbed {
 	const title =
-		embed.title === undefined || embed.title === "" ? undefined : cutMarked(embed.title, EMBED_LIMITS.title);
+		embed.title === undefined || embed.title.trim() === "" ? undefined : cutMarked(embed.title, EMBED_LIMITS.title);
 	const description =
 		embed.description === undefined || embed.description.trim() === ""
 			? undefined
 			: cutFenced(embed.description, EMBED_LIMITS.description, "…");
 	const fields = (embed.fields ?? []).slice(0, EMBED_LIMITS.fields).map((field) => ({
-		name: cutMarked(field.name || EMPTY, EMBED_LIMITS.fieldName),
-		value: cutMarked(field.value || EMPTY, EMBED_LIMITS.fieldValue),
+		name: cutMarked(field.name.trim() === "" ? EMPTY : field.name, EMBED_LIMITS.fieldName),
+		value: cutMarked(field.value.trim() === "" ? EMPTY : field.value, EMBED_LIMITS.fieldValue),
 		...(field.inline === undefined ? {} : { inline: field.inline }),
 	}));
 	const fieldsLength = () => fields.reduce((sum, field) => sum + field.name.length + field.value.length, 0);
@@ -139,7 +139,10 @@ function childLines(child: CardChild, embed: { fields: DiscordEmbedField[]; imag
 			for (const field of child.children) embed.fields.push({ name: field.label, value: field.value, inline: true });
 			return [];
 		case "table":
-			return [formatStackedTable(child.headers, child.rows)];
+			return [
+				formatStackedTable(child.headers, child.rows),
+				...(child.caption?.trim() ? [subtext(child.caption)] : []),
+			];
 		case "chart":
 			return [codeBlock(chartToAscii(child))];
 		case "divider":
