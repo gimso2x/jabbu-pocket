@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type JabbuConfig, loadConfig } from "../config";
 import { escapeControl } from "../escape-control";
@@ -16,12 +16,21 @@ export function loadConfigIfPresent(homeDir: string, options: { checkTokens?: bo
 /** Verifies `homeDir` is a directory containing `jabbu.db`; writes a clear stderr line and returns false otherwise. */
 export function hasHomeDatabase(command: string, homeDir: string): boolean {
 	const dbPath = join(homeDir, "jabbu.db");
-	// `existsSync` follows links: a looping or dangling `jabbu.db` is not a database.
-	if (!existsSync(dbPath)) {
+	if (!leadsSomewhere(dbPath)) {
 		process.stderr.write(`${command}: no database at ${escapeControl(dbPath)}\n`);
 		return false;
 	}
 	return true;
+}
+
+/** False for a missing path and for a looping or dangling link; any other failure (an unsearchable home) throws. */
+function leadsSomewhere(path: string): boolean {
+	try {
+		return statSync(path, { throwIfNoEntry: false }) !== undefined;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ELOOP") return false;
+		throw error;
+	}
 }
 
 /** `lstatSync` returning `undefined` on missing/inaccessible paths without throwing. */

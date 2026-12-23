@@ -648,7 +648,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		raw = readFileSync(configPath, "utf8");
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ENOENT") throw new ConfigError("config_missing", configPath);
+		// Missing only when nothing is there: a dangling link is a config that cannot be read.
+		if (code === "ENOENT" && lstatSync(configPath, { throwIfNoEntry: false }) === undefined)
+			throw new ConfigError("config_missing", configPath);
 		throw new ConfigError("config_unreadable", configPath, code ?? "read failed");
 	}
 	let parsed: unknown;

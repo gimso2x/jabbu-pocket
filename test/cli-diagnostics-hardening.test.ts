@@ -43,7 +43,12 @@ describe("a config.json link that leads nowhere", () => {
 		test(`a ${name} link is a config error, not a home without config`, async () => {
 			rmSync(configPath());
 			symlinkSync(join(home.dir, target), configPath());
-			expect(() => loadConfigIfPresent(home.dir)).toThrow(/^config_(unreadable|missing)/);
+			expect(() => loadConfigIfPresent(home.dir)).toThrow(/^config_unreadable/);
+			// A link that is there is not a home before `init`, so the diagnostic must not send the owner to `init`.
+			const backup = await cli(["backup"]);
+			expect(backup.code).toBe(1);
+			expect(backup.stderr).toContain("config_unreadable");
+			expect(backup.stderr).not.toContain("`init`");
 			const gates = await cli(["gates"]);
 			expect(gates.code).toBe(2);
 			expect(gates.stdout).toContain("gates_done error=config_");
@@ -155,6 +160,20 @@ describe("gc and a linked jabbu.db", () => {
 			expect(run.stdout).toBe("");
 		});
 	}
+
+	test.skipIf(process.getuid?.() === 0)("a home that cannot be searched names the permission error", async () => {
+		seedDb(home.dir);
+		rmSync(configPath());
+		chmodSync(home.dir, 0o600);
+		try {
+			const run = await cli(["gc"]);
+			expect(run.code).toBe(1);
+			expect(run.stderr).toContain("EACCES");
+			expect(run.stderr).not.toContain("no database");
+		} finally {
+			chmodSync(home.dir, 0o700);
+		}
+	});
 
 	test("a link to a real ledger still works", async () => {
 		seedDb(home.dir);

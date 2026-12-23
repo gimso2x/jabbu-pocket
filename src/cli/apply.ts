@@ -35,6 +35,7 @@ import { noUserSessionHint } from "../ops/user-session";
 import { processStartedAt } from "../proc-start";
 import { checkBackupMigrates, revalidateBackup } from "./check-backup-migrates";
 import { DrainSignalGuard, socketDrainCall, waitForDrain } from "./drain";
+import { loadConfigIfPresent } from "./home-config";
 import { runProfileSync } from "./omp";
 import { APPLY_USAGE } from "./usage";
 
@@ -177,7 +178,7 @@ export function peerApplyOptions(options: ApplyOptions, afterCodeRollback: boole
  * `ompProfile`, the profile sync. With `guard`, its drain and restart are reported to the signal handler.
  */
 export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?: DrainSignalGuard): ApplyDeps {
-	const config = existsSync(join(homeDir, "config.json")) ? loadConfig(homeDir) : undefined;
+	const config = loadConfigIfPresent(homeDir);
 	const socketPath = join(homeDir, "jabbu.sock");
 	return {
 		homeDir,
