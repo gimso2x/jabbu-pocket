@@ -244,6 +244,8 @@ export class OriginMailbox {
 	#purpose = purposeMemo();
 	/** Set by a cold-resume rotation: the turn's first prompt re-feeds the previous epoch (`coldResumeContextBlock`). */
 	#coldResume: { previousEpoch: number; previousFile: string | undefined } | undefined;
+	/** One-shot context a verbatim `/…` turn could not carry, for the next turn of the same epoch. */
+	#held: { epoch: number; fresh: boolean; thread: string | null } | undefined;
 	/** The session file's digests when the live child was spawned: `child_restart` misses name their cause from it. */
 	#spawn: SpawnSnapshot | undefined;
 	/** Cached pre-admission cancel watermark (`undefined` = not loaded yet, `null` = none stored). */
@@ -1254,7 +1256,7 @@ export class OriginMailbox {
 		const entryCursor = await readEntryCursor(this.#deps, driver, row, "open_turn_cursor_failed");
 		const board = this.#deps.boardNotice?.();
 		const newConversation = this.#freshSession;
-		const { prompt, recallBlock } = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
+		const { prompt, recallBlock, held } = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
 		// The write-ahead and claim: a failed write sends nothing; a row another writer took since the list is skipped.
 		const claim = beginSend(this.#deps, row, entryCursor);
 		if (claim !== "claimed") {
@@ -1263,13 +1265,17 @@ export class OriginMailbox {
 		}
 		const opRef = await driver.prompt(prompt);
 		// Only once the prompt went through: a failed one leaves the notices and the rotation context for the next turn.
-		if (peerNotice) this.#skipPeerNotice = true;
-		board?.commit();
-		if (this.#rotatedSession) this.#deps.store.deleteCursor(rotationCursorKey(this.#deps.originKey));
-		spendTurnContextCursors(this.#deps.store, this.#deps.originKey);
-		this.#rotatedSession = false;
-		if (recallBlock !== undefined) this.#seenRecallBlocks.add(recallBlock);
-		this.#coldResume = undefined;
+		this.#held = held;
+		// A verbatim turn carried no block, so nothing one-shot is spent.
+		if (held === undefined) {
+			if (peerNotice) this.#skipPeerNotice = true;
+			board?.commit();
+			if (this.#rotatedSession) this.#deps.store.deleteCursor(rotationCursorKey(this.#deps.originKey));
+			spendTurnContextCursors(this.#deps.store, this.#deps.originKey);
+			this.#rotatedSession = false;
+			if (recallBlock !== undefined) this.#seenRecallBlocks.add(recallBlock);
+			this.#coldResume = undefined;
+		}
 		// The child already runs this turn: a failed ledger write stops it, so no run goes on untracked.
 		let recorded = false;
 		try {
@@ -1354,10 +1360,15 @@ export class OriginMailbox {
 		text: string,
 		peerNotice: boolean,
 		boardLine: string | undefined,
-	): Promise<{ prompt: string; recallBlock?: string }> {
+	): Promise<{
+		prompt: string;
+		recallBlock?: string;
+		held?: { epoch: number; fresh: boolean; thread: string | null };
+	}> {
 		const { store, originKey, log } = this.#deps;
 		let recallBlock: string | undefined;
-		const fresh = this.#freshSession;
+		const held = this.#held?.epoch === row.epoch ? this.#held : undefined;
+		const fresh = this.#freshSession || held?.fresh === true;
 		this.#freshSession = false;
 		// Read, not spent, here: `#openTurn` spends them only after `driver.prompt()` resolves, so a failed prompt's retry still carries them.
 		const rotated = this.#rotatedSession;
@@ -1372,7 +1383,7 @@ export class OriginMailbox {
 				.filter((line) => line.startsWith(THREAD_ANSWER_LINE) || line.startsWith(OWN_ANSWER_LINE));
 			blocks.push(this.#withInjectionWarning(context, answers, "스레드 맥락의 봇 답"));
 		}
-		const threadContext = await this.#threadContextBlock(row);
+		const threadContext = (await this.#threadContextBlock(row)) ?? held?.thread ?? null;
 		if (threadContext !== null) blocks.push(threadContext);
 		const purposeBlock = this.#purpose(this.#deps, fresh || rotated || coldResume !== undefined);
 		if (purposeBlock !== null) blocks.push(purposeBlock);
@@ -1408,7 +1419,12 @@ export class OriginMailbox {
 			}
 		}
 		if (boardLine !== undefined) blocks.push(boardLine);
-		return { prompt: composeTurnPrompt(blocks, text), recallBlock };
+		const prompt = composeTurnPrompt(blocks, text);
+		if (blocks.length === 0 || prompt !== text) return { prompt, recallBlock };
+		// The place memo already took this block as told.
+		if (purposeBlock !== null) this.#purpose = purposeMemo();
+		// A peer's thread context belongs to its own request; the owner's thread root is read only once.
+		return { prompt, held: { epoch: row.epoch, fresh, thread: row.peerUserId === null ? threadContext : null } };
 	}
 
 	/** `block` with the injection warning in front when the bot-authored lines it shows (`answers`) carry one. */
@@ -1882,6 +1898,7 @@ export class OriginMailbox {
 			if (this.#driver) await this.#stopDriver();
 			const epoch = origin.epoch + 1;
 			store.newEpoch(originKey, this.#deps.sessionDirFor(originKey, epoch));
+			this.#coldResume = undefined;
 			this.#cache = new CacheMonitor();
 			this.#seenRecallBlocks.clear();
 			this.#compaction.reset();
