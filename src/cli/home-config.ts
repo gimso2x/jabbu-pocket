@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, statSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { type JabbuConfig, loadConfig } from "../config";
 
@@ -15,10 +15,8 @@ export function loadConfigIfPresent(homeDir: string, options: { checkTokens?: bo
 /** Verifies `homeDir` is a directory containing `jabbu.db`; writes a clear stderr line and returns false otherwise. */
 export function hasHomeDatabase(command: string, homeDir: string): boolean {
 	const dbPath = join(homeDir, "jabbu.db");
-	if (
-		statSync(homeDir, { throwIfNoEntry: false })?.isDirectory() !== true ||
-		lstatSync(dbPath, { throwIfNoEntry: false }) === undefined
-	) {
+	// `existsSync` follows links: a looping or dangling `jabbu.db` is not a database.
+	if (!existsSync(dbPath)) {
 		process.stderr.write(`${command}: no database at ${dbPath}\n`);
 		return false;
 	}

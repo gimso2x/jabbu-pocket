@@ -131,3 +131,28 @@ describe("gc and backup on a ledger that cannot be opened", () => {
 		});
 	}
 });
+
+describe("gc and a linked jabbu.db", () => {
+	for (const [name, target] of [
+		["looping", "jabbu.db"],
+		["dangling", "nowhere.db"],
+	] as const) {
+		test(`a ${name} link fails instead of reporting an empty gc`, async () => {
+			symlinkSync(join(home.dir, target), dbOf(home.dir));
+			const run = await cli(["gc"]);
+			expect(run.code).toBe(1);
+			expect(run.stderr).toBe(`gc: no database at ${dbOf(home.dir)}\n`);
+			expect(run.stdout).toBe("");
+		});
+	}
+
+	test("a link to a real ledger still works", async () => {
+		seedDb(home.dir);
+		const real = join(scratch, "ledger.db");
+		renameSync(dbOf(home.dir), real);
+		symlinkSync(real, dbOf(home.dir));
+		const run = await cli(["gc"]);
+		expect(run.code, run.stderr).toBe(0);
+		expect(run.stdout).toContain("gc_done removed=0");
+	});
+});
