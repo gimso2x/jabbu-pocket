@@ -12,7 +12,14 @@ import { isPollStep, runPrLanding } from "./pr-land";
 import { prLandDeps } from "./pr-land-deps";
 import { runPrLandSerialized } from "./pr-land-queue";
 import { denylistOf } from "./pr-land-remote";
-import { allowMergeOf, type LaneLandMode, type PrLandDeps, prOpenedText, reworkedPrLand } from "./pr-land-steps";
+import {
+	allowMergeOf,
+	type LaneLandMode,
+	type PrLandDeps,
+	type PrLandInput,
+	prOpenedText,
+	reworkedPrLand,
+} from "./pr-land-steps";
 import { repoMatchesCommonDir } from "./repo-match";
 import { landWithdrawn, laneStartOf } from "./status";
 
@@ -77,6 +84,7 @@ export class PrLandHost {
 		lane: LaneRow,
 		mode: LaneLandMode | undefined,
 		at: { repo: string; worktree: string; branch: string; baseBranch: string; sha: string },
+		autoStop?: PrLandInput["autoStop"],
 	): Promise<PrLandOutcome> {
 		const { deps } = this.#ctx;
 		const name = lane.name;
@@ -121,6 +129,7 @@ export class PrLandHost {
 					denylistFile: mode.denylistFile,
 					frozen: () => deps.frozen?.() !== undefined,
 					withdrawn,
+					autoStop,
 					start: laneStartOf(lane),
 					allowMerge: resumed ? "owner" : allowMergeOf({ prLand, config: mode.config }),
 					prLand,
@@ -185,7 +194,8 @@ export class PrLandHost {
 					name,
 					{
 						state: "pr-open",
-						requestedBy: undefined,
+						// An auto-merge keeps its mark while the PR waits: it is judged again right before it merges.
+						requestedBy: store.getLane(name)?.meta.land?.requestedBy === "auto" ? "auto" : undefined,
 						errors: undefined,
 						reason: undefined,
 						mode: "pr",

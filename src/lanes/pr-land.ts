@@ -1,6 +1,6 @@
 import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config-validate";
 import type { LanePrLand, PrLandOutcome, PrStep } from "../lane-meta-deps";
-import { AUTO_MERGE_OFF, cleanUp, worktreeDrift } from "./land";
+import { AUTO_MERGE_HELD, AUTO_MERGE_OFF, cleanUp, worktreeDrift } from "./land";
 import { githubRepoOfUrl } from "./pr";
 import { type CiRead, readCi } from "./pr-ci";
 import {
@@ -306,6 +306,9 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (run.state.step === "ci-green" || run.state.step === "merging") {
 		const stop = await checkBeforeMerge(run, view, pinned);
 		if (stop !== undefined) return stop;
+		// The PR stays open; only a new request goes on, and that one is the owner's.
+		const autoStop = run.state.step === "ci-green" ? ((await input.autoStop?.()) ?? []) : [];
+		if (autoStop.length > 0) return held(`${AUTO_MERGE_HELD}: ${autoStop.join(" · ")}`);
 		if (stopped()) return { kind: "waiting" }; // stopped during the checks: no `merging`, no `gh pr merge`
 		if (run.state.step === "ci-green") advance(run, { step: "merging", mergeReadFails: 0 });
 	}

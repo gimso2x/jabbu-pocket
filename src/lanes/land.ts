@@ -446,6 +446,8 @@ export const EXTERNAL_PR_LANE = "외부 PR 레인";
 
 /** In the reason of a PR landing held only for the owner's go (`autoMerge: false`): nothing in the lane needs fixing. */
 export const AUTO_MERGE_OFF = "자동 머지 꺼짐. 확인 후 직접 머지";
+/** Reason of a green PR an auto-merge no longer may take (`autoland.hold`, `taskAutoLand`): it waits for the owner. */
+export const AUTO_MERGE_HELD = "자동 머지 보류(PR은 열어 둠, `머지해`로 진행)";
 
 /** `laneLandBlockers` reasons of the independent review (`taskAutoLand.review`); all start with `독립 리뷰`. */
 export const REVIEW_MISSING = "독립 리뷰 없음";

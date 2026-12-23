@@ -32,6 +32,8 @@ export interface PrLandInput {
 	frozen: boolean | (() => boolean);
 	/** Whether the owner withdrew this landing meanwhile (`멈춰`): asked again right before the merge, like `frozen`. */
 	withdrawn?: () => boolean;
+	/** Why an auto-merge nobody asked for may not go on now (`autoland.hold`, `taskAutoLand`); asked right before the merge. Absent: the owner asked. */
+	autoStop?: (() => Promise<string[]>) | undefined;
 	/** `auto`/`owner`/`false`; absent falls back to `prLand.mergeApproved` and `config.autoMerge`. */
 	allowMerge?: PrAllowMerge;
 	prLand?: LanePrLand | undefined;
