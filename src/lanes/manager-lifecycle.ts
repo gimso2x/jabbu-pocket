@@ -22,6 +22,7 @@ export interface LifecycleCtx {
 	deps: LaneManagerDeps;
 	landing: Set<string>;
 	attaching: Set<string>;
+	discarding: ReadonlySet<string>;
 	patchLand(name: string, patch: Partial<LaneLand>, entry?: { event: string; detail?: string; sha?: string }): LaneRow;
 	claimStamp(lane: LaneRow): number;
 	send(name: string, kind: string, text: string): Promise<boolean>;
@@ -53,6 +54,12 @@ export class LifecycleHost {
 		const { store, clock, log } = this.#ctx.deps;
 		const lane = store.getLane(name);
 		if (lane === undefined) return { handled: false, text: `레인을 찾지 못했습니다: ${name}` };
+		// The discard removes the worktree this lane would be held in: the row stays as it is.
+		if (this.#ctx.discarding.has(name))
+			return {
+				handled: false,
+				text: "레인을 폐기하는 중이라 멈출 턴이 없습니다. 폐기에 실패하면 다시 말해 주세요.",
+			};
 		// A closed lane has no turn to stop: only its auto-merge is held; `머지해` and the buttons keep working.
 		if (lane.status === "closed") {
 			const land = lane.meta.land;
@@ -193,6 +200,9 @@ export class LifecycleHost {
 			const sessionFile = existingSessionFile(candidate);
 			if (sessionFile === undefined) return { ok: false, error: `lane ${name} has no session file yet` };
 			const head = await headOf(this.#ctx.deps.changesGit ?? defaultGit, lane.cwd);
+			// A discard may have started (or already closed the lane) during these reads.
+			if (this.#ctx.discarding.has(name) || store.getLane(name)?.status === "closed")
+				return { ok: false, error: `lane ${name} is being discarded or already closed; nothing was handed over` };
 			const now = clock.now();
 			const attach: LaneAttach = {
 				pid: request.pid,

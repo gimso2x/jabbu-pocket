@@ -162,6 +162,8 @@ export class LaneManager {
 	/** Lanes whose merge or discard is running in this process: a second request (a double click) does nothing. */
 	readonly #landing = new Set<string>();
 	/** Lanes whose Outcome card is being posted (a close and a tick never post two). */
+	/** Lanes being discarded (also in `#landing`): nothing else moves them meanwhile. */
+	readonly #discarding = new Set<string>();
 	readonly #announcing = new Set<string>();
 	/** Work started without awaiting it (the card and auto-merge after a close); `idle()` waits for it. */
 	readonly #background = new Set<Promise<void>>();
@@ -226,6 +228,7 @@ export class LaneManager {
 			landing: this.#landing,
 			attaching: this.#attaching,
 			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
+			discarding: this.#discarding,
 			claimStamp: (lane) => this.#claimStamp(lane),
 			send: (name, kind, text) => this.#send(name, kind, text),
 			sync: (row, reason) => this.#sync(row, reason),
@@ -738,6 +741,8 @@ export class LaneManager {
 		if (lane.status === "closed") return `lane ${lane.name} ${CLOSED_LANE_REPLY}`;
 		if (lane.status === "paused") return `lane ${lane.name} ${PAUSED_LANE_REPLY}`;
 		const { leftovers: rawLeftovers, ...claimed } = evidence;
+		if (this.#discarding.has(lane.name))
+			return `lane ${lane.name} is being discarded: nothing was recorded. Claim again only if the discard fails.`;
 		const leftovers = parseLaneLeftovers(rawLeftovers);
 		if (!leftovers.ok) return `claim not recorded: ${leftovers.problem}`;
 		const claimedAt = this.#claimStamp(lane);
@@ -1476,6 +1481,7 @@ export class LaneManager {
 		if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 		this.#landing.add(name);
 		// Hold the lane against new turns across the removal (the rebase hold): a steer arriving now stays pending.
+		this.#discarding.add(name);
 		this.#coreRebasing.add(lane.originKey);
 		try {
 			// An idle child of this lane still has the worktree as its cwd.
@@ -1483,6 +1489,8 @@ export class LaneManager {
 			// A turn may have started while the discard was prepared: leave the worktree, the owner retries.
 			if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 			const left = await this.#removeLaneWorktree(name, { repo, worktree, branch });
+			if (store.getLane(name)?.status !== lane.status)
+				return { handled: false, text: "그사이 레인 상태가 바뀌어 폐기하지 않았습니다. 다시 시도해 주세요." };
 			// The branch too: a surviving `lane/*` branch burns the lane id and nothing else would report it.
 			if (left.length > 0) {
 				log.warn("lane_discard_failed", { lane: name, left: left.join(", ") });
@@ -1490,7 +1498,9 @@ export class LaneManager {
 			}
 			// The landing's draft is not needed: like the blocked path, drop it with the discard.
 			this.#deps.wikiNotes?.laneDropDraft(lane);
-			if (lane.status === "not-done") store.transitionLane(name, "closed", { event: "closed", detail: "오너 폐기" });
+			// The row as it is now: the worktree is gone, so whatever is still open closes here.
+			if (store.getLane(name)?.status !== "closed")
+				store.transitionLane(name, "closed", { event: "closed", detail: "오너 폐기" });
 			const row = this.#patchLand(
 				name,
 				{ state: "discarded", reason: undefined, requestedBy: undefined },
@@ -1510,6 +1520,7 @@ export class LaneManager {
 		} finally {
 			this.#coreRebasing.delete(lane.originKey);
 			this.#landing.delete(name);
+			this.#discarding.delete(name);
 		}
 	}
 
