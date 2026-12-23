@@ -418,11 +418,18 @@ export class MonitorScheduler {
 						payload: result.stdout,
 						...(result.fired ? { hash: result.outputHash } : {}),
 						...(suppressReason === undefined ? {} : { suppressReason }),
+						noOwnerHome: store.ownerHome() === undefined,
 					});
+					const unroutable = claim?.status === "unroutable";
+					if (!unroutable && claim !== undefined) this.#unroutableSkippedWarned.delete(monitor.id);
+					else if (unroutable && !this.#unroutableSkippedWarned.has(monitor.id)) {
+						this.#unroutableSkippedWarned.add(monitor.id);
+						log.warn("monitor_slots_skipped", { monitor: monitor.id, count: 1, replayed: 0, reason: "unroutable" });
+					}
 					// An unchanged, quiet check is the steady state, not logged. A met check counts as fired only when it
 					// claimed an event; `lastScriptState` is the tick-time snapshot (the claim above already moved it).
 					const logIt =
-						(result.fired && claim !== undefined) ||
+						(result.fired && claim !== undefined && !unroutable) ||
 						outcome !== monitor.lastScriptState ||
 						result.timedOut ||
 						result.error !== undefined ||

@@ -649,6 +649,8 @@ export class MonitorLedger implements MonitorSettlement {
 		hash?: string | undefined;
 		/** A fired check that must not wake the agent (`wake_gate` from the script itself, or `no_change`). */
 		suppressReason?: string | undefined;
+		/** The owner has no home yet: a fire of a monitor without a `channel` is skipped as `unroutable`, like a cron slot. */
+		noOwnerHome?: boolean;
 	}): ClaimResult | undefined {
 		// An `error` check only bumps a streak, so its staleness check stays outside the transaction. A definitive check's staleness check lives inside it: an edit landing between the outer read and the transaction opens must not slip a stale result in.
 		if (input.outcome === "error") {
@@ -677,6 +679,11 @@ export class MonitorLedger implements MonitorSettlement {
 				monitor.id,
 			);
 			if (input.outcome !== "met" || (fire === "edge" && monitor.lastScriptState === "met")) return undefined;
+			// Queued fires would all run at once when the owner first writes. A `once` monitor's only fire waits instead.
+			if (input.noOwnerHome === true && monitor.channel === null && !once && suppressReason === undefined) {
+				this.recordSkippedSlot(monitor.id, input.slotAt, "unroutable");
+				return { status: "unroutable" };
+			}
 			const claim = this.claimSlot({
 				monitorId: monitor.id,
 				slotAt: input.slotAt,
