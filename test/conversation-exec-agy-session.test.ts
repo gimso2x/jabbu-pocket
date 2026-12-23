@@ -6,7 +6,7 @@ import type { SessionMismatchInfo } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { agyRuntime } from "../src/daemon/agy-runtime";
 import { formatSessionMismatchNotice } from "../src/daemon/notices";
-import type { CreateOriginDriverInput } from "../src/daemon/runtime-types";
+import type { BotDriverFactoryDeps, CreateOriginDriverInput } from "../src/daemon/runtime-types";
 import { createLogger } from "../src/log";
 import type { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
@@ -68,8 +68,7 @@ function conversation(wrapped: boolean, options: { context?: boolean } = {}) {
 		onTurnSettled: () => settled.resolve(),
 		onSessionMismatch: (info) => notices.push(info),
 		driverFactory: (originKey, sessionDir) => {
-			const rotationContext = () =>
-				options.context === false ? null : latestRotationContext(store, originKey, log, originKey);
+			const rotationContext = () => (options.context === false ? null : latestRotationContext(store, originKey, log));
 			const agy = new AgyOmpDriver({
 				agyExecutable: executable,
 				cwd: join(root, "ws"),
@@ -254,14 +253,13 @@ async function fallbackConfigArgs(ownerOverlay: string | undefined): Promise<str
 			...(ownerOverlay === undefined ? {} : { ompConfigOverlay: ownerOverlay }),
 		},
 		deps: {
-			agyPool: blocked,
+			agyPool: blocked as AgyAccountPool,
 			cwdFor: () => root,
 			rotationContextFor: () => null,
 			botRpcEnv: () => ({ env: {} }),
-			getConfig: () => ({}),
 			clock,
 			log: createLogger({ sink: () => {}, clock, redact }),
-		},
+		} as Partial<BotDriverFactoryDeps>,
 	} as CreateOriginDriverInput;
 	const driver = agyRuntime.createDriver(input);
 	const final = Promise.withResolvers<void>();
