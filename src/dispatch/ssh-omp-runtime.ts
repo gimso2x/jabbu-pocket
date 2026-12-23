@@ -8,7 +8,7 @@ import { redact } from "../redact";
 import { commandFailure } from "./command-failure";
 import { CUT_LOW_HALF, dispatchEnv, OWNER_NAME_PATTERN, realProcessRunner, remoteShellQuote } from "./omp";
 import { readRemoteLastAssistant } from "./remote-session-tail";
-import { buildRunnerScript, systemdLaunchLines } from "./ssh-omp-scripts";
+import { buildRunnerScript, runnerWriteLines, startUndoLines, systemdLaunchLines } from "./ssh-omp-scripts";
 import {
 	WORKER_CALL_TIMEOUT_MS,
 	type WorkerAgentStatusResult,
@@ -111,11 +111,19 @@ export async function sshOmpCheckHost(
 export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => SshOmpOptions) {
 	/** The per-call setup every method starts with: resolved options plus the safe unit and directory. */
 	const setupRow = (row: Row) => ({ opts: optionsOf(row), ...assertSafeAgent(row.agent) });
+	/** `start` and a `prompt` relaunch install the same current runner, so an old one on the host does not live on. */
+	const writeRunner = (row: Row, opts: SshOmpOptions, dirExpr: string): string =>
+		runnerWriteLines(
+			buildRunnerScript(
+				dirExpr,
+				opts.ompBin ?? "omp",
+				withWorkerModel(opts.ompArgs, row.workerModel) ?? [],
+				opts.ompProfile,
+			),
+		);
 	return {
 		async start(row: Row, prompt: string): Promise<{ ok: true; paneId: string } | { ok: false; error: string }> {
 			const { opts, unit, dirExpr } = setupRow(row);
-			const agentArgs = withWorkerModel(opts.ompArgs, row.workerModel) ?? [];
-			const runner = buildRunnerScript(dirExpr, opts.ompBin ?? "omp", agentArgs, opts.ompProfile);
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
 			// No `rm -f` here (unlike interrupt/close): a prompt queued while the worker was dead was already
 			// recorded as delivered-but-unstarted, and the runner drains it after the resume prompt — the new
@@ -123,27 +131,60 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 			const script = [
 				"set -eu",
 				`DIR="${dirExpr}"`,
+				startUndoLines(unit),
 				'mkdir -p "$DIR/session" "$DIR/pending"',
 				'chmod 700 "$DIR" "$DIR/session" "$DIR/pending"',
 				workdirExpr,
+				'keep "$DIR/pending/0000-start.txt"',
+				'keep "$DIR/workdir.txt"',
+				'keep "$DIR/runner.sh"',
+				"STAGED=1",
 				'printf "%s" "$WD" > "$DIR/workdir.txt"',
 				'cat > "$DIR/pending/0000-start.txt.tmp"',
 				'mv "$DIR/pending/0000-start.txt.tmp" "$DIR/pending/0000-start.txt"',
-				`cat <<'__JABBU_RUNNER__' > "$DIR/runner.sh"\n${runner}\n__JABBU_RUNNER__`,
-				'chmod 700 "$DIR/runner.sh"',
+				'MINE=$(ls -i "$DIR/pending/0000-start.txt")',
+				writeRunner(row, opts, dirExpr),
 				systemdLaunchLines(unit, props),
+				"DONE=1",
 			].join("\n");
 			const res = await runRemoteBash(opts, script, prompt);
 			if (res.code === 0 && !res.timedOut) return { ok: true, paneId: "" };
 			return { ok: false, error: `ssh-omp start failed: ${commandFailure(res)}` };
 		},
 
-		async exists(row: Row): Promise<{ ok: true; exists: boolean } | { ok: false; error: string }> {
+		/**
+		 * `askedCwd` (the directory the caller named for a follow-up) is compared on the host, in the same call, with the
+		 * one the existing worker runs in; `otherCwd` is that actual directory when they differ.
+		 */
+		async exists(
+			row: Row,
+			askedCwd?: string,
+		): Promise<{ ok: true; exists: boolean; otherCwd?: string } | { ok: false; error: string }> {
 			const { opts, unit, dirExpr } = setupRow(row);
-			const script = `if [ -d "${dirExpr}/session" ] || systemctl --user is-active -q "${unit}"; then echo YES; else echo NO; fi`;
+			// `runner.sh` starts in whatever `workdir.txt` says, so a follow-up cannot move the worker. Both sides go
+			// through `realpath` so another spelling of the same directory is not refused.
+			const compare =
+				askedCwd === undefined
+					? []
+					: [
+							workdirAndProps(askedCwd, opts).workdirExpr,
+							`HAVE=$(cat "${dirExpr}/workdir.txt" 2>/dev/null || true)`,
+							'if [ -n "$HAVE" ]; then',
+							`  A=$(realpath -e -- "$WD" 2>/dev/null) || A=\${WD%/}`,
+							`  B=$(realpath -e -- "$HAVE" 2>/dev/null) || B=\${HAVE%/}`,
+							'  [ "$A" = "$B" ] || printf "OTHER-CWD %s\\n" "$HAVE"',
+							"fi",
+						];
+			const script = [
+				`if [ -d "${dirExpr}/session" ] || systemctl --user is-active -q "${unit}"; then`,
+				...compare,
+				"echo YES; else echo NO; fi",
+			].join("\n");
 			const res = await runRemoteBash(opts, script);
 			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp exists failed: ${commandFailure(res)}` };
-			return { ok: true, exists: res.stdout.trim().split("\n").at(-1) === "YES" };
+			const lines = res.stdout.trim().split("\n");
+			const otherCwd = lines.find((line) => line.startsWith("OTHER-CWD "))?.slice("OTHER-CWD ".length);
+			return { ok: true, exists: lines.at(-1) === "YES", ...(otherCwd === undefined ? {} : { otherCwd }) };
 		},
 
 		async status(row: Row): Promise<WorkerAgentStatusResult> {
@@ -182,6 +223,7 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 				'printf "QUEUED\\n"',
 				'if flock -n "$DIR/run.lock" true 2>/dev/null; then',
 				`  [ -s "$DIR/workdir.txt" ] && WD=$(cat "$DIR/workdir.txt") || { ${workdirExpr}; printf "%s" "$WD" > "$DIR/workdir.txt"; }`,
+				writeRunner(row, opts, dirExpr),
 				systemdLaunchLines(unit, props),
 				"fi",
 			].join("\n");
@@ -196,7 +238,7 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 			return { ok: false, error: `ssh-omp prompt failed: ${commandFailure(res)}` };
 		},
 
-		async read(row: Row): Promise<{ ok: boolean; output?: string; error?: string }> {
+		async read(row: Row): Promise<{ ok: boolean; output?: string; error?: string; missing?: true }> {
 			const { opts, unit, dirExpr } = setupRow(row);
 			// `last-answer.txt` is the previous turn's answer: while a run is in flight it is stale, so the script
 			// reports the unit state and the session path first, and the TEXT payload is only served when idle.
@@ -206,6 +248,8 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 				'printf "STATE %s\\n" "$STATE"',
 				'LATEST=$(ls -1t "$DIR/session"/*.jsonl "$DIR/session"/*/*.jsonl 2>/dev/null | head -n 1 || true)',
 				'printf "SESS-PATH %s\\n" "$LATEST"',
+				// No session directory and no live unit: there is no such worker, which is not the same as no output yet.
+				'if [ ! -d "$DIR/session" ]; then case "$STATE" in active|activating|deactivating|reloading) ;; *) printf "MISSING\\n" ;; esac; fi',
 				'if [ -s "$DIR/last-answer.txt" ]; then',
 				'  printf "TEXT\\n"',
 				'  python3 -c \'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8", errors="replace").read()[-16000:])\' "$DIR/last-answer.txt"',
@@ -214,6 +258,7 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 			const res = await runRemoteBash(opts, script);
 			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp read failed: ${commandFailure(res)}` };
 			const lines = res.stdout.split("\n");
+			if (lines[2] === "MISSING") return { ok: true, output: "", missing: true };
 			const state = (lines[0] ?? "").startsWith("STATE ") ? (lines[0] ?? "").slice("STATE ".length).trim() : "inactive";
 			const running = state === "active" || state === "activating" || state === "reloading";
 			const latest = (lines[1] ?? "").startsWith("SESS-PATH ")

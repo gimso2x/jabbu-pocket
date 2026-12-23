@@ -187,7 +187,8 @@ describe("simple-remote", () => {
 				freeMemGiB: (host) => (host === "node3" ? 20 : 12),
 				print: (script, host, stdin) => {
 					sshExecs.push({ host, script, ...(stdin === undefined ? {} : { stdin }) });
-					if (remoteBehavior === "SSH_FAIL") return failed(255, "ssh lost");
+					if (remoteBehavior === "SSH_FAIL")
+						return failed(255, "ssh: connect to host node3 port 22: Connection refused");
 					return ok(`REMOTE_OK token=${fakeSecret}`);
 				},
 				local: (cmd) => localExecs.push(cmd),
