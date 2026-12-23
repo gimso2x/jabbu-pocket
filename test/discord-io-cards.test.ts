@@ -94,3 +94,44 @@ describe("중첩 Card의 imageUrl", () => {
 	});
 });
 
+describe("다른 코드 블록 안의 카드 펜스", () => {
+	const block = "```card\n{}\n```";
+	const kinds = (body: string) => {
+		const segments = splitCards(body);
+		expect(segments.map((s) => (s.kind === "text" ? s.text : s.raw)).join("\n")).toBe(body);
+		return segments.map((s) => s.kind);
+	};
+
+	test("닫힌 copy 블록 안의 card 펜스는 copy 내용으로 남는다", () => {
+		const body = `\`\`\`copy\n예시:\n${block}\n\`\`\``;
+		expect(splitCards(body)).toEqual([{ kind: "copy", text: `예시:\n${block}`, raw: body }]);
+		expect(kinds(`\`\`\`copy\n\`\`\`copy\nin\n\`\`\`\n\`\`\`\n${block}`)).toEqual(["copy", "card"]);
+	});
+
+	test("더 긴 펜스·물결 펜스 안의 card는 글로 남는다", () => {
+		expect(kinds(`\`\`\`\`md\n\`\`\`copy\n${block}\n\`\`\`\n\`\`\`\``)).toEqual(["text"]);
+		expect(kinds(`~~~md\n${block}\n~~~`)).toEqual(["text"]);
+	});
+
+	test("닫는 줄은 다른 펜스와 같은 규칙을 따른다", () => {
+		expect(kinds("```copy\nhi\n````")).toEqual(["copy"]);
+		expect(kinds("```card\n{}\n  ```")).toEqual(["card"]);
+	});
+
+	test("닫히지 않은 블록 뒤의 card 블록들은 카드가 된다", () => {
+		expect(kinds(`\`\`\`copy\nhello\n${block}\n글\n${block}`)).toEqual(["text", "card", "text", "card"]);
+		expect(kinds(`\`\`\`copy\nhello\n${block}\n\`\`\`sh\nls\n\`\`\``)).toEqual(["text", "card", "text"]);
+	});
+
+	test("card 안에 card가 또 열리면 안쪽 블록이 카드가 된다", () => {
+		expect(kinds(`\`\`\`card\n${block}\n\`\`\``)).toEqual(["text", "card", "text"]);
+	});
+
+	test("닫히지 않은 여는 줄이 아주 많아도 선형 시간에 끝난다", () => {
+		const body = "```copy\nhello\n".repeat(20000);
+		const before = cpuNow();
+		expect(kinds(body)).toEqual(["text"]);
+		expect(cpuNow() - before).toBeLessThan(1000);
+	});
+});
+
