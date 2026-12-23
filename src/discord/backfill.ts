@@ -3,7 +3,9 @@ import {
 	BOOTSTRAP_LOOKBACK_MS,
 	countsTowardDeadLetter,
 	DISCORD_QUARANTINE_RETRY_MS,
+	DISCORD_SEEN_PREFIX,
 	discordQuarantineKey,
+	discordSeenKey,
 	MAX_MESSAGE_ATTEMPTS,
 	MAX_PAGES,
 	SingleFlightBackfill,
@@ -51,6 +53,8 @@ export interface BackfillCursors {
 	getCursor(key: string): string | undefined;
 	setCursor(key: string, value: string): void;
 	deleteCursor(key: string): void;
+	/** Absent: seen marks are never pruned. */
+	listCursorKeys?(prefix: string): string[];
 }
 
 /** One channel to read: a DM (`dm: true`), a server channel or thread (`false`), or not known yet (`undefined`). */
@@ -187,6 +191,18 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		}
 	}
 
+	/** Drops the seen marks no pass reads again: behind the channel's watermark, or, without one, past the bootstrap window. */
+	#pruneSeen(): void {
+		const { cursors } = this.#deps;
+		const oldest = this.#deps.now() - BOOTSTRAP_LOOKBACK_MS;
+		for (const key of cursors.listCursorKeys?.(DISCORD_SEEN_PREFIX) ?? []) {
+			const [channelId = "", id = ""] = key.slice(DISCORD_SEEN_PREFIX.length).split(":");
+			const watermark = cursors.getCursor(discordCursorKey(channelId));
+			if (watermark === undefined ? snowflakeTime(id) < oldest : BigInt(watermark) >= BigInt(id))
+				cursors.deleteCursor(key);
+		}
+	}
+
 	protected async pass(): Promise<void> {
 		const { log } = this.#deps;
 		if (this.#stopped) return;
@@ -225,6 +241,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				break;
 			}
 		}
+		this.#pruneSeen();
 		log.info("discord_backfill", {
 			targets: targets.size,
 			scanned,
@@ -321,9 +338,12 @@ export class DiscordBackfill extends SingleFlightBackfill {
 			for (const { event: message, watermarkId } of batches) {
 				const attemptKey = `bfa:dc:${target.channelId}:${message.id}`;
 				try {
-					// History rows name no server: the target's is put back, so a server message never reads as a DM.
-					const outcome = await this.#deps.ingest({ ...message, channel_id: target.channelId, guild_id: guildId });
-					if (outcome === "recorded") recovered.push(message.id);
+					// The live path already judged and left it: a verdict that would differ now must not run it.
+					if (cursors.getCursor(discordSeenKey(target.channelId, message.id)) === undefined) {
+						// History rows name no server: the target's is put back, so a server message never reads as a DM.
+						const outcome = await this.#deps.ingest({ ...message, channel_id: target.channelId, guild_id: guildId });
+						if (outcome === "recorded") recovered.push(message.id);
+					}
 					cursors.deleteCursor(attemptKey);
 				} catch (err) {
 					const platform =

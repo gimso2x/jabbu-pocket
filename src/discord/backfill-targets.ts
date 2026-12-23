@@ -1,8 +1,11 @@
 // Which Discord channels the missed-message recovery reads.
-import { BOOTSTRAP_LOOKBACK_MS } from "../channel/backfill";
+import { BOOTSTRAP_LOOKBACK_MS, discordSeenKey } from "../channel/backfill";
 import { snowflakeAt } from "../channel/discord-ids";
+import { errorText } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
+import type { Logger } from "../log";
+import { redact } from "../redact";
 import type { Store } from "../store/db";
 import { type BackfillCursors, type BackfillTarget, discordCursorKey } from "./backfill";
 
@@ -52,4 +55,21 @@ export function seedBackfillTarget(cursors: BackfillCursors | undefined, nowMs: 
 	if (cursors === undefined) return;
 	const key = discordCursorKey(channelId);
 	if (cursors.getCursor(key) === undefined) cursors.setCursor(key, snowflakeAt(nowMs - BOOTSTRAP_LOOKBACK_MS));
+}
+
+/**
+ * Marks a message the live path judged and left without a ledger row, so a later backfill pass does not run it under a
+ * changed verdict (a thread learnt since, a card closed since). The watermark stays: messages missed before it are
+ * still read. A failed write is logged; the live path goes on.
+ */
+export function markSeenMessage(
+	cursors: BackfillCursors | undefined,
+	log: Logger,
+	event: { channel_id: string; id: string },
+): void {
+	try {
+		cursors?.setCursor(discordSeenKey(event.channel_id, event.id), "1");
+	} catch (err) {
+		log.warn("backfill_mark_failed", { channel: event.channel_id, id: event.id, error: redact(errorText(err)) });
+	}
 }

@@ -67,7 +67,7 @@ export type { DiscordAdapterOptions } from "./adapter-options";
 
 import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { type BackfillCursors, DiscordBackfill, snowflakeTime } from "./backfill";
-import { seedBackfillTarget } from "./backfill-targets";
+import { markSeenMessage, seedBackfillTarget } from "./backfill-targets";
 import type { DiscordEmbed } from "./card";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
@@ -112,6 +112,8 @@ import { INTERVAL_TIMERS, TYPING_INTERVAL_MS, TYPING_MAX_MS, type TypingEntry, t
 
 /** Message types the bot reads: a plain message and a reply. Everything else is a system message. */
 const READ_TYPES: ReadonlySet<number> = new Set([0, 19]);
+/** Drop reasons that get no seen mark: verdicts that never change, and a failure the recovery has to retry. */
+const UNMARKED_DROPS: ReadonlySet<string> = new Set(["subtype", "bot_message", "not_owner", "thread_start_failed"]);
 /** First line of an edited owner message's text: the model sees an edit, not a new request. */
 const EDIT_MARKER = "[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]";
 const DM_CHANNEL = 1;
@@ -169,6 +171,8 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #pump: DeliveryPump;
 	readonly #recovery: DiscordBackfill | undefined;
 	readonly #backfillCursors: BackfillCursors | undefined;
+	/** Events taken from the live gateway: only those leave a seen mark for the recovery. */
+	readonly #live = new WeakSet<object>();
 	/** Recovered server roots that opened their thread until their scan notice picks one; `#seenInteractions` deduplicates replayed interactions. */
 	readonly #seenInteractions = new Set<string>();
 	readonly #secretModals = new SecretModalBroker();
@@ -647,6 +651,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	// ---- inbound messages ----
 	async handleMessage(event: DiscordMessageEvent): Promise<void> {
 		this.#peerWake.observe(event);
+		this.#live.add(event);
 		await guardInbound(this.#log, { channel: event.channel_id, id: event.id }, this.#onInboundFailure, () =>
 			this.#processMessage(event, []),
 		);
@@ -671,7 +676,11 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 	#drop(event: { id: string; channel_id: string }, reason: string, peer?: string): IngestOutcome {
 		this.#log.info("inbound_dropped", { reason, channel: event.channel_id, id: event.id, ...(peer && { peer }) });
+		if (!UNMARKED_DROPS.has(reason)) this.#markSeen(event);
 		return "dropped";
+	}
+	#markSeen(event: { id: string; channel_id: string }): void {
+		if (this.#live.has(event)) markSeenMessage(this.#backfillCursors, this.#log, event);
 	}
 	/** Prompt context line for a reply (`답장 대상(<author>): …`); only bot/owner/peer posts, no extra API call. */
 	#replyContext(ref: DiscordMessageEvent["referenced_message"], botUserId: string): string | undefined {
@@ -1122,7 +1131,10 @@ export class DiscordAdapter implements ChannelAdapter {
 				(originKey) =>
 					this.#beginStatus(threadRef, conversationId, card, spot, originKey, { showStatus: true, typing: true }),
 			);
-			if (settled !== undefined) return settled;
+			if (settled === undefined) continue;
+			// A reply the card consumed or refused leaves no row: the recovery must not run it once the card is gone.
+			if (this.#core.hasInbound?.(threadRefOf(conversationId, event.id)) !== true) this.#markSeen(event);
+			return settled;
 		}
 		return undefined;
 	}
