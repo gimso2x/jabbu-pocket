@@ -8,10 +8,11 @@ import type { SessionLeaseCheck } from "../omp/session-lease";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
-import { isRefusalFallbackReason, NON_SESSION_ROLES, parseFallbackSelector } from "./mailbox-fallback";
+import { isRefusalFallbackReason, NON_SESSION_ROLES } from "./mailbox-fallback";
 import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
 import { effectiveOriginSettings, expectedOriginSettings, originDefaultModel } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
+import { parseFallbackSelector, splitListedModel } from "./model-id";
 import { originDirName } from "./origin-dir";
 import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 
@@ -239,18 +240,24 @@ export class ModelHold {
 	}
 }
 
-/** Rewrites a removed session model to the fallback after backing up the original session file; tells `threadRef`. */
+/**
+ * Rewrites a removed session model to the fallback after backing up the original session file; tells `threadRef`.
+ * `sessionFile`: the file to repair when it is not the origin's own session (`!resume`).
+ */
 export async function healSessionFileFor(
 	deps: HoldDeps & Pick<MailboxDeps, "sessionBackupsRoot" | "checkSessionLease">,
 	threadRef?: string,
+	sessionFile?: string,
 ): Promise<HealedSessionModel | undefined> {
 	const { store, log, originKey, sessionBackupsRoot } = deps;
 	if (sessionBackupsRoot === undefined) return undefined;
 	const origin = store.getOrigin(originKey);
 	if (origin === undefined) return undefined;
-	const fallback = effectiveOriginSettings(store, originKey, origin).model ?? originDefaultModel(deps);
-	if (fallback === undefined) return undefined;
-	const file = origin.sessionFile ?? newestSessionFile(origin.sessionDir);
+	const chosen = effectiveOriginSettings(store, originKey, origin).model ?? originDefaultModel(deps);
+	if (chosen === undefined) return undefined;
+	// The session record names a model alone: a preset's `:thinking` suffix would leave it unrestorable again.
+	const fallback = parseFallbackSelector(chosen)?.model ?? chosen;
+	const file = sessionFile ?? origin.sessionFile ?? newestSessionFile(origin.sessionDir);
 	if (file === undefined) return undefined;
 	if (deps.checkSessionLease !== undefined && file.endsWith(".jsonl")) {
 		let lease: SessionLeaseCheck;
@@ -346,6 +353,14 @@ export async function syncOriginSettingsBeforeTurn(input: {
 	}
 	const activeModel = state.model;
 	let appliedModel: string | undefined;
+	// A preset model may carry `:thinking`: spawn hands it to omp whole, setModel takes the bare id. A selector the
+	// child or its model list already knows as written is an id that merely ends that way.
+	const suffixed =
+		expected.model === undefined || expected.model === activeModel ? undefined : parseFallbackSelector(expected.model);
+	let suffixThinking =
+		suffixed !== undefined && activeModel !== undefined && sameModelBase(suffixed.model, activeModel)
+			? suffixed.thinking
+			: undefined;
 	if (
 		expected.model !== undefined &&
 		activeModel !== undefined &&
@@ -357,7 +372,8 @@ export async function syncOriginSettingsBeforeTurn(input: {
 			return undefined;
 		});
 		if (models !== undefined) {
-			if (!models.includes(expected.model)) {
+			const target = splitListedModel(models, expected.model);
+			if (!models.includes(target.model)) {
 				log.warn("model_apply_unavailable", { origin: originKey, model: expected.model });
 				recordPresetFailure(
 					store,
@@ -369,7 +385,8 @@ export async function syncOriginSettingsBeforeTurn(input: {
 				);
 			} else {
 				try {
-					const applied = await driver.setModel(expected.model);
+					const applied = await driver.setModel(target.model);
+					suffixThinking = target.thinking;
 					clearPresetFailure(store, originKey, "model");
 					log.info("preset_model_applied", { origin: originKey, from: activeModel, to: applied });
 					appliedModel = applied;
@@ -380,19 +397,17 @@ export async function syncOriginSettingsBeforeTurn(input: {
 			}
 		}
 	}
-	if (expected.thinking !== undefined && !isPresetAbandoned(store, originKey, "thinking", expected.thinking)) {
+	// An explicit preset or config thinking beats the suffix, as omp's `--thinking` does at spawn.
+	const thinking = expected.thinking ?? suffixThinking;
+	if (thinking !== undefined && !isPresetAbandoned(store, originKey, "thinking", thinking)) {
 		const activeThinking = state.configuredThinking ?? state.thinking;
-		if (activeThinking !== expected.thinking) {
+		if (activeThinking !== thinking) {
 			try {
-				await driver.setThinking(expected.thinking);
+				await driver.setThinking(thinking);
 				clearPresetFailure(store, originKey, "thinking");
 			} catch (error) {
-				log.warn("thinking_apply_failed", {
-					origin: originKey,
-					thinking: expected.thinking,
-					error: String(error),
-				});
-				recordPresetFailure(store, originKey, "thinking", expected.thinking, error, log);
+				log.warn("thinking_apply_failed", { origin: originKey, thinking, error: String(error) });
+				recordPresetFailure(store, originKey, "thinking", thinking, error, log);
 			}
 		}
 	}

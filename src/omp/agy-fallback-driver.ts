@@ -11,6 +11,7 @@ import {
 	withFooter,
 } from "./agy-fallback-parts";
 import { AGY_RATE_LIMIT_HEAD, isAllAccountsExhausted, prependRotationContext } from "./agy-quota";
+import { AGY_SESSION_LOST_EVENT } from "./agy-switch";
 import {
 	type OmpCommand,
 	type OmpCompactResult,
@@ -56,6 +57,8 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 	#launch: Launch | undefined;
 	#stopped = false;
 	readonly #relay = new DriverRelay();
+	/** agy keeps a session loss until its first listener, so this side subscribes only once someone listens here. */
+	#listening = false;
 	#settledSeq = 0;
 
 	constructor(options: AgyFallbackDriverOptions) {
@@ -63,9 +66,6 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 		this.#agy = options.agy;
 		this.#agy.onFinal((final) => {
 			if (this.#active === "agy") this.#relay.final(this.#agyFinal(final));
-		});
-		this.#agy.onEvent((event) => {
-			if (this.#active === "agy") this.#relay.event(event);
 		});
 		this.#agy.onExit((info) => {
 			if (this.#active === "agy") this.#relay.exit(info);
@@ -377,7 +377,15 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 	}
 
 	onEvent(listener: (event: OmpEvent) => void): () => void {
-		return this.#relay.onEvent(listener);
+		const off = this.#relay.onEvent(listener);
+		if (!this.#listening) {
+			this.#listening = true;
+			this.#agy.onEvent((event) => {
+				// A lost agy session is reported whichever side runs.
+				if (this.#active === "agy" || event.type === AGY_SESSION_LOST_EVENT) this.#relay.event(event);
+			});
+		}
+		return off;
 	}
 
 	onExit(listener: (info: OmpExitInfo) => void): () => void {

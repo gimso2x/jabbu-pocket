@@ -1,4 +1,5 @@
 import { errorFields } from "../channel/text";
+import { AGY_SESSION_LOST_EVENT } from "../omp/agy-switch";
 import { alreadySent, interimOf, NO_ANSWER } from "../omp/answers";
 import {
 	OmpDriverError,
@@ -65,6 +66,8 @@ import { markOrPark, parkUncertain } from "./mailbox-park";
 import { purposeMemo, setHome } from "./mailbox-purpose";
 import {
 	beginSend,
+	discardRefusedBacklog,
+	EntryCursorError,
 	parkInterruptedSends,
 	REFUSED_OP_PREFIX,
 	readEntryCursor,
@@ -140,6 +143,7 @@ import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { buildRecallBlock, recallLogFields, SeenRecallBlocks } from "./recall";
+import { isRecalledAutoReport } from "./recall-demote";
 import { epochDirIsFresh } from "./sessions";
 import { type StuckHit, stuckCancelReason, stuckSteerText } from "./stuck";
 import { readLastAssistantEntry } from "./tool-free-recovery";
@@ -218,6 +222,8 @@ export class OriginMailbox {
 	#stalled = false;
 	/** True until the first prompt of a freshly created session (`openSession` resumed=false): the one turn that may carry injected thread context. */
 	#freshSession = false;
+	/** The epoch of a fresh session that has not been sent a prompt yet: it stays fresh when its child is replaced. */
+	#unpromptedEpoch: number | undefined;
 	/** The driver dropped a full conversation after the last turn (agy rotation): the next prompt re-feeds the thread. */
 	#rotatedSession = false;
 	/** The child was taken over ready (`standbyOmp`) and has not run a turn yet. */
@@ -240,6 +246,8 @@ export class OriginMailbox {
 	#purpose = purposeMemo();
 	/** Set by a cold-resume rotation: the turn's first prompt re-feeds the previous epoch (`coldResumeContextBlock`). */
 	#coldResume: { previousEpoch: number; previousFile: string | undefined } | undefined;
+	/** One-shot context a verbatim `/…` turn could not carry, for the next turn of the same epoch. */
+	#held: { epoch: number; fresh: boolean; thread: string | null } | undefined;
 	/** The session file's digests when the live child was spawned: `child_restart` misses name their cause from it. */
 	#spawn: SpawnSnapshot | undefined;
 	/** Cached pre-admission cancel watermark (`undefined` = not loaded yet, `null` = none stored). */
@@ -256,7 +264,7 @@ export class OriginMailbox {
 			driver: () => this.#driver,
 			background: (event, task) => this.#background(event, task),
 			onFinal: (driver, final, stopFirst) => this.#onFinal(driver, final, stopFirst),
-			ensureDriver: (threadRef) => this.#ensureDriver(threadRef),
+			ensureDriver: (threadRef, picked) => this.#ensureDriver(threadRef, picked),
 			stopDriver: () => this.#stopDriver(),
 			resetCache: () => {
 				this.#cache = new CacheMonitor();
@@ -931,7 +939,7 @@ export class OriginMailbox {
 		else await this.#drain();
 	}
 
-	/** Dispatch pending rows in arrival order (`inDrainOrder`); unsteerable rows wait and block later ones (`followup` waits for idle). */
+	/** Dispatch pending rows in arrival order (`inDrainOrder`); unsteerable rows wait and block later messages (`followup` waits for idle). */
 	async #drain(): Promise<void> {
 		const { store, originKey } = this.#deps;
 		// Restart drain or paused lane: pending rows wait, while `!restart` and the read-only `!status` still run now.
@@ -944,6 +952,7 @@ export class OriginMailbox {
 		}
 		// The listed rows are one snapshot and are not re-read: a row another writer takes first (a nested drain, another
 		// process) is skipped by its claim, so a backlog costs one write per row that acts, not a read per row that waits.
+		let blocked = false; // a plain row could not be steered into the running turn: later ones wait, commands run
 		for (const row of inDrainOrder(store.listInbound({ originKey, state: "pending" }))) {
 			// Checked per row so a drain already mid-loop stops too when shutdown flips the flag.
 			if (!this.#acceptingDispatch) return;
@@ -952,7 +961,7 @@ export class OriginMailbox {
 			if (this.#frozenHold(row)) continue;
 			if (row.peerUserId !== null || isAutoFollowupRow(row)) {
 				// Peer bot requests and injected `[자동 후속` reports never steer a running turn; they wait for idle like followup.
-				if (this.#turn || this.#holdReason() !== undefined) continue;
+				if (blocked || this.#turn || this.#holdReason() !== undefined) continue;
 				if (this.#blocks(await this.#dispatch(row))) break;
 				continue;
 			}
@@ -962,11 +971,13 @@ export class OriginMailbox {
 			}
 			const command = parseCommand(row.textRef);
 			if (command?.kind === "followup" && command.arg !== "") {
-				if (this.#turn || this.#holdReason() !== undefined) continue;
+				if (blocked || this.#turn || this.#holdReason() !== undefined) continue;
 				if (this.#blocks(await this.#dispatch(row, command.arg))) break;
 				continue;
 			}
 			if (command) {
+				// A nested drain (`!stop` settles its turn through `#onFinal`) may have run this row: `!new` has no claim.
+				if (store.getInbound(row.platformMessageId)?.state !== "pending") continue;
 				const busyBefore = this.#turn !== undefined;
 				const modelHeld = this.#modelHold.reason() !== undefined;
 				await this.#runCommand(row, command);
@@ -975,6 +986,7 @@ export class OriginMailbox {
 				if (modelHeld && command.kind === "model" && this.#modelHold.reason() === undefined) return;
 				continue;
 			}
+			if (blocked) continue;
 			// Dialog answer path before steering: every pending drain hits here; drain return above bounds card timeout.
 			if (await answerOwnerDialog(this.#host, row)) continue;
 			if (this.#holdReason() !== undefined) continue;
@@ -991,7 +1003,11 @@ export class OriginMailbox {
 				}
 				continue;
 			}
-			if (this.#blocks(await this.#dispatch(row))) break;
+			if (this.#blocks(await this.#dispatch(row))) {
+				// Behind a running turn the commands still go (`!stop`). Once its final is in, `#onFinal` drains next.
+				if (!this.#turn || this.#turn.finalArrived) break;
+				blocked = true;
+			}
 		}
 	}
 
@@ -1018,6 +1034,7 @@ export class OriginMailbox {
 		if (this.#frozenHold(row)) return "pending"; // frozen: an autonomous row stays pending for the unfreeze
 		const turn = this.#turn;
 		if (turn && this.#driver) {
+			if (turn.cursorTimedOut) return "pending";
 			// The owner's first reply in a thread opened by this bot carries that root even when it is steered: the
 			// thread's later replies no longer qualify, so this is its only chance. Peer rows are never steered.
 			const context = row.peerUserId === null ? await this.#threadContextBlock(row) : null;
@@ -1036,8 +1053,14 @@ export class OriginMailbox {
 			const ended = (): "settled" | "final" | undefined =>
 				this.#turn !== turn || this.#driver !== driver ? "settled" : turn.finalArrived ? "final" : undefined;
 			// Before the steer nothing was sent: a failed read leaves the row pending (safe to retry). From the steer on it is parked `uncertain`.
-			const entryCursor = await readEntryCursor(this.#deps, driver, row, "steer_failed");
-			if (entryCursor === undefined) return "pending";
+			let entryCursor: string | null;
+			try {
+				entryCursor = await readEntryCursor(this.#deps, driver, row, "steer_failed");
+			} catch (error) {
+				const cause = error instanceof EntryCursorError ? error.cause : error;
+				if (cause instanceof OmpDriverError && cause.code === "request_timeout") turn.cursorTimedOut = true;
+				return "pending";
+			}
 			const late = ended();
 			if (late !== undefined) {
 				log.info("steer_turn_ended", { origin: originKey, id: row.platformMessageId, opRef: turn.opRef, late });
@@ -1069,34 +1092,47 @@ export class OriginMailbox {
 			return "sent";
 		}
 		let failure: unknown;
+		let cursorFailed = false;
 		// A try that throws settles its write-ahead first: only an `unsent` row may be tried again (mailbox-sending.ts).
-		const attempt = async () => {
+		const attempt = async (current: InboundRow) => {
 			try {
-				return await this.#startTurn(row, text);
+				return await this.#startTurn(current, text);
 			} catch (error) {
-				failure = error;
-				return settleFailedSend(this.#deps, row, error);
+				cursorFailed = error instanceof EntryCursorError;
+				failure = error instanceof EntryCursorError ? error.cause : error;
+				return settleFailedSend(this.#deps, row, failure);
 			}
 		};
-		let sent = await attempt();
+		// A rotation in the first try moved the row to the new epoch.
+		const again = () => attempt(store.getInbound(row.platformMessageId) ?? row);
+		let sent = await attempt(row);
+		// Shutting down: nothing was sent, and the next process sends the row.
+		if (sent === "unsent" && cursorFailed && (!this.#acceptingDispatch || this.#deps.isDraining?.() === true))
+			return "pending";
 		if (sent === "taken" || sent === "refused") return sent; // claimed by another writer or launch refused while opening
 		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
-			// Restored missing model: rewrite last model_change to fallback and retry once; dead/timed-out live child: drop and retry once.
+			// Restored missing model: rewrite last model_change to fallback and retry once; a dead or timed-out live child,
+			// or one that cannot read its cursor: drop and retry once.
 			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
 				if ((await healSessionFileFor(this.#deps, row.threadRef)) !== undefined) {
 					// The failed restores counted toward the create hold: lift one so the healed file gets its one retry.
 					releaseSessionCreateBudgetForRetry(store, originKey);
-					sent = await attempt();
+					sent = await again();
 				}
 			} else if (
 				this.#driver !== undefined &&
-				failure instanceof OmpDriverError &&
-				(failure.code === "not_started" || failure.code === "request_timeout")
+				(cursorFailed ||
+					(failure instanceof OmpDriverError && (failure.code === "not_started" || failure.code === "request_timeout")))
 			) {
 				await this.#stopDriver();
-				sent = await attempt();
+				sent = await again();
 			}
 		}
+		// The new child could not read its cursor either: the next message must not inherit it.
+		if (sent === "unsent" && cursorFailed)
+			await this.#stopDriver().catch((error: unknown) =>
+				this.#deps.log.warn("driver_stop_failed", { origin: this.#deps.originKey, ...errorFields(error) }),
+			);
 		if (typeof sent === "boolean") return sent ? "sent" : "pending";
 		if (sent === "timeout_sending" || sent === "parked") {
 			const model = this.#turnModel();
@@ -1218,6 +1254,8 @@ export class OriginMailbox {
 		);
 		// A child started before a peer bot wrote here is kept: it is told once, in front of its next prompt.
 		const peerNotice = !this.#skipPeerNotice && store.originHasPeerInbound(originKey);
+		// Its file exists from here on, so a child that replaces this one could not tell that nothing was prompted yet.
+		if (this.#freshSession) this.#unpromptedEpoch = row.epoch;
 		// Only a lane's first prompt has anything to check; every other turn goes on without an extra await.
 		const refusal = this.#freshSession ? this.#deps.launchRefusal?.(driver) : undefined;
 		if (refusal !== undefined && (await this.#refuseLaunch(row, await refusal))) return "refused";
@@ -1225,25 +1263,29 @@ export class OriginMailbox {
 		// Before `#firstTurnPrompt` clears the fresh flag: a continued session already has its todos.
 		if (this.#freshSession) await this.#plantTodos(driver);
 		const entryCursor = await readEntryCursor(this.#deps, driver, row, "open_turn_cursor_failed");
-		if (entryCursor === undefined) return false;
 		const board = this.#deps.boardNotice?.();
 		const newConversation = this.#freshSession;
-		const { prompt, recallBlock } = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
+		const { prompt, recallBlock, held } = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
 		// The write-ahead and claim: a failed write sends nothing; a row another writer took since the list is skipped.
 		const claim = beginSend(this.#deps, row, entryCursor);
 		if (claim !== "claimed") {
 			await this.#stopDriver().catch(() => undefined);
 			return claim === "taken" ? "taken" : false;
 		}
+		this.#unpromptedEpoch = undefined;
 		const opRef = await driver.prompt(prompt);
 		// Only once the prompt went through: a failed one leaves the notices and the rotation context for the next turn.
-		if (peerNotice) this.#skipPeerNotice = true;
-		board?.commit();
-		if (this.#rotatedSession) this.#deps.store.deleteCursor(rotationCursorKey(this.#deps.originKey));
-		spendTurnContextCursors(this.#deps.store, this.#deps.originKey);
-		this.#rotatedSession = false;
-		if (recallBlock !== undefined) this.#seenRecallBlocks.add(recallBlock);
-		this.#coldResume = undefined;
+		this.#held = held;
+		// A verbatim turn carried no block, so nothing one-shot is spent.
+		if (held === undefined) {
+			if (peerNotice) this.#skipPeerNotice = true;
+			board?.commit();
+			if (this.#rotatedSession) this.#deps.store.deleteCursor(rotationCursorKey(this.#deps.originKey));
+			spendTurnContextCursors(this.#deps.store, this.#deps.originKey);
+			this.#rotatedSession = false;
+			if (recallBlock !== undefined) this.#seenRecallBlocks.add(recallBlock);
+			this.#coldResume = undefined;
+		}
 		// The child already runs this turn: a failed ledger write stops it, so no run goes on untracked.
 		let recorded = false;
 		try {
@@ -1295,9 +1337,7 @@ export class OriginMailbox {
 			log.error("launch_refused_failed", { origin: originKey, ...errorFields(error) });
 		}
 		const remaining = store.listInbound({ originKey, state: "pending" });
-		for (const pending of remaining) {
-			store.discard(pending.platformMessageId, `${REFUSED_OP_PREFIX}${pending.platformMessageId}`);
-		}
+		discardRefusedBacklog(this.#deps, remaining);
 		if (remaining.length > 0) {
 			log.warn("launch_refused_pending_discarded", { origin: originKey, count: remaining.length });
 		}
@@ -1330,10 +1370,15 @@ export class OriginMailbox {
 		text: string,
 		peerNotice: boolean,
 		boardLine: string | undefined,
-	): Promise<{ prompt: string; recallBlock?: string }> {
+	): Promise<{
+		prompt: string;
+		recallBlock?: string;
+		held?: { epoch: number; fresh: boolean; thread: string | null };
+	}> {
 		const { store, originKey, log } = this.#deps;
 		let recallBlock: string | undefined;
-		const fresh = this.#freshSession;
+		const held = this.#held?.epoch === row.epoch ? this.#held : undefined;
+		const fresh = this.#freshSession || held?.fresh === true;
 		this.#freshSession = false;
 		// Read, not spent, here: `#openTurn` spends them only after `driver.prompt()` resolves, so a failed prompt's retry still carries them.
 		const rotated = this.#rotatedSession;
@@ -1348,7 +1393,7 @@ export class OriginMailbox {
 				.filter((line) => line.startsWith(THREAD_ANSWER_LINE) || line.startsWith(OWN_ANSWER_LINE));
 			blocks.push(this.#withInjectionWarning(context, answers, "스레드 맥락의 봇 답"));
 		}
-		const threadContext = await this.#threadContextBlock(row);
+		const threadContext = (await this.#threadContextBlock(row)) ?? held?.thread ?? null;
 		if (threadContext !== null) blocks.push(threadContext);
 		const purposeBlock = this.#purpose(this.#deps, fresh || rotated || coldResume !== undefined);
 		if (purposeBlock !== null) blocks.push(purposeBlock);
@@ -1361,6 +1406,10 @@ export class OriginMailbox {
 				freshSession: fresh,
 				channel,
 				timezone: this.#deps.timezone,
+				isAutoReport: (candidate) =>
+					isRecalledAutoReport(candidate, originKey, (key, after) =>
+						store.listInbound({ originKey: key, after, limit: Number.MAX_SAFE_INTEGER }),
+					),
 			});
 			if (recall.block !== null && recall.items.length > 0 && this.#seenRecallBlocks.has(recall.block)) {
 				log.info("recall_deduped", { origin: originKey, trigger: recall.trigger, hits: recall.hits });
@@ -1369,15 +1418,23 @@ export class OriginMailbox {
 					origin: originKey,
 					...recallLogFields({ ...recall, bytes: byteLength(recall.block) }),
 				});
-				// Scan what the block shows of each bot answer (its line, truncated like the block), not the full row.
+				// Scan what the block shows of each bot answer and automatic report (its line, truncated like the block), not the full row.
 				const shown = recall.block.split("\n").slice(1);
-				const answers = recall.items.flatMap((item, i) => (item.kind === "delivery" ? [shown[i] ?? ""] : []));
-				blocks.push(this.#withInjectionWarning(recall.block, answers, "이전 대화 회상의 봇 답"));
+				const scanned = recall.items.flatMap((item, i) =>
+					item.kind === "delivery" || recall.reports?.includes(item) ? [shown[i] ?? ""] : [],
+				);
+				const where = recall.reports !== undefined ? "이전 대화 회상의 봇 답·자동 보고" : "이전 대화 회상의 봇 답";
+				blocks.push(this.#withInjectionWarning(recall.block, scanned, where));
 				if (recall.items.length > 0) recallBlock = recall.block;
 			}
 		}
 		if (boardLine !== undefined) blocks.push(boardLine);
-		return { prompt: composeTurnPrompt(blocks, text), recallBlock };
+		const prompt = composeTurnPrompt(blocks, text);
+		if (blocks.length === 0 || prompt !== text) return { prompt, recallBlock };
+		// The place memo already took this block as told.
+		if (purposeBlock !== null) this.#purpose = purposeMemo();
+		// A peer's thread context belongs to its own request; the owner's thread root is read only once.
+		return { prompt, held: { epoch: row.epoch, fresh, thread: row.peerUserId === null ? threadContext : null } };
 	}
 
 	/** `block` with the injection warning in front when the bot-authored lines it shows (`answers`) carry one. */
@@ -1447,16 +1504,21 @@ export class OriginMailbox {
 	}
 
 	/** The running child, or a new one bound to the origin's session; `threadRef` is where a session mismatch is told. */
-	async #ensureDriver(threadRef: string): Promise<OmpSessionDriver> {
+	async #ensureDriver(
+		threadRef: string,
+		picked?: { sessionDir: string; sessionFile: string },
+	): Promise<OmpSessionDriver> {
 		if (this.#driver) return this.#driver;
 		const { store, originKey, log } = this.#deps;
 		// Two omp processes writing one session file tangle its history: none starts while a terminal holds it.
 		if (this.#deps.isAttached?.())
 			throw new OmpDriverError("not_started", `${originKey} is attached to a terminal omp`);
-		const origin = store.getOrigin(originKey);
-		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
+		const stored = store.getOrigin(originKey);
+		if (!stored) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
+		// `!resume` opens the picked session as the next epoch before the ledger is moved to it.
+		const origin = picked === undefined ? stored : { ...stored, ...picked, epoch: stored.epoch + 1 };
 		// Freshness must be read before the child exists: an empty epoch dir means this session is brand-new.
-		this.#freshSession = epochDirIsFresh(origin.sessionDir);
+		this.#freshSession = epochDirIsFresh(origin.sessionDir) || origin.epoch === this.#unpromptedEpoch;
 		// The marker the rotation wrote is the only durable record of it; derive the flag from it on every child start,
 		// so an epoch bump (`/new`, `/resume`, cold-resume) drops a stale flag instead of re-feeding its context.
 		this.#rotatedSession = store.getCursor(rotationCursorKey(originKey)) === String(origin.epoch);
@@ -1499,13 +1561,27 @@ export class OriginMailbox {
 				this.#background("final_failed", () => this.#onFinal(driver, final));
 			}),
 			driver.onExit((info) => this.#background("exit_failed", () => this.#onExit(driver, info))),
-			driver.onEvent((event) => this.#onDriverEvent(event)),
+			driver.onEvent((event) => {
+				if (event.type !== AGY_SESSION_LOST_EVENT) return this.#onDriverEvent(event);
+				// The new session has seen no recall block.
+				this.#seenRecallBlocks.clear();
+				if (event.notify !== true) return;
+				this.#deps.onSessionMismatch?.({
+					originKey,
+					threadRef: this.#turn?.threadRef ?? threadRef,
+					expected: String(event.lost),
+					actual: String(event.actual),
+					lost: true,
+				});
+			}),
 		];
 		this.#driver = this.#context.watch(driver);
 		this.#adoptedUnused = driver.adopted === true;
 		this.#idle.spawned(spawnIdentity);
 		// A child without host tools has nothing to be told about them.
 		this.#skipPeerNotice = peerTouched || this.#deps.hostTools?.() === false;
+		// The resumed session is another conversation: a cold-resume context still waiting is not its own.
+		if (picked !== undefined) this.#coldResume = undefined;
 		return driver;
 	}
 
@@ -1617,6 +1693,7 @@ export class OriginMailbox {
 			if (final.usage?.rotated === true) {
 				// Persist the epoch so a restart before the next turn still re-feeds the rotation context.
 				this.#rotatedSession = true;
+				this.#seenRecallBlocks.clear();
 				const epoch = store.getOrigin(originKey)?.epoch;
 				if (epoch !== undefined) store.setCursor(rotationCursorKey(originKey), String(epoch));
 			}
@@ -1792,15 +1869,16 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * `commandReply`, except that `!model` / `!resume` on a dead restored model session heal the session file once and
-	 * retry once: the failed restores counted toward the create hold, so one is released for the retry.
+	 * `commandReply`, except that `!model` on a dead restored model session heals the session file once and retries once
+	 * (`!resume` repairs the file it picked itself): the failed restores counted toward the create hold, so one is
+	 * released for the retry.
 	 */
 	async #commandReplyHealing(command: ParsedCommand, opRef: string, threadRef: string): Promise<string> {
 		try {
 			return await commands().commandReply(this.#host, command, opRef, threadRef);
 		} catch (error) {
 			if (
-				(command.kind !== "model" && command.kind !== "resume") ||
+				command.kind !== "model" ||
 				this.#driver !== undefined ||
 				!isModelFailureSign(failureSign(error)) ||
 				(await healSessionFileFor(this.#deps, threadRef)) === undefined
@@ -1816,7 +1894,8 @@ export class OriginMailbox {
 	 * A monitor fire starts a fresh session unless a turn runs: a monitor's directive keeps its state in files and
 	 * script output, so paying the session's whole context again is waste. Same mechanism as `#newEpoch` minus the
 	 * answer: an idle child is stopped, so the next dispatch opens the bumped epoch's empty session. Resolves false when
-	 * a turn runs (the fire queues/steers in the current session) or the origin has no row yet (epoch 1 is fresh anyway).
+	 * a turn runs (the fire queues/steers in the current session), rows wait that the bump would discard (until the
+	 * oldest is over an hour old) or the origin has no row yet (epoch 1 is fresh anyway).
 	 */
 	newEpochIfIdle(): Promise<boolean> {
 		return this.#serial(async () => {
@@ -1824,9 +1903,13 @@ export class OriginMailbox {
 			const { store, originKey } = this.#deps;
 			const origin = store.getOrigin(originKey);
 			if (!origin) return false;
+			// `newEpoch` discards waiting rows: they get an hour to go out, then a hold that never lifts stops counting.
+			const oldest = store.listInbound({ originKey, state: "pending" })[0];
+			if (oldest !== undefined && this.#deps.clock.now() - oldest.createdAt <= 60 * 60_000) return false;
 			if (this.#driver) await this.#stopDriver();
 			const epoch = origin.epoch + 1;
 			store.newEpoch(originKey, this.#deps.sessionDirFor(originKey, epoch));
+			this.#coldResume = undefined;
 			this.#cache = new CacheMonitor();
 			this.#seenRecallBlocks.clear();
 			this.#compaction.reset();

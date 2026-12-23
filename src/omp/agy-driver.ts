@@ -44,6 +44,13 @@ const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
 const isThinkingLevel = (level: string): boolean => (AGY_THINKING_LEVELS as readonly string[]).includes(level);
 
+const sessionLoss = (lost: string, actual: string | undefined, notify: boolean): OmpEvent => ({
+	type: Switch.AGY_SESSION_LOST_EVENT,
+	lost,
+	actual: actual ?? "",
+	notify,
+});
+
 export class AgyOmpDriver implements OmpSessionDriver {
 	readonly #options: Switch.AgyOmpDriverOptions;
 	readonly #pointerPath: string;
@@ -67,6 +74,10 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	/** Steered texts held until the running prompt's reply; sent together as the turn's next prompt. */
 	#queued: string[] = [];
 	#sessionId: string | undefined;
+	/** The session replaced a lost one and has not been told what it lost: the next prompt carries the rotation context. */
+	#owesContext = false;
+	/** A session loss no listener has heard yet (the session opens before the mailbox subscribes). */
+	#sessionLoss: OmpEvent | undefined;
 	/** True while the live child resumed the session it was asked to (what `openSession().resumed` reports). */
 	#resumedCurrent = false;
 	#loadedUnanswered = false; // live session came from session/load, not answered yet: a lost trajectory reopens once
@@ -127,14 +138,18 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const client = this.#client;
 		if (client === undefined) throw new OmpDriverError("rpc_error", "agy child is not running");
 		if (this.#turn) throw new OmpDriverError("rpc_error", "a turn is already running");
-		const switched = this.#switchedBeforePrompt;
-		this.#switchedBeforePrompt = false;
-		const promptText = switched ? Quota.prependRotationContext(text, this.#options.rotationContext?.() ?? null) : text;
+		const owed = this.#owesContext;
+		const promptText = owed || this.#switchedBeforePrompt ? this.#behindContext(text) : text;
+		// A command went out bare: the next plain message still owes the new session its context.
+		if (!text.trimStart().startsWith("/")) {
+			this.#switchedBeforePrompt = false;
+			this.#settleOwedContext();
+		}
 		const opRef = `agy-${Date.now().toString(36)}-${++this.#entrySeq}`;
 		const turn = Switch.createPendingTurn(opRef, text, this.#entries.endIndex);
 		this.#turn = turn;
 		this.#usageUpdatedThisTurn = false;
-		this.#sendPrompt(client, turn, promptText);
+		this.#sendPrompt(client, turn, promptText, owed ? text : promptText);
 		return opRef;
 	}
 
@@ -315,6 +330,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 
 	onEvent(listener: (event: OmpEvent) => void): () => void {
 		this.#eventListeners.add(listener);
+		this.#deliverSessionLoss();
 		return () => this.#eventListeners.delete(listener);
 	}
 
@@ -359,6 +375,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		Quota.clearAgyPointer(this.#pointerPath);
 		this.#sessionId = undefined;
 		this.#sessionImageCap = undefined;
+		this.#owesContext = false;
 		if (markSwitched) this.#switchedBeforePrompt = true;
 	}
 
@@ -475,7 +492,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			this.#requireStarted();
 			this.#imageInput = recordOf(recordOf(init.agentCapabilities)?.promptCapabilities)?.image === true;
 			const accountMismatch = resume !== undefined && verifyAccount && resumeAccount !== this.#account?.name;
-			await this.#openConversation(client, accountMismatch ? undefined : resume, accountMismatch);
+			// `verifyAccount` is false only for `switchSession`, whose caller reports a refused load itself.
+			await this.#openConversation(client, accountMismatch ? undefined : resume, accountMismatch, verifyAccount);
 			if (accountMismatch) {
 				options.log?.info("agy.acp.account_pointer_reset", {
 					origin: options.originKey,
@@ -507,7 +525,12 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	}
 
 	/** `session/load` of `resume` (replay ignored), else or when refused `session/new`; then pointer and config. A pending mismatch drop (`dropPointer`) runs only once the replacement session id is known, so a failed `session/new` leaves the old pointer (and #sessionId) for the next attempt. */
-	async #openConversation(client: AgyAcpClient, resume: string | undefined, dropPointer = false): Promise<void> {
+	async #openConversation(
+		client: AgyAcpClient,
+		resume: string | undefined,
+		dropPointer = false,
+		notifyLoss = true,
+	): Promise<void> {
 		const timeoutMs = this.#options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
 		const params = acpSessionParams(this.#options);
 		let opened: Record<string, unknown> | undefined;
@@ -552,11 +575,54 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			throw error;
 		}
 		if (dropPointer && isNew) this.#dropSession(true);
-		if (isNew || nextSessionId !== this.#sessionId) this.#sessionImageCap = undefined;
+		if (isNew || nextSessionId !== this.#sessionId) {
+			this.#sessionImageCap = undefined;
+			// What an earlier process still owed this session; a loss is told on its first listener.
+			const pointer = isNew ? undefined : Quota.readAgyPointer(this.#pointerPath);
+			const kept = pointer?.conversationId === nextSessionId ? pointer : undefined;
+			this.#owesContext = kept?.owesContext === true;
+			this.#sessionLoss = kept?.lost === undefined ? undefined : sessionLoss(kept.lost, nextSessionId, true);
+		}
 		this.#sessionId = nextSessionId;
 		this.#resumedCurrent = nextResumed;
 		this.#loadedUnanswered = nextLoadedUnanswered;
-		Quota.writeAgyPointer(this.#options.sessionDir, this.#pointerPath, this.#sessionId ?? "", this.#account?.name);
+		if (resume !== undefined && isNew) this.#noteSessionLoss(resume, notifyLoss);
+		else {
+			this.#writePointer();
+			this.#deliverSessionLoss();
+		}
+	}
+
+	/** The pointer also keeps what a lost session still owes, so a child or daemon restart in between forgets neither. */
+	#writePointer(): void {
+		const { sessionDir } = this.#options;
+		const loss = this.#sessionLoss;
+		Quota.writeAgyPointer(sessionDir, this.#pointerPath, this.#sessionId ?? "", this.#account?.name, {
+			...(this.#owesContext ? { owesContext: true } : {}),
+			...(loss?.notify === true ? { lost: String(loss.lost) } : {}),
+		});
+	}
+
+	/** The next prompt carries the context the session was owed. */
+	#settleOwedContext(): void {
+		if (!this.#owesContext) return;
+		this.#owesContext = false;
+		this.#writePointer();
+	}
+
+	#noteSessionLoss(lost: string, notify: boolean): void {
+		this.#owesContext = true;
+		this.#sessionLoss = sessionLoss(lost, this.#sessionId, notify);
+		this.#writePointer();
+		this.#deliverSessionLoss();
+	}
+
+	#deliverSessionLoss(): void {
+		const loss = this.#sessionLoss;
+		if (loss === undefined || this.#eventListeners.size === 0) return;
+		this.#sessionLoss = undefined;
+		this.#emit(loss);
+		if (loss.notify === true) this.#writePointer();
 	}
 	#option = (id: string): AcpConfigOption | undefined => this.#configOptions.find((option) => option.id === id);
 
@@ -812,11 +878,13 @@ export class AgyOmpDriver implements OmpSessionDriver {
 
 	/**
 	 * agy loaded the resumed session but cannot prompt it (`trajectory not found`): drop the pointer, open a new session
-	 * on the same child and send the same prompt once more. A failure there ends the turn as error, an abort as aborted.
+	 * on the same child and send the same prompt once more, behind the rotation context. A failure there ends the turn as
+	 * error, an abort as aborted.
 	 */
 	async #reopenLostTrajectory(client: AgyAcpClient, turn: Switch.PendingTurn, prompt: Array<Record<string, unknown>>) {
 		const { log, originKey: origin } = this.#options;
-		log?.warn("agy.acp.trajectory_reset", { origin, sessionId: this.#sessionId });
+		const lost = this.#sessionId ?? "";
+		log?.warn("agy.acp.trajectory_reset", { origin, sessionId: lost });
 		this.#dropSession(false);
 		this.#resumedCurrent = false;
 		// Same child, new session: the lost session's open tools can never complete, and their keepalive
@@ -833,9 +901,20 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			if (this.#turn === turn) this.#finish(turn, { opRef: turn.opRef, status: "error", text: "", error });
 			return;
 		}
+		this.#noteSessionLoss(lost, true);
 		if (this.#turn !== turn || this.#client !== client) return;
-		if (!turn.abortRequested) return this.#request(client, turn, prompt);
-		this.#abortTurn(turn);
+		if (turn.abortRequested) return this.#abortTurn(turn);
+		const [head, ...images] = prompt;
+		const text = String(head?.text);
+		if (!text.trimStart().startsWith("/")) this.#settleOwedContext();
+		turn.sentLegText = this.#behindContext(turn.sentLegText ?? turn.originalPrompt);
+		this.#request(client, turn, [{ ...head, text: this.#behindContext(text) }, ...images]);
+	}
+
+	/** `text` behind the rotation context; a command has to stay first. */
+	#behindContext(text: string): string {
+		if (text.trimStart().startsWith("/")) return text;
+		return Quota.prependRotationContext(text, this.#options.rotationContext?.() ?? null);
 	}
 
 	#usageDbPath(): string | undefined {

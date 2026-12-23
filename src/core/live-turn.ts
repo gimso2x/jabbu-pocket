@@ -49,16 +49,26 @@ interface RunningTool {
 const tail = (text: string, chars: number): string => redact(text).slice(-chars).replace(CUT_LOW_HALF, "");
 const head = (text: string, chars: number): string => redact(text).slice(0, chars).replace(CUT_HIGH_HALF, "");
 
+/** `JSON.stringify` replacer: masks every string value and object key. */
+function redactStrings(_key: string, value: unknown): unknown {
+	if (typeof value === "string") return redact(value);
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+	// Rebuilt only when a key needs masking, so an ordinary object (and a cycle through it) is serialized as is.
+	if (Object.keys(value).every((key) => redact(key) === key)) return value;
+	return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), item]));
+}
+
 /**
  * A tool call's one-line summary: omp's `intent` (it strips `i` out of the args it executes and sends it beside them),
  * else an `i` still in the args, else the args as one JSON line, masked whole before it is cut (a cut first could
- * leave a secret's head too short to match).
+ * leave a secret's head too short to match). Strings are masked before serializing too: an escaped line break ends in
+ * a letter, which hides the left edge of a key that follows it.
  */
 function summaryOf(args: unknown, intent?: unknown): string {
 	if (typeof intent === "string" && intent.trim() !== "") return intent;
 	if (typeof args === "object" && args !== null && "i" in args && typeof args.i === "string") return args.i;
 	if (args === undefined) return "";
-	return head((JSON.stringify(args) ?? "").replace(/\s+/g, " "), SUMMARY_CHARS);
+	return head((JSON.stringify(args, redactStrings) ?? "").replace(/\s+/g, " "), SUMMARY_CHARS);
 }
 
 /** `partialResult` as text: its `content[].text` parts joined, or the value itself when it is a string. */
