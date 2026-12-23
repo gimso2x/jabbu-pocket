@@ -1860,7 +1860,8 @@ export class OriginMailbox {
 	 * A monitor fire starts a fresh session unless a turn runs: a monitor's directive keeps its state in files and
 	 * script output, so paying the session's whole context again is waste. Same mechanism as `#newEpoch` minus the
 	 * answer: an idle child is stopped, so the next dispatch opens the bumped epoch's empty session. Resolves false when
-	 * a turn runs (the fire queues/steers in the current session) or the origin has no row yet (epoch 1 is fresh anyway).
+	 * a turn runs (the fire queues/steers in the current session), rows wait that the bump would discard (until the
+	 * oldest is over an hour old) or the origin has no row yet (epoch 1 is fresh anyway).
 	 */
 	newEpochIfIdle(): Promise<boolean> {
 		return this.#serial(async () => {
@@ -1868,6 +1869,9 @@ export class OriginMailbox {
 			const { store, originKey } = this.#deps;
 			const origin = store.getOrigin(originKey);
 			if (!origin) return false;
+			// `newEpoch` discards waiting rows: they get an hour to go out, then a hold that never lifts stops counting.
+			const oldest = store.listInbound({ originKey, state: "pending" })[0];
+			if (oldest !== undefined && this.#deps.clock.now() - oldest.createdAt <= 60 * 60_000) return false;
 			if (this.#driver) await this.#stopDriver();
 			const epoch = origin.epoch + 1;
 			store.newEpoch(originKey, this.#deps.sessionDirFor(originKey, epoch));
