@@ -233,6 +233,8 @@ export function resolveUncertain(
 		log.info("queue_uncertain_closed", { origin: originKey, id: picked.platformMessageId, number: Number(number) });
 		return `🚫 전달 불확실 ${number}번을 다시 보내지 않고 닫았습니다: ${shown}`;
 	}
+	// The exemption first: a row that is pending without it could be cancelled by the `!stop` it was retried after.
+	host.exemptFromCancel(picked.platformMessageId, opRef.slice(opRef.indexOf(":") + 1));
 	store.retryUncertain(picked.platformMessageId);
 	host.requestRedrain();
 	log.info("queue_uncertain_retried", { origin: originKey, id: picked.platformMessageId, number: Number(number) });

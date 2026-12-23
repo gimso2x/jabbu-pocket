@@ -62,19 +62,21 @@ export function sentAfterOf(
 /**
  * Pending rows a late-read `!stop` cancels: by send time across all pending when the stop's send time is known
  * (a row sent before the stop but recorded after it — a slow attachment download, a drain-held row — still counts),
- * else the rows recorded before the stop.
+ * else the rows recorded before the stop. A row a later `!queue retry` asked for again is not one of them.
  */
 function earlierPendingIds(
 	sentAt: MailboxDeps["sentAt"],
 	pendingIds: readonly string[],
 	stopId: string,
 	createdAtOf?: (platformMessageId: string) => number | undefined,
+	watermark?: CancelWatermark,
 ): Set<string> {
 	if (sentAt?.(stopId) === undefined) {
 		return new Set(pendingIds.slice(0, Math.max(pendingIds.indexOf(stopId), 0)));
 	}
 	const sentAfterStop = sentAfterOf(sentAt, stopId, createdAtOf);
-	return new Set(pendingIds.filter((id) => id !== stopId && !sentAfterStop(id)));
+	const retriedLater = retriedAfter(watermark, sentAfterStop);
+	return new Set(pendingIds.filter((id) => id !== stopId && !sentAfterStop(id) && !retriedLater(id)));
 }
 
 /** What a late-read `!stop` acts on: the rows sent after it (spared) and the earlier pending ids it cancels. */
@@ -83,10 +85,11 @@ export function stopScopeOf(
 	pendingIds: readonly string[],
 	stopId: string,
 	createdAtOf?: (platformMessageId: string) => number | undefined,
+	watermark?: CancelWatermark,
 ): { sentAfterStop: (platformMessageId: string) => boolean; earlier: Set<string> } {
 	return {
 		sentAfterStop: sentAfterOf(sentAt, stopId, createdAtOf),
-		earlier: earlierPendingIds(sentAt, pendingIds, stopId, createdAtOf),
+		earlier: earlierPendingIds(sentAt, pendingIds, stopId, createdAtOf, watermark),
 	};
 }
 
@@ -135,10 +138,13 @@ export function lateNewScope(
 	const createdAtOf = (id: string): number | undefined => deps.store.getInbound(id)?.createdAt;
 	const sentAfterNew = sentAfterOf(deps.sentAt, row.platformMessageId, createdAtOf);
 	const pending = deps.store.listInbound({ originKey: deps.originKey, state: "pending" });
+	const retriedLater = retriedAfter(readCancelWatermark(deps.store, deps.originKey), sentAfterNew);
 	return {
 		turnLater: turnRootId !== undefined && sentAfterNew(turnRootId),
 		keep: new Set(
-			pending.map((p) => p.platformMessageId).filter((id) => id !== row.platformMessageId && sentAfterNew(id)),
+			pending
+				.map((p) => p.platformMessageId)
+				.filter((id) => id !== row.platformMessageId && (sentAfterNew(id) || retriedLater(id))),
 		),
 	};
 }
@@ -166,10 +172,21 @@ export function newEpochKeeping(deps: MailboxDeps, sessionDir: string, opRef: st
 	store.rotateEpochKeepPending(originKey, sessionDir);
 }
 
-/** Durable pre-admission cancellation watermark recorded by `!stop` / `!new` (`slack_cursors`). */
+/** One row the watermark does not cancel although it was sent before it. */
+interface CancelExemption {
+	id: string;
+	/** The `!queue retry` that asked for the row again; absent: the `!stop` itself spared a row the freeze held. */
+	retryId?: string;
+}
+
+/**
+ * Durable pre-admission cancellation watermark recorded by `!stop` / `!new` (`slack_cursors`). `id` and `opRef` are
+ * empty when only a `!queue retry` was recorded so far: such a record cancels nothing.
+ */
 export interface CancelWatermark {
 	id: string;
 	opRef: string;
+	exempt?: CancelExemption[];
 }
 
 /** Ledger cursor key holding an origin's latest monotonic `!stop` / `!new` cancellation watermark. */
@@ -190,35 +207,87 @@ export function readCancelWatermark(
 	try {
 		const parsed: unknown = JSON.parse(raw);
 		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-		const { id, opRef } = parsed as Record<string, unknown>;
-		if (typeof id !== "string" || id === "" || typeof opRef !== "string" || opRef === "") return undefined;
-		return { id, opRef };
+		const { id, opRef, exempt: stored } = parsed as Record<string, unknown>;
+		const exempt = exemptionsOf(stored);
+		if (typeof id !== "string" || typeof opRef !== "string") return undefined;
+		if ((id === "" || opRef === "") && exempt.length === 0) return undefined;
+		return { id, opRef, ...(exempt.length === 0 ? {} : { exempt }) };
 	} catch {
 		return undefined;
 	}
 }
 
+function exemptionsOf(stored: unknown): CancelExemption[] {
+	if (!Array.isArray(stored)) return [];
+	return stored.flatMap((entry: unknown): CancelExemption[] => {
+		if (typeof entry !== "object" || entry === null) return [];
+		const { id, retryId } = entry as Record<string, unknown>;
+		if (typeof id !== "string" || id === "") return [];
+		return [{ id, ...(typeof retryId === "string" ? { retryId } : {}) }];
+	});
+}
+
+/** Whether a row was asked for again (`!queue retry`) after the cancel command `sentAfterCancel` compares with. */
+function retriedAfter(
+	watermark: CancelWatermark | undefined,
+	sentAfterCancel: (platformMessageId: string) => boolean,
+): (platformMessageId: string) => boolean {
+	const ids = new Set(
+		(watermark?.exempt ?? [])
+			.filter(({ retryId }) => retryId !== undefined && sentAfterCancel(retryId))
+			.map(({ id }) => id),
+	);
+	return (id) => ids.has(id);
+}
+
+const LIVE_STATES: ReadonlySet<string> = new Set(["pending", "sending", "uncertain", "dispatched"]);
+
+/** `!queue retry` (`retryId`) asked for `id` again: no cancel sent before the retry touches that row any more. */
+export function exemptRetried(
+	deps: Pick<MailboxDeps, "store" | "originKey">,
+	id: string,
+	retryId: string,
+	current: CancelWatermark | undefined,
+): CancelWatermark {
+	const { store, originKey } = deps;
+	const others = (current?.exempt ?? []).filter(
+		(entry) => entry.id !== id && LIVE_STATES.has(store.getInbound(entry.id)?.state ?? ""),
+	);
+	const next = { id: current?.id ?? "", opRef: current?.opRef ?? "", exempt: [...others, { id, retryId }] };
+	store.setCursor(cancelWatermarkKey(originKey), JSON.stringify(next));
+	return next;
+}
+
 /**
  * Persists `(cancelId, opRef)` when it has a platform send time and strictly advances past any existing watermark,
  * so a backfilled older `!stop`/`!new` never regresses a newer boundary and live-only commands never block future turns.
+ * An advance keeps only the exemptions that outrank it: rows retried after it, and `spared` (the rows it leaves alone).
  */
 export function recordCancelWatermark(
 	deps: Pick<MailboxDeps, "store" | "originKey" | "sentAt">,
 	cancelId: string,
 	opRef: string,
 	current?: CancelWatermark,
+	spared: readonly string[] = [],
 ): CancelWatermark | undefined {
 	if (!hasPlatformSendTime(deps.sentAt, cancelId)) return current;
 	const prev = current ?? readCancelWatermark(deps.store, deps.originKey);
-	if (prev !== undefined && !sentAfterOf(deps.sentAt, prev.id)(cancelId)) return prev;
-	const next: CancelWatermark = { id: cancelId, opRef };
+	if (prev !== undefined && prev.id !== "" && !sentAfterOf(deps.sentAt, prev.id)(cancelId)) return prev;
+	const sentAfterCancel = sentAfterOf(deps.sentAt, cancelId, (id) => deps.store.getInbound(id)?.createdAt);
+	const retriedLater = retriedAfter(prev, sentAfterCancel);
+	const exempt = [
+		...(prev?.exempt ?? []).filter(({ id }) => retriedLater(id)),
+		...spared.filter((id) => !retriedLater(id)).map((id) => ({ id })),
+	];
+	const next: CancelWatermark = { id: cancelId, opRef, ...(exempt.length === 0 ? {} : { exempt }) };
 	deps.store.setCursor(cancelWatermarkKey(deps.originKey), JSON.stringify(next));
 	return next;
 }
 
 /**
  * True when `platformMessageId` carries a platform send time and was NOT sent strictly after `watermark.id`.
- * Live-only rows without platform send times (`lane:`, `w_`, `slash:`, `monitor:`, `inject`) are never dropped.
+ * Live-only rows without platform send times (`lane:`, `w_`, `slash:`, `monitor:`, `inject`) are never dropped, nor is
+ * an exempt row or its `cut-` resume after a restart.
  */
 export function isCancelledByWatermark(
 	sentAt: MailboxDeps["sentAt"],
@@ -227,6 +296,8 @@ export function isCancelledByWatermark(
 ): boolean {
 	if (watermark === undefined || platformMessageId === watermark.id) return false;
 	if (!hasPlatformSendTime(sentAt, watermark.id) || !hasPlatformSendTime(sentAt, platformMessageId)) return false;
+	const original = platformMessageId.replace(/^cut-/, "");
+	if (watermark.exempt?.some(({ id }) => id === original)) return false;
 	return !sentAfterOf(sentAt, watermark.id)(platformMessageId);
 }
 

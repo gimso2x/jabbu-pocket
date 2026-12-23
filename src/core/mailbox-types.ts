@@ -555,6 +555,8 @@ export interface MailboxHost {
 	frozenHold(row: InboundRow): boolean;
 	/** `/queue retry`: the command's end runs a drain so the row it made pending goes out. */
 	requestRedrain(): void;
+	/** `/queue retry` (`retryId`): an earlier `!stop`/`!new` no longer cancels the row `id`. */
+	exemptFromCancel(id: string, retryId: string): void;
 	noteModelApplied?(model: string): void; // `!model <x>` applied this model (the `setModel` return)
 	/** Reason queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason(): string | undefined;

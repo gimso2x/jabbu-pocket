@@ -101,6 +101,7 @@ import {
 import {
 	abortForStop,
 	type CancelWatermark,
+	exemptRetried,
 	isCancelledByWatermark,
 	isExemptFromCancelWatermark,
 	lateNewScope,
@@ -279,6 +280,9 @@ export class OriginMailbox {
 			frozenHold: (row) => this.#frozenHold(row),
 			requestRedrain: () => {
 				this.#redrain = true;
+			},
+			exemptFromCancel: (id, retryId) => {
+				this.#cancelWatermark = exemptRetried(deps, id, retryId, this.#getCancelWatermark());
 			},
 			noteModelApplied: (model) => (this.#appliedModel = model),
 			quotaHoldReason: () => this.#holdReason(),
@@ -1925,8 +1929,8 @@ export class OriginMailbox {
 		return this.#cancelWatermark ?? undefined;
 	}
 
-	#noteCancelWatermark(cancelId: string, opRef: string): void {
-		const next = recordCancelWatermark(this.#deps, cancelId, opRef, this.#getCancelWatermark());
+	#noteCancelWatermark(cancelId: string, opRef: string, spared: readonly string[] = []): void {
+		const next = recordCancelWatermark(this.#deps, cancelId, opRef, this.#getCancelWatermark(), spared);
 		if (next !== undefined) this.#cancelWatermark = next;
 	}
 
@@ -1952,8 +1956,17 @@ export class OriginMailbox {
 		// A stop read late (backfill after a reconnect) acts only on what was sent before it.
 		// Rows with no send time (web, lane steer, slash) fall back to ingest time — never the stop's own time.
 		const createdAtOf = (id: string): number | undefined => store.getInbound(id)?.createdAt;
-		const pendingIds = store.listInbound({ originKey, state: "pending" }).map((pending) => pending.platformMessageId);
-		const { sentAfterStop, earlier } = stopScopeOf(sentAt, pendingIds, row.platformMessageId, createdAtOf);
+		const pending = store.listInbound({ originKey, state: "pending" });
+		const pendingIds = pending.map((waiting) => waiting.platformMessageId);
+		const { sentAfterStop, earlier } = stopScopeOf(
+			sentAt,
+			pendingIds,
+			row.platformMessageId,
+			createdAtOf,
+			this.#getCancelWatermark(),
+		);
+		// Work the freeze holds is not this stop's to cancel: it runs once the freeze lifts.
+		const frozen = pending.filter((waiting) => this.#frozenHold(waiting)).map((waiting) => waiting.platformMessageId);
 		const cancelled = commands()
 			.waitingRows(this.#host)
 			.filter((waiting) => earlier.has(waiting.row.platformMessageId));
@@ -1969,7 +1982,7 @@ export class OriginMailbox {
 		const turn = this.#turn;
 		const driver = this.#driver;
 		if (turn === undefined || driver === undefined) {
-			this.#noteCancelWatermark(row.platformMessageId, opRef);
+			this.#noteCancelWatermark(row.platformMessageId, opRef, frozen);
 			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length, recovered });
 			answer(recovered ? OWNER_STOPPED_TEXT : NOTHING_TO_STOP_TEXT);
 			return;
@@ -1979,7 +1992,7 @@ export class OriginMailbox {
 			answer(recovered ? `${CUT_TURN_ENDED_TEXT}${STALE_STOP_TEXT}` : STALE_STOP_TEXT);
 			return;
 		}
-		this.#noteCancelWatermark(row.platformMessageId, opRef);
+		this.#noteCancelWatermark(row.platformMessageId, opRef, frozen);
 		this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, OWNER_STOP_ERROR);
 		const { stopChild, droppedSteers } = await abortForStop(driver, turn, log, originKey);
 		if (droppedSteers > 0) note += ` 아직 모델에 전달되지 않은 끼워넣기 ${droppedSteers}건도 취소했습니다.`;
