@@ -2,6 +2,7 @@ import { gateHandoff } from "../dispatch/tool";
 import type { AcceptanceItem } from "../lane-meta-deps";
 import { frozenMessage } from "../ops/freeze";
 import type { BorrowThreadRequest } from "./borrow-thread";
+import { unmention } from "./chat-text";
 import { LaneInputError } from "./manager-constants";
 import type { LaneManagerDeps } from "./manager-types";
 
@@ -32,7 +33,8 @@ export async function gateLaneBrief(
 		const scanned = [input.title ?? "", input.brief ?? "", ...(input.acceptance ?? []).map((item) => item.text)]
 			.filter((part) => part !== "")
 			.join("\n");
-		const target = input.cwd === undefined || input.cwd.trim() === "" ? "작업 레인" : `작업 레인 (${input.cwd})`;
+		const target =
+			input.cwd === undefined || input.cwd.trim() === "" ? "작업 레인" : `작업 레인 (${unmention(input.cwd)})`;
 		const gate = await gateHandoff(
 			{
 				originKey: parentOrigin ?? input.channel,
@@ -43,7 +45,7 @@ export async function gateLaneBrief(
 								ask({
 									channel: input.channel,
 									summary,
-									detail,
+									detail: detail?.action === undefined ? detail : { ...detail, action: unmention(detail.action) },
 									origin: {
 										originKey: parentOrigin,
 										channel: input.channel,

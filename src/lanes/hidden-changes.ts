@@ -1,4 +1,5 @@
-import { lstatSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 
 /** The one git call `hiddenChanges` needs (`GitRunner` of `verify.ts`, which imports this file). */
@@ -8,7 +9,10 @@ const HIDDEN_PATHS_MAX = 200;
 
 /** What `hiddenChanges` reads of a path on the lane's disk. */
 interface DiskEntry {
-	symlink: boolean;
+	/** The link text of a symlink. */
+	link?: Buffer;
+	/** A regular file: the only other kind whose content may be read (a FIFO or a device never ends). */
+	file: boolean;
 	executable: boolean;
 }
 
@@ -16,24 +20,25 @@ interface DiskEntry {
 const localDiskStat = async (path: string): Promise<DiskEntry | undefined> => {
 	try {
 		const stats = lstatSync(path);
-		return { symlink: stats.isSymbolicLink(), executable: (stats.mode & 0o100) !== 0 };
+		const link = stats.isSymbolicLink() ? readlinkSync(path, { encoding: "buffer" }) : undefined;
+		return { link, file: stats.isFile(), executable: (stats.mode & 0o100) !== 0 };
 	} catch {
 		return undefined;
 	}
 };
 
-/** The git mode a path on disk has: a symlink, or a file with or without its owner's execute bit. */
-function diskMode(entry: DiskEntry, fileMode: boolean): string {
-	if (entry.symlink) return "120000";
-	return fileMode && entry.executable ? "100755" : "100644";
+/** The blob id git gives `content`, in the hash of the repository that `like` (one of its ids) comes from. */
+export function blobId(content: Buffer, like: string): string {
+	const hash = createHash(like.length === 64 ? "sha256" : "sha1");
+	return hash.update(`blob ${content.length}\0`).update(content).digest("hex");
 }
 
 /**
  * Paths whose index flag (`--assume-unchanged`, `--skip-worktree`) hides an edit from `git status`: the file on disk
- * differs from `HEAD`'s in content or in mode (the execute bit, unless `core.fileMode` is off, or a symlink in place
- * of a file: `hash-object` follows a link, so its content alone can match) — a path missing on disk differs only
- * under assume-unchanged; a sparse checkout leaves skip-worktree paths out on purpose. `{ failed }` when git cannot
- * say. Status alone calls such a tree clean.
+ * differs from `HEAD`'s in content or in mode (the execute bit, unless `core.fileMode` is off, or another kind of
+ * file than the index records; a symlink's content is its link text, never what it leads to) — a path missing on
+ * disk differs only under assume-unchanged; a sparse checkout leaves skip-worktree paths out on purpose.
+ * `{ failed }` when git cannot say. Status alone calls such a tree clean.
  */
 export async function hiddenChanges(git: Git, dir: string): Promise<string[] | { failed: string }> {
 	const flagged = await git(["-C", dir, "ls-files", "-v", "-s", "-z"]);
@@ -78,15 +83,25 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 			if (head.code !== 0 || sub.code !== 0 || sub.stdout.trim() !== head.stdout.trim()) changed.push(path);
 			continue;
 		}
+		// `hash-object` follows a link and blocks on a FIFO or a device: only a regular file the index also holds as one.
+		if (stats.link !== undefined) {
+			const recorded = head.stdout.trim();
+			if (mode !== "120000" || head.code !== 0 || blobId(stats.link, recorded) !== recorded) changed.push(path);
+			continue;
+		}
+		if (!stats.file || mode === "120000") {
+			changed.push(path);
+			continue;
+		}
 		const disk = await git(["-C", dir, "hash-object", "--", path]);
 		if (disk.code !== 0 || head.code !== 0 || disk.stdout.trim() !== head.stdout.trim()) {
 			changed.push(path);
 			continue;
 		}
 		fileMode ??= (await git(["-C", dir, "config", "--bool", "core.fileMode"])).stdout.trim() !== "false";
-		// Without `core.fileMode` the disk's execute bit is not read (diskMode says 100644), so the index's is not compared.
+		// Without `core.fileMode` the disk's execute bit is not read (it reads as 100644), so the index's is not compared.
 		const indexMode = !fileMode && mode === "100755" ? "100644" : mode;
-		if (diskMode(stats, fileMode) !== indexMode) changed.push(path);
+		if ((fileMode && stats.executable ? "100755" : "100644") !== indexMode) changed.push(path);
 	}
 	return changed;
 }

@@ -6,6 +6,7 @@ import { messageOf, parseSessionLine, SESSION_TAIL_MAX_BYTES } from "../omp/sess
 import { scanLinesBackward } from "../omp/tail-scan";
 import { stripToolCallMarkup } from "../omp/tool-markup";
 import type { LaneRow } from "../store/lane-rows";
+import { chatText, quotedText } from "./chat-text";
 import { clipOwnerWords } from "./owner-alerts";
 
 /** Events in `lane.history` that count as an explicit report/status transition during the turn. */
@@ -63,8 +64,8 @@ export function laneReportedSince(lane: LaneRow, startedAt: number): boolean {
 
 /** Formats the thread fallback notice when an active lane turn ends quietly without reporting (`#468`). */
 export function buildUnreportedTurnNotice(lane: Pick<LaneRow, "title">, utterance: string | undefined): string {
-	const title = clipOwnerWords(lane.title, 60) || "작업";
-	const clipped = utterance === undefined ? "" : clipOwnerWords(utterance, 280);
+	const title = quotedText(clipOwnerWords(lane.title, 60) || "작업");
+	const clipped = utterance === undefined ? "" : chatText(clipOwnerWords(utterance, 280));
 	if (clipped !== "") {
 		return `💬 「${title}」 턴이 상태 보고 없이 끝났습니다.\n마지막 발언: ${clipped}`;
 	}

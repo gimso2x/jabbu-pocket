@@ -4,6 +4,7 @@ import { redact } from "../redact";
 import type { LaneLand } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import type { LaneCardView } from "./card";
+import { unmention } from "./chat-text";
 import type { LandResult } from "./land";
 import type { ProgressArchiveResult } from "./lane-artifacts";
 import type { LaneManagerDeps } from "./manager-types";
@@ -163,7 +164,7 @@ export class PrLandHost {
 				else if (this.#warned.get(name) !== outcome.warn) {
 					this.#warned.set(name, outcome.warn);
 					log.warn("lane_pr_land_read_failed", { lane: name, reason: outcome.warn });
-					await this.#ctx.post(lane, `⚠️ PR 반영 읽기 실패 · ${outcome.warn}`);
+					await this.#ctx.post(lane, `⚠️ PR 반영 읽기 실패 · ${unmention(outcome.warn)}`);
 				}
 				return "⏳ PR의 CI를 기다리는 중입니다.";
 			}
@@ -219,7 +220,7 @@ export class PrLandHost {
 				reason: `${reason} — 레인이 같은 브랜치 \`${branch}\`를 고칩니다.`,
 			});
 		}
-		await this.#ctx.post(working, notice);
+		await this.#ctx.post(working, unmention(notice));
 		if (frozen?.() !== undefined) {
 			log.warn("lane_send_held_frozen", { lane: name });
 			return `🔄 ${reason}. 동결 중이라 레인에 안내를 보내지 않았습니다 — 동결이 풀린 뒤 이 스레드에 지시하세요.`;
@@ -237,7 +238,7 @@ export class PrLandHost {
 			);
 			await this.#ctx.post(
 				working,
-				`⚠️ ${held} — 레인이 working으로 돌아갔지만 지시를 받지 못했습니다. 이 스레드에 직접 지시하세요.`,
+				`⚠️ ${unmention(held)} — 레인이 working으로 돌아갔지만 지시를 받지 못했습니다. 이 스레드에 직접 지시하세요.`,
 			);
 			log.warn("lane_pr_land_rework_send_failed", { lane: name, reason });
 			return `🔄 ${reason}. ⚠️ rework 안내를 레인에 보내지 못했습니다 — 레인이 지시를 받지 못했으니 이 스레드에 직접 지시하세요.`;

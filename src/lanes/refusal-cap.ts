@@ -1,3 +1,4 @@
+import { codeText } from "./chat-text";
 import type { IntegrityRefusal } from "./integrity";
 
 /** How many refusals one verdict reports (a claim is judged again after its remedies are applied). */
@@ -47,7 +48,7 @@ export function capRefusals(list: readonly IntegrityRefusal[]): IntegrityRefusal
 
 /** The card lines of an already capped list; a list at the cap says the rest may have been left out. */
 export function refusalCardLines(refusals: readonly IntegrityRefusal[]): string[] {
-	const lines = refusals.map((r) => `- ${r.category}: ${r.excerpt}`);
+	const lines = refusals.map((r) => `- ${r.category}: ${codeText(r.excerpt)}`);
 	if (refusals.length >= MAX_REFUSALS) {
 		lines.push(`(${MAX_REFUSALS}건 상한으로 나머지가 생략됐을 수 있음 — 분류마다 한 건씩은 남김)`);
 	}

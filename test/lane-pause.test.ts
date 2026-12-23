@@ -18,6 +18,7 @@ import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
 import { collectGates, LANE_STUCK_MS, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { redact } from "../src/redact";
+import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import type { InboundRow } from "../src/store/db-rows";
 import type { LaneRow } from "../src/store/lane-rows";
 import {
@@ -152,7 +153,7 @@ describe("lane-pause", () => {
 			});
 
 			test("an injection-warning line above the header is not the owner's words", () => {
-				const warned = `⚠️ 아래 자료에 지시처럼 보이는 문장이 있습니다.\n${quote}\n멈춰`;
+				const warned = `${INJECTION_WARNING_HEAD} 1곳 있다.\n${quote}\n멈춰`;
 				expect(classifyLaneControl(warned)).toBe("pause");
 			});
 

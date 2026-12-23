@@ -1,6 +1,7 @@
 import { cutCodePointSafe } from "../channel/text";
 import { classifyFailure, formatResetHint } from "../core/failure-kind";
 import { redact } from "../redact";
+import { chatText, quotedText } from "./chat-text";
 
 export type LaneAlertKind = "stall" | "turn_failures" | "provider_limit";
 
@@ -73,13 +74,13 @@ export interface LaneOwnerAlertInput {
  * failure counters (`#448`).
  */
 export function formatLaneOwnerAlert(input: LaneOwnerAlertInput): string {
-	const title = clipOwnerWords(input.title, 60) || "작업";
+	const title = quotedText(clipOwnerWords(input.title, 60) || "작업");
 	if (input.kind === "stall") {
 		const mins = input.silentMinutes !== undefined ? `${Math.max(1, input.silentMinutes)}분째 ` : "";
 		return `⏳ 「${title}」 작업이 ${mins}응답이 멈춰 있습니다. 계속 기다리거나 아래 버튼으로 중단할 수 있습니다.`;
 	}
 	if (input.kind === "turn_failures") {
-		const summary = ownerFailureSummary(input.detail ?? "");
+		const summary = chatText(ownerFailureSummary(input.detail ?? ""));
 		return `🚨 「${title}」 작업이 반복해서 실패해 멈춤 확인이 필요합니다(${summary}). 스레드를 확인하거나 아래 버튼으로 중단해 주세요.`;
 	}
 	const info = classifyFailure(input.detail ?? "");
