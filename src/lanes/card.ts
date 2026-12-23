@@ -452,7 +452,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	if (land?.state === "discarded") {
 		return card(`🗑 폐기 · ${laneTitle}`, [
 			`worktree와 브랜치 \`${meta.branch ?? "?"}\`를 지웠습니다. 머지하지 않았습니다.`,
-			`커밋 \`${sha}\`는 \`git -C ${meta.repo ?? "<repo>"} branch <이름> ${sha}\`로 되살릴 수 있습니다(reflog에 남아 있는 동안).`,
+			`커밋 \`${sha}\`는 \`git -C ${meta.repo ?? "<repo>"} branch <이름> ${sha}\`로 되살릴 수 있습니다(git gc가 정리하기 전까지 객체로 남아 있습니다).`,
 			...(meta.pr?.url === undefined ? [] : [`PR ${meta.pr.url}은 그대로입니다.`]),
 		]);
 	}
