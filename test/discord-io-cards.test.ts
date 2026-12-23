@@ -80,3 +80,17 @@ describe("repeat 확장 검사", () => {
 	});
 });
 
+describe("중첩 Card의 imageUrl", () => {
+	const nested = (imageUrl: string | null) => check({ c: card(["n"]), n: el("Card", { title: "sub", imageUrl }) });
+
+	test("null은 이미지가 없는 것으로 받는다", () => {
+		expect(issuesOf(nested(null))).toEqual([]);
+	});
+
+	test("실제 주소는 거부한다", () => {
+		expect(issuesOf(nested("https://example.com/a.png"))).toEqual([
+			'element "n": imageUrl is only supported on the root Card',
+		]);
+	});
+});
+

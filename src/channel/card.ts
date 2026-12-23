@@ -360,7 +360,7 @@ function nestedCardImageIssues(spec: Record<string, unknown>): string[] {
 	return Object.entries(spec.elements)
 		.filter(
 			([id, el]) =>
-				id !== spec.root && isRecord(el) && el.type === "Card" && isRecord(el.props) && el.props.imageUrl !== undefined,
+				id !== spec.root && isRecord(el) && el.type === "Card" && isRecord(el.props) && el.props.imageUrl != null,
 		)
 		.map(([id]) => `element "${id}": imageUrl is only supported on the root Card`);
 }
