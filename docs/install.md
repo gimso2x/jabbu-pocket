@@ -167,7 +167,7 @@ chmod 600 ~/.jabbu/secrets/*
 
 - `statePath`: `~/` 또는 절대 파일 경로(기본 `<homeDir>/agy-quota-state.json`). 차단 상태 JSON을 외부 스크립트와 공유할 수 있습니다.
 - `autoResumeMidTurn`: 불리언(기본 `false`). 켜면 도구 실행 뒤 429 한도 시, 읽기·로컬 편집 도구와 읽기 전용 셸 명령(허용 목록: `cat`·`ls`·`head`·`tail`·`wc`·`grep`·`rg`·`find`·`sort`·`git status|log|diff|show|grep` 등을 `|`·`&&`로 이은 것)만 쓴 턴에 한해 다음 계정으로 1회 자동 이어합니다. 그 밖의 명령(네트워크·빌드·시험 포함), 파일로 가는 리다이렉트, 명령 치환이 있으면 이어하지 않고 안내를 올립니다. reload.
-- `fallbackModel`: omp 모델 id `provider/id`. 모든 계정이 막혀 턴을 시작할 수 없으면 그 턴을 같은 대화의 omp 세션(그 모델, 호스트 도구 없이)으로 돌리고 답 끝에 `-# agy 계정이 모두 한도라 <모델>으로 답함`을 붙입니다. 계정이 하나라도 풀리면 다음 턴(새 대화 드라이버)부터 agy로 돌아갑니다.
+- `fallbackModel`: omp 모델 id `provider/id`. 모든 계정이 막혀 턴을 시작할 수 없으면 그 턴을 같은 대화의 omp 세션(그 모델, 호스트 도구 없이, 기본 호스팅 오버레이 적용)으로 돌리고 답 끝에 `-# agy 계정이 모두 한도라 <모델>으로 답함`을 붙입니다. 계정이 하나라도 풀리면 다음 턴(새 대화 드라이버)부터 agy로 돌아갑니다.
 
 #### `idleKeepResident`
 
