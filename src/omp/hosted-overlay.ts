@@ -1,9 +1,11 @@
-// The overlay every hosted omp child gets first (`--config`, ahead of the owner's own overlay): `lsp.shared: false`.
+// The overlay every hosted omp child gets first (`--config`, ahead of the owner's own overlay): `lsp.shared: false`,
+// `mcp.shared: false`, and `tools.textToolCalls: false`.
 import { join } from "node:path";
 
 /**
  * Absolute path of `hosted-overlay.yml`, next to this module. `--config` overlays merge in argv order, so the owner's
- * overlay passed after this one still wins (a `lsp.shared: true` there re-enables the shared daemon).
+ * overlay passed after this one still wins (a `lsp.shared: true` or `mcp.shared: true` there re-enables the shared
+ * daemon).
  */
 export function hostedOmpOverlayPath(): string {
 	return join(import.meta.dir, "hosted-overlay.yml");

@@ -728,7 +728,8 @@ describe("lane-review", () => {
 			expect(seen[0]?.configMode).toBe(0o600);
 			expect(seen[0]?.config).toMatchObject({
 				disabledProviders: [...REVIEW_DISABLED_DISCOVERY],
-				mcp: { enableProjectConfig: false },
+				mcp: { enableProjectConfig: false, shared: false },
+				lsp: { shared: false },
 				autolearn: { enabled: false },
 				memory: { backend: "off" },
 				async: { printWake: false },
@@ -842,6 +843,10 @@ describe("lane-review", () => {
 			expect(REVIEW_OVERLAY_YAML).toContain("modelFallback: false");
 			expect(ISOLATION_OVERLAY_YAML).not.toContain("modelFallback");
 			expect(Bun.YAML.parse(ISOLATION_OVERLAY_YAML)).not.toHaveProperty("retry");
+			expect(Bun.YAML.parse(ISOLATION_OVERLAY_YAML)).toMatchObject({
+				mcp: { enableProjectConfig: false, shared: false },
+				lsp: { shared: false },
+			});
 			expect(REVIEW_OVERLAY_YAML.startsWith(ISOLATION_OVERLAY_YAML)).toBe(true);
 		});
 	});

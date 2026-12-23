@@ -64,6 +64,7 @@ export const ISOLATION_OVERLAY_YAML = [
 	...REVIEW_DISABLED_DISCOVERY.map((id) => `  - ${id}`),
 	"mcp:",
 	"  enableProjectConfig: false",
+	"  shared: false",
 	"lsp:", // no shared LSP daemon: a lane run's LSP state must not outlive it (omp defaults lsp.shared to true)
 	"  shared: false",
 	"autolearn:",
