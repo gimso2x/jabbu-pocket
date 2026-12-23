@@ -36,7 +36,9 @@ export const QUIET_UPDATES: Record<string, true> = {
 };
 
 const RESET_PHRASE = /Resets in ([0-9hms.\s]+)/i;
-const RESET_PART = /([\d.]+)\s*([hms])/gi;
+// The unit is optional so that every digit run is consumed where it starts: requiring it rescans a long unitless run
+// from each of its digits, which is quadratic on the main thread.
+const RESET_PART = /([\d.]+)(?:\s*([hms]))?/gi;
 
 /** Parses agy's `Resets in 2h30m` phrase into ms plus safety buffer (falls back to 60 min + buffer). */
 export function parseResetDurationMs(detail: string): number {
