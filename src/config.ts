@@ -21,7 +21,7 @@ import {
 	dispatchPoolOf,
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
-import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
+import { type MorningBriefConfig, morningBriefNeverFires, morningBriefOf } from "./config-morning-brief";
 import { type PeerBotConfig, parsePeerBots } from "./config-peer-bots";
 import { type PresetConfig, presetsOf } from "./config-presets";
 import { costCapOf, type QuotaGateConfig, quotaGateOf, type TurnTimeoutsConfig, turnTimeoutsOf } from "./config-quota";
@@ -725,6 +725,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const turnTimeouts = turnTimeoutsOf(configPath, root.turnTimeouts);
 	const quotaGate = quotaGateOf(configPath, root.quotaGate);
 	const morningBrief = morningBriefOf(configPath, root.morningBrief);
+	if (morningBrief !== undefined && morningBriefNeverFires(morningBrief, timezoneRaw ?? hostTimezone()))
+		warnings.push({ field: "morningBrief.cron", reason: "never_fires" });
 	const council = councilOf(configPath, root.council);
 
 	const lanes = root.lanes;

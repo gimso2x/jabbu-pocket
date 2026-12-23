@@ -1,7 +1,7 @@
 // 아침 브리핑 설정(`config.morningBrief`)과 `--since` 기간 문자열 검증기.
 
 import { definedOnly, invalid, recordAt, rejectUnknownKeys } from "./config-validate";
-import { CronError, parseCron } from "./cron";
+import { CronError, nextFire, parseCron } from "./cron";
 
 /** 기본 발송 시각: 매일 09:00(설정 시간대). */
 export const DEFAULT_MORNING_BRIEF_CRON = "0 9 * * *";
@@ -50,4 +50,9 @@ export function morningBriefOf(configPath: string, value: unknown): MorningBrief
 		invalid(configPath, "morningBrief.channel");
 	}
 	return { cron, ...definedOnly({ since, channel }) };
+}
+
+/** 문법은 맞지만 오지 않는 날짜(`0 0 30 2 *`)인지. 봇은 떠야 하므로 거부하지 않고 loadConfig가 경고만 남긴다. */
+export function morningBriefNeverFires(brief: MorningBriefConfig, timezone: string): boolean {
+	return nextFire(parseCron(brief.cron), timezone, Date.now()) === undefined;
 }
