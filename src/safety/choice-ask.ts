@@ -1,3 +1,4 @@
+import { shownAnswer, withFiles } from "../core/normalize";
 import type { OmpAskQuestion } from "../omp/driver";
 import {
 	CARD_TEXT_LIMIT,
@@ -5,6 +6,7 @@ import {
 	fitCardWindow,
 	MAX_CARD_BUTTONS,
 	MAX_CHOICE_BUTTONS,
+	NUMBERS_ONLY,
 	optionOf,
 	questionPrefix,
 	recommendSuffix,
@@ -45,8 +47,9 @@ export function askButtons(
 
 export function answerLine(answer: AskAnswer): string {
 	return (
-		[...answer.selectedOptions, ...(answer.customInput === undefined ? [] : [answer.customInput])].join(", ") ||
-		"(빈 답)"
+		[...answer.selectedOptions, ...(answer.customInput === undefined ? [] : [shownAnswer(answer.customInput)])].join(
+			", ",
+		) || "(빈 답)"
 	);
 }
 
@@ -86,8 +89,10 @@ export function askText(
 function multiParts(text: string, labels: readonly string[]): string[] {
 	if (optionOf(labels, text) !== undefined) return [text];
 	const segments = text.split(/\s*,\s*/).filter((part) => part !== "");
-	if (segments.some((part) => optionOf(labels, part) !== undefined)) return segments;
-	return text.split(/\s+/).filter((part) => part !== "");
+	const named = segments.filter((part) => optionOf(labels, part) !== undefined).length;
+	const numbers = NUMBERS_ONLY.test(text);
+	if (named === segments.length || (named > 0 && !numbers)) return segments;
+	return text.split(numbers ? /[\s,]+/ : /\s+/).filter((part) => part !== "");
 }
 
 /** A text answer to one `ask` question: option numbers/labels, else free text (`customInput`); undefined when the reply is blank and answers nothing. */
@@ -129,13 +134,28 @@ export function applyAskEvent(
 	const question = questions[first];
 	if (question === undefined) return;
 	const answer = textAnswer(question, event.text);
-	if (answer !== undefined) answers[first] = answer;
+	const files = event.files ?? [];
+	if (files.length > 0)
+		answers[first] = { selectedOptions: [], ...answer, customInput: withFiles(answer?.customInput ?? "", files) };
+	else if (answer !== undefined) answers[first] = answer;
+}
+
+/** Whether files sent with `reply` go into the `ask` answer: its open question gets free text, or nothing but the files. */
+export function askTakesFiles(
+	questions: readonly OmpAskQuestion[],
+	answers: ReadonlyArray<AskAnswer | undefined>,
+	reply: string,
+): boolean {
+	const question = questions[answers.indexOf(undefined)];
+	if (question === undefined) return false;
+	const answer = textAnswer(question, reply);
+	return answer === undefined || answer.customInput !== undefined;
 }
 
 /**
- * Whether a text reply may answer the `ask` card: a bare number must name an option of the first unanswered
- * question, so a mistyped number is refused and the card stays open instead of becoming free-text `customInput`.
- * Any other text (a label, free text) is left to `textAnswer`.
+ * Whether a text reply may answer the `ask` card: in a reply of bare numbers each must name an option of the first
+ * unanswered question (one number, unless it takes several), so a mistyped number is refused and the card stays open
+ * instead of becoming free-text `customInput`. Any other text (a label, free text) is left to `textAnswer`.
  */
 export function askAcceptsText(
 	questions: readonly OmpAskQuestion[],
@@ -143,14 +163,10 @@ export function askAcceptsText(
 	reply: string,
 ): boolean {
 	const trimmed = reply.trim();
-	if (!/^\d+$/.test(trimmed)) return true;
-	const first = answers.indexOf(undefined);
-	const question = questions[first];
+	if (!NUMBERS_ONLY.test(trimmed)) return true;
+	const question = questions[answers.indexOf(undefined)];
 	if (question === undefined) return false;
-	return (
-		optionOf(
-			question.options.map((option) => option.label),
-			trimmed,
-		) !== undefined
-	);
+	const labels = question.options.map((option) => option.label);
+	const parts = question.multi === true ? multiParts(trimmed, labels) : [trimmed];
+	return parts.every((part) => optionOf(labels, part) !== undefined);
 }

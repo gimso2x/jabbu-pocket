@@ -73,41 +73,48 @@ interface PreflightOptions {
 	onLifecycle?: (event: GatewayLifecycleEvent) => void;
 	/** Wait between preflight retries; tests inject an instant one, production waits on a real timer. */
 	sleepMs?: (ms: number) => Promise<void>;
+	/** Aborted by a stop: the retry wait ends at once and the preflight rejects with the abort reason. */
+	signal?: AbortSignal;
 }
 
-/** Preflight tries this many times before a transient failure fails the start. */
-const PREFLIGHT_ATTEMPTS = 3;
-/** Wait after an ambiguous (5xx/network) preflight failure, doubled on the second retry. */
-const PREFLIGHT_AMBIGUOUS_WAIT_MS = 1_000;
-/** A 429's retry_after is respected, but a parked bucket never stalls the boot longer than this in total: the cap
- * is a cumulative budget, not a per-wait one — capping each wait instead burns all 3 attempts before a bucket with
- * retry_after above ~20 s unparks (see #1427 review comment issuecomment-7504935971). */
-const PREFLIGHT_RATE_LIMIT_WAIT_BUDGET_MS = 60_000;
+/** Wait after the first ambiguous (5xx/network/timeout) preflight failure, doubled per failure up to the cap. */
+const PREFLIGHT_BACKOFF_BASE_MS = 1_000;
+const PREFLIGHT_BACKOFF_MAX_MS = 60_000;
 
-/** The preflight read, retried while the failure is transient: a 429 waits out `retry_after` within the cumulative
- * 60 s budget, a 5xx/network failure waits 1 s, then 2 s. A definitive refusal (4xx: bad token, no access) fails at
- * once — retrying cannot help. */
+/** The preflight read, retried for as long as the failure is transient: a 429 waits out `retry_after`, a
+ * 5xx/network failure backs off. A definitive refusal (4xx: bad token, no access) fails at once — retrying cannot
+ * help. Giving up on a transient one would detach Discord for good while the daemon keeps running. */
 async function getApplicationWithRetry(rest: PreflightRest, options: PreflightOptions): Promise<ApplicationInfo> {
-	const sleep = options.sleepMs ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-	let attempt = 0;
-	let rateLimitWaitedMs = 0;
-	for (;;) {
+	for (let attempt = 0; ; attempt++) {
 		try {
 			return await rest.getCurrentApplication();
 		} catch (err) {
-			attempt += 1;
-			let wait: number | undefined;
-			if (err instanceof DiscordRateLimitedError) {
-				const remaining = PREFLIGHT_RATE_LIMIT_WAIT_BUDGET_MS - rateLimitWaitedMs;
-				if (remaining <= 0) throw err;
-				wait = Math.min(err.retryAfterMs, remaining);
-				rateLimitWaitedMs += wait;
-			} else if (err instanceof DiscordCallError && err.kind === "ambiguous") {
-				wait = PREFLIGHT_AMBIGUOUS_WAIT_MS * attempt;
-			}
-			if (wait === undefined || attempt >= PREFLIGHT_ATTEMPTS) throw err;
-			await sleep(wait);
+			options.signal?.throwIfAborted();
+			let wait: number;
+			if (err instanceof DiscordRateLimitedError) wait = err.retryAfterMs;
+			else if (err instanceof DiscordCallError && err.kind === "ambiguous")
+				wait = Math.min(PREFLIGHT_BACKOFF_MAX_MS, PREFLIGHT_BACKOFF_BASE_MS * 2 ** attempt);
+			else throw err;
+			options.onLifecycle?.({ type: "error", detail: `discord preflight retry in ${wait}ms: ${err.message}` });
+			await pause(wait, options);
+			options.signal?.throwIfAborted();
 		}
+	}
+}
+
+/** One retry wait that a stop cuts short, leaving no timer behind. */
+async function pause(ms: number, { sleepMs, signal }: PreflightOptions): Promise<void> {
+	const { promise, resolve, reject } = Promise.withResolvers<void>();
+	const wake = (): void => resolve();
+	signal?.addEventListener("abort", wake, { once: true });
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	if (sleepMs === undefined) timer = setTimeout(wake, ms);
+	else sleepMs(ms).then(wake, reject);
+	try {
+		await promise;
+	} finally {
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", wake);
 	}
 }
 
