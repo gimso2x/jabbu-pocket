@@ -4,6 +4,7 @@ import { type JabbuConfig, primaryOwnerUserId } from "../config";
 import type { ChatPlatform } from "../core/origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { resolveOriginPreset } from "../core/presets";
+import { COMMAND_OP_REF } from "../core/types";
 import type { CrashPoint } from "../crash";
 import { monitorRefreshButton, verbatimOpRefMonitor } from "../monitors/refresh-button";
 import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
@@ -36,8 +37,11 @@ export function deliverySources(
 			row.opRef.startsWith(PEER_SILENCE_OP_PREFIX) ||
 			row.opRef.startsWith(AMBIGUOUS_NOTICE_OP_PREFIX) ||
 			isSideOpRef(row.opRef);
+		// The preset names the model behind an answer: a command's answer and a council's posts were not written by it.
 		const preset =
-			!keepStatus && finishUntracked ? resolveOriginPreset(store, config.presets, row.originKey) : undefined;
+			!keepStatus && finishUntracked && !COMMAND_OP_REF.test(row.opRef)
+				? resolveOriginPreset(store, config.presets, row.originKey)
+				: undefined;
 		const presetFooter =
 			preset === undefined ? undefined : `프리셋: ${cutMarked(preset.name, 20).replaceAll("_", "_")}`;
 		const refreshMonitor = verbatimOpRefMonitor(row.opRef);

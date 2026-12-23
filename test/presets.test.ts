@@ -690,5 +690,21 @@ describe("preset reply footer", () => {
 		// Interim delivery omits presetFooter
 		store.recordAnswer({ originKey: threadOrigin, opRef: "op-4:interim:0", threadRef, parts: ["중간 답"] });
 		expect(claimOne().presetFooter).toBeUndefined();
+
+		// Only a model turn's answer carries it: a council post is written by the council's own models, a command's
+		// answer by no model.
+		for (const opRef of [
+			"council:c1:m1",
+			"council:run:abc:step1",
+			"council:run:abc:done",
+			"preset:c1:m2",
+			"stop:c1:m3",
+			"failed:c1:m4",
+		]) {
+			store.recordAnswer({ originKey: threadOrigin, opRef, threadRef, parts: ["안내"] });
+			expect({ opRef, footer: claimOne().presetFooter }).toEqual({ opRef, footer: undefined });
+		}
+		store.recordAnswer({ originKey: threadOrigin, opRef: "1a2b3c4d-1:req_1", threadRef, parts: ["턴 답"] });
+		expect(claimOne().presetFooter).toBe("프리셋: my_custom");
 	});
 });
