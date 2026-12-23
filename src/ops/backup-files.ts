@@ -1,5 +1,16 @@
 import { createHash } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, openSync, readSync, rmSync } from "node:fs";
+import {
+	chmodSync,
+	closeSync,
+	constants,
+	copyFileSync,
+	fsyncSync,
+	linkSync,
+	openSync,
+	readSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { errorCode } from "./apply-lock";
 import { BackupError } from "./backup-error";
 
@@ -43,12 +54,30 @@ export function fsyncPath(path: string): void {
 	}
 }
 
+/** Copies `from` to the new file `to` with its mode, on disk when this returns; a failed copy leaves no `to` behind. */
+export function copyDurably(from: string, to: string): void {
+	try {
+		copyFileSync(from, to, constants.COPYFILE_EXCL);
+		chmodSync(to, statSync(from).mode & 0o7777);
+		fsyncPath(to);
+	} catch (error) {
+		if (errorCode(error) !== "EEXIST") rmSync(to, { force: true });
+		throw error;
+	}
+}
+
 /**
- * Hard-links `from` as `to`: both names share one inode on the same filesystem, so the old generation stays
- * reachable under its new name after the live name is replaced.
+ * Hard-links `from` as `to`: both names share one inode, so the old generation stays reachable under its new name
+ * after the live name is replaced. A `to` on another filesystem (`backups/` linked to a second disk) gets a copy,
+ * complete before this returns.
  */
 export function linkFile(from: string, to: string): void {
-	linkSync(from, to);
+	try {
+		linkSync(from, to);
+	} catch (error) {
+		if (errorCode(error) !== "EXDEV") throw error;
+		copyDurably(from, to);
+	}
 }
 
 /**

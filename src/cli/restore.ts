@@ -35,12 +35,12 @@ export async function restoreCommand(args: string[], homeDir: string): Promise<n
 		const { plan } = result;
 		if (!result.applied) {
 			process.stdout.write(
-				`restore plan: replace ${plan.target} with ${plan.source}; current files [${plan.moves.join(", ") || "none"}] move to ${plan.preRestoreDir}. Re-run with --yes to apply.\n`,
+				`restore plan: replace ${escapeControl(plan.target)} with ${escapeControl(plan.source)}; current files [${escapeControl(plan.moves.join(", ")) || "none"}] move to ${escapeControl(plan.preRestoreDir)}. Re-run with --yes to apply.\n`,
 			);
 			return 3;
 		}
 		process.stdout.write(
-			`restore_done source=${plan.source} previous=${plan.moves.length > 0 ? plan.preRestoreDir : "-"}\n`,
+			`restore_done source=${escapeControl(plan.source)} previous=${plan.moves.length > 0 ? escapeControl(plan.preRestoreDir) : "-"}\n`,
 		);
 		return 0;
 	} catch (error) {

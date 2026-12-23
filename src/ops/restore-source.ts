@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { BACKUP_FILE_PATTERN } from "./backup";
 import { RestoreError } from "./restore-verify";
 
@@ -11,7 +11,8 @@ import { RestoreError } from "./restore-verify";
 export function resolveRestoreSource(homeDir: string, source: string): string {
 	const backupsDir = join(homeDir, "backups");
 	let path: string;
-	if (isAbsolute(source)) path = resolve(source);
+	// As given: folding `link/..` as text names another file than the one the kernel opens.
+	if (isAbsolute(source)) path = source;
 	else {
 		const name = source.startsWith("backups/") ? source.slice("backups/".length) : source;
 		if (name !== basename(name) || !BACKUP_FILE_PATTERN.test(name)) {
@@ -40,7 +41,7 @@ export function resolveRestoreSource(homeDir: string, source: string): string {
 	// the main file would silently drop (or half-apply) its newest pages. A symlink is checked at its real path too.
 	let real: string;
 	try {
-		real = realpathSync(path);
+		real = realpathSync.native(path);
 	} catch (error) {
 		throw new RestoreError(
 			"bad_source",
