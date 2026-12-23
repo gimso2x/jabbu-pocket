@@ -1,9 +1,10 @@
 import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import type { ActionButton } from "../channel/port";
-import { escapeMrkdwn, formatElapsed } from "../channel/text";
+import { formatElapsed } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import type { LaneMeta } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { chatText } from "./chat-text";
 import { closedMarkOf, PROGRESS_INTERVAL_MS } from "./manager-constants";
 import { failedChecksOf, pauseButton, resumeButton } from "./manager-text";
 import type { LaneManagerDeps } from "./manager-types";
@@ -14,7 +15,7 @@ const isArchived = (error: unknown): boolean => error instanceof DiscordCallErro
 /** The texts a closed lane's root and status message show once drawn (`syncLane` draws exactly these). */
 export function closedTexts(lane: LaneRow): { root: string; status: string } {
 	const [mark, waiting] = closedMarkOf(lane);
-	const title = escapeMrkdwn(lane.title);
+	const title = chatText(lane.title);
 	return { root: `${mark} ${title}`, status: `${mark} ${title}${waiting === "" ? "" : ` · ${waiting}`}` };
 }
 
@@ -62,9 +63,9 @@ export async function syncLane(
 	// A closed lane is ✅ only once its work is in the base branch (or it never had a branch of its own).
 	const [mark, waiting] = !closed ? ["🔄", ""] : closedMarkOf(lane);
 	// The title and milestone are the model's words: mention syntax in them stays text.
-	const title = escapeMrkdwn(lane.title);
+	const title = chatText(lane.title);
 	const rootText = `${mark} ${title}`;
-	const milestone = lane.meta.milestone === undefined ? "" : `\n↳ ${escapeMrkdwn(lane.meta.milestone)}`;
+	const milestone = lane.meta.milestone === undefined ? "" : `\n↳ ${chatText(lane.meta.milestone)}`;
 	// Paused pins its status (no elapsed clock) and is drawn at the transition, never on the 15-minute tick.
 	const attached = lane.meta.attach !== undefined;
 	const acceptHint =

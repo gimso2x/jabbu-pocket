@@ -1,9 +1,10 @@
 import { type ActionButton, mentionToken } from "../channel/port";
-import { escapeMrkdwn as baseEscapeMrkdwn, cutCodePointSafe } from "../channel/text";
+import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
 import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
+import { chatText, codeText, unmention } from "./chat-text";
 import { REVIEW_BLOCK } from "./land";
 import { type LaneCard, PR_MERGE_LABEL } from "./notify";
 import { evidenceLabel } from "./progress-evidence";
@@ -36,10 +37,6 @@ const REVIEW_NOTES_SHOWN = 600;
 /** Paths outside the lane's scope named on a card (the rest are counted). */
 const SCOPE_SHOWN = 5;
 const EVIDENCE_SHOWN = 5;
-
-/** Worker/model text cannot close or construct a `{{mention:…}}` token, including nested or mixed-case spellings. */
-const neutralizeMentions = (text: string): string => text.replace(/\{\{mention:/gi, "{ {mention:");
-const escapeMrkdwn = (text: string): string => baseEscapeMrkdwn(neutralizeMentions(text));
 
 /** Worker session cost line shown on the Outcome card and in detach summaries. Fixed to 2 decimal places. */
 export function laneCostLine(cost: { usd: number; calls: number }): string {
@@ -138,7 +135,7 @@ function buttonsOf(lane: LaneRow, hold = true): ActionButton[] {
 function buttonNote(lane: LaneRow): string {
 	const external = lane.meta.externalPr;
 	if (external !== undefined) {
-		return `PR 게시 = 승인 카드 → push ${external.pushRemote ?? "<포크>"}/${external.branch} → gh pr create · 보류 = 나중에 결정 · 폐기 = worktree·브랜치 삭제`;
+		return `PR 게시 = 승인 카드 → push ${unmention(external.pushRemote ?? "<포크>")}/${unmention(external.branch)} → gh pr create · 보류 = 나중에 결정 · 폐기 = worktree·브랜치 삭제`;
 	}
 	if ((lane.meta.leftovers ?? []).some((item) => item.blocking)) {
 		return '폐기 = worktree·브랜치 삭제 · 남은 일은 `!reopen <지시>` · 그대로 머지는 "머지해"';
@@ -159,7 +156,7 @@ function undoLine(lane: LaneRow): string {
 
 export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCard {
 	const { meta } = lane;
-	const laneTitle = neutralizeMentions(lane.title);
+	const laneTitle = unmention(lane.title);
 	const base = meta.baseBranch ?? "?";
 	const steps =
 		meta.land?.mode === "pr" ? `${PR_MERGE_STEPS} → worktree 정리` : `ff 머지 → push origin/${base} → worktree 정리`;
@@ -178,7 +175,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	const claimed =
 		meta.claim === undefined
 			? []
-			: [`• ${escapeMrkdwn(clip(redact(meta.claim.summary).replace(/\s+/g, " ").trim(), SUMMARY_MAX))}`];
+			: [`• ${chatText(clip(redact(meta.claim.summary).replace(/\s+/g, " ").trim(), SUMMARY_MAX))}`];
 	const worker = workerLine({
 		tier: meta.tier ?? null,
 		tierReason: meta.tierReason ?? null,
@@ -192,10 +189,10 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 			: [
 					`증거: ${proofs
 						.slice(-EVIDENCE_SHOWN)
-						.map((proof) => escapeMrkdwn(evidenceLabel(proof)))
+						.map((proof) => chatText(evidenceLabel(proof)))
 						.join(", ")}`,
 				];
-	const summary = [...claimed, ...(worker === undefined ? [] : [escapeMrkdwn(worker)]), ...costLine, ...proofLine];
+	const summary = [...claimed, ...(worker === undefined ? [] : [chatText(worker)]), ...costLine, ...proofLine];
 	const checkLine =
 		checks.length === 0
 			? ["재실행 검사 없음 — 봇이 직접 확인한 수락기준이 없습니다."]
@@ -209,13 +206,13 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	const blockingLeft = leftovers.filter((item) => item.blocking).length;
 	const raised = meta.riskRaisedBy;
 	const scopeLines = [
-		...(raised === undefined ? [] : [`⚠️ 보호 구역 변경으로 위험 ${meta.risk}: ${shownHits(raised)}`]),
+		...(raised === undefined ? [] : [`⚠️ 보호 구역 변경으로 위험 ${meta.risk}: ${chatText(shownHits(raised))}`]),
 		...(meta.scopeError !== undefined
-			? [`⚠️ 범위 검사 실패: ${meta.scopeError}`]
+			? [`⚠️ 범위 검사 실패: ${chatText(meta.scopeError)}`]
 			: outside.length === 0
 				? []
 				: [
-						`⚠️ 범위 밖 파일 ${outside.length}개: ${outside.slice(0, SCOPE_SHOWN).join(", ")}${
+						`⚠️ 범위 밖 파일 ${outside.length}개: ${chatText(outside.slice(0, SCOPE_SHOWN).join(", "))}${
 							outside.length > SCOPE_SHOWN ? ` 외 ${outside.length - SCOPE_SHOWN}개` : ""
 						}`,
 					]),
@@ -266,7 +263,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 			? []
 			: [
 					"*막는 남은 일*",
-					...blockingItems.slice(0, BLOCKING_SHOWN).map((item) => `> ${escapeMrkdwn(clip(redact(item.text), 200))}`),
+					...blockingItems.slice(0, BLOCKING_SHOWN).map((item) => `> ${chatText(clip(redact(item.text), 200))}`),
 					...(blockingItems.length > BLOCKING_SHOWN ? [`> 외 ${blockingItems.length - BLOCKING_SHOWN}개`] : []),
 				];
 
@@ -278,7 +275,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 		const pr = meta.pr;
 		// A PR published for an earlier claim (kept across `!reopen`) asks again: `PR 갱신`.
 		const phase = pr === undefined || (pr.state === "published" && pr.sha !== meta.sha) ? "ask" : pr.state;
-		const target = `→ \`${external.repo}:${external.base}\` PR, 본문 \`${external.bodyFile}\``;
+		const target = `→ \`${codeText(external.repo)}:${codeText(external.base)}\` PR, 본문 \`${codeText(external.bodyFile)}\``;
 		const verb = pr?.url === undefined ? "게시" : "갱신";
 		if (phase === "asking") {
 			return card(`📤 PR 승인 대기 · ${laneTitle}`, [
@@ -291,7 +288,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 				`✅ PR 게시됨 · ${laneTitle}`,
 				[
 					`PR: ${pr?.url ?? "?"}`,
-					`브랜치 \`${pr?.remote ?? "?"}\` \`${pr?.branch ?? external.branch}\` ← \`${sha}\``,
+					`브랜치 \`${codeText(pr?.remote ?? "?")}\` \`${codeText(pr?.branch ?? external.branch)}\` ← \`${sha}\``,
 					...summary,
 					"worktree는 리뷰 수정용으로 남겨 둡니다. 고칠 점은 `!reopen <지시>`로 적어 주세요.",
 				],
@@ -303,7 +300,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 				`🚧 PR ${verb} 실패 · ${laneTitle}`,
 				[
 					`PR을 ${verb}하지 못했습니다.${mention(ownerUserId)}`,
-					`사유: ${escapeMrkdwn(redact(pr?.reason ?? "(알 수 없음)"))}`,
+					`사유: ${chatText(redact(pr?.reason ?? "(알 수 없음)"))}`,
 					target,
 					...blockingLines,
 					"원인을 치운 뒤 다시 누르거나, 고칠 점이 있으면 `!reopen <지시>`로 적어 주세요.",
@@ -315,7 +312,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 			return card(
 				`⏸ 보류 · ${laneTitle}`,
 				[
-					...(pr?.reason === undefined ? [] : [`사유: ${escapeMrkdwn(redact(pr.reason))}`]),
+					...(pr?.reason === undefined ? [] : [`사유: ${chatText(redact(pr.reason))}`]),
 					target,
 					...summary,
 					`PR ${verb}을 미뤘습니다. 올리려면 \`PR ${verb}\`, 버리려면 \`폐기\`입니다.`,
@@ -344,13 +341,15 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	const review = meta.review !== undefined && meta.review.sha === meta.sha ? meta.review : undefined;
 	if (view.kind === "ask") {
 		const skipped =
-			view.skipped === undefined || view.skipped.length === 0 ? [] : [`자동 머지 안 함: ${view.skipped.join(" · ")}`];
+			view.skipped === undefined || view.skipped.length === 0
+				? []
+				: [`자동 머지 안 함: ${unmention(view.skipped.join(" · "))}`];
 		// A BLOCK shows what the reviewer found; an inconclusive review's reason is already in the skipped line.
 		const findings =
 			view.skipped?.includes(REVIEW_BLOCK) === true && review?.verdict === "BLOCK" && review.notes !== ""
 				? [
 						"*리뷰 지적*",
-						...escapeMrkdwn(clip(redact(review.notes), REVIEW_NOTES_SHOWN))
+						...chatText(clip(redact(review.notes), REVIEW_NOTES_SHOWN))
 							.split("\n")
 							.map((line) => `> ${line}`),
 					]
@@ -401,7 +400,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	}
 	if (view.kind === "rework") {
 		return card(`🔄 다시 작업 중 · ${laneTitle}`, [
-			escapeMrkdwn(view.reason),
+			chatText(view.reason),
 			...(view.typical === undefined
 				? []
 				: [`레인은 보통 ${formatTypicalRange(view.typical)} 걸립니다(지난 레인 중앙값~p90).`]),
@@ -419,7 +418,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 		const push =
 			land.pushed === undefined ? "push 없음(origin 원격이 없거나 push 대상이 아님)" : `push \`${land.pushed}\``;
 		return card(`✅ 머지 완료 · ${laneTitle}`, [
-			`\`${base}\` ← \`${sha}\` (${how}) · ${push} · ${land.cleanup === undefined ? "worktree·브랜치 정리" : `⚠️ ${escapeMrkdwn(redact(land.cleanup))}`}`,
+			`\`${base}\` ← \`${sha}\` (${how}) · ${push} · ${land.cleanup === undefined ? "worktree·브랜치 정리" : `⚠️ ${chatText(redact(land.cleanup))}`}`,
 			...summary,
 			undoLine(lane),
 			"서비스 반영(재시작)은 이 머지에 포함되지 않습니다.",
@@ -428,8 +427,8 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	if (land?.state === "merged-not-pushed") {
 		return card(`⚠️ 머지됨 · push 안 됨 · ${laneTitle}`, [
 			`\`${base}\` ← \`${sha}\` (${how}) ${land.cleanup === undefined ? "머지와 worktree 정리는" : "머지는"} 끝났지만 push origin/${base}가 되지 않았습니다.${mention(view.ownerUserId)}`,
-			`사유: ${escapeMrkdwn(redact(land.reason ?? "(알 수 없음)"))}`,
-			...(land.cleanup === undefined ? [] : [`⚠️ ${escapeMrkdwn(redact(land.cleanup))}`]),
+			`사유: ${chatText(redact(land.reason ?? "(알 수 없음)"))}`,
+			...(land.cleanup === undefined ? [] : [`⚠️ ${chatText(redact(land.cleanup))}`]),
 			`직접 확인한 뒤 \`git -C ${meta.repo ?? "<repo>"} push origin ${base}\`로 올려 주세요.`,
 			undoLine(lane),
 		]);
@@ -446,7 +445,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 		`🚧 머지 막힘 · ${laneTitle}`,
 		[
 			`머지를 끝내지 못했습니다.${mention(view.ownerUserId)}`,
-			`사유: ${escapeMrkdwn(redact(land?.reason ?? "(알 수 없음)"))}`,
+			`사유: ${chatText(redact(land?.reason ?? "(알 수 없음)"))}`,
 			...summary,
 			...blockingLines,
 			blockingItems.length > 0

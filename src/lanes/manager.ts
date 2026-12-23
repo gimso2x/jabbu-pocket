@@ -1,7 +1,7 @@
 import { readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { MessageRef } from "../channel/port";
-import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
+import { cutCodePointSafe, errorFields, formatElapsed } from "../channel/text";
 import { threadRefOf } from "../core/normalize";
 import { laneOriginKey } from "../core/origin-prefixes";
 import { pidAlive } from "../lock";
@@ -26,6 +26,7 @@ import {
 	openLaneThread,
 } from "./borrow-thread";
 import { computeLaneChanges } from "./changes";
+import { chatText, unmention } from "./chat-text";
 import { resolveClaimSha } from "./claim-sha";
 import { planLocations } from "./declared";
 import { oneLine, worktreePathOf } from "./docs";
@@ -161,9 +162,9 @@ export class LaneManager {
 	readonly #land: LandLane;
 	/** Lanes whose merge or discard is running in this process: a second request (a double click) does nothing. */
 	readonly #landing = new Set<string>();
-	/** Lanes whose Outcome card is being posted (a close and a tick never post two). */
 	/** Lanes being discarded (also in `#landing`): nothing else moves them meanwhile. */
 	readonly #discarding = new Set<string>();
+	/** Lanes whose Outcome card is being posted (a close and a tick never post two). */
 	readonly #announcing = new Set<string>();
 	/** Work started without awaiting it (the card and auto-merge after a close); `idle()` waits for it. */
 	readonly #background = new Set<Promise<void>>();
@@ -227,8 +228,8 @@ export class LaneManager {
 			deps,
 			landing: this.#landing,
 			attaching: this.#attaching,
-			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
 			discarding: this.#discarding,
+			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
 			claimStamp: (lane) => this.#claimStamp(lane),
 			send: (name, kind, text) => this.#send(name, kind, text),
 			sync: (row, reason) => this.#sync(row, reason),
@@ -485,7 +486,7 @@ export class LaneManager {
 			const worktree = worktreePathOf(repo, laneId);
 			const branch = laneBranchOf(laneId);
 			// Root and status are mrkdwn: the model's title must not mention anyone (`<!channel>` stays text).
-			const shown = escapeMrkdwn(title);
+			const shown = chatText(title);
 			this.#starting += 1;
 			this.#reservedLaneIds.add(laneId);
 			let created = false;
@@ -740,9 +741,9 @@ export class LaneManager {
 		const lane = this.#requireLane(originKey);
 		if (lane.status === "closed") return `lane ${lane.name} ${CLOSED_LANE_REPLY}`;
 		if (lane.status === "paused") return `lane ${lane.name} ${PAUSED_LANE_REPLY}`;
-		const { leftovers: rawLeftovers, ...claimed } = evidence;
 		if (this.#discarding.has(lane.name))
 			return `lane ${lane.name} is being discarded: nothing was recorded. Claim again only if the discard fails.`;
+		const { leftovers: rawLeftovers, ...claimed } = evidence;
 		const leftovers = parseLaneLeftovers(rawLeftovers);
 		if (!leftovers.ok) return `claim not recorded: ${leftovers.problem}`;
 		const claimedAt = this.#claimStamp(lane);
@@ -1165,7 +1166,7 @@ export class LaneManager {
 				this.#deps.log.info("lane_land_deferred", { lane: name, by, reason: "lane_turn_running" });
 				return { handled: true, text: LAND_DEFERRED_TEXT };
 			}
-			return { handled: true, text: await this.#runLanding(name, false) };
+			return { handled: true, text: unmention(await this.#runLanding(name, false)) };
 		} finally {
 			this.#landing.delete(name);
 		}
@@ -1480,17 +1481,17 @@ export class LaneManager {
 		const busy = (): boolean => this.#deps.laneBusy?.(lane.originKey) === true || this.#settling.has(name);
 		if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 		this.#landing.add(name);
-		// Hold the lane against new turns across the removal (the rebase hold): a steer arriving now stays pending.
 		this.#discarding.add(name);
+		// Hold the lane against new turns across the removal (the rebase hold): a steer arriving now stays pending.
 		this.#coreRebasing.add(lane.originKey);
 		try {
 			// An idle child of this lane still has the worktree as its cwd.
 			await this.#deps.stopWhenIdle(lane.originKey);
 			// A turn may have started while the discard was prepared: leave the worktree, the owner retries.
 			if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
-			const left = await this.#removeLaneWorktree(name, { repo, worktree, branch });
 			if (store.getLane(name)?.status !== lane.status)
 				return { handled: false, text: "그사이 레인 상태가 바뀌어 폐기하지 않았습니다. 다시 시도해 주세요." };
+			const left = await this.#removeLaneWorktree(name, { repo, worktree, branch });
 			// The branch too: a surviving `lane/*` branch burns the lane id and nothing else would report it.
 			if (left.length > 0) {
 				log.warn("lane_discard_failed", { lane: name, left: left.join(", ") });
@@ -1519,8 +1520,8 @@ export class LaneManager {
 			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) + note };
 		} finally {
 			this.#coreRebasing.delete(lane.originKey);
-			this.#landing.delete(name);
 			this.#discarding.delete(name);
+			this.#landing.delete(name);
 		}
 	}
 
@@ -1588,7 +1589,7 @@ export class LaneManager {
 				head = await this.#ops.headOf(worktree);
 			} catch (error) {
 				const detail = error instanceof Error ? error.message : String(error);
-				return { handled: false, text: `worktree 상태를 확인하지 못했습니다: ${detail}` };
+				return { handled: false, text: `worktree 상태를 확인하지 못했습니다: ${unmention(detail)}` };
 			}
 			if (head.sha !== checksHead)
 				return { handled: false, text: "HEAD가 마지막 검사 커밋이 아닙니다 — 레인이 새 커밋을 냈습니다." };
@@ -1684,7 +1685,7 @@ export class LaneManager {
 		else if (!(await this.#send(lane.name, "not-done", buildNotDonePrompt(reasons)))) {
 			// The reasons live only in the ledger event and this steer — post them to the thread when it fails.
 			const warning = `⚠️ not-done 안내를 레인에 보내지 못했습니다 — 완료 주장 실패 사유를 여기에 남깁니다:\n${reasons.map((r) => `- ${r}`).join("\n")}`;
-			await postInThread(this.#deps, row, warning);
+			await postInThread(this.#deps, row, unmention(warning));
 			this.#deps.log.warn("lane_notdone_send_failed", { lane: lane.name, reasons: reasons.length });
 		}
 		return {

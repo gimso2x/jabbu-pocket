@@ -1,5 +1,6 @@
 import type { LanePr } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { unmention } from "./chat-text";
 import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
 import { defaultPrTools } from "./pr";
 import {
@@ -61,8 +62,8 @@ export class PrWatchRunner {
 		this.#ctx.patchPr(name, { state: pr.state, watchOff: true }, { event: "pr_watch_off", detail: "오너 요청" });
 		this.#warned.delete(name);
 		this.#posted.delete(name);
-		if (ended) return { handled: true, text: `👀 PR 추적은 머지·닫힘으로 이미 끝났습니다(${lane.title}).` };
-		return { handled: true, text: `👀 PR 추적을 끕니다(${lane.title}).` };
+		if (ended) return { handled: true, text: `👀 PR 추적은 머지·닫힘으로 이미 끝났습니다(${unmention(lane.title)}).` };
+		return { handled: true, text: `👀 PR 추적을 끕니다(${unmention(lane.title)}).` };
 	}
 
 	/**

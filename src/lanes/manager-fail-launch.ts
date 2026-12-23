@@ -3,6 +3,7 @@
 import { parseThreadRef } from "../core/normalize";
 import type { LaneLand } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { unmention } from "./chat-text";
 import { type LaneTree, leftoverCleanup } from "./lane-tree";
 import { archiveThreadOf, postInThread } from "./manager-thread-io";
 import type { LaneManagerDeps } from "./manager-types";
@@ -44,7 +45,7 @@ export async function failLaneLaunch(
 	log.warn("lane_launch_failed", { lane: lane.name, reason });
 	if (left.length > 0) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: left.join(", ") });
 	const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${left.length === 0 ? "고 worktree와 브랜치를 지웠습니다." : `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`}`;
-	await postInThread(deps, closed, notice);
+	await postInThread(deps, closed, unmention(notice));
 	const synced = await seams.sync(closed, "transition");
 	// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open.
 	const parsed = parseThreadRef(synced.threadRef);

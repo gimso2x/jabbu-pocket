@@ -6,6 +6,7 @@ import { frozenMessage } from "../ops/freeze";
 import { redact } from "../redact";
 import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { BorrowThreadRequest } from "./borrow-thread";
+import { unmention } from "./chat-text";
 import { redactCriterion } from "./docs";
 import { EXPIRY_UNANNOUNCED, LaneInputError, STATE_TEXT } from "./manager-constants";
 import { type LaneReservationMessage, postLaneReservation } from "./manager-result";
@@ -219,7 +220,7 @@ export class ReservationHost {
 			log.warn("lane_reservation_start_failed", { reservation: id, error: String(error) });
 			return {
 				handled: false,
-				text: `예약 #${id}을 시작하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
+				text: `예약 #${id}을 시작하지 못했습니다: ${unmention(error instanceof Error ? error.message : String(error))}`,
 			};
 		} finally {
 			this.#starting.delete(id);
