@@ -76,7 +76,7 @@ import { lookupPostedMessage } from "./history-match";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction, SEEN_INTERACTIONS_MAX } from "./interaction-ack";
-import { type DiscordParts, renderDiscordMessages } from "./messages";
+import { type DiscordPart, renderDiscordMessages } from "./messages";
 import { capQuoted, chunkPlain } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, peerText } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
@@ -1301,15 +1301,22 @@ export class DiscordAdapter implements ChannelAdapter {
 				},
 			};
 		};
-		let parts: DiscordParts, destination: Destination | undefined;
+		let parts: DiscordPart[], destination: Destination | undefined;
 		try {
 			// Mention tokens in the port's syntax, then thread-link tokens.
 			const links = /\{\{thread-link:([0-9]+):([0-9]+)\}\}/g;
-			const body = await resolveThreadLinks(renderMentions(delivery.body, this.#port), links, this.#log, (id, root) =>
+			const linked = await resolveThreadLinks(renderMentions(delivery.body, this.#port), links, this.#log, (id, root) =>
 				this.#port.permalink({ platform: "discord", conversationId: id, messageId: root, threadId: root }),
 			);
-			parts = renderDiscordMessages(body, delivery.redelivered, footer, sent);
-			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
+			const rendered = renderDiscordMessages(linked.body, delivery.redelivered, footer, sent);
+			// Links go in after the split, so a lookup that fails on a resume cannot move a part's boundaries.
+			const fillEmbeds = (embeds: DiscordEmbed[]): DiscordEmbed[] =>
+				JSON.parse(JSON.stringify(embeds), (_, value) => (typeof value === "string" ? linked.fill(value) : value));
+			parts = rendered.map(({ content, embeds }) => ({
+				content: linked.fill(content),
+				...(embeds === undefined ? {} : { embeds: fillEmbeds(embeds) }),
+			}));
+			const issues = rendered.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
 			// A resume past every re-rendered part is held, never confirmed; every part already out confirms (no endless hold).
 			if (sent > parts.length)
@@ -1317,7 +1324,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (sent === parts.length && parts.length > 0) return { kind: "sent", parts: parts.length };
 			// A known thread Discord no longer has is deleted (a restart lost the tombstone): fail before `destination()` replies in the parent.
 			if (!topLevel) await throwIfThreadDeleted(this.#port, this.#core, target, delivery.originKey);
-			if (!topLevel) await this.#peerThread(delivery, target, body);
+			if (!topLevel) await this.#peerThread(delivery, target, linked.fill(linked.body));
 			destination = topLevel ? undefined : await this.#port.destination(target.channel, target.threadTs);
 		} catch (err) {
 			// Definitive only when nothing is out yet and Discord said so (4xx): a 5xx, or a resume with parts posted, holds.
