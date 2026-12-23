@@ -19,7 +19,7 @@ bun src/main.ts apply [--detach] [--stamp <YYYYMMDD-HHMMSS>] [--timeout <분>] [
 bun src/main.ts restore <백업 db 경로> [--yes]   # 데몬이 꺼진 상태에서 jabbu.db를 백업으로 교체(코드보다 새 스키마의 사본은 `newer_schema`로 거부)
 bun src/main.ts check-backup-migrates <백업 db 경로> [--home <dir>]   # 이 체크아웃의 코드가 그 백업을 열 수 있는지(스키마 이행 포함) 사본으로 확인, 열리면 종료 코드 0. apply의 백업 단계가 같은 검사를 합니다
 bun src/main.ts freeze [--reason <이유>]  # 킬스위치: ~/.jabbu/FROZEN 작성
-bun src/main.ts unfreeze          # FROZEN 삭제, 해제 시각을 ~/.jabbu/unfrozen-at에 기록
+bun src/main.ts unfreeze          # FROZEN 삭제, 해제 시각을 ~/.jabbu/unfrozen-at에 기록. 홈이 없으면 freeze처럼 1
 bun src/main.ts reload            # 실행 중인 데몬이 config.json을 다시 읽음(SIGHUP과 같음)
 bun src/main.ts quota status [--json]            # 프로바이더별 쿼터 보류·수동 해제 상태 조회
 bun src/main.ts quota lift [provider] [--minutes N] # 지정 프로바이더(생략 시 전체) 쿼터 보류 한시 해제(기본 60분, 최대 1440분). agy 봇이면 막힌 계정도 푼다(이름을 주면 그 계정만)
@@ -261,9 +261,10 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
   - `dispatchHosts`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
   - 키: `channels`(위 네 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `standbyOmp`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.
+  - `channels`는 통째로 기다립니다. 위 네 접속 정책 키를 `channels`의 다른 키와 함께 고치면 그 네 키도 재시작 때 반영되고, `reload`와 `status`가 그렇다고 알립니다. 바로 반영하려면 네 키만 고쳐 저장합니다.
   - `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
 - **CLI 전용(`cli`)**: `sessionRetentionDays`, `maxBundleBytes`는 `gc`·`backup`이 실행할 때마다 읽습니다(데몬은 `maxBundleBytes`를 첫 부팅 백업 때 한 번만 읽어 바뀐 값은 재시작 뒤 그 백업에 닿음). `apply`도 실행할 때마다 읽습니다.
-- 파일이 없거나 JSON·검증 오류가 있으면 변경 없이 `config_reload_failed`를 남기며 `reload`는 1로 끝납니다. 최상위 `ompConfigOverlay`나 `channels.discord.botTokenFile`이 가리키는 파일이 없어도 같습니다(토큰 내용은 읽지 않음). 프리셋 overlay와 저장소 검사는 `reload`를 막지 않습니다. 반영 중 일부만 적용됐으면 `reload partially applied`와 1이고, 경고가 있으면 `config_reloaded` 줄 뒤에 `config_warnings: <필드> (<이유>)` 줄이 붙습니다.
+- 파일이 없거나 JSON·검증 오류가 있으면 변경 없이 `config_reload_failed`를 남기며 `reload`는 1로 끝납니다. 최상위 `ompConfigOverlay`나 `channels.discord.botTokenFile`이 가리키는 파일이 없어도 같습니다(토큰 내용은 읽지 않음). 프리셋 overlay·저장소·작업 폴더가 없는 것은 `reload`를 막지 않습니다. 다만 이런 기동 검사에 걸리는 설정은 되돌릴 설정(`config.json.last-good`)으로 남기지 않고 `last_good_config_skipped reason=boot_check_failed error=…` 경고를 남깁니다. 반영 중 일부만 적용됐으면 `reload partially applied`와 1이고, 경고가 있으면 `config_reloaded` 줄 뒤에 `config_warnings: <필드> (<이유>)` 줄이 붙습니다.
 
 ## 놓친 메시지 백필
 
@@ -283,10 +284,12 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 - 검증을 통과하면 세션 원본·설정·페르소나·수집기 스크립트 번들 `jabbu-bundle-같은타임스탬프.tar.gz`(`sessions/`+`config.json`+`workspace/`+`scripts/` 중 존재하는 것, 기본 상한 512MB)도 남깁니다. 만들기·검증 실패는 백업 전체 실패입니다.
   - `sessions/<대화>/<에포크>/<세션>/` 아래 omp 임시 폴더 `blobs/`·`local/`은 크기 합산에서도 tar에서도 빠집니다. 묶기(`tar -czf`)는 10분, 검증 목록 확인은 5분을 넘기면 실패입니다.
   - `~/.jabbu/secrets/`는 안 들어가며, 소스 안 파일이 `secrets/` 파일의 하드링크(같은 inode)면 `bundle_failed: <경로> is a hard link to a secrets/ file`로 전체 실패합니다.
+  - `secrets/` 안의 심링크가 가리키는 실제 파일이 소스 안에 있어도 `bundle_failed: secrets/<링크> links to a file inside a bundled directory`로 전체 실패합니다(링크 경로만 알림). `doctor`는 다음 백업 전에 같은 이유를 `fail backup bundle`로 냅니다. 그 파일을 `secrets/` 안으로 옮기면 됩니다.
+  - 만드는 도중 파일이 지워지면(이름이 바뀐 것도 포함) 최대 세 번까지 다시 묶습니다(오래 걸린 번들은 다시 묶지 않음). 지워진 파일은 건너뛰고 나머지를 담으며, 건너뛴 이름마다 `backup skipped path=<경로> reason=deleted_while_reading`을 stderr(데몬의 첫 백업은 데몬 로그)에 남깁니다. 권한·읽기 오류는 전처럼 전체 실패입니다.
   - `sessions`·`workspace`·`scripts`·`config.json`이 심링크면 실제 내용을 원래 이름으로 담습니다(최상위 링크만 따라가고 안의 링크는 그대로). 링크가 `secrets/` 안(또는 품은 곳)을 가리키거나, 디렉터리여야 할 소스가 파일을 가리키거나, 깨졌거나 순환하면 `bundle_failed`로 전체 실패하고 성공 도장도 없습니다. 링크 대상이 홈 밖 다른 디스크여도 정상이며 `workspaceDir`을 홈 밖으로 바꾼 설치는 그 폴더가 번들에 안 들어갑니다.
 - 번들 복구(db는 `jabbu-pocket restore`): `systemctl --user stop jabbu && tar -xzf ~/.jabbu/backups/jabbu-bundle-<타임스탬프>.tar.gz -C ~/.jabbu workspace scripts && systemctl --user start jabbu`. 이 변경 전 번들엔 `workspace`·`scripts`가 없어 tar가 `Not found in archive`로 실패하니 더 최근 번들을 씁니다.
 - 성공 도장(`backups/last-backup.ok`)은 성공 맨 끝에만 갱신하며 `bundle=`·`bundle_sha256=`까지 기록합니다.
-- 보존은 타임스탬프 이름의 일일 파일을 날짜 기준으로 정리하며 .db·번들에 같은 정책을 따로 적용합니다. 최근 `--keep`(기본 14)개 날짜를 남기되 이번 실행 날짜는 그날 파일 모두(하루 여러 번 도는 `jabbu-pocket apply` 백업 포함), 다른 날짜는 가장 늦은 파일 하나만입니다. 날짜는 파일 이름의 `YYYYMMDD`이며, 시계가 뒤로 가 미래 날짜 파일이 있어도 기준은 이번 실행 날짜입니다. `jabbu-pre-upgrade-*.db` 같은 수동 사본은 대상 밖입니다. `restore`가 만든 `backups/pre-restore-<stamp>/` 디렉터리(`-2`, `-3`…)는 이 날짜 규칙과 별개로 `backup`·`restore`가 가장 새 5개(`PRE_RESTORE_KEEP`)만 남깁니다.
+- 보존은 타임스탬프 이름의 일일 파일을 날짜 기준으로 정리하며 .db·번들에 같은 정책을 따로 적용합니다. 최근 `--keep`(기본 14)개 날짜를 남기되 이번 실행 날짜는 그날 파일 모두(하루 여러 번 도는 `jabbu-pocket apply` 백업 포함), 다른 날짜는 가장 늦은 파일 하나만입니다. 성공 도장이 가리키는 db와 번들은 날짜와 상관없이 남깁니다(번들 없이 도는 `apply` 백업이 밀어내지 않음). 날짜는 파일 이름의 `YYYYMMDD`이며, 시계가 뒤로 가 미래 날짜 파일이 있어도 기준은 이번 실행 날짜입니다. `jabbu-pre-upgrade-*.db` 같은 수동 사본은 대상 밖입니다. `restore`가 만든 `backups/pre-restore-<stamp>/` 디렉터리(`-2`, `-3`…)는 이 날짜 규칙과 별개로 `backup`·`restore`가 가장 새 5개(`PRE_RESTORE_KEEP`)만 남깁니다.
 - 매일 자동 실행은 [`packaging/jabbu-backup.service`](../packaging/jabbu-backup.service)·[.timer](../packaging/jabbu-backup.timer)(매일 04:30, `Persistent=true`)입니다. [서비스 등록](install.md#7-서비스-등록)에서 켰고, 다시 켜려면 `systemctl --user enable --now jabbu-backup.timer`입니다.
 - 보존 기간이 지난 세션을 정리하는 `jabbu-pocket gc`는 [`packaging/jabbu-gc.service`](../packaging/jabbu-gc.service)·[.timer](../packaging/jabbu-gc.timer)로 매일 04:45, 백업이 끝난 뒤 실행하며 서비스 등록에서 `jabbu-gc.timer`를 이미 켰습니다.
   - 서비스는 `gc --after-backup`으로 돕니다. 성공 도장이 1시간 이내이고 도장에 적힌 파일이 남아 있으면 백업을 다시 만들지 않고 정리합니다. 아니면 백업부터 만들고(오프사이트 복제 포함), 그 백업이 실패하면 아무것도 지우지 않고 백업의 종료 코드로 끝납니다. 04:30에 오프사이트만 실패한 날은 로컬 백업이 있으므로 다시 올리지 않고 정리합니다.
@@ -297,7 +300,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
   - 재시도는 `jabbu-pocket backup` 재실행입니다(로컬 백업을 한 번 더 만든 뒤 복제). 성공 줄은 `offsite uploaded|present file=… sha256=…`과 `offsite_done files=… removed=… stamp=…`입니다. `offsite.ok`가 36시간 넘으면 `offsite_age` 게이트가 열립니다([건강 게이트](monitors.md#건강-게이트와-자가-보고)).
   - 받는 호스트에 `sha256sum`·`mkdir`·`mv`·`ls`·`rm`과 미리 등록한 ssh 키가 필요합니다(`ssh -o BatchMode=yes <ssh> true`로 확인).
 - **복구** — `jabbu-pocket restore <백업 db 경로> [--yes]`. 데몬을 먼저 멈춥니다(`systemctl --user stop jabbu`). 소켓에 응답하는 데몬이나 `jabbu.lock`을 쥔 프로세스가 있으면 1, 원본 옆에 `-wal`이 있거나(심링크면 실제 경로 옆도) 원본이 하드링크(링크 수 2 이상)여도 2로 거부합니다. 원본은 `~/.jabbu/backups/` 안의 `jabbu-YYYYMMDD-HHMMSS.db`(이름만 줘도 됨)나 절대경로 파일이며 그 밖은 2입니다.
-  - 순서: ⓪ 원본이 마지막 백업 도장(`last-backup.ok`)이 가리키는 파일이면 도장의 sha256과 같아야 함(다르면 `integrity_check_failed`, `no longer matches its backup stamp`) → ① 임시 사본의 `PRAGMA quick_check`=`ok` → ② `origins`·`inbound`·`deliveries` 테이블 확인(없으면 `integrity_check_failed`) → ③ 지금 코드로 임시 사본을 열어 스키마 이행 확인(못 열면 `migration_failed`) → ④ 현재 `jabbu.db`와 `-wal`/`-shm`을 `backups/pre-restore-<stamp>/`로 이동(같은 초에 있으면 `-2`, `-3`…) → ⑤ rename 교체와 fsync. 교체 중 실패하면 원위치로 돌립니다. `--yes`가 없으면 할 일만 출력하고 3으로 끝납니다. 최신 스키마 백업은 구버전 바이너리로 열지 못합니다.
+  - 순서: ⓪ 원본이 마지막 백업 도장(`last-backup.ok`)이 가리키는 파일이면 도장의 sha256과 같아야 함(다르면 `integrity_check_failed`, `no longer matches its backup stamp`) → ① 임시 사본의 `PRAGMA quick_check`=`ok` → ② `origins`·`inbound`·`deliveries` 테이블 확인(없으면 `integrity_check_failed`) → ③ 지금 코드로 임시 사본을 열어 스키마 이행 확인(못 열면 `migration_failed`) → ④ 현재 `jabbu.db`와 `-wal`/`-shm`을 `backups/pre-restore-<stamp>/`로 이동(같은 초에 있으면 `-2`, `-3`…, `backups/`가 다른 디스크면 복사) → ⑤ rename 교체와 fsync. 교체 중 실패하면 원위치로 돌립니다. `--yes`가 없으면 할 일만 출력하고 3으로 끝납니다. 최신 스키마 백업은 구버전 바이너리로 열지 못합니다.
   - 세션·설정 번들은 자동으로 풀지 않습니다. 같은 타임스탬프 번들로 `tar -xzf ~/.jabbu/backups/jabbu-bundle-YYYYMMDD-HHMMSS.tar.gz -C ~/.jabbu sessions config.json`(원본을 덮어씀) 뒤 데몬을 다시 시작합니다.
 
 ## 보안 메모
