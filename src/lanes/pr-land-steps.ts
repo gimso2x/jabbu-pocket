@@ -300,30 +300,37 @@ export async function createPr(run: PrRun, slug: string, text: { title: string; 
 	}
 }
 
+/** What a green CI must have: these check names and, with `wholeCi`, every job of the current `ci.yml` runs. */
+export interface CiNeeds {
+	required: string[];
+	/** `ci.yml` has a job whose name is built at run time (a matrix): it cannot be waited for by name. */
+	wholeCi: boolean;
+}
+
 /**
- * The check names a green CI must have: `requiredChecks`, else the jobs of the pushed commit's `ci.yml` (none without
+ * What a green CI must have: `requiredChecks`, else the jobs of the pushed commit's `ci.yml` (none without
  * that file). Throws when git cannot read the file: an unread list is not an empty one.
  */
-export async function requiredChecksOf(
+export async function ciNeedsOf(
 	run: { input: Pick<PrLandInput, "config" | "repo">; deps: Pick<PrLandDeps, "git"> },
 	sha: string,
-): Promise<string[]> {
+): Promise<CiNeeds> {
 	const configured = run.input.config.requiredChecks;
-	if (configured !== undefined && configured.length > 0) return configured;
+	if (configured !== undefined && configured.length > 0) return { required: configured, wholeCi: false };
 	const file = ".github/workflows/ci.yml";
 	const shown = await run.deps.git(["-C", run.input.repo, "show", `${sha}:${file}`]);
 	if (shown.code !== 0) {
 		const listed = await run.deps.git(["-C", run.input.repo, "ls-tree", "--full-tree", "--name-only", sha, "--", file]);
-		if (listed.code === 0 && listed.stdout.trim() === "") return [];
+		if (listed.code === 0 && listed.stdout.trim() === "") return { required: [], wholeCi: false };
 		throw new Error(`${file}을 읽지 못했습니다: ${failureOf(shown)}`);
 	}
 	try {
 		const jobs = (Bun.YAML.parse(shown.stdout) as { jobs?: Record<string, { name?: unknown } | null> } | null)?.jobs;
 		const names = Object.entries(jobs ?? {}).map(([key, job]) => (typeof job?.name === "string" ? job.name : key));
-		// A name that is built at run time (a matrix) cannot be waited for by name.
-		return names.filter((name) => !name.includes("${{"));
+		const required = names.filter((name) => !name.includes("${{"));
+		return { required, wholeCi: required.length < names.length };
 	} catch {
-		return [];
+		return { required: [], wholeCi: false };
 	}
 }
 

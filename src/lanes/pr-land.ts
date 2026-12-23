@@ -6,6 +6,7 @@ import { type CiRead, readCi } from "./pr-ci";
 import {
 	advance,
 	allowMergeOf,
+	ciNeedsOf,
 	createPr,
 	failureOf,
 	fetchBase,
@@ -19,7 +20,6 @@ import {
 	type PrRun,
 	type PrView,
 	prTextOf,
-	requiredChecksOf,
 	rerunOrRework,
 	shortSha,
 	syncLocalBase,
@@ -240,9 +240,8 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 			return undefined;
 		}
 		const api = ghApiOf(deps.tools, { cwd: input.repo, signal: deps.signal });
-		ci = await readCi(api, String(state.slug), String(state.pushedSha), {
-			required: await requiredChecksOf(run, String(state.pushedSha)),
-		});
+		const needs = await ciNeedsOf(run, String(state.pushedSha));
+		ci = await readCi(api, String(state.slug), String(state.pushedSha), needs);
 	} catch (error) {
 		const warn = String(error).slice(0, 300);
 		if (isRateLimit(error)) {
