@@ -65,6 +65,7 @@ import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { ingestOwnerText } from "./daemon-owner-ingest";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
+import { PresetReload } from "./daemon-preset-reload";
 import { sweepPromises } from "./daemon-promises";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
@@ -192,6 +193,7 @@ export class Daemon {
 		return this.#experimentsValue;
 	}
 	readonly #orphans: DaemonOrphanSweep;
+	readonly #presetReload: PresetReload;
 	constructor(options: DaemonOptions) {
 		const daemon = this;
 		this.#ctx = {
@@ -250,6 +252,7 @@ export class Daemon {
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#threadArchive = new DaemonThreadArchiveSweep(this.#ctx);
 		this.#orphans = new DaemonOrphanSweep(this.#ctx);
+		this.#presetReload = new PresetReload(this.#ctx);
 		this.#options = options;
 		this.#channels = new ChannelRegistry();
 		for (const binding of options.channels) this.#channels.register(binding.port);
@@ -531,7 +534,10 @@ export class Daemon {
 			launchRefusal: (originKey, driver) =>
 				isLaneOrigin(originKey) ? this.#lanes?.launchRefusal(originKey, driver) : undefined,
 			onLaunchRefused: (originKey, reason) => this.#lanes?.failLaunch(originKey, reason) ?? Promise.resolve(),
-			onTurnSettled: (info) => handleTurnSettled(this.#ctx, info),
+			onTurnSettled: (info) => {
+				handleTurnSettled(this.#ctx, info);
+				this.#presetReload.turnSettled(info.originKey);
+			},
 			onDispatchFailed: (i) => this.#runtime.handleWorktreeMissing(i),
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
@@ -540,7 +546,10 @@ export class Daemon {
 				withdraw: (originKey, opRef, reason) => this.#approval.withdrawForTurn(originKey, opRef, reason),
 				ambiguous: (info) => postThreadNotices(this.#ctx, [info.threadRef], DIALOG_AMBIGUOUS_NOTICE),
 			},
-			driverFactory: (origin, dir, options) => this.#makeDriver(origin, dir, options),
+			driverFactory: (origin, dir, options) => {
+				this.#presetReload.launched(origin);
+				return this.#makeDriver(origin, dir, options);
+			},
 		});
 		// The lanes boundary waits for its first use (`daemon-lane-lazy.ts`): boot's static imports leave `lanes/*` out.
 		this.#laneRuntime = new LazyLaneRuntime(this.#ctx, {
@@ -731,6 +740,7 @@ export class Daemon {
 			await run("followup_sweep", () => sweepFollowups(this.#ctx));
 			await run("promise_sweep", () => sweepPromises(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
+			await run("preset_reload", () => this.#presetReload.sweep());
 			await run("wiki_notes", () => this.#maybeFlushWikiNotes());
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
@@ -907,7 +917,8 @@ export class Daemon {
 
 	/** `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
 	reloadConfig(trigger: ReloadTrigger): ReloadResult {
-		return runConfigReload(
+		const previous = this.#options.config;
+		const result = runConfigReload(
 			{
 				current: () => this.#options.config,
 				apply: (next) => {
@@ -922,6 +933,8 @@ export class Daemon {
 			},
 			trigger,
 		);
+		if (this.#options.config !== previous) this.#presetReload.reloaded(previous, this.#options.config);
+		return result;
 	}
 
 	/** Drain start: tell the active conversations a restart is coming and remember them for the "back" notice. */
