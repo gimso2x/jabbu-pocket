@@ -3,7 +3,7 @@
 
 긴 일이나 여러 단계 구현(다른 저장소 포함)은 **작업 레인**으로 합니다(host tool `jabbu_work_start` 또는 채팅 첫 줄 `작업:`, [작업 레인](#작업-레인)). `jabbu_dispatch`는 한 번에 끝나는 `simple` 일과 원격 호스트의 자유 형식 worker용입니다.
 
-> TASK 위임은 없어졌습니다. 옛 TASK 카드의 버튼과 옛 `tasks` CLI 명령은 제거 안내만 답하고(CLI는 종료 코드 2) 아무것도 실행하지 않습니다. `jabbu_dispatch`의 TASK 등록 인자·`enqueueOnFull`·`force`·`host: "auto"`는 레인 안내와 함께 거부됩니다. 옛 DB 행(`tasks`·`task_transitions`·`task_queue`·`task_queue_state`)은 지우지도 읽지도 않고 그대로 두며, 끝나지 않은 TASK 행이 있으면 기동 때 `task_rows_retained` 경고를 한 번 남깁니다.
+> TASK 위임은 없어졌습니다. 옛 TASK 카드의 버튼과 옛 `tasks` CLI 명령은 제거 안내만 답하고(CLI는 종료 코드 2) 아무것도 실행하지 않습니다. `jabbu_dispatch`의 TASK 등록 인자·`enqueueOnFull`·`force`는 레인 안내와 함께 거부되고, `host: "auto"`는 등록되지 않은 호스트 이름과 똑같이 `알 수 없는 호스트: auto (등록된 호스트: …)` 오류입니다. 옛 DB 행(`tasks`·`task_transitions`·`task_queue`·`task_queue_state`)은 지우지도 읽지도 않고 그대로 두며, 끝나지 않은 TASK 행이 있으면 기동 때 `task_rows_retained` 경고를 한 번 남깁니다.
 
 ## `jabbu_dispatch`
 채팅 세션의 host tool `jabbu_dispatch(task, mode?, name?, host?, cwd?)`(레인·모니터 세션엔 없음). `host`는 `ssh-omp` 호스트가 설정됐을 때 `dispatchHosts` 키 또는 `local`입니다.
@@ -13,10 +13,10 @@
   - 시작: `host`+`name`+`task`(`cwd`는 선택). 같은 `name`에 `task`를 다시 보내면 후속 지시, `task` 없이 `host`+`name`만 주면 최근 출력 조회입니다.
   - 시작하면 도구 결과에 접수 모양이 실립니다.
 - `host`(예: `host=wsl`·`host=local`): `dispatchHosts` 호스트에서 ssh로 띄웁니다. `runtime`은 `"ssh-omp"`(원격 `omp`)뿐이고 생략하면 같은 값입니다. `local`은 simple을 로컬에 고정합니다(`dispatchPool.simpleOffload`가 켜져 있으면 simple을 원격으로 넘길 수 있습니다, [`dispatchPool`](install.md#dispatchpool)).
-  - 원격 인자(cwd·지시문)는 하나씩 작은따옴표로 감싸 보냅니다. cwd는 정확히 `~`만 원격 홈으로 풀리고 `~/…`는 글자 그대로이니 절대경로를 줍니다.
+  - 원격 인자(cwd·지시문)는 하나씩 작은따옴표로 감싸 보냅니다. cwd(와 호스트 `workDir`)의 `~`와 맨 앞 `~/`는 원격 홈으로 풀리고, `~user`나 `$HOME`은 글자 그대로입니다.
   - 새 원격 시작 전에 `cwd`(없으면 호스트 `workDir`, 그것도 없으면 `~`)를 호스트에서 `realpath`로 확인합니다(후속·읽기는 점검 없음). 없거나 파일이면 `시작 거부: <호스트> <사유>`이며 `$HOME`으로 대신하지 않습니다. 통과하면 호스트가 돌려준 실제 경로에서 시작하고(비밀 디렉터리 규칙 재적용) 결과의 `cwd`도 그 경로입니다.
 - 원격 호스트가 없으면 simple만 쓸 수 있습니다.
-- 없어진 인자(TASK 등록 인자·`enqueueOnFull`·`force`·`host: "auto"`)는 레인 안내와 함께 거부됩니다. 긴 구현은 [작업 레인](#작업-레인)으로 갑니다.
+- 없어진 인자(TASK 등록 인자·`enqueueOnFull`·`force`)는 레인 안내와 함께 거부됩니다. 긴 구현은 [작업 레인](#작업-레인)으로 갑니다. `host: "auto"`는 레인 안내 없이 `알 수 없는 호스트: auto (등록된 호스트: …)` 오류입니다.
 - **동결**: `jabbu-pocket freeze` 중에는 "동결 중" 오류([동결(킬스위치)](operations.md#동결킬스위치)).
 
 #### 감사 로그와 외부 호출 타임아웃
@@ -27,15 +27,17 @@
 #### 위임 전 위험 검사
 워커·simple 지시문의 앞 64KiB를 줄 단위로 훑습니다(원격·simple 모두 `task`). 64KiB를 넘어 못 본 지시문은 고위험입니다.
 
-- 고위험: 하드 리셋·강제 clean·강제 push·`main`·`master` push·`git branch -D`, `git checkout -- *`·`git restore -- '*'`, `DROP TABLE` 류, systemctl·docker·podman·pm2 조작, `mkfs`, `dd of=/dev/`, `.jabbu/secrets`.
-  - 삭제·재부팅: `/`·`~`·`$HOME` 대상 `rm -rf`, 그 경로·봇 홈을 걸으며 `-delete`하거나 `-exec`·`-execdir`·`-ok`·`-okdir`로 `rm -rf`·`shred`하는 `find`, 명령 위치의 `reboot`·`shutdown`·`poweroff`·`halt`(`sudo`·`env`·`nohup` 뒤 포함)·`systemctl reboot`(`reboot 필요` 같은 산문은 아님).
+- 고위험: 하드 리셋·강제 clean·강제 push·`main`·`master` push·`git branch -D`, `git checkout -- *`·`git restore -- '*'`, `DROP TABLE` 류, systemctl·docker·podman·pm2 조작(`systemctl -t service stop x`·`docker -H x compose -f y down`처럼 값이 딸린 옵션이 끼어도 같음. 하위 명령 앞에 `--dry-run`·`--help`가 있으면 아님), `mkfs`, `dd of=/dev/`, `.jabbu/secrets`.
+  - 삭제·재부팅: `/`·`~`·`$HOME`·`$JABBU_HOME` 대상 `rm -rf`(`$JABBU_HOME`은 `rm`과 그 사이에 한글이나 `then` 같은 산문이 없을 때만), 그 경로·봇 홈을 걸으며 `-delete`하거나 `-exec`·`-execdir`·`-ok`·`-okdir`로 `rm -rf`·`shred`하는 `find`, 명령 위치의 `reboot`·`shutdown`·`poweroff`·`halt`(`sudo`·`env`·`nohup` 뒤 포함)·`systemctl reboot`(`reboot 필요` 같은 산문은 아님).
 - 주의: 패키지 설치, `OMP_OWNER_APPROVED`.
-- 표기 환원: 줄 끝 `\` 이음(`git reset \` 다음 줄 `--hard`도 고위험, 발견은 이어진 첫 줄 번호), `$'...'`(`\n`·`\r`은 절 경계), 인용 분할(`r""m`·`s'ec'rets`), 이스케이프(`\/etc`·`\--hard`·`\"`)는 실제 셸 표기로 바꿔 검사합니다.
-- `.jabbu/secrets` 변형도 고위험: `~/.jabbu/./secrets`·`$HOME//.jabbu//secrets` 같은 `/`·`./` 혼합, `~/.jabbu/sec*`·`~/.jabbu/{secrets,logs}` 같은 글롭·브레이스, 접으면 봇 홈이 되는 `cd ~/.jabbu/logs/..` 뒤 상대 `secrets/…`, 줄 바꿔 이어진 `cd ~/.jabbu` 다음 줄의 `cat secrets/x`(다음 줄은 `secrets/…`·`./secrets`·파일 명령 인자 꼴만 보고, 다른 `cd`·`popd`·코드 블록 경계에서 풀림).
+- 표기 환원: 줄 끝 `\` 이음(`git reset \` 다음 줄 `--hard`도 고위험, 발견은 이어진 첫 줄 번호), `$'...'`(`\n`·`\r`은 절 경계), 인용 분할(`r""m`·`s'ec'rets`), 이스케이프(`\/etc`·`\--hard`·`\"`)는 실제 셸 표기로 바꿔 검사합니다. 발췌와 줄 번호는 언제나 원문입니다.
+  - 브레이스: 공백 없는 낱말의 `{a,b}`는 낱말마다 따로 펼쳐 봅니다(`rm -rf {/var/lib/x,/tmp/y}`·`git reset {--hard,}`는 고위험). 따옴표 안의 것, JSON·객체 리터럴, `import {a,b}` 같은 선언은 펼치지 않습니다. 위험을 보는 명령의 낱말 하나가 상한(64개 낱말·브레이스 16개)을 넘게 펼쳐지면 그 자체로 고위험입니다(`brace_expansion_limit`).
+  - 마크다운·HTML: 명령 낱말에 붙은 코드 스팬과 짝이 맞는 글자 꾸밈 태그(`<b>…</b>`·`<span>…</span>` 등)·`<wbr>`은 지우고, `<li>`·`<a>`·`<option>` 같은 나머지 짝은 명령의 경계로 봅니다(``git re`set` --hard``·`git <b>reset</b> --hard`는 고위험). `cmd < a > b`·`Record<K, V>`·`rm -rf <dir>/`는 태그로 보지 않습니다.
+- `.jabbu/secrets` 변형도 고위험: `~/.jabbu/./secrets`·`$HOME//.jabbu//secrets` 같은 `/`·`./` 혼합, `~/.jabbu/sec*`·`~/.jabbu/{secrets,logs}` 같은 글롭·브레이스(`~/.jabbu/logs/../sec*`처럼 `..`을 접은 뒤의 것도), `${JABBU_HOME:-…}/secrets`·`${JABBU_HOME%/}/secrets`, 접으면 봇 홈이 되는 `cd ~/.jabbu/logs/..` 뒤 상대 `secrets/…`, 줄 바꿔 이어진 `cd ~/.jabbu` 다음 줄의 `cat secrets/x`(다음 줄은 `secrets/…`·`./secrets`·파일 명령 인자 꼴만 보고, 다른 `cd`·`popd`·코드 블록 경계에서 풀림). `cd`는 `builtin`·`command`·`X=1`·`\cd`가 앞에 붙거나 줄 끝 `\`로 나뉘어 있어도 같습니다(`sudo cd`·`env cd`는 이 셸을 옮기지 않으므로 아님).
 - **금지 표지**: 명령이 든 절에 `하지 않는다`·`금지`·`never`·`do not` 등이 있으면 주의로 내립니다. 규칙 정의 꼴(`- git_reset_hard: git reset --hard` 같은 검사기 설명)은 명령이 접두어 뒤 백틱 안에만 있으면 주의, 접두어 뒤 평문에 있으면(`git_reset_hard: 지금 git reset --hard HEAD~9`) 고위험입니다. 줄머리 표지 `- no `는 줄 첫 절에만 적용됩니다.
   - 절 경계: 구두점(`;`·`,`·`，`·`、`, 뒤에 공백이 오는 `.`·`。`·`!`·`?`), `and`·`then`·`but`·`after`·`before`, `하고`·`한 뒤`·`한 다음`·`한 후`·`해서`·`하여`·`그리고`·`다음에`·`후에`·`뒤에`·`하지만`·`으나`·`는데`·`으면서`(`don't be afraid to`는 재촉으로 읽음). 명령 글자와 그 절 안 괄호 내용은 표지로 보지 않고, 괄호 안 명령은 안팎 절을 함께 봅니다.
   - 예: `git reset --hard origin/main 하고, rebase는 하지 마`는 고위험, `데몬 재시작(systemctl --user restart jabbu)는 하지 않는다`는 주의.
-- **판정**: 고위험은 오너 승인 카드를 거쳐 승인일 때만 내보냅니다. 거부·시간 초과·답장·승인 장치 없음이면 워커 없이 오류입니다. 주의는 그대로 내보내고 결과 끝에 `위험 검사: advisory (<규칙>)`. simple도 같고 승인 시 출력 끝에 `위험 검사: high_risk 승인됨 (<규칙>)`, 조회만 하는 호출은 검사하지 않습니다. 로그 `dispatch_risk_advisory`·`dispatch_risk_high`·`dispatch_risk_approved`·`dispatch_risk_refused`.
+- **판정**: 고위험은 오너 승인 카드를 거쳐 승인일 때만 내보냅니다. 카드는 고위험 항목부터 최대 5건을 통째로 들어가는 만큼 싣고, 못 실은 것이 있으면 요약에 `아래 N건 외 M건 더 있음 (<규칙>)`을 적습니다. 거부·시간 초과·답장·승인 장치 없음이면 워커 없이 오류입니다. 주의는 그대로 내보내고 결과 끝에 `위험 검사: advisory (<규칙>)`. simple도 같고 승인 시 출력 끝에 `위험 검사: high_risk 승인됨 (<규칙>)`, 조회만 하는 호출은 검사하지 않습니다. 로그 `dispatch_risk_advisory`·`dispatch_risk_high`·`dispatch_risk_approved`·`dispatch_risk_refused`.
 - **오너 차단 목록**: config `hostTools.extraDenyCommands`(fnmatch 명령 글롭)에 걸리면 고위험 판정과 별개로 승인 카드로도 못 넘기고 `오너 명령 차단 목록(<패턴>)에 걸려 실행할 수 없습니다` 오류입니다(로그 `dispatch_owner_deny_blocked`).
 
 ## 레인 자동 머지

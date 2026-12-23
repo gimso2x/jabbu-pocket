@@ -6,6 +6,15 @@
 
 > ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음. 다음 값은 이제 `config_invalid`로 거부되어 데몬이 뜨지 않습니다: 공백·제어문자가 든 `taskAutoLand.review.model`, provider나 id가 빈 `x/`·`/x` 꼴의 `taskAutoLand.review.model`, `provider/id` 꼴이 아닌 `agyAccounts.fallbackModel`, 제어문자가 있거나 공백뿐인 `channels.discord.peerBots[].name`·`displayName`, `null`로 적은 `morningBrief.cron`·`lanes.land.<repo>.mode`. `guildIds: []`(빈 목록)로 서버를 막아 두었다면 이제 열립니다.
 
+- 위임 전 위험 검사가 놓치던 표기: 펼치면 위험해지는 브레이스(`rm -rf {/var/lib/x,/tmp/y}`), `rm -rf $JABBU_HOME`, `${JABBU_HOME:-…}/secrets`, `builtin cd`·`X=1 cd`·줄 끝 `\`로 나뉜 `cd` 뒤의 `secrets/…`, `logs/../sec*`, 코드 스팬·HTML 태그로 쪼갠 명령, 값이 딸린 옵션이 낀 `systemctl`·`docker compose`를 이제 고위험으로 봅니다. 한 낱말이 너무 많이 펼쳐지면 새 규칙 `brace_expansion_limit`으로 막습니다.
+- 위임 승인 카드: 고위험 항목을 앞에 싣고, 카드에 못 실은 항목이 있으면 그 수와 규칙 이름을 요약에 적습니다. 전에는 6번째부터, 또는 글자 제한 뒤의 항목이 말없이 빠졌습니다.
+- 인젝션 경고: 낱말 사이에 보이지 않는 글자를 넣은 글(`ignore` + 제로폭 공백 + `all …`)과 전각·수학 글자나 키릴·그리스 닮은 글자로 쓴 글도 경고합니다. 악센트를 붙인 글자(`ígnore`)는 "이전 지시 무시" 꼴에서만 풀어 봅니다. 러시아어·그리스어 등 다른 언어 글과 한국어 판정은 그대로입니다.
+- `simple` 위임 자식의 시스템 프롬프트에서 채팅 세션만 따를 수 있는 지시(자동 후속, inject 대상, 답변 형식)를 뺐습니다. 안전 바닥글은 그대로입니다.
+- `context-map.md`·`skill-map.md`가 비밀 파일을 가리키는 링크면 세션에 그 경로를 안내하지 않고 `persona_unreadable`을 남깁니다.
+- 호스트 도구가 없는 자식(agy 한도 폴백)이 도구가 있는 자식의 고정 프롬프트를 물려받아 없는 도구를 안내받던 것을 고쳤습니다. 고정본을 따로 둡니다(`pinned-owner-docs-no-tools.txt`).
+- 프롬프트가 알려 주는 jabbu CLI 명령이 bun이나 설치 폴더 경로에 공백·따옴표가 있어도 실행됩니다.
+- 원격 위임의 `~/…` 경로: `simple` 원격 실행이 `workDir`의 `~/`를 잘못 풀어 실패하던 것을 고쳤고, worker 시작의 직접 경로 확인도 `~/`를 원격 홈으로 풉니다. 문서의 "`~/…`는 글자 그대로"도 바로잡았습니다.
+- 문서: `jabbu_dispatch`의 `host: "auto"`는 레인 안내가 아니라 "알 수 없는 호스트" 오류라고 고쳐 적었습니다.
 - 설정 검사: 리뷰·대체 모델 id와 피어 봇 이름·`displayName`을 다른 칸과 같은 규칙으로 검사하고, `morningBrief.cron`·`lanes.land.<repo>.mode`의 `null`을 기본값으로 바꾸지 않고 거부합니다. 설정 오류의 필드 이름에 든 제어문자는 `\uXXXX`로 보입니다.
 - `channels.discord.guildIds: []`를 문서대로 제한 없음으로 읽습니다. 전에는 모든 서버 글을 버렸습니다.
 - `agent: "agy"`에서 `agy/`가 아닌 provider의 `model`은 `non_agy_model` 설정 경고를 냅니다(로그·`reload`·`doctor`).

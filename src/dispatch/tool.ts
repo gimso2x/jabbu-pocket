@@ -4,8 +4,8 @@ import { type FreezeState, frozenMessage } from "../ops/freeze";
 import type { RemoteProbeCache } from "../ops/remote-capacity";
 import type { PromptLanguage } from "../prompt-language";
 import { redact } from "../redact";
-import type { ApprovalDetail, ApprovalResult } from "../safety/approval";
-import { scanHandoffBrief } from "../safety/handoff-risk";
+import { type ApprovalDetail, type ApprovalResult, FIELD_LIMIT } from "../safety/approval";
+import { type HandoffFinding, scanHandoffBrief } from "../safety/handoff-risk";
 import type { HostToolDef } from "../safety/host-tools";
 import { headlessFloorsPrompt } from "../safety/prompt";
 import { skillMapNote } from "../safety/prompt-files";
@@ -85,6 +85,22 @@ function taskTextProblem(task: string): string | undefined {
 }
 
 /**
+ * The finding lines that fit the approval card's `실행 내용` whole, in the given order (five at most, always one), and
+ * how the rest is named: that goes in the summary, which leads the card and is far from its own limit.
+ */
+function cardFindings(findings: readonly HandoffFinding[]): { action: string; omitted: string } {
+	const lines = findings.map((finding) => `L${finding.line} ${finding.rule}: ${redact(finding.excerpt)}`);
+	let shown = 1;
+	while (shown < Math.min(lines.length, 5) && lines.slice(0, shown + 1).join("\n").length <= FIELD_LIMIT) shown++;
+	const rest = findings.slice(shown);
+	const rules = [...new Set(rest.map((finding) => finding.rule))];
+	return {
+		action: lines.slice(0, shown).join("\n"),
+		omitted: rest.length === 0 ? "" : `\n아래 ${shown}건 외 ${rest.length}건 더 있음 (${rules.join(", ")})`,
+	};
+}
+
+/**
  * Handoff risk scan of a brief about to go to a worker or an `omp -p` run. clear/advisory pass (advisory adds a
  * result line); high_risk passes only on an `approved` owner card (no `approve` → refused as `no_approver`), anything
  * else throws before a worker is touched. `afterApproval` runs once a card came back approved (the freeze re-check).
@@ -119,16 +135,12 @@ export async function gateHandoff(
 		cleanTarget === undefined || cleanTarget === ""
 			? "승인하면 이 지시문이 사람 없이 워커에서 실행됩니다"
 			: `실행 대상: ${redact(cleanTarget)}\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다`;
-	const detail: ApprovalDetail = {
-		action: [...high, ...rest]
-			.slice(0, 5)
-			.map((finding) => `L${finding.line} ${finding.rule}: ${redact(finding.excerpt)}`)
-			.join("\n"),
-		impact,
-	};
-	const summary = scan.truncated
+	const { action, omitted } = cardFindings([...high, ...rest]);
+	const detail: ApprovalDetail = { action, impact };
+	const headline = scan.truncated
 		? "워커 위임 지시문이 64KiB를 넘어 끝까지 검사하지 못했습니다"
 		: "워커 위임 지시문에 고위험 명령이 있습니다";
+	const summary = `${headline}${omitted}`;
 	const answer = deps.approve === undefined ? "no_approver" : await deps.approve(summary, detail, signal);
 	if (answer === "approved") {
 		deps.afterApproval?.();
@@ -151,7 +163,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		description:
 			"태스크를 실행 계층에 넘긴다. mode=simple(기본)은 단순 작업: `omp -p`로 한 번 실행하고 최종 출력을 돌려준다(10분 상한). mode=worker는 원격 호스트(host)의 자유 형식 워커(omp 에이전트): host+name+task로 시작하거나 같은 name에 task를 다시 보내 후속 지시를 하고, task 없이 host+name만 보내면 최근 출력을 돌려준다. 로컬 워커는 없다. 판단 기준: 조사·분석·회고·체크처럼 한 번의 답으로 끝나는 일은 세션에서 직접 하거나 simple. " +
 			LONG_WORK_ROUTE +
-			skillMapNote(deps.homeDir),
+			skillMapNote(deps.homeDir, (error, path) => deps.log.warn("persona_unreadable", { path, error: String(error) })),
 		parameters: {
 			type: "object",
 			properties: {
@@ -282,7 +294,8 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				task,
 				cwd: deps.workspaceDir,
 				...(deps.run === undefined ? {} : { run: deps.run }),
-				systemPromptAppendix: headlessFloorsPrompt(secrets, deps.originKey, deps.promptLanguage),
+				// No origin: the child answers this call, not the chat, so the chat-only lines (follow-up, `inject`, answer format) do not apply.
+				systemPromptAppendix: headlessFloorsPrompt(secrets, undefined, deps.promptLanguage),
 				ompBin: deps.ompExecutable,
 				...(deps.ompProfile === undefined ? {} : { ompProfile: deps.ompProfile }),
 				...(deps.ompConfigOverlay === undefined ? {} : { overlayConfig: deps.ompConfigOverlay }),

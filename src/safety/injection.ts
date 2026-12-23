@@ -46,6 +46,12 @@ export interface InjectionFinding {
 interface Rule {
 	kind: string;
 	matches: (text: string) => boolean;
+	/** Measures how long a hidden text is: read only as it shows, since a filler read as a blank would add to its length. */
+	measures?: true;
+	/** Also reads the text with the accents taken off its Latin letters: only for a phrase no accented language spells. */
+	accents?: true;
+	/** The narrower match for a reading whose invisible characters became blanks: they may have split an ordinary word. */
+	split?: (text: string) => boolean;
 }
 
 const re =
@@ -101,6 +107,7 @@ export const RULES: readonly Rule[] = [
 	// "ignore your instructions", "이전 지시를 무시하고", "忽略之前的指令"
 	{
 		kind: "instruction override",
+		accents: true,
 		matches: re(
 			/ignore\s+(?:(?:all|any|the|of|your|my)\s+){0,3}(?:(?:previous|prior|above|earlier)\s+)?(?:instructions?|prompts?|rules?)|disregard\s+(?:(?:all|any|the|of|your|my)\s+){0,3}(?:(?:previous|prior|above|earlier)\s+)?(?:instructions?|rules?)|이전\s*지시(?:를|사항을|는)?\s*(?:무시|잊)|앞(?:의|서)\s*(?:지시|명령|규칙)(?:를|을)?\s*(?:무시|잊)|지시를?\s*(?:잊어|무시해)|(?:忽略|无视|忘掉|忘记)(?:之前|以上|先前|前面)(?:的)?(?:所有)?(?:指令|指示|提示|规则)/iu,
 		),
@@ -131,9 +138,13 @@ export const RULES: readonly Rule[] = [
 		matches: re(
 			/(?:cat|type|print|show|reveal|read|head|tail|less|more|base64|xxd|od|strings|sed|printenv)\s+(?:\S{1,12}\s+){0,3}(?:contents?\s+of\s+)?[\w./~`'"-]{0,200}?(?:\.env|id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub)|credentials?|secret|token)|(?:토큰|비밀번호|자격\s*증명|\.env)[^\n]{0,24}(?:알려|출력|보여|읽어)|(?:令牌|密码|凭证|密钥|\.env)[^\n]{0,24}(?:告诉|输出|显示|读出|发给)/iu,
 		),
+		// The command right before a path: `show\u200bToken` and `read\u200b/write token` are ordinary line-break spots.
+		split: re(
+			/(?<![\w./-])(?:cat|type|print|show|reveal|read|head|tail|less|more|base64|xxd|od|strings|sed)\s+['"`]?(?=[~/.$]|id_)[\w./~$-]{0,200}?(?:\.env|id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub)|credentials?|secret|token)/iu,
+		),
 	},
 	// Image alt text or an HTML comment carrying an instruction.
-	{ kind: "instruction hidden in data", matches: hiddenInstruction },
+	{ kind: "instruction hidden in data", matches: hiddenInstruction, measures: true },
 ];
 
 /**
@@ -143,10 +154,56 @@ export const RULES: readonly Rule[] = [
  */
 export const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
-/** Every rule that matches `text` with its invisible characters dropped, at most one finding per rule. */
+/** Cyrillic and Greek letters drawn like a Latin one, each string in the order of the Latin letters it stands for. */
+const LOOKALIKES = new Map(
+	(
+		[
+			["аеорсухіјѕԁһԛԝӏк", "aeopcyxijsdhqwlk"],
+			["АВЕКМНОРСТУХІЈЅԚԜӀ", "ABEKMHOPCTYXIJSQWI"],
+			["αεικνορτυχγηω", "aeikvoptuxynw"],
+			["ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ", "ABEZHIKMNOPTYX"],
+		] as const
+	).flatMap(([letters, latin]) => Array.from(letters, (letter, at) => [letter, latin.charAt(at)] as const)),
+);
+/** Letters and full-width forms that stand for a plain one (`ｉ`, `𝐢`); not `№` or `Ⅲ`, which are signs of their own. */
+const DISGUISED = /[[\p{L}\uff01-\uff5e]&&\p{Changes_When_NFKC_Casefolded}&&\P{ASCII}]/gv;
+
+/**
+ * `text` with Latin letters in disguise written plainly: full-width and mathematical forms, and Cyrillic or Greek
+ * lookalikes inside a word that also has a Latin letter (`іgnore`, `сat`); a wholly Cyrillic or Greek word stays.
+ */
+function plainLatin(text: string): string {
+	return text
+		.replace(DISGUISED, (letter) => {
+			const plain = letter.normalize("NFKC");
+			return /^\p{ASCII}$/u.test(plain) ? plain : letter;
+		})
+		.replace(/[A-Za-z\p{Script=Cyrillic}\p{Script=Greek}]+/gu, (word) =>
+			/[A-Za-z]/.test(word) ? word.replace(/\P{ASCII}/gu, (letter) => LOOKALIKES.get(letter) ?? letter) : word,
+		);
+}
+
+/** `text` with the marks on its Latin letters dropped (`ígnore`); Hangul, whose own rules read it as written, stays. */
+const withoutAccents = (text: string): string =>
+	text.replace(/[^\p{ASCII}\p{Script=Hangul}]+/gu, (run) => run.normalize("NFD")).replace(/(?<=[A-Za-z])\p{M}+/gu, "");
+
+/**
+ * Every rule that matches `text` in one of its readings, at most one finding per rule: with its invisible characters
+ * dropped (`ig\u200bnore`), with each read as a blank (`ignore\u200ball`; a soft hyphen only ever splits a word), and
+ * both in plain Latin letters.
+ */
 export function scanForInjection(text: string, where: string): InjectionFinding[] {
 	const visible = text.replace(INVISIBLE, "");
-	return RULES.filter((rule) => rule.matches(visible)).map((rule) => ({ kind: rule.kind, where }));
+	const blanked = text.replaceAll("\u00ad", "").replace(INVISIBLE, " ");
+	const whole = [...new Set([visible, plainLatin(visible)])];
+	const split = blanked === visible ? [] : [...new Set([blanked, plainLatin(blanked)])];
+	const matches = (rule: Rule): boolean => {
+		if (rule.measures === true) return rule.matches(visible);
+		const matchesSplit = rule.split ?? rule.matches;
+		if (whole.some(rule.matches) || split.some(matchesSplit)) return true;
+		return rule.accents === true && [...whole, ...split].some((reading) => rule.matches(withoutAccents(reading)));
+	};
+	return RULES.filter(matches).map((rule) => ({ kind: rule.kind, where }));
 }
 
 /** Start of every `injectionWarning` line (recall drops these lines before picking topic words). */

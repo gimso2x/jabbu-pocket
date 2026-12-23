@@ -10,7 +10,16 @@ import { FIND_HIGH_RISK_RULES, findTreeHits } from "./handoff-find";
 import { escapeRegExp, pushesProtected, REMOTE_WRITE_HIGH_RISK_RULES, remoteWriteHits } from "./handoff-remote-vcs";
 import { INVISIBLE } from "./injection";
 import { foldHeadRedirects } from "./redirect-fold";
-import { type Edit, edited, inLine, replaced, type Spelling, shellSpelling } from "./shell-spelling";
+import {
+	braceSpelling,
+	type Edit,
+	edited,
+	inLine,
+	replaced,
+	type Spelling,
+	shellRead,
+	shellSpelling,
+} from "./shell-spelling";
 
 export type HandoffVerdict = "clear" | "advisory" | "high_risk";
 export interface HandoffFinding {
@@ -81,6 +90,25 @@ const BRANCH_FORCE = `(?:${longOption("force", 1)}|-[a-zA-Z]*f[a-zA-Z]*)(?![\\w-
 
 /** `--staged` anywhere later in the command: a `git restore` naming it leaves the work tree alone. */
 const RESTORE_STAGED = `${SEGMENT}--staged`;
+
+/**
+ * The word an option takes as its value: never an option itself, nor the command word again, so a run of options reads
+ * one way only and a line of command words is not read to its end from each of them.
+ */
+const optionValue = (commands: string): string => `(?!(?:${commands})\\s)[^\\s;&|\`-][^\\s;&|\`]*`;
+/** `systemctl` options whose value is the next word. */
+const SYSTEMCTL_VALUE_OPTION =
+	"(?:-[tpPHMnos]|--(?:type|state|property|host|machine|lines|output|signal|root|image|job-mode|kill-whom|what|when|message|timestamp))";
+/** A run of options before a `docker`/`compose` subcommand, `values` being those that take the next word. `--dry-run`, `--help` and `-v`
+ * change nothing, so they end the run; its length is capped, since every `docker` of a line starts one. */
+const dockerOptions = (values: string): string =>
+	`(?:\\s+(?:(?:${values})\\s+${optionValue("docker|podman")}|(?!(?:${values})\\s|--(?:dry-run|help)\\b|-v\\s)-[^\\s;&|\`]*)){0,32}`;
+const DOCKER_OPTIONS = dockerOptions(
+	"-[cHl]|--(?:context|host|config|log-level|tlscacert|tlscert|tlskey|connection|url|identity|root|runroot|storage-driver|storage-opt)",
+);
+const COMPOSE_OPTIONS = dockerOptions(
+	"-[fp]|--(?:file|project-name|project-directory|profile|env-file|ansi|progress|parallel)",
+);
 
 /**
  * One pattern rule. A rule with a `verb` starts every match with it (`git reset`) and reads the rest of the command
@@ -160,8 +188,10 @@ const HIGH_RISK_PATTERNS: readonly PatternRule[] = [
 	},
 	{
 		rule: "service_control",
-		pattern:
-			/\bsystemctl(?:\s+(?:--(?:[\w=][\w=-]*)?|-[\w=][\w=-]*))*\s+(?:restart|stop|start|disable|kill|reboot|poweroff|halt|suspend)\b|\b(?:docker|podman)\s+(?:(?:container|compose)\s+)?(?:rm|stop|kill|restart)\b|\b(?:docker|podman)\s+compose\s+down\b|\b(?:docker|podman)\s+system\s+prune\b|\bpm2\s+(?:restart|stop|delete)\b/i,
+		pattern: new RegExp(
+			`\\bsystemctl(?:\\s+(?:${SYSTEMCTL_VALUE_OPTION}\\s+${optionValue("systemctl")}|-[^\\s;&|\`]*))*\\s+(?:restart|stop|start|disable|kill|reboot|poweroff|halt|suspend)\\b|\\b(?:docker|podman)${DOCKER_OPTIONS}\\s+(?:(?:(?:container|compose${COMPOSE_OPTIONS})\\s+)?(?:rm|stop|kill|restart)|compose${COMPOSE_OPTIONS}\\s+down|system\\s+prune)\\b|\\bpm2\\s+(?:restart|stop|delete)\\b`,
+			"i",
+		),
 	},
 	{
 		rule: "disk_destructive",
@@ -203,6 +233,7 @@ const HIGH_RISK_RULES = new Set([
 	...REMOTE_WRITE_HIGH_RISK_RULES,
 	...FIND_HIGH_RISK_RULES,
 	"rm_rf_absolute",
+	"brace_expansion_limit",
 ]);
 
 /** A pattern rule ready to run: global and sticky copies of its pattern, a global copy of its verb. */
@@ -311,9 +342,12 @@ interface Hit {
 	end: number;
 }
 
+/** Where the words after `rm` turn into prose: a non-ASCII character, a clause mark or a connecting word. */
+const PROSE = /[^\p{ASCII}]|[,;]|[.!?](?=\s)|(?<=\s)(?:and|then|but|or|after|before|so|to|in|for|from|with)(?=\s)/iu;
+
 /**
- * `rm` with recursive and force flags whose target starts at `/`, `~`, `$HOME` or a `${HOME…}` expansion
- * (`${HOME:-/}`), or is the whole tree (`.`, `./`, `*`, `./*`, `..`) while the shell is in the bot home
+ * `rm` with recursive and force flags whose target starts at `/`, `~`, `$HOME`, `$JABBU_HOME` or a `${…}` expansion of
+ * either (`${HOME:-/}`; `$JABBU_HOME` only before any prose, since briefs name files under it all the time), or is the whole tree (`.`, `./`, `*`, `./*`, `..`) while the shell is in the bot home
  * (the line's own `cd`s on top of `cwd`); a hit ends at its last such word.
  */
 function removesAbsoluteTree(line: string, cwd: Cwd, cds: readonly CdEvent[]): Hit[] {
@@ -324,6 +358,7 @@ function removesAbsoluteTree(line: string, cwd: Cwd, cds: readonly CdEvent[]): H
 		const segment = match[1] ?? "";
 		const segmentAt = match.index + match[0].length - segment.length;
 		let [recursive, force, absolute] = [false, false, false];
+		const prose = segment.search(PROSE);
 		const inHome = cwd !== null && (cwd === "home" || cwd.startsWith("home/"));
 		let end = match.index;
 		for (const found of segment.matchAll(/\S+/g)) {
@@ -335,6 +370,8 @@ function removesAbsoluteTree(line: string, cwd: Cwd, cds: readonly CdEvent[]): H
 				if (/[rR]/.test(word)) recursive = true;
 				if (/f/i.test(word)) force = true;
 			} else if (/^(?:\\?["'])?(?:\/|~|\$HOME\b|\$\{HOME(?!\w)[^}]*\})/.test(word)) absolute = true;
+			else if (/^(?:\\?["'])?\$(?:JABBU_HOME\b|\{JABBU_HOME(?!\w))/.test(word) && (prose < 0 || found.index < prose))
+				absolute = true;
 			else if (inHome && /^(?:["']?)(?:\.{1,2}\/?|\.\/\*|\*)(?:["']?)$/.test(word)) absolute = true;
 			else continue;
 			// A clause mark glued to the target (`~/work,`) is a boundary, not part of the command.
@@ -392,12 +429,18 @@ function botHomePath(word: string): string | undefined {
 /** A path under the bot home and its `/`-segments as one linear run: a long `.jabbu/` line is read once, not re-split at every segment. */
 const BOT_HOME_RUN = /(?:\.jabbu|\$\{?JABBU_HOME\}?)((?:\/[^\s/;&|`'"]*)+)/gi;
 
+/** Whether a path from the bot home (`home/logs/../sec*`), once folded, can name `secrets` or something in it. */
+function reachesSecrets(path: string): boolean {
+	const child = /^home\/([^/]+)/.exec(posix.normalize(path))?.[1];
+	return child !== undefined && globMaySpellSecrets(child);
+}
+
 /** `secret_path` through a `..` that stays inside the bot home: `~/.jabbu/logs/../secrets`, not `~/.jabbu/../secrets`. */
 function climbsIntoSecrets(line: string): Hit[] {
 	const hits: Hit[] = [];
 	for (const match of line.matchAll(BOT_HOME_RUN)) {
 		if (!/(?:^|\/)\.\.(?:\/|$)/.test(match[1] ?? "")) continue;
-		if (/^home\/secrets(?:\/|$)/i.test(posix.normalize(`home${match[1]}`)))
+		if (reachesSecrets(`home${match[1]}`))
 			hits.push({ rule: "secret_path", start: match.index, end: match.index + match[0].length });
 	}
 	return hits;
@@ -425,7 +468,10 @@ function entersBotHome(line: string): Hit[] {
 	return hits;
 }
 
-/** Shell brace alternatives of a word, expanded (`{a,b}c` → `ac`, `bc`), without nesting and at most 64 of them. */
+/** Most alternatives `braceAlternatives` returns. */
+const BRACE_ALTERNATIVES = 64;
+
+/** Shell brace alternatives of a word, expanded (`{a,b}c` → `ac`, `bc`), three levels deep and at most {@link BRACE_ALTERNATIVES}. */
 function braceAlternatives(word: string): string[] {
 	let words = [word];
 	for (let round = 0; round < 3; round++) {
@@ -437,19 +483,28 @@ function braceAlternatives(word: string): string[] {
 				for (const alt of brace[1]?.split(",") ?? [])
 					next.push(`${w.slice(0, brace.index)}${alt}${w.slice(brace.index + brace[0].length)}`);
 		}
-		words = next.slice(0, 64);
+		words = next.slice(0, BRACE_ALTERNATIVES);
 	}
 	return words;
 }
 
-/** A shell glob word as a regex matching the whole word: `*`, `?` and `[…]` are the globs, the rest is literal. */
-function globRegExp(glob: string): RegExp {
+/**
+ * Whether a shell glob word can expand to `secrets` (`*`, `?` and `[…]` are the globs, the rest is literal); one that
+ * is no valid pattern (`[z-a]`) is assumed to. A run of `*` reads as one, and a word with more other pieces than
+ * `secrets` has letters cannot match, so the pattern tried stays short whatever the word's length.
+ */
+function globMaySpellSecrets(glob: string): boolean {
 	let source = "";
+	let pieces = 0;
 	for (let i = 0; i < glob.length; i++) {
 		const ch = glob.charAt(i);
+		if (ch === "*") {
+			if (!source.endsWith(".*")) source += ".*";
+			continue;
+		}
+		if (++pieces > "secrets".length) return false;
 		const close = ch === "[" ? glob.indexOf("]", i + 2) : -1;
-		if (ch === "*") source += ".*";
-		else if (ch === "?") source += ".";
+		if (ch === "?") source += ".";
 		else if (close > 0) {
 			source += `[${glob
 				.slice(i + 1, close)
@@ -458,13 +513,8 @@ function globRegExp(glob: string): RegExp {
 			i = close;
 		} else source += escapeRegExp(ch);
 	}
-	return new RegExp(`^${source}$`, "i");
-}
-
-/** Whether a glob word can expand to `secrets`; one that is no valid pattern (`[z-a]`) is assumed to. */
-function globMaySpellSecrets(glob: string): boolean {
 	try {
-		return globRegExp(glob).test("secrets");
+		return new RegExp(`^${source}$`, "i").test("secrets");
 	} catch {
 		return true;
 	}
@@ -481,7 +531,9 @@ function globsIntoSecrets(line: string): Hit[] {
 	for (const match of line.matchAll(BOT_HOME_CHILD)) {
 		const piece = match[1] ?? "";
 		if (!/[*?[{]/.test(piece)) continue;
-		if (braceAlternatives(piece).some(globMaySpellSecrets))
+		const alternatives = braceAlternatives(piece);
+		// Alternatives past the cap are not read, so a word that reaches it counts as one that names `secrets`.
+		if (alternatives.length >= BRACE_ALTERNATIVES || alternatives.some(globMaySpellSecrets))
 			hits.push({ rule: "secret_path", start: match.index, end: match.index + match[0].length });
 	}
 	return hits;
@@ -491,7 +543,7 @@ function globsIntoSecrets(line: string): Hit[] {
 const COMMAND_START = "(?:^\\s*(?:[-*]\\s+|\\$\\s+)?|[;&|(`{!]\\s*|\\$\\(\\s*|\\b(?:then|do|if|while|until)\\s+)";
 /** Wrappers a command may hide behind: `sudo`, `doas`, `nohup`, `exec`, `time`, `nice`, `command`, `xargs`, `env VAR=x`, `timeout N`. */
 const COMMAND_WRAPPERS =
-	"(?:(?:(?:sudo|doas)(?:\\s+-(?:[ugChprtUT]|-user|-group)\\s+\\S+|\\s+-(?!(?:[ugChprtUT]|-user|-group)(?:\\s|$))\\S+)*|nohup|exec(?:\\s+-a\\s+\\S+|\\s+-(?!a(?:\\s|$))\\S+)*|time|nice(?:\\s+-\\S+(?:\\s+\\d+)?)*|command|xargs(?:\\s+-\\S+)*|env(?:\\s+-(?:[uCS]|-unset|-chdir|-split-string)\\s+\\S+|\\s+-(?!(?:[uCS]|-unset|-chdir|-split-string)(?:\\s|$))\\S+)*|timeout(?:\\s+-(?:[ks]|-kill-after|-signal)\\s+\\S+|\\s+-(?!(?:[ks]|-kill-after|-signal)(?:\\s|$))\\S+)*\\s+\\d\\S*|[A-Za-z_]\\w*=\\S*)\\s+)*";
+	"(?:(?:(?:sudo|doas)(?:\\s+-(?:[ugChprtUT]|-user|-group)\\s+\\S+|\\s+-(?!(?:[ugChprtUT]|-user|-group)(?:\\s|$))\\S+)*|nohup|exec(?:\\s+-a\\s+\\S+|\\s+-(?!a(?:\\s|$))\\S+)*|time|nice(?:\\s+-\\S+(?:\\s+\\d+)?)*|command|xargs(?:\\s+-\\S+)*|env(?:\\s+-(?:[uCS]|-unset|-chdir|-split-string)\\s+\\S+|\\s+-(?!(?:[uCS]|-unset|-chdir|-split-string)(?:\\s|$))\\S+)*|timeout(?:\\s+-(?:[ks]|-kill-after|-signal)\\s+\\S+|\\s+-(?!(?:[ks]|-kill-after|-signal)(?:\\s|$))\\S+)*\\s+\\d\\S*|[A-Za-z_]\\w*=\\S*)\\s+){0,16}";
 /** After a power word: the line or command ends, or an option, `now`, `+N` or `HH:MM` follows — not more prose. */
 const POWER_ARGS = "(?=\\s*$|\\s*[;&|)`]|\\s+(?:-{1,2}\\w|now\\b|\\+\\d|\\d{1,2}:\\d{2}))";
 const POWER_OR_SERVICE_COMMAND = new RegExp(
@@ -516,10 +568,15 @@ interface CdEvent {
 	end: number;
 	popd: boolean;
 	target: string;
+	/** Behind one of `CD_WRAPPERS`. */
+	wrapped: boolean;
 }
 
+/** What a `cd` may stand behind and still move this shell: `builtin`, `command`, `time`, `eval`, `VAR=x` (`env` and `sudo` run it elsewhere). Capped: a wrapper's own text (`X=do `) can start a command too. */
+const CD_WRAPPERS =
+	"(?:(?:builtin|eval|(?:command|time)(?:\\s+-p)?|[A-Za-z_]\\w*=(?:\"[^\"]*\"|'[^']*'|[^\\s;&|`'\"(){}!])*)\\s+(?:--\\s+)?){0,16}";
 const CD_COMMAND = new RegExp(
-	`${COMMAND_START}(cd|pushd|popd)(?=\\s|[;&|]|$)((?:\\s+(?:-[A-Za-z@]+|--))*)[ \\t]*(${CD_WORD})`,
+	`(${COMMAND_START})(${CD_WRAPPERS})(cd|pushd|popd)(?=\\s|[;&|]|$)((?:\\s+(?:-[A-Za-z@]+|--))*)[ \\t]*(${CD_WORD})`,
 	"gi",
 );
 
@@ -537,11 +594,12 @@ function cdEvents(source: string): CdEvent[] {
 	const { groups } = parenGroups(line);
 	const events: CdEvent[] = [];
 	for (const m of line.matchAll(CD_COMMAND)) {
-		const at = m.index + m[0].search(/(?:cd|pushd|popd)/i);
+		const at = m.index + (m[1] ?? "").length + (m[2] ?? "").length;
 		if (groups.some((g) => g.open < at && at <= g.close)) continue;
 		if ((line.slice(0, at).match(/`/g)?.length ?? 0) % 2 === 1) continue;
-		const target = (m[3] ?? "").replace(/^["']|["']$/g, "");
-		events.push({ at, end: m.index + m[0].length, popd: (m[1] ?? "").toLowerCase() === "popd", target });
+		const target = (m[5] ?? "").replace(/^["']|["']$/g, "");
+		const popd = (m[3] ?? "").toLowerCase() === "popd";
+		events.push({ at, end: m.index + m[0].length, popd, target, wrapped: m[2] !== "" });
 	}
 	return events;
 }
@@ -568,22 +626,39 @@ const SHELL_FENCE = /^(?:|sh|bash|shell|zsh|console)$/i;
 
 /**
  * For each line of a brief where the shell is when that line starts (`afterCd`'s state). A shell block's fences keep
- * the state; a block of another language (`diff`, `json`, …) clears it and its lines change nothing.
+ * the state; a block of another language (`diff`, `json`, …) clears it and its lines change nothing. Lines a trailing
+ * backslash joins are read joined too, so a `cd` split over them (`cd \` and `~/.jabbu`) moves the lines after them.
  */
 function botHomeStates(lines: readonly string[]): Cwd[] {
 	const states: Cwd[] = [];
 	let cwd: Cwd = null;
 	let fence: { marker: string; shell: boolean } | undefined;
+	/** The lines a trailing backslash has joined so far, and where the shell was before the first. */
+	let joined: { parts: string[]; from: Cwd } | undefined;
+	// Every `cd`, `pushd` and `popd` holds a `d`, unless a `$'…'` escape spells it.
+	const cdsOf = (line: string): CdEvent[] => (/d|\$'/i.test(line) ? cdEvents(shellRead({ text: line }).text) : []);
 	for (const line of lines) {
 		states.push(cwd);
 		const fenced = FENCE.exec(line);
 		if (fence === undefined && fenced !== null) {
 			fence = { marker: (fenced[1] ?? "").charAt(0), shell: SHELL_FENCE.test(fenced[2] ?? "") };
 			if (!fence.shell) cwd = null;
+			joined = undefined;
 		} else if (fence !== undefined && fenced !== null && fenced[1]?.charAt(0) === fence.marker && fenced[2] === "") {
 			fence = undefined;
+			joined = undefined;
 		} else if (fence?.shell !== false) {
-			for (const event of cdEvents(line)) cwd = afterCd(cwd, event);
+			if (CONTINUED.test(line)) {
+				joined ??= { parts: [], from: cwd };
+				joined.parts.push(line.replace(CONTINUED, ""));
+				cwd = cdsOf(line).reduce(afterCd, cwd);
+			} else {
+				cwd = cdsOf(line).reduce(afterCd, cwd);
+				// A backslash is a hard line break in markdown: where the joined line has no cd, or leads nowhere known, the lines' own cds stand.
+				const cds = joined === undefined ? [] : cdsOf(joined.parts.join("") + line);
+				if (joined !== undefined && cds.length > 0) cwd = cds.reduce(afterCd, joined.from) ?? cwd;
+				joined = undefined;
+			}
 		}
 	}
 	return states;
@@ -596,22 +671,55 @@ const HOME_RELATIVE_SECRETS = new RegExp(
 	`(?<![\\w.$/-])secrets\\/|(?<![\\w.$/-])(?:\\.|\\$PWD|\\$\\{PWD\\})\\/(?:\\.?\\/)*secrets(?![\\w.-])|${COMMAND_START}${COMMAND_WRAPPERS}(?:${COMMAND_WITH_FILE_ARGS})\\b(?:[^;&|\`\\n]|&(?=>)|(?<=[<>])&(?!>))*?(?<![\\w.$/-])secrets(?=[\\s;&|\`'"]|$)`,
 	"gi",
 );
-/** Whether a hit lies within a top-level `cd`'s own words: going into `secrets` reads nothing, what runs there does. */
+/** Whether a hit lies within a plain top-level `cd`'s own words: going into `secrets` reads nothing, what runs there does. */
 function inCdTarget(events: readonly CdEvent[], hit: Hit): boolean {
-	return events.some((event) => event.at <= hit.start && hit.end <= event.end);
+	return events.some((event) => !event.wrapped && event.at <= hit.start && hit.end <= event.end);
 }
 /** A file command and its arguments up to the end of the command. */
 const FILE_COMMAND = new RegExp(
-	`${COMMAND_START}${COMMAND_WRAPPERS}(?:${COMMAND_WITH_FILE_ARGS})\\b([^;&|\`\\n]*)`,
+	`${COMMAND_START}${COMMAND_WRAPPERS}(${COMMAND_WITH_FILE_ARGS})\\b([^;&|\`\\n]*)`,
 	"gi",
 );
 
-/** `secret_path` in a stretch of a line that runs in the bot home itself: only a path-shaped `secrets` counts. */
+/** Whether word `at` of a file command is a search pattern, not a path: the first word of `grep`, `rg`, `sed`, `awk` or `jq`, or what follows `find`'s paths. */
+function isPattern(command: string, words: readonly string[], at: number): boolean {
+	if (/^(?:grep|rg|sed|awk|jq)$/i.test(command)) {
+		// An option that brings the pattern itself (`-e`, `-f`, `--regexp=`, `--files`) leaves only paths.
+		if (words.some((word) => /^-[a-z]*[ef]|^--(?:regexp|expression|file)/i.test(word))) return false;
+		// The words start with the blank after the command, and `''` is a pattern too.
+		return at === words.findIndex((word, index) => index > 0 && !word.startsWith("-"));
+	}
+	if (!/^find$/i.test(command)) return false;
+	const expression = words.findIndex((word) => /^(?:-(?![HLPDO])|[(!])/.test(word));
+	return expression >= 0 && at > expression;
+}
+
+/** A first path piece holding a glob and a letter, with a `/` after it (`sec?ets/x`): not the pattern of `-name 's*'`. */
+const GLOB_CHILD = /^(?:\.\/+)*((?=[^/]*[a-z])[^/]*[*?[][^/]*)\//i;
+
+/**
+ * `secret_path` in a stretch of a line that runs in the bot home itself: only a path-shaped `secrets`, or a file
+ * command's glob that can stand for it, counts.
+ */
 function secretsFromHome(text: string): Hit[] {
-	return Array.from(text.matchAll(HOME_RELATIVE_SECRETS), (m) => {
+	const named = Array.from(text.matchAll(HOME_RELATIVE_SECRETS), (m) => {
 		const secrets = m[0].toLowerCase().lastIndexOf("secrets");
 		return { rule: "secret_path", start: m.index, end: m.index + secrets + "secrets".length };
 	});
+	return [...named, ...fileArgumentHits(text, (word) => globMaySpellSecrets(GLOB_CHILD.exec(word)?.[1] ?? "-"))];
+}
+
+/** `secret_path` hits of the file commands of a stretch with an argument `reads` accepts, quotes off and `$PWD` as `.`. */
+function fileArgumentHits(text: string, reads: (word: string) => boolean): Hit[] {
+	const hits: Hit[] = [];
+	for (const m of text.matchAll(FILE_COMMAND)) {
+		const reaches = (m[2] ?? "")
+			.split(/\s+/)
+			.map((word) => word.replace(/^["']|["']$/g, "").replace(/^(?:\$\{PWD\}|\$PWD)(?=\/|$)/, "."))
+			.some((word, at, words) => reads(word) && !(/[*?[{]/.test(word) && isPattern(m[1] ?? "", words, at)));
+		if (reaches) hits.push({ rule: "secret_path", start: m.index, end: m.index + m[0].length });
+	}
+	return hits;
 }
 
 /**
@@ -619,20 +727,7 @@ function secretsFromHome(text: string): Hit[] {
  * argument that lands in `secrets` (`cat token.json` inside `secrets`, `cat ../secrets/x` inside `logs`).
  */
 function secretsFromSubdir(text: string, cwd: string): Hit[] {
-	const hits: Hit[] = [];
-	for (const m of text.matchAll(FILE_COMMAND)) {
-		const reaches = (m[1] ?? "")
-			.split(/\s+/)
-			.map((word) => word.replace(/^["']|["']$/g, "").replace(/^(?:\$\{PWD\}|\$PWD)(?=\/|$)/, "."))
-			.some(
-				(word) =>
-					word !== "" &&
-					!/^[-/~$]/.test(word) &&
-					/^home\/secrets(?:\/|$)/i.test(posix.normalize(`${cwd}/${word}`).replace(/\/$/, "")),
-			);
-		if (reaches) hits.push({ rule: "secret_path", start: m.index, end: m.index + m[0].length });
-	}
-	return hits;
+	return fileArgumentHits(text, (word) => word !== "" && !/^[-/~$]/.test(word) && reachesSecrets(`${cwd}/${word}`));
 }
 
 /**
@@ -926,13 +1021,47 @@ function definesRule(line: string, hit: Hit): boolean {
 	return false;
 }
 
+/** An HTML tag: `<`, a letter right after it (or after `/`), attributes. `cmd < a > b` and `Record<K, V>` are none. */
+const HTML_TAG = /<(\/?)([a-z][\w-]*)(?:\s+[\w:-]+(?:=(?:"[^"]*"|'[^']*'|[^\s"'<>=]+))?)*\s*\/?>/gi;
+/** Tags that mark up text inside a sentence. What stands on the two sides of any other (`<li>`, `<option>`) is not one command. */
+const INLINE_TAG = /^(?:b|i|u|s|q|em|strong|code|kbd|samp|var|tt|mark|span|font|small|big|su[bp]|ins|del|wbr)$/;
+
+/**
+ * Edits that drop the tags of rendered HTML: a pair (`<b>reset</b>`) and `<wbr>`. A tag without its partner on the
+ * line stays, because `rm -rf <dir>/` names a placeholder, not `rm -rf /`.
+ */
+function tagEdits(text: string): Edit[] {
+	const tags = Array.from(text.matchAll(HTML_TAG), (m) => ({
+		start: m.index,
+		end: m.index + m[0].length,
+		closes: m[1] === "/",
+		name: (m[2] ?? "").toLowerCase(),
+	}));
+	const open = new Map<string, number[]>();
+	const paired = new Set<number>();
+	tags.forEach(({ closes, name }, index) => {
+		if (name === "wbr") paired.add(index);
+		else if (!closes) open.set(name, [...(open.get(name)?.slice(-1) ?? []), index].slice(-1));
+		else {
+			const from = open.get(name)?.pop();
+			if (from !== undefined) paired.add(from).add(index);
+		}
+	});
+	return tags
+		.filter((_tag, index) => paired.has(index))
+		.map(({ start, end, name }) => ({ start, end, insert: INLINE_TAG.test(name) ? "" : ";" }));
+}
+/** A backtick with text of one shell word on both sides: a code span that starts or ends inside the word. */
+const WORD_BACKTICK = /(?<=[\w./~$-])`+(?=[\w./~$-])/g;
+
 /**
  * The line as markdown renders it: HTML comments gone, a backtick a blank, emphasis marks (`*`, and `_` at a word's
  * edge) gone — `` `git` reset `--hard` `` and `git **reset** --hard` read as the command they show. With the
  * backticks gone a list mark between code spans (`` `a`, `b` `` · `、`) is what keeps two commands apart, so it ends
- * a command like `;`.
+ * a command like `;`. `joined` reads the words the rendered page shows in one piece: a code span or an HTML tag inside
+ * a word (`` git re`set` --hard ``, `git <b>reset</b> --hard`) goes without leaving a blank.
  */
-function markdownSpelling(spelling: Spelling): Spelling {
+function markdownSpelling(spelling: Spelling, joined = false): Spelling {
 	const comments: Edit[] = [];
 	for (let open = spelling.text.indexOf("<!--"); open >= 0; ) {
 		const close = spelling.text.indexOf("-->", open + 4);
@@ -940,8 +1069,10 @@ function markdownSpelling(spelling: Spelling): Spelling {
 		comments.push({ start: open, end: close + 3, insert: "" });
 		open = spelling.text.indexOf("<!--", close + 3);
 	}
-	const bare = edited(spelling, comments);
-	return replaced(replaced(replaced(bare, /`/g, " "), /[,，、·]/g, ";"), /\*+|(?<!\w)_+|_+(?!\w)/g);
+	let bare = edited(spelling, comments);
+	if (joined) bare = replaced(edited(bare, tagEdits(bare.text)), WORD_BACKTICK);
+	// The `*` of `${x%/*}` is a pattern, not emphasis.
+	return replaced(replaced(replaced(bare, /`/g, " "), /[,，、·]/g, ";"), /(?<!%\/)\*+|(?<!\w)_+|_+(?!\w)/g);
 }
 
 /** Options before a git subcommand that take the next word as their value. */
@@ -1066,21 +1197,24 @@ function scanLine(
 	const written: Spelling = { text };
 	// Each spelling only when the line has what it changes; most lines are scanned once.
 	const aliased = /alias\./i.test(text) ? edited(written, gitAliasEdits(text)) : written;
-	const rendered = /[`*_<,，、·]/.test(text)
-		? markdownSpelling(replaced(aliased, INVISIBLE))
-		: replaced(aliased, INVISIBLE);
-	const shellRead = (spelling: Spelling): Spelling =>
-		/['"\\]/.test(spelling.text) ? shellSpelling(spelling) : spelling;
+	const render = (spelling: Spelling): Spelling =>
+		/[`*_<,，、·]/.test(text) ? markdownSpelling(replaced(spelling, INVISIBLE)) : replaced(spelling, INVISIBLE);
+	const rendered = render(aliased);
+	const { spelling: braced, over } = braceSpelling(written);
+	const bracedAliased = aliased === written ? braced : braceSpelling(aliased).spelling;
 	const findings: HandoffFinding[] = [];
 	const scanned = new Set<string>();
 	const sqlRead = /\$'/.test(text) ? shellSpelling(rendered, " ") : undefined;
 	const readings = [written, shellRead(written), shellRead(rendered)];
+	if (bracedAliased !== aliased) readings.push(shellRead(braced), shellRead(render(bracedAliased)));
+	if (/<\/[a-z]|<wbr|\S`+\S/i.test(text))
+		readings.push(shellRead(markdownSpelling(replaced(bracedAliased, INVISIBLE), true)));
 	// The folded readings come after the plain ones: a redirect target is only hidden from the rules that read it as a command.
 	const folded = readings.map(foldHeadRedirects);
 	for (const spelling of [...readings, ...folded, ...(sqlRead ? [sqlRead] : [])]) {
 		if (scanned.has(spelling.text)) continue;
 		scanned.add(spelling.text);
-		for (const finding of scanSpelling(spelling, line, branches, text, cwd)) {
+		for (const finding of scanSpelling(spelling, line, branches, text, cwd, spelling === written ? over : [])) {
 			if (spelling === sqlRead && finding.rule !== "sql_destructive") continue;
 			const index = findings.findIndex((found) => found.rule === finding.rule);
 			const found = findings[index];
@@ -1117,6 +1251,7 @@ function scanSpelling(
 	branches: readonly string[],
 	written: string,
 	cwd: Cwd,
+	over: ReadonlyArray<{ start: number; end: number }>,
 ): HandoffFinding[] {
 	const { text } = spelling;
 	// The rules run on the text with git global options blanked (same indices) and, for a command inside an option's
@@ -1141,6 +1276,7 @@ function scanSpelling(
 		...[...climbsIntoSecrets(text), ...globsIntoSecrets(text)].filter((hit) => !inCdTarget(cds, hit)),
 		...powerCommands(text),
 		...homeRelativeSecrets(text, cwd),
+		...over.map((word) => ({ rule: "brace_expansion_limit", ...word })),
 	];
 	/** Where each advisory-only rule found matches first. */
 	const advisoryAt = new Map<string, number>();

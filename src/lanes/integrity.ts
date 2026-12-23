@@ -59,9 +59,15 @@ const BLOCK_THEN_CODE = /\bblock(?!s\b)\w*(?:\??\.\w+){0,3}(?:\(|\s*(?:&&|\|\||[
 /** … or right after an operator or keyword that takes a value (`!blocked`, `&& user.blocked`, `return blocked`). */
 const CODE_THEN_BLOCK =
 	/(?:!|&&|\|\||=>?\s|\?\s|\b(?:return|if|while|const|let|var)\b)\s*\(?(?:[\w$]{1,60}\??\.){0,4}block(?!s\b)/i;
+/** … or passed to a call (`check(blocked)`; not a selector's `:is(div.block)` or `:not(.block)`), or in an assignment statement without blanks (`x=blocked;`). */
+const BLOCK_PASSED =
+	/(?<![:\w$-])[\w$]{1,60}\(\s*(?:[\w$]{1,60}\??\.){0,4}block(?!s\b)\w{0,60}\s*[),]|[\w$\])]=(?:[\w$]{1,60}\??\.){0,4}block(?!s\b)\w{0,60};|\bblock(?!s\b)\w{0,60}=[\w$!.]{1,60};/i;
 const blocksInScript = (file: string, code: string): boolean =>
 	!/\.s?css$/i.test(file) &&
-	(BLOCK_THEN_CODE.test(code) || CODE_THEN_BLOCK.test(code) || (/\bif\s*\(/.test(code) && SOURCE_NEGATIVE.test(code)));
+	(BLOCK_THEN_CODE.test(code) ||
+		CODE_THEN_BLOCK.test(code) ||
+		BLOCK_PASSED.test(code) ||
+		(/\bif\s*\(/.test(code) && SOURCE_NEGATIVE.test(code)));
 /** A script file whose export declarations are public API; re-export lists and other languages are not judged. */
 const EXPORT_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 const EXPORT_DECLARATION =

@@ -65,6 +65,8 @@ describe("the CSS word `block`", () => {
 			["src/Card.vue", "-  .card:not(.block) > a, &.block:hover { display: block !important; }"],
 			["src/Card.vue", '-  <Button block :block="wide" class="a">block</Button>'],
 			["src/Card.vue", "-  margin-block: 0; --block: 1; grid-area: block;"],
+			["src/Card.vue", "-  .card:is(div.block), a:where(.x):not(p.blocked) { gap: var(--block); }"],
+			["src/page.html", "-<div class=block>"],
 		] as const)
 			expect({ line, out: judge(diffOf(file, line)) }).toEqual({ line, out: [] });
 	});
@@ -89,6 +91,10 @@ describe("the CSS word `block`", () => {
 			["src/page.html", "-  while (blocked) wait();"],
 			["src/page.html", "-  blocked ? leave() : go();"],
 			["src/page.html", "-  state = user.blocked;"],
+			["src/Card.vue", "-  check(blocked);"],
+			["src/Card.svelte", "-  leaveIf(user.blocked, reason);"],
+			["src/page.html", "-x=blocked;"],
+			["src/page.html", "-blocked=true;"],
 			["src/a.css", "-/* x */ .a { content: attr(x) } @layer validate;"],
 			["src/a.ts", "-  if (blocked) return;"],
 			["src/a.ts", "-  const block = true;"],
@@ -131,6 +137,8 @@ describe("the CSS word `block`", () => {
 			"block ",
 			".block{",
 			"if(block ",
+			"check(block ",
+			"a=block",
 			"blocked.x",
 			"return ",
 			"a.",

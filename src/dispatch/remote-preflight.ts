@@ -69,11 +69,11 @@ function problemText(
 const RESOLVE_CWD_TIMEOUT_MS = 3_000;
 
 /**
- * The host's own resolution of `cwd` (the same `realpath` with a `cd -P` fallback the health script uses):
+ * The host's own resolution of `cwd` (the same `~` expansion and `realpath` with a `cd -P` fallback the health script uses):
  * an absolute path, or `undefined` when the host cannot resolve it.
  */
 async function resolveRemoteCwd(sshTarget: string, cwd: string, run?: ProcessRunner): Promise<string | undefined> {
-	const script = `RAW=${remoteShellQuote(cwd)}; R=$(realpath -- "$RAW" 2>/dev/null || (cd -P -- "$RAW" && pwd -P)); printf "%s" "$R"`;
+	const script = `RAW=${remoteShellQuote(cwd)}; case "$RAW" in ""|"~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#"~/"}" ;; *) WD="$RAW" ;; esac; R=$(realpath -- "$WD" 2>/dev/null || (cd -P -- "$WD" && pwd -P)); printf "%s" "$R"`;
 	const argv = [
 		"ssh",
 		"-o",

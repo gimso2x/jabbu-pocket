@@ -47,7 +47,7 @@ export const CHOICE_ACTION_PREFIX = "jabbu:choice";
 export const DEFAULT_APPROVAL_TIMEOUT_MS = 30 * 60 * 1000;
 const SUMMARY_LIMIT = 2500;
 /** Per-section limit for the optional structured fields; the whole card stays under `CARD_LIMIT` for one card section. */
-const FIELD_LIMIT = 400;
+export const FIELD_LIMIT = 400;
 const CARD_LIMIT = 2900;
 
 /** The filled sections, redacted and cut to `FIELD_LIMIT`; drops none-ish `external` values. */

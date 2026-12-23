@@ -48,14 +48,24 @@ export const JABBU_BUN = process.execPath;
  */
 export const JABBU_NO_ENV_FILE = "--no-env-file";
 
-/** CLI call for detached `[자동 후속]`: prefixed with `env JABBU_HOME=<home>` when non-default (`~` expanded like `defaultHomeDir`). */
-export function jabbuCli(env: Record<string, string | undefined> = process.env): string {
+/** One shell word: as it is when every character is plain, single-quoted otherwise. */
+const shellWord = (word: string): string =>
+	/^[\w/.,:@+=-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * CLI call for detached `[자동 후속]`: prefixed with `env JABBU_HOME=<home>` when non-default (`~` expanded like
+ * `defaultHomeDir`). `bun` and `main` are this process's own paths; a checkout may sit in a directory with a space.
+ */
+export function jabbuCli(
+	env: Record<string, string | undefined> = process.env,
+	bun: string = JABBU_BUN,
+	main: string = JABBU_MAIN,
+): string {
+	const cli = `${shellWord(bun)} ${JABBU_NO_ENV_FILE} ${shellWord(main)}`;
 	const raw = env.JABBU_HOME;
-	if (raw === undefined || raw === "") return `${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN}`;
+	if (raw === undefined || raw === "") return cli;
 	const home = raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw;
-	const assignment = `JABBU_HOME=${resolve(home)}`;
-	const word = /^[\w/.,:@+=-]+$/.test(assignment) ? assignment : `'${assignment.replaceAll("'", `'\\''`)}'`;
-	return `env ${word} ${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN}`;
+	return `env ${shellWord(`JABBU_HOME=${resolve(home)}`)} ${cli}`;
 }
 
 /**
@@ -293,6 +303,11 @@ function floorsLines(
  */
 export const PINNED_OWNER_DOCS_FILE = "pinned-owner-docs.txt";
 /**
+ * The sidecar of a child without jabbu host tools (the agy fallback) in the same session dir: its floors name no tool,
+ * so neither kind of child may start on the other's copy.
+ */
+export const PINNED_NO_TOOLS_FILE = "pinned-owner-docs-no-tools.txt";
+/**
  * First line of the sidecar (`pinPrefix` writes it): the length (UTF-16 code units) of the static floors that open
  * the rest, then the sha256 of the rest. A checksum mismatch means the file is corrupt; any other first line (a v1
  * sidecar holding the owner docs only, an unknown format) is a sidecar this code does not use and silently replaces.
@@ -358,9 +373,9 @@ function daemonKey(): Buffer {
 }
 
 const keyId = (key: Buffer): string => createHash("sha256").update(key).digest("hex").slice(0, 16);
-const pinMac = (key: Buffer, sessionDir: string, staticLength: number, body: string): string =>
+const pinMac = (key: Buffer, path: string, staticLength: number, body: string): string =>
 	createHmac("sha256", key)
-		.update(`dir=${resolve(sessionDir)}\nstatic=${staticLength}\n${body}`)
+		.update(`file=${resolve(path)}\nstatic=${staticLength}\n${body}`)
 		.digest("hex");
 
 /** The pinned unit of a spawn: the static floors, then the owner docs. */
@@ -391,8 +406,10 @@ export function pinPrefix(
 	warm: boolean,
 	report: (error: unknown) => void,
 	key: Buffer = daemonKey(),
+	hostTools = true,
 ): PinnedPrefix & { pin: PinKind } {
-	const path = join(sessionDir, PINNED_OWNER_DOCS_FILE);
+	const file = hostTools ? PINNED_OWNER_DOCS_FILE : PINNED_NO_TOOLS_FILE;
+	const path = join(sessionDir, file);
 	let kept: PinnedPrefix = fresh;
 	let pin: PinKind = "none";
 	if (warm) {
@@ -410,11 +427,11 @@ export function pinPrefix(
 				const body = raw.slice(newline + 1);
 				const staticLength = Number(header[1]);
 				if (header[2] === keyId(key)) {
-					const expected = Buffer.from(pinMac(key, sessionDir, staticLength, body), "hex");
+					const expected = Buffer.from(pinMac(key, path, staticLength, body), "hex");
 					if (timingSafeEqual(expected, Buffer.from(header[3] as string, "hex")) && staticLength <= body.length) {
 						return { floors: body.slice(0, staticLength), owner: body.slice(staticLength), pin: "mac" };
 					}
-					report(new Error(`forged or corrupt ${PINNED_OWNER_DOCS_FILE}: mac mismatch`));
+					report(new Error(`forged or corrupt ${file}: mac mismatch`));
 				} else if (staticLength <= body.length && body.slice(0, staticLength) === fresh.floors) {
 					kept = { floors: fresh.floors, owner: body.slice(staticLength) };
 					pin = "owner";
@@ -428,7 +445,7 @@ export function pinPrefix(
 	const body = kept.floors + kept.owner;
 	try {
 		mkdirSync(sessionDir, { recursive: true });
-		const header = `jabbu-pinned-owner-docs v3 static=${kept.floors.length} key=${keyId(key)} mac=${pinMac(key, sessionDir, kept.floors.length, body)}`;
+		const header = `jabbu-pinned-owner-docs v3 static=${kept.floors.length} key=${keyId(key)} mac=${pinMac(key, path, kept.floors.length, body)}`;
 		writeFileAtomic(path, `${header}\n${body}`, { mode: 0o600 });
 	} catch (error) {
 		report(error);
@@ -494,8 +511,10 @@ export function spawnSystemPrompt(options: SpawnPromptOptions): string {
 					cacheWarm(sessionDir, options.now, report),
 					report,
 					options.key,
+					options.hostTools ?? true,
 				);
-	const text = prefix.floors + prefix.owner + lanePointerSuffix(originKey, options.files) + floors.dynamic;
+	const text =
+		prefix.floors + prefix.owner + lanePointerSuffix(originKey, options.files, options.onPersonaError) + floors.dynamic;
 	const epoch = /^e(\d+)$/.exec(basename(sessionDir))?.[1];
 	log.info("omp_spawn_prompt", {
 		origin: originKey,

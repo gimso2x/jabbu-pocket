@@ -25,11 +25,11 @@ const FIND_ARGS = new RegExp(`\\bfind\\s+([^;&|\`\\n]{0,${ARGS_CHARS}})`, "gi");
 /** The options that run a command on each path found, and the wrappers a command after them may hide behind. */
 const EXEC_OPTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const VERB_WRAPPERS = new Set(["command", "doas", "env", "nice", "nohup", "sudo", "time", "xargs"]);
-/** A root the delete reaches whole (`rm`'s own absolute test: `/`, `~`, `$HOME`, `${HOME…}`, and below them). */
-const ABSOLUTE_ROOT = /^(?:\\?["'])?(?:\/|~\/?|\$HOME(?!\w)\/?|\$\{HOME(?!\w)[^}]*\})/;
+/** A root the delete reaches whole (`rm`'s own absolute test: `/`, `~`, `$HOME`, `$JABBU_HOME`, `${HOME…}`, and below them). */
+const ABSOLUTE_ROOT = /^(?:\\?["'])?(?:\/|~\/?|\$(?:JABBU_)?HOME(?!\w)\/?|\$\{(?:JABBU_)?HOME(?!\w)[^}]*\})/;
 /** A root word that is a whole tree: `/`, `~`, `$HOME`, `${HOME…}`, the bot home and below it. */
 const TREE_ROOT =
-	/^(?:\\?["'])?(?:\/|~\/?|\$HOME(?!\w)\/?|\$\{HOME(?!\w)[^}]*\}|(?:~\/?|\$HOME\/?)?(?:\.jabbu|\$\{?JABBU_HOME\}?)(?:\/.*)?)(?:["']?)$/;
+	/^(?:\\?["'])?(?:\/|~\/?|\$HOME(?!\w)\/?|\$\{HOME(?!\w)[^}]*\}|(?:~\/?|\$HOME\/?)?(?:\.jabbu|\$JABBU_HOME(?!\w)|\$\{JABBU_HOME(?!\w)[^}]*\})(?:\/.*)?)(?:["']?)$/;
 /** A root word that is the tree here: `.`, `..`, `*` or `./*`, which is the bot home's own tree only inside it. */
 const HERE_ROOT = /^(?:\\?["'])?(?:\.{1,2}\/?|\*|\.\/\*)(?:["']?)$/;
 /** `rm`'s recursive and force flags, GNU's unique long-option prefixes included (`--recurs`, `--forc`, `--r`). */
