@@ -179,6 +179,11 @@ async function safeCall(call: CouncilCall, input: CouncilCallInput): Promise<Cou
 	}
 }
 
+/** 진행 글에 붙이는 실패 모델 이름. 사유는 결과 글이 적는다. */
+function failedModels(failed: readonly CouncilParticipant[]): string {
+	return failed.length === 0 ? "" : ` · 실패: ${failed.map((p) => p.model).join(", ")}`;
+}
+
 /** 독립 답변 → (비판) → 종합. 한 모델이 실패해도 남은 모델로 계속하고, 답이 2개 미만이면 실패로 끝난다. */
 export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	const { config, question, call, signal, progress, context } = input;
@@ -228,7 +233,8 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	alive.forEach((p, i) => {
 		p.label = LABELS[i] ?? String(i + 1);
 	});
-	progress?.(`1/3 독립 답변 ${alive.length}/${participants.length}개 도착.`);
+	const missing = participants.filter((p) => p.answer === undefined);
+	progress?.(`1/3 독립 답변 ${alive.length}/${participants.length}개 도착${failedModels(missing)}.`);
 	if (alive.length < 2) {
 		const failed = participants.filter((p) => p.failure !== undefined);
 		const reasons = failed.map((p) => `${p.model}: ${p.failure}`).join(", ");
@@ -262,7 +268,8 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 			if (result?.ok === true) p.critique = result.output;
 			else p.critiqueFailure = result === undefined ? "실행 실패" : reasonOf(result);
 		});
-		progress?.(`2/3 상호 비판 ${alive.filter((p) => p.critique !== undefined).length}/${alive.length}개 도착.`);
+		const silent = alive.filter((p) => p.critique === undefined);
+		progress?.(`2/3 상호 비판 ${alive.length - silent.length}/${alive.length}개 도착${failedModels(silent)}.`);
 	}
 
 	// (c) 종합.
