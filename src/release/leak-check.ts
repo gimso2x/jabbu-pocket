@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, normalize, relative } from "node:path";
+import { LOCAL_GIT_READ_ARGS, LOCAL_GIT_READ_ENV } from "../git-safe";
 
 /** Non-empty, non-comment lines of a list file (throws when it cannot be read). */
 export function readList(file: string): string[] {
@@ -200,11 +201,11 @@ export type LeakCheckResult = { ok: true } | { ok: false; hits: string[]; reason
 const RECORDS_PATHS = ["doc/plans/", "docs/tasks/", "archive/", "release/"];
 
 async function gitOut(repo: string, args: string[]): Promise<string> {
-	const proc = Bun.spawn(["git", "-C", repo, "-c", "core.quotePath=false", ...args], {
+	const proc = Bun.spawn(["git", ...LOCAL_GIT_READ_ARGS, "-C", repo, "-c", "core.quotePath=false", ...args], {
 		stdin: "ignore",
 		stdout: "pipe",
 		stderr: "pipe",
-		env: { ...process.env, LC_ALL: "C" },
+		env: { ...process.env, ...LOCAL_GIT_READ_ENV, LC_ALL: "C" },
 	});
 	const [code, stdout, stderr] = await Promise.all([
 		proc.exited,

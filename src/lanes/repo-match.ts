@@ -1,4 +1,5 @@
 import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import { LOCAL_GIT_READ_ARGS, LOCAL_GIT_READ_ENV } from "../git-safe";
 import type { ProcessRunner } from "../omp/process-runner-types";
 
 /**
@@ -20,10 +21,13 @@ export async function repoMatchesCommonDir(
 
 /** The absolute git common directory of the work tree at `dir`; `undefined` when git cannot read it. */
 export async function gitCommonDir(dir: string, run: ProcessRunner = realProcessRunner): Promise<string | undefined> {
-	const result = await run(["git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
-		timeoutMs: 10_000,
-		env: dispatchEnv(process.env),
-	});
+	const result = await run(
+		["git", ...LOCAL_GIT_READ_ARGS, "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+		{
+			timeoutMs: 10_000,
+			env: { ...dispatchEnv(process.env), ...LOCAL_GIT_READ_ENV },
+		},
+	);
 	const found = result.stdout.trim();
 	return result.code === 0 && found !== "" ? found : undefined;
 }
