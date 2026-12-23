@@ -178,3 +178,28 @@ describe("an empty channels.discord.guildIds means every server", () => {
 		}
 	});
 });
+
+describe("null is not a default", () => {
+	const repo = "/srv/repo";
+	const loadLand = (entry: Record<string, unknown>) => {
+		patchConfig({ lanes: { land: { [repo]: entry } } });
+		return loadConfig(home.dir, { bootChecks: false });
+	};
+
+	test("morningBrief.cron: null is refused", () => {
+		expect(() => load({ morningBrief: { cron: null } })).toThrow("field=morningBrief.cron");
+	});
+
+	test("lanes.land.<repo>.mode: null is refused", () => {
+		expect(() => loadLand({ mode: null })).toThrow(`field=lanes.land.${repo}.mode`);
+	});
+
+	test("channels: null stays refused", () => {
+		expect(() => load({ channels: null })).toThrow("field=channels");
+	});
+
+	test("absent keys still take their defaults", () => {
+		expect(load({ morningBrief: {} }).morningBrief).toEqual({ cron: "0 9 * * *" });
+		expect(loadLand({}).lanes?.land?.[repo]).toEqual({ mode: "ff" });
+	});
+});

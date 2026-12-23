@@ -260,7 +260,7 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 		const entry = asRecord(raw);
 		if (!isAbsolute(repo) || CONTROL_CHARS.test(repo) || entry === undefined) invalid(configPath, field);
 		rejectUnknownKeys(configPath, entry, field, LANE_LAND_KEYS);
-		const mode = entry.mode ?? "ff";
+		const mode = entry.mode === undefined ? "ff" : entry.mode;
 		if (mode !== "ff" && mode !== "pr") invalid(configPath, `${field}.mode`);
 		const autoMerge = optionalBool(configPath, entry, "autoMerge", `${field}.autoMerge`);
 		if (autoMerge !== undefined && mode !== "pr") invalid(configPath, `${field}.autoMerge`);

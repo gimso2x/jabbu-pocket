@@ -361,7 +361,7 @@ function parseChannels(
 	for (const key of SLACK_KEYS) {
 		if (root[key] !== undefined) slackRemoved(configPath, key === "slack" ? "channels.slack" : key);
 	}
-	const channels = recordAt(configPath, root.channels ?? {}, "channels");
+	const channels = recordAt(configPath, root.channels === undefined ? {} : root.channels, "channels");
 	for (const key of Object.keys(channels)) {
 		if (key === "slack") slackRemoved(configPath, "channels.slack");
 		if (key === "teams") {

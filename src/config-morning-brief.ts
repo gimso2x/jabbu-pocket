@@ -33,7 +33,7 @@ export function morningBriefOf(configPath: string, value: unknown): MorningBrief
 	if (value === undefined) return undefined;
 	const record = recordAt(configPath, value, "morningBrief");
 	rejectUnknownKeys(configPath, record, "morningBrief", ["cron", "since", "channel"]);
-	const cron = record.cron ?? DEFAULT_MORNING_BRIEF_CRON;
+	const cron = record.cron === undefined ? DEFAULT_MORNING_BRIEF_CRON : record.cron;
 	if (typeof cron !== "string") invalid(configPath, "morningBrief.cron");
 	try {
 		parseCron(cron);
