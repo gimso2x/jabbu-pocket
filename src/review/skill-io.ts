@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { writeExclusiveNoFollow } from "../atomic-write";
 import { acquireLock } from "../lock";
@@ -47,14 +47,22 @@ export function withSkillLock<T>(dir: string, fn: () => T): T {
 	}
 }
 
+/** Throws on the paths a SKILL.md backup refuses, writing nothing. False when there is no SKILL.md to keep. */
+export function assertSkillBackupSafe(dir: string): boolean {
+	assertSafeSkillPath(dir, "backup", { requireDir: true });
+	if (!assertSafeSkillPath(join(dir, "SKILL.md"), "backup", { requireFile: true, checkHardLink: true })) return false;
+	assertSafeSkillPath(join(dir, SKILL_REVISIONS_DIR), "backup", { requireDir: true });
+	// A dry run stops here, so it must refuse the unreadable file the real backup would.
+	accessSync(join(dir, "SKILL.md"), constants.R_OK);
+	return true;
+}
+
 /** Copies the skill's current SKILL.md to `revisions/<timestamp>.md` so a sync overwrites a saved copy, not
  * the only one. Returns the revision path, or undefined when there is nothing to keep (first copy). */
 export function backupSkillRevision(dir: string, now: number): string | undefined {
+	if (!assertSkillBackupSafe(dir)) return undefined;
 	const current = join(dir, "SKILL.md");
-	assertSafeSkillPath(dir, "backup", { requireDir: true });
-	if (!assertSafeSkillPath(current, "backup", { requireFile: true, checkHardLink: true })) return undefined;
 	const revisions = join(dir, SKILL_REVISIONS_DIR);
-	assertSafeSkillPath(revisions, "backup", { requireDir: true });
 	mkdirSync(revisions, { recursive: true, mode: 0o700 });
 	const content = readFileSync(current);
 	const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");

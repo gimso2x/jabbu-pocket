@@ -1,6 +1,7 @@
 // Config field-validation primitives (the `ConfigError` contract and the field parsers `loadConfig` judges with):
 // messages carry the offending path and field names only, never file contents or values.
 import { isAbsolute } from "node:path";
+import { escapeControl } from "./escape-control";
 import { LANE_MODEL_TIERS } from "./model-tiers";
 import { PROMPT_LANGUAGES, type PromptLanguage } from "./prompt-language";
 import { SHELL_SAFE_PATH } from "./ref-safety";
@@ -33,7 +34,13 @@ export const LANE_REVIEW_TIMEOUT_MAX_MS = 1_800_000;
 
 export interface ConfigWarning {
 	field: string;
-	reason: "unknown_key" | "unsafe_name" | "unusable" | "config_key_ignored" | "unknown_thinking_level";
+	reason:
+		| "unknown_key"
+		| "unsafe_name"
+		| "unusable"
+		| "config_key_ignored"
+		| "unknown_thinking_level"
+		| "non_agy_model";
 }
 
 /** `loadConfig` options: `checkTokens: false` skips reading the token files; `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) and the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys — for a live-field reload, which validates `config.json` only, and for callers that report those repos themselves. */
@@ -43,7 +50,8 @@ export interface LoadConfigOptions {
 }
 
 export function invalid(path: string, field: string): never {
-	throw new ConfigError("config_invalid", path, `field=${field}`);
+	// `field` can carry a key name out of the file, which the CLI and status print as it is.
+	throw new ConfigError("config_invalid", path, `field=${escapeControl(field)}`);
 }
 
 /** `promptLanguage`: one of `PROMPT_LANGUAGES`; absent stays absent (the floors read it as "both"). */
@@ -260,7 +268,7 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 		const entry = asRecord(raw);
 		if (!isAbsolute(repo) || CONTROL_CHARS.test(repo) || entry === undefined) invalid(configPath, field);
 		rejectUnknownKeys(configPath, entry, field, LANE_LAND_KEYS);
-		const mode = entry.mode ?? "ff";
+		const mode = entry.mode === undefined ? "ff" : entry.mode;
 		if (mode !== "ff" && mode !== "pr") invalid(configPath, `${field}.mode`);
 		const autoMerge = optionalBool(configPath, entry, "autoMerge", `${field}.autoMerge`);
 		if (autoMerge !== undefined && mode !== "pr") invalid(configPath, `${field}.autoMerge`);

@@ -117,6 +117,8 @@ export function runBackup(options: BackupOptions): BackupResult {
 		const source = new Database(dbPath, { readonly: true, strict: true });
 		try {
 			source.run("PRAGMA busy_timeout=5000");
+			// A file that is not a database fails here as SQLite's own error, apart from a snapshot that failed.
+			source.query("PRAGMA schema_version").get();
 			try {
 				source.query("VACUUM INTO ?").run(tmp);
 			} catch (error) {

@@ -164,7 +164,8 @@ export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp nam
   omp sync [--init]              copy the owner's omp agent dir into the bot profile (config ompProfile): RULES.md,
                                  extensions/, skills/, models.yml, mcp.json mirrored, config.yml with its agent-dir paths
                                  rewritten, agent.db(-shm,-wal) as symlinks to the owner's login, managed-skills/ added
-                                 and updated (the bot's own kept); --init also copies the mnemopi memory once
+                                 and updated (the bot's own kept); --init also removes a SKILL.md the owner removed
+                                 (saved under revisions/ first) and copies the mnemopi memory once
   omp embedding setup --local [--port <n>] [--no-backfill]
   omp embedding setup --url <http(s)://…/v1> [--model <id>] [--key-file <path>] [--no-backfill]
                                  optional mnemopi embedding of the bot's omp. --local downloads harrier-oss-v1-0.6b (sha256

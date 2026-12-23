@@ -2,9 +2,10 @@
 // (daemon.ts의 LOC 래칫을 지키려고 옮겼다).
 
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import type { ChannelAdapter } from "../channel/adapter";
 import { configuredDiscordChannelIds } from "../channel/backfill";
-import { type JabbuConfig, loadConfig } from "../config";
+import { ConfigError, type JabbuConfig, loadConfig } from "../config";
 import type { ChatPlatform } from "../core/origin-key";
 import type { Logger } from "../log";
 import { readConfigText, recordLastGoodConfig } from "../ops/apply";
@@ -78,6 +79,26 @@ export interface ConfigReloadDeps {
 	status: ConfigStatusTracker;
 }
 
+function isFile(path: string): boolean {
+	try {
+		return statSync(path).isFile();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * The files the next boot cannot start without: the top-level `ompConfigOverlay` and the bot token file. Only their
+ * existence is checked here; preset overlays, repositories and token contents stay boot-time checks.
+ */
+function requireBootFiles(fresh: JabbuConfig): void {
+	const overlay = fresh.ompConfigOverlay;
+	if (overlay !== undefined && !isFile(overlay))
+		throw new ConfigError("config_invalid", overlay, "field=ompConfigOverlay not a file");
+	const tokenFile = fresh.channels.discord?.botTokenFile;
+	if (tokenFile !== undefined && !isFile(tokenFile)) throw new ConfigError("secret_missing", tokenFile);
+}
+
 /**
  * `jabbu-pocket reload` / SIGHUP 본문: 새 config.json을 읽어 live 필드를 적용하고 restart-bound 필드는 보고만 한다
  * (실패한 파일은 실행 중인 config를 건드리지 않는다).
@@ -88,6 +109,7 @@ export function runConfigReload(deps: ConfigReloadDeps, trigger: ReloadTrigger):
 	let plan: ReloadPlan;
 	try {
 		const fresh = loadConfig(current.homeDir, { checkTokens: false, bootChecks: false });
+		requireBootFiles(fresh);
 		plan = planReload(current, fresh);
 		// `warnings` is no reload field: carry the new file's own, so a typo'd key is flagged on reload as at boot.
 		if (fresh.warnings === undefined) delete plan.next.warnings;

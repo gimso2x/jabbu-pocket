@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { escapeControl } from "../escape-control";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import {
 	clearQuotaLift,
@@ -146,7 +147,7 @@ export function quotaCommand(args: string[], homeDir: string, now: () => number 
 			}
 		}
 		if (!existsSync(homeDir)) {
-			process.stderr.write(`quota lift: home directory does not exist: ${homeDir}\n`);
+			process.stderr.write(`quota lift: home directory does not exist: ${escapeControl(homeDir)}\n`);
 			return 1;
 		}
 		const provider = rawProvider === undefined ? "*" : rawProvider.toLowerCase();
@@ -180,7 +181,7 @@ export function quotaCommand(args: string[], homeDir: string, now: () => number 
 		// `clear` is the destructive half of the pair: like `lift`, refuse a home that was never initialized
 		// instead of reporting a successful clear of nothing.
 		if (!existsSync(homeDir)) {
-			process.stderr.write(`quota clear: home directory does not exist: ${homeDir}\n`);
+			process.stderr.write(`quota clear: home directory does not exist: ${escapeControl(homeDir)}\n`);
 			return 1;
 		}
 		const provider = rawProvider === undefined ? undefined : rawProvider.toLowerCase();

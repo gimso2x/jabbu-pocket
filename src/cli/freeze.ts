@@ -1,5 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { escapeControl } from "../escape-control";
 
 // Lazy `../ops/freeze` imports keep `jabbu-pocket --help` and unrelated commands from loading the freeze module
 // (the CLI loads each command's imports only where its `case` runs — see src/cli/index.ts).
@@ -8,7 +9,7 @@ export async function freezeCommand(args: string[], homeDir: string): Promise<nu
 	const { writeFreeze } = await import("../ops/freeze");
 	const { values } = parseArgs({ args, options: { reason: { type: "string" } } });
 	if (!existsSync(homeDir) || !statSync(homeDir).isDirectory()) {
-		process.stderr.write(`freeze: no home at ${homeDir} (not a directory)\n`);
+		process.stderr.write(`freeze: no home at ${escapeControl(homeDir)} (not a directory)\n`);
 		return 1;
 	}
 	const state = writeFreeze(homeDir, {
@@ -34,7 +35,9 @@ export async function unfreezeCommand(args: string[], homeDir: string): Promise<
 	} catch (error) {
 		// Whatever blocks the removal or the unfrozen-at stamp: FROZEN stays, the owner learns the path and errno.
 		const { code, path, dest } = error as NodeJS.ErrnoException & { dest?: string };
-		process.stderr.write(`unfreeze: ${dest ?? path ?? freezePath(homeDir)}: ${code ?? String(error)}\n`);
+		process.stderr.write(
+			`unfreeze: ${escapeControl(dest ?? path ?? freezePath(homeDir))}: ${escapeControl(code ?? String(error))}\n`,
+		);
 		return 1;
 	}
 	process.stdout.write(was ? "unfrozen\n" : "not frozen\n");

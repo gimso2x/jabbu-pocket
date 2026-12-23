@@ -1,16 +1,18 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
-import { type JabbuConfig, loadConfig } from "../config";
+import type { JabbuConfig } from "../config";
 import { withHostMark } from "../daemon/daemon-orphan-sweep";
 import { botRpcEnv, splitModel } from "../daemon/run";
 import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import { escapeControl } from "../escape-control";
 import type { OmpFinal } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime, type OmpRuntimeProblem } from "../omp/runtime-check";
+import { loadConfigIfPresent } from "./home-config";
 import { ompEmbeddingCommand } from "./omp-embedding";
 import { runProfileSync } from "./omp-sync";
 import { OMP_USAGE } from "./usage";
@@ -51,7 +53,7 @@ const tail = (text: string): string => text.trimEnd().split("\n").slice(-FAIL_TA
 /** `jabbu-pocket omp trial`: the omp named by `--executable`, else config `ompExecutable`, with the bot's env: runtime check, one RPC turn, one `omp -p`. */
 async function ompTrial(deps: OmpCliDeps, executable: string | undefined): Promise<number> {
 	if (deps.config === undefined) {
-		deps.out(`omp trial failed: no config.json in ${deps.homeDir} (ompExecutable unknown)`);
+		deps.out(`omp trial failed: no config.json in ${escapeControl(deps.homeDir)} (ompExecutable unknown)`);
 		return 1;
 	}
 	const cliPath = executable ?? deps.config.ompExecutable;
@@ -140,7 +142,7 @@ async function realRpcTrial(
 }
 
 function realDeps(homeDir: string, env: Record<string, string | undefined>, out: (line: string) => void): OmpCliDeps {
-	const config = existsSync(join(homeDir, "config.json")) ? loadConfig(homeDir, { checkTokens: false }) : undefined;
+	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
 	return {
 		homeDir,
 		...(config === undefined ? {} : { config }),
