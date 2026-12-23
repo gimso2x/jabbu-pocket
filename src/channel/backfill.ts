@@ -15,6 +15,12 @@ export const DISCORD_QUARANTINE_PREFIX = "bfq:dc:";
 /** Ledger key for a Discord channel's unreadable-channel quarantine timestamp. */
 export const discordQuarantineKey = (channelId: string): string => `${DISCORD_QUARANTINE_PREFIX}${channelId}`;
 
+/** Ledger prefix marking a message the live path judged and left without a row: a backfill pass skips it. */
+export const DISCORD_SEEN_PREFIX = "bfs:dc:";
+
+export const discordSeenKey = (channelId: string, messageId: string): string =>
+	`${DISCORD_SEEN_PREFIX}${channelId}:${messageId}`;
+
 /** A quarantined Discord channel is retried once a day unless cleared earlier (e.g. via reload). */
 export const DISCORD_QUARANTINE_RETRY_MS = 24 * 60 * 60 * 1000;
 

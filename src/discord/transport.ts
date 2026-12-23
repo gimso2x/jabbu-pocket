@@ -220,6 +220,8 @@ export interface DownloadAttachmentArgs {
 	destPath: string;
 	maxBytes: number;
 	requireImageMagic?: boolean | undefined;
+	/** The attachment is declared as HTML, so an HTML response is its content. */
+	allowHtml?: boolean | undefined;
 }
 
 export interface InteractionResponse {

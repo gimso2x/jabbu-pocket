@@ -405,7 +405,7 @@ export class Store {
 	}
 
 	createApproval(input: ApprovalInput): void {
-		const detail: ApprovalDetail = {};
+		const detail: ApprovalDetail & Pick<ApprovalInput, "kind"> = input.kind === undefined ? {} : { kind: input.kind };
 		for (const key of ["action", "why", "impact", "rollback"] as const) {
 			const value = input.detail?.[key];
 			if (value !== undefined && value.trim() !== "") detail[key] = this.redact(value);
@@ -508,7 +508,8 @@ export class Store {
 		return this.db.transaction((): ExpiredApproval[] => {
 			const rows = this.db
 				.query(
-					`SELECT channel, message_ts AS messageTs, summary, origin_thread_ref AS originThreadRef, mirror_ref AS mirrorRef FROM approvals
+					`SELECT channel, message_ts AS messageTs, summary, origin_thread_ref AS originThreadRef, mirror_ref AS mirrorRef,
+					        json_extract(detail_json, '$.kind') AS kind FROM approvals
 					 WHERE status = 'pending' AND (${due ? "expires_at <= ?" : "1 = 1"})`,
 				)
 				.all(...(due ? [now] : [])) as ExpiredApproval[];

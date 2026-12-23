@@ -47,6 +47,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 	readonly #options: DiscordSocketTransportOptions;
 	readonly #createdAt = Date.now();
 	#gateway: DiscordGateway | undefined;
+	#preflight: AbortController | undefined;
 	readonly patchChannel = (args: PatchChannelArgs): Promise<void> => this.#rest.patchChannel(args);
 	readonly pinMessage = (args: MessageTarget): Promise<void> => this.#rest.pinMessage(args);
 	readonly addThreadMember = (threadId: string, userId: string): Promise<void> =>
@@ -89,9 +90,11 @@ export class DiscordSocketTransport implements DiscordTransport {
 			onReconnect: (reason) => lifecycle({ type: "reconnecting", detail: reason }),
 		});
 		this.#gateway = gateway;
+		const preflight = new AbortController();
+		this.#preflight = preflight;
 		let ids: { botUserId: string; applicationId: string };
 		try {
-			await preflightApplication(this.#rest, this.#options, handlers);
+			await preflightApplication(this.#rest, { ...this.#options, signal: preflight.signal }, handlers);
 			if (this.#gateway !== gateway) throw new Error("discord transport stopped before start"); // a stop during preflight already stopped this gateway and cleared the slot
 			ids = await gateway.start();
 		} catch (err) {
@@ -115,6 +118,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 	}
 
 	async stop(): Promise<void> {
+		this.#preflight?.abort(new Error("discord transport stopped before start"));
 		this.#gateway?.stop();
 		this.#gateway = undefined;
 	}

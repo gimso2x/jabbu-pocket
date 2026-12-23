@@ -3,6 +3,7 @@
 import { isCancelWord } from "../safety/form-notice";
 import type { InboundRow } from "../store/db-rows";
 import type { MailboxHost } from "./mailbox-types";
+import { splitOwnerText } from "./normalize";
 
 /**
  * A plain owner message while the running turn waits on exactly one owner dialog: it becomes that dialog's answer
@@ -36,7 +37,7 @@ export async function answerOwnerDialog(host: MailboxHost, row: InboundRow): Pro
 	}
 	// The claim is the staleness test: the drain keeps the rows it listed, so a row another writer took first is skipped.
 	if (store.claimDispatched(row.platformMessageId, { opRef: turn.opRef, entryCursor }) === undefined) return true;
-	if (isCancelWord(row.textRef)) turn.dialogCancelled = true;
+	if (isCancelWord(splitOwnerText(row.textRef).typed)) turn.dialogCancelled = true;
 	log.info("dialog_answered", { origin: originKey, id: row.platformMessageId, opRef: turn.opRef });
 	return true;
 }

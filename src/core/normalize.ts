@@ -2,7 +2,7 @@
 // normalizeInbound, so owner gating and quoted-content fencing cannot diverge.
 import { randomBytes } from "node:crypto";
 import type { Logger } from "../log";
-import { injectionWarning, scanForInjection } from "../safety/injection";
+import { INJECTION_WARNING_HEAD, injectionWarning, scanForInjection } from "../safety/injection";
 import { type ChatPlatform, chatOriginKey, parseChatOrigin, platformOfConversationId } from "./origin-key";
 import { fenced } from "./turn-prompt-guard";
 import { isHomeCommand, parseCommand } from "./types";
@@ -149,6 +149,37 @@ export function wrapQuoted(
 	return `${warning === null ? "" : `${warning}\n`}${QUOTED_HEADER}\n${blocks.join("\n")}`;
 }
 
+/** Notes the adapter puts under the typed text: the owner's own files, and how many files of a forward were left out. */
+const FILE_NOTE = /^\[첨부(?: 실패| 생략)?: /;
+const FORWARD_NOTE = /^\[전달된 첨부 \d+개는 받지 않았습니다\]$/;
+
+/** What an owner message says by itself, apart from what came along with it: the notes of its `files`, quoted material. */
+export function splitOwnerText(text: string): { typed: string; files: string[] } {
+	// Quoted parts hold no fence of ours (`stripFenceLookalikes`), so the last header followed by one is the block's own.
+	const quotedAt = text.lastIndexOf(`${QUOTED_HEADER}\n<<<quoted-`);
+	const lines = (quotedAt === -1 ? text : text.slice(0, quotedAt).trimEnd()).split("\n");
+	if (quotedAt !== -1 && lines.at(-1)?.startsWith(INJECTION_WARNING_HEAD)) lines.pop();
+	while (quotedAt !== -1 && lines.at(-1) === "") lines.pop();
+	const files: string[] = [];
+	for (let last = lines.at(-1); last !== undefined; last = lines.at(-1)) {
+		if (FILE_NOTE.test(last)) files.unshift(last);
+		else if (!FORWARD_NOTE.test(last)) break;
+		lines.pop();
+	}
+	return { typed: lines.join("\n"), files };
+}
+
+/** A free-text answer: what the owner typed with the notes of the files sent along. */
+export function withFiles(text: string, files: readonly string[] = []): string {
+	return files.length === 0 ? text : [text.trim(), ...files].filter((line) => line !== "").join("\n");
+}
+
+/** A free-text answer as a card shows it: file notes (they hold paths) only as a count. */
+export function shownAnswer(answer: string): string {
+	const { typed, files } = splitOwnerText(answer);
+	return files.length === 0 ? answer : withFiles(typed, [`📎 첨부 ${files.length}개`]);
+}
+
 export interface NormalizePeerInput {
 	peer: { userId: string; name: string };
 	/** Message text with this bot's own mention already removed. */
@@ -197,12 +228,13 @@ export function normalizeInbound(input: NormalizeInput): NormalizeResult {
 	if (input.subtype !== undefined && input.subtype !== "") return { accept: false, reason: "subtype" };
 	const fence = (input.fenceId ?? (() => randomBytes(8).toString("hex")))();
 	const body = input.text.trim();
-	const quotedBlock = wrapQuoted(input.quoted, fence, "전달·인용된 Discord 글", input.log);
-	if (body === "" && quotedBlock === "") return { accept: false, reason: "empty" };
 	// Commands are judged on the owner's words: a quote after `!queue drop 1` or a bare `!model` would become part of the
 	// argument. Only `!followup` keeps the quote: it is the instruction's material.
 	const command = parseCommand(body);
 	const bodyOnly = command === undefined ? isHomeCommand(body) : command.kind !== "followup";
+	// A quote that is dropped never reaches the conversation, so it is not logged as flagged.
+	const quotedBlock = wrapQuoted(input.quoted, fence, "전달·인용된 Discord 글", bodyOnly ? undefined : input.log);
+	if (body === "" && quotedBlock === "") return { accept: false, reason: "empty" };
 	const text = bodyOnly ? body : [body, quotedBlock].filter((part) => part !== "").join("\n\n");
 	return {
 		accept: true,

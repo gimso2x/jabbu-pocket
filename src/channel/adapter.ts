@@ -32,6 +32,14 @@ export interface OwnerIngest {
 	injected?: boolean | undefined;
 }
 
+/** How far a split notice got; kept by a caller that retries it with the same text. */
+export interface NoticeProgress {
+	/** Parts already posted: a retry starts after them. */
+	sent: number;
+	/** Root of each part's nonce, so a part whose answer was lost is not posted twice. */
+	nonceKey: string;
+}
+
 export interface ChannelAdapter {
 	readonly platform: ChatPlatform;
 	readonly botUserId: string | undefined;
@@ -44,8 +52,9 @@ export interface ChannelAdapter {
 	tick(): Promise<void>;
 	setStalled(threadRef: string, originKey: string, stalled: boolean): Promise<void>;
 	setProgress(threadRef: string, originKey: string, progress: TurnProgress): Promise<void>;
-	/** Best-effort notice (root, or a reply when `threadId` is given); never throws. Resolves false when it was not posted. */
-	postNotice(conversationId: string, text: string, threadId?: string): Promise<boolean>;
+	/** Best-effort notice (root, or a reply when `threadId` is given); never throws. Resolves false unless every part was
+	 * posted; `progress` then keeps the parts that were. */
+	postNotice(conversationId: string, text: string, threadId?: string, progress?: NoticeProgress): Promise<boolean>;
 	/** Takes `input` as if the owner wrote it, through the adapter's own message path. */
 	ingestOwner(input: OwnerIngest): Promise<IngestOutcome>;
 	setChannelPolicy(policy: ChannelPolicy): void;

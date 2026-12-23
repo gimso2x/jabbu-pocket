@@ -286,7 +286,7 @@ describe("approval-durable", () => {
 			}
 		};
 
-		test("ask stores the card's own redacted, cut detail; detail-less ask and request store NULL", async () => {
+		test("ask stores the card's own redacted, cut detail; detail-less ask and request store only the kind", async () => {
 			const transport = new CardTransport();
 			const timers = new ManualTimers();
 			const long = `rm -rf /srv/build ${"x".repeat(500)}`;
@@ -300,7 +300,7 @@ describe("approval-durable", () => {
 			});
 			const { ts } = await transport.shown.promise;
 			const stored = JSON.parse(rawRow(`${OWNER_DM}:${ts}`).detail_json ?? "null") as Record<string, string>;
-			expect(Object.keys(stored)).toEqual(["action", "why", "impact", "rollback"]);
+			expect(Object.keys(stored)).toEqual(["kind", "action", "why", "impact", "rollback"]);
 			expect(stored.action).toBe(long.slice(0, 400));
 			expect(stored.why).toBe("token [REDACTED] leaked");
 			expect(stored.impact).toBe("key [REDACTED] rotates");
@@ -333,7 +333,7 @@ describe("approval-durable", () => {
 				const nextTimers = new ManualTimers();
 				const pending = start(makeBroker(next, nextTimers, () => 1_000));
 				const shown = await next.shown.promise;
-				expect(rawRow(`${channel}:${shown.ts}`).detail_json).toBeNull();
+				expect(rawRow(`${channel}:${shown.ts}`).detail_json).toBe('{"kind":"approval"}');
 				nextTimers.fireAll();
 				await pending;
 			}
@@ -350,7 +350,7 @@ describe("approval-durable", () => {
 			});
 			const { ts } = await transport.shown.promise;
 			expect(rawRow(`${CHANNEL}:${ts}`)).toEqual({
-				detail_json: null,
+				detail_json: '{"kind":"approval"}',
 				card_url: `https://discord.com/channels/${GUILD}/${CHANNEL}/${ts}`,
 				origin_url: `https://discord.com/channels/${GUILD}/${CHANNEL}/${THREAD_ROOT}`,
 			});
@@ -370,7 +370,11 @@ describe("approval-durable", () => {
 				});
 				const shown = await failing.shown.promise;
 				expect(failing.count("getChannel")).toBe(2);
-				expect(rawRow(`${channel}:${shown.ts}`)).toEqual({ detail_json: null, card_url: null, origin_url: null });
+				expect(rawRow(`${channel}:${shown.ts}`)).toEqual({
+					detail_json: '{"kind":"approval"}',
+					card_url: null,
+					origin_url: null,
+				});
 				expect(
 					failingBroker.handleAction({ actionId: `jabbu:approval:${decision}:${channel}:${shown.ts}`, userId: OWNER }),
 				).toBe(true);
