@@ -119,7 +119,7 @@
 레인은 커밋 뒤 `jabbu_claim_done`을 불러야 닫힙니다.
 - 미커밋 변경이 있거나 시작 커밋 뒤 새 커밋이 없거나 커밋이 그 저장소에 없으면 사유와 함께 거부.
 - `[check: …]`가 있으면 코어가 worktree에서 하나씩 다시 실행해 실패하면 `check AC-n 실패`로 되돌립니다. 클레임 커밋이 worktree HEAD가 아니면 검사 없이 되돌립니다. `git status`가 못 보는 변경(`--assume-unchanged`·`--skip-worktree`)도 찾아 되돌립니다. 심볼릭 링크는 가리키는 파일이 아니라 링크 글자로 견주고, 일반 파일 자리의 FIFO·장치 파일은 읽지 않고 변경으로 봅니다. 같은 커밋은 재검사하지 않고, 검사를 바로 못 돌렸으면 5분 뒤 재판정.
-- git을 통과해도 추가 코드 줄의 TODO·FIXME, 건너뛴 테스트(`it.skip`·`test.only`), `not implemented` 같은 스텁, `doc/boulder.json` 같은 작업 조정 파일 변경(`coordination_file_change`)이나 가드 삭제(대응 부정 테스트 없음), 밝히지 않은 export 삭제, 기능 끄기(`undeclared_feature_removal`), 명령 없는 "통과" 주장이 있으면 무결성 거부. CSS·SCSS의 `block`(선택자·속성값)은 가드로 보지 않고, HTML·Vue·Svelte에서는 `block(...)` 같은 호출이나 `if (`가 있는 줄의 `block`만 가드로 봅니다. 예외는 오너 승인 버튼으로만, 카드를 거절하면 고칠 점이 워커에게 돌아갑니다.
+- git을 통과해도 추가 코드 줄의 TODO·FIXME, 건너뛴 테스트(`it.skip`·`test.only`), `not implemented` 같은 스텁, `doc/boulder.json` 같은 작업 조정 파일 변경(`coordination_file_change`)이나 가드 삭제(대응 부정 테스트 없음), 밝히지 않은 export 삭제, 기능 끄기(`undeclared_feature_removal`), 명령 없는 "통과" 주장이 있으면 무결성 거부. CSS·SCSS의 `block`(선택자·속성값)은 가드로 보지 않고, HTML·Vue·Svelte에서는 스크립트로 쓴 `block`(호출·조건·비교·대입·`return`)만 가드로 봅니다. 예외는 오너 승인 버튼으로만, 카드를 거절하면 고칠 점이 워커에게 돌아갑니다.
 - 답이 없어 만료되면 코드가 레인을 멈추고(현황판 "멈춤") 스레드에 한 번 알립니다. 같은 승인 카드는 다시 안 띄우고, 카드가 떠 있을 때 워커가 다시 완료를 알려도 만료되면 멈춥니다. `계속`이라 하면 고칠 점이 워커에게 돌아가고(동결 중이면 풀릴 때) 그 뒤 같은 사유로 다시 완료를 알리면 카드를 한 번 더 띄웁니다.
 
 **할 일 심기**: 새 레인 세션 첫 턴 직전에 코어가 omp 할 일 목록(RPC `set_todos`)을 넣습니다: `수락기준` 단계(수락기준마다 `AC-n: <글>`, `[check: …]` 꼬리 뺌; 첫 프롬프트의 `수락기준:` 본문은 그대로)와 `마무리` 단계(`변경 모두 커밋`, `jabbu_claim_done 호출`; 수락기준이 없으면 `마무리`만). 이어 가는 세션·`!reopen`·`agent`가 `agy`일 때는 넣지 않고(`set_todos_unsupported`), 실패해도 경고(`lane_set_todos_failed`)만 남기고 턴은 돕니다.
