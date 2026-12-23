@@ -2,11 +2,13 @@
 // begin, cadenced running updates, the final delete/relabell and the reaction swap with its rate-limit retries — lives
 // here; the platform side of each step (post/edit/delete/
 // reaction calls, error classes, log fields) is `StatusPlatform` callbacks, which answer `true` when the step hit a
-// Retry-After and must be retried by a later tick.
+// Retry-After and must be retried by a later tick. The ids of posted ⏳ messages are also kept in the store
+// (`StatusPersistence`), so the next process can delete the ones a dead process left behind.
 import type { TurnProgress } from "../core/mailbox";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
+import type { Logger } from "../log";
 import type { FinalOutcome } from "./text";
-import { FINAL_MARKS, formatElapsed, formatFooter, runningStatusText } from "./text";
+import { errorText, FINAL_MARKS, formatElapsed, formatFooter, runningStatusText } from "./text";
 import type { AdapterClock } from "./types";
 
 /** One message the turn's 👀 sits on (and the final mark lands on): channel + message id. */
@@ -39,6 +41,8 @@ export interface StatusEntry {
 	/** How the status message ends: `delete` once the answer carries its footer, `update` to the final label. */
 	finalAction: "delete" | "update";
 	statusDone: boolean;
+	/** Set by the platform once Discord accepted the delete or the final label: the stored id can go. */
+	messageClosed?: boolean;
 	reactionsDone: boolean;
 	/** The running text the platform last accepted (or the initial `create` text); identical text is not re-edited. */
 	lastText?: string;
@@ -65,6 +69,28 @@ export interface StatusPlatform {
 	addMark(target: StatusTarget, mark: string): Promise<boolean>;
 }
 
+/** The cursor table as the tracker uses it (`Store`). */
+export interface StatusCursors {
+	getCursor(key: string): string | undefined;
+	setCursor(key: string, value: string): void;
+	deleteCursor(key: string): void;
+	/** Absent: nothing left by a dead process is found. */
+	listCursorKeys?(prefix: string): string[];
+}
+
+export interface StatusPersistence {
+	cursors: StatusCursors;
+	/**
+	 * Deletes a ⏳ message a dead process left. `done`: its key goes (deleted, already gone, or refused for good);
+	 * `retry`: rate limited, asked again by a later tick; `keep`: outcome unknown, the next start asks again.
+	 */
+	removeLeftover(target: StatusTarget): Promise<"done" | "retry" | "keep">;
+	log: Logger;
+}
+
+/** Cursor keys are `status_msg:<statusKey>\n<message id>` → channel id: one key per message, so none overwrites another. */
+const CURSOR_PREFIX = "status_msg:";
+
 /**
  * A tracked status is one origin's turn in one thread. A thread mostly serves one origin; a borrowed lane thread serves
  * its conversation and its lane at once, and one turn's end must not finish the other's 👀 and status.
@@ -79,11 +105,28 @@ export class StatusTracker {
 	readonly #statuses = new Map<string, StatusEntry>();
 	/** Entries a newer turn of the same thread and origin displaced while their rate-limited cleanup was still pending. */
 	readonly #retiring: Array<{ key: string; entry: StatusEntry }> = [];
+	readonly #persistence: StatusPersistence | undefined;
+	/** By cursor key: messages a dead process left, read before this process could post any. */
+	readonly #leftovers = new Map<string, { target: StatusTarget; busy: boolean }>();
 
-	constructor(options: { platform: StatusPlatform; clock: AdapterClock; intervalMs: number }) {
+	constructor(options: {
+		platform: StatusPlatform;
+		clock: AdapterClock;
+		intervalMs: number;
+		persist?: StatusPersistence | undefined;
+	}) {
 		this.#platform = options.platform;
 		this.#clock = options.clock;
 		this.#intervalMs = options.intervalMs;
+		this.#persistence = options.persist;
+		this.#withCursors((cursors) => {
+			for (const cursorKey of cursors.listCursorKeys?.(CURSOR_PREFIX) ?? []) {
+				const channelId = cursors.getCursor(cursorKey);
+				if (channelId === undefined) continue;
+				const messageId = cursorKey.slice(cursorKey.lastIndexOf("\n") + 1);
+				this.#leftovers.set(cursorKey, { target: { channelId, messageId }, busy: false });
+			}
+		});
 	}
 
 	/**
@@ -127,6 +170,10 @@ export class StatusTracker {
 		const created = input.showStatus
 			? this.#platform.create(entry, initialText).then(() => {
 					entry.lastText = initialText;
+					const { statusChannel, statusId } = entry;
+					if (statusChannel === undefined || statusId === undefined) return;
+					// A death between the post and this write leaves the message behind: nothing records its id.
+					this.#withCursors((cursors) => cursors.setCursor(`${CURSOR_PREFIX}${key}\n${statusId}`, statusChannel));
 				})
 			: Promise.resolve();
 		entry.setup = Promise.all([input.setup, created]).then(() => undefined);
@@ -135,6 +182,8 @@ export class StatusTracker {
 
 	/** Called by the daemon on a timer. Updates each running status at most once per interval; finishes pending finals. */
 	async tick(): Promise<void> {
+		// Not awaited: a delete Discord never answers must not stall the running statuses or the daemon's sweep.
+		for (const [cursorKey, leftover] of this.#leftovers) void this.#removeLeftover(cursorKey, leftover);
 		for (const [key, entry] of [...this.#statuses]) {
 			if (entry.final !== undefined) await this.#flushFinal(key, entry);
 			else if (this.#clock.now() - entry.lastUpdateAt >= this.#intervalMs) await this.#updateRunning(entry);
@@ -230,6 +279,32 @@ export class StatusTracker {
 		return this.#statuses.has(statusKey(threadRef, originKey));
 	}
 
+	#withCursors(run: (cursors: StatusCursors) => void): void {
+		if (this.#persistence === undefined) return;
+		try {
+			run(this.#persistence.cursors);
+		} catch (error) {
+			this.#persistence.log.warn("status_cursor_failed", { error: errorText(error) });
+		}
+	}
+
+	async #removeLeftover(cursorKey: string, leftover: { target: StatusTarget; busy: boolean }): Promise<void> {
+		const persistence = this.#persistence;
+		if (persistence === undefined || leftover.busy) return;
+		leftover.busy = true;
+		try {
+			const result = await persistence.removeLeftover(leftover.target);
+			if (result === "retry") return;
+			this.#leftovers.delete(cursorKey);
+			if (result === "done") this.#withCursors((cursors) => cursors.deleteCursor(cursorKey));
+		} catch (error) {
+			this.#leftovers.delete(cursorKey);
+			persistence.log.warn("status_leftover_failed", { error: errorText(error) });
+		} finally {
+			leftover.busy = false;
+		}
+	}
+
 	async #updateRunning(entry: StatusEntry): Promise<void> {
 		if (entry.statusId === undefined || entry.final !== undefined || entry.editInFlight !== undefined) return;
 		const run = (async () => {
@@ -288,6 +363,9 @@ export class StatusTracker {
 					const text = `${FINAL_MARKS[outcome].label} · ${formatElapsed(this.#clock.now() - entry.startedAt)}`;
 					if (!(await this.#platform.edit(entry, text, true))) entry.statusDone = true;
 				}
+				// A step Discord did not accept (refused, or the process is going down) keeps the key for the next start.
+				if (entry.statusDone && entry.messageClosed === true)
+					this.#withCursors((cursors) => cursors.deleteCursor(`${CURSOR_PREFIX}${key}\n${entry.statusId}`));
 			}
 			if (!entry.reactionsDone) {
 				const mark = FINAL_MARKS[outcome].mark;
