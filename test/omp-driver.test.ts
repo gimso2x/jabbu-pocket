@@ -166,8 +166,11 @@ describe("omp-driver", () => {
 		const hosted = hostedOmpOverlayPath();
 		expect(hosted).toBe(join(import.meta.dir, "..", "src", "omp", "hosted-overlay.yml"));
 		expect(existsSync(hosted)).toBe(true);
-		expect(readFileSync(hosted, "utf8")).toContain("shared: false");
-		expect(readFileSync(hosted, "utf8")).toContain("textToolCalls: false");
+		expect(Bun.YAML.parse(readFileSync(hosted, "utf8"))).toEqual({
+			lsp: { shared: false },
+			mcp: { shared: false },
+			tools: { textToolCalls: false },
+		});
 		const base = { ompExecutable: "omp", cwd: "/ws", sessionDir: "/s" };
 		expect(buildRpcArgs({ ...base, baseOverlayConfig: hosted }, false)).toEqual([
 			"--mode",
