@@ -89,7 +89,7 @@ import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
 import { PublishHost } from "./manager-publish";
 import { type LaneReserveInput, type LaneStartInput, ReservationHost } from "./manager-reservations";
-import { heldByFreeze, showLaneResult } from "./manager-result";
+import { heldByFreeze, holdReworkWhileFrozen, showLaneResult } from "./manager-result";
 import { discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
 import { editCard, ownerOf, postCard, postInThread, retireStaleCards, threadLink } from "./manager-thread-io";
 import type {
@@ -163,6 +163,8 @@ export class LaneManager {
 	readonly #land: LandLane;
 	/** Lanes whose merge or discard is running in this process: a second request (a double click) does nothing. */
 	readonly #landing = new Set<string>();
+	/** Landings that would send their lane back to work, held by a freeze (`holdReworkWhileFrozen`; memory only). */
+	readonly #reworkHeld = new Set<string>();
 	/** Lanes being discarded (also in `#landing`): nothing else moves them meanwhile. */
 	readonly #discarding = new Set<string>();
 	/** Lanes whose Outcome card is being posted (a close and a tick never post two). */
@@ -213,6 +215,7 @@ export class LaneManager {
 			editCard: (row, cardTs, view) => editCard(this.#deps, row, cardTs, view),
 			post: (lane, text) => postInThread(this.#deps, lane, text),
 			send: (name, kind, text) => this.#send(name, kind, text),
+			holdRework: (lane, reason) => holdReworkWhileFrozen(this.#deps, this.#reworkHeld, lane, reason),
 		});
 		this.#publisher = new PublishHost({
 			deps,
@@ -1341,12 +1344,14 @@ export class LaneManager {
 	}
 
 	/**
-	 * The base branch moved ahead of the claim. Unless frozen, the core rebases the lane's branch onto it first
+	 * The base branch moved ahead of the claim (frozen: `holdReworkWhileFrozen`). The core rebases the lane's branch onto it first
 	 * (`#coreRebase`): a clean rebase is the lane's new claim and the whole verdict (checks included) runs again without
 	 * the lane. Otherwise — a conflict, a detached HEAD, a rebase that left nothing, a git failure, a running lane turn —
 	 * the lane stays `working` with the rebase instruction, and its next claim runs the verdict again.
 	 */
 	async #backToWork(lane: LaneRow, attempts: number, reason: string): Promise<string> {
+		const held = await holdReworkWhileFrozen(this.#deps, this.#reworkHeld, lane, reason);
+		if (held !== undefined) return held;
 		const { store, clock, log } = this.#deps;
 		const now = clock.now();
 		const cardTs = lane.meta.land?.cardTs;
@@ -1358,10 +1363,8 @@ export class LaneManager {
 			{ ...resetRunMeta(lane.meta, now), land: { state: "pending", attempts } },
 		);
 		log.info("lane_land_not_ff", { lane: lane.name, attempts });
-		// Frozen (only the owner's landing gets here then): no autonomous re-prompt into the lane, like resume.
-		const frozen = this.#deps.frozen?.() !== undefined;
-		const rebase = frozen ? undefined : await this.#coreRebase(lane);
-		if (rebase?.state === "rebased") {
+		const rebase = await this.#coreRebase(lane);
+		if (rebase.state === "rebased") {
 			const claimed = store.getLane(lane.name) ?? working;
 			await this.#sync(claimed, "transition");
 			if (cardTs !== undefined) {
@@ -1374,33 +1377,23 @@ export class LaneManager {
 			this.#settleInBackground(lane.name, false);
 			return `🔄 머지하지 못했습니다: ${reason}. 코어가 \`${base}\` 위로 rebase해(${rebase.oldSha.slice(0, 12)}→${rebase.newSha.slice(0, 12)}) 검사를 다시 돌립니다 — 통과하면 Outcome 카드로 다시 알립니다.`;
 		}
-		if (rebase?.state === "superseded") {
+		if (rebase.state === "superseded") {
 			// Paused while git ran: no claim, no verdict, no rebase prompt; the lane picks the rebased branch up on resume.
-			const held = await this.#sync(store.getLane(lane.name) ?? working, "transition");
+			const paused = await this.#sync(store.getLane(lane.name) ?? working, "transition");
 			const moved = `${rebase.oldSha.slice(0, 12)}→${rebase.newSha.slice(0, 12)}`;
 			const note = `코어가 \`${base}\` 위로 rebase했지만(${moved}) 그사이 레인이 ${rebase.status}가 되어 완료로 올리지 않았습니다`;
 			if (cardTs !== undefined)
-				await editCard(this.#deps, held, cardTs, { kind: "rework", reason: `${reason} — ${note}.` });
+				await editCard(this.#deps, paused, cardTs, { kind: "rework", reason: `${reason} — ${note}.` });
 			return `🔄 머지하지 못했습니다: ${reason}. ${note}.`;
 		}
 		await this.#sync(working, "transition");
-		const missed =
-			rebase === undefined
-				? ""
-				: ` (코어 rebase 안 함: ${rebase.why}${rebase.abortFailed === undefined ? "" : " — ⚠️ 되돌리기 실패, worktree가 rebase 중일 수 있습니다"}${rebase.note === undefined ? "" : ` — ${rebase.note}`})`;
+		const missed = ` (코어 rebase 안 함: ${rebase.why}${rebase.abortFailed === undefined ? "" : " — ⚠️ 되돌리기 실패, worktree가 rebase 중일 수 있습니다"}${rebase.note === undefined ? "" : ` — ${rebase.note}`})`;
 		const prompt = buildRebasePrompt({ branch: lane.meta.branch ?? "", baseBranch: base });
-		const sent = frozen ? undefined : await this.#send(lane.name, "rebase", prompt);
-		const cardReason =
-			sent === undefined
-				? `${reason} — 동결 중이라 레인에 rebase 안내를 보내지 않았습니다.`
-				: sent
-					? `${reason} — 레인이 \`${base}\` 위로 rebase하고 있습니다${missed}.`
-					: `${reason} — rebase 안내를 레인에 보내지 못했습니다${missed}.`;
+		const sent = await this.#send(lane.name, "rebase", prompt);
+		const cardReason = sent
+			? `${reason} — 레인이 \`${base}\` 위로 rebase하고 있습니다${missed}.`
+			: `${reason} — rebase 안내를 레인에 보내지 못했습니다${missed}.`;
 		if (cardTs !== undefined) await editCard(this.#deps, working, cardTs, { kind: "rework", reason: cardReason });
-		if (sent === undefined) {
-			log.warn("lane_send_held_frozen", { lane: lane.name });
-			return `🔄 머지하지 못했습니다: ${reason}. 동결 중이라 rebase 안내는 보내지 않았습니다 — 동결이 풀린 뒤 이 스레드에 rebase를 지시하세요.`;
-		}
 		if (!sent) {
 			const warning =
 				"⚠️ rebase 안내를 레인에 보내지 못했습니다 — 레인이 working으로 돌아갔지만 rebase 지시를 받지 못했습니다. 이 스레드에 직접 rebase를 지시하세요.";
@@ -1706,6 +1699,7 @@ export class LaneManager {
 	 */
 	async tick(): Promise<void> {
 		const frozen = this.#deps.frozen?.() !== undefined; // frozen: no orphan take-back, PR tracking, cleanup or reservation card
+		if (!frozen) this.#reworkHeld.clear();
 		if (!frozen) await this.#takeBackOrphans();
 		const now = this.#deps.clock.now();
 		for (const lane of tickLanes(this.#deps.store, now)) {
@@ -1801,6 +1795,7 @@ export class LaneManager {
 			return;
 		}
 		if (this.#landing.has(lane.name) || this.#deps.laneBusy?.(lane.originKey) === true) return;
+		if (this.#reworkHeld.has(lane.name)) return;
 		if (land.requestedBy === "auto" && this.#deps.frozen?.() !== undefined) return;
 		this.#landing.add(lane.name);
 		try {
@@ -1812,11 +1807,13 @@ export class LaneManager {
 
 	/**
 	 * A lane whose PR is open (`pr-open`) is read every `PR_LAND_POLL_MS`, in the background and one at a time: the
-	 * landing goes on from its saved step. A freeze does not stop the reads, only the merge (the run is told).
+	 * landing goes on from its saved step. A freeze does not stop the reads, only the merge (the run is told) and the
+	 * way back to work (`#reworkHeld`: read again after the unfreeze).
 	 */
 	#tickPrLand(lane: LaneRow, now: number): void {
 		const land = lane.meta.land;
 		if (lane.status !== "closed" || land?.state !== "pr-open" || this.#landing.has(lane.name)) return;
+		if (this.#reworkHeld.has(lane.name)) return;
 		if (now - (land.prLand?.lastPolledAt ?? 0) < PR_LAND_POLL_MS) return;
 		this.#landing.add(lane.name);
 		this.#spawn(lane.name, async () => {

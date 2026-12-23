@@ -1,8 +1,14 @@
+import type { LaneLand } from "../store/lane-meta";
+
 /** `autoLandHeld` values: auto-merge skips the lane, the owner's `머지` still lands it (integrity refusal, checks timed out twice, failed checks closed by `닫아`, owner pause). */
 export const INTEGRITY_APPROVED = "무결성 승인";
 export const INCONCLUSIVE_APPROVED = "확인 불가 승인";
 export const OWNER_ACCEPTED = "오너 수락";
 export const OWNER_PAUSE_HELD = "오너 멈춤";
+
+/** What `멈춰` leaves of a landing whose merge had not begun: nobody asks for it, so only a new request goes on. */
+export const landWithdrawn = (land: LaneLand | undefined): boolean =>
+	land?.state === "pending" && land.requestedBy === undefined;
 
 /** Inbound ids of messages the core itself steers into a lane (first prompt, not-done, nudge): never the owner's. */
 export const isCoreSteerId = (platformMessageId: string): boolean => platformMessageId.startsWith("lane:");

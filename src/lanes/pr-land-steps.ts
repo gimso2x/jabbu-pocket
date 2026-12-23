@@ -27,6 +27,8 @@ export interface PrLandInput {
 	/** `<recordsRepo>/release/denylist.txt`; absent = no leak check is possible. */
 	denylistFile: string | undefined;
 	frozen: boolean | (() => boolean);
+	/** Whether the owner withdrew this landing meanwhile (`멈춰`): asked again right before the merge, like `frozen`. */
+	withdrawn?: () => boolean;
 	/** `auto`/`owner`/`false`; absent falls back to `prLand.mergeApproved` and `config.autoMerge`. */
 	allowMerge?: PrAllowMerge;
 	prLand?: LanePrLand | undefined;
@@ -296,15 +298,23 @@ export async function createPr(run: PrRun, slug: string, text: { title: string; 
 	}
 }
 
-/** The check names a green CI must have: `requiredChecks`, else the jobs of the pushed commit's `ci.yml`. */
+/**
+ * The check names a green CI must have: `requiredChecks`, else the jobs of the pushed commit's `ci.yml` (none without
+ * that file). Throws when git cannot read the file: an unread list is not an empty one.
+ */
 export async function requiredChecksOf(
 	run: { input: Pick<PrLandInput, "config" | "repo">; deps: Pick<PrLandDeps, "git"> },
 	sha: string,
 ): Promise<string[]> {
 	const configured = run.input.config.requiredChecks;
 	if (configured !== undefined && configured.length > 0) return configured;
-	const shown = await run.deps.git(["-C", run.input.repo, "show", `${sha}:.github/workflows/ci.yml`]);
-	if (shown.code !== 0) return [];
+	const file = ".github/workflows/ci.yml";
+	const shown = await run.deps.git(["-C", run.input.repo, "show", `${sha}:${file}`]);
+	if (shown.code !== 0) {
+		const listed = await run.deps.git(["-C", run.input.repo, "ls-tree", "--full-tree", "--name-only", sha, "--", file]);
+		if (listed.code === 0 && listed.stdout.trim() === "") return [];
+		throw new Error(`${file}을 읽지 못했습니다: ${failureOf(shown)}`);
+	}
 	try {
 		const jobs = (Bun.YAML.parse(shown.stdout) as { jobs?: Record<string, { name?: unknown } | null> } | null)?.jobs;
 		const names = Object.entries(jobs ?? {}).map(([key, job]) => (typeof job?.name === "string" ? job.name : key));
