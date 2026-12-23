@@ -143,7 +143,13 @@ const KEPT = { "{": "\ue000", "}": "\ue001", ",": "\ue002" } as const;
 const KEPT_BACK: Readonly<Record<string, string>> = { "\ue000": "{", "\ue001": "}", "\ue002": "," };
 /** Commands this scanner judges: a word of theirs with too many alternatives is not read, so it counts as a risk. */
 const JUDGED_COMMAND =
-	/(?:^|[/'"\\])(?:rm|git|gh|find|dd|docker|podman|systemctl|pm2|crontab|cat|ls|cp|mv|head|tail|less|more|grep|rg|sed|awk|tar|zip|rsync|scp|source|base64|strings|xxd)$/;
+	/(?:^|[/'"\\])(?:rm|git|gh|find|dd|(?:docker|podman)(?:-compose)?|systemctl|pm2|crontab|cat|ls|cp|mv|head|tail|less|more|grep|rg|sed|awk|tar|zip|rsync|scp|source|base64|strings|xxd)$/;
+
+/** Whether a word is prose, where a command's own words end: Korean outside a path, or the end of a sentence. */
+function endsCommand(word: string): boolean {
+	if (word.includes("{")) return false;
+	return /\w[.!]$/.test(word) || (!word.includes("/") && /\p{Script=Hangul}/u.test(word));
+}
 
 /** The words the shell expands `word` to, `undefined` when it has no brace list, `"over"` past the caps above. What it writes on the way is taken off `room`. */
 function braceWords(word: string, room: { chars: number }): string[] | "over" | undefined {
@@ -193,7 +199,7 @@ export function braceSpelling(spelling: Spelling): { spelling: Spelling; over: A
 	for (const { 0: word, index: start } of spelling.text.matchAll(/[;&|`]|[^\s;&|`()]+/g)) {
 		if (/^[;&|`]$/.test(word)) judged = false;
 		else if (JUDGED_COMMAND.test(word)) judged = true;
-		else if (/^[^{/]*\p{Script=Hangul}[^{/]*$|^[^{]*\w[.!]$/u.test(word)) judged = false;
+		else if (endsCommand(word)) judged = false;
 		const declared = word.startsWith("{") && /^(?:import|export|default|return|type|const|let|var|=)$/.test(before);
 		before = word;
 		if (declared || !word.includes("{") || !word.includes(",")) continue;

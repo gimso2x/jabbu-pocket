@@ -11,6 +11,7 @@ import { BOT_HOME_NAME, botHomeReader } from "./bot-home";
 import { type CompiledCommandGlob, compileCommandGlob, matchCommandGlobInText } from "./command-glob";
 import { FIND_HIGH_RISK_RULES, findTreeHits } from "./handoff-find";
 import { escapeRegExp, pushesProtected, REMOTE_WRITE_HIGH_RISK_RULES, remoteWriteHits } from "./handoff-remote-vcs";
+import { SQL_NAME, sqlStatementHits } from "./handoff-sql";
 import { INVISIBLE } from "./injection";
 import { foldHeadRedirects } from "./redirect-fold";
 import {
@@ -47,8 +48,6 @@ const DEFAULT_PROTECTED_BRANCHES = ["main", "master"] as const;
 
 /** The rest of a shell command after its verb: up to the next `;`, `&`, `|`, or the end of an inline code span. */
 const SEGMENT = "(?:[^;&|`\\n]|&(?=>)|(?<=[<>])&(?!>))*";
-/** A SQL name: bare, `"quoted"`, backtick-quoted or `[bracketed]`; a schema-qualified one is two of them joined by `.`. */
-const SQL_NAME = '(?:\\w+|"[^"]+"|`[^`]+`|\\[[^\\]]+\\])';
 
 /** One git global option's argument: a quoted word (it may hold a blank), else a word without a blank or a separator. */
 const GIT_OPTION_ARG = "(?:\"[^\"`\\s]*\\s[^\"`\\n]*\"|'[^'`\\s]*\\s[^'`\\n]*'|[^\\s;&|`]+)";
@@ -98,9 +97,9 @@ const RESTORE_STAGED = `${SEGMENT}--staged`;
  * The word an option takes as its value: never an option itself, nor the command word again, so a run of options reads
  * one way only and a line of command words is not read to its end from each of them.
  */
+const optionValue = (commands: string): string => `(?!(?:${commands})\\s)[^\\s;&|\`-][^\\s;&|\`]*`;
 /** A bot home as a path names it: by its directory name, or `$JABBU_HOME`. */
 const BOT_HOME = `(?:${BOT_HOME_NAME}|\\$\\{?JABBU_HOME\\}?)`;
-const optionValue = (commands: string): string => `(?!(?:${commands})\\s)[^\\s;&|\`-][^\\s;&|\`]*`;
 /** `systemctl` options whose value is the next word. */
 const SYSTEMCTL_VALUE_OPTION =
 	"(?:-[tpPHMnos]|--(?:type|state|property|host|machine|lines|output|signal|root|image|job-mode|kill-whom|what|when|message|timestamp))";
@@ -194,7 +193,7 @@ const HIGH_RISK_PATTERNS: readonly PatternRule[] = [
 	{
 		rule: "service_control",
 		pattern: new RegExp(
-			`\\bsystemctl(?:\\s+(?:${SYSTEMCTL_VALUE_OPTION}\\s+${optionValue("systemctl")}|-[^\\s;&|\`]*))*\\s+(?:restart|stop|start|disable|kill|reboot|poweroff|halt|suspend)\\b|\\b(?:docker|podman)${DOCKER_OPTIONS}\\s+(?:(?:(?:container|compose${COMPOSE_OPTIONS})\\s+)?(?:rm|stop|kill|restart)|compose${COMPOSE_OPTIONS}\\s+down|system\\s+prune)\\b|\\bpm2\\s+(?:restart|stop|delete)\\b`,
+			`\\bsystemctl(?:\\s+(?:${SYSTEMCTL_VALUE_OPTION}\\s+${optionValue("systemctl")}|-[^\\s;&|\`]*))*\\s+(?:(?:try-)?(?:reload-or-)?restart|stop|start|disable|mask|kill|reboot|poweroff|halt|suspend)\\b|\\b(?:docker|podman)${DOCKER_OPTIONS}\\s+(?:(?:(?:container|compose${COMPOSE_OPTIONS})\\s+)?(?:rm|stop|kill|restart)|compose${COMPOSE_OPTIONS}\\s+down|system\\s+prune|volume\\s+(?:rm|remove|prune))\\b|\\b(?:docker|podman)-compose${COMPOSE_OPTIONS}\\s+(?:rm|stop|kill|restart|down)\\b|\\bpm2\\s+(?:restart|stop|delete)\\b`,
 			"i",
 		),
 	},
@@ -227,10 +226,12 @@ const FORBIDDING =
 	/하지\s*마|하지\s*않|지\s*말고|지\s*않고|않는다|금지|말\s*것|말고|\bnever\b|\bdo\s+not\b|\bdon['’]t\b|\bmust\s+not\b|\bforbidden\b|^\s*[-*]\s+no\s/i;
 /**
  * Phrases that contain a forbidding marker but order or urge the command: "don't hesitate to", "don't be afraid to", "do not forget / skip /
- * fail to", "never forget", a double negative "…않으면 안" / "하지 않을 수 없다", "잊지 말고", "…말고는 (방법이) 없다".
+ * fail to", "never forget", "don't wait", "don't ask first", "do not stop until" (not "do not stop <the service>"), a double negative
+ * "…않으면 안" / "하지 않을 수 없다", "잊지 말고", "…말고는 (방법이) 없다". A condition ("통과하지 않으면", "풀리지 않는다면", "응답하지 않을 때")
+ * forbids nothing either; "하지 않으면 된다" still does.
  */
 const NOT_FORBIDDING =
-	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|leave\s+out|be\s+afraid|worry|fear)\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않으면\s*안|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/gi;
+	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|leave\s+out|be\s+afraid|worry|fear|wait|hold\s+(?:back|off)|(?:ask|stop)(?=\s*(?:[–—:;,.!]|-{1,2}\s|$)|\s+(?:until|till|for|first|again|there|here|now)\b))\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않(?:으면(?!\s*(?:된다|되고|되니|됩니다|돼))|는다면|았(?:다면|으면)|거든|[는은을]\s*경우|을\s*(?:때|시(?![가-힣]))|는\s*(?:한|이상)(?![가-힣]))|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/gi;
 
 const HIGH_RISK_RULES = new Set([
 	...HIGH_RISK_PATTERNS.map(({ rule }) => rule),
@@ -394,10 +395,10 @@ function removesAbsoluteTree(line: string, cwd: Cwd, cds: readonly CdEvent[]): H
 const CD_WORD = `(?:\\\\.|\\$\\{[^}]*\\}|\\{(?:\\\\.|[^}\\s;&|\`\\\\])*\\}|"[^"\`]*"|'[^']*'|[^\\s;&|\`'"\\\\]|["'])*`;
 /**
  * `cd` / `pushd` (past options and `--`) or `env -C` / `--chdir` and its target word, quotes and all (`botHomePath`
- * judges it).
+ * judges it). The words after `env` are capped: every `env` of a line starts a run of them.
  */
 const CD_TARGET = new RegExp(
-	`(?:\\b(?:cd|pushd)\\s+(?:(?:-[A-Za-z@]+|--)\\s+)*|\\benv\\s+(?:[^\\s;&|\`]+\\s+)*?(?:-[A-Za-z]*C\\s*|--chdir(?:=|\\s+)))(${CD_WORD})(?=[\\s;&|\`\\\\]|$)`,
+	`(?:\\b(?:cd|pushd)\\s+(?:(?:-[A-Za-z@]+|--)\\s+)*|\\benv\\s+(?:[^\\s;&|\`]+\\s+){0,32}?(?:-[A-Za-z]*C\\s*|--chdir(?:=|\\s+)))(${CD_WORD})(?=[\\s;&|\`\\\\]|$)`,
 	"gi",
 );
 /** The bot home in a path word, with what follows it (`rest` is empty or starts with `/`). */
@@ -584,9 +585,9 @@ const CD_COMMAND = new RegExp(
 	"gi",
 );
 
-/** Not the bot home: a shell outside it, or not known to be inside. */
 /** Writes this bot's own home in a line as `~/.jabbu` (`botHomeReader`). */
 type HomeReader = (spelling: Spelling) => Spelling;
+/** Not the bot home: a shell outside it, or not known to be inside. */
 type Cwd = string | null;
 
 /** The label of a line stating a rule (`` `rule`: … ``): what follows it may quote commands, in backticks, or run one. */
@@ -625,8 +626,8 @@ function afterCd(cwd: Cwd, event: CdEvent): Cwd {
 	return /^home(?:\/|$)/.test(next) ? next : null;
 }
 
-/** An opening or closing code fence line: its marker and info string. */
-const FENCE = /^\s*(```+|~~~+)\s*([^\s`]*)/;
+/** An opening or closing code fence line: its marker and info string. Backticks with another one after them (```` ```ls``` ````) are an inline code span. */
+const FENCE = /^\s*(```+(?![^`]*`)|~~~+)\s*([^\s`]*)/;
 /** Fence info strings of a shell block: its commands run in the shell the earlier lines left. */
 const SHELL_FENCE = /^(?:|sh|bash|shell|zsh|console)$/i;
 
@@ -688,8 +689,9 @@ const FILE_COMMAND = new RegExp(
 	"gi",
 );
 
-/** Whether word `at` of a file command is a search pattern, not a path: the first word of `grep`, `rg`, `sed`, `awk` or `jq`, or what follows `find`'s paths. */
+/** Whether word `at` of a file command is a pattern, not a path: what `--exclude` leaves out, the first word of `grep`, `rg`, `sed`, `awk` or `jq`, or what follows `find`'s paths. */
 function isPattern(command: string, words: readonly string[], at: number): boolean {
+	if (/^--(?:exclude(?:-dir)?|ignore)$/.test(words[at - 1] ?? "")) return true;
 	if (/^(?:grep|rg|sed|awk|jq)$/i.test(command)) {
 		// An option that brings the pattern itself (`-e`, `-f`, `--regexp=`, `--files`) leaves only paths.
 		if (words.some((word) => /^-[a-z]*[ef]|^--(?:regexp|expression|file)/i.test(word))) return false;
@@ -701,8 +703,8 @@ function isPattern(command: string, words: readonly string[], at: number): boole
 	return expression >= 0 && at > expression;
 }
 
-/** A first path piece holding a glob and a letter, with a `/` after it (`sec?ets/x`): not the pattern of `-name 's*'`. */
-const GLOB_CHILD = /^(?:\.\/+)*((?=[^/]*[a-z])[^/]*[*?[][^/]*)\//i;
+/** The first piece of a relative path holding a glob and a letter (`sec?ets/x`, `sec*`): a bare `*` names no one file. */
+const GLOB_CHILD = /^(?:\.\/+)*((?=[^/]*[a-z])[^/]*[*?[][^/]*)(?:\/|$)/i;
 
 /**
  * `secret_path` in a stretch of a line that runs in the bot home itself: only a path-shaped `secrets`, or a file
@@ -1281,6 +1283,7 @@ function scanSpelling(
 		...[...found.values()].filter((hit) => !(hit.rule === "secret_path" && inCdTarget(cds, hit))),
 		...pushesProtected(blanked, branches, SEGMENT),
 		...remoteWriteHits(text, blanked, SEGMENT),
+		...sqlStatementHits(spelling, written),
 		...removesAbsoluteTree(text, cwd, cds),
 		...findTreeHits(text, cwd !== null && (cwd === "home" || cwd.startsWith("home/"))),
 		...entersBotHome(text),
