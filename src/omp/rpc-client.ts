@@ -1,9 +1,11 @@
 import { type OmpCommand, OmpDriverError, type OmpEntries, type OmpEvent, type TodoPhase } from "./driver";
 import {
 	exitMessage,
+	keepTail,
 	type RpcChild,
 	type RpcExit,
 	type RpcSpawnOptions,
+	STDERR_REPORT_CHARS,
 	spawnProcessGroup,
 	stdoutLastOf,
 } from "./rpc-child";
@@ -265,7 +267,7 @@ export class OmpRpcClient {
 				ready.reject(
 					new OmpDriverError(
 						"not_started",
-						`omp did not become ready within ${READY_TIMEOUT_MS / 1000}s: ${child.stderr()}`,
+						`omp did not become ready within ${READY_TIMEOUT_MS / 1000}s: ${keepTail(child.stderr(), STDERR_REPORT_CHARS)}`,
 					),
 				),
 			READY_TIMEOUT_MS,
@@ -437,6 +439,13 @@ export class OmpRpcClient {
 			}
 			return;
 		}
+		if (frame.type === "response" && typeof frame.id === "string") {
+			// The answer to a waiting command, but unreadable: waiting out the deadline could not improve it.
+			const invalid = new OmpDriverError("rpc_error", "omp sent an invalid response");
+			this.#pending.get(frame.id)?.reject(invalid);
+			this.#pending.delete(frame.id);
+			return;
+		}
 		switch (frame.type) {
 			case "host_tool_call":
 				void this.#hostToolCall(frame);
@@ -543,7 +552,8 @@ export class OmpRpcClient {
 				? undefined
 				: setTimeout(() => {
 						if (!this.#pending.delete(id)) return;
-						const message = `no response to ${command.type} within ${deadlineMs / 1000}s: ${this.stderr()}`;
+						const stderr = keepTail(this.stderr(), STDERR_REPORT_CHARS);
+						const message = `no response to ${command.type} within ${deadlineMs / 1000}s: ${stderr}`;
 						answered.reject(new OmpDriverError("request_timeout", message));
 					}, deadlineMs);
 		this.#pending.set(id, answered);
