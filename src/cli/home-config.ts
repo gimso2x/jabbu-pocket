@@ -28,7 +28,9 @@ function leadsSomewhere(path: string): boolean {
 	try {
 		return statSync(path, { throwIfNoEntry: false }) !== undefined;
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ELOOP") return false;
+		// ENOTDIR: a home that is a file holds no database either.
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ELOOP" || code === "ENOTDIR") return false;
 		throw error;
 	}
 }
