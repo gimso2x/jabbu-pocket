@@ -40,7 +40,7 @@ export function formatStallNotice(info: StallEscalation): string {
 	const silent = Math.max(1, Math.round(info.totalSilentMs / 60_000));
 	if (info.kind === "abort") {
 		return [
-			`🚨 [자가보고] ${info.originKey} 모니터 실행이 응답 없이 ${silent}분째라 중단했습니다 (중단 ${info.count}회)`,
+			`🚨 [자가보고] ${info.originKey} 모니터 실행이 응답 없이 ${silent}분째라 중단했습니다 (중단 ${Math.max(1, info.count)}회)`,
 			"이번 실행은 실패로 기록했고 모니터의 재시도 규칙대로 다시 시도합니다.",
 		].join("\n");
 	}
