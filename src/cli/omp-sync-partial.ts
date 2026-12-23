@@ -1,3 +1,5 @@
+import { escapeControl } from "../escape-control";
+
 export interface SyncResult {
 	/** One line per change (`copied <path>`, `removed <path>`, `linked <path>`, …). */
 	changed: string[];
@@ -34,6 +36,6 @@ export function attachPartialSyncResult(error: unknown, result: PartialSyncResul
 export function printPartialSyncResult(error: unknown, out: (line: string) => void): void {
 	const partial = (error as { partialSyncResult?: PartialSyncResult } | null | undefined)?.partialSyncResult;
 	if (partial === undefined) return;
-	for (const warning of partial.warnings) out(`warn ${warning}`);
-	for (const line of partial.changed) out(`partial ${line}`);
+	for (const warning of partial.warnings) out(`warn ${escapeControl(warning)}`);
+	for (const line of partial.changed) out(`partial ${escapeControl(line)}`);
 }

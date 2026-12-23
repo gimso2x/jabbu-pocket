@@ -1,4 +1,4 @@
-import { lstatSync, statSync } from "node:fs";
+import { existsSync, lstatSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type JabbuConfig, loadConfig } from "../config";
 import { escapeControl } from "../escape-control";
@@ -11,6 +11,17 @@ import { escapeControl } from "../escape-control";
 export function loadConfigIfPresent(homeDir: string, options: { checkTokens?: boolean } = {}): JabbuConfig | undefined {
 	// The link itself counts: one that loops or points nowhere is a config that cannot be read, not a home without one.
 	return lstatSafe(join(homeDir, "config.json")) === undefined ? undefined : loadConfig(homeDir, options);
+}
+
+/**
+ * For a command that needs an initialized home: true when there is no config.json. A link that loops or points nowhere
+ * throws `config_unreadable` instead, so the owner is not told to set up a home that is already there.
+ */
+export function lacksConfig(homeDir: string): boolean {
+	const path = join(homeDir, "config.json");
+	if (existsSync(path)) return false;
+	if (lstatSafe(path) !== undefined) loadConfig(homeDir, { checkTokens: false });
+	return true;
 }
 
 /** Verifies `homeDir` is a directory containing `jabbu.db`; writes a clear stderr line and returns false otherwise. */

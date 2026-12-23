@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { codeRollbackMode, defaultHomeDir, loadConfig } from "../config";
@@ -9,6 +8,7 @@ import { pidAlive } from "../lock";
 import {
 	type ApplyDeps,
 	type ApplyOptions,
+	type ApplyReceipt,
 	applyPathEnv,
 	DEFAULT_DRAIN_CUT_MIN,
 	DEFAULT_DRAIN_TIMEOUT_MIN,
@@ -35,7 +35,7 @@ import { noUserSessionHint } from "../ops/user-session";
 import { processStartedAt } from "../proc-start";
 import { checkBackupMigrates, revalidateBackup } from "./check-backup-migrates";
 import { DrainSignalGuard, socketDrainCall, waitForDrain } from "./drain";
-import { loadConfigIfPresent } from "./home-config";
+import { lacksConfig, loadConfigIfPresent } from "./home-config";
 import { runProfileSync } from "./omp";
 import { APPLY_USAGE } from "./usage";
 
@@ -90,7 +90,7 @@ export async function applyCommand(
 		return usageError("--stamp must be YYYYMMDD-HHMMSS");
 	// Refused before anything is written: the lock and the receipt would otherwise create the home (a stray empty
 	// `~/.jabbu` with only `logs/`) and the apply would end on a bare ENOENT.
-	if (!existsSync(join(homeDir, "config.json"))) {
+	if (lacksConfig(homeDir)) {
 		process.stderr.write(
 			`apply: home not initialized: ${escapeControl(homeDir)} has no config.json (run jabbu-pocket init first)\n`,
 		);
@@ -145,15 +145,19 @@ export async function applyCommand(
 	}
 	const { exitCode, receipt } = outcome;
 	if (values.json === true) process.stdout.write(`${JSON.stringify(receipt)}\n`);
-	else {
-		for (const step of receipt.steps)
-			process.stdout.write(`step ${step.name} ok=${step.ok} ms=${step.ms} ${step.detail}\n`);
-		if (receipt.report !== undefined) process.stdout.write(`report ok=${receipt.report.ok} ${receipt.report.detail}\n`);
-		process.stdout.write(
-			`apply_done status=${receipt.status} exit=${exitCode} receipt=${escapeControl(receipt.receiptPath)}\n`,
-		);
-	}
+	else process.stdout.write(receiptText(receipt, exitCode));
 	return exitCode;
+}
+
+/** The text form of a receipt, one line per step: a detail can quote stderr or a path, so it is escaped. */
+export function receiptText(receipt: ApplyReceipt, exitCode: number): string {
+	const lines = receipt.steps.map(
+		(step) => `step ${step.name} ok=${step.ok} ms=${step.ms} ${escapeControl(step.detail)}`,
+	);
+	if (receipt.report !== undefined)
+		lines.push(`report ok=${receipt.report.ok} ${escapeControl(receipt.report.detail)}`);
+	lines.push(`apply_done status=${receipt.status} exit=${exitCode} receipt=${escapeControl(receipt.receiptPath)}`);
+	return `${lines.join("\n")}\n`;
 }
 
 /**

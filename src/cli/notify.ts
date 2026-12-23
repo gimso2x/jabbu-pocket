@@ -1,10 +1,10 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { callDaemonWhenUp } from "../daemon/ipc";
 import { escapeControl } from "../escape-control";
 import { isRecord } from "../omp/type-guards";
 import { STAMP_PATTERN } from "../ops/apply-lock";
+import { lacksConfig } from "./home-config";
 import { FOLLOWUP_USAGE, NOTIFY_USAGE } from "./usage";
 
 /** How long these commands keep trying while no daemon listens (a restart takes up to about two minutes). */
@@ -17,7 +17,7 @@ async function call(
 	request: Record<string, unknown>,
 	deps: Parameters<typeof callDaemonWhenUp>[3],
 ): Promise<{ answer: Record<string, unknown> } | { code: number }> {
-	if (!existsSync(join(homeDir, "config.json"))) {
+	if (lacksConfig(homeDir)) {
 		process.stderr.write(
 			`${command}: ${escapeControl(homeDir)} is not a jabbu home (no config.json); set JABBU_HOME to the bot's home\n`,
 		);
