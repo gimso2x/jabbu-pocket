@@ -79,7 +79,7 @@ export async function statusCommand(
 		// The database is the report; a db-only (recovery) home or broken token files must not hide it.
 		let config: ReturnType<typeof loadConfigIfPresent>;
 		try {
-			config = loadConfigIfPresent(homeDir, { checkTokens: false });
+			config = loadConfigIfPresent(homeDir);
 		} catch (error) {
 			// A broken config.json hides nothing the ledger can say; `doctor` names the same cause.
 			process.stderr.write(

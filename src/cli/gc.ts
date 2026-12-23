@@ -34,7 +34,7 @@ export async function gcCommand(args: string[], homeDir: string): Promise<number
 	});
 	if (!hasHomeDatabase("gc", homeDir)) return 1;
 	const dryRun = values["dry-run"] === true;
-	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
+	const config = loadConfigIfPresent(homeDir);
 	const retentionDays = config?.sessionRetentionDays ?? DEFAULT_SESSION_RETENTION_DAYS;
 	const now = Date.now();
 	if (values["after-backup"] === true && !dryRun && !justBackedUp(homeDir, now)) {

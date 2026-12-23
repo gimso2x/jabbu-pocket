@@ -622,18 +622,24 @@ export function requireGitRepo(configPath: string, repo: string, field: string, 
 }
 
 /**
- * Loads and validates `<homeDir>/config.json`. Credential-file and workspace paths resolve against the config dir.
- * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) and the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys (live-field reload; callers that report those repos themselves).
+ * For a command that reads settings and starts nothing: a missing token file, repository or overlay must not stop a
+ * backup, a prune or a report. Broken JSON and wrong values still throw.
  */
+export const SETTINGS_ONLY: LoadConfigOptions = { checkTokens: false, bootChecks: false };
+
 /** A CLI's zone: the home's `config.timezone`, or the zone a config without the key gets when there is no usable one. */
 export function timezoneOfHome(homeDir: string): string {
 	try {
-		return loadConfig(homeDir, { checkTokens: false }).timezone;
+		return loadConfig(homeDir, SETTINGS_ONLY).timezone;
 	} catch {
 		return hostTimezone();
 	}
 }
 
+/**
+ * Loads and validates `<homeDir>/config.json`. Credential-file and workspace paths resolve against the config dir.
+ * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) and the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys (live-field reload; callers that report those repos themselves).
+ */
 export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConfigOptions = {}): JabbuConfig {
 	const home = resolve(homeDir);
 	checkHome(home);

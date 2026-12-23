@@ -142,7 +142,7 @@ async function realRpcTrial(
 }
 
 function realDeps(homeDir: string, env: Record<string, string | undefined>, out: (line: string) => void): OmpCliDeps {
-	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
+	const config = loadConfigIfPresent(homeDir);
 	return {
 		homeDir,
 		...(config === undefined ? {} : { config }),

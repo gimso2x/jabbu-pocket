@@ -1,14 +1,19 @@
 import { existsSync, lstatSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { type JabbuConfig, loadConfig } from "../config";
+import { type JabbuConfig, loadConfig, SETTINGS_ONLY } from "../config";
+import type { LoadConfigOptions } from "../config-validate";
 import { escapeControl } from "../escape-control";
 
 /**
  * Config for the CLI levers (bundle cap, off-site target). A home without a config.json keeps the defaults —
  * `jabbu-pocket backup` must work on a db-only home (it is the recovery tool) — while a config that exists but is invalid
- * fails loudly, so a broken `maxBundleBytes` or `offsite` never silently reverts to "off".
+ * fails loudly, so a broken `maxBundleBytes` or `offsite` never silently reverts to "off". What only a daemon start
+ * needs (token files, repositories, overlays) is not checked unless `options` asks for it.
  */
-export function loadConfigIfPresent(homeDir: string, options: { checkTokens?: boolean } = {}): JabbuConfig | undefined {
+export function loadConfigIfPresent(
+	homeDir: string,
+	options: LoadConfigOptions = SETTINGS_ONLY,
+): JabbuConfig | undefined {
 	// The link itself counts: one that loops or points nowhere is a config that cannot be read, not a home without one.
 	return lstatSafe(join(homeDir, "config.json")) === undefined ? undefined : loadConfig(homeDir, options);
 }

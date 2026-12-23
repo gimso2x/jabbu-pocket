@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { loadConfig, timezoneOfHome } from "../config";
+import { loadConfig, SETTINGS_ONLY, timezoneOfHome } from "../config";
 import { sessionToResume } from "../core/mailbox-types";
 import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
 import { escapeControl } from "../escape-control";
@@ -247,7 +247,7 @@ async function attachCommand(args: string[], homeDir: string, deps: LanesDeps): 
 		return 2;
 	}
 	const wait = values.wait === true;
-	const config = loadConfig(homeDir, { checkTokens: false });
+	const config = loadConfig(homeDir, SETTINGS_ONLY);
 	const socket = join(homeDir, "jabbu.sock");
 	if (!existsSync(socket)) {
 		error("lanes attach: the daemon is not running (no jabbu.sock); attach needs it to release the lane");

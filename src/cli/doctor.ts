@@ -58,7 +58,7 @@ export async function doctorCommand(
 	let config: JabbuConfig | undefined;
 	try {
 		// runDoctor already reports a broken token file; reading it again here would end the dispatch checks.
-		config = loadConfigIfPresent(homeDir, { checkTokens: false });
+		config = loadConfigIfPresent(homeDir);
 	} catch {
 		return code;
 	}
