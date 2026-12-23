@@ -81,6 +81,12 @@ describe("a lane never starts from another lane's worktree", () => {
 		git(inner, "commit", "-q", "-m", "init");
 		writeFileSync(join(lane, ".gitignore"), "vendor*\n");
 		expect(await problemOf(inner)).toEndWith(`원래 저장소에서 시작하세요: ${repo}`);
+		const deeper = join(inner, "deeper");
+		mkdirSync(deeper);
+		git(deeper, "init", "-q");
+		git(deeper, "commit", "-q", "--allow-empty", "-m", "init");
+		writeFileSync(join(inner, ".gitignore"), "deeper*\n");
+		expect(await problemOf(deeper)).toEndWith(`원래 저장소에서 시작하세요: ${repo}`);
 	});
 
 	test("an ordinary linked worktree is accepted", async () => {

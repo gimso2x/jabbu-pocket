@@ -15,7 +15,12 @@ describe("owner words beside a quote block", () => {
 
 	test("the owner's own ⚠️ line is part of the message, so it is not a control", () => {
 		for (const quote of [plain, flagged]) {
-			for (const body of ["⚠️ 확인 필요\n계속", "⚠️ 확인 필요\n멈춰", `${INJECTION_WARNING_HEAD} 있나?\n\n멈춰`]) {
+			for (const body of [
+				"⚠️ 확인 필요\n계속",
+				"⚠️ 확인 필요\n멈춰",
+				`${INJECTION_WARNING_HEAD} 있나?\n\n멈춰`,
+				`계속\n${INJECTION_WARNING_HEAD} 있던데`,
+			]) {
 				const text = `${body}\n\n${quote}`;
 				expect(classifyLaneControl(text)).toBeUndefined();
 				expect(isConversationStopPhrase(text)).toBe(false);

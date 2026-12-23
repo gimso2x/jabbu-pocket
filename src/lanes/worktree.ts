@@ -84,6 +84,8 @@ export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit):
 	}
 	// A submodule's sibling worktree path would land inside the superproject's work tree.
 	if (superproject !== "") {
+		const inLane = await outerLaneRefusal(cwd, superproject, git);
+		if (inLane !== undefined) return { ok: false, problem: inLane };
 		return {
 			ok: false,
 			problem: `서브모듈 안에서는 레인을 시작할 수 없습니다: ${repo} (상위 저장소 ${superproject}) — 상위 저장소나 따로 clone한 경로에서 시작하세요.`,
@@ -96,7 +98,7 @@ export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit):
 	const outer = await git(["-C", dirname(repo), "rev-parse", "--show-toplevel"]);
 	if (outer.code === 0 && outer.stdout.trim() !== "") {
 		// Ignored or not, a repository inside a lane worktree goes away with that lane.
-		const nested = await laneWorktreeRefusal(cwd, outer.stdout.trim(), git);
+		const nested = await outerLaneRefusal(cwd, outer.stdout.trim(), git);
 		if (nested !== undefined) return { ok: false, problem: nested };
 		const ignored = await git(["-C", dirname(repo), "check-ignore", "-q", `${repo}-l-00000000-00`]);
 		if (ignored.code !== 0) {
@@ -124,6 +126,17 @@ export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit):
 	const head = await git(["-C", repo, "rev-parse", "--verify", "-q", "HEAD^{commit}"]);
 	if (head.code !== 0) return { ok: false, problem: `커밋이 없는 저장소입니다: ${repo}` };
 	return { ok: true, value: { repo, baseBranch, sub: relative(repo, cwd) } };
+}
+
+/** `laneWorktreeRefusal` of the work tree `top` and of every one around it. */
+async function outerLaneRefusal(cwd: string, top: string, git: GitRunner): Promise<string | undefined> {
+	for (let at = top; at !== ""; ) {
+		const refused = await laneWorktreeRefusal(cwd, at, git);
+		if (refused !== undefined || dirname(at) === at) return refused;
+		const outer = await git(["-C", dirname(at), "rev-parse", "--show-toplevel"]);
+		at = outer.code === 0 ? outer.stdout.trim() : "";
+	}
+	return undefined;
 }
 
 /**
