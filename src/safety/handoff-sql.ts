@@ -24,31 +24,39 @@ const STATEMENT = new RegExp(
 
 /** Commands that run a quoted SQL statement. */
 const SQL_CLIENT = /\b(?:psql|mysql|mariadb|sqlcmd|duckdb|clickhouse-client|cockroach)\b/i;
+/** What a text about SQL says after the verb: "the TRUNCATE statement; …", "DROP SCHEMA support". */
+const SQL_NOUN = /\s(?:statement|privilege|support|mode|trigger|command|syntax)\W*$/i;
+/** After a statement's end: nothing, the closing quote, a comment or the next statement. Prose goes on with words. */
+const STATEMENT_FOLLOWS =
+	/^\s*(?:$|['"`)#]|--|(?:begin|commit|end|select|insert|update|delete|truncate|drop|create|alter|vacuum|analyze)\b)/i;
 
 /**
- * `sql_destructive` hits of a spelling of the line `written`: the statement carries a SQL keyword (`CASCADE`, `RESTART IDENTITY`),
- * is in capitals and ends (`;`, a quote), or stands alone as a statement: from the line's head, a quote or a `;` to a `;`, or
- * to the closing quote of a SQL client's argument (`git commit -m "truncate output"` is a title). A `;` the markdown reading
- * made of a comma ends nothing.
+ * `sql_destructive` hits of a spelling of the line `written`. In capitals the statement needs a SQL keyword (`CASCADE`, `RESTART
+ * IDENTITY`), a `;` or a quote after its names, or a line of its own. In small letters it reads as English, so it must also stand
+ * alone: from the line's head, a quote or a `;` to a `;` that no prose follows, or to the closing quote of a SQL client's
+ * argument (`git commit -m "truncate output"` is a title). A `;` that a reading put for a comma or a tag ends nothing.
  */
 export function sqlStatementHits(spelling: Spelling, written: string): SqlHit[] {
 	const { text } = spelling;
-	const isSemicolon = (at: number): boolean =>
-		text[at] === ";" && !/[,，、·]/.test(written.charAt(inLine(spelling, at)));
+	const isSemicolon = (at: number): boolean => text[at] === ";" && /[;$\\]/.test(written.charAt(inLine(spelling, at)));
+	const client = text.search(SQL_CLIENT);
 	const hits: SqlHit[] = [];
 	for (const match of text.matchAll(STATEMENT)) {
 		const [whole, verb = "", tail = ""] = match;
 		const end = match.index + whole.length;
-		if (tail === ";" && !isSemicolon(end - 1)) continue;
-		if (!/^\w/.test(tail)) {
-			const before = text.slice(0, match.index).trimEnd();
-			const alone = before === "" || /['"`]$/.test(before) || isSemicolon(before.length - 1);
-			const ends = tail === ";" || (tail !== "" && SQL_CLIENT.test(before));
-			const statement =
-				verb === verb.toUpperCase() ? alone || tail !== "" : alone && ends && verb === verb.toLowerCase();
-			if (!statement) continue;
-		}
-		hits.push({ rule: "sql_destructive", start: match.index, end });
+		if (SQL_NOUN.test(whole) || (tail === ";" && !isSemicolon(end - 1))) continue;
+		let before = match.index - 1;
+		while (/\s/.test(text.charAt(before))) before--;
+		const alone = before < 0 || /['"`]/.test(text.charAt(before)) || isSemicolon(before);
+		const keyword = /^\w/.test(tail);
+		const after = text.slice(end, end + 40);
+		const inCapitals = verb === verb.toUpperCase() && (alone || tail !== "");
+		const inSmall =
+			verb === verb.toLowerCase() &&
+			((keyword && !/^\s+[a-z]/i.test(after)) ||
+				(alone && tail === ";" && STATEMENT_FOLLOWS.test(after)) ||
+				(alone && /^['"`]$/.test(tail) && client >= 0 && client < match.index));
+		if (inCapitals || inSmall) hits.push({ rule: "sql_destructive", start: match.index, end });
 	}
 	return hits;
 }

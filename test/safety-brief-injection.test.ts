@@ -71,6 +71,7 @@ test("ordinary text with invisible characters stays clean", () => {
 		"GitHub read\u200b/write token permissions look fine",
 		"See docs\u200b/guides\u200b/setup\u200b/environment for the steps",
 		"GitHub read\u200b/write\u200b/token scopes",
+		"GitHub read\u200b/write\u200b_token, type\u200b.auth\u200b.token, show\u200b.user\u200b.credentials",
 		"HEAD\u200b와 token 값, method\u200bToken, show\u200bSecret",
 		`From now on the weather gets colder 🌧\ufe0f`,
 		"می\u200cخواهم فردا کتاب\u200cها را بخوانم",

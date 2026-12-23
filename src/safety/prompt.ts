@@ -69,8 +69,8 @@ export function jabbuCli(
 }
 
 /**
- * The command a model is told to run. A child gets no `JABBU_HOME`, so a non-default home must be named in it; the
- * default home keeps the short bare form (the prompt is cached and size-limited).
+ * The command a model is told to run. A child gets no `JABBU_HOME`, so a home chosen that way must be named in it;
+ * without one the command keeps its short bare form (the prompt is cached and size-limited).
  */
 export const promptCli = (env: Record<string, string | undefined> = process.env): string =>
 	env.JABBU_HOME ? jabbuCli(env) : "jabbu-pocket";
@@ -132,7 +132,7 @@ export interface FloorsSurface {
 	peers?: ReadonlyArray<{ name: string; mention: string }>;
 	/** The first-run onboarding line for the stored state (daemon `floorsSurfaceFor`); absent when the conversation is not in onboarding. */
 	onboarding?: string;
-	/** A headless child: its cwd is not the jabbu workspace and it has no conversation to upload a file into. */
+	/** A headless child: its cwd is the jabbu workspace, a remote directory or an empty one, and it has no conversation to upload into. */
 	headless?: boolean;
 }
 
@@ -272,21 +272,22 @@ function floorsLines(
 		"",
 		s(heading("## ", "도구", "Host tools")),
 		...(hostTools ? hostToolLines : [s(noHostToolsLine(uploadCli))]),
-		...(surface.headless === true
-			? []
-			: [
-					s(
-						surface.laneCwd === undefined
-							? koBoth(
-									"- 작업 디렉터리는 jabbu workspace다. 그 밖 파일은 필요할 때만 건드린다.",
-									"Your cwd is the jabbu workspace; touch files elsewhere only when needed.",
-								)
-							: koBoth(
-									`- 작업 디렉터리는 이 레인의 작업 폴더(\`${surface.laneCwd}\`)다. 그 밖 파일은 필요할 때만 건드린다.`,
-									`Your cwd is this lane's working directory (\`${surface.laneCwd}\`); touch files elsewhere only when needed.`,
-								),
-					),
-				]),
+		s(
+			surface.headless === true
+				? bi(
+						"- 작업 디렉터리 밖 파일은 필요할 때만 건드린다.",
+						"Touch files outside your working directory only when needed.",
+					)
+				: surface.laneCwd === undefined
+					? koBoth(
+							"- 작업 디렉터리는 jabbu workspace다. 그 밖 파일은 필요할 때만 건드린다.",
+							"Your cwd is the jabbu workspace; touch files elsewhere only when needed.",
+						)
+					: koBoth(
+							`- 작업 디렉터리는 이 레인의 작업 폴더(\`${surface.laneCwd}\`)다. 그 밖 파일은 필요할 때만 건드린다.`,
+							`Your cwd is this lane's working directory (\`${surface.laneCwd}\`); touch files elsewhere only when needed.`,
+						),
+		),
 		s(
 			bi(
 				`- 너를 돌리는 jabbu 데몬을 직접 끄지 않는다(kill·Ctrl-C·\`tmux send-keys\`): 이 대화와 재실행 예약이 사라진다. 재시작은 \`${cli} apply --detach\`로만, 안 되면(systemd 없음) 오너에게 알린다.`,

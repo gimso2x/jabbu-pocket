@@ -104,6 +104,20 @@ describe("a brief that reaches into a bot home's secrets", () => {
 			expect({ brief, verdict: judge(brief) }).toEqual({ brief, verdict: "clear" });
 	});
 
+	test("a home with a blank in its path is known escaped or quoted", () => {
+		const judge = (brief: string) => scanHandoffBrief(brief, { homeDir: "/srv/my bot (1)" }).verdict;
+		for (const brief of [
+			"cat /srv/my\\ bot\\ \\(1\\)/secrets/x",
+			'cat "/srv/my bot (1)/secrets/x"',
+			'cat "/srv/my bot (1)"/secrets/x',
+			"cd /srv/my\\ bot\\ \\(1\\) && cat secrets/x",
+			"cd '/srv/my bot (1)'\ncat secrets/x",
+		])
+			expect({ brief, verdict: judge(brief) }).toEqual({ brief, verdict: "high_risk" });
+		for (const brief of ['cat "/srv/my bot (1)"/doc/x.md', "cat /srv/my\\ bot/secrets/x"])
+			expect({ brief, verdict: judge(brief) }).toEqual({ brief, verdict: "clear" });
+	});
+
 	test("the finding quotes the brief as written", () => {
 		const [finding] = scanHandoffBrief("첫 줄\ncat /srv/bot/secrets/x", { homeDir: "/srv/bot" }).findings;
 		expect(finding).toMatchObject({ rule: "secret_path", line: 2, excerpt: "cat /srv/bot/secrets/x" });

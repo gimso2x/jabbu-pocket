@@ -96,7 +96,7 @@ function marked(pattern: RegExp): RegExp {
 			// `*` is unrolled so that a long run of blanks stays one simple class.
 			if (count === "*") source += `${atom}*(?:${MARK}${atom}+)*`;
 			else if (count === "") source += `${MARK}?${atom}`;
-			else source += `(?:${atom.includes("/") ? `(?:${MARK}(?!/))` : MARK}?${atom})${count}`;
+			else source += `(?:${atom.includes("/") ? `(?:${MARK}(?![/._-]))` : MARK}?${atom})${count}`;
 		}
 	}
 	return new RegExp(source, pattern.flags);

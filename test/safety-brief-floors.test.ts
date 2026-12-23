@@ -138,11 +138,12 @@ describe("headless child floors", () => {
 	const CWD_LINE = /작업 디렉터리는|Your cwd is/;
 	const UPLOAD_ADVICE = /upload (--origin|it with)|jabbu-pocket upload|uploaded via|로 올려/;
 
-	test("no cwd line and no upload advice, with every hard floor and the subagent floor kept", () => {
+	test("no claim about the cwd and no upload advice, with every hard floor, the scope and the subagent floor kept", () => {
 		for (const language of LANGUAGES) {
 			for (const origin of [undefined, CHAT]) {
 				const text = headlessFloorsPrompt(secrets, origin, language);
 				expect(text).not.toMatch(CWD_LINE);
+				expect(text).toMatch(language === "en" ? /outside your working directory/ : /작업 디렉터리 밖 파일은/);
 				expect(text).not.toMatch(UPLOAD_ADVICE);
 				expect(text).toMatch(language === "en" ? /no jabbu host tools/ : /호스트 도구[^\n]*가 없다/);
 				const chat = buildFloorsPrompt(secrets, CHAT, false, false, {}, false, language);

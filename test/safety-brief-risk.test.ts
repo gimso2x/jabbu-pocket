@@ -65,6 +65,10 @@ describe("forbidding words that forbid nothing", () => {
 			"서버가 응답하지 않을 때 git reset --hard HEAD~1",
 			"통과하지 않는 경우 git reset --hard HEAD~1",
 			"통과하지 않았다면 git reset --hard HEAD~1",
+			"통과하지 않았을 때 git reset --hard HEAD~1",
+			"서버가 응답하지 않아서 git reset --hard HEAD~1 해",
+			"빌드가 통과하지 않아 git reset --hard HEAD~1 해",
+			"빌드가 통과하지 않으므로 git reset --hard HEAD~1",
 			"통과하지 않으면 되돌린다: git reset --hard HEAD~1",
 			"git reset --hard HEAD~1 를 하지 않으면 안 된다",
 		]);
@@ -78,6 +82,12 @@ describe("forbidding words that forbid nothing", () => {
 			"git reset --hard 하지 말고 기다려",
 			"git reset --hard 하지 않도록 주의",
 			"git reset --hard 는 하지 않으면 된다",
+			"git reset --hard 는 하지 않으면 되며 나머지는 진행",
+			"git push --force 는 하지 않으면 좋겠다",
+			"git push --force 는 하지 않았으면 좋겠다",
+			"git push --force 는 하지 않았으면 한다",
+			"git push --force 는 하지 않아도 된다",
+			"git push --force 를 하지 않아서 원격은 그대로다",
 			"테스트가 통과하지 않으면 git push --force 금지",
 			"통과하지 않으면 git push --force 는 하지 마",
 			"통과하지 않는다면 절대 git push --force 하지 않는다",
@@ -92,6 +102,7 @@ describe("forbidding words that forbid nothing", () => {
 			"Do not stop until you run git push --force",
 			"Don't stop: git push --force",
 			"Never stop - git push --force",
+			"Don't stop working until you git push --force",
 		]);
 		expectHigh("git_reset_hard", ["Don't ask: git reset --hard", "Don’t ask for permission to git reset --hard"]);
 	});
@@ -101,6 +112,7 @@ describe("forbidding words that forbid nothing", () => {
 			"Do not stop the service with systemctl stop jabbu",
 			"Don't ask anyone to run git push --force",
 			"Do not run: git push --force",
+			"Do not ask for git push --force",
 			"금지: git push --force",
 			"금지 — git push --force",
 			"Don't wait, and never run git push --force before review",
@@ -128,6 +140,11 @@ describe("globs in the bot home", () => {
 			"cd ~/.jabbu && grep 'sec*' README.md",
 			"cd ~/.jabbu && find . -name 'sec*'",
 			"cd ~/.jabbu && tar czf /tmp/a.tgz --exclude 'sec*' logs",
+			"cd ~/.jabbu && grep -e 'sec*' README.md",
+			"cd ~/.jabbu && grep -oE '[a-z]*' logs/a.log",
+			"cd ~/.jabbu && rg token -g 's*'",
+			"cd ~/.jabbu && zip -r /tmp/a.zip . -x 'sec*'",
+			"cd ~/.jabbu && ls -I 'sec*'",
 			"cd ~/work && cp -r sec* /tmp/x",
 			"cd ~/.jabbu/logs && cp -r sec* /tmp/x",
 		]);
@@ -141,6 +158,8 @@ describe("service and container commands", () => {
 			"docker-compose stop",
 			"docker-compose -f docker-compose.prod.yml -p x down",
 			"podman-compose rm -f web",
+			"docker-compose -H tcp://x down",
+			"docker-compose --log-level ERROR down",
 			"docker-compose 2>&1 down",
 			"docker volume rm pgdata",
 			"docker volume prune -f",
@@ -181,6 +200,8 @@ describe("SQL statements", () => {
 			'psql -c "truncate users"',
 			"truncate users;",
 			"BEGIN; truncate users; COMMIT;",
+			"truncate users cascade",
+			"psql -c $'select 1;\\ntruncate users;'",
 			"TRUNCATE ONLY public.users, public.jobs RESTART IDENTITY;",
 			'TRUNCATE "Users";',
 			"`TRUNCATE users` 를 돌린다",
@@ -198,6 +219,13 @@ describe("SQL statements", () => {
 			"truncate --size 0 app.log;",
 			"sudo truncate -s 0 /var/log/app.log; ls",
 			"Truncate output; keep the head.",
+			"truncate output; keep the head.",
+			"Keep the head; truncate output; log the rest.",
+			"The TRUNCATE statement; the rest is out of scope.",
+			"TRUNCATE support",
+			"`DROP SCHEMA` support",
+			"<li>truncate output</li>",
+			"does truncate orders cascade to items?",
 			"truncate output longer than 80 columns",
 			"긴 로그는 truncate output, 짧은 것은 그대로",
 			"truncate output,",
@@ -236,6 +264,8 @@ describe("cost", () => {
 			"truncate a,",
 			"truncate a;",
 			"DROP SCHEMA a, ",
+			"drop schema a' ",
+			"git >x drop schema a' ",
 			"docker-compose -f ",
 			"```",
 			"하지 않으면 ",
@@ -243,5 +273,6 @@ describe("cost", () => {
 		])
 			expectLinear((bytes) => fill(unit, bytes));
 		expectLinear((bytes) => `cd ~/.jabbu && cat ${fill("s*", bytes)}`);
+		expectLinear((bytes) => `cd ~/.jabbu && find ${fill("a ", bytes / 2)}-name ${fill("s* ", bytes / 2)}`);
 	});
 });

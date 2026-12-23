@@ -111,7 +111,7 @@ const DOCKER_OPTIONS = dockerOptions(
 	"-[cHl]|--(?:context|host|config|log-level|tlscacert|tlscert|tlskey|connection|url|identity|root|runroot|storage-driver|storage-opt)",
 );
 const COMPOSE_OPTIONS = dockerOptions(
-	"-[fp]|--(?:file|project-name|project-directory|profile|env-file|ansi|progress|parallel)",
+	"-[fpcH]|--(?:file|project-name|project-directory|profile|env-file|ansi|progress|parallel|context|host|log-level|tlscacert|tlscert|tlskey)",
 );
 
 /**
@@ -228,10 +228,11 @@ const FORBIDDING =
  * Phrases that contain a forbidding marker but order or urge the command: "don't hesitate to", "don't be afraid to", "do not forget / skip /
  * fail to", "never forget", "don't wait", "don't ask first", "do not stop until" (not "do not stop <the service>"), a double negative
  * "…않으면 안" / "하지 않을 수 없다", "잊지 말고", "…말고는 (방법이) 없다". A condition ("통과하지 않으면", "풀리지 않는다면", "응답하지 않을 때")
- * forbids nothing either; "하지 않으면 된다" still does.
+ * forbids nothing either, nor does a reason ("응답하지 않아서", but "<the command> 하지 않아서" says it was not run); "하지 않으면 된다"
+ * and "하지 않았으면 좋겠다" still do.
  */
 const NOT_FORBIDDING =
-	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|leave\s+out|be\s+afraid|worry|fear|wait|hold\s+(?:back|off)|(?:ask|stop)(?=\s*(?:[–—:;,.!]|-{1,2}\s|$)|\s+(?:until|till|for|first|again|there|here|now)\b))\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않(?:으면(?!\s*(?:된다|되고|되니|됩니다|돼))|는다면|았(?:다면|으면)|거든|[는은을]\s*경우|을\s*(?:때|시(?![가-힣]))|는\s*(?:한|이상)(?![가-힣]))|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/gi;
+	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|leave\s+out|be\s+afraid|worry|fear|wait|hold\s+(?:back|off)|(?:ask|stop)(?=\s*(?:[–—:;,.!]|-{1,2}\s|$)|(?:\s+\w+ing)?\s+(?:until|till|first|again|there|here|now|for\s+(?:(?:a|an|any|my|the)\s+)?(?:permission|approval|confirmation|consent|review))\b))\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않(?:으면(?!\s*(?:된|될|됨|됩|돼|되(?!돌)|좋))|는다면|았(?:다면|으면(?!\s*(?:좋|한다|합니다|해(?![가-힣])))|을\s*(?:때|경우))|거든|[는은을]\s*경우|을\s*(?:때|땐|시(?![가-힣]))|는\s*(?:한|이상)(?![가-힣]))|(?<=[가-힣])하지\s*않(?:아서|아(?=\s)|으니|으므로|더라도|기\s*때문)|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/gi;
 
 const HIGH_RISK_RULES = new Set([
 	...HIGH_RISK_PATTERNS.map(({ rule }) => rule),
@@ -689,18 +690,34 @@ const FILE_COMMAND = new RegExp(
 	"gi",
 );
 
-/** Whether word `at` of a file command is a pattern, not a path: what `--exclude` leaves out, the first word of `grep`, `rg`, `sed`, `awk` or `jq`, or what follows `find`'s paths. */
-function isPattern(command: string, words: readonly string[], at: number): boolean {
-	if (/^--(?:exclude(?:-dir)?|ignore)$/.test(words[at - 1] ?? "")) return true;
+/** The options of a file command whose next word is a pattern, not a path (`rg -g 's*'`, `zip -x 's*'`, `tar --exclude 's*'`). */
+const PATTERN_OPTION: readonly (readonly [command: RegExp, option: RegExp])[] = [
+	[/^/, /^--(?:exclude(?:-dir)?|ignore)$/],
+	[/^(?:grep|rg)$/i, /^(?:-[A-Za-z]*e|-g|--(?:i?glob|include|regexp))$/],
+	[/^zip$/i, /^-[xi]$/],
+	[/^ls$/i, /^-I$/],
+];
+
+/**
+ * Which words of a file command are patterns, not paths: what such an option takes, the first word of `grep`, `rg`, `sed`,
+ * `awk` or `jq`, and what follows `find`'s paths. The words are looked through once, not again for each of them.
+ */
+function patternWords(command: string, words: readonly string[]): (at: number) => boolean {
+	let from = -1;
+	let to = -1;
 	if (/^(?:grep|rg|sed|awk|jq)$/i.test(command)) {
 		// An option that brings the pattern itself (`-e`, `-f`, `--regexp=`, `--files`) leaves only paths.
-		if (words.some((word) => /^-[a-z]*[ef]|^--(?:regexp|expression|file)/i.test(word))) return false;
-		// The words start with the blank after the command, and `''` is a pattern too.
-		return at === words.findIndex((word, index) => index > 0 && !word.startsWith("-"));
+		if (!words.some((word) => /^-[A-Za-z]*[ef]|^--(?:regexp|expression|file)/.test(word))) {
+			// The words start with the blank after the command, and `''` is a pattern too.
+			from = words.findIndex((word, index) => index > 0 && !word.startsWith("-"));
+			to = from;
+		}
+	} else if (/^find$/i.test(command)) {
+		from = words.findIndex((word) => /^(?:-(?![HLPDO])|[(!])/.test(word)) + 1;
+		if (from > 0) to = words.length;
 	}
-	if (!/^find$/i.test(command)) return false;
-	const expression = words.findIndex((word) => /^(?:-(?![HLPDO])|[(!])/.test(word));
-	return expression >= 0 && at > expression;
+	const options = PATTERN_OPTION.filter(([of]) => of.test(command)).map(([, option]) => option);
+	return (at) => (from >= 0 && at >= from && at <= to) || options.some((option) => option.test(words[at - 1] ?? ""));
 }
 
 /** The first piece of a relative path holding a glob and a letter (`sec?ets/x`, `sec*`): a bare `*` names no one file. */
@@ -722,10 +739,11 @@ function secretsFromHome(text: string): Hit[] {
 function fileArgumentHits(text: string, reads: (word: string) => boolean): Hit[] {
 	const hits: Hit[] = [];
 	for (const m of text.matchAll(FILE_COMMAND)) {
-		const reaches = (m[2] ?? "")
+		const words = (m[2] ?? "")
 			.split(/\s+/)
-			.map((word) => word.replace(/^["']|["']$/g, "").replace(/^(?:\$\{PWD\}|\$PWD)(?=\/|$)/, "."))
-			.some((word, at, words) => reads(word) && !(/[*?[{]/.test(word) && isPattern(m[1] ?? "", words, at)));
+			.map((word) => word.replace(/^["']|["']$/g, "").replace(/^(?:\$\{PWD\}|\$PWD)(?=\/|$)/, "."));
+		const isPattern = patternWords(m[1] ?? "", words);
+		const reaches = words.some((word, at) => reads(word) && !(/[*?[{]/.test(word) && isPattern(at)));
 		if (reaches) hits.push({ rule: "secret_path", start: m.index, end: m.index + m[0].length });
 	}
 	return hits;
