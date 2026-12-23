@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { errorFields } from "../channel/text";
 import type { CoreSink } from "../channel/types";
 import { isCancelledByWatermark, isExemptFromCancelWatermark, readCancelWatermark } from "../core/mailbox-stop";
+import { isAutoFollowupRow } from "../core/mailbox-types";
 import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { parseChatOrigin } from "../core/origin-key";
@@ -16,6 +17,7 @@ import { parseReservationActionId, type ReservationAction } from "../lanes/reser
 import {
 	buildClosedLaneQuestion,
 	type ClosedLaneMessage,
+	isClosedLaneQuestion,
 	type LaneTrigger,
 	notDoneLaneCommand,
 	parsePrCommand,
@@ -117,16 +119,25 @@ export class DaemonInbound {
 					(storedRow === undefined
 						? ctx.router?.hasRunningTurn(originKey) === true
 						: storedRow.originKey === originKey && storedRow.textRef === CONVERSATION_STOP_COMMAND);
+				// An injected `[자동 후속` report is the bot's own work, never the owner speaking (I18/D20).
+				const auto = isAutoFollowupRow({ injected: message.injected === true, textRef: message.text });
 				const textRef = stopAsCommand
 					? CONVERSATION_STOP_COMMAND
 					: closedAs === "question"
-						? buildClosedLaneQuestion(message.text)
+						? buildClosedLaneQuestion(message.text, auto)
 						: message.text;
+				// The store cannot strip a notice behind the follow-up head: compare a re-received one framed like its row.
+				const prior = auto ? store.getInbound(message.platformMessageId)?.textRef : undefined;
+				const framed = prior !== undefined && isClosedLaneQuestion(prior);
 				const { inserted, row } = store.recordInbound({
 					originKey,
 					platformMessageId: message.platformMessageId,
 					textRef,
-					identityText: stopAsCommand ? CONVERSATION_STOP_COMMAND : message.text,
+					identityText: stopAsCommand
+						? CONVERSATION_STOP_COMMAND
+						: framed
+							? buildClosedLaneQuestion(message.text, true)
+							: message.text,
 					threadRef: message.threadRef,
 					injected: message.injected === true,
 				});
@@ -148,7 +159,7 @@ export class DaemonInbound {
 				}
 				if (stopAsCommand) log.info("conversation_stop", { origin: originKey, id: row.platformMessageId });
 				// An owner message lets a peer-capped thread continue (the cap counts peer rows after it).
-				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
+				if (!auto && store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
 				const kind = parseCommand(stopAsCommand ? CONVERSATION_STOP_COMMAND : message.text)?.kind;
 				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
@@ -228,7 +239,7 @@ export class DaemonInbound {
 						void this.#settleLaneCommand(row, lane.name, { kind: "refused", text: refusal });
 						return {};
 					}
-					ctx.lanes?.onOwnerMessage(lane, message.text);
+					if (!auto) ctx.lanes?.onOwnerMessage(lane, message.text);
 				} else {
 					const own = laneTriggerLine(message.text);
 					if (own !== undefined) {

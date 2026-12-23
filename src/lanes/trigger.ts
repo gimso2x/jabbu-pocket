@@ -1,10 +1,12 @@
 import { CLOSED_LANE_NOTICE } from "../core/lane-notice";
+import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { parseCommand, promptTextOf } from "../core/types";
 import type { AcceptanceItem } from "../lane-meta-deps";
 import type { TodoPhase } from "../omp/driver";
 import { redact } from "../redact";
 import type { LaneLandState, LaneRow, LaneStatus } from "../store/lane-rows";
 import { type WorkflowChoice, workflowLine } from "../workflow-names";
+import { ownerWords } from "./control";
 import { isGithubRepo } from "./pr";
 import { withoutCheckTail } from "./signals";
 import { scanLaneTrigger } from "./trigger-format";
@@ -28,7 +30,7 @@ export function isReopenCommand(text: string): boolean {
 /** The whole message in a `not-done` lane's thread: `닫아` accepts a planned check failure, `폐기해` drops the work. */
 export function notDoneLaneCommand(status: LaneStatus, text: string): "accept" | "discard" | undefined {
 	if (status !== "not-done") return undefined;
-	const whole = text.trim();
+	const whole = ownerWords(text).trim();
 	return whole === "닫아" ? "accept" : whole === "폐기해" ? "discard" : undefined;
 }
 
@@ -42,7 +44,7 @@ const PR_NUMBER_MAX = 1_000_000_000;
  * as the whole message; `undefined` for any other message.
  */
 export function parsePrCommand(text: string): PrCommand | undefined {
-	const match = /^!pr(?:[ \t]+(\S+))?$/.exec(text.trim());
+	const match = /^!pr(?:[ \t]+(\S+))?$/.exec(ownerWords(text).trim());
 	if (match === null) return undefined;
 	const arg = match[1]?.replace(/^<(.*)>$/, "$1");
 	if (arg === undefined) return {};
@@ -68,7 +70,7 @@ export type PrWatchCommand = { op: "off"; lane: string } | { problem: string };
  * `!prwatch` is refused with the one form it takes — the lane is named, so no position in a thread implies it.
  */
 export function parsePrWatchCommand(text: string): PrWatchCommand | undefined {
-	const trim = text.trim();
+	const trim = ownerWords(text).trim();
 	if (!/^!prwatch(?:[ \t]|$)/.test(trim)) return undefined;
 	const lane = /^!prwatch[ \t]+off[ \t]+(\S+)$/.exec(trim)?.[1];
 	if (lane !== undefined) return { op: "off", lane };
@@ -87,10 +89,10 @@ export type ClosedLaneMessage = "reopen" | "control" | "question" | "land" | "di
  * stays closed.
  */
 export function classifyClosedLaneMessage(text: string, landState?: LaneLandState): ClosedLaneMessage {
-	if (isReopenCommand(text)) return "reopen";
+	if (isReopenCommand(ownerWords(text))) return "reopen";
 	if (parsePrCommand(text) !== undefined) return "pr";
 	if (landState === "pending" || landState === "blocked") {
-		const whole = text.trim();
+		const whole = ownerWords(text).trim();
 		if (whole === "머지해") return "land";
 		if (whole === "폐기해") return "discard";
 	}
@@ -100,14 +102,21 @@ export function classifyClosedLaneMessage(text: string, landState?: LaneLandStat
 
 /**
  * The recorded text of a closed-lane question: the answer-only notice goes in front of what omp will receive. A
- * `!followup` keeps its queueing meaning, so the notice wraps its payload (the mailbox prompts the argument).
+ * `!followup` keeps its queueing meaning, so the notice wraps its payload (the mailbox prompts the argument). An
+ * injected follow-up keeps its head in front, so the row stays autonomous (`isAutoFollowupRow`).
  */
-export function buildClosedLaneQuestion(text: string): string {
+export function buildClosedLaneQuestion(text: string, autoFollowup = false): string {
+	if (autoFollowup) return `${AUTO_FRAME}${buildClosedLaneQuestion(text)}`;
 	const question = [CLOSED_LANE_NOTICE, "", promptTextOf(text)].join("\n");
 	return parseCommand(text)?.kind === "followup" ? `!followup ${question}` : question;
 }
-/** {@link buildClosedLaneQuestion} text (plain or `!followup`): an answer-only turn recovery may resume, not work. */
-export const isClosedLaneQuestion = (text: string): boolean => promptTextOf(text).startsWith(CLOSED_LANE_NOTICE);
+const AUTO_FRAME = `${AUTO_FOLLOWUP_PREFIX}] `;
+
+/** {@link buildClosedLaneQuestion} text (any of its shapes): an answer-only turn recovery may resume, not work. */
+export const isClosedLaneQuestion = (text: string): boolean => {
+	const prompt = promptTextOf(text);
+	return prompt.startsWith(CLOSED_LANE_NOTICE) || prompt.startsWith(`${AUTO_FRAME}${CLOSED_LANE_NOTICE}`);
+};
 
 /**
  * First line is the chosen workflow's keyword line (none when the head chose no workflow), then the task, the
