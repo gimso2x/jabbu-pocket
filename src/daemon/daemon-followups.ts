@@ -63,8 +63,31 @@ async function disarm(ctx: DaemonContext, request: Record<string, unknown>): Pro
 	return { ok: true };
 }
 
-/** The `followup_*` IPC ops; `undefined` for any other op. */
+/**
+ * `inject --followup-id` answers only a wait row of the thread it goes into. An open row that is a timer, or was armed
+ * elsewhere, refuses the whole inject before anything is posted; an unknown or closed id still delivers.
+ */
+function refuseInject(ctx: DaemonContext, request: Record<string, unknown>): Promise<unknown> | undefined {
+	const { followupId, origin, thread } = request;
+	if (typeof followupId !== "number" || !Number.isInteger(followupId) || typeof origin !== "string") return undefined;
+	const row = ctx.store?.followups.open(followupId);
+	if (row === undefined) return undefined;
+	if (row.setAt !== null)
+		return Promise.resolve({
+			ok: false,
+			error: `followup ${followupId} is a timer and inject cannot close it: use followup disarm ${followupId}, or drop --followup-id`,
+		});
+	const armedThread = row.threadRef.slice(row.threadRef.indexOf(":") + 1);
+	if (row.origin === origin && thread === armedThread) return undefined;
+	return Promise.resolve({
+		ok: false,
+		error: `followup ${followupId} was armed in another thread: pass --origin ${row.origin} --thread ${armedThread}`,
+	});
+}
+
+/** The `followup_*` IPC ops and the `inject --followup-id` refusal; `undefined` when the request goes on. */
 export function followupIpc(ctx: DaemonContext, request: Record<string, unknown>): Promise<unknown> | undefined {
+	if (request.op === "inject") return refuseInject(ctx, request);
 	if (request.op === "followup_arm") return arm(ctx, request);
 	if (request.op === "followup_disarm") return disarm(ctx, request);
 	if (request.op === "followup_list") return Promise.resolve(listTimers(ctx, request));

@@ -27,7 +27,8 @@ bun src/main.ts quota clear [provider]           # 수동 쿼터 해제 삭제
 bun src/main.ts daemon            # 데몬 본체(systemd 서비스가 실행)
 bun src/main.ts inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text "…" [--quoted "…"] [--thread <메시지 ID>] [--followup-id <id>]
                                   # 로컬 소켓으로 오너 메시지 주입(시험용·자동 후속, 답은 실제 Discord에 올라감). --thread: 그 스레드(루트 ts·Discord 스레드 ID, DM은 그 메시지)의 답글로.
-                                  # 승인·질문 카드 스레드에는 못 넣음(inject_rejected, 표식만 남음). --followup-id: `followup arm`의 대기 행을 접수 시점에 닫음(그 턴 안에서 새로 건 arm은 안 닫음)
+                                  # 승인·질문 카드 스레드에는 못 넣음(inject_rejected, 표식만 남음). --followup-id: `followup arm`의 대기 행을 접수 시점에 닫음(그 턴 안에서 새로 건 arm은 안 닫음).
+                                  # 그 id가 타이머이거나 다른 대화·스레드에서 건 대기 행이면 글을 올리지 않고 거절(종료 코드 1). 타이머는 `followup disarm`으로 닫음
 bun src/main.ts notify --origin discord/dm/<ID>|discord/ch/<ID> --text "…" [--thread <메시지 ID>] [--stamp YYYYMMDD-HHMMSS]
                                   # 모델 턴 없이 한 줄을 올리고 opRef를 찍음(스레드 제목 불변). --stamp 없이는 부를 때마다 올라가고 같은 stamp 반복은 안 올림. 데몬이 없으면 2초 간격 최대 3분 재시도 뒤 종료 코드 1
 bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --label "…" [--ttl-min N]
@@ -139,6 +140,7 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 
 - `jabbu_dispatch`는 모든 모드(원격 포함)에서 "동결 중" 오류를 내고 아무것도 실행하지 않습니다.
 - 모니터가 발사되지 않습니다. 시각이 된 발사는 `skipped`(사유 `frozen`)로만 남고 커서가 앞으로 가 해제해도 몰아서 쏘지 않으며, 큐에 있던 이벤트도 `skipped`(`error=frozen`)가 되고 script 점검은 안 돕니다. 한 번짜리 `at` 모니터는 기다렸다가(`monitor_at_held_frozen`) 해제 뒤 한 번 발사됩니다(동결 중 재시작으로 보류 기록이 사라진 채 24시간이 지났을 때만 `catchup_age`로 꺼짐). `monitors test`는 출력에 `"frozen":true`가 붙고 데몬이 `skipped`로 처리합니다.
+- 약속 감시는 깨우거나 닫지 않고 해제 뒤 첫 스윕이 밀린 약속을 한 번씩 처리합니다. 스킬맵도 다시 쓰지 않습니다.
 - 새 작업 레인 시작은 거부(`lane_refused_frozen`), 실행 중 레인에는 not-done 뒤 자동 재프롬프트를 안 보냅니다(`lane_send_held_frozen`). 재판정 도중 동결되면 not-done을 확정하지 않고(`lane_verdict_held_frozen`) 해제 뒤 첫 점검에서 다시 판정합니다. 레인 점검의 자율 부수효과(예약 시작 카드·만료 알림, PR 추적, 머지된 레인 정리, 죽은 `lanes attach` 회수)도 멈추고 해제 뒤 첫 점검이 처리합니다.
 - 이미 `pending`인 자율 행(피어 봇 멘션, `monitor/` 오리진 행, 레인 자동 지시, `inject`로 넣은 `[자동 후속]` 글)은 턴을 안 돌고 해제 뒤 첫 스윕이 순서대로 처리합니다. 오너 메시지는 바로 돕니다(피어 멘션은 기록만 되어 ⏳ 글이 안 올라가고 오너의 `!stop`도 이 행을 취소하지 않음). 백그라운드 일이 끝나 끼워 넣은 `[자동 후속]` 글은 턴이 돌고 있어도 합류하지 않고 해제까지 기다립니다(`🧪 inject` 표시 글·접두 없이 손으로 넣은 글·오너 글은 계속 돎).
 - 오너 메시지에 답하는 대화 턴은 계속 동작해 오너가 원인을 묻고 풀 수 있습니다. 해제는 `jabbu-pocket unfreeze`뿐이고 채팅 명령은 없습니다.

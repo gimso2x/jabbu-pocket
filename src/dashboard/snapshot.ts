@@ -19,7 +19,6 @@ import { OFFSITE_STAMP_FILE } from "../ops/offsite";
 import { type Section, section } from "../ops/section";
 import { type MonitorsStatus, type OpenGateSummary, readStatusFromDb, type StatusReport } from "../ops/status";
 import { withAgyBlockedOverlay } from "../ops/usage-limits-agy";
-import { redact } from "../redact";
 import { localIso } from "../time";
 import { withContextLoad } from "./context-load";
 import { type CostLedgerInfo, readCostLedger } from "./cost-ledger";
@@ -48,6 +47,7 @@ import { isStatusResponse } from "./snapshot-fetch";
 import { JOB_LIMIT, type JobInfo, jobAllowedRoots, readJobs } from "./snapshot-jobs";
 import { type MonitorInfo, readMonitorsSection, type TimerInfo } from "./snapshot-monitors";
 import { readUnitJobs } from "./snapshot-unit-jobs";
+import { maskText } from "./trace-transcript";
 import { buildTurnsSection, type PeerTurnError, type ThreadInfo, type TurnInfo } from "./turn-board";
 import { readUsageLimits, type UsageLimitsInfo } from "./usage-limits";
 import type { LaneInfo } from "./work-types";
@@ -237,9 +237,12 @@ function summarizeStatus(report: StatusReport): Omit<DaemonInfo, "heartbeat" | "
 		busy: report.origins.filter((origin) => origin.busy).length,
 		ledger: report.ledger,
 		inbound: report.inbound,
-		monitors: report.monitors,
-		openGates: report.openGates,
-		...(report.frozen === undefined ? {} : { frozen: { ...report.frozen, reason: redact(report.frozen.reason) } }),
+		monitors:
+			report.monitors.next === null
+				? report.monitors
+				: { ...report.monitors, next: { ...report.monitors.next, name: maskText(report.monitors.next.name) } },
+		openGates: report.openGates.map((gate) => ({ ...gate, detail: maskText(gate.detail) })),
+		...(report.frozen === undefined ? {} : { frozen: { ...report.frozen, reason: maskText(report.frozen.reason) } }),
 		...(report.drain === undefined ? {} : { drain: report.drain }),
 		...(report.hostSessions === undefined ? {} : { hostSessions: report.hostSessions }),
 	};
@@ -327,10 +330,11 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			const states = readHeavyRunStates(heavyRunPaths());
 			const running = states.find((state) => state.state === "running");
 			return {
-				running: running === undefined ? null : { label: running.label, ageMs: Math.max(0, now - running.since) },
+				running:
+					running === undefined ? null : { label: maskText(running.label), ageMs: Math.max(0, now - running.since) },
 				waiting: states
 					.filter((state) => state.state === "waiting")
-					.map((state) => ({ label: state.label, waitedMs: Math.max(0, now - state.since) })),
+					.map((state) => ({ label: maskText(state.label), waitedMs: Math.max(0, now - state.since) })),
 			};
 		});
 
@@ -382,7 +386,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 				homeDir: deps.homeDir,
 				now,
 				...gateOptionsFromConfig(config, timezone),
-			}).map((gate) => ({ ...gate, detail: redact(gate.detail) })),
+			}).map((gate) => ({ ...gate, detail: maskText(gate.detail) })),
 		}));
 
 		const backup = section((): BackupInfo => {

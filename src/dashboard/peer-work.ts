@@ -6,6 +6,7 @@ import { laneDurationSamples } from "../store/lane-duration";
 import { type TypicalDuration, typicalDuration } from "../store/turn-duration";
 import type { PeerInstall } from "./peers";
 import { readDb, rows } from "./read-db";
+import { maskText } from "./trace-transcript";
 import { extractRepoName, type LaneInfo, originLabel } from "./work-types";
 
 export { originLabel };
@@ -19,7 +20,7 @@ const safeHttpsUrl = (raw: unknown): string | undefined =>
 export function readLaneTitleMap(db: Database): Map<string, string> {
 	const map = new Map<string, string>();
 	for (const row of rows<{ origin_key: string; title: string }>(db, "SELECT origin_key, title FROM lanes")) {
-		const title = redact(row.title);
+		const title = maskText(row.title);
 		if (title !== "") map.set(row.origin_key, title);
 	}
 	return map;
@@ -88,7 +89,7 @@ function readInstallLanes(
 			info: {
 				name: install === undefined ? r.name : `${install}:${r.name}`,
 				originKey: install === undefined ? r.origin_key : `${install}:${r.origin_key}`,
-				title: redact(r.title),
+				title: maskText(r.title),
 				status: r.status,
 				cwd: r.cwd,
 				updatedAt: iso(r.updated_at),

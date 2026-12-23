@@ -13,7 +13,7 @@ bun src/main.ts monitors add --json '{"name":"디스크","trigger":{"kind":"scri
 bun src/main.ts monitors list [--json]
 bun src/main.ts monitors show <id|이름>   # 모니터 1개 JSON
 bun src/main.ts monitors update <id|이름> --json '{"enabled":false}'
-bun src/main.ts monitors test <id|이름>   # 지금 한 번 발사(script는 검사부터 실행)
+bun src/main.ts monitors test <id|이름>   # 지금 한 번 발사(script는 검사부터 실행하고 상태·해시도 예약 점검처럼 기록. 도는 동안 모니터가 바뀌면 `"dropped":"monitor_changed"`와 종료 코드 1)
 bun src/main.ts monitors remove <id|이름>
 ```
 
@@ -30,7 +30,7 @@ bun src/main.ts monitors remove <id|이름>
     - 종료 코드 0에 빈 출력이거나 마지막 줄이 `{"wakeAgent": false}`면 게시 없이 `no_report`. `[SILENT]`·`NO_REPORT`는 해석하지 않고 그대로 올립니다.
     - 데몬이 멈추면 도는 명령을 끊고 다음 기동에서 다시 실행합니다(글은 한 번만 나감).
     - `update`에서 `command`를 빼면 이전 값을 잇습니다. 턴 모니터로 되돌리려면 `{"trigger":{"command":null},"deliver":"turn"}`. `monitors test`는 이벤트만 넣고 명령은 데몬이 실행합니다.
-- `at`: ISO 시각. 오프셋이 없으면 설정 `timezone` 벽시계로 읽고 한 번 발사 뒤 꺼집니다. 24시간 넘게 지난 시각은 실행하지 않습니다.
+- `at`: ISO 시각. 오프셋이 없으면 설정 `timezone` 벽시계로 읽고 한 번 발사 뒤 꺼집니다. 24시간 넘게 지난 시각은 실행하지 않습니다. 발사 시각에 밀린 실행이 24개면(`overlap=skip`은 앞 실행이 남아 있으면) 꺼지지 않고 자리가 날 때까지 기다렸다가 한 번 발사합니다. 기다린 시간이 24시간을 넘거나 데몬이 재시작해도 같고, 기다리기 시작할 때 `monitor_at_held_backlog`를 한 번 남깁니다.
 - `script`: `~/.jabbu/scripts` 아래 실행 파일만. `intervalMs`는 60000 이상 366일 이하 정수, 실행은 60초 제한입니다.
   - exit 0이면 조건 성립으로 보고 stdout(8000자까지)을 자료로 전달합니다. stderr는 판정에 안 쓰고 마지막 2000자를 `monitor_script` 로그에 붙입니다(로그 줄은 결과가 바뀔 때·성립·오류·시간 초과·stderr가 있을 때만).
   - 스크립트는 데몬 환경을 물려받지 않고 `PATH`·`LANG`·`HOME`·`JABBU_HOME`(봇 홈)·`JABBU_MONITOR_ID`(모니터 id)만 받습니다. 🔄 새로고침 버튼(`refreshButton`)으로 발사한 실행에만 `JABBU_MONITOR_REFRESH=1`이 더해집니다(스크립트가 이 값을 보고 자기 '바뀐 게 없으면 건너뜀' 판정을 건너뛰게 하는 용도이며, 예약 실행·`monitors test`에는 없습니다).
@@ -38,13 +38,14 @@ bun src/main.ts monitors remove <id|이름>
   - `once: true`: 첫 발사 뒤 꺼집니다(일회성 "…되면 알려줘").
   - `suppressUnchanged: true`: 성립한 실행의 stdout이 직전과 sha256까지 같으면 에이전트를 깨우지 않고 `no_change:<해시8>`로 기록합니다. 해시는 호출 전에 저장되어 omp가 실패해도 같은 변경을 다시 알리지 않고, 재무장 뒤(미성립 뒤 성립)는 같은 stdout이어도 다시 발사합니다.
   - **wake gate**: stdout 마지막 줄이 정확히 `{"wakeAgent": false}`면 에이전트 실행·전달을 모두 건너뜁니다(`wake_gate`). 건너뛴 검사는 `edge`를 소진하지 않고 `once`도 끄지 않으며 소진되는 것은 에이전트가 실제로 본 발사뿐입니다.
+  - 결과를 보낼 곳이 없으면(`channel`도 없고 오너가 아직 말을 건 적도 없음) 발사를 쌓지 않고 cron처럼 `unroutable`로 건너뛰며 상태·해시만 갱신합니다(경고 `monitor_slots_skipped`는 모니터마다 한 번). `once: true`는 한 번뿐인 발사를 잃지 않게 보낼 곳이 생길 때까지 기다립니다.
 
 ### 옵션
 
 | 필드 | 설명 |
 | --- | --- |
 | `name`, `instruction` | 이름(1~80자), 지시(4000자 이하) |
-| `overlap` | `queue`(기본: 앞 실행이 끝나면 이어서) · `skip`(앞 실행 중이면 건너뜀). 같은 발사 시각(슬롯)은 두 번 실행되지 않습니다 |
+| `overlap` | `queue`(기본: 앞 실행이 끝나면 이어서, 24개가 밀리면 그 뒤 발사는 건너뜀. 한 번짜리 `at`은 기다림) · `skip`(앞 실행 중이면 건너뜀). 같은 발사 시각(슬롯)은 두 번 실행되지 않습니다 |
 | `enabled` | 켜기·끄기 |
 | `channel` | Discord 채널 id(숫자 17~20자리). 결과를 오너 DM 대신 그 채널 최상위에 올립니다 |
 | `copyChannel` | Discord 채널 id(숫자 17~20자리). 끝난 모든 실행의 사본을 그 채널 최상위에 더 올립니다 |
@@ -68,8 +69,8 @@ bun src/main.ts monitors remove <id|이름>
 - **매 발사 새 세션**: 쉬고 있던 모니터는 발사마다 새 세션으로 시작합니다(`!new`와 같음). 상태는 파일·스크립트 출력에 둡니다. 앞 턴이 도는 중 대기열로 들어온 발사는 그 세션을 이어 씁니다.
 - **응답 억제**: 답의 첫 줄이나 마지막 줄(한 줄 답이면 전체)이 `NO_REPORT` 또는 `[SILENT]`면 게시하지 않고 결과만 저장합니다.
 - **`deliver: "verbatim"`**(script 트리거, 또는 `command` 있는 cron — 이쪽은 필수): payload(스크립트 stdout 그대로)를 omp 턴 없이 `⏰ <이름>\n<payload>`로 올려 모델·provider 장애가 전달을 막지 않습니다. 채널·사본·재시도·전달 확인은 턴 모니터와 같고 쌓인 이벤트는 한 점검 주기에 모두 나갑니다. `NO_REPORT`·`[SILENT]`는 해석하지 않고(빈 payload만 `no_report`), `instruction`은 필수이나 설명으로만 남고 `model`·`thinking`은 저장만 됩니다. trigger를 script가 아닌 것으로 바꾸려면 같은 update에 `"deliver":"turn"`을 줍니다.
-- **`refreshButton: true`**(verbatim만, 켜진 채 `deliver`를 `turn`으로 바꾸면 거부 — 같은 update에 `"refreshButton":null`을 함께): 글이 카드 여러 장으로 나뉘어도 **마지막 메시지 하나**에만 `🔄 새로고침` 버튼이 붙습니다(사본 채널의 글에는 없음). 오너가 누르면 그 모니터를 `monitors test`와 같은 수동 이벤트로 바로 발사하므로 overlap·`fire=edge`·`suppressUnchanged`에 막히지 않고, script는 `JABBU_MONITOR_REFRESH=1`을 받아 자기 비교를 건너뛴 채 결과를 올립니다(`{"wakeAgent": false}`로 끝나면 올리지 않음). script 새로고침이 올린 출력은 예약 점검이 본 것으로 기록돼, 다음 점검이 같은 출력을 또 올리지 않습니다(`suppressUnchanged`는 `no_change`, `fire=edge`는 이미 충족 상태). 누른 사람에게만 보이는 답이 접수·이미 실행 중(이벤트가 아직 남았거나 점검이 도는 중이면 새 이벤트를 넣지 않음)·앞선 실행이 재시도 대기 중(그 이벤트가 `failed`로 다음 재시도를 기다리는 중)·동결·꺼진 모니터(`enabled=false`면 발사하지 않음)·재시작 중(데몬 종료로 점검이 끊김)·조건 미충족(script가 0이 아닌 코드로 깔끔히 끝남 — 게시 안 함)·점검 실패(시간 초과·실행 오류)를 알려 줍니다. 오너가 아니면 다른 버튼과 같이 거절합니다. 새로 올라온 글에도 버튼이 다시 붙습니다.
-- **실패**: 10분·1시간·4시간 뒤 재시도(`command` 있는 cron은 첫 실패에서 멈춤)하고 그래도 실패하면 알림 한 번 뒤 멈춥니다(`failed_no_retry`). 빈 답도 실패입니다. 같은 모니터가 같은 오류(지속시간·4자리 이상 숫자를 정규화, 3자리 코드는 그대로 비교)로 다시 실패하면 24시간은 조용하고, 성공 실행이 인시던트를 해소하면 다음 실패부터 다시 알립니다.
+- **`refreshButton: true`**(verbatim만, 켜진 채 `deliver`를 `turn`으로 바꾸면 거부 — 같은 update에 `"refreshButton":null`을 함께): 글이 카드 여러 장으로 나뉘어도 **마지막 메시지 하나**에만 `🔄 새로고침` 버튼이 붙습니다(사본 채널의 글에는 없음). 오너가 누르면 그 모니터를 `monitors test`와 같은 수동 이벤트로 바로 발사하므로 overlap·`fire=edge`·`suppressUnchanged`에 막히지 않고, script는 `JABBU_MONITOR_REFRESH=1`을 받아 자기 비교를 건너뛴 채 결과를 올립니다(`{"wakeAgent": false}`로 끝나면 올리지 않음). script 새로고침이 올린 출력은 예약 점검이 본 것으로 기록돼, 다음 점검이 같은 출력을 또 올리지 않습니다(`suppressUnchanged`는 `no_change`, `fire=edge`는 이미 충족 상태). 조건 미충족이면 `edge`가 재무장되고, 끝까지 돈 점검은 연속 점검 오류 횟수도 지웁니다. 도는 동안 모니터가 꺼지거나 트리거가 바뀌면 결과를 버리고 그렇다고 답하며, 출력이 비었으면 올릴 내용이 없다고 답합니다. 누른 사람에게만 보이는 답이 접수·이미 실행 중(이벤트가 아직 남았거나 점검이 도는 중이면 새 이벤트를 넣지 않음)·앞선 실행이 재시도 대기 중(그 이벤트가 `failed`로 다음 재시도를 기다리는 중)·동결·꺼진 모니터(`enabled=false`면 발사하지 않음)·재시작 중(데몬 종료로 점검이 끊김)·조건 미충족(script가 0이 아닌 코드로 깔끔히 끝남 — 게시 안 함)·점검 실패(시간 초과·실행 오류)를 알려 줍니다. 오너가 아니면 다른 버튼과 같이 거절합니다. 새로 올라온 글에도 버튼이 다시 붙습니다.
+- **실패**: 10분·1시간·4시간 뒤 재시도(`command` 있는 cron은 첫 실패에서 멈춤)하고 그래도 실패하면 알림 한 번 뒤 멈춥니다(`failed_no_retry`). 빈 답도 실패입니다. 같은 모니터가 같은 오류(지속시간·4자리 이상 숫자를 정규화, 3자리 코드는 그대로 비교)로 다시 실패하면 24시간은 조용하고, 성공 실행이 인시던트를 해소하거나 모니터를 껐다 켜면 다음 실패부터 다시 알립니다.
 - `!status`·`jabbu-pocket status`는 모니터 개수와 다음 발사(이름·봇 시간대 시각), 이어 7일 가용성 두 줄을 보입니다(`status --json`의 `slo`: `availabilityPct`·`unplannedGaps`·`maxGapMs`·`restarts`·`failedTurnsByCause`). `status --json`의 `inboundFailures24h`는 최근 24시간에 실패로 끝난 대화 턴을 실패 사유 코드별로 셉니다(기록된 사유가 없으면 `unknown`).
   - 기록: 데몬이 스윕 때 5분마다 살아 있음 행을 `~/.jabbu/slo.db`(`jabbu.db`와 별개)에 남기고 시작 때 `boot`와 진행 중이거나 30분 안에 시작한 `apply`의 재시작 창을 기록합니다.
   - 15분을 넘게 비면 공백이고, 재시작 창 안 공백은 안 세며 그 밖은 계획 밖 공백입니다. 15분 안에 끝난 재시작은 재시작 수에만 들어갑니다.
@@ -116,7 +117,7 @@ bun src/main.ts monitors remove <id|이름>
 | `omp_runtime` | `ompExecutable`이 없거나 디렉터리·읽을 수 없는 파일·실행 불가·`--version`에 `omp/<버전>` 없음(`doctor`·`gates`에는 `omp_executable_missing`, RPC 규약 v2를 못 내는 omp는 `omp_rpc_unsupported`). 업데이트 직후 5분 안에 자가진단 DM. `agent: omp`이고 `config.json`이 있을 때만 판정 |
 | `disk_low` | 아래 경로의 디스크 여유가 5GiB 미만이거나 10% 미만(먼저 걸리는 쪽). 경로: 봇 홈(`~/.jabbu`), `~/.omp/agent`, `ompProfile`의 `~/.omp/profiles/<이름>/agent`(있을 때), 열린 레인 저장소(`meta.repo`, 없으면 `cwd`)이며 같은 디스크는 한 번만. detail은 가장 부족한 경로의 `path=… free_gib=… pct=…`, 둘 다 못 읽으면 닫힘 `statfs=unavailable` |
 | `host_pressure` | 15분 평균 부하가 CPU 수의 2배 이상, 또는 `/proc/meminfo` MemAvailable이 MemTotal의 5% 미만, 또는 cgroup 메모리 예산 여유 10% 미만. 알림만 하고 작업 시작은 미루지 않음. 상세 아래 |
-| `monitors_stalled` | 켜진 모니터의 다음 발사 시각이 15분 넘게 지남. drain 중·동결 중(detail `frozen`, 알림은 `frozen` 게이트)·구버전 데몬 하트비트면 닫힘. 동결 동안 밀린 발사는 해제 시각(`~/.jabbu/unfrozen-at`)에 예정된 것으로 쳐 해제 뒤 15분 안에 발사되면 안 열림. 앞선 이벤트를 기다리는 `overlap=skip` 일회성(`at`) 모니터도 세지 않음 |
+| `monitors_stalled` | 켜진 모니터의 다음 발사 시각이 15분 넘게 지남. drain 중·동결 중(detail `frozen`, 알림은 `frozen` 게이트)·구버전 데몬 하트비트면 닫힘. 동결 동안 밀린 발사는 해제 시각(`~/.jabbu/unfrozen-at`)에 예정된 것으로 쳐 해제 뒤 15분 안에 발사되면 안 열림. 앞선 이벤트(`overlap=skip`)나 가득 찬 대기열(24개)을 기다리는 일회성(`at`) 모니터도 세지 않음 |
 | `monitors_failed` | 최근 24시간 켜진 모니터에 `failed_no_retry`가 있음(그 뒤 같은 모니터가 전달 또는 `no_report`로 끝난 실행이 있으면 회복으로 보아 세지 않음) |
 | `turns_failing` | 최근 1시간에 `[turn failed]` 알림 3건 이상 |
 | `inbound_identity_conflicts` | 보고용(열리지 않음). 이미 받은 입수 번호가 다른 신원으로 다시 들어와 `inbound_conflicts`에 기록된 최근 24시간 건수 detail `last24h=N`(첫 행 유지) |
@@ -135,7 +136,7 @@ bun src/main.ts monitors remove <id|이름>
 - **스윕 하트비트**: 매 스윕(기본 15초) `~/.jabbu/sweep-heartbeat`을 원자적으로 갱신하고 `monitorEventLoopDelay` 최대 지연을 함께 기록합니다(5초 초과 시 `event_loop_blocked` 경고). 스윕 단계가 예외를 던지면 데몬은 죽지 않고 `sweep_failed`(error)를 남긴 채 하트비트 없이 그 스윕을 끝내며, 실패가 이어지면 스탬프가 늙어 `sweep_stalled`가 열려 데몬 밖의 `jabbu-pocket gates`(ops-check 등)가 잡습니다.
 - **watchdog**: 메인 스레드가 2분 넘게 멈추면(동기 호출·무한 루프) 별도 워커 스레드가 `watchdog_kill`(JSON 한 줄, `stalled_ms`·`pid`)을 journal·`jabbu.log`에 남기고 SIGKILL합니다. systemd(`Restart=on-failure`)가 5초 뒤 다시 띄우고 락은 죽은 pid라 교체되며 진행 중 턴은 재시작 복구가 처리합니다(`sweep_stalled` 45초는 알림, watchdog은 훨씬 긴 정지에서만).
 - **종료 원인 기록**: 처리되지 않은 예외·거부는 `jabbu.log`에 `daemon_fatal kind=uncaughtException|unhandledRejection error=… stack=…`을 남기고 exit 1. SIGKILL(watchdog 포함)이 아닌 종료는 마지막에 `daemon_exit code=N`.
-- **게이트 알림**: 데몬이 5분마다 게이트를 산정해 닫힘→열림 전이를 오너 DM(`🚨 [자가진단]`)으로 알립니다. 판정불가는 이전 상태를 두어 알림·회복·인시던트 기록·해소를 하지 않고 다음 열림·닫힘 판정 때 전이를 이어 처리합니다. 같은 게이트는 24시간 조용하고 계속 열려 있으면 하루마다 다시 알립니다. 알림이 나갔던 게이트가 닫히면 `✅` 회복 알림(`discord_disconnected`·`monitors_stalled` 포함; 시간 창으로 닫히는 `turns_failing`·`monitors_failed`·`cost_cap`은 없음). 알림이 나간 게이트가 연속 3번의 스윕(15분) 내내 닫혀 있어야 인시던트가 해소되어 그 뒤 재발이 다시 알려지고, 한 시간 안에 알림이 나간 열림→닫힘이 3번 쌓이면(`GATE_FLAP_CYCLES`·`GATE_FLAP_WINDOW_MS`) 게이트가 들락거린다고 보아 그 3번째 닫힘에 회복 알림 대신 흔들림 알림 한 번만 보내고 열림 알림을 멈추며, 한 시간 동안 새 닫힘이 없으면 `✅` 한 번으로 끝냅니다(재시작하면 이 횟수는 잊음). `!status`·`status` 마지막 줄에 열린 게이트 요약.
+- **게이트 알림**: 데몬이 5분마다 게이트를 산정해 닫힘→열림 전이를 오너 DM(`🚨 [자가진단]`)으로 알립니다. 판정불가는 이전 상태를 두어 알림·회복·인시던트 기록·해소를 하지 않고 다음 열림·닫힘 판정 때 전이를 이어 처리합니다. 같은 게이트는 24시간 조용하고 계속 열려 있으면 하루마다 다시 알립니다. 알림이 나갔던 게이트가 닫히면 `✅` 회복 알림(`discord_disconnected`·`monitors_stalled` 포함; 시간 창으로 닫히는 `turns_failing`·`monitors_failed`·`discord_channels_unreadable`·`cost_cap`은 없음). 알림이 나간 게이트가 연속 3번의 스윕(15분) 내내 닫혀 있어야 인시던트가 해소되어 그 뒤 재발이 다시 알려지고, 한 시간 안에 알림이 나간 열림→닫힘이 3번 쌓이면(`GATE_FLAP_CYCLES`·`GATE_FLAP_WINDOW_MS`) 게이트가 들락거린다고 보아 그 3번째 닫힘에 회복 알림 대신 흔들림 알림 한 번만 보내고 열림 알림을 멈추며, 한 시간 동안 새 닫힘이 없으면 `✅` 한 번으로 끝냅니다(재시작하면 이 횟수는 잊음). `!status`·`status` 마지막 줄에 열린 게이트 요약.
 - **연속 실패**: 한 대화에서 턴이 3번 연속 실패하면 오너 DM `🚨 [자가보고] … N번 연속 실패`를 한 번(같은 사인 24시간 억제, 성공 1턴으로 해소). 사인이 모델 소멸이면 살아 있는 omp 자식의 모델을 고칩니다.
 - **세션 복원 모델 실패 자동 치유**: 세션 파일의 활성 모델이 브로커에서 사라져 복원이 `Could not restore model`로 실패하면 omp가 복원에 쓰는 `model_change`를 대화의 모델 설정(모니터 핀 → 오리진 → 스레드 상속 → `defaultModel`)으로 교정합니다(대상은 마지막 레코드, 재시도 폴백이 남긴 `role: "fallback"`이면 role이 없거나 `default`인 마지막 레코드). 교정 뒤 같은 메시지로 턴을 1회 다시 시작하고 교정 직전 원본은 `~/.jabbu/session-backups/<대화>/<UTC 타임스탬프>.jsonl`에 남고 `jabbu-pocket gc`가 대화마다 최근 5개만 둡니다.
     - 폴백이 없거나 이미 폴백 모델이면 파일은 그대로 두고 기존 실패 경로가 돕니다.
