@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Logger } from "../log";
 import type { LaneReview, ReceiptRuntime, RuntimeIdentity } from "../store/lane-meta";
-import { defaultGit, type GitRunner } from "./verify";
+import { type GitRunner, localReadGit } from "./verify";
 
 /**
  * What a review or check run was observed on: the identity of this process
@@ -47,7 +47,7 @@ export async function bootRuntime(input: {
 	git?: GitRunner;
 	log?: Pick<Logger, "warn">;
 }): Promise<RuntimeIdentity> {
-	const git = input.git ?? defaultGit;
+	const git = input.git ?? localReadGit;
 	source = { dir: input.sourceDir, git, ...(input.log === undefined ? {} : { log: input.log }) };
 	gateChanges.clear();
 	identity = {
