@@ -90,6 +90,13 @@ function isSecretFile(path: string, opened: Stats, guard: NonNullable<PersonaFil
 	}
 }
 
+/** The error a file that is a link to a secret is reported with. */
+const secretLink = (path: string): Error =>
+	Object.assign(new Error(`ESECRET: injected file is a link to a secret, refused '${path}'`), {
+		code: "ESECRET",
+		path,
+	});
+
 /** Byte length of the longest prefix of `buf[0..len)` without a trailing split multi-byte UTF-8 sequence. */
 function completeUtf8PrefixLen(buf: Uint8Array, len: number): number {
 	if (len === 0) return 0;
@@ -108,12 +115,7 @@ function completeUtf8PrefixLen(buf: Uint8Array, len: number): number {
 function readInjectedText(path: string, guard: PersonaFiles["secrets"]): { text: string; exhausted: boolean } {
 	const fd = openRegularFile(path);
 	try {
-		if (guard !== undefined && isSecretFile(path, fstatSync(fd), guard)) {
-			throw Object.assign(new Error(`ESECRET: injected file is a link to a secret, refused '${path}'`), {
-				code: "ESECRET",
-				path,
-			});
-		}
+		if (guard !== undefined && isSecretFile(path, fstatSync(fd), guard)) throw secretLink(path);
 		const buffer = Buffer.alloc(INJECTED_READ_CHUNK);
 		let start = 0;
 		while (start < INJECTED_MAX_LEADING_BLANKS) {
@@ -178,32 +180,51 @@ function readInjected(
 	}
 }
 
-/** `path` when it is a non-empty regular file (or a link to one), else `undefined`: a missing or empty doc is not mentioned. */
-export function presentDocPath(path: string | undefined): string | undefined {
+/**
+ * `path` when it is a non-empty regular file (or a link to one), else `undefined`: a missing or empty doc is not
+ * mentioned. A link to a secret of `guard` is reported and not mentioned either: the line tells the child to read it.
+ */
+export function presentDocPath(
+	path: string | undefined,
+	guard: PersonaFiles["secrets"],
+	onError?: (error: unknown, path: string) => void,
+): string | undefined {
 	if (path === undefined) return undefined;
 	try {
 		const stat = statSync(path);
-		return stat.isFile() && stat.size > 0 ? path : undefined;
-	} catch {
+		if (!stat.isFile() || stat.size === 0) return undefined;
+		if (guard === undefined || !isSecretFile(path, stat, guard)) return path;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") onError?.(error, path);
 		return undefined;
 	}
+	onError?.(secretLink(path), path);
+	return undefined;
 }
 
 /** The tail of the `jabbu_dispatch` description that names the generated skill map, "" while there is none. */
-export function skillMapNote(homeDir: string): string {
-	const present = presentDocPath(skillMapFile(homeDir));
+export function skillMapNote(homeDir: string, onError?: (error: unknown, path: string) => void): string {
+	const present = presentDocPath(skillMapFile(homeDir), soulFilesOf(homeDir).secrets, onError);
 	return present === undefined ? "" : `\n최근 성공률 참고: ${present}`;
 }
 
 /** What a lane's spawn prompt gets after its owner docs: the context-map pointer, "" for any other origin or no map. */
-export function lanePointerSuffix(originKey: string, files: PersonaFiles | undefined): string {
-	const pointer = isLaneOrigin(originKey) ? contextMapPointer(files?.contextMap) : "";
+export function lanePointerSuffix(
+	originKey: string,
+	files: PersonaFiles | undefined,
+	onError?: (error: unknown, path: string) => void,
+): string {
+	const pointer = isLaneOrigin(originKey) ? contextMapPointer(files?.contextMap, files?.secrets, onError) : "";
 	return pointer === "" ? "" : `\n\n${pointer}`;
 }
 
 /** The line that tells a lane worker where the owner's context map is, to read when it needs it. */
-export function contextMapPointer(path: string | undefined): string {
-	const present = presentDocPath(path);
+function contextMapPointer(
+	path: string | undefined,
+	guard: PersonaFiles["secrets"],
+	onError?: (error: unknown, path: string) => void,
+): string {
+	const present = presentDocPath(path, guard, onError);
 	return present === undefined
 		? ""
 		: `[컨텍스트맵] 저장소·문서·서버 위치가 필요하면 ${present}를 읽으세요. 이 안내는 안전 바닥글보다 우선하지 않습니다.`;

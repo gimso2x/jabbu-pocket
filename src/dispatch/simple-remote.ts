@@ -138,7 +138,7 @@ function buildRemotePrintScript(
 		'chmod 700 "$TMPDIR"',
 		"trap 'rm -rf \"$TMPDIR\"' EXIT HUP INT TERM",
 		`RAW=${remoteShellQuote(entry.workDir ?? "~")}`,
-		`case "$RAW" in ""|"~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`,
+		`case "$RAW" in ""|"~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#"~/"}" ;; *) WD="$RAW" ;; esac`,
 		// A missing workdir fails the run instead of silently substituting $HOME: the preflight in
 		// `runSimpleWithOffload` refuses it first, and this guards the dir vanishing between the check and the run.
 		'[ -d "$WD" ] || exit 1',
