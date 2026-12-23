@@ -83,11 +83,14 @@ async function answerSelect(
 	if (picked === undefined && other !== undefined) {
 		// Text outside the options: pick the "other" row, and answer the `input` omp opens next with the text itself.
 		broker.holdInput(origin.originKey, origin.opRef, reply);
-		await card.close(`✅ 선택: 기타 — ${cutCodePointSafe(reply.replace(/\s+/g, " "), 40)}`, other);
+		await broker.cardWrite(
+			origin,
+			card.close(`✅ 선택: 기타 — ${cutCodePointSafe(reply.replace(/\s+/g, " "), 40)}`, other),
+		);
 		return { value: other };
 	}
 	const value = picked ?? reply;
-	await card.close(`✅ 선택: ${value}`, value);
+	await broker.cardWrite(origin, card.close(`✅ 선택: ${value}`, value));
 	return { value };
 }
 
@@ -113,7 +116,7 @@ async function answerConfirm(
 	// Anything but a clear yes is a no (fail-closed).
 	const confirmed = result.kind === "choice" ? result.index === 0 : YES.test(result.text.trim());
 	const label = confirmed ? "예" : "아니오";
-	await card.close(`✅ 선택: ${label}`, label);
+	await broker.cardWrite(origin, card.close(`✅ 선택: ${label}`, label));
 	return { confirmed };
 }
 
@@ -168,7 +171,7 @@ async function answerText(
 		const result = await card.next();
 		if (result.kind === "timeout" || result.kind === "cancelled") return endUnanswered(card, result.kind, "취소");
 		if (result.kind !== "text") continue; // no buttons on this card; a stale click is not an answer
-		await card.close("✅ 답장을 받았습니다", result.text);
+		await broker.cardWrite(origin, card.close("✅ 답장을 받았습니다", result.text));
 		return { value: result.text };
 	}
 }
@@ -237,7 +240,10 @@ async function answerAsk(
 			broker.recordAutoChoices(origin, autoPicked);
 			// Nothing answered: omp fills every question itself and marks the result `timedOut` for the model.
 			// Partly answered: the owner's answers go back as they are, the rest as omp would fill them.
-			await card.close(`${ASK_TIMEOUT_LINE} — ${summary()}`, untouched ? undefined : summary());
+			await broker.cardWrite(
+				origin,
+				card.close(`${ASK_TIMEOUT_LINE} — ${summary()}`, untouched ? undefined : summary()),
+			);
 			return untouched ? { cancelled: true, timedOut: true } : toResponse();
 		}
 		const open = answers.map((answer) => answer === undefined);
@@ -248,10 +254,10 @@ async function answerAsk(
 			for (const label of answer?.selectedOptions ?? []) broker.ownerClicks.record(origin.originKey, label);
 		});
 		if (answers.every((answer) => answer !== undefined)) {
-			await card.close(`✅ 답: ${summary()}`, summary());
+			await broker.cardWrite(origin, card.close(`✅ 답: ${summary()}`, summary()));
 			return toResponse();
 		}
-		await card.update(askText(questions, answers, buttoned), labels);
+		await broker.cardWrite(origin, card.update(askText(questions, answers, buttoned), labels));
 	}
 }
 

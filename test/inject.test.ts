@@ -40,6 +40,8 @@ describe("inject-card-guard", () => {
 	let clickSeq: number;
 	/** Set before the first message of a test: its turn then stays running until the daemon stops. */
 	let holdTurns: boolean;
+	/** The first log line holding this text throws: an error in the middle of whatever writes it. */
+	let failLogOnce: string | undefined;
 	let drivers: FakeOmpDriver[];
 
 	beforeEach(async () => {
@@ -49,13 +51,24 @@ describe("inject-card-guard", () => {
 		replySeq = 0;
 		clickSeq = 0;
 		holdTurns = false;
+		failLogOnce = undefined;
 		drivers = [];
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock: { now: () => Date.now() },
-			log: createLogger({ sink: (line) => lines.push(line), clock: { now: () => Date.now() }, redact: (text) => text }),
+			log: createLogger({
+				sink: (line) => {
+					if (failLogOnce !== undefined && line.includes(failLogOnce)) {
+						failLogOnce = undefined;
+						throw new Error("log write failed");
+					}
+					lines.push(line);
+				},
+				clock: { now: () => Date.now() },
+				redact: (text) => text,
+			}),
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
 			driverFactory: () => {
@@ -192,6 +205,16 @@ describe("inject-card-guard", () => {
 			expect(answer?.selectedOptions).toEqual([]);
 			expect(answer?.customInput).toContain("답이 없었습니다");
 			expect(lines.some((line) => line.includes("dialog_card_failed"))).toBe(true);
+		});
+
+		test("a card that breaks after the owner's click still answers with the click", async () => {
+			await injectedTurn();
+			const response = ask();
+			const card = await cardWithButtons("❓");
+			failLogOnce = "event=choice_resolved";
+			await click(choiceActionId(1, CHANNEL, card), card);
+			expect(await response).toEqual({ answers: [{ id: "pick", selectedOptions: ["오른쪽"] }] });
+			expect(failLogOnce).toBeUndefined();
 		});
 
 		test("the card's deadline picks no option", async () => {

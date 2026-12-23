@@ -818,6 +818,77 @@ describe("choice", () => {
 		});
 	});
 
+	describe("a card write that fails behind an answer does not lose the answer", () => {
+		/** The next card edit throws before it returns a promise: an error inside the open card, not a refused Discord call. */
+		const breakNextEdit = () => {
+			const edit = h.port.edit.bind(h.port);
+			h.port.edit = () => {
+				h.port.edit = edit;
+				throw new Error("card broke");
+			};
+		};
+		const broke = () => h.logs.items.filter((line) => line.includes("choice_card_write_failed")).length;
+
+		for (const noAutoPick of [false, true]) {
+			describe(`noAutoPick: ${noAutoPick}`, () => {
+				beforeEach(() => {
+					h = harness("Asia/Seoul", { ...ORIGIN, noAutoPick });
+				});
+
+				test("the last answer of an ask, a form, a select, a confirm and an input", async () => {
+					const two = ["x", "y"];
+					const dialogs: Array<[Record<string, unknown>, string, Record<string, unknown>]> = [
+						[{ method: "ask", questions: [q(1, "A?", two, { recommended: 0 })] }, "2", selected(["y"])],
+						[{ method: "form", html: '<form><input name="memo"></form>' }, "그대로", { data: { memo: "그대로" } }],
+						[{ method: "form", html: '<form><input name="memo"></form>' }, "취소", { cancelled: true }],
+						[{ method: "select", title: "A?", options: two }, "2", { value: "y" }],
+						[{ method: "confirm", title: "A?", message: "?" }, "예", { confirmed: true }],
+						[{ method: "input", title: "A?" }, "글", { value: "글" }],
+					];
+					for (const [n, [frame, text, body]] of dialogs.entries()) {
+						h.send({ id: `w${n}`, ...frame });
+						await h.requested(n + 1);
+						breakNextEdit();
+						expect(await h.answer(text)).toBe(true);
+						await h.expectReply(`w${n}`, body);
+						expect(broke()).toBe(n + 1);
+					}
+				});
+
+				test("between two questions: the card goes on and takes the second answer", async () => {
+					h.ask("w1", [q(1, "A?", ["x", "y"], { recommended: 0 }), q(2, "B?", ["m", "n"])]);
+					const shown = await h.card(true);
+					breakNextEdit();
+					expect(h.click(shown.msg.buttons?.[1])).toBe(true);
+					expect(h.click(shown.msg.buttons?.[2])).toBe(true);
+					await h.expectReply("w1", selected(["y"], ["m"]));
+					expect(broke()).toBe(1);
+				});
+			});
+		}
+
+		test("noAutoPick, the deadline after a failed write: the given answers stay, the rest get the notice", async () => {
+			h = harness("Asia/Seoul", { ...ORIGIN, noAutoPick: true });
+			h.ask("w1", [q(1, "A?", ["x", "y"], { recommended: 0 }), q(2, "B?", ["m", "n"])]);
+			await h.requested(1);
+			breakNextEdit();
+			expect(await h.answer("2")).toBe(true);
+			await h.logs.waitFor((line) => line.includes("choice_card_write_failed"));
+			h.timers.fireAll();
+			const held = { id: "q2", selectedOptions: [], customInput: HOLD_NOTICE };
+			await h.expectReply("w1", { answers: [{ id: "q1", selectedOptions: ["y"] }, held] });
+
+			h.send({ method: "form", id: "w2", html: '<form><input name="a"><input name="b"></form>' });
+			await h.requested(2);
+			breakNextEdit();
+			expect(await h.answer("하나")).toBe(true);
+			await h.logs.waitFor(() => broke() === 2);
+			h.timers.fireAll();
+			await h.expectReply("w2", { data: { a: "하나", b: HOLD_NOTICE } });
+			expect(h.store.autoChoices).toEqual([]);
+		});
+	});
+
 	describe("a card of a turn the owner did not start (noAutoPick): the deadline picks nothing", () => {
 		beforeEach(() => {
 			h = harness("Asia/Seoul", { ...ORIGIN, noAutoPick: true });
