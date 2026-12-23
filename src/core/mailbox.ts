@@ -140,6 +140,7 @@ import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { buildRecallBlock, recallLogFields, SeenRecallBlocks } from "./recall";
+import { isRecalledAutoReport } from "./recall-demote";
 import { epochDirIsFresh } from "./sessions";
 import { type StuckHit, stuckCancelReason, stuckSteerText } from "./stuck";
 import { readLastAssistantEntry } from "./tool-free-recovery";
@@ -1361,6 +1362,10 @@ export class OriginMailbox {
 				freshSession: fresh,
 				channel,
 				timezone: this.#deps.timezone,
+				isAutoReport: (candidate) =>
+					isRecalledAutoReport(candidate, originKey, (key, after) =>
+						store.listInbound({ originKey: key, after, limit: Number.MAX_SAFE_INTEGER }),
+					),
 			});
 			if (recall.block !== null && recall.items.length > 0 && this.#seenRecallBlocks.has(recall.block)) {
 				log.info("recall_deduped", { origin: originKey, trigger: recall.trigger, hits: recall.hits });
@@ -1369,10 +1374,13 @@ export class OriginMailbox {
 					origin: originKey,
 					...recallLogFields({ ...recall, bytes: byteLength(recall.block) }),
 				});
-				// Scan what the block shows of each bot answer (its line, truncated like the block), not the full row.
+				// Scan what the block shows of each bot answer and automatic report (its line, truncated like the block), not the full row.
 				const shown = recall.block.split("\n").slice(1);
-				const answers = recall.items.flatMap((item, i) => (item.kind === "delivery" ? [shown[i] ?? ""] : []));
-				blocks.push(this.#withInjectionWarning(recall.block, answers, "이전 대화 회상의 봇 답"));
+				const scanned = recall.items.flatMap((item, i) =>
+					item.kind === "delivery" || recall.reports?.includes(item) ? [shown[i] ?? ""] : [],
+				);
+				const where = recall.reports !== undefined ? "이전 대화 회상의 봇 답·자동 보고" : "이전 대화 회상의 봇 답";
+				blocks.push(this.#withInjectionWarning(recall.block, scanned, where));
 				if (recall.items.length > 0) recallBlock = recall.block;
 			}
 		}
