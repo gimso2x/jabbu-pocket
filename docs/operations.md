@@ -41,7 +41,7 @@ bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --
 bun src/main.ts followup list [--origin discord/ch/<ID>]   # 열린 타이머: id·라벨·다음 시각·cron/once·발사 횟수·메모 앞부분(없으면 `타이머 없음`). 타이머 열은 DB 스키마 18이라 0.2.2(스키마 17)로 되돌리려면 이 버전의 백업으로 `jabbu-pocket restore`
 bun src/main.ts deliveries list    # 붙잡아 둔(failed_ambiguous) 전달: id·스레드·시각·60자 미리보기
 bun src/main.ts deliveries ack <id>     # 도착했으면: confirmed로 닫음(되돌릴 수 없음)
-bun src/main.ts deliveries resend <id>  # 안 왔으면: 지금 다시 큐에 넣음(이미 올라간 파트는 다시 안 올림, 중복 가능 머리말; 24시간 지난 행은 거절)
+bun src/main.ts deliveries resend <id>  # 안 왔으면: 지금 다시 큐에 넣음(이미 올라간 파트는 다시 안 올림, 이번에 올리는 첫 파트에 중복 가능 머리말; 24시간 지난 행은 거절)
 bun src/main.ts lanes watch|attach|agents …   # 작업 레인 세션 지켜보기·넘겨받기·하위 에이전트 보기
 bun src/main.ts monitors …        # 모니터
 bun src/main.ts omp trial|status|sync  # 봇 전용 omp 시험·상태·프로필 동기화
@@ -269,7 +269,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 
 - 워터마크(`dc:<채널 ID>` 키, 공용 키·값 테이블 `slack_cursors`: 옛 이름 그대로)가 없는 처음 패스는 최대 24시간(`BOOTSTRAP_LOOKBACK_MS`, `src/channel/backfill.ts`)까지만 거슬러 올라갑니다. 페이지당 100건(`PAGE_LIMIT`, `src/discord/backfill.ts`), 패스당 최대 10페이지(`MAX_PAGES`)입니다.
 - 워터마크는 처리가 끝난 최신 메시지 ID로 전진합니다. 페이지 한도에 걸리면 멈춘 지점의 워터마크가 남아 다음 패스가 그 뒤부터 읽고, 살아있는 트래픽은 워터마크를 올리지 않습니다.
-- 중복은 `inbound`의 `<채널>:<메시지 ID>` UNIQUE가 막아 백필과 실시간이 겹쳐도 한 번만 처리됩니다. 새로 기록된 메시지가 있으면 그 방에 `⏬ 봇이 응답하지 못한 동안 도착한 메시지 N건을 처리합니다`를 한 번 올립니다.
+- 중복은 `inbound`의 `<채널>:<메시지 ID>` UNIQUE가 막아 백필과 실시간이 겹쳐도 한 번만 처리됩니다. 새로 기록된 메시지(스레드를 연 피어 봇 글 포함)가 있으면 그 방에 `⏬ 봇이 응답하지 못한 동안 도착한 메시지 N건을 처리합니다`를 한 번 올립니다.
 - 메시지별로 일시적이지 않은 오류가 3번 쌓이면(`MAX_MESSAGE_ATTEMPTS`, 3번째 실패에 넘김) dead-letter로 넘깁니다. 시도 횟수는 `bfa:dc:<채널 ID>:<메시지 ID>` 커서로 저장돼 재시작 뒤에도 이어지며 로그는 `backfill_dead_letter`입니다. ledger의 busy·locked·full·io 오류는 예산을 쓰지 않습니다.
 - 읽을 수 없는 채널(Unknown Channel·Missing Access)은 격리 시각을 장부(`bfq:dc:<채널 ID>` 키)에 남겨 재시작 뒤에도 건너뛰고 하루 한 번(`QUARANTINE_RETRY_MS`, 24시간)만 다시 읽습니다(로그 `backfill_quarantined`).
 - 놓친 메시지는 살아있는 메시지와 같은 경로(steer/큐)로 들어가 자기 대화방에서 처리·답하고 같은 방의 여러 건은 한 턴에 모입니다. 평시 한 줄 로그는 `discord_backfill …`입니다.
