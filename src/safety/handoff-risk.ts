@@ -1,10 +1,13 @@
 /**
  * Handoff risk scan: before a brief goes to an unattended worker, look for irreversible commands in it.
- * Pure — reads no files, git or network. A command in a clause that forbids it ("…은 하지 않는다", "never …") is a
- * normal worker instruction and only counts as advisory; a marker in another clause or parenthesis does not count.
+ * Reads no file, git or network; only this bot's home path is resolved. A command in a clause that forbids it ("…은
+ * 하지 않는다", "never …") is a normal worker instruction and only counts as advisory; a marker in another clause or
+ * parenthesis does not count.
  */
 
 import { posix } from "node:path";
+import { defaultHomeDir } from "../config";
+import { BOT_HOME_NAME, botHomeReader } from "./bot-home";
 import { type CompiledCommandGlob, compileCommandGlob, matchCommandGlobInText } from "./command-glob";
 import { FIND_HIGH_RISK_RULES, findTreeHits } from "./handoff-find";
 import { escapeRegExp, pushesProtected, REMOTE_WRITE_HIGH_RISK_RULES, remoteWriteHits } from "./handoff-remote-vcs";
@@ -95,6 +98,8 @@ const RESTORE_STAGED = `${SEGMENT}--staged`;
  * The word an option takes as its value: never an option itself, nor the command word again, so a run of options reads
  * one way only and a line of command words is not read to its end from each of them.
  */
+/** A bot home as a path names it: by its directory name, or `$JABBU_HOME`. */
+const BOT_HOME = `(?:${BOT_HOME_NAME}|\\$\\{?JABBU_HOME\\}?)`;
 const optionValue = (commands: string): string => `(?!(?:${commands})\\s)[^\\s;&|\`-][^\\s;&|\`]*`;
 /** `systemctl` options whose value is the next word. */
 const SYSTEMCTL_VALUE_OPTION =
@@ -198,9 +203,8 @@ const HIGH_RISK_PATTERNS: readonly PatternRule[] = [
 		pattern: new RegExp(`\\bmkfs\\b|\\bdd\\s${SEGMENT}\\bof=/dev/`, "i"),
 		verb: /\b(mkfs(?=\b)|dd(?=\s))/i,
 	},
-	// `/./` and `//` between the two names are the same directory (`~/.jabbu/./secrets`, `$HOME//.jabbu//secrets`);
-	// `$JABBU_HOME` is the bot home too.
-	{ rule: "secret_path", pattern: /(?:\.jabbu|\$\{?JABBU_HOME\}?)\/(?:\.?\/)*secrets/i },
+	// `/./` and `//` between the two names are the same directory (`~/.jabbu/./secrets`, `$HOME//.jabbu//secrets`).
+	{ rule: "secret_path", pattern: new RegExp(`${BOT_HOME}/(?:\\.?/)*secrets`, "i") },
 ];
 
 /** `git push --prune`: deleting remote branches without a local one (`--all`/`--branches` are high_risk). */
@@ -397,7 +401,7 @@ const CD_TARGET = new RegExp(
 	"gi",
 );
 /** The bot home in a path word, with what follows it (`rest` is empty or starts with `/`). */
-const BOT_HOME_WORD = /^(.*?)(?:\.jabbu|\$\{?JABBU_HOME\}?)((?:\/.*)?)$/is;
+const BOT_HOME_WORD = new RegExp(`^(.*?)${BOT_HOME}((?:/.*)?)$`, "is");
 /** A parameter expansion other than the bot home variable: folded away, as if it were empty. */
 const PARAMETER_EXPANSION = /\$\{(?!JABBU_HOME\})[^}]*\}/gi;
 
@@ -427,7 +431,7 @@ function botHomePath(word: string): string | undefined {
 }
 
 /** A path under the bot home and its `/`-segments as one linear run: a long `.jabbu/` line is read once, not re-split at every segment. */
-const BOT_HOME_RUN = /(?:\.jabbu|\$\{?JABBU_HOME\}?)((?:\/[^\s/;&|`'"]*)+)/gi;
+const BOT_HOME_RUN = new RegExp(`${BOT_HOME}((?:/[^\\s/;&|\`'"]*)+)`, "gi");
 
 /** Whether a path from the bot home (`home/logs/../sec*`), once folded, can name `secrets` or something in it. */
 function reachesSecrets(path: string): boolean {
@@ -520,7 +524,7 @@ function globMaySpellSecrets(glob: string): boolean {
 	}
 }
 
-const BOT_HOME_CHILD = /(?:\.jabbu|\$\{?JABBU_HOME\}?)\/(?:\.?\/)*([^\s/;&|`'"]+)/gi;
+const BOT_HOME_CHILD = new RegExp(`${BOT_HOME}/(?:\\.?/)*([^\\s/;&|\`'"]+)`, "gi");
 
 /**
  * `secret_path` spelled with a glob or brace right under the bot home (`~/.jabbu/sec*`, `~/.jabbu/{secrets,logs}`):
@@ -581,6 +585,8 @@ const CD_COMMAND = new RegExp(
 );
 
 /** Not the bot home: a shell outside it, or not known to be inside. */
+/** Writes this bot's own home in a line as `~/.jabbu` (`botHomeReader`). */
+type HomeReader = (spelling: Spelling) => Spelling;
 type Cwd = string | null;
 
 /** The label of a line stating a rule (`` `rule`: … ``): what follows it may quote commands, in backticks, or run one. */
@@ -629,14 +635,15 @@ const SHELL_FENCE = /^(?:|sh|bash|shell|zsh|console)$/i;
  * the state; a block of another language (`diff`, `json`, …) clears it and its lines change nothing. Lines a trailing
  * backslash joins are read joined too, so a `cd` split over them (`cd \` and `~/.jabbu`) moves the lines after them.
  */
-function botHomeStates(lines: readonly string[]): Cwd[] {
+function botHomeStates(lines: readonly string[], asBotHome: HomeReader): Cwd[] {
 	const states: Cwd[] = [];
 	let cwd: Cwd = null;
 	let fence: { marker: string; shell: boolean } | undefined;
 	/** The lines a trailing backslash has joined so far, and where the shell was before the first. */
 	let joined: { parts: string[]; from: Cwd } | undefined;
 	// Every `cd`, `pushd` and `popd` holds a `d`, unless a `$'…'` escape spells it.
-	const cdsOf = (line: string): CdEvent[] => (/d|\$'/i.test(line) ? cdEvents(shellRead({ text: line }).text) : []);
+	const cdsOf = (line: string): CdEvent[] =>
+		/d|\$'/i.test(line) ? cdEvents(asBotHome(shellRead({ text: line })).text) : [];
 	for (const line of lines) {
 		states.push(cwd);
 		const fenced = FENCE.exec(line);
@@ -1183,7 +1190,8 @@ function ownerDenyFindings(
 /**
  * The findings of one line of a brief (`line` is its 1-based number for the report) in three spellings: as written,
  * as the shell reads its words (`shellSpelling`), and with its git aliases expanded, invisible characters dropped and
- * markdown rendered before the shell reading (plus one only the SQL rule reads, `$'..\n..'` newline as a space). A
+ * markdown rendered before the shell reading (plus one only the SQL rule reads, `$'..\n..'` newline as a space), each
+ * also with this bot's home named `~/.jabbu`. A
  * rule keeps the more severe finding, its excerpt cut from the line as written. Owner deny globs stay high_risk
  * regardless of forbidding/defining clauses.
  */
@@ -1192,7 +1200,8 @@ function scanLine(
 	line: number,
 	branches: readonly string[],
 	cwd: Cwd,
-	compiledDeny: readonly CompiledCommandGlob[] = [],
+	asBotHome: HomeReader,
+	compiledDeny: readonly CompiledCommandGlob[],
 ): HandoffFinding[] {
 	const written: Spelling = { text };
 	// Each spelling only when the line has what it changes; most lines are scanned once.
@@ -1211,7 +1220,9 @@ function scanLine(
 		readings.push(shellRead(markdownSpelling(replaced(bracedAliased, INVISIBLE), true)));
 	// The folded readings come after the plain ones: a redirect target is only hidden from the rules that read it as a command.
 	const folded = readings.map(foldHeadRedirects);
-	for (const spelling of [...readings, ...folded, ...(sqlRead ? [sqlRead] : [])]) {
+	// Then the same lines with this bot's home under the name the rules know.
+	const homeNamed = [...readings, ...folded].map(asBotHome);
+	for (const spelling of [...readings, ...folded, ...homeNamed, ...(sqlRead ? [sqlRead] : [])]) {
 		if (scanned.has(spelling.text)) continue;
 		scanned.add(spelling.text);
 		for (const finding of scanSpelling(spelling, line, branches, text, cwd, spelling === written ? over : [])) {
@@ -1367,11 +1378,11 @@ const SEVERITY_RANK = { advisory: 0, high_risk: 1 } as const;
  * Scans the first `HANDOFF_SCAN_BYTES` of a brief, line by line, for the high-risk patterns above; a hit whose own
  * clause forbids the command (`commandContext`) is downgraded to advisory. Trailing backslashes and multi-line quotes
  * join lines, scanned joined and reported at the first, without duplicating rules already found on those own lines.
- * Past the cap: unverified, so high_risk.
+ * Past the cap: unverified, so high_risk. `homeDir` is the home of the bot that hands the brief over.
  */
 export function scanHandoffBrief(
 	brief: string,
-	options: { protectedBranches?: readonly string[]; denyGlobs?: readonly string[] } = {},
+	options: { protectedBranches?: readonly string[]; denyGlobs?: readonly string[]; homeDir?: string } = {},
 ): HandoffScan {
 	const branches = options.protectedBranches ?? DEFAULT_PROTECTED_BRANCHES;
 	const rawDenyGlobs = options.denyGlobs ?? [];
@@ -1386,13 +1397,15 @@ export function scanHandoffBrief(
 	const findings: HandoffFinding[] = [];
 	// Every character chat clients, editors and browsers break a line at, numbered in order (CRLF is one break).
 	const lines = head.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/);
-	const inBotHome = botHomeStates(lines);
+	const asBotHome = botHomeReader(options.homeDir ?? defaultHomeDir());
+	const inBotHome = botHomeStates(lines, asBotHome);
+	const scan = (text: string, row: number): HandoffFinding[] =>
+		scanLine(text, row + 1, branches, inBotHome[row] ?? null, asBotHome, compiledDeny);
 	for (let first = 0; first < lines.length; ) {
 		let last = first;
 		while (last + 1 < lines.length && CONTINUED.test(lines[last] ?? "")) last++;
 		const own: HandoffFinding[] = [];
-		for (let index = first; index <= last; index++)
-			own.push(...scanLine(lines[index] ?? "", index + 1, branches, inBotHome[index] ?? null, compiledDeny));
+		for (let index = first; index <= last; index++) own.push(...scan(lines[index] ?? "", index));
 		findings.push(...own);
 		if (last > first) {
 			const parts = lines
@@ -1400,7 +1413,7 @@ export function scanHandoffBrief(
 				.map((text, offset) => (first + offset < last ? text.replace(CONTINUED, "") : text));
 			// Joined with a blank (a break between words) and without one (the shell's reading of a break inside a word).
 			for (const joined of [parts.join(" "), parts.join("")]) {
-				for (const finding of scanLine(joined, first + 1, branches, inBotHome[first] ?? null, compiledDeny)) {
+				for (const finding of scan(joined, first)) {
 					const seen = own.some(
 						(found) => found.rule === finding.rule && SEVERITY_RANK[found.severity] >= SEVERITY_RANK[finding.severity],
 					);
@@ -1414,7 +1427,7 @@ export function scanHandoffBrief(
 	}
 	for (const [first, last] of quotedLineRuns(lines)) {
 		const joined = lines.slice(first, last + 1).join(" ");
-		for (const f of scanLine(joined, first + 1, branches, inBotHome[first] ?? null, compiledDeny)) {
+		for (const f of scan(joined, first)) {
 			const seen = (g: HandoffFinding) =>
 				g.line > first &&
 				g.line <= last + 1 &&

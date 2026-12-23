@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 /** Credential stores under the user's home no upload may come from (the bot home's `secrets` is added per call). */
@@ -39,8 +39,20 @@ export function anchorProtectedPath(path: string, userHome: string, workspaceDir
 	return join(workspaceDir, path);
 }
 
+/** `secrets` of every bot home by name under `userHome`: `~/.jabbu` and each named install's `~/.jabbu-<name>`. */
+function botSecretsDirs(userHome: string): string[] {
+	try {
+		return readdirSync(userHome)
+			.filter((name) => name.startsWith(".jabbu"))
+			.map((name) => join(userHome, name, "secrets"));
+	} catch {
+		// catch-ok: a user home that cannot be listed names no other bot; the fixed stores below still count
+		return [];
+	}
+}
+
 /**
- * The real paths an upload must not come from: the bot home's `secrets`, the built-in credential stores under
+ * The real paths an upload must not come from: the `secrets` of this bot's home and of every other bot home, the built-in credential stores under
  * `userHome`, and `extra` (`~/…` against `userHome`, a relative entry against `workspaceDir` — upload paths
  * resolve there too — an absolute entry as given). Each is compared after resolving symlinks. Without a workspace
  * (web upload, dashboard overlay) a relative entry stays relative and resolves against the process working directory.
@@ -53,6 +65,7 @@ export function protectedDirs(
 ): string[] {
 	return [
 		join(homeDir, "secrets"),
+		...botSecretsDirs(userHome),
 		...PROTECTED_HOME_DIRS.map((rel) => join(userHome, rel)),
 		...extra.map((path) => anchorProtectedPath(path, userHome, workspaceDir)),
 	].map(realOrSelf);
