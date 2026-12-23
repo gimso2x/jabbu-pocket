@@ -41,6 +41,9 @@ export interface DiscordAdapterOptions {
 	openFollowups?: ((threadRef: string) => number) | undefined;
 	/** Whether any follow-up — open or closed — was ever armed in the thread: a closed row still proves it existed. */
 	hasFollowups?: ((threadRef: string) => boolean) | undefined;
+	/** Bodies of the ledger's confirmed deliveries posted around `since` or later into a thread ref of `channel` (exactly
+	 * `threadRef`, or any of the channel's when the post went to its body). Absent: history matches are not checked. */
+	confirmedBodies?: ((since: number, channel: string, threadRef?: string) => string[]) | undefined;
 	/** Called after a live message failed as `inbound_failed` (the missed-message recovery trigger). */
 	onInboundFailure?: (() => void) | undefined;
 	/**
@@ -48,6 +51,8 @@ export interface DiscordAdapterOptions {
 	 * Absent: `recover()` does nothing.
 	 */
 	recovery?: { cursors: BackfillCursors; targets(): BackfillTarget[]; maxPages?: number | undefined } | undefined;
+	/** The one-shot timers of the recovery's retry (tests fire them by hand). Default `setTimeout`. */
+	backfillTimers?: TypingTimers | undefined;
 	/** Directory for downloaded inbound attachments (`<home>/media`); without it attachments are skipped with a note. */
 	mediaRoot?: string | undefined;
 	/** The typing indicator's interval timer (tests fire it by hand). Default `setInterval`/`clearInterval`, unref'd. */

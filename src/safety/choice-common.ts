@@ -66,14 +66,18 @@ export function noticeAnswer(request: OmpDialogRequest, notice: string): OmpDial
 	return undefined;
 }
 
-/** A reply naming an option: its 1-based number or its exact label. */
+/** A reply of nothing but option numbers: `1`, `1.`, `1, 3`. */
+export const NUMBERS_ONLY = /^[\s,]*\d+\.?(?:[\s,]+\d+\.?)*[\s,]*$/;
+
+/** A reply naming an option: its 1-based number (`2`, `2.`) or its exact label. */
 export function optionOf(labels: readonly string[], text: string): number | undefined {
 	const trimmed = text.trim();
 	// A bare number is a row index when in range; otherwise it may still be an exact label ("2024").
 	const index = /^\d+$/.test(trimmed) ? Number(trimmed) - 1 : -1;
 	if (index >= 0 && index < labels.length) return index;
 	const exact = labels.indexOf(trimmed);
-	return exact === -1 ? undefined : exact;
+	if (exact !== -1) return exact;
+	return /^\d+\.$/.test(trimmed) ? optionOf(labels, trimmed.slice(0, -1)) : undefined;
 }
 
 /** Ends the card for a non-answer: the timeout or the withdrawal line, and the matching omp response. */

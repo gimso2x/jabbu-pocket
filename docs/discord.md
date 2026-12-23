@@ -114,7 +114,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
   - 아래 중 하나라도 있으면 건너뜁니다: 대기·처리 중인 수신 글이나 턴, 대기·전송 중인 발송, 닫히지 않은 레인, 반영·폐기 상태가 아니거나 카드가 없는 닫힌 레인, 열린 후속 작업, 그 스레드를 가리키는 대기 중 승인.
   - `dryRun: true`면 보관하지 않고 후보마다 `idle_thread_archive_candidate`(스레드 ID·유휴 분)를 로그에 남깁니다.
 - `laneChannelId`: 없으면 DM 세션에 `jabbu_work_start`가 없고 DM의 `작업: …`에는 이 설정이 필요하다는 답이 옵니다. 서버 채널·스레드에서 요청한 레인은 설정 없이 그 채널에 열립니다.
-- `logChannelId`: Discord 대화·스레드 레인의 답 첫 줄이 `✅ 완료`면 `📒 완료 보고 사본 · <요청 위치 + 원 스레드 링크>` 머리말과 함께 사본이 이 채널에 한 번 올라옵니다. 이 채널·스레드의 글은 멘션이 있어도 턴이 되지 않습니다(`inbound_dropped reason=log_channel`). `escalationChannelId`·`alertChannelId`·`laneChannelId`·`mentionFreeChannels`·`inlineReplyChannels`와 겹치면 `config_invalid field=channels.discord.logChannelId`.
+- `logChannelId`: Discord 대화·스레드 레인의 답 첫 줄이 `✅ 완료`면 `📒 완료 보고 사본 · <요청 위치 + 원 스레드 링크>` 머리말과 함께 사본이 이 채널에 한 번 올라옵니다. 이 채널·스레드의 글은 멘션이 있어도 턴이 되지 않습니다(`inbound_dropped reason=log_channel`). 여기서 친 슬래시 명령도 실행하지 않고 본인에게만 보이는 안내로 거절합니다. `escalationChannelId`·`alertChannelId`·`laneChannelId`·`mentionFreeChannels`·`inlineReplyChannels`와 겹치면 `config_invalid field=channels.discord.logChannelId`.
 - `inlineReplyChannels`(채널 ID 목록): 이 서버 채널은 스레드 없이 본문에 답장으로 답합니다([사용법](usage.md#대화)).
 - `alertChannelId`: 오너 경보(게이트 열림·회복, 턴 연속 실패·멈춤, 처리 정체, 공급자 한도, 모니터 실패)가 DM 대신 이 채널 최상위에 올라갑니다. 답장으로 이어 물으려면 `mentionFreeChannels`에도 넣습니다.
 - `escalationChannelId`: 승인 카드가 이 채널에 뜹니다. 요청 대화에 스레드가 있으면 그곳에 버튼 달린 사본 카드, 없으면 요청 대화에 카드가 뜹니다([승인](usage.md#승인)).

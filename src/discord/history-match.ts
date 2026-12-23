@@ -1,12 +1,14 @@
 // Reads Discord channel history newest-page first to decide whether an ambiguously failed post is already there.
+import { withoutRedeliveredMark } from "../channel/text";
 import { snowflakeTime } from "./backfill";
 import type { DiscordEmbed } from "./card";
 import type { DiscordInboundEmbed } from "./message-ref";
+import type { DiscordPart } from "./messages";
 import type { DiscordMessageEvent, DiscordTransport } from "./transport";
 
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 20;
-const CLOCK_SKEW_MS = 5 * 60_000;
+export const CLOCK_SKEW_MS = 5 * 60_000;
 
 export type HistoryLookup =
 	| { kind: "found"; messageId: string }
@@ -52,6 +54,14 @@ function sameShape(message: DiscordMessageEvent, replyToMessageId: string | unde
 	if (message.type === 0) return message.message_reference === undefined;
 	return message.type === 19 && message.message_reference?.message_id === replyToMessageId;
 }
+
+// A part's text without what differs between sends of one body: the redelivered mark and the trailing footer line.
+const bodyKey = (part: DiscordPart): string =>
+	JSON.stringify([withoutRedeliveredMark(part.content).replace(/\n?_[^\n]*_$/, ""), part.embeds ?? []]);
+
+/** Whether an earlier delivery's rendered parts hold the same text and card as `part`: history cannot tell them apart. */
+export const holdsSameBody = (earlier: readonly DiscordPart[], part: DiscordPart): boolean =>
+	earlier.some((other) => bodyKey(other) === bodyKey(part));
 
 /**
  * Scans at most `MAX_PAGES` pages of channel history back to `attemptedAt - CLOCK_SKEW_MS` for a non-webhook message

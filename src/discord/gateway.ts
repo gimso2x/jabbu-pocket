@@ -8,6 +8,9 @@ import {
 	type Frame,
 	frameByteLength,
 	HELLO_TIMEOUT_MS,
+	IDENTIFY_SLOW_MS,
+	IDENTIFY_SOFT_LIMIT,
+	IDENTIFY_WINDOW_MS,
 	MAX_GATEWAY_FRAME_BYTES,
 	MAX_HEARTBEAT_MS,
 	NEW_SESSION_CLOSE,
@@ -132,8 +135,8 @@ export class DiscordGateway {
 	/** When the live connection came up (Ready/Resumed) and whether a heartbeat was acknowledged since. */
 	#upSince: number | undefined;
 	#acked = false;
-	/** When the last Identify of a new session was sent. */
-	#lastIdentifyAt = Number.NEGATIVE_INFINITY;
+	/** When each Identify of the last 24 h was sent, oldest first (in memory; kept across stop/start). */
+	#identifies: number[] = [];
 
 	constructor(options: DiscordGatewayOptions) {
 		this.#opts = options;
@@ -307,7 +310,7 @@ export class DiscordGateway {
 						d: { token: this.#opts.token, session_id: this.#sessionId, seq: this.#seq ?? null },
 					});
 				} else {
-					this.#lastIdentifyAt = this.#now();
+					this.#identifies.push(this.#now());
 					this.#send({
 						op: OP.IDENTIFY,
 						d: {
@@ -502,15 +505,31 @@ export class DiscordGateway {
 		}
 		this.#upSince = undefined;
 		this.#acked = false;
-		let delay = plan.delay === "backoff" ? this.#nextBackoff() : plan.delay;
+		let step: number | undefined; // one backoff step per reconnect, however many rules below ask for it
+		const backoff = (): number => {
+			step ??= this.#nextBackoff();
+			return step;
+		};
+		let delay = plan.delay === "backoff" ? backoff() : plan.delay;
 		// One at-once reconnect per session: a gateway or proxy replaying Reconnect frames gets backed off, not stormed.
-		if (delay === 0 && this.#immediate > 0 && !stable) delay = plan.repeat ?? this.#nextBackoff();
+		if (delay === 0 && this.#immediate > 0 && !stable) delay = plan.repeat ?? backoff();
 		else if (delay === 0) this.#immediate += 1;
 		delay = Math.max(delay, plan.minDelay ?? 0);
-		// Without a session the next connection Identifies, which Discord rations: keep the gap since the last one.
-		if (this.#sessionId === undefined)
-			delay = Math.max(delay, this.#identifyGapMs - (this.#now() - this.#lastIdentifyAt));
+		// Without a session the next connection Identifies, which Discord rations: every such path backs off.
+		if (this.#sessionId === undefined) delay = Math.max(delay, backoff(), this.#identifyWait());
 		void (delay === 0 ? this.#connect() : this.#scheduleConnect(delay));
+	}
+
+	/** How long the next Identify must wait: the gap since the last one, or the slow pace near the daily limit. */
+	#identifyWait(): number {
+		const now = this.#now();
+		while ((this.#identifies[0] ?? now) <= now - IDENTIFY_WINDOW_MS) this.#identifies.shift();
+		const last = this.#identifies.at(-1) ?? Number.NEGATIVE_INFINITY;
+		if (this.#identifies.length < IDENTIFY_SOFT_LIMIT) return this.#identifyGapMs - (now - last);
+		this.#report(
+			new Error(`discord identify sent ${this.#identifies.length} times in 24h: next attempt in ${IDENTIFY_SLOW_MS}ms`),
+		);
+		return IDENTIFY_SLOW_MS;
 	}
 
 	#dropSession(): void {
