@@ -3,7 +3,8 @@
 import { renderMentions } from "../channel/port";
 import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { LaneCardView } from "./card";
-import { editCard, ownerOf, postCard } from "./manager-thread-io";
+import { unmention } from "./chat-text";
+import { editCard, ownerOf, postCard, postInThread } from "./manager-thread-io";
 import type { LaneManagerDeps, SettleOutcome } from "./manager-types";
 import { tellParent } from "./parent-followup";
 import { moveCardPointer } from "./proof-card-guard";
@@ -32,6 +33,27 @@ export function heldByFreeze(deps: LaneManagerDeps, name: string, fromTick: bool
 	if (!fromTick || deps.frozen?.() === undefined) return undefined;
 	deps.log.warn("lane_verdict_held_frozen", { lane: name });
 	return { text: "held while frozen" };
+}
+
+/**
+ * A landing that has to send its lane back to work waits while frozen: the lane stays closed with its request, and the
+ * first tick after the unfreeze judges it again and steers the lane once. `held` keeps the ticks (and a second notice)
+ * off it until then. `undefined`: not frozen, go on.
+ */
+export async function holdReworkWhileFrozen(
+	deps: LaneManagerDeps,
+	held: Set<string>,
+	lane: LaneRow,
+	reason: string,
+): Promise<string | undefined> {
+	if (deps.frozen?.() === undefined) return undefined;
+	const text = `🧊 ${reason}. 동결 중이라 레인에 아직 맡기지 않았습니다 — 동결이 풀리면 코어가 다시 확인하고 이어 갑니다.`;
+	if (!held.has(lane.name)) {
+		held.add(lane.name);
+		deps.log.warn("lane_land_rework_held_frozen", { lane: lane.name, reason });
+		await postInThread(deps, lane, unmention(text));
+	}
+	return text;
 }
 
 /** What a reservation post carries: text, plus the ready card's buttons when there are any. */

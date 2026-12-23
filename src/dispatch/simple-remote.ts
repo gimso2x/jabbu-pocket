@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
 import { profileExportLines } from "../core/remote-shell";
 import { SSH_FAILURE, sshCommand } from "../lanes/host";
@@ -11,6 +13,7 @@ import {
 	type RemoteProbeCache,
 } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
+import { escapeRegExp } from "../safety/handoff-remote-vcs";
 import type { DiskView, HostLoadReader } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import {
@@ -31,8 +34,24 @@ import {
 	runOmpPrint,
 } from "./omp";
 import { checkRemoteStart } from "./remote-preflight";
+import { hostedOverlayLine } from "./ssh-omp-scripts";
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SPAWN_FAILED = "spawn failed: ";
+/** ssh's lines that only report that the connection ended: what matters is the line before them. */
+const TRAILING_DISCONNECT =
+	/^(?:Connection (?:closed|reset) by .+ port \d+|Connection to .+ port \d+ timed out|Disconnected from .+)$/;
+/** ssh's own messages for a failure to connect, exchange keys or authenticate, all before any remote command runs. */
+const PRE_SHELL_FAILURES: readonly RegExp[] = [
+	/^ssh: connect to host .+ port \d+: /,
+	/^ssh: Could not resolve hostname /,
+	/^\S+@\S+: Permission denied \([^)]*\)\./,
+	/^Host key verification failed\./,
+	/^kex_exchange_identification: /,
+	/^Unable to negotiate with /,
+	/^Connection timed out during banner exchange/,
+	/^Received disconnect from .+Too many authentication failures/,
+];
 
 export interface SimpleOffloadContext {
 	originKey: string;
@@ -55,11 +74,26 @@ export interface SimpleOffloadContext {
 	};
 }
 
-/** Returns true when `task` explicitly mentions the local `workspaceDir` or `homeDir` path. */
-export function referencesLocalWorkspace(task: string, workspaceDir: string, homeDir: string): boolean {
+/**
+ * Returns true when `task` explicitly mentions the local `workspaceDir` or `homeDir` path, absolute or, for a dir at or
+ * under `userHome`, spelled `~/…`, `$HOME/…` or `${HOME}/…`.
+ */
+export function referencesLocalWorkspace(
+	task: string,
+	workspaceDir: string,
+	homeDir: string,
+	userHome: string = homedir(),
+): boolean {
+	const home = trimTrailing(userHome);
 	for (const raw of [workspaceDir, homeDir]) {
 		const dir = trimTrailing(raw);
-		if (dir !== "" && task.includes(dir)) return true;
+		if (dir === "") continue;
+		if (task.includes(dir)) return true;
+		if (home === "" || (dir !== home && !dir.startsWith(`${home}/`))) continue;
+		// The name must end here: `~/.app-workers` or `~/.app2` are other directories than `~/.app`.
+		const prefix = `(?:~|(?:\\$HOME|\\$\\{HOME\\})["']?)`;
+		const rel = escapeRegExp(dir.slice(home.length));
+		if (new RegExp(`${prefix}${rel}(?![A-Za-z0-9_-]|\\.\\w)`).test(task)) return true;
 	}
 	return false;
 }
@@ -112,6 +146,7 @@ function buildRemotePrintScript(
 	entry: DispatchHostConfig,
 	options: OmpPrintOptions,
 	overlayText: string | undefined,
+	marker: string,
 ): string {
 	const ompBin = entry.ompBin ?? "omp";
 	const printArgs = ompPrintArgs({
@@ -128,6 +163,8 @@ function buildRemotePrintScript(
 		.map(([k, v]) => `export ${k}=${remoteShellQuote(v)}`);
 	const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
 	return [
+		// Before anything else: seeing it on stdout proves the remote shell ran, so the task may have run too.
+		`printf '%s\\n' ${remoteShellQuote(marker)}`,
 		"set -u",
 		'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"',
 		`export LC_ALL="\${LC_ALL:-C.UTF-8}"`,
@@ -148,6 +185,7 @@ function buildRemotePrintScript(
 		'printf \'%s\' "$APPENDIX_B64" | base64 -d > "$TMPDIR/appendix.txt" && chmod 600 "$TMPDIR/appendix.txt" || exit 1',
 		'cat > "$TMPDIR/prompt.txt"',
 		'chmod 600 "$TMPDIR/prompt.txt"',
+		`${hostedOverlayLine('"$TMPDIR/hosted.yml"')} && chmod 600 "$TMPDIR/hosted.yml" || exit 1`,
 		...(overlayText === undefined
 			? []
 			: [
@@ -158,6 +196,9 @@ function buildRemotePrintScript(
 			remoteShellQuote(ompBin),
 			"-p",
 			"--no-session",
+			// The hosted defaults first: the owner's overlay after them wins, as in the local `runOmpPrint`.
+			"--config",
+			'"$TMPDIR/hosted.yml"',
 			...(overlayText === undefined ? [] : ["--config", '"$TMPDIR/overlay.yml"']),
 			// A path without a newline: omp reads the file the script wrote from stdin (`remotePrintStdin`, imports
 			// defused by `asFilePrompt`), so the appendix never rides in argv.
@@ -168,8 +209,8 @@ function buildRemotePrintScript(
 			'"$(cat "$TMPDIR/prompt.txt")"',
 		].join(" "),
 		"rc=$?",
-		// omp's own 255 is the same byte as ssh's failure code on the wire: remap it so the caller only falls back
-		// to a local run on a genuine ssh 255. The original code rides on stderr's last line (see runRemoteOmpPrint).
+		// omp's own 255 is the same byte as ssh's failure code on the wire: remap it so a 255 the caller sees is always
+		// ssh's own. The original code rides on stderr's last line (see runRemoteOmpPrint).
 		'if [ "$rc" = 255 ]; then echo "omp exited 255 (remapped to 254: ssh failure is 255)" >&2; rc=254; fi',
 		'exit "$rc"',
 	].join("\n");
@@ -179,43 +220,80 @@ function buildRemotePrintScript(
 const remotePrintStdin = (appendix: string, task: string): string =>
 	`${Buffer.from(asFilePrompt(appendix), "utf8").toString("base64")}\n${task}`;
 
-async function runRemoteOmpPrint(entry: DispatchHostConfig, options: OmpPrintOptions): Promise<OmpPrintResult> {
-	let overlayText: string | undefined;
+/** True when ssh's own last words say it failed before reaching the remote shell. */
+function failedBeforeShell(stderr: string): boolean {
+	const last = stderr
+		.split("\n")
+		.map((line) => line.trimEnd())
+		.filter((line) => line !== "" && !TRAILING_DISCONNECT.test(line))
+		.at(-1);
+	return last !== undefined && PRE_SHELL_FAILURES.some((pattern) => pattern.test(last));
+}
+
+/** A remote attempt's end: a result to hand back, or proof the task never started there, so it may run locally. */
+type RemoteAttempt = { done: OmpPrintResult; uncertain: boolean } | { runLocal: string };
+
+async function runRemoteOmpPrint(
+	host: string,
+	entry: DispatchHostConfig,
+	options: OmpPrintOptions,
+	timeoutMs: number,
+): Promise<RemoteAttempt> {
+	const marker = `jabbu-simple-shell-${randomUUID()}`;
+	let script: string;
 	try {
-		overlayText = options.overlayConfig === undefined ? undefined : readFileSync(options.overlayConfig, "utf8");
+		const overlayText = options.overlayConfig === undefined ? undefined : readFileSync(options.overlayConfig, "utf8");
+		script = buildRemotePrintScript(entry, options, overlayText, marker);
 	} catch (error) {
-		return {
-			ok: false,
-			output: "(빈 출력)",
-			code: null,
-			timedOut: false,
-			failure: redactThenClip(`오버레이 읽기 실패: ${String(error)}`, 120),
-		};
+		return { runLocal: redactThenClip(`오버레이 읽기 실패: ${String(error)}`, 120) };
 	}
-	const script = buildRemotePrintScript(entry, options, overlayText);
 	const result = await (options.run ?? realProcessRunner)(
 		sshCommand(entry.ssh, ["bash", "-lc", remoteShellQuote(script)]),
 		{
-			timeoutMs: options.timeoutMs ?? 600_000,
+			timeoutMs,
 			env: dispatchEnv(options.inheritedEnv ?? process.env),
 			stdin: remotePrintStdin(options.systemPromptAppendix, options.task),
 			...(options.signal === undefined ? {} : { signal: options.signal }),
 		},
 	);
-	return printResult(result, options.maxChars ?? 8_000);
+	// A login profile may print ahead of the marker: drop the marker's line wherever it sits.
+	const at = result.stdout.indexOf(marker);
+	const entered = at !== -1;
+	const stdout = entered
+		? result.stdout.slice(0, at) + result.stdout.slice(at + marker.length).replace(/^\r?\n/, "")
+		: result.stdout;
+	const printed = printResult({ ...result, stdout }, options.maxChars ?? 8_000);
+	const lost = result.code === SSH_FAILURE || result.code === null;
+	if (result.timedOut || options.signal?.aborted || !lost) return { done: printed, uncertain: false };
+	const stderr = result.stderr ?? "";
+	// ssh never started (`realProcessRunner` answers a refused spawn this way).
+	const unspawned = result.code === null && stderr === "" && result.stdout.startsWith(SPAWN_FAILED);
+	if (unspawned || (!entered && result.code === SSH_FAILURE && failedBeforeShell(stderr))) {
+		return { runLocal: printed.failure ?? "ssh_failed" };
+	}
+	const said = redactThenClip(stderr.trim().split("\n").at(-1) ?? "", 160);
+	const failure =
+		`종료 코드 ${result.code ?? "없음"}: ${host}와의 연결이 끊겨 결과가 불확실합니다. ` +
+		"지시가 그쪽에서 이미 실행됐거나 아직 실행 중일 수 있어 다시 실행하지 않았습니다. " +
+		`다시 시도하기 전에 해당 호스트를 확인하세요.${said === "" ? "" : ` (ssh: ${said})`}`;
+	return { done: { ...printed, ok: false, failure }, uncertain: true };
 }
 
 /**
  * Executes `mode: "simple"` (`omp -p --no-session`) on the best `ssh-omp` remote pool host when
- * `dispatchPool.simpleOffload` is enabled, falling back to local execution on SSH failures or local path references.
+ * `dispatchPool.simpleOffload` is enabled; a task naming local paths stays local.
  * A picked host first passes the shared remote-start preflight (`checkRemoteStart`): a missing workdir (or a
  * missing omp/profile, or an unreachable host) refuses the offload and the run goes local instead of running in
  * the host's `$HOME` or failing on the host.
+ * Once a remote run is attempted, it is repeated locally only when the task provably never started there (ssh could
+ * not be spawned, connect or authenticate); any other lost connection is reported as uncertain, not run twice. The
+ * remote attempt and that fallback share one time limit.
  */
 export async function runSimpleWithOffload(
 	options: OmpPrintOptions,
 	ctx: SimpleOffloadContext,
 ): Promise<OmpPrintResult> {
+	let localOptions = options;
 	const picked = await pickSimpleHost(options, ctx);
 	if (picked !== null) {
 		ctx.log.info("dispatch_simple", { origin: ctx.originKey, host: picked.host, score: picked.score });
@@ -241,29 +319,39 @@ export async function runSimpleWithOffload(
 			// (the probe only counts `jabbu-w-*` worker and `jabbu-lane-*` units). Released before any local fallback runs.
 			const cache = ctx.probeCache ?? defaultRemoteProbeCache;
 			cache.noteInflightStarted(picked.host);
-			let remote: OmpPrintResult;
+			const limitMs = options.timeoutMs ?? 600_000;
+			const now = ctx.now ?? Date.now;
+			const startedAt = now();
+			let remote: RemoteAttempt;
 			try {
-				remote = await runRemoteOmpPrint(picked.entry, options);
+				remote = await runRemoteOmpPrint(picked.host, picked.entry, options, limitMs);
 			} finally {
 				cache.noteInflightEnded(picked.host);
 			}
-			// A 255 here is ssh's own failure: the wrapper remaps omp's own 255 to 254 (`buildRemotePrintScript`), so a
-			// remote omp failure never falls back to a second, local run of the same task.
-			if (!remote.timedOut && !options.signal?.aborted && (remote.code === SSH_FAILURE || remote.code === null)) {
-				ctx.log.warn("dispatch_simple_remote_fallback", {
-					origin: ctx.originKey,
-					host: picked.host,
-					error: remote.failure ?? "ssh_failed",
-				});
-			} else {
-				ctx.log.info("dispatch_simple_done", { ok: remote.ok, code: remote.code, host: picked.host });
-				return remote;
+			if ("done" in remote) {
+				const { done } = remote;
+				if (remote.uncertain) {
+					ctx.log.warn("dispatch_simple_remote_uncertain", {
+						origin: ctx.originKey,
+						host: picked.host,
+						error: done.failure,
+					});
+				}
+				ctx.log.info("dispatch_simple_done", { ok: done.ok, code: done.code, host: picked.host });
+				return done;
 			}
+			ctx.log.warn("dispatch_simple_remote_fallback", {
+				origin: ctx.originKey,
+				host: picked.host,
+				error: remote.runLocal,
+			});
+			const elapsedMs = Math.max(0, now() - startedAt);
+			localOptions = { ...options, timeoutMs: Math.max(1, limitMs - elapsedMs) };
 		}
 	} else {
 		ctx.log.info("dispatch_simple", { origin: ctx.originKey });
 	}
-	const local = await runOmpPrint(options);
+	const local = await runOmpPrint(localOptions);
 	ctx.log.info("dispatch_simple_done", { ok: local.ok, code: local.code });
 	return local;
 }

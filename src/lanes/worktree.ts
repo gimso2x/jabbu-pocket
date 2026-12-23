@@ -196,8 +196,9 @@ async function plainLaneRepo(cwd: string, git: GitRunner): Promise<{ top: string
 
 /** Lane ids that already have a `lane/*` branch in `repo`. */
 export async function laneIdsOnBranches(repo: string, git: GitRunner = defaultGit): Promise<Set<string>> {
-	const listed = await git(["-C", repo, "branch", "--list", "lane/*", "--format=%(refname:short)"]);
-	if (listed.code !== 0) throw new Error(`git branch --list failed in ${repo}: ${listed.stderr.trim().slice(0, 160)}`);
+	// Plumbing: `git branch --list` puts names on one line under `column.branch`/`column.ui`.
+	const listed = await git(["-C", repo, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/lane/"]);
+	if (listed.code !== 0) throw new Error(`git for-each-ref failed in ${repo}: ${listed.stderr.trim().slice(0, 160)}`);
 	return new Set(
 		listed.stdout
 			.split("\n")

@@ -14,6 +14,7 @@ import { runPrLandSerialized } from "./pr-land-queue";
 import { denylistOf } from "./pr-land-remote";
 import { allowMergeOf, type LaneLandMode, type PrLandDeps, prOpenedText, reworkedPrLand } from "./pr-land-steps";
 import { repoMatchesCommonDir } from "./repo-match";
+import { landWithdrawn } from "./status";
 
 /** `lanes.land` entry of the repository `repo` (live config), matched like `taskAutoLand.repos`; `undefined` = none. */
 export async function landModeOf(
@@ -40,6 +41,8 @@ export interface PrLandCtx {
 	editCard(row: LaneRow, cardTs: string, view: LaneCardView): Promise<void>;
 	post(lane: LaneRow, text: string): Promise<unknown>;
 	send(name: string, kind: string, text: string): Promise<boolean>;
+	/** The owner-facing text of a rework held by a freeze; `undefined` when not frozen. */
+	holdRework(lane: LaneRow, reason: string): Promise<string | undefined>;
 }
 
 /** Steered into a lane sent back to work: it stacks new commits on the same branch. */
@@ -80,6 +83,9 @@ export class PrLandHost {
 		const land = lane.meta.land;
 		if (mode?.config.mode !== "pr")
 			return { kind: "blocked", reason: "이 반영은 PR 모드로 시작했지만 lanes.land 설정이 pr이 아닙니다." };
+		// `lane` was read before the caller's awaits: a `멈춰` that came since must not be written over below.
+		const withdrawn = (): boolean => landWithdrawn(deps.store.getLane(name)?.meta.land);
+		if (withdrawn()) return { kind: "waiting" };
 		const now = deps.clock.now();
 		let prLand = land?.prLand;
 		// The owner's resume of a held landing starts its CI wait afresh — once: the resumed landing joins the
@@ -114,6 +120,7 @@ export class PrLandHost {
 					config: mode.config,
 					denylistFile: mode.denylistFile,
 					frozen: () => deps.frozen?.() !== undefined,
+					withdrawn,
 					allowMerge: resumed ? "owner" : allowMergeOf({ prLand, config: mode.config }),
 					prLand,
 				},
@@ -143,6 +150,10 @@ export class PrLandHost {
 	async settle(lane: LaneRow, outcome: PrLandOutcome, unattended: boolean): Promise<string | LandResult> {
 		const { store, log, clock } = this.#ctx.deps;
 		const name = lane.name;
+		const ended = outcome.kind === "landed" || outcome.kind === "blocked" || outcome.kind === "held";
+		// The owner said `멈춰` while this ran: the lane keeps waiting for the owner, whatever the run would do next.
+		if (!ended && landWithdrawn(store.getLane(name)?.meta.land))
+			return "⏸ 오너가 멈춰 머지를 보류했습니다. 만든 PR은 그대로 둡니다.";
 		switch (outcome.kind) {
 			case "landed":
 				return {
@@ -192,7 +203,9 @@ export class PrLandHost {
 
 	/** The lane works again on the same branch; its thread gets the failure once (`notice`), the lane a prompt. */
 	async #rework(lane: LaneRow, reason: string, notice: string, saved: LanePrLand): Promise<string> {
-		const { store, clock, log, frozen } = this.#ctx.deps;
+		const held = await this.#ctx.holdRework(lane, reason);
+		if (held !== undefined) return held;
+		const { store, clock, log } = this.#ctx.deps;
 		const name = lane.name;
 		const now = clock.now();
 		const cardTs = lane.meta.land?.cardTs;
@@ -221,24 +234,20 @@ export class PrLandHost {
 			});
 		}
 		await this.#ctx.post(working, unmention(notice));
-		if (frozen?.() !== undefined) {
-			log.warn("lane_send_held_frozen", { lane: name });
-			return `🔄 ${reason}. 동결 중이라 레인에 안내를 보내지 않았습니다 — 동결이 풀린 뒤 이 스레드에 지시하세요.`;
-		}
 		const sent = await this.#ctx.send(name, "pr-rework", reworkPrompt(branch, reason, notice));
 		if (!sent) {
 			// The lane is `working` with the failure notice already in its thread, but no worker instruction:
 			// say so in the thread and leave the land record `blocked` instead of `pending`, so the owner can
 			// retry the merge and the lane does not look live while nobody told it to rework.
-			const held = `rework 안내를 레인에 보내지 못했습니다: ${reason}`;
+			const unsent = `rework 안내를 레인에 보내지 못했습니다: ${reason}`;
 			this.#ctx.patchLand(
 				name,
-				{ state: "blocked", reason: held },
+				{ state: "blocked", reason: unsent },
 				{ event: "pr_land_rework_send_failed", detail: reason },
 			);
 			await this.#ctx.post(
 				working,
-				`⚠️ ${unmention(held)} — 레인이 working으로 돌아갔지만 지시를 받지 못했습니다. 이 스레드에 직접 지시하세요.`,
+				`⚠️ ${unmention(unsent)} — 레인이 working으로 돌아갔지만 지시를 받지 못했습니다. 이 스레드에 직접 지시하세요.`,
 			);
 			log.warn("lane_pr_land_rework_send_failed", { lane: name, reason });
 			return `🔄 ${reason}. ⚠️ rework 안내를 레인에 보내지 못했습니다 — 레인이 지시를 받지 못했으니 이 스레드에 직접 지시하세요.`;

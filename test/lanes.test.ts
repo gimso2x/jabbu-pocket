@@ -119,6 +119,8 @@ interface HarnessOptions {
 
 	/** Worktree host operations; absent: the real git worktree ops. */
 	hostOps?: LaneManagerDeps["hostOps"];
+	/** The lane's diff reader; absent: the real `git diff`. */
+	collectDiff?: LaneManagerDeps["collectDiff"];
 }
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -1125,7 +1127,8 @@ describe("done claims are verified by the core", () => {
 
 	test("5-minute rule (fake clock): a claim whose check could not run is judged after 5 minutes and closes only if it passes", async () => {
 		const { verify, calls } = flakyVerify({ ok: true, sha: SHA });
-		const { h, lane } = await startedLane("slow", { verify });
+		// The stubbed verdict's sha names no commit, so there is no diff to read.
+		const { h, lane } = await startedLane("slow", { verify, collectDiff: async () => ({ diff: "", unread: [] }) });
 		const text = await claimHead(h, lane, "s", cwdOf());
 		expect(text).toContain("5분");
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");

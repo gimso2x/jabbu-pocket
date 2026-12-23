@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
+import { NO_REPLACE_ENV } from "../git-safe";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { redactThenClip } from "../redact";
 import { SHELL_SAFE_PATH } from "../ref-safety";
@@ -83,7 +84,8 @@ const failRead = (error: unknown): { ok: false; error: string; deterministic?: t
 
 export function createLaneHostOps(options: LaneHostOptions = {}): LaneHostOps {
 	const run = options.run ?? realProcessRunner;
-	const env = dispatchEnv(options.inheritedEnv ?? process.env);
+	// The host's git and the `[check:]` commands judge the lane's commits: both read real objects.
+	const env = { ...dispatchEnv(options.inheritedEnv ?? process.env), ...NO_REPLACE_ENV };
 
 	/** One command, stderr folded into stdout so a git error reaches the report. */
 	const exec = (argv: string[], timeoutMs: number, stdoutCap?: number) =>
