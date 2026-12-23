@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { readStamp } from "../ops/backup";
-import { DEFAULT_SESSION_RETENTION_DAYS, gcSessions } from "../ops/gc";
+import { DEFAULT_SESSION_RETENTION_DAYS, type GcResult, gcSessions } from "../ops/gc";
 import { backupCommand } from "./backup";
+import { reportUnreadableDatabase } from "./db-error";
 import { hasHomeDatabase, loadConfigIfPresent, lstatSafe } from "./home-config";
 
 /** How old the last backup may be for `gc --after-backup` to prune on it; the timers run 15 minutes apart. */
@@ -39,7 +40,13 @@ export async function gcCommand(args: string[], homeDir: string): Promise<number
 		const code = await backupCommand([], homeDir);
 		if (code !== 0) return code;
 	}
-	const result = gcSessions({ homeDir, retentionDays, now, dryRun });
+	let result: GcResult;
+	try {
+		result = gcSessions({ homeDir, retentionDays, now, dryRun });
+	} catch (error) {
+		if (reportUnreadableDatabase(error, "gc")) return 1;
+		throw error;
+	}
 	const verb = dryRun ? "would_remove" : "removed";
 	for (const path of result.removed) process.stdout.write(`gc ${verb} path=${path}\n`);
 	for (const key of result.threadOriginsRemoved) process.stdout.write(`gc thread_${verb} origin=${key}\n`);

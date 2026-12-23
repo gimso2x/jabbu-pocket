@@ -3,6 +3,7 @@ import type { JabbuConfig } from "../config";
 import { type BackupResult, DEFAULT_KEEP, runBackup } from "../ops/backup";
 import { BackupError } from "../ops/backup-error";
 import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
+import { reportUnreadableDatabase } from "./db-error";
 import { loadConfigIfPresent } from "./home-config";
 
 /** Runs the off-site copy and prints its lines; 0 on success, 4 on any off-site failure. */
@@ -68,6 +69,7 @@ export async function backupCommand(args: string[], homeDir: string): Promise<nu
 			process.stderr.write(`backup failed: ${error.message}\n`);
 			return 1;
 		}
+		if (reportUnreadableDatabase(error, "backup")) return 1;
 		throw error;
 	}
 	for (const path of result.removed) process.stdout.write(`backup pruned path=${path}\n`);

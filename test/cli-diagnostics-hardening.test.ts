@@ -109,3 +109,25 @@ describe("units render with a relative HOME", () => {
 		expect(run.stdout).toContain(join(scratch, ".bun", "bin"));
 	});
 });
+
+describe("gc and backup on a ledger that cannot be opened", () => {
+	for (const args of [["gc"], ["gc", "--dry-run"], ["gc", "--after-backup"], ["backup"]]) {
+		test(`${args.join(" ")} names a corrupt jabbu.db`, async () => {
+			writeFileSync(dbOf(home.dir), "garbage-not-a-database-bytes");
+			const run = await cli(args);
+			expect(run.code).toBe(1);
+			const command = args.includes("--after-backup") ? "backup" : args[0];
+			expect(run.stderr).toBe(`${command}: jabbu.db cannot be opened: file is not a database\n`);
+		});
+	}
+
+	for (const command of ["gc", "backup"]) {
+		test.skipIf(process.getuid?.() === 0)(`${command} names an unreadable jabbu.db`, async () => {
+			seedDb(home.dir);
+			chmodSync(dbOf(home.dir), 0o000);
+			const run = await cli([command]);
+			expect(run.code).toBe(1);
+			expect(run.stderr).toStartWith(`${command}: jabbu.db cannot be opened: `);
+		});
+	}
+});
