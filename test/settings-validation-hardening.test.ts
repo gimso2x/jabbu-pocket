@@ -2,7 +2,21 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
-import { makeHome, type TestHome } from "./helpers/bot-home";
+import { createLogger } from "../src/log";
+import { redact } from "../src/redact";
+import {
+	BOT,
+	CHANNEL,
+	discordBinding,
+	GUILD,
+	makeHome,
+	OWNER,
+	ownerMessage,
+	type TestHome,
+	WaitingDiscordTransport,
+} from "./helpers/bot-home";
+import { testDaemon } from "./helpers/disk";
+import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 
 let home: TestHome;
 beforeEach(() => {
@@ -87,6 +101,80 @@ describe("peer and display names", () => {
 		for (const name of ["a", "떡 봇", " padded ", "🤖"]) {
 			expect(load(peer(name)).channels.discord?.peerBots?.[0]?.name).toBe(name);
 			expect(load(discord({ displayName: name })).channels.discord?.displayName).toBe(name);
+		}
+	});
+});
+
+describe("an empty channels.discord.guildIds means every server", () => {
+	const discord = (guildIds?: string[]) => ({
+		channels: {
+			discord: {
+				ownerUserId: OWNER,
+				applicationId: "600000000000000000",
+				botTokenFile: "secrets/discord-bot-token",
+				...(guildIds === undefined ? {} : { guildIds }),
+			},
+		},
+	});
+
+	test("it loads like an absent key; a listed server is kept", () => {
+		expect(load(discord([])).channels.discord).toEqual(load(discord()).channels.discord);
+		expect(load(discord([GUILD])).channels.discord?.guildIds).toEqual([GUILD]);
+	});
+
+	test("reload to [] takes the owner's posts and slash commands of an unlisted server, and nobody else's", async () => {
+		const otherGuild = "400000000000000009";
+		const config = load(discord([otherGuild]));
+		const transport = new WaitingDiscordTransport();
+		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
+		const lines: string[] = [];
+		const clock = { now: () => Date.now() };
+		const sessions = new FakeSessionStore();
+		const daemon = testDaemon({
+			config,
+			channels: [discordBinding(transport)],
+			clock,
+			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
+			bootId: "boot-guilds",
+			sweepMs: 3_600_000,
+			gateSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		await daemon.start();
+		try {
+			const registered = () => transport.calls.filter((call) => call.method === "putGuildCommands");
+			expect(registered()).toHaveLength(1);
+			patchConfig(discord([]));
+			const result = daemon.reloadConfig("ipc");
+			expect(result).toMatchObject({ ok: true, changed: ["channels.discord.guildIds"], restartRequired: [] });
+			const post = { channel_id: CHANNEL, guild_id: GUILD, mentions: [{ id: BOT }] };
+			await transport.emitMessage(
+				ownerMessage("700000000000000001", `<@${BOT}> !help`, {
+					...post,
+					author: { id: "100000000000000002", username: "stranger" },
+				}),
+			);
+			expect(transport.posts()).toHaveLength(0);
+			await transport.emitMessage(ownerMessage("700000000000000002", `<@${BOT}> !help`, post));
+			await transport.waitForPosts(() => true, 1, 3_000);
+			await transport.emitInteraction({
+				id: "800000000000000001",
+				token: "TEST-discord-0",
+				type: 2,
+				channel_id: CHANNEL,
+				guild_id: GUILD,
+				member: { user: { id: OWNER, username: "owner" } },
+				data: { name: "help" },
+			});
+			expect(transport.calls.find((call) => call.method === "respondInteraction")).toMatchObject({
+				response: { data: { content: "✓ !help" } },
+			});
+			expect(lines.join("\n")).not.toContain("guild_not_allowed");
+			expect(lines.join("\n")).not.toContain("slash_guild_denied");
+			// No server is listed, so nothing new is registered: the same as with the key left out.
+			expect(registered()).toHaveLength(1);
+		} finally {
+			await daemon.stop();
 		}
 	});
 });

@@ -470,7 +470,8 @@ function parseDiscordChannel(
 		botTokenFile,
 		applicationId,
 		...definedOnly({
-			guildIds,
+			// An empty list restricts nothing (docs/discord.md): the adapter reads only an absent one that way.
+			guildIds: guildIds?.length === 0 ? undefined : guildIds,
 			mentionFreeChannels,
 			inlineReplyChannels,
 			requireMention,
