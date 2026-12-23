@@ -146,7 +146,9 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 		}
 		// A missing home (or config) before `init` names the next command: the bare `home_missing: <path>` does not.
 		if (isConfigError(error) && (error.code === "home_missing" || error.code === "config_missing")) {
-			process.stderr.write(`${command}: ${escapeControl(error.message)} (no home yet: run the \`init\` command first)\n`);
+			process.stderr.write(
+				`${command}: ${escapeControl(error.message)} (no home yet: run the \`init\` command first)\n`,
+			);
 			return 1;
 		}
 		process.stderr.write(`${command}: ${escapeControl(isConfigError(error) ? error.message : String(error))}\n`);

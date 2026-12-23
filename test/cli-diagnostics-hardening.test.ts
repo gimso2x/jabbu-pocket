@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfigIfPresent } from "../src/cli/home-config";
@@ -187,7 +197,10 @@ describe("a home path with a newline", () => {
 		expect(run.stderr.trimEnd().split("\n")).toHaveLength(1);
 	});
 
-	for (const args of [["upload", "--origin", "o", "--path", "p"], ["notify", "--origin", "o", "--text", "t"]]) {
+	for (const args of [
+		["upload", "--origin", "o", "--path", "p"],
+		["notify", "--origin", "o", "--text", "t"],
+	]) {
 		test(`${args[0]} on a folder that is no home prints one line`, async () => {
 			mkdirSync(odd, { mode: 0o700 });
 			const run = await cli(args, odd);

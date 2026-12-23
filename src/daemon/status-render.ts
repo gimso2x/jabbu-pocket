@@ -131,7 +131,9 @@ export function renderStatusText(report: StatusReport & { readiness?: ReadinessR
 	];
 	if (report.log !== undefined) {
 		const { path, sizeBytes, writable, rotated } = report.log;
-		lines.push(`로그 ${escapeControl(path)} ${sizeBytes}바이트 · 회전 ${rotated}개 · ${writable ? "쓰기 가능" : "쓰기 불가"}`);
+		lines.push(
+			`로그 ${escapeControl(path)} ${sizeBytes}바이트 · 회전 ${rotated}개 · ${writable ? "쓰기 가능" : "쓰기 불가"}`,
+		);
 	}
 	if (report.detachedAdapters !== undefined) {
 		for (const adapter of report.detachedAdapters) {

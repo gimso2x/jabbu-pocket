@@ -29,7 +29,9 @@ export async function uploadCommand(args: string[], homeDir: string): Promise<nu
 		return 2;
 	}
 	if (!existsSync(join(homeDir, "config.json"))) {
-		process.stderr.write(`upload: ${escapeControl(homeDir)} is not a jabbu home (no config.json); set JABBU_HOME to the bot's home\n`);
+		process.stderr.write(
+			`upload: ${escapeControl(homeDir)} is not a jabbu home (no config.json); set JABBU_HOME to the bot's home\n`,
+		);
 		return 1;
 	}
 	let response: unknown;

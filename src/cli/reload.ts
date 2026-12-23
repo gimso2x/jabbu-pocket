@@ -55,7 +55,9 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 	// config right now — a typo'd key must not pass as a silent success.
 	const warnings = response.warnings ?? [];
 	if (warnings.length > 0) {
-		process.stdout.write(`config_warnings: ${warnings.map((w) => `${escapeControl(w.field)} (${escapeControl(w.reason)})`).join(", ")}\n`);
+		process.stdout.write(
+			`config_warnings: ${warnings.map((w) => `${escapeControl(w.field)} (${escapeControl(w.reason)})`).join(", ")}\n`,
+		);
 	}
 	return 0;
 }

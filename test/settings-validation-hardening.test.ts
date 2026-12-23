@@ -160,6 +160,7 @@ describe("an empty channels.discord.guildIds means every server", () => {
 			await transport.waitForPosts(() => true, 1, 3_000);
 			await transport.emitInteraction({
 				id: "800000000000000001",
+				application_id: "600000000000000000",
 				token: "TEST-discord-0",
 				type: 2,
 				channel_id: CHANNEL,

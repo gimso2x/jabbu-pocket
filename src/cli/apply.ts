@@ -90,7 +90,9 @@ export async function applyCommand(
 	// Refused before anything is written: the lock and the receipt would otherwise create the home (a stray empty
 	// `~/.jabbu` with only `logs/`) and the apply would end on a bare ENOENT.
 	if (!existsSync(join(homeDir, "config.json"))) {
-		process.stderr.write(`apply: home not initialized: ${escapeControl(homeDir)} has no config.json (run jabbu-pocket init first)\n`);
+		process.stderr.write(
+			`apply: home not initialized: ${escapeControl(homeDir)} has no config.json (run jabbu-pocket init first)\n`,
+		);
 		return 1;
 	}
 
@@ -146,7 +148,9 @@ export async function applyCommand(
 		for (const step of receipt.steps)
 			process.stdout.write(`step ${step.name} ok=${step.ok} ms=${step.ms} ${step.detail}\n`);
 		if (receipt.report !== undefined) process.stdout.write(`report ok=${receipt.report.ok} ${receipt.report.detail}\n`);
-		process.stdout.write(`apply_done status=${receipt.status} exit=${exitCode} receipt=${escapeControl(receipt.receiptPath)}\n`);
+		process.stdout.write(
+			`apply_done status=${receipt.status} exit=${exitCode} receipt=${escapeControl(receipt.receiptPath)}\n`,
+		);
 	}
 	return exitCode;
 }

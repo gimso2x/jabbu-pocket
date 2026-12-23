@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
-import { type JabbuConfig, loadConfig } from "../config";
+import type { JabbuConfig } from "../config";
 import { withHostMark } from "../daemon/daemon-orphan-sweep";
 import { botRpcEnv, splitModel } from "../daemon/run";
 import { dispatchEnv, realProcessRunner } from "../dispatch/omp";
