@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
-import { dirname, relative } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import type { AcceptanceItem } from "../lane-meta-deps";
 import { LANE_RISKS, type LaneRisk } from "../lane-meta-deps";
 import { SHELL_SAFE_PATH } from "../ref-safety";
@@ -17,6 +17,9 @@ import { defaultGit, type GitRunner, SHA_PATTERN } from "./verify";
 export const DEFAULT_LANE_RISK: LaneRisk = "L3";
 
 export const laneBranchOf = (laneId: string): string => `lane/${laneId}`;
+
+/** What `worktreePathOf` builds: the source repository's path, then the lane id of `nextLaneId` in lower case. */
+const LANE_WORKTREE_PATH = /^(.+)-l-\d{8}-\d{2,}$/;
 
 /** A start refused for the owner to read (raised as `LaneInputError` by the manager), or the checked value. */
 export type LaneCheck<T> = { ok: true; value: T } | { ok: false; problem: string };
@@ -86,10 +89,15 @@ export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit):
 			problem: `서브모듈 안에서는 레인을 시작할 수 없습니다: ${repo} (상위 저장소 ${superproject}) — 상위 저장소나 따로 clone한 경로에서 시작하세요.`,
 		};
 	}
+	const inLane = await laneWorktreeRefusal(cwd, repo, git);
+	if (inLane !== undefined) return { ok: false, problem: inLane };
 	// A repository nested in another work tree: its sibling worktree path lands inside the outer one and leaves it dirty
 	// for good, unless the outer repository ignores that path.
 	const outer = await git(["-C", dirname(repo), "rev-parse", "--show-toplevel"]);
 	if (outer.code === 0 && outer.stdout.trim() !== "") {
+		// Ignored or not, a repository inside a lane worktree goes away with that lane.
+		const nested = await laneWorktreeRefusal(cwd, outer.stdout.trim(), git);
+		if (nested !== undefined) return { ok: false, problem: nested };
 		const ignored = await git(["-C", dirname(repo), "check-ignore", "-q", `${repo}-l-00000000-00`]);
 		if (ignored.code !== 0) {
 			return {
@@ -116,6 +124,34 @@ export async function resolveLaneRepo(cwd: string, git: GitRunner = defaultGit):
 	const head = await git(["-C", repo, "rev-parse", "--verify", "-q", "HEAD^{commit}"]);
 	if (head.code !== 0) return { ok: false, problem: `커밋이 없는 저장소입니다: ${repo}` };
 	return { ok: true, value: { repo, baseBranch, sub: relative(repo, cwd) } };
+}
+
+/**
+ * Why no lane may start at `cwd` when the work tree top `top` around it is a lane worktree: a linked worktree named as
+ * `worktreePathOf` names one, whichever bot made it. Cleaning that lane up would take the new lane's repository and
+ * base branch with it. `undefined` = not one; git is asked only when the name matches.
+ */
+async function laneWorktreeRefusal(cwd: string, top: string, git: GitRunner): Promise<string | undefined> {
+	const source = LANE_WORKTREE_PATH.exec(top)?.[1];
+	if (source === undefined) return undefined;
+	const dirs = await git(["-C", top, "rev-parse", "--git-common-dir", "--git-dir"]);
+	const [common = "", own = ""] = dirs.stdout.split("\n");
+	// A main working tree (a plain clone) has one git directory for both.
+	if (dirs.code !== 0 || resolve(top, common) === resolve(top, own)) return undefined;
+	const listed = await git(["-C", top, "worktree", "list", "--porcelain"]);
+	const trees = listed.stdout
+		.split("\n")
+		.filter((line) => line.startsWith("worktree "))
+		.map((line) => line.slice("worktree ".length));
+	// The tree the lane was made from (an ordinary linked worktree keeps its own branch), else the main repository.
+	const original = trees.includes(source) ? source : (trees[0] ?? source);
+	const refused = `${cwd}는 다른 레인의 worktree(${top}) 안이라 그 레인을 정리하면 함께 사라집니다`;
+	if (listed.stdout.includes(`worktree ${original}\nbare\n`)) {
+		return `${refused} — 원래 저장소 ${original}는 bare이므로 그 저장소의 일반 worktree에서 시작하세요.`;
+	}
+	const same = join(original, relative(top, cwd));
+	const there = statSync(same, { throwIfNoEntry: false })?.isDirectory() === true ? same : original;
+	return `${refused} — 원래 저장소에서 시작하세요: ${there}`;
 }
 
 /**
