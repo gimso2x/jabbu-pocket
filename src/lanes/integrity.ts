@@ -3,7 +3,7 @@ import { namedAsDeleted } from "./declared";
 import { guardCode } from "./guard-code";
 import { type CodeState, codeStateAfter, skippedTest, stubThrow } from "./line-scan";
 import { capRefusals } from "./refusal-cap";
-import { batchedOr, type GitRunner, revParseBatch } from "./verify";
+import { batchedOr, failureLine, type GitRunner, revParseBatch } from "./verify";
 
 /** One reason a lane's "done" claim is not accepted as evidence of finished work. */
 export interface IntegrityRefusal {
@@ -38,6 +38,11 @@ export const CODE_EXT =
 export const JS_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|vue|svelte)$/i;
 const TEST_PATH =
 	/(?:^|\/)(?:tests?|__tests__|specs?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:go|py|rs)$/i;
+/** File names a test runner picks up: moved off such a name, a test no longer runs. */
+const RUN_TEST_PATH =
+	/[._](?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/.*\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:go|py|rb)$|_spec\.rb$|(?:^|\/)tests\/.*\.rs$/i;
+/** `CODE_EXT` files that hold data or markup: a script renamed to one is not run. */
+const DATA_EXT = /\.(?:json|toml|yaml|yml|css|scss|html)$/i;
 const LINKED_REASON = /(?:#\d+|https?:\/\/)/;
 const UNFINISHED = /\b(?:TODO|FIXME|XXX|HACK|WIP|TBD)\b/i;
 /** A stub is a throwing/panicking body, judged on the raw line (its message is a string), or a stub macro/call outside string literals. */
@@ -103,6 +108,13 @@ export function unquoteGitPath(raw: string): string {
 	return path.replace(/\\(["\\tnrabfv])/g, (_, ch: string) => simple[ch] ?? ch);
 }
 
+/** Whether renaming `from` to `to` takes a code or test file out of what runs: it counts as deleting `from`. */
+export const retiresFile = (from: string, to: string): boolean =>
+	CODE_EXT.test(from) &&
+	(!CODE_EXT.test(to) ||
+		(DATA_EXT.test(to) && !DATA_EXT.test(from)) ||
+		(RUN_TEST_PATH.test(from) && !RUN_TEST_PATH.test(to)));
+
 /**
  * Splits a unified diff into added/removed code lines, dropping non-code files. `--- ` is a file header only in a file's
  * header block (before its first `@@`, reset by `diff `) and with a `+++ ` after it; in a hunk it is a `-- ` line. A deleted
@@ -111,10 +123,13 @@ export function unquoteGitPath(raw: string): string {
 function parseDiff(
 	diff: string,
 	oldBlockAt: IntegrityInput["oldBlockAt"],
-): { added: DiffLine[]; removed: DiffLine[]; deletedFiles: Set<string> } {
+): { added: DiffLine[]; removed: DiffLine[]; deletedFiles: Set<string>; retired: Set<string> } {
 	const added: DiffLine[] = [];
 	const removed: DiffLine[] = [];
 	const deletedFiles = new Set<string>();
+	/** New names of renames that retire the old file: their added lines keep no guard. */
+	const retired = new Set<string>();
+	let renamedFrom = "";
 	const lines = diff.split("\n");
 	// Removed lines belong to the old path, added ones to the new: a rename to a non-code name keeps its removals judged.
 	let oldFile = "";
@@ -128,6 +143,11 @@ function parseDiff(
 		if (line.startsWith("diff ")) {
 			inHunk = false;
 			continue;
+		}
+		if (!inHunk && line.startsWith("rename from ")) renamedFrom = unquoteGitPath(line.slice(12));
+		if (!inHunk && line.startsWith("rename to ")) {
+			const to = unquoteGitPath(line.slice(10));
+			if (retiresFile(renamedFrom, to)) retired.add(to);
 		}
 		if (!inHunk && line.startsWith("--- ") && (lines[i + 1] as string | undefined)?.startsWith("+++ ")) {
 			// `a/`/`b/` prefixes are dropped after unquoting git's C-style quoting.
@@ -161,7 +181,7 @@ function parseDiff(
 			old = scanLine(line.slice(1), old, JS_EXT.test(oldFile)).next;
 		}
 	}
-	return { added, removed, deletedFiles };
+	return { added, removed, deletedFiles, retired };
 }
 
 const isBlank = (ch: string | undefined): boolean => ch === undefined || /\s/.test(ch);
@@ -269,7 +289,7 @@ function refusal(
 			"지운 export/꺼 둔 기능을 되살리거나, 의도한 삭제면 완료 보고나 스펙(doc/plans)에 그 이름을 적으세요(꺼 둔 줄은 같은 줄에 이슈 번호).",
 		coordination_file_change: "작업 조정 파일의 변경은 완료 주장에 포함되지 않습니다. 레인/작업 커밋에서 되돌리세요.",
 		lane_diff_unavailable:
-			"base 브랜치를 읽지 못해 레인의 변경을 가려낼 수 없습니다. base 브랜치가 저장소에 있는지 확인하고 다시 완료를 알리세요.",
+			"레인의 변경을 읽지 못했습니다. 적힌 이유(base 브랜치, git 저장소·설정 상태)를 해결하고 다시 완료를 알리세요.",
 	};
 	return { category, excerpt: `${file}: ${redactThenClip(text.trim(), 120)}`, remedy: remedy ?? remedies[category] };
 }
@@ -281,7 +301,7 @@ function refusal(
  */
 export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[] {
 	const refusals: IntegrityRefusal[] = [];
-	const { added, removed, deletedFiles } = parseDiff(input.diff, input.oldBlockAt);
+	const { added, removed, deletedFiles, retired } = parseDiff(input.diff, input.oldBlockAt);
 
 	let blockKey = "";
 	let state: CodeState = "code";
@@ -297,11 +317,11 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 			blockKey = key;
 			state = "code";
 		}
-		if (state !== "code") inText.add(line);
+		if (state !== "code" || retired.has(line.file)) inText.add(line);
 		const scan = scanLine(line.text, state, JS_EXT.test(line.file));
 		state = scan.next;
-		if (TEST_PATH.test(line.file) && NEGATIVE_TEST.test(scan.code) && TEST_DECLARATION.test(scan.code))
-			hasAdversarialTest = true;
+		const kept = !retired.has(line.file) && TEST_PATH.test(line.file);
+		if (kept && NEGATIVE_TEST.test(scan.code) && TEST_DECLARATION.test(scan.code)) hasAdversarialTest = true;
 		// An issue link is a reason for a marker or a skip; a stub body has no such remedy.
 		if (!LINKED_REASON.test(line.text)) {
 			if (scan.marker) refusals.push(refusal("unfinished_work_marker", line.file, line.text));
@@ -378,7 +398,7 @@ export interface LaneDiffRange {
 	baseBranch?: string;
 }
 
-/** The base branch or its tip could not be read: the lane's own changes cannot be told apart, so the check fails closed. */
+/** The base, the repository or the diff could not be read: the lane's changes cannot be judged, so the check fails closed. */
 export class LaneDiffUnavailable extends Error {}
 
 /** The refusal an unreadable base becomes (the owner can still approve the claim from its card). */
@@ -400,14 +420,15 @@ export function laneDiffUnreadRefusal(unread: readonly string[]): IntegrityRefus
 /**
  * The work tree root and where the lane's own commits start (`<from>` of `from..sha`): the merge-base of `sha` and the
  * base tip — local and `origin` — so a rebase onto a moved base is not answered for; a newer `baseSha` still in history
- * wins. `undefined` when the repository cannot be read; an unreadable base tip throws `LaneDiffUnavailable`.
+ * wins. `from` is `undefined` only when the lane records no base at all. A repository, a base tip or a merge-base that
+ * cannot be read throws `LaneDiffUnavailable`.
  */
 export async function laneRange(
 	laneCwd: string,
 	range: LaneDiffRange,
 	sha: string,
 	git: GitRunner,
-): Promise<{ root: string; from: string | undefined } | undefined> {
+): Promise<{ root: string; from: string | undefined }> {
 	const { baseBranch } = range;
 	const tipRev = `refs/heads/${baseBranch}^{commit}`;
 	const originRef = `refs/remotes/origin/${baseBranch}`;
@@ -418,7 +439,8 @@ export async function laneRange(
 	if (root === undefined) {
 		const top = await git(["-C", laneCwd, "rev-parse", "--show-toplevel"]);
 		root = top.stdout.trim();
-		if (top.code !== 0 || root === "") return undefined;
+		if (top.code !== 0 || root === "")
+			throw new LaneDiffUnavailable(`레인 저장소를 읽지 못했습니다: ${failureLine(top)}`);
 	}
 	let from = range.baseSha;
 	if (baseBranch !== undefined) {
@@ -435,7 +457,8 @@ export async function laneRange(
 		const base = await git(["-C", root, "merge-base", sha, ...tips]);
 		const mergeBase = base.stdout.trim();
 		// No common history with the claim commit: the range cannot be read, like any other unreadable range.
-		if (base.code !== 0 || mergeBase === "") return { root, from: undefined };
+		if (base.code !== 0 || mergeBase === "")
+			throw new LaneDiffUnavailable(`base 브랜치 ${baseBranch}와의 공통 조상을 찾지 못했습니다`);
 		from = mergeBase;
 		const { baseSha } = range;
 		if (baseSha !== undefined && baseSha !== mergeBase) {
