@@ -22,9 +22,9 @@ import {
 	INLINE,
 	monitorLine,
 	monitorOffsetLine,
-	NO_HOST_TOOLS_LINE,
 	NO_LANE_CHANNEL_LINE,
 	NO_TOOLS_APPROVAL_FLOOR,
+	noHostToolsLine,
 	peerTools,
 	peerTouchedToolsLine,
 	SUBAGENT_ACTION_FLOOR,
@@ -67,6 +67,13 @@ export function jabbuCli(
 	const home = raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw;
 	return `env ${shellWord(`JABBU_HOME=${resolve(home)}`)} ${cli}`;
 }
+
+/**
+ * The command a model is told to run. A child gets no `JABBU_HOME`, so a home chosen that way must be named in it;
+ * without one the command keeps its short bare form (the prompt is cached and size-limited).
+ */
+export const promptCli = (env: Record<string, string | undefined> = process.env): string =>
+	env.JABBU_HOME ? jabbuCli(env) : "jabbu-pocket";
 
 /**
  * Chat surfaces: a long job waited on inside a turn keeps the turn open, and an open turn holds a restart drain that
@@ -125,11 +132,13 @@ export interface FloorsSurface {
 	peers?: ReadonlyArray<{ name: string; mention: string }>;
 	/** The first-run onboarding line for the stored state (daemon `floorsSurfaceFor`); absent when the conversation is not in onboarding. */
 	onboarding?: string;
+	/** A headless child: its cwd is the jabbu workspace, a remote directory or an empty one, and it has no conversation to upload into. */
+	headless?: boolean;
 }
 
 /** The floors of a headless child (reviewer, council, simple dispatch): no owner dialogs, no host tools. */
 export const headlessFloorsPrompt = (secretsDir: string, originKey?: string, language?: PromptLanguage): string =>
-	buildFloorsPrompt(secretsDir, originKey, false, false, {}, false, language);
+	buildFloorsPrompt(secretsDir, originKey, false, false, { headless: true }, false, language);
 
 /**
  * ActionGuard floors for the omp child, appended to its system prompt (`--append-system-prompt`). The owner's
@@ -199,6 +208,8 @@ function floorsLines(
 	language: PromptLanguage,
 ): FloorsLine[] {
 	const s = (line: Bilingual): string => say(line, language);
+	const cli = promptCli();
+	const uploadCli = surface.headless === true ? undefined : cli;
 	// Owner-DM persona sessions (Discord) get the monitor tools line; every chat session gets the
 	// answer-format section.
 	const persona = originKey !== undefined && isPersonaOrigin(originKey);
@@ -260,22 +271,27 @@ function floorsLines(
 		...(hostTools ? [] : [s(SUBAGENT_ACTION_FLOOR)]),
 		"",
 		s(heading("## ", "도구", "Host tools")),
-		...(hostTools ? hostToolLines : [s(NO_HOST_TOOLS_LINE)]),
+		...(hostTools ? hostToolLines : [s(noHostToolsLine(uploadCli))]),
 		s(
-			surface.laneCwd === undefined
-				? koBoth(
-						"- 작업 디렉터리는 jabbu workspace다. 그 밖 파일은 필요할 때만 건드린다.",
-						"Your cwd is the jabbu workspace; touch files elsewhere only when needed.",
+			surface.headless === true
+				? bi(
+						"- 작업 디렉터리 밖 파일은 필요할 때만 건드린다.",
+						"Touch files outside your working directory only when needed.",
 					)
-				: koBoth(
-						`- 작업 디렉터리는 이 레인의 작업 폴더(\`${surface.laneCwd}\`)다. 그 밖 파일은 필요할 때만 건드린다.`,
-						`Your cwd is this lane's working directory (\`${surface.laneCwd}\`); touch files elsewhere only when needed.`,
-					),
+				: surface.laneCwd === undefined
+					? koBoth(
+							"- 작업 디렉터리는 jabbu workspace다. 그 밖 파일은 필요할 때만 건드린다.",
+							"Your cwd is the jabbu workspace; touch files elsewhere only when needed.",
+						)
+					: koBoth(
+							`- 작업 디렉터리는 이 레인의 작업 폴더(\`${surface.laneCwd}\`)다. 그 밖 파일은 필요할 때만 건드린다.`,
+							`Your cwd is this lane's working directory (\`${surface.laneCwd}\`); touch files elsewhere only when needed.`,
+						),
 		),
 		s(
 			bi(
-				"- 너를 돌리는 jabbu 데몬을 직접 끄지 않는다(kill·Ctrl-C·`tmux send-keys`): 이 대화와 재실행 예약이 사라진다. 재시작은 `jabbu-pocket apply --detach`로만, 안 되면(systemd 없음) 오너에게 알린다.",
-				"Never stop your own jabbu-pocket daemon (kill, Ctrl-C, tmux send-keys); restart only through `jabbu-pocket apply --detach`, else tell the owner.",
+				`- 너를 돌리는 jabbu 데몬을 직접 끄지 않는다(kill·Ctrl-C·\`tmux send-keys\`): 이 대화와 재실행 예약이 사라진다. 재시작은 \`${cli} apply --detach\`로만, 안 되면(systemd 없음) 오너에게 알린다.`,
+				`Never stop your own jabbu-pocket daemon (kill, Ctrl-C, tmux send-keys); restart only through \`${cli} apply --detach\`, else tell the owner.`,
 			),
 		),
 		...(chat ? [s(discordThreadLookupLine(dbPath)), s(WAIT_INTERIM)] : []),
@@ -293,7 +309,7 @@ function floorsLines(
 					},
 				]),
 		...(resumeLine === undefined ? [] : [resumeLine]),
-		...(chat ? ["", formatSection(askable, hostTools, language)] : []),
+		...(chat ? ["", formatSection(askable, hostTools, language, uploadCli)] : []),
 	];
 }
 

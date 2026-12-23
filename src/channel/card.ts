@@ -1,8 +1,8 @@
 /** Platform-neutral ` ```card ` spec parser/validator and ASCII table/chart helpers (Discord embeds live in `src/discord/card.ts`). */
 import type { CardChild, CardElement } from "chat";
 import { isRecord } from "../omp/type-guards";
-import { graphIssues, loadJsonRender, repeatIssues, reservedIds } from "./card-graph";
-import { type FenceMark, fenceCloses, fenceOpen } from "./fence";
+import { graphIssues, holdTableHeaders, loadJsonRender, repeatIssues, reservedIds } from "./card-graph";
+import { type FenceMark, fenceCloses, fenceOpen, fenceScanner } from "./fence";
 import { type ColumnAlign, displayWidth } from "./text";
 
 export type { CardElement } from "chat";
@@ -19,6 +19,9 @@ export const CARD_LIMITS = {
 	chartPoints: 200,
 } as const;
 
+/** The longest image URL an embed takes (UTF-16 units). */
+const IMAGE_URL_LIMIT = 2048;
+
 /** Card fences one answer turns into card parts at most; later ones stay text. */
 export const MAX_CARDS = 3;
 
@@ -34,13 +37,26 @@ const BLOCK_FENCE: FenceMark = { char: "`", len: 3 };
  * For every card/copy opener line, its closing line (absent when it never closes) and the next opener line, in one
  * pass. An opener inside an open copy block is content and takes the next closing line for itself, so the copy block only
  * closes when a closing line is left over. Another fence opening after such a nested block means the outer never closed;
- * so does an opener inside a card block, whose JSON has no such line.
+ * so do bare fence lines that pair up among themselves (a plain code block), and an opener inside a card block, whose
+ * JSON has no such line. A bare fence right under the nested block's own closing line always closes the outer.
  */
-function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nextOpener: Array<number | undefined> } {
+function blockEnds(
+	lines: readonly string[],
+	unpaired: (i: number) => boolean,
+): { closes: Map<number, number>; nextOpener: Array<number | undefined> } {
 	const closes = new Map<number, number>();
 	const nextOpener = new Array<number | undefined>(lines.length);
 	const open: Array<{ line: number; card: boolean; nested: boolean }> = [];
 	let previous: number | undefined;
+	let lastClose = -2;
+	/** From each line on, the bare fence lines before the next line that opens a block of its own (info string, list mark or text). */
+	const bareLeft: number[] = [];
+	for (let i = lines.length - 1, left = 0; i >= 0; i--) {
+		const line = lines[i] ?? "";
+		if (fenceCloses(line, BLOCK_FENCE)) left += 1;
+		else if (fenceOpen(line) !== undefined || unpaired(i)) left = 0;
+		bareLeft[i] = left;
+	}
 	for (const [i, line] of lines.entries()) {
 		if (BLOCK_OPENER.test(line)) {
 			if (open.at(-1)?.card) open.pop();
@@ -50,6 +66,10 @@ function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nex
 			if (previous !== undefined) nextOpener[previous] = i;
 			previous = i;
 		} else if (fenceCloses(line, BLOCK_FENCE)) {
+			// More closing lines than open blocks, by an odd number: the last two are a block of their own.
+			const spare = (bareLeft[i] ?? 0) - open.length;
+			if (open.at(-1)?.nested && lastClose !== i - 1 && spare > 0 && spare % 2 === 1) open.shift();
+			lastClose = i;
 			const top = open.pop();
 			if (top !== undefined) closes.set(top.line, i);
 		} else if (open.at(-1)?.nested && fenceOpen(line) !== undefined) {
@@ -61,20 +81,13 @@ function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nex
 
 /** Cuts `body` at ` ```card ` and ` ```copy ` fences (joining segments with "\n" preserves `body` byte for byte). */
 export function splitCards(body: string): CardSegment[] {
-	const lines = body.split("\n");
+	const { lines, blockAt, unpaired } = fenceScanner(body);
 	const segments: CardSegment[] = [];
 	let text: string[] = [];
-	/** Open fence mark (undefined = none): only same char of at least `len` closes it. */
-	let fence: FenceMark | undefined;
 	let cards = 0;
-	const { closes, nextOpener } = blockEnds(lines);
+	const { closes, nextOpener } = blockEnds(lines, unpaired);
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
-		if (fence !== undefined) {
-			text.push(line);
-			if (fenceCloses(line, fence)) fence = undefined;
-			continue;
-		}
 		const opens = BLOCK_OPENER.exec(line)?.[1];
 		if (opens !== undefined && (opens === "copy" || cards < MAX_CARDS)) {
 			const close = closes.get(i);
@@ -100,8 +113,9 @@ export function splitCards(body: string): CardSegment[] {
 				continue;
 			}
 		}
-		fence = fenceOpen(line);
-		text.push(line);
+		const last = blockAt(i)?.lastLine ?? i;
+		text.push(...lines.slice(i, last + 1));
+		i = last;
 	}
 	if (text.length > 0) segments.push({ kind: "text", text: text.join("\n") });
 	return segments;
@@ -191,7 +205,8 @@ function takeTone(spec: Record<string, unknown>): CardTone | undefined {
 
 /**
  * Light repair before validation: an element without `children` gets `[]`, without `props` `{}`; a spec without
- * `root` whose elements hold exactly one `Card` gets that key as root. Nothing else is touched.
+ * `root` whose elements hold exactly one `Card` gets that key as root; a null `visible` or `repeat` counts as absent.
+ * Nothing else is touched.
  */
 function repairSpec(spec: Record<string, unknown>): void {
 	const elements = spec.elements;
@@ -200,6 +215,8 @@ function repairSpec(spec: Record<string, unknown>): void {
 		if (!isRecord(element)) continue;
 		element.children ??= [];
 		element.props ??= {};
+		if (element.visible === null) delete element.visible;
+		if (element.repeat === null) delete element.repeat;
 	}
 	if (spec.root === undefined) {
 		const cards = Object.entries(elements).filter(([, element]) => isRecord(element) && element.type === "Card");
@@ -327,12 +344,17 @@ function parseFirst(candidates: Iterable<string | undefined>): { value: unknown 
 
 /**
  * One issue per URL (the card's own image, every Image and every Link, sections searched too) that is not an
- * `http(s)` URL, which no platform may be handed.
+ * `http(s)` URL, which no platform may be handed, plus one when the image the card shows (its own, else the first Image)
+ * has a longer URL than an embed takes. Later images are plain links and have no such limit.
  */
 export function cardUrlIssues(card: CardElement): string[] {
 	const issues: string[] = [];
+	let shown = false;
 	const check = (k: "image" | "link", u: string): void => {
 		if (!/^https?:\/\/[^\s\p{Cc}]*$/iu.test(u)) issues.push(`${k} url "${u.slice(0, 60)}" must be an http(s) URL`);
+		else if (k === "image" && !shown && u.length > IMAGE_URL_LIMIT)
+			issues.push(`image url is ${u.length} UTF-16 units (limit ${IMAGE_URL_LIMIT})`);
+		if (k === "image") shown = true;
 	};
 	const walk = (children: readonly CardChild[]): void => {
 		for (const child of children) {
@@ -419,6 +441,7 @@ export function validateCard(json: string): ValidatedCard {
 	const graph = [...graphIssues(spec), ...repeatIssues(spec), ...nestedCardImageIssues(spec)];
 	if (graph.length > 0) return { ok: false, issues: graph };
 	const tone = takeTone(spec);
+	holdTableHeaders(spec);
 	const { mod, components } = loadJsonRender();
 	try {
 		// The spec's shape is checked by toCard itself (zod catalog and structure validation).

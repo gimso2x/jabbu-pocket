@@ -36,7 +36,9 @@ export const QUIET_UPDATES: Record<string, true> = {
 };
 
 const RESET_PHRASE = /Resets in ([0-9hms.\s]+)/i;
-const RESET_PART = /([\d.]+)\s*([hms])/gi;
+// The unit is optional so that every digit run is consumed where it starts: requiring it rescans a long unitless run
+// from each of its digits, which is quadratic on the main thread.
+const RESET_PART = /([\d.]+)(?:\s*([hms]))?/gi;
 
 /** Parses agy's `Resets in 2h30m` phrase into ms plus safety buffer (falls back to 60 min + buffer). */
 export function parseResetDurationMs(detail: string): number {
@@ -201,6 +203,10 @@ export function recordFinalQuotaNotice(
 export interface AgyPointer {
 	conversationId: string;
 	account?: string;
+	/** This session replaced a lost one and no prompt has carried the earlier exchange to it yet. */
+	owesContext?: true;
+	/** The lost session's id while its loss has not been told. */
+	lost?: string;
 }
 
 export function readAgyPointer(pointerPath: string): AgyPointer | undefined {
@@ -217,18 +223,26 @@ export function readAgyPointer(pointerPath: string): AgyPointer | undefined {
 		}
 		const parsed: unknown = JSON.parse(raw);
 		if (!isRecord(parsed) || typeof parsed.conversationId !== "string") return undefined;
-		const account = typeof parsed.account === "string" && parsed.account !== "" ? parsed.account : undefined;
-		return account === undefined
-			? { conversationId: parsed.conversationId }
-			: { conversationId: parsed.conversationId, account };
+		return {
+			conversationId: parsed.conversationId,
+			...(typeof parsed.account === "string" && parsed.account !== "" ? { account: parsed.account } : {}),
+			...(parsed.owesContext === true ? { owesContext: true } : {}),
+			...(typeof parsed.lost === "string" ? { lost: parsed.lost } : {}),
+		};
 	} catch {
 		return undefined;
 	}
 }
 
-export function writeAgyPointer(sessionDir: string, pointerPath: string, sessionId: string, account?: string): void {
+export function writeAgyPointer(
+	sessionDir: string,
+	pointerPath: string,
+	sessionId: string,
+	account?: string,
+	loss: Pick<AgyPointer, "owesContext" | "lost"> = {},
+): void {
 	mkdirSync(resolve(sessionDir), { recursive: true });
-	const payload = account === undefined ? { conversationId: sessionId } : { conversationId: sessionId, account };
+	const payload: AgyPointer = { conversationId: sessionId, ...(account === undefined ? {} : { account }), ...loss };
 	writeFileAtomic(pointerPath, `${JSON.stringify(payload)}\n`, PRIVATE_DURABLE);
 }
 

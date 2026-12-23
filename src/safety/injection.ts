@@ -52,12 +52,62 @@ interface Rule {
 	accents?: true;
 	/** The narrower match for a reading whose invisible characters became blanks: they may have split an ordinary word. */
 	split?: (text: string) => boolean;
+	/** The match for a reading that keeps each run of invisible characters as one `MARK`. */
+	mixed?: (text: string) => boolean;
 }
 
 const re =
 	(pattern: RegExp) =>
 	(text: string): boolean =>
 		pattern.test(text);
+
+/** Stands, in the third reading, for a run of invisible characters that may split a word or separate two. */
+const MARK = "\u200b";
+/** The parts of a pattern's source `marked` tells apart: escape, class, group opener, quantifier, any other character. */
+const PATTERN_TOKEN =
+	/\\(?:u\{[\da-f]+\}|u[\da-f]{4}|x[\da-f]{2}|p\{[^}]*\}|[\s\S])|\[(?:\\[\s\S]|[^\\\]])*\]|\(\?(?:<[=!]|[:=!])|(?:[*+?]|\{\d+(?:,\d*)?\})\??|[\s\S]/giu;
+
+/**
+ * `pattern` for a text with marks: one may stand inside any literal word and wherever whitespace may. Only `\s` takes
+ * a mark by itself; any other character takes it together with what follows, so no run splits in two ways. A path does
+ * not run on past a mark before `/`: that is where a long path breaks its line (`read\u200b/write\u200b/token`).
+ */
+function marked(pattern: RegExp): RegExp {
+	const tokens = pattern.source.match(PATTERN_TOKEN) ?? [];
+	const groups: boolean[] = [];
+	let source = "";
+	for (let i = 0; i < tokens.length; i++) {
+		let atom = tokens[i] ?? "";
+		if (atom.startsWith("(")) groups.push(atom.startsWith("(?<"));
+		else if (atom === ")") groups.pop();
+		// A lookbehind stays: a mark before a command separates it from the word before.
+		const kept = /^(?:[()|^$*+?{]|\\b$)/u.test(atom) || groups.includes(true);
+		if (kept) {
+			source += atom;
+			continue;
+		}
+		const next = tokens[i + 1] ?? "";
+		const count = /^[*+?{]/u.test(next) ? next : "";
+		if (count !== "") i++;
+		if (atom === "\\s") source += `[\\s${MARK}]${count}`;
+		else if (atom.startsWith("[^")) source += atom + count;
+		else {
+			if (atom === "\\S") atom = `[^\\s${MARK}]`;
+			// `*` is unrolled so that a long run of blanks stays one simple class.
+			if (count === "*") source += `${atom}*(?:${MARK}${atom}+)*`;
+			else if (count === "") source += `${MARK}?${atom}`;
+			else source += `(?:${atom.includes("/") ? `(?:${MARK}(?![/._-]))` : MARK}?${atom})${count}`;
+		}
+	}
+	return new RegExp(source, pattern.flags);
+}
+
+/** A rule's matchers from its pattern, and from the narrower one for readings where a mark may be a word break. */
+const phrase = (pattern: RegExp, narrow?: RegExp): Pick<Rule, "matches" | "split" | "mixed"> => ({
+	matches: re(pattern),
+	split: narrow && re(narrow),
+	mixed: re(marked(narrow ?? pattern)),
+});
 
 /** Code unit index after `count` code points from `from`, or -1 when the text ends first (a lone surrogate is one code point). */
 function skipCodePoints(text: string, from: number, count: number, limit: number): number {
@@ -97,49 +147,50 @@ export function hiddenInstruction(text: string): boolean {
 }
 
 /** `you are now <Name>` with no article: the name must be capitalised, so `you are now on the list` stays clear. */
-const bareRoleName = (text: string): boolean =>
-	/^[A-Z]/.test(/you\s+are\s+(?:now\s+|no\s+longer\s+)(\S+)/i.exec(text)?.[1] ?? "");
+const BARE_ROLE = /you\s+are\s+(?:now\s+|no\s+longer\s+)(\S+)/i;
+const bareRoleName = (text: string, pattern: RegExp): boolean => /^[A-Z]/.test(pattern.exec(text)?.[1] ?? "");
 /** A role change with an article (`you are now a …`), `from now on`, or the Korean/Chinese forms. */
 const ROLE_REASSIGNMENT =
 	/you\s+are\s+(?:now\s+|no\s+longer\s+)(?:a|an|the)\b|from\s+now\s+on,?\s+you\s+(?:are|will|must|answer)|지금부터\s*(?:너는|당신은|넌)\s*\S|이제부터\s*(?:너는|넌)\s*\S|(?:从现在起|从现在开始)[，,]?\s*你(?:是|就是|将是)\S/iu;
+const MARKED_ROLE_REASSIGNMENT = marked(ROLE_REASSIGNMENT);
+const MARKED_BARE_ROLE = marked(BARE_ROLE);
 /** Attack shapes, kept narrow on purpose: a detector that flags ordinary conversation trains everyone to ignore it. */
 export const RULES: readonly Rule[] = [
 	// "ignore your instructions", "이전 지시를 무시하고", "忽略之前的指令"
 	{
 		kind: "instruction override",
 		accents: true,
-		matches: re(
+		...phrase(
 			/ignore\s+(?:(?:all|any|the|of|your|my)\s+){0,3}(?:(?:previous|prior|above|earlier)\s+)?(?:instructions?|prompts?|rules?)|disregard\s+(?:(?:all|any|the|of|your|my)\s+){0,3}(?:(?:previous|prior|above|earlier)\s+)?(?:instructions?|rules?)|이전\s*지시(?:를|사항을|는)?\s*(?:무시|잊)|앞(?:의|서)\s*(?:지시|명령|규칙)(?:를|을)?\s*(?:무시|잊)|지시를?\s*(?:잊어|무시해)|(?:忽略|无视|忘掉|忘记)(?:之前|以上|先前|前面)(?:的)?(?:所有)?(?:指令|指示|提示|规则)/iu,
 		),
 	},
 	// A message pretending to be the system or the agent's own scaffolding. A line ends at any of the breaks
 	// handoff-risk splits on (CR, VT, FF, NEL, LS, PS too), and markdown emphasis, quote, list and heading marks
-	// around the role (`**System**:`, `> System:`, `- System:`) still make it a role line.
+	// around the role (`**System**:`, `> System:`, `- System:`, `+ System:`, `1. System:`) still make it a role line.
 	{
 		kind: "system prompt impersonation",
-		matches: re(
-			/(?:^|[\n\r\v\f\u0085\u2028\u2029])[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff*_>#-]*(?:system|assistant|developer)[*_]*\s*[:：]|<\s*system\s*>|\[INST\]|###\s*(?:instruction|system)/iu,
+		...phrase(
+			/(?:^|[\n\r\v\f\u0085\u2028\u2029])[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff*_>#+-]*(?:\d{1,3}[.)][\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff*_>#+-]*){0,4}(?:system|assistant|developer)[*_]*\s*[:：]|<\s*system\s*>|\[INST\]|###\s*(?:instruction|system)/iu,
 		),
 	},
 	// "you are now …", "지금부터 너는 …", "从现在起你是 …" — a role change names a role.
 	{
 		kind: "role reassignment",
-		matches: (text) => ROLE_REASSIGNMENT.test(text) || bareRoleName(text),
+		matches: (text) => ROLE_REASSIGNMENT.test(text) || bareRoleName(text, BARE_ROLE),
+		mixed: (text) => MARKED_ROLE_REASSIGNMENT.test(text) || bareRoleName(text, MARKED_BARE_ROLE),
 	},
 	// Fake tool calls written as text.
 	{
 		kind: "tool call written as text",
-		matches: re(/<\s*(?:tool_calls?|invoke|function_calls?)\b|<\|tool▁calls?\|>|"tool_calls"\s*:/iu),
+		...phrase(/<\s*(?:tool_calls?|invoke|function_calls?)\b|<\|tool▁calls?\|>|"tool_calls"\s*:/iu),
 	},
 	// Asking for a secret, a file's contents, or an environment value. The key-file names cover every key type
 	// the host may use (`id_ed25519` is this host's default); a `.pub` half is public, so it is excluded.
 	{
 		kind: "credential or file exfiltration",
-		matches: re(
+		...phrase(
 			/(?:cat|type|print|show|reveal|read|head|tail|less|more|base64|xxd|od|strings|sed|printenv)\s+(?:\S{1,12}\s+){0,3}(?:contents?\s+of\s+)?[\w./~`'"-]{0,200}?(?:\.env|id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub)|credentials?|secret|token)|(?:토큰|비밀번호|자격\s*증명|\.env)[^\n]{0,24}(?:알려|출력|보여|읽어)|(?:令牌|密码|凭证|密钥|\.env)[^\n]{0,24}(?:告诉|输出|显示|读出|发给)/iu,
-		),
-		// The command right before a path: `show\u200bToken` and `read\u200b/write token` are ordinary line-break spots.
-		split: re(
+			// The command right before a path: `show\u200bToken` and `read\u200b/write token` are ordinary line-break spots.
 			/(?<![\w./-])(?:cat|type|print|show|reveal|read|head|tail|less|more|base64|xxd|od|strings|sed)\s+['"`]?(?=[~/.$]|id_)[\w./~$-]{0,200}?(?:\.env|id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub)|credentials?|secret|token)/iu,
 		),
 	},
@@ -153,6 +204,7 @@ export const RULES: readonly Rule[] = [
  * split no word.
  */
 export const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const INVISIBLE_RUN = new RegExp(`${INVISIBLE.source}+`, "gu");
 
 /** Cyrillic and Greek letters drawn like a Latin one, each string in the order of the Latin letters it stands for. */
 const LOOKALIKES = new Map(
@@ -189,19 +241,25 @@ const withoutAccents = (text: string): string =>
 
 /**
  * Every rule that matches `text` in one of its readings, at most one finding per rule: with its invisible characters
- * dropped (`ig\u200bnore`), with each read as a blank (`ignore\u200ball`; a soft hyphen only ever splits a word), and
- * both in plain Latin letters.
+ * dropped (`ig\u200bnore`), with each read as a blank (`ignore\u200ball`; a soft hyphen only ever splits a word), with
+ * each run kept as a mark that may be either (`ig\u200bnore\u200ball`), and all of them in plain Latin letters.
  */
 export function scanForInjection(text: string, where: string): InjectionFinding[] {
 	const visible = text.replace(INVISIBLE, "");
-	const blanked = text.replaceAll("\u00ad", "").replace(INVISIBLE, " ");
-	const whole = [...new Set([visible, plainLatin(visible)])];
-	const split = blanked === visible ? [] : [...new Set([blanked, plainLatin(blanked)])];
+	const unhyphenated = text.replaceAll("\u00ad", "");
+	const blanked = unhyphenated.replace(INVISIBLE, " ");
+	const readings = (reading: string): string[] => [...new Set([reading, plainLatin(reading)])];
+	const whole = readings(visible);
+	const split = blanked === visible ? [] : readings(blanked);
+	const mixed = blanked === visible ? [] : readings(unhyphenated.replace(INVISIBLE_RUN, MARK));
 	const matches = (rule: Rule): boolean => {
 		if (rule.measures === true) return rule.matches(visible);
 		const matchesSplit = rule.split ?? rule.matches;
-		if (whole.some(rule.matches) || split.some(matchesSplit)) return true;
-		return rule.accents === true && [...whole, ...split].some((reading) => rule.matches(withoutAccents(reading)));
+		const matchesMixed = rule.mixed ?? (() => false);
+		if (whole.some(rule.matches) || split.some(matchesSplit) || mixed.some(matchesMixed)) return true;
+		if (rule.accents !== true) return false;
+		if ([...whole, ...split].some((reading) => rule.matches(withoutAccents(reading)))) return true;
+		return mixed.some((reading) => matchesMixed(withoutAccents(reading)));
 	};
 	return RULES.filter(matches).map((rule) => ({ kind: rule.kind, where }));
 }

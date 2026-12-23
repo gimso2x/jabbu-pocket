@@ -2,7 +2,7 @@
 // and the final marks a finished turn leaves.
 import type { RecentTool, TurnProgress } from "../core/mailbox";
 import { typicalNote } from "../store/turn-duration";
-import { type FenceMark, fenceCloses, fenceOpen, fenceSafeCut, findLinkSpans } from "./fence";
+import { type FenceBlock, fenceOpen, fenceSafeCut, fenceScanner, findLinkSpans, inFence } from "./fence";
 import { prevGraphemeBoundary } from "./grapheme";
 import { splitRowCells } from "./text-row";
 
@@ -79,36 +79,31 @@ export function chunkText(
 	if (text.length <= limit) return [text];
 	const maxRun = Math.max(16, Math.floor(limit / 4));
 	const emitFor = (len: number): number => (len <= maxRun ? len : 3);
+	const { lines, blocks: findBlocks } = fenceScanner(text);
+	const blocks = findBlocks();
 	let longest = 3;
-	for (const line of text.split("\n")) {
-		const open = fenceOpen(line);
-		if (open !== undefined) longest = Math.max(longest, emitFor(open.len));
-	}
+	for (const mark of [...lines.map(fenceOpen), ...blocks])
+		if (mark !== undefined) longest = Math.max(longest, emitFor(mark.len));
 	const budget = limit - FENCE_RESERVE - 2 * (longest - 3);
 	const chunks: string[] = [];
-	// Line-head fences track their full `closeLen` so only `>= closeLen` of the same char closes them, while chunk
-	// boundaries emit `emitLen` (`<= maxRun`, else 3). Mid-line ``` toggles a 3-backtick state (`lineHead: false`).
-	type FenceState = { char: "`" | "~"; closeLen: number; emitLen: number; lineHead: boolean };
-	let state: FenceState | undefined;
-	const scan = (chunk: string, from: FenceState | undefined): FenceState | undefined => {
-		let cur = from === undefined ? undefined : { ...from };
-		for (const line of chunk.split("\n")) {
-			if (cur?.lineHead) {
-				if (fenceCloses(line, { char: cur.char, len: cur.closeLen })) cur = undefined;
-				continue;
-			}
-			const opened = cur === undefined ? fenceOpen(line) : undefined;
-			if (opened !== undefined) {
-				cur = { char: opened.char, closeLen: opened.len, emitLen: emitFor(opened.len), lineHead: true };
-			} else if ((line.match(/```/g) ?? []).length % 2 === 1) {
-				cur = cur === undefined ? { char: "`", closeLen: 3, emitLen: 3, lineHead: false } : undefined;
-			}
+	// Blocks are found once in the whole text, so a chunk that starts inside one knows how that block closes. `passed`
+	// counts the blocks behind the current chunk.
+	let passed = 0;
+	const openAt = (pos: number): FenceBlock | undefined => {
+		for (let i = passed; i < blocks.length; i++) {
+			const block = blocks[i] as FenceBlock;
+			if (block.start >= pos) return undefined;
+			if (inFence(block, pos)) return block;
 		}
-		return cur;
+		return undefined;
 	};
+	// The mark a chunk boundary writes: the block's own length when it leaves room for text, else 3.
+	const mark = (block: FenceBlock): string => block.char.repeat(emitFor(block.len));
 	let rest = text;
 	while (rest.length > 0) {
 		const base = text.length - rest.length;
+		while ((blocks[passed]?.end ?? text.length) <= base && passed < blocks.length) passed++;
+		const reopened = openAt(base);
 		// A chunk too long once its fences are added is cut again, shorter by the overflow.
 		let [room, head, tail, out] = [budget, "", "", ""];
 		for (;;) {
@@ -117,7 +112,8 @@ export function chunkText(
 				if (head === "") head = String.fromCodePoint(rest.codePointAt(0) ?? 0);
 				tail = rest.slice(head.length);
 				out = head;
-				state = undefined;
+				// The block this cut lands in is given up: the chunks after it stay plain.
+				while ((blocks[passed]?.start ?? text.length) < base + head.length) passed++;
 				break;
 			}
 			[head, tail] = splitAt(rest, room, (cut) => {
@@ -126,28 +122,20 @@ export function chunkText(
 				const before = span[0] - base - (rest[span[0] - base - 1] === "\n" ? 1 : 0);
 				return before > 0 ? before : span[1] - base;
 			});
-			const next = scan(head, state === undefined ? undefined : { ...state, lineHead: true });
-			out = state !== undefined ? `${state.char.repeat(state.emitLen)}\n${head}` : head;
-			if (next !== undefined) out = `${out}\n${next.char.repeat(next.emitLen)}`;
-			if (out.length <= limit) {
-				state = next;
-				break;
-			}
+			const open = openAt(base + head.length);
+			out = reopened !== undefined ? `${mark(reopened)}\n${head}` : head;
+			if (open !== undefined) out = `${out}\n${mark(open)}`;
+			if (out.length <= limit) break;
 			room -= out.length - limit;
 		}
-		const atLineBreak = head.length === 0 || rest[head.length] === "\n" || rest[head.length - 1] === "\n";
 		chunks.push(out);
 		rest = tail;
-		// A cut just before the fence's own closing line: this chunk already ends with a closer, so that line is dropped
+		// A cut just before the block's own closing run: this chunk already ends with a closer, so that run is dropped
 		// instead of opening an empty block in the next chunk.
-		if (state?.lineHead && atLineBreak) {
-			const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*(?:(?:\r?\n)+|$)/.exec(rest);
-			const run = closer?.[1];
-			if (closer !== null && run !== undefined && run[0] === state.char && run.length >= state.closeLen) {
-				rest = rest.slice(closer[0].length);
-				state = undefined;
-			}
-		}
+		const at = text.length - rest.length;
+		const open = openAt(at);
+		if (open !== undefined && open.end > open.close && /^[ \t]*$/.test(text.slice(at, Math.max(at, open.close))))
+			rest = rest.slice(open.end - at).replace(/^[ \t]*(?:(?:\r?\n)+|$)/, "");
 	}
 	// A chunk of only whitespace is dropped (Discord refuses an empty message); a text of nothing else keeps its first.
 	const kept = chunks.filter((chunk) => chunk.trim() !== "");
@@ -288,8 +276,7 @@ const INLINE_SPAN =
 /** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences (a span inside another is dropped: the outer span keeps it whole). */
 export function inlineSpans(text: string): Array<readonly [number, number]> {
 	const spans: Array<readonly [number, number]> = [];
-	let fence: FenceMark | undefined;
-	let [offset, from] = [0, 0];
+	let from = 0;
 	const flush = (to: number): void => {
 		if (to <= from) return;
 		const segment = text.slice(from, to);
@@ -304,16 +291,11 @@ export function inlineSpans(text: string): Array<readonly [number, number]> {
 			spans.push(span);
 		}
 	};
-	for (const line of text.split("\n")) {
-		if (fence === undefined) {
-			fence = fenceOpen(line);
-			if (fence !== undefined) flush(offset);
-		} else if (fenceCloses(line, fence)) {
-			fence = undefined;
-			from = offset + line.length + 1;
-		}
-		offset += line.length + 1;
+	for (const block of fenceScanner(text).blocks()) {
+		if (block.line === block.lastLine) continue;
+		flush(block.start);
+		from = block.end;
 	}
-	if (fence === undefined) flush(text.length);
+	flush(text.length);
 	return spans;
 }

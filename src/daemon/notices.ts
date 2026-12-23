@@ -75,6 +75,8 @@ export function formatPendingDispatchNotice(
 
 /** `⚠️ 이전 세션을 잇지 못하고…`: the thread's child opened another session than the one to resume (file names only). */
 export function formatSessionMismatchNotice(info: SessionMismatchInfo): string {
+	if (info.lost === true)
+		return "⚠️ 이전 세션을 잃어 새 세션으로 열었습니다. 앞 대화 맥락이 일부 빠질 수 있고, 앞 세션에서 하던 작업은 일부가 이미 실행됐을 수 있습니다.";
 	return `⚠️ 이전 세션을 잇지 못하고 다른 세션으로 열었습니다. 앞 대화 맥락이 없을 수 있습니다. (기대 ${basename(info.expected)} · 실제 ${basename(info.actual)})`;
 }
 

@@ -382,7 +382,7 @@ describe("chat-commands", () => {
 			expect(await send("/resume-jabbu 1111")).toContain("[turn failed]");
 			const origin = store.getOrigin(ORIGIN);
 			expect(origin?.sessionFile).toBeNull();
-			expect(origin?.epoch).toBe(epochBefore + 2);
+			expect(origin?.epoch).toBe(epochBefore);
 			driverOptions = {};
 			await router.route(msg("이어서 해줘"));
 			const session = sessionStore.sessions.get(sessionDirFor(sessionsRoot, ORIGIN, 1));
