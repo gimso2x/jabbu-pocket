@@ -43,14 +43,20 @@ export function asResponse(frame: Record<string, unknown>): Response | undefined
 	};
 }
 
+/** The reason of a `prompt_result` error, sent as a string or `{message}`; `status` when it names none. */
+function errorReason(error: unknown, status: string): string {
+	const message = isRecord(error) ? error.message : error;
+	return typeof message === "string" && message.trim() !== "" ? message : status;
+}
+
 /** A prompt_result frame as the turn's end; a status omp did not send (or sent as anything else) ends it as an error. */
 export function promptResultOf(frame: Record<string, unknown>): PromptResultFrame {
 	const id = typeof frame.id === "string" ? { id: frame.id } : {};
 	if (frame.status === "completed" || frame.status === "aborted" || frame.status === "error") {
 		const err =
-			isRecord(frame.error) && typeof frame.error.message === "string"
-				? { error: { message: frame.error.message } }
-				: {};
+			frame.error === undefined || frame.error === null
+				? {}
+				: { error: { message: errorReason(frame.error, frame.status) } };
 		const settled = typeof frame.sessionSettled === "boolean" ? { sessionSettled: frame.sessionSettled } : {};
 		return { ...frame, ...id, status: frame.status, ...err, ...settled };
 	}
