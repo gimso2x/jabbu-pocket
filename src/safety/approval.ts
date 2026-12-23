@@ -10,7 +10,9 @@ import {
 } from "../channel/port";
 import type { ChannelRegistry } from "../channel/registry";
 import { cutCodePointSafe } from "../channel/text";
+import { isCommandText, shownAnswer, splitOwnerText, withFiles } from "../core/normalize";
 import { type ChatPlatform, parseChatOrigin, platformOfConversationId } from "../core/origin-key";
+import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
 import { indexSecretValue, redact } from "../redact";
 import type { CardAnswerStore } from "../store/card-answers";
@@ -25,6 +27,7 @@ import {
 	type CardReplyResult,
 	type ChoiceCard,
 	type ChoiceCardHandle,
+	type ChoiceEvent,
 	type ChoicePending,
 	type ChoiceResult,
 	type ChoiceSource,
@@ -166,6 +169,8 @@ export interface ApprovalInput {
 	originThreadRef?: string | undefined;
 	/** The card's sections as shown (redacted, cut); the dashboard reads them back. Only filled fields are stored. */
 	detail?: ApprovalDetail | undefined;
+	/** Which card this is, kept next to the sections (`detail_json`): the sweep rewrites the two differently. */
+	kind?: "approval" | "choice" | undefined;
 	/** Card and asking-thread permalinks; absent when the platform has none or the lookup failed. */
 	cardUrl?: string | undefined;
 	originUrl?: string | undefined;
@@ -186,6 +191,8 @@ export interface ExpiredApproval {
 	summary: string;
 	originThreadRef: string | null;
 	mirrorRef: string | null;
+	/** The recorded {@link ApprovalInput.kind}; absent on a row written before it was recorded. */
+	kind?: string | null;
 }
 
 export interface ApprovalStore extends CardAnswerStore {
@@ -265,12 +272,17 @@ function matchesTurnOp(entryOpRef: string | undefined, opRef: string | undefined
 
 /** Choice-card ledger rows expire this long after the card deadline so approval sweepers never race them. */
 const CHOICE_LEDGER_GRACE_MS = 60_000;
-/** First characters of every choice card body (choice.ts): how a ledger row tells a choice card from an approval. */
+/** First characters of every choice card body (choice.ts): how a ledger row without a kind tells a choice card. */
 const CHOICE_HEADS = ["❓", "🔒"];
 /** A free text held for the `input` dialog behind an "Other" row is used within this long, else dropped. */
 const HELD_INPUT_TTL_MS = 60_000;
 /** At most 75 characters per button label. */
 const BUTTON_LABEL_LIMIT = 75;
+
+/** The owner's text as a card input; `files` only when some came with it. */
+function textEvent(text: string, files: readonly string[] = []): ChoiceEvent {
+	return files.length === 0 ? { kind: "text", text } : { kind: "text", text, files };
+}
 
 /** One short line of the owner's reply for the settled card. */
 function replyLine(text: string): string {
@@ -525,6 +537,7 @@ export class ApprovalBroker {
 				createdAt: now,
 				expiresAt: now + timeoutMs,
 				detail: sections,
+				kind: "approval",
 				cardUrl,
 				originUrl,
 				...(origin === undefined
@@ -625,7 +638,7 @@ export class ApprovalBroker {
 				? ABORTED_TEXT
 				: typeof result === "string"
 					? FINAL_TEXT[buttonsAttached ? result : "timeout"]
-					: `💬 답장으로 처리됨: ${replyLine(result.replied)}`;
+					: `💬 답장으로 처리됨: ${replyLine(shownAnswer(result.replied))}`;
 		// The buttons give way to the result line; title and fields stay so the card still says what was decided.
 		const resultLine = `${outcomeText} · ${this.#deadline.format(this.#clock.now())}`;
 		// A timed-out request from a thread offers one `다시 요청` (the daemon asks that thread again); no other outcome does.
@@ -710,30 +723,40 @@ export class ApprovalBroker {
 				summary: cutCodePointSafe(body, SUMMARY_LIMIT),
 				createdAt: now,
 				expiresAt: now + timeoutMs + CHOICE_LEDGER_GRACE_MS,
+				kind: "choice",
 				originKey: origin.originKey,
 				...(origin.threadTs === undefined ? {} : { originThreadRef: `${origin.channel}:${origin.threadTs}` }),
 			});
 		} catch (error) {
 			log.warn("choice_record_failed", { channel, ts, error: String(error) });
 		}
-		const queue: Array<{ result: ChoiceResult; source?: ChoiceSource | undefined }> = [];
+		const warn = (p: Promise<unknown>, ev: string) =>
+			p.catch((error) => log.warn(ev, { channel, ts, error: String(error) }));
+		const queue: Array<{ result: ChoiceResult; source?: ChoiceSource | undefined; dropped: number }> = [];
 		let wake: (() => void) | undefined;
 		let ended: ChoiceResult | undefined;
 		let closed = false;
 		let hinted = false;
 		/** The latest card-thread reply the card read: the ledger's `reply_ts`, so its backfill replay is a duplicate. */
 		let replyTs: string | undefined;
-		const enqueue = (result: ChoiceResult, source?: ChoiceSource): void => {
-			queue.push({ result, source });
+		const enqueue = (result: ChoiceResult, source?: ChoiceSource, dropped = 0): void => {
+			queue.push({ result, source, dropped });
 			wake?.();
+		};
+		/** Tells the owner, once an answer is read (or a card reply refused), that its files went nowhere. */
+		const tellDropped = (count: number): void => {
+			if (count === 0) return;
+			const text = `📎 카드 답장에 붙은 첨부 ${count}개는 받지 않았습니다. 필요하면 대화에 따로 올려 주세요`;
+			void warn(port.post(target, { text }), "choice_files_notice_failed");
 		};
 		const end = (result: { kind: "timeout" } | { kind: "cancelled" }): void => {
 			if (ended !== undefined || closed) return;
 			ended = result;
 			enqueue(result);
 		};
-		// A `noAutoPick` card must end before omp's own timer picks the defaults: the time the post took comes out.
-		const held = origin.noAutoPick === true ? this.#clock.now() - posting : 0;
+		// A card with omp's deadline must end before omp's own timer, which picks the defaults and drops the answers given
+		// so far: the time the post took comes out.
+		const held = origin.noAutoPick === true || card.timeoutMs !== undefined ? this.#clock.now() - posting : 0;
 		const timer = this.#timers.set(() => end({ kind: "timeout" }), Math.max(timeoutMs - held, 0));
 		const onAbort = () => end({ kind: "cancelled" });
 		signal?.addEventListener("abort", onAbort, { once: true });
@@ -749,7 +772,13 @@ export class ApprovalBroker {
 			end,
 			push: (event, source) => {
 				if (closed || ended !== undefined) return false;
-				if (event.kind === "text" && card.acceptsText?.(event.text) === false) {
+				if (event.kind === "choice") {
+					enqueue(event, source);
+					return true;
+				}
+				const { text, files = [] } = event;
+				const dropped = card.takesFiles?.(text) === true ? 0 : files.length;
+				if ((dropped > 0 && text.trim() === "") || card.acceptsText?.(text, files.length > 0) === false) {
 					if (card.rejectHint !== undefined && !hinted) {
 						hinted = true;
 						body = `${body}\n${card.rejectHint}`;
@@ -758,10 +787,12 @@ export class ApprovalBroker {
 						});
 					}
 					log.info("choice_text_refused", { channel, ts });
+					// A refused card reply is ignored, files and all; a conversation message goes its normal way with them.
+					if (source?.replyTs !== undefined) tellDropped(files.length);
 					source?.onRead?.(false);
 					return false;
 				}
-				enqueue(event, source);
+				enqueue(dropped > 0 ? { kind: "text", text } : event, source, dropped);
 				return true;
 			},
 			isOpen: () => !closed && ended === undefined,
@@ -786,18 +817,17 @@ export class ApprovalBroker {
 		}
 		log.info("choice_requested", { channel, ts, origin: origin.originKey, buttons: card.buttons.length });
 		if (signal?.aborted) onAbort();
-		const warn = (p: Promise<unknown>, ev: string) =>
-			p.catch((error) => log.warn(ev, { channel, ts, error: String(error) }));
 		return {
 			next: async () => {
 				for (;;) {
 					const head = queue.shift();
 					if (head !== undefined) {
-						const { result, source } = head;
+						const { result, source, dropped } = head;
 						// A terminal result stays readable: every later read returns it too.
 						if (result.kind === "timeout" || result.kind === "cancelled") queue.unshift(head);
 						if (source?.replyTs !== undefined) replyTs = source.replyTs;
 						source?.onRead?.(true);
+						tellDropped(dropped);
 						return result;
 					}
 					const arrived = Promise.withResolvers<void>();
@@ -1093,8 +1123,11 @@ export class ApprovalBroker {
 			(choice) => choice.originKey === originKey && choice.isOpen() && matchesTurnOp(choice.opRef, opRef),
 		);
 		const only = open.length === 1 ? open[0] : undefined;
+		const { typed, files } = splitOwnerText(text);
+		// Only what the owner typed or attached can answer: a bare forward goes its normal way.
+		if (typed.trim() === "" && files.length === 0 && text.trim() !== "") return Promise.resolve(false);
 		const read = Promise.withResolvers<boolean>();
-		return only?.push({ kind: "text", text }, { onRead: read.resolve }) === true
+		return only?.push(textEvent(typed, files), { onRead: read.resolve }) === true
 			? read.promise
 			: Promise.resolve(false);
 	}
@@ -1154,11 +1187,15 @@ export class ApprovalBroker {
 	 * dropped as a `duplicate` (the card itself stays unsettled: past deadline). `undefined`: not a card this ledger knows (or nowhere to route a late reply).
 	 * An `injected` message (`jabbu-pocket inject`, which anyone with the socket can send) never answers a card: in the thread
 	 * of a real choice card or of any approval row (pending or settled) it is `injected_rejected`, the card untouched.
+	 * A chat command (`!stop`) never answers a card either: it goes to the asking conversation, and the card closes only
+	 * if that command closes it.
 	 */
 	handleCardReply(reply: {
 		approvalId: string;
 		ts: string;
 		text: string;
+		/** Notes of the files sent with the reply; `"unfetched"`: there are some, and nothing was downloaded yet. */
+		files?: readonly string[] | "unfetched" | undefined;
 		injected?: boolean | undefined;
 	}): CardReplyResult | undefined {
 		const { store, log } = this.#options;
@@ -1171,10 +1208,19 @@ export class ApprovalBroker {
 			log.warn("inject_card_reply_refused", { id: reply.approvalId, ts: reply.ts });
 			return { kind: "injected_rejected" };
 		}
+		const row = store.getApproval(reply.approvalId);
+		// A backfill replay of a reply the card took: consumed already.
+		if (row?.replyTs === reply.ts || this.#answers.store.hasCardAnswer(reply.approvalId, reply.ts))
+			return { kind: "duplicate" };
+		if (isCommandText(reply.text)) return this.#routeCommand(reply, row);
 		// An open choice card takes every reply in its thread as one more answer (an `ask` card may need several).
 		const choice = this.#choices.get(reply.approvalId);
 		if (choice?.replies.has(reply.ts)) return { kind: "duplicate" };
-		if (choice?.push({ kind: "text", text: reply.text }, { replyTs: reply.ts })) {
+		if (reply.files === "unfetched")
+			return choice === undefined && row?.originKey == null && !this.#pending.has(reply.approvalId)
+				? undefined
+				: { kind: "needs_files" };
+		if (choice?.push(textEvent(reply.text, reply.files), { replyTs: reply.ts })) {
 			choice.replies.add(reply.ts);
 			recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
 			log.info("choice_reply", { id: reply.approvalId, ts: reply.ts });
@@ -1182,11 +1228,7 @@ export class ApprovalBroker {
 		}
 		// An open card that refused the text stays open: the reply is ignored, never settled as the card's answer.
 		if (choice?.isOpen()) return { kind: "duplicate" };
-		const row = store.getApproval(reply.approvalId);
 		if (row === undefined) return undefined;
-		// A backfill replay of the reply that settled the card: consumed already.
-		if (row.replyTs === reply.ts || this.#answers.store.hasCardAnswer(reply.approvalId, reply.ts))
-			return { kind: "duplicate" };
 		const pending = this.#pending.get(reply.approvalId);
 		// No live waiter means no turn is left to answer: the asking turn died with a restart and the boot sweep has
 		// not expired the row yet. Settling here would record `replied` for a request that never runs, and the sweep
@@ -1194,14 +1236,33 @@ export class ApprovalBroker {
 		// expires the row and rewrites the card. A card withdrawn at a restart cut is the same: its turn is about to die.
 		const waiting = pending !== undefined && !pending.isSettled() && !this.#cut.has(reply.approvalId);
 		if (row.status === "pending" && waiting) {
-			if (!store.replyApproval(reply.approvalId, reply.ts, reply.text, this.#clock.now()))
+			const answer = withFiles(reply.text, reply.files);
+			if (!store.replyApproval(reply.approvalId, reply.ts, answer, this.#clock.now()))
 				return row.originKey === null ? undefined : { kind: "route", originKey: row.originKey };
 			recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
 			log.info("approval_reply", { id: reply.approvalId, ts: reply.ts });
-			pending.settle({ replied: reply.text });
+			pending.settle({ replied: answer });
 			return { kind: "settled" };
 		}
 		return row.originKey === null ? undefined : { kind: "route", originKey: row.originKey };
+	}
+
+	/** Where a command written on the card `approvalId` runs: the conversation and thread that asked. */
+	#routeCommand(
+		{
+			approvalId,
+			text,
+			files,
+		}: { approvalId: string; text: string; files?: readonly string[] | "unfetched" | undefined },
+		row: ReturnType<ApprovalStore["getApproval"]>,
+	): CardReplyResult | undefined {
+		// A card whose ledger write failed is still known while it is open.
+		const originKey =
+			row?.originKey ?? this.#choices.get(approvalId)?.originKey ?? this.#pending.get(approvalId)?.originKey;
+		if (originKey === undefined) return undefined;
+		// Of the commands only a follow-up carries files.
+		if (files === "unfetched" && parseCommand(text)?.kind === "followup") return { kind: "needs_files" };
+		return { kind: "route", originKey, threadRef: row?.originThreadRef ?? undefined };
 	}
 
 	/**
@@ -1215,9 +1276,9 @@ export class ApprovalBroker {
 		await this.#failedExpiry.retry((ref, message) => editCardRef(portFor, log, ref, message), log);
 		const expired = store.expirePendingApprovals(this.#clock.now(), due);
 		for (const row of expired) {
-			// A choice card's ledger summary is its own body, which always opens with its ❓/🔒 head (`choose`);
-			// an approval's summary is the request text under the separate 🔐 header.
-			const choice = CHOICE_HEADS.some((head) => row.summary.startsWith(head));
+			// An older row has no kind: a choice card's summary is its own body, which always opens with its ❓/🔒 head.
+			const choice =
+				row.kind == null ? CHOICE_HEADS.some((head) => row.summary.startsWith(head)) : row.kind === "choice";
 			const reason = due
 				? choice
 					? "⌛ 시간 초과로 만료됨"

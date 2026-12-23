@@ -207,7 +207,7 @@ export function answerDialogsFor(
 					...(opRef === undefined ? {} : { opRef }),
 					noAutoPick,
 				},
-				noAutoPick ? common.withElapsed(request, performance.now() - asked) : request,
+				common.withElapsed(request, performance.now() - asked),
 				signal,
 			);
 			if (!noAutoPick) return answered;

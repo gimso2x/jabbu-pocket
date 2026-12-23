@@ -686,11 +686,11 @@ describe("choice", () => {
 		test("ask multi: a partly-valid reply keeps the valid picks and puts only the rest into customInput", async () => {
 			const questions = [q(1, "무엇을 알릴까?", ["discord", "mail", "sms"], { multi: true })];
 			h.ask("p1", questions);
-			expect(await h.answerAfter(1, "1, 9")).toBe(true);
-			await h.expectReply("p1", { answers: [{ id: "q1", selectedOptions: ["discord"], customInput: "9" }] });
+			expect(await h.answerAfter(1, "1, 푸시")).toBe(true);
+			await h.expectReply("p1", { answers: [{ id: "q1", selectedOptions: ["discord"], customInput: "푸시" }] });
 			h.ask("p2", questions);
-			expect(await h.answerAfter(2, "9, 10")).toBe(true);
-			await h.expectReply("p2", { answers: [{ id: "q1", selectedOptions: [], customInput: "9, 10" }] });
+			expect(await h.answerAfter(2, "푸시, 전화")).toBe(true);
+			await h.expectReply("p2", { answers: [{ id: "q1", selectedOptions: [], customInput: "푸시, 전화" }] });
 		});
 
 		test("ask: a question with zero options is cancelled at once, without a card", async () => {

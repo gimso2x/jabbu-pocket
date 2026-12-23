@@ -14,6 +14,7 @@ export function downloadDiscordAttachment(args: {
 	destPath: string;
 	maxBytes: number;
 	requireImageMagic?: boolean | undefined;
+	allowHtml?: boolean | undefined;
 	fetchImpl?: typeof fetch | undefined;
 	retries?: number | undefined;
 	retryDelayMs?: number | undefined;

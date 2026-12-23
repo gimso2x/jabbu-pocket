@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, writeSync } from "node:fs";
 import type { Logger } from "../log";
+import { redact } from "../redact";
 import type { HostToolDef } from "../safety/host-tools";
+import { promptCli } from "../safety/prompt";
 import { formatLocal } from "../time";
 import {
 	type CursorStore,
@@ -66,7 +68,7 @@ function writable(deps: OnboardingToolDeps): { state: OnboardingState; raw: stri
 	const read = readState(deps.store, () => deps.log.warn("onboarding_state_unreadable", { origin: deps.originKey }));
 	if (!read.ok) {
 		throw new OnboardingError(
-			`온보딩 상태를 읽을 수 없어 바꾸지 않는다(${ONBOARDING_CURSOR} cursor가 깨짐): jabbu-pocket onboarding --reset으로만 복구한다`,
+			`온보딩 상태를 읽을 수 없어 바꾸지 않는다(${ONBOARDING_CURSOR} cursor가 깨짐): \`${promptCli()} onboarding --reset\`으로만 복구한다`,
 		);
 	}
 	return { state: read.state, raw };
@@ -191,7 +193,7 @@ function start(deps: OnboardingToolDeps, params: Record<string, unknown>): strin
 			phase: "running",
 			tools: {},
 			startedAt: deps.now(),
-			...(reopenedBy === undefined ? {} : { reopenedBy }),
+			...(reopenedBy === undefined ? {} : { reopenedBy: redact(reopenedBy) }),
 		},
 		raw,
 	);
@@ -205,7 +207,7 @@ function consent(deps: OnboardingToolDeps, params: Record<string, unknown>): str
 	if (reply !== "yes" && reply !== "no") throw new OnboardingError('reply must be "yes" or "no"');
 	const { message, evidenceAt } = requireOwnerWords(deps, state, params);
 	const { forced: _forced, ...kept } = state;
-	const recorded: OnboardingConsent = { answer: reply, message, at: deps.now() };
+	const recorded: OnboardingConsent = { answer: reply, message: redact(message), at: deps.now() };
 	const next = withEvidence(
 		reply === "no" ? { ...kept, phase: "done", consent: recorded } : { ...kept, consent: recorded },
 		deps.originKey,
@@ -236,7 +238,10 @@ function tool(deps: OnboardingToolDeps, params: Record<string, unknown>): string
 	writeChecked(
 		deps,
 		withEvidence(
-			{ ...state, tools: { ...state.tools, [name]: { answer: reply, reads, message } } },
+			{
+				...state,
+				tools: { ...state.tools, [name]: { answer: reply, reads: redact(reads), message: redact(message) } },
+			},
 			deps.originKey,
 			evidenceAt,
 		),
@@ -289,9 +294,11 @@ function finish(deps: OnboardingToolDeps, params: Record<string, unknown>): stri
 	const day = formatLocal(deps.now(), deps.timezone).slice(0, 10);
 	// Re-check before the append: a concurrent finish must not append the summary twice.
 	assertFresh(deps, raw);
-	appendNotes(deps.notesPath, `\n## 온보딩 요약 (${day})\n${text}\n`);
+	// owner.md goes into later prompts: nothing secret-shaped is stored (the length limit judged the given text).
+	const summary = redact(text);
+	appendNotes(deps.notesPath, `\n## 온보딩 요약 (${day})\n${summary}\n`);
 	const { forced: _forced, ...kept } = state;
-	writeChecked(deps, { ...kept, phase: "done", summary: text }, raw);
+	writeChecked(deps, { ...kept, phase: "done", summary }, raw);
 	return "온보딩을 끝냈고 요약을 관찰지에 덧붙였다";
 }
 

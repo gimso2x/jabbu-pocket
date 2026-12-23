@@ -207,7 +207,7 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
   bash -lc 'cd ~/opt/jabbu && bun src/main.ts drain --wait --timeout 60 && systemctl --user restart jabbu'
 ```
 
-- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사를 하지 않습니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
+- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사를 하지 않습니다. 줄 서 있던 모니터 실행(cron `command` 포함)은 남겨 두었다가 재시작 뒤 한 번 돌고, 🔄 새로고침 버튼은 재시작 중이라고 답합니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
 - 진행 중 턴·실행 중 호스트 도구(승인 대기·업로드·dispatch)·대기 중 승인이 모두 0이면 `drain --wait`가 0으로 끝납니다. 시간 초과(기본 60분)면 drain을 풀고 1로 끝나므로 위 명령은 재시작하지 않습니다. SIGINT·SIGTERM·SIGHUP을 받아도 drain을 풀고 128+신호 번호로 끝납니다.
   - `drain --cancel`로 풀면 쌓인 pending 메시지를 바로 처리합니다. drain 중에는 멈춘 대기 메시지 재시도 스윕도 쉬어, 일부러 붙잡아 둔 메시지가 자가보고로 잘못 알려지지 않습니다.
   - drain 중 `작업: …` 레인 요청은 시작하지 않고 '재시작이 끝난 뒤 같은 메시지를 다시 보내 주세요'로 답하며, `jabbu-pocket status`·`!status`에 `재시작 대기(drain) 중 · 진행 턴 N · 호스트 도구 N · 승인 대기 N`이 보입니다.
@@ -259,6 +259,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
   - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `agyAccounts`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `council`, `presets`, 그리고
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`·`channels.discord.idleThreadArchive`(보관은 다음 점검부터).
   - `dispatchHosts`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
+  - `presets`에서 대화가 쓰는 프리셋(채널에서 물려받은 것 포함)의 `ompProfile`·`ompConfigOverlay` 경로가 바뀌거나 프리셋이 없어지면 그 대화의 omp 자식을 새로 띄웁니다. 도는 턴은 끊지 않고 끝난 뒤에 바꿉니다. 다른 대화의 자식은 그대로이고, 같은 경로의 overlay 내용만 고친 것은 알아채지 못합니다.
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
   - 키: `channels`(위 네 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `standbyOmp`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.
   - `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
@@ -271,8 +272,10 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 
 - 워터마크(`dc:<채널 ID>` 키, 공용 키·값 테이블 `slack_cursors`: 옛 이름 그대로)가 없는 처음 패스는 최대 24시간(`BOOTSTRAP_LOOKBACK_MS`, `src/channel/backfill.ts`)까지만 거슬러 올라갑니다. 페이지당 100건(`PAGE_LIMIT`, `src/discord/backfill.ts`), 패스당 최대 10페이지(`MAX_PAGES`)입니다.
 - 워터마크는 처리가 끝난 최신 메시지 ID로 전진합니다. 페이지 한도에 걸리면 멈춘 지점의 워터마크가 남아 다음 패스가 그 뒤부터 읽고, 살아있는 트래픽은 워터마크를 올리지 않습니다.
-- 중복은 `inbound`의 `<채널>:<메시지 ID>` UNIQUE가 막아 백필과 실시간이 겹쳐도 한 번만 처리됩니다. 새로 기록된 메시지(스레드를 연 피어 봇 글 포함)가 있으면 그 방에 `⏬ 봇이 응답하지 못한 동안 도착한 메시지 N건을 처리합니다`를 한 번 올립니다.
+- 중복은 `inbound`의 `<채널>:<메시지 ID>` UNIQUE가 막아 백필과 실시간이 겹쳐도 한 번만 처리됩니다. 새로 기록된 메시지(스레드를 연 피어 봇 글 포함)가 있으면 그 방에 `⏬ 봇이 응답하지 못한 동안 도착한 메시지 N건을 처리합니다`를 한 번 올립니다. 이미 있던 스레드에서 복구한 글에는 이 안내가 없고 답만 그 스레드에 옵니다.
 - 메시지별로 일시적이지 않은 오류가 3번 쌓이면(`MAX_MESSAGE_ATTEMPTS`, 3번째 실패에 넘김) dead-letter로 넘깁니다. 시도 횟수는 `bfa:dc:<채널 ID>:<메시지 ID>` 커서로 저장돼 재시작 뒤에도 이어지며 로그는 `backfill_dead_letter`입니다. ledger의 busy·locked·full·io 오류는 예산을 쓰지 않습니다.
+- Discord 요청 제한(429)이나 일시 오류로 읽기가 멈추면 재시작 없이 스스로 다시 읽습니다. 429는 Discord가 알려 준 시간 뒤에 멈춘 채널과 남은 채널을 이어 읽고, 그 밖의 오류는 못 읽은 채널만 5초부터 두 배씩 최대 5분 간격으로 다시 읽습니다.
+- 실시간으로 받아 처리하지 않기로 한 글(봇을 부르지 않은 글, 모르는 스레드의 글, 상한에 걸린 피어 글, 열린 카드가 거절한 답장)은 `bfs:dc:<채널 ID>:<메시지 ID>` 키로 표시해 두고 백필이 다시 실행하지 않습니다. 표시는 워터마크가 지나가면 지웁니다(워터마크가 없으면 하루 뒤).
 - 읽을 수 없는 채널(Unknown Channel·Missing Access)은 격리 시각을 장부(`bfq:dc:<채널 ID>` 키)에 남겨 재시작 뒤에도 건너뛰고 하루 한 번(`QUARANTINE_RETRY_MS`, 24시간)만 다시 읽습니다(로그 `backfill_quarantined`).
 - 놓친 메시지는 살아있는 메시지와 같은 경로(steer/큐)로 들어가 자기 대화방에서 처리·답하고 같은 방의 여러 건은 한 턴에 모입니다. 평시 한 줄 로그는 `discord_backfill …`입니다.
 
