@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { codeRollbackMode, defaultHomeDir, loadConfig } from "../config";
 import { runDoctor } from "../daemon/doctor";
 import { callDaemon } from "../daemon/ipc";
+import { escapeControl } from "../escape-control";
 import { pidAlive } from "../lock";
 import {
 	type ApplyDeps,
@@ -34,6 +35,7 @@ import { noUserSessionHint } from "../ops/user-session";
 import { processStartedAt } from "../proc-start";
 import { checkBackupMigrates, revalidateBackup } from "./check-backup-migrates";
 import { DrainSignalGuard, socketDrainCall, waitForDrain } from "./drain";
+import { loadConfigIfPresent } from "./home-config";
 import { runProfileSync } from "./omp";
 import { APPLY_USAGE } from "./usage";
 
@@ -89,7 +91,9 @@ export async function applyCommand(
 	// Refused before anything is written: the lock and the receipt would otherwise create the home (a stray empty
 	// `~/.jabbu` with only `logs/`) and the apply would end on a bare ENOENT.
 	if (!existsSync(join(homeDir, "config.json"))) {
-		process.stderr.write(`apply: home not initialized: ${homeDir} has no config.json (run jabbu-pocket init first)\n`);
+		process.stderr.write(
+			`apply: home not initialized: ${escapeControl(homeDir)} has no config.json (run jabbu-pocket init first)\n`,
+		);
 		return 1;
 	}
 
@@ -145,7 +149,9 @@ export async function applyCommand(
 		for (const step of receipt.steps)
 			process.stdout.write(`step ${step.name} ok=${step.ok} ms=${step.ms} ${step.detail}\n`);
 		if (receipt.report !== undefined) process.stdout.write(`report ok=${receipt.report.ok} ${receipt.report.detail}\n`);
-		process.stdout.write(`apply_done status=${receipt.status} exit=${exitCode} receipt=${receipt.receiptPath}\n`);
+		process.stdout.write(
+			`apply_done status=${receipt.status} exit=${exitCode} receipt=${escapeControl(receipt.receiptPath)}\n`,
+		);
 	}
 	return exitCode;
 }
@@ -172,7 +178,7 @@ export function peerApplyOptions(options: ApplyOptions, afterCodeRollback: boole
  * `ompProfile`, the profile sync. With `guard`, its drain and restart are reported to the signal handler.
  */
 export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?: DrainSignalGuard): ApplyDeps {
-	const config = existsSync(join(homeDir, "config.json")) ? loadConfig(homeDir) : undefined;
+	const config = loadConfigIfPresent(homeDir);
 	const socketPath = join(homeDir, "jabbu.sock");
 	return {
 		homeDir,
@@ -300,6 +306,6 @@ async function detach(input: {
 		if (hint !== undefined) process.stderr.write(`apply: ${hint}\n`);
 		return 1;
 	}
-	process.stdout.write(`apply_detached unit=${unit} receipt=${receiptPathFor(homeDir, stamp)}\n`);
+	process.stdout.write(`apply_detached unit=${unit} receipt=${escapeControl(receiptPathFor(homeDir, stamp))}\n`);
 	return 0;
 }

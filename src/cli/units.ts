@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { renderUnits } from "../ops/units-render";
 import { UNITS_USAGE } from "./usage";
@@ -65,6 +65,7 @@ export function unitsCommand(args: string[], env: Record<string, string | undefi
 	// An empty HOME is unset (as JABBU_HOME above): a relative one would put PATH entries and --out under the cwd.
 	const home = env.HOME || homedir();
 	if (CONTROL_CHARS.test(home)) return usage("HOME contains a control character; a unit file cannot carry it");
+	if (!isAbsolute(home)) return usage("HOME is a relative path; unit files need an absolute one");
 	// bun and the checkout land in ExecStart= like HOME in Environment=: a line break would split the directive.
 	for (const [label, value] of [
 		["bun", process.execPath],

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { callDaemonWhenUp } from "../daemon/ipc";
+import { escapeControl } from "../escape-control";
 import { IpcNoResponse } from "../ipc-errors";
 import { isRecord } from "../omp/type-guards";
 import { UPLOAD_USAGE } from "./usage";
@@ -28,7 +29,9 @@ export async function uploadCommand(args: string[], homeDir: string): Promise<nu
 		return 2;
 	}
 	if (!existsSync(join(homeDir, "config.json"))) {
-		process.stderr.write(`upload: ${homeDir} is not a jabbu home (no config.json); set JABBU_HOME to the bot's home\n`);
+		process.stderr.write(
+			`upload: ${escapeControl(homeDir)} is not a jabbu home (no config.json); set JABBU_HOME to the bot's home\n`,
+		);
 		return 1;
 	}
 	let response: unknown;

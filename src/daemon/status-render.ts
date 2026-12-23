@@ -4,6 +4,7 @@
 import { cutCodePointSafe } from "../channel/text";
 import { isThreadOrigin } from "../core/normalize";
 import { chatOriginKey, parseChatOrigin } from "../core/origin-key";
+import { escapeControl } from "../escape-control";
 import type { OmpState } from "../omp/driver";
 import type { ReadinessReport } from "../ops/functional-readiness";
 import { renderSloLines } from "../ops/slo-render";
@@ -109,7 +110,7 @@ export function renderContextLine(state: OmpState | "idle" | "unknown"): string 
 function renderConfigLine(report: StatusReport): string | undefined {
 	const parts: string[] = [];
 	if (report.configDigest !== undefined) parts.push(`적용 ${report.configDigest.slice(0, 12)}`);
-	if (report.configError !== undefined) parts.push(`리로드 오류 ${report.configError}`);
+	if (report.configError !== undefined) parts.push(`리로드 오류 ${escapeControl(report.configError)}`);
 	if (report.restartRequired !== undefined && report.restartRequired.length > 0)
 		parts.push(`재시작 필요 ${report.restartRequired.join(",")}`);
 	return parts.length === 0 ? undefined : `설정 ${parts.join(" · ")}`;
@@ -130,7 +131,9 @@ export function renderStatusText(report: StatusReport & { readiness?: ReadinessR
 	];
 	if (report.log !== undefined) {
 		const { path, sizeBytes, writable, rotated } = report.log;
-		lines.push(`로그 ${path} ${sizeBytes}바이트 · 회전 ${rotated}개 · ${writable ? "쓰기 가능" : "쓰기 불가"}`);
+		lines.push(
+			`로그 ${escapeControl(path)} ${sizeBytes}바이트 · 회전 ${rotated}개 · ${writable ? "쓰기 가능" : "쓰기 불가"}`,
+		);
 	}
 	if (report.detachedAdapters !== undefined) {
 		for (const adapter of report.detachedAdapters) {

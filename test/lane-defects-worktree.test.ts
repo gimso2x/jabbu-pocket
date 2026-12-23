@@ -103,7 +103,7 @@ describe("a lane never starts from another lane's worktree", () => {
 		expect(await resolveLaneRepo(clone)).toEqual({ ok: true, value: { repo: clone, baseBranch: "main", sub: "" } });
 	});
 
-	test("a repository whose name is not a lane worktree's costs one git call, as before", async () => {
+	test("a repository whose name is not a lane worktree's costs two git calls", async () => {
 		const repo = makeRepo(repos);
 		const calls: string[][] = [];
 		const counting: GitRunner = (args) => {

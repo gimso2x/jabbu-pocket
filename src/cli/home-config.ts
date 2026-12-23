@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type JabbuConfig, loadConfig } from "../config";
+import { escapeControl } from "../escape-control";
 
 /**
  * Config for the CLI levers (bundle cap, off-site target). A home without a config.json keeps the defaults —
@@ -8,20 +9,30 @@ import { type JabbuConfig, loadConfig } from "../config";
  * fails loudly, so a broken `maxBundleBytes` or `offsite` never silently reverts to "off".
  */
 export function loadConfigIfPresent(homeDir: string, options: { checkTokens?: boolean } = {}): JabbuConfig | undefined {
-	return existsSync(join(homeDir, "config.json")) ? loadConfig(homeDir, options) : undefined;
+	// The link itself counts: one that loops or points nowhere is a config that cannot be read, not a home without one.
+	return lstatSafe(join(homeDir, "config.json")) === undefined ? undefined : loadConfig(homeDir, options);
 }
 
 /** Verifies `homeDir` is a directory containing `jabbu.db`; writes a clear stderr line and returns false otherwise. */
 export function hasHomeDatabase(command: string, homeDir: string): boolean {
 	const dbPath = join(homeDir, "jabbu.db");
-	if (
-		statSync(homeDir, { throwIfNoEntry: false })?.isDirectory() !== true ||
-		lstatSync(dbPath, { throwIfNoEntry: false }) === undefined
-	) {
-		process.stderr.write(`${command}: no database at ${dbPath}\n`);
+	if (!leadsSomewhere(dbPath)) {
+		process.stderr.write(`${command}: no database at ${escapeControl(dbPath)}\n`);
 		return false;
 	}
 	return true;
+}
+
+/** False for a missing path and for a looping or dangling link; any other failure (an unsearchable home) throws. */
+function leadsSomewhere(path: string): boolean {
+	try {
+		return statSync(path, { throwIfNoEntry: false }) !== undefined;
+	} catch (error) {
+		// ENOTDIR: a home that is a file holds no database either.
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ELOOP" || code === "ENOTDIR") return false;
+		throw error;
+	}
 }
 
 /** `lstatSync` returning `undefined` on missing/inaccessible paths without throwing. */

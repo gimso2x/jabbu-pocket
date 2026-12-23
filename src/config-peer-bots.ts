@@ -1,6 +1,6 @@
 // `channels.discord.peerBots`: the peer bots this bot reviews with, and the wake command of each one that sleeps.
 
-import { asRecord, definedOnly, invalid, rejectUnknownKeys } from "./config-validate";
+import { asRecord, CONTROL_CHARS, definedOnly, invalid, rejectUnknownKeys } from "./config-validate";
 
 const SNOWFLAKE = /^[0-9]{17,20}$/;
 /** Longest wake command argv, and the longest single argument. */
@@ -36,7 +36,8 @@ export function parsePeerBots(configPath: string, value: unknown, ownerUserId: s
 			invalid(configPath, `${field}.userId`);
 		}
 		const { name, wakeCommand: wake } = peer;
-		if (typeof name !== "string" || name.length < 1 || name.length > 32) invalid(configPath, `${field}.name`);
+		if (typeof name !== "string" || name.trim() === "" || name.length > 32 || CONTROL_CHARS.test(name))
+			invalid(configPath, `${field}.name`);
 		const wakeCommand = wake === undefined ? undefined : parseWakeCommand(configPath, `${field}.wakeCommand`, wake);
 		rejectUnknownKeys(configPath, peer, field, ["userId", "name", "wakeCommand"]);
 		return { userId: peer.userId, name, ...definedOnly({ wakeCommand }) };

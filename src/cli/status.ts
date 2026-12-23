@@ -5,6 +5,7 @@ import { timezoneOfHome } from "../config";
 import { callDaemon, IpcBadReply } from "../daemon/ipc";
 import { staleDaemonDetail } from "../daemon/package-version";
 import { renderStatusText } from "../daemon/status-render";
+import { escapeControl } from "../escape-control";
 import { IpcNoResponse } from "../ipc-errors";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { readVersion } from "../ops/read-version";
@@ -62,7 +63,9 @@ export async function statusCommand(
 	if (!report) {
 		const dbPath = join(homeDir, "jabbu.db");
 		if (!existsSync(dbPath)) {
-			process.stderr.write(`status: no daemon at ${socketPath} and no database at ${dbPath}\n`);
+			process.stderr.write(
+				`status: no daemon at ${escapeControl(socketPath)} and no database at ${escapeControl(dbPath)}\n`,
+			);
 			// A home before its first boot can still be frozen: the freeze is a file, not a ledger row.
 			const { frozen } = frozenField(homeDir);
 			if (values.json === true) process.stdout.write(`${JSON.stringify({ frozen })}\n`);
@@ -79,7 +82,9 @@ export async function statusCommand(
 			config = loadConfigIfPresent(homeDir, { checkTokens: false });
 		} catch (error) {
 			// A broken config.json hides nothing the ledger can say; `doctor` names the same cause.
-			process.stderr.write(`status: config unreadable, version and gate settings unknown: ${String(error)}\n`);
+			process.stderr.write(
+				`status: config unreadable, version and gate settings unknown: ${escapeControl(String(error))}\n`,
+			);
 			config = undefined;
 		}
 		const ompVersion = config === undefined ? "unknown" : await readVersion([config.ompExecutable, "--version"]);

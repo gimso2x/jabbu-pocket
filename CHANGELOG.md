@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+> ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음. 다음 값은 이제 `config_invalid`로 거부되어 데몬이 뜨지 않습니다: 공백·제어문자가 든 `taskAutoLand.review.model`, provider나 id가 빈 `x/`·`/x` 꼴의 `taskAutoLand.review.model`, `provider/id` 꼴이 아닌 `agyAccounts.fallbackModel`, 제어문자가 있거나 공백뿐인 `channels.discord.peerBots[].name`·`displayName`, `null`로 적은 `morningBrief.cron`·`lanes.land.<repo>.mode`. `guildIds: []`(빈 목록)로 서버를 막아 두었다면 이제 열립니다.
+
 - 위임 전 위험 검사가 놓치던 표기: 펼치면 위험해지는 브레이스(`rm -rf {/var/lib/x,/tmp/y}`), `rm -rf $JABBU_HOME`, `${JABBU_HOME:-…}/secrets`, `builtin cd`·`X=1 cd`·줄 끝 `\`로 나뉜 `cd` 뒤의 `secrets/…`, `logs/../sec*`, 코드 스팬·HTML 태그로 쪼갠 명령, 값이 딸린 옵션이 낀 `systemctl`·`docker compose`를 이제 고위험으로 봅니다. 한 낱말이 너무 많이 펼쳐지면 새 규칙 `brace_expansion_limit`으로 막습니다.
 - 위임 승인 카드: 고위험 항목을 앞에 싣고, 카드에 못 실은 항목이 있으면 그 수와 규칙 이름을 요약에 적습니다. 전에는 6번째부터, 또는 글자 제한 뒤의 항목이 말없이 빠졌습니다.
 - 인젝션 경고: 낱말 사이에 보이지 않는 글자를 넣은 글(`ignore` + 제로폭 공백 + `all …`)과 전각·수학 글자나 키릴·그리스 닮은 글자로 쓴 글도 경고합니다. 악센트를 붙인 글자(`ígnore`)는 "이전 지시 무시" 꼴에서만 풀어 봅니다. 러시아어·그리스어 등 다른 언어 글과 한국어 판정은 그대로입니다.
@@ -13,6 +15,15 @@
 - 프롬프트가 알려 주는 jabbu CLI 명령이 bun이나 설치 폴더 경로에 공백·따옴표가 있어도 실행됩니다.
 - 원격 위임의 `~/…` 경로: `simple` 원격 실행이 `workDir`의 `~/`를 잘못 풀어 실패하던 것을 고쳤고, worker 시작의 직접 경로 확인도 `~/`를 원격 홈으로 풉니다. 문서의 "`~/…`는 글자 그대로"도 바로잡았습니다.
 - 문서: `jabbu_dispatch`의 `host: "auto"`는 레인 안내가 아니라 "알 수 없는 호스트" 오류라고 고쳐 적었습니다.
+- 설정 검사: 리뷰·대체 모델 id와 피어 봇 이름·`displayName`을 다른 칸과 같은 규칙으로 검사하고, `morningBrief.cron`·`lanes.land.<repo>.mode`의 `null`을 기본값으로 바꾸지 않고 거부합니다. 설정 오류의 필드 이름에 든 제어문자는 `\uXXXX`로 보입니다.
+- `channels.discord.guildIds: []`를 문서대로 제한 없음으로 읽습니다. 전에는 모든 서버 글을 버렸습니다.
+- `agent: "agy"`에서 `agy/`가 아닌 provider의 `model`은 `non_agy_model` 설정 경고를 냅니다(로그·`reload`·`doctor`).
+- `reload`: 최상위 `ompConfigOverlay`나 `botTokenFile`이 가리키는 파일이 없으면 성공이라 하지 않고 실패로 알린 뒤 지금 설정으로 계속 돕니다.
+- `omp sync --init`이 원본에서 지운 스킬의 `SKILL.md`를 `revisions/`에 남긴 뒤 프로필에서도 지웁니다.
+- `config.json`이 순환·끊긴 링크면 `gates`·`backup`·`gc`·`status`·`omp`가 설정 없는 홈이 아니라 설정 오류로 처리합니다.
+- `gc`·`backup`이 SQLite 파일이 아니거나 읽을 수 없는 `jabbu.db`를 `jabbu.db cannot be opened`로 알리고, 끊기거나 순환하는 `jabbu.db` 링크에서 `gc`가 거짓 성공하지 않습니다.
+- `units render`는 `HOME`이 상대경로면 종료 코드 2로 거부합니다.
+- 설정 경고·리로드 오류·상태의 키 이름과 `status`·`backup`·`gc` 등 CLI 진단의 홈 경로에 든 제어문자를 이스케이프해 출력 줄이 갈라지거나 위조되지 않습니다.
 - 작업 레인 카드·알림의 멘션 막기: 레인 모델이 쓴 제목·추천안·파일 이름·거부 발췌와 PR 추적의 외부 글이 Outcome 카드, 예약 카드, 오너 무응답 알림 등에서 실제 멘션이 되지 않습니다. 제목·파일 이름의 백틱이 카드의 코드 표시를 깨뜨리던 것도 고쳤습니다. 코어가 오너를 부르는 멘션은 그대로입니다.
 - 폐기 중에 온 `멈춰`: worktree를 지우는 사이에 `멈춰`가 오면 폐기가 오류로 끝나고 worktree 없는 레인이 멈춤으로 남았습니다. 이제 폐기가 끝날 때까지 `멈춰`·완료 주장·넘겨받기는 레인을 바꾸지 않습니다.
 - 오너가 쓴 `⚠️` 줄: 인용이 붙은 메시지에서 오너가 쓴 `⚠️ …` 줄을 버리고 남은 `계속`·`멈춰`만 명령으로 읽던 것을 고쳤습니다. 코어가 인용 바로 위에 붙인 주입 경고 한 줄만 뺍니다.

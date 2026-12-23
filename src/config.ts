@@ -40,6 +40,7 @@ import {
 	ConfigError,
 	type ConfigWarning,
 	checkLaneModels,
+	checkTopModel,
 	definedOnly,
 	gateTimeoutMs,
 	invalid,
@@ -296,10 +297,10 @@ export function isOffsiteDir(dir: string): boolean {
 	return collapsed !== "" && collapsed !== "~";
 }
 
-/** The review gate's `model`: a non-blank string; `cursor/` is a discovery provider the reviewer's isolation overlay disables, so its models cannot run there. */
+/** The review gate's `model`: the top-level `model` shape; `cursor/` is a discovery provider the reviewer's isolation overlay disables, so its models cannot run there. */
 function gateModelOf(configPath: string, model: unknown, field: string): string {
-	if (typeof model !== "string" || model.trim() === "" || model.trim().startsWith("cursor/"))
-		invalid(configPath, field);
+	if (typeof model !== "string" || model.startsWith("cursor/")) invalid(configPath, field);
+	checkTopModel(configPath, model, field);
 	return model;
 }
 
@@ -360,7 +361,7 @@ function parseChannels(
 	for (const key of SLACK_KEYS) {
 		if (root[key] !== undefined) slackRemoved(configPath, key === "slack" ? "channels.slack" : key);
 	}
-	const channels = recordAt(configPath, root.channels ?? {}, "channels");
+	const channels = recordAt(configPath, root.channels === undefined ? {} : root.channels, "channels");
 	for (const key of Object.keys(channels)) {
 		if (key === "slack") slackRemoved(configPath, "channels.slack");
 		if (key === "teams") {
@@ -456,7 +457,10 @@ function parseDiscordChannel(
 	const displayName = record.displayName;
 	if (
 		displayName !== undefined &&
-		(typeof displayName !== "string" || displayName.length < 1 || displayName.length > 32)
+		(typeof displayName !== "string" ||
+			displayName.trim() === "" ||
+			displayName.length > 32 ||
+			CONTROL_CHARS.test(displayName))
 	) {
 		invalid(configPath, "channels.discord.displayName");
 	}
@@ -466,7 +470,8 @@ function parseDiscordChannel(
 		botTokenFile,
 		applicationId,
 		...definedOnly({
-			guildIds,
+			// An empty list restricts nothing (docs/discord.md): the adapter reads only an absent one that way.
+			guildIds: guildIds?.length === 0 ? undefined : guildIds,
 			mentionFreeChannels,
 			inlineReplyChannels,
 			requireMention,
@@ -643,7 +648,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		raw = readFileSync(configPath, "utf8");
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ENOENT") throw new ConfigError("config_missing", configPath);
+		// Missing only when nothing is there: a dangling link is a config that cannot be read.
+		if (code === "ENOENT" && lstatSync(configPath, { throwIfNoEntry: false }) === undefined)
+			throw new ConfigError("config_missing", configPath);
 		throw new ConfigError("config_unreadable", configPath, code ?? "read failed");
 	}
 	let parsed: unknown;

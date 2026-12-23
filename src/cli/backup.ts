@@ -1,8 +1,10 @@
 import { parseArgs } from "node:util";
 import type { JabbuConfig } from "../config";
+import { escapeControl } from "../escape-control";
 import { type BackupResult, DEFAULT_KEEP, runBackup } from "../ops/backup";
 import { BackupError } from "../ops/backup-error";
 import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
+import { reportUnreadableDatabase } from "./db-error";
 import { loadConfigIfPresent } from "./home-config";
 
 /** Runs the off-site copy and prints its lines; 0 on success, 4 on any off-site failure. */
@@ -16,7 +18,7 @@ async function offsiteRun(config: JabbuConfig, homeDir: string, json: boolean): 
 		result = await runOffsite({ homeDir, target: config.offsite });
 	} catch (error) {
 		if (error instanceof OffsiteError) {
-			process.stderr.write(`offsite failed: ${error.message}\n`);
+			process.stderr.write(`offsite failed: ${escapeControl(error.message)}\n`);
 			return 4;
 		}
 		throw error;
@@ -28,11 +30,11 @@ async function offsiteRun(config: JabbuConfig, homeDir: string, json: boolean): 
 			process.stdout.write(`offsite ${file.status} file=${file.name} sha256=${file.sha256}\n`);
 		for (const name of result.removed) process.stdout.write(`offsite pruned file=${name}\n`);
 		process.stdout.write(
-			`offsite_done files=${result.files.length} removed=${result.removed.length} stamp=${result.stamp}\n`,
+			`offsite_done files=${result.files.length} removed=${result.removed.length} stamp=${escapeControl(result.stamp)}\n`,
 		);
 	}
 	if (result.retentionWarning !== undefined)
-		process.stderr.write(`offsite retention warning: ${result.retentionWarning}\n`);
+		process.stderr.write(`offsite retention warning: ${escapeControl(result.retentionWarning)}\n`);
 	return 0;
 }
 
@@ -65,21 +67,22 @@ export async function backupCommand(args: string[], homeDir: string): Promise<nu
 		result = runBackup({ homeDir, keep, ...(maxBundleBytes === undefined ? {} : { maxBundleBytes }) });
 	} catch (error) {
 		if (error instanceof BackupError) {
-			process.stderr.write(`backup failed: ${error.message}\n`);
+			process.stderr.write(`backup failed: ${escapeControl(error.message)}\n`);
 			return 1;
 		}
+		if (reportUnreadableDatabase(error, "backup")) return 1;
 		throw error;
 	}
-	for (const path of result.removed) process.stdout.write(`backup pruned path=${path}\n`);
+	for (const path of result.removed) process.stdout.write(`backup pruned path=${escapeControl(path)}\n`);
 	process.stdout.write(
-		`backup written file=${result.file} bytes=${result.bytes} sha256=${result.sha256} integrity=ok\n`,
+		`backup written file=${escapeControl(result.file)} bytes=${result.bytes} sha256=${result.sha256} integrity=ok\n`,
 	);
 	if (result.bundle !== undefined)
 		process.stdout.write(
-			`backup bundle file=${result.bundle} bytes=${result.bundleBytes} sha256=${result.bundleSha256}\n`,
+			`backup bundle file=${escapeControl(result.bundle)} bytes=${result.bundleBytes} sha256=${result.bundleSha256}\n`,
 		);
 	process.stdout.write(
-		`backup_done kept=${result.kept.length} removed=${result.removed.length} stamp=${result.stamp}\n`,
+		`backup_done kept=${result.kept.length} removed=${result.removed.length} stamp=${escapeControl(String(result.stamp))}\n`,
 	);
 	return config?.offsite === undefined ? 0 : offsiteRun(config, homeDir, false);
 }
