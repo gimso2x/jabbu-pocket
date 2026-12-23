@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { LanePrLand, PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
+import { redact } from "../redact";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
 import { checkoutOf, type LanderDeps, type LandHooks, statusOf } from "./land";
 import { workLanded } from "./land-outside";
@@ -263,6 +264,23 @@ export function mergeReadFailed(run: PrRun, warn: string): PrLandOutcome {
 			reason: `보류: 머지 단계에서 PR 상태를 ${MERGE_READ_FAILS_MAX}번 연속 확인하지 못했습니다: ${warn}`,
 		};
 	return { kind: "waiting", warn };
+}
+
+/**
+ * Why the remote refused the push of the lane branch, or `undefined` when it did not (the push could not run: the
+ * caller tries again). Only `non-fast-forward` and `fetch first` mean the remote branch is ahead; any other refusal
+ * (a hook, a repository rule, a missing permission) is told in the server's own words, masked and shortened.
+ */
+export function pushRefusal(pushed: ProcResult): string | undefined {
+	const text = redact(`${pushed.stderr}\n${pushed.stdout}`);
+	const status = /^\s*!\s*\[(?:remote )?rejected\].*?(?:\(([^()]*)\))?\s*$/m.exec(text);
+	if (status === null) return undefined;
+	const why = status[1] ?? "";
+	if (/^(?:non-fast-forward|fetch first)$/.test(why))
+		return "원격 브랜치가 앞서 있음(비-ff): 레인 브랜치를 force push하지 않습니다. `!reopen`으로 새 커밋을 쌓거나 폐기하세요.";
+	const said = [...text.matchAll(/^remote:[ \t]*(\S.*)$/gm)].map((match) => String(match[1]).trim());
+	const message = [why, ...said].filter((part) => part !== "").join(" · ");
+	return `원격이 push를 거절함: ${message === "" ? failureOf(pushed) : message.slice(0, REASON_MAX)}`;
 }
 
 /** The PR's title and body: made of the lane's title and the claim's summary, no file path and no lane file. */

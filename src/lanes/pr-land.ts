@@ -20,6 +20,7 @@ import {
 	type PrRun,
 	type PrView,
 	prTextOf,
+	pushRefusal,
 	rerunOrRework,
 	shortSha,
 	syncLocalBase,
@@ -89,11 +90,8 @@ async function pushBranch(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (listed.stdout.trim().split(/\s+/)[0] !== input.sha) {
 		const pushed = await tool(run, "git", ["-C", input.repo, "push", remote, `${input.sha}:${ref}`]);
 		if (pushed.code !== 0) {
-			if (/rejected|non-fast-forward|fetch first/i.test(`${pushed.stderr}${pushed.stdout}`)) {
-				return blocked(
-					"원격 브랜치가 앞서 있음(비-ff): 레인 브랜치를 force push하지 않습니다. `!reopen`으로 새 커밋을 쌓거나 폐기하세요.",
-				);
-			}
+			const refused = pushRefusal(pushed);
+			if (refused !== undefined) return blocked(refused);
 			throw new Error(`git push ${remote} 실패: ${failureOf(pushed)}`);
 		}
 	}
