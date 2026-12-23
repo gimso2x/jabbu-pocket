@@ -717,19 +717,39 @@ export class DiscordAdapter implements ChannelAdapter {
 		// One thread's intake runs in arrival order (an edit never overtakes its original, a reply never records before its root).
 		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
+		// An inline-reply channel's body is one session: its roots also run one after another, commands included (a `!stop`
+		// passing the post before it would stop nothing). Taken inside the root's own turn, so an edit still follows its original.
+		const inOrder = <T>(work: () => Promise<T>): Promise<T> =>
+			!dm &&
+			threadId === undefined &&
+			this.#inline.sharesSession(conversationId, event.id, this.#withoutMention(event.content, botUserId))
+				? this.#chain(this.#chains, threadRefOf(conversationId, TOP_LEVEL_TS), work)
+				: work();
 		const recorded = () => this.#core.hasInbound?.(threadRefOf(conversationId, event.id)) === true;
 		return this.#chain(this.#chains, intakeKey, () =>
-			this.#processMessagePlaced(
-				event,
-				quoted,
-				injected,
-				onThread,
-				// Inside the chain, like the edit checks below it: a row the owner edited meanwhile goes the edit way.
-				fromBackfill ? backfillEditAt(event, recorded()) : editedAt,
-				{ conversationId, threadId, dm, botUserId },
-				fromBackfill && isUnrecordedBackfillEdit(event, recorded()),
+			inOrder(() =>
+				this.#processMessagePlaced(
+					event,
+					quoted,
+					injected,
+					onThread,
+					// Inside the chain, like the edit checks below it: a row the owner edited meanwhile goes the edit way.
+					fromBackfill ? backfillEditAt(event, recorded()) : editedAt,
+					{ conversationId, threadId, dm, botUserId },
+					fromBackfill && isUnrecordedBackfillEdit(event, recorded()),
+				),
 			),
 		);
+	}
+	/** The ways a server message names this bot; its managed role (`<@&role>`, what the @ autocomplete often picks) counts. */
+	#mentionTokens(botUserId: string): string[] {
+		return [`<@${botUserId}>`, `<@!${botUserId}>`, ...this.#roleTokensOf(botUserId)];
+	}
+	/** A server message's text without this bot's mentions. */
+	#withoutMention(content: string, botUserId: string): string {
+		return this.#mentionTokens(botUserId)
+			.reduce((text, token) => text.split(token).join(" "), content)
+			.trim();
 	}
 	/** The rest of `#processMessage` once the thread is known, run serialized per thread ref (see there). */
 	async #processMessagePlaced(
@@ -753,15 +773,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		const spot: MessageSpot = { channelId: event.channel_id, messageId: event.id };
 		let text = event.content;
 		if (!dm) {
-			// The bot's managed role (`<@&role>`, what the @ autocomplete often picks) counts as a mention of the bot.
-			const tokens = [`<@${botUserId}>`, `<@!${botUserId}>`, ...this.#roleTokensOf(botUserId)];
 			const repliesToBot = !refMismatch(event) && event.referenced_message?.author?.id === botUserId;
 			// A pinging reply lists its target under `mentions`: for a reply to this bot only a mention in the text counts.
 			const mentioned =
-				tokens.some((token) => text.includes(token)) ||
+				this.#mentionTokens(botUserId).some((token) => text.includes(token)) ||
 				(!repliesToBot && (event.mentions?.some((user) => user.id === botUserId) ?? false));
-			for (const token of tokens) text = text.split(token).join(" ");
-			text = text.trim();
+			text = this.#withoutMention(text, botUserId);
 			// The original of this edited backfill row was never received: a command in it is dropped whole, not run as a new one.
 			if (unrecordedEdit && isCommandText(text)) return this.#drop(event, "edit_command");
 			const cardReply =

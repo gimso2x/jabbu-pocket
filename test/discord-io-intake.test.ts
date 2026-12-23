@@ -196,6 +196,134 @@ describe("명령과 첨부", () => {
 	});
 });
 
+describe("본문 답장 채널의 순서", () => {
+	test("느린 첨부가 있는 글 뒤의 글과 명령은 앞 글이 기록된 뒤에 온 순서대로 들어간다", async () => {
+		await start();
+		const download = holdDownload();
+		const first = transport.emitMessage(message(INLINE, "첫째", file()));
+		await download.asked;
+		const rest = ["둘째", "!stop", "!status"].map((text) => transport.emitMessage(message(INLINE, text)));
+		await settle();
+		expect(inbound).toEqual([]);
+		download.release();
+		await Promise.all([first, ...rest]);
+		expect(texts()).toEqual(["첫째", "둘째", "!stop", "!status"]);
+		expect(inbound[0]?.text).toContain("[첨부:");
+		expect(new Set(inbound.map((m) => m.originKey))).toEqual(new Set([`discord/ch/${INLINE}`]));
+	});
+
+	test("새 스레드라는 말이 든 명령과 옛 슬래시 꼴 명령도 앞 글을 기다린다", async () => {
+		await start();
+		const download = holdDownload();
+		const first = transport.emitMessage(message(INLINE, "첫째", file()));
+		await download.asked;
+		const commands = ["!followup 로그 정리를 새 스레드에서 해줘", "/stop-jabbu"];
+		const rest = commands.map((text) => transport.emitMessage(message(INLINE, text)));
+		await settle();
+		expect(inbound).toEqual([]);
+		download.release();
+		await Promise.all([first, ...rest]);
+		expect(texts()).toEqual(["첫째", ...commands]);
+	});
+
+	test("다른 채널·다른 스레드·따로 뺀 글은 기다리지 않는다", async () => {
+		await start();
+		const download = holdDownload();
+		const first = transport.emitMessage(message(INLINE, "첫째", file()));
+		await download.asked;
+		await Promise.all([
+			transport.emitMessage(message(INLINE_2, "다른 본문 채널")),
+			transport.emitMessage(message(PLAIN, "보통 채널")),
+			transport.emitMessage(message(THREAD, "그 채널의 스레드")),
+			transport.emitMessage(message(INLINE, "이건 따로 빼줘: 새 작업")),
+		]);
+		expect(texts().sort()).toEqual(["그 채널의 스레드", "다른 본문 채널", "보통 채널", "이건 따로 빼줘: 새 작업"]);
+		download.release();
+		await first;
+		expect(texts().at(-1)).toBe("첫째");
+	});
+
+	test("글마다 스레드가 열리는 보통 채널의 글은 서로 기다리지 않는다", async () => {
+		await start();
+		const download = holdDownload();
+		const first = transport.emitMessage(message(PLAIN, "첫째", file()));
+		await download.asked;
+		await transport.emitMessage(message(PLAIN, "둘째"));
+		await transport.emitMessage(message(PLAIN, "!stop"));
+		expect(texts()).toEqual(["둘째", "!stop"]);
+		download.release();
+		await first;
+		expect(texts()).toEqual(["둘째", "!stop", "첫째"]);
+	});
+
+	test("피어 봇 글은 본문 답장 채널에서도 앞 글의 첨부를 기다리지 않는다", async () => {
+		await start({ peerBots: [{ userId: PEER, name: "동료" }], peerPartWaitMs: 0 });
+		const download = holdDownload();
+		const first = transport.emitMessage(message(INLINE, "첫째", file()));
+		await download.asked;
+		await transport.emitMessage(message(INLINE, "검토 부탁", { author: { id: PEER, bot: true } }));
+		expect(peers).toHaveLength(1);
+		expect(inbound).toEqual([]);
+		download.release();
+		await first;
+	});
+
+	test("첨부를 끝내 못 받아도 앞 글은 사유와 함께 들어가고 뒤 글이 처리된다", async () => {
+		await start();
+		transport.downloads.delete(URL_A);
+		await Promise.all([
+			transport.emitMessage(message(INLINE, "첫째", file())),
+			transport.emitMessage(message(INLINE, "둘째")),
+		]);
+		expect(texts()).toEqual(["첫째", "둘째"]);
+		expect(failures).toBe(0);
+	});
+
+	test("앞 글의 처리가 통째로 실패해도 뒤 글은 막히지 않는다", async () => {
+		const sink = core();
+		const record = sink.onInbound;
+		await start({
+			core: {
+				...sink,
+				onInbound: (m) => {
+					if (m.text.startsWith("첫째")) throw new Error("기록 실패");
+					return record(m);
+				},
+			},
+		});
+		const download = holdDownload();
+		const first = transport.emitMessage(message(INLINE, "첫째", file()));
+		await download.asked;
+		const second = transport.emitMessage(message(INLINE, "둘째"));
+		download.refuse(new Error("끊김"));
+		await Promise.all([first, second, received(1)]);
+		expect(texts()).toEqual(["둘째"]);
+		expect(failures).toBe(1);
+	});
+
+	test("첨부를 받는 중에 온 그 글의 수정은 원래 글 다음에 들어간다", async () => {
+		await start();
+		const download = holdDownload();
+		const original = message(INLINE, "첫째", file());
+		const first = transport.emitMessage(original);
+		await download.asked;
+		const edit = transport.emitMessageUpdate({
+			...original,
+			attachments: [],
+			content: `<@${BOT}> 이건 따로 빼줘`,
+			edited_timestamp: new Date(snowflakeTime(original.id) + 60_000).toISOString(),
+		});
+		download.release();
+		await Promise.all([first, edit]);
+		expect(inbound.map((m) => m.platformMessageId.split("#")[0])).toEqual([
+			`${INLINE}:${original.id}`,
+			`${INLINE}:${original.id}`,
+		]);
+		expect(inbound[1]?.text).toContain("이건 따로 빼줘");
+		expect(inbound[1]?.originKey).toBe(`discord/ch/${INLINE}`);
+	});
+});
+
 const cursors = () => {
 	const rows = new Map([[`dc:${PLAIN}`, "699999999999999999"]]);
 	return {
