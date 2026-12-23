@@ -5,7 +5,7 @@ import type { LaneLandRepoConfig } from "../config-validate";
 import type { LanePrLand, PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
 import { checkoutOf, type LanderDeps, type LandHooks, statusOf } from "./land";
-import { mergeClaimPatched } from "./merge-claim";
+import { workLanded } from "./land-outside";
 import type { ProcResult, PrTools } from "./pr";
 import type { CiRead } from "./pr-ci";
 import { failureLine, type GitRunner } from "./verify";
@@ -18,6 +18,8 @@ export interface PrLandInput {
 	baseBranch: string;
 	/** The lane's claim commit. */
 	sha: string;
+	/** The commit the lane started from (`laneStartOf`): the commits up to it are not the lane's. */
+	start?: string | undefined;
 	/** `meta.checks.head`: the commit the re-run checks passed on. */
 	checksHead: string | undefined;
 	title: string;
@@ -362,20 +364,17 @@ export async function syncLocalBase(run: PrRun): Promise<string | undefined> {
 	return moved.code === 0 ? undefined : note(failureOf(moved));
 }
 
-/** Whether the judged commit reached the base branch through the merged PR (as it is or by an equal patch); a git
+/** Whether the lane's work at the judged commit reached the base branch through the merged PR (`workLanded`); a git
  * failure throws so the poll retries. */
 async function claimMerged(run: PrRun): Promise<boolean> {
-	const { input, deps } = run;
-	const pushed = String(run.state.pushedSha);
+	const { input, deps, state } = run;
 	await fetchBase(run);
-	const tracking = trackingRef(run);
-	const ancestor = await deps.git(["-C", input.repo, "merge-base", "--is-ancestor", pushed, tracking]);
-	if (ancestor.code === 0) return true;
-	if (ancestor.code !== 1) throw new Error(`git merge-base 실패: ${failureOf(ancestor)}`);
-	const cherry = await deps.git(["-C", input.repo, "cherry", tracking, pushed]);
-	if (cherry.code !== 0) throw new Error(`git cherry 실패: ${failureOf(cherry)}`);
-	if (cherry.stdout.split("\n").some((line) => line.slice(2) === pushed && line.startsWith("-"))) return true;
-	return mergeClaimPatched(deps.git, input.repo, tracking, pushed);
+	return workLanded(deps.git, {
+		repo: input.repo,
+		ref: trackingRef(run),
+		sha: String(state.pushedSha),
+		start: input.start,
+	});
 }
 
 /**

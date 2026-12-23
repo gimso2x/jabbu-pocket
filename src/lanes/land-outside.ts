@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { LaneRow } from "../store/lane-rows";
 import { claimCoveredByTip } from "./hidden-changes";
 import { statusOf } from "./land";
-import { mergeClaimPatched, mergesAccounted } from "./merge-claim";
+import { mergesAccounted } from "./merge-claim";
 import { failureLine, type GitResult, type GitRunner } from "./verify";
 
 /** `git -C <repo> <args>` that throws unless the exit code is allowed. */
@@ -28,6 +28,8 @@ export interface ExternalLandInput {
 	baseBranch: string;
 	/** The commit the lane's current working period started from (`meta.baseSha`). */
 	baseSha: string;
+	/** The commit the lane itself started from (`laneStartOf`); a reopen moves `baseSha`, never this one. */
+	start?: string | undefined;
 	/** The last claim's commit as the lane named it. */
 	claim: string;
 }
@@ -44,7 +46,7 @@ export async function externallyLanded(
 	git: GitRunner,
 	input: ExternalLandInput,
 ): Promise<{ sha: string; pushed: boolean } | undefined> {
-	const { repo, worktree, branch, baseBranch, baseSha } = input;
+	const { repo, worktree, branch, baseBranch, baseSha, start } = input;
 	const run = async (args: string[], ok: readonly number[] = [0]): Promise<GitResult> => {
 		const result = await git(["-C", repo, ...args]);
 		if (!ok.includes(result.code)) throw new Error(`git ${args.join(" ")}: ${failureLine(result)}`);
@@ -59,20 +61,16 @@ export async function externallyLanded(
 	const madeOnBranch = (commit: string): boolean =>
 		MADE_ON_BRANCH.test(reflog.find((line) => line.startsWith(`${commit} `))?.slice(commit.length + 1) ?? "");
 	// A claim made on a detached HEAD is in no branch reflog: judge the claim itself (as it is or by an equal patch),
-	// like `claimInBase` does for a gone tree. The `landedIn`/`allIn` checks below still gate on the branch tip; a
+	// like `claimInBase` does for a gone tree. The `landedIn` check below still gates on the branch tip; a
 	// cherry that cannot run (no merge base) counts as "not in the base".
 	const cherryInBase = await run(["cherry", `refs/heads/${baseBranch}`, sha], [0, 1, 128]);
 	const inBase = cherryInBase.code === 0 && !cherryInBase.stdout.split("\n").some((l) => l.startsWith("+"));
 	if (!madeOnBranch(sha) && !inBase) return undefined;
 	if (Number((await run(["rev-list", "--count", `${baseSha}..${sha}`])).stdout.trim()) < 1) return undefined;
-	const isAncestor = async (c: string, ref: string) =>
-		(await run(["merge-base", "--is-ancestor", c, ref], [0, 1])).code === 0;
-	const allIn = async (ref: string, c: string) =>
-		!(await run(["cherry", ref, c])).stdout.split("\n").some((l) => l.startsWith("+")) &&
-		(await mergesAccounted(git, repo, ref, c));
-	const tipStandsIn = madeOnBranch(tip) && (await claimCoveredByTip(git, repo, baseSha, sha, tip));
+	const tipStandsIn = madeOnBranch(tip) && (await claimCoveredByTip(git, repo, start ?? baseSha, sha, tip));
 	const landedIn = async (ref: string): Promise<boolean> =>
-		((await isAncestor(sha, ref)) || (await allIn(ref, sha)) || tipStandsIn) && (await allIn(ref, tip));
+		(await workLanded(git, { repo, ref, sha: tip, start })) &&
+		(tipStandsIn || (await workLanded(git, { repo, ref, sha, start })));
 	if (!(await landedIn(`refs/heads/${baseBranch}`))) return undefined;
 	if (existsSync(worktree)) {
 		const status = await statusOf(git, worktree);
@@ -86,7 +84,7 @@ export async function externallyLanded(
 
 /**
  * Whether the work of a `merged-not-pushed` lane reached `origin/<baseBranch>` later (pushed by hand, or after a
- * rebase onto a base branch someone else pushed): `sha` is in the live remote tip as it is or by an equal patch.
+ * rebase onto a base branch someone else pushed): the lane's work at `sha` is in the live remote tip (`workLanded`).
  * The live tip is read with `ls-remote`, not the tracking ref: no tick fetches this repository, so the tracking ref
  * can lag a hand push forever. Only `merged-not-pushed` lanes are checked, so the network cost stays on those lanes.
  * A tip that cannot be read (no `origin`, the remote unreachable) is "not seen pushed", not an error — the old
@@ -94,7 +92,7 @@ export async function externallyLanded(
  */
 export async function pushedOutside(
 	git: GitRunner,
-	input: { repo: string; baseBranch: string; sha: string },
+	input: { repo: string; baseBranch: string; sha: string; start?: string | undefined },
 ): Promise<boolean> {
 	const run = async (args: string[], ok: readonly number[] = [0]): Promise<GitResult> => {
 		const result = await git(["-C", input.repo, ...args]);
@@ -114,11 +112,7 @@ export async function pushedOutside(
 		tip = `refs/remotes/origin/${input.baseBranch}`;
 		if ((await run(["rev-parse", "--verify", "-q", `${tip}^{commit}`], [0, 1])).code !== 0) return false;
 	}
-	if ((await run(["merge-base", "--is-ancestor", input.sha, tip], [0, 1])).code === 0) return true;
-	// Only the claim's own line counts (a merge claim has no cherry line): a merge claim counts by its own equal patch instead.
-	const cherry = (await run(["cherry", tip, input.sha])).stdout.split("\n");
-	if (cherry.some((line) => line.slice(2) === input.sha && line.startsWith("-"))) return true;
-	return mergeClaimPatched(git, input.repo, tip, input.sha);
+	return workLanded(git, { repo: input.repo, ref: tip, sha: input.sha, start: input.start });
 }
 
 /** The external-land probe of one lane, at most once per backstop while nothing moved: the pr-watch cadence. */
@@ -205,38 +199,22 @@ function worktreeStamp(worktree: string): string {
 }
 
 /**
- * Whether the claim commit alone reached the base branch outside the lane (merged, then the lane tree removed by
- * hand): the claim as it is, by an equal patch, or by its content — a multi-commit squash still leaves every file
- * the claim changed with the claim's blob. The branch is not read, so this still works after it is gone.
- * `pushed`: `origin/<baseBranch>` has it too. Throws when git fails (nothing may change then).
+ * Whether the claim's work reached the base branch outside the lane (merged, then the lane tree removed by hand), by
+ * `workLanded`. The branch is not read, so this still works after it is gone. `pushed`: `origin/<baseBranch>` has it
+ * too. Throws when git fails (nothing may change then).
  */
 export async function claimInBase(
 	git: GitRunner,
-	input: { repo: string; baseBranch: string; claim: string },
+	input: { repo: string; baseBranch: string; claim: string; start?: string | undefined },
 ): Promise<{ sha: string; pushed: boolean } | undefined> {
 	const run = runIn(git, input.repo);
 	if (!CLAIM_SHA.test(input.claim)) return undefined;
 	const claimed = await run(["rev-parse", "--verify", "-q", `${input.claim}^{commit}`], [0, 1]);
 	if (claimed.code !== 0) return undefined;
 	const sha = claimed.stdout.trim();
-	const base = `refs/heads/${input.baseBranch}`;
-	// Only the claim's own line counts for a plain commit (a merge claim has no cherry line): an unpushed ancestor
-	// must not veto a claim that is there by an equal patch. A merge claim counts by its own equal patch instead.
-	const patched = async (ref: string): Promise<boolean> => {
-		const cherry = await run(["cherry", ref, sha]);
-		if (cherry.stdout.split("\n").some((line) => line.slice(2) === sha && line.startsWith("-"))) return true;
-		return mergeClaimPatched(git, input.repo, ref, sha);
-	};
-	const inBase =
-		(await run(["merge-base", "--is-ancestor", sha, base], [0, 1])).code === 0 ||
-		(await patched(base)) ||
-		(await squashedIn(run, base, sha)) ||
-		(await claimContentIn(run, base, sha));
-	if (!inBase) return undefined;
-	const pushed =
-		(await pushedOutside(git, { repo: input.repo, baseBranch: input.baseBranch, sha })) ||
-		(await squashedIn(run, `refs/remotes/origin/${input.baseBranch}`, sha)) ||
-		(await claimContentIn(run, `refs/remotes/origin/${input.baseBranch}`, sha));
+	const { repo, baseBranch, start } = input;
+	if (!(await workLanded(git, { repo, ref: `refs/heads/${baseBranch}`, sha, start }))) return undefined;
+	const pushed = await pushedOutside(git, { repo, baseBranch, sha, start });
 	return { sha, pushed };
 }
 
@@ -278,11 +256,44 @@ async function claimContentIn(run: RepoGit, ref: string, commit: string, from?: 
 		if (base.code !== 0) return false;
 		start = base.stdout.trim();
 	}
-	const changed = await run(["diff", "--name-only", "-z", start, commit]);
+	// A rename is a removal too: the old name must be gone at `ref` as well.
+	const changed = await run(["diff", "--name-only", "--no-renames", "-z", start, commit]);
 	const paths = changed.stdout.split("\0").filter((path) => path !== "");
 	if (paths.length === 0) return false;
 	const specs = paths.map((path) => `:(literal)${path}`);
 	return (await run(["diff", "--quiet", commit, ref, "--", ...specs], [0, 1])).code === 0;
+}
+
+/** A lane's work at one commit, and where it is looked for. */
+export interface LandedInput {
+	repo: string;
+	ref: string;
+	sha: string;
+	/**
+	 * The commit the lane started from (`laneStartOf`). Commits up to it are not the lane's: someone's unpushed local
+	 * commit under the lane does not veto. Unknown = every commit missing from `ref` counts as the lane's.
+	 */
+	start: string | undefined;
+}
+
+/**
+ * Whether the lane's whole work at `sha` is in `ref` — the one check of a merged PR, a later push and a merge made
+ * outside the lane: ① `sha` is an ancestor; ② its net change is there, as one squashed commit or file by file (the
+ * lane's single commits are then not asked: a squash carries none of them); ③ every commit of the lane is there by an
+ * equal patch and every merge commit is accounted for. The tip's own patch alone never counts — a commit under it may
+ * be missing, and a merge of the base branch carries a patch the base already has. Throws when git fails.
+ */
+export async function workLanded(git: GitRunner, { repo, ref, sha, start }: LandedInput): Promise<boolean> {
+	const run = runIn(git, repo);
+	const isIn = async (c: string, of: string) => (await run(["merge-base", "--is-ancestor", c, of], [0, 1])).code === 0;
+	if (await isIn(sha, ref)) return true;
+	// `ref` has nothing beyond the claim's own history: no commit there can carry the missing work.
+	if (await isIn(ref, sha)) return false;
+	if ((await claimContentIn(run, ref, sha)) || (await squashedIn(run, ref, sha))) return true;
+	// The net change since the merge base also holds what others left unpushed under the lane: judge the lane's alone.
+	if (start !== undefined && (await isIn(start, sha)) && (await claimContentIn(run, ref, sha, start))) return true;
+	const own = (await run(["cherry", ref, sha, ...(start === undefined ? [] : [start])])).stdout.split("\n");
+	return !own.some((line) => line.startsWith("+")) && (await mergesAccounted(git, repo, ref, sha, start));
 }
 
 /**
@@ -312,17 +323,17 @@ export async function landedOutside(
 		return { sha, pushed: await squashedIn(run, `refs/remotes/origin/${input.baseBranch}`, head) };
 	}
 	// A detached-HEAD claim is no ancestor of the branch tip, so the squash probe above cannot see it — but when
-	// the tip is inside the claim's history, the claim's net content (`baseSha..sha`) covers the tip's work too,
+	// the tip is inside the claim's history, the claim's net content covers the tip's work too,
 	// and a multi-commit squash still leaves that content at the base tip, blob for blob. A tip outside the claim
 	// (a branch reset away, then new commits) may carry work the claim does not, so it stays undetected.
 	if ((await run(["merge-base", "--is-ancestor", head, sha], [0, 1])).code !== 0) return undefined;
-	if (!(await claimContentIn(run, `refs/heads/${input.baseBranch}`, sha, input.baseSha))) return undefined;
+	if (!(await claimContentIn(run, `refs/heads/${input.baseBranch}`, sha, input.start))) return undefined;
 	if (existsSync(input.worktree)) {
 		const status = await statusOf(git, input.worktree);
 		if ("failed" in status) throw new Error(status.failed);
 		if (status.dirty.length > 0) return undefined;
 	}
-	return { sha, pushed: await claimContentIn(run, `refs/remotes/origin/${input.baseBranch}`, sha, input.baseSha) };
+	return { sha, pushed: await claimContentIn(run, `refs/remotes/origin/${input.baseBranch}`, sha, input.start) };
 }
 
 /**
@@ -335,6 +346,6 @@ export async function probeLandedOutside(
 	input: ExternalLandInput,
 	treeGone: boolean,
 ): Promise<{ sha: string; pushed: boolean } | undefined> {
-	if (treeGone) return claimInBase(git, { repo: input.repo, baseBranch: input.baseBranch, claim: input.claim });
+	if (treeGone) return claimInBase(git, input);
 	return landedOutside(git, input);
 }

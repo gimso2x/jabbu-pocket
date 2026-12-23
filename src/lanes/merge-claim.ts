@@ -23,7 +23,7 @@ const IDENTITY = ["-c", "user.name=jabbu", "-c", "user.email=jabbu@localhost"];
  * equal patch, or itself a merge claim patched). The probe commit is written but never referenced.
  * Throws when git fails.
  */
-export async function mergeClaimPatched(git: GitRunner, repo: string, ref: string, sha: string): Promise<boolean> {
+async function mergeClaimPatched(git: GitRunner, repo: string, ref: string, sha: string): Promise<boolean> {
 	const run = runIn(git, repo);
 	const parents = await run(["rev-list", "--parents", "-n", "1", sha]);
 	const parts = parents.stdout.trim().split(/\s+/);
@@ -66,11 +66,18 @@ async function mergeCleanFromBase(git: GitRunner, repo: string, ref: string, sha
  * Whether every merge commit in `ref..c` is accounted for in `ref`: an ancestor of it, a clean merge of the
  * base branch (`mergeCleanFromBase`), or its own work there by an equal patch (`mergeClaimPatched`). A merge
  * commit never shows in `git cherry`, so a bare cherry test passes vacuously once the merge's non-merge
- * commits are in — the merge's own content (e.g. a conflict resolution) may still be missing. Throws when git fails.
+ * commits are in — the merge's own content (e.g. a conflict resolution) may still be missing. Merges up to `start`
+ * are not the lane's and are left out. Throws when git fails.
  */
-export async function mergesAccounted(git: GitRunner, repo: string, ref: string, c: string): Promise<boolean> {
+export async function mergesAccounted(
+	git: GitRunner,
+	repo: string,
+	ref: string,
+	c: string,
+	start: string | undefined,
+): Promise<boolean> {
 	const run = runIn(git, repo);
-	const merges = await run(["rev-list", "--merges", `${ref}..${c}`]);
+	const merges = await run(["rev-list", "--merges", `${ref}..${c}`, ...(start === undefined ? [] : [`^${start}`])]);
 	for (const m of merges.stdout.split("\n").filter((line) => line !== "")) {
 		if ((await run(["merge-base", "--is-ancestor", m, ref], [0, 1])).code === 0) continue;
 		if (await mergeCleanFromBase(git, repo, ref, m)) continue;

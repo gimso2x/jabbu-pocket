@@ -14,7 +14,7 @@ import { runPrLandSerialized } from "./pr-land-queue";
 import { denylistOf } from "./pr-land-remote";
 import { allowMergeOf, type LaneLandMode, type PrLandDeps, prOpenedText, reworkedPrLand } from "./pr-land-steps";
 import { repoMatchesCommonDir } from "./repo-match";
-import { landWithdrawn } from "./status";
+import { landWithdrawn, laneStartOf } from "./status";
 
 /** `lanes.land` entry of the repository `repo` (live config), matched like `taskAutoLand.repos`; `undefined` = none. */
 export async function landModeOf(
@@ -121,6 +121,7 @@ export class PrLandHost {
 					denylistFile: mode.denylistFile,
 					frozen: () => deps.frozen?.() !== undefined,
 					withdrawn,
+					start: laneStartOf(lane),
 					allowMerge: resumed ? "owner" : allowMergeOf({ prLand, config: mode.config }),
 					prLand,
 				},

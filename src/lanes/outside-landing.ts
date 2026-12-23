@@ -4,6 +4,7 @@ import type { LaneRow } from "../store/lane-rows";
 import { CLAIM_SHA, type LandProbeCache, probeLandedOutside, pushedOutside } from "./land-outside";
 import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import type { LaneManagerDeps } from "./manager-types";
+import { laneStartOf } from "./status";
 import { defaultGit } from "./verify";
 
 /** What the outside-landing checks need of their lane manager. */
@@ -64,7 +65,7 @@ export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string,
 		// branch deleted by hand must not make the probe throw on every tick.
 		found = await probeLandedOutside(
 			defaultGit,
-			{ repo, worktree, branch, baseBranch, baseSha, claim: commit },
+			{ repo, worktree, branch, baseBranch, baseSha, start: laneStartOf(lane), claim: commit },
 			!standing.some((item) => item.startsWith("브랜치 ")),
 		);
 	} catch (error) {
@@ -150,13 +151,12 @@ export async function markPushedOutside(ctx: OutsideLandingCtx, name: string): P
 	const lane = store.getLane(name);
 	const { repo, baseBranch, sha } = lane?.meta ?? {};
 	if (!isStillMergedNotPushed(ctx, lane, sha ?? "")) return;
-	if (repo === undefined || baseBranch === undefined || sha === undefined) return;
-	const pushed = await pushedOutside(ctx.deps.landGit ?? defaultGit, { repo, baseBranch, sha }).catch(
-		(error: unknown) => {
-			log.warn("lane_pushed_outside_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
-			return false;
-		},
-	);
+	if (lane === undefined || repo === undefined || baseBranch === undefined || sha === undefined) return;
+	const at = { repo, baseBranch, sha, start: laneStartOf(lane) };
+	const pushed = await pushedOutside(ctx.deps.landGit ?? defaultGit, at).catch((error: unknown) => {
+		log.warn("lane_pushed_outside_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
+		return false;
+	});
 	if (!pushed) return;
 	// Read again: a reopen or a landing during the git check must not get a `landed` patch.
 	if (!isStillMergedNotPushed(ctx, store.getLane(name), sha)) return;
