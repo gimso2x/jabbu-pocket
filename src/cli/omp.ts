@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -11,6 +11,7 @@ import { buildChildEnv, withOmpProfile } from "../omp/env";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime, type OmpRuntimeProblem } from "../omp/runtime-check";
+import { loadConfigIfPresent } from "./home-config";
 import { ompEmbeddingCommand } from "./omp-embedding";
 import { runProfileSync } from "./omp-sync";
 import { OMP_USAGE } from "./usage";
@@ -140,7 +141,7 @@ async function realRpcTrial(
 }
 
 function realDeps(homeDir: string, env: Record<string, string | undefined>, out: (line: string) => void): OmpCliDeps {
-	const config = existsSync(join(homeDir, "config.json")) ? loadConfig(homeDir, { checkTokens: false }) : undefined;
+	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
 	return {
 		homeDir,
 		...(config === undefined ? {} : { config }),

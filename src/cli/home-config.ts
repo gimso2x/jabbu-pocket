@@ -8,7 +8,8 @@ import { type JabbuConfig, loadConfig } from "../config";
  * fails loudly, so a broken `maxBundleBytes` or `offsite` never silently reverts to "off".
  */
 export function loadConfigIfPresent(homeDir: string, options: { checkTokens?: boolean } = {}): JabbuConfig | undefined {
-	return existsSync(join(homeDir, "config.json")) ? loadConfig(homeDir, options) : undefined;
+	// The link itself counts: one that loops or points nowhere is a config that cannot be read, not a home without one.
+	return lstatSafe(join(homeDir, "config.json")) === undefined ? undefined : loadConfig(homeDir, options);
 }
 
 /** Verifies `homeDir` is a directory containing `jabbu.db`; writes a clear stderr line and returns false otherwise. */
