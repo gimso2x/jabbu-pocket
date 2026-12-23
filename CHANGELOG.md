@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+- 봇 홈의 `secrets` 보호가 이름 붙인 설치(`~/.jabbu-<이름>`)와 `JABBU_HOME`으로 정한 홈에도 듣습니다. 위임 지시문이 그 안을 가리키면 승인 카드를 거치고, 다른 봇 홈의 `secrets`에 있는 파일도 디스코드로 올리지 않습니다. `secrets` 밖의 파일은 전처럼 통과합니다.
+- 위임 전 위험 검사가 놓치던 명령: `docker-compose`·`podman-compose`의 `down`·`stop` 등, `docker volume rm`·`prune`, `systemctl try-restart`·`reload-or-restart`·`mask`, `TABLE` 없는 `TRUNCATE users;`, `DROP SCHEMA …`, 봇 홈으로 옮긴 뒤의 `cp -r sec* …`를 이제 고위험으로 봅니다. 한 줄에 쓴 ```` ```pwd``` ```` 뒤의 줄을 코드 블록으로 잘못 읽던 것도 고쳤습니다.
+- 위임 전 위험 검사가 "통과하지 않으면 `git reset --hard` 해" 같은 조건과 "Don't wait — `git push --force`" 같은 재촉을 금지로 읽어 주의로 낮추던 것을 고쳤습니다. 이제 승인 카드를 거칩니다.
+- 위임 전 위험 검사가 아주 긴 한글 낱말이나 `env`가 되풀이되는 긴 줄에서 1초 넘게 걸리던 것을 고쳤습니다.
+- 인젝션 경고: 보이지 않는 글자를 낱말 안과 낱말 사이에 섞어 쓴 글과, `+`·번호 목록 뒤의 `System:` 줄도 경고합니다.
+- `JABBU_HOME`을 지정한 설치의 안내에 나오는 `jabbu-pocket` 명령(`apply --detach`, `upload`, `onboarding --reset`)이 기본 홈의 다른 봇이 아니라 자기 홈을 가리킵니다.
+- 리뷰어·카운슬·`simple` 위임 자식의 프롬프트에서 실제와 다른 작업 디렉터리 줄과 쓸 수 없는 파일 업로드 안내를 뺐습니다.
+- 온보딩 요약과 기록에 섞인 토큰 같은 비밀값을 가려서 저장합니다.
+- 문서: 승인 기준이 안전 바닥글 7번이고 `persona.md`로 바꿀 수 없다고 고쳐 적었습니다.
+
 ## 0.2.52 — 2026-12-23
 
 > ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음.
