@@ -1,6 +1,7 @@
 // Discord's inbound path and delivery sender (owner gate, addressing, 👀 + ⏳ status, shared delivery pump).
 import type { ChannelAdapter, ChannelPolicy, NoticeProgress, OwnerIngest } from "../channel/adapter";
 import { recoveryNotice } from "../channel/backfill";
+import type { DeliveryAttempt } from "../channel/delivery-result";
 import {
 	DEFAULT_PEER_HOP_LIMIT,
 	guardInbound,
@@ -73,7 +74,7 @@ import { ChatThreadStatus } from "./chat-thread-status";
 import { isKnownThread, throwIfThreadDeleted } from "./deleted-thread";
 import { backfillEditAt, EDIT_WINDOW_MS, isUnrecordedBackfillEdit } from "./edit-window";
 import { toDiscordEmoji } from "./emoji";
-import { lookupPostedMessage } from "./history-match";
+import { CLOCK_SKEW_MS, holdsSameBody, lookupPostedMessage } from "./history-match";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction, SEEN_INTERACTIONS_MAX } from "./interaction-ack";
@@ -184,6 +185,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #peerParts: PeerParts;
 	readonly #peerThread: ReturnType<typeof peerThreadPromoter>;
 	readonly #onFatal: ((error: Error) => void) | undefined;
+	readonly #confirmedBodies: DiscordAdapterOptions["confirmedBodies"];
 	/** `start()` has returned (Ready, or the wait ran out): a fatal close from here on is for the daemon to handle. */
 	#startReturned = false;
 	/** A fatal (gateway close or a failed start after `start()` returned) was handed to `onFatal` in this start cycle: it is told once. */
@@ -237,6 +239,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			overrides: options.peerWake,
 		});
 		this.#onFatal = options.onFatal;
+		this.#confirmedBodies = options.confirmedBodies;
 		this.#slash = {
 			transport: this.#transport,
 			clock: this.#clock,
@@ -265,7 +268,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				blockedReason: "discord createMessage",
 				send: (delivery) => this.#send(delivery),
 				finish: (delivery, result) => this.#finishDelivered(delivery, result, options.deliveries),
-				resolveAmbiguous: (_delivery, failed) => this.#resolveAmbiguous(failed),
+				resolveAmbiguous: (delivery, failed) => this.#resolveAmbiguous(delivery, failed),
 			}),
 			clock: options.clock,
 			log: options.log,
@@ -1317,6 +1320,24 @@ export class DiscordAdapter implements ChannelAdapter {
 		return this.#pump.pump();
 	}
 
+	/** The messages an answer body posts as, from part `from` on. */
+	async #renderParts(body: string, redelivered: boolean, footer?: string, from = 0) {
+		// Mention tokens in the port's syntax, then thread-link tokens.
+		const links = /\{\{thread-link:([0-9]+):([0-9]+)\}\}/g;
+		const linked = await resolveThreadLinks(renderMentions(body, this.#port), links, this.#log, (id, root) =>
+			this.#port.permalink({ platform: "discord", conversationId: id, messageId: root, threadId: root }),
+		);
+		const rendered = renderDiscordMessages(linked.body, redelivered, footer, from);
+		// Links go in after the split, so a lookup that fails on a resume cannot move a part's boundaries.
+		const fillEmbeds = (embeds: DiscordEmbed[]): DiscordEmbed[] =>
+			JSON.parse(JSON.stringify(embeds), (_, value) => (typeof value === "string" ? linked.fill(value) : value));
+		const parts: DiscordPart[] = rendered.map(({ content, embeds }) => ({
+			content: linked.fill(content),
+			...(embeds === undefined ? {} : { embeds: fillEmbeds(embeds) }),
+		}));
+		return { parts, linked, cardIssues: rendered.cardIssues };
+	}
+
 	async #send(delivery: DeliveryItem): Promise<DeliverySendResult> {
 		const target = parseThreadRef(delivery.threadRef);
 		if (target === undefined) return failedDelivery(`invalid thread_ref ${delivery.threadRef}`, 0, () => true);
@@ -1341,19 +1362,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		};
 		let parts: DiscordPart[], destination: Destination | undefined;
 		try {
-			// Mention tokens in the port's syntax, then thread-link tokens.
-			const links = /\{\{thread-link:([0-9]+):([0-9]+)\}\}/g;
-			const linked = await resolveThreadLinks(renderMentions(delivery.body, this.#port), links, this.#log, (id, root) =>
-				this.#port.permalink({ platform: "discord", conversationId: id, messageId: root, threadId: root }),
-			);
-			const rendered = renderDiscordMessages(linked.body, delivery.redelivered, footer, sent);
-			// Links go in after the split, so a lookup that fails on a resume cannot move a part's boundaries.
-			const fillEmbeds = (embeds: DiscordEmbed[]): DiscordEmbed[] =>
-				JSON.parse(JSON.stringify(embeds), (_, value) => (typeof value === "string" ? linked.fill(value) : value));
-			parts = rendered.map(({ content, embeds }) => ({
-				content: linked.fill(content),
-				...(embeds === undefined ? {} : { embeds: fillEmbeds(embeds) }),
-			}));
+			const rendered = await this.#renderParts(delivery.body, delivery.redelivered, footer, sent);
+			const linked = rendered.linked;
+			parts = rendered.parts;
 			const issues = rendered.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
 			// A resume past every re-rendered part is held, never confirmed; every part already out confirms (no endless hold).
@@ -1437,7 +1448,10 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	/** After an ambiguous post failure: check this channel's history for the exact rendered part this bot tried to post. */
-	async #resolveAmbiguous(failed: Extract<DeliverySendResult, { kind: "failed" }>): Promise<DeliveryResolution> {
+	async #resolveAmbiguous(
+		delivery: DeliveryItem,
+		failed: Extract<DeliverySendResult, { kind: "failed" }>,
+	): Promise<DeliveryResolution> {
 		const attempt = failed.attempt;
 		if (attempt === undefined) return { kind: "unknown", reason: "no_attempt" };
 		const botUserId = this.#botUserId;
@@ -1456,6 +1470,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		});
 		if (lookup.kind === "unknown") return { kind: "unknown", reason: lookup.reason };
 		if (lookup.kind === "absent") return { kind: "absent" };
+		if (await this.#confirmedEarlier(delivery, attempt)) return { kind: "unknown", reason: "prior_same_content" };
 		const replyTs = attempt.topLevel && failed.sentParts === 0 ? lookup.messageId : failed.replyTs;
 		return {
 			kind: "posted",
@@ -1463,6 +1478,24 @@ export class DiscordAdapter implements ChannelAdapter {
 			parts: attempt.parts,
 			...(replyTs === undefined ? {} : { replyTs }),
 		};
+	}
+
+	/** Whether another confirmed delivery in the history window carries this part's text: the match may be its message. */
+	async #confirmedEarlier(delivery: DeliveryItem, attempt: DeliveryAttempt): Promise<boolean> {
+		const target = parseThreadRef(delivery.threadRef);
+		if (target === undefined) return false;
+		// A post into the channel body (top level, inline reply, DM) shares its history with every thread ref of the channel.
+		const bodies = this.#confirmedBodies?.(
+			// Twice the skew: a row may be confirmed a while after it fell due.
+			attempt.attemptedAt - 2 * CLOCK_SKEW_MS,
+			target.channel,
+			attempt.channelId === target.channel ? undefined : delivery.threadRef,
+		);
+		const part = { content: attempt.content, embeds: attempt.embeds as DiscordEmbed[] | undefined };
+		for (const body of bodies ?? []) {
+			if (holdsSameBody((await this.#renderParts(body, false)).parts, part)) return true;
+		}
+		return false;
 	}
 
 	/** After the confirm or once the answer is given up: the shared status finish over this adapter's statuses. */

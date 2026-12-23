@@ -48,6 +48,16 @@ export class DiscordBinding implements ChannelBinding {
 			// Status-blind like `wasManagedThread`: a closed row still proves its thread existed, so a
 			// notice recorded in the same transaction that closed the row is not replied in the parent.
 			hasFollowups: (threadRef) => store.followups.hasRow(threadRef),
+			// No confirm time is stored: a row is claimed right after it is written or its retry falls due.
+			confirmedBodies: (since, channel, threadRef) =>
+				store
+					.listDeliveries({ state: "confirmed" })
+					.filter(
+						(row) =>
+							Math.max(row.createdAt, row.nextAt) >= since &&
+							(threadRef === undefined ? row.threadRef.startsWith(`${channel}:`) : row.threadRef === threadRef),
+					)
+					.map((row) => row.body),
 			onInboundFailure: () => adapter.recover(),
 			startWaitMs: this.#options.startWaitMs,
 			peerPartWaitMs: this.#options.peerPartWaitMs,

@@ -41,6 +41,9 @@ export interface DiscordAdapterOptions {
 	openFollowups?: ((threadRef: string) => number) | undefined;
 	/** Whether any follow-up — open or closed — was ever armed in the thread: a closed row still proves it existed. */
 	hasFollowups?: ((threadRef: string) => boolean) | undefined;
+	/** Bodies of the ledger's confirmed deliveries posted around `since` or later into a thread ref of `channel` (exactly
+	 * `threadRef`, or any of the channel's when the post went to its body). Absent: history matches are not checked. */
+	confirmedBodies?: ((since: number, channel: string, threadRef?: string) => string[]) | undefined;
 	/** Called after a live message failed as `inbound_failed` (the missed-message recovery trigger). */
 	onInboundFailure?: (() => void) | undefined;
 	/**
