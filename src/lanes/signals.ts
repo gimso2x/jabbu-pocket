@@ -335,6 +335,22 @@ export interface SignalIo {
 	readBytes(path: string): Promise<Uint8Array | undefined>;
 }
 
+/**
+ * Whether the run failed because its program is not there: exit 127, or a spawn that found no program. The runner
+ * reports the latter without an exit code, as `spawn failed: …`: a bare name by the `$PATH` lookup, a path by
+ * `ENOENT`, which a missing working directory gives too (then not even `true` starts).
+ */
+async function programMissing(
+	program: string,
+	result: { code: number | null; output: string },
+	io: SignalIo,
+): Promise<boolean> {
+	if (result.code !== null) return result.code === 127;
+	if (result.output.startsWith("spawn failed: Executable not found in $PATH")) return true;
+	if (!program.includes("/") || !result.output.startsWith("spawn failed: ENOENT")) return false;
+	return (await io.runCheck(["true"])).code === 0;
+}
+
 /** Runs one signal; a malformed signal is a failed check (registration rejects them, older lanes may carry one). */
 export async function runSignal(raw: string, io: SignalIo): Promise<SignalCheck> {
 	const signal = raw.trim();
@@ -350,7 +366,9 @@ export async function runSignal(raw: string, io: SignalIo): Promise<SignalCheck>
 		const result = await io.runCheck(parsed.argv);
 		if (result.timedOut)
 			return verdict(false, `${CHECK_TIMEOUT_MS / 1000}초 안에 끝나지 않았습니다(확인 불가)`, { inconclusive: true });
-		const missing = result.code === 127 ? { toolMissing: true as const } : undefined;
+		const missing = (await programMissing(parsed.argv[0] ?? "", result, io))
+			? { toolMissing: true as const }
+			: undefined;
 		if (result.code !== 0) return verdict(false, failedCommandDetail(result.code, result.output), missing);
 		// Only the head of an over-cap output was kept: a regex on it (a tail anchor above all) proves nothing.
 		if (parsed.stdout !== undefined && result.truncated === true)

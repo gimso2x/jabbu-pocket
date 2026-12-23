@@ -250,7 +250,9 @@ describe("test-infra", () => {
 			const [run] = readRecording(dir);
 			expect(run?.env.KEEP_ME).toBe("kept");
 			for (const key of ["SLACK_BOT_TOKEN", "JABBU_HOME", "GIT_CONFIG_GLOBAL"]) expect(run?.env[key]).toBeUndefined();
-			expect(Object.keys(run?.env ?? {}).some((key) => key.startsWith("GIT_"))).toBe(false);
+			// The one GIT_* the host sets itself: a check's git reads real objects, not `git replace` stand-ins.
+			const gitKeys = Object.keys(run?.env ?? {}).filter((key) => key.startsWith("GIT_"));
+			expect(gitKeys).toEqual(["GIT_NO_REPLACE_OBJECTS"]);
 		});
 
 		test("the omp RPC argv carries the prompt as one element, not as shell text", async () => {

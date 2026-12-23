@@ -36,7 +36,9 @@ test("a display cut that lands inside an emoji drops the whole emoji, not half o
 		"UTC",
 	);
 	expect(line.join("\n")).not.toMatch(LONE_SURROGATE);
-	expect(critiquePrompt("q", "A", [{ label: "B", text: `${"x".repeat(5_999)}😀tail` }])).not.toMatch(LONE_SURROGATE);
+	expect(critiquePrompt("q", "A", [{ label: "B", text: `${"x".repeat(5_999)}😀tail` }]).prompt).not.toMatch(
+		LONE_SURROGATE,
+	);
 });
 
 test("a clipped audit command never ends in a lone surrogate", () => {

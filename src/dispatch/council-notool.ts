@@ -5,27 +5,17 @@ import { basename, dirname, sep } from "node:path";
 import { byteLength, redact } from "../redact";
 import { protectedDirs } from "../safety/forbidden-paths";
 import { COUNCIL_SNAPSHOT_HEADER, type CouncilCallResult, type CouncilContext, type CouncilStage } from "./council";
+import { clipUtf8, clipWithin, NO_TOOL_PROMPT_MAX_BYTES, shareBudget } from "./council-budget";
 
 export const NO_TOOL_CHUNK_BYTES = 18_000;
-export const NO_TOOL_PROMPT_MAX_BYTES = 20_000;
 export const NO_TOOL_MAX_CHUNKS = 8;
 export const NO_TOOL_MAX_FILES = 16;
 export const NO_TOOL_MAX_TOTAL_READ_BYTES = 2 * 1024 * 1024;
 const MAX_READ_BYTES = 2 * 1024 * 1024;
 const HEAD_MAX_BYTES = 3_000;
-const CLIP_SUFFIX = "\n...(입력 크기 상한으로 뒤쪽 생략)";
 const SENSITIVE_DIR = /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.git|secrets)(?:\/|$)/i;
 const SENSITIVE_NAME =
 	/^\.(?:env(?:\.|$)|npmrc$|netrc$|pypirc$)|\.(?:key|pem|p12|pfx)$|(?:^|[_.-])id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)|credentials|token|secret/i;
-
-export function clipUtf8(text: string, maxBytes: number): string {
-	if (maxBytes <= 0) return "";
-	const buf = Buffer.from(text, "utf8");
-	if (buf.length <= maxBytes) return text;
-	let end = maxBytes;
-	while (end > 0 && ((buf[end] ?? 0) & 0xc0) === 0x80) end -= 1;
-	return buf.subarray(0, end).toString("utf8");
-}
 
 export function extractReferencedPaths(text: string): string[] {
 	const out: string[] = [];
@@ -162,10 +152,12 @@ export interface NoToolCallInput {
 	maxChunks?: number;
 }
 
-function clipWithin(text: string, maxBytes: number): string {
-	if (byteLength(text) <= maxBytes) return text;
-	const suffixBytes = byteLength(CLIP_SUFFIX);
-	return maxBytes <= suffixBytes ? clipUtf8(text, maxBytes) : `${clipUtf8(text, maxBytes - suffixBytes)}${CLIP_SUFFIX}`;
+/** 조각 검토 결과를 `maxBytes` 안에 잇는다. 뒤를 통째로 자르면 뒤 조각이 사라지므로 조각마다 몫을 나눈다. */
+function joinParts(parts: readonly string[], maxBytes: number): { body: string; shortened: boolean } {
+	const whole = parts.join("\n\n");
+	if (byteLength(whole) <= maxBytes) return { body: whole, shortened: false };
+	const shares = shareBudget(parts.map(byteLength), maxBytes - byteLength("\n\n") * (parts.length - 1));
+	return { body: parts.map((part, i) => clipWithin(part, shares[i] ?? 0)).join("\n\n"), shortened: true };
 }
 
 /** 도구 없는 모델 호출: 1조각이면 인라인 1회, 넘치면 조각별 검토 후 종합 1회(토탈). */
@@ -236,11 +228,11 @@ export async function runNoToolCall(input: NoToolCallInput): Promise<CouncilCall
 	const left = input.timeoutMs - (Date.now() - started);
 	if (left <= 1_000) return { ok: true, output: fallbackOutput(), costUsd: totalCost, calls: totalCalls };
 	const synthHeader = `${head}\n\n아래는 자료를 ${chunks.length}개 조각으로 나눠 검토한 결과입니다${note}${failNote}. 중복을 합치고 쟁점을 정리해 최종 독립 답변 하나를 한국어로 간결하게 작성하세요.\n\n`;
-	const synthBody = clipWithin(parts.join("\n\n"), Math.max(512, NO_TOOL_PROMPT_MAX_BYTES - byteLength(synthHeader)));
-	const synth = await input.runOnce(clipWithin(`${synthHeader}${synthBody}`, NO_TOOL_PROMPT_MAX_BYTES), left);
+	const { body, shortened } = joinParts(parts, Math.max(512, NO_TOOL_PROMPT_MAX_BYTES - byteLength(synthHeader)));
+	const synth = await input.runOnce(clipWithin(`${synthHeader}${body}`, NO_TOOL_PROMPT_MAX_BYTES), left);
 	totalCost += synth.costUsd ?? 0;
 	totalCalls += synth.calls ?? 0;
-	return synth.ok
-		? { ...synth, costUsd: totalCost, calls: totalCalls }
-		: { ok: true, output: fallbackOutput(), costUsd: totalCost, calls: totalCalls };
+	if (!synth.ok) return { ok: true, output: fallbackOutput(), costUsd: totalCost, calls: totalCalls };
+	const output = shortened ? `${synth.output}\n\n(입력 상한 때문에 조각 검토 결과를 줄여서 종합함)` : synth.output;
+	return { ...synth, output, costUsd: totalCost, calls: totalCalls };
 }

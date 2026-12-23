@@ -60,7 +60,7 @@ export function slugify(title: string): string {
 	return slug === "" ? "lane" : slug;
 }
 
-/** The `discard()` success text: the worktree and branch are gone unmerged; the claim commit stays in the reflog. */
+/** The `discard()` success text: the worktree and branch are gone unmerged; the claim commit stays an object until git gc. */
 export function discardText(branch: string, sha: string | undefined, prUrl: string | undefined): string {
-	return `🗑 폐기했습니다: worktree와 브랜치 ${branch}를 지웠습니다(머지하지 않음). 커밋 ${(sha ?? "").slice(0, 12)}는 reflog에 남습니다.${prUrl === undefined ? "" : `\nPR ${prUrl}은 그대로입니다.`}`;
+	return `🗑 폐기했습니다: worktree와 브랜치 ${branch}를 지웠습니다(머지하지 않음). 커밋 ${(sha ?? "").slice(0, 12)}는 git gc가 정리하기 전까지 객체로 남습니다.${prUrl === undefined ? "" : `\nPR ${prUrl}은 그대로입니다.`}`;
 }
