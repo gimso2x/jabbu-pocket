@@ -6,6 +6,7 @@
  */
 
 import { QUOTED_HEADER } from "../core/normalize";
+import { INJECTION_WARNING_HEAD } from "../safety/injection";
 
 /** What the message does: `pause` stops the lane's turn and holds it, `resume` gives it back. */
 export type LaneControl = "pause" | "resume";
@@ -67,11 +68,10 @@ const QUOTED_END = /<<<end-quoted-[^>\n]*>>>/g;
 function ownerWords(text: string): string {
 	const at = text.indexOf(QUOTED_HEADER);
 	if (at < 0) return text;
-	const before = text
-		.slice(0, at)
-		.split("\n")
-		.filter((line) => !line.trimStart().startsWith("⚠️"))
-		.join("\n");
+	const lines = text.slice(0, at).replace(/\n$/, "").split("\n");
+	// Only the line `wrapQuoted` puts directly above the header: any other `⚠️` line is the owner's.
+	if (lines.at(-1)?.startsWith(INJECTION_WARNING_HEAD)) lines.pop();
+	const before = lines.join("\n");
 	if (before.trim() !== "") return before;
 	const ends = [...text.matchAll(QUOTED_END)];
 	const last = ends[ends.length - 1];

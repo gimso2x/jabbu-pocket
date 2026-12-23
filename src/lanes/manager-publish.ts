@@ -3,6 +3,7 @@ import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import type { LanePr } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { codeText, unmention } from "./chat-text";
 import { oneLine } from "./docs";
 import type { LaneHostOps } from "./host";
 import type { PrWatchRunner } from "./manager-pr-watch";
@@ -107,7 +108,7 @@ export class PublishHost {
 		const pr = external.prNumber === undefined ? "" : ` · 기존 PR #${external.prNumber} 이어받기`;
 		return {
 			handled: true,
-			text: `📤 외부 PR 레인으로 바꿨습니다: ${external.repo}:${external.base}${pr}, 본문 ${external.bodyFile}. 카드의 \`PR 게시\`로 올립니다.`,
+			text: `📤 외부 PR 레인으로 바꿨습니다: ${unmention(external.repo)}:${unmention(external.base)}${pr}, 본문 ${unmention(external.bodyFile)}. 카드의 \`PR 게시\`로 올립니다.`,
 		};
 	}
 
@@ -144,7 +145,10 @@ export class PublishHost {
 			try {
 				head = await this.#ctx.ops.headOf(worktree);
 			} catch (error) {
-				return { handled: false, text: `worktree를 읽지 못했습니다: ${cutCodePointSafe(String(error), 200)}` };
+				return {
+					handled: false,
+					text: `worktree를 읽지 못했습니다: ${unmention(cutCodePointSafe(String(error), 200))}`,
+				};
 			}
 			if (head.sha !== sha || !head.clean) {
 				return {
@@ -155,11 +159,11 @@ export class PublishHost {
 			const body = readPrBody(worktree, externalPr.bodyFile);
 			if (!body.ok) {
 				log.warn("lane_pr_body_refused", { lane: name, reason: body.reason });
-				return { handled: false, text: body.reason };
+				return { handled: false, text: unmention(body.reason) };
 			}
 			const firstLine = firstLineOf(body.text);
 			if (firstLine === undefined)
-				return { handled: false, text: `본문 파일 없음: \`${externalPr.bodyFile}\`가 없거나 비어 있습니다.` };
+				return { handled: false, text: `본문 파일 없음: \`${codeText(externalPr.bodyFile)}\`가 없거나 비어 있습니다.` };
 			const abort = new AbortController();
 			this.#ctx.publishing.set(name, abort);
 			started = true;
@@ -245,11 +249,11 @@ export class PublishHost {
 					? `${changes.files}개 파일 +${changes.insertions} −${changes.deletions}`
 					: "확인 안 됨";
 			const summary = [
-				`외부 PR 게시(${what}): ${externalPr.repo}:${externalPr.base} ← ${target.value.login}:${branch}`,
-				`레인 ${lane.title} · 커밋 ${sha.slice(0, 12)} · 변경 ${changed}`,
+				`외부 PR 게시(${what}): ${unmention(externalPr.repo)}:${unmention(externalPr.base)} ← ${target.value.login}:${unmention(branch)}`,
+				`레인 ${codeText(lane.title)} · 커밋 ${sha.slice(0, 12)} · 변경 ${changed}`,
 				`push 대상: ${target.value.url}${target.value.fork && plan.value.kind === "new" ? " (포크를 새로 만듦)" : ""}`,
-				`본문 ${externalPr.bodyFile} 첫 줄: ${cutCodePointSafe(input.firstLine, 200)}`,
-				...(blocking.length === 0 ? [] : [`막는 남은 일: ${blocking.slice(0, 3).join(" · ")}`]),
+				`본문 ${unmention(externalPr.bodyFile)} 첫 줄: ${codeText(cutCodePointSafe(input.firstLine, 200))}`,
+				...(blocking.length === 0 ? [] : [`막는 남은 일: ${codeText(blocking.slice(0, 3).join(" · "))}`]),
 			].join("\n");
 			const result = await input.approve({
 				channel: input.channel,
@@ -258,8 +262,10 @@ export class PublishHost {
 				origin: { originKey: lane.originKey, channel: input.channel, threadTs: input.threadTs },
 				detail: {
 					external: `github.com/${externalPr.repo} 공개 PR(누구나 봄)`,
-					action: `git push ${target.value.remote} ${sha.slice(0, 12)}:refs/heads/${branch} (force 없음)${
-						plan.value.kind === "new" ? ` → gh pr create --repo ${externalPr.repo} --base ${externalPr.base}` : ""
+					action: `git push ${target.value.remote} ${sha.slice(0, 12)}:refs/heads/${unmention(branch)} (force 없음)${
+						plan.value.kind === "new"
+							? ` → gh pr create --repo ${unmention(externalPr.repo)} --base ${unmention(externalPr.base)}`
+							: ""
 					}`,
 					rollback: "gh pr close <url> + 원격 브랜치 삭제(이미 본 사람은 되돌릴 수 없음)",
 				},
