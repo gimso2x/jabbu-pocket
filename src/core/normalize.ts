@@ -197,12 +197,13 @@ export function normalizeInbound(input: NormalizeInput): NormalizeResult {
 	if (input.subtype !== undefined && input.subtype !== "") return { accept: false, reason: "subtype" };
 	const fence = (input.fenceId ?? (() => randomBytes(8).toString("hex")))();
 	const body = input.text.trim();
-	const quotedBlock = wrapQuoted(input.quoted, fence, "전달·인용된 Discord 글", input.log);
-	if (body === "" && quotedBlock === "") return { accept: false, reason: "empty" };
 	// Commands are judged on the owner's words: a quote after `!queue drop 1` or a bare `!model` would become part of the
 	// argument. Only `!followup` keeps the quote: it is the instruction's material.
 	const command = parseCommand(body);
 	const bodyOnly = command === undefined ? isHomeCommand(body) : command.kind !== "followup";
+	// A quote that is dropped never reaches the conversation, so it is not logged as flagged.
+	const quotedBlock = wrapQuoted(input.quoted, fence, "전달·인용된 Discord 글", bodyOnly ? undefined : input.log);
+	if (body === "" && quotedBlock === "") return { accept: false, reason: "empty" };
 	const text = bodyOnly ? body : [body, quotedBlock].filter((part) => part !== "").join("\n\n");
 	return {
 		accept: true,

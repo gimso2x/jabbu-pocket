@@ -852,13 +852,14 @@ export class DiscordAdapter implements ChannelAdapter {
 		const bodyNotes = takesFiles ? forwardNote : [];
 		// The owner gate and addressing are settled above, before any download; the placeholder stands in for the notes.
 		const files = event.attachments ?? [];
-		const gate = normalizeInbound({
+		// The gate takes no log: only the reading that is recorded logs its quote, once.
+		let input: Parameters<typeof normalizeInbound>[0] = {
 			...args,
-			log: this.#log,
 			text: [files.length > 0 && text.trim() === "" ? "[file]" : text, ...bodyNotes]
 				.filter((line) => line.trim() !== "")
 				.join("\n"),
-		});
+		};
+		const gate = normalizeInbound(input);
 		if (!gate.accept) return this.#drop(event, gate.reason);
 		// A server root that is no command opens its own thread, each root gets its own origin.
 		const inlineOrigin = dm || threadId !== undefined ? undefined : this.#inline.take(conversationId, event.id, text);
@@ -872,16 +873,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (takesFiles && (opensThread || files.length > 0)) {
 			const notes = files.length === 0 ? [] : await collectDiscordAttachments(this.#attachments, event, files);
 			const body = [text.trim(), ...bodyNotes, ...notes].filter((line) => line !== "").join("\n");
-			const final = normalizeInbound({
-				...args,
-				log: this.#log,
-				text: body,
-				...(opensThread ? { threadTs: event.id } : {}),
-			});
-			if (!final.accept) return this.#drop(event, final.reason);
-			// The origin stays the gate's: the thread was opened (or not) on its reading.
-			inbound = { ...final.inbound, originKey: inbound.originKey };
+			input = { ...args, text: body, ...(opensThread ? { threadTs: event.id } : {}) };
 		}
+		const final = normalizeInbound({ ...input, log: this.#log });
+		if (!final.accept) return this.#drop(event, final.reason);
+		// The origin stays the gate's: the thread was opened (or not) on its reading.
+		inbound = { ...final.inbound, originKey: inbound.originKey };
 		const recorded = injected ? { ...inbound, injected } : inbound;
 		return recordInbound(this.#core, this.#log, recorded, (thread, showStatus, originKey) =>
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
