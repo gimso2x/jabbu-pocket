@@ -361,6 +361,8 @@ export interface SessionMismatchInfo {
 	/** The file to resume: `/resume-jabbu`'s pin, else the newest session of the epoch dir before the child started. */
 	expected: string;
 	actual: string; // the file the child reported as open
+	/** The session itself is gone (agy), so part of its work may already have run; `expected`/`actual` are session ids. */
+	lost?: boolean;
 }
 
 /** Outcome of `openOriginSession`: `mismatch` only when the reported session identity is known and differs. */

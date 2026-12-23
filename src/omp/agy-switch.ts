@@ -12,6 +12,10 @@ import { buildChildEnv } from "./env";
 export { shouldKeepQueuedOnCancel } from "./agy-resume";
 export { AGY_TOOLS_CAP, applyAgyToolUpdate } from "./agy-tool-updates";
 
+/** Driver event: the conversation's session was lost and a new one took its place (`lost`, `actual`: session ids;
+ * `notify`: false when the caller of `switchSession` reports it itself). */
+export const AGY_SESSION_LOST_EVENT = "agy_session_lost";
+
 export interface AgyOmpDriverOptions {
 	/** Path or name of the agy CLI; names resolve on the child PATH. */
 	agyExecutable: string;

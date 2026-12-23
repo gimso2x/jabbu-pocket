@@ -1,4 +1,5 @@
 import { errorFields } from "../channel/text";
+import { AGY_SESSION_LOST_EVENT } from "../omp/agy-switch";
 import { alreadySent, interimOf, NO_ANSWER } from "../omp/answers";
 import {
 	OmpDriverError,
@@ -1507,7 +1508,19 @@ export class OriginMailbox {
 				this.#background("final_failed", () => this.#onFinal(driver, final));
 			}),
 			driver.onExit((info) => this.#background("exit_failed", () => this.#onExit(driver, info))),
-			driver.onEvent((event) => this.#onDriverEvent(event)),
+			driver.onEvent((event) => {
+				if (event.type !== AGY_SESSION_LOST_EVENT) return this.#onDriverEvent(event);
+				// The new session has seen no recall block.
+				this.#seenRecallBlocks.clear();
+				if (event.notify !== true) return;
+				this.#deps.onSessionMismatch?.({
+					originKey,
+					threadRef: this.#turn?.threadRef ?? threadRef,
+					expected: String(event.lost),
+					actual: String(event.actual),
+					lost: true,
+				});
+			}),
 		];
 		this.#driver = this.#context.watch(driver);
 		this.#adoptedUnused = driver.adopted === true;
@@ -1625,6 +1638,7 @@ export class OriginMailbox {
 			if (final.usage?.rotated === true) {
 				// Persist the epoch so a restart before the next turn still re-feeds the rotation context.
 				this.#rotatedSession = true;
+				this.#seenRecallBlocks.clear();
 				const epoch = store.getOrigin(originKey)?.epoch;
 				if (epoch !== undefined) store.setCursor(rotationCursorKey(originKey), String(epoch));
 			}
