@@ -58,7 +58,12 @@ async function readAgySource(config: UsageLimitsConfig, run: ProcessRunner): Pro
 	if (config.agy === undefined) return undefined;
 	const activeLabel = config.agyAccount === undefined ? undefined : await readAccount(config.agyAccount, run);
 	if (config.agyAccountsDir !== undefined) {
-		const multi = await collectAgyAccounts(config.agy, config.agyAccountsDir, activeLabel, run, {
+		// The collector cuts a failed command's stderr short: mask it first, or a cut address would no longer be recognized.
+		const maskedRun: ProcessRunner = async (argv, options) => {
+			const out = await run(argv, options);
+			return out.stderr === undefined ? out : { ...out, stderr: maskText(out.stderr) };
+		};
+		const multi = await collectAgyAccounts(config.agy, config.agyAccountsDir, activeLabel, maskedRun, {
 			allowStaleOnFailure: true,
 		});
 		if (multi !== undefined) {

@@ -297,6 +297,24 @@ describe("monitors-dashboard-privacy: personal data", () => {
 		expect(errors).toEqual([masked, masked, masked]);
 	});
 
+	test("an account's error is masked before it is cut short, so no part of an address is left", async () => {
+		const agyAccountsDir = tempDir("jabbu-agy-accounts-");
+		writeFileSync(join(agyAccountsDir, "order"), "first\n");
+		writeFileSync(join(agyAccountsDir, "first.token"), "TEST-agy-0");
+		// Every cut position inside the address.
+		for (let pad = 165; pad <= 190; pad += 1) {
+			clearUsageLimitsCache();
+			const stderr = `${"x".repeat(pad)} ${EMAIL}`;
+			const run = async () => ({ code: 1, stdout: "", stderr, timedOut: false });
+			const limits = await readUsageLimits({ agy: ["agy"], agyAccountsDir }, run, () => NOW);
+			if (!limits.ok) throw new Error(limits.error);
+			const account = limits.sources[0]?.accounts?.[0];
+			expect(account).toMatchObject({ name: "first", ok: false });
+			expect(JSON.stringify(limits)).toContain("xxx");
+			expect(JSON.stringify(limits)).not.toContain("some");
+		}
+	});
+
 	test("cost ledger titles are masked", async () => {
 		const dir = join(home, "sessions", "chat", "e1");
 		mkdirSync(dir, { recursive: true });
