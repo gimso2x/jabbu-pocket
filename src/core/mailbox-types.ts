@@ -361,6 +361,8 @@ export interface SessionMismatchInfo {
 	/** The file to resume: `/resume-jabbu`'s pin, else the newest session of the epoch dir before the child started. */
 	expected: string;
 	actual: string; // the file the child reported as open
+	/** The session itself is gone (agy), so part of its work may already have run; `expected`/`actual` are session ids. */
+	lost?: boolean;
 }
 
 /** Outcome of `openOriginSession`: `mismatch` only when the reported session identity is known and differs. */
@@ -412,6 +414,8 @@ export interface ActiveTurn {
 	costRecorded: boolean;
 	/** Leaf read right before the prompt; the turn's answers are the entries after it. */
 	entryCursor: string | null;
+	/** A steer-time cursor read timed out: nothing more is steered into this turn, so no later `!stop` waits on it. */
+	cursorTimedOut?: boolean;
 	/** Child sent this turn's final while `#onFinal` waits on the actor chain; steers defer to next drain. */
 	finalArrived: boolean;
 	/** A `completed` final arrived (not the `aborted` one an abort itself produces): a stuck abort then yields to it. */
@@ -542,7 +546,8 @@ export interface MailboxHost {
 	driver(): OmpSessionDriver | undefined;
 	background(event: string, task: () => Promise<void>): void;
 	onFinal(driver: OmpSessionDriver, final: OmpFinal, stopFirst?: boolean): Promise<void>;
-	ensureDriver(threadRef: string): Promise<OmpSessionDriver>;
+	/** `picked` opens that saved session as the next epoch, which the caller commits once this resolves. */
+	ensureDriver(threadRef: string, picked?: { sessionDir: string; sessionFile: string }): Promise<OmpSessionDriver>;
 	stopDriver(): Promise<void>;
 	/** A session change (`/resume`) starts a fresh prompt-cache monitor. */
 	resetCache(): void;

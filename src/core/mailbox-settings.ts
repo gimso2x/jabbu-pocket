@@ -4,6 +4,7 @@ import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
 import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
 import type { MailboxDeps } from "./mailbox-types";
+import { splitListedModel } from "./model-id";
 import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { resolveOriginPreset } from "./presets";
 
@@ -84,12 +85,9 @@ export async function healStaleSessionModel(input: {
 	const listed = models ?? (await driver.availableModels());
 	if (listed.includes(active)) return { outcome: "noop", activeModel: active };
 	const inherited = effectiveOriginSettings(store, originKey, origin).model;
-	const fallback =
-		inherited !== null && listed.includes(inherited)
-			? inherited
-			: defaultModel !== undefined && listed.includes(defaultModel)
-				? defaultModel
-				: undefined;
+	const fallback = [inherited, defaultModel]
+		.map((model) => (model == null ? undefined : splitListedModel(listed, model).model))
+		.find((model) => model !== undefined && listed.includes(model));
 	if (fallback === undefined) {
 		log.warn("model_stale_no_fallback", { origin: originKey, model: active });
 		return { outcome: "no_fallback", activeModel: active };
@@ -109,20 +107,23 @@ export async function applyOriginSettings(input: {
 	log: Logger;
 }): Promise<string | undefined> {
 	const { driver, store, originKey, origin, defaultModel, log } = input;
-	const { model, thinking } = effectiveOriginSettings(store, originKey, origin);
+	const { model, thinking: pinnedThinking } = effectiveOriginSettings(store, originKey, origin);
 	let activeModel: string | undefined;
 	const models = await driver.availableModels().catch((error: unknown) => {
 		log.warn("models_list_failed", { origin: originKey, error: String(error) });
 		return undefined;
 	});
-	if (model !== null && !isPresetAbandoned(store, originKey, "model", model)) {
-		if (models !== undefined && !models.includes(model)) {
+	const target = model === null ? undefined : splitListedModel(models, model);
+	let suffixThinking: string | undefined;
+	if (model !== null && target !== undefined && !isPresetAbandoned(store, originKey, "model", model)) {
+		if (models !== undefined && !models.includes(target.model)) {
 			log.warn("model_apply_unavailable", { origin: originKey, model });
 			recordPresetFailure(store, originKey, "model", model, new Error(`model_unavailable: ${model}`), log);
 		} else {
-			await driver.setModel(model).then(
+			await driver.setModel(target.model).then(
 				(applied) => {
 					activeModel = applied;
+					suffixThinking = target.thinking;
 					clearPresetFailure(store, originKey, "model");
 				},
 				(error: unknown) => {
@@ -132,7 +133,9 @@ export async function applyOriginSettings(input: {
 			);
 		}
 	}
-	if (thinking !== null && !isPresetAbandoned(store, originKey, "thinking", thinking)) {
+	// A pinned thinking beats the suffix, as omp's `--thinking` does at spawn.
+	const thinking = pinnedThinking ?? suffixThinking;
+	if (thinking !== undefined && !isPresetAbandoned(store, originKey, "thinking", thinking)) {
 		await driver.setThinking(thinking).then(
 			() => clearPresetFailure(store, originKey, "thinking"),
 			(error: unknown) => {

@@ -31,22 +31,26 @@ export function asResponse(frame: Record<string, unknown>): Response | undefined
 		return undefined;
 	}
 	if (frame.id !== undefined && typeof frame.id !== "string") return undefined;
-	if (frame.success === false && typeof frame.error !== "string") return undefined;
 	return {
 		...frame,
 		...(frame.id === undefined ? {} : { id: frame.id }),
 		command: frame.command,
 		success: frame.success,
-		...(typeof frame.error === "string" ? { error: frame.error } : {}),
+		// A refusal stays a refusal whatever shape its reason has.
+		...(typeof frame.error === "string"
+			? { error: frame.error }
+			: frame.success
+				? {}
+				: { error: errorReason(frame.error, `omp refused ${frame.command}`) }),
 		...(typeof frame.code === "string" ? { code: frame.code } : {}),
 		...("data" in frame ? { data: frame.data } : {}),
 	};
 }
 
-/** The reason of a `prompt_result` error, sent as a string or `{message}`; `status` when it names none. */
-function errorReason(error: unknown, status: string): string {
+/** The reason of an error sent as a string or `{message}`; `fallback` when it names none. */
+function errorReason(error: unknown, fallback: string): string {
 	const message = isRecord(error) ? error.message : error;
-	return typeof message === "string" && message.trim() !== "" ? message : status;
+	return typeof message === "string" && message.trim() !== "" ? message : fallback;
 }
 
 /** A prompt_result frame as the turn's end; a status omp did not send (or sent as anything else) ends it as an error. */

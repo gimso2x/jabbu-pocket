@@ -3,7 +3,7 @@
 // `uncertain` instead of being sent twice. Missing one input beats running it twice.
 import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
-import { type MailboxDeps, sessionToResume } from "./mailbox-types";
+import { isAutoFollowupRow, type MailboxDeps, sessionToResume } from "./mailbox-types";
 import {
 	notifyUncertainMissingNotice,
 	notifyUncertainParked,
@@ -75,12 +75,49 @@ export function settleDeadProcessRows(
  */
 export type SendClaim = "claimed" | "taken" | "failed";
 
-/** Cursor read before anything is sent: a failure (logged as `event`) means nothing reached the child; `undefined` leaves the row pending. */
-export async function readEntryCursor(deps: SendDeps, driver: OmpSessionDriver, row: InboundRow, event: string) {
+/** A cursor read that failed: nothing of the row reached the child. `cause` is the driver's error. */
+export class EntryCursorError extends Error {}
+
+/** Cursor read before anything is sent; a failure is logged as `event` and thrown as `EntryCursorError`. */
+export async function readEntryCursor(
+	deps: SendDeps,
+	driver: OmpSessionDriver,
+	row: InboundRow,
+	event: "steer_failed" | "open_turn_cursor_failed",
+) {
 	try {
 		return await driver.leafId();
 	} catch (error) {
-		deps.log.warn(event, { origin: deps.originKey, id: row.platformMessageId, action: "defer", error: String(error) });
+		// A steer that failed waits for the turn to end; an opening turn is retried on a new child.
+		const action = event === "steer_failed" ? { action: "defer" } : {};
+		deps.log.warn(event, { origin: deps.originKey, id: row.platformMessageId, ...action, error: String(error) });
+		throw new EntryCursorError("entry cursor read failed", { cause: error });
+	}
+}
+
+/**
+ * Drops the rows still waiting behind a refused launch. Owner-written ones are linked to a `queue:` op per thread, so
+ * that thread's one notice also ends its ⏳ status and 👀 as cancelled; the lane's own and peer rows stay silent.
+ */
+export function discardRefusedBacklog(deps: SendDeps, rows: readonly InboundRow[]): void {
+	const { store, originKey } = deps;
+	const owned = new Map<string, InboundRow[]>();
+	for (const row of rows) {
+		const id = row.platformMessageId;
+		// `lane:` ids are the messages the core itself feeds a lane.
+		if (row.peerUserId !== null || row.injected || id.startsWith("lane:") || isAutoFollowupRow(row)) {
+			store.discard(id, `${REFUSED_OP_PREFIX}${id}`);
+			continue;
+		}
+		const inThread = owned.get(row.threadRef);
+		if (inThread === undefined) owned.set(row.threadRef, [row]);
+		else inThread.push(row);
+	}
+	for (const [threadRef, inThread] of owned) {
+		const opRef = `queue:launch_refused:${inThread[0]?.platformMessageId}`;
+		for (const row of inThread) store.discard(row.platformMessageId, opRef);
+		const text = `🚫 레인이 시작되지 않아 기다리던 메시지 ${inThread.length}개를 전달하지 않고 취소했습니다.`;
+		store.recordAnswer({ originKey, opRef, threadRef, parts: [text] });
 	}
 }
 

@@ -406,6 +406,7 @@ function buildRouter(): OriginRouter {
 			driver.failSteers = failSteers;
 			driver.failLeafIds = failLeafIds;
 			driver.failLeafIdsPrePrompt = failLeafIdsPrePrompt;
+			failLeafIdsPrePrompt = 0; // the first child only
 			drivers.push(driver);
 			return driver;
 		},
@@ -623,26 +624,20 @@ describe("mailbox: prompt vs steer", () => {
 		expect(drivers).toHaveLength(1);
 	});
 
-	test("a cursor read that fails before the turn starts leaves the row pending and sends it on retry", async () => {
+	test("a cursor read that fails before the turn starts is retried once on a new child", async () => {
 		failLeafIdsPrePrompt = 1;
 		const mailbox = router.mailbox(ORIGIN);
 		const first = msg("hello");
 		await router.route(first);
-		const driver = drivers[0] as SteerFailingDriver;
-		// Nothing was sent: no prompt, no failure notice, no dispatch failure — the row still waits.
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([]);
-		expect(store.getInbound(first.platformMessageId)?.state).toBe("pending");
-		expect(store.listDeliveries({ originKey: ORIGIN })).toEqual([]);
+		expect(drivers).toHaveLength(2);
+		const [refusing, fresh] = drivers as SteerFailingDriver[];
+		expect(refusing?.calls.filter((c) => c.startsWith("prompt:"))).toEqual([]);
+		expect(fresh?.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 		expect(logLines.filter((line) => line.includes("dispatch_failed"))).toHaveLength(0);
 		expect(logLines.some((line) => line.includes("open_turn_cursor_failed"))).toBe(true);
-		// The retry reads the cursor again and sends the message as the next turn.
-		await mailbox.resumePending();
-		expect(store.getInbound(first.platformMessageId)?.state).toBe("dispatched");
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 		await mailbox.sweepIdle();
 		expect(store.getInbound(first.platformMessageId)?.state).toBe("answered");
 		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([`ECHO ${turn("hello")}`]);
-		expect(drivers).toHaveLength(1);
 	});
 
 	test("a steer that throws parks the row as uncertain: never prompted again, the rows behind it still go out", async () => {
@@ -4001,15 +3996,17 @@ describe("mailbox: lane todos and turn-end report", () => {
 		expect(reasons).toEqual(["출발 게이트 거절"]);
 		expect(opened).toHaveLength(1);
 		expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(false);
-		for (const row of [first, second, statusCmd]) {
-			expect(store.getInbound(row.platformMessageId)).toMatchObject({
-				state: "discarded",
-				opRef: `refused:${row.platformMessageId}`,
-			});
+		const notified = `queue:launch_refused:${second.platformMessageId}`;
+		for (const [row, opRef] of [
+			[first, `refused:${first.platformMessageId}`],
+			[second, notified],
+			[statusCmd, notified],
+		] as const) {
+			expect(store.getInbound(row.platformMessageId)).toMatchObject({ state: "discarded", opRef });
 		}
 		expect(store.listInbound({ originKey: LANE, state: "pending" })).toEqual([]);
 		expect(store.listInbound({ state: "dispatched" })).toEqual([]);
-		expect(store.listDeliveries()).toEqual([]);
+		expect(store.listDeliveries().map((d) => d.opRef)).toEqual([notified]);
 		expect(logLines.some((line) => line.includes("launch_refused_pending_discarded"))).toBe(true);
 	});
 
@@ -4056,14 +4053,16 @@ describe("mailbox: lane todos and turn-end report", () => {
 		expect(reasons).toEqual(["출발 게이트 거절"]);
 		expect(opened).toHaveLength(1);
 		expect(opened[0]?.calls.some((call) => call.startsWith("prompt:"))).toBe(false);
-		for (const row of [first, duringRefusal, duringHook]) {
-			expect(store.getInbound(row.platformMessageId)).toMatchObject({
-				state: "discarded",
-				opRef: `refused:${row.platformMessageId}`,
-			});
+		const notified = `queue:launch_refused:${duringRefusal.platformMessageId}`;
+		for (const [row, opRef] of [
+			[first, `refused:${first.platformMessageId}`],
+			[duringRefusal, notified],
+			[duringHook, notified],
+		] as const) {
+			expect(store.getInbound(row.platformMessageId)).toMatchObject({ state: "discarded", opRef });
 		}
 		expect(store.listInbound({ originKey: LANE, state: "pending" })).toEqual([]);
-		expect(store.listDeliveries()).toEqual([]);
+		expect(store.listDeliveries().map((d) => d.opRef)).toEqual([notified]);
 	});
 
 	test("AC-4: a refused set_todos is logged and the turn goes on", async () => {

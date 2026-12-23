@@ -66,6 +66,8 @@ export function readSessionEntriesSince(sessionFile: string, since?: string | nu
 		return undefined;
 	} else {
 		lines = readFileSync(sessionFile, "utf8").split(/\r?\n/);
+		// omp keeps a title slot without an id above the session header; it is no entry and no sign of damage.
+		if (lines[0]?.startsWith('{"type":"title",')) lines = lines.slice(1);
 	}
 	const parsed = lines.filter((line) => line.trim() !== "").map(parseEntryLine);
 	if (parsed.some((entry) => entry === undefined)) return undefined;

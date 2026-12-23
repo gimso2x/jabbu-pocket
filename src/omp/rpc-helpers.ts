@@ -41,6 +41,8 @@ export interface RpcOmpDriverOptions {
 	tailWaitMs?: number;
 	/** `get_state` interval during that wait; default `TAIL_POLL_MS`. */
 	tailPollMs?: number;
+	/** How long an abort waits for the turn's end (tests); default `ABORT_END_GRACE_MS`. */
+	abortGraceMs?: number;
 	/**
 	 * A child started earlier for the next conversation (`OmpStandby.claim`), asked once per start; `undefined` starts a
 	 * new one. Synchronous: the driver listens for its exit before anything else runs.

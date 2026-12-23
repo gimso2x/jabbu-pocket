@@ -43,7 +43,7 @@ function toolResultEntry(callId: string, toolName: string, text: string, isError
 	};
 }
 
-test("canMidTurnAutoResume allows safe read/edit tools and non-destructive shell commands", () => {
+test("canMidTurnAutoResume allows safe read/edit tools and read-only shell commands", () => {
 	const entries: OmpEntry[] = [
 		toolCallEntry("c1", "read_file", { Path: "/repo/src/a.ts" }),
 		toolResultEntry("c1", "read_file", "content"),
@@ -58,10 +58,10 @@ test("canMidTurnAutoResume allows safe read/edit tools and non-destructive shell
 		toolCallEntry("c10", "ask_question", { questions: [] }),
 		toolCallEntry("c11", "manage_task", { Action: "list" }),
 		toolCallEntry("c12", "manage_task", { Action: "status", TaskId: "t1" }),
-		toolCallEntry("c13", "run_command", { CommandLine: "bun test test/agy-resume.test.ts" }),
+		toolCallEntry("c13", "run_command", { CommandLine: "rg canMidTurnAutoResume src | wc -l" }),
 		toolCallEntry("c14", "bash", { command: "git status && git diff --stat" }),
-		toolCallEntry("c15", "shell", { command: "gh pr view 1 && systemctl status foo && rm -f temp.txt" }),
-		toolCallEntry("c16", "run_command", { CommandLine: "curl -s https://example.com/health" }),
+		toolCallEntry("c15", "shell", { command: "ls -la && cat temp.txt 2>/dev/null" }),
+		toolCallEntry("c16", "run_command", { CommandLine: "git log --oneline | head" }),
 	];
 	expect(canMidTurnAutoResume(entries)).toEqual({ ok: true });
 });

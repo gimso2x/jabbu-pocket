@@ -10,6 +10,8 @@ const STDERR_TAIL_BYTES = 64 * 1024;
 // A cut tail loses an orphaned low surrogate half, and the token run at its edge (its matched head is gone).
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 const CUT_TOKEN_RUN = /^[A-Za-z0-9_+/=.-]+/;
+/** Characters of that tail an error message carries: it may end up in a chat reply. */
+export const STDERR_REPORT_CHARS = 2_000;
 /** Bytes of the last stdout line an exit report keeps. */
 export const STDOUT_LAST_BYTES = 500;
 /** Fields of a frame an exit report keeps (`error` as its message); each string at most this many bytes. */
@@ -74,7 +76,7 @@ export function stdoutLastOf(line: string | undefined): string | undefined {
 /** `omp exited (code 1): <stderr tail>`; with no stderr the signal and lifetime stand in (`no stderr, uptime 42s`). */
 export function exitMessage(exit: Pick<RpcExit, "code" | "signal" | "uptimeMs" | "stderr">, when = ""): string {
 	const signal = exit.signal === null ? "" : ` by ${exit.signal}`;
-	const stderr = keepTail(exit.stderr, 2_000).trim();
+	const stderr = keepTail(exit.stderr, STDERR_REPORT_CHARS).trim();
 	const detail = stderr === "" ? `no stderr, uptime ${Math.round(exit.uptimeMs / 1000)}s` : stderr;
 	return `omp exited (code ${exit.code})${signal}${when}: ${detail}`;
 }
