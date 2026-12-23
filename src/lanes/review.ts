@@ -73,6 +73,8 @@ export const ISOLATION_OVERLAY_YAML = [
 	'  backend: "off"',
 	"async:",
 	"  printWake: false",
+	"tools:", // a tool call the model only quotes in its text must not run (omp defaults tools.textToolCalls to true)
+	"  textToolCalls: false",
 	"",
 ].join("\n");
 
