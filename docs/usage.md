@@ -193,7 +193,7 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
 - **무응답 알림**: 스레드에서 피어를 멘션한 봇 글을 보낸 뒤 최상위 `peerSilenceAlert.minutes`(기본 10분, 0이면 끔) 안에 그 피어가 그 스레드에 글을 안 쓰면 오너를 멘션해 스레드·피어마다 한 번 알립니다(봇 멘션 없는 글·상한으로 버린 글도 답으로 침). 채널 최상위·DM·#log·게시판 글과 실패 안내는 호출로 안 칩니다.
 - **홉 상한**: 같은 스레드에서 `windowMinutes` 안 피어 글이 `turns`를 넘으면 버립니다(`peer_hop_cap`). 기본은 최상위 `peerHopLimit`의 30분에 3번이며 스레드에 "피어 대화 상한에 닿았습니다. 이어 가려면 오너가 말해 주세요."를 한 번 올립니다(다른 봇 멘션 없음). 오너 메시지가 들어오면 카운트가 초기화됩니다. 상한은 봇마다 따로 세므로 두 봇이 맞서면 최악의 경우 스레드당 `windowMinutes`마다 봇마다 `turns`턴.
 - **주소 규칙(오너 글)**: 오너가 피어 봇만 멘션하고 이 봇은 멘션하지 않으면 `not_addressed`로 버리고 둘 다 멘션하면 받습니다.
-- **설정·반영**: 목록 `channels.discord.peerBots`(snowflake, 재시작 필요), 상한 `peerHopLimit`(`jabbu-pocket reload`로 다음 메시지부터). `channels.discord`는 `guildIds`·`mentionFreeChannels`·`requireMention`만 재시작 없이 반영됩니다([재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)).
+- **설정·반영**: 목록 `channels.discord.peerBots`(snowflake, 재시작 필요), 상한 `peerHopLimit`(`jabbu-pocket reload`로 다음 메시지부터). `channels.discord`는 `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`만 재시작 없이 반영됩니다([재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)).
   - 설정 순서는 [Discord 안내 7절](discord.md#7-피어-봇두-번째-jabbu-pocket).
   - 피어 봇은 프롬프트에 `이 대화의 피어 봇: <name> = <멘션>` 줄로 들어가며 목록에서 뺀 봇의 지난 피어 글이 만든 "권한 없음" 표시는 그 스레드에 계속 적용됩니다.
 - **백필**: [놓친 메시지 백필](operations.md#놓친-메시지-백필)은 허용된 피어 봇의 멘션 글도 복구하되 분할 답장 대기(8초) 없이 바로 기록합니다.
@@ -244,7 +244,7 @@ omp와의 차이:
 
 오너 한 명의 DM·서버 채널 대화를 받습니다(`init --platform discord`, [설치 3절](install.md#3-홈과-설정-만들기-init)). 봇 만들기·권한·초대·`channels.discord` 설정 키·문제 해결은 [Discord 봇 만들기](discord.md)가 정본이고 이 절은 Discord에서 보이는 동작만 모읍니다.
 
-- **설정**: 키 설명은 [Discord 안내 5절](discord.md#5-jabbu-pocket-설정-channelsdiscord). `guildIds`·`mentionFreeChannels`·`requireMention`만 `reload`로 반영되고 나머지 `channels` 값은 재시작이 필요합니다([재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)).
+- **설정**: 키 설명은 [Discord 안내 5절](discord.md#5-jabbu-pocket-설정-channelsdiscord). `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`만 `reload`로 반영되고 나머지 `channels` 값은 재시작이 필요합니다([재시작 없이 설정 반영](operations.md#재시작-없이-설정-반영)).
 - **인텐트**: Message Content Intent(`MESSAGE_CONTENT`)만 켭니다. 꺼져 있으면 Gateway가 4014로 끊고 Discord만 멈춥니다.
 - **다시 붙기**: 연결 뒤 30초 안에 HELLO가 없거나, READY에 세션·resume 주소가 빠졌거나, `/gateway/bot`·resume 주소가 URL이 아니면 로그에 남기고 백오프(1초부터 최대 60초) 뒤 다시 붙습니다(Discord 기동 실패로 처리하지 않음).
 - **대화**: DM은 하나의 대화이고 서버 채널·스레드·`!` 명령·👀·⏳·2000자 분할·표 펼치기는 [대화](#대화)·[명령](#명령)과 같습니다.
