@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+	chmodSync,
 	existsSync,
 	linkSync,
 	mkdirSync,
@@ -86,6 +87,29 @@ describe("omp sync --init and a SKILL.md the owner removed", () => {
 		const listed = sync({ init: true, dryRun: true });
 		const result = sync({ init: true });
 		expect(readFileSync(bot("m1", "SKILL.md"), "utf8")).toBe("bot edit\n");
+		expect(result.changed).toEqual([]);
+		expect(result.warnings[0]).toStartWith("managed-skills/m1: could not snapshot");
+		expect(listed).toEqual(result);
+		expectBotFiles();
+	});
+
+	test.skipIf(process.getuid?.() === 0)("an unreadable SKILL.md cannot be saved, so it stays", () => {
+		chmodSync(bot("m1", "SKILL.md"), 0o000);
+		const listed = sync({ init: true, dryRun: true });
+		const result = sync({ init: true });
+		chmodSync(bot("m1", "SKILL.md"), 0o600);
+		expect(readFileSync(bot("m1", "SKILL.md"), "utf8")).toBe("bot edit\n");
+		expect(result.changed).toEqual([]);
+		expect(result.warnings[0]).toStartWith("managed-skills/m1: could not snapshot");
+		expect(listed).toEqual(result);
+	});
+
+	test("a directory in SKILL.md's place cannot be saved, so it stays", () => {
+		rmSync(bot("m1", "SKILL.md"));
+		put(bot("m1", "SKILL.md", "inner.md"), "inner\n");
+		const listed = sync({ init: true, dryRun: true });
+		const result = sync({ init: true });
+		expect(readFileSync(bot("m1", "SKILL.md", "inner.md"), "utf8")).toBe("inner\n");
 		expect(result.changed).toEqual([]);
 		expect(result.warnings[0]).toStartWith("managed-skills/m1: could not snapshot");
 		expect(listed).toEqual(result);

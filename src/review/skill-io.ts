@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { writeExclusiveNoFollow } from "../atomic-write";
 import { acquireLock } from "../lock";
@@ -52,6 +52,8 @@ export function assertSkillBackupSafe(dir: string): boolean {
 	assertSafeSkillPath(dir, "backup", { requireDir: true });
 	if (!assertSafeSkillPath(join(dir, "SKILL.md"), "backup", { requireFile: true, checkHardLink: true })) return false;
 	assertSafeSkillPath(join(dir, SKILL_REVISIONS_DIR), "backup", { requireDir: true });
+	// A dry run stops here, so it must refuse the unreadable file the real backup would.
+	accessSync(join(dir, "SKILL.md"), constants.R_OK);
 	return true;
 }
 

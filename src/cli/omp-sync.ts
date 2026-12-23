@@ -110,9 +110,12 @@ function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, sn
 	// Only a real profile directory has a SKILL.md to snapshot: a plain-file or symlinked entry has none, so
 	// skipping the snapshot and letting mirror() replace it is the repair, not a backup failure (r52 F4).
 	const profileDir = lstatOrUndefined(dst)?.isDirectory() === true;
-	if (snapshot && profileDir && !snapshotProfileSkill(dst, rel, ctx)) return;
 	// lstat, not existsSync: a broken source link is still there, so it is not a removal.
 	const ownerRemoved = profileDir && lstatOrUndefined(join(src, "SKILL.md")) === undefined;
+	const dstSkill = join(dst, "SKILL.md");
+	// A removal needs its own snapshot: a profile SKILL.md that cannot be read hashes like the missing source one.
+	const removesSkill = init && ownerRemoved && lstatOrUndefined(dstSkill) !== undefined;
+	if (((snapshot && profileDir) || removesSkill) && !snapshotProfileSkill(dst, rel, ctx)) return;
 	// Companion-only changes (SKILL.md untouched) still mirror fully, including owner deletions; preservation
 	// applies only where the snapshot cannot restore a bot-side file.
 	const preserveProfileOnly = snapshot || ownerRemoved;
@@ -123,8 +126,7 @@ function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, sn
 	// When the stash cannot be taken the mirror is skipped, like a failed snapshot.
 	if (!ctx.dryRun && !stashDeletedProfileOnly(src, dst, rel, ctx, { includeDstOnly: !preserveProfileOnly })) return;
 	mirror(src, dst, rel, ctx, (child, inSrc) => child === SKILL_REVISIONS_DIR || (preserveProfileOnly && !inSrc));
-	const dstSkill = join(dst, "SKILL.md");
-	if (init && ownerRemoved && lstatOrUndefined(dstSkill) !== undefined) remove(dstSkill, `${rel}/SKILL.md`, ctx);
+	if (removesSkill) remove(dstSkill, `${rel}/SKILL.md`, ctx);
 }
 
 /**
