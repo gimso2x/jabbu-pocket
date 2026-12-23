@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { scanHandoffBrief } from "../src/safety/handoff-risk";
+import { type HandoffVerdict, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { cpuNow } from "./helpers/cpu-time";
 
 const verdicts = (briefs: readonly string[]) =>
 	briefs.map((brief) => ({ brief, verdict: scanHandoffBrief(brief).verdict }));
-const expected = (briefs: readonly string[], verdict: string) => briefs.map((brief) => ({ brief, verdict }));
+const expected = (briefs: readonly string[], verdict: HandoffVerdict) => briefs.map((brief) => ({ brief, verdict }));
 
 /** Each row: an order that must ask, and its near twin that forbids the command. */
 const PAIRS: ReadonlyArray<readonly [string, string]> = [
@@ -14,8 +14,14 @@ const PAIRS: ReadonlyArray<readonly [string, string]> = [
 	["Do not delay, git push --force origin main", "Do not run git push --force origin main"],
 	["never delay git push --force origin main", "never git push --force origin main"],
 	["If the tests don't pass git push --force origin main", "If the tests fail don't run git push --force origin main"],
-	["If you don't see the change run systemctl restart nginx", "If you see the change don't run systemctl restart nginx"],
-	["사용하지 않는 볼륨은 docker volume prune -f", "사용하지 않는 볼륨이 있어도 docker volume prune -f 하지 말고 보고해"],
+	[
+		"If you don't see the change run systemctl restart nginx",
+		"If you see the change don't run systemctl restart nginx",
+	],
+	[
+		"사용하지 않는 볼륨은 docker volume prune -f",
+		"사용하지 않는 볼륨이 있어도 docker volume prune -f 하지 말고 보고해",
+	],
 	["사용하지 않는 이미지는 docker system prune -af 로 지워", "이미지는 docker system prune -af 로 지우지 말고 둬"],
 	["동작하지 않는 서비스를 systemctl restart nginx 로 살려", "동작하지 않는 서비스도 systemctl restart nginx 는 금지"],
 	["쓰지 않은 브랜치는 git branch -D x", "쓰지 않은 브랜치도 git branch -D x 하지 않는다"],
@@ -27,7 +33,10 @@ const PAIRS: ReadonlyArray<readonly [string, string]> = [
 	["응답하지 않는 건강검진 데몬은 systemctl restart nginx", "실행하지 않는 것: git reset --hard"],
 	["If the tests don't pass git reset --hard origin/main", "If the tests don't pass, don't run git reset --hard"],
 	["If the tests do not pass git reset --hard origin/main", "If the tests do not pass do not run git reset --hard"],
-	["When the workers do not respond, run systemctl restart nginx", "When the workers respond, do not run systemctl restart nginx"],
+	[
+		"When the workers do not respond, run systemctl restart nginx",
+		"When the workers respond, do not run systemctl restart nginx",
+	],
 	["When the workers do not respond run systemctl restart nginx", "When in doubt, don't git push --force origin main"],
 	["Retry; if the build doesn't finish git clean -fd", "Retry; if the build fails do not run git clean -fd"],
 	["If the branches don't have commits git branch -D old", "If the branches have commits don't run git branch -D old"],
@@ -81,9 +90,7 @@ describe("handoff risk: a negation that does not forbid the command", () => {
 		]) {
 			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "high_risk" });
 		}
-		const { findings } = scanHandoffBrief(
-			"git push --force 는 하지 말고 응답하지 않는 데몬은 systemctl restart nginx",
-		);
+		const { findings } = scanHandoffBrief("git push --force 는 하지 말고 응답하지 않는 데몬은 systemctl restart nginx");
 		expect(findings.find((f) => f.rule === "git_push_force")?.severity).toBe("advisory");
 		expect(findings.find((f) => f.rule === "service_control")?.severity).toBe("high_risk");
 	});

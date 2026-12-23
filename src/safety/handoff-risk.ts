@@ -242,8 +242,7 @@ const LONG_RULE_NOUN =
  * "응답하지 않는 데몬은 …" describes the noun and forbids nothing. A rule noun after it, or the command itself
  * (masked in a context), keeps the marker.
  */
-const DESCRIBING_NEGATION =
-	`(?<=[가-힣])하지\\s*않[는은던](?=\\s+[\`'"*_]*(?!${LONG_RULE_NOUN}|${SHORT_RULE_NOUN})[가-힣a-z0-9])`;
+const DESCRIBING_NEGATION = `(?<=[가-힣])하지\\s*않[는은던](?=\\s+[\`'"*_]*(?!${LONG_RULE_NOUN}|${SHORT_RULE_NOUN})[가-힣a-z0-9])`;
 const NOT_FORBIDDING = new RegExp(`${URGING_PHRASES.source}|${DESCRIBING_NEGATION}`, "gi");
 /**
  * The negation of an English condition ("if the tests don't pass …"), with or without a comma after it. Only before a

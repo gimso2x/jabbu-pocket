@@ -50,9 +50,7 @@ const SITES: Array<[string, (args: Record<string, unknown>) => string]> = [
 		(args) =>
 			summaryOfTurns(
 				readAgyConversation(
-					jsonl([
-						{ type: "PLANNER_RESPONSE", step_index: 1, created_at: AT, tool_calls: [{ name: "run", args }] },
-					]),
+					jsonl([{ type: "PLANNER_RESPONSE", step_index: 1, created_at: AT, tool_calls: [{ name: "run", args }] }]),
 				).turns,
 			),
 	],

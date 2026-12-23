@@ -236,10 +236,7 @@ export const CREDENTIAL_FIELDS = [
 ] as const;
 const [TOKEN_FIELD_PATTERN, AUTHORIZATION_FIELD_PATTERN] = CREDENTIAL_FIELDS.map(
 	({ names, floor }) =>
-		new RegExp(
-			`(["']?\\b${names}["']?\\s*[:=]\\s*["']?)(?:(?:Basic|Bearer)\\s+)?[^"'&\\s,}]{${floor},}`,
-			"gi",
-		),
+		new RegExp(`(["']?\\b${names}["']?\\s*[:=]\\s*["']?)(?:(?:Basic|Bearer)\\s+)?[^"'&\\s,}]{${floor},}`, "gi"),
 ) as [RegExp, RegExp];
 
 /**
