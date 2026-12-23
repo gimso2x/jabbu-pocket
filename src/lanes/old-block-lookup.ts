@@ -1,6 +1,7 @@
 import { GUARD_WORD, type IntegrityInput, JS_EXT, NEGATIVE_TEST, unquoteGitPath } from "./integrity";
+import { type CodeState, codeStateAfter } from "./line-scan";
 
-/** Whether line `oldLine` of `oldPath` starts inside a block comment; undefined = not known (`IntegrityInput.oldBlockAt`). */
+/** Whether line `oldLine` of `oldPath` starts inside a block comment or a template; undefined = not known (`IntegrityInput.oldBlockAt`). */
 export type OldBlockAt = NonNullable<IntegrityInput["oldBlockAt"]>;
 
 /** Non-JavaScript files whose syntax has `//` and slash-star comments, so a scan of them is trusted. */
@@ -9,42 +10,20 @@ const C_BLOCK_EXT = /\.(?:c|h|cc|cpp|cxx|hpp|cs|java|kt|kts|scala|groovy|scss)$/
 const supportsBlockComments = (path: string): boolean => JS_EXT.test(path) || C_BLOCK_EXT.test(path);
 
 /**
- * For each line of `text`, whether it starts inside a slash-star comment. In a JavaScript-family file a backtick string
- * may span lines: it and the comment exclude each other (a comment opener inside a template is text, a backtick inside
- * a comment opens nothing). Quoted strings and `//` comments end with their line. `undefined` for a file type whose
- * comment syntax is not scanned here, and for text that ends inside a comment or template (the scan lost its place).
+ * What each line of `text` starts in: true for a slash-star comment, "template" for a backtick string of a
+ * JavaScript-family file (`codeStateAfter`), else false. `undefined` for a file type whose comment syntax is not scanned
+ * here, and for text that ends inside a comment or template (the scan lost its place).
  */
-export function blockStartStates(path: string, text: string): boolean[] | undefined {
+export function blockStartStates(path: string, text: string): Array<boolean | "template"> | undefined {
 	if (!supportsBlockComments(path)) return undefined;
 	const js = JS_EXT.test(path);
-	const states: boolean[] = [];
-	let block = false;
-	let template = false;
+	const states: Array<boolean | "template"> = [];
+	let state: CodeState = "code";
 	for (const line of text.split("\n")) {
-		states.push(block);
-		for (let i = 0; i < line.length; i++) {
-			const ch = line[i] as string;
-			if (block) {
-				if (ch === "*" && line[i + 1] === "/") block = false;
-				if (!block) i += 1;
-			} else if (template) {
-				if (ch === "\\") i += 1;
-				else if (ch === "`") template = false;
-			} else if (ch === "/" && line[i + 1] === "/") {
-				break;
-			} else if (ch === "/" && line[i + 1] === "*") {
-				block = true;
-				i += 1;
-			} else if (js && ch === "`") {
-				template = true;
-			} else if (ch === '"' || ch === "'") {
-				let end = i + 1;
-				while (end < line.length && line[end] !== ch) end += line[end] === "\\" ? 2 : 1;
-				if (end < line.length) i = end;
-			}
-		}
+		states.push(state === "template" ? state : state === "block");
+		state = codeStateAfter(line, state, js);
 	}
-	return block || template ? undefined : states;
+	return state === "code" ? states : undefined;
 }
 
 /**
@@ -83,7 +62,7 @@ export async function oldBlockLookup(
 	diff: string,
 	readOld: (oldPath: string) => Promise<string | undefined>,
 ): Promise<OldBlockAt | undefined> {
-	const scanned = new Map<string, boolean[]>();
+	const scanned = new Map<string, Array<boolean | "template">>();
 	for (const path of candidatePaths(diff)) {
 		const text = await readOld(path);
 		const states = text === undefined ? undefined : blockStartStates(path, text);

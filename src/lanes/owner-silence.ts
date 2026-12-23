@@ -3,6 +3,7 @@ import { silenceFailedNotice, silenceNotice, silencePrompt } from "../owner-sile
 import { redact } from "../redact";
 import type { LaneMeta } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { chatText } from "./chat-text";
 import { MAX_MILESTONE_CHARS } from "./manager-constants";
 import type { LaneManagerDeps } from "./manager-types";
 
@@ -52,7 +53,6 @@ export async function tickOwnerSilence(
 	);
 	deps.log.info("lane_owner_silence_fallback", { lane: lane.name, minutes });
 	const sent = await notify.send(silencePrompt(minutes, question.recommend));
-	await notify.post(
-		sent ? silenceNotice(minutes, question.recommend) : silenceFailedNotice(minutes, question.recommend),
-	);
+	const recommend = chatText(question.recommend);
+	await notify.post(sent ? silenceNotice(minutes, recommend) : silenceFailedNotice(minutes, recommend));
 }

@@ -1,5 +1,6 @@
 import { type ActionButton, mentionToken } from "../channel/port";
 import type { LaneReservation, LaneRow } from "../store/lane-rows";
+import { codeText } from "./chat-text";
 
 /**
  * Lane start reservations: `jabbu_work_start` with `after` stores the start arguments
@@ -64,14 +65,14 @@ export const blockerMessage = (
 	reservation: LaneReservation,
 	blockers: ReadonlyArray<{ lane: string; why: AfterBlocker }>,
 ): { text: string; buttons: ActionButton[] } => ({
-	text: `⚠️ 예약 #${reservation.id} \`${titleOf(reservation)}\`은 선행이 반영되지 않아 계속 기다립니다: ${blockers
+	text: `⚠️ 예약 #${reservation.id} \`${codeText(titleOf(reservation))}\`은 선행이 반영되지 않아 계속 기다립니다: ${blockers
 		.map((blocker) => `${blocker.lane}(${BLOCKER_TEXT[blocker.why]})`)
 		.join(", ")}. 선행을 마저 반영하거나 예약을 취소하세요.`,
 	buttons: [cancelButton(reservation)],
 });
 
 export const expiredNotice = (reservation: LaneReservation): string =>
-	`⌛ 예약 #${reservation.id} \`${titleOf(reservation)}\`이 24시간이 지나 만료됐습니다. 필요하면 다시 예약하세요.`;
+	`⌛ 예약 #${reservation.id} \`${codeText(titleOf(reservation))}\`이 24시간이 지나 만료됐습니다. 필요하면 다시 예약하세요.`;
 
 function titleOf(reservation: LaneReservation): string {
 	const title = reservation.startArgs.title;
@@ -98,7 +99,7 @@ export function buildReservationReadyMessage(
 ): { text: string; buttons: ActionButton[] } {
 	const mention = ownerUserId === undefined ? "" : `${mentionToken(ownerUserId)} `;
 	return {
-		text: `${mention}▶ 시작 가능 — 예약 #${reservation.id} \`${titleOf(reservation)}\`\n선행 ${reservation.after.join(", ")} 반영 완료. 시작하면 예약한 브리프·scope 그대로 레인이 뜹니다.`,
+		text: `${mention}▶ 시작 가능 — 예약 #${reservation.id} \`${codeText(titleOf(reservation))}\`\n선행 ${reservation.after.join(", ")} 반영 완료. 시작하면 예약한 브리프·scope 그대로 레인이 뜹니다.`,
 		buttons: [
 			{
 				actionId: reservationActionId(reservation.id, "start"),

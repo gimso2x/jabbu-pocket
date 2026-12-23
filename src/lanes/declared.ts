@@ -11,13 +11,10 @@ export function planPathsIn(text: string): string[] {
 	return [...paths].slice(0, MAX_DECLARED_PLANS);
 }
 
-/** Whether a declared line names `file` with a delete word and no negation, and `diff` deletes that file whole. */
-export function deletedAsDeclared(declared: string, diff: string, file: string): boolean {
+/** Whether a declared line names `file` with a delete word and no negation. */
+export function namedAsDeleted(declared: string, file: string): boolean {
 	const asked = (line: string) => line.includes(file) && /삭제|지운|제거|delete|remove/i.test(line);
-	return (
-		diff.includes(`--- a/${file}\n+++ /dev/null`) &&
-		declared.split("\n").some((line) => asked(line) && !/않는다|않음|금지|not|don't/i.test(line))
-	);
+	return declared.split("\n").some((line) => asked(line) && !/않는다|않음|금지|not|don't/i.test(line));
 }
 
 /**

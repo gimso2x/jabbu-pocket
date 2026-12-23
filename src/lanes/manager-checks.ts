@@ -5,6 +5,7 @@ import type { LaneCheckResult } from "../lane-meta-deps";
 import type { ApprovalOutcome } from "../safety/approval";
 import type { LaneChecksInconclusive } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { codeText } from "./chat-text";
 import { type LaneChecksRun, laneChecksOf } from "./checker";
 import { runWorktreeChecks } from "./evaluate";
 import type { LaneHostOps } from "./host";
@@ -232,7 +233,7 @@ export class ChecksHost {
 				this.#ctx.deps,
 				lane,
 				`레인 ${lane.name} 재실행 검사 확인 불가(${limit} ${INCONCLUSIVE_RUNS_MAX}회) — 승인하면 이 검사 없이 닫습니다.\n${checks
-					.map((check) => `- check ${check.id}: ${check.signal}`)
+					.map((check) => `- check ${check.id}: ${codeText(check.signal)}`)
 					.join("\n")}`,
 			);
 		} catch (error) {
