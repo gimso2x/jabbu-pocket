@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { CouncilContext } from "../dispatch/council";
-import { runNoToolCall } from "../dispatch/council-notool";
+import { NO_TOOL_SYSTEM_PROMPT, runNoToolCall } from "../dispatch/council-notool";
 import { CouncilService } from "../dispatch/council-run";
 import { runOmpPrintJson } from "../dispatch/omp-json";
 import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
@@ -245,6 +245,7 @@ export function createCouncilService(
 						task: prompt,
 						cwd: join(work, "cwd"),
 						isolation: { configPath: join(work, "overlay.yml") },
+						...(noTool ? { systemPrompt: NO_TOOL_SYSTEM_PROMPT } : {}),
 						systemPromptAppendix: headlessFloorsPrompt(secretsDir, undefined, config.promptLanguage),
 						ompBin: config.ompExecutable,
 						timeoutMs: ms,

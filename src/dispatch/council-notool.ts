@@ -7,6 +7,14 @@ import { protectedDirs } from "../safety/forbidden-paths";
 import { COUNCIL_SNAPSHOT_HEADER, type CouncilCallResult, type CouncilContext, type CouncilStage } from "./council";
 import { clipUtf8, clipWithin, NO_TOOL_PROMPT_MAX_BYTES, shareBudget } from "./council-budget";
 
+/**
+ * 도구 없는 모델에게 omp 기본 안내문(도구 사용법 등 약 12KB) 대신 주는 검토자 안내문. 요청 전체(시스템 + 사용자 글)에
+ * 상한이 있는 모델이 있어 짧게 둔다. 두 줄로 유지한다: omp는 줄바꿈이 없는 값을 파일 경로로 먼저 읽어 본다.
+ */
+export const NO_TOOL_SYSTEM_PROMPT = [
+	"너는 협의에 참여하는 검토자다. 도구는 없으니 받은 글만 근거로 한국어로 간결하게 답한다.",
+	"받은 글로 확인할 수 없는 것은 추측하지 말고 확인할 수 없다고 적는다.",
+].join("\n");
 export const NO_TOOL_CHUNK_BYTES = 18_000;
 export const NO_TOOL_MAX_CHUNKS = 8;
 export const NO_TOOL_MAX_FILES = 16;

@@ -22,6 +22,7 @@ import {
 import { clipUtf8, NO_TOOL_PROMPT_MAX_BYTES } from "../src/dispatch/council-budget";
 import {
 	extractReferencedPaths,
+	NO_TOOL_SYSTEM_PROMPT,
 	readReferencedFiles,
 	runNoToolCall,
 	splitMaterialChunks,
@@ -31,8 +32,12 @@ import { ompPrintArgs } from "../src/dispatch/omp";
 import { runOmpPrintJson } from "../src/dispatch/omp-json";
 import type { GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
+import { asFilePrompt } from "../src/omp/system-prompt-file";
+import { PROMPT_LANGUAGES } from "../src/prompt-language";
 import { redact } from "../src/redact";
+import { headlessFloorsPrompt } from "../src/safety/prompt";
 import type { LaneRow } from "../src/store/lane-rows";
+import { inlinePromptFile } from "./helpers/prompt-file";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 const MODELS = ["a/one", "b/two", "c/three"];
@@ -1041,7 +1046,7 @@ function laneHarness(input: {
 	const service = createCouncilService(
 		ctx,
 		async (cmd, opts) => {
-			cmds.push([...cmd]);
+			cmds.push(inlinePromptFile(cmd)); // the appendix file is gone once the run settles
 			prompts.push(cmd.at(-1) ?? "");
 			let content: string | undefined;
 			try {
@@ -1054,7 +1059,7 @@ function laneHarness(input: {
 		},
 		input.git,
 	);
-	return { service, prompts, cmds, files, warns, cleanup: () => rmSync(home, { recursive: true, force: true }) };
+	return { service, home, prompts, cmds, files, warns, cleanup: () => rmSync(home, { recursive: true, force: true }) };
 }
 
 describe("council lane context", () => {
@@ -1263,6 +1268,35 @@ describe("council noToolModels", () => {
 			}
 		} finally {
 			h.cleanup();
+		}
+	});
+
+	test("only no-tool models get --system-prompt, and every model keeps the safety floors appendix", async () => {
+		const { git } = laneGit();
+		const h = laneHarness({ lane: undefined, git, noToolModels: ["b/two"] });
+		try {
+			await h.service.request("o", "t", "Q?");
+			await h.service.idle();
+			const floors = asFilePrompt(headlessFloorsPrompt(join(h.home, "secrets")));
+			const flag = (c: string[], name: string) => (c.includes(name) ? c[c.indexOf(name) + 1] : undefined);
+			const forA = h.cmds.filter((c) => flag(c, "--model") === "a/one");
+			const forB = h.cmds.filter((c) => flag(c, "--model") === "b/two");
+			expect(forA.length).toBeGreaterThan(0);
+			expect(forB.length).toBeGreaterThan(0);
+			for (const c of forA) expect(c).not.toContain("--system-prompt");
+			for (const c of forB) expect(flag(c, "--system-prompt")).toBeTruthy();
+			for (const c of h.cmds) expect(flag(c, "--append-system-prompt")).toBe(floors);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	test("a no-tool request (reviewer prompt, safety floors, user text cap) stays within a 32,768-byte model input", () => {
+		const secretsDir = `/${"d".repeat(255)}/secrets`; // the floors name it: a long bot home is the worst case
+		for (const language of PROMPT_LANGUAGES) {
+			const fixed = NO_TOOL_SYSTEM_PROMPT + headlessFloorsPrompt(secretsDir, undefined, language);
+			// 1,000 bytes spare for the framing omp adds around the two system prompt texts (about 1KB on omp 19.8.11).
+			expect(Buffer.byteLength(fixed, "utf8") + NO_TOOL_PROMPT_MAX_BYTES + 1_000).toBeLessThanOrEqual(32_768);
 		}
 	});
 
