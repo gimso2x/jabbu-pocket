@@ -1,6 +1,8 @@
-// The element-id rules of a card spec: reserved ids and a reference graph json-render can draw without losing content.
+// The rules a card spec needs so json-render draws it without losing content: reserved ids, the reference graph, and which
+// column each cell of a keyed table row belongs to.
 import type * as JsonRenderChat from "@json-render/chat";
 import { getByPath, type RepeatStatePath, resolveRepeatItemStatePath, resolveRepeatStatePath } from "@json-render/core";
+import type * as Zod from "zod";
 import { isRecord } from "../omp/type-guards";
 
 /** Ids json-render would store with `out[id] = …`, where they hit the prototype instead of an own key. */
@@ -137,10 +139,93 @@ let jr:
 			components: Omit<typeof JsonRenderChat.standardComponentDefinitions, "Actions" | "Button">;
 	  }
 	| undefined;
+
+const normalizeKey = (key: string): string => key.toLowerCase().replace(/[^a-z0-9]/g, "");
+const ID_KEYS = new Set(["id", "key", "uuid"]);
+
+/**
+ * A keyed table row as cells in header order; undefined when some column's key cannot be told. A key equal to the header
+ * wins; else json-render's own rule holds (case and punctuation aside, then leftover keys in order with id-like ones last),
+ * but only where that rule can tell the columns apart: it reads ASCII letters and digits alone, so every Hangul key looks
+ * the same to it.
+ */
+function rowCells(headers: readonly string[], row: Record<string, unknown>): unknown[] | undefined {
+	if (new Set(headers).size !== headers.length) return undefined;
+	const exact = new Set(headers.filter((header) => Object.hasOwn(row, header)));
+	const count = (names: readonly string[]): Map<string, number> => {
+		const counts = new Map<string, number>();
+		for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+		return counts;
+	};
+	const columns = count(headers.map(normalizeKey));
+	const others = Object.keys(row).filter((key) => !exact.has(key));
+	const alike = count(others.map(normalizeKey));
+	const byName = new Map(others.map((key) => [normalizeKey(key), key]));
+	const taken = new Set<string>();
+	const keys = headers.map((header) => {
+		if (exact.has(header)) return header;
+		const name = normalizeKey(header);
+		const key = name !== "" && columns.get(name) === 1 && alike.get(name) === 1 ? byName.get(name) : undefined;
+		if (key !== undefined) taken.add(key);
+		return key;
+	});
+	const left = others.filter((key) => !taken.has(key));
+	if (keys.includes(undefined)) {
+		const told = !columns.has("") && columns.size === headers.length;
+		if (!told || left.some((key) => columns.has(normalizeKey(key)))) return undefined;
+	}
+	const isId = (key: string): boolean => ID_KEYS.has(normalizeKey(key));
+	const rest = [...left.filter((key) => !isId(key)), ...left.filter(isId)].values();
+	return keys.map((key) => {
+		const from = key ?? rest.next().value;
+		return from === undefined ? undefined : row[from];
+	});
+}
+
+/**
+ * Wraps every Table's headers so json-render leaves its keyed rows alone (it only rewrites them next to a headers array).
+ * The Table definition of `loadJsonRender` unwraps them after `$state`/`$item` are resolved and lines the rows up itself.
+ */
+export function holdTableHeaders(spec: Record<string, unknown>): void {
+	if (!isRecord(spec.elements)) return;
+	for (const element of Object.values(spec.elements))
+		if (
+			isRecord(element) &&
+			element.type === "Table" &&
+			isRecord(element.props) &&
+			Object.hasOwn(element.props, "headers")
+		)
+			element.props.headers = { held: element.props.headers };
+}
+
+/** A Table's resolved props with the headers unwrapped and keyed rows as cell arrays; one issue per row without a clear order. */
+function tableProps(props: unknown, ctx: Zod.RefinementCtx): unknown {
+	if (!isRecord(props) || !isRecord(props.headers)) return props;
+	const headers = props.headers.held;
+	if (!Array.isArray(headers) || !headers.every((h) => typeof h === "string") || !Array.isArray(props.rows))
+		return { ...props, headers };
+	const rows = props.rows.map((row, i) => {
+		if (!isRecord(row) || Array.isArray(row)) return row;
+		const cells = rowCells(headers, row);
+		if (cells === undefined)
+			ctx.addIssue({
+				code: "custom",
+				path: ["rows", i],
+				message: "keys do not match the headers; use each header's exact text as the key, or give the row as an array",
+			});
+		return cells ?? headers.map(() => "");
+	});
+	return { ...props, headers, rows };
+}
+
 export function loadJsonRender() {
 	if (jr) return jr;
 	const mod = require("@json-render/chat") as typeof JsonRenderChat;
-	const { Actions: _a, Button: _b, ...components } = mod.standardComponentDefinitions;
+	const { z } = require("zod") as typeof Zod;
+	const { Actions: _a, Button: _b, Table, ...rest } = mod.standardComponentDefinitions;
+	// The schema json-render reads is only asked to parse, which a preprocessed one does with the same output.
+	const table = { ...Table, props: z.preprocess(tableProps, Table.props) as unknown as typeof Table.props };
+	const components = { ...rest, Table: table };
 	jr = { mod, components };
 	return jr;
 }

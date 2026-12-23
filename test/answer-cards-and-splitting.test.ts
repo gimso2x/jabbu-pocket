@@ -194,3 +194,92 @@ describe("닫지 않은 copy 뒤의 카드", () => {
 		expect(kinds(`${F}copy`, `${F}copy`, CARD, F, F, ...plain)).toEqual(["copy", "text"]);
 	});
 });
+
+const el = (type: string, props: object = {}, children: string[] = [], extra: object = {}) => ({
+	type,
+	props,
+	children,
+	...extra,
+});
+const check = (elements: Record<string, object>, state?: object) =>
+	validateCard(JSON.stringify({ root: "c", elements, ...(state === undefined ? {} : { state }) }));
+const issuesOf = (result: ReturnType<typeof validateCard>): string[] => (result.ok ? [] : result.issues);
+const embedOf = (result: ReturnType<typeof validateCard>) => {
+	if (!result.ok) throw new Error(result.issues.join("\n"));
+	return cardToEmbed(result.card);
+};
+
+describe("객체로 적은 표 행", () => {
+	const table = (headers: unknown, rows: unknown, state?: object, extra: object = {}) =>
+		check({ c: el("Card", { title: "T" }, ["t"]), t: el("Table", { headers, rows }, [], extra) }, state);
+	const cells = (result: ReturnType<typeof validateCard>) => {
+		if (!result.ok) return result.issues;
+		const child = result.card.children[0];
+		return child?.type === "table" ? child.rows : undefined;
+	};
+
+	test("한글 헤더는 원문이 같은 키의 값을 받는다", () => {
+		const rows = [
+			{ 상태: "정상", 서비스: "api" },
+			{ 서비스: "db", 상태: "장애" },
+		];
+		const expected = [
+			["api", "정상"],
+			["db", "장애"],
+		];
+		expect(cells(table(["서비스", "상태"], rows))).toEqual(expected);
+		expect(cells(table(["서비스", "상태"], { $state: "/rows" }, { rows }))).toEqual(expected);
+		expect(cells(table({ $state: "/heads" }, { $state: "/rows" }, { rows, heads: ["서비스", "상태"] }))).toEqual(
+			expected,
+		);
+	});
+
+	test("repeat로 펼친 행도 같다", () => {
+		const items = [
+			{ 이름: "api", 값: 1 },
+			{ 이름: "db", 값: 2 },
+		];
+		const repeat = { repeat: { statePath: "/items" } };
+		const expected = [
+			["api", "1"],
+			["db", "2"],
+		];
+		expect(cells(table(["이름", "값"], [{ $item: "" }], { items }, repeat))).toEqual(expected);
+		expect(cells(table(["이름", "값"], [{ 이름: { $item: "이름" }, 값: { $item: "값" } }], { items }, repeat))).toEqual(
+			expected,
+		);
+	});
+
+	test("기호만 다른 헤더는 섞이지 않는다", () => {
+		expect(cells(table(["CPU", "CPU %"], [{ CPU: "4 core", "CPU %": "93" }]))).toEqual([["4 core", "93"]]);
+	});
+
+	test("어느 칸인지 알 수 없는 행은 거부하고 카드를 원문으로 보인다", () => {
+		const message = "keys do not match the headers";
+		for (const result of [
+			table(["이름", "값", "비고"], [{ 이름: "a", 값: "1" }]),
+			table(["이름", "값"], [{ 이름: "a", 금액: "1" }]),
+			table(["값", "값"], [{ 값: "1" }]),
+			table(["Status"], [{ status: "a", STATUS: "b" }]),
+		])
+			expect(issuesOf(result)).toEqual([expect.stringContaining(message)]);
+		const json = JSON.stringify({
+			root: "c",
+			elements: {
+				c: el("Card", { title: "T" }, ["t"]),
+				t: el("Table", { headers: ["이름", "값"], rows: [{ 이름: "a", 금액: "1" }] }),
+			},
+		});
+		const parts = renderDiscordMessages(`${F}card\n${json}\n${F}`, false);
+		expect(parts.map((part) => part.embeds)).toEqual([undefined]);
+		expect(parts[0]?.content).toContain("금액");
+		expect(parts.cardIssues).toEqual([expect.stringContaining(message)]);
+	});
+
+	test("배열 행과 ASCII 헤더의 객체 행은 전처럼 읽는다", () => {
+		expect(cells(table(["서비스", "상태"], [["api", "정상"]]))).toEqual([["api", "정상"]]);
+		expect(cells(table(["Project", "Deploy count"], [{ deploy_count: 3, project: "web" }]))).toEqual([["web", "3"]]);
+		expect(cells(table(["Name", "State"], [{ id: "7", title: "web", status: "ok" }]))).toEqual([["web", "ok"]]);
+		expect(cells(table(["서비스", "CPU"], [{ 서비스: "api", cpu: 4 }]))).toEqual([["api", "4"]]);
+	});
+});

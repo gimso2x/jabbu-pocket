@@ -1,7 +1,7 @@
 /** Platform-neutral ` ```card ` spec parser/validator and ASCII table/chart helpers (Discord embeds live in `src/discord/card.ts`). */
 import type { CardChild, CardElement } from "chat";
 import { isRecord } from "../omp/type-guards";
-import { graphIssues, loadJsonRender, repeatIssues, reservedIds } from "./card-graph";
+import { graphIssues, holdTableHeaders, loadJsonRender, repeatIssues, reservedIds } from "./card-graph";
 import { type FenceMark, fenceCloses, fenceOpen, fenceScanner } from "./fence";
 import { type ColumnAlign, displayWidth } from "./text";
 
@@ -425,6 +425,7 @@ export function validateCard(json: string): ValidatedCard {
 	const graph = [...graphIssues(spec), ...repeatIssues(spec), ...nestedCardImageIssues(spec)];
 	if (graph.length > 0) return { ok: false, issues: graph };
 	const tone = takeTone(spec);
+	holdTableHeaders(spec);
 	const { mod, components } = loadJsonRender();
 	try {
 		// The spec's shape is checked by toCard itself (zod catalog and structure validation).
