@@ -1,6 +1,13 @@
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { killTree } from "../core/terminate-tree";
+import {
+	extractGitStatusRepoDir,
+	LOCAL_GIT_READ_ARGS,
+	LOCAL_GIT_READ_ENV,
+	parseRepoFilterOverrides,
+	STATUS_FILTER_CONFIG_PATTERN,
+} from "../git-safe";
 import { buildChildEnv } from "../omp/env";
 import { hiddenChanges } from "./hidden-changes";
 
@@ -34,9 +41,12 @@ const GIT_TIMEOUT_MS = 30_000;
 export const COMMIT_ARG = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 
 /** Parent env minus bot secrets (`buildChildEnv`) and any `GIT_*` that could redirect git to another repository. */
-function gitEnv(): Record<string, string> {
+function gitEnv(localReadOnly = false): Record<string, string> {
 	const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-	return buildChildEnv({ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }, inherited);
+	return buildChildEnv(
+		{ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...(localReadOnly ? LOCAL_GIT_READ_ENV : {}) },
+		inherited,
+	);
 }
 
 /** Git printed more than the runner's `stdoutCap`: it is stopped and its output is not read further. */
@@ -47,50 +57,84 @@ export class GitOutputCapError extends VerifyUnavailableError {
 	}
 }
 
+export interface GitRunnerOptions {
+	/** Block lazy remote fetches and repository-configured `git status` filter drivers. Do not set for push/fetch. */
+	localReadOnly?: boolean;
+}
+
+async function spawnGit(
+	argv: readonly string[],
+	timeoutMs: number,
+	stdoutCap: number,
+	localReadOnly: boolean,
+): Promise<GitResult> {
+	let timer: Timer | undefined;
+	let group: number | undefined;
+	try {
+		const proc = Bun.spawn(["git", ...LOCAL_GIT_READ_ARGS, ...argv], {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+			// Its own process group: a timeout ends git and what it started (an external diff, a textconv, a hook) too,
+			// which would otherwise hold the pipes open past the deadline (qa-d M-3).
+			detached: true,
+			// `git status` must not rewrite the index of a repository somebody is working in.
+			env: gitEnv(localReadOnly),
+		});
+		const out = proc.stdout.getReader();
+		const err = proc.stderr.getReader();
+		group = proc.pid;
+		const timedOut = Promise.withResolvers<never>();
+		timer = setTimeout(() => {
+			killTree(proc.pid, "SIGKILL");
+			for (const reader of [out, err]) reader.cancel().catch(() => undefined);
+			timedOut.reject(new Error(`git timed out after ${timeoutMs}ms`));
+		}, timeoutMs);
+		const [stdout, stderr, code] = await Promise.race([
+			Promise.all([readText(out, stdoutCap), readText(err, stdoutCap), proc.exited]),
+			timedOut.promise,
+		]);
+		if (proc.signalCode !== null) throw new Error(`git killed by ${proc.signalCode}`);
+		return { code, stdout, stderr };
+	} catch (error) {
+		if (error instanceof GitOutputCapError) {
+			if (group !== undefined) killTree(group, "SIGKILL");
+			throw error;
+		}
+		throw new VerifyUnavailableError(error instanceof Error ? error.message : String(error));
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /**
  * A `GitRunner` that gives each git call `timeoutMs` (a push to a remote needs longer than a local query). With
  * `stdoutCap`, a call whose stdout or stderr grows past that many bytes is killed and rejects with `GitOutputCapError`.
  */
 export const gitRunner =
-	(timeoutMs: number, stdoutCap = Number.POSITIVE_INFINITY): GitRunner =>
+	(timeoutMs: number, stdoutCap = Number.POSITIVE_INFINITY, options?: GitRunnerOptions): GitRunner =>
 	async (args) => {
-		let timer: Timer | undefined;
-		let group: number | undefined;
-		try {
-			const proc = Bun.spawn(["git", "-c", "core.fsmonitor=false", ...args], {
-				stdin: "ignore",
-				stdout: "pipe",
-				stderr: "pipe",
-				// Its own process group: a timeout ends git and what it started (an external diff, a textconv, a hook) too,
-				// which would otherwise hold the pipes open past the deadline (qa-d M-3).
-				detached: true,
-				// `git status` must not rewrite the index of a repository somebody is working in.
-				env: gitEnv(),
-			});
-			const out = proc.stdout.getReader();
-			const err = proc.stderr.getReader();
-			group = proc.pid;
-			const timedOut = Promise.withResolvers<never>();
-			timer = setTimeout(() => {
-				killTree(proc.pid, "SIGKILL");
-				for (const reader of [out, err]) reader.cancel().catch(() => undefined);
-				timedOut.reject(new Error(`git timed out after ${timeoutMs}ms`));
-			}, timeoutMs);
-			const [stdout, stderr, code] = await Promise.race([
-				Promise.all([readText(out, stdoutCap), readText(err, stdoutCap), proc.exited]),
-				timedOut.promise,
-			]);
-			if (proc.signalCode !== null) throw new Error(`git killed by ${proc.signalCode}`);
-			return { code, stdout, stderr };
-		} catch (error) {
-			if (error instanceof GitOutputCapError) {
-				if (group !== undefined) killTree(group, "SIGKILL");
-				throw error;
+		const localReadOnly = options?.localReadOnly === true;
+		let extraOverrides: string[] = [];
+		if (localReadOnly) {
+			const statusRepoDir = extractGitStatusRepoDir(args);
+			if (statusRepoDir !== undefined) {
+				const cfg = await spawnGit(
+					["-C", statusRepoDir, "config", "--show-scope", "-z", "--get-regexp", STATUS_FILTER_CONFIG_PATTERN],
+					timeoutMs,
+					stdoutCap,
+					true,
+				);
+				if (cfg.code === 0) {
+					const parsed = parseRepoFilterOverrides(cfg.stdout);
+					if ("error" in parsed) throw new VerifyUnavailableError(parsed.error);
+					extraOverrides = parsed;
+				} else if (cfg.code !== 1) {
+					throw new VerifyUnavailableError(`git config for status failed: ${failureLine(cfg)}`);
+				}
 			}
-			throw new VerifyUnavailableError(error instanceof Error ? error.message : String(error));
-		} finally {
-			clearTimeout(timer);
 		}
+		return spawnGit([...extraOverrides, ...args], timeoutMs, stdoutCap, localReadOnly);
 	};
 
 /** All of a pipe as text; a cancelled reader ends it early with what was read; more than `cap` bytes throws. */
@@ -111,10 +155,12 @@ async function readText(
 }
 
 export const defaultGit: GitRunner = gitRunner(GIT_TIMEOUT_MS);
+/** Local read-only runner: blocks lazy fetches and repository-configured `git status` filters. */
+export const localReadGit: GitRunner = gitRunner(GIT_TIMEOUT_MS, Number.POSITIVE_INFINITY, { localReadOnly: true });
 
 /** The most git output the integrity check reads of a lane's diff; a lane that wrote more is held, not read whole. */
 export const LANE_DIFF_MAX_BYTES = 512 * 1024;
-export const cappedDiffGit: GitRunner = gitRunner(GIT_TIMEOUT_MS, LANE_DIFF_MAX_BYTES);
+export const cappedDiffGit: GitRunner = gitRunner(GIT_TIMEOUT_MS, LANE_DIFF_MAX_BYTES, { localReadOnly: true });
 
 export const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
 
@@ -260,7 +306,7 @@ export function claimedTopLevel(
 }
 
 /** HEAD of the lane cwd's repository when the lane starts; undefined when there is no repository or no commit yet. */
-export async function resolveBaseSha(laneCwd: string, git: GitRunner = defaultGit): Promise<string | undefined> {
+export async function resolveBaseSha(laneCwd: string, git: GitRunner = localReadGit): Promise<string | undefined> {
 	// One call: the work tree's top level (none: not inside a work tree) and its HEAD commit (none: no commit yet).
 	const result = await git(["-C", laneCwd, "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"]);
 	const [top = "", sha = ""] = result.stdout.trim().split("\n");
@@ -283,7 +329,7 @@ export async function verifyClaim(
 	laneCwd: string,
 	baseSha?: string,
 	baseBranch?: string,
-	git: GitRunner = defaultGit,
+	git: GitRunner = localReadGit,
 ): Promise<VerifyResult> {
 	const claimed = checkRepoPath(evidence.repo);
 	if ("problem" in claimed) return { ok: false, reasons: [claimed.problem] };

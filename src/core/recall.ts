@@ -3,7 +3,7 @@
 // in-memory BM25 + technical identifier boost over ledger rows — Korean two-character words ("배포") rule out an
 // SQLite trigram index.
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
-import { byteLength, truncateUtf8 } from "../redact";
+import { byteLength, redact, truncateUtf8 } from "../redact";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
 import type { RecallCandidate } from "../store/db-rows";
 import { formatLocal } from "../time";
@@ -98,15 +98,15 @@ export function rankRecall(query: string, candidates: readonly RecallCandidate[]
 	return scoreRecallCandidates(query, candidates, topicText);
 }
 
-/** One recalled row, dated `YYYY-MM-DD HH:mm` in the bot's zone. */
+/** One recalled row, dated `YYYY-MM-DD HH:mm` in the bot's zone. Text is masked again here (a value may have been indexed as a secret after the row was stored), before any cut. */
 function recallLine(candidate: RecallCandidate, timezone: string): string {
-	const washed = stripFenceLookalikes(redactHistoricalAttachments(candidate.text));
+	const washed = stripFenceLookalikes(redactHistoricalAttachments(redact(candidate.text)));
 	const topic = topicText(washed);
 	const body = truncateUtf8((topic.trim() === "" ? washed : topic).replace(/\s+/g, " ").trim(), MAX_ITEM_BYTES);
 	const who = candidate.kind === "inbound" ? "오너" : "봇";
 	// An owner-typed `inject --thread` ref may hold newlines or run long: one short line keeps the block's byte ceiling
 	// and the line-per-item pairing the mailbox's injection scan relies on.
-	const thread = truncateUtf8(candidate.threadRef.replace(/\s+/g, " ").trim(), MAX_THREAD_REF_BYTES);
+	const thread = truncateUtf8(redact(candidate.threadRef).replace(/\s+/g, " ").trim(), MAX_THREAD_REF_BYTES);
 	return `- ${formatLocal(candidate.createdAt, timezone).slice(0, 16)} ${who} (스레드 ${thread}): ${body}`;
 }
 

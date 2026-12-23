@@ -8,6 +8,11 @@ import { splitRowCells } from "./text-row";
 
 export const CHUNK_LIMIT = 3900;
 export const REDELIVERED_PREFIX = "(중복 가능: 재전송)";
+/** `part` as it reads without the redelivered mark; a card's part is the mark alone. */
+export function withoutRedeliveredMark(part: string): string {
+	if (part === REDELIVERED_PREFIX) return "";
+	return part.startsWith(`${REDELIVERED_PREFIX}\n`) ? part.slice(REDELIVERED_PREFIX.length + 1) : part;
+}
 /** What a non-owner gets back for a command or a button click (ephemeral). */
 export const DENIED_TEXT = "권한 없음: 이 봇은 오너만 사용할 수 있습니다.";
 

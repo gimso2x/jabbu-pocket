@@ -1,6 +1,7 @@
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import { cutCodePointSafe } from "../channel/text";
 import { isRecord } from "../omp/type-guards";
+import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { type ColdResumeRotation, coldResumeContextBlock } from "./mailbox-cold-resume";
@@ -34,7 +35,7 @@ interface PendingHandoff {
 const handoffCursorKey = (originKey: string): string => `${HANDOFF_CURSOR_PREFIX}${originKey}`;
 
 const clipSafe = (text: string, maxChars: number): string =>
-	cutCodePointSafe(text.replace(/\s+/g, " ").trim(), maxChars);
+	cutCodePointSafe(redactHistoricalAttachments(redact(text)).replace(/\s+/g, " ").trim(), maxChars);
 
 function readPendingHandoff(store: Store, originKey: string, currentEpoch: number): PendingHandoff | undefined {
 	const raw = store.getCursor(handoffCursorKey(originKey));
@@ -76,12 +77,12 @@ function handoffContextBlock(deps: Pick<MailboxDeps, "store" | "originKey">, cur
 	if (pending === undefined) return null;
 	const threadRef = threadRefOfOrigin(originKey);
 	const head = threadRef === undefined ? [] : threadHeadLines(store, threadRef, originKey, current);
-	const noteLines = pending.note === undefined ? [] : [`- 오너 인계 메모: ${pending.note}`];
+	const noteLines = pending.note === undefined ? [] : [`- 오너 인계 메모: ${redact(pending.note)}`];
 	const pairs = store
 		.listOriginExchanges(originKey, pending.previousEpoch, MAX_ROTATION_EXCHANGES)
 		.map((exchange) => [
-			`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${clipSafe(redactHistoricalAttachments(exchange.question), EXCHANGE_PREVIEW_CHARS)}`,
-			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${clipSafe(redactHistoricalAttachments(exchange.answer), EXCHANGE_PREVIEW_CHARS)}`,
+			`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${clipSafe(exchange.question, EXCHANGE_PREVIEW_CHARS)}`,
+			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${clipSafe(exchange.answer, EXCHANGE_PREVIEW_CHARS)}`,
 		]);
 	if (noteLines.length + head.length + pairs.length === 0) return null;
 	return [HANDOFF_CONTEXT_HEADER, ...noteLines, ...head, ...pairs.flat()].join("\n");
@@ -94,7 +95,11 @@ function handoffContextBlock(deps: Pick<MailboxDeps, "store" | "originKey">, cur
 export function resolveSessionContextBlock(
 	deps: Pick<MailboxDeps, "store" | "originKey">,
 	row: InboundRow,
-	opts: { coldResume: Pick<ColdResumeRotation, "previousEpoch"> | undefined; rotated: boolean; fresh: boolean },
+	opts: {
+		coldResume: Pick<ColdResumeRotation, "previousEpoch" | "previousFile"> | undefined;
+		rotated: boolean;
+		fresh: boolean;
+	},
 ): string | null {
 	const note = restartCheckNote(deps.store, deps.originKey);
 	const block = pickContextBlock(deps, row, opts);
@@ -104,7 +109,11 @@ export function resolveSessionContextBlock(
 function pickContextBlock(
 	deps: Pick<MailboxDeps, "store" | "originKey">,
 	row: InboundRow,
-	opts: { coldResume: Pick<ColdResumeRotation, "previousEpoch"> | undefined; rotated: boolean; fresh: boolean },
+	opts: {
+		coldResume: Pick<ColdResumeRotation, "previousEpoch" | "previousFile"> | undefined;
+		rotated: boolean;
+		fresh: boolean;
+	},
 ): string | null {
 	const handoff = handoffContextBlock(deps, row);
 	if (handoff !== null) return handoff;

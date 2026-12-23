@@ -8,7 +8,7 @@ import { runNoToolCall } from "../dispatch/council-notool";
 import { CouncilService } from "../dispatch/council-run";
 import { runOmpPrintJson } from "../dispatch/omp-json";
 import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
-import { defaultGit, type GitResult, type GitRunner } from "../lanes/verify";
+import { type GitResult, type GitRunner, localReadGit } from "../lanes/verify";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { frozenMessage } from "../ops/freeze";
 import { redact } from "../redact";
@@ -171,7 +171,7 @@ function laneContextCollector(
 export function createCouncilService(
 	ctx: DaemonContext,
 	run?: ProcessRunner,
-	git: GitRunner = defaultGit,
+	git: GitRunner = localReadGit,
 ): CouncilService {
 	const home = (): string => ctx.options.config.homeDir;
 	const dir = (): string => join(home(), "council");

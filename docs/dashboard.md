@@ -23,7 +23,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
   - `/api/turn/<입수 번호>/trace`: 턴 트레이스 JSON(대기 중이거나 없는 턴은 404 `{ ok: false, error }`). `/api/job/trace?name=<이름>`은 백그라운드 작업의 트레이스입니다.
   - `/api/thread/conversation?origin=<대화 키>[&before=<cursor>]`: 그 대화의 omp·agy acp 세션. 장부에 없으면 404 `{"error":"unknown_origin"}`, 세션 파일이 없으면 404 `{"error":"no_session"}`.
   - `/api/thread/live?origin=<대화 키>`·`/api/thread/live/events?origin=<대화 키>`: 진행 중 턴의 `생성 중` 블록 JSON·SSE.
-  - `/api/monitor/detail?id=<모니터 id>`: 지시 원문·절차 파일 앞 2000자·최근 실행 10개. 빈 id는 400 `{"error":"invalid_id"}`, 없으면 404 `{"error":"unknown_monitor"}`.
+  - `/api/monitor/detail?id=<모니터 id>`: 지시 원문·절차 파일 앞 2000자·최근 실행 10개. 빈 id는 400 `{"error":"invalid_id"}`, 없으면 404 `{"error":"unknown_monitor"}`. `ssh` 피어의 모니터·대화는 이 호스트의 파일을 읽지 않고 `unknown_monitor`·`unknown_origin`(라이브는 빈 응답)으로 답합니다.
   - 없는 경로: `/manifest.webmanifest`, `/icons/*`, `app-<해시>.js`·`app-<해시>.css`, `/favicon.ico`는 모두 404입니다(별도 정적 파일·PWA는 없음).
   - 접두사가 붙어도(`/<접두사>/api/snapshot`) API는 같은 응답이고, 색인 `/`는 `/`와 한 단계 접두 `/<접두사>/`에서만 200입니다(`/api/`·`/healthz/`·`/a/b/`는 404). 접두 없이 쓰는 것을 권장하고, 전용 호스트의 루트가 가장 단순합니다.
 - **압축·캐시·사용 기록**: JSON은 `Accept-Encoding`이 gzip을 허용하면 gzip입니다(1KB 미만·SSE 제외). `/api/snapshot`은 ETag를 달고 같은 ETag로 다시 물으면 304입니다. 색인 응답은 `cache-control: no-store`, `x-content-type-options: nosniff`, `referrer-policy: no-referrer`를 답니다. SSE는 그대로 스트림입니다.
@@ -52,6 +52,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
 - **보안**: 메시지 본문(입수 원문, 전달 본문, 모니터 답·payload·지시, 승인 답글)은 스냅샷에 넣지 않습니다. 예외: 턴 대화의 요청 한 줄과 모니터 지시 첫 문장(마스킹 뒤 80자, 모니터 턴은 제외), 예약 라벨과 깨울 글 첫 줄(마스킹, 80자), 막히거나 끝난 로컬 omp 패널의 `ask` 질문·선택지(각 400자)와 막힌 이유·마지막 답 첫 문장(120자).
   - 요청할 때만 내보내는 것: 모니터 지시·절차 파일 전문(`api/monitor/detail`, 마스킹, 모니터 답·payload는 어디에도 없음), omp 세션 본문(`api/thread/conversation`, 모든 글 마스킹: 세션 내용이 보이므로 루프백 밖 노출은 아래 Cloudflare Access 뒤에서만).
   - 턴 트레이스(`api/turn/<입수 번호>/trace`)는 도구·모델 이름·시각·토큰·비용과 마스킹한 도구 의도 한 줄(60자)·실패한 도구 출력 첫 부분(160자)·실패한 모델 호출 오류(160자)만 내보냅니다. 제목·요약·요청 한 줄 같은 자유 문자열은 마스킹을 거칩니다.
+  - 위 응답과 스냅샷의 사람·모델이 쓴 글(승인·자동 선택, 제목·요청 한 줄, 모니터·타이머, 게이트·동결 사유, 작업·알림·점검·오류 글, 라이브 블록)은 비밀뿐 아니라 이메일·전화번호·주민등록번호도 `[PII]`로 가립니다. ID·스레드 참조·경로·시각은 그대로이고, 채팅에 보내는 글은 바뀌지 않습니다.
   - 앱 자체 인증은 없습니다. 루프백 밖으로는 전용 호스트의 루트로 Cloudflare Access를 앞에 두고서만 엽니다. 예: Cloudflare Tunnel ingress에 `hostname: jabbu.example.com`, `service: http://127.0.0.1:<port>`를 catch-all보다 위에 넣고 같은 호스트에 Access 애플리케이션·정책을 걸어 로그인한 사용자만 통과시킵니다.
 - **호스트 점검**: config에 `"dashboard": {"port": 7331, "opsStatus": {"command": ["ops-status", "--json"], "url": "https://hub.example.com/"}}`를 넣으면 스냅샷에 호스트 점검 섹션이 생깁니다(형식은 [설정 표](install.md#5-설정-파일-jabbuconfigjson)). 명령은 5초 안에 다음 모양의 JSON을 stdout으로 내야 합니다(시각은 epoch 초).
 

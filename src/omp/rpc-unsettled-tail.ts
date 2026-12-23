@@ -4,6 +4,8 @@ import { runFailure, type TurnEnd } from "./rpc-helpers";
 
 interface TailWait {
 	opRef: string;
+	/** The start event went out, so the end event must follow. */
+	announced: boolean;
 	silence?: NodeJS.Timeout;
 	poll?: NodeJS.Timeout;
 }
@@ -34,9 +36,13 @@ export class UnsettledTurnCoordinator {
 		return this.#tail?.opRef === opRef;
 	}
 
-	start(opRef: string, hooks: UnsettledHooks): void {
+	/**
+	 * `announceLater`: the wait runs from now on, but its start event goes out a macrotask later, when the caller of
+	 * `prompt()` holds the turn (an event about a turn it does not know yet is dropped). A wait over by then sends neither.
+	 */
+	start(opRef: string, hooks: UnsettledHooks, announceLater = false): void {
 		this.#hooks = hooks;
-		this.#beginTail(opRef, hooks);
+		this.#beginTail(opRef, hooks, announceLater);
 	}
 
 	onEvent(event: OmpEvent): void {
@@ -63,16 +69,22 @@ export class UnsettledTurnCoordinator {
 			this.#tail = undefined;
 			clearTimeout(tail.silence);
 			clearTimeout(tail.poll);
-			this.#hooks?.emitEvent({ type: this.#hooks.endEvent, opRef: tail.opRef });
+			if (tail.announced) this.#hooks?.emitEvent({ type: this.#hooks.endEvent, opRef: tail.opRef });
 			onDropOp?.(tail.opRef);
 		}
 	}
 
-	#beginTail(opRef: string, hooks: UnsettledHooks): void {
-		const tail: TailWait = { opRef };
+	#beginTail(opRef: string, hooks: UnsettledHooks, announceLater: boolean): void {
+		const tail: TailWait = { opRef, announced: false };
 		this.#tail = tail;
 		hooks.log?.info("tail_wait_start", { opRef });
-		hooks.emitEvent({ type: hooks.startEvent, opRef });
+		const announce = (): void => {
+			if (this.#tail !== tail) return;
+			tail.announced = true;
+			hooks.emitEvent({ type: hooks.startEvent, opRef });
+		};
+		if (announceLater) setImmediate(announce);
+		else announce();
 		this.#armSilence(tail, hooks);
 		this.#poll(tail, hooks);
 	}

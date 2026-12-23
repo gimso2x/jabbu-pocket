@@ -35,6 +35,8 @@ export function refreshReply(outcome: RefreshOutcome): string {
 			return "동결 중이라 새로고침을 실행하지 않았습니다.";
 		case "suppressed":
 			return "스크립트가 올릴 내용이 없다고 답해 게시하지 않았습니다.";
+		case "changed":
+			return "스크립트가 도는 동안 모니터 설정이 바뀌어 결과를 버렸습니다. 다시 눌러 주세요.";
 		case "unmet":
 			return `스크립트가 조건 미충족(종료 코드 ${outcome.exitCode})으로 답해 게시하지 않았습니다.`;
 		case "retrying":

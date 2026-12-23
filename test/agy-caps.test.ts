@@ -62,7 +62,8 @@ describe("AgyEntryLog cap (r50 F3)", () => {
 		fill(log, AGY_ENTRIES_CAP, 3);
 		// The turn starting at `start` keeps its slice: everything from absolute index 3 on.
 		expect(log.sliceFrom(start).map((e) => e.id)).toEqual(log.entries.map((e) => e.id));
-		expect(log.sliceFrom(start - 1).map((e) => e.id)).toEqual(log.entries.map((e) => e.id));
+		// One entry earlier is already gone: a slice that lost its start is empty.
+		expect(log.sliceFrom(start - 1)).toEqual([]);
 		expect(log.sliceFrom(log.endIndex - 2).map((e) => e.id)).toEqual([
 			`e-${AGY_ENTRIES_CAP + 1}`,
 			`e-${AGY_ENTRIES_CAP + 2}`,

@@ -1,6 +1,6 @@
 // Inline-reply channels (`channels.discord.inlineReplyChannels`): the owner's root message there is answered in the
 // channel body, as a reply to it, by the channel's one session — no thread — unless the owner asks to split it out.
-import { originKeyForChannel } from "../core/normalize";
+import { isCommandText, originKeyForChannel } from "../core/normalize";
 import type { DiscordChannel } from "./channel";
 import type { DiscordChannelInfo } from "./transport";
 
@@ -39,6 +39,9 @@ export function startsWorkflowCommand(text: string): boolean {
 	if (/(?:새\s*)?(?:스레드|쓰레드)\s*(?:말고|없이|하지\s*마)|본문에서/i.test(firstLine)) return false;
 	return true;
 }
+
+/** Whether a root message in an inline-reply channel gets a thread of its own instead of the channel's session. */
+const opensOwnThread = (text: string): boolean => wantsThreadSplit(text) || startsWorkflowCommand(text);
 
 /** The request part of a "<따로 빼줘>: <작업>" line (the task after the colon is free text). */
 const SPLIT_WITH_TASK =
@@ -84,9 +87,21 @@ export class InlineRoots {
 	 * status and answer need no lookup to know that); `undefined`: not an inline channel, or the owner asked for a thread.
 	 */
 	take(channelId: string, messageId: string, text: string): string | undefined {
-		if (!this.#channels.has(channelId) || wantsThreadSplit(text) || startsWorkflowCommand(text)) return undefined;
+		if (!this.#channels.has(channelId) || opensOwnThread(text)) return undefined;
 		this.#mark(messageId);
 		return originKeyForChannel(channelId, "channel", "discord");
+	}
+
+	/**
+	 * Whether a root owner message runs in the channel's one session, so its intake keeps the channel's arrival order. A
+	 * command always does, whatever its argument reads like. A recorded message counts by the origin it was recorded on:
+	 * its edit follows it, whatever the text was fixed into.
+	 */
+	sharesSession(channelId: string, messageId: string, text: string): boolean {
+		if (!this.#channels.has(channelId)) return false;
+		const recorded = this.originOf(channelId, messageId);
+		if (recorded === undefined) return isCommandText(text) || !opensOwnThread(text);
+		return recorded === originKeyForChannel(channelId, "channel", "discord");
 	}
 
 	/** Drops the plain-message mark after another path (e.g. peer-mention thread promotion) opens a thread on it. */

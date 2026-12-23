@@ -27,6 +27,38 @@ export type CardSegment =
 	| { kind: "card"; json: string; raw: string }
 	| { kind: "copy"; text: string; raw: string };
 
+const BLOCK_OPENER = /^```(card|copy)\s*$/;
+const BLOCK_FENCE: FenceMark = { char: "`", len: 3 };
+
+/**
+ * For every card/copy opener line, its closing line (absent when it never closes) and the next opener line, in one
+ * pass. An opener inside an open copy block is content and takes the next closing line for itself, so the copy block only
+ * closes when a closing line is left over. Another fence opening after such a nested block means the outer never closed;
+ * so does an opener inside a card block, whose JSON has no such line.
+ */
+function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nextOpener: Array<number | undefined> } {
+	const closes = new Map<number, number>();
+	const nextOpener = new Array<number | undefined>(lines.length);
+	const open: Array<{ line: number; card: boolean; nested: boolean }> = [];
+	let previous: number | undefined;
+	for (const [i, line] of lines.entries()) {
+		if (BLOCK_OPENER.test(line)) {
+			if (open.at(-1)?.card) open.pop();
+			const outer = open.at(-1);
+			if (outer !== undefined) outer.nested = true;
+			open.push({ line: i, card: line.startsWith("```card"), nested: false });
+			if (previous !== undefined) nextOpener[previous] = i;
+			previous = i;
+		} else if (fenceCloses(line, BLOCK_FENCE)) {
+			const top = open.pop();
+			if (top !== undefined) closes.set(top.line, i);
+		} else if (open.at(-1)?.nested && fenceOpen(line) !== undefined) {
+			open.length = 0;
+		}
+	}
+	return { closes, nextOpener };
+}
+
 /** Cuts `body` at ` ```card ` and ` ```copy ` fences (joining segments with "\n" preserves `body` byte for byte). */
 export function splitCards(body: string): CardSegment[] {
 	const lines = body.split("\n");
@@ -35,31 +67,18 @@ export function splitCards(body: string): CardSegment[] {
 	/** Open fence mark (undefined = none): only same char of at least `len` closes it. */
 	let fence: FenceMark | undefined;
 	let cards = 0;
-	let noClose = false;
-	scan: for (let i = 0; i < lines.length; i++) {
+	const { closes, nextOpener } = blockEnds(lines);
+	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
 		if (fence !== undefined) {
 			text.push(line);
 			if (fenceCloses(line, fence)) fence = undefined;
 			continue;
 		}
-		const opens = /^```(card|copy)\s*$/.exec(line)?.[1];
-		if (!noClose && opens !== undefined && (opens === "copy" || cards < MAX_CARDS)) {
-			let close = -1;
-			for (let j = i + 1; j < lines.length; j++) {
-				// A later card/copy opener means this fence never closed: its lines stay text, scanning restarts there.
-				if (/^```(card|copy)\s*$/.test(lines[j] ?? "")) {
-					text.push(...lines.slice(i, j));
-					i = j - 1;
-					continue scan;
-				} else if (/^```\s*$/.test(lines[j] ?? "")) {
-					close = j;
-					break;
-				}
-			}
-			if (close === -1) {
-				noClose = true;
-			} else {
+		const opens = BLOCK_OPENER.exec(line)?.[1];
+		if (opens !== undefined && (opens === "copy" || cards < MAX_CARDS)) {
+			const close = closes.get(i);
+			if (close !== undefined) {
 				if (text.length > 0) segments.push({ kind: "text", text: text.join("\n") });
 				text = [];
 				const inner = lines.slice(i + 1, close).join("\n");
@@ -71,6 +90,13 @@ export function splitCards(body: string): CardSegment[] {
 					segments.push({ kind: "copy", text: inner, raw });
 				}
 				i = close;
+				continue;
+			}
+			// This fence never closed: its lines stay text and scanning restarts at the next card/copy opener.
+			const next = nextOpener[i];
+			if (next !== undefined) {
+				text.push(...lines.slice(i, next));
+				i = next - 1;
 				continue;
 			}
 		}
@@ -360,7 +386,7 @@ function nestedCardImageIssues(spec: Record<string, unknown>): string[] {
 	return Object.entries(spec.elements)
 		.filter(
 			([id, el]) =>
-				id !== spec.root && isRecord(el) && el.type === "Card" && isRecord(el.props) && el.props.imageUrl !== undefined,
+				id !== spec.root && isRecord(el) && el.type === "Card" && isRecord(el.props) && el.props.imageUrl != null,
 		)
 		.map(([id]) => `element "${id}": imageUrl is only supported on the root Card`);
 }
@@ -415,6 +441,9 @@ export function validateCard(json: string): ValidatedCard {
 	}
 }
 
+/** A cell on one line with no column separator of its own: either would shift the rest of the table. */
+const tableCell = (cell: string): string => cell.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replaceAll("|", "\\|");
+
 /** Padding/rule width cap: one huge cell must not pad every other row of its column to that width. */
 const MAX_TABLE_COLUMN_WIDTH = 120;
 
@@ -427,7 +456,7 @@ export function tableToAscii(
 	table: { headers: readonly string[]; rows: ReadonlyArray<readonly string[]> },
 	options?: { rule?: boolean; align?: readonly ColumnAlign[] | undefined },
 ): string {
-	const rows = [table.headers, ...table.rows];
+	const rows = [table.headers, ...table.rows].map((row) => row.map(tableCell));
 	// A loop, not `Math.max(...)`: a spread of a huge table's rows overflows the argument stack.
 	const widths = table.headers.map((_, column) => {
 		let widest = 0;
@@ -438,8 +467,7 @@ export function tableToAscii(
 	});
 	const lines = rows.map((row) =>
 		row
-			.map((cell, column) => {
-				const text = cell ?? "";
+			.map((text, column) => {
 				const missing = Math.max(0, (widths[column] ?? 0) - displayWidth(text));
 				const align = options?.align?.[column] ?? "left";
 				// from dbc-hbin/omp-superagent (MIT): `pad` in src/discord-markdown.ts (center splits the gap, left half down)
