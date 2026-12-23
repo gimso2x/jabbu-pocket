@@ -546,7 +546,8 @@ export interface MailboxHost {
 	driver(): OmpSessionDriver | undefined;
 	background(event: string, task: () => Promise<void>): void;
 	onFinal(driver: OmpSessionDriver, final: OmpFinal, stopFirst?: boolean): Promise<void>;
-	ensureDriver(threadRef: string): Promise<OmpSessionDriver>;
+	/** `picked` opens that saved session as the next epoch, which the caller commits once this resolves. */
+	ensureDriver(threadRef: string, picked?: { sessionDir: string; sessionFile: string }): Promise<OmpSessionDriver>;
 	stopDriver(): Promise<void>;
 	/** A session change (`/resume`) starts a fresh prompt-cache monitor. */
 	resetCache(): void;

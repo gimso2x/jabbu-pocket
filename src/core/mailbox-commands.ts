@@ -4,10 +4,11 @@ import type { InboundRow } from "../store/db-rows";
 import { helpCommandText } from "./command-help";
 import { compactCommand } from "./mailbox-compaction-barrier";
 import { pickOption } from "./mailbox-helpers";
+import { unopenedResumes } from "./mailbox-model-hold";
 import { restartCommand } from "./mailbox-restart";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
 import { clearPresetFailure, clearSessionCreateBudget } from "./mailbox-session-guard";
-import { MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
+import { failureSign, isModelFailureSign, MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { presetCommand } from "./presets";
 import { removedCommandText } from "./removed-commands";
 import { pickResumeSession, recordResumeSnapshot } from "./resume-pick";
@@ -118,16 +119,22 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	if (picked.file === current) return `이미 이 세션입니다: ${picked.id.slice(0, 8)}`;
 	await host.stopDriver();
 	clearSessionCreateBudget(store, originKey);
-	store.newEpoch(originKey, dirname(picked.file), undefined, picked.file);
 	host.resetCache();
-	log.info("session_resumed", { origin: originKey, session: picked.id });
+	const retried = unopenedResumes.get(host.deps);
+	unopenedResumes.delete(host.deps);
+	const target = { sessionDir: dirname(picked.file), sessionFile: picked.file };
 	try {
-		await host.ensureDriver(threadRef);
+		await host.ensureDriver(threadRef, target);
 	} catch (error) {
-		// The pin was committed before the session proved openable: clear it (at the cost of one more epoch bump), or every later turn fails the same way at openOriginSession until the owner runs /new.
-		store.newEpoch(originKey, dirname(picked.file), undefined);
+		// One heal per command: a session still unopenable after its repair leaves nothing behind.
+		const repairedAlready = retried?.healed === true && retried.file === picked.file;
+		if (isModelFailureSign(failureSign(error)) && !repairedAlready)
+			unopenedResumes.set(host.deps, { file: picked.file, healed: false });
 		throw error;
 	}
+	// Committed only now: a session omp cannot open leaves the conversation, its epoch and its waiting rows as they were.
+	store.newEpoch(originKey, target.sessionDir, undefined, picked.file);
+	log.info("session_resumed", { origin: originKey, session: picked.id });
 	return `▶️ 세션 ${picked.id.slice(0, 8)}을(를) 이어갑니다. ${picked.preview}`;
 }
 

@@ -240,6 +240,12 @@ export class ModelHold {
 	}
 }
 
+/**
+ * The session a failed `!resume` could not open, per mailbox deps: the heal that follows repairs that file, not the
+ * one the ledger still points at. The retried command takes the entry out.
+ */
+export const unopenedResumes = new WeakMap<object, { file: string; healed: boolean }>();
+
 /** Rewrites a removed session model to the fallback after backing up the original session file; tells `threadRef`. */
 export async function healSessionFileFor(
 	deps: HoldDeps & Pick<MailboxDeps, "sessionBackupsRoot" | "checkSessionLease">,
@@ -253,7 +259,9 @@ export async function healSessionFileFor(
 	if (chosen === undefined) return undefined;
 	// The session record names a model alone: a preset's `:thinking` suffix would leave it unrestorable again.
 	const fallback = parseFallbackSelector(chosen)?.model ?? chosen;
-	const file = origin.sessionFile ?? newestSessionFile(origin.sessionDir);
+	const unopened = unopenedResumes.get(deps);
+	if (unopened !== undefined) unopened.healed = true;
+	const file = unopened?.file ?? origin.sessionFile ?? newestSessionFile(origin.sessionDir);
 	if (file === undefined) return undefined;
 	if (deps.checkSessionLease !== undefined && file.endsWith(".jsonl")) {
 		let lease: SessionLeaseCheck;

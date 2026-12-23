@@ -260,7 +260,7 @@ export class OriginMailbox {
 			driver: () => this.#driver,
 			background: (event, task) => this.#background(event, task),
 			onFinal: (driver, final, stopFirst) => this.#onFinal(driver, final, stopFirst),
-			ensureDriver: (threadRef) => this.#ensureDriver(threadRef),
+			ensureDriver: (threadRef, picked) => this.#ensureDriver(threadRef, picked),
 			stopDriver: () => this.#stopDriver(),
 			resetCache: () => {
 				this.#cache = new CacheMonitor();
@@ -1478,14 +1478,19 @@ export class OriginMailbox {
 	}
 
 	/** The running child, or a new one bound to the origin's session; `threadRef` is where a session mismatch is told. */
-	async #ensureDriver(threadRef: string): Promise<OmpSessionDriver> {
+	async #ensureDriver(
+		threadRef: string,
+		picked?: { sessionDir: string; sessionFile: string },
+	): Promise<OmpSessionDriver> {
 		if (this.#driver) return this.#driver;
 		const { store, originKey, log } = this.#deps;
 		// Two omp processes writing one session file tangle its history: none starts while a terminal holds it.
 		if (this.#deps.isAttached?.())
 			throw new OmpDriverError("not_started", `${originKey} is attached to a terminal omp`);
-		const origin = store.getOrigin(originKey);
-		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
+		const stored = store.getOrigin(originKey);
+		if (!stored) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
+		// `!resume` opens the picked session as the next epoch before the ledger is moved to it.
+		const origin = picked === undefined ? stored : { ...stored, ...picked, epoch: stored.epoch + 1 };
 		// Freshness must be read before the child exists: an empty epoch dir means this session is brand-new.
 		this.#freshSession = epochDirIsFresh(origin.sessionDir);
 		// The marker the rotation wrote is the only durable record of it; derive the flag from it on every child start,
@@ -1549,6 +1554,8 @@ export class OriginMailbox {
 		this.#idle.spawned(spawnIdentity);
 		// A child without host tools has nothing to be told about them.
 		this.#skipPeerNotice = peerTouched || this.#deps.hostTools?.() === false;
+		// The resumed session is another conversation: a cold-resume context still waiting is not its own.
+		if (picked !== undefined) this.#coldResume = undefined;
 		return driver;
 	}
 
