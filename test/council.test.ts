@@ -19,10 +19,9 @@ import {
 	oneLine,
 	runCouncil,
 } from "../src/dispatch/council";
+import { clipUtf8, NO_TOOL_PROMPT_MAX_BYTES } from "../src/dispatch/council-budget";
 import {
-	clipUtf8,
 	extractReferencedPaths,
-	NO_TOOL_PROMPT_MAX_BYTES,
 	readReferencedFiles,
 	runNoToolCall,
 	splitMaterialChunks,
