@@ -5,7 +5,7 @@ import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
 import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
 import { chatText, codeText, quotedText, unmention } from "./chat-text";
-import { REVIEW_BLOCK } from "./land";
+import { AUTO_MERGE_OFF, REVIEW_BLOCK } from "./land";
 import { type LaneCard, PR_MERGE_LABEL } from "./notify";
 import { evidenceLabel } from "./progress-evidence";
 import { shownHits } from "./protected-paths";
@@ -135,6 +135,10 @@ function buttonsOf(lane: LaneRow, hold = true): ActionButton[] {
 	const label = lane.meta.land?.mode === "pr" ? PR_MERGE_LABEL : "머지";
 	return [{ actionId: laneMergeActionId(lane.name), label, value: lane.name, style: "primary" }, discardButton(lane)];
 }
+
+/** Whether the landing is blocked by something the lane can be asked to fix, not only waiting for the owner's go. */
+export const isFixableBlock = ({ land }: LaneRow["meta"]): boolean =>
+	land?.state === "blocked" && !(land.reason ?? "").includes(AUTO_MERGE_OFF);
 
 /** The `머지 막힘` card's buttons: those of the ask card, and the lane's way back to work just before `폐기`. */
 function blockedButtons(lane: LaneRow): ActionButton[] {
@@ -464,7 +468,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 				? '원인을 치운 뒤 "머지해"라고 답하거나, 남은 일은 `!reopen <지시>`로 적어 주세요. 버리려면 `폐기`입니다.'
 				: '원인을 치운 뒤 `머지`를 다시 누르거나 "머지해"라고 답해 주세요. 버리려면 `폐기`입니다.',
 		],
-		land?.state === "blocked"
+		isFixableBlock(meta)
 			? {
 					buttons: blockedButtons(lane),
 					note: `${FIX_LABEL} = 막힌 사유를 레인에 맡겨 다시 엶(\`!reopen\`), 고친 뒤 새 카드 · ${buttonNote(lane)}`,

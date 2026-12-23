@@ -1,6 +1,6 @@
 import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config-validate";
 import type { LanePrLand, PrLandOutcome, PrStep } from "../lane-meta-deps";
-import { cleanUp, worktreeDrift } from "./land";
+import { AUTO_MERGE_OFF, cleanUp, worktreeDrift } from "./land";
 import { githubRepoOfUrl } from "./pr";
 import { type CiRead, readCi } from "./pr-ci";
 import {
@@ -234,7 +234,7 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 		if (allowMerge !== "auto" && input.config.requiredChecks?.length === 0) {
 			if (allowMerge === false)
 				return held(
-					`PR 생성 완료 — 자동 머지 꺼짐. 확인 후 직접 머지(머지 후 '머지해'/버튼으로 정리)하거나 '머지해'/버튼으로 진행하세요: ${state.url ?? ""}`,
+					`PR 생성 완료 — ${AUTO_MERGE_OFF}(머지 후 '머지해'/버튼으로 정리)하거나 '머지해'/버튼으로 진행하세요: ${state.url ?? ""}`,
 				);
 			advance(run, { lastPolledAt: deps.now(), step: "ci-green", readFails: 0 });
 			return undefined;
@@ -302,7 +302,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	// Only `ci-green` waits for the owner's go: a `merging` re-entry is a crash recovery and must finish the merge.
 	if (run.state.step === "ci-green" && allowMergeOf(input) === false)
 		return held(
-			`CI 통과 — 자동 머지 꺼짐. 확인 후 직접 머지(머지 후 '머지해'/버튼으로 정리)하거나 '머지해'/버튼으로 진행하세요: ${run.state.url ?? ""}`,
+			`CI 통과 — ${AUTO_MERGE_OFF}(머지 후 '머지해'/버튼으로 정리)하거나 '머지해'/버튼으로 진행하세요: ${run.state.url ?? ""}`,
 		);
 	if (run.state.step === "ci-green" || run.state.step === "merging") {
 		const stop = await checkBeforeMerge(run, view, pinned);

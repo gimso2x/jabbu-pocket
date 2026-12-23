@@ -1,5 +1,5 @@
 import { parseThreadRef } from "../core/normalize";
-import { type LaneAction, parseLaneActionId } from "../lanes/card";
+import { isFixableBlock, type LaneAction, parseLaneActionId } from "../lanes/card";
 import type { LaneRequestOutcome } from "../lanes/manager-types";
 import { consumeLaneStop, isStaleLaneCardAction, parseLaneStopActionId } from "../lanes/proof-card-guard";
 import { buildFixRequest } from "../lanes/trigger";
@@ -50,7 +50,7 @@ const fixing = new Set<string>();
 async function reopenBlocked(ctx: DaemonContext, name: string): Promise<LaneRequestOutcome> {
 	const lane = ctx.store?.getLane(name);
 	const thread = lane === undefined ? undefined : parseThreadRef(lane.threadRef);
-	if (lane?.meta.land?.state !== "blocked" || thread === undefined)
+	if (lane === undefined || thread === undefined || !isFixableBlock(lane.meta))
 		return { handled: false, text: "머지가 막힌 레인이 아니라 다시 맡기지 않았습니다." };
 	if (fixing.has(name)) return { handled: false, text: "이미 다시 맡기는 중입니다." };
 	fixing.add(name);
