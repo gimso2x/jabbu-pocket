@@ -3,7 +3,7 @@ import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import type { LanePr } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import { chatText, codeText, unmention } from "./chat-text";
+import { codeText, unmention } from "./chat-text";
 import { oneLine } from "./docs";
 import type { LaneHostOps } from "./host";
 import type { PrWatchRunner } from "./manager-pr-watch";
@@ -250,10 +250,10 @@ export class PublishHost {
 					: "확인 안 됨";
 			const summary = [
 				`외부 PR 게시(${what}): ${unmention(externalPr.repo)}:${unmention(externalPr.base)} ← ${target.value.login}:${unmention(branch)}`,
-				`레인 ${chatText(lane.title)} · 커밋 ${sha.slice(0, 12)} · 변경 ${changed}`,
+				`레인 ${codeText(lane.title)} · 커밋 ${sha.slice(0, 12)} · 변경 ${changed}`,
 				`push 대상: ${target.value.url}${target.value.fork && plan.value.kind === "new" ? " (포크를 새로 만듦)" : ""}`,
-				`본문 ${unmention(externalPr.bodyFile)} 첫 줄: ${chatText(cutCodePointSafe(input.firstLine, 200))}`,
-				...(blocking.length === 0 ? [] : [`막는 남은 일: ${chatText(blocking.slice(0, 3).join(" · "))}`]),
+				`본문 ${unmention(externalPr.bodyFile)} 첫 줄: ${codeText(cutCodePointSafe(input.firstLine, 200))}`,
+				...(blocking.length === 0 ? [] : [`막는 남은 일: ${codeText(blocking.slice(0, 3).join(" · "))}`]),
 			].join("\n");
 			const result = await input.approve({
 				channel: input.channel,

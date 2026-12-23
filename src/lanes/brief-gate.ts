@@ -45,7 +45,7 @@ export async function gateLaneBrief(
 								ask({
 									channel: input.channel,
 									summary,
-									detail,
+									detail: detail?.action === undefined ? detail : { ...detail, action: unmention(detail.action) },
 									origin: {
 										originKey: parentOrigin,
 										channel: input.channel,

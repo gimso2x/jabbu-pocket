@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { type OutboundMessage, renderMentions } from "../src/channel/port";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
+import { chatText } from "../src/lanes/chat-text";
 import { cardMessage } from "../src/lanes/notify";
 import { formatLaneOwnerAlert } from "../src/lanes/owner-alerts";
 import { tickOwnerSilence } from "../src/lanes/owner-silence";
@@ -15,11 +16,13 @@ import { buildUnreportedTurnNotice } from "../src/lanes/turn-utterance";
 import type { LaneMeta } from "../src/store/lane-meta";
 import type { LaneReservation, LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, OWNER, WaitingDiscordTransport } from "./helpers/bot-home";
+import { cpuNow } from "./helpers/cpu-time";
 import { git, makeRepo, makeRepoWithRemote } from "./helpers/git-fixtures";
 import { CHECK_A, type Post, useLaneWorld } from "./helpers/lane-fixtures-a";
 
 const OTHER = "111111111111111111";
-const HOSTILE = `a\`<@${OTHER}> {{mention:${OTHER}}} <@!${OTHER}>`;
+/** The last two become a mention only through the adapter's own conversion. */
+const HOSTILE = `a\`<@${OTHER}> {{mention:${OTHER}}} <@!${OTHER}> <<!a|@${OTHER}>> &lt;@${OTHER}>`;
 const PINGS = new RegExp(`<@!?${OTHER}>|\\{\\{mention:`);
 
 /** `message` as Discord receives it: content plus embeds, after the lanes' own mention rendering. */
@@ -190,11 +193,32 @@ describe("thread notices built from model or outside text", () => {
 					name: HOSTILE,
 					conclusion: "failure",
 					head: "a".repeat(40),
-					url: "",
+					url: `https://ci.example/?q=<@${OTHER}>&r={{mention:${OTHER}}}`,
 				} as never),
 		],
 	])("%s: no mention", async (_kind, build) => {
 		expect((await delivered({ text: build() })).all).not.toMatch(PINGS);
+	});
+});
+
+describe("ordinary text reads as before", () => {
+	const SAID = "`bun run check && bun test` 통과, ``Map<string, number>`` & a < b, lone ` tick";
+
+	test("commands in code spans keep their characters", async () => {
+		const notice = await delivered({ text: buildUnreportedTurnNotice({ title: "제목" }, SAID) });
+		expect(notice.content).toContain(SAID);
+	});
+
+	test("an approval summary keeps the source line as written", () => {
+		const excerpt = "src/a.ts: if (a && b < c) throw denied;";
+		expect(refusalCardLines([{ category: "stub_implementation", excerpt, remedy: "" }])[0]).toContain(excerpt);
+	});
+
+	test("many backticks cost time in proportion to their number", () => {
+		const text = Array.from({ length: 40_000 }, (_, i) => "`".repeat((i % 3) + 1)).join("x");
+		const started = cpuNow();
+		chatText(text);
+		expect(cpuNow() - started).toBeLessThan(1_500);
 	});
 });
 
@@ -211,6 +235,23 @@ describe("posted by the lane manager", () => {
 		await h.settle();
 		expect(posts(h.transport.calls)).toContain("레인을 시작하지 못했습니다");
 		expect(posts(h.transport.calls)).not.toMatch(PINGS);
+	});
+
+	test("a risky brief's excerpt on its approval card cannot mention anyone", async () => {
+		const asked: string[] = [];
+		const h = harness({
+			requestApproval: async (request) => {
+				asked.push(request.detail?.action ?? "");
+				return "denied";
+			},
+		});
+		const brief = `rm -rf / # ${HOSTILE}`;
+		const parentOrigin = `discord:${CHANNEL}:main`;
+		await expect(
+			h.manager.start({ title: "정리", brief, cwd: makeRepo(repos), channel: CHANNEL, parentOrigin }),
+		).rejects.toThrow();
+		expect(asked[0]).toContain("rm -rf");
+		expect((await delivered({ text: asked[0] ?? "" })).all).not.toMatch(PINGS);
 	});
 
 	test("the publish approval summary cannot mention anyone", async () => {

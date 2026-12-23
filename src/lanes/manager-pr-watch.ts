@@ -105,7 +105,7 @@ export class PrWatchRunner {
 			if (this.#warned.get(name) === short) return;
 			this.#warned.set(name, short);
 			log.warn("lane_pr_watch_failed", { lane: name, reason: short });
-			await this.#post(lane, `⚠️ PR 추적 읽기 실패 · ${short}`);
+			await this.#post(lane, `⚠️ PR 추적 읽기 실패 · ${unmention(short)}`);
 		};
 		const ref = parsePrRef(pr.url);
 		if (ref === undefined) return await warn(`PR 주소에서 번호를 읽지 못했습니다: ${pr.url}`);

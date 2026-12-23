@@ -4,7 +4,7 @@ import { redact } from "../redact";
 import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
 import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
-import { chatText, codeText, unmention } from "./chat-text";
+import { chatText, codeText, quotedText, unmention } from "./chat-text";
 import { REVIEW_BLOCK } from "./land";
 import { type LaneCard, PR_MERGE_LABEL } from "./notify";
 import { evidenceLabel } from "./progress-evidence";
@@ -206,13 +206,13 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	const blockingLeft = leftovers.filter((item) => item.blocking).length;
 	const raised = meta.riskRaisedBy;
 	const scopeLines = [
-		...(raised === undefined ? [] : [`⚠️ 보호 구역 변경으로 위험 ${meta.risk}: ${chatText(shownHits(raised))}`]),
+		...(raised === undefined ? [] : [`⚠️ 보호 구역 변경으로 위험 ${meta.risk}: ${quotedText(shownHits(raised))}`]),
 		...(meta.scopeError !== undefined
 			? [`⚠️ 범위 검사 실패: ${chatText(meta.scopeError)}`]
 			: outside.length === 0
 				? []
 				: [
-						`⚠️ 범위 밖 파일 ${outside.length}개: ${chatText(outside.slice(0, SCOPE_SHOWN).join(", "))}${
+						`⚠️ 범위 밖 파일 ${outside.length}개: ${quotedText(outside.slice(0, SCOPE_SHOWN).join(", "))}${
 							outside.length > SCOPE_SHOWN ? ` 외 ${outside.length - SCOPE_SHOWN}개` : ""
 						}`,
 					]),

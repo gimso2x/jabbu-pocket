@@ -15,7 +15,8 @@ const FEEDBACK_LABELS: Record<string, string> = {
 };
 
 const short = (sha: string): string => sha.slice(0, 7);
-const link = (url: string): string => (url === "" ? "-" : url);
+/** The URL is the outside service's own: `<`, `>` and braces are percent-encoded, so it cannot carry a mention. */
+const link = (url: string): string => (url === "" ? "-" : url.replace(/[<>{}]/g, encodeURIComponent));
 
 /** One lane-thread line for an event. Quoted GitHub text is marked as not an instruction. */
 export const prWatchLine = (event: PrWatchEvent): string => {
