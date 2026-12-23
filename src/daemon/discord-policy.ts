@@ -4,7 +4,7 @@ import type { ChannelPolicy } from "../channel/adapter";
 import type { JabbuConfig } from "../config";
 
 /** The `channels.discord` keys a reload applies live: the owner's connection policy, not a startup resource. */
-const LIVE_DISCORD_KEYS = ["guildIds", "mentionFreeChannels", "requireMention", "idleThreadArchive"] as const;
+export const LIVE_DISCORD_KEYS = ["guildIds", "mentionFreeChannels", "requireMention", "idleThreadArchive"] as const;
 
 type DiscordConfig = NonNullable<JabbuConfig["channels"]["discord"]>;
 

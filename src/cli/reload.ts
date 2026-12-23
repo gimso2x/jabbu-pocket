@@ -1,6 +1,9 @@
 import { join } from "node:path";
+import { LIVE_DISCORD_KEYS } from "../daemon/discord-policy";
 import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
 import { escapeControl } from "../escape-control";
+
+const CHANNELS_HELD = `channels waits for a restart as a whole: ${LIVE_DISCORD_KEYS.join(", ")} edited together with it are not applied yet either`;
 
 /** `jabbu-pocket reload`: the running daemon re-reads config.json (same as SIGHUP); exit 1 when it kept the old config. */
 export async function reloadCommand(homeDir: string): Promise<number> {
@@ -51,7 +54,9 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 	process.stdout.write(
 		`config_reloaded changed=${list(response.changed)} restart_required=${list(response.restartRequired)} cli=${list(response.cli)}\n`,
 	);
-	// Warnings ride a second line: the first line's shape is pinned by tests, and the operator is looking at the
+	// Discord's connection policy keys apply live only when nothing else under `channels` changed; say what waits.
+	if (response.restartRequired.includes("channels")) process.stdout.write(`${CHANNELS_HELD}\n`);
+	// Warnings ride a later line: the first line's shape is pinned by tests, and the operator is looking at the
 	// config right now — a typo'd key must not pass as a silent success.
 	const warnings = response.warnings ?? [];
 	if (warnings.length > 0) {
