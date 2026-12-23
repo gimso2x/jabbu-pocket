@@ -201,6 +201,80 @@ describe("`멈춰` against a pull request landing", () => {
 		h.close();
 	});
 
+	test("before the PR exists: the answer says the PR is still opened and only the merge is held", async () => {
+		const fx = fixture();
+		let answer = "";
+		let pause = async (): Promise<unknown> => undefined;
+		const h = prHarness(fx, { prTools: beforeGh(fx.fake.tools, "list", () => pause()) });
+		const lane = await closeLane(h, fx.repo);
+		pause = async () => {
+			answer = (await h.manager.pause(lane.name, "owner-message")).text;
+		};
+		await land(h, lane.name);
+		expect(answer).toContain("이미 시작한 PR 올리기는 끝까지");
+		expect(answer).not.toContain("거뒀습니다");
+		fx.fake.setCi(lane.sha, "success");
+		await poll(h);
+		expect(fx.fake.prs.map((pr) => pr.state)).toEqual(["OPEN"]);
+		h.close();
+	});
+
+	test("a held run that fails says it is held, not that it is tried again", async () => {
+		const fx = fixture();
+		let pause = async (): Promise<unknown> => undefined;
+		const failing = beforeGh(fx.fake.tools, "list", async () => {
+			await pause();
+			throw new Error("gh is gone");
+		});
+		const h = prHarness(fx, { prTools: failing });
+		const lane = await closeLane(h, fx.repo);
+		pause = () => h.manager.pause(lane.name, "owner-message");
+		const told = await h.manager.requestLand(lane.name, "owner");
+		expect(told.text).toContain("머지를 보류했습니다");
+		expect(told.text).not.toContain("다시 시도합니다");
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("pending");
+		expect(fx.fake.prs).toHaveLength(0);
+		await land(h, lane.name);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		h.close();
+	});
+
+	test("`멈춰` then `머지해` while one CI read runs: the request is kept and green CI merges once", async () => {
+		const fx = fixture();
+		let during: (() => Promise<unknown>) | undefined;
+		const answers: { handled: boolean; text: string }[] = [];
+		const h = prHarness(fx, {
+			prTools: {
+				...fx.fake.tools,
+				gh: async (argv, options) => {
+					const now = argv[0] === "pr" && argv[1] === "view" ? during : undefined;
+					if (now !== undefined) {
+						during = undefined;
+						await now();
+					}
+					return fx.fake.tools.gh(argv, options);
+				},
+			},
+		});
+		const lane = await closeLane(h, fx.repo);
+		await land(h, lane.name);
+		during = async () => {
+			answers.push(await h.manager.pause(lane.name, "owner-message"));
+			answers.push(await h.manager.requestLand(lane.name, "owner"));
+			answers.push(await h.manager.requestLand(lane.name, "owner"));
+		};
+		await poll(h);
+		expect(answers.map((answer) => answer.handled)).toEqual([true, true, false]);
+		expect(answers[1]?.text).toContain("머지를 다시 걸었습니다");
+		fx.fake.setCi(lane.sha, "success");
+		await poll(h);
+		if (landOf(h, lane.name)?.state === "pr-open") await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("landed");
+		expect(fx.fake.callsOf("gh", "merge")).toHaveLength(1);
+		h.close();
+	});
+
 	test("during the last checks before the merge: the hold is read again and nothing is merged", async () => {
 		const fx = fixture();
 		let pause: (() => Promise<unknown>) | undefined;

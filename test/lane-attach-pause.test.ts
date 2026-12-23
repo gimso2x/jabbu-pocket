@@ -114,6 +114,33 @@ describe("`멈춰` around a terminal hand-over", () => {
 		await expectHeldUntilResume(world);
 	});
 
+	test("`계속` while the terminal holds a paused lane says it has to be said again; without the pause it says the lane returns", async () => {
+		const world = await runningLane();
+		const file = await world.attached();
+		const resume = () => world.h.manager.resume(world.lane.name, "owner-message");
+		expect(await resume()).toMatchObject({
+			handled: false,
+			text: expect.stringContaining("터미널을 끝내면 돌아옵니다"),
+		});
+		await world.pause();
+		const told = await resume();
+		expect(told.handled).toBe(false);
+		expect(told.text).toContain("끝낸 뒤 `계속`");
+		expect(told.text).not.toContain("돌아옵니다");
+		await world.detach(file);
+		await expectHeldUntilResume(world);
+	});
+
+	test("the driver working on by itself during the terminal is stopped again without counting as the owner's pause", async () => {
+		const world = await runningLane();
+		const file = await world.attached();
+		world.h.manager.onHeldWork(world.lane.originKey);
+		await world.h.settle();
+		expect(world.row()).toMatchObject({ status: "paused", meta: { pausedBy: "attach" } });
+		await world.detach(file);
+		expect(world.row().status).toBe("working");
+	});
+
 	test("while the hand-back runs: the lane is not given back", async () => {
 		const world = await runningLane();
 		const file = await world.attached();

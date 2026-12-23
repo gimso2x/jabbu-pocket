@@ -13,7 +13,7 @@ import { detachSummary } from "./manager-text";
 import { editCard, ownerOf, postInThread, postInThreadWith } from "./manager-thread-io";
 import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
 import { nextGuardOnResume } from "./proof-card-guard";
-import { isCoreSteerId, OWNER_PAUSE_HELD } from "./status";
+import { isCoreSteerId, OWNER_PAUSE_HELD, resumesAfterTerminal } from "./status";
 import { buildNotDonePrompt } from "./trigger";
 import { defaultGit } from "./verify";
 
@@ -38,6 +38,15 @@ export class LifecycleHost {
 
 	constructor(ctx: LifecycleCtx) {
 		this.#ctx = ctx;
+	}
+
+	/** Stops the turn of a held lane again (its driver went on by itself): the core's own retry, so who holds it stays as it is. */
+	async stopHeldTurn(name: string): Promise<void> {
+		const lane = this.#ctx.deps.store.getLane(name);
+		if (lane?.status !== "paused") return;
+		this.#ctx.abortChecks(name);
+		const check = await this.#ctx.deps.pauseTurn(lane.originKey);
+		if (check.busy || !check.settled) this.#ctx.deps.log.warn("lane_pause_unconfirmed", { lane: name, ...check });
 	}
 
 	/**
@@ -115,6 +124,8 @@ export class LifecycleHost {
 		if ((begun && land.state !== "blocked") || (landing.has(name) && land.mode !== "pr"))
 			return { handled: false, text: "머지가 이미 진행 중이라 보류하지 못했습니다." };
 		const prOpen = land.state === "pr-open";
+		// A PR landing of this process that is still opening its PR ends that step; only its merge is held.
+		const opening = !prOpen && landing.has(name);
 		const withdrawn = prOpen || land.requestedBy !== undefined;
 		if (land.autoLandHeld === undefined || withdrawn || land.cardTs === undefined) {
 			// Before the card is up the hold itself keeps the auto-merge away; an owner-approved hold would let a PR through.
@@ -139,6 +150,11 @@ export class LifecycleHost {
 				handled: true,
 				text: "⏸ 머지를 보류했습니다. PR은 닫지 않고 열어 둡니다 — `머지해`나 `머지` 버튼으로 이어 갑니다.",
 			};
+		if (opening)
+			return {
+				handled: true,
+				text: "⏸ 머지를 보류했습니다. 이미 시작한 PR 올리기는 끝까지 가고 PR은 열어 둡니다 — `머지해`나 `머지` 버튼으로 이어 갑니다.",
+			};
 		return {
 			handled: true,
 			text:
@@ -158,7 +174,7 @@ export class LifecycleHost {
 		if (lane.meta.attach !== undefined) {
 			return {
 				handled: false,
-				text: `터미널 omp가 이 레인 세션을 쓰는 중입니다 (pid ${lane.meta.attach.pid}) — 터미널을 끝내면 돌아옵니다.`,
+				text: `터미널 omp가 이 레인 세션을 쓰는 중입니다 (pid ${lane.meta.attach.pid}) — ${resumesAfterTerminal(lane.meta) ? "터미널을 끝내면 돌아옵니다." : "이 레인은 터미널을 끝내도 멈춘 채입니다. 끝낸 뒤 `계속`이라고 다시 말해 주세요."}`,
 			};
 		}
 		// A held owner message answers a pending claim as `onOwnerMessage` would: back to working, claim void.

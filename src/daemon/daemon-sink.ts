@@ -14,6 +14,7 @@ import { classifyLaneControl, isConversationStopPhrase } from "../lanes/control"
 import type { LaneManager } from "../lanes/manager";
 import { LaneInputError } from "../lanes/manager-constants";
 import { parseReservationActionId, type ReservationAction } from "../lanes/reservations";
+import { resumesAfterTerminal } from "../lanes/status";
 import {
 	buildClosedLaneQuestion,
 	type ClosedLaneMessage,
@@ -535,7 +536,7 @@ export class DaemonInbound {
 		const text =
 			attach === undefined
 				? "⏸ 멈춘 상태라 전달하지 않았습니다 — `계속`이라고 쓰면 전달합니다."
-				: "🖥 오너가 터미널에서 작업 중이라 전달하지 않았습니다 — 터미널 omp를 끝내면 전달합니다.";
+				: `🖥 오너가 터미널에서 작업 중이라 전달하지 않았습니다 — ${resumesAfterTerminal(lane.meta) ? "터미널 omp를 끝내면 전달합니다." : "레인이 멈춘 상태라, 터미널 omp를 끝낸 뒤 `계속`이라고 쓰면 전달합니다."}`;
 		this.#heldNoticePending.add(key);
 		void route.port
 			.post(route.target, { text })

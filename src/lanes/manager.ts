@@ -113,7 +113,7 @@ import { openLanesOfRepo, type RepoMatcher } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
 import { sendToLane } from "./send-fence";
 import { parseStartArgs } from "./start-args";
-import { OWNER_ACCEPTED } from "./status";
+import { landWithdrawn, OWNER_ACCEPTED } from "./status";
 import { syncLane } from "./sync";
 import { tickLanes } from "./tick-lanes";
 import { buildLanePrompt, buildNotDonePrompt, buildRebasePrompt } from "./trigger";
@@ -123,6 +123,10 @@ import { resolveWorkerTier } from "./worker-tier";
 import { skipExhaustedWorkerTier } from "./worker-tier-quota";
 import { laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
 
+/** The owner's `머지해` while the run a `멈춰` held is still ending (the tick goes on after it). */
+const LAND_AGAIN_TEXT = "⏳ 머지를 다시 걸었습니다 — 지금 도는 확인이 끝나는 대로 이어 갑니다.";
+const LAND_WITHDRAWN_FAILED_TEXT =
+	"⏸ 오너가 멈춰 머지를 보류했습니다. 하던 단계는 git 또는 호스트 오류로 끝나지 않았습니다 — `머지해`라고 하면 이어서 다시 합니다.";
 /** A landing deferred because the lane's turn is running (the tick retries it). */
 const LAND_DEFERRED_TEXT =
 	"⏳ 레인이 마무리 보고를 쓰는 중이라, 끝나는 대로 머지합니다. 결과는 이 스레드의 카드에 표시됩니다.";
@@ -249,7 +253,7 @@ export class LaneManager {
 			spawn: (lane, work) => this.#spawn(lane, work),
 			requireLane: (originKey) => this.#requireLane(originKey),
 			removeWorktree: (name, input) => this.#removeLaneWorktree(name, input),
-			pause: (name, by) => this.pause(name, by),
+			stopHeldTurn: (name) => this.#lifecycle.stopHeldTurn(name),
 		});
 		this.#gate = new GateHost({
 			deps,
@@ -1156,7 +1160,13 @@ export class LaneManager {
 			return { handled: false, text: "외부 PR 레인은 base에 머지하지 않습니다 — PR 게시를 쓰세요." };
 		if (lane?.status !== "closed" || land === undefined || (land.state !== "pending" && land.state !== "blocked"))
 			return { handled: false, text: `머지할 상태가 아닙니다 (${land?.state ?? lane?.status ?? "레인 없음"}).` };
-		if (this.#landing.has(name)) return { handled: false, text: "이미 머지가 진행 중입니다." };
+		if (this.#landing.has(name)) {
+			if (by !== "owner" || !landWithdrawn(land)) return { handled: false, text: "이미 머지가 진행 중입니다." };
+			// `멈춰` took this run's request back and the owner asks again before it ended: recorded, the tick goes on.
+			this.#patchLand(name, { requestedBy: by, reason: undefined }, { event: "land_requested", detail: by });
+			if (land.cardTs !== undefined) await editCard(this.#deps, lane, land.cardTs, { kind: "merging", queued: false });
+			return { handled: true, text: LAND_AGAIN_TEXT };
+		}
 		this.#landing.add(name);
 		try {
 			// Recorded before any git runs: a restart finds the landing begun and the tick finishes it.
@@ -1277,6 +1287,7 @@ export class LaneManager {
 			log.warn("lane_land_unavailable", { lane: name, errors, error: String(error) });
 			if (errors < LAND_ERRORS_MAX) {
 				this.#patchLand(name, { errors }, { event: "land_unavailable", detail: cutCodePointSafe(String(error), 200) });
+				if (landWithdrawn(store.getLane(name)?.meta.land)) return LAND_WITHDRAWN_FAILED_TEXT;
 				return "⚠️ 머지를 끝내지 못했습니다(git 또는 호스트 오류). 코어가 곧 이어서 다시 시도합니다.";
 			}
 			result = { state: "blocked", reason: `머지를 ${errors}번 끝내지 못함: ${cutCodePointSafe(String(error), 200)}` };
