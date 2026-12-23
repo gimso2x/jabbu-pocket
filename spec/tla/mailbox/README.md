@@ -69,6 +69,7 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
   - write-ahead(`sending` 쓰기, `steer_wa`·`start_wa`)와 전송(`SteerDeliver`·`StartDeliver`)은 두 단계다. 둘 사이에 끊기면 sends 0인 `sending` 행이 남고 부팅 복구가 증명하면 한 번 다시 보낸다. 쓰기 실패는 보내지 않고 pending에 두어 drain 전과 같은 상태다.
   - 세션 파일 증거는 모델에서 사실(`sends`)과 같다. 판정이 틀리는 경우는 `BugBootResendReached`가 켠다. 부팅 자동 재전송은 `retried`를 켜 오너의 `!queue retry`와 같은 한 번 예산을 쓴다(소스에서는 `uncertain_reason`이 비어 있지 않은 행이 이미 쓴 행이다).
   - 닿지 않은 `request_timeout`·`not_started`의 재시도(sends가 그대로다), 오너의 `!queue drop`·`!queue close`, 재시작 이어가기 행(`cut-<id>`, 새 글이라 재전송이 아니다)은 모델에 넣지 않았다. 기다리던 `!stop`·`!new`가 끊긴 행을 `discarded`로 닫는 것은 모델의 끊긴 행이 `closed`가 되는 것과 같다(이어가기 행도 새 턴도 생기지 않는다).
+  - 보내기 전 커서 읽기의 실패는 새 상태를 만들지 않아 넣지 않았다. 도는 턴이 없으면 새 child에서 한 번만 다시 하고 그래도 실패하면 행을 닫는다(`sends`는 0 그대로, `NoLostRow`의 pending 벗어남). 턴 중 `request_timeout`이면 child를 두고 pending에 남기며 그 턴에서는 다시 읽지 않는다. 턴이 끝난 뒤의 drain이 새 턴 경로로 고르므로 모델의 "steer하지 못한 행은 pending"과 같다. 막힌 행 뒤의 `!stop`·`!new`·`!status`는 `OriginFifo`가 세는 일반 행이 아니다.
   - `!queue retry`는 행마다 한 번이다(재시도·원장 실패가 끝없이 되풀이되는 고리를 막는다).
 
 ## 덮인 파일 게이트
