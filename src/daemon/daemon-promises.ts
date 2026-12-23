@@ -242,7 +242,12 @@ function reconcileWaking(ctx: DaemonContext, store: Store): void {
 	}
 }
 
-/** Sweep step: every promise whose deadline plus grace has passed closes or wakes, once; nothing wakes while the daemon drains. */
+/**
+ * Sweep step: every promise whose deadline plus grace has passed closes or wakes, once. Nothing is claimed, closed or
+ * posted while the daemon drains or the bot is frozen. A freeze still lets `retryUnread` run (its queue lives only in
+ * memory, and it only records promises) and `reconcileWaking` (ledger bookkeeping of wakes already claimed: a released
+ * one is posted only by the loop below, after the thaw).
+ */
 export async function sweepPromises(ctx: DaemonContext): Promise<void> {
 	const store = ctx.store;
 	const draining = (): boolean => ctx.router?.draining === true;
@@ -250,8 +255,8 @@ export async function sweepPromises(ctx: DaemonContext): Promise<void> {
 	retryUnread(ctx, store);
 	reconcileWaking(ctx, store);
 	for (const row of store.promises.due(ctx.clock.now(), PROMISE_GRACE_MS)) {
-		// A drain that began during the previous row's post must not claim (and so lose) this one.
-		if (draining()) return;
+		// Checked per row: a drain or freeze that began during the previous row's post must leave this one unclaimed.
+		if (draining() || ctx.frozen() !== undefined) return;
 		await settleOne(ctx, row);
 	}
 }

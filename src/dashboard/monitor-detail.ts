@@ -3,10 +3,10 @@ import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { type MonitorSql, toMonitor } from "../monitors/ledger";
 import { resolveProcedureFile } from "../monitors/spec";
-import { redact } from "../redact";
 import { localIso } from "../time";
 import type { PeerInstall } from "./peers";
 import { monitorDurationMs } from "./snapshot-monitors";
+import { maskText } from "./trace-transcript";
 
 /**
  * `api/monitor/detail?id=<id>`: one monitor's instruction, procedure file heads and last runs, all masked; read-only,
@@ -49,7 +49,7 @@ export interface MonitorDetailRoots {
 
 /** Masked first, then cut to `limit` characters: a secret is never left half-visible by the cut. */
 function head(text: string, limit: number): { text: string; truncated: boolean } {
-	const chars = Array.from(redact(text));
+	const chars = Array.from(maskText(text));
 	return { text: chars.slice(0, limit).join(""), truncated: chars.length > limit };
 }
 
@@ -77,7 +77,8 @@ export function readMonitorDetail(
 	const colon = id.indexOf(":");
 	if (colon >= 0) {
 		const peer = peers.find((candidate) => candidate.name === id.slice(0, colon));
-		if (peer === undefined) return { ok: false, error: "unknown_monitor" };
+		// A remote (`ssh`) peer's home is a path on another host: never read it here.
+		if (peer === undefined || peer.ssh !== undefined) return { ok: false, error: "unknown_monitor" };
 		const { home, workspaceDir, timezone } = peer;
 		return readDetail(home, { workspaceDir, scriptsRoot: join(home, "scripts"), timezone }, id.slice(colon + 1));
 	}
@@ -117,7 +118,7 @@ function readDetail(homeDir: string, roots: MonitorDetailRoots, id: string): Mon
 		ok: true,
 		instruction: instruction.truncated ? `${head(instruction.text, INSTRUCTION_CHARS - 1).text}…` : instruction.text,
 		procedures: monitor.procedureFiles.map((path): MonitorProcedure => {
-			const name = redact(path.slice(path.lastIndexOf("/") + 1));
+			const name = maskText(path.slice(path.lastIndexOf("/") + 1));
 			try {
 				const file = resolveProcedureFile(path, roots.workspaceDir, roots.scriptsRoot);
 				return { name, ...head(readProcedureHead(file), PROCEDURE_CHARS) };
@@ -131,7 +132,7 @@ function readDetail(homeDir: string, roots: MonitorDetailRoots, id: string): Mon
 			manual: event.manual === 1,
 			attempts: event.attempts,
 			durationMs: monitorDurationMs(event.stage, event.slot_at, event.updated_at),
-			error: event.error === null ? null : head(redact(event.error).split("\n")[0] ?? "", ERROR_CHARS).text,
+			error: event.error === null ? null : head(maskText(event.error).split("\n")[0] ?? "", ERROR_CHARS).text,
 		})),
 	};
 }

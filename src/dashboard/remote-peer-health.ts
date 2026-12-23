@@ -5,6 +5,7 @@ import { type Section, section } from "../ops/section";
 import { runSshScript } from "../ops/ssh-script";
 import { type PeerHealthInfo, readBotHealth } from "./peer-health";
 import type { PeerInstall } from "./peers";
+import { maskText } from "./trace-transcript";
 
 /** A `dashboard.peerHomes` entry with a mandatory ssh target: the only peers a remote probe accepts. */
 export type RemotePeerRef = { name: string; home: string; ssh: string };
@@ -166,7 +167,7 @@ export function createRemotePeerHealthCache() {
 					...(opts.run === undefined ? {} : { run: opts.run }),
 				});
 				return "error" in res
-					? failedPeerHealth(peer.name, peer.ssh, res.error)
+					? failedPeerHealth(peer.name, peer.ssh, maskText(res.error))
 					: parseRemotePeerProbeOutput(peer.name, peer.ssh, res.stdout, now());
 			} finally {
 				inflight.delete(key);

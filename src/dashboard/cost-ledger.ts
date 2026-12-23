@@ -12,6 +12,7 @@ import { sectionCache } from "../ops/section-cache";
 import { localDay } from "../time";
 import { allSessionFiles, num, USAGE_NEEDLE, usageOf } from "../turn/usage";
 import { readDb } from "./read-db";
+import { maskText } from "./trace-transcript";
 
 /**
  * The system view's "7일 비용" card (from modulor `modulor-cost`): model cost per day, the five costliest
@@ -201,10 +202,10 @@ function titleOf(origin: string, files: string[]): string {
 		try {
 			for (const record of iterJsonlRecords(file, { needles: ['"title"', '"user"'] })) {
 				if (record.type === "title" && typeof record.title === "string" && record.title.trim() !== "") {
-					return previewLine(record.title, origin);
+					return previewLine(maskText(record.title), origin);
 				}
 				const request = stripPromptHeader(userInputText(record, firstPartText) ?? "");
-				if (request.trim() !== "") return previewLine(request, origin);
+				if (request.trim() !== "") return previewLine(maskText(request), origin);
 			}
 		} catch {
 			// gone since listing
@@ -284,8 +285,9 @@ export async function updateCostLedger(
 		const cached = titles.get(origin);
 		if (cached !== undefined) return cached;
 		// A shortened dir decodes to a garbled head: the store's title is the lane's real name.
+		const stored = storeTitleByOrigin.get(origin);
 		const resolved =
-			storeTitleByOrigin.get(origin) ?? titleOf(origin, (perOrigin.get(origin)?.files ?? []).slice().sort());
+			stored === undefined ? titleOf(origin, (perOrigin.get(origin)?.files ?? []).slice().sort()) : maskText(stored);
 		titles.set(origin, resolved);
 		return resolved;
 	};

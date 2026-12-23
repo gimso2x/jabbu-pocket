@@ -9,11 +9,13 @@ import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { INBOUND_STARVATION_MS } from "../ops/gates";
 import { cleanError } from "../ops/section-cache";
+import { maskPersonal } from "../redact";
 import type { ContextLoad } from "./context-load";
 import { readLaneTitleMap } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { readDb, rows } from "./read-db";
 import type { SessionModel } from "./session-model";
+import { maskText } from "./trace-transcript";
 
 const TURN_LIMIT = 200;
 /** A thread with no open turn stays on the board this long after its last activity. */
@@ -184,7 +186,8 @@ function readInstallTurns(
 	const previewText = (text: string): string => {
 		const hit = previewCache.get(text);
 		if (hit !== undefined) return hit;
-		const line = previewOf(text);
+		// Masked before the line is cut; a text without personal data keeps its raw memo key.
+		const line = previewOf(maskPersonal(text) === text ? text : maskText(text));
 		previewCache.set(text, line);
 		return line;
 	};
@@ -282,7 +285,7 @@ function readInstallTurns(
 	);
 	if (threadRows.length === 0) return { items: open.map(turnOf), threads: [] };
 	const monitorNames = new Map(
-		rows<{ id: string; name: string }>(handle, "SELECT id, name FROM monitors").map((m) => [m.id, m.name]),
+		rows<{ id: string; name: string }>(handle, "SELECT id, name FROM monitors").map((m) => [m.id, maskText(m.name)]),
 	);
 	const laneTitles = readLaneTitleMap(handle);
 	const threadKeys = threadRows.map((t) => t.origin_key);
@@ -446,7 +449,7 @@ export function buildTurnsSection(
 			threads.push(...peerTurns.threads);
 		} catch (error) {
 			const msg = error instanceof Error ? error.message : String(error);
-			const detail = cleanError(msg);
+			const detail = cleanError(maskText(msg));
 			peerErrors.push({ install: peer.name, error: `db를 읽지 못함: ${detail}` });
 		}
 	}
