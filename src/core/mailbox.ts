@@ -34,7 +34,7 @@ import { classifyFailure, exitReason } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
 import { collectTurnAnswer, toolcallLeakLogger } from "./mailbox-answer";
-import { noticeColdResumeRotated, rotateOnColdResume, warnColdCache } from "./mailbox-cold-resume";
+import { noticeColdResumeRotated, rotateOnColdResume, sessionBaseline, warnColdCache } from "./mailbox-cold-resume";
 import {
 	type CompactionBarrierArmResult,
 	coalescePendingCompacts,
@@ -45,7 +45,7 @@ import { judgeTurnCost, liveTurnCost, recordDailyCost, refreshTurnFileCost } fro
 import { RefusalFallbackTracker } from "./mailbox-fallback";
 import { resolveSessionContextBlock, spendTurnContextCursors } from "./mailbox-handoff";
 import { toolActivityText } from "./mailbox-helpers";
-import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
+import { headTailReason, resumePinKey, rotationCursorKey } from "./mailbox-log-text";
 import { healSessionFileFor, ModelHold, planTurnModelSync, syncOriginSettingsBeforeTurn } from "./mailbox-model-hold";
 import {
 	CUT_TURN_ENDED_TEXT,
@@ -240,6 +240,8 @@ export class OriginMailbox {
 	#consecFailures = 0; // failed turns in a row; a completed turn resets it
 	#lastMismatchEpoch: number | undefined;
 	#cache = new CacheMonitor();
+	/** The baseline a compaction outdated: the context it measured is gone. A new call replaces the baseline object. */
+	#compactedBaseline: CacheBaseline | undefined;
 	/** Recall blocks already sent in this session; cleared with the cache (reset, compaction). */
 	#seenRecallBlocks = new SeenRecallBlocks();
 	#cacheNoticedAt: number | undefined;
@@ -273,8 +275,7 @@ export class OriginMailbox {
 				this.#compaction.reset();
 			},
 			markCompacted: () => {
-				this.#cache.markCompacted();
-				this.#seenRecallBlocks.clear();
+				this.#markCompacted();
 				this.#compaction.markManualCompacted();
 			},
 			frozenHold: (row) => this.#frozenHold(row),
@@ -645,14 +646,7 @@ export class OriginMailbox {
 			// A nudge after the wait must not count the silence from before it.
 			if (!waiting) turn.stallClearedAt = this.#deps.clock.now();
 		}
-		const compacting = this.#compaction.observeEvent(
-			event,
-			() => {
-				this.#cache.markCompacted();
-				this.#seenRecallBlocks.clear();
-			},
-			this.#deps.clock.now(),
-		);
+		const compacting = this.#compaction.observeEvent(event, () => this.#markCompacted(), this.#deps.clock.now());
 		if (compacting !== undefined) this.#autoCompacting = compacting;
 		if (event.type === "message_end") this.#observeCache(event.message);
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);
@@ -742,6 +736,13 @@ export class OriginMailbox {
 	 * Classifies one assistant call's prompt cache use. Every miss is logged; a large restart-caused or unexplained miss
 	 * of a conversation turn is told to the owner once per origin per `CACHE_MISS_NOTIFY_MS`.
 	 */
+	/** The session was compacted: earlier recall blocks may be shown again and the last call's size says nothing now. */
+	#markCompacted(): void {
+		this.#cache.markCompacted();
+		this.#compactedBaseline = this.#cache.baseline;
+		this.#seenRecallBlocks.clear();
+	}
+
 	#observeCache(message: unknown): void {
 		const { originKey, log, clock } = this.#deps;
 		const call = cacheCallOf(message, clock.now());
@@ -794,10 +795,17 @@ export class OriginMailbox {
 		try {
 			// The session file's tail holds the same last assistant entry the full history would give, without the transfer.
 			const tail = sessionFile === undefined ? undefined : readLastAssistantEntry(sessionFile);
-			const last =
-				tail ?? (await driver.entriesSince()).entries.findLast((entry) => entry.message?.role === "assistant");
-			const call = seedCallOf(last);
-			if (call !== undefined) this.#cache.seed(call);
+			const entries = tail === undefined ? (await driver.entriesSince()).entries : [];
+			const index = entries.findLastIndex((entry) => entry.message?.role === "assistant");
+			const call = seedCallOf(tail ?? entries[index]);
+			if (call === undefined) return;
+			this.#cache.seed(call);
+			// The call still names a miss's cause, but its size is no reason to rotate or warn once compacted.
+			const compacted =
+				tail !== undefined && sessionFile !== undefined
+					? sessionBaseline(sessionFile) === undefined
+					: entries.slice(index + 1).some((entry) => entry.type === "compaction");
+			if (compacted) this.#compactedBaseline = this.#cache.baseline;
 		} catch (error) {
 			this.#deps.log.warn("cache_seed_failed", { origin: this.#deps.originKey, error: String(error) });
 		}
@@ -1196,7 +1204,9 @@ export class OriginMailbox {
 
 	/** Cold-resume rotation (`rotateOnColdResume`): a new epoch for the turn about to start; the row moves with it. */
 	async #coldResumeRotate(row: InboundRow): Promise<InboundRow> {
-		const rotation = this.#turn === undefined ? rotateOnColdResume(this.#deps, this.#cache.baseline, row) : undefined;
+		// Compacted since the last measured call: the session file tells whether a call came after it.
+		const baseline = this.#cache.baseline === this.#compactedBaseline ? undefined : this.#cache.baseline;
+		const rotation = this.#turn === undefined ? rotateOnColdResume(this.#deps, baseline, row) : undefined;
 		if (rotation === undefined) return row;
 		await this.#stopDriver();
 		this.#cache = new CacheMonitor();
@@ -1267,10 +1277,7 @@ export class OriginMailbox {
 			driver,
 			this.#deps,
 			() => this.#autoCompacting,
-			() => {
-				this.#cache.markCompacted();
-				this.#seenRecallBlocks.clear();
-			},
+			() => this.#markCompacted(),
 		);
 		// A child started before a peer bot wrote here is kept: it is told once, in front of its next prompt.
 		const peerNotice = !this.#skipPeerNotice && store.originHasPeerInbound(originKey);
@@ -1294,6 +1301,7 @@ export class OriginMailbox {
 		}
 		this.#unpromptedEpoch = undefined;
 		const opRef = await driver.prompt(prompt);
+		store.deleteCursor(resumePinKey(originKey));
 		// Only once the prompt went through: a failed one leaves the notices and the rotation context for the next turn.
 		this.#held = held;
 		// A verbatim turn carried no block, so nothing one-shot is spent.
@@ -1327,7 +1335,8 @@ export class OriginMailbox {
 		if (newConversation) this.#deps.idleKeep?.standby?.prepare(originKey);
 		else if (adopted) this.#deps.idleKeep?.standby?.prepare();
 		try {
-			this.#coldWarned = warnColdCache(this.#deps, this.#cache, this.#coldWarned, row.threadRef);
+			if (this.#cache.baseline !== this.#compactedBaseline)
+				this.#coldWarned = warnColdCache(this.#deps, this.#cache, this.#coldWarned, row.threadRef);
 		} catch (error) {
 			log.warn("cold_cache_warn_failed", { origin: originKey, error: String(error) });
 		}

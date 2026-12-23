@@ -4,6 +4,7 @@ import type { InboundRow } from "../store/db-rows";
 import { helpCommandText } from "./command-help";
 import { compactCommand } from "./mailbox-compaction-barrier";
 import { pickOption } from "./mailbox-helpers";
+import { resumePinKey } from "./mailbox-log-text";
 import { healSessionFileFor } from "./mailbox-model-hold";
 import { restartCommand } from "./mailbox-restart";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
@@ -135,7 +136,9 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 		await host.ensureDriver(threadRef, target);
 	}
 	// Committed only now: a session omp cannot open leaves the conversation, its epoch and its waiting rows as they were.
-	store.newEpoch(originKey, target.sessionDir, undefined, picked.file);
+	const { epoch } = store.newEpoch(originKey, target.sessionDir, undefined, picked.file);
+	// The owner chose this session: its first turn runs in it, however long it rested (`rotateOnColdResume`).
+	store.setCursor(resumePinKey(originKey), String(epoch));
 	log.info("session_resumed", { origin: originKey, session: picked.id });
 	return `▶️ 세션 ${picked.id.slice(0, 8)}을(를) 이어갑니다. ${picked.preview}`;
 }
