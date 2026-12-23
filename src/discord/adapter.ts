@@ -637,7 +637,6 @@ export class DiscordAdapter implements ChannelAdapter {
 			const editedMs = Date.parse(editedAt);
 			if (Number.isNaN(editedMs)) return drop("edit_partial");
 			if (editedMs - snowflakeTime(event.id) > EDIT_WINDOW_MS) return drop("edit_too_late");
-			if (parseCommand(content) !== undefined) return drop("edit_command");
 			await this.#processMessage(event, [], false, undefined, editedAt);
 		});
 	}
@@ -749,8 +748,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (this.#core.hasInbound?.(original) !== true) return this.#drop(event, "edit_no_original");
 			// A command is never run again: an original that was one stays one, whatever it was fixed into.
 			const originalText = this.#core.inboundText?.(original);
-			if (originalText !== undefined && parseCommand(originalText) !== undefined)
-				return this.#drop(event, "edit_command");
+			if (originalText !== undefined && isCommandText(originalText)) return this.#drop(event, "edit_command");
 		}
 		const spot: MessageSpot = { channelId: event.channel_id, messageId: event.id };
 		let text = event.content;
@@ -765,7 +763,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			for (const token of tokens) text = text.split(token).join(" ");
 			text = text.trim();
 			// The original of this edited backfill row was never received: a command in it is dropped whole, not run as a new one.
-			if (unrecordedEdit && parseCommand(text) !== undefined) return this.#drop(event, "edit_command");
+			if (unrecordedEdit && isCommandText(text)) return this.#drop(event, "edit_command");
 			const cardReply =
 				editedAt === undefined
 					? await this.#processCardReply(event, conversationId, threadId, text, spot, injected)
@@ -793,13 +791,14 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (!addressed && editedAt === undefined) return this.#drop(event, "not_addressed");
 		} else {
 			// Same as the server path: the whole message is dropped on purpose, as its original was never received.
-			if (unrecordedEdit && parseCommand(text) !== undefined) return this.#drop(event, "edit_command");
+			if (unrecordedEdit && isCommandText(text)) return this.#drop(event, "edit_command");
 			const cardReply =
 				editedAt === undefined
 					? await this.#processCardReply(event, conversationId, undefined, text, spot, injected)
 					: undefined;
 			if (cardReply !== undefined) return cardReply;
 		}
+		if (editedAt !== undefined && isCommandText(text)) return this.#drop(event, "edit_command");
 		if (editedAt !== undefined)
 			return this.#recordEdit(event, text, { conversationId, threadId, dm, botUserId }, spot, editedAt);
 		const mismatched = refMismatch(event);

@@ -207,3 +207,51 @@ const cursors = () => {
 const recovery = () => ({ cursors: cursors(), targets: () => [{ channelId: PLAIN, dm: false }] });
 const editedAt = (id: string) => new Date(snowflakeTime(id) + 60_000).toISOString();
 
+describe("!home과 글 수정", () => {
+	test("기록된 !home을 고친 글은 새 요청이 되지 않는다", async () => {
+		await start();
+		const original = message(PLAIN, "!home");
+		await transport.emitMessage(original);
+		await transport.emitMessageUpdate({
+			...original,
+			content: `<@${BOT}> 홈 말고 다른 일`,
+			edited_timestamp: editedAt(original.id),
+		});
+		expect(inbound.map((m) => m.text)).toEqual(["!home"]);
+		expect(logs.some((line) => line.includes("reason=edit_command"))).toBe(true);
+	});
+
+	test("글을 명령으로 고치면 멘션이 붙어 있어도 버린다", async () => {
+		await start();
+		for (const [where, content] of [
+			[DM, "!home"],
+			[PLAIN, `<@${BOT}> !home`],
+			[PLAIN, `<@${BOT}> !stop`],
+		] as const) {
+			const original = message(where, "안녕");
+			await transport.emitMessage(original);
+			await transport.emitMessageUpdate({ ...original, content, edited_timestamp: editedAt(original.id) });
+		}
+		expect(texts()).toEqual(["안녕", "안녕", "안녕"]);
+		expect(logs.filter((line) => line.includes("reason=edit_command"))).toHaveLength(3);
+	});
+
+	test("놓친 글이 !home으로 고쳐져 있으면 백필이 실행하지 않는다", async () => {
+		const adapter = await start({ recovery: recovery() });
+		const edited = message(PLAIN, "!home");
+		transport.history.set(PLAIN, [{ ...edited, edited_timestamp: editedAt(edited.id) }]);
+		adapter.recover();
+		await adapter.recoveryIdle();
+		expect(inbound).toEqual([]);
+		expect(logs.some((line) => line.includes("reason=edit_command"))).toBe(true);
+	});
+
+	test("고치지 않은 놓친 !home은 백필이 그대로 넣는다", async () => {
+		const adapter = await start({ recovery: recovery() });
+		transport.history.set(PLAIN, [message(PLAIN, "!home")]);
+		adapter.recover();
+		await adapter.recoveryIdle();
+		expect(inbound.map((m) => m.text)).toEqual(["!home"]);
+	});
+});
+
