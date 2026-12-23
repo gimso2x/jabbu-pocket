@@ -1,5 +1,5 @@
 // Discord's inbound path and delivery sender (owner gate, addressing, 👀 + ⏳ status, shared delivery pump).
-import type { ChannelAdapter, ChannelPolicy, OwnerIngest } from "../channel/adapter";
+import type { ChannelAdapter, ChannelPolicy, NoticeProgress, OwnerIngest } from "../channel/adapter";
 import { recoveryNotice } from "../channel/backfill";
 import {
 	DEFAULT_PEER_HOP_LIMIT,
@@ -489,19 +489,29 @@ export class DiscordAdapter implements ChannelAdapter {
 		return this.#call(`react:${channelId}`, () => this.#pacer.run(channelId, fn));
 	}
 	/** Best-effort post; failures are logged under `event`, never thrown. */
-	async #postText(conversationId: string, threadId: string | undefined, text: string, event: string): Promise<boolean> {
+	async #postText(
+		conversationId: string,
+		threadId: string | undefined,
+		text: string,
+		event: string,
+		progress?: NoticeProgress,
+	): Promise<boolean> {
 		try {
 			const destination = await this.#port.destination(conversationId, threadId);
 			const mentions = this.#port.allowedMentions(text);
-			for (const part of chunkPlain(text, MESSAGE_CONTENT_LIMIT))
+			for (const [index, part] of chunkPlain(text, MESSAGE_CONTENT_LIMIT).entries()) {
+				if (progress !== undefined && index < progress.sent) continue;
 				await this.#call(`post:${destination.channelId}`, () =>
 					this.#transport.createMessage({
 						channelId: destination.channelId,
 						content: part,
 						messageReference: destination.messageReference,
 						allowedMentions: mentions,
+						...(progress === undefined ? {} : { nonce: deliveryNonce(`${progress.nonceKey}:${index}`) }),
 					}),
 				);
+				if (progress !== undefined) progress.sent = index + 1;
+			}
 		} catch (err) {
 			this.#log.warn(event, { channel: conversationId, error: errorText(err) });
 			return false;
@@ -520,8 +530,13 @@ export class DiscordAdapter implements ChannelAdapter {
 		await this.#postText(target.channelId, anchor, recoveryNotice(target.recovered.length), "backfill_notice_failed");
 	}
 	/** Best-effort notice at the channel's top level, or under `threadId` (a thread, or the message it answers). */
-	async postNotice(conversationId: string, text: string, threadId?: string): Promise<boolean> {
-		return await this.#postText(conversationId, threadId, text, "notice_failed");
+	async postNotice(
+		conversationId: string,
+		text: string,
+		threadId?: string,
+		progress?: NoticeProgress,
+	): Promise<boolean> {
+		return await this.#postText(conversationId, threadId, text, "notice_failed", progress);
 	}
 
 	// ---- button clicks ----
