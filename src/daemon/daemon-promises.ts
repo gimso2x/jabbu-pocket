@@ -6,11 +6,13 @@
 import { randomBytes } from "node:crypto";
 import { DiscordCallError } from "../channel/discord-errors";
 import { cutCodePointSafe, errorFields } from "../channel/text";
+import { sentAfterOf } from "../core/mailbox-stop";
 import { isAutonomousRow } from "../core/mailbox-types";
 import { threadRefOfOrigin } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
 import { findPromises } from "../core/promise-parse";
-import { COMMAND_OP_REF } from "../core/types";
+import { COMMAND_OP_REF, parseCommand } from "../core/types";
+import { discordSentAt } from "../discord/backfill";
 import { escapeDiscordMarkdown } from "../discord/format";
 import type { Logger } from "../log";
 import { redact } from "../redact";
@@ -50,6 +52,21 @@ function ownerTurnOf(store: Store, originKey: string, turnOp: string): TurnInbou
 	return turn.length === 0 || turn.some((row) => isAutonomousRow(originKey, row)) ? undefined : turn;
 }
 
+/**
+ * Whether the owner ended `turn` with `!stop` or `/new` since it started: its answer may be confirmed only afterwards.
+ * A command sent before the turn and read late does not count.
+ */
+function stoppedSince(store: Store, originKey: string, turn: readonly TurnInboundRow[]): boolean {
+	const lead = turn.reduce((first, row) => (row.inboundId < first.inboundId ? row : first));
+	const started = Math.min(...turn.flatMap((row) => row.dispatchedAt ?? []));
+	return store.promises.ownerRowsAfter(originKey, lead.inboundId, started).some((row) => {
+		const kind = parseCommand(row.textRef)?.kind;
+		return (
+			(kind === "stop" || kind === "new") && !sentAfterOf(discordSentAt, row.platformMessageId)(lead.platformMessageId)
+		);
+	});
+}
+
 /** Where a promise made in `originKey` counts as kept another way: its thread and its channel. */
 function scopeOf(originKey: string): PromiseScope | undefined {
 	const ref = parseChatOrigin(originKey);
@@ -63,7 +80,7 @@ function scopeOf(originKey: string): PromiseScope | undefined {
  * transaction). Only the answer of an owner's turn in a chat conversation counts: not a command or notice (core
  * announcements), a monitor or a lane (no chat origin), nor a turn the bot opened itself (a peer's
  * message, `[자동 후속]`). A turn that already armed a follow-up row or a monitor of this conversation kept its word
- * another way, so nothing is stored. The same delivery read again stores nothing new, and a sentence the same turn
+ * another way, or one the owner stopped since, stores nothing. The same delivery read again stores nothing new, and a sentence the same turn
  * already promised in the same words (interim, then final answer) is one promise. Logs the ids and times, never the text.
  */
 export function registerPromises(store: Store, delivery: DeliveryRow, now: number, zone: string, log: Logger): void {
@@ -75,6 +92,10 @@ export function registerPromises(store: Store, delivery: DeliveryRow, now: numbe
 	if (turn === undefined) return;
 	const found = findPromises(delivery.body, now, zone);
 	if (found.length === 0) return;
+	if (stoppedSince(store, originKey, turn)) {
+		log.info("promise_skipped", { origin: originKey, delivery: delivery.deliveryId, reason: "stopped" });
+		return;
+	}
 	const since = Math.min(delivery.createdAt, ...turn.flatMap((row) => row.dispatchedAt ?? []));
 	if (store.promises.coveredSince(scope, since)) {
 		log.info("promise_skipped", { origin: originKey, delivery: delivery.deliveryId, reason: "covered" });
@@ -142,21 +163,27 @@ function retryUnread(ctx: DaemonContext, store: Store): void {
 
 /** Whether an owner's turn other than the promising one answered in the same conversation after the promise. */
 function followedUp(store: Store, row: PromiseRow): boolean {
-	const promisedOp = turnOpOf(store.getDelivery(row.deliveryId)?.opRef ?? "");
 	return store.promises.laterConfirmedOps(row.originKey, row.deliveryId).some((opRef) => {
 		const turnOp = turnOpOf(opRef);
-		return turnOp !== promisedOp && ownerTurnOf(store, row.originKey, turnOp) !== undefined;
+		return turnOp !== row.turnOp && ownerTurnOf(store, row.originKey, turnOp) !== undefined;
 	});
 }
 
-/** Why a due promise needs no wake, or `undefined` when it does. */
+/**
+ * Why a due promise needs no wake, or `undefined` when it does. `running`: its own turn has not ended, so this sweep
+ * leaves it alone (a turn a dead daemon left behind is settled at the next start).
+ */
 function closeReasonOf(
 	store: Store,
 	row: PromiseRow,
-): "followed" | "covered" | "origin_gone" | "origin_reset" | undefined {
+): "followed" | "covered" | "origin_gone" | "origin_reset" | "running" | undefined {
 	const origin = store.getOrigin(row.originKey);
 	if (origin === undefined || parseChatOrigin(row.originKey) === undefined) return "origin_gone";
 	if (origin.epoch !== row.epoch) return "origin_reset";
+	const running = store.promises
+		.turnInbound(row.originKey, row.turnOp)
+		.some((inbound) => inbound.state === "sending" || inbound.state === "dispatched");
+	if (running) return "running";
 	if (followedUp(store, row)) return "followed";
 	const scope = scopeOf(row.originKey);
 	if (scope !== undefined && store.promises.coveredSince(scope, row.since)) return "covered";
@@ -169,7 +196,7 @@ function wakeText(ctx: DaemonContext, row: PromiseRow): string {
 	return `[자동 후속] 약속 감시 #${row.id} — 기한 ${due}: 이 대화에서 "${row.said}"라고 약속했는데 기한이 지나도록 후속 답이 없습니다. 약속을 지키거나, 지킬 수 없으면 이유를 오너에게 알리세요.`;
 }
 
-/** One due promise: closes it, or claims the wake in the ledger first and then puts the turn into the conversation. */
+/** One due promise: leaves it, closes it, or claims the wake in the ledger first and then puts the turn into the conversation. */
 async function settleOne(ctx: DaemonContext, row: PromiseRow): Promise<void> {
 	const store = ctx.store;
 	const ref = parseChatOrigin(row.originKey);
@@ -180,6 +207,7 @@ async function settleOne(ctx: DaemonContext, row: PromiseRow): Promise<void> {
 			ctx.log.info("promise_closed", { id: row.id, origin: row.originKey, reason });
 	};
 	const reason = closeReasonOf(store, row);
+	if (reason === "running") return;
 	if (reason !== undefined || ref === undefined) return close(reason ?? "origin_gone");
 	if (row.attempts >= WAKE_ATTEMPTS_MAX) return close("wake_failed");
 	if (!store.promises.claim(row.id, now)) return;
