@@ -444,20 +444,27 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** An owner message the daemon puts in, fed through the live path as the owner's own message. */
 	async ingestOwner(input: OwnerIngest): Promise<IngestOutcome> {
 		const botUserId = await this.#ready;
-		// `kind` is the daemon's guess (`ch` for a thread ref); a Discord DM is told by its channel having no server.
-		const conversation = input.kind === "ch" ? await this.#port.channelInfo(input.conversationId) : undefined;
+		const where = { id: input.messageId, channel_id: input.conversationId };
+		// `kind` is the caller's guess (`ch` for a thread ref, whatever an inject was given); the channel itself tells a DM.
+		// A DM whose lookup fails for the moment is taken at the caller's word, as an unknown (404) one is.
+		const conversation = await this.#port.channelInfo(input.conversationId).catch((err: unknown) => {
+			if (input.kind === "ch") throw err;
+			this.#log.warn("inject_dm_unverified", { channel: input.conversationId, error: errorText(err) });
+			return undefined;
+		});
 		// A `ch` lookup that fails is not a DM: dropping it beats taking a server channel's inject for one.
-		if (input.kind === "ch" && conversation === undefined)
-			return this.#drop({ id: input.messageId, channel_id: input.conversationId }, "channel_lookup_failed");
+		if (input.kind === "ch" && conversation === undefined) return this.#drop(where, "channel_lookup_failed");
 		const inChannel = conversation?.guildId !== undefined;
-		if (input.kind === "dm" || !inChannel) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
+		// A server channel named as a DM is refused: remembered as one, its threads would be answered in the channel body.
+		if (input.kind === "dm" && inChannel) return this.#drop(where, "not_a_dm");
+		if (!inChannel) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
 		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
 			{
 				id: input.messageId,
 				channel_id: dest.channelId,
 				...(dest.messageReference ? { message_reference: { message_id: dest.messageReference.messageId } } : {}),
-				guild_id: inChannel ? conversation?.guildId : undefined,
+				guild_id: conversation?.guildId,
 				author: { id: this.#owner },
 				content: `${inChannel && botUserId !== undefined ? `<@${botUserId}> ` : ""}${input.text}`,
 				type: 0,

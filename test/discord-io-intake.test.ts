@@ -411,3 +411,34 @@ describe("피어 글 복구 알림", () => {
 	});
 });
 
+describe("DM으로 지정한 주입", () => {
+	test("실제로는 서버 채널이면 거절하고 DM으로 기억하지 않는다", async () => {
+		const adapter = await start();
+		const input = { conversationId: PLAIN, kind: "dm", messageId: nextId(), text: "안녕" } as const;
+		expect(await adapter.ingestOwner(input)).toBe("dropped");
+		expect(inbound).toEqual([]);
+		expect(logs.some((line) => line.includes("reason=not_a_dm"))).toBe(true);
+		expect(channel.isDirect(PLAIN)).toBe(false);
+		transport.setChannel({ id: "722222222222222223", type: 11, parentId: PLAIN, guildId: GUILD });
+		expect(await channel.destination(PLAIN, "722222222222222223")).toEqual({ channelId: "722222222222222223" });
+	});
+
+	test("진짜 DM은 전처럼 DM 대화로 들어간다", async () => {
+		const adapter = await start();
+		const input = { conversationId: DM, kind: "dm", messageId: nextId(), text: "안녕" } as const;
+		expect(await adapter.ingestOwner(input)).toBe("recorded");
+		expect(inbound.map((m) => m.originKey)).toEqual([`discord/dm/${DM}`]);
+		expect(channel.isDirect(DM)).toBe(true);
+	});
+
+	test("채널 조회가 잠깐 실패해도 전처럼 DM 대화로 들어간다", async () => {
+		const adapter = await start();
+		transport.failNext.getChannel = Array.from(
+			{ length: 4 },
+			() => new DiscordCallError("ambiguous", "discord_http_500", 500),
+		);
+		const input = { conversationId: DM, kind: "dm", messageId: nextId(), text: "안녕" } as const;
+		expect(await adapter.ingestOwner(input)).toBe("recorded");
+		expect(inbound.map((m) => m.originKey)).toEqual([`discord/dm/${DM}`]);
+	});
+});
