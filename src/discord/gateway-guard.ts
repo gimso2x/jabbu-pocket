@@ -22,6 +22,12 @@ export const STABLE_MS = 60_000;
 /** Wait after close 4008 (rate limited) before the next connection. */
 export const RATE_LIMITED_WAIT_MS = 60_000;
 
+/** Discord allows 1000 Identifies a day (the token is reset past it): from this many in the window on, the next new
+ * session waits `IDENTIFY_SLOW_MS`. At that pace a day adds at most 144 more. */
+export const IDENTIFY_SOFT_LIMIT = 800;
+export const IDENTIFY_WINDOW_MS = 24 * 60 * 60 * 1_000;
+export const IDENTIFY_SLOW_MS = 10 * 60 * 1_000;
+
 /** Client-side close code that keeps the session resumable (1000/1001 would end it). */
 export const RESUMABLE_CLOSE = 4900;
 
