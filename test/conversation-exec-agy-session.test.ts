@@ -12,6 +12,7 @@ import type { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AgyOmpDriver } from "../src/omp/agy-driver";
 import { AgyFallbackDriver } from "../src/omp/agy-fallback-driver";
 import { latestRotationContext } from "../src/omp/agy-quota";
+import type { OmpSessionDriver } from "../src/omp/driver";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import { redact } from "../src/redact";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
@@ -56,6 +57,28 @@ function conversation(wrapped: boolean, options: { context?: boolean } = {}) {
 	const notices: SessionMismatchInfo[] = [];
 	let settled = Promise.withResolvers<void>();
 	const log = createLogger({ sink: () => {}, clock, redact });
+	const createDriver = (originKey: string, sessionDir: string): OmpSessionDriver => {
+		const rotationContext = () => (options.context === false ? null : latestRotationContext(store, originKey, log));
+		const agy = new AgyOmpDriver({
+			agyExecutable: executable,
+			cwd: join(root, "ws"),
+			sessionDir,
+			startupTimeoutMs: 10_000,
+			env: { FAKE_AGY_LOG: logFile, ...env },
+			baseEnv: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+			rotationContext,
+		});
+		if (!wrapped) return agy;
+		return new AgyFallbackDriver({
+			agy,
+			createFallback: () => {
+				throw new Error("no fallback expected");
+			},
+			fallbackModel: "example/model",
+			now: () => clock.now(),
+			rotationContext,
+		});
+	};
 	const router = new OriginRouter({
 		timezone: "Asia/Seoul",
 		store,
@@ -67,28 +90,7 @@ function conversation(wrapped: boolean, options: { context?: boolean } = {}) {
 		idleStopMs: 1_000,
 		onTurnSettled: () => settled.resolve(),
 		onSessionMismatch: (info) => notices.push(info),
-		driverFactory: (originKey, sessionDir) => {
-			const rotationContext = () => (options.context === false ? null : latestRotationContext(store, originKey, log));
-			const agy = new AgyOmpDriver({
-				agyExecutable: executable,
-				cwd: join(root, "ws"),
-				sessionDir,
-				startupTimeoutMs: 10_000,
-				env: { FAKE_AGY_LOG: logFile, ...env },
-				baseEnv: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-				rotationContext,
-			});
-			if (!wrapped) return agy;
-			return new AgyFallbackDriver({
-				agy,
-				createFallback: () => {
-					throw new Error("no fallback expected");
-				},
-				fallbackModel: "example/model",
-				now: () => clock.now(),
-				rotationContext,
-			});
-		},
+		driverFactory: createDriver,
 	});
 	cleanups.push(async () => {
 		await router.close();
@@ -98,6 +100,8 @@ function conversation(wrapped: boolean, options: { context?: boolean } = {}) {
 	return {
 		env,
 		notices,
+		/** Another driver of the same conversation, as boot recovery opens one. */
+		openDriver: (): OmpSessionDriver => createDriver(ORIGIN, store.getOrigin(ORIGIN)?.sessionDir ?? ""),
 		async turn(text: string): Promise<void> {
 			settled = Promise.withResolvers<void>();
 			const platformMessageId = `${CHANNEL}:${1000 + ++turns}`;
@@ -176,6 +180,48 @@ test("a command goes to the new session bare and the next message carries the co
 	await chat.turn("what is my codename?");
 	expect(lastPrompt(chat)).toStartWith(ROTATION_CONTEXT_HEADER);
 }, 60_000);
+
+test("a context put off by a command outlives the child", async () => {
+	const chat = conversation(false);
+	await chat.turn("my codename is BLUEFISH");
+	await chat.stopChild();
+	chat.env.FAKE_AGY_UNKNOWN_SESSION = "1";
+	await chat.turn("/skill:note go");
+	await chat.stopChild();
+	delete chat.env.FAKE_AGY_UNKNOWN_SESSION;
+	await chat.turn("what is my codename?");
+	expect(lastPrompt(chat)).toStartWith(ROTATION_CONTEXT_HEADER);
+	expect(chat.notices).toHaveLength(1);
+	await chat.stopChild();
+	await chat.turn("and again");
+	expect(lastPrompt(chat)).not.toContain(ROTATION_CONTEXT_HEADER);
+}, 60_000);
+
+test.each([
+	["agy driver", false],
+	["agy driver behind the model fallback", true],
+])(
+	"a loss nobody listened to is told by the next driver (%s)",
+	async (_name, wrapped) => {
+		const chat = conversation(wrapped);
+		await chat.turn("my codename is BLUEFISH");
+		await chat.stopChild();
+		// Boot recovery opens the session and stops without subscribing to events.
+		chat.env.FAKE_AGY_UNKNOWN_SESSION = "1";
+		const unheard = chat.openDriver();
+		await unheard.start();
+		await unheard.stop();
+		delete chat.env.FAKE_AGY_UNKNOWN_SESSION;
+		await chat.turn("what is my codename?");
+		expect(lastPrompt(chat)).toStartWith(ROTATION_CONTEXT_HEADER);
+		expect(chat.notices).toMatchObject([{ lost: true }]);
+		await chat.stopChild();
+		await chat.turn("and again");
+		expect(lastPrompt(chat)).not.toContain(ROTATION_CONTEXT_HEADER);
+		expect(chat.notices).toHaveLength(1);
+	},
+	60_000,
+);
 
 test("a lost session with nothing to hand over sends the text alone and still tells the owner", async () => {
 	const chat = conversation(false, { context: false });

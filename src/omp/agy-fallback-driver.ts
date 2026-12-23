@@ -57,9 +57,8 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 	#launch: Launch | undefined;
 	#stopped = false;
 	readonly #relay = new DriverRelay();
+	/** agy keeps a session loss until its first listener, so this side subscribes only once someone listens here. */
 	#listening = false;
-	/** agy's session loss from before anyone listened here. */
-	#sessionLoss: OmpEvent | undefined;
 	#settledSeq = 0;
 
 	constructor(options: AgyFallbackDriverOptions) {
@@ -67,12 +66,6 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 		this.#agy = options.agy;
 		this.#agy.onFinal((final) => {
 			if (this.#active === "agy") this.#relay.final(this.#agyFinal(final));
-		});
-		this.#agy.onEvent((event) => {
-			// A lost agy session is reported whichever side runs, and kept until the mailbox listens.
-			const loss = event.type === AGY_SESSION_LOST_EVENT;
-			if (loss && !this.#listening) this.#sessionLoss = event;
-			else if (loss || this.#active === "agy") this.#relay.event(event);
 		});
 		this.#agy.onExit((info) => {
 			if (this.#active === "agy") this.#relay.exit(info);
@@ -385,10 +378,13 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 
 	onEvent(listener: (event: OmpEvent) => void): () => void {
 		const off = this.#relay.onEvent(listener);
-		this.#listening = true;
-		const loss = this.#sessionLoss;
-		this.#sessionLoss = undefined;
-		if (loss !== undefined) listener(loss);
+		if (!this.#listening) {
+			this.#listening = true;
+			this.#agy.onEvent((event) => {
+				// A lost agy session is reported whichever side runs.
+				if (this.#active === "agy" || event.type === AGY_SESSION_LOST_EVENT) this.#relay.event(event);
+			});
+		}
 		return off;
 	}
 

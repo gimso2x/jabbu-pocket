@@ -44,6 +44,13 @@ const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
 const isThinkingLevel = (level: string): boolean => (AGY_THINKING_LEVELS as readonly string[]).includes(level);
 
+const sessionLoss = (lost: string, actual: string | undefined, notify: boolean): OmpEvent => ({
+	type: Switch.AGY_SESSION_LOST_EVENT,
+	lost,
+	actual: actual ?? "",
+	notify,
+});
+
 export class AgyOmpDriver implements OmpSessionDriver {
 	readonly #options: Switch.AgyOmpDriverOptions;
 	readonly #pointerPath: string;
@@ -136,7 +143,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		// A command went out bare: the next plain message still owes the new session its context.
 		if (!text.trimStart().startsWith("/")) {
 			this.#switchedBeforePrompt = false;
-			this.#owesContext = false;
+			this.#settleOwedContext();
 		}
 		const opRef = `agy-${Date.now().toString(36)}-${++this.#entrySeq}`;
 		const turn = Switch.createPendingTurn(opRef, text, this.#entries.endIndex);
@@ -570,18 +577,43 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (dropPointer && isNew) this.#dropSession(true);
 		if (isNew || nextSessionId !== this.#sessionId) {
 			this.#sessionImageCap = undefined;
-			this.#owesContext = false;
+			// What an earlier process still owed this session; a loss is told on its first listener.
+			const pointer = isNew ? undefined : Quota.readAgyPointer(this.#pointerPath);
+			const kept = pointer?.conversationId === nextSessionId ? pointer : undefined;
+			this.#owesContext = kept?.owesContext === true;
+			this.#sessionLoss = kept?.lost === undefined ? undefined : sessionLoss(kept.lost, nextSessionId, true);
 		}
 		this.#sessionId = nextSessionId;
 		this.#resumedCurrent = nextResumed;
 		this.#loadedUnanswered = nextLoadedUnanswered;
-		Quota.writeAgyPointer(this.#options.sessionDir, this.#pointerPath, this.#sessionId ?? "", this.#account?.name);
 		if (resume !== undefined && isNew) this.#noteSessionLoss(resume, notifyLoss);
+		else {
+			this.#writePointer();
+			this.#deliverSessionLoss();
+		}
+	}
+
+	/** The pointer also keeps what a lost session still owes, so a child or daemon restart in between forgets neither. */
+	#writePointer(): void {
+		const { sessionDir } = this.#options;
+		const loss = this.#sessionLoss;
+		Quota.writeAgyPointer(sessionDir, this.#pointerPath, this.#sessionId ?? "", this.#account?.name, {
+			...(this.#owesContext ? { owesContext: true } : {}),
+			...(loss?.notify === true ? { lost: String(loss.lost) } : {}),
+		});
+	}
+
+	/** The next prompt carries the context the session was owed. */
+	#settleOwedContext(): void {
+		if (!this.#owesContext) return;
+		this.#owesContext = false;
+		this.#writePointer();
 	}
 
 	#noteSessionLoss(lost: string, notify: boolean): void {
 		this.#owesContext = true;
-		this.#sessionLoss = { type: Switch.AGY_SESSION_LOST_EVENT, lost, actual: this.#sessionId ?? "", notify };
+		this.#sessionLoss = sessionLoss(lost, this.#sessionId, notify);
+		this.#writePointer();
 		this.#deliverSessionLoss();
 	}
 
@@ -590,6 +622,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (loss === undefined || this.#eventListeners.size === 0) return;
 		this.#sessionLoss = undefined;
 		this.#emit(loss);
+		if (loss.notify === true) this.#writePointer();
 	}
 	#option = (id: string): AcpConfigOption | undefined => this.#configOptions.find((option) => option.id === id);
 
@@ -873,7 +906,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (turn.abortRequested) return this.#abortTurn(turn);
 		const [head, ...images] = prompt;
 		const text = String(head?.text);
-		if (!text.trimStart().startsWith("/")) this.#owesContext = false;
+		if (!text.trimStart().startsWith("/")) this.#settleOwedContext();
 		turn.sentLegText = this.#behindContext(turn.sentLegText ?? turn.originalPrompt);
 		this.#request(client, turn, [{ ...head, text: this.#behindContext(text) }, ...images]);
 	}
