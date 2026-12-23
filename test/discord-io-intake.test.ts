@@ -383,3 +383,31 @@ describe("!home과 글 수정", () => {
 	});
 });
 
+describe("피어 글 복구 알림", () => {
+	const notices = () =>
+		transport.calls.flatMap((c) => (c.method === "createMessage" && c.content?.includes("처리합니다") ? [c] : []));
+
+	test("놓친 피어 글이 스레드를 열면 그 스레드에 복구 알림을 올린다", async () => {
+		const adapter = await start({ peerBots: [{ userId: PEER, name: "동료" }], recovery: recovery() });
+		const post = message(PLAIN, "놓친 요청", { author: { id: PEER, bot: true } });
+		transport.history.set(PLAIN, [post]);
+		adapter.recover();
+		await adapter.recoveryIdle();
+		expect(peers).toHaveLength(1);
+		expect(notices()).toHaveLength(1);
+		expect(notices()[0]?.channelId).toBe(post.id);
+	});
+
+	test("상한에 걸려 버린 피어 글에는 복구 알림이 없다", async () => {
+		const adapter = await start({
+			core: { ...core(), onPeerInbound: () => ({ dropped: "peer_hop_cap" }) },
+			peerBots: [{ userId: PEER, name: "동료" }],
+			recovery: recovery(),
+		});
+		transport.history.set(PLAIN, [message(PLAIN, "놓친 요청", { author: { id: PEER, bot: true } })]);
+		adapter.recover();
+		await adapter.recoveryIdle();
+		expect(notices()).toEqual([]);
+	});
+});
+

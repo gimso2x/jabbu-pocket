@@ -682,7 +682,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (event.author.id === botUserId) return this.#drop(event, "bot_message");
 		// A peer is told by its id, whatever the bot flag says.
 		const peer = this.#peerBots.find((p) => p.userId === event.author.id);
-		if (peer !== undefined) return this.#processPeerMessage(event, botUserId, peer, fromBackfill);
+		if (peer !== undefined) return this.#processPeerMessage(event, botUserId, peer, fromBackfill, onThread);
 		if (event.author.bot === true) return this.#drop(event, "bot_message");
 		// The owner gate comes before any lookup, so a stranger's message costs no API call.
 		if (!isOwner(event.author.id, this.#owner)) return this.#drop(event, "not_owner");
@@ -934,6 +934,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		botUserId: string,
 		peer: { userId: string; name: string },
 		fromBackfill = false,
+		onThread?: () => void,
 	): Promise<IngestOutcome> {
 		const drop = (reason: string): IngestOutcome => this.#drop(event, reason, peer.userId);
 		if (event.guild_id === undefined) return drop("peer_dm");
@@ -986,6 +987,7 @@ export class DiscordAdapter implements ChannelAdapter {
 					// A live post whose thread is rate limited is read again by the recovery its failure triggers.
 					if (!fromBackfill) seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id);
 					await this.#startThread(conversationId, event, text, false);
+					onThread?.();
 				}
 			} catch (err) {
 				if (err instanceof DiscordRateLimitedError) throw err;
