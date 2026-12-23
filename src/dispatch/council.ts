@@ -2,7 +2,8 @@
 
 import { cutCodePointSafe } from "../channel/text";
 import type { CouncilConfig } from "../config-council";
-import { redact } from "../redact";
+import { byteLength, redact } from "../redact";
+import { clipWithin, NO_TOOL_PROMPT_MAX_BYTES, shareBudget } from "./council-budget";
 
 export const COUNCIL_DEFAULT_TIMEOUT_SEC = 600;
 /** 한 모델 답을 다른 모델 프롬프트에 실을 때의 글자 상한(호출 수·프롬프트 크기가 모델 수에 비례해 커지지 않게). */
@@ -108,42 +109,106 @@ export function answerPrompt(question: string, context?: CouncilContext): string
 	return withContext(`${ANSWER_RULES}\n\n## 질문\n${question}`, context);
 }
 
-function labeled(items: ReadonlyArray<{ label: string; text: string }>): string {
-	return items.map((item) => `### ${item.label}\n${cutCodePointSafe(item.text, ANSWER_CLIP)}`).join("\n\n");
+interface LabeledText {
+	label: string;
+	text: string;
+}
+
+interface PromptSection {
+	heading: string;
+	/** 잘렸다는 경고에 쓰는 항목 이름. */
+	kind: "답" | "비판";
+	items: ReadonlyArray<LabeledText>;
+}
+
+interface BuiltPrompt {
+	prompt: string;
+	/** 상한(`ANSWER_CLIP`·바이트) 때문에 줄인 것들의 이름. 비었으면 전부 그대로 실었다. */
+	cut: string[];
+}
+
+/** 레인 자료가 이보다 작게만 남으면 조각을 싣지 않고 블록째 뺀다. */
+const CONTEXT_MIN_BYTES = 200;
+
+/** 남은 `room` 바이트에 맞춘 레인 자료: 다 들어가면 그대로, 모자라면 본문을 자르고, 거의 없으면 뺀다. */
+function fitContext(context: CouncilContext | undefined, room: number): CouncilContext | undefined {
+	if (context === undefined || byteLength(withContext("", context)) <= room) return context;
+	const textRoom = room - byteLength(withContext("", { ...context, text: "" }));
+	return textRoom < CONTEXT_MIN_BYTES ? undefined : { ...context, text: clipWithin(context.text, textRoom) };
+}
+
+/**
+ * 비판·종합 프롬프트를 만드는 한 경로. `maxBytes`(도구 없는 모델)를 넘으면 뒤를 통째로 자르지 않고, 고정 문구를 뺀
+ * 바이트를 질문·답·비판이 나눠 갖고 레인 자료는 그 나머지를 쓴다: 모든 참가자의 것이 앞부분이라도 실려야 한다.
+ */
+function buildPrompt(
+	intro: string,
+	question: string,
+	sections: readonly PromptSection[],
+	context: CouncilContext | undefined,
+	maxBytes: number | undefined,
+): BuiltPrompt {
+	const render = (asked: string, bodies: readonly string[]): string => {
+		let next = 0;
+		const blocks = sections.map(
+			(section) =>
+				`${section.heading}\n${section.items.map((item) => `### ${item.label}\n${bodies[next++] ?? ""}`).join("\n\n")}`,
+		);
+		return [ANSWER_RULES, intro, `## 질문\n${asked}`, ...blocks].join("\n\n");
+	};
+	const clipped = sections.flatMap((section) => section.items.map((item) => cutCodePointSafe(item.text, ANSWER_CLIP)));
+	let asked = question;
+	let bodies = clipped;
+	let block = context;
+	if (maxBytes !== undefined && byteLength(withContext(render(question, clipped), context)) > maxBytes) {
+		const room = maxBytes - byteLength(render("", []));
+		const [questionShare = 0, ...shares] = shareBudget([question, ...clipped].map(byteLength), room);
+		asked = clipWithin(question, questionShare);
+		bodies = clipped.map((text, i) => clipWithin(text, shares[i] ?? 0));
+		block = fitContext(context, maxBytes - byteLength(render(asked, bodies)));
+	}
+	const cut = asked === question ? [] : ["질문"];
+	let next = 0;
+	for (const section of sections) {
+		const labels = section.items.filter((item) => bodies[next++] !== item.text).map((item) => item.label);
+		if (labels.length > 0) cut.push(`${section.kind} ${labels.join("·")}`);
+	}
+	if (block !== context) cut.push("레인 자료");
+	return { prompt: withContext(render(asked, bodies), block), cut };
 }
 
 export function critiquePrompt(
 	question: string,
 	own: string,
-	others: ReadonlyArray<{ label: string; text: string }>,
+	others: ReadonlyArray<LabeledText>,
 	context?: CouncilContext,
-): string {
-	return withContext(
-		[
-			ANSWER_RULES,
-			`당신은 이 질문에 이미 답했습니다(당신의 표지: ${own}). 아래는 다른 참가자의 익명 답변입니다. 각 답에 대해 동의하는 점, 반박할 점, 빠진 점을 짧게(답변마다 3줄 이내) 쓰세요. 새 답을 처음부터 쓰지 마세요.`,
-			`## 질문\n${question}`,
-			`## 다른 참가자의 답변\n${labeled(others)}`,
-		].join("\n\n"),
+	maxBytes?: number,
+): BuiltPrompt {
+	return buildPrompt(
+		`당신은 이 질문에 이미 답했습니다(당신의 표지: ${own}). 아래는 다른 참가자의 익명 답변입니다. 각 답에 대해 동의하는 점, 반박할 점, 빠진 점을 짧게(답변마다 3줄 이내) 쓰세요. 새 답을 처음부터 쓰지 마세요.`,
+		question,
+		[{ heading: "## 다른 참가자의 답변", kind: "답", items: others }],
 		context,
+		maxBytes,
 	);
 }
 
 export function synthPrompt(
 	question: string,
-	answers: ReadonlyArray<{ label: string; text: string }>,
-	critiques: ReadonlyArray<{ label: string; text: string }>,
+	answers: ReadonlyArray<LabeledText>,
+	critiques: ReadonlyArray<LabeledText>,
 	context?: CouncilContext,
-): string {
-	return withContext(
-		[
-			ANSWER_RULES,
-			"여러 참가자(익명 A/B/…)가 한 질문에 독립으로 답했고 서로를 비판했습니다. 이를 종합해 다음 세 절로 정리하세요: `## 합의점`, `## 쟁점`(참가자 표지를 넣어 어디서 갈렸는지), `## 권고`(하나의 결론). 참가자 이름을 추측하지 마세요.",
-			`## 질문\n${question}`,
-			`## 독립 답변\n${labeled(answers)}`,
-			...(critiques.length === 0 ? [] : [`## 상호 비판(표지는 비판한 참가자)\n${labeled(critiques)}`]),
-		].join("\n\n"),
+	maxBytes?: number,
+): BuiltPrompt {
+	const sections: PromptSection[] = [{ heading: "## 독립 답변", kind: "답", items: answers }];
+	if (critiques.length > 0)
+		sections.push({ heading: "## 상호 비판(표지는 비판한 참가자)", kind: "비판", items: critiques });
+	return buildPrompt(
+		"여러 참가자(익명 A/B/…)가 한 질문에 독립으로 답했고 서로를 비판했습니다. 이를 종합해 다음 세 절로 정리하세요: `## 합의점`, `## 쟁점`(참가자 표지를 넣어 어디서 갈렸는지), `## 권고`(하나의 결론). 참가자 이름을 추측하지 마세요.",
+		question,
+		sections,
 		context,
+		maxBytes,
 	);
 }
 
@@ -189,19 +254,31 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	const { config, question, call, signal, progress, context } = input;
 	const timeoutMs = (config.timeoutSec ?? COUNCIL_DEFAULT_TIMEOUT_SEC) * 1000;
 	const participants: CouncilParticipant[] = config.models.map((model) => ({ model }));
+	const capOf = (model: string): number | undefined =>
+		config.noToolModels?.includes(model) === true ? NO_TOOL_PROMPT_MAX_BYTES : undefined;
+	/** 줄여 보낸 호출마다 한 줄: 조용히 빠진 입력이 온전한 결과로 보이지 않게 결과 글과 원문에 붙는다. */
+	const notes: string[] = [];
 	// 비판·종합은 run이 호출 전에 보류를 다시 검사한다(답변은 시작 관문·대체가 맡는다).
-	const run = (model: string, stage: CouncilStage, task: string): Promise<CouncilCallResult> => {
+	const run = (
+		model: string,
+		stage: CouncilStage,
+		task: string,
+		cut: readonly string[] = [],
+	): Promise<CouncilCallResult> => {
 		const refusal = stage === "answer" ? undefined : input.quotaRefusal?.(model);
-		return refusal === undefined
-			? safeCall(call, {
-					model,
-					stage,
-					task,
-					timeoutMs,
-					...(signal === undefined ? {} : { signal }),
-					...(context === undefined ? {} : { context }),
-				})
-			: Promise.resolve({ ok: false, output: "", failure: refusal });
+		if (refusal !== undefined) return Promise.resolve({ ok: false, output: "", failure: refusal });
+		if (cut.length > 0) {
+			const name = stage === "critique" ? "비판" : "종합";
+			notes.push(`⚠ 입력 상한 때문에 줄여서 넣음 — ${name}(${model}): ${cut.join(", ")}`);
+		}
+		return safeCall(call, {
+			model,
+			stage,
+			task,
+			timeoutMs,
+			...(signal === undefined ? {} : { signal }),
+			...(context === undefined ? {} : { context }),
+		});
 	};
 
 	// (a) 독립 답변: 같은 질문만, 서로의 답 없이 병렬로.
@@ -242,26 +319,25 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 			false,
 			`협의 실패: 답한 모델이 ${alive.length}개뿐입니다(최소 2개). ${reasons}`,
 			participants,
-			"",
+			{ model: "", swap: "" },
 			context,
+			[],
 		);
 	}
 
 	// (b) 상호 비판: 자기 것을 뺀 다른 답을 익명 표지로만 보여 준다.
 	if ((config.critiqueRounds ?? 1) > 0) {
 		const critiqued = await Promise.all(
-			alive.map((p) =>
-				run(
-					p.model,
-					"critique",
-					critiquePrompt(
-						question,
-						p.label ?? "",
-						alive.filter((o) => o !== p).map((o) => ({ label: o.label ?? "", text: o.answer ?? "" })),
-						context,
-					),
-				),
-			),
+			alive.map((p) => {
+				const built = critiquePrompt(
+					question,
+					p.label ?? "",
+					alive.filter((o) => o !== p).map((o) => ({ label: o.label ?? "", text: o.answer ?? "" })),
+					context,
+					capOf(p.model),
+				);
+				return run(p.model, "critique", built.prompt, built.cut);
+			}),
 		);
 		alive.forEach((p, i) => {
 			const result = critiqued[i];
@@ -277,29 +353,42 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	const critiques = alive
 		.filter((p) => p.critique !== undefined)
 		.map((p) => ({ label: p.label ?? "", text: p.critique ?? "" }));
-	// 기본 종합 모델은 models[0]이되, 그 모델이 실패해 대체됐으면 대체 모델(죽은 모델에 종합을 맡기지 않는다).
-	// 명시한 종합 모델도 마찬가지: 대체됐으면 대체 모델, 대체마저 실패했으면 살아남은 첫 모델.
-	const replacedSynth =
-		config.synthModel === undefined ? undefined : participants.find((p) => p.replaced?.model === config.synthModel);
-	const synthModel =
-		replacedSynth !== undefined
-			? replacedSynth.answer !== undefined
-				? replacedSynth.model
-				: (alive[0]?.model ?? config.models[0] ?? "")
-			: (config.synthModel ?? alive[0]?.model ?? config.models[0] ?? "");
-	const synth = await run(synthModel, "synth", synthPrompt(question, answers, critiques, context));
+	// 종합은 원하는 모델(명시한 `synthModel`, 없으면 models[0])에 맡기되, 답하지 못한 모델에는 맡기지 않는다.
+	const wanted = config.synthModel ?? config.models[0] ?? "";
+	const synthModel = synthModelFor(wanted, participants, alive);
+	const swap = synthModel === wanted ? "" : ` (${wanted}가 답하지 못해 바꿈)`;
+	const built = synthPrompt(question, answers, critiques, context, capOf(synthModel));
+	const synth = await run(synthModel, "synth", built.prompt, built.cut);
 	if (!synth.ok) {
-		return finish(false, `협의 실패: 종합(${synthModel})이 ${reasonOf(synth)}`, participants, "", context);
+		const failure = `협의 실패: 종합(${synthModel})이 ${reasonOf(synth)}${swap}`;
+		return finish(false, failure, participants, { model: synthModel, swap: "" }, context, notes);
 	}
-	return finish(true, synth.output, participants, synthModel, context);
+	return finish(true, synth.output, participants, { model: synthModel, swap }, context, notes);
+}
+
+/**
+ * 답한 참가자면 그대로, 대체된 모델이면 답한 대체 모델, 답하지 못한 참가자면 살아남은 첫 모델.
+ * 참가자가 아닌 모델(따로 둔 종합 모델)은 그대로 부른다.
+ */
+function synthModelFor(
+	wanted: string,
+	participants: readonly CouncilParticipant[],
+	alive: readonly CouncilParticipant[],
+): string {
+	if (alive.some((p) => p.model === wanted)) return wanted;
+	const first = alive[0]?.model ?? wanted;
+	const replaced = participants.find((p) => p.replaced?.model === wanted);
+	if (replaced !== undefined) return replaced.answer === undefined ? first : replaced.model;
+	return participants.some((p) => p.model === wanted) ? first : wanted;
 }
 
 function finish(
 	ok: boolean,
 	main: string,
 	participants: CouncilParticipant[],
-	synthModel: string,
-	context?: CouncilContext,
+	synth: { model: string; swap: string },
+	context: CouncilContext | undefined,
+	notes: readonly string[],
 ): CouncilOutcome {
 	const lines = participants.map((p) => {
 		const swap = p.replaced === undefined ? "" : ` [${p.replaced.model} 실패(${p.replaced.failure})로 대체]`;
@@ -307,8 +396,9 @@ function finish(
 		const critique = p.critiqueFailure === undefined ? "" : ` (비판 실패: ${p.critiqueFailure})`;
 		return `• ${p.model}(${p.label})${swap}: ${oneLine(p.answer)}${critique}`;
 	});
-	const head = ok ? `🧑‍⚖️ 협의 결과 · 종합 ${synthModel}` : "🧑‍⚖️ 협의가 끝나지 못했습니다";
-	const text = redact(`${head}\n\n${main.trim()}\n\n**모델별 요약**\n${lines.join("\n")}`);
+	const head = ok ? `🧑‍⚖️ 협의 결과 · 종합 ${synth.model}${synth.swap}` : "🧑‍⚖️ 협의가 끝나지 못했습니다";
+	const warnings = notes.length === 0 ? "" : `\n\n${notes.join("\n")}`;
+	const text = redact(`${head}\n\n${main.trim()}\n\n**모델별 요약**\n${lines.join("\n")}${warnings}`);
 	const sections = participants.map((p) => {
 		const parts = [
 			`## ${p.model}${p.label === undefined ? "" : ` (${p.label})`}${p.replaced === undefined ? "" : ` — ${p.replaced.model} 실패(${p.replaced.failure})로 대체`}`,
@@ -318,7 +408,9 @@ function finish(
 		return parts.join("\n\n");
 	});
 	const provenance = context === undefined ? "" : `${contextReport(context)}\n\n`;
-	const report = redact(`# 협의 원문\n\n${provenance}## 종합\n\n${main.trim()}\n\n${sections.join("\n\n")}\n`);
+	const changed = synth.swap === "" ? "" : `종합 ${synth.model}${synth.swap}\n\n`;
+	const body = `${changed}${main.trim()}\n\n${sections.join("\n\n")}`;
+	const report = redact(`# 협의 원문\n\n${provenance}## 종합\n\n${body}${warnings}\n`);
 	return { ok, text, report, participants };
 }
 
