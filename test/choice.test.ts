@@ -24,6 +24,7 @@ import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { clearSecretIndex, redact } from "../src/redact";
 import {
 	ApprovalBroker,
+	type ApprovalOrigin,
 	type ApprovalStore,
 	type AutoChoiceInput,
 	approvalActionId,
@@ -35,7 +36,7 @@ import {
 	RESTART_CUT_CARD_TEXT,
 } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
-import { deadlineOf } from "../src/safety/choice-common";
+import { deadlineOf, HOLD_NOTICE, withElapsed } from "../src/safety/choice-common";
 import { formText } from "../src/safety/form-choice";
 import { openStore, type Store } from "../src/store/db";
 import { CardTransport, ManualTimers } from "./helpers/approval-timers";
@@ -163,7 +164,7 @@ describe("choice", () => {
 	}
 
 	/** omp's decoded dialog frames through `ExtensionUiTap`, answered by real choice cards on a recording port. */
-	function harness(timezone = "Asia/Seoul") {
+	function harness(timezone = "Asia/Seoul", origin: ApprovalOrigin = ORIGIN) {
 		clock.t = START;
 		const port = new RecordingPort();
 		const timers = new ManualTimers();
@@ -178,7 +179,7 @@ describe("choice", () => {
 		const replies = new Seen<Record<string, unknown>>();
 		const answered: Array<Promise<OmpDialogResponse | undefined>> = [];
 		const answerer: OmpDialogAnswerer = (request, signal) => {
-			const response = answerDialog(broker, ORIGIN, request, signal);
+			const response = answerDialog(broker, origin, request, signal);
 			answered.push(response);
 			return response;
 		};
@@ -815,6 +816,121 @@ describe("choice", () => {
 			const expired = await h.finalEdit(shown.ts);
 			expect(expired.msg.text).toContain("재시작으로 만료됨");
 		});
+	});
+
+	describe("a card of a turn the owner did not start (noAutoPick): the deadline picks nothing", () => {
+		beforeEach(() => {
+			h = harness("Asia/Seoul", { ...ORIGIN, noAutoPick: true });
+		});
+
+		const notice = (n: number) => ({ id: `q${n}`, selectedOptions: [], customInput: HOLD_NOTICE });
+		const HTML =
+			'<form><label><input type="radio" name="db" value="sqlite" checked> SQLite</label><label><input type="radio" name="db" value="pg"> Postgres</label>' +
+			'<fieldset><legend>Features</legend><label><input type="checkbox" name="features" value="auth" checked> Auth</label><label><input type="checkbox" name="features" value="cache"> Cache</label></fieldset>' +
+			'<label>Region <select name="region"><option value="kr" selected>KR</option><option value="us">US</option></select></label>' +
+			'<label><input type="checkbox" name="tests" value="yes" checked> Run tests</label>' +
+			'<label>Name <input name="svc" value="web" required></label></form>';
+
+		test("ask, nothing answered: every question gets the notice, no option and no auto_choices row", async () => {
+			h.ask("h1", [q(1, "A?", ["x", "y"], { recommended: 1 }), q(2, "B?", ["m", "n"], { multi: true })]);
+			const shown = await h.card(true);
+			expect(shown.msg.buttonsNote).toContain("까지 답이 없으면 보류로 처리됩니다");
+			h.timers.fireAll();
+			await h.expectReply("h1", { answers: [notice(1), notice(2)] });
+			expect((await h.finalEdit(shown.ts)).msg.text).toContain("⌛ 시간 초과: 보류 — 자동으로 고르지 않았습니다");
+			expect(h.store.autoChoices).toEqual([]);
+		});
+
+		test("the time the card post took comes out of the card's deadline", async () => {
+			const post = h.port.post.bind(h.port);
+			h.port.post = (target, msg) => {
+				clock.t += 400;
+				return post(target, msg);
+			};
+			h.send({ method: "ask", id: "h9", questions: [q(1, "A?", ["x", "y"])], timeout: 30_000 });
+			await h.card(true);
+			expect(h.timers.delays).toEqual([28_600]);
+		});
+
+		test("ask, partly answered: the owner's answer stays, the rest get the notice", async () => {
+			h.ask("h2", [q(1, "A?", ["x", "y"]), q(2, "B?", ["m", "n"], { recommended: 1 })]);
+			const shown = await h.card(true);
+			expect(h.click(shown.msg.buttons?.[1])).toBe(true);
+			await h.edited(shown.ts, "→ y");
+			h.timers.fireAll();
+			await h.expectReply("h2", { answers: [{ id: "q1", selectedOptions: ["y"] }, notice(2)] });
+			expect(h.store.autoChoices).toEqual([]);
+		});
+
+		// omp refuses a free text on a select or a lone checkbox, so those are left out: nothing checked.
+		test("form, nothing answered: the notice fills what takes free text, the other fields are left out", async () => {
+			h.send({ method: "form", id: "h3", html: HTML, timeout: 30_000 });
+			const shown = await h.card(true);
+			expect(shown.msg.buttonsNote).toContain("까지 답이 없으면 보류로 처리됩니다");
+			h.timers.fireAll();
+			await h.expectReply("h3", { data: { db: HOLD_NOTICE, features: [HOLD_NOTICE], svc: HOLD_NOTICE } });
+			expect((await h.finalEdit(shown.ts)).msg.text).toContain("⌛ 시간 초과: 보류 — 자동으로 고르지 않았습니다");
+			expect(h.store.autoChoices).toEqual([]);
+		});
+
+		test("form, partly answered: the owner's answer stays, no default is taken for the rest", async () => {
+			h.send({ method: "form", id: "h4", html: HTML, timeout: 30_000 });
+			const shown = await h.card(true);
+			expect(h.click(shown.msg.buttons?.[1])).toBe(true);
+			await h.edited(shown.ts, "→ Postgres");
+			h.timers.fireAll();
+			await h.expectReply("h4", { data: { db: "pg", features: [HOLD_NOTICE], svc: HOLD_NOTICE } });
+			expect(h.store.autoChoices).toEqual([]);
+		});
+
+		// Left out, the fields would reach the model as the owner's empty answer (an unchecked box): omp refuses these.
+		test("form with no field that takes free text: the notice goes where omp refuses it", async () => {
+			const only =
+				'<form><label><input type="checkbox" name="keep" value="yes" checked> Keep</label><label>Region <select name="region"><option value="kr">KR</option></select></label></form>';
+			h.send({ method: "form", id: "h7", html: only, timeout: 30_000 });
+			await h.card(true);
+			h.timers.fireAll();
+			await h.expectReply("h7", { data: { keep: HOLD_NOTICE } });
+
+			h.send({ method: "form", id: "h8", html: only, timeout: 30_000 });
+			const shown = await h.card(true, (await h.card(true)).ts);
+			expect(h.click(shown.msg.buttons?.find((b) => b.label.endsWith("아니오")))).toBe(true);
+			await h.edited(shown.ts, "→ 아니오");
+			h.timers.fireAll();
+			await h.expectReply("h8", { data: { region: `${HOLD_NOTICE} 오너가 답한 것: Keep: 아니오` } });
+			expect(h.store.autoChoices).toEqual([]);
+		});
+
+		test("form refused by omp: a typed answer goes along in full, a field nobody could pick in does not", async () => {
+			const form =
+				'<form><label>Memo <input name="memo"></label><label>Zone <select name="zone"><option value="a" disabled>A</option></select></label><label><input type="checkbox" name="keep" value="yes"> Keep</label></form>';
+			const typed = "긴 답 ".repeat(40).trim();
+			h.send({ method: "form", id: "h10", html: form, timeout: 30_000 });
+			const shown = await h.card(true);
+			expect(await h.answerAfter(1, typed)).toBe(true);
+			await h.edited(shown.ts, "긴 답 긴 답");
+			h.timers.fireAll();
+			await h.expectReply("h10", { data: { memo: typed, keep: `${HOLD_NOTICE} 오너가 답한 것: Memo: ${typed}` } });
+		});
+
+		test("cards cut by a restart end without picking anything", async () => {
+			h.ask("h5", [q(1, "A?", ["x", "y"], { recommended: 0 })]);
+			await h.requested(1);
+			h.send({ method: "form", id: "h6", html: HTML });
+			await h.requested(2);
+			expect(await h.broker.cancelForRestart()).toBe(2);
+			h.broker.settleCutWaits();
+			await h.expectReply("h5", { answers: [notice(1)] });
+			await h.expectReply("h6", { data: { db: HOLD_NOTICE, features: [HOLD_NOTICE], svc: HOLD_NOTICE } });
+			expect(h.store.autoChoices).toEqual([]);
+		});
+	});
+
+	test("the time passed before the card is posted comes out of omp's timeout, never below zero", () => {
+		const request: OmpDialogRequest = { method: "ask", id: "t", questions: [], timeout: 30_000 };
+		expect(deadlineOf(withElapsed(request, 4_000))).toBe(25_000);
+		expect(withElapsed(request, 40_000)).toMatchObject({ timeout: 0 });
+		expect(withElapsed({ method: "ask", id: "t", questions: [] }, 4_000)).not.toHaveProperty("timeout");
 	});
 
 	test("the card deadline is HH:MM in the configured timezone (America/New_York)", async () => {

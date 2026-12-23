@@ -1,5 +1,6 @@
 import { cutCodePointSafe } from "../channel/text";
 import type { OmpDialogRequest, OmpDialogResponse } from "../omp/driver";
+import { type FormField, isArrayChoice } from "../omp/form";
 import type { ChoiceCardHandle } from "./choice-types";
 
 /** Max characters of a choice card body before windowing to unanswered items. */
@@ -15,11 +16,54 @@ export const MAX_CARD_BUTTONS = 25;
 const DEADLINE_LEAD_MS = 1_000;
 const TIMEOUT_LINE = (fallback: string) => `⌛ 시간 초과: ${fallback}로 처리됨`;
 export const CANCELLED_LINE = "🚫 취소됨";
+/** What the deadline does to a card of a turn the owner did not start (`ApprovalOrigin.noAutoPick`). */
+export const HOLD_FALLBACK = "보류";
+export const HOLD_TIMEOUT_LINE = "⌛ 시간 초과: 보류 — 자동으로 고르지 않았습니다";
+/** The free-text answer of a question such a card got no answer to: omp hands it to the model and the turn goes on. */
+export const HOLD_NOTICE =
+	"[jabbu] 시간 안에 오너의 답이 없었습니다. 빠진 칸도 오너가 고른 것이 아닙니다. 아무 선택지도 고르지 말고, 이 질문은 최종 답변 끝에 글로 적은 뒤 턴을 끝내세요.";
+
+/**
+ * The form data of the `open` fields nobody answered: `notice` in each one that takes free text, the others left out.
+ * With none that takes it, omp would report them as answered empty (a lone checkbox reads as unchecked), so the notice,
+ * with what the owner did answer (`kept`), goes in as the first one's value: omp refuses a value that is no option and
+ * the model reads it in the tool error.
+ */
+export function noticeData(open: readonly FormField[], notice: string, kept = ""): Record<string, string | string[]> {
+	const free = open.filter((field) => field.kind === "text" || field.other);
+	const text = free.length > 0 || kept === "" ? notice : `${notice} 오너가 답한 것: ${kept}`;
+	return Object.fromEntries(
+		(free.length > 0 ? free : open.slice(0, 1)).map((field) => [
+			field.name,
+			field.kind === "choice" && isArrayChoice(field) ? [text] : text,
+		]),
+	);
+}
 
 /** Card deadline for a dialog: just before omp's own `timeout`, else the broker default. */
 export function deadlineOf(request: OmpDialogRequest): number | undefined {
 	if (!("timeout" in request) || request.timeout === undefined) return undefined;
 	return Math.max(request.timeout - DEADLINE_LEAD_MS, 0);
+}
+
+/**
+ * `request` with `elapsedMs` off its `timeout`: omp's timer runs from the moment it asked and picks the defaults when it
+ * ends first, so what passed before the card was posted comes out of the card's deadline.
+ */
+export function withElapsed(request: OmpDialogRequest, elapsedMs: number): OmpDialogRequest {
+	if (!("timeout" in request) || request.timeout === undefined) return request;
+	return { ...request, timeout: Math.max(request.timeout - elapsedMs, 0) };
+}
+
+/**
+ * The answer that selects nothing: every `ask` question carries `notice` as its free-text ("Other") answer, a form
+ * answers as {@link noticeData}. Undefined for the other dialogs.
+ */
+export function noticeAnswer(request: OmpDialogRequest, notice: string): OmpDialogResponse | undefined {
+	if (request.method === "ask")
+		return { answers: request.questions.map(({ id }) => ({ id, selectedOptions: [], customInput: notice })) };
+	if (request.method === "form") return { data: noticeData(request.form.fields, notice) };
+	return undefined;
 }
 
 /** A reply naming an option: its 1-based number or its exact label. */

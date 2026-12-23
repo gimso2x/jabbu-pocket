@@ -682,6 +682,7 @@ export class ApprovalBroker {
 		};
 		// A body over Discord's plain content limit goes as an embed body; reply-only cards carry the deadline in the text.
 		const useCard = body.length + note.length + 1 > CARD_BODY_LIMIT;
+		const posting = this.#clock.now();
 		const posted = await port.post(
 			target,
 			useCard
@@ -731,7 +732,9 @@ export class ApprovalBroker {
 			ended = result;
 			enqueue(result);
 		};
-		const timer = this.#timers.set(() => end({ kind: "timeout" }), timeoutMs);
+		// A `noAutoPick` card must end before omp's own timer picks the defaults: the time the post took comes out.
+		const held = origin.noAutoPick === true ? this.#clock.now() - posting : 0;
+		const timer = this.#timers.set(() => end({ kind: "timeout" }), Math.max(timeoutMs - held, 0));
 		const onAbort = () => end({ kind: "cancelled" });
 		signal?.addEventListener("abort", onAbort, { once: true });
 		const clipLabels = (labels: readonly string[]) =>

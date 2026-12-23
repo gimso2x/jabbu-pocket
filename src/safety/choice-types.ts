@@ -74,6 +74,8 @@ export interface ApprovalOrigin {
 	channel: string;
 	/** The conversation's current thread (absent: the channel's main view). */
 	threadTs?: string | undefined;
+	/** The owner did not start the asking turn and may be away: an `ask`/`form` deadline picks no option for them. */
+	noAutoPick?: boolean | undefined;
 }
 
 /** How an owner reply in a card's thread was handled (`handleCardReply`). */

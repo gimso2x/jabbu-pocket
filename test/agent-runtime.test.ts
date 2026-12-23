@@ -5,12 +5,11 @@ import { type AgentKind, type JabbuConfig, loadConfig } from "../src/config";
 import { isUnattendedOrigin, withUnattendedEnv } from "../src/daemon/bot-driver";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import {
-	AUTONOMOUS_DIALOG_NOTICE,
-	autonomousDialogAnswer,
-	autonomousDialogRefusal,
-	isAutonomousDialogRefused,
+	isPeerDialogRefused,
 	PEER_APPROVAL_DENIED,
+	PEER_DIALOG_NOTICE,
 	PEER_DISPATCH_DENIED,
+	peerDialogRefusal,
 	runHostTool,
 	turnAutonomyOf,
 	wrapHostTools,
@@ -23,6 +22,7 @@ import { systemdLaunchLines } from "../src/dispatch/ssh-omp-scripts";
 import { parseForm } from "../src/omp/form";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
+import { noticeAnswer } from "../src/safety/choice-common";
 import { openStore } from "../src/store/db";
 import type { InboundRow } from "../src/store/db-rows";
 import { makeHome } from "./helpers/bot-home";
@@ -508,7 +508,7 @@ function rowOf(overrides: Partial<InboundRow> = {}): InboundRow {
 	};
 }
 
-test("peer and injected turns block ask/form and peer dispatch via store ledger, and clear on owner steer", async () => {
+test("peer turns block ask/form and dispatch, injected turns keep their cards, both clear on owner steer", async () => {
 	const home = makeHome("jabbu-store-autonomy-");
 	const store = openStore({
 		path: join(home.dir, "jabbu.db"),
@@ -531,9 +531,9 @@ test("peer and injected turns block ask/form and peer dispatch via store ledger,
 		const peerBox = hostToolBox("op-peer");
 
 		expect(turnAutonomyOf(store, peerBox, origin)).toEqual({ autonomous: true, peer: true });
-		expect(isAutonomousDialogRefused(store, peerBox, origin, "ask")).toBe(true);
-		expect(isAutonomousDialogRefused(store, peerBox, origin, "form")).toBe(true);
-		expect(isAutonomousDialogRefused(store, peerBox, origin, "select")).toBe(false);
+		expect(isPeerDialogRefused(store, peerBox, origin, "ask")).toBe(true);
+		expect(isPeerDialogRefused(store, peerBox, origin, "form")).toBe(true);
+		expect(isPeerDialogRefused(store, peerBox, origin, "select")).toBe(false);
 		await expect(runHostTool(peerBox, origin, async () => "ok", { toolName: "jabbu_dispatch", store })).rejects.toThrow(
 			PEER_DISPATCH_DENIED,
 		);
@@ -571,6 +571,13 @@ test("peer and injected turns block ask/form and peer dispatch via store ledger,
 			PEER_APPROVAL_DENIED,
 		);
 		expect(approvalCalls).toBe(0);
+		expect(
+			peerDialogRefusal(store, peerBox, origin, {
+				method: "ask",
+				id: "q",
+				questions: [{ id: "a", question: "?", options: [{ label: "예" }] }],
+			}),
+		).toEqual({ answers: [{ id: "a", selectedOptions: [], customInput: PEER_DIALOG_NOTICE }] });
 		await expect(
 			runHostTool(peerBox, origin, async () => "ok", { toolName: "discord_send_file", store }),
 		).resolves.toBe("ok");
@@ -579,7 +586,7 @@ test("peer and injected turns block ask/form and peer dispatch via store ledger,
 		store.recordInbound({ platformMessageId: "m-steer", originKey: origin, textRef: "go", threadRef: "1:1" });
 		store.markDispatched("m-steer", { opRef: "op-peer", entryCursor: null });
 		expect(turnAutonomyOf(store, peerBox, origin)).toEqual({ autonomous: false, peer: false });
-		expect(isAutonomousDialogRefused(store, peerBox, origin, "ask")).toBe(false);
+		expect(isPeerDialogRefused(store, peerBox, origin, "ask")).toBe(false);
 		await expect(runHostTool(peerBox, origin, async () => "ok", { toolName: "jabbu_dispatch", store })).resolves.toBe(
 			"ok",
 		);
@@ -599,17 +606,14 @@ test("peer and injected turns block ask/form and peer dispatch via store ledger,
 		const injBox = hostToolBox("op-inj");
 
 		expect(turnAutonomyOf(store, injBox, origin)).toEqual({ autonomous: true, peer: false });
-		expect(isAutonomousDialogRefused(store, injBox, origin, "ask")).toBe(true);
-		expect(isAutonomousDialogRefused(store, injBox, origin, "form")).toBe(true);
+		expect(isPeerDialogRefused(store, injBox, origin, "ask")).toBe(false);
+		expect(isPeerDialogRefused(store, injBox, origin, "form")).toBe(false);
 		const injAsk = {
 			method: "ask" as const,
 			id: "q",
 			questions: [{ id: "a", question: "?", options: [{ label: "예" }] }],
 		};
-		expect(autonomousDialogRefusal(store, injBox, origin, injAsk)).toEqual({
-			answers: [{ id: "a", selectedOptions: [], customInput: AUTONOMOUS_DIALOG_NOTICE }],
-		});
-		expect(autonomousDialogRefusal(store, peerBox, origin, injAsk)).toBeUndefined();
+		expect(peerDialogRefusal(store, injBox, origin, injAsk)).toBeUndefined();
 		await expect(runHostTool(injBox, origin, async () => "ok", { toolName: "jabbu_dispatch", store })).resolves.toBe(
 			"ok",
 		);
@@ -626,32 +630,45 @@ test("peer and injected turns block ask/form and peer dispatch via store ledger,
 	}
 });
 
-test("a refused autonomous ask/form is answered with the notice as free text, never cancelled (cancel aborts the turn)", () => {
+test("a refused peer ask/form is answered with the notice as free text, never cancelled (cancel aborts the turn)", () => {
 	expect(
-		autonomousDialogAnswer({
-			method: "ask",
-			id: "d1",
-			questions: [
-				{ id: "a", question: "레인으로 열까요?", options: [{ label: "예" }, { label: "아니오" }], recommended: 0 },
-				{ id: "b", question: "어느 쪽?", options: [{ label: "왼쪽" }], multi: true },
-			],
-		}),
+		noticeAnswer(
+			{
+				method: "ask",
+				id: "d1",
+				questions: [
+					{ id: "a", question: "레인으로 열까요?", options: [{ label: "예" }, { label: "아니오" }], recommended: 0 },
+					{ id: "b", question: "어느 쪽?", options: [{ label: "왼쪽" }], multi: true },
+				],
+			},
+			PEER_DIALOG_NOTICE,
+		),
 	).toEqual({
 		answers: [
-			{ id: "a", selectedOptions: [], customInput: AUTONOMOUS_DIALOG_NOTICE },
-			{ id: "b", selectedOptions: [], customInput: AUTONOMOUS_DIALOG_NOTICE },
+			{ id: "a", selectedOptions: [], customInput: PEER_DIALOG_NOTICE },
+			{ id: "b", selectedOptions: [], customInput: PEER_DIALOG_NOTICE },
 		],
 	});
 
 	const form = parseForm(
 		'<form><fieldset><legend>진행?</legend><label><input type="radio" name="go" value="yes" checked> 예</label><label><input type="radio" name="go" value="no"> 아니오</label></fieldset>' +
 			'<fieldset><legend>대상</legend><label><input type="checkbox" name="what" value="x"> X</label><label><input type="checkbox" name="what" value="y"> Y</label></fieldset>' +
-			'<label>메모 <input type="text" name="note"></label></form>',
+			'<label>메모 <input type="text" name="note"></label>' +
+			'<label>지역 <select name="region"><option value="kr">KR</option></select></label>' +
+			'<label><input type="checkbox" name="tests" value="yes" checked> 시험</label></form>',
 	);
 	if (form === undefined) throw new Error("form did not parse");
-	expect(autonomousDialogAnswer({ method: "form", id: "d2", form })).toEqual({
-		data: { go: AUTONOMOUS_DIALOG_NOTICE, what: [AUTONOMOUS_DIALOG_NOTICE], note: AUTONOMOUS_DIALOG_NOTICE },
+	expect(noticeAnswer({ method: "form", id: "d2", form }, PEER_DIALOG_NOTICE)).toEqual({
+		data: { go: PEER_DIALOG_NOTICE, what: [PEER_DIALOG_NOTICE], note: PEER_DIALOG_NOTICE },
+	});
+	const selects = parseForm(
+		'<form><label>도구 <select name="tools" multiple><option value="a">A</option><option value="b">B</option></select></label></form>',
+	);
+	if (selects === undefined) throw new Error("form did not parse");
+	// No field takes free text: the notice goes in a shape omp reads before it refuses the value, so it quotes it.
+	expect(noticeAnswer({ method: "form", id: "d4", form: selects }, PEER_DIALOG_NOTICE)).toEqual({
+		data: { tools: [PEER_DIALOG_NOTICE] },
 	});
 
-	expect(autonomousDialogAnswer({ method: "confirm", id: "d3", title: "t", message: "m" })).toBeUndefined();
+	expect(noticeAnswer({ method: "confirm", id: "d3", title: "t", message: "m" }, PEER_DIALOG_NOTICE)).toBeUndefined();
 });
