@@ -179,17 +179,33 @@ export class DaemonInbound {
 							deps.drainDeferNoticed.add(noticeKey);
 							postThreadNotices(ctx, [message.threadRef], DRAIN_CONTROL_REFUSED_TEXT);
 						}
-						return {};
+						return { held: true };
 					}
 					// The row stays pending for the next process (or the cancel) to dispatch. The owner hears
 					// so once per thread, or a held message looks ignored (independent of `restartNotice`). A slash command
 					// answers with the same text itself (onCommand).
-					log.info("drain_deferred", { origin: originKey, id: row.platformMessageId });
-					if (!row.platformMessageId.startsWith("slash:") && !deps.drainDeferNoticed.has(message.threadRef)) {
-						deps.drainDeferNoticed.add(message.threadRef);
-						postThreadNotices(ctx, [message.threadRef], DRAIN_DEFERRED_COMMAND_TEXT);
+					const defer = (): { held: true } => {
+						log.info("drain_deferred", { origin: originKey, id: row.platformMessageId });
+						if (!row.platformMessageId.startsWith("slash:") && !deps.drainDeferNoticed.has(message.threadRef)) {
+							deps.drainDeferNoticed.add(message.threadRef);
+							postThreadNotices(ctx, [message.threadRef], DRAIN_DEFERRED_COMMAND_TEXT);
+						}
+						return { held: true };
+					};
+					// The drain waits for the running turn, so its open question card must still get its answer: the mailbox
+					// decides, and only a message it left waiting is told so.
+					if (approvalOf(ctx).openDialogs(originKey) > 0) {
+						return ctx.router
+							.mailbox(originKey)
+							.resumePending()
+							.catch((error: unknown) =>
+								log.error("dispatch_pending_failed", { origin: originKey, ...errorFields(error) }),
+							)
+							.then(() => (store.getInbound(row.platformMessageId)?.state === "dispatched" ? {} : defer()));
 					}
-					return {};
+					// Without a card the mailbox still sees the message, so that a card opened later does not take it.
+					if (ctx.router.hasRunningTurn(originKey)) dispatchPending(ctx, originKey);
+					return defer();
 				}
 				if (kind === "new" || kind === "stop") closeThreadFollowups(ctx, message.threadRef, "reset");
 				// `!prwatch off <레인>` stops a published PR's tracking; the core settles it, no lane session sees it.

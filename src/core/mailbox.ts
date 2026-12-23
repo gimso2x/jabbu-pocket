@@ -907,6 +907,19 @@ export class OriginMailbox {
 		});
 	}
 
+	/**
+	 * Whether `row` became the answer of the running turn's open question card during a restart drain. A plain owner
+	 * message that did not is marked in `capDeferred`: it was not written for a card that opens later.
+	 */
+	async #answersCardWhileDraining(row: InboundRow): Promise<boolean> {
+		if (row.peerUserId !== null || isAutoFollowupRow(row)) return false;
+		if (isHomeCommand(row.textRef) || parseCommand(row.textRef) !== undefined) return false;
+		if (this.#discardIfPreAdmissionCancelled(row)) return false;
+		if (await answerOwnerDialog(this.#host, row)) return true;
+		this.#turn?.capDeferred.add(row.platformMessageId);
+		return false;
+	}
+
 	async #handle(record: InboundRecord): Promise<void> {
 		const { store, originKey, log } = this.#deps;
 		store.ensureOrigin(originKey, this.#deps.sessionDirFor(originKey, 1));
@@ -930,6 +943,7 @@ export class OriginMailbox {
 		// `!status` only reads: a drain holds every other command but answers it at once.
 		if (command?.kind === "status" && this.#deps.isDraining?.()) return this.#runCommand(row, command);
 		if (this.#deps.isDraining?.()) {
+			if (await this.#answersCardWhileDraining(row)) return;
 			log.info("drain_deferred", { origin: originKey, id: record.platformMessageId });
 			return;
 		}
@@ -947,10 +961,12 @@ export class OriginMailbox {
 	async #drain(): Promise<void> {
 		const { store, originKey } = this.#deps;
 		// Restart drain or paused lane: pending rows wait, while `!restart` and the read-only `!status` still run now.
+		// A drain waits for the running turn, so the turn's question card still takes its answer.
 		if (this.#deps.isDraining?.() || this.#deps.isHeld?.()) {
 			for (const row of store.listInbound({ originKey, state: "pending" })) {
 				const command = row.peerUserId === null ? parseCommand(row.textRef) : undefined;
 				if (command?.kind === "restart" || command?.kind === "status") await this.#runCommand(row, command);
+				else if (!this.#deps.isHeld?.()) await this.#answersCardWhileDraining(row);
 			}
 			return;
 		}

@@ -1041,7 +1041,8 @@ export class DiscordAdapter implements ChannelAdapter {
 				this.postNotice(conversationId, PEER_HOP_NOTICE, root),
 			); // A root gets the cap notice as a reply, no thread.
 			if (refused !== undefined && refused !== "held") return refused;
-			// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now.
+			// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now. Neither does a
+			// restart drain, which leaves it to the next process.
 			if (refused === undefined) {
 				await this.#beginStatus(
 					threadRef,
@@ -1049,7 +1050,7 @@ export class DiscordAdapter implements ChannelAdapter {
 					root,
 					{ channelId: event.channel_id, messageId: event.id },
 					inbound.originKey,
-					{ showStatus: true },
+					{ showStatus: this.#core.isDraining?.() !== true },
 				);
 			}
 			return "recorded";
