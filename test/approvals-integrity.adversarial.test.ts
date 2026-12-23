@@ -57,7 +57,7 @@ describe("monitors-approvals.adversarial", () => {
 		// The router only has to accept the hand-off: events stay `dispatched`, so stages show what the ledger decided.
 		scheduler = new MonitorScheduler({
 			store,
-			router: { route: async () => {}, newEpochIfIdle: async () => false },
+			router: { mailbox: () => ({ resumePending: async () => {} }), newEpochIfIdle: async () => false },
 			clock,
 			log,
 			scriptsRoot: scriptsRoot(),
