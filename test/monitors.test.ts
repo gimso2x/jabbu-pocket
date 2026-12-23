@@ -3012,7 +3012,7 @@ describe("monitors-boundaries", () => {
 		expect(settled?.error).toBe("unsupported_trigger");
 	});
 
-	test("the script check cursor is stored in guarded time under a +2h wall jump", async () => {
+	test("the script check cursor is stored in wall time under a +2h wall jump", async () => {
 		const { store, clock } = rig;
 		store.setOwnerHome(OWNER_HOME);
 		const script = rig.writeScript("quiet.sh", "#!/bin/sh\nexit 1\n");
@@ -3030,12 +3030,10 @@ describe("monitors-boundaries", () => {
 		clock.advanceWall(2 * HOUR); // wall steps ahead of the monotonic clock
 		await scheduler.tick();
 		await scheduler.idle();
-		const cursor = store.monitors.getMonitor(monitor.id)?.cursorAt ?? 0;
-		expect(cursor).toBeLessThan(clock.now() - HOUR); // not the jumped wall time
-		expect(cursor).toBeLessThanOrEqual(clock.monoNow() + 10_000);
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now()); // what other processes compare with their clock
 	});
 
-	test("settleFailed outside the scheduler stores next_attempt_at in guarded time under a +2h wall jump", async () => {
+	test("settleFailed outside the scheduler stores next_attempt_at one backoff ahead under a +2h wall jump", async () => {
 		const { store, clock } = rig;
 		store.setOwnerHome(OWNER_HOME);
 		const monitor = store.monitors.addMonitor(atSpec("retry"));
@@ -3048,9 +3046,7 @@ describe("monitors-boundaries", () => {
 		expect(failed).toBeUndefined(); // retry path: no terminal notice
 		const row = store.monitors.getEvent(event.eventId);
 		expect(row?.stage).toBe("failed");
-		// First backoff is 10 min on the guarded clock (T0 + 1 min + tolerance at most), not wall + 2h.
-		expect(row?.nextAttemptAt ?? 0).toBeLessThan(clock.now() - HOUR);
-		expect(row?.nextAttemptAt ?? 0).toBeGreaterThanOrEqual(T0 + MINUTE + 10 * MINUTE);
+		expect(row?.nextAttemptAt).toBe(clock.now() + 10 * MINUTE);
 	});
 
 	test("a normal answer resets check_error_streak to 0", () => {
