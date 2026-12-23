@@ -34,6 +34,8 @@ describe("mid-turn auto-resume shell commands", () => {
 		"find src -name '*.ts' -type f",
 		"sort -rn -k2 counts.txt | head -n 5",
 		"tail -n 20 log.txt >/dev/null 2>&1",
+		"wc -l *.md",
+		"rg foo src/*.ts",
 	])("resumes after a read-only command: %p", (command) => {
 		expect(judge(command)).toEqual({ ok: true });
 	});
@@ -118,6 +120,13 @@ describe("mid-turn auto-resume shell commands", () => {
 		"git grep -Orm x",
 		"git grep -nOrm x",
 		"git grep --open-files-in-pager=rm x",
+		"git grep -e -- -Orm",
+		"git log --decorate-refs -- --output=f",
+		"git diff -S -- --ext-diff",
+		"find . ?delete",
+		"find . [-]delete",
+		"rg foo *",
+		"git diff *",
 		"git branch -D main",
 		"git tag x",
 		"git config user.name x",

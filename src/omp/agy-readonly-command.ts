@@ -92,6 +92,7 @@ function parseSegments(command: string): Word[][] | undefined {
 	return segments;
 }
 
+/** None of these has an option that writes a file or runs a program. */
 const anyArgs = (): boolean => true;
 
 /** Each runs a program of the caller's choosing. */
@@ -107,7 +108,8 @@ function readOnlyGit(args: readonly string[]): boolean {
 	const [subcommand, ...rest] = args[0] === "--no-pager" ? args.slice(1) : args;
 	if (subcommand === undefined || !GIT_SUBCOMMANDS.has(subcommand)) return false;
 	for (const arg of rest) {
-		if (arg === "--") return true;
+		// Not the end of the check: after an option that takes a value, git reads `--` as that value.
+		if (arg === "--") continue;
 		if (arg.startsWith("--")) {
 			// git takes abbreviated long options, so any prefix of an unsafe name counts.
 			const name = arg.slice(2).split("=", 1)[0] ?? "";
@@ -138,7 +140,10 @@ export function isReadOnlyCommand(command: string): boolean {
 	const segments = parseSegments(command);
 	if (segments === undefined) return false;
 	return segments.every(([name, ...args]) => {
-		if (name === undefined || args.some((arg) => arg.glob && arg.value.startsWith("-"))) return false;
-		return READ_ONLY_COMMANDS.get(name.value)?.(args.map((arg) => arg.value)) === true;
+		const check = name === undefined ? undefined : READ_ONLY_COMMANDS.get(name.value);
+		if (check === undefined) return false;
+		// A word that starts with a glob may become an option: a file can be named `-delete`.
+		if (check !== anyArgs && args.some((arg) => arg.glob && /^[-*?[]/.test(arg.value))) return false;
+		return check(args.map((arg) => arg.value));
 	});
 }
