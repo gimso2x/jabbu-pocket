@@ -60,3 +60,33 @@ describe("model ids in gate and fallback settings", () => {
 		expect(load(pool(model)).agyAccounts?.fallbackModel).toBe(model);
 	});
 });
+
+describe("peer and display names", () => {
+	const discord = (extra: Record<string, unknown>) => ({
+		channels: {
+			discord: {
+				ownerUserId: "100000000000000001",
+				applicationId: "600000000000000000",
+				botTokenFile: "secrets/discord-bot-token",
+				...extra,
+			},
+		},
+	});
+	const peer = (name: string) => discord({ peerBots: [{ userId: "100000000000000002", name }] });
+	const bad = ["   ", "a\nb", `a${nul}`, "a\tb"];
+
+	test.each(bad)("peerBots[].name %p is refused", (name) => {
+		expect(() => load(peer(name))).toThrow("field=channels.discord.peerBots.0.name");
+	});
+
+	test.each(bad)("displayName %p is refused", (name) => {
+		expect(() => load(discord({ displayName: name }))).toThrow("field=channels.discord.displayName");
+	});
+
+	test("ordinary names, inner and outer spaces included, still load unchanged", () => {
+		for (const name of ["a", "떡 봇", " padded ", "🤖"]) {
+			expect(load(peer(name)).channels.discord?.peerBots?.[0]?.name).toBe(name);
+			expect(load(discord({ displayName: name })).channels.discord?.displayName).toBe(name);
+		}
+	});
+});

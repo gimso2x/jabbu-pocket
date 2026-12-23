@@ -457,7 +457,10 @@ function parseDiscordChannel(
 	const displayName = record.displayName;
 	if (
 		displayName !== undefined &&
-		(typeof displayName !== "string" || displayName.length < 1 || displayName.length > 32)
+		(typeof displayName !== "string" ||
+			displayName.trim() === "" ||
+			displayName.length > 32 ||
+			CONTROL_CHARS.test(displayName))
 	) {
 		invalid(configPath, "channels.discord.displayName");
 	}
