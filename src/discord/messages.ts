@@ -17,9 +17,10 @@ export type DiscordParts = DiscordPart[] & { cardIssues?: readonly string[] };
  * `renderDiscordParts` with cards: each valid ` ```card ` fence (see `splitCards`, at most `MAX_CARDS`) becomes a message
  * of its own in place with its embed from `cardToEmbed`, while ` ```copy ` fences stay inline as ordinary code blocks
  * in the text. Text around cards is split as usual; a card that fails validation or throws stays text with its issues
- * in `cardIssues`. Without a card the result equals `renderDiscordParts`.
+ * in `cardIssues`. The redelivered mark leads part `from` (the first one this send posts). Without a card the result
+ * equals `renderDiscordParts`.
  */
-export function renderDiscordMessages(body: string, redelivered: boolean, footer?: string): DiscordParts {
+export function renderDiscordMessages(body: string, redelivered: boolean, footer?: string, from = 0): DiscordParts {
 	const issues: string[] = [];
 	const prefix = redelivered ? `${REDELIVERED_PREFIX}\n` : "";
 	const suffix = footer === undefined ? "" : `\n_${footer}_`;
@@ -52,13 +53,13 @@ export function renderDiscordMessages(body: string, redelivered: boolean, footer
 	const last = pieces.length - 1;
 	const parts: DiscordParts = pieces.some((piece) => "embed" in piece)
 		? pieces.map((piece, i): DiscordPart => {
-				const head = i === 0 ? prefix : "";
+				const head = i === from ? prefix : "";
 				const tail = i === last ? suffix : "";
 				return "embed" in piece
 					? { content: `${head}${tail}`.trim(), embeds: [piece.embed] }
 					: { content: `${head}${piece.text}${tail}` };
 			})
-		: renderDiscordParts(body, redelivered, footer).map((content) => ({ content }));
+		: renderDiscordParts(body, redelivered, footer, from).map((content) => ({ content }));
 	if (issues.length > 0) parts.cardIssues = issues;
 	return parts;
 }

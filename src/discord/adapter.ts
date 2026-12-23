@@ -39,6 +39,7 @@ import {
 	oneLine,
 	progressLine,
 	STATUS_MIN_INTERVAL_MS,
+	withoutRedeliveredMark,
 } from "../channel/text";
 import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, IngestOutcome } from "../channel/types";
 import type { TurnProgress } from "../core/mailbox";
@@ -1307,7 +1308,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			const body = await resolveThreadLinks(renderMentions(delivery.body, this.#port), links, this.#log, (id, root) =>
 				this.#port.permalink({ platform: "discord", conversationId: id, messageId: root, threadId: root }),
 			);
-			parts = renderDiscordMessages(body, delivery.redelivered, footer);
+			parts = renderDiscordMessages(body, delivery.redelivered, footer, sent);
 			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
 			// A resume past every re-rendered part is held, never confirmed; every part already out confirms (no endless hold).
@@ -1357,9 +1358,11 @@ export class DiscordAdapter implements ChannelAdapter {
 						replyTo,
 					);
 					if (failed.outcome === "ambiguous") {
+						// An earlier part may have gone out under the redelivered mark of its own resume: compare without the mark.
+						const content = withoutRedeliveredMark(part.content);
 						let priorSameContent = 0;
 						for (let earlier = 0; earlier < sent; earlier++) {
-							if (parts[earlier]?.content === part.content) priorSameContent += 1;
+							if (withoutRedeliveredMark(parts[earlier]?.content ?? "") === content) priorSameContent += 1;
 						}
 						failed.attempt = {
 							channelId,

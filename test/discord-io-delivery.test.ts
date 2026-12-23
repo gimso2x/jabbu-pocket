@@ -61,6 +61,81 @@ async function deliver(item: Partial<DeliveryItem> & { body: string }): Promise<
 
 const LONG = Array.from({ length: 120 }, (_, i) => `${String(i).padStart(3, "0")} ${"가".repeat(44)}`).join("\n");
 
+describe("이어 보내기의 재전송 머리말", () => {
+	test("이번에 처음 올리는 조각에 붙고 조각 경계는 처음 보낼 때와 같다", async () => {
+		const first = await deliver({ body: LONG });
+		expect(first.length).toBeGreaterThan(2);
+		for (let sentParts = 0; sentParts < first.length; sentParts++) {
+			const resumed = await deliver({ body: LONG, redelivered: true, sentParts });
+			expect(resumed).toEqual(first.slice(sentParts).map((part, i) => (i === 0 ? `${MARK}${part}` : part)));
+			for (const part of resumed) expect(part.length).toBeLessThanOrEqual(2000);
+		}
+	});
+
+	test("재전송이 아닌 이어 보내기에는 붙지 않는다", async () => {
+		const first = await deliver({ body: LONG });
+		expect(await deliver({ body: LONG, sentParts: 1 })).toEqual(first.slice(1));
+	});
+
+	test("카드가 이번에 처음 올리는 글이면 카드 글에 붙는다", async () => {
+		const card = JSON.stringify({ root: "c", elements: { c: { type: "Card", props: { title: "T" }, children: [] } } });
+		const body = `앞\n\`\`\`card\n${card}\n\`\`\`\n뒤`;
+		expect(await deliver({ body, redelivered: true, sentParts: 1 })).toEqual([REDELIVERED_PREFIX, "뒤"]);
+	});
+
+	test("머리말이 붙은 조각이 올라간 뒤 5xx가 나도 이력에서 찾아 다시 올리지 않는다", async () => {
+		const last = (await deliver({ body: LONG })).length - 1;
+		confirmed = [];
+		const real = transport.createMessage.bind(transport);
+		const history: DiscordMessageEvent[] = [];
+		transport.history.set(CH, history);
+		let refused = 0;
+		transport.createMessage = async (args) => {
+			const { id } = await real(args);
+			const reply = args.messageReference?.messageId;
+			history.push({
+				id,
+				channel_id: CH,
+				author: { id: BOT, bot: true },
+				content: args.content ?? "",
+				type: reply === undefined ? 0 : 19,
+				...(reply === undefined ? {} : { message_reference: { message_id: reply } }),
+			});
+			if (refused++ > 0) return { id };
+			throw new DiscordCallError("ambiguous", "discord_http_500", 500);
+		};
+		const posted = await deliver({ body: LONG, redelivered: true, sentParts: last });
+		expect(posted).toEqual([expect.stringMatching(/^\(중복 가능: 재전송\)\n/)]);
+		expect(confirmed).toEqual([1]);
+	});
+});
+
+describe("같은 카드가 이어지는 재전송", () => {
+	test("앞서 올라간 같은 카드를 이번 카드로 여기지 않는다", async () => {
+		const card = JSON.stringify({ root: "c", elements: { c: { type: "Card", props: { title: "T" }, children: [] } } });
+		const block = `\`\`\`card\n${card}\n\`\`\``;
+		const body = `앞\n${block}\n${block}`;
+		// 카드 1은 앞선 이어 보내기에서 머리말을 달고 올라갔고, 카드 2는 올라가지 않은 채 5xx를 받는다.
+		await deliver({ body, redelivered: true, sentParts: 1 });
+		const card1 = transport.calls.find((c) => c.method === "createMessage" && c.content === REDELIVERED_PREFIX);
+		if (card1?.method !== "createMessage") throw new Error("카드 1이 올라가지 않았다");
+		transport.history.set(CH, [
+			{
+				id: String((BigInt(NOW - 1_420_070_400_000) << 22n) + 1n),
+				channel_id: CH,
+				author: { id: BOT, bot: true },
+				content: REDELIVERED_PREFIX,
+				embeds: card1.embeds as DiscordMessageEvent["embeds"],
+				type: 0,
+			},
+		]);
+		confirmed = [];
+		transport.failNext.createMessage = [new DiscordCallError("ambiguous", "discord_http_500", 500)];
+		await deliver({ body, redelivered: true, sentParts: 2 });
+		expect(confirmed).toEqual([]);
+	});
+});
+
 describe("올린 파일 이름", () => {
 	test("비밀값 모양이 든 이름은 가려서 어댑터로 넘기고 보통 이름은 그대로 둔다", async () => {
 		const names: string[] = [];

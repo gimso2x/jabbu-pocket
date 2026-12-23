@@ -495,7 +495,7 @@ describe("discord-delivery", () => {
 			expect(answers()).toHaveLength(3);
 			expect(
 				answers()
-					.map((p) => p.content ?? "")
+					.map((p) => (p.content ?? "").replace("(중복 가능: 재전송)\n", ""))
 					.join(""),
 			).toBe(body);
 			expect(row(id)?.state).toBe("confirmed");
