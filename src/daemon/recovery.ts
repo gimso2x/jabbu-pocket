@@ -5,7 +5,7 @@ import type { DriverFactory } from "../core/mailbox";
 import { settleBootSendingRows } from "../core/mailbox-boot-proof";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { sentAfterOf } from "../core/mailbox-stop";
-import { AUTO_FOLLOWUP_PREFIX, sessionToResume } from "../core/mailbox-types";
+import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { markRestartCheck } from "../core/restart-check";
@@ -96,18 +96,22 @@ const isToolEntry = (entry: OmpEntry): boolean =>
 /**
  * Whether a cut monitor turn may have run a tool, so that its event must not run again: the record shows a call, or
  * there is a record that cannot be judged. No record at all means the turn never got to run.
+ * `before` holds the session file the origin had before a recovery child opened it (that child may leave a new, empty
+ * one); undefined when it could not be looked up.
  * A null `cursor` is a session that was empty when the turn started: the whole file is this turn's.
  */
 function monitorToolsMayHaveRun(
 	origin: OriginRow | undefined,
+	before: { file: string | undefined } | undefined,
 	cursor: string | null | undefined,
 	turnEntries: readonly OmpEntry[] | undefined,
 	unreadable: boolean,
 ): boolean {
 	if (turnEntries?.some(isToolEntry)) return true;
 	if (origin === undefined) return false;
+	if (before === undefined) return true;
+	const { file } = before;
 	try {
-		const file = sessionToResume(origin);
 		if (file === undefined || !existsSync(file))
 			return AGY_RECORDS.some((name) => existsSync(join(origin.sessionDir, name)));
 		if (unreadable) return true;
@@ -166,10 +170,12 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 		// Set when the lease is not free: the turn is judged from this file, and no second omp opens the session.
 		let journal: string | undefined;
 		let held = false;
+		let before: { file: string | undefined } | undefined;
 		if (origin) {
 			try {
 				const { openOriginSession, sessionToResume } = require("../core/mailbox") as typeof import("../core/mailbox");
 				const expected = sessionToResume(origin);
+				before = { file: expected };
 				const lease = expected === undefined ? undefined : await deps.checkSessionLease?.(originKey, expected);
 				if (lease !== undefined && lease.status !== "free") {
 					journal = expected;
@@ -243,7 +249,7 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				const failed = { originKey, opRef, threadRef: lead.threadRef }; // closed as failed: the dialog line, its notice below
 				// A monitor event is retried on failure, which must not repeat what the cut turn's tools already did.
 				const toolsRan = (): { toolsMayHaveRun?: true } =>
-					monitor && monitorToolsMayHaveRun(origin, cursor, turnEntries, openError !== undefined || held)
+					monitor && monitorToolsMayHaveRun(origin, before, cursor, turnEntries, openError !== undefined || held)
 						? { toolsMayHaveRun: true }
 						: {};
 				if (cancel !== undefined) {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
 import { monitorOrigin } from "../src/core/origin-prefixes";
@@ -59,7 +59,7 @@ describe("restart recovery of a cut monitor turn", () => {
 	}
 
 	/** The daemon died with one monitor run dispatched; boot recovery settles it. */
-	async function recover(entryCursor: string | null, startError?: OmpDriverError) {
+	async function recover(entryCursor: string | null, startError?: OmpDriverError, onStart?: () => void) {
 		const ledger = store.monitors;
 		const monitor = ledger.addMonitor({
 			name: "deploy",
@@ -79,8 +79,10 @@ describe("restart recovery of a cut monitor turn", () => {
 		await recoverDispatched({
 			store,
 			log: createLogger({ sink: () => {}, clock, redact }),
-			driverFactory: (_origin, dir) =>
-				new FakeOmpDriver({ sessionDir: dir, store: sessions, ...(startError ? { startError } : {}) }),
+			driverFactory: (_origin, dir) => {
+				onStart?.();
+				return new FakeOmpDriver({ sessionDir: dir, store: sessions, ...(startError ? { startError } : {}) });
+			},
 		});
 		const settled = ledger.getEvent(event.eventId);
 		return { stage: settled?.stage, retryAt: settled?.nextAttemptAt ?? undefined };
@@ -125,6 +127,13 @@ describe("restart recovery of a cut monitor turn", () => {
 	test("a run from an empty session that called a tool is not run again", async () => {
 		writeSessionFile(toolTurn);
 		expect(await recover(null)).toEqual(failedForGood);
+	});
+
+	test("a new empty session file of the recovery child does not hide the run's tool calls", async () => {
+		writeSessionFile(toolTurn);
+		utimesSync(join(sessionDir, "session.jsonl"), 1_000, 1_000);
+		const openEmpty = () => writeFileSync(join(sessionDir, "z-new.jsonl"), '{"type":"session","id":"s2"}\n');
+		expect(await recover(null, undefined, openEmpty)).toEqual(failedForGood);
 	});
 
 	test("a run from an empty session that called no tool is retried", async () => {
