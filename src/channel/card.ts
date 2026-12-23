@@ -38,19 +38,23 @@ const BLOCK_FENCE: FenceMark = { char: "`", len: 3 };
  * pass. An opener inside an open copy block is content and takes the next closing line for itself, so the copy block only
  * closes when a closing line is left over. Another fence opening after such a nested block means the outer never closed;
  * so do bare fence lines that pair up among themselves (a plain code block), and an opener inside a card block, whose
- * JSON has no such line.
+ * JSON has no such line. A bare fence right under the nested block's own closing line always closes the outer.
  */
-function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nextOpener: Array<number | undefined> } {
+function blockEnds(
+	lines: readonly string[],
+	unpaired: (i: number) => boolean,
+): { closes: Map<number, number>; nextOpener: Array<number | undefined> } {
 	const closes = new Map<number, number>();
 	const nextOpener = new Array<number | undefined>(lines.length);
 	const open: Array<{ line: number; card: boolean; nested: boolean }> = [];
 	let previous: number | undefined;
-	/** From each line on, the bare fence lines before the next fence that opens with an info string. */
+	let lastClose = -2;
+	/** From each line on, the bare fence lines before the next line that opens a block of its own (info string, list mark or text). */
 	const bareLeft: number[] = [];
 	for (let i = lines.length - 1, left = 0; i >= 0; i--) {
 		const line = lines[i] ?? "";
 		if (fenceCloses(line, BLOCK_FENCE)) left += 1;
-		else if (fenceOpen(line) !== undefined) left = 0;
+		else if (fenceOpen(line) !== undefined || unpaired(i)) left = 0;
 		bareLeft[i] = left;
 	}
 	for (const [i, line] of lines.entries()) {
@@ -64,7 +68,8 @@ function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nex
 		} else if (fenceCloses(line, BLOCK_FENCE)) {
 			// More closing lines than open blocks, by an odd number: the last two are a block of their own.
 			const spare = (bareLeft[i] ?? 0) - open.length;
-			if (open.at(-1)?.nested && spare > 0 && spare % 2 === 1) open.shift();
+			if (open.at(-1)?.nested && lastClose !== i - 1 && spare > 0 && spare % 2 === 1) open.shift();
+			lastClose = i;
 			const top = open.pop();
 			if (top !== undefined) closes.set(top.line, i);
 		} else if (open.at(-1)?.nested && fenceOpen(line) !== undefined) {
@@ -76,11 +81,11 @@ function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nex
 
 /** Cuts `body` at ` ```card ` and ` ```copy ` fences (joining segments with "\n" preserves `body` byte for byte). */
 export function splitCards(body: string): CardSegment[] {
-	const { lines, blockAt } = fenceScanner(body);
+	const { lines, blockAt, unpaired } = fenceScanner(body);
 	const segments: CardSegment[] = [];
 	let text: string[] = [];
 	let cards = 0;
-	const { closes, nextOpener } = blockEnds(lines);
+	const { closes, nextOpener } = blockEnds(lines, unpaired);
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
 		const opens = BLOCK_OPENER.exec(line)?.[1];

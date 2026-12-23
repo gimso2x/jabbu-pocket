@@ -127,6 +127,41 @@ describe("목록 표시 뒤에 여는 코드블록", () => {
 	});
 });
 
+describe("다른 블록과 이어진 코드블록", () => {
+	const plain = `${F}\nls -al\n${F}`;
+	const rest = `${TABLE}\n\n${CARD}`;
+	const cases: Array<[string, string]> = [
+		["따옴표에 붙여 적은 표시와 경로를 적은 블록", `- \`${F}card\` 블록은 카드입니다.\n\n${F}ts:src/a.ts\nx\n${F}`],
+		["산문의 표시와 한글 이름 블록", `표시는 ${F} 로 엽니다.\n\n${F}예시\nx\n${F}`],
+		...[")", "입니다.", ".", "**끝**"].map((tail): [string, string] => [
+			`닫기 뒤에 붙은 ${tail}`,
+			`(예: ${F}\nok\n${F}${tail}`,
+		]),
+		["닫기 뒤에 붙은 괄호와 일반 블록", `(예: ${F}bash\nok\n${F})\n\n${plain}`],
+		["줄 끝 표시가 든 블록과 물결표 블록", `${F}md\n여는 표시는 ${F}\n${F}\n\n~~~\n${F}\n~~~`],
+		["목록에 적은 물결표", "- ~~~ 는 물결표\n\n~~~\nx\n~~~"],
+		["따옴표에 붙여 적은 두 표시", `- \`${F}card\` 하나\n- \`${F}copy\` 둘`],
+		["줄 끝의 표시와 일반 블록", `여는 표시: ${F}\n\n${plain}`],
+		["줄 끝에서 연 블록과 일반 블록", `결과: ${F}\nx\n${F}\n\n${plain}`],
+		["닫지 않은 목록 블록과 일반 블록", `- ${F}bash\n  ls\n\n${plain}`],
+		["줄 끝에서 닫은 블록과 일반 블록", `${F}bash\nls${F}\n\n${plain}`],
+		["4칸 들여 닫은 블록과 일반 블록", `${F}bash\nls\n    ${F}\n\n${plain}`],
+	];
+	test.each(cases)("%s: 뒤의 표를 펼치고 카드를 embed로 보낸다", (_name, head) => {
+		const parts = renderDiscordMessages(`${head}\n\n${rest}`, false);
+		expect(parts.some((part) => part.content?.includes(STACKED))).toBe(true);
+		expect(parts.filter((part) => part.embeds !== undefined)).toHaveLength(1);
+	});
+
+	test("그 뒤의 긴 글은 코드로 감싸지 않는다", () => {
+		for (const [, head] of cases) {
+			const chunks = chunkText(`${head}\n\n${lines(60, (i) => `산문 ${i} ${"가".repeat(30)}`)}`, 500);
+			expect(chunks.length).toBeGreaterThan(3);
+			expect(chunks.slice(1).filter((chunk) => chunk.includes(F))).toEqual([]);
+		}
+	});
+});
+
 test("닫히지 않는 표시가 아주 많아도 코드블록 찾기는 선형 시간이다", () => {
 	for (const line of [`- ${F}bash`, `글 ${F} 글`, `    ${F}`, `${F}js`, "- ~~~", `${"`` ``` ".repeat(3)}x`]) {
 		const body = `${line}\n글\n`.repeat(20_000);
@@ -134,6 +169,11 @@ test("닫히지 않는 표시가 아주 많아도 코드블록 찾기는 선형 
 		renderStackedTables(body);
 		splitCards(body);
 		expect(cpuNow() - before).toBeLessThan(2000);
+	}
+	for (const line of [`${F} x ${"\\".repeat(80_000)}`, `글 ${F} ${"`a` ".repeat(20_000)}`]) {
+		const before = cpuNow();
+		renderStackedTables(line);
+		expect(cpuNow() - before).toBeLessThan(1000);
 	}
 });
 
@@ -192,6 +232,13 @@ describe("닫지 않은 copy 뒤의 카드", () => {
 	test("닫힌 copy 안의 카드 예시는 뒤에 일반 코드블록이 와도 copy 내용이다", () => {
 		expect(kinds(`${F}copy`, "예시:", CARD, F, "", ...plain)).toEqual(["copy", "text"]);
 		expect(kinds(`${F}copy`, `${F}copy`, CARD, F, F, ...plain)).toEqual(["copy", "text"]);
+		for (const next of [
+			[`1. ${F}bash`, "   bun test", `   ${F}`],
+			[`- ${F}`, "  x", `  ${F}`],
+			[`결과: ${F}`, "x", F],
+			[F, "끝나지 않은 글"],
+		])
+			expect(kinds(`${F}copy`, "예시:", CARD, F, "", ...next)).toEqual(["copy", "text"]);
 	});
 });
 
@@ -281,6 +328,8 @@ describe("객체로 적은 표 행", () => {
 		expect(cells(table(["Project", "Deploy count"], [{ deploy_count: 3, project: "web" }]))).toEqual([["web", "3"]]);
 		expect(cells(table(["Name", "State"], [{ id: "7", title: "web", status: "ok" }]))).toEqual([["web", "ok"]]);
 		expect(cells(table(["서비스", "CPU"], [{ 서비스: "api", cpu: 4 }]))).toEqual([["api", "4"]]);
+		expect(cells(table(["서비스", "CPU"], [{ cpu: 4, name: "api" }]))).toEqual([["api", "4"]]);
+		expect(cells(table(["#", "Name"], [{ name: "api", id: 1 }]))).toEqual([["1", "api"]]);
 	});
 });
 

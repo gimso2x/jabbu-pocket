@@ -157,10 +157,13 @@ export function repeatIssues(spec: Record<string, unknown>): string[] {
 	return [...new Set(issues)];
 }
 
+type Standard = typeof JsonRenderChat.standardComponentDefinitions;
 let jr:
 	| {
 			mod: typeof JsonRenderChat;
-			components: Omit<typeof JsonRenderChat.standardComponentDefinitions, "Actions" | "Button">;
+			components: Omit<Standard, "Actions" | "Button" | "Table"> & {
+				Table: Omit<Standard["Table"], "props"> & { props: Zod.ZodType };
+			};
 	  }
 	| undefined;
 
@@ -171,7 +174,7 @@ const ID_KEYS = new Set(["id", "key", "uuid"]);
  * A keyed table row as cells in header order; undefined when some column's key cannot be told. A key equal to the header
  * wins; else json-render's own rule holds (case and punctuation aside, then leftover keys in order with id-like ones last),
  * but only where that rule can tell the columns apart: it reads ASCII letters and digits alone, so every Hangul key looks
- * the same to it.
+ * the same to it. One column and one key left over belong together.
  */
 function rowCells(headers: readonly string[], row: Record<string, unknown>): unknown[] | undefined {
 	if (new Set(headers).size !== headers.length) return undefined;
@@ -195,7 +198,8 @@ function rowCells(headers: readonly string[], row: Record<string, unknown>): unk
 	});
 	const left = others.filter((key) => !taken.has(key));
 	if (keys.includes(undefined)) {
-		const told = !columns.has("") && columns.size === headers.length;
+		const single = left.length === 1 && keys.indexOf(undefined) === keys.lastIndexOf(undefined);
+		const told = single || (!columns.has("") && columns.size === headers.length);
 		if (!told || left.some((key) => columns.has(normalizeKey(key)))) return undefined;
 	}
 	const isId = (key: string): boolean => ID_KEYS.has(normalizeKey(key));
@@ -247,8 +251,7 @@ export function loadJsonRender() {
 	const mod = require("@json-render/chat") as typeof JsonRenderChat;
 	const { z } = require("zod") as typeof Zod;
 	const { Actions: _a, Button: _b, Table, ...rest } = mod.standardComponentDefinitions;
-	// The schema json-render reads is only asked to parse, which a preprocessed one does with the same output.
-	const table = { ...Table, props: z.preprocess(tableProps, Table.props) as unknown as typeof Table.props };
+	const table = { ...Table, props: z.preprocess(tableProps, Table.props) };
 	const components = { ...rest, Table: table };
 	jr = { mod, components };
 	return jr;
