@@ -5,6 +5,7 @@ import type { JabbuConfig } from "../config";
 import { AgyOmpDriver } from "../omp/agy-driver";
 import { AgyFallbackDriver } from "../omp/agy-fallback-driver";
 import type { OmpSessionDriver } from "../omp/driver";
+import { hostedOmpOverlayPath } from "../omp/hosted-overlay";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { readVersion } from "../ops/read-version";
@@ -123,6 +124,7 @@ export const agyRuntime: AgentRuntime = {
 					model: fallbackModel.slice(fallbackModel.indexOf("/") + 1),
 					...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 					...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
+					baseOverlayConfig: hostedOmpOverlayPath(),
 					...(overlayConfig === undefined ? {} : { overlayConfig }),
 					extraArgs: fallbackSystemPromptArgs(fallbackDir, input),
 					hostTools: [],
