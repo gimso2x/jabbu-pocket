@@ -134,6 +134,7 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 /** Work lanes: one omp session per long task with its own thread, registry row and verified end. */
 export class LaneManager {
 	readonly #deps: LaneManagerDeps;
+	/** Starts that hold a place under the lane cap without a registry row yet. */
 	#starting = 0;
 	/** Lane ids of starts that picked an id but have no registry row yet (two starts never take the same id). */
 	readonly #reservedLaneIds = new Set<string>();
@@ -488,6 +489,7 @@ export class LaneManager {
 			// Root and status are mrkdwn: the model's title must not mention anyone (`<!channel>` stays text).
 			const shown = chatText(title);
 			this.#starting += 1;
+			let starting = true;
 			this.#reservedLaneIds.add(laneId);
 			let created = false;
 			let reservedName: string | undefined;
@@ -570,6 +572,9 @@ export class LaneManager {
 						...(workflow === undefined ? {} : { workflow }),
 					},
 				});
+				// The row counts under the cap from here on: this start is not counted beside it.
+				this.#starting -= 1;
+				starting = false;
 				if (model !== undefined) {
 					store.ensureOrigin(lane.originKey, lane.sessionDir);
 					store.setOriginSettings(lane.originKey, model);
@@ -622,7 +627,7 @@ export class LaneManager {
 					});
 				throw error;
 			} finally {
-				this.#starting -= 1;
+				if (starting) this.#starting -= 1;
 				this.#reservedLaneIds.delete(laneId);
 				if (reservedName !== undefined) this.#reservedNames.delete(reservedName);
 			}
