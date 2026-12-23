@@ -77,7 +77,8 @@ export function readMonitorDetail(
 	const colon = id.indexOf(":");
 	if (colon >= 0) {
 		const peer = peers.find((candidate) => candidate.name === id.slice(0, colon));
-		if (peer === undefined) return { ok: false, error: "unknown_monitor" };
+		// A remote (`ssh`) peer's home is a path on another host: never read it here.
+		if (peer === undefined || peer.ssh !== undefined) return { ok: false, error: "unknown_monitor" };
 		const { home, workspaceDir, timezone } = peer;
 		return readDetail(home, { workspaceDir, scriptsRoot: join(home, "scripts"), timezone }, id.slice(colon + 1));
 	}
