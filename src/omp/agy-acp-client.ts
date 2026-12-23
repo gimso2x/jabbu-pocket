@@ -1,4 +1,4 @@
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { captureTree, type ProcessTree, type ProcStat, signalTree } from "../core/terminate-tree";
 import type { Logger } from "../log";
@@ -43,11 +43,13 @@ const NOTIFICATION_RESET_METHODS: ReadonlySet<string> = new Set([
 	"initialize",
 ]);
 
-/** The agy CLI to spawn: a path must be executable, a name is looked up on the child's PATH. */
+/** The agy CLI to spawn: a path must be an executable regular file (symlinks followed), a name is looked up on the
+ * child's PATH. */
 export function resolveAgyExecutable(given: string, env: Record<string, string>): string {
 	if (given.includes("/")) {
 		try {
 			accessSync(given, constants.X_OK);
+			if (!statSync(given).isFile()) throw new Error("not a regular file");
 			return given;
 		} catch (cause) {
 			throw new OmpDriverError("agy_executable_missing", `agy executable not found or not executable: ${given}`, {
@@ -175,14 +177,18 @@ export class AgyAcpClient {
 		this.#handlers = handlers;
 		this.#options = options;
 		const args = [...AGY_ACP_ARGS, ...(options.appDataDir === undefined ? [] : ["--app-data-dir", options.appDataDir])];
-		this.#proc = Bun.spawn([options.executable, ...args], {
-			cwd: options.cwd,
-			env: { ...options.env, ...AGY_ENV },
-			stdin: "pipe",
-			stdout: "pipe",
-			stderr: "pipe",
-			detached: true,
-		});
+		try {
+			this.#proc = Bun.spawn([options.executable, ...args], {
+				cwd: options.cwd,
+				env: { ...options.env, ...AGY_ENV },
+				stdin: "pipe",
+				stdout: "pipe",
+				stderr: "pipe",
+				detached: true,
+			});
+		} catch (cause) {
+			throw new OmpDriverError("rpc_error", `agy acp start failed: ${String(cause)}`, { cause });
+		}
 		this.pid = this.#proc.pid;
 		const stdoutClosed = this.#pumpStdout();
 		void this.#pumpStderr();

@@ -50,6 +50,8 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const READY_TIMEOUT_MS = 30_000;
 /** How long the process group gets between SIGTERM and SIGKILL. */
 const TERMINATION_GRACE_MS = 15_000;
+/** How long a child whose stdout ended has to exit before that counts as a broken stream. */
+const EOF_EXIT_GRACE_MS = 5_000;
 
 const COMPLETED_TOOL_CALLS_MAX = 100;
 
@@ -69,6 +71,28 @@ const SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
 	// The session is done: the run ended and nothing is live, queued or scheduled (once per stretch of activity).
 	"session_settled",
 ]);
+
+/** The fields of a response's `data` this process reads, each with what it accepts. */
+type DataShape = Record<string, (value: unknown) => boolean>;
+
+const isString = (value: unknown): boolean => typeof value === "string";
+const isNumber = (value: unknown): boolean => typeof value === "number";
+const isBoolean = (value: unknown): boolean => typeof value === "boolean";
+const listOf =
+	(item: (value: unknown) => boolean) =>
+	(value: unknown): boolean =>
+		Array.isArray(value) && value.every(item);
+const isModel = (value: unknown): boolean => isRecord(value) && isString(value.provider) && isString(value.id);
+
+const CANCELLED_SHAPE: DataShape = { cancelled: isBoolean };
+const STATE_SHAPE: DataShape = {
+	sessionId: isString,
+	isStreaming: isBoolean,
+	isCompacting: isBoolean,
+	isSettled: isBoolean,
+	queuedMessageCount: isNumber,
+	messageCount: isNumber,
+};
 
 /** A failed command; `code` is omp's machine-readable error code when it sent one (e.g. `unknown_since`). */
 export class RpcCommandError extends Error {
@@ -161,6 +185,8 @@ export interface OmpRpcClientOptions {
 	requestTimeoutMs?: number;
 	/** SIGTERM→SIGKILL grace (tests); default 15 s. */
 	terminationGraceMs?: number;
+	/** Wait for the exit after stdout ended (tests); default 5 s. */
+	eofGraceMs?: number;
 }
 
 /** One omp child over stdio RPC: `start()` resolves once it is ready; `stop()` ends the process group. Not restartable. */
@@ -261,6 +287,7 @@ export class OmpRpcClient {
 			this.#protocol2 = true;
 			const negotiated = this.#data<{ protocolVersion?: unknown }>(
 				await this.#request({ type: "negotiate_protocol", protocolVersion: 2 }),
+				{},
 			);
 			if (negotiated.protocolVersion !== 2) {
 				throw new OmpDriverError("omp_rpc_unsupported", "omp refused RPC protocol 2");
@@ -375,12 +402,28 @@ export class OmpRpcClient {
 				const frame = chunks.push(value);
 				if (frame !== undefined) this.#dispatch(frame);
 			}
+			if (await this.#outlivesStdout(child)) throw new RpcProtocolError("stdout closed while omp is still running");
 		} catch (error) {
 			if (this.#child !== child || this.#stopping !== undefined) return;
 			const broken = error instanceof RpcProtocolError ? error : new RpcProtocolError(`stdout: ${errorText(error)}`);
-			this.#ready?.reject(broken);
+			this.#ready?.reject(new OmpDriverError("not_started", `${broken.message} (before ready)`, { cause: broken }));
 			for (const listener of this.#protocolErrorListeners) listener(broken);
 			void this.stop();
+		}
+	}
+
+	/** An exiting child ends stdout just before `exited` resolves; that exit is reported by `#onExit`, not here. */
+	async #outlivesStdout(child: RpcChild): Promise<boolean> {
+		const grace = Promise.withResolvers<boolean>();
+		const timer = setTimeout(() => grace.resolve(true), this.#options.eofGraceMs ?? EOF_EXIT_GRACE_MS);
+		const exited = child.exited.then(
+			() => false,
+			() => false,
+		);
+		try {
+			return await Promise.race([exited, grace.promise]);
+		} finally {
+			clearTimeout(timer);
 		}
 	}
 
@@ -513,9 +556,16 @@ export class OmpRpcClient {
 		return answered.promise.finally(() => clearTimeout(timer));
 	}
 
-	#data<T>(response: Response): T {
+	/**
+	 * The `data` of a successful response. With a `shape`, data that is no object or has a field the shape refuses fails
+	 * the command; a command whose data is not read passes none.
+	 */
+	#data<T>(response: Response, shape?: DataShape): T {
 		if (!response.success) throw new RpcCommandError(response.error ?? "", response.command, response.code);
-		return response.data as T; // the shape each command answers with (rpc-types.ts of omp 19)
+		const { data } = response;
+		if (shape && !(isRecord(data) && Object.entries(shape).every(([field, accepts]) => accepts(data[field]))))
+			throw new OmpDriverError("rpc_error", `invalid ${response.command} response`);
+		return data as T; // the shape each command answers with (rpc-types.ts of omp 19)
 	}
 
 	stderr = (): string => this.#child?.stderr() ?? "";
@@ -576,57 +626,75 @@ export class OmpRpcClient {
 	}
 
 	async newSession(): Promise<{ cancelled: boolean }> {
-		return this.#data(await this.#request({ type: "new_session" }));
+		return this.#data(await this.#request({ type: "new_session" }), CANCELLED_SHAPE);
 	}
 
 	async openSession(sessionDir: string): Promise<{ cancelled: boolean; resumed: boolean; sessionId: string }> {
-		return this.#data(await this.#request({ type: "open_session", sessionDir }));
+		return this.#data(await this.#request({ type: "open_session", sessionDir }), {
+			resumed: isBoolean,
+			sessionId: isString,
+		});
 	}
 
 	async switchSession(sessionPath: string): Promise<{ cancelled: boolean }> {
-		return this.#data(await this.#request({ type: "switch_session", sessionPath }));
+		return this.#data(await this.#request({ type: "switch_session", sessionPath }), CANCELLED_SHAPE);
 	}
 
 	async getState(): Promise<RpcState> {
-		return this.#data(await this.#request({ type: "get_state" }));
+		return this.#data(await this.#request({ type: "get_state" }), STATE_SHAPE);
 	}
 
 	async getEntries(since?: string): Promise<OmpEntries> {
-		return this.#data(await this.#request({ type: "get_entries", since }));
+		return this.#data(await this.#request({ type: "get_entries", since }), {
+			entries: listOf(isRecord),
+			leafId: (value) => value === null || isString(value),
+		});
 	}
 
 	async getLastAssistantText(timeoutMs?: number): Promise<string | null> {
-		const data = this.#data<unknown>(await this.#request({ type: "get_last_assistant_text" }, timeoutMs));
-		if (!isRecord(data) || (typeof data.text !== "string" && data.text !== null))
-			throw new OmpDriverError("rpc_error", "invalid get_last_assistant_text response");
-		return data.text;
+		return this.#data<{ text: string | null }>(await this.#request({ type: "get_last_assistant_text" }, timeoutMs), {
+			text: (value) => value === null || isString(value),
+		}).text;
 	}
 
 	async getAvailableModels(): Promise<Array<{ provider: string; id: string }>> {
 		return this.#data<{ models: Array<{ provider: string; id: string }> }>(
 			await this.#request({ type: "get_available_models" }),
+			{ models: listOf(isModel) },
 		).models;
 	}
 
 	async setModel(provider: string, modelId: string): Promise<{ provider: string; id: string }> {
-		return this.#data(await this.#request({ type: "set_model", provider, modelId }));
+		return this.#data(await this.#request({ type: "set_model", provider, modelId }), {
+			provider: isString,
+			id: isString,
+		});
 	}
 
 	async getAvailableThinkingLevels(): Promise<string[]> {
-		return this.#data<{ levels: string[] }>(await this.#request({ type: "get_available_thinking_levels" })).levels;
+		return this.#data<{ levels: string[] }>(await this.#request({ type: "get_available_thinking_levels" }), {
+			levels: listOf(isString),
+		}).levels;
 	}
 
 	async getAvailableCommands(): Promise<OmpCommand[]> {
-		return this.#data<{ commands: OmpCommand[] }>(await this.#request({ type: "get_available_commands" })).commands;
+		return this.#data<{ commands: OmpCommand[] }>(await this.#request({ type: "get_available_commands" }), {
+			commands: listOf(isRecord),
+		}).commands;
 	}
 
 	/** No request timeout: the answer is an LLM summary call, so waiting past 30 s is normal (see `#request`). */
 	async compact(customInstructions?: string): Promise<{ summary: string; tokensBefore: number }> {
-		return this.#data(await this.#request({ type: "compact", customInstructions }, 0));
+		return this.#data(await this.#request({ type: "compact", customInstructions }, 0), {
+			summary: isString,
+			tokensBefore: isNumber,
+		});
 	}
 
 	/** Replaces the session's task list; resolves with the phases omp stored. */
 	async setTodos(phases: TodoPhase[]): Promise<TodoPhase[]> {
-		return this.#data<{ todoPhases: TodoPhase[] }>(await this.#request({ type: "set_todos", phases })).todoPhases;
+		return this.#data<{ todoPhases: TodoPhase[] }>(await this.#request({ type: "set_todos", phases }), {
+			todoPhases: Array.isArray,
+		}).todoPhases;
 	}
 }
