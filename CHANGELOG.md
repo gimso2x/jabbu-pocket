@@ -6,6 +6,7 @@
 
 > ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음. 다음 값은 이제 `config_invalid`로 거부되어 데몬이 뜨지 않습니다: 공백·제어문자가 든 `taskAutoLand.review.model`, provider나 id가 빈 `x/`·`/x` 꼴의 `taskAutoLand.review.model`, `provider/id` 꼴이 아닌 `agyAccounts.fallbackModel`, 제어문자가 있거나 공백뿐인 `channels.discord.peerBots[].name`·`displayName`, `null`로 적은 `morningBrief.cron`·`lanes.land.<repo>.mode`. `guildIds: []`(빈 목록)로 서버를 막아 두었다면 이제 열립니다.
 
+- `🚧 머지 막힘` 카드에 `고쳐서 다시 올리기` 버튼이 생겼습니다. 누르면 막힌 사유를 옮겨 적지 않아도 레인이 `!reopen`한 것과 같이 다시 열려 고칩니다. 머지는 고친 뒤 올라오는 새 카드에서 다시 정합니다.
 - 위임 전 위험 검사가 놓치던 표기: 펼치면 위험해지는 브레이스(`rm -rf {/var/lib/x,/tmp/y}`), `rm -rf $JABBU_HOME`, `${JABBU_HOME:-…}/secrets`, `builtin cd`·`X=1 cd`·줄 끝 `\`로 나뉜 `cd` 뒤의 `secrets/…`, `logs/../sec*`, 코드 스팬·HTML 태그로 쪼갠 명령, 값이 딸린 옵션이 낀 `systemctl`·`docker compose`를 이제 고위험으로 봅니다. 한 낱말이 너무 많이 펼쳐지면 새 규칙 `brace_expansion_limit`으로 막습니다.
 - 위임 승인 카드: 고위험 항목을 앞에 싣고, 카드에 못 실은 항목이 있으면 그 수와 규칙 이름을 요약에 적습니다. 전에는 6번째부터, 또는 글자 제한 뒤의 항목이 말없이 빠졌습니다.
 - 인젝션 경고: 낱말 사이에 보이지 않는 글자를 넣은 글(`ignore` + 제로폭 공백 + `all …`)과 전각·수학 글자나 키릴·그리스 닮은 글자로 쓴 글도 경고합니다. 악센트를 붙인 글자(`ígnore`)는 "이전 지시 무시" 꼴에서만 풀어 봅니다. 러시아어·그리스어 등 다른 언어 글과 한국어 판정은 그대로입니다.

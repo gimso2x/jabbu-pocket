@@ -1,6 +1,10 @@
+import { parseThreadRef } from "../core/normalize";
 import { type LaneAction, parseLaneActionId } from "../lanes/card";
+import type { LaneRequestOutcome } from "../lanes/manager-types";
 import { consumeLaneStop, isStaleLaneCardAction, parseLaneStopActionId } from "../lanes/proof-card-guard";
+import { buildFixRequest } from "../lanes/trigger";
 import type { DaemonContext } from "./daemon-context";
+import { ingestOwnerText } from "./daemon-owner-ingest";
 
 export interface ButtonActionInput {
 	actionId: string;
@@ -39,6 +43,31 @@ async function replyLaneThread(ctx: DaemonContext, name: string, text: string): 
 		.catch((error: unknown) => ctx.log.warn("lane_button_reply_failed", { lane: name, error: String(error) }));
 }
 
+/** Lanes whose `고쳐서 다시 올리기` click is being written: a double click must not reach the reopened lane as a message. */
+const fixing = new Set<string>();
+
+/** `고쳐서 다시 올리기`: the owner's `!reopen` with the block reason, written in the lane's thread and taken like a typed one. */
+async function reopenBlocked(ctx: DaemonContext, name: string): Promise<LaneRequestOutcome> {
+	const lane = ctx.store?.getLane(name);
+	const thread = lane === undefined ? undefined : parseThreadRef(lane.threadRef);
+	if (lane?.meta.land?.state !== "blocked" || thread === undefined)
+		return { handled: false, text: "머지가 막힌 레인이 아니라 다시 맡기지 않았습니다." };
+	if (fixing.has(name)) return { handled: false, text: "이미 다시 맡기는 중입니다." };
+	fixing.add(name);
+	try {
+		const { text, quoted } = buildFixRequest(lane);
+		const target = { channel: thread.channel, threadTs: thread.threadTs, kind: "ch" as const };
+		const { outcome } = await ingestOwnerText(ctx, target, text, "🔘 고쳐서 다시 올리기 (버튼)", [quoted]);
+		if (outcome === "recorded" || outcome === "duplicate") return { handled: true, text: "" };
+		ctx.log.warn("lane_fix_rejected", { lane: name, reason: outcome });
+	} catch (error) {
+		ctx.log.warn("lane_fix_rejected", { lane: name, reason: "error", error: String(error) });
+	} finally {
+		fixing.delete(name);
+	}
+	return { handled: false, text: "레인에 다시 맡기지 못했습니다. 이 스레드에 `!reopen <지시>`로 적어 주세요." };
+}
+
 async function executeLaneAction(ctx: DaemonContext, action: LaneAction): Promise<void> {
 	const lanes = ctx.lanes;
 	if (lanes === undefined) return;
@@ -54,9 +83,11 @@ async function executeLaneAction(ctx: DaemonContext, action: LaneAction): Promis
 						? await lanes.requestPublish(name)
 						: kind === "hold"
 							? await lanes.hold(name)
-							: kind === "pause"
-								? await lanes.pause(name, "button")
-								: await lanes.resume(name, "button");
+							: kind === "fix"
+								? await reopenBlocked(ctx, name)
+								: kind === "pause"
+									? await lanes.pause(name, "button")
+									: await lanes.resume(name, "button");
 	ctx.log.info(outcome.handled ? `lane_${kind}_requested` : `lane_${kind}_ignored`, { lane: name });
 	if (kind === "pause" || kind === "resume" || kind === "session") {
 		await replyLaneThread(ctx, name, outcome.text);

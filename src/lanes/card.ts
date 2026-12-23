@@ -27,6 +27,8 @@ const LANE_RESUME_ACTION_PREFIX = "jabbu:lane:resume:";
 /** `PR 게시`·`보류` of an external PR lane's card. */
 const LANE_PUBLISH_ACTION_PREFIX = "jabbu:lane:publish:";
 const LANE_HOLD_ACTION_PREFIX = "jabbu:lane:hold:";
+/** `고쳐서 다시 올리기` of a blocked landing's card. */
+const LANE_FIX_ACTION_PREFIX = "jabbu:lane:fix:";
 /** `jabbu:lane:session:<name>:<n>`: the owner picks which session file a lane continues after a terminal hand-back. */
 const LANE_SESSION_ACTION_PREFIX = "jabbu:lane:session:";
 /** Lane names are slugs (`slugify` in the manager) with an optional `-n` suffix. */
@@ -37,6 +39,7 @@ const REVIEW_NOTES_SHOWN = 600;
 /** Paths outside the lane's scope named on a card (the rest are counted). */
 const SCOPE_SHOWN = 5;
 const EVIDENCE_SHOWN = 5;
+const FIX_LABEL = "고쳐서 다시 올리기";
 
 /** Worker session cost line shown on the Outcome card and in detach summaries. Fixed to 2 decimal places. */
 export function laneCostLine(cost: { usd: number; calls: number }): string {
@@ -49,12 +52,13 @@ export const lanePauseActionId = (name: string): string => `${LANE_PAUSE_ACTION_
 export const laneResumeActionId = (name: string): string => `${LANE_RESUME_ACTION_PREFIX}${name}`;
 export const lanePublishActionId = (name: string): string => `${LANE_PUBLISH_ACTION_PREFIX}${name}`;
 export const laneHoldActionId = (name: string): string => `${LANE_HOLD_ACTION_PREFIX}${name}`;
+export const laneFixActionId = (name: string): string => `${LANE_FIX_ACTION_PREFIX}${name}`;
 export const laneSessionActionId = (name: string, index: number): string =>
 	`${LANE_SESSION_ACTION_PREFIX}${name}:${index}`;
 
 /** What a lane card/status button click does to the lane; `undefined` for any other action id. */
 export type LaneAction =
-	| { kind: "merge" | "discard" | "pause" | "resume" | "publish" | "hold"; name: string }
+	| { kind: "merge" | "discard" | "pause" | "resume" | "publish" | "hold" | "fix"; name: string }
 	| { kind: "session"; name: string; index: number };
 
 export function parseLaneActionId(actionId: string): LaneAction | undefined {
@@ -72,6 +76,7 @@ export function parseLaneActionId(actionId: string): LaneAction | undefined {
 		[LANE_RESUME_ACTION_PREFIX, "resume"],
 		[LANE_PUBLISH_ACTION_PREFIX, "publish"],
 		[LANE_HOLD_ACTION_PREFIX, "hold"],
+		[LANE_FIX_ACTION_PREFIX, "fix"],
 	] as const) {
 		if (!actionId.startsWith(prefix)) continue;
 		const name = actionId.slice(prefix.length);
@@ -129,6 +134,13 @@ function buttonsOf(lane: LaneRow, hold = true): ActionButton[] {
 	if ((lane.meta.leftovers ?? []).some((item) => item.blocking)) return [discardButton(lane)];
 	const label = lane.meta.land?.mode === "pr" ? PR_MERGE_LABEL : "머지";
 	return [{ actionId: laneMergeActionId(lane.name), label, value: lane.name, style: "primary" }, discardButton(lane)];
+}
+
+/** The `머지 막힘` card's buttons: those of the ask card, and the lane's way back to work just before `폐기`. */
+function blockedButtons(lane: LaneRow): ActionButton[] {
+	const buttons = buttonsOf(lane);
+	buttons.splice(-1, 0, { actionId: laneFixActionId(lane.name), label: FIX_LABEL, value: lane.name });
+	return buttons;
 }
 
 /** What the buttons do, as the grey line of a card that has them. */
@@ -452,6 +464,11 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 				? '원인을 치운 뒤 "머지해"라고 답하거나, 남은 일은 `!reopen <지시>`로 적어 주세요. 버리려면 `폐기`입니다.'
 				: '원인을 치운 뒤 `머지`를 다시 누르거나 "머지해"라고 답해 주세요. 버리려면 `폐기`입니다.',
 		],
-		{ buttons: buttonsOf(lane), note: buttonNote(lane) },
+		land?.state === "blocked"
+			? {
+					buttons: blockedButtons(lane),
+					note: `${FIX_LABEL} = 막힌 사유를 레인에 맡겨 다시 엶(\`!reopen\`), 고친 뒤 새 카드 · ${buttonNote(lane)}`,
+				}
+			: { buttons: buttonsOf(lane), note: buttonNote(lane) },
 	);
 }

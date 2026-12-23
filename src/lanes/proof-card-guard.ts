@@ -33,7 +33,7 @@ export function laneStopButton(lane: Pick<LaneRow, "name" | "meta">): ActionButt
 	return { actionId: laneStopActionId(lane.name, runSeq), label: "⏹ 중단", value: String(runSeq), style: "danger" };
 }
 
-const OUTCOME_CARD_KINDS = new Set(["merge", "discard", "publish", "hold"]);
+const OUTCOME_CARD_KINDS = new Set(["merge", "discard", "publish", "hold", "fix"]);
 const STATUS_CARD_KINDS = new Set(["pause", "resume"]);
 
 /**
