@@ -54,10 +54,14 @@ const SOURCE_NEGATIVE = /\b(?:refuses?|rejects?|denies?|invalid)|\bblock(?!s\b)|
 const STYLE_EXT = /\.(?:css|scss|html|vue|svelte)$/i;
 /** NEGATIVE_TEST for deleted lines of those files: the word "block" alone says nothing there. */
 const STYLE_NEGATIVE = /\b(?:refuses?|rejects?|denies?|invalid)|권한 없음|거부/i;
-/** "block" as code in one that also holds a script: a call (`block(…)`, `blocked.has(…)`) or a line with an `if (`. */
-const BLOCK_CALL = /\bblock(?!s\b)\w*(?:\??\.\w+)?\(/i;
+/** "block" as script in one that also holds markup: called (`blocked.has(…)`), assigned, compared or combined, … */
+const BLOCK_THEN_CODE = /\bblock(?!s\b)\w*(?:(?:\??\.\w+)?\(|\s*(?:&&|\|\||[=!]==?|=\s)|\s+\?\s)/i;
+/** … or right after an operator or keyword that takes a value (`!blocked`, `&& user.blocked`, `return blocked`). */
+const CODE_THEN_BLOCK =
+	/(?:!|&&|\|\||=>?\s|\?\s|\b(?:return|if|while|const|let|var)\b)\s*\(?(?:[\w$]{1,60}\??\.){0,4}block(?!s\b)/i;
 const blocksInScript = (file: string, code: string): boolean =>
-	!/\.s?css$/i.test(file) && (BLOCK_CALL.test(code) || (/\bif\s*\(/.test(code) && SOURCE_NEGATIVE.test(code)));
+	!/\.s?css$/i.test(file) &&
+	(BLOCK_THEN_CODE.test(code) || CODE_THEN_BLOCK.test(code) || (/\bif\s*\(/.test(code) && SOURCE_NEGATIVE.test(code)));
 /** A script file whose export declarations are public API; re-export lists and other languages are not judged. */
 const EXPORT_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 const EXPORT_DECLARATION =
@@ -230,7 +234,12 @@ function isUnfinishedMarker(
 /** `isUnfinishedMarker` of a line that starts in `state`, and the state the next line starts in. */
 function scanLine(text: string, state: CodeState, js: boolean): { marker: boolean; code: string; next: CodeState } {
 	const { marker, code, inBlock } = isUnfinishedMarker(text, state === "block", js);
-	return { marker, code, next: js ? codeStateAfter(text, state, true) : inBlock ? "block" : "code" };
+	const next = js ? codeStateAfter(text, state, true) : inBlock ? "block" : "code";
+	// Where a template ends mid-line, a comment opener before its backtick is text and hides no code after it.
+	const end = state === "template" ? (/^(?:\\.|[^`\\])*`/.exec(text)?.[0].length ?? 0) : 0;
+	if (end === 0) return { marker, code, next };
+	const rest = isUnfinishedMarker(text.slice(end), false, js);
+	return { marker: marker || rest.marker, code: text.slice(0, end) + rest.code, next };
 }
 
 /** Blanks string literals so words inside quotes are not read as code. */

@@ -8,10 +8,27 @@
 /** What a line starts in: code, a slash-star comment, or a backtick string that spans lines. */
 export type CodeState = "code" | "block" | "template";
 
+/** What a `/` follows when it opens a regular expression rather than dividing or closing a tag. */
+const BEFORE_REGEX =
+	/(?:^|[(,=:[!&|?{;+\-*%~^]|=>|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|await|yield))\s{0,80}$/;
+
+/** Index of the `/` that closes the regular expression opened at `start` on this line, or -1; a `/` in `[…]` is text. */
+function regexEnd(line: string, start: number): number {
+	let inClass = false;
+	for (let i = start + 1; i < line.length; i++) {
+		const ch = line[i];
+		if (ch === "\\") i += 1;
+		else if (ch === "[") inClass = true;
+		else if (ch === "]") inClass = false;
+		else if (ch === "/" && !inClass) return i;
+	}
+	return -1;
+}
+
 /**
  * The state after `line`, which started in `state`. A comment and a backtick string exclude each other: a comment opener
- * inside a template is text, a backtick inside a comment opens nothing. Quoted strings and `//` comments end with their
- * line; `js`: backtick strings exist in this file.
+ * inside a template is text, a backtick inside a comment opens nothing. Quoted strings, regular expressions, `<!-- -->`
+ * and `//` comments end with their line; `js`: backtick strings and regular expressions exist in this file.
  */
 export function codeStateAfter(line: string, state: CodeState, js: boolean): CodeState {
 	let now = state;
@@ -32,6 +49,14 @@ export function codeStateAfter(line: string, state: CodeState, js: boolean): Cod
 		} else if (ch === "/" && line[i + 1] === "*") {
 			now = "block";
 			i += 1;
+		} else if (js && ch === "/" && !noCloser.includes(ch) && BEFORE_REGEX.test(line.slice(Math.max(0, i - 90), i))) {
+			const end = regexEnd(line, i);
+			if (end >= 0) i = end;
+			else noCloser += ch;
+		} else if (ch === "<" && line.startsWith("<!--", i)) {
+			const close = line.indexOf("-->", i + 4);
+			if (close < 0) return now;
+			i = close + 2;
 		} else if (js && ch === "`") {
 			now = "template";
 		} else if ((ch === '"' || ch === "'") && !noCloser.includes(ch)) {

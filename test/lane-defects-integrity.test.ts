@@ -62,6 +62,9 @@ describe("the CSS word `block`", () => {
 			["src/page.html", '-<div class="block">'],
 			["src/Card.vue", "-  div.block {"],
 			["src/Card.svelte", "-  .is-blocked { color: red; }"],
+			["src/Card.vue", "-  .card:not(.block) > a, &.block:hover { display: block !important; }"],
+			["src/Card.vue", '-  <Button block :block="wide" class="a">block</Button>'],
+			["src/Card.vue", "-  margin-block: 0; --block: 1; grid-area: block;"],
 		] as const)
 			expect({ line, out: judge(diffOf(file, line)) }).toEqual({ line, out: [] });
 	});
@@ -75,6 +78,14 @@ describe("the CSS word `block`", () => {
 			["src/Card.vue", "-  this.blockedUsers.has(id) && leave();"],
 			["src/Card.svelte", "-  if (blocked) return;"],
 			["src/Card.svelte", "-  throw denied;"],
+			["src/Card.svelte", "-{#if blocked}"],
+			["src/Card.vue", "-    user.blocked &&"],
+			["src/Card.vue", "-    !user.blocked"],
+			["src/Card.vue", "-  const blocked = isBad(user);"],
+			["src/Card.vue", "-  return blocked;"],
+			["src/page.html", "-  while (blocked) wait();"],
+			["src/page.html", "-  blocked ? leave() : go();"],
+			["src/page.html", "-  state = user.blocked;"],
 			["src/a.css", "-/* x */ .a { content: attr(x) } @layer validate;"],
 			["src/a.ts", "-  if (blocked) return;"],
 			["src/a.ts", "-  const block = true;"],
@@ -110,7 +121,19 @@ describe("the CSS word `block`", () => {
 	}, 20_000);
 
 	test("other long lines of a style file stay cheap too", () => {
-		for (const unit of ["block", "block.", "block?.", "block ", ".block{", "if(block ", "blocked.x"]) {
+		for (const unit of [
+			"block",
+			"block.",
+			"block?.",
+			"block ",
+			".block{",
+			"if(block ",
+			"blocked.x",
+			"return ",
+			"a.",
+			"!a",
+			"= ",
+		]) {
 			const diff = diffOf("src/a.vue", `-${unit.repeat(Math.ceil(200_000 / unit.length))}`);
 			const started = cpuNow();
 			classifyLaneCompletion({ summary: "done", diff });
@@ -145,6 +168,40 @@ describe("block comments and template strings exclude each other", () => {
 		const removed = ["-const glob = `", "-src/**/*.ts", "-`;", "-if (!ok) throw denied;"];
 		expect(judge(diffOf("src/a.ts", ...removed))).toEqual([GUARD]);
 	});
+
+	test("a backtick in a regular expression or a `/*` in an HTML comment opens nothing", () => {
+		const throwing = "if (!allowed(name)) throw new Error('x');";
+		const glob = ['const safe = s.replace(/`/g, "");', "const glob = `src/*.ts`;"];
+		const lines = (sign: string, ...texts: string[]) => texts.map((text) => `${sign}${text}`);
+		expect(judge(diffOf("src/a.ts", ...lines("-", ...glob, throwing)))).toEqual([GUARD]);
+		expect(judge(diffOf("src/a.ts", ...lines("-", "const re = /[/`]/;", ...glob.slice(1), throwing)))).toEqual([GUARD]);
+		expect(judge(diffOf("src/a.vue", ...lines("-", "<!-- images: assets/* -->", throwing)))).toEqual([GUARD]);
+		expect(judge(diffOf("src/a.ts", ...lines("+", ...glob, "if (false) go();")))).toEqual([REMOVED]);
+		expect(judge(diffOf("src/a.ts", "-export const a = 1;", ...lines("+", ...glob, "export const a = 1;")))).toEqual(
+			[],
+		);
+		const doc = ["/**", " * Refuses an invalid name.", " */"];
+		expect(judge(diffOf("src/a.ts", ...lines("-", glob[0] as string, ...doc)))).toEqual([]);
+		// A division and a closing tag are no regular expression.
+		expect(judge(diffOf("src/a.ts", ...lines("-", "const r = a / b; const t = `", "/* x", "`;", throwing)))).toEqual([
+			GUARD,
+		]);
+		expect(judge(diffOf("src/a.vue", ...lines("-", "<b>x</b><i>y</i>", throwing)))).toEqual([GUARD]);
+	});
+
+	test("a comment opener before the backtick that ends a template hides nothing after it", () => {
+		const closing = "src/* // `; if (!ok) throw new Error('x');";
+		expect(judge(diffOf("src/a.ts", "-const q = `", `-${closing}`))).toEqual([GUARD]);
+	});
+
+	test("a line of slashes costs time in proportion to its length", () => {
+		for (const unit of ["= /a ", "=/[ ", "(/", "<!-- "]) {
+			const diff = diffOf("src/a.ts", `-${unit.repeat(Math.ceil(100_000 / unit.length))}`);
+			const started = cpuNow();
+			classifyLaneCompletion({ summary: "done", diff });
+			expect({ unit, slow: cpuNow() - started > 1_500 }).toEqual({ unit, slow: false });
+		}
+	}, 20_000);
 
 	test("a hunk that starts inside a template reads the comment after it as a comment", async () => {
 		const before = [
