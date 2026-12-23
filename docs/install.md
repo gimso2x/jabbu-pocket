@@ -151,7 +151,7 @@ chmod 600 ~/.jabbu/secrets/*
 | `offsite` | 아니요 | 오프사이트 백업 대상 `{ "ssh": "별칭 또는 user@host", "remoteDir": "/절대경로 또는 ~/경로", "keep": 14 }`. 아래 [`offsite`](#offsite) |
 | `apply` | 아니요 | `{"codeRollback": "detach"}`: `jb apply`가 기동에 실패하고 config 롤백으로도 못 살렸을 때 코드를 `head.last-good`으로 되돌리는 방식(`detach` 기본·`push`·`off`, 동작은 [재시작과 drain](operations.md#재시작과-drain) 7단계). **오너 저장소(봇이 머지하는 원격)는 `push`를 권합니다.** 다른 값·모르는 하위 키는 `config_invalid field=apply.…`. CLI 전용(`apply`가 실행할 때마다 읽음) |
 
-모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이름, 슬래시만 남는 `offsite.remoteDir`(예 `//`)는 거부하지 않고 기동 때 `config_warning field=<키 이름> reason=unknown_key|unsafe_name|unusable`만 남깁니다(값은 기록 안 함). 같은 경고가 `jb doctor`에는 `warn config: <키> (<사유>)`, `jb reload`에는 `config_warnings:` 줄로 나옵니다.
+모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이름, 슬래시만 남는 `offsite.remoteDir`(예 `//`)는 거부하지 않고 기동 때 `config_warning field=<키 이름> reason=unknown_key|unsafe_name|unusable`만 남깁니다(값은 기록 안 함). 같은 경고가 `jb doctor`에는 `warn config: <키> (<사유>)`, `jb reload`에는 `config_warnings:` 줄로 나옵니다. `agent: "agy"`인데 `model`이 `agy/`가 아닌 provider면 `config_warning field=model reason=non_agy_model`이 납니다(거부하지 않고 agy 기본 모델로 돕니다).
 
 - 없어진 옛 키(webhook 리스너·watcher·턴 스냅샷·커밋 이메일·오너 웹 대화)가 남아도 `unknown_key`·`config_key_ignored` 경고만 남기고 뜹니다. `lanes.completionNudges`(없어진 자동 재촉)와 `taskAutoLand`의 없어진 커밋 이메일 키도 같습니다(`config_warning` `reason=config_key_ignored`). omp 쪽 `thinking`이 모르는 값이면 `reason=unknown_thinking_level` 경고입니다.
 - `offsite.remoteDir`의 연속 슬래시는 하나로 접고 파일 앞 UTF-8 BOM은 무시합니다.
@@ -320,7 +320,7 @@ systemctl --user status jabbu
 `units render`는 systemctl을 실행하지 않고 명령만 출력합니다.
 
 - 대상에 내용이 다른 유닛 파일이 있으면 아무것도 안 쓰고 그 이름을 알린 뒤 종료 코드 2(직접 고친 유닛을 덮어쓰지 않음), 내용이 같으면 두고 0.
-- `JABBU_HOME`에 공백·`"`·`\`·`%` 같은 문자가 있으면 `Environment="JABBU_HOME=<경로>"`로 인용하고, `bun`·체크아웃·`HOME` 경로의 `%`는 `%%`로 씁니다. `JABBU_HOME`·`HOME`에 개행·탭 같은 제어문자가 있으면 종료 코드 2.
+- `JABBU_HOME`에 공백·`"`·`\`·`%` 같은 문자가 있으면 `Environment="JABBU_HOME=<경로>"`로 인용하고, `bun`·체크아웃·`HOME` 경로의 `%`는 `%%`로 씁니다. `JABBU_HOME`·`HOME`에 개행·탭 같은 제어문자가 있거나 `HOME`이 상대경로면 종료 코드 2.
 - 종료 코드 2: `--out ''`, 파일인 `--out`(또는 상위), 디렉터리인 유닛 경로, 끊어진 심볼릭 링크인 `--out`·유닛 경로.
 
 `jabbu.service`는 `Restart=on-failure`(5초 뒤)이지만 Discord가 시작을 영구 거절해 종료 코드 78이면(토큰·intents 오류) 같은 거절만 되풀이하므로 다시 띄우지 않습니다(`RestartPreventExitStatus=78`).

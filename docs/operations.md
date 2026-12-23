@@ -101,7 +101,7 @@ journalctl --user -u jabbu -f
   - 셋 다 통과하면 0, 하나라도 실패하면 실패한 단계와 출력 끝 20줄을 보이며 1입니다. ②·③은 omp가 공유 로그인(`agent.db`)을 읽는지도 확인합니다.
 - `jabbu-pocket omp sync [--init]`: 사람 omp의 에이전트 폴더(`PI_CODING_AGENT_DIR`, 없으면 `~/.omp/agent`)를 봇 프로필 `~/.omp/profiles/<ompProfile>/agent`(0700)로 맞춥니다.
   - `RULES.md`·`extensions/`·`skills/`·`models.yml`·`mcp.json`은 미러입니다(원본에 없으면 지움, `*.bak*` 제외, symlink는 원본 기준 실제 경로의 절대경로 링크, 깨진 링크는 `warn` 뒤 건너뜀). `config.yml`은 `~/.omp/agent`·`<HOME>/.omp/agent` 경로를 프로필 폴더로 바꿔 씁니다. 로그인 `agent.db`(`-shm`·`-wal`)는 복사하지 않고 원본을 가리키는 symlink입니다(OAuth 갱신 토큰을 두 사본이 따로 갱신하지 않게).
-  - `managed-skills/`는 원본에만 있는 스킬을 더하고, 원본 `SKILL.md`가 다르고 더 새것이면 프로필 쪽을 그 스킬의 `revisions/`에 보존한 뒤 덮고, 더 오래됐으면 덮지 않고 경고합니다(봇이 만든 스킬은 안 지움). `--init`이면 managed-skills를 원본과 같게 맞추고 프로필에 기억이 없을 때 한 번만 `memories/mnemopi`(본 DB와 `banks/`)를 `VACUUM INTO`로 복사합니다(세션·캐시·`history.db`·`models.db`·백업은 안 옮김).
+  - `managed-skills/`는 원본에만 있는 스킬을 더하고, 원본 `SKILL.md`가 다르고 더 새것이면 프로필 쪽을 그 스킬의 `revisions/`에 보존한 뒤 덮고, 더 오래됐으면 덮지 않고 경고합니다(봇이 만든 스킬은 안 지움). `--init`이면 원본에 있는 스킬은 원본이 더 오래됐어도 맞추고(덮기 전 `revisions/`에 보존), 원본에서 지운 `SKILL.md`(스킬 폴더 바로 아래 하나)도 `revisions/`에 남긴 뒤 프로필에서 지웁니다(남기지 못하면 지우지 않고 경고). 봇만 가진 스킬과 봇이 더한 파일은 남습니다. `--init`은 또 프로필에 기억이 없을 때 한 번만 `memories/mnemopi`(본 DB와 `banks/`)를 `VACUUM INTO`로 복사합니다(세션·캐시·`history.db`·`models.db`·백업은 안 옮김).
   - 바뀐 항목마다 한 줄, 마지막 줄은 `omp_profile_sync changed=<n>`이며 시각은 `<홈>/omp/last-sync`에 남습니다.
 - `jabbu-pocket omp embedding setup|status|backfill`: 봇 omp 기억(mnemopi)의 선택형 임베딩을 켜고(로컬 docker 서버 또는 이미 있는 주소), 상태를 보고, 벡터가 없는 기억을 다시 임베딩합니다. 봇과 같은 env의 omp 설정에 `omp config set`으로 씁니다([메모리 임베딩(선택)](install.md#8-메모리-임베딩선택)). `ompProfile`을 쓰면 `omp sync`(와 sync를 돌리는 `apply`)가 프로필 `config.yml`을 사람 쪽 원본으로 다시 쓰므로, 임베딩 설정이 사라지지 않게 사람 쪽 `~/.omp/agent`에도 같은 `mnemopi.*` 값을 두거나 sync 뒤에 `setup --url … --no-backfill`을 다시 돌립니다.
 - `jabbu-pocket apply`는 `ompProfile`이 있으면 drain 전에 sync를 돌려 영수증 `omp_sync` 단계에 `changed=<n>`을 남깁니다. sync가 실패하면 drain·재시작 없이 멈춥니다(돌고 있는 봇은 그대로).
@@ -261,7 +261,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
   - 키: `channels`(위 네 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `standbyOmp`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.
   - `dashboard`는 현황판 서비스가 시작할 때만 읽습니다. 데몬은 `offsite`를 `offsite_age` 게이트가 있을지 정할 때만 읽고, 복제는 CLI가 실행할 때마다 다시 읽습니다.
 - **CLI 전용(`cli`)**: `sessionRetentionDays`, `maxBundleBytes`는 `gc`·`backup`이 실행할 때마다 읽습니다(데몬은 `maxBundleBytes`를 첫 부팅 백업 때 한 번만 읽어 바뀐 값은 재시작 뒤 그 백업에 닿음). `apply`도 실행할 때마다 읽습니다.
-- 파일이 없거나 JSON·검증 오류가 있으면 변경 없이 `config_reload_failed`를 남기며 `reload`는 1로 끝납니다. 반영 중 일부만 적용됐으면 `reload partially applied`와 1이고, 경고가 있으면 `config_reloaded` 줄 뒤에 `config_warnings: <필드> (<이유>)` 줄이 붙습니다.
+- 파일이 없거나 JSON·검증 오류가 있으면 변경 없이 `config_reload_failed`를 남기며 `reload`는 1로 끝납니다. 최상위 `ompConfigOverlay`나 `channels.discord.botTokenFile`이 가리키는 파일이 없어도 같습니다(토큰 내용은 읽지 않음). 프리셋 overlay와 저장소 검사는 `reload`를 막지 않습니다. 반영 중 일부만 적용됐으면 `reload partially applied`와 1이고, 경고가 있으면 `config_reloaded` 줄 뒤에 `config_warnings: <필드> (<이유>)` 줄이 붙습니다.
 
 ## 놓친 메시지 백필
 

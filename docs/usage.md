@@ -215,7 +215,7 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
 
 ### agy 에이전트
 
-`"agent": "agy"`는 대화를 `agy acp --disable-telemetry --dangerously-skip-permissions` 자식(표준 입출력 JSON-RPC)으로 구동합니다. 모델은 `"model": "agy/<id>"`(`agy models`의 id)이고 config `model`에는 effort 접미사 붙은 id(예: `agy/gemini-3.8-flash-high`)도 됩니다(목록에 그 id가 없고 접미사 뗀 id가 있으면 뗀 모델을 그 thinking 수준으로 씀).
+`"agent": "agy"`는 대화를 `agy acp --disable-telemetry --dangerously-skip-permissions` 자식(표준 입출력 JSON-RPC)으로 구동합니다. 모델은 `"model": "agy/<id>"`(`agy models`의 id)이고 config `model`에는 effort 접미사 붙은 id(예: `agy/gemini-3.8-flash-high`)도 됩니다(목록에 그 id가 없고 접미사 뗀 id가 있으면 뗀 모델을 그 thinking 수준으로 씀). `agy/`가 아닌 provider의 `model`은 `non_agy_model` 설정 경고만 나고 agy 기본 모델로 돕니다.
 
 ```json
 {

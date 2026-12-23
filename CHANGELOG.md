@@ -4,6 +4,18 @@
 
 ## Unreleased
 
+> ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음. 다음 값은 이제 `config_invalid`로 거부되어 데몬이 뜨지 않습니다: 공백·제어문자가 든 `taskAutoLand.review.model`, `provider/id` 꼴이 아닌 `agyAccounts.fallbackModel`, 제어문자가 있거나 공백뿐인 `channels.discord.peerBots[].name`·`displayName`, `null`로 적은 `morningBrief.cron`·`lanes.land.<repo>.mode`. `guildIds: []`(빈 목록)로 서버를 막아 두었다면 이제 열립니다.
+
+- 설정 검사: 리뷰·대체 모델 id와 피어 봇 이름·`displayName`을 다른 칸과 같은 규칙으로 검사하고, `morningBrief.cron`·`lanes.land.<repo>.mode`의 `null`을 기본값으로 바꾸지 않고 거부합니다. 설정 오류의 필드 이름에 든 제어문자는 `\uXXXX`로 보입니다.
+- `channels.discord.guildIds: []`를 문서대로 제한 없음으로 읽습니다. 전에는 모든 서버 글을 버렸습니다.
+- `agent: "agy"`에서 `agy/`가 아닌 provider의 `model`은 `non_agy_model` 설정 경고를 냅니다(로그·`reload`·`doctor`).
+- `reload`: 최상위 `ompConfigOverlay`나 `botTokenFile`이 가리키는 파일이 없으면 성공이라 하지 않고 실패로 알린 뒤 지금 설정으로 계속 돕니다.
+- `omp sync --init`이 원본에서 지운 스킬의 `SKILL.md`를 `revisions/`에 남긴 뒤 프로필에서도 지웁니다.
+- `config.json`이 순환·끊긴 링크면 설정 없는 홈이 아니라 설정 오류로 처리합니다.
+- `gc`·`backup`이 손상되거나 읽을 수 없는 `jabbu.db`를 `jabbu.db cannot be opened`로 알리고, 끊기거나 순환하는 `jabbu.db` 링크에서 `gc`가 거짓 성공하지 않습니다.
+- `units render`는 `HOME`이 상대경로면 종료 코드 2로 거부합니다.
+- 설정 경고·리로드 오류·상태와 CLI 진단에 든 키 이름·홈 경로의 제어문자를 이스케이프해 출력 줄이 갈라지거나 위조되지 않습니다.
+
 ## 0.2.50 — 2026-12-23
 
 > ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음. 지운 설정 키 다섯 개는 남아 있어도 경고만 나지만, `taskAutoLand.qa`가 남아 있으면 자동 머지가 꺼집니다. 백업 유닛은 `units render`로 다시 만들어야 바뀝니다.

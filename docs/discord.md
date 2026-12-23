@@ -103,7 +103,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절 토큰 붙여넣고
 ```
 
 - 필수: `ownerUserId`·`botTokenFile`·`applicationId`. ID는 모두 숫자 17~20자리. `botTokenFile`은 `~/.jabbu` 기준 상대경로이고, 파일이 없으면 `secret_missing`, 권한이 0600이 아니면 `secret_permissions`로 기동하지 않습니다.
-- `displayName`(1~32자): 기동 때 봇의 글로벌 표시 이름을 바꿉니다(`PATCH /users/@me`; DM·별명 없는 서버에서 보이고 서버 별명이 우선). 실패해도 경고 로그만 남고 기동합니다.
+- `displayName`(1~32자, 제어문자나 공백뿐인 값은 `config_invalid`): 기동 때 봇의 글로벌 표시 이름을 바꿉니다(`PATCH /users/@me`; DM·별명 없는 서버에서 보이고 서버 별명이 우선). 실패해도 경고 로그만 남고 기동합니다.
 - `guildIds`·`mentionFreeChannels`·`requireMention`·`idleThreadArchive`는 `reload`로 다음 메시지(보관은 다음 점검)부터 반영됩니다.
   - `guildIds`가 비면 봇이 들어간 모든 서버의 글을 받습니다(처리는 오너 글만).
   - 채널 본문의 새 글을 멘션 없이 받으려면 `mentionFreeChannels`에 넣어야 합니다(`requireMention: false`만으로는 안 됨).
@@ -155,7 +155,7 @@ jb apply --detach  # 재시작
 }
 ```
 
-- `userId`는 snowflake(숫자 17~20자리)이며 오너 ID는 안 됩니다. `name`은 1~32자로, 프롬프트에 `이 대화의 피어 봇: 떡 = <@…>` 줄로 들어가 봇이 상대를 멘션합니다.
+- `userId`는 snowflake(숫자 17~20자리)이며 오너 ID는 안 됩니다. `name`은 1~32자(제어문자나 공백뿐인 값은 `config_invalid`)로, 프롬프트에 `이 대화의 피어 봇: 떡 = <@…>` 줄로 들어가 봇이 상대를 멘션합니다.
 - `wakeCommand`(선택)는 쓰지 않으면 잠드는(scale-to-zero) 피어를 멘션으로 깨우는 argv입니다. 예: `"peerBots": [{ "userId": "<상대 봇 사용자 ID>", "name": "떡", "wakeCommand": ["/usr/local/bin/wake-peer"] }]`. 서버의 실시간 글에서 오너·이 봇·등록 피어가 그 피어를 멘션(`<@id>`·`<@!id>`·그 피어의 관리 역할)하면 셸 없이 그 argv를 그대로 실행합니다. 백필·주입·수정 글, DM, `guildIds` 밖 서버, `logChannelId` 채널은 깨우지 않고, 메시지 처리(답·드롭)는 `wakeCommand`가 없을 때와 같습니다. 같은 피어는 마지막 실행 시작 뒤 120초 안에 다시 깨우지 않고, 앞 실행이 끝나지 않았으면 새로 띄우지 않으며, 한 실행은 180초가 지나면 SIGTERM(SIGKILL은 5초 뒤)으로 끝냅니다. env·cwd는 데몬 것을 물려받습니다. 깨어난 피어가 놓친 멘션에 답하려면 그 봇이 채널 기록을 따라잡아야 하고, 그 일은 그 봇 쪽 몫입니다(jabbu는 깨우기만 하고 글을 다시 보내지 않습니다).
 - `channels`라서 바꾸면 재시작(`jb apply --detach`)이 필요합니다.
 
