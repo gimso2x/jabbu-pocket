@@ -270,9 +270,11 @@ export class MonitorScheduler {
 	}
 
 	/** Claims one slot and counts it in the summary; a claim made while held counts as held back, not claimed. */
-	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined) {
-		const claim = this.#deps.store.monitors.claimSlot({ monitorId: monitor.id, slotAt, forceSkipReason: skip });
-		if (claim.status === "skipped_overlap") summary[skip === undefined ? "skippedOverlap" : "skippedFrozen"] += 1;
+	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined, holdOnOverlap = false) {
+		const { monitors } = this.#deps.store;
+		const claim = monitors.claimSlot({ monitorId: monitor.id, slotAt, forceSkipReason: skip, holdOnOverlap });
+		if (claim.status === "held") summary.skippedOverlap += 1;
+		else if (claim.status === "skipped_overlap") summary[skip === undefined ? "skippedOverlap" : "skippedFrozen"] += 1;
 		else if (skip === undefined && claim.status === "admitted") summary.claimed += 1;
 		return claim.status;
 	}
@@ -343,7 +345,9 @@ export class MonitorScheduler {
 		// A freeze lifted while the daemon was down leaves no in-memory hold; the lift stamp is the durable evidence. A
 		// slot due during the freeze came due at the lift, so the catch-up age runs from there (a day at most). A slot
 		// stale from before the freeze was never held by it, so the grace also needs the freeze's start stamp.
-		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
+		// A one-shot held by its own queue has its cursor parked on the slot (below): it waited, so it is never stale.
+		const waited = monitor.cursorAt === slotAt;
+		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !waited && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
 		const liftIsRecent = this.#liftClock.ageMs(unfrozenAt, now) <= CATCHUP_MAX_AGE_MS;
@@ -352,12 +356,20 @@ export class MonitorScheduler {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
 			summary.skippedCatchUp += 1;
 			log.warn("monitor_slots_skipped", { monitor: monitor.id, count: 1, replayed: 0 });
-		} else if (monitor.overlap === "skip" && store.monitors.skipBlocked(monitor.id)) {
-			// Held like the frozen one-shot: claiming would consume the slot as skipped and disabling would lose the only fire.
-			summary.skippedOverlap += 1;
-			return;
-		} else if (this.#claim(monitor, slotAt, summary, skip) === "duplicate")
-			log.info("monitor_at_already_fired", { monitor: monitor.id });
+		} else {
+			const status = this.#claim(monitor, slotAt, summary, skip, true);
+			if (status === "held") {
+				// Held like the frozen one-shot: an owed predecessor (`skip`) or a full backlog (`queue`) would consume the slot as
+				// skipped, and disabling would lose the only fire. An `at` monitor has no other use for its cursor, so parking it
+				// on the slot is the wait's durable evidence: it outlives a restart, and a new time or re-enable resets it.
+				if (!waited) {
+					store.monitors.setCursor(monitor.id, slotAt, monitor.cursorAt);
+					log.info("monitor_at_held_backlog", { monitor: monitor.id });
+				}
+				return;
+			}
+			if (status === "duplicate") log.info("monitor_at_already_fired", { monitor: monitor.id });
+		}
 		// One-shot: done whether it ran or was too late.
 		store.monitors.setEnabled(monitor.id, false);
 	}

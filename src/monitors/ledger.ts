@@ -131,7 +131,8 @@ export interface MonitorEventRow {
 
 export type ClaimResult =
 	| { status: "admitted" | "skipped_overlap"; event: MonitorEventRow; overlapSkipped: boolean }
-	| { status: "duplicate" | "missing" | "disabled" };
+	/** `held`: `holdOnOverlap` left the slot unclaimed. `unroutable`: recorded as a skipped slot, no event. */
+	| { status: "duplicate" | "missing" | "disabled" | "held" | "unroutable" };
 
 /** What became of a manual script check: dropped as `changed`, recorded without an event (`quiet`), or queued. */
 type ManualCheckResult = { status: "changed" } | { status: "quiet" } | { status: "admitted"; event: MonitorEventRow };
@@ -550,11 +551,6 @@ export class MonitorLedger implements MonitorSettlement {
 		const sql = `SELECT COUNT(*) AS n FROM monitor_events WHERE stage = 'dispatched' AND (COALESCE(inbound_id, '') LIKE '%:verbatim') = ?`;
 		return this.#db.query<{ n: number }, [number]>(sql).get(commands ? 1 : 0)?.n ?? 0;
 	}
-	/** Whether a `skip` fire would be skipped by an owed predecessor — the read side of `claimSlot`'s skip rule. */
-	skipBlocked(monitorId: string): boolean {
-		const head = this.#db.query(HEAD_STAGE_SQL).get(monitorId) as { stage: string } | null;
-		return head !== null && (head.stage !== "failed" || this.pendingEventCount(monitorId) >= MONITOR_BACKLOG_MAX);
-	}
 
 	/**
 	 * Claims `(monitorId, slotAt)` exactly once: slot row, event and overlap decision are one transaction (the UNIQUE slot
@@ -569,6 +565,8 @@ export class MonitorLedger implements MonitorSettlement {
 		refresh?: boolean;
 		/** Records the event as skipped with this reason prefix — a fired check that must not wake the agent. */
 		forceSkipReason?: string | undefined;
+		/** Answers `held` and leaves the slot unclaimed where the overlap rule would skip it: a one-shot has no next slot. */
+		holdOnOverlap?: boolean;
 	}): ClaimResult {
 		// Whether the overlap rule itself skipped this claim — set inside the transaction, read by the caller below.
 		let overlapSkip = false;
@@ -587,7 +585,6 @@ export class MonitorLedger implements MonitorSettlement {
 				event_id: number;
 				stage: string;
 			} | null;
-			// The predecessor is the head event `skipBlocked` reads, so its rule is evaluated here, not re-queried.
 			const skipBlocked =
 				predecessor !== null &&
 				(predecessor.stage !== "failed" || this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
@@ -598,6 +595,10 @@ export class MonitorLedger implements MonitorSettlement {
 				(monitor.overlap === "queue" &&
 					input.manual !== true &&
 					this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
+			if (overlapSkip && input.holdOnOverlap === true) {
+				this.#db.query("DELETE FROM monitor_slots WHERE monitor_id = ? AND slot_at = ?").run(monitor.id, input.slotAt);
+				return { status: "held" };
+			}
 			const skip = input.forceSkipReason !== undefined || overlapSkip;
 			const payload =
 				input.forceSkipReason === undefined ? input.payload : `${input.forceSkipReason}\n${input.payload ?? ""}`;

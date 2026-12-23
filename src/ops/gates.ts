@@ -263,13 +263,13 @@ function dailySpend(db: Database, day: string): number {
 	return row?.cost ?? 0;
 }
 
-/** Whether a `skip` fire would be skipped by an owed predecessor — the gate's read-only mirror of `MonitorLedger.skipBlocked`. */
-function monitorSkipBlocked(db: Database, monitorId: string): boolean {
+/** Whether a fire now would be held by the overlap rule — the gate's read-only mirror of `MonitorLedger.claimSlot`: an owed predecessor for `skip`, a full backlog for either. */
+function monitorHeldByOverlap(db: Database, monitor: { id: string; overlap: string }): boolean {
 	if (!hasTable(db, "monitor_events")) return false;
-	const head = db.query(HEAD_STAGE_SQL).get(monitorId) as { stage: string } | null;
+	const head = db.query(HEAD_STAGE_SQL).get(monitor.id) as { stage: string } | null;
 	if (head === null) return false;
-	if (head.stage !== "failed") return true;
-	return ((db.query(PENDING_COUNT_SQL).get(monitorId) as { n: number } | null)?.n ?? 0) >= MONITOR_BACKLOG_MAX;
+	if (monitor.overlap === "skip" && head.stage !== "failed") return true;
+	return ((db.query(PENDING_COUNT_SQL).get(monitor.id) as { n: number } | null)?.n ?? 0) >= MONITOR_BACKLOG_MAX;
 }
 
 /**
@@ -277,7 +277,7 @@ function monitorSkipBlocked(db: Database, monitorId: string): boolean {
  * (the freeze holds every monitor back on purpose; the `frozen` gate reports it) and for a heartbeat without the
  * `draining` field (a daemon older than this gate: ops-check runs the new CLI against it). Unknown without a stamp. A fire the freeze held back
  * counts as due at the unfreeze (`thawedAt`, derived from raw wall `now`), so it only opens if it still has not fired 15 minutes after it.
- * An `at` one-shot held by an owed predecessor (overlap=skip) is waiting on purpose, not stalled, so it never counts.
+ * An `at` one-shot held by its own queue (see `monitorHeldByOverlap`) is waiting on purpose, not stalled, so it never counts.
  * The overdue comparison itself runs on the jump-guarded `windowNow`.
  */
 function monitorsStalled(
@@ -302,8 +302,7 @@ function monitorsStalled(
 		try {
 			const monitor = toMonitor(raw as Parameters<typeof toMonitor>[0]);
 			next = nextFireOf(monitor);
-			// An `at` one-shot held by an owed predecessor (overlap=skip) waits on purpose, not a stall.
-			held = monitor.trigger.kind === "at" && monitor.overlap === "skip" && monitorSkipBlocked(db, monitor.id);
+			held = monitor.trigger.kind === "at" && monitorHeldByOverlap(db, monitor);
 		} catch {
 			overdue++; // an unparseable enabled row can never fire, so it counts as overdue
 			continue;
