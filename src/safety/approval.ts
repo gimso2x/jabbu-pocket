@@ -169,6 +169,8 @@ export interface ApprovalInput {
 	originThreadRef?: string | undefined;
 	/** The card's sections as shown (redacted, cut); the dashboard reads them back. Only filled fields are stored. */
 	detail?: ApprovalDetail | undefined;
+	/** Which card this is, kept next to the sections (`detail_json`): the sweep rewrites the two differently. */
+	kind?: "approval" | "choice" | undefined;
 	/** Card and asking-thread permalinks; absent when the platform has none or the lookup failed. */
 	cardUrl?: string | undefined;
 	originUrl?: string | undefined;
@@ -189,6 +191,8 @@ export interface ExpiredApproval {
 	summary: string;
 	originThreadRef: string | null;
 	mirrorRef: string | null;
+	/** The recorded {@link ApprovalInput.kind}; absent on a row written before it was recorded. */
+	kind?: string | null;
 }
 
 export interface ApprovalStore extends CardAnswerStore {
@@ -268,7 +272,7 @@ function matchesTurnOp(entryOpRef: string | undefined, opRef: string | undefined
 
 /** Choice-card ledger rows expire this long after the card deadline so approval sweepers never race them. */
 const CHOICE_LEDGER_GRACE_MS = 60_000;
-/** First characters of every choice card body (choice.ts): how a ledger row tells a choice card from an approval. */
+/** First characters of every choice card body (choice.ts): how a ledger row without a kind tells a choice card. */
 const CHOICE_HEADS = ["❓", "🔒"];
 /** A free text held for the `input` dialog behind an "Other" row is used within this long, else dropped. */
 const HELD_INPUT_TTL_MS = 60_000;
@@ -533,6 +537,7 @@ export class ApprovalBroker {
 				createdAt: now,
 				expiresAt: now + timeoutMs,
 				detail: sections,
+				kind: "approval",
 				cardUrl,
 				originUrl,
 				...(origin === undefined
@@ -718,6 +723,7 @@ export class ApprovalBroker {
 				summary: cutCodePointSafe(body, SUMMARY_LIMIT),
 				createdAt: now,
 				expiresAt: now + timeoutMs + CHOICE_LEDGER_GRACE_MS,
+				kind: "choice",
 				originKey: origin.originKey,
 				...(origin.threadTs === undefined ? {} : { originThreadRef: `${origin.channel}:${origin.threadTs}` }),
 			});
@@ -1270,9 +1276,9 @@ export class ApprovalBroker {
 		await this.#failedExpiry.retry((ref, message) => editCardRef(portFor, log, ref, message), log);
 		const expired = store.expirePendingApprovals(this.#clock.now(), due);
 		for (const row of expired) {
-			// A choice card's ledger summary is its own body, which always opens with its ❓/🔒 head (`choose`);
-			// an approval's summary is the request text under the separate 🔐 header.
-			const choice = CHOICE_HEADS.some((head) => row.summary.startsWith(head));
+			// An older row has no kind: a choice card's summary is its own body, which always opens with its ❓/🔒 head.
+			const choice =
+				row.kind == null ? CHOICE_HEADS.some((head) => row.summary.startsWith(head)) : row.kind === "choice";
 			const reason = due
 				? choice
 					? "⌛ 시간 초과로 만료됨"
