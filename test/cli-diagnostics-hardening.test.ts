@@ -94,3 +94,18 @@ describe("control characters in values the daemon reports", () => {
 		expect(text).toContain("로그 /x\\u000ay/jabbu.log 1바이트");
 	});
 });
+
+describe("units render with a relative HOME", () => {
+	test("is a usage error", async () => {
+		const run = await runCliCaptured(["units", "render", "--dry-run"], { HOME: "relhome" });
+		expect(run.code).toBe(2);
+		expect(run.stderr).toStartWith("units: HOME ");
+		expect(run.stdout).toBe("");
+	});
+
+	test("an absolute HOME still renders", async () => {
+		const run = await runCliCaptured(["units", "render", "--dry-run"], { HOME: scratch });
+		expect(run.code, run.stderr).toBe(0);
+		expect(run.stdout).toContain(join(scratch, ".bun", "bin"));
+	});
+});
