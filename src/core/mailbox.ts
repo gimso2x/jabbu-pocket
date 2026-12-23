@@ -47,6 +47,7 @@ import { toolActivityText } from "./mailbox-helpers";
 import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
 import { healSessionFileFor, ModelHold, planTurnModelSync, syncOriginSettingsBeforeTurn } from "./mailbox-model-hold";
 import {
+	CUT_TURN_ENDED_TEXT,
 	DIALOG_CANCELLED_LINE,
 	failedNotice,
 	NO_MODEL_NOTICE,
@@ -1875,6 +1876,8 @@ export class OriginMailbox {
 			.filter((waiting) => earlier.has(waiting.row.platformMessageId));
 		// Mark first so a failing command never leaves its text pending; a row another writer took first is not marked twice.
 		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;
+		// Rows already closed on this stop: the start after a restart ended the turn it cut (`recoverDispatched`).
+		const recovered = store.discardedThreadsOfOp(originKey, opRef).length > 0;
 		for (const waiting of cancelled) store.discard(waiting.row.platformMessageId, opRef);
 		let note = cancelled.length === 0 ? "" : ` 대기 ${cancelled.length}개를 취소했습니다.`;
 		const answer = (text: string): void => {
@@ -1884,13 +1887,13 @@ export class OriginMailbox {
 		const driver = this.#driver;
 		if (turn === undefined || driver === undefined) {
 			this.#noteCancelWatermark(row.platformMessageId, opRef);
-			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length });
-			answer(NOTHING_TO_STOP_TEXT);
+			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length, recovered });
+			answer(recovered ? OWNER_STOPPED_TEXT : NOTHING_TO_STOP_TEXT);
 			return;
 		}
 		if (sentAfterStop(turn.rootId)) {
 			log.info("owner_stop_stale", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length });
-			answer(STALE_STOP_TEXT);
+			answer(recovered ? `${CUT_TURN_ENDED_TEXT}${STALE_STOP_TEXT}` : STALE_STOP_TEXT);
 			return;
 		}
 		this.#noteCancelWatermark(row.platformMessageId, opRef);
