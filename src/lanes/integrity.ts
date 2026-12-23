@@ -1,5 +1,5 @@
 import { redactThenClip } from "../redact";
-import { deletedAsDeclared } from "./declared";
+import { namedAsDeleted } from "./declared";
 import { guardCode } from "./guard-code";
 import { type CodeState, codeStateAfter, skippedTest, stubThrow } from "./line-scan";
 import { capRefusals } from "./refusal-cap";
@@ -98,9 +98,13 @@ export function unquoteGitPath(raw: string): string {
  * header block (before its first `@@`, reset by `diff `) and with a `+++ ` after it; in a hunk it is a `-- ` line. A deleted
  * file's `+++` side is /dev/null, so its `---` path names the file.
  */
-function parseDiff(diff: string, oldBlockAt: IntegrityInput["oldBlockAt"]): { added: DiffLine[]; removed: DiffLine[] } {
+function parseDiff(
+	diff: string,
+	oldBlockAt: IntegrityInput["oldBlockAt"],
+): { added: DiffLine[]; removed: DiffLine[]; deletedFiles: Set<string> } {
 	const added: DiffLine[] = [];
 	const removed: DiffLine[] = [];
+	const deletedFiles = new Set<string>();
 	const lines = diff.split("\n");
 	// Removed lines belong to the old path, added ones to the new: a rename to a non-code name keeps its removals judged.
 	let oldFile = "";
@@ -121,6 +125,7 @@ function parseDiff(diff: string, oldBlockAt: IntegrityInput["oldBlockAt"]): { ad
 			const newPath = unquoteGitPath((lines[i + 1] as string).slice(4)).replace(/^[ab]\//, "");
 			oldFile = oldPath === "/dev/null" ? newPath : oldPath;
 			newFile = newPath === "/dev/null" ? oldPath : newPath;
+			if (newPath === "/dev/null") deletedFiles.add(oldPath);
 			i += 1;
 			continue;
 		}
@@ -146,7 +151,7 @@ function parseDiff(diff: string, oldBlockAt: IntegrityInput["oldBlockAt"]): { ad
 			old = scanLine(line.slice(1), old, JS_EXT.test(oldFile)).next;
 		}
 	}
-	return { added, removed };
+	return { added, removed, deletedFiles };
 }
 
 const isBlank = (ch: string | undefined): boolean => ch === undefined || /\s/.test(ch);
@@ -261,7 +266,7 @@ function refusal(
  */
 export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[] {
 	const refusals: IntegrityRefusal[] = [];
-	const { added, removed } = parseDiff(input.diff, input.oldBlockAt);
+	const { added, removed, deletedFiles } = parseDiff(input.diff, input.oldBlockAt);
 
 	let blockKey = "";
 	let state: CodeState = "code";
@@ -341,7 +346,7 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	const removedExport = removed.find((line) => {
 		if (!EXPORT_EXT.test(line.file) || TEST_PATH.test(line.file)) return false;
 		const name = EXPORT_DECLARATION.exec(line.text)?.[1];
-		if (name === undefined || deletedAsDeclared(declared, input.diff, line.file)) return false;
+		if (name === undefined || (deletedFiles.has(line.file) && namedAsDeleted(declared, line.file))) return false;
 		const named = new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
 		return !addedExports.has(name) && !named.test(declared);
 	});

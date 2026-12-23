@@ -166,6 +166,32 @@ describe("block comments and template strings exclude each other", () => {
 	});
 });
 
+describe("a declared deletion of a file with an unusual path", () => {
+	const text = "export const gone = 1;\n";
+
+	test("the paths git ends with a tab or puts in quotes are recognised", async () => {
+		for (const [name, path] of [
+			["space", "src/my file.ts"],
+			["quote", 'src/my"file.ts'],
+			["hangul", "src/한글 파일.ts"],
+			["plain", "src/plain.ts"],
+		] as const) {
+			const { diff } = await commitDiff(name, { [path]: text }, { [path]: undefined });
+			expect({ path, out: judge(diff, `${path} 파일을 삭제했다`) }).toEqual({ path, out: [] });
+			expect({ path, out: judge(diff, "done", `- delete ${path}`) }).toEqual({ path, out: [] });
+			expect({ path, out: judge(diff) }).toEqual({ path, out: [REMOVED] });
+			expect({ path, out: judge(diff, `${path}는 삭제하지 않는다`) }).toEqual({ path, out: [REMOVED] });
+		}
+	});
+
+	test("a file that is only edited, or whose text looks like a deletion header, is not a deleted file", () => {
+		const said = "src/a.ts의 옛 코드를 삭제했다";
+		expect(judge(diffOf("src/a.ts", "-export const gone = 1;"), said)).toEqual([REMOVED]);
+		const forged = ["--- a/src/a.ts", "+++ /dev/null", "-export const gone = 1;"];
+		expect(judge(diffOf("src/a.ts", ...forged), said)).toEqual([REMOVED]);
+	});
+});
+
 test("a secret in a title is masked before the lane name is made from it", () => {
 	const { title } = normalizeLaneTitle("배포 키 xoxb-TEST-0 교체");
 	expect(slugify(title)).toBe("배포-키-redacted-교체");
