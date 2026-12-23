@@ -51,8 +51,9 @@ export const DRAIN_CONTROL_NOTICE_KEY = "control:";
 export const DRAIN_DEFERRED_COMMAND_TEXT = "재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.";
 
 /**
- * Gates that close because their evidence window elapsed (`turns_failing` 1h, `monitors_failed` 24h, `cost_cap` the
- * calendar day), not because the problem was fixed: the bot may still be broken, so their close is bookkeeping
- * only — never a recovery DM. The incident row is still resolved like any other gate's, so a recurrence alerts again.
+ * Gates that close because their evidence window elapsed (`turns_failing` 1h, `monitors_failed` 24h,
+ * `discord_channels_unreadable` the 24h quarantine, `cost_cap` the calendar day), not necessarily because the problem
+ * was fixed: the bot may still be broken, so their close is bookkeeping only — never a recovery DM.
+ * The incident row is still resolved like any other gate's, so a recurrence alerts again.
  */
-export const WINDOW_GATES = new Set(["turns_failing", "monitors_failed", "cost_cap"]);
+export const WINDOW_GATES = new Set(["turns_failing", "monitors_failed", "discord_channels_unreadable", "cost_cap"]);
