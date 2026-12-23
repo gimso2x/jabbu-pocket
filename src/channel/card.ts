@@ -2,7 +2,7 @@
 import type { CardChild, CardElement } from "chat";
 import { isRecord } from "../omp/type-guards";
 import { graphIssues, loadJsonRender, repeatIssues, reservedIds } from "./card-graph";
-import { type FenceMark, fenceCloses, fenceOpen } from "./fence";
+import { type FenceMark, fenceCloses, fenceOpen, fenceScanner } from "./fence";
 import { type ColumnAlign, displayWidth } from "./text";
 
 export type { CardElement } from "chat";
@@ -61,20 +61,13 @@ function blockEnds(lines: readonly string[]): { closes: Map<number, number>; nex
 
 /** Cuts `body` at ` ```card ` and ` ```copy ` fences (joining segments with "\n" preserves `body` byte for byte). */
 export function splitCards(body: string): CardSegment[] {
-	const lines = body.split("\n");
+	const { lines, blockAt } = fenceScanner(body);
 	const segments: CardSegment[] = [];
 	let text: string[] = [];
-	/** Open fence mark (undefined = none): only same char of at least `len` closes it. */
-	let fence: FenceMark | undefined;
 	let cards = 0;
 	const { closes, nextOpener } = blockEnds(lines);
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
-		if (fence !== undefined) {
-			text.push(line);
-			if (fenceCloses(line, fence)) fence = undefined;
-			continue;
-		}
 		const opens = BLOCK_OPENER.exec(line)?.[1];
 		if (opens !== undefined && (opens === "copy" || cards < MAX_CARDS)) {
 			const close = closes.get(i);
@@ -100,8 +93,9 @@ export function splitCards(body: string): CardSegment[] {
 				continue;
 			}
 		}
-		fence = fenceOpen(line);
-		text.push(line);
+		const last = blockAt(i)?.lastLine ?? i;
+		text.push(...lines.slice(i, last + 1));
+		i = last;
 	}
 	if (text.length > 0) segments.push({ kind: "text", text: text.join("\n") });
 	return segments;

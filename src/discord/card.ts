@@ -2,7 +2,7 @@
 // become one embed, cut to Discord's embed limits instead of being refused.
 import type { CardChild } from "chat";
 import { type CardElement, type CardTone, chartToAscii, toneColorInt } from "../channel/card";
-import { type FenceMark, fenceCloses, fenceOpen } from "../channel/fence";
+import { type FenceBlock, fenceScanner, inFence } from "../channel/fence";
 import { cutCodePointSafe, cutMarked } from "../channel/text";
 import { formatStackedTable } from "./table";
 
@@ -34,16 +34,6 @@ export interface DiscordEmbed {
 /** A field name or value Discord requires non-empty: a zero-width space stands in. */
 const EMPTY = "\u200b";
 
-/** The fence still open at the end of `part` (`undefined` when none), by the line-head rule of `fenceOpen`. */
-function openFence(part: string): FenceMark | undefined {
-	let open: FenceMark | undefined;
-	for (const line of part.split("\n")) {
-		if (open === undefined) open = fenceOpen(line);
-		else if (fenceCloses(line, open)) open = undefined;
-	}
-	return open;
-}
-
 /**
  * `text` cut to `limit`; a code fence the cut leaves open is closed inside the limit with a fence as long as its own.
  * When the closing fence would leave no body (a backtick run as long as the limit), the text is cut plainly instead
@@ -54,14 +44,16 @@ function cutFenced(text: string, limit: number, marker = ""): string {
 	if (text.length <= limit) return text;
 	const budget = limit - marker.length;
 	const cut = cutCodePointSafe(text, budget);
-	let open = openFence(cut);
+	const blocks = fenceScanner(text).blocks();
+	const openAt = (pos: number): FenceBlock | undefined => blocks.find((block) => inFence(block, pos));
+	let open = openAt(cut.length);
 	if (open === undefined) return `${cut}${marker}`;
 	let room = open.len + 1;
 	for (;;) {
 		if (budget - room <= 3) return `${cut}${marker}`;
 		const shorter = cutCodePointSafe(text, budget - room);
 		if (shorter.trim() === "") return `${cut}${marker}`;
-		open = openFence(shorter);
+		open = openAt(shorter.length);
 		if (open === undefined) return `${shorter}${marker}`;
 		if (open.len + 1 <= room) return `${shorter}${marker}\n${open.char.repeat(open.len)}`;
 		room = open.len + 1;

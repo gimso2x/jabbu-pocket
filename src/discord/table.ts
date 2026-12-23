@@ -1,5 +1,5 @@
 // Converts GFM Markdown tables for Discord mobile into stacked Markdown records instead of wide monospace blocks.
-import { type FenceMark, fenceCloses, fenceOpen } from "../channel/fence";
+import { fenceScanner } from "../channel/fence";
 import { tableEndAt } from "../channel/text";
 import { splitRowCells } from "../channel/text-row";
 import { clampFenceRuns } from "./code-spans";
@@ -64,22 +64,23 @@ export function formatStackedTable(headers: readonly string[], rows: readonly (r
 
 /** Converts GFM tables outside code fences into stacked Markdown blocks and tracks each converted `[start, end]` span. */
 export function renderStackedTables(text: string): { text: string; spans: Array<[number, number]> } {
-	const lines = text.split("\n");
+	const { lines, blockAt } = fenceScanner(text);
 	const out: string[] = [];
 	const spans: Array<[number, number]> = [];
 	let offset = 0;
-	let fence: FenceMark | undefined;
 	const push = (line: string): void => {
 		out.push(line);
 		offset += line.length + 1;
 	};
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
-		if (fence === undefined) fence = fenceOpen(line);
-		else if (fenceCloses(line, fence)) fence = undefined;
-		const end = fence !== undefined ? undefined : tableEndAt(lines, i);
+		const block = blockAt(i);
+		// A run inside a header cell is that cell's text, not the start of a code block.
+		const end = block?.leads ? undefined : tableEndAt(lines, i);
 		if (end === undefined) {
-			push(line);
+			const last = block?.lastLine ?? i;
+			for (; i < last; i++) push(lines[i] ?? "");
+			push(lines[i] ?? "");
 			continue;
 		}
 		const headers = splitRowCells(line);

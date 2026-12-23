@@ -462,23 +462,13 @@ describe("chunkText limits (qa-q #3, #4)", () => {
 });
 
 describe("chunkText reopened fence (qa-z #81)", () => {
-	// What a line-based reader (Slack, CommonMark) sees: whether a chunk ends inside a fence.
-	const endsOpen = (chunk: string): boolean => {
-		let open = 0;
-		for (const line of chunk.split("\n")) {
-			if (open === 0) open = /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1]?.length ?? 0;
-			else if ((/^ {0,3}(`+)[ \t]*\r?$/.exec(line)?.[1]?.length ?? 0) >= open) open = 0;
-		}
-		return open > 0;
-	};
-
-	test("a ``` inside a reopened chunk does not close its fence, so the chunk's closing fence is added", () => {
+	test("every chunk of a text with ``` runs in mid-line has an even number of them, as Discord pairs them", () => {
 		const text = "q ``` r \nq ``` r \nword word aword aq ``` r \nq ``` r aa";
 		const chunks = chunkText(text, 34);
 		expect(chunks.length).toBeGreaterThan(2);
 		const reopened = chunks.filter((chunk) => chunk.startsWith("```\n"));
 		expect(reopened.length).toBeGreaterThan(0);
-		for (const chunk of reopened) expect(endsOpen(chunk)).toBe(false);
+		for (const chunk of chunks) expect((chunk.match(/```/g) ?? []).length % 2).toBe(0);
 	});
 });
 
