@@ -486,8 +486,9 @@ export class MonitorLedger implements MonitorSettlement {
 				"UPDATE monitors SET name = ?, trigger_json = ?, instruction = ?, overlap = ?, enabled = ?, channel = ?, copy_channel = ?, model = ?, thinking = ?, deliver = ?, procedure_files = ?, refresh_button = ?, cursor_at = ?, last_script_state = ?, last_output_hash = ?, updated_at = ? WHERE id = ?",
 			)
 			.run(...specColumns(spec, triggerJson), cursor, scriptState, outputHash, now, id);
-		// Open incidents and check error streak end when a monitor is disabled or its trigger changes.
-		if (!spec.enabled || triggerJson !== JSON.stringify(current.trigger)) this.#closeIncidents(id);
+		// Open incidents and check error streak end when a monitor is turned off or on or its trigger changes: a turn that
+		// failed while the monitor was off must not silence the first failure after it is back on.
+		if (!spec.enabled || !current.enabled || triggerJson !== JSON.stringify(current.trigger)) this.#closeIncidents(id);
 		if (!spec.enabled) {
 			// Fires already queued for an owner-disabled monitor must not run later (one-shot disables go through setEnabled).
 			const queued = this.#db
@@ -519,8 +520,8 @@ export class MonitorLedger implements MonitorSettlement {
 		this.#db
 			.query("UPDATE monitors SET enabled = ?, updated_at = ? WHERE id = ?")
 			.run(enabled ? 1 : 0, this.#clock.now(), id);
-		// Like `updateMonitor`: disabling closes the monitor's open incidents.
-		if (!enabled) this.#closeIncidents(id);
+		// Like `updateMonitor`: turning a monitor off or on closes its open incidents.
+		this.#closeIncidents(id);
 	}
 
 	#closeIncidents(id: string): void {
