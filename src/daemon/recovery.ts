@@ -1,14 +1,15 @@
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { INTERRUPTED_NOTICE } from "../channel/failure-notice";
 import type { DriverFactory } from "../core/mailbox";
 import { settleBootSendingRows } from "../core/mailbox-boot-proof";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { sentAfterOf } from "../core/mailbox-stop";
-import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
+import { AUTO_FOLLOWUP_PREFIX, sessionToResume } from "../core/mailbox-types";
 import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { markRestartCheck } from "../core/restart-check";
-import { readSessionEntriesSince } from "../core/tool-free-recovery";
+import { hasToolBlock, readSessionEntriesSince } from "../core/tool-free-recovery";
 import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, parseCommand, promptTextOf } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { isClosedLaneQuestion } from "../lanes/trigger";
@@ -25,7 +26,7 @@ import {
 	unansweredToolCalls,
 } from "../ops/recovery-restart-cut";
 import type { Store } from "../store/db";
-import type { InboundRow } from "../store/db-rows";
+import type { InboundRow, OriginRow } from "../store/db-rows";
 import { indexLockOf } from "./index-lock";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
 
@@ -84,6 +85,37 @@ function heldCancelOf(store: Store, lead: InboundRow): { kind: "stop" | "new"; o
 		return { kind, opRef: `${kind}:${row.platformMessageId}` };
 	}
 	return undefined;
+}
+
+/** Files in a session dir that show an agy conversation ran there, whose tool calls no session file of ours holds. */
+const AGY_RECORDS = ["agy-conversation.json", "omp-fallback"];
+
+const isToolEntry = (entry: OmpEntry): boolean =>
+	entry.type === "message" && (entry.message?.role === "toolResult" || hasToolBlock(entry.message?.content));
+
+/**
+ * Whether a cut monitor turn may have run a tool, so that its event must not run again: the record shows a call, or
+ * there is a record that cannot be judged. No record at all means the turn never got to run.
+ * A null `cursor` is a session that was empty when the turn started: the whole file is this turn's.
+ */
+function monitorToolsMayHaveRun(
+	origin: OriginRow | undefined,
+	cursor: string | null | undefined,
+	turnEntries: readonly OmpEntry[] | undefined,
+	unreadable: boolean,
+): boolean {
+	if (turnEntries?.some(isToolEntry)) return true;
+	if (origin === undefined) return false;
+	try {
+		const file = sessionToResume(origin);
+		if (file === undefined || !existsSync(file))
+			return AGY_RECORDS.some((name) => existsSync(join(origin.sessionDir, name)));
+		if (unreadable) return true;
+		const entries = cursor ? turnEntries : readSessionEntriesSince(file);
+		return entries === undefined || entries.some(isToolEntry);
+	} catch {
+		return true;
+	}
 }
 
 /** Startup rule (2): settle dead-process `sending`/`dispatched` rows and resume cut turns without resending prompts. */
@@ -209,6 +241,11 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				// Also when its session could not be read; not while another omp holds it, where the turn may still be running.
 				const cancel = parts === undefined && !held && markable ? heldCancelOf(store, lead) : undefined;
 				const failed = { originKey, opRef, threadRef: lead.threadRef }; // closed as failed: the dialog line, its notice below
+				// A monitor event is retried on failure, which must not repeat what the cut turn's tools already did.
+				const toolsRan = (): { toolsMayHaveRun?: true } =>
+					monitor && monitorToolsMayHaveRun(origin, cursor, turnEntries, openError !== undefined || held)
+						? { toolsMayHaveRun: true }
+						: {};
 				if (cancel !== undefined) {
 					// The owner already ended this turn: no notice of ours, the command answers for it when the origin drains.
 					if (cancel.kind === "stop") markRestartCheck(store, originKey, opRef); // the session goes on, its last call may be half done
@@ -234,12 +271,12 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				} else if (parts === undefined && !cursorRead) {
 					// Fate unknowable: no session view and no filed answer, so neither resume nor assert interrupted.
 					if (markable) markRestartCheck(store, originKey, opRef); // before the close: a crash in between re-marks
-					store.recordTurnFailure({ ...failed, notice: UNKNOWN_NOTICE }, unknownReason);
+					store.recordTurnFailure({ ...failed, ...toolsRan(), notice: UNKNOWN_NOTICE }, unknownReason);
 					result.unknown = (result.unknown ?? 0) + 1;
 					log.info("recovery_unknown", { origin: originKey, id: lead.platformMessageId, opRef, reason: unknownReason });
 				} else if (parts === undefined) {
 					if (markable) markRestartCheck(store, originKey, opRef);
-					store.recordTurnFailure({ ...failed, notice: INTERRUPTED_NOTICE }, "interrupted");
+					store.recordTurnFailure({ ...failed, ...toolsRan(), notice: INTERRUPTED_NOTICE }, "interrupted");
 					result.interrupted += 1;
 					log.info("recovery_interrupted", { origin: originKey, id: lead.platformMessageId, opRef });
 				} else {
