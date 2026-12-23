@@ -60,18 +60,30 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 export function rotationContextBlock(store: Store, originKey: string, current: InboundRow): string | null {
 	const threadRef = threadRefOfOrigin(originKey);
 	const lines = threadRef === undefined ? [] : threadHeadLines(store, threadRef, originKey, current);
-	// A resumed session's own Q/A were recorded under the epoch its file belongs to (`e<N>`), not the current one:
-	// include both epochs, oldest first overall, so a rotation shortly after `/resume-jabbu` still re-feeds them.
-	const resumed = /\/e(\d+)\/[^/]+$/.exec(store.getOrigin(originKey)?.sessionFile ?? "")?.[1];
-	const epochs = [...new Set([current.epoch, ...(resumed === undefined ? [] : [Number(resumed)])])];
-	const exchanges = epochs.flatMap((epoch) => store.listOriginExchanges(originKey, epoch, MAX_ROTATION_EXCHANGES));
-	exchanges.sort((a, b) => a.answeredAt - b.answeredAt);
-	for (const exchange of exchanges.slice(-MAX_ROTATION_EXCHANGES)) {
+	const sessionFile = store.getOrigin(originKey)?.sessionFile;
+	for (const exchange of sessionExchanges(store, originKey, current.epoch, sessionFile)) {
 		lines.push(`${THREAD_QUESTION_LINE}(${iso(exchange.askedAt)}): ${washedPreview(exchange.question)}`);
 		lines.push(`${OWN_ANSWER_LINE}(${iso(exchange.answeredAt)}): ${washedPreview(exchange.answer)}`);
 	}
 	if (lines.length === 0) return null;
 	return [ROTATION_CONTEXT_HEADER, ...lines].join("\n");
+}
+
+/**
+ * The latest questions and answers of the session being left, oldest first: those of `epoch` plus those of the epoch
+ * `sessionFile` belongs to (`e<N>`), where a resumed session's own exchanges were recorded.
+ */
+export function sessionExchanges(
+	store: Store,
+	originKey: string,
+	epoch: number,
+	sessionFile: string | null | undefined,
+): ReturnType<Store["listOriginExchanges"]> {
+	const resumed = /\/e(\d+)\/[^/]+$/.exec(sessionFile ?? "")?.[1];
+	const epochs = [...new Set([epoch, ...(resumed === undefined ? [] : [Number(resumed)])])];
+	const exchanges = epochs.flatMap((of) => store.listOriginExchanges(originKey, of, MAX_ROTATION_EXCHANGES));
+	exchanges.sort((a, b) => a.answeredAt - b.answeredAt);
+	return exchanges.slice(-MAX_ROTATION_EXCHANGES);
 }
 
 /** The thread root (unless it is `current`) and the answers other origins posted into the thread. */
@@ -85,13 +97,16 @@ export function threadHeadLines(store: Store, threadRef: string, originKey: stri
 	return lines;
 }
 
-/** A quoted message as one short context line; `washedPreview` is the same, with past attachment handles washed out. */
+/**
+ * A quoted message as one short context line; `washedPreview` is the same, with secrets masked again (a value may have
+ * been indexed after the text was stored) and past attachment handles washed out, both before the cut.
+ */
 function previewLine(text: string, max = THREAD_ANSWER_PREVIEW_CHARS): string {
 	return truncateUtf8(text, max).replace(/\s+/g, " ").trim();
 }
 
 function washedPreview(text: string, max = THREAD_ANSWER_PREVIEW_CHARS): string {
-	return previewLine(redactHistoricalAttachments(text), max);
+	return previewLine(redactHistoricalAttachments(redact(text)), max);
 }
 
 /** One message of a thread as the mailbox reads it (`MailboxDeps.threadSource`). */
@@ -162,7 +177,7 @@ export function peerThreadContextBlock(
 /** Context line of an owner reply's thread whose root is this bot's own post; starts with `THREAD_ANSWER_LINE` so it is scanned. */
 export function ownerThreadRootBlock(root: ThreadMessage, threadRef: string): string {
 	const ms = root.at ?? Number(root.ts) * 1000;
-	const preview = washedPreview(redact(root.text), MAX_THREAD_ROOT_CHARS);
+	const preview = washedPreview(root.text, MAX_THREAD_ROOT_CHARS);
 	const when = Number.isFinite(ms) ? new Date(ms).toISOString() : root.ts;
 	return `${THREAD_CONTEXT_HEADER}\n스레드 ${threadRef} — 이 스레드를 연 것은 이 봇의 글이다:\n${THREAD_ANSWER_LINE}(시작 글, ${when}): ${preview}`;
 }

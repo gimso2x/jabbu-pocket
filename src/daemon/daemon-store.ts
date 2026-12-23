@@ -64,10 +64,10 @@ export class DaemonStore extends Store {
 
 	override recordAnswer(...args: Parameters<Store["recordAnswer"]>): DeliveryRow[] {
 		const rows = super.recordAnswer(...args);
-		// A completed real turn ends the origin's failure run, its open stall incident and any open provider:limit incident (chat commands and monitor events are not turn successes).
+		this.resolveStallIncident(args[0].opRef);
+		// A completed real turn ends the origin's failure run and any open provider:limit incident (chat commands and monitor events are not turn successes).
 		if (!COMMAND_OP_REF.test(args[0].opRef) && !args[0].originKey.startsWith(MONITOR_ORIGIN_PREFIX)) {
 			this.resolveAlertIncidents(`turns:${args[0].originKey}`);
-			this.resolveAlertIncidents(`stall:${args[0].opRef}`);
 			this.resolveAlertIncidents("provider:limit");
 		}
 		this.crash("after_answered");
@@ -97,7 +97,26 @@ export class DaemonStore extends Store {
 
 	override recordTurnFailure(...args: Parameters<Store["recordTurnFailure"]>): DeliveryRow | undefined {
 		const row = super.recordTurnFailure(...args);
+		this.resolveStallIncident(args[0].opRef);
 		if (row) this.nudge();
 		return row;
+	}
+
+	/** `!stop`, `/new` and the like close a running turn by discarding its rows: the last one ends it. */
+	override discard(...args: Parameters<Store["discard"]>): InboundRow {
+		const before = this.getInbound(args[0]);
+		const row = super.discard(...args);
+		if (
+			before?.state === "dispatched" &&
+			before.opRef !== null &&
+			!this.listInbound({ originKey: before.originKey, state: "dispatched" }).some((r) => r.opRef === before.opRef)
+		)
+			this.resolveStallIncident(before.opRef);
+		return row;
+	}
+
+	/** The turn of `opRef` is over, however it ended (a chat command is not a turn). */
+	private resolveStallIncident(opRef: string): void {
+		if (!COMMAND_OP_REF.test(opRef)) this.resolveAlertIncidents(`stall:${opRef}`);
 	}
 }
