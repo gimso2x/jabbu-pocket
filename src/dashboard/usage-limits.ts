@@ -4,6 +4,7 @@ import type { Section } from "../ops/section";
 import { cleanError, sectionCache } from "../ops/section-cache";
 import { collectAgyAccounts, parseAgy, runBounded, type UsageAccount, type UsageRow } from "../ops/usage-limits-agy";
 import { redact } from "../redact";
+import { maskText } from "./trace-transcript";
 import { parseOmp } from "./usage-limits-omp";
 
 export { parseAgy, parseOmp, type UsageAccount, type UsageRow };
@@ -61,12 +62,13 @@ async function readAgySource(config: UsageLimitsConfig, run: ProcessRunner): Pro
 			allowStaleOnFailure: true,
 		});
 		if (multi !== undefined) {
-			const primary = multi.accounts.find((entry) => entry.active) ?? multi.accounts[0];
+			const accounts = multi.accounts.map((entry) => (entry.ok ? entry : { ...entry, error: maskText(entry.error) }));
+			const primary = accounts.find((entry) => entry.active) ?? accounts[0];
 			const account = multi.account ?? primary?.name;
 			const base = {
 				name: "Antigravity",
 				...(account === undefined ? {} : { account }),
-				accounts: multi.accounts,
+				accounts,
 				...(multi.stale === true ? { stale: true as const } : {}),
 			};
 			if (primary === undefined || !primary.ok)
@@ -112,7 +114,7 @@ const displayName = (provider: string): string => PROVIDER_NAMES[provider] ?? pr
 
 async function readSource(kind: Kind, argv: string[], run: ProcessRunner): Promise<UsageSource> {
 	const name = kind === "agy" ? "Antigravity" : displayName(providerOf(argv));
-	const failed = (error: string): UsageSource => ({ name, ok: false, error: cleanError(error) });
+	const failed = (error: string): UsageSource => ({ name, ok: false, error: cleanError(maskText(error)) });
 	let out: Awaited<ReturnType<ProcessRunner>>;
 	try {
 		out = await run(argv, { timeoutMs: COMMAND_TIMEOUT_MS, stdoutCap: STDOUT_CAP });

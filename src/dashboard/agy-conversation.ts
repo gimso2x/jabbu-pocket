@@ -86,7 +86,22 @@ export function resolvePeerOrigin(
 	return { homeDir, originKey };
 }
 
-/** Reads `live` view from the own or peer daemon socket; returns `null` for an unknown peer prefix. */
+/** The dashboard's copy of a live view: personal data masked too (chat reads the same view without it). */
+const maskLive = (view: LiveView): LiveView => ({
+	...view,
+	text: maskPersonal(view.text),
+	thinking: maskPersonal(view.thinking),
+	toolCalls: view.toolCalls.map((call) => ({ ...call, summary: maskPersonal(call.summary) })),
+	running: view.running.map((tool) => ({
+		...tool,
+		summary: maskPersonal(tool.summary),
+		outputTail: maskPersonal(tool.outputTail),
+	})),
+	done: view.done.map((tool) => ({ ...tool, summary: maskPersonal(tool.summary) })),
+	...(view.retry === undefined ? {} : { retry: { ...view.retry, error: maskPersonal(view.retry.error) } }),
+});
+
+/** Reads `live` view from the own or peer daemon socket; returns `null` for a peer {@link resolvePeerOrigin} refuses. */
 export async function readThreadLive(
 	homeDir: string,
 	originKey: string,
@@ -95,7 +110,7 @@ export async function readThreadLive(
 ): Promise<LiveView | null> {
 	const target = resolvePeerOrigin(homeDir, originKey, peers);
 	if (target === undefined) return null;
-	return gatedLive(target.homeDir, target.originKey, async () => {
+	const view = await gatedLive(target.homeDir, target.originKey, async () => {
 		let answer: unknown;
 		try {
 			answer = await ask(join(target.homeDir, "jabbu.sock"), { op: "live", origin: target.originKey }, 800);
@@ -114,6 +129,7 @@ export async function readThreadLive(
 		};
 		return outcome;
 	});
+	return view === null ? null : maskLive(view);
 }
 
 /** Opens the own or peer `jabbu.db` read-only and returns `{ homeDir, sessionDir, sessionFile }` for `originKey`. */
