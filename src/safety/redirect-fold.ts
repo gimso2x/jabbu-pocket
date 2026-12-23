@@ -13,7 +13,7 @@ import { type Edit, edited, type Spelling } from "./shell-spelling";
  * down`, `gh pr merge`, `rm -rf`, `dd … of=`, `find … -delete`), and `shred`, the `find -exec` verb the tree-delete
  * rule matches by name.
  */
-const HEAD_COMMAND = /\b(?:git|systemctl|docker|podman|gh|pm2|rm|dd|find|shred)(?=[\s<>]|&>)/gi;
+const HEAD_COMMAND = /\b(?:git|systemctl|(?:docker|podman)(?:-compose)?|gh|pm2|rm|dd|find|shred)(?=[\s<>]|&>)/gi;
 /** One redirection word, with or without the blank before it: `2>&1`, `2>/dev/null`, `>file`, `>>file`, `&>file`, `<in`, an attached quoted target (`2>"my file"`), or the bare operator (target is the next word). */
 const REDIRECT =
 	/\s*((?:\d*|&)(?:>>?|<)(?:&\d*-?)?(?:[^\s;&|`'"<>()]*|(?:"[^"]*"|'[^']*'|\$'[^']*')))(?=[\s;&|`)]|$|[<>](?=\/))/y;

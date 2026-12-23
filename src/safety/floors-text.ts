@@ -134,21 +134,26 @@ const COPY_BLOCK_LINE = koBoth(
 );
 
 /**
- * Layout for a human reader on a phone: short lines, bold only on section heads, long material as a file (a workspace
- * file named by path when the session has no host tools). Discord draws a line-leading `-# ` as small subtext, which
- * takes the evidence.
+ * Layout for a human reader on a phone: short lines, bold only on section heads, long material as a file (uploaded
+ * with the `cli` command when the session has no host tools; summarised when it has neither). Discord draws a
+ * line-leading `-# ` as small subtext, which takes the evidence.
  */
-const readabilityLine = (hostTools: boolean): Bilingual =>
+const readabilityLine = (hostTools: boolean, cli: string | undefined): Bilingual =>
 	koBoth(
-		`- 휴대폰에서 훑어 읽게 쓴다: 항목은 한 줄에 하나, 문단은 3줄 이내, 굵은 라벨은 섹션 머리에만. ${hostTools ? "15줄 넘는 분석·긴 표는 파일로 올리고 본문엔 결론·핵심만." : "15줄 넘는 분석·긴 표는 `jabbu-pocket upload`로 올려 링크와 결론만."} 경로·커밋·명령 출력 근거는 그 항목 아래 \`-# \`로 내린다.`,
-		`Write for a phone skim: one point per line, short paragraphs, bold only on section heads, ${hostTools ? "long analysis as an uploaded file," : "long analysis as a workspace file uploaded via `jabbu-pocket upload` with its Discord link,"} decisions asked as below. Put evidence (paths, commits, receipts, command output) on its own line under the point, starting with \`-# \` (Discord subtext).`,
+		`- 휴대폰에서 훑어 읽게 쓴다: 항목은 한 줄에 하나, 문단은 3줄 이내, 굵은 라벨은 섹션 머리에만. ${hostTools ? "15줄 넘는 분석·긴 표는 파일로 올리고 본문엔 결론·핵심만." : cli === undefined ? "15줄 넘는 분석·긴 표는 결론·핵심만 요약한다." : `15줄 넘는 분석·긴 표는 \`${cli} upload\`로 올려 링크와 결론만.`} 경로·커밋·명령 출력 근거는 그 항목 아래 \`-# \`로 내린다.`,
+		`Write for a phone skim: one point per line, short paragraphs, bold only on section heads, ${hostTools ? "long analysis as an uploaded file," : cli === undefined ? "long analysis summarised to its conclusions," : `long analysis as a workspace file uploaded via \`${cli} upload\` with its Discord link,`} decisions asked as below. Put evidence (paths, commits, receipts, command output) on its own line under the point, starting with \`-# \` (Discord subtext).`,
 	);
 
 /**
  * Answer-format discipline for chat sessions (owner DM, channels, threads). Monitor sessions must keep machine-parsed answers (`NO_REPORT` / `[SILENT]` are matched on the exact
  * first/last line) and lane sessions report their own way, so those origins never see this section.
  */
-export const formatSection = (askable: boolean, hostTools: boolean, language: PromptLanguage): string =>
+export const formatSection = (
+	askable: boolean,
+	hostTools: boolean,
+	language: PromptLanguage,
+	cli: string | undefined,
+): string =>
 	[
 		heading("## ", "답변 형식", "Answer format"),
 		koBoth(
@@ -163,7 +168,7 @@ export const formatSection = (askable: boolean, hostTools: boolean, language: Pr
 			"- 확인했다고 주장할 때는 실행한 명령과 결과를 붙이고, 확인하지 못한 것은 따로 적는다.",
 			"A verification claim shows the command and its output; say plainly what is unverified.",
 		),
-		readabilityLine(hostTools),
+		readabilityLine(hostTools, cli),
 		COPY_BLOCK_LINE,
 		askable ? ASK_DECISION_LINE : CARD_DECISION_LINE,
 		CARD_LINE,
@@ -194,11 +199,20 @@ export const SUBAGENT_ACTION_FLOOR = bi(
 	"- Never push, merge, deploy, restart services or the daemon, delete data, or spend (payments, subscriptions, paid calls) the owner did not ask for: leave it undone, note it among what is left, and let the owner and jabbu land it.",
 );
 
-/** The host tools section of a session whose driver gives the model none (agy). */
-export const NO_HOST_TOOLS_LINE = bi(
-	"- 이 세션에는 호스트 도구(파일 업로드·승인 카드·모니터·위임·레인 도구)가 없다. 파일을 보여야 하면 `jabbu-pocket upload --origin <origin> --path <파일>`로 올려 디스코드 링크를 주거나(불가하면 본문에 요약) 절대 `file://` 링크는 쓰지 않는다.",
-	"This session has no jabbu host tools (file upload, approval card, monitors, dispatch, lanes); to share a file upload it with `jabbu-pocket upload --origin <origin> --path <file>` and share its Discord link (never `file://` links).",
-);
+/**
+ * The host tools section of a session whose driver gives the model none: `cli` is the command it uploads with (agy);
+ * undefined for a headless child, which has no conversation to upload into.
+ */
+export const noHostToolsLine = (cli: string | undefined): Bilingual =>
+	cli === undefined
+		? bi(
+				"- 이 세션에는 호스트 도구(파일 전송·승인 카드·모니터·위임·레인 도구)가 없다. 보여 줄 파일 내용은 답에 요약하고 `file://` 링크는 쓰지 않는다.",
+				"This session has no jabbu host tools (file sending, approval card, monitors, dispatch, lanes); summarise what a file holds in your answer (never `file://` links).",
+			)
+		: bi(
+				`- 이 세션에는 호스트 도구(파일 업로드·승인 카드·모니터·위임·레인 도구)가 없다. 파일을 보여야 하면 \`${cli} upload --origin <origin> --path <파일>\`로 올려 디스코드 링크를 주거나(불가하면 본문에 요약) 절대 \`file://\` 링크는 쓰지 않는다.`,
+				`This session has no jabbu host tools (file upload, approval card, monitors, dispatch, lanes); to share a file upload it with \`${cli} upload --origin <origin> --path <file>\` and share its Discord link (never \`file://\` links).`,
+			);
 
 /** A Discord DM session without a lane channel: what to tell the owner who asks for a lane. */
 export const NO_LANE_CHANNEL_LINE = bi(
