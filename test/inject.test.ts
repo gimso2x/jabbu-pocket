@@ -141,6 +141,68 @@ describe("inject-card-guard", () => {
 
 	const refusedLogs = () => lines.filter((line) => line.includes("event=inject_card_reply_refused"));
 
+	describe("a turn started by injected text only", () => {
+		/** Starts a turn from an IPC inject and waits until it is running. */
+		async function injectedTurn(): Promise<void> {
+			holdTurns = true;
+			expect(
+				await callDaemon(daemon.socketPath, { op: "inject", origin: ORIGIN, asOwner: true, text: "[자동 후속] 끝" }),
+			).toMatchObject({ ok: true });
+			await until(
+				() => daemon.store.listInbound({ originKey: ORIGIN, state: "dispatched" }).length === 1,
+				"the injected turn",
+			);
+		}
+
+		function ask(timeout?: number): Promise<OmpDialogResponse | undefined> {
+			const answer = daemon.answerDialogsFor(ORIGIN);
+			if (answer === undefined) throw new Error("no dialog answerer for the DM");
+			return answer(
+				{
+					method: "ask",
+					id: "q1",
+					questions: [
+						{
+							id: "pick",
+							question: "어느 쪽으로 갈까요?",
+							options: [{ label: "왼쪽" }, { label: "오른쪽" }],
+							recommended: 0,
+						},
+					],
+					...(timeout === undefined ? {} : { timeout }),
+				},
+				new AbortController().signal,
+			);
+		}
+
+		test("`ask` puts a button card to the owner, and the click answers omp", async () => {
+			await injectedTurn();
+			const response = ask();
+			const card = await cardWithButtons("❓");
+			await click(choiceActionId(1, CHANNEL, card), card);
+			expect(await response).toEqual({ answers: [{ id: "pick", selectedOptions: ["오른쪽"] }] });
+		});
+
+		// omp aborts the turn on `cancelled`, so a card that never went up answers like one nobody answered.
+		test("a card that cannot be posted answers with the notice", async () => {
+			await injectedTurn();
+			transport.failNext.createMessage = [new DiscordCallError("definitive", "discord_http_403:50013", 403, 50013)];
+			const response = await ask();
+			const answer = response !== undefined && "answers" in response ? response.answers[0] : undefined;
+			expect(answer?.selectedOptions).toEqual([]);
+			expect(answer?.customInput).toContain("답이 없었습니다");
+			expect(lines.some((line) => line.includes("dialog_card_failed"))).toBe(true);
+		});
+
+		test("the card's deadline picks no option", async () => {
+			await injectedTurn();
+			const response = await ask(1_000);
+			const answer = response !== undefined && "answers" in response ? response.answers[0] : undefined;
+			expect(answer?.selectedOptions).toEqual([]);
+			expect(answer?.customInput).toContain("답이 없었습니다");
+		});
+	});
+
 	describe("AC-1: inject cannot answer a card", () => {
 		test("a pending approval card: inject is refused, the card stays pending, the owner's reply closes it", async () => {
 			const request = requestApproval("force push main");

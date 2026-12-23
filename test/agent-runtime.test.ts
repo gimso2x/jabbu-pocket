@@ -6,6 +6,7 @@ import { isUnattendedOrigin, withUnattendedEnv } from "../src/daemon/bot-driver"
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import {
 	isPeerDialogRefused,
+	PEER_APPROVAL_DENIED,
 	PEER_DIALOG_NOTICE,
 	PEER_DISPATCH_DENIED,
 	peerDialogRefusal,
@@ -631,14 +632,17 @@ test("peer turns block ask/form and dispatch, injected turns keep their cards, b
 
 test("a refused peer ask/form is answered with the notice as free text, never cancelled (cancel aborts the turn)", () => {
 	expect(
-		autonomousDialogAnswer({
-			method: "ask",
-			id: "d1",
-			questions: [
-				{ id: "a", question: "레인으로 열까요?", options: [{ label: "예" }, { label: "아니오" }], recommended: 0 },
-				{ id: "b", question: "어느 쪽?", options: [{ label: "왼쪽" }], multi: true },
-			],
-		}),
+		noticeAnswer(
+			{
+				method: "ask",
+				id: "d1",
+				questions: [
+					{ id: "a", question: "레인으로 열까요?", options: [{ label: "예" }, { label: "아니오" }], recommended: 0 },
+					{ id: "b", question: "어느 쪽?", options: [{ label: "왼쪽" }], multi: true },
+				],
+			},
+			PEER_DIALOG_NOTICE,
+		),
 	).toEqual({
 		answers: [
 			{ id: "a", selectedOptions: [], customInput: PEER_DIALOG_NOTICE },
@@ -666,5 +670,5 @@ test("a refused peer ask/form is answered with the notice as free text, never ca
 		data: { tools: [PEER_DIALOG_NOTICE] },
 	});
 
-	expect(autonomousDialogAnswer({ method: "confirm", id: "d3", title: "t", message: "m" })).toBeUndefined();
+	expect(noticeAnswer({ method: "confirm", id: "d3", title: "t", message: "m" }, PEER_DIALOG_NOTICE)).toBeUndefined();
 });
