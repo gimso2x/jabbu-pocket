@@ -150,6 +150,22 @@ describe.skipIf(gitleaks === undefined)("checkLeaks over <base>..<sha>", () => {
 	);
 
 	test(
+		"a base branch that moved on: only what the lane added counts, and that still counts",
+		async () => {
+			const f = fixture();
+			git(f.repo, "switch", "-q", "-c", "lane");
+			const clean = commit(f.repo, { "src/a.ts": "export const a = 1;\n" });
+			const planted = commit(f.repo, { "src/b.ts": `// ${PLANTED}\n` });
+			git(f.repo, "switch", "-q", "main");
+			commit(f.repo, { "theirs.ts": `// ${PLANTED}\n`, "conf/.env": "X=1\n", "docs/x.md": "[gone](missing.md)\n" });
+			const moved = { ...f, base: "main" };
+			expect(await check(moved, clean)).toEqual({ ok: true });
+			expect(hitsOf(await check(moved, planted))).toEqual(["src/b.ts:1 (denylist)"]);
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
 		"a gitleaks finding names the file and line, never the secret",
 		async () => {
 			const f = fixture();

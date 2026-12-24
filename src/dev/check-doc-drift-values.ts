@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 type Finding = { kind: string; doc: string; token: string; why: string };
 type DocLine = { n: number; text: string; fence?: string | null };
-/** `check-doc-drift.ts`의 `Doc` 가운데 이 검사가 읽는 부분. `pathsOnly`는 CHANGELOG(경로만 검사하는 이력 문서). */
+/** `check-doc-drift.ts`의 `Doc` 가운데 이 검사가 읽는 부분. `pathsOnly`는 CHANGELOG와 `changelog.d/` 조각(경로만 검사하는 이력 문서). */
 export type ValueDoc = { rel: string; lines: DocLine[]; pathsOnly: boolean };
 export interface ValueFacts {
 	root: string;

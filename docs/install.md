@@ -222,7 +222,7 @@ chmod 600 ~/.jabbu/secrets/*
 #### `lanes`
 
 - `models`(`{"high"?, "middle"?, "low"?}`): 워커·레인 모델을 등급별로(생략한 등급은 봇 기본). 값 `provider/model`, 끝에 `:<thinking>`(예 `anthropic/claude-sonnet-5-5:medium`)으로 thinking 수준을 나눕니다.
-- `land`(`{"<저장소 절대경로>": {...}}`): 저장소별 반영 방식. `mode`는 `"ff"`(기본, 로컬 fast-forward)·`"pr"`(PR을 열고 CI 초록 뒤 머지), `remote`는 push할 원격(기본 `origin`), `requiredChecks`는 초록이어야 하는 체크 이름 배열(생략하면 push한 커밋의 `ci.yml` job. 이름이 실행 때 정해지는 job이 있으면 현재 실행의 모든 job), `ciGraceMs`(기본 300000)는 체크가 하나도 안 보일 때 기다리는 시간, `ciTimeoutMs`(기본 3600000)는 CI 대기 상한, `autoMerge`(`mode: "pr"`에서만, 생략=자동 머지, `false`=PR만 열고 머지는 오너가 확인 후). `ciGraceMs`·`ciTimeoutMs`는 양의 정수이고 `ciGraceMs`가 `ciTimeoutMs`보다 크면 `config_invalid`. 키는 저장소 절대경로로, 기동 때 커밋이 있는 git 저장소여야 합니다(reload는 검사 안 함).
+- `land`(`{"<저장소 절대경로>": {...}}`): 저장소별 반영 방식. `mode`는 `"ff"`(기본, 로컬 fast-forward)·`"pr"`(PR을 열고 CI 초록 뒤 머지), `remote`는 push할 원격(기본 `origin`), `requiredChecks`는 초록이어야 하는 체크 이름 배열(생략하면 push한 커밋의 `ci.yml` job. 이름이 실행 때 정해지는 job이 있으면 현재 실행의 모든 job. 적어 두고 그 검사가 `pull_request`로 돌면 기준 브랜치가 충돌 없이 앞서 있어도 레인을 되돌리지 않습니다), `ciGraceMs`(기본 300000)는 체크가 하나도 안 보일 때 기다리는 시간, `ciTimeoutMs`(기본 3600000)는 CI 대기 상한, `autoMerge`(`mode: "pr"`에서만, 생략=자동 머지, `false`=PR만 열고 머지는 오너가 확인 후). `ciGraceMs`·`ciTimeoutMs`는 양의 정수이고 `ciGraceMs`가 `ciTimeoutMs`보다 크면 `config_invalid`. 키는 저장소 절대경로로, 기동 때 커밋이 있는 git 저장소여야 합니다(reload는 검사 안 함).
 - `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`): 원격 호스트 이름별 그 호스트의 저장소 절대경로입니다. 형식만 검사하고 지금은 쓰는 곳이 없습니다.
 - `maxConcurrent`(정수 1~64, 기본 4): 동시에 열어 둘 수 있는 레인 수(`closed`가 아닌 레인을 셉니다). 레인 세션은 모두 봇 호스트에서 돌고 `hostSessionCeiling` 시작 게이트는 그대로 적용됩니다. 다음 레인 시작부터 적용.
 - reload([작업 레인](delegation.md#작업-레인)).

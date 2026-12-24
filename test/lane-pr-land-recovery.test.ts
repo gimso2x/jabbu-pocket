@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LanePrLand, PrLandOutcome } from "../src/lane-meta-deps";
 import { runPrLanding } from "../src/lanes/pr-land";
 import type { PrLandCrashPoint, PrLandDeps, PrLandInput } from "../src/lanes/pr-land-steps";
 import { checkLeaks } from "../src/release/leak-check";
 import { FakeGh } from "./helpers/fake-gh";
-import { git, makeRepoWithRemote } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepoWithRemote } from "./helpers/git-fixtures";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 // AC-11: a PR landing whose process dies at any point finishes on the next run from what was saved, without a second
@@ -58,10 +58,22 @@ interface World {
 	sha: string;
 }
 
-/** A repository on `main` with a GitHub-address remote backed by a bare repository, and a closed lane worktree. */
-function world(): World {
+const CI = ".github/workflows/ci.yml";
+
+/**
+ * A repository on `main` with a GitHub-address remote backed by a bare repository, and a closed lane worktree.
+ * `ahead`: the remote's `main` moved on without a conflict after the lane started, and the required check runs on `pull_request`.
+ */
+function world(ahead: boolean): World {
 	const bare = tempDir("jabbu-recovery-bare-");
 	const repo = makeRepoWithRemote(repos, bare, { url: GITHUB_URL, push: true });
+	if (ahead) {
+		mkdirSync(join(repo, ".github/workflows"), { recursive: true });
+		writeFileSync(join(repo, CI), "on: pull_request\njobs:\n  test:\n    runs-on: x\n");
+		git(repo, "add", "--", CI);
+		git(repo, "commit", "-q", "-m", "ci");
+		git(repo, "push", "-q", "origin", "main");
+	}
 	const records = tempDir("jabbu-recovery-records-");
 	const denylistFile = join(records, "denylist.txt");
 	writeFileSync(denylistFile, "# none\nplanted-owner-marker-7310\n");
@@ -77,6 +89,13 @@ function world(): World {
 	const sha = git(worktree, "rev-parse", "HEAD");
 	const fake = new FakeGh({ slug: SLUG, bare });
 	fake.setCi(sha, "success");
+	if (ahead) {
+		commitIn(repo, "elsewhere.txt");
+		git(repo, "push", "-q", "origin", "main");
+		fake.ci.set(sha, [{ name: "test", status: "completed", conclusion: "success", suite: 1 }]);
+		const run = { id: 1, suite: 1, path: CI, event: "pull_request", conclusion: "success" };
+		fake.workflows.set(sha, [{ ...run, status: "completed" }]);
+	}
 	return {
 		repo,
 		bare,
@@ -93,7 +112,7 @@ function world(): World {
 			checksHead: sha,
 			title: "land",
 			summary: "a.txt 추가",
-			config: { mode: "pr" },
+			config: { mode: "pr", ...(ahead ? { requiredChecks: ["test"] } : {}) },
 			denylistFile,
 			frozen: false,
 		},
@@ -167,9 +186,9 @@ const POINTS: ReadonlyArray<{ moment: string; point: PrLandCrashPoint }> = [
 ];
 
 describe("AC-11 복구: 프로세스가 죽어도 다시 실행하면 한 번만 착지한다", () => {
-	for (const { moment, point } of POINTS) {
-		test(`AC-11 ${moment} (${point})`, async () => {
-			const w = world();
+	for (const { moment, point, ahead } of [false, true].flatMap((ahead) => POINTS.map((p) => ({ ...p, ahead })))) {
+		test(`AC-11 ${moment} (${point})${ahead ? " — 기준이 충돌 없이 앞서 있음" : ""}`, async () => {
+			const w = world(ahead);
 			const baseBefore = git(w.bare, "rev-parse", "main");
 			const { outcome, runs } = await landThroughDeath(w, point);
 
