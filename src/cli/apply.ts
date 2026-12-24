@@ -17,7 +17,6 @@ import {
 	findDaemonUnits,
 	isExecutableFile,
 	isReportOrigin,
-	type PeerApply,
 	readLockStartedAt,
 	receiptPathFor,
 	reportThreadPattern,
@@ -27,6 +26,7 @@ import {
 	spawnRunner,
 } from "../ops/apply";
 import { STAMP_PATTERN } from "../ops/apply-lock";
+import { applyPeers } from "../ops/apply-peers";
 import { restoreBackupFile } from "../ops/apply-rollback-db";
 import { backupStamp, runBackup } from "../ops/backup";
 import { collectGates, gateOptionsFromConfig } from "../ops/gates";
@@ -128,17 +128,10 @@ export async function applyCommand(
 			pathEnv,
 			guard,
 		);
-		deps.peers = async (afterCodeRollback = false) => {
-			const results: PeerApply[] = [];
-			for (const peer of peers) {
-				const { exitCode, receipt } = await runApply(
-					peerApplyOptions(options, afterCodeRollback),
-					homeDeps(peer.homeDir, peer.unit, pathEnv, guard),
-				);
-				results.push({ unit: peer.unit, status: receipt.status, exitCode, receiptPath: receipt.receiptPath });
-			}
-			return results;
-		};
+		deps.peers = (afterCodeRollback = false) =>
+			applyPeers(peers, async (peer) =>
+				runApply(peerApplyOptions(options, afterCodeRollback), homeDeps(peer.homeDir, peer.unit, pathEnv, guard)),
+			);
 		outcome = await runApply(options, deps);
 	} finally {
 		removeGuard();

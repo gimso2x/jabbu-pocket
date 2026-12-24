@@ -168,7 +168,9 @@ export interface PeerApply {
 	unit: string;
 	status: ApplyStatus;
 	exitCode: 0 | 1 | 3;
-	receiptPath: string;
+	/** Absent when the install's apply threw before it had one; `error` then says why. */
+	receiptPath?: string;
+	error?: string;
 }
 
 interface DaemonUnit {
@@ -284,7 +286,8 @@ export interface ApplyReceipt {
 	configBackup: string | undefined;
 	backupFile: string | undefined;
 	steps: StepRecord[];
-	gates: { open: number; total: number; opened: string[] } | undefined;
+	/** `unknown`: gates that could not be judged (absent when all could). */
+	gates: { open: number; total: number; opened: string[]; unknown?: string[] } | undefined;
 	/** `units`: installed systemd units that differ from packaging/ (doctor `warn units` lines); set only when some do. */
 	doctor: { code: number; failed: string[]; units?: string[] } | undefined;
 	report: { origin: string; thread: string | undefined; ok: boolean; detail: string } | undefined;
@@ -568,6 +571,31 @@ export async function checkCheckout(
 	return result;
 }
 
+/** What the checkout became since preflight: `refusal` when that is not main moving forward (or no move at all). */
+interface CheckoutRecheck extends CheckoutCheck {
+	refusal: string | undefined;
+}
+
+/**
+ * Preflight's checkout check once more, right before the first restart: a drain can take an hour, and the daemon loads
+ * whatever the checkout holds then. Only main moving forward (a merge that landed meanwhile) may change it; the same
+ * detached HEAD preflight passed is still that HEAD. Never clears the journal again.
+ */
+async function recheckCheckout(
+	git: (...args: string[]) => Promise<RunResult>,
+	options: Pick<ApplyOptions, "allowDetached">,
+	before: { head: string | undefined; detached: boolean },
+): Promise<CheckoutRecheck> {
+	const now = await checkCheckout(git, options.allowDetached === true ? { allowDetached: true } : {});
+	let refusal = now.skipReasons.length === 0 ? undefined : now.skipReasons.join("; ");
+	if (refusal === undefined && before.head !== undefined && now.head !== undefined && now.head !== before.head) {
+		const forward =
+			!before.detached && !now.detached && (await git("merge-base", "--is-ancestor", before.head, now.head)).code === 0;
+		if (!forward) refusal = `HEAD ${before.head.slice(0, 7)}→${now.head.slice(0, 7)} is not main moving forward`;
+	}
+	return { ...now, refusal };
+}
+
 /** Re-exported so existing importers (`daemon/restart`, `cli/apply`, tests) keep one import site. */
 export { APPLY_UNIT_PREFIX, detachedApplyCommand } from "./detached-apply-command";
 
@@ -794,15 +822,14 @@ async function applyUnderLock(
 	// the whole apply into a failure (exit 1) so a caller does not mistake a half-applied checkout for done.
 	// true when every peer applied (or there is none).
 	const runPeers = async (afterCodeRollback: boolean): Promise<boolean> => {
-		if (deps.peers === undefined) return true;
-		let allOk = true;
-		await step("peers", async () => {
-			const results = (await deps.peers?.(afterCodeRollback)) ?? [];
-			allOk = results.every((p) => p.exitCode === 0);
-			const detail = results.map((p) => `${p.unit}=${p.status}(${p.receiptPath})`).join(" ");
-			return { ok: allOk, detail: detail || "no other install on this checkout" };
+		const { peers } = deps;
+		if (peers === undefined) return true;
+		// The step's own verdict: a throw inside it is a failure too.
+		return step("peers", async () => {
+			const results = await peers(afterCodeRollback);
+			const detail = results.map((p) => `${p.unit}=${p.status}(${p.error ?? p.receiptPath})`).join(" ");
+			return { ok: results.every((p) => p.exitCode === 0), detail: detail || "no other install on this checkout" };
 		});
-		return allOk;
 	};
 	const finishWithPeers = async (status: "ok" | "already_applied"): Promise<ApplyOutcome> =>
 		(await runPeers(false)) ? finish(status, 0) : finish("failed", 1);
@@ -955,20 +982,31 @@ async function applyUnderLock(
 	if (!drained) return finish("failed", 1);
 	crash("apply_after_drain");
 
-	// 4+5. restart and wait for a daemon that started after the restart request.
+	// 4+5. restart and wait for a daemon that started after the restart request. `first`: the old daemon is still up, so
+	// a checkout that is no longer what preflight passed refuses the restart. The rollback restarts skip that check: the
+	// daemon is already down, and refusing would keep it down.
 	let restartRefused = false;
-	const restartAndWait = async (): Promise<StepResult & { restartAt: number }> => {
-		// The daemon loads whatever the checkout holds at restart; a merge landing during drain moves HEAD past preflight.
-		const head = await git("rev-parse", "HEAD");
-		const current = head.code === 0 ? head.stdout.trim() : undefined;
-		const moved = current !== undefined && receipt.head !== undefined && current !== receipt.head;
+	const restartAndWait = async (first = false): Promise<StepResult & { restartAt: number }> => {
 		const refuse = async (reason: string) => {
 			restartRefused = true;
-			const detail = `HEAD moved after preflight to ${current?.slice(0, 7)} but ${reason}; not restarted (${await cancelDrain()})`;
-			return { ok: false, detail, restartAt: deps.now() };
+			return { ok: false, detail: `${reason}; not restarted (${await cancelDrain()})`, restartAt: deps.now() };
 		};
 		let note = "";
-		if (moved) {
+		// The daemon loads whatever the checkout holds at restart; a merge landing during drain moves HEAD past preflight.
+		// Checking the moved code takes time too, so the first restart looks again until nothing moved under it.
+		for (;;) {
+			let current: string | undefined;
+			if (first) {
+				const now = await recheckCheckout(git, options, { head: receipt.head, detached });
+				if (now.refusal !== undefined) return refuse(`checkout changed after preflight: ${now.refusal}`);
+				({ detached, journalOnMain } = now);
+				current = now.head;
+			} else {
+				const head = await git("rev-parse", "HEAD");
+				current = head.code === 0 ? head.stdout.trim() : undefined;
+			}
+			if (current === undefined || receipt.head === undefined || current === receipt.head) break;
+			const movedTo = `HEAD moved after preflight to ${current.slice(0, 7)} but`;
 			receipt.headAtPreflight ??= receipt.head;
 			receipt.head = current;
 			// The preflight backup check ran against the old code: re-validate the snapshot against the new
@@ -979,10 +1017,11 @@ async function applyUnderLock(
 				await deps.revalidateBackup(receipt.backupFile).catch((error) => {
 					refusal = `the new code cannot open the ledger snapshot: ${msg(error)}`;
 				});
-			if (refusal !== undefined) return refuse(refusal);
+			if (refusal !== undefined) return refuse(`${movedTo} ${refusal}`);
 			const reinstalled = await installDeps();
-			if (!reinstalled.ok) return refuse(`deps install failed: ${reinstalled.detail}`);
+			if (!reinstalled.ok) return refuse(`${movedTo} deps install failed: ${reinstalled.detail}`);
 			note = ` (HEAD moved after preflight: ${receipt.headAtPreflight?.slice(0, 7)}→${current.slice(0, 7)}${reinstalled.noted ? `; deps ${reinstalled.detail}` : ""})`;
+			if (!first) break;
 		}
 		const restartAt = deps.now();
 		deps.onRestart?.();
@@ -1021,6 +1060,16 @@ async function applyUnderLock(
 
 	// 3b. dependencies: the restarted daemon loads node_modules as the checkout holds it. Recorded as a step only when
 	// the marker was not up to date; a failed install restarts nothing and lets the old daemon take turns again.
+	// Before the install too: it would put another branch's dependencies under the daemon that keeps running.
+	const beforeDeps = await recheckCheckout(git, options, { head: receipt.head, detached });
+	if (beforeDeps.refusal !== undefined) {
+		const { refusal } = beforeDeps;
+		await step("restart", async () => ({
+			ok: false,
+			detail: `checkout changed after preflight: ${refusal}; not restarted (${await cancelDrain()})`,
+		}));
+		return finish("failed", 1);
+	}
 	const depsT0 = deps.now();
 	const ensured = await installDeps();
 	if (ensured.noted) {
@@ -1037,7 +1086,7 @@ async function applyUnderLock(
 	const validatedConfigText = readConfigText(homeDir);
 	let restartAt = 0;
 	const restarted = await step("restart", async () => {
-		const r = await restartAndWait();
+		const r = await restartAndWait(true);
 		restartAt = r.restartAt;
 		return r;
 	});
@@ -1094,9 +1143,8 @@ async function applyUnderLock(
 		if (!installed.ok) return failed(`${installed.detail}\nnot restarted; by hand: ${byHand}`);
 		details.push(installed.detail);
 		// A migrated ledger would make the rolled-back code exit on `newer_schema`: restore the snapshot first.
-		const restoredDb = await (
-			require("./apply-rollback-db") as typeof import("./apply-rollback-db")
-		).restoreLedgerForRollback(deps, { homeDir, repoDir, unit }, receipt.backupFile);
+		const { restoreLedgerForRollback } = require("./apply-rollback-db") as typeof import("./apply-rollback-db");
+		const restoredDb = await restoreLedgerForRollback(deps, { homeDir, repoDir, unit }, receipt.backupFile);
 		if (!restoredDb.ok) return failed(restoredDb.detail);
 		if (restoredDb.detail !== "") details.push(restoredDb.detail);
 		const r = await restartAndWait();
@@ -1196,8 +1244,16 @@ async function applyUnderLock(
 					details.push(`transports ${t.ok ? "ok" : "failed"}: ${t.detail}`);
 				}
 			}
+			// Asked first, whatever else would skip the rollback: it also decides whether the revert command can work,
+			// which matters just as much when the config alone brought the daemon back.
+			const back = receipt.lastGoodHead ?? receipt.previousHead;
+			const { ledgerBlocksRollback } = require("./apply-rollback-db") as typeof import("./apply-rollback-db");
+			const blocked =
+				back === undefined ? undefined : await ledgerBlocksRollback(git, homeDir, back, receipt.backupFile);
+			if (blocked !== undefined) receipt.revertCommand = undefined;
 			if (!ok) {
-				const target = await codeRollbackTarget();
+				const target =
+					blocked === undefined ? await codeRollbackTarget() : `${blocked}; 고친 커밋을 받은 뒤 다시 apply`;
 				if (typeof target === "string") details.push(await cancelDrain(), `code rollback skipped: ${target}`);
 				else {
 					codeTarget = target;
@@ -1206,7 +1262,10 @@ async function applyUnderLock(
 				}
 			}
 			if (receipt.revertCommand !== undefined) details.push(`code not reverted; to revert: ${receipt.revertCommand}`);
-			else details.push("code not reverted (previous HEAD unknown)");
+			else
+				details.push(
+					receipt.previousHead === undefined ? "code not reverted (previous HEAD unknown)" : "code not reverted",
+				);
 			return { ok, detail: details.join("; ") };
 		});
 		if (recovered || codeTarget === undefined) return finish("failed", 1);
@@ -1223,7 +1282,13 @@ async function applyUnderLock(
 	await step("verify", async () => {
 		const gates = deps.gates();
 		const open = gates.filter((g) => g.state === "open");
-		receipt.gates = { open: open.length, total: gates.length, opened: open.map((g) => `${g.name}(${g.detail})`) };
+		const unknown = gates.filter((g) => g.state === "unknown").map((g) => g.name);
+		receipt.gates = {
+			open: open.length,
+			total: gates.length,
+			opened: open.map((g) => `${g.name}(${g.detail})`),
+			...(unknown.length > 0 ? { unknown } : {}),
+		};
 		const doctor = await deps.doctor();
 		// A unit that differs from packaging/ is a warning, not a failure: it is reported, it does not block last-good.
 		const unitsPrefix = `warn ${UNITS_WARN}: `;

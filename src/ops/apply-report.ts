@@ -33,10 +33,18 @@ function plainReportText(input: {
 	let first: string;
 	if (input.status === "ok" || input.status === "already_applied") {
 		const gates = input.gates;
+		// Not read (verify failed, or an already-applied end that reads none) is not the same as read and all closed.
 		const health =
-			gates === undefined || gates.open === 0
-				? "gates 이상 없음"
-				: `gates 열림 ${gates.open}/${gates.total} (${gates.opened.join(", ")})`;
+			gates === undefined
+				? "gates 확인 안 함"
+				: [
+						gates.open > 0 ? `gates 열림 ${gates.open}/${gates.total} (${gates.opened.join(", ")})` : "",
+						gates.unknown === undefined
+							? ""
+							: `gates 확인 안 함 ${gates.unknown.length}/${gates.total} (${gates.unknown.join(", ")})`,
+					]
+						.filter((part) => part !== "")
+						.join(" · ") || "gates 이상 없음";
 		first = `✅ 재시작 ${input.status === "ok" ? "완료" : "이미 반영됨"} · ${head} · ${health}`;
 	} else first = `⚠️ 재시작 ${input.status} · ${head}${failed.length > 0 ? ` · ${failed.join("; ")}` : ""}`;
 	const units =
