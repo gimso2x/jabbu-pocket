@@ -471,9 +471,8 @@ describe("CouncilService", () => {
 			await service.idle();
 			// The critique's quota failure is recorded once, with the failing model and reason.
 			expect(noted).toEqual([{ originKey: "origin-f4", threadRef: "t", model: "a/one", reason: LIMIT }]);
-			// With #1691's re-check active, the hold recorded on critique refusal blocks synthesis too.
-			expect(posts.at(-1)?.text).toContain("협의가 끝나지 못했습니다");
-			expect(posts.at(-1)?.text).toContain("공급자 한도(a) 복구 대기 중");
+			// The hold recorded on the critique's refusal takes the synthesis from a/one; another model that answered does it.
+			expect(posts.at(-1)?.text).toContain("협의 결과 · 종합 b/two (a/one가 쿼터 보류 중이라 바꿈)");
 			expect(posts.at(-1)?.text).toContain("(비판 실패: [1310][Weekly/Monthly Limit Exhausted])");
 			// The next council for the same origin is refused at the start gate.
 			expect(gate.refusalFor("a/one")).toBeDefined();
