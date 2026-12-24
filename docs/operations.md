@@ -130,7 +130,7 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 외부에서 띄운 대화형 `omp`가 같은 세션 파일을 잡고 있을 때 잡부가 그 파일을 덮어쓰지 않도록 세션 소유권을 먼저 확인합니다.
 
 - **세션 소유권(lease)**: `omp session lease --json`으로 세션 파일의 소유를 읽기 전용으로 확인합니다(`src/omp/session-lease.ts`). 외부 대화형 `omp`와 잡부 `omp --mode rpc-ui` 자식 모두 `held`로 감지하며, 확신할 수 없으면(`unknown`·`timed_out`·조회 실패) fail-closed로 멈춥니다. omp의 데몬이 새로 뜨면 살아 있는 세션도 `free`로 답하므로, `free`일 때는 `/proc`에서 그 파일을 쓰기로 연 프로세스를 찾아 있으면 `held`(`open_for_write_by_pid_<pid>`)로 봅니다(Linux만). `src/core/mailbox-session-guard.ts`·`src/core/mailbox-boot-proof.ts`·`src/daemon/recovery.ts`가 이 판정으로 세션을 재개하지 않거나 턴을 보류합니다.
-- **attach 중 모델 heal 차단**: 세션에서 사라진 모델을 대체 모델로 고치는 `healSessionFileFor`는 `.jsonl` 파일을 쓰기 전에 같은 lease를 확인합니다. `status`가 `free`가 아니거나 확인이 예외를 내면 세션 파일과 백업을 건드리지 않고 `model_file_heal_skipped_lease`(`status`·`detail`) 경고를 남긴 뒤 건너뜁니다. `session lease`를 모르는 구버전 `omp`는 파일을 쓰기로 연 프로세스가 없으면 `unsupported_subcommand`로 `free`를 내므로 기존처럼 heal합니다.
+- **attach 중 모델 heal 차단**: 세션에서 사라진 모델을 대체 모델로 고치는 `healSessionFileFor`는 `.jsonl` 파일을 쓰기 전에 같은 lease를 확인합니다. `status`가 `free`가 아니거나 확인이 예외를 내면 세션 파일과 백업을 건드리지 않고 `model_file_heal_skipped_lease`(`status`·`detail`) 경고를 남긴 뒤 건너뜁니다. `session lease`를 모르는 구버전 `omp`는 파일을 쓰기로 연 프로세스가 없으면 `unsupported_subcommand`로 `free`를 내므로 기존처럼 heal합니다. 모델 기록(`model_change`)이 하나도 없는 세션은 기존 줄을 그대로 두고 끝에 대체 모델 기록 하나를 덧붙입니다.
 - **handoff**: `jabbu-pocket lanes attach <레인 ID>`는 데몬이 그 레인의 턴과 omp 자식을 멈춘 뒤 터미널의 `omp --resume`에 세션 파일을 넘깁니다. 터미널 omp를 끝내면 레인이 돌아와 이어 갑니다(`--keep-paused`면 멈춘 채). 넘겨준 동안 잡부는 그 세션의 lease가 잡혀 있어 재개·heal을 하지 않습니다.
 - **호스트 세션 상한(`hostSessionCeiling`)**: `/proc` argv를 1차로 `omp`와 `--mode`가 들어 있는지 거른 뒤(`realProcCmdlines`), 2차로 인자 하나의 basename이 `omp`이면서 공백으로 분리된 인자 쌍 `--mode rpc`·`--mode rpc-ui`인지 확인합니다(`isOmpRpcArgv`). 대화형 `omp --resume`은 집계하지 않고, 실제 호스트 자원을 쓰는 다른 도구의 rpc 자식(`--mode rpc --no-session`·`--mode rpc --no-tools` 등)은 상한에 포함합니다. 새 대화용으로 미리 띄운 omp(`standbyOmp`)도 셉니다. `0`이면 이 검사를 끕니다.
 
@@ -207,13 +207,14 @@ systemd-run --user --on-active=90 --unit=jabbu-restart \
   bash -lc 'cd ~/opt/jabbu && bun src/main.ts drain --wait --timeout 60 && systemctl --user restart jabbu'
 ```
 
-- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사를 하지 않습니다. 줄 서 있던 모니터 실행(cron `command` 포함)은 남겨 두었다가 재시작 뒤 한 번 돌고, 🔄 새로고침 버튼은 재시작 중이라고 답합니다. 그동안 온 메시지는 👀만 달리고 `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
+- `drain`은 데몬 메모리에만 걸리고(재시작하면 풀림) 걸린 동안 새 턴 시작·끼워 넣기·명령 실행·모니터 발사를 하지 않습니다. 줄 서 있던 모니터 실행(cron `command` 포함)은 남겨 두었다가 재시작 뒤 한 번 돌고, 🔄 새로고침 버튼은 재시작 중이라고 답합니다. 그동안 온 메시지는 👀만 달리고(상태 글 없음. drain이 취소돼 이 데몬에서 돌아도 ⏳ 글은 안 생김) `pending`으로 기록돼 재시작한 데몬이 시작하자마자 처리합니다. 다만 도는 턴의 질문 카드가 받을 수 있는 메시지는 바로 카드 답이 됩니다. `!` 명령(`!status` 제외)도 같은 길이며 응답 `재시작 준비 중이라 재시작 뒤에 처리합니다. 다시 보내지 않아도 됩니다.`가 바로 옵니다.
 - 진행 중 턴·실행 중 호스트 도구(승인 대기·업로드·dispatch)·대기 중 승인이 모두 0이면 `drain --wait`가 0으로 끝납니다. 시간 초과(기본 60분)면 drain을 풀고 1로 끝나므로 위 명령은 재시작하지 않습니다. SIGINT·SIGTERM·SIGHUP을 받아도 drain을 풀고 128+신호 번호로 끝납니다.
   - `drain --cancel`로 풀면 쌓인 pending 메시지를 바로 처리합니다. drain 중에는 멈춘 대기 메시지 재시도 스윕도 쉬어, 일부러 붙잡아 둔 메시지가 자가보고로 잘못 알려지지 않습니다.
   - drain 중 `작업: …` 레인 요청은 시작하지 않고 '재시작이 끝난 뒤 같은 메시지를 다시 보내 주세요'로 답하며, `jabbu-pocket status`·`!status`에 `재시작 대기(drain) 중 · 진행 턴 N · 호스트 도구 N · 승인 대기 N`이 보입니다.
 - **재시작 알림**: drain을 걸면 진행 중이거나 최근 30분 안 오너 메시지가 있던 대화(최대 10곳)의 마지막 스레드에 `🔄 jabbu를 곧 재시작합니다…`를 올리고 목록을 `~/.jabbu/restart-notice.json`에 남깁니다. 재시작한 데몬은 기동하자마자 같은 스레드에 `✅ … 다시 연결됐습니다`를 올리고 파일을 지웁니다. 취소·시간 초과로 drain이 풀리면 `↩️ … 재시작이 취소됐습니다`를 올립니다. 3시간 넘은 파일은 알림 없이 버립니다(`restart_notice_dropped`). drain 없이 재시작하면 알림이 없고, 알림은 장부에 남지 않는 최선 노력 게시이며 config `restartNotice: false`로 끕니다.
 - SIGTERM을 받으면 진행 중 턴이 끝나기를 최대 20초 기다린 뒤 omp 자식을 내리며, 그사이 끝난 턴의 답은 기록돼 다음 기동에서 전달됩니다.
 - 재시작 중 끊긴 턴(drain 없이 재시작했거나 프로세스가 죽은 경우)은 세션 기록으로 답을 복구하고 못 하면 "다시 보내 주세요" 알림을 한 번 보내며 같은 요청은 자동 재실행하지 않습니다. 전달 중이던 답은 재전송 머리말을 붙여 재전송합니다.
+- **남은 상태 글** — 올린 `⏳` 글의 ID를 장부에 적어 두고, 턴 도중 프로세스가 바뀌면 새 데몬이 자기 글이 아닌 것만 지웁니다. 최종 라벨(`✅`·`🚫`)로 남긴 글은 지우지 않습니다. Discord가 429를 주면 다음 주기에, 네트워크 오류·5xx면 다음 기동 때 다시 지웁니다. 권한 없음 같은 거절은 `status_leftover_failed` 경고만 남기고 그만둡니다. 글을 올린 직후 ID를 적기 전에 프로세스가 죽는 짧은 틈의 글은 남을 수 있습니다.
 - 데몬이 SIGKILL·OOM·전원 차단으로 비정상 종료하면 omp 자식(대화·레인·모니터 턴)과 그 후손이 남습니다. 다음 데몬 시작 때 SIGTERM을 받고 30초 뒤에도 살아 있으면 1분 주기 점검에서 SIGKILL을 받습니다.
   - 대상은 부모 관계가 아니라 데몬이 봇 RPC 자식 env에 심는 `OMP_HOST_HOME`(홈 실경로) 표지로 가려내므로 다른 설치본의 omp·사람이 띄운 omp·agy 자식·이 기능 이전에 띄운 omp는 건드리지 않습니다.
   - 정리되면 로그 `orphan_reaped`에 대상 수와 신호를 보낸 pid·시작 시각이 남고, 아직 남아 있으면(데몬이 죽은 채여도) `doctor`가 `warn orphan omp`로 알립니다.
