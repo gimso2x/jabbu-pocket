@@ -1,0 +1,3 @@
+- `slo.db` 손상 시 `classifyStorageError`로 손상만 가려 `-journal`까지 격리하고 같은 부팅에서 1회 즉시 재생성합니다(`readonly`·`locked`·`disk_full` 오류는 격리하지 않음).
+- `omp_spawn_prompt` 로그에 섹션별 UTF-8 바이트 크기(`floors_static_bytes`·`owner_docs_bytes`·`lane_pointer_bytes`·`floors_dynamic_bytes`·`prompt_bytes`)를 함께 남깁니다.
+- `omp sync` 트리 미러·비교에 깊이·항목 수·시간 예산 상한을 두어 초대형 트리에서 기존 프로필 파일을 지우지 않고 실패합니다.

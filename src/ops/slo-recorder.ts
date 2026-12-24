@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
-import { readdirSync, renameSync } from "node:fs";
+import { existsSync, readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { currentBootId, holderAlive, pidAlive } from "../lock";
 import type { Logger } from "../log";
+import { classifyStorageError } from "../store/sqlite-error";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
 import { SLO_RESTART_WINDOW_MS, SLO_TICK_MS, type SloRow } from "./slo";
 import { insertRestartWindow, insertSloRow, openSloDb, pruneSlo, readSloRows, SLO_DB_FILE } from "./slo-store";
@@ -85,9 +86,14 @@ export class SloRecorder {
 	constructor(homeDir: string, now: number, log: Logger, liveness: SloLiveness = {}) {
 		this.#db = openSloDb(homeDir);
 		this.#log = log;
-		pruneSlo(this.#db, now);
-		for (const at of plannedRestartStarts(homeDir, now, liveness)) insertRestartWindow(this.#db, at);
-		insertSloRow(this.#db, now, "boot");
+		try {
+			pruneSlo(this.#db, now);
+			for (const at of plannedRestartStarts(homeDir, now, liveness)) insertRestartWindow(this.#db, at);
+			insertSloRow(this.#db, now, "boot");
+		} catch (error) {
+			this.#db.close();
+			throw error;
+		}
 		this.#lastTickAt = now;
 	}
 
@@ -123,37 +129,51 @@ export class SloRecorder {
 	}
 }
 
-/** Error text of a db file that is itself bad (torn, restored read-only): moving it aside lets the next boot recreate it. A full disk or a missing directory is not the file's fault, so it stays. */
-const QUARANTINEABLE_SLO_ERROR = /malformed|corrupt|not a database|readonly|read-only/i;
-
-/** Moves `slo.db` (and its WAL sidecars) aside under a `slo.db.corrupt-<stamp>` name; best effort, never throws. */
-function quarantineSloDb(homeDir: string, now: number): void {
+/** Moves `slo.db` (and its WAL/SHM/journal sidecars) aside under a `slo.db.corrupt-<stamp>` name; true when `slo.db` was cleared. */
+function quarantineSloDb(homeDir: string, now: number): boolean {
 	const stamp = new Date(now).toISOString().replaceAll(":", "").replaceAll(".", "");
-	for (const suffix of ["", "-wal", "-shm"]) {
+	let moved = false;
+	for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+		const src = join(homeDir, `${SLO_DB_FILE}${suffix}`);
+		if (!existsSync(src)) continue;
 		try {
-			renameSync(join(homeDir, `${SLO_DB_FILE}${suffix}`), join(homeDir, `${SLO_DB_FILE}.corrupt-${stamp}${suffix}`));
+			renameSync(src, join(homeDir, `${SLO_DB_FILE}.corrupt-${stamp}${suffix}`));
+			moved = true;
 		} catch {
-			// already gone (or never created): nothing to move aside
+			// best effort: a sidecar or db that cannot be renamed is reported by the caller below
 		}
 	}
+	return moved && !existsSync(join(homeDir, SLO_DB_FILE));
 }
 
 /**
  * The recorder, or `undefined` when its db cannot be opened: the SLO ledger is observability only, so a corrupt
- * `slo.db` must not refuse the whole daemon boot. Logs `slo_recorder_disabled` once per boot and quarantines a
- * corrupt file so the next boot recreates it instead of failing forever.
+ * `slo.db` must not refuse the whole daemon boot. When `classifyStorageError` flags corruption, quarantines the db
+ * and sidecars and retries once in the same boot (`slo_recorder_recovered`); non-corrupt errors (`readonly`, `locked`,
+ * `disk_full`, etc.) never quarantine the file and disable recording with `slo_recorder_disabled`.
  */
 export function tryCreateSloRecorder(
 	homeDir: string,
 	now: number,
 	log: Logger,
 	liveness: SloLiveness = {},
+	createRecorder: (homeDir: string, now: number, log: Logger, liveness: SloLiveness) => SloRecorder = (h, n, l, lv) =>
+		new SloRecorder(h, n, l, lv),
 ): SloRecorder | undefined {
 	try {
-		return new SloRecorder(homeDir, now, log, liveness);
+		return createRecorder(homeDir, now, log, liveness);
 	} catch (error) {
+		if (classifyStorageError(error) === "corrupt" && quarantineSloDb(homeDir, now)) {
+			try {
+				const recovered = createRecorder(homeDir, now, log, liveness);
+				log.warn("slo_recorder_recovered", { error: String(error) });
+				return recovered;
+			} catch (retryError) {
+				log.warn("slo_recorder_disabled", { error: String(retryError) });
+				return undefined;
+			}
+		}
 		log.warn("slo_recorder_disabled", { error: String(error) });
-		if (QUARANTINEABLE_SLO_ERROR.test(String(error))) quarantineSloDb(homeDir, now);
 		return undefined;
 	}
 }

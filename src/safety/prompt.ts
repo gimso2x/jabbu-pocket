@@ -492,9 +492,11 @@ export interface SpawnPromptOptions {
 }
 
 /**
- * The system prompt appendix for one child spawn, logged as `omp_spawn_prompt` with a sha256 prefix per part of the
- * text it returns (never the text): `floors_static` (floors without the runtime-dependent lines), `floors_dynamic`
- * (the names of those lines present), `owner_docs`, `pinned`, `pin` (`mac`, `owner` or `none`) and the whole `prompt`. For an origin with owner docs
+ * The system prompt appendix for one child spawn, logged as `omp_spawn_prompt` with a sha256 prefix and UTF-8 byte
+ * count per part of the text it returns (never the text): `floors_static` (floors without the runtime-dependent lines),
+ * `floors_dynamic` (the names of those lines present), `owner_docs`, `pinned`, `pin` (`mac`, `owner` or `none`), the
+ * whole `prompt`, and `*_bytes` (`floors_static_bytes`, `owner_docs_bytes`, `lane_pointer_bytes`,
+ * `floors_dynamic_bytes`, `prompt_bytes`). For an origin with owner docs
  * (chat, monitor) the static floors and owner docs stay the epoch's pinned copy while the conversation's prompt cache
  * is warm, so neither a deploy that changes the floors nor an edit of soul/owner/persona makes a resumed conversation
  * rewrite its whole cache; they are rebuilt when the cache has gone cold, on a new epoch (`/new-jabbu`), or when the
@@ -529,18 +531,23 @@ export function spawnSystemPrompt(options: SpawnPromptOptions): string {
 					options.key,
 					options.hostTools ?? true,
 				);
-	const text =
-		prefix.floors + prefix.owner + lanePointerSuffix(originKey, options.files, options.onPersonaError) + floors.dynamic;
+	const lanePointer = lanePointerSuffix(originKey, options.files, options.onPersonaError);
+	const text = prefix.floors + prefix.owner + lanePointer + floors.dynamic;
 	const epoch = /^e(\d+)$/.exec(basename(sessionDir))?.[1];
 	log.info("omp_spawn_prompt", {
 		origin: originKey,
 		epoch: epoch === undefined ? null : Number(epoch),
 		floors_static: sha256(prefix.floors).slice(0, 16),
+		floors_static_bytes: Buffer.byteLength(prefix.floors),
 		floors_dynamic: floors.names.join(","),
+		floors_dynamic_bytes: Buffer.byteLength(floors.dynamic),
 		owner_docs: sha256(prefix.owner).slice(0, 16),
+		owner_docs_bytes: Buffer.byteLength(prefix.owner),
+		lane_pointer_bytes: Buffer.byteLength(lanePointer),
 		pinned: prefix.pin !== "none",
 		pin: prefix.pin,
 		prompt: sha256(text).slice(0, 16),
+		prompt_bytes: Buffer.byteLength(text),
 	});
 	return text;
 }
