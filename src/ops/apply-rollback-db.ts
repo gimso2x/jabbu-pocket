@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { readSchemaVersion } from "../store/schema-version";
 import { shellPathArg } from "./apply-shell-arg";
 import { runRestore } from "./restore";
-import type { Runner } from "./run-types";
+import type { Runner, RunResult } from "./run-types";
 
 /** How long `systemctl stop` gets before the db restore (the limit apply uses for systemctl). */
 const STOP_TIMEOUT_MS = 120_000;
@@ -21,9 +21,8 @@ export interface RollbackDbDeps {
 	restoreBackup?: (backupFile: string) => Promise<RollbackDbResult>;
 }
 
-/** `PRAGMA user_version` of `<home>/jabbu.db` (read-only); undefined when there is no readable ledger. */
-function readLedgerVersion(homeDir: string): number | undefined {
-	const path = join(homeDir, "jabbu.db");
+/** `PRAGMA user_version` of a ledger or its backup (read-only); undefined when there is no readable one. */
+function readDbVersion(path: string): number | undefined {
 	if (!existsSync(path)) return undefined;
 	try {
 		const db = new Database(path, { readonly: true });
@@ -37,16 +36,43 @@ function readLedgerVersion(homeDir: string): number | undefined {
 	}
 }
 
+/** The `SCHEMA_VERSION` in the text of `src/store/schema-version.ts`; undefined when it names none. */
+function parseSchemaVersion(source: string): number | undefined {
+	const match = /SCHEMA_VERSION\s*=\s*(\d+)/.exec(source);
+	return match?.[1] === undefined ? undefined : Number(match[1]);
+}
+
 /** The `SCHEMA_VERSION` the checked-out code stamps; undefined when the file is absent or unparsable. */
 function readCheckoutSchemaVersion(repoDir: string): number | undefined {
 	try {
-		const match = /SCHEMA_VERSION\s*=\s*(\d+)/.exec(
-			readFileSync(join(repoDir, "src", "store", "schema-version.ts"), "utf8"),
-		);
-		return match?.[1] === undefined ? undefined : Number(match[1]);
+		return parseSchemaVersion(readFileSync(join(repoDir, "src", "store", "schema-version.ts"), "utf8"));
 	} catch {
 		return undefined; // a checkout without the file rolls back as before
 	}
+}
+
+/**
+ * Why the code must not go back to `commit`, read before anything moves: the ledger is newer than the schema that
+ * commit opens, and no backup of this apply is old enough to put back (an earlier apply migrated the ledger and never
+ * recorded a new head.last-good, so this apply's own snapshot is as new as the ledger). Undefined when the ledger
+ * opens there, when the backup can be restored, and when a version cannot be read (the rollback goes on as before).
+ */
+export async function ledgerBlocksRollback(
+	git: (...args: string[]) => Promise<RunResult>,
+	homeDir: string,
+	commit: string,
+	backupFile: string | undefined,
+): Promise<string | undefined> {
+	const ledger = readDbVersion(join(homeDir, "jabbu.db"));
+	if (ledger === undefined) return undefined;
+	const shown = await git("show", `${commit}:src/store/schema-version.ts`);
+	const code = shown.code === 0 ? parseSchemaVersion(shown.stdout) : undefined;
+	if (code === undefined || ledger <= code) return undefined;
+	const newer = `원장 스키마 v${ledger}가 되돌릴 코드 ${commit.slice(0, 7)}의 v${code}보다 새것`;
+	if (backupFile === undefined || !existsSync(backupFile)) return `${newer}인데 되돌릴 백업이 없음`;
+	const backup = readDbVersion(backupFile);
+	if (backup === undefined || backup <= code) return undefined;
+	return `${newer}이고 이번 백업도 v${backup}라 그 코드로 열리지 않음`;
 }
 
 /** The manual recovery for a ledger newer than the rolled-back code: `jabbu-pocket restore <backup>`. */
@@ -68,7 +94,7 @@ export async function restoreLedgerForRollback(
 	home: { homeDir: string; repoDir: string; unit: string },
 	backupFile: string | undefined,
 ): Promise<RollbackDbResult> {
-	const ledgerVersion = readLedgerVersion(home.homeDir);
+	const ledgerVersion = readDbVersion(join(home.homeDir, "jabbu.db"));
 	const rolledBackVersion = ledgerVersion === undefined ? undefined : readCheckoutSchemaVersion(home.repoDir);
 	if (ledgerVersion === undefined || rolledBackVersion === undefined || ledgerVersion <= rolledBackVersion)
 		return { ok: true, detail: "" };

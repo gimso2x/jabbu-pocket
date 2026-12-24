@@ -15,6 +15,14 @@ import {
 	type WorkerInterruptResult,
 	type WorkerPromptResult,
 } from "./worker-status";
+import {
+	lostInstruction,
+	lostInstructionLine,
+	mayHaveRun,
+	refuseUnconfirmed,
+	unconfirmedWorker,
+	workerSeen,
+} from "./worker-unconfirmed";
 
 const READ_TAIL_CHARS = 4_000;
 
@@ -122,6 +130,7 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 			),
 		);
 	return {
+		/** Throws `UnconfirmedWorkerError` when the call was lost and the instruction may be running. */
 		async start(row: Row, prompt: string): Promise<{ ok: true; paneId: string } | { ok: false; error: string }> {
 			const { opts, unit, dirExpr } = setupRow(row);
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
@@ -149,18 +158,21 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 			].join("\n");
 			const res = await runRemoteBash(opts, script, prompt);
 			if (res.code === 0 && !res.timedOut) return { ok: true, paneId: "" };
+			if (mayHaveRun(res)) throw unconfirmedWorker("start", opts.sshTarget, row.agent, commandFailure(res));
 			return { ok: false, error: `ssh-omp start failed: ${commandFailure(res)}` };
 		},
 
 		/**
 		 * `askedCwd` (the directory the caller named for a follow-up) is compared on the host, in the same call, with the
-		 * one the existing worker runs in; `otherCwd` is that actual directory when they differ.
+		 * one the existing worker runs in; `otherCwd` is that actual directory when they differ. Asked before every
+		 * instruction, so it throws `UnconfirmedWorkerError` while an earlier one to this worker is unconfirmed.
 		 */
 		async exists(
 			row: Row,
 			askedCwd?: string,
 		): Promise<{ ok: true; exists: boolean; otherCwd?: string } | { ok: false; error: string }> {
 			const { opts, unit, dirExpr } = setupRow(row);
+			refuseUnconfirmed(opts.sshTarget, row.agent);
 			// `runner.sh` starts in whatever `workdir.txt` says, so a follow-up cannot move the worker. Both sides go
 			// through `realpath` so another spelling of the same directory is not refused.
 			const compare =
@@ -207,6 +219,7 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 				: { ok: true, status };
 		},
 
+		/** Throws `UnconfirmedWorkerError` when the call was lost before the host said it queued the prompt. */
 		async prompt(row: Row, text: string): Promise<WorkerPromptResult> {
 			const { opts, unit, dirExpr } = setupRow(row);
 			const fname = `${Date.now()}-${randomUUID().slice(0, 8)}.txt`;
@@ -220,6 +233,8 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 				'mkdir -p "$DIR/pending" "$DIR/session"',
 				`cat > "$DIR/pending/${fname}.tmp"`,
 				`mv "$DIR/pending/${fname}.tmp" "$DIR/pending/${fname}"`,
+				// Every queued prompt's name, for a read after this call was lost. Never a reason to fail: it is queued already.
+				`printf "%s\\n" "${fname}" >> "$DIR/queued.txt" || true`,
 				'printf "QUEUED\\n"',
 				'if flock -n "$DIR/run.lock" true 2>/dev/null; then',
 				`  [ -s "$DIR/workdir.txt" ] && WD=$(cat "$DIR/workdir.txt") || { ${workdirExpr}; printf "%s" "$WD" > "$DIR/workdir.txt"; }`,
@@ -235,11 +250,18 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 					error: `ssh-omp prompt queued but relaunch failed: ${commandFailure(res)}`,
 					unconfirmed: true,
 				};
+			if (mayHaveRun(res))
+				throw unconfirmedWorker("followup", opts.sshTarget, row.agent, commandFailure(res), { promptFile: fname });
 			return { ok: false, error: `ssh-omp prompt failed: ${commandFailure(res)}` };
 		},
 
 		async read(row: Row): Promise<{ ok: boolean; output?: string; error?: string; missing?: true }> {
 			const { opts, unit, dirExpr } = setupRow(row);
+			const lost = lostInstruction(opts.sshTarget, row.agent);
+			const arrived =
+				lost?.promptFile === undefined
+					? "echo yes"
+					: `grep -qxF "${lost.promptFile}" "$DIR/queued.txt" 2>/dev/null && echo yes`;
 			// `last-answer.txt` is the previous turn's answer: while a run is in flight it is stale, so the script
 			// reports the unit state and the session path first, and the TEXT payload is only served when idle.
 			const script = [
@@ -250,6 +272,11 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 				'printf "SESS-PATH %s\\n" "$LATEST"',
 				// No session directory and no live unit: there is no such worker, which is not the same as no output yet.
 				'if [ ! -d "$DIR/session" ]; then case "$STATE" in active|activating|deactivating|reloading) ;; *) printf "MISSING\\n" ;; esac; fi',
+				...(lost === undefined
+					? []
+					: [
+							`printf "LOST %s %s\\n" "$(ls -1 "$DIR/pending"/*.txt 2>/dev/null | wc -l | tr -d " ")" "$(${arrived} || echo no)"`,
+						]),
 				'if [ -s "$DIR/last-answer.txt" ]; then',
 				'  printf "TEXT\\n"',
 				'  python3 -c \'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8", errors="replace").read()[-16000:])\' "$DIR/last-answer.txt"',
@@ -258,27 +285,39 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 			const res = await runRemoteBash(opts, script);
 			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp read failed: ${commandFailure(res)}` };
 			const lines = res.stdout.split("\n");
-			if (lines[2] === "MISSING") return { ok: true, output: "", missing: true };
 			const state = (lines[0] ?? "").startsWith("STATE ") ? (lines[0] ?? "").slice("STATE ".length).trim() : "inactive";
 			const running = state === "active" || state === "activating" || state === "reloading";
 			const latest = (lines[1] ?? "").startsWith("SESS-PATH ")
 				? (lines[1] ?? "").slice("SESS-PATH ".length).trim()
 				: "";
+			if (lines[2] === "MISSING") {
+				workerSeen(opts.sshTarget, row.agent);
+				return { ok: true, output: "", missing: true };
+			}
+			const [, queued = "0", came = "no"] = /^LOST (\d+) (yes|no)$/.exec(lines[2] ?? "") ?? [];
+			// The state above belongs with whatever output follows: the last answer may be from before the lost instruction.
+			const answered = (output: string): { ok: true; output: string } => {
+				if (lost === undefined) return { ok: true, output };
+				workerSeen(opts.sshTarget, row.agent);
+				return { ok: true, output: `${lostInstructionLine(came === "yes", running, Number(queued))}\n${output}` };
+			};
 			const textAt = res.stdout.indexOf("TEXT\n");
 			if (textAt !== -1 && !running) {
 				const tail = redact(res.stdout.slice(textAt + "TEXT\n".length))
 					.slice(-READ_TAIL_CHARS)
 					.replace(CUT_LOW_HALF, "");
-				return { ok: true, output: tail };
+				return answered(tail);
 			}
-			if (latest === "") return { ok: true, output: "" };
+			if (latest === "") return answered("");
 			try {
 				const found = await readRemoteLastAssistant(opts.sshTarget, latest, opts.run);
 				const out =
 					found === undefined ? "" : redact(lastAnswerText(found)).slice(-READ_TAIL_CHARS).replace(CUT_LOW_HALF, "");
-				return { ok: true, output: out };
+				return answered(out);
 			} catch (error) {
-				return { ok: false, error: error instanceof Error ? error.message : String(error) };
+				const reason = error instanceof Error ? error.message : String(error);
+				// What became of the lost instruction is known all the same: that is what was asked, and what frees the name.
+				return lost === undefined ? { ok: false, error: reason } : answered(`(최근 출력을 읽지 못함: ${reason})`);
 			}
 		},
 

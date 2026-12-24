@@ -353,10 +353,13 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	const critiques = alive
 		.filter((p) => p.critique !== undefined)
 		.map((p) => ({ label: p.label ?? "", text: p.critique ?? "" }));
-	// 종합은 원하는 모델(명시한 `synthModel`, 없으면 models[0])에 맡기되, 답하지 못한 모델에는 맡기지 않는다.
+	// 종합은 원하는 모델(명시한 `synthModel`, 없으면 models[0])에 맡기되, 답하지 못했거나 이어서 부를 수 없는 모델에는 맡기지 않는다.
 	const wanted = config.synthModel ?? config.models[0] ?? "";
-	const synthModel = synthModelFor(wanted, participants, alive);
-	const swap = synthModel === wanted ? "" : ` (${wanted}가 답하지 못해 바꿈)`;
+	const first = synthModelFor(wanted, participants, alive);
+	const held = (model: string): boolean => input.quotaRefusal?.(model) !== undefined;
+	const { model: synthModel, why } = usableSynth(first, alive, held);
+	const reason = first === wanted ? why : "답하지 못해";
+	const swap = synthModel === wanted ? "" : ` (${wanted}가 ${reason} 바꿈)`;
 	const built = synthPrompt(question, answers, critiques, context, capOf(synthModel));
 	const synth = await run(synthModel, "synth", built.prompt, built.cut);
 	if (!synth.ok) {
@@ -380,6 +383,23 @@ function synthModelFor(
 	const replaced = participants.find((p) => p.replaced?.model === wanted);
 	if (replaced !== undefined) return replaced.answer === undefined ? first : replaced.model;
 	return participants.some((p) => p.model === wanted) ? first : wanted;
+}
+
+/**
+ * `first`가 비판에 실패했거나 쿼터 보류 중이면 대신 종합할 답한 모델: 비판까지 성공하고 보류가 아닌 모델, 없으면
+ * 보류가 아닌 모델, 그것도 없으면 `first` 그대로(종합 호출이 그 사유로 실패한다). `why`는 `first`를 건너뛴 사유.
+ */
+function usableSynth(
+	first: string,
+	alive: readonly CouncilParticipant[],
+	held: (model: string) => boolean,
+): { model: string; why: string } {
+	const failedCritique = alive.some((p) => p.model === first && p.critiqueFailure !== undefined);
+	const why = held(first) ? "쿼터 보류 중이라" : failedCritique ? "비판에 실패해" : "";
+	if (why === "") return { model: first, why };
+	const open = alive.filter((p) => !held(p.model));
+	const next = open.find((p) => p.critiqueFailure === undefined) ?? open.find((p) => p.model === first) ?? open[0];
+	return { model: next?.model ?? first, why };
 }
 
 function finish(
