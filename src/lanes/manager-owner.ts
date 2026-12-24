@@ -55,7 +55,8 @@ export class OwnerHost {
 			const reopened = store.transitionLane(
 				lane.name,
 				"working",
-				{ event: "reopened" },
+				// `baseSha` moves below: the first of these entries keeps where the lane started (`laneStartOf`).
+				{ event: "reopened", ...(lane.meta.baseSha === undefined ? {} : { sha: lane.meta.baseSha }) },
 				{
 					...resetRunMeta(lane.meta, now),
 					integrityApproval: undefined,

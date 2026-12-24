@@ -109,7 +109,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필) (파일: `adapter.ts`) |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 (파일: `db.ts`, `transitions.ts`, `schema-version.ts`) |
 | `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 (파일: `approval.ts`, `host-tools.ts`, `prompt.ts`) |
-| `src/redact.ts` | 비밀 마스킹(로그·DB·전송 전부) |
+| `src/redact.ts`, `src/redact-json.ts` | 비밀 마스킹(로그·DB·전송 전부). 도구 인자는 `redact-json.ts`가 JSON으로 바꾸기 전에 가린다 |
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
 | `src/lanes/`, `src/dispatch/` | 작업 위임: 작업 레인(worktree·검사 판정·PR·머지), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: `manager.ts`, `checker.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
@@ -197,10 +197,10 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I16 | 세션 epoch가 오르면(`!new` 등) 옛 자식의 뒤늦은 답은 버리고(`final_ignored`), 옛 epoch의 행은 닫아 답을 만들지 않는다. epoch 올림과 pending 행 처리(버림·새 epoch로 이동)는 한 트랜잭션이다(`src/store/db-epoch.ts`) (지키는 곳: `src/core/mailbox.ts`(`final_ignored`)) | `test/mailbox.test.ts`, `test/store.test.ts` |
 | I17 | 시작 순서: 잠금 → 장부 복구(죽은 프로세스의 `inflight`·`sending`·`dispatched` 정리, 복구용 자식 포함) → 어댑터 → IPC → 새 자식. 종료는 IPC·어댑터를 먼저 멈추고 도는 턴을 제한 시간 안에서 기다린 뒤 장부를 닫는다 (지키는 곳: `src/daemon/daemon.ts`, `src/daemon/recovery.ts`, `src/daemon/shutdown.ts`) | `test/recovery.test.ts`, `test/daemon.test.ts`(잠금 거부 때 장부 그대로) |
 | I18 | 동결(`jabbu-pocket freeze`)은 파일이 있으면(읽지 못해도) 켜진 것이다. 켜지면 자율 행(모니터·레인·피어, `[자동 후속]` 글)·원격 위임·자동 머지가 멈추고, 오너의 대화 턴과 오너가 손으로 끼워 넣은 글은 계속 돈다. 멈춘 행은 pending으로 기다렸다 풀리면 간다(I2) (지키는 곳: `src/ops/freeze.ts`, `src/core/mailbox-types.ts`, `src/core/mailbox.ts`, `src/monitors/scheduler.ts`, `src/lanes/pr-land.ts`, `src/lanes/trigger.ts`(닫힌 레인 스레드의 `[자동 후속]` 머리말), `src/lanes/manager-result.ts`(머지 되돌림 보류)) | `test/freeze.test.ts`, `test/recovery.test.ts`, `test/lane-followup-quote.test.ts`, `test/lane-pause-landing.test.ts` |
-| I19 | 자동 머지는 같은 변경을 기준 브랜치에 많아야 한 번 넣는다. 올린 커밋의 필수 검사가 초록일 때만 그 커밋에 머지한다. 시작할 때 기준이 앞서 있으면 워커에게 되돌린다(검사 대기 중 앞선 기준은 다시 보지 않는다, §6). 멈춘(`held`) 머지는 스스로 다시 시도하지 않는다. 보호 구역(§4)에 닿은 변경은 위험 하한을 올리고 내리지 않는다 (지키는 곳: 표 아래 I19 각주) | TLA+ `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(앞의 네 문장), `test/lane-pr-land-open.test.ts`·`test/lane-pr-land-poll.test.ts` |
+| I19 | 자동 머지는 같은 변경을 기준 브랜치에 많아야 한 번 넣는다. 올린 커밋의 필수 검사가 초록일 때만 그 커밋에 머지한다. 자동 요청은 머지 직전에 정지(`autoland.hold`)와 정책을 다시 본다. 레인의 작업이 기준 브랜치에 모두 있을 때만(`workLanded`) 반영으로 적고 브랜치를 지운다. 시작할 때 기준이 앞서 있으면 워커에게 되돌린다(검사 대기 중 앞선 기준은 다시 보지 않는다, §6). 멈춘(`held`) 머지는 스스로 다시 시도하지 않는다. 보호 구역(§4)에 닿은 변경은 위험 하한을 올리고 내리지 않는다 (지키는 곳: 표 아래 I19 각주) | TLA+ `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(한 번만 머지, 초록일 때만 머지, 앞선 기준 되돌림, 멈춘 머지), `test/lane-pr-land-open.test.ts`·`test/lane-pr-land-poll.test.ts`, `test/lane-landing-ci-verdict.test.ts`(CI 판정), `test/lane-landing-holds.test.ts`(머지 직전 재확인), `test/lane-landing-work-reached.test.ts`(작업이 모두 있는지) |
 | I20 | 모니터 슬롯(모니터, 예정 시각)은 사건 하나다. 틱이 겹치거나 커서가 되감겨도 두 번 깨우지 않는다 (지키는 곳: `src/monitors/ledger.ts`, `src/monitors/scheduler.ts`) | `test/monitors.test.ts` |
 | I21 | 상태 파일은 임시 파일에 쓴 뒤 rename으로 바꾸고(`src/atomic-write.ts`), 쓰는 길에서 심볼릭 링크를 따라가지 않는다. 손으로 짠 tmp+rename은 새로 넣지 않는다 | `test/atomic-write.test.ts`, `src/dev/check-patterns.ts` |
-| I22 | 코드를 되돌릴 때 장부가 그 코드보다 새 스키마면, 다시 띄우기 전에 반영 직전 스냅샷으로 장부를 되돌린다. 못 되돌리면 띄우지 않고 복구 명령을 알린다(`src/ops/apply-rollback-db.ts`) (지키는 곳: `src/ops/apply.ts`, `src/ops/restore-verify.ts`) | `test/apply-rollback-db.test.ts`, `test/schema-version.test.ts` |
+| I22 | 코드를 되돌릴 때 장부가 그 코드보다 새 스키마면, 다시 띄우기 전에 반영 직전 스냅샷으로 장부를 되돌린다. 되돌릴 스냅샷이 없거나 그 코드보다 새것이면 코드도 되돌리지 않고 이유를 알린다. 되돌리다 실패하면 띄우지 않고 복구 명령을 알린다(`src/ops/apply-rollback-db.ts`) (지키는 곳: `src/ops/apply.ts`, `src/ops/restore-verify.ts`) | `test/apply-rollback-db.test.ts`, `test/apply-remote-council-apply.test.ts`, `test/schema-version.test.ts` |
 | I23 | 마감·정지 판정(drain, 멈춘 턴, 게이트 평가, 동결 해제 유예)은 단조 시계로 잰다. 벽시계는 달력·기록에만 쓴다. 장부에 벽시계로 적힌 시각의 나이는 `JumpGuardedClock`이 벽시계 점프를 뺀 실제 경과로 잰다 (지키는 곳: `src/core/origin.ts`, `src/daemon/daemon-sweeps.ts`, `src/ops/gates.ts`, `src/ops/heartbeat-clock.ts`) | `test/gate-sweep.test.ts`, `test/monitor-daemon-clock-jump.test.ts`, `src/dev/check-patterns.ts`(`wallclock-deadline`)가 단조 시계 파일 목록(`MONOTONIC_FILES`)의 `Date.now()`·`new Date()`를 막는다. 게이트 없음: 목록 밖 파일과 시계를 감싼 함수 |
 | I24 | 자식을 끝낼 때는 프로세스 그룹과 미리 적어 둔 그룹 밖 자손까지 끝낸다. 시작 시각이 같은 pid에만 신호를 보낸다 (지키는 곳: `src/core/terminate-tree.ts`) | `test/terminate-tree.test.ts` |
 | I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본·같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 턴 글에 싣는다 (지키는 곳: `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts`) | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝, 동적 줄·시간대 오프셋만 바뀌면 앞부분 그대로, 한 채널 두 스레드의 글 전체가 바이트까지 같음) |
@@ -212,7 +212,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 지키는 곳 보충(위 표에서 줄인 행):
 
 - I8: `src/discord/adapter.ts`(`handleMessage`가 `observe`를 부르고 판정은 `src/discord/peer-wake.ts`가 진다), `src/daemon/daemon-host-tools.ts`(`peerTouched`·`hostToolsFor`)
-- I19: `src/lanes/pr-land.ts`, `src/lanes/protected-paths.ts`
+- I19: `src/lanes/pr-land.ts`, `src/lanes/pr-ci.ts`(`readCi`), `src/lanes/land-outside.ts`(`workLanded`), `src/lanes/manager.ts`(자동 머지 재확인), `src/lanes/protected-paths.ts`
 - I27: `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/daemon/daemon-release-notice.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/lanes/checker.ts`
 - I28: `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts`
 
@@ -376,7 +376,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | D19 | 그대로 전하면 되는 알림(반영 결과)은 코드가 올린다(I27). 끼워 넣은 글은 그 대화의 턴이 도는 동안 오면 합류하고, 합치려고 기다리지는 않는다 |
 | D20 | 동결은 `[자동 후속]` 글도 멈춘다(I18). 오너가 손으로 끼워 넣은 글은 멈추지 않는다 |
 | D21 | 회고·교정은 오너 승인·증거·반증선을 거쳐 규칙·코드·스킬로 닫는다. 봇이 규칙·성격을 자동으로 고치지 않는다 |
-| D22 | 답 속 시각 약속("30분 뒤에 알려드릴게요")은 규칙으로 읽고(모델·외부 LLM 판정 없음), 전달이 확정된 오너 턴의 답만 장부(`promises`)에 올린다. 기한 + 유예에도 같은 대화에 다른 오너 턴의 답·그 스레드의 타이머·그 채널의 모니터가 없으면 그 대화에 `[자동 후속]` 턴을 약속마다 한 번만 넣는다. 반복·작업 종료 약속은 읽지 않는다 |
+| D22 | 답 속 시각 약속("30분 뒤에 알려드릴게요")은 규칙으로 읽고(모델·외부 LLM 판정 없음), 전달이 확정된 오너 턴의 답만 장부(`promises`)에 올린다. 기한 + 유예에도 같은 대화에 다른 오너 턴의 답·그 스레드의 타이머·그 채널의 모니터가 없으면 그 대화에 `[자동 후속]` 턴을 약속마다 한 번만 넣는다. 약속한 턴이 아직 돌면 그 점검은 건너뛰고, `!stop`·`!new`는 그 대화의 열린 약속을 닫는다. 반복·작업 종료 약속은 읽지 않는다 |
 
 ## 12. 게이트 목록
 

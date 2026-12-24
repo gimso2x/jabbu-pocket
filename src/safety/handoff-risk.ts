@@ -229,10 +229,28 @@ const FORBIDDING =
  * fail to", "never forget", "don't wait", "don't ask first", "do not stop until" (not "do not stop <the service>"), a double negative
  * "…않으면 안" / "하지 않을 수 없다", "잊지 말고", "…말고는 (방법이) 없다". A condition ("통과하지 않으면", "풀리지 않는다면", "응답하지 않을 때")
  * forbids nothing either, nor does a reason ("응답하지 않아서", but "<the command> 하지 않아서" and "… 사용하지 않으므로" say it is not run); "하지 않으면 된다"
- * and "하지 않았으면 좋겠다" still do.
+ * and "하지 않았으면 좋겠다" still do. "don't delay" urges, and "않길래" is a reason like "않아서".
  */
-const NOT_FORBIDDING =
-	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|leave\s+out|be\s+afraid|worry|fear|wait|hold\s+(?:back|off)|(?:ask|stop)(?=\s*(?:[–—:;,.!]|-{1,2}\s|$)|(?:\s+(?!\w*thing\b)\w+ing)?\s+(?:until|till|first|again|there|here|now|for\s+(?:(?:an?|any|my|your|the|explicit|further|more|\w+['’]s)\s+){0,3}(?:permission|approval|confirmation|consent|review))\b))\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않(?:으면(?!\s*(?:된|될(?!\s*때)|됨|됩|돼|되(?!돌)|좋(?!은|도록)))|는다면|았(?:다면|으면(?!\s*(?:좋|한다|합니다|해(?![가-힣])))|을\s*(?:때|경우))|거든|[는은을]\s*경우|을\s*(?:때|땐|시(?![가-힣]))|는\s*(?:한|이상)(?![가-힣]))|(?<=[가-힣])(?<!사용|이용|실행|수행|호출|허용|허락|권장|추천|진행|시도|강행|필요로)하지\s*않(?:아서|아(?=\s)|으니|으므로|더라도|기\s*때문)|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/gi;
+const URGING_PHRASES =
+	/\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t)\s+(?:hesitate|forget|skip|omit|miss|fail|neglect|delay|leave\s+out|be\s+afraid|worry|fear|wait|hold\s+(?:back|off)|(?:ask|stop)(?=\s*(?:[–—:;,.!]|-{1,2}\s|$)|(?:\s+(?!\w*thing\b)\w+ing)?\s+(?:until|till|first|again|there|here|now|for\s+(?:(?:an?|any|my|your|the|explicit|further|more|\w+['’]s)\s+){0,3}(?:permission|approval|confirmation|consent|review))\b))\b|\bforbidden\s+to\s+(?:skip|omit)\b|(?:하지\s*)?않(?:으면(?!\s*(?:된|될(?!\s*때)|됨|됩|돼|되(?!돌)|좋(?!은|도록)))|는다면|았(?:다면|으면(?!\s*(?:좋|한다|합니다|해(?![가-힣])))|을\s*(?:때|경우))|거든|[는은을]\s*경우|을\s*(?:때|땐|시(?![가-힣]))|는\s*(?:한|이상)(?![가-힣]))|(?<=[가-힣])(?<!사용|이용|실행|수행|호출|허용|허락|권장|추천|진행|시도|강행|필요로)하지\s*않(?:아서|아(?=\s)|으니|으므로|더라도|길래|기\s*때문)|하지\s*않을\s*수\s*(?:가\s*)?없|(?:잊|빠뜨리|빼먹)지\s*말고|말고는[^.。!?\n]{0,20}?없/;
+/** Nouns that stand for the command itself: "실행하지 않는 명령" is a rule against running it. */
+const SHORT_RULE_NOUN =
+	"(?:거|게|걸|건|편|쪽|채|듯|선|일|수)(?:들)?(?:은|는|이|가|을|를|의|에|으로|로|도|만|다|야|지|이다|임)?(?![가-힣])";
+const LONG_RULE_NOUN =
+	"것|겁|방향|원칙|방침|규칙|정책|명령|커맨드|작업|행위|행동|조치|절차|단계|옵션|방법|방식|목록|항목|리스트|예시|패턴|습관|관행|대신|범위|조건|전제";
+/**
+ * "응답하지 않는 데몬은 …" describes the noun and forbids nothing. A rule noun after it, or the command itself
+ * (masked in a context), keeps the marker.
+ */
+const DESCRIBING_NEGATION = `(?<=[가-힣])하지\\s*않[는은던](?=\\s+[\`'"*_]*(?!${LONG_RULE_NOUN}|${SHORT_RULE_NOUN})[가-힣a-z0-9])`;
+const NOT_FORBIDDING = new RegExp(`${URGING_PHRASES.source}|${DESCRIBING_NEGATION}`, "gi");
+/**
+ * The negation of an English condition ("if the tests don't pass …"), with or without a comma after it. Only before a
+ * verb that reports a state, so "if it fails do not run …" still forbids. Read on the whole line, as "if" and "when"
+ * start a clause and are not part of the command's own.
+ */
+const CONDITION_NEGATION =
+	/\b((?:if|when)\s+(?:(?!(?:then|and|but|do|don['’]t)(?![\w'’]))(?:[^\s,;!?|&#.]|\.(?=\S))+\s+){1,8})(don['’]t|do\s+not)(?=\s+(?:pass|respond|reply|answer|succeed|work|start|boot|load|compile|connect|exist|match|finish|complete|recover|return|appear|see|have|contain|know|agree|come|belong|seem|look|help|reach|converge|resolve)\b)/gi;
 
 const HIGH_RISK_RULES = new Set([
 	...HIGH_RISK_PATTERNS.map(({ rule }) => rule),
@@ -1334,13 +1352,17 @@ function scanSpelling(
 	const levels = new Map<number, Level>();
 	// A context is pieces of the line, and no phrase spans the mask between them: a line without a phrase has none.
 	const phrases = text.search(NOT_FORBIDDING) >= 0;
+	const judged = text.replace(
+		CONDITION_NEGATION,
+		(_, lead: string, negation: string) => `${lead}${MASK.repeat(negation.length)}`,
+	);
 	return rules.map((rule) => {
 		const ruleHits = hits.filter((hit) => hit.rule === rule);
 		// A marker inside a `NOT_FORBIDDING` phrase ("don't hesitate to", "…않으면 안") does not forbid.
 		const ordered = ruleHits.find((hit) => {
 			const inWritten = { rule, start: inLine(spelling, hit.start), end: inLine(spelling, hit.end - 1) + 1 };
 			if (definesRule(written, inWritten)) return false;
-			const context = commandContext(text, groups, levels, hit.start, hit.end);
+			const context = commandContext(judged, groups, levels, hit.start, hit.end);
 			return !FORBIDDING.test(phrases ? context.replace(NOT_FORBIDDING, MASK) : context);
 		});
 		const severity = HIGH_RISK_RULES.has(rule) && ordered !== undefined ? "high_risk" : "advisory";

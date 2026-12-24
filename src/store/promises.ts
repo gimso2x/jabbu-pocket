@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import type { InboundState } from "./transitions";
 
 /**
  * Promises a confirmed answer made to the owner ("30분 뒤에 알려드릴게요"): one row per promised deadline, keyed by the
@@ -41,6 +42,7 @@ export interface PromiseRow {
 	id: number;
 	originKey: string;
 	deliveryId: number;
+	turnOp: string;
 	epoch: number;
 	said: string;
 	dueAt: number;
@@ -76,6 +78,7 @@ interface RawPromise {
 	id: number;
 	origin_key: string;
 	delivery_id: number;
+	turn_op: string;
 	epoch: number;
 	said: string;
 	due_at: number;
@@ -85,12 +88,13 @@ interface RawPromise {
 	marker_ts: string | null;
 }
 
-const COLUMNS = "id, origin_key, delivery_id, epoch, said, due_at, since, attempts, claimed_at, marker_ts";
+const COLUMNS = "id, origin_key, delivery_id, turn_op, epoch, said, due_at, since, attempts, claimed_at, marker_ts";
 
 const toRow = (raw: RawPromise): PromiseRow => ({
 	id: raw.id,
 	originKey: raw.origin_key,
 	deliveryId: raw.delivery_id,
+	turnOp: raw.turn_op,
 	epoch: raw.epoch,
 	said: raw.said,
 	dueAt: raw.due_at,
@@ -102,6 +106,8 @@ const toRow = (raw: RawPromise): PromiseRow => ({
 
 /** What the watch needs of an inbound row to tell an owner's turn from one the bot started itself. */
 export interface TurnInboundRow {
+	inboundId: number;
+	state: InboundState;
 	platformMessageId: string;
 	peerUserId: string | null;
 	injected: boolean;
@@ -159,9 +165,11 @@ export class PromiseLedger {
 	turnInbound(originKey: string, opRef: string): TurnInboundRow[] {
 		const raws = this.#db
 			.query(
-				"SELECT platform_message_id, peer_user_id, injected, text_ref, dispatched_at FROM inbound WHERE origin_key = ? AND op_ref = ?",
+				"SELECT inbound_id, state, platform_message_id, peer_user_id, injected, text_ref, dispatched_at FROM inbound WHERE origin_key = ? AND op_ref = ?",
 			)
 			.all(originKey, opRef) as Array<{
+			inbound_id: number;
+			state: InboundState;
 			platform_message_id: string;
 			peer_user_id: string | null;
 			injected: number;
@@ -169,12 +177,27 @@ export class PromiseLedger {
 			dispatched_at: number | null;
 		}>;
 		return raws.map((raw) => ({
+			inboundId: raw.inbound_id,
+			state: raw.state,
 			platformMessageId: raw.platform_message_id,
 			peerUserId: raw.peer_user_id,
 			injected: raw.injected === 1,
 			textRef: raw.text_ref,
 			dispatchedAt: raw.dispatched_at,
 		}));
+	}
+
+	/**
+	 * Owner rows of the origin recorded after `inboundId`, at or after `from`, and not thrown away unrun: where a
+	 * `!stop` or `/new` that ended an earlier turn shows.
+	 */
+	ownerRowsAfter(originKey: string, inboundId: number, from: number): { platformMessageId: string; textRef: string }[] {
+		const raws = this.#db
+			.query(
+				"SELECT platform_message_id, text_ref FROM inbound WHERE origin_key = ? AND inbound_id > ? AND created_at >= ? AND peer_user_id IS NULL AND (state <> 'discarded' OR op_ref IS NOT NULL)",
+			)
+			.all(originKey, inboundId, from) as Array<{ platform_message_id: string; text_ref: string }>;
+		return raws.map((raw) => ({ platformMessageId: raw.platform_message_id, textRef: raw.text_ref }));
 	}
 
 	/** Op refs of the origin's confirmed deliveries made after `deliveryId`, each once. */
@@ -261,6 +284,18 @@ export class PromiseLedger {
 				)
 				.run(id).changes === 1
 		);
+	}
+
+	/** Ends every unfinished promise of the origins, a claimed wake included, so no release reopens it; the rows closed. */
+	closeOrigins(
+		originKeys: readonly string[],
+		reason: PromiseCloseReason,
+		now: number,
+	): { id: number; origin: string }[] {
+		const close = this.#db.query(
+			"UPDATE promises SET state = 'closed', closed_at = ?, close_reason = ? WHERE origin_key = ? AND state IN ('open', 'waking') RETURNING id, origin_key AS origin",
+		);
+		return originKeys.flatMap((key) => close.all(now, reason, key) as { id: number; origin: string }[]);
 	}
 
 	/** Ends a promise that needs no wake. `true` only for the call that closed it. */

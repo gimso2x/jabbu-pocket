@@ -5,6 +5,7 @@ import { readTailJsonlRecordsUntil } from "../omp/jsonl";
 import { newestSessionFile } from "../omp/session-heal";
 import { isRecord } from "../omp/type-guards";
 import { maskPersonal, redact } from "../redact";
+import { maskingReplacer } from "../redact-json";
 import * as agy from "./agy-conversation";
 import { contentOf, messageOf, subAgentAnswers, type TaskCall, textOf, timeOf } from "./sub-agent-answers";
 
@@ -143,7 +144,7 @@ export function conversationFromRecords(
 		const intent = [call.intent, args.i].find(
 			(value): value is string => typeof value === "string" && value.trim() !== "",
 		);
-		const summary = cut(intent ?? JSON.stringify(args).replace(/\s+/g, " "), SUMMARY_CHARS);
+		const summary = cut(intent ?? JSON.stringify(args, maskingReplacer()).replace(/\s+/g, " "), SUMMARY_CHARS);
 		const result = typeof call.id === "string" ? results.get(call.id) : undefined;
 		if (result === undefined) return { kind: "tool", name, summary, output: "", error: false, running: true };
 		const appended = (typeof call.id === "string" ? (subs.get(call.id) ?? []) : [])

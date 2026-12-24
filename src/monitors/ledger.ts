@@ -480,7 +480,7 @@ export class MonitorLedger implements MonitorSettlement {
 		return this.requireMonitor(id);
 	}
 
-	/** `updateMonitor`'s writes; returns the queued events it skipped. */
+	/** `updateMonitor`'s writes; returns the events it skipped. */
 	#writeMonitor(id: string, spec: MonitorSpec): number[] {
 		const current = this.requireMonitor(id);
 		if (spec.name !== current.name && this.getMonitor(spec.name) !== undefined)
@@ -510,18 +510,42 @@ export class MonitorLedger implements MonitorSettlement {
 		this.#db
 			.query("UPDATE monitor_events SET error = ? WHERE monitor_id = ? AND stage IN ('dispatched','authored')")
 			.run(DISABLED_MARK, id);
-		return queued.map((row) => row.event_id);
+		// A prompt recorded but not sent would still run once its hold, freeze or drain ends.
+		const unsent = this.#discardUnsentPrompts(id).flatMap(
+			(inboundId) =>
+				this.#db
+					.query(
+						"UPDATE monitor_events SET stage = 'skipped', updated_at = ? WHERE monitor_id = ? AND inbound_id = ? AND stage = 'dispatched' RETURNING event_id",
+					)
+					.all(now, id, inboundId) as Array<{ event_id: number }>,
+		);
+		return [...queued, ...unsent].map((row) => row.event_id);
 	}
 
-	/** Deletes the monitor with its slots, events and incidents. */
+	/** Discards the monitor's prompts still `pending` in the message ledger (a sent one is left); returns their ids. */
+	#discardUnsentPrompts(monitorId: string): string[] {
+		// A database only the CLI has opened so far holds no message ledger, hence no prompt.
+		if (this.#db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'inbound'").get() === null)
+			return [];
+		const rows = this.#db
+			.query(
+				"UPDATE inbound SET state = 'discarded' WHERE state = 'pending' AND platform_message_id IN (SELECT inbound_id FROM monitor_events WHERE monitor_id = ?) RETURNING platform_message_id",
+			)
+			.all(monitorId) as Array<{ platform_message_id: string }>;
+		return rows.map((row) => row.platform_message_id);
+	}
+
+	/** Deletes the monitor with its slots, events and incidents; its unsent prompts are discarded, never run. */
 	removeMonitor(id: string): boolean {
-		return this.#db.transaction((): boolean => {
+		const remove = this.#db.transaction((): boolean => {
+			this.#discardUnsentPrompts(id);
 			// `changes` also counts cascaded slot/event rows, so the deleted monitor row itself is what is counted.
 			const removed = this.#db.query("DELETE FROM monitors WHERE id = ? RETURNING id").all(id).length === 1;
 			// monitor_incidents has no FK (the table predates cascades), so it is cleaned here.
 			if (removed) this.#db.query("DELETE FROM monitor_incidents WHERE monitor_id = ?").run(id);
 			return removed;
-		})();
+		});
+		return remove.immediate();
 	}
 
 	/** With `ifStillAt`, the cursor advances only when the stored one still equals it — a concurrent edit's reset wins. */
@@ -947,6 +971,22 @@ export class MonitorLedger implements MonitorSettlement {
 	}
 
 	/**
+	 * Runs `record` (the prompt's insert) in the write transaction that finds the event still waiting for `inboundId`, so
+	 * a monitor turned off or removed since the dispatch mark sends nothing. False when nothing was recorded.
+	 */
+	recordPrompt(eventId: number, inboundId: string, record: () => void): boolean {
+		const write = this.#db.transaction((): MonitorEventRow | undefined => {
+			const event = this.getEvent(eventId);
+			if (event?.stage !== "dispatched" || event.inboundId !== inboundId) return undefined;
+			if (event.error !== DISABLED_MARK) record();
+			return event;
+		});
+		const event = write.immediate();
+		if (event?.error === DISABLED_MARK) this.skipDisabledDispatch(eventId);
+		return event !== undefined && event.error !== DISABLED_MARK;
+	}
+
+	/**
 	 * dispatched -> authored, and straight on to `no_report` when the first or last line of the answer is `NO_REPORT` or
 	 * `[SILENT]`. Returns `undefined` when the event is gone or no longer waiting for an answer.
 	 */
@@ -1128,7 +1168,7 @@ export class MonitorLedger implements MonitorSettlement {
 	}
 }
 
-/** Standalone connection for the CLI. Unlike `Store` it never touches deliveries or inbound rows; it redacts like the daemon's. */
+/** Standalone connection for the CLI: no deliveries, inbound rows only discarded unsent; redacts like the daemon's. */
 export function openMonitorLedger(path: string, clock: MonitorClock = { now: () => Date.now() }): MonitorLedger {
 	prepareOwnerOnlySqlite(path);
 	const db = new Database(path, { create: true, strict: true });

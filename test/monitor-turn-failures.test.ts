@@ -33,7 +33,7 @@ describe("monitor-session-roll", () => {
 
 	/** Idle-fenced router double: records epoch bumps and toggles the idle verdict. */
 	interface RollFake {
-		router: { route(): Promise<void>; newEpochIfIdle(originKey: string): Promise<boolean> };
+		router: { mailbox(): { resumePending(): Promise<void> }; newEpochIfIdle(originKey: string): Promise<boolean> };
 		rolled: string[];
 		setIdle(value: boolean): void;
 	}
@@ -106,7 +106,7 @@ describe("monitor-session-roll", () => {
 		let idle = true;
 		const fake: RollFake = {
 			router: {
-				route: async () => undefined,
+				mailbox: () => ({ resumePending: async () => undefined }),
 				newEpochIfIdle: (originKey) => {
 					if (!idle) return Promise.resolve(false);
 					const previous = store.getOrigin(originKey);

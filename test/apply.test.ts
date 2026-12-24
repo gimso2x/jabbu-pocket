@@ -208,6 +208,8 @@ describe("apply", () => {
 				if (sub[0] === "rev-parse" && sub.at(-1) === "main") return ok(`${world.mainSha}\n`);
 				if (sub[0] === "rev-parse" && sub.at(-1) === "--absolute-git-dir") return ok(`${join(root, "gitdir")}\n`);
 				if (sub[0] === "rev-parse") return ok(`${PREV}\n`);
+				// Every move of this fake main is a merge that landed: the old head is an ancestor of the new one.
+				if (sub[0] === "merge-base") return ok();
 				if (sub[0] === "status") {
 					// The pathspecs after `--` scope the output, as real git does.
 					const sep = sub.indexOf("--");
@@ -695,7 +697,7 @@ describe("apply", () => {
 			expectMovedHead(receipt, "restart requested (HEAD moved after preflight: aaaaaaa→ccccccc)");
 		});
 
-		/** Two merges after preflight: the first during the drain, the second (to MOVED) as the restart step re-reads HEAD. */
+		/** Two merges after preflight: the first during the drain, the second (to MOVED) as the restart step re-reads HEAD, the first one's dependencies installed. */
 		async function runWithSecondMerge(installFails: boolean) {
 			const world = makeWorld();
 			const deps = makeDeps(world);
@@ -715,7 +717,8 @@ describe("apply", () => {
 				},
 				revalidateBackup: async () => {},
 				run: (async (cmd: string[], opts?: { env?: Record<string, string> }) => {
-					if (secondMergeArmed && cmd[0] === "git" && cmd[3] === "rev-parse" && cmd[4] === "HEAD") {
+					const headRead = cmd[0] === "git" && cmd[3] === "rev-parse" && cmd[4] === "HEAD";
+					if (secondMergeArmed && world.installs.length > 0 && headRead) {
 						secondMergeArmed = false;
 						writeFileSync(join(repo, "package.json"), "pkg-3\n");
 						writeFileSync(join(repo, "bun.lock"), "lock-3\n");

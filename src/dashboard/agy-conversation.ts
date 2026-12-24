@@ -11,6 +11,7 @@ import { type Json, readTailJsonlRecords, TAIL_WINDOW_BYTES } from "../omp/jsonl
 import { isRecord } from "../omp/type-guards";
 import { readAgyAccountsBlock } from "../ops/usage-limits-agy";
 import { maskPersonal, redact } from "../redact";
+import { maskingReplacer } from "../redact-json";
 import { gatedLive, type LiveRead } from "./live-gate";
 import type { PeerInstall } from "./peers";
 
@@ -222,7 +223,16 @@ function toolSummaryOf(args: unknown): string {
 		const value = unquoteArg(args[key]);
 		if (value !== undefined && value.trim() !== "") return value.trim();
 	}
-	return Object.keys(args).length > 0 ? JSON.stringify(args).replace(/\s+/g, " ") : "";
+	if (Object.keys(args).length === 0) return "";
+	// agy may hand a value over already JSON-quoted: a secret inside one is found on the unquoted text.
+	const plain = Object.fromEntries(
+		Object.entries(args).map(([key, value]) => {
+			const inner = unquoteArg(value);
+			const hidden = inner !== undefined && inner !== value && redact(inner) !== inner;
+			return [key, hidden ? JSON.stringify(redact(inner)) : value];
+		}),
+	);
+	return JSON.stringify(plain, maskingReplacer()).replace(/\s+/g, " ");
 }
 
 /** An `agy` transcript's dialogs, in file order. */

@@ -222,7 +222,7 @@ chmod 600 ~/.jabbu/secrets/*
 #### `lanes`
 
 - `models`(`{"high"?, "middle"?, "low"?}`): 워커·레인 모델을 등급별로(생략한 등급은 봇 기본). 값 `provider/model`, 끝에 `:<thinking>`(예 `anthropic/claude-sonnet-5-5:medium`)으로 thinking 수준을 나눕니다.
-- `land`(`{"<저장소 절대경로>": {...}}`): 저장소별 반영 방식. `mode`는 `"ff"`(기본, 로컬 fast-forward)·`"pr"`(PR을 열고 CI 초록 뒤 머지), `remote`는 push할 원격(기본 `origin`), `requiredChecks`는 초록이어야 하는 체크 이름 배열(생략하면 push한 커밋의 `ci.yml` job), `ciGraceMs`(기본 300000)는 체크가 하나도 안 보일 때 기다리는 시간, `ciTimeoutMs`(기본 3600000)는 CI 대기 상한, `autoMerge`(`mode: "pr"`에서만, 생략=자동 머지, `false`=PR만 열고 머지는 오너가 확인 후). `ciGraceMs`·`ciTimeoutMs`는 양의 정수이고 `ciGraceMs`가 `ciTimeoutMs`보다 크면 `config_invalid`. 키는 저장소 절대경로로, 기동 때 커밋이 있는 git 저장소여야 합니다(reload는 검사 안 함).
+- `land`(`{"<저장소 절대경로>": {...}}`): 저장소별 반영 방식. `mode`는 `"ff"`(기본, 로컬 fast-forward)·`"pr"`(PR을 열고 CI 초록 뒤 머지), `remote`는 push할 원격(기본 `origin`), `requiredChecks`는 초록이어야 하는 체크 이름 배열(생략하면 push한 커밋의 `ci.yml` job. 이름이 실행 때 정해지는 job이 있으면 현재 실행의 모든 job), `ciGraceMs`(기본 300000)는 체크가 하나도 안 보일 때 기다리는 시간, `ciTimeoutMs`(기본 3600000)는 CI 대기 상한, `autoMerge`(`mode: "pr"`에서만, 생략=자동 머지, `false`=PR만 열고 머지는 오너가 확인 후). `ciGraceMs`·`ciTimeoutMs`는 양의 정수이고 `ciGraceMs`가 `ciTimeoutMs`보다 크면 `config_invalid`. 키는 저장소 절대경로로, 기동 때 커밋이 있는 git 저장소여야 합니다(reload는 검사 안 함).
 - `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`): 원격 호스트 이름별 그 호스트의 저장소 절대경로입니다. 형식만 검사하고 지금은 쓰는 곳이 없습니다.
 - `maxConcurrent`(정수 1~64, 기본 4): 동시에 열어 둘 수 있는 레인 수(`closed`가 아닌 레인을 셉니다). 레인 세션은 모두 봇 호스트에서 돌고 `hostSessionCeiling` 시작 게이트는 그대로 적용됩니다. 다음 레인 시작부터 적용.
 - reload([작업 레인](delegation.md#작업-레인)).
@@ -251,7 +251,7 @@ chmod 600 ~/.jabbu/secrets/*
 #### `council`
 
 - `models`(필수): omp 모델 id 2~4개(중복 불가). `fallbacks`: `{"참여 모델": "대체 모델"}`로, 독립 답변이 실패(한도 소진·시간 초과 등)하면 대체 모델로 한 번 다시 묻습니다(키는 `models` 안, 값은 `models` 밖). `noToolModels`: 도구 호출을 못 하는 텍스트 전용 모델 id 배열(`--tools` 대신 `--no-tools`, omp 기본 시스템 안내문은 짧은 검토자 안내문으로 바꾸고 안전 바닥글은 그대로 붙임). 이 모델들의 사용자 글은 20,000바이트까지라, 넘으면 참여자마다 몫을 나눠 모두의 답을 줄여 넣고 결과에 줄인 것을 적습니다.
-- `synthModel`: 종합 모델(기본 `models[0]`, 실패해 대체됐으면 대체 모델). 종합 모델이 참여 모델인데 답을 못 했으면 답한 첫 모델이 종합하고 결과에 바뀐 것을 적습니다. `critiqueRounds`: `0`(비판 생략)·`1`(기본). `timeoutSec`: 모델 호출 하나당 10~3600초(기본 600). reload.
+- `synthModel`: 종합 모델(기본 `models[0]`, 실패해 대체됐으면 대체 모델). 종합 모델이 답이나 비판에 실패했거나 쿼터 보류 중이면 답한 다른 모델이 종합하고 결과에 바꾼 이유를 적습니다([고르는 순서](usage.md#council-협의)). `critiqueRounds`: `0`(비판 생략)·`1`(기본). `timeoutSec`: 모델 호출 하나당 10~3600초(기본 600). reload.
 
 #### `wikiNotes`
 

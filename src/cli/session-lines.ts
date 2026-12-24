@@ -9,6 +9,7 @@ import { readTailJsonlRecordsUntil, TAIL_WINDOW_BYTES } from "../omp/jsonl";
 import { readFileRange } from "../omp/tail-scan";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
+import { maskingReplacer } from "../redact-json";
 
 const PREVIEW_CHARS = 200;
 
@@ -29,7 +30,7 @@ function toolSummary(part: Record<string, unknown>): string {
 	const name = typeof part.name === "string" ? part.name : "?";
 	const args = isRecord(part.arguments) ? part.arguments : undefined;
 	const intent = typeof part.intent === "string" ? part.intent : typeof args?.i === "string" ? args.i : undefined;
-	const detail = intent ?? (args === undefined ? "" : JSON.stringify(args));
+	const detail = intent ?? (args === undefined ? "" : JSON.stringify(args, maskingReplacer()));
 	return detail === "" ? name : `${name} ${preview(detail)}`;
 }
 

@@ -1,4 +1,5 @@
 import { redact } from "../redact";
+import { maskingReplacer } from "../redact-json";
 import { stripOmpRepeatNote } from "./stuck-note";
 
 /** Character cap for a single-line argument summary in a stuck-loop steer. */
@@ -33,16 +34,21 @@ export function resultText(result: unknown): string {
 	return result.content.map((part: unknown) => partText(part) ?? "").join("\n");
 }
 
-/** JSON with sorted keys: equal objects give equal strings. */
-export function stable(value: unknown, depth = 0): string {
+/**
+ * JSON with sorted keys: equal objects give equal strings. `mask` rewrites each child, for shown text only: the
+ * repeat fingerprint passes none, so calls differing in a secret stay different.
+ */
+export function stable(value: unknown, depth = 0, mask?: ReturnType<typeof maskingReplacer>): string {
 	if (value === undefined) return "null";
 	if (value === null || typeof value !== "object") return JSON.stringify(value);
 	if (depth >= STABLE_MAX_DEPTH) return '"…"';
-	if (Array.isArray(value)) return `[${value.map((item) => stable(item, depth + 1)).join(",")}]`;
 	const record = value as Record<string, unknown>;
+	const child = (key: string): string =>
+		stable(mask ? mask.call(record, key, record[key]) : record[key], depth + 1, mask);
+	if (Array.isArray(value)) return `[${value.map((_, index) => child(String(index))).join(",")}]`;
 	return `{${Object.keys(record)
 		.sort()
-		.map((key) => `${JSON.stringify(key)}:${stable(record[key], depth + 1)}`)
+		.map((key) => `${JSON.stringify(key)}:${child(key)}`)
 		.join(",")}}`;
 }
 
@@ -60,7 +66,8 @@ function summarizeStuckText(raw: string, maxChars: number): string | undefined {
 /** Single-line redacted summary of repeated call arguments, or `undefined` when absent. */
 export function summarizeStuckArgs(args: unknown): string | undefined {
 	if (args === undefined) return undefined;
-	return summarizeStuckText(stable(args), STUCK_ARGS_SUMMARY_MAX);
+	const mask = maskingReplacer();
+	return summarizeStuckText(stable(mask.call({ "": args }, "", args), 0, mask), STUCK_ARGS_SUMMARY_MAX);
 }
 
 /** Single-line redacted summary of a repeated tool result with omp's counter note stripped. */
