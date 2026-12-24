@@ -74,6 +74,7 @@ describe("lane-pr-land", () => {
 				name: "L-1",
 				title: "land",
 				status: "closed",
+				history: [],
 				meta: { checks: { head: SHA, results: [] }, land },
 			} as unknown as LaneRow;
 			const saves: LanePrLand[] = [];

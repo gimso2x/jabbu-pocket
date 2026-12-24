@@ -519,26 +519,31 @@ describe("lane-land", () => {
 			expect(shownNow(h.transport, after.meta.land?.cardTs ?? "").text).toContain(`origin/${base}`);
 		});
 
-		test("merged-not-pushed, then the claim cherry-picked to origin past an unpushed ancestor: the next tick records it landed", async () => {
+		test("merged-not-pushed, then the lane's commits cherry-picked to origin one by one: landed only once the last one is there", async () => {
 			const { repo, bare, base, h } = originHarness();
-			// A two-commit lane: the claim's parent (a.txt) is an ancestor origin never got.
+			// A two-commit lane: the claim's parent (a.txt) is the lane's work too.
 			const started = await startLandLane(h, repo);
-			commitIn(started.cwd, "a.txt");
+			const parent = commitIn(started.cwd, "a.txt");
 			const sha = commitIn(started.cwd, "b.txt");
 			expect(await claim(h, started, "a.txt b.txt 추가")).toContain("검증 통과");
 			const lane = requireLane(h, started.name);
 			// The push is refused: origin moved first.
 			await mergedNotPushed(h, lane, bare, base);
 
-			// The claim's patch reaches origin by cherry-pick; its ancestor (a.txt) never does.
+			// The claim's patch reaches origin by cherry-pick, its parent (a.txt) does not yet.
 			const upstream = join(tempDir("jabbu-lane-land-upstream-"), "wt");
 			git(repo, "fetch", "-q", "origin");
 			git(repo, "worktree", "add", "-q", upstream, `origin/${base}`);
 			git(upstream, "cherry-pick", sha);
 			git(upstream, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
-			git(repo, "worktree", "remove", "--force", upstream);
 			git(repo, "fetch", "-q", "origin");
 			expect(git(repo, "cherry", `origin/${base}`, sha)).toContain(`- ${sha}`);
+			await tick(h);
+			expect(requireLane(h, lane.name).meta.land?.state).toBe("merged-not-pushed");
+
+			git(upstream, "cherry-pick", parent);
+			git(upstream, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+			git(repo, "worktree", "remove", "--force", upstream);
 			await tick(h);
 			const after = requireLane(h, lane.name);
 			expect(after.meta.land).toMatchObject({ state: "landed", pushed: `origin/${base}` });

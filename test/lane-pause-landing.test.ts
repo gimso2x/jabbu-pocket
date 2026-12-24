@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LaneLandRepoConfig } from "../src/config-validate";
 import type { PrTools } from "../src/lanes/pr";
-import { requiredChecksOf } from "../src/lanes/pr-land-steps";
+import { ciNeedsOf } from "../src/lanes/pr-land-steps";
 import { OWNER_PAUSE_HELD } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
 import { git } from "./helpers/git-fixtures";
@@ -336,8 +336,8 @@ describe("`멈춰` against a pull request landing", () => {
 			input: { config, repo: fx.repo },
 			deps: { git: (args: string[]) => fx.fake.tools.git(args, { cwd: fx.repo, signal: AbortSignal.timeout(10_000) }) },
 		};
-		expect(await requiredChecksOf(run, lane.sha)).toEqual([]);
-		await expect(requiredChecksOf(run, "f".repeat(40))).rejects.toThrow("읽지 못했습니다");
+		expect(await ciNeedsOf(run, lane.sha)).toEqual({ required: [], wholeCi: false });
+		await expect(ciNeedsOf(run, "f".repeat(40))).rejects.toThrow("읽지 못했습니다");
 		h.close();
 	});
 });
