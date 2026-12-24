@@ -8,8 +8,8 @@ import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
 import { checkoutOf, type LanderDeps, type LandHooks, overwriteRefusal, statusOf } from "./land";
 import { workLanded } from "./land-outside";
 import type { ProcResult, PrTools } from "./pr";
-import type { CiRead } from "./pr-ci";
-import { failureLine, type GitRunner } from "./verify";
+import { type CiRead, requiredOnPullRequest } from "./pr-ci";
+import { failureLine, type GitRunner, SHA_PATTERN } from "./verify";
 
 /** What a PR landing is given (a lane's `meta` and the repository's `lanes.land` entry) and what it may use. */
 export interface PrLandInput {
@@ -189,6 +189,70 @@ export async function fetchBase(run: PrRun): Promise<void> {
 
 export const trackingRef = (run: PrRun): string => `${run.remote}/${run.input.baseBranch}`;
 
+/** How the base branch meets a claim: already in it, mergeable into `tree`, conflicting in `files`, or not judged. */
+export type BaseMeeting =
+	| { kind: "contained" }
+	| { kind: "clean"; tree: string }
+	| { kind: "conflict"; files: string[] }
+	| { kind: "unknown"; why: string };
+
+/** Fetches the base branch and tries the merge with `sha` without a worktree (`git merge-tree --write-tree`: 0 clean, 1 conflict). */
+export async function meetBase(run: PrRun, sha: string): Promise<BaseMeeting> {
+	await fetchBase(run);
+	const { git } = run.deps;
+	const { repo } = run.input;
+	const tracking = trackingRef(run);
+	const ancestor = await git(["-C", repo, "merge-base", "--is-ancestor", tracking, sha]);
+	if (ancestor.code === 0) return { kind: "contained" };
+	if (ancestor.code !== 1) throw new Error(`git merge-base 실패: ${failureOf(ancestor)}`);
+	const flags = ["--write-tree", "--name-only", "--no-messages", "-z"];
+	const merged = await git(["-C", repo, "merge-tree", ...flags, tracking, sha]);
+	const [tree = "", ...files] = merged.stdout.split("\0").filter((part) => part.trim() !== "");
+	if (merged.code > 1 || !SHA_PATTERN.test(tree)) return { kind: "unknown", why: failureOf(merged) };
+	return merged.code === 0 ? { kind: "clean", tree } : { kind: "conflict", files };
+}
+
+/** Sends the lane back to merge the base itself; `why` are the notice lines above the instruction. */
+export function mergeBaseRework(run: PrRun, reason: string, why: string[]): PrLandOutcome {
+	return {
+		kind: "rework",
+		reason,
+		notice: [
+			`${reason}.`,
+			...why,
+			`같은 브랜치에서 \`git merge ${trackingRef(run)}\`로 합친 뒤(rebase·amend·force push 금지) 다시 완료를 주장하세요.`,
+		].join("\n"),
+		prLand: run.state,
+	};
+}
+
+/** `mergeBaseRework` for a conflict: every conflicting file is named. */
+export const conflictRework = (run: PrRun, files: readonly string[]): PrLandOutcome =>
+	mergeBaseRework(
+		run,
+		`\`${trackingRef(run)}\`와 충돌합니다(파일 ${files.length}개)`,
+		files.map((file) => `• \`${file}\``),
+	);
+
+/** `requiredOnPullRequest` of the workflow files in `tree` (a commit or a tree); an unread file throws. */
+export async function pullRequestCi(
+	run: { input: Pick<PrLandInput, "config" | "repo" | "baseBranch">; deps: Pick<PrLandDeps, "git"> },
+	tree: string,
+): Promise<boolean> {
+	const { config, repo, baseBranch } = run.input;
+	const required = config.requiredChecks ?? [];
+	if (required.length === 0) return false;
+	const read = async (argv: string[]): Promise<string> => {
+		const result = await run.deps.git(["-C", repo, ...argv]);
+		if (result.code !== 0) throw new Error(`워크플로를 읽지 못했습니다: ${failureOf(result)}`);
+		return result.stdout;
+	};
+	const listed = await read(["ls-tree", "--full-tree", "--name-only", "-z", tree, "--", ".github/workflows/"]);
+	const files = listed.split("\0").filter((file) => /\.ya?ml$/.test(file));
+	const workflows = await Promise.all(files.map((file) => read(["show", `${tree}:${file}`])));
+	return requiredOnPullRequest(workflows, required, baseBranch);
+}
+
 /** `gh <argv> --json` read as JSON; a failure or a non-JSON answer rejects. */
 export async function ghJson(run: PrRun, argv: string[]): Promise<unknown> {
 	const result = await tool(run, "gh", argv);
@@ -325,18 +389,18 @@ export interface CiNeeds {
 	required: string[];
 	/** `ci.yml` has a job whose name is built at run time (a matrix): it cannot be waited for by name. */
 	wholeCi: boolean;
+	/** The commit's workflows run every required check on `pull_request`: only those runs make it green. */
+	pullRequest?: boolean;
 }
 
 /**
  * What a green CI must have: `requiredChecks`, else the jobs of the pushed commit's `ci.yml` (none without
  * that file). Throws when git cannot read the file: an unread list is not an empty one.
  */
-export async function ciNeedsOf(
-	run: { input: Pick<PrLandInput, "config" | "repo">; deps: Pick<PrLandDeps, "git"> },
-	sha: string,
-): Promise<CiNeeds> {
+export async function ciNeedsOf(run: Parameters<typeof pullRequestCi>[0], sha: string): Promise<CiNeeds> {
 	const configured = run.input.config.requiredChecks;
-	if (configured !== undefined && configured.length > 0) return { required: configured, wholeCi: false };
+	if (configured !== undefined && configured.length > 0)
+		return { required: configured, wholeCi: false, pullRequest: await pullRequestCi(run, sha) };
 	const file = ".github/workflows/ci.yml";
 	const shown = await run.deps.git(["-C", run.input.repo, "show", `${sha}:${file}`]);
 	if (shown.code !== 0) {

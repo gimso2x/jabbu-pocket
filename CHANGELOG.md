@@ -1,6 +1,6 @@
 # 변경 기록
 
-공개판에 나가는 변화를 새것부터 적습니다. 변경 하나에 한 줄을 `Unreleased` 아래에 더하고, 릴리스 때 그 줄들을 버전 제목(`## x.y.z — YYYY-MM-DD`) 아래로 옮깁니다.
+공개판에 나가는 변화를 새것부터 적습니다. PR은 이 파일을 고치지 않고 `- `로 시작하는 줄을 담은 `changelog.d/<주제>.md` 하나를 더하며, 릴리스 때 `bun scripts/changelog.ts release <버전> <날짜>`가 그 줄들을 버전 제목(`## x.y.z — YYYY-MM-DD`) 아래로 옮깁니다.
 
 ## Unreleased
 

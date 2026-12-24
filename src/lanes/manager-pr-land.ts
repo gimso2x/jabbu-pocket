@@ -140,7 +140,7 @@ export class PrLandHost {
 					signal: this.#abort.signal,
 					removeWorktree: this.#ctx.removeWorktree,
 					// An idle child of this lane still has the worktree as its cwd: it stops only now, so a PR sent
-					// back to work (CI failure, base ahead) resumes on the same child and its warm prompt cache.
+					// back to work (CI failure, base conflict) resumes on the same child and its warm prompt cache.
 					beforeCleanup: async () => {
 						await deps.stopWhenIdle(lane.originKey);
 						await this.#ctx.preserve(name, at.worktree);

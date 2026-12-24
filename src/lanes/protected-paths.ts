@@ -41,6 +41,7 @@ const ZONES: ReadonlyArray<{ floor: LaneRisk; globs: readonly string[] }> = [
 			"src/prompt-language.ts",
 			"src/lanes/pr-land.ts",
 			"src/lanes/pr-land-steps.ts",
+			"src/lanes/pr-ci.ts",
 			"src/lanes/land.ts",
 			"src/lanes/land-outside.ts",
 			"spec/tla/**",

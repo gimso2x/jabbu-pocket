@@ -7,11 +7,14 @@ import {
 	advance,
 	allowMergeOf,
 	ciNeedsOf,
+	conflictRework,
 	createPr,
 	failureOf,
 	fetchBase,
 	ghJson,
 	isFrozen,
+	meetBase,
+	mergeBaseRework,
 	mergedStep,
 	mergeReadFailed,
 	newRun,
@@ -20,6 +23,7 @@ import {
 	type PrRun,
 	type PrView,
 	prTextOf,
+	pullRequestCi,
 	pushRefusal,
 	rerunOrRework,
 	shortSha,
@@ -43,7 +47,25 @@ const held = (reason: string): PrLandOutcome => ({ kind: "held", reason: `보류
 /** Whether `prLand` is past the open (the PR exists): the next run polls instead of opening. */
 export const isPollStep = (prLand: LanePrLand | undefined): boolean => POLL_STEPS.has(prLand?.step);
 
-/** Gate: re-run checks on this commit, a clean worktree at the claim, the base not ahead, the leak check. */
+/**
+ * A base branch that moved ahead sends the lane back only when it must merge the base itself: a conflict, or no sure
+ * `pull_request` CI to test the merged result. The merged tree says what GitHub will run, the claim's own tree what
+ * `ciNeedsOf` will wait for: both have to say `pull_request`.
+ */
+async function staleBase(run: PrRun): Promise<PrLandOutcome | undefined> {
+	const { sha } = run.input;
+	const base = await meetBase(run, sha);
+	if (base.kind === "contained") return undefined;
+	if (base.kind === "conflict") return conflictRework(run, base.files);
+	const ahead = `\`${trackingRef(run)}\`가 앞서 있습니다`;
+	if (base.kind === "unknown") return mergeBaseRework(run, ahead, [`충돌 여부를 판정하지 못했습니다: ${base.why}`]);
+	if ((await pullRequestCi(run, base.tree)) && (await pullRequestCi(run, sha))) return undefined;
+	return mergeBaseRework(run, ahead, [
+		"충돌은 없지만 필수 검사(`requiredChecks`)가 `pull_request`에서 돈다고 확인하지 못해, 합친 결과를 CI가 시험한다고 볼 수 없습니다.",
+	]);
+}
+
+/** Gate: re-run checks on this commit, a clean worktree at the claim, the base (`staleBase`), the leak check. */
 async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
 	// No recorded checks (`meta.checks` is only written when `[check:]` requests ran): nothing to re-run or gate on.
@@ -58,20 +80,10 @@ async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 				: `worktree HEAD(${shortSha(drift.head)})가 claim 커밋이 아닙니다.`,
 		);
 	}
-	await fetchBase(run);
-	const tracking = trackingRef(run);
-	const ancestor = await deps.git(["-C", input.repo, "merge-base", "--is-ancestor", tracking, input.sha]);
-	if (ancestor.code === 1) {
-		return {
-			kind: "rework",
-			reason: `\`${tracking}\`가 앞서 있습니다`,
-			notice: `\`${tracking}\`가 앞서 있음: 같은 브랜치에서 \`git merge ${tracking}\`로 합친 뒤(rebase·amend·force push 금지) 다시 완료를 주장하세요.`,
-			prLand: run.state,
-		};
-	}
-	if (ancestor.code !== 0) throw new Error(`git merge-base 실패: ${failureOf(ancestor)}`);
+	const stale = await staleBase(run);
+	if (stale !== undefined) return stale;
 	const texts = { "pr-title": prTextOf(input).title, "pr-body": prTextOf(input).body };
-	const stop = await checkLeaksOf(run, `refs/remotes/${tracking}`, input.sha, texts, "누출 검사 실패");
+	const stop = await checkLeaksOf(run, `refs/remotes/${trackingRef(run)}`, input.sha, texts, "누출 검사 실패");
 	if (stop !== undefined) return stop;
 	deps.crash?.("leak-passed");
 	advance(run, { step: "leak-checked" });
@@ -240,6 +252,11 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 		const api = ghApiOf(deps.tools, { cwd: input.repo, signal: deps.signal });
 		const needs = await ciNeedsOf(run, String(state.pushedSha));
 		ci = await readCi(api, String(state.slug), String(state.pushedSha), needs);
+		// GitHub starts no CI for a PR that conflicts with its base: waiting for it would only end in a timeout.
+		if (ci.verdict === "none" || ci.verdict === "pending") {
+			const base = await meetBase(run, String(state.pushedSha));
+			if (base.kind === "conflict") return conflictRework(run, base.files);
+		}
 	} catch (error) {
 		const warn = String(error).slice(0, 300);
 		if (isRateLimit(error)) {

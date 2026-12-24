@@ -222,7 +222,7 @@ export function buildFixRequest(lane: Pick<LaneRow, "meta">): { text: string; qu
 		text: [
 			"!reopen 머지가 막혔습니다. 아래에 인용한 사유를 이 worktree 안에서 고치고 새 커밋을 만드세요.",
 			land?.mode === "pr"
-				? "- 이미 올라간 커밋은 고쳐 쓰지 마세요(rebase·amend·force push 금지). 기준 브랜치가 앞서 있으면 merge로 합치세요."
+				? "- 이미 올라간 커밋은 고쳐 쓰지 마세요(rebase·amend·force push 금지). 기준 브랜치는 충돌하거나 막힌 사유가 합치라고 할 때만 merge로 합치세요."
 				: "- 기준 브랜치가 앞서 있으면 그 위로 rebase하세요.",
 			"- 원인이 이 worktree 밖(기준 체크아웃의 미커밋 변경, 설정, 인증, 원격)에 있으면 건드리지 말고 무엇이 필요한지 이 스레드에 적으세요.",
 			"- 머지·push는 코어가 합니다. 끝나면 `jabbu_claim_done`을 다시 호출하세요.",

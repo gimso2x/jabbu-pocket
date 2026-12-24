@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect } from "bun:test";
-import { chmodSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { LaneLandRepoConfig } from "../../src/config-validate";
 import type { LanePrLand } from "../../src/lane-meta-deps";
 import type { PrTools } from "../../src/lanes/pr";
@@ -89,6 +89,17 @@ export function usePrLandWorld() {
 			approvals: 0,
 			leakChecks: 0,
 		};
+	}
+
+	/** Another change reaches the base branch on the remote: `files` (path to text), committed on `main` and pushed. */
+	function pushMain(fx: Fixture, files: Record<string, string>): void {
+		for (const [path, text] of Object.entries(files)) {
+			mkdirSync(dirname(join(fx.repo, path)), { recursive: true });
+			writeFileSync(join(fx.repo, path), text);
+		}
+		git(fx.repo, "add", "--", ...Object.keys(files));
+		git(fx.repo, "commit", "-q", "-m", "main moves");
+		git(fx.repo, "push", "-q", "origin", "main");
 	}
 
 	function prHarness(fx: Fixture, extra: Parameters<typeof laneHarness>[1] = {}): LaneHarness {
@@ -301,6 +312,7 @@ export function usePrLandWorld() {
 		headOf,
 		commitIn,
 		fixture,
+		pushMain,
 		prHarness,
 		requireLane,
 		startLane,

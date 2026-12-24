@@ -33,6 +33,7 @@ describe("lane-pr-land", () => {
 		headOf,
 		commitIn,
 		fixture,
+		pushMain,
 		prHarness,
 		requireLane,
 		startLane,
@@ -188,6 +189,36 @@ describe("lane-pr-land", () => {
 			const outcome = await r.host.run(r.lane, mode, r.at);
 			expect(outcome).toMatchObject({ kind: "blocked" });
 			expect(r.saves[0]).toMatchObject({ pushedAt: NOW, bounces: 0, failedSig: "test#failure" });
+		});
+	});
+
+	describe("PR을 연 뒤 기준이 앞서는 경우", () => {
+		test("CI가 없는 동안 기준이 앞서 충돌하면 유예·시간 초과를 기다리지 않고 파일 이름과 함께 되돌린다", async () => {
+			const { fx, h, lane } = await opened();
+			pushMain(fx, { "elsewhere.txt": "main\n" });
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("pr-open");
+
+			pushMain(fx, { "a.txt": "main\n" });
+			await poll(h);
+			const back = requireLane(h, lane.name);
+			expect(back.status).toBe("working");
+			expect(back.meta.land?.prLand).toMatchObject({ number: 1 });
+			expect(back.meta.land?.prLand?.step).toBeUndefined();
+			const prompt = h.drivers.get(lane.originKey)?.calls.find((call) => call.includes("git merge origin/main"));
+			expect(prompt).toContain("`a.txt`");
+			expect(prompt).not.toContain("elsewhere.txt");
+			expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+			h.close();
+		});
+
+		test("검사가 아직 돌아도 충돌하면 되돌린다", async () => {
+			const { fx, h, lane } = await opened();
+			fx.fake.setCi(lane.sha, "pending");
+			pushMain(fx, { "a.txt": "main\n" });
+			await poll(h);
+			expect(requireLane(h, lane.name).status).toBe("working");
+			h.close();
 		});
 	});
 
