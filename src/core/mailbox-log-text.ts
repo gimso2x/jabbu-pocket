@@ -19,3 +19,6 @@ export function headTailReason(text: string): string {
  * `#rotatedSession`, so a daemon restart between the rotation and the next turn keeps the flag.
  */
 export const rotationCursorKey = (originKey: string): string => `rotation:${originKey}`;
+
+/** Ledger cursor holding the epoch of a session picked with `!resume` whose first turn has not been sent yet. */
+export const resumePinKey = (originKey: string): string => `resume_pin:${originKey}`;

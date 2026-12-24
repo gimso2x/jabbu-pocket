@@ -1,7 +1,7 @@
 // A preset switch from inside a turn: `!preset`'s own judgement, offered to the omp child of a conversation as a host
 // tool, so a turn can move its origin to another preset itself. The blocks come from the live config and the cursor from
-// the ledger, so an argument is judged exactly as `!preset` judges it; the child is stopped once idle (session kept), so
-// the next turn opens under the chosen preset.
+// the ledger, so an argument is judged exactly as `!preset` judges it. The calling turn ends on its child; the daemon
+// compares every child's start settings at that end (`PresetReload`), so the next turn opens under the chosen preset.
 
 import { applyOriginPreset, matchPresetArg, presetTitle } from "../core/presets";
 import type { HostToolDef } from "../safety/host-tools";
@@ -51,9 +51,12 @@ export function buildPresetTool(ctx: DaemonContext, originKey: string): HostTool
 				if (pick.kind === "missing") {
 					return `그런 프리셋이 없습니다: ${presetArg}\n있는 프리셋: ${liveNames.join(", ")}`;
 				}
+				const own = store.getOrigin(originKey);
+				const pinned = own !== undefined && (own.model !== null || own.thinking !== null);
 				applyOriginPreset(store, originKey, pick);
+				// The switch clears a `!model`/`!thinking` pin, which the start settings do not hold: ask for the stop here.
+				if (pinned) await ctx.router?.mailbox(originKey)?.stopWhenIdle();
 				ctx.log.info("preset_set", { origin: originKey, preset: pick.kind === "preset" ? pick.name : null });
-				await ctx.router?.mailbox(originKey)?.stopWhenIdle();
 				if (pick.kind === "reset") return RESET_ANSWER;
 				const chosen = presets[pick.name] ?? {};
 				return `🔀 프리셋을 ${presetTitle(pick.name, chosen)}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.`;

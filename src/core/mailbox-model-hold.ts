@@ -279,9 +279,13 @@ export async function healSessionFileFor(
 	try {
 		const healed = healSessionModelFile(file, fallback, join(sessionBackupsRoot, originDirName(originKey)));
 		if (healed !== undefined) {
-			log.warn("model_file_healed", { origin: originKey, from: healed.from, to: healed.to, file });
+			const { from, to } = healed;
+			log.warn("model_file_healed", { origin: originKey, ...(from === undefined ? {} : { from }), to, file });
 			if (threadRef !== undefined) {
-				const text = `🩹 세션에 남은 모델 ${healed.from}이(가) 없어져 ${healed.to}(으)로 고쳤습니다.`;
+				const text =
+					from === undefined
+						? `🩹 세션에 모델 기록이 없어 ${to}(으)로 정해 두었습니다.`
+						: `🩹 세션에 남은 모델 ${from}이(가) 없어져 ${to}(으)로 고쳤습니다.`;
 				deps.onTurnWarning?.({ originKey, threadRef, text: redact(text), kind: "model" });
 			}
 		}

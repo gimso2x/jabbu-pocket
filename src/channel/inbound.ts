@@ -106,9 +106,11 @@ export async function recordInbound(
 	const outcome = await core.onInbound(inbound);
 	if (outcome?.duplicate) return duplicate(log, inbound.platformMessageId);
 	const parsed = parseThreadRef(inbound.threadRef);
-	if (parsed !== undefined && outcome?.held !== true) {
+	// A message a restart drain holds back still gets its 👀, but no status: no turn of this process will end it.
+	const held = outcome?.held === true;
+	if (parsed !== undefined && (!held || core.isDraining?.() === true)) {
 		const originKey = core.inboundOrigin?.(inbound.platformMessageId) ?? inbound.originKey;
-		await begin(parsed, (parseCommand(inbound.text)?.kind ?? "followup") === "followup", originKey);
+		await begin(parsed, !held && (parseCommand(inbound.text)?.kind ?? "followup") === "followup", originKey);
 	}
 	return "recorded";
 }

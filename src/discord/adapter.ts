@@ -59,6 +59,7 @@ import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { DiscordAdapterOptions } from "./adapter-options";
+import { removeLeftoverStatus } from "./adapter-status";
 import { buttonRows } from "./components";
 import { forwardedTexts, refInOtherChannel, refMismatch } from "./message-ref";
 import { type PeerWake, peerWakeFor } from "./peer-wake";
@@ -279,6 +280,14 @@ export class DiscordAdapter implements ChannelAdapter {
 		});
 		this.#threadStatus = new ChatThreadStatus(this.#port, options);
 		this.#status = new StatusTracker({
+			persist: options.recovery && {
+				cursors: options.recovery.cursors,
+				log: options.log,
+				removeLeftover: (target) =>
+					removeLeftoverStatus(target, this.#log, () =>
+						this.#call("delete", () => this.#transport.deleteMessage(target)),
+					),
+			},
 			clock: options.clock,
 			intervalMs: STATUS_MIN_INTERVAL_MS,
 			platform: {
@@ -1032,7 +1041,8 @@ export class DiscordAdapter implements ChannelAdapter {
 				this.postNotice(conversationId, PEER_HOP_NOTICE, root),
 			); // A root gets the cap notice as a reply, no thread.
 			if (refused !== undefined && refused !== "held") return refused;
-			// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now.
+			// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now. Neither does a
+			// restart drain, which leaves it to the next process.
 			if (refused === undefined) {
 				await this.#beginStatus(
 					threadRef,
@@ -1040,7 +1050,7 @@ export class DiscordAdapter implements ChannelAdapter {
 					root,
 					{ channelId: event.channel_id, messageId: event.id },
 					inbound.originKey,
-					{ showStatus: true },
+					{ showStatus: this.#core.isDraining?.() !== true },
 				);
 			}
 			return "recorded";
@@ -1287,15 +1297,17 @@ export class DiscordAdapter implements ChannelAdapter {
 		const { statusChannel, statusId } = entry;
 		if (statusChannel === undefined || statusId === undefined) return false;
 		return editStatusMessage(entry, final, {
-			run: () =>
-				this.#call("edit", () =>
+			run: async () => {
+				await this.#call("edit", () =>
 					this.#transport.editMessage({
 						channelId: statusChannel,
 						messageId: statusId,
 						content: text,
 						allowedMentions: { parse: [] },
 					}),
-				),
+				);
+				entry.messageClosed ||= final;
+			},
 			isRateLimited: (err) => err instanceof DiscordRateLimitedError,
 			log: this.#log,
 		});
@@ -1306,8 +1318,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		const { statusChannel, statusId } = entry;
 		if (statusChannel === undefined || statusId === undefined) return false;
 		return removeStatusMessage(entry, {
-			run: () =>
-				this.#call("delete", () => this.#transport.deleteMessage({ channelId: statusChannel, messageId: statusId })),
+			run: async () => {
+				await this.#call("delete", () =>
+					this.#transport.deleteMessage({ channelId: statusChannel, messageId: statusId }),
+				);
+				entry.messageClosed = true;
+			},
 			isRateLimited: (err) => err instanceof DiscordRateLimitedError,
 			log: this.#log,
 		});
