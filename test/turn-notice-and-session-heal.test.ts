@@ -167,6 +167,94 @@ describe("healSessionModelFile on a session without model_change", () => {
 	});
 });
 
+/**
+ * The model omp 18.22.1 restores a session with (`session-context.ts` `buildSessionContext` and
+ * `getRestorableSessionModels`): on the branch of the last entry, each role's last `model_change`; without a default
+ * one, the last assistant message's model. The last change's role goes first unless it is `default` or `fallback`.
+ */
+function restoredModel(file: string): string | undefined {
+	type Entry = {
+		type: string;
+		id: string;
+		parentId: string | null;
+		model?: string;
+		role?: string;
+		message?: { role: string; provider: string; model: string };
+	};
+	const entries = readFileSync(file, "utf8")
+		.split("\n")
+		.filter((line) => line !== "")
+		.map((line) => JSON.parse(line) as Entry)
+		.filter((entry) => entry.type !== "session");
+	const byId = new Map(entries.map((entry) => [entry.id, entry]));
+	const path: Entry[] = [];
+	for (let at = entries.at(-1); at !== undefined; at = byId.get(at.parentId ?? "")) path.unshift(at);
+	const models: Record<string, string> = {};
+	let explicit = false;
+	let lastRole = "default";
+	for (const { type, model, role = "default", message } of path) {
+		if (type === "model_change" && model !== undefined) {
+			models[role] = model;
+			lastRole = role;
+			explicit ||= role === "default";
+		} else if (message?.role === "assistant" && !explicit) models.default = `${message.provider}/${message.model}`;
+	}
+	return lastRole === "fallback" ? models.default : (models[lastRole] ?? models.default);
+}
+
+const modelChange = (id: string, parentId: string, model: string, role: string): string =>
+	JSON.stringify({ type: "model_change", id, parentId, timestamp: "2026-11-10T00:00:01.000Z", model, role });
+
+describe("healSessionModelFile on a session without a default model_change", () => {
+	const HOP = "openai/gpt-hop";
+
+	test("only fallback records: one default record is appended and omp restores the live model", () => {
+		const text = `${[
+			header,
+			user("e1", null),
+			modelChange("e2", "e1", HOP, "fallback"),
+			assistant("e3", "e2", DEAD),
+		].join("\n")}\n`;
+		const { file, backups } = sessionFile(text);
+		expect(restoredModel(file)).toBe(DEAD);
+		expect(healSessionModelFile(file, LIVE, backups, NOW)).toEqual({ file, from: DEAD, to: LIVE });
+		expect(appended(file, text)).toEqual([change("e3")]);
+		expect(restoredModel(file)).toBe(LIVE);
+		const [backup] = readdirSync(backups);
+		expect(readFileSync(join(backups, backup ?? ""), "utf8")).toBe(text);
+		expect(healSessionModelFile(file, LIVE, backups, NOW)).toBeUndefined();
+	});
+
+	test("the fallback record is the last entry and names the live model: the dead model is still replaced", () => {
+		const text = `${[
+			header,
+			user("e1", null),
+			assistant("e2", "e1", DEAD),
+			modelChange("e3", "e2", HOP, "temporary"),
+			modelChange("e4", "e3", LIVE, "fallback"),
+		].join("\n")}\n`;
+		const { file, backups } = sessionFile(text);
+		expect(restoredModel(file)).toBe(DEAD);
+		expect(healSessionModelFile(file, LIVE, backups, NOW)?.from).toBe(DEAD);
+		expect(appended(file, text)).toEqual([change("e4")]);
+		expect(restoredModel(file)).toBe(LIVE);
+	});
+
+	test("the model omp would restore already is the live one: nothing is written", () => {
+		const text = `${[
+			header,
+			user("e1", null),
+			modelChange("e2", "e1", DEAD, "fallback"),
+			assistant("e3", "e2", LIVE),
+		].join("\n")}\n`;
+		const { file, backups } = sessionFile(text);
+		expect(restoredModel(file)).toBe(LIVE);
+		expect(healSessionModelFile(file, LIVE, backups, NOW)).toBeUndefined();
+		expect(readFileSync(file, "utf8")).toBe(text);
+		expect(existsSync(backups)).toBe(false);
+	});
+});
+
 /** omp's restore: the default `model_change`, else the last assistant message's model, must be one it still has. */
 class RestoreDriver extends FakeOmpDriver {
 	constructor(
