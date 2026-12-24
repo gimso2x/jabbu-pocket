@@ -4,6 +4,15 @@
 
 ## Unreleased
 
+## 0.2.55 — 2026-12-24
+
+> ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음.
+
+- PR 반영: 기준 브랜치가 앞서 있어도 충돌이 없고 `requiredChecks`가 모두 `pull_request`로 돌면 레인을 다시 깨우지 않고 같은 커밋으로 PR을 엽니다. 충돌하면 충돌한 파일 이름을 적어 되돌립니다. PR을 연 뒤 CI를 기다리는 동안 충돌해도 시간 초과를 기다리지 않고 되돌립니다.
+- PR 반영: `requiredChecks`가 `pull_request`로 도는 저장소에서는 `push` 실행만 초록일 때 머지하지 않고 `pull_request` 실행의 통과를 기다립니다.
+- 변경 기록은 PR마다 `changelog.d/<주제>.md`에 적고, 릴리스 때 `bun scripts/changelog.ts release <버전> <날짜>`가 `CHANGELOG.md`로 옮깁니다. `CHANGELOG.md`의 `Unreleased`에 남은 줄이나 조각의 없는 경로는 `bun run check`가 막습니다.
+- 바꾼 코드에 닿는 테스트만 돌리는 `bun run test:related [--base <ref>]`를 더했습니다(기준 기본값 `origin/main`). PR 방식으로 반영하고 이 스크립트가 있는 저장소의 작업 레인은 전체 테스트 대신 이것으로 확인하고, 전체 테스트는 PR의 CI가 판정합니다.
+
 ## 0.2.54 — 2026-12-24
 
 > ⚠️ 스키마 버전 변경 없음(26). 새 설정 키 없음.

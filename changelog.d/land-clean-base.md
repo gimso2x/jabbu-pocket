@@ -1,3 +1,0 @@
-- PR 반영: 기준 브랜치가 앞서 있어도 충돌이 없고 `requiredChecks`가 모두 `pull_request`로 돌면 레인을 다시 깨우지 않고 같은 커밋으로 PR을 엽니다. 충돌하면 충돌한 파일 이름을 적어 되돌립니다. PR을 연 뒤 CI를 기다리는 동안 충돌해도 시간 초과를 기다리지 않고 되돌립니다.
-- PR 반영: `requiredChecks`가 `pull_request`로 도는 저장소에서는 `push` 실행만 초록일 때 머지하지 않고 `pull_request` 실행의 통과를 기다립니다.
-- 변경 기록은 PR마다 `changelog.d/<주제>.md`에 적고, 릴리스 때 `bun scripts/changelog.ts release <버전> <날짜>`가 `CHANGELOG.md`로 옮깁니다. `CHANGELOG.md`의 `Unreleased`에 남은 줄이나 조각의 없는 경로는 `bun run check`가 막습니다.
