@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { LanePrLand, PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
+import { redact } from "../redact";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
-import { checkoutOf, type LanderDeps, type LandHooks, statusOf } from "./land";
-import { mergeClaimPatched } from "./merge-claim";
+import { checkoutOf, type LanderDeps, type LandHooks, overwriteRefusal, statusOf } from "./land";
+import { workLanded } from "./land-outside";
 import type { ProcResult, PrTools } from "./pr";
 import type { CiRead } from "./pr-ci";
 import { failureLine, type GitRunner } from "./verify";
@@ -18,6 +19,8 @@ export interface PrLandInput {
 	baseBranch: string;
 	/** The lane's claim commit. */
 	sha: string;
+	/** The commit the lane started from (`laneStartOf`): the commits up to it are not the lane's. */
+	start?: string | undefined;
 	/** `meta.checks.head`: the commit the re-run checks passed on. */
 	checksHead: string | undefined;
 	title: string;
@@ -29,6 +32,8 @@ export interface PrLandInput {
 	frozen: boolean | (() => boolean);
 	/** Whether the owner withdrew this landing meanwhile (`멈춰`): asked again right before the merge, like `frozen`. */
 	withdrawn?: () => boolean;
+	/** Why an auto-merge nobody asked for may not go on now (`autoland.hold`, `taskAutoLand`); asked right before the merge. Absent: the owner asked. */
+	autoStop?: (() => Promise<string[]>) | undefined;
 	/** `auto`/`owner`/`false`; absent falls back to `prLand.mergeApproved` and `config.autoMerge`. */
 	allowMerge?: PrAllowMerge;
 	prLand?: LanePrLand | undefined;
@@ -263,6 +268,23 @@ export function mergeReadFailed(run: PrRun, warn: string): PrLandOutcome {
 	return { kind: "waiting", warn };
 }
 
+/**
+ * Why the remote refused the push of the lane branch, or `undefined` when it did not (the push could not run: the
+ * caller tries again). Only `non-fast-forward` and `fetch first` mean the remote branch is ahead; any other refusal
+ * (a hook, a repository rule, a missing permission) is told in the server's own words, masked and shortened.
+ */
+export function pushRefusal(pushed: ProcResult): string | undefined {
+	const text = redact(`${pushed.stderr}\n${pushed.stdout}`);
+	const status = /^\s*!\s*\[(?:remote )?rejected\].*?(?:\(([^()]*)\))?\s*$/m.exec(text);
+	if (status === null) return undefined;
+	const why = status[1] ?? "";
+	if (/^(?:non-fast-forward|fetch first)$/.test(why))
+		return "원격 브랜치가 앞서 있음(비-ff): 레인 브랜치를 force push하지 않습니다. `!reopen`으로 새 커밋을 쌓거나 폐기하세요.";
+	const said = [...text.matchAll(/^remote:[ \t]*(\S.*)$/gm)].map((match) => String(match[1]).trim());
+	const message = [why, ...said].filter((part) => part !== "").join(" · ");
+	return `원격이 push를 거절함: ${message === "" ? failureOf(pushed) : message.slice(0, REASON_MAX)}`;
+}
+
 /** The PR's title and body: made of the lane's title and the claim's summary, no file path and no lane file. */
 export function prTextOf(input: PrLandInput): { title: string; body: string } {
 	const title = input.title.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX);
@@ -298,30 +320,37 @@ export async function createPr(run: PrRun, slug: string, text: { title: string; 
 	}
 }
 
+/** What a green CI must have: these check names and, with `wholeCi`, every job of the current `ci.yml` runs. */
+export interface CiNeeds {
+	required: string[];
+	/** `ci.yml` has a job whose name is built at run time (a matrix): it cannot be waited for by name. */
+	wholeCi: boolean;
+}
+
 /**
- * The check names a green CI must have: `requiredChecks`, else the jobs of the pushed commit's `ci.yml` (none without
+ * What a green CI must have: `requiredChecks`, else the jobs of the pushed commit's `ci.yml` (none without
  * that file). Throws when git cannot read the file: an unread list is not an empty one.
  */
-export async function requiredChecksOf(
+export async function ciNeedsOf(
 	run: { input: Pick<PrLandInput, "config" | "repo">; deps: Pick<PrLandDeps, "git"> },
 	sha: string,
-): Promise<string[]> {
+): Promise<CiNeeds> {
 	const configured = run.input.config.requiredChecks;
-	if (configured !== undefined && configured.length > 0) return configured;
+	if (configured !== undefined && configured.length > 0) return { required: configured, wholeCi: false };
 	const file = ".github/workflows/ci.yml";
 	const shown = await run.deps.git(["-C", run.input.repo, "show", `${sha}:${file}`]);
 	if (shown.code !== 0) {
 		const listed = await run.deps.git(["-C", run.input.repo, "ls-tree", "--full-tree", "--name-only", sha, "--", file]);
-		if (listed.code === 0 && listed.stdout.trim() === "") return [];
+		if (listed.code === 0 && listed.stdout.trim() === "") return { required: [], wholeCi: false };
 		throw new Error(`${file}을 읽지 못했습니다: ${failureOf(shown)}`);
 	}
 	try {
 		const jobs = (Bun.YAML.parse(shown.stdout) as { jobs?: Record<string, { name?: unknown } | null> } | null)?.jobs;
 		const names = Object.entries(jobs ?? {}).map(([key, job]) => (typeof job?.name === "string" ? job.name : key));
-		// A name that is built at run time (a matrix) cannot be waited for by name.
-		return names.filter((name) => !name.includes("${{"));
+		const required = names.filter((name) => !name.includes("${{"));
+		return { required, wholeCi: required.length < names.length };
 	} catch {
-		return [];
+		return { required: [], wholeCi: false };
 	}
 }
 
@@ -330,27 +359,55 @@ async function revParse(git: GitRunner, repo: string, ref: string): Promise<stri
 	return result.code === 0 ? result.stdout.trim() : undefined;
 }
 
+const notSynced = (run: PrRun, why: string): string =>
+	`merged-not-synced: 로컬 ${run.input.baseBranch} 갱신 필요 — ${why}`;
+
+/** Sync runs in a row that could not read git or the remote before the landing ends without the sync. */
+const SYNC_FAILS_MAX = 3;
+
 /**
- * Brings the local base branch up to the remote one after the merge (a checkout of it: `merge --ff-only`; none:
+ * `merged`: the local base branch follows, then `synced`. The PR is merged already, so a fetch or git that fails here
+ * is never the landing's failure: the next polls try again, then the landing ends with the reason as its `syncNote`.
+ */
+export async function syncStep(run: PrRun): Promise<PrLandOutcome | undefined> {
+	let syncNote: string | undefined;
+	try {
+		await fetchBase(run);
+		syncNote = await syncLocalBase(run);
+	} catch (error) {
+		const warn = String(error).slice(0, REASON_MAX);
+		const readFails = (run.state.readFails ?? 0) + 1;
+		if (readFails < SYNC_FAILS_MAX) {
+			run.deps.save({ ...run.state, lastPolledAt: run.deps.now(), readFails });
+			return { kind: "waiting", warn };
+		}
+		syncNote = notSynced(run, warn);
+	}
+	run.deps.crash?.("ff-done");
+	advance(run, { ...(syncNote === undefined ? {} : { syncNote }), step: "synced" });
+	return undefined;
+}
+
+/**
+ * Brings the local base branch up to the fetched remote one after the merge (a checkout of it: `merge --ff-only`; none:
  * `update-ref`). The merge stands whatever happens here: what could not be done is the returned `syncNote`.
  */
-export async function syncLocalBase(run: PrRun): Promise<string | undefined> {
+async function syncLocalBase(run: PrRun): Promise<string | undefined> {
 	const { git } = run.deps;
 	const { repo, baseBranch } = run.input;
-	await fetchBase(run);
 	const tracking = trackingRef(run);
 	// The base before the sync is saved first: a run cut off after the ff would otherwise read the moved one.
 	if (run.state.preSha === undefined) {
 		advance(run, { preSha: (await revParse(git, repo, `refs/heads/${baseBranch}`)) ?? "unknown" });
 	}
-	const note = (why: string) => `merged-not-synced: 로컬 ${baseBranch} 갱신 필요 — ${why}`;
+	const note = (why: string) => notSynced(run, why);
 	const checkout = await checkoutOf(git, repo, baseBranch);
 	if (checkout !== undefined) {
 		const status = await statusOf(git, checkout);
 		if ("failed" in status) return note(status.failed);
 		if (status.dirty.length > 0) return note(`${checkout}에 미커밋 변경 ${status.dirty.length}건`);
-		const merged = await git(["-C", checkout, "merge", "--ff-only", tracking]);
-		return merged.code === 0 ? undefined : note(failureOf(merged));
+		const merged = await git(["-C", checkout, "merge", "--ff-only", "--no-overwrite-ignore", tracking]);
+		return merged.code === 0 ? undefined : note(overwriteRefusal(merged) ?? failureOf(merged));
 	}
 	const current = await revParse(git, repo, `refs/heads/${baseBranch}`);
 	const target = await revParse(git, repo, tracking);
@@ -362,20 +419,17 @@ export async function syncLocalBase(run: PrRun): Promise<string | undefined> {
 	return moved.code === 0 ? undefined : note(failureOf(moved));
 }
 
-/** Whether the judged commit reached the base branch through the merged PR (as it is or by an equal patch); a git
+/** Whether the lane's work at the judged commit reached the base branch through the merged PR (`workLanded`); a git
  * failure throws so the poll retries. */
 async function claimMerged(run: PrRun): Promise<boolean> {
-	const { input, deps } = run;
-	const pushed = String(run.state.pushedSha);
+	const { input, deps, state } = run;
 	await fetchBase(run);
-	const tracking = trackingRef(run);
-	const ancestor = await deps.git(["-C", input.repo, "merge-base", "--is-ancestor", pushed, tracking]);
-	if (ancestor.code === 0) return true;
-	if (ancestor.code !== 1) throw new Error(`git merge-base 실패: ${failureOf(ancestor)}`);
-	const cherry = await deps.git(["-C", input.repo, "cherry", tracking, pushed]);
-	if (cherry.code !== 0) throw new Error(`git cherry 실패: ${failureOf(cherry)}`);
-	if (cherry.stdout.split("\n").some((line) => line.slice(2) === pushed && line.startsWith("-"))) return true;
-	return mergeClaimPatched(deps.git, input.repo, tracking, pushed);
+	return workLanded(deps.git, {
+		repo: input.repo,
+		ref: trackingRef(run),
+		sha: String(state.pushedSha),
+		start: input.start,
+	});
 }
 
 /**
@@ -390,6 +444,7 @@ export async function mergedStep(run: PrRun, view: PrView): Promise<PrLandOutcom
 	advance(run, {
 		...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }),
 		step: "merged",
+		readFails: 0,
 		mergeReadFails: 0,
 	});
 	return undefined;

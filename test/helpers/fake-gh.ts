@@ -8,9 +8,21 @@ import { git } from "./git-fixtures";
 export interface FakeCheckRun {
 	name: string;
 	status: "completed" | "in_progress";
-	conclusion?: "success" | "failure";
+	conclusion?: "success" | "failure" | "skipped" | "cancelled";
 	/** Defaults to GitHub Actions (15368). */
 	appId?: number;
+	/** The check suite of the workflow run it belongs to (`FakeWorkflowRun.suite`). */
+	suite?: number;
+}
+
+/** A workflow run as the fake `gh api` lists it for a commit. */
+export interface FakeWorkflowRun {
+	id: number;
+	suite: number;
+	path: string;
+	event: string;
+	status: "completed" | "in_progress" | "queued";
+	conclusion?: string;
 }
 
 export interface FakePr {
@@ -60,6 +72,8 @@ export class FakeGh {
 	readonly prs: FakePr[] = [];
 	/** Check runs by commit; a commit without an entry has none. */
 	readonly ci = new Map<string, FakeCheckRun[]>();
+	/** Workflow runs by commit; a commit without an entry gets an answer without a run list, as if it could not be read. */
+	readonly workflows = new Map<string, FakeWorkflowRun[]>();
 	/** Every temporary directory a `--body-file` lived in. */
 	readonly bodyDirs: string[] = [];
 	mergeExit: number;
@@ -135,6 +149,15 @@ export class FakeGh {
 	}
 
 	#api(endpoint: string): ProcResult {
+		const listed = this.workflows.get(/\/actions\/runs\?.*head_sha=([0-9a-f]+)/.exec(endpoint)?.[1] ?? "");
+		if (listed !== undefined) {
+			const rows = listed.map(({ suite, ...run }) => ({
+				...run,
+				conclusion: run.conclusion ?? null,
+				check_suite_id: suite,
+			}));
+			return ok(JSON.stringify({ total_count: rows.length, workflow_runs: rows }));
+		}
 		const sha = /\/commits\/([0-9a-f]+)\/check-runs/.exec(endpoint)?.[1] ?? "";
 		const runs = (this.ci.get(sha) ?? []).map((run) => ({
 			id: this.#runId++,
@@ -144,6 +167,7 @@ export class FakeGh {
 			html_url: `https://github.com/${this.#options.slug}/actions/runs/${this.#runId}`,
 			head_sha: sha,
 			app: { id: run.appId ?? 15368 },
+			...(run.suite === undefined ? {} : { check_suite: { id: run.suite } }),
 		}));
 		return ok(JSON.stringify({ total_count: runs.length, check_runs: runs }));
 	}

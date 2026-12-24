@@ -1,11 +1,12 @@
 import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config-validate";
 import type { LanePrLand, PrLandOutcome, PrStep } from "../lane-meta-deps";
-import { AUTO_MERGE_OFF, cleanUp, worktreeDrift } from "./land";
+import { AUTO_MERGE_HELD, AUTO_MERGE_OFF, cleanUp, worktreeDrift } from "./land";
 import { githubRepoOfUrl } from "./pr";
 import { type CiRead, readCi } from "./pr-ci";
 import {
 	advance,
 	allowMergeOf,
+	ciNeedsOf,
 	createPr,
 	failureOf,
 	fetchBase,
@@ -19,10 +20,10 @@ import {
 	type PrRun,
 	type PrView,
 	prTextOf,
-	requiredChecksOf,
+	pushRefusal,
 	rerunOrRework,
 	shortSha,
-	syncLocalBase,
+	syncStep,
 	tool,
 	trackingRef,
 	tryViewPr,
@@ -89,11 +90,8 @@ async function pushBranch(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (listed.stdout.trim().split(/\s+/)[0] !== input.sha) {
 		const pushed = await tool(run, "git", ["-C", input.repo, "push", remote, `${input.sha}:${ref}`]);
 		if (pushed.code !== 0) {
-			if (/rejected|non-fast-forward|fetch first/i.test(`${pushed.stderr}${pushed.stdout}`)) {
-				return blocked(
-					"원격 브랜치가 앞서 있음(비-ff): 레인 브랜치를 force push하지 않습니다. `!reopen`으로 새 커밋을 쌓거나 폐기하세요.",
-				);
-			}
+			const refused = pushRefusal(pushed);
+			if (refused !== undefined) return blocked(refused);
 			throw new Error(`git push ${remote} 실패: ${failureOf(pushed)}`);
 		}
 	}
@@ -240,9 +238,8 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 			return undefined;
 		}
 		const api = ghApiOf(deps.tools, { cwd: input.repo, signal: deps.signal });
-		ci = await readCi(api, String(state.slug), String(state.pushedSha), {
-			required: await requiredChecksOf(run, String(state.pushedSha)),
-		});
+		const needs = await ciNeedsOf(run, String(state.pushedSha));
+		ci = await readCi(api, String(state.slug), String(state.pushedSha), needs);
 	} catch (error) {
 		const warn = String(error).slice(0, 300);
 		if (isRateLimit(error)) {
@@ -309,6 +306,9 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (run.state.step === "ci-green" || run.state.step === "merging") {
 		const stop = await checkBeforeMerge(run, view, pinned);
 		if (stop !== undefined) return stop;
+		// The PR stays open; only a new request goes on, and that one is the owner's.
+		const autoStop = run.state.step === "ci-green" ? ((await input.autoStop?.()) ?? []) : [];
+		if (autoStop.length > 0) return held(`${AUTO_MERGE_HELD}: ${autoStop.join(" · ")}`);
 		if (stopped()) return { kind: "waiting" }; // stopped during the checks: no `merging`, no `gh pr merge`
 		if (run.state.step === "ci-green") advance(run, { step: "merging", mergeReadFails: 0 });
 	}
@@ -352,12 +352,9 @@ export async function pollPrLanding(input: PrLandInput, deps: PrLandDeps): Promi
 			case "merging":
 				stop = await mergePr(run);
 				break;
-			case "merged": {
-				const syncNote = await syncLocalBase(run);
-				deps.crash?.("ff-done");
-				advance(run, { ...(syncNote === undefined ? {} : { syncNote }), step: "synced" });
+			case "merged":
+				stop = await syncStep(run);
 				break;
-			}
 			case "synced":
 				return await finish(run);
 			default:

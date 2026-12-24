@@ -5,7 +5,7 @@ import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
 import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
 import { chatText, codeText, quotedText, unmention } from "./chat-text";
-import { AUTO_MERGE_OFF, REVIEW_BLOCK } from "./land";
+import { AUTO_MERGE_HELD, AUTO_MERGE_OFF, REVIEW_BLOCK } from "./land";
 import { type LaneCard, PR_MERGE_LABEL } from "./notify";
 import { evidenceLabel } from "./progress-evidence";
 import { shownHits } from "./protected-paths";
@@ -138,7 +138,8 @@ function buttonsOf(lane: LaneRow, hold = true): ActionButton[] {
 
 /** Whether the landing is blocked by something the lane can be asked to fix, not only waiting for the owner's go. */
 export const isFixableBlock = ({ land }: LaneRow["meta"]): boolean =>
-	land?.state === "blocked" && !(land.reason ?? "").includes(AUTO_MERGE_OFF);
+	land?.state === "blocked" &&
+	![AUTO_MERGE_OFF, AUTO_MERGE_HELD].some((waiting) => (land.reason ?? "").includes(waiting));
 
 /** The `머지 막힘` card's buttons: those of the ask card, and the lane's way back to work just before `폐기`. */
 function blockedButtons(lane: LaneRow): ActionButton[] {

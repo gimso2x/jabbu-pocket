@@ -180,7 +180,7 @@ bun src/main.ts apply --detach --merged-at <ISO> --report-origin discord/dm/<DM 
      - `off`: `code rollback skipped: apply.codeRollback=off` 한 줄과 되돌리기 명령만 남깁니다.
      - `push`: `revert(apply): <stamp> 기동 실패로 <last-good 7자> 트리로 복원` 커밋(본문에 되돌린 범위와 영수증 경로)을 main에 만들고 `git push origin main`을 한 번 합니다(push 실패는 기록만 하고 계속).
    - 되돌린 트리의 의존성이 설치 마커와 다르면 3b처럼 설치하고(실패하면 재시작 없이 drain을 풀고 손으로 할 명령을 남김) 한 번 더 재시작해 준비·채팅 연결을 확인합니다. 성공하면 다른 설치본도 되돌린 코드로 재시작하고(그 apply는 코드를 되돌리지 않음), 그래도 안 뜨면 추가 롤백 없이 drain을 풀고 끝냅니다.
-   - 코드를 되돌리면 `<홈>/autoland.hold`(사유·시각)가 생겨 작업 레인 자동 머지가 건너뛰며(`task_autoland_held` 로그, 카드에 `자동 머지 안 함: autoland.hold: …`) 오너의 `머지해`·`머지`는 막지 않습니다. 다음 성공한 apply가 지웁니다.
+   - 코드를 되돌리면 `<홈>/autoland.hold`(사유·시각)가 생겨 작업 레인 자동 머지가 건너뛰며(CI를 기다리던 자동 머지 PR도 열린 채 보류)(`task_autoland_held` 로그, 카드에 `자동 머지 안 함: autoland.hold: …`) 오너의 `머지해`·`머지`는 막지 않습니다. 다음 성공한 apply가 지웁니다.
    - 보고 inject에는 `코드 롤백함: main에 revert 커밋 <sha>, 원인 수정 뒤 다시 머지`(`detach`면 `코드 롤백함: <sha>로 detached checkout(main 그대로)…`)가 붙습니다. `--no-code-rollback`은 설정과 무관하게 `off`와 같습니다. 종료 코드는 늘 1이고 쓴 방식은 영수증 `codeRollback`과 `preflight` 단계 detail(`codeRollback=<방식>`)에 남습니다.
    - **journal이 있을 때 사전 검증** — HEAD가 detached이고 journal의 `lastGood`이면 통과합니다(다른 설치본·재시도 포함). 이 apply는 `head.last-good`을 쓰지 않고 journal·`autoland.hold`도 지우지 않습니다. 브랜치가 `main`이고 HEAD가 journal의 `head`(원인 커밋) 그대로면 `원인 커밋 <7자>가 아직 HEAD`로 SKIP(3)이니 고친 커밋을 받은 뒤 apply하고, 환경만 고쳤으면 `--clear-rollback`(journal을 먼저 지우고 보통 검사)을 씁니다.
      main이 원인 커밋을 지났으면 정상 apply 뒤 `last_good` 단계에서 journal과 hold를 지우고, 그 밖의 HEAD는 SKIP합니다. journal이 있는 동안 `jabbu-pocket doctor`는 `warn code rollback: <last-good 7자>로 되돌린 상태(원인 <7자>, apply <stamp>), 복귀: …`를 냅니다.

@@ -80,9 +80,33 @@ function stateOf(run: Record<string, unknown>): CiJob["state"] {
 	return PASSING.has(conclusion) ? "neutral" : "pending";
 }
 
+/** A check run read, and the check suite it belongs to. */
+interface Entry {
+	job: CiJob;
+	conclusion: string;
+	suite: number | undefined;
+}
+
 interface WorkflowSuite {
 	path: string;
 	runId: number;
+	event: string | undefined;
+	status: string | undefined;
+	conclusion: string | undefined;
+}
+
+const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+/** One push to a PR branch starts a workflow once for each of these: neither run stands in for the other. */
+const PAIRED_EVENTS = new Set(["push", "pull_request"]);
+
+/**
+ * Whether the newer run `next` of the same workflow file replaces `old`: always, except that a `push` and a
+ * `pull_request` run both stand — unless `old` was cancelled (`concurrency` cancels one event's run for the other's).
+ */
+function replaces(next: WorkflowSuite, old: WorkflowSuite): boolean {
+	if (next.path !== old.path || next.runId <= old.runId) return false;
+	const paired = next.event !== old.event && PAIRED_EVENTS.has(next.event ?? "") && PAIRED_EVENTS.has(old.event ?? "");
+	return !paired || old.conclusion === "cancelled";
 }
 
 /**
@@ -112,7 +136,13 @@ async function workflowSuites(api: CiApi, repo: string, sha: string): Promise<Ma
 			) {
 				continue;
 			}
-			suites.set(run.check_suite_id, { path: run.path, runId: run.id });
+			suites.set(run.check_suite_id, {
+				path: run.path,
+				runId: run.id,
+				event: text(run.event),
+				status: text(run.status),
+				conclusion: text(run.conclusion),
+			});
 		}
 	}
 	return suites;
@@ -124,45 +154,34 @@ async function workflowSuites(api: CiApi, repo: string, sha: string): Promise<Ma
  * `failure` = a counted job failed; `pending` = one still runs, a `required` name has no run, or no run counts
  * at all (a re-run's suite has no jobs yet: only superseded suites ran); `none` = no run at all; `success` =
  * at least one counted run, and everything counted passed. With `required` only those names are counted, judged against the
- * current ci.yml suite (its newest workflow run; an older run's suite is superseded by a re-run): a name ci.yml
- * never ran falls back to any current suite, so a `requiredChecks` name from another workflow still counts. A
- * required name is met by a run of that name or by its matrix legs (`name (…)`).
+ * current ci.yml suites (`replaces`: its newest run, or its newest push run and its newest pull_request run): a name
+ * ci.yml never ran falls back to any current suite, so a `requiredChecks` name from another workflow still counts. A
+ * required name is met by a run of that name or by its matrix legs (`name (…)`). With `wholeCi` every job of the
+ * current ci.yml suites is counted as well, and green needs those runs to exist, to be completed and to have jobs:
+ * a leg that is not created yet has no name to wait for.
  */
 export async function readCi(
 	api: CiApi,
 	repo: string,
 	sha: string,
-	opts: { required?: readonly string[] } = {},
+	opts: { required?: readonly string[]; wholeCi?: boolean } = {},
 ): Promise<CiRead> {
 	const runs = await checkRuns(api, repo, sha);
 	const suites = await workflowSuites(api, repo, sha);
-	// The newest run of each workflow is the current one; an older run's suite is superseded (a re-run replaces it).
-	const currentSuite = new Map<string, number>();
-	if (suites !== undefined) {
-		const newest = new Map<string, { suite: number; runId: number }>();
-		for (const [suite, info] of suites) {
-			const held = newest.get(info.path);
-			if (held === undefined || held.runId < info.runId) newest.set(info.path, { suite, runId: info.runId });
-		}
-		for (const [path, entry] of newest) currentSuite.set(path, entry.suite);
-	}
-	const ciSuite = currentSuite.get(CI_WORKFLOW_PATH);
+	const placed = [...(suites ?? [])];
+	const current = new Map(placed.filter(([, info]) => !placed.some(([, next]) => replaces(next, info))));
+	const ciRuns = [...current].filter(([, info]) => info.path === CI_WORKFLOW_PATH);
+	const inCi = (entry: Entry): boolean => ciRuns.some(([suite]) => suite === entry.suite);
 	/** A run whose suite cannot be placed (no `check_suite`, or no attribution at all) counts: fail open. */
-	const isCurrent = (suite: number | undefined): boolean =>
-		suites === undefined || suite === undefined || [...currentSuite.values()].includes(suite);
-	/** The entries a required name is judged by: its runs in the current ci.yml suite, else any current suite. */
-	const entriesFor = (
-		entries: readonly { job: CiJob; conclusion: string; suite: number | undefined }[],
-		name: string,
-	) => {
+	const unplaced = (suite: number | undefined): boolean => suites === undefined || suite === undefined;
+	const isCurrent = (suite: number | undefined): boolean => unplaced(suite) || current.has(suite as number);
+	/** The entries a required name is judged by: its runs in the current ci.yml suites, else any current suite. */
+	const entriesFor = (entries: readonly Entry[], name: string) => {
 		const matching = entries.filter((entry) => matchesRequired(entry.job.name, name));
-		if (ciSuite !== undefined) {
-			const inCi = matching.filter((entry) => entry.suite === ciSuite);
-			if (inCi.length > 0) return inCi;
-		}
-		return matching.filter((entry) => isCurrent(entry.suite));
+		const ofCi = matching.filter(inCi);
+		return ofCi.length > 0 ? ofCi : matching.filter((entry) => isCurrent(entry.suite));
 	};
-	const latest = new Map<string, { job: CiJob; conclusion: string; suite: number | undefined }>();
+	const latest = new Map<string, Entry>();
 	for (const run of runs) {
 		if (run.head_sha !== sha || rec(run.app)?.id !== GITHUB_ACTIONS_APP_ID) continue;
 		const name = safeText(String(run.name), 200);
@@ -183,8 +202,10 @@ export async function readCi(
 	/** Latest run per name per check suite. */
 	const jobs = entries.map((entry) => entry.job);
 	const required = opts.required ?? [];
-	const countedSet = new Set<(typeof entries)[number]>();
-	if (required.length === 0) {
+	const countedSet = new Set<Entry>();
+	const wholeCi = opts.wholeCi === true;
+	if (wholeCi) for (const entry of entries) if (inCi(entry) || unplaced(entry.suite)) countedSet.add(entry);
+	if (required.length === 0 && !wholeCi) {
 		for (const entry of entries) if (isCurrent(entry.suite)) countedSet.add(entry);
 	} else {
 		for (const name of required) for (const entry of entriesFor(entries, name)) countedSet.add(entry);
@@ -193,12 +214,24 @@ export async function readCi(
 	const failed = counted
 		.filter((entry) => entry.job.state === "failure")
 		.map((entry) => ({ name: entry.job.name, conclusion: entry.conclusion, url: entry.job.url }));
-	const hasRequired = (name: string): boolean => entriesFor(entries, name).length > 0;
+	/** Some run has the name, and no other current ci.yml run is still to create its own job of that name. */
+	const hasRequired = (name: string): boolean => {
+		const found = entriesFor(entries, name);
+		return (
+			found.length > 0 &&
+			(!found.some(inCi) ||
+				ciRuns.every(([suite, run]) => run.status === "completed" || found.some((entry) => entry.suite === suite)))
+		);
+	};
+	const ciDone =
+		ciRuns.length > 0 &&
+		ciRuns.every(([suite, run]) => run.status === "completed" && entries.some((entry) => entry.suite === suite));
 	let verdict: CiVerdict;
-	if (jobs.length === 0) verdict = "none";
+	if (jobs.length === 0) verdict = wholeCi && ciRuns.length > 0 ? "pending" : "none";
 	else if (failed.length > 0) verdict = "failure";
 	else if (
 		counted.length === 0 ||
+		(wholeCi && !ciDone) ||
 		counted.some((entry) => entry.job.state === "pending") ||
 		required.some((name) => !hasRequired(name))
 	) {
