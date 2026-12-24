@@ -264,8 +264,8 @@ describe("rpc-settle", () => {
 		}
 	});
 
-	test("runFailure flags incomplete stopReasons (refusal, content_filter, length, max_tokens, cancelled)", () => {
-		for (const reason of ["refusal", "content_filter", "length", "max_tokens"] as const) {
+	test("runFailure flags incomplete stopReasons (refusal, content_filter, length, max_tokens, schema_enforcement_failed, cancelled)", () => {
+		for (const reason of ["refusal", "content_filter", "length", "max_tokens", "schema_enforcement_failed"] as const) {
 			expect(runFailure([{ role: "assistant", stopReason: reason }])).toEqual({
 				status: "error",
 				error: { message: `omp run ended with stopReason ${reason}` },

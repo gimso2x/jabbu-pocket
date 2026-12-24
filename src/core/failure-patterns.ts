@@ -76,6 +76,10 @@ export const TOOL_HISTORY_REJECTED =
 export const PROVIDER_REFUSAL =
 	/\bstopReason\s+(?:refusal|content_filter)\b|\b(?:finish_reason|incomplete)\s*:\s*content_filter\b|\bblocked\s+by\s+content\s+filters?\b|\bflagged\s+by\s+safety\s+filters?\b|\b(?:safety|content)\s+guardrails?\b|^refusal(?:\s*\([^)]*\))?\s*:/im;
 
+/** Anthropic Claude 5.6+ strict schema mismatch (billed HTTP 200; replaying blindly burns tokens). */
+export const SCHEMA_ENFORCEMENT_FAILED =
+	/\bschema_enforcement_failed\b|\bdid\s+not\s+match\s+a\s+strict\s+tool\s+schema\b/i;
+
 export const SERVER_UNAVAILABLE =
 	/(?:^|[[(])(?:500|529)(?=\s*(?:$|[\]):,-]|internal|server|overloaded|error|service))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)(?:500|529)\b|\b(?:500|529)\s+(?:internal[\s_-]?server|server[\s_-]?error|overloaded(?:_error)?)\b|internal[\s_-]?server[\s_-]?error|server_error|overloaded(?:_error)?|deadline[\s_-]?exceeded/i;
 

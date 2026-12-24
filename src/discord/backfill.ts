@@ -25,6 +25,8 @@ import type { TypingTimers } from "./typing";
 export const PAGE_LIMIT = 100;
 /** Discord JSON error codes of a channel the bot cannot read: Unknown Channel, Missing Access. */
 const UNREADABLE_CODES: ReadonlySet<number> = new Set([10003, 50001]);
+const NEW_CHANNEL_MAX_RETRIES = 2;
+const MAX_PENDING_NEW_CHANNELS = 256;
 /** A channel stopped by a transient failure is read again after this long, doubled each time up to the cap. */
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 5 * 60_000;
@@ -105,6 +107,8 @@ export class DiscordBackfill extends SingleFlightBackfill {
 	/** The one pending retry timer of a channel, and its consecutive transient failures (the backoff step). */
 	readonly #retries = new Map<string, unknown>();
 	readonly #failures = new Map<string, number>();
+	/** Newly seen channels from live intake awaiting short retries before 24h quarantine (channelId → retry count). */
+	readonly #pendingNewChannels = new Map<string, number>();
 	/** What the next pass reads: every target after `trigger()`, else the channels whose retry timer fired. */
 	#all = false;
 	#due = new Set<string>();
@@ -128,11 +132,22 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		for (const handle of this.#retries.values()) this.#timers.clear(handle);
 		this.#retries.clear();
 		this.#failures.clear();
+		this.#pendingNewChannels.clear();
 		this.#due.clear();
 	}
 
 	resume(): void {
 		this.#stopped = false;
+	}
+
+	/** Marks a newly seen live channel so transient lookup 404s retry before 24h quarantine. */
+	noteNewChannel(channelId: string): void {
+		if (this.#stopped || this.#pendingNewChannels.has(channelId)) return;
+		if (this.#pendingNewChannels.size >= MAX_PENDING_NEW_CHANNELS) {
+			const oldest = this.#pendingNewChannels.keys().next().value;
+			if (oldest !== undefined) this.#pendingNewChannels.delete(oldest);
+		}
+		this.#pendingNewChannels.set(channelId, 0);
 	}
 
 	protected failed(err: unknown): void {
@@ -147,6 +162,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				: new Set([...this.#quarantined.keys(), ...this.#deps.targets().map((t) => t.channelId)]);
 		let cleared = 0;
 		for (const channelId of targets) {
+			this.#pendingNewChannels.delete(channelId);
 			const key = discordQuarantineKey(channelId);
 			const inMemory = this.#quarantined.delete(channelId);
 			const inLedger = this.#deps.cursors.getCursor(key) !== undefined;
@@ -180,11 +196,25 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		if (this.#retries.has(channelId)) this.#timers.clear(this.#retries.get(channelId));
 		this.#retries.delete(channelId);
 		this.#failures.delete(channelId);
+		this.#pendingNewChannels.delete(channelId);
 	}
 
-	/** A failed Discord read: an unreadable channel is quarantined, anything but a definitive refusal is retried. */
+	/** Defers quarantine for newly seen channels with short retries; quarantines existing or exhausted channels. */
+	#deferNewChannelOrQuarantine(key: string, channelId: string, error: string, err?: unknown): void {
+		const seen = this.#pendingNewChannels.get(channelId);
+		if (seen !== undefined && seen < NEW_CHANNEL_MAX_RETRIES) {
+			const attempt = seen + 1;
+			this.#pendingNewChannels.set(channelId, attempt);
+			this.#deps.log.warn("backfill_new_channel_retry", { target: key, attempt, error });
+			this.#retry(channelId, err ?? new Error(error));
+			return;
+		}
+		this.#quarantine(key, channelId, error);
+	}
+
+	/** A failed Discord read: an unreadable channel is quarantined (new channels retry first), anything but a definitive refusal is retried. */
 	#readFailed(key: string, channelId: string, err: unknown): void {
-		if (unreadable(err)) this.#quarantine(key, channelId, redact(errorText(err)));
+		if (unreadable(err)) this.#deferNewChannelOrQuarantine(key, channelId, redact(errorText(err)), err);
 		else {
 			this.#deps.log.warn("backfill_read_failed", { target: key, error: redact(errorText(err)) });
 			if (!(err instanceof DiscordCallError && err.kind === "definitive")) this.#retry(channelId, err);
@@ -301,7 +331,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 			try {
 				const located = await this.#deps.locate(target.channelId);
 				if (located === undefined) {
-					this.#quarantine(key, target.channelId, "unknown channel");
+					this.#deferNewChannelOrQuarantine(key, target.channelId, "unknown channel");
 					return done.scanned;
 				}
 				guildId = located.dm ? undefined : located.guildId;

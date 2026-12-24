@@ -474,6 +474,15 @@ describe("monitorRetryDelayMs: toolsMayHaveRun and provider_refusal", () => {
 			monitorRetryDelayMs({ error, attempts: 1, baseBackoffs: BASE_BACKOFFS, now: NOW, timezone: "UTC" }),
 		).toBeUndefined();
 	});
+
+	test.each([
+		"[turn failed] The model's output did not match a strict tool schema (schema_enforcement_failed)",
+		"[turn failed] omp run ended with stopReason schema_enforcement_failed",
+	])("treats schema_enforcement_failed as permanent on attempt 1 (%s)", (error) => {
+		expect(
+			monitorRetryDelayMs({ error, attempts: 1, baseBackoffs: BASE_BACKOFFS, now: NOW, timezone: "UTC" }),
+		).toBeUndefined();
+	});
 });
 
 describe("OriginMailbox monitor failure with tool execution", () => {
