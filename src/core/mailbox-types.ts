@@ -79,6 +79,12 @@ export interface ColdCacheInfo {
 }
 
 export const AUTO_FOLLOWUP_PREFIX = "[자동 후속";
+/** The id a row was first recorded with: a resume row (`cut-<original id>`) stands for the row a restart cut. */
+export function originalIdOf(platformMessageId: string): string {
+	return platformMessageId.startsWith(CONTINUE_ID_PREFIX)
+		? platformMessageId.slice(CONTINUE_ID_PREFIX.length)
+		: platformMessageId;
+}
 type AutonomousProbe = Pick<InboundRow, "peerUserId" | "platformMessageId" | "injected" | "textRef">;
 /** Injected `[자동 후속` report (detached job, timer, lane landing, apply receipt): waits for idle instead of steering. */
 export function isAutoFollowupRow(row: Pick<InboundRow, "injected" | "textRef">): boolean {
@@ -90,9 +96,7 @@ export function isAutoFollowupRow(row: Pick<InboundRow, "injected" | "textRef">)
  * these. A resume row (`cut-<original id>`) is classed by its original id (a cut `[자동 후속` turn's carries the prefix).
  */
 export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolean {
-	const id = row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)
-		? row.platformMessageId.slice(CONTINUE_ID_PREFIX.length)
-		: row.platformMessageId;
+	const id = originalIdOf(row.platformMessageId);
 	return (
 		row.peerUserId !== null ||
 		isTaskOrigin(originKey) ||

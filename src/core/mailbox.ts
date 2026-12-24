@@ -1978,12 +1978,12 @@ export class OriginMailbox {
 	/** Stops running turn while keeping the session; cancels earlier waiting rows and settles the turn on the stop op. */
 	async #stopTurn(row: InboundRow, opRef: string): Promise<void> {
 		const { store, originKey, log, sentAt } = this.#deps;
-		// A stop read late (backfill after a reconnect) acts only on what was sent before it.
+		// A stop read late (backfill after a reconnect) acts only on what was sent (or last retried) before it.
 		// Rows with no send time (web, lane steer, slash) fall back to ingest time — never the stop's own time.
 		const createdAtOf = (id: string): number | undefined => store.getInbound(id)?.createdAt;
 		const pending = store.listInbound({ originKey, state: "pending" });
 		const pendingIds = pending.map((waiting) => waiting.platformMessageId);
-		const { sentAfterStop, earlier } = stopScopeOf(
+		const { askedAfterStop, earlier } = stopScopeOf(
 			sentAt,
 			pendingIds,
 			row.platformMessageId,
@@ -2012,7 +2012,7 @@ export class OriginMailbox {
 			answer(recovered ? OWNER_STOPPED_TEXT : NOTHING_TO_STOP_TEXT);
 			return;
 		}
-		if (sentAfterStop(turn.rootId)) {
+		if (askedAfterStop(turn.rootId)) {
 			log.info("owner_stop_stale", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length });
 			answer(recovered ? `${CUT_TURN_ENDED_TEXT}${STALE_STOP_TEXT}` : STALE_STOP_TEXT);
 			return;
