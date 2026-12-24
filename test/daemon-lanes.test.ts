@@ -207,7 +207,7 @@ describe("daemon-borrowed-lane", () => {
 			expect(lane?.threadRef).toBe(`${CH}:${sf(9101)}`);
 			expect(lane?.meta.borrowedThread).toBe(true);
 			expect(transport.posts((text) => text.startsWith("🔄 루트에서"))).toEqual([]);
-			// The thread opened `[working]` and the lane's own sync did not need a rename: same word, no patch.
+			// The thread opened `🔄` and the lane's own sync did not need a rename: same word, no patch.
 			expect(renames()).toEqual([]);
 			expect(transport.calls.filter((call) => call.method === "startThread")).toHaveLength(1);
 			const answer = transport.posts((text) => text.includes("이 스레드에서 레인"))[0];
@@ -243,7 +243,7 @@ describe("daemon-borrowed-lane", () => {
 			);
 			expect(transport.posts((text) => text.startsWith("🔄 인라인 레인"))).toEqual([]);
 			expect(transport.calls.filter((call) => call.method === "startThread")).toEqual([
-				{ method: "startThread", channelId: CH, messageId: sf(9201), name: "[working] 인라인 레인", id: sf(9201) },
+				{ method: "startThread", channelId: CH, messageId: sf(9201), name: "🔄 인라인 레인", id: sf(9201) },
 			]);
 			const lane = daemon?.store.listLanes()[0];
 			expect(lane?.threadRef).toBe(`${CH}:${sf(9201)}`);
@@ -285,7 +285,7 @@ describe("daemon-borrowed-lane", () => {
 			expect(lane?.meta.borrowedThread).toBe(true);
 			expect(transport.posts((text) => text.startsWith("🔄 인라인"))).toEqual([]);
 			expect(transport.calls.filter((call) => call.method === "startThread")).toEqual([
-				{ method: "startThread", channelId: CH, messageId: sf(9211), name: "[working] 인라인", id: sf(9211) },
+				{ method: "startThread", channelId: CH, messageId: sf(9211), name: "🔄 인라인", id: sf(9211) },
 			]);
 			const laneStatus = transport.posts((text) => text.startsWith("⏳ 인라인"))[0];
 			expect(laneStatus?.channelId).toBe(sf(9211));
@@ -297,7 +297,7 @@ describe("daemon-borrowed-lane", () => {
 			expect(row(9212)?.originKey).toBe(lane?.originKey);
 		});
 
-		test("borrowed thread: [working] at lane start, the parent turn's end keeps it, the lane's close writes [done]", async () => {
+		test("borrowed thread: 🔄 at lane start, the parent turn's end keeps it, the lane's close writes ✅", async () => {
 			let resolveDriver!: (driver: FakeOmpDriver) => void;
 			const firstDriver = new Promise<FakeOmpDriver>((resolve) => {
 				resolveDriver = resolve;
@@ -318,16 +318,16 @@ describe("daemon-borrowed-lane", () => {
 			expect(lane.meta.borrowedThread).toBe(true);
 			// 1. The lane start opened the borrowed thread with the state word and no rename was needed for it.
 			expect(transport.calls.filter((call) => call.method === "startThread")).toEqual([
-				{ method: "startThread", channelId: CH, messageId: sf(9221), name: "[working] 인라인 상태", id: sf(9221) },
+				{ method: "startThread", channelId: CH, messageId: sf(9221), name: "🔄 인라인 상태", id: sf(9221) },
 			]);
 			expect(renames()).toEqual([]);
 
-			// 2. The parent turn ends: the thread belongs to the lane now, so the conversation's [done] is not written.
+			// 2. The parent turn ends: the thread belongs to the lane now, so the conversation's ✅ is not written.
 			channelDriver.release();
 			await transport.waitForPosts((text) => echoes("레인 만들어줘")(text));
 			expect(renames()).toEqual([]);
 
-			// 3. The lane closes: the word finally turns [done].
+			// 3. The lane closes: the word finally turns ✅.
 			writeFileSync(join(lane.cwd, "state.txt"), "state\n");
 			git(lane.cwd, "add", "--", "state.txt");
 			git(lane.cwd, "commit", "-q", "-m", "add state.txt");
@@ -339,11 +339,11 @@ describe("daemon-borrowed-lane", () => {
 			);
 			await transport.waitForPosts((text) => text.includes("머지 대기"));
 			await transport.emitMessage(owner(9222, "머지해", 9221));
-			await transport.waitForCall((call) => call.method === "patchChannel" && call.name === "[done] 인라인 상태");
+			await transport.waitForCall((call) => call.method === "patchChannel" && call.name === "✅ 인라인 상태");
 			expect(started.store.getLane(lane.name)?.status).toBe("closed");
-			// The close wrote [done] first. The 머지해 message that asked for it is then a plain conversation turn of the
-			// now-unowned thread, which legitimately sets [working] again — the lane word is gone with the lane.
-			expect(renames()[0]).toBe("[done] 인라인 상태");
+			// The close wrote ✅ first. The 머지해 message that asked for it is then a plain conversation turn of the
+			// now-unowned thread, which legitimately sets 🔄 again — the lane word is gone with the lane.
+			expect(renames()[0]).toBe("✅ 인라인 상태");
 		});
 	});
 });

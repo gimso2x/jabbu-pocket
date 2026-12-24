@@ -2,6 +2,7 @@ import { readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe, errorFields, formatElapsed } from "../channel/text";
+import { withThreadWord } from "../channel/thread-word";
 import { threadRefOf } from "../core/normalize";
 import { laneOriginKey } from "../core/origin-prefixes";
 import { pidAlive } from "../lock";
@@ -522,7 +523,7 @@ export class LaneManager {
 				// A borrowed thread is the conversation itself (or the owner's inline root with a new thread opened on it).
 				const place = {
 					channel: input.channel,
-					title: `[working] ${title}`,
+					title: withThreadWord("working", title),
 					shown,
 				};
 				const {

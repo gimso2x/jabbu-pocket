@@ -1,26 +1,26 @@
-// A plain conversation thread's `[working]` / `[done]` title word, with coalesced retry under Discord's rename limit.
-// `[waiting]` marks a thread whose turn ended but whose armed follow-up is still due.
+// A plain conversation thread's `🔄` / `✅` title word, with coalesced retry under Discord's rename limit.
+// `⏳` marks a thread whose turn ended but whose armed follow-up is still due.
 // Kept out of `thread-status.ts`: that module names threads for `channel.ts`, which would then import this file back.
 import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
+import { type ThreadWord, threadWordOf } from "../channel/thread-word";
 import type { AdapterClock } from "../channel/types";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { Logger } from "../log";
 import type { DiscordChannel } from "./channel";
 
-type ChatWord = "working" | "waiting" | "done";
 type StatusPort = Pick<DiscordChannel, "isDirect" | "conversationContext" | "setThreadStatus" | "channelInfo">;
 
 interface PendingThreadWord {
 	channel: string;
 	root: string;
-	word: ChatWord;
+	word: ThreadWord;
 	retryAt: number;
 }
 
 const TRACKED_THREADS_MAX = 1000;
 
 /**
- * Normal conversation threads' `[working]` / `[done]` title sync, with coalesced 429 retry for Discord's
+ * Normal conversation threads' `🔄` / `✅` title sync, with coalesced 429 retry for Discord's
  * 2-renames-per-10-minutes channel limit. Threads owned by an open lane are skipped.
  *
  * Only a thread the channel already knows is renamed: an inline channel root carries a thread ref of its own message
@@ -32,7 +32,7 @@ export class ChatThreadStatus {
 	readonly #openFollowups: ((threadRef: string) => number) | undefined;
 	readonly #clock: AdapterClock;
 	readonly #log: Logger;
-	readonly #current = new Map<string, ChatWord>();
+	readonly #current = new Map<string, ThreadWord>();
 	readonly #pending = new Map<string, PendingThreadWord>();
 	readonly #inFlight = new Set<string>();
 
@@ -52,12 +52,12 @@ export class ChatThreadStatus {
 		this.#log = deps.log;
 	}
 
-	/** Records the word a newly created thread already carries (e.g. `startThread` with `[working] …`). */
-	note(threadRef: string, word: ChatWord): void {
+	/** Records the word a newly created thread already carries (e.g. `startThread` with `🔄 …`). */
+	note(threadRef: string, word: ThreadWord): void {
 		this.#remember(threadRef, word);
 	}
 
-	async set(threadRef: string, channel: string, root: string, word: ChatWord): Promise<void> {
+	async set(threadRef: string, channel: string, root: string, word: ThreadWord): Promise<void> {
 		if (root === TOP_LEVEL_TS || this.#port.isDirect(channel)) return;
 		if (this.#port.conversationContext(channel, root)?.threadName === undefined) return;
 		if (this.#isManaged?.(threadRef) === true) {
@@ -87,7 +87,7 @@ export class ChatThreadStatus {
 		await this.#apply(threadRef, channel, root, word);
 	}
 
-	/** A turn ended: `[waiting]` while a follow-up of the thread is open, `[done]` once none is. */
+	/** A turn ended: `⏳` while a follow-up of the thread is open, `✅` once none is. */
 	async finish(threadRef: string): Promise<void> {
 		const parsed = parseThreadRef(threadRef);
 		if (parsed === undefined) return;
@@ -96,22 +96,22 @@ export class ChatThreadStatus {
 
 	/**
 	 * A follow-up closed or expired while no turn of the thread runs (a restart may have emptied the channel cache):
-	 * the thread is read first, and only a displayed `[waiting]` is moved on to what the open rows now say. A thread
-	 * showing `[working]` is left to its turn's finish. Never throws.
+	 * the thread is read first, and only a displayed `⏳` is moved on to what the open rows now say. A thread
+	 * showing `🔄` is left to its turn's finish. Never throws.
 	 */
 	async settle(threadRef: string): Promise<void> {
 		const parsed = parseThreadRef(threadRef);
 		if (parsed === undefined || parsed.threadTs === TOP_LEVEL_TS) return;
 		try {
 			const info = await this.#port.channelInfo(parsed.threadTs);
-			if (info?.name === undefined || !info.name.startsWith("[waiting] ")) return;
+			if (info?.name === undefined || threadWordOf(info.name) !== "waiting") return;
 			await this.set(threadRef, parsed.channel, parsed.threadTs, this.#restWord(threadRef));
 		} catch (error) {
 			this.#log.warn("chat_thread_settle_failed", { thread: threadRef, error: String(error) });
 		}
 	}
 
-	#restWord(threadRef: string): ChatWord {
+	#restWord(threadRef: string): ThreadWord {
 		return (this.#openFollowups?.(threadRef) ?? 0) > 0 ? "waiting" : "done";
 	}
 
@@ -129,9 +129,9 @@ export class ChatThreadStatus {
 		}
 	}
 
-	async #apply(threadRef: string, channel: string, root: string, initial: ChatWord): Promise<void> {
+	async #apply(threadRef: string, channel: string, root: string, initial: ThreadWord): Promise<void> {
 		this.#inFlight.add(threadRef);
-		let word: ChatWord = initial;
+		let word: ThreadWord = initial;
 		try {
 			while (true) {
 				if (this.#isManaged?.(threadRef) === true) {
@@ -189,7 +189,7 @@ export class ChatThreadStatus {
 		}
 	}
 
-	#remember(threadRef: string, word: ChatWord): void {
+	#remember(threadRef: string, word: ThreadWord): void {
 		if (!this.#current.has(threadRef) && this.#current.size >= TRACKED_THREADS_MAX) {
 			const oldest = this.#current.keys().next().value;
 			if (oldest !== undefined) this.#current.delete(oldest);

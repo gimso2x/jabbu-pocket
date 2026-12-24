@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordCallError } from "../src/channel/discord-errors";
+import { type ThreadWord, withThreadWord } from "../src/channel/thread-word";
 import { followupCommand, notifyCommand } from "../src/cli/notify";
 import type { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
@@ -60,7 +61,7 @@ describe("followup-timer", () => {
 	const PEER_BOTS = [{ userId: PEER, name: "떡" }];
 	const ORIGIN = `discord/ch/${CHANNEL}`;
 	const THREAD_REF = `${CHANNEL}:${THREAD}`;
-	const TITLE = "[waiting] 로그 회전";
+	const TITLE = "⏳ 로그 회전";
 	const T0 = 1_800_000_000_000;
 	const MIN = 60_000;
 	const HOUR = 60 * MIN;
@@ -213,8 +214,8 @@ describe("followup-timer", () => {
 			transport.calls.flatMap((call) =>
 				call.method === "patchChannel" && call.channelId === THREAD ? [call.name] : [],
 			);
-		const named = (word: string) => (call: { method: string; name?: string }) =>
-			call.method === "patchChannel" && call.name === `[${word}] 로그 회전`;
+		const named = (word: ThreadWord) => (call: { method: string; name?: string }) =>
+			call.method === "patchChannel" && call.name === withThreadWord(word, "로그 회전");
 		/** Posts into the parent channel: nothing meant for a deleted thread may land there. */
 		const parentPosts = () =>
 			transport.calls.filter((call) => call.method === "createMessage" && call.channelId === CHANNEL);
@@ -717,7 +718,7 @@ describe("followup-timer", () => {
 					type: 0,
 				});
 
-			test("a peer bot's post in the thread closes the timer and the thread ends [done]", async () => {
+			test("a peer bot's post in the thread closes the timer and the thread ends ✅", async () => {
 				const { id } = await armIn("30m", { closeOnPeer: true });
 				expect(openTimers()[0]?.closeOnPeer).toBe(true);
 				await peerPost("900000000000000001"); // gitleaks:allow (fake snowflake)
@@ -726,7 +727,7 @@ describe("followup-timer", () => {
 				expect(rawRow(id).close_reason).toBe("peer_reply");
 				await transport.waitForCall(named("done"));
 				// The peer's own post opens a turn afterwards, so only the first title change is the settle.
-				expect(titles()[0]).toBe("[done] 로그 회전");
+				expect(titles()[0]).toBe("✅ 로그 회전");
 			});
 
 			test("the same timer without the flag stays open after an owner post", async () => {
@@ -735,7 +736,7 @@ describe("followup-timer", () => {
 				await inject("그동안 하나 더");
 				await transport.waitForCall(named("waiting"));
 				expect(openTimers()).toHaveLength(1);
-				expect(titles()).not.toContain("[done] 로그 회전");
+				expect(titles()).not.toContain("✅ 로그 회전");
 			});
 
 			test("a peer post leaves a timer without the flag open", async () => {
@@ -824,32 +825,32 @@ describe("followup-timer", () => {
 				const timer = await resetLeavesTimer("/new-jabbu");
 				expect(openTimers()[0]).toMatchObject({ id: timer.id });
 				// The settle the close fired runs by the time the sweep returns: a closed timer would have
-				// moved the thread on to [done].
+				// moved the thread on to ✅.
 				await daemon.sweep();
-				expect(titles()).not.toContain("[done] 로그 회전");
+				expect(titles()).not.toContain("✅ 로그 회전");
 			});
 
 			test("!stop closes the wait row and leaves the cron timer open", async () => {
 				await resetLeavesTimer("!stop");
 				await daemon.sweep();
-				expect(titles()).not.toContain("[done] 로그 회전");
+				expect(titles()).not.toContain("✅ 로그 회전");
 			});
 		});
 
-		describe("case 12: a cron timer keeps the thread [waiting]", () => {
-			test("after a cron fire the title is still [waiting]; after disarm it ends [done]", async () => {
+		describe("case 12: a cron timer keeps the thread ⏳", () => {
+			test("after a cron fire the title is still ⏳; after disarm it ends ✅", async () => {
 				const { id } = await armCron({ label: LABEL });
 				clock.t += 12 * MIN;
 				await daemon.sweep();
 				expect(wakes()).toHaveLength(1);
 				await transport.waitForCall(named("working"));
 				await transport.waitForCall(named("waiting"));
-				expect(titles()).not.toContain("[done] 로그 회전");
-				expect(titles().at(-1)).toBe("[waiting] 로그 회전");
+				expect(titles()).not.toContain("✅ 로그 회전");
+				expect(titles().at(-1)).toBe("⏳ 로그 회전");
 				expect(openTimers()).toHaveLength(1);
 				expect(await ipc({ op: "followup_disarm", id })).toEqual({ ok: true });
 				await transport.waitForCall(named("done"));
-				expect(titles().at(-1)).toBe("[done] 로그 회전");
+				expect(titles().at(-1)).toBe("✅ 로그 회전");
 			});
 		});
 
@@ -1204,7 +1205,7 @@ describe("followup-wait", () => {
 			},
 		};
 		logs = [];
-		transport = newTransport("[waiting] 로그 회전");
+		transport = newTransport("⏳ 로그 회전");
 		daemon = await boot(transport);
 	});
 
@@ -1264,16 +1265,16 @@ describe("followup-wait", () => {
 			expect(open()).toBe(0);
 		});
 
-		test("disarm closes the row and a displayed [waiting] ends as [done]; a second disarm is refused", async () => {
+		test("disarm closes the row and a displayed ⏳ ends as ✅; a second disarm is refused", async () => {
 			const { id } = (await arm()) as { id: number };
 			const answer = await ipc({ op: "followup_disarm", id });
 			expect(answer).toEqual({ ok: true });
 			expect(open()).toBe(0);
-			expect(titles()).toEqual(["[done] 로그 회전"]);
+			expect(titles()).toEqual(["✅ 로그 회전"]);
 			expect(((await ipc({ op: "followup_disarm", id })) as { ok: boolean }).ok).toBe(false);
 		});
 
-		test("disarm of one of two rows keeps [waiting]", async () => {
+		test("disarm of one of two rows keeps ⏳", async () => {
 			const { id } = (await arm()) as { id: number };
 			await arm();
 			await ipc({ op: "followup_disarm", id });
@@ -1292,7 +1293,7 @@ describe("followup-wait", () => {
 			expect(open()).toBe(2);
 		});
 
-		test("the close settles the thread, so a turn that ended before it does not leave [waiting]", async () => {
+		test("the close settles the thread, so a turn that ended before it does not leave ⏳", async () => {
 			const settled: string[] = [];
 			const row = { threadRef: THREAD_REF };
 			const ctx = {
@@ -1328,10 +1329,10 @@ describe("followup-wait", () => {
 	});
 
 	describe("the turn cycle of an armed thread", () => {
-		const named = (word: string) => (call: { method: string; name?: string }) =>
-			call.method === "patchChannel" && call.name === `[${word}] 로그 회전`;
+		const named = (word: ThreadWord) => (call: { method: string; name?: string }) =>
+			call.method === "patchChannel" && call.name === withThreadWord(word, "로그 회전");
 
-		test("turn end → [waiting]; the owner's message → [working] → [waiting]; inject --followup-id → [working] → [done]", async () => {
+		test("turn end → ⏳; the owner's message → 🔄 → ⏳; inject --followup-id → 🔄 → ✅", async () => {
 			const { id } = (await arm()) as { id: number };
 			const send = (text: string, followupId?: number) => inject(text, followupId);
 			await send("백그라운드 걸어 둘게");
@@ -1351,22 +1352,22 @@ describe("followup-wait", () => {
 			await send("[자동 후속] 코드 지도 끝남", id);
 			await transport.waitForCall(named("done"));
 			expect(open()).toBe(0);
-			expect(titles().at(-1)).toBe("[done] 로그 회전");
+			expect(titles().at(-1)).toBe("✅ 로그 회전");
 		});
 
-		test("two rows in the thread: the follow-up closing one leaves the thread [waiting] after its turn", async () => {
+		test("two rows in the thread: the follow-up closing one leaves the thread ⏳ after its turn", async () => {
 			const { id } = (await arm()) as { id: number };
 			await arm({ label: "연쇄" });
 			await inject("후속", id);
 			await transport.waitForCall(named("working"));
 			await transport.waitForCall(named("waiting"));
 			expect(open()).toBe(1);
-			expect(titles()).toEqual(["[working] 로그 회전", "[waiting] 로그 회전"]);
+			expect(titles()).toEqual(["🔄 로그 회전", "⏳ 로그 회전"]);
 		});
 	});
 
 	describe("TTL expiry", () => {
-		test("a due row closes with one warning line and the thread ends [done]; a rescan and a restart warn no more", async () => {
+		test("a due row closes with one warning line and the thread ends ✅; a rescan and a restart warn no more", async () => {
 			await arm({ ttlMin: 1 });
 			await (daemon as Daemon).sweep();
 			expect(open()).toBe(1);
@@ -1375,12 +1376,12 @@ describe("followup-wait", () => {
 			await (daemon as Daemon).sweep();
 			await transport.waitForPosts((text) => text.includes("코드 지도 자동 후속이 1분 안에 안 왔습니다"));
 			expect(open()).toBe(0);
-			expect(titles()).toEqual(["[done] 로그 회전"]);
+			expect(titles()).toEqual(["✅ 로그 회전"]);
 			await (daemon as Daemon).sweep();
 			expect(warnings()).toHaveLength(1);
 			// A restart: a fresh adapter with an empty channel cache finds the row closed and posts nothing.
 			await (daemon as Daemon).stop();
-			const restarted = newTransport("[waiting] 로그 회전");
+			const restarted = newTransport("⏳ 로그 회전");
 			daemon = await boot(restarted);
 			await daemon.sweep();
 			await daemon.sweep();
@@ -1388,20 +1389,20 @@ describe("followup-wait", () => {
 			expect(titles(restarted)).toEqual([]);
 		});
 
-		test("after a restart with an empty channel cache a due row still ends [done] and warns once", async () => {
+		test("after a restart with an empty channel cache a due row still ends ✅ and warns once", async () => {
 			await arm({ ttlMin: 1 });
 			await (daemon as Daemon).stop();
 			clock.t += 2 * 60_000;
-			const restarted = newTransport("[waiting] 로그 회전");
+			const restarted = newTransport("⏳ 로그 회전");
 			daemon = await boot(restarted);
 			await daemon.sweep();
 			await restarted.waitForPosts((text) => text.includes("자동 후속이"));
-			expect(titles(restarted)).toEqual(["[done] 로그 회전"]);
+			expect(titles(restarted)).toEqual(["✅ 로그 회전"]);
 			await daemon.sweep();
 			expect(warnings(restarted)).toHaveLength(1);
 		});
 
-		test("an unexpired row keeps the thread [waiting] after a sibling expired", async () => {
+		test("an unexpired row keeps the thread ⏳ after a sibling expired", async () => {
 			await arm({ ttlMin: 1 });
 			await arm({ ttlMin: 600 });
 			clock.t += 61 * 60_000;

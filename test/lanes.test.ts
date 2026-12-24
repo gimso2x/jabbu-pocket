@@ -1407,17 +1407,17 @@ describe("the thread name's state word", () => {
 		await claimHead(h, lane);
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("done");
-		expect(threadRenames(h, thread)).toEqual(["[done] quiet"]);
+		expect(threadRenames(h, thread)).toEqual(["✅ quiet"]);
 		const reads = threadNameReads(h, thread);
 
 		await ticks(h, 10);
 		expect(threadNameReads(h, thread)).toBe(reads);
-		expect(threadRenames(h, thread)).toEqual(["[done] quiet"]);
+		expect(threadRenames(h, thread)).toEqual(["✅ quiet"]);
 	});
 
 	test("each state change renames the thread exactly once: working → waiting → working → done", async () => {
 		const { h, lane, wt, thread } = await startedLane("words");
-		// The lane opens its thread already named `[working] …`; the first tick records that word without a rename.
+		// The lane opens its thread already named `🔄 …`; the first tick records that word without a rename.
 		await ticks(h, 1);
 		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
 		expect(threadRenames(h, thread)).toEqual([]);
@@ -1425,7 +1425,7 @@ describe("the thread name's state word", () => {
 
 		await h.manager.pause(lane.name, "owner-message");
 		await h.settle();
-		expect(threadRenames(h, thread)).toEqual(["[waiting] words"]);
+		expect(threadRenames(h, thread)).toEqual(["⏳ words"]);
 		expect(threadNameReads(h, thread)).toBe(reads + 1);
 		await ticks(h, 3);
 		expect(threadNameReads(h, thread)).toBe(reads + 1);
@@ -1433,13 +1433,13 @@ describe("the thread name's state word", () => {
 
 		await h.manager.resume(lane.name, "owner-message");
 		await h.settle();
-		expect(threadRenames(h, thread)).toEqual(["[waiting] words", "[working] words"]);
+		expect(threadRenames(h, thread)).toEqual(["⏳ words", "🔄 words"]);
 		expect(threadNameReads(h, thread)).toBe(reads + 1);
 		reads = threadNameReads(h, thread);
 
 		commitMore(wt);
 		await claimHead(h, lane);
-		expect(threadRenames(h, thread)).toEqual(["[waiting] words", "[working] words", "[done] words"]);
+		expect(threadRenames(h, thread)).toEqual(["⏳ words", "🔄 words", "✅ words"]);
 		expect(threadNameReads(h, thread)).toBe(reads + 1);
 	});
 
@@ -1517,7 +1517,7 @@ describe("the thread name's state word", () => {
 		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
 		// After the cooldown the tick asks once, the word lands, and it is not asked for again.
 		await ticks(h, 2);
-		expect(threadRenames(h, thread)).toEqual(["[waiting] limited"]);
+		expect(threadRenames(h, thread)).toEqual(["⏳ limited"]);
 		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("waiting");
 		const after = threadNameReads(h, thread);
 		await ticks(h, 3);

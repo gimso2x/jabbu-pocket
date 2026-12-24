@@ -78,7 +78,7 @@ export const NOTIFY_USAGE = `  notify --origin discord/<dm|ch>/ID --text <t> [--
 `;
 
 export const FOLLOWUP_USAGE = `  followup arm --origin discord/ch/ID --thread <message id> --label <t> [--ttl-min N]
-                                 marks the thread [waiting] after its turn until the job's \`inject … --followup-id <id>\` arrives
+                                 marks the thread ⏳ after its turn until the job's \`inject … --followup-id <id>\` arrives
                                  (prints the id; default ttl 360 minutes, then a warning line posts and the mark ends)
   followup arm --origin discord/ch/ID --thread <message id> --label <t> (--in 30m | --at <ISO> | --cron '<5 fields>' [--zone <IANA>])
                --text '<wake text>' [--close-on-peer-reply]

@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DiscordCallError } from "../src/channel/discord-errors";
+import { withoutThreadWord } from "../src/channel/thread-word";
 import type { JabbuConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
-import { titledThreadName, withoutThreadWord } from "../src/discord/thread-status";
+import { threadPlace, titledThreadName } from "../src/discord/thread-status";
 import {
 	laneDiscardActionId,
 	laneFixActionId,
@@ -193,7 +194,7 @@ describe("discord-lanes", () => {
 				method: "startThread",
 				channelId: CH,
 				messageId: root.id,
-				name: "[working] d-lane",
+				name: "🔄 d-lane",
 			});
 			const status = creates(discord, (call) => (call.content ?? "").startsWith("⏳ d-lane"))[0];
 			expect(status?.channelId).toBe(root.id);
@@ -231,11 +232,11 @@ describe("discord-lanes", () => {
 			expect(daemon.store.getLane("t-lane")?.status).toBe("paused");
 			expect(creates(discord, (call) => (call.content ?? "").includes("멈췄습니다"))[0]?.channelId).toBe(thread);
 			// The thread name carries the state word: waiting while the owner holds it, working again after 계속.
-			await discord.waitForCall((call) => call.method === "patchChannel" && call.name === "[waiting] t-lane");
+			await discord.waitForCall((call) => call.method === "patchChannel" && call.name === "⏳ t-lane");
 			await ownerInThread(discord, thread, "계속");
 			await discord.waitForPosts((text) => text.includes("재개했습니다"));
 			expect(daemon.store.getLane("t-lane")?.status).toBe("working");
-			await discord.waitForCall((call) => call.method === "patchChannel" && call.name === "[working] t-lane");
+			await discord.waitForCall((call) => call.method === "patchChannel" && call.name === "🔄 t-lane");
 
 			await ownerInThread(discord, thread, "지금 어디까지 했어?");
 			await discord.waitForPosts((text) => text.includes("ECHO 지금 어디까지 했어?"));
@@ -245,7 +246,7 @@ describe("discord-lanes", () => {
 
 			await claim(daemon, discord, lane, "a.txt");
 			expect(daemon.store.getLane("t-lane")?.status).toBe("closed");
-			expect(renames(discord)).toContain("[done] t-lane");
+			expect(renames(discord)).toContain("✅ t-lane");
 			await ownerInThread(discord, thread, "!reopen b.txt도 추가해");
 			await discord.waitForPosts((text) => text.includes("b.txt도 추가해"));
 			expect(daemon.store.getLane("t-lane")?.status).toBe("working");
@@ -578,10 +579,10 @@ describe("discord-lanes", () => {
 
 	describe("thread state words", () => {
 		const ref = { platform: "discord" as const, conversationId: CH, messageId: ASK_THREAD, threadId: ASK_THREAD };
-		/** A channel over a fake Discord that knows one thread, named `[working] 로그 회전`. */
+		/** A channel over a fake Discord that knows one thread, named `🔄 로그 회전`. */
 		function namedThread() {
 			const transport = new FakeDiscordTransport();
-			transport.setChannel({ id: ASK_THREAD, type: 11, parentId: CH, guildId: GUILD, name: "[working] 로그 회전" });
+			transport.setChannel({ id: ASK_THREAD, type: 11, parentId: CH, guildId: GUILD, name: "🔄 로그 회전" });
 			return { transport, channel: new DiscordChannel(transport, { ownerUserId: OWNER }) };
 		}
 		const patches = (transport: FakeDiscordTransport) =>
@@ -603,28 +604,37 @@ describe("discord-lanes", () => {
 			transport.failNext.patchChannel = [new DiscordCallError("ambiguous", "discord_http_503", 503)];
 			await expect(channel.setThreadStatus(ref, "waiting")).rejects.toMatchObject({ status: 503 });
 			expect(patches(transport)).toHaveLength(1);
-			expect(await channel.channelInfo(ASK_THREAD)).toMatchObject({ name: "[working] 로그 회전" });
+			expect(await channel.channelInfo(ASK_THREAD)).toMatchObject({ name: "🔄 로그 회전" });
 		});
 
 		test("the word replaces whichever word was there and the rest of the name stays", () => {
-			expect(titledThreadName("Fix login", "working")).toBe("[working] Fix login");
-			expect(titledThreadName("[working] Fix login", "done")).toBe("[done] Fix login");
-			expect(titledThreadName("[done] [waiting] x", "working")).toBe("[working] x");
+			expect(titledThreadName("Fix login", "working")).toBe("🔄 Fix login");
+			expect(titledThreadName("🔄 Fix login", "done")).toBe("✅ Fix login");
+			expect(titledThreadName("✅ ⏳ x", "working")).toBe("🔄 x");
 		});
 
+		test.each(["[done] x", "[waiting] x", "[done] [waiting] x", "✅ [done] x"])(
+			"%s moves to the icon without stacking marks",
+			(name) => {
+				expect(titledThreadName(name, "working")).toBe("🔄 x");
+				expect(withoutThreadWord(name)).toBe("x");
+				expect(threadPlace(name)).toBe("x");
+			},
+		);
+
 		test("a name that would be empty is left alone, and a long one is cut after the word", () => {
-			expect(titledThreadName("[done] ", "working")).toBeUndefined();
-			const long = titledThreadName("x".repeat(95), "waiting") ?? "";
-			expect(long).toStartWith("[waiting] ");
+			expect(titledThreadName("✅ ", "working")).toBeUndefined();
+			const long = titledThreadName("x".repeat(99), "waiting") ?? "";
+			expect(long).toStartWith("⏳ ");
 			expect(long.length).toBe(100);
 		});
 
 		test("the state word is not part of the place a turn sees", () => {
 			// The word changes every turn; the place must not, or the purpose memo is re-sent each time.
-			expect(withoutThreadWord("[working] 배포 순서 정리해줘")).toBe("배포 순서 정리해줘");
-			expect(withoutThreadWord("[done] [waiting] x")).toBe("x");
+			expect(withoutThreadWord("🔄 배포 순서 정리해줘")).toBe("배포 순서 정리해줘");
+			expect(withoutThreadWord("✅ ⏳ x")).toBe("x");
 			expect(withoutThreadWord("Fix login")).toBe("Fix login");
-			expect(withoutThreadWord("[done] ")).toBe("");
+			expect(withoutThreadWord("✅ ")).toBe("");
 		});
 	});
 });
