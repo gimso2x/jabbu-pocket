@@ -46,6 +46,8 @@ export interface LanePrLand {
 	slug?: string;
 	/** The commit on the remote branch: the one that was leak-checked and the only one that may be merged. */
 	pushedSha?: string;
+	/** The base commit the pushed one was behind when the gate passed it (they merged cleanly): GitHub checks the two merged. */
+	behindBase?: string;
 	/** When the CI wait began (the push, or the owner's resume of a held landing). */
 	pushedAt?: number;
 	createdAt?: number;

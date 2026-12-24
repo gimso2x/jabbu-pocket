@@ -370,9 +370,9 @@ describe("a landing that has to go back to work while frozen", () => {
 		h.close();
 	});
 
-	test("the base moved ahead of the PR lane: held, then sent back once", async () => {
+	test("the base conflicts with the PR lane: held, then sent back once", async () => {
 		const { fx, h, lane } = await closed();
-		commitIn(fx.repo, ["elsewhere.txt"]);
+		commitIn(fx.repo, ["a.txt"], "theirs\n");
 		git(fx.repo, "push", "-q", "origin", "main");
 		h.freeze(true);
 		await land(h, lane.name);

@@ -6,7 +6,10 @@ import { type CiRead, readCi } from "./pr-ci";
 import {
 	advance,
 	allowMergeOf,
+	behindOf,
 	ciNeedsOf,
+	ciTreeOf,
+	conflictRework,
 	createPr,
 	failureOf,
 	fetchBase,
@@ -43,7 +46,7 @@ const held = (reason: string): PrLandOutcome => ({ kind: "held", reason: `보류
 /** Whether `prLand` is past the open (the PR exists): the next run polls instead of opening. */
 export const isPollStep = (prLand: LanePrLand | undefined): boolean => POLL_STEPS.has(prLand?.step);
 
-/** Gate: re-run checks on this commit, a clean worktree at the claim, the base not ahead, the leak check. */
+/** Gate: re-run checks on this commit, a clean worktree at the claim, no conflict with the base, the leak check. */
 async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
 	// No recorded checks (`meta.checks` is only written when `[check:]` requests ran): nothing to re-run or gate on.
@@ -59,22 +62,13 @@ async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 		);
 	}
 	await fetchBase(run);
-	const tracking = trackingRef(run);
-	const ancestor = await deps.git(["-C", input.repo, "merge-base", "--is-ancestor", tracking, input.sha]);
-	if (ancestor.code === 1) {
-		return {
-			kind: "rework",
-			reason: `\`${tracking}\`가 앞서 있습니다`,
-			notice: `\`${tracking}\`가 앞서 있음: 같은 브랜치에서 \`git merge ${tracking}\`로 합친 뒤(rebase·amend·force push 금지) 다시 완료를 주장하세요.`,
-			prLand: run.state,
-		};
-	}
-	if (ancestor.code !== 0) throw new Error(`git merge-base 실패: ${failureOf(ancestor)}`);
+	const behind = await behindOf(run);
+	if (behind?.conflicts !== undefined) return conflictRework(run, behind.conflicts);
 	const texts = { "pr-title": prTextOf(input).title, "pr-body": prTextOf(input).body };
-	const stop = await checkLeaksOf(run, `refs/remotes/${tracking}`, input.sha, texts, "누출 검사 실패");
+	const stop = await checkLeaksOf(run, `refs/remotes/${trackingRef(run)}`, input.sha, texts, "누출 검사 실패");
 	if (stop !== undefined) return stop;
 	deps.crash?.("leak-passed");
-	advance(run, { step: "leak-checked" });
+	advance(run, { step: "leak-checked", behindBase: behind?.base });
 	return undefined;
 }
 
@@ -238,7 +232,7 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 			return undefined;
 		}
 		const api = ghApiOf(deps.tools, { cwd: input.repo, signal: deps.signal });
-		const needs = await ciNeedsOf(run, String(state.pushedSha));
+		const needs = await ciNeedsOf(run, await ciTreeOf(run));
 		ci = await readCi(api, String(state.slug), String(state.pushedSha), needs);
 	} catch (error) {
 		const warn = String(error).slice(0, 300);

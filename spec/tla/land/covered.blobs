@@ -1,5 +1,5 @@
 # bun scripts/tla-covered.ts --record 가 쓴다. 이 파일들이 바뀌면 TLA+ 모델을 다시 본다.
-8fd1cd851a0e30ead014505cd9f178b447161b7b  src/lanes/pr-land.ts
-134751d7bf49773e519f16f2fdf414df436d3261  src/lanes/pr-land-steps.ts
+d3082d3f4cd7b1a7d530d526a86778defcdb6968  src/lanes/pr-land.ts
+f905f430db2c7caf8164d8e40356a56448ff33a2  src/lanes/pr-land-steps.ts
 513b6e59e6222d6ea136dc13cf55043e2bbd39f7  src/lanes/land.ts
 bfbcecfc04dee2ebf5ba68c74a9ed91ffcd87bd2  src/lanes/land-outside.ts

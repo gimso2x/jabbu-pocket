@@ -185,7 +185,7 @@ describe("tla-mailbox", () => {
 		test("the README names exactly the four rules Land.cfg checks, each defined in Land.tla", () => {
 			const tla = readFileSync(join(LAND, "Land.tla"), "utf8");
 			const rules = landReadme();
-			expect(rules).toEqual(["HeldNotRetried", "LandAtMostOnce", "NoMergeOnRedMain", "StaleBaseReworked"]);
+			expect(rules).toEqual(["ConflictReworked", "HeldNotRetried", "LandAtMostOnce", "NoMergeOnRedMain"]);
 			expect(rules).toEqual(landChecked());
 			for (const rule of rules) expect(tla).toMatch(new RegExp(`^${rule} ==`, "m"));
 		});

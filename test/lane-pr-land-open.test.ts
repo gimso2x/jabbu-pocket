@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LanePrLand } from "../src/lane-meta-deps";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
@@ -102,9 +102,9 @@ describe("lane-pr-land", () => {
 			expect(saved?.step).toBe("pr-created");
 		});
 
-		test("AC-3 base가 앞서 있으면 레인으로 되돌린다(`git merge`로 합치라고, rebase·force push 금지): push·gh 0회", async () => {
+		test("AC-3 앞선 base와 충돌하면 충돌 파일을 적어 레인으로 되돌린다(`git merge`로 합치라고, rebase·force push 금지): push·gh 0회", async () => {
 			const { fx, h, lane } = await closed();
-			commitIn(fx.repo, ["elsewhere.txt"]);
+			commitIn(fx.repo, ["a.txt"], "theirs\n");
 			git(fx.repo, "push", "-q", "origin", "main");
 			await land(h, lane.name);
 			expect(requireLane(h, lane.name).status).toBe("working");
@@ -113,7 +113,93 @@ describe("lane-pr-land", () => {
 			const prompts =
 				h.drivers.get(lane.originKey)?.calls.filter((call) => call.includes("git merge origin/main")) ?? [];
 			expect(prompts.length).toBeGreaterThan(0);
+			expect(prompts[0]).toContain("충돌: a.txt");
 			expect(landOf(h, lane.name)?.prLand?.step).toBeUndefined();
+			h.close();
+		});
+
+		test("base가 앞서 있어도 누출 검사는 레인 커밋 전부를 본다: 레인 것은 막고, base가 새로 받은 것은 레인 탓으로 보지 않는다", async () => {
+			const { fx, h, lane } = await started();
+			commitIn(lane.cwd, ["mid.txt"], `${PLANTED}\n`);
+			commitIn(lane.cwd, ["mid.txt"], "clean\n");
+			await lane.claim(["a.txt"]);
+			commitIn(fx.repo, ["theirs.txt"], `${PLANTED}\n`);
+			git(fx.repo, "push", "-q", "origin", "main");
+			await land(h, lane.name);
+			expect(landOf(h, lane.name)?.state).toBe("blocked");
+			expect(reasonOf(h, lane.name)).toContain("누출 검사 실패 1건: mid.txt:1 (denylist)");
+			expect(pushes(fx)).toHaveLength(0);
+			h.close();
+		});
+
+		// git answers 1 both for a conflict (with the tree it wrote) and for a commit it cannot merge (with no tree).
+		test.each([1, 128, 129])(
+			"merge-tree가 트리 없이 %i로 끝나면 충돌이 아니라 오류다: 저장도 push도 없다",
+			async (code) => {
+				const sha = "b".repeat(40);
+				const input = stubInput(tempDir("jabbu-pr-land-mergetree-"), { sha });
+				const calls: string[][] = [];
+				const deps = stubDeps({
+					git: async (argv) => {
+						if (argv.includes("--is-ancestor")) return { code: 1, stdout: "", stderr: "" };
+						if (argv.includes("merge-tree")) return { code, stdout: "", stderr: "not something we can merge" };
+						return { code: 0, stdout: argv.includes("rev-parse") ? `${"c".repeat(40)}\n` : "", stderr: "" };
+					},
+					toolsGit: async (argv) => {
+						calls.push(argv);
+						return { code: 0, stdout: "", stderr: "" };
+					},
+					gh: async () => ({ code: 1, stdout: "", stderr: "unexpected gh" }),
+					save: () => {
+						throw new Error("nothing may be saved");
+					},
+				});
+				await expect(openPrLanding(input, deps)).rejects.toThrow("git merge-tree 실패: not something we can merge");
+				expect(calls.some((argv) => argv.includes("push"))).toBe(false);
+			},
+		);
+	});
+
+	describe("뒤처진 채 올린 PR", () => {
+		/** `main` moves on without touching what the lane changed; the landing is then asked for. */
+		const behind = async (files: string[], content?: string) => {
+			const { fx, h, lane } = await closed();
+			const base = commitIn(fx.repo, files, content);
+			git(fx.repo, "push", "-q", "origin", "main");
+			await land(h, lane.name);
+			return { fx, h, lane, base };
+		};
+
+		test("base가 앞서 있어도 충돌이 없으면 돌려보내지 않고 claim 커밋 그대로 PR을 올리고, CI가 초록이면 머지·정리까지 간다", async () => {
+			const { fx, h, lane, base } = await behind(["elsewhere.txt"]);
+			expect(requireLane(h, lane.name).history.some((entry) => entry.event === "pr_land_rework")).toBe(false);
+			expect(landOf(h, lane.name)).toMatchObject({
+				state: "pr-open",
+				prLand: { step: "pr-created", pushedSha: lane.sha, behindBase: base },
+			});
+			expect(headOf(fx.bare, `refs/heads/${lane.branch}`)).toBe(lane.sha);
+			fx.fake.setCi(lane.sha, "success");
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("landed");
+			expect(existsSync(lane.cwd)).toBe(false);
+			expect(headOf(fx.repo, "main")).toBe(headOf(fx.bare, "main"));
+			for (const file of ["a.txt", "elsewhere.txt"]) expect(git(fx.repo, "show", `main:${file}`)).toBe(file);
+			h.close();
+		});
+
+		test("필수 검사는 합친 ci.yml에서 읽는다: base가 새로 더한 job이 초록일 때까지 머지하지 않는다", async () => {
+			const { fx, h, lane } = await closed();
+			mkdirSync(join(fx.repo, ".github/workflows"), { recursive: true });
+			commitIn(fx.repo, [".github/workflows/ci.yml"], "jobs:\n  test: {}\n  added: {}\n");
+			git(fx.repo, "push", "-q", "origin", "main");
+			await land(h, lane.name);
+			fx.fake.setCi(lane.sha, "success", ["test"]);
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("pr-open");
+			expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+			fx.fake.setCi(lane.sha, "success", ["test", "added"]);
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("landed");
 			h.close();
 		});
 	});

@@ -9,7 +9,7 @@ import { checkoutOf, type LanderDeps, type LandHooks, overwriteRefusal, statusOf
 import { workLanded } from "./land-outside";
 import type { ProcResult, PrTools } from "./pr";
 import type { CiRead } from "./pr-ci";
-import { failureLine, type GitRunner } from "./verify";
+import { failureLine, type GitRunner, SHA_PATTERN } from "./verify";
 
 /** What a PR landing is given (a lane's `meta` and the repository's `lanes.land` entry) and what it may use. */
 export interface PrLandInput {
@@ -189,6 +189,50 @@ export async function fetchBase(run: PrRun): Promise<void> {
 
 export const trackingRef = (run: PrRun): string => `${run.remote}/${run.input.baseBranch}`;
 
+/**
+ * `sha` merged with `base` in the object database alone (no ref, index or worktree changes): the merged tree, or the
+ * files that conflict. A git that failed throws: it says nothing about a conflict.
+ */
+async function mergeTree(
+	run: PrRun,
+	base: string,
+	sha: string,
+): Promise<{ tree: string; conflicts?: undefined } | { conflicts: string[] }> {
+	const flags = ["--write-tree", "--name-only", "--no-messages", "-z"];
+	const merged = await run.deps.git(["-C", run.input.repo, "merge-tree", ...flags, base, sha]);
+	const [tree = "", ...files] = merged.stdout.split("\0");
+	if ((merged.code !== 0 && merged.code !== 1) || !SHA_PATTERN.test(tree))
+		throw new Error(`git merge-tree 실패: ${failureOf(merged)}`);
+	return merged.code === 0 ? { tree } : { conflicts: files.filter((file) => file !== "") };
+}
+
+/** Whether the fetched base branch is ahead of the claim: its tip, and the files that conflict; `undefined` = not ahead. */
+export async function behindOf(run: PrRun): Promise<{ base: string; conflicts?: string[] | undefined } | undefined> {
+	const { input, deps } = run;
+	const tracking = trackingRef(run);
+	const ancestor = await deps.git(["-C", input.repo, "merge-base", "--is-ancestor", tracking, input.sha]);
+	if (ancestor.code === 0) return undefined;
+	if (ancestor.code !== 1) throw new Error(`git merge-base 실패: ${failureOf(ancestor)}`);
+	const base = await revParse(deps.git, input.repo, tracking);
+	if (base === undefined) throw new Error(`${tracking}를 읽지 못했습니다.`);
+	return { base, conflicts: (await mergeTree(run, base, input.sha)).conflicts };
+}
+
+const CONFLICTS_SHOWN = 5;
+
+/** The lane is sent back to merge the base branch itself: only it can resolve the conflict. */
+export function conflictRework(run: PrRun, conflicts: string[]): PrLandOutcome {
+	const tracking = trackingRef(run);
+	const more = conflicts.length > CONFLICTS_SHOWN ? ` 외 ${conflicts.length - CONFLICTS_SHOWN}개` : "";
+	const files = conflicts.length === 0 ? "" : `: ${conflicts.slice(0, CONFLICTS_SHOWN).join(", ")}${more}`;
+	return {
+		kind: "rework",
+		reason: `\`${tracking}\`와 충돌합니다${files}`,
+		notice: `\`${tracking}\`와 충돌${files}. 같은 브랜치에서 \`git merge ${tracking}\`로 합쳐 충돌을 푼 뒤(rebase·amend·force push 금지) 다시 완료를 주장하세요.`,
+		prLand: run.state,
+	};
+}
+
 /** `gh <argv> --json` read as JSON; a failure or a non-JSON answer rejects. */
 export async function ghJson(run: PrRun, argv: string[]): Promise<unknown> {
 	const result = await tool(run, "gh", argv);
@@ -327,20 +371,38 @@ export interface CiNeeds {
 	wholeCi: boolean;
 }
 
+/** The tree whose `ci.yml` GitHub runs for the PR: the pushed commit, merged with the base it was behind. */
+export async function ciTreeOf(run: PrRun): Promise<string> {
+	const { behindBase, pushedSha } = run.state;
+	if (behindBase === undefined) return String(pushedSha);
+	const merged = await mergeTree(run, behindBase, String(pushedSha));
+	if (merged.conflicts !== undefined) throw new Error("git merge-tree: 깨끗이 합쳐지던 커밋이 충돌합니다.");
+	return merged.tree;
+}
+
 /**
- * What a green CI must have: `requiredChecks`, else the jobs of the pushed commit's `ci.yml` (none without
+ * What a green CI must have: `requiredChecks`, else the jobs of the `ci.yml` in `tree` (`ciTreeOf`; none without
  * that file). Throws when git cannot read the file: an unread list is not an empty one.
  */
 export async function ciNeedsOf(
 	run: { input: Pick<PrLandInput, "config" | "repo">; deps: Pick<PrLandDeps, "git"> },
-	sha: string,
+	tree: string,
 ): Promise<CiNeeds> {
 	const configured = run.input.config.requiredChecks;
 	if (configured !== undefined && configured.length > 0) return { required: configured, wholeCi: false };
 	const file = ".github/workflows/ci.yml";
-	const shown = await run.deps.git(["-C", run.input.repo, "show", `${sha}:${file}`]);
+	const shown = await run.deps.git(["-C", run.input.repo, "show", `${tree}:${file}`]);
 	if (shown.code !== 0) {
-		const listed = await run.deps.git(["-C", run.input.repo, "ls-tree", "--full-tree", "--name-only", sha, "--", file]);
+		const listed = await run.deps.git([
+			"-C",
+			run.input.repo,
+			"ls-tree",
+			"--full-tree",
+			"--name-only",
+			tree,
+			"--",
+			file,
+		]);
 		if (listed.code === 0 && listed.stdout.trim() === "") return { required: [], wholeCi: false };
 		throw new Error(`${file}을 읽지 못했습니다: ${failureOf(shown)}`);
 	}
