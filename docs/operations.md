@@ -36,7 +36,7 @@ bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --
 bun src/main.ts followup disarm <id>   # 그 대기 행을 손으로 닫음(백그라운드 기동 실패·취소)
 bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --label "…" (--in 30m | --at <ISO> | --cron '<5필드>' [--zone <IANA>]) --text "…" [--close-on-peer-reply]
                                   # 타이머: 그 시각에 `[자동 후속] 타이머 <라벨> #<n>: <text>`를 그 스레드에 오너 메시지로 올려 세션을 깨우고 id를 찍음(다음 발사 시각은 stderr `next:`)
-                                  # --in/--at은 1분~7일 뒤, 셋 중 하나만. 메모 800자·라벨 80자(스레드 안 중복 불가)·대화당 열린 타이머 16개. cron이 걸린 스레드는 disarm까지 [waiting]
+                                  # --in/--at은 1분~7일 뒤, 셋 중 하나만. 메모 800자·라벨 80자(스레드 안 중복 불가)·대화당 열린 타이머 16개. cron이 걸린 스레드는 disarm까지 ⏳
                                   # 회차마다 한 번만 올림. 60초 넘게 늦으면 `— N 늦음`. 예정보다 24시간 넘게 늦으면 발사 없이 경고 한 줄(일회성은 닫고 cron은 그 회차만 건너뜀). 드레인 중에는 발사를 미루고, 올리다 끊긴 회차는 다음 점검에서 경고 한 줄로 닫음(cron 유지, 일회성 닫음)
                                   # --close-on-peer-reply: 피어 봇이 그 스레드에 답하면 이 타이머를 닫음
 bun src/main.ts followup list [--origin discord/ch/<ID>]   # 열린 타이머: id·라벨·다음 시각·cron/once·발사 횟수·메모 앞부분(없으면 `타이머 없음`). 타이머 열은 DB 스키마 18이라 0.2.2(스키마 17)로 되돌리려면 이 버전의 백업으로 `jabbu-pocket restore`
@@ -146,9 +146,9 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 - 오너 메시지에 답하는 대화 턴은 계속 동작해 오너가 원인을 묻고 풀 수 있습니다. 해제는 `jabbu-pocket unfreeze`뿐이고 채팅 명령은 없습니다.
 - `frozen` 게이트가 열려 있어(`gates` exit 1, 5분 안에 `🚨 [자가진단]` DM) 잊지 않습니다. `status`/`!status`에는 `FROZEN · <since> · <by> · <reason>` 줄이 나옵니다([건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)).
 - `FROZEN`이 디렉터리면 `freeze`는 `FROZEN is not a regular file; run jabbu-pocket unfreeze first`로 실패하고(동결 유지) `unfreeze`는 디렉터리째 지웁니다. 해제가 실패하면 `unfrozen-at`은 이전 값으로 돌아갑니다.
-- **백그라운드 대기 표시**: 긴 일을 분리 실행하고 턴을 끝낸 일반 대화 스레드는 `followup arm`으로 대기 행(`jabbu.db`의 `followups`)을 둡니다. 열린 행이 있으면 턴이 끝나도 `[done]` 대신 `[waiting]`이고 0개가 될 때만 `[done]`입니다.
+- **백그라운드 대기 표시**: 긴 일을 분리 실행하고 턴을 끝낸 일반 대화 스레드는 `followup arm`으로 대기 행(`jabbu.db`의 `followups`)을 둡니다. 열린 행이 있으면 턴이 끝나도 `✅` 대신 `⏳`이고 0개가 될 때만 `✅`입니다.
   - 행은 `inject --followup-id <id>` 접수, `followup disarm <id>`, 그 스레드의 `/new`·`!stop`, TTL 만료 중 하나로 닫힙니다. 만료하면 `⚠️ <label> 자동 후속이 <N>분 안에 안 왔습니다`가 한 번만(재스윕·재시작에도) 올라갑니다.
-  - `[waiting]` 중 오너 글은 `[working]`을 거쳐 턴 끝에 다시 `[waiting]`입니다. 레인이 가진 스레드는 레인 표시가 우선입니다. 작업 스크립트는 단계마다 `notify`로 진행 줄을 올릴 수 있습니다(모델 호출 없음).
+  - `⏳` 중 오너 글은 `🔄`를 거쳐 턴 끝에 다시 `⏳`입니다. 레인이 가진 스레드는 레인 표시가 우선입니다. 작업 스크립트는 단계마다 `notify`로 진행 줄을 올릴 수 있습니다(모델 호출 없음).
 
 ## 재시작과 drain
 

@@ -195,8 +195,8 @@ export function createCouncilService(
 			}
 		}
 	};
-	// 협의가 도는 동안 스레드는 대기 행 하나를 열어 둔다: 질문 턴이 끝나도 제목이 `[done]` 대신 `[waiting]`으로
-	// 남고, 협의가 끝나면 행을 닫아 `[done]`으로 넘어간다. 프로세스가 죽어도 행은 만료 알림으로 정리된다.
+	// 협의가 도는 동안 스레드는 대기 행 하나를 열어 둔다: 질문 턴이 끝나도 제목이 `✅` 대신 `⏳`로
+	// 남고, 협의가 끝나면 행을 닫아 `✅`로 넘어간다. 프로세스가 죽어도 행은 만료 알림으로 정리된다.
 	const councilWait = {
 		rows: new Map<string, number>(),
 		mark(threadRef: string, running: boolean): void {
