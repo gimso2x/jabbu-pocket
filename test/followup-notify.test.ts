@@ -1316,16 +1316,13 @@ describe("followup-wait", () => {
 			expect(open()).toBe(1);
 		});
 
-		test.each(["!stop", "!new"])(
-			"%s in the thread closes every open row and the title ends [done]",
-			async (command) => {
-				await arm();
-				await arm();
-				await inject(command);
-				expect(open()).toBe(0);
-				await transport.waitForCall((call) => call.method === "patchChannel" && call.name === "[done] 로그 회전");
-			},
-		);
+		test.each(["!stop", "!new"])("%s in the thread closes every open row and the title ends ✅", async (command) => {
+			await arm();
+			await arm();
+			await inject(command);
+			expect(open()).toBe(0);
+			await transport.waitForCall((call) => call.method === "patchChannel" && call.name === "✅ 로그 회전");
+		});
 	});
 
 	describe("the turn cycle of an armed thread", () => {
@@ -1340,15 +1337,9 @@ describe("followup-wait", () => {
 			await transport.waitForCall(named("waiting"));
 			await send("그동안 하나 더");
 			await transport.waitForCall(
-				(call) =>
-					titles().filter((name) => name === "[waiting] 로그 회전").length === 2 && call.method === "patchChannel",
+				(call) => titles().filter((name) => name === "⏳ 로그 회전").length === 2 && call.method === "patchChannel",
 			);
-			expect(titles()).toEqual([
-				"[working] 로그 회전",
-				"[waiting] 로그 회전",
-				"[working] 로그 회전",
-				"[waiting] 로그 회전",
-			]);
+			expect(titles()).toEqual(["🔄 로그 회전", "⏳ 로그 회전", "🔄 로그 회전", "⏳ 로그 회전"]);
 			await send("[자동 후속] 코드 지도 끝남", id);
 			await transport.waitForCall(named("done"));
 			expect(open()).toBe(0);

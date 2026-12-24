@@ -591,10 +591,8 @@ describe("discord-lanes", () => {
 		test("setThreadStatus changes only the thread's name, and the cached thread carries the new one", async () => {
 			const { transport, channel } = namedThread();
 			await channel.setThreadStatus(ref, "waiting");
-			expect(patches(transport)).toEqual([
-				{ method: "patchChannel", channelId: ASK_THREAD, name: "[waiting] 로그 회전" },
-			]);
-			expect(await channel.channelInfo(ASK_THREAD)).toMatchObject({ name: "[waiting] 로그 회전" });
+			expect(patches(transport)).toEqual([{ method: "patchChannel", channelId: ASK_THREAD, name: "⏳ 로그 회전" }]);
+			expect(await channel.channelInfo(ASK_THREAD)).toMatchObject({ name: "⏳ 로그 회전" });
 			await channel.setThreadStatus(ref, "waiting");
 			expect(patches(transport)).toHaveLength(1);
 		});
