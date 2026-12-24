@@ -8,7 +8,17 @@ import { redact } from "../redact";
 import { commandFailure } from "./command-failure";
 import { CUT_LOW_HALF, dispatchEnv, OWNER_NAME_PATTERN, realProcessRunner, remoteShellQuote } from "./omp";
 import { readRemoteLastAssistant } from "./remote-session-tail";
-import { buildRunnerScript, runnerWriteLines, startUndoLines, systemdLaunchLines } from "./ssh-omp-scripts";
+import {
+	buildRunnerScript,
+	forgetUnsentLine,
+	lookLines,
+	queueLine,
+	recordLines,
+	runnerWriteLines,
+	START_PROMPT,
+	startUndoLines,
+	systemdLaunchLines,
+} from "./ssh-omp-scripts";
 import {
 	WORKER_CALL_TIMEOUT_MS,
 	type WorkerAgentStatusResult,
@@ -78,6 +88,9 @@ function assertSafeAgent(agent: string): { unit: string; dirExpr: string } {
 	return { unit: `jabbu-w-${agent}.service`, dirExpr: `$HOME/.jabbu-workers/${agent}` };
 }
 
+/** Sorts by time, so follow-ups run in the order they were sent. */
+const newInstructionId = (): string => `${Date.now()}-${randomUUID().slice(0, 8)}`;
+
 async function runRemoteBash(opts: SshOmpOptions, script: string, stdin?: string): Promise<RunProcessResult> {
 	return (opts.run ?? realProcessRunner)(sshCommand(opts.sshTarget, ["bash", "-lc", remoteShellQuote(script)]), {
 		timeoutMs: opts.timeoutMs ?? WORKER_CALL_TIMEOUT_MS,
@@ -134,31 +147,32 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 		async start(row: Row, prompt: string): Promise<{ ok: true; paneId: string } | { ok: false; error: string }> {
 			const { opts, unit, dirExpr } = setupRow(row);
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
+			const id = `start-${newInstructionId()}`;
 			// No `rm -f` here (unlike interrupt/close): a prompt queued while the worker was dead was already
 			// recorded as delivered-but-unstarted, and the runner drains it after the resume prompt — the new
 			// `0000-start.txt` sorts first, so the queued prompt is never read before the resume.
 			const script = [
 				"set -eu",
 				`DIR="${dirExpr}"`,
-				startUndoLines(unit),
+				startUndoLines(unit, id),
 				'mkdir -p "$DIR/session" "$DIR/pending"',
 				'chmod 700 "$DIR" "$DIR/session" "$DIR/pending"',
 				workdirExpr,
-				'keep "$DIR/pending/0000-start.txt"',
+				recordLines(id),
+				`keep "$DIR/pending/${START_PROMPT}"`,
 				'keep "$DIR/workdir.txt"',
 				'keep "$DIR/runner.sh"',
 				"STAGED=1",
 				'printf "%s" "$WD" > "$DIR/workdir.txt"',
-				'cat > "$DIR/pending/0000-start.txt.tmp"',
-				'mv "$DIR/pending/0000-start.txt.tmp" "$DIR/pending/0000-start.txt"',
-				'MINE=$(ls -i "$DIR/pending/0000-start.txt")',
+				'MINE=$(ls -i "$SAVED" | cut -d " " -f 1)',
+				queueLine(id, START_PROMPT),
 				writeRunner(row, opts, dirExpr),
 				systemdLaunchLines(unit, props),
 				"DONE=1",
 			].join("\n");
 			const res = await runRemoteBash(opts, script, prompt);
 			if (res.code === 0 && !res.timedOut) return { ok: true, paneId: "" };
-			if (mayHaveRun(res)) throw unconfirmedWorker("start", opts.sshTarget, row.agent, commandFailure(res));
+			if (mayHaveRun(res)) throw unconfirmedWorker("start", opts.sshTarget, row.agent, commandFailure(res), id);
 			return { ok: false, error: `ssh-omp start failed: ${commandFailure(res)}` };
 		},
 
@@ -222,19 +236,18 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 		/** Throws `UnconfirmedWorkerError` when the call was lost before the host said it queued the prompt. */
 		async prompt(row: Row, text: string): Promise<WorkerPromptResult> {
 			const { opts, unit, dirExpr } = setupRow(row);
-			const fname = `${Date.now()}-${randomUUID().slice(0, 8)}.txt`;
+			const id = newInstructionId();
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
-			// Queue first, launch second: the `mv` is the delivery, the `systemd-run` only starts the runner that
+			// Queue first, launch second: the `mv` (`queueLine`) is the delivery, the `systemd-run` only starts the runner that
 			// consumes it. A relaunch failure must not report the queued prompt as undelivered (a retry would queue
 			// it twice); it returns `unconfirmed` instead, which the callers record as delivered-but-unstarted.
 			const script = [
 				"set -eu",
 				`DIR="${dirExpr}"`,
+				`trap '${forgetUnsentLine(id)}' EXIT`,
 				'mkdir -p "$DIR/pending" "$DIR/session"',
-				`cat > "$DIR/pending/${fname}.tmp"`,
-				`mv "$DIR/pending/${fname}.tmp" "$DIR/pending/${fname}"`,
-				// Every queued prompt's name, for a read after this call was lost. Never a reason to fail: it is queued already.
-				`printf "%s\\n" "${fname}" >> "$DIR/queued.txt" || true`,
+				recordLines(id),
+				queueLine(id, `${id}.txt`),
 				'printf "QUEUED\\n"',
 				'if flock -n "$DIR/run.lock" true 2>/dev/null; then',
 				`  [ -s "$DIR/workdir.txt" ] && WD=$(cat "$DIR/workdir.txt") || { ${workdirExpr}; printf "%s" "$WD" > "$DIR/workdir.txt"; }`,
@@ -250,33 +263,29 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 					error: `ssh-omp prompt queued but relaunch failed: ${commandFailure(res)}`,
 					unconfirmed: true,
 				};
-			if (mayHaveRun(res))
-				throw unconfirmedWorker("followup", opts.sshTarget, row.agent, commandFailure(res), { promptFile: fname });
+			if (mayHaveRun(res)) throw unconfirmedWorker("followup", opts.sshTarget, row.agent, commandFailure(res), id);
 			return { ok: false, error: `ssh-omp prompt failed: ${commandFailure(res)}` };
 		},
 
 		async read(row: Row): Promise<{ ok: boolean; output?: string; error?: string; missing?: true }> {
 			const { opts, unit, dirExpr } = setupRow(row);
 			const lost = lostInstruction(opts.sshTarget, row.agent);
-			const arrived =
-				lost?.promptFile === undefined
-					? "echo yes"
-					: `grep -qxF "${lost.promptFile}" "$DIR/queued.txt" 2>/dev/null && echo yes`;
 			// `last-answer.txt` is the previous turn's answer: while a run is in flight it is stale, so the script
 			// reports the unit state and the session path first, and the TEXT payload is only served when idle.
 			const script = [
 				`DIR="${dirExpr}"`,
+				// Before the unit state, and what still waits before it too: a prompt gone from the queue by now is either
+				// running in the state read next or finished, never about to start.
+				...(lost === undefined
+					? ["CAME=no"]
+					: [lookLines(lost), 'WAITING=$(ls -1 "$DIR/pending"/*.txt 2>/dev/null | wc -l | tr -d " ")']),
 				`STATE=$(systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive)`,
 				'printf "STATE %s\\n" "$STATE"',
 				'LATEST=$(ls -1t "$DIR/session"/*.jsonl "$DIR/session"/*/*.jsonl 2>/dev/null | head -n 1 || true)',
 				'printf "SESS-PATH %s\\n" "$LATEST"',
 				// No session directory and no live unit: there is no such worker, which is not the same as no output yet.
-				'if [ ! -d "$DIR/session" ]; then case "$STATE" in active|activating|deactivating|reloading) ;; *) printf "MISSING\\n" ;; esac; fi',
-				...(lost === undefined
-					? []
-					: [
-							`printf "LOST %s %s\\n" "$(ls -1 "$DIR/pending"/*.txt 2>/dev/null | wc -l | tr -d " ")" "$(${arrived} || echo no)"`,
-						]),
+				'if [ "$CAME" = no ] && [ ! -d "$DIR/session" ]; then case "$STATE" in active|activating|deactivating|reloading) ;; *) printf "MISSING\\n" ;; esac; fi',
+				...(lost === undefined ? [] : ['printf "LOST %s %s\\n" "$WAITING" "$CAME"']),
 				'if [ -s "$DIR/last-answer.txt" ]; then',
 				'  printf "TEXT\\n"',
 				'  python3 -c \'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8", errors="replace").read()[-16000:])\' "$DIR/last-answer.txt"',
@@ -294,12 +303,12 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 				workerSeen(opts.sshTarget, row.agent);
 				return { ok: true, output: "", missing: true };
 			}
-			const [, queued = "0", came = "no"] = /^LOST (\d+) (yes|no)$/.exec(lines[2] ?? "") ?? [];
+			const [, waiting = "0", came = "unknown"] = /^LOST (\d+) (yes|no|unknown)$/.exec(lines[2] ?? "") ?? [];
 			// The state above belongs with whatever output follows: the last answer may be from before the lost instruction.
 			const answered = (output: string): { ok: true; output: string } => {
 				if (lost === undefined) return { ok: true, output };
 				workerSeen(opts.sshTarget, row.agent);
-				return { ok: true, output: `${lostInstructionLine(came === "yes", running, Number(queued))}\n${output}` };
+				return { ok: true, output: `${lostInstructionLine(came, running, Number(waiting))}\n${output}` };
 			};
 			const textAt = res.stdout.indexOf("TEXT\n");
 			if (textAt !== -1 && !running) {
