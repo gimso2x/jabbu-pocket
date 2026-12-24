@@ -1471,6 +1471,72 @@ describe("config", () => {
 			expect(load(baseConfig({ timezone: "Asia/Seoul" })).warnings).toBeUndefined();
 		});
 
+		// Every closed block: it loads as written and is refused once it holds a key nobody declared.
+		const repo = "/srv/app";
+		const closedBlocks: [string, Record<string, unknown>][] = [
+			["channels", {}],
+			["channels.discord", {}],
+			[
+				"channels.discord.idleThreadArchive",
+				{ channels: { discord: discordBlock({ idleThreadArchive: { hours: 1 } }) } },
+			],
+			[
+				"channels.discord.peerBots.0",
+				{ channels: { discord: discordBlock({ peerBots: [{ name: "peer", userId: "234567890123456789" }] }) } },
+			],
+			["dispatchHosts.box", { dispatchHosts: { box: { runtime: "ssh-omp", ssh: "box" } } }],
+			[
+				"dispatchHosts.box.pool",
+				{ dispatchHosts: { box: { runtime: "ssh-omp", ssh: "box", pool: { enabled: true } } } },
+			],
+			["dispatchPool", { dispatchPool: {} }],
+			["taskAutoLand", { taskAutoLand: { repos: [repo], maxRisk: "L1", review: { model: "m" } } }],
+			["taskAutoLand.review", { taskAutoLand: { repos: [repo], maxRisk: "L1", review: { model: "m" } } }],
+			[
+				"taskAutoLand.review.confident",
+				{
+					taskAutoLand: {
+						repos: [repo],
+						maxRisk: "L1",
+						review: { model: "m", confident: { maxRisk: "L3", minConfidence: 0.9 } },
+					},
+				},
+			],
+			["morningBrief", { morningBrief: {} }],
+			["council", { council: { models: ["a/one", "b/two"] } }],
+			["agyAccounts", { agent: "agy", agyAccounts: { dir: "/srv/agy" } }],
+			["presets.fast", { presets: { fast: { model: "a/one" } } }],
+			["quotaGate", { quotaGate: {} }],
+			["dashboard", { dashboard: { port: 8080 } }],
+			["dashboard.opsStatus", { dashboard: { port: 8080, opsStatus: { command: ["ops"] } } }],
+			["dashboard.usageLimits", { dashboard: { port: 8080, usageLimits: {} } }],
+			["dashboard.peerHomes.0", { dashboard: { port: 8080, peerHomes: [{ name: "peer", home: "/srv/peer" }] } }],
+			["peerHopLimit", { peerHopLimit: { turns: 1, windowMinutes: 1 } }],
+			["peerSilenceAlert", { peerSilenceAlert: { minutes: 1 } }],
+			["hostTools", { hostTools: {} }],
+			["wikiNotes", { wikiNotes: { client: "/srv/wiki" } }],
+			["costCap", { costCap: {} }],
+			["turnTimeouts", { turnTimeouts: {} }],
+			["lanes", { lanes: {} }],
+			["lanes.models", { lanes: { models: {} } }],
+			[`lanes.land.${repo}`, { lanes: { land: { [repo]: { mode: "pr" } } } }],
+			["offsite", { offsite: { ssh: "box", remoteDir: "/srv/offsite" } }],
+			["apply", { apply: {} }],
+		];
+		test.each(closedBlocks)("refuses an unknown key in %s", (field, extra) => {
+			const options = { checkTokens: false, bootChecks: false };
+			const cfg = baseConfig(extra);
+			writeConfig(cfg);
+			expect(loadConfig(home, options).warnings).toBeUndefined();
+			let block: unknown = cfg;
+			for (const key of field.split(".")) block = (block as Record<string, unknown>)[key];
+			(block as Record<string, unknown>).bogusKey = true;
+			writeConfig(cfg);
+			const err = catchError(() => loadConfig(home, options));
+			expect(err.code).toBe("config_invalid");
+			expect(err.message).toContain(`field=${field}.bogusKey`);
+		});
+
 		test("I-5/7/11/13: an empty JABBU_HOME means unset", () => {
 			const fallback = defaultHomeDir({});
 			expect(defaultHomeDir({ JABBU_HOME: "" })).toBe(fallback);
