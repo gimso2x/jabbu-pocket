@@ -79,6 +79,12 @@ export interface ColdCacheInfo {
 }
 
 export const AUTO_FOLLOWUP_PREFIX = "[자동 후속";
+/** The id a row was first recorded with: a resume row (`cut-<original id>`) stands for the row a restart cut. */
+export function originalIdOf(platformMessageId: string): string {
+	return platformMessageId.startsWith(CONTINUE_ID_PREFIX)
+		? platformMessageId.slice(CONTINUE_ID_PREFIX.length)
+		: platformMessageId;
+}
 type AutonomousProbe = Pick<InboundRow, "peerUserId" | "platformMessageId" | "injected" | "textRef">;
 /** Injected `[자동 후속` report (detached job, timer, lane landing, apply receipt): waits for idle instead of steering. */
 export function isAutoFollowupRow(row: Pick<InboundRow, "injected" | "textRef">): boolean {
@@ -90,9 +96,7 @@ export function isAutoFollowupRow(row: Pick<InboundRow, "injected" | "textRef">)
  * these. A resume row (`cut-<original id>`) is classed by its original id (a cut `[자동 후속` turn's carries the prefix).
  */
 export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolean {
-	const id = row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)
-		? row.platformMessageId.slice(CONTINUE_ID_PREFIX.length)
-		: row.platformMessageId;
+	const id = originalIdOf(row.platformMessageId);
 	return (
 		row.peerUserId !== null ||
 		isTaskOrigin(originKey) ||
@@ -190,6 +194,8 @@ export interface MailboxDeps {
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
 	hostTools?: () => boolean;
 	presets?: () => Record<string, import("../config-presets").PresetConfig> | undefined;
+	/** `!preset` switched or cleared the preset of `originKey`; threads inherit it. Called on the actor chain: it must never await. */
+	onPresetApplied?: (originKey: string) => void;
 	/** Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at 3x (`dailyUsd` is not read here); absent, or a key absent, = that ceiling is off. */
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
 	/** Live `turnTimeouts` from config (A-1): first-event stall and monitor first-event abort ceilings; absent = defaults. */
@@ -452,7 +458,7 @@ export interface ActiveTurn {
 	pendingAnswer: string | undefined;
 	/** The owner consumed the turn's open dialog with the bare cancel word (`취소`/`cancel`): its aborted final is a stop, not a failure. */
 	dialogCancelled?: boolean;
-	/** Pending owner rows the drain held back because the turn is at `MAX_STEERS` (they never answer a dialog card). */
+	/** Pending owner rows held back because the turn is at `MAX_STEERS` or a restart drain is on (they never answer a dialog card). */
 	capDeferred: Set<string>;
 	/** Prompt cache miss notice timing; undefined until first miss. */
 	lastInterimDeliveredAt: number | undefined;
@@ -533,7 +539,7 @@ export interface PauseCheck {
 
 export type RouterMailboxDeps = Pick<
 	MailboxDeps,
-	"promptLanguage" | "sentAt" | "onDispatchFailed" | "presets" | "checkSessionLease"
+	"promptLanguage" | "sentAt" | "onDispatchFailed" | "presets" | "onPresetApplied" | "checkSessionLease"
 >;
 
 /**
@@ -555,6 +561,8 @@ export interface MailboxHost {
 	frozenHold(row: InboundRow): boolean;
 	/** `/queue retry`: the command's end runs a drain so the row it made pending goes out. */
 	requestRedrain(): void;
+	/** `/queue retry` (`retryId`): an earlier `!stop`/`!new` no longer cancels the row `id`. */
+	exemptFromCancel(id: string, retryId: string): void;
 	noteModelApplied?(model: string): void; // `!model <x>` applied this model (the `setModel` return)
 	/** Reason queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason(): string | undefined;

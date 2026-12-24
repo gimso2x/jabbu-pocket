@@ -1,76 +1,77 @@
-// A preset's `ompProfile` and `ompConfigOverlay` are read only when a child starts, so a reload that changes what an
-// origin's child would start from has to replace the running child. A running turn is never cut: the origin stays
-// marked until its child is replaced or gone, because a message arriving mid-turn cancels the mailbox's own
-// stop-after-turn.
+// A preset's `ompProfile` and `ompConfigOverlay` are read only when a child starts, so `!preset`, `jabbu_set_preset` or
+// a config reload that changes what an origin's child would start from has to replace the running child. The settings
+// each child was started with are compared with what they resolve to now; a running turn is never cut, the origin is
+// compared again when it ends.
 
 import type { JabbuConfig } from "../config";
+import { effectiveOriginSettings } from "../core/mailbox-settings";
+import { parseFallbackSelector } from "../core/model-id";
+import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { resolveOriginPreset, withPresetConfig } from "../core/presets";
 import type { Store } from "../store/db";
 import type { DaemonContext } from "./daemon-context";
 
-/** The start-time settings of a child of `originKey` under `config`, comparable as a string. */
-function startSettings(store: Store, config: JabbuConfig, originKey: string): string {
+type StartSettings = Pick<JabbuConfig, "ompProfile" | "ompConfigOverlay" | "model" | "thinking">;
+
+/** The preset and config settings a child of `originKey` starts from under `config`. */
+function startSettings(store: Store, config: JabbuConfig, originKey: string): StartSettings {
 	const preset = resolveOriginPreset(store, config.presets, originKey);
-	const { ompProfile, ompConfigOverlay } = preset === undefined ? config : withPresetConfig(config, preset.preset);
-	return JSON.stringify([ompProfile, ompConfigOverlay]);
+	const { ompProfile, ompConfigOverlay, model, thinking } =
+		preset === undefined ? config : withPresetConfig(config, preset.preset);
+	// A `:thinking` suffix of the model is the child's thinking unless one is set.
+	const suffix = model === undefined ? undefined : parseFallbackSelector(model)?.thinking;
+	return { ompProfile, ompConfigOverlay, model, thinking: thinking ?? suffix };
 }
 
-/** Which conversation children still run on the settings of a config a reload has replaced. */
+/**
+ * Whether a running child started on `was` has to be replaced to run on `now`. A model or thinking change is left to
+ * the turn-start sync, except where that sync cannot bring it: a monitor, a pinned model, or a value that is gone.
+ */
+function needsNewChild(store: Store, originKey: string, was: StartSettings, now: StartSettings): boolean {
+	if (was.ompProfile !== now.ompProfile || was.ompConfigOverlay !== now.ompConfigOverlay) return true;
+	const origin = store.getOrigin(originKey);
+	const pinned = origin === undefined ? undefined : effectiveOriginSettings(store, originKey, origin);
+	const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
+	const pinnedModel = pinned?.model ?? null;
+	if (was.model !== now.model && pinnedModel === null) {
+		if (monitor || now.model === undefined || now.model.startsWith("agy/")) return true;
+	}
+	if (was.thinking === now.thinking || (pinned?.thinking ?? null) !== null) return false;
+	return monitor || pinnedModel !== null || now.thinking === undefined;
+}
+
+/** Which conversation children still run on settings their origin no longer resolves to. */
 export class PresetReload {
 	readonly #ctx: DaemonContext;
-	/** Origins the router started a child for, until the child and the origin's row are both gone. */
-	readonly #launched = new Set<string>();
-	readonly #stale = new Set<string>();
+	/** What the router started each origin's child with, until the child and the origin's row are both gone. */
+	readonly #launched = new Map<string, StartSettings>();
 
 	constructor(ctx: DaemonContext) {
 		this.#ctx = ctx;
 	}
 
-	/** A new child of `originKey` is being started: it reads the live config. */
+	/** A new child of `originKey` is being started: it reads the live config and preset cursor. */
 	launched(originKey: string): void {
-		this.#launched.add(originKey);
-		this.#stale.delete(originKey);
+		const { store, options } = this.#ctx;
+		if (store !== undefined) this.#launched.set(originKey, startSettings(store, options.config, originKey));
 	}
 
-	/** A reload replaced `previous` with `next`: stop, once idle, every child that would now start differently. */
-	reloaded(previous: JabbuConfig, next: JabbuConfig): void {
-		const { store } = this.#ctx;
-		if (store === undefined) return;
-		for (const originKey of this.#launched) {
-			if (this.#forgetGone(originKey)) continue;
-			if (startSettings(store, previous, originKey) === startSettings(store, next, originKey)) continue;
-			this.#stale.add(originKey);
-			this.#stop(originKey);
-		}
-	}
-
-	/** A turn of `originKey` ended: ask again if its child is still the old one. */
-	turnSettled(originKey: string): void {
-		if (this.#stale.has(originKey)) this.#stop(originKey);
-	}
-
-	sweep(): void {
-		for (const originKey of this.#launched) {
-			if (this.#hasChild(originKey)) this.turnSettled(originKey);
-			else {
-				this.#stale.delete(originKey);
-				this.#forgetGone(originKey);
+	/**
+	 * A preset or config change, an ended turn, or a sweep: stop, once idle, every child that would now start
+	 * differently. An origin with a running turn is left for its end, so a change taken back meanwhile stops nothing.
+	 */
+	recheck(): void {
+		const { store, options, router } = this.#ctx;
+		if (store === undefined || router === undefined) return;
+		for (const [originKey, was] of this.#launched) {
+			if (router.hasRunningTurn(originKey)) continue;
+			if (!router.sessionOps().childRunning(originKey)) {
+				// Neither a child nor a ledger row: its mailbox is gone too.
+				if (store.getOrigin(originKey) === undefined) this.#launched.delete(originKey);
+				continue;
 			}
+			if (needsNewChild(store, originKey, was, startSettings(store, options.config, originKey))) this.#stop(originKey);
 		}
-	}
-
-	/** A child runs or is being started (never creates a mailbox). */
-	#hasChild(originKey: string): boolean {
-		const router = this.#ctx.router;
-		return router !== undefined && (router.sessionOps().childRunning(originKey) || router.hasRunningTurn(originKey));
-	}
-
-	/** Drops an origin with neither a child nor a ledger row: its mailbox is gone too. */
-	#forgetGone(originKey: string): boolean {
-		if (this.#hasChild(originKey) || this.#ctx.store?.getOrigin(originKey) !== undefined) return false;
-		this.#launched.delete(originKey);
-		this.#stale.delete(originKey);
-		return true;
 	}
 
 	#stop(originKey: string): void {

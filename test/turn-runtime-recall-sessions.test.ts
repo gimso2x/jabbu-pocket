@@ -166,7 +166,7 @@ describe("cold-resume rotation after /resume-jabbu", () => {
 		writeFileSync(file, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
 	}
 
-	test("the first prompt re-feeds the resumed session's own exchange", async () => {
+	test("a rotation after the resumed session's first turn re-feeds its own exchange", async () => {
 		await h.turn("예전 작업 질문");
 		writeSessionFile();
 		await h.router.route({
@@ -185,6 +185,10 @@ describe("cold-resume rotation after /resume-jabbu", () => {
 		});
 		h.clock.advance(61 * MIN);
 		await h.turn("이어서 해줘");
+		// The owner picked this session: its first turn runs there however cold it is.
+		expect(h.logs("epoch_new").some((line) => line.includes("reason=cold_resume"))).toBe(false);
+		h.clock.advance(61 * MIN);
+		await h.turn("하나 더 해줘");
 		expect(h.logs("epoch_new").some((line) => line.includes("reason=cold_resume"))).toBe(true);
 		expect(lastPrompt()).toContain(ROTATION_CONTEXT_HEADER);
 		expect(lastPrompt()).toContain("예전 작업 질문");

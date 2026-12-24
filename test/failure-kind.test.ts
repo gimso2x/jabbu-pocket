@@ -278,6 +278,15 @@ describe("classifyFailure", () => {
 		expect(stuckCancelReason("quota_check", 6).startsWith(STUCK_LOOP_PREFIX)).toBe(true);
 	});
 
+	test("schema_enforcement_failed: classifies strict tool schema mismatch separately", () => {
+		for (const msg of [
+			"The model's output did not match a strict tool schema (schema_enforcement_failed)",
+			"omp run ended with stopReason schema_enforcement_failed",
+		]) {
+			expect(classifyFailure(msg)).toEqual({ kind: "schema_enforcement_failed" });
+		}
+	});
+
 	test("unknown: unrelated messages fall back to unknown", () => {
 		for (const msg of [
 			"boom",
@@ -298,6 +307,9 @@ describe("failure notices", () => {
 			"일시적 요청 속도 제한입니다. 20s 뒤 다시 보내 주세요",
 		);
 		expect(ownerFailureTail("ThrottlingException")).toBe("일시적 요청 속도 제한입니다. 잠시 뒤 다시 보내 주세요");
+		expect(ownerFailureTail("The model's output did not match a strict tool schema (schema_enforcement_failed)")).toBe(
+			"모델 출력이 엄격한 도구 스키마에 맞지 않아 중단됐습니다. 요청이나 도구 인자를 단순화해 다시 보내 주세요(자동 재전송 안 함)",
+		);
 		expect(ownerFailureTail("402 Payment Required")).toBe(
 			"공급자 한도입니다. 여유가 회복된 뒤 다시 보내거나 `!model`로 모델을 바꾸세요",
 		);

@@ -18,6 +18,7 @@ import {
 	isColdCache,
 	shouldRotateOnColdResume,
 } from "../turn/cache-monitor";
+import { resumePinKey } from "./mailbox-log-text";
 import { OWN_ANSWER_LINE, ROTATION_CONTEXT_HEADER, sessionExchanges, threadHeadLines } from "./mailbox-thread-context";
 import { type MailboxDeps, sessionToResume } from "./mailbox-types";
 import { threadRefOfOrigin } from "./normalize";
@@ -66,18 +67,20 @@ export function formatColdResumeNotice(info: { prefixTokens: number; sessionByte
  * The last assistant call of a session file that reports cache use as a cache baseline, read from the last
  * {@link SESSION_TAIL_MAX_BYTES} only (a long-lived session file is never loaded whole); throws when the file cannot
  * be read. An aborted record or one with no usage or zero tokens says nothing about the cache: the call before it counts.
+ * A compaction met before any such call ends the search: a call from before it measured a context that is gone.
  */
-function sessionBaseline(file: string): CacheBaseline | undefined {
+export function sessionBaseline(file: string): CacheBaseline | undefined {
 	let baseline: CacheBaseline | undefined;
 	scanLinesBackward(
 		file,
 		(line) => {
-			let entry: { timestamp?: unknown; message?: { role?: unknown } } | undefined;
+			let entry: { type?: unknown; timestamp?: unknown; message?: { role?: unknown } } | undefined;
 			try {
 				entry = JSON.parse(line);
 			} catch {
 				return true;
 			}
+			if (entry?.type === "compaction") return false;
 			if (entry?.message?.role !== "assistant") return true;
 			const stamp = entry.timestamp;
 			const at = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
@@ -97,7 +100,8 @@ function sessionBaseline(file: string): CacheBaseline | undefined {
  * Rotates the origin to a new epoch when its new turn resumes a cold cache of `coldResumeRotateTokens` or more, or
  * when its session file has reached `SESSION_ROTATE_MAX_BYTES` (cache state then does not matter). The
  * baseline is the mailbox's own, else the session file's last assistant record (no child is started for it; an
- * unreadable file means no rotation). Chat conversations only: monitors, task workers and lanes never rotate; a lane at the
+ * unreadable file means no rotation). A session the owner picked with `!resume` keeps its place until its first turn
+ * was sent (`resumePinKey`), whatever its cache; the size ceiling still applies. Chat conversations only: monitors, task workers and lanes never rotate; a lane at the
  * size ceiling is warned instead (`warnLargeLaneSession`). `row` of the result is the pending row after the move to the
  * new epoch; the caller stops the idle child and resets its cache state.
  */
@@ -127,6 +131,7 @@ export function rotateOnColdResume(
 		else {
 			// `0` turns off the cold-cache rotation only: the size ceiling still applies below.
 			if (tokens <= 0) return undefined;
+			if (store.getCursor(resumePinKey(originKey)) === String(origin.epoch)) return undefined;
 			if (known === undefined && previousFile !== undefined) known = sessionBaseline(previousFile);
 			if (known === undefined || !shouldRotateOnColdResume(known, now, tokens)) return undefined;
 		}

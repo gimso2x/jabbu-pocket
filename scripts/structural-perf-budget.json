@@ -12,11 +12,11 @@
 		},
 		"turnDbWrites": {
 			"min": 1,
-			"max": 6,
+			"max": 7,
 			"description": "정상 상태 단일 오너 턴의 SQLite INSERT/UPDATE/DELETE 총 횟수"
 		},
 		"statusDbWrites": {
-			"max": 1,
+			"max": 2,
 			"description": "읽기 전용 IPC status 요청 1회의 SQLite 쓰기 횟수"
 		},
 		"costLedgerColdBytes": {

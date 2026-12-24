@@ -70,6 +70,8 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
   - 세션 파일 증거는 모델에서 사실(`sends`)과 같다. 판정이 틀리는 경우는 `BugBootResendReached`가 켠다. 부팅 자동 재전송은 `retried`를 켜 오너의 `!queue retry`와 같은 한 번 예산을 쓴다(소스에서는 `uncertain_reason`이 비어 있지 않은 행이 이미 쓴 행이다).
   - 닿지 않은 `request_timeout`·`not_started`의 재시도(sends가 그대로다), 오너의 `!queue drop`·`!queue close`, 재시작 이어가기 행(`cut-<id>`, 새 글이라 재전송이 아니다)은 모델에 넣지 않았다. 기다리던 `!stop`·`!new`가 끊긴 행을 `discarded`로 닫는 것은 모델의 끊긴 행이 `closed`가 되는 것과 같다(이어가기 행도 새 턴도 생기지 않는다).
   - 보내기 전 커서 읽기의 실패는 새 상태를 만들지 않아 넣지 않았다. 도는 턴이 없으면 새 child에서 한 번만 다시 하고 그래도 실패하면 행을 닫는다(`sends`는 0 그대로, `NoLostRow`의 pending 벗어남). 턴 중 `request_timeout`이면 child를 두고 pending에 남기며 그 턴에서는 다시 읽지 않는다. 턴이 끝난 뒤의 drain이 새 턴 경로로 고르므로 모델의 "steer하지 못한 행은 pending"과 같다. 막힌 행 뒤의 `!stop`·`!new`·`!status`는 `OriginFifo`가 세는 일반 행이 아니다.
+  - 열린 질문 카드의 답이 된 행(재시작 drain 중 포함)은 omp에 새로 닿지 않고(`sends` 그대로) 바로 pending을 벗어나므로 넣지 않았다. 카드가 받지 않은 행은 모델의 drain 중 도착과 같이 pending에 남는다.
+  - `!stop`의 취소 기준과 그 예외(`!queue retry`로 되살린 행, 동결로 보류된 행)는 `!stop`이 모델에 없어 넣지 않았다. 예외 행은 모델의 `QueueRetry`·`HeldFrozen` 행처럼 pending으로 남아 나간다. 예외는 원래 id로 적어 이어가기 행(`cut-<id>`)에도 걸리고, 도는 턴이 그 행으로 시작했으면 다시 보낸 시각으로 `!stop`·`!new`와 앞뒤를 가린다.
   - `!queue retry`는 행마다 한 번이다(재시도·원장 실패가 끝없이 되풀이되는 고리를 막는다).
 
 ## 덮인 파일 게이트

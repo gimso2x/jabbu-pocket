@@ -10,7 +10,7 @@ import type { JabbuConfig } from "../src/config";
 import { laneOriginKey } from "../src/core/origin-prefixes";
 import type { Daemon } from "../src/daemon/daemon";
 import type { DiscordAdapter } from "../src/discord/adapter";
-import { discordSentAt, snowflakeTime } from "../src/discord/backfill";
+import { DiscordBackfill, discordSentAt, snowflakeTime } from "../src/discord/backfill";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordMessageEvent } from "../src/discord/transport";
@@ -602,5 +602,135 @@ describe("daemon start", () => {
 		await daemon.start();
 		await discord.waitForPosts((text) => echoes("자는 동안 보낸 질문")(text));
 		expect(daemon.store.getCursor(`dc:${DM}`)).toBe("100000000000000001");
+	});
+});
+
+describe("new channel transient 404", () => {
+	test("live #serverPlace lookup 404 is not negatively cached so the next message succeeds once the thread exists", async () => {
+		const thread = "444444444444444444";
+		const adapter = await boot();
+		const emit = (id: string, content: string) =>
+			transport.emitMessage({
+				id,
+				channel_id: thread,
+				guild_id: GUILD,
+				author: { id: OWNER },
+				content: `<@${BOT}> ${content}`,
+				type: 0,
+			});
+		// First arrival gets 404 while Discord finishes creating the thread; inbound_failed also triggers backfill pass 1 (not quarantined).
+		await emit("100000000000000001", "첫 메시지");
+		await adapter.recoveryIdle();
+		expect(inbound).toEqual([]);
+		expect(store.getCursor(`bfq:dc:${thread}`)).toBeUndefined();
+		expect(calls("getChannel").filter((c) => c.channelId === thread)).toHaveLength(2);
+
+		// Once Discord serves the thread, the next live message resolves immediately without negative cache poisoning.
+		transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
+		await emit("100000000000000002", "두 번째 메시지");
+		await adapter.recoveryIdle();
+		expect(inbound).toEqual([`${CH}:100000000000000002`]);
+		expect(calls("getChannel").filter((c) => c.channelId === thread)).toHaveLength(3);
+		await adapter.stop();
+	});
+
+	test("noteNewChannel retries 404 twice via timers before recovering when the channel appears", async () => {
+		const thread = "555555555555555555";
+		const scheduled: Array<{ fn: () => void; ms: number }> = [];
+		const timers = {
+			set: (fn: () => void, ms: number) => {
+				const handle = { fn, ms };
+				scheduled.push(handle);
+				return handle;
+			},
+			clear: () => {},
+		};
+		const log = createLogger({ sink: (line) => logs.push(line), clock: { now: () => 0 }, redact });
+		const recent = snowflakeAt(Date.now() - 60_000);
+		let available = false;
+		const backfill = new DiscordBackfill({
+			transport: {
+				listMessages: async ({ channelId }) =>
+					channelId === thread && available
+						? [{ id: recent, channel_id: thread, guild_id: GUILD, author: { id: OWNER }, content: "복구", type: 0 }]
+						: [],
+			},
+			cursors: store,
+			log,
+			now: () => Date.now(),
+			targets: () => [{ channelId: thread }],
+			ready: async () => true,
+			locate: async () => (available ? { dm: false, guildId: GUILD } : undefined),
+			ingest: async (event) => {
+				inbound.push(`${event.channel_id}:${event.id}`);
+				return "recorded";
+			},
+			timers,
+		});
+
+		backfill.noteNewChannel(thread);
+		// Pass 1: 404 -> retry 1 scheduled, not quarantined.
+		backfill.trigger();
+		await backfill.waitForIdle();
+		expect(store.getCursor(`bfq:dc:${thread}`)).toBeUndefined();
+		expect(scheduled).toHaveLength(1);
+		expect(logs.filter((l) => l.includes("event=backfill_new_channel_retry") && l.includes("attempt=1"))).toHaveLength(
+			1,
+		);
+
+		// Pass 2: still 404 -> retry 2 scheduled, still not quarantined.
+		scheduled[0]?.fn();
+		await backfill.waitForIdle();
+		expect(store.getCursor(`bfq:dc:${thread}`)).toBeUndefined();
+		expect(scheduled).toHaveLength(2);
+		expect(logs.filter((l) => l.includes("event=backfill_new_channel_retry") && l.includes("attempt=2"))).toHaveLength(
+			1,
+		);
+
+		// Before retry 2 fires, the channel becomes visible -> recovered without quarantine.
+		available = true;
+		scheduled[1]?.fn();
+		await backfill.waitForIdle();
+		expect(inbound).toEqual([`${thread}:${recent}`]);
+		expect(store.getCursor(`bfq:dc:${thread}`)).toBeUndefined();
+		expect(logs.some((l) => l.includes("event=backfill_quarantined"))).toBe(false);
+	});
+
+	test("noteNewChannel quarantines on the 3rd consecutive 404", async () => {
+		const thread = "666666666666666666";
+		const scheduled: Array<{ fn: () => void; ms: number }> = [];
+		const timers = {
+			set: (fn: () => void, ms: number) => {
+				const handle = { fn, ms };
+				scheduled.push(handle);
+				return handle;
+			},
+			clear: () => {},
+		};
+		const log = createLogger({ sink: (line) => logs.push(line), clock: { now: () => 0 }, redact });
+		const backfill = new DiscordBackfill({
+			transport: { listMessages: async () => [] },
+			cursors: store,
+			log,
+			now: () => Date.now(),
+			targets: () => [{ channelId: thread }],
+			ready: async () => true,
+			locate: async () => undefined,
+			ingest: async () => "recorded",
+			timers,
+		});
+
+		backfill.noteNewChannel(thread);
+		backfill.trigger();
+		await backfill.waitForIdle();
+		expect(store.getCursor(`bfq:dc:${thread}`)).toBeUndefined();
+		scheduled[0]?.fn();
+		await backfill.waitForIdle();
+		expect(store.getCursor(`bfq:dc:${thread}`)).toBeUndefined();
+		scheduled[1]?.fn();
+		await backfill.waitForIdle();
+		expect(store.getCursor(`bfq:dc:${thread}`)).toBeDefined();
+		expect(scheduled).toHaveLength(2);
+		expect(logs.filter((l) => l.includes("event=backfill_quarantined") && l.includes(thread))).toHaveLength(1);
 	});
 });
