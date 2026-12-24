@@ -732,10 +732,6 @@ export class OriginMailbox {
 		});
 	}
 
-	/**
-	 * Classifies one assistant call's prompt cache use. Every miss is logged; a large restart-caused or unexplained miss
-	 * of a conversation turn is told to the owner once per origin per `CACHE_MISS_NOTIFY_MS`.
-	 */
 	/** The session was compacted: earlier recall blocks may be shown again and the last call's size says nothing now. */
 	#markCompacted(): void {
 		this.#cache.markCompacted();
@@ -743,6 +739,10 @@ export class OriginMailbox {
 		this.#seenRecallBlocks.clear();
 	}
 
+	/**
+	 * Classifies one assistant call's prompt cache use. Every miss is logged; a large restart-caused or unexplained miss
+	 * of a conversation turn is told to the owner once per origin per `CACHE_MISS_NOTIFY_MS`.
+	 */
 	#observeCache(message: unknown): void {
 		const { originKey, log, clock } = this.#deps;
 		const call = cacheCallOf(message, clock.now());
