@@ -1,7 +1,7 @@
 // 쿼터 게이트 스냅샷(`<home>/quota-gate.json`) 영속화와 3-way 보수적 로더.
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import type { QuotaGateMode } from "../config-quota";
+import type { QuotaGateMode } from "../config";
 import type { UsageResetCredits } from "../omp/usage-json";
 import { loadJsonFileState, type StateLoadResult } from "./state-load";
 

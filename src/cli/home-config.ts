@@ -1,7 +1,6 @@
 import { existsSync, lstatSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { type JabbuConfig, loadConfig, SETTINGS_ONLY } from "../config";
-import type { LoadConfigOptions } from "../config-validate";
+import { type JabbuConfig, type LoadConfigOptions, loadConfig, SETTINGS_ONLY } from "../config";
 import { escapeControl } from "../escape-control";
 
 /**

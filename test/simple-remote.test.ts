@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
+import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config";
 import { referencesLocalWorkspace, runSimpleWithOffload } from "../src/dispatch/simple-remote";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";

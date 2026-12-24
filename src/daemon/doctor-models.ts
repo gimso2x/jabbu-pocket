@@ -1,7 +1,6 @@
 // 설정에 적힌 모델 참조가 `omp models --json` 또는 `agy models` 목록에 실제로 있는지 확인해
 // 은퇴·오타 모델을 `doctor`에서 조기에 경고한다(`doctor-repos.ts`와 같은 분리 패턴).
-import type { JabbuConfig } from "../config";
-import { OMP_THINKING_LEVELS } from "../config-validate";
+import { type JabbuConfig, OMP_THINKING_LEVELS } from "../config";
 import { splitModel } from "../core/model-id";
 import { killTree } from "../core/terminate-tree";
 import { EFFORT_SUFFIX } from "../omp/agy-quota";

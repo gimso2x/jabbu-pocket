@@ -1,4 +1,4 @@
-import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import type { DispatchHostConfig } from "../config";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import {
 	defaultHostHealthCache,

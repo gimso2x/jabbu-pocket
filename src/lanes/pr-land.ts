@@ -1,4 +1,4 @@
-import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config-validate";
+import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config";
 import type { LanePrLand, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import { AUTO_MERGE_HELD, AUTO_MERGE_OFF, cleanUp, worktreeDrift } from "./land";
 import { githubRepoOfUrl } from "./pr";

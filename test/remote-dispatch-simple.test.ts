@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
+import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { referencesLocalWorkspace, runSimpleWithOffload } from "../src/dispatch/simple-remote";
 import { buildDispatchTool } from "../src/dispatch/tool";

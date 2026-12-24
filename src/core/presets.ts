@@ -2,8 +2,7 @@
 // channel, the one call that applies it, and the `!preset` answer. The daemon hands in the live blocks and the ledger;
 // nothing here reads `config.json` itself, so `!preset` and `jabbu_set_preset` judge identically.
 
-import type { JabbuConfig } from "../config";
-import type { PresetConfig } from "../config-presets";
+import type { JabbuConfig, PresetConfig } from "../config";
 import type { Store } from "../store/db";
 import { clearPresetFailure } from "./mailbox-session-guard";
 import type { MailboxHost } from "./mailbox-types";

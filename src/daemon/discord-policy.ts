@@ -1,10 +1,9 @@
 // Discord's inbound policy under `channels.discord`: the connection keys a reload applies without a restart, and the
 // `ChannelPolicy` the daemon hands the running adapter. Nothing bound at daemon start reads them, so they need no restart.
 import type { ChannelPolicy } from "../channel/adapter";
-import type { JabbuConfig } from "../config";
+import { type JabbuConfig, LIVE_DISCORD } from "../config";
 
-/** The `channels.discord` keys a reload applies live: the owner's connection policy, not a startup resource. */
-export const LIVE_DISCORD_KEYS = ["guildIds", "mentionFreeChannels", "requireMention", "idleThreadArchive"] as const;
+export const LIVE_DISCORD_KEYS = Object.keys(LIVE_DISCORD) as (keyof typeof LIVE_DISCORD)[];
 
 type DiscordConfig = NonNullable<JabbuConfig["channels"]["discord"]>;
 
@@ -16,7 +15,7 @@ function bootBoundChannels(channels: JabbuConfig["channels"]): string {
 	const { discord, ...rest } = channels;
 	const bootBound: Record<string, unknown> = {};
 	for (const [key, value] of Object.entries(discord ?? {}))
-		if (!(LIVE_DISCORD_KEYS as readonly string[]).includes(key)) bootBound[key] = value;
+		if (!Object.hasOwn(LIVE_DISCORD, key)) bootBound[key] = value;
 	return JSON.stringify({ ...rest, discord: bootBound });
 }
 

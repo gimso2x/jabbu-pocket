@@ -298,6 +298,7 @@ describe("config", () => {
 
 		test("missing home and missing config", () => {
 			expect(catchError(() => loadConfig(join(home, "nope"))).code).toBe("home_missing");
+			expect(catchError(() => loadConfig(join(home, "config.json", "nope"))).code).toBe("home_missing");
 			rmSync(join(home, "config.json"));
 			expect(catchError(() => loadConfig(home)).code).toBe("config_missing");
 		});
@@ -865,6 +866,8 @@ describe("config", () => {
 
 		test("token file: missing → secret_missing, not 0600 → secret_permissions", () => {
 			expect(loadError(withDiscord({ botTokenFile: "secrets/none.token" })).code).toBe("secret_missing");
+			// Any other reason it cannot be looked at (here a path through a file) reads as missing too.
+			expect(loadError(withDiscord({ botTokenFile: "config.json/x.token" })).code).toBe("secret_missing");
 			writeSecret("secrets/discord.token", `${TOKEN}\n`, 0o644);
 			const err = loadError(withDiscord());
 			expect(err.code).toBe("secret_permissions");

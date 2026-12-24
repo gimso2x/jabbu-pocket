@@ -22,7 +22,7 @@ interface Facts {
 	srcText: string;
 	chatCommands: Set<string>;
 	rootKeys: string[];
-	/** `REMOVED_ROOT_KEYS`: a config holding one is refused, so a document must not present it as a setting. */
+	/** A config holding one is refused, so a document must not present it as a setting. */
 	removedRootKeys: string[];
 	keyNames: Map<string, Set<string>>;
 	gates: string[];
@@ -97,37 +97,35 @@ function constStrings(text: string, name: string, seen = new Set<string>()): str
 	return [...[...body.matchAll(/"([^"\n]+)"/g)].map((m) => m[1] ?? ""), ...spread];
 }
 
-/** 타입 이름이 가리키는 본문(interface·type)에 나온 속성 이름을 따라 내려가며 모은다. `Record<`는 "*"(임의 키). */
-function typeNames(src: string, typeText: string, seen: Set<string>): Set<string> {
-	const names = new Set<string>();
-	if (typeText.includes("Record<")) names.add("*");
-	for (const m of typeText.matchAll(/(\w+)\??\s*:/g)) names.add(m[1] ?? "");
-	for (const m of typeText.matchAll(/\b[A-Z]\w+\b/g)) {
-		const name = m[0];
-		if (seen.has(name)) continue;
-		seen.add(name);
-		const decl = new RegExp(`\\b(?:interface|type)\\s+${name}\\b[^{=;]*(?:=[^{;]*)?\\{`).exec(src);
-		if (decl !== null) for (const n of typeNames(src, braceBody(src, decl.index), seen)) names.add(n);
-	}
+/** `src/config-keys.ts`의 최상위 선언 `const <name>`의 본문. */
+const constBody = (src: string, name: string): string =>
+	new RegExp(`^(?:export )?const ${name}\\b[^=\\n]*=([\\s\\S]*?)\\n(?=[a-z])`, "m").exec(`${src}\nend`)?.[1] ?? "";
+
+/** 규칙 글 안의 키 이름(값이 규칙인 속성)과, 그 글이 부르는 다른 선언의 키 이름. `mapOf`는 "*"(임의 키). */
+function ruleNames(src: string, rule: string, seen = new Set<string>()): string[] {
+	const names = rule.includes("mapOf(") ? ["*"] : [];
+	for (const m of rule.matchAll(/^\t+(\w+),$|(\w+):\s+(?!removed|ignored|true|false|string|readonly)[(a-z]/gm))
+		names.push(m[1] ?? m[2] ?? "");
+	for (const [word] of rule.matchAll(/\b[A-Za-z]\w+\b/g))
+		if (!seen.has(word)) names.push(...ruleNames(src, constBody(src, word), seen.add(word)));
 	return names;
 }
 
-function configKeyNames(src: string, rootKeys: string[]): Map<string, Set<string>> {
-	const decl = /\binterface JabbuConfig\b/.exec(src);
-	const body = decl === null ? "" : braceBody(src, decl.index);
-	const out = new Map<string, Set<string>>();
-	for (const key of rootKeys) {
-		const m = new RegExp(`^\\t${key}\\??:\\s*`, "m").exec(body);
-		let end = m === null ? -1 : m.index + m[0].length;
-		for (let depth = 0; end >= 0 && end < body.length; end++) {
-			const c = body[end];
-			if ("{<([".includes(c ?? "")) depth++;
-			else if ("}>)]".includes(c ?? "")) depth--;
-			else if (c === ";" && depth === 0) break;
-		}
-		out.set(key, m === null ? new Set() : typeNames(src, body.slice(m.index + m[0].length, end), new Set()));
+/** 선언된 최상위 키, 그 아래 이름들, 거부하는 옛 최상위 키. */
+function configKeys(src: string): Pick<Facts, "rootKeys" | "removedRootKeys" | "keyNames"> {
+	const keysOf = (name: string) =>
+		constBody(src, name)
+			.split(/^\t(?=\w+[:,])/m)
+			.slice(1);
+	const keyNames = new Map<string, Set<string>>();
+	for (const rule of ["RESTART", "CLI", "LIVE"].flatMap(keysOf)) {
+		const key = /^\w+/.exec(rule)?.[0] ?? "";
+		keyNames.set(key, new Set(ruleNames(src, rule.replace(/^\w+:/, ""))));
 	}
-	return out;
+	// 다른 블록 안에서는 아직 쓰는 이름(`channels.discord.peerBots`)은 문서에 나와도 된다.
+	const used = new Set([...keyNames.values()].flatMap((names) => [...names]));
+	const removedRootKeys = keysOf("REMOVED").flatMap((rule) => /^(\w+): removed\(/.exec(rule)?.[1] ?? []);
+	return { rootKeys: [...keyNames.keys()], removedRootKeys: removedRootKeys.filter((key) => !used.has(key)), keyNames };
 }
 
 function usageFacts(usage: string) {
@@ -156,7 +154,6 @@ function readFacts(root: string, usage: string): Facts {
 	const srcFiles = walk(root, "src", (p) => p.endsWith(".ts"));
 	const codeFiles = [...srcFiles, ...walk(root, "scripts", () => true), ...walk(root, "test", () => true)];
 	const srcText = srcFiles.map(read).join("\n");
-	const rootKeys = constStrings(read("src/config-root-keys.ts") || read("src/config.ts"), "ROOT_KEYS");
 	const commandText = read("src/core/types.ts");
 	const at = commandText.search(/\bCOMMAND_TEXT\b[^=\n]*=\s*\{/);
 	const chat = at < 0 ? "" : braceBody(commandText, at);
@@ -169,9 +166,7 @@ function readFacts(root: string, usage: string): Facts {
 			.join("\n"),
 		srcText,
 		chatCommands: new Set([...chat.matchAll(/^\s*"?([a-z-]+)"?\s*:/gm)].map((m) => m[1] ?? "")),
-		rootKeys,
-		removedRootKeys: constStrings(read("src/config-removed-keys.ts"), "REMOVED_ROOT_KEYS"),
-		keyNames: configKeyNames(srcText, rootKeys),
+		...configKeys(read("src/config-keys.ts")),
 		gates: constStrings(read("src/ops/gates.ts"), "GATE_NAMES"),
 		codeFiles,
 	};

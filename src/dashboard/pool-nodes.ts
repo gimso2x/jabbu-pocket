@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
+import type { DispatchHostConfig, DispatchPoolConfig } from "../config";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { defaultHostHealthCache, type HostHealth } from "../ops/host-health";
 import { collectHostMetrics, type HostMetricsBodyView, round2 } from "../ops/host-metrics";

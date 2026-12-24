@@ -2,7 +2,7 @@
 import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import type { QuotaGateConfig, QuotaGateMode } from "../config-quota";
+import type { QuotaGateConfig, QuotaGateMode } from "../config";
 import { mergeResetCredits, type UsageLimit, type UsageResetCredits, type UsageResponse } from "../omp/usage-json";
 import { type FileLockWait, withFileLock } from "./file-lock";
 import type { ProviderHold, ProviderHoldCause, QuotaGateSnapshot } from "./quota-gate-snapshot";
