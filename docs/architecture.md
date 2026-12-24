@@ -197,7 +197,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I16 | 세션 epoch가 오르면(`!new` 등) 옛 자식의 뒤늦은 답은 버리고(`final_ignored`), 옛 epoch의 행은 닫아 답을 만들지 않는다. epoch 올림과 pending 행 처리(버림·새 epoch로 이동)는 한 트랜잭션이다(`src/store/db-epoch.ts`) (지키는 곳: `src/core/mailbox.ts`(`final_ignored`)) | `test/mailbox.test.ts`, `test/store.test.ts` |
 | I17 | 시작 순서: 잠금 → 장부 복구(죽은 프로세스의 `inflight`·`sending`·`dispatched` 정리, 복구용 자식 포함) → 어댑터 → IPC → 새 자식. 종료는 IPC·어댑터를 먼저 멈추고 도는 턴을 제한 시간 안에서 기다린 뒤 장부를 닫는다 (지키는 곳: `src/daemon/daemon.ts`, `src/daemon/recovery.ts`, `src/daemon/shutdown.ts`) | `test/recovery.test.ts`, `test/daemon.test.ts`(잠금 거부 때 장부 그대로) |
 | I18 | 동결(`jabbu-pocket freeze`)은 파일이 있으면(읽지 못해도) 켜진 것이다. 켜지면 자율 행(모니터·레인·피어, `[자동 후속]` 글)·원격 위임·자동 머지가 멈추고, 오너의 대화 턴과 오너가 손으로 끼워 넣은 글은 계속 돈다. 멈춘 행은 pending으로 기다렸다 풀리면 간다(I2) (지키는 곳: `src/ops/freeze.ts`, `src/core/mailbox-types.ts`, `src/core/mailbox.ts`, `src/monitors/scheduler.ts`, `src/lanes/pr-land.ts`, `src/lanes/trigger.ts`(닫힌 레인 스레드의 `[자동 후속]` 머리말), `src/lanes/manager-result.ts`(머지 되돌림 보류)) | `test/freeze.test.ts`, `test/recovery.test.ts`, `test/lane-followup-quote.test.ts`, `test/lane-pause-landing.test.ts` |
-| I19 | 자동 머지는 같은 변경을 기준 브랜치에 많아야 한 번 넣는다. 올린 커밋의 필수 검사가 초록일 때만 그 커밋에 머지한다. 자동 요청은 머지 직전에 정지(`autoland.hold`)와 정책을 다시 본다. 레인의 작업이 기준 브랜치에 모두 있을 때만(`workLanded`) 반영으로 적고 브랜치를 지운다. 시작할 때 기준이 앞서 있으면 워커에게 되돌린다(검사 대기 중 앞선 기준은 다시 보지 않는다, §6). 멈춘(`held`) 머지는 스스로 다시 시도하지 않는다. 보호 구역(§4)에 닿은 변경은 위험 하한을 올리고 내리지 않는다 (지키는 곳: 표 아래 I19 각주) | TLA+ `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(한 번만 머지, 초록일 때만 머지, 앞선 기준 되돌림, 멈춘 머지), `test/lane-pr-land-open.test.ts`·`test/lane-pr-land-poll.test.ts`, `test/lane-landing-ci-verdict.test.ts`(CI 판정), `test/lane-landing-holds.test.ts`(머지 직전 재확인), `test/lane-landing-work-reached.test.ts`(작업이 모두 있는지) |
+| I19 | 자동 머지는 같은 변경을 기준 브랜치에 많아야 한 번 넣는다. 올린 커밋의 필수 검사가 초록일 때만 그 커밋에 머지한다. 자동 요청은 머지 직전에 정지(`autoland.hold`)와 정책을 다시 본다. 레인의 작업이 기준 브랜치에 모두 있을 때만(`workLanded`) 반영으로 적고 브랜치를 지운다. 시작할 때 기준이 앞서 있으면, 합쳐도 충돌이 없고 필수 검사가 `pull_request`로 돈다고 확인될 때만 같은 커밋으로 계속 가고 아니면 워커에게 되돌린다. 그런 저장소에서는 `pull_request` 실행이 통과해야 초록이다. 검사를 기다리는 동안 기준과 충돌하게 되면 되돌리고, 초록이 된 뒤에는 기준을 다시 보지 않는다(§6). 멈춘(`held`) 머지는 스스로 다시 시도하지 않는다. 보호 구역(§4)에 닿은 변경은 위험 하한을 올리고 내리지 않는다 (지키는 곳: 표 아래 I19 각주) | TLA+ `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(한 번만 머지, 초록일 때만 머지, 충돌하거나 시험을 확인할 수 없는 앞선 기준 되돌림, 멈춘 머지), `test/lane-pr-land-open.test.ts`·`test/lane-pr-land-poll.test.ts`, `test/lane-landing-ci-verdict.test.ts`(CI 판정), `test/lane-landing-holds.test.ts`(머지 직전 재확인), `test/lane-landing-work-reached.test.ts`(작업이 모두 있는지) |
 | I20 | 모니터 슬롯(모니터, 예정 시각)은 사건 하나다. 틱이 겹치거나 커서가 되감겨도 두 번 깨우지 않는다 (지키는 곳: `src/monitors/ledger.ts`, `src/monitors/scheduler.ts`) | `test/monitors.test.ts` |
 | I21 | 상태 파일은 임시 파일에 쓴 뒤 rename으로 바꾸고(`src/atomic-write.ts`), 쓰는 길에서 심볼릭 링크를 따라가지 않는다. 손으로 짠 tmp+rename은 새로 넣지 않는다 | `test/atomic-write.test.ts`, `src/dev/check-patterns.ts` |
 | I22 | 코드를 되돌릴 때 장부가 그 코드보다 새 스키마면, 다시 띄우기 전에 반영 직전 스냅샷으로 장부를 되돌린다. 되돌릴 스냅샷이 없거나 그 코드보다 새것이면 코드도 되돌리지 않고 이유를 알린다. 되돌리다 실패하면 띄우지 않고 복구 명령을 알린다(`src/ops/apply-rollback-db.ts`) (지키는 곳: `src/ops/apply.ts`, `src/ops/restore-verify.ts`) | `test/apply-rollback-db.test.ts`, `test/apply-remote-council-apply.test.ts`, `test/schema-version.test.ts` |
@@ -212,7 +212,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 지키는 곳 보충(위 표에서 줄인 행):
 
 - I8: `src/discord/adapter.ts`(`handleMessage`가 `observe`를 부르고 판정은 `src/discord/peer-wake.ts`가 진다), `src/daemon/daemon-host-tools.ts`(`peerTouched`·`hostToolsFor`)
-- I19: `src/lanes/pr-land.ts`, `src/lanes/pr-ci.ts`(`readCi`), `src/lanes/land-outside.ts`(`workLanded`), `src/lanes/manager.ts`(자동 머지 재확인), `src/lanes/protected-paths.ts`
+- I19: `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`(`meetBase`), `src/lanes/pr-ci.ts`(`readCi`, `requiredOnPullRequest`), `src/lanes/land-outside.ts`(`workLanded`), `src/lanes/manager.ts`(자동 머지 재확인), `src/lanes/protected-paths.ts`
 - I27: `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/daemon/daemon-release-notice.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/lanes/checker.ts`
 - I28: `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts`
 
@@ -230,7 +230,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 omp RPC 계약 확인 |
 | `src/redact.ts`, `src/safety/**`, `src/prompt-language.ts` | 비밀이 새는 길·승인 우회 길이 생기지 않는지 적대 시험 추가 |
 | `src/channel/adapter.ts`, `src/channel/port.ts`, `src/channel/types.ts` | 어댑터 계약: Discord 어댑터와 테스트 전송(`src/discord/test-transport.ts`)을 같은 PR에서 맞춘다 |
-| `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`, `src/lanes/land.ts`, `src/lanes/land-outside.ts` | I19. `Land.tla`가 덮는 파일(`LAND_COVERED`). 첫 행과 같은 절차로 모델을 확인하고, 머지가 두 번 일어나거나 빨간 기준에 머지되는 경우의 시험을 같이 넣는다 |
+| `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`, `src/lanes/pr-ci.ts`, `src/lanes/land.ts`, `src/lanes/land-outside.ts` | I19. `Land.tla`가 덮는 파일(`LAND_COVERED`). 첫 행과 같은 절차로 모델을 확인하고, 머지가 두 번 일어나거나 빨간 기준에 머지되는 경우의 시험을 같이 넣는다 |
 | `spec/tla/**`, `scripts/tla-covered.ts`, `src/lanes/protected-paths.ts` | 게이트 자신이다. 모델·덮는 목록·보호 목록을 줄이는 변경은 이유를 PR 본문에 적는다 |
 | 저장소 CI·에이전트 메타데이터: `.github/workflows/**`, `.husky/**`, `.omp/**`, `.claude/**`, `.codex/**`, `.agents/**`, `.gitmodules`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `**/AGENTS.md`, `**/GEMINI.md`, `**/CLAUDE.md` | 프롬프트 인젝션·CI 우회 방지. L0~L2 워커의 자동 머지를 막고 오너 확인을 거친다 |
 
@@ -254,9 +254,9 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 ## 6. 여러 PR이 동시에 들어올 때
 
-`main`은 PR 필수·선형 이력(squash만)이고 `strict`는 꺼져 있다(저장소 밖 GitHub 설정이라 게이트 없음. 2026-12-06에 읽어 확인했고 바꾸면 이 절을 고친다). 필수 체크(`test`·`static`·`e2e-omp-mock`·`dashboard-smoke`, 묶음 `ci-required`)는 PR 브랜치 기준이라, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다.
+`main`은 PR 필수·선형 이력(squash만)이고 `strict`는 꺼져 있다(저장소 밖 GitHub 설정이라 게이트 없음. 2026-12-06에 읽어 확인했고 바꾸면 이 절을 고친다). 필수 체크(`test`·`static`·`e2e-omp-mock`·`dashboard-smoke`, 묶음 `ci-required`)는 PR 브랜치 기준이라, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다. `pull_request` 실행은 그때의 `main`과 합친 커밋을 검사하므로, 남는 틈은 그 실행이 시작된 뒤 들어온 변경뿐이고 main push의 CI가 잡는다.
 
-1. **머지 직전에 최신 `main`을 합치고(merge. rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 여러 PR을 이어 머지할 때는 사이마다 `bun scripts/main-green.ts --wait`로 직전 머지의 main CI를 보고, 빨간 main 위에는 main을 고치는 PR만 합친다. 이 스크립트는 모든 job이 끝난 가장 최근 main 실행의 비필수 `test-wsl`이 실패했으면 경고 한 줄을 내지만 종료 코드는 바꾸지 않는다.
+1. **`main`이 앞섰어도 충돌이 없으면 합치지 않는다. 충돌할 때만 최신 `main`을 합치고(merge. rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 여러 PR을 이어 머지할 때는 사이마다 `bun scripts/main-green.ts --wait`로 직전 머지의 main CI를 보고, 빨간 main 위에는 main을 고치는 PR만 합친다. 이 스크립트는 모든 job이 끝난 가장 최근 main 실행의 비필수 `test-wsl`이 실패했으면 경고 한 줄을 내지만 종료 코드는 바꾸지 않는다.
 2. **한 PR은 한 가지 일만 한다.** 리팩터·동작 변경·서로 다른 결함 수정을 섞지 않는다. 같은 결함을 두 PR이 고치면 먼저 머지된 쪽을 기준으로 뒤 PR을 닫거나 남은 차이만 남긴다.
 3. **자주 겹치는 자리:**
 
@@ -266,9 +266,10 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/dev/layer-baseline.json`, `src/dev/pattern-baseline.json` | 같은 식으로 main 본을 받은 뒤 `bun src/dev/check-layers.ts --update`, `bun src/dev/check-patterns.ts --update` |
 | `spec/tla/mailbox/covered.blobs`, `spec/tla/land/covered.blobs` | 손으로 합치지 않는다. main 본을 받고 합친 트리에서 `bun scripts/tla-check.ts --strict` 통과 → `bun scripts/tla-covered.ts --record` |
 | 이 문서의 예산표(§8) | 두 PR이 같은 예산을 올렸으면 합친 트리에서 `bun run check`가 말하는 지금 값으로 맞춘다. 올린 이유는 두 PR 본문에 각각 남는다 |
-| `CHANGELOG.md` `Unreleased`, `docs/install.md` 설정 표, `docs/usage.md` 명령 표 | 양쪽 줄을 모두 남기고 표 순서를 맞춘다 |
+| 변경 기록 | `CHANGELOG.md`는 고치지 않는다. PR마다 `changelog.d/<주제>.md`를 따로 더해 겹치지 않게 하고, 릴리스 때 `bun scripts/changelog.ts release <버전> <날짜>`가 옮긴다 |
+| `docs/install.md` 설정 표, `docs/usage.md` 명령 표 | 양쪽 줄을 모두 남기고 표 순서를 맞춘다 |
 
-4. **자동 머지의 한계.** 작업 레인 PR 머지(`src/lanes/pr-land.ts`)는 `covered.blobs`를 다시 기록하지 않고, 머지 실패 시 다시 시도하지 않고 `held`로 멈춘다(I19). `strict`를 켤지는 자동 머지가 뒤처진 기준을 되돌려 보낸 기록을 2주 본 뒤 정한다.
+4. **자동 머지의 한계.** 작업 레인 PR 머지(`src/lanes/pr-land.ts`)는 기준이 앞섰어도 충돌이 없고 필수 검사가 `pull_request`로 돌면 되돌리지 않는다(I19). CI가 끝난 뒤 앞선 기준과의 조합은 시험하지 않은 채 머지된다. 코어는 `covered.blobs`를 다시 기록하지 않고, 머지 실패 시 다시 시도하지 않고 `held`로 멈춘다(I19). `strict`를 켜면 기준이 앞설 때마다 다시 합쳐야 하므로 이 동작과 함께 쓸 수 없다.
 
 ## 7. 알려진 구조 부채
 

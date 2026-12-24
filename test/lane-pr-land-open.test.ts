@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { LaneLandRepoConfig } from "../src/config-validate";
 import type { LanePrLand } from "../src/lane-meta-deps";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
+import { defaultGit } from "../src/lanes/verify";
 import { CHANNEL } from "./helpers/bot-home";
 import { git } from "./helpers/git-fixtures";
-import { usePrLandWorld } from "./helpers/lane-pr-land-world";
+import type { LaneHarness } from "./helpers/lane-harness";
+import { type Fixture, usePrLandWorld } from "./helpers/lane-pr-land-world";
 
 describe("lane-pr-land", () => {
 	const {
@@ -17,8 +20,10 @@ describe("lane-pr-land", () => {
 		headOf,
 		commitIn,
 		fixture,
+		pushMain,
 		prHarness,
 		requireLane,
+		startLane,
 		closeLane,
 		land,
 		poll,
@@ -114,6 +119,104 @@ describe("lane-pr-land", () => {
 				h.drivers.get(lane.originKey)?.calls.filter((call) => call.includes("git merge origin/main")) ?? [];
 			expect(prompts.length).toBeGreaterThan(0);
 			expect(landOf(h, lane.name)?.prLand?.step).toBeUndefined();
+			h.close();
+		});
+	});
+
+	describe("기준 브랜치가 앞서 있는 레인", () => {
+		const CI = ".github/workflows/ci.yml";
+		const PR_YML = "on: [push, pull_request]\njobs:\n  test:\n    runs-on: x\n";
+		const checks = { requiredChecks: ["test"] };
+
+		/** A closed lane that added `a.txt` and `b.txt`, in a repository whose `ci.yml` is `yml`. */
+		async function closedWith(
+			config: Partial<LaneLandRepoConfig>,
+			yml = PR_YML,
+			extra: (fx: Fixture) => Parameters<typeof prHarness>[1] = () => ({}),
+		) {
+			const fx = fixture(config);
+			pushMain(fx, { [CI]: yml });
+			const h = prHarness(fx, extra(fx));
+			const lane = await startLane(h, fx.repo);
+			const sha = await lane.claim(["a.txt", "b.txt"]);
+			return { fx, h, lane, sha };
+		}
+
+		/** The lane works again, nothing left this machine; the instruction it was given. */
+		function expectReworked(fx: Fixture, h: LaneHarness, lane: { name: string; originKey: string }): string {
+			expect(requireLane(h, lane.name).status).toBe("working");
+			expect(pushes(fx)).toHaveLength(0);
+			expect(ghCalls(fx)).toHaveLength(0);
+			const prompt = h.drivers.get(lane.originKey)?.calls.find((call) => call.includes("git merge origin/main"));
+			expect(prompt).toBeDefined();
+			return prompt ?? "";
+		}
+
+		test("충돌이 없고 필수 검사가 pull_request로 돌면 되돌리지 않고 같은 클레임 커밋으로 PR을 열고, 초록이면 머지한다", async () => {
+			const { fx, h, lane, sha } = await closedWith(checks);
+			pushMain(fx, { "elsewhere.txt": "main\n" });
+			await land(h, lane.name);
+			expect(requireLane(h, lane.name).status).toBe("closed");
+			expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { pushedSha: sha, step: "pr-created" } });
+			expect(headOf(fx.bare, `refs/heads/${lane.branch}`)).toBe(sha);
+			expect(headOf(lane.cwd)).toBe(sha);
+
+			fx.fake.ci.set(sha, [{ name: "test", status: "completed", conclusion: "success", suite: 1 }]);
+			fx.fake.workflows.set(sha, [
+				{ id: 1, suite: 1, path: CI, event: "pull_request", status: "completed", conclusion: "success" },
+			]);
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("landed");
+			expect(git(fx.bare, "ls-tree", "--name-only", "main").split("\n")).toEqual(
+				expect.arrayContaining(["a.txt", "b.txt", "elsewhere.txt"]),
+			);
+			h.close();
+		});
+
+		test("충돌하면 되돌리고, 충돌한 파일 이름을 모두 적는다", async () => {
+			const { fx, h, lane } = await closedWith(checks);
+			pushMain(fx, { "a.txt": "main\n", "b.txt": "main\n", "elsewhere.txt": "main\n" });
+			await land(h, lane.name);
+			const prompt = expectReworked(fx, h, lane);
+			expect(prompt).toContain("`a.txt`");
+			expect(prompt).toContain("`b.txt`");
+			expect(prompt).not.toContain("elsewhere.txt");
+			h.close();
+		});
+
+		test("merge-tree가 판정하지 못하면 되돌린다", async () => {
+			const { fx, h, lane } = await closedWith(checks, PR_YML, (made) => ({
+				prLandSeams: {
+					gitleaks: made.gitleaks,
+					git: async (args) =>
+						args.includes("merge-tree")
+							? { code: 128, stdout: "", stderr: "fatal: refusing to merge unrelated histories" }
+							: defaultGit(args),
+				},
+			}));
+			pushMain(fx, { "elsewhere.txt": "main\n" });
+			await land(h, lane.name);
+			expect(expectReworked(fx, h, lane)).toContain("refusing to merge unrelated histories");
+			h.close();
+		});
+
+		test.each([
+			["requiredChecks가 비어 있으면", { requiredChecks: [] }, PR_YML],
+			["필수 검사가 push로만 돌면", checks, PR_YML.replace("[push, pull_request]", "push")],
+			["필수 검사가 워크플로에 없으면", { requiredChecks: ["test", "e2e"] }, PR_YML],
+		])("충돌이 없어도 %s 되돌린다", async (_name, config, yml) => {
+			const { fx, h, lane } = await closedWith(config, yml);
+			pushMain(fx, { "elsewhere.txt": "main\n" });
+			await land(h, lane.name);
+			expectReworked(fx, h, lane);
+			h.close();
+		});
+
+		test("기준만 pull_request로 바뀌었으면 되돌린다: 클레임 커밋의 워크플로로는 push 실행만 초록이어도 머지된다", async () => {
+			const { fx, h, lane } = await closedWith(checks, PR_YML.replace("[push, pull_request]", "push"));
+			pushMain(fx, { [CI]: PR_YML });
+			await land(h, lane.name);
+			expectReworked(fx, h, lane);
 			h.close();
 		});
 	});

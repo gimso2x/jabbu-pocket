@@ -29,7 +29,8 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 - 스키마(표·컬럼·인덱스)를 바꾸는 커밋은 `src/store/schema-version.ts`의 `SCHEMA_VERSION`을 1 올린다. 더 새 스키마 DB는 쓰기 열기에서 `newer_schema`로 거부된다.
 - 새 export는 쓰이거나 `@public`이어야 한다(`bun run knip`).
 - 리뷰 지적 PR(제목에 `(rNN Fk)`)은 본문에 `Gate: test|property|lint|tla`와 `Class: <종류 id>`를 적고 대응 변경(시험·`src/dev` 검사·`spec/tla`)을 담는다. 같은 종류가 `src/dev/finding-classes.json`에 2회 기록돼 있으면 3회째부터 property 또는 lint가 필요하다(`scripts/check-finding-gate.ts`, CI `finding-gate`).
-- PR 하나에 한 가지 일만 담는다. 머지 직전에 최신 `main`을 합치고(rebase·force push 아님) CI가 다시 초록인지 본다. `covered.blobs`는 손으로 합치지 않는다. `git checkout origin/main -- <파일>`로 main 본을 받은 뒤 `bun scripts/tla-check.ts --strict` 통과 뒤 `bun scripts/tla-covered.ts --record`로 다시 만든다(`docs/architecture.md` §6).
+- PR 하나에 한 가지 일만 담는다. `main`이 앞섰어도 충돌이 없으면 합치지 않는다. 충돌할 때만 최신 `main`을 합치고(rebase·force push 아님) CI가 다시 초록인지 본다. `covered.blobs`는 손으로 합치지 않는다. `git checkout origin/main -- <파일>`로 main 본을 받은 뒤 `bun scripts/tla-check.ts --strict` 통과 뒤 `bun scripts/tla-covered.ts --record`로 다시 만든다(`docs/architecture.md` §6).
+- 변경 기록은 `CHANGELOG.md`를 고치지 않고 `- `로 시작하는 줄을 담은 `changelog.d/<주제>.md`를 하나 더한다. 릴리스 때 `bun scripts/changelog.ts release <버전> <날짜>`가 옮긴다.
 - PR을 연달아 머지할 때는 머지할 때마다 `bun scripts/main-green.ts --wait`가 0으로 끝난 뒤 다음 PR을 합친다(직전 머지의 main `ci-required`가 초록). 빨강(1)이면 main을 고치는 PR만 머지한다.
 - `docs/architecture.md` §13 표에 있는 변경은 같은 PR에서 그 문서의 해당 절을 함께 고친다. 불변식(§3)을 바꾸면 게이트(테스트·TLA+ 모델)도 함께 고친다. §8의 id가 있는 예산은 지금 값과 같아야 한다: 개수를 늘리거나 줄이면 같은 PR에서 그 숫자를 고치고, 늘릴 때는 이유를 본문에 적는다.
 - PR 본문·코드 주석에서 불변식은 `I<번호>`, 결정은 `D<번호>`로 가리킨다.

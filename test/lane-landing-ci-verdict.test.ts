@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
 import type { FakeCheckRun, FakeWorkflowRun } from "./helpers/fake-gh";
-import { git } from "./helpers/git-fixtures";
 import { usePrLandWorld } from "./helpers/lane-pr-land-world";
 
 // Which CI state merges a PR: every case goes through the lane manager's poll, and what counts is whether `gh pr merge`
@@ -62,15 +59,11 @@ function checksOf(runs: readonly Run[]): { checks: FakeCheckRun[]; workflows: Fa
 }
 
 describe("the CI state a PR is merged on", () => {
-	const { fixture, prHarness, startLane, land, poll, landOf, reasonOf, requireLane } = usePrLandWorld();
+	const { fixture, pushMain, prHarness, startLane, land, poll, landOf, reasonOf, requireLane } = usePrLandWorld();
 
 	async function openedWith({ yml, runs, config }: Pick<Case, "yml" | "runs" | "config">) {
 		const fx = fixture(config);
-		mkdirSync(join(fx.repo, ".github/workflows"), { recursive: true });
-		writeFileSync(join(fx.repo, CI), yml);
-		git(fx.repo, "add", "--", CI);
-		git(fx.repo, "commit", "-q", "-m", "ci");
-		git(fx.repo, "push", "-q", "origin", "main");
+		pushMain(fx, { [CI]: yml });
 		const h = prHarness(fx);
 		const lane = await startLane(h, fx.repo);
 		const sha = await lane.claim(["a.txt"]);
@@ -162,7 +155,10 @@ describe("the CI state a PR is merged on", () => {
 			name: "`requiredChecks` alone decides, whatever the legs do",
 			yml: MATRIX_YML,
 			config: { requiredChecks: ["lint"] },
-			runs: [[1, "push", "in_progress", { lint: "ok", "shard 1": "red", "shard 2": "run" }]],
+			runs: [
+				[1, "push", "in_progress", { lint: "ok", "shard 1": "red", "shard 2": "run" }],
+				[2, "pull_request", "in_progress", { lint: "ok", "shard 1": "red", "shard 2": "run" }],
+			],
 			want: "merged",
 		},
 		{
@@ -266,9 +262,69 @@ describe("the CI state a PR is merged on", () => {
 		},
 	];
 
+	const requiredChecks = { requiredChecks: ["lint", "test"] };
+	const green: Record<string, Outcome> = { lint: "ok", test: "ok" };
+	const required: Case[] = [
+		{
+			name: "only the push run is there, green",
+			yml: FIXED_YML,
+			config: requiredChecks,
+			runs: [[1, "push", "success", green]],
+			want: "waits",
+		},
+		{
+			name: "the push run green, the pull_request run without one of the names",
+			yml: FIXED_YML,
+			config: requiredChecks,
+			runs: [
+				[1, "push", "success", green],
+				[2, "pull_request", "in_progress", { lint: "ok" }],
+			],
+			want: "waits",
+		},
+		{
+			name: "the pull_request run green too",
+			yml: FIXED_YML,
+			config: requiredChecks,
+			runs: [
+				[1, "push", "success", green],
+				[2, "pull_request", "success", green],
+			],
+			want: "merged",
+		},
+		{
+			name: "the pull_request run cancelled for the newer green push run",
+			yml: FIXED_YML,
+			config: requiredChecks,
+			runs: [
+				[1, "pull_request", "cancelled", { lint: "ok", test: "cancel" }],
+				[2, "push", "success", green],
+			],
+			want: "rework",
+		},
+		{
+			name: "a green pull_request run, then a green run started by hand",
+			yml: FIXED_YML,
+			config: requiredChecks,
+			runs: [
+				[1, "pull_request", "success", green],
+				[2, "workflow_dispatch", "success", green],
+			],
+			want: "merged",
+		},
+		{
+			name: "a repository whose CI starts on push only",
+			yml: FIXED_YML.replace("[push, pull_request]", "push"),
+			config: requiredChecks,
+			runs: [[1, "push", "success", green]],
+			want: "merged",
+		},
+	];
+
 	for (const [group, cases] of [
 		["a job named at run time", matrix],
 		["push and pull_request runs", events],
+		["required checks that run on pull_request", required],
 	] as const) {
 		describe(group, () => {
 			for (const { name, want, ...given } of cases) {
@@ -299,6 +355,17 @@ describe("the CI state a PR is merged on", () => {
 		await poll(h);
 		expect(reasonOf(h, lane.name)).toBe("보류: CI 시간 초과");
 		expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+		h.close();
+	});
+
+	test("a green push run alone waits; the pull_request run arrives green: merged then", async () => {
+		const push: Run = [1, "push", "success", green];
+		const { fx, h, lane, show } = await openedWith({ yml: FIXED_YML, config: requiredChecks, runs: [push] });
+		await poll(h);
+		expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+		show([push, [2, "pull_request", "success", green]]);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("landed");
 		h.close();
 	});
 

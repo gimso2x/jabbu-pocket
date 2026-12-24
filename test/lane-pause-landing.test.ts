@@ -333,7 +333,7 @@ describe("`멈춰` against a pull request landing", () => {
 		const { fx, h, lane } = await closed();
 		const config: LaneLandRepoConfig = { mode: "pr" };
 		const run = {
-			input: { config, repo: fx.repo },
+			input: { config, repo: fx.repo, baseBranch: "main" },
 			deps: { git: (args: string[]) => fx.fake.tools.git(args, { cwd: fx.repo, signal: AbortSignal.timeout(10_000) }) },
 		};
 		expect(await ciNeedsOf(run, lane.sha)).toEqual({ required: [], wholeCi: false });
