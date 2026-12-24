@@ -139,7 +139,7 @@ chmod 600 ~/.jabbu/secrets/*
 | `restartNotice` | 아니요 | `false`면 drain 재시작 알림을 안 보냅니다(기본 `true`, [재시작과 drain](operations.md#재시작과-drain)) |
 | `releaseNotice` | 아니요 | `false`면 새 버전 알림을 끄고 원격에 묻지도 않습니다(기본 `true`, [새 버전 받기와 되돌리기](operations.md#새-버전-받기와-되돌리기)) |
 | `recallEnabled` | 아니요 | `false`면 새 턴 프롬프트에 지난 대화 회상을 안 붙입니다(기본 `true`, [대화](usage.md#대화)의 "지난 대화 회상") |
-| `costCap` | 아니요 | 비용 상한(omp 정가 환산, 실제 청구액 아님). `{"turnUsd": 20, "dailyUsd": 300}`, 양수만, 키가 없으면 그 상한은 꺼짐. `turnUsd`에 닿으면 그 스레드에 경고 한 번(턴은 계속, 모니터 턴은 로그만), 3배를 넘으면 멈춥니다(하위 에이전트·자기 세션의 압축·확장 호출 비용 포함). `dailyUsd`는 `timezone` 기준 하루 합계(하위 에이전트 포함, 턴 도중 죽은 턴도 한 번 포함)이며 넘으면 `cost_cap` 게이트가 열려 오너에게 알립니다(아무것도 멈추지 않고 자정에 닫힘). reload |
+| `costCap` | 아니요 | 비용 상한(omp 정가 환산, 실제 청구액 아님). `{"turnUsd": 20, "dailyUsd": 300}`, 양수만, 키가 없으면 그 상한은 꺼짐. `turnUsd`에 닿으면 그 스레드에 경고 한 번(턴은 계속, 모니터 턴은 로그만), 3배를 넘으면 남은 하위 에이전트까지 멈춥니다(하위 에이전트·자기 세션의 압축·확장 호출 비용 포함). 다음 메시지는 같은 세션으로 이어집니다. `dailyUsd`는 `timezone` 기준 하루 합계(하위 에이전트 포함, 턴 도중 죽은 턴도 한 번 포함)이며 넘으면 `cost_cap` 게이트가 열려 오너에게 알립니다(아무것도 멈추지 않고 자정에 닫힘). reload |
 | `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃(초). 기본 `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`. 아래 [`turnTimeouts`](#turntimeouts) |
 | `quotaGate` | 아니요 | 공급자별 쿼터 게이트 `{"holdPct": 95, "pollMinutes": 5, "providers": ["anthropic", "zai"], "mode": "hold"}`(모두 선택). 아래 [`quotaGate`](#quotagate) |
 | `morningBrief` | 아니요 | `{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`(모두 선택, 블록을 두면 켜짐). `timezone`의 cron 시각마다 [아침 브리핑](monitors.md#아침-브리핑)을 모델 턴 없이 `channel`(없으면 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화)로 보냅니다. `since`는 훑을 기간(`30m`·`12h`·`2d`, 기본 `24h`). reload |

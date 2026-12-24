@@ -356,8 +356,9 @@ let sentTimes: Map<string, number> | undefined;
 let extras: Array<{ close(): void | Promise<void> }>;
 
 /** Fresh router over the current test knobs; `defaultModel` is only readable here, so stale-model tests rebuild the router. */
-function buildRouter(): OriginRouter {
+function buildRouter(extra: Pick<ConstructorParameters<typeof OriginRouter>[0], "dialogs"> = {}): OriginRouter {
 	return new OriginRouter({
+		...extra,
 		timezone: "Asia/Seoul",
 		store,
 		clock,
@@ -2499,6 +2500,34 @@ describe("mailbox: idle stop per origin kind", () => {
 		expect(await stoppedAfter(lane, IDLE_STOP_MS - 1)).toBe(false);
 		clock.advance(1);
 		expect(await router.mailbox(lane).sweepIdle()).toBe(true);
+	});
+
+	test("work omp starts on its own after the turn (a sub-agent's result woke it) restarts the idle time", async () => {
+		const lane = laneOriginKey("work");
+		expect(await stoppedAfter(lane, IDLE_STOP_MS - 1)).toBe(false);
+		drivers[0]?.emitTestEvent({ type: "tool_execution_end", toolCallId: "late-1", toolName: "bash" });
+		clock.advance(IDLE_STOP_MS - 1);
+		expect(await router.mailbox(lane).sweepIdle()).toBe(false);
+		clock.advance(1);
+		expect(await router.mailbox(lane).sweepIdle()).toBe(true);
+	});
+
+	test("a child whose question card or host tool still waits is not idle, however long ago its turn ended", async () => {
+		let openCards = 1;
+		await router.close();
+		router = buildRouter({
+			dialogs: { open: () => openCards, answer: async () => false, ambiguous: () => undefined },
+		});
+		const lane = laneOriginKey("work");
+		const mailbox = router.mailbox(lane);
+		expect(await stoppedAfter(lane, IDLE_STOP_MS)).toBe(false);
+		openCards = 0;
+		const approval = Promise.withResolvers<void>();
+		const tool = mailbox.trackHostTool(() => approval.promise);
+		expect(await mailbox.sweepIdle()).toBe(false);
+		approval.resolve();
+		await tool;
+		expect(await mailbox.sweepIdle()).toBe(true);
 	});
 });
 

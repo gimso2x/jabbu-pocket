@@ -300,7 +300,10 @@ export class OriginMailbox {
 				!!this.#driver &&
 				!this.#turn &&
 				this.#idleStopMs > 0 &&
-				deps.clock.now() - this.#lastActivityAt >= this.#idleStopMs,
+				deps.clock.now() - this.#lastActivityAt >= this.#idleStopMs &&
+				// omp can run without a turn of ours (a sub-agent's result woke it): what it waits on is work, not rest.
+				this.#hostToolsRunning === 0 &&
+				(deps.dialogs?.open(deps.originKey) ?? 0) === 0,
 			since: () => this.#lastActivityAt,
 			state: () => this.#driver?.state(),
 			stop: () => this.#stopDriver(),
@@ -639,6 +642,7 @@ export class OriginMailbox {
 		turn?.live.feed(event);
 		// A child that settled after its turn ended (a detached job): nothing it left can act now — settle and wake.
 		if (turn === undefined && event.type === "session_settled") this.#wakeAfterSettle();
+		if (turn === undefined && isTurnWorkEvent(event)) this.#lastActivityAt = this.#deps.clock.now();
 		if (this.#onRetryEvent(event)) return;
 		const waiting = event.type === TAIL_WAIT_START_EVENT;
 		if (turn !== undefined && (waiting || event.type === TAIL_WAIT_END_EVENT)) {
