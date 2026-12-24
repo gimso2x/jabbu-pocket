@@ -20,7 +20,12 @@ import {
 import { dirname, join, resolve, sep } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import { assertSafeSkillPath, SKILL_REVISIONS_DIR } from "../review/skill-io";
-import type { SyncContext } from "./omp-sync-partial";
+import {
+	createWalkBudget,
+	type SyncContext,
+	type SyncWalkBudget,
+	SyncWalkLimitError,
+} from "./omp-sync-partial";
 
 /** Names never copied inside a mirrored tree: actual backup suffixes only (`.bak`, `.bak-1`, ...). Unanchored,
  * this also matched skill names such as `demo.bak` or `my.bakery-notes` and silently dropped whole skills. */
@@ -73,9 +78,35 @@ export function remove(path: string, rel: string, ctx: SyncContext): void {
 	ctx.result.changed.push(`removed ${rel}`);
 }
 
+/** Walks `path` without mutating anything, enforcing `budget` before mirror/delete starts. */
+export function checkTreeBudget(
+	path: string,
+	rel: string,
+	budget: SyncWalkBudget,
+	skipName?: (name: string) => boolean,
+	depth = 0,
+): void {
+	const st = lstatOrUndefined(path);
+	if (st === undefined) return;
+	budget.step(rel, depth);
+	if (st.isSymbolicLink() || !st.isDirectory()) return;
+	let names: string[];
+	try {
+		names = readdirSync(path);
+	} catch {
+		// catch-ok: unreadable directories are reported by the main sync pass
+		return;
+	}
+	for (const name of names) {
+		if (skipName?.(name)) continue;
+		checkTreeBudget(join(path, name), `${rel}/${name}`, budget, skipName, depth + 1);
+	}
+}
+
 /** Copies one stashed entry (a whole dst-only subtree) into the stash dir, keeping its relative path. Symlinks are
  * re-created as links, never followed; a FIFO/socket/device has nothing to stash — the mirror drops it anyway. */
-function copyStashEntry(from: string, to: string): void {
+function copyStashEntry(from: string, to: string, budget: SyncWalkBudget, depth = 0): void {
+	budget.step(from, depth);
 	const st = lstatOrUndefined(from);
 	if (st === undefined) return;
 	if (st.isSymbolicLink()) {
@@ -89,7 +120,7 @@ function copyStashEntry(from: string, to: string): void {
 		mkdirSync(to, { mode: st.mode & 0o777 });
 		for (const name of readdirSync(from)) {
 			if (SKIPPED_NAME.test(name)) continue;
-			copyStashEntry(join(from, name), join(to, name));
+			copyStashEntry(join(from, name), join(to, name), budget, depth + 1);
 		}
 		return;
 	}
@@ -125,7 +156,9 @@ export function stashDeletedProfileOnly(
 	const deleted: { from: string; rel: string }[] = [];
 	const includeDstOnly = options?.includeDstOnly ?? true;
 	const what = includeDstOnly ? "deleted profile-only" : "replaced profile";
-	const collect = (srcDir: string, dstDir: string, prefix: string): void => {
+	const budget = ctx.budget ?? createWalkBudget();
+	const collect = (srcDir: string, dstDir: string, prefix: string, depth: number): void => {
+		budget.step(prefix === "" ? rel : `${rel}/${prefix}`, depth);
 		const srcNames = new Set(existsSync(srcDir) ? readdirSync(srcDir) : []);
 		for (const name of readdirSync(dstDir)) {
 			if (name === SKILL_REVISIONS_DIR || SKIPPED_NAME.test(name)) continue;
@@ -134,7 +167,7 @@ export function stashDeletedProfileOnly(
 				const t = join(dstDir, name);
 				const sIsDir = lstatOrUndefined(s)?.isDirectory() === true;
 				const tIsDir = lstatOrUndefined(t)?.isDirectory() === true;
-				if (sIsDir && tIsDir) collect(s, t, prefix === "" ? name : `${prefix}/${name}`);
+				if (sIsDir && tIsDir) collect(s, t, prefix === "" ? name : `${prefix}/${name}`, depth + 1);
 				else if (sIsDir !== tIsDir) deleted.push({ from: t, rel: prefix === "" ? name : `${prefix}/${name}` });
 				continue;
 			}
@@ -142,8 +175,9 @@ export function stashDeletedProfileOnly(
 		}
 	};
 	try {
-		collect(src, dst, "");
+		collect(src, dst, "", 0);
 	} catch (error) {
+		if (error instanceof SyncWalkLimitError) throw error;
 		ctx.result.warnings.push(
 			`${rel}: could not list ${what} files: ${error instanceof Error ? error.message : String(error)}; profile copy kept`,
 		);
@@ -165,8 +199,10 @@ export function stashDeletedProfileOnly(
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			}
 		}
-		for (const entry of deleted) copyStashEntry(entry.from, join(dst, SKILL_REVISIONS_DIR, stashName, entry.rel));
+		for (const entry of deleted)
+			copyStashEntry(entry.from, join(dst, SKILL_REVISIONS_DIR, stashName, entry.rel), budget);
 	} catch (error) {
+		if (error instanceof SyncWalkLimitError) throw error;
 		ctx.result.warnings.push(
 			`${rel}: could not stash ${what} files before the mirror: ${error instanceof Error ? error.message : String(error)}; profile copy kept`,
 		);
@@ -185,7 +221,16 @@ export function stashDeletedProfileOnly(
  * alone in both directions (used for a managed skill's `revisions/`, which the profile owns); `keep` also sees
  * whether the name exists in `src`, so a caller can preserve profile-only entries.
  */
-export function mirror(src: string, dst: string, rel: string, ctx: SyncContext, keep?: KeepEntry): void {
+export function mirror(src: string, dst: string, rel: string, ctx: SyncContext, keep?: KeepEntry, depth = 0): void {
+	const budget = ctx.budget ?? (ctx.budget = createWalkBudget());
+	if (depth === 0 && ctx.preflightDone !== true) {
+		const pre = budget.withFreshEntries();
+		const skip = (name: string): boolean =>
+			SKIPPED_NAME.test(name) || (keep?.(name, true) === true && keep(name, false) === true);
+		checkTreeBudget(src, rel, pre, skip);
+		checkTreeBudget(dst, rel, pre, skip);
+	}
+	budget.step(rel, depth);
 	const s = lstatOrUndefined(src);
 	const d = lstatOrUndefined(dst);
 	if (s === undefined) {
@@ -220,7 +265,7 @@ export function mirror(src: string, dst: string, rel: string, ctx: SyncContext, 
 		for (const name of [...names].sort()) {
 			if (SKIPPED_NAME.test(name)) continue;
 			if (keep?.(name, srcNames.has(name))) continue;
-			mirror(join(src, name), join(dst, name), `${rel}/${name}`, ctx, keep);
+			mirror(join(src, name), join(dst, name), `${rel}/${name}`, ctx, keep, depth + 1);
 		}
 		return;
 	}
