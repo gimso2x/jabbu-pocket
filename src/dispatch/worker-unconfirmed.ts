@@ -52,8 +52,8 @@ export class UnconfirmedWorkerError extends Error {
 	}
 }
 
-/** The prompt file a lost follow-up was to queue; none for a start, whose worker directory existing says enough. */
-type LostInstruction = { promptFile?: string };
+/** `id`: the instruction's own name on the host (`ssh-omp-scripts.ts`), which a look asks about. */
+type LostInstruction = { kind: "start" | "followup"; id: string };
 
 /** Workers (ssh target and name) whose last instruction is unconfirmed. In memory: a daemon restart forgets them. */
 const unconfirmed = new Map<string, LostInstruction>();
@@ -66,9 +66,9 @@ export function unconfirmedWorker(
 	sshTarget: string,
 	agent: string,
 	reason: string,
-	lost: LostInstruction = {},
+	id: string,
 ): UnconfirmedWorkerError {
-	unconfirmed.set(keyOf(sshTarget, agent), lost);
+	unconfirmed.set(keyOf(sshTarget, agent), { kind, id });
 	return new UnconfirmedWorkerError(kind, reason);
 }
 
@@ -83,18 +83,24 @@ export function lostInstruction(sshTarget: string, agent: string): LostInstructi
 	return unconfirmed.get(keyOf(sshTarget, agent));
 }
 
-/** A read told what became of the lost instruction (or that there is no such worker): the caller decides from here. */
+/**
+ * A read answered about the lost instruction (or that there is no such worker): the caller decides from here. Also when
+ * the answer is "unknown", with its warning: a host that can never tell must not hold the name forever.
+ */
 export function workerSeen(sshTarget: string, agent: string): void {
 	unconfirmed.delete(keyOf(sshTarget, agent));
 }
 
-/** What a read says about the lost instruction, ahead of the worker's last output. */
-export function lostInstructionLine(arrived: boolean, running: boolean, queued: number): string {
-	if (!arrived) return "(확인되지 않았던 지시는 그쪽에 닿지 않았습니다. 다시 보내도 됩니다. 아래는 그 전의 출력입니다)";
+/** What a read says about the lost instruction (`came`: the `CAME` of `lookLines`), ahead of the worker's last output. */
+export function lostInstructionLine(came: string, running: boolean, waiting: number): string {
+	if (came === "no")
+		return "(확인되지 않았던 지시는 그쪽에 닿지 않았습니다. 다시 보내도 됩니다. 아래는 그 전의 출력입니다)";
+	if (came !== "yes")
+		return "(확인되지 않았던 지시가 그쪽에 닿았는지 이번에도 확인하지 못했습니다. 이미 실행됐거나 곧 실행될 수 있습니다. 다시 보내면 두 번 실행될 수 있으니 아래 출력과 작업 결과를 먼저 확인하세요)";
 	const state = running
 		? "실행 중입니다. 아래는 그 전의 출력일 수 있습니다"
-		: queued > 0
-			? `실행되지 않고 대기 중입니다(대기 지시 ${queued}개). 새 지시를 보내면 이어서 함께 실행됩니다`
+		: waiting > 0
+			? `실행되지 않고 대기 중입니다(대기 지시 ${waiting}개). 새 지시를 보내면 이어서 함께 실행됩니다`
 			: "실행이 끝났습니다";
 	return `(확인되지 않았던 지시는 그쪽에 닿았고 ${state}. 다시 보내지 마세요)`;
 }

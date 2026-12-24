@@ -37,8 +37,11 @@ export function buildRunnerScript(dirExpr: string, ompBin: string, args: readonl
 		"  while true; do",
 		'    next=$(ls -1 "$DIR/pending"/*.txt 2>/dev/null | head -n 1 || true)',
 		'    [ -z "$next" ] && break',
-		'    prompt=$(cat "$next")',
-		'    rm -f "$next"',
+		// Taken by rename: a start that failed, or a look (`lookLines`), may be moving the same file away right now, and an
+		// instruction someone else took must not run here too.
+		'    if ! mv "$next" "$DIR/pending/current" 2>/dev/null; then [ ! -e "$next" ] || exit 1; continue; fi',
+		'    prompt=$(cat "$DIR/pending/current")',
+		'    rm -f "$DIR/pending/current"',
 		"    extra=()",
 		'    if [ -n "$(find "$DIR/session" -maxdepth 2 -name "*.jsonl" -print -quit 2>/dev/null)" ]; then',
 		"      extra+=(--continue)",
@@ -101,13 +104,83 @@ export function runnerWriteLines(runner: string): string {
 	].join("\n");
 }
 
+/** Where a start queues its instruction; it sorts ahead of every follow-up. */
+export const START_PROMPT = "0000-start.txt";
+/** Where a look moves it, so that a start still running over there cannot take it back. Sorts ahead of the next start. */
+const KEPT_START_PROMPT = "0000-start-kept.txt";
+
+/**
+ * What tells one instruction from every other on the host: `SAVED`, its text before it is queued, and `SENT`, its
+ * record, a dangling symlink (created with its content in one step, and only if there is none) that says `sent`. The
+ * order is save (whole, or the script ends there), record, queue by renaming `SAVED`. So the instruction was queued
+ * exactly when the record is there and the saved file is not, at whatever step the script stops. `lookLines` reads it
+ * that way.
+ */
+const instructionPaths = (id: string): string[] => [`SENT="$DIR/${id}.sent"`, `SAVED="$DIR/pending/${id}.tmp"`];
+
+/**
+ * The first half of a send, reading the instruction `text` from stdin; `queueLine` is the second. Needs
+ * `forgetUnsentLine` on exit. An ssh client killed halfway does not stop this script: `cat` sees an ordinary end of
+ * input after a part of the text, so only the length, which travels in the script itself, tells that it is a part.
+ */
+export function recordLines(id: string, text: string): string {
+	const bytes = Buffer.byteLength(text, "utf8");
+	return [
+		...instructionPaths(id),
+		`cat > "$DIR/pending/${id}.tmp"`,
+		'GOT=$(wc -c < "$SAVED" | tr -d " ")',
+		`[ "$GOT" = ${bytes} ] || { echo "지시가 ${bytes}바이트 중 \${GOT}바이트만 닿아 보내지 않았습니다" >&2; exit 1; }`,
+		'WHY=$(ln -s sent "$SENT" 2>&1) || { echo "지시 기록을 남기지 못해 보내지 않았습니다: $WHY" >&2; exit 1; }',
+	].join("\n");
+}
+
+/** Queues the recorded instruction. */
+export const queueLine = (id: string, file: string): string => `mv "$DIR/pending/${id}.tmp" "$DIR/pending/${file}"`;
+
+/** Removes an instruction that was not queued. Record first: without it the saved file alone says "not queued". */
+export const forgetUnsentLine = (id: string): string =>
+	`if [ -e "$DIR/pending/${id}.tmp" ]; then rm -f "$DIR/${id}.sent"; rm -f "$DIR/pending/${id}.tmp"; fi`;
+
+/**
+ * Sets `CAME` to what became of a lost instruction: `yes`, `no` or `unknown`. The script that was sending it may still
+ * be running, so each answer is first made final: `no` leaves a record of its own (`void`) or takes the saved text
+ * away, after which that script fails before it queues; `yes` moves a start's prompt out of the reach of its undo.
+ */
+export function lookLines(lost: { kind: "start" | "followup"; id: string }): string {
+	return [
+		...instructionPaths(lost.id),
+		"look() {",
+		// Again when unknown: a start undoing itself meanwhile can change what these checks read, at most four times (the
+		// prompt taken back, the record, the saved file and the directory removed). A fifth pass sees it settled.
+		"  for _ in 1 2 3 4 5; do",
+		'  mkdir -p "$DIR" 2>/dev/null',
+		'  if ln -s void "$SENT" 2>/dev/null || [ "$(readlink "$SENT")" = void ]; then CAME=no',
+		// `.void` outlives the record until both are gone: a look cut off in between still reads `no`.
+		'  elif mv "$SAVED" "$SAVED.void" 2>/dev/null || [ -e "$SAVED.void" ]; then CAME=no; rm -f "$SENT"; rm -f "$SAVED.void"',
+		'  elif [ -L "$SENT" ] && [ ! -e "$SAVED" ]; then CAME=yes',
+		"  else CAME=unknown; continue; fi",
+		"  break; done",
+		"}",
+		"look",
+		...(lost.kind === "start"
+			? [
+					// Every start queues under one name, so another start's record means ours may have been replaced unrun.
+					'for f in "$DIR"/start-*.sent; do if [ "$CAME" = yes ] && [ "$f" != "$SENT" ] && [ "$(readlink "$f")" = sent ]; then CAME=unknown; fi; done',
+					// Not there: it was run, or its start has just taken it back, which a second look tells apart.
+					`[ "$CAME" != yes ] || mv "$DIR/pending/${START_PROMPT}" "$DIR/pending/${KEPT_START_PROMPT}" 2>/dev/null || look`,
+				]
+			: []),
+	].join("\n");
+}
+
 /**
  * Lines (before the first `mkdir` of a start script, under `set -eu`) that make a failed start leave nothing of itself
  * behind: a leftover `session/` would turn a retry into a follow-up that runs the old instruction too. The script sets
- * `STAGED=1` once its three files are backed up (`keep`), `MINE` to its prompt file's inode line, and `DONE=1` once the
- * unit is launched.
+ * `STAGED=1` once its three files are backed up (`keep`), `MINE` to its prompt file's inode before queueing it, and
+ * `DONE=1` once the unit is launched.
  */
-export function startUndoLines(unit: string): string {
+export function startUndoLines(unit: string, id: string): string {
+	const queued = `"$DIR/pending/${START_PROMPT}"`;
 	return [
 		"DONE=",
 		"STAGED=",
@@ -125,9 +198,13 @@ export function startUndoLines(unit: string): string {
 		"  set +e",
 		'  if [ -z "$DONE" ]; then',
 		'    [ "$rc" -ne 0 ] || rc=1',
-		// By inode: a concurrent start may have renamed its own prompt over ours, and that one must stay.
-		'    if [ -n "$MINE" ] && [ "$(ls -i "$DIR/pending/0000-start.txt" 2>/dev/null)" = "$MINE" ]; then restore "$DIR/pending/0000-start.txt"; fi',
-		'    rm -f "$DIR/pending/0000-start.txt.tmp" "$DIR/runner.sh.$$.tmp"',
+		// By inode: a concurrent start may have renamed its own prompt over ours, and that one must stay. Taken back to where
+		// it was saved, which is "not queued" again; a prompt that is no longer there was run or kept, and so is its record.
+		`    case "$(ls -i ${queued} 2>/dev/null)" in "$MINE "*)`,
+		`      if mv ${queued} "$DIR/pending/${id}.tmp" && [ -e ${queued}.prev ]; then mv -f ${queued}.prev ${queued}; fi ;;`,
+		"    esac",
+		`    ${forgetUnsentLine(id)}`,
+		'    rm -f "$DIR/runner.sh.$$.tmp"',
 		// Another start won the race: its unit owns the directory, workdir and runner; only our prompt goes.
 		`    if ! systemctl --user is-active -q "${unit}"; then`,
 		'      if [ -n "$STAGED" ]; then',
