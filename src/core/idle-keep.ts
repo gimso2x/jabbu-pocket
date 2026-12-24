@@ -101,7 +101,7 @@ export function idleKeepOptions(
 
 /** What the keeper reads from and does to its mailbox (all called inside the mailbox's serial chain). */
 export interface IdleHost {
-	/** The child is up, no turn runs, and the origin has been quiet for the idle time (0 disables). */
+	/** The child is up, no turn, question card or host tool runs, and the origin has been quiet for the idle time (0 disables). */
 	due(): boolean;
 	/** When the origin's last activity was: the start of the current idle stretch. */
 	since(): number;

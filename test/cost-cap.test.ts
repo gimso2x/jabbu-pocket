@@ -327,6 +327,8 @@ describe("AC-1: per-turn cost cap", () => {
 		const driver = await startTurn("폭주하는 작업");
 		await settleAfter(driver, () => driver.emitTestEvent(usageEvent(3.2)));
 		expect(driver.calls).toContain("abort");
+		// An abort leaves omp's background sub-agents running, and their result would wake the child after the notice.
+		expect(router.mailbox(ORIGIN).state.driverRunning).toBe(false);
 		expectCapStopNotice("$3.20");
 		expect(escalations).toHaveLength(0);
 		expect(logged("turn_failures_escalated")).toBe(false);
