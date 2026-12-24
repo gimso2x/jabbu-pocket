@@ -231,6 +231,52 @@ describe("spawn-prompt", () => {
 			expect(spawn()).toBe(unpinned("/home/test/.jabbu/secrets", ORIGIN, files));
 			expect(lastSpawnLog().pin).toBe("none");
 		});
+
+		test("logs UTF-8 byte counts for every section summing to prompt_bytes", () => {
+			const text = spawn();
+			const fields = lastSpawnLog();
+			const byteKeys = [
+				"floors_static_bytes",
+				"owner_docs_bytes",
+				"lane_pointer_bytes",
+				"floors_dynamic_bytes",
+				"prompt_bytes",
+			] as const;
+			for (const key of byteKeys) {
+				expect(typeof fields[key]).toBe("number");
+				expect(Number.isInteger(fields[key])).toBe(true);
+				expect(fields[key] as number).toBeGreaterThanOrEqual(0);
+			}
+			const sum =
+				(fields.floors_static_bytes as number) +
+				(fields.owner_docs_bytes as number) +
+				(fields.lane_pointer_bytes as number) +
+				(fields.floors_dynamic_bytes as number);
+			expect(sum).toBe(fields.prompt_bytes as number);
+			expect(fields.prompt_bytes).toBe(Buffer.byteLength(text));
+			expect(fields.prompt_bytes as number).toBeGreaterThan(text.length);
+
+			const cleanStatic = fields.floors_static_bytes;
+			spawn({ peerTouched: true });
+			const touched = lastSpawnLog();
+			expect(touched.floors_dynamic_bytes as number).toBeGreaterThan(0);
+			expect(touched.floors_static_bytes).toBe(cleanStatic);
+
+			const contextMap = join(dir, "workspace", "context-map.md");
+			writeFileSync(contextMap, "컨텍스트맵 내용\n");
+			const lane = "jabbu/work/byte-lane";
+			const laneText = spawn({ originKey: lane, sessionDir: sessionDir(1, lane), files: { ...files, contextMap } });
+			const laneFields = lastSpawnLog();
+			expect(laneFields.owner_docs_bytes).toBe(0);
+			expect(laneFields.lane_pointer_bytes as number).toBeGreaterThan(0);
+			expect(
+				(laneFields.floors_static_bytes as number) +
+					(laneFields.owner_docs_bytes as number) +
+					(laneFields.lane_pointer_bytes as number) +
+					(laneFields.floors_dynamic_bytes as number),
+			).toBe(Buffer.byteLength(laneText));
+			expect(laneFields.prompt_bytes).toBe(Buffer.byteLength(laneText));
+		});
 	});
 
 	describe("owner docs pinned per epoch while the cache is warm (AC-2)", () => {

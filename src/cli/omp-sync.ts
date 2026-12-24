@@ -20,8 +20,25 @@ import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { escapeControl } from "../escape-control";
 import { assertSkillBackupSafe, backupSkillRevision, SKILL_REVISIONS_DIR, withSkillLock } from "../review/skill-io";
 import { initMemory } from "./omp-sync-memory";
-import { ensureRealDir, lstatOrUndefined, mirror, readLink, remove, stashDeletedProfileOnly } from "./omp-sync-mirror";
-import { attachPartialSyncResult, printPartialSyncResult, type SyncContext, type SyncResult } from "./omp-sync-partial";
+import {
+	checkTreeBudget,
+	ensureRealDir,
+	lstatOrUndefined,
+	mirror,
+	readLink,
+	remove,
+	SKIPPED_NAME,
+	stashDeletedProfileOnly,
+} from "./omp-sync-mirror";
+import {
+	attachPartialSyncResult,
+	createWalkBudget,
+	printPartialSyncResult,
+	type SyncContext,
+	type SyncResult,
+	type SyncWalkBudget,
+	type SyncWalkLimits,
+} from "./omp-sync-partial";
 import { skillTreesDiffer } from "./omp-sync-trees";
 
 /** `<home>/omp/last-sync`: when `omp sync` last ran. */
@@ -179,7 +196,8 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 			newer = mtimeOf(srcSkill) > mtimeOf(dstSkill);
 			// Mirror on any tree difference -- a changed companion file, not just SKILL.md -- but a differing
 			// but older SKILL.md keeps the whole skill: warn below instead of overwriting.
-			if (skillTreesDiffer(src, dst) && (init || !differ || newer)) mirrorSkill(src, dst, rel, ctx, differ, init);
+			if (skillTreesDiffer(src, dst, ctx.budget) && (init || !differ || newer))
+				mirrorSkill(src, dst, rel, ctx, differ, init);
 		};
 		if (ctx.dryRun) run();
 		else withSkillLock(dst, run);
@@ -201,6 +219,29 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
  * lists what would change. Sessions, caches, history, models.db and backups are never touched. When it throws, the
  * error carries the partial result (`partialSyncResult`): the changes already applied before the failure.
  */
+/** Checks every mirrored and managed-skill tree against `budget` before anything in `target` is modified or deleted. */
+function preflightSyncTrees(source: string, target: string, budget: SyncWalkBudget): void {
+	const skipMirrored = (name: string): boolean => SKIPPED_NAME.test(name);
+	for (const name of SYNC_MIRRORED) {
+		const srcEntry = join(source, name);
+		const dstEntry = join(target, name);
+		if (name === "skills" && existsSync(srcEntry) && isSharedSourceLink(srcEntry, dstEntry)) continue;
+		checkTreeBudget(srcEntry, name, budget, skipMirrored);
+		checkTreeBudget(dstEntry, name, budget, skipMirrored);
+	}
+	const srcManaged = join(source, "managed-skills");
+	const dstManaged = join(target, "managed-skills");
+	if (!existsSync(srcManaged) || isSharedSourceLink(srcManaged, dstManaged)) return;
+	const skipSkillChild = (name: string): boolean => name === SKILL_REVISIONS_DIR || SKIPPED_NAME.test(name);
+	for (const name of readdirSync(srcManaged).sort()) {
+		const src = join(srcManaged, name);
+		const entry = lstatOrUndefined(src);
+		if (entry?.isSymbolicLink() || (entry !== undefined && !entry.isDirectory())) continue;
+		checkTreeBudget(src, `managed-skills/${name}`, budget, skipSkillChild);
+		checkTreeBudget(join(dstManaged, name), `managed-skills/${name}`, budget, skipSkillChild);
+	}
+}
+
 export function syncProfile(input: {
 	source: string;
 	target: string;
@@ -212,11 +253,16 @@ export function syncProfile(input: {
 	now?: () => number;
 	/** SQLite `busy_timeout` of the `--init` memory copy; default 5 s (tests shorten it). */
 	busyTimeoutMs?: number;
+	/** Tree-walk depth, entry-count and elapsed-time limits. */
+	limits?: SyncWalkLimits;
+	/** Monotonic clock used for elapsed-time budget checks (tests inject this). */
+	clock?: () => number;
 }): SyncResult {
 	const ctx: SyncContext = {
 		dryRun: input.dryRun === true,
 		result: { changed: [], warnings: [] },
 		now: input.now ?? Date.now,
+		budget: createWalkBudget(input.limits, input.clock),
 		...(input.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: input.busyTimeoutMs }),
 	};
 	try {
@@ -243,6 +289,10 @@ function syncProfileInto(ctx: SyncContext, input: Parameters<typeof syncProfile>
 		);
 	if (!existsSync(source)) throw new Error(`source agent dir ${source} does not exist`);
 	assertRealDir(target);
+	const budget = ctx.budget ?? createWalkBudget(input.limits, input.clock);
+	preflightSyncTrees(source, target, budget.withFreshEntries());
+	ctx.budget = budget.withFreshEntries();
+	ctx.preflightDone = true;
 	// A dry run lists every change the real sync would apply, so it does not stop at the missing target: the
 	// mirror steps below already handle a missing destination by listing what they would create.
 	if (!existsSync(target)) ctx.result.changed.push(`created ${target}`);

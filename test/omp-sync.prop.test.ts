@@ -20,7 +20,8 @@ import { dirname, join, resolve, sep } from "node:path";
 import * as fc from "fast-check";
 import { syncProfile } from "../src/cli/omp-sync";
 import { mirror, remove, SKIPPED_NAME } from "../src/cli/omp-sync-mirror";
-import type { SyncContext } from "../src/cli/omp-sync-partial";
+import { createWalkBudget, type SyncContext, SyncWalkLimitError } from "../src/cli/omp-sync-partial";
+import { skillTreesDiffer } from "../src/cli/omp-sync-trees";
 import { assertProp } from "./helpers/prop";
 
 const LOGIN_LINKS = ["agent.db", "agent.db-shm", "agent.db-wal"] as const;
@@ -568,4 +569,85 @@ describe("omp sync memory properties (real files under tmpdir)", () => {
 			25,
 		);
 	}, 30000);
+});
+
+describe("omp sync walk limits", () => {
+	const withProfile = (fn: (dirs: { root: string; source: string; target: string }) => void): void => {
+		const root = mkdtempSync(join(tmpdir(), "jabbu-omp-sync-limits-"));
+		try {
+			const source = join(root, "src");
+			const target = join(root, "dst");
+			put(join(target, "skills", "aaa-keep.md"), "keep-skill\n");
+			put(join(target, "managed-skills", "m1", "SKILL.md"), "keep-managed\n");
+			mkdirSync(source, { recursive: true });
+			fn({ root, source, target });
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	};
+
+	const expectPreserved = (target: string): void => {
+		expect(readFileSync(join(target, "skills", "aaa-keep.md"), "utf8")).toBe("keep-skill\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("keep-managed\n");
+	};
+
+	test("refuses trees exceeding maxDepth without deleting profile files", () => {
+		withProfile(({ source, target }) => {
+			put(join(source, "skills", "d1", "d2", "d3", "d4", "deep.md"), "deep\n");
+			expect(() => syncProfile({ source, target, limits: { maxDepth: 3 } })).toThrow(SyncWalkLimitError);
+			expect(() => syncProfile({ source, target, limits: { maxDepth: 3 } })).toThrow("max depth");
+			expectPreserved(target);
+		});
+	});
+
+	test("refuses trees exceeding maxEntries without deleting profile files", () => {
+		withProfile(({ source, target }) => {
+			for (let i = 0; i < 10; i += 1) put(join(source, "skills", `f${i}.md`), `v${i}\n`);
+			expect(() => syncProfile({ source, target, limits: { maxEntries: 5 } })).toThrow(SyncWalkLimitError);
+			expect(() => syncProfile({ source, target, limits: { maxEntries: 5 } })).toThrow("max entries");
+			expectPreserved(target);
+		});
+	});
+
+	test("refuses trees exceeding maxElapsedMs with an injected clock without deleting profile files", () => {
+		withProfile(({ source, target }) => {
+			put(join(source, "skills", "a.md"), "a\n");
+			put(join(source, "skills", "b.md"), "b\n");
+			put(join(source, "skills", "c.md"), "c\n");
+			let t = 0;
+			const clock = () => {
+				t += 10;
+				return t;
+			};
+			expect(() => syncProfile({ source, target, limits: { maxElapsedMs: 25 }, clock })).toThrow(SyncWalkLimitError);
+			expect(() => syncProfile({ source, target, limits: { maxElapsedMs: 25 }, clock })).toThrow("time budget");
+			expectPreserved(target);
+		});
+	});
+
+	test("mirror() and skillTreesDiffer() enforce walk limits directly without deleting dst", () => {
+		withProfile(({ source, target }) => {
+			const srcTree = join(source, "tree");
+			const dstTree = join(target, "tree");
+			put(join(srcTree, "d1", "d2", "d3", "deep.md"), "deep\n");
+			put(join(dstTree, "aaa-keep.md"), "keep\n");
+			const ctx = context();
+			ctx.budget = createWalkBudget({ maxDepth: 2 });
+			expect(() => mirror(srcTree, dstTree, "tree", ctx)).toThrow(SyncWalkLimitError);
+			expect(readFileSync(join(dstTree, "aaa-keep.md"), "utf8")).toBe("keep\n");
+			// skillTreesDiffer short-circuits on a missing directory, so mirror the directory chain first.
+			put(join(dstTree, "d1", "d2", "d3", "deep.md"), "deep\n");
+			expect(() => skillTreesDiffer(srcTree, dstTree, createWalkBudget({ maxDepth: 2 }))).toThrow(SyncWalkLimitError);
+			expect(() => skillTreesDiffer(srcTree, dstTree, createWalkBudget({ maxEntries: 2 }))).toThrow(SyncWalkLimitError);
+		});
+	});
+
+	test("normal trees sync under default limits", () => {
+		withProfile(({ source, target }) => {
+			put(join(source, "skills", "new-skill.md"), "fresh\n");
+			const result = syncProfile({ source, target });
+			expect(readFileSync(join(target, "skills", "new-skill.md"), "utf8")).toBe("fresh\n");
+			expect(result.changed).toContain("copied skills/new-skill.md");
+		});
+	});
 });
