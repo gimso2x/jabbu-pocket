@@ -894,8 +894,11 @@ describe("SloRecorder", () => {
 		expect(worst).toBeLessThan(10);
 	});
 
-	test("a corrupt slo.db disables the recorder and quarantines the file instead of throwing (r43 F1)", () => {
+	test("a corrupt slo.db is quarantined with its sidecars and recreated in the same boot (r43 F1)", () => {
 		writeFileSync(join(home, "slo.db"), "not a database\n".repeat(4));
+		writeFileSync(join(home, "slo.db-wal"), "stale-wal");
+		writeFileSync(join(home, "slo.db-shm"), "stale-shm");
+		writeFileSync(join(home, "slo.db-journal"), "stale-journal");
 		const warned: string[] = [];
 		const capturing = {
 			debug() {},
@@ -905,14 +908,69 @@ describe("SloRecorder", () => {
 			},
 			error() {},
 		} as unknown as Logger;
-		expect(tryCreateSloRecorder(home, NOW, capturing)).toBeUndefined();
-		expect(warned).toContain("slo_recorder_disabled");
-		expect(existsSync(join(home, "slo.db"))).toBe(false);
-		expect(readdirSync(home).filter((n) => n.startsWith("slo.db.corrupt-")).length).toBe(1);
-		// The next boot recreates a fresh ledger instead of failing forever.
-		const recreated = tryCreateSloRecorder(home, NOW, capturing);
-		expect(recreated).toBeDefined();
-		recreated?.close();
+		const recovered = tryCreateSloRecorder(home, NOW, capturing);
+		expect(recovered).toBeDefined();
+		try {
+			expect(recovered?.readRows(NOW).some((r) => r.kind === "boot")).toBe(true);
+		} finally {
+			recovered?.close();
+		}
+		expect(warned).toContain("slo_recorder_recovered");
+		expect(warned).not.toContain("slo_recorder_disabled");
+		const quarantined = readdirSync(home).filter((n) => n.startsWith("slo.db.corrupt-"));
+		expect(quarantined).toHaveLength(4);
+		expect(quarantined.some((n) => n.endsWith("-wal"))).toBe(true);
+		expect(quarantined.some((n) => n.endsWith("-shm"))).toBe(true);
+		expect(quarantined.some((n) => n.endsWith("-journal"))).toBe(true);
+		expect(existsSync(join(home, "slo.db"))).toBe(true);
+	});
+
+	test.each([
+		["readonly", "SQLITE_READONLY"],
+		["locked", "SQLITE_BUSY"],
+		["disk_full", "SQLITE_FULL"],
+	])("non-corrupt %s error disables the recorder without quarantining slo.db", (_label, code) => {
+		const dbPath = join(home, "slo.db");
+		writeFileSync(dbPath, "original-bytes");
+		const warned: string[] = [];
+		const capturing = {
+			debug() {},
+			info() {},
+			warn(event: string) {
+				warned.push(event);
+			},
+			error() {},
+		} as unknown as Logger;
+		const fakeError = Object.assign(new Error(`failed with ${code}`), { code });
+		const recorder = tryCreateSloRecorder(home, NOW, capturing, {}, () => {
+			throw fakeError;
+		});
+		expect(recorder).toBeUndefined();
+		expect(warned).toEqual(["slo_recorder_disabled"]);
+		expect(readFileSync(dbPath, "utf8")).toBe("original-bytes");
+		expect(readdirSync(home).filter((n) => n.startsWith("slo.db.corrupt-"))).toEqual([]);
+	});
+
+	test("a retry failure after quarantining a corrupt slo.db logs slo_recorder_disabled and returns undefined", () => {
+		writeFileSync(join(home, "slo.db"), "corrupt-bytes");
+		const warned: string[] = [];
+		const capturing = {
+			debug() {},
+			info() {},
+			warn(event: string) {
+				warned.push(event);
+			},
+			error() {},
+		} as unknown as Logger;
+		let attempts = 0;
+		const recorder = tryCreateSloRecorder(home, NOW, capturing, {}, () => {
+			attempts += 1;
+			throw Object.assign(new Error("database disk image is malformed"), { code: "SQLITE_CORRUPT" });
+		});
+		expect(recorder).toBeUndefined();
+		expect(attempts).toBe(2);
+		expect(warned).toEqual(["slo_recorder_disabled"]);
+		expect(readdirSync(home).filter((n) => n.startsWith("slo.db.corrupt-"))).toHaveLength(1);
 	});
 
 	test("a lock held by a dead process plans no restart (r43 F2)", () => {

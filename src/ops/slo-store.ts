@@ -92,11 +92,16 @@ export function openSloDb(homeDir: string): Database {
 	const sloPath = join(homeDir, SLO_DB_FILE);
 	prepareOwnerOnlySqlite(sloPath);
 	const db = new Database(sloPath, { create: true, strict: true });
-	db.run("PRAGMA busy_timeout = 1000");
-	db.run("PRAGMA trusted_schema = OFF");
-	db.run("PRAGMA journal_mode = WAL");
-	db.run("PRAGMA synchronous = NORMAL");
-	db.run(SLO_LEDGER_DDL);
+	try {
+		db.run("PRAGMA busy_timeout = 1000");
+		db.run("PRAGMA trusted_schema = OFF");
+		db.run("PRAGMA journal_mode = WAL");
+		db.run("PRAGMA synchronous = NORMAL");
+		db.run(SLO_LEDGER_DDL);
+	} catch (error) {
+		db.close();
+		throw error;
+	}
 	return db;
 }
 
