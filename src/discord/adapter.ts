@@ -745,8 +745,10 @@ export class DiscordAdapter implements ChannelAdapter {
 			const place = await this.#chain(this.#chains, `place:${event.channel_id}`, async () => {
 				const { conversationId, threadId } = await this.#serverPlace(event).catch((err: unknown) => {
 					// A new channel whose lookup failed is read by the recovery this failure triggers; the log channel is no conversation.
-					if (!fromBackfill && event.channel_id !== this.#logChannel)
+					if (!fromBackfill && event.channel_id !== this.#logChannel) {
 						seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id);
+						this.#recovery?.noteNewChannel(event.channel_id);
+					}
 					throw err;
 				});
 				// Warm the parent (cached per channel) so the prompt can name it; a failed lookup costs only that line.
@@ -1068,7 +1070,7 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	/** A server message's conversation (a thread's parent) and thread (undefined at a channel root). */
 	async #serverPlace(event: DiscordMessageEvent): Promise<{ conversationId: string; threadId: string | undefined }> {
-		const info = await this.#port.channelInfo(event.channel_id);
+		const info = await this.#port.channelInfo(event.channel_id, false);
 		if (info === undefined) throw new Error(`unknown channel ${event.channel_id}`);
 		return isThreadChannel(info) && info.parentId !== undefined
 			? { conversationId: info.parentId, threadId: event.channel_id }

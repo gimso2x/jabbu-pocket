@@ -351,12 +351,18 @@ export function toDriverError(error: unknown): unknown {
 /** A turn's end as `#finalize` reads it (a `prompt_result`, or the end of the wait for an unsettled session). */
 export type TurnEnd = Pick<PromptResultFrame, "status" | "error">;
 
-const INCOMPLETE_STOP_REASONS: ReadonlySet<string> = new Set(["refusal", "content_filter", "length", "max_tokens"]);
+const INCOMPLETE_STOP_REASONS: ReadonlySet<string> = new Set([
+	"refusal",
+	"content_filter",
+	"length",
+	"max_tokens",
+	"schema_enforcement_failed",
+]);
 
 /**
  * The failure of a run that ended with `agent_end`, read from its last assistant message like omp's own prompt
  * outcome (`error`, `aborted`/`cancelled`, or incomplete `stopReason` such as `refusal`/`content_filter`/`length`/
- * `max_tokens`); undefined when it completed normally.
+ * `max_tokens`/`schema_enforcement_failed`); undefined when it completed normally.
  */
 export function runFailure(messages: unknown): TurnEnd | undefined {
 	if (!Array.isArray(messages)) return undefined;
