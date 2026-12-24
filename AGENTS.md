@@ -4,7 +4,7 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 
 ## 검증
 
-- `bun test`(전체는 `bun run test`), `bun run check`(biome·tsc·시험 sleep·계층 경계·패턴·TLA+ 덮인 파일·프롬프트 크기 `src/dev/prompt-size.ts`·구조 성능 `scripts/check-structural-perf.ts`·문서↔코드 정합성 `src/dev/check-doc-drift.ts`, 설계 코어의 표와 예산 `src/dev/check-doc-drift-skeleton.ts`), `bun run knip`(미사용 export). PR 전에 셋 모두 0으로 끝나야 한다.
+- `bun test`(전체는 `bun run test`), `bun run check`(biome·tsc·시험 sleep·계층 경계·패턴·TLA+ 덮인 파일·프롬프트 크기 `src/dev/prompt-size.ts`·구조 성능 `scripts/check-structural-perf.ts`·문서↔코드 정합성 `src/dev/check-doc-drift.ts`, 설계 코어의 표와 예산 `src/dev/check-doc-drift-skeleton.ts`), `bun run knip`(미사용 export), `bun run test:related`(바꾼 코드에 닿는 시험만, 기준은 `origin/main`, `--base <기준>`으로 바꾼다). PR 전에는 `check`·`knip`·`test:related`가 0으로 끝나야 하고, 전체 시험은 PR의 CI가 판정한다.
 - 모든 PR과 main push에서 `.github/workflows/ci.yml`이 같은 명령을 돌린다.
 - `src/dashboard/`를 바꾸는 PR은 `bun run ui-smoke` 요약(Markdown)을 PR 본문에 붙인다. 경로 지도는 `docs/feature-map.md`(읽기 전용 JSON API). 같은 명령이 모든 PR과 main push에서 필수 잡 `dashboard-smoke`(`ci-required`가 묶는다)로 돌며, 임시 홈에 루프백 JSON API 서버를 띄워 지도의 경로를 요청하고 `summary.json`·`summary.md`를 만든다. Chrome은 필요 없다.
 

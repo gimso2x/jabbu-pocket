@@ -16,6 +16,7 @@
 		"test": "scripts/heavy-run -- bun test --parallel=$(n=$(($(nproc) / 2)); [ $n -lt 3 ] && n=3; [ $n -gt 8 ] && n=8; echo $n)",
 		"check": "biome check --error-on-warnings . && tsc --noEmit && bun src/dev/test-sleeps.ts && bun src/dev/check-layers.ts && bun src/dev/check-patterns.ts && bun src/dev/check-tool-params.ts && bun scripts/tla-covered.ts && bun src/dev/prompt-size.ts --fixture --max-ratio 0.5262 && bun scripts/check-structural-perf.ts && bun src/dev/check-doc-drift.ts",
 		"knip": "knip",
+		"test:related": "bun scripts/test-related.ts",
 		"test:prop": "bun test test/*.prop.test.ts",
 		"prompt-size": "bun src/dev/prompt-size.ts --fixture",
 		"prompt-size:omp": "JABBU_E2E_OMP_MOCK=1 bun src/dev/prompt-size.ts --omp",

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { CLOSED_LANE_NOTICE } from "../core/lane-notice";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { parseCommand, promptTextOf } from "../core/types";
@@ -118,6 +120,18 @@ export const isClosedLaneQuestion = (text: string): boolean => {
 	return prompt.startsWith(CLOSED_LANE_NOTICE) || prompt.startsWith(`${AUTO_FRAME}${CLOSED_LANE_NOTICE}`);
 };
 
+/** `<cwd>/package.json` has a `test:related` script; an unreadable or invalid file counts as none. */
+function hasRelatedTestScript(cwd: string): boolean {
+	try {
+		const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as {
+			scripts?: Record<string, unknown>;
+		} | null;
+		return typeof pkg?.scripts?.["test:related"] === "string";
+	} catch {
+		return false;
+	}
+}
+
 /**
  * First line is the chosen workflow's keyword line (none when the head chose no workflow), then the task, the
  * lane's own worktree and branch, the acceptance criteria and the lane rules.
@@ -135,6 +149,8 @@ export function buildLanePrompt(input: {
 	sameRepoLanes?: ReadonlyArray<{ name: string; title: string }>;
 	/** The lane's work goes out as a GitHub PR (`meta.externalPr`). */
 	externalPr?: { repo: string; base: string; bodyFile: string } | undefined;
+	/** The repository's `lanes.land` entry: with mode `pr` its PR CI judges the full suite, against `<remote>/<base>`. */
+	land?: { mode?: string | undefined; remote?: string | undefined } | undefined;
 	/** The workflow the head chose (`meta.workflow`): its keyword line opens the prompt. */
 	workflow?: Pick<WorkflowChoice, "name"> | undefined;
 	/** The owner's latest message at `parentOrigin` (`ownerOriginBlock`): masked, clipped, quoted; absent: no section. */
@@ -182,7 +198,9 @@ export function buildLanePrompt(input: {
 			: [
 					`- 이 레인은 외부 PR용입니다(${input.externalPr.repo}:${input.externalPr.base}). push·PR 생성·base 머지는 하지 마세요. PR 본문은 \`${input.externalPr.bodyFile}\`에 써서 커밋하세요. 게시는 코어가 오너 승인 뒤 합니다.`,
 				]),
-		"- 전체 테스트는 `bun run test`로 한다(호스트에서 한 번에 하나씩 줄을 선다). 수정 중에는 고친 파일의 테스트만 돌린다.",
+		input.land?.mode === "pr" && input.externalPr === undefined && hasRelatedTestScript(input.cwd)
+			? `- 바꾼 것은 \`bun run test:related --base ${input.land.remote ?? "origin"}/${input.baseBranch}\`로 확인한다(바꾼 코드에 닿는 테스트만 돈다. 수정 중에도, 완료를 주장하기 전에도 돌린다). 전체 테스트는 PR의 CI가 판정하므로 \`bun run test\`는 돌리지 않는다. CI가 빨개서 되돌려 받았으면 CI에서 실패한 테스트 파일부터 \`bun test <파일>\`로 직접 돌린다.`
+			: "- 전체 테스트는 `bun run test`로 한다(호스트에서 한 번에 하나씩 줄을 선다). 수정 중에는 고친 파일의 테스트만 돌린다.",
 		"- 중요한 단계(마일스톤)를 끝낼 때마다 host tool `jabbu_lane_progress`({text, evidence: {file}})로 한 줄 보고하세요. evidence.file은 그 단계를 보이는 worktree 안의 일반 파일(테스트 로그·바뀐 소스 등)이고 코어가 sha256을 남깁니다. 파일이 없거나 링크이거나 worktree 밖이면 보고가 기록되지 않습니다.",
 		"- 오너 결정이 필요하면 `jabbu_lane_progress`를 `needsOwner: true`와 함께 부르고 질문을 적은 뒤 턴을 끝내세요(이 보고는 증거 파일이 없어도 됩니다). 되돌릴 수 있는 질문이면 `reversible: true`와 `recommend`(추천안 한 줄)를 함께 주세요 — 오너가 일정 시간 답하지 않으면 코어가 그 추천안으로 진행하라고 알립니다.",
 		"- 작업을 마치면 변경을 모두 커밋한 뒤 host tool `jabbu_claim_done`({repo, commit, summary})을 호출하세요. repo는 위 프로젝트 디렉터리의 절대경로, commit은 커밋 sha(worktree HEAD)입니다.",

@@ -130,6 +130,7 @@
 
 #### 완료 주장과 할 일 심기
 레인은 커밋 뒤 `jabbu_claim_done`을 불러야 닫힙니다.
+- 첫 지시의 시험 줄: 반영이 `lanes.land`의 `mode: "pr"`이고 저장소 `package.json`에 `test:related` 스크립트가 있으면(`externalPr` 레인 제외) 바꾼 것은 `bun run test:related --base <remote>/<기준 브랜치>`(`lanes.land`의 `remote`, 기본 `origin`)로 확인하고 전체 테스트는 PR의 CI에 맡기라고 합니다. 그 밖에는 `bun run test`로 전체를 돌리라고 합니다.
 - 미커밋 변경이 있거나 시작 커밋 뒤 새 커밋이 없거나 커밋이 그 저장소에 없으면 사유와 함께 거부.
 - `[check: …]`가 있으면 코어가 worktree에서 하나씩 다시 실행해 실패하면 `check AC-n 실패`로 되돌립니다. 클레임 커밋이 worktree HEAD가 아니면 검사 없이 되돌립니다. `git status`가 못 보는 변경(`--assume-unchanged`·`--skip-worktree`)도 찾아 되돌립니다. 심볼릭 링크는 가리키는 파일이 아니라 링크 글자로 견주고, 일반 파일 자리의 FIFO·장치 파일은 읽지 않고 변경으로 봅니다. 같은 커밋은 재검사하지 않고, 검사를 바로 못 돌렸으면 5분 뒤 재판정.
 - git을 통과해도 추가 코드 줄의 TODO·FIXME, 건너뛴 테스트(`it.skip`·`test.only`), `not implemented` 같은 스텁, `doc/boulder.json` 같은 작업 조정 파일 변경(`coordination_file_change`)이나 가드 삭제(대응 부정 테스트 없음), 밝히지 않은 export 삭제, 기능 끄기(`undeclared_feature_removal`), 명령 없는 "통과" 주장이 있으면 무결성 거부. CSS·SCSS의 `block`(선택자·속성값)은 가드로 보지 않고, HTML·Vue·Svelte에서는 스크립트로 쓴 `block`(호출·조건·비교·대입·`return`)만 가드로 봅니다. 예외는 오너 승인 버튼으로만, 카드를 거절하면 고칠 점이 워커에게 돌아갑니다.

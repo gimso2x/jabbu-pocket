@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { OWNER_ORIGIN_MAX_CHARS, ownerOriginBlock } from "../src/lanes/owner-origin";
@@ -12,6 +12,7 @@ import { CHANNEL, makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 describe("lane-workflow", () => {
 	let home: TestHome;
@@ -451,6 +452,100 @@ describe("buildLanePrompt owner origin section", () => {
 
 	test("no owner origin leaves no section", () => {
 		expect(promptOf(undefined)).not.toContain("[오너 원문]");
+	});
+});
+
+const tempDir = useTempDirs();
+
+describe("buildLanePrompt test instruction", () => {
+	const projectWith = (scripts?: Record<string, string>): string => {
+		const dir = tempDir("jabbu-lane-test-line-");
+		if (scripts !== undefined) writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts }));
+		return dir;
+	};
+	const related = { test: "bun test", "test:related": "bun scripts/test-related.ts" };
+
+	const promptOf = (cwd: string, extra: Partial<Parameters<typeof buildLanePrompt>[0]> = {}): string =>
+		buildLanePrompt({
+			name: "demo",
+			title: "Demo",
+			cwd,
+			branch: "lane/L-1",
+			baseBranch: "develop",
+			acceptance: [],
+			...extra,
+		});
+
+	const expectFullSuite = (prompt: string): void => {
+		expect(prompt).toContain("`bun run test`");
+		expect(prompt).not.toContain("bun run test:related");
+	};
+
+	test("PR landing with a test:related script: the related command against the remote base, no full-suite line", () => {
+		const prompt = promptOf(projectWith(related), { land: { mode: "pr" } });
+		expect(prompt).toContain("`bun run test:related --base origin/develop`");
+		const fullSuiteLines = prompt.split("\n").filter((line) => line.includes("`bun run test`"));
+		expect(fullSuiteLines.every((line) => line.includes("bun run test:related"))).toBe(true);
+	});
+
+	test("the configured land remote is the base the related command compares against", () => {
+		const prompt = promptOf(projectWith(related), { land: { mode: "pr", remote: "upstream" } });
+		expect(prompt).toContain("`bun run test:related --base upstream/develop`");
+	});
+
+	test("PR landing without the script or without package.json keeps the full suite", () => {
+		expectFullSuite(promptOf(projectWith({ test: "bun test" }), { land: { mode: "pr" } }));
+		expectFullSuite(promptOf(projectWith(), { land: { mode: "pr" } }));
+	});
+
+	test("the script alone, without PR landing, keeps the full suite", () => {
+		expectFullSuite(promptOf(projectWith(related)));
+		expectFullSuite(promptOf(projectWith(related), { land: { mode: "ff" } }));
+	});
+
+	test("an external PR lane keeps the full suite", () => {
+		const externalPr = { repo: "owner/repo", base: "main", bodyFile: "PR.md" };
+		expectFullSuite(promptOf(projectWith(related), { land: { mode: "pr" }, externalPr }));
+	});
+});
+
+describe("lane start picks the test instruction from the landing mode", () => {
+	let home: TestHome;
+	let repos: string[];
+
+	beforeEach(() => {
+		home = makeHome("jabbu-lane-related-home-");
+		repos = [];
+	});
+
+	afterEach(() => {
+		home.remove();
+		for (const repo of repos) removeRepoAndWorktrees(repo);
+	});
+
+	test("only a PR-landing repository gets the related-test command in the first prompt", async () => {
+		const repo = makeRepo(repos);
+		writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { "test:related": "bun test" } }));
+		git(repo, "add", "--", "package.json");
+		git(repo, "commit", "-q", "-m", "scripts");
+
+		const firstPrompt = async (landMode: "pr" | undefined): Promise<string> => {
+			const dir = join(home.dir, landMode ?? "ff");
+			mkdirSync(dir);
+			const h = laneHarness(dir, {
+				landMode: landMode === undefined ? undefined : async () => ({ config: { mode: landMode } }),
+			});
+			const lane = await h.manager.start({ title: "related", cwd: repo, channel: CHANNEL });
+			await h.settle();
+			const prompt = h.prompts(lane.originKey)[0] ?? "";
+			h.close();
+			return prompt;
+		};
+
+		expect(await firstPrompt("pr")).toContain("`bun run test:related --base origin/main`");
+		const plain = await firstPrompt(undefined);
+		expect(plain).toContain("`bun run test`");
+		expect(plain).not.toContain("bun run test:related");
 	});
 });
 
