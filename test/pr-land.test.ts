@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { LaneLandRepoConfig } from "../src/config-validate";
+import type { LaneLandRepoConfig } from "../src/config";
 import type { LanePrLand, PrLandOutcome } from "../src/lane-meta-deps";
 import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";

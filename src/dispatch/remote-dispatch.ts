@@ -1,4 +1,4 @@
-import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import type { DispatchHostConfig } from "../config";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { redact } from "../redact";
 import type { WorkerPromptInput } from "../store/db-rows";

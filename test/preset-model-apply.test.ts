@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { PresetConfig } from "../src/config-presets";
+import type { PresetConfig } from "../src/config";
 import { isPresetAbandoned, recordPresetFailure } from "../src/core/mailbox-session-guard";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { monitorOrigin } from "../src/core/origin-prefixes";

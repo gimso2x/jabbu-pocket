@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { LaneLandRepoConfig } from "../src/config-validate";
+import type { LaneLandRepoConfig } from "../src/config";
 import type { FakeCheckRun, FakeWorkflowRun } from "./helpers/fake-gh";
 import { usePrLandWorld } from "./helpers/lane-pr-land-world";
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PresetConfig } from "../src/config-presets";
+import type { PresetConfig } from "../src/config";
 import { healSessionFileFor } from "../src/core/mailbox-model-hold";
 import { applyOriginSettings } from "../src/core/mailbox-settings";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";

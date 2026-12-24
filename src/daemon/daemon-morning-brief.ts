@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { ChannelAdapter, NoticeProgress } from "../channel/adapter";
-import { DEFAULT_BRIEF_SINCE, parseBriefSince } from "../config-morning-brief";
+import { DEFAULT_BRIEF_SINCE, parseBriefSince } from "../config";
 import { firesBetween, parseCron } from "../cron";
 import { readStampFields } from "../ops/stamp";
 import { type DaemonContext, ownerTarget } from "./daemon-context";

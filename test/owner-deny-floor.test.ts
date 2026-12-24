@@ -45,6 +45,8 @@ describe("owner-deny-floor", () => {
 					[["rm [abc"], "hostTools.extraDenyCommands.0"],
 					[["rm []"], "hostTools.extraDenyCommands.0"],
 					[["rm [z-a]"], "hostTools.extraDenyCommands.0"],
+					[["rm [\u2028-a]"], "hostTools.extraDenyCommands.0"],
+					[["rm [!]"], "hostTools.extraDenyCommands.0"],
 					[["rm [Z-a]"], "hostTools.extraDenyCommands.0"],
 					[["a".repeat(257)], "hostTools.extraDenyCommands.0"],
 				] as const) {

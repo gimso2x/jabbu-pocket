@@ -50,7 +50,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | agy 자식 → 데몬(로컬 MCP) | `127.0.0.1` + origin별 1회용 Bearer 토큰 | 비-루프백 `Host`, cross-site 요청, 도구 인자(`hostToolsFor` 가드 그대로 통과) | `src/daemon/host-mcp-server.ts`, `src/safety/host-guard.ts` |
 | 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖 HTTP, 허용 안 한 `Host`, 웹 쓰기 요청 | `src/daemon/ipc.ts`, `src/safety/host-guard.ts` |
 | 데몬 → 릴리즈 원격 | 설치 체크아웃의 `origin`(`jb update`가 받는 곳) | 태그 이름(`vX.Y.Z`만 알린다). 알림은 알리기만 하고 설치는 오너가 버튼을 눌러야 한다(I8: 오너 아닌 클릭은 어댑터와 싱크가 거절). `releaseNotice: false`면 묻지 않는다 | `src/daemon/daemon-release-notice.ts`, `src/ops/release-notice.ts` |
-| 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(완료 증거로 치지 않는다) | `src/dispatch/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
+| 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(완료 증거로 치지 않는다) | `src/dispatch/ssh-omp-runtime.ts`, `src/config-keys.ts` |
 | CLI → 메모리 임베딩 서버(선택) | 오너가 고른 주소(`--url`) 또는 루프백 `127.0.0.1:<port>`의 `jabbu-embed` 컨테이너. 내려받은 모델은 고정 sha256과 같을 때만, 이미지는 digest 고정 | 입력마다 하나·같은 길이의 유한 수가 아닌 응답(저장하지 않음), 그 사이 바뀌거나 대체된 기억(옛 글의 벡터를 쓰지 않음). API 키는 omp 설정(`omp config set`의 인자)과 `--local`의 0600 키 파일에만 쓰고 출력·로그에 내지 않는다. 쓰기가 실패하면 쓰기 전 값으로 되돌린다 | `src/cli/omp-embedding-backfill.ts`(`embedTexts`), `src/cli/omp-embedding-local.ts`(`ensureModel`), `src/cli/omp-embedding.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
 
@@ -120,7 +120,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 (파일: `state.ts`, `guard.ts`, `tools.ts`) |
 | `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 (파일: `collect.ts`, `render.ts`) |
 | `src/release/` | 공개로 나가는 변경의 누출 검사 (파일: `leak-check.ts`) |
-| `src/config*.ts` | 설정 읽기·검증·옛 키 거부 (파일: `config.ts`, `config-validate.ts`, `config-root-keys.ts`) |
+| `src/config*.ts` | 설정 읽기·검증·옛 키 거부 (파일: `config.ts`, `config-keys.ts`, `config-schema.ts`, `config-files.ts`) |
 | `src/dev/`, `scripts/` | 저장소 게이트(§12) (파일: `check-layers.ts`, `check-patterns.ts`, `check-doc-drift.ts`) |
 
 ### 2.1 계층과 의존 방향
@@ -188,9 +188,9 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I7 | omp를 포크·패치·import하지 않는다. 공개 stdio RPC로만 말한다 (지키는 곳: `src/omp/rpc-client.ts`, `src/dev/check-layers.ts`) | `test/omp-mock.e2e.test.ts`(CI `e2e-omp-mock`: 진짜 omp + 가짜 모델). `test/omp-rpc.contract.test.ts`는 `JABBU_E2E_OMP=1`일 때만 돈다 |
 | I8 | 사람은 오너 한 명만 받는다(`src/core/normalize.ts`의 `isOwner`). 오너가 아닌 사용자의 메시지·버튼·파일은 무시하거나 거절한다. 예외는 설정한 피어 봇(`channels.discord.peerBots`)의 서버 채널 멘션뿐이고, 그 글은 명령·끼어들기가 아니며, 피어 봇이 쓴 대화에서 새로 뜨는 자식은 줄어든 호스트 도구(파일 올리기·승인 요청·위임)만 받는다(재시작 뒤에도). 이미 떠 있던 자식은 제한 도구를 부르는 순간 거절된다. 등록 피어의 `wakeCommand`는 오너·이 봇·등록 피어의 멘션으로만 실행된다 (지키는 곳: 표 아래 I8 각주) | `test/discord-adapter.test.ts`, `test/peer-inbound.test.ts`. 오너가 아닌 사람의 첨부를 받지 않는 것을 직접 보는 시험은 없다 |
 | I9 | 비밀값은 로그·DB·채팅 전송에 원문으로 나가지 않는다(omp 자식 환경은 `buildChildEnv`가 예약 접두 변수를 지운다). 마스킹은 끄는 스위치가 없다(`readUploadable` 포함). 공개로 나가는 diff는 머지 직전 누출 검사를 거친다 (지키는 곳: `src/redact.ts`, `src/safety/secret-index.ts`, `src/safety/host-tools.ts`(`readUploadable`), `src/release/leak-check.ts`) | `test/redact.test.ts`, `test/secret-index.test.ts` |
-| I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용한다(설정과 명령줄에서 거른다). 모든 요청의 `Host`를 먼저 보고, 현황판 라우트는 GET·HEAD만 받고 쓰기는 405다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(`src/lock.ts` 잠금) (지키는 곳: `src/dashboard/server.ts`, `src/safety/host-guard.ts`, `src/config.ts`, `src/cli/dashboard.ts`, `src/daemon/ipc.ts`) | `test/config.test.ts`, `test/dashboard.test.ts` |
+| I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용한다(설정과 명령줄에서 거른다). 모든 요청의 `Host`를 먼저 보고, 현황판 라우트는 GET·HEAD만 받고 쓰기는 405다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(`src/lock.ts` 잠금) (지키는 곳: `src/dashboard/server.ts`, `src/safety/host-guard.ts`, `src/config-keys.ts`, `src/cli/dashboard.ts`, `src/daemon/ipc.ts`) | `test/config.test.ts`, `test/dashboard.test.ts` |
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이고 두 번 눌러도 한 번만 반영한다 (지키는 곳: `src/safety/approval.ts`, `src/safety/answer-ledger.ts`) | `test/approval-durable.test.ts`. "모두 카드를 거친다"는 쪽은 게이트 없음(리뷰) |
-| I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS`(`src/daemon/reload-fields.ts`) 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다(`src/config-removed-keys.ts`). `config.json` 저장(파일 감시)·SIGHUP·`reload`는 같은 `reloadConfig` 규칙으로 반영한다 (지키는 곳: `src/daemon/reload.ts`(`UnclassifiedField`)) | 컴파일(`bun run check`의 tsc, `UnclassifiedField`), `test/reload.test.ts` |
+| I12 | 새 설정 키는 `LIVE`·`RESTART`·`CLI`(`src/config-keys.ts`) 중 하나에 선언한다. 지운 키는 조용히 무시하지 않는다. `removed`로 적은 키는 거부하고 `ignored`로 적은 키는 경고한다(`REMOVED`). `config.json` 저장(파일 감시)·SIGHUP·`reload`는 같은 `reloadConfig` 규칙으로 반영한다 (지키는 곳: `src/config-keys.ts`, `src/daemon/reload.ts`) | 컴파일(`JabbuConfig`가 선언에서 나온다), `test/reload.test.ts` |
 | I13 | 모듈 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 (지키는 곳: `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts`) | `bun run check`, `bun run knip` |
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep·동기 계산의 벽시계 상한 금지) (지키는 곳: `src/dev/test-sleeps.ts`) | `src/dev/test-sleeps.ts`, `test/test-sleeps.test.ts` |
 | I15 | 같은 플랫폼 메시지 id는 inbound 행 하나다(`recordInbound`). 다시 들어오면 첫 행을 두고, 내용이 다르면 충돌로 적는다 (지키는 곳: `src/store/db.ts`(`recordInbound`)) | `test/mailbox.test.ts`, `test/channel-routing.test.ts` |
@@ -247,7 +247,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 모니터 트리거 | `src/monitors/spec.ts`, `src/monitors/scheduler.ts` | 슬롯 한 번(I20), 동결(I18) | 모델 없이 끝낼 트리거에 턴 끼우기(I27) |
 | 채팅 명령 | `src/core/types.ts`(`COMMAND_TEXT`·`parseCommand`), `src/core/mailbox-commands.ts` | 사용 설명서 명령 표, §8 `chat-commands` | 피어 봇 글을 명령으로 읽기(I8) |
 | CLI 명령 | `src/cli/index.ts` 분기(명령 모듈은 `await import`), 사용법 `src/cli/usage.ts`, 목록·`<명령> --help` `src/cli/help.ts` | 사용 설명서, §8 `cli-commands` | 진입점 머리에서 명령 모듈 미리 읽기(§8 콜드 스타트), `usage.ts`가 명령 모듈 import |
-| 설정 키 | `src/config.ts` 타입 → `src/config-validate.ts` → `src/config-root-keys.ts` → `src/daemon/reload-fields.ts` 분류(I12) → 사용 설명서 설정 표 | §8 `config-root-keys` | 기본값으로 충분한 것을 키로 만들기, 환경변수로 같은 것을 또 열기 |
+| 설정 키 | `src/config-keys.ts` 선언 한 줄(적용 분류 I12) → 사용 설명서 설정 표 | §8 `config-root-keys` | 기본값으로 충분한 것을 키로 만들기, 환경변수로 같은 것을 또 열기 |
 | 건강 게이트 | `src/ops/gates.ts`(`GATE_NAMES`), 문턱 `src/ops/gate-thresholds.ts` | 사용 설명서 게이트 표·README 개수, §8 `health-gates` | 게이트가 턴을 막게 하기(D8) |
 | 스키마 | §4의 스키마 파일, `SCHEMA_VERSION` | I6·I22, §9 | 버전 안 올리기, 한 PR에 스키마 변경 둘 |
 | 프롬프트 조각 | 시스템 쪽 `src/safety/floors-text.ts`, 턴 쪽 `src/core/mailbox.ts` 블록 | §1.3 표, 상한 상수, §8 `prompt-tokens` | 정적 구간에 바뀌는 값 넣기(I25), 상한 없는 조각 |
@@ -311,7 +311,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 27 | 27 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 14 | 14 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 43 | 43 | `ROOT_KEYS`의 원소 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 43 | 43 | `src/config-keys.ts`가 선언한 최상위 키 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 13 | 14 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 20 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 3 | `package.json`의 `dependencies` 수 | `bun run check` |
@@ -342,7 +342,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 - omp 포크·패치(I7). 추론·도구 실행·압축·모델 폴백을 jabbu에 다시 만들지 않는다.
 - 다중 사용자(I8). 루프백 밖 HTTP, 인증 없는 쓰기 웹 UI·데스크톱 앱(I10).
-- Telegram 어댑터, 음성 전사. 지운 Slack 채널을 되살리지 않는다(`src/config-removed-keys.ts`).
+- Telegram 어댑터, 음성 전사. 지운 Slack 채널을 되살리지 않는다(`src/config-keys.ts`).
 - 사용 통계를 밖으로 보내는 텔레메트리. 사람이 손으로 확인해야 하는 수락 기준.
 - 범용 프레임워크·플러그인 API. 확장점(§5)은 이 저장소 안의 코드가 붙는 자리이지 밖의 코드에 약속하는 인터페이스가 아니다.
 - omp·agy 말고 세 번째 에이전트 런타임. Windows 네이티브 데몬(Linux와 WSL2만. Windows는 정적 검사와 스모크만 돈다).

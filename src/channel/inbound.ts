@@ -1,6 +1,6 @@
 // Inbound steps of a chat adapter: addressing, card replies, the core records, thread-link tokens and the peer-bot
 // limits. Platform work (ids, posting, the status message) comes in as callbacks.
-import type { PeerBotConfig } from "../config-peer-bots";
+import type { PeerBotConfig } from "../config";
 import { parseThreadRef, THREAD_LINK_PREFIX, withFiles } from "../core/normalize";
 import { parseCommand } from "../core/types";
 import type { Logger } from "../log";

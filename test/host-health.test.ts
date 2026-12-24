@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
+import type { DispatchHostConfig } from "../src/config";
 import { remoteHostDispatch } from "../src/dispatch/remote-dispatch";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import {

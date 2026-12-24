@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { LaneLandRepoConfig } from "../src/config-validate";
+import type { LaneLandRepoConfig } from "../src/config";
 import type { LanePrLand } from "../src/lane-meta-deps";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
 import { defaultGit } from "../src/lanes/verify";

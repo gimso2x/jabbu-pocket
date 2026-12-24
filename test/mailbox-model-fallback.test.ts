@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PresetConfig } from "../src/config-presets";
+import type { PresetConfig } from "../src/config";
 import { isRefusalFallbackReason } from "../src/core/mailbox-fallback";
 import { healSessionFileFor, sameModelBase } from "../src/core/mailbox-model-hold";
 import { recordPresetFailure } from "../src/core/mailbox-session-guard";

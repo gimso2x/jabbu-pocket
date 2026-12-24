@@ -247,6 +247,9 @@ describe("reload", () => {
 			);
 			expect(nested.changed).toEqual([]);
 			expect(nested.restartRequired).toEqual([]);
+			// `-0` in the file is the same setting as `0`.
+			const zero = planReload({ ...home.config, idleTimeoutMinutes: 0 }, { ...home.config, idleTimeoutMinutes: -0 });
+			expect(zero.restartRequired).toEqual([]);
 		});
 	});
 

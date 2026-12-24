@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { AGY_THINKING_LEVELS } from "../config-agy";
+import { AGY_THINKING_LEVELS } from "../config";
 import { classifyFailure } from "../core/failure-kind";
 import type { AgyAccountEntry } from "./agy-account-pool";
 import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-client";

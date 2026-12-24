@@ -1,28 +1,25 @@
-import type { JabbuConfig } from "../config";
-import type { ConfigWarning } from "../config-validate";
+import { CLI, type ConfigWarning, type JabbuConfig, LIVE, RESTART } from "../config";
+import { asRecord } from "../config-schema";
 import { applyLiveChannelsReload } from "./discord-policy";
-import { CLI_FIELDS, copyConfigField, differs, LIVE_FIELDS, RESTART_FIELDS } from "./reload-fields";
-
-export { CLI_FIELDS, LIVE_FIELDS, RESTART_FIELDS };
 
 /**
  * Config reload without a restart: `jabbu-pocket reload` or SIGHUP re-reads config.json. Policy fields apply live
  * (`channels.discord`'s connection keys too); restart-bound ones are only reported, and an invalid file changes nothing.
  */
 
-/** Compile-time guard: a new config field must land in one of the three lists, or `reload` never reports it;
- * `schemaVersion`, `homeDir`, `configPath` and `warnings` are not settings in the file. */
-type UnclassifiedField = Exclude<
-	keyof JabbuConfig,
-	| (typeof LIVE_FIELDS)[number]
-	| (typeof RESTART_FIELDS)[number]
-	| (typeof CLI_FIELDS)[number]
-	| "schemaVersion"
-	| "homeDir"
-	| "configPath"
-	| "warnings"
->;
-true satisfies [UnclassifiedField] extends [never] ? true : never;
+const fieldsOf = <K extends string>(declared: Record<K, unknown>): K[] => Object.keys(declared) as K[];
+/** The settings by reload class, as `config-keys.ts` declares them. */
+export const LIVE_FIELDS = fieldsOf(LIVE);
+export const RESTART_FIELDS = fieldsOf(RESTART);
+export const CLI_FIELDS = fieldsOf(CLI);
+
+/** Key order in the file is not a change: every object's keys are sorted, so reordering keys inside `dashboard` / `dispatchHosts` / `lanes` reports no phantom change or restart. */
+const sortKeys = (_key: string, value: unknown): unknown => {
+	const record = asRecord(value);
+	return record === undefined ? value : Object.fromEntries(Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1)));
+};
+/** Whether two loaded config values differ, compared as JSON. */
+const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a, sortKeys) !== JSON.stringify(b, sortKeys);
 
 export interface ReloadPlan {
 	/** The config the daemon runs with after the reload: live fields from the new file, everything else unchanged. */
@@ -49,7 +46,7 @@ export function planReload(current: JabbuConfig, fresh: JabbuConfig): ReloadPlan
 		if (!differs(current[field], fresh[field])) continue;
 		changed.push(field);
 		if (fresh[field] === undefined) delete next[field];
-		else copyConfigField(next, fresh, field);
+		else Object.assign(next, { [field]: fresh[field] });
 	}
 	const restartRequired = RESTART_FIELDS.filter((field) => differs(current[field], fresh[field]));
 	changed.push(...applyLiveChannelsReload(next, current, fresh, restartRequired));

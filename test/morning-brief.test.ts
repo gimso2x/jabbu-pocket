@@ -6,9 +6,7 @@ import { join } from "node:path";
 import { collectBrief } from "../src/brief/collect";
 import { BRIEF_EMPTY_LINE, renderBrief } from "../src/brief/render";
 import type { BriefReport } from "../src/brief/types";
-import { type JabbuConfig, loadConfig } from "../src/config";
-import { morningBriefOf, parseBriefSince } from "../src/config-morning-brief";
-import { ConfigError } from "../src/config-validate";
+import { ConfigError, type JabbuConfig, loadConfig, morningBrief, parseBriefSince } from "../src/config";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonMorningBrief } from "../src/daemon/daemon-morning-brief";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
@@ -20,6 +18,10 @@ import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { makeHome } from "./helpers/bot-home";
+
+/** One config block judged by its declared rule, as `loadConfig` does. */
+const morningBriefOf = (path: string, value: unknown): JabbuConfig["morningBrief"] | undefined =>
+	value === undefined ? undefined : morningBrief(value, "morningBrief", { path, home: "/", boot: false, warnings: [] });
 
 describe("morning-brief", () => {
 	const HOUR = 3_600_000;

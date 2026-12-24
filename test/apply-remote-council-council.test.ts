@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { CouncilConfig } from "../src/config-council";
+import type { CouncilConfig } from "../src/config";
 import { type CouncilStage, runCouncil } from "../src/dispatch/council";
 
 const MODELS = ["p/a", "p/b", "p/c"];

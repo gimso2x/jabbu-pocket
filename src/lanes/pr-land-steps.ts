@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LaneLandRepoConfig } from "../config-validate";
+import type { LaneLandRepoConfig } from "../config";
 import type { LanePrLand, PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import { redact } from "../redact";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";

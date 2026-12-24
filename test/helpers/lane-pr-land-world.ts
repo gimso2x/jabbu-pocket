@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect } from "bun:test";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { LaneLandRepoConfig } from "../../src/config-validate";
+import type { LaneLandRepoConfig } from "../../src/config";
 import type { LanePrLand } from "../../src/lane-meta-deps";
 import type { PrTools } from "../../src/lanes/pr";
 import { PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../../src/lanes/pr-land-steps";

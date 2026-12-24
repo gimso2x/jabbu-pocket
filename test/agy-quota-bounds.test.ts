@@ -15,8 +15,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AgyAccountsConfig, agyAccountsOf } from "../src/config-agy";
-import { ConfigError } from "../src/config-validate";
+import { type AgyAccountsConfig, agyAccounts, ConfigError } from "../src/config";
 import { ROTATION_CONTEXT_HEADER, THREAD_QUESTION_LINE, THREAD_ROOT_LINE } from "../src/core/mailbox-thread-context";
 import { openBotStore } from "../src/core/origin";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
@@ -48,6 +47,10 @@ import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { makeHome } from "./helpers/bot-home";
 import { emptyStatus } from "./helpers/status-report";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
+
+/** One config block judged by its declared rule, as `loadConfig` does. */
+const agyAccountsOf = (path: string, value: unknown): AgyAccountsConfig | undefined =>
+	value === undefined ? undefined : agyAccounts(value, "agyAccounts", { path, home: "/", boot: false, warnings: [] });
 
 // Only exports that exist before the fix: the same file runs unchanged against the old and the new code.
 const NOW = 1_000_000;

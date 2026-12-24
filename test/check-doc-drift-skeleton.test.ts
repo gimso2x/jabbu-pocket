@@ -346,18 +346,23 @@ describe("check-doc-drift", () => {
 		const files: Record<string, string> = {
 			"README.md": CLEAN_DOC,
 			"docs/guide.md": GUIDE,
-			"src/config.ts": [
-				'const ROOT_KEYS = new Set(["channels", "costCap", "model"]);',
-				"export interface JabbuConfig {",
-				"\tchannels: { discord?: { ownerUserId: string } };",
-				"\tcostCap?: { turnUsd?: number; dailyUsd?: number };",
-				"\tmodel?: string;",
-				"}",
+			"src/config.ts": "",
+			"src/config-keys.ts": [
+				"const discord = obj({ ownerUserId: snowflake });",
+				"export const LIVE = {",
+				"\tcostCap: obj({ turnUsd: positive(), dailyUsd: positive() }),",
+				"} satisfies Spec;",
+				"export const RESTART = {",
+				"\tchannels: need(obj({ discord: need(discord) })),",
+				"\tmodel: text(),",
+				"} satisfies Spec;",
+				"const REMOVED = {",
+				"\tworkerAgy: removed(TASK_CONFIG_REMOVED),",
+				"} satisfies Spec;",
 			].join("\n"),
 			"src/core/types.ts":
 				'export const COMMAND_TEXT: Record<CommandKind, string> = {\n\tstatus: "/status-jabbu",\n};\n',
 			"src/ops/gates.ts": 'export const GATE_NAMES = [\n\t"backup_age",\n\t"frozen",\n] as const;\n',
-			"src/config-removed-keys.ts": 'export const REMOVED_ROOT_KEYS = ["workerAgy"] as const;\n',
 			"src/cli/index.ts": 'parseArgs({ options: { keep: { type: "string" }, json: { type: "boolean" } } });\n',
 		};
 		for (const [rel, text] of Object.entries(files)) {
@@ -605,12 +610,8 @@ describe("check-doc-drift-values", () => {
 						"| `costCap` | 아니요 | 상한 |",
 						"| `model` | 아니요 | 모델 |",
 					].join("\n"),
-					"src/config-root-keys.ts": 'export const ROOT_KEYS = new Set(["costCap", "model"]);\n',
-					"src/config.ts": [
-						'import { ROOT_KEYS } from "./config-root-keys";',
-						"export interface JabbuConfig { costCap?: { dailyUsd?: number }; model?: string; }",
-						"export { ROOT_KEYS };",
-					].join("\n"),
+					"src/config-keys.ts":
+						"export const LIVE = {\n\tcostCap: obj({ dailyUsd: positive() }),\n\tmodel: text(),\n} satisfies Spec;\n",
 					"src/core/types.ts": "export const COMMAND_TEXT = {};\n",
 					"src/ops/gates.ts": "export const GATE_NAMES = [] as const;\n",
 				};

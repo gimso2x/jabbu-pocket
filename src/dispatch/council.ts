@@ -1,7 +1,7 @@
 // `!council`의 협의 본체: 독립 답변 → 상호 비판(익명) → 종합, 세 단계로 유한하게 끝난다. 모델 호출은 주입(`CouncilCall`).
 
 import { cutCodePointSafe } from "../channel/text";
-import type { CouncilConfig } from "../config-council";
+import type { CouncilConfig } from "../config";
 import { byteLength, redact } from "../redact";
 import { clipWithin, NO_TOOL_PROMPT_MAX_BYTES, shareBudget } from "./council-budget";
 

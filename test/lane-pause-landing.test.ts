@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { LaneLandRepoConfig } from "../src/config-validate";
+import type { LaneLandRepoConfig } from "../src/config";
 import type { PrTools } from "../src/lanes/pr";
 import { ciNeedsOf } from "../src/lanes/pr-land-steps";
 import { OWNER_PAUSE_HELD } from "../src/lanes/status";

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
+import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config";
 import { profileExportLines } from "../core/remote-shell";
 import { SSH_FAILURE, sshCommand } from "../lanes/host";
 import { asFilePrompt } from "../omp/system-prompt-file";

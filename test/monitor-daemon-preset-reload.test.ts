@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PresetConfig } from "../src/config-presets";
+import type { PresetConfig } from "../src/config";
 import { presetCursorKey, resolveOriginPreset } from "../src/core/presets";
 import { childSettingsOf } from "../src/daemon/bot-driver";
 import { Daemon } from "../src/daemon/daemon";

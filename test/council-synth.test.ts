@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CouncilConfig } from "../src/config-council";
+import type { CouncilConfig } from "../src/config";
 import { type CouncilCall, type CouncilContext, type CouncilStage, runCouncil } from "../src/dispatch/council";
 import { NO_TOOL_PROMPT_MAX_BYTES, shareBudget } from "../src/dispatch/council-budget";
 import { runNoToolCall } from "../src/dispatch/council-notool";

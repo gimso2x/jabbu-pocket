@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
-import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import type { DispatchHostConfig } from "../config";
 import {
 	DEFAULT_MAX_WORKERS,
 	DEFAULT_MIN_FREE_DISK_GIB,

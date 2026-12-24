@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join, resolve } from "node:path";
 import { answerFooter } from "../src/channel/answer-footer";
 import type { DeliveryItem } from "../src/channel/types";
-import type { JabbuConfig } from "../src/config";
-import { type PresetConfig, presetsOf } from "../src/config-presets";
+import { type JabbuConfig, type PresetConfig, settingsOf } from "../src/config";
 import type { MailboxHost } from "../src/core/mailbox-types";
 import { splitModel } from "../src/core/model-id";
 import { OriginRouter, openBotStore } from "../src/core/origin";
@@ -44,11 +43,26 @@ describe("presets", () => {
 	const CHANNEL = "discord/ch/300000000000000001";
 	const THREAD = `${CHANNEL}/t/400000000000000001`;
 
-	/** The overlay check of `loadConfig`, which reports an unreadable `--config` file: the tests say none is missing. */
-	const options = (extra: Partial<Parameters<typeof presetsOf>[3]> = {}): Parameters<typeof presetsOf>[3] => ({
-		overlayProblem: () => undefined,
-		...extra,
-	});
+	interface Options {
+		overlayProblem?: () => string | undefined;
+		bootChecks?: boolean;
+		dispatchHosts?: Record<string, object>;
+	}
+	const options = (extra: Options = {}): Options => extra;
+	/** `presets` of a whole config; no overlay file exists here, so boot checks are on only for a test that says one is missing. */
+	const presetsOf = (path: string, home: string, presets: unknown, given: Options): JabbuConfig["presets"] =>
+		settingsOf(
+			{
+				schemaVersion: 1,
+				channels: { discord: { ownerUserId: "1".repeat(18), applicationId: "2".repeat(18), botTokenFile: "t" } },
+				ompExecutable: "/usr/bin/omp",
+				workspaceDir: "workspace",
+				presets,
+				dispatchHosts:
+					given.dispatchHosts && Object.fromEntries(Object.keys(given.dispatchHosts).map((h) => [h, { ssh: h }])),
+			},
+			{ path, home, boot: given.overlayProblem !== undefined && given.bootChecks !== false, warnings: [] },
+		).presets;
 
 	/** A `presets` block as `config.json` may hold it: every field, one host. */
 	const RAW_PRESETS = {

@@ -8,7 +8,7 @@ import {
 	realpathSync,
 	statSync,
 } from "node:fs";
-import type { PresetConfig } from "../config-presets";
+import type { PresetConfig } from "../config";
 import { resolveOriginPreset } from "../core/presets";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";

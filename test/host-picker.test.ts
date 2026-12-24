@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig } from "../src/config";
-import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
+import { type DispatchHostConfig, type DispatchPoolConfig, loadConfig } from "../src/config";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
 import { clearRemotePeerHealthCache } from "../src/dashboard/remote-peer-health";

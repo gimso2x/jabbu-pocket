@@ -2,13 +2,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ConfigError } from "../src/config";
-import { councilOf } from "../src/config-council";
+import { ConfigError, type CouncilConfig, council } from "../src/config";
 import { parseCommand } from "../src/core/types";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { COUNCIL_CONTEXT_FILE, COUNCIL_CONTEXT_INLINE_MAX, createCouncilService } from "../src/daemon/daemon-council";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
-import { LIVE_FIELDS } from "../src/daemon/reload-fields";
+import { LIVE_FIELDS } from "../src/daemon/reload";
 import {
 	answerPrompt,
 	type CouncilCall,
@@ -39,6 +38,10 @@ import { headlessFloorsPrompt } from "../src/safety/prompt";
 import type { LaneRow } from "../src/store/lane-rows";
 import { inlinePromptFile } from "./helpers/prompt-file";
 import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
+
+/** One config block judged by its declared rule, as `loadConfig` does. */
+const councilOf = (path: string, value: unknown): CouncilConfig | undefined =>
+	value === undefined ? undefined : council(value, "council", { path, home: "/", boot: false, warnings: [] });
 
 const MODELS = ["a/one", "b/two", "c/three"];
 

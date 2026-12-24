@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
-import type { PresetConfig } from "../config-presets";
+import type { PresetConfig } from "../config";
 import type { Logger } from "../log";
 import type { OmpEvent, OmpSessionDriver } from "../omp/driver";
 import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";

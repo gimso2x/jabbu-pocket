@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type DispatchHostConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
+import { type DispatchHostConfig, MEMORY_LIMIT } from "../config";
 import { sshCommand } from "../lanes/host";
 import { withWorkerModel } from "../lanes/worker-tier";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";

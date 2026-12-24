@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
+import type { DispatchHostConfig } from "../src/config";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { remoteHostDispatch } from "../src/dispatch/remote-dispatch";
 import { sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";

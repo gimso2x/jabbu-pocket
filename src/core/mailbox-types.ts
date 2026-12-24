@@ -193,7 +193,7 @@ export interface MailboxDeps {
 	recallEnabled?: () => boolean;
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
 	hostTools?: () => boolean;
-	presets?: () => Record<string, import("../config-presets").PresetConfig> | undefined;
+	presets?: () => Record<string, import("../config").PresetConfig> | undefined;
 	/** `!preset` switched or cleared the preset of `originKey`; threads inherit it. Called on the actor chain: it must never await. */
 	onPresetApplied?: (originKey: string) => void;
 	/** Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at 3x (`dailyUsd` is not read here); absent, or a key absent, = that ceiling is off. */
