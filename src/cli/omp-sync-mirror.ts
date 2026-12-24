@@ -20,12 +20,7 @@ import {
 import { dirname, join, resolve, sep } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import { assertSafeSkillPath, SKILL_REVISIONS_DIR } from "../review/skill-io";
-import {
-	createWalkBudget,
-	type SyncContext,
-	type SyncWalkBudget,
-	SyncWalkLimitError,
-} from "./omp-sync-partial";
+import { createWalkBudget, type SyncContext, type SyncWalkBudget, SyncWalkLimitError } from "./omp-sync-partial";
 
 /** Names never copied inside a mirrored tree: actual backup suffixes only (`.bak`, `.bak-1`, ...). Unanchored,
  * this also matched skill names such as `demo.bak` or `my.bakery-notes` and silently dropped whole skills. */
@@ -222,7 +217,8 @@ export function stashDeletedProfileOnly(
  * whether the name exists in `src`, so a caller can preserve profile-only entries.
  */
 export function mirror(src: string, dst: string, rel: string, ctx: SyncContext, keep?: KeepEntry, depth = 0): void {
-	const budget = ctx.budget ?? (ctx.budget = createWalkBudget());
+	if (ctx.budget === undefined) ctx.budget = createWalkBudget();
+	const budget = ctx.budget;
 	if (depth === 0 && ctx.preflightDone !== true) {
 		const pre = budget.withFreshEntries();
 		const skip = (name: string): boolean =>

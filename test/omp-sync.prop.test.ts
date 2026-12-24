@@ -635,6 +635,8 @@ describe("omp sync walk limits", () => {
 			ctx.budget = createWalkBudget({ maxDepth: 2 });
 			expect(() => mirror(srcTree, dstTree, "tree", ctx)).toThrow(SyncWalkLimitError);
 			expect(readFileSync(join(dstTree, "aaa-keep.md"), "utf8")).toBe("keep\n");
+			// skillTreesDiffer short-circuits on a missing directory, so mirror the directory chain first.
+			put(join(dstTree, "d1", "d2", "d3", "deep.md"), "deep\n");
 			expect(() => skillTreesDiffer(srcTree, dstTree, createWalkBudget({ maxDepth: 2 }))).toThrow(SyncWalkLimitError);
 			expect(() => skillTreesDiffer(srcTree, dstTree, createWalkBudget({ maxEntries: 2 }))).toThrow(SyncWalkLimitError);
 		});

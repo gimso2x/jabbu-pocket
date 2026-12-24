@@ -196,7 +196,8 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 			newer = mtimeOf(srcSkill) > mtimeOf(dstSkill);
 			// Mirror on any tree difference -- a changed companion file, not just SKILL.md -- but a differing
 			// but older SKILL.md keeps the whole skill: warn below instead of overwriting.
-			if (skillTreesDiffer(src, dst, ctx.budget) && (init || !differ || newer)) mirrorSkill(src, dst, rel, ctx, differ, init);
+			if (skillTreesDiffer(src, dst, ctx.budget) && (init || !differ || newer))
+				mirrorSkill(src, dst, rel, ctx, differ, init);
 		};
 		if (ctx.dryRun) run();
 		else withSkillLock(dst, run);

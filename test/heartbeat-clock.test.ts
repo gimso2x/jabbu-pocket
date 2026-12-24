@@ -894,7 +894,7 @@ describe("SloRecorder", () => {
 		expect(worst).toBeLessThan(10);
 	});
 
-	test("a corrupt slo.db is quarantined with its sidecars and recreated in the same boot (r43 F1)", () => {
+	test("a corrupt slo.db is quarantined and recreated in the same boot (r43 F1)", () => {
 		writeFileSync(join(home, "slo.db"), "not a database\n".repeat(4));
 		writeFileSync(join(home, "slo.db-wal"), "stale-wal");
 		writeFileSync(join(home, "slo.db-shm"), "stale-shm");
@@ -918,11 +918,45 @@ describe("SloRecorder", () => {
 		expect(warned).toContain("slo_recorder_recovered");
 		expect(warned).not.toContain("slo_recorder_disabled");
 		const quarantined = readdirSync(home).filter((n) => n.startsWith("slo.db.corrupt-"));
+		expect(quarantined.some((n) => !n.endsWith("-wal") && !n.endsWith("-shm") && !n.endsWith("-journal"))).toBe(true);
+		expect(existsSync(join(home, "slo.db"))).toBe(true);
+	});
+
+	test("quarantine moves surviving -wal, -shm and -journal sidecars alongside slo.db", () => {
+		writeFileSync(join(home, "slo.db"), "corrupt-bytes");
+		writeFileSync(join(home, "slo.db-wal"), "stale-wal");
+		writeFileSync(join(home, "slo.db-shm"), "stale-shm");
+		writeFileSync(join(home, "slo.db-journal"), "stale-journal");
+		const warned: string[] = [];
+		const capturing = {
+			debug() {},
+			info() {},
+			warn(event: string) {
+				warned.push(event);
+			},
+			error() {},
+		} as unknown as Logger;
+		let attempts = 0;
+		const recovered = tryCreateSloRecorder(home, NOW, capturing, {}, (h, n, l, lv) => {
+			attempts += 1;
+			if (attempts === 1) {
+				throw Object.assign(new Error("database disk image is malformed"), { code: "SQLITE_CORRUPT" });
+			}
+			return new SloRecorder(h, n, l, lv);
+		});
+		expect(recovered).toBeDefined();
+		try {
+			expect(recovered?.readRows(NOW).some((r) => r.kind === "boot")).toBe(true);
+		} finally {
+			recovered?.close();
+		}
+		expect(attempts).toBe(2);
+		expect(warned).toEqual(["slo_recorder_recovered"]);
+		const quarantined = readdirSync(home).filter((n) => n.startsWith("slo.db.corrupt-"));
 		expect(quarantined).toHaveLength(4);
 		expect(quarantined.some((n) => n.endsWith("-wal"))).toBe(true);
 		expect(quarantined.some((n) => n.endsWith("-shm"))).toBe(true);
 		expect(quarantined.some((n) => n.endsWith("-journal"))).toBe(true);
-		expect(existsSync(join(home, "slo.db"))).toBe(true);
 	});
 
 	test.each([
