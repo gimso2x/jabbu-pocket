@@ -77,6 +77,10 @@ export class FakeGh {
 	/** Every temporary directory a `--body-file` lived in. */
 	readonly bodyDirs: string[] = [];
 	mergeExit: number;
+	/** The head this repository's open pull requests still show: GitHub answering with an older commit right after a push. */
+	shownHead: string | undefined;
+	/** Runs right before `gh pr create` looks for an open pull request of the branch: one can appear after the `pr list`. */
+	onCreate: (() => void) | undefined;
 	readonly tools: PrTools;
 	readonly #options: FakeGhOptions;
 	#runId = 1000;
@@ -125,6 +129,11 @@ export class FakeGh {
 		} catch {
 			return undefined;
 		}
+	}
+
+	/** The head a read of this repository's own open pull request answers. */
+	#shown(pr: FakePr): string {
+		return this.shownHead ?? this.#tip(pr.head) ?? pr.headSha;
 	}
 
 	#flag(argv: string[], name: string): string {
@@ -181,7 +190,7 @@ export class FakeGh {
 					number: pr.number,
 					url: pr.url,
 					// A foreign owner's head lives in their fork, not in the bare repository: its oid is the planted one.
-					headRefOid: pr.owner === undefined ? (this.#tip(pr.head) ?? pr.headSha) : pr.headSha,
+					headRefOid: pr.owner === undefined ? this.#shown(pr) : pr.headSha,
 					headRepositoryOwner: { login: pr.owner ?? this.#options.slug.split("/")[0] },
 					baseRefName: pr.base,
 					isDraft: pr.draft ?? false,
@@ -197,13 +206,20 @@ export class FakeGh {
 		const head = this.#flag(argv, "--head");
 		const headSha = this.#tip(head);
 		if (headSha === undefined) return fail(`fake gh: head branch ${head} is not on the remote`);
+		this.onCreate?.();
+		const base = this.#flag(argv, "--base");
+		const own = this.prs.find(
+			(pr) => pr.owner === undefined && pr.state === "OPEN" && pr.head === head && pr.base === base,
+		);
+		if (own !== undefined)
+			return fail(`a pull request for branch "${head}" into branch "${base}" already exists:\n${own.url}`);
 		const number = this.prs.length + 1;
 		const url = `https://github.com/${this.#options.slug}/pull/${number}`;
 		this.prs.push({
 			number,
 			url,
 			head,
-			base: this.#flag(argv, "--base"),
+			base,
 			title: this.#flag(argv, "--title"),
 			body: call.bodyFile.text,
 			state: "OPEN",
@@ -215,11 +231,10 @@ export class FakeGh {
 	#view(argv: string[]): ProcResult {
 		const pr = this.#find(argv);
 		if (pr === undefined) return fail("fake gh: no such pull request");
-		const live = pr.state === "OPEN" ? this.#tip(pr.head) : undefined;
 		return ok(
 			JSON.stringify({
 				state: pr.state,
-				headRefOid: live ?? pr.headSha,
+				headRefOid: pr.state === "OPEN" ? this.#shown(pr) : pr.headSha,
 				mergeCommit: pr.mergeCommit === undefined ? null : { oid: pr.mergeCommit },
 				title: pr.title,
 				body: pr.body,

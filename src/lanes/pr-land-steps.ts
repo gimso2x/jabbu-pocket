@@ -2,9 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../config";
-import type { LanePrLand, PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
+import type { PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
 import { redact } from "../redact";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
+import type { LandingPr } from "../store/lane-meta";
 import { checkoutOf, type LanderDeps, type LandHooks, overwriteRefusal, statusOf } from "./land";
 import { workLanded } from "./land-outside";
 import type { ProcResult, PrTools } from "./pr";
@@ -36,17 +37,29 @@ export interface PrLandInput {
 	autoStop?: (() => Promise<string[]>) | undefined;
 	/** `auto`/`owner`/`false`; absent falls back to `prLand.mergeApproved` and `config.autoMerge`. */
 	allowMerge?: PrAllowMerge;
-	prLand?: LanePrLand | undefined;
+	prLand?: LandingPr | undefined;
 }
 
 /** `frozen` may be a getter: the merge step asks again after its awaits, so a freeze that came meanwhile still holds it. */
 export const isFrozen = (input: Pick<PrLandInput, "frozen">): boolean =>
 	typeof input.frozen === "function" ? input.frozen() : input.frozen;
 
-/** What a lane sent back for a new commit keeps: the PR and the failure it was sent back for, no step. */
-export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
-	const kept: LanePrLand = { branch: prLand.branch };
-	for (const key of ["number", "url", "slug", "pushedSha", "failedSig", "failedSha", "rerunSha", "bounces"] as const) {
+const REWORK_KEEPS = [
+	"number",
+	"url",
+	"slug",
+	"pushedSha",
+	"oldHeads",
+	"failedSig",
+	"failedSha",
+	"rerunSha",
+	"bounces",
+] as const;
+
+/** What a lane sent back for a new commit keeps: the PR, the heads it may still show and the failure it was sent back for, no step. */
+export function reworkedPrLand(prLand: LandingPr): LandingPr {
+	const kept: LandingPr = { branch: prLand.branch };
+	for (const key of REWORK_KEEPS) {
 		const value = prLand[key];
 		if (value !== undefined) Object.assign(kept, { [key]: value });
 	}
@@ -83,7 +96,7 @@ export interface PrLandDeps {
 	/** Lane PR landings keep a lone root `PROGRESS.md` before the worktree goes (see `LandHooks`). */
 	archiveProgress?: LandHooks["archiveProgress"];
 	now(): number;
-	save(prLand: LanePrLand): void;
+	save(prLand: LandingPr): void;
 	crash?: (point: PrLandCrashPoint) => void;
 }
 
@@ -105,10 +118,12 @@ export interface PrRun {
 	input: PrLandInput;
 	deps: PrLandDeps;
 	remote: string;
-	state: LanePrLand;
+	state: LandingPr;
 }
 
 export const PR_LAND_POLL_MS = 60_000;
+/** How long GitHub may take to show a pushed commit as the PR's head (it takes seconds). */
+const HEAD_WAIT_MS = 180_000;
 const BODY_MAX = 20_000;
 const TITLE_MAX = 200;
 const REASON_MAX = 300;
@@ -128,11 +143,42 @@ export function newRun(input: PrLandInput, deps: PrLandDeps): PrRun {
 }
 
 /** Saves `patch` onto the state; `before` is a crash point between the side effect and this record. */
-export function advance(run: PrRun, patch: Partial<LanePrLand>, before?: PrLandCrashPoint): void {
+export function advance(run: PrRun, patch: Partial<LandingPr>, before?: PrLandCrashPoint): void {
 	if (before !== undefined) run.deps.crash?.(before);
 	run.state = { ...run.state, ...patch };
 	run.deps.save(run.state);
 	if (patch.step !== undefined) run.deps.crash?.(patch.step);
+}
+
+/** Whether the landing has waited `HEAD_WAIT_MS` for the PR to show the pushed commit. */
+export const headWaitOver = ({ state, deps }: PrRun): boolean =>
+	state.headWaitSince !== undefined && deps.now() - state.headWaitSince >= HEAD_WAIT_MS;
+
+/**
+ * GitHub does not show the pushed commit as the PR's head yet (`seen`: the head it shows; undefined: no PR to go on
+ * with): waits for the next poll, and past `HEAD_WAIT_MS` since the first look holds the landing for the owner.
+ */
+export function awaitHead(run: PrRun, seen: string | undefined): PrLandOutcome {
+	const now = run.deps.now();
+	const oldHeads = new Set(run.state.oldHeads);
+	if (seen !== undefined) oldHeads.add(seen);
+	advance(run, {
+		headWaitSince: run.state.headWaitSince ?? now,
+		oldHeads: [...oldHeads],
+		lastPolledAt: now,
+		readFails: 0,
+	});
+	if (!headWaitOver(run)) return { kind: "waiting" };
+	const shown = seen === undefined ? "이어 쓸 열린 PR을 보지 못함" : `PR head ${shortSha(seen)}`;
+	return {
+		kind: "held",
+		reason: `보류: PR이 ${HEAD_WAIT_MS / 60_000}분 안에 올린 커밋을 보여 주지 않음 — 기대한 커밋 ${shortSha(String(run.state.pushedSha))}, ${shown}`,
+	};
+}
+
+/** The PR shows the pushed commit: the wait is over. */
+export function headShown(run: PrRun): void {
+	if (run.state.headWaitSince !== undefined) advance(run, { headWaitSince: undefined });
 }
 
 /** git (network: fetch, push, ls-remote) or gh in the repository; a program that cannot run rejects. */
@@ -166,7 +212,7 @@ export async function rerunOrRework(
 ): Promise<PrLandOutcome> {
 	const { state, deps } = run;
 	const now = deps.now();
-	const waiting = (patch: Partial<LanePrLand>): PrLandOutcome => {
+	const waiting = (patch: Partial<LandingPr>): PrLandOutcome => {
 		deps.save({ ...state, ...patch, lastPolledAt: now, ci: { verdict: "failure", sha: ci.sha }, readFails: 0 });
 		return { kind: "waiting" };
 	};
@@ -356,8 +402,15 @@ export function prTextOf(input: PrLandInput): { title: string; body: string } {
 	return { title: title === "" ? input.branch : title, body };
 }
 
-/** The `gh pr create` call: the body goes through a private temporary file that is removed afterwards. */
-export async function createPr(run: PrRun, slug: string, text: { title: string; body: string }): Promise<string> {
+/**
+ * The `gh pr create` call: the body goes through a private temporary file that is removed afterwards. Returns the URL, or
+ * undefined when GitHub says the branch has its PR already (the list read just before did not show it).
+ */
+export async function createPr(
+	run: PrRun,
+	slug: string,
+	text: { title: string; body: string },
+): Promise<string | undefined> {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-prland-"));
 	try {
 		const file = join(dir, "body.md");
@@ -377,6 +430,7 @@ export async function createPr(run: PrRun, slug: string, text: { title: string; 
 			file,
 		]);
 		const url = /https:\/\/[^\s]+\/pull\/\d+/.exec(result.stdout)?.[0];
+		if (result.code !== 0 && /\balready exists\b/.test(result.stderr)) return undefined;
 		if (result.code !== 0 || url === undefined) throw new Error(`gh pr create 실패: ${failureOf(result)}`);
 		return url;
 	} finally {

@@ -4,10 +4,15 @@ import type { LogFields, Logger } from "../log";
 import type { ApprovalOrigin, ApprovalOutcome } from "../safety/approval";
 import type { LaneClaim } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { codeText } from "./chat-text";
 import { laneDeclared } from "./declared";
 import {
-	classifyLaneCompletion,
+	type classifyLaneCompletion,
+	evidenceExcerpt,
+	type IntegrityEvidence,
+	type IntegrityInput,
 	type IntegrityRefusal,
+	judgeLaneCompletion,
 	type LaneDiffRange,
 	LaneDiffUnavailable,
 	laneDiffUnavailableRefusal,
@@ -33,10 +38,63 @@ export function refusalFingerprint(refusals: readonly IntegrityRefusal[]): strin
 	return createHash("sha256").update(parts.join("\u0001")).digest("hex");
 }
 
-/** The owner approved this very verdict (same commit, same refusals) before: it is not asked about again. */
-export function approvalCovers(lane: LaneRow, sha: string, refusals: readonly IntegrityRefusal[]): boolean {
+/** One integrity judgement: what the card lists, every line behind it, and whether the lane's change was read whole. */
+export interface IntegrityVerdict {
+	refusals: IntegrityRefusal[];
+	evidence: IntegrityEvidence[];
+	/** False when the diff could not be collected, a file was left unread, or the lane has no base to compare with. */
+	complete: boolean;
+}
+
+type IntegrityApproval = NonNullable<LaneRow["meta"]["integrityApproval"]>;
+
+const evidenceKey = (e: IntegrityEvidence): string =>
+	createHash("sha256").update(`${e.category}\u0000${e.file}\u0000${e.text}`).digest("hex");
+
+function countEvidence(evidence: readonly IntegrityEvidence[]): Record<string, number> {
+	const counts: Record<string, number> = {};
+	for (const e of evidence) {
+		const key = evidenceKey(e);
+		counts[key] = (counts[key] ?? 0) + 1;
+	}
+	return counts;
+}
+
+/** The evidence beyond what `approval` counted; undefined when the two verdicts cannot be compared line by line. */
+function evidenceSince(
+	approval: IntegrityApproval,
+	{ evidence, complete }: IntegrityVerdict,
+): IntegrityEvidence[] | undefined {
+	if (!complete || approval.evidence === undefined) return undefined;
+	const left = { ...approval.evidence };
+	return evidence.filter((e) => {
+		const key = evidenceKey(e);
+		const count = left[key] ?? 0;
+		left[key] = count - 1;
+		return count <= 0;
+	});
+}
+
+/**
+ * The owner approved everything this verdict rests on before, on whatever commit: it is not asked about again. Verdicts
+ * that cannot be compared line by line are covered only as the very same one (same commit, same refusals).
+ */
+export function approvalCovers(lane: LaneRow, sha: string, verdict: IntegrityVerdict): boolean {
 	const approval = lane.meta.integrityApproval;
-	return approval !== undefined && approval.sha === sha && approval.fingerprint === refusalFingerprint(refusals);
+	if (approval === undefined) return false;
+	const added = evidenceSince(approval, verdict);
+	if (added !== undefined) return added.length === 0;
+	return approval.sha === sha && approval.fingerprint === refusalFingerprint(verdict.refusals);
+}
+
+/** What the card of a lane with an earlier approval says is new since then; undefined when there is none to compare with. */
+function newEvidenceLine(lane: LaneRow, verdict: IntegrityVerdict): string | undefined {
+	const approval = lane.meta.integrityApproval;
+	const added = approval === undefined ? undefined : evidenceSince(approval, verdict);
+	const first = added?.[0];
+	if (added === undefined || first === undefined) return undefined;
+	const excerpt = first.file === "" ? first.text : evidenceExcerpt(first.file, first.text);
+	return `지난 승인 뒤 새로 생긴 근거 ${added.length}건, 첫 건: ${first.category}: ${codeText(excerpt)}`;
 }
 
 /**
@@ -47,12 +105,24 @@ export function approvalRecord(
 	current: LaneRow | undefined,
 	ownerEvents: number,
 	sha: string,
-	refusals: readonly IntegrityRefusal[],
+	verdict: IntegrityVerdict,
 	at: number,
-): NonNullable<LaneRow["meta"]["integrityApproval"]> | undefined {
+): IntegrityApproval | undefined {
 	if (current?.status !== "done-claimed" || ownerEventCount(current) !== ownerEvents) return undefined;
-	return { sha, fingerprint: refusalFingerprint(refusals), at };
+	return {
+		sha,
+		fingerprint: refusalFingerprint(verdict.refusals),
+		at,
+		...(verdict.complete ? { evidence: countEvidence(verdict.evidence) } : {}),
+	};
 }
+
+/** A refusal that is its own evidence: its excerpt names the file and says all there is. */
+const evidenceOf = ({ category, excerpt }: IntegrityRefusal): IntegrityEvidence => ({
+	category,
+	file: "",
+	text: excerpt,
+});
 
 /** What the integrity check needs of the manager: its seams. */
 export interface IntegrityReaders {
@@ -67,13 +137,17 @@ export interface IntegrityReaders {
  * Collects the lane's diff (from the merge-base with its base branch) and judges the claim text + diff. A diff that
  * cannot be read is a refusal of its own, and so are code files too large to read (the rest is judged).
  */
-export async function integrityRefusalsOf(
+export async function integrityVerdictOf(
 	readers: IntegrityReaders,
 	lane: LaneRow,
 	claim: LaneClaim,
 	sha: string,
-): Promise<IntegrityRefusal[]> {
-	const classify = readers.integrity ?? classifyLaneCompletion;
+): Promise<IntegrityVerdict> {
+	const judge = (input: IntegrityInput): Omit<IntegrityVerdict, "complete"> => {
+		if (readers.integrity === undefined) return judgeLaneCompletion(input);
+		const refusals = readers.integrity(input);
+		return { refusals, evidence: refusals.map(evidenceOf) };
+	};
 	const { baseSha, baseBranch } = lane.meta;
 	const range: LaneDiffRange = { baseSha, baseBranch };
 	let diff = "";
@@ -90,17 +164,27 @@ export async function integrityRefusalsOf(
 		} catch (error) {
 			readers.warn("lane_diff_unavailable", { lane: lane.name, error: String(error) });
 			const unavailable = error instanceof LaneDiffUnavailable ? error : new LaneDiffUnavailable(String(error));
-			return capRefusals([laneDiffUnavailableRefusal(unavailable), ...classify({ summary: claim.summary, diff: "" })]);
+			const judged = judge({ summary: claim.summary, diff: "" });
+			return {
+				refusals: capRefusals([laneDiffUnavailableRefusal(unavailable), ...judged.refusals]),
+				evidence: judged.evidence,
+				complete: false,
+			};
 		}
 	}
-	const refusals = classify({
+	const { refusals, evidence } = judge({
 		summary: claim.summary,
 		diff,
 		declared: await laneDeclared(lane, readers.plansRoot()),
 		oldBlockAt,
 	});
 	const unreadRefusals = unread.length > 0 ? [laneDiffUnreadRefusal(unread)] : [];
-	return capRefusals([...unreadRefusals, ...coordinationRefusals(diff), ...refusals]);
+	const coordination = coordinationRefusals(diff);
+	return {
+		refusals: capRefusals([...unreadRefusals, ...coordination, ...refusals]),
+		evidence: [...coordination.map(evidenceOf), ...evidence],
+		complete: unread.length === 0 && (baseSha !== undefined || baseBranch !== undefined),
+	};
 }
 
 /** The remedies of a refusal list, as the `not_done` event and the steer carry them. */
@@ -132,18 +216,19 @@ export async function askLaneCard(
 
 /**
  * Puts the integrity card to the owner. `unasked` = no approval surface or the request threw (the owner was not asked);
- * only a real `timeout` means the owner did not answer.
+ * only a real `timeout` means the owner did not answer. A lane approved before is told what is new since then.
  */
 export async function askIntegrityCard(
 	deps: Pick<LaneManagerDeps, "requestApproval"> & { log: Logger },
 	lane: LaneRow,
-	refusals: readonly IntegrityRefusal[],
+	verdict: IntegrityVerdict,
 ): Promise<ApprovalOutcome | "unasked"> {
+	const added = newEvidenceLine(lane, verdict);
 	try {
 		return await askLaneCard(
 			deps,
 			lane,
-			`레인 ${lane.name} 완료 무결성 거부 — 승인하면 그대로 닫습니다.\n${refusalCardLines(refusals).join("\n")}`,
+			`레인 ${lane.name} 완료 무결성 거부 — 승인하면 그대로 닫습니다.\n${added === undefined ? "" : `${added}\n`}${refusalCardLines(verdict.refusals).join("\n")}`,
 		);
 	} catch (error) {
 		deps.log.warn("lane_integrity_approval_failed", { lane: lane.name, error: String(error) });

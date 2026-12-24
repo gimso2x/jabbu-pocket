@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { classifyLaneCompletion } from "../src/lanes/integrity";
-import { integrityRefusalsOf } from "../src/lanes/integrity-approval";
+import { integrityVerdictOf } from "../src/lanes/integrity-approval";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { blockStartStates, oldBlockLookup } from "../src/lanes/old-block-lookup";
 import type { LaneRow } from "../src/store/lane-rows";
@@ -185,16 +185,16 @@ describe.skipIf(process.platform === "win32")("integrity-block-comment", () => {
 		return { dir, base, head: commit(true, "reword the doc") };
 	}
 
-	/** The guard refusals the lane path (collectLaneDiff → integrityRefusalsOf) gives for `base..head`. */
+	/** The guard refusals the lane path (collectLaneDiff → integrityVerdictOf) gives for `base..head`. */
 	async function laneGuardRefusals(dir: string, base: string, head: string, collectDiff?: typeof collectLaneDiff) {
 		const lane = { name: "l", cwd: dir, meta: { baseSha: base }, history: [] } as unknown as LaneRow;
 		const readers = { collectDiff, plansRoot: () => undefined, warn: () => {} };
-		const refusals = await integrityRefusalsOf(readers, lane, { summary: "done" } as never, head);
+		const { refusals } = await integrityVerdictOf(readers, lane, { summary: "done" } as never, head);
 		return refusals.filter((r) => r.category === GUARD);
 	}
 
 	describe("AC-3: a JSDoc-only commit in a real repository, through the lane path", () => {
-		test("(ii) lane path: collectLaneDiff → integrityRefusalsOf is clean; an old file over the git output cap stays reported", async () => {
+		test("(ii) lane path: collectLaneDiff → integrityVerdictOf is clean; an old file over the git output cap stays reported", async () => {
 			const small = scenario("p");
 			expect(await laneGuardRefusals(small.dir, small.base, small.head)).toEqual([]);
 			const big = scenario("big");

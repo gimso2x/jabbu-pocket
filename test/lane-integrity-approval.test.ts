@@ -6,7 +6,7 @@ import { createLaneHostOps, type LaneHostOps } from "../src/lanes/host";
 import { classifyLaneCompletion, type IntegrityRefusal, LaneDiffUnavailable } from "../src/lanes/integrity";
 import {
 	type IntegrityReaders,
-	integrityRefusalsOf,
+	integrityVerdictOf,
 	ownerEventCount,
 	refusalFingerprint,
 } from "../src/lanes/integrity-approval";
@@ -249,20 +249,49 @@ describe("lane-integrity-approval", () => {
 			expect(held.asked).toHaveLength(2);
 		});
 
-		test("a close and a reopen both drop the record: the next close of the lane asks again", async () => {
-			const { j, h, lane } = await claimedWith("approved", "approved");
+		test("a close keeps the record (the core may send the lane back), a reopen by the owner drops it", async () => {
+			const { h, lane } = await claimedWith("approved", "approved");
 			const closed = h.store.getLane(lane.name) as LaneRow;
 			expect(closed.status).toBe("closed");
-			expect(closed.meta.integrityApproval).toBeUndefined();
+			expect(closed.meta.integrityApproval?.sha).toBe(closed.meta.sha);
 
-			h.store.patchLane(lane.name, undefined, {
-				integrityApproval: { sha: closed.meta.sha ?? "", fingerprint: refusalFingerprint(j.current.refusals), at: 1 },
-			});
 			h.manager.onOwnerMessage(closed, "!reopen");
 			await h.settle();
 			const reopened = h.store.getLane(lane.name) as LaneRow;
 			expect(reopened.status).toBe("working");
 			expect(reopened.meta.integrityApproval).toBeUndefined();
+		});
+
+		test("the owner's reply to a done claim drops the record: the next claim is asked again", async () => {
+			const answers = cards("approved", "approved");
+			const { h, lane } = await timedOutWith(judge(), answers);
+			const claimed = h.store.getLane(lane.name) as LaneRow;
+			expect(claimed.meta.integrityApproval).toBeDefined();
+			h.manager.onOwnerMessage(claimed, "이 부분은 다시 봐 줘");
+			expect(h.store.getLane(lane.name)?.status).toBe("working");
+			await claimSettled(h, lane);
+			// The other card asks about the check that timed out twice.
+			expect(answers.asked.filter((card) => card.includes("완료 무결성 거부"))).toHaveLength(2);
+		});
+
+		test("a pause of a done claim keeps the record; an owner reply that waited out the pause drops it", async () => {
+			const { h, lane } = await timedOutWith(judge(), cards("approved"));
+			await h.manager.pause(lane.name, "owner-message");
+			await h.manager.resume(lane.name, "owner-message");
+			await h.settle();
+			expect(h.store.getLane(lane.name)?.meta.integrityApproval).toBeDefined();
+
+			await h.manager.pause(lane.name, "owner-message");
+			h.store.recordInbound({
+				originKey: lane.originKey,
+				platformMessageId: `${CHANNEL}:7100000000000000900`,
+				textRef: "이 부분은 다시 봐 줘",
+				threadRef: lane.threadRef,
+			});
+			await h.manager.resume(lane.name, "owner-message");
+			await h.settle();
+			expect(h.store.getLane(lane.name)?.status).toBe("working");
+			expect(h.store.getLane(lane.name)?.meta.integrityApproval).toBeUndefined();
 		});
 	});
 
@@ -339,7 +368,7 @@ describe("lane-integrity-approval", () => {
 		});
 	});
 
-	describe("integrityRefusalsOf over the cap (T-20261125-05 AC-5)", () => {
+	describe("integrityVerdictOf over the cap (T-20261125-05 AC-5)", () => {
 		test("an unreadable base plus 9 TODOs: 8 refusals led by lane_diff_unavailable", async () => {
 			const readers: IntegrityReaders = {
 				collectDiff: () => Promise.reject(new LaneDiffUnavailable("no base")),
@@ -348,7 +377,7 @@ describe("lane-integrity-approval", () => {
 				warn: () => {},
 			};
 			const lane = { name: "l", cwd: "/nowhere", meta: { baseBranch: "main" }, history: [] } as unknown as LaneRow;
-			const out = await integrityRefusalsOf(readers, lane, { summary: "완료" } as never, "abc");
+			const { refusals: out } = await integrityVerdictOf(readers, lane, { summary: "완료" } as never, "abc");
 			expect(out).toHaveLength(8);
 			expect(out[0]?.category).toBe("lane_diff_unavailable");
 		});

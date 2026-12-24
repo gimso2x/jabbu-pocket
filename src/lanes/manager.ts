@@ -33,13 +33,13 @@ import { planLocations } from "./declared";
 import { oneLine, worktreePathOf } from "./docs";
 import { createGateSlot, type GateSlot } from "./gate-slot";
 import { createLaneHostOps, type LaneHostOps } from "./host";
-import type { IntegrityRefusal } from "./integrity";
 import {
 	approvalCovers,
 	approvalRecord,
 	askIntegrityCard,
 	holdUnanswered,
-	integrityRefusalsOf,
+	type IntegrityVerdict,
+	integrityVerdictOf,
 	ownerEventCount,
 	refusalRemedies,
 	unansweredStands,
@@ -814,14 +814,15 @@ export class LaneManager {
 			if (superseded !== undefined) return superseded;
 			if (!result.ok) return this.#heldByFreeze(name, fromTick) ?? (await this.#notDone(lane, result.reasons));
 			// Git proved the commit; the claim's own text and diff still have to read as finished work.
-			const refusals = await this.#integrityRefusals(lane, claim, result.sha);
+			const verdict = await this.#integrityVerdict(lane, claim, result.sha);
 			// Awaited here: the `finally` must not clear `#settling` while the checks or the approval card still run.
-			if (refusals.length === 0) return await this.#closeIfChecksPass(lane, result.sha, fromTick, false);
-			if (approvalCovers(lane, result.sha, refusals)) {
-				log.info("lane_integrity_approval_reused", { lane: name, sha: result.sha });
+			if (verdict.refusals.length === 0) return await this.#closeIfChecksPass(lane, result.sha, fromTick, false);
+			if (approvalCovers(lane, result.sha, verdict)) {
+				const approved = lane.meta.integrityApproval?.sha;
+				log.info("lane_integrity_approval_reused", { lane: name, approved, sha: result.sha });
 				return await this.#closeIfChecksPass(lane, result.sha, fromTick, true);
 			}
-			return await this.#refusedByIntegrity(lane, result.sha, refusals, fromTick);
+			return await this.#refusedByIntegrity(lane, result.sha, verdict, fromTick);
 		} finally {
 			this.#settling.delete(name);
 			if (this.#resettle.delete(name)) {
@@ -833,9 +834,9 @@ export class LaneManager {
 	}
 
 	/** The integrity check's readers: the manager's seams plus the lane repository's commit-email policy. */
-	#integrityRefusals(lane: LaneRow, claim: LaneClaim, sha: string): Promise<IntegrityRefusal[]> {
+	#integrityVerdict(lane: LaneRow, claim: LaneClaim, sha: string): Promise<IntegrityVerdict> {
 		const { log } = this.#deps;
-		return integrityRefusalsOf(
+		return integrityVerdictOf(
 			{ ...this.#deps, plansRoot: () => this.#deps.recordsRepo?.(), warn: (e, f) => log.warn(e, f) },
 			lane,
 			claim,
@@ -847,27 +848,29 @@ export class LaneManager {
 	async #refusedByIntegrity(
 		lane: LaneRow,
 		sha: string,
-		refusals: IntegrityRefusal[],
+		verdict: IntegrityVerdict,
 		fromTick: boolean,
 	): Promise<SettleOutcome> {
 		const { log, store, clock } = this.#deps;
-		const verdict = await askIntegrityCard(this.#deps, lane, refusals);
-		// An approval is kept before the claim is judged superseded or the checks run: the same verdict is not asked again.
+		const { refusals } = verdict;
+		const answer = await askIntegrityCard(this.#deps, lane, verdict);
+		// An approval is kept before the claim is judged superseded or the checks run: what it covers is not asked again.
+		// Any other answer leaves an earlier approval as it is.
 		const approval =
-			verdict === "approved"
-				? approvalRecord(store.getLane(lane.name), ownerEventCount(lane), sha, refusals, clock.now())
+			answer === "approved"
+				? approvalRecord(store.getLane(lane.name), ownerEventCount(lane), sha, verdict, clock.now())
 				: undefined;
 		if (approval !== undefined) store.patchLane(lane.name, undefined, { integrityApproval: approval });
 		// The owner may have paused the lane, answered (back to working) or it claimed again while the card waited (an expired card still holds it).
 		const superseded = this.#claimSuperseded(lane);
-		if (superseded !== undefined && !unansweredStands(verdict, store.getLane(lane.name))) return superseded;
-		if (verdict === "approved") {
+		if (superseded !== undefined && !unansweredStands(answer, store.getLane(lane.name))) return superseded;
+		if (answer === "approved") {
 			log.warn("lane_integrity_overridden", { lane: lane.name, sha, refusals: refusals.length });
 			return this.#closeIfChecksPass(lane, sha, fromTick, true);
 		}
 		log.info("lane_integrity_refused", { lane: lane.name, categories: refusals.map((r) => r.category).join(",") });
 		// An answered card (denied) or one never asked goes back to the worker; an expired one holds the lane (I28), frozen or not.
-		if (verdict === "timeout") {
+		if (answer === "timeout") {
 			await holdUnanswered(this, lane, refusals, (text) => postInThread(this.#deps, lane, text));
 			return { text: "held: integrity card unanswered" };
 		}
@@ -930,7 +933,6 @@ export class LaneManager {
 				sha,
 				milestone: undefined,
 				milestoneEvidence: undefined,
-				integrityApproval: undefined,
 				guard: { ...(lane.meta.guard ?? { runSeq: 1 }), landRunSeq: lane.meta.guard?.runSeq ?? 1 },
 				...(lands ? { land, ...scope } : {}),
 			},
@@ -1174,7 +1176,15 @@ export class LaneManager {
 			// Recorded before any git runs: a restart finds the landing begun and the tick finishes it.
 			this.#patchLand(
 				name,
-				{ state: "pending", requestedBy: by, reason: undefined },
+				{
+					state: "pending",
+					requestedBy: by,
+					reason: undefined,
+					// The owner's request waits for the PR's new head afresh, whatever step the landing is at.
+					...(by === "owner" && land.prLand !== undefined
+						? { prLand: { ...land.prLand, headWaitSince: undefined } }
+						: {}),
+				},
 				{ event: "land_requested", detail: by },
 			);
 			const queued = this.#deps.laneBusy?.(lane.originKey) === true;
@@ -1755,7 +1765,7 @@ export class LaneManager {
 					continue;
 				}
 				if (!frozen) this.#prWatch.tick(lane, now);
-				this.#tickPrLand(lane, now);
+				this.#tickPrLand(lane);
 				await tickOwnerSilence(this.#deps, lane, now, {
 					send: (text) => this.#send(lane.name, "silence", text),
 					post: (text) => postInThread(this.#deps, lane, text),
@@ -1816,6 +1826,7 @@ export class LaneManager {
 		if (this.#landing.has(lane.name) || this.#deps.laneBusy?.(lane.originKey) === true) return;
 		if (this.#reworkHeld.has(lane.name)) return;
 		if (land.requestedBy === "auto" && this.#deps.frozen?.() !== undefined) return;
+		if (land.prLand?.headWaitSince !== undefined && !this.#pollDue(land.prLand)) return;
 		this.#landing.add(lane.name);
 		try {
 			await this.#runLanding(lane.name, true);
@@ -1829,11 +1840,11 @@ export class LaneManager {
 	 * landing goes on from its saved step. A freeze does not stop the reads, only the merge (the run is told) and the
 	 * way back to work (`#reworkHeld`: read again after the unfreeze).
 	 */
-	#tickPrLand(lane: LaneRow, now: number): void {
+	#tickPrLand(lane: LaneRow): void {
 		const land = lane.meta.land;
 		if (lane.status !== "closed" || land?.state !== "pr-open" || this.#landing.has(lane.name)) return;
 		if (this.#reworkHeld.has(lane.name)) return;
-		if (now - (land.prLand?.lastPolledAt ?? 0) < PR_LAND_POLL_MS) return;
+		if (!this.#pollDue(land.prLand)) return;
 		this.#landing.add(lane.name);
 		this.#spawn(lane.name, async () => {
 			try {
@@ -1842,6 +1853,11 @@ export class LaneManager {
 				this.#landing.delete(lane.name);
 			}
 		});
+	}
+
+	/** Whether the landing's PR was last read `PR_LAND_POLL_MS` ago or earlier. */
+	#pollDue(prLand: LaneLand["prLand"]): boolean {
+		return this.#deps.clock.now() - (prLand?.lastPolledAt ?? 0) >= PR_LAND_POLL_MS;
 	}
 
 	#requireLane(originKey: string): LaneRow {

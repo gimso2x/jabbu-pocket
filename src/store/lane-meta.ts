@@ -10,6 +10,14 @@ export interface LaneClaim {
 	claimedAt: number;
 }
 
+/** The landing's PR, with the wait for GitHub to show the pushed commit as the PR's head. */
+export interface LandingPr extends LanePrLand {
+	/** When that wait began (survives a restart); absent = not waiting. */
+	headWaitSince?: number;
+	/** Older heads the PR may still show: commits this landing pushed before, or saw while waiting. */
+	oldHeads?: string[];
+}
+
 export interface LaneLand {
 	state: LaneLandState;
 	/** Landings refused because the base branch had moved ahead (not fast-forward); the second one is `blocked`. */
@@ -32,7 +40,7 @@ export interface LaneLand {
 	errors?: number;
 	/** `lanes.land` mode when the landing began; `pr`: `prLand` is its pull request (state `pr-open` waits for its CI). */
 	mode?: "ff" | "pr";
-	prLand?: LanePrLand;
+	prLand?: LandingPr;
 }
 
 /** Judgements at `head` that ended with timed-out checks only, and when the last one ran. */
@@ -209,8 +217,12 @@ export interface LaneMeta {
 	claim?: LaneClaim;
 	/** The latest `claimedAt` any claim of this lane got (kept after the claim is dropped): the next one is later, so it names one claim. */
 	lastClaimedAt?: number;
-	/** The owner approved this integrity verdict (commit + refusal fingerprint); the same verdict is not asked again. */
-	integrityApproval?: { sha: string; fingerprint: string; at: number };
+	/**
+	 * The integrity verdict the owner approved last. `evidence` counts the lines the card asked about (hash → times); a
+	 * later claim that shows nothing beyond them is not asked again. Without it (a diff that was not read whole, or a
+	 * record of an older release) only the same commit with the same refusals is covered.
+	 */
+	integrityApproval?: { sha: string; fingerprint: string; at: number; evidence?: Record<string, number> };
 	/** Full sha recorded when the claim was verified and the lane closed. */
 	sha?: string;
 	/** What the root / status messages currently show (reconciled on every tick); a borrowed thread has no root. */

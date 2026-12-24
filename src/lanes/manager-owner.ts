@@ -80,7 +80,12 @@ export class OwnerHost {
 				);
 			}
 		} else if (lane.status === "done-claimed")
-			store.transitionLane(lane.name, "working", { event: "owner_reply" }, { claim: undefined });
+			store.transitionLane(
+				lane.name,
+				"working",
+				{ event: "owner_reply" },
+				{ claim: undefined, integrityApproval: undefined },
+			);
 	}
 
 	/**

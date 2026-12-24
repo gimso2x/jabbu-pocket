@@ -347,8 +347,10 @@ describe("discord-lanes", () => {
 			const reason = daemon.store.getLane("f-lane")?.meta.land?.reason ?? "";
 			expect(reason).toContain("README.md");
 
+			daemon.store.patchLane("f-lane", undefined, { integrityApproval: { sha: "", fingerprint: "", at: 1 } });
 			await click(discord, laneFixActionId("f-lane"), card);
 			await discord.waitForPosts((text) => text.includes("ECHO !reopen"));
+			expect(daemon.store.getLane("f-lane")?.meta.integrityApproval).toBeUndefined();
 			expect(marks(discord).map((call) => call.channelId)).toEqual([root.id]);
 			const reopened = daemon.store.getLane("f-lane");
 			expect(reopened?.status).toBe("working");
