@@ -4,6 +4,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { checkChangelog } from "./check-doc-drift-changelog";
 import { checkSkeleton } from "./check-doc-drift-skeleton";
 import { checkValueDrift } from "./check-doc-drift-values";
 
@@ -56,13 +57,14 @@ function parseLines(text: string): Line[] {
 }
 
 function readDocs(root: string): Doc[] {
-	const rels = [...DOC_FILES, ...walk(root, "docs", (p) => p.endsWith(".md"))];
+	const md = (p: string) => p.endsWith(".md");
+	const rels = [...DOC_FILES, ...walk(root, "docs", md), ...walk(root, "changelog.d", md)];
 	return rels
 		.filter((r) => existsSync(join(root, r)))
 		.map((rel) => ({
 			rel,
 			lines: parseLines(readFileSync(join(root, rel), "utf8")),
-			pathsOnly: rel === "CHANGELOG.md",
+			pathsOnly: rel === "CHANGELOG.md" || rel.startsWith("changelog.d/"),
 		}));
 }
 
@@ -380,9 +382,8 @@ const checkGates: Check = (docs, f) => {
 export function checkDocDrift(root: string, usage: string): Finding[] {
 	const docs = readDocs(root);
 	const facts = readFacts(root, usage);
-	return [checkCli, checkConfigKeys, checkPaths, checkGates, checkValueDrift, checkSkeleton].flatMap((check) =>
-		check(docs, facts),
-	);
+	const checks = [checkCli, checkConfigKeys, checkPaths, checkGates, checkValueDrift, checkSkeleton];
+	return [...checks.flatMap((check) => check(docs, facts)), ...checkChangelog(root)];
 }
 
 if (import.meta.main) {
