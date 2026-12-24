@@ -106,7 +106,7 @@ function rewriteModel(line: string, from: string, to: string): string {
 }
 
 /**
- * The `model_change` to append to a session that has none, under the leaf omp resumes: the last entry, or the
+ * The `model_change` to append to a session that has no default one, under the leaf omp resumes: the last entry, or the
  * `activeLeafId` it recorded when it was written off the active branch. omp then restores the last assistant
  * message's model on that branch, which is `from`. `undefined` when there is no entry to hang it on (header only,
  * cleared leaf) or that model already is `fallback`.
@@ -145,9 +145,9 @@ function missingModelChange(lines: readonly string[], fallback: string, now: Dat
  * default model, so the last record whose role is default is rewritten; otherwise the last record is. Every other byte
  * stays as it was: the pristine original is copied to `<backupDir>/<UTC timestamp>.jsonl` first, and the corrected text
  * lands through a temp file (a copy of the original mode) + rename, leaving no new `*.jsonl` in the session dir.
- * A session with no `model_change` at all gets one appended ({@link missingModelChange}), the bytes before it
- * untouched. Returns `undefined` (touching nothing) when the record to change already names `fallback`, or when
- * there is nothing to append under.
+ * A session with no such record (none at all, or a retry hop with no default one: omp then restores the last assistant
+ * message's model) gets one appended ({@link missingModelChange}), the bytes before it untouched. Returns `undefined`
+ * (touching nothing) when the model omp would restore already is `fallback`, or when there is nothing to append under.
  */
 export function healSessionModelFile(
 	file: string,
@@ -166,7 +166,9 @@ export function healSessionModelFile(
 	}
 	let from: string | undefined;
 	let healed: Buffer | string;
-	if (changes.length === 0) {
+	const last = changes.at(-1);
+	const target = last?.role === "fallback" ? changes.findLast((change) => change.role === "default") : last;
+	if (target === undefined) {
 		const missing = missingModelChange(lines, fallback, now);
 		if (missing === undefined) return undefined;
 		from = missing.from;
@@ -174,9 +176,7 @@ export function healSessionModelFile(
 		const separator = original.at(-1) === 0x0a ? "" : "\n";
 		healed = Buffer.concat([original, Buffer.from(`${separator}${missing.line}\n`)]);
 	} else {
-		const target =
-			changes.at(-1)?.role === "fallback" ? changes.findLast((change) => change.role === "default") : changes.at(-1);
-		if (target === undefined || target.model === fallback) return undefined;
+		if (target.model === fallback) return undefined;
 		from = target.model;
 		lines[target.index] = rewriteModel(lines[target.index] ?? "", target.model, fallback);
 		healed = lines.join("\n");

@@ -2,9 +2,9 @@ import type { Logger } from "../log";
 import type { OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 import { CUT_TURN_ENDED_TEXT } from "./mailbox-notices";
-import type { MailboxDeps } from "./mailbox-types";
+import { type MailboxDeps, originalIdOf } from "./mailbox-types";
 import { proveIdle } from "./native-idle";
-import { parseCommand } from "./types";
+import { CONTINUE_ID_PREFIX, parseCommand } from "./types";
 
 /** The raw Discord snowflake inside a plain `<channel>:<snowflake>` id (a resumed `cut-` row by its original id); `undefined` for handoffs, lanes, web ids — and for edited rows, whose `#edit:` time is not a snowflake. */
 function snowflakeOf(platformMessageId: string): bigint | undefined {
@@ -74,21 +74,20 @@ function earlierPendingIds(
 	if (sentAt?.(stopId) === undefined) {
 		return new Set(pendingIds.slice(0, Math.max(pendingIds.indexOf(stopId), 0)));
 	}
-	const sentAfterStop = sentAfterOf(sentAt, stopId, createdAtOf);
-	const retriedLater = retriedAfter(watermark, sentAfterStop);
-	return new Set(pendingIds.filter((id) => id !== stopId && !sentAfterStop(id) && !retriedLater(id)));
+	const askedAfterStop = askedAfterOf(watermark, sentAfterOf(sentAt, stopId, createdAtOf));
+	return new Set(pendingIds.filter((id) => id !== stopId && !askedAfterStop(id)));
 }
 
-/** What a late-read `!stop` acts on: the rows sent after it (spared) and the earlier pending ids it cancels. */
+/** What a late-read `!stop` acts on: the rows asked for after it (spared, a running turn's root too) and the earlier pending ids it cancels. */
 export function stopScopeOf(
 	sentAt: MailboxDeps["sentAt"],
 	pendingIds: readonly string[],
 	stopId: string,
 	createdAtOf?: (platformMessageId: string) => number | undefined,
 	watermark?: CancelWatermark,
-): { sentAfterStop: (platformMessageId: string) => boolean; earlier: Set<string> } {
+): { askedAfterStop: (platformMessageId: string) => boolean; earlier: Set<string> } {
 	return {
-		sentAfterStop: sentAfterOf(sentAt, stopId, createdAtOf),
+		askedAfterStop: askedAfterOf(watermark, sentAfterOf(sentAt, stopId, createdAtOf)),
 		earlier: earlierPendingIds(sentAt, pendingIds, stopId, createdAtOf, watermark),
 	};
 }
@@ -122,12 +121,12 @@ export async function abortForStop(
 	return { stopChild, droppedSteers };
 }
 
-/** `/new`'s answer when the running turn was started by messages sent after it (a `/new` read late, by backfill). */
+/** `/new`'s answer when the running turn was asked for after it (a `/new` read late, by backfill). */
 const STALE_NEW_TEXT = "이 새 대화 요청은 지금 작업보다 먼저 보낸 것이라 지금 작업과 대화는 그대로 둡니다.";
 
 /**
  * What a `/new` read late (backfill) may not touch, judged like `!stop`: `turnLater` when the running turn's root was
- * sent after the `/new`, and `keep` = pending rows sent after it, which move to the new epoch instead of being discarded.
+ * sent or retried after the `/new`, and `keep` = such pending rows, which move to the new epoch instead of being discarded.
  */
 export function lateNewScope(
 	deps: Pick<MailboxDeps, "store" | "originKey" | "sentAt">,
@@ -136,15 +135,15 @@ export function lateNewScope(
 ): { turnLater: boolean; keep: Set<string> } {
 	// Rows with no send time (web, lane steer, slash) fall back to ingest time, like `!stop` — never the `/new`'s own.
 	const createdAtOf = (id: string): number | undefined => deps.store.getInbound(id)?.createdAt;
-	const sentAfterNew = sentAfterOf(deps.sentAt, row.platformMessageId, createdAtOf);
+	const askedAfterNew = askedAfterOf(
+		readCancelWatermark(deps.store, deps.originKey),
+		sentAfterOf(deps.sentAt, row.platformMessageId, createdAtOf),
+	);
 	const pending = deps.store.listInbound({ originKey: deps.originKey, state: "pending" });
-	const retriedLater = retriedAfter(readCancelWatermark(deps.store, deps.originKey), sentAfterNew);
 	return {
-		turnLater: turnRootId !== undefined && sentAfterNew(turnRootId),
+		turnLater: turnRootId !== undefined && askedAfterNew(turnRootId),
 		keep: new Set(
-			pending
-				.map((p) => p.platformMessageId)
-				.filter((id) => id !== row.platformMessageId && (sentAfterNew(id) || retriedLater(id))),
+			pending.map((p) => p.platformMessageId).filter((id) => id !== row.platformMessageId && askedAfterNew(id)),
 		),
 	};
 }
@@ -174,6 +173,7 @@ export function newEpochKeeping(deps: MailboxDeps, sessionDir: string, opRef: st
 
 /** One row the watermark does not cancel although it was sent before it. */
 interface CancelExemption {
+	/** The row's original id: the exemption covers its `cut-` resume row too, whichever of the two it was given to. */
 	id: string;
 	/** The `!queue retry` that asked for the row again; absent: the `!stop` itself spared a row the freeze held. */
 	retryId?: string;
@@ -223,7 +223,8 @@ function exemptionsOf(stored: unknown): CancelExemption[] {
 		if (typeof entry !== "object" || entry === null) return [];
 		const { id, retryId } = entry as Record<string, unknown>;
 		if (typeof id !== "string" || id === "") return [];
-		return [{ id, ...(typeof retryId === "string" ? { retryId } : {}) }];
+		// A record written before exemptions were kept by the original id may name the `cut-` row itself.
+		return [{ id: originalIdOf(id), ...(typeof retryId === "string" ? { retryId } : {}) }];
 	});
 }
 
@@ -237,7 +238,16 @@ function retriedAfter(
 			.filter(({ retryId }) => retryId !== undefined && sentAfterCancel(retryId))
 			.map(({ id }) => id),
 	);
-	return (id) => ids.has(id);
+	return (id) => ids.has(originalIdOf(id));
+}
+
+/** Whether a row was sent, or asked for again, after the cancel command `sentAfterCancel` compares with. */
+function askedAfterOf(
+	watermark: CancelWatermark | undefined,
+	sentAfterCancel: (platformMessageId: string) => boolean,
+): (platformMessageId: string) => boolean {
+	const retriedLater = retriedAfter(watermark, sentAfterCancel);
+	return (id) => sentAfterCancel(id) || retriedLater(id);
 }
 
 const LIVE_STATES: ReadonlySet<string> = new Set(["pending", "sending", "uncertain", "dispatched"]);
@@ -250,10 +260,13 @@ export function exemptRetried(
 	current: CancelWatermark | undefined,
 ): CancelWatermark {
 	const { store, originKey } = deps;
+	const original = originalIdOf(id);
+	const live = (rowId: string): boolean => LIVE_STATES.has(store.getInbound(rowId)?.state ?? "");
 	const others = (current?.exempt ?? []).filter(
-		(entry) => entry.id !== id && LIVE_STATES.has(store.getInbound(entry.id)?.state ?? ""),
+		(entry) => entry.id !== original && (live(entry.id) || live(`${CONTINUE_ID_PREFIX}${entry.id}`)),
 	);
-	const next = { id: current?.id ?? "", opRef: current?.opRef ?? "", exempt: [...others, { id, retryId }] };
+	const exempt = [...others, { id: original, retryId }];
+	const next = { id: current?.id ?? "", opRef: current?.opRef ?? "", exempt };
 	store.setCursor(cancelWatermarkKey(originKey), JSON.stringify(next));
 	return next;
 }
@@ -277,7 +290,7 @@ export function recordCancelWatermark(
 	const retriedLater = retriedAfter(prev, sentAfterCancel);
 	const exempt = [
 		...(prev?.exempt ?? []).filter(({ id }) => retriedLater(id)),
-		...spared.filter((id) => !retriedLater(id)).map((id) => ({ id })),
+		...spared.filter((id) => !retriedLater(id)).map((id) => ({ id: originalIdOf(id) })),
 	];
 	const next: CancelWatermark = { id: cancelId, opRef, ...(exempt.length === 0 ? {} : { exempt }) };
 	deps.store.setCursor(cancelWatermarkKey(deps.originKey), JSON.stringify(next));
@@ -296,7 +309,7 @@ export function isCancelledByWatermark(
 ): boolean {
 	if (watermark === undefined || platformMessageId === watermark.id) return false;
 	if (!hasPlatformSendTime(sentAt, watermark.id) || !hasPlatformSendTime(sentAt, platformMessageId)) return false;
-	const original = platformMessageId.replace(/^cut-/, "");
+	const original = originalIdOf(platformMessageId);
 	if (watermark.exempt?.some(({ id }) => id === original)) return false;
 	return !sentAfterOf(sentAt, watermark.id)(platformMessageId);
 }
