@@ -610,6 +610,7 @@ export class LaneManager {
 						baseBranch,
 						acceptance,
 						externalPr,
+						land: (await this.#deps.landMode?.(repo))?.config,
 						workflow,
 						sameRepoLanes: await openLanesOfRepo(store.listLanes(), lane.name, repo, this.#matcher),
 					}) + planLocations(input.brief, this.#deps.recordsRepo?.()),

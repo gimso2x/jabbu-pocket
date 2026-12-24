@@ -10,6 +10,7 @@
 bun install
 bun test                          # 0 fail이어야 합니다(실제 omp E2E는 기본으로 건너뜁니다)
 bun run test                      # 전체 단위 테스트(scripts/heavy-run으로 호스트당 한 번에 하나, 작업자는 코어 수의 절반·3~8개)
+bun run test:related              # 바꾼 코드에 닿는 테스트만(--base <기준>, 기본 origin/main)
 bun run check                     # 린트·타입·구조 검사와 문서 정합성 검사
 bun run knip                      # 쓰이지 않는 export 검사
 bun run test:omp-mock             # 진짜 omp와 가짜 모델로 RPC E2E(토큰 비용 없음)
@@ -50,7 +51,8 @@ bun scripts/hotspot-review.ts --top 10         # 반복 수정이 많은 디렉�
 
 - 코드를 고치면 먼저 [설계 코어](docs/architecture.md)를 읽습니다. 불변식(§3)·보호 구역(§4)을 건드리는 PR은 거기 적힌 검사를 같이 돌리고, 명령·설정 키·도구·게이트 개수를 바꾸면 §8 예산 숫자도 같이 고칩니다.
 - PR 하나에는 한 가지 일만 담고, 머지 전에 최신 `main`을 합쳐 CI를 다시 돌립니다([동시 PR 규칙](docs/architecture.md#6-여러-pr이-동시에-들어올-때)).
-- `bun test`, `bun run check`, `bun run knip`이 모두 통과해야 합니다.
+- `bun run check`, `bun run knip`, `bun run test:related`가 모두 통과해야 합니다. 전체 테스트는 PR의 CI가 판정합니다.
+- `test:related`는 `merge-base(<기준>, HEAD)`부터 지금 작업 트리까지 바뀐 파일(커밋 안 한 것·새 파일·지운 파일 포함)에 닿는 테스트를 고릅니다. 직접 import, `test/helpers`를 거친 import(닿는 테스트가 20개 이하인 helper), 직접 import하는 테스트가 없는 소스의 한 층 위 import, 파일 이름을 문자열로 담은 테스트, 바뀐 파일이 든 저장소 폴더를 훑는 테스트입니다. `package.json`·`bun.lock`·`bunfig.toml`·`tsconfig.json`·`test/preload.ts`·`scripts/heavy-run`·`.github/**`가 바뀌거나 기준을 못 찾으면 전체를 돌립니다.
 - 동작을 바꾸면 그 동작을 확인하는 테스트를 같은 PR에 넣습니다(문구만 바꾼 변경은 불필요).
 - 리뷰 지적을 고치는 PR(제목 `(rNN Fk)`)은 본문에 `Gate: test|property|lint|tla`(쉼표로 여러 개)와 `Class: <종류 id>`를 적고 그 게이트에 맞는 변경을 같이 넣습니다. 같은 종류(`src/dev/finding-classes.json`)가 3회째면 test만으로는 부족하고 property 또는 lint가 필요합니다(CI `finding-gate`).
 - 설정 키·명령·출력 형식이 바뀌면 [사용 설명서](docs/guide.md) 문서 지도에서 그 주제 문서를 같이 고칩니다.
