@@ -31,8 +31,8 @@ describe("inject --followup-id only closes its own wait row", () => {
 		};
 		transport = new WaitingDiscordTransport();
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "[waiting] 작업" });
-		transport.setChannel({ id: OTHER_THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "[done] 다른 작업" });
+		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "⏳ 작업" });
+		transport.setChannel({ id: OTHER_THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "✅ 다른 작업" });
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
 			config: home.config,

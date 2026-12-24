@@ -406,7 +406,7 @@ export class DiscordChannel implements ChannelPort {
 		return info.ownerId === botUserId ? buildActivity(info) : undefined;
 	}
 
-	/** The lane's state word in front of the thread name (`[working] …`): the port keeps the rest of the name. */
+	/** The lane's state mark in front of the thread name (`🔄 …`): the port keeps the rest of the name. */
 	readonly setThreadStatus = threadStatusOf(this);
 
 	/** Starts a thread from `ref`'s message (already-started threads succeed idempotently). */

@@ -3,7 +3,7 @@ import { FollowupTimerLedger } from "./followup-timers";
 
 /**
  * Armed background follow-ups: one row per detached job whose end will inject a `[자동 후속]` turn into a thread.
- * A thread with an open row (`closed_at IS NULL`) shows `[waiting]` instead of `[done]` when its turn ends.
+ * A thread with an open row (`closed_at IS NULL`) shows `⏳` instead of `✅` when its turn ends.
  */
 export const FOLLOWUPS_DDL = `CREATE TABLE IF NOT EXISTS followups (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -43,7 +43,7 @@ export interface CouncilServiceDeps {
 	saveReport: (stamp: string, report: string) => string | undefined;
 	/** 레인 스레드의 읽기 전용 변경 스냅샷: 있으면 협의가 그 코드 근거를 읽는다. 없거나 실패하면 일반 협의로 진행한다. */
 	context?: (input: { originKey: string; threadRef: string }) => Promise<CouncilContext | undefined>;
-	/** 협의가 시작(`true`)·끝(`false`)났다: 그동안 스레드 제목이 `[done]`이 되지 않게 하는 자리. */
+	/** 협의가 시작(`true`)·끝(`false`)났다: 그동안 스레드 제목이 `✅`가 되지 않게 하는 자리. */
 	onRunning?: (input: { originKey: string; threadRef: string }, running: boolean) => void;
 	now: () => number;
 	log: Pick<Logger, "info" | "warn">;

@@ -134,7 +134,7 @@ describe("promise watch under freeze", () => {
 	async function boot(): Promise<void> {
 		transport = new HookTransport();
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "[done] 작업" });
+		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "✅ 작업" });
 		const sessions = new FakeSessionStore();
 		daemon = testDaemon({
 			config: home.config,

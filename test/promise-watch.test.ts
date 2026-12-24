@@ -53,7 +53,7 @@ describe("promise watch", () => {
 	function newTransport(): FlakyTransport {
 		const made = new FlakyTransport();
 		made.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-		made.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "[done] 작업" });
+		made.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "✅ 작업" });
 		return made;
 	}
 

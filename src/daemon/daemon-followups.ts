@@ -103,7 +103,7 @@ export function closeTimersOnPeerReply(ctx: DaemonContext, threadRef: string): v
 
 /**
  * `inject --followup-id`: the owner message is in the ledger, so the row it answers closes (a turn opened now may arm
- * again). A turn that already finished before the close left `[waiting]`; settling moves only that word on.
+ * again). A turn that already finished before the close left `⏳`; settling moves only that mark on.
  */
 export async function closeFollowupOnIngest(ctx: DaemonContext, id: number | undefined): Promise<void> {
 	if (id === undefined) return;
