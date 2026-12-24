@@ -4,13 +4,13 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { monitorOrigin } from "../src/core/origin-prefixes";
-import type { InboundRecord } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import { type MonitorEventRow, specOfRow } from "../src/monitors/ledger";
 import type { MonitorSchedulerDeps } from "../src/monitors/scheduler";
 import type { MonitorSpec, MonitorTrigger } from "../src/monitors/spec";
 import { redact } from "../src/redact";
+import type { InboundRow } from "../src/store/db-rows";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
@@ -47,7 +47,7 @@ const lineCount = (path: string): number => (existsSync(path) ? readFileSync(pat
 
 describe("monitor events: retries, disable, drain", () => {
 	let rig: MonitorRig;
-	let routed: InboundRecord[];
+	let routed: InboundRow[];
 
 	beforeEach(() => {
 		rig = makeMonitorRig("jabbu-monitor-events-");
@@ -79,26 +79,23 @@ describe("monitor events: retries, disable, drain", () => {
 
 	/** A router that records the prompt in the ledger and leaves the turn running (`dispatched`) or unsent (`pending`). */
 	const ledgerRouter = (state: "dispatched" | "pending"): MonitorSchedulerDeps["router"] => ({
-		route: async (record) => {
-			routed.push(record);
-			rig.store.ensureOrigin(record.originKey, "sessions/e1");
-			rig.store.recordInbound({
-				originKey: record.originKey,
-				platformMessageId: record.platformMessageId,
-				textRef: record.text,
-				...(record.threadRef === undefined ? {} : { threadRef: record.threadRef }),
-			});
-			if (state === "dispatched")
-				rig.store.markDispatched(record.platformMessageId, { opRef: record.platformMessageId, entryCursor: null });
-		},
+		mailbox: (originKey) => ({
+			resumePending: async () => {
+				for (const row of rig.store.listInbound({ originKey, state: "pending" })) {
+					routed.push(row);
+					if (state === "dispatched")
+						rig.store.markDispatched(row.platformMessageId, { opRef: row.platformMessageId, entryCursor: null });
+				}
+			},
+		}),
 		newEpochIfIdle: async () => false,
 	});
-	const answer = (record: InboundRecord | undefined, text: string) => {
+	const answer = (record: InboundRow | undefined, text: string) => {
 		if (record === undefined) throw new Error("no routed turn");
 		rig.store.recordAnswer({
 			originKey: record.originKey,
 			opRef: record.platformMessageId,
-			threadRef: record.threadRef ?? "",
+			threadRef: record.threadRef,
 			parts: [text],
 		});
 	};
@@ -170,10 +167,12 @@ describe("monitor events: retries, disable, drain", () => {
 			let calls = 0;
 			rig.makeScheduler({
 				router: {
-					route: async () => {
-						calls += 1;
-						throw new Error("boom");
-					},
+					mailbox: () => ({
+						resumePending: async () => {
+							calls += 1;
+							throw new Error("boom");
+						},
+					}),
 					newEpochIfIdle: async () => false,
 				},
 			});

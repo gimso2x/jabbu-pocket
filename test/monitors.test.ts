@@ -20,7 +20,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { OriginRouter, sessionDirFor } from "../src/core/origin";
 import { monitorOrigin } from "../src/core/origin-prefixes";
-import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import {
 	describeMonitorTrigger,
@@ -101,7 +100,7 @@ describe("monitors", () => {
 	const restartedOn = (on: Store) =>
 		newScheduler({
 			store: on,
-			router: { route: async () => {}, newEpochIfIdle: async () => false },
+			router: { mailbox: () => ({ resumePending: async () => {} }), newEpochIfIdle: async () => false },
 			log: createLogger({ sink: () => {}, clock, redact }),
 		});
 	/** Runs one statement straight on the database file, behind the store's back. */
@@ -384,7 +383,10 @@ describe("monitors", () => {
 			// The shared scheduler would route through the real router; this one throws the monitor's current error.
 			let currentError = "driver refused alpha";
 			const failing = newScheduler({
-				router: { route: () => Promise.reject(new Error(currentError)), newEpochIfIdle: async () => false },
+				router: {
+					mailbox: () => ({ resumePending: () => Promise.reject(new Error(currentError)) }),
+					newEpochIfIdle: async () => false,
+				},
 			});
 			failing.start();
 			const monitor = cronMonitor("0 0 1 1 *", { name: "flaky" });
@@ -410,9 +412,11 @@ describe("monitors", () => {
 			const prompts: string[] = [];
 			const stale = newScheduler({
 				router: {
-					route: async (record) => {
-						prompts.push(record.text);
-					},
+					mailbox: (originKey) => ({
+						resumePending: async () => {
+							prompts.push(...store.listInbound({ originKey, state: "pending" }).map((row) => row.textRef));
+						},
+					}),
 					newEpochIfIdle: async () => {
 						throw new Error("child will not stop");
 					},
@@ -1068,13 +1072,15 @@ describe("monitors", () => {
 	describe("monitors: verbatim delivery", () => {
 		/** A scheduler over the shared store whose router only records what it was handed (and never finishes when `hang`). */
 		const withRouter = (hang = false) => {
-			const routed: InboundRecord[] = [];
+			const routed: string[] = [];
 			const verbatimScheduler = newScheduler({
 				router: {
-					route(record) {
-						routed.push(record);
-						return hang ? new Promise<void>(() => undefined) : Promise.resolve();
-					},
+					mailbox: (originKey) => ({
+						resumePending() {
+							routed.push(originKey);
+							return hang ? new Promise<void>(() => undefined) : Promise.resolve();
+						},
+					}),
 					newEpochIfIdle: async () => false,
 				},
 			});
@@ -1165,7 +1171,7 @@ describe("monitors", () => {
 			const monitor = scriptMonitor("plain", [script], { instruction: "judge the disk" });
 			expect(monitor.deliver).toBe("turn");
 			await nextMinute(verbatim);
-			expect(routed.map((record) => record.originKey)).toEqual([monitorOrigin(monitor.id)]);
+			expect(routed).toEqual([monitorOrigin(monitor.id)]);
 			expect(stages()).toEqual(["dispatched"]);
 			expect(store.listDeliveries()).toHaveLength(0);
 		});
@@ -2991,9 +2997,11 @@ describe("monitors-boundaries", () => {
 		store.setOwnerHome(OWNER_HOME);
 		rig.makeScheduler({
 			router: {
-				route: async (record) => {
-					routed.push(record.platformMessageId);
-				},
+				mailbox: (originKey) => ({
+					resumePending: async () => {
+						routed.push(originKey);
+					},
+				}),
 				newEpochIfIdle: async () => false,
 			},
 		});

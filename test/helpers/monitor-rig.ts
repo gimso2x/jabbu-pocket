@@ -42,7 +42,7 @@ export function makeMonitorRig(prefix: string, startAt = Date.UTC(2026, 5, 1, 0,
 	const makeScheduler = (extra: Partial<MonitorSchedulerDeps> = {}, start = true): MonitorScheduler => {
 		current = new MonitorScheduler({
 			store,
-			router: { route: async () => {}, newEpochIfIdle: async () => false },
+			router: { mailbox: () => ({ resumePending: async () => {} }), newEpochIfIdle: async () => false },
 			clock,
 			log,
 			scriptsRoot: join(dir, "scripts"),

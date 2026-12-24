@@ -169,6 +169,11 @@ let jr:
 
 const normalizeKey = (key: string): string => key.toLowerCase().replace(/[^a-z0-9]/g, "");
 const ID_KEYS = new Set(["id", "key", "uuid"]);
+const countNames = (names: readonly string[]): Map<string, number> => {
+	const counts = new Map<string, number>();
+	for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+	return counts;
+};
 
 /**
  * A keyed table row as cells in header order; undefined when some column's key cannot be told. A key equal to the header
@@ -176,22 +181,20 @@ const ID_KEYS = new Set(["id", "key", "uuid"]);
  * but only where that rule can tell the columns apart: it reads ASCII letters and digits alone, so every Hangul key looks
  * the same to it. One column and one key left over belong together.
  */
-function rowCells(headers: readonly string[], row: Record<string, unknown>): unknown[] | undefined {
-	if (new Set(headers).size !== headers.length) return undefined;
+function rowCells(
+	headers: readonly string[],
+	names: readonly string[],
+	columns: ReadonlyMap<string, number>,
+	row: Record<string, unknown>,
+): unknown[] | undefined {
 	const exact = new Set(headers.filter((header) => Object.hasOwn(row, header)));
-	const count = (names: readonly string[]): Map<string, number> => {
-		const counts = new Map<string, number>();
-		for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
-		return counts;
-	};
-	const columns = count(headers.map(normalizeKey));
 	const others = Object.keys(row).filter((key) => !exact.has(key));
-	const alike = count(others.map(normalizeKey));
+	const alike = countNames(others.map(normalizeKey));
 	const byName = new Map(others.map((key) => [normalizeKey(key), key]));
 	const taken = new Set<string>();
-	const keys = headers.map((header) => {
+	const keys = headers.map((header, i) => {
 		if (exact.has(header)) return header;
-		const name = normalizeKey(header);
+		const name = names[i] ?? "";
 		const key = name !== "" && columns.get(name) === 1 && alike.get(name) === 1 ? byName.get(name) : undefined;
 		if (key !== undefined) taken.add(key);
 		return key;
@@ -226,15 +229,39 @@ export function holdTableHeaders(spec: Record<string, unknown>): void {
 			element.props.headers = { held: element.props.headers };
 }
 
-/** A Table's resolved props with the headers unwrapped and keyed rows as cell arrays; one issue per row without a clear order. */
-function tableProps(props: unknown, ctx: Zod.RefinementCtx): unknown {
-	if (!isRecord(props) || !isRecord(props.headers)) return props;
-	const headers = props.headers.held;
+type TableLimits = { tableRows: number; tableColumns: number };
+
+/** Why a table is too large to build, told from its counts alone, worded as json-render words its own limits. */
+function sizeIssues(headers: unknown, rows: unknown, limits: TableLimits): string[] {
+	const issues: string[] = [];
+	const body: unknown[] = Array.isArray(rows) ? rows : [];
+	if (body.length + 1 > limits.tableRows) issues.push(`at most ${limits.tableRows} rows including the header`);
+	const tooWide = (cells: unknown): boolean => Array.isArray(cells) && cells.length > limits.tableColumns;
+	if (tooWide(headers) || body.some(tooWide)) issues.push(`at most ${limits.tableColumns} columns`);
+	return issues;
+}
+
+/**
+ * A Table's resolved props with the headers unwrapped and keyed rows as cell arrays; one issue per row without a clear
+ * order. An oversized table is refused first: keyed rows grow to one cell per header each.
+ */
+function tableProps(props: unknown, ctx: Zod.RefinementCtx, limits: TableLimits): unknown {
+	if (!isRecord(props)) return props;
+	const headers = isRecord(props.headers) ? props.headers.held : props.headers;
+	const oversize = sizeIssues(headers, props.rows, limits);
+	if (oversize.length > 0) {
+		for (const message of oversize) ctx.addIssue({ code: "custom", message });
+		return props;
+	}
+	if (!isRecord(props.headers)) return props;
 	if (!Array.isArray(headers) || !headers.every((h) => typeof h === "string") || !Array.isArray(props.rows))
 		return { ...props, headers };
+	const names = headers.map(normalizeKey);
+	const columns = countNames(names);
+	const repeated = new Set(headers).size !== headers.length;
 	const rows = props.rows.map((row, i) => {
 		if (!isRecord(row) || Array.isArray(row)) return row;
-		const cells = rowCells(headers, row);
+		const cells = repeated ? undefined : rowCells(headers, names, columns, row);
 		if (cells === undefined)
 			ctx.addIssue({
 				code: "custom",
@@ -246,12 +273,12 @@ function tableProps(props: unknown, ctx: Zod.RefinementCtx): unknown {
 	return { ...props, headers, rows };
 }
 
-export function loadJsonRender() {
+export function loadJsonRender(limits: TableLimits) {
 	if (jr) return jr;
 	const mod = require("@json-render/chat") as typeof JsonRenderChat;
 	const { z } = require("zod") as typeof Zod;
 	const { Actions: _a, Button: _b, Table, ...rest } = mod.standardComponentDefinitions;
-	const table = { ...Table, props: z.preprocess(tableProps, Table.props) };
+	const table = { ...Table, props: z.preprocess((props, ctx) => tableProps(props, ctx, limits), Table.props) };
 	const components = { ...rest, Table: table };
 	jr = { mod, components };
 	return jr;
