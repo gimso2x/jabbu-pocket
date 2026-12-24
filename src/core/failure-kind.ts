@@ -17,6 +17,7 @@ export type FailureKind =
 	| "model_rejected"
 	| "tool_history_rejected"
 	| "provider_refusal"
+	| "schema_enforcement_failed"
 	| "transient"
 	| "omp_silent_exit"
 	| "stuck_loop"
@@ -44,7 +45,7 @@ export function formatResetHint(resetAt: string): string {
 	return `${hhmm ?? resetAt} 이후`;
 }
 
-/** Classifies a turn failure reason into one of the eleven failure kinds. */
+/** Classifies a turn failure reason into one of the twelve failure kinds. */
 export function classifyFailure(reason: string): FailureClassification {
 	if (reason.startsWith(STUCK_LOOP_PREFIX)) return { kind: "stuck_loop" };
 	if (p.PROMPT_FINGERPRINT_REJECTED.test(reason)) return { kind: "unknown" };
@@ -71,6 +72,7 @@ export function classifyFailure(reason: string): FailureClassification {
 	if (p.MODEL_REJECTED.test(reason)) return { kind: "model_rejected" };
 	if (p.TOOL_HISTORY_REJECTED.test(reason)) return { kind: "tool_history_rejected" };
 	if (p.PROVIDER_REFUSAL.test(reason)) return { kind: "provider_refusal" };
+	if (p.SCHEMA_ENFORCEMENT_FAILED.test(reason)) return { kind: "schema_enforcement_failed" };
 	if (
 		TRANSIENT.test(reason) ||
 		p.SERVER_UNAVAILABLE.test(reason) ||
