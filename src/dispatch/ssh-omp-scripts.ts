@@ -112,16 +112,24 @@ const KEPT_START_PROMPT = "0000-start-kept.txt";
 /**
  * What tells one instruction from every other on the host: `SAVED`, its text before it is queued, and `SENT`, its
  * record, a dangling symlink (created with its content in one step, and only if there is none) that says `sent`. The
- * order is save, record, queue by renaming `SAVED`. So the instruction was queued exactly when the record is there and
- * the saved file is not, at whatever step the script stops. `lookLines` reads it that way.
+ * order is save (whole, or the script ends there), record, queue by renaming `SAVED`. So the instruction was queued
+ * exactly when the record is there and the saved file is not, at whatever step the script stops. `lookLines` reads it
+ * that way.
  */
 const instructionPaths = (id: string): string[] => [`SENT="$DIR/${id}.sent"`, `SAVED="$DIR/pending/${id}.tmp"`];
 
-/** The first half of a send, reading the instruction from stdin; `queueLine` is the second. Needs `forgetUnsentLine` on exit. */
-export function recordLines(id: string): string {
+/**
+ * The first half of a send, reading the instruction `text` from stdin; `queueLine` is the second. Needs
+ * `forgetUnsentLine` on exit. An ssh client killed halfway does not stop this script: `cat` sees an ordinary end of
+ * input after a part of the text, so only the length, which travels in the script itself, tells that it is a part.
+ */
+export function recordLines(id: string, text: string): string {
+	const bytes = Buffer.byteLength(text, "utf8");
 	return [
 		...instructionPaths(id),
 		`cat > "$DIR/pending/${id}.tmp"`,
+		'GOT=$(wc -c < "$SAVED" | tr -d " ")',
+		`[ "$GOT" = ${bytes} ] || { echo "지시가 ${bytes}바이트 중 \${GOT}바이트만 닿아 보내지 않았습니다" >&2; exit 1; }`,
 		'WHY=$(ln -s sent "$SENT" 2>&1) || { echo "지시 기록을 남기지 못해 보내지 않았습니다: $WHY" >&2; exit 1; }',
 	].join("\n");
 }

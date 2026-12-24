@@ -78,9 +78,9 @@ let home: string;
 let fake: string;
 let hosts = 0;
 let host: string;
-/** How the next instruction-carrying ssh call is lost. */
-let lose: { at: Step; how: "kill" | "pause" } | undefined;
-/** The remote shell of a paused call. */
+/** How the next instruction-carrying ssh call is lost. `cut`: the remote shell gets only that many bytes of it, then goes on. */
+let lose: { at: Step; how: "kill" | "pause" } | { cut: number } | undefined;
+/** The remote shell of a paused or cut call. */
 let late: Promise<RunProcessResult> | undefined;
 
 beforeEach(() => {
@@ -117,8 +117,16 @@ const run: ProcessRunner = async (cmd, opts) => {
 		return { code: 0, stdout: `OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${home}\nPROFILE skip\n`, timedOut: false };
 	const real = () => realProcessRunner(["bash", "-c", script], { ...opts, cwd: home, env: env() });
 	if (opts.stdin === undefined || lose === undefined) return real();
-	const { at, how } = lose;
+	const lost = lose;
 	lose = undefined;
+	if ("cut" in lost) {
+		// By `head`, in bytes: a cut may fall inside a letter.
+		const cmd = ["bash", "-c", 'head -c "$1" | bash -c "$2"', "bash", String(lost.cut), script];
+		late = realProcessRunner(cmd, { ...opts, cwd: home, env: env() });
+		await late;
+		return DROPPED;
+	}
+	const { at, how } = lost;
 	if (at !== "ran") writeFileSync(join(fake, `at-${at}`), how);
 	if (how === "kill") {
 		await real();
@@ -237,6 +245,45 @@ describe.each(KINDS)("a %s that timed out while its remote shell is still runnin
 		await obey(await send(), "one");
 		await resume();
 		expect(executed()).toEqual([...before, "one"]);
+	});
+});
+
+/** A client killed while it sends: the remote shell lives on, reads the end of its input early and carries on. */
+describe.each(KINDS)("a %s cut short on its way", (kind) => {
+	const before = kind === "followup" ? ["zero"] : [];
+	const task = "delete A. but never 나";
+
+	test.each<[string, number]>([
+		["before its first byte", 0],
+		["half way", "delete A.".length],
+		["inside a Korean letter", Buffer.byteLength(task) - 1],
+	])("%s: never run, said not to have arrived, and the resend runs whole and once", async (_where, cut) => {
+		if (kind === "followup") expect(await send("zero")).toContain("시작했습니다");
+		lose = { cut };
+		expect(await send(task)).toContain("닿았는지 확인하지 못했습니다");
+		expect(executed()).toEqual(before);
+		const remote = await late;
+		expect(remote?.code).not.toBe(0);
+		expect(remote?.stderr).toContain(`${Buffer.byteLength(task)}바이트 중 ${cut}바이트만`);
+		// Nothing of it is left behind: a start leaves no worker, a follow-up nothing queued.
+		if (kind === "start") expect(existsSync(workerDir())).toBe(false);
+		else expect(readdirSync(join(workerDir(), "pending"))).toEqual([]);
+		const looked = await send();
+		expect(looked).toMatch(NOT_ARRIVED);
+		await obey(looked, task);
+		expect(executed()).toEqual([...before, task]);
+	});
+
+	test.each<[string, string]>([
+		["Korean and an emoji", "한글 지시 😀"],
+		["several lines", "첫 줄\n\n  둘째 줄"],
+		["newlines at the end", "끝 줄바꿈\n\n"],
+		["a long line", "가".repeat(5_000)],
+	])("whole, with %s: accepted and run", async (_what, whole) => {
+		if (kind === "followup") await send("zero");
+		expect(await send(whole)).toMatch(/시작했습니다|후속 지시를/);
+		// The runner has always dropped the newlines at the end.
+		expect(executed()).toEqual([...before, ...whole.trimEnd().split("\n")]);
 	});
 });
 
