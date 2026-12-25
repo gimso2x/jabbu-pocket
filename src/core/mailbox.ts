@@ -1879,6 +1879,12 @@ export class OriginMailbox {
 		// A `!status` answered in the thread of the running turn is a side post: it must not finish that turn's status.
 		const side = command.kind === "status" && this.#turn?.threadRef === threadRef ? STATUS_SIDE_SUFFIX : "";
 		const opRef = `${command.kind}:${row.platformMessageId}${side}`;
+		// Here, not at receipt: a command a restart drain held runs in the next process. A row already taken closes nothing.
+		if (
+			(command.kind === "new" || command.kind === "stop") &&
+			store.getInbound(row.platformMessageId)?.state === "pending"
+		)
+			this.#deps.onConversationReset?.({ threadRef, receivedAt: row.createdAt });
 		if (command.kind === "new") return this.#newEpoch(row, opRef, threadRef);
 		if (command.kind === "stop") return this.#stopTurn(row, opRef);
 		// The claim, before anything else: unlike a fresh read, the conditional write itself says whether the row is ours.
