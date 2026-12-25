@@ -29,7 +29,7 @@ export interface BotDriverFactoryDeps {
 	onPersonaError: (error: unknown, path: string) => void;
 	clock: MailboxClock;
 	log: Logger;
-	agyModel?: string;
+	/** The model a child starts on, of omp or agy: the boot config's, with the origin's preset laid over it per child. */
 	ompModel: { provider?: string; model?: string };
 	/** The preset in force for an origin (`config.presets` plus the ledger cursor); absent = the config exactly as it is. */
 	presetFor?: (originKey: string) => ResolvedPreset | undefined;

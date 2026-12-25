@@ -24,23 +24,24 @@ function startSettings(store: Store, config: JabbuConfig, originKey: string): St
 
 /**
  * Whether a running child started on `was` has to be replaced to run on `now`. A model or thinking change is left to
- * the turn-start sync, except where that sync cannot bring it: a monitor, a pinned model, or a value that is gone.
+ * the turn-start sync, except where that sync cannot bring it: a monitor, a pinned model, an agy model, or a value that
+ * is gone.
  */
 function needsNewChild(
 	store: Store,
-	presets: JabbuConfig["presets"],
+	config: JabbuConfig,
 	originKey: string,
 	was: StartSettings,
 	now: StartSettings,
 ): boolean {
 	if (was.ompProfile !== now.ompProfile || was.ompConfigOverlay !== now.ompConfigOverlay) return true;
 	const { pinnedModel, pinnedThinking } = expectedOriginSettings(
-		{ store, originKey, presets: () => presets },
+		{ store, originKey, presets: () => config.presets },
 		store.getOrigin(originKey),
 	);
 	const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
 	if (was.model !== now.model && pinnedModel === null) {
-		if (monitor || now.model === undefined || now.model.startsWith("agy/")) return true;
+		if (monitor || config.agent === "agy" || now.model === undefined || now.model.startsWith("agy/")) return true;
 	}
 	if (was.thinking === now.thinking || pinnedThinking !== null) return false;
 	return monitor || pinnedModel !== null || now.thinking === undefined;
@@ -77,7 +78,7 @@ export class PresetReload {
 				continue;
 			}
 			const now = startSettings(store, options.config, originKey);
-			if (needsNewChild(store, options.config.presets, originKey, was, now)) this.#stop(originKey);
+			if (needsNewChild(store, options.config, originKey, was, now)) this.#stop(originKey);
 		}
 	}
 

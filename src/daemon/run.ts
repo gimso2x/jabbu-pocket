@@ -238,7 +238,6 @@ export async function runDaemon(
 		onPersonaError: (error: unknown, path: string) => log.warn("persona_unreadable", { path, error: String(error) }),
 		clock,
 		log,
-		agyModel: model.provider === undefined || model.provider === "agy" ? model.model : undefined,
 		ompModel: model,
 		agyPool,
 		cwdFor: (origin) => daemon.cwdFor(origin),
