@@ -1,0 +1,1 @@
+- GitHub 원격 URL 파서(`githubRepoOfUrl`)를 URL·scp 정규화 기반으로 보강해 포트·중복 슬래시·`git://`·`ssh.github.com`·대문자 `.GIT` 변형이 `resolvePushTarget`의 upstream 직접 push 차단과 포크 검사를 우회하지 않도록 고치고, 릴리스 알림(`releasePageUrl`)도 같은 파서를 쓰도록 단일화했습니다.
