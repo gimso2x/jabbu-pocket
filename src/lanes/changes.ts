@@ -1,6 +1,7 @@
 import { redact } from "../redact";
 import type { LaneChanges } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { forkPoint, originTip } from "./integrity";
 import { type GitResult, type GitRunner, gitRunner } from "./verify";
 
 /**
@@ -26,17 +27,19 @@ const reasonOf = (what: string, detail: string): string =>
 
 class ChangesGitError extends Error {}
 
-/** Runs `git <args>`; a non-zero exit or a git that could not run is a `ChangesGitError` naming `what`. */
-async function run(git: GitRunner, what: string, args: string[]): Promise<string> {
+/** `call`'s output; a non-zero exit or a git that could not run is a `ChangesGitError` naming `what`. */
+async function answered(what: string, call: () => Promise<GitResult>): Promise<string> {
 	let result: GitResult;
 	try {
-		result = await git(args);
+		result = await call();
 	} catch (error) {
 		throw new ChangesGitError(reasonOf(what, error instanceof Error ? error.message : String(error)));
 	}
 	if (result.code !== 0) throw new ChangesGitError(reasonOf(what, result.stderr || `exit ${result.code}`));
 	return result.stdout;
 }
+
+const run = (git: GitRunner, what: string, args: string[]): Promise<string> => answered(what, () => git(args));
 
 const messageOf = (error: unknown): string =>
 	error instanceof ChangesGitError ? error.message : reasonOf("git", String(error));
@@ -45,7 +48,7 @@ const messageOf = (error: unknown): string =>
 const nulRecords = (stdout: string): string[] => stdout.split("\0").filter((record) => record !== "");
 
 async function mergeBase(git: GitRunner, repo: string, baseBranch: string, tip: string): Promise<string> {
-	const mb = (await run(git, "merge-base 실패", ["-C", repo, "merge-base", `refs/heads/${baseBranch}`, tip])).trim();
+	const mb = (await answered("merge-base 실패", () => forkPoint(git, repo, baseBranch, tip))).trim();
 	if (mb === "") throw new ChangesGitError("merge-base 없음");
 	return mb;
 }
@@ -68,11 +71,7 @@ async function namesChanged(git: GitRunner, repo: string, what: string, range: s
 	return nulRecords(stdout);
 }
 
-/**
- * The files `tip` changed since its merge-base with `baseBranch`. One call: `<base>...<tip>` diffs from the merge-base
- * `git merge-base <base> <tip>` prints (the first of several). When it fails, the merge-base and the diff are asked
- * apart, so the failure is reported as it always was.
- */
+/** The files `tip` changed since it forked from `baseBranch` (`forkPoint`). */
 async function namesSinceBase(
 	git: GitRunner,
 	repo: string,
@@ -80,10 +79,18 @@ async function namesSinceBase(
 	baseBranch: string,
 	tip: string,
 ): Promise<string[]> {
-	const atOnce = await namesChanged(git, repo, what, `refs/heads/${baseBranch}...${tip}`).catch(() => undefined);
-	if (atOnce !== undefined) return atOnce;
 	const mb = await mergeBase(git, repo, baseBranch, tip);
 	return namesChanged(git, repo, what, `${mb}..${tip}`);
+}
+
+/** The files the base, local or `origin`, changed in commits `sha` does not hold. */
+async function namesBaseMoved(git: GitRunner, repo: string, baseBranch: string, sha: string): Promise<string[]> {
+	const what = "base 변경 조회 실패";
+	const local = await namesChanged(git, repo, what, `${sha}...refs/heads/${baseBranch}`);
+	const origin = await originTip(git, repo, baseBranch);
+	if (origin.code === 1) return local;
+	const tip = (await answered(what, async () => origin)).trim();
+	return [...local, ...(await namesChanged(git, repo, what, `${sha}...${tip}`))];
 }
 
 /**
@@ -158,7 +165,7 @@ export async function computeLaneChanges(
 
 	let baseDrift: string[] = [];
 	try {
-		baseDrift = shared(await namesChanged(git, at, "base 변경 조회 실패", `${mb}..refs/heads/${baseBranch}`))
+		baseDrift = shared(await namesBaseMoved(git, at, baseBranch, sha))
 			.slice(0, DRIFT_MAX)
 			.map((path) => redact(path));
 	} catch (error) {

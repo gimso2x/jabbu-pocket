@@ -3,7 +3,7 @@ import { namedAsDeleted } from "./declared";
 import { guardCode } from "./guard-code";
 import { type CodeState, codeStateAfter, skippedTest, stubThrow } from "./line-scan";
 import { capRefusals } from "./refusal-cap";
-import { batchedOr, failureLine, type GitRunner, revParseBatch } from "./verify";
+import { batchedOr, failureLine, type GitResult, type GitRunner, revParseBatch } from "./verify";
 
 /** One reason a lane's "done" claim is not accepted as evidence of finished work. */
 export interface IntegrityRefusal {
@@ -449,9 +449,43 @@ export function laneDiffUnreadRefusal(unread: readonly string[]): IntegrityRefus
 	);
 }
 
+/** `origin/<baseBranch>`'s commit as git answers: exit 1 when there is no such tracking ref. */
+export const originTip = (git: GitRunner, repo: string, baseBranch: string): Promise<GitResult> =>
+	git(["-C", repo, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${baseBranch}^{commit}`]);
+
+/**
+ * The merge-base of `tip` with the base tips `local` and `origin` (when tracked), whichever is further along. Lanes land
+ * by PR, so the local base lags; where neither merge-base contains the other (the lane holds unpushed local commits and
+ * merged `origin`) it is `origin`'s, what a pull request into it carries — `git merge-base <tip> <local> <origin>`
+ * would pick either. A git failure is answered as git gave it.
+ */
+async function forkPointOfTips(
+	git: GitRunner,
+	repo: string,
+	tip: string,
+	local: string,
+	origin: string | undefined,
+): Promise<GitResult> {
+	const near = await git(["-C", repo, "merge-base", local, tip]);
+	if (origin === undefined || near.code !== 0) return near;
+	const far = await git(["-C", repo, "merge-base", origin, tip]);
+	if (far.code !== 0 || far.stdout.trim() === near.stdout.trim()) return far;
+	const older = await git(["-C", repo, "merge-base", "--is-ancestor", far.stdout.trim(), near.stdout.trim()]);
+	if (older.code === 0) return near;
+	return older.code === 1 ? far : older;
+}
+
+/** Where `tip` forked from `baseBranch`, local or `origin` (`forkPointOfTips`): what a lane's changes are read from. */
+export async function forkPoint(git: GitRunner, repo: string, baseBranch: string, tip: string): Promise<GitResult> {
+	const origin = await originTip(git, repo, baseBranch);
+	if (origin.code !== 0 && origin.code !== 1) return origin;
+	const originSha = origin.code === 0 ? origin.stdout.trim() : undefined;
+	return forkPointOfTips(git, repo, tip, `refs/heads/${baseBranch}`, originSha);
+}
+
 /**
  * The work tree root and where the lane's own commits start (`<from>` of `from..sha`): the merge-base of `sha` and the
- * base tip — local and `origin` — so a rebase onto a moved base is not answered for; a newer `baseSha` still in history
+ * base tip — local or `origin`, see `forkPointOfTips` — so a rebase onto a moved base is not answered for; a newer `baseSha` still in history
  * wins. `from` is `undefined` only when the lane records no base at all. A repository, a base tip or a merge-base that
  * cannot be read throws `LaneDiffUnavailable`.
  */
@@ -485,8 +519,8 @@ export async function laneRange(
 			batch !== undefined && !batch.ids.has(originRef)
 				? { code: 1, stdout: "", stderr: "" }
 				: await batchedOr(batch, originRef, git, ["-C", root, "rev-parse", "--verify", "--quiet", originRef]);
-		const tips = origin.code === 0 ? [tipSha, origin.stdout.trim()] : [tipSha];
-		const base = await git(["-C", root, "merge-base", sha, ...tips]);
+		const originSha = origin.code === 0 ? origin.stdout.trim() : undefined;
+		const base = await forkPointOfTips(git, root, sha, tipSha, originSha);
 		const mergeBase = base.stdout.trim();
 		// No common history with the claim commit: the range cannot be read, like any other unreadable range.
 		if (base.code !== 0 || mergeBase === "")
