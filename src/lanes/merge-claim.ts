@@ -62,6 +62,58 @@ async function mergeCleanFromBase(git: GitRunner, repo: string, ref: string, sha
 	return tree === (await run(["rev-parse", `${sha}^{tree}`])).stdout.trim();
 }
 
+/** One commit's author and author time (a rebase, an amend and a cherry-pick keep both; the committer's change). */
+const AUTHORED = "--format=%H%x00%an%x00%ae%x00%at";
+
+/**
+ * Whether the branch tip carries the lane's work of its claim `sha`: each commit of the claim that is neither under
+ * `tip` nor in `ref` has its own counterpart among the commits the tip has instead — one with an equal patch, or
+ * else one with the same author and author time (a rebase or an amend that changed the patch). A counterpart counts
+ * once, so a dropped commit is not covered by a sibling made in the same second. The claim's merge commits must be
+ * accounted for in `ref` (`mergesAccounted`). Throws when git fails.
+ */
+export async function claimPairedInTip(
+	git: GitRunner,
+	input: { repo: string; ref: string; sha: string; tip: string; start: string },
+): Promise<boolean> {
+	const { repo, ref, sha, tip, start } = input;
+	const run = runIn(git, repo);
+	const lines = async (args: string[]) => (await run(args)).stdout.split("\n").filter((line) => line !== "");
+	/** The commits of `of` that are not under `excluded`, by sha, with their author and author time. */
+	const authored = async (of: string, ...excluded: string[]): Promise<Map<string, string>> => {
+		const log = await lines(["log", "--no-merges", AUTHORED, of, ...[...excluded, start].map((c) => `^${c}`)]);
+		return new Map(log.map((line) => [line.slice(0, line.indexOf("\0")), line.slice(line.indexOf("\0") + 1)]));
+	};
+	const owed = await authored(sha, tip, ref);
+	const offered = await authored(tip, sha);
+	if (owed.size > offered.size) return false;
+	/** Gives each commit still owed an unused counterpart with the same key. */
+	const pair = (owedKeys: ReadonlyMap<string, string>, offeredKeys: ReadonlyMap<string, string>): void => {
+		for (const [commit, key] of owedKeys) {
+			const match = [...offeredKeys].find(([other, otherKey]) => offered.has(other) && otherKey === key)?.[0];
+			if (match === undefined) continue;
+			owed.delete(commit);
+			offered.delete(match);
+		}
+	};
+	if (owed.size > 0) {
+		/** The commits of `of` whose patch the other side has too (`git cherry`), by sha, with that patch. */
+		const patches = async (of: string, other: string, among: ReadonlyMap<string, string>) => {
+			const equal = (await lines(["cherry", other, of, start])).filter((line) => line.startsWith("- "));
+			const found = new Map<string, string>();
+			for (const commit of equal.map((line) => line.slice(2)).filter((c) => among.has(c))) {
+				const shown = await run(["show", "--format=", "--binary", "--no-ext-diff", "--no-textconv", commit]);
+				// Where the change sits is not part of it, as in a patch id.
+				found.set(commit, shown.stdout.replace(/^index .*\n/gm, "").replace(/^@@ .*$/gm, "@@"));
+			}
+			return found;
+		};
+		pair(await patches(sha, tip, owed), await patches(tip, sha, offered));
+		pair(new Map(owed), new Map(offered));
+	}
+	return owed.size === 0 && (await mergesAccounted(git, repo, ref, sha, start));
+}
+
 /**
  * Whether every merge commit in `ref..c` is accounted for in `ref`: an ancestor of it, a clean merge of the
  * base branch (`mergeCleanFromBase`), or its own work there by an equal patch (`mergeClaimPatched`). A merge
