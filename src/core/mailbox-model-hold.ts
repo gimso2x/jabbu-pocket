@@ -64,6 +64,15 @@ function oneLine(text: string | undefined): string {
 	return flat === "" ? "알 수 없음" : flat.length > REASON_MAX ? `${cutCodePointSafe(flat, REASON_MAX)}…` : flat;
 }
 
+/** The pinned model a heal found gone and the one standing in for it (`pinned|replacement`). */
+function goneModelCursorKey(originKey: string): string {
+	return `model_gone:${originKey}`;
+}
+
+/** The `provider/id` omp's restore failure names; omp writes it right after the words that say the model is gone. */
+const FAILED_MODEL =
+	/(?:could not restore model|model not found|unknown model|no such model):?\s+["']?([^\s"',]+\/[^\s"',]+)/i;
+
 function holdNoticeText(expected: string, active: string): string {
 	return redact(
 		`⏸ 이 대화에 고정한 모델은 ${expected}인데 omp는 ${active}(으)로 돌고 있습니다. 대화를 멈췄고 글은 대기열에 있습니다. ` +
@@ -220,6 +229,7 @@ export class ModelHold {
 		this.#held = undefined;
 		const { model: want, pinnedModel } = expectedOriginSettings(this.#deps, store.getOrigin(originKey));
 		this.#chosen = want;
+		if (this.#standingIn(pinnedModel)) return false;
 		if (want === undefined || want.startsWith("agy/")) {
 			this.#expected = undefined;
 			return false;
@@ -243,6 +253,28 @@ export class ModelHold {
 		this.#noticeOnce(threadRef, want, active, hold);
 		if (hold) this.#held = { expected: want, active };
 		return hold;
+	}
+
+	/**
+	 * Whether the child runs the stand-in of a pinned model a session heal found gone (the heal told the thread): the
+	 * pin stays in the ledger and holds nothing. The record ends once the pin changes or the child runs it again.
+	 */
+	#standingIn(pinned: string | null): boolean {
+		const { store, originKey } = this.#deps;
+		const key = goneModelCursorKey(originKey);
+		const record = store.getCursor(key);
+		const active = this.#active;
+		if (record === undefined || active === undefined) return false;
+		const [gone, standIn = ""] = record.split("|");
+		if (pinned === null || pinned !== gone || sameModelBase(pinned, active)) {
+			store.deleteCursor(key);
+			return false;
+		}
+		const unpinned = expectedOriginSettings(this.#deps, store.getOrigin(originKey)).unpinnedModel;
+		if (!sameModelBase(standIn, active) && (unpinned === undefined || !sameModelBase(unpinned, active))) return false;
+		this.#expected = undefined;
+		this.#unnotice();
+		return true;
 	}
 
 	#noticeOnce(threadRef: string, expected: string, active: string, hold: boolean): void {
@@ -284,22 +316,33 @@ export class ModelHold {
 }
 
 /**
- * Rewrites a removed session model to the fallback after backing up the original session file; tells `threadRef`.
+ * Rewrites a removed session model to a live one after backing up the original session file; tells `threadRef`. The
+ * candidates are `preferred` (a `!model provider/id`, told by the command's answer instead), the pinned model, then the preset or config model; the model
+ * `failure` names is never one. A `failure` naming another model than the file's leaves the file alone.
  * `sessionFile`: the file to repair when it is not the origin's own session (`!resume`).
  */
 export async function healSessionFileFor(
 	deps: HoldDeps & Pick<MailboxDeps, "sessionBackupsRoot" | "checkSessionLease">,
 	threadRef?: string,
 	sessionFile?: string,
+	{ failure, preferred }: { failure?: string; preferred?: string } = {},
 ): Promise<HealedSessionModel | undefined> {
 	const { store, log, originKey, sessionBackupsRoot } = deps;
 	if (sessionBackupsRoot === undefined) return undefined;
 	const origin = store.getOrigin(originKey);
 	if (origin === undefined) return undefined;
-	const chosen = expectedOriginSettings(deps, origin).model;
-	if (chosen === undefined) return undefined;
-	// The session record names a model alone: a preset's `:thinking` suffix would leave it unrestorable again.
-	const fallback = parseFallbackSelector(chosen)?.model ?? chosen;
+	const { pinnedModel, unpinnedModel } = expectedOriginSettings(deps, origin);
+	const dead = failure?.match(FAILED_MODEL)?.[1]?.replace(/[.;:)]+$/, "");
+	const gone = store.getCursor(goneModelCursorKey(originKey))?.split("|")[0];
+	const pinGone =
+		pinnedModel !== null && (pinnedModel === gone || (dead !== undefined && sameModelBase(pinnedModel, dead)));
+	// A pin an earlier heal found gone comes last. The session record names a model alone: a preset's `:thinking`
+	// suffix would leave it unrestorable again.
+	const usual = pinGone ? [unpinnedModel, pinnedModel] : [pinnedModel, unpinnedModel];
+	const candidates = [preferred, ...usual].flatMap((model) =>
+		model == null ? [] : [parseFallbackSelector(model)?.model ?? model],
+	);
+	if (candidates.length === 0) return undefined;
 	const file = sessionFile ?? origin.sessionFile ?? newestSessionFile(origin.sessionDir);
 	if (file === undefined) return undefined;
 	if (deps.checkSessionLease !== undefined && file.endsWith(".jsonl")) {
@@ -320,13 +363,24 @@ export async function healSessionFileFor(
 		}
 	}
 	try {
-		const healed = healSessionModelFile(file, fallback, join(sessionBackupsRoot, originDirName(originKey)));
+		const healed = healSessionModelFile(
+			file,
+			(from) => {
+				if (dead !== undefined && from !== undefined && !sameModelBase(dead, from)) return undefined;
+				return candidates.find((model) => dead === undefined || !sameModelBase(model, dead));
+			},
+			join(sessionBackupsRoot, originDirName(originKey)),
+		);
 		if (healed !== undefined) {
 			const { from, to } = healed;
 			log.warn("model_file_healed", { origin: originKey, ...(from === undefined ? {} : { from }), to, file });
-			if (threadRef !== undefined) {
-				const text =
-					from === undefined
+			const standsIn = pinGone && !sameModelBase(pinnedModel, to);
+			if (standsIn) store.setCursor(goneModelCursorKey(originKey), `${pinnedModel}|${to}`);
+			// A model the owner just named: whether it exists shows only when it opens, and the command's answer tells.
+			if (threadRef !== undefined && preferred === undefined) {
+				const text = standsIn
+					? `🩹 고정한 모델 ${pinnedModel}이(가) 없어져 대신 ${to}(으)로 이어갑니다. 고정은 풀지 않았습니다.`
+					: from === undefined
 						? `🩹 세션에 모델 기록이 없어 ${to}(으)로 정해 두었습니다.`
 						: `🩹 세션에 남은 모델 ${from}이(가) 없어져 ${to}(으)로 고쳤습니다.`;
 				deps.onTurnWarning?.({ originKey, threadRef, text: redact(text), kind: "model" });

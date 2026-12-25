@@ -139,7 +139,8 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	} catch (error) {
 		// A model that is gone is repaired in the picked file, once; the current session's file is not touched.
 		if (!isModelFailureSign(failureSign(error))) throw error;
-		if ((await healSessionFileFor(host.deps, threadRef, picked.file)) === undefined) throw error;
+		const revive = { failure: failureSign(error) };
+		if ((await healSessionFileFor(host.deps, threadRef, picked.file, revive)) === undefined) throw error;
 		releaseSessionCreateBudgetForRetry(store, originKey);
 		await host.ensureDriver(threadRef, target);
 	}

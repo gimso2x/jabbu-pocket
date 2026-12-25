@@ -136,6 +136,7 @@ import {
 	todoProgress,
 	todoProgressFromPhases,
 } from "./mailbox-types";
+import { parseFallbackSelector } from "./model-id";
 import { proveIdle } from "./native-idle";
 import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
@@ -187,6 +188,9 @@ function seedCallOf(entry: OmpEntry | undefined): CacheCall | undefined {
 	const at = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
 	return Number.isNaN(at) ? undefined : cacheCallOf(entry?.message, at);
 }
+
+/** Session heals one `!model` may need: the named model, then the usual candidates (`healSessionFileFor`). */
+const MAX_COMMAND_HEALS = 3;
 
 /**
  * What `#dispatch` did: `taken` (another writer's claim went through it first — nothing sent, go on), `sent`, or
@@ -1150,7 +1154,8 @@ export class OriginMailbox {
 			// Restored missing model: rewrite last model_change to fallback and retry once; a dead or timed-out live child,
 			// or one that cannot read its cursor: drop and retry once.
 			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
-				if ((await healSessionFileFor(this.#deps, row.threadRef)) !== undefined) {
+				const sign = { failure: failureSign(failure) };
+				if ((await healSessionFileFor(this.#deps, row.threadRef, undefined, sign)) !== undefined) {
 					// The failed restores counted toward the create hold: lift one so the healed file gets its one retry.
 					releaseSessionCreateBudgetForRetry(store, originKey);
 					sent = await again();
@@ -1910,24 +1915,25 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * `commandReply`, except that `!model` on a dead restored model session heals the session file once and retries once
+	 * `commandReply`, except that `!model` on a dead restored model session heals the session file and retries
 	 * (`!resume` repairs the file it picked itself): the failed restores counted toward the create hold, so one is
-	 * released for the retry.
+	 * released for each retry. A `provider/id` argument is the first model tried. A number, a name fragment or an id omp
+	 * does not have needs a child's list: the next heal opens the session on a usual candidate and the retry picks it.
 	 */
 	async #commandReplyHealing(command: ParsedCommand, opRef: string, threadRef: string): Promise<string> {
-		try {
-			return await commands().commandReply(this.#host, command, opRef, threadRef);
-		} catch (error) {
-			if (
-				command.kind !== "model" ||
-				this.#driver !== undefined ||
-				!isModelFailureSign(failureSign(error)) ||
-				(await healSessionFileFor(this.#deps, threadRef)) === undefined
-			) {
-				throw error;
+		let preferred = /\s/.test(command.arg) ? undefined : parseFallbackSelector(command.arg)?.model;
+		for (let heals = 0; ; heals += 1) {
+			try {
+				return await commands().commandReply(this.#host, command, opRef, threadRef);
+			} catch (error) {
+				if (command.kind !== "model" || this.#driver !== undefined || !isModelFailureSign(failureSign(error)))
+					throw error;
+				const revive = { failure: failureSign(error), preferred };
+				if (heals === MAX_COMMAND_HEALS || !(await healSessionFileFor(this.#deps, threadRef, undefined, revive)))
+					throw error;
+				preferred = undefined;
+				releaseSessionCreateBudgetForRetry(this.#deps.store, this.#deps.originKey);
 			}
-			releaseSessionCreateBudgetForRetry(this.#deps.store, this.#deps.originKey);
-			return commands().commandReply(this.#host, command, opRef, threadRef);
 		}
 	}
 
