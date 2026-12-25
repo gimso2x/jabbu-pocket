@@ -1,5 +1,5 @@
 // 데몬 공용 프로바이더 해석: daemon-quota의 보류 계산이 쓰는 단일 출처.
-import { expectedOriginSettings } from "../core/mailbox-settings";
+import { expectedOriginSettings } from "../core/presets";
 import { providerOfModel } from "../ops/quota-gate";
 import type { Store } from "../store/db";
 import type { DaemonContext } from "./daemon-context";
@@ -18,16 +18,6 @@ export function effectiveProviderOfOrigin(
 	const config = ctx.options.config;
 	let model = config.model;
 	if (store !== undefined) {
-		// A conversation without a ledger row yet pins nothing of its own, but may inherit its channel's or monitor's.
-		const origin = store.getOrigin(originKey) ?? {
-			originKey,
-			epoch: 0,
-			sessionDir: "",
-			updatedAt: 0,
-			sessionFile: null,
-			model: null,
-			thinking: null,
-		};
 		model =
 			store.getLaneByOrigin(originKey)?.meta.workerModel ??
 			expectedOriginSettings(
@@ -38,7 +28,7 @@ export function effectiveProviderOfOrigin(
 					defaultModel: config.model,
 					defaultThinking: config.thinking,
 				},
-				origin,
+				store.getOrigin(originKey),
 			).model;
 	}
 	return getRuntime(config.agent).resolveDefaultProvider(providerOfModel(model));

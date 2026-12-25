@@ -4,9 +4,9 @@ import {
 	PRESET_MAX_NON_TRANSIENT_FAILURES,
 	PRESET_MAX_TRANSIENT_FAILURES,
 } from "./mailbox-session-guard";
-import { effectiveOriginSettings, originDefaultModel, originDefaultThinking } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
 import { parseFallbackSelector } from "./model-id";
+import { expectedOriginSettings, type OriginSettingsDeps } from "./presets";
 
 const REFUSAL_FALLBACK_REASON =
 	/^(?:(?:Request failed|Turn stopped):\s*)?(?:Refusal(?:\s*\([^)]*\)|\b)|Content flagged by safety filters\b|(?:upstream error:\s*)?upstream reply had only an unparseable tool_call block\b)/i;
@@ -33,10 +33,7 @@ export class RefusalFallbackTracker {
 	#pending: PendingRefusalRestore | undefined;
 
 	/** Logs `retry_fallback_applied` and arms a pre-turn restore when a session role fell back on a refusal. */
-	observe(
-		event: OmpEvent,
-		deps: Pick<MailboxDeps, "log" | "originKey" | "store" | "presets" | "defaultModel">,
-	): boolean {
+	observe(event: OmpEvent, deps: OriginSettingsDeps & Pick<MailboxDeps, "log">): boolean {
 		if (event.type !== "retry_fallback_applied") return false;
 		const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 		const from = text(event.from);
@@ -53,9 +50,7 @@ export class RefusalFallbackTracker {
 		if (role !== undefined && NON_SESSION_ROLES.has(role)) return true;
 		if (reason === undefined || !isRefusalFallbackReason(reason) || this.#pending !== undefined) return true;
 		const parsed = parseFallbackSelector(from);
-		const origin = deps.store.getOrigin(deps.originKey);
-		const effective = origin === undefined ? undefined : effectiveOriginSettings(deps.store, deps.originKey, origin);
-		const model = parsed?.model ?? effective?.model ?? originDefaultModel(deps);
+		const model = parsed?.model ?? expectedOriginSettings(deps, deps.store.getOrigin(deps.originKey)).model;
 		if (model === undefined) return true;
 		this.#pending = {
 			model,
@@ -70,7 +65,7 @@ export class RefusalFallbackTracker {
 	/** Restores the pre-refusal model and thinking before a new turn: `restored` (applied model), `abandoned` (gave up, the fallback stays), or undefined (nothing restored this time). */
 	async restoreBeforeTurn(
 		driver: OmpSessionDriver,
-		deps: Pick<MailboxDeps, "log" | "originKey" | "store" | "presets" | "defaultThinking">,
+		deps: OriginSettingsDeps & Pick<MailboxDeps, "log">,
 	): Promise<{ restored: string } | { abandoned: true } | undefined> {
 		const pending = this.#pending;
 		if (pending === undefined) return undefined;
@@ -100,9 +95,8 @@ export class RefusalFallbackTracker {
 			return undefined;
 		}
 		this.#pending = undefined;
-		const origin = deps.store.getOrigin(deps.originKey);
-		const effective = origin === undefined ? undefined : effectiveOriginSettings(deps.store, deps.originKey, origin);
-		const thinking = effective?.thinking ?? originDefaultThinking(deps) ?? pending.fromThinking;
+		const expected = expectedOriginSettings(deps, deps.store.getOrigin(deps.originKey));
+		const thinking = expected.thinking ?? pending.fromThinking;
 		let appliedThinking: string | undefined;
 		if (thinking !== undefined) {
 			try {

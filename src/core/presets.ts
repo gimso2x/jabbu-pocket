@@ -1,13 +1,16 @@
 // Named conversation presets (`config.presets`): which one an origin has chosen, the thread's inheritance from its
-// channel, the one call that applies it, and the `!preset` answer. The daemon hands in the live blocks and the ledger;
+// channel, the order that picks a conversation's model and thinking, the one call that applies a preset, and the
+// `!preset` answer. The daemon hands in the live blocks and the ledger;
 // nothing here reads `config.json` itself, so `!preset` and `jabbu_set_preset` judge identically.
 
 import type { JabbuConfig, PresetConfig } from "../config";
 import type { Store } from "../store/db";
+import type { OriginRow } from "../store/db-rows";
 import { clearPresetFailure } from "./mailbox-session-guard";
-import type { MailboxHost } from "./mailbox-types";
+import type { MailboxDeps, MailboxHost } from "./mailbox-types";
 import { splitModel } from "./model-id";
 import { chatOriginKey, parseChatOrigin } from "./origin-key";
+import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { COMMAND_TEXT } from "./types";
 
 /** Cursor key prefix of an origin's chosen preset (`origin_preset:<originKey>`); a thread without one inherits its channel's. */
@@ -73,6 +76,57 @@ export function resolveOriginPreset(
 	if (effective === undefined) return undefined;
 	const preset = presets[effective.name];
 	return preset === undefined ? undefined : { name: effective.name, preset, inherited: effective.inherited };
+}
+
+/** What decides a conversation's model and thinking besides its ledger row. */
+export type OriginSettingsDeps = Pick<
+	MailboxDeps,
+	"store" | "originKey" | "presets" | "defaultModel" | "defaultThinking"
+>;
+
+/** A conversation's model and thinking as `expectedOriginSettings` picks them. */
+export interface ExpectedOriginSettings {
+	/** The chat-chosen model in force (`!model` here or in the parent channel, a monitor's own); null when none is. */
+	pinnedModel: string | null;
+	/** Whether `pinnedModel` is the parent channel's. */
+	modelInherited: boolean;
+	pinnedThinking: string | null;
+	/** The model without a pinned one: the preset's in force, else the config default. */
+	unpinnedModel: string | undefined;
+	model: string | undefined;
+	thinking: string | undefined;
+}
+
+/**
+ * The one order that picks a conversation's model and thinking, each on its own; the nearer choice wins: the origin's
+ * own pin (a monitor's row for a monitor), the preset a thread chose itself, its channel's pin, the channel's preset,
+ * the config default. `origin` is its ledger row; without one it pins nothing of its own.
+ */
+export function expectedOriginSettings(
+	deps: OriginSettingsDeps,
+	origin: Pick<OriginRow, "model" | "thinking"> | undefined,
+): ExpectedOriginSettings {
+	const { store, originKey } = deps;
+	const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX)
+		? store.monitors.getMonitor(originKey.slice(MONITOR_ORIGIN_PREFIX.length))
+		: undefined;
+	const resolved = resolveOriginPreset(store, deps.presets?.(), originKey);
+	const own = resolved?.inherited === false ? resolved.preset : undefined;
+	const parentKey = parentOriginKey(originKey);
+	const channel = parentKey === undefined ? undefined : store.getOrigin(parentKey);
+	const ownModel = monitor?.model ?? origin?.model ?? null;
+	const pinnedModel = ownModel ?? (own?.model === undefined ? (channel?.model ?? null) : null);
+	const pinnedThinking =
+		monitor?.thinking ?? origin?.thinking ?? (own?.thinking === undefined ? (channel?.thinking ?? null) : null);
+	const unpinnedModel = resolved?.preset.model ?? deps.defaultModel;
+	return {
+		pinnedModel,
+		modelInherited: ownModel === null && pinnedModel !== null,
+		pinnedThinking,
+		unpinnedModel,
+		model: pinnedModel ?? unpinnedModel,
+		thinking: pinnedThinking ?? resolved?.preset.thinking ?? deps.defaultThinking,
+	};
 }
 
 /** `arg` as a pick: a reset word, an exact name, an exact label, or a unique fragment of a name, label or model id. */

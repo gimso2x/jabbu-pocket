@@ -1,23 +1,21 @@
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
-import type { PresetConfig } from "../config";
 import type { Logger } from "../log";
 import type { OmpEvent, OmpSessionDriver } from "../omp/driver";
 import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";
 import type { SessionLeaseCheck } from "../omp/session-lease";
 import { redact } from "../redact";
-import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
 import { isRefusalFallbackReason, NON_SESSION_ROLES } from "./mailbox-fallback";
 import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
-import { effectiveOriginSettings, expectedOriginSettings, originDefaultModel } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
 import { parseFallbackSelector, splitListedModel } from "./model-id";
 import { originDirName } from "./origin-dir";
 import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
+import { expectedOriginSettings, type OriginSettingsDeps } from "./presets";
 
 type ModelHoldKind = "conversation" | "work" | "monitor";
-type HoldDeps = Pick<MailboxDeps, "log" | "originKey" | "store" | "presets" | "defaultModel" | "onTurnWarning">;
+type HoldDeps = OriginSettingsDeps & Pick<MailboxDeps, "log" | "onTurnWarning">;
 interface Fallback {
 	from: string | undefined;
 	to: string;
@@ -172,14 +170,14 @@ export class ModelHold {
 	}
 
 	/**
-	 * Before a new turn's prompt: true when the turn must wait (the row stays pending). `pinned` is the model the owner
-	 * chose for this conversation (`!model`); without one the expected model is the preset's or the config default.
+	 * Before a new turn's prompt: true when the turn must wait (the row stays pending). Only a pinned model (`!model`,
+	 * the channel's for a thread) holds; without one the expected model is the preset's or the config default.
 	 */
-	check(threadRef: string, pinned: string | null | undefined): boolean {
-		const { log, originKey } = this.#deps;
+	check(threadRef: string): boolean {
+		const { log, originKey, store } = this.#deps;
 		this.#threadRef = threadRef;
 		this.#held = undefined;
-		const want = pinned ?? originDefaultModel(this.#deps);
+		const { model: want, pinnedModel } = expectedOriginSettings(this.#deps, store.getOrigin(originKey));
 		if (want === undefined || want.startsWith("agy/")) {
 			this.#expected = undefined;
 			return false;
@@ -199,7 +197,7 @@ export class ModelHold {
 			this.#tellFallback();
 			return false;
 		}
-		const hold = this.#kind === "conversation" && !!pinned;
+		const hold = this.#kind === "conversation" && pinnedModel !== null;
 		this.#noticeOnce(threadRef, want, active, hold);
 		if (hold) this.#held = { expected: want, active };
 		return hold;
@@ -253,7 +251,7 @@ export async function healSessionFileFor(
 	if (sessionBackupsRoot === undefined) return undefined;
 	const origin = store.getOrigin(originKey);
 	if (origin === undefined) return undefined;
-	const chosen = effectiveOriginSettings(store, originKey, origin).model ?? originDefaultModel(deps);
+	const chosen = expectedOriginSettings(deps, origin).model;
 	if (chosen === undefined) return undefined;
 	// The session record names a model alone: a preset's `:thinking` suffix would leave it unrestorable again.
 	const fallback = parseFallbackSelector(chosen)?.model ?? chosen;
@@ -302,25 +300,14 @@ export interface TurnModelSync {
 	applied?: string;
 }
 
-type TurnSyncInput = {
-	store: Store;
-	originKey: string;
-	origin: OriginRow;
-	presets?: Record<string, PresetConfig> | undefined;
-	defaultModel: string | undefined;
-	defaultThinking: string | undefined;
-	alternativeActive: boolean;
-};
+type TurnSyncInput = OriginSettingsDeps & { origin: OriginRow; alternativeActive: boolean };
 
 /** The settings a turn-start sync should match, or undefined when nothing is to be done (no RPC, no await needed). */
 export function planTurnModelSync(
 	input: TurnSyncInput,
 ): { model: string | undefined; thinking: string | undefined } | undefined {
 	if (input.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return undefined;
-	const expected = expectedOriginSettings(
-		{ ...input, presets: input.presets === undefined ? undefined : () => input.presets },
-		input.origin,
-	);
+	const expected = expectedOriginSettings(input, input.origin);
 	if (expected.pinnedModel !== null) return undefined;
 	if (expected.model?.startsWith("agy/")) return undefined;
 	if (input.alternativeActive) return undefined;
@@ -334,17 +321,9 @@ export function planTurnModelSync(
  * list does not offer or a refused setModel is recorded in the preset guard so the same setting is not retried forever;
  * warnings for what could not be matched are left to `ModelHold.check`. Calls no RPC when there is nothing to match.
  */
-export async function syncOriginSettingsBeforeTurn(input: {
-	driver: OmpSessionDriver;
-	store: Store;
-	originKey: string;
-	origin: OriginRow;
-	presets?: Record<string, PresetConfig> | undefined;
-	defaultModel: string | undefined;
-	defaultThinking: string | undefined;
-	alternativeActive: boolean;
-	log: Logger;
-}): Promise<TurnModelSync | undefined> {
+export async function syncOriginSettingsBeforeTurn(
+	input: TurnSyncInput & { driver: OmpSessionDriver; log: Logger },
+): Promise<TurnModelSync | undefined> {
 	const { driver, store, originKey, log } = input;
 	const expected = planTurnModelSync(input);
 	if (expected === undefined) return undefined;
