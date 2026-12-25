@@ -42,7 +42,7 @@ import {
 	STATUS_MIN_INTERVAL_MS,
 	withoutRedeliveredMark,
 } from "../channel/text";
-import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, IngestOutcome } from "../channel/types";
+import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, FateOf, IngestOutcome } from "../channel/types";
 import type { TurnProgress } from "../core/mailbox";
 import {
 	isCommandText,
@@ -164,6 +164,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #attachments: AttachmentDeps;
 	readonly #status: StatusTracker;
 	readonly #threadStatus: ChatThreadStatus;
+	readonly #rowFate: DeliverySource["rowFate"];
 	/** Typing per thread ref; a stopped entry stays until finishStatus so the same turn is not typed again. */
 	readonly #typing = new Map<string, TypingEntry>();
 	readonly #typingTimers: TypingTimers;
@@ -262,6 +263,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			park: (route, retryAfterMs) => options.log.warn("discord_rate_limited", { route, retry_after_ms: retryAfterMs }),
 		});
 		this.#pacer = new ReactionPacer(options.clock, options.reactionWait);
+		this.#rowFate = options.deliveries.rowFate;
 		this.#pump = new DeliveryPump({
 			source: options.deliveries,
 			sender: deliverySender({
@@ -916,6 +918,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		const recorded = injected ? { ...inbound, injected } : inbound;
 		return recordInbound(this.#core, this.#log, recorded, (thread, showStatus, originKey) =>
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
+				rowId: recorded.platformMessageId,
 				showStatus,
 				typing: showStatus,
 			}),
@@ -962,6 +965,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		};
 		return recordInbound(this.#core, this.#log, recorded, (thread, showStatus, originKey) =>
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
+				rowId: recorded.platformMessageId,
 				showStatus,
 				typing: showStatus,
 			}),
@@ -1045,7 +1049,7 @@ export class DiscordAdapter implements ChannelAdapter {
 					root,
 					{ channelId: event.channel_id, messageId: event.id },
 					inbound.originKey,
-					{ showStatus: this.#core.isDraining?.() !== true },
+					{ rowId: inbound.platformMessageId, showStatus: this.#core.isDraining?.() !== true },
 				);
 			}
 			return "recorded";
@@ -1152,6 +1156,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				(ref, originKey, showStatus) => {
 					const root = parseThreadRef(ref) ?? { channel: conversationId, threadTs: card };
 					return this.#beginStatus(ref, root.channel, root.threadTs, spot, originKey, {
+						rowId: threadRefOf(conversationId, event.id),
 						showStatus,
 						typing: showStatus,
 					});
@@ -1184,7 +1189,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		root: string,
 		spot: MessageSpot,
 		originKey: string,
-		options: { showStatus: boolean; typing?: boolean },
+		options: { rowId: string; showStatus: boolean; typing?: boolean },
 	): Promise<void> {
 		const typing = options.typing === true ? this.#startTyping(threadRef, conversationId, root) : undefined;
 		const status = options.showStatus ? this.#threadStatus.set(threadRef, conversationId, root, "working") : undefined;
@@ -1192,10 +1197,21 @@ export class DiscordAdapter implements ChannelAdapter {
 			channel: conversationId,
 			root,
 			reaction: spot,
-			showStatus: options.showStatus,
+			...options,
 			setup: this.#acknowledge(spot, originKey),
 		});
 		return Promise.all([setup, typing, status]).then(() => undefined);
+	}
+
+	/** A message that waited behind an earlier turn of its thread now has a turn: it shows like a message that starts one. */
+	turnStarted(threadRef: string, originKey: string, rowId: string): void {
+		const opened = this.#status.turnStarted(threadRef, originKey, rowId);
+		if (opened === undefined) return;
+		if (opened.typing === true) {
+			if (this.#typing.has(threadRef)) this.resumeTyping(threadRef);
+			else void this.#startTyping(threadRef, opened.channel, opened.root);
+		}
+		void this.#threadStatus.set(threadRef, opened.channel, opened.root, "working");
 	}
 
 	// ---- typing indicator ----
@@ -1346,10 +1362,21 @@ export class DiscordAdapter implements ChannelAdapter {
 	};
 
 	/** Marks the turn finished: the status message is deleted (`delete`: the answer carries the footer) or becomes
-	 * ✅/⚠️ (`update`), 👀 is removed and the result mark added. Retried by tick() under a rate limit. Only `origin`'s turn. */
-	async finishStatus(ref: string, origin: string, outcome: FinalOutcome, action: "delete" | "update"): Promise<void> {
-		this.#stopTyping(ref, true);
-		await Promise.all([this.#status.finish(ref, origin, outcome, action), this.#threadStatus.finish(ref)]);
+	 * ✅/⚠️ (`update`), 👀 is removed and the result mark added. Retried by tick() under a rate limit. Only `origin`'s turn,
+	 * and only what `fateOf` says ended: beside a turn that goes on, its typing and title word stay. */
+	async finishStatus(
+		ref: string,
+		origin: string,
+		outcome: FinalOutcome,
+		action: "delete" | "update",
+		fateOf?: FateOf,
+	): Promise<void> {
+		const goesOn = this.#status.staysOpen(ref, origin, fateOf);
+		if (!goesOn) this.#stopTyping(ref, true);
+		await Promise.all([
+			this.#status.finish(ref, origin, outcome, action, fateOf),
+			goesOn ? undefined : this.#threadStatus.finish(ref),
+		]);
 	}
 
 	/** True when the step must be retried later (rate limited); other errors (unknown reaction) are final. */
@@ -1389,7 +1416,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		const target = parseThreadRef(delivery.threadRef);
 		if (target === undefined) return failedDelivery(`invalid thread_ref ${delivery.threadRef}`, 0, () => true);
 		const topLevel = target.threadTs === TOP_LEVEL_TS;
-		const footer = answerFooter(delivery, (ref, origin, outcome) => this.#status.footer(ref, origin, outcome));
+		const rowFate = this.#rowFate;
+		const fateOf = rowFate && ((rowId: string) => rowFate(delivery.deliveryId, rowId));
+		const footer = answerFooter(delivery, (ref, origin, outcome) => this.#status.footer(ref, origin, outcome, fateOf));
 		let sent = delivery.sentParts ?? 0;
 		// A top-level answer is one message: parts 2+ reply to part 1 instead of standing alone.
 		let replyTo = topLevel && sent > 0 ? (delivery.replyTs ?? undefined) : undefined;
@@ -1548,9 +1577,11 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** After the confirm or once the answer is given up: the shared status finish over this adapter's statuses. */
 	#finishDelivered(delivery: DeliveryItem, result: "sent" | "undelivered", deliveries: DeliverySource): Promise<void> {
 		return finishDeliveryStatus(delivery, result, {
-			finishStatus: (threadRef, originKey, outcome, action) => this.finishStatus(threadRef, originKey, outcome, action),
+			finishStatus: (threadRef, originKey, outcome, action, fateOf) =>
+				this.finishStatus(threadRef, originKey, outcome, action, fateOf),
 			tracks: (threadRef, originKey) => this.#status.tracks(threadRef, originKey),
 			hasHeld: deliveries.hasHeld,
+			rowFate: this.#rowFate,
 		});
 	}
 }

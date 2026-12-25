@@ -1,16 +1,46 @@
 import { cutMarked } from "../channel/text";
-import type { DeliveryItem, DeliverySource } from "../channel/types";
+import type { DeliveryItem, DeliverySource, RowFate } from "../channel/types";
 import { type JabbuConfig, primaryOwnerUserId } from "../config";
 import type { ChatPlatform } from "../core/origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { resolveOriginPreset } from "../core/presets";
-import { COMMAND_OP_REF } from "../core/types";
+import { COMMAND_OP_REF, CONTINUE_ID_PREFIX } from "../core/types";
 import type { CrashPoint } from "../crash";
 import { monitorRefreshButton, verbatimOpRefMonitor } from "../monitors/refresh-button";
 import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
 import type { DeliveryRow } from "../store/db-rows";
 import type { DaemonStore } from "./daemon-store";
 import { isSideOpRef } from "./restart";
+
+/** The row still waits for its turn, or its turn runs. */
+const ACTIVE: ReadonlySet<string> = new Set(["pending", "sending", "dispatched"]);
+
+/**
+ * What delivery `deliveryId` means for the status of inbound row `rowId`. A row of another op goes on while it is active
+ * or its own answer still has to be posted. A row the ledger does not know ends with whatever its thread's delivery is.
+ */
+function rowFate(store: DaemonStore, deliveryId: number, rowId: string): RowFate {
+	const delivery = store.getDelivery(deliveryId);
+	const row = store.getInbound(rowId);
+	if (delivery === undefined || row === undefined) return "closed";
+	const { opRef } = delivery;
+	if (row.opRef === opRef) {
+		const drops = opRef.startsWith("queue:") || opRef.startsWith("stop:");
+		if (row.state === "discarded") return drops ? "cancelled" : "closed";
+		// A `!stop` typed in the thread it stopped ends as that turn does; one that stopped nothing there is just done.
+		const stopped =
+			opRef.startsWith("stop:") && store.discardedThreadsOfOp(row.originKey, opRef).includes(row.threadRef);
+		return stopped ? "cancelled" : "closed";
+	}
+	if (ACTIVE.has(row.state)) return "open";
+	if (opRef === `uncertain:${rowId}`) return "closed";
+	// A restart cut the row's turn: its resume row carries it on.
+	if (ACTIVE.has(store.getInbound(`${CONTINUE_ID_PREFIX}${rowId}`)?.state ?? "")) return "open";
+	const posting = (["pending", "inflight"] as const).some((state) =>
+		store.listDeliveries({ originKey: row.originKey, state }).some((other) => other.opRef === row.opRef),
+	);
+	return posting ? "open" : "closed";
+}
 
 /** Each adapter takes only the deliveries whose thread ref is an id of its own platform. */
 export function deliverySources(
@@ -77,6 +107,7 @@ export function deliverySources(
 		repostIsIdempotent: platform === "web",
 		takeExpired: () => store.takeExpired(platform).map(itemOf),
 		hasHeld: (threadRef, beforeDeliveryId) => store.hasHeldDelivery(threadRef, beforeDeliveryId),
+		rowFate: (deliveryId, rowId) => rowFate(store, deliveryId, rowId),
 		hasEarlierPending: (threadRef, beforeDeliveryId) => store.hasEarlierPending(threadRef, beforeDeliveryId),
 		confirm: (deliveryId) => {
 			crash("after_post_before_confirm");

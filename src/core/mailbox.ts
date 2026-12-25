@@ -1338,6 +1338,7 @@ export class OriginMailbox {
 		}
 		// Reported at once: a turn without tool calls would otherwise never show what is usual.
 		const typical = typicalTurnDuration(store, originKey, log);
+		this.#deps.onTurnStarted?.({ originKey, threadRef: row.threadRef, rowId: row.platformMessageId });
 		if (typical !== undefined) {
 			this.#turn.progress.typical = typical;
 			this.#reportProgress(this.#turn);

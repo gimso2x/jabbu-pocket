@@ -506,6 +506,8 @@ export class Daemon {
 						? {}
 						: { todo: { ...progress.todo, current: redact(progress.todo.current) } }),
 				}),
+			onTurnStarted: ({ originKey, threadRef, rowId }) =>
+				adapterOfThread(this.#ctx, threadRef)?.turnStarted?.(threadRef, originKey, rowId),
 			onEscalate: (info) => escalateTurnFailures(this.#ctx, info),
 			onProviderLimit: (info) => notifyProviderLimit(this.#ctx, info),
 			onQuotaError: (info) => this.#quota.noteQuotaError(info),

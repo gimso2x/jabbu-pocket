@@ -237,6 +237,8 @@ export interface MailboxDeps {
 	 * is a snapshot of the whole summary. Raw texts: redact before they reach the chat.
 	 */
 	onProgress?: (info: { originKey: string; threadRef: string; progress: TurnProgress }) => void;
+	/** The turn `rowId` opened runs now: a message that waited behind an earlier turn gets its own status. Must not throw. */
+	onTurnStarted?: (info: { originKey: string; threadRef: string; rowId: string }) => void;
 	/** Owner escalation for a run of failed turns: the bot reporting "나 망가짐" by itself. */
 	onEscalate?: (info: TurnFailureEscalation) => void;
 	/** A turn's omp retry reported a provider usage limit; once per turn, on the actor chain (never await the platform). */
@@ -559,6 +561,7 @@ export type RouterMailboxDeps = Pick<
 	| "presets"
 	| "onPresetApplied"
 	| "onConversationReset"
+	| "onTurnStarted"
 	| "checkSessionLease"
 >;
 
