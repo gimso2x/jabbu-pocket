@@ -46,8 +46,15 @@ import { judgeTurnCost, liveTurnCost, recordDailyCost, refreshTurnFileCost } fro
 import { RefusalFallbackTracker } from "./mailbox-fallback";
 import { resolveSessionContextBlock, spendTurnContextCursors } from "./mailbox-handoff";
 import { toolActivityText } from "./mailbox-helpers";
-import { headTailReason, resumePinKey, rotationCursorKey } from "./mailbox-log-text";
-import { healSessionFileFor, ModelHold, planTurnModelSync, syncOriginSettingsBeforeTurn } from "./mailbox-model-hold";
+import { headTailReason, queuedModelKey, resumePinKey, rotationCursorKey } from "./mailbox-log-text";
+import {
+	applyQueuedModel,
+	healSessionFileFor,
+	ModelHold,
+	planTurnModelSync,
+	readQueuedModel,
+	syncOriginSettingsBeforeTurn,
+} from "./mailbox-model-hold";
 import {
 	CUT_TURN_ENDED_TEXT,
 	DIALOG_CANCELLED_LINE,
@@ -209,7 +216,6 @@ export class OriginMailbox {
 	#sessionFile: string | undefined;
 	#activeModel: string | undefined;
 	#appliedModel: string | undefined; // the last `!model <x>` applied; consumed by `#modelChosen`
-	#pendingModel: string | undefined; // `!model <x>` queued while a turn runs; applied right after the turn ends
 	readonly #refusalFallback = new RefusalFallbackTracker();
 	readonly #modelHold: ModelHold;
 	readonly #compaction: PreCompactionBarrier;
@@ -290,10 +296,6 @@ export class OriginMailbox {
 				this.#cancelWatermark = exemptRetried(deps, id, retryId, this.#getCancelWatermark());
 			},
 			noteModelApplied: (model) => (this.#appliedModel = model),
-			queueModel: (model) => {
-				this.#pendingModel = model;
-			},
-			pendingModel: () => this.#pendingModel,
 			quotaHoldReason: () => this.#holdReason(),
 		};
 		const idleStopMs = deps.idleStopMs ?? IDLE_STOP_MS;
@@ -1053,7 +1055,11 @@ export class OriginMailbox {
 
 	/** Why new turns wait: the quota hold, else the model hold. A `pending` row stops the drain unless a hold was just set. */
 	#holdReason(): string | undefined {
-		return this.#deps.quotaHoldReason?.() ?? this.#modelHold.reason();
+		const quota = this.#deps.quotaHoldReason?.();
+		// That hold is about the pinned model. A queued `!model` may lift it: the next turn's child takes it, then it is judged.
+		const { store, originKey } = this.#deps;
+		if (quota !== undefined && (this.#turn || readQueuedModel(store, originKey) === undefined)) return quota;
+		return this.#modelHold.reason();
 	}
 
 	#blocks(outcome: DispatchOutcome): boolean {
@@ -1260,13 +1266,17 @@ export class OriginMailbox {
 		const { store, log, originKey } = this.#deps;
 		const row = await this.#coldResumeRotate(startRow);
 		const driver = await this.#ensureDriver(row.threadRef);
+		// The queued choice first: once it is the pin, the restore and the sync below have nothing older to go back to.
+		if (readQueuedModel(store, originKey) !== undefined) {
+			await this.#applyQueuedModel(driver);
+			if (this.#holdReason() !== undefined) return false;
+		}
 		const restored = await this.#refusalFallback.restoreBeforeTurn(driver, this.#deps);
 		if (restored !== undefined && "restored" in restored) {
 			this.#activeModel = restored.restored;
 			this.#modelHold.observeApplied(restored.restored);
 		} else if (restored !== undefined) this.#modelHold.observeRestoreAbandoned();
 		if (this.#turnSyncPlanned()) await this.#syncTurnSettings(driver);
-		if (this.#pendingModel !== undefined) await this.#applyPendingModel(driver);
 		// Held: nothing sent (no write-ahead yet), the row stays pending until the owner settles the model.
 		if (this.#modelHold.check(row.threadRef)) return false;
 		await this.#compaction.runIfPending(
@@ -1646,24 +1656,13 @@ export class OriginMailbox {
 		return this.#activeModel ?? this.#expectedSettings().model;
 	}
 
-	/** Applies a `!model` queued during the preceding turn; clears pending before calling `setModel`. */
-	async #applyPendingModel(driver: OmpSessionDriver): Promise<void> {
-		const queued = this.#pendingModel;
-		if (queued === undefined) return;
-		this.#pendingModel = undefined;
-		try {
-			const applied = await driver.setModel(queued);
-			this.#activeModel = applied;
-			this.#refusalFallback.clear();
-			this.#modelHold.observeChosen(this.#pinnedModel(), applied);
-			this.#deps.log.info("model_set", { origin: this.#deps.originKey, model: applied, queued: true });
-		} catch (error) {
-			this.#deps.log.warn("model_queued_apply_failed", {
-				origin: this.#deps.originKey,
-				model: queued,
-				error: String(error),
-			});
-		}
+	/** Gives the live child a `!model` queued while an earlier turn ran (`applyQueuedModel`). */
+	async #applyQueuedModel(driver: OmpSessionDriver): Promise<void> {
+		const applied = await applyQueuedModel(this.#deps, driver);
+		if (applied === undefined) return;
+		this.#activeModel = applied;
+		this.#refusalFallback.clear();
+		this.#modelHold.observeChosen(this.#pinnedModel(), applied);
 	}
 
 	/** After `!model`: only a choice that took effect ends the model hold (its rows go out in this sweep) and drops the pending refusal-fallback restore; a bare listing, an unpickable arg, or a queued mid-turn choice changes nothing here. */
@@ -1671,7 +1670,7 @@ export class OriginMailbox {
 		const applied = this.#appliedModel;
 		this.#appliedModel = undefined;
 		if (!withArg || applied === undefined) return;
-		this.#pendingModel = undefined;
+		this.#deps.store.deleteCursor(queuedModelKey(this.#deps.originKey));
 		this.#activeModel = undefined;
 		this.#refusalFallback.clear();
 		if (this.#modelHold.observeChosen(this.#pinnedModel(), applied)) this.#redrain = true;
@@ -1711,7 +1710,6 @@ export class OriginMailbox {
 		this.#driver = undefined;
 		this.#sessionFile = undefined;
 		this.#autoCompacting = false;
-		this.#pendingModel = undefined;
 		this.#refusalFallback.clear();
 		this.#modelHold.clear(true);
 	}
@@ -1787,8 +1785,11 @@ export class OriginMailbox {
 		} finally {
 			this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, final.error ?? final.status);
 			if (stopFirst) await this.#stopDriver();
-			if (!this.#turn && this.#driver !== undefined && this.#pendingModel !== undefined)
-				await this.#applyPendingModel(this.#driver);
+			// A ledger write that throws must not stop the drain: the choice is still queued, the next turn takes it.
+			if (!this.#turn && this.#driver !== undefined && readQueuedModel(store, originKey) !== undefined)
+				await this.#applyQueuedModel(this.#driver).catch((error: unknown) =>
+					log.error("model_queued_save_failed", { origin: originKey, error: String(error) }),
+				);
 			await this.#sweepToolFreeUncertain();
 			await this.#drain();
 			if (this.#stopAfterTurn && !this.#turn) {
@@ -2076,7 +2077,6 @@ export class OriginMailbox {
 			await this.#stopDriver();
 		}
 		this.#modelHold.clear();
-		this.#pendingModel = undefined;
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;

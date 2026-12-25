@@ -6,6 +6,7 @@
 import type { JabbuConfig, PresetConfig } from "../config";
 import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
+import { queuedModelKey } from "./mailbox-log-text";
 import { clearPresetFailure } from "./mailbox-session-guard";
 import type { MailboxDeps, MailboxHost } from "./mailbox-types";
 import { splitModel } from "./model-id";
@@ -162,6 +163,8 @@ export function applyOriginPreset(store: PresetStore, originKey: string, pick: P
 	else if (pick.kind === "preset") store.setCursor(presetCursorKey(originKey), pick.name);
 	else return;
 	if (store.getOrigin(originKey) !== undefined) store.setOriginSettings(originKey, { model: null, thinking: null });
+	// The later choice wins over a `!model` still waiting for the turn's end.
+	store.deleteCursor(queuedModelKey(originKey));
 	clearPresetFailure(store, originKey, "model");
 	clearPresetFailure(store, originKey, "thinking");
 }

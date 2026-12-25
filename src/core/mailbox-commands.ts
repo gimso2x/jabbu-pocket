@@ -5,7 +5,7 @@ import { helpCommandText } from "./command-help";
 import { compactCommand } from "./mailbox-compaction-barrier";
 import { pickOption } from "./mailbox-helpers";
 import { resumePinKey } from "./mailbox-log-text";
-import { healSessionFileFor } from "./mailbox-model-hold";
+import { healSessionFileFor, readQueuedModel, writeQueuedModel } from "./mailbox-model-hold";
 import { restartCommand } from "./mailbox-restart";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
 import {
@@ -73,7 +73,7 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	if (arg === "") {
 		// A wedged child must not turn a read-only listing into a `[turn failed]` notice: unknown model, list anyway.
 		const state = await driver.state().catch(() => undefined);
-		const pending = host.pendingModel?.();
+		const pending = readQueuedModel(host.deps.store, host.deps.originKey)?.model;
 		const listed = models
 			.slice(0, MAX_LISTED)
 			.map((model, i) => `${i + 1}. ${model}${model === state?.model ? " ◀" : ""}`);
@@ -92,9 +92,8 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 		return [`모델을 하나로 고를 수 없습니다: ${arg}`, ...hint].join("\n");
 	}
 	if (host.turn()) {
-		host.queueModel?.(picked);
-		host.deps.store.setOriginSettings(host.deps.originKey, { model: picked });
-		clearPresetFailure(host.deps.store, host.deps.originKey, "model");
+		// Not the pin yet: the pin is what the conversation runs on, and this model has not been taken by any child.
+		writeQueuedModel(host.deps.store, host.deps.originKey, { model: picked, threadRef });
 		host.deps.log.info("model_queued", { origin: host.deps.originKey, model: picked });
 		return `🔀 작업이 끝나면 모델을 ${picked}(으)로 바꿉니다. 다음 작업부터 적용됩니다.`;
 	}
@@ -175,7 +174,7 @@ export async function queueText(host: MailboxHost): Promise<string> {
 	const lines: string[] = [];
 	if (turn) lines.push(`▶ 진행 중 · ${minutes(clock.now() - turn.startedAt)} 경과`);
 	else lines.push(host.driver() ? "▶ 진행 중인 작업 없음" : "▶ 진행 중인 작업 없음 · omp 프로세스 쉬는 중(세션 유지)");
-	const pendingModel = host.pendingModel?.();
+	const pendingModel = readQueuedModel(host.deps.store, host.deps.originKey)?.model;
 	if (pendingModel !== undefined) lines.push(`🔀 다음 작업 전 모델 변경 대기: ${pendingModel}`);
 	const quotaHold = host.quotaHoldReason();
 	if (quotaHold !== undefined) lines.push(`⏸ ${quotaHold}`);

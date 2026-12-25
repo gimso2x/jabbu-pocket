@@ -5,8 +5,10 @@ import type { OmpEvent, OmpSessionDriver } from "../omp/driver";
 import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";
 import type { SessionLeaseCheck } from "../omp/session-lease";
 import { redact } from "../redact";
+import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
 import { isRefusalFallbackReason, NON_SESSION_ROLES } from "./mailbox-fallback";
+import { queuedModelKey } from "./mailbox-log-text";
 import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
 import type { MailboxDeps } from "./mailbox-types";
 import { parseFallbackSelector, parseModelSelector, splitListedModel, splitModel } from "./model-id";
@@ -62,6 +64,52 @@ function oneLine(text: string | undefined): string {
 		.replace(/\s+/g, " ")
 		.trim();
 	return flat === "" ? "알 수 없음" : flat.length > REASON_MAX ? `${cutCodePointSafe(flat, REASON_MAX)}…` : flat;
+}
+
+/** A `!model` choice made while a turn ran, and the thread that made it (told when it cannot be applied). */
+interface QueuedModel {
+	model: string;
+	threadRef: string;
+}
+
+export function writeQueuedModel(store: Pick<Store, "setCursor">, originKey: string, queued: QueuedModel): void {
+	store.setCursor(queuedModelKey(originKey), JSON.stringify([queued.threadRef, queued.model]));
+}
+
+/** The origin's own waiting choice (never a channel's): it outlives a restart and a new epoch. */
+export function readQueuedModel(store: Pick<Store, "getCursor">, originKey: string): QueuedModel | undefined {
+	const raw = store.getCursor(queuedModelKey(originKey));
+	if (raw === undefined) return undefined;
+	const [threadRef, model]: string[] = JSON.parse(raw);
+	return threadRef === undefined || model === undefined ? undefined : { model, threadRef };
+}
+
+/**
+ * Gives the live child the waiting choice. It becomes the pin only once the child took it, so a restart before that
+ * applies it again. A refusal drops it, tells its thread why, and leaves the old pin in force. The applied model.
+ */
+export async function applyQueuedModel(
+	deps: Pick<MailboxDeps, "store" | "originKey" | "log" | "onTurnWarning">,
+	driver: OmpSessionDriver,
+): Promise<string | undefined> {
+	const { store, originKey, log } = deps;
+	const queued = readQueuedModel(store, originKey);
+	if (queued === undefined) return undefined;
+	let applied: string;
+	try {
+		applied = await driver.setModel(queued.model);
+	} catch (error) {
+		store.deleteCursor(queuedModelKey(originKey));
+		log.warn("model_queued_apply_failed", { origin: originKey, model: queued.model, error: String(error) });
+		const text = `⚠️ 예약한 모델 ${queued.model}(으)로 바꾸지 못했습니다. 원래 모델로 계속합니다. 이유: ${oneLine(error instanceof Error ? error.message : String(error))}`;
+		deps.onTurnWarning?.({ originKey, threadRef: queued.threadRef, text, kind: "model" });
+		return undefined;
+	}
+	store.setOriginSettings(originKey, { model: applied });
+	clearPresetFailure(store, originKey, "model");
+	store.deleteCursor(queuedModelKey(originKey));
+	log.info("model_set", { origin: originKey, model: applied, queued: true });
+	return applied;
 }
 
 /** The pinned model a heal found gone and the one standing in for it (`pinned|replacement`). */

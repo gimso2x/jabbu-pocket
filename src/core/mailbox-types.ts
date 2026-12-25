@@ -588,10 +588,6 @@ export interface MailboxHost {
 	/** `/queue retry` (`retryId`): an earlier `!stop`/`!new` no longer cancels the row `id`. */
 	exemptFromCancel(id: string, retryId: string): void;
 	noteModelApplied?(model: string): void; // `!model <x>` applied this model (the `setModel` return)
-	/** `!model <x>` while a turn runs: queues the model change for right after the running turn settles. */
-	queueModel?(model: string): void;
-	/** Model queued during the running turn, awaiting application once the turn ends. */
-	pendingModel?(): string | undefined;
 	/** Reason queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason(): string | undefined;
 }
