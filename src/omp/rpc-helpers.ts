@@ -39,6 +39,10 @@ export interface RpcOmpDriverOptions {
 	answerDialog?: OmpDialogAnswerer;
 	/** Silence cap of the wait for an unsettled session's runs; default `TAIL_WAIT_MS`. */
 	tailWaitMs?: number;
+	/** false (a monitor): that wait ends at the silence cap even while omp has work left; default true. */
+	tailHold?: boolean;
+	/** The clock that wait is measured with; default `Date.now`. */
+	now?: () => number;
 	/** `get_state` interval during that wait; default `TAIL_POLL_MS`. */
 	tailPollMs?: number;
 	/** How long an abort waits for the turn's end (tests); default `ABORT_END_GRACE_MS`. */
@@ -329,6 +333,7 @@ export function stateOf(raw: RpcState): OmpState {
 		sessionFile: raw.sessionFile,
 		idle: !raw.isStreaming && !raw.isCompacting,
 		settled: raw.isSettled,
+		...(typeof raw.hasPendingAsyncWork === "boolean" ? { pendingWork: raw.hasPendingAsyncWork } : {}),
 		queuedMessageCount: raw.queuedMessageCount,
 		messageCount: raw.messageCount,
 		model: raw.model?.id === undefined ? undefined : `${raw.model.provider ?? "?"}/${raw.model.id}`,

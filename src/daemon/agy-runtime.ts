@@ -11,6 +11,7 @@ import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { readVersion } from "../ops/read-version";
 import { checkAgyConfigModels, checkOmpConfigModels, collectOmpConfigModels } from "./doctor-models";
 import { listOmpModels } from "./doctor-omp";
+import { tailOptions } from "./omp-runtime";
 import {
 	type AgentRuntime,
 	type CreateOriginDriverInput,
@@ -131,6 +132,7 @@ export const agyRuntime: AgentRuntime = {
 					...(overlayConfig === undefined ? {} : { overlayConfig }),
 					extraArgs: fallbackSystemPromptArgs(fallbackDir, input),
 					hostTools: [],
+					...tailOptions(origin, deps.clock),
 					log: deps.log,
 				});
 			},

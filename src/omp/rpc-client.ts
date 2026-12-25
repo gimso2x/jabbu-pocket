@@ -122,6 +122,8 @@ export interface RpcState {
 	isStreaming: boolean;
 	isCompacting: boolean;
 	isSettled: boolean;
+	/** Background jobs or sub-agents still run after the run ended; absent on an omp that does not report it. */
+	hasPendingAsyncWork?: unknown;
 	queuedMessageCount: number;
 	messageCount: number;
 	model?: { provider?: string; id?: string };

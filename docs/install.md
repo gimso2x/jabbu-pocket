@@ -178,7 +178,9 @@ chmod 600 ~/.jabbu/secrets/*
 - ② 띄운 뒤 `ompExecutable`이 가리키는 파일이 바뀜(새 omp 반영).
 - ③ 호스트 압박: omp 세션 수 ≥ `hostSessionCeiling`이면 오래 쉰 자식부터 상한 미만이 될 때까지, 호스트·cgroup 메모리 여유 10% 미만이면 sweep마다 1개.
 
-`agent: "agy"` 봇은 기본 `false`입니다(agy 자식은 omp 세션이 아니라 세션 상한이 쉬는 자식 수를 묶지 못하고 내려도 세션 수가 안 줄기 때문). agy 봇이 `true`면 호스트 압박은 메모리만 봅니다. 로그 `idle_stop`의 `reason`은 `context`·`omp_changed`·`host_pressure`·`legacy`, 남겨 둔 구간은 `idle_kept`로 한 번만 찍습니다. `false`면 쉬는 시간이 지나면 무조건 내립니다(`reason=legacy`). 레인 시작이 세션 상한·메모리로 거부되면 sweep을 바로 한 번 돌립니다. 재시작.
+턴이 끝났어도 omp가 아직 실행 중이거나 백그라운드 작업·하위 에이전트가 남은 자식은 마지막 활동부터 90분까지 ①·②와 쉬는 자식 수 상한(6개)으로 내리지 않습니다. ③에서는 일이 없는 자식을 먼저 내리고 그래도 모자랄 때만 내립니다. 레인과 `false`인 봇의 자식도 90분까지 남깁니다. 모니터 자식과 상태를 읽을 수 없는 자식은 해당하지 않습니다.
+
+`agent: "agy"` 봇은 기본 `false`입니다(agy 자식은 omp 세션이 아니라 세션 상한이 쉬는 자식 수를 묶지 못하고 내려도 세션 수가 안 줄기 때문). agy 봇이 `true`면 호스트 압박은 메모리만 봅니다. 로그 `idle_stop`의 `reason`은 `context`·`omp_changed`·`host_pressure`·`legacy`, 남겨 둔 구간은 `idle_kept`로 한 번만 찍습니다. `false`면 쉬는 시간이 지나면 남은 일이 없는 한 내립니다(`reason=legacy`). 레인 시작이 세션 상한·메모리로 거부되면 sweep을 바로 한 번 돌립니다. 재시작.
 
 #### `standbyOmp`
 

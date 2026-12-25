@@ -173,6 +173,8 @@ export interface OmpState {
 	idle: boolean;
 	/** Idle and nothing queued or pending (omp `isSettled`). */
 	settled: boolean;
+	/** Background work (a job, a sub-agent) outlives the run (omp `hasPendingAsyncWork`); undefined when not reported. */
+	pendingWork?: boolean;
 	idleVersion?: number; // sampled before this read: equal values across two reads saw no goal/dialog/run arrive
 	queuedMessageCount: number;
 	messageCount: number;
@@ -198,6 +200,10 @@ export interface OmpState {
 	};
 	fastModeEnabled?: boolean;
 }
+
+/** omp runs, or left background work running: ending what waits on it now would cut that work off. */
+export const hasWorkLeft = (state: Pick<OmpState, "idle" | "pendingWork">): boolean =>
+	!state.idle || state.pendingWork === true;
 
 export interface OmpCompactResult {
 	tokensBefore: number;

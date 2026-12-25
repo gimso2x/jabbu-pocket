@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type IdleHostPressure, idleKeepOptions } from "../src/core/idle-keep";
+import { type IdleHostPressure, IdleKeeper, idleKeepOptions } from "../src/core/idle-keep";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { laneOriginKey, monitorOrigin } from "../src/core/origin-prefixes";
 import { IDLE_STOP_MS, type InboundRecord, MONITOR_IDLE_STOP_MS } from "../src/core/types";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
+import { TAIL_HOLD_MAX_MS } from "../src/omp/rpc-unsettled-tail";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { sampleCgroupMemory } from "../src/turn/cgroup-memory";
@@ -276,6 +277,9 @@ describe("idle-keep-resident", () => {
 	let keepResident: boolean;
 	/** Origins whose fake turn never finishes. */
 	let held: Set<string>;
+	/** What an origin's child reports on top of the fake's state (work left after its turn). */
+	let leftWork: Map<string, Pick<Partial<OmpState>, "idle" | "pendingWork" | "settled">>;
+	let maxResident: number | undefined;
 	let pressureCalls: number;
 
 	class PercentDriver extends FakeOmpDriver {
@@ -287,7 +291,7 @@ describe("idle-keep-resident", () => {
 		override async state(): Promise<OmpState> {
 			const percent = percents.get(this.#origin);
 			if (percent === "throws") throw new Error("state timeout");
-			const base = await super.state();
+			const base = { ...(await super.state()), ...leftWork.get(this.#origin) };
 			return percent === undefined ? base : { ...base, context: { tokens: null, window: 1000, percent } };
 		}
 	}
@@ -302,6 +306,7 @@ describe("idle-keep-resident", () => {
 			sessionsRoot: join(dir, "sessions"),
 			idleKeep: {
 				keepResident,
+				...(maxResident === undefined ? {} : { maxResident }),
 				hostPressure: () => {
 					pressureCalls += 1;
 					return pressure();
@@ -337,6 +342,8 @@ describe("idle-keep-resident", () => {
 		percents = new Map();
 		keepResident = true;
 		held = new Set();
+		leftWork = new Map();
+		maxResident = undefined;
 		pressureCalls = 0;
 		pressure = () => ({ sessionFull: false, memoryLow: false });
 		router = buildRouter();
@@ -479,6 +486,170 @@ describe("idle-keep-resident", () => {
 			expect([1, 2, 3].map((n) => running(chat(n)))).toEqual([true, false, true]);
 			expect(reasons()).toEqual(["context"]);
 			expect(logs.filter((l) => l.includes("event=idle_state_failed"))).toHaveLength(1);
+		});
+	});
+
+	describe("AC-A5: a child with work left after its turn", () => {
+		const JOB = { pendingWork: true, settled: false };
+		const RUNNING = { idle: false, settled: false };
+
+		async function rebuilt(over: { keepResident?: boolean; maxResident?: number }): Promise<void> {
+			await router.close();
+			keepResident = over.keepResident ?? true;
+			maxResident = over.maxResident;
+			router = buildRouter();
+		}
+
+		for (const [name, state] of [
+			["pendingWork:true", JOB],
+			["idle:false", RUNNING],
+		] as const) {
+			test(`legacy: ${name} is asked again on every sweep and stops when the work is done`, async () => {
+				await rebuilt({ keepResident: false });
+				await work(chat(1));
+				leftWork.set(chat(1), state);
+				now += IDLE_STOP_MS;
+				expect(await router.sweepIdle()).toBe(0);
+				now += MIN;
+				expect(await router.sweepIdle()).toBe(0);
+				expect(running(chat(1))).toBe(true);
+				leftWork.delete(chat(1));
+				expect(await router.sweepIdle()).toBe(1);
+				expect(reasons()).toEqual(["legacy"]);
+			});
+		}
+
+		test("legacy: it stops 90 minutes after the last activity even with work left", async () => {
+			const lane = laneOriginKey("work");
+			await work(lane);
+			leftWork.set(lane, JOB);
+			now += TAIL_HOLD_MAX_MS - 1;
+			expect(await router.sweepIdle()).toBe(0);
+			now += 1;
+			expect(await router.sweepIdle()).toBe(1);
+			expect(reasons()).toEqual(["legacy"]);
+		});
+
+		test("legacy: a child whose state cannot be read stops at the idle time, as before", async () => {
+			await rebuilt({ keepResident: false });
+			await work(chat(1));
+			leftWork.set(chat(1), JOB);
+			percents.set(chat(1), "throws");
+			now += IDLE_STOP_MS;
+			expect(await router.sweepIdle()).toBe(1);
+			expect(reasons()).toEqual(["legacy"]);
+			expect(logs.filter((l) => l.includes("event=idle_state_failed"))).toHaveLength(1);
+		});
+
+		test("a session that is only unsettled has no work left: it stops at the idle time", async () => {
+			await rebuilt({ keepResident: false });
+			await work(chat(1));
+			leftWork.set(chat(1), { settled: false });
+			now += IDLE_STOP_MS;
+			expect(await router.sweepIdle()).toBe(1);
+		});
+
+		test("a monitor child stops after its 2 minutes with work left", async () => {
+			const monitor = monitorOrigin(
+				store.monitors.addMonitor({
+					name: "retro",
+					trigger: { kind: "cron", schedule: "0 23 * * *", timezone: "UTC" },
+					instruction: "x",
+					overlap: "queue",
+					enabled: true,
+				}).id,
+			);
+			await work(monitor);
+			leftWork.set(monitor, JOB);
+			now += MONITOR_IDLE_STOP_MS;
+			expect(await router.sweepIdle()).toBe(1);
+			expect(running(monitor)).toBe(false);
+		});
+
+		test("a child that wakes while its state is read is not stopped", async () => {
+			let resting = true;
+			let stops = 0;
+			const keeper = new IdleKeeper(
+				{
+					originKey: laneOriginKey("work"),
+					log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
+					clock: { now: () => now },
+				},
+				{
+					due: () => resting,
+					since: () => now - IDLE_STOP_MS,
+					state: async () => {
+						resting = false;
+						return { idle: true } as OmpState;
+					},
+					stop: async () => {
+						stops += 1;
+					},
+				},
+			);
+			expect(await keeper.sweep({})).toBe(false);
+			expect(stops).toBe(0);
+		});
+
+		test("high context use waits for the work, then stops", async () => {
+			await work(chat(1));
+			percents.set(chat(1), 80);
+			leftWork.set(chat(1), JOB);
+			now += IDLE_STOP_MS;
+			expect(await router.sweepIdle()).toBe(0);
+			leftWork.delete(chat(1));
+			expect(await router.sweepIdle()).toBe(1);
+			expect(reasons()).toEqual(["context"]);
+		});
+
+		test("the resident cap releases only children without work, however long the others rested", async () => {
+			await rebuilt({ maxResident: 2 });
+			for (const n of [1, 2, 3, 4]) {
+				await work(chat(n));
+				now += MIN;
+			}
+			leftWork.set(chat(1), JOB);
+			leftWork.set(chat(3), RUNNING);
+			now += IDLE_STOP_MS;
+			expect(await router.sweepIdle()).toBe(2);
+			expect([1, 2, 3, 4].map((n) => running(chat(n)))).toEqual([true, false, true, false]);
+			leftWork.set(chat(2), JOB);
+			await work(chat(2));
+			now += IDLE_STOP_MS;
+			expect(await router.sweepIdle()).toBe(0);
+			expect([1, 2, 3].map((n) => running(chat(n)))).toEqual([true, true, true]);
+		});
+
+		test("low memory releases children without work first, one with work only when no other is left", async () => {
+			for (const n of [1, 2, 3]) {
+				await work(chat(n));
+				now += MIN;
+			}
+			leftWork.set(chat(1), JOB);
+			leftWork.set(chat(2), RUNNING);
+			now += IDLE_STOP_MS;
+			pressure = () => ({ sessionFull: false, memoryLow: true });
+			const left = [];
+			for (let sweep = 0; sweep < 3; sweep += 1) {
+				expect(await router.sweepIdle()).toBe(1);
+				left.push([1, 2, 3].filter((n) => running(chat(n))));
+			}
+			expect(left).toEqual([[1, 2], [2], []]);
+			expect(reasons()).toEqual(["host_pressure", "host_pressure", "host_pressure"]);
+		});
+
+		test("a full session count takes the idle children first, then the longest rested with work", async () => {
+			const origins = [1, 2, 3, 4].map(chat);
+			for (const origin of origins) {
+				await work(origin);
+				now += MIN;
+			}
+			leftWork.set(chat(1), JOB);
+			leftWork.set(chat(2), JOB);
+			now += IDLE_STOP_MS;
+			pressure = () => ({ sessionFull: origins.filter(running).length >= 2, memoryLow: false });
+			expect(await router.sweepIdle()).toBe(3);
+			expect(origins.map(running)).toEqual([false, true, false, false]);
 		});
 	});
 
