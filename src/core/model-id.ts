@@ -39,14 +39,35 @@ export function parseFallbackSelector(raw: string | undefined): { model: string;
 	return thinking === undefined ? { model } : { model, thinking };
 }
 
+/** `parseFallbackSelector` for a model the owner wrote, whose provider may be left out: `id[@vendor][:thinking]`. */
+export function parseModelSelector(raw: string): { model: string; thinking?: string } | undefined {
+	if (raw.includes("/")) return parseFallbackSelector(raw);
+	const parsed = parseFallbackSelector(`x/${raw.trim()}`);
+	return parsed === undefined ? undefined : { ...parsed, model: parsed.model.slice(2) };
+}
+
+/** The entry of `models` that `id` names. Without a provider it is the one entry of that name; several stay unresolved. */
+function listedAs(models: readonly string[] | undefined, id: string): string | undefined {
+	if (models === undefined || models.includes(id)) return models && id;
+	if (id.includes("/")) return undefined;
+	const named = models.filter((model) => splitModel(model).model === id);
+	return named.length === 1 ? named[0] : undefined;
+}
+
 /**
- * What to hand `setModel` for a configured model: `models` (the child's list) holds bare ids, so a `:thinking` suffix
- * is split off. An id the list holds as written merely ends that way and stays whole.
+ * What to hand `setModel` for a configured model: `models` (the child's list) holds `provider/id`, so a left-out
+ * provider is filled in and a `:thinking` suffix is split off. An id the list holds as written merely ends that way and
+ * stays whole.
  */
 export function splitListedModel(
 	models: readonly string[] | undefined,
 	configured: string,
 ): { model: string; thinking?: string } {
-	const parsed = models?.includes(configured) === true ? undefined : parseFallbackSelector(configured);
-	return parsed?.thinking === undefined ? { model: configured } : parsed;
+	const whole = listedAs(models, configured);
+	const parsed = whole === undefined ? parseModelSelector(configured) : undefined;
+	if (parsed === undefined) return { model: whole ?? configured };
+	const model = listedAs(models, parsed.model);
+	return parsed.thinking === undefined
+		? { model: model ?? configured }
+		: { model: model ?? parsed.model, thinking: parsed.thinking };
 }

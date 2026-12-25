@@ -4,10 +4,9 @@
 // compared again when it ends.
 
 import type { JabbuConfig } from "../config";
-import { effectiveOriginSettings } from "../core/mailbox-settings";
-import { parseFallbackSelector } from "../core/model-id";
+import { parseModelSelector } from "../core/model-id";
 import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
-import { resolveOriginPreset, withPresetConfig } from "../core/presets";
+import { expectedOriginSettings, resolveOriginPreset, withPresetConfig } from "../core/presets";
 import type { Store } from "../store/db";
 import type { DaemonContext } from "./daemon-context";
 
@@ -19,24 +18,32 @@ function startSettings(store: Store, config: JabbuConfig, originKey: string): St
 	const { ompProfile, ompConfigOverlay, model, thinking } =
 		preset === undefined ? config : withPresetConfig(config, preset.preset);
 	// A `:thinking` suffix of the model is the child's thinking unless one is set.
-	const suffix = model === undefined ? undefined : parseFallbackSelector(model)?.thinking;
+	const suffix = model === undefined ? undefined : parseModelSelector(model)?.thinking;
 	return { ompProfile, ompConfigOverlay, model, thinking: thinking ?? suffix };
 }
 
 /**
  * Whether a running child started on `was` has to be replaced to run on `now`. A model or thinking change is left to
- * the turn-start sync, except where that sync cannot bring it: a monitor, a pinned model, or a value that is gone.
+ * the turn-start sync, except where that sync cannot bring it: a monitor, a pinned model, an agy model, or a value that
+ * is gone.
  */
-function needsNewChild(store: Store, originKey: string, was: StartSettings, now: StartSettings): boolean {
+function needsNewChild(
+	store: Store,
+	config: JabbuConfig,
+	originKey: string,
+	was: StartSettings,
+	now: StartSettings,
+): boolean {
 	if (was.ompProfile !== now.ompProfile || was.ompConfigOverlay !== now.ompConfigOverlay) return true;
-	const origin = store.getOrigin(originKey);
-	const pinned = origin === undefined ? undefined : effectiveOriginSettings(store, originKey, origin);
+	const { pinnedModel, pinnedThinking } = expectedOriginSettings(
+		{ store, originKey, presets: () => config.presets },
+		store.getOrigin(originKey),
+	);
 	const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
-	const pinnedModel = pinned?.model ?? null;
 	if (was.model !== now.model && pinnedModel === null) {
-		if (monitor || now.model === undefined || now.model.startsWith("agy/")) return true;
+		if (monitor || config.agent === "agy" || now.model === undefined || now.model.startsWith("agy/")) return true;
 	}
-	if (was.thinking === now.thinking || (pinned?.thinking ?? null) !== null) return false;
+	if (was.thinking === now.thinking || pinnedThinking !== null) return false;
 	return monitor || pinnedModel !== null || now.thinking === undefined;
 }
 
@@ -70,7 +77,8 @@ export class PresetReload {
 				if (store.getOrigin(originKey) === undefined) this.#launched.delete(originKey);
 				continue;
 			}
-			if (needsNewChild(store, originKey, was, startSettings(store, options.config, originKey))) this.#stop(originKey);
+			const now = startSettings(store, options.config, originKey);
+			if (needsNewChild(store, options.config, originKey, was, now)) this.#stop(originKey);
 		}
 	}
 

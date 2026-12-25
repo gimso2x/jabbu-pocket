@@ -107,6 +107,15 @@ export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolea
 }
 
 /**
+ * Whether `row` may answer an owner's question card, by where it came from (never its text): only a message of the owner.
+ * Not an `injected` row (`jabbu inject`, which anyone with the socket can send), not autonomous work (`isAutonomousRow`),
+ * and not a resume row (`cut-…`), whose text the core wrote.
+ */
+export function mayAnswerCard(originKey: string, row: AutonomousProbe): boolean {
+	return !row.injected && !row.platformMessageId.startsWith(CONTINUE_ID_PREFIX) && !isAutonomousRow(originKey, row);
+}
+
+/**
  * Pending rows in the order a drain takes them: a resume row (`cut-<original id>`) stands where its cut turn stood, ahead
  * of what arrived while the restart held it. Behind them, its "직전 턴" would name a later request's turn.
  */
@@ -196,6 +205,11 @@ export interface MailboxDeps {
 	presets?: () => Record<string, import("../config").PresetConfig> | undefined;
 	/** `!preset` switched or cleared the preset of `originKey`; threads inherit it. Called on the actor chain: it must never await. */
 	onPresetApplied?: (originKey: string) => void;
+	/**
+	 * A `!stop` / `!new` row is about to run, `receivedAt` = when the ledger took it. Called on the actor chain: it
+	 * must neither await nor throw.
+	 */
+	onConversationReset?: (info: { threadRef: string; receivedAt: number }) => void;
 	/** Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at 3x (`dailyUsd` is not read here); absent, or a key absent, = that ceiling is off. */
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
 	/** Live `turnTimeouts` from config (A-1): first-event stall and monitor first-event abort ceilings; absent = defaults. */
@@ -223,6 +237,8 @@ export interface MailboxDeps {
 	 * is a snapshot of the whole summary. Raw texts: redact before they reach the chat.
 	 */
 	onProgress?: (info: { originKey: string; threadRef: string; progress: TurnProgress }) => void;
+	/** The turn `rowId` opened runs now: a message that waited behind an earlier turn gets its own status. Must not throw. */
+	onTurnStarted?: (info: { originKey: string; threadRef: string; rowId: string }) => void;
 	/** Owner escalation for a run of failed turns: the bot reporting "나 망가짐" by itself. */
 	onEscalate?: (info: TurnFailureEscalation) => void;
 	/** A turn's omp retry reported a provider usage limit; once per turn, on the actor chain (never await the platform). */
@@ -539,7 +555,14 @@ export interface PauseCheck {
 
 export type RouterMailboxDeps = Pick<
 	MailboxDeps,
-	"promptLanguage" | "sentAt" | "onDispatchFailed" | "presets" | "onPresetApplied" | "checkSessionLease"
+	| "promptLanguage"
+	| "sentAt"
+	| "onDispatchFailed"
+	| "presets"
+	| "onPresetApplied"
+	| "onConversationReset"
+	| "onTurnStarted"
+	| "checkSessionLease"
 >;
 
 /**
@@ -551,7 +574,8 @@ export interface MailboxHost {
 	turn(): ActiveTurn | undefined;
 	driver(): OmpSessionDriver | undefined;
 	background(event: string, task: () => Promise<void>): void;
-	onFinal(driver: OmpSessionDriver, final: OmpFinal, stopFirst?: boolean): Promise<void>;
+	/** `stopFirst` stops the child before the drain; `wedged` (default: `stopFirst`) does not ask it anything more. */
+	onFinal(driver: OmpSessionDriver, final: OmpFinal, stopFirst?: boolean, wedged?: boolean): Promise<void>;
 	/** `picked` opens that saved session as the next epoch, which the caller commits once this resolves. */
 	ensureDriver(threadRef: string, picked?: { sessionDir: string; sessionFile: string }): Promise<OmpSessionDriver>;
 	stopDriver(): Promise<void>;
@@ -564,10 +588,6 @@ export interface MailboxHost {
 	/** `/queue retry` (`retryId`): an earlier `!stop`/`!new` no longer cancels the row `id`. */
 	exemptFromCancel(id: string, retryId: string): void;
 	noteModelApplied?(model: string): void; // `!model <x>` applied this model (the `setModel` return)
-	/** `!model <x>` while a turn runs: queues the model change for right after the running turn settles. */
-	queueModel?(model: string): void;
-	/** Model queued during the running turn, awaiting application once the turn ends. */
-	pendingModel?(): string | undefined;
 	/** Reason queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason(): string | undefined;
 }

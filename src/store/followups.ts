@@ -154,13 +154,18 @@ export class FollowupLedger {
 	/**
 	 * Closes every open wait row of the thread; timer rows (`set_at IS NOT NULL`) survive — a timer is an alarm on
 	 * the thread, not a wait for a detached job, so it ends only via disarm / fire / expiry / peer-reply / missed.
-	 * The rows it closed.
+	 * `armedBy` leaves rows armed after it open. The rows it closed.
 	 */
-	closeThread(threadRef: string, reason: FollowupCloseReason, now: number): FollowupRow[] {
-		const openWaits = "thread_ref = ? AND closed_at IS NULL AND set_at IS NULL";
+	closeThread(
+		threadRef: string,
+		reason: FollowupCloseReason,
+		now: number,
+		armedBy = Number.MAX_SAFE_INTEGER,
+	): FollowupRow[] {
+		const openWaits = "thread_ref = ? AND closed_at IS NULL AND set_at IS NULL AND armed_at <= ?";
 		const raws = this.#db
 			.query(`UPDATE followups SET closed_at = ?, close_reason = ? WHERE ${openWaits} RETURNING ${COLUMNS}`)
-			.all(now, reason, threadRef) as RawRow[];
+			.all(now, reason, threadRef, armedBy) as RawRow[];
 		return raws.map(toRow);
 	}
 

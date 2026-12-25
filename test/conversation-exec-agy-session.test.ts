@@ -300,6 +300,7 @@ async function fallbackConfigArgs(ownerOverlay: string | undefined): Promise<str
 		},
 		deps: {
 			agyPool: blocked as AgyAccountPool,
+			ompModel: {},
 			cwdFor: () => root,
 			rotationContextFor: () => null,
 			botRpcEnv: () => ({ env: {} }),

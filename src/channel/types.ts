@@ -92,6 +92,15 @@ export interface CoreSink {
 	isDraining?(): boolean;
 }
 
+/**
+ * What the ledger says of one tracked message when a delivery finishes its thread's status. `open`: its own turn still
+ * waits, runs, or has an answer to post, so this delivery ends nothing for it; `closed`: it ends with this delivery;
+ * `cancelled`: this delivery's command dropped it.
+ */
+export type RowFate = "open" | "closed" | "cancelled";
+/** `DeliverySource.rowFate` of one delivery. */
+export type FateOf = (rowId: string) => RowFate;
+
 export interface DeliveryItem {
 	deliveryId: number;
 	originKey: string;
@@ -156,6 +165,8 @@ export interface DeliverySource {
 	 * Absent: expiry finishes nothing. */
 	takeExpired?(): Promise<DeliveryItem[]> | DeliveryItem[];
 	hasHeld?(threadRef: string, beforeDeliveryId: number): boolean | Promise<boolean>;
+	/** The fate of inbound row `rowId` under this delivery, read when asked. Absent: every message of the thread ends with it. */
+	rowFate?(deliveryId: number, rowId: string): RowFate;
 	hasEarlierPending?(threadRef: string, beforeDeliveryId: number): boolean | Promise<boolean>;
 	repostIsIdempotent?: boolean; // a recovered repost cannot duplicate here (web keys its messages), so no hold is needed
 	/** Rate limited (429 or still blocked): nothing more was posted; retry at `retry.at` without counting a failure.

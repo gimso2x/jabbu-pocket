@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import type { JabbuConfig } from "../config";
+import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import type { Logger } from "../log";
 import type { OmpSessionDriver } from "../omp/driver";
 import { hostedOmpOverlayPath } from "../omp/hosted-overlay";
 import { RpcOmpDriver } from "../omp/rpc-driver";
-import { systemPromptArgs } from "../omp/rpc-helpers";
+import { type RpcOmpDriverOptions, systemPromptArgs } from "../omp/rpc-helpers";
 import { checkOmpRuntime } from "../omp/runtime-check";
 import type { StandbyRecipe } from "../omp/standby";
 import { writeSystemPromptFile } from "../omp/system-prompt-file";
@@ -28,6 +29,15 @@ function recordSpawnPromptHash(log: Logger, sessionDir: string, prompt: string):
 		log.warn("spawn_prompt_hash_failed", { sessionDir, error: String(error) });
 	}
 }
+
+/** How a child of `origin` waits for omp's leftover work after an answer: a monitor does not hold its turn for it. */
+export const tailOptions = (
+	origin: string,
+	clock: { now(): number },
+): Pick<RpcOmpDriverOptions, "tailHold" | "now"> => ({
+	tailHold: !origin.startsWith(MONITOR_ORIGIN_PREFIX),
+	now: () => clock.now(),
+});
 
 /** What a child of `origin` starts from, whether it is started now or was kept ready (`OmpStandby`). */
 export function ompStartRecipe({
@@ -137,6 +147,7 @@ export const ompRuntime: AgentRuntime = {
 			...(standby === undefined ? {} : { claimStandby: () => standby.claim(recipe) }),
 			hostTools: deps.hostToolsFor(origin),
 			answerDialog,
+			...tailOptions(origin, deps.clock),
 			log: deps.log,
 		});
 	},

@@ -260,7 +260,7 @@ describe("chat-commands", () => {
 			const queued = await send("/model-jabbu fake/beta");
 			expect(queued).toContain("작업이 끝나면");
 			expect(queued).toContain("fake/beta");
-			expect(store.getOrigin(ORIGIN)?.model).toBe("fake/beta");
+			expect(store.getOrigin(ORIGIN)?.model).toBeNull();
 			expect(lastDriver().calls.filter((c) => c.startsWith("set"))).toEqual([]);
 			expect(await send("!model")).toContain("대기 중인 모델 변경: fake/beta");
 			expect(await send("!queue")).toContain("다음 작업 전 모델 변경 대기: fake/beta");

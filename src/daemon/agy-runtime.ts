@@ -11,6 +11,7 @@ import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { readVersion } from "../ops/read-version";
 import { checkAgyConfigModels, checkOmpConfigModels, collectOmpConfigModels } from "./doctor-models";
 import { listOmpModels } from "./doctor-omp";
+import { tailOptions } from "./omp-runtime";
 import {
 	type AgentRuntime,
 	type CreateOriginDriverInput,
@@ -93,11 +94,14 @@ export const agyRuntime: AgentRuntime = {
 	createDriver(input: CreateOriginDriverInput): OmpSessionDriver {
 		const { deps, config, origin, sessionDir, systemPrompt, unattended, mcpReg } = input;
 		const overlayConfig = config.ompConfigOverlay;
+		// The model in force (preset over config) when it is agy's; another provider's leaves the child on agy's own default.
+		const { provider, model } = deps.ompModel;
+		const agyModel = provider === undefined || provider === "agy" ? model : undefined;
 		const agy = new AgyOmpDriver({
 			agyExecutable: config.agyExecutable ?? "agy",
 			cwd: deps.cwdFor(origin),
 			sessionDir,
-			...(deps.agyModel === undefined ? {} : { model: deps.agyModel }),
+			...(agyModel === undefined ? {} : { model: agyModel }),
 			...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 			systemPrompt,
 			...(mcpReg === undefined ? {} : { mcpServers: [mcpReg.descriptor], onStop: () => mcpReg.revoke() }),
@@ -128,6 +132,7 @@ export const agyRuntime: AgentRuntime = {
 					...(overlayConfig === undefined ? {} : { overlayConfig }),
 					extraArgs: fallbackSystemPromptArgs(fallbackDir, input),
 					hostTools: [],
+					...tailOptions(origin, deps.clock),
 					log: deps.log,
 				});
 			},

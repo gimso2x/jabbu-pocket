@@ -20,5 +20,8 @@ export function headTailReason(text: string): string {
  */
 export const rotationCursorKey = (originKey: string): string => `rotation:${originKey}`;
 
-/** Ledger cursor holding the epoch of a session picked with `!resume` whose first turn has not been sent yet. */
+/** Ledger cursor holding the epoch of a session picked with `!resume` in which no model call was seen yet. */
 export const resumePinKey = (originKey: string): string => `resume_pin:${originKey}`;
+
+/** Ledger cursor holding the `!model` choice made while a turn ran (`readQueuedModel`), until a child took it or refused it. */
+export const queuedModelKey = (originKey: string): string => `queued_model:${originKey}`;

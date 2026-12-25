@@ -127,13 +127,20 @@ function conversationsOf(store: DaemonStore, threadRef: string): string[] {
 
 /**
  * `/new` and `!stop` end the thread's waiting: every open wait row of it closes (timers survive), and so does every
- * unfinished promise of its conversation, so no wake reopens what the owner ended.
+ * unfinished promise of its conversation, so no wake reopens what the owner ended. `receivedAt` (a command run after
+ * it was received, e.g. one a restart drain held): only rows registered at or before it close.
  */
-export function closeThreadFollowups(ctx: DaemonContext, threadRef: string, reason: FollowupCloseReason): void {
+export function closeThreadFollowups(
+	ctx: DaemonContext,
+	threadRef: string,
+	reason: FollowupCloseReason,
+	receivedAt?: number,
+): void {
 	const store = ctx.store;
 	if (store === undefined) return;
 	const now = ctx.clock.now();
-	for (const { id, origin } of store.promises.closeOrigins(conversationsOf(store, threadRef), "origin_reset", now))
+	const conversations = conversationsOf(store, threadRef);
+	for (const { id, origin } of store.promises.closeOrigins(conversations, "origin_reset", now, receivedAt))
 		ctx.log.info("promise_closed", { id, origin, reason: "origin_reset" });
-	if (store.followups.closeThread(threadRef, reason, now).length > 0) void settleThreads(ctx, [threadRef]);
+	if (store.followups.closeThread(threadRef, reason, now, receivedAt).length > 0) void settleThreads(ctx, [threadRef]);
 }

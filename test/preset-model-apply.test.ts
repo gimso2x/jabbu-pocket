@@ -236,7 +236,7 @@ describe("preset model apply before turn", () => {
 		await untilFinal(router, DM, driver, () => driver.release());
 	});
 
-	test("4a. an explained fallback active model is not overridden by the preset", async () => {
+	test("4a. an explained fallback active model gives way once the preset names another model", async () => {
 		configure({ a: { model: OPUS }, b: { model: HYEON } }, "a", OPUS, { restoredModel: OPUS });
 		const { router, driver } = await start();
 		emitFallback(driver, `${OPUS}:medium`, `${GLM}:high`, "Request failed: 429 rate_limit_error");
@@ -244,7 +244,7 @@ describe("preset model apply before turn", () => {
 
 		store.setCursor(presetCursorKey(DM), "b");
 		await router.route(msg("turn 2"));
-		expect(driver.calls).not.toContain(`setModel:${HYEON}`);
+		expectCallOrder(driver, `setModel:${HYEON}`, promptCall("turn 2", DM));
 		expect(driver.calls.filter((call) => call.startsWith("prompt:"))).toHaveLength(2);
 		await untilFinal(router, DM, driver, () => driver.release());
 	});
@@ -260,7 +260,7 @@ describe("preset model apply before turn", () => {
 		await untilFinal(router, DM, driver, () => driver.release());
 	});
 
-	test("4f. an abandoned refusal-fallback restore keeps the preset from overriding the fallback", async () => {
+	test("4f. an abandoned refusal-fallback restore gives way once the preset names another model", async () => {
 		configure({ neon: { model: GLM }, hyeon: { model: HYEON } }, "neon", OPUS, { restoredModel: GLM });
 		const router = makeRouter((driver) => {
 			driver.failSetModels = 2;
@@ -278,7 +278,7 @@ describe("preset model apply before turn", () => {
 		store.setCursor(presetCursorKey(DM), "hyeon");
 		await router.route(msg("turn 3"));
 		expect(driver.calls.filter((call) => call.startsWith("setModel-failed:"))).toHaveLength(2);
-		expect(driver.calls).not.toContain(`setModel:${HYEON}`);
+		expectCallOrder(driver, `setModel:${HYEON}`, promptCall("turn 3", DM));
 		expect(eventLines("refusal_fallback_restore_abandoned")).toHaveLength(1);
 		expect(driver.calls.filter((call) => call.startsWith("prompt:"))).toHaveLength(3);
 		await untilFinal(router, DM, driver, () => driver.release());

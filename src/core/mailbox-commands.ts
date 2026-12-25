@@ -5,7 +5,7 @@ import { helpCommandText } from "./command-help";
 import { compactCommand } from "./mailbox-compaction-barrier";
 import { pickOption } from "./mailbox-helpers";
 import { resumePinKey } from "./mailbox-log-text";
-import { healSessionFileFor } from "./mailbox-model-hold";
+import { healSessionFileFor, readQueuedModel, writeQueuedModel } from "./mailbox-model-hold";
 import { restartCommand } from "./mailbox-restart";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
 import {
@@ -13,6 +13,7 @@ import {
 	clearSessionCreateBudget,
 	releaseSessionCreateBudgetForRetry,
 } from "./mailbox-session-guard";
+import { lateNewScope, newEpochKeeping } from "./mailbox-stop";
 import { failureSign, isModelFailureSign, MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { presetCommand } from "./presets";
 import { removedCommandText } from "./removed-commands";
@@ -57,7 +58,7 @@ export async function commandReply(
 			return await compactCommand(host, arg, opRef, threadRef);
 		case "resume":
 			if (arg !== "" && host.turn()) return busyText;
-			return await resumeCommand(host, arg, threadRef);
+			return await resumeCommand(host, arg, opRef, threadRef);
 		case "new":
 			throw new Error("unreachable: /new is handled by #newEpoch");
 		case "stop":
@@ -73,7 +74,7 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	if (arg === "") {
 		// A wedged child must not turn a read-only listing into a `[turn failed]` notice: unknown model, list anyway.
 		const state = await driver.state().catch(() => undefined);
-		const pending = host.pendingModel?.();
+		const pending = readQueuedModel(host.deps.store, host.deps.originKey)?.model;
 		const listed = models
 			.slice(0, MAX_LISTED)
 			.map((model, i) => `${i + 1}. ${model}${model === state?.model ? " ◀" : ""}`);
@@ -92,9 +93,8 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 		return [`모델을 하나로 고를 수 없습니다: ${arg}`, ...hint].join("\n");
 	}
 	if (host.turn()) {
-		host.queueModel?.(picked);
-		host.deps.store.setOriginSettings(host.deps.originKey, { model: picked });
-		clearPresetFailure(host.deps.store, host.deps.originKey, "model");
+		// Not the pin yet: the pin is what the conversation runs on, and this model has not been taken by any child.
+		writeQueuedModel(host.deps.store, host.deps.originKey, { model: picked, threadRef });
 		host.deps.log.info("model_queued", { origin: host.deps.originKey, model: picked });
 		return `🔀 작업이 끝나면 모델을 ${picked}(으)로 바꿉니다. 다음 작업부터 적용됩니다.`;
 	}
@@ -107,7 +107,7 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	return `🔀 모델을 ${applied}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.`;
 }
 
-export async function resumeCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
+export async function resumeCommand(host: MailboxHost, arg: string, opRef: string, threadRef: string): Promise<string> {
 	const { store, originKey, log } = host.deps;
 	const sessions = listSavedSessions(dirname(host.deps.sessionDirFor(originKey, 1)));
 	const driver = host.driver();
@@ -139,14 +139,20 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	} catch (error) {
 		// A model that is gone is repaired in the picked file, once; the current session's file is not touched.
 		if (!isModelFailureSign(failureSign(error))) throw error;
-		if ((await healSessionFileFor(host.deps, threadRef, picked.file)) === undefined) throw error;
+		const revive = { failure: failureSign(error) };
+		if ((await healSessionFileFor(host.deps, threadRef, picked.file, revive)) === undefined) throw error;
 		releaseSessionCreateBudgetForRetry(store, originKey);
 		await host.ensureDriver(threadRef, target);
 	}
 	// Committed only now: a session omp cannot open leaves the conversation, its epoch and its waiting rows as they were.
-	const { epoch } = store.newEpoch(originKey, target.sessionDir, undefined, picked.file);
-	// The owner chose this session: its first turn runs in it, however long it rested (`rotateOnColdResume`).
-	store.setCursor(resumePinKey(originKey), String(epoch));
+	// What was sent after this command is meant for the picked session, like behind `!new`. Judged here, with no await
+	// before the epoch change: opening the session takes seconds, and messages arrive meanwhile.
+	const row = store.getInbound(opRef.slice(opRef.indexOf(":") + 1));
+	const keep = row === undefined ? new Set<string>() : lateNewScope(host.deps, row, undefined).keep;
+	newEpochKeeping(host.deps, target.sessionDir, opRef, keep, picked.file);
+	if (keep.size > 0) host.requestRedrain();
+	// The owner chose this session: its first model call runs in it, however long it rested (`rotateOnColdResume`).
+	store.setCursor(resumePinKey(originKey), String(store.getOrigin(originKey)?.epoch));
 	log.info("session_resumed", { origin: originKey, session: picked.id });
 	return `▶️ 세션 ${picked.id.slice(0, 8)}을(를) 이어갑니다. ${picked.preview}`;
 }
@@ -174,7 +180,7 @@ export async function queueText(host: MailboxHost): Promise<string> {
 	const lines: string[] = [];
 	if (turn) lines.push(`▶ 진행 중 · ${minutes(clock.now() - turn.startedAt)} 경과`);
 	else lines.push(host.driver() ? "▶ 진행 중인 작업 없음" : "▶ 진행 중인 작업 없음 · omp 프로세스 쉬는 중(세션 유지)");
-	const pendingModel = host.pendingModel?.();
+	const pendingModel = readQueuedModel(host.deps.store, host.deps.originKey)?.model;
 	if (pendingModel !== undefined) lines.push(`🔀 다음 작업 전 모델 변경 대기: ${pendingModel}`);
 	const quotaHold = host.quotaHoldReason();
 	if (quotaHold !== undefined) lines.push(`⏸ ${quotaHold}`);

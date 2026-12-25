@@ -9,7 +9,7 @@ import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { Logger } from "../log";
 import type { FinalOutcome } from "./text";
 import { errorText, FINAL_MARKS, formatElapsed, formatFooter, runningStatusText } from "./text";
-import type { AdapterClock } from "./types";
+import type { AdapterClock, FateOf, RowFate } from "./types";
 
 /** One message the turn's 👀 sits on (and the final mark lands on): channel + message id. */
 export interface StatusTarget {
@@ -33,6 +33,8 @@ export interface StatusEntry {
 	setup: Promise<void>;
 	/** False for command threads: they get no `⏳` message. */
 	showStatus: boolean;
+	/** The inbound row this status was opened for: the entry ends when that row does (`RowFate`). */
+	leadRow: string;
 	final: FinalOutcome | undefined;
 	/** The turn has emitted no omp event for the stall window; the status shows `STALL_STATUS_TEXT`. */
 	stalled: boolean;
@@ -52,6 +54,16 @@ export interface StatusEntry {
 	pendingEdit?: "progress" | "immediate";
 	/** The final flush in flight, so concurrent finish()/tick() calls share it instead of racing. */
 	finalInFlight?: Promise<void>;
+}
+
+/** A message that arrived beside a running status: steered into its turn, waiting for one of its own, or a command. */
+interface JoinedMessage {
+	channel: string;
+	root: string;
+	reaction: StatusTarget;
+	/** An owner message: its turn also shows the typing indicator. */
+	typing?: boolean;
+	setup: Promise<void>;
 }
 
 export interface StatusPlatform {
@@ -101,9 +113,16 @@ export class StatusTracker {
 	readonly #platform: StatusPlatform;
 	readonly #clock: AdapterClock;
 	readonly #intervalMs: number;
-	/** By `statusKey(threadRef, originKey)`. */
+	/** By `statusKey(threadRef, originKey)`: the status progress and stalls are shown on. */
 	readonly #statuses = new Map<string, StatusEntry>();
-	/** Entries a newer turn of the same thread and origin displaced while their rate-limited cleanup was still pending. */
+	/** By status key, then inbound row id: messages that have a 👀 but no status of their own. */
+	readonly #joined = new Map<string, Map<string, JoinedMessage>>();
+	/** By status key: the row whose turn started before its own `begin`. */
+	readonly #started = new Map<string, string>();
+	/**
+	 * Entries a newer turn of the same thread and origin displaced: their answer is still to be posted (`final`
+	 * undefined) or their rate-limited cleanup is pending.
+	 */
 	readonly #retiring: Array<{ key: string; entry: StatusEntry }> = [];
 	readonly #persistence: StatusPersistence | undefined;
 	/** By cursor key: messages a dead process left, read before this process could post any. */
@@ -132,20 +151,76 @@ export class StatusTracker {
 	/**
 	 * Registers the thread synchronously (before any await) so a delivery that finishes it while the 👀 / status
 	 * message are still in flight finds the entry and waits for `setup`. A previous turn still finishing its cleanup
-	 * keeps retrying on its own (tick): its entry retires instead of being lost under the new one.
+	 * keeps retrying on its own (tick): its entry retires instead of being lost under the new one. Beside a running
+	 * status only the 👀 is kept: `turnStarted` opens the message's own status if it was queued, and `finish` ends it.
 	 */
 	begin(
 		threadRef: string,
 		originKey: string,
-		input: { channel: string; root: string; reaction: StatusTarget; showStatus: boolean; setup: Promise<void> },
+		input: JoinedMessage & {
+			showStatus: boolean;
+			/** The message's inbound row id; absent: the reacted message's own `<channel>:<message id>`. */
+			rowId?: string;
+		},
 	): Promise<void> {
 		const key = statusKey(threadRef, originKey);
+		const rowId = input.rowId ?? `${input.reaction.channelId}:${input.reaction.messageId}`;
 		const existing = this.#statuses.get(key);
-		if (existing !== undefined && existing.final === undefined) {
-			existing.reactions.set(input.reaction.messageId, input.reaction.channelId);
-			existing.setup = Promise.all([existing.setup, input.setup]).then(() => undefined);
-			return existing.setup;
+		if (existing !== undefined && existing.final === undefined && this.#started.get(key) !== rowId) {
+			const joined = this.#joined.get(key) ?? new Map<string, JoinedMessage>();
+			joined.set(rowId, input);
+			this.#joined.set(key, joined);
+			return input.setup;
 		}
+		this.#started.delete(key);
+		return this.#open(key, rowId, input, input.showStatus);
+	}
+
+	/**
+	 * The turn of `rowId` started: a message that waited beside an earlier turn's status gets a status of its own now.
+	 * The message, when one was opened. A row nothing was begun for (injected, resumed after a restart) opens none.
+	 */
+	turnStarted(threadRef: string, originKey: string, rowId: string): JoinedMessage | undefined {
+		const key = statusKey(threadRef, originKey);
+		const current = this.#statuses.get(key);
+		const running = current !== undefined && current.final === undefined;
+		if (running && current.leadRow === rowId) return undefined;
+		const parked = this.#retiring.findIndex(
+			(r) => r.key === key && r.entry.final === undefined && r.entry.leadRow === rowId,
+		);
+		if (parked >= 0) {
+			const [own] = this.#retiring.splice(parked, 1);
+			if (own !== undefined) this.#statuses.set(key, own.entry);
+			if (current !== undefined) this.#retiring.push({ key, entry: current });
+			return undefined;
+		}
+		const waiting = this.#joined.get(key)?.get(rowId);
+		if (waiting === undefined) {
+			if (running) this.#started.set(key, rowId);
+			return undefined;
+		}
+		this.#unjoin(key, rowId);
+		void this.#open(key, rowId, waiting, true);
+		return waiting;
+	}
+
+	#unjoin(key: string, rowId: string): void {
+		const joined = this.#joined.get(key);
+		joined?.delete(rowId);
+		if (joined?.size === 0) this.#joined.delete(key);
+	}
+
+	/** The thread's statuses no delivery ended yet: displaced ones first, then the current one. */
+	#running(key: string): StatusEntry[] {
+		const current = this.#statuses.get(key);
+		return [
+			...this.#retiring.filter((r) => r.key === key).map((r) => r.entry),
+			...(current === undefined ? [] : [current]),
+		].filter((entry) => entry.final === undefined);
+	}
+
+	#open(key: string, leadRow: string, input: JoinedMessage, showStatus: boolean): Promise<void> {
+		const existing = this.#statuses.get(key);
 		if (existing !== undefined) this.#retiring.push({ key, entry: existing });
 		const now = this.#clock.now();
 		const entry: StatusEntry = {
@@ -157,7 +232,8 @@ export class StatusTracker {
 			lastUpdateAt: now,
 			reactions: new Map([[input.reaction.messageId, input.reaction.channelId]]),
 			setup: Promise.resolve(),
-			showStatus: input.showStatus,
+			showStatus,
+			leadRow,
 			final: undefined,
 			stalled: false,
 			progress: undefined,
@@ -167,7 +243,7 @@ export class StatusTracker {
 		};
 		this.#statuses.set(key, entry);
 		const initialText = `⏳ 작업 중 · ${formatElapsed(0)}`;
-		const created = input.showStatus
+		const created = showStatus
 			? this.#platform.create(entry, initialText).then(() => {
 					entry.lastText = initialText;
 					const { statusChannel, statusId } = entry;
@@ -188,7 +264,10 @@ export class StatusTracker {
 			if (entry.final !== undefined) await this.#flushFinal(key, entry);
 			else if (this.#clock.now() - entry.lastUpdateAt >= this.#intervalMs) await this.#updateRunning(entry);
 		}
-		for (const { key, entry } of [...this.#retiring]) await this.#flushFinal(key, entry);
+		for (const { key, entry } of [...this.#retiring]) {
+			if (entry.final !== undefined) await this.#flushFinal(key, entry);
+			else if (this.#clock.now() - entry.lastUpdateAt >= this.#intervalMs) await this.#updateRunning(entry);
+		}
 	}
 
 	/** The daemon reports a silent (or resumed) turn: the running status text switches at once, outside the cadence. */
@@ -225,58 +304,112 @@ export class StatusTracker {
 
 	/**
 	 * Marks the turn finished: the status message is deleted (`delete`: the answer carries the footer) or becomes
-	 * ✅/⚠️ (`update`), 👀 is removed, the result mark added. Retried by tick() under a rate limit.
+	 * ✅/⚠️ (`update`), 👀 is removed, the result mark added. Retried by tick() under a rate limit. `fateOf` names what
+	 * this delivery ends: a status whose lead row is still open and a message still waiting are left as they are.
 	 */
 	async finish(
 		threadRef: string,
 		originKey: string,
 		outcome: FinalOutcome,
 		action: "delete" | "update" = "update",
+		fateOf?: FateOf,
 	): Promise<void> {
 		const key = statusKey(threadRef, originKey);
+		const outcomeOf = (fate: RowFate | undefined): FinalOutcome =>
+			fate === "cancelled" ? "cancelled" : fate === "closed" && outcome === "cancelled" ? "done" : outcome;
+		const running = this.#running(key);
+		const joined = [...(this.#joined.get(key) ?? [])];
+		if (running.length > 0 || joined.length > 0) {
+			const ended: StatusEntry[] = [];
+			for (const entry of running) {
+				const fate = fateOf?.(entry.leadRow);
+				if (fate === "open") continue;
+				entry.final = outcomeOf(fate);
+				entry.finalAction = action;
+				ended.push(entry);
+			}
+			for (const [rowId, message] of joined) {
+				const fate = fateOf?.(rowId);
+				if (fate === "open") continue;
+				this.#unjoin(key, rowId);
+				const final = outcomeOf(fate);
+				const { channelId, messageId } = message.reaction;
+				const turn = ended.findLast((entry) => entry.final === final);
+				if (turn !== undefined) {
+					turn.reactions.set(messageId, channelId);
+					turn.setup = Promise.all([turn.setup, message.setup]).then(() => undefined);
+					continue;
+				}
+				const alone = this.#endedEntry(message, rowId, final);
+				this.#retiring.push({ key, entry: alone });
+				ended.push(alone);
+			}
+			if (this.#running(key).length === 0) this.#started.delete(key);
+			await Promise.all(ended.map((entry) => this.#flushFinal(key, entry)));
+			return;
+		}
 		let entry = this.#statuses.get(key);
 		if (entry === undefined) {
 			const parsed = parseThreadRef(threadRef);
-			if (parsed === undefined) return;
+			if (parsed === undefined || fateOf?.(threadRef) === "open") return;
 			// After a restart nothing is tracked; the thread root is where the first 👀 lives. A top-level turn (a slash
 			// command typed in the channel) has no root message: `-` is no message id, so it gets no reaction.
-			const now = this.#clock.now();
-			const top = parsed.threadTs === TOP_LEVEL_TS;
-			entry = {
-				channel: parsed.channel,
-				root: parsed.threadTs,
-				statusChannel: undefined,
-				statusId: undefined,
-				startedAt: now,
-				lastUpdateAt: now,
-				reactions: new Map(top ? [] : [[parsed.threadTs, parsed.channel]]),
-				setup: Promise.resolve(),
-				showStatus: false,
-				final: undefined,
-				stalled: false,
-				progress: undefined,
-				finalAction: "update",
-				statusDone: false,
-				reactionsDone: false,
-			};
+			const { channel, threadTs: root } = parsed;
+			const reaction = { channelId: channel, messageId: root };
+			entry = this.#endedEntry({ channel, root, reaction, setup: Promise.resolve() }, threadRef, outcome);
+			if (root === TOP_LEVEL_TS) entry.reactions.clear();
 			this.#statuses.set(key, entry);
 		}
-		entry.final = outcome;
+		entry.final = outcomeOf(fateOf?.(entry.leadRow));
 		entry.finalAction = action;
 		await this.#flushFinal(key, entry);
 	}
 
+	/** An entry with no status message of its own: only its 👀 is left to swap for the mark. */
+	#endedEntry(message: JoinedMessage, leadRow: string, final: FinalOutcome): StatusEntry {
+		const now = this.#clock.now();
+		return {
+			channel: message.channel,
+			root: message.root,
+			statusChannel: undefined,
+			statusId: undefined,
+			startedAt: now,
+			lastUpdateAt: now,
+			reactions: new Map([[message.reaction.messageId, message.reaction.channelId]]),
+			setup: message.setup,
+			showStatus: false,
+			leadRow,
+			final,
+			stalled: false,
+			progress: undefined,
+			finalAction: "update",
+			statusDone: false,
+			reactionsDone: false,
+		};
+	}
+
 	/** `✅ 00:42 · 도구 6회` for a thread whose running status this answer replaces; none without a running status
-	 * (monitor, post-restart) or for a command thread, which never showed a `⏳` message. */
-	footer(threadRef: string, originKey: string, outcome: "done" | "failed"): string | undefined {
-		const entry = this.#statuses.get(statusKey(threadRef, originKey));
-		if (entry === undefined || entry.final !== undefined || !entry.showStatus) return undefined;
+	 * (monitor, post-restart), for a command thread, which never showed a `⏳` message, or beside another turn's. */
+	footer(threadRef: string, originKey: string, outcome: "done" | "failed", fateOf?: FateOf): string | undefined {
+		const ending = this.#running(statusKey(threadRef, originKey)).filter(
+			(running) => running.showStatus && fateOf?.(running.leadRow) !== "open",
+		);
+		const entry = ending.find((candidate) => candidate.progress !== undefined) ?? ending[0];
+		if (entry === undefined) return undefined;
 		return formatFooter(outcome, this.#clock.now() - entry.startedAt, entry.progress?.tools ?? 0);
 	}
 
 	/** Whether a running (or finishing) status of `originKey` is tracked in the thread (`finishDeliveryStatus`'s `tracks`). */
 	tracks(threadRef: string, originKey: string): boolean {
-		return this.#statuses.has(statusKey(threadRef, originKey));
+		const key = statusKey(threadRef, originKey);
+		return this.#statuses.has(key) || this.#joined.has(key) || this.#retiring.some((r) => r.key === key);
+	}
+
+	/** Whether a turn of the thread goes on after a delivery with `fateOf`: its typing and title word stay too. */
+	staysOpen(threadRef: string, originKey: string, fateOf: FateOf | undefined): boolean {
+		if (fateOf === undefined) return false;
+		const open = (rowId: string): boolean => fateOf(rowId) === "open";
+		return this.#running(statusKey(threadRef, originKey)).some((entry) => open(entry.leadRow)) || open(threadRef);
 	}
 
 	#withCursors(run: (cursors: StatusCursors) => void): void {
