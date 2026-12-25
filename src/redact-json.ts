@@ -2,10 +2,9 @@
  * Masking for values shown as JSON (tool arguments): every string and object key is masked before serializing, since
  * an escaped line break or quote hides a secret's edge from the text patterns.
  */
-import { CREDENTIAL_FIELDS, REDACTED, redact } from "./redact";
+import { CREDENTIAL_FIELDS, CREDENTIAL_SCHEME, REDACTED, redact } from "./redact";
 
 const CREDENTIAL_KEYS = CREDENTIAL_FIELDS.map(({ names, floor }) => ({ key: new RegExp(`\\b${names}$`, "i"), floor }));
-const SCHEME = /^(?:Basic|Bearer)\s+/i;
 
 /**
  * A `JSON.stringify` replacer for one serialization. A value under a credential name is masked whole from the same
@@ -17,7 +16,8 @@ export function maskingReplacer(): (this: object, key: string, value: unknown) =
 		const floor = inherited.get(this) ?? CREDENTIAL_KEYS.find((field) => field.key.test(key))?.floor;
 		if (typeof value !== "object" || value === null) {
 			const scalar = typeof value === "string" || typeof value === "number";
-			if (floor !== undefined && scalar && String(value).replace(SCHEME, "").length >= floor) return REDACTED;
+			if (floor !== undefined && scalar && String(value).replace(CREDENTIAL_SCHEME, "").length >= floor)
+				return REDACTED;
 			return typeof value === "string" ? redact(value) : value;
 		}
 		// Rebuilt only when a key needs masking, so an ordinary object (and a cycle through it) is serialized as is.

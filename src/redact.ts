@@ -234,27 +234,79 @@ export const CREDENTIAL_FIELDS = [
 	{ names: "(?:(?:access|refresh|id)_token|client[_-]?secret|api[_-]?key|password|passwd|secret)", floor: 8 },
 	{ names: "authorization", floor: 16 },
 ] as const;
-const [TOKEN_FIELD_PATTERN, AUTHORIZATION_FIELD_PATTERN] = CREDENTIAL_FIELDS.map(
-	({ names, floor }) =>
-		new RegExp(`(["']?\\b${names}["']?\\s*[:=]\\s*["']?)(?:(?:Basic|Bearer)\\s+)?[^"'&\\s,}]{${floor},}`, "gi"),
-) as [RegExp, RegExp];
+/** A scheme word in front of a credential: masked with it, not counted for the floor. */
+export const CREDENTIAL_SCHEME = /^(?:Basic|Bearer)\s+/i;
+const FIELD_RULES = CREDENTIAL_FIELDS.map(({ names, floor }) => ({
+	// `name:` / `"name": "` / `\"name\":\"`: group 1 closes the quoted name, group 2 opens the quoted value.
+	head: new RegExp(`\\b${names}(\\\\*["'])?\\s*[:=]\\s*(\\\\*["'])?`, "gi"),
+	bare: new RegExp(`(?:(?:Basic|Bearer)\\s+)?[^"'&\\s,}]{${floor},}`, "iy"),
+	floor,
+}));
+
+/**
+ * Where the value opened by `opener` (a quote behind `depth` backslashes) ends: before its closing quote, or at the
+ * end of the line when nothing closes it. Inside a string nested `depth` deep a quote of the value itself carries
+ * `2 * depth + 1` backslashes more than whole escaped pairs; any other quote closes the value or a string around it.
+ */
+function quotedValueEnd(text: string, from: number, opener: string): number {
+	const quote = opener.at(-1);
+	const depth = opener.length - 1;
+	const period = 2 * (depth + 1);
+	let slashes = 0;
+	for (let i = from; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === "\n" || ch === "\r") return i;
+		if (ch === quote && slashes % period !== period - 1) return i - (slashes % (depth + 1));
+		slashes = ch === "\\" ? slashes + 1 : 0;
+	}
+	return text.length;
+}
+
+/** `"password: "`: the quote after the separator closes the string the name began, so it opens no value. */
+function closesNameString(text: string, nameAt: number, opener: string): boolean {
+	return text.endsWith(opener, nameAt) && text[nameAt - opener.length - 1] !== "\\";
+}
+
+/** Masks each credential-named field's value: a quoted one up to its closing quote, a bare one up to a delimiter. */
+function maskCredentialFields(text: string, { head, bare, floor }: (typeof FIELD_RULES)[number]): string {
+	let masked = "";
+	let copiedTo = 0;
+	head.lastIndex = 0;
+	for (let match = head.exec(text); match !== null; match = head.exec(text)) {
+		const from = head.lastIndex;
+		const [, nameQuote, opener] = match;
+		let end = from;
+		if (opener !== undefined && (nameQuote !== undefined || !closesNameString(text, match.index, opener))) {
+			end = quotedValueEnd(text, from, opener);
+			if (text.slice(from, end).replace(CREDENTIAL_SCHEME, "").length < floor) continue;
+		} else {
+			bare.lastIndex = from;
+			if (!bare.test(text)) continue;
+			end = bare.lastIndex;
+		}
+		masked += text.slice(copiedTo, from) + REDACTED;
+		copiedTo = end;
+		head.lastIndex = end;
+	}
+	return masked + text.slice(copiedTo);
+}
 
 /**
  * A password in a URL's userinfo (`https://user:pass@host`: only the password is masked, up to the last `@` of the
- * authority) and the value of a signing/credential query parameter (`X-Amz-Signature=`, `sig=`, `token=`, `api_key=`, …):
- * the rest of the link stays readable. Chat masking only: the upload check keeps `secretShapes`.
+ * authority; the user name may be empty, as in `redis://:pass@host`) and the value of a signing/credential query
+ * parameter (`X-Amz-Signature=`, `sig=`, `token=`, `api_key=`, …): the rest of the link stays readable. Chat masking
+ * only: the upload check keeps `secretShapes`.
  */
-const URL_USERINFO_PATTERN = /(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+:\/\/[^\s/:@?#]+:)[^\s/?#]+(?=@)/g;
+const URL_USERINFO_PATTERN = /(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+:\/\/[^\s/:@?#]*:)[^\s/?#]+(?=@)/g;
 const URL_SIGNED_QUERY_PATTERN =
 	/([?&](?:X-Amz-Signature|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api[_-]?key|client[_-]?secret|password|passwd|secret)=)[^&\s#"'<>)]+/gi;
 
 export const redactSecrets: Redactor = (text) =>
 	maskKnownFragments(
-		maskWrappedShapes(text)
-			.replace(SECRET_PATTERN, REDACTED)
-			.replace(JWT_PATTERN, REDACTED)
-			.replace(TOKEN_FIELD_PATTERN, `$1${REDACTED}`)
-			.replace(AUTHORIZATION_FIELD_PATTERN, `$1${REDACTED}`)
+		FIELD_RULES.reduce(
+			maskCredentialFields,
+			maskWrappedShapes(text).replace(SECRET_PATTERN, REDACTED).replace(JWT_PATTERN, REDACTED),
+		)
 			.replace(URL_USERINFO_PATTERN, `$1${REDACTED}`)
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);
