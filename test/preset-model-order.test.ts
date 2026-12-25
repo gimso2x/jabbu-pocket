@@ -6,6 +6,8 @@ import { join } from "node:path";
 import type { JabbuConfig, PresetConfig } from "../src/config";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { presetCursorKey, resolveOriginPreset } from "../src/core/presets";
+import type { DaemonContext } from "../src/daemon/daemon-context";
+import { buildPresetTool } from "../src/daemon/daemon-preset-tool";
 import { effectiveProviderOfOrigin } from "../src/daemon/provider-resolve";
 import { createLogger, type Logger } from "../src/log";
 import { redact } from "../src/redact";
@@ -31,6 +33,7 @@ const PRESETS: Record<string, PresetConfig> = {
 	near: { model: MODELS.threadPreset, thinking: "high" },
 	far: { model: MODELS.channelPreset, thinking: "low" },
 	thinkingOnly: { thinking: "high" },
+	labelled: { model: MODELS.channelPreset, label: "Far" },
 	modelOnly: { model: MODELS.threadPreset },
 };
 
@@ -182,16 +185,71 @@ describe("model order", () => {
 		});
 	}
 
-	test("a thread's own preset leaves the channel's pinned model alone", async () => {
-		pin(CHANNEL, { model: MODELS.channelPin });
-		await makeRouter().route({
-			platformMessageId: "p1",
-			originKey: THREAD,
-			ownerVerified: true,
-			text: "!preset near",
-			threadRef: "p1",
+	/** `command` sent by the owner in `originKey`, and what was answered. */
+	async function command(router: OriginRouter, originKey: string, text: string): Promise<string> {
+		const id = `c${++seq}`;
+		await router.route({ platformMessageId: id, originKey, ownerVerified: true, text, threadRef: id });
+		return store
+			.listDeliveries({ originKey })
+			.filter((delivery) => delivery.threadRef === id)
+			.map((delivery) => delivery.body)
+			.join("\n");
+	}
+
+	/** The same switch by the host tool a turn of `THREAD` calls. */
+	async function byTool(router: OriginRouter, arg: string): Promise<unknown> {
+		const ctx = { options: { config }, store, log, router } as unknown as DaemonContext;
+		const [tool] = buildPresetTool(ctx, THREAD);
+		if (tool === undefined) throw new Error("no preset tool");
+		return await tool.execute({ preset: arg }, { signal: new AbortController().signal });
+	}
+
+	const RESET = "↩️ 프리셋을 해제했습니다. 이 대화방의 다음 작업은";
+	const SWITCHED = "(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.";
+	const KEPT = ` 채널에서 고정한 모델 ${MODELS.channelPin}은(는) 그대로 쓰입니다.`;
+	const answers: Array<{ arg: string; channelPreset?: string; channelPin?: true; answer: string }> = [
+		{ arg: "기본", answer: `${RESET} config 기본 설정으로 시작합니다.` },
+		{ arg: "기본", channelPreset: "far", answer: `${RESET} 채널에서 물려받은 프리셋 far(으)로 시작합니다.` },
+		{
+			arg: "기본",
+			channelPreset: "labelled",
+			answer: `${RESET} 채널에서 물려받은 프리셋 labelled (Far)(으)로 시작합니다.`,
+		},
+		{ arg: "기본", channelPreset: "gone", answer: `${RESET} config 기본 설정으로 시작합니다.` },
+		{ arg: "기본", channelPin: true, answer: `${RESET} 채널에서 고정한 모델 ${MODELS.channelPin}(으)로 시작합니다.` },
+		{
+			arg: "기본",
+			channelPreset: "far",
+			channelPin: true,
+			answer: `${RESET} 채널에서 물려받은 프리셋 far(으)로 시작합니다.${KEPT}`,
+		},
+		{ arg: "near", channelPin: true, answer: `🔀 프리셋을 near${SWITCHED}` },
+		{ arg: "thinkingOnly", channelPin: true, answer: `🔀 프리셋을 thinkingOnly${SWITCHED}${KEPT}` },
+		{ arg: "thinkingOnly", answer: `🔀 프리셋을 thinkingOnly${SWITCHED}` },
+	];
+	for (const { arg, channelPreset, channelPin, answer } of answers) {
+		const channel = [channelPreset, channelPin && "a pinned model"].filter(Boolean).join(" and ") || "nothing";
+		test(`\`!preset ${arg}\` in a thread whose channel has ${channel} answers what the next turn runs on`, async () => {
+			store.setCursor(presetCursorKey(THREAD), "modelOnly");
+			if (channelPreset !== undefined) store.setCursor(presetCursorKey(CHANNEL), channelPreset);
+			if (channelPin) pin(CHANNEL, { model: MODELS.channelPin });
+			const router = makeRouter();
+
+			expect(await command(router, THREAD, `!preset ${arg}`)).toContain(answer);
+			store.setCursor(presetCursorKey(THREAD), "modelOnly");
+			expect(await byTool(router, arg)).toBe(answer);
+			// A thread's switch never touches its channel's choices.
+			expect(store.getOrigin(CHANNEL)?.model ?? undefined).toBe(channelPin ? MODELS.channelPin : undefined);
+			expect(store.getCursor(presetCursorKey(CHANNEL))).toBe(channelPreset);
 		});
-		expect(store.getCursor(presetCursorKey(THREAD))).toBe("near");
-		expect(store.getOrigin(CHANNEL)?.model).toBe(MODELS.channelPin);
+	}
+
+	test("the tool's switch away from the channel's pinned model reopens the child on the preset's", async () => {
+		pin(CHANNEL, { model: MODELS.channelPin });
+		const router = makeRouter();
+		expect((await turn(router))?.model).toBe(MODELS.channelPin);
+		await byTool(router, "near");
+		expect(await turn(router)).toEqual({ model: MODELS.threadPreset, thinking: "high" });
+		expect(drivers).toHaveLength(2);
 	});
 });

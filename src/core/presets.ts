@@ -166,6 +166,35 @@ export function applyOriginPreset(store: PresetStore, originKey: string, pick: P
 	clearPresetFailure(store, originKey, "thinking");
 }
 
+/**
+ * The answer to an applied switch or reset, read back from the ledger: what the next turn really starts on, so a preset
+ * or pin the thread still takes from its channel is named. `!preset` and `jabbu_set_preset` both answer with it.
+ */
+export function presetAppliedText(
+	deps: OriginSettingsDeps,
+	pick: Extract<PresetPick, { kind: "preset" | "reset" }>,
+): string {
+	const presets = deps.presets?.();
+	const { pinnedModel, pinnedThinking } = expectedOriginSettings(deps, deps.store.getOrigin(deps.originKey));
+	// The origin's own pins are gone by now: what is left is the channel's.
+	const pins = [
+		...(pinnedModel === null ? [] : [`모델 ${pinnedModel}`]),
+		...(pinnedThinking === null ? [] : [`thinking ${pinnedThinking}`]),
+	].join(", ");
+	const kept = pins === "" ? "" : ` 채널에서 고정한 ${pins}은(는) 그대로 쓰입니다.`;
+	if (pick.kind === "preset") {
+		const title = presetTitle(pick.name, presets?.[pick.name] ?? {});
+		return `🔀 프리셋을 ${title}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.${kept}`;
+	}
+	const inherited = resolveOriginPreset(deps.store, presets, deps.originKey);
+	const reset = "↩️ 프리셋을 해제했습니다. 이 대화방의 다음 작업은";
+	if (inherited !== undefined)
+		return `${reset} 채널에서 물려받은 프리셋 ${presetTitle(inherited.name, inherited.preset)}(으)로 시작합니다.${kept}`;
+	return pins === ""
+		? `${reset} config 기본 설정으로 시작합니다.`
+		: `${reset} 채널에서 고정한 ${pins}(으)로 시작합니다.`;
+}
+
 /** The omp settings a preset block overrides in lists: model, profile, and whether it changes the lane tiers. */
 function presetDetail(preset: PresetConfig): string {
 	return [
@@ -237,9 +266,7 @@ export async function presetCommand(host: MailboxHost, arg: string): Promise<str
 	host.deps.onPresetApplied?.(originKey);
 	// Rows held for the former model's provider go out now.
 	host.requestRedrain();
-	if (pick.kind === "reset") return "↩️ 프리셋을 해제했습니다. 이 대화방의 다음 작업은 config 기본 설정으로 시작합니다.";
-	const chosen = presets[pick.name] ?? {};
-	return `🔀 프리셋을 ${presetTitle(pick.name, chosen)}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.`;
+	return presetAppliedText(host.deps, pick);
 }
 
 /** `config` with the preset's omp settings on top; a key the preset leaves out keeps the config's. */
