@@ -83,12 +83,7 @@ import {
 	releaseSessionCreateBudgetForRetry,
 	SessionCreateHeldError,
 } from "./mailbox-session-guard";
-import {
-	applyOriginSettings,
-	effectiveOriginSettings,
-	healStaleSessionModel,
-	originDefaultModel,
-} from "./mailbox-settings";
+import { applyOriginSettings, healStaleSessionModel } from "./mailbox-settings";
 import {
 	classifyDriverEvent,
 	firstEventStallMs,
@@ -144,6 +139,7 @@ import { proveIdle } from "./native-idle";
 import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
+import { type ExpectedOriginSettings, expectedOriginSettings } from "./presets";
 import { buildRecallBlock, recallLogFields, SeenRecallBlocks } from "./recall";
 import { isRecalledAutoReport } from "./recall-demote";
 import { epochDirIsFresh } from "./sessions";
@@ -1230,41 +1226,23 @@ export class OriginMailbox {
 
 	/** Whether a turn-start sync has anything to match; checked synchronously so a no-op turn adds no await. */
 	#turnSyncPlanned(): boolean {
-		const { store, originKey } = this.#deps;
-		const origin = store.getOrigin(originKey);
+		const origin = this.#deps.store.getOrigin(this.#deps.originKey);
 		if (origin === undefined) return false;
-		return (
-			planTurnModelSync({
-				store,
-				originKey,
-				origin,
-				presets: this.#deps.presets?.(),
-				defaultModel: originDefaultModel(this.#deps),
-				defaultThinking: this.#deps.defaultThinking,
-				alternativeActive: this.#modelHold.alternativeActive(),
-			}) !== undefined
-		);
+		const alternativeActive = this.#modelHold.alternativeActive();
+		return planTurnModelSync({ ...this.#deps, origin, alternativeActive }) !== undefined;
 	}
 
-	/** Brings a live child to the conversation's expected preset/default settings before its prompt (no pinned model). */
+	/** Brings a live child to the conversation's expected settings before its prompt (no pinned model of its own). */
 	async #syncTurnSettings(driver: OmpSessionDriver): Promise<void> {
-		const { store, originKey } = this.#deps;
-		const origin = store.getOrigin(originKey);
+		const origin = this.#deps.store.getOrigin(this.#deps.originKey);
 		if (origin === undefined) return;
-		const sync = await syncOriginSettingsBeforeTurn({
-			driver,
-			store,
-			originKey,
-			origin,
-			presets: this.#deps.presets?.(),
-			defaultModel: originDefaultModel(this.#deps),
-			defaultThinking: this.#deps.defaultThinking,
-			alternativeActive: this.#modelHold.alternativeActive(),
-			log: this.#deps.log,
-		});
+		const alternativeActive = this.#modelHold.alternativeActive();
+		const sync = await syncOriginSettingsBeforeTurn({ ...this.#deps, driver, origin, alternativeActive });
 		if (sync === undefined) return;
 		if (sync.applied !== undefined) {
 			this.#activeModel = sync.applied;
+			// Another model was chosen since the refusal: the one it fell back from is no longer to be restored.
+			this.#refusalFallback.clear();
 			this.#modelHold.observeApplied(sync.applied);
 		} else if (sync.active !== undefined) {
 			this.#activeModel = sync.active;
@@ -1284,7 +1262,7 @@ export class OriginMailbox {
 		if (this.#turnSyncPlanned()) await this.#syncTurnSettings(driver);
 		if (this.#pendingModel !== undefined) await this.#applyPendingModel(driver);
 		// Held: nothing sent (no write-ahead yet), the row stays pending until the owner settles the model.
-		if (this.#modelHold.check(row.threadRef, this.#pinnedModel())) return false;
+		if (this.#modelHold.check(row.threadRef)) return false;
 		await this.#compaction.runIfPending(
 			driver,
 			this.#deps,
@@ -1582,14 +1560,7 @@ export class OriginMailbox {
 				this.#deps.onSessionMismatch?.({ originKey, threadRef, expected: check.expected, actual: check.actual });
 			}
 		}
-		this.#activeModel = await applyOriginSettings({
-			driver,
-			store,
-			originKey,
-			origin,
-			defaultModel: originDefaultModel(this.#deps),
-			log,
-		});
+		this.#activeModel = await applyOriginSettings({ ...this.#deps, driver, origin });
 		this.#modelHold.observeOpen(this.#activeModel);
 		await this.#seedCache(driver, expected);
 		this.#cache.markChildRestart();
@@ -1634,17 +1605,12 @@ export class OriginMailbox {
 		if (this.#driver !== undefined && isModelFailureSign(reason)) {
 			const origin = this.#deps.store.getOrigin(originKey);
 			if (origin) {
-				const healed = await healStaleSessionModel({
-					driver: this.#driver,
-					store: this.#deps.store,
-					originKey,
-					origin,
-					defaultModel: originDefaultModel(this.#deps),
-					log,
-				}).catch((error: unknown) => {
-					log.warn("model_heal_failed", { origin: originKey, error: String(error) });
-					return undefined;
-				});
+				const healed = await healStaleSessionModel({ ...this.#deps, driver: this.#driver, origin }).catch(
+					(error: unknown) => {
+						log.warn("model_heal_failed", { origin: originKey, error: String(error) });
+						return undefined;
+					},
+				);
 				if (healed?.activeModel !== undefined) this.#activeModel = healed.activeModel;
 				modelHealed = healed?.outcome === "replaced";
 				if (modelHealed && healed?.activeModel !== undefined) this.#modelHold.observeApplied(healed.activeModel);
@@ -1661,14 +1627,16 @@ export class OriginMailbox {
 		onEscalate?.({ originKey, threadRef, failures: this.#consecFailures, reason, modelHealed });
 	}
 
-	#pinnedModel(): string | null | undefined {
-		const { store, originKey } = this.#deps;
-		const origin = store.getOrigin(originKey);
-		return origin === undefined ? undefined : effectiveOriginSettings(store, originKey, origin).model;
+	#expectedSettings(): ExpectedOriginSettings {
+		return expectedOriginSettings(this.#deps, this.#deps.store.getOrigin(this.#deps.originKey));
+	}
+
+	#pinnedModel(): string | null {
+		return this.#expectedSettings().pinnedModel;
 	}
 
 	#turnModel(): string | undefined {
-		return this.#activeModel ?? this.#pinnedModel() ?? originDefaultModel(this.#deps);
+		return this.#activeModel ?? this.#expectedSettings().model;
 	}
 
 	/** Applies a `!model` queued during the preceding turn; clears pending before calling `setModel`. */

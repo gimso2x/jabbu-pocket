@@ -1,13 +1,16 @@
 // Named conversation presets (`config.presets`): which one an origin has chosen, the thread's inheritance from its
-// channel, the one call that applies it, and the `!preset` answer. The daemon hands in the live blocks and the ledger;
+// channel, the order that picks a conversation's model and thinking, the one call that applies a preset, and the
+// `!preset` answer. The daemon hands in the live blocks and the ledger;
 // nothing here reads `config.json` itself, so `!preset` and `jabbu_set_preset` judge identically.
 
 import type { JabbuConfig, PresetConfig } from "../config";
 import type { Store } from "../store/db";
+import type { OriginRow } from "../store/db-rows";
 import { clearPresetFailure } from "./mailbox-session-guard";
-import type { MailboxHost } from "./mailbox-types";
+import type { MailboxDeps, MailboxHost } from "./mailbox-types";
 import { splitModel } from "./model-id";
 import { chatOriginKey, parseChatOrigin } from "./origin-key";
+import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { COMMAND_TEXT } from "./types";
 
 /** Cursor key prefix of an origin's chosen preset (`origin_preset:<originKey>`); a thread without one inherits its channel's. */
@@ -75,6 +78,57 @@ export function resolveOriginPreset(
 	return preset === undefined ? undefined : { name: effective.name, preset, inherited: effective.inherited };
 }
 
+/** What decides a conversation's model and thinking besides its ledger row. */
+export type OriginSettingsDeps = Pick<
+	MailboxDeps,
+	"store" | "originKey" | "presets" | "defaultModel" | "defaultThinking"
+>;
+
+/** A conversation's model and thinking as `expectedOriginSettings` picks them. */
+export interface ExpectedOriginSettings {
+	/** The chat-chosen model in force (`!model` here or in the parent channel, a monitor's own); null when none is. */
+	pinnedModel: string | null;
+	/** Whether `pinnedModel` is the parent channel's. */
+	modelInherited: boolean;
+	pinnedThinking: string | null;
+	/** The model without a pinned one: the preset's in force, else the config default. */
+	unpinnedModel: string | undefined;
+	model: string | undefined;
+	thinking: string | undefined;
+}
+
+/**
+ * The one order that picks a conversation's model and thinking, each on its own; the nearer choice wins: the origin's
+ * own pin (a monitor's row for a monitor), the preset a thread chose itself, its channel's pin, the channel's preset,
+ * the config default. A thread's own preset stands in for the channel's whole block, so what it leaves out is never taken from there. `origin` is its ledger row; without one it pins nothing of its own.
+ */
+export function expectedOriginSettings(
+	deps: OriginSettingsDeps,
+	origin: Pick<OriginRow, "model" | "thinking"> | undefined,
+): ExpectedOriginSettings {
+	const { store, originKey } = deps;
+	const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX)
+		? store.monitors.getMonitor(originKey.slice(MONITOR_ORIGIN_PREFIX.length))
+		: undefined;
+	const resolved = resolveOriginPreset(store, deps.presets?.(), originKey);
+	const own = resolved?.inherited === false ? resolved.preset : undefined;
+	const parentKey = parentOriginKey(originKey);
+	const channel = parentKey === undefined ? undefined : store.getOrigin(parentKey);
+	const ownModel = monitor?.model ?? origin?.model ?? null;
+	const pinnedModel = ownModel ?? (own?.model === undefined ? (channel?.model ?? null) : null);
+	const pinnedThinking =
+		monitor?.thinking ?? origin?.thinking ?? (own?.thinking === undefined ? (channel?.thinking ?? null) : null);
+	const unpinnedModel = resolved?.preset.model ?? deps.defaultModel;
+	return {
+		pinnedModel,
+		modelInherited: ownModel === null && pinnedModel !== null,
+		pinnedThinking,
+		unpinnedModel,
+		model: pinnedModel ?? unpinnedModel,
+		thinking: pinnedThinking ?? resolved?.preset.thinking ?? deps.defaultThinking,
+	};
+}
+
 /** `arg` as a pick: a reset word, an exact name, an exact label, or a unique fragment of a name, label or model id. */
 export function matchPresetArg(presets: Record<string, PresetConfig>, arg: string): PresetPick {
 	const needle = arg.trim().toLowerCase();
@@ -110,6 +164,35 @@ export function applyOriginPreset(store: PresetStore, originKey: string, pick: P
 	if (store.getOrigin(originKey) !== undefined) store.setOriginSettings(originKey, { model: null, thinking: null });
 	clearPresetFailure(store, originKey, "model");
 	clearPresetFailure(store, originKey, "thinking");
+}
+
+/**
+ * The answer to an applied switch or reset, read back from the ledger: what the next turn really starts on, so a preset
+ * or pin the thread still takes from its channel is named. `!preset` and `jabbu_set_preset` both answer with it.
+ */
+export function presetAppliedText(
+	deps: OriginSettingsDeps,
+	pick: Extract<PresetPick, { kind: "preset" | "reset" }>,
+): string {
+	const presets = deps.presets?.();
+	const { pinnedModel, pinnedThinking } = expectedOriginSettings(deps, deps.store.getOrigin(deps.originKey));
+	// The origin's own pins are gone by now: what is left is the channel's.
+	const pins = [
+		...(pinnedModel === null ? [] : [`모델 ${pinnedModel}`]),
+		...(pinnedThinking === null ? [] : [`thinking ${pinnedThinking}`]),
+	].join(", ");
+	const kept = pins === "" ? "" : ` 채널에서 고정한 ${pins}은(는) 그대로 쓰입니다.`;
+	if (pick.kind === "preset") {
+		const title = presetTitle(pick.name, presets?.[pick.name] ?? {});
+		return `🔀 프리셋을 ${title}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.${kept}`;
+	}
+	const inherited = resolveOriginPreset(deps.store, presets, deps.originKey);
+	const reset = "↩️ 프리셋을 해제했습니다. 이 대화방의 다음 작업은";
+	if (inherited !== undefined)
+		return `${reset} 채널에서 물려받은 프리셋 ${presetTitle(inherited.name, inherited.preset)}(으)로 시작합니다.${kept}`;
+	return pins === ""
+		? `${reset} config 기본 설정으로 시작합니다.`
+		: `${reset} 채널에서 고정한 ${pins}(으)로 시작합니다.`;
 }
 
 /** The omp settings a preset block overrides in lists: model, profile, and whether it changes the lane tiers. */
@@ -183,9 +266,7 @@ export async function presetCommand(host: MailboxHost, arg: string): Promise<str
 	host.deps.onPresetApplied?.(originKey);
 	// Rows held for the former model's provider go out now.
 	host.requestRedrain();
-	if (pick.kind === "reset") return "↩️ 프리셋을 해제했습니다. 이 대화방의 다음 작업은 config 기본 설정으로 시작합니다.";
-	const chosen = presets[pick.name] ?? {};
-	return `🔀 프리셋을 ${presetTitle(pick.name, chosen)}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.`;
+	return presetAppliedText(host.deps, pick);
 }
 
 /** `config` with the preset's omp settings on top; a key the preset leaves out keeps the config's. */

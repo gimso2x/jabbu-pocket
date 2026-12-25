@@ -1,23 +1,21 @@
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
-import type { PresetConfig } from "../config";
 import type { Logger } from "../log";
 import type { OmpEvent, OmpSessionDriver } from "../omp/driver";
 import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";
 import type { SessionLeaseCheck } from "../omp/session-lease";
 import { redact } from "../redact";
-import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
 import { isRefusalFallbackReason, NON_SESSION_ROLES } from "./mailbox-fallback";
 import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
-import { effectiveOriginSettings, expectedOriginSettings, originDefaultModel } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
-import { parseFallbackSelector, splitListedModel } from "./model-id";
+import { parseFallbackSelector, parseModelSelector, splitListedModel, splitModel } from "./model-id";
 import { originDirName } from "./origin-dir";
 import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
+import { expectedOriginSettings, type OriginSettingsDeps } from "./presets";
 
 type ModelHoldKind = "conversation" | "work" | "monitor";
-type HoldDeps = Pick<MailboxDeps, "log" | "originKey" | "store" | "presets" | "defaultModel" | "onTurnWarning">;
+type HoldDeps = OriginSettingsDeps & Pick<MailboxDeps, "log" | "onTurnWarning">;
 interface Fallback {
 	from: string | undefined;
 	to: string;
@@ -28,12 +26,13 @@ const REASON_MAX = 120;
 
 /** `provider/id` of a model selector: the `:thinking` suffix is dropped; `@vendor` stays (see `sameModelBase`). */
 function baseOf(selector: string): string {
-	return parseFallbackSelector(selector)?.model ?? selector.trim();
+	return parseModelSelector(selector)?.model ?? selector.trim();
 }
 
 /**
  * Whether the model omp reports is the one the owner chose. Thinking levels are not compared; case is (model IDs are
- * case-sensitive); an `@vendor` route on one side only is ignored, and when both sides name one it must match.
+ * case-sensitive); a provider or an `@vendor` route on one side only is ignored, and when both sides name one it must
+ * match.
  */
 export function sameModelBase(expected: string, active: string): boolean {
 	const want = baseOf(expected);
@@ -41,12 +40,21 @@ export function sameModelBase(expected: string, active: string): boolean {
 	if (want === got) return true;
 	const wantAt = want.indexOf("@");
 	const gotAt = got.indexOf("@");
-	if (wantAt === -1 && gotAt === -1) return false;
 	const wantBase = wantAt === -1 ? want : want.slice(0, wantAt);
 	const gotBase = gotAt === -1 ? got : got.slice(0, gotAt);
-	if (wantBase !== gotBase) return false;
+	if (wantBase !== gotBase) {
+		const wantId = splitModel(wantBase);
+		const gotId = splitModel(gotBase);
+		if (wantId.model !== gotId.model) return false;
+		if (wantId.provider !== undefined && gotId.provider !== undefined) return false;
+	}
 	// One side names no route: the route is ignored. Both sides name one: it must match.
 	return wantAt === -1 || gotAt === -1 || want.slice(wantAt) === got.slice(gotAt);
+}
+
+/** The last `provider/id` a child of `originKey` reported for a chosen model written without its provider. */
+export function seenModelCursorKey(originKey: string): string {
+	return `model_seen:${originKey}`;
 }
 
 function oneLine(text: string | undefined): string {
@@ -88,6 +96,10 @@ export class ModelHold {
 	#threadRef: string | undefined;
 	#explained: Fallback | undefined;
 	#restoreAbandoned = false;
+	/** The model chosen for the running child, as of its open or last `check`; the one a fallback replaces. */
+	#chosen: string | undefined;
+	/** `#chosen` when omp last fell back: the fallback stands only while that is still the choice. */
+	#fallbackChosen: string | undefined;
 	#held: { expected: string; active: string } | undefined;
 	readonly #told = new Set<string>();
 
@@ -104,21 +116,37 @@ export class ModelHold {
 		this.#deps.onTurnWarning?.({ originKey: this.#deps.originKey, threadRef, text, kind: "model" });
 	}
 
+	#choice(): string | undefined {
+		return expectedOriginSettings(this.#deps, this.#deps.store.getOrigin(this.#deps.originKey)).model;
+	}
+
+	/** Remembers the model in use; one the owner chose without naming its provider is kept for the limit hold. */
+	#see(active: string): void {
+		this.#active = active;
+		const { store, originKey } = this.#deps;
+		const chosen = this.#choice();
+		if (chosen === undefined || chosen.includes("/") || !sameModelBase(chosen, active)) return;
+		const key = seenModelCursorKey(originKey);
+		if (store.getCursor(key) !== active) store.setCursor(key, active);
+	}
+
 	/** The child just opened: `active` is the model it reports after the chat-chosen settings were applied. */
 	observeOpen(active: string | undefined): void {
-		this.#active = active;
+		this.#active = undefined;
+		this.#chosen = this.#choice();
+		if (active !== undefined) this.#see(active);
 		this.#explained = undefined;
 		this.#restoreAbandoned = false;
 	}
 
 	/** The actual model reported by a turn-start read: remembers it without touching a held or explained state. */
 	observeActive(model: string): void {
-		this.#active = model;
+		this.#see(model);
 	}
 
 	/** A `!model` choice (or a refusal restore) took effect: the actual model is `model` and nothing explains a difference. */
 	observeApplied(model: string): void {
-		this.#active = model;
+		this.#see(model);
 		this.#explained = undefined;
 		this.#restoreAbandoned = false;
 	}
@@ -141,11 +169,21 @@ export class ModelHold {
 		this.#restoreAbandoned = true;
 	}
 
-	/** Whether the active model is a fallback (omp switched or a refusal restore was abandoned) the preset must not override. */
+	/** Whether the active model is a fallback (omp switched or a refusal restore was abandoned) from the model still chosen: a turn-start sync must not override it. */
 	alternativeActive(): boolean {
-		if (this.#restoreAbandoned) return true;
+		return (this.#restoreAbandoned || this.#onFallback()) && this.#stillChosen(this.#fallbackChosen);
+	}
+
+	/** Whether the active model is the one omp said it fell back to. */
+	#onFallback(): boolean {
 		const explained = this.#explained;
 		return explained !== undefined && this.#active !== undefined && sameModelBase(explained.to, this.#active);
+	}
+
+	/** Whether `model`, the choice of an earlier moment, is what the ledger chooses now. */
+	#stillChosen(model: string | undefined): boolean {
+		const now = this.#choice();
+		return now === undefined || model === undefined ? now === model : sameModelBase(model, now);
 	}
 
 	/** omp switched models on its own (`retry_fallback_applied`): remember it and tell the thread once per pair. */
@@ -153,8 +191,9 @@ export class ModelHold {
 		if (event.type !== "retry_fallback_applied" || typeof event.to !== "string") return;
 		if (typeof event.role === "string" && NON_SESSION_ROLES.has(event.role)) return;
 		const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-		this.#active = event.to;
+		this.#see(event.to);
 		this.#explained = { from: text(event.from), to: event.to, reason: text(event.reason) };
+		this.#fallbackChosen = this.#chosen;
 		// A refusal fallback is restored before the next turn: told only if it is still in place at `check`.
 		if (!isRefusalFallbackReason(this.#explained.reason)) this.#tellFallback();
 	}
@@ -172,14 +211,15 @@ export class ModelHold {
 	}
 
 	/**
-	 * Before a new turn's prompt: true when the turn must wait (the row stays pending). `pinned` is the model the owner
-	 * chose for this conversation (`!model`); without one the expected model is the preset's or the config default.
+	 * Before a new turn's prompt: true when the turn must wait (the row stays pending). Only a pinned model (`!model`,
+	 * the channel's for a thread) holds; without one the expected model is the preset's or the config default.
 	 */
-	check(threadRef: string, pinned: string | null | undefined): boolean {
-		const { log, originKey } = this.#deps;
+	check(threadRef: string): boolean {
+		const { log, originKey, store } = this.#deps;
 		this.#threadRef = threadRef;
 		this.#held = undefined;
-		const want = pinned ?? originDefaultModel(this.#deps);
+		const { model: want, pinnedModel } = expectedOriginSettings(this.#deps, store.getOrigin(originKey));
+		this.#chosen = want;
 		if (want === undefined || want.startsWith("agy/")) {
 			this.#expected = undefined;
 			return false;
@@ -195,11 +235,11 @@ export class ModelHold {
 			this.#unnotice();
 			return false;
 		}
-		if (this.#explained !== undefined && sameModelBase(this.#explained.to, active)) {
+		if (!this.#restoreAbandoned && this.alternativeActive()) {
 			this.#tellFallback();
 			return false;
 		}
-		const hold = this.#kind === "conversation" && !!pinned;
+		const hold = this.#kind === "conversation" && pinnedModel !== null;
 		this.#noticeOnce(threadRef, want, active, hold);
 		if (hold) this.#held = { expected: want, active };
 		return hold;
@@ -219,10 +259,13 @@ export class ModelHold {
 		if (store.getCursor(this.#cursorKey()) !== undefined) store.deleteCursor(this.#cursorKey());
 	}
 
-	/** One line for `!queue` (shown after `⏸`) while the conversation waits on the model; undefined when it does not. */
+	/**
+	 * One line for `!queue` (shown after `⏸`) while the conversation waits on the model; undefined when it does not. A
+	 * hold ends with the choice it was for: another one (the channel's pin, a preset) is tried by the next turn.
+	 */
 	reason(): string | undefined {
 		const held = this.#held;
-		return held === undefined
+		return held === undefined || !this.#stillChosen(held.expected)
 			? undefined
 			: `모델 불일치: 고정 ${held.expected} ≠ 실제 ${held.active}. \`!model\`로 정하세요`;
 	}
@@ -253,7 +296,7 @@ export async function healSessionFileFor(
 	if (sessionBackupsRoot === undefined) return undefined;
 	const origin = store.getOrigin(originKey);
 	if (origin === undefined) return undefined;
-	const chosen = effectiveOriginSettings(store, originKey, origin).model ?? originDefaultModel(deps);
+	const chosen = expectedOriginSettings(deps, origin).model;
 	if (chosen === undefined) return undefined;
 	// The session record names a model alone: a preset's `:thinking` suffix would leave it unrestorable again.
 	const fallback = parseFallbackSelector(chosen)?.model ?? chosen;
@@ -302,49 +345,32 @@ export interface TurnModelSync {
 	applied?: string;
 }
 
-type TurnSyncInput = {
-	store: Store;
-	originKey: string;
-	origin: OriginRow;
-	presets?: Record<string, PresetConfig> | undefined;
-	defaultModel: string | undefined;
-	defaultThinking: string | undefined;
-	alternativeActive: boolean;
-};
+type TurnSyncInput = OriginSettingsDeps & { origin: OriginRow; alternativeActive: boolean };
 
 /** The settings a turn-start sync should match, or undefined when nothing is to be done (no RPC, no await needed). */
 export function planTurnModelSync(
 	input: TurnSyncInput,
 ): { model: string | undefined; thinking: string | undefined } | undefined {
 	if (input.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return undefined;
-	const expected = expectedOriginSettings(
-		{ ...input, presets: input.presets === undefined ? undefined : () => input.presets },
-		input.origin,
-	);
-	if (expected.pinnedModel !== null) return undefined;
-	if (expected.model?.startsWith("agy/")) return undefined;
+	const expected = expectedOriginSettings(input, input.origin);
+	// The origin's own pin is applied when it is chosen; one taken from the channel may change under a running child.
+	if (expected.pinnedModel !== null && !expected.modelInherited) return undefined;
+	if (expected.pinnedModel === null && expected.model?.startsWith("agy/")) return undefined;
 	if (input.alternativeActive) return undefined;
 	if (expected.model === undefined && expected.thinking === undefined) return undefined;
 	return { model: expected.model, thinking: expected.thinking };
 }
 
 /**
- * Before a turn's prompt: brings the live child's model and thinking to the conversation's expected settings (preset,
- * else config default) when no pinned model, fallback alternative or abandoned setting stands in the way. A model the
+ * Before a turn's prompt: brings the live child's model and thinking to the conversation's expected settings (the
+ * channel's pin, a preset, the config default) when no pin of its own, fallback from that same model or abandoned
+ * setting stands in the way. A model the
  * list does not offer or a refused setModel is recorded in the preset guard so the same setting is not retried forever;
  * warnings for what could not be matched are left to `ModelHold.check`. Calls no RPC when there is nothing to match.
  */
-export async function syncOriginSettingsBeforeTurn(input: {
-	driver: OmpSessionDriver;
-	store: Store;
-	originKey: string;
-	origin: OriginRow;
-	presets?: Record<string, PresetConfig> | undefined;
-	defaultModel: string | undefined;
-	defaultThinking: string | undefined;
-	alternativeActive: boolean;
-	log: Logger;
-}): Promise<TurnModelSync | undefined> {
+export async function syncOriginSettingsBeforeTurn(
+	input: TurnSyncInput & { driver: OmpSessionDriver; log: Logger },
+): Promise<TurnModelSync | undefined> {
 	const { driver, store, originKey, log } = input;
 	const expected = planTurnModelSync(input);
 	if (expected === undefined) return undefined;
@@ -359,8 +385,8 @@ export async function syncOriginSettingsBeforeTurn(input: {
 	let appliedModel: string | undefined;
 	// A preset model may carry `:thinking`: spawn hands it to omp whole, setModel takes the bare id. A selector the
 	// child or its model list already knows as written is an id that merely ends that way.
-	const suffixed =
-		expected.model === undefined || expected.model === activeModel ? undefined : parseFallbackSelector(expected.model);
+	const known = expected.model === activeModel || expected.model === splitModel(activeModel).model;
+	const suffixed = expected.model === undefined || known ? undefined : parseModelSelector(expected.model);
 	let suffixThinking =
 		suffixed !== undefined && activeModel !== undefined && sameModelBase(suffixed.model, activeModel)
 			? suffixed.thinking

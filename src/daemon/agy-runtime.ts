@@ -93,11 +93,14 @@ export const agyRuntime: AgentRuntime = {
 	createDriver(input: CreateOriginDriverInput): OmpSessionDriver {
 		const { deps, config, origin, sessionDir, systemPrompt, unattended, mcpReg } = input;
 		const overlayConfig = config.ompConfigOverlay;
+		// The model in force (preset over config) when it is agy's; another provider's leaves the child on agy's own default.
+		const { provider, model } = deps.ompModel;
+		const agyModel = provider === undefined || provider === "agy" ? model : undefined;
 		const agy = new AgyOmpDriver({
 			agyExecutable: config.agyExecutable ?? "agy",
 			cwd: deps.cwdFor(origin),
 			sessionDir,
-			...(deps.agyModel === undefined ? {} : { model: deps.agyModel }),
+			...(agyModel === undefined ? {} : { model: agyModel }),
 			...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 			systemPrompt,
 			...(mcpReg === undefined ? {} : { mcpServers: [mcpReg.descriptor], onStop: () => mcpReg.revoke() }),
