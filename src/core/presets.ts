@@ -100,7 +100,7 @@ export interface ExpectedOriginSettings {
 /**
  * The one order that picks a conversation's model and thinking, each on its own; the nearer choice wins: the origin's
  * own pin (a monitor's row for a monitor), the preset a thread chose itself, its channel's pin, the channel's preset,
- * the config default. `origin` is its ledger row; without one it pins nothing of its own.
+ * the config default. A thread's own preset stands in for the channel's whole block, so what it leaves out is never taken from there. `origin` is its ledger row; without one it pins nothing of its own.
  */
 export function expectedOriginSettings(
 	deps: OriginSettingsDeps,

@@ -41,9 +41,10 @@ const PRESETS: Record<string, PresetConfig> = {
 	bare: { model: "solo" },
 	bareThinking: { model: "solo:high" },
 	twin: { model: "twin" },
+	levelNamed: { model: "leveled:high" },
 };
 /** What the child lists for the names the presets above leave without a provider. */
-const LISTED = ["only/solo", "one/twin", "two/twin"];
+const LISTED = ["only/solo", "one/twin", "two/twin", "only/leveled:high"];
 
 /** A child started with a thinking level, as omp's `--thinking` gives it. */
 class Child extends FakeOmpDriver {
@@ -201,6 +202,14 @@ describe("model order", () => {
 		expect(judgedProvider()).toBe("channel-pin");
 	});
 
+	test("a thread's own preset replaces the channel's whole: a model it does not name is config's", async () => {
+		config.model = MODELS.config;
+		store.setCursor(presetCursorKey(CHANNEL), "far");
+		store.setCursor(presetCursorKey(THREAD), "thinkingOnly");
+		expect(await turn(makeRouter())).toEqual({ model: MODELS.config, thinking: "high" });
+		expect(judgedProvider()).toBe("config");
+	});
+
 	for (const [preset, thinking] of [
 		["near", "high"],
 		["modelOnly", "off"],
@@ -244,6 +253,15 @@ describe("model order", () => {
 			store.setCursor(presetCursorKey(THREAD), "bareThinking");
 			expect(await turn(router)).toEqual({ model: "only/solo", thinking: "high" });
 			expect(warnings).toEqual([]);
+		});
+
+		test("whose name merely ends like a `:thinking` suffix sets no thinking", async () => {
+			const router = makeRouter();
+			await turn(router);
+			const before = (await drivers[0]?.state())?.thinking;
+			store.setCursor(presetCursorKey(THREAD), "levelNamed");
+			for (let i = 0; i < 2; i += 1)
+				expect(await turn(router)).toEqual({ model: "only/leveled:high", thinking: before });
 		});
 
 		test("is not guessed among several listed ones, and another name's provider is not used for it", async () => {

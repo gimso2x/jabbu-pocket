@@ -385,8 +385,8 @@ export async function syncOriginSettingsBeforeTurn(
 	let appliedModel: string | undefined;
 	// A preset model may carry `:thinking`: spawn hands it to omp whole, setModel takes the bare id. A selector the
 	// child or its model list already knows as written is an id that merely ends that way.
-	const suffixed =
-		expected.model === undefined || expected.model === activeModel ? undefined : parseModelSelector(expected.model);
+	const known = expected.model === activeModel || expected.model === splitModel(activeModel).model;
+	const suffixed = expected.model === undefined || known ? undefined : parseModelSelector(expected.model);
 	let suffixThinking =
 		suffixed !== undefined && activeModel !== undefined && sameModelBase(suffixed.model, activeModel)
 			? suffixed.thinking
