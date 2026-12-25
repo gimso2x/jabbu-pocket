@@ -106,7 +106,7 @@ async function pushBranch(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (listed.stdout.trim().split(/\s+/)[0] !== input.sha) {
 		const pushed = await tool(run, "git", ["-C", input.repo, "push", remote, `${input.sha}:${ref}`]);
 		if (pushed.code !== 0) {
-			const refused = pushRefusal(pushed);
+			const refused = pushRefusal(pushed, remote, input.branch);
 			if (refused !== undefined) return blocked(refused);
 			throw new Error(`git push ${remote} 실패: ${failureOf(pushed)}`);
 		}
