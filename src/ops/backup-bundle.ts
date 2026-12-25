@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, lstatSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { buildScrubbedChildEnv } from "../omp/env";
 import { BackupError } from "./backup-error";
 import { refuseSecretFile, secretInodes, secretLinkProblem, treeBytes } from "./backup-tree";
 
@@ -180,7 +181,7 @@ export function createPendingBundle(
 			...(plain.length > 0 ? ["-C", homeDir, ...plain] : []),
 			...(linked.size > 0 ? ["-C", "/", ...[...linked.values()].map((real) => `.${real}`)] : []),
 		];
-		const env = { ...process.env, ...TAR_LOCALE };
+		const env = buildScrubbedChildEnv(TAR_LOCALE);
 		const started = Date.now();
 		const gone: string[] = [];
 		for (let attempt = 1; ; attempt += 1) {
@@ -201,7 +202,7 @@ export function createPendingBundle(
 			const link = [...linked].find(([, real]) => isWithin(name, `.${real}`));
 			skipped.push(link === undefined ? name : `${link[0]}${name.slice(link[1].length + 1)}`);
 		}
-		const list = Bun.spawnSync([tarBin, "-tzf", tmp], { stdout: "pipe", stderr: "pipe", timeout: listTimeoutMs });
+		const list = Bun.spawnSync([tarBin, "-tzf", tmp], { stdout: "pipe", stderr: "pipe", timeout: listTimeoutMs, env });
 		if (tarTimedOut(list)) {
 			throw new BackupError("bundle_failed", `tar -tzf timed out after ${listTimeoutMs}ms`);
 		}

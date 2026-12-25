@@ -1037,15 +1037,20 @@ describe("mailbox-model-hold", () => {
 			await expectTurnTwoRestores(router, driver);
 		});
 
-		test("14c. a busy-refused !model during a turn keeps the pending refusal-fallback restore", async () => {
+		test("14c. a queued !model during a turn applies after settle and supersedes the pending refusal-fallback restore", async () => {
 			const { router, driver } = await refusedFirstTurn();
 			const busy = msg(`!model ${GLM}`);
 			await router.route(busy);
-			expect(replyText(busy.threadRef)).toContain("작업 중에는 쓸 수 없습니다");
+			expect(replyText(busy.threadRef)).toContain("작업이 끝나면");
 			expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([]);
 			await settle(router, driver);
 
-			await expectTurnTwoRestores(router, driver);
+			expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([`setModel:${GLM}`]);
+			await router.route(msg("turn 2"));
+			expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([`setModel:${GLM}`]);
+			expect(promptCalls(driver)).toEqual([promptCall("turn 1"), promptCall("turn 2")]);
+			expect(warnings).toEqual([]);
+			await settle(router, driver);
 		});
 
 		test("8. with only a default model (no pin) a different running model is switched to the default before the turn", async () => {

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { JabbuConfig } from "../config";
 import { errorCode } from "../daemon/daemon-secret";
-import { buildChildEnv, withOmpProfile } from "../omp/env";
+import { buildChildEnv, buildScrubbedChildEnv, withOmpProfile } from "../omp/env";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import {
 	backfillDb,
@@ -306,7 +306,7 @@ async function status(deps: EmbeddingDeps, omp: OmpTarget): Promise<number> {
 	const docker = deps.which("docker");
 	if (docker !== undefined) {
 		const r = await deps.run([docker, "inspect", "--format", "{{.State.Status}}", LOCAL_CONTAINER], {
-			env: buildChildEnv({}, deps.env),
+			env: buildScrubbedChildEnv({}, deps.env),
 			timeoutMs: 30_000,
 		});
 		deps.out(`local_server container=${LOCAL_CONTAINER} state=${r.code === 0 ? r.stdout.trim() : "absent"}`);

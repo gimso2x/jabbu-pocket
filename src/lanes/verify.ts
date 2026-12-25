@@ -9,7 +9,7 @@ import {
 	parseRepoFilterOverrides,
 	STATUS_FILTER_CONFIG_PATTERN,
 } from "../git-safe";
-import { buildChildEnv } from "../omp/env";
+import { buildChildEnv, buildScrubbedChildEnv } from "../omp/env";
 import { hiddenChanges } from "./hidden-changes";
 
 export interface ClaimEvidence {
@@ -41,10 +41,11 @@ const GIT_TIMEOUT_MS = 30_000;
 /** Commit ids and refs only: never an option (`--upload-pack=...`) or a path. */
 export const COMMIT_ARG = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 
-/** Parent env minus bot secrets (`buildChildEnv`) and any `GIT_*` that could redirect git to another repository. */
+/** Parent env minus bot secrets (`buildChildEnv`, plus credentials for local read-only git) and any `GIT_*` that could redirect git to another repository. */
 function gitEnv(localReadOnly = false): Record<string, string> {
 	const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-	return buildChildEnv(
+	const build = localReadOnly ? buildScrubbedChildEnv : buildChildEnv;
+	return build(
 		{
 			...NO_REPLACE_ENV,
 			GIT_OPTIONAL_LOCKS: "0",

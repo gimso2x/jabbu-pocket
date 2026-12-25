@@ -149,4 +149,34 @@ describe("the core's git ignores replace refs", () => {
 		expect(buildChildEnv({}, rest).GIT_NO_REPLACE_OBJECTS).toBeUndefined();
 		expect(process.env.GIT_NO_REPLACE_OBJECTS).toBe(inherited);
 	});
+
+	test("localReadGit scrubs credential env vars from the child process", async () => {
+		const repo = makeRepo(repos);
+		const bin = world.tempDir("jabbu-lane-git-scrub-");
+		writeFileSync(
+			join(bin, "git"),
+			'#!/bin/sh\nprintf \'API=%s|FAL=%s|TOK=%s|LC=%s\\n\' "$ANTHROPIC_API_KEY" "$FAL_KEY" "$GH_TOKEN" "$LC_ALL"\n',
+		);
+		chmodSync(join(bin, "git"), 0o755);
+		const saved = {
+			PATH: process.env.PATH,
+			ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+			FAL_KEY: process.env.FAL_KEY,
+			GH_TOKEN: process.env.GH_TOKEN,
+		};
+		process.env.PATH = `${bin}:${saved.PATH}`;
+		process.env.ANTHROPIC_API_KEY = "sk-TEST-0";
+		process.env.FAL_KEY = "fal-TEST-0";
+		process.env.GH_TOKEN = "gho-TEST-0";
+		try {
+			const res = await localReadGit(["-C", repo, "rev-parse", "HEAD"]);
+			expect(res.stdout.trim()).toBe("API=|FAL=|TOK=|LC=C");
+		} finally {
+			process.env.PATH = saved.PATH;
+			for (const key of ["ANTHROPIC_API_KEY", "FAL_KEY", "GH_TOKEN"] as const) {
+				if (saved[key] === undefined) delete process.env[key];
+				else process.env[key] = saved[key];
+			}
+		}
+	});
 });

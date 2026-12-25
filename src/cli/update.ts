@@ -27,6 +27,20 @@ const REPO_DIR = resolve(import.meta.dir, "..", "..");
 
 /** A release tag `update` follows without `--tag`: `vX.Y.Z` only (no `-rc.1` and the like). */
 const STABLE_TAG = /^v\d+\.\d+\.\d+$/;
+const FETCH_MAX_ATTEMPTS = 3;
+const FETCH_RETRY_BASE_MS = 1_000;
+const DAEMON_STATUS_TIMEOUT_MS = 5_000;
+const FULL_SHA1 = /^[0-9a-f]{40}$/;
+
+/** Reads the running daemon's loaded HEAD commit from IPC `status`; undefined if unreachable or unreadable. */
+async function runningDaemonHead(deps: Pick<UpdateDeps, "callDaemon">): Promise<string | undefined> {
+	const reply = await deps.callDaemon({ op: "status" }, DAEMON_STATUS_TIMEOUT_MS).catch(() => undefined);
+	if (typeof reply !== "object" || reply === null) return undefined;
+	const record = reply as { ok?: unknown; status?: unknown };
+	if (record.ok !== true || typeof record.status !== "object" || record.status === null) return undefined;
+	const head = (record.status as { head?: unknown }).head;
+	return typeof head === "string" && FULL_SHA1.test(head) ? head : undefined;
+}
 
 /** Flags handed on to the child `apply` unchanged, in this order (`--detach` first, as `apply` documents it). */
 const APPLY_FLAGS = [
@@ -237,11 +251,35 @@ export async function updateCommand(
 	};
 	const refuse = (reason: string): Promise<number> => finish({ result: "refused", apply: "skipped", rc: 3, reason });
 	const fail = (reason: string): Promise<number> => finish({ result: "failed", apply: "skipped", rc: 1, reason });
+	const runApply = async (hasJournal: boolean): Promise<number> => {
+		if (hasJournal && !json) deps.err("update: 다음 재시작(apply) 때 코드 롤백 기록이 정리됩니다\n");
+		if (values["no-restart"] === true) return finish({ result: "updated", apply: "skipped", rc: 0 });
+		const childArgs = ["apply"];
+		for (const key of APPLY_FLAGS) {
+			const value = values[key];
+			if (value === true) childArgs.push(`--${key}`);
+			else if (typeof value === "string") childArgs.push(`--${key}`, value);
+		}
+		const child = await deps.spawnApply(
+			[deps.bun, "--no-env-file", join(repoDir, "src", "main.ts"), ...childArgs],
+			json,
+		);
+		return finish({
+			result: "updated",
+			apply: values.detach === true && child.code === 0 ? "started" : "done",
+			rc: child.code,
+			...(json && child.stdout !== "" ? { applyOutput: child.stdout } : {}),
+		});
+	};
 
 	const held = applyLockHolder(homeDir, deps.isAlive);
 	if (held !== undefined) return refuse(`${held} 진행 중`);
 
-	const fetched = await git(GIT_PUSH_TIMEOUT_MS, "fetch", "--tags", "origin", "main");
+	let fetched = await git(GIT_PUSH_TIMEOUT_MS, "fetch", "--tags", "origin", "main");
+	for (let attempt = 1; fetched.code !== 0 && attempt < FETCH_MAX_ATTEMPTS; attempt += 1) {
+		await deps.sleep(FETCH_RETRY_BASE_MS * attempt);
+		fetched = await git(GIT_PUSH_TIMEOUT_MS, "fetch", "--tags", "origin", "main");
+	}
 	if (fetched.code !== 0) return fail(`git fetch rc=${fetched.code}: ${fetched.stderr.trim()}`);
 
 	// The target: --tag, or the newest stable release reachable from the fetched origin main.
@@ -292,7 +330,34 @@ export async function updateCommand(
 		// install is not ok the run falls through to the normal path below, which re-installs and applies instead of
 		// reporting `already` with deps missing.
 		const installed = await deps.ensureDeps(repoDir);
-		if (installed.ok) return finish({ result: "already", apply: "skipped", rc: 0 });
+		if (installed.ok) {
+			if (values["no-restart"] !== true) {
+				const daemonHead = await runningDaemonHead(deps);
+				if (daemonHead !== undefined && daemonHead !== toSha) {
+					const dirty = await git(GIT_TIMEOUT_MS, "status", "--porcelain", "--untracked-files=no");
+					if (dirty.code !== 0) return fail(`git status rc=${dirty.code}: ${dirty.stderr.trim()}`);
+					const dirtyCount = dirty.stdout.split("\n").filter((line) => line.trim() !== "").length;
+					if (dirtyCount > 0) return refuse(`커밋하지 않은 tracked 변경 ${dirtyCount}개; 정리한 뒤 다시 실행하세요`);
+					info.fromSha = daemonHead;
+					const runningTags = await git(
+						GIT_TIMEOUT_MS,
+						"tag",
+						"--points-at",
+						daemonHead,
+						"--list",
+						"v*",
+						"--sort=-v:refname",
+					);
+					info.fromTag =
+						runningTags.stdout
+							.split("\n")
+							.find((tag) => tag.trim() !== "")
+							?.trim() ?? null;
+					return runApply(journal !== undefined);
+				}
+			}
+			return finish({ result: "already", apply: "skipped", rc: 0 });
+		}
 	}
 
 	const rolledBack = journal !== undefined && branch === "" && headSha === journal.lastGood;
@@ -319,20 +384,5 @@ export async function updateCommand(
 	const installed = await deps.ensureDeps(repoDir);
 	if (!installed.ok)
 		return fail(`의존성 설치 실패: ${installed.detail} (main은 이미 ${toTag}입니다); jb apply로 다시 설치하세요`);
-	if (journal !== undefined && !json) deps.err("update: 다음 재시작(apply) 때 코드 롤백 기록이 정리됩니다\n");
-	if (values["no-restart"] === true) return finish({ result: "updated", apply: "skipped", rc: 0 });
-
-	const childArgs = ["apply"];
-	for (const key of APPLY_FLAGS) {
-		const value = values[key];
-		if (value === true) childArgs.push(`--${key}`);
-		else if (typeof value === "string") childArgs.push(`--${key}`, value);
-	}
-	const child = await deps.spawnApply([deps.bun, "--no-env-file", join(repoDir, "src", "main.ts"), ...childArgs], json);
-	return finish({
-		result: "updated",
-		apply: values.detach === true && child.code === 0 ? "started" : "done",
-		rc: child.code,
-		...(json && child.stdout !== "" ? { applyOutput: child.stdout } : {}),
-	});
+	return runApply(journal !== undefined);
 }

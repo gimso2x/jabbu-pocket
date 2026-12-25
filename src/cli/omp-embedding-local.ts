@@ -6,7 +6,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
-import { buildChildEnv } from "../omp/env";
+import { buildScrubbedChildEnv } from "../omp/env";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { sha256File } from "../ops/backup-files";
 import type { FetchLike } from "./omp-embedding-backfill";
@@ -154,7 +154,7 @@ export async function startLocalServer(deps: LocalDeps, port: number): Promise<{
 	if (docker === undefined)
 		return "docker not found: install docker (and add this user to the docker group), or connect an existing server with --url";
 	const dockerRun = async (args: string[], timeoutMs = 60_000) =>
-		await deps.run([docker, ...args], { timeoutMs, env: buildChildEnv({}, deps.env) });
+		await deps.run([docker, ...args], { timeoutMs, env: buildScrubbedChildEnv({}, deps.env) });
 	const info = await dockerRun(["info", "--format", "{{.ServerVersion}}"]);
 	if (info.code !== 0)
 		return `docker daemon not reachable (is it running, is this user in the docker group?): ${tail(info.stderr)}`;
