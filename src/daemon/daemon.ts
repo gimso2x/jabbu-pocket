@@ -34,8 +34,7 @@ import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "../o
 import { cachedLogHealth } from "../ops/log-health";
 import { type RestartCutEntry, writeRestartCut } from "../ops/recovery-restart-cut";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
-import { readSlo } from "../ops/slo-store";
-import { buildStatus, frozenField, type StatusReport } from "../ops/status";
+import { buildStatus, frozenField, readSloQuietly, type StatusReport } from "../ops/status";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
@@ -989,9 +988,10 @@ export class Daemon {
 			phase: this.#phase,
 			...frozenField(home), // a live read: a freeze written a moment ago must show at once (the cached probe would hide it)
 			log: cachedLogHealth(home),
-			slo: readSlo(home, now, {
-				sloRows: this.#heartbeat?.slo?.readRows(now),
+			slo: readSloQuietly(home, now, {
+				readRows: () => this.#heartbeat?.slo?.readRows(now),
 				failedNotices: (s) => this.store.failedTurnNoticesSince(s),
+				log: this.#log,
 			}),
 			hostSessions: hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling),
 			...this.#configStatus.fields(),

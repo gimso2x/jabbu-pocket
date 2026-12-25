@@ -573,7 +573,7 @@ describe("OriginMailbox monitor failure with tool execution", () => {
 		expect(settled?.stage).toBe("failed_no_retry");
 		expect(settled?.attempts).toBe(1);
 		expect(settled?.nextAttemptAt).toBeNull();
-		expect(notices.some((d) => d.body.includes("도구 실행 후 실패로 자동 재시도 생략"))).toBe(true);
+		expect(notices.some((d) => d.body.includes("도구가 실행됐을 수 있어 자동 재시도 생략"))).toBe(true);
 	});
 
 	test("onExit crash after tool_execution_start stops retrying immediately with notice", async () => {
@@ -581,7 +581,7 @@ describe("OriginMailbox monitor failure with tool execution", () => {
 		expect(settled?.stage).toBe("failed_no_retry");
 		expect(settled?.attempts).toBe(1);
 		expect(settled?.nextAttemptAt).toBeNull();
-		expect(notices.some((d) => d.body.includes("도구 실행 후 실패로 자동 재시도 생략"))).toBe(true);
+		expect(notices.some((d) => d.body.includes("도구가 실행됐을 수 있어 자동 재시도 생략"))).toBe(true);
 	});
 
 	test("onFinal error with 0 tools keeps backoff retry", async () => {

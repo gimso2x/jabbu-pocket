@@ -118,9 +118,12 @@ export { StoreError } from "./transitions";
 export const INBOUND_COUNT_SQL =
 	"SELECT CASE state WHEN 'sending' THEN 'dispatched' ELSE state END AS state, COUNT(*) AS n FROM inbound GROUP BY 1";
 
-/** Newest owner rows of one origin after a stamp, capped (onboarding evidence reads). */
+/**
+ * Newest owner-typed rows of one origin after a stamp, capped: no peer or injected row, no `lane:` message the core
+ * feeds a lane, no `cut-` resume prompt. GLOB, because LIKE ignores case.
+ */
 const OWNER_SAID_SQL =
-	"SELECT * FROM inbound WHERE origin_key = ? AND peer_user_id IS NULL AND created_at > ? ORDER BY inbound_id DESC LIMIT ?";
+	"SELECT * FROM inbound WHERE origin_key = ? AND peer_user_id IS NULL AND injected = 0 AND platform_message_id NOT GLOB 'lane:*' AND platform_message_id NOT GLOB 'cut-*' AND created_at > ? ORDER BY inbound_id DESC LIMIT ?";
 
 const OWNER_INBOUND_COUNT_SQL = "SELECT COUNT(*) AS n FROM inbound WHERE peer_user_id IS NULL AND injected = 0";
 /** Per-state delivery row counts (`GROUP BY`). */
@@ -978,6 +981,8 @@ export class Store {
 		threadRef: string;
 		parts: readonly string[];
 		answer?: string;
+		/** Monitor origins only: an empty answer of such a turn is not run again. */
+		toolsMayHaveRun?: boolean;
 	}): DeliveryRow[] {
 		if (input.parts.length === 0) throw new StoreError("invalid_argument", "recordAnswer needs at least one part");
 		if (input.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return this.recordMonitorAnswer(input);
@@ -1218,7 +1223,12 @@ export class Store {
 		});
 	}
 
-	private recordMonitorAnswer(input: { originKey: string; opRef: string; parts: readonly string[] }): DeliveryRow[] {
+	private recordMonitorAnswer(input: {
+		originKey: string;
+		opRef: string;
+		parts: readonly string[];
+		toolsMayHaveRun?: boolean;
+	}): DeliveryRow[] {
 		return this.db.transaction(() => {
 			const eventIds = this.monitorEventsOfOp(input.originKey, input.opRef);
 			this.closeDispatched(input.originKey, input.opRef, "answered");
@@ -1227,7 +1237,8 @@ export class Store {
 			const delivered: DeliveryRow[] = [];
 			for (const [part, eventId] of eventIds.entries()) {
 				if (text.trim() === EMPTY_ANSWER) {
-					this.failMonitorEvent(eventId, "[turn failed] empty_answer");
+					const options = input.toolsMayHaveRun ? { toolsMayHaveRun: true } : {};
+					this.failMonitorEvent(eventId, "[turn failed] empty_answer", options);
 					continue;
 				}
 				const settled = this.settlement.settleAnswered(eventId, text);
@@ -1374,7 +1385,7 @@ export class Store {
 			// Only a turn failure carries a `— detail` tail; a command's line is its own output.
 			const detail = error.replace(/^\[(?:turn|command) failed\]\s*/, "");
 			const reason = error.startsWith("[turn failed]") ? detail.replace(/\s+—.*$/, "") : detail;
-			const toolNote = options.toolsMayHaveRun === true ? " · 도구 실행 후 실패로 자동 재시도 생략" : "";
+			const toolNote = options.toolsMayHaveRun === true ? " · 도구가 실행됐을 수 있어 자동 재시도 생략" : "";
 			const repeat = incident.count > 1 ? ` · 반복 ${incident.count}회차` : "";
 			// Another monitor already alerting on this error folds in: one notice names every affected monitor.
 			// The first monitor is the notice's origin; folded ones are named in its op ref.

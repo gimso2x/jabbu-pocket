@@ -1,14 +1,17 @@
 import { join } from "node:path";
 import { errorFields, errorText, oneLine } from "../channel/text";
+import { sessionToResume } from "../core/mailbox-types";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { monitorOrigin } from "../core/origin-prefixes";
-import type { MailboxClock } from "../core/types";
+import { proveToolFreeFailure, readSessionEntriesSince } from "../core/tool-free-recovery";
+import { type MailboxClock, promptTextOf } from "../core/types";
 import { countFiresBetween, firesBetween } from "../cron";
 import type { Logger } from "../log";
 import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
+import type { InboundRow } from "../store/db-rows";
 import { commandFailure } from "./command-failure";
 import { DISABLED_MARK, type MonitorEventRow, type MonitorRow, toMonitor } from "./ledger";
 import { buildMonitorPrompt, buildProcedureBlocks } from "./procedure-blocks";
@@ -139,12 +142,29 @@ export class MonitorScheduler {
 		}
 	}
 
-	/** Fails every dispatched event whose inbound row is `uncertain` or `discarded`; shared by `start()` and each dispatch pass, so a runtime transition never leaves its monitor head-blocked. */
+	/** Fails every dispatched event whose inbound row is `uncertain` or `discarded`; shared by `start()` and each dispatch pass, so a runtime transition never leaves its monitor head-blocked. An `uncertain` one is retried only when its turn is proven tool-free. */
 	#failInterruptedDispatches(): void {
 		const { store } = this.#deps;
-		for (const event of store.monitors.listEvents({ stage: "dispatched" }))
-			if (["uncertain", "discarded"].includes(store.getInbound(event.inboundId ?? "")?.state ?? ""))
-				store.failMonitorEvent(event.eventId, "[turn failed] send_interrupted");
+		for (const event of store.monitors.listEvents({ stage: "dispatched" })) {
+			const row = store.getInbound(event.inboundId ?? "");
+			if (row?.state !== "uncertain" && row?.state !== "discarded") continue;
+			// A discarded prompt was never sent or was closed as tool-free; an uncertain one may have run tools.
+			const options = row.state === "uncertain" && !this.#provenToolFree(row) ? { toolsMayHaveRun: true } : {};
+			store.failMonitorEvent(event.eventId, "[turn failed] send_interrupted", options);
+		}
+	}
+
+	/** Whether the session record shows this row's turn ended in failure without a tool call. The mailbox stops the child before it parks a timed-out prompt, so nothing adds to that record. */
+	#provenToolFree(row: InboundRow): boolean {
+		try {
+			const origin = this.#deps.store.getOrigin(row.originKey);
+			const file = origin === undefined ? undefined : sessionToResume(origin);
+			const entries = file === undefined ? undefined : readSessionEntriesSince(file, row.entryCursor);
+			return entries !== undefined && proveToolFreeFailure(entries, promptTextOf(row.textRef)) !== undefined;
+		} catch (error) {
+			this.#deps.log.warn("monitor_tool_free_probe_failed", { id: row.platformMessageId, ...errorFields(error) });
+			return false;
+		}
 	}
 
 	/** Routes the ready events without waiting for the next sweep; a failure is logged, never thrown. */

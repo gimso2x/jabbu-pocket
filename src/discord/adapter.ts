@@ -743,14 +743,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		else {
 			// One chain per channel places messages in arrival order (an edit must not overtake its original).
 			const place = await this.#chain(this.#chains, `place:${event.channel_id}`, async () => {
-				const { conversationId, threadId } = await this.#serverPlace(event).catch((err: unknown) => {
-					// A new channel whose lookup failed is read by the recovery this failure triggers; the log channel is no conversation.
-					if (!fromBackfill && event.channel_id !== this.#logChannel) {
-						seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id);
-						this.#recovery?.noteNewChannel(event.channel_id);
-					}
-					throw err;
-				});
+				const { conversationId, threadId } = await this.#intakePlace(event, fromBackfill);
 				// Warm the parent (cached per channel) so the prompt can name it; a failed lookup costs only that line.
 				if (threadId !== undefined)
 					await this.#port.channelInfo(conversationId).catch((err: unknown) => {
@@ -1003,7 +996,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				: fromBackfill
 					? Promise.resolve(event.content)
 					: this.#trackGather(partKey, event);
-		const { conversationId, threadId } = await this.#serverPlace(event);
+		const { conversationId, threadId } = await this.#intakePlace(event, fromBackfill);
 		if (conversationId === this.#logChannel) return drop("log_channel");
 		// A root's keys are those of the thread the owner path would open from it (Discord: thread id = message id).
 		const root = threadId ?? event.id;
@@ -1066,6 +1059,18 @@ export class DiscordAdapter implements ChannelAdapter {
 		const clear = () => void (this.#liveGathers.get(partKey) === entry && this.#liveGathers.delete(partKey));
 		entry.gathered.then(clear, clear);
 		return entry.gathered;
+	}
+
+	/** `#serverPlace` of a post the bot is about to take: a live one whose lookup fails is left to the recovery. */
+	#intakePlace(event: DiscordMessageEvent, fromBackfill: boolean) {
+		return this.#serverPlace(event).catch((err: unknown) => {
+			// A new channel whose lookup failed is read by the recovery this failure triggers; the log channel is no conversation.
+			if (!fromBackfill && event.channel_id !== this.#logChannel) {
+				seedBackfillTarget(this.#backfillCursors, this.#clock.now(), event.channel_id);
+				this.#recovery?.noteNewChannel(event.channel_id);
+			}
+			throw err;
+		});
 	}
 
 	/** A server message's conversation (a thread's parent) and thread (undefined at a channel root). */
