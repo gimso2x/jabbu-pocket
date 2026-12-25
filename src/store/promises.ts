@@ -286,16 +286,20 @@ export class PromiseLedger {
 		);
 	}
 
-	/** Ends every unfinished promise of the origins, a claimed wake included, so no release reopens it; the rows closed. */
+	/**
+	 * Ends every unfinished promise of the origins stored at or before `createdBy`, a claimed wake included, so no
+	 * release reopens it; the rows closed.
+	 */
 	closeOrigins(
 		originKeys: readonly string[],
 		reason: PromiseCloseReason,
 		now: number,
+		createdBy = Number.MAX_SAFE_INTEGER,
 	): { id: number; origin: string }[] {
 		const close = this.#db.query(
-			"UPDATE promises SET state = 'closed', closed_at = ?, close_reason = ? WHERE origin_key = ? AND state IN ('open', 'waking') RETURNING id, origin_key AS origin",
+			"UPDATE promises SET state = 'closed', closed_at = ?, close_reason = ? WHERE origin_key = ? AND created_at <= ? AND state IN ('open', 'waking') RETURNING id, origin_key AS origin",
 		);
-		return originKeys.flatMap((key) => close.all(now, reason, key) as { id: number; origin: string }[]);
+		return originKeys.flatMap((key) => close.all(now, reason, key, createdBy) as { id: number; origin: string }[]);
 	}
 
 	/** Ends a promise that needs no wake. `true` only for the call that closed it. */

@@ -52,6 +52,8 @@ export interface ChannelAdapter {
 	tick(): Promise<void>;
 	setStalled(threadRef: string, originKey: string, stalled: boolean): Promise<void>;
 	setProgress(threadRef: string, originKey: string, progress: TurnProgress): Promise<void>;
+	/** The turn inbound row `rowId` opened runs now: a message that waited behind an earlier turn shows its own status. */
+	turnStarted?(threadRef: string, originKey: string, rowId: string): void;
 	/** Best-effort notice (root, or a reply when `threadId` is given); never throws. Resolves false unless every part was
 	 * posted; `progress` then keeps the parts that were. */
 	postNotice(conversationId: string, text: string, threadId?: string, progress?: NoticeProgress): Promise<boolean>;

@@ -52,6 +52,7 @@ import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-
 import { adapterOfThread, type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
 import { deliverySources } from "./daemon-delivery-sources";
 import type * as DaemonExperimentsSweepModule from "./daemon-experiments-sweep";
+import { closeThreadFollowups } from "./daemon-followups";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { injectPreview } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
@@ -505,6 +506,8 @@ export class Daemon {
 						? {}
 						: { todo: { ...progress.todo, current: redact(progress.todo.current) } }),
 				}),
+			onTurnStarted: ({ originKey, threadRef, rowId }) =>
+				adapterOfThread(this.#ctx, threadRef)?.turnStarted?.(threadRef, originKey, rowId),
 			onEscalate: (info) => escalateTurnFailures(this.#ctx, info),
 			onProviderLimit: (info) => notifyProviderLimit(this.#ctx, info),
 			onQuotaError: (info) => this.#quota.noteQuotaError(info),
@@ -539,6 +542,13 @@ export class Daemon {
 				this.#presetReload.recheck();
 			},
 			onDispatchFailed: (i) => this.#runtime.handleWorktreeMissing(i),
+			onConversationReset: ({ threadRef, receivedAt }) => {
+				try {
+					closeThreadFollowups(this.#ctx, threadRef, "reset", receivedAt);
+				} catch (error) {
+					log.error("conversation_reset_close_failed", { thread: threadRef, ...errorFields(error) });
+				}
+			},
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey, opRef) => this.#approval.openDialogs(originKey, opRef),

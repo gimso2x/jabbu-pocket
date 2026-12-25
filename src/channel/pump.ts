@@ -7,7 +7,7 @@ import { type DeliveryResolution, type DeliverySendResult, failedDelivery } from
 import { failureNoticeBody } from "./failure-notice";
 import type { RetryAfterGate } from "./retry";
 import { errorFields, errorText, type FinalOutcome } from "./text";
-import type { AdapterClock, DeliveryItem, DeliveryRetry, DeliverySource } from "./types";
+import type { AdapterClock, DeliveryItem, DeliveryRetry, DeliverySource, FateOf } from "./types";
 
 export { type DeliveryResolution, type DeliverySendResult, failedDelivery };
 
@@ -32,18 +32,27 @@ export interface DeliverySender {
 
 /** An adapter's status finish (`finishStatus`), and whether it tracks a running status of an origin in a thread. */
 export interface StatusFinisher {
-	finishStatus(threadRef: string, originKey: string, outcome: FinalOutcome, action: "delete" | "update"): Promise<void>;
+	finishStatus(
+		threadRef: string,
+		originKey: string,
+		outcome: FinalOutcome,
+		action: "delete" | "update",
+		fateOf?: FateOf,
+	): Promise<void>;
 	/** Absent: every thread of the delivery is finished, tracked or not. */
 	tracks?(threadRef: string, originKey: string): boolean;
 	/** Whether an earlier delivery for this thread is held (`failed_ambiguous`). Absent: the finish never downgrades. */
 	hasHeld?(threadRef: string, beforeDeliveryId: number): boolean | Promise<boolean>;
+	/** `DeliverySource.rowFate`: what of a thread this delivery ends. Absent: all of it. */
+	rowFate?: DeliverySource["rowFate"];
 }
 
 /**
  * The status finish every adapter's `afterSent`/`afterUndelivered` runs: the answer's thread and every thread its op
  * closed (steered messages sit in their own threads) end ✅/⚠️ (`sent`) or `⚠️ 답을 보내지 못했습니다` (`undelivered`);
  * threads of rows the op discarded end 🚫 취소됨. Only the thread holding a sent answer (and its footer) drops the status
- * message; the others keep the label. An interim delivery leaves the running status alone. Only the delivery's origin's.
+ * message; the others keep the label. An interim delivery leaves the running status alone. Only the delivery's origin's,
+ * and of those only the messages this delivery settles (`rowFate`): a turn still running beside it keeps its status.
  */
 export async function finishDeliveryStatus(
 	delivery: DeliveryItem,
@@ -54,6 +63,8 @@ export async function finishDeliveryStatus(
 	const outcome: FinalOutcome =
 		result === "undelivered" ? "undelivered" : failureNoticeBody(delivery.body) ? "failed" : "done";
 	const cancelled = new Set(delivery.cancelThreadRefs ?? []);
+	const rowFate = finisher.rowFate;
+	const fateOf = rowFate && ((rowId: string) => rowFate(delivery.deliveryId, rowId));
 	// One thread's failed finish must not abandon the rest: the delivery is already settled in the ledger, so
 	// no later pump retries this finish. The first error still surfaces to the caller's per-delivery catch.
 	let firstError: unknown;
@@ -63,7 +74,7 @@ export async function finishDeliveryStatus(
 		const held = outcome === "done" && (await finisher.hasHeld?.(threadRef, delivery.deliveryId)) === true;
 		const final = cancelled.has(threadRef) ? "cancelled" : held ? "failed" : outcome;
 		const action = threadRef === delivery.threadRef && (final === "done" || final === "failed") ? "delete" : "update";
-		await finisher.finishStatus(threadRef, delivery.originKey, final, action).catch((error) => {
+		await finisher.finishStatus(threadRef, delivery.originKey, final, action, fateOf).catch((error) => {
 			firstError ??= error;
 		});
 	}
