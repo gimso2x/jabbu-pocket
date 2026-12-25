@@ -107,7 +107,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 	/** The one pending retry timer of a channel, and its consecutive transient failures (the backoff step). */
 	readonly #retries = new Map<string, unknown>();
 	readonly #failures = new Map<string, number>();
-	/** Newly seen channels from live intake awaiting short retries before 24h quarantine (channelId → retry count). */
+	/** Newly seen channels from live intake awaiting short retries before 24h quarantine (channelId → timer reads). */
 	readonly #pendingNewChannels = new Map<string, number>();
 	/** What the next pass reads: every target after `trigger()`, else the channels whose retry timer fired. */
 	#all = false;
@@ -199,22 +199,31 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		this.#pendingNewChannels.delete(channelId);
 	}
 
-	/** Defers quarantine for newly seen channels with short retries; quarantines existing or exhausted channels. */
-	#deferNewChannelOrQuarantine(key: string, channelId: string, error: string, err?: unknown): void {
-		const seen = this.#pendingNewChannels.get(channelId);
-		if (seen !== undefined && seen < NEW_CHANNEL_MAX_RETRIES) {
-			const attempt = seen + 1;
-			this.#pendingNewChannels.set(channelId, attempt);
-			this.#deps.log.warn("backfill_new_channel_retry", { target: key, attempt, error });
-			this.#retry(channelId, err ?? new Error(error));
-			return;
+	/**
+	 * Defers quarantine for newly seen channels with short retries; quarantines existing or exhausted channels. Only a
+	 * `timed` read (its retry timer asked for it) counts: every failed live post starts a full pass of its own.
+	 */
+	#deferNewChannelOrQuarantine(key: string, channelId: string, error: string, timed: boolean, err?: unknown): void {
+		// A read that outlived `stop()` can schedule nothing, and must not leave a day-long quarantine in the ledger.
+		if (this.#stopped) return;
+		const counted = this.#pendingNewChannels.get(channelId);
+		if (counted !== undefined) {
+			const reads = timed ? counted + 1 : counted;
+			if (reads < NEW_CHANNEL_MAX_RETRIES) {
+				this.#pendingNewChannels.set(channelId, reads);
+				// A waiting timer, or a fired one whose pass is still to come, already stands for the next read.
+				if (this.#retries.has(channelId) || this.#due.has(channelId)) return;
+				this.#deps.log.warn("backfill_new_channel_retry", { target: key, attempt: reads + 1, error });
+				this.#retry(channelId, err ?? new Error(error));
+				return;
+			}
 		}
 		this.#quarantine(key, channelId, error);
 	}
 
 	/** A failed Discord read: an unreadable channel is quarantined (new channels retry first), anything but a definitive refusal is retried. */
-	#readFailed(key: string, channelId: string, err: unknown): void {
-		if (unreadable(err)) this.#deferNewChannelOrQuarantine(key, channelId, redact(errorText(err)), err);
+	#readFailed(key: string, channelId: string, err: unknown, timed: boolean): void {
+		if (unreadable(err)) this.#deferNewChannelOrQuarantine(key, channelId, redact(errorText(err)), timed, err);
 		else {
 			this.#deps.log.warn("backfill_read_failed", { target: key, error: redact(errorText(err)) });
 			if (!(err instanceof DiscordCallError && err.kind === "definitive")) this.#retry(channelId, err);
@@ -256,7 +265,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				continue;
 			}
 			try {
-				const result = await this.#scan(target);
+				const result = await this.#scan(target, due.has(target.channelId));
 				scanned += result.scanned;
 				recovered += result.recovered;
 			} catch (err) {
@@ -300,10 +309,10 @@ export class DiscordBackfill extends SingleFlightBackfill {
 	}
 
 	/** One channel's scan, then the recovery notice when it recorded anything. */
-	async #scan(target: BackfillTarget): Promise<{ scanned: number; recovered: number }> {
+	async #scan(target: BackfillTarget, timed: boolean): Promise<{ scanned: number; recovered: number }> {
 		const recovered: string[] = [];
 		const place: { dm: boolean } = { dm: target.dm === true };
-		const scanned = await this.#read(target, recovered, place);
+		const scanned = await this.#read(target, recovered, place, timed);
 		if (recovered.length > 0 && this.#deps.notify !== undefined) {
 			try {
 				await this.#deps.notify({ channelId: target.channelId, dm: place.dm, recovered });
@@ -322,7 +331,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 	 * Reads one channel oldest-first from its watermark, page after page, moving the watermark over handled messages;
 	 * a pass that stops at the page cap schedules one follow-up pass. Recorded ids go to `recovered`; `place.dm` ends up true for a DM. Resolves the number of messages read.
 	 */
-	async #read(target: BackfillTarget, recovered: string[], place: { dm: boolean }): Promise<number> {
+	async #read(target: BackfillTarget, recovered: string[], place: { dm: boolean }, timed: boolean): Promise<number> {
 		const { cursors, log } = this.#deps;
 		const key = discordCursorKey(target.channelId);
 		const done = { scanned: 0 };
@@ -331,7 +340,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 			try {
 				const located = await this.#deps.locate(target.channelId);
 				if (located === undefined) {
-					this.#deferNewChannelOrQuarantine(key, target.channelId, "unknown channel");
+					this.#deferNewChannelOrQuarantine(key, target.channelId, "unknown channel", timed);
 					return done.scanned;
 				}
 				guildId = located.dm ? undefined : located.guildId;
@@ -339,7 +348,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 			} catch (err) {
 				// After a restart the channel cache is empty, so a left server answers here first (403 50001).
 				if (err instanceof DiscordRateLimitedError) throw err;
-				this.#readFailed(key, target.channelId, err);
+				this.#readFailed(key, target.channelId, err, timed);
 				return done.scanned;
 			}
 		}
@@ -357,7 +366,7 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				});
 			} catch (err) {
 				if (err instanceof DiscordRateLimitedError) throw err;
-				this.#readFailed(key, target.channelId, err);
+				this.#readFailed(key, target.channelId, err, timed);
 				return done.scanned;
 			}
 			// Readable again (restored channel, re-invited bot): drop the day-long quarantine left by an earlier failure.

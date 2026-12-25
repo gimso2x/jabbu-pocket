@@ -279,7 +279,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 - 메시지별로 일시적이지 않은 오류가 3번 쌓이면(`MAX_MESSAGE_ATTEMPTS`, 3번째 실패에 넘김) dead-letter로 넘깁니다. 시도 횟수는 `bfa:dc:<채널 ID>:<메시지 ID>` 커서로 저장돼 재시작 뒤에도 이어지며 로그는 `backfill_dead_letter`입니다. ledger의 busy·locked·full·io 오류는 예산을 쓰지 않습니다.
 - Discord 요청 제한(429)이나 일시 오류로 읽기가 멈추면 재시작 없이 스스로 다시 읽습니다. 429는 Discord가 알려 준 시간 뒤에 멈춘 채널과 남은 채널을 이어 읽고, 그 밖의 오류는 못 읽은 채널만 5초부터 두 배씩 최대 5분 간격으로 다시 읽습니다.
 - 실시간으로 받아 처리하지 않기로 한 글(봇을 부르지 않은 글, 모르는 스레드의 글, 상한에 걸린 피어 글, 열린 카드가 거절한 답장)은 `bfs:dc:<채널 ID>:<메시지 ID>` 키로 표시해 두고 백필이 다시 실행하지 않습니다. 표시는 워터마크가 지나가면 지웁니다(워터마크가 없으면 하루 뒤).
-- 읽을 수 없는 채널(Unknown Channel·Missing Access)은 격리 시각을 장부(`bfq:dc:<채널 ID>` 키)에 남겨 재시작 뒤에도 건너뛰고 하루 한 번(`QUARANTINE_RETRY_MS`, 24시간)만 다시 읽습니다(로그 `backfill_quarantined`).
+- 읽을 수 없는 채널(Unknown Channel·Missing Access)은 격리 시각을 장부(`bfq:dc:<채널 ID>` 키)에 남겨 재시작 뒤에도 건너뛰고 하루 한 번(`QUARANTINE_RETRY_MS`, 24시간)만 다시 읽습니다(로그 `backfill_quarantined`). 실시간 글(오너 글·피어 봇 멘션)로 처음 본 채널은 바로 격리하지 않고 5초·10초 뒤에 다시 읽어 봅니다. 두 번 모두 못 읽을 때만 격리하며, 그 사이 글이 더 와도 횟수에 넣지 않습니다.
 - 놓친 메시지는 살아있는 메시지와 같은 경로(steer/큐)로 들어가 자기 대화방에서 처리·답하고 같은 방의 여러 건은 한 턴에 모입니다. 평시 한 줄 로그는 `discord_backfill …`입니다.
 
 ## 백업
