@@ -98,6 +98,37 @@ describe("quoted credential values", () => {
 	});
 
 	test.each([
+		[`read -p "DB password: " pw; export api_key="${PW}"`, `read -p "DB password: " pw; export api_key="${REDACTED}"`],
+		[`input(prompt="DB password: ", password="${PW}")`, `input(prompt="DB password: ", password="${REDACTED}")`],
+		[`grep "^password=" .env || echo password="a, ${PW}"`, `grep "^password=" .env || echo password="${REDACTED}"`],
+		[`it's here: password='a b ${PW}' next`, `it's here: password='${REDACTED}' next`],
+		[`password="a b ${PW}" && echo "new password: " && ls`, `password="${REDACTED}" && echo "new password: " && ls`],
+		[`echo "x\nEnter password: "; api_key="${PW}"`, `echo "x\nEnter password: "; api_key="${REDACTED}"`],
+	])("a quote that closes the string around the name opens no value: %s", (text, masked) => {
+		expect(redact(text)).toBe(masked);
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test("a line break after the scheme word does not end the value", () => {
+		for (const quote of ['"', "'"])
+			expect(redact(`Authorization=${quote}Bearer\n${PW}12345678${quote} next`)).toBe(
+				`Authorization=${quote}${REDACTED}${quote} next`,
+			);
+	});
+
+	test("a single-quoted value inside JSON is masked past its own escaped quote", () => {
+		const script = `python -c "x={'password': 'it\\'s ${PW}', 'page': 2}"`;
+		const masked = `python -c "x={'password': '${REDACTED}', 'page': 2}"`;
+		expect(redact(script)).toBe(masked);
+		expect(redact(JSON.stringify({ script }))).toBe(JSON.stringify({ script: masked }));
+	});
+
+	test.each([
+		'echo "Enter password: " && git push --force origin main',
+		"grep -n '^password=' /etc/app.conf && rm -rf /srv/data",
+		'grep "export API_KEY=" .env | xargs rm -rf /srv/data',
+		'echo "first\nEnter password: "; rm -rf /srv/data',
+		'{"cmd":"echo \\"Enter password: \\" && rm -rf /srv/data"}',
 		'{"password": true}',
 		'{"password": "short", "username": "a long, plain value"}',
 		'{\\"password\\":\\"short\\",\\"name\\":\\"a long, plain value\\"}',
@@ -126,6 +157,8 @@ describe("masking time grows with the length", () => {
 		["fields inside quotes", '"password": "\\'],
 		["one backslash run", "\\"],
 		["spaces after a scheme", "authorization: Bearer   "],
+		["closing quotes after a name", '" password: "'],
+		["quotes of growing depth", "secret='\\\"\\\\\\'"],
 		["empty user names", "a://:b"],
 	])("%s", (_name, unit) => {
 		const spent = (text: string): number => {

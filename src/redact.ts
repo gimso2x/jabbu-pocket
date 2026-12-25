@@ -236,6 +236,7 @@ export const CREDENTIAL_FIELDS = [
 ] as const;
 /** A scheme word in front of a credential: masked with it, not counted for the floor. */
 export const CREDENTIAL_SCHEME = /^(?:Basic|Bearer)\s+/i;
+const SCHEME_AT = new RegExp(CREDENTIAL_SCHEME.source.slice(1), "iy");
 const FIELD_RULES = CREDENTIAL_FIELDS.map(({ names, floor }) => ({
 	// `name:` / `"name": "` / `\"name\":\"`: group 1 closes the quoted name, group 2 opens the quoted value.
 	head: new RegExp(`\\b${names}(\\\\*["'])?\\s*[:=]\\s*(\\\\*["'])?`, "gi"),
@@ -247,8 +248,10 @@ const FIELD_RULES = CREDENTIAL_FIELDS.map(({ names, floor }) => ({
  * Where the value opened by `opener` (a quote behind `depth` backslashes) ends: before its closing quote, or at the
  * end of the line when nothing closes it. Inside a string nested `depth` deep a quote of the value itself carries
  * `2 * depth + 1` backslashes more than whole escaped pairs; any other quote closes the value or a string around it.
+ * `wrapped`: a `'` value inside a `"` string. The outer string doubles the backslashes but leaves `'` bare, so there
+ * any backslash before a `'` makes it part of the value.
  */
-function quotedValueEnd(text: string, from: number, opener: string): number {
+function quotedValueEnd(text: string, from: number, opener: string, wrapped: boolean): number {
 	const quote = opener.at(-1);
 	const depth = opener.length - 1;
 	const period = 2 * (depth + 1);
@@ -256,37 +259,90 @@ function quotedValueEnd(text: string, from: number, opener: string): number {
 	for (let i = from; i < text.length; i++) {
 		const ch = text[i];
 		if (ch === "\n" || ch === "\r") return i;
-		if (ch === quote && slashes % period !== period - 1) return i - (slashes % (depth + 1));
+		if (ch === quote && (wrapped ? slashes === 0 : slashes % period !== period - 1)) return i - (slashes % (depth + 1));
 		slashes = ch === "\\" ? slashes + 1 : 0;
 	}
 	return text.length;
 }
 
-/** `"password: "`: the quote after the separator closes the string the name began, so it opens no value. */
-function closesNameString(text: string, nameAt: number, opener: string): boolean {
-	return text.endsWith(opener, nameAt) && text[nameAt - opener.length - 1] !== "\\";
+/** The strings open at a position of its line, read once from left to right (`readTo`, `skipTo` only move forward). */
+class OpenQuotes {
+	readonly #open = new Set<string>();
+	#doubles = 0;
+	#at = 0;
+	constructor(readonly text: string) {}
+
+	/** An even run of backslashes before a quote is escaped pairs: that quote is not nested. */
+	#key = (quote: string, slashes: number): string => `${quote}${slashes % 2 === 0 ? 0 : slashes}`;
+
+	has = (opener: string): boolean => this.#open.has(this.#key(opener.at(-1) ?? "", opener.length - 1));
+
+	/** Inside a `"` string of any depth. */
+	get inDouble(): boolean {
+		return this.#doubles > 0;
+	}
+
+	skipTo(end: number): void {
+		this.#at = Math.max(this.#at, end);
+	}
+
+	readTo(end: number): void {
+		let slashes = 0;
+		for (; this.#at < end; this.#at++) {
+			const ch = this.text.charAt(this.#at);
+			if (ch === "\n" || ch === "\r") {
+				this.#open.clear();
+				this.#doubles = 0;
+			} else if (ch === '"' || (ch === "'" && !this.#apostrophe())) {
+				const key = this.#key(ch, slashes);
+				const closes = this.#open.delete(key);
+				if (!closes) this.#open.add(key);
+				if (ch === '"') this.#doubles += closes ? -1 : 1;
+			}
+			slashes = ch === "\\" ? slashes + 1 : 0;
+		}
+	}
+
+	/** `it's`: between two letters a `'` is no quote. */
+	#apostrophe = (): boolean => /^[a-z]'[a-z]$/i.test(this.text.slice(Math.max(0, this.#at - 1), this.#at + 2));
 }
+
+/** What follows a closing quote in a command or a call, and hardly ever starts a value: `" `, `"; `, `")`. */
+const AFTER_CLOSING_QUOTE = /[;,)\]}|&]*(?:\s|$)/y;
+
+const matchEnd = (pattern: RegExp, text: string, from: number): number | undefined => {
+	pattern.lastIndex = from;
+	return pattern.test(text) ? pattern.lastIndex : undefined;
+};
 
 /** Masks each credential-named field's value: a quoted one up to its closing quote, a bare one up to a delimiter. */
 function maskCredentialFields(text: string, { head, bare, floor }: (typeof FIELD_RULES)[number]): string {
 	let masked = "";
 	let copiedTo = 0;
+	const quotes = new OpenQuotes(text);
 	head.lastIndex = 0;
 	for (let match = head.exec(text); match !== null; match = head.exec(text)) {
 		const from = head.lastIndex;
 		const [, nameQuote, opener] = match;
+		quotes.readTo(match.index);
+		// `"Enter password: " && …`: the quote closes the string the name is in, so it opens no value.
+		const opensValue =
+			opener !== undefined &&
+			(nameQuote !== undefined || (!quotes.has(opener) && matchEnd(AFTER_CLOSING_QUOTE, text, from) === undefined));
 		let end = from;
-		if (opener !== undefined && (nameQuote !== undefined || !closesNameString(text, match.index, opener))) {
-			end = quotedValueEnd(text, from, opener);
-			if (text.slice(from, end).replace(CREDENTIAL_SCHEME, "").length < floor) continue;
+		if (opensValue) {
+			const value = matchEnd(SCHEME_AT, text, from) ?? from;
+			end = quotedValueEnd(text, value, opener, opener === "'" && quotes.inDouble);
+			if (end - value < floor) continue;
 		} else {
-			bare.lastIndex = from;
-			if (!bare.test(text)) continue;
-			end = bare.lastIndex;
+			end = matchEnd(bare, text, from) ?? from;
+			if (end === from) continue;
 		}
 		masked += text.slice(copiedTo, from) + REDACTED;
 		copiedTo = end;
 		head.lastIndex = end;
+		quotes.readTo(from);
+		quotes.skipTo(end);
 	}
 	return masked + text.slice(copiedTo);
 }
