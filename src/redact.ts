@@ -228,8 +228,10 @@ const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]
 /**
  * A credential-named field masks values of 8+ chars: the field name already establishes the credential. `Authorization`
  * keeps the 16-char floor: a short Basic value is the documented R15 residual. `redact-json.ts` applies the same names
- * and floors to object keys. A name with a prefix (`DB_PASSWORD`, `SERVICE_TOKEN`) is an environment variable or a
- * column: more words name a credential there, and a value that only refers to another variable stays readable.
+ * and floors to object keys. A name with a prefix (`DB_PASSWORD`, `X-Auth-Token`) is an environment variable, a column,
+ * a flag or a header: more words name a credential there, and a value that only refers to another variable stays
+ * readable. A camelCase name (`dbPassword`) is mostly source code, where a bare value is an expression: it masks only
+ * a quoted value or one under a quoted name.
  */
 export const CREDENTIAL_FIELDS = [
 	{
@@ -238,23 +240,35 @@ export const CREDENTIAL_FIELDS = [
 		reference: false,
 	},
 	{
-		names: "[a-z][a-z0-9_]*_(?:token|cookie|client[_-]?secret|(?:api|access|private)[_-]?key|password|passwd|secret)",
+		names:
+			"[a-z0-9][a-z0-9_]*[_-](?:token|cookie|client[_-]?secret|(?:api|access|private)[_-]?key|password|passwd|secret)",
 		floor: 8,
 		reference: true,
 	},
-	{ names: "authorization", floor: 16, reference: false },
-] as const;
-/** A whole shell value holding no secret itself (`$NAME`, `${NAME}`), or the start of a `$(command)`. */
-const SHELL_REFERENCE = /\$(?:\(|(?:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})(?=[\s"'\\;,)}|&]|$))/y;
+	{
+		names: "[A-Za-z][A-Za-z0-9]*(?:Token|Cookie|Password|Passwd|Secret|(?:Api|Access|Private)Key)",
+		floor: 8,
+		reference: true,
+		camel: true,
+	},
+	{ names: "(?:[a-z0-9_]*_)?authorization", floor: 16, reference: false },
+].map((field) => ({ camel: false, ...field, flags: "camel" in field ? "" : "i" }));
+const SHELL_VARIABLE = /\$(?:[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])|\{[A-Z_][A-Z0-9_]*\})/y;
+/** A longer `$(command)` counts as a value: the bound keeps masking linear in the text. */
+const COMMAND_MAX_CHARS = 500;
+/** The rest of an unquoted value, and what may follow a reference there without being part of the value. */
+const BARE_REST = /[^"'&\s,}]*/y;
+const AFTER_REFERENCE = /[;|)\]]*(?:(?=["'&\s,}]|$)|(?=\\+[nrt"']))/y;
 /** A scheme word in front of a credential: masked with it, not counted for the floor. */
 export const CREDENTIAL_SCHEME = /^(?:Basic|Bearer)\s+/i;
 const SCHEME_AT = new RegExp(CREDENTIAL_SCHEME.source.slice(1), "iy");
-const FIELD_RULES = CREDENTIAL_FIELDS.map(({ names, floor, reference }) => ({
+const FIELD_RULES = CREDENTIAL_FIELDS.map(({ names, floor, reference, camel, flags }) => ({
 	// `name:` / `"name": "` / `\"name\":\"`: group 1 closes the quoted name, group 2 opens the quoted value.
-	head: new RegExp(`\\b${names}(\\\\*["'])?\\s*[:=]\\s*(\\\\*["'])?`, "gi"),
+	head: new RegExp(`\\b${names}(\\\\*["'])?\\s*[:=]\\s*(\\\\*["'])?`, `g${flags}`),
 	bare: new RegExp(`(?:(?:Basic|Bearer)\\s+)?[^"'&\\s,}]{${floor},}`, "iy"),
 	floor,
 	reference,
+	camel,
 }));
 
 /**
@@ -328,29 +342,51 @@ const matchEnd = (pattern: RegExp, text: string, from: number): number | undefin
 	return pattern.test(text) ? pattern.lastIndex : undefined;
 };
 
-export const isShellReference = (text: string, from = 0): boolean =>
-	matchEnd(SHELL_REFERENCE, text, from) !== undefined;
+/** Where a shell reference at `from` ends (`$NAME`, `${NAME}`, a one-line `$(command)`); it holds no secret itself. */
+function shellReferenceEnd(text: string, from: number): number | undefined {
+	if (!text.startsWith("$(", from)) return matchEnd(SHELL_VARIABLE, text, from);
+	let depth = 0;
+	for (let i = from + 1; i < Math.min(text.length, from + COMMAND_MAX_CHARS); i++) {
+		const ch = text[i];
+		if (ch === "\n" || ch === "\r") return undefined;
+		if (ch === "(") depth++;
+		else if (ch === ")" && --depth === 0) return i + 1;
+	}
+	return undefined;
+}
+
+/** The whole value is one shell reference. */
+export const isShellReference = (value: string): boolean => shellReferenceEnd(value, 0) === value.length;
 
 /** Masks each credential-named field's value: a quoted one up to its closing quote, a bare one up to a delimiter. */
-function maskCredentialFields(text: string, { head, bare, floor, reference }: (typeof FIELD_RULES)[number]): string {
+function maskCredentialFields(
+	text: string,
+	{ head, bare, floor, reference, camel }: (typeof FIELD_RULES)[number],
+): string {
 	let masked = "";
 	let copiedTo = 0;
 	const quotes = new OpenQuotes(text);
 	head.lastIndex = 0;
 	for (let match = head.exec(text); match !== null; match = head.exec(text)) {
 		const from = head.lastIndex;
-		if (reference && isShellReference(text, from)) continue;
 		const [, nameQuote, opener] = match;
 		quotes.readTo(match.index);
 		// `"Enter password: " && …`: the quote closes the string the name is in, so it opens no value.
 		const opensValue =
 			opener !== undefined &&
 			(nameQuote !== undefined || (!quotes.has(opener) && matchEnd(AFTER_CLOSING_QUOTE, text, from) === undefined));
+		if (camel && !opensValue && nameQuote === undefined) continue;
+		const referenceEnd = reference ? shellReferenceEnd(text, from) : undefined;
 		let end = from;
 		if (opensValue) {
+			if (referenceEnd !== undefined && text.startsWith(opener, referenceEnd)) continue;
 			const value = matchEnd(SCHEME_AT, text, from) ?? from;
-			end = quotedValueEnd(text, value, opener, opener === "'" && quotes.inDouble);
+			end = quotedValueEnd(text, referenceEnd ?? value, opener, opener === "'" && quotes.inDouble);
 			if (end - value < floor) continue;
+		} else if (referenceEnd !== undefined) {
+			if (matchEnd(AFTER_REFERENCE, text, referenceEnd) !== undefined) continue;
+			end = matchEnd(BARE_REST, text, referenceEnd) ?? referenceEnd;
+			if (end - from < floor) continue;
 		} else {
 			end = matchEnd(bare, text, from) ?? from;
 			if (end === from) continue;

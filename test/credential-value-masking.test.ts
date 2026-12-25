@@ -180,6 +180,56 @@ describe("credential names with a prefix", () => {
 		}
 	});
 
+	test.each(["$(cat /run/token.txt)", "$OTHER_TOKEN", `\${OTHER_TOKEN}`, '$(cat "/run/a (b)/token")'])(
+		"a value that continues after %s is masked whole",
+		(start) => {
+			for (const value of [`${start}${PW}`, `${start}-${PW}`, `${start} ${PW}`]) {
+				expect(redact(`GH_TOKEN="${value}"`)).toBe(`GH_TOKEN="${REDACTED}"`);
+				expect(JSON.stringify({ GH_TOKEN: value }, maskingReplacer())).toBe(JSON.stringify({ GH_TOKEN: REDACTED }));
+			}
+			for (const glue of ["-", ";", "|", ")", "\\"])
+				expect(redact(`GH_TOKEN=${start}${glue}${PW} run`)).toBe(`GH_TOKEN=${REDACTED} run`);
+		},
+	);
+
+	test("a reference stays readable inside a command, a subshell and a nested string", () => {
+		for (const text of [
+			"GH_TOKEN=$OTHER_TOKEN; run",
+			"(GH_TOKEN=$OTHER_TOKEN) && run",
+			'{"command":"GH_TOKEN=$OTHER_TOKEN\\nrun"}',
+			'{"command":"export GH_TOKEN=\\"$(cat /run/token.txt)\\" && run"}',
+			'GH_TOKEN="$(cat "/run/a (b)/token")" run',
+		])
+			expect(redact(text)).toBe(text);
+	});
+
+	test.each(["my-service-token", "X-Auth-Token", "accessToken", "dbPassword", "serviceToken", "SecretAccessKey"])(
+		"%s is masked under a quoted name, with a quoted value and as a tool argument",
+		(name) => {
+			expect(redact(JSON.stringify({ [name]: TAIL }))).toBe(JSON.stringify({ [name]: REDACTED }));
+			expect(redact(`${name}: "${TAIL}"`)).toBe(`${name}: "${REDACTED}"`);
+			expect(JSON.stringify({ [name]: PW }, maskingReplacer())).toBe(JSON.stringify({ [name]: REDACTED }));
+		},
+	);
+
+	test("a flag, a header and a prefixed authorization are masked without quotes", () => {
+		expect(redact(`run --service-token=${PW} -v`)).toBe(`run --service-token=${REDACTED} -v`);
+		expect(redact(`X-Auth-Token: ${PW}`)).toBe(`X-Auth-Token: ${REDACTED}`);
+		expect(redact(`PROXY_AUTHORIZATION=${PW}${PW}`)).toBe(`PROXY_AUTHORIZATION=${REDACTED}`);
+		expect(JSON.stringify({ PROXY_AUTHORIZATION: PW + PW }, maskingReplacer())).toBe(
+			JSON.stringify({ PROXY_AUTHORIZATION: REDACTED }),
+		);
+	});
+
+	test("an expression assigned to a camelCase name in source code stays", () => {
+		for (const text of [
+			"const authToken = await readToken();",
+			"accessToken: Promise<string>;",
+			"maxTokens: 100000000",
+		])
+			expect(redact(text)).toBe(text);
+	});
+
 	test("counts, plurals, file paths and short values stay", () => {
 		for (const text of [
 			"MAX_TOKENS=100000000",
@@ -204,6 +254,10 @@ describe("masking time grows with the length", () => {
 		["closing quotes after a name", '" password: "'],
 		["quotes of growing depth", "secret='\\\"\\\\\\'"],
 		["empty user names", "a://:b"],
+		["prefixed names", "a_token_"],
+		["hyphenated names", "a-token-"],
+		["camelCase names", "aTokenPassword"],
+		["unclosed commands", "a_token=$(("],
 	])("%s", (_name, unit) => {
 		const spent = (text: string): number => {
 			const start = cpuNow();

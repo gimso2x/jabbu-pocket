@@ -1,1 +1,1 @@
-- 앞에 이름이 붙은 자격증명 칸(`SERVICE_TOKEN=…`, `DB_PASSWORD=…`, `AWS_SECRET_ACCESS_KEY=…`)의 값과 AWS 임시 키 ID(`ASIA…`)를 가립니다. 전에는 값이 알려진 토큰 모양일 때만 가려졌습니다. `$NAME`·`$(명령)`처럼 다른 값을 가리키기만 하는 글은 그대로 보입니다.
+- 앞에 이름이 붙은 자격증명 칸(`SERVICE_TOKEN=…`, `DB_PASSWORD=…`, `X-Auth-Token: …`, `--service-token=…`, `PROXY_AUTHORIZATION=…`)과 `"dbPassword": "…"` 같은 이름의 따옴표 친 값, AWS 임시 키 ID(`ASIA…`)를 가립니다. 전에는 값이 알려진 토큰 모양일 때만 가려졌습니다. 값 전체가 `$NAME`·`$(명령)`이면 그대로 보이고, 뒤에 다른 글이 붙으면 전부 가립니다.

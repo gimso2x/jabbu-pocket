@@ -4,8 +4,8 @@
  */
 import { CREDENTIAL_FIELDS, CREDENTIAL_SCHEME, isShellReference, REDACTED, redact } from "./redact";
 
-const CREDENTIAL_KEYS = CREDENTIAL_FIELDS.map(({ names, floor, reference }) => ({
-	key: new RegExp(`\\b${names}$`, "i"),
+const CREDENTIAL_KEYS = CREDENTIAL_FIELDS.map(({ names, floor, reference, flags }) => ({
+	key: new RegExp(`\\b${names}$`, flags),
 	floor,
 	reference,
 }));
