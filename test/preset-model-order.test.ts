@@ -12,6 +12,7 @@ import type { DaemonContext } from "../src/daemon/daemon-context";
 import { buildPresetTool } from "../src/daemon/daemon-preset-tool";
 import { effectiveProviderOfOrigin } from "../src/daemon/provider-resolve";
 import { createLogger, type Logger } from "../src/log";
+import { OmpDriverError } from "../src/omp/driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
@@ -51,6 +52,15 @@ class Child extends FakeOmpDriver {
 		options: FakeOmpDriverOptions,
 	) {
 		super(options);
+	}
+
+	/** Models whose `setModel` is refused though they are listed. */
+	readonly refused = new Set<string>();
+
+	override async setModel(model: string): Promise<string> {
+		if (!this.refused.has(model)) return await super.setModel(model);
+		this.calls.push(`setModel-refused:${model}`);
+		throw new OmpDriverError("rpc_error", `Model not found: ${model}`);
 	}
 
 	override async openSession(): ReturnType<FakeOmpDriver["openSession"]> {
@@ -132,13 +142,17 @@ describe("model order", () => {
 	}
 
 	/** Runs one turn of `THREAD` to its end and reports what its child ran it on; undefined when the turn was held. */
-	async function turn(router: OriginRouter): Promise<{ model?: string; thinking?: string } | undefined> {
+	async function turn(
+		router: OriginRouter,
+		during?: (driver: Child) => Promise<void>,
+	): Promise<{ model?: string; thinking?: string } | undefined> {
 		const id = `m${++seq}`;
 		await router.route({ platformMessageId: id, originKey: THREAD, ownerVerified: true, text: id, threadRef: id });
 		const driver = drivers.at(-1);
 		if (driver === undefined) throw new Error("missing driver");
 		if (!driver.calls.some((call) => call.startsWith("prompt:") && call.endsWith(id))) return undefined;
 		const { model, thinking } = await driver.state();
+		await during?.(driver);
 		const { promise, resolve } = Promise.withResolvers<void>();
 		const off = driver.onFinal(() => {
 			off();
@@ -264,6 +278,136 @@ describe("model order", () => {
 			["one/twin:low", { model: "one/twin", thinking: "low" }],
 		])("setModel is handed %s as the child lists it", (configured, target) => {
 			expect(splitListedModel(LISTED, configured)).toEqual(target);
+		});
+	});
+
+	const modelCalls = (): string[] =>
+		drivers.flatMap((driver) => driver.calls).filter((call) => call.startsWith("setModel"));
+
+	describe("a pinned model the thread takes from its channel", () => {
+		test("reaches the running child before its next turn, and leaves with the channel's pin", async () => {
+			config.model = MODELS.config;
+			const router = makeRouter();
+			await turn(router);
+			pin(CHANNEL, { model: MODELS.channelPin, thinking: "high" });
+			expect(await turn(router)).toEqual({ model: MODELS.channelPin, thinking: "high" });
+			expect((await turn(router))?.model).toBe(MODELS.channelPin);
+			expect(modelCalls()).toEqual([`setModel:${MODELS.channelPin}`]);
+			store.setOriginSettings(CHANNEL, { model: null });
+			expect((await turn(router))?.model).toBe(MODELS.config);
+			expect(drivers).toHaveLength(1);
+			expect(warnings).toEqual([]);
+		});
+
+		test("holds the thread only when the child cannot be brought to it, without trying again every turn", async () => {
+			const router = makeRouter();
+			await turn(router);
+			drivers[0]?.refused.add(MODELS.channelPin);
+			pin(CHANNEL, { model: MODELS.channelPin });
+			for (let i = 0; i < 3; i += 1) expect(await turn(router)).toBeUndefined();
+			expect(modelCalls()).toEqual([`setModel-refused:${MODELS.channelPin}`]);
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]).toContain(`이 대화에 고정한 모델은 ${MODELS.channelPin}인데`);
+		});
+
+		const releases: Array<[string, string, () => void]> = [
+			["the channel's pin moves on", MODELS.channelPreset, () => pin(CHANNEL, { model: MODELS.channelPreset })],
+			["the thread takes a preset", MODELS.threadPreset, () => store.setCursor(presetCursorKey(THREAD), "near")],
+		];
+		for (const [name, model, choose] of releases) {
+			test(`a thread held on it goes on once ${name}`, async () => {
+				const router = makeRouter();
+				await turn(router);
+				drivers[0]?.refused.add(MODELS.channelPin);
+				pin(CHANNEL, { model: MODELS.channelPin });
+				expect(await turn(router)).toBeUndefined();
+				choose();
+				await turn(router);
+				expect((await drivers[0]?.state())?.model).toBe(model);
+				expect(store.listInbound({ originKey: THREAD, state: "pending" })).toEqual([]);
+			});
+		}
+
+		test("does not touch a thread on its own pin or its own preset's model", async () => {
+			pin(THREAD, { model: MODELS.threadPin });
+			const router = makeRouter();
+			await turn(router);
+			pin(CHANNEL, { model: MODELS.channelPin });
+			expect((await turn(router))?.model).toBe(MODELS.threadPin);
+			store.setOriginSettings(THREAD, { model: null });
+			store.setCursor(presetCursorKey(THREAD), "near");
+			expect((await turn(router))?.model).toBe(MODELS.threadPreset);
+			expect(modelCalls()).toEqual([`setModel:${MODELS.threadPin}`, `setModel:${MODELS.threadPreset}`]);
+		});
+	});
+
+	describe("a model omp fell back to", () => {
+		/** omp's own switch during a turn: the event, and the child on the other model. */
+		const fallBack =
+			(from: string, to: string, reason = "overloaded") =>
+			async (driver: Child): Promise<void> => {
+				await driver.setModel(to);
+				driver.emitTestEvent({ type: "retry_fallback_applied", role: "default", from, to, reason });
+			};
+
+		test("stays while the chosen model is the same, however it is written", async () => {
+			config.presets = { ...PRESETS, near: { model: "only/solo" } };
+			store.setCursor(presetCursorKey(THREAD), "near");
+			const router = makeRouter();
+			await turn(router, fallBack("only/solo", OMP_OWN));
+			expect((await turn(router))?.model).toBe(OMP_OWN);
+			for (const preset of ["bare", "bareThinking", "near"]) {
+				store.setCursor(presetCursorKey(THREAD), preset);
+				expect((await turn(router))?.model).toBe(OMP_OWN);
+			}
+		});
+
+		const changes: Array<[string, string, () => void]> = [
+			["the thread's preset", MODELS.threadPreset, () => store.setCursor(presetCursorKey(THREAD), "near")],
+			["the channel's preset", MODELS.channelPreset, () => store.setCursor(presetCursorKey(CHANNEL), "far")],
+			["the channel's pin", MODELS.channelPin, () => pin(CHANNEL, { model: MODELS.channelPin })],
+		];
+		for (const [name, model, change] of changes) {
+			for (const reason of ["overloaded", "Refusal (no details provided)"]) {
+				test(`gives way at the next turn when ${name} chooses another (${reason})`, async () => {
+					config.model = MODELS.config;
+					const router = makeRouter();
+					await turn(router, fallBack(MODELS.config, OMP_OWN, reason));
+					change();
+					expect((await turn(router))?.model).toBe(model);
+					expect((await turn(router))?.model).toBe(model);
+					expect(warnings.filter((text) => text.startsWith("⏸"))).toEqual([]);
+				});
+			}
+		}
+
+		test("a refused model given up stays given up until another is chosen", async () => {
+			config.model = MODELS.config;
+			const router = makeRouter();
+			await turn(router, async (driver) => {
+				await fallBack(MODELS.config, OMP_OWN, "Refusal (no details provided)")(driver);
+				driver.refused.add(MODELS.config);
+			});
+			for (let i = 0; i < 4; i += 1) expect((await turn(router))?.model).toBe(OMP_OWN);
+			const tries = modelCalls().length;
+			store.setCursor(presetCursorKey(THREAD), "near");
+			expect((await turn(router))?.model).toBe(MODELS.threadPreset);
+			expect(modelCalls().slice(tries)).toEqual([`setModel:${MODELS.threadPreset}`]);
+		});
+
+		test("a restore still being tried is dropped once another model is chosen", async () => {
+			config.model = MODELS.config;
+			const router = makeRouter();
+			await turn(router, async (driver) => {
+				await fallBack(MODELS.config, OMP_OWN, "Refusal (no details provided)")(driver);
+				driver.refused.add(MODELS.config);
+			});
+			store.setCursor(presetCursorKey(THREAD), "near");
+			await turn(router);
+			drivers[0]?.refused.clear();
+			const tries = modelCalls().length;
+			expect((await turn(router))?.model).toBe(MODELS.threadPreset);
+			expect(modelCalls()).toHaveLength(tries);
 		});
 	});
 

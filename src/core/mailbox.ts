@@ -1232,7 +1232,7 @@ export class OriginMailbox {
 		return planTurnModelSync({ ...this.#deps, origin, alternativeActive }) !== undefined;
 	}
 
-	/** Brings a live child to the conversation's expected preset/default settings before its prompt (no pinned model). */
+	/** Brings a live child to the conversation's expected settings before its prompt (no pinned model of its own). */
 	async #syncTurnSettings(driver: OmpSessionDriver): Promise<void> {
 		const origin = this.#deps.store.getOrigin(this.#deps.originKey);
 		if (origin === undefined) return;
@@ -1241,6 +1241,8 @@ export class OriginMailbox {
 		if (sync === undefined) return;
 		if (sync.applied !== undefined) {
 			this.#activeModel = sync.applied;
+			// Another model was chosen since the refusal: the one it fell back from is no longer to be restored.
+			this.#refusalFallback.clear();
 			this.#modelHold.observeApplied(sync.applied);
 		} else if (sync.active !== undefined) {
 			this.#activeModel = sync.active;

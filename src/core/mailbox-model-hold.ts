@@ -96,6 +96,10 @@ export class ModelHold {
 	#threadRef: string | undefined;
 	#explained: Fallback | undefined;
 	#restoreAbandoned = false;
+	/** The model chosen for the running child, as of its open or last `check`; the one a fallback replaces. */
+	#chosen: string | undefined;
+	/** `#chosen` when omp last fell back: the fallback stands only while that is still the choice. */
+	#fallbackChosen: string | undefined;
 	#held: { expected: string; active: string } | undefined;
 	readonly #told = new Set<string>();
 
@@ -112,11 +116,15 @@ export class ModelHold {
 		this.#deps.onTurnWarning?.({ originKey: this.#deps.originKey, threadRef, text, kind: "model" });
 	}
 
+	#choice(): string | undefined {
+		return expectedOriginSettings(this.#deps, this.#deps.store.getOrigin(this.#deps.originKey)).model;
+	}
+
 	/** Remembers the model in use; one the owner chose without naming its provider is kept for the limit hold. */
 	#see(active: string): void {
 		this.#active = active;
 		const { store, originKey } = this.#deps;
-		const chosen = expectedOriginSettings(this.#deps, store.getOrigin(originKey)).model;
+		const chosen = this.#choice();
 		if (chosen === undefined || chosen.includes("/") || !sameModelBase(chosen, active)) return;
 		const key = seenModelCursorKey(originKey);
 		if (store.getCursor(key) !== active) store.setCursor(key, active);
@@ -125,6 +133,7 @@ export class ModelHold {
 	/** The child just opened: `active` is the model it reports after the chat-chosen settings were applied. */
 	observeOpen(active: string | undefined): void {
 		this.#active = undefined;
+		this.#chosen = this.#choice();
 		if (active !== undefined) this.#see(active);
 		this.#explained = undefined;
 		this.#restoreAbandoned = false;
@@ -160,11 +169,21 @@ export class ModelHold {
 		this.#restoreAbandoned = true;
 	}
 
-	/** Whether the active model is a fallback (omp switched or a refusal restore was abandoned) the preset must not override. */
+	/** Whether the active model is a fallback (omp switched or a refusal restore was abandoned) from the model still chosen: a turn-start sync must not override it. */
 	alternativeActive(): boolean {
-		if (this.#restoreAbandoned) return true;
+		return (this.#restoreAbandoned || this.#onFallback()) && this.#stillChosen(this.#fallbackChosen);
+	}
+
+	/** Whether the active model is the one omp said it fell back to. */
+	#onFallback(): boolean {
 		const explained = this.#explained;
 		return explained !== undefined && this.#active !== undefined && sameModelBase(explained.to, this.#active);
+	}
+
+	/** Whether `model`, the choice of an earlier moment, is what the ledger chooses now. */
+	#stillChosen(model: string | undefined): boolean {
+		const now = this.#choice();
+		return now === undefined || model === undefined ? now === model : sameModelBase(model, now);
 	}
 
 	/** omp switched models on its own (`retry_fallback_applied`): remember it and tell the thread once per pair. */
@@ -174,6 +193,7 @@ export class ModelHold {
 		const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 		this.#see(event.to);
 		this.#explained = { from: text(event.from), to: event.to, reason: text(event.reason) };
+		this.#fallbackChosen = this.#chosen;
 		// A refusal fallback is restored before the next turn: told only if it is still in place at `check`.
 		if (!isRefusalFallbackReason(this.#explained.reason)) this.#tellFallback();
 	}
@@ -199,6 +219,7 @@ export class ModelHold {
 		this.#threadRef = threadRef;
 		this.#held = undefined;
 		const { model: want, pinnedModel } = expectedOriginSettings(this.#deps, store.getOrigin(originKey));
+		this.#chosen = want;
 		if (want === undefined || want.startsWith("agy/")) {
 			this.#expected = undefined;
 			return false;
@@ -214,7 +235,7 @@ export class ModelHold {
 			this.#unnotice();
 			return false;
 		}
-		if (this.#explained !== undefined && sameModelBase(this.#explained.to, active)) {
+		if (!this.#restoreAbandoned && this.alternativeActive()) {
 			this.#tellFallback();
 			return false;
 		}
@@ -238,10 +259,13 @@ export class ModelHold {
 		if (store.getCursor(this.#cursorKey()) !== undefined) store.deleteCursor(this.#cursorKey());
 	}
 
-	/** One line for `!queue` (shown after `⏸`) while the conversation waits on the model; undefined when it does not. */
+	/**
+	 * One line for `!queue` (shown after `⏸`) while the conversation waits on the model; undefined when it does not. A
+	 * hold ends with the choice it was for: another one (the channel's pin, a preset) is tried by the next turn.
+	 */
 	reason(): string | undefined {
 		const held = this.#held;
-		return held === undefined
+		return held === undefined || !this.#stillChosen(held.expected)
 			? undefined
 			: `모델 불일치: 고정 ${held.expected} ≠ 실제 ${held.active}. \`!model\`로 정하세요`;
 	}
@@ -329,16 +353,18 @@ export function planTurnModelSync(
 ): { model: string | undefined; thinking: string | undefined } | undefined {
 	if (input.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return undefined;
 	const expected = expectedOriginSettings(input, input.origin);
-	if (expected.pinnedModel !== null) return undefined;
-	if (expected.model?.startsWith("agy/")) return undefined;
+	// The origin's own pin is applied when it is chosen; one taken from the channel may change under a running child.
+	if (expected.pinnedModel !== null && !expected.modelInherited) return undefined;
+	if (expected.pinnedModel === null && expected.model?.startsWith("agy/")) return undefined;
 	if (input.alternativeActive) return undefined;
 	if (expected.model === undefined && expected.thinking === undefined) return undefined;
 	return { model: expected.model, thinking: expected.thinking };
 }
 
 /**
- * Before a turn's prompt: brings the live child's model and thinking to the conversation's expected settings (preset,
- * else config default) when no pinned model, fallback alternative or abandoned setting stands in the way. A model the
+ * Before a turn's prompt: brings the live child's model and thinking to the conversation's expected settings (the
+ * channel's pin, a preset, the config default) when no pin of its own, fallback from that same model or abandoned
+ * setting stands in the way. A model the
  * list does not offer or a refused setModel is recorded in the preset guard so the same setting is not retried forever;
  * warnings for what could not be matched are left to `ModelHold.check`. Calls no RPC when there is nothing to match.
  */
