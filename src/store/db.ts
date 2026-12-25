@@ -65,6 +65,7 @@ import {
 	type MonitorSettlement,
 	withoutMarkerLines,
 } from "./monitor-settlement";
+import { newConversations } from "./new-conversations";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
 import {
 	assertInboundTransition,
@@ -530,6 +531,11 @@ export class Store {
 			.query("SELECT origin_key FROM origins WHERE origin_key LIKE ? ORDER BY origin_key")
 			.all(`${platform}/%`) as Array<{ origin_key: string }>;
 		return rows.map((row) => row.origin_key);
+	}
+
+	/** The chat conversations begun last, newest first ({@link newConversations}). */
+	newConversations(limit: number): string[] {
+		return newConversations(this.db, limit);
 	}
 
 	/**

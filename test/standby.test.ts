@@ -27,7 +27,7 @@ import {
 	type BotDriverFactoryDeps,
 	createBotDriverFactory,
 	createStandbyKeeper,
-	latestConversation,
+	STANDBY_HISTORY,
 } from "../src/daemon/bot-driver";
 import type { Daemon } from "../src/daemon/daemon";
 import { evaluateLocal } from "../src/dispatch/host-picker";
@@ -699,7 +699,7 @@ describe("standby child through the driver factory and the daemon", () => {
 				return { confirmed: true };
 			},
 		});
-		const keeper = createStandbyKeeper(deps, standby, () => undefined);
+		const keeper = createStandbyKeeper(deps, standby, () => [THREAD(1)]);
 		keeper.prepare(THREAD(1));
 		await ready();
 		const pid = lastPid();
@@ -728,7 +728,7 @@ describe("standby child through the driver factory and the daemon", () => {
 
 	test("AC-5: a resumed session, a lane, a monitor, a task and an agy conversation start their own child", async () => {
 		const deps = depsOf();
-		const keeper = createStandbyKeeper(deps, standby, () => undefined);
+		const keeper = createStandbyKeeper(deps, standby, () => [THREAD(1)]);
 		keeper.prepare(THREAD(1));
 		await ready();
 		const standbyPid = lastPid();
@@ -757,14 +757,14 @@ describe("standby child through the driver factory and the daemon", () => {
 		expect(eventsOf(rec.lines, "standby_claimed")).toEqual([]);
 		expect(aliveNotZombie(standbyPid)).toBe(true);
 		// A bot whose conversations now run agy needs no omp child.
-		createStandbyKeeper(agyDeps, standby, () => THREAD(1)).prepare();
+		createStandbyKeeper(agyDeps, standby, () => [THREAD(1)]).prepare();
 		await standby.stop("test");
 		expect(aliveNotZombie(standbyPid)).toBe(false);
 	});
 
 	test("a pinned /resume session never takes it, and an edited owner document replaces it", async () => {
 		const deps = depsOf();
-		const keeper = createStandbyKeeper(deps, standby, () => THREAD(1));
+		const keeper = createStandbyKeeper(deps, standby, () => [THREAD(1)]);
 		keeper.prepare();
 		await ready();
 		writeFileSync(join(home.dir, "workspace", "owner.md"), "TEST owner note\n");
@@ -797,9 +797,40 @@ describe("standby child through the driver factory and the daemon", () => {
 		expect(after.adopted).toBe(true);
 	});
 
+	test("a conversation begun elsewhere costs only itself: the child stays where most of them begin", async () => {
+		const BODY = `discord/ch/${CHANNEL}`;
+		const deps = depsOf({ floorsSurfaceFor: (origin) => (origin === BODY ? { inlineChannel: true } : {}) });
+		const begun = [THREAD(1), THREAD(2)];
+		const keeper = createStandbyKeeper(deps, standby, () => begun);
+		const begin = async (origin: string, name: string) => {
+			begun.unshift(origin);
+			const { adopted } = await opened(deps, origin, sessionDir(name));
+			keeper.prepare(origin);
+			return adopted;
+		};
+		keeper.prepare();
+		await ready();
+		expect(await begin(BODY, "body")).toBe(false);
+		await ready(2);
+		expect(await begin(THREAD(3), "three")).toBe(true);
+		await ready(3);
+		// Once most begin in the channel body, that is where the next one is expected.
+		for (const _ of Array(4)) begun.unshift(BODY);
+		keeper.prepare(BODY);
+		await ready(4);
+		expect(await begin(BODY, "body-2")).toBe(true);
+	});
+
+	test("on a tie the next conversation is expected where the last one began", async () => {
+		const deps = depsOf({ floorsSurfaceFor: (origin) => (origin.includes("/t/") ? {} : { inlineChannel: true }) });
+		createStandbyKeeper(deps, standby, () => [`discord/ch/${CHANNEL}`, THREAD(1)]).prepare();
+		await ready();
+		expect((await opened(deps, `discord/ch/${CHANNEL}`, sessionDir("tie"))).adopted).toBe(true);
+	});
+
 	test("AC-7: a mailbox that is stopping does not replace a failed standby child with a cold one", async () => {
 		const deps = depsOf();
-		createStandbyKeeper(deps, standby, () => THREAD(1)).prepare();
+		createStandbyKeeper(deps, standby, () => [THREAD(1)]).prepare();
 		await ready();
 		const pid = lastPid();
 		omp.failAt(pid, "open_session");
@@ -826,7 +857,7 @@ describe("standby child through the driver factory and the daemon", () => {
 
 	test("AC-6: of two conversations opened at once one takes the child and the other starts cold", async () => {
 		const deps = depsOf();
-		createStandbyKeeper(deps, standby, () => THREAD(1)).prepare();
+		createStandbyKeeper(deps, standby, () => [THREAD(1)]).prepare();
 		await ready();
 		const pid = lastPid();
 		const pair = await Promise.all([
@@ -842,7 +873,7 @@ describe("standby child through the driver factory and the daemon", () => {
 	test("AC-7: stop, another key and close leave no process, also while the child is still starting", async () => {
 		omp.holdReady(true);
 		const deps = depsOf();
-		const keeper = createStandbyKeeper(deps, standby, () => THREAD(1));
+		const keeper = createStandbyKeeper(deps, standby, () => [THREAD(1)]);
 		keeper.prepare();
 		await until(() => omp.spawns.length === 1, "the first start");
 		await within(standby.stop("test"), 4_000, "stop() of a starting child");
@@ -870,7 +901,7 @@ describe("standby child through the driver factory and the daemon", () => {
 		["sessionFull", { memoryLow: false, sessionFull: true }],
 	] as const)
 		test(`AC-7: a sweep under ${name} ends the child although no conversation rests, and starts none`, async () => {
-			const keeper = createStandbyKeeper(depsOf(), standby, () => THREAD(1));
+			const keeper = createStandbyKeeper(depsOf(), standby, () => [THREAD(1)]);
 			const calm = { memoryLow: false, sessionFull: false };
 			const now: { pressure: IdleHostPressure } = { pressure: calm };
 			const keep: IdleKeepOptions = { keepResident: true, hostPressure: () => now.pressure, standby: keeper };
@@ -885,7 +916,7 @@ describe("standby child through the driver factory and the daemon", () => {
 		});
 
 	test("AC-7: a resting conversation stays when ending the standby child was enough", async () => {
-		const keeper = createStandbyKeeper(depsOf(), standby, () => THREAD(1));
+		const keeper = createStandbyKeeper(depsOf(), standby, () => [THREAD(1)]);
 		keeper.prepare();
 		await ready();
 		const stopped: string[] = [];
@@ -912,7 +943,7 @@ describe("standby child through the driver factory and the daemon", () => {
 		});
 
 		test("a lane start at the ceiling ends it and starts; with nothing to end the start is refused as before", async () => {
-			createStandbyKeeper(depsOf(), standby, () => THREAD(1)).prepare();
+			createStandbyKeeper(depsOf(), standby, () => [THREAD(1)]).prepare();
 			await ready();
 			const repos: string[] = [];
 			const repo = makeRepo(repos);
@@ -942,7 +973,7 @@ describe("standby child through the driver factory and the daemon", () => {
 		});
 
 		test("a delegated run's local candidate passes once it is ended", async () => {
-			createStandbyKeeper(depsOf(), standby, () => THREAD(1)).prepare();
+			createStandbyKeeper(depsOf(), standby, () => [THREAD(1)]).prepare();
 			await ready();
 			const input = { hostLoad, hostSessions: gate(), diskHeadroom: () => roomyDisk };
 			expect(
@@ -967,7 +998,7 @@ describe("standby child through the driver factory and the daemon", () => {
 				hostToolsFor: (origin) => running.hostToolsFor(origin),
 				answerDialogsFor: (origin) => running.answerDialogsFor(origin),
 			});
-			const keeper = createStandbyKeeper(deps, standby, () => latestConversation(running.store) ?? DM);
+			const keeper = createStandbyKeeper(deps, standby, () => [...running.store.newConversations(STANDBY_HISTORY), DM]);
 			const prepared: Array<string | undefined> = [];
 			const running: Daemon = testDaemon({
 				config: home.config,

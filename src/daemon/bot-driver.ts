@@ -11,7 +11,6 @@ import type { Logger } from "../log";
 import type { OmpSessionDriver } from "../omp/driver";
 import type { OmpStandby, StandbyRecipe } from "../omp/standby";
 import { spawnSystemPrompt } from "../safety/prompt";
-import type { Store } from "../store/db";
 import { ompStartRecipe } from "./omp-runtime";
 import { getRuntime, runtimeHasHostTools } from "./runtime";
 import { type BotDriverFactoryDeps, withUnattendedEnv } from "./runtime-types";
@@ -107,12 +106,18 @@ function nextConversationAfter(originKey: string): string | undefined {
 	return chatOriginKey({ ...ref, threadId: NEXT_THREAD_ID[ref.platform] });
 }
 
-/** The chat conversation whose ledger row moved last: the best guess of where the owner talks before anyone wrote since boot. */
-export function latestConversation(store: Pick<Store, "listOrigins" | "getOrigin">): string | undefined {
-	const rows = [...store.listOrigins("discord"), ...store.listOrigins("web")].flatMap(
-		(key) => store.getOrigin(key) ?? [],
-	);
-	return rows.sort((a, b) => b.updatedAt - a.updatedAt).find((row) => parseChatOrigin(row.originKey))?.originKey;
+/** How many of the last new conversations tell where the next one is expected: one opened elsewhere does not move it. */
+export const STANDBY_HISTORY = 10;
+
+/** Where most of the conversations `begun` (newest first) opened; the place used last wins a tie. */
+function usualPlace(begun: readonly string[]): string | undefined {
+	const counts = new Map<string, number>();
+	for (const originKey of begun) {
+		const place = nextConversationAfter(originKey);
+		if (place !== undefined) counts.set(place, (counts.get(place) ?? 0) + 1);
+	}
+	const most = Math.max(...counts.values());
+	return [...counts].find(([, count]) => count === most)?.[0];
 }
 
 const SILENT: Logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -120,18 +125,19 @@ const SILENT: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 /**
  * Keeps `standby` on the child the next new conversation would start: same settings and prompt as
  * `createBotDriverFactory` gives it, but nothing is registered for the expected conversation (no tools, dialogs or MCP
- * server), which may never come. `recentConversation` names one to go by until a conversation begins.
+ * server), which may never come. `newConversations` lists the last `STANDBY_HISTORY` begun, newest first; it is read
+ * at start and when another begins, not on every sweep.
  */
 export function createStandbyKeeper(
 	deps: BotDriverFactoryDeps,
 	standby: OmpStandby,
-	recentConversation: () => string | undefined,
+	newConversations: () => readonly string[],
 ): StandbyKeeper {
 	// Rendered on every sweep: only a real start logs its prompt or an unreadable owner file.
 	const quiet = { ...deps, log: SILENT, onPersonaError: () => undefined };
 	let next: string | undefined;
 	const recipe = (): StandbyRecipe | undefined => {
-		next ??= nextConversationAfter(recentConversation() ?? "");
+		next ??= usualPlace(newConversations());
 		if (next === undefined) return undefined;
 		const { config, ompModel } = childSettingsOf(quiet, next);
 		if (getRuntime(config.agent).kind !== "omp") return undefined;
@@ -141,7 +147,7 @@ export function createStandbyKeeper(
 	};
 	return {
 		prepare(originKey) {
-			next = (originKey === undefined ? undefined : nextConversationAfter(originKey)) ?? next;
+			if (originKey !== undefined) next = undefined;
 			try {
 				standby.prepare(recipe);
 			} catch (error) {
