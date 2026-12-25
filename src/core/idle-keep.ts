@@ -2,14 +2,18 @@
 // unless its context use is high, the omp executable changed since it started, or the host is under session/memory
 // pressure. The mailbox judges the first two for itself (`IdleKeeper`); the router judges pressure across mailboxes
 // (`sweepIdleMailboxes`). Monitors, lanes and `idleKeepResident: false` keep the plain idle stop (`reason=legacy`).
+// A child omp still has work in (a running tool, a background job) rests only in name: except in a monitor, it is kept
+// for up to `TAIL_HOLD_MAX_MS` after the last activity, and only host pressure may take it, after every other one.
 
 import { statSync } from "node:fs";
 import type { JabbuConfig } from "../config";
 import type { Logger } from "../log";
-import type { OmpState } from "../omp/driver";
+import { hasWorkLeft, type OmpState } from "../omp/driver";
+import { TAIL_HOLD_MAX_MS } from "../omp/rpc-unsettled-tail";
 import { type HostLoadReader, resolvedCeiling } from "../turn/host-resources";
 import { startCapacity } from "../turn/start-capacity";
 import { parseChatOrigin } from "./origin-key";
+import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 
 /** A resting conversation child is stopped at or above this context use (percent). */
 export const IDLE_CONTEXT_STOP_PERCENT = 50;
@@ -31,6 +35,8 @@ export interface OmpFileIdentity {
 /** One idle sweep's judgment context, read once per sweep; `ompIdentity` is `undefined` when the file cannot be read. */
 export interface IdleSweepContext {
 	ompIdentity?: OmpFileIdentity | (() => OmpFileIdentity | undefined) | undefined;
+	/** Not a judgment: host pressure takes this child now, work left or not (it must still be a candidate). */
+	evenWithWork?: boolean;
 }
 
 /** The two host pressures that release resting conversation children; `undefined` = could not be read. */
@@ -137,9 +143,10 @@ export class IdleKeeper {
 		this.#spawned = identity;
 	}
 
-	/** Stops a due child that has a reason to go (see `judge`); returns whether it stopped. */
-	sweep(ctx: IdleSweepContext): Promise<boolean> {
-		return this.#stop(this.#host.due() ? this.#judge(ctx) : undefined);
+	/** Stops a due child that has a reason to go (see `judge`) and no work left; returns whether it stopped. */
+	async sweep(ctx: IdleSweepContext): Promise<boolean> {
+		if (ctx.evenWithWork === true) return this.#stop(this.#pressureReason());
+		return this.#stopWithoutWork(this.#host.due() ? await this.#judge(ctx) : undefined);
 	}
 
 	/** `since` of a due conversation child that may be released under host pressure; `undefined` otherwise (a read). */
@@ -148,18 +155,40 @@ export class IdleKeeper {
 		return resident && this.#host.due() ? this.#host.since() : undefined;
 	}
 
-	/** Stops a child that is still a candidate (a turn or message may have got there first). */
+	/** Stops a child that is still a candidate (a turn or message may have got there first) and has no work left. */
 	pressureStop(): Promise<boolean> {
-		return this.#stop(this.candidate() === undefined ? undefined : "host_pressure");
+		return this.#stopWithoutWork(this.#pressureReason());
+	}
+
+	#pressureReason(): IdleStopReason | undefined {
+		return this.candidate() === undefined ? undefined : "host_pressure";
+	}
+
+	async #stopWithoutWork(reason: IdleStopReason | undefined): Promise<boolean> {
+		if (reason === undefined || (await this.#working())) return false;
+		// omp may have woken, or asked something, while its state was read.
+		return this.#stop(this.#host.due() ? reason : undefined);
 	}
 
 	/** Logs `idle_stop` with its reason and stops the child; no reason = keep it. Returns whether it stopped. */
-	async #stop(reason: Promise<IdleStopReason | undefined> | IdleStopReason | undefined): Promise<boolean> {
-		const why = await reason;
-		if (why === undefined) return false;
-		this.#log.info("idle_stop", { origin: this.#originKey, reason: why });
+	async #stop(reason: IdleStopReason | undefined): Promise<boolean> {
+		if (reason === undefined) return false;
+		this.#log.info("idle_stop", { origin: this.#originKey, reason });
 		await this.#host.stop();
 		return true;
+	}
+
+	/** omp has work left, read right before a stop. A state that cannot be read, a monitor, or a rest past the cap: no. */
+	async #working(): Promise<boolean> {
+		if (this.#originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return false;
+		if (this.#now() - this.#host.since() >= TAIL_HOLD_MAX_MS) return false;
+		try {
+			const state = await this.#host.state();
+			return state !== undefined && hasWorkLeft(state);
+		} catch (error) {
+			this.#log.warn("idle_state_failed", { origin: this.#originKey, error: String(error) });
+			return false;
+		}
 	}
 
 	/**
@@ -235,7 +264,8 @@ export function evictGoneMailboxes(
  * (legacy time, high context, a changed omp executable), each caught alone so one failing `state()` never stops the
  * others. Then host pressure releases resting conversation children, longest rested first: while the host session
  * count is at the ceiling, one at a time until it falls below; else, only when nothing was stopped in this sweep, one
- * child for low memory (RSS shows late, so memory never frees more than one per sweep).
+ * child for low memory (RSS shows late, so memory never frees more than one per sweep). A child with work left goes
+ * only when no other is left to release, and never for `maxResident`, though it counts toward that cap.
  */
 export async function sweepIdleMailboxes(
 	mailboxes: ReadonlyArray<readonly [string, IdleSweepable]>,
@@ -273,15 +303,25 @@ export async function sweepIdleMailboxes(
 		})
 		.sort((a, b) => a.since - b.since);
 	if (resting.length === 0) return stopped;
-	const release = async (): Promise<boolean> => {
-		for (let next = resting.shift(); next !== undefined; next = resting.shift())
+	/** Still candidates after refusing `stopForPressure`: omp has work left in them. */
+	const working: typeof resting = [];
+	const releaseIdle = async (): Promise<boolean> => {
+		for (let next = resting.shift(); next !== undefined; next = resting.shift()) {
 			if (await next.mailbox.stopForPressure().catch(failed(next.origin))) return true;
+			if (next.mailbox.idleCandidate() !== undefined) working.push(next);
+		}
 		return false;
 	};
-	while (maxResident !== undefined && resting.length > maxResident && (await release())) {
+	const release = async (): Promise<boolean> => {
+		if (await releaseIdle()) return true;
+		for (let next = working.shift(); next !== undefined; next = working.shift())
+			if (await next.mailbox.sweepIdle({ evenWithWork: true }).catch(failed(next.origin))) return true;
+		return false;
+	};
+	while (maxResident !== undefined && resting.length + working.length > maxResident && (await releaseIdle())) {
 		stopped += 1;
 	}
-	if (hostPressure === undefined || resting.length === 0) return stopped;
+	if (hostPressure === undefined || resting.length + working.length === 0) return stopped;
 	let pressure = hostPressure();
 	while (pressure.sessionFull === true && (await release())) {
 		stopped += 1;

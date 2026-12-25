@@ -24,6 +24,7 @@ import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import { RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
 import { buildRpcArgs, leafIdViaCursor } from "../src/omp/rpc-helpers";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
+import { TAIL_HOLD_MAX_MS, TAIL_STATE_FRESH_MS } from "../src/omp/rpc-unsettled-tail";
 import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { openStore, type Store } from "../src/store/db";
@@ -1350,6 +1351,206 @@ describe("omp-driver", () => {
 			await untilFinals(2);
 			expect(finals[1]).toEqual({ opRef: aborted, status: "aborted", text: "" });
 			expect(peer.commands.filter((c) => c.type === "get_last_assistant_text")).toEqual([]);
+		});
+	});
+
+	describe("tail-hold: work left in omp keeps the turn open past the silence cap (driver)", () => {
+		const MIN = 60_000;
+		const WAIT_TOOL = { isStreaming: true };
+		const BACKGROUND_JOB = { hasPendingAsyncWork: true };
+
+		/**
+		 * A turn waiting on an unsettled session. The driver's clock is `clock` and stands still; the silence cap
+		 * (`tailWaitMs`) passes in real milliseconds, so each `untilLog(event, n)` is the n-th time the cap was judged.
+		 */
+		async function heldTurn(work: Record<string, unknown>, extra: Partial<RpcOmpDriverOptions> = {}) {
+			const clock = { t: 0 };
+			const knobs = { settled: false, extra: work, fail: false };
+			const peer = new FakeOmpPeer();
+			peer.replies.set("get_state", () => (knobs.fail ? { error: "no answer" } : stateData(knobs, knobs.extra)));
+			peer.replies.set("get_last_assistant_text", () => ({ data: { text: "late answer" } }));
+			const lines: string[] = [];
+			const waiters: Array<{ done: () => boolean; resolve: () => void }> = [];
+			const count = (event: string): number => lines.filter((line) => line.includes(`event=${event} `)).length;
+			const log = createLogger({
+				sink: (line) => {
+					lines.push(line);
+					for (const waiter of waiters.filter((w) => w.done())) waiter.resolve();
+				},
+				clock: { now: () => 0 },
+				redact,
+			});
+			/** Resolves once `event` was logged `total` times. */
+			const untilLog = (event: string, total: number): Promise<void> => {
+				const seen = Promise.withResolvers<void>();
+				waiters.push({ done: () => count(event) >= total, resolve: seen.resolve });
+				if (count(event) >= total) seen.resolve();
+				return within(seen.promise, 4000, `${event} x${total}`);
+			};
+			const started = await startPeerDriver(peer, { tailWaitMs: 20, tailPollMs: 1, now: () => clock.t, log, ...extra });
+			/** Resolves once a `get_state` asked from now on was answered and judged (the next one is written after it). */
+			const polled = async (): Promise<void> => {
+				const asked = () => peer.commands.filter((c) => c.type === "get_state").length;
+				const before = asked();
+				await within(
+					peer.command(() => asked() > before + 1),
+					4000,
+					"two more polls",
+				);
+			};
+			/** Moves the clock to `to` in steps that never let the last read grow stale, and has the state read there. */
+			const passTo = async (to: number): Promise<void> => {
+				while (clock.t < to) {
+					clock.t = Math.min(clock.t + TAIL_STATE_FRESH_MS, to);
+					await polled();
+				}
+			};
+			const opRef = await started.driver.prompt("go");
+			peer.push(promptResult(opRef, "completed", { sessionSettled: false }));
+			await untilLog("tail_wait_start", 1);
+			return { ...started, clock, knobs, count, untilLog, polled, passTo, opRef };
+		}
+
+		for (const [name, work] of [
+			["the `wait` tool runs (idle:false)", WAIT_TOOL],
+			["a background job runs (pendingWork:true)", BACKGROUND_JOB],
+		] as const) {
+			test(`AC-A1: ${name}: the cap does not end the turn and the later run's answer is this turn's`, async () => {
+				const turn = await heldTurn(work);
+				const ended = Promise.race([
+					turn.untilFinals(1).then(() => "ended"),
+					turn.untilLog("tail_wait_pending", 2).then(() => "held"),
+				]);
+				expect(await ended).toBe("held");
+				expect(turn.finals).toEqual([]);
+				turn.peer.push({ type: "agent_start" });
+				turn.peer.push({ type: "agent_end", messages: [assistant("late answer", "stop")] });
+				turn.peer.push({ type: "session_settled" });
+				await turn.untilFinals(1);
+				expect(turn.finals).toEqual([{ opRef: turn.opRef, status: "completed", text: "late answer" }]);
+				expect(turn.count("tail_wait_timeout")).toBe(0);
+			});
+		}
+
+		for (const [name, state] of [
+			["unsettled with hasPendingAsyncWork:false", { hasPendingAsyncWork: false }],
+			["unsettled without hasPendingAsyncWork", {}],
+		] as const) {
+			test(`AC-A2: an idle session ${name} ends at the cap`, async () => {
+				const turn = await heldTurn(state);
+				await turn.untilFinals(1);
+				expect(turn.finals).toEqual([{ opRef: turn.opRef, status: "completed", text: "late answer" }]);
+				expect(turn.count("tail_wait_timeout")).toBe(1);
+				expect(turn.count("tail_wait_pending")).toBe(0);
+			});
+		}
+
+		test("AC-A2: failed reads keep the wait open for 2 minutes after the last good one, then it ends", async () => {
+			const turn = await heldTurn(BACKGROUND_JOB);
+			await turn.untilLog("tail_wait_pending", 1);
+			turn.knobs.fail = true;
+			await turn.untilLog("tail_poll_failed", 1);
+			turn.clock.t += TAIL_STATE_FRESH_MS;
+			await turn.untilLog("tail_wait_pending", turn.count("tail_wait_pending") + 2);
+			expect(turn.finals).toEqual([]);
+			turn.clock.t += 1;
+			await turn.untilFinals(1);
+			expect(turn.count("tail_wait_timeout")).toBe(1);
+		});
+
+		test("AC-A3: work left for 90 minutes without an event ends the turn; the child stays up", async () => {
+			const turn = await heldTurn(BACKGROUND_JOB);
+			await turn.passTo(TAIL_HOLD_MAX_MS - MIN);
+			await turn.untilLog("tail_wait_pending", turn.count("tail_wait_pending") + 2);
+			expect(turn.finals).toEqual([]);
+			turn.clock.t = TAIL_HOLD_MAX_MS;
+			await turn.untilFinals(1);
+			expect(turn.finals).toEqual([{ opRef: turn.opRef, status: "completed", text: "late answer" }]);
+			expect(turn.count("tail_wait_timeout")).toBe(1);
+			expect(turn.peer.signals).toEqual([]);
+		});
+
+		test("AC-A3: an event starts the 90 minutes over", async () => {
+			const turn = await heldTurn(WAIT_TOOL);
+			await turn.passTo(TAIL_HOLD_MAX_MS - MIN);
+			turn.peer.push({ type: "agent_start" });
+			await turn.readAll();
+			await turn.passTo(2 * TAIL_HOLD_MAX_MS - 2 * MIN);
+			await turn.untilLog("tail_wait_pending", turn.count("tail_wait_pending") + 2);
+			expect(turn.finals).toEqual([]);
+			turn.clock.t = 2 * TAIL_HOLD_MAX_MS - MIN;
+			await turn.untilFinals(1);
+			expect(turn.count("tail_wait_timeout")).toBe(1);
+		});
+
+		test("AC-A3: the 90 minutes start over when an open question closes", async () => {
+			const answer = Promise.withResolvers<{ confirmed: boolean }>();
+			const answerDialog = async () => answer.promise;
+			const turn = await heldTurn(WAIT_TOOL, { answerDialog });
+			turn.peer.push({ type: "extension_ui_request", method: "confirm", id: "d1", title: "t", message: "m" });
+			await turn.untilLog("tail_wait_dialog_open", 1);
+			// Open for longer than the cap: it still holds, and the count runs from its last open moment.
+			turn.clock.t = 2 * TAIL_HOLD_MAX_MS;
+			await turn.polled();
+			answer.resolve({ confirmed: true });
+			await turn.peer.command((c) => c.type === "extension_ui_response" && c.id === "d1");
+			await turn.passTo(3 * TAIL_HOLD_MAX_MS - MIN);
+			await turn.untilLog("tail_wait_pending", turn.count("tail_wait_pending") + 2);
+			expect(turn.finals).toEqual([]);
+			turn.clock.t += MIN;
+			await turn.untilFinals(1);
+			expect(turn.count("tail_wait_timeout")).toBe(1);
+		});
+
+		test("AC-A3: tailHold:false (a monitor) ends at the cap with work left", async () => {
+			const turn = await heldTurn(BACKGROUND_JOB, { tailHold: false });
+			await turn.untilFinals(1);
+			expect(turn.count("tail_wait_timeout")).toBe(1);
+			expect(turn.count("tail_wait_pending")).toBe(0);
+		});
+
+		/** A held turn whose `get_state` is in flight, asked before anything the test does next. */
+		async function readInFlight() {
+			const turn = await heldTurn({}, { tailWaitMs: 600_000 });
+			turn.peer.replies.set("get_state", () => "hold");
+			const known = turn.peer.commands.filter((c) => c.type === "get_state").length;
+			const read = await turn.peer.command(
+				(c) => c.type === "get_state" && turn.peer.commands.filter((x) => x.type === "get_state").indexOf(c) >= known,
+			);
+			const settledReply = stateData({ settled: true });
+			return { ...turn, read, settledReply };
+		}
+
+		test("AC-A4: a settled answer read before an event does not end the turn; the next read does", async () => {
+			const turn = await readInFlight();
+			turn.peer.push({ type: "agent_start" });
+			turn.peer.respond(turn.read, turn.settledReply);
+			await turn.readAll();
+			expect(turn.finals).toEqual([]);
+			expect(turn.count("tail_wait_settled")).toBe(0);
+			turn.peer.replies.set("get_state", () => turn.settledReply);
+			const next = turn.peer.commands.filter((c) => c.type === "get_state").at(-1);
+			if (next !== undefined && next !== turn.read) turn.peer.respond(next, turn.settledReply);
+			await turn.untilFinals(1);
+			expect(turn.finals).toEqual([{ opRef: turn.opRef, status: "completed", text: "late answer" }]);
+		});
+
+		test("AC-A4: a settled answer read before !stop brings no final", async () => {
+			const turn = await readInFlight();
+			await turn.driver.abortAndClearQueue();
+			turn.peer.respond(turn.read, turn.settledReply);
+			await turn.readAll();
+			expect(turn.finals).toEqual([]);
+			expect(turn.count("tail_wait_settled")).toBe(0);
+		});
+
+		test("AC-A4: a settled answer read before the driver stops brings no final", async () => {
+			const turn = await readInFlight();
+			const stopping = turn.driver.stop();
+			turn.peer.respond(turn.read, turn.settledReply);
+			await stopping;
+			expect(turn.finals).toEqual([]);
+			expect(turn.count("tail_wait_settled")).toBe(0);
 		});
 	});
 

@@ -42,8 +42,10 @@ import { type UnsettledHooks, UnsettledTurnCoordinator } from "./rpc-unsettled-t
 import { checkOmpRuntime } from "./runtime-check";
 
 export type { RpcOmpDriverOptions } from "./rpc-helpers";
-/** Longest silence after a `prompt_result` with `sessionSettled:false` before the turn ends anyway (a normal end).
- * Shorter than `MONITOR_STALL_ABORT_MS` (20 min) and `STALL_NOTIFY_MS` (30 min): the wait is not a stall and ends first. */
+/** Silence after a `prompt_result` with `sessionSettled:false` before the turn ends anyway (a normal end), unless omp has
+ * work left: then it is judged again every such silence, up to `TAIL_HOLD_MAX_MS`. A wait without work (and every monitor
+ * wait) so ends before `MONITOR_STALL_ABORT_MS` (20 min) and `STALL_NOTIFY_MS` (30 min); a held one may outlast them and
+ * still raises no stall, since the mailbox does not judge stalls during the wait. */
 export const TAIL_WAIT_MS = 15 * 60 * 1000;
 
 /** How often the wait asks `get_state` whether the session settled, for an omp that sends no `session_settled`. */
@@ -325,6 +327,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 					: this.#client?.hasActiveToolCall === true
 						? "tail_wait_host_tool_open"
 						: undefined,
+			holdForWork: this.#options.tailHold ?? true,
+			now: this.#options.now ?? Date.now,
 			tailWaitMs: this.#options.tailWaitMs ?? TAIL_WAIT_MS,
 			tailPollMs: this.#options.tailPollMs ?? TAIL_POLL_MS,
 			startEvent: TAIL_WAIT_START_EVENT,
