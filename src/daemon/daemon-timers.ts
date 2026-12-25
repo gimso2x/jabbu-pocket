@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { DiscordCallError } from "../channel/discord-errors";
 import { cutCodePointSafe, errorFields } from "../channel/text";
+import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { parseThreadRef } from "../core/normalize";
 import { assertTimezone, nextFire, parseCron } from "../cron";
 import { escapeDiscordMarkdown } from "../discord/format";
@@ -13,6 +14,8 @@ import type { DaemonContext } from "./daemon-context";
 import type { recordReportNotice, settleThreads } from "./daemon-notify";
 import { ingestOwnerText } from "./daemon-owner-ingest";
 
+/** Head of a fired timer's turn text (the promise watch tells these turns from other `[자동 후속]` reports by it). */
+export const TIMER_TURN_HEAD = `${AUTO_FOLLOWUP_PREFIX}] 타이머 `;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
@@ -229,7 +232,7 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Pro
 	const next = nextAt === undefined ? null : { dueAt: nextAt, expiresAt: nextAt + EXPIRY_WINDOW_MS };
 	if (!timers.claimOccurrence(row.id, row.fired, next)) return;
 	const late = now - (row.dueAt ?? now);
-	const head = `[자동 후속] 타이머 ${row.label} #${n}${late >= LATE_MS ? ` — ${lateText(late)} 늦음` : ""}`;
+	const head = `${TIMER_TURN_HEAD}${row.label} #${n}${late >= LATE_MS ? ` — ${lateText(late)} 늦음` : ""}`;
 	const marker = `🧪 inject ${randomBytes(6).toString("hex")}\n> ${escapeDiscordMarkdown(`타이머 ${row.label} #${n}`)}`;
 	const posted: { ts?: string; onPosted?: (markerTs: string) => void } = {};
 	posted.onPosted = (postedTs) => timers.recordFiredMarker(row.id, n, `${target.channel}:${postedTs}`);

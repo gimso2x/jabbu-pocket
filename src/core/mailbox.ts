@@ -1734,7 +1734,8 @@ export class OriginMailbox {
 			if (final.status === "completed") {
 				const answer = await this.#turnAnswer(driver, turn, final.text, stopFirst);
 				answerEmpty = answer.whole.trim() === "" || answer.whole === NO_ANSWER;
-				store.recordAnswer({ ...base, parts: [answer.body], answer: answer.whole });
+				const toolsMayHaveRun = turn.progress.tools > 0;
+				store.recordAnswer({ ...base, parts: [answer.body], answer: answer.whole, toolsMayHaveRun });
 				log.info("turn_completed", {
 					origin: originKey,
 					opRef: turn.opRef,

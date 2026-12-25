@@ -76,6 +76,15 @@ function childNodes(node: Node): Node[] {
 const stringValue = (node: Node | undefined): string | undefined =>
 	node?.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
 
+/** 실행하면 아무것도 읽지 않는 노드: `import type`, 지정자가 전부 `type`인 import·export, `import("…")` 타입. */
+function isTypeOnly(node: Node): boolean {
+	if (node.type === "TSImportType") return true;
+	if (!/^(?:ImportDeclaration|Export(?:Named|All)Declaration)$/.test(node.type) || !isNode(node.source)) return false;
+	if (node.importKind === "type" || node.exportKind === "type") return true;
+	const specifiers = nodes(node.specifiers);
+	return specifiers.length > 0 && specifiers.every((one) => one.importKind === "type" || one.exportKind === "type");
+}
+
 /** `join`, `path.join`, `Bun.spawn`의 끝 이름. */
 function calleeName(call: Node): string {
 	const callee = child(call, "callee");
@@ -133,6 +142,7 @@ class Repo {
 	readonly #modules = new Map<string, Module>();
 	readonly #facts = new Map<string, Facts>();
 	readonly #targets = new Map<string, ReadonlySet<string>>();
+	readonly #runtimeTargets = new Map<string, ReadonlySet<string>>();
 	readonly #importers = new Map<string, string[]>();
 	readonly #code: readonly string[];
 
@@ -152,8 +162,13 @@ class Repo {
 		return text;
 	}
 
-	/** 지금 있는 코드 파일 중 `target`을 import(`mock.module` 포함)하는 파일. 지정자가 있을 법한 파일만 훑습니다. */
-	importers(target: string): string[] {
+	/**
+	 * 지금 있는 코드 파일 중 `target`을 import(`mock.module` 포함)하는 파일. 지정자가 있을 법한 파일만 훑습니다.
+	 * `runtime`이면 타입만 읽는 파일은 뺍니다.
+	 */
+	importers(target: string, runtime = false): string[] {
+		if (runtime) return this.importers(target).filter((file) => this.#imports(file, true).has(target));
+
 		let found = this.#importers.get(target);
 		if (found !== undefined) return found;
 		const stem = posix.basename(target).replace(CODE_FILE, "");
@@ -170,19 +185,40 @@ class Repo {
 		return found;
 	}
 
-	#imports(file: string): ReadonlySet<string> {
-		let found = this.#targets.get(file);
+	/** 타입만 읽는 구문을 지운 소스. */
+	#executed(file: string): string {
+		const text = this.source(file);
+		if (!/\btype(?:of)?\b/.test(text)) return text;
+		const cuts: Node[] = [];
+		const visit = (node: Node): void => {
+			if (isTypeOnly(node)) cuts.push(node);
+			else for (const next of childNodes(node)) visit(next);
+		};
+		visit(this.#module(file).program);
+		let kept = "";
+		let at = 0;
+		for (const cut of cuts.sort((a, b) => (a.start as number) - (b.start as number))) {
+			// 타입 자리에 남아도 파싱되는 낱말로 바꿉니다.
+			kept += `${text.slice(at, cut.start as number)}${cut.type === "TSImportType" ? "never" : ";"}`;
+			at = cut.end as number;
+		}
+		return kept + text.slice(at);
+	}
+
+	#imports(file: string, runtime = false): ReadonlySet<string> {
+		const cache = runtime ? this.#runtimeTargets : this.#targets;
+		let found = cache.get(file);
 		if (found !== undefined) return found;
 		let specs: string[];
 		try {
-			specs = scanImportSpecifiers(this.source(file));
+			specs = scanImportSpecifiers(runtime ? this.#executed(file) : this.source(file));
 		} catch (error) {
 			const first = (error as { errors?: { message: string }[] }).errors?.[0] ?? (error as Error);
 			throw unparsable(file, first.message);
 		}
 		if (file.startsWith("test/") && this.source(file).includes("mock.module")) specs.push(...this.facts(file).mocked);
 		found = new Set(specs.map((spec) => this.resolve(file, spec)).filter((to) => to !== undefined));
-		this.#targets.set(file, found);
+		cache.set(file, found);
 		return found;
 	}
 
@@ -489,7 +525,10 @@ export function selectRelatedTests(root: string, base: string = DEFAULT_BASE): S
 		if (!isSource(file) || !CODE_FILE.test(file) || !META_PATH.test(repo.source(file))) continue;
 		for (const ref of repo.facts(file).names) if (ref.exact && isSource(ref.path)) link(file, ref.path);
 	}
-	const importersOf = (file: string): string[] => [...repo.importers(file), ...(referrers.get(file) ?? [])];
+	const importersOf = (file: string, runtime = false): string[] => [
+		...repo.importers(file, runtime),
+		...(referrers.get(file) ?? []),
+	];
 
 	/** `targets` 중 파일이 이름으로 가리키는 것. 파일 이름이 글자로 있을 때만 그 파일의 문자열을 들여다봅니다. */
 	const namedIn = (targets: readonly string[]): ((file: string) => string[]) => {
@@ -535,26 +574,30 @@ export function selectRelatedTests(root: string, base: string = DEFAULT_BASE): S
 		return [];
 	};
 	for (const file of changedHelpers) for (const test of reach(file)) add(test, "helper");
-	const sourceImporters = new Set(sources.flatMap(importersOf).filter(isHelper));
+	const sourceImporters = new Set(sources.flatMap((file) => importersOf(file)).filter(isHelper));
 	const namedSources = namedIn(sources);
 	for (const helper of helpers) if (namedSources(helper).length > 0) sourceImporters.add(helper);
 	for (const helper of [...sourceImporters].sort()) for (const test of through(helper)) add(test, "helper");
 
-	for (const file of sources) {
-		if (!isSource(file) || importersOf(file).some(isTest)) continue;
+	/** 직접 테스트가 없으면 import를 한 층씩 거슬러, 처음 테스트가 걸리는 층에서 멈춥니다. */
+	const climb = (file: string, runtime: boolean): void => {
+		if (importersOf(file, runtime).some(isTest)) return;
+		const up = (from: string) => importersOf(from, runtime);
 		const seen = new Set([file]);
 		let layer = [file];
 		while (layer.length > 0) {
-			layer = [...new Set(layer.flatMap(importersOf))].filter((from) => !seen.has(from) && !from.startsWith("test/"));
+			layer = [...new Set(layer.flatMap(up))].filter((from) => !seen.has(from) && !from.startsWith("test/"));
 			for (const from of layer) seen.add(from);
 			// 그 층을 작은 헬퍼로 거쳐 쓰는 테스트도 같은 층의 테스트입니다(CLI를 헬퍼로 부르는 테스트).
-			const users = [...new Set(layer.flatMap(importersOf))];
+			const users = [...new Set(layer.flatMap(up))];
 			const found = users.flatMap((from) => (isTest(from) ? [from] : isHelper(from) ? through(from) : []));
 			if (found.length === 0) continue;
 			for (const test of found) add(test, "climbed");
 			break;
 		}
-	}
+	};
+	// 타입만 읽는 쪽은 소스를 실행하지 않으므로, 거기서 멈춘 뒤에도 값으로 import하는 쪽을 따로 거슬러 올라갑니다.
+	for (const file of sources) if (isSource(file)) for (const runtime of [false, true]) climb(file, runtime);
 
 	const namedChanges = namedIn(changed);
 	for (const file of tests) if (namedChanges(file).length > 0) add(file, "named");

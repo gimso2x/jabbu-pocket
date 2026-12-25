@@ -19,6 +19,7 @@ import {
 	isFrozen,
 	meetBase,
 	mergeBaseRework,
+	mergedRiskRise,
 	mergedStep,
 	mergeReadFailed,
 	newRun,
@@ -106,7 +107,7 @@ async function pushBranch(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (listed.stdout.trim().split(/\s+/)[0] !== input.sha) {
 		const pushed = await tool(run, "git", ["-C", input.repo, "push", remote, `${input.sha}:${ref}`]);
 		if (pushed.code !== 0) {
-			const refused = pushRefusal(pushed);
+			const refused = pushRefusal(pushed, remote, input.branch);
 			if (refused !== undefined) return blocked(refused);
 			throw new Error(`git push ${remote} 실패: ${failureOf(pushed)}`);
 		}
@@ -346,7 +347,8 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 		const stop = await checkBeforeMerge(run, view, pinned);
 		if (stop !== undefined) return stop;
 		// The PR stays open; only a new request goes on, and that one is the owner's.
-		const autoStop = run.state.step === "ci-green" ? ((await input.autoStop?.()) ?? []) : [];
+		const autoStop =
+			run.state.step === "ci-green" ? ((await input.autoStop?.(() => mergedRiskRise(run, pinned))) ?? []) : [];
 		if (autoStop.length > 0) return held(`${AUTO_MERGE_HELD}: ${autoStop.join(" · ")}`);
 		if (stopped()) return { kind: "waiting" }; // stopped during the checks: no `merging`, no `gh pr merge`
 		if (run.state.step === "ci-green") advance(run, { step: "merging", mergeReadFails: 0 });

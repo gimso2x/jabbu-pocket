@@ -296,6 +296,7 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 						threadRef: lead.threadRef,
 						parts: [answer.body],
 						answer: answer.whole,
+						...toolsRan(),
 					});
 					result.answered += 1;
 					log.info("recovery_answered", { origin: originKey, id: lead.platformMessageId, opRef });

@@ -406,7 +406,7 @@ describe("promise watch", () => {
 			expect(promises()[0]).toMatchObject({ state: "closed", close_reason: "covered" });
 		});
 
-		test("an answer of a turn the bot opened itself (a [자동 후속] turn) is not a follow-up", async () => {
+		test("an answer of a timer-opened [자동 후속] turn is not a follow-up", async () => {
 			await turn(PROMISE_TEXT);
 			clock.t = T0 + 10 * MIN;
 			await turn("타이머 점검 결과입니다.", { text: "[자동 후속] 타이머 점검 #1: 확인해", injected: true });

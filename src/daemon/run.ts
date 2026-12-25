@@ -29,12 +29,7 @@ import { redact } from "../redact";
 import { contextMapFile } from "../safety/prompt-files";
 import { indexRuntimeSecrets } from "../safety/secret-index";
 import { NewerSchemaError, SCHEMA_VERSION } from "../store/schema-version";
-import {
-	type BotDriverFactoryDeps,
-	createBotDriverFactory,
-	createStandbyKeeper,
-	latestConversation,
-} from "./bot-driver";
+import { type BotDriverFactoryDeps, createBotDriverFactory, createStandbyKeeper, STANDBY_HISTORY } from "./bot-driver";
 import { reloadGuarded, startConfigWatch } from "./config-watch";
 import { Daemon } from "./daemon";
 import { withHostMark } from "./daemon-orphan-sweep";
@@ -271,7 +266,7 @@ export async function runDaemon(
 		driverFactory: createBotDriverFactory(driverDeps),
 		...(standby === undefined
 			? {}
-			: { standby: createStandbyKeeper(driverDeps, standby, () => latestConversation(daemon.store)) }),
+			: { standby: createStandbyKeeper(driverDeps, standby, () => daemon.store.newConversations(STANDBY_HISTORY)) }),
 	};
 	const daemon = new Daemon(daemonOptions);
 	// The daemon stops its children and settles the ledger before it exits. SIGHUP (and `jabbu-pocket reload`) re-reads config.json.

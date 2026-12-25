@@ -928,7 +928,7 @@ describe("monitors-approvals.adversarial", () => {
 			const broker = makeBroker(other, otherTimers, () => 1_000);
 			const pending = broker.ask(OWNER_DM, summary);
 			await other.shown.promise;
-			const posted = other.calls.find((c) => c.method === "createMessage");
+			const posted = other.calls.find((c) => c.method === "createMessage" && c.embeds !== undefined);
 			otherTimers.fireAll();
 			await pending;
 			const description =

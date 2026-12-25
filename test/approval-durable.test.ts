@@ -301,10 +301,10 @@ describe("approval-durable", () => {
 			const { ts } = await transport.shown.promise;
 			const stored = JSON.parse(rawRow(`${OWNER_DM}:${ts}`).detail_json ?? "null") as Record<string, string>;
 			expect(Object.keys(stored)).toEqual(["kind", "action", "why", "impact", "rollback"]);
-			expect(stored.action).toBe(long.slice(0, 400));
+			expect(stored.action).toBe(`${long.slice(0, 388)}… (+130자 생략)`);
 			expect(stored.why).toBe("token [REDACTED] leaked");
 			expect(stored.impact).toBe("key [REDACTED] rotates");
-			const card = transport.calls.find((call) => call.method === "createMessage");
+			const card = transport.calls.find((call) => call.method === "createMessage" && call.embeds !== undefined);
 			const cardText = card?.method === "createMessage" ? JSON.stringify(card.embeds) : "";
 			for (const [label, key] of [
 				["할 일", "action"],
