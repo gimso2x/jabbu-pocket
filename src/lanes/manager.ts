@@ -1232,14 +1232,18 @@ export class LaneManager {
 		const landMode = lane.meta.externalPr === undefined ? await this.#deps.landMode?.(repo) : undefined;
 		const prMode = land.mode === "pr" || landMode?.config.mode === "pr";
 		/** Why an auto-merge may not land the lane now, by the live settings; `[]` also for the owner's request. */
-		const autoStop = async (isFrozen: boolean): Promise<string[]> => {
+		const autoStop = async (isFrozen: boolean, merged?: () => Promise<string[]>): Promise<string[]> => {
 			const row = store.getLane(name) ?? lane;
 			if (row.meta.land?.requestedBy !== "auto") return [];
 			const live = this.#deps.autoLandPolicy?.();
 			if (live === undefined) return [AUTO_LAND_OFF];
 			await primeGateChanges(row.meta);
 			const inRepos = await this.#repoMatches(repo, live.repos);
-			return [...this.#autoLandHeld(name), ...laneLandBlockers(row, live, inRepos, isFrozen, undefined, prMode)];
+			return [
+				...this.#autoLandHeld(name),
+				...laneLandBlockers(row, live, inRepos, isFrozen, undefined, prMode),
+				...((await merged?.()) ?? []),
+			];
 		};
 		// An auto-merge (not the owner's request) is re-judged before git runs; `taskAutoLand` off withdraws it too. An
 		// open PR is read on whatever they say, and judged right before its merge (`PrLandInput.autoStop`).
@@ -1279,8 +1283,8 @@ export class LaneManager {
 				return LAND_DEFERRED_TEXT;
 			}
 			if (land.mode === "pr" || landMode?.config.mode === "pr") {
-				const outcome = await this.#prLand.run(lane, landMode, { repo, worktree, branch, baseBranch, sha }, () =>
-					autoStop(false),
+				const outcome = await this.#prLand.run(lane, landMode, { repo, worktree, branch, baseBranch, sha }, (merged) =>
+					autoStop(false, merged),
 				);
 				const settled = await this.#prLand.settle(lane, outcome, unattended);
 				if (typeof settled === "string") return settled;

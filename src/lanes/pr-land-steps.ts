@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../config";
-import type { PrAllowMerge, PrLandOutcome, PrStep } from "../lane-meta-deps";
+import { LANE_RISKS, type PrAllowMerge, type PrLandOutcome, type PrStep } from "../lane-meta-deps";
 import { redact } from "../redact";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
 import type { LandingPr } from "../store/lane-meta";
@@ -10,6 +10,7 @@ import { checkoutOf, type LanderDeps, type LandHooks, overwriteRefusal, statusOf
 import { workLanded } from "./land-outside";
 import type { ProcResult, PrTools } from "./pr";
 import { type CiRead, requiredOnPullRequest } from "./pr-ci";
+import { pathRiskFloor, shownHits } from "./protected-paths";
 import { failureLine, type GitRunner, SHA_PATTERN } from "./verify";
 
 /** What a PR landing is given (a lane's `meta` and the repository's `lanes.land` entry) and what it may use. */
@@ -33,8 +34,12 @@ export interface PrLandInput {
 	frozen: boolean | (() => boolean);
 	/** Whether the owner withdrew this landing meanwhile (`멈춰`): asked again right before the merge, like `frozen`. */
 	withdrawn?: () => boolean;
-	/** Why an auto-merge nobody asked for may not go on now (`autoland.hold`, `taskAutoLand`); asked right before the merge. Absent: the owner asked. */
-	autoStop?: (() => Promise<string[]>) | undefined;
+	/**
+	 * Why an auto-merge nobody asked for may not go on now (`autoland.hold`, `taskAutoLand`); asked right before the
+	 * merge, with `merged` for what only the merged result shows (`mergedRiskRise`; not asked for the owner's request).
+	 * Absent: the owner asked.
+	 */
+	autoStop?: ((merged: () => Promise<string[]>) => Promise<string[]>) | undefined;
 	/** `auto`/`owner`/`false`; absent falls back to `prLand.mergeApproved` and `config.autoMerge`. */
 	allowMerge?: PrAllowMerge;
 	prLand?: LandingPr | undefined;
@@ -256,6 +261,26 @@ export async function meetBase(run: PrRun, sha: string): Promise<BaseMeeting> {
 	const [tree = "", ...files] = merged.stdout.split("\0").filter((part) => part.trim() !== "");
 	if (merged.code > 1 || !SHA_PATTERN.test(tree)) return { kind: "unknown", why: failureOf(merged) };
 	return merged.code === 0 ? { kind: "clean", tree } : { kind: "conflict", files };
+}
+
+/**
+ * Why merging `sha` into the base branch as it is now needs the owner: the files that change on the base branch carry a
+ * higher path floor than the files the claim named, because the base renamed one into a protected zone and git put the
+ * lane's edit there. The base's own tip is compared, not the merge base, so what others changed is not counted.
+ */
+export async function mergedRiskRise(run: PrRun, sha: string): Promise<string[]> {
+	const base = await meetBase(run, sha);
+	if (base.kind !== "clean") return [];
+	const floorOf = async (...range: string[]) => {
+		const argv = ["-C", run.input.repo, "diff", "--name-only", "--no-renames", "-z", ...range];
+		const changed = await run.deps.git(argv);
+		if (changed.code !== 0) throw new Error(`합친 결과의 파일을 읽지 못했습니다: ${failureOf(changed)}`);
+		return pathRiskFloor(changed.stdout.split("\0").filter((file) => file !== ""));
+	};
+	const claimed = await floorOf(`${trackingRef(run)}...${sha}`);
+	const merged = await floorOf(trackingRef(run), base.tree);
+	if (LANE_RISKS.indexOf(merged.floor) <= LANE_RISKS.indexOf(claimed.floor)) return [];
+	return [`기준 브랜치와 합치면 보호 파일이 바뀌어 위험 하한이 ${merged.floor}로 오름: ${shownHits(merged.hits)}`];
 }
 
 /** Sends the lane back to merge the base itself; `why` are the notice lines above the instruction. */

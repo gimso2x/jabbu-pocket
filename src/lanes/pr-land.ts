@@ -19,6 +19,7 @@ import {
 	isFrozen,
 	meetBase,
 	mergeBaseRework,
+	mergedRiskRise,
 	mergedStep,
 	mergeReadFailed,
 	newRun,
@@ -346,7 +347,8 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 		const stop = await checkBeforeMerge(run, view, pinned);
 		if (stop !== undefined) return stop;
 		// The PR stays open; only a new request goes on, and that one is the owner's.
-		const autoStop = run.state.step === "ci-green" ? ((await input.autoStop?.()) ?? []) : [];
+		const autoStop =
+			run.state.step === "ci-green" ? ((await input.autoStop?.(() => mergedRiskRise(run, pinned))) ?? []) : [];
 		if (autoStop.length > 0) return held(`${AUTO_MERGE_HELD}: ${autoStop.join(" · ")}`);
 		if (stopped()) return { kind: "waiting" }; // stopped during the checks: no `merging`, no `gh pr merge`
 		if (run.state.step === "ci-green") advance(run, { step: "merging", mergeReadFails: 0 });
