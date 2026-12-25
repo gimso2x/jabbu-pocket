@@ -75,7 +75,7 @@ function startsOnPullRequest(on: unknown, baseBranch: string): boolean {
  * Whether every `required` check surely runs on `pull_request`, where GitHub checks out the head merged with the base:
  * `workflows` are the texts of one commit's workflow files. Anything not understood (no required name, a file that does
  * not parse, a name without a job, a path or branch filter, a job condition, a job whose failed `needs` skips it: a
- * skipped check passes) answers no.
+ * skipped check passes; a job that calls a reusable workflow (`uses`), whose inner conditions are not read) answers no.
  */
 export function requiredOnPullRequest(
 	workflows: readonly string[],
@@ -95,7 +95,8 @@ export function requiredOnPullRequest(
 			const job = rec(value);
 			const name = typeof job?.name === "string" ? job.name : key;
 			const always = typeof job?.if === "string" && ALWAYS.test(job.if.trim());
-			const sure = starts && (always || (job?.if === undefined && job?.needs === undefined));
+			const unconditional = always || (job?.if === undefined && job?.needs === undefined);
+			const sure = starts && job?.uses === undefined && unconditional;
 			runs.set(name, sure && runs.get(name) !== false);
 		}
 	}
