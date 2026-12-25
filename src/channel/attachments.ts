@@ -34,6 +34,21 @@ const KNOWN_MIME_EXT: Record<string, string> = {
 	"text/markdown": "md",
 	"text/csv": "csv",
 	"application/zip": "zip",
+	"audio/mpeg": "mp3",
+	"audio/mp3": "mp3",
+	"audio/ogg": "ogg",
+	"audio/opus": "opus",
+	"audio/wav": "wav",
+	"audio/x-wav": "wav",
+	"audio/mp4": "m4a",
+	"audio/x-m4a": "m4a",
+	"audio/aac": "aac",
+	"audio/flac": "flac",
+	"audio/webm": "webm",
+	"video/mp4": "mp4",
+	"video/webm": "webm",
+	"video/quicktime": "mov",
+	"video/x-matroska": "mkv",
 };
 
 /** A declared mimetype without its parameters, lowercased (`Image/PNG; charset=binary` → `image/png`). */
@@ -324,6 +339,7 @@ export async function saveInboundAttachment(input: {
 	// SVG is XML text, not raster magic: it is saved as a document instead of failing `not_an_image`.
 	const mime = baseMimetype(file.mimetype);
 	const isImage = mime.startsWith("image/") && mime !== "image/svg+xml";
+	const isMedia = mime.startsWith("audio/") || mime.startsWith("video/");
 	const maxBytes = isImage ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
 	const ext = attachmentExtension(file.name, mime);
 	const isHtml = mime === "text/html" || mime === "application/xhtml+xml" || ["html", "htm", "xhtml"].includes(ext);
@@ -339,7 +355,7 @@ export async function saveInboundAttachment(input: {
 	// A text file on disk (fresh download or an earlier copy) is scanned for instruction-like passages; a hit marks
 	// the note with the kinds only, never the passage. A failed scan leaves the note as it is.
 	const flagged = async (): Promise<string> => {
-		if (isImage) return note;
+		if (isImage || (isMedia && !SCANNED_TEXT_EXT.has(ext))) return note;
 		try {
 			if ((await stat(found)).size > MAX_SCANNED_TEXT_BYTES) return note;
 			// A listed type is read as text whatever its bytes; any other file only when its bytes are text (as on the web).

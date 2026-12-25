@@ -19,7 +19,7 @@ import {
 	type OmpEvent,
 	type OmpFinal,
 } from "../src/omp/driver";
-import { buildChildEnv } from "../src/omp/env";
+import { buildChildEnv, buildScrubbedChildEnv } from "../src/omp/env";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import { RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
 import { buildRpcArgs, leafIdViaCursor } from "../src/omp/rpc-helpers";
@@ -162,12 +162,61 @@ describe("omp-driver", () => {
 		});
 	});
 
+	test("buildScrubbedChildEnv strips credential variables including marker-less *_KEY while keeping runtime vars and extras", () => {
+		const env = buildScrubbedChildEnv(
+			{ LC_ALL: "C", EXPLICIT_KEY: "allowed-extra" },
+			{
+				PATH: "/usr/bin",
+				HOME: "/home/u",
+				TMPDIR: "/tmp",
+				DOCKER_HOST: "unix:///var/run/docker.sock",
+				SSH_AUTH_SOCK: "/tmp/ssh.sock",
+				OMP_PROFILE: "bot",
+				DISCORD_BOT_TOKEN: "disc-TEST-0",
+				ANTHROPIC_API_KEY: "sk-ant-TEST-0",
+				OPENAI_API_KEY: "sk-TEST-0",
+				AZURE_ANTHROPIC_KEY: "az-TEST-0",
+				FAL_KEY: "fal-TEST-0",
+				OPENAI_KEY: "ok-TEST-0",
+				GEMINI_KEY: "gk-TEST-0",
+				AWS_ACCESS_KEY_ID: "AKIA-TEST-0",
+				GH_TOKEN: "gho-TEST-0",
+				DB_PASSWORD: "pw-TEST-0",
+				SERVICE_PASSWD: "pw2-TEST-0",
+				GOOGLE_CREDENTIALS: "/tmp/creds.json",
+				DATABASE_URL: "postgres://TEST-0",
+				AUTHORIZATION: "Bearer TEST-0",
+				API_KEY: "raw-TEST-0",
+				TOKEN: "raw-TEST-0",
+				SECRET: "raw-TEST-0",
+				GONE: undefined,
+			},
+		);
+		expect(env).toEqual({
+			PATH: "/usr/bin",
+			HOME: "/home/u",
+			TMPDIR: "/tmp",
+			DOCKER_HOST: "unix:///var/run/docker.sock",
+			SSH_AUTH_SOCK: "/tmp/ssh.sock",
+			OMP_PROFILE: "bot",
+			LC_ALL: "C",
+			EXPLICIT_KEY: "allowed-extra",
+		});
+		expect(() => buildScrubbedChildEnv({ JABBU_HOME: "/x" }, {})).toThrow(OmpDriverError);
+	});
+
 	test("hosted overlay AC-1: buildRpcArgs reads src/omp/hosted-overlay.yml ahead of the owner's overlay, with or without one", () => {
 		const hosted = hostedOmpOverlayPath();
 		expect(hosted).toBe(join(import.meta.dir, "..", "src", "omp", "hosted-overlay.yml"));
 		expect(existsSync(hosted)).toBe(true);
 		expect(Bun.YAML.parse(readFileSync(hosted, "utf8"))).toEqual({
-			lsp: { shared: false },
+			lsp: {
+				shared: false,
+				lazy: true,
+				diagnosticsOnWrite: false,
+				diagnosticsOnEdit: false,
+				formatOnWrite: false,
+			},
 			mcp: { shared: false },
 			tools: { textToolCalls: false },
 		});

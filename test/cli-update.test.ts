@@ -23,6 +23,12 @@ describe("cli-update", () => {
 		err: string[];
 		applyRc: number;
 		applyStdout: string;
+		/** Loaded HEAD reported by fake daemon IPC `status`; undefined simulates no running daemon. */
+		daemonHead?: string | undefined;
+		/** Sleep delays recorded across `git fetch` retries. */
+		sleeps: number[];
+		/** Optional fake runner override (e.g. failing `git fetch`). */
+		runOverride?: UpdateDeps["run"];
 		/** IPC requests `update` sent to the daemon (the `notify` line of a run that ran no apply). */
 		notified: unknown[];
 		/** Runs `update` with the fakes; resolves with its exit code. */
@@ -57,11 +63,13 @@ describe("cli-update", () => {
 			err: [],
 			applyRc: 0,
 			applyStdout: "",
+			daemonHead: undefined,
+			sleeps: [],
 			notified: [],
 			run: async (...args) => {
 				const deps: UpdateDeps = {
 					repoDir: repo,
-					run: spawnRunner,
+					run: h.runOverride ?? spawnRunner,
 					bun: "bun",
 					ensureDeps: async (dir) => {
 						h.ensured.push(dir);
@@ -74,10 +82,17 @@ describe("cli-update", () => {
 					},
 					isAlive: () => true,
 					callDaemon: async (request) => {
+						if (typeof request === "object" && request !== null && "op" in request && request.op === "status") {
+							return h.daemonHead === undefined
+								? { ok: false, error: "not running" }
+								: { ok: true, status: { head: h.daemonHead } };
+						}
 						h.notified.push(request);
 						return { ok: true };
 					},
-					sleep: async () => undefined,
+					sleep: async (ms) => {
+						h.sleeps.push(ms);
+					},
 					out: (text) => void h.out.push(text),
 					err: (text) => void h.err.push(text),
 				};
@@ -186,6 +201,84 @@ describe("cli-update", () => {
 			expect(h.state().main).toBe(v2);
 			expect(await h.run("--no-restart", "--tag", "v0.0.3-rc.1")).toBe(0);
 			expect(h.state().main).toBe(rc);
+		});
+
+		test("retries transient git fetch failures up to 3 attempts (1s, 2s backoff) and fails after 3", async () => {
+			const h = harness;
+			checkout(h, "v0.0.1");
+			const v2 = h.release("two", "v0.0.2");
+			let fetchCalls = 0;
+			h.runOverride = async (argv, opts) => {
+				if (argv.includes("fetch")) {
+					fetchCalls += 1;
+					if (fetchCalls <= 2) return { code: 128, stdout: "", stderr: "transient reset" };
+				}
+				return spawnRunner(argv, opts);
+			};
+			expect(await h.run("--no-restart")).toBe(0);
+			expect(fetchCalls).toBe(3);
+			expect(h.sleeps).toEqual([1_000, 2_000]);
+			expect(h.state().main).toBe(v2);
+
+			// 3 consecutive failures stop with rc 1
+			h.sleeps.length = 0;
+			h.err.length = 0;
+			fetchCalls = 0;
+			h.runOverride = async (argv, opts) => {
+				if (argv.includes("fetch")) {
+					fetchCalls += 1;
+					return { code: 128, stdout: "", stderr: "down" };
+				}
+				return spawnRunner(argv, opts);
+			};
+			expect(await h.run("--no-restart")).toBe(1);
+			expect(fetchCalls).toBe(3);
+			expect(h.sleeps).toEqual([1_000, 2_000]);
+			expect(text(h.err)).toContain("git fetch rc=128");
+		});
+
+		test("finishes restart when files are already on target tag but running daemon head is older", async () => {
+			const h = harness;
+			const v1 = git(h.dev, "rev-parse", "v0.0.1^{commit}");
+			checkout(h, "v0.0.1");
+			const v2 = h.release("two", "v0.0.2");
+			// First update installs files only (--no-restart).
+			expect(await h.run("--no-restart")).toBe(0);
+			expect(h.applied).toHaveLength(0);
+
+			// Daemon still reports v1: ordinary update finishes restart without another ensureDeps.
+			h.daemonHead = v1;
+			h.out.length = 0;
+			h.ensured.length = 0;
+			expect(await h.run("--json")).toBe(0);
+			const restarted = JSON.parse(text(h.out)) as Record<string, unknown>;
+			expect(restarted).toMatchObject({
+				result: "updated",
+				fromSha: v1,
+				toSha: v2,
+				fromTag: "v0.0.1",
+				toTag: "v0.0.2",
+			});
+			expect(h.ensured).toHaveLength(1);
+			expect(h.applied).toHaveLength(1);
+
+			// Tracked dirty change still refuses restart-only update.
+			writeFileSync(join(h.repo, "one"), "dirty");
+			h.applied.length = 0;
+			h.err.length = 0;
+			expect(await h.run()).toBe(3);
+			expect(h.applied).toHaveLength(0);
+			git(h.repo, "checkout", "--", "one");
+
+			// Same head or --no-restart returns already.
+			h.out.length = 0;
+			expect(await h.run("--json", "--no-restart")).toBe(0);
+			expect(JSON.parse(text(h.out)) as Record<string, unknown>).toMatchObject({ result: "already", apply: "skipped" });
+			h.daemonHead = v2;
+			h.out.length = 0;
+			expect(await h.run("--json")).toBe(0);
+			expect(JSON.parse(text(h.out)) as Record<string, unknown>).toMatchObject({ result: "already", apply: "skipped" });
+			expect(h.applied).toHaveLength(0);
 		});
 	});
 

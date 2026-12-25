@@ -1,10 +1,15 @@
 # The `--config` overlay every jabbu-hosted omp child gets ahead of the owner's own overlay: no shared LSP daemon, so
-# one session's LSP state never outlives it or bleeds into another (omp 19.6 defaults `lsp.shared` to true), no shared
-# MCP daemon, so hosted children never share daemon-hosted MCP processes or caches (omp 19.8.11 defaults `mcp.shared`
-# to true), and no text-based tool-call/inline-edit recovery from quoted content (omp 19.8.2 defaults
-# `tools.textToolCalls` to true).
+# one session's LSP state never outlives it or bleeds into another (omp 19.6 defaults `lsp.shared` to true), no
+# automatic LSP startup/diagnostics/formatting on session open or file writes (omp defaults `lsp.diagnosticsOnWrite` to
+# true), no shared MCP daemon, so hosted children never share daemon-hosted MCP processes or caches (omp 19.8.11
+# defaults `mcp.shared` to true), and no text-based tool-call/inline-edit recovery from quoted content (omp 19.8.2
+# defaults `tools.textToolCalls` to true).
 lsp:
   shared: false
+  lazy: true
+  diagnosticsOnWrite: false
+  diagnosticsOnEdit: false
+  formatOnWrite: false
 mcp:
   shared: false
 tools:
