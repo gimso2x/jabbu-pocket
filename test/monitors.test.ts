@@ -2873,11 +2873,10 @@ describe("monitors-unroutable", () => {
 });
 
 // A monitor turn whose send parked `uncertain` (the timeout path: the prompt reached the ledger but its outcome
-// never came back) must not head-block its monitor forever: `start()` fails the event on the established retry
-// path, so the next event can dispatch once the retry settles. The row itself stays `uncertain` — the send may
-// already have reached the omp child, so nothing replays it until the owner decides. The same holds when the row
-// was `discarded` before the restart (e.g. the boot tool-free closure): the input will never run, so the event
-// belongs on the same retry path instead of staying `dispatched` forever.
+// never came back) must not head-block its monitor forever: `start()` fails the event, without a retry when no
+// session record proves the turn ran no tool, so the next event can dispatch. The row itself stays `uncertain` — the
+// send may already have reached the omp child. A row `discarded` before the restart (e.g. the boot tool-free
+// closure) will never run, so its event takes the retry path instead of staying `dispatched` forever.
 describe("monitors-uncertain-restart", () => {
 	const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 	const MINUTE = 60_000;
@@ -2891,18 +2890,20 @@ describe("monitors-uncertain-restart", () => {
 	describe("monitors: restart fails a dispatched event whose inbound row parked uncertain or was discarded", () => {
 		test.each([
 			{
-				name: "the stuck head is failed with backoff and the next event dispatches once the retry settles",
+				name: "the stuck head without a session record ends without a retry and the next event dispatches",
 				discard: false,
 				// The row only parked `uncertain`; nothing is requeued because the event's inbound row exists.
 				finalState: "uncertain",
+				headStage: "failed_no_retry",
 			},
 			{
-				name: "a row discarded before restart is failed the same way instead of staying dispatched",
+				name: "a row discarded before restart is retried instead of staying dispatched",
 				discard: true,
 				// The boot tool-free closure discarded the row after it parked `uncertain`.
 				finalState: "discarded",
+				headStage: "failed",
 			},
-		])("$name", async ({ discard, finalState }) => {
+		] as const)("$name", async ({ discard, finalState, headStage }) => {
 			const { store, clock } = rig;
 			const monitor = store.monitors.addMonitor({
 				name: "brief",
@@ -2931,13 +2932,18 @@ describe("monitors-uncertain-restart", () => {
 			expect(restarted.start()).toBe(0);
 
 			const stages = () => store.monitors.listEvents({ monitorId: monitor.id }).map((event) => event.stage);
-			expect(stages()).toEqual(["failed", "admitted"]);
+			expect(stages()).toEqual([headStage, "admitted"]);
 			const failed = store.monitors.listEvents({ monitorId: monitor.id })[0];
 			if (failed === undefined) throw new Error("setup: first event missing");
 			expect(failed.attempts).toBe(1);
-			expect(failed.nextAttemptAt).toBe(T0 + 10 * MINUTE);
 			expect(failed.error).toBe("[turn failed] send_interrupted");
 			expect(store.getInbound(inboundId)?.state).toBe(finalState);
+			if (headStage === "failed_no_retry") {
+				expect((await restarted.tick()).dispatched).toBe(1);
+				expect(stages()).toEqual(["failed_no_retry", "dispatched"]);
+				return;
+			}
+			expect(failed.nextAttemptAt).toBe(T0 + 10 * MINUTE);
 
 			// The head is backing off, so nothing dispatches yet.
 			expect((await restarted.tick()).dispatched).toBe(0);
@@ -3084,7 +3090,7 @@ describe("monitors-boundaries", () => {
 
 			await rig.tick();
 			const row = store.monitors.getEvent(event.eventId);
-			expect(row?.stage).toBe("failed");
+			expect(row?.stage).toBe(state === "uncertain" ? "failed_no_retry" : "failed");
 			expect(row?.error).toBe("[turn failed] send_interrupted");
 			expect(row?.attempts).toBe(1);
 		},

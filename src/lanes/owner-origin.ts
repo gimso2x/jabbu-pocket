@@ -6,9 +6,22 @@ import type { InboundRow } from "../store/db-rows";
 /** The owner-origin block keeps at most this many characters of the quoted message (`redactThenClip` before it). */
 export const OWNER_ORIGIN_MAX_CHARS = 2_000;
 
-/** The slice of {@link Store} the block reads: the newest owner inbound rows of one origin (newest first). */
+/** Id suffix of the row that carries an owner message, with the model's memo, into a thread opened for it. */
+const HANDOFF_SUFFIX = "#handoff";
+
+/** The slice of {@link Store} the block reads: with a `limit`, the owner's own rows of one origin (newest first). */
 interface InboundLookup {
-	listInbound(filter: { originKey: string; limit: number }): InboundRow[];
+	listInbound(filter: { originKey: string; limit?: number }): InboundRow[];
+	getInbound(platformMessageId: string): InboundRow | undefined;
+}
+
+/** The newest owner message at `originKey`; in a thread the owner has not written in yet, the message it was opened for. */
+function newestOwnerRow(originKey: string, store: InboundLookup): InboundRow | undefined {
+	const own = store.listInbound({ originKey, limit: 1 })[0];
+	if (own !== undefined) return own;
+	const handoff = store.listInbound({ originKey }).findLast((row) => row.platformMessageId.endsWith(HANDOFF_SUFFIX));
+	const source = handoff && store.getInbound(handoff.platformMessageId.slice(0, -HANDOFF_SUFFIX.length));
+	return source === undefined || source.injected || source.peerUserId !== null ? undefined : source;
 }
 
 /**
@@ -19,7 +32,7 @@ interface InboundLookup {
  */
 export function ownerOriginBlock(originKey: string | undefined, store: InboundLookup): string | undefined {
 	if (originKey === undefined) return undefined;
-	const raw = store.listInbound({ originKey, limit: 1 })[0]?.textRef.trim();
+	const raw = newestOwnerRow(originKey, store)?.textRef.trim();
 	if (raw === undefined || raw === "") return undefined;
 	const masked = redactThenClip(raw, OWNER_ORIGIN_MAX_CHARS);
 	const text =

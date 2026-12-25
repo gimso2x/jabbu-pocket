@@ -377,16 +377,18 @@ const rowOf = (messageId: string, text: string): InboundRow => ({
 
 /** A lookup returning `rows` for every origin, remembering the filters it was asked for. */
 function lookupOf(rows: InboundRow[]): {
-	asked: Array<{ originKey: string; limit: number }>;
-	listInbound(filter: { originKey: string; limit: number }): InboundRow[];
+	asked: Array<{ originKey: string; limit?: number }>;
+	listInbound(filter: { originKey: string; limit?: number }): InboundRow[];
+	getInbound(platformMessageId: string): InboundRow | undefined;
 } {
-	const asked: Array<{ originKey: string; limit: number }> = [];
+	const asked: Array<{ originKey: string; limit?: number }> = [];
 	return {
 		asked,
 		listInbound(filter) {
 			asked.push(filter);
 			return rows;
 		},
+		getInbound: () => undefined,
 	};
 }
 
