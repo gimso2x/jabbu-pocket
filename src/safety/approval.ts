@@ -19,6 +19,15 @@ import type { CardAnswerStore } from "../store/card-answers";
 import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
 import { cutCard } from "./approval-cut";
 import { cardRefs, ExpiryRetryQueue, editCardRef } from "./approval-expire";
+import {
+	cutCounted,
+	fullTextParts,
+	mayOverflowCard,
+	OVERFLOW_NOTICE,
+	type Pause,
+	postFullText,
+	postPatiently,
+} from "./approval-full-text";
 import { deadlineNote, mirrorNote } from "./approval-notes";
 import { CARD_BODY_LIMIT, choiceMessage } from "./choice-card";
 import {
@@ -53,15 +62,15 @@ const SUMMARY_LIMIT = 2500;
 export const FIELD_LIMIT = 400;
 const CARD_LIMIT = 2900;
 
-/** The filled sections, redacted and cut to `FIELD_LIMIT`; drops none-ish `external` values. */
-function shownDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
-	const shown: ApprovalDetail = {};
+/** The filled sections, redacted whole; drops none-ish `external` values. */
+function redactedDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
+	const redacted: ApprovalDetail = {};
 	for (const { key } of DETAIL_SECTIONS) {
 		const value = detail?.[key];
 		if (value === undefined || value.trim() === "" || (key === "external" && NONE_EXTERNAL.test(value))) continue;
-		shown[key] = cutCodePointSafe(redact(value), FIELD_LIMIT);
+		redacted[key] = redact(value);
 	}
-	return shown;
+	return redacted;
 }
 
 const GH_REPO_FLAG = "(?:(?:-R|--repo)(?:\\s+|=)[^\\s;&|`\\n]+\\s+)*";
@@ -331,6 +340,7 @@ interface PendingSecretDialog {
 export class ApprovalBroker {
 	readonly #options: ApprovalBrokerOptions;
 	readonly #timers: ApprovalTimers;
+	readonly #pause: Pause = (ms) => new Promise((resolve) => void this.#timers.set(resolve, ms));
 	readonly #clock: { now(): number };
 	readonly #answers: AnswerLedgerContext;
 	/** `HH:MM` in the bot's zone for the deadline line under the buttons and the result line. */
@@ -474,7 +484,8 @@ export class ApprovalBroker {
 	/**
 	 * Posts the card and waits for the owner. With an `origin` and an `escalationChannel` the card goes to the
 	 * escalation channel (owner mention + `요청 위치`) and one pointer line lands in the asking thread; the origin is
-	 * also stored on the ledger row, so a reply in the card's thread can find its way back to the asking session.
+	 * also stored on the ledger row, so a reply in the card's thread can find its way back to the asking session. A card
+	 * that cannot show everything goes out only after the full text did; when that fails this throws and no card exists.
 	 */
 	async ask(
 		requestChannel: string,
@@ -498,8 +509,17 @@ export class ApprovalBroker {
 		const channel = escalated ? escalation : requestChannel;
 		const port = this.#port(channel);
 		// Computed once: the card header and the ledger summary (and sections) must show the exact same text.
-		const shown = cutCodePointSafe(redact(summary), SUMMARY_LIMIT);
-		const sections = shownDetail(withExposure(summary, detail));
+		const fullSummary = redact(summary);
+		const fullSections = redactedDetail(withExposure(summary, detail));
+		const shown = cutCounted(fullSummary, SUMMARY_LIMIT);
+		const sections: ApprovalDetail = {};
+		let truncated = shown !== fullSummary;
+		for (const { key } of DETAIL_SECTIONS) {
+			const value = fullSections[key];
+			if (value === undefined) continue;
+			sections[key] = cutCounted(value, FIELD_LIMIT);
+			truncated ||= sections[key] !== value;
+		}
 		const originUrl =
 			origin?.threadTs === undefined ? undefined : await this.#permalink(origin.channel, origin.threadTs);
 		const escalationLine = escalated
@@ -510,18 +530,32 @@ export class ApprovalBroker {
 		const fields = DETAIL_SECTIONS.flatMap(({ key, label }) =>
 			sections[key] === undefined ? [] : [{ label, value: sections[key] }],
 		);
+		const body =
+			escalationLine === undefined
+				? shown
+				: `${escalationLine.ownerMention}\n${shown}\n요청 위치: ${escalationLine.where}`;
+		const overflow = mayOverflowCard(body, fields);
 		const cardShape = {
 			title: sections.external === undefined ? "🔐 승인 요청" : "🌐 외부 공개 승인 요청",
-			body:
-				escalationLine === undefined
-					? shown
-					: `${escalationLine.ownerMention}\n${shown}\n요청 위치: ${escalationLine.where}`,
+			body: overflow ? `${OVERFLOW_NOTICE}\n${body}` : body,
 			...(fields.length === 0 ? {} : { fields }),
 		};
 		// The mirror in the asking thread: same title and fields, no owner mention (one notification is enough).
-		const mirrorShape = { ...cardShape, body: shown };
+		const mirrorShape = { ...cardShape, body: overflow ? `${OVERFLOW_NOTICE}\n${shown}` : shown };
 		let mirror: MessageRef | undefined;
-		const card = await port.post({ conversationId: channel }, { text: header, ...cardShape });
+		const fullParts = truncated || overflow ? fullTextParts(fullSummary, fullSections) : [];
+		try {
+			await postFullText(port, { conversationId: channel }, fullParts, this.#pause);
+		} catch (error) {
+			log.warn("approval_full_text_failed", { channel, error: String(error) });
+			throw new Error(`승인 요청 전문을 올리지 못해 승인 카드를 내지 않았습니다: ${String(error)}`, { cause: error });
+		}
+		const cardMessage = { text: header, ...cardShape };
+		// The parts may have spent the channel's rate limit; a card without parts is posted once, as ever.
+		const card =
+			fullParts.length === 0
+				? await port.post({ conversationId: channel }, cardMessage)
+				: await postPatiently(port, { conversationId: channel }, cardMessage, this.#pause);
 		const key = `${channel}:${card.messageId}`;
 		// Before the buttons go up (no click can arrive yet); a failed lookup only leaves the dashboard without a link.
 		const cardUrl = await this.#permalink(channel, card.messageId);
@@ -594,7 +628,7 @@ export class ApprovalBroker {
 				mirror =
 					origin.threadTs === undefined
 						? undefined
-						: await this.#postMirror(origin.channel, origin.threadTs, {
+						: await this.#postMirror(origin.channel, origin.threadTs, fullParts, {
 								text: renderCard(shown, sections, undefined),
 								...mirrorShape,
 								buttons: approvalButtons(channel, card.messageId),
@@ -1133,12 +1167,21 @@ export class ApprovalBroker {
 	}
 
 	/**
-	 * The mirror card in the asking thread, its buttons carrying the canonical card's key; `undefined` when the post
-	 * failed (the caller falls back to the pointer line).
+	 * The mirror card in the asking thread after its full-text parts, its buttons carrying the canonical card's key;
+	 * `undefined` when any post failed (the caller falls back to the pointer line).
 	 */
-	async #postMirror(channel: string, threadTs: string, card: OutboundMessage): Promise<MessageRef | undefined> {
+	async #postMirror(
+		channel: string,
+		threadTs: string,
+		fullParts: readonly string[],
+		card: OutboundMessage,
+	): Promise<MessageRef | undefined> {
 		try {
-			return await this.#port(channel).post({ conversationId: channel, threadId: threadTs }, card);
+			const port = this.#port(channel);
+			const target = { conversationId: channel, threadId: threadTs };
+			if (fullParts.length === 0) return await port.post(target, card);
+			await postFullText(port, target, fullParts, this.#pause);
+			return await postPatiently(port, target, card, this.#pause);
 		} catch (error) {
 			this.#options.log.warn("approval_mirror_failed", { channel, error: String(error) });
 			return undefined;
