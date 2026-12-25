@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { dirname } from "node:path";
+import type { Logger } from "../log";
 import { type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
 import { redact } from "../redact";
@@ -13,7 +14,7 @@ import { type FreezeState, readFreeze } from "./freeze";
 import { assertRegularLedger, type ConfigGateOptions, collectGates } from "./gates";
 import { type LogHealth, logHealth } from "./log-health";
 import type { SloReport } from "./slo";
-import { readSlo } from "./slo-store";
+import { type OpenSloSources, readSlo } from "./slo-store";
 
 /** A chat adapter the daemon dropped: the loss stays visible after the adapter itself is gone. */
 export interface DetachedAdapter {
@@ -232,11 +233,28 @@ export function readStatusFromDb(
 type StateCount<S extends string> = { state: S; n: number };
 type OriginRow = { origin_key: string; epoch: number };
 
-/** 가용성 원장(slo.db)은 별도 파일이다: 그 읽기 실패가 원장 수치를 0으로 덮지 않게 undefined로 삼킨다. */
-function readSloQuietly(homeDir: string): SloReport | undefined {
+/** The last `slo.db` failure told per home: `status` is asked every few seconds, a lasting failure is logged once. */
+const sloFailureTold = new Map<string, string>();
+
+interface QuietSloSources extends Pick<OpenSloSources, "failedNotices"> {
+	/** Rows from the caller's open handle; called here, so a throwing read is caught too. */
+	readRows?: (() => OpenSloSources["sloRows"]) | undefined;
+	log?: Logger;
+}
+
+/** 가용성 원장(slo.db)은 별도 파일이다: 읽기 실패는 이 칸만 비우고(undefined) 나머지 상태를 막지 않는다. */
+export function readSloQuietly(homeDir: string, now: number, sources: QuietSloSources = {}): SloReport | undefined {
+	const { readRows, log, ...open } = sources;
 	try {
-		return readSlo(homeDir, Date.now());
-	} catch {
+		const report = readSlo(homeDir, now, { ...open, sloRows: readRows?.() });
+		sloFailureTold.delete(homeDir);
+		return report;
+	} catch (error) {
+		const text = String(error);
+		if (log !== undefined && sloFailureTold.get(homeDir) !== text) {
+			sloFailureTold.set(homeDir, text);
+			log.warn("slo_read_failed", { error: text });
+		}
 		return undefined;
 	}
 }
@@ -260,7 +278,7 @@ function readCoreCounts(
 		origins,
 		monitors: readMonitorsStatus(db),
 		inboundFailures24h: countInboundFailuresSince(db, Date.now() - DAY_MS),
-		slo: readSloQuietly(dirname(db.filename)),
+		slo: readSloQuietly(dirname(db.filename), Date.now()),
 	};
 }
 
