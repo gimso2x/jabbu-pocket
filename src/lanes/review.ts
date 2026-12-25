@@ -8,6 +8,7 @@ import { byteLength, redact } from "../redact";
 import type { LaneReview, ReceiptRuntime } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { clipGateSections, diffCutNote, showDiff } from "./gate-sections";
+import { forkPoint } from "./integrity";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
 import { type GitRunner, localReadGit } from "./verify";
 
@@ -299,7 +300,7 @@ export async function reviewSubject(input: GateReviewInput, deps: LaneReviewDeps
 		if (head.sha !== sha) return inconclusive(`worktree HEAD ${head.sha.slice(0, 12)}가 클레임 커밋이 아님`);
 		const git = deps.git ?? localReadGit;
 		// Not `meta.baseSha`: `!reopen` moves it to the previous claim, and the review must see the lane's whole work.
-		const base = await git(["-C", repo, "merge-base", `refs/heads/${baseBranch}`, sha]);
+		const base = await forkPoint(git, repo, baseBranch, sha);
 		const baseSha = base.stdout.trim();
 		if (base.code !== 0 || baseSha === "") return inconclusive("diff 기준점 없음");
 		const range = `${baseSha}..${sha}`;

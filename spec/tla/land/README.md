@@ -38,7 +38,7 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 
 - 단계는 `gate → leak → push → pr → ci → merge → sync`이고, 각 단계의 결과는 다음 실행을 위해 저장된다(`pr-land-types.ts`의 `PrStep`).
 - 모델이 보는 경합: 게이트 전·CI 대기 중에 기준 브랜치가 (여러 번, 충돌 없이 또는 충돌하며) 앞서는 경우, CI가 `push` 실행만 초록/초록/빨강/멈춤으로 갈리는 경우, 빨강을 다시 돌려(`RerunRed`) 대기로 돌아가는 경우, 머지와 기록 사이의 끊김, 다시 시작한 실행이 같은 단계에서 도는 경우.
-- 게이트 뒤: CI 판정을 기다리는 중에 기준이 다시 앞서 충돌하면 워커에게 되돌린다(`ReworkConflict`, GitHub는 충돌한 PR에서 CI를 시작하지 않는다). CI가 초록이 된 뒤에는 머지까지 아무것도 다시 보지 않는다. 코드에 머지 직전 재확인이 없고(`mergePr`는 `--match-head-commit`만 건다), 모델도 그 동작을 그대로 둔다.
+- 게이트 뒤: CI 판정을 기다리는 중에 기준이 다시 앞서 충돌하면 워커에게 되돌린다(`ReworkConflict`, GitHub는 충돌한 PR에서 CI를 시작하지 않는다). CI가 초록이 된 뒤에는 충돌과 CI를 다시 보지 않는다. 자동 머지만 머지 직전에 정책과 합친 결과의 위험 하한을 다시 보고(`autoStop`·`mergedRiskRise`) 걸리면 `held`로 멈춘다. 머지를 줄일 뿐 새 머지 경로를 만들지 않아 모델에는 두지 않으며, `test/lane-landing-holds.test.ts`와 `test/lane-land-judge-merged.test.ts`가 덮는다.
 - 저장소가 `pull_request`에서 필수 검사를 돈다고 확인되는지(`prCi`)는 실행마다 처음에 정해지고 바뀌지 않는다.
 - 줄인 것: 누출 검사·push·PR 생성의 내부 실패(각각 `blocked`로 끝나 머지에 닿지 않는다), 반송 횟수 상한(`BOUNCES_MAX`), 로컬 기준 브랜치 동기화(`syncLocalBase`)의 부분 실패. 이들은 머지 가드가 아니라 그 앞뒤의 실패 처리이고 테스트가 덮는다.
 - PR이 방금 올린 커밋을 head로 보여 줄 때까지의 기다림(`awaitHead`, 최대 3분)은 상태로 두지 않는다. `pr`·`ci` 단계에 그대로 머물며 다음 주기에 다시 보는 것이라 새 머지 경로를 만들지 않는다. 한도를 넘기면 `held`이고, 이것이 `pr` 단계에서도 생기므로 `Hold`는 두 단계에서 모두 일어난다. 기다리는 동안 머지가 없고 확인 뒤 한 번만 머지되는 것은 `test/lane-pr-land-head-wait.test.ts`가 덮는다.
