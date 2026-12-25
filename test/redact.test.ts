@@ -106,6 +106,7 @@ describe("fable IMP-13: cloud keys, webhook URLs and private keys", () => {
 	// Assembled at run time so no secret scanner reads these fakes as real credentials.
 	test.each([
 		["AKIA", "TESTTESTTEST0000"],
+		["ASIA", "TESTTESTTEST0000"],
 		["AIza", `Sy${"T".repeat(31)}-0`],
 		["glpat-", "TEST_TEST_TEST_TEST_0"],
 		// minimum lengths of the npm_ and sk_/rk_ rules are heuristic matching thresholds, not provider-verified lengths
