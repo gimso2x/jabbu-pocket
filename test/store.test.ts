@@ -74,6 +74,20 @@ describe("store", () => {
 			expect(store.lastInbound("o3")).toBeUndefined();
 		});
 
+		test("newConversations lists each origin and epoch once, by its first message, chats only", () => {
+			const store = open();
+			const [body, thread, web] = ["discord/ch/1", "discord/ch/1/t/2", "web/ch/w_00000001"];
+			for (const key of [body, thread, web, "jabbu/mon/m1"]) store.ensureOrigin(key, `/s/${key}`);
+			let id = 0;
+			const say = (originKey: string) =>
+				store.recordInbound({ originKey, platformMessageId: `m${++id}`, textRef: "hi" });
+			for (const key of [body, thread, "jabbu/mon/m1", web]) say(key);
+			store.newEpoch(body, "/s/body/e2");
+			for (const key of [body, thread, body]) say(key);
+			expect(store.newConversations(10)).toEqual([body, web, thread, body]);
+			expect(store.newConversations(2)).toEqual([body, web]);
+		});
+
 		test("same platform_message_id twice yields one row", () => {
 			const store = open();
 			store.ensureOrigin("o1", "/s/o1");
