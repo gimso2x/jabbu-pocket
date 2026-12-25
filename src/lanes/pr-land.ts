@@ -1,17 +1,21 @@
 import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config";
-import type { LanePrLand, PrLandOutcome, PrStep } from "../lane-meta-deps";
+import type { PrLandOutcome, PrStep } from "../lane-meta-deps";
+import type { LandingPr } from "../store/lane-meta";
 import { AUTO_MERGE_HELD, AUTO_MERGE_OFF, cleanUp, worktreeDrift } from "./land";
 import { githubRepoOfUrl } from "./pr";
 import { type CiRead, readCi } from "./pr-ci";
 import {
 	advance,
 	allowMergeOf,
+	awaitHead,
 	ciNeedsOf,
 	conflictRework,
 	createPr,
 	failureOf,
 	fetchBase,
 	ghJson,
+	headShown,
+	headWaitOver,
 	isFrozen,
 	meetBase,
 	mergeBaseRework,
@@ -45,7 +49,7 @@ const blocked = (reason: string): PrLandOutcome => ({ kind: "blocked", reason })
 const held = (reason: string): PrLandOutcome => ({ kind: "held", reason: `보류: ${reason}` });
 
 /** Whether `prLand` is past the open (the PR exists): the next run polls instead of opening. */
-export const isPollStep = (prLand: LanePrLand | undefined): boolean => POLL_STEPS.has(prLand?.step);
+export const isPollStep = (prLand: LandingPr | undefined): boolean => POLL_STEPS.has(prLand?.step);
 
 /**
  * A base branch that moved ahead sends the lane back only when it must merge the base itself: a conflict, or no sure
@@ -107,18 +111,21 @@ async function pushBranch(run: PrRun): Promise<PrLandOutcome | undefined> {
 			throw new Error(`git push ${remote} 실패: ${failureOf(pushed)}`);
 		}
 	}
-	advance(run, { pushedSha: input.sha, pushedAt: run.deps.now(), slug }, "push-done");
+	const before = run.state.pushedSha;
+	const replaced =
+		before === undefined || before === input.sha ? {} : { oldHeads: [...(run.state.oldHeads ?? []), before] };
+	advance(run, { pushedSha: input.sha, pushedAt: run.deps.now(), slug, ...replaced }, "push-done");
 	advance(run, { step: "pushed" });
 	return undefined;
 }
 
-/** The lane's PR: the number kept from before, an open PR of the branch, or a new one. */
-async function ensurePr(run: PrRun): Promise<void> {
+/** The lane's PR: the number kept from before, an open PR of the branch, or a new one; an outcome while GitHub lags behind the push. */
+async function ensurePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input } = run;
 	const slug = String(run.state.slug);
 	if (run.state.number !== undefined) {
 		advance(run, { step: "pr-created" });
-		return;
+		return undefined;
 	}
 	const listed = await ghJson(run, [
 		"pr",
@@ -134,10 +141,10 @@ async function ensurePr(run: PrRun): Promise<void> {
 		"--json",
 		"number,url,headRefOid,headRepositoryOwner,baseRefName,isDraft",
 	]);
-	// `--head` matches across forks too: adopt only this repository's own PR at the pushed commit (a foreign PR wedges `held`).
+	// `--head` matches across forks too: go on only with this repository's own PR (a foreign PR wedges `held`).
 	const pushed = run.state.pushedSha ?? input.sha;
 	const slugOwner = slug.split("/")[0] ?? "";
-	const open = (Array.isArray(listed) ? listed : []).find((entry) => {
+	const own = (Array.isArray(listed) ? listed : []).filter((entry) => {
 		if (typeof entry !== "object" || entry === null) return false;
 		const pr = entry as {
 			number?: unknown;
@@ -150,23 +157,31 @@ async function ensurePr(run: PrRun): Promise<void> {
 		return (
 			typeof pr.number === "number" &&
 			typeof pr.url === "string" &&
-			pr.headRefOid === pushed &&
+			typeof pr.headRefOid === "string" &&
 			typeof pr.headRepositoryOwner?.login === "string" &&
 			pr.headRepositoryOwner.login.toLowerCase() === slugOwner.toLowerCase() &&
 			pr.baseRefName === input.baseBranch &&
 			pr.isDraft !== true
 		);
-	}) as { number: number; url: string } | undefined;
+	}) as { number: number; url: string; headRefOid: string }[];
+	const open = own.find((pr) => pr.headRefOid === pushed);
 	if (open !== undefined) {
+		headShown(run);
 		advance(run, { number: open.number, url: open.url, createdAt: run.deps.now(), step: "pr-created" });
-		return;
+		return undefined;
 	}
+	// Its own PR is open at another head: GitHub has not taken the push in yet, and would refuse a second PR.
+	if (own[0] !== undefined) return awaitHead(run, own[0].headRefOid);
+	// A PR was there (or `gh pr create` said so) and is not listed: past the wait nothing new is opened either.
+	if (headWaitOver(run)) return awaitHead(run, undefined);
 	const url = await createPr(run, slug, prTextOf(input));
+	if (url === undefined) return awaitHead(run, undefined);
 	advance(
 		run,
 		{ number: Number(/\/(\d+)$/.exec(url)?.[1]), url, createdAt: run.deps.now(), step: "pr-created" },
 		"create-done",
 	);
+	return undefined;
 }
 
 /** Opens the landing: gate, push, PR; ends with `pr-open` (CI to be waited for) or why it stopped. */
@@ -180,7 +195,10 @@ export async function openPrLanding(input: PrLandInput, deps: PrLandDeps): Promi
 		const stop = await pushBranch(run);
 		if (stop !== undefined) return stop;
 	}
-	if (run.state.step === "pushed") await ensurePr(run);
+	if (run.state.step === "pushed") {
+		const stop = await ensurePr(run);
+		if (stop !== undefined) return stop;
+	}
 	return { kind: "pr-open", prLand: run.state, autoMerge: allowMergeOf(input) !== false };
 }
 
@@ -232,14 +250,18 @@ function closedPr(run: PrRun): PrLandOutcome {
 
 /** `pr-created`: the PR's state and head, then the CI of the pushed commit. */
 async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
-	const { state, deps, input } = run;
+	const { deps, input } = run;
 	let ci: CiRead;
 	try {
 		const view = await viewPr(run);
 		if (view.state === "MERGED") return mergedStep(run, view);
 		if (view.state === "CLOSED") return closedPr(run);
-		if (view.headRefOid !== state.pushedSha)
+		if (view.headRefOid !== run.state.pushedSha) {
+			if (run.state.oldHeads?.includes(view.headRefOid)) return awaitHead(run, view.headRefOid);
 			return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
+		}
+		headShown(run);
+		const { state } = run;
 		const allowMerge = allowMergeOf(input);
 		if (allowMerge !== "auto" && input.config.requiredChecks?.length === 0) {
 			if (allowMerge === false)
@@ -260,11 +282,11 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	} catch (error) {
 		const warn = String(error).slice(0, 300);
 		if (isRateLimit(error)) {
-			deps.save({ ...state, lastPolledAt: deps.now(), readFails: 0 });
+			deps.save({ ...run.state, lastPolledAt: deps.now(), readFails: 0 });
 			return { kind: "waiting", warn };
 		}
-		const readFails = (state.readFails ?? 0) + 1;
-		deps.save({ ...state, lastPolledAt: deps.now(), readFails });
+		const readFails = (run.state.readFails ?? 0) + 1;
+		deps.save({ ...run.state, lastPolledAt: deps.now(), readFails });
 		if (readFails >= READ_FAILS_MAX) return held(`PR 상태를 ${READ_FAILS_MAX}번 연속 읽지 못했습니다: ${warn}`);
 		return { kind: "waiting", warn };
 	}

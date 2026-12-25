@@ -187,7 +187,9 @@ export class PrLandHost {
 					log.warn("lane_pr_land_read_failed", { lane: name, reason: outcome.warn });
 					await this.#ctx.post(lane, `⚠️ PR 반영 읽기 실패 · ${unmention(outcome.warn)}`);
 				}
-				return "⏳ PR의 CI를 기다리는 중입니다.";
+				return saved?.headWaitSince === undefined
+					? "⏳ PR의 CI를 기다리는 중입니다."
+					: "⏳ PR이 방금 올린 커밋을 보여 줄 때까지 기다리는 중입니다.";
 			}
 			case "pr-open": {
 				const row = this.#ctx.patchLand(

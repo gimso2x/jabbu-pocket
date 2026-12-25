@@ -27,7 +27,7 @@ VARIABLES
     prCi,        \* 필수 검사가 `pull_request`에서 돈다고 확인된 저장소다 (실행 동안 바뀌지 않는다)
     gateSawStale, \* 이 실행의 게이트가 되돌려야 할 앞선 기준을 통과시켰다 (BugStaleMerge에서만)
     ci,          \* 고정한 커밋(pushedSha)의 필수 검사 결과. pushGreen은 `push` 실행만 초록이다
-    held,        \* 오너에게 넘기고 멈췄다 (CI 없음·시간 초과·head 바뀜·읽기 실패)
+    held,        \* 오너에게 넘기고 멈췄다 (CI 없음·시간 초과·head 바뀜·올린 커밋이 안 보임·읽기 실패)
     reworked,    \* 워커에게 되돌렸다 (기준을 합쳐 새 커밋을 쌓게 한다)
     prOpen,      \* PR이 열려 있다
     merges,      \* 기준 브랜치가 클레임을 받아들인 횟수
@@ -157,9 +157,10 @@ BaseMove ==
     /\ UNCHANGED <<step, claimInBase, prCi, gateSawStale, ci, held, reworked, prOpen, merges, mergedGreen,
                    mergedStale>>
 
-\* CI가 돌지 않거나(체크 없음) 시간이 넘으면 오너에게 넘긴다. 착지는 여기서 멈추고 다시 돌지 않는다.
+\* CI가 돌지 않거나(체크 없음) 시간이 넘으면, 또는 PR이 올린 커밋을 끝내 보여 주지 않으면(PR을 여는
+\* 단계에서도 생긴다) 오너에게 넘긴다. 착지는 여기서 멈추고 다시 돌지 않는다.
 Hold ==
-    /\ step = "ci"
+    /\ step \in {"pr", "ci"}
     /\ CiWaiting
     /\ held' = TRUE
     /\ UNCHANGED <<step, claimInBase, baseMoved, conflict, prCi, gateSawStale, ci, reworked, prOpen, merges,

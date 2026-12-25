@@ -200,7 +200,11 @@ export class LifecycleHost {
 			const claimedAt = this.#ctx.claimStamp(lane);
 			patch.claim = { ...lane.meta.claim, claimedAt };
 			patch.lastClaimedAt = claimedAt;
-		} else if (lane.meta.pausedFrom === "done-claimed") patch.claim = undefined;
+		} else if (lane.meta.pausedFrom === "done-claimed") {
+			patch.claim = undefined;
+			// As for `onOwnerMessage`: the owner's reply to a claim asks anew.
+			if (answered) patch.integrityApproval = undefined;
+		}
 		const resumed = store.transitionLane(name, back, { event: "resumed", detail: by }, patch);
 		log.info("lane_resumed", { lane: name, to: back, by });
 		await this.#ctx.sync(resumed, "transition");

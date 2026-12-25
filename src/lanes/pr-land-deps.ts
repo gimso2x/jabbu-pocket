@@ -1,5 +1,5 @@
-import type { LanePrLand } from "../lane-meta-deps";
 import { checkLeaks, findGitleaks } from "../release/leak-check";
+import type { LandingPr } from "../store/lane-meta";
 import { defaultPrTools, type PrTools } from "./pr";
 import type { PrLandDeps, PrLandSeams } from "./pr-land-steps";
 import { defaultGit } from "./verify";
@@ -13,7 +13,7 @@ interface PrLandDepsInput {
 	beforeCleanup?: PrLandDeps["beforeCleanup"];
 	archiveProgress?: PrLandDeps["archiveProgress"];
 	now(): number;
-	save(prLand: LanePrLand): void;
+	save(prLand: LandingPr): void;
 }
 
 /** The `PrLandDeps` of a lane's PR landing. */

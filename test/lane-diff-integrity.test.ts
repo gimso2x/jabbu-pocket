@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { classifyLaneCompletion, LaneDiffUnavailable, retiresFile } from "../src/lanes/integrity";
-import { integrityRefusalsOf } from "../src/lanes/integrity-approval";
+import { integrityVerdictOf } from "../src/lanes/integrity-approval";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { defaultGit, GitOutputCapError, type GitRunner } from "../src/lanes/verify";
 import type { LaneRow } from "../src/store/lane-rows";
@@ -62,7 +62,7 @@ describe("lane diff integrity", () => {
 	async function refusalsOf(dir: string, meta: { baseSha?: string; baseBranch?: string }, sha: string) {
 		const lane = { name: "l", cwd: dir, meta, history: [] } as unknown as LaneRow;
 		const readers = { plansRoot: () => undefined, warn: () => {} };
-		return integrityRefusalsOf(readers, lane, { summary: "done" } as never, sha);
+		return (await integrityVerdictOf(readers, lane, { summary: "done" } as never, sha)).refusals;
 	}
 	const categoriesOf = async (c: { dir: string; base: string; head: string }) =>
 		(await refusalsOf(c.dir, { baseSha: c.base }, c.head)).map((r) => r.category);
@@ -129,7 +129,7 @@ describe("lane diff integrity", () => {
 				plansRoot: () => undefined,
 				warn: () => {},
 			};
-			const out = await integrityRefusalsOf(readers, lane, { summary: "done" } as never, "abc");
+			const { refusals: out } = await integrityVerdictOf(readers, lane, { summary: "done" } as never, "abc");
 			expect(out.map((r) => r.category)).toEqual(["lane_diff_unavailable"]);
 		});
 

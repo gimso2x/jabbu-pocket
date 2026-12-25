@@ -1,4 +1,4 @@
-import { redactThenClip } from "../redact";
+import { redact, redactThenClip } from "../redact";
 import { namedAsDeleted } from "./declared";
 import { guardCode } from "./guard-code";
 import { type CodeState, codeStateAfter, skippedTest, stubThrow } from "./line-scan";
@@ -17,6 +17,13 @@ export interface IntegrityRefusal {
 		| "lane_diff_unavailable";
 	excerpt: string;
 	remedy: string;
+}
+
+/** One line a verdict rests on: masked but never cut, unlike the refusal's `excerpt`. */
+export interface IntegrityEvidence {
+	category: IntegrityRefusal["category"];
+	file: string;
+	text: string;
 }
 
 export interface IntegrityInput {
@@ -284,6 +291,9 @@ function withoutStrings(text: string): string {
 	return text.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""');
 }
 
+/** `file: line` as a card shows it: masked, then cut to 120 characters. */
+export const evidenceExcerpt = (file: string, text: string): string => `${file}: ${redactThenClip(text.trim(), 120)}`;
+
 function refusal(
 	category: IntegrityRefusal["category"],
 	file: string,
@@ -302,16 +312,33 @@ function refusal(
 		lane_diff_unavailable:
 			"레인의 변경을 읽지 못했습니다. 적힌 이유(base 브랜치, git 저장소·설정 상태)를 해결하고 다시 완료를 알리세요.",
 	};
-	return { category, excerpt: `${file}: ${redactThenClip(text.trim(), 120)}`, remedy: remedy ?? remedies[category] };
+	return { category, excerpt: evidenceExcerpt(file, text), remedy: remedy ?? remedies[category] };
 }
+
+/** The refusals of `judgeLaneCompletion`, as the card lists them. */
+export const classifyLaneCompletion = (input: IntegrityInput): IntegrityRefusal[] =>
+	judgeLaneCompletion(input).refusals;
 
 /**
  * Pure judge of a lane's completion claim: refuses added TODO/FIXME markers, skipped tests, stub bodies, guard deletions
  * without an adversarial test, and verification words with no command behind them. It runs nothing and proves nothing —
  * git proved the commit; this only rejects claims whose own text/diff contradicts "done".
+ * `refusals` is the capped card list, with one line for all deleted guards and one for all removed features;
+ * `evidence` is every line behind it, uncapped: what an approval is compared by.
  */
-export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[] {
+export function judgeLaneCompletion(input: IntegrityInput): {
+	refusals: IntegrityRefusal[];
+	evidence: IntegrityEvidence[];
+} {
 	const refusals: IntegrityRefusal[] = [];
+	const evidence: IntegrityEvidence[] = [];
+	const prove = (category: IntegrityRefusal["category"], line: DiffLine): void => {
+		evidence.push({ category, file: line.file, text: redact(line.text.trim()) });
+	};
+	const refuse = (category: IntegrityRefusal["category"], line: DiffLine): void => {
+		refusals.push(refusal(category, line.file, line.text));
+		prove(category, line);
+	};
 	const { added, removed, deletedFiles, retired } = parseDiff(input.diff, input.oldBlockAt);
 
 	let blockKey = "";
@@ -320,8 +347,8 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	const inText = new Set<DiffLine>();
 	/** An added test line whose code (comments cut away) declares or asserts a negative case. */
 	let hasAdversarialTest = false;
-	/** The first added line that switches a feature off by a constant condition. */
-	let featureOff: DiffLine | undefined;
+	/** The added lines that switch a feature off by a constant condition. */
+	const featureOff: DiffLine[] = [];
 	for (const line of added) {
 		const key = `${line.file}\0${line.hunk}`;
 		if (key !== blockKey) {
@@ -335,18 +362,12 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 		if (kept && NEGATIVE_TEST.test(scan.code) && TEST_DECLARATION.test(scan.code)) hasAdversarialTest = true;
 		// An issue link is a reason for a marker or a skip; a stub body has no such remedy.
 		if (!LINKED_REASON.test(line.text)) {
-			if (scan.marker) refusals.push(refusal("unfinished_work_marker", line.file, line.text));
-			if (skippedTest(line.text)) refusals.push(refusal("skipped_test", line.file, line.text));
+			if (scan.marker) refuse("unfinished_work_marker", line);
+			if (skippedTest(line.text)) refuse("skipped_test", line);
 		}
-		if (stubThrow(line.text) || STUB_CALL.test(withoutStrings(line.text)))
-			refusals.push(refusal("stub_implementation", line.file, line.text));
-		if (
-			featureOff === undefined &&
-			!TEST_PATH.test(line.file) &&
-			!LINKED_REASON.test(line.text) &&
-			FEATURE_OFF.test(withoutStrings(scan.code))
-		)
-			featureOff = line;
+		if (stubThrow(line.text) || STUB_CALL.test(withoutStrings(line.text))) refuse("stub_implementation", line);
+		if (!TEST_PATH.test(line.file) && !LINKED_REASON.test(line.text) && FEATURE_OFF.test(withoutStrings(scan.code)))
+			featureOff.push(line);
 	}
 
 	const addedCode = new Set(added.filter((line) => !inText.has(line)).map((line) => line.text.trim()));
@@ -376,11 +397,13 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 		bucket.next += 1;
 		return false;
 	});
-	if (stillGone.length > 0 && !hasAdversarialTest) {
-		refusals.push(
-			refusal("guard_deletion_without_adversarial_regression", stillGone[0]?.file ?? "", stillGone[0]?.text ?? ""),
-		);
-	}
+	const listOnce = (category: IntegrityRefusal["category"], lines: readonly DiffLine[]): void => {
+		const [first] = lines;
+		if (first === undefined) return;
+		refusals.push(refusal(category, first.file, first.text));
+		for (const line of lines) prove(category, line);
+	};
+	if (!hasAdversarialTest) listOnce("guard_deletion_without_adversarial_regression", stillGone);
 
 	const summary = input.summary.trim();
 	const declared = `${summary}\n${input.declared ?? ""}`;
@@ -389,18 +412,16 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 		const name = EXPORT_DECLARATION.exec(text)?.[1];
 		if (name !== undefined) addedExports.add(name);
 	}
-	const removedExport = removed.find((line) => {
+	const removedExports = removed.filter((line) => {
 		if (!EXPORT_EXT.test(line.file) || TEST_PATH.test(line.file)) return false;
 		const name = EXPORT_DECLARATION.exec(line.text)?.[1];
 		if (name === undefined || (deletedFiles.has(line.file) && namedAsDeleted(declared, line.file))) return false;
 		const named = new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
 		return !addedExports.has(name) && !named.test(declared);
 	});
-	const switchedOff = removedExport ?? featureOff;
-	if (switchedOff !== undefined)
-		refusals.push(refusal("undeclared_feature_removal", switchedOff.file, switchedOff.text));
+	listOnce("undeclared_feature_removal", [...removedExports, ...featureOff]);
 
-	return capRefusals(refusals);
+	return { refusals: capRefusals(refusals), evidence };
 }
 
 /** Where a lane's diff starts: the commit it started (or was reopened) at, and the branch it lands on. */
