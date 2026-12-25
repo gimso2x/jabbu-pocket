@@ -19,10 +19,10 @@ describe("a promise is a commitment and a time in one sentence", () => {
 		["30분 후에 다시 확인할게요.", NOW + 30 * MIN],
 		["1시간 30분 뒤에 보고드리겠습니다", NOW + 90 * MIN],
 		["한 시간 반 뒤에 말씀드릴게요", NOW + 90 * MIN],
-		["2시간 안에 확인해서 공유드릴 예정입니다", NOW + 2 * HOUR],
+		["2시간 뒤에 확인해서 공유드릴 예정입니다", NOW + 2 * HOUR],
 		["10분쯤 후에 다시 볼게요", NOW + 10 * MIN],
 		["I'll let you know in 30 minutes.", NOW + 30 * MIN],
-		["I will get back to you within 2 hours", NOW + 2 * HOUR],
+		["I will get back to you in 2 hours", NOW + 2 * HOUR],
 		["I'll check back in an hour and a half.", NOW + 90 * MIN],
 		["I’ll follow up in half an hour", NOW + 30 * MIN],
 		["I'll report back in 1 hour and 15 minutes", NOW + 75 * MIN],
@@ -77,7 +77,8 @@ describe("a promise is a commitment and a time in one sentence", () => {
 	});
 
 	test("the earliest time of a sentence is its deadline; each sentence promises once, an answer at most four", () => {
-		expect(dues("10분 뒤에 1차, 오후 5시에 최종 보고드릴게요")).toEqual([NOW + 10 * MIN]);
+		expect(dues("10분 뒤에 알려드릴게요, 오후 5시에도 결과 보고드릴게요")).toEqual([NOW + 10 * MIN]);
+		expect(dues("10분 뒤에 1차, 오후 5시에 최종 보고드릴게요")).toEqual([seoul("2026-12-16T17:00")]);
 		const found = findPromises(
 			"안녕하세요.\n10분 뒤에 알려드릴게요.\n20분 뒤에 알려드릴게요.\n30분 뒤에 알려드릴게요. 40분 뒤에 알려드릴게요. 50분 뒤에 알려드릴게요.",
 			NOW,
@@ -110,6 +111,8 @@ describe("what looks like a promise and is not", () => {
 		["no time (English)", "I'll let you know when it's done"],
 		["a time but no commitment", "배포는 30분 뒤에 끝납니다"],
 		["a commitment to do, not to tell", "30분 뒤에 배포할게요"],
+		["a limit, not a deadline", "2시간 안에 확인해서 공유드릴 예정입니다"],
+		["a limit, not a deadline (English)", "I will get back to you within 2 hours"],
 		["an estimate", "30분쯤 걸릴 예정이니 확인해서 알려드릴게요"],
 		["a time something started", "오후 1시에 시작한 작업은 끝났고 다시 알려드릴게요"],
 		["a time something runs from", "3시부터 점검할게요"],
@@ -195,9 +198,9 @@ describe("negations and modifiers", () => {
 		expect(dues(text)).toEqual([]);
 	});
 
-	test("`안에`, `안으로` and `don't worry` are not negations", () => {
-		expect(dues("30분 안에 알려드릴게요")).toEqual([NOW + 30 * MIN]);
-		expect(dues("30분 안으로 알려드릴게요")).toEqual([NOW + 30 * MIN]);
+	test("`안에` and `안으로` are no deadline of the closed shape; `don't worry` is not a negation", () => {
+		expect(dues("30분 안에 알려드릴게요")).toEqual([]);
+		expect(dues("30분 안으로 알려드릴게요")).toEqual([]);
 		expect(dues("Don't worry, I'll let you know in 30 minutes")).toEqual([NOW + 30 * MIN]);
 	});
 
