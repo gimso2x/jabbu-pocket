@@ -52,9 +52,9 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 /** First half of a peer failure notice (`failedNotice`): a peer turn opened by it never mentions back, and it is no recorded `peer_calls` call. */
 export const PEER_FAILURE_MARK = "응답 실패(";
 
-/** Ledger op refs of chat commands (removed ones included), bookkeeping answers and refused launches: not a prompt that reached omp. */
+/** Ledger op refs of chat commands (removed ones included), bookkeeping answers (card answers given between turns) and refused launches: not a prompt that reached omp. */
 export const COMMAND_OP_REF = new RegExp(
-	`^(failed|lane|task|home|purpose|notify|refused|uncertain|removed|${[...Object.keys(COMMAND_TEXT), ...REMOVED_COMMAND_NAMES].join("|")}):`,
+	`^(failed|lane|task|card|home|purpose|notify|refused|uncertain|removed|${[...Object.keys(COMMAND_TEXT), ...REMOVED_COMMAND_NAMES].join("|")}):`,
 );
 
 /** Op ref suffix of a `!status` answer in the thread of a running turn: a side post (`isSideOpRef`). */

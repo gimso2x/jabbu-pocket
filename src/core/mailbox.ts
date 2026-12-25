@@ -129,6 +129,7 @@ import {
 	type MailboxDeps,
 	type MailboxHost,
 	type MailboxState,
+	mayAnswerCard,
 	type PauseCheck,
 	RECENT_TOOLS,
 	sessionToResume,
@@ -923,11 +924,11 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * Whether `row` became the answer of the running turn's open question card during a restart drain. A plain owner
+	 * Whether `row` became the answer of an open question card during a restart drain. A plain owner
 	 * message that did not is marked in `capDeferred`: it was not written for a card that opens later.
 	 */
 	async #answersCardWhileDraining(row: InboundRow): Promise<boolean> {
-		if (row.peerUserId !== null || isAutoFollowupRow(row)) return false;
+		if (!mayAnswerCard(this.#deps.originKey, row)) return false;
 		if (isHomeCommand(row.textRef) || parseCommand(row.textRef) !== undefined) return false;
 		if (this.#discardIfPreAdmissionCancelled(row)) return false;
 		if (await answerOwnerDialog(this.#host, row)) return true;

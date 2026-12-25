@@ -107,6 +107,15 @@ export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolea
 }
 
 /**
+ * Whether `row` may answer an owner's question card, by where it came from (never its text): only a message of the owner.
+ * Not an `injected` row (`jabbu inject`, which anyone with the socket can send), not autonomous work (`isAutonomousRow`),
+ * and not a resume row (`cut-…`), whose text the core wrote.
+ */
+export function mayAnswerCard(originKey: string, row: AutonomousProbe): boolean {
+	return !row.injected && !row.platformMessageId.startsWith(CONTINUE_ID_PREFIX) && !isAutonomousRow(originKey, row);
+}
+
+/**
  * Pending rows in the order a drain takes them: a resume row (`cut-<original id>`) stands where its cut turn stood, ahead
  * of what arrived while the restart held it. Behind them, its "직전 턴" would name a later request's turn.
  */

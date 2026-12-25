@@ -201,7 +201,11 @@ export class DaemonInbound {
 							.catch((error: unknown) =>
 								log.error("dispatch_pending_failed", { origin: originKey, ...errorFields(error) }),
 							)
-							.then(() => (store.getInbound(row.platformMessageId)?.state === "dispatched" ? {} : defer()));
+							.then(() => {
+								const state = store.getInbound(row.platformMessageId)?.state;
+								// `answered`: the card took it with no turn running.
+								return state === "dispatched" || state === "answered" ? {} : defer();
+							});
 					}
 					// Without a card the mailbox still sees the message, so that a card opened later does not take it.
 					if (ctx.router.hasRunningTurn(originKey)) dispatchPending(ctx, originKey);
