@@ -230,7 +230,7 @@ chmod 600 ~/.jabbu/secrets/*
 #### `presets`
 
 - 이름 `^[a-z0-9][a-z0-9._-]{0,31}$`(대소문자 무시), `default`·`reset`·`off`·`none`은 불가.
-- `model`: `provider/model` 또는 맨 모델 id. `thinking`: omp thinking 수준(`off`…`max`·`auto`). `ompConfigOverlay`: 홈 기준 상대·절대경로, 기동 때 파일이 없으면 `config_invalid field=presets.<이름>.ompConfigOverlay`(`reload`는 검사 안 함).
+- `model`: `provider/model` 또는 맨 모델 id(모델 목록에 이름이 같은 것이 하나일 때만 그 공급자의 모델로 바꿈). `agent: "agy"`면 `agy/<id>`. `thinking`: omp thinking 수준(`off`…`max`·`auto`). `ompConfigOverlay`: 홈 기준 상대·절대경로, 기동 때 파일이 없으면 `config_invalid field=presets.<이름>.ompConfigOverlay`(`reload`는 검사 안 함).
 - `laneModels`는 `lanes.models`와 같은 모양. `defaultDispatchHost`는 `dispatchHosts`의 이름이어야 하며(그 키가 없으면 아무 이름이나 보관) 검증과 `!preset` 목록 표시에만 쓰이고 위임 호스트 선택은 안 바꿉니다.
 - 대화방의 선택은 장부 커서 `origin_preset:<대화방>`에 남습니다. reload.
 
@@ -245,7 +245,7 @@ chmod 600 ~/.jabbu/secrets/*
 - `holdPct` 1~100(기본 95), `pollMinutes` 1~60(기본 5), `providers` 공급자 이름 배열(비면 안 됨, 생략하면 모든 공급자), `mode` `"hold"`(기본)·`"warn"`(경보·스냅샷 기록 전용, 차단 안 함). 범위 밖은 `config_invalid field=quotaGate.<키>`.
 - `omp usage --json`을 주기 조회해 기준치 이상인 공급자의 **새 작업 레인 시작만** 보류합니다. 다른 공급자·기존 세션 재개는 통과.
 - 사용량이 내려가거나 초기화 시각이 지나면 자동 해제(실패 시 fail-open, `resetsAt` 없으면 최대 5시간). 수동 해제 `jabbu-pocket quota lift [provider] [--minutes N]`(=`jb quota lift`, 기본 60분 동안 임시 해제, `quota clear [provider]`로 해제 취소).
-- 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 그 공급자 대기열을 보류하고 `omp usage --json`으로 여유 회복이 확인되면 자동 재개합니다. `!model`로 다른 공급자 모델로 바꾸거나 `quota lift`를 써도 즉시 풀립니다.
+- 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 그 공급자 대기열을 보류하고 `omp usage --json`으로 여유 회복이 확인되면 자동 재개합니다. `!model`로 다른 공급자 모델로 바꾸거나 `quota lift`를 써도 즉시 풀립니다. 공급자 없이 적은 모델은 그 대화가 한 턴 돈 뒤 omp가 알려 준 공급자로 판정하고, 레인 스레드는 `!model`로 고정한 모델을 레인 등급의 모델보다 먼저 봅니다.
 - `holdPct` 아래여도 창 평균 속도로 초기화 전에 바닥날 한도는 창마다 한 번 알립니다(`mode: "warn"`이면 막지 않고 알림만). 같은 조회의 `disabledCredentials`(OAuth 자격증명 비활성)도 공급자당 한 번 알립니다. reload.
 
 #### `council`
