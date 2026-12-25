@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { DiscordCallError } from "../channel/discord-errors";
 import { cutCodePointSafe, errorFields } from "../channel/text";
 import { sentAfterOf } from "../core/mailbox-stop";
-import { isAutonomousRow } from "../core/mailbox-types";
+import { AUTO_FOLLOWUP_PREFIX, isAutoFollowupRow, isAutonomousRow, originalIdOf } from "../core/mailbox-types";
 import { threadRefOfOrigin } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
 import { findPromises } from "../core/promise-parse";
@@ -22,6 +22,7 @@ import type { PromiseRow, PromiseScope, TurnInboundRow } from "../store/promises
 import { formatLocal } from "../time";
 import type { DaemonContext } from "./daemon-context";
 import { ingestOwnerText } from "./daemon-owner-ingest";
+import { TIMER_TURN_HEAD } from "./daemon-timers";
 import { isSideOpRef } from "./restart";
 
 /** How long past its deadline a promise waits for a late answer before the wake. */
@@ -34,6 +35,10 @@ const WAKE_ATTEMPTS_MAX = 5;
 export const WAKE_RECONCILE_GRACE_MS = 10 * 60_000;
 /** Reads of one confirmed answer tried before it is given up on (the first one at confirm time, the others in sweeps). */
 const READ_ATTEMPTS_MAX = 5;
+/** Head of the wake's turn text: builds it, and tells its turn apart from other `[자동 후속]` reports. */
+const WAKE_TURN_HEAD = `${AUTO_FOLLOWUP_PREFIX}] 약속 감시 #`;
+/** A fired timer's text goes on with its label and `#<n>`: a job whose own name starts with `타이머` does not. */
+const TIMER_COUNT = /^[^\n]* #\d+(?:: | — )/;
 
 /** The turn's op ref of a delivery: an interim delivery of a still-running turn carries `<op>:interim:<n>`. */
 const turnOpOf = (opRef: string): string => {
@@ -45,11 +50,37 @@ const turnOpOf = (opRef: string): string => {
 const isTurnOp = (turnOp: string): boolean =>
 	!COMMAND_OP_REF.test(turnOp) && !isSideOpRef(turnOp) && !turnOp.startsWith("compact:");
 
-/** The inbound rows of an owner's turn answered by `turnOp`; `undefined` for any other answer (a command, a notice, a turn the bot opened itself: a peer's message, `[자동 후속]`). */
-function ownerTurnOf(store: Store, originKey: string, turnOp: string): TurnInboundRow[] | undefined {
+/**
+ * An injected `[자동 후속` report whose answer tells the owner something (a detached job's end, a lane landing, an apply
+ * receipt): not a turn the promise watch or a timer opened, nor a peer's. A resume row lost its head, so it is classed
+ * by the row the restart cut (unknown original: not news). A failed turn's notice is no answer.
+ */
+function isReportRow(store: Store, row: TurnInboundRow): boolean {
+	if (row.peerUserId !== null || row.state === "failed_notified" || !isAutoFollowupRow(row)) return false;
+	const id = originalIdOf(row.platformMessageId);
+	const text = (id === row.platformMessageId ? row.textRef : store.getInbound(id)?.textRef)?.trimStart();
+	return (
+		text !== undefined &&
+		!text.startsWith(WAKE_TURN_HEAD) &&
+		!(text.startsWith(TIMER_TURN_HEAD) && TIMER_COUNT.test(text))
+	);
+}
+
+/**
+ * The inbound rows of an owner's turn answered by `turnOp`; `undefined` for any other answer (a command, a notice, a
+ * turn the bot opened itself: a peer's message, `[자동 후속]`). Rows `alsoCounts` accepts pass like the owner's.
+ */
+function ownerTurnOf(
+	store: Store,
+	originKey: string,
+	turnOp: string,
+	alsoCounts: (row: TurnInboundRow) => boolean = () => false,
+): TurnInboundRow[] | undefined {
 	if (!isTurnOp(turnOp)) return undefined;
 	const turn = store.promises.turnInbound(originKey, turnOp);
-	return turn.length === 0 || turn.some((row) => isAutonomousRow(originKey, row)) ? undefined : turn;
+	return turn.length === 0 || turn.some((row) => isAutonomousRow(originKey, row) && !alsoCounts(row))
+		? undefined
+		: turn;
 }
 
 /**
@@ -161,11 +192,17 @@ function retryUnread(ctx: DaemonContext, store: Store): void {
 	}
 }
 
-/** Whether an owner's turn other than the promising one answered in the same conversation after the promise. */
+/**
+ * Whether an owner's turn other than the promising one, or an injected report turn ({@link isReportRow}), answered in
+ * the same conversation after the promise.
+ */
 function followedUp(store: Store, row: PromiseRow): boolean {
 	return store.promises.laterConfirmedOps(row.originKey, row.deliveryId).some((opRef) => {
 		const turnOp = turnOpOf(opRef);
-		return turnOp !== row.turnOp && ownerTurnOf(store, row.originKey, turnOp) !== undefined;
+		return (
+			turnOp !== row.turnOp &&
+			ownerTurnOf(store, row.originKey, turnOp, (inbound) => isReportRow(store, inbound)) !== undefined
+		);
 	});
 }
 
@@ -193,7 +230,7 @@ function closeReasonOf(
 /** The turn text of the wake: the promise, the deadline and what to do about it. */
 function wakeText(ctx: DaemonContext, row: PromiseRow): string {
 	const due = formatLocal(row.dueAt, ctx.options.config.timezone);
-	return `[자동 후속] 약속 감시 #${row.id} — 기한 ${due}: 이 대화에서 "${row.said}"라고 약속했는데 기한이 지나도록 후속 답이 없습니다. 약속을 지키거나, 지킬 수 없으면 이유를 오너에게 알리세요.`;
+	return `${WAKE_TURN_HEAD}${row.id} — 기한 ${due}: 이 대화에서 "${row.said}"라고 약속했는데 기한이 지나도록 후속 답이 없습니다. 약속을 지키거나, 지킬 수 없으면 이유를 오너에게 알리세요.`;
 }
 
 /** One due promise: leaves it, closes it, or claims the wake in the ledger first and then puts the turn into the conversation. */
