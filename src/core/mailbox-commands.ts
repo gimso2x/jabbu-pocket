@@ -13,6 +13,7 @@ import {
 	clearSessionCreateBudget,
 	releaseSessionCreateBudgetForRetry,
 } from "./mailbox-session-guard";
+import { lateNewScope, newEpochKeeping } from "./mailbox-stop";
 import { failureSign, isModelFailureSign, MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { presetCommand } from "./presets";
 import { removedCommandText } from "./removed-commands";
@@ -57,7 +58,7 @@ export async function commandReply(
 			return await compactCommand(host, arg, opRef, threadRef);
 		case "resume":
 			if (arg !== "" && host.turn()) return busyText;
-			return await resumeCommand(host, arg, threadRef);
+			return await resumeCommand(host, arg, opRef, threadRef);
 		case "new":
 			throw new Error("unreachable: /new is handled by #newEpoch");
 		case "stop":
@@ -106,7 +107,7 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	return `🔀 모델을 ${applied}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.`;
 }
 
-export async function resumeCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
+export async function resumeCommand(host: MailboxHost, arg: string, opRef: string, threadRef: string): Promise<string> {
 	const { store, originKey, log } = host.deps;
 	const sessions = listSavedSessions(dirname(host.deps.sessionDirFor(originKey, 1)));
 	const driver = host.driver();
@@ -144,9 +145,14 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 		await host.ensureDriver(threadRef, target);
 	}
 	// Committed only now: a session omp cannot open leaves the conversation, its epoch and its waiting rows as they were.
-	const { epoch } = store.newEpoch(originKey, target.sessionDir, undefined, picked.file);
-	// The owner chose this session: its first turn runs in it, however long it rested (`rotateOnColdResume`).
-	store.setCursor(resumePinKey(originKey), String(epoch));
+	// What was sent after this command is meant for the picked session, like behind `!new`. Judged here, with no await
+	// before the epoch change: opening the session takes seconds, and messages arrive meanwhile.
+	const row = store.getInbound(opRef.slice(opRef.indexOf(":") + 1));
+	const keep = row === undefined ? new Set<string>() : lateNewScope(host.deps, row, undefined).keep;
+	newEpochKeeping(host.deps, target.sessionDir, opRef, keep, picked.file);
+	if (keep.size > 0) host.requestRedrain();
+	// The owner chose this session: its first model call runs in it, however long it rested (`rotateOnColdResume`).
+	store.setCursor(resumePinKey(originKey), String(store.getOrigin(originKey)?.epoch));
 	log.info("session_resumed", { origin: originKey, session: picked.id });
 	return `▶️ 세션 ${picked.id.slice(0, 8)}을(를) 이어갑니다. ${picked.preview}`;
 }

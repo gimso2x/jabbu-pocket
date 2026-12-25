@@ -125,7 +125,7 @@ export async function abortForStop(
 const STALE_NEW_TEXT = "이 새 대화 요청은 지금 작업보다 먼저 보낸 것이라 지금 작업과 대화는 그대로 둡니다.";
 
 /**
- * What a `/new` read late (backfill) may not touch, judged like `!stop`: `turnLater` when the running turn's root was
+ * What a `/new` read late (backfill), or a `!resume`, may not touch, judged like `!stop`: `turnLater` when the running turn's root was
  * sent or retried after the `/new`, and `keep` = such pending rows, which move to the new epoch instead of being discarded.
  */
 export function lateNewScope(
@@ -158,17 +158,24 @@ export function settleStaleNew(deps: MailboxDeps, row: InboundRow, opRef: string
 	store.recordAnswer({ originKey, opRef, threadRef, parts: [text] });
 }
 
-/** `store.newEpoch`, except that the pending rows in `keep` stay pending in the new epoch. */
-export function newEpochKeeping(deps: MailboxDeps, sessionDir: string, opRef: string, keep: Set<string>): void {
+/** `store.newEpoch`, except that the pending rows in `keep` stay pending in the new epoch. `sessionFile` is resumed in it (`!resume`). */
+export function newEpochKeeping(
+	deps: MailboxDeps,
+	sessionDir: string,
+	opRef: string,
+	keep: Set<string>,
+	sessionFile?: string,
+): void {
 	const { store, originKey } = deps;
 	if (keep.size === 0) {
-		store.newEpoch(originKey, sessionDir, opRef);
+		store.newEpoch(originKey, sessionDir, opRef, sessionFile);
 		return;
 	}
 	for (const pending of store.listInbound({ originKey, state: "pending" })) {
 		if (!keep.has(pending.platformMessageId)) store.discard(pending.platformMessageId, opRef);
 	}
 	store.rotateEpochKeepPending(originKey, sessionDir);
+	if (sessionFile !== undefined) store.pinSessionFile(originKey, sessionFile);
 }
 
 /** One row the watermark does not cancel although it was sent before it. */

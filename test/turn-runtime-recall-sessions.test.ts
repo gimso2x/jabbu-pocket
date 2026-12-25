@@ -9,7 +9,7 @@ import { buildRecallBlock, RECALL_HEADER } from "../src/core/recall";
 import { describeSessionHead, listSavedSessions } from "../src/core/sessions";
 import { clearSecretIndex, indexSecretValue, REDACTED } from "../src/redact";
 import type { RecallCandidate } from "../src/store/db-rows";
-import { ColdResumeHarness, MIN, MODEL, ORIGIN } from "./helpers/cold-resume-harness";
+import { ColdResumeHarness, MIN, MODEL, ORIGIN, usageEvent } from "./helpers/cold-resume-harness";
 
 const SECRET = "TEST0fake0value0TEST0fake0value0";
 const SECRET_HEAD = SECRET.slice(0, 8);
@@ -176,6 +176,8 @@ describe("cold-resume rotation after /resume-jabbu", () => {
 			text: "!new",
 			threadRef: "new-1",
 		});
+		// A turn in the resumed session calls the model, as omp reports it: that is what ends the pick.
+		h.events = [usageEvent(200_000, 1_000)];
 		await h.router.route({
 			platformMessageId: "resume-1",
 			originKey: ORIGIN,

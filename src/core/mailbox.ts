@@ -761,6 +761,9 @@ export class OriginMailbox {
 		const { originKey, log, clock } = this.#deps;
 		const call = cacheCallOf(message, clock.now());
 		if (call === undefined) return;
+		// Usage proves the model ran in the session picked with `!resume`; a sent prompt alone (an omp `/command`) does not.
+		const pin = resumePinKey(originKey);
+		if (this.#deps.store.getCursor(pin) !== undefined) this.#deps.store.deleteCursor(pin);
 		const prevBaseline = this.#cache.baseline;
 		const miss = this.#cache.observe(call);
 		const econ = classifyCacheEconomics(prevBaseline, call, { missReason: miss?.reason });
@@ -1307,7 +1310,6 @@ export class OriginMailbox {
 		}
 		this.#unpromptedEpoch = undefined;
 		const opRef = await driver.prompt(prompt);
-		store.deleteCursor(resumePinKey(originKey));
 		// Only once the prompt went through: a failed one leaves the notices and the rotation context for the next turn.
 		this.#held = held;
 		// A verbatim turn carried no block, so nothing one-shot is spent.
