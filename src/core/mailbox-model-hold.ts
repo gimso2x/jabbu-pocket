@@ -9,7 +9,7 @@ import type { OriginRow } from "../store/db-rows";
 import { isRefusalFallbackReason, NON_SESSION_ROLES } from "./mailbox-fallback";
 import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
 import type { MailboxDeps } from "./mailbox-types";
-import { parseFallbackSelector, splitListedModel } from "./model-id";
+import { parseFallbackSelector, parseModelSelector, splitListedModel, splitModel } from "./model-id";
 import { originDirName } from "./origin-dir";
 import { MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { expectedOriginSettings, type OriginSettingsDeps } from "./presets";
@@ -26,12 +26,13 @@ const REASON_MAX = 120;
 
 /** `provider/id` of a model selector: the `:thinking` suffix is dropped; `@vendor` stays (see `sameModelBase`). */
 function baseOf(selector: string): string {
-	return parseFallbackSelector(selector)?.model ?? selector.trim();
+	return parseModelSelector(selector)?.model ?? selector.trim();
 }
 
 /**
  * Whether the model omp reports is the one the owner chose. Thinking levels are not compared; case is (model IDs are
- * case-sensitive); an `@vendor` route on one side only is ignored, and when both sides name one it must match.
+ * case-sensitive); a provider or an `@vendor` route on one side only is ignored, and when both sides name one it must
+ * match.
  */
 export function sameModelBase(expected: string, active: string): boolean {
 	const want = baseOf(expected);
@@ -39,12 +40,21 @@ export function sameModelBase(expected: string, active: string): boolean {
 	if (want === got) return true;
 	const wantAt = want.indexOf("@");
 	const gotAt = got.indexOf("@");
-	if (wantAt === -1 && gotAt === -1) return false;
 	const wantBase = wantAt === -1 ? want : want.slice(0, wantAt);
 	const gotBase = gotAt === -1 ? got : got.slice(0, gotAt);
-	if (wantBase !== gotBase) return false;
+	if (wantBase !== gotBase) {
+		const wantId = splitModel(wantBase);
+		const gotId = splitModel(gotBase);
+		if (wantId.model !== gotId.model) return false;
+		if (wantId.provider !== undefined && gotId.provider !== undefined) return false;
+	}
 	// One side names no route: the route is ignored. Both sides name one: it must match.
 	return wantAt === -1 || gotAt === -1 || want.slice(wantAt) === got.slice(gotAt);
+}
+
+/** The last `provider/id` a child of `originKey` reported for a chosen model written without its provider. */
+export function seenModelCursorKey(originKey: string): string {
+	return `model_seen:${originKey}`;
 }
 
 function oneLine(text: string | undefined): string {
@@ -102,21 +112,32 @@ export class ModelHold {
 		this.#deps.onTurnWarning?.({ originKey: this.#deps.originKey, threadRef, text, kind: "model" });
 	}
 
+	/** Remembers the model in use; one the owner chose without naming its provider is kept for the limit hold. */
+	#see(active: string): void {
+		this.#active = active;
+		const { store, originKey } = this.#deps;
+		const chosen = expectedOriginSettings(this.#deps, store.getOrigin(originKey)).model;
+		if (chosen === undefined || chosen.includes("/") || !sameModelBase(chosen, active)) return;
+		const key = seenModelCursorKey(originKey);
+		if (store.getCursor(key) !== active) store.setCursor(key, active);
+	}
+
 	/** The child just opened: `active` is the model it reports after the chat-chosen settings were applied. */
 	observeOpen(active: string | undefined): void {
-		this.#active = active;
+		this.#active = undefined;
+		if (active !== undefined) this.#see(active);
 		this.#explained = undefined;
 		this.#restoreAbandoned = false;
 	}
 
 	/** The actual model reported by a turn-start read: remembers it without touching a held or explained state. */
 	observeActive(model: string): void {
-		this.#active = model;
+		this.#see(model);
 	}
 
 	/** A `!model` choice (or a refusal restore) took effect: the actual model is `model` and nothing explains a difference. */
 	observeApplied(model: string): void {
-		this.#active = model;
+		this.#see(model);
 		this.#explained = undefined;
 		this.#restoreAbandoned = false;
 	}
@@ -151,7 +172,7 @@ export class ModelHold {
 		if (event.type !== "retry_fallback_applied" || typeof event.to !== "string") return;
 		if (typeof event.role === "string" && NON_SESSION_ROLES.has(event.role)) return;
 		const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-		this.#active = event.to;
+		this.#see(event.to);
 		this.#explained = { from: text(event.from), to: event.to, reason: text(event.reason) };
 		// A refusal fallback is restored before the next turn: told only if it is still in place at `check`.
 		if (!isRefusalFallbackReason(this.#explained.reason)) this.#tellFallback();
@@ -339,7 +360,7 @@ export async function syncOriginSettingsBeforeTurn(
 	// A preset model may carry `:thinking`: spawn hands it to omp whole, setModel takes the bare id. A selector the
 	// child or its model list already knows as written is an id that merely ends that way.
 	const suffixed =
-		expected.model === undefined || expected.model === activeModel ? undefined : parseFallbackSelector(expected.model);
+		expected.model === undefined || expected.model === activeModel ? undefined : parseModelSelector(expected.model);
 	let suffixThinking =
 		suffixed !== undefined && activeModel !== undefined && sameModelBase(suffixed.model, activeModel)
 			? suffixed.thinking

@@ -4,7 +4,7 @@
 // compared again when it ends.
 
 import type { JabbuConfig } from "../config";
-import { parseFallbackSelector } from "../core/model-id";
+import { parseModelSelector } from "../core/model-id";
 import { MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { expectedOriginSettings, resolveOriginPreset, withPresetConfig } from "../core/presets";
 import type { Store } from "../store/db";
@@ -18,7 +18,7 @@ function startSettings(store: Store, config: JabbuConfig, originKey: string): St
 	const { ompProfile, ompConfigOverlay, model, thinking } =
 		preset === undefined ? config : withPresetConfig(config, preset.preset);
 	// A `:thinking` suffix of the model is the child's thinking unless one is set.
-	const suffix = model === undefined ? undefined : parseFallbackSelector(model)?.thinking;
+	const suffix = model === undefined ? undefined : parseModelSelector(model)?.thinking;
 	return { ompProfile, ompConfigOverlay, model, thinking: thinking ?? suffix };
 }
 

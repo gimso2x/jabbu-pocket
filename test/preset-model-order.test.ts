@@ -4,6 +4,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { JabbuConfig, PresetConfig } from "../src/config";
+import { sameModelBase } from "../src/core/mailbox-model-hold";
+import { splitListedModel } from "../src/core/model-id";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { presetCursorKey, resolveOriginPreset } from "../src/core/presets";
 import type { DaemonContext } from "../src/daemon/daemon-context";
@@ -35,7 +37,12 @@ const PRESETS: Record<string, PresetConfig> = {
 	thinkingOnly: { thinking: "high" },
 	labelled: { model: MODELS.channelPreset, label: "Far" },
 	modelOnly: { model: MODELS.threadPreset },
+	bare: { model: "solo" },
+	bareThinking: { model: "solo:high" },
+	twin: { model: "twin" },
 };
+/** What the child lists for the names the presets above leave without a provider. */
+const LISTED = ["only/solo", "one/twin", "two/twin"];
 
 /** A child started with a thinking level, as omp's `--thinking` gives it. */
 class Child extends FakeOmpDriver {
@@ -51,6 +58,12 @@ class Child extends FakeOmpDriver {
 		if (this.startThinking !== undefined) await this.setThinking(this.startThinking);
 		return opened;
 	}
+}
+
+/** The model omp starts on when asked for `configured`: a name without a provider is the first it lists. */
+function started(configured: string): string {
+	const id = configured.replace(/:high$/, "");
+	return id.includes("/") ? id : (LISTED.find((model) => model.endsWith(`/${id}`)) ?? OMP_OWN);
 }
 
 describe("model order", () => {
@@ -100,8 +113,8 @@ describe("model order", () => {
 				const preset = resolveOriginPreset(store, config.presets, originKey)?.preset;
 				const driver = new Child(preset?.thinking ?? config.thinking, {
 					holdTurns: true,
-					models: [...Object.values(MODELS), OMP_OWN],
-					restoredModel: preset?.model ?? config.model ?? OMP_OWN,
+					models: [...Object.values(MODELS), OMP_OWN, ...LISTED],
+					restoredModel: started(preset?.model ?? config.model ?? OMP_OWN),
 					sessionDir: sessionDir || sessionDirFor(join(dir, "sessions"), originKey, 1),
 					store: sessions,
 				});
@@ -184,6 +197,92 @@ describe("model order", () => {
 			expect(await turn(makeRouter())).toEqual({ model: MODELS.threadPreset, thinking });
 		});
 	}
+
+	describe("a model written without its provider", () => {
+		test("is the model the child reports under that name, and the limit hold goes by its provider", async () => {
+			store.setCursor(presetCursorKey(THREAD), "bare");
+			expect(judgedProvider()).toBeUndefined();
+			const router = makeRouter();
+			expect((await turn(router))?.model).toBe("only/solo");
+			expect((await turn(router))?.model).toBe("only/solo");
+			expect(drivers[0]?.calls.filter((call) => call.startsWith("setModel"))).toEqual([]);
+			expect(warnings).toEqual([]);
+			expect(judgedProvider()).toBe("only");
+		});
+
+		test("as the config default: a thread's own preset and back", async () => {
+			config.model = "solo";
+			const router = makeRouter();
+			await turn(router);
+			expect(judgedProvider()).toBe("only");
+			store.setCursor(presetCursorKey(THREAD), "near");
+			expect((await turn(router))?.model).toBe(MODELS.threadPreset);
+			expect(judgedProvider()).toBe("thread-preset");
+			store.deleteCursor(presetCursorKey(THREAD));
+			expect(judgedProvider()).toBe("only");
+			expect((await turn(router))?.model).toBe("only/solo");
+			expect(warnings).toEqual([]);
+		});
+
+		test("keeps its `:thinking` suffix when a running child is brought to it", async () => {
+			const router = makeRouter();
+			await turn(router);
+			store.setCursor(presetCursorKey(THREAD), "bareThinking");
+			expect(await turn(router)).toEqual({ model: "only/solo", thinking: "high" });
+			expect(warnings).toEqual([]);
+		});
+
+		test("is not guessed among several listed ones, and another name's provider is not used for it", async () => {
+			store.setCursor(presetCursorKey(THREAD), "bare");
+			const router = makeRouter();
+			await turn(router);
+			store.setCursor(presetCursorKey(THREAD), "twin");
+			expect(judgedProvider()).toBeUndefined();
+			expect((await turn(router))?.model).toBe("only/solo");
+			expect(warnings).toHaveLength(1);
+			expect(judgedProvider()).toBeUndefined();
+		});
+
+		test.each([
+			["solo", "only/solo", true],
+			["solo:high", "only/solo", true],
+			["solo@route", "only/solo", true],
+			["solo@route", "only/solo@other", false],
+			["Solo", "only/solo", false],
+			["sol", "only/solo", false],
+			["solo", "only/nested/solo", false],
+			["other/solo", "only/solo", false],
+		])("%s and %s are the same model: %p", (configured, reported, same) => {
+			expect(sameModelBase(configured, reported)).toBe(same);
+		});
+
+		test.each([
+			["solo", { model: "only/solo" }],
+			["solo:high", { model: "only/solo", thinking: "high" }],
+			["twin", { model: "twin" }],
+			["gone", { model: "gone" }],
+			["one/twin:low", { model: "one/twin", thinking: "low" }],
+		])("setModel is handed %s as the child lists it", (configured, target) => {
+			expect(splitListedModel(LISTED, configured)).toEqual(target);
+		});
+	});
+
+	test("a lane's limit hold goes by its pinned model, else by its worker model", () => {
+		config.model = MODELS.config;
+		store.insertLane({
+			name: "L-0001",
+			title: "lane",
+			threadRef: "300000000000000001:300000000000000002",
+			originKey: THREAD,
+			cwd: dir,
+			sessionDir: join(dir, "sessions", "lane"),
+			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0, workerModel: "worker/model" },
+		});
+		store.setCursor(presetCursorKey(THREAD), "near");
+		expect(judgedProvider()).toBe("worker");
+		pin(THREAD, { model: MODELS.threadPin });
+		expect(judgedProvider()).toBe("thread-pin");
+	});
 
 	/** `command` sent by the owner in `originKey`, and what was answered. */
 	async function command(router: OriginRouter, originKey: string, text: string): Promise<string> {
