@@ -6,6 +6,7 @@ import {
 	COMPACTION_BARRIER_STALE_MS,
 	coalescePendingCompacts,
 	compactCommand,
+	createCompactionBarrierPersistence,
 	PreCompactionBarrier,
 } from "../src/core/mailbox-compaction-barrier";
 import { RefusalFallbackTracker } from "../src/core/mailbox-fallback";
@@ -553,6 +554,57 @@ describe("mailbox-session-guard", () => {
 			expect(barrier.arm("gen-2", clock.now()).queued).toBe(true);
 			expect(await runBarrier(barrier, d, deps)).toBe("escalated");
 			expect(barrier.escalated).toBe(true);
+		});
+
+		test("PreCompactionBarrier persists unresolved count and escalation across restart within the same epoch", async () => {
+			store.ensureOrigin(ORIGIN, join(dir, "sessions", "e1"));
+			const persistence = createCompactionBarrierPersistence(store, ORIGIN);
+			const d = await started(new GuardTestDriver());
+			const deps = barrierDeps();
+			const first = new PreCompactionBarrier(persistence);
+			d.compactError = new Error("corrupt summary payload");
+
+			// 1 counted failure persists unresolved=1.
+			first.arm("fail-1", clock.now());
+			expect(await runBarrier(first, d, deps)).toBe("failed");
+			const restored1 = new PreCompactionBarrier(persistence);
+			expect(restored1.unresolved).toBe(1);
+			expect(restored1.escalated).toBe(false);
+
+			// 2nd failure on the rebuilt instance escalates and persists escalated=true.
+			restored1.arm("fail-2", clock.now());
+			expect(await runBarrier(restored1, d, deps)).toBe("escalated");
+			const restored2 = new PreCompactionBarrier(persistence);
+			expect(restored2.unresolved).toBe(2);
+			expect(restored2.escalated).toBe(true);
+
+			// New epoch ignores prior epoch's persisted cursor.
+			store.newEpoch(ORIGIN, join(dir, "sessions", "e2"));
+			const nextEpoch = new PreCompactionBarrier(persistence);
+			expect(nextEpoch.unresolved).toBe(0);
+			expect(nextEpoch.escalated).toBe(false);
+
+			// Clean turn clears persisted state on current epoch.
+			nextEpoch.arm("fail-e2", clock.now());
+			expect(await runBarrier(nextEpoch, d, deps)).toBe("failed");
+			expect(new PreCompactionBarrier(persistence).unresolved).toBe(1);
+			nextEpoch.markTurnCompleted();
+			expect(new PreCompactionBarrier(persistence).unresolved).toBe(0);
+
+			// Clean barrier never writes deleteCursor on markTurnCompleted().
+			let deletes = 0;
+			const spy = {
+				load: () => undefined,
+				save: () => undefined,
+				clear: () => {
+					deletes += 1;
+				},
+				currentEpoch: () => 2,
+			};
+			const clean = new PreCompactionBarrier(spy);
+			clean.markTurnCompleted();
+			clean.reset();
+			expect(deletes).toBe(0);
 		});
 
 		test("unsupported latch clears when the driver side changes, then re-arms and re-probes (r56 C-F5)", async () => {

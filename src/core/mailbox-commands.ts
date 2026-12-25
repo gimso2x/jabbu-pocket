@@ -51,7 +51,6 @@ export async function commandReply(
 		case "followup":
 			return `사용법: \`${COMMAND_TEXT.followup} <메시지>\` — 진행 중인 작업에 끼워 넣지 않고 끝난 뒤 다음 작업으로 보냅니다.`;
 		case "model":
-			if (arg !== "" && host.turn()) return busyText;
 			return await modelCommand(host, arg, threadRef);
 		case "compact":
 			if (host.turn()) return busyText;
@@ -69,16 +68,18 @@ export async function commandReply(
 }
 
 export async function modelCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
-	const driver = await host.ensureDriver(threadRef);
+	const driver = host.driver() ?? (await host.ensureDriver(threadRef));
 	const models = await driver.availableModels();
 	if (arg === "") {
 		// A wedged child must not turn a read-only listing into a `[turn failed]` notice: unknown model, list anyway.
 		const state = await driver.state().catch(() => undefined);
+		const pending = host.pendingModel?.();
 		const listed = models
 			.slice(0, MAX_LISTED)
 			.map((model, i) => `${i + 1}. ${model}${model === state?.model ? " ◀" : ""}`);
 		return [
 			`현재 모델: ${state?.model ?? "(알 수 없음)"}`,
+			...(pending === undefined ? [] : [`대기 중인 모델 변경: ${pending}`]),
 			...listed,
 			...(models.length > MAX_LISTED ? [`… 외 ${models.length - MAX_LISTED}개 (이름 일부로 지정)`] : []),
 			`바꾸기: \`${COMMAND_TEXT.model} <번호|provider/id|이름 일부>\``,
@@ -89,6 +90,13 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 		const candidates = models.filter((model) => model.toLowerCase().includes(arg.toLowerCase())).slice(0, MAX_LISTED);
 		const hint = candidates.length > 0 ? ["후보:", ...candidates] : [`\`${COMMAND_TEXT.model}\`로 목록을 보세요.`];
 		return [`모델을 하나로 고를 수 없습니다: ${arg}`, ...hint].join("\n");
+	}
+	if (host.turn()) {
+		host.queueModel?.(picked);
+		host.deps.store.setOriginSettings(host.deps.originKey, { model: picked });
+		clearPresetFailure(host.deps.store, host.deps.originKey, "model");
+		host.deps.log.info("model_queued", { origin: host.deps.originKey, model: picked });
+		return `🔀 작업이 끝나면 모델을 ${picked}(으)로 바꿉니다. 다음 작업부터 적용됩니다.`;
 	}
 	const applied = await driver.setModel(picked);
 	host.noteModelApplied?.(applied);
@@ -166,6 +174,8 @@ export async function queueText(host: MailboxHost): Promise<string> {
 	const lines: string[] = [];
 	if (turn) lines.push(`▶ 진행 중 · ${minutes(clock.now() - turn.startedAt)} 경과`);
 	else lines.push(host.driver() ? "▶ 진행 중인 작업 없음" : "▶ 진행 중인 작업 없음 · omp 프로세스 쉬는 중(세션 유지)");
+	const pendingModel = host.pendingModel?.();
+	if (pendingModel !== undefined) lines.push(`🔀 다음 작업 전 모델 변경 대기: ${pendingModel}`);
 	const quotaHold = host.quotaHoldReason();
 	if (quotaHold !== undefined) lines.push(`⏸ ${quotaHold}`);
 	const waiting = waitingRows(host);

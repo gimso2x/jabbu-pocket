@@ -247,15 +247,38 @@ describe("chat-commands", () => {
 			expect(store.getOrigin(ORIGIN)?.model).toBeNull();
 		});
 
-		test("read-only commands answer while a turn runs; a model change is refused", async () => {
+		test("read-only commands answer while a turn runs; valid !model queues for after the turn", async () => {
 			driverOptions = { holdTurns: true };
 			await router.route(msg("long job"));
-			expect(await send("/model-jabbu fake/beta")).toContain("작업 중에는");
+			const ambiguous = await send("!model fake");
+			expect(ambiguous).toContain("하나로 고를 수 없습니다");
+			expect(store.getOrigin(ORIGIN)?.model).toBeNull();
+			const missing = await send("!model gamma");
+			expect(missing).toContain("하나로 고를 수 없습니다");
+			expect(store.getOrigin(ORIGIN)?.model).toBeNull();
+
+			const queued = await send("/model-jabbu fake/beta");
+			expect(queued).toContain("작업이 끝나면");
+			expect(queued).toContain("fake/beta");
+			expect(store.getOrigin(ORIGIN)?.model).toBe("fake/beta");
 			expect(lastDriver().calls.filter((c) => c.startsWith("set"))).toEqual([]);
+			expect(await send("!model")).toContain("대기 중인 모델 변경: fake/beta");
+			expect(await send("!queue")).toContain("다음 작업 전 모델 변경 대기: fake/beta");
+
 			const h = await send("!help");
 			expect(h.length <= 2000).toBe(true);
 			for (const k of Object.keys(COMMAND_TEXT)) expect(h.includes(`/${k}`) || h.includes(`!${k}`)).toBe(true);
 			expect([h.includes("!prwatch off <레인>"), h.includes("작업:")]).toEqual([true, true]);
+
+			// Second mid-turn !model overwrites the queued choice and applies once when the turn finishes.
+			await send("!model alpha");
+			expect(await send("!model")).toContain("대기 중인 모델 변경: fake/alpha");
+			expect(lastDriver().calls.filter((c) => c.startsWith("set"))).toEqual([]);
+
+			await untilFinal(lastDriver(), () => lastDriver().release());
+			expect(lastDriver().calls.filter((c) => c.startsWith("setModel:"))).toEqual(["setModel:fake/alpha"]);
+			expect(store.getOrigin(ORIGIN)?.model).toBe("fake/alpha");
+			expect(await send("!model")).not.toContain("대기 중인 모델 변경:");
 		});
 	});
 

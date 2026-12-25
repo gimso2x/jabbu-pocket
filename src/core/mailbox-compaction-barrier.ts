@@ -1,6 +1,7 @@
 import type { Logger } from "../log";
 import { type OmpCompactResult, OmpDriverError, type OmpEvent, type OmpSessionDriver } from "../omp/driver";
 import { isRecord } from "../omp/type-guards";
+import type { Store } from "../store/db";
 import { classifyFailure } from "./failure-kind";
 import { chargeSessionWindow } from "./mailbox-cost";
 import { type MailboxDeps, type MailboxHost, preview } from "./mailbox-types";
@@ -49,7 +50,57 @@ export type CompactionBarrierArmResult = {
  * side/driver, so a refusal learned on the agy side does not suppress pre-compaction once the driver serves
  * another side (e.g. the omp fallback) or is replaced.
  */
+/** Persistent backing for `PreCompactionBarrier`'s unresolved failure count and escalation latch across restarts. */
+export interface CompactionBarrierPersistence {
+	load(): { epoch: number; unresolved: number; escalated: boolean } | undefined;
+	save(state: { epoch: number; unresolved: number; escalated: boolean }): void;
+	clear(): void;
+	currentEpoch(): number | undefined;
+}
+
+const compactionBarrierCursorKey = (originKey: string): string => `compaction_barrier:${originKey}`;
+
+/** Store cursor adapter backing `PreCompactionBarrier` per origin session (scoped by `epoch`). */
+export function createCompactionBarrierPersistence(store: Store, originKey: string): CompactionBarrierPersistence {
+	const key = compactionBarrierCursorKey(originKey);
+	return {
+		load() {
+			const raw = store.getCursor(key);
+			if (raw === undefined) return undefined;
+			try {
+				const parsed: unknown = JSON.parse(raw);
+				if (!isRecord(parsed)) return undefined;
+				const { epoch, unresolved, escalated } = parsed;
+				if (
+					typeof epoch !== "number" ||
+					!Number.isInteger(epoch) ||
+					typeof unresolved !== "number" ||
+					!Number.isInteger(unresolved) ||
+					unresolved < 0 ||
+					typeof escalated !== "boolean"
+				) {
+					return undefined;
+				}
+				return { epoch, unresolved, escalated };
+			} catch {
+				return undefined;
+			}
+		},
+		save(state) {
+			store.setCursor(key, JSON.stringify(state));
+		},
+		clear() {
+			store.deleteCursor(key);
+		},
+		currentEpoch() {
+			return store.getOrigin(originKey)?.epoch;
+		},
+	};
+}
+
 export class PreCompactionBarrier {
+	readonly #persistence: CompactionBarrierPersistence | undefined;
+	#persisted = false;
 	#pending: { reason: string; instructions?: string; armedAt: number } | undefined;
 	#inFlight = false;
 	#unresolved = 0;
@@ -63,6 +114,35 @@ export class PreCompactionBarrier {
 	/** The driver/side the "unsupported" latch was learned on; a different one re-probes instead of trusting it. */
 	#unsupportedDriver: OmpSessionDriver | undefined;
 	#unsupportedSide: string | undefined;
+
+	constructor(persistence?: CompactionBarrierPersistence) {
+		this.#persistence = persistence;
+		const loaded = persistence?.load();
+		const epoch = persistence?.currentEpoch();
+		if (
+			loaded !== undefined &&
+			epoch !== undefined &&
+			loaded.epoch === epoch &&
+			(loaded.unresolved > 0 || loaded.escalated)
+		) {
+			this.#unresolved = loaded.unresolved;
+			this.#escalated = loaded.escalated;
+			this.#persisted = true;
+		}
+	}
+
+	#persistState(): void {
+		const epoch = this.#persistence?.currentEpoch();
+		if (epoch === undefined) return;
+		this.#persistence?.save({ epoch, unresolved: this.#unresolved, escalated: this.#escalated });
+		this.#persisted = true;
+	}
+
+	#clearPersistedState(): void {
+		if (!this.#persisted) return;
+		this.#persisted = false;
+		this.#persistence?.clear();
+	}
 
 	get pending(): { reason: string; instructions?: string; armedAt: number } | undefined {
 		return this.#pending;
@@ -110,9 +190,11 @@ export class PreCompactionBarrier {
 				this.#escalated = true;
 				this.#pending = undefined;
 				this.#skippedAuto = 0;
+				this.#persistState();
 				this.#logEscalated(log, originKey, "context_overflow");
 				return { queued: false, escalated: true, status: "escalated" };
 			}
+			this.#persistState();
 		}
 		const armed = this.armWithLog("context_overflow", deps);
 		return { queued: armed.queued, escalated: false, status: armed.status };
@@ -172,6 +254,7 @@ export class PreCompactionBarrier {
 		this.#unresolved = 0;
 		this.#escalated = false;
 		this.#awaitingResolution = false;
+		this.#clearPersistedState();
 	}
 
 	reset(): void {
@@ -287,6 +370,7 @@ export class PreCompactionBarrier {
 		const msg = error instanceof Error ? error.message : String(error);
 		if (/nothing to compact/i.test(msg)) {
 			this.#unresolved = 0;
+			this.#clearPersistedState();
 			log.info("compaction_barrier_noop", { origin: originKey, reason });
 			return "ran";
 		}
@@ -295,6 +379,7 @@ export class PreCompactionBarrier {
 			this.#unsupportedDriver = driver;
 			this.#unsupportedSide = compactSideOf(driver);
 			this.#unresolved = 0;
+			this.#clearPersistedState();
 			log.info("compaction_barrier_unsupported", { origin: originKey });
 			return "unsupported";
 		}
@@ -315,8 +400,12 @@ export class PreCompactionBarrier {
 			unresolved: this.#unresolved,
 			error: msg,
 		});
-		if (this.#unresolved < COMPACTION_BARRIER_MAX_UNRESOLVED) return "failed";
+		if (this.#unresolved < COMPACTION_BARRIER_MAX_UNRESOLVED) {
+			this.#persistState();
+			return "failed";
+		}
 		this.#escalated = true;
+		this.#persistState();
 		this.#logEscalated(log, originKey, reason);
 		return "escalated";
 	}

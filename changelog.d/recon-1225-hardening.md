@@ -1,0 +1,7 @@
+- 호스티드 omp 기본 오버레이(`src/omp/hosted-overlay.yml`)에 `lsp.lazy: true`, `diagnosticsOnWrite: false`, `diagnosticsOnEdit: false`, `formatOnWrite: false`를 추가해 자동 LSP 기동·진단·포맷을 억제합니다(사용자 `ompConfigOverlay`로 재정의 가능).
+- `jb update`가 `git fetch --tags origin main` 일시 실패 시 최대 3회(1초·2초 백오프) 재시도합니다. 패시브 릴리즈 알림 체크는 단발을 유지합니다.
+- `jb update` 실행 시 파일이 이미 대상 태그이고 의존성이 설치돼 있어도 실행 중인 데몬의 `status.head`가 이전 커밋이면(`--no-restart` 제외) tracked 변경 확인 뒤 재시작(`apply`)으로 마무리합니다.
+- 자격증명이 필요 없는 자식 프로세스(`docker`, `--version`, 로컬 읽기 전용 `git`, `tar`)용 `buildScrubbedChildEnv`를 추가해 `*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_ACCESS_KEY`, 마커 없는 `*_KEY`, `PASSWORD`, `CREDENTIALS`, `DATABASE_URL` 등 자격증명 환경변수를 제거합니다.
+- `src/channel/attachments.ts`의 `KNOWN_MIME_EXT`에 주요 오디오·비디오 MIME 확장자(`mp3`, `ogg`, `opus`, `wav`, `m4a`, `aac`, `flac`, `webm`, `mp4`, `mov`, `mkv`)를 추가하고, 텍스트 확장자로 위장하지 않은 `audio/*`·`video/*` 첨부의 텍스트 인젝션 스캔을 건너뜁니다.
+- 작업 중 `!model <모델>` 입력 시 즉시 거부하는 대신 후보 검증 뒤 다음 작업에 적용되도록 예약하고 `!model`·`!queue`에 대기 모델을 표시합니다(모호·미지 모델은 현 턴과 설정 무변경).
+- `PreCompactionBarrier`의 연속 실패 카운터(`unresolved`)와 에스컬레이션 상태를 `store` 커서(`epoch` 단위)로 영속화해 재시작 뒤에도 이어가고, 정상 턴 완료·`/new`·`nothing to compact`·`unsupported` 시 정리합니다(비영속 상태에서는 DB 쓰기 없음).

@@ -38,6 +38,7 @@ import { noticeColdResumeRotated, rotateOnColdResume, sessionBaseline, warnColdC
 import {
 	type CompactionBarrierArmResult,
 	coalescePendingCompacts,
+	createCompactionBarrierPersistence,
 	PreCompactionBarrier,
 } from "./mailbox-compaction-barrier";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
@@ -207,9 +208,10 @@ export class OriginMailbox {
 	#sessionFile: string | undefined;
 	#activeModel: string | undefined;
 	#appliedModel: string | undefined; // the last `!model <x>` applied; consumed by `#modelChosen`
+	#pendingModel: string | undefined; // `!model <x>` queued while a turn runs; applied right after the turn ends
 	readonly #refusalFallback = new RefusalFallbackTracker();
 	readonly #modelHold: ModelHold;
-	readonly #compaction = new PreCompactionBarrier();
+	readonly #compaction: PreCompactionBarrier;
 	#autoCompacting = false;
 	readonly #context = new ContextMemory();
 	#unsubscribe: Array<() => void> = [];
@@ -261,6 +263,7 @@ export class OriginMailbox {
 		const work = isLaneOrigin(deps.originKey) || isTaskOrigin(deps.originKey);
 		const kind = deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX) ? "monitor" : work ? "work" : "conversation";
 		this.#modelHold = new ModelHold(deps, kind);
+		this.#compaction = new PreCompactionBarrier(createCompactionBarrierPersistence(deps.store, deps.originKey));
 		this.#host = {
 			deps,
 			turn: () => this.#turn,
@@ -286,6 +289,10 @@ export class OriginMailbox {
 				this.#cancelWatermark = exemptRetried(deps, id, retryId, this.#getCancelWatermark());
 			},
 			noteModelApplied: (model) => (this.#appliedModel = model),
+			queueModel: (model) => {
+				this.#pendingModel = model;
+			},
+			pendingModel: () => this.#pendingModel,
 			quotaHoldReason: () => this.#holdReason(),
 		};
 		const idleStopMs = deps.idleStopMs ?? IDLE_STOP_MS;
@@ -1275,6 +1282,7 @@ export class OriginMailbox {
 			this.#modelHold.observeApplied(restored.restored);
 		} else if (restored !== undefined) this.#modelHold.observeRestoreAbandoned();
 		if (this.#turnSyncPlanned()) await this.#syncTurnSettings(driver);
+		if (this.#pendingModel !== undefined) await this.#applyPendingModel(driver);
 		// Held: nothing sent (no write-ahead yet), the row stays pending until the owner settles the model.
 		if (this.#modelHold.check(row.threadRef, this.#pinnedModel())) return false;
 		await this.#compaction.runIfPending(
@@ -1663,11 +1671,32 @@ export class OriginMailbox {
 		return this.#activeModel ?? this.#pinnedModel() ?? originDefaultModel(this.#deps);
 	}
 
-	/** After `!model`: only a choice that took effect ends the model hold (its rows go out in this sweep) and drops the pending refusal-fallback restore; a bare listing, an unpickable arg, or a busy refusal changes nothing. */
+	/** Applies a `!model` queued during the preceding turn; clears pending before calling `setModel`. */
+	async #applyPendingModel(driver: OmpSessionDriver): Promise<void> {
+		const queued = this.#pendingModel;
+		if (queued === undefined) return;
+		this.#pendingModel = undefined;
+		try {
+			const applied = await driver.setModel(queued);
+			this.#activeModel = applied;
+			this.#refusalFallback.clear();
+			this.#modelHold.observeChosen(this.#pinnedModel(), applied);
+			this.#deps.log.info("model_set", { origin: this.#deps.originKey, model: applied, queued: true });
+		} catch (error) {
+			this.#deps.log.warn("model_queued_apply_failed", {
+				origin: this.#deps.originKey,
+				model: queued,
+				error: String(error),
+			});
+		}
+	}
+
+	/** After `!model`: only a choice that took effect ends the model hold (its rows go out in this sweep) and drops the pending refusal-fallback restore; a bare listing, an unpickable arg, or a queued mid-turn choice changes nothing here. */
 	#modelChosen(withArg: boolean): void {
 		const applied = this.#appliedModel;
 		this.#appliedModel = undefined;
 		if (!withArg || applied === undefined) return;
+		this.#pendingModel = undefined;
 		this.#activeModel = undefined;
 		this.#refusalFallback.clear();
 		if (this.#modelHold.observeChosen(this.#pinnedModel(), applied)) this.#redrain = true;
@@ -1707,6 +1736,7 @@ export class OriginMailbox {
 		this.#driver = undefined;
 		this.#sessionFile = undefined;
 		this.#autoCompacting = false;
+		this.#pendingModel = undefined;
 		this.#refusalFallback.clear();
 		this.#modelHold.clear(true);
 	}
@@ -1781,6 +1811,8 @@ export class OriginMailbox {
 		} finally {
 			this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, final.error ?? final.status);
 			if (stopFirst) await this.#stopDriver();
+			if (!this.#turn && this.#driver !== undefined && this.#pendingModel !== undefined)
+				await this.#applyPendingModel(this.#driver);
 			await this.#sweepToolFreeUncertain();
 			await this.#drain();
 			if (this.#stopAfterTurn && !this.#turn) {
@@ -2061,6 +2093,7 @@ export class OriginMailbox {
 			await this.#stopDriver();
 		}
 		this.#modelHold.clear();
+		this.#pendingModel = undefined;
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;
