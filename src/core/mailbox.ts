@@ -265,7 +265,7 @@ export class OriginMailbox {
 			turn: () => this.#turn,
 			driver: () => this.#driver,
 			background: (event, task) => this.#background(event, task),
-			onFinal: (driver, final, stopFirst) => this.#onFinal(driver, final, stopFirst),
+			onFinal: (driver, final, stopFirst, wedged) => this.#onFinal(driver, final, stopFirst, wedged),
 			ensureDriver: (threadRef, picked) => this.#ensureDriver(threadRef, picked),
 			stopDriver: () => this.#stopDriver(),
 			resetCache: () => {
@@ -1709,8 +1709,8 @@ export class OriginMailbox {
 		this.#modelHold.clear(true);
 	}
 
-	/** `stopFirst`: the wedged child is stopped before the drain, so a queued next row starts on a fresh child. A ledger write that throws still runs the tail: the error surfaces as `final_failed`, but queued rows drain. A `completed` final that arrives after a 3x crossing was found settles as that `cost_cap` reason instead (the abort lost the FIFO race to it). */
-	async #onFinal(driver: OmpSessionDriver, final: OmpFinal, stopFirst = false): Promise<void> {
+	/** `stopFirst`: the child is stopped before the drain, so a queued next row starts on a fresh child. `wedged` (default: `stopFirst`): it does not answer, so the settlement does not ask its state or entries again. A ledger write that throws still runs the tail: the error surfaces as `final_failed`, but queued rows drain. A `completed` final that arrives after a 3x crossing was found settles as that `cost_cap` reason instead (the abort lost the FIFO race to it). */
+	async #onFinal(driver: OmpSessionDriver, final: OmpFinal, stopFirst = false, wedged = stopFirst): Promise<void> {
 		const { store, originKey, log } = this.#deps;
 		const turn = this.#turn;
 		if (driver !== this.#driver || !turn || turn.opRef !== final.opRef)
@@ -1728,11 +1728,11 @@ export class OriginMailbox {
 				const epoch = store.getOrigin(originKey)?.epoch;
 				if (epoch !== undefined) store.setCursor(rotationCursorKey(originKey), String(epoch));
 			}
-			await recordDailyCost(this.#deps, driver, turn, stopFirst, final.usage);
+			await recordDailyCost(this.#deps, driver, turn, wedged, final.usage);
 			const base = { originKey, opRef: turn.opRef, threadRef: turn.threadRef };
 			let answerEmpty: boolean | undefined;
 			if (final.status === "completed") {
-				const answer = await this.#turnAnswer(driver, turn, final.text, stopFirst);
+				const answer = await this.#turnAnswer(driver, turn, final.text, wedged);
 				answerEmpty = answer.whole.trim() === "" || answer.whole === NO_ANSWER;
 				const toolsMayHaveRun = turn.progress.tools > 0;
 				store.recordAnswer({ ...base, parts: [answer.body], answer: answer.whole, toolsMayHaveRun });

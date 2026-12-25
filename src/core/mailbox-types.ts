@@ -551,7 +551,8 @@ export interface MailboxHost {
 	turn(): ActiveTurn | undefined;
 	driver(): OmpSessionDriver | undefined;
 	background(event: string, task: () => Promise<void>): void;
-	onFinal(driver: OmpSessionDriver, final: OmpFinal, stopFirst?: boolean): Promise<void>;
+	/** `stopFirst` stops the child before the drain; `wedged` (default: `stopFirst`) does not ask it anything more. */
+	onFinal(driver: OmpSessionDriver, final: OmpFinal, stopFirst?: boolean, wedged?: boolean): Promise<void>;
 	/** `picked` opens that saved session as the next epoch, which the caller commits once this resolves. */
 	ensureDriver(threadRef: string, picked?: { sessionDir: string; sessionFile: string }): Promise<OmpSessionDriver>;
 	stopDriver(): Promise<void>;
