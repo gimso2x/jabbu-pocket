@@ -87,14 +87,45 @@ export const isGithubRepo = (value: string): boolean => GITHUB_REPO.test(value);
 
 const sameRepo = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
-/** `owner/name` of a GitHub remote URL (https, scp-like ssh or ssh://); `undefined` for anything else. */
+const GITHUB_REMOTE_PROTOCOLS = new Set(["https:", "http:", "ssh:", "git:"]);
+const SCP_REMOTE = /^(?:[^@/\\:\s]+@)?([^/\\:\s]+):(.+)$/;
+
+function normalizeGithubSlug(rawPath: string): string | undefined {
+	const slug = rawPath
+		.replace(/^\/+/, "")
+		.replace(/\/+$/, "")
+		.replace(/\.git$/i, "");
+	if (!GITHUB_REPO.test(slug)) return undefined;
+	const [, name] = slug.split("/");
+	return name === "." || name === ".." ? undefined : slug;
+}
+
+/** `owner/name` of a GitHub remote URL (`https`, `http`, `ssh://`, `git://` or scp-like ssh on `github.com` / `ssh.github.com`); `undefined` for anything else. */
 export function githubRepoOfUrl(url: string): string | undefined {
-	const match =
-		/^(?:https?:\/\/(?:[^@/\s]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com(?::\d+)?\/)([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
-			url.trim(),
-		);
-	const repo = match?.[1];
-	return repo !== undefined && GITHUB_REPO.test(repo) ? repo : undefined;
+	const value = url.trim();
+	if (value === "" || /[\s\p{Cc}]/u.test(value)) return undefined;
+	if (value.includes("://")) {
+		let parsed: URL;
+		try {
+			parsed = new URL(value);
+		} catch {
+			// catch-ok: malformed remote URL returns undefined
+			return undefined;
+		}
+		if (!GITHUB_REMOTE_PROTOCOLS.has(parsed.protocol)) return undefined;
+		const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+		if (host !== "github.com" && (host !== "ssh.github.com" || parsed.protocol !== "ssh:")) return undefined;
+		if (parsed.search !== "" || parsed.hash !== "") return undefined;
+		return normalizeGithubSlug(parsed.pathname);
+	}
+	if (/^file:/i.test(value) || /^[a-zA-Z]:[\\/]/.test(value)) return undefined;
+	const scp = SCP_REMOTE.exec(value);
+	if (scp === null) return undefined;
+	const host = (scp[1] ?? "").toLowerCase().replace(/\.$/, "");
+	const rawPath = scp[2] ?? "";
+	if (host !== "github.com" && host !== "ssh.github.com") return undefined;
+	if (/[?#]/.test(rawPath)) return undefined;
+	return normalizeGithubSlug(rawPath);
 }
 
 /** `jabbu_work_start` `externalPr` (and `!pr`) as given: every field optional, each checked for shape. */

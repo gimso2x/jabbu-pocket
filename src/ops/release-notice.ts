@@ -1,3 +1,5 @@
+import { githubRepoOfUrl } from "../lanes/pr";
+
 // The new-release notice's model-free parts: which stable release the remote offers, whether it is newer than the
 // running checkout, where its release page is and the notice the owner gets (I27). The daemon side
 // (`src/daemon/daemon-release-notice.ts`) runs git, keeps the announced tag and posts the line.
@@ -76,13 +78,10 @@ export function newestStableRelease(lsRemote: string): StableRelease | undefined
 	return newest;
 }
 
-/** The GitHub release page of `tag` for an `origin` URL (https or ssh); undefined for any other host. */
+/** The GitHub release page of `tag` for a GitHub `origin` URL (parsed via `githubRepoOfUrl`); undefined otherwise. */
 export function releasePageUrl(remoteUrl: string, tag: string): string | undefined {
-	const match =
-		/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(
-			remoteUrl.trim(),
-		);
-	return match === null ? undefined : `https://github.com/${match[1]}/${match[2]}/releases/tag/${tag}`;
+	const slug = githubRepoOfUrl(remoteUrl);
+	return slug === undefined ? undefined : `https://github.com/${slug}/releases/tag/${tag}`;
 }
 
 /** The notice text above the update button: running version → new tag, the release page when known, what the button does. */

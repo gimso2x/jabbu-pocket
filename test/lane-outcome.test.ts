@@ -21,6 +21,7 @@ import {
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import {
 	defaultPrTools,
+	githubRepoOfUrl,
 	type ProcResult,
 	type ProcRunner,
 	type PrTools,
@@ -883,6 +884,53 @@ describe("lane-external-pr", () => {
 		});
 	});
 
+	describe("githubRepoOfUrl", () => {
+		test("normalizes supported GitHub remote URL variants and preserves owner/name casing", () => {
+			for (const url of [
+				"https://github.com/o/r.git",
+				"https://github.com/o/r",
+				"http://github.com/o/r",
+				"https://user:pass@github.com/o/r.git",
+				"https://GITHUB.COM/o/r.GIT",
+				"https://github.com:443/o/r.git",
+				"https://github.com//o/r.git",
+				"https://github.com/o/r///",
+				"https://github.com/o/r.git/",
+				"https://github.com/me/../o/r.git",
+				"git://github.com/o/r.git",
+				"git@github.com:o/r.git",
+				"git@github.com:/o/r.git",
+				"github.com:o/r.git",
+				"ssh://git@github.com:22/o/r.git",
+				"ssh://git@ssh.github.com:443/o/r.git",
+				"git@ssh.github.com:o/r.git",
+			]) {
+				expect(githubRepoOfUrl(url), url).toBe("o/r");
+			}
+			expect(githubRepoOfUrl("https://github.com/o/foo.js.git")).toBe("o/foo.js");
+			expect(githubRepoOfUrl("https://github.com/Org/Repo.git")).toBe("Org/Repo");
+		});
+
+		test("rejects non-GitHub hosts, unsupported schemes, queries, fragments and malformed paths", () => {
+			for (const url of [
+				"https://gitlab.com/o/r.git",
+				"https://ssh.github.com/o/r.git",
+				"file:///tmp/o/r.git",
+				"/srv/git/r.git",
+				"C:\\repo\\r.git",
+				"https://github.com/o/r?x=1",
+				"https://github.com/o/r#frag",
+				"https://github.com/o/r/.git",
+				"git@github.com:o/..",
+				"git@github.com:o/.",
+				"https://github.com/o/r/extra",
+				"",
+			]) {
+				expect(githubRepoOfUrl(url), url).toBeUndefined();
+			}
+		});
+	});
+
 	describe("resolvePushTarget", () => {
 		const toolsFor = (url: string | undefined): PrTools => ({
 			git: async (argv) =>
@@ -912,10 +960,31 @@ describe("lane-external-pr", () => {
 				ok: false,
 				reason: expect.stringContaining("포크가 아님"),
 			});
+			await expect(target("other", "https://github.com:443/someone-else/proj.git")).resolves.toMatchObject({
+				ok: false,
+				reason: expect.stringContaining("포크가 아님"),
+			});
 			await expect(target("other", "https://github.com/me/other.git")).resolves.toMatchObject({
 				ok: false,
 				reason: expect.stringContaining("포크가 아님"),
 			});
+		});
+
+		test("normalized GitHub upstream URL variants cannot bypass direct-push refusal", async () => {
+			for (const url of [
+				`https://github.com:443/${UPSTREAM}.git`,
+				`git@github.com:/${UPSTREAM}.git`,
+				`https://github.com//${UPSTREAM}.git`,
+				`https://github.com/${UPSTREAM}///`,
+				`git://github.com/${UPSTREAM}.git`,
+				`ssh://git@ssh.github.com:443/${UPSTREAM}.git`,
+				`https://github.com/me/../${UPSTREAM}.git`,
+			]) {
+				await expect(target("origin", url), url).resolves.toMatchObject({
+					ok: false,
+					reason: expect.stringContaining("upstream에 직접 push하지 않음"),
+				});
+			}
 		});
 
 		test("r47 F5: a non-GitHub push remote URL cannot be placed, so the check skips it (test harness local paths)", async () => {

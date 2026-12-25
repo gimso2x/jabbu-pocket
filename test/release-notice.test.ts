@@ -55,11 +55,25 @@ describe("release-notice: model-free parts", () => {
 
 	test("the release page comes from a GitHub origin (https or ssh); another host has none", () => {
 		const page = "https://github.com/o/jabbu-pocket/releases/tag/v0.2.21";
-		expect(releasePageUrl("https://github.com/o/jabbu-pocket.git\n", "v0.2.21")).toBe(page);
-		expect(releasePageUrl("https://github.com/o/jabbu-pocket", "v0.2.21")).toBe(page);
-		expect(releasePageUrl("git@github.com:o/jabbu-pocket.git", "v0.2.21")).toBe(page);
-		expect(releasePageUrl("ssh://git@github.com/o/jabbu-pocket.git", "v0.2.21")).toBe(page);
+		for (const url of [
+			"https://github.com/o/jabbu-pocket.git\n",
+			"https://github.com/o/jabbu-pocket",
+			"https://github.com/o/jabbu-pocket.GIT",
+			"https://GITHUB.COM/o/jabbu-pocket",
+			"https://user@github.com/o/jabbu-pocket.git",
+			"https://github.com:443/o/jabbu-pocket.git",
+			"git@github.com:o/jabbu-pocket.git",
+			"git@github.com:/o/jabbu-pocket.git",
+			"ssh://git@github.com/o/jabbu-pocket.git",
+			"ssh://git@github.com:22/o/jabbu-pocket.git",
+			"ssh://git@ssh.github.com:443/o/jabbu-pocket.git",
+			"git://github.com/o/jabbu-pocket.git",
+		]) {
+			expect(releasePageUrl(url, "v0.2.21"), url).toBe(page);
+		}
 		expect(releasePageUrl("https://gitlab.com/o/jabbu-pocket.git", "v0.2.21")).toBeUndefined();
+		expect(releasePageUrl("https://ssh.github.com/o/jabbu-pocket.git", "v0.2.21")).toBeUndefined();
+		expect(releasePageUrl("file:///srv/git/jabbu.git", "v0.2.21")).toBeUndefined();
 		expect(releasePageUrl("/srv/git/jabbu.git", "v0.2.21")).toBeUndefined();
 	});
 
