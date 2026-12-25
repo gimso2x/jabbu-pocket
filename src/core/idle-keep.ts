@@ -41,7 +41,7 @@ export interface IdleHostPressure {
 
 /** The omp child kept ready for the next new conversation (`standbyOmp`). */
 export interface StandbyKeeper {
-	/** Starts or renews it in the background. `originKey`: a conversation that just began; the next one is expected in its channel. */
+	/** Starts or renews it in the background. `originKey`: a conversation that just began, so where the next one is expected is judged again. */
 	prepare(originKey?: string): void;
 	/** Ends it to give the host its session slot and memory back; true when there was one. */
 	release(): Promise<boolean>;
