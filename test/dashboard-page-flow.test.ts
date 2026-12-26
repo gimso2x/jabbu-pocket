@@ -169,6 +169,54 @@ describe("status page flows", () => {
 		expect(page.all.map(page.text).join("\n")).not.toContain("AC-3");
 	});
 
+	const nowOf = (page: Page, name: string) =>
+		page.text(card(page, name).kids.find((k) => typeof k !== "string" && k.cls === "now") as DrawnElement);
+
+	test("AC-13: a lane still waiting to land is not also listed or counted as finished", async () => {
+		const page = await drawPage(
+			snapshot([flow("landing", { stage: "land", note: "머지 기다림", live: false })], {
+				flows: {
+					ok: true,
+					items: [flow("landing", { stage: "land", note: "머지 기다림", live: false })],
+					flowsTotal: 2,
+					cut: [{ originKey: key("cut") }],
+				},
+				turns: { ok: true, threads: ["landing", "cut", "over"].map((name) => thread(name, "done")) },
+			}),
+		);
+		expect(count(page, "하루 새 끝난 일")).toBe(1);
+		const rows = page.all
+			.filter((n) => n.cls === "row")
+			.map(page.text)
+			.join("\n");
+		expect(rows).toContain("title-over");
+		expect(rows).not.toContain("title-landing");
+		expect(rows).not.toContain("title-cut");
+	});
+
+	test("AC-14: a card past the work stage or paused says what it waits for", async () => {
+		const done = { done: 1, total: 1, items: [{ text: "read", status: "completed" }] };
+		const page = await drawPage(
+			snapshot([
+				flow("checking", { stage: "check", todo: done }),
+				flow("landing", { stage: "land", note: "머지 확인 필요", todo: done }),
+				flow("parked", { stage: "work", note: "멈춰 둠", pausedAt: NOW, todo: done }),
+				flow("fixing", { stage: "work", note: "고칠 것 있음", todo: done }),
+			]),
+		);
+		expect(nowOf(page, "checking")).toBe("검사 중");
+		expect(nowOf(page, "landing")).toBe("머지 확인 필요");
+		expect(nowOf(page, "parked")).toBe("멈춰 둠");
+		expect(nowOf(page, "fixing")).toBe("할 일 모두 끝남");
+	});
+
+	test("AC-15: stacked criterion prefixes all come off", async () => {
+		const items = [{ text: "AC-1: AC-B1: wire it", status: "in_progress" }];
+		const page = await drawPage(snapshot([flow("doing", { todo: { done: 0, total: 1, items } })]));
+		expect(nowOf(page, "doing")).toBe("wire it");
+		expect(page.all.map(page.text).join("\n")).not.toContain("AC-");
+	});
+
 	test("an opened fold stays open when the page redraws", async () => {
 		const page = await drawPage(snapshot([working]));
 		const folds = () => page.all.filter((n) => n.tag === "details");

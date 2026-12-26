@@ -169,7 +169,7 @@ describe("dashboard work flows", () => {
 		["closed", { land: { state: "pending" } }, "land", "머지 기다림"],
 		["closed", { land: { state: "pending", requestedBy: "auto" } }, "land", "반영 중"],
 		["closed", { land: { state: "pr-open" } }, "land", "PR 검사·머지 기다림"],
-		["closed", { land: { state: "blocked" } }, "land", "확인 필요"],
+		["closed", { land: { state: "blocked" } }, "land", "머지 확인 필요"],
 		["closed", { land: { state: "merged-not-pushed" } }, "land", "확인 필요"],
 		["paused", { pausedFrom: "done-claimed", pausedAt: NOW - MINUTE }, "check", "멈춰 둠"],
 		["paused", { pausedFrom: "not-done", pausedAt: NOW - MINUTE }, "work", "멈춰 둠"],

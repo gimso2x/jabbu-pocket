@@ -374,8 +374,8 @@ function costBlock(cost) {
 const STAGES = ["맡김", "작업", "검사", "반영"];
 const STAGE_AT = { work: 1, check: 2, land: 3 };
 const PAUSED = "멈춰 둠";
-/** 할 일 글의 `AC-3: ` 같은 앞머리는 뗀다. */
-const plain = (text) => text.replace(/^[A-Z]+-\d+:\s*/, "");
+/** 할 일 글의 `AC-3: ` 같은 앞머리는 겹친 것까지 모두 뗀다. */
+const plain = (text) => text.replace(/^(?:[A-Z]+-[A-Z]*\d+:\s*)+/, "");
 const todoAt = (f, status) => f.todo?.items.find((i) => i.status === status);
 function nowLine(f) {
 	const doing = todoAt(f, "in_progress");
@@ -385,6 +385,9 @@ function nowLine(f) {
 	if (!f.todo) return "할 일 목록 없음";
 	return todoAt(f, "blocked") ? "남은 할 일 막힘" : "할 일 모두 끝남";
 }
+/** 카드 한 줄: 검사·반영·멈춤은 기다리는 것, 나머지는 지금 하는 일. */
+const cardLine = (f) =>
+	f.stage === "land" || f.note === PAUSED ? f.note : f.stage === "check" ? "검사 중" : nowLine(f);
 const elapsedMs = (f, generatedAt) => Math.max(0, Date.parse(f.pausedAt || generatedAt) - Date.parse(f.startedAt));
 /** 진행 중인 시간은 `13분째`, 1분이 안 되면 `방금`. */
 const going = (ms) => (ms < 6e4 ? dur(ms) : `${dur(ms)}째`);
@@ -415,7 +418,7 @@ function flowCard(f, title, selected, generatedAt, pick) {
 	const card = h("button", "job",
 		h("span", "t", title),
 		f.stage ? steps(f.stage) : null,
-		h("span", "now", nowLine(f)),
+		h("span", "now", cardLine(f)),
 		h("span", "meta", h("span", "", counts), h("span", "", going(elapsedMs(f, generatedAt)))));
 	card.type = "button";
 	card.setAttribute("aria-pressed", String(selected));
@@ -581,7 +584,8 @@ function draw(s) {
 	const asked = new Set([...items(s.approvals), ...column("attention")].map((x) => x.originKey));
 	const running = flowsTotal + loose.length
 		- [...flows, ...cut, ...loose].filter((x) => asked.has(x.originKey)).length;
-	const finished = column("done").sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+	// 반영을 기다리는 일처럼 아직 흐름에 남은 것은 끝난 일이 아니다.
+	const finished = column("done").filter((t) => !counted.has(t.originKey)).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
 	const next = items(s.monitors).filter((m) => m.nextFireAt).sort((a, b) => (a.nextFireAt < b.nextFireAt ? -1 : 1))
 		.slice(0, 5);
 	const usage = s.usageLimits;

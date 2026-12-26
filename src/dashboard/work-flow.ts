@@ -155,6 +155,7 @@ function workStage(status: Exclude<LaneStatus, "paused">, meta: LaneFacts): Stag
 				case "pr-open":
 					return { stage: "land", note: "PR 검사·머지 기다림" };
 				case "blocked":
+					return { stage: "land", note: "머지 확인 필요" };
 				case "merged-not-pushed":
 					return { stage: "land", note: "확인 필요" };
 				default:
