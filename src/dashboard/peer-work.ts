@@ -11,7 +11,8 @@ import { extractRepoName, type LaneInfo, originLabel } from "./work-types";
 
 export { originLabel };
 
-const ACTIVE_LAND_STATES = "'pending','pr-open','blocked','merged-not-pushed'";
+/** Land states of a closed lane that still has a landing to finish (SQL list). */
+export const ACTIVE_LAND_STATES = "'pending','pr-open','blocked','merged-not-pushed'";
 
 const safeHttpsUrl = (raw: unknown): string | undefined =>
 	typeof raw === "string" && raw.startsWith("https://") ? raw : undefined;

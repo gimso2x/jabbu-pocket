@@ -52,6 +52,7 @@ import { readUnitJobs } from "./snapshot-unit-jobs";
 import { maskText } from "./trace-transcript";
 import { buildTurnsSection, type PeerTurnError, type ThreadInfo, type TurnInfo } from "./turn-board";
 import { readUsageLimits, type UsageLimitsInfo } from "./usage-limits";
+import { createFlowReader, type FlowResult } from "./work-flow";
 import type { LaneInfo } from "./work-types";
 
 const IPC_TIMEOUT_MS = 10_000;
@@ -122,6 +123,8 @@ export interface DashboardSnapshot {
 	/** `peerErrors`: one line per peer install whose open turns could not be read; absent without any. */
 	turns: Section<{ items: TurnInfo[]; threads: ThreadInfo[]; peerErrors?: PeerTurnError[] }>;
 	lanes: Section<{ items: LaneInfo[] }>;
+	/** The running work of this install, sorted and cut; `flowsTotal` counts all of it, `cut` names the rest. */
+	flows?: Section<FlowResult>;
 	/** `items`: the pending ones, oldest first. */
 	approvals: Section<{ items: ApprovalInfo[]; stats: ApprovalStats }>;
 	/** The `ask` questions the deadline answered; optional so hand-made snapshots still type. */
@@ -218,6 +221,7 @@ export interface SnapshotDeps {
 }
 
 const sharedSessionModel = createSessionModelReader();
+const sharedFlows = createFlowReader();
 
 /** Identical commands inside one snapshot share one process (one `ps` per host). */
 function sharedRunner(run: ProcessRunner): ProcessRunner {
@@ -378,6 +382,8 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			}),
 		);
 
+		const flows = section(() => sharedFlows({ db: needDb(), now, iso }));
+
 		const approvals = section(() =>
 			readApprovalsSection(needDb(), { now, iso, channelNames: config?.dashboard?.channelNames }),
 		);
@@ -427,6 +433,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			daemon: installed.daemon,
 			turns: await turns,
 			lanes: await lanes,
+			flows: await flows,
 			approvals: await approvals,
 			autoChoices: await autoChoices,
 			monitors: await monitors,

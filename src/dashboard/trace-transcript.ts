@@ -90,6 +90,18 @@ export function lastUserAt(records: Json[]): number | undefined {
 	return at;
 }
 
+/**
+ * How a session ended after `entry`, given how it stood before: the last model call's `stop` or `error`/`aborted`. A
+ * user input after a `stop` starts it again; a failure stays.
+ */
+export function subEndingAfter(ending: Transcript["ending"], entry: Json): Transcript["ending"] {
+	if (isUserInput(entry)) return ending === "stop" ? undefined : ending;
+	const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
+	if (message?.role !== "assistant") return ending;
+	if (message.stopReason === "stop") return "stop";
+	return message.stopReason === "error" || message.stopReason === "aborted" ? "failed" : undefined;
+}
+
 /** A model call: from its request to its `completedAt` (the record's own time when that is missing). */
 function modelSpan(message: Json, at: number, origin: number): Omit<TraceSpan, "id"> {
 	const usage = isRecord(message.usage) ? message.usage : {};
@@ -235,6 +247,7 @@ export function readTranscript(
 			});
 			continue;
 		}
+		result.ending = subEndingAfter(result.ending, entry);
 		const sent = userInputText(entry, messageText);
 		if (sent !== undefined) {
 			lastIn = at;
@@ -255,7 +268,6 @@ export function readTranscript(
 				compacted = undefined;
 			}
 			result.spans.push(span);
-			result.ending = message.stopReason === "stop" ? "stop" : span.status === "failed" ? "failed" : undefined;
 			tail = "model";
 			for (const part of Array.isArray(message.content) ? message.content : []) {
 				if (!isRecord(part) || typeof part.id !== "string") continue;

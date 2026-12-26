@@ -47,9 +47,15 @@ export function splitLines(data: Buffer): Buffer[] {
  * to stop early (the caller found what it needed). A line cut by a chunk start waits for its earlier bytes, so a
  * multi-chunk line arrives whole (UTF-8 safe); at the file start the first line is whole too. Empty lines are
  * skipped. With `maxBytes` the scan reads no further back than that many bytes from the end, and the line the cap
- * cuts is never visited. Throws when the file cannot be opened or read.
+ * cuts is never visited. Throws when the file cannot be opened or read. `read` replaces {@link readFdRange}, for a
+ * caller that counts the bytes read.
  */
-export function scanLinesBackward(path: string, visit: (line: string) => boolean, maxBytes = Infinity): void {
+export function scanLinesBackward(
+	path: string,
+	visit: (line: string) => boolean,
+	maxBytes = Infinity,
+	read: typeof readFdRange = readFdRange,
+): void {
 	const fd = openSync(path, "r");
 	try {
 		let pos = fstatSync(fd).size;
@@ -59,7 +65,7 @@ export function scanLinesBackward(path: string, visit: (line: string) => boolean
 			const step = Math.min(TAIL_SCAN_CHUNK_BYTES, maxBytes - consumed, pos);
 			pos -= step;
 			consumed += step;
-			const chunk = readFdRange(fd, pos, pos + step);
+			const chunk = read(fd, pos, pos + step);
 			const parts = splitLines(head.length === 0 ? chunk : Buffer.concat([chunk, head]));
 			head = pos > 0 ? (parts.shift() ?? Buffer.alloc(0)) : Buffer.alloc(0);
 			for (let i = parts.length - 1; i >= 0; i--) {
