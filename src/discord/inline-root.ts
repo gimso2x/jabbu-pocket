@@ -68,14 +68,14 @@ const SPLIT_REQUESTS: readonly RegExp[] = [
 export class InlineRoots {
 	readonly #channels: ReadonlySet<string>;
 	readonly #originOf: (platformMessageId: string) => string | undefined;
-	readonly #port: Pick<DiscordChannel, "remember" | "forget" | "forgetMarks">;
+	readonly #port: Pick<DiscordChannel, "channelInfo" | "remember" | "forget" | "forgetMarks">;
 	readonly #marked = new Set<string>();
 
 	constructor(
 		options:
 			| { channels?: readonly string[] | undefined; originOf?: (platformMessageId: string) => string | undefined }
 			| undefined,
-		port: Pick<DiscordChannel, "remember" | "forget" | "forgetMarks">,
+		port: Pick<DiscordChannel, "channelInfo" | "remember" | "forget" | "forgetMarks">,
 	) {
 		this.#channels = new Set(options?.channels ?? []);
 		this.#originOf = options?.originOf ?? (() => undefined);
@@ -85,11 +85,22 @@ export class InlineRoots {
 	/**
 	 * The channel origin a root owner message `text` is taken on, and the message is marked "not a thread" (its typing,
 	 * status and answer need no lookup to know that); `undefined`: not an inline channel, or the owner asked for a thread.
+	 * A message recorded before (a recovery reads it again) may have a thread by now, so Discord is asked first.
 	 */
-	take(channelId: string, messageId: string, text: string): string | undefined {
+	async take(channelId: string, messageId: string, text: string): Promise<string | undefined> {
 		if (!this.#channels.has(channelId) || opensOwnThread(text)) return undefined;
-		this.#mark(messageId);
+		if (this.originOf(channelId, messageId) === undefined || (await this.#hasNoChannel(messageId)))
+			this.#mark(messageId);
 		return originKeyForChannel(channelId, "channel", "discord");
+	}
+
+	/** Whether Discord has no thread for the message. A failed lookup is no answer: unmarked, the next read asks again. */
+	async #hasNoChannel(messageId: string): Promise<boolean> {
+		try {
+			return (await this.#port.channelInfo(messageId, false)) === undefined;
+		} catch {
+			return false;
+		}
 	}
 
 	/**

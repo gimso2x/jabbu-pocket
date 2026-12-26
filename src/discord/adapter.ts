@@ -898,7 +898,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		const gate = normalizeInbound(input);
 		if (!gate.accept) return this.#drop(event, gate.reason);
 		// A server root that is no command opens its own thread, each root gets its own origin.
-		const inlineOrigin = dm || threadId !== undefined ? undefined : this.#inline.take(conversationId, event.id, text);
+		const inlineOrigin =
+			dm || threadId !== undefined ? undefined : await this.#inline.take(conversationId, event.id, text);
 		let inbound = inlineOrigin === undefined ? gate.inbound : { ...gate.inbound, originKey: inlineOrigin };
 		const opensThread = !dm && threadId === undefined && parseChatOrigin(inbound.originKey)?.threadId !== undefined;
 		if (opensThread) {
