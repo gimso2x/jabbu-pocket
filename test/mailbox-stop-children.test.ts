@@ -264,6 +264,24 @@ describe("mailbox: a stop takes the child's background work down with it", () =>
 			expect(driver.stops).toBe(1);
 		});
 
+		for (const turn of [true, false]) {
+			test(`${turn ? "a running turn" : "no turn"}, the child does not stop: the next stop tries it again`, async () => {
+				if (turn) await router.route(msg("긴 작업"));
+				else await idleChild();
+				child(0).failStop = true;
+				await router.route(msg("!stop")).catch(() => undefined);
+				expect(child(0).stops).toBe(1);
+				child(0).failStop = false;
+				await router.route(msg("!stop"));
+				expect(child(0).stops).toBe(2);
+				expect(bodies().at(-1)).toBe(OWNER_STOPPED_TEXT);
+
+				await router.route(msg("!stop"));
+				expect(child(0).stops).toBe(2);
+				expect(bodies().at(-1)).toBe(NOTHING_TO_STOP_TEXT);
+			});
+		}
+
 		test("no child at all: only the answer", async () => {
 			await router.route(msg("!stop"));
 			expect(drivers).toHaveLength(0);
