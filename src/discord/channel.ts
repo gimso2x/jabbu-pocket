@@ -162,6 +162,11 @@ export class DiscordChannel implements ChannelPort {
 		setBounded(this.#channels, info.id, info);
 	}
 
+	/** What is cached for `id`; nothing is fetched. */
+	cached(id: string): DiscordChannelInfo | undefined {
+		return this.#channels.get(id) ?? undefined;
+	}
+
 	/** Remembers `id` as deleted (a `THREAD_DELETE`/`CHANNEL_DELETE` the gateway reported): its cache entry goes too. */
 	noteDeleted(id: string): void {
 		this.#channels.delete(id);
