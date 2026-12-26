@@ -1023,6 +1023,7 @@ export class OriginMailbox {
 			// Checked per row so a drain already mid-loop stops too when shutdown flips the flag.
 			if (!this.#acceptingDispatch) return;
 			if (this.#discardIfPreAdmissionCancelled(row)) continue;
+			if (this.#discardIfRevokedPeer(row)) continue;
 			// A frozen bot's autonomous rows wait without blocking the owner's rows behind them.
 			if (this.#frozenHold(row)) continue;
 			if (row.peerUserId !== null || isAutoFollowupRow(row)) {
@@ -1100,6 +1101,7 @@ export class OriginMailbox {
 	 * `pending`: nothing sent and the row still waits (a drain stops, so no later row is reordered ahead of it). */
 	async #dispatch(row: InboundRow, text: string = row.textRef): Promise<DispatchOutcome> {
 		const { store, log, originKey } = this.#deps;
+		if (this.#discardIfRevokedPeer(row)) return "taken";
 		if (this.#deps.isHeld?.() || this.#holdReason() !== undefined) return "pending";
 		if (this.#frozenHold(row)) return "pending"; // frozen: an autonomous row stays pending for the unfreeze
 		const turn = this.#turn;
@@ -2014,6 +2016,19 @@ export class OriginMailbox {
 			origin: this.#deps.originKey,
 			id: row.platformMessageId,
 			cancelOpRef: wm.opRef,
+		});
+		return true;
+	}
+
+	#discardIfRevokedPeer(row: InboundRow): boolean {
+		if (row.peerUserId === null || this.#deps.isAllowedPeer?.(row.peerUserId) !== false) return false;
+		// `#drain` iterates a snapshot taken before earlier rows ran (`!stop` may have already discarded this row).
+		if (this.#deps.store.getInbound(row.platformMessageId)?.state !== "pending") return true;
+		this.#deps.store.discard(row.platformMessageId);
+		this.#deps.log.info("peer_revoked_discarded", {
+			origin: this.#deps.originKey,
+			id: row.platformMessageId,
+			peer: row.peerUserId,
 		});
 		return true;
 	}

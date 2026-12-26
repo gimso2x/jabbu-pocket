@@ -198,6 +198,8 @@ export interface MailboxDeps {
 	secretProvider?: (originKey: string, threadRef: string, arg: string) => Promise<string>;
 	/** When the platform says an inbound message was sent (epoch ms); undefined = unknown, and `!stop` then acts as read. */
 	sentAt?: (platformMessageId: string) => number | undefined;
+	/** Whether `peerUserId` is still an allowed peer bot; absent = every recorded peer is allowed. Read at dispatch time. */
+	isAllowedPeer?: (peerUserId: string) => boolean;
 	/** Read on every new turn: whether its prompt may carry channel-scoped recall. Absent = never. */
 	recallEnabled?: () => boolean;
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
@@ -564,6 +566,7 @@ export type RouterMailboxDeps = Pick<
 	| "onConversationReset"
 	| "onTurnStarted"
 	| "checkSessionLease"
+	| "isAllowedPeer"
 >;
 
 /**

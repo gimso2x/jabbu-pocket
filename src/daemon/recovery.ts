@@ -46,6 +46,8 @@ export interface RecoveryDeps {
 	checkSessionLease?: (originKey: string, sessionFile: string) => Promise<SessionLeaseCheck>;
 	/** Repositories whose `.git/index.lock` a resumed turn of this origin is told about (its cwd). */
 	lockRepos?: (originKey: string) => readonly string[];
+	/** Whether `peerUserId` is still an allowed peer bot; absent = every recorded peer is allowed. */
+	isAllowedPeer?: (peerUserId: string) => boolean;
 }
 
 export interface RecoveryResult {
@@ -149,6 +151,16 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 	// A resume row an earlier start left waiting (quota, freeze) is ended by a later command like the turn it stands for.
 	for (const row of store.listInbound({ state: "pending" })) {
 		if (!row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)) continue;
+		if (row.peerUserId !== null && deps.isAllowedPeer?.(row.peerUserId) === false) {
+			store.discard(row.platformMessageId);
+			log.info("peer_revoked_discarded", {
+				origin: row.originKey,
+				id: row.platformMessageId,
+				peer: row.peerUserId,
+				stage: "recovery",
+			});
+			continue;
+		}
 		const cancel = heldCancelOf(store, row);
 		if (cancel === undefined) continue;
 		if (cancel.kind === "stop") markRestartCheck(store, row.originKey, cancel.opRef);
@@ -257,6 +269,21 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					if (cancel.kind === "stop") markRestartCheck(store, originKey, opRef); // the session goes on, its last call may be half done
 					for (const row of group) store.discard(row.platformMessageId, cancel.opRef);
 					log.info("recovery_cancelled", { origin: originKey, id: lead.platformMessageId, opRef, by: cancel.opRef });
+				} else if (
+					parts === undefined &&
+					resumed !== undefined &&
+					lead.peerUserId !== null &&
+					deps.isAllowedPeer?.(lead.peerUserId) === false
+				) {
+					if (markable) markRestartCheck(store, originKey, opRef);
+					for (const row of group) store.discard(row.platformMessageId);
+					log.info("peer_revoked_discarded", {
+						origin: originKey,
+						id: lead.platformMessageId,
+						opRef,
+						peer: lead.peerUserId,
+						stage: "recovery",
+					});
 				} else if (parts === undefined && resumed !== undefined) {
 					const id = `${CONTINUE_ID_PREFIX}${lead.platformMessageId}`;
 					const locks = [...new Set(deps.lockRepos?.(originKey) ?? [])].map(indexLockOf).filter(existsSync);
