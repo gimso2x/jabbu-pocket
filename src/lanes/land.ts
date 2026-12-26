@@ -6,7 +6,7 @@ import type { LaneReview, RuntimeIdentity } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { type AutoLandPolicy, checkBlockers } from "./auto-land-policy";
 import { hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
-import { keptIgnoredPaths, keptReason } from "./host-sync";
+import { keptIgnoredRefusal } from "./host-sync";
 import type { ProgressArchiveResult } from "./lane-artifacts";
 import { laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
@@ -146,24 +146,8 @@ export async function cleanUp(
 		const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
 		return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
 	}
-	const ignored = await keptIgnoredPaths(git, worktree);
-	if (!ignored.ok) {
-		await hooks.preserveEvidence?.();
-		return ignored.reason;
-	}
-	const kept = ignored.paths;
-	if (kept.length > 0) {
-		const archive = kept.length === 1 && kept[0] === "PROGRESS.md" ? hooks.archiveProgress : undefined;
-		if (archive === undefined) {
-			await hooks.preserveEvidence?.();
-			return keptReason(kept, worktree);
-		}
-		const archived = await archive();
-		if (!archived.ok) {
-			await hooks.preserveEvidence?.();
-			return `${keptReason(kept, worktree)} (보관 실패: ${archived.reason})`;
-		}
-	}
+	const refused = await keptIgnoredRefusal(git, worktree, hooks);
+	if (refused !== undefined) return refused;
 	await hooks.beforeCleanup?.();
 	await deps.removeWorktree({ repo, worktree, branch });
 	const left = await laneTreeLeft(git, { repo, worktree, branch });
