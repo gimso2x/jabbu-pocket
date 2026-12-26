@@ -1,4 +1,0 @@
-- 프로세스 트리 종료(`src/core/terminate-tree.ts`, `src/ops/read-version.ts`, `src/omp/rpc-client.ts`)에서 `pgid <= 1`, 비정수, 자기 프로세스 그룹·PID 신호를 거부합니다.
-- 단일 `message_update` 응답 내 동일 `toolCall` 16회 연속 폭주를 스트림 단계에서 조기 중단합니다(`src/omp/repetition-guard.ts`, `src/core/mailbox.ts`).
-- `PreCompactionBarrier`와 `!compact`가 빈 압축 요약을 성공으로 기록하거나 캐시를 초기화하지 않도록 거부합니다.
-- 멈춘 OAuth 리프레셔 대기 오류(`OAuth refresh ... waits for a stalled refresher ...`)를 영구 인증 실패가 아닌 `transient`로 분류합니다.
