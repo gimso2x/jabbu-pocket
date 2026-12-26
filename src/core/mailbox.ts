@@ -113,6 +113,7 @@ import {
 	recordCancelWatermark,
 	settleStaleNew,
 	stopScopeOf,
+	workLeftOf,
 } from "./mailbox-stop";
 import {
 	OWN_ANSWER_LINE,
@@ -144,7 +145,6 @@ import {
 	todoProgressFromPhases,
 } from "./mailbox-types";
 import { parseFallbackSelector } from "./model-id";
-import { proveIdle } from "./native-idle";
 import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
@@ -262,6 +262,10 @@ export class OriginMailbox {
 	#held: { epoch: number; fresh: boolean; thread: string | null } | undefined;
 	/** The session file's digests when the live child was spawned: `child_restart` misses name their cause from it. */
 	#spawn: SpawnSnapshot | undefined;
+	/** A child whose `stop()` threw: detached, but it may still run, so a repeated pause tries it again. */
+	#unstopped: OmpSessionDriver | undefined;
+	/** The message that started the latest turn: a `!stop` sent before it does not end what that turn left running. */
+	#lastRootId: string | undefined;
 	/** Cached pre-admission cancel watermark (`undefined` = not loaded yet, `null` = none stored). */
 	#cancelWatermark: CancelWatermark | null | undefined = undefined;
 
@@ -342,33 +346,35 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * Stops the running turn for an owner hold (a paused lane): the child is aborted and the turn settles with
-	 * `lane_paused` (no notice, no failure count). Safe to call again. Resolves with the state, idle only if proven.
+	 * Stops the work of an owner hold (a paused lane): a running turn is aborted and settles with `lane_paused` (no
+	 * notice, no failure count), and the child is stopped with or without a turn, since an abort leaves its sub-agents
+	 * and shell jobs running. Safe to call again: a child that did not stop is tried again. Resolves with what is left.
 	 */
 	pauseTurn(): Promise<PauseCheck> {
 		return this.#serial(async () => {
 			const { originKey, log } = this.#deps;
 			const driver = this.#driver;
+			const turn = this.#turn;
+			let wedged = false;
 			if (driver !== undefined) {
-				const turn = this.#turn;
 				if (turn !== undefined) this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, "lane_paused");
-				// An abort that failed may leave the run going: stop the child before the drain, like `#abortTurnWith`.
-				let abortFailed = false;
 				try {
 					await driver.abort();
 				} catch (error) {
-					abortFailed = true;
+					wedged = true;
 					log.warn("pause_abort_failed", { origin: originKey, opRef: turn?.opRef, error: String(error) });
 				}
-				if (turn !== undefined && this.#turn === turn && this.#driver === driver) {
-					const final: OmpFinal = { opRef: turn.opRef, status: "aborted", text: "", error: "lane_paused" };
-					await this.#onFinal(driver, final, abortFailed);
-				}
 			}
-			const proof = this.#driver === undefined ? undefined : await proveIdle(this.#driver);
-			if (proof !== undefined && !proof.settled)
-				log.warn("pause_idle_unproven", { origin: originKey, reason: proof.reason });
-			return { busy: this.#turn !== undefined, settled: proof === undefined || proof.settled };
+			try {
+				if (driver !== undefined && turn !== undefined) {
+					const final: OmpFinal = { opRef: turn.opRef, status: "aborted", text: "", error: "lane_paused" };
+					await this.#onFinal(driver, final, true, wedged);
+				} else await this.#stopIdleDriver(driver ?? this.#unstopped);
+			} catch (error) {
+				if (this.#unstopped === undefined) throw error;
+				log.warn("pause_stop_failed", { origin: originKey, opRef: turn?.opRef, error: String(error) });
+			}
+			return { busy: this.#turn !== undefined, settled: this.#unstopped === undefined };
 		});
 	}
 
@@ -1331,6 +1337,7 @@ export class OriginMailbox {
 		}
 		if (!recorded) return true;
 		this.#turn = newActiveTurn(this.#deps.clock, row, { opRef, entryCursor });
+		this.#lastRootId = row.platformMessageId;
 		const turnModel = this.#turnModel();
 		if (turnModel !== undefined) this.#turn.model = turnModel;
 		this.#lastEventAt = this.#deps.clock.monoNow?.() ?? this.#deps.clock.now();
@@ -1700,10 +1707,17 @@ export class OriginMailbox {
 			await this.#drain();
 		});
 	}
-	async #stopDriver(): Promise<void> {
-		const driver = this.#driver;
+	async #stopDriver(child = this.#driver): Promise<void> {
 		this.#detach();
-		await driver?.stop();
+		if (child === undefined) return;
+		this.#unstopped = child;
+		await child.stop();
+		this.#unstopped = undefined;
+	}
+	/** Stops a child with no turn of ours: no `session_settled` of it will close the uncertain rows it held open. */
+	async #stopIdleDriver(child = this.#driver): Promise<void> {
+		await this.#stopDriver(child);
+		await this.#sweepToolFreeUncertain();
 	}
 
 	#detach(): void {
@@ -1997,7 +2011,10 @@ export class OriginMailbox {
 		return true;
 	}
 
-	/** Stops running turn while keeping the session; cancels earlier waiting rows and settles the turn on the stop op. */
+	/**
+	 * Stops the running turn and the child with it (an abort alone leaves its sub-agents and shell jobs running), keeping
+	 * the session: the next turn resumes it on a new child. Cancels earlier waiting rows; the turn settles on the stop op.
+	 */
 	async #stopTurn(row: InboundRow, opRef: string): Promise<void> {
 		const { store, originKey, log, sentAt } = this.#deps;
 		// A stop read late (backfill after a reconnect) acts only on what was sent (or last retried) before it.
@@ -2030,9 +2047,13 @@ export class OriginMailbox {
 		const driver = this.#driver;
 		if (turn === undefined || driver === undefined) {
 			this.#noteCancelWatermark(row.platformMessageId, opRef, frozen);
-			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length, recovered });
-			answer(recovered ? OWNER_STOPPED_TEXT : NOTHING_TO_STOP_TEXT);
-			return;
+			const stale = driver !== undefined && this.#lastRootId !== undefined && askedAfterStop(this.#lastRootId);
+			// Only the wording asks what omp reports: after an abort it reads settled while its sub-agents still run.
+			const worked = driver !== undefined && !stale && (await workLeftOf(driver, log, originKey));
+			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length, recovered, stale, worked });
+			if (stale) return answer(recovered ? `${CUT_TURN_ENDED_TEXT}${STALE_STOP_TEXT}` : STALE_STOP_TEXT);
+			answer(recovered || worked ? OWNER_STOPPED_TEXT : NOTHING_TO_STOP_TEXT);
+			return this.#stopIdleDriver();
 		}
 		if (askedAfterStop(turn.rootId)) {
 			log.info("owner_stop_stale", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length });
@@ -2041,9 +2062,9 @@ export class OriginMailbox {
 		}
 		this.#noteCancelWatermark(row.platformMessageId, opRef, frozen);
 		this.#deps.dialogs?.withdraw?.(originKey, turn.opRef, OWNER_STOP_ERROR);
-		const { stopChild, droppedSteers } = await abortForStop(driver, turn, log, originKey);
+		const { wedged, droppedSteers } = await abortForStop(driver, turn, log, originKey);
 		if (droppedSteers > 0) note += ` 아직 모델에 전달되지 않은 끼워넣기 ${droppedSteers}건도 취소했습니다.`;
-		log.info("owner_stop", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length, stopChild });
+		log.info("owner_stop", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length, wedged });
 		const settles = this.#turn === turn && this.#driver === driver;
 		if (settles) {
 			for (const dispatched of store.listInbound({ originKey, state: "dispatched" })) {
@@ -2053,7 +2074,7 @@ export class OriginMailbox {
 		answer(OWNER_STOPPED_TEXT);
 		if (!settles) return;
 		const final: OmpFinal = { opRef: turn.opRef, status: "aborted", text: "", error: OWNER_STOP_ERROR };
-		await this.#onFinal(driver, final, stopChild);
+		await this.#onFinal(driver, final, true, wedged);
 	}
 
 	/** Aborts running turn, charges spent cost, stops child, bumps epoch (discarding pending rows), and resets cache. */

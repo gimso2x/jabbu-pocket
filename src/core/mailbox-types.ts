@@ -545,11 +545,11 @@ export interface MailboxState {
 	liveCostUsd?: number;
 }
 
-/** What `pauseTurn` re-read after stopping the turn: each false item is named in the owner's answer. */
+/** What `pauseTurn` left after stopping the turn and the child: each false item is named in the owner's answer. */
 export interface PauseCheck {
 	/** The mailbox still had a turn when the check ran. */
 	busy: boolean;
-	/** The driver (when one is running) reported no streaming and no queued message left (`OmpState.settled`). */
+	/** No child is left: none ran, or it was stopped with its background work. */
 	settled: boolean;
 }
 

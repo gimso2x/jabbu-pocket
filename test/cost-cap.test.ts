@@ -462,6 +462,23 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(store.dailyCost(kstDay(), ORIGIN)).toBeCloseTo(3, 6);
 	});
 
+	for (const how of ["!stop", "a pause"] as const) {
+		test(`${how} whose abort worked charges own $1 + in-window sub-agent $2 once, then stops the child`, async () => {
+			const driver = await startSessionTurn("sub-stopped", "하위를 돌리다 멈춘 턴", {
+				sub: [inTurn(2)],
+				file: [assistantEntry("a1", T0 + 1_000, 1)],
+			});
+			await spendAndSweep(driver, 1);
+			if (how === "!stop") await routeAndSweep("!stop");
+			else await router.mailbox(ORIGIN).pauseTurn();
+			await router.mailbox(ORIGIN).sweepIdle(); // the abort's own final, queued behind the settlement
+			expect(router.mailbox(ORIGIN).state.driverRunning).toBe(false);
+			expect(store.dailyCost(kstDay(), ORIGIN)).toBeCloseTo(3, 6);
+			// The whole window was read from the session file (not the live-total fallback of a wedged child).
+			expect(chargedCursor()).toStartWith(`${sessionPath("sub-stopped")}\ta1`);
+		});
+	}
+
 	test("a 3x crossing found after the final was queued still settles as cost_cap", async () => {
 		costCap = { turnUsd: 1 };
 		const driver = await startSessionTurn("sub-race", "마지막에 끝나는 하위 턴", { sub: [inTurn(3)] });
