@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
 import { redact, secretIndexGeneration } from "../redact";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
-import { QUOTED_HEADER } from "./normalize";
+import { HANDOFF_MEMO_HEAD, QUOTED_HEADER } from "./normalize";
 import { extractPeerPreview } from "./preview-peer";
 
 /** Longest request line a turn shows. */
 export const PREVIEW_CHARS = 80;
 const QUOTE_HEADS = [QUOTED_HEADER.slice(0, QUOTED_HEADER.indexOf("]") + 1), INJECTION_WARNING_HEAD];
 
-/** A request as one masked line: strips quotes/peer wrappers, folds links/attachments, masks secrets, and caps length. */
+/** A request as one masked line: drops a handoff memo, strips quotes/peer wrappers, folds links/attachments, masks secrets, and caps length. */
 export function previewLine(text: string, fallback?: string, limit = PREVIEW_CHARS): string {
-	const extracted = extractPeerPreview(text);
+	const memo = text.indexOf(HANDOFF_MEMO_HEAD);
+	const extracted = extractPeerPreview(memo < 0 ? text : text.slice(0, memo));
 	let own = extracted.text.replace(/<<<quoted-([^>\n]*)>>>[\s\S]*?<<<end-quoted-\1>>>/g, "\n");
 	const open = own.search(/<<<quoted-[^>\n]*>>>/);
 	if (open >= 0) own = own.slice(0, open);
