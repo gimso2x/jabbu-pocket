@@ -264,7 +264,10 @@ test("covers all 7 ssh-omp runtime methods with safe quoting and tilde expansion
 				: okRun(assistantSessionJson("세션 백업 답"));
 		},
 	}));
-	expect(await sessRt.read(row)).toEqual({ ok: true, output: "세션 백업 답" });
+	expect(await sessRt.read(row)).toEqual({
+		ok: true,
+		output: "답을 남기지 못하고 끝났습니다.\n마지막으로 남은 글(앞 지시의 글일 수 있습니다):\n세션 백업 답",
+	});
 
 	phase = "interrupt-ok";
 	expect(await rt.interrupt(row)).toMatchObject({ confirmed: true, status: "idle" });
