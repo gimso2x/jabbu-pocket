@@ -2,7 +2,8 @@
  * Tool repeat-loop detection, ported to TypeScript from omp-bot (commit 2173ea1, `src/stuck.mjs`, MIT License,
  * Copyright (c) 2026 omp-bot contributors). Messages were rewritten in Korean; exempt tools were added for jabbu.
  * Fingerprint = tool name + args + result (isError): same args with a changed result is progress. Counts span the
- * whole turn, so an A,B,A,B loop is caught too. Pure functions: no model, no process.
+ * whole turn, so an A,B,A,B loop is caught too; only empty `wait` counts restart, on a result new to the turn.
+ * Pure functions: no model, no process.
  */
 
 import { createHash } from "node:crypto";
@@ -134,6 +135,7 @@ export function createStuckDetector({
 	const argsByCall = new Map<string, unknown>();
 	const counts = new Map<string, number>();
 	const steered = new Set<string>();
+	const emptyWaits = new Set<string>();
 	const receipts = createToolReceiptLedger();
 	let cancelled = false;
 	return {
@@ -153,8 +155,12 @@ export function createStuckDetector({
 			// No result (agy's edit_file reports only its path): a repeat cannot be told from progress, so it is not counted.
 			if (event.result === undefined || exempt(toolName, args, event.result)) return null;
 			const isError = event.isError === true;
-			const fingerprintResult = isEmptyWaitPoll(toolName, event.result) ? EMPTY_WAIT_FINGERPRINT : event.result;
+			const emptyWait = isEmptyWaitPoll(toolName, event.result);
+			const fingerprintResult = emptyWait ? EMPTY_WAIT_FINGERPRINT : event.result;
 			const fingerprint = toolFingerprint(toolName, args, fingerprintResult, isError);
+			if (emptyWait) emptyWaits.add(fingerprint);
+			// A result new to this turn is progress: the empty waits counted so far were not a loop.
+			else if (!counts.has(fingerprint)) for (const key of emptyWaits) counts.delete(key);
 			const count = (counts.get(fingerprint) ?? 0) + 1;
 			counts.set(fingerprint, count);
 			const margin = isTransientError(event.result, isError) ? 2 : 1;
