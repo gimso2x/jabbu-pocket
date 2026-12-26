@@ -1,4 +1,4 @@
-import { killTree } from "../core/terminate-tree";
+import { isProtectedPgid, killTree } from "../core/terminate-tree";
 import { buildScrubbedChildEnv } from "../omp/env";
 
 /** Bound on waiting for a killed group's orphans to be reaped by init after the group SIGKILL. */
@@ -9,6 +9,7 @@ const GROUP_REAP_WAIT_MS = 500;
  * init asynchronously and stay visible as zombies until then; the pgid cannot be reused while any member exists.
  */
 async function groupGone(pgid: number): Promise<void> {
+	if (isProtectedPgid(pgid)) return;
 	const deadline = performance.now() + GROUP_REAP_WAIT_MS;
 	while (performance.now() < deadline) {
 		try {

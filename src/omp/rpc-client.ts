@@ -1,3 +1,4 @@
+import { isProtectedPgid } from "../core/terminate-tree";
 import { type OmpCommand, OmpDriverError, type OmpEntries, type OmpEvent, type TodoPhase } from "./driver";
 import {
 	exitMessage,
@@ -337,11 +338,13 @@ export class OmpRpcClient {
 			await child.exited.catch(() => null);
 			clearTimeout(kill);
 			// The group may be gone (pgid reused): only signal stragglers while it is still there.
-			try {
-				process.kill(-child.pid, 0);
-				child.signal("SIGKILL");
-			} catch {
-				// ESRCH: the group is gone; EPERM: not ours to signal — either way the kill wave is a no-op.
+			if (!isProtectedPgid(child.pid)) {
+				try {
+					process.kill(-child.pid, 0);
+					child.signal("SIGKILL");
+				} catch {
+					// ESRCH: the group is gone; EPERM: not ours to signal — either way the kill wave is a no-op.
+				}
 			}
 		})();
 		return this.#stopping;

@@ -240,6 +240,18 @@ describe("classifyFailure", () => {
 		}
 	});
 
+	test("transient: stalled OAuth refresh takeover classifies as transient even alongside invalid_grant or 401", () => {
+		for (const msg of [
+			"OAuth refresh for anthropic waits for a stalled refresher that may still save its token",
+			"HTTP 400 invalid_grant: OAuth refresh for anthropic waits for a stalled refresher that may still save its token",
+			"401 Unauthorized: OAuth refresh for openai waits for a stalled refresher that may still save its token",
+		]) {
+			expect(classifyFailure(msg)).toEqual({ kind: "transient" });
+			expect(ownerFailureTail(msg)).toBe("다시 보내 주세요");
+		}
+		expect(classifyFailure("400 invalid_grant (Refresh token expired)")).toEqual({ kind: "auth" });
+	});
+
 	test("transient: socket hang up, timeouts, 500/502/503/504/529 and DEADLINE_EXCEEDED without bare 500 numbers", () => {
 		for (const msg of [
 			"socket hang up",

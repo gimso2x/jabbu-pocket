@@ -22,6 +22,10 @@ function compactSideOf(driver: OmpSessionDriver): string | undefined {
 
 const COMPACTION_ABORT_OR_TIMEOUT = /\b(?:abort(?:ed)?|cancel(?:led|ed)?|timed?\s*out|timeout)\b|중단|취소/i;
 
+function hasBlankSummary(summary: unknown): boolean {
+	return typeof summary !== "string" || summary.trim() === "";
+}
+
 function isProvedNothingFailure(msg: string): boolean {
 	const kind = classifyFailure(msg).kind;
 	return kind === "provider_limit" || kind === "auth" || kind === "transient" || COMPACTION_ABORT_OR_TIMEOUT.test(msg);
@@ -231,7 +235,8 @@ export class PreCompactionBarrier {
 			event.type === "auto_compaction_end" &&
 			event.aborted !== true &&
 			event.skipped !== true &&
-			isRecord(event.result)
+			isRecord(event.result) &&
+			!("summary" in event.result && hasBlankSummary(event.result.summary))
 		) {
 			markCacheCompacted();
 			if (this.#pending !== undefined) {
@@ -328,6 +333,23 @@ export class PreCompactionBarrier {
 		const leafBefore = await driver.leafId().catch(() => null);
 		try {
 			const result = await driver.compact(barrier.instructions);
+			if (hasBlankSummary(result.summary)) {
+				try {
+					await chargeSessionWindow(deps, {
+						driver,
+						opRef: `precompact:${barrier.armedAt}`,
+						fallbackAfterEntryId: leafBefore,
+						from: startedAt,
+					});
+				} catch (error) {
+					log.warn("usage_daily_failed", {
+						origin: originKey,
+						opRef: `precompact:${barrier.armedAt}`,
+						error: String(error),
+					});
+				}
+				throw new Error("compaction returned empty summary");
+			}
 			markCacheCompacted();
 			this.#awaitingResolution = true;
 			log.info("compaction_barrier_done", {
@@ -472,6 +494,18 @@ export async function compactCommand(
 		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message))
 			return `🗜 ${error.message}.`;
 		throw error;
+	}
+	if (hasBlankSummary(result.summary)) {
+		try {
+			await chargeSessionWindow(host.deps, { driver, opRef, fallbackAfterEntryId: leafBefore, from: compactStartedAt });
+		} catch (error) {
+			host.deps.log.warn("usage_daily_failed", { origin: host.deps.originKey, opRef, error: String(error) });
+		}
+		host.deps.log.warn("compact_empty_summary", {
+			origin: host.deps.originKey,
+			tokens_before: result.tokensBefore,
+		});
+		throw new OmpDriverError("rpc_error", "압축 요약이 비어 있어 완료로 처리하지 않았습니다");
 	}
 	host.markCompacted();
 	host.deps.log.info("compacted", { origin: host.deps.originKey, tokens_before: result.tokensBefore });
