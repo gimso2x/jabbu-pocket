@@ -28,7 +28,7 @@ import {
 	postFullText,
 	postPatiently,
 } from "./approval-full-text";
-import { deadlineNote, mirrorNote } from "./approval-notes";
+import { deadlineNote, mirrorNote, REMINDER_LEAD_MS, reminderNote } from "./approval-notes";
 import { CARD_BODY_LIMIT, choiceMessage } from "./choice-card";
 import {
 	type ApprovalDetail,
@@ -614,6 +614,7 @@ export class ApprovalBroker {
 		// A card whose buttons never attached was never decidable: the ledger records it expired and the card
 		// shows the timeout line, never an owner denial (the tool call itself still returns `denied`).
 		let buttonsAttached = false;
+		let reminder: unknown;
 		try {
 			// The action ids carry the message's own ts, which exists only after the post.
 			await port.edit(card, {
@@ -623,6 +624,15 @@ export class ApprovalBroker {
 				buttonsNote: deadlineNote(now + timeoutMs, timeoutMs, this.#deadline),
 			});
 			buttonsAttached = true;
+			// Armed after the expiry timer; a limit of twice the lead or less gets no reminder.
+			if (timeoutMs > 2 * REMINDER_LEAD_MS)
+				reminder = this.#timers.set(
+					() => {
+						// A card cut for a restart has no buttons left but its wait is still open.
+						if (!settled && !this.#cut.has(key)) void this.#remind(card, shown, cardUrl, now + timeoutMs);
+					},
+					Math.max(now + timeoutMs - REMINDER_LEAD_MS - this.#clock.now(), 0),
+				);
 			log.info("approval_requested", { channel, ts: card.messageId });
 			if (escalated) {
 				mirror =
@@ -651,6 +661,7 @@ export class ApprovalBroker {
 			log.warn("approval_failed", { channel, ts: card.messageId, error: String(error) });
 		} finally {
 			this.#timers.clear(timer);
+			this.#timers.clear(reminder);
 			signal?.removeEventListener("abort", onAbort);
 			this.#pending.delete(key);
 		}
@@ -1185,6 +1196,21 @@ export class ApprovalBroker {
 		} catch (error) {
 			this.#options.log.warn("approval_mirror_failed", { channel, error: String(error) });
 			return undefined;
+		}
+	}
+
+	/** Calls the owner once where the card is; a failed post is only logged (nothing waits on the timer). */
+	async #remind(card: MessageRef, shown: string, cardUrl: string | undefined, expiresAt: number): Promise<void> {
+		const channel = card.conversationId;
+		try {
+			const port = this.#port(channel);
+			const mention = port.mentionUser(this.#ownerOf(channel));
+			await port.post(
+				{ conversationId: channel },
+				{ text: reminderNote(mention, shown, cardUrl, expiresAt, this.#deadline) },
+			);
+		} catch (error) {
+			this.#options.log.warn("approval_reminder_failed", { channel, ts: card.messageId, error: String(error) });
 		}
 	}
 
