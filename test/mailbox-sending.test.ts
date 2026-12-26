@@ -569,38 +569,31 @@ describe("mailbox-hold-fence", () => {
 			store.close();
 		});
 
-		test("pauseTurn does not claim a settled hold when a goal arrives during the idle readback", async () => {
+		test("pauseTurn stops a child that a goal keeps busy, so the hold is settled", async () => {
 			await router.route(msg("긴 작업"));
 			await until(() => lines.some((line) => line.includes("event=turn_start")));
 			const driver = drivers[0];
 			if (!driver) throw new Error("no driver");
 
 			driver.bumpDuringRead = true;
-			await expect(router.mailbox(ORIGIN).pauseTurn()).resolves.toEqual({ busy: false, settled: false });
-			await until(() => lines.some((line) => line.includes("event=pause_idle_unproven")));
-			expect(
-				lines.some((line) => line.includes("event=pause_idle_unproven") && line.includes("reason=late_activity")),
-			).toBe(true);
-
-			driver.bumpDuringRead = false;
 			await expect(router.mailbox(ORIGIN).pauseTurn()).resolves.toEqual({ busy: false, settled: true });
+			expect(driver.stopped).toBe(true);
 		});
 
-		test("owner stop stops the child when native activity lands during the idle readback", async () => {
+		test("owner stop stops the child whose driver has no queue-clearing abort", async () => {
 			await router.route(msg("긴 작업"));
 			await until(() => lines.some((line) => line.includes("event=turn_start")));
 			const driver = drivers[0];
 			if (!driver) throw new Error("no driver");
-			// Mask the fake's abort-and-clear path (a driver without it takes the state check) so `abortForStop` reads state.
 			Object.defineProperty(driver, "abortAndClearQueue", { value: undefined });
-			driver.bumpDuringRead = true;
 
 			await router.route(msg("!stop"));
-			await until(() => driver.stopped);
-			expect(lines.some((line) => line.includes("event=owner_stop_idle_unproven"))).toBe(true);
+			expect(driver.calls).toContain("abort");
+			expect(driver.stopped).toBe(true);
 		});
 
-		test("a late session_settled wakes the queue and closes an uncertain row only with stable idle", async () => {
+		/** An `uncertain` row whose session journal proves it failed before any tool ran. */
+		function seedProvenUncertain(): void {
 			store.ensureOrigin(ORIGIN, sessionDirFor(join(dir, SESSIONS), ORIGIN, 1));
 			const origin = store.getOrigin(ORIGIN);
 			if (!origin) throw new Error("no origin");
@@ -623,18 +616,37 @@ describe("mailbox-hold-fence", () => {
 				threadRef: thread,
 			});
 			store.markUncertain("unc-1", "send_interrupted");
+		}
 
+		/** A turn ended in a held conversation while the child still runs a detached job: the journal proof is not enough yet. */
+		async function endTurnWithWorkLeft(): Promise<FenceDriver> {
+			seedProvenUncertain();
 			await router.route(msg("긴 작업"));
 			await until(() => lines.some((line) => line.includes("event=turn_start")));
 			const driver = drivers[0];
 			if (!driver) throw new Error("no driver");
-
-			// The child still runs a detached job when the turn is held: the journal proof is not enough yet.
 			held = true;
 			driver.settledOverride = false;
-			await router.mailbox(ORIGIN).pauseTurn();
+			driver.release();
 			await until(() => lines.some((line) => line.includes("event=tool_free_sweep_fenced")));
 			expect(store.getInbound("unc-1")?.state).toBe("uncertain");
+			return driver;
+		}
+
+		for (const [what, stop] of [
+			["!stop", () => router.route(msg("!stop"))],
+			["a pause", () => router.mailbox(ORIGIN).pauseTurn()],
+		] as const) {
+			test(`${what} with no turn closes the uncertain row the stopped child was holding open`, async () => {
+				const driver = await endTurnWithWorkLeft();
+				await stop();
+				expect(driver.stopped).toBe(true);
+				expect(store.getInbound("unc-1")?.state).toBe("discarded");
+			});
+		}
+
+		test("a late session_settled wakes the queue and closes an uncertain row only with stable idle", async () => {
+			const driver = await endTurnWithWorkLeft();
 
 			// A message recorded while held waits; the detached job's settlement is the native evidence that wakes it.
 			await router.route(msg("다음 일"));

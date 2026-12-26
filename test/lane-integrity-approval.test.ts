@@ -522,6 +522,7 @@ describe("lane-integrity-approval", () => {
 			test("11: the fix list waits as one pending row, and the first sweep after the unfreeze delivers it", async () => {
 				const { h, lane } = await expired();
 				h.freeze(true);
+				const stopped = h.drivers.get(lane.originKey);
 				const before = received(h, lane);
 				await h.manager.resume(lane.name, "owner-message");
 				await h.settle();
@@ -536,7 +537,9 @@ describe("lane-integrity-approval", () => {
 				h.freeze(false);
 				await h.resumePending(lane.originKey);
 				await h.settle();
-				expect(received(h, lane)).toBe(before + 1);
+				// The hold stopped the child: the row is the only thing the new one received.
+				expect(h.drivers.get(lane.originKey)).not.toBe(stopped);
+				expect(received(h, lane)).toBe(1);
 				expect(pendingRows(h, lane)).toHaveLength(0);
 			});
 

@@ -373,11 +373,13 @@ describe("promise lifecycle", () => {
 
 		test("a promise made by a turn after the stop is watched as usual", async () => {
 			await promisingTurn(dmWork(), DM_ORIGIN);
+			const stopped = drivers.get(DM_ORIGIN);
 			await stop(ownerMessage(MSG(2), "!stop"));
-			hold = false;
-			for (const driver of drivers.values()) driver.release();
 			await transport.emitMessage(ownerMessage(MSG(3), "다시 돌려 줘"));
-			await until(() => drivers.get(DM_ORIGIN)?.calls.filter((call) => call.startsWith("prompt:")).length === 2);
+			await until(() => {
+				const fresh = drivers.get(DM_ORIGIN);
+				return fresh !== stopped && fresh?.calls.some((call) => call.startsWith("prompt:")) === true;
+			});
 			await finish(DM_ORIGIN, `${OWNER_DM}:${MSG(3)}`);
 			await until(() => promises().length === 2);
 			await sweepAt(DUE);

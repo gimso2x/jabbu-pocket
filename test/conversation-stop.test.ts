@@ -92,6 +92,9 @@ describe("ordinary conversation stop phrases", () => {
 		drivers.get(origin)?.calls.filter((call) => call.startsWith("prompt:")) ?? [];
 	const steers = (origin: string): string[] =>
 		drivers.get(origin)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
+	/** A stop takes the child down, so the next prompt runs on another driver than `before`. */
+	const promptedAnew = (origin: string, before: FakeOmpDriver | undefined): boolean =>
+		drivers.get(origin) !== before && prompts(origin).length === 1;
 	const aborts = (origin: string): string[] =>
 		(drivers.get(origin)?.calls ?? []).filter((call) => call === "abort" || call === "abortAndClearQueue");
 
@@ -99,6 +102,7 @@ describe("ordinary conversation stop phrases", () => {
 		const daemon = await startDaemon({ hold: true });
 		await transport.emitMessage(ownerMessage(MSG(1), "긴 작업"));
 		await until(() => prompts(DM_ORIGIN).length === 1);
+		const stopped = drivers.get(DM_ORIGIN);
 
 		await transport.emitMessage(ownerMessage(MSG(2), "멈춰"));
 		await transport.waitForPosts((text) => text.includes("멈췄습니다"));
@@ -115,9 +119,9 @@ describe("ordinary conversation stop phrases", () => {
 		expect(transport.posts((text) => text.includes("[turn failed]"))).toHaveLength(0);
 
 		await transport.emitMessage(ownerMessage(MSG(3), "다음 작업"));
-		await until(() => prompts(DM_ORIGIN).length === 2);
-		expect(prompts(DM_ORIGIN)[1]).toContain("다음 작업");
-		expect(daemon.store.getInbound(idOf(3))?.state).toBe("dispatched");
+		await until(() => promptedAnew(DM_ORIGIN, stopped));
+		expect(prompts(DM_ORIGIN)[0]).toContain("다음 작업");
+		await until(() => daemon.store.getInbound(idOf(3))?.state === "dispatched");
 		expect(logs.some((line) => line.includes("event=conversation_stop"))).toBe(true);
 	});
 
@@ -298,6 +302,7 @@ describe("ordinary conversation stop phrases", () => {
 		const daemon = await startDaemon({ hold: true });
 		await transport.emitMessage(ownerMessage(MSG(80), "긴 작업"));
 		await until(() => prompts(DM_ORIGIN).length === 1);
+		const stopped = drivers.get(DM_ORIGIN);
 		await transport.emitMessage(ownerMessage(MSG(81), "멈춰"));
 		await transport.waitForPosts((text) => text.includes(OWNER_STOPPED_TEXT));
 		expect(aborts(DM_ORIGIN)).toEqual(["abortAndClearQueue"]);
@@ -305,9 +310,10 @@ describe("ordinary conversation stop phrases", () => {
 		// The turn is gone now: the redelivery must still read the stored command identity, not the raw phrase.
 		await transport.emitMessage(ownerMessage(MSG(81), "멈춰"));
 		await transport.emitMessage(ownerMessage(MSG(82), "다음 작업"));
-		await until(() => prompts(DM_ORIGIN).length === 2);
+		await until(() => promptedAnew(DM_ORIGIN, stopped));
 
-		expect(aborts(DM_ORIGIN)).toEqual(["abortAndClearQueue"]);
+		expect(stopped?.calls.filter((call) => call.startsWith("abort"))).toEqual(["abortAndClearQueue"]);
+		expect(aborts(DM_ORIGIN)).toEqual([]);
 		expect(daemon.store.getInbound(idOf(81))).toMatchObject({ textRef: "!stop", state: "answered" });
 		expect(logs.filter((line) => line.includes("event=conversation_stop"))).toHaveLength(1);
 		expect(logs.some((line) => line.includes("event=inbound_identity_conflict"))).toBe(false);

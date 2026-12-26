@@ -1001,7 +1001,7 @@ describe("mailbox: read-only commands survive a wedged child (r52 F3)", () => {
 describe("mailbox: !stop stops the turn and keeps the session", () => {
 	const bodies = () => store.listDeliveries({ originKey: ORIGIN }).map((d) => [d.opRef, d.body]);
 
-	test("a running turn: one queue-clearing abort, one ⏹ answer, no failure, same child and epoch, next message is a new turn", async () => {
+	test("a running turn: one queue-clearing abort, one ⏹ answer, no failure, the child stopped, next message is a new turn of the same epoch on a new child", async () => {
 		escalateAfter = 1;
 		const { mailbox, driver, rows } = await routeHeld("long job");
 		const [job] = rows;
@@ -1010,14 +1010,17 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, OWNER_STOPPED_TEXT]]);
 		expect(store.getInbound(job.platformMessageId)?.state).toBe("discarded");
 		expect(escalations).toEqual([]);
-		expect(mailbox.state).toMatchObject({ driverRunning: true, busy: false });
+		expect(mailbox.state).toMatchObject({ driverRunning: false, busy: false });
 		expect(store.getOrigin(ORIGIN)?.epoch).toBe(1);
 
 		const next = msg("다음 일");
 		await router.route(next);
-		expect(drivers).toHaveLength(1);
-		await untilFinal(mailbox, driver, () => driver.release());
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("long job"), P("다음 일")]);
+		expect(drivers).toHaveLength(2);
+		const fresh = drivers[1] as SteerFailingDriver;
+		await untilFinal(mailbox, fresh, () => fresh.release());
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("long job")]);
+		expect(fresh.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("다음 일")]);
+		expect(store.getOrigin(ORIGIN)?.epoch).toBe(1);
 		expect(store.getInbound(next.platformMessageId)?.state).toBe("answered");
 	});
 
@@ -1028,8 +1031,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			await router.route(msg(`job ${n}`));
 			await routeSettled("!stop");
 		}
-		const driver = drivers[0] as SteerFailingDriver;
-		expect(driver.calls.filter((c) => c.startsWith("abort"))).toHaveLength(3);
+		expect(drivers.map((driver) => driver.calls.filter((c) => c.startsWith("abort")).length)).toEqual([1, 1, 1]);
 		expect(escalations).toEqual([]);
 		expect(delivered()).toEqual([OWNER_STOPPED_TEXT, OWNER_STOPPED_TEXT, OWNER_STOPPED_TEXT]);
 	});
@@ -1047,8 +1049,10 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		}
 		expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, OWNER_STOPPED_TEXT]]);
 		await router.route(msg("third"));
-		await untilFinal(mailbox, driver, () => driver.release());
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first"), P("third")]);
+		const fresh = drivers[1] as SteerFailingDriver;
+		await untilFinal(mailbox, fresh, () => fresh.release());
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first")]);
+		expect(fresh.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("third")]);
 		expect(delivered()).toEqual([OWNER_STOPPED_TEXT, `ECHO ${turn("third")}`]);
 	});
 
@@ -1072,8 +1076,9 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 
 		const after = msg("after");
 		await router.route(after);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first"), P("after")]);
-		await untilFinal(mailbox, driver, () => driver.release());
+		const fresh = drivers[1] as SteerFailingDriver;
+		expect(fresh.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("after")]);
+		await untilFinal(mailbox, fresh, () => fresh.release());
 		expect(store.getInbound(after.platformMessageId)?.state).toBe("answered");
 	});
 
@@ -4136,12 +4141,12 @@ describe("mailbox: lane todos and turn-end report", () => {
 		expect(opened[1]?.calls.some((call) => call.startsWith("prompt:다음 턴"))).toBe(true);
 	});
 
-	test("pauseTurn on a child whose state read throws resolves as unconfirmed instead of rejecting", async () => {
+	test("pauseTurn on a child whose stop throws resolves as unconfirmed instead of rejecting", async () => {
 		const { mailbox, driver } = await laneTurn();
-		driver.state = async () => {
-			throw new OmpDriverError("rpc_error", "state timed out");
+		driver.stop = async () => {
+			throw new Error("kill refused");
 		};
-		// The abort itself succeeded and the turn settled as lane_paused; only the closing re-read failed,
+		// The abort itself succeeded and the turn settled as lane_paused; only the child did not go down,
 		// so the pause resolves unconfirmed (the lane manager reports that) instead of rejecting.
 		await expect(mailbox.pauseTurn()).resolves.toEqual({ busy: false, settled: false });
 		expect(settled[0]).toMatchObject({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });

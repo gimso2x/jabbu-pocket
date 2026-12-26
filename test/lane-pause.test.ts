@@ -15,7 +15,6 @@ import { CLAIM_GRACE_MS, PROGRESS_INTERVAL_MS } from "../src/lanes/manager-const
 import { type FenceStore, fenceUncertain, uncertainCount } from "../src/lanes/send-fence";
 import type { VerifyResult } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
-import type { OmpState } from "../src/omp/driver";
 import { collectGates, LANE_STUCK_MS, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
@@ -65,11 +64,12 @@ describe("lane-pause", () => {
 		expect(cond()).toBeTrue();
 	}
 
-	/** A driver whose omp never settles: abort lands but `state()` keeps reporting a queued message starting a turn. */
-	class NeverSettledDriver extends FakeOmpDriver {
-		async state(): Promise<OmpState> {
-			const base = await super.state();
-			return { ...base, idle: true, settled: false, queuedMessageCount: 1 };
+	/** A driver whose omp process does not go down: the abort lands but `stop()` fails. */
+	class UnstoppableDriver extends FakeOmpDriver {
+		stops = 0;
+		override async stop(): Promise<void> {
+			this.stops += 1;
+			throw new Error("kill refused");
 		}
 	}
 
@@ -256,7 +256,7 @@ describe("lane-pause", () => {
 			expect(driver?.calls.filter((call) => call.startsWith("prompt:"))).toHaveLength(1);
 			expect(driver?.calls.some((call) => call.startsWith("steer:"))).toBe(false);
 			expect(driver?.calls.filter((call) => call === "abort")).toHaveLength(1);
-			expect((await driver?.state())?.settled).toBe(true);
+			await expect(driver?.state()).rejects.toThrow("not started");
 			// No failure notice; the answer states what was re-read after the stop.
 			expect(transport.posts((text) => text.includes("[turn failed]"))).toHaveLength(0);
 			const answer = daemon.store
@@ -440,19 +440,19 @@ describe("lane-pause", () => {
 	});
 
 	describe("pause outcome is the re-read state (manager, AC-3)", () => {
-		test("a driver that never settles: the answer says what failed and a repeated `멈춰` retries the abort", async () => {
-			const neverSettled = new Map<string, NeverSettledDriver>();
+		test("a child that does not go down: the answer says what failed and a repeated `멈춰` retries the stop", async () => {
+			const unstoppable = new Map<string, UnstoppableDriver>();
 			const h = laneHarness(home.dir, {
 				driver: (origin, sessionDir) => {
-					const driver = new NeverSettledDriver({ sessionDir, holdTurns: true });
-					neverSettled.set(origin, driver);
+					const driver = new UnstoppableDriver({ sessionDir, holdTurns: true });
+					unstoppable.set(origin, driver);
 					return driver;
 				},
 			});
 			const repo = makeRepo(repos);
-			const lane = await h.manager.start({ title: "never-settled", cwd: repo, channel: CHANNEL });
+			const lane = await h.manager.start({ title: "unstoppable", cwd: repo, channel: CHANNEL });
 			await h.settle();
-			const driver = neverSettled.get(lane.originKey);
+			const driver = unstoppable.get(lane.originKey);
 			expect(driver).toBeDefined();
 
 			const first = await h.manager.pause(lane.name, "owner-message");
@@ -462,13 +462,14 @@ describe("lane-pause", () => {
 			expect(first.text).toContain("omp가 아직 정리되지 않음");
 			expect(first.text).not.toContain("settled");
 			expect(first.text).not.toContain("paused");
-			// The registry stays paused (every autonomous action already held) and abort ran once.
+			// The registry stays paused (every autonomous action already held) and the stop ran once.
 			expect(h.store.getLane(lane.name)?.status).toBe("paused");
 			expect(driver?.calls.filter((call) => call === "abort")).toHaveLength(1);
+			expect(driver?.stops).toBe(1);
 
 			const second = await h.manager.pause(lane.name, "owner-message");
 			expect(second.text).toContain("멈추지 못했습니다");
-			expect(driver?.calls.filter((call) => call === "abort")).toHaveLength(2);
+			expect(driver?.stops).toBe(2);
 			h.close();
 		});
 	});
@@ -755,28 +756,29 @@ describe("lane-pause", () => {
 	});
 
 	describe("a held lane that starts working again is stopped once (AC-6)", () => {
-		test("tool_execution_start outside a turn: one warning in the thread and the abort retries", async () => {
+		test("tool_execution_start outside a turn: one warning in the thread and the child goes down", async () => {
 			const h = laneHarness(home.dir);
 			const repo = makeRepo(repos);
 			const lane = await h.manager.start({ title: "held-work", cwd: repo, channel: CHANNEL });
 			await h.settle();
-			await h.manager.pause(lane.name, "owner-message");
-			await h.settle();
+			// `멈춰` stops the child, so only a lane held while its child still lives can go on working: the row alone is paused.
+			h.store.transitionLane(lane.name, "paused", { event: "paused" }, { pausedFrom: "working", pausedAt: LANE_START });
 			const driver = h.drivers.get(lane.originKey);
-			expect(driver?.calls.filter((call) => call === "abort")).toHaveLength(1);
-			expect(h.store.getLane(lane.name)?.status).toBe("paused");
+			const settled = h.turnSettled();
+			driver?.release();
+			await settled;
+			await h.settle();
+			expect(driver?.calls.filter((call) => call === "abort")).toHaveLength(0);
 
 			driver?.emitTestEvent({ type: "tool_execution_start", toolCallId: "c1", toolName: "bash" });
-			await h.settle();
-			expect(h.transport.posts((text) => text.includes("다시 작업을 시작했습니다"))).toHaveLength(1);
-			expect(driver?.calls.filter((call) => call === "abort")).toHaveLength(2);
-			expect(h.store.getLane(lane.name)?.status).toBe("paused");
-
 			// More of the same runaway work: still one warning for this pause.
 			driver?.emitTestEvent({ type: "tool_execution_start", toolCallId: "c2", toolName: "bash" });
 			driver?.emitTestEvent({ type: "tool_execution_start", toolCallId: "c3", toolName: "bash" });
 			await h.settle();
 			expect(h.transport.posts((text) => text.includes("다시 작업을 시작했습니다"))).toHaveLength(1);
+			expect(driver?.calls.filter((call) => call === "abort").length).toBeGreaterThan(0);
+			await expect(driver?.state()).rejects.toThrow("not started");
+			expect(h.store.getLane(lane.name)?.status).toBe("paused");
 			h.close();
 		});
 	});

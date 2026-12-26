@@ -1,9 +1,8 @@
 import type { Logger } from "../log";
-import type { OmpSessionDriver } from "../omp/driver";
+import { hasWorkLeft, type OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 import { CUT_TURN_ENDED_TEXT } from "./mailbox-notices";
 import { type MailboxDeps, originalIdOf } from "./mailbox-types";
-import { proveIdle } from "./native-idle";
 import { CONTINUE_ID_PREFIX, parseCommand } from "./types";
 
 /** The raw Discord snowflake inside a plain `<channel>:<snowflake>` id (a resumed `cut-` row by its original id); `undefined` for handoffs, lanes, web ids — and for edited rows, whose `#edit:` time is not a snowflake. */
@@ -92,14 +91,17 @@ export function stopScopeOf(
 	};
 }
 
-/** Aborts the running turn; a failed abort stops the child. `droppedSteers` = steers the model never saw. */
+/**
+ * Aborts the running turn before the caller stops the child: a child whose abort worked still answers what the turn
+ * cost, a `wedged` one is not asked. `droppedSteers` = steers the model never saw.
+ */
 export async function abortForStop(
 	driver: OmpSessionDriver,
 	turn: { opRef: string },
 	log: Logger,
 	originKey: string,
-): Promise<{ stopChild: boolean; droppedSteers: number }> {
-	let stopChild = false,
+): Promise<{ wedged: boolean; droppedSteers: number }> {
+	let wedged = false,
 		droppedSteers = 0;
 	try {
 		if (driver.abortAndClearQueue !== undefined) await driver.abortAndClearQueue();
@@ -108,17 +110,22 @@ export async function abortForStop(
 				if (final.opRef === turn.opRef) droppedSteers = final.droppedSteers ?? 0;
 			});
 			await driver.abort().finally(off);
-			// A queued message, a goal or a dialog opened during the abort keeps the child: the next turn must start clean.
-			const proof = await proveIdle(driver);
-			stopChild = !proof.settled;
-			if (stopChild)
-				log.warn("owner_stop_idle_unproven", { origin: originKey, opRef: turn.opRef, reason: proof.reason });
 		}
 	} catch (error) {
-		stopChild = true;
+		wedged = true;
 		log.warn("owner_stop_abort_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
 	}
-	return { stopChild, droppedSteers };
+	return { wedged, droppedSteers };
+}
+
+/** Whether a child with no turn of ours still works, as far as it says; an unreadable state counts as nothing. */
+export async function workLeftOf(driver: OmpSessionDriver, log: Logger, originKey: string): Promise<boolean> {
+	try {
+		return hasWorkLeft(await driver.state());
+	} catch (error) {
+		log.warn("owner_stop_state_failed", { origin: originKey, error: String(error) });
+		return false;
+	}
 }
 
 /** `/new`'s answer when the running turn was asked for after it (a `/new` read late, by backfill). */

@@ -333,7 +333,7 @@ describe("!stop in a conversation whose turn does not end", () => {
 		expect(bodies().join("\n")).not.toContain("a turn is already running");
 	});
 
-	test("keeps the child when the turn ends within the grace", async () => {
+	test("replaces the child too when the turn ends within the grace: its background work must not go on", async () => {
 		const { peers, logged, route, turn } = rig(600_000);
 		const { peer, prompt } = await turn();
 		const stopped = route("!stop");
@@ -346,16 +346,16 @@ describe("!stop in a conversation whose turn does not end", () => {
 		await stopped;
 		await logged("event=owner_stop_settled");
 		await route("다시 해 줘");
+		expect(peer.signals).toContain("SIGTERM");
+		expect(peers).toHaveLength(2);
 		await soon(
-			peer.command((c) => c.type === "prompt" && c.id !== prompt.id),
+			(peers[1] as FakeOmpPeer).command((c) => c.type === "prompt"),
 			"the next prompt",
 		);
-		expect(peers).toHaveLength(1);
-		expect(peer.signals).toEqual([]);
 	});
 
 	test("a pause reports the pause, not a failure, when the turn's end follows the abort", async () => {
-		const { router, logged, bodies, turn } = rig(600_000);
+		const { router, bodies, turn } = rig(600_000);
 		const { peer, prompt } = await turn();
 		const paused = router.mailbox(ORIGIN).pauseTurn();
 		await soon(
@@ -365,7 +365,8 @@ describe("!stop in a conversation whose turn does not end", () => {
 		await loopTurn();
 		peer.push(end(prompt.id, "aborted"));
 		await soon(paused, "the pause");
-		await logged("event=final_ignored");
+		await soon(router.mailbox(ORIGIN).sweepIdle(), "whatever the abort left queued");
+		expect(peer.signals).toContain("SIGTERM");
 		expect(bodies()).toContain("⏸ 이 턴은 일시정지로 멈췄습니다. 재개는 오너만 합니다.");
 		expect(bodies()).toHaveLength(2);
 	});
