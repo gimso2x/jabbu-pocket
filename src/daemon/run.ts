@@ -35,7 +35,7 @@ import { Daemon } from "./daemon";
 import { withHostMark } from "./daemon-orphan-sweep";
 import { refuseMissingWorkspace } from "./doctor-checks";
 import { createResilientLogSink } from "./log-sink";
-import { recordedOmpVersion } from "./omp-boot";
+import { OMP_VERSION_LINE, recordedOmpVersion } from "./omp-boot";
 import { OmpNotices } from "./omp-notices";
 import { ompStartRecipe } from "./omp-runtime";
 import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartGate, testStartStall } from "./run-test-hooks";
@@ -233,7 +233,11 @@ export async function runDaemon(
 	const standby = config.standbyOmp === true ? openStandby(config.homeDir, log) : undefined;
 	const ompNotices = new OmpNotices(
 		log,
-		previousOmp === undefined || previousOmp === ompVersion
+		// Only between two versions omp printed: a failed read (`unknown`) is not a change of omp.
+		previousOmp === undefined ||
+			previousOmp === ompVersion ||
+			!OMP_VERSION_LINE.test(previousOmp) ||
+			!OMP_VERSION_LINE.test(ompVersion)
 			? undefined
 			: {
 					from: previousOmp,

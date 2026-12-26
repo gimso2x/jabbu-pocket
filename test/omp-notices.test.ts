@@ -152,6 +152,27 @@ describe("omp version change at daemon start", () => {
 			TIMEOUT_MS,
 		);
 
+	for (const [name, from, to] of [
+		["a record of an unreadable version", "unknown", NEW],
+		["a version that cannot be read now", OLD, "unknown"],
+	] as const)
+		test(
+			`AC-D3: ${name} is logged and recorded as before, without a check or notice`,
+			async () => {
+				record(`${from}\n`);
+				if (to === "unknown") omp.failVersionOnce();
+				const daemon = await boot();
+				await turn(DM, "hello");
+				await stop(daemon);
+				expect(lines(daemon, "omp_version_changed")).toHaveLength(1);
+				expect(readFileSync(join(home.dir, "omp-version"), "utf8")).toBe(`${to}\n`);
+				expect(lines(daemon, "omp_check_started")).toEqual([]);
+				expect(checkSpawns()).toEqual([]);
+				expect(alerts()).toEqual([]);
+			},
+			TIMEOUT_MS,
+		);
+
 	test(
 		"AC-D6: stopping the daemon during the check ends its child without waiting for ready and removes its folder",
 		async () => {

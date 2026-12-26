@@ -52,6 +52,11 @@ export class StandbyOmp {
 		writeFileSync(join(this.#dir, "fault"), `${pid}:${frame}`);
 	}
 
+	/** The next `--version` run fails; the ones after it answer again. */
+	failVersionOnce(): void {
+		writeFileSync(join(this.#dir, "version-fails"), "");
+	}
+
 	/** While on, a started process does not say `ready`. */
 	holdReady(on: boolean): void {
 		const file = join(this.#dir, "hold-ready");
@@ -77,6 +82,10 @@ async function fakeOmp(dir: string): Promise<void> {
 	// This body runs as a file of its own: a static import of this module would not be in it.
 	const fs = await import("node:fs");
 	if (process.argv.includes("--version")) {
+		if (fs.existsSync(`${dir}/version-fails`)) {
+			fs.rmSync(`${dir}/version-fails`);
+			process.exit(1);
+		}
 		console.log("omp/19.9.9");
 		return;
 	}

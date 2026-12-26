@@ -36,7 +36,7 @@ export async function checkOmpVersion(config: JabbuConfig, log: Logger): Promise
 }
 
 /** A version line `checkOmpVersion` may have read from a working omp; anything else needs the runtime check. */
-const OMP_VERSION_LINE = /^omp\/\d+\.\d+\.\d+/;
+export const OMP_VERSION_LINE = /^omp\/\d+\.\d+\.\d+/;
 
 /**
  * Boot gate: a version that does not look like `omp/<x.y.z>` — missing binary, non-zero exit, timeout, or garbage
