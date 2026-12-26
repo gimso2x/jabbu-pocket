@@ -67,6 +67,7 @@ export function classifyFailure(reason: string): FailureClassification {
 		const resetAt = extractResetAt(reason);
 		return { kind: "provider_limit", limitScope: "rate_limited", ...(resetAt === undefined ? {} : { resetAt }) };
 	}
+	if (p.OAUTH_REFRESH_STALLED.test(reason)) return { kind: "transient" };
 	if (p.isAuthError(reason)) return { kind: "auth" };
 	if (p.isPayloadTooLarge(reason)) return { kind: "payload_too_large" };
 	if (p.MODEL_REJECTED.test(reason)) return { kind: "model_rejected" };

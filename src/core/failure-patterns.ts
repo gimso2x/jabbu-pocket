@@ -83,6 +83,14 @@ export const SCHEMA_ENFORCEMENT_FAILED =
 export const SERVER_UNAVAILABLE =
 	/(?:^|[[(])(?:500|529)(?=\s*(?:$|[\]):,-]|internal|server|overloaded|error|service))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)(?:500|529)\b|\b(?:500|529)\s+(?:internal[\s_-]?server|server[\s_-]?error|overloaded(?:_error)?)\b|internal[\s_-]?server[\s_-]?error|server_error|overloaded(?:_error)?|deadline[\s_-]?exceeded/i;
 
+/**
+ * omp's OAuth refresher hit a lapsed-lease takeover while a stalled peer may still save its refreshed token
+ * (e.g. `OAuth refresh for anthropic waits for a stalled refresher that may still save its token`): retryable,
+ * not a permanent auth failure even if wrapped alongside `invalid_grant` / `401`.
+ */
+export const OAUTH_REFRESH_STALLED =
+	/\boauth\s+refresh\b[^.\n]{0,120}\bstalled\s+refresher\b|\bstalled\s+refresher\b[^.\n]{0,120}\bsave\s+its\s+token\b/i;
+
 const AUTH_PHRASE = /^(?:unauthorized|forbidden)\.?$/i;
 export const AUTH_CONTEXTUAL_PHRASE =
 	/(?:^|(?:request|api|http|auth|provider|status|error|failed|response|401|403)(?:\s+(?:failed|returned|with|status|code))?\s*(?:[:=-]\s*)?)(?:unauthorized|forbidden)\b/i;

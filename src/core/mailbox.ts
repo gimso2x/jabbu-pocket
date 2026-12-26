@@ -526,28 +526,48 @@ export class OriginMailbox {
 		});
 	}
 
-	/** Checks accumulated `text` and `thinking` stream channels for a runaway repetition loop and aborts the turn. */
-	#observeRepetition(turn: ActiveTurn, message: unknown): void {
+	/** Checks accumulated `text`, `thinking`, and consecutive `toolCall` streams for runaway loops and aborts. */
+	#observeRepetition(turn: ActiveTurn, event: OmpEvent): void {
 		if (turn.repetitionAborting) return;
-		const { text, thinking } = extractMessageChannels(message);
+		const { text, thinking } = extractMessageChannels(event.message);
 		const channel = turn.repetitionText?.observe(text)
 			? ("text" as const)
 			: turn.repetitionThinking?.observe(thinking)
 				? ("thinking" as const)
 				: undefined;
-		if (channel === undefined) return;
-		const chars = channel === "text" ? text.length : thinking.length;
+		if (channel !== undefined) {
+			const chars = channel === "text" ? text.length : thinking.length;
+			turn.repetitionAborting = true;
+			this.#deps.log.warn("repetition_loop_abort", {
+				origin: this.#deps.originKey,
+				opRef: turn.opRef,
+				channel,
+				chars,
+			});
+			this.#background("repetition_abort_failed", () =>
+				this.#abortTurnWith(
+					turn,
+					`${REPETITION_ABORT_PREFIX} ${channel} (${chars} chars)`,
+					false,
+					"repetition_abort_failed",
+				),
+			);
+			return;
+		}
+		const toolHit = turn.repetitionToolCalls?.observe(event.message, event.assistantMessageEvent);
+		if (toolHit === undefined) return;
 		turn.repetitionAborting = true;
 		this.#deps.log.warn("repetition_loop_abort", {
 			origin: this.#deps.originKey,
 			opRef: turn.opRef,
-			channel,
-			chars,
+			channel: "toolCall",
+			tool: toolHit.toolName,
+			count: toolHit.count,
 		});
 		this.#background("repetition_abort_failed", () =>
 			this.#abortTurnWith(
 				turn,
-				`${REPETITION_ABORT_PREFIX} ${channel} (${chars} chars)`,
+				`${REPETITION_ABORT_PREFIX} toolCall (${toolHit.toolName} x${toolHit.count})`,
 				false,
 				"repetition_abort_failed",
 			),
@@ -667,8 +687,9 @@ export class OriginMailbox {
 		if (turn && (event.type === "message_end" || event.type === "auto_retry_start")) {
 			turn.repetitionText?.reset();
 			turn.repetitionThinking?.reset();
+			turn.repetitionToolCalls?.reset();
 		}
-		if (turn && event.type === "message_update") this.#observeRepetition(turn, event.message);
+		if (turn && event.type === "message_update") this.#observeRepetition(turn, event);
 		// A `task` result is where sub-agent spend lands: re-read before the turn goes on, so the cap sees it.
 		if (event.type === "tool_execution_end" && event.toolName === "task" && turn) refreshTurnFileCost(this.#host, turn);
 		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end"))

@@ -3,7 +3,7 @@ import type { ConversationContext } from "../channel/port";
 import type { Logger } from "../log";
 import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
-import type { RunawayStreamWatch } from "../omp/repetition-guard";
+import type { RepeatedToolCallWatch, RunawayStreamWatch } from "../omp/repetition-guard";
 import { newestSessionFile } from "../omp/session-heal";
 import type { SessionLeaseCheck } from "../omp/session-lease";
 import type { Store } from "../store/db";
@@ -464,6 +464,7 @@ export interface ActiveTurn {
 	/** Stream repetition detectors (reset per assistant message) and abort latch. */
 	repetitionText?: RunawayStreamWatch;
 	repetitionThinking?: RunawayStreamWatch;
+	repetitionToolCalls?: RepeatedToolCallWatch;
 	repetitionAborting?: boolean;
 	/** What the status message shows (`onProgress`). */
 	progress: TurnProgress;

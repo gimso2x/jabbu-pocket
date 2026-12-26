@@ -150,3 +150,111 @@ export class RunawayStreamWatch {
 		this.#lastLength = 0;
 	}
 }
+
+export const TOOL_CALL_REPEAT_LIMIT = 16;
+const STABLE_TOOL_ARGS_MAX_DEPTH = 32;
+
+function stableToolArgs(value: unknown, depth = 0): string {
+	if (value === undefined) return "null";
+	if (value === null || typeof value !== "object") return JSON.stringify(value);
+	if (depth >= STABLE_TOOL_ARGS_MAX_DEPTH) return '"…"';
+	if (Array.isArray(value)) return `[${value.map((item) => stableToolArgs(item, depth + 1)).join(",")}]`;
+	const record = value as Record<string, unknown>;
+	return `{${Object.keys(record)
+		.sort()
+		.map((key) => `${JSON.stringify(key)}:${stableToolArgs(record[key], depth + 1)}`)
+		.join(",")}}`;
+}
+
+export interface RepeatedToolCallHit {
+	toolName: string;
+	count: number;
+}
+
+/**
+ * Counts consecutive identical completed `toolCall` blocks inside a single assistant reply (`message_update`).
+ * Turns off on interleaved `toolcall_delta` frames so incomplete calls are never misjudged.
+ */
+export class RepeatedToolCallWatch {
+	#armed = true;
+	#activeIndex: number | undefined;
+	#checkedToolCalls = 0;
+
+	observe(message: unknown, assistantMessageEvent?: unknown): RepeatedToolCallHit | undefined {
+		if (!this.#armed) return undefined;
+		let eventType: string | undefined;
+		let contentIndex: number | undefined;
+		if (typeof assistantMessageEvent === "object" && assistantMessageEvent !== null) {
+			const evt = assistantMessageEvent as { type?: unknown; contentIndex?: unknown };
+			if (typeof evt.type === "string") eventType = evt.type;
+			if (typeof evt.contentIndex === "number") contentIndex = evt.contentIndex;
+		}
+		if (eventType === "toolcall_start" && contentIndex !== undefined) {
+			this.#activeIndex = contentIndex;
+		} else if (eventType === "toolcall_delta" && contentIndex !== undefined) {
+			if (this.#activeIndex !== undefined && contentIndex !== this.#activeIndex) {
+				this.#armed = false;
+			}
+			return undefined;
+		} else if (eventType === "toolcall_end" && contentIndex !== undefined) {
+			this.#activeIndex = undefined;
+		}
+
+		if (typeof message !== "object" || message === null) return undefined;
+		const content = (message as { content?: unknown }).content;
+		if (!Array.isArray(content)) return undefined;
+		const endExclusive =
+			eventType === "toolcall_start" && contentIndex !== undefined
+				? Math.min(contentIndex, content.length)
+				: content.length;
+
+		let settledCount = 0;
+		for (let i = 0; i < endExclusive; i += 1) {
+			const part = content[i];
+			if (typeof part === "object" && part !== null && (part as { type?: unknown }).type === "toolCall") {
+				settledCount += 1;
+			}
+		}
+		if (settledCount <= this.#checkedToolCalls) return undefined;
+		this.#checkedToolCalls = settledCount;
+
+		let lastKey = "";
+		let run = 0;
+		for (let i = 0; i < endExclusive; i += 1) {
+			const part = content[i];
+			if (typeof part !== "object" || part === null || (part as { type?: unknown }).type !== "toolCall") {
+				lastKey = "";
+				run = 0;
+				continue;
+			}
+			const toolPart = part as { name?: unknown; arguments?: unknown };
+			if (
+				typeof toolPart.name !== "string" ||
+				toolPart.name === "" ||
+				!("arguments" in toolPart) ||
+				toolPart.arguments === undefined
+			) {
+				lastKey = "";
+				run = 0;
+				continue;
+			}
+			const key = `${toolPart.name}\0${stableToolArgs(toolPart.arguments)}`;
+			if (key === lastKey) {
+				run += 1;
+			} else {
+				lastKey = key;
+				run = 1;
+			}
+			if (run >= TOOL_CALL_REPEAT_LIMIT) {
+				return { toolName: toolPart.name, count: run };
+			}
+		}
+		return undefined;
+	}
+
+	reset(): void {
+		this.#armed = true;
+		this.#activeIndex = undefined;
+		this.#checkedToolCalls = 0;
+	}
+}
