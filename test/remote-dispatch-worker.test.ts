@@ -41,7 +41,7 @@ exit 0
 const FAKE_SYSTEMCTL = `#!/bin/sh
 case "$*" in
 	*is-active*) [ -e "$FAKE/active" ] ;;
-	*show*) if [ -e "$FAKE/active" ]; then echo active; else echo inactive; fi ;;
+	*show*) if [ -e "$FAKE/state" ]; then cat "$FAKE/state"; elif [ -e "$FAKE/active" ]; then echo active; else echo inactive; fi ;;
 	*) exit 0 ;;
 esac
 `;
@@ -63,7 +63,10 @@ for arg in "$@"; do
 done
 if [ -e "$FAKE/fail-omp" ]; then echo "omp failed" >&2; exit 3; fi
 if [ -e "$FAKE/term-runner" ]; then kill -TERM "$PPID"; fi
+if [ -e "$FAKE/kill-runner" ]; then kill -9 "$PPID"; exit 1; fi
+if [ -e "$FAKE/silent-fail" ]; then exit 1; fi
 echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
+if [ -e "$FAKE/fail-after-text" ]; then exit 1; fi
 `;
 
 let root = "";
@@ -96,6 +99,8 @@ const expand = (path: string): string =>
 	path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : resolve(home, path);
 
 const run: ProcessRunner = async (cmd, opts) => {
+	// The session tail reader: `python3 -` with its program on stdin.
+	if (cmd.at(-2) === "'python3'") return realProcessRunner(["python3", "-"], opts);
 	// Inverse of remoteShellQuote.
 	const script = (cmd.at(-1) ?? "").slice(1, -1).replaceAll("'\\''", "'");
 	if (script.includes("PROFILE") && script.includes("--version")) {
@@ -309,7 +314,7 @@ describe("reading a worker's output", () => {
 
 	test("an existing idle worker answers with its last answer, or with nothing yet", async () => {
 		seedWorker({});
-		expect(await dispatch(undefined)).toBe(recent());
+		expect(await dispatch(undefined)).toBe(`${recent()}답을 남기지 못하고 끝났습니다.`);
 		writeFileSync(join(workerDir(), "last-answer.txt"), "answer");
 		expect(await dispatch(undefined)).toBe(`${recent()}answer`);
 	});
@@ -317,5 +322,54 @@ describe("reading a worker's output", () => {
 	test("an active unit without a session directory yet is not unknown", async () => {
 		flag("active");
 		expect(await dispatch(undefined)).toBe(recent());
+	});
+
+	const session = `${JSON.stringify({
+		type: "message",
+		message: { role: "assistant", content: [{ type: "text", text: "half way" }] },
+	})}\n`;
+
+	test.each(["inactive", "failed"])(
+		"an %s unit with no answer says so ahead of the session's last text",
+		async (state) => {
+			seedWorker({ "session/a.jsonl": session });
+			writeFileSync(join(fake, "state"), state);
+			expect(await dispatch(undefined)).toBe(
+				`${recent()}답을 남기지 못하고 끝났습니다.\n마지막으로 남은 글:\nhalf way`,
+			);
+		},
+	);
+
+	test("a deactivating unit may still be writing its answer: the session's last text alone", async () => {
+		seedWorker({ "session/a.jsonl": session });
+		writeFileSync(join(fake, "state"), "deactivating");
+		expect(await dispatch(undefined)).toBe(`${recent()}half way`);
+	});
+});
+
+describe("the runner's saved answer is the last instruction's own", () => {
+	const answerFile = () => join(workerDir(), "last-answer.txt");
+	const saved = () => readFileSync(answerFile(), "utf8");
+
+	test("a runner killed during the next instruction leaves no earlier answer", async () => {
+		await dispatch("A");
+		expect(saved()).toBe("done");
+		flag("kill-runner");
+		await dispatch("C");
+		expect(ompCalls().map((call) => call.prompt)).toEqual(["A", "C"]);
+		expect(readFileSync(join(fake, "runner-rc"), "utf8").trim()).toBe("137");
+		expect(existsSync(answerFile())).toBe(false);
+	});
+
+	test("a failed exit is named on the first line, ahead of what omp wrote", async () => {
+		flag("fail-after-text");
+		await dispatch("go");
+		expect(saved()).toBe("(비정상 종료: 종료 코드 1)\ndone");
+	});
+
+	test("a failed exit with neither an answer nor an error is that line alone", async () => {
+		flag("silent-fail");
+		await dispatch("go");
+		expect(saved()).toBe("(비정상 종료: 종료 코드 1)");
 	});
 });

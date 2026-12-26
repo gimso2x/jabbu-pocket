@@ -304,13 +304,20 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 				return { ok: true, output: "", missing: true };
 			}
 			const [, waiting = "0", came = "unknown"] = /^LOST (\d+) (yes|no|unknown)$/.exec(lines[2] ?? "") ?? [];
+			const textAt = res.stdout.indexOf("TEXT\n");
+			// Stopped for good with nothing filed: the run ended before it could save an answer. Not said while
+			// `deactivating` (it may still be writing), nor of a lost instruction, which has its own line.
+			const unanswered = textAt === -1 && (state === "inactive" || state === "failed");
 			// The state above belongs with whatever output follows: the last answer may be from before the lost instruction.
 			const answered = (output: string): { ok: true; output: string } => {
-				if (lost === undefined) return { ok: true, output };
+				if (lost === undefined) {
+					if (!unanswered) return { ok: true, output };
+					const last = output === "" ? "" : `\n마지막으로 남은 글:\n${output}`;
+					return { ok: true, output: `답을 남기지 못하고 끝났습니다.${last}` };
+				}
 				workerSeen(opts.sshTarget, row.agent);
 				return { ok: true, output: `${lostInstructionLine(came, running, Number(waiting))}\n${output}` };
 			};
-			const textAt = res.stdout.indexOf("TEXT\n");
 			if (textAt !== -1 && !running) {
 				const tail = redact(res.stdout.slice(textAt + "TEXT\n".length))
 					.slice(-READ_TAIL_CHARS)
