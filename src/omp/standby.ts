@@ -33,6 +33,7 @@ export interface StandbyRecipe {
 		| "env"
 		| "baseEnv"
 		| "spawn"
+		| "onExtensionError"
 	>;
 	/** The child's dialogs reach the owner (`answerDialog` of the driver). */
 	dialogs: boolean;
@@ -494,6 +495,8 @@ export class OmpStandby {
 				...(options.spawn === undefined ? {} : { spawn: options.spawn }),
 			});
 			slot.client = client;
+			// Before `start()`: what the child's extensions report while it warms must not be lost.
+			client.observe({ onExtensionError: options.onExtensionError });
 			client.onExit(() => {
 				removeDir(); // whoever owns the process by then
 				// Ended by us or handed over, it is no longer in the slot; still starting, the catch below judges it.

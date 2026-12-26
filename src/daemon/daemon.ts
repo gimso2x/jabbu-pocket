@@ -64,7 +64,7 @@ import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { ingestOwnerText } from "./daemon-owner-ingest";
-import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
+import { escalateTurnFailures, notifyProviderLimit, notifyStall, postOwnerText } from "./daemon-owner-post";
 import { PresetReload } from "./daemon-preset-reload";
 import { sweepPromises } from "./daemon-promises";
 import { DaemonQuotaGate } from "./daemon-quota";
@@ -693,6 +693,7 @@ export class Daemon {
 			discord: this.#adapters.has("discord") ? "on" : "off",
 		});
 		this.#options.standby?.prepare();
+		this.#options.ompNotices?.ready((text) => postOwnerText(this.#ctx, "omp", text));
 		if (bootConfigText === undefined) log.warn("last_good_config_skipped", { reason: "config_unreadable" });
 		else if (readConfigText(config.homeDir) === bootConfigText)
 			recordLastGoodConfig(config.homeDir, (error) => log.warn("last_good_config_failed", { error }), bootConfigText);
@@ -1097,6 +1098,7 @@ export class Daemon {
 		this.#bootBackup?.terminate();
 		clearInterval(this.#timer);
 		const standbyClosed = step(() => this.#options.standby?.close()); // from now on none is started; awaited below
+		const ompNoticesClosed = step(() => this.#options.ompNotices?.close()); // stops a running omp check
 		try {
 			await settleAll([() => this.#ipc?.stop(), () => this.#hostMcp?.stop()]);
 			runSync(() => this.#lanesValue?.stop());
@@ -1117,6 +1119,7 @@ export class Daemon {
 			await step(() => this.#quota.idle());
 		} finally {
 			await standbyClosed;
+			await ompNoticesClosed;
 			try {
 				await this.#router?.close();
 			} catch (error) {

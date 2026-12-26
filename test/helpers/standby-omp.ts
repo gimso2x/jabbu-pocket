@@ -52,11 +52,24 @@ export class StandbyOmp {
 		writeFileSync(join(this.#dir, "fault"), `${pid}:${frame}`);
 	}
 
+	/** The next `--version` run fails; the ones after it answer again. */
+	failVersionOnce(): void {
+		writeFileSync(join(this.#dir, "version-fails"), "");
+	}
+
 	/** While on, a started process does not say `ready`. */
 	holdReady(on: boolean): void {
 		const file = join(this.#dir, "hold-ready");
 		if (on) writeFileSync(file, "");
 		else rmSync(file, { force: true });
+	}
+
+	/**
+	 * From now on these frames are written by every child `when` it gets there: a child of the standby folder right after
+	 * `ready`, any child on a prompt containing `[ext]`.
+	 */
+	emit(when: "standby" | "prompt", frames: readonly Record<string, unknown>[]): void {
+		writeFileSync(join(this.#dir, `emit-${when}.json`), JSON.stringify(frames));
 	}
 
 	killAll(): void {
@@ -69,6 +82,10 @@ async function fakeOmp(dir: string): Promise<void> {
 	// This body runs as a file of its own: a static import of this module would not be in it.
 	const fs = await import("node:fs");
 	if (process.argv.includes("--version")) {
+		if (fs.existsSync(`${dir}/version-fails`)) {
+			fs.rmSync(`${dir}/version-fails`);
+			process.exit(1);
+		}
 		console.log("omp/19.9.9");
 		return;
 	}
@@ -103,9 +120,14 @@ async function fakeOmp(dir: string): Promise<void> {
 			thinkingLevel: "medium",
 		},
 	};
+	const emit = (when: "standby" | "prompt") => {
+		const file = `${dir}/emit-${when}.json`;
+		if (!fs.existsSync(file)) return;
+		for (const frame of JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>[]) say(frame);
+	};
 	note({ type: "spawn", argv: process.argv.slice(2) });
 	if (failsAt("start")) process.exit(9);
-	if (!fs.existsSync(`${dir}/hold-ready`))
+	if (!fs.existsSync(`${dir}/hold-ready`)) {
 		say({
 			type: "ready",
 			protocolVersion: 1,
@@ -113,6 +135,8 @@ async function fakeOmp(dir: string): Promise<void> {
 			maxFrameBytes: 1048576,
 			maxReassembledFrameBytes: 67108864,
 		});
+		if (process.argv.some((arg) => arg.includes("/standby/"))) emit("standby");
+	}
 	let turn = "";
 	for await (const line of console) {
 		const frame = JSON.parse(line) as Record<string, unknown> & { type: string; id: string };
@@ -126,6 +150,7 @@ async function fakeOmp(dir: string): Promise<void> {
 		if (frame.type !== "prompt") continue;
 		turn = frame.id;
 		const message = String(frame.message);
+		if (message.includes("[ext]")) emit("prompt");
 		if (message.includes("[tool]"))
 			say({ type: "host_tool_call", id: "call-1", toolCallId: "tc-1", toolName: "probe", arguments: {} });
 		else if (message.includes("[ask]"))
