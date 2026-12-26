@@ -18,8 +18,9 @@
 <style>
 /* 색 값 참고: affectUI (https://github.com/flohoeller/affectui), MIT, Copyright (c) 2026 Florian Höller (adfects). */
 :root{color-scheme:dark;
---canvas:#111113;--strong:#fff;--ink:rgba(255,255,255,.9);--text:rgba(255,255,255,.62);
---line:rgba(255,255,255,.1);--fill:rgba(255,255,255,.46);--solid:rgba(255,255,255,.9);
+--canvas:#111113;--card:#18181b;--card2:#1e1e22;--strong:#fff;--ink:rgba(255,255,255,.9);--text:rgba(255,255,255,.62);
+--line:rgba(255,255,255,.1);--line2:rgba(255,255,255,.2);--fill:rgba(255,255,255,.46);--solid:rgba(255,255,255,.9);
+--go:#7fd99a;--go-bg:#1a241f;--sub:#b7a2f2;--sub-bg:#211f2b;
 --amber:#e6c24d;--red:#ff6b5f;--red-ink:#ff8a7a;--ok:#5fc88a;--focus:rgba(77,141,255,.8);
 --pad:24px;
 --left:max(var(--pad),env(safe-area-inset-left));--right:max(var(--pad),env(safe-area-inset-right));
@@ -29,101 +30,175 @@ html{-webkit-text-size-adjust:100%}
 body{font:400 13px/20px var(--font);color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:anywhere}
 a{color:inherit;text-decoration:none}
 b{font-weight:500;color:var(--strong)}
+small{font-size:12px;line-height:18px;color:var(--text)}
+h2{font-size:14px;line-height:22px;font-weight:500;color:var(--strong)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
 .topbar{position:sticky;top:0;z-index:10;padding-top:env(safe-area-inset-top);border-bottom:1px solid var(--line);background:var(--canvas)}
-.topbar>div{display:flex;align-items:center;gap:12px;max-width:1120px;height:56px;margin:0 auto;padding:0 var(--right) 0 var(--left)}
+.topbar>div{display:flex;align-items:center;gap:12px;max-width:1392px;height:56px;margin:0 auto;padding:0 var(--right) 0 var(--left)}
 .crumbs{display:flex;gap:8px;font-size:14px;font-weight:400;color:var(--text);white-space:nowrap}
 .crumbs [aria-current]{color:var(--strong);font-weight:500}
 .rail-live{display:inline-flex;align-items:center;gap:8px;margin-left:auto;font-size:12px;color:var(--text)}
-.sys-dot{flex:none;width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.2)}
+.sys-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--line2)}
 .sys-dot.is-success{background:var(--ok)}
 .sys-dot.is-warning{background:var(--amber)}
 .sys-dot.is-danger{background:var(--red)}
 
-main{display:flex;flex-direction:column;gap:40px;max-width:1120px;margin:0 auto;padding:28px var(--right) calc(64px + env(safe-area-inset-bottom)) var(--left)}
-.dash-home{display:grid;gap:40px 48px}
-.dash-main,.dash-rail,.wide{display:flex;flex-direction:column;gap:40px;min-width:0}
-.pulse-kpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px 48px}
-.pulse-stat{display:flex;flex-direction:column;gap:2px;min-width:0}
-.pulse-stat span,.pulse-stat small{font-size:12px;color:var(--text)}
-.pulse-stat b{font-size:32px;font-weight:500;letter-spacing:-.8px;line-height:40px}
-.pulse-stat small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+main{display:flex;flex-direction:column;gap:24px;max-width:1392px;margin:0 auto;padding:20px var(--right) calc(48px + env(safe-area-inset-bottom)) var(--left)}
+main>:empty{display:none}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 14px;border:1px solid var(--line);border-radius:18px;color:var(--text)}
 
-.col-head{display:flex;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line);font-size:13px;font-weight:500;color:var(--strong)}
+.col-head{display:flex;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line);font-size:13px}
+.head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:12px}
 .count-chip{color:var(--text);font-weight:400}
 .res-sub,.where,.card-time,.go{font-size:12px;color:var(--text)}
 .where,.card-time,.go{flex:none;white-space:nowrap}
-.col-head .res-sub{margin-left:auto;font-weight:400}
 .note{color:var(--text)}
-.sec>.note{padding-top:12px}
 .one{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-.row{display:flex;align-items:center;gap:16px;min-width:0;min-height:44px;padding:11px 0;border-bottom:1px solid var(--line)}
+.row{display:flex;align-items:center;gap:12px;min-width:0;min-height:44px;padding:11px 0;border-bottom:1px solid var(--line)}
 .row-main{flex:1;min-width:0}
 .row-title{display:block}
-.need .row-title,.work .row-title{font-weight:500;color:var(--strong)}
+.need .row-title{font-weight:500;color:var(--strong)}
 a.row:hover .row-title,a.row:hover .go{color:var(--strong);text-decoration:underline;text-decoration-color:var(--fill);text-underline-offset:4px}
 .detail{font-size:12px;color:var(--text)}
 .detail.is-warning{color:var(--amber)}
 .detail.is-danger{color:var(--red-ink)}
-.work .row{display:grid;grid-template-columns:12px minmax(0,1fr) 220px 72px}
-.work .card-time{grid-column:4;text-align:right}
-.spin{width:12px;height:12px;border-radius:50%;border:1.5px solid rgba(255,255,255,.2);border-top-color:var(--solid)}
-.ctx{display:flex;align-items:center;gap:10px}
-.ctx-ratio{flex:none;min-width:112px;margin-left:auto;text-align:right;font-size:12px;color:var(--text)}
+
+.jobs{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.job{display:flex;flex-direction:column;gap:10px;min-width:0;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--card);font:inherit;color:inherit;text-align:left}
+button.job{cursor:pointer}
+button.job:hover,a.job:hover{border-color:var(--line2)}
+.job[aria-pressed="true"]{border-color:var(--solid)}
+.job .t{display:block;font-weight:500;color:var(--strong)}
+.job .now{display:block}
+.meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--line);font-size:12px;line-height:18px;color:var(--text)}
+.more{padding-top:8px}
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;font-size:11px;line-height:16px;color:var(--text);text-align:center}
+.steps i{display:block;height:4px;margin-bottom:5px;border-radius:2px;background:var(--line)}
+.steps .c{color:var(--go);font-weight:500}
+
+.focus{display:grid;grid-template-columns:minmax(0,1fr);border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.fl,.fr{min-width:0;padding:20px}
+.fr{display:flex;flex-direction:column;gap:22px;border-top:1px solid var(--line)}
+.fh{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px}
+.fh>div{min-width:0;flex:1 1 240px}
+.fh h2{font-size:18px;line-height:26px}
+.fh small{display:block}
+.btn{display:flex;align-items:center;min-height:36px;padding:4px 14px;border:1px solid var(--line2);border-radius:9px}
+.fl>.steps{max-width:420px;margin-top:16px}
+.eta{margin-top:16px}
+.eta p{display:flex;flex-wrap:wrap;gap:4px 12px}
+.bar{position:relative;height:6px;margin:0 0 7px;overflow:hidden;border-radius:3px;background:var(--line)}
+.bar i{position:absolute;top:0;bottom:0;left:0;border-radius:3px}
+.bar .usual{background:var(--line2)}
+.bar .me{height:2px;top:2px;bottom:auto;background:var(--solid)}
+.graph{margin-top:22px}
+.node{position:relative;min-width:0;padding:10px 12px;border:1px solid var(--line2);border-radius:10px;background:var(--card2)}
+.node b,.node small{display:block}
+.node.cur{border-color:var(--go);background:var(--go-bg)}
+.node.wait{border-style:dashed;background:none}
+.tag{display:block;font-size:11px;line-height:16px;color:var(--text)}
+.subs{position:relative;display:flex;flex-direction:column;gap:8px;min-width:0}
+.node.sub.running{border-color:var(--sub);background:var(--sub-bg)}
+ol{list-style:none;display:flex;flex-direction:column;gap:7px;margin-top:11px}
+ol li{display:flex;gap:10px;min-width:0;color:var(--text)}
+ol li::before{content:"";flex:none;width:9px;height:9px;margin-top:5px;border:1.5px solid var(--fill);border-radius:50%}
+ol li.d::before{background:var(--fill)}
+ol li.c{color:var(--strong);font-weight:500}
+ol li.c::before{background:var(--go);border-color:var(--go)}
+ol li.n{color:var(--ink)}
+.quote{margin-top:8px;padding:12px 14px;border-radius:10px;background:var(--card2)}
+
+.low{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+.box{min-width:0;padding:16px 18px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.box>h2{margin-bottom:6px}
+.fold{border-top:1px solid var(--line)}
+.fold summary{display:flex;justify-content:space-between;gap:12px;min-height:44px;padding:12px 0;cursor:pointer}
+.fold summary::after{content:"펼쳐 보기";flex:none;margin-left:auto;font-size:12px;color:var(--text)}
+.fold[open] summary::after{content:"접기"}
+.fold-body{display:flex;flex-direction:column;gap:12px;min-width:0;padding-bottom:12px}
 
 .meter{display:block;width:100%;height:3px;background:var(--line)}
 .meter i{display:block;height:100%;background:var(--fill)}
-.ctx .meter{flex:1}
-
-.plain{padding-top:8px}
-.rail-peer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0}
-.rail-peer b{font-weight:400;color:var(--ink)}
-.rail-peer-name{display:inline-flex;align-items:center;gap:8px}
+.rail-peer{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding:5px 0}
+.rail-peer b{font-weight:400;color:var(--ink);min-width:0}
+.rail-peer-name{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .rail-peer-meta{font-size:12px;color:var(--text)}
-.bars{position:relative;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;gap:8px;height:96px;margin-top:8px}
+.bars{position:relative;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;gap:8px;height:96px}
 .bars i{display:block;min-height:2px;background:rgba(255,255,255,.16)}
 .bars i.today{background:var(--solid)}
 .bars em{position:absolute;left:0;right:0;border-top:1px dashed rgba(255,255,255,.3)}
-.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:8px;font-size:11px;line-height:16px;color:var(--text);text-align:center}
+.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;font-size:11px;line-height:16px;color:var(--text);text-align:center}
 .days b{display:block;color:var(--ink);font-weight:400}
 
-.cols{display:grid;gap:28px 48px;padding-top:14px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
 .cols>*{display:flex;flex-direction:column;gap:12px;min-width:0}
 .cell-head{display:flex;justify-content:space-between;gap:8px}
 .gauge{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:baseline;gap:4px 8px;font-size:12px;color:var(--text)}
 .gauge b{grid-column:3;min-width:38px;text-align:right;font-size:13px}
 .gauge .meter{grid-column:1 / -1}
-.need .col-head>*{color:var(--amber)}
+.need .col-head,.need .col-head>*{color:var(--amber)}
 .is-warn>.meter i{background:var(--amber)}
 .is-danger>.meter i{background:var(--red)}
-.is-warn>:is(b,.ctx-ratio){color:var(--amber)}
-.is-danger>:is(b,.ctx-ratio){color:var(--red-ink)}
+.is-warn>b{color:var(--amber)}
+.is-danger>b{color:var(--red-ink)}
+/* 요소를 품은 상태 규칙은 바탕 규칙보다 뒤에 둔다. */
+.chip.is-warn,.chip.is-warn b{color:var(--amber);border-color:var(--amber)}
+.steps .d i{background:var(--fill)}
+.steps .c i{background:var(--go)}
+.node.cur .tag{color:var(--go)}
+.node.wait b{color:var(--text)}
+.sub.running small{color:var(--sub)}
+.sub:not(.running) b{color:var(--text)}
 
+@media (min-width:640px){
+.jobs{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+/* 1000px 이상은 가로 그림, 아래는 세로 목록. 선은 CSS로만 긋는다. */
 @media (min-width:1000px){
-.dash-home{grid-template-columns:minmax(0,1fr) 304px;align-items:start}
-.cols{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+.jobs{grid-template-columns:repeat(4,minmax(0,1fr))}
+.low{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,1fr)}
+.graph{--gap:28px;display:flex;align-items:center;gap:var(--gap)}
+.graph>*{flex:1 1 0}
+.graph>.subs{flex-grow:1.4}
+.graph>.main-node{flex-grow:1.3}
+.graph>*+.node::before{content:"";position:absolute;top:50%;right:100%;width:var(--gap);border-top:1px solid var(--line2)}
+.graph>*+.node.wait::before{border-top-style:dashed}
+.subs::before{content:"";position:absolute;top:50%;right:calc(100% + var(--gap) / 2);width:calc(var(--gap) / 2);border-top:1px solid var(--line2)}
+.sub::before{content:"";position:absolute;top:50%;right:calc(100% + 1px);width:calc(var(--gap) / 2);border-top:1px solid var(--line2)}
+.sub::after{content:"";position:absolute;top:-9px;bottom:-1px;left:calc(var(--gap) / -2 - 1px);border-left:1px solid var(--line2)}
+.sub:first-child::after{top:50%}
+.sub:last-child::after{bottom:50%}
+.sub.running::before{border-color:var(--sub)}
+}
+@media (min-width:1200px){
+.focus.has-side{grid-template-columns:minmax(0,1fr) 340px}
+.has-side>.fr{border-top:0;border-left:1px solid var(--line)}
+}
+@media (max-width:999px){
+.graph{position:relative;display:flex;flex-direction:column;gap:8px;padding-left:22px}
+.graph::before{content:"";position:absolute;left:5px;top:16px;bottom:16px;border-left:2px solid var(--line2)}
+.graph>.node.wait{display:none}
+.graph>.node::before{content:"";position:absolute;left:-23px;top:14px;width:12px;height:12px;border:2px solid var(--line2);border-radius:50%;background:var(--card)}
+.graph>.node.cur::before{background:var(--go);border-color:var(--go)}
+.subs{padding-left:18px}
+.sub::before{content:"";position:absolute;right:calc(100% + 1px);top:50%;width:17px;border-top:2px solid var(--line2)}
+.sub::after{content:"";position:absolute;left:-19px;top:-9px;bottom:-1px;border-left:2px solid var(--line2)}
+.sub:last-child::after{bottom:50%}
 }
 @media (max-width:639px){
 :root{--pad:16px}
-main,.dash-home,.dash-main,.dash-rail,.wide{gap:32px}
-main{padding-top:20px}
-.pulse-kpi,.cols.srv{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}
-.pulse-stat b{font-size:26px;line-height:34px}
-.work .row{grid-template-columns:12px minmax(0,1fr) auto;gap:8px 12px}
-.work .card-time{grid-area:1 / 3}
-.ctx{grid-area:2 / 2 / auto / -1}
-.cols.srv .cell-head{flex-direction:column;gap:0}
+main{gap:20px;padding-top:14px}
+.fl,.fr{padding:16px}
 }
 
 /* 움직임은 여기에만 둔다. */
 @media (prefers-reduced-motion:no-preference){
-.spin{animation:spin .9s linear infinite}
 main.ready{animation:enter .24s ease-out}
-.row-title,.go{transition:color .14s ease}
-a.row:active{opacity:.6}
-@keyframes spin{to{transform:rotate(360deg)}}
+.row-title,.go,.job{transition:color .14s ease,border-color .14s ease}
+a.row:active,.job:active{opacity:.6}
 @keyframes enter{from{opacity:0;transform:translateY(4px)}}
 }
 </style>
@@ -134,9 +209,12 @@ a.row:active{opacity:.6}
 <span class="rail-live"><i class="sys-dot" id="dot" aria-hidden="true"></i><span id="when">불러오는 중</span></span>
 </div></header>
 <main id="main">
-<div class="pulse-kpi" id="kpi"></div>
-<div class="dash-home"><div class="dash-main" id="left"></div><aside class="dash-rail" id="right"></aside></div>
-<div class="wide" id="wide"></div>
+<div class="chips" id="kpi"></div>
+<div id="need"></div>
+<div id="focus"></div>
+<div id="jobs"></div>
+<div class="low" id="low"></div>
+<div id="unread"></div>
 </main>
 <script>
 // 글자는 모두 text node로만 넣는다(innerHTML 없음).
@@ -156,6 +234,8 @@ const dur = (ms) => {
 	if (m < 1440) return `${Math.floor(m / 60)}시간 ${m % 60}분`;
 	return `${Math.floor(m / 1440)}일 ${Math.floor((m % 1440) / 60)}시간`;
 };
+/** 걸린 시간: 1분이 안 된 것을 `방금`(끝난 때)으로 읽히게 하지 않는다. */
+const took = (ms) => (ms < 6e4 ? "1분 미만" : dur(ms));
 const hm = (iso) => (iso ? iso.slice(11, 16) : "");
 /** 오늘이 아닌 시각은 날짜를 붙인다. */
 const at = (iso, today) => (iso.slice(0, 10) === today ? hm(iso) : `${iso.slice(5, 10)} ${hm(iso)}`);
@@ -167,15 +247,20 @@ const resetIn = (resetsAt) => {
 	if (m < 60) return `${m}m`;
 	return m < 1440 ? `${Math.floor(m / 60)}h${m % 60}m` : `${Math.floor(m / 1440)}d${Math.floor((m % 1440) / 60)}h`;
 };
-const tokens = (n) =>
-	n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
 const note = (text) => h("p", "note", text);
 /** 제목 줄 옆: 숫자는 건수, 글은 오른쪽 끝 설명. */
 const sec = (title, aside, body, cls = "") => {
 	const extra = aside == null ? null : h("span", typeof aside === "number" ? "count-chip" : "res-sub", String(aside));
 	return h("section", `sec ${cls}`, h("h2", "col-head", h("span", "", title), extra), body);
 };
-const block = (title, aside, ...body) => sec(title, aside, h("div", "plain", ...body));
+/** 맨 아래 접힌 칸. 펼친 것은 기억해 다시 그려도 그대로다. */
+const opened = new Set();
+const fold = (key, label, ...body) => {
+	const d = h("details", "fold", h("summary", "", label), h("div", "fold-body", ...body));
+	d.open = opened.has(key);
+	d.addEventListener("toggle", () => (d.open ? opened.add(key) : opened.delete(key)));
+	return d;
+};
 const meter = (pct, label) => {
 	const fill = h("i");
 	fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
@@ -207,21 +292,6 @@ function place(originKey, channelNames) {
 	if (channel) return channelNames?.[channel[1]] ?? "";
 	return raw.startsWith("monitor/") ? "모니터" : "";
 }
-function contextGauge(context) {
-	if (!context) return null;
-	const used = tokens(context.tokens);
-	if (context.tokensOnly) return h("div", "ctx", h("span", "ctx-ratio", used));
-	const pct = Math.max(0, Math.min(100, Math.round(context.percent)));
-	const ratio = context.percent > 0 ? `${used} / ${tokens(Math.round(context.tokens / (context.percent / 100)))}` : used;
-	const label = h("span", "ctx-ratio", `${ratio} (${pct}%)`);
-	return h("div", `ctx ${high(pct, 80, 90)}`, meter(pct, `컨텍스트 ${pct}%`), label);
-}
-function workRow({ title, href, detail, time, context }) {
-	return linked(href, "div", "row", h("i", "spin"),
-		h("div", "row-main", h("p", "row-title one", title), detail ? h("p", "detail one", detail) : null),
-		contextGauge(context),
-		h("span", "card-time", time));
-}
 function resetCreditsLabel(rc) {
 	if (!rc || !(rc.availableCount > 0)) return "";
 	const count = rc.redeemableCount === rc.availableCount
@@ -250,7 +320,7 @@ function quotaCol(source) {
 	}));
 }
 function botBlock(bots) {
-	if (!bots.ok) return block("봇", null, note("읽지 못함"));
+	if (!bots.ok) return fold("bots", "봇", note("읽지 못함"));
 	const rows = bots.items.map((p) => {
 		const bad = !p.running || p.discord === "down" || p.error !== undefined;
 		const warn = p.openAlerts > 0 || p.pendingApprovals > 0 || p.turns24h?.failed > 0 || p.draining === true;
@@ -264,7 +334,7 @@ function botBlock(bots) {
 		const name = h("span", "rail-peer-name", dot, h("b", "one", p.name));
 		return h("div", "rail-peer", name, h("span", "rail-peer-meta", info));
 	});
-	return block(`봇 ${rows.length}`, null, ...rows);
+	return fold("bots", `봇 ${rows.length}`, ...rows);
 }
 function serverCol(n) {
 	const name = n.label || n.host;
@@ -279,7 +349,7 @@ function serverCol(n) {
 		res("메모리", n.hm.memUsedPct, high(n.hm.memUsedPct, 75, 90)));
 }
 function costBlock(cost) {
-	if (!cost.ok) return block("7일 비용", null, note("읽지 못함"));
+	if (!cost.ok) return fold("cost", "7일 비용", note("읽지 못함"));
 	const total = cost.days.reduce((sum, d) => sum + d.cost, 0);
 	const peak = Math.max(0.01, ...cost.days.map((d) => d.cost));
 	const avg = total / (cost.days.length || 1);
@@ -296,10 +366,161 @@ function costBlock(cost) {
 	}
 	const days = h("div", "days",
 		...cost.days.map((d) => h("span", "", h("b", "", `$${Math.round(d.cost)}`), d.day.slice(3))));
-	return block("7일 비용", `하루 평균 ${usd(avg)} · 합계 ${usd(total)}`, bars, days);
+	const today = cost.days.at(-1);
+	const label = today ? `7일 비용 · 오늘 ${usd(today.cost)}` : "7일 비용";
+	return fold("cost", label, h("small", "", `하루 평균 ${usd(avg)} · 합계 ${usd(total)}`), bars, days);
 }
 
+const STAGES = ["맡김", "작업", "검사", "반영"];
+const STAGE_AT = { work: 1, check: 2, land: 3 };
+const PAUSED = "멈춰 둠";
+/** 할 일 글의 `AC-3: ` 같은 앞머리는 겹친 것까지 모두 뗀다. */
+const plain = (text) => text.replace(/^(?:[A-Z]+-[A-Z]*\d+:\s*)+/, "");
+const todoAt = (f, status) => f.todo?.items.find((i) => i.status === status);
+function nowLine(f) {
+	const doing = todoAt(f, "in_progress");
+	if (doing) return plain(doing.text);
+	const pending = todoAt(f, "pending");
+	if (pending) return `다음: ${plain(pending.text)}`;
+	if (!f.todo) return "할 일 목록 없음";
+	return todoAt(f, "blocked") ? "남은 할 일 막힘" : "할 일 모두 끝남";
+}
+/** 카드 한 줄: 검사·반영·멈춤은 기다리는 것, 나머지는 지금 하는 일. */
+const cardLine = (f) =>
+	f.stage === "land" || f.note === PAUSED ? f.note : f.stage === "check" ? "검사 중" : nowLine(f);
+const elapsedMs = (f, generatedAt) => Math.max(0, Date.parse(f.pausedAt || generatedAt) - Date.parse(f.startedAt));
+/** 진행 중인 시간은 `13분째`, 1분이 안 되면 `방금`. */
+const going = (ms) => (ms < 6e4 ? dur(ms) : `${dur(ms)}째`);
+const range = (a, b) =>
+	a >= 6e4 && b < 36e5 ? `${Math.floor(a / 6e4)}~${dur(b)}` : `${took(a)}~${took(b)}`;
+function steps(stage) {
+	const current = STAGE_AT[stage];
+	return h("span", "steps", ...STAGES.map((name, i) => {
+		const step = h("span", i < current ? "d" : i === current ? "c" : "", h("i"), name);
+		if (i === current) step.setAttribute("aria-current", "step");
+		return step;
+	}));
+}
+/** 처음 펼치는 일: 하위가 도는 레인 → 작업 중 레인 → 검사·반영 중 레인 → 대화. */
+function firstFlow(flows) {
+	const lanes = flows.filter((f) => f.stage);
+	return lanes.find((f) => f.subsRunning > 0)
+		?? lanes.find((f) => f.stage === "work" && f.note !== PAUSED)
+		?? lanes.find((f) => f.stage !== "work" && f.note !== PAUSED)
+		?? flows.find((f) => !f.stage)
+		?? flows[0];
+}
+function flowCard(f, title, selected, generatedAt, pick) {
+	const counts = [
+		f.todo ? `할 일 ${f.todo.done}/${f.todo.total}` : "",
+		f.subsRunning > 0 ? `하위 ${f.subsRunning}개 도는 중` : f.subsTotal > 0 ? `하위 ${f.subsTotal}개 끝남` : "",
+	].filter(Boolean).join(" · ");
+	const card = h("button", "job",
+		h("span", "t", title),
+		f.stage ? steps(f.stage) : null,
+		h("span", "now", cardLine(f)),
+		h("span", "meta", h("span", "", counts), h("span", "", going(elapsedMs(f, generatedAt)))));
+	card.type = "button";
+	card.setAttribute("aria-pressed", String(selected));
+	card.addEventListener("click", pick);
+	return card;
+}
+const otherCard = ({ title, href, where, time }) =>
+	linked(href, "div", "job",
+		h("span", "t", title),
+		h("span", "meta", h("span", "", where), h("span", "", time)));
+function timeLine(f, generatedAt) {
+	const ms = elapsedMs(f, generatedAt);
+	const u = f.usual;
+	const since = h("small", "", h("b", "", going(ms)));
+	if (!u) return h("div", "eta", h("p", "", since));
+	const scale = Math.max(u.p80Ms * 1.3, ms, 1);
+	const usual = h("i", "usual");
+	usual.style.left = `${(u.p20Ms / scale) * 100}%`;
+	usual.style.width = `${((u.p80Ms - u.p20Ms) / scale) * 100}%`;
+	const me = h("i", "me");
+	me.style.width = `${(ms / scale) * 100}%`;
+	const bar = h("div", "bar", usual, me);
+	bar.setAttribute("role", "img");
+	bar.setAttribute("aria-label", `지금 ${dur(ms)}, 보통 ${range(u.p20Ms, u.p80Ms)}`);
+	return h("div", "eta", bar, h("p", "", since,
+		h("small", "", `비슷한 일은 첫 완료 보고까지 보통 ${range(u.p20Ms, u.p80Ms)} (지난 ${u.count}건)`),
+		ms > u.p80Ms && !f.pausedAt && f.note !== PAUSED ? h("small", "detail is-warning", "평소보다 길어짐") : null));
+}
+const node = (cls, tag, title, sub) =>
+	h("div", `node ${cls}`, h("span", "tag", tag), h("b", "", title), sub ? h("small", "", sub) : null);
+const SUB_STATE = { running: "진행 중", done: "끝남", aborted: "중단됨" };
+function subColumn(f) {
+	if (f.subs.length === 0) return null;
+	const running = f.subs.filter((x) => x.state === "running").length;
+	const moreRunning = f.subsRunning - running;
+	const moreDone = f.subsTotal - f.subsRunning - (f.subs.length - running);
+	const more = [
+		moreRunning > 0 ? `도는 것 ${moreRunning}개` : "",
+		moreDone > 0 ? `끝난 것 ${moreDone}개` : "",
+	].filter(Boolean).join(", ");
+	return h("div", "subs",
+		...f.subs.map((x) =>
+			h("div", `node sub ${x.state}`, h("b", "", x.name),
+				h("small", "", `${SUB_STATE[x.state]} · ${x.state === "running" ? going(x.ms) : took(x.ms)}`))),
+		more ? h("small", "", `${more} 더`) : null);
+}
+function graph(f, title, today) {
+	const current = STAGE_AT[f.stage] ?? 1;
+	const state = f.note === PAUSED ? PAUSED : f.live ? "진행 중" : "대기";
+	const doing = todoAt(f, "in_progress");
+	const nth = doing
+		? `${f.todo.total}개 중 ${f.todo.items.indexOf(doing) + 1}번째`
+		: f.todo ? `할 일 ${f.todo.done}/${f.todo.total}` : "";
+	const stageNode = (index, waiting) => {
+		const name = STAGES[index];
+		if (index === current) return node("cur", "지금 단계", name, f.note);
+		return index < current ? node("", "끝남", name) : node("wait", waiting, name);
+	};
+	return h("div", "graph",
+		node("", "맡긴 일", title, at(f.startedAt, today)),
+		node(`main-node ${current === 1 ? "cur" : ""}`, `본 작업 · ${current === 1 ? state : "끝남"}`, nowLine(f), nth),
+		subColumn(f),
+		f.stage ? stageNode(2, "다음") : null,
+		f.stage ? stageNode(3, "그다음") : null);
+}
+function todoList(todo) {
+	const next = todo.items.find((i) => i.status === "pending");
+	const cls = (i) => (i.status === "completed" ? "d" : i.status === "in_progress" ? "c" : i === next ? "n" : "");
+	return h("div", "",
+		h("div", "head", h("h2", "", "할 일"), h("small", "", `${todo.done} / ${todo.total}`)),
+		h("ol", "", ...todo.items.map((i) => {
+			const item = h("li", cls(i), h("span", "", `${plain(i.text)}${i.status === "blocked" ? " (막힘)" : ""}`));
+			if (i.status === "in_progress") item.setAttribute("aria-current", "step");
+			return item;
+		})));
+}
+function focusPanel(f, { title, href, where, generatedAt }) {
+	const today = generatedAt.slice(0, 10);
+	const about = [where, `${at(f.startedAt, today)} 시작`, f.note].filter(Boolean).join(" · ");
+	const report = f.report
+		? h("div", "",
+			h("div", "head", h("h2", "", f.report.asksOwner ? "오너에게 물은 것" : "중간 보고"),
+				h("small", "", at(f.report.at, today))),
+			h("p", "quote", f.report.text))
+		: null;
+	const side = f.todo || report ? h("aside", "fr", f.todo ? todoList(f.todo) : null, report) : null;
+	return h("section", side ? "focus has-side" : "focus",
+		h("div", "fl",
+			h("div", "fh", h("div", "", h("h2", "", title), h("small", "", about)),
+				href ? linked(href, "span", "btn", "디스코드에서 열기") : null),
+			f.stage ? steps(f.stage) : null,
+			timeLine(f, generatedAt),
+			graph(f, title, today)),
+		side);
+}
+
+/** 고른 일의 `originKey`와 마지막 스냅샷: 카드를 누르면 그것으로 다시 그린다. */
+let picked = null;
+let last = null;
+
 function draw(s) {
+	last = s;
 	const today = s.generatedAt.slice(0, 10);
 	// `<채널>:<스레드>`는 그 스레드로, 채널 본문 `<채널>:-`는 그 채널로 간다(DM 본문은 서버가 없어 `@me`).
 	const link = (ref, originKey) => {
@@ -330,27 +551,41 @@ function draw(s) {
 			.map((m) => [m.name, "예약 실패", null, "is-danger"]),
 		...items(s.jobs).filter((j) => j.health !== "ok").map((j) => [j.title, "작업 확인", null, "is-warning"]),
 	];
-	const unread = Object.keys(SECTIONS).filter((key) => !s[key]?.ok).map((key) => SECTIONS[key]);
-	const work = [
-		...column("working").map((t) => {
-			const where = place(t.originKey, s.channelNames);
-			const thinking = t.model?.thinking ? ` · ${t.model.thinking}` : "";
-			const model = t.model ? t.model.model.slice(t.model.model.lastIndexOf("/") + 1) + thinking : "";
-			return {
-				title: t.title,
-				href: link(t.threadRef, t.originKey),
-				detail: [where, model].filter(Boolean).join(" · "),
-				time: dur(t.latest.ageMs || 0),
-				context: t.context,
-			};
-		}),
-		...items(s.jobs).filter((j) => j.state === "running" && j.health === "ok").map((j) => ({
-			title: j.title,
-			detail: "백그라운드",
-			time: j.percent == null ? "도는 중" : `${j.percent}%`,
-		})),
+	const unread = [
+		...Object.keys(SECTIONS).filter((key) => !s[key]?.ok).map((key) => SECTIONS[key]),
+		// 흐름은 선택 항목이라 없는 것은 읽기 실패가 아니다.
+		...(s.flows && !s.flows.ok ? ["작업 흐름"] : []),
 	];
-	const finished = column("done").sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+	const flows = items(s.flows);
+	const flowsTotal = s.flows?.ok ? s.flows.flowsTotal : 0;
+	// 상한에 잘린 일도 `flowsTotal`에 들어 있으니 다시 세지 않는다.
+	const cut = s.flows?.ok ? s.flows.cut : [];
+	const flowKeys = new Set(flows.map((f) => f.originKey));
+	const counted = new Set([...flowKeys, ...cut.map((f) => f.originKey)]);
+	const lanes = items(s.lanes);
+	const titleOf = (key) =>
+		lanes.find((l) => l.originKey === key)?.title ?? threads.find((t) => t.originKey === key)?.title ?? "대화";
+	const working = column("working").filter((t) => !counted.has(t.originKey));
+	const refs = new Set([...flows, ...cut, ...working].map((x) => x.threadRef).filter(Boolean));
+	const background = items(s.jobs)
+		.filter((j) => j.state === "running" && j.health === "ok" && !(j.thread && refs.has(j.thread)));
+	const loose = [
+		...working.map((t) => ({
+			originKey: t.originKey,
+			title: t.title,
+			href: link(t.threadRef, t.originKey),
+			where: place(t.originKey, s.channelNames),
+			time: dur(t.latest.ageMs || 0),
+		})),
+		...background.map((j) =>
+			({ title: j.title, where: "백그라운드", time: j.percent == null ? "도는 중" : `${j.percent}%` })),
+	];
+	// 확인 필요에 오른 일은 개수에서만 뺀다. 카드와 흐름에는 남는다.
+	const asked = new Set([...items(s.approvals), ...column("attention")].map((x) => x.originKey));
+	const running = flowsTotal + loose.length
+		- [...flows, ...cut, ...loose].filter((x) => asked.has(x.originKey)).length;
+	// 반영을 기다리는 일처럼 아직 흐름에 남은 것은 끝난 일이 아니다.
+	const finished = column("done").filter((t) => !counted.has(t.originKey)).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
 	const next = items(s.monitors).filter((m) => m.nextFireAt).sort((a, b) => (a.nextFireAt < b.nextFireAt ? -1 : 1))
 		.slice(0, 5);
 	const usage = s.usageLimits;
@@ -358,10 +593,7 @@ function draw(s) {
 	const cost = s.costLedger;
 	const nodes = pool?.ok ? pool.nodes
 		: s.hostMetrics?.ok ? [{ host: s.botName || "서버", reachable: true, hm: s.hostMetrics }] : [];
-	const todayCost = cost?.ok ? cost.days.at(-1)?.cost : undefined;
-	const avgCost = cost?.ok ? cost.days.reduce((sum, d) => sum + d.cost, 0) / (cost.days.length || 1) : 0;
-	const stat = (label, value, sub, cls = "") =>
-		h("div", `pulse-stat ${cls}`, h("span", "", label), h("b", "", value), h("small", "", sub));
+	const chip = (label, value, cls = "") => h("span", `chip ${cls}`, label, h("b", "", value));
 	const doneRow = (t) => {
 		const title = h("span", "row-main", h("span", "row-title one", t.title));
 		const where = place(t.originKey, s.channelNames);
@@ -371,36 +603,62 @@ function draw(s) {
 	const nextRow = (m) =>
 		h("div", "rail-peer", h("b", "one", m.name), h("span", "card-time", at(m.nextFireAt, today)));
 
+	// 흐름을 못 읽은 한 번은 고른 일이 끝난 것이 아니다.
+	if (s.flows?.ok && !flowKeys.has(picked)) picked = firstFlow(flows)?.originKey ?? null;
+	const selected = flows.find((f) => f.originKey === picked);
+	const cards = [
+		...flows.map((f) => flowCard(f, titleOf(f.originKey), f === selected, s.generatedAt, () => {
+			picked = f.originKey;
+			draw(last);
+		})),
+		...loose.map(otherCard),
+	];
+
 	document.getElementById("name").textContent = s.botName || "jabbu";
 	document.getElementById("kpi").replaceChildren(
-		stat("작업 중", String(work.length), `최근 끝난 일 ${finished.length}건`),
-		need.length > 0
-			? stat("확인 필요", String(need.length), need[0][1] || need[0][0], "is-warn")
-			: stat("확인 필요", "0", "없음"),
-		todayCost === undefined
-			? stat("최근 끝난 일", String(finished.length), "24시간")
-			: stat("오늘 비용", usd(todayCost), `하루 평균 ${usd(avgCost)}`),
-		stat("다음 예약", next.length > 0 ? at(next[0].nextFireAt, today) : "없음", next[0]?.name ?? ""),
+		chip("진행", String(running)),
+		chip("확인 필요", String(need.length), need.length > 0 ? "is-warn" : ""),
+		chip("하루 새 끝난 일", String(finished.length)),
+		chip("다음 예약", next.length > 0 ? at(next[0].nextFireAt, today) : "없음"),
 	);
-	document.getElementById("left").replaceChildren(
+	document.getElementById("need").replaceChildren(
 		...(need.length > 0 ? [sec("확인 필요", need.length, h("div", "", ...need.map(needRow)), "need")] : []),
-		sec("작업 중", work.length,
-			work.length > 0 ? h("div", "", ...work.map(workRow)) : note("지금 도는 작업 없음"), "work"),
-		sec("최근 끝난 일", null,
-			finished.length > 0 ? h("div", "", ...finished.slice(0, 8).map(doneRow)) : note("최근 24시간 안에 없음")),
-		...(unread.length > 0 ? [note(`읽지 못한 항목: ${unread.join(", ")}`)] : []),
 	);
-	document.getElementById("right").replaceChildren(
-		block("다음 예약", null, ...(next.length > 0 ? next.map(nextRow) : [note("없음")])),
-		...(s.peerHealth ? [botBlock(s.peerHealth)] : []),
-		...(cost ? [costBlock(cost)] : []),
-	);
-	document.getElementById("wide").replaceChildren(
-		...(usage
-			? [sec("모델 남은 양", null,
-				usage.ok ? h("div", "cols", ...usage.sources.map(quotaCol)) : note("읽지 못함"))]
+	document.getElementById("focus").replaceChildren(
+		...(selected
+			? [focusPanel(selected, {
+				title: titleOf(selected.originKey),
+				href: link(selected.threadRef, selected.originKey),
+				where: place(selected.originKey, s.channelNames),
+				generatedAt: s.generatedAt,
+			})]
 			: []),
-		sec("서버", null, nodes.length > 0 ? h("div", "cols srv", ...nodes.map(serverCol)) : note("읽지 못함")),
+	);
+	document.getElementById("jobs").replaceChildren(
+		...(cards.length > 0
+			? [h("section", "",
+				h("div", "head", h("h2", "", "같이 도는 일"),
+					selected ? h("small", "", "누르면 위에 흐름이 펼쳐짐") : null),
+				h("div", "jobs", ...cards),
+				flowsTotal > flows.length ? h("p", "note more", `${flowsTotal - flows.length}개 더`) : null)]
+			: [note("지금 도는 일 없음")]),
+	);
+	const box = (title, ...body) => h("section", "box", h("h2", "", title), ...body);
+	document.getElementById("low").replaceChildren(
+		box("최근 끝난 일",
+			...(finished.length > 0 ? finished.slice(0, 8).map(doneRow) : [note("최근 24시간 안에 없음")])),
+		box("다음 예약", ...(next.length > 0 ? next.map(nextRow) : [note("없음")])),
+		box("비용과 서버",
+			...(cost ? [costBlock(cost)] : []),
+			...(usage
+				? [fold("usage", "모델 남은 양",
+					usage.ok ? h("div", "cols", ...usage.sources.map(quotaCol)) : note("읽지 못함"))]
+				: []),
+			...(s.peerHealth ? [botBlock(s.peerHealth)] : []),
+			fold("servers", "서버", nodes.length > 0 ? h("div", "cols", ...nodes.map(serverCol)) : note("읽지 못함"))),
+	);
+	document.getElementById("unread").replaceChildren(
+		...(unread.length > 0 ? [note(`읽지 못한 항목: ${unread.join(", ")}`)] : []),
 	);
 	document.getElementById("dot").className = `sys-dot ${up ? "is-success" : "is-danger"}`;
 	document.getElementById("main").className = "ready";

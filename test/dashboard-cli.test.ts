@@ -15,6 +15,7 @@ const SNAPSHOT_KEYS = [
 	"daemon",
 	"turns",
 	"lanes",
+	"flows",
 	"approvals",
 	"autoChoices",
 	"monitors",

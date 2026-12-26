@@ -2,57 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { gunzipSync } from "node:zlib";
 import { startDashboardServer } from "../src/dashboard/server";
 import { offSnapshot, runningDaemon } from "./helpers/dashboard-fixtures";
-
-type Drawn = string | { cls: string; href?: string; kids: Drawn[]; append(...k: Drawn[]): void };
-
-/** Runs the page's inline script over a stand-in DOM and returns every element it drew for `snapshot`. */
-async function drawPage(snapshot: unknown): Promise<{ text: (n: Drawn) => string; all: Exclude<Drawn, string>[] }> {
-	const html = await Bun.file(new URL("../src/dashboard/page.html", import.meta.url)).text();
-	const script = /<script>\n([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
-	const done = Promise.withResolvers<string>();
-	const element = () => ({
-		cls: "",
-		kids: [] as Drawn[],
-		style: {},
-		set className(value: string) {
-			this.cls = value;
-		},
-		set textContent(value: string) {
-			this.kids = [value];
-		},
-		append(...k: Drawn[]) {
-			this.kids.push(...k);
-		},
-		replaceChildren(...k: Drawn[]) {
-			this.kids = k;
-		},
-		setAttribute() {},
-	});
-	const roots = new Map<string, ReturnType<typeof element>>();
-	const document = {
-		hidden: false,
-		createElement: element,
-		addEventListener() {},
-		getElementById(id: string) {
-			const root = roots.get(id) ?? element();
-			roots.set(id, root);
-			// The script writes the clock last, after a successful draw or a failed one.
-			if (id === "when")
-				Object.defineProperty(root, "textContent", { configurable: true, set: (v: string) => done.resolve(v) });
-			return root;
-		},
-	};
-	new Function("document", "fetch", "setInterval", "console", script)(
-		document,
-		async () => Response.json(snapshot),
-		() => 0,
-		{ error: (error: unknown) => done.reject(error) },
-	);
-	await done.promise;
-	const walk = (n: Drawn): Exclude<Drawn, string>[] => (typeof n === "string" ? [] : [n, ...n.kids.flatMap(walk)]);
-	const text = (n: Drawn): string => (typeof n === "string" ? n : n.kids.map(text).join(""));
-	return { text, all: [...roots.values()].flatMap((root) => walk(root as unknown as Drawn)) };
-}
+import { type DrawnElement, drawPage } from "./helpers/dashboard-page";
 
 const ENDPOINTS = [
 	"healthz",
@@ -280,7 +230,7 @@ describe("dashboard-assets", () => {
 				.filter(([title]) => /승인|응답 없음/.test(title ?? ""));
 			const dots = page.all
 				.filter((n) => n.cls === "rail-peer-name")
-				.map((n) => [page.text(n), (n.kids[0] as Exclude<Drawn, string>).cls]);
+				.map((n) => [page.text(n), (n.kids[0] as DrawnElement).cls]);
 			return { need, dots };
 		};
 
