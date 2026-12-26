@@ -13,7 +13,7 @@ import type { DiscordAdapter } from "../src/discord/adapter";
 import { DiscordBackfill, discordSentAt, snowflakeTime } from "../src/discord/backfill";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
-import type { DiscordMessageEvent } from "../src/discord/transport";
+import { type DiscordMessageEvent, parseChannelInfo } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
@@ -732,5 +732,143 @@ describe("new channel transient 404", () => {
 		expect(store.getCursor(`bfq:dc:${thread}`)).toBeDefined();
 		expect(scheduled).toHaveLength(2);
 		expect(logs.filter((l) => l.includes("event=backfill_quarantined") && l.includes(thread))).toHaveLength(1);
+	});
+});
+
+describe("owner threads opened while the bot was down", () => {
+	const HOUR = 60 * 60_000;
+	const OTHER_GUILD = "300000000000000002";
+	const ago = (ms: number) => snowflakeAt(Date.now() - ms);
+	const allow = (guildIds: string[] | undefined) => {
+		const discord = config.channels.discord;
+		if (discord === undefined) throw new Error("test home without discord");
+		config = { ...config, channels: { ...config.channels, discord: { ...discord, guildIds } } };
+	};
+	/** A thread as `GUILD_CREATE` lists it: raw payload through the gateway's parser. */
+	const thread = (id: string, options: { owner?: string; guild?: string; createdAgo?: number } = {}) => {
+		const info = parseChannelInfo(
+			{
+				id,
+				type: 11,
+				parent_id: CH,
+				owner_id: options.owner ?? OWNER,
+				...(options.createdAgo === undefined
+					? {}
+					: { thread_metadata: { create_timestamp: new Date(Date.now() - options.createdAgo).toISOString() } }),
+			},
+			options.guild ?? GUILD,
+		);
+		if (info === undefined) throw new Error("unparsable thread");
+		return info;
+	};
+	const ask = (channel: string, id: string): DiscordMessageEvent => ({
+		id,
+		channel_id: channel,
+		author: { id: OWNER },
+		content: `<@${BOT}> 질문`,
+		type: 0,
+	});
+	const snapshot = (target: FakeDiscordTransport, info: ReturnType<typeof thread>) => {
+		target.setChannel(info);
+		target.emitChannel(info);
+		target.emitGuildSnapshot(info.guildId, [CH, info.id], []);
+	};
+	const read = () => calls("listMessages").map((c) => c.channelId);
+
+	let daemon: Daemon | undefined;
+	afterEach(async () => {
+		await daemon?.stop();
+		daemon = undefined;
+	});
+
+	for (const [name, guildIds] of [
+		["with a server allowlist", [GUILD]],
+		["without a server allowlist", undefined],
+	] as const) {
+		test(`a mention in such a thread is handled once and answered there, ${name}`, async () => {
+			allow(guildIds === undefined ? undefined : [...guildIds]);
+			const discord = new WaitingDiscordTransport();
+			discord.setChannel({ id: CH, type: 0, guildId: GUILD });
+			const id = ago(HOUR);
+			const message = ago(HOUR / 2);
+			discord.history.set(id, [ask(id, message)]);
+			const sessions = new FakeSessionStore();
+			const clock = { now: () => Date.now() };
+			daemon = testDaemon({
+				config,
+				channels: [new DiscordBinding(new DiscordChannel(discord, { ownerUserId: OWNER }))],
+				clock,
+				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+				bootId: "boot-new-thread",
+				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			});
+			await daemon.start();
+			snapshot(discord, thread(id, { createdAgo: HOUR }));
+			await discord.waitForPosts((text) => echoes("질문")(text));
+			const answers = discord.posts((text) => echoes("질문")(text));
+			expect(answers.map((post) => post.channelId)).toEqual([id]);
+			expect(daemon.store.getCursor(`dc:${id}`)).toBe(message);
+		});
+	}
+
+	test("a later snapshot, the same post arriving live and a post marked as dropped run nothing again", async () => {
+		const id = ago(HOUR);
+		const taken = ago(HOUR / 2);
+		const marked = ago(HOUR / 3);
+		store.setCursor(`bfs:dc:${id}:${marked}`, "1");
+		transport.history.set(id, [ask(id, taken), ask(id, marked)]);
+		const adapter = await boot();
+		const info = thread(id, { createdAgo: HOUR });
+		snapshot(transport, info);
+		await adapter.recoveryIdle();
+		await adapter.handleMessage({ ...ask(id, taken), guild_id: GUILD });
+		snapshot(transport, info);
+		await adapter.recoveryIdle();
+		expect(inbound).toEqual([`${CH}:${taken}`]);
+		expect(read()).toEqual([id]);
+	});
+
+	test("a bot's, a stranger's, an old and a disallowed server's thread are not read", async () => {
+		allow([GUILD]);
+		const adapter = await boot();
+		const skipped = [
+			thread(ago(HOUR), { owner: BOT, createdAgo: HOUR }),
+			thread(ago(HOUR + 1), { owner: STRANGER, createdAgo: HOUR }),
+			thread(ago(25 * HOUR), { createdAgo: 25 * HOUR }),
+			thread(ago(25 * HOUR + 1)),
+			thread(ago(HOUR + 2), { guild: OTHER_GUILD, createdAgo: HOUR }),
+		];
+		for (const info of skipped) snapshot(transport, info);
+		await adapter.recoveryIdle();
+		expect(store.listCursorKeys("dc:")).toEqual([]);
+		expect(read()).toEqual([]);
+	});
+
+	test("a thread opened an hour ago on a two-day-old post is read", async () => {
+		const id = ago(48 * HOUR);
+		const message = ago(HOUR / 2);
+		transport.history.set(id, [ask(id, message)]);
+		const adapter = await boot();
+		snapshot(transport, thread(id, { createdAgo: HOUR }));
+		await adapter.recoveryIdle();
+		expect(inbound).toEqual([`${CH}:${message}`]);
+	});
+
+	test("without a creation time the thread id's time counts", async () => {
+		const id = ago(HOUR);
+		const adapter = await boot();
+		snapshot(transport, thread(id));
+		await adapter.recoveryIdle();
+		expect(read()).toEqual([id]);
+	});
+
+	test("snapshots with nothing new start no pass and list no threads", async () => {
+		store.setCursor(`dc:${DM}`, WATERMARK);
+		const adapter = await boot();
+		const old = thread(ago(25 * HOUR), { createdAgo: 25 * HOUR });
+		for (let i = 0; i < 3; i++) snapshot(transport, old);
+		await adapter.recoveryIdle();
+		expect(read()).toEqual([]);
+		expect(calls("listActiveThreads")).toEqual([]);
 	});
 });

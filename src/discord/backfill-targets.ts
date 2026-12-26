@@ -7,7 +7,9 @@ import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
-import { type BackfillCursors, type BackfillTarget, discordCursorKey } from "./backfill";
+import { type BackfillCursors, type BackfillTarget, discordCursorKey, snowflakeTime } from "./backfill";
+import { isThreadChannel } from "./channel";
+import type { DiscordChannelInfo } from "./transport";
 
 /**
  * Every Discord channel to read for missed messages: a stored watermark keeps its channel a target after `jabbu-pocket gc`
@@ -55,6 +57,31 @@ export function seedBackfillTarget(cursors: BackfillCursors | undefined, nowMs: 
 	if (cursors === undefined) return;
 	const key = discordCursorKey(channelId);
 	if (cursors.getCursor(key) === undefined) cursors.setCursor(key, snowflakeAt(nowMs - BOOTSTRAP_LOOKBACK_MS));
+}
+
+/**
+ * A thread the owner opened while the gateway was down is in no ledger row: of the threads a `GUILD_CREATE` lists, the
+ * owner's ones opened within the bootstrap window and never read become targets. The opening time is the thread's own
+ * (a thread on an older message has that message's id); the id's time only without one. Returns how many were added.
+ */
+export function seedOwnerThreads(
+	cursors: BackfillCursors | undefined,
+	nowMs: number,
+	ownerUserId: string,
+	threads: ReadonlyArray<DiscordChannelInfo>,
+): number {
+	if (cursors === undefined) return 0;
+	let seeded = 0;
+	for (const thread of threads) {
+		if (!isThreadChannel(thread) || thread.ownerId !== ownerUserId) continue;
+		const stamp = thread.threadMetadata?.createTimestamp;
+		const openedAt = stamp === undefined ? snowflakeTime(thread.id) : Date.parse(stamp);
+		if (!(nowMs - openedAt <= BOOTSTRAP_LOOKBACK_MS)) continue;
+		if (cursors.getCursor(discordCursorKey(thread.id)) !== undefined) continue;
+		seedBackfillTarget(cursors, nowMs, thread.id);
+		seeded += 1;
+	}
+	return seeded;
 }
 
 /**

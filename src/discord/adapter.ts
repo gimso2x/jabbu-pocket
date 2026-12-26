@@ -68,7 +68,7 @@ export type { DiscordAdapterOptions } from "./adapter-options";
 
 import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { type BackfillCursors, DiscordBackfill, snowflakeTime } from "./backfill";
-import { markSeenMessage, seedBackfillTarget } from "./backfill-targets";
+import { markSeenMessage, seedBackfillTarget, seedOwnerThreads } from "./backfill-targets";
 import type { DiscordEmbed } from "./card";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
@@ -389,6 +389,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				this.#port.forgetGuildChannels(guildId, new Set(channelIds));
 				for (const [roleId, role] of this.#botRoles)
 					if (role.guildId === guildId && !roleIds.includes(roleId)) this.#botRoles.delete(roleId);
+				this.#recoverNewThreads(guildId, channelIds);
 			},
 		};
 		this.#fatalReported = false;
@@ -421,6 +422,13 @@ export class DiscordAdapter implements ChannelAdapter {
 		// The start failed between the wait running out and this line: its rejection handler ran too early to report.
 		if (first === "pending" && this.#startError !== undefined) this.#reportFatal(this.#startError);
 	}
+	/** Owner threads opened while the bot was down (the snapshot lists the active ones) get a recovery pass. */
+	#recoverNewThreads(guildId: string, channelIds: ReadonlyArray<string>): void {
+		if (this.#guildIds !== undefined && !this.#guildIds.has(guildId)) return;
+		const threads = channelIds.flatMap((id) => this.#port.cached(id) ?? []);
+		if (seedOwnerThreads(this.#backfillCursors, this.#clock.now(), this.#owner, threads) > 0) this.recover();
+	}
+
 	/** A fatal goes to `onFatal` once per start cycle and only once `start()` has returned (before that it rejects `start()` itself). */
 	#reportFatal(error: unknown): void {
 		if (!this.#startReturned || this.#fatalReported) return;
