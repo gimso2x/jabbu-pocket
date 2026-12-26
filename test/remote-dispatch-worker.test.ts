@@ -65,6 +65,10 @@ if [ -e "$FAKE/fail-omp" ]; then echo "omp failed" >&2; exit 3; fi
 if [ -e "$FAKE/term-runner" ]; then kill -TERM "$PPID"; fi
 if [ -e "$FAKE/kill-runner" ]; then kill -9 "$PPID"; exit 1; fi
 if [ -e "$FAKE/silent-fail" ]; then exit 1; fi
+if [ -e "$FAKE/long-fail" ]; then
+	printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%05000d"}]}}\\n' 0
+	exit 1
+fi
 echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
 if [ -e "$FAKE/fail-after-text" ]; then exit 1; fi
 `;
@@ -335,7 +339,7 @@ describe("reading a worker's output", () => {
 			seedWorker({ "session/a.jsonl": session });
 			writeFileSync(join(fake, "state"), state);
 			expect(await dispatch(undefined)).toBe(
-				`${recent()}답을 남기지 못하고 끝났습니다.\n마지막으로 남은 글:\nhalf way`,
+				`${recent()}답을 남기지 못하고 끝났습니다.\n마지막으로 남은 글(앞 지시의 글일 수 있습니다):\nhalf way`,
 			);
 		},
 	);
@@ -361,10 +365,18 @@ describe("the runner's saved answer is the last instruction's own", () => {
 		expect(existsSync(answerFile())).toBe(false);
 	});
 
-	test("a failed exit is named on the first line, ahead of what omp wrote", async () => {
+	test("a failed exit is named on the last line, after what omp wrote", async () => {
 		flag("fail-after-text");
 		await dispatch("go");
-		expect(saved()).toBe("(비정상 종료: 종료 코드 1)\ndone");
+		expect(saved()).toBe("done\n(비정상 종료: 종료 코드 1)");
+	});
+
+	test("a failed exit stays visible in a look at an answer longer than it shows", async () => {
+		flag("long-fail");
+		await dispatch("go");
+		const looked = await dispatch(undefined);
+		expect(looked).not.toContain("0".repeat(5000));
+		expect(looked).toEndWith("0\n(비정상 종료: 종료 코드 1)");
 	});
 
 	test("a failed exit with neither an answer nor an error is that line alone", async () => {

@@ -312,7 +312,7 @@ export function sshOmpRuntime<Row extends SshOmpRow>(optionsOf: (row: Row) => Ss
 			const answered = (output: string): { ok: true; output: string } => {
 				if (lost === undefined) {
 					if (!unanswered) return { ok: true, output };
-					const last = output === "" ? "" : `\n마지막으로 남은 글:\n${output}`;
+					const last = output === "" ? "" : `\n마지막으로 남은 글(앞 지시의 글일 수 있습니다):\n${output}`;
 					return { ok: true, output: `답을 남기지 못하고 끝났습니다.${last}` };
 				}
 				workerSeen(opts.sshTarget, row.agent);

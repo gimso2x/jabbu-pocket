@@ -83,9 +83,9 @@ export function buildRunnerScript(dirExpr: string, ompBin: string, args: readonl
 		"        pass",
 		"    text = err",
 		'if rc != "0":',
-		// What a failed run wrote is not its final answer, so say so ahead of it.
-		'    head = f"(비정상 종료: 종료 코드 {rc})"',
-		'    text = f"{head}\\n{text}" if text else head',
+		// What a failed run wrote is not its final answer, so say so: last, as `read` serves only the end of a long one.
+		'    mark = f"(비정상 종료: 종료 코드 {rc})"',
+		'    text = f"{text}\\n{mark}" if text else mark',
 		"elif not text:",
 		'    text = "(빈 출력)"',
 		'tmp = dst + ".tmp"',
