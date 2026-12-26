@@ -262,7 +262,7 @@ export class OriginMailbox {
 	#held: { epoch: number; fresh: boolean; thread: string | null } | undefined;
 	/** The session file's digests when the live child was spawned: `child_restart` misses name their cause from it. */
 	#spawn: SpawnSnapshot | undefined;
-	/** A child whose `stop()` threw: detached, but it may still run, so a repeated pause tries it again. */
+	/** A child whose `stop()` threw: detached, but it may still run, so a repeated `!stop` or pause tries it again. */
 	#unstopped: OmpSessionDriver | undefined;
 	/** The message that started the latest turn: a `!stop` sent before it does not end what that turn left running. */
 	#lastRootId: string | undefined;
@@ -2085,11 +2085,12 @@ export class OriginMailbox {
 			this.#noteCancelWatermark(row.platformMessageId, opRef, frozen);
 			const stale = driver !== undefined && this.#lastRootId !== undefined && askedAfterStop(this.#lastRootId);
 			// Only the wording asks what omp reports: after an abort it reads settled while its sub-agents still run.
-			const worked = driver !== undefined && !stale && (await workLeftOf(driver, log, originKey));
+			const child = driver ?? this.#unstopped;
+			const worked = child !== undefined && !stale && (child !== driver || (await workLeftOf(child, log, originKey)));
 			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length, recovered, stale, worked });
 			if (stale) return answer(recovered ? `${CUT_TURN_ENDED_TEXT}${STALE_STOP_TEXT}` : STALE_STOP_TEXT);
 			answer(recovered || worked ? OWNER_STOPPED_TEXT : NOTHING_TO_STOP_TEXT);
-			return this.#stopIdleDriver();
+			return this.#stopIdleDriver(child);
 		}
 		if (askedAfterStop(turn.rootId)) {
 			log.info("owner_stop_stale", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length });
