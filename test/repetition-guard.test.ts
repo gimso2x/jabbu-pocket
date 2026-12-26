@@ -18,8 +18,10 @@ import {
 	isRunawayRepetition,
 	REPETITION_ABORT_PREFIX,
 	REPETITION_LOOP_NOTICE,
+	RepeatedToolCallWatch,
 	RunawayStreamWatch,
 	STOP_PATH_MIN_CHARS,
+	TOOL_CALL_REPEAT_LIMIT,
 } from "../src/omp/repetition-guard";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
@@ -129,6 +131,65 @@ describe("RunawayStreamWatch", () => {
 				],
 			}),
 		).toEqual({ text: "hello world", thinking: "plan A plan B" });
+	});
+});
+
+describe("RepeatedToolCallWatch", () => {
+	const callBlock = (name: string, args: unknown) => ({ type: "toolCall", name, arguments: args });
+
+	test("stays quiet at 15 identical calls and fires at 16 across toolcall_end, next toolcall_start, and snapshots", () => {
+		const watch = new RepeatedToolCallWatch();
+		const fifteen = Array.from({ length: TOOL_CALL_REPEAT_LIMIT - 1 }, () => callBlock("read", { a: 1, b: 2 }));
+		expect(
+			watch.observe({ content: fifteen }, { type: "toolcall_end", contentIndex: fifteen.length - 1 }),
+		).toBeUndefined();
+
+		const sixteen = [...fifteen, callBlock("read", { b: 2, a: 1 })];
+		expect(watch.observe({ content: sixteen }, { type: "toolcall_end", contentIndex: sixteen.length - 1 })).toEqual({
+			toolName: "read",
+			count: TOOL_CALL_REPEAT_LIMIT,
+		});
+
+		const startWatch = new RepeatedToolCallWatch();
+		const seventeen = [...sixteen, callBlock("read", undefined)];
+		expect(
+			startWatch.observe({ content: seventeen }, { type: "toolcall_start", contentIndex: sixteen.length }),
+		).toEqual({ toolName: "read", count: TOOL_CALL_REPEAT_LIMIT });
+
+		const snapWatch = new RepeatedToolCallWatch();
+		expect(snapWatch.observe({ content: sixteen })).toEqual({ toolName: "read", count: TOOL_CALL_REPEAT_LIMIT });
+	});
+
+	test("resets on changed args, different tool/text, undefined arguments, reset(), and disarms on interleaved deltas", () => {
+		const watch = new RepeatedToolCallWatch();
+		const mixed = [
+			...Array.from({ length: 10 }, () => callBlock("read", { path: "a" })),
+			callBlock("read", { path: "b" }),
+			...Array.from({ length: 10 }, () => callBlock("read", { path: "a" })),
+			{ type: "text", text: "note" },
+			...Array.from({ length: 10 }, () => callBlock("read", { path: "a" })),
+			callBlock("grep", { pattern: "a" }),
+			...Array.from({ length: 10 }, () => callBlock("read", { path: "a" })),
+			callBlock("read", undefined),
+			...Array.from({ length: 15 }, () => callBlock("read", { path: "a" })),
+		];
+		expect(watch.observe({ content: mixed })).toBeUndefined();
+
+		watch.reset();
+		const fifteen = Array.from({ length: 15 }, () => callBlock("bash", { cmd: "ls" }));
+		expect(watch.observe({ content: fifteen })).toBeUndefined();
+		watch.reset();
+		expect(watch.observe({ content: fifteen })).toBeUndefined();
+
+		const interleaved = new RepeatedToolCallWatch();
+		const flooded = Array.from({ length: TOOL_CALL_REPEAT_LIMIT + 1 }, () => callBlock("read", { path: "x" }));
+		expect(
+			interleaved.observe({ content: [callBlock("read", { path: "x" })] }, { type: "toolcall_start", contentIndex: 1 }),
+		).toBeUndefined();
+		expect(
+			interleaved.observe({ content: flooded }, { type: "toolcall_delta", contentIndex: 0, delta: "a" }),
+		).toBeUndefined();
+		expect(interleaved.observe({ content: flooded })).toBeUndefined();
 	});
 });
 
@@ -271,5 +332,63 @@ describe("mailbox live stream repetition abort", () => {
 		expect(deliveries[0]).toContain("[turn failed] repetition-loop: text");
 		expect(deliveries[0]).toContain(REPETITION_LOOP_NOTICE.replace(/\.$/, ""));
 		expect(logs.some((line) => line.includes("repetition_loop_abort"))).toBe(true);
+	});
+
+	test("aborts live message_update repeated toolCall flood without waiting for tool_execution_end", async () => {
+		const originKey = "discord/dm/200000000000000098";
+		const logs: string[] = [];
+		const drivers: ListeningDriver[] = [];
+		const settled = Promise.withResolvers<void>();
+		const sessionStore = new FakeSessionStore();
+		mailbox = new OriginMailbox({
+			timezone: "Asia/Seoul",
+			originKey,
+			store,
+			clock,
+			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+			statusProvider: () => "ok",
+			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+			driverFactory: (_origin, sessionDir) => {
+				const d = new ListeningDriver({ holdTurns: true, sessionDir, store: sessionStore });
+				drivers.push(d);
+				return d;
+			},
+			onTurnSettled: () => settled.resolve(),
+		});
+
+		await mailbox.enqueue({
+			platformMessageId: "rep-tool-1",
+			originKey,
+			ownerVerified: true,
+			text: "loop",
+			threadRef: "rep-tool-thread-1",
+		});
+		const driver = drivers[0] as ListeningDriver;
+		const content = Array.from({ length: TOOL_CALL_REPEAT_LIMIT }, () => ({
+			type: "toolCall",
+			name: "read",
+			arguments: { path: "same.ts" },
+		}));
+		driver.emitEvent({
+			type: "message_update",
+			message: { role: "assistant", content },
+			assistantMessageEvent: { type: "toolcall_end", contentIndex: TOOL_CALL_REPEAT_LIMIT - 1 },
+		});
+
+		await within(settled.promise, 2000, "repeated toolCall turn settled");
+		expect(driver.calls).toContain("abort");
+		expect(store.getInbound("rep-tool-1")?.state).toBe("failed_notified");
+		const deliveries = store.listDeliveries({ originKey }).map((d) => d.body);
+		expect(deliveries).toHaveLength(1);
+		expect(deliveries[0]).toContain("[turn failed] repetition-loop: toolCall (read x16)");
+		expect(
+			logs.some(
+				(line) =>
+					line.includes("event=repetition_loop_abort") &&
+					line.includes("channel=toolCall") &&
+					line.includes("tool=read") &&
+					line.includes(`count=${TOOL_CALL_REPEAT_LIMIT}`),
+			),
+		).toBe(true);
 	});
 });

@@ -1,0 +1,1 @@
+- 큐(`pending`·`cut-*`)에 대기 중이거나 재시작 컷 복구 대상인 피어 봇 요청을 실행하기 전에 현재 `channels.discord.peerBots` 허용 목록을 다시 확인하고, 제거된 피어의 행은 턴을 열지 않고 `discarded`와 `peer_revoked_discarded` 로그로 정리합니다.

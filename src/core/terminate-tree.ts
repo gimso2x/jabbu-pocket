@@ -35,6 +35,38 @@ export interface ProcessTree {
 
 /** 0-based index of field 22 (`starttime`) among what follows `pid (comm) ` in `/proc/<pid>/stat`. */
 const STARTTIME = 22 - 3;
+/** 0-based index of field 5 (`pgrp`) among what follows `pid (comm) ` in `/proc/<pid>/stat`. */
+const PGRP = 5 - 3;
+
+function readSelfPgid(): number | undefined {
+	if (process.platform !== "linux") return undefined;
+	try {
+		const line = readFileSync("/proc/self/stat", "utf8");
+		const close = line.lastIndexOf(")");
+		if (close < 0) return undefined;
+		const pgrp = Number(line.slice(close + 2).split(" ")[PGRP]);
+		return Number.isInteger(pgrp) && pgrp > 0 ? pgrp : undefined;
+	} catch {
+		return undefined; // nothing to read here
+	}
+}
+
+/**
+ * True when `pgid` must never receive a group signal: non-integers, `<= 1` (0 targets our own group, -1 broadcasts),
+ * our own pid, or our own process group. Pure when `selfPgid`/`selfPid` are passed.
+ */
+export function isProtectedPgid(
+	pgid: number,
+	selfPgid: number | undefined = readSelfPgid(),
+	selfPid: number = process.pid,
+): boolean {
+	return !Number.isInteger(pgid) || pgid <= 1 || pgid === selfPid || (selfPgid !== undefined && pgid === selfPgid);
+}
+
+/** True when `pid` must never be signalled directly: non-integers, `<= 1`, or our own pid. */
+export function isProtectedPid(pid: number, selfPid: number = process.pid): boolean {
+	return !Number.isInteger(pid) || pid <= 1 || pid === selfPid;
+}
 
 /**
  * One line of `/proc/<pid>/stat` as `ProcStat`, `undefined` for what is not one. `comm` (field 2) may hold spaces
@@ -84,6 +116,7 @@ export const linuxProc: ProcSource = {
  * cannot be read: the callers then signal the group alone.
  */
 export function captureTree(leaderPid: number, proc: ProcSource = linuxProc): ProcessTree {
+	if (isProtectedPgid(leaderPid)) return { leaderPid, members: [] };
 	const kids = new Map<number, ProcStat[]>();
 	for (const stat of proc.list()) {
 		const siblings = kids.get(stat.ppid);
@@ -118,12 +151,14 @@ export function signalTree(
 	proc: ProcSource = linuxProc,
 	send: SignalSender = sendSignal,
 ): void {
+	if (isProtectedPgid(tree.leaderPid)) return;
 	try {
 		send(-tree.leaderPid, signal);
 	} catch {
 		// the group is gone, or not ours to signal
 	}
 	for (const member of tree.members) {
+		if (isProtectedPid(member.pid)) continue;
 		if (proc.get(member.pid)?.starttime !== member.starttime) continue;
 		try {
 			send(member.pid, signal);

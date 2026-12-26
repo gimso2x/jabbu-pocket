@@ -3,7 +3,7 @@ import type { ConversationContext } from "../channel/port";
 import type { Logger } from "../log";
 import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
-import type { RunawayStreamWatch } from "../omp/repetition-guard";
+import type { RepeatedToolCallWatch, RunawayStreamWatch } from "../omp/repetition-guard";
 import { newestSessionFile } from "../omp/session-heal";
 import type { SessionLeaseCheck } from "../omp/session-lease";
 import type { Store } from "../store/db";
@@ -198,6 +198,8 @@ export interface MailboxDeps {
 	secretProvider?: (originKey: string, threadRef: string, arg: string) => Promise<string>;
 	/** When the platform says an inbound message was sent (epoch ms); undefined = unknown, and `!stop` then acts as read. */
 	sentAt?: (platformMessageId: string) => number | undefined;
+	/** Whether `peerUserId` is still an allowed peer bot; absent = every recorded peer is allowed. Read at dispatch time. */
+	isAllowedPeer?: (peerUserId: string) => boolean;
 	/** Read on every new turn: whether its prompt may carry channel-scoped recall. Absent = never. */
 	recallEnabled?: () => boolean;
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
@@ -464,6 +466,7 @@ export interface ActiveTurn {
 	/** Stream repetition detectors (reset per assistant message) and abort latch. */
 	repetitionText?: RunawayStreamWatch;
 	repetitionThinking?: RunawayStreamWatch;
+	repetitionToolCalls?: RepeatedToolCallWatch;
 	repetitionAborting?: boolean;
 	/** What the status message shows (`onProgress`). */
 	progress: TurnProgress;
@@ -563,6 +566,7 @@ export type RouterMailboxDeps = Pick<
 	| "onConversationReset"
 	| "onTurnStarted"
 	| "checkSessionLease"
+	| "isAllowedPeer"
 >;
 
 /**

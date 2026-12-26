@@ -147,6 +147,100 @@ describe("quoted credential values", () => {
 	});
 });
 
+describe("credential names with a prefix", () => {
+	const names = [
+		"SERVICE_TOKEN",
+		"DB_PASSWORD",
+		"MY_API_KEY",
+		"AWS_SECRET_ACCESS_KEY",
+		"GH_APP_PRIVATE_KEY",
+		"SESSION_COOKIE",
+		"OAUTH2_CLIENT_SECRET",
+		"db_password",
+	];
+	test.each(names)("%s is masked as an assignment, a quoted export, a field and a tool argument", (name) => {
+		expect(redact(`${name}=${PW}\nNEXT=1`)).toBe(`${name}=${REDACTED}\nNEXT=1`);
+		expect(redact(`export ${name}="${TAIL}" && run`)).toBe(`export ${name}="${REDACTED}" && run`);
+		expect(redact(JSON.stringify({ [name]: TAIL }))).toBe(JSON.stringify({ [name]: REDACTED }));
+		expect(JSON.stringify({ [name]: PW }, maskingReplacer())).toBe(JSON.stringify({ [name]: REDACTED }));
+	});
+
+	test("a value that only names another variable or runs a command stays readable", () => {
+		for (const value of ["$OTHER_TOKEN", `\${OTHER_TOKEN}`, "$(cat /run/token.txt)"]) {
+			expect(redact(`GH_TOKEN=${value}`)).toBe(`GH_TOKEN=${value}`);
+			expect(redact(`GH_TOKEN="${value}" run`)).toBe(`GH_TOKEN="${value}" run`);
+			expect(JSON.stringify({ GH_TOKEN: value }, maskingReplacer())).toBe(JSON.stringify({ GH_TOKEN: value }));
+		}
+	});
+
+	test("a password that only starts like a variable is masked", () => {
+		for (const value of [`$OTHER-${PW}`, `$${PW}`]) {
+			expect(redact(`DB_PASSWORD=${value}`)).toBe(`DB_PASSWORD=${REDACTED}`);
+			expect(JSON.stringify({ DB_PASSWORD: value }, maskingReplacer())).toBe(JSON.stringify({ DB_PASSWORD: REDACTED }));
+		}
+	});
+
+	test.each(["$(cat /run/token.txt)", "$OTHER_TOKEN", `\${OTHER_TOKEN}`, '$(cat "/run/a (b)/token")'])(
+		"a value that continues after %s is masked whole",
+		(start) => {
+			for (const value of [`${start}${PW}`, `${start}-${PW}`, `${start} ${PW}`]) {
+				expect(redact(`GH_TOKEN="${value}"`)).toBe(`GH_TOKEN="${REDACTED}"`);
+				expect(JSON.stringify({ GH_TOKEN: value }, maskingReplacer())).toBe(JSON.stringify({ GH_TOKEN: REDACTED }));
+			}
+			for (const glue of ["-", ";", "|", ")", "\\"])
+				expect(redact(`GH_TOKEN=${start}${glue}${PW} run`)).toBe(`GH_TOKEN=${REDACTED} run`);
+		},
+	);
+
+	test("a reference stays readable inside a command, a subshell and a nested string", () => {
+		for (const text of [
+			"GH_TOKEN=$OTHER_TOKEN; run",
+			"(GH_TOKEN=$OTHER_TOKEN) && run",
+			'{"command":"GH_TOKEN=$OTHER_TOKEN\\nrun"}',
+			'{"command":"export GH_TOKEN=\\"$(cat /run/token.txt)\\" && run"}',
+			'GH_TOKEN="$(cat "/run/a (b)/token")" run',
+		])
+			expect(redact(text)).toBe(text);
+	});
+
+	test.each(["my-service-token", "X-Auth-Token", "accessToken", "dbPassword", "serviceToken", "SecretAccessKey"])(
+		"%s is masked under a quoted name, with a quoted value and as a tool argument",
+		(name) => {
+			expect(redact(JSON.stringify({ [name]: TAIL }))).toBe(JSON.stringify({ [name]: REDACTED }));
+			expect(redact(`${name}: "${TAIL}"`)).toBe(`${name}: "${REDACTED}"`);
+			expect(JSON.stringify({ [name]: PW }, maskingReplacer())).toBe(JSON.stringify({ [name]: REDACTED }));
+		},
+	);
+
+	test("a flag, a header and a prefixed authorization are masked without quotes", () => {
+		expect(redact(`run --service-token=${PW} -v`)).toBe(`run --service-token=${REDACTED} -v`);
+		expect(redact(`X-Auth-Token: ${PW}`)).toBe(`X-Auth-Token: ${REDACTED}`);
+		expect(redact(`PROXY_AUTHORIZATION=${PW}${PW}`)).toBe(`PROXY_AUTHORIZATION=${REDACTED}`);
+		expect(JSON.stringify({ PROXY_AUTHORIZATION: PW + PW }, maskingReplacer())).toBe(
+			JSON.stringify({ PROXY_AUTHORIZATION: REDACTED }),
+		);
+	});
+
+	test("an expression assigned to a camelCase name in source code stays", () => {
+		for (const text of [
+			"const authToken = await readToken();",
+			"accessToken: Promise<string>;",
+			"maxTokens: 100000000",
+		])
+			expect(redact(text)).toBe(text);
+	});
+
+	test("counts, plurals, file paths and short values stay", () => {
+		for (const text of [
+			"MAX_TOKENS=100000000",
+			"token_count: 123456789",
+			"DB_PASSWORD_FILE=/run/abcdefgh",
+			"DB_PASSWORD=short",
+		])
+			expect(redact(text)).toBe(text);
+	});
+});
+
 describe("masking time grows with the length", () => {
 	const SIZE = 100_000;
 	const fill = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
@@ -160,6 +254,10 @@ describe("masking time grows with the length", () => {
 		["closing quotes after a name", '" password: "'],
 		["quotes of growing depth", "secret='\\\"\\\\\\'"],
 		["empty user names", "a://:b"],
+		["prefixed names", "a_token_"],
+		["hyphenated names", "a-token-"],
+		["camelCase names", "aTokenPassword"],
+		["unclosed commands", "a_token=$(("],
 	])("%s", (_name, unit) => {
 		const spent = (text: string): number => {
 			const start = cpuNow();

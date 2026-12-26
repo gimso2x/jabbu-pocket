@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	captureTree,
+	isProtectedPgid,
+	isProtectedPid,
 	killTree,
 	linuxProc,
 	type ProcessTree,
@@ -230,6 +232,59 @@ describe("terminate-tree", () => {
 			];
 			signal("SIGKILL");
 			expect(calls.slice(2)).toEqual([[-10, "SIGKILL"]]);
+		});
+	});
+
+	describe("protected pgid and pid guards", () => {
+		test("isProtectedPgid and isProtectedPid reject <=1, non-integers, self pid, and self pgid", () => {
+			for (const bad of [0, 1, -1, -10, Number.NaN, Number.POSITIVE_INFINITY, 1.5, process.pid]) {
+				expect(isProtectedPgid(bad, 7777, process.pid)).toBe(true);
+				expect(isProtectedPid(bad, process.pid)).toBe(true);
+			}
+			expect(isProtectedPgid(7777, 7777, process.pid)).toBe(true);
+			const safe = process.pid === 4242 ? 4243 : 4242;
+			expect(isProtectedPgid(safe, 7777, process.pid)).toBe(false);
+			expect(isProtectedPid(safe, process.pid)).toBe(false);
+		});
+
+		test("captureTree, signalTree, killTree, and treeSignaller never collect or signal protected leaders", () => {
+			const proc = fakeProc([
+				{ pid: 1, ppid: 0, starttime: "1" },
+				{ pid: 2, ppid: 1, starttime: "2" },
+				{ pid: process.pid, ppid: 1, starttime: "self" },
+			]);
+			for (const leader of [0, 1, -5, Number.NaN, process.pid]) {
+				expect(captureTree(leader, proc)).toEqual({ leaderPid: leader, members: [] });
+				const calls: KillCall[] = [];
+				const send = (pid: number, signal: NodeJS.Signals): void => {
+					calls.push([pid, signal]);
+				};
+				signalTree({ leaderPid: leader, members: proc.table }, "SIGKILL", proc, send);
+				killTree(leader, "SIGKILL", proc, send);
+				treeSignaller(leader, proc, send)("SIGKILL");
+				expect(calls).toEqual([]);
+			}
+		});
+
+		test("signalTree skips protected member pids (0, 1, self) while signalling normal members", () => {
+			const proc = fakeProc([
+				{ pid: 10, ppid: 1, starttime: "10" },
+				{ pid: 0, ppid: 10, starttime: "0" },
+				{ pid: 1, ppid: 10, starttime: "1" },
+				{ pid: process.pid, ppid: 10, starttime: "self" },
+				{ pid: 12, ppid: 10, starttime: "12" },
+			]);
+			const calls: KillCall[] = [];
+			signalTree(
+				{ leaderPid: 10, members: proc.table.slice(1) },
+				"SIGKILL",
+				proc,
+				(pid, signal) => void calls.push([pid, signal]),
+			);
+			expect(calls).toEqual([
+				[-10, "SIGKILL"],
+				[12, "SIGKILL"],
+			]);
 		});
 	});
 

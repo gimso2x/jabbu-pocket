@@ -532,28 +532,48 @@ export class OriginMailbox {
 		});
 	}
 
-	/** Checks accumulated `text` and `thinking` stream channels for a runaway repetition loop and aborts the turn. */
-	#observeRepetition(turn: ActiveTurn, message: unknown): void {
+	/** Checks accumulated `text`, `thinking`, and consecutive `toolCall` streams for runaway loops and aborts. */
+	#observeRepetition(turn: ActiveTurn, event: OmpEvent): void {
 		if (turn.repetitionAborting) return;
-		const { text, thinking } = extractMessageChannels(message);
+		const { text, thinking } = extractMessageChannels(event.message);
 		const channel = turn.repetitionText?.observe(text)
 			? ("text" as const)
 			: turn.repetitionThinking?.observe(thinking)
 				? ("thinking" as const)
 				: undefined;
-		if (channel === undefined) return;
-		const chars = channel === "text" ? text.length : thinking.length;
+		if (channel !== undefined) {
+			const chars = channel === "text" ? text.length : thinking.length;
+			turn.repetitionAborting = true;
+			this.#deps.log.warn("repetition_loop_abort", {
+				origin: this.#deps.originKey,
+				opRef: turn.opRef,
+				channel,
+				chars,
+			});
+			this.#background("repetition_abort_failed", () =>
+				this.#abortTurnWith(
+					turn,
+					`${REPETITION_ABORT_PREFIX} ${channel} (${chars} chars)`,
+					false,
+					"repetition_abort_failed",
+				),
+			);
+			return;
+		}
+		const toolHit = turn.repetitionToolCalls?.observe(event.message, event.assistantMessageEvent);
+		if (toolHit === undefined) return;
 		turn.repetitionAborting = true;
 		this.#deps.log.warn("repetition_loop_abort", {
 			origin: this.#deps.originKey,
 			opRef: turn.opRef,
-			channel,
-			chars,
+			channel: "toolCall",
+			tool: toolHit.toolName,
+			count: toolHit.count,
 		});
 		this.#background("repetition_abort_failed", () =>
 			this.#abortTurnWith(
 				turn,
-				`${REPETITION_ABORT_PREFIX} ${channel} (${chars} chars)`,
+				`${REPETITION_ABORT_PREFIX} toolCall (${toolHit.toolName} x${toolHit.count})`,
 				false,
 				"repetition_abort_failed",
 			),
@@ -673,8 +693,9 @@ export class OriginMailbox {
 		if (turn && (event.type === "message_end" || event.type === "auto_retry_start")) {
 			turn.repetitionText?.reset();
 			turn.repetitionThinking?.reset();
+			turn.repetitionToolCalls?.reset();
 		}
-		if (turn && event.type === "message_update") this.#observeRepetition(turn, event.message);
+		if (turn && event.type === "message_update") this.#observeRepetition(turn, event);
 		// A `task` result is where sub-agent spend lands: re-read before the turn goes on, so the cap sees it.
 		if (event.type === "tool_execution_end" && event.toolName === "task" && turn) refreshTurnFileCost(this.#host, turn);
 		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end"))
@@ -1008,6 +1029,7 @@ export class OriginMailbox {
 			// Checked per row so a drain already mid-loop stops too when shutdown flips the flag.
 			if (!this.#acceptingDispatch) return;
 			if (this.#discardIfPreAdmissionCancelled(row)) continue;
+			if (this.#discardIfRevokedPeer(row)) continue;
 			// A frozen bot's autonomous rows wait without blocking the owner's rows behind them.
 			if (this.#frozenHold(row)) continue;
 			if (row.peerUserId !== null || isAutoFollowupRow(row)) {
@@ -1085,6 +1107,7 @@ export class OriginMailbox {
 	 * `pending`: nothing sent and the row still waits (a drain stops, so no later row is reordered ahead of it). */
 	async #dispatch(row: InboundRow, text: string = row.textRef): Promise<DispatchOutcome> {
 		const { store, log, originKey } = this.#deps;
+		if (this.#discardIfRevokedPeer(row)) return "taken";
 		if (this.#deps.isHeld?.() || this.#holdReason() !== undefined) return "pending";
 		if (this.#frozenHold(row)) return "pending"; // frozen: an autonomous row stays pending for the unfreeze
 		const turn = this.#turn;
@@ -2007,6 +2030,19 @@ export class OriginMailbox {
 			origin: this.#deps.originKey,
 			id: row.platformMessageId,
 			cancelOpRef: wm.opRef,
+		});
+		return true;
+	}
+
+	#discardIfRevokedPeer(row: InboundRow): boolean {
+		if (row.peerUserId === null || this.#deps.isAllowedPeer?.(row.peerUserId) !== false) return false;
+		// `#drain` iterates a snapshot taken before earlier rows ran (`!stop` may have already discarded this row).
+		if (this.#deps.store.getInbound(row.platformMessageId)?.state !== "pending") return true;
+		this.#deps.store.discard(row.platformMessageId);
+		this.#deps.log.info("peer_revoked_discarded", {
+			origin: this.#deps.originKey,
+			id: row.platformMessageId,
+			peer: row.peerUserId,
 		});
 		return true;
 	}

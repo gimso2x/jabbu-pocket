@@ -654,6 +654,50 @@ describe("mailbox-session-guard", () => {
 			expect(settled(follow.platformMessageId)).toBe("pending");
 		});
 
+		test("compactCommand: a blank summary fails without marking compacted and logs a warning", async () => {
+			for (const summary of ["", " \t "]) {
+				const d = await started(new GuardTestDriver({ sessionFile: join(dir, "blank-compact.jsonl") }));
+				d.compact = async () => ({ summary, tokensBefore: 500 });
+				let marked = 0;
+				const host = {
+					deps: { originKey: ORIGIN, clock, log: log(), store, timezone: "Asia/Seoul" } as unknown as MailboxDeps,
+					ensureDriver: async () => d,
+					markCompacted: () => {
+						marked += 1;
+					},
+				} as unknown as MailboxHost;
+				await expect(compactCommand(host, "", "compact:blank", "th:blank")).rejects.toMatchObject({
+					name: "OmpDriverError",
+					code: "rpc_error",
+				});
+				expect(marked).toBe(0);
+				expect(lines.some((l) => l.includes("event=compact_empty_summary"))).toBe(true);
+				expect(lines.some((l) => l.includes("event=compacted"))).toBe(false);
+			}
+		});
+
+		test("runIfPending: a blank summary counts as a compaction failure without marking cache compacted", async () => {
+			const barrier = new PreCompactionBarrier();
+			const d = await started(new GuardTestDriver({ sessionFile: join(dir, "blank-barrier.jsonl") }));
+			d.compact = async () => ({ summary: "  \n", tokensBefore: 500 });
+			const deps = barrierDeps(store);
+			let marked = 0;
+			const mark = () => {
+				marked += 1;
+			};
+
+			barrier.arm("blank-1", clock.now());
+			expect(await barrier.runIfPending(d, deps, () => false, mark)).toBe("failed");
+			expect(marked).toBe(0);
+			expect(barrier.unresolved).toBe(1);
+
+			barrier.arm("blank-2", clock.now());
+			expect(await barrier.runIfPending(d, deps, () => false, mark)).toBe("escalated");
+			expect(marked).toBe(0);
+			expect(barrier.unresolved).toBe(2);
+			expect(barrier.escalated).toBe(true);
+		});
+
 		test("compactCommand: a ledger failure after a successful compact() still returns the compacted summary (r72 F4)", async () => {
 			const d = await started(new GuardTestDriver({ sessionFile: join(dir, "r72-f4-session.jsonl") }));
 			// The only throw surface in chargeSessionWindow's main path is the store read
@@ -982,8 +1026,28 @@ describe("mailbox-compaction-events", () => {
 				{ type: "auto_compaction_end", result: RESULT, aborted: true },
 				// A `skipped` end never counts as a success even when it carries a `result`.
 				{ type: "auto_compaction_end", aborted: false, skipped: true, willRetry: false, result: RESULT },
+				// Blank summaries must not count as compaction success or consume an armed barrier.
+				{ type: "auto_compaction_end", aborted: false, result: { summary: "", tokensBefore: 100 } },
+				{ type: "auto_compaction_end", aborted: false, result: { summary: " \n\t ", tokensBefore: 100 } },
 			];
 			for (const end of ends) expect(observe(end)).toEqual({ compacting: false, marked: 0 });
+		});
+
+		test("a blank summary end leaves an armed barrier pending", () => {
+			for (const summary of ["", " \n\t "]) {
+				const barrier = new PreCompactionBarrier();
+				barrier.arm("context_overflow", 1000);
+				let marked = 0;
+				const compacting = barrier.observeEvent(
+					{ type: "auto_compaction_end", aborted: false, result: { summary, tokensBefore: 100 } },
+					() => {
+						marked += 1;
+					},
+				);
+				expect(compacting).toBe(false);
+				expect(marked).toBe(0);
+				expect(barrier.pending).toBeDefined();
+			}
 		});
 	});
 
