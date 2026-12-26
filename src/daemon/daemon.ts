@@ -400,11 +400,14 @@ export class Daemon {
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 		this.#orphans.reapAtBoot();
 		const checkSessionLease = daemonSessionLeaseChecker(store, () => this.#options.config, log);
+		const isAllowedPeer = (peerUserId: string): boolean =>
+			this.#options.config.channels.discord?.peerBots?.some((peer) => peer.userId === peerUserId) === true;
 		// Rule (2): settle dispatched rows of the dead process before any new child is started.
 		const recovered = await recoverDispatched({
 			store,
 			log,
 			checkSessionLease,
+			isAllowedPeer,
 			driverFactory: (origin, dir) => this.#makeDriver(origin, dir),
 			homeDir: config.homeDir,
 			now: () => this.#clock.now(),
@@ -456,6 +459,7 @@ export class Daemon {
 			// Matches bot-driver.ts (runtimeHasHostTools): capabilities + live HostMcpServer.
 			hostTools: hasHostTools,
 			checkSessionLease,
+			isAllowedPeer,
 			presets: () => this.#options.config.presets,
 			onPresetApplied: () => this.#presetReload.recheck(),
 			// Only where the board tools are (`#hostToolSet`): a host-tool-capable child of a lane or a peer-bot-free Discord conversation.

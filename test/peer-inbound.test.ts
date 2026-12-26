@@ -661,6 +661,121 @@ describe("daemon: peer bot input", () => {
 			expect(daemon?.store.monitors.listMonitors()).toHaveLength(monitorsBefore ?? -1);
 		});
 	});
+
+	describe("revoked peer recheck at dispatch and boot", () => {
+		const REVOKED_PEER = "200000000000000099";
+
+		async function bootWithPeers(peerBots: Array<{ userId: string; name: string }>): Promise<Daemon> {
+			transport = new WaitingDiscordTransport();
+			transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+			const discord = home.config.channels.discord;
+			if (discord === undefined) throw new Error("makeHome without channels.discord");
+			const started = testDaemon({
+				config: {
+					...home.config,
+					channels: {
+						...home.config.channels,
+						discord: { ...discord, mentionFreeChannels: [CH], peerBots, laneChannelId: CH },
+					},
+				},
+				channels: [discordBinding(transport, { peerBots })],
+				clock,
+				log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
+				bootId: "boot-peer-recheck",
+				stopDrainMs: 0,
+				sweepMs: 3_600_000,
+				gateSweepMs: 0,
+				driverFactory: (origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+					const defs = (daemon ?? started).hostToolsFor(origin);
+					built.push({ origin, tools: defs.map((t) => t.name), defs, driver });
+					return driver;
+				},
+			});
+			daemon = started;
+			await started.start();
+			return started;
+		}
+
+		test("revoked pending (even while frozen) and cut-* peer rows are discarded without opening a turn; owner rows behind them run", async () => {
+			writeFreeze(home.dir, { reason: "hold", by: "cli", now: clock.t });
+			const origin = thread(9100);
+			const seed = openStore({ path: join(home.dir, "jabbu.db"), clock, redact });
+			seed.ensureOrigin(origin, join(home.dir, "sessions", "revoked", "e1"));
+			seed.recordInbound({
+				originKey: origin,
+				platformMessageId: `${CH}:${sf(9101)}`,
+				textRef: "revoked plain peer",
+				threadRef: `${CH}:${sf(9100)}`,
+				peerUserId: REVOKED_PEER,
+			});
+			seed.recordInbound({
+				originKey: origin,
+				platformMessageId: `cut-${CH}:${sf(9102)}`,
+				textRef: "revoked cut peer",
+				threadRef: `${CH}:${sf(9100)}`,
+				peerUserId: REVOKED_PEER,
+			});
+			seed.recordInbound({
+				originKey: origin,
+				platformMessageId: `${CH}:${sf(9103)}`,
+				textRef: "owner after revoked",
+				threadRef: `${CH}:${sf(9100)}`,
+			});
+			seed.close();
+
+			await bootWithPeers([{ userId: PEER, name: "떡" }]);
+			await logs.waitFor(() => logs.count(/event=turn_start /) >= 1, "owner turn_start");
+			expect(daemon?.store.getInbound(`${CH}:${sf(9101)}`)?.state).toBe("discarded");
+			expect(daemon?.store.getInbound(`cut-${CH}:${sf(9102)}`)?.state).toBe("discarded");
+			expect(daemon?.store.getInbound(`${CH}:${sf(9103)}`)?.state).not.toBe("pending");
+			expect(logs.count(/event=peer_revoked_discarded /)).toBe(2);
+			expect(logs.count(new RegExp(`event=peer_revoked_discarded .*id=${CH}:${sf(9101)} .*peer=${REVOKED_PEER}`))).toBe(
+				1,
+			);
+			expect(
+				logs.count(
+					new RegExp(`event=peer_revoked_discarded .*id=cut-${CH}:${sf(9102)} .*peer=${REVOKED_PEER}.*stage=recovery`),
+				),
+			).toBe(1);
+			const prompts = built.flatMap((b) => b.driver.calls).filter((c) => c.startsWith("prompt:"));
+			expect(prompts).toHaveLength(1);
+			expect(prompts[0]).toContain("owner after revoked");
+			expect(prompts[0]).not.toContain("revoked plain peer");
+			expect(prompts[0]).not.toContain("revoked cut peer");
+			clearFreeze(home.dir);
+		});
+
+		test("allowed peer rows and injected [자동 후속] rows still dispatch normally", async () => {
+			const peerOrigin = thread(9200);
+			const autoOrigin = thread(9201);
+			const seed = openStore({ path: join(home.dir, "jabbu.db"), clock, redact });
+			seed.ensureOrigin(peerOrigin, join(home.dir, "sessions", "allowed", "e1"));
+			seed.ensureOrigin(autoOrigin, join(home.dir, "sessions", "auto", "e1"));
+			seed.recordInbound({
+				originKey: peerOrigin,
+				platformMessageId: `${CH}:${sf(9201)}`,
+				textRef: "allowed peer request",
+				threadRef: `${CH}:${sf(9200)}`,
+				peerUserId: PEER,
+			});
+			seed.recordInbound({
+				originKey: autoOrigin,
+				platformMessageId: `${CH}:${sf(9202)}`,
+				textRef: "[자동 후속] 계속 진행",
+				threadRef: `${CH}:${sf(9201)}`,
+				injected: true,
+			});
+			seed.close();
+
+			await bootWithPeers([{ userId: PEER, name: "떡" }]);
+			await logs.waitFor(() => logs.count(/event=turn_start /) >= 2, "allowed peer and auto followup turn_start");
+			expect(logs.count(/event=peer_revoked_discarded /)).toBe(0);
+			const prompts = built.flatMap((b) => b.driver.calls).filter((c) => c.startsWith("prompt:"));
+			expect(prompts.some((p) => p.includes("allowed peer request"))).toBe(true);
+			expect(prompts.some((p) => p.includes("[자동 후속] 계속 진행"))).toBe(true);
+		});
+	});
 });
 
 const THREAD = "200000000000000001:700000000000000001";

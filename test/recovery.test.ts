@@ -1014,6 +1014,80 @@ describe("recovery", () => {
 		expect(drivers.flatMap((d) => d.calls).filter((call) => call.startsWith("prompt:"))).toHaveLength(1);
 	});
 
+	test("a cut peer turn whose sender is no longer allowed is discarded without a cut-* row or continue notice", async () => {
+		const revokedPeer = "300000000000000009";
+		dispatchedRow("p1", "revoked peer work", { opRef: "op-p1", entryCursor: FRESH_LEAF }, { peerUserId: revokedPeer });
+		writeCut([{ originKey: ORIGIN, opRef: "op-p1" }]);
+		const recovered = await recoverDispatched({
+			store,
+			driverFactory: factory(),
+			log: log(),
+			homeDir: dir,
+			now: clock.now,
+			isAllowedPeer: (id) => id !== revokedPeer,
+		});
+		expect(recovered).toEqual({ answered: 0, interrupted: 0, continued: 0 });
+		expect(store.getInbound("p1")?.state).toBe("discarded");
+		expect(resumeRows()).toEqual([]);
+		expect(bodies()).toEqual([]);
+		expect(
+			logLines.some(
+				(line) =>
+					line.includes("event=peer_revoked_discarded") &&
+					line.includes("id=p1") &&
+					line.includes(`peer=${revokedPeer}`) &&
+					line.includes("stage=recovery"),
+			),
+		).toBe(true);
+	});
+
+	test("a cut peer turn whose sender is still allowed creates a cut-* resume row as before", async () => {
+		const allowedPeer = "300000000000000009";
+		dispatchedRow("p1", "allowed peer work", { opRef: "op-p1", entryCursor: FRESH_LEAF }, { peerUserId: allowedPeer });
+		writeCut([{ originKey: ORIGIN, opRef: "op-p1" }]);
+		const recovered = await recoverDispatched({
+			store,
+			driverFactory: factory(),
+			log: log(),
+			homeDir: dir,
+			now: clock.now,
+			isAllowedPeer: (id) => id === allowedPeer,
+		});
+		expect(recovered).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		expect(resumeRows().map((row) => [row.platformMessageId, row.peerUserId])).toEqual([["cut-p1", allowedPeer]]);
+		expect(bodies()).toEqual([CONTINUE_NOTICE]);
+	});
+
+	test("a pending cut-* peer row whose sender is no longer allowed is discarded during recovery", async () => {
+		const revokedPeer = "300000000000000009";
+		store.recordInbound({
+			originKey: ORIGIN,
+			platformMessageId: "cut-p1",
+			textRef: "resume revoked peer",
+			threadRef: "200000000000000001:p1",
+			peerUserId: revokedPeer,
+		});
+		const recovered = await recoverDispatched({
+			store,
+			driverFactory: factory(),
+			log: log(),
+			homeDir: dir,
+			now: clock.now,
+			isAllowedPeer: () => false,
+		});
+		expect(recovered).toEqual({ answered: 0, interrupted: 0, continued: 0 });
+		expect(store.getInbound("cut-p1")?.state).toBe("discarded");
+		expect(
+			logLines.some(
+				(line) =>
+					line.includes("event=peer_revoked_discarded") &&
+					line.includes("id=cut-p1") &&
+					line.includes(`peer=${revokedPeer}`) &&
+					line.includes("stage=recovery"),
+			),
+		).toBe(true);
+	});
+
 	test("a message held by the restart drain waits behind the resume row, whose 직전 턴 is the cut one", async () => {
 		const { opRef } = await dispatchedTurn("m1", "A 저장소 배포", { finish: false });
 		store.recordInbound({ originKey: ORIGIN, platformMessageId: "m2", textRef: "B 문서 요약", threadRef: "t-m2" });
