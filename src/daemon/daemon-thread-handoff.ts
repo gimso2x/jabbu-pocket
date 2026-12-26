@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { errorText } from "../channel/text";
-import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
+import { HANDOFF_MEMO_HEAD, parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { chatOriginKey, parseChatOrigin } from "../core/origin-key";
 import type { HostToolDef } from "../safety/host-tools";
@@ -99,9 +99,7 @@ async function executeOpenThread(
 
 	const original = store.getInbound(threadRef)?.textRef?.trim() ?? "";
 	const textRef =
-		original !== "" && handoff !== ""
-			? `${original}\n\n[메인 채널에서 스레드로 넘긴 작업 메모]\n${handoff}`
-			: original || handoff || title;
+		original !== "" && handoff !== "" ? `${original}${HANDOFF_MEMO_HEAD}${handoff}` : original || handoff || title;
 
 	const { inserted } = store.recordInbound({
 		originKey: threadOrigin,

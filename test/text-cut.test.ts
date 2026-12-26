@@ -41,6 +41,13 @@ describe("previewLine: the cap counts code points", () => {
 		expect(previewLine(unit.repeat(3), undefined, 2)).toBe(`${unit}…`);
 	});
 
+	test("a request moved to a thread shows the owner's words without the handoff memo", () => {
+		const memo = "\n\n[메인 채널에서 스레드로 넘긴 작업 메모]\n오너 원문: '화면 고쳐'";
+		expect(previewLine(`화면 고쳐\n둘째 줄${memo}`)).toBe("화면 고쳐 둘째 줄");
+		expect(previewLine(`[첨부: /tmp/a.png]${memo}`)).toBe("[첨부] a.png");
+		expect(previewLine("화면 [작업 메모] 고쳐")).toBe("화면 [작업 메모] 고쳐");
+	});
+
 	test("previewMemo gives previewLine's line, also for a text asked twice", () => {
 		const memo = previewMemo();
 		for (const text of ["짧은 요청", `**굵게** ${"긴 요청 ".repeat(200)}`, "짧은 요청"])
