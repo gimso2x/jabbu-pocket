@@ -157,6 +157,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 				...(options.spawn === undefined ? {} : { spawn: options.spawn }),
 			});
 		client.observe({
+			onExtensionError: options.onExtensionError,
 			// A stdout line that is not one JSON object is skipped by the client; it is only logged.
 			onUnreadable: (line) => {
 				if (this.#active === client)

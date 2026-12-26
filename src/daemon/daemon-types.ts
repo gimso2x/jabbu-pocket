@@ -12,6 +12,7 @@ import type { ProcessRunner } from "../omp/process-runner-types";
 import type { BackupOptions, BackupResult } from "../ops/backup";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
 import type { ReleaseCheckDeps } from "./daemon-release-notice";
+import type { OmpNotices } from "./omp-notices";
 import type { RestartLauncherDeps } from "./restart";
 
 export interface DaemonOptions {
@@ -24,6 +25,8 @@ export interface DaemonOptions {
 	driverFactory: DriverFactory;
 	/** Keeps the omp child `driverFactory` may hand a new conversation; absent = `standbyOmp` is off. */
 	standby?: StandbyKeeper;
+	/** Tells the owner of a changed omp version and of omp extension errors; absent (tests) = neither. */
+	ompNotices?: Pick<OmpNotices, "ready" | "close">;
 	log: Logger;
 	ompVersion: string;
 	/** Id of this daemon boot (also written to the lock file). */

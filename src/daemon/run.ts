@@ -35,6 +35,9 @@ import { Daemon } from "./daemon";
 import { withHostMark } from "./daemon-orphan-sweep";
 import { refuseMissingWorkspace } from "./doctor-checks";
 import { createResilientLogSink } from "./log-sink";
+import { recordedOmpVersion } from "./omp-boot";
+import { OmpNotices } from "./omp-notices";
+import { ompStartRecipe } from "./omp-runtime";
 import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartGate, testStartStall } from "./run-test-hooks";
 import { getRuntime } from "./runtime";
 import { createShutdown, stopBounded } from "./shutdown";
@@ -213,6 +216,8 @@ export async function runDaemon(
 	const hostLoad = testHostLoad(env);
 	const statfs = testStatfs(env);
 	const agentRuntime = getRuntime(config.agent);
+	// Read before the boot check below overwrites the record.
+	const previousOmp = agentRuntime.kind === "omp" ? recordedOmpVersion(config.homeDir) : undefined;
 	const ompVersion = await agentRuntime.readBootVersion(config, log);
 	const runtime = await bootRuntime({ omp: ompVersion, sourceDir: join(import.meta.dir, "..", ".."), log });
 	log.info("runtime_booted", { omp: runtime.omp, source: runtime.source });
@@ -226,6 +231,25 @@ export async function runDaemon(
 				})
 			: undefined;
 	const standby = config.standbyOmp === true ? openStandby(config.homeDir, log) : undefined;
+	const ompNotices = new OmpNotices(
+		log,
+		previousOmp === undefined || previousOmp === ompVersion
+			? undefined
+			: {
+					from: previousOmp,
+					to: ompVersion,
+					// What a conversation's child starts from, in a throwaway folder.
+					options: (cwd) =>
+						ompStartRecipe({
+							deps: { ...driverDeps, cwdFor: () => cwd },
+							config: daemonOptions.config,
+							origin: "omp-check",
+							systemPrompt: "",
+							unattended: false,
+							dialogs: false,
+						}).options,
+				},
+	);
 	const driverDeps: BotDriverFactoryDeps = {
 		getConfig: () => daemonOptions.config,
 		secretsDir: join(config.homeDir, "secrets"),
@@ -245,6 +269,7 @@ export async function runDaemon(
 		botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
 		presetFor: (origin) => resolveOriginPreset(daemon.store, daemonOptions.config.presets, origin),
 		...(standby === undefined ? {} : { standby }),
+		onExtensionError: ompNotices.extensionError,
 	};
 	const daemonOptions: ConstructorParameters<typeof Daemon>[0] = {
 		config,
@@ -255,6 +280,7 @@ export async function runDaemon(
 		monoNow: () => performance.now(),
 		bootId: lock.info.bootId,
 		ompVersion,
+		ompNotices,
 		channels: channelBindings(config, env, log),
 		crash: crashHook(env),
 		...(hostLoad === undefined ? {} : { hostLoad }),

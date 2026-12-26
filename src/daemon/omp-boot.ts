@@ -7,16 +7,25 @@ import { checkOmpRuntime } from "../omp/runtime-check";
 import { readVersion } from "../ops/read-version";
 import { readRegularText } from "../ops/stamp";
 
-/** Logs the omp version on every start and warns when it differs from the one recorded by the previous start. */
-export async function checkOmpVersion(config: JabbuConfig, log: Logger): Promise<string> {
-	const version = await readVersion([config.ompExecutable, "--version"]);
-	const recorded = join(config.homeDir, "omp-version");
-	let previous: string | undefined;
+const versionFile = (homeDir: string): string => join(homeDir, "omp-version");
+
+/** The omp version the previous start recorded; an unreadable, non-regular or empty record counts as none. */
+export function recordedOmpVersion(homeDir: string): string | undefined {
+	const recorded = versionFile(homeDir);
 	try {
-		if (lstatSync(recorded, { throwIfNoEntry: false })?.isFile() === true) previous = readRegularText(recorded).trim();
+		if (lstatSync(recorded, { throwIfNoEntry: false })?.isFile() === true)
+			return readRegularText(recorded).trim() || undefined;
 	} catch {
 		/* unreadable or non-regular */
 	}
+	return undefined;
+}
+
+/** Logs the omp version on every start and warns when it differs from the one recorded by the previous start. */
+export async function checkOmpVersion(config: JabbuConfig, log: Logger): Promise<string> {
+	const version = await readVersion([config.ompExecutable, "--version"]);
+	const recorded = versionFile(config.homeDir);
+	const previous = recordedOmpVersion(config.homeDir);
 	if (previous !== undefined && previous !== version) log.warn("omp_version_changed", { from: previous, to: version });
 	try {
 		writeFileAtomic(recorded, `${version}\n`, PRIVATE_DURABLE);

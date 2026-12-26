@@ -54,6 +54,8 @@ export interface RpcOmpDriverOptions {
 	claimStandby?: () => OmpRpcClient | undefined;
 	/** Where `omp_stream_unreadable` and `omp_tool_call_malformed` warnings go. */
 	log?: Logger;
+	/** Who hears about the child's `extension_error` frames (`OmpNotices`). */
+	onExtensionError?: ((frame: Record<string, unknown>) => void) | undefined;
 	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** Settlement read retry delays and wait override for deterministic tests. */
