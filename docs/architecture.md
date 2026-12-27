@@ -104,7 +104,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령은 `index.ts`의 `COMMANDS` 표에 있고 모듈은 실행할 때 읽는다(§8 콜드 스타트). 실패 글과 종료 코드로 끝맺는 일은 `command.ts`, 데몬에 묻고 기다리는 일은 `ask-daemon.ts`가 맡는다. 사용법 줄은 잎 모듈 `usage.ts`에만 있어 도움말이 명령 모듈을 읽지 않는다 (파일: `src/cli/index.ts`, `command.ts`, `ask-daemon.ts`, `help.ts`, `usage.ts`) |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머, 시작 시 복구·종료 시 drain, 대화별 호스트 도구 선택, 드라이버 팩토리 (파일: `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts`, `daemon-promises.ts`) |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)·origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 트리 종료, 파일 감시 (파일: `mailbox.ts`, `origin.ts`, `recall.ts`, `terminate-tree.ts`, `promise-parse.ts`) |
-| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다. 새 대화용으로 미리 띄운 omp 하나도 여기서 쥔다 (파일: `driver.ts`, `rpc-client.ts`, `rpc-child.ts`, `standby.ts`, `agy-driver.ts`) |
+| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다. 새 대화용으로 미리 띄운 omp 하나도 여기서 쥔다. 모양을 모르는 값은 `type-guards.ts`의 함수(`rec`·`str`·`num`·`list`·`entriesOf`)로 읽는다 (파일: `driver.ts`, `rpc-client.ts`, `rpc-child.ts`, `standby.ts`, `agy-driver.ts`, `type-guards.ts`) |
 | `src/channel/` | 플랫폼 무관 어댑터 계약과 공용 전달 펌프 (파일: `adapter.ts`, `port.ts`, `pump.ts`) |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필) (파일: `adapter.ts`) |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 (파일: `db.ts`, `transitions.ts`, `schema-version.ts`) |
@@ -115,7 +115,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/lanes/`, `src/dispatch/` | 작업 위임: 작업 레인(worktree·검사 판정·PR·머지), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: `manager.ts`, `checker.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용·턴 상한, 캐시 감시, 시작 여유, 사용량 읽기 (파일: `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`) |
-| `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts`) |
+| `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트와 한도 회복. 건강 게이트는 하나마다 판정 함수 하나이고 `gates.ts`가 모은다. `key=value` 표지 파일은 `stamp.ts`가 읽는다 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts`, `quota-recovery.ts`, `stamp.ts`) |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판 (파일: `server.ts`, `snapshot.ts`) |
 | `src/review/`, `src/wiki/` | 개선 후보 장부 접기·실험 장부 보관·`omp sync`의 스킬 파일 보호, 위키 노트 outbox |
 | `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 (파일: `state.ts`, `guard.ts`, `tools.ts`) |
@@ -249,7 +249,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 채팅 명령 | `src/core/types.ts`(`COMMAND_TEXT`·`parseCommand`), `src/core/mailbox-commands.ts` | 사용 설명서 명령 표, §8 `chat-commands` | 피어 봇 글을 명령으로 읽기(I8) |
 | CLI 명령 | `src/cli/index.ts`의 `COMMANDS` 표 한 줄(명령 모듈은 `await import`), 본문은 `src/cli/command.ts`의 `command`로 감싸고 실패는 `fail`·`usageError`로 끝낸다, 데몬 요청은 `src/cli/ask-daemon.ts`, 사용법 `src/cli/usage.ts`, 목록·`<명령> --help` `src/cli/help.ts` | 사용 설명서, §8 `cli-commands` | 진입점 머리에서 명령 모듈 미리 읽기(§8 콜드 스타트), `usage.ts`가 명령 모듈 import, 명령마다 try/catch로 같은 실패 글 다시 적기 |
 | 설정 키 | `src/config-keys.ts` 선언 한 줄(적용 분류 I12) → 사용 설명서 설정 표 | §8 `config-root-keys` | 기본값으로 충분한 것을 키로 만들기, 환경변수로 같은 것을 또 열기 |
-| 건강 게이트 | `src/ops/gates.ts`(`GATE_NAMES`), 문턱 `src/ops/gate-thresholds.ts` | 사용 설명서 게이트 표·README 개수, §8 `health-gates` | 게이트가 턴을 막게 하기(D8) |
+| 건강 게이트 | `src/ops/gates.ts`(`GATE_NAMES`와 판정 함수 하나. 장부를 읽는 게이트는 `LEDGER_JUDGES` 표에 넣는다), 문턱 `src/ops/gate-thresholds.ts` | 사용 설명서 게이트 표·README 개수, §8 `health-gates` | 게이트가 턴을 막게 하기(D8) |
 | 스키마 | §4의 스키마 파일, `SCHEMA_VERSION` | I6·I22, §9 | 버전 안 올리기, 한 PR에 스키마 변경 둘 |
 | 프롬프트 조각 | 시스템 쪽 `src/safety/floors-text.ts`, 턴 쪽 `src/core/mailbox.ts` 블록 | §1.3 표, 상한 상수, §8 `prompt-tokens` | 정적 구간에 바뀌는 값 넣기(I25), 상한 없는 조각 |
 

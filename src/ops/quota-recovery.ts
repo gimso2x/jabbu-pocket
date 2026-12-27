@@ -1,6 +1,16 @@
 // 공급자 한도 오류로 멈춘 대화방 대기열을 `omp usage --json` 실제 여유 회복 확인 뒤 자동 해제한다.
+
+import { attempt } from "../attempt";
+import { defined, list, num, rec, str } from "../omp/type-guards";
 import type { UsageReport, UsageResponse } from "../omp/usage-json";
-import { FALLBACK_QUOTA_RELEASE_MS, holdResetFormat, type QuotaLiftEntry, usedPercentOfLimit } from "./quota-gate";
+import {
+	FALLBACK_QUOTA_RELEASE_MS,
+	holdResetFormat,
+	isLifted,
+	providerKey,
+	type QuotaLiftEntry,
+	usedPercentOfLimit,
+} from "./quota-gate";
 import { loadJsonTextState, type StateLoadResult } from "./state-load";
 
 export const QUOTA_RECOVERY_CURSOR = "quota_recovery:holds";
@@ -24,14 +34,7 @@ export interface QuotaReleaseEvent {
 	reason: "headroom_recovered" | "manual_lift" | "unmetered_elapsed" | "safety_timeout";
 }
 
-interface InternalHold {
-	provider: string;
-	reason: string;
-	hitAt: number;
-	lastErrorAt?: number;
-	resetAt?: number;
-	origins: Set<string>;
-}
+type InternalHold = Omit<RuntimeQuotaHold, "origins"> & { origins: Set<string> };
 
 const UNIT_MS: Record<string, number> = Object.fromEntries(
 	"ms:1,s:1e3,sec:1e3,secs:1e3,second:1e3,seconds:1e3,m:6e4,min:6e4,mins:6e4,minute:6e4,minutes:6e4,h:36e5,hr:36e5,hrs:36e5,hour:36e5,hours:36e5,d:864e5,day:864e5,days:864e5"
@@ -39,207 +42,119 @@ const UNIT_MS: Record<string, number> = Object.fromEntries(
 		.map((e) => [e.slice(0, e.indexOf(":")), Number(e.slice(e.indexOf(":") + 1))]),
 );
 
-function wallPartsInZone(
-	utcMs: number,
-	timezone: string,
-): { year: number; month: number; day: number; hour: number; minute: number; second: number } | undefined {
-	try {
-		const fmt = new Intl.DateTimeFormat("en-US", {
-			timeZone: timezone,
-			hourCycle: "h23",
-			year: "numeric",
-			month: "2-digit",
-			day: "2-digit",
-			hour: "2-digit",
-			minute: "2-digit",
-			second: "2-digit",
-		});
-		const map: Record<string, number> = {};
-		for (const part of fmt.formatToParts(new Date(utcMs))) {
-			if (part.type !== "literal") map[part.type] = Number(part.value);
-		}
-		if (
-			map.year === undefined ||
-			map.month === undefined ||
-			map.day === undefined ||
-			map.hour === undefined ||
-			map.minute === undefined ||
-			map.second === undefined
-		) {
-			return undefined;
-		}
-		return {
-			year: map.year,
-			month: map.month,
-			day: map.day,
-			hour: map.hour === 24 ? 0 : map.hour,
-			minute: map.minute,
-			second: map.second,
-		};
-	} catch {
-		return undefined;
-	}
+/** A clock reading: year, month (1..12), day, hour, minute, second. */
+type Wall = [number, number, number, number, number, number];
+
+const WALL_FIELDS = ["year", "month", "day", "hour", "minute", "second"] as const;
+
+const utcOf = ([year, month, ...rest]: Wall): number => Date.UTC(year, month - 1, ...rest);
+
+function wallInZone(utcMs: number, timezone: string): Wall | undefined {
+	return attempt(
+		() => {
+			const fmt = new Intl.DateTimeFormat("en-US", {
+				timeZone: timezone,
+				hourCycle: "h23",
+				year: "numeric",
+				month: "2-digit",
+				day: "2-digit",
+				hour: "2-digit",
+				minute: "2-digit",
+				second: "2-digit",
+			});
+			const parts = new Map<string, number>(
+				fmt.formatToParts(new Date(utcMs)).map((part) => [part.type, Number(part.value)]),
+			);
+			return WALL_FIELDS.map((field) => parts.get(field) ?? Number.NaN) as Wall;
+		},
+		() => undefined,
+	);
 }
 
 const ZONE_SUFFIX_RE = /^(.*?)\s*\(([A-Za-z][A-Za-z0-9_+\-/]{0,63})\)$/;
-const MONTH_NUMBERS: Record<string, number> = {
-	jan: 1,
-	feb: 2,
-	mar: 3,
-	apr: 4,
-	may: 5,
-	jun: 6,
-	jul: 7,
-	aug: 8,
-	sep: 9,
-	oct: 10,
-	nov: 11,
-	dec: 12,
-};
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const MONTH_DAY_TIME_RE =
 	/^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:,\s*|\s+)(?:at\s+)?(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm)?$/i;
 const TIME_ONLY_RE = /^(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm)?$/i;
 const PAST_RESET_GRACE_MS = 86_400_000;
 
-function resolveClockTime(
-	hourStr: string,
-	minuteStr: string | undefined,
-	secondStr: string | undefined,
-	meridiem: string | undefined,
-): { hour: number; minute: number; second: number } | undefined {
-	let hour = Number(hourStr);
-	const minute = minuteStr === undefined ? 0 : Number(minuteStr);
-	const second = secondStr === undefined ? 0 : Number(secondStr);
-	if (!Number.isInteger(hour) || !Number.isInteger(minute) || !Number.isInteger(second)) return undefined;
-	if (minute < 0 || minute > 59 || second < 0 || second > 59) return undefined;
-	if (meridiem !== undefined) {
-		if (hour < 1 || hour > 12) return undefined;
-		hour = (hour % 12) + (meridiem.toLowerCase() === "pm" ? 12 : 0);
-	} else {
-		if (minuteStr === undefined || hour < 0 || hour > 23) return undefined;
-	}
-	return { hour, minute, second };
+/** The hour, minute and second of `H[:MM[:SS]] [am|pm]` parts; undefined when out of range or a bare hour. */
+function clockTime(parts: readonly (string | undefined)[]): [number, number, number] | undefined {
+	const [hourText, minuteText, secondText, meridiem] = parts;
+	const [hour, minute, second] = [Number(hourText), Number(minuteText ?? 0), Number(secondText ?? 0)];
+	if (minute > 59 || second > 59) return undefined;
+	if (meridiem === undefined) return minuteText === undefined || hour > 23 ? undefined : [hour, minute, second];
+	if (hour < 1 || hour > 12) return undefined;
+	return [(hour % 12) + (meridiem.toLowerCase() === "pm" ? 12 : 0), minute, second];
 }
 
-function zonedWallTimeToUtcMs(
-	wall: { year: number; month: number; day: number; hour: number; minute: number; second: number },
-	timezone: string,
-): number | undefined {
-	const guess = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second);
+function zonedWallTimeToUtcMs(wall: Wall, timezone: string): number | undefined {
+	const guess = utcOf(wall);
 	const guessDate = new Date(guess);
-	if (guessDate.getUTCMonth() + 1 !== wall.month || guessDate.getUTCDate() !== wall.day) return undefined;
-	const p1 = wallPartsInZone(guess, timezone);
-	if (p1 === undefined) return undefined;
-	const apparent1 = Date.UTC(p1.year, p1.month - 1, p1.day, p1.hour, p1.minute, p1.second);
-	const refined = guess - (apparent1 - guess);
-	const p2 = wallPartsInZone(refined, timezone);
-	if (p2 === undefined) return refined;
-	const apparent2 = Date.UTC(p2.year, p2.month - 1, p2.day, p2.hour, p2.minute, p2.second);
-	return refined - (apparent2 - guess);
+	if (guessDate.getUTCMonth() + 1 !== wall[1] || guessDate.getUTCDate() !== wall[2]) return undefined;
+	const seen = wallInZone(guess, timezone);
+	if (seen === undefined) return undefined;
+	const refined = guess - (utcOf(seen) - guess);
+	const seenAgain = wallInZone(refined, timezone);
+	return seenAgain === undefined ? refined : refined - (utcOf(seenAgain) - guess);
+}
+
+/** `"3h51m29s"` in ms; undefined when it holds anything but durations. */
+function durationMs(body: string): number | undefined {
+	const tokenRe =
+		/(\d+(?:\.\d+)?)\s*(ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])/gi;
+	let totalMs = 0;
+	const leftover = body.replace(tokenRe, (_all, count: string, unit: string) => {
+		totalMs += (num(Number(count)) ?? 0) * (UNIT_MS[unit.toLowerCase()] ?? 0);
+		return " ";
+	});
+	return totalMs <= 0 || leftover.replace(/[,and\s]/gi, "") !== "" ? undefined : Math.round(totalMs);
+}
+
+/** A wall time in `timezone`: with a date, with a month and day (this year's, or next year's once that is over a day
+ * past), or the next time the clock shows it. */
+function wallTimeMs(text: string, now: number, timezone: string): number | undefined {
+	// The ranges are checked by the pattern or by clockTime and zonedWallTimeToUtcMs rejects impossible days:
+	// Date.UTC would silently normalize ("25:00" → next-day 01:00, 2월 31일 → 3월 3일) instead.
+	const dated = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T]([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(
+		text,
+	);
+	if (dated !== null) return zonedWallTimeToUtcMs(dated.slice(1).map((part) => Number(part ?? 0)) as Wall, timezone);
+	const monthDay = MONTH_DAY_TIME_RE.exec(text);
+	const clock = clockTime(monthDay?.slice(3) ?? TIME_ONLY_RE.exec(text)?.slice(1) ?? []);
+	const today = clock === undefined ? undefined : wallInZone(now, timezone);
+	if (clock === undefined || today === undefined) return undefined;
+	const [year, month, day] = today;
+	if (monthDay !== null) {
+		const [, name = "", date] = monthDay;
+		const inYear = (y: number): number | undefined =>
+			zonedWallTimeToUtcMs([y, MONTHS.indexOf(name.slice(0, 3).toLowerCase()) + 1, Number(date), ...clock], timezone);
+		const thisYear = inYear(year);
+		return thisYear !== undefined && thisYear >= now - PAST_RESET_GRACE_MS ? thisYear : inYear(year + 1);
+	}
+	const sameDay = zonedWallTimeToUtcMs([year, month, day, ...clock], timezone);
+	if (sameDay === undefined || sameDay > now) return sameDay;
+	const next = new Date(Date.UTC(year, month - 1, day + 1));
+	return zonedWallTimeToUtcMs([next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), ...clock], timezone);
 }
 
 /** `extractResetAt`이 뽑은 상대 기간(`"3h51m29s 뒤"`) 또는 시각 문자열을 epoch ms로 변환한다. */
 export function parseResetAtMs(resetAt: string | undefined, now: number, timezone: string): number | undefined {
-	if (resetAt === undefined) return undefined;
-	const trimmed = resetAt.trim();
-	if (trimmed === "") return undefined;
-
+	const text = resetAt?.trim() ?? "";
 	let target: number | undefined;
-	if (trimmed.endsWith(" 뒤")) {
-		const body = trimmed.slice(0, -" 뒤".length).trim();
-		const tokenRe =
-			/(\d+(?:\.\d+)?)\s*(ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])/gi;
-		let totalMs = 0;
-		let matched = false;
-		const leftover = body.replace(tokenRe, (_all, numStr: string, unit: string) => {
-			const n = Number(numStr);
-			const factor = UNIT_MS[unit.toLowerCase()];
-			if (Number.isFinite(n) && factor !== undefined) {
-				totalMs += n * factor;
-				matched = true;
-			}
-			return " ";
-		});
-		if (!matched || totalMs <= 0 || leftover.replace(/[,and\s]/gi, "") !== "") return undefined;
-		target = now + Math.round(totalMs);
+	if (text.endsWith(" 뒤")) {
+		const wait = durationMs(text.slice(0, -" 뒤".length));
+		target = wait === undefined ? undefined : now + wait;
 	} else {
-		let body = trimmed;
-		let effectiveTz = timezone;
-		const zoneMatch = ZONE_SUFFIX_RE.exec(trimmed);
-		if (zoneMatch?.[1] !== undefined && zoneMatch[2] !== undefined) {
-			if (wallPartsInZone(now, zoneMatch[2]) === undefined) return undefined;
-			body = zoneMatch[1].trim();
-			effectiveTz = zoneMatch[2];
-		}
-
-		if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(body)) {
-			const parsed = Date.parse(body.includes(" ") ? body.replace(" ", "T") : body);
-			if (Number.isFinite(parsed)) target = parsed;
-		} else {
-			// The hour/minute/second ranges are part of the patterns and zonedWallTimeToUtcMs rejects impossible
-			// days: Date.UTC would silently normalize ("25:00" → next-day 01:00, 2월 31일 → 3월 3일) instead.
-			const dtMatch =
-				/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T]([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(body);
-			if (dtMatch !== null) {
-				target = zonedWallTimeToUtcMs(
-					{
-						year: Number(dtMatch[1]),
-						month: Number(dtMatch[2]),
-						day: Number(dtMatch[3]),
-						hour: Number(dtMatch[4]),
-						minute: Number(dtMatch[5]),
-						second: Number(dtMatch[6] ?? "0"),
-					},
-					effectiveTz,
-				);
-			} else {
-				const mdMatch = MONTH_DAY_TIME_RE.exec(body);
-				if (mdMatch !== null) {
-					const month = MONTH_NUMBERS[(mdMatch[1] ?? "").slice(0, 3).toLowerCase()];
-					const day = Number(mdMatch[2]);
-					const clock = resolveClockTime(mdMatch[3] ?? "", mdMatch[4], mdMatch[5], mdMatch[6]);
-					const nowWall = wallPartsInZone(now, effectiveTz);
-					if (month !== undefined && day >= 1 && day <= 31 && clock !== undefined && nowWall !== undefined) {
-						const candidate = zonedWallTimeToUtcMs({ year: nowWall.year, month, day, ...clock }, effectiveTz);
-						if (candidate !== undefined && candidate >= now - PAST_RESET_GRACE_MS) {
-							target = candidate;
-						} else {
-							target = zonedWallTimeToUtcMs({ year: nowWall.year + 1, month, day, ...clock }, effectiveTz);
-						}
-					}
-				} else {
-					const hmMatch = TIME_ONLY_RE.exec(body);
-					const clock =
-						hmMatch === null ? undefined : resolveClockTime(hmMatch[1] ?? "", hmMatch[2], hmMatch[3], hmMatch[4]);
-					const nowWall = clock === undefined ? undefined : wallPartsInZone(now, effectiveTz);
-					if (clock !== undefined && nowWall !== undefined) {
-						const sameDay = zonedWallTimeToUtcMs(
-							{ year: nowWall.year, month: nowWall.month, day: nowWall.day, ...clock },
-							effectiveTz,
-						);
-						if (sameDay !== undefined) {
-							if (sameDay > now) target = sameDay;
-							else {
-								const next = new Date(Date.UTC(nowWall.year, nowWall.month - 1, nowWall.day + 1));
-								target = zonedWallTimeToUtcMs(
-									{
-										year: next.getUTCFullYear(),
-										month: next.getUTCMonth() + 1,
-										day: next.getUTCDate(),
-										...clock,
-									},
-									effectiveTz,
-								);
-							}
-						}
-					}
-				}
-			}
-		}
+		// A trailing `(Zone/Name)` names the zone the time is in; one that does not exist makes it unreadable.
+		const named = ZONE_SUFFIX_RE.exec(text);
+		const [, body = text, zone = timezone] = named ?? [];
+		if (named !== null && wallInZone(now, zone) === undefined) return undefined;
+		target = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(body)
+			? num(Date.parse(body.replace(" ", "T")))
+			: wallTimeMs(body, now, zone);
 	}
-
-	if (target === undefined || !Number.isFinite(target) || target > now + MAX_FUTURE_RESET_MS) return undefined;
-	return target;
+	return target === undefined || target > now + MAX_FUTURE_RESET_MS ? undefined : target;
 }
 
 /** omp answers `usage` from a cache that lives 5 minutes (`USAGE_REPORT_TTL_MS`); an older report is not a fresh look. */
@@ -267,9 +182,9 @@ export function providerHeadroomStatus(
 	holdPct: number,
 	counts: (report: UsageReport) => boolean,
 ): "recovered" | "exhausted" | "unmetered" {
-	const key = provider.trim().toLowerCase();
+	const key = providerKey(provider);
 	const reports =
-		key === "*" ? response.reports : response.reports.filter((report) => report.provider.trim().toLowerCase() === key);
+		key === "*" ? response.reports : response.reports.filter((report) => providerKey(report.provider) === key);
 	if (reports.length === 0) return "unmetered";
 	// A report shows headroom when it counts, a computable limit exists and every computable limit is under the hold
 	// pct. An uncomputable limit is no evidence either way; a report with no computable limit stays exhausted.
@@ -285,23 +200,8 @@ export function providerHeadroomStatus(
 	return (key === "*" ? reports.every(hasHeadroom) : reports.some(hasHeadroom)) ? "recovered" : "exhausted";
 }
 
-function isLifted(provider: string, now: number, lifts?: ReadonlyMap<string, QuotaLiftEntry>): boolean {
-	if (lifts === undefined) return false;
-	const all = lifts.get("*");
-	if (all !== undefined && all.untilMs > now) return true;
-	const own = lifts.get(provider);
-	return own !== undefined && own.untilMs > now;
-}
-
-function toSnapshot(hold: InternalHold): RuntimeQuotaHold {
-	return {
-		provider: hold.provider,
-		reason: hold.reason,
-		hitAt: hold.hitAt,
-		...(hold.lastErrorAt === undefined ? {} : { lastErrorAt: hold.lastErrorAt }),
-		...(hold.resetAt === undefined ? {} : { resetAt: hold.resetAt }),
-		origins: [...hold.origins].sort(),
-	};
+function toSnapshot({ provider, reason, hitAt, lastErrorAt, resetAt, ...hold }: InternalHold): RuntimeQuotaHold {
+	return defined({ provider, reason, hitAt, lastErrorAt, resetAt, origins: [...hold.origins].sort() });
 }
 
 // A hold blocks until the later of the 5h safety window (armed off the last recorded error, not the first)
@@ -328,26 +228,23 @@ export class QuotaRecoveryTracker {
 		originAdded: boolean;
 		hold: RuntimeQuotaHold;
 	} {
-		const provider = input.provider.trim().toLowerCase() || "*";
+		const provider = providerKey(input.provider) || "*";
 		const existing = this.#holds.get(provider);
-		if (existing === undefined) {
-			const created: InternalHold = {
-				provider,
-				reason: input.reason,
-				hitAt: input.now,
-				...(input.resetAt === undefined ? {} : { resetAt: input.resetAt }),
-				origins: new Set([input.originKey]),
-			};
-			this.#holds.set(provider, created);
-			return { opened: true, originAdded: true, hold: toSnapshot(created) };
-		}
-		const hadOrigin = existing.origins.has(input.originKey);
-		existing.origins.add(input.originKey);
-		existing.reason = input.reason;
-		existing.lastErrorAt = input.now; // a repeat error re-arms the 5h window; `hitAt` stays the notice key.
-		// The latest error's reset is the freshest observation, so it replaces a stale one even when shorter.
-		if (input.resetAt !== undefined) existing.resetAt = input.resetAt;
-		return { opened: false, originAdded: !hadOrigin, hold: toSnapshot(existing) };
+		const hold: InternalHold = {
+			provider,
+			reason: input.reason,
+			hitAt: existing?.hitAt ?? input.now,
+			lastErrorAt: existing === undefined ? undefined : input.now, // a repeat error re-arms the 5h window; `hitAt` stays the notice key.
+			// The latest error's reset is the freshest observation, so it replaces a stale one even when shorter.
+			resetAt: input.resetAt ?? existing?.resetAt,
+			origins: new Set([...(existing?.origins ?? []), input.originKey]),
+		};
+		this.#holds.set(provider, hold);
+		return {
+			opened: existing === undefined,
+			originAdded: existing?.origins.has(input.originKey) !== true,
+			hold: toSnapshot(hold),
+		};
 	}
 
 	holdForProvider(
@@ -356,73 +253,47 @@ export class QuotaRecoveryTracker {
 		lifts?: ReadonlyMap<string, QuotaLiftEntry>,
 		originKey?: string,
 	): RuntimeQuotaHold | undefined {
-		const normalized = provider?.trim().toLowerCase();
-		if (normalized !== undefined && normalized !== "") {
-			const exact = this.#holds.get(normalized);
-			if (exact !== undefined && !isLifted(exact.provider, now, lifts) && holdBlocks(exact, now)) {
-				return toSnapshot(exact);
-			}
-		}
+		const waits = (hold: InternalHold | undefined): hold is InternalHold =>
+			hold !== undefined && !isLifted(hold.provider, now, lifts) && holdBlocks(hold, now);
+		const exact = this.#holds.get(providerKey(provider ?? ""));
+		if (waits(exact)) return toSnapshot(exact);
 		const wild = this.#holds.get("*");
-		if (
-			wild !== undefined &&
-			(wild.origins.size === 0 || (originKey !== undefined && wild.origins.has(originKey))) &&
-			!isLifted("*", now, lifts) &&
-			holdBlocks(wild, now)
-		) {
-			return toSnapshot(wild);
-		}
-		return undefined;
+		const covers = wild?.origins.size === 0 || (originKey !== undefined && wild?.origins.has(originKey) === true);
+		return covers && waits(wild) ? toSnapshot(wild) : undefined;
 	}
 
 	formatOriginHold(hold: RuntimeQuotaHold, timezone: string): string {
-		let resetSuffix = "";
-		if (hold.resetAt !== undefined) {
-			resetSuffix = ` (예상 초기화 ${holdResetFormat(timezone).format(new Date(hold.resetAt))})`;
-		}
+		const resetSuffix =
+			hold.resetAt === undefined ? "" : ` (예상 초기화 ${holdResetFormat(timezone).format(new Date(hold.resetAt))})`;
 		const target = hold.provider === "*" ? "현재 모델" : hold.provider;
 		return `공급자 한도(${target}) 복구 대기 중${resetSuffix} — 여유 회복 확인 시 자동 재개 (\`!model\`로 즉시 전환)`;
 	}
 
+	/** Drops every hold `reasonOf` names a release reason for, and reports them. */
+	#release(reasonOf: (hold: InternalHold) => QuotaReleaseEvent["reason"] | undefined): QuotaReleaseEvent[] {
+		return [...this.#holds.values()].flatMap((hold) => {
+			const reason = reasonOf(hold);
+			if (reason === undefined) return [];
+			this.#holds.delete(hold.provider);
+			return [{ provider: hold.provider, origins: toSnapshot(hold).origins, reason }];
+		});
+	}
+
 	evaluateUsageRecovery(response: UsageResponse, holdPct: number, now: number): QuotaReleaseEvent[] {
-		const events: QuotaReleaseEvent[] = [];
-		for (const [provider, hold] of this.#holds) {
-			const status = providerHeadroomStatus(
-				response,
-				provider,
-				holdPct,
-				freshAfterFailure(hold.lastErrorAt ?? hold.hitAt, now),
-			);
-			if (status === "recovered") {
-				this.#holds.delete(provider);
-				events.push({ provider, origins: [...hold.origins].sort(), reason: "headroom_recovered" });
-				continue;
-			}
-			if (status === "unmetered") {
-				const releasedAt = Math.max(hold.resetAt ?? 0, (hold.lastErrorAt ?? hold.hitAt) + UNMETERED_QUOTA_HOLD_MS);
-				if (now >= releasedAt) {
-					this.#holds.delete(provider);
-					events.push({ provider, origins: [...hold.origins].sort(), reason: "unmetered_elapsed" });
-				}
-			}
-		}
-		return events;
+		return this.#release((hold) => {
+			const failedAt = hold.lastErrorAt ?? hold.hitAt;
+			const status = providerHeadroomStatus(response, hold.provider, holdPct, freshAfterFailure(failedAt, now));
+			if (status === "recovered") return "headroom_recovered";
+			const releasedAt = Math.max(hold.resetAt ?? 0, failedAt + UNMETERED_QUOTA_HOLD_MS);
+			return status === "unmetered" && now >= releasedAt ? "unmetered_elapsed" : undefined;
+		});
 	}
 
 	checkLiftsAndExpiry(now: number, lifts?: ReadonlyMap<string, QuotaLiftEntry>): QuotaReleaseEvent[] {
-		const events: QuotaReleaseEvent[] = [];
-		for (const [provider, hold] of this.#holds) {
-			if (isLifted(provider, now, lifts)) {
-				this.#holds.delete(provider);
-				events.push({ provider, origins: [...hold.origins].sort(), reason: "manual_lift" });
-				continue;
-			}
-			if (!holdBlocks(hold, now)) {
-				this.#holds.delete(provider);
-				events.push({ provider, origins: [...hold.origins].sort(), reason: "safety_timeout" });
-			}
-		}
-		return events;
+		return this.#release((hold) => {
+			if (isLifted(hold.provider, now, lifts)) return "manual_lift";
+			return holdBlocks(hold, now) ? undefined : "safety_timeout";
+		});
 	}
 
 	shouldProbeNow(now: number, lastPollAt: number, pollMs: number): boolean {
@@ -440,9 +311,8 @@ export class QuotaRecoveryTracker {
 	restore(raw: string | undefined, now: number = Date.now()): StateLoadResult<number> {
 		this.#holds.clear();
 		const loaded = loadJsonTextState(raw, (value) => {
-			if (typeof value !== "object" || value === null) return undefined;
-			const parsed = value as { version?: unknown; holds?: unknown };
-			return parsed.version === 1 && Array.isArray(parsed.holds) ? parsed.holds : undefined;
+			const { version, holds } = rec(value);
+			return version === 1 && Array.isArray(holds) ? holds : undefined;
 		});
 		if (loaded.kind === "missing") return loaded;
 		if (loaded.kind === "unreadable") {
@@ -455,21 +325,23 @@ export class QuotaRecoveryTracker {
 			return loaded;
 		}
 		for (const item of loaded.value) {
-			if (typeof item !== "object" || item === null) continue;
-			const rec = item as Partial<RuntimeQuotaHold>;
-			if (typeof rec.provider !== "string" || typeof rec.reason !== "string") continue;
-			if (typeof rec.hitAt !== "number" || !Number.isFinite(rec.hitAt)) continue;
-			if (rec.resetAt !== undefined && (typeof rec.resetAt !== "number" || !Number.isFinite(rec.resetAt))) continue;
-			const origins = Array.isArray(rec.origins)
-				? rec.origins.filter((o): o is string => typeof o === "string" && o !== "")
-				: [];
-			const key = rec.provider.trim().toLowerCase() || "*";
+			const saved = rec(item);
+			const provider = str(saved.provider);
+			const reason = str(saved.reason);
+			const hitAt = num(saved.hitAt);
+			const resetAt = num(saved.resetAt);
+			if (provider === undefined || reason === undefined || hitAt === undefined) continue;
+			if (saved.resetAt !== undefined && resetAt === undefined) continue;
+			const key = providerKey(provider) || "*";
+			const origins = list(saved.origins).filter(
+				(origin): origin is string => typeof origin === "string" && origin !== "",
+			);
 			this.#holds.set(key, {
 				provider: key,
-				reason: rec.reason,
-				hitAt: rec.hitAt,
-				...(Number.isFinite(rec.lastErrorAt) ? { lastErrorAt: rec.lastErrorAt as number } : {}),
-				...(rec.resetAt === undefined ? {} : { resetAt: rec.resetAt }),
+				reason,
+				hitAt,
+				lastErrorAt: num(saved.lastErrorAt),
+				resetAt,
 				origins: new Set(origins),
 			});
 		}
