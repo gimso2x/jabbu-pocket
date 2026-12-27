@@ -154,11 +154,12 @@ function addApprovals(db: Database, since: number, until: number, link: Link, ad
 			...(lane === undefined ? {} : { lane }),
 			...optionalLink(url ?? undefined),
 		};
+		const title = approvalTitle(redact(row.summary));
 		if (row.status === "pending") {
-			add("decisions", { text: `열린 카드: ${approvalTitle(row.summary)}`, ...common });
+			add("decisions", { text: `열린 카드: ${title}`, ...common });
 		} else if (row.decided_at !== null) {
 			add("approvals", {
-				text: `${approvalTitle(row.summary)}: ${APPROVAL_OUTCOME_WORDS[row.status] ?? row.status}`,
+				text: `${title}: ${APPROVAL_OUTCOME_WORDS[row.status] ?? row.status}`,
 				...common,
 				at: iso(row.decided_at),
 			});

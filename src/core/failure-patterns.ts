@@ -58,13 +58,13 @@ export const PROMPT_FINGERPRINT_REJECTED = /\bagy prompt rejected\b|prompt finge
 
 /** Provider usage/rate limits (429, rate-limit, too many requests, usage limit, quota, billing exhaustion). */
 export const PROVIDER_LIMIT =
-	/\b429\b|rate[\s_-]?limit|too\s+many\s+requests|usage[\s_-]?(?:limit|cap)|limit\s+exhausted|quota|쿼터\s*초과|resource[\s_-]?exhausted|throttl|insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required|billing[\s_-]?hard[\s_-]?limit(?:[\s_-]?reached)?|(?:requests?|tokens?)[\s_-]+per[\s_-]+day|free-models-per-day|daily[\s_-]+(?:limit|quota|cap)/i;
+	/\b429\b|rate[\s_-]?limit|too\s+many\s+requests|usage[\s_-]?(?:limit|cap)|limit\s+exhausted|quota|쿼터\s*초과|resource[\s_-]?exhausted|throttl|insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required|billing[\s_-]?hard[\s_-]?limit(?:[\s_-]?reached)?|(?:requests?|tokens?)[\s_-]+per[\s_-]+day|free-models-per-day|daily[\s_-]+(?:limit|quota|cap)|\b(?:weekly|monthly)[\s_-]+(?:limit|quota|cap)\b/i;
 
 /** OpenAI-style 429 `"Request too large for <model> ... on tokens per min (TPM)"`: single-request size exceeds model limit. */
 export const REQUEST_TOO_LARGE_FOR = /\brequest\s+too\s+large\s+for\b/i;
 
 export const CONTEXT_OVERFLOW =
-	/context[\s_-]?(?:length|window|limit|size)|maximum\s+(?:context|prompt\s+length)|(?:prompt|input)\s+is\s+too\s+long|too\s+many\s+tokens|input\s+token\s+count[^.\n]{0,40}exceeds|reduce\s+the\s+length\s+of\s+the\s+(?:messages|prompt|input)/i;
+	/context[\s_-]?(?:length|window|limit|size)|maximum\s+(?:context|prompt\s+length)|(?:prompt|input)\s+is\s+too\s+long|too\s+many\s+tokens|input\s+token\s+count[^.\n]{0,40}exceeds|reduce\s+the\s+length\s+of\s+the\s+(?:messages|prompt|input)|configured\s+input\s+limit/i;
 
 export const MODEL_REJECTED =
 	/could\s+not\s+restore\s+model|model[\s_-]?not[\s_-]?found|no[\s_-]?such[\s_-]?model|unknown[\s_-]?model|invalid[\s_-]?model|unsupported[\s_-]?model|\bmodel\b[^.\n]{0,40}\b(?:is\s+not\s+supported|does\s+not\s+exist|not\s+available)\b|unsupported[\s_-]?(?:parameter|value)/i;
@@ -113,7 +113,50 @@ const MEDIA_LIMIT_EXCEEDED =
 	/\btoo[\s_-]?many[\s_-]?(?:images|pdfs|documents|videos|audios|media|attachments)\b|\bmax(?:imum)?(?:\s+allowed)?(?:\s+(?:number\s+of|count\s+of))?\s+(?:images?|pdfs?|documents?|videos?|audios?|attachments?)(?:\s+for\s+\S+)?(?:\s+(?:is|of))?(?:\s*[:=]|\s+)(?:\d+|one)\b|\bmax(?:imum)?(?:\s+allowed)?(?:\s+of)?\s+(?:\d+|one)\s+(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\b|\bat\s+most\s+(?:\d+|one)\s+(?:new\s+)?(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\b|\bmay\s+include\s+(?:\d+|one)\s+(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\b|\b(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\s+(?:limit|count)\s+exceeded\b|\bexceeds\s+(?:the\s+)?max(?:imum)?\s+(?:number\s+of\s+)?(?:images?|pdfs?|documents?|videos?|audios?|attachments?)\b|\b(?:image|pdf|document|video|audio|attachment)\s+(?:size\s+)?exceeds\s+\d+(?:\.\d+)?\s*(?:kb|kib|mb|mib|gb|bytes?|b)\b/i;
 
 const ISO_TIMESTAMP = "\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}:?\\d{2})?";
-const RESET_AT_PATTERN = new RegExp(`resets?\\s+at\\s+(${ISO_TIMESTAMP}|\\d{1,2}:\\d{2}(?::\\d{2})?)`, "i");
+const OPTIONAL_IANA_ZONE = "(?:\\s*\\([A-Za-z][A-Za-z0-9_+\\-/]{0,63}\\))?";
+const MONTH_NAME =
+	"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const CLOCK_12_OR_24 = "(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*(?:am|pm))?|\\d{1,2}\\s*(?:am|pm))\\b";
+const RESET_LIMIT_CONTEXT = /\b(?:429|403|rate[\s_-]?limit|limit|quota|usage|window|throttl[a-z]*)\b/i;
+const ABSOLUTE_RESET_PATTERN = new RegExp(
+	`resets?\\s+(at\\s+)?(${ISO_TIMESTAMP}${OPTIONAL_IANA_ZONE}|${MONTH_NAME}\\.?\\s+\\d{1,2}(?:,\\s*|\\s+)(?:at\\s+)?${CLOCK_12_OR_24}${OPTIONAL_IANA_ZONE}|${CLOCK_12_OR_24}${OPTIONAL_IANA_ZONE})`,
+	"gi",
+);
+const ZONE_SUFFIX_RE = /^(.*?)\s*\(([A-Za-z][A-Za-z0-9_+\-/]{0,63})\)$/;
+const ISO_PARTS_RE = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
+const MONTH_DAY_CLOCK_RE = new RegExp(
+	`^(${MONTH_NAME})\\.?\\s+(\\d{1,2})(?:,\\s*|\\s+)(?:at\\s+)?(\\d{1,2})(?::(\\d{2})(?::(\\d{2}))?)?\\s*(am|pm)?$`,
+	"i",
+);
+const CLOCK_ONLY_RE = /^(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm)?$/i;
+const MONTH_MAX_DAYS: Record<string, number> = {
+	jan: 31,
+	feb: 29,
+	mar: 31,
+	apr: 30,
+	may: 31,
+	jun: 30,
+	jul: 31,
+	aug: 31,
+	sep: 30,
+	oct: 31,
+	nov: 30,
+	dec: 31,
+};
+const MONTH_INDEX: Record<string, number> = {
+	jan: 1,
+	feb: 2,
+	mar: 3,
+	apr: 4,
+	may: 5,
+	jun: 6,
+	jul: 7,
+	aug: 8,
+	sep: 9,
+	oct: 10,
+	nov: 11,
+	dec: 12,
+};
 const RETRY_AFTER_ISO_PATTERN = new RegExp(`\\bretry[-_\\s]after\\s*[:=]\\s*(${ISO_TIMESTAMP})`, "i");
 const RESET_AT_KV_ISO_PATTERN = new RegExp(`\\b(?:resets?_at)["']?\\s*[:=]\\s*["']?(${ISO_TIMESTAMP})["']?`, "i");
 const RESET_AT_EPOCH_PATTERN = /\b(?:resets?_at)["']?\s*[:=]\s*["']?(\d{10,16}(?:\.\d{1,6})?)["']?(?=$|[\s,}\])"';])/gi;
@@ -197,11 +240,89 @@ function extractNumericResetSeconds(reason: string): string | undefined {
 	return undefined;
 }
 
-/** Extracts a raw reset timestamp or `"<duration> 뒤"` from `resets at`, `resets in/after`, `retry/try again in/after`, or JSON/KV numeric fields. */
+function isValidIanaZone(zone: string): boolean {
+	try {
+		new Intl.DateTimeFormat("en-US", { timeZone: zone });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function isValidClock(
+	hourStr: string,
+	minuteStr: string | undefined,
+	secondStr: string | undefined,
+	meridiem: string | undefined,
+): boolean {
+	const hour = Number(hourStr);
+	const minute = minuteStr === undefined ? 0 : Number(minuteStr);
+	const second = secondStr === undefined ? 0 : Number(secondStr);
+	if (!Number.isInteger(hour) || !Number.isInteger(minute) || !Number.isInteger(second)) return false;
+	if (minute < 0 || minute > 59 || second < 0 || second > 59) return false;
+	if (meridiem !== undefined) return hour >= 1 && hour <= 12;
+	return minuteStr !== undefined && hour >= 0 && hour <= 23;
+}
+
+function isValidIsoDate(year: number, month: number, day: number): boolean {
+	if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+	const probe = new Date(Date.UTC(year, month - 1, day));
+	return probe.getUTCFullYear() === year && probe.getUTCMonth() + 1 === month && probe.getUTCDate() === day;
+}
+
+function isValidAbsoluteResetCandidate(candidate: string): boolean {
+	let body = candidate.trim();
+	const zoneMatch = ZONE_SUFFIX_RE.exec(body);
+	if (zoneMatch?.[1] !== undefined && zoneMatch[2] !== undefined) {
+		if (!isValidIanaZone(zoneMatch[2])) return false;
+		body = zoneMatch[1].trim();
+	}
+	const isoMatch = ISO_PARTS_RE.exec(body);
+	if (isoMatch !== null) {
+		return (
+			isValidIsoDate(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3])) &&
+			isValidClock(isoMatch[4] ?? "", isoMatch[5], isoMatch[6], undefined)
+		);
+	}
+	const monthMatch = MONTH_DAY_CLOCK_RE.exec(body);
+	if (monthMatch !== null) {
+		const mon = (monthMatch[1] ?? "").slice(0, 3).toLowerCase();
+		const maxDay = MONTH_MAX_DAYS[mon];
+		const day = Number(monthMatch[2]);
+		if (maxDay === undefined || MONTH_INDEX[mon] === undefined || day < 1 || day > maxDay) return false;
+		return isValidClock(monthMatch[3] ?? "", monthMatch[4], monthMatch[5], monthMatch[6]);
+	}
+	const clockMatch = CLOCK_ONLY_RE.exec(body);
+	if (clockMatch !== null) {
+		return isValidClock(clockMatch[1] ?? "", clockMatch[2], clockMatch[3], clockMatch[4]);
+	}
+	return false;
+}
+
+function extractAbsoluteResetAt(reason: string): string | undefined {
+	ABSOLUTE_RESET_PATTERN.lastIndex = 0;
+	for (const match of reason.matchAll(ABSOLUTE_RESET_PATTERN)) {
+		const hasAt = match[1] !== undefined;
+		const candidate = match[2];
+		if (candidate === undefined) continue;
+		if (!hasAt) {
+			const start = match.index ?? 0;
+			const context = reason.slice(Math.max(0, start - 90), start);
+			if (!RESET_LIMIT_CONTEXT.test(context)) continue;
+		}
+		if (!isValidAbsoluteResetCandidate(candidate)) continue;
+		return candidate;
+	}
+	return undefined;
+}
+
+/** Extracts a raw reset timestamp or `"<duration> 뒤"` from `resets [at]`, `resets in/after`, `retry/try again in/after`, or JSON/KV numeric fields. */
 export function extractResetDurationOrTime(reason: string): string | undefined {
-	const atMatch =
-		RESET_AT_PATTERN.exec(reason) ?? RETRY_AFTER_ISO_PATTERN.exec(reason) ?? RESET_AT_KV_ISO_PATTERN.exec(reason);
-	if (atMatch?.[1] !== undefined) return atMatch[1];
+	const atValue =
+		extractAbsoluteResetAt(reason) ??
+		RETRY_AFTER_ISO_PATTERN.exec(reason)?.[1] ??
+		RESET_AT_KV_ISO_PATTERN.exec(reason)?.[1];
+	if (atValue !== undefined) return atValue;
 	const epochIso = extractEpochResetIso(reason);
 	if (epochIso !== undefined) return epochIso;
 	const inMatch = RESET_IN_PATTERN.exec(reason) ?? RETRY_IN_PATTERN.exec(reason);

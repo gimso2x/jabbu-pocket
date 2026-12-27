@@ -161,6 +161,30 @@ describe("morning-brief", () => {
 			expect(section(report, "decisions")?.items.map((i) => i.text)).toEqual(["열린 카드: 열린 질문입니다."]);
 		});
 
+		test("approval titles are masked before the 80-char cut so straddling secrets never leak", () => {
+			const ghp = "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+			const pendingSummary = `${"A".repeat(70)} ${ghp} tail`;
+			const approvedSummary = `${"B".repeat(66)} API_KEY=SuperSecretValue123456 tail`;
+			const formSummary = `❓ 항목 2개 — 답하지 않은 첫 항목부터 답장이 채워집니다\n\n*Q1. ${"C".repeat(60)} ${ghp} 확인할까요?*`;
+
+			seedApproval("p-ghp", "pending", null, pendingSummary);
+			seedApproval("a-kv", "approved", now - HOUR, approvedSummary);
+			seedApproval("p-form", "pending", null, formSummary);
+
+			const report = brief();
+			const json = JSON.stringify(report);
+			const rendered = renderBrief(report, "UTC");
+			for (const leaked of ["ghp_A1b2", "API_KEY=Supe", "SuperSecretValue123456", ghp]) {
+				expect(json).not.toContain(leaked);
+				expect(rendered).not.toContain(leaked);
+			}
+			expect(section(report, "decisions")?.items.map((i) => i.text)).toEqual([
+				`열린 카드: ${"A".repeat(70)} [REDACTE…`,
+				`열린 카드: ${"C".repeat(60)} [REDACTED] 확인… 외 1개`,
+			]);
+			expect(section(report, "approvals")?.items.map((i) => i.text)).toEqual([`${"B".repeat(66)} API_KEY=[RED…: 승인`]);
+		});
+
 		test("decisions: handoff waits, blocked merges, failed_ambiguous deliveries and uncertain rows are listed whatever their age", () => {
 			seedLane("wait", [], { meta: { land: { state: "pending", attempts: 0 } }, updatedAt: now - 90 * HOUR });
 			seedLane("stuck", [], { meta: { land: { state: "blocked", attempts: 2, reason: "더러운 체크아웃" } } });

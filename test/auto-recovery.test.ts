@@ -342,6 +342,30 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		expect(parseResetAtMs("2026-13-01 12:00:00", BASE_NOW, "Asia/Seoul")).toBeUndefined();
 		expect(parseResetAtMs("23:59", BASE_NOW, "Asia/Seoul")).toBe(Date.parse("2026-11-27T14:59:00Z"));
 		expect(parseResetAtMs("9:00", BASE_NOW, "Asia/Seoul")).toBe(Date.parse("2026-11-28T00:00:00Z"));
+
+		// Month names, 12-hour clock, explicit IANA zones, year rollover, and invalid shapes.
+		const nov19 = Date.parse("2026-11-19T00:00:00Z");
+		expect(parseResetAtMs("Nov 20, 12am (Asia/Tokyo)", nov19, "UTC")).toBe(Date.parse("2026-11-19T15:00:00Z"));
+		expect(parseResetAtMs("Nov 20, 12pm (Asia/Tokyo)", nov19, "UTC")).toBe(Date.parse("2026-11-20T03:00:00Z"));
+		expect(parseResetAtMs("Nov 20, 3pm (Asia/Tokyo)", nov19, "UTC")).toBe(Date.parse("2026-11-20T06:00:00Z"));
+		expect(parseResetAtMs("Nov 20, 3:30am (UTC)", nov19, "Asia/Seoul")).toBe(Date.parse("2026-11-20T03:30:00Z"));
+		expect(parseResetAtMs("Nov 20, 11:05am (UTC)", nov19, "Asia/Seoul")).toBe(Date.parse("2026-11-20T11:05:00Z"));
+		expect(parseResetAtMs("Nov 20, 3pm (Not/AZone)", nov19, "Asia/Seoul")).toBeUndefined();
+		expect(parseResetAtMs("Nov 12, 3pm (Asia/Tokyo)", nov19, "Asia/Seoul")).toBeUndefined();
+		expect(parseResetAtMs("Dec 30, 3pm (Asia/Tokyo)", nov19, "Asia/Seoul")).toBeUndefined();
+		expect(parseResetAtMs("Nov 31, 3pm (Asia/Tokyo)", nov19, "Asia/Seoul")).toBeUndefined();
+		expect(parseResetAtMs("Nov 20, 25pm (Asia/Tokyo)", nov19, "Asia/Seoul")).toBeUndefined();
+		expect(parseResetAtMs("Feb 29, 3pm (UTC)", Date.UTC(2026, 1, 20), "UTC")).toBeUndefined();
+		expect(parseResetAtMs("Jan 2, 3pm (Asia/Tokyo)", Date.parse("2026-12-31T00:00:00Z"), "UTC")).toBe(
+			Date.parse("2027-01-02T06:00:00Z"),
+		);
+		// Time-only 12h with explicit zone rolls over to the next day when already passed.
+		expect(parseResetAtMs("5pm (Asia/Seoul)", Date.parse("2026-11-19T05:00:00Z"), "UTC")).toBe(
+			Date.parse("2026-11-19T08:00:00Z"),
+		);
+		expect(parseResetAtMs("5pm (Asia/Seoul)", Date.parse("2026-11-19T09:00:00Z"), "UTC")).toBe(
+			Date.parse("2026-11-20T08:00:00Z"),
+		);
 	});
 
 	test("checks multi-account headroom and blocks premature release until actual headroom, lift, or fallback", () => {
