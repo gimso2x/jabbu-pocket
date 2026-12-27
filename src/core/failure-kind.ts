@@ -31,7 +31,8 @@ export interface FailureClassification {
 	resetAt?: string;
 }
 
-const RESET_HHMM_PATTERN = /(?:^|[\sT])(\d{1,2}:\d{2})(?::\d{2})?/;
+const RESET_HHMM_PATTERN =
+	/^(?:\d{4}-\d{2}-\d{2}[ T])?(\d{1,2}:\d{2})(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
 
 /** Extracts a raw reset timestamp or `"<duration> 뒤"` phrase when present. */
 export function extractResetAt(reason: string): string | undefined {

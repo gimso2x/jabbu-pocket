@@ -81,13 +81,55 @@ function wallPartsInZone(
 	}
 }
 
+const ZONE_SUFFIX_RE = /^(.*?)\s*\(([A-Za-z][A-Za-z0-9_+\-/]{0,63})\)$/;
+const MONTH_NUMBERS: Record<string, number> = {
+	jan: 1,
+	feb: 2,
+	mar: 3,
+	apr: 4,
+	may: 5,
+	jun: 6,
+	jul: 7,
+	aug: 8,
+	sep: 9,
+	oct: 10,
+	nov: 11,
+	dec: 12,
+};
+const MONTH_DAY_TIME_RE =
+	/^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:,\s*|\s+)(?:at\s+)?(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm)?$/i;
+const TIME_ONLY_RE = /^(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm)?$/i;
+const PAST_RESET_GRACE_MS = 86_400_000;
+
+function resolveClockTime(
+	hourStr: string,
+	minuteStr: string | undefined,
+	secondStr: string | undefined,
+	meridiem: string | undefined,
+): { hour: number; minute: number; second: number } | undefined {
+	let hour = Number(hourStr);
+	const minute = minuteStr === undefined ? 0 : Number(minuteStr);
+	const second = secondStr === undefined ? 0 : Number(secondStr);
+	if (!Number.isInteger(hour) || !Number.isInteger(minute) || !Number.isInteger(second)) return undefined;
+	if (minute < 0 || minute > 59 || second < 0 || second > 59) return undefined;
+	if (meridiem !== undefined) {
+		if (hour < 1 || hour > 12) return undefined;
+		hour = (hour % 12) + (meridiem.toLowerCase() === "pm" ? 12 : 0);
+	} else {
+		if (minuteStr === undefined || hour < 0 || hour > 23) return undefined;
+	}
+	return { hour, minute, second };
+}
+
 function zonedWallTimeToUtcMs(
 	wall: { year: number; month: number; day: number; hour: number; minute: number; second: number },
 	timezone: string,
 ): number | undefined {
 	const guess = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second);
+	const guessDate = new Date(guess);
+	if (guessDate.getUTCMonth() + 1 !== wall.month || guessDate.getUTCDate() !== wall.day) return undefined;
 	const p1 = wallPartsInZone(guess, timezone);
-	if (p1 === undefined || new Date(guess).getUTCDate() !== wall.day) return undefined;
+	if (p1 === undefined) return undefined;
 	const apparent1 = Date.UTC(p1.year, p1.month - 1, p1.day, p1.hour, p1.minute, p1.second);
 	const refined = guess - (apparent1 - guess);
 	const p2 = wallPartsInZone(refined, timezone);
@@ -120,53 +162,76 @@ export function parseResetAtMs(resetAt: string | undefined, now: number, timezon
 		});
 		if (!matched || totalMs <= 0 || leftover.replace(/[,and\s]/gi, "") !== "") return undefined;
 		target = now + Math.round(totalMs);
-	} else if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
-		const parsed = Date.parse(trimmed.includes(" ") ? trimmed.replace(" ", "T") : trimmed);
-		if (Number.isFinite(parsed)) target = parsed;
 	} else {
-		// The hour/minute/second ranges are part of the patterns and zonedWallTimeToUtcMs rejects impossible
-		// days: Date.UTC would silently normalize ("25:00" → next-day 01:00, 2월 31일 → 3월 3일) instead.
-		const dtMatch = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T]([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(
-			trimmed,
-		);
-		if (dtMatch !== null) {
-			target = zonedWallTimeToUtcMs(
-				{
-					year: Number(dtMatch[1]),
-					month: Number(dtMatch[2]),
-					day: Number(dtMatch[3]),
-					hour: Number(dtMatch[4]),
-					minute: Number(dtMatch[5]),
-					second: Number(dtMatch[6] ?? "0"),
-				},
-				timezone,
-			);
+		let body = trimmed;
+		let effectiveTz = timezone;
+		const zoneMatch = ZONE_SUFFIX_RE.exec(trimmed);
+		if (zoneMatch?.[1] !== undefined && zoneMatch[2] !== undefined) {
+			if (wallPartsInZone(now, zoneMatch[2]) === undefined) return undefined;
+			body = zoneMatch[1].trim();
+			effectiveTz = zoneMatch[2];
+		}
+
+		if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(body)) {
+			const parsed = Date.parse(body.includes(" ") ? body.replace(" ", "T") : body);
+			if (Number.isFinite(parsed)) target = parsed;
 		} else {
-			const hmMatch = /^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(trimmed);
-			const nowWall = hmMatch === null ? undefined : wallPartsInZone(now, timezone);
-			if (hmMatch !== null && nowWall !== undefined) {
-				const hour = Number(hmMatch[1]);
-				const minute = Number(hmMatch[2]);
-				const second = Number(hmMatch[3] ?? "0");
-				const sameDay = zonedWallTimeToUtcMs(
-					{ year: nowWall.year, month: nowWall.month, day: nowWall.day, hour, minute, second },
-					timezone,
+			// The hour/minute/second ranges are part of the patterns and zonedWallTimeToUtcMs rejects impossible
+			// days: Date.UTC would silently normalize ("25:00" → next-day 01:00, 2월 31일 → 3월 3일) instead.
+			const dtMatch =
+				/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T]([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(body);
+			if (dtMatch !== null) {
+				target = zonedWallTimeToUtcMs(
+					{
+						year: Number(dtMatch[1]),
+						month: Number(dtMatch[2]),
+						day: Number(dtMatch[3]),
+						hour: Number(dtMatch[4]),
+						minute: Number(dtMatch[5]),
+						second: Number(dtMatch[6] ?? "0"),
+					},
+					effectiveTz,
 				);
-				if (sameDay !== undefined) {
-					if (sameDay > now) target = sameDay;
-					else {
-						const next = new Date(Date.UTC(nowWall.year, nowWall.month - 1, nowWall.day + 1));
-						target = zonedWallTimeToUtcMs(
-							{
-								year: next.getUTCFullYear(),
-								month: next.getUTCMonth() + 1,
-								day: next.getUTCDate(),
-								hour,
-								minute,
-								second,
-							},
-							timezone,
+			} else {
+				const mdMatch = MONTH_DAY_TIME_RE.exec(body);
+				if (mdMatch !== null) {
+					const month = MONTH_NUMBERS[(mdMatch[1] ?? "").slice(0, 3).toLowerCase()];
+					const day = Number(mdMatch[2]);
+					const clock = resolveClockTime(mdMatch[3] ?? "", mdMatch[4], mdMatch[5], mdMatch[6]);
+					const nowWall = wallPartsInZone(now, effectiveTz);
+					if (month !== undefined && day >= 1 && day <= 31 && clock !== undefined && nowWall !== undefined) {
+						const candidate = zonedWallTimeToUtcMs({ year: nowWall.year, month, day, ...clock }, effectiveTz);
+						if (candidate !== undefined && candidate >= now - PAST_RESET_GRACE_MS) {
+							target = candidate;
+						} else {
+							target = zonedWallTimeToUtcMs({ year: nowWall.year + 1, month, day, ...clock }, effectiveTz);
+						}
+					}
+				} else {
+					const hmMatch = TIME_ONLY_RE.exec(body);
+					const clock =
+						hmMatch === null ? undefined : resolveClockTime(hmMatch[1] ?? "", hmMatch[2], hmMatch[3], hmMatch[4]);
+					const nowWall = clock === undefined ? undefined : wallPartsInZone(now, effectiveTz);
+					if (clock !== undefined && nowWall !== undefined) {
+						const sameDay = zonedWallTimeToUtcMs(
+							{ year: nowWall.year, month: nowWall.month, day: nowWall.day, ...clock },
+							effectiveTz,
 						);
+						if (sameDay !== undefined) {
+							if (sameDay > now) target = sameDay;
+							else {
+								const next = new Date(Date.UTC(nowWall.year, nowWall.month - 1, nowWall.day + 1));
+								target = zonedWallTimeToUtcMs(
+									{
+										year: next.getUTCFullYear(),
+										month: next.getUTCMonth() + 1,
+										day: next.getUTCDate(),
+										...clock,
+									},
+									effectiveTz,
+								);
+							}
+						}
 					}
 				}
 			}

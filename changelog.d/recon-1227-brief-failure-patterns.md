@@ -1,0 +1,3 @@
+- 아침 브리핑의 승인·질문 카드 제목을 만들 때 80자 절단 전에 먼저 마스킹해 경계에 걸친 비밀 조각이 노출되지 않도록 고쳤습니다.
+- 주간·월간 한도 문구(`weekly limit`·`monthly limit`)를 `provider_limit(quota)`로 분류하고, 월 이름·12시간제·IANA 시간대·`at` 생략 ISO 형식의 리셋 시각을 추출·해석하도록 보강했습니다(무효 날짜·미등록 시간대·일반 산문 제외).
+- OpenCode Go의 `configured input limit` 오류를 `context_overflow`로 분류하도록 추가했습니다.

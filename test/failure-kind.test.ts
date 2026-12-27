@@ -124,6 +124,8 @@ describe("classifyFailure", () => {
 			"ValidationException: Input is too long for requested model",
 			"Please reduce the length of the messages",
 			"502 Bad Gateway: prompt is too long",
+			"Error code: 400 - [BadRequestError] Input too long: model context limit 1048576 tokens exceeded",
+			"Error code: 400 - This text request is too large for the model's configured input limit.",
 		]) {
 			expect(classifyFailure(msg)).toEqual({ kind: "context_overflow" });
 		}
@@ -606,6 +608,71 @@ describe("extractResetDurationOrTime long-form units", () => {
 		expect(parseResetAtMs(extractResetDurationOrTime(fracMsg), now, "Asia/Seoul")).toBe(
 			Date.parse("2026-12-18T12:34:56.500Z"),
 		);
+	});
+
+	test("classifies weekly/monthly limits and extracts month-name, 12h, IANA zone, and at-less ISO reset timestamps", () => {
+		const now = Date.parse("2026-11-19T00:00:00.000Z");
+		for (const msg of [
+			"You've hit your weekly limit · resets Nov 20, 3pm (Asia/Tokyo)",
+			"Provider said: HTTP 429: You've hit your weekly limit · resets Nov 20, 3pm (Asia/Tokyo)",
+		]) {
+			const classified = classifyFailure(msg);
+			expect(classified).toEqual({
+				kind: "provider_limit",
+				limitScope: "quota",
+				resetAt: "Nov 20, 3pm (Asia/Tokyo)",
+			});
+			expect(formatResetHint(classified.resetAt ?? "")).toBe("Nov 20, 3pm (Asia/Tokyo) 이후");
+			expect(parseResetAtMs(classified.resetAt, now, "Asia/Seoul")).toBe(Date.parse("2026-11-20T06:00:00.000Z"));
+		}
+
+		const halfPast = classifyFailure("You've hit your weekly limit · resets Nov 20, 3:30pm (Asia/Tokyo)");
+		expect(halfPast.resetAt).toBe("Nov 20, 3:30pm (Asia/Tokyo)");
+		expect(formatResetHint(halfPast.resetAt ?? "")).toBe("Nov 20, 3:30pm (Asia/Tokyo) 이후");
+
+		const monthly = classifyFailure("You've hit your monthly limit · resets Dec 1, 9am (UTC)");
+		expect(monthly).toEqual({
+			kind: "provider_limit",
+			limitScope: "quota",
+			resetAt: "Dec 1, 9am (UTC)",
+		});
+		expect(parseResetAtMs(monthly.resetAt, now, "Asia/Seoul")).toBe(Date.parse("2026-12-01T09:00:00.000Z"));
+
+		const isoNoAt = classifyFailure("429 rate limit resets 2026-11-20T06:00:00Z");
+		expect(isoNoAt).toEqual({
+			kind: "provider_limit",
+			limitScope: "quota",
+			resetAt: "2026-11-20T06:00:00Z",
+		});
+		expect(parseResetAtMs(isoNoAt.resetAt, now, "Asia/Seoul")).toBe(Date.parse("2026-11-20T06:00:00.000Z"));
+
+		const localIsoNoAt = classifyFailure("429 quota exhausted; resets 2026-11-20 06:00");
+		expect(localIsoNoAt).toEqual({
+			kind: "provider_limit",
+			limitScope: "quota",
+			resetAt: "2026-11-20 06:00",
+		});
+		expect(parseResetAtMs(localIsoNoAt.resetAt, now, "Asia/Seoul")).toBe(Date.parse("2026-11-19T21:00:00.000Z"));
+
+		for (const rejected of [
+			"the parser flag resets Nov 20, 3pm (Asia/Tokyo)",
+			"rate limit resets Nov 20, 3pm (Not/AZone)",
+			"rate limit resets Nov 20",
+			"rate limit resets Nov 20, 25pm (Asia/Tokyo)",
+			"rate limit resets Nov 32, 3pm (Asia/Tokyo)",
+			"rate limit resets Nov 31, 3pm (Asia/Tokyo)",
+			"rate limit resets Feb 30, 3pm (Asia/Tokyo)",
+		]) {
+			expect(extractResetDurationOrTime(rejected)).toBeUndefined();
+		}
+
+		for (const invalid403 of [
+			"HTTP 403 resets Nov 32, 3pm (Asia/Tokyo)",
+			"HTTP 403 resets Nov 20, 3pm (Not/AZone)",
+			"HTTP 403 resets Nov 31, 3pm (Asia/Tokyo)",
+		]) {
+			expect(classifyFailure(invalid403)).toEqual({ kind: "auth" });
+		}
 	});
 });
 
