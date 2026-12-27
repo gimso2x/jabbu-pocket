@@ -210,6 +210,65 @@ test("empty wait polls hit steer and cancel even when relative timestamps fluctu
 	expect(run(custom, 10, emptyWait)).toEqual([]);
 });
 
+/** An empty `wait` poll as omp reports it: nothing is running, so there was nothing to wait for. */
+const emptyWaitCall = (): OmpEvent[] => {
+	const toolCallId = `tc${++seq}`;
+	const result = {
+		content: [{ type: "text", text: "Nothing to wait for." }],
+		details: { op: "wait", jobs: [] },
+		useless: true,
+	};
+	return [
+		{ type: "tool_execution_start", toolCallId, toolName: "wait", args: {} },
+		{ type: "tool_execution_end", toolCallId, toolName: "wait", result, isError: false },
+	];
+};
+const actions = (hits: (StuckHit & { i: number })[]) =>
+	hits.map(({ i, action, toolName, count }) => ({ i, action, toolName, count }));
+
+test("empty waits between tool results new to the turn are not a loop", () => {
+	const detector = createStuckDetector();
+	expect(run(detector, 10, (i) => [...call("bash", { command: "bun test" }, `${i} pass`), ...emptyWaitCall()])).toEqual(
+		[],
+	);
+});
+
+test("progress keeps empty waits from cancelling a turn that used up its loop steers", () => {
+	const detector = createStuckDetector();
+	for (const id of ["a", "b", "c"]) {
+		expect(run(detector, 3, () => call("read", { path: id }, `same-${id}`)).map((h) => h.action)).toEqual(["steer"]);
+	}
+	expect(run(detector, 3, (i) => [...call("edit", { path: "a" }, `edit ${i}`), ...emptyWaitCall()])).toEqual([]);
+});
+
+test("a repeated result is not progress: the same bash between empty waits still steers and cancels", () => {
+	const hits = run(createStuckDetector(), 6, () => [...call("bash", { command: "pwd" }, "/x"), ...emptyWaitCall()]);
+	expect(actions(hits)).toEqual([
+		{ i: 3, action: "steer", toolName: "bash", count: 3 },
+		{ i: 3, action: "steer", toolName: "wait", count: 3 },
+		{ i: 6, action: "cancel", toolName: "bash", count: 6 },
+	]);
+});
+
+test("exempt calls and calls without a result between empty waits are not progress", () => {
+	const hits = run(createStuckDetector(), 6, (i) => [
+		...call("read", { path: "proc://bg_1" }, `running ${i}`),
+		{ type: "tool_execution_end", toolCallId: `nr${i}`, toolName: "edit_file" },
+		...emptyWaitCall(),
+	]);
+	expect(actions(hits)).toEqual([
+		{ i: 3, action: "steer", toolName: "wait", count: 3 },
+		{ i: 6, action: "cancel", toolName: "wait", count: 6 },
+	]);
+});
+
+test("progress restarts the empty-wait count but does not repeat its steer", () => {
+	const detector = createStuckDetector();
+	expect(run(detector, 3, emptyWaitCall).map((h) => h.action)).toEqual(["steer"]);
+	feed(detector, call("bash", { command: "bun test" }, "1 pass"));
+	expect(actions(run(detector, 6, emptyWaitCall))).toEqual([{ i: 6, action: "cancel", toolName: "wait", count: 6 }]);
+});
+
 test("caps distinct steers per turn at STUCK_MAX_STEERS (3) and cancels on the 4th loop", () => {
 	expect(STUCK_MAX_STEERS).toBe(3);
 	const detector = createStuckDetector();
