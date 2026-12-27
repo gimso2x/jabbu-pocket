@@ -1,16 +1,11 @@
-import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { callDaemonWhenUp } from "../daemon/ipc";
-import { escapeControl } from "../escape-control";
-import { IpcNoResponse } from "../ipc-errors";
 import { isRecord } from "../omp/type-guards";
-import { lacksConfig } from "./home-config";
+import { askDaemon } from "./ask-daemon";
+import { command, fail, out, usageError, warn } from "./command";
 import { UPLOAD_USAGE } from "./usage";
 
-const UPLOAD_WAIT_MS = 180_000;
-
 /** CLI `jabbu-pocket upload`: uploads a safe file through the running daemon and prints its chat permalink. */
-export async function uploadCommand(args: string[], homeDir: string): Promise<number> {
+export const uploadCommand = command(async (args: string[], homeDir: string) => {
 	const { values } = parseArgs({
 		args,
 		options: {
@@ -24,55 +19,24 @@ export async function uploadCommand(args: string[], homeDir: string): Promise<nu
 	});
 	const origin = values.origin?.trim() ?? "";
 	const path = values.path?.trim() ?? "";
-	if (origin === "" || path === "") {
-		process.stderr.write(`upload needs --origin and --path\n${UPLOAD_USAGE}`);
-		return 2;
-	}
-	if (lacksConfig(homeDir)) {
-		process.stderr.write(
-			`upload: ${escapeControl(homeDir)} is not a jabbu home (no config.json); set JABBU_HOME to the bot's home\n`,
-		);
-		return 1;
-	}
-	let response: unknown;
-	try {
-		response = await callDaemonWhenUp(
-			join(homeDir, "jabbu.sock"),
-			{
-				op: "upload",
-				origin,
-				path,
-				...(values.thread === undefined ? {} : { thread: values.thread }),
-				...(values.title === undefined ? {} : { title: values.title }),
-				...(values.comment === undefined ? {} : { comment: values.comment }),
-			},
-			UPLOAD_WAIT_MS,
-		);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		if (error instanceof IpcNoResponse) {
-			process.stderr.write(`upload: no daemon answer (${message}) — check the conversation before retrying\n`);
-		} else {
-			process.stderr.write(`upload: daemon not reachable (${message})\n`);
-		}
-		return 1;
-	}
-	if (!isRecord(response)) {
-		process.stderr.write("upload: unexpected daemon answer\n");
-		return 1;
-	}
+	if (origin === "" || path === "") usageError("upload needs --origin and --path", UPLOAD_USAGE);
+	const { thread, title, comment } = values;
+	const answer = await askDaemon(
+		"upload",
+		homeDir,
+		{ op: "upload", origin, path, thread, title, comment },
+		{ lost: "check the conversation before retrying" },
+	);
+	if (!isRecord(answer)) fail("upload: unexpected daemon answer");
 	if (values.json === true) {
-		process.stdout.write(`${JSON.stringify(response)}\n`);
-		return response.ok === true ? 0 : 1;
+		out(JSON.stringify(answer));
+		return answer.ok === true ? 0 : 1;
 	}
-	if (response.ok === true && typeof response.fileId === "string") {
-		if (typeof response.url !== "string")
-			process.stderr.write(`upload: uploaded but the message link could not be built (fileId=${response.fileId})\n`);
-		const urlSuffix = typeof response.url === "string" ? ` url=${response.url}` : "";
-		process.stdout.write(`uploaded fileId=${response.fileId}${urlSuffix}\n`);
-		return 0;
-	}
-	const reason = typeof response.error === "string" ? response.error : "failed";
-	process.stderr.write(`upload: ${reason}\n`);
-	return 1;
-}
+	const { fileId, url } = answer;
+	if (answer.ok !== true || typeof fileId !== "string")
+		fail(`upload: ${typeof answer.error === "string" ? answer.error : "failed"}`);
+	const linked = typeof url === "string";
+	if (!linked) warn(`upload: uploaded but the message link could not be built (fileId=${fileId})`);
+	out(`uploaded fileId=${fileId}${linked ? ` url=${url}` : ""}`);
+	return 0;
+});

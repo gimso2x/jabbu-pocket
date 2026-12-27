@@ -1,50 +1,39 @@
 import { existsSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { escapeControl } from "../escape-control";
+import { command, fail, out, usageError } from "./command";
 
 // Lazy `../ops/freeze` imports keep `jabbu-pocket --help` and unrelated commands from loading the freeze module
-// (the CLI loads each command's imports only where its `case` runs — see src/cli/index.ts).
+// (the CLI loads each command's imports only where its entry runs — see src/cli/index.ts).
 
 /** A mistyped `JABBU_HOME` must not read as "not frozen" while the real bot stays frozen. */
-function hasHome(command: string, homeDir: string): boolean {
-	if (existsSync(homeDir) && statSync(homeDir).isDirectory()) return true;
-	process.stderr.write(`${command}: no home at ${escapeControl(homeDir)} (not a directory)\n`);
-	return false;
+function needHome(name: string, homeDir: string): void {
+	if (!existsSync(homeDir) || !statSync(homeDir).isDirectory())
+		fail(`${name}: no home at ${escapeControl(homeDir)} (not a directory)`);
 }
 
-export async function freezeCommand(args: string[], homeDir: string): Promise<number> {
+export const freezeCommand = command(async (args: string[], homeDir: string) => {
 	const { writeFreeze } = await import("../ops/freeze");
 	const { values } = parseArgs({ args, options: { reason: { type: "string" } } });
-	if (!hasHome("freeze", homeDir)) return 1;
-	const state = writeFreeze(homeDir, {
-		...(values.reason === undefined ? {} : { reason: values.reason }),
-		by: "cli",
-		now: Date.now(),
-	});
-	process.stdout.write(
-		`frozen since=${state.since} by=${state.by}${state.reason === "" ? "" : ` reason=${JSON.stringify(state.reason)}`}\n`,
-	);
+	needHome("freeze", homeDir);
+	const { since, by, reason } = writeFreeze(homeDir, { ...values, by: "cli", now: Date.now() });
+	out(`frozen since=${since} by=${by}${reason === "" ? "" : ` reason=${JSON.stringify(reason)}`}`);
 	return 0;
-}
+});
 
-export async function unfreezeCommand(args: string[], homeDir: string): Promise<number> {
+export const unfreezeCommand = command(async (args: string[], homeDir: string) => {
 	const { clearFreeze, freezePath, readFreeze } = await import("../ops/freeze");
-	if (parseArgs({ args, options: {}, allowPositionals: true }).positionals.length > 0) {
-		process.stderr.write("usage: jabbu-pocket unfreeze\n");
-		return 2;
-	}
-	if (!hasHome("unfreeze", homeDir)) return 1;
+	if (parseArgs({ args, options: {}, allowPositionals: true }).positionals.length > 0)
+		usageError("usage: jabbu-pocket unfreeze");
+	needHome("unfreeze", homeDir);
 	const was = readFreeze(homeDir) !== undefined;
 	try {
 		clearFreeze(homeDir);
 	} catch (error) {
 		// Whatever blocks the removal or the unfrozen-at stamp: FROZEN stays, the owner learns the path and errno.
 		const { code, path, dest } = error as NodeJS.ErrnoException & { dest?: string };
-		process.stderr.write(
-			`unfreeze: ${escapeControl(dest ?? path ?? freezePath(homeDir))}: ${escapeControl(code ?? String(error))}\n`,
-		);
-		return 1;
+		fail(`unfreeze: ${escapeControl(dest ?? path ?? freezePath(homeDir))}: ${escapeControl(code ?? String(error))}`);
 	}
-	process.stdout.write(was ? "unfrozen\n" : "not frozen\n");
+	out(was ? "unfrozen" : "not frozen");
 	return 0;
-}
+});

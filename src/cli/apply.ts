@@ -5,6 +5,7 @@ import { runDoctor } from "../daemon/doctor";
 import { callDaemon } from "../daemon/ipc";
 import { escapeControl } from "../escape-control";
 import { pidAlive } from "../lock";
+import { defined } from "../omp/type-guards";
 import {
 	type ApplyDeps,
 	type ApplyOptions,
@@ -34,6 +35,7 @@ import { readSweepHeartbeat } from "../ops/heartbeat";
 import { noUserSessionHint } from "../ops/user-session";
 import { processStartedAt } from "../proc-start";
 import { checkBackupMigrates, revalidateBackup } from "./check-backup-migrates";
+import { badArguments, command, fail, minutes, out, usageError, warn } from "./command";
 import { DrainSignalGuard, socketDrainCall, waitForDrain } from "./drain";
 import { lacksConfig, loadConfigIfPresent } from "./home-config";
 import { runProfileSync } from "./omp";
@@ -42,80 +44,61 @@ import { APPLY_USAGE } from "./usage";
 /** Checkout holding this very file's `src/main.ts` (src/cli/apply.ts → repo root). */
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
 
-function usageError(message: string): number {
-	process.stderr.write(`apply: ${message}\n${APPLY_USAGE}`);
-	return 2;
+function refuse(message: string): never {
+	usageError(`apply: ${message}`, APPLY_USAGE);
 }
 
 /** `jabbu-pocket apply`; resolves with the exit code. */
-export async function applyCommand(
+export const applyCommand = command(apply, badArguments("apply", APPLY_USAGE));
+
+async function apply(
 	args: string[],
 	homeDir: string,
 	env: Record<string, string | undefined> = process.env,
 ): Promise<number> {
-	let values: ReturnType<typeof parseValues>;
-	try {
-		values = parseValues(args);
-	} catch (error) {
-		return usageError(error instanceof Error ? error.message : String(error));
-	}
+	const values = parseValues(args);
 	if (values.help === true) {
 		process.stdout.write(`usage:\n${APPLY_USAGE}`);
 		return 0;
 	}
-	const timeoutMin = values.timeout === undefined ? DEFAULT_DRAIN_TIMEOUT_MIN : Number(values.timeout);
-	if (values.timeout !== undefined && (!/^\d+(\.\d+)?$/.test(values.timeout) || !Number.isFinite(timeoutMin)))
-		return usageError("--timeout must be a non-negative number of minutes");
-	const cutAfterMin = values["cut-after"] === undefined ? DEFAULT_DRAIN_CUT_MIN : Number(values["cut-after"]);
-	if (
-		values["cut-after"] !== undefined &&
-		(!/^\d+(\.\d+)?$/.test(values["cut-after"]) || !Number.isFinite(cutAfterMin))
-	) {
-		return usageError("--cut-after must be a non-negative number of minutes");
-	}
+	const minutesOf = (flag: "timeout" | "cut-after", fallback: number): number =>
+		minutes(values[flag], fallback, `apply: --${flag} must be a non-negative number of minutes`, APPLY_USAGE);
+	const timeoutMin = minutesOf("timeout", DEFAULT_DRAIN_TIMEOUT_MIN);
+	const cutAfterMin = minutesOf("cut-after", DEFAULT_DRAIN_CUT_MIN);
 	const mergedAt = values["merged-at"] === undefined ? undefined : new Date(values["merged-at"]);
-	if (mergedAt !== undefined && Number.isNaN(mergedAt.getTime()))
-		return usageError("--merged-at must be an ISO timestamp");
+	if (mergedAt !== undefined && Number.isNaN(mergedAt.getTime())) refuse("--merged-at must be an ISO timestamp");
 	const reportOrigin = values["report-origin"],
 		reportThread = values["report-thread"];
-	if (reportOrigin !== undefined && !isReportOrigin(reportOrigin)) {
-		return usageError("--report-origin must be discord/ch/<channel id> or discord/dm/<dm id>");
-	}
-	if (reportThread !== undefined && (reportOrigin === undefined || !reportThreadPattern().test(reportThread))) {
-		return usageError("--report-thread needs --report-origin and a Discord message id");
-	}
-	if (values["report-plain"] === true && reportOrigin === undefined)
-		return usageError("--report-plain needs --report-origin");
-	if (values.stamp !== undefined && !STAMP_PATTERN.test(values.stamp))
-		return usageError("--stamp must be YYYYMMDD-HHMMSS");
+	if (reportOrigin !== undefined && !isReportOrigin(reportOrigin))
+		refuse("--report-origin must be discord/ch/<channel id> or discord/dm/<dm id>");
+	if (reportThread !== undefined && (reportOrigin === undefined || !reportThreadPattern().test(reportThread)))
+		refuse("--report-thread needs --report-origin and a Discord message id");
+	if (values["report-plain"] === true && reportOrigin === undefined) refuse("--report-plain needs --report-origin");
+	if (values.stamp !== undefined && !STAMP_PATTERN.test(values.stamp)) refuse("--stamp must be YYYYMMDD-HHMMSS");
 	// Refused before anything is written: the lock and the receipt would otherwise create the home (a stray empty
 	// `~/.jabbu` with only `logs/`) and the apply would end on a bare ENOENT.
-	if (lacksConfig(homeDir)) {
-		process.stderr.write(
-			`apply: home not initialized: ${escapeControl(homeDir)} has no config.json (run jabbu-pocket init first)\n`,
-		);
-		return 1;
-	}
+	if (lacksConfig(homeDir))
+		fail(`apply: home not initialized: ${escapeControl(homeDir)} has no config.json (run jabbu-pocket init first)`);
 
 	const stamp = values.stamp ?? backupStamp(new Date());
 	const pathEnv = applyPathEnv(env);
 	if (values.detach === true) return await detach({ values, stamp, pathEnv, homeDir, env });
 
-	const options: ApplyOptions = {
+	const options: ApplyOptions = defined({
 		timeoutMin,
 		cutAfterMin,
 		stamp,
-		...(mergedAt === undefined ? {} : { mergedAt }),
+		mergedAt,
 		codeRollback: codeRollbackMode(loadConfig(homeDir, { checkTokens: false })),
-		...(values["clear-rollback"] === true ? { clearRollback: true } : {}),
-		...(values["allow-detached"] === true ? { allowDetached: true } : {}),
-		...(values["no-code-rollback"] === true ? { codeRollbackOff: "--no-code-rollback" } : {}),
-		...(reportOrigin === undefined ? {} : { reportOrigin }),
-		...(reportThread === undefined ? {} : { reportThread }),
-		...(values["report-plain"] === true ? { reportPlain: true } : {}),
-	};
+		clearRollback: values["clear-rollback"],
+		allowDetached: values["allow-detached"],
+		codeRollbackOff: values["no-code-rollback"] === true ? "--no-code-rollback" : undefined,
+		reportOrigin,
+		reportThread,
+		reportPlain: values["report-plain"],
+	});
 	// Stopping the apply (Ctrl-C, `systemctl --user stop` of its --detach unit) must not leave a daemon drained.
-	const guard = new DrainSignalGuard({ log: (line) => process.stderr.write(`apply: ${line}\n`) });
+	const guard = new DrainSignalGuard({ log: (line) => warn(`apply: ${line}`) });
 	const removeGuard = guard.install();
 	let outcome: Awaited<ReturnType<typeof runApply>>;
 	try {
@@ -137,7 +120,7 @@ export async function applyCommand(
 		removeGuard();
 	}
 	const { exitCode, receipt } = outcome;
-	if (values.json === true) process.stdout.write(`${JSON.stringify(receipt)}\n`);
+	if (values.json === true) out(JSON.stringify(receipt));
 	else process.stdout.write(receiptText(receipt, exitCode));
 	return exitCode;
 }
@@ -158,16 +141,17 @@ export function receiptText(receipt: ApplyReceipt, exitCode: number): string {
  * apply reverts code, clears the journal and reports. After a code rollback every peer restarts onto the reverted
  * code, even one that started after --merged-at. `--allow-detached` goes along (peers would SKIP the detached HEAD). */
 export function peerApplyOptions(options: ApplyOptions, afterCodeRollback: boolean): ApplyOptions {
-	return {
-		timeoutMin: options.timeoutMin,
-		...(options.cutAfterMin === undefined ? {} : { cutAfterMin: options.cutAfterMin }),
-		...(options.stamp === undefined ? {} : { stamp: options.stamp }),
-		...(options.mergedAt === undefined || afterCodeRollback ? {} : { mergedAt: options.mergedAt }),
-		...(options.allowDetached === true ? { allowDetached: true } : {}),
-		...(options.codeRollback === undefined ? {} : { codeRollback: options.codeRollback }),
+	const { timeoutMin, cutAfterMin, stamp, mergedAt, allowDetached, codeRollback } = options;
+	return defined({
+		timeoutMin,
+		cutAfterMin,
+		stamp,
+		mergedAt: afterCodeRollback ? undefined : mergedAt,
+		allowDetached: allowDetached || undefined,
+		codeRollback,
 		codeRollbackOff: "peer install (the first home's apply owns the code rollback)",
-		peerOf: options.stamp ?? "the first home's apply",
-	};
+		peerOf: stamp ?? "the first home's apply",
+	});
 }
 
 /**
@@ -190,11 +174,7 @@ export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?:
 		callDaemon: (request, timeoutMs) => callDaemon(socketPath, request, timeoutMs),
 		drain: (min, cutAfterMin) => {
 			guard?.drainStarted(socketPath);
-			return waitForDrain({
-				call: socketDrainCall(socketPath),
-				timeoutMin: min,
-				...(cutAfterMin === undefined ? {} : { cutAfterMin }),
-			});
+			return waitForDrain({ call: socketDrainCall(socketPath), timeoutMin: min, cutAfterMin });
 		},
 		// The db snapshot is what an apply rolls back to; the session bundle is the daily backup's job.
 		backup: () => {
@@ -207,12 +187,7 @@ export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?:
 		// The code rollback restores the snapshot when the ledger is newer than the rolled-back code's schema.
 		restoreBackup: (backupFile) =>
 			restoreBackupFile(homeDir, () => callDaemon(socketPath, { op: "status" }, 5_000), backupFile),
-		gates: () =>
-			collectGates({
-				homeDir,
-				now: Date.now(),
-				...gateOptionsFromConfig(config),
-			}),
+		gates: () => collectGates({ homeDir, now: Date.now(), ...gateOptionsFromConfig(config) }),
 		doctor: async () => {
 			const lines: string[] = [];
 			const code = await runDoctor(homeDir, (line) => lines.push(line), REPO_DIR);
@@ -226,7 +201,7 @@ export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?:
 							homeDir,
 							profile: config.ompProfile,
 							env: process.env,
-							out: (line) => process.stderr.write(`omp sync: ${line}\n`),
+							out: (line) => warn(`omp sync: ${line}`),
 							now: () => Date.now(),
 						}),
 					}),
@@ -237,7 +212,7 @@ export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?:
 		isAlive: pidAlive,
 		processStartedAt,
 		isExecutable: isExecutableFile,
-		log: (line) => process.stderr.write(`${line}\n`),
+		log: warn,
 	};
 }
 
@@ -278,10 +253,7 @@ async function detach(input: {
 }): Promise<number> {
 	const { values, stamp, pathEnv, homeDir, env } = input;
 	const bun = findBun(pathEnv, isExecutableFile);
-	if (bun === undefined) {
-		process.stderr.write(`apply: bun not found on PATH (${pathEnv})\n`);
-		return 3;
-	}
+	if (bun === undefined) fail(`apply: bun not found on PATH (${pathEnv})`, 3);
 	const childArgs = ["apply", "--stamp", stamp];
 	for (const key of ["timeout", "cut-after", "merged-at", "report-origin", "report-thread"] as const)
 		if (values[key] !== undefined) childArgs.push(`--${key}`, values[key]);
@@ -294,16 +266,16 @@ async function detach(input: {
 		pathEnv,
 		stamp,
 		childArgs,
-		...(env.JABBU_HOME === undefined ? {} : { homeEnv: homeDir }),
+		homeEnv: env.JABBU_HOME === undefined ? undefined : homeDir,
 	});
 	const options = { env: { PATH: pathEnv }, timeoutMs: SYSTEMCTL_TIMEOUT_MS };
 	const result = await spawnRunner(argv, options);
 	if (result.code !== 0) {
-		process.stderr.write(`apply: systemd-run failed rc=${result.code}: ${result.stderr.trim()}\n`);
+		warn(`apply: systemd-run failed rc=${result.code}: ${result.stderr.trim()}`);
 		const hint = await noUserSessionHint(spawnRunner, options);
-		if (hint !== undefined) process.stderr.write(`apply: ${hint}\n`);
+		if (hint !== undefined) warn(`apply: ${hint}`);
 		return 1;
 	}
-	process.stdout.write(`apply_detached unit=${unit} receipt=${escapeControl(receiptPathFor(homeDir, stamp))}\n`);
+	out(`apply_detached unit=${unit} receipt=${escapeControl(receiptPathFor(homeDir, stamp))}`);
 	return 0;
 }

@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Server } from "bun";
+import { errorMessage } from "../attempt";
 import { loadConfig, SETTINGS_ONLY } from "../config";
 import { callDaemon } from "../daemon/ipc";
 import { readThreadLive } from "../dashboard/agy-conversation";
@@ -17,39 +18,34 @@ import { realProcessRunner } from "../dispatch/omp";
 import { redact } from "../redact";
 import { indexEnvSecrets } from "../safety/secret-index";
 import { hostTimezone } from "../time";
+import { badArguments, command, fail, out, usageError, warn, wholeNumber } from "./command";
 import { sourceAgentDir } from "./omp";
 import { DASHBOARD_USAGE } from "./usage";
 
-const LOOPBACK = ["127.0.0.1", "::1"] as const;
-
-function usage(message: string): number {
-	process.stderr.write(`dashboard: ${message}\n${DASHBOARD_USAGE}`);
-	return 2;
+function refuse(message: string): never {
+	usageError(`dashboard: ${message}`, DASHBOARD_USAGE);
 }
 
 /** `jabbu-pocket dashboard`: separate status server (and web chat API when configured). */
-export async function dashboardCommand(args: string[], homeDir: string): Promise<number> {
-	let values: { port?: string; bind?: string };
-	try {
-		({ values } = parseArgs({ args, options: { port: { type: "string" }, bind: { type: "string" } } }));
-	} catch (error) {
-		return usage(error instanceof Error ? error.message : String(error));
-	}
-	if (values.port !== undefined && !/^\d{1,5}$/.test(values.port)) return usage("--port must be 1-65535");
-	const flagPort = values.port === undefined ? undefined : Number(values.port);
-	if (flagPort !== undefined && (flagPort < 1 || flagPort > 65535)) return usage("--port must be 1-65535");
-	if (values.bind !== undefined && !(LOOPBACK as readonly string[]).includes(values.bind)) {
-		return usage("--bind must be 127.0.0.1 or ::1");
-	}
+export const dashboardCommand = command(serve, badArguments("dashboard", DASHBOARD_USAGE));
+
+async function serve(args: string[], homeDir: string): Promise<number> {
+	const { values } = parseArgs({ args, options: { port: { type: "string" }, bind: { type: "string" } } });
+	const badPort = "dashboard: --port must be 1-65535";
+	if (values.port !== undefined && values.port.length > 5) usageError(badPort, DASHBOARD_USAGE);
+	const flagPort = wholeNumber(values.port, undefined, badPort, 1, 65_535, DASHBOARD_USAGE);
+	if (values.bind !== undefined && !["127.0.0.1", "::1"].includes(values.bind))
+		refuse("--bind must be 127.0.0.1 or ::1");
 
 	const config = hasConfig(homeDir) ? loadConfig(homeDir, SETTINGS_ONLY) : undefined;
 	const port = flagPort ?? config?.dashboard?.port;
-	if (port === undefined) return usage("no port: pass --port or set config dashboard.port");
+	if (port === undefined) refuse("no port: pass --port or set config dashboard.port");
 	const hostname = values.bind ?? config?.dashboard?.bind ?? "127.0.0.1";
 	// Value masking like the daemon's, minus the token files this process does not read.
 	indexEnvSecrets(process.env);
 
 	const now = () => Date.now();
+	const timezone = config?.timezone ?? hostTimezone();
 	const requests = requestLog((line) => process.stderr.write(line), now);
 	const sessionWhere = () => ({
 		userHome: process.env.HOME ?? homedir(),
@@ -65,19 +61,19 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 	});
 
 	let server: Server<undefined>;
-	const peers = () => resolvePeers(config?.dashboard, config?.timezone ?? hostTimezone());
+	const peers = () => resolvePeers(config?.dashboard, timezone);
 	try {
 		server = startDashboardServer({
 			port,
 			hostname,
-			...(config?.dashboard?.allowedHosts === undefined ? {} : { allowedHosts: config.dashboard.allowedHosts }),
+			allowedHosts: config?.dashboard?.allowedHosts,
 			snapshot,
 			trace: (inboundId) => readTurnTrace(homeDir, inboundId, now()),
 			jobTrace: (name) =>
 				readJobTraceByName(homeDir, name, {
 					...sessionWhere(),
 					now: now(),
-					timezone: config?.timezone ?? hostTimezone(),
+					timezone,
 				}),
 			conversation: (origin, before) => readThreadConversation(homeDir, origin, before, { peers: peers() }),
 			// The daemon's procedure file roots (MonitorScheduler in daemon.ts).
@@ -87,7 +83,7 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 					{
 						workspaceDir: config?.workspaceDir,
 						scriptsRoot: join(homeDir, "scripts"),
-						timezone: config?.timezone ?? hostTimezone(),
+						timezone,
 					},
 					id,
 					peers(),
@@ -95,18 +91,14 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 			diff: (subject) => readDiff(homeDir, subject),
 			// 800 ms bound: a wedged daemon must not hold a read past the next tick (callDaemon defaults to 120 s).
 			live: (origin) => readThreadLive(homeDir, origin, callDaemon, peers()),
-			onError: (error) =>
-				process.stderr.write(
-					`dashboard snapshot_failed: ${redact(error instanceof Error ? error.message : String(error))}\n`,
-				),
+			onError: (error) => warn(`dashboard snapshot_failed: ${redact(errorMessage(error))}`),
 			onRequest: (kind, view) => requests.heard(kind, view),
 		});
 	} catch (error) {
-		process.stderr.write(`dashboard: cannot listen on ${hostname}:${port}: ${String(error)}\n`);
-		return 1;
+		fail(`dashboard: cannot listen on ${hostname}:${port}: ${String(error)}`);
 	}
 	const host = hostname.includes(":") ? `[${hostname}]` : hostname;
-	process.stdout.write(`dashboard listening url=http://${host}:${server.port}/\n`);
+	out(`dashboard listening url=http://${host}:${server.port}/`);
 
 	const pollTimer = setInterval(() => requests.flush(), POLL_SUMMARY_MS).unref();
 

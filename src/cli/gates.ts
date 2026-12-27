@@ -2,22 +2,20 @@ import { parseArgs } from "node:util";
 import { ConfigError, type JabbuConfig } from "../config";
 import { gateText } from "../ops/gate-text";
 import { collectGates, type Gate, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
+import { command, out, usageError } from "./command";
 import { loadConfigIfPresent } from "./home-config";
 
 /** Test seam of `jabbu-pocket gates`: the clock and the host readers `collectGates` would otherwise take from this machine. */
 export type GatesCommandDeps = Pick<GatesOptions, "statfs" | "hostLoad"> & { now?: () => number };
 
 /** `jabbu-pocket gates`: exit 1 when a gate is open, or with `--strict` also when one cannot be judged (`unknown`); exit 2 when the config cannot be read, so no gate was judged. */
-export function gatesCommand(args: string[], homeDir: string, deps: GatesCommandDeps = {}): number {
-	const { values } = parseArgs({
+export const gatesCommand = command((args: string[], homeDir: string, deps: GatesCommandDeps = {}) => {
+	const { json, strict, ko } = parseArgs({
 		args,
 		options: { json: { type: "boolean" }, strict: { type: "boolean" }, ko: { type: "boolean" } },
-	});
+	}).values;
 	// `--json` prints only the machine object, so `--ko` would be dropped without a trace; refuse the pair instead.
-	if (values.json === true && values.ko === true) {
-		process.stderr.write("gates: --json and --ko cannot be combined\n");
-		return 2;
-	}
+	if (json === true && ko === true) usageError("gates: --json and --ko cannot be combined");
 	// A db-only home (no config.json) has no omp to check; the omp_runtime gate is then omitted.
 	let config: JabbuConfig | undefined;
 	try {
@@ -26,42 +24,28 @@ export function gatesCommand(args: string[], homeDir: string, deps: GatesCommand
 		if (!(error instanceof ConfigError)) throw error;
 		// No verdict: exit 2 keeps this apart from "a gate is open" (1) and "all closed" (0), and the last line still
 		// says so for an alerting tool that shows only it.
-		if (values.json === true) {
-			process.stdout.write(`${JSON.stringify({ error: error.code, message: error.message, gates: [] })}\n`);
-		} else if (values.ko === true) {
-			process.stdout.write(`게이트 판정 못 함: 설정을 읽지 못했습니다(${error.code})\n`);
-		} else {
-			process.stdout.write(`gates_done error=${error.code} detail=${JSON.stringify(error.message)}\n`);
-		}
+		if (json === true) out(JSON.stringify({ error: error.code, message: error.message, gates: [] }));
+		else if (ko === true) out(`게이트 판정 못 함: 설정을 읽지 못했습니다(${error.code})`);
+		else out(`gates_done error=${error.code} detail=${JSON.stringify(error.message)}`);
 		return 2;
 	}
-	const gates = collectGates({
-		homeDir,
-		now: (deps.now ?? Date.now)(),
-		...gateOptionsFromConfig(config),
-		...(deps.statfs === undefined ? {} : { statfs: deps.statfs }),
-		...(deps.hostLoad === undefined ? {} : { hostLoad: deps.hostLoad }),
-	});
+	const { now = Date.now, statfs, hostLoad } = deps;
+	const gates = collectGates({ homeDir, now: now(), ...gateOptionsFromConfig(config), statfs, hostLoad });
 	const open = gates.filter((gate) => gate.state === "open");
 	const unknown = gates.filter((gate) => gate.state === "unknown");
-	if (values.json === true) {
-		process.stdout.write(`${JSON.stringify({ open: open.length, unknown: unknown.length, gates })}\n`);
-	} else {
-		for (const gate of gates) process.stdout.write(`gate=${gate.name} state=${gate.state} detail=${gate.detail}\n`);
+	if (json === true) out(JSON.stringify({ open: open.length, unknown: unknown.length, gates }));
+	else {
+		for (const gate of gates) out(`gate=${gate.name} state=${gate.state} detail=${gate.detail}`);
 		// Alerting tools show only the last line, so it names the open and the unjudgeable gates.
 		// `--ko` swaps it for the owner-facing words of the dashboard (`gateText`), for alerts a person reads.
 		const opened = open.map((gate) => `${gate.name}(${gate.detail})`).join(",");
 		const unjudged = unknown.map((gate) => gate.name).join(",");
-		process.stdout.write(
-			values.ko === true
-				? `${gatesKoreanSummary(open, unknown, gates.length)}\n`
-				: `gates_done open=${open.length} unknown=${unknown.length} total=${gates.length}${opened ? ` opened=${opened}` : ""}${
-						unjudged ? ` unknown_gates=${unjudged}` : ""
-					}\n`,
-		);
+		const counts = `gates_done open=${open.length} unknown=${unknown.length} total=${gates.length}`;
+		if (ko === true) out(gatesKoreanSummary(open, unknown, gates.length));
+		else out(`${counts}${opened && ` opened=${opened}`}${unjudged && ` unknown_gates=${unjudged}`}`);
 	}
-	return open.length > 0 || (values.strict === true && unknown.length > 0) ? 1 : 0;
-}
+	return open.length > 0 || (strict === true && unknown.length > 0) ? 1 : 0;
+});
 
 /**
  * The `--ko` last line: the open gates by their dashboard label with the gate's numbers, the one thing to do when a
@@ -75,10 +59,9 @@ function gatesKoreanSummary(open: Gate[], unknown: Gate[], total: number): strin
 		const todo = open.length === 1 ? ` · 할 일: ${gateText(open[0]?.name ?? "").todo}` : "";
 		parts.push(`게이트 ${open.length}/${total}개 열림 — ${named}${todo}`);
 	}
-	if (unknown.length > 0) {
+	if (unknown.length > 0)
 		parts.push(
 			`판정 못 한 게이트 ${unknown.length}개 — ${unknown.map((gate) => gateText(gate.name).label).join(" / ")}`,
 		);
-	}
 	return parts.join(" · ");
 }
