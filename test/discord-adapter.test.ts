@@ -2343,6 +2343,37 @@ describe("discord-adapter", () => {
 			expect(inbound.some((m) => m.originKey.startsWith("discord/dm/"))).toBe(false);
 		});
 
+		test("a recorded body root read again after a restart does not hide the thread opened from it: an inject goes there", async () => {
+			const root = message(`<@${BOT}> 질문`);
+			const plain = message(`<@${BOT}> 스레드 없는 질문`);
+			await adapter(inlineOptions());
+			await transport.emitMessage(root);
+			await transport.emitMessage(plain);
+			transport.setChannel({ id: root.id, type: 11, parentId: CH, guildId: GUILD });
+			// The restart: a new adapter with empty caches reads both roots again.
+			transport.history.set(CH, [plain, root]);
+			const ledger = core();
+			const made = await adapter({
+				...inlineOptions(),
+				recovery: recoveryOf(CH),
+				core: {
+					...ledger,
+					onInbound: (m) => (ledger.hasInbound?.(m.platformMessageId) ? { duplicate: true } : ledger.onInbound(m)),
+				},
+				// A follow-up is open on both: a body root without a thread must not be read as a deleted one.
+				openFollowups: () => 1,
+			});
+			made.recover();
+			await made.recoveryIdle();
+			expect(inbound).toHaveLength(2);
+			for (const threadId of [root.id, plain.id])
+				await made.ingestOwner({ conversationId: CH, kind: "ch", threadId, messageId: nextId(), text: "할 일" });
+			expect(inbound.slice(2).map((m) => m.originKey)).toEqual([`discord/ch/${CH}/t/${root.id}`, `discord/ch/${CH}`]);
+			expect(inbound[2]?.threadRef).toBe(`${CH}:${root.id}`);
+			const { messageId } = await port.post({ conversationId: CH, threadId: root.id }, { text: "마커" });
+			expect(calls("createMessage").find((c) => c.id === messageId)?.channelId).toBe(root.id);
+		});
+
 		test("workflow slash command in an inline channel opens a thread automatically while file paths stay inline", async () => {
 			await adapter(inlineOptions());
 			const workflow = message(`<@${BOT}> /superstack moonshot 보고서 참고`);
