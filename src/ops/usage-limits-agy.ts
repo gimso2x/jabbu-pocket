@@ -12,10 +12,11 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { attempt, errorMessage } from "../attempt";
 import { dispatchEnv } from "../dispatch/omp";
 import { tokenEmail, tokenExpiryMs } from "../omp/agy-account-pool";
 import type { ProcessRunner } from "../omp/process-runner-types";
-import { isRecord } from "../omp/type-guards";
+import { defined, entriesOf, isRecord, num, rec, str } from "../omp/type-guards";
 import { redact } from "../redact";
 import { protectedDirs } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";
@@ -103,143 +104,102 @@ export function parseAgy(stdout: string): UsageRow[] | string {
 			remainingPct = clampPct(Math.round(Number(match[1])));
 		}
 		const resetsAt = Date.parse(time.trim());
-		rows.push({
-			label: group,
-			window: /five hour/i.test(limit) ? "5h" : /weekly/i.test(limit) ? "weekly" : "other",
-			windowLabel: limit,
-			remainingPct,
-			...(Number.isNaN(resetsAt) ? {} : { resetsAt }),
-		});
+		rows.push(
+			defined<UsageRow>({
+				label: group,
+				window: /five hour/i.test(limit) ? "5h" : /weekly/i.test(limit) ? "weekly" : "other",
+				windowLabel: limit,
+				remainingPct,
+				resetsAt: num(resetsAt),
+			}),
+		);
 	}
 	return rows.length === 0 ? "빈 출력" : rows;
 }
 
+/** The text of `file` under `accountsDir`; undefined when it cannot be read. */
+function accountsFile(accountsDir: string, file: string): string | undefined {
+	return attempt(
+		() => readFileSync(join(accountsDir, file), "utf8"),
+		() => undefined,
+	);
+}
+
 function readOrderAccounts(accountsDir: string): string[] | undefined {
-	let raw: string;
-	try {
-		raw = readFileSync(join(accountsDir, "order"), "utf8");
-	} catch {
-		return undefined;
+	const names = new Set<string>();
+	for (const line of accountsFile(accountsDir, "order")?.split(/\r?\n/) ?? []) {
+		const name = line.trim().split(/\s+/)[0] ?? "";
+		if (!ACCOUNT_NAME.test(name) || !existsSync(join(accountsDir, `${name}.token`))) continue;
+		names.add(name);
+		if (names.size >= MAX_AGY_ACCOUNTS) break;
 	}
-	const names: string[] = [];
-	const seen = new Set<string>();
-	for (const line of raw.split(/\r?\n/)) {
-		const trimmed = line.trim();
-		if (trimmed === "" || trimmed.startsWith("#")) continue;
-		const name = trimmed.split(/\s+/)[0] ?? "";
-		if (!ACCOUNT_NAME.test(name) || seen.has(name)) continue;
-		if (!existsSync(join(accountsDir, `${name}.token`))) continue;
-		seen.add(name);
-		names.push(name);
-		if (names.length >= MAX_AGY_ACCOUNTS) break;
-	}
-	return names.length === 0 ? undefined : names;
+	return names.size === 0 ? undefined : [...names];
 }
 
 function readCurrentFile(accountsDir: string): string | undefined {
-	try {
-		const line = readFileSync(join(accountsDir, "current"), "utf8")
-			.split(/\r?\n/)
-			.find((part) => part.trim() !== "")
-			?.trim();
-		return line === undefined ? undefined : redact(line).slice(0, ACCOUNT_CHARS);
-	} catch {
-		return undefined;
-	}
+	const line = accountsFile(accountsDir, "current")
+		?.split(/\r?\n/)
+		.find((part) => part.trim() !== "");
+	return line === undefined ? undefined : redact(line.trim()).slice(0, ACCOUNT_CHARS);
 }
 
-function mtimeMsOf(path: string): number {
-	try {
-		return statSync(path).mtimeMs;
-	} catch {
-		return -1;
-	}
+interface TokenFile {
+	path: string;
+	mtime: number;
+	expiry: number | undefined;
 }
 
-function tokenPreferable(
-	candidateMtime: number,
-	candidateExpiry: number | undefined,
-	bestMtime: number,
-	bestExpiry: number | undefined,
-): boolean {
-	if (candidateExpiry !== undefined && bestExpiry !== undefined && candidateExpiry !== bestExpiry) {
-		return candidateExpiry > bestExpiry;
-	}
-	return candidateMtime > bestMtime;
+const tokenFile = (path: string): TokenFile => ({
+	path,
+	mtime: attempt(
+		() => statSync(path).mtimeMs,
+		() => -1,
+	),
+	expiry: tokenExpiryMs(path),
+});
+
+const newerToken = (best: TokenFile, other: TokenFile): TokenFile => {
+	const byExpiry = other.expiry === undefined || best.expiry === undefined ? 0 : Math.sign(other.expiry - best.expiry);
+	return (byExpiry || other.mtime - best.mtime) > 0 ? other : best;
+};
+
+/** What the token of one account is looked up by. */
+interface AgyAccountQuery {
+	accountsDir: string;
+	name: string;
+	active: boolean;
+	geminiDir: string;
+	appDataPrefix: string;
 }
 
 /** Prefers an isolated `--app-data-dir` token or active live token over `<name>.token` when its email matches and expiry (then mtime) is newer. */
-function pickTokenSource(
-	accountsDir: string,
-	name: string,
-	active: boolean,
-	geminiDir: string,
-	appDataPrefix: string,
-): string {
+function pickTokenSource({ accountsDir, name, active, geminiDir, appDataPrefix }: AgyAccountQuery): string {
 	const slot = join(accountsDir, `${name}.token`);
 	const slotEmail = tokenEmail(slot);
-	let best = slot;
-	let bestMtime = mtimeMsOf(slot);
-	let bestExpiry = tokenExpiryMs(slot);
-	const isolated = join(geminiDir, `${appDataPrefix}${name}`, "antigravity-oauth-token");
-	if (existsSync(isolated) && slotEmail !== undefined && tokenEmail(isolated) === slotEmail) {
-		const mtime = mtimeMsOf(isolated);
-		const expiry = tokenExpiryMs(isolated);
-		if (tokenPreferable(mtime, expiry, bestMtime, bestExpiry)) {
-			best = isolated;
-			bestMtime = mtime;
-			bestExpiry = expiry;
-		}
-	}
-	if (active) {
-		const live = join(geminiDir, "antigravity-cli", "antigravity-oauth-token");
-		if (existsSync(live) && slotEmail !== undefined && tokenEmail(live) === slotEmail) {
-			const mtime = mtimeMsOf(live);
-			const expiry = tokenExpiryMs(live);
-			if (tokenPreferable(mtime, expiry, bestMtime, bestExpiry)) {
-				best = live;
-				bestMtime = mtime;
-				bestExpiry = expiry;
-			}
-		}
-	}
-	return best;
+	return [`${appDataPrefix}${name}`, ...(active ? ["antigravity-cli"] : [])]
+		.map((dir) => join(geminiDir, dir, "antigravity-oauth-token"))
+		.filter((path) => existsSync(path) && slotEmail !== undefined && tokenEmail(path) === slotEmail)
+		.map(tokenFile)
+		.reduce(newerToken, tokenFile(slot)).path;
 }
 
-async function queryAgyAccount(
-	argv: string[],
-	accountsDir: string,
-	name: string,
-	active: boolean,
-	run: ProcessRunner,
-	geminiDir: string,
-	appDataPrefix: string,
-): Promise<UsageAccount> {
-	const fail = (error: string): UsageAccount => ({
-		name,
-		...(active ? { active: true } : {}),
-		ok: false,
-		error: cleanError(error),
-	});
+async function queryAgyAccount(argv: string[], query: AgyAccountQuery, run: ProcessRunner): Promise<UsageAccount> {
+	const id = defined({ name: query.name, active: query.active || undefined });
+	const fail = (error: string): UsageAccount => ({ ...id, ok: false, error: cleanError(error) });
 	const tmp = mkdtempSync(join(tmpdir(), "jabbu-agy-usage-"));
 	try {
-		let out: Awaited<ReturnType<ProcessRunner>>;
-		try {
-			chmodSync(tmp, 0o700);
-			const cliDir = join(tmp, ".gemini", "antigravity-cli");
-			mkdirSync(cliDir, { recursive: true, mode: 0o700 });
-			chmodSync(cliDir, 0o700);
-			const dst = join(cliDir, "antigravity-oauth-token");
-			copyFileSync(pickTokenSource(accountsDir, name, active, geminiDir, appDataPrefix), dst);
-			chmodSync(dst, 0o600);
-			out = await run(argv, {
-				timeoutMs: AGY_ACCOUNT_TIMEOUT_MS,
-				stdoutCap: STDOUT_CAP,
-				env: { ...dispatchEnv(process.env), HOME: tmp },
-			});
-		} catch (error) {
-			return fail(error instanceof Error ? error.message : String(error));
-		}
+		chmodSync(tmp, 0o700);
+		const cliDir = join(tmp, ".gemini", "antigravity-cli");
+		mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+		chmodSync(cliDir, 0o700);
+		const dst = join(cliDir, "antigravity-oauth-token");
+		copyFileSync(pickTokenSource(query), dst);
+		chmodSync(dst, 0o600);
+		const out = await run(argv, {
+			timeoutMs: AGY_ACCOUNT_TIMEOUT_MS,
+			stdoutCap: STDOUT_CAP,
+			env: { ...dispatchEnv(process.env), HOME: tmp },
+		});
 		if (out.timedOut) return fail(`${AGY_ACCOUNT_TIMEOUT_MS / 1000}초 안에 끝나지 않음`);
 		if (out.code !== 0) {
 			const reason = (out.stderr ?? "").trim().split("\n").at(-1) ?? "";
@@ -247,9 +207,9 @@ async function queryAgyAccount(
 		}
 		if (out.stdout.trim() === "") return fail("빈 출력");
 		const rows = parseAgy(out.stdout);
-		return typeof rows === "string"
-			? fail(`응답 형식 오류: ${rows}`)
-			: { name, ...(active ? { active: true } : {}), ok: true, rows };
+		return typeof rows === "string" ? fail(`응답 형식 오류: ${rows}`) : { ...id, ok: true, rows };
+	} catch (error) {
+		return fail(errorMessage(error));
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
@@ -277,11 +237,7 @@ export async function runBounded<T>(
 	return results;
 }
 
-interface RawCollected {
-	accounts: UsageAccount[];
-}
-
-const agyUsageInFlight = new Map<string, Promise<RawCollected>>();
+const agyUsageInFlight = new Map<string, Promise<UsageAccount[]>>();
 const agyUsageLastGood = new Map<string, { at: number; accounts: UsageAccount[] }>();
 
 /** Test seam: drops the module-level single-flight and last-good caches. */
@@ -294,13 +250,10 @@ function shapeCollected(
 	accounts: UsageAccount[],
 	active: string | undefined,
 ): { account?: string; accounts: UsageAccount[] } {
-	return {
-		...(active === undefined ? {} : { account: active }),
-		accounts: accounts.map((account) => {
-			const { active: _oldActive, ...rest } = account;
-			return (account.name === active ? { ...rest, active: true } : rest) as UsageAccount;
-		}),
-	};
+	return defined({
+		account: active,
+		accounts: accounts.map((account) => defined({ ...account, active: account.name === active || undefined })),
+	});
 }
 
 /** Queries every valid `<name>.token` listed in `<accountsDir>/order` (at most {@link MAX_AGY_ACCOUNTS}, at most
@@ -322,10 +275,11 @@ export async function collectAgyAccounts(
 	let flight = agyUsageInFlight.get(cacheKey);
 	if (flight === undefined) {
 		const queryActive = activeName ?? readCurrentFile(accountsDir);
-		const started = (async (): Promise<RawCollected> => {
+		const started = (async (): Promise<UsageAccount[]> => {
 			const accounts = await runBounded(
 				names.map(
-					(name) => () => queryAgyAccount(argv, accountsDir, name, name === queryActive, run, geminiDir, appDataPrefix),
+					(name) => () =>
+						queryAgyAccount(argv, { accountsDir, name, active: name === queryActive, geminiDir, appDataPrefix }, run),
 				),
 				USAGE_QUERY_CONCURRENCY,
 			);
@@ -336,27 +290,27 @@ export async function collectAgyAccounts(
 				}
 				agyUsageLastGood.set(cacheKey, { at: now(), accounts });
 			}
-			return { accounts };
+			return accounts;
 		})();
 		flight = started.finally(() => {
 			agyUsageInFlight.delete(cacheKey);
 		});
 		agyUsageInFlight.set(cacheKey, flight);
 	}
-	const raw = await flight;
+	const accounts = await flight;
 	const resolvedActive = activeName ?? readCurrentFile(accountsDir);
 	if (
 		options?.allowStaleOnFailure === true &&
-		raw.accounts.length > 0 &&
-		raw.accounts.every((account) => !account.ok) &&
-		raw.accounts.every((account) => classifyAgyLogin(account) !== "expired")
+		accounts.length > 0 &&
+		accounts.every((account) => !account.ok) &&
+		accounts.every((account) => classifyAgyLogin(account) !== "expired")
 	) {
 		const good = agyUsageLastGood.get(cacheKey);
 		if (good !== undefined && now() - good.at <= STALE_LAST_GOOD_TTL_MS) {
 			return { ...shapeCollected(good.accounts, resolvedActive), stale: true };
 		}
 	}
-	return shapeCollected(raw.accounts, resolvedActive);
+	return shapeCollected(accounts, resolvedActive);
 }
 
 const currentHome = (): string => process.env.HOME || homedir();
@@ -372,14 +326,11 @@ const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function safeOverlayFile(raw: string, homeDir: string, userHome = currentHome()): string | undefined {
 	const statePath = expandOverlayPath(raw, userHome);
 	if (statePath === undefined) return undefined;
-	let realPath: string;
-	try {
-		const stat = lstatSync(statePath);
-		if (stat.isSymbolicLink() || !stat.isFile()) return undefined;
-		realPath = realpathSync(statePath);
-	} catch {
-		return undefined;
-	}
+	const realPath = attempt(
+		() => (lstatSync(statePath).isFile() ? realpathSync(statePath) : undefined),
+		() => undefined,
+	);
+	if (realPath === undefined) return undefined;
 	if (realPath.includes("secrets")) return undefined;
 	if (protectedDirs(homeDir, userHome).some((dir) => isInside(realPath, dir))) return undefined;
 	return realPath;
@@ -387,12 +338,14 @@ function safeOverlayFile(raw: string, homeDir: string, userHome = currentHome())
 
 /** `agyAccounts` of `<homeDir>/config.json`, BOM stripped as `loadConfig` does; `undefined` without a readable block. */
 export function readAgyAccountsBlock(homeDir: string): Record<string, unknown> | undefined {
-	try {
-		const cfg: unknown = JSON.parse(readFileSync(join(homeDir, "config.json"), "utf8").replace(/^\uFEFF/, ""));
-		return isRecord(cfg) && isRecord(cfg.agyAccounts) && !Array.isArray(cfg.agyAccounts) ? cfg.agyAccounts : undefined;
-	} catch {
-		return undefined;
-	}
+	return attempt(
+		() => {
+			const cfg = JSON.parse(readFileSync(join(homeDir, "config.json"), "utf8").replace(/^\uFEFF/, ""));
+			const block = rec(cfg).agyAccounts;
+			return isRecord(block) && !Array.isArray(block) ? block : undefined;
+		},
+		() => undefined,
+	);
 }
 
 /** The daemon's quota-state file: `agyAccounts.statePath`, or `<homeDir>/agy-quota-state.json` when it is omitted. */
@@ -412,20 +365,14 @@ export function readAgyBlockedOverlay(homeDir: string, peers: readonly AgyPeerHo
 		const statePath = safeOverlayFile(configured, dir);
 		if (statePath === undefined) continue;
 		try {
-			const state = JSON.parse(readFileSync(statePath, "utf8")) as unknown;
-			if (typeof state !== "object" || state === null || Array.isArray(state)) continue;
-			const { current, blocked } = state as { current?: unknown; blocked?: unknown };
-			if (overlay.current === undefined && typeof current === "string" && current.trim() !== "") {
-				overlay.current = redact(current.trim()).slice(0, ACCOUNT_CHARS);
-			}
-			if (typeof blocked === "object" && blocked !== null && !Array.isArray(blocked)) {
-				for (const [acct, until] of Object.entries(blocked)) {
-					if (UNSAFE_OBJECT_KEYS.has(acct)) continue;
-					if (typeof until === "number" && Number.isFinite(until) && until > now) {
-						const prev = Object.hasOwn(overlay.blocked, acct) ? (overlay.blocked[acct] ?? 0) : 0;
-						overlay.blocked[acct] = Math.max(prev, until);
-					}
-				}
+			const { current, blocked } = rec(JSON.parse(readFileSync(statePath, "utf8")));
+			const slot = str(current)?.trim() ?? "";
+			if (overlay.current === undefined && slot !== "") overlay.current = redact(slot).slice(0, ACCOUNT_CHARS);
+			for (const [acct, raw] of entriesOf(blocked)) {
+				const until = num(raw) ?? 0;
+				if (UNSAFE_OBJECT_KEYS.has(acct) || until <= now) continue;
+				const known = Object.hasOwn(overlay.blocked, acct) ? (overlay.blocked[acct] ?? 0) : 0;
+				overlay.blocked[acct] = Math.max(known, until);
 			}
 		} catch {
 			// ignore unreadable or malformed quota-state file
@@ -440,29 +387,21 @@ export function applyAgyBlockedOverlay<
 >(section: Section<T>, overlay: AgyBlockedOverlay, now: number): Section<T> {
 	if (!section.ok) return section;
 	if (overlay.current === undefined && Object.keys(overlay.blocked).length === 0) return section;
-	let changed = false;
 	const sources = section.sources.map((source) => {
 		if (source.name !== "Antigravity" || source.accounts === undefined) return source;
 		const hasCurrent = overlay.current !== undefined && source.accounts.some((a) => a.name === overlay.current);
 		const accounts = source.accounts.map((acct): UsageAccount => {
-			const rawUntil = Object.hasOwn(overlay.blocked, acct.name) ? overlay.blocked[acct.name] : undefined;
-			const until = rawUntil !== undefined && rawUntil > now ? rawUntil : undefined;
+			const until = Object.hasOwn(overlay.blocked, acct.name) ? overlay.blocked[acct.name] : undefined;
 			const active = hasCurrent ? acct.name === overlay.current : acct.active;
-			const { active: _oldActive, blockedUntil: _oldBlk, ...rest } = acct;
-			return {
-				...rest,
-				...(active === true ? { active: true } : {}),
-				...(until === undefined ? {} : { blockedUntil: until }),
-			} as UsageAccount;
+			return defined({
+				...acct,
+				active: active || undefined,
+				blockedUntil: until !== undefined && until > now ? until : undefined,
+			});
 		});
-		changed = true;
-		return {
-			...source,
-			...(hasCurrent && overlay.current !== undefined ? { account: overlay.current } : {}),
-			accounts,
-		};
+		return { ...source, ...(hasCurrent ? { account: overlay.current } : {}), accounts };
 	});
-	return changed ? { ...section, sources } : section;
+	return sources.some((source, i) => source !== section.sources[i]) ? { ...section, sources } : section;
 }
 
 /** Convenience wrapper combining {@link readAgyBlockedOverlay} and {@link applyAgyBlockedOverlay}. */

@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
+import { attempt } from "../attempt";
 
 /**
  * Shared k=v stamp plumbing: the sweep heartbeat (`ops/heartbeat.ts`) and the backup stamp (`ops/backup.ts`)
@@ -16,13 +17,21 @@ export function readRegularText(path: string): string {
  * not a regular file, unreadable, or has no parseable `ts=`. The mtime is no stand-in: an empty or truncated stamp
  * would read as a sweep or backup that just succeeded (qa-l #12).
  */
-export function readStampFields(path: string): { fields: Map<string, string>; ts: Date } | undefined {
-	let text: string;
-	try {
-		text = readRegularText(path);
-	} catch {
-		return undefined;
-	}
+export function readStampFields(path: string): StampFields | undefined {
+	const text = attempt(
+		() => readRegularText(path),
+		() => undefined,
+	);
+	return text === undefined ? undefined : parseStampFields(text);
+}
+
+interface StampFields {
+	fields: Map<string, string>;
+	ts: Date;
+}
+
+/** The `key=value` fields of a stamp's text; undefined without a readable `ts`. */
+export function parseStampFields(text: string): StampFields | undefined {
 	const fields = new Map<string, string>();
 	for (const part of text.trim().split(/\s+/)) {
 		const eq = part.indexOf("=");

@@ -2,7 +2,9 @@
 import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { attempt } from "../attempt";
 import type { QuotaGateConfig, QuotaGateMode } from "../config";
+import { defined, entriesOf, num, rec, str } from "../omp/type-guards";
 import { mergeResetCredits, type UsageLimit, type UsageResetCredits, type UsageResponse } from "../omp/usage-json";
 import { type FileLockWait, withFileLock } from "./file-lock";
 import type { ProviderHold, ProviderHoldCause, QuotaGateSnapshot } from "./quota-gate-snapshot";
@@ -34,6 +36,15 @@ export type QuotaRefusalCheck = (model: string | undefined, originKey?: string) 
 
 const clampPct = (value: number): number => Math.max(0, Math.min(100, value));
 
+/** 프로바이더 이름의 비교 키(앞뒤 공백 제거·소문자). */
+export const providerKey = (name: string): string => name.trim().toLowerCase();
+
+/** 설정이 보류를 허용한 프로바이더인지; 목록이 없으면 전부 허용. */
+function allowedProviders(config: QuotaGateConfig): (provider: string) => boolean {
+	const allowed = config.providers?.map((provider) => provider.toLowerCase());
+	return (provider) => allowed === undefined || allowed.includes(provider);
+}
+
 export function quotaLiftPath(homeDir: string): string {
 	return join(homeDir, "quota-lift.json");
 }
@@ -53,29 +64,23 @@ export function providerOfModel(model: string | undefined): string | undefined {
 	return provider === "" ? undefined : provider;
 }
 
+/** 쓴 양: 사용량이 있으면 그대로, 없으면 `whole`에서 남은 양을 뺀 값. */
+function spent(used: unknown, remaining: unknown, whole: number): number | undefined {
+	const left = num(remaining);
+	return num(used) ?? (left === undefined ? undefined : whole - left);
+}
+
 /** 사용량 항목의 사용률(0..100); 계산할 수 없으면 `undefined`. */
 export function usedPercentOfLimit(limit: UsageLimit): number | undefined {
 	if (limit.status === "exhausted") return 100;
 	const { amount } = limit;
-	if (amount.usedFraction !== undefined && Number.isFinite(amount.usedFraction)) {
-		return clampPct(amount.usedFraction * 100);
-	}
-	if (amount.remainingFraction !== undefined && Number.isFinite(amount.remainingFraction)) {
-		return clampPct((1 - amount.remainingFraction) * 100);
-	}
-	if (amount.limit !== undefined && Number.isFinite(amount.limit) && amount.limit > 0) {
-		if (amount.used !== undefined && Number.isFinite(amount.used)) {
-			return clampPct((amount.used / amount.limit) * 100);
-		}
-		if (amount.remaining !== undefined && Number.isFinite(amount.remaining)) {
-			return clampPct(((amount.limit - amount.remaining) / amount.limit) * 100);
-		}
-	}
-	if (amount.unit === "percent") {
-		if (amount.used !== undefined && Number.isFinite(amount.used)) return clampPct(amount.used);
-		if (amount.remaining !== undefined && Number.isFinite(amount.remaining)) return clampPct(100 - amount.remaining);
-	}
-	return undefined;
+	const byFraction = spent(amount.usedFraction, amount.remainingFraction, 1);
+	if (byFraction !== undefined) return clampPct(byFraction * 100);
+	const whole = num(amount.limit) ?? 0;
+	const ofLimit = whole > 0 ? spent(amount.used, amount.remaining, whole) : undefined;
+	if (ofLimit !== undefined) return clampPct((ofLimit / whole) * 100);
+	const percent = amount.unit === "percent" ? spent(amount.used, amount.remaining, 100) : undefined;
+	return percent === undefined ? undefined : clampPct(percent);
 }
 
 export function causeLabel(limit: UsageLimit): string {
@@ -92,37 +97,20 @@ export function evaluateUsageResponse(
 	now: number,
 ): Map<string, ProviderHoldCause[]> {
 	const holdPct = config.holdPct ?? DEFAULT_QUOTA_HOLD_PCT;
-	const allowed =
-		config.providers === undefined ? undefined : new Set(config.providers.map((provider) => provider.toLowerCase()));
+	const isAllowed = allowedProviders(config);
 	const holds = new Map<string, ProviderHoldCause[]>();
 	const healthyProviders = new Set<string>();
 	for (const report of response.reports) {
-		const provider = report.provider.trim().toLowerCase();
-		if (provider === "" || (allowed !== undefined && !allowed.has(provider))) continue;
-		const reportCauses: ProviderHoldCause[] = [];
-		for (const limit of report.limits) {
+		const provider = providerKey(report.provider);
+		if (provider === "" || !isAllowed(provider)) continue;
+		const causes = report.limits.flatMap((limit): ProviderHoldCause[] => {
 			const usedPct = usedPercentOfLimit(limit);
-			if (usedPct === undefined || usedPct < holdPct) continue;
-			const resetsAt = limit.window?.resetsAt;
-			if (resetsAt !== undefined && Number.isFinite(resetsAt) && resetsAt <= now) continue;
-			const releaseAt =
-				resetsAt !== undefined && Number.isFinite(resetsAt) ? resetsAt : now + FALLBACK_QUOTA_RELEASE_MS;
-			const windowId = limit.window?.id;
-			reportCauses.push({
-				provider,
-				label: causeLabel(limit),
-				...(windowId === undefined ? {} : { windowId }),
-				usedPct,
-				releaseAt,
-			});
-		}
-		if (reportCauses.length > 0) {
-			const causes = holds.get(provider) ?? [];
-			causes.push(...reportCauses);
-			holds.set(provider, causes);
-		} else if (report.limits.length > 0) {
-			healthyProviders.add(provider);
-		}
+			const releaseAt = num(limit.window?.resetsAt) ?? now + FALLBACK_QUOTA_RELEASE_MS;
+			if (usedPct === undefined || usedPct < holdPct || releaseAt <= now) return [];
+			return [defined({ provider, label: causeLabel(limit), windowId: limit.window?.id, usedPct, releaseAt })];
+		});
+		if (causes.length > 0) holds.set(provider, [...(holds.get(provider) ?? []), ...causes]);
+		else if (report.limits.length > 0) healthyProviders.add(provider);
 	}
 	for (const provider of healthyProviders) holds.delete(provider);
 	return holds;
@@ -163,23 +151,13 @@ export function formatHoldRefusal(hold: ProviderHold, timezone: string): string 
 
 function parseLiftRecord(raw: unknown): Map<string, QuotaLiftEntry> {
 	const out = new Map<string, QuotaLiftEntry>();
-	if (typeof raw !== "object" || raw === null) return out;
-	const container = (raw as { lifts?: unknown }).lifts;
-	if (typeof container !== "object" || container === null || Array.isArray(container)) return out;
-	for (const [key, value] of Object.entries(container as Record<string, unknown>)) {
-		if (typeof value !== "object" || value === null) continue;
-		const entry = value as Partial<QuotaLiftEntry>;
-		const provider = (typeof entry.provider === "string" ? entry.provider : key).trim().toLowerCase();
-		if (
-			provider === "" ||
-			typeof entry.untilMs !== "number" ||
-			!Number.isFinite(entry.untilMs) ||
-			typeof entry.setAt !== "number" ||
-			!Number.isFinite(entry.setAt)
-		) {
-			continue;
-		}
-		out.set(provider, { provider, untilMs: entry.untilMs, setAt: entry.setAt });
+	for (const [key, value] of entriesOf(rec(raw).lifts)) {
+		const entry = rec(value);
+		const provider = providerKey(str(entry.provider) ?? key);
+		const untilMs = num(entry.untilMs);
+		const setAt = num(entry.setAt);
+		if (provider !== "" && untilMs !== undefined && setAt !== undefined)
+			out.set(provider, { provider, untilMs, setAt });
 	}
 	return out;
 }
@@ -187,11 +165,17 @@ function parseLiftRecord(raw: unknown): Map<string, QuotaLiftEntry> {
 function readAllLifts(homeDir: string): { exists: boolean; lifts: Map<string, QuotaLiftEntry> } {
 	const path = quotaLiftPath(homeDir);
 	if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return { exists: false, lifts: new Map() };
-	try {
-		return { exists: true, lifts: parseLiftRecord(JSON.parse(readRegularText(path))) };
-	} catch {
-		return { exists: true, lifts: new Map() };
-	}
+	return {
+		exists: true,
+		lifts: attempt(
+			() => parseLiftRecord(JSON.parse(readRegularText(path))),
+			() => new Map(),
+		),
+	};
+}
+
+function saveLifts(path: string, lifts: ReadonlyMap<string, QuotaLiftEntry>): void {
+	writeFileAtomic(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`, PRIVATE_DURABLE);
 }
 
 /** 유효한(`untilMs > now`) 수동 해제 목록을 읽는다. 파일 없음·파손 시 빈 Map(fail-open). */
@@ -202,6 +186,10 @@ export function readQuotaLifts(homeDir: string, now: number): Map<string, QuotaL
 	}
 	return lifts;
 }
+
+/** 전체(`"*"`) 또는 이 프로바이더의 수동 해제가 아직 유효한지. */
+export const isLifted = (provider: string, now: number, lifts?: ReadonlyMap<string, QuotaLiftEntry>): boolean =>
+	["*", provider].some((key) => (lifts?.get(key)?.untilMs ?? now) > now);
 
 /** 수동 해제를 기록한다(`provider`는 소문자 또는 `"*"`). Under the lift lock: the CLI and the daemon write
  * the same file, and an unlocked interleaving resurrects a cleared lift (or drops a set one). */
@@ -216,11 +204,11 @@ export function writeQuotaLift(
 			if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true) {
 				throw new Error(`${path}: quota-lift.json is a directory`);
 			}
-			const provider = input.provider.trim().toLowerCase();
+			const provider = providerKey(input.provider);
 			const lifts = readQuotaLifts(homeDir, input.now);
 			const entry: QuotaLiftEntry = { provider, untilMs: input.untilMs, setAt: input.now };
 			lifts.set(provider, entry);
-			writeFileAtomic(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`, PRIVATE_DURABLE);
+			saveLifts(path, lifts);
 			return entry;
 		},
 		input.lockWait,
@@ -241,11 +229,10 @@ export function clearQuotaLift(homeDir: string, provider?: string, lockWait?: Fi
 				rmSync(path, { force: true });
 				return count;
 			}
-			const key = provider.trim().toLowerCase();
+			const key = providerKey(provider);
 			if (!lifts.delete(key)) return 0;
 			if (lifts.size === 0) rmSync(path, { force: true });
-			else
-				writeFileAtomic(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`, PRIVATE_DURABLE);
+			else saveLifts(path, lifts);
 			return 1;
 		},
 		lockWait,
@@ -259,6 +246,9 @@ export class ProviderQuotaGate {
 	#updatedAt: number | null = null;
 	#lastError: string | undefined;
 	#unreadable: string | undefined;
+
+	readonly #hold = ([provider, causes]: readonly [string, ProviderHoldCause[]]): ProviderHold =>
+		defined({ provider, causes: [...causes], resetCredits: this.#resetCredits.get(provider) });
 
 	get hasHolds(): boolean {
 		return this.#holds.size > 0 || this.#unreadable !== undefined;
@@ -281,10 +271,8 @@ export class ProviderQuotaGate {
 			const causes = hold.causes.filter((cause) => cause.releaseAt > now);
 			if (causes.length > 0) this.#holds.set(hold.provider, [...causes]);
 		}
-		if (snapshot.resetCredits !== undefined) {
-			for (const [provider, credits] of Object.entries(snapshot.resetCredits)) {
-				this.#resetCredits.set(provider.trim().toLowerCase(), credits);
-			}
+		for (const [provider, credits] of Object.entries(snapshot.resetCredits ?? {})) {
+			this.#resetCredits.set(providerKey(provider), credits);
 		}
 		this.#updatedAt = snapshot.updatedAt;
 	}
@@ -296,49 +284,32 @@ export class ProviderQuotaGate {
 	): { opened: ProviderHold[]; cleared: string[] } {
 		const prevHeld = new Set(this.#holds.keys());
 		this.pruneExpired(now);
-		const allowed =
-			config.providers === undefined ? undefined : new Set(config.providers.map((provider) => provider.toLowerCase()));
-		if (allowed !== undefined) {
-			for (const provider of this.#holds.keys()) {
-				if (!allowed.has(provider)) this.#holds.delete(provider);
-			}
-			for (const provider of this.#resetCredits.keys()) {
-				if (!allowed.has(provider)) this.#resetCredits.delete(provider);
-			}
+		const isAllowed = allowedProviders(config);
+		for (const known of [this.#holds, this.#resetCredits]) {
+			for (const provider of known.keys()) if (!isAllowed(provider)) known.delete(provider);
 		}
 		const evaluated = evaluateUsageResponse(response, config, now);
-		const seenProviders = new Set<string>();
-		const creditsByProvider = new Map<string, UsageResetCredits[]>();
+		const credits = new Map<string, UsageResetCredits[]>();
 		for (const report of response.reports) {
-			const provider = report.provider.trim().toLowerCase();
-			if (provider === "") continue;
-			seenProviders.add(provider);
+			const provider = providerKey(report.provider);
+			if (provider === "" || !isAllowed(provider)) continue;
 			const next = evaluated.get(provider);
-			if (next !== undefined && next.length > 0) this.#holds.set(provider, next);
+			if (next !== undefined) this.#holds.set(provider, next);
 			else if (report.limits.length > 0) this.#holds.delete(provider);
-			if ((allowed === undefined || allowed.has(provider)) && report.resetCredits !== undefined) {
-				const bucket = creditsByProvider.get(provider) ?? [];
-				bucket.push(report.resetCredits);
-				creditsByProvider.set(provider, bucket);
-			}
+			credits.set(provider, [
+				...(credits.get(provider) ?? []),
+				...(report.resetCredits === undefined ? [] : [report.resetCredits]),
+			]);
 		}
-		for (const provider of seenProviders) {
-			if (allowed !== undefined && !allowed.has(provider)) continue;
-			const bucket = creditsByProvider.get(provider);
-			const merged = bucket === undefined ? undefined : mergeResetCredits(bucket);
-			if (merged !== undefined) this.#resetCredits.set(provider, merged);
-			else this.#resetCredits.delete(provider);
+		for (const [provider, reported] of credits) {
+			const merged = mergeResetCredits(reported);
+			if (merged === undefined) this.#resetCredits.delete(provider);
+			else this.#resetCredits.set(provider, merged);
 		}
 		this.#updatedAt = now;
 		this.#lastError = undefined;
 		this.#unreadable = undefined;
-		const opened: ProviderHold[] = [];
-		for (const [provider, causes] of this.#holds) {
-			if (!prevHeld.has(provider)) {
-				const resetCredits = this.#resetCredits.get(provider);
-				opened.push({ provider, causes: [...causes], ...(resetCredits === undefined ? {} : { resetCredits }) });
-			}
-		}
+		const opened = [...this.#holds].filter(([provider]) => !prevHeld.has(provider)).map(this.#hold);
 		const cleared = [...prevHeld].filter((provider) => !this.#holds.has(provider));
 		return { opened, cleared };
 	}
@@ -377,8 +348,7 @@ export class ProviderQuotaGate {
 		this.pruneExpired(now);
 		const provider = providerOfModel(model);
 		if (provider === undefined) return undefined;
-		if (lifts !== undefined && ((lifts.get("*")?.untilMs ?? 0) > now || (lifts.get(provider)?.untilMs ?? 0) > now))
-			return undefined;
+		if (isLifted(provider, now, lifts)) return undefined;
 		if (this.#unreadable !== undefined) {
 			return {
 				provider,
@@ -386,29 +356,19 @@ export class ProviderQuotaGate {
 			};
 		}
 		const causes = this.#holds.get(provider);
-		if (causes === undefined || causes.length === 0) return undefined;
-		const resetCredits = this.#resetCredits.get(provider);
-		return { provider, causes: [...causes], ...(resetCredits === undefined ? {} : { resetCredits }) };
+		return causes === undefined ? undefined : this.#hold([provider, causes]);
 	}
 
 	snapshot(now: number, mode?: QuotaGateMode): QuotaGateSnapshot {
 		this.pruneExpired(now);
-		const held = [...this.#holds.entries()]
-			.sort(([a], [b]) => a.localeCompare(b))
-			.map(([provider, causes]) => {
-				const resetCredits = this.#resetCredits.get(provider);
-				return { provider, causes: [...causes], ...(resetCredits === undefined ? {} : { resetCredits }) };
-			});
-		const resetCredits =
-			this.#resetCredits.size === 0
-				? undefined
-				: Object.fromEntries([...this.#resetCredits.entries()].sort(([a], [b]) => a.localeCompare(b)));
-		return {
+		const byName = ([a]: [string, unknown], [b]: [string, unknown]): number => a.localeCompare(b);
+		return defined({
 			updatedAt: this.#updatedAt,
-			...(mode === undefined ? {} : { mode }),
-			...(this.#lastError === undefined ? {} : { lastError: this.#lastError }),
-			held,
-			...(resetCredits === undefined ? {} : { resetCredits }),
-		};
+			mode,
+			lastError: this.#lastError,
+			held: [...this.#holds].sort(byName).map(this.#hold),
+			resetCredits:
+				this.#resetCredits.size === 0 ? undefined : Object.fromEntries([...this.#resetCredits].sort(byName)),
+		});
 	}
 }

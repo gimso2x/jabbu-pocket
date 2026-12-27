@@ -2,6 +2,7 @@
 import { join } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { QuotaGateMode } from "../config";
+import { defined, entriesOf, list, num, rec, str } from "../omp/type-guards";
 import type { UsageResetCredits } from "../omp/usage-json";
 import { loadJsonFileState, type StateLoadResult } from "./state-load";
 
@@ -32,70 +33,48 @@ export function quotaGatePath(homeDir: string): string {
 }
 
 function parseResetCreditsEntry(raw: unknown): UsageResetCredits | undefined {
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-	const entry = raw as Partial<UsageResetCredits>;
-	if (
-		typeof entry.availableCount !== "number" ||
-		!Number.isFinite(entry.availableCount) ||
-		typeof entry.redeemableCount !== "number" ||
-		!Number.isFinite(entry.redeemableCount)
-	) {
-		return undefined;
-	}
-	const availableCount = Math.trunc(entry.availableCount);
-	if (availableCount < 1) return undefined;
-	const redeemableCount = Math.min(availableCount, Math.max(0, Math.trunc(entry.redeemableCount)));
-	const soonestExpiryAt =
-		typeof entry.soonestExpiryAt === "number" && Number.isFinite(entry.soonestExpiryAt)
-			? entry.soonestExpiryAt
-			: undefined;
-	return { availableCount, redeemableCount, ...(soonestExpiryAt === undefined ? {} : { soonestExpiryAt }) };
+	const entry = rec(raw);
+	const availableCount = Math.trunc(num(entry.availableCount) ?? 0);
+	const redeemable = num(entry.redeemableCount);
+	if (availableCount < 1 || redeemable === undefined) return undefined;
+	const redeemableCount = Math.min(availableCount, Math.max(0, Math.trunc(redeemable)));
+	return defined({ availableCount, redeemableCount, soonestExpiryAt: num(entry.soonestExpiryAt) });
 }
 
+const isLiveCause = (raw: unknown, now: number): raw is ProviderHoldCause => {
+	const cause = rec(raw);
+	return (
+		str(cause.provider) !== undefined &&
+		str(cause.label) !== undefined &&
+		num(cause.usedPct) !== undefined &&
+		(num(cause.releaseAt) ?? now) > now
+	);
+};
+
+const QUOTA_GATE_MODES = ["hold", "warn"] as const satisfies readonly QuotaGateMode[];
+
 function parseGateSnapshot(raw: unknown, now: number): QuotaGateSnapshot | undefined {
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-	const parsed = raw as Partial<QuotaGateSnapshot>;
+	const parsed = rec(raw);
 	if (!Array.isArray(parsed.held)) return undefined;
-	const updatedAt = typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : null;
-	const mode: QuotaGateMode | undefined = parsed.mode === "hold" || parsed.mode === "warn" ? parsed.mode : undefined;
-	const lastError = typeof parsed.lastError === "string" && parsed.lastError !== "" ? parsed.lastError : undefined;
-	const held: ProviderHold[] = [];
-	for (const entry of parsed.held) {
-		if (typeof entry !== "object" || entry === null || typeof entry.provider !== "string") continue;
-		const causes = Array.isArray(entry.causes)
-			? entry.causes.filter(
-					(c): c is ProviderHoldCause =>
-						typeof c === "object" &&
-						c !== null &&
-						typeof c.provider === "string" &&
-						typeof c.label === "string" &&
-						typeof c.usedPct === "number" &&
-						Number.isFinite(c.usedPct) &&
-						typeof c.releaseAt === "number" &&
-						Number.isFinite(c.releaseAt) &&
-						c.releaseAt > now,
-				)
-			: [];
-		const credits = parseResetCreditsEntry((entry as Partial<ProviderHold>).resetCredits);
-		if (causes.length > 0) {
-			held.push({ provider: entry.provider, causes, ...(credits === undefined ? {} : { resetCredits: credits }) });
-		}
-	}
+	const held = parsed.held.flatMap((entry: unknown): ProviderHold[] => {
+		const provider = str(rec(entry).provider);
+		const causes = list(rec(entry).causes).filter((cause) => isLiveCause(cause, now));
+		if (provider === undefined || causes.length === 0) return [];
+		return [defined({ provider, causes, resetCredits: parseResetCreditsEntry(rec(entry).resetCredits) })];
+	});
 	const resetCredits: Record<string, UsageResetCredits> = {};
-	if (typeof parsed.resetCredits === "object" && parsed.resetCredits !== null && !Array.isArray(parsed.resetCredits)) {
-		for (const [provider, value] of Object.entries(parsed.resetCredits as Record<string, unknown>)) {
-			const entry = parseResetCreditsEntry(value);
-			const key = provider.trim().toLowerCase();
-			if (key !== "" && entry !== undefined) resetCredits[key] = entry;
-		}
+	for (const [provider, value] of entriesOf(parsed.resetCredits)) {
+		const entry = parseResetCreditsEntry(value);
+		const key = provider.trim().toLowerCase();
+		if (key !== "" && entry !== undefined) resetCredits[key] = entry;
 	}
-	return {
-		updatedAt,
-		...(mode === undefined ? {} : { mode }),
-		...(lastError === undefined ? {} : { lastError }),
+	return defined({
+		updatedAt: num(parsed.updatedAt) ?? null,
+		mode: QUOTA_GATE_MODES.find((mode) => mode === parsed.mode),
+		lastError: str(parsed.lastError) || undefined,
 		held,
-		...(Object.keys(resetCredits).length === 0 ? {} : { resetCredits }),
-	};
+		resetCredits: Object.keys(resetCredits).length === 0 ? undefined : resetCredits,
+	});
 }
 
 /** 3-way 쿼터 게이트 스냅샷 로더(missing / ok / unreadable). */
