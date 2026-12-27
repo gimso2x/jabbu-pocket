@@ -3,8 +3,10 @@
 // this process loaded its modules before the merge, so an in-process check would test the old code.
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { attempt, errorMessage } from "../attempt";
 import { BackupUnusableError, findBun, isExecutableFile, SYSTEMCTL_TIMEOUT_MS, spawnRunner } from "../ops/apply";
 import { RestoreError, verifyRestoreCopy } from "../ops/restore-verify";
+import { command, fail } from "./command";
 import { CHECK_BACKUP_MIGRATES_USAGE } from "./usage";
 
 /** Checkout holding this file's `src/main.ts` (src/cli/check-backup-migrates.ts → repo root). */
@@ -25,7 +27,7 @@ export function checkBackupMigrates(backupFile: string): void {
 			backupFile,
 			error instanceof RestoreError && error.code === "disk_full"
 				? error.message
-				: `this code cannot open the ledger snapshot: ${error instanceof Error ? error.message : error}`,
+				: `this code cannot open the ledger snapshot: ${errorMessage(error)}`,
 		);
 	}
 }
@@ -47,7 +49,7 @@ export async function revalidateBackup(homeDir: string, pathEnv: string, backupF
 }
 
 /** Runs `checkBackupMigrates` and reports the outcome as an exit code (0 opens, 1 cannot, 2 usage). */
-export function checkBackupMigratesCommand(args: string[]): number {
+export const checkBackupMigratesCommand = command((args: string[]) => {
 	// `--home` is still accepted and still passed by `revalidateBackup`: an apply of either version may spawn a
 	// checkout of the other, and the check itself no longer reads the home.
 	const { values, positionals } = parseArgs({
@@ -56,24 +58,16 @@ export function checkBackupMigratesCommand(args: string[]): number {
 		allowPositionals: true,
 	});
 	// `--help` takes no arguments: `check-backup-migrates --help extra` used to print usage and exit 0.
-	if (values.help === true && positionals.length > 0) {
-		process.stderr.write("check-backup-migrates: --help takes no arguments\n");
-		return 2;
-	}
+	if (values.help === true && positionals.length > 0) fail("check-backup-migrates: --help takes no arguments", 2);
 	if (values.help === true) {
 		process.stdout.write(`usage:\n${CHECK_BACKUP_MIGRATES_USAGE}`);
 		return 0;
 	}
 	const [backupFile] = positionals;
-	if (backupFile === undefined || positionals.length > 1) {
-		process.stderr.write("check-backup-migrates: <backup> is required\n");
-		return 2;
-	}
-	try {
-		checkBackupMigrates(backupFile);
-	} catch (error) {
-		process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-		return 1;
-	}
+	if (backupFile === undefined || positionals.length > 1) fail("check-backup-migrates: <backup> is required", 2);
+	attempt(
+		() => checkBackupMigrates(backupFile),
+		(error) => fail(errorMessage(error)),
+	);
 	return 0;
-}
+});

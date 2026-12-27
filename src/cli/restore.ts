@@ -3,55 +3,44 @@ import { parseArgs } from "node:util";
 import { callDaemon } from "../daemon/ipc";
 import { escapeControl } from "../escape-control";
 import { RestoreError, runRestore } from "../ops/restore";
+import { CliExit, command, isParseArgsError, out, usageError } from "./command";
 import { parseArgsReason } from "./linear-text";
 import { RESTORE_USAGE } from "./usage";
 
 /** `jabbu-pocket restore`; resolves with the exit code. */
-export async function restoreCommand(args: string[], homeDir: string): Promise<number> {
-	let parsed: ReturnType<typeof parse>;
-	try {
-		parsed = parse(args);
-	} catch (error) {
-		// A parse error is a one-line usage error like every other command (`guide.md` CLI 입력 오류):
-		// the reason only, no Node positional hint and no usage dump.
-		process.stderr.write(
-			`restore: ${parseArgsReason(error instanceof Error ? error.message : String(error))} (jabbu-pocket --help)\n`,
-		);
-		return 2;
-	}
-	const [source, ...extra] = parsed.positionals;
-	if (source === undefined || extra.length > 0) {
-		process.stderr.write(`restore needs exactly one <backup-db-path>\n${RESTORE_USAGE}`);
-		return 2;
-	}
-	const socketPath = join(homeDir, "jabbu.sock");
-	try {
-		const result = await runRestore({
+export const restoreCommand = command(
+	async (args: string[], homeDir: string) => {
+		const { values, positionals } = parseArgs({
+			args,
+			options: { yes: { type: "boolean" } },
+			allowPositionals: true,
+		});
+		const [source, ...extra] = positionals;
+		if (source === undefined || extra.length > 0)
+			usageError("restore needs exactly one <backup-db-path>", RESTORE_USAGE);
+		const { plan, applied } = await runRestore({
 			homeDir,
 			source,
-			yes: parsed.values.yes === true,
-			probeDaemon: () => callDaemon(socketPath, { op: "status" }, 3_000),
+			yes: values.yes === true,
+			probeDaemon: () => callDaemon(join(homeDir, "jabbu.sock"), { op: "status" }, 3_000),
 		});
-		const { plan } = result;
-		if (!result.applied) {
-			process.stdout.write(
-				`restore plan: replace ${escapeControl(plan.target)} with ${escapeControl(plan.source)}; current files [${escapeControl(plan.moves.join(", ")) || "none"}] move to ${escapeControl(plan.preRestoreDir)}. Re-run with --yes to apply.\n`,
+		const [from, previous] = [escapeControl(plan.source), escapeControl(plan.preRestoreDir)];
+		if (!applied) {
+			out(
+				`restore plan: replace ${escapeControl(plan.target)} with ${from}; current files [${escapeControl(plan.moves.join(", ")) || "none"}] move to ${previous}. Re-run with --yes to apply.`,
 			);
 			return 3;
 		}
-		process.stdout.write(
-			`restore_done source=${escapeControl(plan.source)} previous=${plan.moves.length > 0 ? escapeControl(plan.preRestoreDir) : "-"}\n`,
-		);
+		out(`restore_done source=${from} previous=${plan.moves.length > 0 ? previous : "-"}`);
 		return 0;
-	} catch (error) {
-		if (error instanceof RestoreError) {
-			process.stderr.write(`restore failed: ${escapeControl(error.message)}\n`);
-			return error.code === "bad_source" ? 2 : 1;
-		}
-		throw error;
-	}
-}
-
-function parse(args: string[]) {
-	return parseArgs({ args, options: { yes: { type: "boolean" } }, allowPositionals: true, strict: true });
-}
+	},
+	(error) => {
+		if (error instanceof RestoreError)
+			return new CliExit(error.code === "bad_source" ? 2 : 1, `restore failed: ${escapeControl(error.message)}`);
+		// A parse error is a one-line usage error like every other command (`guide.md` CLI 입력 오류):
+		// the reason only, no Node positional hint and no usage dump.
+		if (isParseArgsError(error))
+			return new CliExit(2, `restore: ${parseArgsReason(error.message)} (jabbu-pocket --help)`);
+		return undefined;
+	},
+);

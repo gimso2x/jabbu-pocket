@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
+import { attempt } from "../attempt";
 import { escapeControl } from "../escape-control";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import {
@@ -13,12 +13,30 @@ import {
 	writeQuotaLift,
 } from "../ops/quota-gate";
 import { QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker, type RuntimeQuotaHold } from "../ops/quota-recovery";
+import { command, fail, out, parseUpTo, usageError, verbOf, wholeNumber } from "./command";
 import { loadConfigIfPresent } from "./home-config";
 import { QUOTA_USAGE } from "./usage";
 
 const DEFAULT_LIFT_MINUTES = 60;
 const MAX_LIFT_MINUTES = 1440;
-const PROVIDER_ARG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PROVIDER_ARG = /^(?:\*|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+/** The daemon's stored hold cursor; undefined without a database, a cursor table or a cursor, and when unreadable. */
+function storedHolds(homeDir: string): string | undefined {
+	const dbPath = join(homeDir, "jabbu.db");
+	if (!existsSync(dbPath)) return undefined;
+	const db = new Database(dbPath, { readonly: true, strict: true });
+	try {
+		// A home without the cursor table throws here like an unreadable one: both hold nothing.
+		return db
+			.query<{ last_ts: string }, [string]>("SELECT last_ts FROM slack_cursors WHERE cursor_key = ?")
+			.get(QUOTA_RECOVERY_CURSOR)?.last_ts;
+	} finally {
+		db.close();
+	}
+}
 
 /**
  * Runtime quota holds the daemon restored from the store cursor (`quota_recovery:holds`), still blocking at `now`.
@@ -30,24 +48,10 @@ function readRuntimeQuotaHolds(
 	now: number,
 	lifts: ReadonlyMap<string, QuotaLiftEntry>,
 ): RuntimeQuotaHold[] {
-	const dbPath = join(homeDir, "jabbu.db");
-	if (!existsSync(dbPath)) return [];
-	let raw: string | undefined;
-	try {
-		const db = new Database(dbPath, { readonly: true, strict: true });
-		try {
-			const table = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_cursors'").get();
-			if (table === null) return [];
-			const row = db.query("SELECT last_ts FROM slack_cursors WHERE cursor_key = ?").get(QUOTA_RECOVERY_CURSOR) as {
-				last_ts: string;
-			} | null;
-			raw = row?.last_ts;
-		} finally {
-			db.close();
-		}
-	} catch {
-		return [];
-	}
+	const raw = attempt(
+		() => storedHolds(homeDir),
+		() => undefined,
+	);
 	if (raw === undefined) return [];
 	const tracker = new QuotaRecoveryTracker();
 	tracker.restore(raw);
@@ -76,135 +80,87 @@ function unblockAgyAccounts(
 	return { cleared, stuck: cleared.filter((name) => pool.isBlocked(name, now)) };
 }
 
-function validProviderArg(raw: string): boolean {
-	return raw === "*" || PROVIDER_ARG.test(raw);
+/** The optional `<provider>` argument (or `*`), as typed. */
+function providerArg(name: string, raw: string | undefined): string | undefined {
+	if (raw !== undefined && !PROVIDER_ARG.test(raw)) usageError(`${name}: invalid provider ${raw}`, QUOTA_USAGE);
+	return raw;
+}
+
+function needHome(name: string, homeDir: string): void {
+	if (!existsSync(homeDir)) fail(`${name}: home directory does not exist: ${escapeControl(homeDir)}`);
+}
+
+function status(args: string[], homeDir: string, now: () => number): void {
+	const { values } = parseUpTo(0, "quota status", args, { json: { type: "boolean" } }, QUOTA_USAGE);
+	const at = now();
+	const snapshot = readQuotaGateSnapshot(homeDir, at);
+	const liftsMap = readQuotaLifts(homeDir, at);
+	const lifts = [...liftsMap.values()].sort((a, b) => a.provider.localeCompare(b.provider));
+	const runtimeHolds = readRuntimeQuotaHolds(homeDir, at, liftsMap);
+	if (values.json === true) {
+		out(JSON.stringify({ ...snapshot, lifts, runtimeHolds }));
+		return;
+	}
+	const updated = snapshot.updatedAt === null ? "never" : iso(snapshot.updatedAt);
+	const mode = snapshot.mode === "warn" ? " mode=warn" : "";
+	const err = snapshot.lastError === undefined ? "" : ` last_error=${JSON.stringify(snapshot.lastError)}`;
+	out(
+		`quota_status held=${snapshot.held.length} runtime_held=${runtimeHolds.length} lifts=${lifts.length} updated=${updated}${mode}${err}`,
+	);
+	for (const hold of snapshot.held) {
+		const causes = hold.causes.map((c) => `${c.label}:${Math.round(c.usedPct)}%->${iso(c.releaseAt)}`).join(",");
+		out(`hold provider=${hold.provider} causes=${causes}`);
+	}
+	for (const { provider, origins, resetAt } of runtimeHolds)
+		out(
+			`runtime_hold provider=${provider} origins=${origins.length}${resetAt === undefined ? "" : ` reset=${iso(resetAt)}`}`,
+		);
+	for (const lift of lifts) out(`lift provider=${lift.provider} until=${iso(lift.untilMs)}`);
+	const credits = Object.entries(snapshot.resetCredits ?? {}).sort(([a], [b]) => a.localeCompare(b));
+	for (const [provider, { availableCount, redeemableCount, soonestExpiryAt }] of credits) {
+		const expiry = soonestExpiryAt === undefined ? "" : ` soonest_expiry=${iso(soonestExpiryAt)}`;
+		out(`reset_credits provider=${provider} available=${availableCount} redeemable=${redeemableCount}${expiry}`);
+	}
+}
+
+function lift(args: string[], homeDir: string, now: () => number): void {
+	const { values, positionals } = parseUpTo(1, "quota lift", args, { minutes: { type: "string" } }, QUOTA_USAGE);
+	const target = providerArg("quota lift", positionals[0]) ?? "*";
+	const minutes = wholeNumber(
+		values.minutes,
+		DEFAULT_LIFT_MINUTES,
+		`quota lift: --minutes must be an integer between 1 and ${MAX_LIFT_MINUTES}`,
+		1,
+		MAX_LIFT_MINUTES,
+	);
+	needHome("quota lift", homeDir);
+	const at = now();
+	const entry = writeQuotaLift(homeDir, {
+		provider: target.toLowerCase(),
+		untilMs: at + minutes * 60_000,
+		now: at,
+	});
+	out(`quota_lifted provider=${entry.provider} minutes=${minutes} until=${iso(entry.untilMs)}`);
+	const agy = unblockAgyAccounts(homeDir, target, at);
+	if (agy === undefined) return;
+	if (agy.stuck.length > 0)
+		fail(`quota lift: could not save the agy account state (still blocked: ${agy.stuck.join(",")})`);
+	out(`agy_unblocked accounts=${agy.cleared.join(",") || "none"}`);
+}
+
+function clear(args: string[], homeDir: string): void {
+	const { positionals } = parseUpTo(1, "quota clear", args, {}, QUOTA_USAGE);
+	const provider = providerArg("quota clear", positionals[0])?.toLowerCase();
+	// `clear` is the destructive half of the pair: like `lift`, refuse a home that was never initialized
+	// instead of reporting a successful clear of nothing.
+	needHome("quota clear", homeDir);
+	const count = clearQuotaLift(homeDir, provider);
+	out(`quota_cleared provider=${provider ?? "*"} count=${count}`);
 }
 
 /** `jabbu-pocket quota <status|lift|clear>` 실행기. */
-export function quotaCommand(args: string[], homeDir: string, now: () => number = Date.now): number {
+export const quotaCommand = command((args: string[], homeDir: string, now: () => number = Date.now) => {
 	const [sub, ...rest] = args;
-	if (sub === "status") {
-		const { values, positionals } = parseArgs({
-			args: rest,
-			options: { json: { type: "boolean" } },
-			allowPositionals: true,
-		});
-		if (positionals.length > 0) {
-			process.stderr.write(`quota status: too many arguments\n${QUOTA_USAGE}`);
-			return 2;
-		}
-		const at = now();
-		const snapshot = readQuotaGateSnapshot(homeDir, at);
-		const liftsMap = readQuotaLifts(homeDir, at);
-		const lifts = [...liftsMap.values()].sort((a, b) => a.provider.localeCompare(b.provider));
-		const runtimeHolds = readRuntimeQuotaHolds(homeDir, at, liftsMap);
-		if (values.json === true) {
-			process.stdout.write(`${JSON.stringify({ ...snapshot, lifts, runtimeHolds })}\n`);
-			return 0;
-		}
-		const updated = snapshot.updatedAt === null ? "never" : new Date(snapshot.updatedAt).toISOString();
-		const mode = snapshot.mode === "warn" ? " mode=warn" : "";
-		const err = snapshot.lastError === undefined ? "" : ` last_error=${JSON.stringify(snapshot.lastError)}`;
-		process.stdout.write(
-			`quota_status held=${snapshot.held.length} runtime_held=${runtimeHolds.length} lifts=${lifts.length} updated=${updated}${mode}${err}\n`,
-		);
-		for (const hold of snapshot.held) {
-			const causes = hold.causes
-				.map((cause) => `${cause.label}:${Math.round(cause.usedPct)}%->${new Date(cause.releaseAt).toISOString()}`)
-				.join(",");
-			process.stdout.write(`hold provider=${hold.provider} causes=${causes}\n`);
-		}
-		for (const hold of runtimeHolds) {
-			const reset = hold.resetAt === undefined ? "" : ` reset=${new Date(hold.resetAt).toISOString()}`;
-			process.stdout.write(`runtime_hold provider=${hold.provider} origins=${hold.origins.length}${reset}\n`);
-		}
-		for (const lift of lifts) {
-			process.stdout.write(`lift provider=${lift.provider} until=${new Date(lift.untilMs).toISOString()}\n`);
-		}
-		if (snapshot.resetCredits !== undefined) {
-			for (const [provider, credits] of Object.entries(snapshot.resetCredits).sort(([a], [b]) => a.localeCompare(b))) {
-				const expiry =
-					credits.soonestExpiryAt === undefined
-						? ""
-						: ` soonest_expiry=${new Date(credits.soonestExpiryAt).toISOString()}`;
-				process.stdout.write(
-					`reset_credits provider=${provider} available=${credits.availableCount} redeemable=${credits.redeemableCount}${expiry}\n`,
-				);
-			}
-		}
-		return 0;
-	}
-	if (sub === "lift") {
-		const { values, positionals } = parseArgs({
-			args: rest,
-			options: { minutes: { type: "string" } },
-			allowPositionals: true,
-		});
-		if (positionals.length > 1) {
-			process.stderr.write(`quota lift: too many arguments\n${QUOTA_USAGE}`);
-			return 2;
-		}
-		const rawProvider = positionals[0];
-		if (rawProvider !== undefined && !validProviderArg(rawProvider)) {
-			process.stderr.write(`quota lift: invalid provider ${rawProvider}\n${QUOTA_USAGE}`);
-			return 2;
-		}
-		let minutes = DEFAULT_LIFT_MINUTES;
-		if (values.minutes !== undefined) {
-			minutes = /^\d+$/.test(values.minutes) ? Number(values.minutes) : Number.NaN;
-			if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > MAX_LIFT_MINUTES) {
-				process.stderr.write(`quota lift: --minutes must be an integer between 1 and ${MAX_LIFT_MINUTES}\n`);
-				return 2;
-			}
-		}
-		if (!existsSync(homeDir)) {
-			process.stderr.write(`quota lift: home directory does not exist: ${escapeControl(homeDir)}\n`);
-			return 1;
-		}
-		const provider = rawProvider === undefined ? "*" : rawProvider.toLowerCase();
-		const at = now();
-		const entry = writeQuotaLift(homeDir, { provider, untilMs: at + minutes * 60_000, now: at });
-		process.stdout.write(
-			`quota_lifted provider=${entry.provider} minutes=${minutes} until=${new Date(entry.untilMs).toISOString()}\n`,
-		);
-		const agy = unblockAgyAccounts(homeDir, rawProvider ?? "*", at);
-		if (agy === undefined) return 0;
-		if (agy.stuck.length > 0) {
-			process.stderr.write(
-				`quota lift: could not save the agy account state (still blocked: ${agy.stuck.join(",")})\n`,
-			);
-			return 1;
-		}
-		process.stdout.write(`agy_unblocked accounts=${agy.cleared.join(",") || "none"}\n`);
-		return 0;
-	}
-	if (sub === "clear") {
-		const { positionals } = parseArgs({ args: rest, allowPositionals: true });
-		if (positionals.length > 1) {
-			process.stderr.write(`quota clear: too many arguments\n${QUOTA_USAGE}`);
-			return 2;
-		}
-		const rawProvider = positionals[0];
-		if (rawProvider !== undefined && !validProviderArg(rawProvider)) {
-			process.stderr.write(`quota clear: invalid provider ${rawProvider}\n${QUOTA_USAGE}`);
-			return 2;
-		}
-		// `clear` is the destructive half of the pair: like `lift`, refuse a home that was never initialized
-		// instead of reporting a successful clear of nothing.
-		if (!existsSync(homeDir)) {
-			process.stderr.write(`quota clear: home directory does not exist: ${escapeControl(homeDir)}\n`);
-			return 1;
-		}
-		const provider = rawProvider === undefined ? undefined : rawProvider.toLowerCase();
-		const count = clearQuotaLift(homeDir, provider);
-		process.stdout.write(`quota_cleared provider=${provider ?? "*"} count=${count}\n`);
-		return 0;
-	}
-	// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
-	process.stderr.write(
-		sub === undefined
-			? `usage: jabbu-pocket quota <status|lift|clear>\n${QUOTA_USAGE}`
-			: `quota: unknown subcommand ${sub} (jabbu-pocket --help)\n`,
-	);
-	return 2;
-}
+	verbOf("quota", { status, lift, clear }, sub, QUOTA_USAGE)(rest, homeDir, now);
+	return 0;
+});

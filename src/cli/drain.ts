@@ -1,8 +1,11 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { errorMessage } from "../attempt";
 import { callDaemon } from "../daemon/ipc";
 import { IpcNoResponse } from "../ipc-errors";
+import { rec } from "../omp/type-guards";
 import type { DrainCounts, DrainWaitResult } from "../ops/drain-types";
+import { command, fail, minutes, out, usageError, warn } from "./command";
 
 /** How often `drain --wait` re-reads the daemon's counts. */
 const POLL_MS = 1_000;
@@ -10,9 +13,7 @@ const DEFAULT_TIMEOUT_MIN = 60;
 
 type DrainResponse = { ok: true; draining: boolean } & DrainCounts;
 
-function isDrainResponse(value: unknown): value is DrainResponse {
-	return typeof value === "object" && value !== null && "ok" in value && value.ok === true && "draining" in value;
-}
+const isDrainResponse = (value: unknown): value is DrainResponse => rec(value).ok === true && "draining" in rec(value);
 
 const countsText = (r: DrainCounts): string => `turns=${r.turns} hostTools=${r.hostTools} approvals=${r.approvals}`;
 
@@ -56,19 +57,23 @@ export async function waitForDrain(options: DrainWaitOptions): Promise<DrainWait
 			state = await options.call("drain_status");
 		}
 	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
+		const message = errorMessage(error);
 		// The daemon has no drain expiry: a drain it accepted must not outlive this wait, or new turns stay held.
 		// A drain request lost to a timeout may already hold it, so an IpcNoResponse cancels too; a never-sent
 		// failure (nothing listening, a bad socket path) sends no cancel.
 		if (!accepted && !(error instanceof IpcNoResponse)) return { ok: false, reason: "unreachable", error: message };
-		let cancel: string;
-		try {
-			await options.call("drain_cancel");
-			cancel = "drain cancelled";
-		} catch (cancelError) {
-			cancel = `drain cancel failed: ${cancelError instanceof Error ? cancelError.message : String(cancelError)}`;
-		}
+		const cancel = await cancelNote(() => options.call("drain_cancel"));
 		return { ok: false, reason: "unreachable", error: `${message}; ${cancel}` };
+	}
+}
+
+/** Asks for the cancel and words how it went. */
+async function cancelNote(cancel: () => Promise<unknown>): Promise<string> {
+	try {
+		await cancel();
+		return "drain cancelled";
+	} catch (error) {
+		return `drain cancel failed: ${errorMessage(error)}`;
 	}
 }
 
@@ -127,14 +132,8 @@ export class DrainSignalGuard {
 		if (this.#exiting) return;
 		if (this.#restarting) return this.#log(`${signal} ignored: the daemon restart was already requested`);
 		this.#exiting = true;
-		let note = "no drain held";
-		if (this.#socketPath !== undefined)
-			try {
-				await this.#cancel(this.#socketPath);
-				note = "drain cancelled";
-			} catch (error) {
-				note = `drain cancel failed: ${error instanceof Error ? error.message : String(error)}`;
-			}
+		const socketPath = this.#socketPath;
+		const note = socketPath === undefined ? "no drain held" : await cancelNote(() => this.#cancel(socketPath));
 		this.#log(`${signal}: ${note}; exiting`);
 		this.#exit(SIGNAL_EXIT[signal]);
 	}
@@ -156,67 +155,38 @@ function testPollMs(env: Record<string, string | undefined>): { pollMs?: number 
 }
 
 /** `jabbu-pocket drain`; resolves with the exit code. */
-export async function drainCommand(args: string[], homeDir: string): Promise<number> {
+export const drainCommand = command(async (args: string[], homeDir: string) => {
 	const { values } = parseArgs({
 		args,
 		options: { wait: { type: "boolean" }, timeout: { type: "string" }, cancel: { type: "boolean" } },
 	});
-	if (values.cancel === true && (values.wait === true || values.timeout !== undefined)) {
-		process.stderr.write("drain: --cancel cannot be combined with --wait or --timeout\n");
-		return 2;
-	}
-	// `Number("")` is 0: the value must look like a number, as `apply --timeout` requires.
-	const timeoutMin =
-		values.timeout === undefined
-			? DEFAULT_TIMEOUT_MIN
-			: /^\d+(\.\d+)?$/.test(values.timeout)
-				? Number(values.timeout)
-				: Number.NaN;
-	if (!Number.isFinite(timeoutMin) || timeoutMin < 0 || (values.timeout !== undefined && values.wait !== true)) {
-		process.stderr.write("drain: --timeout must be a non-negative number of minutes, used with --wait\n");
-		return 2;
-	}
+	if (values.cancel === true && (values.wait === true || values.timeout !== undefined))
+		usageError("drain: --cancel cannot be combined with --wait or --timeout");
+	const badTimeout = "drain: --timeout must be a non-negative number of minutes, used with --wait";
+	const timeoutMin = minutes(values.timeout, DEFAULT_TIMEOUT_MIN, badTimeout);
+	if (values.timeout !== undefined && values.wait !== true) usageError(badTimeout);
 	const socketPath = join(homeDir, "jabbu.sock");
 	const call = socketDrainCall(socketPath);
-	const unreachable = (error: unknown): number => {
-		process.stderr.write(`drain: daemon not reachable (${error instanceof Error ? error.message : String(error)})\n`);
-		return 1;
-	};
-	if (values.cancel === true || values.wait !== true) {
-		try {
-			if (values.cancel === true) {
-				process.stdout.write(`drain cancelled ${countsText(await call("drain_cancel"))}\n`);
-			} else {
-				process.stdout.write(`drain started ${countsText(await call("drain"))}\n`);
-			}
-			return 0;
-		} catch (error) {
-			return unreachable(error);
-		}
+	const unreachable = (error: unknown): never => fail(`drain: daemon not reachable (${errorMessage(error)})`);
+	if (values.wait !== true) {
+		const [op, done] =
+			values.cancel === true ? (["drain_cancel", "cancelled"] as const) : (["drain", "started"] as const);
+		out(`drain ${done} ${countsText(await call(op).catch(unreachable))}`);
+		return 0;
 	}
-	const guard = new DrainSignalGuard({ log: (line) => process.stderr.write(`drain: ${line}\n`) });
+	const guard = new DrainSignalGuard({ log: (line) => warn(`drain: ${line}`) });
 	guard.drainStarted(socketPath);
 	const removeGuard = guard.install();
-	let result: DrainWaitResult;
-	try {
-		result = await waitForDrain({
-			call,
-			timeoutMin,
-			...testPollMs(process.env),
-			onStarted: (counts) => process.stdout.write(`drain started ${countsText(counts)}\n`),
-		});
-	} finally {
-		removeGuard();
-	}
+	const onStarted = (counts: DrainCounts): void => out(`drain started ${countsText(counts)}`);
+	const result = await waitForDrain({ call, timeoutMin, ...testPollMs(process.env), onStarted }).finally(removeGuard);
 	if (result.ok) {
-		process.stdout.write(`drain_done ${countsText(result.counts)}\n`);
+		out(`drain_done ${countsText(result.counts)}`);
 		return 0;
 	}
 	if (result.reason === "unreachable") return unreachable(result.error);
-	process.stderr.write(
+	fail(
 		result.reason === "timeout"
-			? `drain: timed out after ${timeoutMin} min, drain cancelled ${countsText(result.counts)}\n`
-			: `drain: cancelled elsewhere ${countsText(result.counts)}\n`,
+			? `drain: timed out after ${timeoutMin} min, drain cancelled ${countsText(result.counts)}`
+			: `drain: cancelled elsewhere ${countsText(result.counts)}`,
 	);
-	return 1;
-}
+});

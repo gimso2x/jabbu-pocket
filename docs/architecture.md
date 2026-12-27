@@ -101,7 +101,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 
 | 디렉터리 | 맡는 일 |
 | --- | --- |
-| `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령 모듈은 실행할 때 읽는다(§8 콜드 스타트). 사용법 줄은 잎 모듈 `usage.ts`에만 있어 도움말이 명령 모듈을 읽지 않는다 (파일: `src/cli/index.ts`, `help.ts`, `usage.ts`) |
+| `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령은 `index.ts`의 `COMMANDS` 표에 있고 모듈은 실행할 때 읽는다(§8 콜드 스타트). 실패 글과 종료 코드로 끝맺는 일은 `command.ts`, 데몬에 묻고 기다리는 일은 `ask-daemon.ts`가 맡는다. 사용법 줄은 잎 모듈 `usage.ts`에만 있어 도움말이 명령 모듈을 읽지 않는다 (파일: `src/cli/index.ts`, `command.ts`, `ask-daemon.ts`, `help.ts`, `usage.ts`) |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머, 시작 시 복구·종료 시 drain, 대화별 호스트 도구 선택, 드라이버 팩토리 (파일: `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts`, `daemon-promises.ts`) |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)·origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 트리 종료, 파일 감시 (파일: `mailbox.ts`, `origin.ts`, `recall.ts`, `terminate-tree.ts`, `promise-parse.ts`) |
 | `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다. 새 대화용으로 미리 띄운 omp 하나도 여기서 쥔다 (파일: `driver.ts`, `rpc-client.ts`, `rpc-child.ts`, `standby.ts`, `agy-driver.ts`) |
@@ -111,6 +111,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 (파일: `approval.ts`, `host-tools.ts`, `prompt.ts`) |
 | `src/redact.ts`, `src/redact-json.ts` | 비밀 마스킹(로그·DB·전송 전부). 도구 인자는 `redact-json.ts`가 JSON으로 바꾸기 전에 가린다 |
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
+| `src/attempt.ts` | 던진 오류를 값으로 바꾸기(`attempt`), 오류의 글과 코드 읽기(`errorMessage`·`errorCode`) |
 | `src/lanes/`, `src/dispatch/` | 작업 위임: 작업 레인(worktree·검사 판정·PR·머지), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: `manager.ts`, `checker.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용·턴 상한, 캐시 감시, 시작 여유, 사용량 읽기 (파일: `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`) |
@@ -133,7 +134,7 @@ import는 아래 그림의 아래쪽으로만 향한다. 위가 필요하면 공
 표면     discord · dashboard
 작업     monitors · dispatch · lanes · review · wiki · ops · onboarding · brief
 코어     store · channel · omp · safety · core · turn
-기반     src 바로 아래 파일(config · log · redact · time · atomic-write) · release
+기반     src 바로 아래 파일(config · log · redact · time · atomic-write · attempt) · release
    (dev는 어느 런타임 층도 import하지 않는다)
 ```
 
@@ -246,7 +247,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 호스트 도구 | `HostToolDef`(`src/safety/host-tools.ts`), 대화 종류별 선택은 `src/daemon/daemon-host-tools.ts` | 피어가 건드린 대화의 축소 목록, 사용 설명서, §8 `host-tools` | 바닥글과 같은 규칙을 설명에 적기(I26), 승인 없이 밖으로 나가는 도구 |
 | 모니터 트리거 | `src/monitors/spec.ts`, `src/monitors/scheduler.ts` | 슬롯 한 번(I20), 동결(I18) | 모델 없이 끝낼 트리거에 턴 끼우기(I27) |
 | 채팅 명령 | `src/core/types.ts`(`COMMAND_TEXT`·`parseCommand`), `src/core/mailbox-commands.ts` | 사용 설명서 명령 표, §8 `chat-commands` | 피어 봇 글을 명령으로 읽기(I8) |
-| CLI 명령 | `src/cli/index.ts` 분기(명령 모듈은 `await import`), 사용법 `src/cli/usage.ts`, 목록·`<명령> --help` `src/cli/help.ts` | 사용 설명서, §8 `cli-commands` | 진입점 머리에서 명령 모듈 미리 읽기(§8 콜드 스타트), `usage.ts`가 명령 모듈 import |
+| CLI 명령 | `src/cli/index.ts`의 `COMMANDS` 표 한 줄(명령 모듈은 `await import`), 본문은 `src/cli/command.ts`의 `command`로 감싸고 실패는 `fail`·`usageError`로 끝낸다, 데몬 요청은 `src/cli/ask-daemon.ts`, 사용법 `src/cli/usage.ts`, 목록·`<명령> --help` `src/cli/help.ts` | 사용 설명서, §8 `cli-commands` | 진입점 머리에서 명령 모듈 미리 읽기(§8 콜드 스타트), `usage.ts`가 명령 모듈 import, 명령마다 try/catch로 같은 실패 글 다시 적기 |
 | 설정 키 | `src/config-keys.ts` 선언 한 줄(적용 분류 I12) → 사용 설명서 설정 표 | §8 `config-root-keys` | 기본값으로 충분한 것을 키로 만들기, 환경변수로 같은 것을 또 열기 |
 | 건강 게이트 | `src/ops/gates.ts`(`GATE_NAMES`), 문턱 `src/ops/gate-thresholds.ts` | 사용 설명서 게이트 표·README 개수, §8 `health-gates` | 게이트가 턴을 막게 하기(D8) |
 | 스키마 | §4의 스키마 파일, `SCHEMA_VERSION` | I6·I22, §9 | 버전 안 올리기, 한 PR에 스키마 변경 둘 |

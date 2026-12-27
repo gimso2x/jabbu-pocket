@@ -1,9 +1,8 @@
 // `jabbu-pocket onboarding [--reset]` CLI 명령.
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
 import { type CursorStore, ONBOARDING_CURSOR, RESET_STATE, readState, writeState } from "../onboarding/state";
-import { isUnreadableDatabase } from "./db-error";
+import { command, out, parseUpTo, unreadableDatabase, usageError } from "./command";
 import { hasHomeDatabase } from "./home-config";
 import { ONBOARDING_USAGE } from "./usage";
 
@@ -11,7 +10,7 @@ import { ONBOARDING_USAGE } from "./usage";
 function cursorStore(db: Database): CursorStore {
 	return {
 		getCursor: (key) =>
-			(db.query("SELECT last_ts FROM slack_cursors WHERE cursor_key = ?").get(key) as { last_ts: string } | null)
+			db.query<{ last_ts: string }, [string]>("SELECT last_ts FROM slack_cursors WHERE cursor_key = ?").get(key)
 				?.last_ts,
 		setCursor: (key, value) => {
 			db.query(
@@ -22,45 +21,25 @@ function cursorStore(db: Database): CursorStore {
 }
 
 /** `jabbu-pocket onboarding [--reset]` 실행기. */
-export function onboardingCommand(args: string[], homeDir: string): number {
-	const { values, positionals } = parseArgs({
-		args,
-		options: { reset: { type: "boolean" }, help: { type: "boolean" } },
-		allowPositionals: true,
-	});
+export const onboardingCommand = command((args: string[], homeDir: string) => {
 	// `--help` must not swallow stray arguments or an action flag: `onboarding --reset --help` used to exit 0
 	// having reset nothing, and `onboarding --help extra` printed usage for a mistyped command.
-	if (positionals.length > 0) {
-		process.stderr.write(`onboarding: too many arguments\n${ONBOARDING_USAGE}`);
-		return 2;
-	}
-	if (values.help === true && values.reset === true) {
-		process.stderr.write(`onboarding: --help cannot be combined with --reset\n${ONBOARDING_USAGE}`);
-		return 2;
-	}
-	if (values.help === true) {
+	const options = { reset: { type: "boolean" }, help: { type: "boolean" } } as const;
+	const { reset, help } = parseUpTo(0, "onboarding", args, options, ONBOARDING_USAGE).values;
+	if (help === true && reset === true)
+		usageError("onboarding: --help cannot be combined with --reset", ONBOARDING_USAGE);
+	if (help === true) {
 		process.stdout.write(`usage:\n${ONBOARDING_USAGE}`);
 		return 0;
 	}
 	if (!hasHomeDatabase("onboarding", homeDir)) return 1;
-	let db: Database | undefined;
-	try {
-		db = new Database(join(homeDir, "jabbu.db"), { create: false, strict: true });
-		// The repair path runs most plausibly while the daemon is up: wait out its write lock like the other
-		// owner-CLI writer (`openDeliveryLedger`), instead of failing the reset as "cannot be opened".
-		db.run("PRAGMA busy_timeout = 30000");
-		const store = cursorStore(db);
-		if (values.reset === true) writeState(store, RESET_STATE);
-		const read = readState(store);
-		process.stdout.write(
-			`${ONBOARDING_CURSOR} ${read.ok ? JSON.stringify(read.state) : "unreadable (running); repair with --reset"}\n`,
-		);
-		return 0;
-	} catch (error) {
-		if (!isUnreadableDatabase(error)) throw error;
-		process.stderr.write(`onboarding: jabbu.db cannot be opened: ${error.message}\n`);
-		return 1;
-	} finally {
-		db?.close();
-	}
-}
+	using db = new Database(join(homeDir, "jabbu.db"), { create: false, strict: true });
+	// The repair path runs most plausibly while the daemon is up: wait out its write lock like the other
+	// owner-CLI writer (`openDeliveryLedger`), instead of failing the reset as "cannot be opened".
+	db.run("PRAGMA busy_timeout = 30000");
+	const store = cursorStore(db);
+	if (reset === true) writeState(store, RESET_STATE);
+	const read = readState(store);
+	out(`${ONBOARDING_CURSOR} ${read.ok ? JSON.stringify(read.state) : "unreadable (running); repair with --reset"}`);
+	return 0;
+}, unreadableDatabase("onboarding"));

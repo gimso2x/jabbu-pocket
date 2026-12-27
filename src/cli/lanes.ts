@@ -2,15 +2,17 @@ import { Database } from "bun:sqlite";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { attempt, errorMessage } from "../attempt";
 import { loadConfig, SETTINGS_ONLY, timezoneOfHome } from "../config";
 import { sessionToResume } from "../core/mailbox-types";
 import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
 import { escapeControl } from "../escape-control";
 import { withOmpProfile } from "../omp/env";
 import { readFileRange } from "../omp/tail-scan";
-import { isRecord } from "../omp/type-guards";
+import { rec, str } from "../omp/type-guards";
 import type { OriginRow } from "../store/db-rows";
-import { orUnreadable } from "./db-error";
+import { CliExit, fail, out, warn, wholeNumber } from "./command";
+import { isUnreadableDatabase } from "./db-error";
 import { agentsCommand } from "./lanes-agents";
 import { summarizeEntry, tailBacklog } from "./session-lines";
 import { LANES_USAGE } from "./usage";
@@ -39,6 +41,12 @@ export interface LanesDeps {
 	ompCommand?: string[];
 }
 
+/** Where the lines of a `lanes` command go. */
+export const sinks = ({ write = out, error = warn }: LanesDeps): Required<Pick<LanesDeps, "write" | "error">> => ({
+	write,
+	error,
+});
+
 /** `open`: the running child's file; `none`: the daemon runs no child for it; `down`: no daemon answered; `error`: the daemon answered, but the lookup failed. */
 export type DaemonAnswer =
 	| { kind: "open"; file: string }
@@ -49,17 +57,15 @@ export type DaemonAnswer =
 async function askDaemonSocket(homeDir: string, originKey: string): Promise<DaemonAnswer> {
 	const socket = join(homeDir, "jabbu.sock");
 	if (!existsSync(socket)) return { kind: "down", reason: "no socket" };
-	let response: unknown;
+	let response: Record<string, unknown>;
 	try {
-		response = await callDaemon(socket, { op: "session_file", origin: originKey }, DAEMON_ASK_MS);
+		response = rec(await callDaemon(socket, { op: "session_file", origin: originKey }, DAEMON_ASK_MS));
 	} catch (error) {
-		return { kind: "down", reason: error instanceof Error ? error.message : String(error) };
+		return { kind: "down", reason: errorMessage(error) };
 	}
-	if (!isRecord(response) || response.ok !== true) {
-		const why = isRecord(response) && typeof response.error === "string" ? response.error : "bad response";
-		return { kind: "error", reason: why };
-	}
-	return typeof response.sessionFile === "string" ? { kind: "open", file: response.sessionFile } : { kind: "none" };
+	if (response.ok !== true) return { kind: "error", reason: str(response.error) ?? "bad response" };
+	const file = str(response.sessionFile);
+	return file === undefined ? { kind: "none" } : { kind: "open", file };
 }
 
 /**
@@ -83,18 +89,17 @@ export function resolveWatchTarget(homeDir: string, target: string): { origin: O
 	}
 }
 
-/** The file `jabbu-pocket lanes watch` follows, how it names the target, and why that file; a string is the one error line. */
-export type WatchPick = { file: string; label: string; source: string } | string;
+/** The file `jabbu-pocket lanes watch` follows, how it names the target, and why that file. */
+export type WatchPick = { file: string; label: string; source: string };
 
 export async function pickOriginFile(homeDir: string, target: string, deps: LanesDeps): Promise<WatchPick> {
 	const found = resolveWatchTarget(homeDir, target);
-	if (found === undefined) return `no lane or origin named ${target}`;
+	if (found === undefined) fail(`no lane or origin named ${target}`);
 	const { origin } = found;
 	const answer = await (deps.askDaemon ?? ((key: string) => askDaemonSocket(homeDir, key)))(origin.originKey);
-	if (answer.kind === "error") return `${target}: daemon session lookup failed (${answer.reason})`;
+	if (answer.kind === "error") fail(`${target}: daemon session lookup failed (${answer.reason})`);
 	const file = answer.kind === "open" ? answer.file : sessionToResume(origin);
-	if (file === undefined || !existsSync(file))
-		return `${target} has no session file yet (${file ?? origin.sessionDir})`;
+	if (file === undefined || !existsSync(file)) fail(`${target} has no session file yet (${file ?? origin.sessionDir})`);
 	const source =
 		answer.kind === "open"
 			? "open in the running child"
@@ -106,19 +111,17 @@ export async function pickOriginFile(homeDir: string, target: string, deps: Lane
 }
 
 function linesOf(chunk: string, timezone: string): string[] {
-	const out: string[] = [];
+	const lines: string[] = [];
 	for (const raw of chunk.split("\n")) {
 		if (raw.trim() === "") continue;
-		let record: unknown;
-		try {
-			record = JSON.parse(raw);
-		} catch {
-			out.push(`(unreadable session line, ${raw.length} chars)`);
-			continue;
-		}
-		out.push(...summarizeEntry(record, timezone));
+		const record = attempt(
+			() => ({ value: JSON.parse(raw) as unknown }),
+			() => undefined,
+		);
+		if (record === undefined) lines.push(`(unreadable session line, ${raw.length} chars)`);
+		else lines.push(...summarizeEntry(record.value, timezone));
 	}
-	return out;
+	return lines;
 }
 
 /**
@@ -175,36 +178,19 @@ function processSignal(): AbortSignal {
 }
 
 async function watchCommand(args: string[], homeDir: string, deps: LanesDeps): Promise<number> {
-	const write = deps.write ?? ((line: string) => process.stdout.write(`${line}\n`));
-	const error = deps.error ?? ((line: string) => process.stderr.write(`${line}\n`));
+	const { write } = sinks(deps);
 	const { values, positionals } = parseArgs({
 		args,
 		allowPositionals: true,
 		options: { lines: { type: "string" } },
 	});
 	const [target, ...extra] = positionals;
-	if (target === undefined || extra.length > 0) {
-		error(`lanes watch: one <lane|origin> expected (jabbu-pocket --help)`);
-		return 2;
-	}
-	let backlog = DEFAULT_LINES;
-	if (values.lines !== undefined) backlog = /^\d+$/.test(values.lines) ? Number(values.lines) : Number.NaN;
-	if (!Number.isInteger(backlog) || backlog < 0) {
-		error(`lanes watch: --lines must be a whole number >= 0`);
-		return 2;
-	}
-	if (!existsSync(join(homeDir, "jabbu.db"))) {
-		error(`lanes watch: no jabbu.db in ${escapeControl(homeDir)}`);
-		return 1;
-	}
-	const picked = await orUnreadable(
-		() => pickOriginFile(homeDir, target, deps),
-		(caught) => `jabbu.db cannot be opened: ${caught.message}`,
-	);
-	if (typeof picked === "string") {
-		error(`lanes watch: ${picked}`);
-		return 1;
-	}
+	if (target === undefined || extra.length > 0) fail("one <lane|origin> expected (jabbu-pocket --help)", 2);
+	const backlog = wholeNumber(values.lines, DEFAULT_LINES, "--lines must be a whole number >= 0", 0, Number.MAX_VALUE);
+	if (!existsSync(join(homeDir, "jabbu.db"))) fail(`no jabbu.db in ${escapeControl(homeDir)}`);
+	const picked = await pickOriginFile(homeDir, target, deps).catch((error) => {
+		throw isUnreadableDatabase(error) ? new CliExit(1, `jabbu.db cannot be opened: ${error.message}`) : error;
+	});
 	const { file, label, source } = picked;
 	const timezone = timezoneOfHome(homeDir);
 	write(`watching ${label}`);
@@ -217,6 +203,9 @@ async function watchCommand(args: string[], homeDir: string, deps: LanesDeps): P
 	await follow(file, start, timezone, write, deps.signal ?? processSignal());
 	return 0;
 }
+
+/** Why the daemon refused, with its next step. */
+const refusal = (answer: unknown): string => `${str(rec(answer).error) ?? "bad response"}${ipcErrorSuffix(answer)}`;
 
 /** The `*.jsonl` files of `dir` now (none for a missing dir). */
 function sessionFilesIn(dir: string): Set<string> {
@@ -234,53 +223,31 @@ function sessionFilesIn(dir: string): Set<string> {
  * meanwhile. The daemon's answer is the only signal: nothing is guessed from files or mtimes.
  */
 async function attachCommand(args: string[], homeDir: string, deps: LanesDeps): Promise<number> {
-	const write = deps.write ?? ((line: string) => process.stdout.write(`${line}\n`));
-	const error = deps.error ?? ((line: string) => process.stderr.write(`${line}\n`));
+	const { write, error } = sinks(deps);
 	const { values, positionals } = parseArgs({
 		args,
 		allowPositionals: true,
 		options: { wait: { type: "boolean" }, "keep-paused": { type: "boolean" } },
 	});
 	const [lane, ...extra] = positionals;
-	if (lane === undefined || extra.length > 0) {
-		error("lanes attach: one <lane> expected (jabbu-pocket --help)");
-		return 2;
-	}
+	if (lane === undefined || extra.length > 0) fail("one <lane> expected (jabbu-pocket --help)", 2);
 	const wait = values.wait === true;
 	const config = loadConfig(homeDir, SETTINGS_ONLY);
 	const socket = join(homeDir, "jabbu.sock");
-	if (!existsSync(socket)) {
-		error("lanes attach: the daemon is not running (no jabbu.sock); attach needs it to release the lane");
-		return 1;
-	}
+	if (!existsSync(socket)) fail("the daemon is not running (no jabbu.sock); attach needs it to release the lane");
 	const ompCommand = deps.ompCommand ?? [config.ompExecutable];
 	const env =
 		deps.ompCommand === undefined
 			? withOmpProfile(deps.env ?? process.env, config.ompProfile)
 			: (deps.env ?? process.env);
-	let answer: unknown;
-	try {
-		answer = await callDaemon(
-			socket,
-			{ op: "lane_attach", lane, pid: process.pid, wait, keepPaused: values["keep-paused"] === true },
-			wait ? ATTACH_WAIT_MS : ATTACH_MS,
-		);
-	} catch (cause) {
-		error(`lanes attach: no answer from the daemon (${cause instanceof Error ? cause.message : String(cause)})`);
-		return 1;
-	}
-	if (
-		!isRecord(answer) ||
-		answer.ok !== true ||
-		typeof answer.sessionFile !== "string" ||
-		typeof answer.cwd !== "string" ||
-		typeof answer.sessionDir !== "string"
-	) {
-		const why = isRecord(answer) && typeof answer.error === "string" ? answer.error : "bad response";
-		error(`lanes attach: ${why}${ipcErrorSuffix(answer)}`);
-		return 1;
-	}
-	const { sessionFile, cwd, sessionDir } = answer;
+	const answer = await callDaemon(
+		socket,
+		{ op: "lane_attach", lane, pid: process.pid, wait, keepPaused: values["keep-paused"] === true },
+		wait ? ATTACH_WAIT_MS : ATTACH_MS,
+	).catch((cause) => fail(`no answer from the daemon (${errorMessage(cause)})`));
+	const { ok, ...released } = rec(answer);
+	const [sessionFile, cwd, sessionDir] = [str(released.sessionFile), str(released.cwd), str(released.sessionDir)];
+	if (ok !== true || sessionFile === undefined || cwd === undefined || sessionDir === undefined) fail(refusal(answer));
 	write(`attached lane ${lane}: ${sessionFile}`);
 	write("the lane is paused; quit omp to hand it back");
 	const before = sessionFilesIn(sessionDir);
@@ -296,44 +263,49 @@ async function attachCommand(args: string[], homeDir: string, deps: LanesDeps): 
 		});
 		code = await child.exited;
 	} catch (cause) {
-		error(`lanes attach: omp did not start (${cause instanceof Error ? cause.message : String(cause)})`);
+		error(`lanes attach: omp did not start (${errorMessage(cause)})`);
 		code = -1;
 	} finally {
 		process.off("SIGINT", ignore);
 	}
 	const newFiles = [...sessionFilesIn(sessionDir)].filter((file) => !before.has(file)).sort();
-	let back: unknown;
-	try {
-		back = await callDaemon(socket, { op: "lane_detach", lane, sessionFile, newFiles }, ATTACH_MS);
-	} catch (cause) {
-		error(
-			`lanes attach: could not hand the lane back (${cause instanceof Error ? cause.message : String(cause)}); the daemon takes it back within a minute after this process exits`,
-		);
-		return 1;
-	}
-	if (!isRecord(back) || back.ok !== true) {
-		const why = isRecord(back) && typeof back.error === "string" ? back.error : "bad response";
-		error(`lanes attach: hand-back refused: ${why}${ipcErrorSuffix(back)}`);
-		return 1;
-	}
+	const answered = await callDaemon(socket, { op: "lane_detach", lane, sessionFile, newFiles }, ATTACH_MS).catch(
+		(cause) =>
+			fail(
+				`could not hand the lane back (${errorMessage(cause)}); the daemon takes it back within a minute after this process exits`,
+			),
+	);
+	const back = rec(answered);
+	if (back.ok !== true) fail(`hand-back refused: ${refusal(answered)}`);
 	write(`handed lane ${lane} back${newFiles.length > 0 ? ` (new session files: ${newFiles.join(", ")})` : ""}`);
 	if (typeof back.text === "string") write(back.text);
 	if (code > 0) error(`lanes attach: omp exited ${code}`);
 	return code === 0 ? 0 : 1;
 }
 
+/** Each `lanes` verb; what it `fail`s with is printed after `lanes <sub>: `. */
+const LANE_COMMANDS: Record<string, (args: string[], homeDir: string, deps: LanesDeps) => Promise<number>> = {
+	watch: watchCommand,
+	attach: attachCommand,
+	agents: (args, homeDir, deps) =>
+		agentsCommand(args, homeDir, sinks(deps), (target) => pickOriginFile(homeDir, target, deps)),
+};
+
 /** `jabbu-pocket lanes <sub>`: `watch`, `attach` and `agents`. */
 export async function lanesCommand(args: string[], homeDir: string, deps: LanesDeps = {}): Promise<number> {
 	const [sub, ...rest] = args;
-	if (sub === "watch") return await watchCommand(rest, homeDir, deps);
-	if (sub === "attach") return await attachCommand(rest, homeDir, deps);
-	if (sub === "agents")
-		return await agentsCommand(rest, homeDir, deps, (target) => pickOriginFile(homeDir, target, deps));
+	const run = sub !== undefined && Object.hasOwn(LANE_COMMANDS, sub) ? LANE_COMMANDS[sub] : undefined;
+	if (run !== undefined)
+		return await run(rest, homeDir, deps).catch((stopped) => {
+			if (!(stopped instanceof CliExit)) throw stopped;
+			sinks(deps).error(`lanes ${sub}: ${stopped.message}`);
+			return stopped.code;
+		});
 	// No subcommand (or `--help`) prints usage; an unknown one is a one-line usage error like every other command.
 	if (sub === undefined || sub === "--help") {
 		process.stderr.write(`usage: jabbu-pocket lanes\n${LANES_USAGE}`);
 		return 0;
 	}
-	process.stderr.write(`lanes: unknown subcommand ${sub} (jabbu-pocket --help)\n`);
+	warn(`lanes: unknown subcommand ${sub} (jabbu-pocket --help)`);
 	return 2;
 }
