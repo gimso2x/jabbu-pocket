@@ -182,6 +182,8 @@ describe("lane-external-pr", () => {
 			prep?: (repo: string) => void;
 			/** Makes `pr-body.md` in the worktree itself (a link) instead of the plain file. */
 			body?: (worktree: string) => void;
+			/** Starts without externalPr and attaches it after close (`!pr`) so requestPublish guards stay exercised. */
+			attachAfterClose?: boolean;
 			/** The PR-head `fetch` fails (a dead remote): the local objects are stale, not proof of anything. */
 			fetchFails?: boolean;
 		} = {},
@@ -216,7 +218,9 @@ describe("lane-external-pr", () => {
 			channel: CHANNEL,
 			acceptance: [CHECK_A],
 			risk: "L2",
-			externalPr: { repo: UPSTREAM, pushRemote: options.pushRemote ?? "fork" },
+			...(options.attachAfterClose === true
+				? {}
+				: { externalPr: { repo: UPSTREAM, pushRemote: options.pushRemote ?? "fork" } }),
 		});
 		await h.settle();
 		if (options.body !== undefined) {
@@ -232,6 +236,9 @@ describe("lane-external-pr", () => {
 		expect(
 			await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" }),
 		).toContain("검증 통과");
+		if (options.attachAfterClose === true) {
+			expect(await h.manager.attachExternalPr(started.name, { repo: UPSTREAM })).toMatchObject({ handled: true });
+		}
 		await h.settle();
 		const lane = h.store.getLane(started.name);
 		if (lane === undefined) throw new Error("no lane");
@@ -483,6 +490,7 @@ describe("lane-external-pr", () => {
 			const outside = join(tempDir("jabbu-xpr-out-"), "secret.txt");
 			writeFileSync(outside, "TOP SECRET\n");
 			const s = await closedExternal("approved", {
+				attachAfterClose: true,
 				body: (worktree) => symlinkSync(outside, join(worktree, "pr-body.md")),
 			});
 			const outcome = await s.h.manager.requestPublish(s.lane.name);
@@ -493,12 +501,88 @@ describe("lane-external-pr", () => {
 		});
 
 		test("④ no body file: refused before any approval card", async () => {
-			const s = await closedExternal("approved", { noBody: true });
+			const s = await closedExternal("approved", { noBody: true, attachAfterClose: true });
 			const outcome = await s.h.manager.requestPublish(s.lane.name);
 			expect(outcome.handled).toBe(false);
 			expect(outcome.text).toContain("본문 파일 없음");
 			expect(s.asked).toEqual([]);
 			expect(prOf(s)).toBeUndefined();
+		});
+
+		test("④ externalPr lane rejects claimDone without a valid committed bodyFile and closes once added", async () => {
+			const h = laneHarness(home.dir, {
+				requestApproval: async () => "approved",
+				prTools: { git: defaultPrTools.git, gh: fakeGh().run },
+			});
+			harnesses.push(h);
+			const makeExternal = async (label: string) => {
+				const fork = tempDir("jabbu-lane-xpr-fork-");
+				const repo = makeRepoWithRemote(repos, fork, { name: "fork", push: false });
+				const started = await h.manager.start({
+					title: label,
+					cwd: repo,
+					channel: CHANNEL,
+					acceptance: [CHECK_A],
+					risk: "L2",
+					externalPr: { repo: UPSTREAM, pushRemote: "fork" },
+				});
+				await h.settle();
+				return { h, started };
+			};
+
+			// missing body file
+			const missing = await makeExternal("ext-missing-body");
+			commitIn(missing.started.cwd, "a.txt");
+			const missReply = await missing.h.manager.claimDone(missing.started.originKey, {
+				repo: missing.started.cwd,
+				commit: "HEAD",
+				summary: "a.txt 추가",
+			});
+			expect(missReply).toContain("[not-done]");
+			expect(missReply).toContain("본문 파일 없음");
+			expect(missing.h.store.getLane(missing.started.name)?.status).toBe("not-done");
+
+			// whitespace-only body file -> not-done, then valid body -> closed
+			writeFileSync(join(missing.started.cwd, "pr-body.md"), "   \n\t\n");
+			git(missing.started.cwd, "add", "--", "pr-body.md");
+			git(missing.started.cwd, "commit", "-q", "-m", "blank body");
+			const blankReply = await missing.h.manager.claimDone(missing.started.originKey, {
+				repo: missing.started.cwd,
+				commit: "HEAD",
+				summary: "pr-body.md 추가",
+			});
+			expect(blankReply).toContain("[not-done]");
+			expect(blankReply).toContain("본문 파일 없음");
+			expect(missing.h.store.getLane(missing.started.name)?.status).toBe("not-done");
+
+			writeFileSync(join(missing.started.cwd, "pr-body.md"), "PR 본문\n");
+			git(missing.started.cwd, "add", "--", "pr-body.md");
+			git(missing.started.cwd, "commit", "-q", "-m", "real body");
+			expect(
+				await missing.h.manager.claimDone(missing.started.originKey, {
+					repo: missing.started.cwd,
+					commit: "HEAD",
+					summary: "pr-body.md 작성",
+				}),
+			).toContain("검증 통과");
+			expect(missing.h.store.getLane(missing.started.name)?.status).toBe("closed");
+
+			// symlink pointing outside worktree
+			const outside = join(tempDir("jabbu-xpr-out-"), "secret.txt");
+			writeFileSync(outside, "TOP SECRET\n");
+			const linkCase = await makeExternal("ext-link-body");
+			symlinkSync(outside, join(linkCase.started.cwd, "pr-body.md"));
+			writeFileSync(join(linkCase.started.cwd, "a.txt"), "a.txt\n");
+			git(linkCase.started.cwd, "add", "--", "a.txt", "pr-body.md");
+			git(linkCase.started.cwd, "commit", "-q", "-m", "link body");
+			const linkReply = await linkCase.h.manager.claimDone(linkCase.started.originKey, {
+				repo: linkCase.started.cwd,
+				commit: "HEAD",
+				summary: "a.txt 추가",
+			});
+			expect(linkReply).toContain("[not-done]");
+			expect(linkReply).toContain("worktree 밖");
+			expect(linkCase.h.store.getLane(linkCase.started.name)?.status).toBe("not-done");
 		});
 
 		test("④ a non-fast-forward push is refused: failed, and no force argument ever", async () => {

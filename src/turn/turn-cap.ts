@@ -18,6 +18,9 @@ export function messageCost(message: unknown): number {
 	return typeof total === "number" && Number.isFinite(total) ? total : 0;
 }
 
+/** Multiple of `turnUsd` at which the turn gets one wrap-up steer before the hard stop. */
+export const TURN_WRAPUP_RATIO = 2.5;
+
 /** Multiple of `turnUsd` at which the turn is stopped; below it the cap only warns. */
 export const TURN_STOP_RATIO = 3;
 
@@ -27,6 +30,11 @@ export const COST_CAP_STOP_PREFIX = "cost_cap: ";
 /** The thread notice when a turn first reaches `turnUsd`: the turn goes on, it is only stopped at the multiple. */
 export function turnCapWarnText(cap: number, spent: number): string {
 	return `⚠️ 이번 턴 비용 ${usd(spent)}이 턴 상한 ${usd(cap)}을 넘었습니다. ${usd(cap * TURN_STOP_RATIO)}에서 멈춥니다.`;
+}
+
+/** The one-shot steer sent at `TURN_WRAPUP_RATIO` so the running turn can wrap up before the hard stop. */
+export function turnCapWrapupSteerText(cap: number, spent: number): string {
+	return `[jabbu] 이번 턴 비용이 ${usd(spent)}에 도달해 곧 ${usd(cap * TURN_STOP_RATIO)}에서 강제 중단됩니다(상한 ${usd(cap)}의 ${TURN_STOP_RATIO}배). 새 탐색과 도구 호출을 멈추고 지금까지 확인한 결과, 남은 일, 이어갈 체크포인트(작업 레인이면 변경 커밋·인계 정리)를 바로 정리해 마무리하세요.`;
 }
 
 /** The failure reason of a turn stopped at 3x the ceiling (`cost_cap`, beside `stuck-loop`). */

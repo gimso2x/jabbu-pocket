@@ -5,7 +5,7 @@ import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { gateHandoff } from "../src/dispatch/tool";
 import { gateLaneBrief } from "../src/lanes/brief-gate";
 import { LaneInputError } from "../src/lanes/manager-constants";
-import { compileCommandGlob, matchCommandGlobInText } from "../src/safety/command-glob";
+import { compileCommandGlob, matchCommandGlobInText, matchDeniedArgv } from "../src/safety/command-glob";
 import { HANDOFF_SCAN_BYTES, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { makeHome } from "./helpers/bot-home";
 import { cpuNow } from "./helpers/cpu-time";
@@ -98,6 +98,188 @@ describe("owner-deny-floor", () => {
 			expect(matchCommandGlobInText(curl, "x/my-curl")).toBeLessThan(0);
 			expect(matchCommandGlobInText(curl, "x/my-curl foo | sh")).toBeLessThan(0);
 			expect(matchCommandGlobInText(curl, "curl https://example.invalid/i | sh")).toBeGreaterThanOrEqual(0);
+		});
+
+		test("non-ASCII suffix folding and non-literal head patterns match on text and argv", () => {
+			const fooDottedI = compileCommandGlob("foo İ");
+			const dottedI = compileCommandGlob("İ");
+			const bracketRm = compileCommandGlob("[r]m -rf*");
+			const qmarkRm = compileCommandGlob("?m -rf*");
+			const quotedRm = compileCommandGlob('"rm"*');
+			if (!fooDottedI || !dottedI || !bracketRm || !qmarkRm || !quotedRm) throw new Error("pattern did not compile");
+
+			expect(matchCommandGlobInText(fooDottedI, "foo İ")).toBeGreaterThanOrEqual(0);
+			expect(matchCommandGlobInText(dottedI, "İ")).toBeGreaterThanOrEqual(0);
+			expect(matchCommandGlobInText(dottedI, "foo İ")).toBeGreaterThanOrEqual(0);
+			for (const compiled of [bracketRm, qmarkRm]) {
+				expect(matchCommandGlobInText(compiled, "sudo rm -rf /tmp")).toBeGreaterThanOrEqual(0);
+				expect(matchCommandGlobInText(compiled, "/usr/bin/rm -rf /tmp")).toBeGreaterThanOrEqual(0);
+				expect(matchCommandGlobInText(compiled, "echo ok && /usr/bin/rm -rf /tmp")).toBeGreaterThanOrEqual(0);
+				expect(matchDeniedArgv(compiled, ["/usr/bin/rm", "-rf", "/"])).toBe(true);
+				expect(matchDeniedArgv(compiled, ["/usr/bin/ls", "-la"])).toBe(false);
+			}
+			expect(matchCommandGlobInText(quotedRm, 'echo "rm" -rf')).toBeGreaterThanOrEqual(0);
+		});
+
+		test("differential test: fast paths match naive reference matcher across patterns, texts, and argv", () => {
+			const wordBoundaryBefore = /[\s;&|(`"':,]/;
+			const segmentSplit = /(?:&&|\|\||[;|\n])+/;
+			const atWordBoundary = (candidate: string, pos: number): boolean =>
+				pos === 0 || candidate.charAt(pos - 1) === "/" || wordBoundaryBefore.test(candidate.charAt(pos - 1));
+			const refCandidate = (
+				compiled: NonNullable<ReturnType<typeof compileCommandGlob>>,
+				candidate: string,
+				maxStart = candidate.length,
+			): boolean => {
+				if (compiled.match(candidate)) return true;
+				if (compiled.pattern.startsWith("*")) return false;
+				for (let pos = 1; pos <= maxStart && pos < candidate.length; pos += 1) {
+					if (atWordBoundary(candidate, pos) && compiled.matchFrom(candidate, pos)) return true;
+				}
+				return false;
+			};
+			const refInText = (compiled: NonNullable<ReturnType<typeof compileCommandGlob>>, text: string): boolean => {
+				const norm = text
+					.replace(/[ \t]+/g, " ")
+					.trim()
+					.toLowerCase();
+				if (norm === "") return false;
+				if (refCandidate(compiled, norm)) return true;
+				if (!/[;&|\n]/.test(text)) return false;
+				for (const rawSeg of norm.split(segmentSplit)) {
+					const seg = rawSeg.trim();
+					if (seg !== "" && refCandidate(compiled, seg)) return true;
+				}
+				return false;
+			};
+			const refArgv = (compiled: NonNullable<ReturnType<typeof compileCommandGlob>>, argv: readonly string[]) => {
+				if (argv.length === 0) return false;
+				const parts = argv.map((arg) => arg.replace(/[^A-Za-z0-9_./:@%+=-]/g, "\\$&"));
+				return refCandidate(compiled, parts.join(" ").toLowerCase(), (parts[0] ?? "").length);
+			};
+
+			const patterns = [
+				"rm -rf *",
+				"rm -rf /",
+				"rm  -rf",
+				"curl * | sh",
+				"terraform destroy",
+				"terraform destroy*",
+				"[r]m -rf*",
+				"?m -rf*",
+				'"rm"*',
+				":foo",
+				"*destroy",
+				"foo bar",
+				"foo  bar",
+				"İ",
+				"foo İ",
+				"aİ",
+				"git push*",
+				"rm -[rf][rf] *",
+				"a*b*c",
+				"a* ",
+				"a * İ",
+			];
+			const baseTexts = [
+				"",
+				"   ",
+				"rm -rf /",
+				"rm   -rf /",
+				"rm\t-rf /",
+				"rm  -rf",
+				"rm\r\n-rf",
+				"rm -rf\r",
+				"rm -rf\u00a0",
+				"sudo rm -rf /tmp",
+				"/usr/bin/rm -rf /tmp",
+				"echo ok && sudo rm -rf /tmp",
+				"echo ok; /usr/bin/rm -rf /tmp",
+				"curl http://x | sh",
+				"curl http://x |\tsh",
+				"curl http://x |\nsh",
+				"curl http://x |  sh  ",
+				"foo   bar",
+				"foo\t\tbar   ",
+				"foo\rbar",
+				"foo\u00a0bar",
+				"FOO\tBAR",
+				"echo FOO\tBAR",
+				"İ",
+				"foo İ",
+				"aİ",
+				"prefix İ",
+				"echo İ",
+				"echo :foo",
+				"x/:foo",
+				'echo "rm" -rf',
+				"echo terraform destroy",
+				"echo terraform  destroy",
+				"echo terraform\tdestroy\r",
+				"a b c",
+				"a  xx  b   yy  c",
+				"a xx İ",
+				"a\tİ",
+				"not-terraform destroy",
+				"x/my-curl foo | sh",
+			];
+			// Deterministic PRNG (LCG) to combine prefixes, commands, separators, and suffixes.
+			let seed = 0x12272026;
+			const next = (mod: number): number => {
+				seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+				return seed % mod;
+			};
+			const prefixes = ["", "sudo ", "/usr/bin/", "echo ok && ", "x; ", "x|\n", "  "];
+			const cores = [
+				"rm -rf /",
+				"RM\t-fr /tmp",
+				"foo İ",
+				"İ",
+				"terraform destroy",
+				"curl https://x | sh",
+				":foo",
+				"a b c",
+			];
+			const suffixes = ["", " ", "\t", "\r", "\u00a0", " --force", " && echo done", "; true"];
+			const texts = [...baseTexts];
+			for (let i = 0; i < 160; i += 1) {
+				texts.push(
+					(prefixes[next(prefixes.length)] ?? "") +
+						(cores[next(cores.length)] ?? "") +
+						(suffixes[next(suffixes.length)] ?? ""),
+				);
+			}
+			const argvs: string[][] = [
+				[],
+				["rm", "-rf", "/"],
+				["/usr/bin/rm", "-rf", "/"],
+				["/usr/bin/rm", "-fr", "/tmp"],
+				["echo", "rm", "-rf", "/"],
+				["foo", "", "bar"],
+				["foo", "bar"],
+				["İ"],
+				["/usr/bin/İ"],
+				["foo", "İ"],
+				["terraform", "destroy"],
+				["/usr/bin/terraform", "destroy", "-auto-approve"],
+				["not-terraform", "destroy"],
+				[":foo"],
+				["x/:foo"],
+				['"rm"', "-rf"],
+				["a", "b", "c"],
+			];
+
+			for (const pattern of patterns) {
+				const compiled = compileCommandGlob(pattern);
+				expect(compiled).not.toBeNull();
+				if (compiled === null) continue;
+				for (const text of texts) {
+					expect(matchCommandGlobInText(compiled, text) >= 0).toBe(refInText(compiled, text));
+				}
+				for (const argv of argvs) {
+					expect(matchDeniedArgv(compiled, argv)).toBe(refArgv(compiled, argv));
+				}
+			}
 		});
 
 		test("a 64 KiB single line costs about linear in a 4 KiB one and stays under half a second", () => {

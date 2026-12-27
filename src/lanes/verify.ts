@@ -40,6 +40,16 @@ export class VerifyUnavailableError extends Error {
 const GIT_TIMEOUT_MS = 30_000;
 /** Commit ids and refs only: never an option (`--upload-pack=...`) or a path. */
 export const COMMIT_ARG = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+const PLACEHOLDER_SUMMARY = /^(?:todo|tbd|wip|fixme|xxx|placeholder|n\/?a|none|null|undefined)$/i;
+
+function checkClaimSummary(summary: string): string | undefined {
+	const trimmed = summary.trim();
+	const core = trimmed.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, "");
+	if (!/[\p{L}\p{N}]/u.test(core) || PLACEHOLDER_SUMMARY.test(core)) {
+		return "summary_placeholder: 완료 요약이 비어 있거나 자리표시자입니다 — 실제 결과·변경·증거를 적어 다시 주장하세요";
+	}
+	return undefined;
+}
 
 /** Parent env minus bot secrets (`buildChildEnv`, plus credentials for local read-only git) and any `GIT_*` that could redirect git to another repository. */
 function gitEnv(localReadOnly = false): Record<string, string> {
@@ -353,6 +363,9 @@ export async function verifyClaim(
 	if ((await claimedTopLevel(claimed.real, laneCwd, top, git)) !== top)
 		return { ok: false, reasons: [`repo_mismatch: ${evidence.repo} is not the lane project's repository (${top})`] };
 	const reasons: string[] = [];
+
+	const summaryProblem = checkClaimSummary(evidence.summary);
+	if (summaryProblem !== undefined) reasons.push(summaryProblem);
 
 	const nested = await nestedRepos(top, git);
 	if ("failed" in nested) reasons.push(nested.failed);

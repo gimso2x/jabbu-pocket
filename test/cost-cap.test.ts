@@ -357,6 +357,54 @@ describe("AC-1: per-turn cost cap", () => {
 		expect(driver.calls).not.toContain("abort");
 		await releaseTurn(driver);
 	});
+
+	test("turnUsd=1: steers once at 2.5x with wrap-up checkpoint guidance, never repeats at 2.8x, then aborts at 3x", async () => {
+		costCap = { turnUsd: 1 };
+		const driver = await startTurn("길어지는 작업");
+		driver.emitTestEvent(usageEvent(1.1));
+		driver.emitTestEvent(usageEvent(0.9));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(capWarnings).toHaveLength(1);
+		expect(driver.calls.filter((call) => call.startsWith("steer:"))).toHaveLength(0);
+
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle();
+		const steers = driver.calls.filter((call) => call.startsWith("steer:"));
+		expect(steers).toHaveLength(1);
+		expect(steers[0]).toContain("$2.50");
+		expect(steers[0]).toContain("$3.00");
+		expect(steers[0]).toContain("체크포인트");
+		expect(logged("cost_cap_turn_wrapup_steer")).toBe(true);
+
+		driver.emitTestEvent(usageEvent(0.3));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(driver.calls.filter((call) => call.startsWith("steer:"))).toHaveLength(1);
+		expect(driver.calls).not.toContain("abort");
+
+		await settleAfter(driver, () => driver.emitTestEvent(usageEvent(0.3)));
+		expect(driver.calls).toContain("abort");
+		expectCapStopNotice("$3.10");
+	});
+
+	test("single jump to 2.6x sends both soft warning and wrap-up steer", async () => {
+		costCap = { turnUsd: 1 };
+		const driver = await startTurn("급등 2.6");
+		driver.emitTestEvent(usageEvent(2.6));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(capWarnings).toHaveLength(1);
+		expect(driver.calls.filter((call) => call.startsWith("steer:"))).toHaveLength(1);
+		expect(driver.calls).not.toContain("abort");
+		await releaseTurn(driver);
+	});
+
+	test("single jump to 3.2x aborts without steering", async () => {
+		costCap = { turnUsd: 1 };
+		const driver = await startTurn("급등 3.2");
+		await settleAfter(driver, () => driver.emitTestEvent(usageEvent(3.2)));
+		expect(driver.calls.filter((call) => call.startsWith("steer:"))).toHaveLength(0);
+		expect(driver.calls).toContain("abort");
+		expectCapStopNotice("$3.20");
+	});
 });
 
 /**
@@ -396,6 +444,21 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(store.dailyCost(kstDay(), ORIGIN)).toBeCloseTo(usd, 6);
 		expect(chargedCursor()).toBeUndefined();
 	}
+
+	test("own $0.5 + in-window sub-agent $2.1 crosses 2.5x turnUsd=1: steers once with summed total", async () => {
+		costCap = { turnUsd: 1 };
+		const driver = await startSessionTurn("sub-wrapup", "하위 비용 2.5배 턴", { sub: [inTurn(2.1)] });
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle();
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(capWarnings).toHaveLength(1);
+		const steers = driver.calls.filter((call) => call.startsWith("steer:"));
+		expect(steers).toHaveLength(1);
+		expect(steers[0]).toContain("$2.60");
+		expect(driver.calls).not.toContain("abort");
+		await releaseTurn(driver);
+	});
 
 	test("own $0.5 stays under turnUsd=1, but + in-window sub-agent $0.6 crosses it: one warning with the summed total", async () => {
 		costCap = { turnUsd: 1 };

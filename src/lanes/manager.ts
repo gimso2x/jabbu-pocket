@@ -103,7 +103,7 @@ import type {
 import { closeIfLandedOutside, isUnlanded, markPushedOutside, type OutsideLandingCtx } from "./outside-landing";
 import { ownerOriginBlock } from "./owner-origin";
 import { type LaneProgressOptions, tickOwnerSilence } from "./owner-silence";
-import { defaultPrTools, resolveExternalPr } from "./pr";
+import { defaultPrTools, firstLineOf, readPrBody, resolveExternalPr } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { resetRunMeta, rewindStaleLanding } from "./proof-card-guard";
 import { repoMatchesCommonDir } from "./repo-match";
@@ -813,6 +813,21 @@ export class LaneManager {
 			const superseded = this.#claimSuperseded(lane);
 			if (superseded !== undefined) return superseded;
 			if (!result.ok) return this.#heldByFreeze(name, fromTick) ?? (await this.#notDone(lane, result.reasons));
+			const { externalPr, worktree } = lane.meta;
+			if (externalPr !== undefined && worktree !== undefined) {
+				const body = readPrBody(worktree, externalPr.bodyFile);
+				const bodyProblem = !body.ok
+					? body.reason
+					: firstLineOf(body.text) === undefined
+						? `본문 파일 없음: \`${externalPr.bodyFile}\`가 없거나 비어 있습니다.`
+						: undefined;
+				if (bodyProblem !== undefined) {
+					return (
+						this.#heldByFreeze(name, fromTick) ??
+						(await this.#notDone(lane, [`${bodyProblem} — PR 본문을 작성해 커밋한 뒤 다시 주장하세요`]))
+					);
+				}
+			}
 			// Git proved the commit; the claim's own text and diff still have to read as finished work.
 			const verdict = await this.#integrityVerdict(lane, claim, result.sha);
 			// Awaited here: the `finally` must not clear `#settling` while the checks or the approval card still run.
