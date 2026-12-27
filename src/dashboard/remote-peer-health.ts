@@ -1,9 +1,11 @@
 import { remoteShellQuote } from "../dispatch/omp";
 import type { ProcessRunner } from "../omp/process-runner-types";
+import { defined } from "../omp/type-guards";
 import { SWEEP_STALLED_MS } from "../ops/gate-thresholds";
 import { type Section, section } from "../ops/section";
 import { runSshScript } from "../ops/ssh-script";
-import { type PeerHealthInfo, readBotHealth } from "./peer-health";
+import { parseStampFields } from "../ops/stamp";
+import { discordOf, type PeerHealthInfo, readBotHealth } from "./peer-health";
 import type { PeerInstall } from "./peers";
 import { maskText } from "./trace-transcript";
 
@@ -67,72 +69,38 @@ export function buildRemotePeerProbeScript(homeDir: string, sinceMs: number, now
 /** Parses one peer probe's `TAG value` lines into a `PeerHealthInfo`; unparsable or missing answers stay absent. */
 export function parseRemotePeerProbeOutput(name: string, ssh: string, stdout: string, now: number): PeerHealthInfo {
 	let lock = false;
-	let beatTs: number | undefined;
-	let discord: PeerHealthInfo["discord"];
-	let draining: boolean | undefined;
-	let turns24h: PeerHealthInfo["turns24h"];
-	let openAlerts = 0;
-	let pendingApprovals: number | undefined;
-	let dbError: string | undefined;
-	let sessions: number | undefined;
-
+	let heartbeatAgeMs: number | undefined;
+	// A tag that comes again only replaces what its line can answer: an unreadable one never drops an earlier answer.
+	const seen: Partial<PeerHealthInfo> = {};
 	for (const line of stdout.split("\n")) {
-		const tag = line.slice(0, line.indexOf(" ") > 0 ? line.indexOf(" ") : undefined);
-		const rest = tag === undefined || line.length <= tag.length + 1 ? "" : line.slice(tag.length + 1).trim();
+		const space = line.indexOf(" ");
+		const tag = space > 0 ? line.slice(0, space) : line;
+		const rest = line.slice(tag.length + 1).trim();
 		if (tag === "LOCK") lock = rest === "1";
-		else if (tag === "HB" && rest !== "" && rest !== "-") {
-			const fields = new Map<string, string>();
-			for (const part of rest.split(/\s+/)) {
-				const eq = part.indexOf("=");
-				if (eq > 0) fields.set(part.slice(0, eq), part.slice(eq + 1));
-			}
-			const ts = new Date(fields.get("ts") ?? Number.NaN);
-			if (!Number.isNaN(ts.getTime())) {
-				beatTs = ts.getTime();
-				const state = fields.get("discord");
-				if (state === "up" || state === "down" || state === "connecting") {
-					discord = state === "connecting" ? "down" : state;
-				}
-				if (fields.get("draining") === "1") draining = true;
-			}
+		else if (tag === "HB") {
+			const beat = parseStampFields(rest);
+			if (beat === undefined) continue;
+			heartbeatAgeMs = now - beat.ts.getTime();
+			seen.discord = discordOf(beat.fields.get("discord")) ?? seen.discord;
+			if (beat.fields.get("draining") === "1") seen.draining = true;
 		} else if (tag === "DB") {
-			const values = rest.split(/\s+|,/).filter((v) => v !== "");
 			// `answered,open,failed alerts` (the two statements' rows joined on one line) or a failure marker.
-			const [answered, open, failed, alerts] = values;
-			if (
-				answered !== undefined &&
-				open !== undefined &&
-				failed !== undefined &&
-				alerts !== undefined &&
-				[answered, open, failed, alerts].every((v) => /^\d+$/.test(v))
-			) {
-				turns24h = { answered: Number(answered), open: Number(open), failed: Number(failed) };
-				openAlerts = Number(alerts);
-			} else if (values[0] === "ERR") dbError = "jabbu.db를 읽지 못함";
-			else if (values[0] === "NOSQL") dbError = "sqlite3가 없음";
+			const values = rest.split(/[\s,]+/).filter((value) => value !== "");
+			const [answered, open, failed, alerts] = values.map((value) => (/^\d+$/.test(value) ? Number(value) : undefined));
+			if (answered !== undefined && open !== undefined && failed !== undefined && alerts !== undefined) {
+				seen.turns24h = { answered, open, failed };
+				seen.openAlerts = alerts;
+			} else if (values[0] === "ERR") seen.error = "jabbu.db를 읽지 못함";
+			else if (values[0] === "NOSQL") seen.error = "sqlite3가 없음";
 		} else if (tag === "APPROVALS") {
-			if (/^\d+$/.test(rest)) pendingApprovals = Number(rest);
+			if (/^\d+$/.test(rest)) seen.pendingApprovals = Number(rest);
 		} else if (tag === "SESSIONS") {
 			const count = Number.parseInt(rest, 10);
-			if (Number.isInteger(count) && count >= 0) sessions = count;
+			if (Number.isInteger(count) && count >= 0) seen.sessions = count;
 		}
 	}
-
-	const heartbeatAgeMs = beatTs === undefined ? undefined : now - beatTs;
 	const fresh = heartbeatAgeMs !== undefined && heartbeatAgeMs >= 0 && heartbeatAgeMs <= SWEEP_STALLED_MS;
-	return {
-		name,
-		host: ssh,
-		running: lock || fresh,
-		...(heartbeatAgeMs === undefined ? {} : { heartbeatAgeMs }),
-		...(discord === undefined ? {} : { discord }),
-		...(draining === undefined ? {} : { draining }),
-		...(turns24h === undefined ? {} : { turns24h }),
-		...(sessions === undefined ? {} : { sessions }),
-		openAlerts,
-		...(pendingApprovals === undefined ? {} : { pendingApprovals }),
-		...(dbError === undefined ? {} : { error: dbError }),
-	};
+	return defined({ name, host: ssh, running: lock || fresh, heartbeatAgeMs, openAlerts: 0, ...seen });
 }
 
 function failedPeerHealth(name: string, ssh: string, error: string): PeerHealthInfo {
@@ -164,7 +132,7 @@ export function createRemotePeerHealthCache() {
 				const res = await runSshScript(peer.ssh, buildRemotePeerProbeScript(peer.home, at - 24 * 3_600_000, at), {
 					timeoutMs: opts.timeoutMs ?? REMOTE_PEER_PROBE_TIMEOUT_MS,
 					errorChars: ERROR_CHARS,
-					...(opts.run === undefined ? {} : { run: opts.run }),
+					run: opts.run,
 				});
 				return "error" in res
 					? failedPeerHealth(peer.name, peer.ssh, maskText(res.error))
@@ -208,6 +176,9 @@ export function clearRemotePeerHealthCache(): void {
 	defaultRemotePeerHealth.clear();
 }
 
+const remoteOnly = (peers: readonly PeerInstall[]): RemotePeerRef[] =>
+	peers.flatMap(({ name, home, ssh }) => (ssh === undefined ? [] : { name, home, ssh }));
+
 /** Starts the remote peer probes now, so the snapshot build overlaps them with the daemon IPC. The later
  * {@link mergedPeerHealthSection} call reuses the in-flight (or cached) answer through the shared probe cache,
  * so this promise is intentionally not awaited here. Never rejects (a failed probe is failed health). */
@@ -215,10 +186,7 @@ export function startRemotePeerHealth(
 	peers: readonly PeerInstall[],
 	opts: { run: ProcessRunner; now: () => number },
 ): Promise<PeerHealthInfo[]> {
-	return probeRemotePeerHealth(
-		peers.filter((peer): peer is PeerInstall & { ssh: string } => peer.ssh !== undefined),
-		opts,
-	);
+	return probeRemotePeerHealth(remoteOnly(peers), opts);
 }
 
 /** Assembles the peerHealth section: this bot and its local peers read from this host's filesystem, then remote peers
@@ -231,24 +199,13 @@ export async function mergedPeerHealthSection(
 	now: number,
 	run: ProcessRunner,
 ): Promise<Section<{ items: PeerHealthInfo[] }> | undefined> {
-	const remotePeers = peers.filter((peer): peer is PeerInstall & { ssh: string } => peer.ssh !== undefined);
-	const remoteProbe =
-		remotePeers.length === 0
-			? undefined
-			: await section(() => probeRemotePeerHealth(remotePeers, { run, now: () => now }).then((items) => ({ items })));
-	const remoteHealth = remoteProbe === undefined || !remoteProbe.ok ? [] : remoteProbe.items;
-	if (sessions.size === 0 && remoteHealth.length === 0) return undefined;
+	const probed = await section(async () => ({
+		items: await probeRemotePeerHealth(remoteOnly(peers), { run, now: () => now }),
+	}));
+	const remote = probed.ok ? probed.items : [];
+	if (sessions.size === 0 && remote.length === 0) return undefined;
+	const local = peers.filter((peer) => peer.ssh === undefined);
 	return section(() => ({
-		items: [
-			...readBotHealth(
-				bot.homeDir,
-				bot.primary,
-				peers.filter((peer) => peer.ssh === undefined),
-				now,
-				bot.timezone,
-				sessions,
-			),
-			...remoteHealth,
-		],
+		items: [...readBotHealth(bot.homeDir, bot.primary, local, now, bot.timezone, sessions), ...remote],
 	}));
 }

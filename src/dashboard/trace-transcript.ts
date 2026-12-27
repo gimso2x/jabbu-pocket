@@ -2,10 +2,11 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
 import { isUserInput, userInputText } from "../core/turn-entry";
-import { iterJsonlRecords, readJsonlRecords, readJsonlRecordsCounted } from "../omp/jsonl";
-import { isRecord } from "../omp/type-guards";
+import { iterJsonlRecords, type Json, readJsonlRecords, readJsonlRecordsCounted } from "../omp/jsonl";
+import { isRecord, num, rec, str } from "../omp/type-guards";
 import { byteLength, maskPersonal, redact } from "../redact";
 import { maskingReplacer } from "../redact-json";
+import { contentOf, messageOf, textOf, timeOf } from "./session-records";
 import type { TraceInput, TraceSpan } from "./trace";
 import { splitTurnPrompt } from "./trace-prompt";
 
@@ -23,11 +24,9 @@ const SPAN_LIMIT = 400;
 const DEPTH_LIMIT = 2;
 const DETAIL_CHARS = 60;
 const ERROR_CHARS = 160;
+const PREVIEW_CHARS = 240;
 export const BRIEF_PREVIEW_CHARS = 120;
 
-type Json = Record<string, unknown>;
-const num = (value: unknown): number | undefined =>
-	typeof value === "number" && Number.isFinite(value) ? value : undefined;
 /** Secrets, then personal data, then the cut: a cut never leaves half of a masked shape. */
 export const maskText = (value: string): string => maskPersonal(redact(value));
 export const oneLineText = (value: unknown, limit: number): string | undefined => {
@@ -36,21 +35,11 @@ export const oneLineText = (value: unknown, limit: number): string | undefined =
 	if (line === "") return undefined;
 	return line.length > limit ? `${cutCodePointSafe(line, limit - 1)}…` : line;
 };
-const text = oneLineText;
-
-/** The text parts of a session message (a string content counts as one part). */
-export function messageText(message: Json): string {
-	if (typeof message.content === "string") return message.content;
-	return (Array.isArray(message.content) ? message.content : [])
-		.filter((part): part is Json => isRecord(part) && part.type === "text" && typeof part.text === "string")
-		.map((part) => part.text as string)
-		.join("\n");
-}
 
 /** The first owner request with text of a session file (what its agent was told to do): its size and masked first words. */
 export function readBrief(file: string): { text: string; bytes: number; preview: string } | undefined {
 	for (const entry of iterJsonlRecords(file)) {
-		const body = userInputText(entry, messageText);
+		const body = userInputText(entry, textOf);
 		if (body === undefined || body.trim() === "") continue;
 		return { text: body, bytes: byteLength(body), preview: oneLineText(body, BRIEF_PREVIEW_CHARS) ?? "" };
 	}
@@ -73,7 +62,7 @@ export interface Transcript {
 	first?: number;
 	lastIn?: number | undefined;
 	model?: string;
-	ending?: "stop" | "failed";
+	ending?: "stop" | "failed" | undefined;
 	truncated: boolean;
 	/** Complete lines of this file that could not be parsed (a torn last line is not counted). */
 	droppedLines?: number;
@@ -81,14 +70,11 @@ export interface Transcript {
 }
 
 /** When the last owner request of a session was written (undefined: no such request). */
-export function lastUserAt(records: Json[]): number | undefined {
-	let at: number | undefined;
-	for (const entry of records) {
-		const time = Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "");
-		if (isUserInput(entry) && !Number.isNaN(time)) at = time;
-	}
-	return at;
-}
+export const lastUserAt = (records: Json[]): number | undefined =>
+	records
+		.filter(isUserInput)
+		.map(timeOf)
+		.findLast((time) => !Number.isNaN(time));
 
 /**
  * How a session ended after `entry`, given how it stood before: the last model call's `stop` or `error`/`aborted`. A
@@ -103,21 +89,14 @@ export function subEndingAfter(ending: Transcript["ending"], entry: Json): Trans
 }
 
 /** A model call: from its request to its `completedAt` (the record's own time when that is missing). */
-function modelSpan(message: Json, at: number, origin: number): Omit<TraceSpan, "id"> {
-	const usage = isRecord(message.usage) ? message.usage : {};
-	const calls = Array.isArray(message.content)
-		? message.content.filter((part) => isRecord(part) && part.type === "toolCall").map((part) => String(part.name))
-		: [];
+function modelSpan(message: Json, at: number, origin: number): Omit<TraceSpan, "id"> & { end: number } {
+	const usage = rec(message.usage);
+	const calls = contentOf(message).filter((part) => part.type === "toolCall");
 	const failed = message.stopReason === "error" || message.stopReason === "aborted";
 	const end = num(message.completedAt) ?? at;
-	const model = typeof message.model === "string" ? message.model : "model";
-	const input = num(usage.input) ?? 0;
-	const cacheRead = num(usage.cacheRead) ?? 0;
-	const cacheWrite = num(usage.cacheWrite) ?? 0;
-	const tokensIn = input + cacheRead + cacheWrite;
-	const cost = isRecord(usage.cost) ? num(usage.cost.total) : undefined;
-	const error = failed ? text(message.errorMessage, ERROR_CHARS) : undefined;
-	const detail = calls.length > 0 ? `→ ${calls.join(" · ")}` : message.stopReason === "stop" ? "답변" : undefined;
+	const model = str(message.model) ?? "model";
+	const [input = 0, cacheRead = 0, cacheWrite = 0] = [usage.input, usage.cacheRead, usage.cacheWrite].map(num);
+	const asked = `→ ${calls.map((part) => String(part.name)).join(" · ")}`;
 	return {
 		name: model,
 		kind: "llm",
@@ -125,16 +104,18 @@ function modelSpan(message: Json, at: number, origin: number): Omit<TraceSpan, "
 		start: (num(message.timestamp) ?? end - (num(message.duration) ?? 0)) - origin,
 		end: end - origin,
 		model,
-		...(detail === undefined ? {} : { detail }),
-		...(tokensIn > 0 ? { tokensIn } : {}),
-		...(input > 0 ? { tokensInput: input } : {}),
-		...(cacheRead > 0 ? { cacheRead } : {}),
-		...(cacheWrite > 0 ? { cacheWrite } : {}),
-		...(num(usage.output) === undefined ? {} : { tokensOut: num(usage.output) }),
-		...(cost === undefined ? {} : { cost }),
-		...(error === undefined ? {} : { error }),
+		detail: calls.length > 0 ? asked : message.stopReason === "stop" ? "답변" : undefined,
+		tokensIn: positive(input + cacheRead + cacheWrite),
+		tokensInput: positive(input),
+		cacheRead: positive(cacheRead),
+		cacheWrite: positive(cacheWrite),
+		tokensOut: num(usage.output),
+		cost: num(rec(usage.cost).total),
+		error: failed ? oneLineText(message.errorMessage, ERROR_CHARS) : undefined,
 	};
 }
+
+const positive = (value: number): number | undefined => (value > 0 ? value : undefined);
 
 /** `key: value` pairs, masked per field; a string value shows bare, anything else as JSON. */
 const argsText = (args: unknown): string => {
@@ -149,43 +130,49 @@ const argsText = (args: unknown): string => {
 		.join(" · ");
 };
 
-/** A tool span for one `toolCall` part, starting when its model call ended (`start` is already on the turn's clock). */
-function toolSpan(part: Json, start: number, prefix: string): TraceSpan | undefined {
-	if (!isRecord(part) || part.type !== "toolCall" || typeof part.id !== "string") return undefined;
-	const intent = isRecord(part.arguments) ? text(part.arguments.i, DETAIL_CHARS) : undefined;
-	const rawArgs = argsText(part.arguments);
-	const argsPreview = rawArgs === "" ? undefined : oneLineText(rawArgs, 240);
-	return {
-		id: `${prefix}${part.id}`,
-		name: typeof part.name === "string" ? part.name : "tool",
-		kind: "tool",
-		status: "running",
-		start,
-		...(intent === undefined ? {} : { detail: intent }),
-		...(argsPreview !== undefined && argsPreview !== intent ? { argsPreview } : {}),
-	};
-}
+/** A tool span per `toolCall` part of a model call, by call id, starting when that call ended (`start` is already on the turn's clock). */
+const toolSpans = (message: Json, start: number, prefix: string): Array<[string, TraceSpan]> =>
+	contentOf(message).flatMap((part): Array<[string, TraceSpan]> => {
+		if (part.type !== "toolCall" || typeof part.id !== "string") return [];
+		const detail = oneLineText(rec(part.arguments).i, DETAIL_CHARS);
+		const args = oneLineText(argsText(part.arguments), PREVIEW_CHARS);
+		const name = str(part.name) ?? "tool";
+		const argsPreview = args === detail ? undefined : args;
+		return [
+			[part.id, { id: `${prefix}${part.id}`, name, kind: "tool", status: "running", start, detail, argsPreview }],
+		];
+	});
 
 /** Fill a tool span from its result message; `endAt` is the result time, or the window end for a late result. */
 function applyToolResult(tool: TraceSpan, message: Json, origin: number, endAt: number): void {
 	tool.end = endAt - origin;
 	tool.status = message.isError === true ? "failed" : "done";
-	const body = messageText(message);
+	const body = textOf(message);
 	tool.resultBytes = byteLength(body);
-	const truncation =
-		isRecord(message.details) && isRecord(message.details.truncation) ? message.details.truncation : undefined;
-	if (truncation?.truncated === true) {
+	const truncation = rec(rec(message.details).truncation);
+	if (truncation.truncated === true) {
 		tool.truncated = {
-			by: typeof truncation.truncatedBy === "string" ? truncation.truncatedBy : "",
+			by: str(truncation.truncatedBy) ?? "",
 			shownLines: num(truncation.outputLines) ?? 0,
 			totalLines: num(truncation.totalLines) ?? 0,
 		};
 	}
 	const first = Array.isArray(message.content) ? message.content.find(isRecord) : undefined;
-	const error = tool.status === "failed" ? text(first?.text, ERROR_CHARS) : undefined;
+	const error = tool.status === "failed" ? oneLineText(first?.text, ERROR_CHARS) : undefined;
 	if (error !== undefined) tool.error = error;
-	const resPrev = oneLineText(body, 240);
-	if (resPrev !== undefined && resPrev !== error) tool.resultPreview = resPrev;
+	const preview = oneLineText(body, PREVIEW_CHARS);
+	if (preview !== undefined && preview !== error) tool.resultPreview = preview;
+}
+
+const thousands = (tokens: number | undefined): string =>
+	tokens === undefined ? "?" : `${Math.round(tokens / 1000)}k`;
+
+function compactionSpan(entry: Json, id: string, at: number): TraceSpan {
+	const [before, after] = [num(entry.tokensBefore), num(entry.tokensAfter)];
+	const size = before === undefined && after === undefined ? "" : ` ${thousands(before)}→${thousands(after)}`;
+	const method = oneLineText(entry.method, DETAIL_CHARS);
+	const name = `압축${size}${method === undefined ? "" : ` · ${method}`}`;
+	return { id, name, kind: "compaction", status: "done", start: at, end: at };
 }
 
 /** One transcript's spans inside the window, with its sub-agents (the `<stem>/*.jsonl` beside it) as children. */
@@ -196,96 +183,65 @@ export function readTranscript(
 	parsed?: Json[],
 ): Transcript {
 	const { origin } = window;
+	const { prefix } = scope;
 	const result: Transcript = { spans: [], truncated: false };
+	const { records, droppedLines } =
+		parsed === undefined ? readJsonlRecordsCounted(file) : { records: parsed, droppedLines: 0 };
+	if (droppedLines > 0) result.droppedLines = droppedLines;
+	const timed = records
+		.map((entry, index) => ({ entry, index, at: timeOf(entry), message: messageOf(entry) }))
+		.filter(({ at }) => !Number.isNaN(at));
+	if (timed[0] !== undefined) result.first = timed[0].at;
 	const calls = new Map<string, TraceSpan>();
-	let tail: "model" | "other" = "other";
-	let lastIn: number | undefined;
-	const counted = parsed === undefined ? readJsonlRecordsCounted(file) : undefined;
-	const records = counted?.records ?? parsed ?? [];
-	if (counted !== undefined && counted.droppedLines > 0) result.droppedLines = counted.droppedLines;
-	const answeredAt: number[] = [];
-	let compacted: number | undefined;
 	// A tool asked before the turn whose result lands inside it: its call is outside the window, so without this
 	// the result would be dropped with the call never registered. Only materialised when its result arrives.
-	const before = new Map<string, TraceSpan>();
-	for (const entry of records) {
-		const at = Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "");
-		if (Number.isNaN(at) || at >= window.from) continue;
-		const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
-		if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
-		const end = modelSpan(message, at, origin).end ?? 0;
-		for (const part of message.content) {
-			if (!isRecord(part) || typeof part.id !== "string") continue;
-			const tool = toolSpan(part, Math.max(0, end), scope.prefix);
-			if (tool !== undefined) before.set(part.id, tool);
-		}
-	}
-	for (const [index, entry] of records.entries()) {
-		const at = Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "");
-		if (Number.isNaN(at)) continue;
-		result.first ??= at;
+	const before = new Map<string, TraceSpan>(
+		timed.flatMap(({ at, message }) => {
+			if (at >= window.from || message?.role !== "assistant") return [];
+			return toolSpans(message, Math.max(0, modelSpan(message, at, origin).end), prefix);
+		}),
+	);
+	const answeredAt: number[] = [];
+	let compacted: number | undefined;
+	let tail: "model" | "other" = "other";
+	let lastIn: number | undefined;
+	for (const { entry, index, at, message } of timed) {
 		if (entry.type === "model_change" && typeof entry.model === "string") result.model = entry.model;
 		if (at < window.from || at > window.to) continue;
 		if (entry.type === "compaction") {
-			const kept = typeof entry.firstKeptEntryId === "string" ? entry.firstKeptEntryId : undefined;
+			const kept = str(entry.firstKeptEntryId);
 			const keptAt = kept === undefined ? -1 : records.findIndex((record) => record.id === kept);
 			compacted = answeredAt.filter((resultAt) => keptAt < 0 || resultAt < keptAt).length;
-			const before = num(entry.tokensBefore);
-			const after = num(entry.tokensAfter);
-			const size =
-				before === undefined && after === undefined
-					? ""
-					: ` ${before === undefined ? "?" : `${Math.round(before / 1000)}k`}→${after === undefined ? "?" : `${Math.round(after / 1000)}k`}`;
-			const method = oneLineText(entry.method, DETAIL_CHARS);
-			result.spans.push({
-				id: `${scope.prefix}${typeof entry.id === "string" ? entry.id : `c${index}`}`,
-				name: `압축${size}${method === undefined ? "" : ` · ${method}`}`,
-				kind: "compaction",
-				status: "done",
-				start: at - origin,
-				end: at - origin,
-			});
+			result.spans.push(compactionSpan(entry, `${prefix}${str(entry.id) ?? `c${index}`}`, at - origin));
 			continue;
 		}
 		result.ending = subEndingAfter(result.ending, entry);
-		const sent = userInputText(entry, messageText);
-		if (sent !== undefined) {
-			lastIn = at;
-			tail = "other";
-			if (scope.depth === 0 && result.inputs === undefined && sent.trim() !== "") result.inputs = splitTurnPrompt(sent);
-			continue;
-		}
-		const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
-		if (message === undefined) continue;
+		const sent = userInputText(entry, textOf);
+		if (sent === undefined && message === undefined) continue;
 		lastIn = at;
-		if (message.role === "assistant") {
-			const span: TraceSpan = {
-				id: `${scope.prefix}${typeof entry.id === "string" ? entry.id : `m${result.spans.length}`}`,
-				...modelSpan(message, at, origin),
-			};
-			if (compacted !== undefined) {
-				span.compactedTools = compacted;
-				compacted = undefined;
-			}
+		if (sent !== undefined) {
+			tail = "other";
+			if (scope.depth === 0 && sent.trim() !== "") result.inputs ??= splitTurnPrompt(sent);
+		} else if (message?.role === "assistant") {
+			const id = `${prefix}${str(entry.id) ?? `m${result.spans.length}`}`;
+			const span = { id, ...modelSpan(message, at, origin), compactedTools: compacted };
+			compacted = undefined;
 			result.spans.push(span);
 			tail = "model";
-			for (const part of Array.isArray(message.content) ? message.content : []) {
-				if (!isRecord(part) || typeof part.id !== "string") continue;
-				const tool = toolSpan(part, span.end ?? span.start, scope.prefix);
-				if (tool === undefined) continue;
-				calls.set(part.id, tool);
+			for (const [call, tool] of toolSpans(message, span.end, prefix)) {
+				calls.set(call, tool);
 				result.spans.push(tool);
 			}
-		} else if (message.role === "toolResult") {
+		} else if (message?.role === "toolResult") {
 			tail = "other";
-			let tool = typeof message.toolCallId === "string" ? calls.get(message.toolCallId) : undefined;
-			if (tool === undefined && typeof message.toolCallId === "string") {
-				tool = before.get(message.toolCallId);
-				if (tool !== undefined) {
-					calls.set(message.toolCallId, tool);
-					result.spans.push(tool);
-				}
+			const call = str(message.toolCallId);
+			if (call === undefined) continue;
+			const early = calls.has(call) ? undefined : before.get(call);
+			if (early !== undefined) {
+				calls.set(call, early);
+				result.spans.push(early);
 			}
+			const tool = calls.get(call);
 			if (tool === undefined) continue;
 			applyToolResult(tool, message, origin, at);
 			answeredAt.push(index);
@@ -295,15 +251,11 @@ export function readTranscript(
 	// A result that exists past the window still answers it: done with the real outcome, ending at the window end.
 	for (const [id, tool] of calls) {
 		if (tool.status !== "running" || window.live) continue;
-		const later = records.find((entry) => {
-			const at = Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "");
-			if (Number.isNaN(at) || at <= window.to) return false;
-			const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
-			return message?.role === "toolResult" && message.toolCallId === id;
-		});
-		if (later !== undefined && isRecord(later.message)) {
-			const at = Date.parse(typeof later.timestamp === "string" ? later.timestamp : "");
-			applyToolResult(tool, later.message, origin, Math.min(at, window.to));
+		const later = timed.find(
+			({ at, message }) => at > window.to && message?.role === "toolResult" && message.toolCallId === id,
+		);
+		if (later?.message !== undefined) {
+			applyToolResult(tool, later.message, origin, window.to);
 			continue;
 		}
 		tool.status = "failed";
@@ -312,10 +264,9 @@ export function readTranscript(
 	// omp writes a model call when it ends: after a tool result the next one is being generated right now.
 	const waiting = [...calls.values()].some((tool) => tool.status === "running");
 	if (window.live && scope.depth === 0 && tail === "other" && !waiting && lastIn !== undefined) {
-		const name = result.model ?? "model";
 		result.spans.push({
-			id: `${scope.prefix}pending-model`,
-			name,
+			id: `${prefix}pending-model`,
+			name: result.model ?? "model",
 			kind: "llm",
 			status: "running",
 			start: lastIn - origin,
@@ -329,36 +280,36 @@ export function readTranscript(
 	if (scope.depth === 0) {
 		for (const span of result.spans) if (span.kind === "llm" && span.start < 0) span.start = 0;
 	}
-	if (result.spans.length > SPAN_LIMIT) {
-		result.spans = result.spans.slice(-SPAN_LIMIT);
-		result.truncated = true;
-	}
+	result.truncated = result.spans.length > SPAN_LIMIT;
+	result.spans = result.spans.slice(-SPAN_LIMIT);
 	return result;
 }
 
 /** The sub-agents a transcript started (`<stem>/<name>.jsonl`) that wrote a message inside the window. */
 function subAgents(dir: string, window: TranscriptWindow, parent: Scope): TraceSpan[] {
 	if (!existsSync(dir)) return [];
-	const out: TraceSpan[] = [];
-	for (const file of readdirSync(dir).sort()) {
-		if (!file.endsWith(".jsonl")) continue;
+	const files = readdirSync(dir).filter((file) => file.endsWith(".jsonl"));
+	return files.sort().flatMap((file): TraceSpan[] => {
 		const name = file.slice(0, -".jsonl".length);
 		const id = `${parent.prefix}agent:${name}`;
 		const sub = readTranscript(join(dir, file), window, { depth: parent.depth + 1, prefix: `${id}/` });
-		if (sub.first === undefined || sub.lastIn === undefined) continue;
+		if (sub.first === undefined || sub.lastIn === undefined) return [];
 		const running = window.live && sub.ending === undefined;
 		const brief = readBrief(join(dir, file));
-		out.push({
-			id,
-			name,
-			kind: "subagent",
-			status: sub.ending === "failed" ? "failed" : running ? "running" : "done",
-			start: Math.max(sub.first, window.from) - window.origin,
-			...(running ? {} : { end: sub.lastIn - window.origin }),
-			...(sub.model === undefined ? {} : { detail: sub.model, model: sub.model }),
-			...(brief === undefined ? {} : { briefBytes: brief.bytes, briefPreview: brief.preview }),
-			children: sub.spans,
-		});
-	}
-	return out;
+		return [
+			{
+				id,
+				name,
+				kind: "subagent",
+				status: sub.ending === "failed" ? "failed" : running ? "running" : "done",
+				start: Math.max(sub.first, window.from) - window.origin,
+				end: running ? undefined : sub.lastIn - window.origin,
+				detail: sub.model,
+				model: sub.model,
+				briefBytes: brief?.bytes,
+				briefPreview: brief?.preview,
+				children: sub.spans,
+			},
+		];
+	});
 }

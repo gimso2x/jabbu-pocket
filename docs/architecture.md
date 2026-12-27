@@ -116,7 +116,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용·턴 상한, 캐시 감시, 시작 여유, 사용량 읽기 (파일: `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`) |
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트와 한도 회복. 건강 게이트는 하나마다 판정 함수 하나이고 `gates.ts`가 모은다. `key=value` 표지 파일은 `stamp.ts`가 읽는다 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts`, `quota-recovery.ts`, `stamp.ts`) |
-| `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판 (파일: `server.ts`, `snapshot.ts`) |
+| `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판. 공용 읽기는 `file-tail.ts`(파일 끝), `conversation-page.ts`(대화 쪽 나누기), `session-records.ts`(세션 기록 한 줄), `read-db.ts`(열어 둔 장부)에 있다 (파일: `server.ts`, `snapshot.ts`, `file-tail.ts`, `conversation-page.ts`, `session-records.ts`, `read-db.ts`) |
 | `src/review/`, `src/wiki/` | 개선 후보 장부 접기·실험 장부 보관·`omp sync`의 스킬 파일 보호, 위키 노트 outbox |
 | `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 (파일: `state.ts`, `guard.ts`, `tools.ts`) |
 | `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 (파일: `collect.ts`, `render.ts`) |
@@ -277,7 +277,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 새 코드는 아래를 늘리지 않는다.
 
 - **계층.** 규칙이 그림 전체(§2.1)로 올라갔고 기준선은 비었다. 같은 줄 안의 방향(`lanes`↔`dispatch`, `turn`→`core` 등)에는 규칙이 없다.
-- **장부를 직접 여는 파일.** `bun:sqlite`를 값으로 import하는(`Database`를 여는) 파일 30개 가운데 27개가 `src/store/` 밖에 있다(`dashboard` 10, `ops` 9, `cli` 5 등). 새 장부의 표 26개는 여섯 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`이 있는 셋, `src/store/followups.ts`, `src/store/promises.ts`, `src/ops/slo-store.ts`). 없앤 TASK 기능의 표 넷(`tasks` 등)은 옛 장부에만 남고 아무 기능도 읽지 않는다(`src/store/retained-task-rows.ts`가 기동 때 남은 행 수만 센다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
+- **장부를 직접 여는 파일.** `bun:sqlite`를 값으로 import하는(`Database`를 여는) 파일 30개 가운데 27개가 `src/store/` 밖에 있다(`dashboard` 9, `ops` 9, `cli` 6 등). 새 장부의 표 26개는 여섯 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`이 있는 셋, `src/store/followups.ts`, `src/store/promises.ts`, `src/ops/slo-store.ts`). 없앤 TASK 기능의 표 넷(`tasks` 등)은 옛 장부에만 남고 아무 기능도 읽지 않는다(`src/store/retained-task-rows.ts`가 기동 때 남은 행 수만 센다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16 동작을 일부 들지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §8 `ungated-invariants`로 세고 늘리지 않는다.
 - **"읽기 전용"인 현황판의 부수 효과.** 사용량 조회를 켜면 GET이 바깥 `agy` 프로세스를 띄운다(`src/ops/usage-limits-agy.ts`). 비용 원장(`src/dashboard/cost-ledger.ts`)은 증분 오프셋을 메모리(`Map`)에만 두어 GET이 파일을 쓰지 않는다. `jabbu.db`는 바꾸지 않는다.

@@ -1,17 +1,17 @@
-import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import type { Database } from "bun:sqlite";
+import { attempt } from "../attempt";
 import { cutCodePointSafe } from "../channel/text";
 import { monitorOrigin } from "../core/origin-prefixes";
 import { previewLine } from "../core/preview-line";
 import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import { maskCheckErrorMessage } from "../monitors/monitor-text";
 import type { MonitorDeliver, MonitorOverlap } from "../monitors/spec";
+import { defined } from "../omp/type-guards";
 import { ERROR_CHARS, message } from "../ops/section";
 import { FollowupTimerLedger } from "../store/followup-timers";
 import { formatLocal } from "../time";
 import type { PeerInstall } from "./peers";
-import { rows } from "./read-db";
+import { peerDb, rows } from "./read-db";
 import type { DashboardConfig } from "./snapshot";
 import { maskText } from "./trace-transcript";
 
@@ -78,13 +78,13 @@ export interface MonitorInfo {
 	/** Its conversation's origin key (`monitor/<id>`), as the turn board lists it; null for a peer install's monitor. */
 	originKey: string | null;
 	/** The peer install it belongs to (`id` is then `<install>:<id>`, `name` starts with `<install> · `); absent for this install's own. */
-	install?: string;
+	install?: string | undefined;
 	/** Whether the newest event is still on its way (not in {@link ENDED_STAGES}). */
 	running: boolean;
 	/** How many of the newest events in a row failed (`failed`, `failed_no_retry`), counted over {@link recent}. */
 	failStreak: number;
 	/** Masked last check/watch error when present; absent when the last check succeeded. */
-	checkError?: { message: string; streak: number; at: string } | null;
+	checkError?: { message: string; streak: number; at: string } | undefined;
 	stats: MonitorStats;
 }
 
@@ -133,34 +133,26 @@ export function median(values: number[]): number | null {
 	return sorted.length % 2 === 1 ? upper : Math.round(((sorted[(sorted.length >> 1) - 1] ?? upper) + upper) / 2);
 }
 
+const isFailed = (stage: string): boolean => stage === "failed" || stage === "failed_no_retry";
+
 /** One monitor's ended events slotted since `now − MONITOR_STATS_DAYS`, by outcome. */
 function monitorStats(db: Database, monitorId: string, now: number): MonitorStats {
-	const stats: MonitorStats = {
-		days: MONITOR_STATS_DAYS,
-		delivered: 0,
-		quiet: 0,
-		failed: 0,
-		skipped: 0,
-		medianMs: null,
-	};
 	const events = rows<{ stage: string; manual: number; slot_at: number; updated_at: number }>(
 		db,
 		"SELECT stage, manual, slot_at, updated_at FROM monitor_events WHERE monitor_id = ? AND slot_at >= ?",
 		monitorId,
 		now - MONITOR_STATS_DAYS * 86_400_000,
 	);
-	const took: number[] = [];
-	for (const event of events) {
-		if (event.stage === "failed" || event.stage === "failed_no_retry") stats.failed++;
-		else if (event.stage === "skipped") stats.skipped++;
-		else if (event.stage === "delivered" || event.stage === "no_report") {
-			if (event.stage === "delivered") stats.delivered++;
-			else stats.quiet++;
-			if (event.manual === 0) took.push(Math.max(0, event.updated_at - event.slot_at));
-		}
-	}
-	stats.medianMs = median(took);
-	return stats;
+	const count = (stage: string): number => events.filter((event) => event.stage === stage).length;
+	const ran = events.filter(({ stage, manual }) => manual === 0 && (stage === "delivered" || stage === "no_report"));
+	return {
+		days: MONITOR_STATS_DAYS,
+		delivered: count("delivered"),
+		quiet: count("no_report"),
+		failed: count("failed") + count("failed_no_retry"),
+		skipped: count("skipped"),
+		medianMs: median(ran.map((event) => Math.max(0, event.updated_at - event.slot_at))),
+	};
 }
 
 /** A cron expression in words, in the monitor's own time zone (named when not the bot's zone); else `cron <expr>`. */
@@ -227,64 +219,67 @@ function monitorFiles(row: MonitorRow): MonitorFile[] {
 function channelName(channel: string | null, config: DashboardConfig | undefined): string {
 	if (channel === null) return "오너 DM";
 	const named = config?.dashboard?.channelNames?.[channel];
-	if (named !== undefined && named !== "") return named;
-	if (channel === config?.channels?.discord?.logChannelId) return "로그 채널";
-	if (channel === config?.channels?.discord?.escalationChannelId) return "에스컬레이션 채널";
-	if (channel === config?.channels?.discord?.alertChannelId) return "경보 채널";
-	return `채널 ${channel}`;
+	if (named) return named;
+	const discord = config?.channels?.discord;
+	if (channel === discord?.logChannelId) return "로그 채널";
+	if (channel === discord?.escalationChannelId) return "에스컬레이션 채널";
+	return channel === discord?.alertChannelId ? "경보 채널" : `채널 ${channel}`;
 }
 
-/** An install's enabled monitors with the next fire time; `install` marks a peer's (id, name and origin set apart). */
-function monitorInfos(
-	handle: Database,
-	opts: {
-		/** The monitor's own install zone, for the schedule words. */
-		timezone: string;
-		config: DashboardConfig | undefined;
-		iso: (ms: number) => string;
-		now: number;
-		install?: string;
-	},
-): Array<{ next: number | null; info: MonitorInfo }> {
-	const { timezone, config, iso, install, now } = opts;
+/** What one install's rows are read with: the bot's own, or a peer's (`install` set: id, name and origin set apart). */
+interface InstallView {
+	/** The install's own zone, for the schedule words. */
+	timezone: string;
+	config: DashboardConfig | undefined;
+	iso: (ms: number) => string;
+	now: number;
+	install?: string;
+}
+
+type EventRow = { stage: string; slot_at: number; updated_at: number; attempts: number; manual: number };
+
+/** An install's enabled monitors with the next fire time. */
+function monitorInfos(handle: Database, view: InstallView): Array<{ next: number | null; info: MonitorInfo }> {
+	const { timezone, config, iso, install, now } = view;
+	const isoOf = (ms: number | null): string | null => (ms === null ? null : iso(ms));
+	const count = (sql: string, id: string): number => rows<{ n: number }>(handle, sql, id)[0]?.n ?? 0;
 	return rows<MonitorSql>(handle, "SELECT * FROM monitors WHERE enabled = 1").map((sql) => {
 		const monitor = toMonitor(sql);
+		const { id, trigger, model, thinking, deliver, overlap, copyChannel } = monitor;
 		const next = nextFireOf(monitor);
+		const name = maskText(monitor.name);
 		// Newest first; `recent` turns them around.
-		const events = rows<{ stage: string; slot_at: number; updated_at: number; attempts: number; manual: number }>(
+		const events = rows<EventRow>(
 			handle,
 			"SELECT stage, slot_at, updated_at, attempts, manual FROM monitor_events WHERE monitor_id = ? ORDER BY event_id DESC LIMIT ?",
-			monitor.id,
+			id,
 			MONITOR_RECENT,
 		);
 		const last = events[0];
-		const firstNotFailed = events.findIndex((event) => event.stage !== "failed" && event.stage !== "failed_no_retry");
-		const incidents = rows<{ n: number }>(
-			handle,
-			"SELECT COUNT(*) AS n FROM monitor_incidents WHERE monitor_id = ? AND status = 'alerted'",
-			monitor.id,
-		)[0];
-		const { trigger } = monitor;
-		const info: MonitorInfo = {
-			id: install === undefined ? monitor.id : `${install}:${monitor.id}`,
-			name: install === undefined ? maskText(monitor.name) : `${install} · ${maskText(monitor.name)}`,
+		const firstNotFailed = events.findIndex((event) => !isFailed(event.stage));
+		const info = defined<MonitorInfo>({
+			id: install === undefined ? id : `${install}:${id}`,
+			name: install === undefined ? name : `${install} · ${name}`,
 			kind: trigger.kind,
 			schedule: monitorSchedule(trigger, timezone),
 			cron: trigger.kind === "cron" ? `${trigger.schedule} (${trigger.timezone})` : null,
 			summary: monitorSummary(monitor.instruction),
 			destination: channelName(monitor.channel, config),
-			copyTo: monitor.copyChannel === null ? null : channelName(monitor.copyChannel, config),
-			model: monitor.model,
-			thinking: monitor.thinking,
-			deliver: monitor.deliver,
-			overlap: monitor.overlap,
+			copyTo: copyChannel === null ? null : channelName(copyChannel, config),
+			model,
+			thinking,
+			deliver,
+			overlap,
 			files: monitorFiles(monitor),
-			nextFireAt: next === null ? null : iso(next),
+			nextFireAt: isoOf(next),
 			lastStage: last?.stage ?? null,
 			lastAt: last === undefined ? null : iso(last.updated_at),
-			openIncidents: incidents?.n ?? 0,
+			openIncidents: count(
+				"SELECT COUNT(*) AS n FROM monitor_incidents WHERE monitor_id = ? AND status = 'alerted'",
+				id,
+			),
 			recent: events
-				.map((event) => ({ stage: event.stage, manual: event.manual === 1, at: iso(event.updated_at) }))
+				.map(({ stage, manual, updated_at }) => ({ stage, manual: manual === 1, at: iso(updated_at) }))
 				.reverse(),
 			lastRun:
 				last === undefined
@@ -298,90 +293,70 @@ function monitorInfos(
 							manual: last.manual === 1,
 						},
 			scheduledRun:
-				rows<{ n: number }>(
-					handle,
-					"SELECT EXISTS(SELECT 1 FROM monitor_events WHERE monitor_id = ? AND manual = 0) AS n",
-					monitor.id,
-				)[0]?.n === 1,
-			originKey: install === undefined ? monitorOrigin(monitor.id) : null,
-			...(install === undefined ? {} : { install }),
+				count("SELECT EXISTS(SELECT 1 FROM monitor_events WHERE monitor_id = ? AND manual = 0) AS n", id) === 1,
+			originKey: install === undefined ? monitorOrigin(id) : null,
+			install,
 			running: last !== undefined && ENDED_STAGES[last.stage] !== true,
 			failStreak: firstNotFailed < 0 ? events.length : firstNotFailed,
-			...(monitor.lastCheckError === null
-				? {}
-				: {
-						checkError: {
+			checkError:
+				monitor.lastCheckError === null
+					? undefined
+					: {
 							// Masked before its own length cut.
 							message: maskCheckErrorMessage(maskText(monitor.lastCheckError)),
 							streak: monitor.checkErrorStreak,
-							at: monitor.lastCheckErrorAt === null ? "" : iso(monitor.lastCheckErrorAt),
+							at: isoOf(monitor.lastCheckErrorAt) ?? "",
 						},
-					}),
-			stats: monitorStats(handle, monitor.id, now),
-		};
+			stats: monitorStats(handle, id, now),
+		});
 		return { next, info };
 	});
 }
 
-/** An install's open timers, next first (the ledger's order); `install` marks a peer's. */
-function timerInfos(handle: Database, timezone: string, iso: (ms: number) => string, install?: string): TimerInfo[] {
-	return new FollowupTimerLedger(handle).open().map((timer) => ({
-		id: install === undefined ? `#${timer.id}` : `${install} #${timer.id}`,
-		label: maskText(timer.label),
+/** An install's open timers, next first (the ledger's order). */
+function timerInfos(handle: Database, { timezone, iso, install }: InstallView): TimerInfo[] {
+	return new FollowupTimerLedger(handle).open().map(({ id, label, cron, dueAt, zone, note, fired }) => ({
+		id: install === undefined ? `#${id}` : `${install} #${id}`,
+		label: maskText(label),
 		schedule:
-			timer.cron === null
-				? `한 번 · ${timer.dueAt === null ? "-" : formatLocal(timer.dueAt, timezone).slice(5, 16)}`
-				: cronWords(timer.cron, timer.zone ?? timezone, timezone),
-		nextAt: timer.dueAt === null ? null : iso(timer.dueAt),
-		summary: previewLine(maskText(timer.note).trim().split("\n")[0] ?? ""),
-		fired: timer.fired,
+			cron === null
+				? `한 번 · ${dueAt === null ? "-" : formatLocal(dueAt, timezone).slice(5, 16)}`
+				: cronWords(cron, zone ?? timezone, timezone),
+		nextAt: dueAt === null ? null : iso(dueAt),
+		summary: previewLine(maskText(note).trim().split("\n")[0] ?? ""),
+		fired,
 	}));
 }
 
 export function readMonitorsSection(
 	handle: Database,
-	opts: {
-		timezone: string;
-		config: DashboardConfig | undefined;
-		iso: (ms: number) => string;
-		now: number;
-		peers?: readonly PeerInstall[];
-	},
+	{ peers = [], ...own }: InstallView & { peers?: readonly PeerInstall[] | undefined },
 ): { items: MonitorInfo[]; timers?: TimerInfo[]; peerErrors?: Array<{ install: string; error: string }> } {
-	const { timezone, config, iso, now, peers } = opts;
-	const listed = monitorInfos(handle, { timezone, config, iso, now });
-	const timers = timerInfos(handle, timezone, iso);
+	const listed = monitorInfos(handle, own);
+	const timers = timerInfos(handle, own);
 	const peerErrors: Array<{ install: string; error: string }> = [];
-	for (const peer of peers ?? []) {
-		// A remote peer's jabbu.db is not on this host's filesystem; its monitors arrive through the ssh peer view.
-		if (peer.ssh !== undefined) continue;
-		const problems = peer.configError === undefined ? [] : [peer.configError];
-		const peerDbPath = join(peer.home, "jabbu.db");
-		if (existsSync(peerDbPath)) {
-			let peerDb: Database | undefined;
-			try {
-				peerDb = new Database(peerDbPath, { readonly: true, strict: true });
-				listed.push(
-					...monitorInfos(peerDb, { timezone: peer.timezone, config: undefined, iso, now, install: peer.name }),
-				);
-				timers.push(...timerInfos(peerDb, peer.timezone, iso, peer.name));
-			} catch (error) {
-				problems.push(`db를 읽지 못함: ${message(error)}`);
-			} finally {
-				peerDb?.close();
-			}
-		} else problems.push("jabbu.db가 없음");
+	// A remote peer's jabbu.db is not on this host's filesystem; its monitors arrive through the ssh peer view.
+	for (const peer of peers.filter(({ ssh }) => ssh === undefined)) {
+		const { name: install, timezone, configError } = peer;
+		const readPeer = (): string[] => {
+			const db = peerDb(peer);
+			if (db === undefined) return ["jabbu.db가 없음"];
+			const view: InstallView = { ...own, timezone, config: undefined, install };
+			listed.push(...monitorInfos(db, view));
+			timers.push(...timerInfos(db, view));
+			return [];
+		};
+		const problems = [
+			...(configError === undefined ? [] : [configError]),
+			...attempt(readPeer, (error) => [`db를 읽지 못함: ${message(error)}`]),
+		];
 		if (problems.length > 0)
-			peerErrors.push({ install: peer.name, error: cutCodePointSafe(maskText(problems.join("; ")), ERROR_CHARS) });
+			peerErrors.push({ install, error: cutCodePointSafe(maskText(problems.join("; ")), ERROR_CHARS) });
 	}
 	// Next to fire first, monitors with no next fire last, then by name.
-	listed.sort(
-		(a, b) =>
-			(a.next ?? Number.POSITIVE_INFINITY) - (b.next ?? Number.POSITIVE_INFINITY) ||
-			a.info.name.localeCompare(b.info.name, "ko"),
-	);
-	const nextOf = (timer: TimerInfo): number =>
-		timer.nextAt === null ? Number.POSITIVE_INFINITY : Date.parse(timer.nextAt);
+	const last = Number.POSITIVE_INFINITY;
+	listed.sort((a, b) => (a.next ?? last) - (b.next ?? last) || a.info.name.localeCompare(b.info.name, "ko"));
+	const nextOf = ({ nextAt }: TimerInfo): number => (nextAt === null ? last : Date.parse(nextAt));
 	timers.sort((a, b) => nextOf(a) - nextOf(b));
 	return {
 		items: listed.map(({ info }) => info),

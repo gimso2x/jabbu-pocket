@@ -1,10 +1,12 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { attempt, errorCode } from "../attempt";
 import { pidAlive } from "../lock";
 import { readTailJsonlRecordsSince, readTailJsonlRecordsUntil } from "../omp/jsonl";
 import { ompSessionDirFor } from "../omp/session-dir";
 import { newestSessionFile } from "../omp/session-heal";
+import { defined } from "../omp/type-guards";
 import type { LaneStatus } from "../store/lane-rows";
 import { hostTimezone } from "../time";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot-jobs";
@@ -52,8 +54,6 @@ export interface TraceSpan {
 	/** On a sub-agent or worker: its first user message (the brief): size and masked first words. */
 	briefBytes?: number;
 	briefPreview?: string;
-	/** Only the preview of the brief is known (a remote or agy worker has no session file; `herdr_prompts` keeps 120 chars). */
-	briefPartial?: true;
 	/** Set on a lane's span (the workers the turn delegated to); absent on tools and in-turn sub-agents. */
 	worker?: TraceWorker;
 }
@@ -116,28 +116,40 @@ function turnRoot(main: Transcript, live: boolean, failed: boolean, workers: Tra
 	// The session goes on past the turn (memory notes, the next request): a finished turn ends with its last span
 	// (or its latest worker's end, when that runs longer).
 	const lastEnd = Math.max(0, ...[...main.spans, ...workers].map((span) => span.end ?? span.start));
-	return {
+	return defined<TraceSpan>({
 		id: "turn",
 		name: "턴",
 		kind: "agent",
 		status: live ? "running" : failed ? "failed" : "done",
 		start: 0,
-		...(live ? {} : { end: lastEnd }),
-		...(main.inputs === undefined ? {} : { inputs: main.inputs }),
-		...(main.model === undefined ? {} : { model: main.model }),
+		end: live ? undefined : lastEnd,
+		inputs: main.inputs,
+		model: main.model,
 		children: workers.length === 0 ? main.spans : [...main.spans, ...workers].sort((a, b) => a.start - b.start),
-	};
+	});
 }
 
-/** A session file or dir that vanished mid-read: `gone` instead of throwing (the caller answers `no_session`); anything else still throws. */
-function readOrGone<T>(read: () => T): { value: T } | { gone: true } {
-	try {
-		return { value: read() };
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException)?.code;
+const NO_SESSION = { ok: false, error: "no_session" } as const;
+
+/** `no_session` for a session file or dir that vanished mid-read, instead of throwing; anything else still throws. */
+function sessionTrace(read: () => TurnTrace): TurnTrace {
+	return attempt(read, (error) => {
+		const code = errorCode(error);
 		if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-		return { gone: true };
-	}
+		return NO_SESSION;
+	});
+}
+
+/** The spans of `file` inside `window`, from the `tail` read of it. */
+function transcriptOf(
+	file: string,
+	window: { from: number; to: number; live: boolean },
+	tail: SessionTail,
+): Transcript {
+	const main = readTranscript(file, { ...window, origin: window.from }, undefined, tail.records);
+	// A partial tail cannot tell kept from summarised entries (ids may predate it): no count, not an inflated one.
+	if (!tail.wholeFile) for (const span of main.spans) delete span.compactedTools;
+	return main;
 }
 
 /**
@@ -145,27 +157,22 @@ function readOrGone<T>(read: () => T): { value: T } | { gone: true } {
  * `user` message has no turn (`no_session`).
  */
 export function readSessionTrace(file: string, now: number, live: boolean): TurnTrace {
-	// Only the last turn is traced: widen the session's tail window until its last `user` message is covered.
-	const tail = readOrGone(() => readTailJsonlRecordsUntil(file, (entries) => lastUserAt(entries) !== undefined));
-	if ("gone" in tail) return { ok: false, error: "no_session" };
-	const { records, wholeFile, droppedLines } = tail.value;
-	const startedAt = lastUserAt(records);
-	if (startedAt === undefined) return { ok: false, error: "no_session" };
-	const window = { from: startedAt, to: Number.POSITIVE_INFINITY, live, origin: startedAt };
-	const mainRead = readOrGone(() => readTranscript(file, window, undefined, records));
-	if ("gone" in mainRead) return { ok: false, error: "no_session" };
-	const main = mainRead.value;
-	// A partial tail cannot tell kept from summarised entries (ids may predate it): no count, not an inflated one.
-	if (!wholeFile) for (const span of main.spans) delete span.compactedTools;
-	return {
-		ok: true,
-		startedAt,
-		now,
-		live,
-		truncated: main.truncated,
-		...(droppedLines > 0 ? { droppedLines } : {}),
-		root: turnRoot(main, live, main.ending === "failed"),
-	};
+	return sessionTrace(() => {
+		// Only the last turn is traced: widen the session's tail window until its last `user` message is covered.
+		const tail = readTailJsonlRecordsUntil(file, (entries) => lastUserAt(entries) !== undefined);
+		const startedAt = lastUserAt(tail.records);
+		if (startedAt === undefined) return NO_SESSION;
+		const main = transcriptOf(file, { from: startedAt, to: Number.POSITIVE_INFINITY, live }, tail);
+		return defined({
+			ok: true,
+			startedAt,
+			now,
+			live,
+			truncated: main.truncated,
+			droppedLines: tail.droppedLines || undefined,
+			root: turnRoot(main, live, main.ending === "failed"),
+		});
+	});
 }
 
 /** Trace of the newest omp session file in `cwd`'s session folder (its last turn). */
@@ -174,13 +181,11 @@ export function readCwdTrace(
 	live: boolean,
 	where: { userHome: string; sessionsRoot: string; now: number },
 ): TurnTrace {
-	if (cwd === null || cwd === undefined || cwd === "") return { ok: false, error: "no_session" };
-	const dir = ompSessionDirFor(cwd, where.userHome, where.sessionsRoot);
-	const fileRead = readOrGone(() => (existsSync(dir) ? newestSessionFile(dir) : undefined));
-	if ("gone" in fileRead) return { ok: false, error: "no_session" };
-	const file = fileRead.value;
-	if (file === undefined) return { ok: false, error: "no_session" };
-	return readSessionTrace(file, where.now, live);
+	if (!cwd) return NO_SESSION;
+	return sessionTrace(() => {
+		const file = sessionOf(ompSessionDirFor(cwd, where.userHome, where.sessionsRoot));
+		return file === undefined ? NO_SESSION : readSessionTrace(file, where.now, live);
+	});
 }
 
 /**
@@ -192,13 +197,10 @@ export function readJobTrace(
 	job: Pick<JobInfo, "state" | "health"> & { cwd?: string | null },
 	where: { userHome: string; sessionsRoot: string; now: number; homeDir?: string },
 ): TurnTrace {
-	const cwd = job.cwd;
-	if (cwd === null || cwd === undefined || cwd === "" || hasSecretsSegment(cwd))
-		return { ok: false, error: "no_session" };
-	if (where.homeDir !== undefined) {
-		const roots = jobAllowedRoots(where.homeDir, where.userHome);
-		if (!isAllowedJobCwd(cwd, roots)) return { ok: false, error: "no_session" };
-	}
+	const { cwd } = job;
+	if (!cwd || hasSecretsSegment(cwd)) return NO_SESSION;
+	if (where.homeDir !== undefined && !isAllowedJobCwd(cwd, jobAllowedRoots(where.homeDir, where.userHome)))
+		return NO_SESSION;
 	const live = job.state === "running" && job.health !== "dead";
 	return readCwdTrace(cwd, live, where);
 }
@@ -251,22 +253,12 @@ interface Worker {
 	/** The worker's own start (before the clamp to the turn's dispatch) and its window end. */
 	start: number;
 	windowEnd: number;
-	model: string | null;
+	model: string | undefined;
 	/** The newest omp session file; absent for agy, remote and session-less workers (a bar only). */
 	file: string | undefined;
-	/** The bar's end when there is no session to read: absent while it runs. */
-	barEnd: number | undefined;
 	info: TraceWorker;
-	/** What the worker was told: the session's first user message, or a start preview alone (`partial`). */
-	brief: WorkerBrief | undefined;
-}
-
-export interface WorkerBrief {
-	/** Absent when only the preview is known. */
-	text?: string;
-	bytes?: number;
-	preview: string;
-	partial?: true;
+	/** What the worker was told: the session's first user message. */
+	brief: ReturnType<typeof readBrief>;
 }
 
 const sessionOf = (dir: string): string | undefined => (existsSync(dir) ? newestSessionFile(dir) : undefined);
@@ -289,23 +281,17 @@ function findWorkers(
 			lane.status === "working"
 				? undefined
 				: (history.findLast((entry) => entry.event === "closed")?.at ?? history.at(-1)?.at);
-		const status = LANE_SPAN_STATUS[lane.status];
-		const laneFile = sessionOf(lane.session_dir);
+		const file = sessionOf(lane.session_dir);
 		// A lane created before the turn joins only when it worked inside the window.
-		if (lane.created_at < from && !laneActiveInWindow(lane, from, to, laneFile)) continue;
-		const laneBrief = laneFile === undefined ? undefined : readBrief(laneFile);
+		if (lane.created_at < from && !laneActiveInWindow(lane, from, to, file)) continue;
 		workers.push({
 			id: meta.laneId ?? lane.name,
-			status,
+			status: LANE_SPAN_STATUS[lane.status],
 			start: lane.created_at,
 			windowEnd: closed ?? now,
-			model: meta.workerModel ?? null,
-			file: laneFile,
-			barEnd: status === "running" ? undefined : (closed ?? now),
-			brief:
-				laneBrief === undefined
-					? undefined
-					: { text: laneBrief.text, bytes: laneBrief.bytes, preview: laneBrief.preview },
+			model: meta.workerModel ?? undefined,
+			file,
+			brief: file === undefined ? undefined : readBrief(file),
 			info: laneTraceInfo(meta),
 		});
 	}
@@ -315,80 +301,57 @@ function findWorkers(
 /** A worker's spans start and end on the turn's clock, never before its dispatch (the model call that began earlier). */
 function clampSpan(span: TraceSpan): TraceSpan {
 	const start = Math.max(0, span.start);
-	return {
+	return defined({
 		...span,
 		start,
-		...(span.end === undefined ? {} : { end: Math.max(start, span.end) }),
-		...(span.children === undefined ? {} : { children: span.children.map(clampSpan) }),
-	};
+		end: span.end === undefined ? undefined : Math.max(start, span.end),
+		children: span.children?.map(clampSpan),
+	});
 }
 
 /** A worker as a child span of the turn (omp session spans inside its window; agy/remote/session-less = bar only). */
 function workerSpan(worker: Worker, turnStart: number): { span: TraceSpan; truncated: boolean } {
-	const start = Math.max(worker.start, turnStart);
-	const running = worker.status === "running";
-	const model = (worker.model ?? undefined) as string | undefined;
-	const brief = worker.brief;
-	const briefFields: Partial<TraceSpan> =
-		brief === undefined
-			? {}
-			: {
-					...(brief.bytes === undefined ? {} : { briefBytes: brief.bytes }),
-					briefPreview: brief.preview,
-					...(brief.partial === true ? { briefPartial: true as const } : {}),
-				};
-	if (worker.file === undefined) {
-		const end = worker.barEnd === undefined ? undefined : Math.max(start, worker.barEnd) - turnStart;
-		return {
-			truncated: false,
-			span: {
-				id: worker.id,
-				name: worker.id,
-				kind: "subagent",
-				status: worker.status,
-				start: start - turnStart,
-				...(end === undefined ? {} : { end }),
-				detail: `${model ?? "모델 미상"} · 단계 기록 없음`,
-				...(model === undefined ? {} : { model }),
-				worker: worker.info,
-				...briefFields,
-			},
-		};
-	}
-	const transcript = readTranscript(
-		worker.file,
-		{ from: start, to: worker.windowEnd, live: running, origin: turnStart },
-		{ depth: 0, prefix: `${worker.id}/` },
-	);
-	const children = transcript.spans.map(clampSpan);
-	const shown = model ?? transcript.model;
-	const last = Math.max(0, ...children.map((child) => child.end ?? child.start));
-	const lastIn = transcript.lastIn === undefined ? (worker.barEnd ?? start) - turnStart : transcript.lastIn - turnStart;
-	const end = running ? undefined : Math.max(start - turnStart, lastIn, last);
-	return {
-		truncated: transcript.truncated,
-		span: {
-			id: worker.id,
-			name: worker.id,
-			kind: "subagent",
-			status: worker.status,
-			start: start - turnStart,
-			...(end === undefined ? {} : { end }),
-			...(shown === undefined ? {} : { detail: shown, model: shown }),
-			children,
-			worker: worker.info,
-			...briefFields,
-		},
+	const { id, status, model, brief, file, windowEnd } = worker;
+	const from = Math.max(worker.start, turnStart);
+	const start = from - turnStart;
+	const live = status === "running";
+	const session =
+		file === undefined
+			? undefined
+			: readTranscript(file, { from, to: windowEnd, live, origin: turnStart }, { depth: 0, prefix: `${id}/` });
+	const children = session?.spans.map(clampSpan);
+	const lastEnd = Math.max(start, ...(children ?? []).map((child) => child.end ?? child.start));
+	const shown = model ?? session?.model;
+	const span: TraceSpan = {
+		id,
+		name: id,
+		kind: "subagent",
+		status,
+		start,
+		end: live ? undefined : Math.max(lastEnd, (session?.lastIn ?? windowEnd) - turnStart),
+		detail: session === undefined ? `${shown ?? "모델 미상"} · 단계 기록 없음` : shown,
+		model: shown,
+		children,
+		worker: worker.info,
+		briefBytes: brief?.bytes,
+		briefPreview: brief?.preview,
 	};
+	return { truncated: session?.truncated === true, span: defined(span) };
+}
+
+type SessionTail = Pick<ReturnType<typeof readTailJsonlRecordsSince>, "records" | "wholeFile">;
+
+interface LocatedTurn {
+	ok: true;
+	originKey: string;
+	state: string;
+	startedAt: number;
+	to: number;
+	file: string;
 }
 
 /** Where inbound row `inboundId`'s turn lives: its session file and window, found on an open read-only handle. */
-function locateTurn(
-	db: Database,
-	inboundId: number,
-):
-	| { ok: true; originKey: string; state: string; startedAt: number; to: number; file: string }
-	| { ok: false; error: TraceError } {
+function locateTurn(db: Database, inboundId: number): LocatedTurn | { ok: false; error: TraceError } {
 	if (!db.query("SELECT 1 FROM sqlite_master WHERE name='inbound'").get()) return { ok: false, error: "unknown_turn" };
 	const turn = db
 		.query<{ origin_key: string; state: string; dispatched_at: number | null }, [number]>(
@@ -408,7 +371,7 @@ function locateTurn(
 	let file = origin === null ? undefined : (origin.session_file ?? sessionOf(origin.session_dir));
 	// A recorded file that is gone (rotation, heal, gc) must not hide the live file in the same dir.
 	if (origin !== null && file !== undefined && !existsSync(file)) file = sessionOf(origin.session_dir);
-	if (file === undefined || !existsSync(file)) return { ok: false, error: "no_session" };
+	if (file === undefined || !existsSync(file)) return NO_SESSION;
 	return { ok: true, originKey: turn.origin_key, state: turn.state, startedAt, to, file };
 }
 
@@ -424,41 +387,34 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number): 
 	try {
 		const turn = locateTurn(db, inboundId);
 		if (!turn.ok) return turn;
-		const { startedAt, to } = turn;
-		// `uncertain` is live too: its delivery result is unknown (parked, never replayed), so the turn may still be
-		// running — like the turn board. A parked steer sharing the turn's op_ref must not freeze this trace as done.
-		const turnLive = turn.state === "dispatched" || turn.state === "uncertain";
-		// The live poll re-reads this every few seconds: trace from the tail reaching back to the dispatch.
-		const tail = readOrGone(() => readTailJsonlRecordsSince(turn.file, startedAt));
-		if ("gone" in tail) return { ok: false, error: "no_session" };
-		const { records, wholeFile, droppedLines } = tail.value;
-		const window = { from: startedAt, to, live: turnLive, origin: startedAt };
-		const mainRead = readOrGone(() => readTranscript(turn.file, window, undefined, records));
-		if ("gone" in mainRead) return { ok: false, error: "no_session" };
-		const main = mainRead.value;
-		// A partial tail cannot tell a kept entry from a summarised one: report no count (see readSessionTrace).
-		if (!wholeFile) for (const span of main.spans) delete span.compactedTools;
-		const foundRead = readOrGone(() => findWorkers(db, turn.originKey, { from: startedAt, to }, now));
-		if ("gone" in foundRead) return { ok: false, error: "no_session" };
-		const found = foundRead.value;
-		const builtRead = readOrGone(() => found.workers.map((worker) => workerSpan(worker, startedAt)));
-		if ("gone" in builtRead) return { ok: false, error: "no_session" };
-		const built = builtRead.value;
-		const workers = built.map((entry) => entry.span);
-		const live = turnLive || workers.some((span) => span.status === "running");
-		return {
-			ok: true,
-			inboundId,
-			startedAt,
-			now,
-			live,
-			truncated: main.truncated || built.some((entry) => entry.truncated),
-			...(droppedLines > 0 ? { droppedLines } : {}),
-			...(found.skippedLanes > 0 ? { skippedLanes: found.skippedLanes } : {}),
-			root: turnRoot(main, live, turn.state === "failed_notified", workers),
-			approvals: readApprovals(db, turn.originKey, { from: startedAt, to }, now),
-		};
+		return sessionTrace(() => turnTrace(db, inboundId, turn, now));
 	} finally {
 		db.close();
 	}
+}
+
+function turnTrace(db: Database, inboundId: number, turn: LocatedTurn, now: number): TurnTrace {
+	const { originKey, state, startedAt, to } = turn;
+	// `uncertain` is live too: its delivery result is unknown (parked, never replayed), so the turn may still be
+	// running — like the turn board. A parked steer sharing the turn's op_ref must not freeze this trace as done.
+	const turnLive = state === "dispatched" || state === "uncertain";
+	// The live poll re-reads this every few seconds: trace from the tail reaching back to the dispatch.
+	const tail = readTailJsonlRecordsSince(turn.file, startedAt);
+	const main = transcriptOf(turn.file, { from: startedAt, to, live: turnLive }, tail);
+	const found = findWorkers(db, originKey, { from: startedAt, to }, now);
+	const built = found.workers.map((worker) => workerSpan(worker, startedAt));
+	const workers = built.map(({ span }) => span);
+	const live = turnLive || workers.some((span) => span.status === "running");
+	return defined({
+		ok: true,
+		inboundId,
+		startedAt,
+		now,
+		live,
+		truncated: main.truncated || built.some(({ truncated }) => truncated),
+		droppedLines: tail.droppedLines || undefined,
+		skippedLanes: found.skippedLanes || undefined,
+		root: turnRoot(main, live, state === "failed_notified", workers),
+		approvals: readApprovals(db, originKey, { from: startedAt, to }, now),
+	});
 }
