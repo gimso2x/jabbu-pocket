@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { redactThenClip } from "../redact";
+import type { LandHooks } from "./land";
 
 /**
  * Which ignored files a lane's cleanup must not delete unseen when its worktree is removed after a merge: everything
@@ -82,4 +83,27 @@ export async function keptIgnoredPaths(
 		return inner.code === 0 ? inner.stdout : undefined;
 	});
 	return { ok: true, paths: kept };
+}
+
+/**
+ * Why a cleanup must leave `worktree` for the ignored files in it; `undefined` = nothing of them is lost with it (none
+ * are kept, or a lone root `PROGRESS.md` that `archiveProgress` kept). A refusal preserves the lane's evidence first.
+ */
+export async function keptIgnoredRefusal(
+	git: Parameters<typeof keptIgnoredPaths>[0],
+	worktree: string,
+	hooks: Pick<LandHooks, "preserveEvidence" | "archiveProgress">,
+): Promise<string | undefined> {
+	const ignored = await keptIgnoredPaths(git, worktree);
+	if (!ignored.ok) {
+		await hooks.preserveEvidence?.();
+		return ignored.reason;
+	}
+	const kept = ignored.paths;
+	if (kept.length === 0) return undefined;
+	const archive = kept.length === 1 && kept[0] === "PROGRESS.md" ? hooks.archiveProgress : undefined;
+	const archived = await archive?.();
+	if (archived?.ok) return undefined;
+	await hooks.preserveEvidence?.();
+	return `${keptReason(kept, worktree)}${archived === undefined ? "" : ` (보관 실패: ${archived.reason})`}`;
 }

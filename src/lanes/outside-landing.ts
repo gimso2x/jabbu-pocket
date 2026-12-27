@@ -1,7 +1,9 @@
 import { cutCodePointSafe } from "../channel/text";
 import type { LaneLand } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
+import { keptIgnoredRefusal } from "./host-sync";
 import { CLAIM_SHA, type LandProbeCache, probeLandedOutside, pushedOutside } from "./land-outside";
+import { archiveLaneProgress, preserveLaneArtifacts } from "./lane-artifacts";
 import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import type { LaneManagerDeps } from "./manager-types";
 import { laneStartOf } from "./status";
@@ -29,7 +31,7 @@ export function isUnlanded(lane: LaneRow): boolean {
 }
 
 /**
- * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only when its last claim's work (made on the lane branch) is in the base branch, merged or squash-merged (`landedOutside`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
+ * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed (both left when the worktree holds ignored files worth keeping). Only when its last claim's work (made on the lane branch) is in the base branch, merged or squash-merged (`landedOutside`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
  */
 export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string, now: number): Promise<void> {
 	const { store, log } = ctx.deps;
@@ -112,17 +114,31 @@ export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string,
 	}
 	// A turn may have started while the landing was prepared: leave the worktree, like discard does. The tick
 	// only revisits unlanded lanes, so a skipped removal is recorded on `land.cleanup` instead of retried.
-	const busy = ctx.deps.laneBusy?.(lane.originKey) === true;
-	const left = busy ? await laneTreeLeft(defaultGit, tree) : await ctx.removeWorktree(name, tree);
+	const running = ctx.deps.laneBusy?.(lane.originKey) === true;
+	// Ignored files (`.env`) go with a forced worktree removal: the same check as the landing's own cleanup. A git
+	// that rejects counts as a listing that failed, as no later tick comes back to record it.
+	const listGit = ctx.deps.landGit ?? defaultGit;
+	const refused = running
+		? undefined
+		: await keptIgnoredRefusal(
+				(args) => listGit(args).catch((error: unknown) => ({ code: -1, stdout: "", stderr: String(error) })),
+				worktree,
+				{
+					preserveEvidence: () => preserveLaneArtifacts(ctx.deps, name, worktree),
+					archiveProgress: () => archiveLaneProgress(ctx.deps, name, worktree),
+				},
+			);
+	// Read again: the check above takes a while.
+	const busy = running || ctx.deps.laneBusy?.(lane.originKey) === true;
+	const left =
+		refused !== undefined ? [] : busy ? await laneTreeLeft(defaultGit, tree) : await ctx.removeWorktree(name, tree);
+	const note = refused ?? (left.length > 0 ? leftoverCleanup(left) : undefined);
 	const cleanup =
-		settleError !== undefined
-			? `정리 재시도 필요: ${settleError}${left.length > 0 ? ` — ${leftoverCleanup(left)}` : ""}`
-			: left.length > 0
-				? leftoverCleanup(left)
-				: undefined;
+		settleError === undefined ? note : `정리 재시도 필요: ${settleError}${note === undefined ? "" : ` — ${note}`}`;
 	const row = cleanup === undefined ? store.getLane(name) : ctx.patchLand(name, { cleanup });
 	if (settleError !== undefined) log.warn("lane_external_land_settle_failed", { lane: name, error: settleError });
-	if (left.length > 0)
+	if (refused !== undefined) log.warn("lane_external_land_cleanup_left", { lane: name, reason: refused });
+	else if (left.length > 0)
 		log.warn(busy ? "lane_external_land_deferred" : "lane_external_land_cleanup_left", {
 			lane: name,
 			left: left.join(", "),

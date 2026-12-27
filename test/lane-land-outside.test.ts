@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { laneLandBlockers } from "../src/lanes/land";
 import { LAND_PROBE_BACKSTOP_MS } from "../src/lanes/land-outside";
 import { resetRunMeta } from "../src/lanes/proof-card-guard";
 import { appendFollowups } from "../src/lanes/scope";
-import { defaultGit, type GitRunner } from "../src/lanes/verify";
+import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
 import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL } from "./helpers/bot-home";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
@@ -438,6 +438,102 @@ describe("lane-land", () => {
 			expect(lines).toHaveLength(1);
 			expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ laneId: lane.meta.laneId, sha, text: "문서 정리" });
 			expect(h.transport.posts().some((post) => post.content === "후속 1건을 장부에 남김")).toBe(true);
+		});
+
+		const sha256 = (text: string): string => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
+		/** A not-done lane whose repository ignores `ignored`, its branch then fast-forward merged outside. */
+		async function mergedWithIgnored(ignored: string[], extra: LaneHarnessExtra = {}) {
+			const repo = makeRepo(repos);
+			writeFileSync(join(repo, ".git", "info", "exclude"), `${ignored.join("\n")}\n`);
+			const lanes = join(home.dir, "lanes");
+			const made = await notDoneLane(repo, { lanesDir: lanes, ...extra });
+			git(repo, "merge", "-q", "--ff-only", made.lane.meta.branch ?? "");
+			return { ...made, lanes, worktree: made.lane.meta.worktree ?? "" };
+		}
+
+		/** The lane is landed, its worktree and branch are left, and `land.cleanup` is returned. */
+		function expectLandedKept(h: LaneHarness, lane: LaneRow): string {
+			const row = requireLane(h, lane.name);
+			expect(row.status).toBe("closed");
+			expect(row.meta.land?.state).toBe("landed");
+			expect(existsSync(lane.meta.worktree ?? "")).toBe(true);
+			expect(git(lane.meta.repo ?? "", "branch", "--list", lane.meta.branch ?? "")).not.toBe("");
+			return row.meta.land?.cleanup ?? "";
+		}
+
+		test("an ignored `.env` keeps the worktree and branch: evidence preserved, one reason naming the file", async () => {
+			const { h, lane, lanes, worktree } = await mergedWithIgnored([".env"]);
+			writeFileSync(join(worktree, ".env"), "LOCAL=1\n");
+			const content = readFileSync(join(worktree, "b.txt"), "utf8");
+			h.store.patchLane(lane.name, undefined, { evidence: [{ file: "b.txt", sha256: sha256(content) }] });
+			await tick(h);
+			await tick(h);
+			const cleanup = expectLandedKept(h, lane);
+			expect(cleanup).toStartWith("git이 무시하는 파일 1건(.env)");
+			expect(cleanup.split(".env")).toHaveLength(2);
+			expect(cleanup).not.toContain("정리 실패");
+			expect(readFileSync(join(worktree, ".env"), "utf8")).toBe("LOCAL=1\n");
+			expect(readFileSync(join(lanes, lane.name, "artifacts", sha256(content)), "utf8")).toBe(content);
+		});
+
+		test("a lone ignored `PROGRESS.md` is archived, then the worktree and branch go", async () => {
+			const { h, lane, sha, lanes, worktree } = await mergedWithIgnored(["/PROGRESS.md"]);
+			writeFileSync(join(worktree, "PROGRESS.md"), "진행 기록\n");
+			await tickLandedOutside(h, lane, sha);
+			expect(readFileSync(join(lanes, lane.name, "artifacts", sha256("진행 기록\n")), "utf8")).toBe("진행 기록\n");
+		});
+
+		test("only harness state is ignored: the worktree and branch go", async () => {
+			const { h, lane, sha, worktree } = await mergedWithIgnored(["/doc/boulder.json"]);
+			mkdirSync(join(worktree, "doc"), { recursive: true });
+			writeFileSync(join(worktree, "doc", "boulder.json"), "{}\n");
+			await tickLandedOutside(h, lane, sha);
+		});
+
+		test.each([
+			["exits non-zero", async () => ({ code: 128, stdout: "", stderr: "fatal: index broken\n" })],
+			[
+				"rejects",
+				async () => {
+					throw new Error("fatal: index broken");
+				},
+			],
+		] satisfies [string, () => Promise<GitResult>][])(
+			"the ignored-file listing %s: nothing is removed",
+			async (_how, broken) => {
+				const { h, lane, worktree } = await mergedWithIgnored([".env"], {
+					landGit: (args) => (args.includes("ls-files") ? broken() : defaultGit(args)),
+				});
+				await tick(h);
+				const cleanup = expectLandedKept(h, lane);
+				expect(cleanup).toContain("git ls-files 실패");
+				expect(cleanup).toContain("fatal: index broken");
+				expect(existsSync(worktree)).toBe(true);
+			},
+		);
+
+		test("a `PROGRESS.md` that cannot be archived keeps the worktree and branch, with the reason", async () => {
+			const { h, lane, worktree } = await mergedWithIgnored(["/PROGRESS.md"]);
+			symlinkSync("a.txt", join(worktree, "PROGRESS.md"));
+			await tick(h);
+			const cleanup = expectLandedKept(h, lane);
+			expect(cleanup).toContain("git이 무시하는 파일 1건(PROGRESS.md)");
+			expect(cleanup).toContain("보관 실패: ");
+		});
+
+		test("a turn that starts during the ignored-file check leaves the worktree", async () => {
+			let busy = false;
+			const { h, lane } = await mergedWithIgnored([".env"], {
+				laneBusy: () => busy,
+				landGit: (args) => {
+					if (args.includes("ls-files")) busy = true;
+					return defaultGit(args);
+				},
+			});
+			await tick(h);
+			expect(expectLandedKept(h, lane)).toContain(lane.meta.branch ?? "");
+			expect(h.logs.some((line) => line.includes("lane_external_land_deferred"))).toBe(true);
 		});
 
 		test("working and paused lanes, and a not-done lane without a claim, stay as they are", async () => {
