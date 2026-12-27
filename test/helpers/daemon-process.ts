@@ -1,5 +1,6 @@
-import { existsSync, readdirSync, readFileSync, watch } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { until } from "./process-wait";
 
 const MAIN = join(import.meta.dir, "..", "..", "src", "main.ts");
 
@@ -173,11 +174,12 @@ export interface LoggedPost {
 export class TransportLog {
 	constructor(readonly path: string) {}
 
-	/** Every logged Discord call of one method (createMessage, editMessage, uploadFile, ...). */
+	/** Every logged Discord call of one method (createMessage, editMessage, uploadFile, ...); a half-written last line is not one yet. */
 	calls(method: string): Array<Record<string, unknown>> {
 		if (!existsSync(this.path)) return [];
 		return readFileSync(this.path, "utf8")
 			.split("\n")
+			.slice(0, -1)
 			.filter((line) => line.startsWith("{"))
 			.map((line) => JSON.parse(line) as Record<string, unknown>)
 			.filter((entry) => entry.method === method);
@@ -194,26 +196,13 @@ export class TransportLog {
 		});
 	}
 
-	/** Resolves when `predicate(posts)` holds; re-evaluated on every change of the file (no polling). */
+	/**
+	 * Resolves when `predicate(posts)` holds. Reads the file itself instead of waiting for `fs.watch`: Bun drops an event
+	 * of the same file and kind within 1ms of the one before it, so the last of two quick posts could go unseen.
+	 */
 	waitFor(predicate: (posts: LoggedPost[]) => boolean, what: string, timeoutMs = 120_000): Promise<void> {
-		const { promise, resolve, reject } = Promise.withResolvers<void>();
-		const target = basename(this.path);
-		const check = () => {
-			if (!predicate(this.posts())) return false;
-			clearTimeout(timer);
-			watcher.close();
-			resolve();
-			return true;
-		};
-		const watcher = watch(dirname(this.path), (_event, name) => {
-			if (name === target) check();
-		});
-		const timer = setTimeout(() => {
-			watcher.close();
-			reject(new Error(`timed out waiting for ${what}; posts: ${JSON.stringify(this.posts().map((p) => p.text))}`));
-		}, timeoutMs);
-		check();
-		return promise;
+		const seen = () => `${what}; posts: ${JSON.stringify(this.posts().map((post) => post.text))}`;
+		return until(() => predicate(this.posts()), seen, timeoutMs);
 	}
 }
 

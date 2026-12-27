@@ -4,11 +4,14 @@ import { readFileSync } from "node:fs";
  * Resolves when `ready()` holds, checked between event-loop hops; throws `never happened within <ms>ms: <what>` when it
  * never does. `ms` is a failure deadline (default under Bun's 5s test timeout), never a wait for time to pass. It is a
  * time, not a hop count: 2000 hops can be over in 2ms, before a killed process has left `/proc` on a busy host.
+ * A `what` function is read at the deadline, to say what was there instead.
  */
-export async function until(ready: () => boolean, what: string, ms = 4_000): Promise<void> {
+export async function until(ready: () => boolean, what: string | (() => string), ms = 4_000): Promise<void> {
 	const end = performance.now() + ms;
 	while (!ready()) {
-		if (performance.now() > end) throw new Error(`never happened within ${ms}ms: ${what}`);
+		if (performance.now() > end) {
+			throw new Error(`never happened within ${ms}ms: ${typeof what === "string" ? what : what()}`);
+		}
 		const { promise, resolve } = Promise.withResolvers<void>();
 		setTimeout(resolve, 0);
 		await promise;
