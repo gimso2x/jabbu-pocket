@@ -154,9 +154,24 @@ export async function gateHandoff(
 	);
 }
 
+const HOST_PARAM_DESCRIPTION = "원격 실행 대상(config dispatchHosts 키) 또는 local(simple을 로컬에 고정)";
+
+function hostParamDescription(hosts: Record<string, DispatchHostConfig> | undefined): string {
+	const keys = Object.keys(hosts ?? {}).sort();
+	if (keys.length === 0) return HOST_PARAM_DESCRIPTION;
+	const list = keys
+		.map((key) => {
+			const desc = hosts?.[key]?.description?.trim();
+			return desc ? `${key}(${redact(desc)})` : key;
+		})
+		.join(", ");
+	return `${HOST_PARAM_DESCRIPTION}. 등록 호스트: ${list}`;
+}
+
 /** The `jabbu_dispatch` host tool for chat origins; `undefined` when the omp binary is not provided. */
 export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
-	const workerOn = hasSshOmpHost(deps.dispatchHosts?.());
+	const hosts = deps.dispatchHosts?.();
+	const workerOn = hasSshOmpHost(hosts);
 	const tool: HostToolDef = {
 		name: "jabbu_dispatch",
 		label: "Dispatch work",
@@ -179,7 +194,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				},
 				host: {
 					type: "string",
-					description: "원격 실행 대상(config dispatchHosts 키) 또는 local(simple을 로컬에 고정)",
+					description: hostParamDescription(hosts),
 				},
 				cwd: {
 					type: "string",

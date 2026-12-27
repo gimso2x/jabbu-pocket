@@ -1,0 +1,2 @@
+- `omp usage --json` 응답에서 HTTP rate-limit 헤더로 만들거나 덮어쓴 보고(`metadata.source: "ratelimit-headers"`·`metadata.headersUpdatedAt`)를 `headerDerived`로 표시하고 쿼터 보류 자동 해제 근거에서 제외합니다.
+- `dispatchHosts.<이름>.description`(선택, 200자 이내·제어문자 금지)을 추가하고, 등록된 원격 호스트 키와 설명을 정렬된 순서로 `jabbu_dispatch` 도구의 `host` 설명에 표시합니다.

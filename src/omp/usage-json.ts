@@ -42,6 +42,8 @@ export interface UsageReport {
 	/** When omp read this report from the provider (epoch ms). omp answers from a 5-minute cache, so it can be older
 	 * than the response's `generatedAt`; absent when omp did not send one. */
 	fetchedAt?: number;
+	/** True when omp built or patched this report from HTTP rate-limit headers (`metadata.source === "ratelimit-headers"` or `metadata.headersUpdatedAt !== undefined`). */
+	headerDerived?: boolean;
 	limits: UsageLimit[];
 	resetCredits?: UsageResetCredits;
 }
@@ -176,9 +178,17 @@ function reportOf(value: unknown): UsageReport | undefined {
 	if (limits.includes(undefined)) return undefined;
 	const fetchedAt = num(record.fetchedAt);
 	const resetCredits = parseResetCredits(record.resetCredits);
+	const meta =
+		typeof record.metadata === "object" && record.metadata !== null && !Array.isArray(record.metadata)
+			? (record.metadata as Record<string, unknown>)
+			: undefined;
+	const headerDerived =
+		meta !== undefined &&
+		(meta.source === "ratelimit-headers" || (meta.headersUpdatedAt !== undefined && meta.headersUpdatedAt !== null));
 	return {
 		provider,
 		...(fetchedAt === undefined ? {} : { fetchedAt }),
+		...(headerDerived ? { headerDerived: true } : {}),
 		limits: limits as UsageLimit[],
 		...(resetCredits === undefined ? {} : { resetCredits }),
 	};
