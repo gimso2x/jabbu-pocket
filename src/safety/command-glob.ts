@@ -152,7 +152,13 @@ function matchCandidateOffset(compiled: CompiledCommandGlob, candidate: string, 
 	if (compiled.literalSuffix !== "" && !candidate.endsWith(compiled.literalSuffix)) return -1;
 	for (const literal of compiled.literalRuns) if (!candidate.includes(literal)) return -1;
 	if (compiled.match(candidate)) return 0;
-	if (compiled.literalHead === "") return -1;
+	if (compiled.pattern.startsWith("*")) return -1;
+	if (compiled.literalHead === "") {
+		for (let pos = 1; pos <= maxStart && pos < candidate.length; pos += 1) {
+			if (atWordBoundary(candidate, pos) && compiled.matchFrom(candidate, pos)) return pos;
+		}
+		return -1;
+	}
 	let pos = candidate.indexOf(compiled.literalHead);
 	while (pos >= 0 && pos <= maxStart) {
 		if (atWordBoundary(candidate, pos) && compiled.matchFrom(candidate, pos)) return pos;
@@ -175,6 +181,9 @@ export function matchDeniedArgv(compiled: CompiledCommandGlob, argv: readonly st
 }
 
 function rawEndsWithNormalizedSuffix(text: string, suffix: string): boolean {
+	// 비ASCII(예: İ → "i\u0307")나 연속 공백이 섞이면 전체 norm 경로로 폴백해 기준 구현과 일치시킨다.
+	if (suffix.includes("  ")) return true;
+	for (let i = 0; i < suffix.length; i += 1) if (suffix.charCodeAt(i) > 0x7f) return true;
 	let ti = text.length;
 	while (ti > 0 && /\s/.test(text.charAt(ti - 1))) ti -= 1;
 	let si = suffix.length;
@@ -185,7 +194,11 @@ function rawEndsWithNormalizedSuffix(text: string, suffix: string): boolean {
 			while (ti > 0 && /[ \t]/.test(text.charAt(ti - 1))) ti -= 1;
 			si -= 1;
 		} else {
-			if (ti === 0 || text.charAt(ti - 1).toLowerCase() !== sc) return false;
+			if (ti === 0) return false;
+			const code = text.charCodeAt(ti - 1);
+			if (code > 0x7f) return true;
+			const lowerCode = code >= 65 && code <= 90 ? code + 32 : code;
+			if (lowerCode !== sc.charCodeAt(0)) return false;
 			ti -= 1;
 			si -= 1;
 		}

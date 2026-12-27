@@ -321,6 +321,33 @@ describe("verifyClaim (real git)", () => {
 		expect(result).toEqual({ ok: true, sha: git(repo, "rev-parse", "HEAD") });
 	});
 
+	test("placeholder or punctuation-only summaries are refused as summary_placeholder while real short summaries pass", async () => {
+		const repo = makeRepo(repos);
+		const head = git(repo, "rev-parse", "HEAD");
+		for (const summary of [
+			"",
+			"   ",
+			"...",
+			"---",
+			"???",
+			"✅",
+			"TBD",
+			"(TBD)",
+			"[WIP]",
+			"TODO...",
+			"N/A",
+			"placeholder",
+			"none",
+			"null",
+			"undefined",
+		]) {
+			expect(await refusal({ repo, commit: "HEAD", summary }, repo)).toContain("summary_placeholder");
+		}
+		for (const summary of ["완료", "done", "TODO 주석 제거", "7", "s", "x"]) {
+			expect(await verifyClaim({ repo, commit: "HEAD", summary }, repo)).toEqual({ ok: true, sha: head });
+		}
+	});
+
 	test("uncommitted changes -> not ok, names the path", async () => {
 		const repo = makeRepo(repos);
 		writeFileSync(join(repo, "README.md"), "changed\n");
