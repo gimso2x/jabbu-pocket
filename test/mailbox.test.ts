@@ -1582,6 +1582,26 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 			expect(bodies().some((body) => body.includes("현재 모델"))).toBe(true);
 		});
 
+		test("!resume of the held conversation's own session lifts the hold and keeps the session", async () => {
+			driverOptions = { models: [FALLBACK] };
+			const { file } = savedSession({ defaultModel: FALLBACK, restoreListed: [FALLBACK] });
+			seedTwoFailures();
+			const log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
+			recordSessionCreateFailure(store, ORIGIN, "omp binary missing", clock.now(), log);
+			const held = msg("막힌 글");
+			await router.route(held);
+			expect(drivers).toHaveLength(0);
+			expect(store.getInbound(held.platformMessageId)?.state).toBe("failed_notified");
+
+			await router.route(msg("!resume 5eed"));
+			expect(readSessionCreateBudget(store, ORIGIN)).toBeUndefined();
+			expect(store.getOrigin(ORIGIN)?.sessionFile).toBe(file);
+			await router.route(msg("이어서"));
+			const calls = drivers.at(-1)?.calls ?? [];
+			expect(calls).toContain(`switchSession:${file}`);
+			expect(calls.some((call) => call.startsWith("prompt:") && call.includes("이어서"))).toBe(true);
+		});
+
 		test("!resume heals the session once and retries its reply once", async () => {
 			driverOptions = { models: [FALLBACK] };
 			const { file } = savedSession({ defaultModel: FALLBACK, restoreListed: [FALLBACK] });

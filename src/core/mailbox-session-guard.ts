@@ -21,7 +21,7 @@ export class SessionCreateHeldError extends OmpDriverError {
 	constructor(failures: number, lastReason: string) {
 		super(
 			"not_started",
-			`세션 생성이 연속 실패해 보류 중입니다(${failures}회). 원인을 확인한 뒤 !new 로 새 세션을 시작해 주세요`,
+			`세션 생성이 연속 실패해 보류 중입니다(${failures}회). 원인을 확인한 뒤 !resume 으로 쓰던 세션을 골라 이어가거나 !new 로 새 세션을 시작해 주세요`,
 		);
 		this.failures = failures;
 		this.lastReason = lastReason;
