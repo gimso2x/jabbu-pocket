@@ -44,6 +44,8 @@ export interface BotDriverFactoryDeps {
 	botRpcEnv: (ompProfile: string | undefined) => BotRpcEnv;
 	/** The omp child kept ready for the next new conversation; absent unless `standbyOmp` is on. */
 	standby?: OmpStandby;
+	/** Who hears about `extension_error` frames of the omp children started from these settings. */
+	onExtensionError?: (frame: Record<string, unknown>) => void;
 }
 
 export const withUnattendedEnv = (rpc: BotRpcEnv, unattended: boolean): BotRpcEnv =>

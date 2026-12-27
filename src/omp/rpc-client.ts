@@ -174,6 +174,8 @@ export interface RpcClientObserver {
 	onUnreadable?: (line: string) => void;
 	/** A `host_tool_call` frame too malformed to answer (no usable `id`), as truncated JSON; nothing is sent for it. */
 	onMalformedToolCall?: (frame: string) => void;
+	/** An `extension_error` frame as received (its fields are unchecked). Not a session event: idle time keeps running. */
+	onExtensionError?: ((frame: Record<string, unknown>) => void) | undefined;
 }
 
 export interface OmpRpcClientOptions {
@@ -466,6 +468,9 @@ export class OmpRpcClient {
 			case "prompt_result":
 				if (typeof frame.agentInvoked !== "boolean") return;
 				for (const listener of this.#promptResultListeners) listener(promptResultOf(frame));
+				return;
+			case "extension_error":
+				this.#observer.onExtensionError?.(frame);
 				return;
 		}
 		if (typeof frame.type !== "string" || !SESSION_EVENT_TYPES.has(frame.type)) return;

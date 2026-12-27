@@ -106,7 +106,9 @@ journalctl --user -u jabbu -f
   - 바뀐 항목마다 한 줄, 마지막 줄은 `omp_profile_sync changed=<n>`이며 시각은 `<홈>/omp/last-sync`에 남습니다.
 - `jabbu-pocket omp embedding setup|status|backfill`: 봇 omp 기억(mnemopi)의 선택형 임베딩을 켜고(로컬 docker 서버 또는 이미 있는 주소), 상태를 보고, 벡터가 없는 기억을 다시 임베딩합니다. 봇과 같은 env의 omp 설정에 `omp config set`으로 씁니다([메모리 임베딩(선택)](install.md#8-메모리-임베딩선택)). `ompProfile`을 쓰면 `omp sync`(와 sync를 돌리는 `apply`)가 프로필 `config.yml`을 사람 쪽 원본으로 다시 쓰므로, 임베딩 설정이 사라지지 않게 사람 쪽 `~/.omp/agent`에도 같은 `mnemopi.*` 값을 두거나 sync 뒤에 `setup --url … --no-backfill`을 다시 돌립니다.
 - `jabbu-pocket apply`는 `ompProfile`이 있으면 drain 전에 sync를 돌려 영수증 `omp_sync` 단계에 `changed=<n>`을 남깁니다. sync가 실패하면 drain·재시작 없이 멈춥니다(돌고 있는 봇은 그대로).
-- 데몬은 기동마다 `ompExecutable --version` 출력을 `<홈>/omp-version`(0600)에 기록하고, 이전 값과 다르면 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 omp 업데이트가 다음 기동에 닿았다는 신호이니 그때 `jabbu-pocket omp trial`을 돌립니다.
+- 데몬은 기동마다 `ompExecutable --version` 출력을 `<홈>/omp-version`(0600)에 기록하고, 이전 값과 다르면 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 omp 업데이트가 다음 기동에 닿았다는 신호입니다.
+- 그렇게 값이 달라진 기동(이전 기록이 없거나 비었으면 제외, 앞뒤 값 중 하나가 `omp/x.y.z` 꼴이 아니면(버전을 읽지 못한 `unknown` 등) 제외, `agent: "agy"`는 제외)에서는 봇이 뜬 뒤 백그라운드에서 연결을 한 번 확인합니다. 대화와 같은 실행 파일·`ompProfile`·모델·설정 덮어쓰기로 omp를 띄워 RPC 연결까지만 하고 끕니다(모델 호출 없음, 작업 폴더와 세션 폴더만 임시 폴더). 확장·규칙·MCP 설정은 실제 것을 읽습니다. 결과는 오너 알림 자리([`alertChannelId`](discord.md), 없으면 오너 대화)에 한 번 옵니다. 60초 안에 연결되지 않거나 omp가 죽으면 실패 알림이며 데몬은 그대로 돕니다. 한 턴이 도는지까지는 보지 않으니 필요하면 `jabbu-pocket omp trial`을 돌립니다.
+- omp 확장이 오류를 내면(`extension_error`) 대화 자식·미리 띄운 자식·위 확인 자식 모두(`agent: "agy"`의 omp 폴백 자식은 제외) `omp_extension_error` 경고(extension·event·error, 마스킹)를 남깁니다. 같은 확장 파일 이름·이벤트의 오류는 데몬이 도는 동안 한 번만 오너에게 알립니다(게시에 실패하면 다음 같은 오류에서 다시, 종류는 100개까지 기억하고 넘으면 로그만). 턴은 실패로 만들지 않습니다.
 
 처음 프로필을 쓰는 절차:
 

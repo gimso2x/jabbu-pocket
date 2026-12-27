@@ -61,6 +61,7 @@ export function ompStartRecipe({
 			...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
 			baseOverlayConfig: hostedOmpOverlayPath(),
 			...(overlayConfig === undefined ? {} : { overlayConfig }),
+			onExtensionError: deps.onExtensionError,
 		},
 		dialogs,
 		systemPrompt,
