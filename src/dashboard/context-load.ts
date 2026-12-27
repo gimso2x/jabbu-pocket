@@ -1,12 +1,14 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { attempt } from "../attempt";
 import { skipsLine } from "../omp/session-line-gate";
-import { isRecord } from "../omp/type-guards";
+import { num, rec } from "../omp/type-guards";
 import { USAGE_NEEDLE, usageOf } from "../turn/usage";
 import { agyTranscriptFile } from "./agy-conversation";
+import { CACHE_ENTRIES, fileCache, tailLines } from "./file-tail";
 import { rows } from "./read-db";
-import { sessionFileOf, TAIL_BYTES } from "./session-model";
+import { sessionFileOf } from "./session-model";
 import type { SnapshotDeps } from "./snapshot";
 import type { ThreadInfo } from "./turn-board";
 
@@ -28,42 +30,21 @@ export interface ContextLoad {
 
 /** The daemon's `live` op ({@link SnapshotDeps.callDaemon}): bounded so a wedged daemon cannot hold a snapshot. */
 const LIVE_TIMEOUT_MS = 800;
-type LiveAsk = (originKey: string) => Promise<unknown>;
-
-const CACHE_ENTRIES = 1000;
 
 /** Window per origin as its last `live` answer said, with the model it ran then (a changed model forgets it). */
 const windows = new Map<string, { window: number; model: string | undefined }>();
-const usageCache = new Map<string, { size: number; mtimeMs: number; tokens: number | undefined }>();
+const usageCache = fileCache<number | undefined>();
 
-const count = (value: unknown): number | undefined =>
-	typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+const count = (value: unknown): number | undefined => {
+	const n = num(value);
+	return n !== undefined && n >= 0 ? n : undefined;
+};
+const sum = (...values: unknown[]): number => values.reduce<number>((total, value) => total + (count(value) ?? 0), 0);
 
 /** Test seam: module-level learned windows and read usage persist across tests with no TTL, so each test must start empty. */
 export function clearContextLoad(): void {
 	windows.clear();
 	usageCache.clear();
-}
-
-/** Reads the tail of a file (up to {@link TAIL_BYTES}) and caches the extracted token count by (size, mtime). */
-function readTailTokens(file: string, scan: (lines: string[]) => number | undefined): number | undefined {
-	const { size, mtimeMs } = statSync(file);
-	const hit = usageCache.get(file);
-	if (hit?.size === size && hit.mtimeMs === mtimeMs) return hit.tokens;
-	const length = Math.min(size, TAIL_BYTES);
-	const fd = openSync(file, "r");
-	let text: string;
-	try {
-		const buffer = Buffer.alloc(length);
-		text = buffer.subarray(0, readSync(fd, buffer, 0, length, size - length)).toString("utf8");
-	} finally {
-		closeSync(fd);
-	}
-	// A tail starts mid-line: its first (partial) line is dropped.
-	const tokens = scan(text.split("\n").slice(length < size ? 1 : 0));
-	if (hit === undefined && usageCache.size >= CACHE_ENTRIES) usageCache.clear();
-	usageCache.set(file, { size, mtimeMs, tokens });
-	return tokens;
 }
 
 /**
@@ -75,17 +56,11 @@ function newestTokens(
 	pick: (record: Record<string, unknown>) => number,
 	needles: readonly string[],
 ): number | undefined {
-	return readTailTokens(file, (lines) => {
-		for (const line of lines.reverse()) {
-			if (line === "") continue;
+	return usageCache.get(file, (size) => {
+		for (const line of tailLines(file, size).reverse()) {
 			if (skipsLine(line, needles)) continue;
-			let record: unknown;
-			try {
-				record = JSON.parse(line);
-			} catch {
-				continue;
-			}
-			const total = isRecord(record) ? pick(record) : 0;
+			const parse = (): unknown => JSON.parse(line);
+			const total = pick(rec(attempt(parse, () => undefined)));
 			if (total > 0) return total;
 		}
 		return undefined;
@@ -93,83 +68,90 @@ function newestTokens(
 }
 
 /** Context tokens of the newest assistant message with usage in the tail of `file`; undefined when it has none. */
-function lastUsageTokens(file: string): number | undefined {
-	return newestTokens(
+const lastUsageTokens = (file: string): number | undefined =>
+	newestTokens(
 		file,
 		(record) => {
 			const usage = record.type === "message" ? usageOf(record) : undefined;
-			return (count(usage?.input) ?? 0) + (count(usage?.cacheRead) ?? 0) + (count(usage?.cacheWrite) ?? 0);
+			return sum(usage?.input, usage?.cacheRead, usage?.cacheWrite);
 		},
 		USAGE_NEEDLE,
 	);
-}
 
 /** Context tokens of the newest `PLANNER_RESPONSE` in an `agy` `transcript.jsonl` (`input_tokens + cache_read_tokens`). */
-function lastAgyUsageTokens(file: string): number | undefined {
-	return newestTokens(
+const lastAgyUsageTokens = (file: string): number | undefined =>
+	newestTokens(
 		file,
-		(record) =>
-			record.type !== "PLANNER_RESPONSE"
-				? 0
-				: (count(record.input_tokens) ?? 0) +
-					(count(record.cache_read_tokens) ?? 0) +
-					(count(record.cache_write_tokens) ?? 0),
+		({ type, input_tokens, cache_read_tokens, cache_write_tokens }) =>
+			type === "PLANNER_RESPONSE" ? sum(input_tokens, cache_read_tokens, cache_write_tokens) : 0,
 		['"PLANNER_RESPONSE"'],
 	);
+
+/** The install a thread belongs to (this one or a peer): its home, its ledger, and how to ask its daemon. */
+interface Install {
+	homeDir: string;
+	db: () => Database | undefined;
+	isPeer: boolean;
 }
 
-/** `{ tokens, window, percent }` of a `live` answer (`{ ok, live: { context } }`); undefined when it carries none. */
-function liveContext(answer: unknown): { tokens: number | null; window: number; percent: number | null } | undefined {
-	const live = isRecord(answer) && answer.ok === true ? answer.live : undefined;
-	const context = isRecord(live) ? live.context : undefined;
-	if (!isRecord(context)) return undefined;
-	const window = count(context.window);
+/** The context the thread's daemon reports for its running turn (`{ ok, live: { context } }`), and its window size. */
+async function liveContext(
+	origin: string,
+	homeDir: string,
+	callDaemon: SnapshotDeps["callDaemon"],
+): Promise<{ load: ContextLoad | undefined; window: number } | undefined> {
+	// A daemon that cannot answer leaves the session file's reading; the status card already says the daemon is down.
+	const socket = join(homeDir, "jabbu.sock");
+	const answer = rec(await callDaemon(socket, { op: "live", origin }, LIVE_TIMEOUT_MS).catch(() => undefined));
+	const context = rec(rec(answer.ok === true ? answer.live : undefined).context);
+	const [window, tokens] = [count(context.window), count(context.tokens)];
 	if (window === undefined || window === 0) return undefined;
-	return { window, tokens: count(context.tokens) ?? null, percent: count(context.percent) ?? null };
+	const load =
+		tokens === undefined ? undefined : { tokens, percent: count(context.percent) ?? (tokens / window) * 100 };
+	return { window, load };
+}
+
+/** Tokens in the context of an idle conversation, from its session file. */
+function idleTokens(origin: string, { homeDir, db: open, isPeer }: Install): number | undefined {
+	const db = open();
+	if (db === undefined) return undefined;
+	const [row] = rows<{ sessionDir: string; sessionFile: string | null }>(
+		db,
+		"SELECT session_dir AS sessionDir, session_file AS sessionFile FROM origins WHERE origin_key = ?",
+		origin,
+	);
+	if (row === undefined) return undefined;
+	const file = sessionFileOf(row);
+	const tokens = file === undefined ? undefined : lastUsageTokens(file);
+	if (tokens !== undefined || !isPeer) return tokens;
+	const agyFile = agyTranscriptFile(row.sessionDir, homeDir);
+	return agyFile === undefined ? undefined : lastAgyUsageTokens(agyFile);
 }
 
 async function loadOf(
 	thread: ThreadInfo,
-	homeDir: string,
-	db: Database | undefined,
-	live: LiveAsk | undefined,
+	install: Install,
+	callDaemon: SnapshotDeps["callDaemon"] | undefined,
 ): Promise<ContextLoad | undefined> {
 	const key = thread.originKey;
-	const isPeer = thread.install !== undefined;
-	const rawOrigin = isPeer ? key.slice((thread.install?.length ?? 0) + 1) : key;
+	const origin = thread.install === undefined ? key : key.slice(thread.install.length + 1);
 	const model = thread.model?.model;
-	// A daemon that cannot answer leaves the session file's reading; the status card already says the daemon is down.
 	const context =
-		live !== undefined && thread.openCount > 0 ? liveContext(await live(rawOrigin).catch(() => undefined)) : undefined;
+		callDaemon !== undefined && thread.openCount > 0
+			? await liveContext(origin, install.homeDir, callDaemon)
+			: undefined;
 	if (context !== undefined) {
-		if (!windows.has(key) && windows.size >= CACHE_ENTRIES) {
-			const oldest = windows.keys().next().value;
-			if (oldest !== undefined) windows.delete(oldest);
-		}
+		const [oldest] = windows.keys();
+		if (!windows.has(key) && windows.size >= CACHE_ENTRIES && oldest !== undefined) windows.delete(oldest);
 		windows.set(key, { window: context.window, model });
-		return context.tokens === null
-			? undefined
-			: { tokens: context.tokens, percent: context.percent ?? (context.tokens / context.window) * 100 };
+		return context.load;
 	}
 	const known = windows.get(key);
-	const knownWindow = known !== undefined && known.model === model ? known.window : undefined;
-	if (!isPeer && knownWindow === undefined) return undefined;
-	if (db === undefined) return undefined;
-	const [origin] = rows<{ session_dir: string; session_file: string | null }>(
-		db,
-		"SELECT session_dir, session_file FROM origins WHERE origin_key = ?",
-		rawOrigin,
-	);
-	if (origin === undefined) return undefined;
-	const file = sessionFileOf({ sessionDir: origin.session_dir, sessionFile: origin.session_file });
-	let tokens = file === undefined ? undefined : lastUsageTokens(file);
-	if (tokens === undefined && isPeer) {
-		const agyFile = agyTranscriptFile(origin.session_dir, homeDir);
-		if (agyFile !== undefined) tokens = lastAgyUsageTokens(agyFile);
-	}
+	const window = known?.model === model ? known?.window : undefined;
+	if (!install.isPeer && window === undefined) return undefined;
+	const tokens = idleTokens(origin, install);
 	if (tokens === undefined) return undefined;
-	if (knownWindow !== undefined) return { tokens, percent: (tokens / knownWindow) * 100 };
-	return isPeer ? { tokens, percent: 0, tokensOnly: true } : undefined;
+	return window === undefined ? { tokens, percent: 0, tokensOnly: true } : { tokens, percent: (tokens / window) * 100 };
 }
 
 /**
@@ -181,56 +163,37 @@ export async function withContextLoad<T extends { threads: ThreadInfo[] }>(
 	db: Database,
 	deps: Pick<SnapshotDeps, "callDaemon" | "homeDir" | "usageLimits" | "peers">,
 ): Promise<T> {
-	const peerByName = new Map((deps.peers ?? []).map((peer) => [peer.name, peer]));
-	const peerDbs = new Map<string, Database | null>();
-	const dbForPeer = (name: string): Database | undefined => {
-		const cached = peerDbs.get(name);
-		if (cached !== undefined) return cached ?? undefined;
-		const peer = peerByName.get(name);
-		if (peer === undefined) {
-			peerDbs.set(name, null);
-			return undefined;
+	const opened = new Map<string, Database | undefined>();
+	const openPeer = (home: string): Database | undefined => {
+		if (!opened.has(home)) {
+			const dbPath = join(home, "jabbu.db");
+			const open = () => (existsSync(dbPath) ? new Database(dbPath, { readonly: true, strict: true }) : undefined);
+			opened.set(
+				home,
+				attempt(open, () => undefined),
+			);
 		}
-		const dbPath = join(peer.home, "jabbu.db");
-		if (!existsSync(dbPath)) {
-			peerDbs.set(name, null);
-			return undefined;
-		}
-		try {
-			const handle = new Database(dbPath, { readonly: true, strict: true });
-			peerDbs.set(name, handle);
-			return handle;
-		} catch {
-			peerDbs.set(name, null);
-			return undefined;
-		}
+		return opened.get(home);
 	};
-	const liveFor = (homeDir: string): LiveAsk | undefined =>
-		deps.usageLimits === true
-			? (origin) => deps.callDaemon(join(homeDir, "jabbu.sock"), { op: "live", origin }, LIVE_TIMEOUT_MS)
-			: undefined;
-	const ownLive = liveFor(deps.homeDir);
+	const installs = new Map<string | undefined, Install>([
+		[undefined, { homeDir: deps.homeDir, db: () => db, isPeer: false }],
+		...(deps.peers ?? []).map(({ name, home }): [string, Install] => [
+			name,
+			{ homeDir: home, db: () => openPeer(home), isPeer: true },
+		]),
+	]);
+	const callDaemon = deps.usageLimits === true ? deps.callDaemon : undefined;
 	try {
 		const threads = await Promise.all(
 			section.threads.map(async (thread) => {
-				let context: ContextLoad | undefined;
-				try {
-					if (thread.install === undefined) {
-						context = await loadOf(thread, deps.homeDir, db, ownLive);
-					} else {
-						const peer = peerByName.get(thread.install);
-						if (peer !== undefined) {
-							context = await loadOf(thread, peer.home, dbForPeer(thread.install), liveFor(peer.home));
-						}
-					}
-				} catch {
-					context = undefined;
-				}
+				const install = installs.get(thread.install);
+				const context =
+					install === undefined ? undefined : await loadOf(thread, install, callDaemon).catch(() => undefined);
 				return context === undefined ? thread : { ...thread, context };
 			}),
 		);
 		return { ...section, threads };
 	} finally {
-		for (const handle of peerDbs.values()) handle?.close();
+		for (const handle of opened.values()) handle?.close();
 	}
 }

@@ -1,5 +1,7 @@
 import { Database, type Statement } from "bun:sqlite";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
+import type { PeerInstall } from "./peers";
 
 interface Held {
 	db: Database;
@@ -78,6 +80,15 @@ export function readDb(path: string): Database {
 	watch(entry);
 	held.set(path, entry);
 	return db;
+}
+
+/**
+ * The kept handle of a peer install's `jabbu.db`; undefined without one on this host's filesystem (a remote peer's rows
+ * arrive through the ssh peer view). Throws when the file is there and cannot be opened.
+ */
+export function peerDb(peer: Pick<PeerInstall, "home" | "ssh">): Database | undefined {
+	const path = join(peer.home, "jabbu.db");
+	return peer.ssh === undefined && existsSync(path) ? readDb(path) : undefined;
 }
 
 /** Rows of a read-only query; a database that predates the table simply has none. */

@@ -2,8 +2,13 @@
  * The model and thinking level an origin's omp session runs with, read from its session jsonl for the turn board's
  * chip. Display only: any failure is `undefined`, never a throw.
  */
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { attempt } from "../attempt";
+import { rec, str } from "../omp/type-guards";
+import { type ChunkReader, fileCache, readChunk, TAIL_BYTES, tailLines } from "./file-tail";
 import { type SessionDirScan, scanSessionDir } from "./session-dir-scan";
+
+export { type ChunkReader, TAIL_BYTES } from "./file-tail";
 
 /** What the chip shows; `fallback` only when the last seen `model_change` says omp resolved a fallback model. */
 export interface SessionModel {
@@ -23,25 +28,6 @@ export interface SessionModelOrigin {
 
 /** Bytes read from the start of a large session file (the first `model_change`/`thinking_level_change`). */
 export const HEAD_BYTES = 64 * 1024;
-/** Bytes read from the end of a session file; a file this size or smaller is read whole once. */
-export const TAIL_BYTES = 256 * 1024;
-
-/** Session files the reader remembers (the board shows at most 200 threads). */
-const CACHE_ENTRIES = 1000;
-
-/** Reads `length` bytes of `file` from `offset` as UTF-8 text. */
-export type ChunkReader = (file: string, offset: number, length: number) => string;
-
-const readChunk: ChunkReader = (file, offset, length) => {
-	const fd = openSync(file, "r");
-	try {
-		const buffer = Buffer.alloc(length);
-		const read = readSync(fd, buffer, 0, length, offset);
-		return buffer.subarray(0, read).toString("utf8");
-	} finally {
-		closeSync(fd);
-	}
-};
 
 interface Seen {
 	modelChange?: { model: string | null; fallback: boolean };
@@ -49,35 +35,20 @@ interface Seen {
 	assistant?: string;
 }
 
-/** Folds the complete lines of `text` into `seen`, later lines overriding earlier ones; unparseable lines are skipped. */
-function scan(text: string, seen: Seen): void {
-	for (const line of text.split("\n")) {
-		if (line.trim() === "") continue;
-		let entry: unknown;
-		try {
-			entry = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		if (typeof entry !== "object" || entry === null) continue;
-		const record = entry as Record<string, unknown>;
+/** Folds the complete `lines` into `seen`, later lines overriding earlier ones; unparseable lines are skipped. */
+function scan(lines: string[], seen: Seen): void {
+	for (const line of lines) {
+		const parse = (): unknown => JSON.parse(line);
+		const record = rec(attempt(parse, () => undefined));
 		if (record.type === "model_change") {
-			seen.modelChange = {
-				model: typeof record.model === "string" && record.model !== "" ? record.model : null,
-				fallback: record.resolvedModelIsFallback === true,
-			};
+			seen.modelChange = { model: str(record.model) || null, fallback: record.resolvedModelIsFallback === true };
 		} else if (record.type === "thinking_level_change") {
-			seen.thinking = typeof record.thinkingLevel === "string" ? record.thinkingLevel : null;
+			seen.thinking = str(record.thinkingLevel) ?? null;
 		} else if (record.type === "message") {
-			const message = record.message as Record<string, unknown> | undefined;
-			if (
-				message?.role === "assistant" &&
-				typeof message.provider === "string" &&
-				typeof message.model === "string" &&
-				message.model !== ""
-			) {
-				seen.assistant = message.provider === "" ? message.model : `${message.provider}/${message.model}`;
-			}
+			const { role, ...message } = rec(record.message);
+			const [provider, model] = [str(message.provider), str(message.model)];
+			if (role === "assistant" && provider !== undefined && model)
+				seen.assistant = provider === "" ? model : `${provider}/${model}`;
 		}
 	}
 }
@@ -98,25 +69,17 @@ export function sessionFileOf(
 function readSessionModel(
 	file: string,
 	size: number,
-	origin: Pick<SessionModelOrigin, "model" | "thinking">,
-	read: ChunkReader = readChunk,
+	origin: SessionModelOrigin,
+	read: ChunkReader,
 ): SessionModel | undefined {
 	const seen: Seen = {};
-	if (size <= TAIL_BYTES) {
-		scan(read(file, 0, size), seen);
-	} else {
-		scan(read(file, 0, HEAD_BYTES), seen);
-		// The tail starts mid-line: its first (partial) line is dropped.
-		const tail = read(file, size - TAIL_BYTES, TAIL_BYTES);
-		const cut = tail.indexOf("\n");
-		scan(cut < 0 ? "" : tail.slice(cut + 1), seen);
-	}
+	if (size > TAIL_BYTES) scan(read(file, 0, HEAD_BYTES).split("\n"), seen);
+	scan(tailLines(file, size, read), seen);
 	const fallback = seen.modelChange?.fallback === true;
 	// Model/thinking changes in the unread middle are covered by the origin's own settings, unless on a fallback.
-	const model = (!fallback ? origin.model : null) ?? seen.assistant ?? seen.modelChange?.model ?? null;
-	if (model === null) return undefined;
-	const thinking = (!fallback ? origin.thinking : null) ?? seen.thinking ?? null;
-	return { model, thinking, fallback };
+	const own = fallback ? { model: null, thinking: null } : origin;
+	const model = own.model ?? seen.assistant ?? seen.modelChange?.model ?? null;
+	return model === null ? undefined : { model, thinking: own.thinking ?? seen.thinking ?? null, fallback };
 }
 
 /**
@@ -126,24 +89,15 @@ function readSessionModel(
 export function createSessionModelReader(
 	read: ChunkReader = readChunk,
 ): (origin: SessionModelOrigin) => SessionModel | undefined {
-	const cache = new Map<string, { size: number; mtimeMs: number; settings: string; value: SessionModel | undefined }>();
-	return (origin) => {
-		try {
-			const file = sessionFileOf(origin);
-			if (file === undefined) return undefined;
-			const { size, mtimeMs } = statSync(file);
-			const settings = `${origin.model ?? ""}\n${origin.thinking ?? ""}`;
-			const hit = cache.get(file);
-			if (hit !== undefined && hit.size === size && hit.mtimeMs === mtimeMs && hit.settings === settings) {
-				return hit.value;
-			}
-			const value = readSessionModel(file, size, origin, read);
-			// Old sessions are never asked for again: past a board's worth of entries the cache starts over.
-			if (hit === undefined && cache.size >= CACHE_ENTRIES) cache.clear();
-			cache.set(file, { size, mtimeMs, settings, value });
-			return value;
-		} catch {
-			return undefined;
-		}
-	};
+	const cache = fileCache<SessionModel | undefined>();
+	return (origin) =>
+		attempt(
+			() => {
+				const file = sessionFileOf(origin);
+				if (file === undefined) return undefined;
+				const settings = `${origin.model ?? ""}\n${origin.thinking ?? ""}`;
+				return cache.get(file, (size) => readSessionModel(file, size, origin, read), settings);
+			},
+			() => undefined,
+		);
 }

@@ -1,8 +1,10 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, openSync, readSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { attempt } from "../attempt";
 import { type MonitorSql, toMonitor } from "../monitors/ledger";
 import { resolveProcedureFile } from "../monitors/spec";
+import { readFileRange } from "../omp/tail-scan";
 import { localIso } from "../time";
 import type { PeerInstall } from "./peers";
 import { monitorDurationMs } from "./snapshot-monitors";
@@ -17,6 +19,7 @@ const INSTRUCTION_CHARS = 4000;
 const PROCEDURE_CHARS = 2000;
 const ERROR_CHARS = 160;
 const RUN_LIMIT = 10;
+/** Like the session preview head (`core/sessions.ts`). */
 const PROCEDURE_HEAD_BYTES = 64 * 1024; // the detail shows at most 2000 masked chars; a huge file is never read whole
 
 export interface MonitorDetailRun {
@@ -53,17 +56,6 @@ function head(text: string, limit: number): { text: string; truncated: boolean }
 	return { text: chars.slice(0, limit).join(""), truncated: chars.length > limit };
 }
 
-/** First 64KiB of a procedure file, like the session preview head (`core/sessions.ts`). */
-function readProcedureHead(file: string): string {
-	const fd = openSync(file, "r");
-	try {
-		const buffer = Buffer.alloc(PROCEDURE_HEAD_BYTES);
-		return buffer.subarray(0, readSync(fd, buffer, 0, PROCEDURE_HEAD_BYTES, 0)).toString("utf8");
-	} finally {
-		closeSync(fd);
-	}
-}
-
 /**
  * One monitor's detail. `<peer name>:<id>` reads that peer install's database and procedure roots (its zone too);
  * a prefix naming no peer is an unknown monitor.
@@ -85,47 +77,42 @@ export function readMonitorDetail(
 	return readDetail(homeDir, roots, id);
 }
 
+interface EventRow {
+	slot_at: number;
+	updated_at: number;
+	stage: string;
+	manual: number;
+	attempts: number;
+	error: string | null;
+}
+
 function readDetail(homeDir: string, roots: MonitorDetailRoots, id: string): MonitorDetail {
 	const dbPath = join(homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) return { ok: false, error: "no_database" };
-	const db = new Database(dbPath, { readonly: true, strict: true });
-	let sql: MonitorSql | null;
-	let events: Array<{
-		slot_at: number;
-		updated_at: number;
-		stage: string;
-		manual: number;
-		attempts: number;
-		error: string | null;
-	}>;
-	try {
-		sql = db.query<MonitorSql, [string]>("SELECT * FROM monitors WHERE id = ?").get(id);
-		events =
-			sql === null
-				? []
-				: db
-						.query<(typeof events)[number], [string, number]>(
-							"SELECT slot_at, updated_at, stage, manual, attempts, error FROM monitor_events WHERE monitor_id = ? ORDER BY event_id DESC LIMIT ?",
-						)
-						.all(id, RUN_LIMIT);
-	} finally {
-		db.close();
-	}
+	using db = new Database(dbPath, { readonly: true, strict: true });
+	const sql = db.query<MonitorSql, [string]>("SELECT * FROM monitors WHERE id = ?").get(id);
 	if (sql === null) return { ok: false, error: "unknown_monitor" };
+	const events = db
+		.query<EventRow, [string, number]>(
+			"SELECT slot_at, updated_at, stage, manual, attempts, error FROM monitor_events WHERE monitor_id = ? ORDER BY event_id DESC LIMIT ?",
+		)
+		.all(id, RUN_LIMIT);
 	const monitor = toMonitor(sql);
 	const instruction = head(monitor.instruction, INSTRUCTION_CHARS);
+	const procedure = (path: string): MonitorProcedure => {
+		const name = maskText(path.slice(path.lastIndexOf("/") + 1));
+		return attempt(
+			() => {
+				const file = resolveProcedureFile(path, roots.workspaceDir, roots.scriptsRoot);
+				return { name, ...head(readFileRange(file, 0, PROCEDURE_HEAD_BYTES).toString("utf8"), PROCEDURE_CHARS) };
+			},
+			() => ({ name, error: "unreadable" }),
+		);
+	};
 	return {
 		ok: true,
 		instruction: instruction.truncated ? `${head(instruction.text, INSTRUCTION_CHARS - 1).text}…` : instruction.text,
-		procedures: monitor.procedureFiles.map((path): MonitorProcedure => {
-			const name = maskText(path.slice(path.lastIndexOf("/") + 1));
-			try {
-				const file = resolveProcedureFile(path, roots.workspaceDir, roots.scriptsRoot);
-				return { name, ...head(readProcedureHead(file), PROCEDURE_CHARS) };
-			} catch {
-				return { name, error: "unreadable" };
-			}
-		}),
+		procedures: monitor.procedureFiles.map(procedure),
 		runs: events.map((event) => ({
 			slotAt: localIso(event.slot_at, roots.timezone),
 			stage: event.stage,
