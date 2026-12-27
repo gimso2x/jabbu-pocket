@@ -3,11 +3,12 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { TASK_REMOVED_EXIT, TASK_REMOVED_NOTICE } from "../dispatch/removed-args";
 import { escapeControl } from "../escape-control";
+import { isParseArgsError } from "./command";
 import type { doctorCommand as DoctorCommand } from "./doctor";
 import type { GatesCommandDeps } from "./gates";
 import { joinLines, parseArgsReason } from "./linear-text";
 
-// Every command module is imported where its `case` runs: a short-lived call (`status`, `inject`) loads only
+// Every command module is imported where its entry of `COMMANDS` runs: a short-lived call (`status`, `inject`) loads only
 // its own imports, not the daemon's and the dashboard's.
 
 /** This checkout (src/cli/index.ts → repo root): the daemon's code and any code rollback journal. */
@@ -21,8 +22,7 @@ export async function doctorCommand(...args: Parameters<typeof DoctorCommand>): 
 /** The `JABBU_TEST_HOOKS=1` host readers as gates and status deps; none in production. */
 async function hostLoadDeps(env: Record<string, string | undefined>): Promise<GatesCommandDeps> {
 	const { testHostLoad, testStatfs } = await import("../ops/test-host-hooks");
-	const [hostLoad, statfs] = [testHostLoad(env), testStatfs(env)];
-	return { ...(hostLoad === undefined ? {} : { hostLoad }), ...(statfs === undefined ? {} : { statfs }) };
+	return { hostLoad: testHostLoad(env), statfs: testStatfs(env) };
 }
 
 /** `jabbu-pocket --version`: the package.json version of this checkout; a damaged file names itself on stderr instead of throwing. */
@@ -37,6 +37,56 @@ export function versionCommand(pkgPath: string = join(REPO_DIR, "package.json"))
 	}
 }
 
+type Env = Record<string, string | undefined>;
+type Run = (args: string[], homeDir: string, env: Env) => number | Promise<number>;
+
+const COMMANDS: Record<string, Run> = {
+	init: async (args, _home, env) => (await import("./init")).initCommand(args, env),
+	units: async (args, _home, env) => (await import("./units")).unitsCommand(args, env),
+	daemon: async (_args, homeDir, env) => {
+		// Read right before loadConfig validates it: only this text may become config.json.last-good at ready.
+		const [{ loadConfig }, { readConfigText }, { runDaemon }] = await Promise.all([
+			import("../config"),
+			import("../ops/apply"),
+			import("../daemon/run"),
+		]);
+		const bootConfigText = readConfigText(homeDir);
+		return await runDaemon(loadConfig(homeDir), env, bootConfigText);
+	},
+	status: async (args, homeDir, env) =>
+		(await import("./status")).statusCommand(args, homeDir, {
+			...(await hostLoadDeps(env)),
+			...(await import("../ops/test-host-hooks")).testStatusIpc(env),
+		}),
+	doctor: (_args, homeDir) => doctorCommand(homeDir, (line) => process.stdout.write(`${line}\n`)),
+	gc: async (args, homeDir) => (await import("./gc")).gcCommand(args, homeDir),
+	backup: async (args, homeDir) => (await import("./backup")).backupCommand(args, homeDir),
+	"check-backup-migrates": async (args) => (await import("./check-backup-migrates")).checkBackupMigratesCommand(args),
+	freeze: async (args, homeDir) => (await import("./freeze")).freezeCommand(args, homeDir),
+	unfreeze: async (args, homeDir) => (await import("./freeze")).unfreezeCommand(args, homeDir),
+	gates: async (args, homeDir, env) => (await import("./gates")).gatesCommand(args, homeDir, await hostLoadDeps(env)),
+	inject: async (args, homeDir) => (await import("./inject")).injectCommand(args, homeDir),
+	notify: async (args, homeDir) => (await import("./notify")).notifyCommand(args, homeDir),
+	followup: async (args, homeDir) => (await import("./notify")).followupCommand(args, homeDir),
+	upload: async (args, homeDir) => (await import("./upload")).uploadCommand(args, homeDir),
+	onboarding: async (args, homeDir) => (await import("./onboarding")).onboardingCommand(args, homeDir),
+	drain: async (args, homeDir) => (await import("./drain")).drainCommand(args, homeDir),
+	deliveries: async (args, homeDir) => (await import("./deliveries")).deliveriesCommand(args, homeDir),
+	apply: async (args, homeDir, env) => (await import("./apply")).applyCommand(args, homeDir, env),
+	update: async (args, homeDir, env) => (await import("./update")).updateCommand(args, homeDir, env),
+	omp: async (args, homeDir, env) => (await import("./omp")).ompCommand(args, homeDir, env),
+	quota: async (args, homeDir) => (await import("./quota")).quotaCommand(args, homeDir),
+	restore: async (args, homeDir) => (await import("./restore")).restoreCommand(args, homeDir),
+	reload: async (_args, homeDir) => (await import("./reload")).reloadCommand(homeDir),
+	monitors: async (args, homeDir) => (await import("./monitors")).monitorsCommand(args, homeDir),
+	tasks: () => {
+		process.stderr.write(`${TASK_REMOVED_NOTICE}\n`);
+		return TASK_REMOVED_EXIT;
+	},
+	lanes: async (args, homeDir) => (await import("./lanes")).lanesCommand(args, homeDir),
+	dashboard: async (args, homeDir) => (await import("./dashboard")).dashboardCommand(args, homeDir),
+};
+
 /** Entry point of `jabbu`; resolves with the process exit code. */
 export async function runCli(argv: string[], env: Record<string, string | undefined> = process.env): Promise<number> {
 	const [command, ...rest] = argv;
@@ -48,119 +98,43 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			return 0;
 		}
 		// `<command> --help` (exactly that one argument) is the only shape `commandHelp` answers.
-		if (command !== undefined && rest.length === 1 && rest[0] === "--help") {
+		if (rest.length === 1 && rest[0] === "--help") {
 			const help = (await import("./help")).commandHelp(command, rest);
 			if (help !== undefined) {
 				process.stdout.write(help);
 				return 0;
 			}
 		}
-		const { defaultHomeDir, loadConfig } = await import("../config");
+		const { defaultHomeDir } = await import("../config");
 		const homeDir = resolve(defaultHomeDir(env));
 		// `daemon`, `doctor` and `reload` take no arguments: refuse any stray one here, so
 		// `daemon --help` cannot boot the daemon and `doctor --json` cannot run unchecked.
-		if (["daemon", "doctor", "reload"].includes(command ?? "") && rest.length > 0)
-			parseArgs({ args: rest, options: {} });
-		switch (command) {
-			case "init":
-				return (await import("./init")).initCommand(rest, env);
-			case "units":
-				return (await import("./units")).unitsCommand(rest, env);
-			case "daemon": {
-				// Read right before loadConfig validates it: only this text may become config.json.last-good at ready.
-				const [{ readConfigText }, { runDaemon }] = await Promise.all([
-					import("../ops/apply"),
-					import("../daemon/run"),
-				]);
-				const bootConfigText = readConfigText(homeDir);
-				return await runDaemon(loadConfig(homeDir), env, bootConfigText);
-			}
-			case "status":
-				return await (await import("./status")).statusCommand(rest, homeDir, {
-					...(await hostLoadDeps(env)),
-					...(await import("../ops/test-host-hooks")).testStatusIpc(env),
-				});
-			case "doctor":
-				return await doctorCommand(homeDir, (line) => process.stdout.write(`${line}\n`));
-			case "gc":
-				return await (await import("./gc")).gcCommand(rest, homeDir);
-			case "backup":
-				return await (await import("./backup")).backupCommand(rest, homeDir);
-			case "check-backup-migrates":
-				return (await import("./check-backup-migrates")).checkBackupMigratesCommand(rest);
-			case "freeze":
-				return await (await import("./freeze")).freezeCommand(rest, homeDir);
-			case "unfreeze":
-				return await (await import("./freeze")).unfreezeCommand(rest, homeDir);
-			case "gates":
-				return (await import("./gates")).gatesCommand(rest, homeDir, await hostLoadDeps(env));
-			case "inject":
-				return await (await import("./inject")).injectCommand(rest, homeDir);
-			case "notify":
-				return await (await import("./notify")).notifyCommand(rest, homeDir);
-			case "followup":
-				return await (await import("./notify")).followupCommand(rest, homeDir);
-			case "upload":
-				return await (await import("./upload")).uploadCommand(rest, homeDir);
-			case "onboarding":
-				return (await import("./onboarding")).onboardingCommand(rest, homeDir);
-			case "drain":
-				return await (await import("./drain")).drainCommand(rest, homeDir);
-			case "deliveries":
-				return (await import("./deliveries")).deliveriesCommand(rest, homeDir);
-			case "apply":
-				return await (await import("./apply")).applyCommand(rest, homeDir, env);
-			case "update":
-				return await (await import("./update")).updateCommand(rest, homeDir, env);
-			case "omp":
-				return await (await import("./omp")).ompCommand(rest, homeDir, env);
-			case "quota":
-				return (await import("./quota")).quotaCommand(rest, homeDir);
-			case "restore":
-				return await (await import("./restore")).restoreCommand(rest, homeDir);
-			case "reload":
-				return await (await import("./reload")).reloadCommand(homeDir);
-			case "monitors":
-				return await (await import("./monitors")).monitorsCommand(rest, homeDir);
-			case "tasks":
-				process.stderr.write(`${TASK_REMOVED_NOTICE}\n`);
-				return TASK_REMOVED_EXIT;
-			case "lanes":
-				return await (await import("./lanes")).lanesCommand(rest, homeDir);
-			case "dashboard":
-				return await (await import("./dashboard")).dashboardCommand(rest, homeDir);
-			default:
-				process.stderr.write((await import("./help")).USAGE);
-				return 2;
-		}
+		if (["daemon", "doctor", "reload"].includes(command) && rest.length > 0) parseArgs({ args: rest, options: {} });
+		const run = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
+		if (run !== undefined) return await run(rest, homeDir, env);
+		process.stderr.write((await import("./help")).USAGE);
+		return 2;
 	} catch (error) {
-		// node:util parseArgs (unknown option, missing value, `--days -1`): an argument mistake, so a usage error.
-		if (isParseArgsError(error)) {
-			process.stderr.write(`${command}: ${parseArgsReason(joinLines(error.message))} (jabbu-pocket --help)\n`);
-			return 2;
-		}
-		// A relative JABBU_HOME names a different home per cwd: a usage error, like a bad flag.
-		if (isConfigError(error) && error.code === "home_relative") {
-			process.stderr.write(`${command}: ${escapeControl(error.message)}\n`);
-			return 2;
-		}
-		// A missing home (or config) before `init` names the next command: the bare `home_missing: <path>` does not.
-		if (isConfigError(error) && (error.code === "home_missing" || error.code === "config_missing")) {
-			process.stderr.write(
-				`${command}: ${escapeControl(error.message)} (no home yet: run the \`init\` command first)\n`,
-			);
-			return 1;
-		}
-		process.stderr.write(`${command}: ${escapeControl(isConfigError(error) ? error.message : String(error))}\n`);
-		return 1;
+		const [text, code] = failureOf(error);
+		process.stderr.write(`${command}: ${text}\n`);
+		return code;
 	}
+}
+
+/** What the owner reads of an error no command handled, and the exit code. */
+function failureOf(error: unknown): [text: string, code: number] {
+	// node:util parseArgs (unknown option, missing value, `--days -1`): an argument mistake, so a usage error.
+	if (isParseArgsError(error)) return [`${parseArgsReason(joinLines(error.message))} (jabbu-pocket --help)`, 2];
+	if (!isConfigError(error)) return [escapeControl(String(error)), 1];
+	const text = escapeControl(error.message);
+	// A relative JABBU_HOME names a different home per cwd: a usage error, like a bad flag.
+	if (error.code === "home_relative") return [text, 2];
+	// A missing home (or config) before `init` names the next command: the bare `home_missing: <path>` does not.
+	const isMissing = error.code === "home_missing" || error.code === "config_missing";
+	return [isMissing ? `${text} (no home yet: run the \`init\` command first)` : text, 1];
 }
 
 /** A `ConfigError` from `../config` (name + string `code`), recognised by shape: the module is loaded lazily. */
 function isConfigError(error: unknown): error is Error & { code: string } {
 	return error instanceof Error && error.name === "ConfigError" && "code" in error && typeof error.code === "string";
-}
-
-function isParseArgsError(error: unknown): error is Error {
-	return error instanceof Error && "code" in error && String(error.code).startsWith("ERR_PARSE_ARGS_");
 }
