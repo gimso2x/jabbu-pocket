@@ -42,6 +42,8 @@ export function buildRunnerScript(dirExpr: string, ompBin: string, args: readonl
 		'    if ! mv "$next" "$DIR/pending/current" 2>/dev/null; then [ ! -e "$next" ] || exit 1; continue; fi',
 		'    prompt=$(cat "$DIR/pending/current")',
 		'    rm -f "$DIR/pending/current"',
+		// Gone before omp runs: a runner that dies during this one must not leave the earlier answer to be read as its own.
+		'    rm -f "$DIR/last-answer.txt"',
 		"    extra=()",
 		'    if [ -n "$(find "$DIR/session" -maxdepth 2 -name "*.jsonl" -print -quit 2>/dev/null)" ]; then',
 		"      extra+=(--continue)",
@@ -79,7 +81,13 @@ export function buildRunnerScript(dirExpr: string, ompBin: string, args: readonl
 		"            err = ef.read().strip()",
 		"    except Exception:",
 		"        pass",
-		'    text = err or (f"(exit {rc})" if rc != "0" else "(빈 출력)")',
+		"    text = err",
+		'if rc != "0":',
+		// What a failed run wrote is not its final answer, so say so: last, as `read` serves only the end of a long one.
+		'    mark = f"(비정상 종료: 종료 코드 {rc})"',
+		'    text = f"{text}\\n{mark}" if text else mark',
+		"elif not text:",
+		'    text = "(빈 출력)"',
 		'tmp = dst + ".tmp"',
 		'with open(tmp, "w", encoding="utf-8") as out:',
 		"    out.write(text)",
