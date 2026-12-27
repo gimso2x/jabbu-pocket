@@ -107,11 +107,13 @@ export interface DiscordChannelInfo {
 	threadMetadata?: DiscordThreadMetadata | undefined; // threads only
 }
 
-/** A thread's `thread_metadata`: only the fields the idle-archive sweep reads. */
+/** A thread's `thread_metadata`: only the fields the idle-archive sweep and the recovery read. */
 export interface DiscordThreadMetadata {
 	archived?: boolean | undefined;
 	locked?: boolean | undefined;
 	archiveTimestamp?: string | undefined;
+	/** When the thread was opened (threads made since 2022-01-09 carry it). */
+	createTimestamp?: string | undefined;
 }
 
 function parseThreadMetadata(value: unknown): DiscordThreadMetadata | undefined {
@@ -121,6 +123,7 @@ function parseThreadMetadata(value: unknown): DiscordThreadMetadata | undefined 
 		...(typeof meta.archived === "boolean" ? { archived: meta.archived } : {}),
 		...(typeof meta.locked === "boolean" ? { locked: meta.locked } : {}),
 		...(typeof meta.archive_timestamp === "string" ? { archiveTimestamp: meta.archive_timestamp } : {}),
+		...(typeof meta.create_timestamp === "string" ? { createTimestamp: meta.create_timestamp } : {}),
 	};
 }
 
