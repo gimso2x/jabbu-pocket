@@ -1050,6 +1050,24 @@ describe("config", () => {
 			expect(cfg.dispatchHosts).toEqual(withArgs);
 		});
 
+		test("dispatchHosts.<h>.description trims valid text and rejects blank, control chars, >200 chars, or non-strings", () => {
+			const valid = load(
+				baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", description: "  Linux x64 build box  " } } }),
+			);
+			expect(valid.dispatchHosts?.wsl?.description).toBe("Linux x64 build box");
+			const atMax = "가".repeat(200);
+			expect(
+				load(baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", description: ` ${atMax} ` } } })).dispatchHosts?.wsl
+					?.description,
+			).toBe(atMax);
+			for (const bad of ["", "   ", "line1\nline2", "has\0nul", "a".repeat(201), 123]) {
+				expectInvalid(
+					baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", description: bad } } }),
+					"field=dispatchHosts.wsl.description",
+				);
+			}
+		});
+
 		test("r47 C-F3: two dispatchHosts repos keys that collide after the trailing-slash strip are rejected", () => {
 			const hosts = { wsl: { ssh: "wsl", repos: { "/srv/a": "/r/a", "/srv/a/": "/r/b" } } };
 			expectInvalid(baseConfig({ dispatchHosts: hosts }), "(field=dispatchHosts.wsl.repos./srv/a/)");

@@ -211,6 +211,7 @@ chmod 600 ~/.jabbu/secrets/*
 예: `{"wsl": {"ssh": "wsl", "workDir": "/home/<user>/work"}}`. `runtime`은 `"ssh-omp"`(기본이자 유일한 값), 호스트마다 `ompBin`·`memoryHigh`·`memoryMax`·`pool`·`repos`도 받습니다(`repos`는 형식만 검사하고 지금은 쓰는 곳이 없습니다).
 
 - `ssh`: 공백·제어문자 없고 `-`로 시작하지 않아야 합니다(`config_invalid field=dispatchHosts.<이름>.ssh`).
+- `description`: 모델에 보여 줄 호스트 용도·정적 사양 한 줄(선택, 200자 이내·제어문자 금지). 등록된 호스트 키와 함께 `jabbu_dispatch` 도구 설명에 정렬된 순서로 표시됩니다.
 - `memoryHigh`·`memoryMax`: `ssh-omp` 워커 단위의 systemd-run `MemoryHigh=`·`MemoryMax=`(`<양의 정수>K|M|G`, 예 `"4G"`, 틀리면 `config_invalid`). `pool.memoryHigh`·`pool.memoryMax`보다 우선합니다.
 - `ompArgs`: 문자열 배열(예 `["--prewalk"]`), 그 호스트 원격 omp 워커에 덧붙습니다. 그 호스트의 omp 설정으로 해석되므로(`--prewalk`면 그 호스트 smol 모델) smol을 먼저 맞춥니다.
 - `ompProfile`(`^[a-z0-9][a-z0-9._-]{0,63}$`): 그 호스트 원격 omp 워커(`ssh-omp`·simple 위임)의 프로필. 없으면 봇의 `ompProfile`, 그것도 없으면 원격 계정 기본 에이전트 디렉터리. 호스트에 프로필이 없으면 시작을 거부합니다(`omp sync` 필요).

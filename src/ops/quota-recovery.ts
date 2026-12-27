@@ -185,6 +185,7 @@ export const RECOVERY_REPORT_MAX_AGE_MS = 5 * 60_000;
  * evidence (fail-closed). */
 function freshAfterFailure(failedAt: number, now: number): (report: UsageReport) => boolean {
 	return (report) =>
+		report.headerDerived !== true &&
 		report.fetchedAt !== undefined &&
 		report.fetchedAt > failedAt &&
 		report.fetchedAt <= now &&

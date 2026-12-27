@@ -152,6 +152,36 @@ describe("usage", () => {
 			]);
 		});
 
+		test("marks header-derived usage metadata without retaining metadata or PII", () => {
+			const parsed = parseUsageResponse({
+				reports: [
+					{ provider: "anthropic", limits: [], metadata: { source: "ratelimit-headers", email: "a@example.com" } },
+					{
+						provider: "openai-codex",
+						limits: [],
+						metadata: { endpoint: "https://example.invalid/usage", headersUpdatedAt: 1_700_000_000_000 },
+					},
+					{
+						provider: "anthropic",
+						limits: [],
+						metadata: { endpoint: "https://example.invalid/usage", accountId: "acct-1" },
+					},
+					{ provider: "zai", limits: [], metadata: { headersUpdatedAt: null } },
+					{ provider: "google", limits: [] },
+				],
+			});
+			expect(parsed?.reports).toEqual([
+				{ provider: "anthropic", headerDerived: true, limits: [] },
+				{ provider: "openai-codex", headerDerived: true, limits: [] },
+				{ provider: "anthropic", limits: [] },
+				{ provider: "zai", limits: [] },
+				{ provider: "google", limits: [] },
+			]);
+			expect(JSON.stringify(parsed)).not.toContain("a@example.com");
+			expect(JSON.stringify(parsed)).not.toContain("acct-1");
+			expect(JSON.stringify(parsed)).not.toContain("metadata");
+		});
+
 		test("preserves numeric usageAuthRejected in accountsWithoutUsage and ignores non-numeric values", () => {
 			const parsed = parseUsageResponse({
 				reports: [],

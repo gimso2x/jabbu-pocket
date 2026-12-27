@@ -1362,3 +1362,85 @@ describe("skipExhaustedWorkerTier", () => {
 		expect(noCheck).toBe(worker);
 	});
 });
+
+describe("QuotaRecoveryTracker headerDerived reports", () => {
+	const limitUnderHold = { label: "5h", amount: { unit: "fraction", usedFraction: 0.2 } };
+
+	test("keeps provider holds on ratelimit-headers and headersUpdatedAt reports until a full usage report arrives", () => {
+		const failedAt = 1_797_405_365_000;
+		const now = failedAt + 60_000;
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({ provider: "anthropic", originKey: "discord/dm/1", reason: "429", now: failedAt });
+
+		const headerOnly = parseUsageResponse({
+			reports: [
+				{
+					provider: "anthropic",
+					fetchedAt: now,
+					limits: [limitUnderHold],
+					metadata: { source: "ratelimit-headers" },
+				},
+			],
+		});
+		expect(headerOnly).toBeDefined();
+		expect(tracker.evaluateUsageRecovery(headerOnly as UsageResponse, 95, now)).toEqual([]);
+		expect(tracker.hasHolds).toBe(true);
+
+		const merged = parseUsageResponse({
+			reports: [
+				{
+					provider: "anthropic",
+					fetchedAt: now,
+					limits: [limitUnderHold],
+					metadata: { endpoint: "https://example.invalid/usage", headersUpdatedAt: now },
+				},
+			],
+		});
+		expect(merged).toBeDefined();
+		expect(tracker.evaluateUsageRecovery(merged as UsageResponse, 95, now)).toEqual([]);
+		expect(tracker.hasHolds).toBe(true);
+
+		const fullReport = parseUsageResponse({
+			reports: [
+				{
+					provider: "anthropic",
+					fetchedAt: now + 10_000,
+					limits: [limitUnderHold],
+					metadata: { endpoint: "https://example.invalid/usage" },
+				},
+			],
+		});
+		expect(fullReport).toBeDefined();
+		expect(tracker.evaluateUsageRecovery(fullReport as UsageResponse, 95, now + 10_000)).toEqual([
+			{ provider: "anthropic", origins: ["discord/dm/1"], reason: "headroom_recovered" },
+		]);
+		expect(tracker.hasHolds).toBe(false);
+	});
+
+	test("keeps a wildcard hold when any report is header-derived", () => {
+		const failedAt = 1_797_405_365_000;
+		const now = failedAt + 60_000;
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({ provider: "*", originKey: "discord/dm/1", reason: "429", now: failedAt });
+
+		const mixed = parseUsageResponse({
+			reports: [
+				{
+					provider: "anthropic",
+					fetchedAt: now,
+					limits: [limitUnderHold],
+					metadata: { endpoint: "https://example.invalid/usage" },
+				},
+				{
+					provider: "openai-codex",
+					fetchedAt: now,
+					limits: [limitUnderHold],
+					metadata: { source: "ratelimit-headers" },
+				},
+			],
+		});
+		expect(mixed).toBeDefined();
+		expect(tracker.evaluateUsageRecovery(mixed as UsageResponse, 95, now)).toEqual([]);
+		expect(tracker.hasHolds).toBe(true);
+	});
+});

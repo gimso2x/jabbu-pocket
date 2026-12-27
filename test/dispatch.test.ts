@@ -712,6 +712,28 @@ describe("worker runtime gating (headless port or dispatchHosts)", () => {
 		}
 		expect(calls).toEqual([]);
 	});
+
+	test("host parameter description lists sorted dispatchHosts keys and descriptions deterministically", () => {
+		const descOf = (hosts: Record<string, { ssh: string; description?: string }>): string => {
+			const { built } = dispatchTool({ dispatchHosts: () => hosts });
+			const props = built.parameters.properties as { host?: { description?: string } };
+			return props.host?.description ?? "";
+		};
+		const first = descOf({
+			wsl: { ssh: "wsl", description: "Linux x64 16c" },
+			oci: { ssh: "oci" },
+			oci2: { ssh: "oci2", description: "  Linux arm64 4c 23GiB  " },
+		});
+		const reordered = descOf({
+			oci2: { ssh: "oci2", description: "  Linux arm64 4c 23GiB  " },
+			wsl: { ssh: "wsl", description: "Linux x64 16c" },
+			oci: { ssh: "oci" },
+		});
+		expect(first).toBe(
+			"원격 실행 대상(config dispatchHosts 키) 또는 local(simple을 로컬에 고정). 등록 호스트: oci, oci2(Linux arm64 4c 23GiB), wsl(Linux x64 16c)",
+		);
+		expect(reordered).toBe(first);
+	});
 });
 
 describe("runOmpPrint argv", () => {

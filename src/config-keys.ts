@@ -201,12 +201,19 @@ const RESERVED_HOST_NAMES = ["__proto__", "constructor", "prototype", "local", "
 const sshOmp = oneOf(["ssh-omp"]);
 const memory = match(MEMORY_LIMIT);
 const hostPath = match(/^[^\p{Cc}]+$/u);
+const HOST_DESCRIPTION_MAX = 200;
+/** One-line host purpose/hardware note exposed to the model: non-blank, no control chars, trimmed, 200 code points max. */
+const hostDescription = to(
+	text((value) => [...value.trim()].length <= HOST_DESCRIPTION_MAX),
+	(value) => value.trim(),
+);
 
 /** One `dispatchHosts` entry: ssh target, remote work directory, runtime, remote binaries, pool and repo mappings. */
 const dispatchHost = obj(
 	{
 		ssh: need(sshTarget),
 		workDir: hostPath,
+		description: hostDescription,
 		runtime: (value, field, ctx) => (value === "herdr" ? removed(HERDR_RUNTIME_REMOVED) : sshOmp)(value, field, ctx),
 		ompBin: hostPath,
 		ompProfile,
