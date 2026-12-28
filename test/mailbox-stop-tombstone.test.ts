@@ -57,7 +57,7 @@ describe("pre-admission cancel watermark for !stop and !new", () => {
 		home.remove();
 	});
 
-	async function startDaemon(hold = true): Promise<Daemon> {
+	async function startDaemon(hold = true, Driver: typeof FakeOmpDriver = FakeOmpDriver): Promise<Daemon> {
 		const base = discordBinding(transport);
 		const capturing: ChannelBinding = {
 			port: base.port,
@@ -73,7 +73,7 @@ describe("pre-admission cancel watermark for !stop and !new", () => {
 			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
 			stopDrainMs: 10,
 			driverFactory: (origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: hold });
+				const driver = new Driver({ sessionDir, store: sessions, holdTurns: hold });
 				drivers.set(origin, driver);
 				return driver;
 			},
@@ -258,5 +258,75 @@ describe("pre-admission cancel watermark for !stop and !new", () => {
 			expect(restarted.store.getInbound(liveId)).toBeDefined();
 			expect(restarted.store.getInbound(liveId)?.state).not.toBe("discarded");
 		}
+	});
+
+	// L2 QA 20261228: a slash command's id (`slash:<interaction id>`) carries its send time like a message id does.
+	const slashOf = (n: number, text: string) => ({
+		platformMessageId: `slash:${MSG(n)}`,
+		originKey: DM_ORIGIN,
+		ownerVerified: true as const,
+		text,
+		threadRef: `${OWNER_DM}:-`,
+	});
+	const messageOf = (n: number, text: string) => ({
+		...slashOf(n, text),
+		platformMessageId: idOf(n),
+		threadRef: idOf(n),
+	});
+
+	for (const command of ["new", "stop"] as const) {
+		test(`slash /${command}: a message sent after it runs although it arrived before the abort finished; an earlier one is dropped`, async () => {
+			const abortStarted = Promise.withResolvers<void>();
+			const releaseAbort = Promise.withResolvers<void>();
+			const prompted: string[] = [];
+			const ranAfter = Promise.withResolvers<void>();
+			class GatedAbortDriver extends FakeOmpDriver {
+				override async prompt(text: string): Promise<string> {
+					const opRef = await super.prompt(text);
+					prompted.push(text);
+					if (text.includes("명령 뒤 요청")) ranAfter.resolve();
+					return opRef;
+				}
+				override async abort(): Promise<void> {
+					abortStarted.resolve();
+					await releaseAbort.promise;
+					await super.abort();
+				}
+				override async abortAndClearQueue(): Promise<void> {
+					abortStarted.resolve();
+					await releaseAbort.promise;
+					await super.abortAndClearQueue();
+				}
+			}
+			const daemon = await startDaemon(true, GatedAbortDriver);
+			await needCore().onInbound(messageOf(100, "돌고 있는 작업"));
+			const cancel = needCore().onInbound(slashOf(102, `!${command}`));
+			await within(abortStarted.promise, 2_000, "abort started");
+			// The sink records a row before its first await, so both rows exist while the abort is still open.
+			const before = needCore().onInbound(messageOf(101, "명령 앞 요청"));
+			const after = needCore().onInbound(messageOf(103, "명령 뒤 요청"));
+			releaseAbort.resolve();
+			await Promise.all([cancel, before, after]);
+
+			await within(ranAfter.promise, 2_000, "the later message's prompt");
+			expect(prompted).toHaveLength(2);
+			expect(daemon.store.getInbound(idOf(101))?.state).toBe("discarded");
+			expect(daemon.store.getInbound(idOf(101))?.opRef).toBe(`${command}:slash:${MSG(102)}`);
+			expect(daemon.store.getInbound(idOf(103))?.state).toBe("dispatched");
+			expect(daemon.store.getOrigin(DM_ORIGIN)?.epoch).toBe(command === "new" ? 2 : 1);
+		});
+	}
+
+	test("slash /new leaves a cancel watermark: a message sent before it is dropped, an earlier slash row is not", async () => {
+		const daemon = await startDaemon(false);
+		await needCore().onInbound(slashOf(202, "!new"));
+		await transport.waitForPosts((text) => text.includes("새 대화를 시작했습니다"));
+		expect(readCancelWatermark(daemon.store, DM_ORIGIN)?.id).toBe(`slash:${MSG(202)}`);
+
+		await needCore().onInbound(messageOf(201, "늦게 읽힌 요청"));
+		expect(daemon.store.getInbound(idOf(201))?.state).toBe("discarded");
+
+		await needCore().onInbound(slashOf(200, "!model"));
+		expect(daemon.store.getInbound(`slash:${MSG(200)}`)?.state).not.toBe("discarded");
 	});
 });

@@ -121,6 +121,14 @@ describe("discordSentAt", () => {
 		}
 	});
 
+	test("a slash command's row reads by its interaction snowflake; a slash-shaped id of the bot's own has no time", () => {
+		expect(discordSentAt("slash:100000000000000001")).toBe(snowflakeTime("100000000000000001"));
+		expect(discordSentAt("cut-slash:100000000000000001")).toBe(snowflakeTime("100000000000000001"));
+		for (const id of [`slash:${DM}:abc123`, `slash:${DM}:123456789012`, "slash:100000000000000001x"]) {
+			expect(discordSentAt(id)).toBeUndefined();
+		}
+	});
+
 	test("r66 F2: a #handoff row reads by its source message's snowflake time", () => {
 		// The thread is opened on that message, so its time is the handoff's time: a handoff handed off after
 		// the stop survives `!stop` like any other post-stop steer.
