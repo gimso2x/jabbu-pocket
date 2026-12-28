@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config";
-import type { PrTools } from "../src/lanes/pr";
+import type { LandResult } from "../src/lanes/land";
+import { defaultPrTools, type PrTools } from "../src/lanes/pr";
 import { ciNeedsOf } from "../src/lanes/pr-land-steps";
 import { OWNER_PAUSE_HELD } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
-import { git } from "./helpers/git-fixtures";
-import { cardPosts, countingLand, realLander } from "./helpers/lane-fixtures-a";
-import type { LaneHarnessExtra } from "./helpers/lane-harness";
+import type { LaneLand } from "../src/store/lane-meta";
+import { CHANNEL } from "./helpers/bot-home";
+import { git as gitOf } from "./helpers/git-fixtures";
+import { CHECK_A, cardPosts, countingLand, realLander } from "./helpers/lane-fixtures-a";
+import type { LaneHarness, LaneHarnessExtra } from "./helpers/lane-harness";
 import { useLandWorld } from "./helpers/lane-land-world";
 import { usePrLandWorld } from "./helpers/lane-pr-land-world";
 import { within } from "./helpers/within";
@@ -28,9 +33,47 @@ function beforeGh(tools: PrTools, verb: string, once: () => Promise<unknown>): P
 	};
 }
 
+const landOfLane = (h: LaneHarness, name: string): LaneLand => {
+	const land = h.store.getLane(name)?.meta.land;
+	if (land === undefined) throw new Error(`${name} has no landing`);
+	return land;
+};
+
 describe("`멈춰` against an owner's direct merge", () => {
-	const { closedLane, harness, headOf, killedAfter, mergeId, ownerLand, repoWithOrigin, closeLane, shownNow, tick } =
-		useLandWorld();
+	const {
+		closedLane,
+		harness,
+		headOf,
+		killedAfter,
+		mergeId,
+		ownerLand,
+		recordingGit,
+		repoWithOrigin,
+		closeLane,
+		shownNow,
+		tick,
+	} = useLandWorld();
+
+	/** The real landing whose first git call `at` accepts waits for `gate`: `entered` resolves once it got there. */
+	function heldAt(at: (args: string[]) => boolean) {
+		const entered = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		let held = false;
+		const rec = recordingGit(async (args, run) => {
+			if (!held && at(args)) {
+				held = true;
+				entered.resolve();
+				await gate.promise;
+			}
+			return run();
+		});
+		return { ...rec, land: realLander(rec.git), arrived: () => within(entered.promise, 10_000, "the git call"), gate };
+	}
+	const isMerge = (args: string[]): boolean => args.includes("--ff-only");
+	/** The landing reads whether the claim is in the base branch: nothing is moved yet. */
+	const isLandedRead = (args: string[]): boolean => args.includes("--is-ancestor");
+
+	const HELD_TEXT = expect.stringContaining("머지 예약을 거뒀습니다");
 
 	/** A closed lane whose turn still writes its closing report, the owner's merge waiting for it. */
 	async function reserved(extra: LaneHarnessExtra = {}) {
@@ -72,28 +115,189 @@ describe("`멈춰` against an owner's direct merge", () => {
 		expect(headOf(repo, `refs/heads/${base}`)).toBe(sha);
 	});
 
-	test("while it runs: the answer says it is under way, and it ends", async () => {
-		const entered = Promise.withResolvers<void>();
-		const gate = Promise.withResolvers<void>();
-		const real = realLander();
-		const { h, lane, bare, base, sha } = await closedLane({
-			land: async (request, hooks) => {
-				entered.resolve();
-				await gate.promise;
-				return real(request, hooks);
-			},
-		});
+	test("while it merges: the answer says it is under way, and it ends", async () => {
+		const git = heldAt(isMerge);
+		const { h, lane, bare, base, sha } = await closedLane({ land: git.land });
 		const landing = h.manager.requestLand(lane.name, "owner");
-		await within(entered.promise, 10_000, "the landing");
+		await git.arrived();
 		expect(await h.manager.pause(lane.name, "owner-message")).toEqual({
 			handled: false,
 			text: "머지가 이미 진행 중이라 보류하지 못했습니다.",
 		});
-		gate.resolve();
+		git.gate.resolve();
 		await landing;
 		await h.settle();
 		expect(h.store.getLane(lane.name)?.meta.land?.state).toBe("landed");
 		expect(headOf(bare, `refs/heads/${base}`)).toBe(sha);
+	});
+
+	test("while it only prepares: nothing is merged, the card asks again, and `머지해` merges once", async () => {
+		const git = heldAt(isLandedRead);
+		const { h, lane, repo, bare, base, sha } = await closedLane({ land: git.land });
+		const before = headOf(bare, `refs/heads/${base}`);
+		const landing = h.manager.requestLand(lane.name, "owner");
+		await git.arrived();
+		expect(await h.manager.pause(lane.name, "owner-message")).toMatchObject({ handled: true, text: HELD_TEXT });
+		git.gate.resolve();
+		expect((await landing).text).toContain("보류했습니다");
+		await h.settle();
+		await tick(h);
+		const land = h.store.getLane(lane.name)?.meta.land;
+		expect(land).toMatchObject({ state: "pending", autoLandHeld: OWNER_PAUSE_HELD });
+		expect(land?.requestedBy).toBeUndefined();
+		expect(land?.errors).toBeUndefined();
+		expect(shownNow(h.transport, land?.cardTs ?? "").components).toContain(mergeId(lane));
+		expect(git.count("--ff-only")).toBe(0);
+		expect(headOf(repo, `refs/heads/${base}`)).toBe(before);
+		expect(headOf(bare, `refs/heads/${base}`)).toBe(before);
+
+		expect((await ownerLand(h, lane.name)).handled).toBe(true);
+		expect(h.store.getLane(lane.name)?.meta.land?.state).toBe("landed");
+		expect(git.count("--ff-only")).toBe(1);
+		expect(headOf(bare, `refs/heads/${base}`)).toBe(sha);
+	});
+
+	test("held and asked for again before the run ends: merged once", async () => {
+		const git = heldAt(isLandedRead);
+		const { h, lane, bare, base, sha } = await closedLane({ land: git.land });
+		const landing = h.manager.requestLand(lane.name, "owner");
+		await git.arrived();
+		expect((await h.manager.pause(lane.name, "owner-message")).handled).toBe(true);
+		expect((await h.manager.requestLand(lane.name, "owner")).text).toContain("다시 걸었습니다");
+		git.gate.resolve();
+		await landing;
+		await h.settle();
+		await tick(h);
+		expect(h.store.getLane(lane.name)?.meta.land?.state).toBe("landed");
+		expect(git.count("--ff-only")).toBe(1);
+		expect(headOf(bare, `refs/heads/${base}`)).toBe(sha);
+	});
+
+	test("an auto-merge held, then the owner's `머지해`: the owner's request merges, once and pushed", async () => {
+		const git = heldAt(isLandedRead);
+		const { repo, bare, base } = repoWithOrigin();
+		const h = harness({ land: git.land, autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }) });
+		const closing = closeLane(h, repo);
+		await git.arrived();
+		const lane = h.store.listLanes().find((row) => row.meta.land?.requestedBy === "auto");
+		if (lane === undefined) throw new Error("no auto-merge is under way");
+		expect((await h.manager.pause(lane.name, "owner-message")).handled).toBe(true);
+		expect((await h.manager.requestLand(lane.name, "owner")).text).toContain("다시 걸었습니다");
+		git.gate.resolve();
+		const { sha } = await closing;
+		expect(git.count("--ff-only")).toBe(0);
+		expect(h.store.getLane(lane.name)?.meta.land).toMatchObject({ state: "pending", requestedBy: "owner" });
+		await tick(h);
+		expect(h.store.getLane(lane.name)?.meta.land?.state).toBe("landed");
+		expect(git.count("--ff-only")).toBe(1);
+		expect(headOf(bare, `refs/heads/${base}`)).toBe(sha);
+	});
+
+	const ENDS: Record<string, () => LandResult> = {
+		"not-ff": () => ({ state: "not-ff", reason: "앞서 있음" }),
+		blocked: () => ({ state: "blocked", reason: "막힘" }),
+		"with an error": () => {
+			throw new Error("git is gone");
+		},
+	};
+	for (const [ending, end] of Object.entries(ENDS)) {
+		test(`held, then the run ends ${ending}: the lane keeps waiting for the owner`, async () => {
+			const entered = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			const { h, lane } = await closedLane({
+				land: async () => {
+					entered.resolve();
+					await gate.promise;
+					return end();
+				},
+			});
+			// The third error in a row is the one that blocks the lane.
+			h.store.patchLane(lane.name, undefined, { land: { ...landOfLane(h, lane.name), errors: 2 } });
+			const landing = h.manager.requestLand(lane.name, "owner");
+			await within(entered.promise, 10_000, "the landing");
+			expect((await h.manager.pause(lane.name, "owner-message")).handled).toBe(true);
+			gate.resolve();
+			await landing;
+			await h.settle();
+			const row = h.store.getLane(lane.name);
+			expect(row?.status).toBe("closed");
+			expect(row?.meta.land).toMatchObject({ state: "pending", autoLandHeld: OWNER_PAUSE_HELD });
+			expect(row?.meta.land?.requestedBy).toBeUndefined();
+			expect(shownNow(h.transport, row?.meta.land?.cardTs ?? "").components).toContain(mergeId(lane));
+		});
+	}
+
+	test("the claim is in the base already and only push and cleanup are left: they do not run either", async () => {
+		const git = heldAt(isLandedRead);
+		const { h, lane, repo, bare, base, sha } = await closedLane({ land: git.land });
+		const before = headOf(bare, `refs/heads/${base}`);
+		gitOf(repo, "merge", "-q", "--ff-only", sha);
+		const landing = h.manager.requestLand(lane.name, "owner");
+		await git.arrived();
+		expect((await h.manager.pause(lane.name, "owner-message")).handled).toBe(true);
+		git.gate.resolve();
+		await landing;
+		await h.settle();
+		expect(git.count("push")).toBe(0);
+		expect(headOf(bare, `refs/heads/${base}`)).toBe(before);
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(true);
+		expect(h.store.getLane(lane.name)?.meta.land?.state).toBe("pending");
+	});
+
+	test("a landing queued behind another lane's of the same repository is held", async () => {
+		const git = heldAt(isMerge);
+		const { repo, bare, base } = repoWithOrigin();
+		const h = harness({ land: git.land });
+		const first = await closeLane(h, repo);
+		const second = await closeLane(h, repo, {
+			file: "b.txt",
+			acceptance: ['b.txt가 있다 [check: command ["test","-f","b.txt"]]'],
+		});
+		const landing = h.manager.requestLand(first.lane.name, "owner");
+		await git.arrived();
+		const queued = h.manager.requestLand(second.lane.name, "owner");
+		expect((await h.manager.pause(second.lane.name, "owner-message")).handled).toBe(true);
+		git.gate.resolve();
+		await Promise.all([landing, queued]);
+		await h.settle();
+		expect(h.store.getLane(first.lane.name)?.meta.land?.state).toBe("landed");
+		expect(h.store.getLane(second.lane.name)).toMatchObject({ status: "closed", meta: { land: { state: "pending" } } });
+		expect(headOf(bare, `refs/heads/${base}`)).toBe(first.sha);
+	});
+
+	for (const busy of [false, true]) {
+		test(`held while the card still turns to \`머지 중\` (lane turn running: ${busy}): nothing starts, nor is it called reserved`, async () => {
+			const counted = countingLand();
+			const { h, lane } = await closedLane({ land: counted.land, laneBusy: () => busy });
+			const landing = h.manager.requestLand(lane.name, "owner");
+			const paused = await h.manager.pause(lane.name, "owner-message");
+			expect(paused).toMatchObject({ handled: true, text: HELD_TEXT });
+			expect((await landing).text).toContain("보류했습니다");
+			await h.settle();
+			expect(counted.calls).toHaveLength(0);
+			const land = landOfLane(h, lane.name);
+			expect(land.requestedBy).toBeUndefined();
+			expect(shownNow(h.transport, land.cardTs ?? "").components).toContain(mergeId(lane));
+		});
+	}
+
+	test("held while the wiki draft is collected: no git runs and the draft is dropped", async () => {
+		const counted = countingLand();
+		const dropped: string[] = [];
+		let pause = async (): Promise<unknown> => undefined;
+		const { h, lane } = await closedLane({
+			land: counted.land,
+			wikiNotes: {
+				laneDraft: async () => void (await pause()),
+				laneDropDraft: (row) => void dropped.push(row.name),
+				laneLanded: async () => undefined,
+			},
+		});
+		pause = () => h.manager.pause(lane.name, "owner-message");
+		await ownerLand(h, lane.name);
+		expect(counted.calls).toHaveLength(0);
+		expect(dropped).toEqual([lane.name]);
+		expect(landOfLane(h, lane.name)).toMatchObject({ state: "pending", autoLandHeld: OWNER_PAUSE_HELD });
 	});
 
 	test("cut off after the merge, before the landing ended: it is not taken back, and the next tick ends it", async () => {
@@ -113,6 +317,41 @@ describe("`멈춰` against an owner's direct merge", () => {
 		expect(headOf(bare, `refs/heads/${base}`)).toBe(sha);
 	});
 
+	test("while an external PR is published: the answer stays that it is under way", async () => {
+		const { repo } = repoWithOrigin();
+		const answers: unknown[] = [];
+		let pause = async (): Promise<unknown> => undefined;
+		const h = harness({
+			prTools: {
+				git: defaultPrTools.git,
+				gh: async () => {
+					answers.push(await pause());
+					return { code: 1, stdout: "", stderr: "gh is down" };
+				},
+			},
+			requestApproval: async () => "approved",
+		});
+		const lane = await h.manager.start({
+			title: "외부 PR",
+			cwd: repo,
+			channel: CHANNEL,
+			acceptance: [CHECK_A],
+			risk: "L2",
+			externalPr: { repo: "up/proj", pushRemote: "origin" },
+		});
+		await h.settle();
+		writeFileSync(join(lane.cwd, "a.txt"), "a\n");
+		writeFileSync(join(lane.cwd, "pr-body.md"), "본문\n");
+		gitOf(lane.cwd, "add", "--", "a.txt", "pr-body.md");
+		gitOf(lane.cwd, "commit", "-q", "-m", "add a.txt");
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "done" });
+		await h.settle();
+		pause = () => h.manager.pause(lane.name, "owner-message");
+		await h.manager.requestPublish(lane.name);
+		await h.settle();
+		expect(answers[0]).toEqual({ handled: false, text: "머지가 이미 진행 중이라 보류하지 못했습니다." });
+	});
+
 	test("after it ended: nothing is held", async () => {
 		const { h, lane } = await closedLane();
 		await ownerLand(h, lane.name);
@@ -127,7 +366,7 @@ describe("`멈춰` against an owner's direct merge", () => {
 });
 
 describe("`멈춰` against a pull request landing", () => {
-	const { closed, closeLane, fixture, headOf, land, landOf, opened, poll, prHarness } = usePrLandWorld();
+	const { closed, closeLane, commitIn, fixture, headOf, land, landOf, opened, poll, prHarness } = usePrLandWorld();
 
 	test("while it waits for CI: green CI merges nothing, the PR stays open, and `머지해` merges it", async () => {
 		const { fx, h, lane } = await opened();
@@ -178,6 +417,52 @@ describe("`멈춰` against a pull request landing", () => {
 		await poll(h);
 		expect(fx.fake.callsOf("gh", "create")).toHaveLength(0);
 		expect(landOf(h, lane.name)).toMatchObject({ state: "pending" });
+		h.close();
+	});
+
+	test("before the first request is recorded as a PR landing: no PR is opened, and none is claimed to be kept", async () => {
+		const fx = fixture();
+		const dropped: string[] = [];
+		let pause = async (): Promise<unknown> => undefined;
+		const h = prHarness(fx, {
+			wikiNotes: {
+				laneDraft: async () => void (await pause()),
+				laneDropDraft: (row) => void dropped.push(row.name),
+				laneLanded: async () => undefined,
+			},
+		});
+		const lane = await closeLane(h, fx.repo);
+		let answer: unknown;
+		pause = async () => {
+			answer = await h.manager.pause(lane.name, "owner-message");
+		};
+		const outcome = await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(answer).toMatchObject({ handled: true, text: expect.stringContaining("머지 예약을 거뒀습니다") });
+		expect(outcome.text).not.toContain("만든 PR");
+		expect(fx.fake.callsOf("gh", "create")).toHaveLength(0);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pending", autoLandHeld: OWNER_PAUSE_HELD });
+		h.close();
+	});
+
+	test("held before the PR exists, then the base conflict ends the run: no PR is claimed to be kept", async () => {
+		const fx = fixture();
+		let pause = async (): Promise<unknown> => undefined;
+		const git: PrTools["git"] = async (argv, options) => {
+			if (argv.includes("fetch")) await pause();
+			return fx.fake.tools.git(argv, options);
+		};
+		const h = prHarness(fx, { prTools: { ...fx.fake.tools, git } });
+		const lane = await closeLane(h, fx.repo);
+		commitIn(fx.repo, ["elsewhere.txt"]);
+		gitOf(fx.repo, "push", "-q", "origin", "main");
+		pause = () => h.manager.pause(lane.name, "owner-message");
+		const outcome = await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(outcome.text).toContain("보류했습니다");
+		expect(outcome.text).not.toContain("만든 PR");
+		expect(fx.fake.prs).toHaveLength(0);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pending", autoLandHeld: OWNER_PAUSE_HELD });
 		h.close();
 	});
 
@@ -373,7 +658,7 @@ describe("a landing that has to go back to work while frozen", () => {
 	test("the base moved ahead of the PR lane: held, then sent back once", async () => {
 		const { fx, h, lane } = await closed();
 		commitIn(fx.repo, ["elsewhere.txt"]);
-		git(fx.repo, "push", "-q", "origin", "main");
+		gitOf(fx.repo, "push", "-q", "origin", "main");
 		h.freeze(true);
 		await land(h, lane.name);
 		await poll(h);
@@ -386,6 +671,7 @@ describe("a landing that has to go back to work while frozen", () => {
 		await poll(h);
 		expect(h.store.getLane(lane.name)?.status).toBe("working");
 		expect(told()).toHaveLength(1);
+		expect(h.logs.filter((line) => line.includes("lane_land_held"))).toHaveLength(0);
 		h.close();
 	});
 

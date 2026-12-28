@@ -111,12 +111,17 @@ export class PrLandHost {
 				bounces: 0,
 				mergeReadFails: 0,
 			};
-		if (land?.mode !== "pr" || prLand !== land?.prLand) {
-			this.#ctx.patchLand(name, {
+		const autoMerge = mode.config.autoMerge !== false;
+		if (land?.mode !== "pr" || prLand !== land.prLand || autoMerge !== land.autoMerge) {
+			const row = this.#ctx.patchLand(name, {
 				mode: "pr",
+				autoMerge,
 				...(resumed ? { state: "pr-open", requestedBy: undefined } : {}),
 				...(prLand === undefined ? {} : { prLand }),
 			});
+			// The open PR's card says who merges it: a setting changed since is shown at this read.
+			if (row.meta.land?.state === "pr-open" && autoMerge !== (land?.autoMerge !== false))
+				await this.#ctx.showResult(row, false);
 		}
 		return runPrLandSerialized(at.repo, () =>
 			runPrLanding(
@@ -162,8 +167,9 @@ export class PrLandHost {
 		const name = lane.name;
 		const ended = outcome.kind === "landed" || outcome.kind === "blocked" || outcome.kind === "held";
 		// The owner said `멈춰` while this ran: the lane keeps waiting for the owner, whatever the run would do next.
-		if (!ended && landWithdrawn(store.getLane(name)?.meta.land))
-			return "⏸ 오너가 멈춰 머지를 보류했습니다. 만든 PR은 그대로 둡니다.";
+		const land = store.getLane(name)?.meta.land;
+		if (!ended && landWithdrawn(land))
+			return `⏸ 오너가 멈춰 머지를 보류했습니다.${land?.prLand?.number === undefined ? "" : " 만든 PR은 그대로 둡니다."}`;
 		switch (outcome.kind) {
 			case "landed":
 				return {

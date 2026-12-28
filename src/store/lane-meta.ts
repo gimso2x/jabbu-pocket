@@ -40,6 +40,8 @@ export interface LaneLand {
 	errors?: number;
 	/** `lanes.land` mode when the landing began; `pr`: `prLand` is its pull request (state `pr-open` waits for its CI). */
 	mode?: "ff" | "pr";
+	/** Whether the core merges the green PR by itself (`lanes.land` `autoMerge`), as last read: for the cards only; absent = not read yet. */
+	autoMerge?: boolean;
 	prLand?: LandingPr;
 }
 
