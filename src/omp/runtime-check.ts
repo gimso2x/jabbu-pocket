@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { killTree } from "../core/terminate-tree";
+import { redact, redactThenClip } from "../redact";
 import { buildChildEnv } from "./env";
 import { errProblem, isTransientSpawnError, type OmpRuntimeProblem, problem } from "./runtime-problem";
 
@@ -57,7 +58,8 @@ function verdict(
 		knownVersions.set(key, version);
 		return undefined;
 	}
-	const shown = (run.stdout.trim() || run.stderr.trim()).split("\n")[0]?.slice(0, 200) ?? "";
+	const raw = run.stdout.trim() || run.stderr.trim();
+	const shown = redactThenClip(redact(raw).split("\n")[0] ?? "", 200);
 	const msg = `\`${executable} --version\` did not print omp/<version> (exit ${run.exitCode ?? "killed"}: ${shown || "no output"})`;
 	return rememberProblem(key, problem(executable, `version=unrecognized exit=${run.exitCode ?? "killed"}`, msg));
 }

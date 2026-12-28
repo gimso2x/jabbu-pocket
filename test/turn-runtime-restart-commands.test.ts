@@ -230,7 +230,7 @@ describe("commands held by a restart and the turn it cut", () => {
 		expect(prompts()).toHaveLength(1);
 	});
 
-	test("messages between the cut turn and the !stop still run in order before it, later ones after it", async () => {
+	test("messages between the cut turn and the !stop are discarded without prompting, later ones still run after it", async () => {
 		await cutHome([
 			{ n: 2, text: "사이 글" },
 			{ n: 3, text: "!stop" },
@@ -239,12 +239,11 @@ describe("commands held by a restart and the turn it cut", () => {
 		await start();
 		await until(() => row(4)?.state === "dispatched", "the later message");
 		expect(row(1)?.state).toBe("discarded");
-		const [between, later, ...more] = prompts();
-		expect(between).toContain("사이 글");
+		const [later, ...more] = prompts();
 		expect(later).toContain("나중 글");
 		expect(more).toEqual([]);
 		expect(row(2)).toMatchObject({ state: "discarded", opRef: `stop:${OWNER_DM}:${msg(3)}` });
-		expect(bodies()).toEqual([OWNER_STOPPED_TEXT]);
+		expect(bodies()).toEqual([`${OWNER_STOPPED_TEXT} 대기 1개를 취소했습니다.`]);
 	});
 
 	test("a !stop sent before the cut turn but read late does not end it", async () => {

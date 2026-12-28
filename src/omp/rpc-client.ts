@@ -1,11 +1,12 @@
 import { isProtectedPgid } from "../core/terminate-tree";
+import { redactThenClip } from "../redact";
 import { type OmpCommand, OmpDriverError, type OmpEntries, type OmpEvent, type TodoPhase } from "./driver";
 import {
 	exitMessage,
-	keepTail,
 	type RpcChild,
 	type RpcExit,
 	type RpcSpawnOptions,
+	redactTail,
 	STDERR_REPORT_CHARS,
 	spawnProcessGroup,
 	stdoutLastOf,
@@ -275,7 +276,7 @@ export class OmpRpcClient {
 				ready.reject(
 					new OmpDriverError(
 						"not_started",
-						`omp did not become ready within ${READY_TIMEOUT_MS / 1000}s: ${keepTail(child.stderr(), STDERR_REPORT_CHARS)}`,
+						`omp did not become ready within ${READY_TIMEOUT_MS / 1000}s: ${redactTail(child.stderr(), STDERR_REPORT_CHARS)}`,
 					),
 				),
 			READY_TIMEOUT_MS,
@@ -290,7 +291,7 @@ export class OmpRpcClient {
 			) {
 				throw new OmpDriverError(
 					"omp_rpc_unsupported",
-					`omp at ${options.executable} does not offer RPC protocol 2 (ready: ${JSON.stringify(frame).slice(0, 200)})`,
+					`omp at ${options.executable} does not offer RPC protocol 2 (ready: ${redactThenClip(JSON.stringify(frame), 200)})`,
 				);
 			}
 			// Chunks are legal from the moment the request is out: omp switches before writing its answer.
@@ -487,7 +488,7 @@ export class OmpRpcClient {
 			const reason =
 				typeof toolCallId !== "string" ? "toolCallId" : typeof toolName !== "string" ? "toolName" : "arguments";
 			if (typeof id === "string") this.#toolError(id, `malformed host_tool_call: ${reason} has the wrong type`);
-			else this.#observer.onMalformedToolCall?.(JSON.stringify(frame).slice(0, 200));
+			else this.#observer.onMalformedToolCall?.(redactThenClip(JSON.stringify(frame), 200));
 			return;
 		}
 		// A re-delivered frame replays the stored result; a duplicate still in flight is ignored.
@@ -567,7 +568,7 @@ export class OmpRpcClient {
 				? undefined
 				: setTimeout(() => {
 						if (!this.#pending.delete(id)) return;
-						const stderr = keepTail(this.stderr(), STDERR_REPORT_CHARS);
+						const stderr = redactTail(this.stderr(), STDERR_REPORT_CHARS);
 						const message = `no response to ${command.type} within ${deadlineMs / 1000}s: ${stderr}`;
 						answered.reject(new OmpDriverError("request_timeout", message));
 					}, deadlineMs);

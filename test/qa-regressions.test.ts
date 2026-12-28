@@ -196,6 +196,29 @@ describe("qa50b-lane-l", () => {
 		expect(found).toMatchObject({ code: "omp_executable_missing", detail: expect.stringContaining("error=timeout") });
 	});
 
+	test("checkOmpRuntime masks boundary secrets and multi-line PEM blocks before clipping version output", async () => {
+		const skSecret = `sk-ant-TEST-${"v".repeat(32)}`;
+		const script = join(root, "omp-bad-secret.sh");
+		writeFileSync(script, `#!/bin/sh\nprintf '%s %s\\n' "$(printf '%189s' '' | tr ' ' a)" '${skSecret}'\nexit 1\n`, {
+			mode: 0o755,
+		});
+		const found = await checkOmpRuntime(script, { PATH: process.env.PATH }, 1000);
+		expect(found?.message).toContain("[REDACTED]");
+		expect(found?.message).not.toContain("sk-ant-");
+		expect(found?.message).not.toContain(skSecret.slice(-10));
+
+		const pemScript = join(root, "omp-bad-pem.sh");
+		writeFileSync(
+			pemScript,
+			`#!/bin/sh\nprintf '%s\\n%s\\n%s\\n' '-----BEGIN PRIVATE KEY-----' '${"Q".repeat(32)}' '-----END PRIVATE KEY-----'\nexit 1\n`,
+			{ mode: 0o755 },
+		);
+		const pemFound = await checkOmpRuntime(pemScript, { PATH: process.env.PATH }, 1000);
+		expect(pemFound?.message).toContain("[REDACTED]");
+		expect(pemFound?.message).not.toContain("BEGIN PRIVATE KEY");
+		expect(pemFound?.message).not.toContain("Q".repeat(16));
+	});
+
 	test("a plain file named like an epoch directory is skipped by listSavedSessions", () => {
 		const origin = join(root, "origin-plain-file");
 		mkdirSync(join(origin, "e1"), { recursive: true });

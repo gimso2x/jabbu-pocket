@@ -31,13 +31,15 @@ export class StoreError extends Error {
 	}
 }
 
-// Inbound transitions; answered / failed_notified / discarded are terminal. `uncertain` leaves only by the owner (retry:
-// pending, close: discarded). `sending` (write-ahead before a prompt or steer) ends dispatched, uncertain or pending
-// (pending: the child never got it — `not_started`, or boot recovery proved it from the session file, once per row).
+// Inbound transitions; answered / failed_notified / discarded are terminal. `uncertain` leaves by the owner (retry:
+// pending, close: discarded), or to `dispatched` only when recovery/idle reconciliation proves positive receipt from
+// the session journal (never replaying the prompt). `sending` (write-ahead before a prompt or steer) ends dispatched,
+// uncertain or pending (pending: the child never got it — `not_started`, or boot recovery proved it from the session
+// file, once per row).
 export const INBOUND_TRANSITIONS: Record<InboundState, readonly InboundState[]> = {
 	pending: ["sending", "dispatched", "discarded", "uncertain"],
 	sending: ["dispatched", "uncertain", "pending"],
-	uncertain: ["pending", "discarded"],
+	uncertain: ["pending", "dispatched", "discarded"],
 	dispatched: ["answered", "failed_notified", "discarded"],
 	answered: [],
 	failed_notified: [],

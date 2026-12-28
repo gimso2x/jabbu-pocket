@@ -29,6 +29,7 @@ import {
 	type TodoPhase,
 } from "./driver";
 import { buildChildEnv } from "./env";
+import { redactTail } from "./rpc-child";
 
 export type AgyOmpDriverOptions = Switch.AgyOmpDriverOptions;
 // Antigravity CLI ACP child (`agy acp`) boundary per origin: initialize/load|new, prompt/update -> OmpFinal, rotate on usage_update.
@@ -39,8 +40,6 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 60_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 30 * 60_000; // `session/prompt` silence bound (`promptTimeoutMs`; 0 disables)
 const KILL_GRACE_MS = 2_000;
 const STOP_GRACE_MS = 5_000;
-// A kept stderr tail can start mid-pair; the orphaned low half at the window edge goes.
-const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
 const isThinkingLevel = (level: string): boolean => (AGY_THINKING_LEVELS as readonly string[]).includes(level);
 
@@ -514,7 +513,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			this.#account = undefined;
 			this.#appDataDir = undefined;
 			if (error instanceof OmpDriverError && error.code === "request_timeout") throw error;
-			const stderr = client.stderrTail.trim().slice(-400).replace(CUT_LOW_HALF, "");
+			const stderr = redactTail(client.stderrTail.trim(), 400);
 			throw new OmpDriverError("rpc_error", `agy acp start failed: ${String(error)}${stderr ? ` | ${stderr}` : ""}`, {
 				cause: error,
 			});

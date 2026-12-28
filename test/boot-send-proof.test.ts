@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { OriginMailbox } from "../src/core/mailbox";
 import { type BootSendEvidence, proveBootSend } from "../src/core/mailbox-boot-proof";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
+import { sweepUncertainRows } from "../src/core/tool-free-sweep";
 import { recoverDispatched } from "../src/daemon/recovery";
+import { uncertainCount } from "../src/lanes/send-fence";
 import { createLogger, type Logger } from "../src/log";
 import type { OmpEntry } from "../src/omp/driver";
 import type { SessionLeaseCheck } from "../src/omp/session-lease";
@@ -605,4 +607,186 @@ describe("boot recovery of sending rows", () => {
 		expect(() => store.resendSending(id)).toThrow(/pending/);
 		expect(store.getInbound(id)).toMatchObject({ state: "sending", uncertainReason: "boot_resend" });
 	});
+
+	function uncertainRow(
+		text: string,
+		reason: "prompt_timeout" | "send_interrupted" | "steer_threw" | "turn_ended_after_steer",
+		cursor: string | null = "e2",
+		originKey = ORIGIN,
+	): string {
+		const id = `u${++counter}`;
+		store.recordInbound({
+			originKey,
+			platformMessageId: id,
+			textRef: text,
+			threadRef: `300000000000000001:${id}`,
+		});
+		store.claimSending(id, cursor);
+		store.markUncertain(id, reason);
+		return id;
+	}
+
+	test("uncertain row with positive user + assistant stop settles answered on boot without replaying and clears lane send-fence", async () => {
+		const laneOrigin = "lane/L-20261228-01";
+		const laneSessionDir = sessionDirFor(join(dir, "sessions"), laneOrigin, 1);
+		mkdirSync(laneSessionDir, { recursive: true });
+		store.ensureOrigin(laneOrigin, laneSessionDir);
+		const laneFile = join(laneSessionDir, "lane.jsonl");
+		const id = uncertainRow("작업 마무리해 줘", "prompt_timeout", "e2", laneOrigin);
+		expect(uncertainCount(store, laneOrigin)).toBe(1);
+		const journal = [...HEAD, user("e3", "작업 마무리해 줘"), assistant("e4", "마무리 완료")];
+		writeFileSync(laneFile, `${journal.map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf8");
+		sessions.open(laneSessionDir).entries.push(...journal.slice(2));
+
+		const result = await boot();
+
+		expect(result).toMatchObject({ answered: 1, interrupted: 0 });
+		expect(store.getInbound(id)?.state).toBe("answered");
+		expect(uncertainCount(store, laneOrigin)).toBe(0);
+		expect(store.listDeliveries({ originKey: laneOrigin }).map((d) => d.body)).toEqual(["마무리 완료"]);
+		expect(prompts()).toEqual([]);
+		expect(events("boot_uncertain_reached")).toHaveLength(1);
+	});
+
+	test("uncertain row followed by a later turn delivers only its own answer", async () => {
+		const id = uncertainRow("첫 질문", "send_interrupted", "e2");
+		const journal = [
+			...HEAD,
+			user("e3", "첫 질문"),
+			assistant("e4", "첫 답"),
+			user("e5", "둘째 질문"),
+			assistant("e6", "둘째 답"),
+		];
+		writeSession(journal);
+
+		const result = await boot();
+
+		expect(result).toMatchObject({ answered: 1, interrupted: 0 });
+		expect(store.getInbound(id)?.state).toBe("answered");
+		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual(["첫 답"]);
+		expect(prompts()).toEqual([]);
+		expect(events("uncertain_receipt_settled")).toHaveLength(1);
+	});
+
+	test("steer-uncertain row whose answer was already delivered closes as confirmed_duplicate without duplicate delivery", async () => {
+		const id = uncertainRow("끼워넣기 질문", "steer_threw", "e2");
+		store.recordAnswer({
+			originKey: ORIGIN,
+			opRef: "parent:1",
+			threadRef: "300000000000000001:p",
+			parts: ["이미 나간 답"],
+		});
+		writeSession([...HEAD, user("e3", "끼워넣기 질문"), assistant("e4", "이미 나간 답")]);
+
+		const result = await boot();
+
+		expect(result.answered).toBe(0);
+		expect(store.getInbound(id)).toMatchObject({ state: "discarded", opRef: `confirmed:${id}` });
+		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual(["이미 나간 답"]);
+		expect(events("uncertain_confirmed_duplicate")).toHaveLength(1);
+		expect(prompts()).toEqual([]);
+	});
+
+	test("uncertain row with user entry only stays uncertain while lease is held and settles interrupted when lease is free", async () => {
+		const id = uncertainRow("응답 미완료", "prompt_timeout", "e2");
+		const journal = [...HEAD, user("e3", "응답 미완료")];
+		writeSession(journal);
+		sessions.open(sessionDir).entries.push(...journal.slice(2));
+		lease = () => ({ status: "held" });
+
+		await boot();
+
+		expect(store.getInbound(id)?.state).toBe("uncertain");
+		expect(events("boot_uncertain_held")).toHaveLength(1);
+		expect(prompts()).toEqual([]);
+
+		lease = () => FREE;
+		const second = await boot();
+
+		expect(second.interrupted).toBe(1);
+		expect(store.getInbound(id)?.state).toBe("failed_notified");
+		expect(events("boot_uncertain_reached")).toHaveLength(1);
+		expect(prompts()).toEqual([]);
+	});
+
+	test("uncertain row without positive proof (no match, wrong epoch, shared cursor, unreadable) stays uncertain and is never replayed", async () => {
+		const noMatch = uncertainRow("없는 글", "send_interrupted", "e2");
+		const sharedA = uncertainRow("같은 글", "prompt_timeout", "e1");
+		const sharedB = uncertainRow("같은 글", "prompt_timeout", "e1");
+		const wrongEpoch = uncertainRow("옛 세대 글", "prompt_timeout", "e2");
+		store.newEpoch(ORIGIN, sessionDirFor(join(dir, "sessions"), ORIGIN, 2));
+		// Restore old session file onto epoch 2 so only row.epoch mismatch blocks wrongEpoch.
+		store.pinSessionFile(ORIGIN, sessionFile);
+		writeSession([
+			...HEAD,
+			user("e3", "같은 글"),
+			assistant("e4", "공유 답"),
+			user("e5", "옛 세대 글"),
+			assistant("e6", "옛 답"),
+		]);
+
+		await boot();
+
+		for (const id of [noMatch, sharedA, sharedB, wrongEpoch]) {
+			expect(store.getInbound(id)?.state).toBe("uncertain");
+		}
+		expect(events("boot_send_resend")).toHaveLength(0);
+		expect(events("boot_uncertain_reached")).toHaveLength(0);
+		expect(events("uncertain_receipt_settled")).toHaveLength(0);
+		expect(prompts()).toEqual([]);
+
+		// Unreadable session file also keeps uncertain intact.
+		const missingDir = sessionDirFor(join(dir, "sessions"), "discord/dm/missing", 1);
+		store.ensureOrigin("discord/dm/missing", missingDir);
+		const unreadable = uncertainRow("읽기 불가", "prompt_timeout", "e2", "discord/dm/missing");
+		await boot();
+		expect(store.getInbound(unreadable)?.state).toBe("uncertain");
+	});
+
+	test("sweepUncertainRows settles a completed uncertain row after idle and deduplicates already-delivered steer", async () => {
+		const answerId = uncertainRow("유휴 정산 질문", "prompt_timeout", "e2");
+		const dupId = uncertainRow("중복 steer", "turn_ended_after_steer", "e4");
+		store.recordAnswer({
+			originKey: ORIGIN,
+			opRef: "parent:2",
+			threadRef: "300000000000000001:p2",
+			parts: ["중복 답"],
+		});
+		writeSession([
+			...HEAD,
+			user("e3", "유휴 정산 질문"),
+			assistant("e4", "유휴 정산 완료"),
+			user("e5", "중복 steer"),
+			assistant("e6", "중복 답"),
+		]);
+
+		await sweepUncertainRows({ store, log, originKey: ORIGIN }, undefined, undefined, () => undefined);
+
+		expect(store.getInbound(answerId)?.state).toBe("answered");
+		expect(store.getInbound(dupId)).toMatchObject({ state: "discarded", opRef: `confirmed:${dupId}` });
+		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual(["중복 답", "유휴 정산 완료"]);
+		expect(events("uncertain_receipt_settled")).toHaveLength(1);
+		expect(events("uncertain_confirmed_duplicate")).toHaveLength(1);
+	});
+
+	test.each(["!stop", "!new"] as const)(
+		"not_reached sending row with pending %s in same thread is cancelled without resend",
+		async (cmd) => {
+			const threadRef = "300000000000000001:t-cancel";
+			const msgId = `300000000000000001:${750_000_000_000_000_000n + BigInt(++counter)}`;
+			const cancelId = `300000000000000001:${750_000_000_000_000_000n + BigInt(++counter)}`;
+			store.recordInbound({ originKey: ORIGIN, platformMessageId: msgId, textRef: "취소될 요청", threadRef });
+			store.claimSending(msgId, "e2");
+			store.recordInbound({ originKey: ORIGIN, platformMessageId: cancelId, textRef: cmd, threadRef });
+			writeSession(HEAD);
+
+			await boot();
+
+			const kind = cmd === "!stop" ? "stop" : "new";
+			expect(store.getInbound(msgId)).toMatchObject({ state: "discarded", opRef: `${kind}:${cancelId}` });
+			expect(events("boot_send_cancelled")).toHaveLength(1);
+			expect(events("boot_send_resend")).toHaveLength(0);
+			expect(prompts()).toEqual([]);
+		},
+	);
 });

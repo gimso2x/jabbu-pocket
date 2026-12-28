@@ -110,6 +110,11 @@ describe("inbound-sending", () => {
 			store.markUncertain(parked, "steer_threw");
 			invalid(() => store.releaseSending(parked));
 			expect(store.retryUncertain(parked).state).toBe("pending");
+			const confirmed = row();
+			store.markUncertain(confirmed, "prompt_timeout");
+			expect(INBOUND_TRANSITIONS.uncertain).toContain("dispatched");
+			expect(() => assertInboundTransition("uncertain", "dispatched")).not.toThrow();
+			expect(store.markDispatched(confirmed, { opRef: `row:${confirmed}`, entryCursor: "c" }).state).toBe("dispatched");
 		});
 
 		test("parkSending parks one origin's sending rows (or all) as send_interrupted and leaves the rest", () => {

@@ -3,11 +3,15 @@
 // session leaf read right before the send, so what follows that entry is exactly what this send (and nothing earlier)
 // put there. No marker is added to the prompt; `uncertain` stays the answer to everything the file cannot settle.
 import type { Logger } from "../log";
+import { finalAnswerParts } from "../omp/agy-last-answer";
+import { alreadySent, closingAnswer } from "../omp/answers";
 import type { OmpEntry } from "../omp/driver";
 import type { SessionLeaseCheck } from "../omp/session-lease";
+import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { sessionToResume } from "./mailbox-types";
+import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { readSessionEntriesSince } from "./tool-free-recovery";
 import { isTurnEntryFor, isUserInput } from "./turn-entry";
 import { composeTurnPrompt, promptTextOf } from "./types";
@@ -74,37 +78,155 @@ export function proveBootSend(row: InboundRow, evidence: BootSendEvidence): Boot
 	return { verdict: "not_reached", reason: "no_user_entry_lease_free" };
 }
 
+export type BootSendStore = Pick<
+	Store,
+	| "listInbound"
+	| "getOrigin"
+	| "markDispatched"
+	| "resendSending"
+	| "releaseSending"
+	| "discard"
+	| "listDeliveries"
+	| "recordAnswer"
+	| "interimBodies"
+>;
+
 export interface BootSendDeps {
-	store: Pick<Store, "listInbound" | "getOrigin" | "markDispatched" | "resendSending">;
+	store: BootSendStore;
 	log: Logger;
 	/** The daemon's session lease check; absent, no row is ever proven `not_reached`. */
 	checkSessionLease?: (originKey: string, sessionFile: string) => Promise<SessionLeaseCheck>;
+	/** Finds a held `!stop` or `!new` cancelling `row` in the same thread; prevents boot resend of a cancelled send. */
+	findHeldCancel?: (row: InboundRow) => { kind: "stop" | "new"; opRef: string } | undefined;
+}
+
+export interface BootSendSettleResult {
+	unproven: Map<string, string>;
+	uncertainAnswered: number;
 }
 
 /**
- * Boot: settles the `sending` rows the session file proves — `reached` -> `dispatched` (the dead-turn recovery that
- * follows answers it or posts the interrupted notice, nothing is sent again), `not_reached` -> `pending` with the resend
- * recorded in the same write. Returns the proof reason of every row left `sending`; the caller parks those `uncertain`.
+ * Extracts completed answer parts strictly belonging to `promptText`'s turn, stopping before any later user input
+ * so a subsequent turn's answer is never mixed into an earlier `uncertain` row.
  */
-export async function settleBootSendingRows(deps: BootSendDeps): Promise<Map<string, string>> {
+function boundedUncertainAnswer(
+	entries: readonly OmpEntry[],
+	promptText: string,
+	monitor: boolean,
+): { parts: string[] | undefined; hasLaterUser: boolean } {
+	const promptAt = entries.findIndex((entry) => isTurnEntryFor(entry, promptText));
+	if (promptAt === -1) return { parts: undefined, hasLaterUser: false };
+	const promptEntry = entries[promptAt];
+	if (promptEntry === undefined) return { parts: undefined, hasLaterUser: false };
+	const after = entries.slice(promptAt + 1);
+	const nextUserAt = after.findIndex(isUserInput);
+	const ownTurn = nextUserAt === -1 ? after : after.slice(0, nextUserAt);
+	return {
+		parts: finalAnswerParts([promptEntry, ...ownTurn], promptText, monitor),
+		hasLaterUser: nextUserAt !== -1,
+	};
+}
+
+function isSteerUncertainReason(reason: InboundRow["uncertainReason"]): boolean {
+	return reason === "steer_threw" || reason === "turn_ended_after_steer";
+}
+
+function isAlreadyDelivered(store: Pick<Store, "listDeliveries">, row: InboundRow, answerText: string): boolean {
+	const existing = store
+		.listDeliveries({ originKey: row.originKey })
+		.filter((delivery) => delivery.opRef !== `uncertain:${row.platformMessageId}`)
+		.map((delivery) => delivery.body);
+	return alreadySent(answerText, existing) || alreadySent(redact(answerText), existing);
+}
+
+function readEntriesSafe(log: Logger, event: string, row: InboundRow, sessionFile: string): OmpEntry[] | undefined {
+	try {
+		return readSessionEntriesSince(sessionFile, row.entryCursor);
+	} catch (error) {
+		log.warn(event, { origin: row.originKey, id: row.platformMessageId, error: String(error) });
+		return undefined;
+	}
+}
+
+/**
+ * Reconciles an `uncertain` row against its original session journal strictly from positive receipt evidence
+ * (`verdict === "reached"` plus a stop-ended assistant reply within its own turn). Never replays a prompt.
+ */
+export function trySettleReachedUncertainFromFile(
+	store: Pick<Store, "getOrigin" | "listDeliveries" | "discard" | "markDispatched" | "interimBodies" | "recordAnswer">,
+	log: Logger,
+	row: InboundRow,
+	sessionFile: string,
+	sharedCursor: boolean,
+	stage: "boot" | "post_turn",
+): "answered" | "confirmed_duplicate" | undefined {
+	const origin = store.getOrigin(row.originKey);
+	if (origin === undefined || row.epoch !== origin.epoch) return undefined;
+	const entries = readEntriesSafe(log, "uncertain_receipt_probe_failed", row, sessionFile);
+	if (entries === undefined) return undefined;
+	if (proveBootSend(row, { entries, lease: undefined, sharedCursor }).verdict !== "reached") return undefined;
+	const monitor = row.originKey.startsWith(MONITOR_ORIGIN_PREFIX);
+	const { parts } = boundedUncertainAnswer(entries, promptTextOf(row.textRef), monitor);
+	if (parts === undefined) return undefined;
+	const whole = parts.join("\n\n");
+	if (isSteerUncertainReason(row.uncertainReason) && !monitor && isAlreadyDelivered(store, row, whole)) {
+		store.discard(row.platformMessageId, `confirmed:${row.platformMessageId}`);
+		log.info("uncertain_confirmed_duplicate", { stage, origin: row.originKey, id: row.platformMessageId });
+		return "confirmed_duplicate";
+	}
+	const opRef = `row:${row.platformMessageId}`;
+	store.markDispatched(row.platformMessageId, { opRef, entryCursor: row.entryCursor });
+	const answer = monitor ? { body: whole, whole } : closingAnswer(parts, store.interimBodies(row.originKey, opRef));
+	store.recordAnswer({
+		originKey: row.originKey,
+		opRef,
+		threadRef: row.threadRef,
+		parts: [answer.body],
+		answer: answer.whole,
+	});
+	log.info("uncertain_receipt_settled", { stage, origin: row.originKey, id: row.platformMessageId });
+	return "answered";
+}
+
+/**
+ * Boot: settles `sending` rows proven by the session file — `reached` -> `dispatched` (answered or interrupted below,
+ * never replayed), `not_reached` -> discarded when a held `!stop`/`!new` cancels it, otherwise `pending` once with
+ * `boot_resend`. Then reconciles `uncertain` rows that carry positive receipt evidence in their original session file
+ * (never replaying them). Returns unproven `sending` reasons and the count of `uncertain` rows answered directly.
+ */
+export async function settleBootSendingRows(deps: BootSendDeps): Promise<BootSendSettleResult> {
 	const { store, log } = deps;
 	const left = new Map<string, string>();
+	let uncertainAnswered = 0;
 	const rows = store.listInbound({ state: "sending" });
+	const uncertainRows = store.listInbound({ state: "uncertain" });
 	const holders = new Map<string, number>();
-	for (const row of rows) {
+	for (const row of [...rows, ...uncertainRows]) {
+		if (row.entryCursor === null || row.entryCursor === "") continue;
 		const key = `${row.originKey}\n${row.entryCursor}`;
 		holders.set(key, (holders.get(key) ?? 0) + 1);
 	}
 	for (const row of rows) {
 		const id = row.platformMessageId;
 		try {
-			const proof = await proveRow(deps, row, (holders.get(`${row.originKey}\n${row.entryCursor}`) ?? 0) > 1);
+			const sharedCursor =
+				row.entryCursor !== null &&
+				row.entryCursor !== "" &&
+				(holders.get(`${row.originKey}\n${row.entryCursor}`) ?? 0) > 1;
+			const proof = await proveRow(deps, row, sharedCursor);
 			if (proof.verdict === "reached") {
 				store.markDispatched(id, { opRef: `row:${id}`, entryCursor: row.entryCursor });
 				log.info("boot_send_reached", { origin: row.originKey, id });
 				continue;
 			}
 			if (proof.verdict === "not_reached") {
+				const cancel = deps.findHeldCancel?.(row);
+				if (cancel !== undefined) {
+					store.releaseSending(id);
+					store.discard(id, cancel.opRef);
+					log.info("boot_send_cancelled", { origin: row.originKey, id, by: cancel.opRef });
+					continue;
+				}
 				store.resendSending(id);
 				log.info("boot_send_resend", { origin: row.originKey, id });
 				continue;
@@ -115,7 +237,55 @@ export async function settleBootSendingRows(deps: BootSendDeps): Promise<Map<str
 			left.set(id, "settle_failed");
 		}
 	}
-	return left;
+	for (const row of uncertainRows) {
+		const id = row.platformMessageId;
+		try {
+			if (isTaskOrigin(row.originKey)) continue;
+			const origin = store.getOrigin(row.originKey);
+			const sessionFile = origin === undefined ? undefined : sessionToResume(origin);
+			if (origin === undefined || sessionFile === undefined || row.epoch !== origin.epoch) continue;
+			const sharedCursor =
+				row.entryCursor !== null &&
+				row.entryCursor !== "" &&
+				(holders.get(`${row.originKey}\n${row.entryCursor}`) ?? 0) > 1;
+			const entries = readEntriesSafe(log, "boot_uncertain_probe_failed", row, sessionFile);
+			if (entries === undefined) continue;
+			if (proveBootSend(row, { entries, lease: undefined, sharedCursor }).verdict !== "reached") continue;
+			const monitor = row.originKey.startsWith(MONITOR_ORIGIN_PREFIX);
+			const { parts, hasLaterUser } = boundedUncertainAnswer(entries, promptTextOf(row.textRef), monitor);
+			if (parts !== undefined) {
+				const duplicate =
+					isSteerUncertainReason(row.uncertainReason) && !monitor && isAlreadyDelivered(store, row, parts.join("\n\n"));
+				if (hasLaterUser || duplicate) {
+					const settled = trySettleReachedUncertainFromFile(store, log, row, sessionFile, sharedCursor, "boot");
+					if (settled === "answered") uncertainAnswered += 1;
+				} else {
+					store.markDispatched(id, { opRef: `row:${id}`, entryCursor: row.entryCursor });
+					log.info("boot_uncertain_reached", { origin: row.originKey, id });
+				}
+				continue;
+			}
+			if (hasLaterUser || isSteerUncertainReason(row.uncertainReason)) continue;
+			if (deps.checkSessionLease !== undefined && sessionFile.endsWith(".jsonl")) {
+				let lease: SessionLeaseCheck;
+				try {
+					lease = await deps.checkSessionLease(row.originKey, sessionFile);
+				} catch (error) {
+					log.warn("boot_uncertain_probe_failed", { origin: row.originKey, id, error: String(error) });
+					continue;
+				}
+				if (lease.status !== "free") {
+					log.info("boot_uncertain_held", { origin: row.originKey, id, status: lease.status });
+					continue;
+				}
+			}
+			store.markDispatched(id, { opRef: `row:${id}`, entryCursor: row.entryCursor });
+			log.info("boot_uncertain_reached", { origin: row.originKey, id });
+		} catch (error) {
+			log.warn("boot_uncertain_settle_failed", { origin: row.originKey, id, error: String(error) });
+		}
+	}
+	return { unproven: left, uncertainAnswered };
 }
 
 async function proveRow(deps: BootSendDeps, row: InboundRow, sharedCursor: boolean): Promise<BootSendProof> {
@@ -123,14 +293,7 @@ async function proveRow(deps: BootSendDeps, row: InboundRow, sharedCursor: boole
 	const origin = store.getOrigin(row.originKey);
 	const sessionFile = origin === undefined ? undefined : sessionToResume(origin);
 	if (sessionFile === undefined) return unproven("no_session_file");
-	const readEntries = (): OmpEntry[] | undefined => {
-		try {
-			return readSessionEntriesSince(sessionFile, row.entryCursor);
-		} catch (error) {
-			log.warn("boot_send_probe_failed", { origin: row.originKey, id: row.platformMessageId, error: String(error) });
-			return undefined;
-		}
-	};
+	const readEntries = (): OmpEntry[] | undefined => readEntriesSafe(log, "boot_send_probe_failed", row, sessionFile);
 	const entries = readEntries();
 	if (entries === undefined) return unproven("session_unreadable");
 	const withoutLease = proveBootSend(row, { entries, lease: undefined, sharedCursor });

@@ -4,9 +4,8 @@ import { INTERRUPTED_NOTICE } from "../channel/failure-notice";
 import type { DriverFactory } from "../core/mailbox";
 import { settleBootSendingRows } from "../core/mailbox-boot-proof";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
-import { sentAfterOf } from "../core/mailbox-stop";
+import { sameCancelPlace, sentAfterOf } from "../core/mailbox-stop";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
-import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { markRestartCheck } from "../core/restart-check";
 import { hasToolBlock, readSessionEntriesSince } from "../core/tool-free-recovery";
@@ -59,21 +58,6 @@ export interface RecoveryResult {
 }
 
 /**
- * Where a row was written: its thread, or the conversation's top level (a DM or channel message that is its own root).
- * A row the bot made itself (a lane's follow-up) answers under some message of the conversation and is where that one is.
- */
-function placeOf(store: Store, row: InboundRow): string {
-	const id = row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)
-		? row.platformMessageId.slice(CONTINUE_ID_PREFIX.length)
-		: row.platformMessageId;
-	const ref = parseThreadRef(row.threadRef);
-	const own = id.split("#")[0] === row.threadRef;
-	return ref !== undefined && (own || (row.injected && store.getInbound(row.threadRef)?.originKey === row.originKey))
-		? threadRefOf(ref.channel, TOP_LEVEL_TS)
-		: row.threadRef;
-}
-
-/**
  * The first `!stop` or `/new` the owner sent after the unfinished turn (or waiting resume row) of `lead`, in the same
  * thread, that the restart held: the op ref its answer will carry. The turn is closed on it instead of being resumed.
  */
@@ -82,7 +66,7 @@ function heldCancelOf(store: Store, lead: InboundRow): { kind: "stop" | "new"; o
 		const kind = row.peerUserId === null ? parseCommand(row.textRef)?.kind : undefined;
 		if (kind !== "stop" && kind !== "new") continue;
 		// The thread's root message opened the thread its answers and every later message are in.
-		if (row.threadRef !== lead.threadRef && placeOf(store, row) !== placeOf(store, lead)) continue;
+		if (!sameCancelPlace(store, row, lead)) continue;
 		if (sentAfterOf(discordSentAt, row.platformMessageId, () => lead.createdAt)(lead.platformMessageId)) continue;
 		return { kind, opRef: `${kind}:${row.platformMessageId}` };
 	}
@@ -137,11 +121,14 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 	// back to `dispatched` (answered or interrupted below), one it proves never did goes back to `pending` once.
 	let unproven: Map<string, string>;
 	try {
-		unproven = await settleBootSendingRows({
+		const settled = await settleBootSendingRows({
 			store,
 			log,
+			findHeldCancel: (row) => heldCancelOf(store, row),
 			...(deps.checkSessionLease === undefined ? {} : { checkSessionLease: deps.checkSessionLease }),
 		});
+		unproven = settled.unproven;
+		result.answered += settled.uncertainAnswered;
 	} catch (error) {
 		// A failed proof stage must not block parking the rows or recovering dispatched turns below.
 		log.warn("boot_send_proof_failed", { error: String(error) });

@@ -745,7 +745,7 @@ export class Store {
 		return countInboundFailuresSince(this.db, since);
 	}
 
-	/** pending|sending -> dispatched, with the leafId cursor taken just before the send; the caller's claim owns the row. */
+	/** pending|sending|uncertain -> dispatched, with the leafId cursor taken just before the send; the caller's claim or positive journal receipt owns the row. */
 	markDispatched(platformMessageId: string, input: DispatchInput): InboundRow {
 		assertInboundTransition(this.requireInbound(platformMessageId).state, "dispatched");
 		markRowDispatched(this.db, platformMessageId, input, this.clock.now());

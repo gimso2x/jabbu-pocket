@@ -20,7 +20,7 @@ import { assertProp } from "./helpers/prop";
 const INBOUND_ALLOWED: Record<InboundState, readonly InboundState[]> = {
 	pending: ["sending", "dispatched", "discarded", "uncertain"],
 	sending: ["dispatched", "uncertain", "pending"],
-	uncertain: ["pending", "discarded"],
+	uncertain: ["pending", "dispatched", "discarded"],
 	dispatched: ["answered", "failed_notified", "discarded"],
 	answered: [],
 	failed_notified: [],

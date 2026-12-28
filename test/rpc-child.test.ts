@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../src/log";
 import type { OmpFinal } from "../src/omp/driver";
-import { exitMessage, keepTail, STDOUT_LAST_BYTES, stdoutLastOf } from "../src/omp/rpc-child";
+import { exitMessage, keepTail, redactTail, STDOUT_LAST_BYTES, stdoutLastOf } from "../src/omp/rpc-child";
 import { RpcOmpDriver, type RpcOmpDriverOptions } from "../src/omp/rpc-driver";
 import { runFailure } from "../src/omp/rpc-helpers";
 import { DEFAULT_SETTLEMENT_RETRY_DELAYS_MS, readSettlementText } from "../src/omp/rpc-settle";
@@ -101,6 +101,26 @@ test("a signal is named", () => {
 
 test("a non-empty stderr is the detail", () => {
 	expect(exitMessage({ code: 1, signal: null, uptimeMs: 5, stderr: "kaboom\n" })).toBe("omp exited (code 1): kaboom");
+});
+
+test("exitMessage and redactTail mask secrets straddling the 2000-char tail cut before truncating", () => {
+	const skSecret = `sk-ant-TEST-${"a".repeat(32)}`;
+	const ghpSecret = `ghp_${"B".repeat(36)}`;
+	const pemSecret = `-----BEGIN PRIVATE KEY-----\n${"M".repeat(40)}\n${"N".repeat(40)}\n-----END PRIVATE KEY-----`;
+	for (const [label, secret, marker] of [
+		["sk-ant", skSecret, "sk-ant-"],
+		["ghp", ghpSecret, "ghp_"],
+		["pem", pemSecret, "BEGIN PRIVATE KEY"],
+	] as const) {
+		const stderr = `${"x".repeat(1994)} ${secret} ${"y".repeat(1980)}`;
+		const msg = exitMessage({ code: 1, signal: null, uptimeMs: 5, stderr });
+		expect(msg, label).toContain("[REDACTED]");
+		expect(msg, label).not.toContain(marker);
+		expect(msg, label).not.toContain(secret.slice(-12));
+		const tailed = redactTail(stderr, 2000);
+		expect(tailed, label).toContain("[REDACTED]");
+		expect(tailed, label).not.toContain(marker);
+	}
 });
 
 describe("rpc-settle", () => {

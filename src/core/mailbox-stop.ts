@@ -3,7 +3,8 @@ import { hasWorkLeft, type OmpSessionDriver } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 import { CUT_TURN_ENDED_TEXT } from "./mailbox-notices";
 import { type MailboxDeps, originalIdOf } from "./mailbox-types";
-import { CONTINUE_ID_PREFIX, parseCommand } from "./types";
+import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "./normalize";
+import { CONTINUE_ID_PREFIX, type ParsedCommand, parseCommand } from "./types";
 
 /** The raw Discord snowflake inside a plain `<channel>:<snowflake>` id (a resumed `cut-` row by its original id); `undefined` for handoffs, lanes, web ids — and for edited rows, whose `#edit:` time is not a snowflake. */
 function snowflakeOf(platformMessageId: string): bigint | undefined {
@@ -89,6 +90,72 @@ export function stopScopeOf(
 		askedAfterStop: askedAfterOf(watermark, sentAfterOf(sentAt, stopId, createdAtOf)),
 		earlier: earlierPendingIds(sentAt, pendingIds, stopId, createdAtOf, watermark),
 	};
+}
+
+/** Whether a pending row is an owner `!stop` or `!new` cancel command. */
+export function isPendingCancelRow(row: Pick<InboundRow, "peerUserId" | "textRef">): boolean {
+	if (row.peerUserId !== null) return false;
+	const kind = parseCommand(row.textRef)?.kind;
+	return kind === "stop" || kind === "new";
+}
+
+/**
+ * Where a row was written: its thread, or the conversation's top level (a DM or channel message that is its own root).
+ * A row the bot made itself (a lane's follow-up) answers under some message of the conversation and is where that one is.
+ */
+function placeOf(store: Pick<MailboxDeps["store"], "getInbound">, row: InboundRow): string {
+	const id = originalIdOf(row.platformMessageId);
+	const ref = parseThreadRef(row.threadRef);
+	const own = id.split("#")[0] === row.threadRef;
+	return ref !== undefined && (own || (row.injected && store.getInbound(row.threadRef)?.originKey === row.originKey))
+		? threadRefOf(ref.channel, TOP_LEVEL_TS)
+		: row.threadRef;
+}
+
+/** Whether two rows of the same origin belong to the same thread or top-level conversation place. */
+export function sameCancelPlace(
+	store: Pick<MailboxDeps["store"], "getInbound">,
+	a: InboundRow,
+	b: InboundRow,
+): boolean {
+	return a.threadRef === b.threadRef || placeOf(store, a) === placeOf(store, b);
+}
+
+/**
+ * Returns the first pending owner `!stop`/`!new` row in `pending` that cancels `target`:
+ * same thread/place, and `target` falls within its cancel scope (not sent or `!queue retry`'d after the cancel;
+ * when send time is unavailable for the cancel row, only rows recorded ahead of it).
+ */
+export function findPendingCancelFor(
+	deps: Pick<MailboxDeps, "store" | "sentAt">,
+	target: InboundRow,
+	pending: readonly InboundRow[],
+	watermark?: CancelWatermark,
+): { row: InboundRow; command: ParsedCommand } | undefined {
+	let targetIndex = -1;
+	let createdAtOf: ((id: string) => number | undefined) | undefined;
+	for (let i = 0; i < pending.length; i += 1) {
+		const row = pending[i];
+		if (row === undefined || row.platformMessageId === target.platformMessageId) continue;
+		if (row.peerUserId !== null) continue;
+		const command = parseCommand(row.textRef);
+		if (command?.kind !== "stop" && command?.kind !== "new") continue;
+		if (!sameCancelPlace(deps.store, row, target)) continue;
+		const hasTime =
+			command.kind === "stop"
+				? deps.sentAt?.(row.platformMessageId) !== undefined
+				: hasPlatformSendTime(deps.sentAt, row.platformMessageId);
+		if (hasTime) {
+			createdAtOf ??= (id) =>
+				id === target.platformMessageId ? target.createdAt : deps.store.getInbound(id)?.createdAt;
+			const askedAfterCancel = askedAfterOf(watermark, sentAfterOf(deps.sentAt, row.platformMessageId, createdAtOf));
+			if (askedAfterCancel(target.platformMessageId)) continue;
+			return { row, command };
+		}
+		if (targetIndex === -1) targetIndex = pending.findIndex((p) => p.platformMessageId === target.platformMessageId);
+		if (targetIndex !== -1 && targetIndex < i) return { row, command };
+	}
+	return undefined;
 }
 
 /**

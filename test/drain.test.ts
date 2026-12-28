@@ -188,6 +188,121 @@ describe("drain", () => {
 		expect(inboundState("1700000000000000002")).toBe("pending");
 	});
 
+	test("drain defers M1, then !stop, then M2: after restart M1 is discarded without prompting and M2 runs", async () => {
+		await bootBusy();
+		expect((await runCliCapture(home.dir, ["drain"])).code).toBe(0);
+
+		const d1 = untilLog("drain_deferred");
+		await say("1700000000000000002", "cancel-me");
+		await d1;
+		const d2 = untilLog("drain_deferred", 2);
+		await say("1700000000000000003", "!stop");
+		await d2;
+		const d3 = untilLog("drain_deferred", 3);
+		await say("1700000000000000004", "after-stop");
+		await d3;
+
+		drivers[0]?.release();
+		await daemon.stop();
+		const promptsBeforeRestart = drivers.flatMap((d) => d.calls.filter((c) => c.startsWith("prompt:")));
+		expect(promptsBeforeRestart.every((p) => !p.includes("cancel-me"))).toBe(true);
+
+		daemon = await boot(false);
+		await transport.waitForPosts((text) => echoes("after-stop")(text));
+		expect(inboundState("1700000000000000002")).toBe("discarded");
+		expect(daemon.store.getInbound(`${DM}:1700000000000000002`)?.opRef).toBe(`stop:${DM}:1700000000000000003`);
+		expect(inboundState("1700000000000000004")).toBe("answered");
+		expect(drivers.flatMap((d) => d.calls.filter((c) => c.startsWith("prompt:") && c.includes("cancel-me")))).toEqual(
+			[],
+		);
+	});
+
+	test("drain defers M1, then !new: after restart M1 is discarded without prompting", async () => {
+		await bootBusy();
+		expect((await runCliCapture(home.dir, ["drain"])).code).toBe(0);
+
+		const d1 = untilLog("drain_deferred");
+		await say("1700000000000000002", "stale-before-new");
+		await d1;
+		const d2 = untilLog("drain_deferred", 2);
+		await say("1700000000000000003", "!new");
+		await d2;
+
+		drivers[0]?.release();
+		await daemon.stop();
+		daemon = await boot(false);
+		await transport.waitForPosts((text) => text.includes("새 대화를 시작했습니다"));
+		expect(inboundState("1700000000000000002")).toBe("discarded");
+		expect(daemon.store.getInbound(`${DM}:1700000000000000002`)?.opRef).toBe(`new:${DM}:1700000000000000003`);
+		expect(
+			drivers.flatMap((d) => d.calls.filter((c) => c.startsWith("prompt:") && c.includes("stale-before-new"))),
+		).toEqual([]);
+	});
+
+	test("not_started failure while a pending !stop is recorded in DB skips retry and cancels M1", async () => {
+		const { OmpDriverError } = await import("../src/omp/driver");
+		const { OriginMailbox } = await import("../src/core/mailbox");
+		const { openBotStore, sessionDirFor } = await import("../src/core/origin");
+		const { discordSentAt } = await import("../src/discord/backfill");
+		const { mkdtempSync, rmSync } = await import("node:fs");
+		const { tmpdir } = await import("node:os");
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-not-started-stop-"));
+		const store = openBotStore(join(dir, "jabbu.db"), clock);
+		const localDrivers: FakeOmpDriver[] = [];
+		const localSessions = new FakeSessionStore();
+		const m1Id = `${DM}:1700000000000000010`;
+		const stopId = `${DM}:1700000000000000011`;
+		const localLogs: string[] = [];
+		const mailbox = new OriginMailbox({
+			originKey: ORIGIN,
+			store,
+			clock,
+			timezone: "Asia/Seoul",
+			log: createLogger({ sink: (line) => localLogs.push(line), clock, redact }),
+			statusProvider: () => "ok" as const,
+			sentAt: discordSentAt,
+			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new (class extends FakeOmpDriver {
+					override async prompt(text: string): Promise<string> {
+						if (localDrivers.length === 1) {
+							// Record a pending !stop concurrently right before the live child fails with not_started.
+							store.recordInbound({
+								originKey: ORIGIN,
+								platformMessageId: stopId,
+								textRef: "!stop",
+								threadRef: `${DM}:-`,
+							});
+							throw new OmpDriverError("not_started", "child died before prompt");
+						}
+						return super.prompt(text);
+					}
+				})({ sessionDir, store: localSessions });
+				localDrivers.push(driver);
+				return driver;
+			},
+		});
+		try {
+			await mailbox.enqueue({
+				platformMessageId: m1Id,
+				originKey: ORIGIN,
+				ownerVerified: true,
+				text: "do-not-retry",
+				threadRef: `${DM}:-`,
+			});
+			expect(localDrivers).toHaveLength(1);
+			expect(store.getInbound(m1Id)).toMatchObject({ state: "discarded", opRef: `stop:${stopId}` });
+			expect(store.getInbound(stopId)?.state).toBe("answered");
+			expect(localDrivers.flatMap((d) => d.calls.filter((c) => c.startsWith("prompt:")))).toEqual([]);
+		} finally {
+			await mailbox.close();
+			store.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+		// Keep afterEach satisfied with an initialized daemon reference.
+		daemon = await boot(false);
+	});
+
 	test("a timeout cancels the drain and exits 1; what waited is dispatched", async () => {
 		await bootBusy();
 		expect((await runCliCapture(home.dir, ["drain"])).code).toBe(0);

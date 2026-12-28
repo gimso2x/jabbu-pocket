@@ -134,6 +134,73 @@ describe("omp-rpc-client", () => {
 			peer.exit(1);
 			await expect(started).rejects.toThrow("boom: config broken");
 		});
+
+		test("unsupported ready frame, malformed host_tool_call, request_timeout stderr, and unreadable stdout mask secrets before clipping", async () => {
+			const skSecret = `sk-ant-TEST-${"k".repeat(32)}`;
+			const ghpSecret = `ghp_${"G".repeat(36)}`;
+			const pemSecret = `-----BEGIN PRIVATE KEY-----\n${"P".repeat(40)}\n-----END PRIVATE KEY-----`;
+
+			// Unsupported ready frame (200-char boundary).
+			const badReadyPeer = new FakeOmpPeer();
+			badReadyPeer.ready = {
+				type: "ready",
+				protocolVersion: 1,
+				supportedProtocolVersions: [1],
+				pad: "a".repeat(104),
+				leak: skSecret,
+			};
+			const badReadyClient = new OmpRpcClient({
+				executable: "omp",
+				args: [],
+				cwd: root,
+				env: {},
+				spawn: badReadyPeer.spawn,
+			});
+			const readyErr = String(await badReadyClient.start().catch((e: unknown) => e));
+			expect(readyErr).toContain("[REDACTED]");
+			expect(readyErr).not.toContain("sk-ant-");
+			expect(readyErr).not.toContain(skSecret.slice(-10));
+
+			// Malformed host_tool_call (200-char boundary).
+			const malformedPeer = new FakeOmpPeer();
+			const malformed: string[] = [];
+			const malformedClient = await startedClient(malformedPeer, {
+				onMalformedToolCall: (frame) => malformed.push(frame),
+			});
+			malformedPeer.push({ type: "host_tool_call", pad: "b".repeat(145), leak: ghpSecret });
+			await until(() => malformed.length === 1, "malformed tool call reported");
+			expect(malformed[0]).toContain("[REDACTED]");
+			expect(malformed[0]).not.toContain("ghp_");
+			expect(malformed[0]).not.toContain(ghpSecret.slice(-10));
+			await malformedClient.stop();
+
+			// request_timeout stderr (2000-char tail boundary).
+			const timeoutPeer = new FakeOmpPeer();
+			timeoutPeer.replies.set("get_state", () => "hold");
+			timeoutPeer.stderrText = `${"s".repeat(5)}${pemSecret}\n${"z".repeat(1980)}`;
+			const timeoutClient = await startedClient(timeoutPeer, { requestTimeoutMs: 25 });
+			const timeoutErr = String(await timeoutClient.getState().catch((e: unknown) => e));
+			expect(timeoutErr).toContain("[REDACTED]");
+			expect(timeoutErr).not.toContain("BEGIN PRIVATE KEY");
+			await timeoutClient.stop();
+
+			// RpcOmpDriver onUnreadable stdout (120-char boundary).
+			const unreadablePeer = new FakeOmpPeer();
+			const logs: string[] = [];
+			const driver = await startedDriver(unreadablePeer, {
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => 0 }, redact }),
+			});
+			try {
+				unreadablePeer.push(`${"u".repeat(104)} ${skSecret}\n`);
+				await until(() => logs.some((line) => line.includes("event=omp_stream_unreadable")), "unreadable logged");
+				const line = logs.find((entry) => entry.includes("event=omp_stream_unreadable")) ?? "";
+				expect(line).toContain("[REDACTED]");
+				expect(line).not.toContain("sk-ant-");
+				expect(line).not.toContain(skSecret.slice(-10));
+			} finally {
+				await driver.stop();
+			}
+		});
 	});
 
 	describe("ask dialog over rpc-ui", () => {

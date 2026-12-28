@@ -59,6 +59,11 @@ export function keepTail(text: string, max: number): string {
 	return text.length <= max ? text : text.slice(-max).replace(CUT_LOW_HALF, "").replace(CUT_TOKEN_RUN, "");
 }
 
+/** Masks `text` whole before taking the trailing `max` characters, so a secret crossing the cut edge stays redacted. */
+export function redactTail(text: string, max: number): string {
+	return keepTail(redact(text), max);
+}
+
 /** The last stdout line an exit report keeps, at most `STDOUT_LAST_BYTES`: a frame's `STDOUT_FIELDS` only, else the whole line; masked, then cut. */
 export function stdoutLastOf(line: string | undefined): string | undefined {
 	if (line === undefined) return undefined;
@@ -76,7 +81,7 @@ export function stdoutLastOf(line: string | undefined): string | undefined {
 /** `omp exited (code 1): <stderr tail>`; with no stderr the signal and lifetime stand in (`no stderr, uptime 42s`). */
 export function exitMessage(exit: Pick<RpcExit, "code" | "signal" | "uptimeMs" | "stderr">, when = ""): string {
 	const signal = exit.signal === null ? "" : ` by ${exit.signal}`;
-	const stderr = keepTail(exit.stderr, STDERR_REPORT_CHARS).trim();
+	const stderr = redactTail(exit.stderr, STDERR_REPORT_CHARS).trim();
 	const detail = stderr === "" ? `no stderr, uptime ${Math.round(exit.uptimeMs / 1000)}s` : stderr;
 	return `omp exited (code ${exit.code})${signal}${when}: ${detail}`;
 }

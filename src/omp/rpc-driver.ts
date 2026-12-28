@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { headTailReason } from "../core/mailbox-log-text";
-import { redact } from "../redact";
+import { redact, redactThenClip } from "../redact";
 import { writeOmpLastAnswer } from "./agy-last-answer";
 import {
 	type OmpCommand,
@@ -161,7 +161,10 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			// A stdout line that is not one JSON object is skipped by the client; it is only logged.
 			onUnreadable: (line) => {
 				if (this.#active === client)
-					this.#options.log?.warn("omp_stream_unreadable", { line: line.slice(0, 120), prompts: this.#admitted.size });
+					this.#options.log?.warn("omp_stream_unreadable", {
+						line: redactThenClip(line, 120),
+						prompts: this.#admitted.size,
+					});
 			},
 			onMalformedToolCall: (frame) => {
 				if (this.#active === client) this.#options.log?.warn("omp_tool_call_malformed", { frame });

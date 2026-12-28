@@ -225,7 +225,7 @@ describe("store", () => {
 			expect(() => store.discard("e")).toThrow(StoreError);
 		});
 
-		test("uncertain: pending <-> uncertain, uncertain -> discarded, never dispatched or answered", () => {
+		test("uncertain: pending <-> uncertain, uncertain -> dispatched | discarded, never answered directly", () => {
 			const store = open();
 			store.ensureOrigin("o1", "/s/o1");
 			const mk = (id: string) => store.recordInbound({ originKey: "o1", platformMessageId: id, textRef: "x" });
@@ -237,7 +237,6 @@ describe("store", () => {
 			expect(parked.uncertainReason).toBe("steer_threw");
 			expect(parked.uncertainAt).toBe(store.getInbound("u1")?.uncertainAt ?? -1);
 			expect(parked.uncertainAt).not.toBeNull();
-			expect(() => dispatch("u1")).toThrow(StoreError); // uncertain -/-> dispatched
 			expect(() => store.markUncertain("u1", "steer_threw")).toThrow(StoreError); // already uncertain
 			expect(store.retryUncertain("u1").state).toBe("pending"); // uncertain -> pending
 			expect(() => store.retryUncertain("u1")).toThrow(StoreError); // only uncertain retries
@@ -254,6 +253,10 @@ describe("store", () => {
 			store.markUncertain("u3", "dispatch_record_failed");
 			store.recordAnswer({ originKey: "o1", opRef: "none", threadRef: "t", parts: ["r"] });
 			expect(store.getInbound("u3")?.state).toBe("uncertain"); // an answer never closes it
+
+			mk("u4");
+			store.markUncertain("u4", "prompt_timeout");
+			expect(dispatch("u4").state).toBe("dispatched"); // positive journal receipt settles uncertain -> dispatched
 		});
 
 		test("a pending row is not answered by recordAnswer", () => {

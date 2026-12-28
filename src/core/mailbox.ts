@@ -105,8 +105,10 @@ import {
 	abortForStop,
 	type CancelWatermark,
 	exemptRetried,
+	findPendingCancelFor,
 	isCancelledByWatermark,
 	isExemptFromCancelWatermark,
+	isPendingCancelRow,
 	lateNewScope,
 	newEpochKeeping,
 	readCancelWatermark,
@@ -1009,6 +1011,14 @@ export class OriginMailbox {
 		else await this.#drain();
 	}
 
+	async #runCancellingCommand(row: InboundRow, pending: readonly InboundRow[]): Promise<boolean> {
+		const cancel = findPendingCancelFor(this.#deps, row, pending, this.#getCancelWatermark());
+		if (cancel === undefined) return false;
+		if (this.#deps.store.getInbound(cancel.row.platformMessageId)?.state !== "pending") return false;
+		await this.#runCommand(cancel.row, cancel.command);
+		return true;
+	}
+
 	/** Dispatch pending rows in arrival order (`inDrainOrder`); unsteerable rows wait and block later messages (`followup` waits for idle). */
 	async #drain(): Promise<void> {
 		const { store, originKey } = this.#deps;
@@ -1024,8 +1034,10 @@ export class OriginMailbox {
 		}
 		// The listed rows are one snapshot and are not re-read: a row another writer takes first (a nested drain, another
 		// process) is skipped by its claim, so a backlog costs one write per row that acts, not a read per row that waits.
+		const pending = store.listInbound({ originKey, state: "pending" });
+		const hasPendingCancel = pending.some(isPendingCancelRow);
 		let blocked = false; // a plain row could not be steered into the running turn: later ones wait, commands run
-		for (const row of inDrainOrder(store.listInbound({ originKey, state: "pending" }))) {
+		for (const row of inDrainOrder(pending)) {
 			// Checked per row so a drain already mid-loop stops too when shutdown flips the flag.
 			if (!this.#acceptingDispatch) return;
 			if (this.#discardIfPreAdmissionCancelled(row)) continue;
@@ -1035,7 +1047,15 @@ export class OriginMailbox {
 			if (row.peerUserId !== null || isAutoFollowupRow(row)) {
 				// Peer bot requests and injected `[자동 후속` reports never steer a running turn; they wait for idle like followup.
 				if (blocked || this.#turn || this.#holdReason() !== undefined) continue;
-				if (this.#blocks(await this.#dispatch(row))) break;
+				if (hasPendingCancel && (await this.#runCancellingCommand(row, pending))) return this.#drain();
+				if (this.#blocks(await this.#dispatch(row))) {
+					if (
+						!this.#turn &&
+						(await this.#runCancellingCommand(row, store.listInbound({ originKey, state: "pending" })))
+					)
+						return this.#drain();
+					break;
+				}
 				continue;
 			}
 			if (isHomeCommand(row.textRef)) {
@@ -1045,7 +1065,15 @@ export class OriginMailbox {
 			const command = parseCommand(row.textRef);
 			if (command?.kind === "followup" && command.arg !== "") {
 				if (blocked || this.#turn || this.#holdReason() !== undefined) continue;
-				if (this.#blocks(await this.#dispatch(row, command.arg))) break;
+				if (hasPendingCancel && (await this.#runCancellingCommand(row, pending))) return this.#drain();
+				if (this.#blocks(await this.#dispatch(row, command.arg))) {
+					if (
+						!this.#turn &&
+						(await this.#runCancellingCommand(row, store.listInbound({ originKey, state: "pending" })))
+					)
+						return this.#drain();
+					break;
+				}
 				continue;
 			}
 			if (command) {
@@ -1060,6 +1088,7 @@ export class OriginMailbox {
 				continue;
 			}
 			if (blocked) continue;
+			if (hasPendingCancel && (await this.#runCancellingCommand(row, pending))) return this.#drain();
 			// Dialog answer path before steering: every pending drain hits here; drain return above bounds card timeout.
 			if (await answerOwnerDialog(this.#host, row)) continue;
 			if (this.#holdReason() !== undefined) continue;
@@ -1077,6 +1106,8 @@ export class OriginMailbox {
 				continue;
 			}
 			if (this.#blocks(await this.#dispatch(row))) {
+				if (!this.#turn && (await this.#runCancellingCommand(row, store.listInbound({ originKey, state: "pending" }))))
+					return this.#drain();
 				// Behind a running turn the commands still go (`!stop`). Once its final is in, `#onFinal` drains next.
 				if (!this.#turn || this.#turn.finalArrived) break;
 				blocked = true;
@@ -1189,6 +1220,20 @@ export class OriginMailbox {
 			return "pending";
 		if (sent === "taken" || sent === "refused") return sent; // claimed by another writer or launch refused while opening
 		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
+			const cancelPending =
+				findPendingCancelFor(
+					this.#deps,
+					row,
+					store.listInbound({ originKey, state: "pending" }),
+					this.#getCancelWatermark(),
+				) !== undefined;
+			if (cancelPending) {
+				if (cursorFailed)
+					await this.#stopDriver().catch((error: unknown) =>
+						this.#deps.log.warn("driver_stop_failed", { origin: this.#deps.originKey, ...errorFields(error) }),
+					);
+				return "pending";
+			}
 			// Restored missing model: rewrite last model_change to fallback and retry once; a dead or timed-out live child,
 			// or one that cannot read its cursor: drop and retry once.
 			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {

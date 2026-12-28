@@ -308,7 +308,8 @@ Shutdown ==
 (* 증명된 행(sends > 0)은 dispatched로 옮겨 같은 복구가 답이나 끊김 공지로    *)
 (* 닫으므로 closed, 닿지 않았음이 증명된 행(sends = 0)은 아직 재전송 표시     *)
 (* (retried)가 없을 때만 표시를 남기고 pending으로 돌려 한 번 자동 재전송한다. *)
-(* 증거가 없으면                                                              *)
+(* uncertain 행도 닿았음이 세션 파일로 증명되면(sends > 0) 재전송 없이        *)
+(* dispatched를 거쳐 closed로 정산한다(reachedUncertain). 증거가 없으면        *)
 (* uncertain이다. 증거는 소스의 판정이라 모델에서는 sends가 곧 사실이고, 틀린   *)
 (* 판정은 BugBootResendReached가 켠다.                                        *)
 Boot ==
@@ -316,6 +317,7 @@ Boot ==
     /\ up' = TRUE /\ restarts' = restarts + 1
     /\ \E closedSends \in SUBSET {r \in Rows : rstate[r] = "sending"},
          reachedSends \in SUBSET {r \in Rows : rstate[r] = "sending" /\ sends[r] > 0},
+         reachedUncertain \in SUBSET {r \in Rows : rstate[r] = "uncertain" /\ sends[r] > 0},
          resendSends \in SUBSET {r \in Rows : rstate[r] = "sending" /\ ~retried[r]
                                               /\ (BugBootResendReached \/ sends[r] = 0)} :
         /\ closedSends \cap reachedSends = {}
@@ -324,13 +326,14 @@ Boot ==
         /\ rstate' = [r \in Rows |-> CASE rstate[r] = "dispatched" -> "closed"
                                        [] r \in closedSends -> "closed"
                                        [] r \in reachedSends -> "closed"
+                                       [] r \in reachedUncertain -> "closed"
                                        [] r \in resendSends -> "pending"
                                        [] rstate[r] = "sending" -> "uncertain"
                                        [] OTHER -> rstate[r]]
-        /\ kind' = [r \in Rows |-> IF r \in closedSends \cup reachedSends THEN "owner" ELSE kind[r]]
-        /\ sends' = [r \in Rows |-> IF r \in closedSends \cup reachedSends THEN 0 ELSE sends[r]]
+        /\ kind' = [r \in Rows |-> IF r \in closedSends \cup reachedSends \cup reachedUncertain THEN "owner" ELSE kind[r]]
+        /\ sends' = [r \in Rows |-> IF r \in closedSends \cup reachedSends \cup reachedUncertain THEN 0 ELSE sends[r]]
         /\ retried' = [r \in Rows |-> retried[r] \/ r \in resendSends]
-        /\ fifoOut' = [r \in Rows |-> IF r \in closedSends \cup reachedSends THEN FALSE
+        /\ fifoOut' = [r \in Rows |-> IF r \in closedSends \cup reachedSends \cup reachedUncertain THEN FALSE
                                       ELSE fifoOut[r] \/ (rstate[r] = "sending" /\ r \notin resendSends)]
     /\ dstate' = IF dstate = "inflight" \/ (BugRecoverConfirmed /\ dstate = "confirmed")
                     THEN "pending" ELSE dstate
