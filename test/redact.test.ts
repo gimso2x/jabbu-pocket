@@ -793,6 +793,71 @@ describe("a credential name that stands where a value would", () => {
 	});
 });
 
+describe("credential values after review", () => {
+	test.each([
+		"password=dev_password: authentication failed",
+		"DB_PASSWORD=prod-db-secret: connection refused",
+		"password=dev-api-key: denied",
+	])("a value that ends like a name before a colon is masked: %s", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain(/=(\S+):/.exec(text)?.[1] ?? "");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		`SECRET_KEY=\nS3_ACCESS_KEY="${FAKE}"`,
+		`SECRET_KEY=\nSESSION_COOKIE="${FAKE}"`,
+		`SECRET_KEY=\nOAUTH2_CLIENT_SECRET='${FAKE}'`,
+		`secret_key:\n  dbPassword: "${FAKE}"`,
+		`secret_key:\n  "db_password": "${FAKE}"`,
+		`{secretKey:{dbPassword:'${FAKE}'}}`,
+		`{secretKey:{dbPassword: ${FAKE}}}`,
+		`secret=\n{X-Auth-Token:"${FAKE}"}`,
+		`secret_key:\n  spring.datasource.password: "${FAKE}"`,
+		`access_token="unclosed\nauthorization:\n  "DB1_PASSWORD": "${FAKE}",`,
+	])("an empty or parent field does not take the next field's name: %j", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		`password=" ${FAKE}"을 쓰세요`,
+		`He said "hi and password="${FAKE_PHRASE}"라고 했다`,
+		`echo dogs' password='${FAKE_PHRASE}'로`,
+	])("a particle right after the closing quote: %s", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(masked).not.toContain(FAKE_PHRASE);
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		`SECRET_KEY=$OTHER_TOKEN"${FAKE}"`,
+		`password=$OTHER_TOKEN"${FAKE}"`,
+		`api_key=$OTHER_TOKEN,${FAKE}`,
+		`GH_TOKEN=$OTHER_TOKEN,"${FAKE}"`,
+		`GH_TOKEN="$OTHER_TOKEN","${FAKE}"`,
+	])("text glued to a reference is masked under every name: %s", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		"  DB_PASSWORD: $(POSTGRES_PASSWORD)",
+		"  GH_TOKEN: $(cat /run/token.txt)",
+		'{"argv":["env","GH_TOKEN=$OTHER_TOKEN","gh","pr"]}',
+		'`GH_TOKEN="$OTHER_TOKEN"`',
+		'GH_TOKEN="$OTHER_TOKEN"을 쓴다',
+		'{GH_TOKEN:"$OTHER_TOKEN",page:2}',
+		'url+"?accessToken="+encodeURIComponent(t)+"&user="+id',
+		`rg 'password="' src\nsrc/a.ts:10: const x = 1\nsrc/b.ts:11: say "hello"`,
+	])("text without a secret stays: %j", (text) => {
+		expect(redact(text)).toBe(text);
+	});
+});
+
 describe("source code under a credential name", () => {
 	test.each([
 		"const AUTH_TOKEN = crypto.randomUUID();",
