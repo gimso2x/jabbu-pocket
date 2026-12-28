@@ -4,6 +4,8 @@ import { autoFollowUpOpRefs, recallRankComparator } from "./recall-demote";
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
 const ENTITY_BOOST_WEIGHT = 1.5;
+/** Recall ranking latency (ms) above which a `recall_slow` warning is logged. */
+export const RECALL_SLOW_MS = 200;
 
 const PARTICLES = [
 	"에서",
@@ -144,9 +146,12 @@ export type RecallLogFields = {
 	topBm25: number;
 	topEntity: number;
 	topSharedRare: number;
+	candidates?: number;
+	elapsedMs?: number;
 };
 
 const roundScore = (n: number): number => Math.round(n * 1000) / 1000 || 0;
+const roundMs = (n: number): number => Math.round(n * 10) / 10 || 0;
 
 /** Picks score fields out of a ranked item into a standalone summary. */
 export function scoreSummary({ score, bm25Score, entityScore, sharedRare }: RankedCandidate): RecallScoreSummary {
@@ -160,6 +165,8 @@ export function recallLogFields(input: {
 	found: number;
 	bytes: number;
 	scores: readonly RecallScoreSummary[];
+	candidates?: number;
+	elapsedMs?: number;
 }): RecallLogFields {
 	const top = input.scores[0];
 	return {
@@ -171,6 +178,8 @@ export function recallLogFields(input: {
 		topBm25: top === undefined ? 0 : roundScore(top.bm25Score),
 		topEntity: top === undefined ? 0 : roundScore(top.entityScore),
 		topSharedRare: top === undefined ? 0 : top.sharedRare,
+		...(input.candidates === undefined ? {} : { candidates: input.candidates }),
+		...(input.elapsedMs === undefined ? {} : { elapsedMs: roundMs(input.elapsedMs) }),
 	};
 }
 

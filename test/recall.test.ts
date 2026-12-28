@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { THREAD_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
-import { QUOTED_HEADER } from "../src/core/normalize";
+import { EDIT_MARKER, QUOTED_HEADER } from "../src/core/normalize";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import {
 	buildRecallBlock,
@@ -11,6 +11,7 @@ import {
 	RECALL_DEDUP_LIMIT,
 	RECALL_EMPTY,
 	RECALL_HEADER,
+	RECALL_SLOW_MS,
 	rankRecall,
 	recallEntities,
 	recallLogFields,
@@ -424,7 +425,15 @@ describe("recall", () => {
 				freshSession: false,
 				channel: "300000000000000001",
 			});
-			expect(result).toEqual({ block: RECALL_EMPTY, trigger: "past", hits: 0, found: 0, items: [], scores: [] });
+			expect(result).toEqual({
+				block: RECALL_EMPTY,
+				trigger: "past",
+				hits: 0,
+				found: 0,
+				candidates: 1,
+				items: [],
+				scores: [],
+			});
 		});
 
 		test("(5b) a topic-less past question gives the not-found block even when a doc shares 거", () => {
@@ -437,7 +446,15 @@ describe("recall", () => {
 				freshSession: false,
 				channel: "300000000000000001",
 			});
-			expect(result).toEqual({ block: RECALL_EMPTY, trigger: "past", hits: 0, found: 0, items: [], scores: [] });
+			expect(result).toEqual({
+				block: RECALL_EMPTY,
+				trigger: "past",
+				hits: 0,
+				found: 0,
+				candidates: 1,
+				items: [],
+				scores: [],
+			});
 		});
 
 		test("(6) non-past text: nothing on a resumed session; a fresh session needs two shared rare words", () => {
@@ -452,7 +469,7 @@ describe("recall", () => {
 					freshSession: false,
 					channel: "300000000000000001",
 				}),
-			).toEqual({ block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] });
+			).toEqual({ block: null, trigger: null, hits: 0, found: 0, candidates: 0, items: [], scores: [] });
 			expect(
 				buildRecallBlock({
 					timezone: "Asia/Seoul",
@@ -643,7 +660,7 @@ describe("recall", () => {
 				freshSession: false,
 				channel: "300000000000000001",
 			});
-			expect(result).toEqual({ block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] });
+			expect(result).toEqual({ block: null, trigger: null, hits: 0, found: 0, candidates: 0, items: [], scores: [] });
 			expect(calls).toBe(0);
 		});
 
@@ -828,7 +845,7 @@ describe("recall", () => {
 					freshSession: true,
 					channel: "300000000000000001",
 				}),
-			).toEqual({ block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] });
+			).toEqual({ block: null, trigger: null, hits: 0, found: 0, candidates: 1, items: [], scores: [] });
 
 			// Matching entity ref:#749 yields only 1 word token ("749"), so freshSession still stays silent.
 			expect(
@@ -839,7 +856,7 @@ describe("recall", () => {
 					freshSession: true,
 					channel: "300000000000000001",
 				}),
-			).toEqual({ block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] });
+			).toEqual({ block: null, trigger: null, hits: 0, found: 0, candidates: 1, items: [], scores: [] });
 		});
 
 		test("rankRecall and buildRecallBlock expose bm25Score/entityScore breakdown and total found count", () => {
@@ -1227,9 +1244,45 @@ describe("recall-wiring", () => {
 			expect(injected).toHaveLength(1);
 			expect(injected[0]).toContain("hits=2 found=2");
 			expect(injected[0]).not.toContain("topEntity=0 ");
-			expect(injected[0]).toMatch(/ topScore=\d+\.\d+ topBm25=\d+\.\d+ topEntity=\d+\.\d+ topSharedRare=\d+/);
+			expect(injected[0]).toMatch(
+				/ topScore=\d+\.\d+ topBm25=\d+\.\d+ topEntity=\d+\.\d+ topSharedRare=\d+ candidates=2 elapsedMs=\d+(\.\d+)?/,
+			);
 			expect(injected[0]).not.toContain("비밀메모");
 			expect(injected[0]).not.toContain("src/core/recall.ts");
+		});
+
+		test("recall_slow warns on hit and fresh-session miss when elapsedMs >= RECALL_SLOW_MS without leaking text", async () => {
+			pastInbound(
+				"discord/ch/300000000000000001/t/1000001",
+				"300000000000000001:1000001",
+				"백업 경로는 /srv/secret-backup 으로 정했어",
+			);
+			const orig = store.listRecallCandidates.bind(store);
+			let stepMs = RECALL_SLOW_MS - 1;
+			store.listRecallCandidates = (...args) => {
+				clock.advanceMono(stepMs);
+				return orig(...args);
+			};
+			try {
+				await ask(THREAD, THREAD_REF, PAST);
+				expect(events("recall_slow")).toEqual([]);
+
+				stepMs = RECALL_SLOW_MS;
+				// Fresh session miss (recall.block === null) still records recall_slow.
+				await ask("discord/ch/300000000000000001/t/5000002", "300000000000000001:5000002", "완전히 새로운 질문");
+				// Past hit also records recall_slow.
+				await ask("discord/ch/300000000000000001/t/5000003", "300000000000000001:5000003", PAST);
+			} finally {
+				store.listRecallCandidates = orig;
+			}
+			const slow = events("recall_slow");
+			expect(slow).toHaveLength(2);
+			expect(slow[0]).toContain("level=warn");
+			expect(slow[0]).toContain(`elapsedMs=${RECALL_SLOW_MS} thresholdMs=${RECALL_SLOW_MS}`);
+			expect(slow[0]).toContain("candidates=2 found=0 hits=0");
+			expect(slow[0]).not.toContain("완전히 새로운 질문");
+			expect(slow[1]).toContain("trigger=past candidates=3 found=2 hits=2");
+			expect(slow[1]).not.toContain("/srv/secret-backup");
 		});
 	});
 
@@ -1269,6 +1322,7 @@ describe("recall-wiring", () => {
 			expect(deduped[0]).toContain(`origin=${THREAD}`);
 			expect(deduped[0]).toContain("trigger=past");
 			expect(deduped[0]).toContain("hits=1");
+			expect(deduped[0]).toMatch(/ candidates=1 elapsedMs=\d+(\.\d+)?/);
 		});
 
 		test("a different recall block still injects, and both stay deduped afterwards", async () => {
@@ -1404,14 +1458,16 @@ describe("recall-candidates-range", () => {
 	const LONG = "3000000000000000012";
 
 	let dir: string;
+	let clock: FakeClock;
 	let store: Store;
 	let seq = 0;
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-recall-range-"));
+		clock = new FakeClock(Date.UTC(2026, 10, 1));
 		store = openStore({
 			path: join(dir, "jabbu.db"),
-			clock: new FakeClock(Date.UTC(2026, 10, 1)),
+			clock,
 			redact,
 		});
 		seq = 0;
@@ -1456,6 +1512,50 @@ describe("recall-candidates-range", () => {
 			answer(origin, `${SHORT}:700000000000000001`, "confirmed answer", true);
 			answer(origin, `${SHORT}:700000000000000001`, "still pending answer", false);
 			expect(store.listRecallCandidates(SHORT, "none", 50).map((c) => c.text)).toEqual(["confirmed answer"]);
+		});
+	});
+
+	describe("edited inbound rows in recall", () => {
+		const CH = "300000000000000001";
+		const ORIGIN = `discord/ch/${CH}/t/700000000000000010`;
+		const REF = `${CH}:700000000000000010`;
+
+		function record(platformMessageId: string, textRef: string, state: "pending" | "discarded" = "pending"): void {
+			store.ensureOrigin(ORIGIN, join(dir, "sessions", "edit"));
+			store.recordInbound({ originKey: ORIGIN, platformMessageId, textRef, threadRef: REF });
+			if (state === "discarded") store.discard(platformMessageId, "drop-op");
+		}
+
+		test("latest #edit: row supersedes the original and earlier edits, and strips EDIT_MARKER", () => {
+			record("700000000000000010", "배포 스크립트 경로는 /old/path");
+			clock.advance(1000);
+			record("700000000000000010#edit:2026-11-01T00:00:01Z", `${EDIT_MARKER}\n배포 스크립트 경로는 /mid/path`);
+			clock.advance(1000);
+			record("700000000000000010#edit:2026-11-01T00:00:02Z", `${EDIT_MARKER}\n배포 스크립트 경로는 /new/path`);
+
+			const cands = store.listRecallCandidates(CH, "none", 50);
+			expect(cands).toHaveLength(1);
+			const result = buildRecallBlock({
+				text: "저번에 말한 배포 스크립트 경로 뭐였지",
+				candidates: () => cands,
+				freshSession: false,
+				channel: CH,
+				timezone: "Asia/Seoul",
+			});
+			expect(result.hits).toBe(1);
+			expect(result.block).toContain("/new/path");
+			expect(result.block).not.toContain("/old/path");
+			expect(result.block).not.toContain("/mid/path");
+			expect(result.block).not.toContain("오너가 앞 글을 고쳤다");
+		});
+
+		test("a discarded #edit: row does not hide the original row", () => {
+			record("700000000000000011", "배포 스크립트 원본 유지");
+			clock.advance(1000);
+			record("700000000000000011#edit:2026-11-01T00:00:01Z", `${EDIT_MARKER}\n취소된 수정`, "discarded");
+
+			const cands = store.listRecallCandidates(CH, "none", 50);
+			expect(cands.map((c) => c.text)).toEqual(["배포 스크립트 원본 유지"]);
 		});
 	});
 });

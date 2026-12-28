@@ -1,8 +1,11 @@
 // The `omp` probes doctor runs (`models --json`, the judge role): split out of `doctor.ts` to keep that
 // file within its size ratchet. A probe runs `omp` with the env the RPC driver gives it, under a time limit.
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { killTree } from "../core/terminate-tree";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
+import { embeddingCounts, expandMnemopiHome, mnemopiDbs } from "../omp/mnemopi-embeddings";
 
 /** What a short `omp` probe printed, or why it could not be read (spawn error, time limit, unreadable stdout). */
 type OmpProbe = { out: string; code: number; err: string } | { failure: string };
@@ -111,6 +114,98 @@ export async function countOmpModels(
 /** The result of the judge-role probe: what the role resolves to, or why the role could not be read. */
 export type JudgeRole = { model: string } | { unreadable: string } | { missing: true };
 
+/** Non-secret mnemopi embedding fields doctor reads from `omp config list --json` (and overlay fallback). */
+export interface OmpEmbeddingDoctorConfig {
+	backend?: string;
+	noEmbeddings?: boolean;
+	model?: string;
+	url?: string;
+	dbPath?: string;
+	scoping?: string;
+}
+
+/** Combined result of doctor's single `omp config list --json` probe (judge role + mnemopi embedding fields). */
+export interface OmpDoctorConfig {
+	judge: JudgeRole;
+	embedding: OmpEmbeddingDoctorConfig | undefined;
+}
+
+const nonEmptyStr = (value: unknown): string | undefined =>
+	typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+
+function extractEmbeddingConfig(
+	parsed: Record<string, unknown>,
+	overlay: Record<string, unknown> | undefined,
+): OmpEmbeddingDoctorConfig {
+	const probeValue = (key: string): unknown => mappingOf(parsed[key])?.value;
+	const overlayMemory = mappingOf(overlay?.memory);
+	const overlayMnemopi = mappingOf(overlay?.mnemopi);
+	const backend = nonEmptyStr(overlayMemory?.backend) ?? nonEmptyStr(probeValue("memory.backend"));
+	const noEmbeddings =
+		typeof overlayMnemopi?.noEmbeddings === "boolean"
+			? overlayMnemopi.noEmbeddings
+			: typeof probeValue("mnemopi.noEmbeddings") === "boolean"
+				? (probeValue("mnemopi.noEmbeddings") as boolean)
+				: undefined;
+	const model = nonEmptyStr(overlayMnemopi?.embeddingModel) ?? nonEmptyStr(probeValue("mnemopi.embeddingModel"));
+	const url = nonEmptyStr(overlayMnemopi?.embeddingApiUrl) ?? nonEmptyStr(probeValue("mnemopi.embeddingApiUrl"));
+	const dbPath = nonEmptyStr(overlayMnemopi?.dbPath) ?? nonEmptyStr(probeValue("mnemopi.dbPath"));
+	const scoping = nonEmptyStr(overlayMnemopi?.scoping) ?? nonEmptyStr(probeValue("mnemopi.scoping"));
+	return {
+		...(backend === undefined ? {} : { backend }),
+		...(noEmbeddings === undefined ? {} : { noEmbeddings }),
+		...(model === undefined ? {} : { model }),
+		...(url === undefined ? {} : { url }),
+		...(dbPath === undefined ? {} : { dbPath }),
+		...(scoping === undefined ? {} : { scoping }),
+	};
+}
+
+/**
+ * Reads `modelRoles.judge` and non-secret mnemopi embedding settings from one `omp config list --json` probe
+ * (with overlay YAML fallback matching qa-z #9). Never reads or returns `mnemopi.embeddingApiKey`.
+ */
+export async function readOmpDoctorConfig(
+	ompExecutable: string,
+	overlayConfig: string | undefined,
+	timeoutMs = 30_000,
+	ompProfile?: string,
+	base: Record<string, string | undefined> = process.env,
+): Promise<OmpDoctorConfig> {
+	const leadingArgs = overlayConfig === undefined ? [] : ["--config", overlayConfig];
+	const probe = await probeOmp(
+		ompExecutable,
+		[...leadingArgs, "config", "list", "--json"],
+		timeoutMs,
+		ompProfile,
+		base,
+	);
+	if ("failure" in probe) return { judge: { unreadable: probe.failure }, embedding: undefined };
+	if (probe.code !== 0) return { judge: { unreadable: `omp config list exited ${probe.code}` }, embedding: undefined };
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(probe.out);
+	} catch {
+		return { judge: { unreadable: "unparsable output" }, embedding: undefined };
+	}
+	if (typeof parsed !== "object" || parsed === null)
+		return { judge: { unreadable: "unparsable output" }, embedding: undefined };
+	const record = parsed as Record<string, unknown>;
+	const overlay = overlayConfig === undefined ? undefined : readOverlayYaml(overlayConfig);
+	const roles = mappingOf(record.modelRoles)?.value;
+	// No role storage at all reads as an unset role: omp keeps roles inside `modelRoles`, and an overlay that sets
+	// none leaves the global ones in place — so what is read here is the effective value.
+	const judgeRaw = mappingOf(roles)?.judge;
+	let judge: JudgeRole;
+	if (typeof judgeRaw === "string" && judgeRaw.trim() !== "") judge = { model: judgeRaw };
+	else {
+		// qa-z #9: the probe does not always merge the overlay — the file itself is checked as the effective role.
+		const fromOverlay = overlayJudgeFromYaml(overlay);
+		judge = fromOverlay === undefined ? { missing: true } : { model: fromOverlay };
+	}
+	return { judge, embedding: extractEmbeddingConfig(record, overlay) };
+}
+
 /**
  * `modelRoles.judge` as `omp config list --json` resolves it: under `--config <overlay>` when the install has one, and
  * from the bot omp's own global config when it does not — the children then read that same global config, so it is
@@ -127,57 +222,129 @@ export async function readJudgeRole(
 	ompProfile?: string,
 	base: Record<string, string | undefined> = process.env,
 ): Promise<JudgeRole> {
-	if (overlayConfig === undefined) {
-		// No overlay: the bot children read omp's global config, so that is the effective role. Same probe, no `--config`.
-		return await probeJudgeRole(ompExecutable, [], timeoutMs, ompProfile, base, undefined);
-	}
-	return await probeJudgeRole(ompExecutable, ["--config", overlayConfig], timeoutMs, ompProfile, base, overlayConfig);
-}
-
-/** The `config list --json` probe behind `readJudgeRole`, with the args the caller's install needs. */
-async function probeJudgeRole(
-	ompExecutable: string,
-	leadingArgs: string[],
-	timeoutMs: number,
-	ompProfile: string | undefined,
-	base: Record<string, string | undefined>,
-	overlayConfig: string | undefined,
-): Promise<JudgeRole> {
-	const args = [...leadingArgs, "config", "list", "--json"];
-	const probe = await probeOmp(ompExecutable, args, timeoutMs, ompProfile, base);
-	if ("failure" in probe) return { unreadable: probe.failure };
-	if (probe.code !== 0) return { unreadable: `omp config list exited ${probe.code}` };
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(probe.out);
-	} catch {
-		return { unreadable: "unparsable output" };
-	}
-	if (typeof parsed !== "object" || parsed === null) return { unreadable: "unparsable output" };
-	const roles = (parsed as { modelRoles?: { value?: unknown } }).modelRoles?.value;
-	// No role storage at all reads as an unset role: omp keeps roles inside `modelRoles`, and an overlay that sets
-	// none leaves the global ones in place — so what is read here is the effective value.
-	const judge = typeof roles === "object" && roles !== null ? (roles as Record<string, unknown>).judge : undefined;
-	if (typeof judge === "string" && judge.trim() !== "") return { model: judge };
-	// qa-z #9: the probe does not always merge the overlay — the file itself is checked as the effective role.
-	const fromOverlay = overlayConfig === undefined ? undefined : overlayJudgeRole(overlayConfig);
-	return fromOverlay === undefined ? { missing: true } : { model: fromOverlay };
+	return (await readOmpDoctorConfig(ompExecutable, overlayConfig, timeoutMs, ompProfile, base)).judge;
 }
 
 /** A YAML value as a mapping, or undefined for anything else (a list, a scalar, null). */
 const mappingOf = (value: unknown): Record<string, unknown> | undefined =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 
-/** `modelRoles.judge` straight from the overlay file (qa-z #9), or undefined when the file sets none or is unreadable. */
-function overlayJudgeRole(overlayConfig: string): string | undefined {
-	let parsed: unknown;
+function readOverlayYaml(overlayConfig: string): Record<string, unknown> | undefined {
 	try {
-		parsed = Bun.YAML.parse(readFileSync(overlayConfig, "utf8"));
+		return mappingOf(Bun.YAML.parse(readFileSync(overlayConfig, "utf8")));
 	} catch {
 		return undefined;
 	}
-	const judge = mappingOf(mappingOf(parsed)?.modelRoles)?.judge;
+}
+
+/** `modelRoles.judge` straight from the parsed overlay YAML (qa-z #9), or undefined when absent. */
+function overlayJudgeFromYaml(parsed: Record<string, unknown> | undefined): string | undefined {
+	const judge = mappingOf(parsed?.modelRoles)?.judge;
 	return typeof judge === "string" && judge.trim() !== "" ? judge : undefined;
+}
+
+/** The agent dir omp resolves for this profile; uses `PI_CODING_AGENT_DIR` when no profile overrides it. */
+async function readOmpAgentDir(
+	ompExecutable: string,
+	timeoutMs: number,
+	ompProfile: string | undefined,
+	base: Record<string, string | undefined>,
+): Promise<string | undefined> {
+	if (
+		ompProfile === undefined &&
+		typeof base.PI_CODING_AGENT_DIR === "string" &&
+		base.PI_CODING_AGENT_DIR.trim() !== ""
+	) {
+		return base.PI_CODING_AGENT_DIR.trim();
+	}
+	const probe = await probeOmp(ompExecutable, ["config", "path"], timeoutMs, ompProfile, base);
+	if ("failure" in probe || probe.code !== 0) return undefined;
+	const dir = probe.out.trim().split("\n").at(-1)?.trim();
+	return dir !== undefined && dir !== "" ? dir : undefined;
+}
+
+/**
+ * Checks mnemopi embedding configuration and read-only bank coverage for `doctor`.
+ * Prints nothing when `memory.backend` is not `mnemopi` or no mnemopi bank exists yet.
+ */
+export async function checkOmpEmbeddingCoverage(input: {
+	embedding: OmpEmbeddingDoctorConfig | undefined;
+	ompExecutable: string;
+	ompProfile?: string;
+	base?: Record<string, string | undefined>;
+	report: (ok: boolean, name: string, detail: string) => void;
+	warn: (name: string, detail: string) => void;
+	resolveAgentDir?: () => Promise<string | undefined>;
+}): Promise<void> {
+	const { embedding, ompExecutable, ompProfile, report, warn } = input;
+	const base = input.base ?? process.env;
+	if (embedding === undefined || embedding.backend !== "mnemopi") return;
+	if (embedding.noEmbeddings === true) {
+		warn("omp embedding", "mnemopi.noEmbeddings=true (dense recall disabled; run: jabbu-pocket omp embedding setup)");
+		return;
+	}
+	if (embedding.model === undefined || embedding.url === undefined) {
+		warn(
+			"omp embedding",
+			"mnemopi active without embeddingModel/embeddingApiUrl (keyword-only recall; run: jabbu-pocket omp embedding setup)",
+		);
+		return;
+	}
+	let mainDb: string;
+	if (embedding.dbPath !== undefined) mainDb = expandMnemopiHome(embedding.dbPath, base.HOME || homedir());
+	else {
+		const dir = await (input.resolveAgentDir ?? (() => readOmpAgentDir(ompExecutable, 10_000, ompProfile, base)))();
+		if (dir === undefined) {
+			warn("omp embedding", "mnemopi agent dir unreadable (omp config path failed)");
+			return;
+		}
+		mainDb = join(dir, "memories", "mnemopi", "mnemopi.db");
+	}
+	const all = mnemopiDbs(mainDb);
+	const globalOnly = embedding.scoping === "global";
+	const dbs = globalOnly ? all.filter((db) => db === mainDb) : all;
+	if (dbs.length === 0) return;
+	let checked = 0;
+	let totalLive = 0;
+	let totalCurrent = 0;
+	let totalOther = 0;
+	const errors: string[] = [];
+	for (const db of dbs) {
+		try {
+			const counts = embeddingCounts(db, embedding.model);
+			if (counts === undefined) continue;
+			checked += 1;
+			totalLive += counts.live;
+			totalCurrent += counts.current;
+			for (const count of Object.values(counts.other)) totalOther += count;
+		} catch (error) {
+			errors.push(`${db}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+	if (checked === 0 && errors.length === 0) return;
+	if (checked === 0 && errors.length > 0) {
+		warn("omp embedding", `mnemopi db unreadable: ${errors[0]}`);
+		return;
+	}
+	const missing = Math.max(0, totalLive - totalCurrent);
+	if (missing > 0 || totalOther > 0 || errors.length > 0) {
+		const pct = totalLive > 0 ? Math.floor((totalCurrent / totalLive) * 100) : 100;
+		const extras = [
+			totalOther > 0 ? `stale_other=${totalOther}` : undefined,
+			errors.length > 0 ? `unreadable=${errors.length}` : undefined,
+		].filter((part): part is string => part !== undefined);
+		const suffix = extras.length > 0 ? ` ${extras.join(" ")}` : "";
+		warn(
+			"omp embedding",
+			`model=${embedding.model} covered=${totalCurrent}/${totalLive} (${pct}%) missing=${missing}${suffix} (run: jabbu-pocket omp embedding backfill${globalOnly ? " --main-only" : ""})`,
+		);
+		return;
+	}
+	report(
+		true,
+		"omp embedding",
+		`model=${embedding.model} covered=${totalCurrent}/${totalLive}${totalLive > 0 ? " (100%)" : ""}`,
+	);
 }
 
 /**

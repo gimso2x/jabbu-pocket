@@ -149,7 +149,7 @@ import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "./origin-prefixes";
 import { type ExpectedOriginSettings, expectedOriginSettings } from "./presets";
-import { buildRecallBlock, recallLogFields, SeenRecallBlocks } from "./recall";
+import { buildRecallBlock, RECALL_SLOW_MS, recallLogFields, SeenRecallBlocks } from "./recall";
 import { isRecalledAutoReport } from "./recall-demote";
 import { epochDirIsFresh } from "./sessions";
 import { type StuckHit, stuckCancelReason, stuckSteerText } from "./stuck";
@@ -1468,6 +1468,8 @@ export class OriginMailbox {
 		const channel = parseChatOrigin(originKey)?.conversationId;
 		// A peer bot's request never pulls recall: its fixed header would match other peer rows as rare words.
 		if (channel !== undefined && row.peerUserId === null && this.#deps.recallEnabled?.() === true) {
+			const monoNow = this.#deps.clock.monoNow ?? (() => performance.now());
+			const recallStart = monoNow();
 			const recall = buildRecallBlock({
 				text,
 				candidates: () => store.listRecallCandidates(channel, row.threadRef, RECALL_CANDIDATE_LIMIT),
@@ -1479,12 +1481,30 @@ export class OriginMailbox {
 						store.listInbound({ originKey: key, after, limit: Number.MAX_SAFE_INTEGER }),
 					),
 			});
+			const recallElapsedMs = Math.max(0, Math.round((monoNow() - recallStart) * 10) / 10);
+			if (recallElapsedMs >= RECALL_SLOW_MS) {
+				log.warn("recall_slow", {
+					origin: originKey,
+					trigger: recall.trigger,
+					candidates: recall.candidates,
+					found: recall.found,
+					hits: recall.hits,
+					elapsedMs: recallElapsedMs,
+					thresholdMs: RECALL_SLOW_MS,
+				});
+			}
 			if (recall.block !== null && recall.items.length > 0 && this.#seenRecallBlocks.has(recall.block)) {
-				log.info("recall_deduped", { origin: originKey, trigger: recall.trigger, hits: recall.hits });
+				log.info("recall_deduped", {
+					origin: originKey,
+					trigger: recall.trigger,
+					hits: recall.hits,
+					candidates: recall.candidates,
+					elapsedMs: recallElapsedMs,
+				});
 			} else if (recall.block !== null) {
 				log.info("recall_injected", {
 					origin: originKey,
-					...recallLogFields({ ...recall, bytes: byteLength(recall.block) }),
+					...recallLogFields({ ...recall, bytes: byteLength(recall.block), elapsedMs: recallElapsedMs }),
 				});
 				// Scan what the block shows of each bot answer and automatic report (its line, truncated like the block), not the full row.
 				const shown = recall.block.split("\n").slice(1);

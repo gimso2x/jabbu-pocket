@@ -885,7 +885,7 @@ export class Store {
 	 * Recall candidates of one conversation space (its platform read from the id), newest first: owner messages and confirmed first-part bot
 	 * answers (never a peer bot turn's answer, matched via its inbound row's op_ref) of the last 90 days whose origin AND thread both belong to `channel` (a DM origin's steer pointer into
 	 * a channel thread is excluded by the origin test), other than the `excludeThreadRef` thread and top-level posts.
-	 * Chat commands, command answers, failure notices and steer pointers are dropped after the query. Thread origins are a key range and `+state` keeps `deliveries_state_next` out, so both sides read by origin_key.
+	 * Chat commands, command answers, failure notices, steer pointers and pre-edit superseded inbound rows are dropped. Thread origins are a key range and `+state` keeps `deliveries_state_next` out, so both sides read by origin_key.
 	 */
 	listRecallCandidates(channel: string, excludeThreadRef: string, limit: number): RecallCandidate[] {
 		const platform = platformOfConversationId(channel);
@@ -898,6 +898,15 @@ export class Store {
 			.query(
 				`SELECT 'inbound' AS kind, thread_ref AS threadRef, created_at AS createdAt, substr(text_ref, 1, 1200) AS text, op_ref AS opRef
 				 FROM inbound WHERE ${scope} AND state <> 'discarded' AND peer_user_id IS NULL
+				 AND NOT EXISTS (
+				   SELECT 1 FROM inbound ie
+				   WHERE +ie.state <> 'discarded'
+				     AND ie.peer_user_id IS NULL
+				     AND +ie.origin_key = inbound.origin_key
+				     AND ie.platform_message_id >= (CASE WHEN instr(inbound.platform_message_id, '#edit:') > 0 THEN substr(inbound.platform_message_id, 1, instr(inbound.platform_message_id, '#edit:') - 1) ELSE inbound.platform_message_id END) || '#edit:'
+				     AND ie.platform_message_id < (CASE WHEN instr(inbound.platform_message_id, '#edit:') > 0 THEN substr(inbound.platform_message_id, 1, instr(inbound.platform_message_id, '#edit:') - 1) ELSE inbound.platform_message_id END) || '#edit;'
+				     AND (ie.created_at > inbound.created_at OR (ie.created_at = inbound.created_at AND ie.inbound_id > inbound.inbound_id))
+				 )
 				 UNION ALL
 				 SELECT 'delivery' AS kind, thread_ref AS threadRef, created_at AS createdAt, substr(body, 1, 1200) AS text, op_ref AS opRef
 				 FROM deliveries WHERE ${scope} AND +state = 'confirmed' AND part = 0 AND NOT EXISTS (SELECT 1 FROM inbound i2 WHERE i2.op_ref = deliveries.op_ref AND i2.thread_ref = deliveries.thread_ref AND i2.peer_user_id IS NOT NULL)

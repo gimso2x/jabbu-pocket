@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 import type { JabbuConfig } from "../config";
 import { errorCode } from "../daemon/daemon-secret";
 import { buildChildEnv, buildScrubbedChildEnv, withOmpProfile } from "../omp/env";
+import { expandMnemopiHome } from "../omp/mnemopi-embeddings";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import {
 	backfillDb,
@@ -240,10 +241,6 @@ async function probe(deps: EmbeddingDeps, endpoint: EmbeddingEndpoint): Promise<
 	return undefined;
 }
 
-/** `~` and `~/…` of omp's `mnemopi.dbPath`, as omp expands them. */
-const expandHome = (path: string, home: string): string =>
-	path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path;
-
 /**
  * The banks to backfill: omp's `mnemopi.dbPath` when set, else `<agent dir>/memories/mnemopi/mnemopi.db`, with its banks.
  * `mainOnly` keeps just that main db (banks/ left as they are).
@@ -255,7 +252,7 @@ async function banks(
 	mainOnly = false,
 ): Promise<string[] | string> {
 	let main: string;
-	if (settings.dbPath !== undefined) main = expandHome(settings.dbPath, deps.env.HOME ?? "");
+	if (settings.dbPath !== undefined) main = expandMnemopiHome(settings.dbPath, deps.env.HOME ?? "");
 	else {
 		const dir = await agentDir(deps, omp);
 		if (dir === undefined) return "omp config path printed no agent dir";

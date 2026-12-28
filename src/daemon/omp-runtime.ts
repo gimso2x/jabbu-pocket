@@ -12,7 +12,7 @@ import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { hostTimezone, localDay } from "../time";
 import { recordSpawnPrompt } from "../turn/cache-miss-cause";
 import { checkOmpConfigModels } from "./doctor-models";
-import { checkOmpPromptFileSupport, listOmpModels, readJudgeRole } from "./doctor-omp";
+import { checkOmpEmbeddingCoverage, checkOmpPromptFileSupport, listOmpModels, readOmpDoctorConfig } from "./doctor-omp";
 import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
 import {
 	type AgentRuntime,
@@ -120,7 +120,12 @@ export const ompRuntime: AgentRuntime = {
 					: `${config.model} is not among the ${models.length} models omp lists (check "model" in ${config.configPath})`,
 			);
 		}
-		const judge = await readJudgeRole(config.ompExecutable, config.ompConfigOverlay, 30_000, config.ompProfile);
+		const { judge, embedding } = await readOmpDoctorConfig(
+			config.ompExecutable,
+			config.ompConfigOverlay,
+			30_000,
+			config.ompProfile,
+		);
 		if ("model" in judge) report(true, "omp judge", `${judge.model}`);
 		else if ("missing" in judge)
 			warn(
@@ -128,6 +133,13 @@ export const ompRuntime: AgentRuntime = {
 				`modelRoles.judge is empty (set it in omp: /models → Roles → Judge, or modelRoles.judge in ${config.ompConfigOverlay ?? "the omp config"})`,
 			);
 		else warn("omp judge", `확인 불가 (${judge.unreadable})`);
+		await checkOmpEmbeddingCoverage({
+			embedding,
+			ompExecutable: config.ompExecutable,
+			ompProfile: config.ompProfile,
+			report,
+			warn,
+		});
 		if (Array.isArray(models) && models.length > 0) {
 			checkOmpConfigModels(config, models, warn, "model" in judge ? judge.model : undefined);
 		}

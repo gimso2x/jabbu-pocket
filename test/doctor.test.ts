@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,14 @@ import { checkCoreDumpLimit } from "../src/daemon/core-dump";
 import { checkBackupBundle, checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
 import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
 import { checkOmpConfigModels, listAgyModels } from "../src/daemon/doctor-models";
-import { checkOmpPromptFileSupport, countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
+import {
+	checkOmpEmbeddingCoverage,
+	checkOmpPromptFileSupport,
+	countOmpModels,
+	listOmpModels,
+	readJudgeRole,
+	readOmpDoctorConfig,
+} from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
 import { checkSupervisor } from "../src/daemon/doctor-supervisor";
 import { STAMP_FILE } from "../src/ops/backup";
@@ -676,6 +684,246 @@ fi`);
 			probedJudge('{"modelRoles":{"value":{}}}');
 			const warned = await judgeLine();
 			expect(warned).toStartWith("warn omp judge: modelRoles.judge is empty");
+		}, 60_000);
+	});
+
+	describe("doctor: omp embedding coverage", () => {
+		function seedMnemopiDb(
+			path: string,
+			opts: {
+				wm?: Array<{ id: string; content: string; model?: string; supersededBy?: string }>;
+				ep?: Array<{ id: string; content: string; model?: string; supersededBy?: string }>;
+			},
+		): void {
+			mkdirSync(join(path, ".."), { recursive: true });
+			const db = new Database(path, { strict: true });
+			db.run("CREATE TABLE working_memory (id TEXT PRIMARY KEY, content TEXT, superseded_by TEXT)");
+			db.run("CREATE TABLE episodic_memory (id TEXT PRIMARY KEY, content TEXT, superseded_by TEXT)");
+			db.run("CREATE TABLE memory_embeddings (memory_id TEXT PRIMARY KEY, embedding_json TEXT NOT NULL, model TEXT)");
+			for (const row of opts.wm ?? []) {
+				db.query("INSERT INTO working_memory (id, content, superseded_by) VALUES (?, ?, ?)").run(
+					row.id,
+					row.content,
+					row.supersededBy ?? null,
+				);
+				if (row.model !== undefined) {
+					db.query("INSERT INTO memory_embeddings (memory_id, embedding_json, model) VALUES (?, ?, ?)").run(
+						row.id,
+						"[0.1,0.2]",
+						row.model,
+					);
+				}
+			}
+			for (const row of opts.ep ?? []) {
+				db.query("INSERT INTO episodic_memory (id, content, superseded_by) VALUES (?, ?, ?)").run(
+					row.id,
+					row.content,
+					row.supersededBy ?? null,
+				);
+				if (row.model !== undefined) {
+					db.query("INSERT INTO memory_embeddings (memory_id, embedding_json, model) VALUES (?, ?, ?)").run(
+						row.id,
+						"[0.1,0.2]",
+						row.model,
+					);
+				}
+			}
+			db.close();
+		}
+
+		test("non-mnemopi backends emit no omp embedding line", async () => {
+			await checkOmpEmbeddingCoverage({
+				embedding: undefined,
+				ompExecutable: "/bin/false",
+				report,
+				warn,
+			});
+			await checkOmpEmbeddingCoverage({
+				embedding: { backend: "off" },
+				ompExecutable: "/bin/false",
+				report,
+				warn,
+			});
+			expect(lines).toEqual([]);
+		});
+
+		test("mnemopi with noEmbeddings or missing endpoint warns clearly", async () => {
+			await checkOmpEmbeddingCoverage({
+				embedding: { backend: "mnemopi", noEmbeddings: true },
+				ompExecutable: "/bin/false",
+				report,
+				warn,
+			});
+			await checkOmpEmbeddingCoverage({
+				embedding: { backend: "mnemopi", model: "m1" },
+				ompExecutable: "/bin/false",
+				report,
+				warn,
+			});
+			expect(lines).toHaveLength(2);
+			expect(lines[0]).toStartWith("warn omp embedding: mnemopi.noEmbeddings=true");
+			expect(lines[1]).toStartWith("warn omp embedding: mnemopi active without embeddingModel/embeddingApiUrl");
+		});
+
+		test("100% coverage reports ok; missing or stale other-model vectors warn with backfill hint", async () => {
+			const dbPath = join(home.dir, "mnemopi.db");
+			seedMnemopiDb(dbPath, {
+				wm: [
+					{ id: "w1", content: "a", model: "m1" },
+					{ id: "w-old", content: "superseded", supersededBy: "w1" },
+				],
+				ep: [{ id: "e1", content: "b", model: "m1" }],
+			});
+			await checkOmpEmbeddingCoverage({
+				embedding: {
+					backend: "mnemopi",
+					model: "m1",
+					url: "http://127.0.0.1:8080/v1",
+					dbPath,
+				},
+				ompExecutable: "/bin/false",
+				report,
+				warn,
+			});
+			expect(lines).toEqual(["ok omp embedding: model=m1 covered=2/2 (100%)"]);
+
+			lines = [];
+			const db = new Database(dbPath, { strict: true });
+			db.run("INSERT INTO episodic_memory (id, content, superseded_by) VALUES ('e2', 'c', NULL)");
+			db.run("INSERT INTO memory_embeddings (memory_id, embedding_json, model) VALUES ('e2', '[0.1]', 'old-m')");
+			db.close();
+			await checkOmpEmbeddingCoverage({
+				embedding: {
+					backend: "mnemopi",
+					model: "m1",
+					url: "http://127.0.0.1:8080/v1",
+					dbPath,
+					scoping: "global",
+				},
+				ompExecutable: "/bin/false",
+				report,
+				warn,
+			});
+			expect(lines).toEqual([
+				"warn omp embedding: model=m1 covered=2/3 (66%) missing=1 stale_other=1 (run: jabbu-pocket omp embedding backfill --main-only)",
+			]);
+		});
+
+		test("scoping=global ignores unembedded banks/ dbs while non-global includes them", async () => {
+			const agentDir = join(home.dir, "agent");
+			const mainDb = join(agentDir, "memories", "mnemopi", "mnemopi.db");
+			const bankDb = join(agentDir, "memories", "mnemopi", "banks", "repo-a", "mnemopi.db");
+			seedMnemopiDb(mainDb, { wm: [{ id: "w1", content: "a", model: "m1" }] });
+			seedMnemopiDb(bankDb, { wm: [{ id: "b1", content: "x" }] });
+
+			await checkOmpEmbeddingCoverage({
+				embedding: {
+					backend: "mnemopi",
+					model: "m1",
+					url: "http://127.0.0.1:8080/v1",
+					scoping: "global",
+				},
+				ompExecutable: "/bin/false",
+				resolveAgentDir: async () => agentDir,
+				report,
+				warn,
+			});
+			expect(lines).toEqual(["ok omp embedding: model=m1 covered=1/1 (100%)"]);
+
+			lines = [];
+			await checkOmpEmbeddingCoverage({
+				embedding: {
+					backend: "mnemopi",
+					model: "m1",
+					url: "http://127.0.0.1:8080/v1",
+					scoping: "bank",
+				},
+				ompExecutable: "/bin/false",
+				resolveAgentDir: async () => agentDir,
+				report,
+				warn,
+			});
+			expect(lines).toEqual([
+				"warn omp embedding: model=m1 covered=1/2 (50%) missing=1 (run: jabbu-pocket omp embedding backfill)",
+			]);
+		});
+
+		test("corrupt db emits warn instead of throwing", async () => {
+			const badDb = join(home.dir, "corrupt.db");
+			writeFileSync(badDb, "not a sqlite database");
+			await checkOmpEmbeddingCoverage({
+				embedding: {
+					backend: "mnemopi",
+					model: "m1",
+					url: "http://127.0.0.1:8080/v1",
+					dbPath: badDb,
+				},
+				ompExecutable: "/bin/false",
+				report,
+				warn,
+			});
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toStartWith("warn omp embedding: mnemopi db unreadable:");
+		});
+
+		test("readOmpDoctorConfig reads overlay fallback and omits embeddingApiKey", async () => {
+			const overlay = join(home.dir, "overlay.yml");
+			writeFileSync(
+				overlay,
+				`modelRoles:\n  judge: j/model\nmemory:\n  backend: mnemopi\nmnemopi:\n  embeddingModel: m1\n  embeddingApiUrl: https://embed.example/v1\n  embeddingApiKey: should-never-leak\n  dbPath: ~/mem.db\n  scoping: global\n  noEmbeddings: false\n`,
+			);
+			const omp = fakeOmp(`echo '{}'`);
+			const config = await readOmpDoctorConfig(omp, overlay);
+			expect(config.judge).toEqual({ model: "j/model" });
+			expect(config.embedding).toEqual({
+				backend: "mnemopi",
+				noEmbeddings: false,
+				model: "m1",
+				url: "https://embed.example/v1",
+				dbPath: "~/mem.db",
+				scoping: "global",
+			});
+			expect(JSON.stringify(config)).not.toContain("should-never-leak");
+		});
+
+		test("runDoctor probes omp config list --json only once for judge and embedding", async () => {
+			const dbPath = join(home.dir, "mnemopi.db");
+			seedMnemopiDb(dbPath, { wm: [{ id: "w1", content: "a" }] });
+			const countFile = join(home.dir, "config-list-count");
+			writeFileSync(countFile, "");
+			writeOverlay(undefined);
+			const payload = JSON.stringify({
+				modelRoles: { value: { judge: "j/model" } },
+				"memory.backend": { value: "mnemopi" },
+				"mnemopi.noEmbeddings": { value: false },
+				"mnemopi.embeddingModel": { value: "m1" },
+				"mnemopi.embeddingApiUrl": { value: "http://127.0.0.1:8080/v1" },
+				"mnemopi.dbPath": { value: dbPath },
+				"mnemopi.scoping": { value: "global" },
+			});
+			const path = home.config.ompExecutable;
+			writeFileSync(
+				path,
+				`#!/bin/sh
+case "$1" in
+--version) echo 'omp 9.9.9' ;;
+models) echo '{"models":[{"id":"a"}]}' ;;
+config)
+  if [ "$2" = "list" ]; then
+    printf x >> ${JSON.stringify(countFile)}
+    echo '${payload}'
+  fi
+  ;;
+esac
+`,
+			);
+			chmodSync(path, 0o755);
+			const out = await childDoctorLines(" omp ");
+			expect(out).toContain("ok omp judge: j/model");
+			expect(out).toContain(
+				"warn omp embedding: model=m1 covered=0/1 (0%) missing=1 (run: jabbu-pocket omp embedding backfill --main-only)",
+			);
+			expect(readFileSync(countFile, "utf8")).toBe("x");
 		}, 60_000);
 	});
 

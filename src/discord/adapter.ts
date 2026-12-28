@@ -45,6 +45,7 @@ import {
 import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, FateOf, IngestOutcome } from "../channel/types";
 import type { TurnProgress } from "../core/mailbox";
 import {
+	EDIT_MARKER,
 	isCommandText,
 	isOwner,
 	normalizeInbound,
@@ -115,8 +116,6 @@ import { INTERVAL_TIMERS, TYPING_INTERVAL_MS, TYPING_MAX_MS, type TypingEntry, t
 const READ_TYPES: ReadonlySet<number> = new Set([0, 19]);
 /** Drop reasons that get no seen mark: verdicts that never change, and a failure the recovery has to retry. */
 const UNMARKED_DROPS: ReadonlySet<string> = new Set(["subtype", "bot_message", "not_owner", "thread_start_failed"]);
-/** First line of an edited owner message's text: the model sees an edit, not a new request. */
-const EDIT_MARKER = "[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]";
 const DM_CHANNEL = 1;
 /** Interaction type of a message component (button click). */
 const MESSAGE_COMPONENT = 3;

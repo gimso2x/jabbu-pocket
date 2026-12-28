@@ -7,11 +7,12 @@ import { byteLength, redact, truncateUtf8 } from "../redact";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
 import type { RecallCandidate } from "../store/db-rows";
 import { formatLocal } from "../time";
-import { QUOTED_HEADER, stripFenceLookalikes } from "./normalize";
+import { EDIT_MARKER, QUOTED_HEADER, stripFenceLookalikes } from "./normalize";
 import { type RankedCandidate, type RecallScoreSummary, scoreRecallCandidates, scoreSummary } from "./recall-rank";
 
 export {
 	type RankedCandidate,
+	RECALL_SLOW_MS,
 	type RecallScoreSummary,
 	recallEntities,
 	recallLogFields,
@@ -32,7 +33,8 @@ const FENCE_LINE = /^<<<(?:end-)?quoted-[0-9a-f]+>>>$/;
 // line cut by the 1200-character candidate limit is still recognised as scaffolding.
 const QUOTED_HEAD = QUOTED_HEADER.slice(0, QUOTED_HEADER.indexOf("]") + 1);
 const WARNING_HEAD = INJECTION_WARNING_HEAD.slice(0, INJECTION_WARNING_HEAD.indexOf("자료에") + "자료에".length);
-const SCAFFOLD_HEADS = ["[첨부", QUOTED_HEAD, WARNING_HEAD];
+const EDIT_HEAD = EDIT_MARKER.slice(0, EDIT_MARKER.indexOf(" —"));
+const SCAFFOLD_HEADS = ["[첨부", QUOTED_HEAD, WARNING_HEAD, EDIT_HEAD];
 
 // A bare "전에" is left out on purpose: "배포 전에 테스트 돌려" is not about the past. For the same reason "전에 한"
 // needs what was done after it ("전에 한 번" is not one), "전에 말해줘" and "기억해 둬" / "remember to" ask for
@@ -46,6 +48,8 @@ export interface RecallResult {
 	trigger: "past" | "fresh" | null;
 	hits: number;
 	found: number;
+	/** Channel-scoped candidates ranked in this call (0 when skipped before fetching). */
+	candidates: number;
 	/** Candidates the block carries, in block order. */
 	items: RecallCandidate[];
 	/** The kept items the block names `자동 보고` (not the owner's words); absent when there are none. */
@@ -136,14 +140,15 @@ export function buildRecallBlock(input: {
 }): RecallResult {
 	const query = topicText(input.text.split(QUOTED_HEADER)[0] ?? "");
 	const past = pointsAtPast(query);
-	if (!past && !input.freshSession) return { block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] };
+	if (!past && !input.freshSession)
+		return { block: null, trigger: null, hits: 0, found: 0, candidates: 0, items: [], scores: [] };
 	const own = input.candidates().filter((c) => c.threadRef.startsWith(`${input.channel}:`));
 	const ranked = rankRecall(query, own).filter((r) => (past ? r.score > 0 : r.sharedRare >= 2));
 	const top = ranked.slice(0, MAX_ITEMS);
 	if (top.length === 0) {
 		return past
-			? { block: RECALL_EMPTY, trigger: "past", hits: 0, found: 0, items: [], scores: [] }
-			: { block: null, trigger: null, hits: 0, found: 0, items: [], scores: [] };
+			? { block: RECALL_EMPTY, trigger: "past", hits: 0, found: 0, candidates: own.length, items: [], scores: [] }
+			: { block: null, trigger: null, hits: 0, found: 0, candidates: own.length, items: [], scores: [] };
 	}
 	// One item line is at most ~680 bytes, so the header plus the first item always fits; trim from the back.
 	const reports = new Set(
@@ -160,6 +165,7 @@ export function buildRecallBlock(input: {
 		trigger: past ? "past" : "fresh",
 		hits: kept.length,
 		found: ranked.length,
+		candidates: own.length,
 		items: kept.map((r) => r.candidate),
 		...(keptReports.length === 0 ? {} : { reports: keptReports }),
 		scores: kept.map(scoreSummary),
