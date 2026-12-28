@@ -756,12 +756,17 @@ describe("credential values that used to leak", () => {
 		`password="abc api_key="${FAKE_KEY}`,
 		`password="abc apiToken="${FAKE_KEY}"`,
 		`password="abc DB_PASSWORD=" ${FAKE_KEY}"`,
-		`password="abc\napi_key="${FAKE_KEY}"`,
 	])("a quote that opens the next value closes nothing: %j", (text) => {
 		const masked = redact(text);
 		expect(masked).not.toContain("Zq9v");
 		expect(masked).not.toContain("abc");
 		expect(redact(masked)).toBe(masked);
+	});
+
+	test("an unclosed value ends with its line when the next field opens below it", () => {
+		expect(redact(`password="abc\napi_key="${FAKE_KEY}"`)).toBe(`password="abc\napi_key="${REDACTED}"`);
+		expect(redact(`api_key="it's\n  "client_secret": "${FAKE}",`)).not.toContain("hunter2");
+		expect(redact(`DB_PASSWORD="\${OTHER}\nauthorization:\n  "DB_PASSWORD": "${FAKE}",`)).not.toContain("hunter2");
 	});
 
 	test("a value that merely ends in a credential name closes where it did", () => {
@@ -818,6 +823,36 @@ describe("credential values after review", () => {
 	])("an empty or parent field does not take the next field's name: %j", (text) => {
 		const masked = redact(text);
 		expect(masked).not.toContain("hunter2");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		`apiToken="+${FAKE}`,
+		`apiToken="+${FAKE}"/a`,
+		`password="+my ${FAKE}\nb"`,
+		`run('password=${FAKE}secret=')`,
+		`it was dogs' password="'(${FAKE}"`,
+		`+SECRET_KEY=\n+DB_PASSWORD="${FAKE}"`,
+		`SECRET_KEY=\n#DB_PASSWORD="${FAKE}"`,
+		`.env:1:SECRET_KEY=\n.env:2:DB_PASSWORD="${FAKE}"`,
+		`secret_key: [{password: "${FAKE}"}]`,
+		`SECRET_KEY=;DB_PASSWORD="${FAKE}"`,
+		`SECRET_KEY:\nX-Auth-Token=\${OTHER}${FAKE}`,
+		`SECRET_KEY=\nAuthorization=Bearer Zq1${FAKE};`,
+		`secret="unclosed\napiToken="+${FAKE} next`,
+	])("a value near another name or quote is masked: %j", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		'login failed for password=dev_password: "authentication failed"',
+		'{"log":"bad password=dev_password:"}',
+		'password:\n"dev_password: x"',
+	])("a value that ends like a name before a quote is masked: %j", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("dev_password");
 		expect(redact(masked)).toBe(masked);
 	});
 

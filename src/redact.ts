@@ -349,8 +349,9 @@ class OpenQuotes {
 	#apostrophe = (): boolean => /^[a-z]'[a-z]$/i.test(this.text.slice(Math.max(0, this.#at - 1), this.#at + 2));
 }
 
-/** What follows a closing quote in a command or a call, and hardly ever starts a value: `" `, `"; `, `")`, `"+x`. */
-const AFTER_CLOSING_QUOTE = /\+(?=["'\w(])|[;,)\]}|&]*(?:\s|$)/y;
+/** What follows a closing quote in a command or a call, and hardly ever starts a value: `" `, `"; `, `")`. */
+const AFTER_CLOSING_QUOTE = /[;,)\]}|&]*(?:\s|$)/y;
+const CONCATENATION = /\+(?=["'\w(])/y;
 
 const matchEnd = (pattern: RegExp, text: string, from: number): number | undefined => {
 	pattern.lastIndex = from;
@@ -368,10 +369,12 @@ const followsName = (text: string, at: number): boolean => {
 /** `quotedValueEnd`, past a quote that opens the next credential's value: both values are then under one mask. */
 function credentialValueEnd(text: string, from: number, opener: string, wrapped: boolean): number {
 	let end = quotedValueEnd(text, from, opener, wrapped);
+	let lineEnd = from;
 	while (text.startsWith(opener, end) && followsName(text, end)) {
+		// A quote behind a name on a later line opens that field: this value is unclosed and ends with its line.
+		while (lineEnd < end && text[lineEnd] !== "\n" && text[lineEnd] !== "\r") lineEnd++;
+		if (lineEnd < end) return lineEnd;
 		const after = end + opener.length;
-		// The quote opens a key (`authorization:\n  "db_password": …`): this value is unclosed and ends with its line.
-		if (matchEnd(NAME_WITH_VALUE, text, after) !== undefined) return matchEnd(REST_OF_LINE, text, from) ?? end;
 		const next = quotedValueEnd(text, after, opener, wrapped);
 		if (closes(text, after) && !(text.startsWith(opener, next) && closes(text, next + opener.length))) break;
 		end = next;
@@ -396,12 +399,40 @@ const CODE_START = /[A-Za-z_$][\w$]*(?:\(|\.[A-Za-z_$])/y;
 /** What in an expression can hold a value of its own: a string, an argument or a second operand. */
 const CARRIES_VALUE = /["'`+]|\(\s*[^\s)]|\?\?|\|\|/;
 const REST_OF_LINE = /[^\r\n]*/y;
-/** Where a value would be: a credential field with its own value behind (`secret_key:\n  password: …`). */
-const NAME_WITH_VALUE = new RegExp(
-	`(?:\\{\\s*)?(?:\\\\*["'])?(?:[a-z0-9_]+[.-])*(?:${CREDENTIAL_FIELDS.map((field) => field.names).join("|")})(?:\\\\*["'])?\\s*(?:[:=](?=\\\\*["'])|:(?=\\s+\\\\*["']?[^\\s"'&,}\\\\]))`,
-	"iy",
+/**
+ * A credential field's name and `separator` where a value would be, behind a bracket, a diff mark or a `path:12:`.
+ * One pattern per rule: a camel name stays case-sensitive. Gives where the first of them ends.
+ */
+const fieldAhead = (
+	separator: (floor: number) => string,
+	fields = CREDENTIAL_FIELDS,
+): ((text: string, at: number) => number | undefined) => {
+	const patterns = fields.map(({ names, floor, flags }) => {
+		const lead = `(?:[{[(]\\s*){0,8}(?:\\\\*["'])?[^"'&\\s,}]{0,100}?`;
+		return new RegExp(`${lead}\\b(?:${names})${separator(floor)}`, `y${flags}`);
+	});
+	return (text, at) => {
+		let first: number | undefined;
+		for (const pattern of patterns) {
+			const end = matchEnd(pattern, text, at);
+			if (end !== undefined && (first === undefined || end < first)) first = end;
+		}
+		return first;
+	};
+};
+/** `password: "…"`, `dev_password: denied`: a name whose own value follows. */
+const fieldWithValue = fieldAhead(() => `(?:\\\\*["'])?\\s*(?:[:=](?=\\\\*["'])|:(?=\\s+\\\\*["']?[^\\s"'&,}\\\\]))`);
+/** A key on a line below, when its own rule masks its value: any with a quoted one, or a name that masks bare ones. */
+const bareKeyAhead = fieldAhead(
+	// (an already masked value counts, so that a second pass leaves the key as it is)
+	(floor) => `\\s*[:=]\\s*(?:\\$|\\[REDACTED\\]|(?:(?:Basic|Bearer)\\s+)?[^"'&\\s,}]{${floor}})`,
+	CREDENTIAL_FIELDS.filter((field) => !field.camel),
 );
-const QUOTE_AHEAD = /\s*\\*["']/y;
+const quotingKeyAhead = fieldAhead(() => `(?:\\\\*["'])?\\s*[:=]\\s*\\\\*["']`);
+/** `"db_password":` behind the quote that the value would open. */
+const quotedKeyAhead = fieldAhead(() => `\\\\*["']\\s*:`);
+const QUOTE = /\\*["']/y;
+const VALUE_OF_KEY = /\\*["']\s*[:=]\s*/y;
 const BLANKS = /[ \t]*/y;
 const bareName = (name = ""): string => name.toLowerCase().replace(/[_-]/g, "");
 
@@ -481,18 +512,25 @@ function maskCredentialFields(
 			return quoteEnd !== undefined && quotes.has(text.slice(at, quoteEnd));
 		};
 		// `rg 'password="' src`: the string around the name ends right behind the quote, which opens nothing.
-		if (opener !== undefined && nameQuote === undefined && text[from] !== opener.at(-1) && closesString(from)) continue;
-		// A field on the line below is a key, not this name's value; so is one with a quoted value of its own.
-		const nextLine = /[\r\n]/.test(match[0]);
-		const inner = nextLine || opener === undefined ? matchEnd(NAME_WITH_VALUE, text, from) : undefined;
-		if (inner !== undefined && (nextLine || matchEnd(QUOTE_AHEAD, text, inner) !== undefined)) continue;
+		const emptied = opener !== undefined && nameQuote === undefined && text[from] !== opener.at(-1);
+		if (emptied && closesString(from) && matchEnd(AFTER_CLOSING_QUOTE, text, from + 1) !== undefined) continue;
+		// A field on the line below is a key, not this name's value: the search goes on to it.
+		if (/[\r\n]/.test(match[0])) {
+			const key =
+				opener === undefined ? (bareKeyAhead(text, from) ?? quotingKeyAhead(text, from)) : quotedKeyAhead(text, from);
+			if (key !== undefined) continue;
+		}
+		const inner = opener === undefined ? fieldWithValue(text, from) : undefined;
 		const wrapped = opener === "'" && quotes.inDouble;
 		let opensValue = opener !== undefined && nameQuote !== undefined;
 		if (opener !== undefined && !opensValue) {
 			// `"Enter password: " && …`: the quote closes the string the name is in, so it opens no value. With only
 			// one of the two signs (an open string, a closer right behind), a later closing quote decides.
 			const fresh = !quotes.has(opener);
-			const starts = matchEnd(AFTER_CLOSING_QUOTE, text, from) === undefined;
+			// `url+"?token="+x`: behind an open string a `+` joins it to the next operand.
+			const starts =
+				matchEnd(AFTER_CLOSING_QUOTE, text, from) === undefined &&
+				(fresh || matchEnd(CONCATENATION, text, from) === undefined);
 			opensValue = (fresh && starts) || ((fresh || starts) && closedOnLine(text, from, opener, wrapped));
 		}
 		if (camel && !opensValue && nameQuote === undefined) continue;
@@ -512,8 +550,16 @@ function maskCredentialFields(
 			if (end - value < floor) continue;
 		} else if (inner !== undefined) {
 			// `password=dev_password: denied`: the word may be the value or name the one behind it, so both are masked.
-			end = matchEnd(bare, text, matchEnd(BLANKS, text, inner) ?? inner) ?? matchEnd(bare, text, from) ?? from;
-			if (end === from) continue;
+			// A quote there that ends the string around them leaves the word alone.
+			const behind = matchEnd(BLANKS, text, inner) ?? inner;
+			const quoted = matchEnd(QUOTE, text, behind);
+			if (quoted !== undefined && !closesString(behind)) {
+				end = quotedValueEnd(text, quoted, text.slice(behind, quoted), false);
+				// `apiToken="password": …`: the quoted word is a key itself.
+				const value = matchEnd(VALUE_OF_KEY, text, end);
+				if (value !== undefined) end = matchEnd(bare, text, value) ?? end;
+			} else end = matchEnd(bare, text, quoted === undefined ? behind : from) ?? matchEnd(bare, text, from) ?? from;
+			if (end - from < floor) continue;
 		} else {
 			const isCode = opener === undefined && nameQuote === undefined && !(reference && referenceEnd !== undefined);
 			const code = isCode ? codeValue(text, match, from) : undefined;
