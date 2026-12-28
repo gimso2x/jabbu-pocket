@@ -1,8 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { APPROVALS_DDL, INBOUND_THREAD_INDEX_DDL, LANES_DDL } from "./db-schema";
 import { columnsOf, migrateInbound } from "./db-sending";
-import { FOLLOWUPS_DUE_INDEX_DDL } from "./followup-timers";
-import { FOLLOWUP_TIMER_COLUMNS } from "./followups";
+import { FOLLOWUPS_DUE_INDEX_DDL, TIMERS } from "./followup-timers";
 import { dropRemovedTables } from "./removed-tables";
 import { migrateOldNames } from "./rename-migration";
 
@@ -33,7 +32,7 @@ export function migrateSchema(db: Database): void {
 	}
 	// Schema 18: a schema-17 `followups` table lacks the timer columns; the due index needs them, so it comes after.
 	const followupColumns = new Set(columnsOf(db, "followups"));
-	for (const [column, ddl] of FOLLOWUP_TIMER_COLUMNS) {
+	for (const [column, ddl] of TIMERS.declared) {
 		if (!followupColumns.has(column)) db.run(`ALTER TABLE followups ADD COLUMN ${column} ${ddl}`);
 	}
 	db.run(FOLLOWUPS_DUE_INDEX_DDL);
