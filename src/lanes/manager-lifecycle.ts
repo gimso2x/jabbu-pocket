@@ -13,7 +13,7 @@ import { detachSummary } from "./manager-text";
 import { editCard, ownerOf, postInThread, postInThreadWith } from "./manager-thread-io";
 import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
 import { nextGuardOnResume } from "./proof-card-guard";
-import { isCoreSteerId, OWNER_PAUSE_HELD, resumesAfterTerminal } from "./status";
+import { answersLane, isCoreSteerId, landRequested, OWNER_PAUSE_HELD, resumesAfterTerminal } from "./status";
 import { buildNotDonePrompt } from "./trigger";
 import { defaultGit } from "./verify";
 
@@ -126,7 +126,7 @@ export class LifecycleHost {
 		const prOpen = land.state === "pr-open";
 		// A PR landing of this process that is still opening its PR ends that step; only its merge is held.
 		const opening = !prOpen && landing.has(name);
-		const withdrawn = prOpen || land.requestedBy !== undefined;
+		const withdrawn = landRequested(land);
 		if (land.autoLandHeld === undefined || withdrawn || land.cardTs === undefined) {
 			// Before the card is up the hold itself keeps the auto-merge away; an owner-approved hold would let a PR through.
 			const autoLandHeld = land.cardTs === undefined ? OWNER_PAUSE_HELD : (land.autoLandHeld ?? OWNER_PAUSE_HELD);
@@ -180,7 +180,7 @@ export class LifecycleHost {
 		// A held owner message answers a pending claim as `onOwnerMessage` would: back to working, claim void.
 		const answered = store
 			.listInbound({ originKey: lane.originKey, state: "pending" })
-			.some((row) => !isCoreSteerId(row.platformMessageId));
+			.some((row) => !isCoreSteerId(row.platformMessageId) && answersLane(row.textRef));
 		const unanswered = lane.meta.pausedBy === "integrity-unanswered";
 		const from = lane.meta.pausedFrom;
 		const back: LaneStatus =

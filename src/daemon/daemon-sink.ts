@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { errorFields } from "../channel/text";
+import { cutCodePointSafe, errorFields } from "../channel/text";
 import type { CoreSink } from "../channel/types";
 import { isCancelledByWatermark, isExemptFromCancelWatermark, readCancelWatermark } from "../core/mailbox-stop";
 import { isAutoFollowupRow } from "../core/mailbox-types";
-import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
+import { isThreadOrigin, parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { parseChatOrigin } from "../core/origin-key";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { isRemovedTaskButton, TASK_REMOVED_NOTICE } from "../dispatch/removed-args";
@@ -28,6 +29,7 @@ import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
 import { parseMonitorRefreshActionId } from "../monitors/refresh-button";
 import { parseReleaseUpdateActionId } from "../ops/release-notice";
+import { redact } from "../redact";
 import { parseApprovalRetryActionId } from "../safety/approval";
 import { DISCORD_LANE_CHANNEL_MISSING } from "../safety/floors-text";
 import type { InboundRow } from "../store/db-rows";
@@ -96,7 +98,26 @@ export class DaemonInbound {
 			onInbound: (message) => {
 				// Lane-thread messages go to the lane origin (closed-lane questions get the answer-only prefix); a `작업:` line opens a sibling lane.
 				const threadLane = store.getLaneByThread(message.threadRef);
-				const { lane, closedAs, sibling } = laneInbound(threadLane, message.text);
+				const routed = laneInbound(threadLane, message.text);
+				const { closedAs, sibling, holdsLand } = routed;
+				// Only the verified owner's typed messages can stop a conversation: this sink never sees peer bots
+				// (`onPeerInbound`) and an `injected` row (`jabbu-pocket inject`, automatic reports) is no owner stop.
+				// Attachment notes and edit markers break the whole-message match; edits are also rejected by their `#edit:` id.
+				const typed = message.injected !== true && !message.platformMessageId.includes("#edit:");
+				// In an ordinary conversation (not a lane thread) a whole-message stop phrase is `!stop` while the origin has
+				// a running turn; so is any pause phrase that holds a borrowed thread's requested merge. A redelivered
+				// converted row keeps its stored command identity, but only under the same origin.
+				const stopPhrase =
+					typed && (holdsLand !== undefined || (routed.lane === undefined && isConversationStopPhrase(message.text)));
+				const storedRow = typed ? store.getInbound(message.platformMessageId) : undefined;
+				const stopAsCommand =
+					storedRow === undefined
+						? stopPhrase && ctx.router?.hasRunningTurn(message.originKey) === true
+						: storedRow.originKey === message.originKey &&
+							storedRow.textRef === CONVERSATION_STOP_COMMAND &&
+							classifyLaneControl(message.text) === "pause";
+				// The stop goes to the conversation; the lane's merge is held beside it.
+				const lane = stopAsCommand ? undefined : routed.lane;
 				const originKey =
 					lane?.originKey ??
 					(threadLane?.meta.borrowedThread === true &&
@@ -104,22 +125,6 @@ export class DaemonInbound {
 						? threadLane.originKey
 						: message.originKey);
 				store.ensureOrigin(originKey, lane?.sessionDir ?? sessionDirFor(sessionsRoot, originKey, 1));
-				// In an ordinary conversation (not a lane thread) a whole-message stop phrase is `!stop` while
-				// the origin has a running turn. Only the verified owner's typed messages count: this sink never sees peer
-				// bots (`onPeerInbound`) and an `injected` row (`jabbu-pocket inject`, automatic reports) is no owner stop.
-				// Attachment notes and edit markers break the whole-message match; edits are also rejected by their `#edit:`
-				// id. A redelivered converted row keeps its stored command identity, but only under the same origin.
-				const stopPhrase =
-					lane === undefined &&
-					message.injected !== true &&
-					!message.platformMessageId.includes("#edit:") &&
-					isConversationStopPhrase(message.text);
-				const storedRow = stopPhrase ? store.getInbound(message.platformMessageId) : undefined;
-				const stopAsCommand =
-					stopPhrase &&
-					(storedRow === undefined
-						? ctx.router?.hasRunningTurn(originKey) === true
-						: storedRow.originKey === originKey && storedRow.textRef === CONVERSATION_STOP_COMMAND);
 				// An injected `[자동 후속` report is the bot's own work, never the owner speaking (I18/D20).
 				const auto = isAutoFollowupRow({ injected: message.injected === true, textRef: message.text });
 				const textRef = stopAsCommand
@@ -170,7 +175,7 @@ export class DaemonInbound {
 				}
 				if (ctx.router?.draining === true) {
 					// Restart drain, ahead of every lane and prwatch branch: nothing here may change state.
-					if (this.#isCoreControl(message, lane, closedAs, sibling)) {
+					if (holdsLand !== undefined || this.#isCoreControl(message, lane, closedAs, sibling)) {
 						// A control the core would settle: refused for good (a pending row would reach omp after the restart).
 						log.info("drain_control_refused", { origin: originKey, id: row.platformMessageId });
 						store.discard(row.platformMessageId);
@@ -268,6 +273,8 @@ export class DaemonInbound {
 						return {};
 					}
 				}
+				// Judged and written before anything awaits, so the merge cannot begin in between.
+				if (stopAsCommand && holdsLand !== undefined) void this.#holdBorrowedLand(message.threadRef, holdsLand.name);
 				// Recorded durably first; dispatch (which may start omp) must not delay the 👀 acknowledgement.
 				dispatchPending(ctx, originKey);
 				// A paused lane keeps the row for `계속`: no turn runs, so no ⏳ status that nothing would finish.
@@ -338,7 +345,12 @@ export class DaemonInbound {
 			// The thread of an approval card is `<card channel>:<card ts>` — the ledger's approval id.
 			onCardReply: ({ threadRef, platformMessageId, text, files, injected }) => {
 				const ts = parseThreadRef(platformMessageId)?.threadTs ?? platformMessageId;
-				return approvalOf(ctx).handleCardReply({ approvalId: threadRef, ts, text, files, injected });
+				const result = approvalOf(ctx).handleCardReply({ approvalId: threadRef, ts, text, files, injected });
+				if (result?.kind !== "route") return result;
+				// A closed card asked in a thread (a lane's too) is answered in that thread, not where the card stands; one
+				// asked in a DM or a channel body keeps the card's thread.
+				if (!isThreadOrigin(result.originKey) && !isLaneOrigin(result.originKey)) return result;
+				return { ...result, threadRef: result.threadRef ?? store.getApproval(threadRef)?.originThreadRef ?? undefined };
 			},
 			onAction: ({ actionId, value, userId, channel, messageTs, interactionId, replyEphemeral }) => {
 				if (approvalOf(ctx).handleAction({ actionId, userId, answerId: interactionId })) return;
@@ -520,6 +532,23 @@ export class DaemonInbound {
 				return "⚠️ 처리하지 못했습니다. 로그를 확인하세요.";
 			}
 		});
+	}
+
+	/**
+	 * `멈춰` that stops a borrowed thread's conversation turn: the lane's requested merge is held beside it and the
+	 * outcome told in the thread (the message itself is the conversation's `!stop`).
+	 */
+	async #holdBorrowedLand(threadRef: string, name: string): Promise<void> {
+		let text: string;
+		try {
+			const lanes = this.#ctx.lanes;
+			if (!lanes) throw new Error("lanes unavailable");
+			text = (await lanes.pause(name, "owner-message")).text;
+		} catch (error) {
+			this.#ctx.log.error("lane_control_failed", { lane: name, control: "pause", ...errorFields(error) });
+			text = `⚠️ 머지를 보류하지 못했습니다: ${cutCodePointSafe(redact(String(error)), 200)}`;
+		}
+		await postThreadNotices(this.#ctx, [threadRef], text);
 	}
 
 	/**

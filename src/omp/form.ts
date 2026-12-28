@@ -6,6 +6,7 @@
  * parses to `undefined`, which the driver answers `cancelled` (fail-closed).
  */
 
+import { cutCodePointSafe } from "../channel/text";
 import { decode, MAX_DEPTH, MAX_HTML, matchTag } from "./form-lex";
 
 export interface FormOption {
@@ -27,6 +28,8 @@ export interface ChoiceFormField {
 	other: boolean;
 	required: boolean;
 	options: FormOption[];
+	/** A `<booldeck>` card: its options are yes, no and skip; it submits `true`, `false` or nothing. */
+	deck?: true;
 }
 
 /** A single-line `<input>` or a `<textarea>`. */
@@ -57,7 +60,7 @@ export interface FormModel {
 /** The owner's answer to one field: the checked option indices (+ "Other" text) of a choice, or a text field's text. */
 export type FormAnswer = { checked: number[]; other?: string } | { text: string };
 
-export type FormValue = string | number | string[];
+export type FormValue = string | number | boolean | string[];
 export type FormSubmission = Record<string, FormValue>;
 
 // --- HTML tree -----------------------------------------------------------------------------------------------------
@@ -194,6 +197,49 @@ function textOf(el: El): string {
 	return squash(out);
 }
 
+/** Tags that end a piece of a card's text, besides blocks and headings. */
+const CARD_BREAKS = new Set(["hr", "ul", "ol", "pre", "table"]);
+
+/**
+ * What a `<booldeck>` card asks: its first heading or paragraph, then the rest of its text and image `alt`s, joined by
+ * ` — ` and cut to 300 characters.
+ */
+function cardQuestion(card: El): string {
+	const segments: string[] = [];
+	let lead: number | undefined;
+	let inline = "";
+	const flush = () => {
+		const text = squash(inline);
+		inline = "";
+		if (text !== "") segments.push(text);
+	};
+	const visit = (el: El) => {
+		for (const child of el.children) {
+			if (typeof child === "string") inline += child;
+			else if (child.tag === "img") {
+				flush();
+				inline = child.attrs.get("alt") ?? "";
+				flush();
+			} else if (SKIPPED.has(child.tag) || isControl(child) || child.tag === "svg" || child.tag === "card") {
+				// Not the card's text (a nested card is its own field).
+			} else if (BLOCK.has(child.tag) || HEADING.has(child.tag) || CARD_BREAKS.has(child.tag)) {
+				flush();
+				const at = segments.length;
+				visit(child);
+				flush();
+				if ((child.tag === "p" || HEADING.has(child.tag)) && segments.length > at) lead ??= at;
+			} else {
+				if (child.tag === "br") inline += " ";
+				visit(child);
+			}
+		}
+	};
+	visit(card);
+	flush();
+	if (lead !== undefined) segments.unshift(...segments.splice(lead, 1));
+	return cutCodePointSafe(segments.join(" — "), 300);
+}
+
 const numberAttr = (el: El, name: string): number | undefined => {
 	const raw = el.attrs.get(name);
 	if (raw === undefined || raw.trim() === "") return undefined;
@@ -234,7 +280,7 @@ class FormBuilder {
 		this.#flush();
 		const questions = new Set<string>();
 		for (const field of this.fields) {
-			if (field.kind === "choice" && !field.select && field.options.length >= 2) {
+			if (field.kind === "choice" && !field.select && !field.deck && field.options.length >= 2) {
 				field.other = !field.options.some((option) => /^\s*other\b/i.test(option.label));
 			}
 			const meta = this.#meta.get(field) as FieldMeta;
@@ -279,11 +325,16 @@ class FormBuilder {
 			case "textarea":
 				this.#control(node, "");
 				return;
+			case "booldeck":
+				this.#flush();
+				this.#deck(node);
+				return;
 			case "label": {
-				const target = node.attrs.get("for");
-				if (target !== undefined && this.#labelFor.get(target) === node) return;
 				const controls = descendants(node, isControl);
 				if (controls.length === 0) {
+					// A label that only names a control elsewhere is that control's text, not the form's.
+					const target = node.attrs.get("for");
+					if (target !== undefined && this.#labelFor.get(target) === node) return;
 					this.#children(node);
 					return;
 				}
@@ -345,6 +396,29 @@ class FormBuilder {
 			return;
 		}
 		this.#children(node);
+	}
+
+	/** One yes/no/skip choice per `<card>`; anything else inside a `<booldeck>` is not read, as omp reads none of it. */
+	#deck(deck: El): void {
+		const cards = descendants(deck, (el) => el.tag === "card");
+		if (cards.length === 0) this.unsupported = true;
+		for (const card of cards) {
+			const name = card.attrs.get("name") ?? "";
+			if (name.trim() === "") this.unsupported = true;
+			const labelFor = (attr: string, fallback: string) =>
+				squash(card.attrs.get(attr) ?? "") || squash(deck.attrs.get(attr) ?? "") || fallback;
+			const options = [labelFor("yes", "예"), labelFor("no", "아니오"), "건너뛰기"].map((label) => ({
+				value: label,
+				label,
+				checked: false,
+				disabled: false,
+			}));
+			const field: ChoiceFormField = {
+				...{ kind: "choice", name, title: "", deck: true, options },
+				...{ multi: false, select: false, other: false, required: false },
+			};
+			this.#add(field, cardQuestion(card) || name);
+		}
 	}
 
 	#detachedLabel(control: El): string {
@@ -489,6 +563,7 @@ export function defaultAnswer(field: FormField): FormAnswer {
 
 /** omp `choiceValue`: the typed "Other" text stands in for a radio's value or joins a group's array; blank is no answer. */
 function choiceValue(field: ChoiceFormField, checked: readonly number[], other?: string): FormValue | undefined {
+	if (field.deck) return checked[0] === 0 ? true : checked[0] === 1 ? false : undefined;
 	const typed = field.other ? other?.trim() : undefined;
 	const values = field.options.flatMap((option, index) =>
 		checked.includes(index) && !option.disabled ? [option.value] : [],

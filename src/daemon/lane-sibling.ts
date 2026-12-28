@@ -18,6 +18,8 @@ export function laneTriggerLine(text: string): LaneTriggerLine | undefined {
 interface LaneInbound {
 	lane: LaneRow | undefined;
 	closedAs: ClosedLaneMessage | undefined;
+	/** A borrowed thread's closed lane whose requested merge this message withdraws (`inboundLane`). */
+	holdsLand?: LaneRow;
 	/** The `작업:` line of the message, when the lane would take it: it opens a sibling lane instead. */
 	sibling: LaneTriggerLine | undefined;
 }
