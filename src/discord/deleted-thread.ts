@@ -4,7 +4,8 @@
 // in between, when the tombstones are gone but the ledger still knows the thread.
 import { DiscordCallError } from "../channel/discord-errors";
 import type { CoreSink } from "../channel/types";
-import { isThreadOrigin, threadRefOf } from "../core/normalize";
+import { isThreadOrigin, parseThreadRef, threadRefOf } from "../core/normalize";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import type { DiscordChannel } from "./channel";
 
 /**
@@ -22,6 +23,27 @@ export async function throwIfThreadDeleted(
 	if (core.knowsThread?.(threadRefOf(target.channel, target.threadTs)) !== true) return;
 	if ((await port.channelInfo(target.threadTs, false)) === undefined)
 		throw new DiscordCallError("definitive", `discord thread deleted: ${target.threadTs}`, 404);
+}
+
+/**
+ * Whether an answer of `originKey` into `threadRef` would fail as a deleted thread's. A lookup that failed for now says
+ * nothing, and a conversation in a channel body or a DM has no thread to lose (its message id legitimately 404s).
+ */
+export async function isThreadGone(
+	port: DiscordChannel,
+	core: CoreSink,
+	threadRef: string,
+	originKey: string,
+): Promise<boolean> {
+	const target = parseThreadRef(threadRef);
+	if (target === undefined || (!isThreadOrigin(originKey) && !isLaneOrigin(originKey))) return false;
+	try {
+		await throwIfThreadDeleted(port, core, target, originKey);
+		await port.destination(target.channel, target.threadTs);
+		return false;
+	} catch (err) {
+		return err instanceof DiscordCallError && err.kind === "definitive" && err.status === 404;
+	}
 }
 
 /**
