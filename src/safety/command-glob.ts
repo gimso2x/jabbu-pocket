@@ -252,10 +252,11 @@ export function matchCommandGlobInText(compiled: CompiledCommandGlob, text: stri
 	const fullAt = matchCandidateOffset(compiled, norm);
 	if (fullAt >= 0) return approxOffset(norm, fullAt);
 	if (!hasSeparator) return -1;
-	const segments = norm.split(SEGMENT_SPLIT).map((segment) => segment.trim());
+	// A set: the three readings of a command are mostly one string, and a multi-`*` glob compares it in quadratic time.
+	const segments = new Set(norm.split(SEGMENT_SPLIT).map((segment) => segment.trim()));
 	for (const part of norm.split(SUBCOMMAND_SPLIT)) {
 		const command = part.trim();
-		segments.push(command, withoutTrailingRedirects(command));
+		segments.add(command).add(withoutTrailingRedirects(command));
 	}
 	for (const seg of segments) {
 		if (seg === "") continue;

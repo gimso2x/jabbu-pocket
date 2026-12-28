@@ -123,6 +123,9 @@ describe("classifyFailure", () => {
 		["429 monthly-quota retry-after: 120", "quota"],
 		["429 usage_limit_reached retry-after: 120", "quota"],
 		["429 daily limit retry-after: 120", "quota"],
+		["429 daily_limit_exceeded retry-after: 120", "quota"],
+		['429 {"reason":"dailyLimitExceeded"} retry-after: 300', "quota"],
+		["429 tokens_per_day_exceeded retry-after: 300", "quota"],
 		["429 insufficient_quota retry-after: 120", "quota"],
 		["429 credit balance is too low retry-after: 120", "quota"],
 	] as const)("provider_limit: a numeric retry-after within an hour is a short window: %s", (reason, limitScope) => {

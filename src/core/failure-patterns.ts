@@ -29,7 +29,7 @@ const RETRY_AFTER_NUMBER = /\bretry[-_]after([-_]ms)?["']?\s*[:=]\s*["']?(\d+(?:
 const SHORT_WINDOW_MAX_S = 3600;
 
 /** Wording of a used-up plan window that `USAGE_CAPPED` misses (`weekly_limit_reached`, `monthly-quota`). */
-const PLAN_WINDOW_CAP = /(?:weekly|monthly)[\s_-]?(?:limit|quota|cap)/i;
+const PLAN_WINDOW_CAP = /(?:daily|weekly|monthly)[\s_-]?(?:limit|quota|cap)|(?:requests?|tokens?)[\s_-]?per[\s_-]?day/i;
 
 /**
  * A turn's failure reason when its omp child died on its own: `<codeReason>: <stderr>`, or without stderr what is

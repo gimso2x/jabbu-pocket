@@ -317,6 +317,39 @@ describe("pre-admission cancel watermark for !stop and !new", () => {
 		});
 	}
 
+	for (const [form, newCommand] of [
+		["typed !new", messageOf(102, "!new")],
+		["slash /new", slashOf(102, "!new")],
+	] as const) {
+		test(`${form}: a slash command accepted before it but recorded while it aborts is not dropped`, async () => {
+			const abortStarted = Promise.withResolvers<void>();
+			const releaseAbort = Promise.withResolvers<void>();
+			class GatedAbortDriver extends FakeOmpDriver {
+				override async abort(): Promise<void> {
+					abortStarted.resolve();
+					await releaseAbort.promise;
+					await super.abort();
+				}
+				override async abortAndClearQueue(): Promise<void> {
+					abortStarted.resolve();
+					await releaseAbort.promise;
+					await super.abortAndClearQueue();
+				}
+			}
+			const daemon = await startDaemon(true, GatedAbortDriver);
+			await needCore().onInbound(messageOf(100, "돌고 있는 작업"));
+			const cancel = needCore().onInbound(newCommand);
+			await within(abortStarted.promise, 2_000, "abort started");
+			const late = needCore().onInbound(slashOf(101, "!model"));
+			releaseAbort.resolve();
+			await Promise.all([cancel, late]);
+			await transport.waitForPosts((text) => text.includes("새 대화를 시작했습니다"));
+			expect(daemon.store.getOrigin(DM_ORIGIN)?.epoch).toBe(2);
+
+			expect(daemon.store.getInbound(`slash:${MSG(101)}`)?.state).not.toBe("discarded");
+		});
+	}
+
 	test("slash /new leaves a cancel watermark: a message sent before it is dropped, an earlier slash row is not", async () => {
 		const daemon = await startDaemon(false);
 		await needCore().onInbound(slashOf(202, "!new"));

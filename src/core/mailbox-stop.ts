@@ -147,11 +147,18 @@ export function lateNewScope(
 		readCancelWatermark(deps.store, deps.originKey),
 		sentAfterOf(deps.sentAt, row.platformMessageId, createdAtOf),
 	);
+	// A slash command is recorded after its `✓` reply: one sent before the `/new` but recorded after it was sent is
+	// not dropped either, since the owner saw it accepted.
+	const newSentAt = deps.sentAt?.(row.platformMessageId);
+	const recordedAfterNew = (id: string): boolean =>
+		newSentAt !== undefined && id.startsWith("slash:") && (createdAtOf(id) ?? newSentAt) > newSentAt;
 	const pending = deps.store.listInbound({ originKey: deps.originKey, state: "pending" });
 	return {
 		turnLater: turnRootId !== undefined && askedAfterNew(turnRootId),
 		keep: new Set(
-			pending.map((p) => p.platformMessageId).filter((id) => id !== row.platformMessageId && askedAfterNew(id)),
+			pending
+				.map((p) => p.platformMessageId)
+				.filter((id) => id !== row.platformMessageId && (askedAfterNew(id) || recordedAfterNew(id))),
 		),
 	};
 }
