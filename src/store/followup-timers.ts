@@ -1,67 +1,56 @@
 import type { Database } from "bun:sqlite";
+import { type Col, col, expr, flag, hidden, type RowOf, type RowsOf, Table } from "./table";
 
 /** Schema 18: the sweep's lookup of open timers by next occurrence. Created after the timer columns exist. */
 export const FOLLOWUPS_DUE_INDEX_DDL =
 	"CREATE INDEX IF NOT EXISTS followups_open_due ON followups(due_at) WHERE closed_at IS NULL AND due_at IS NOT NULL";
 
-/** One timer row of the `followups` table (`set_at IS NOT NULL`). */
-export interface TimerRow {
-	id: number;
-	origin: string;
-	threadRef: string;
-	label: string;
-	note: string;
-	cron: string | null;
-	zone: string | null;
-	setAt: number;
-	dueAt: number | null;
-	expiresAt: number;
-	fired: number;
-	injected: number;
-	closeOnPeer: boolean;
+/**
+ * The columns of `followups`, wait rows and timers alike. The timer columns came with schema 18 and the fired marker
+ * with schema 20: `migrateSchema` adds the ones an older table lacks.
+ */
+export const FOLLOWUP_COLUMNS = {
+	id: col<number>("INTEGER PRIMARY KEY AUTOINCREMENT"),
+	origin: col<string>("TEXT NOT NULL"),
+	threadRef: col<string>("TEXT NOT NULL"),
+	label: col<string>("TEXT NOT NULL"),
+	armedAt: col<number>("INTEGER NOT NULL"),
+	expiresAt: col<number>("INTEGER NOT NULL"),
+	closedAt: hidden(col<number | null>("INTEGER")),
+	closeReason: hidden(col<string>("TEXT")),
+	/** Next occurrence of a timer; `null` for a wait row or a timer with nothing left to fire. */
+	dueAt: col<number | null>("INTEGER"),
+	note: col<string>("TEXT", ""),
+	cron: col<string | null>("TEXT"),
+	zone: col<string | null>("TEXT"),
+	/** When a timer was set; `null` for a wait row, so a row is a timer iff this is not `null`. */
+	setAt: col<number | null>("INTEGER"),
+	fired: col<number>("INTEGER NOT NULL DEFAULT 0"),
+	injected: col<number>("INTEGER NOT NULL DEFAULT 0"),
+	closeOnPeer: flag,
 	/** Inbound id (`<channel>:<marker message id>`) of the turn occurrence `fired` opened; `null` when none recorded. */
-	firedMarkerTs: string | null;
-}
+	firedMarkerTs: col<string | null>("TEXT"),
+};
 
-interface RawTimer {
-	id: number;
-	origin: string;
-	thread_ref: string;
-	label: string;
-	note: string | null;
-	cron: string | null;
-	zone: string | null;
-	set_at: number;
-	due_at: number | null;
-	expires_at: number;
-	fired: number;
-	injected: number;
-	close_on_peer: number;
-	fired_marker_ts: string | null;
-}
-
-const COLUMNS =
-	"id, origin, thread_ref, label, note, cron, zone, set_at, due_at, expires_at, fired, injected, close_on_peer, fired_marker_ts";
-const OPEN = "closed_at IS NULL AND set_at IS NOT NULL";
-const CLAIM_SQL =
-	"UPDATE followups SET fired = ?, due_at = ?, expires_at = COALESCE(?, expires_at) WHERE id = ? AND closed_at IS NULL AND fired = ?";
-
-const toTimer = (raw: RawTimer): TimerRow => ({
-	id: raw.id,
-	origin: raw.origin,
-	threadRef: raw.thread_ref,
-	label: raw.label,
-	note: raw.note ?? "",
-	cron: raw.cron,
-	zone: raw.zone,
-	setAt: raw.set_at,
-	dueAt: raw.due_at,
-	expiresAt: raw.expires_at,
-	fired: raw.fired,
-	injected: raw.injected,
-	closeOnPeer: raw.close_on_peer === 1,
-	firedMarkerTs: raw.fired_marker_ts,
+/** The timer rows of `followups` (`set_at IS NOT NULL`). */
+export const TIMERS = new Table("followups", {
+	...FOLLOWUP_COLUMNS,
+	armedAt: hidden(FOLLOWUP_COLUMNS.armedAt),
+	setAt: FOLLOWUP_COLUMNS.setAt as Col<number>,
 });
+export type TimerRow = RowOf<typeof TIMERS>;
+
+const OPEN = { closedAt: null } as const;
+const TIMER = "AND set_at IS NOT NULL";
+/** A claimed occurrence that has not reached the thread. */
+const UNSETTLED = `${TIMER} AND fired > injected`;
+
+/** One missed occurrence `n`; `closed` when the row had no next one. */
+interface MissedOccurrence {
+	row: TimerRow;
+	n: number;
+	closed: boolean;
+}
 
 /**
  * Owner-thread follow-up timers, stored beside the wait rows in `followups`. Every state change is a compare-and-set
@@ -70,9 +59,11 @@ const toTimer = (raw: RawTimer): TimerRow => ({
  */
 export class FollowupTimerLedger {
 	readonly #db: Database;
+	readonly #timers: RowsOf<typeof TIMERS>;
 
 	constructor(db: Database) {
 		this.#db = db;
+		this.#timers = TIMERS.on(db);
 	}
 
 	/** Stores a timer with `armed_at = set_at = now`; its id. */
@@ -88,21 +79,13 @@ export class FollowupTimerLedger {
 		closeOnPeer: boolean;
 		now: number;
 	}): number {
-		const result = this.#db
-			.query(
-				"INSERT INTO followups (origin, thread_ref, label, armed_at, expires_at, due_at, note, cron, zone, set_at, close_on_peer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			)
-			.run(
-				...[input.origin, input.threadRef, input.label, input.now, input.expiresAt, input.dueAt],
-				...[input.note, input.cron, input.zone, input.now, input.closeOnPeer ? 1 : 0],
-			);
-		return Number(result.lastInsertRowid);
+		const { now, ...timer } = input;
+		return this.#timers.insert({ ...timer, armedAt: now, setAt: now }).id;
 	}
 
 	/** One open timer by id; `undefined` when it is closed, a wait row, or unknown. */
 	get(id: number): TimerRow | undefined {
-		const raw = this.#db.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN}`).get(id) as RawTimer | null;
-		return raw === null ? undefined : toTimer(raw);
+		return this.#timers.get({ id, ...OPEN }, TIMER);
 	}
 
 	/**
@@ -119,43 +102,33 @@ export class FollowupTimerLedger {
 		whileAdvanced: (row: TimerRow, nextAt: number) => void,
 	): TimerRow | undefined {
 		return this.#db.transaction((): TimerRow | undefined => {
-			const raw = this.#db
-				.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN} AND cron IS NOT NULL AND expires_at <= ?`)
-				.get(id, now) as RawTimer | null;
-			if (raw === null) return undefined;
-			this.#db.query("UPDATE followups SET due_at = ?, expires_at = ? WHERE id = ?").run(dueAt, expiresAt, id);
-			whileAdvanced(toTimer(raw), dueAt);
-			return toTimer({ ...raw, due_at: dueAt, expires_at: expiresAt });
+			const row = this.#timers.get({ id, ...OPEN }, `${TIMER} AND cron IS NOT NULL AND expires_at <= ?`, now);
+			if (row === undefined) return undefined;
+			this.#timers.update({ id }, { dueAt, expiresAt });
+			whileAdvanced(row, dueAt);
+			return { ...row, dueAt, expiresAt };
 		})();
 	}
 
 	/** Open timers, optionally of one origin, by next occurrence (none left last), then id. */
 	open(origin?: string): TimerRow[] {
-		const sql = `SELECT ${COLUMNS} FROM followups WHERE ${OPEN} AND (? IS NULL OR origin = ?) ORDER BY due_at IS NULL, due_at, id`;
-		return (this.#db.query(sql).all(origin ?? null, origin ?? null) as RawTimer[]).map(toTimer);
+		return this.#timers.list({ ...OPEN, origin }, `${TIMER} ORDER BY due_at IS NULL, due_at, id`);
 	}
 
 	/** Whether the thread has an open timer with this label. */
 	hasOpenLabel(threadRef: string, label: string): boolean {
-		const sql = `SELECT 1 FROM followups WHERE ${OPEN} AND thread_ref = ? AND label = ? LIMIT 1`;
-		return this.#db.query(sql).get(threadRef, label) !== null;
+		return this.#timers.has({ ...OPEN, threadRef, label }, TIMER);
 	}
 
 	/** Open timers of one origin. */
 	openCountOfOrigin(origin: string): number {
-		return (
-			this.#db.query(`SELECT COUNT(*) AS n FROM followups WHERE ${OPEN} AND origin = ?`).get(origin) as { n: number }
-		).n;
+		return this.#timers.count({ ...OPEN, origin }, TIMER);
 	}
 
 	/** Open timers whose next occurrence is up and still inside its expiry window. */
 	due(now: number): TimerRow[] {
-		const raws = this.#db
-			.query(
-				`SELECT ${COLUMNS} FROM followups WHERE closed_at IS NULL AND due_at IS NOT NULL AND due_at <= ? AND expires_at > ? ORDER BY id`,
-			)
-			.all(now, now) as RawTimer[];
-		return raws.map(toTimer);
+		const inWindow = "AND due_at IS NOT NULL AND due_at <= ? AND expires_at > ? ORDER BY id";
+		return this.#timers.list(OPEN, inWindow, now, now);
 	}
 
 	/**
@@ -163,18 +136,13 @@ export class FollowupTimerLedger {
 	 * one-shot has none, so `due_at` clears). `true` only for the caller whose compare-and-set changed the row.
 	 */
 	claimOccurrence(id: number, expectedFired: number, next: { dueAt: number; expiresAt: number } | null): boolean {
-		const result = this.#db
-			.query(CLAIM_SQL)
-			.run(expectedFired + 1, next?.dueAt ?? null, next?.expiresAt ?? null, id, expectedFired);
-		return result.changes === 1;
+		const claim = { fired: expectedFired + 1, dueAt: next?.dueAt ?? null, expiresAt: next?.expiresAt };
+		return this.#timers.update({ id, ...OPEN, fired: expectedFired }, claim) === 1;
 	}
 
 	/** Records that occurrence `n` reached the thread; `true` only when it raised `injected`. */
 	markInjected(id: number, n: number): boolean {
-		const result = this.#db
-			.query("UPDATE followups SET injected = ?, fired_marker_ts = NULL WHERE id = ? AND injected < ?")
-			.run(n, id, n);
-		return result.changes === 1;
+		return this.#timers.update({ id }, { injected: n, firedMarkerTs: null }, "AND injected < ?", n) === 1;
 	}
 
 	/**
@@ -183,33 +151,18 @@ export class FollowupTimerLedger {
 	 * and `injected` has not caught up); re-recording the same link is a no-op success.
 	 */
 	recordFiredMarker(id: number, fired: number, markerTs: string): boolean {
-		// One predicated UPDATE instead of select-then-update: the compare-and-set is a single atomic statement.
-		const result = this.#db
-			.query(`UPDATE followups SET fired_marker_ts = ? WHERE id = ? AND ${OPEN} AND fired = ? AND injected < fired`)
-			.run(markerTs, id, fired);
-		return result.changes === 1;
+		return this.#timers.update({ id, ...OPEN, fired }, { firedMarkerTs: markerTs }, UNSETTLED) === 1;
 	}
 
 	/** Open rows whose claimed occurrence is linked to a turn but not yet marked injected, by id. */
 	unsettledMarked(): TimerRow[] {
-		const raws = this.#db
-			.query(
-				`SELECT ${COLUMNS} FROM followups WHERE ${OPEN} AND fired > injected AND fired_marker_ts IS NOT NULL ORDER BY id`,
-			)
-			.all() as RawTimer[];
-		return raws.map(toTimer);
+		return this.#timers.list(OPEN, `${UNSETTLED} AND fired_marker_ts IS NOT NULL ORDER BY id`);
 	}
 
 	/** Closes every open `close_on_peer` timer of the thread as `peer_reply`; the rows it closed. */
 	closeOnPeerReply(threadRef: string, now: number): TimerRow[] {
-		return this.#db.transaction((): TimerRow[] => {
-			const raws = this.#db
-				.query(
-					`UPDATE followups SET closed_at = ?, close_reason = 'peer_reply' WHERE ${OPEN} AND thread_ref = ? AND close_on_peer = 1 RETURNING ${COLUMNS}`,
-				)
-				.all(now, threadRef) as RawTimer[];
-			return raws.map(toTimer);
-		})();
+		const closed = { closedAt: now, closeReason: "peer_reply" };
+		return this.#timers.patch({ ...OPEN, threadRef, closeOnPeer: true }, closed, TIMER);
 	}
 
 	/**
@@ -221,31 +174,20 @@ export class FollowupTimerLedger {
 	 */
 	settleMissed(
 		now: number,
-		whileSettled: (settled: { row: TimerRow; n: number; closed: boolean }) => void,
-	): {
-		settled: Array<{ row: TimerRow; n: number; closed: boolean }>;
-		failed: Array<{ row: TimerRow; n: number; error: unknown }>;
-	} {
-		const ids = this.#db
-			.query(`SELECT id FROM followups WHERE ${OPEN} AND fired > injected ORDER BY id`)
-			.all() as Array<{ id: number }>;
-		const settled: Array<{ row: TimerRow; n: number; closed: boolean }> = [];
+		whileSettled: (settled: MissedOccurrence) => void,
+	): { settled: MissedOccurrence[]; failed: Array<{ row: TimerRow; n: number; error: unknown }> } {
+		const settled: MissedOccurrence[] = [];
 		const failed: Array<{ row: TimerRow; n: number; error: unknown }> = [];
-		for (const { id } of ids) {
+		const missed = (id: number): TimerRow | undefined => this.#timers.get({ id, ...OPEN }, UNSETTLED);
+		for (const id of this.#timers.pluck<number>("id", OPEN, `${UNSETTLED} ORDER BY id`)) {
 			try {
-				const one = this.#db.transaction((): { row: TimerRow; n: number; closed: boolean } | undefined => {
-					const raw = this.#db
-						.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN} AND fired > injected`)
-						.get(id) as RawTimer | null;
-					if (raw === null) return undefined;
-					const result = this.#db
-						.query("UPDATE followups SET injected = fired WHERE id = ? AND injected < fired AND closed_at IS NULL")
-						.run(id);
-					if (result.changes !== 1) return undefined;
-					const closed = raw.cron === null;
-					if (closed)
-						this.#db.query("UPDATE followups SET closed_at = ?, close_reason = 'missed' WHERE id = ?").run(now, id);
-					const done = { row: toTimer(raw), n: raw.fired, closed };
+				const one = this.#db.transaction((): MissedOccurrence | undefined => {
+					const row = missed(id);
+					if (row === undefined) return undefined;
+					const closed = row.cron === null;
+					const end = closed ? { closedAt: now, closeReason: "missed" } : {};
+					this.#timers.update({ id }, { injected: expr("fired"), ...end });
+					const done = { row, n: row.fired, closed };
 					whileSettled(done);
 					return done;
 				})();
@@ -253,10 +195,8 @@ export class FollowupTimerLedger {
 			} catch (error) {
 				// The warning failed, so the row's transaction rolled back: report the still-open row and leave it
 				// for the next sweep instead of closing it without its warning.
-				const raw = this.#db
-					.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND ${OPEN} AND fired > injected`)
-					.get(id) as RawTimer | null;
-				if (raw !== null) failed.push({ row: toTimer(raw), n: raw.fired, error });
+				const row = missed(id);
+				if (row !== undefined) failed.push({ row, n: row.fired, error });
 			}
 		}
 		return { settled, failed };

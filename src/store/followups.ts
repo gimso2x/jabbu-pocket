@@ -1,47 +1,14 @@
 import type { Database } from "bun:sqlite";
-import { FollowupTimerLedger } from "./followup-timers";
+import { FOLLOWUP_COLUMNS, FollowupTimerLedger, TIMERS } from "./followup-timers";
+import { type RowOf, type RowsOf, Table } from "./table";
 
 /**
  * Armed background follow-ups: one row per detached job whose end will inject a `[자동 후속]` turn into a thread.
  * A thread with an open row (`closed_at IS NULL`) shows `⏳` instead of `✅` when its turn ends.
  */
-export const FOLLOWUPS_DDL = `CREATE TABLE IF NOT EXISTS followups (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	origin TEXT NOT NULL,
-	thread_ref TEXT NOT NULL,
-	label TEXT NOT NULL,
-	armed_at INTEGER NOT NULL,
-	expires_at INTEGER NOT NULL,
-	closed_at INTEGER,
-	close_reason TEXT,
-	due_at INTEGER,
-	note TEXT,
-	cron TEXT,
-	zone TEXT,
-	set_at INTEGER,
-	fired INTEGER NOT NULL DEFAULT 0,
-	injected INTEGER NOT NULL DEFAULT 0,
-	close_on_peer INTEGER NOT NULL DEFAULT 0,
-	fired_marker_ts TEXT
-);
+export const FOLLOWUPS_DDL = `${TIMERS.create()}
 CREATE INDEX IF NOT EXISTS followups_open_thread ON followups(thread_ref) WHERE closed_at IS NULL;
 CREATE INDEX IF NOT EXISTS followups_open_expiry ON followups(expires_at) WHERE closed_at IS NULL;`;
-
-/**
- * The timer columns of schema 18, plus the fired marker of schema 20, as `[name, declaration]`: `migrateSchema`
- * adds the ones a schema-17 table lacks. Keep in step with `FOLLOWUPS_DDL`.
- */
-export const FOLLOWUP_TIMER_COLUMNS: ReadonlyArray<readonly [string, string]> = [
-	["due_at", "INTEGER"],
-	["note", "TEXT"],
-	["cron", "TEXT"],
-	["zone", "TEXT"],
-	["set_at", "INTEGER"],
-	["fired", "INTEGER NOT NULL DEFAULT 0"],
-	["injected", "INTEGER NOT NULL DEFAULT 0"],
-	["close_on_peer", "INTEGER NOT NULL DEFAULT 0"],
-	["fired_marker_ts", "TEXT"],
-];
 
 export type FollowupCloseReason =
 	| "injected"
@@ -53,88 +20,57 @@ export type FollowupCloseReason =
 	| "missed"
 	| "thread_gone";
 
-export interface FollowupRow {
-	id: number;
-	origin: string;
-	threadRef: string;
-	label: string;
-	armedAt: number;
-	expiresAt: number;
-	/** Next occurrence of a timer; `null` for a wait row or a timer with nothing left to fire. */
-	dueAt: number | null;
-	/** When a timer was set; `null` for a wait row, so a row is a timer iff this is not `null`. */
-	setAt: number | null;
-}
-
-interface RawRow {
-	id: number;
-	origin: string;
-	thread_ref: string;
-	label: string;
-	armed_at: number;
-	expires_at: number;
-	due_at: number | null;
-	set_at: number | null;
-}
-
-const toRow = (raw: RawRow): FollowupRow => ({
-	id: raw.id,
-	origin: raw.origin,
-	threadRef: raw.thread_ref,
-	label: raw.label,
-	armedAt: raw.armed_at,
-	expiresAt: raw.expires_at,
-	dueAt: raw.due_at,
-	setAt: raw.set_at,
+/** The columns a wait row uses. */
+const FOLLOWUPS = new Table("followups", {
+	id: FOLLOWUP_COLUMNS.id,
+	origin: FOLLOWUP_COLUMNS.origin,
+	threadRef: FOLLOWUP_COLUMNS.threadRef,
+	label: FOLLOWUP_COLUMNS.label,
+	armedAt: FOLLOWUP_COLUMNS.armedAt,
+	expiresAt: FOLLOWUP_COLUMNS.expiresAt,
+	closedAt: FOLLOWUP_COLUMNS.closedAt,
+	closeReason: FOLLOWUP_COLUMNS.closeReason,
+	dueAt: FOLLOWUP_COLUMNS.dueAt,
+	setAt: FOLLOWUP_COLUMNS.setAt,
 });
-
-const COLUMNS = "id, origin, thread_ref, label, armed_at, expires_at, due_at, set_at";
+export type FollowupRow = RowOf<typeof FOLLOWUPS>;
 
 /** The `followups` table. Every close is a compare-and-set on `closed_at IS NULL`, so a repeated close does nothing. */
 export class FollowupLedger {
 	readonly #db: Database;
+	readonly #rows: RowsOf<typeof FOLLOWUPS>;
 	/** The timer rows (`set_at IS NOT NULL`) of the same table. */
 	readonly timers: FollowupTimerLedger;
 
 	constructor(db: Database) {
 		this.#db = db;
+		this.#rows = FOLLOWUPS.on(db);
 		this.timers = new FollowupTimerLedger(db);
 	}
 
 	arm(input: { origin: string; threadRef: string; label: string; now: number; ttlMs: number }): number {
-		const result = this.#db
-			.query("INSERT INTO followups (origin, thread_ref, label, armed_at, expires_at) VALUES (?, ?, ?, ?, ?)")
-			.run(input.origin, input.threadRef, input.label, input.now, input.now + input.ttlMs);
-		return Number(result.lastInsertRowid);
+		const { origin, threadRef, label, now, ttlMs } = input;
+		return this.#rows.insert({ origin, threadRef, label, armedAt: now, expiresAt: now + ttlMs }).id;
 	}
 
 	/** How many follow-ups of the thread are still open. */
 	openCount(threadRef: string): number {
-		const row = this.#db
-			.query("SELECT COUNT(*) AS n FROM followups WHERE thread_ref = ? AND closed_at IS NULL")
-			.get(threadRef) as { n: number };
-		return row.n;
+		return this.#rows.count({ threadRef, closedAt: null });
 	}
 
 	/** Whether any follow-up of the thread was ever armed, open or closed: the thread existed. */
 	hasRow(threadRef: string): boolean {
-		return this.#db.query("SELECT 1 FROM followups WHERE thread_ref = ? LIMIT 1").get(threadRef) !== null;
+		return this.#rows.has({ threadRef });
 	}
 
 	/** Thread refs (`<channel>:<thread>`) with an open row, each once: threads the recovery must still read. */
 	openThreadRefs(): string[] {
-		const rows = this.#db
-			.query("SELECT DISTINCT thread_ref AS ref FROM followups WHERE closed_at IS NULL")
-			.all() as Array<{ ref: string }>;
-		return rows.map((row) => row.ref);
+		return this.#rows.distinct("thread_ref", { closedAt: null });
 	}
 
 	/** The open row of that id, or `undefined` when it is unknown or closed. */
 	open(id: number): FollowupRow | undefined {
-		const raw = this.#db
-			.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND closed_at IS NULL`)
-			.get(id) as RawRow | null;
-		return raw === null ? undefined : toRow(raw);
+		return this.#rows.get({ id, closedAt: null });
 	}
 
 	/**
@@ -142,13 +78,8 @@ export class FollowupLedger {
 	 * wait rows only: a timer does not end by an inject.
 	 */
 	close(id: number, reason: FollowupCloseReason, now: number): FollowupRow | undefined {
-		const waitOnly = reason === "injected" ? " AND set_at IS NULL" : "";
-		const raw = this.#db
-			.query(
-				`UPDATE followups SET closed_at = ?, close_reason = ? WHERE id = ? AND closed_at IS NULL${waitOnly} RETURNING ${COLUMNS}`,
-			)
-			.get(now, reason, id) as RawRow | null;
-		return raw === null ? undefined : toRow(raw);
+		const waitOnly = reason === "injected" ? "AND set_at IS NULL" : "";
+		return this.#rows.patch({ id, closedAt: null }, { closedAt: now, closeReason: reason }, waitOnly)[0];
 	}
 
 	/**
@@ -162,19 +93,13 @@ export class FollowupLedger {
 		now: number,
 		armedBy = Number.MAX_SAFE_INTEGER,
 	): FollowupRow[] {
-		const openWaits = "thread_ref = ? AND closed_at IS NULL AND set_at IS NULL AND armed_at <= ?";
-		const raws = this.#db
-			.query(`UPDATE followups SET closed_at = ?, close_reason = ? WHERE ${openWaits} RETURNING ${COLUMNS}`)
-			.all(now, reason, threadRef, armedBy) as RawRow[];
-		return raws.map(toRow);
+		const openWaits = { threadRef, closedAt: null, setAt: null };
+		return this.#rows.patch(openWaits, { closedAt: now, closeReason: reason }, "AND armed_at <= ?", armedBy);
 	}
 
 	/** Ids of the open rows whose time is up. */
 	dueIds(now: number): number[] {
-		const rows = this.#db
-			.query("SELECT id FROM followups WHERE closed_at IS NULL AND expires_at <= ? ORDER BY id")
-			.all(now) as Array<{ id: number }>;
-		return rows.map((row) => row.id);
+		return this.#rows.pluck<number>("id", { closedAt: null }, "AND expires_at <= ? ORDER BY id", now);
 	}
 
 	/**
@@ -183,13 +108,9 @@ export class FollowupLedger {
 	 */
 	expire(id: number, now: number, whileClosed: (row: FollowupRow) => void): FollowupRow | undefined {
 		return this.#db.transaction((): FollowupRow | undefined => {
-			const raw = this.#db
-				.query(`SELECT ${COLUMNS} FROM followups WHERE id = ? AND closed_at IS NULL AND expires_at <= ?`)
-				.get(id, now) as RawRow | null;
-			if (raw === null) return undefined;
-			this.#db.query("UPDATE followups SET closed_at = ?, close_reason = 'expired' WHERE id = ?").run(now, id);
-			const row = toRow(raw);
-			whileClosed(row);
+			const expired = { closedAt: now, closeReason: "expired" };
+			const [row] = this.#rows.patch({ id, closedAt: null }, expired, "AND expires_at <= ?", now);
+			if (row !== undefined) whileClosed(row);
 			return row;
 		})();
 	}

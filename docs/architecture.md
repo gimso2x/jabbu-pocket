@@ -107,7 +107,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다. 새 대화용으로 미리 띄운 omp 하나도 여기서 쥔다. 모양을 모르는 값은 `type-guards.ts`의 함수(`rec`·`str`·`num`·`list`·`entriesOf`)로 읽는다 (파일: `driver.ts`, `rpc-client.ts`, `rpc-child.ts`, `standby.ts`, `agy-driver.ts`, `type-guards.ts`) |
 | `src/channel/` | 플랫폼 무관 어댑터 계약과 공용 전달 펌프 (파일: `adapter.ts`, `port.ts`, `pump.ts`) |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필) (파일: `adapter.ts`) |
-| `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 (파일: `db.ts`, `transitions.ts`, `schema-version.ts`) |
+| `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 (파일: `db.ts`, `table.ts`, `transitions.ts`, `schema-version.ts`) |
 | `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 (파일: `approval.ts`, `host-tools.ts`, `prompt.ts`) |
 | `src/redact.ts`, `src/redact-json.ts` | 비밀 마스킹(로그·DB·전송 전부). 도구 인자는 `redact-json.ts`가 JSON으로 바꾸기 전에 가린다 |
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
@@ -225,7 +225,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- |
 | `src/core/mailbox*.ts`, `src/store/transitions.ts`, `src/store/db.ts`, `src/daemon/recovery.ts`, `src/channel/pump.ts`. 메일박스 모델이 덮는 파일은 `scripts/tla-covered.ts`의 `COVERED` 목록 | `Mailbox.tla`가 바뀐 동작을 여전히 모델링하는지 보고, `bun scripts/tla-check.ts --strict` 통과 뒤에만 `bun scripts/tla-covered.ts --record`. 실패하면 기록하지 않는다. 모델이 다루는 소스를 새로 만들거나 쪼개면 `COVERED`에도 넣는다. |
 | `spec/tla/land/Land.tla`(머지 모델) | `LAND_COVERED`를 위와 같은 절차로 덮는다 |
-| 스키마 정의 파일: `src/store/db-schema.ts`, `src/store/card-answers.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/store/followups.ts`, `src/store/promises.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
+| 스키마 정의 파일: `src/store/db-schema.ts`, `src/store/table.ts`, `src/store/followup-timers.ts`, `src/store/card-answers.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/store/followups.ts`, `src/store/promises.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
 | `src/release/leak-check.ts` | 누출 검사를 느슨하게 하는 변경(패턴 삭제·건너뛰기 조건 추가)은 이유와 대체 검사를 PR 본문에 적는다 |
 | `src/dashboard/server.ts`, `src/safety/host-guard.ts`, `src/allowed-hosts.ts`, `src/daemon/ipc.ts`, `src/daemon/host-mcp-server.ts`, `src/lock.ts` | I10. 바인드 주소·권한·Host 검사·잠금을 느슨하게 하지 않는다. 바꾸면 거부 경우의 시험을 같이 넣는다 |
 | `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 omp RPC 계약 확인 |
@@ -277,7 +277,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 새 코드는 아래를 늘리지 않는다.
 
 - **계층.** 규칙이 그림 전체(§2.1)로 올라갔고 기준선은 비었다. 같은 줄 안의 방향(`lanes`↔`dispatch`, `turn`→`core` 등)에는 규칙이 없다.
-- **장부를 직접 여는 파일.** `bun:sqlite`를 값으로 import하는(`Database`를 여는) 파일 30개 가운데 27개가 `src/store/` 밖에 있다(`dashboard` 9, `ops` 9, `cli` 6 등). 새 장부의 표 26개는 여섯 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`이 있는 셋, `src/store/followups.ts`, `src/store/promises.ts`, `src/ops/slo-store.ts`). 없앤 TASK 기능의 표 넷(`tasks` 등)은 옛 장부에만 남고 아무 기능도 읽지 않는다(`src/store/retained-task-rows.ts`가 기동 때 남은 행 수만 센다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
+- **장부를 직접 여는 파일.** `bun:sqlite`를 값으로 import하는(`Database`를 여는) 파일 30개 가운데 27개가 `src/store/` 밖에 있다(`dashboard` 9, `ops` 9, `cli` 6 등). 새 장부의 표 26개는 여섯 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`을 직접 적는 셋, `src/store/followups.ts`(글은 `src/store/table.ts`가 열 선언에서 만든다), `src/store/promises.ts`, `src/ops/slo-store.ts`). 없앤 TASK 기능의 표 넷(`tasks` 등)은 옛 장부에만 남고 아무 기능도 읽지 않는다(`src/store/retained-task-rows.ts`가 기동 때 남은 행 수만 센다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16 동작을 일부 들지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §8 `ungated-invariants`로 세고 늘리지 않는다.
 - **"읽기 전용"인 현황판의 부수 효과.** 사용량 조회를 켜면 GET이 바깥 `agy` 프로세스를 띄운다(`src/ops/usage-limits-agy.ts`). 비용 원장(`src/dashboard/cost-ledger.ts`)은 증분 오프셋을 메모리(`Map`)에만 두어 GET이 파일을 쓰지 않는다. `jabbu.db`는 바꾸지 않는다.
