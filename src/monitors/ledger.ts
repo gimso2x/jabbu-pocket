@@ -243,7 +243,7 @@ export const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE
 export const DISABLED_MARK = "disabled";
 /** The oldest owing event of each monitor. */
 const QUEUE_HEADS = `AND stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events o WHERE o.monitor_id = monitor_events.monitor_id AND o.stage IN ${OWING}) ORDER BY event_id`;
-/** Stages of an event waiting to run: queued, or failed and due for a retry. */
+/** Stages of an event waiting to run: queued, or failed and waiting for a retry. */
 const WAITING: readonly EventStage[] = ["admitted", "failed"];
 /** Newest-first `(stage, attempts)` of one monitor since its last completed success: only what the failure streak reads. */
 const STREAK_EVENTS_SQL = `SELECT stage, attempts FROM monitor_events WHERE monitor_id = ? AND stage IN ('failed','failed_no_retry') AND event_id > (SELECT COALESCE(MAX(event_id), 0) FROM monitor_events WHERE monitor_id = ? AND stage IN ('authored','delivered','no_report')) ORDER BY event_id DESC LIMIT ?`;
@@ -569,7 +569,7 @@ export class MonitorLedger implements MonitorSettlement {
 			const unchanged = monitor.trigger.suppressUnchanged === true && met && lastOutputHash === hash;
 			const forceSkipReason = input.suppressReason ?? (unchanged ? `no_change:${(hash ?? "").slice(0, 8)}` : undefined);
 			// The hash persists with the state before calling the agent: an agent failure never repeats one change.
-			// met keeps its hash (or the previous one), unmet clears it, error keeps the previous one.
+			// met keeps its hash (or the previous one), unmet clears it. An `error` check returned above.
 			this.#monitors.update(
 				{ id },
 				{ lastScriptState: outcome, lastOutputHash: met ? (hash ?? lastOutputHash) : null },

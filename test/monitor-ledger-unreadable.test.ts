@@ -45,6 +45,17 @@ describe("a monitor whose stored trigger does not parse", () => {
 		]);
 	});
 
+	test("can still be turned off, moved and cleared of its check errors", () => {
+		const { db, ledger, id } = setup();
+		ledger.recordCheckError(id, "timeout");
+		ledger.clearCheckError(id);
+		ledger.setCursor(id, 1_700_000_060_000);
+		ledger.setEnabled(id, false);
+		expect(
+			db.query("SELECT enabled, cursor_at, check_error_streak AS n, last_check_error AS e FROM monitors").get(),
+		).toEqual({ enabled: 0, cursor_at: 1_700_000_060_000, n: 0, e: null });
+	});
+
 	test("drops a command result that belongs to another attempt without reading the monitor", () => {
 		const { ledger, eventId } = setup();
 		expect(ledger.settleVerbatim(eventId, "run-0", "output")).toBeUndefined();
