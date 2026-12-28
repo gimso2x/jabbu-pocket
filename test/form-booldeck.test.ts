@@ -8,6 +8,7 @@ import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
 import { ApprovalBroker, type ApprovalOrigin, type ApprovalStore } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
+import { HOLD_NOTICE } from "../src/safety/choice-common";
 import { ManualTimers } from "./helpers/approval-timers";
 import { OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -248,12 +249,23 @@ describe("booldeck on a choice card", () => {
 		expect(h.writes.items).toHaveLength(0);
 	});
 
-	test("a deadline on a turn the owner did not start sends no string for a card", async () => {
+	test("a deadline on a turn the owner did not start tells the model so: no card reads as skipped by the owner", async () => {
 		h = harness({ ...ORIGIN, noAutoPick: true });
 		h.send(deck(card("a") + card("b")), 30_000);
 		await h.open();
 		h.timers.fireAll();
-		expect((await h.reply()).data).toStrictEqual({});
+		// omp refuses the unknown field and quotes its name in the tool error.
+		expect((await h.reply()).data).toStrictEqual({ [HOLD_NOTICE]: "" });
+	});
+
+	test("the same deadline after one of two cards was answered quotes that answer with the notice", async () => {
+		h = harness({ ...ORIGIN, noAutoPick: true });
+		h.send(deck(card("a") + card("b")), 30_000);
+		const shown = await h.open();
+		h.click(shown.msg.buttons, 0);
+		await h.shows("→ Fix");
+		h.timers.fireAll();
+		expect((await h.reply()).data).toStrictEqual({ a: true, [`${HOLD_NOTICE} 오너가 답한 것: a?: Fix`]: "" });
 	});
 
 	test("the same deadline keeps the owner's boolean and puts the notice only in a field that is no card", async () => {
