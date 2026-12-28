@@ -106,9 +106,11 @@ function harness(origin: ApprovalOrigin = ORIGIN) {
 		tap,
 		send: (html: string, timeout?: number) =>
 			tap.frame({ type: "extension_ui_request", method: "form", id: "f", html, timeout }),
-		/** The open card with its buttons attached (the broker logs `choice_requested` once it takes replies). */
+		/** The broker logs `choice_requested` once the card takes replies. */
+		requested: () => logs.waitFor((line) => line.includes("choice_requested")),
+		/** The open card with its buttons attached. */
 		async open() {
-			await logs.waitFor((line) => line.includes("choice_requested"));
+			await this.requested();
 			return writes.waitFor((w) => (w.msg.buttons?.length ?? 0) > 0);
 		},
 		shows: (part: string) => writes.waitFor((w) => w.msg.text.includes(part)),
@@ -266,6 +268,14 @@ describe("booldeck on a choice card", () => {
 		await h.shows("→ Fix");
 		h.timers.fireAll();
 		expect((await h.reply()).data).toStrictEqual({ a: true, [`${HOLD_NOTICE} 오너가 답한 것: a?: Fix`]: "" });
+	});
+
+	test("the same deadline with nothing left to ask adds no field omp would refuse", async () => {
+		h = harness({ ...ORIGIN, noAutoPick: true });
+		h.send(`<form><select name="s"><option disabled>x</option></select></form>`, 30_000);
+		await h.requested();
+		h.timers.fireAll();
+		expect(Object.keys((await h.reply()).data ?? {})).not.toContain(HOLD_NOTICE);
 	});
 
 	test("the same deadline keeps the owner's boolean and puts the notice only in a field that is no card", async () => {

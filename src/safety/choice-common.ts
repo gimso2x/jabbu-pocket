@@ -34,7 +34,7 @@ export function noticeData(open: readonly FormField[], notice: string, kept = ""
 	const askable = open.filter((field) => field.kind === "text" || !field.deck);
 	const free = askable.filter((field) => field.kind === "text" || field.other);
 	const text = free.length > 0 || kept === "" ? notice : `${notice} 오너가 답한 것: ${kept}`;
-	if (askable.length === 0) return { [text]: "" };
+	if (askable.length === 0 && open.length > 0) return { [text]: "" };
 	return Object.fromEntries(
 		(free.length > 0 ? free : askable.slice(0, 1)).map((field) => [
 			field.name,
