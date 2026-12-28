@@ -13,6 +13,7 @@ import type { LaneManagerDeps } from "./manager-types";
 import { type LaneProgressOptions, ownerQuestionOf } from "./owner-silence";
 import { verifyProgressEvidence } from "./progress-evidence";
 import { resetRunMeta } from "./proof-card-guard";
+import { answersLane } from "./status";
 import { buildLaneTodos, classifyClosedLaneMessage } from "./trigger";
 import { advertisedWorkflow, isUlwWorkflow } from "./workflow";
 
@@ -40,11 +41,14 @@ export class OwnerHost {
 	 * The owner wrote in the lane's thread. On a closed lane only `!reopen` reopens it (same recorded session, root 🔄
 	 * again); a question is answered by the lane session while the lane stays closed — an answer-only turn makes no
 	 * commit, so a reopened lane could never leave `working` again — and a control command (`!model`, `!new`…) is
-	 * neither. A pending claim is answered by the message, so it no longer auto-closes.
+	 * neither. A pending claim or question is answered only by a message the session hears or that cuts it off
+	 * (`answersLane`): the claim then no longer auto-closes.
 	 */
 	onOwnerMessage(lane: LaneRow, text = ""): void {
 		const { store, clock } = this.#ctx.deps;
-		if (lane.meta.ownerQuestion !== undefined) store.patchLane(lane.name, undefined, { ownerQuestion: undefined });
+		const answers = answersLane(text);
+		if (answers && lane.meta.ownerQuestion !== undefined)
+			store.patchLane(lane.name, undefined, { ownerQuestion: undefined });
 		const closedAs = lane.status === "closed" ? classifyClosedLaneMessage(text, lane.meta.land?.state) : undefined;
 		// `머지해`/`폐기해` are settled by the caller; a lane without its worktree cannot reopen: no change here.
 		if (closedAs === "land" || closedAs === "discard" || closedAs === "pr") return;
@@ -79,7 +83,7 @@ export class OwnerHost {
 					editCard(this.#ctx.deps, reopened, cardTs, { kind: "rework", reason: "오너가 레인을 다시 열었습니다." }),
 				);
 			}
-		} else if (lane.status === "done-claimed")
+		} else if (lane.status === "done-claimed" && answers)
 			store.transitionLane(
 				lane.name,
 				"working",

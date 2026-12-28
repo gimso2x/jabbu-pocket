@@ -27,13 +27,16 @@ export const HOLD_NOTICE =
  * The form data of the `open` fields nobody answered: `notice` in each one that takes free text, the others left out.
  * With none that takes it, omp would report them as answered empty (a lone checkbox reads as unchecked), so the notice,
  * with what the owner did answer (`kept`), goes in as the first one's value: omp refuses a value that is no option and
- * the model reads it in the tool error.
+ * the model reads it in the tool error. A `<booldeck>` card takes only a boolean and left out it reads as skipped by the
+ * owner: with nothing else open the notice goes in as a field name, which omp refuses and quotes.
  */
 export function noticeData(open: readonly FormField[], notice: string, kept = ""): Record<string, string | string[]> {
-	const free = open.filter((field) => field.kind === "text" || field.other);
+	const askable = open.filter((field) => field.kind === "text" || !field.deck);
+	const free = askable.filter((field) => field.kind === "text" || field.other);
 	const text = free.length > 0 || kept === "" ? notice : `${notice} 오너가 답한 것: ${kept}`;
+	if (askable.length === 0 && open.length > 0) return { [text]: "" };
 	return Object.fromEntries(
-		(free.length > 0 ? free : open.slice(0, 1)).map((field) => [
+		(free.length > 0 ? free : askable.slice(0, 1)).map((field) => [
 			field.name,
 			field.kind === "choice" && isArrayChoice(field) ? [text] : text,
 		]),
