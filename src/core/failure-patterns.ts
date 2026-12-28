@@ -22,6 +22,15 @@ const SHORT_WINDOW_RATE_LIMIT =
 
 const THROTTLED = /throttl/i;
 
+/** A numeric `retry-after` (seconds) or `retry-after-ms`; not `resets_in_seconds`, which names when a quota window ends. */
+const RETRY_AFTER_NUMBER = /\bretry[-_]after([-_]ms)?["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)["']?(?=$|[\s,}\])"';])/gi;
+
+/** The longest wait that still reads as a short window rather than a used-up quota. */
+const SHORT_WINDOW_MAX_S = 3600;
+
+/** Wording of a used-up plan window that `USAGE_CAPPED` misses (`weekly_limit_reached`, `monthly-quota`). */
+const PLAN_WINDOW_CAP = /(?:weekly|monthly)[\s_-]?(?:limit|quota|cap)/i;
+
 /**
  * A turn's failure reason when its omp child died on its own: `<codeReason>: <stderr>`, or without stderr what is
  * known instead of a blank (`omp_exited code=1: no stderr, uptime 42s`; `… by SIGKILL: no stderr` when signalled).
@@ -206,6 +215,13 @@ export function classifyLimitScope(reason: string): ProviderLimitScope {
 	if (isBillingExhausted(reason) || DAILY_LIMIT.test(reason)) return "quota";
 	if (SHORT_WINDOW_RATE_LIMIT.test(reason)) return "rate_limited";
 	if (THROTTLED.test(reason) && !USAGE_CAPPED.test(reason)) return "rate_limited";
+	// Several headers: the longest one is the wait that has to pass.
+	let waitS = 0;
+	for (const [, ms, value] of reason.matchAll(RETRY_AFTER_NUMBER)) {
+		waitS = Math.max(waitS, Number(value) / (ms === undefined ? 1 : 1000));
+	}
+	if (waitS > 0 && waitS <= SHORT_WINDOW_MAX_S && !USAGE_CAPPED.test(reason) && !PLAN_WINDOW_CAP.test(reason))
+		return "rate_limited";
 	return "quota";
 }
 
