@@ -371,6 +371,17 @@ describe("promise lifecycle", () => {
 			await until(() => promises().length === 1);
 		});
 
+		test("a slash stop sent before the turn and recorded after it does not drop that turn's promise", async () => {
+			const threadRef = `${OWNER_DM}:${MSG(5)}`;
+			const late = `slash:${MSG(4)}`;
+			daemon.store.ensureOrigin(DM_ORIGIN, join(home.dir, "sessions", "dm"));
+			daemon.store.recordInbound({ originKey: DM_ORIGIN, platformMessageId: threadRef, textRef: "빌드", threadRef });
+			daemon.store.markDispatched(threadRef, { opRef: "op-slash-late", entryCursor: null });
+			daemon.store.recordInbound({ originKey: DM_ORIGIN, platformMessageId: late, textRef: "!stop", threadRef: late });
+			daemon.store.recordAnswer({ originKey: DM_ORIGIN, opRef: "op-slash-late", threadRef, parts: [PROMISE_TEXT] });
+			await until(() => promises().length === 1);
+		});
+
 		test("a promise made by a turn after the stop is watched as usual", async () => {
 			await promisingTurn(dmWork(), DM_ORIGIN);
 			const stopped = drivers.get(DM_ORIGIN);

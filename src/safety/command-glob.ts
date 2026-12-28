@@ -18,6 +18,8 @@ export interface CompiledCommandGlob {
 const MAX_GLOB_LEN = 256;
 const WORD_BOUNDARY_BEFORE = /[\s;&|(`"':,]/;
 const SEGMENT_SPLIT = /(?:&&|\|\||[;|\n])+/;
+/** Also cuts at a lone `&`, `(`, `)` and a backtick; the `&` and `|` of a redirection (`2>&1`, `&>`, `>|`) are no cuts. */
+const SUBCOMMAND_SPLIT = /(?:&&|\|\||[;\n()`]|(?<!>)\||(?<![<>])&(?!>))+/;
 
 function parseCharClass(
 	lower: string,
@@ -206,12 +208,32 @@ function rawEndsWithNormalizedSuffix(text: string, suffix: string): boolean {
 	return true;
 }
 
+/** `segment` (words split by one space) without the redirections at its end, such as `> log 2>&1` or `>/tmp/x`. */
+function withoutTrailingRedirects(segment: string): string {
+	const words = segment.split(" ");
+	let end = words.length;
+	while (end > 0) {
+		const word = words[end - 1] ?? "";
+		const at = word.search(/[<>]/);
+		if (at < 0) {
+			if (!/[<>][&|]?$/.test(words[end - 2] ?? "")) break; // not the target of an operator before it
+			end -= 1;
+			continue;
+		}
+		// What precedes the operator stays unless it is its file descriptor (`2>`) or the `&` of `&>`.
+		const head = word.slice(0, at).replace(/^\d+$|&$/, "");
+		if (head === "") end -= 1;
+		else words[end - 1] = head;
+	}
+	return words.slice(0, end).join(" ");
+}
+
 /**
- * `text` 전체(공백 압축·소문자화) 또는 셸 구획(`;`, `&`, `|`, 줄바꿈 분할)이 `compiled`에 걸리면
+ * `text` 전체(공백 압축·소문자화) 또는 셸 구획(`;`, `&`, `|`, 괄호, 백틱, 줄바꿈 분할, 끝의 리다이렉션을 뗀 것 포함)이 `compiled`에 걸리면
  * `text` 기준 근사 0-based 오프셋을, 안 걸리면 `-1`을 돌려준다.
  */
 export function matchCommandGlobInText(compiled: CompiledCommandGlob, text: string): number {
-	const hasSeparator = /[;&|\n]/.test(text);
+	const hasSeparator = /[;&|\n()`<>]/.test(text);
 	if (compiled.literalSuffix !== "" && !hasSeparator && !rawEndsWithNormalizedSuffix(text, compiled.literalSuffix))
 		return -1;
 	const norm = text
@@ -230,8 +252,13 @@ export function matchCommandGlobInText(compiled: CompiledCommandGlob, text: stri
 	const fullAt = matchCandidateOffset(compiled, norm);
 	if (fullAt >= 0) return approxOffset(norm, fullAt);
 	if (!hasSeparator) return -1;
-	for (const rawSeg of norm.split(SEGMENT_SPLIT)) {
-		const seg = rawSeg.trim();
+	// A set: the three readings of a command are mostly one string, and a multi-`*` glob compares it in quadratic time.
+	const segments = new Set(norm.split(SEGMENT_SPLIT).map((segment) => segment.trim()));
+	for (const part of norm.split(SUBCOMMAND_SPLIT)) {
+		const command = part.trim();
+		segments.add(command).add(withoutTrailingRedirects(command));
+	}
+	for (const seg of segments) {
 		if (seg === "") continue;
 		const segAt = matchCandidateOffset(compiled, seg);
 		if (segAt >= 0) return approxOffset(seg, segAt);

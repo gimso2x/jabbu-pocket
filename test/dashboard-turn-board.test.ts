@@ -192,6 +192,15 @@ describe("dashboard-turn-board", () => {
 			expect(turn?.ageMs).toBe(3 * HOUR);
 		});
 
+		test("a slash command's turn shows its send time, not its ingest time", async () => {
+			const chat = "discord/ch/300000000000000001/t/100000000000000001";
+			const id = `slash:${snowflakeAt(NOW - 3 * HOUR)}`;
+			seed([{ origin: chat, text: "!followup 늦게 들어온 요청", state: "dispatched", ...issued(NOW), id }]);
+			const snapshot = await buildSnapshot(deps());
+			if (!snapshot.turns.ok) throw new Error(`turns section failed: ${snapshot.turns.error}`);
+			expect(snapshot.turns.items[0]?.ageMs).toBe(3 * HOUR);
+		});
+
 		test("an uncertain row keeps its thread open and in attention, shows as 전달 불확실 and counts on a lane", async () => {
 			const LANE = "jabbu/work/fix-login";
 			const chat = "discord/ch/300000000000000001/t/100000000000000001";

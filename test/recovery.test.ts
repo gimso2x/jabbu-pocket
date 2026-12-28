@@ -665,6 +665,26 @@ describe("recovery", () => {
 		expect(bodies()).toEqual([CONTINUE_NOTICE]);
 	});
 
+	// L2 QA 20261228: a slash command's `slash:<interaction id>` row carries its send time.
+	for (const [when, commandAt, continued] of [
+		["before", "740000000000000001", 1],
+		["after", "740000000000000003", 0],
+	] as const) {
+		test(`a held slash /new sent ${when} the cut turn's message: resume rows ${continued}`, async () => {
+			const lead = "200000000000000001:740000000000000002";
+			const { opRef } = await dispatchedTurn(lead, "긴 작업", { finish: false });
+			store.recordInbound({
+				originKey: ORIGIN,
+				platformMessageId: `slash:${commandAt}`,
+				textRef: "!new",
+				threadRef: `200000000000000001:${lead}`, // the thread dispatchedRow gave the lead
+			});
+			writeCut([{ originKey: ORIGIN, opRef }]);
+			expect((await recover()).continued).toBe(continued);
+			expect(resumeRows()).toHaveLength(continued);
+		});
+	}
+
 	async function cutScriptedTurn(
 		id: string,
 		text: string,
