@@ -277,7 +277,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 새 코드는 아래를 늘리지 않는다.
 
 - **계층.** 규칙이 그림 전체(§2.1)로 올라갔고 기준선은 비었다. 같은 줄 안의 방향(`lanes`↔`dispatch`, `turn`→`core` 등)에는 규칙이 없다.
-- **장부를 직접 여는 파일.** `bun:sqlite`를 값으로 import하는(`Database`를 여는) 파일 30개 가운데 27개가 `src/store/` 밖에 있다(`dashboard` 9, `ops` 9, `cli` 6 등). 새 장부의 표 26개는 여섯 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`을 직접 적는 셋, `src/store/followups.ts`(글은 `src/store/table.ts`가 열 선언에서 만든다), `src/store/promises.ts`, `src/ops/slo-store.ts`). 없앤 TASK 기능의 표 넷(`tasks` 등)은 옛 장부에만 남고 아무 기능도 읽지 않는다(`src/store/retained-task-rows.ts`가 기동 때 남은 행 수만 센다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
+- **장부를 직접 여는 파일.** `bun:sqlite`를 값으로 import하는(`Database`를 여는) 파일 30개 가운데 27개가 `src/store/` 밖에 있다(`dashboard` 9, `ops` 9, `cli` 6 등). 새 장부의 표 26개는 여섯 파일이 만든다(§4 스키마 파일 중 `CREATE TABLE`을 직접 적는 셋, `src/store/followups.ts`, `src/store/promises.ts`, `src/ops/slo-store.ts`. `followups`와 `src/monitors/ledger.ts`의 `monitors`·`monitor_events`는 글을 `src/store/table.ts`가 열 선언에서 만든다). 없앤 TASK 기능의 표 넷(`tasks` 등)은 옛 장부에만 남고 아무 기능도 읽지 않는다(`src/store/retained-task-rows.ts`가 기동 때 남은 행 수만 센다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16 동작을 일부 들지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §8 `ungated-invariants`로 세고 늘리지 않는다.
 - **"읽기 전용"인 현황판의 부수 효과.** 사용량 조회를 켜면 GET이 바깥 `agy` 프로세스를 띄운다(`src/ops/usage-limits-agy.ts`). 비용 원장(`src/dashboard/cost-ledger.ts`)은 증분 오프셋을 메모리(`Map`)에만 두어 GET이 파일을 쓰지 않는다. `jabbu.db`는 바꾸지 않는다.

@@ -5,6 +5,17 @@ export function columnsOf(db: Database, table: string): string[] {
 	return (db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((column) => column.name);
 }
 
+/** Adds the `[name, declaration]` columns an older `table` lacks. */
+export function addMissingColumns(
+	db: Database,
+	table: string,
+	columns: ReadonlyArray<readonly [string, string]>,
+): void {
+	const existing = new Set(columnsOf(db, table));
+	for (const [column, ddl] of columns)
+		if (!existing.has(column)) db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+
 /**
  * The `uncertain` and `sending` states widen a CHECK constraint, which SQLite cannot ALTER: an inbound table without
  * `sending` is rebuilt (rename, create, copy, drop) in one transaction. A RENAME keeps the old table's indexes under
