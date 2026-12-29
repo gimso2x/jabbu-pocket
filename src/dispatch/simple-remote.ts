@@ -153,6 +153,7 @@ function buildRemotePrintScript(
 		ompBin,
 		systemPromptAppendix: "",
 		...(options.model === undefined ? {} : { model: options.model }),
+		...(options.thinking === undefined ? {} : { thinking: options.thinking }),
 		...(options.tools === undefined ? {} : { tools: options.tools }),
 	});
 	// Exclude `-p --no-session --append-system-prompt <appendix>` tail to inject remote `$TMPDIR` paths.

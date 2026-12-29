@@ -195,13 +195,31 @@ describe("`멈춰` in a borrowed conversation thread", () => {
 	test("with the conversation's turn running: the merge is held, the turn stops, the hold is told in the thread", async () => {
 		await withLanding(reserved);
 		const driver = await conversationRunning(9002);
-		await say(9003, "잠깐");
+		await say(9003, "멈춰");
 		await within(driver.aborted.promise, 10_000, "the abort");
 		expect(row(9003)).toMatchObject({ originKey: CONVERSATION, textRef: "!stop" });
 		expect(landOf()).toMatchObject({ state: "pending", autoLandHeld: OWNER_PAUSE_HELD });
 		expect(landOf()?.requestedBy).toBeUndefined();
 		await transport.waitForPosts((text) => text.includes("머지 예약을 거뒀습니다"));
 		expect(threadPosts("머지 예약을 거뒀습니다")).toHaveLength(1);
+	});
+
+	test("`잠깐` with the conversation's turn running holds the merge only: turn, waiting message and follow-up go on", async () => {
+		const started = await withLanding(reserved);
+		const driver = await conversationRunning(9002);
+		await say(9004, "!followup 다음 것");
+		const threadRef = `${CH}:${sf(THREAD)}`;
+		const armed = { origin: CONVERSATION, threadRef, label: "확인", now: Date.now(), ttlMs: 3_600_000 };
+		started.store.followups.arm(armed);
+		await say(9005, "잠깐");
+		await transport.waitForPosts((text) => text.includes("머지 예약을 거뒀습니다"));
+		expect(threadPosts("머지 예약을 거뒀습니다")).toHaveLength(1);
+		expect(row(9005)).toMatchObject({ originKey: LANE_ORIGIN, textRef: "잠깐" });
+		expect(landOf()).toMatchObject({ state: "pending", autoLandHeld: OWNER_PAUSE_HELD });
+		expect(aborts(driver)).toBe(0);
+		expect(row(9002)?.state).toBe("dispatched");
+		expect(row(9004)?.state).toBe("pending");
+		expect(started.store.followups.openCount(threadRef)).toBe(1);
 	});
 
 	test("a pull request waiting for its CI is held the same way", async () => {

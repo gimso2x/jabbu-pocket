@@ -42,7 +42,15 @@ import {
 	STATUS_MIN_INTERVAL_MS,
 	withoutRedeliveredMark,
 } from "../channel/text";
-import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, FateOf, IngestOutcome } from "../channel/types";
+import type {
+	AdapterClock,
+	CoreSink,
+	DeliveryItem,
+	DeliverySource,
+	FateOf,
+	IngestOutcome,
+	StatusStart,
+} from "../channel/types";
 import type { TurnProgress } from "../core/mailbox";
 import {
 	isCommandText,
@@ -72,7 +80,7 @@ import { markSeenMessage, seedBackfillTarget, seedOwnerThreads } from "./backfil
 import type { DiscordEmbed } from "./card";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
-import { isKnownThread, throwIfThreadDeleted } from "./deleted-thread";
+import { isKnownThread, isThreadGone, throwIfThreadDeleted } from "./deleted-thread";
 import { backfillEditAt, EDIT_WINDOW_MS, isUnrecordedBackfillEdit } from "./edit-window";
 import { toDiscordEmoji } from "./emoji";
 import { CLOCK_SKEW_MS, holdsSameBody, lookupPostedMessage } from "./history-match";
@@ -929,7 +937,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
 				rowId: recorded.platformMessageId,
 				showStatus,
-				typing: showStatus,
+				typing: showStatus !== false,
 			}),
 		);
 	}
@@ -976,7 +984,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
 				rowId: recorded.platformMessageId,
 				showStatus,
-				typing: showStatus,
+				typing: showStatus !== false,
 			}),
 		);
 	}
@@ -1167,8 +1175,12 @@ export class DiscordAdapter implements ChannelAdapter {
 					return this.#beginStatus(ref, root.channel, root.threadTs, spot, originKey, {
 						rowId: threadRefOf(conversationId, event.id),
 						showStatus,
-						typing: showStatus,
+						typing: showStatus !== false,
 					});
+				},
+				{
+					gone: (ref, originKey) => isThreadGone(this.#port, this.#core, ref, originKey),
+					notice: (notice) => this.#postText(event.channel_id, event.id, notice, "card_reply_notice_failed"),
 				},
 			);
 			if (settled === undefined) continue;
@@ -1191,17 +1203,19 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	/** Registers the thread before any await, so a delivery finishing it meanwhile waits for `setup`. `typing`: an owner
-	 * message whose turn shows its status also gets the typing indicator (a peer's never does). */
+	 * message whose turn shows its status also gets the typing indicator (a peer's never does), both with its turn when
+	 * the status comes `"later"`. */
 	#beginStatus(
 		threadRef: string,
 		conversationId: string,
 		root: string,
 		spot: MessageSpot,
 		originKey: string,
-		options: { rowId: string; showStatus: boolean; typing?: boolean },
+		options: { rowId: string; showStatus: StatusStart; typing?: boolean },
 	): Promise<void> {
-		const typing = options.typing === true ? this.#startTyping(threadRef, conversationId, root) : undefined;
-		const status = options.showStatus ? this.#threadStatus.set(threadRef, conversationId, root, "working") : undefined;
+		const now = options.showStatus === true;
+		const typing = now && options.typing === true ? this.#startTyping(threadRef, conversationId, root) : undefined;
+		const status = now ? this.#threadStatus.set(threadRef, conversationId, root, "working") : undefined;
 		const setup = this.#status.begin(threadRef, originKey, {
 			channel: conversationId,
 			root,

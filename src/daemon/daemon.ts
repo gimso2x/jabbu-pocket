@@ -242,6 +242,7 @@ export class Daemon {
 			requestIdleSweep: () => daemon.#startIdleSweep(),
 			quotaRefusal: (model, originKey) => daemon.#quota.refusalFor(model, originKey),
 			isQuotaHeld: (originKey) => daemon.#quota.holdReasonForOrigin(originKey) !== undefined,
+			onQuotaHeldMessage: (originKey, threadRef) => daemon.#quota.noteHeldMessage(originKey, threadRef),
 			onQuotaError: (info) => daemon.#quota.noteQuotaError(info),
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);

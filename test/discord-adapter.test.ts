@@ -2094,6 +2094,74 @@ describe("discord-adapter", () => {
 			expect(failures).toBe(0);
 		});
 
+		describe("AC-6: a reply to a settled card whose asking conversation was a thread", () => {
+			const ASKED = "755555555555555555";
+			const NOTICE = "물었던 스레드가 지워져 이 답글을 넘기지 못했습니다. 이어 가려면 채널에 새로 써 주세요.";
+			const notices = () => calls("createMessage").filter((c) => c.content === NOTICE);
+			const cardReply = (text = "이어서 해줘") => message(text, { message_reference: { message_id: CARD } });
+
+			/** The settled card asked from `originKey`; a reply under it is routed back to `threadRef`. */
+			async function asked(originKey: string, threadRef = `${CH}:${ASKED}`): Promise<void> {
+				await adapter({
+					core: {
+						...core(),
+						knowsThread: (ref) => ref === `${CH}:${ASKED}`,
+						onCardReply: (reply) =>
+							reply.threadRef === `${CH}:${CARD}` ? { kind: "route", originKey, threadRef } : undefined,
+					},
+				});
+			}
+
+			for (const [name, originKey] of [
+				["a conversation thread", `discord/ch/${CH}/t/${ASKED}`],
+				["a lane's thread", "jabbu/work/alpha"],
+			] as const) {
+				test(`${name} that is gone: no turn, one notice under the reply`, async () => {
+					await asked(originKey);
+					const reply = cardReply();
+					await transport.emitMessage(reply);
+					expect(inbound).toHaveLength(0);
+					expect(notices()).toHaveLength(1);
+					expect(notices()[0]?.channelId).toBe(CH);
+					expect(notices()[0]?.messageReference).toEqual({ messageId: reply.id });
+					expect(calls("createMessage")).toHaveLength(1);
+					expect(failures).toBe(0);
+				});
+			}
+
+			test("a thread that is there, or whose lookup failed for now, gets the reply as before", async () => {
+				await asked(`discord/ch/${CH}/t/${ASKED}`);
+				const lookup = transport.getChannel.bind(transport);
+				transport.getChannel = async (id) => {
+					if (id === ASKED) throw new DiscordCallError("ambiguous", "discord_http_503", 503);
+					return await lookup(id);
+				};
+				await transport.emitMessage(cardReply("하나"));
+				transport.getChannel = lookup;
+				transport.setChannel({ id: ASKED, type: 11, parentId: CH, guildId: GUILD });
+				await transport.emitMessage(cardReply("둘"));
+				expect(inbound.map((m) => [m.text, m.threadRef])).toEqual([
+					["하나", `${CH}:${ASKED}`],
+					["둘", `${CH}:${ASKED}`],
+				]);
+				expect(notices()).toHaveLength(0);
+			});
+
+			test("a card asked in the channel body is no thread: its message id has no channel, and the reply goes on", async () => {
+				await asked(`discord/ch/${CH}`);
+				await transport.emitMessage(cardReply());
+				expect(inbound).toHaveLength(1);
+				expect(notices()).toHaveLength(0);
+			});
+
+			test("a command under the card still reaches the conversation", async () => {
+				await asked(`discord/ch/${CH}/t/${ASKED}`);
+				await transport.emitMessage(cardReply("!stop"));
+				expect(inbound.map((m) => m.text)).toEqual(["!stop"]);
+				expect(notices()).toHaveLength(0);
+			});
+		});
+
 		test("what is not an owner's recorded plain edit is dropped, never a card reply, never a new thread", async () => {
 			await editAdapter();
 			const root = message(`<@${BOT}> 원본`);

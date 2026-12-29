@@ -162,18 +162,26 @@ describe("booldeck parsing", () => {
 		expect(form.fields.map((f) => f.name)).toEqual(["before", "a", "after"]);
 	});
 
-	test("missing, empty or shared card names and a deck without cards are refused", () => {
+	test("missing, empty or shared card names and a form of nothing but an empty deck are refused", () => {
 		for (const html of [
 			deck("<card><p>x</p></card>"),
 			deck(card("")),
 			deck(card("   ")),
 			deck(card("a") + card("a")),
 			deck(""),
-			`<form><input name="a"><booldeck></booldeck></form>`,
 			`<form><input name="a"><booldeck>${card("a")}</booldeck></form>`,
 			`<form><input type="hidden" name="a" value="1"><booldeck>${card("a")}</booldeck></form>`,
 		])
 			expect(parseForm(html)).toBeUndefined();
+	});
+
+	test("a deck without cards is skipped, as omp skips it: the other questions are still asked", () => {
+		for (const [html, names] of [
+			[`<form><input name="a"><booldeck></booldeck></form>`, ["a"]],
+			[`<form><booldeck><p>none</p></booldeck><label>B <input name="b"></label></form>`, ["b"]],
+			[`<form><booldeck></booldeck><booldeck>${card("c")}</booldeck></form>`, ["c"]],
+		] as const)
+			expect(parseForm(html)?.fields.map((f) => f.name)).toEqual([...names]);
 	});
 });
 
@@ -249,6 +257,14 @@ describe("booldeck on a choice card", () => {
 		h.send(deck(card("a") + card("a")));
 		expect(await h.reply()).toMatchObject({ cancelled: true });
 		expect(h.writes.items).toHaveLength(0);
+	});
+
+	test("an empty deck beside an input leaves the input on the card", async () => {
+		h = harness();
+		h.send(`<form><booldeck></booldeck><label>이름 <input name="who"></label></form>`);
+		await h.requested();
+		await h.answer("가람");
+		expect((await h.reply()).data).toStrictEqual({ who: "가람" });
 	});
 
 	test("a deadline on a turn the owner did not start tells the model so: no card reads as skipped by the owner", async () => {

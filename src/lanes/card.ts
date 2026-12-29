@@ -3,7 +3,7 @@ import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
-import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
+import { overlapLine, prMergeSteps, prOpenLines, stopsAtCi, topLine } from "./card-parts";
 import { chatText, codeText, quotedText, unmention } from "./chat-text";
 import { AUTO_MERGE_HELD, AUTO_MERGE_OFF, REVIEW_BLOCK } from "./land";
 import { type LaneCard, PR_MERGE_LABEL } from "./notify";
@@ -158,7 +158,7 @@ function buttonNote(lane: LaneRow): string {
 		return '폐기 = worktree·브랜치 삭제 · 남은 일은 `!reopen <지시>` · 그대로 머지는 "머지해"';
 	}
 	if (lane.meta.land?.mode === "pr")
-		return `${PR_MERGE_LABEL} = ${PR_MERGE_STEPS} → worktree 정리 · 폐기 = worktree·브랜치 삭제 · 재시작은 포함 안 됨`;
+		return `${PR_MERGE_LABEL} = ${prMergeSteps(lane.meta)} · 폐기 = worktree·브랜치 삭제 · 재시작은 포함 안 됨`;
 	return `머지 = ff 머지 → push origin/${lane.meta.baseBranch ?? "?"} → worktree 정리 · 폐기 = worktree·브랜치 삭제 · 재시작은 포함 안 됨`;
 }
 
@@ -175,8 +175,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	const { meta } = lane;
 	const laneTitle = unmention(lane.title);
 	const base = meta.baseBranch ?? "?";
-	const steps =
-		meta.land?.mode === "pr" ? `${PR_MERGE_STEPS} → worktree 정리` : `ff 머지 → push origin/${base} → worktree 정리`;
+	const steps = meta.land?.mode === "pr" ? prMergeSteps(meta) : `ff 머지 → push origin/${base} → worktree 정리`;
 	const sha = (meta.sha ?? "").slice(0, 12);
 	const acceptance = meta.acceptance ?? [];
 	const checks = meta.checks !== undefined && meta.checks.head === meta.sha ? meta.checks.results : [];
@@ -398,7 +397,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	}
 	if (view.kind === "auto") {
 		return card(`🚚 자동 머지 · ${laneTitle}`, [
-			`레인 완료 · 재실행 검사 ${passed}/${checks.length} 통과 — ${meta.land?.mode === "pr" ? "사람 승인 없이" : "개인 저장소라"} 바로 머지합니다(${steps}).`,
+			`레인 완료 · 재실행 검사 ${passed}/${checks.length} 통과 — ${meta.land?.mode === "pr" ? "사람 승인 없이" : "개인 저장소라"} ${stopsAtCi(meta) ? "바로 PR을 엽니다" : "바로 머지합니다"}(${steps}).`,
 			...(review?.verdict === "CLEAR"
 				? [
 						`🔎 독립 리뷰 CLEAR${review.confidence === undefined ? "" : ` ${formatConfidence(review.confidence)}`} · ${review.model}`,

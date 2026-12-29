@@ -400,9 +400,8 @@ class FormBuilder {
 
 	/** One yes/no/skip choice per `<card>`; anything else inside a `<booldeck>` is not read, as omp reads none of it. */
 	#deck(deck: El): void {
-		const cards = descendants(deck, (el) => el.tag === "card");
-		if (cards.length === 0) this.unsupported = true;
-		for (const card of cards) {
+		// A deck without cards asks nothing: omp skips it and asks the rest of the form.
+		for (const card of descendants(deck, (el) => el.tag === "card")) {
 			const name = card.attrs.get("name") ?? "";
 			if (name.trim() === "") this.unsupported = true;
 			const labelFor = (attr: string, fallback: string) =>

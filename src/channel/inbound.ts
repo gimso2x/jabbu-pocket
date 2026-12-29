@@ -5,7 +5,7 @@ import { parseThreadRef, THREAD_LINK_PREFIX, withFiles } from "../core/normalize
 import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
 import { errorFields, errorText, withoutRedeliveredMark } from "./text";
-import type { CoreSink, InboundMessage, IngestOutcome, PeerInboundMessage } from "./types";
+import type { CoreSink, InboundMessage, IngestOutcome, PeerInboundMessage, StatusStart } from "./types";
 
 /** Posted once in a thread whose peer-input cap was hit; mentions no bot. */
 export const PEER_HOP_NOTICE = "피어 대화 상한에 닿았습니다. 이어 가려면 오너가 말해 주세요.";
@@ -14,6 +14,9 @@ export const DEFAULT_PEER_HOP_LIMIT = { turns: 3, windowMinutes: 30 } as const;
 
 /** Peer bots an adapter accepts (`channels.discord.peerBots`); `wakeCommand` wakes a sleeping one (`src/discord/peer-wake.ts`). */
 export type PeerBotList = ReadonlyArray<PeerBotConfig>;
+
+/** The answer to a reply under a settled card whose asking thread was deleted: nothing can be posted there any more. */
+const ASKED_THREAD_GONE = "물었던 스레드가 지워져 이 답글을 넘기지 못했습니다. 이어 가려면 채널에 새로 써 주세요.";
 
 /** Logs a redelivery and reports it. */
 export function duplicate(log: Logger, id: string): IngestOutcome {
@@ -64,14 +67,19 @@ export function isChannelMessageAddressed(
 /**
  * An owner reply in a card's thread: a pending card is settled by it, a settled card's reply and a command go to the
  * asking conversation (`begin` starts their status). `collect` fetches the reply's files (absent: it has none), only for
- * a card that is there to take them. `undefined`: no card behind the thread.
+ * a card that is there to take them. A message for a thread that is `gone` is not recorded: its turn would answer
+ * nowhere, so `notice` says so under the reply. `undefined`: no card behind the thread.
  */
 export async function settleCardReply(
 	core: CoreSink,
 	log: Logger,
 	reply: { threadRef: string; platformMessageId: string; text: string; injected: boolean },
 	collect: (() => Promise<string[]>) | undefined,
-	begin: (threadRef: string, originKey: string, showStatus: boolean) => Promise<void>,
+	begin: (threadRef: string, originKey: string, showStatus: StatusStart) => Promise<void>,
+	asked: {
+		gone: (threadRef: string, originKey: string) => Promise<boolean>;
+		notice: (text: string) => Promise<unknown>;
+	},
 ): Promise<IngestOutcome | undefined> {
 	let result = core.onCardReply?.(collect === undefined ? reply : { ...reply, files: "unfetched" });
 	let files: string[] = [];
@@ -86,6 +94,12 @@ export async function settleCardReply(
 	const { threadRef, platformMessageId } = reply;
 	const text = withFiles(reply.text, files);
 	const routed = result.threadRef ?? threadRef;
+	const command = (parseCommand(text)?.kind ?? "followup") !== "followup";
+	if (!command && result.threadRef !== undefined && (await asked.gone(routed, result.originKey))) {
+		log.info("card_reply_thread_gone", { id: platformMessageId, origin: result.originKey, thread: routed });
+		await asked.notice(ASKED_THREAD_GONE);
+		return "dropped";
+	}
 	const inbound = {
 		platformMessageId,
 		originKey: result.originKey,
@@ -101,7 +115,7 @@ export async function recordInbound(
 	core: CoreSink,
 	log: Logger,
 	inbound: InboundMessage,
-	begin: (thread: { channel: string; threadTs: string }, showStatus: boolean, originKey: string) => Promise<void>,
+	begin: (thread: { channel: string; threadTs: string }, showStatus: StatusStart, originKey: string) => Promise<void>,
 ): Promise<IngestOutcome> {
 	const outcome = await core.onInbound(inbound);
 	if (outcome?.duplicate) return duplicate(log, inbound.platformMessageId);
@@ -110,7 +124,8 @@ export async function recordInbound(
 	const held = outcome?.held === true;
 	if (parsed !== undefined && (!held || core.isDraining?.() === true)) {
 		const originKey = core.inboundOrigin?.(inbound.platformMessageId) ?? inbound.originKey;
-		await begin(parsed, !held && (parseCommand(inbound.text)?.kind ?? "followup") === "followup", originKey);
+		const isTurn = !held && (parseCommand(inbound.text)?.kind ?? "followup") === "followup";
+		await begin(parsed, isTurn && outcome?.held === "quota" ? "later" : isTurn, originKey);
 	}
 	return "recorded";
 }

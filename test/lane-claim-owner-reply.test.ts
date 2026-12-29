@@ -9,9 +9,15 @@ import { within } from "./helpers/within";
 // the lane session or cuts it off: a command that merely asks or configures leaves both standing.
 
 /** Commands that reach no lane session. */
-const NOT_ANSWERS = ["!status", "!model x", "!followup", "!resume", "!home", "!usage"];
+const NOT_ANSWERS = [
+	...["!status", "!model x", "!followup", "!resume", "!home", "!usage"],
+	...["!queue", "!queue drop 1", "!queue close 1", "!queue retry", "!queue retry abc", "!queue retry 1 2"],
+];
 /** Messages the session hears, or that cut it off. */
-const ANSWERS = ["이것도 고쳐 줘", "!statsu", "!status now", "!followup 더 해 줘", "!stop", "!new", "!resume abc123"];
+const ANSWERS = [
+	...["이것도 고쳐 줘", "!statsu", "!status now", "!followup 더 해 줘", "!stop", "!new", "!resume abc123"],
+	...["!queue retry 1", "/queue-jabbu retry 2"],
+];
 
 describe("a lane's claim and question against owner commands", () => {
 	let home: TestHome;
@@ -57,29 +63,28 @@ describe("a lane's claim and question against owner commands", () => {
 		if (row !== undefined) h.manager.onOwnerMessage(row, text);
 	};
 
-	test("commands that say nothing to the session keep the claim and the question, and the check closes the lane", async () => {
-		const { h, lane, rowOf, pass } = await claimed("asks-only");
-		for (const text of NOT_ANSWERS) {
+	// Each message meets a claim of its own: one that answers would leave nothing for the next to be judged by.
+	test.each(NOT_ANSWERS)(
+		"%s says nothing to the session: claim and question stay, and the check closes the lane",
+		async (text) => {
+			const { h, lane, rowOf, pass } = await claimed("asks-only");
 			say(h, lane.name, text);
-			expect({ text, status: rowOf()?.status }).toEqual({ text, status: "done-claimed" });
+			expect(rowOf()?.status).toBe("done-claimed");
 			expect(rowOf()?.meta.claim?.summary).toBe("a.txt");
 			expect(rowOf()?.meta.ownerQuestion?.recommend).toBe("A");
-		}
-		await pass();
-		expect(rowOf()?.status).toBe("closed");
-		h.close();
-	});
+			await pass();
+			expect(rowOf()?.status).toBe("closed");
+			h.close();
+		},
+	);
 
-	test("words, and commands the session hears or that cut it off, answer: back to working", async () => {
+	test.each(ANSWERS)("%s is heard by the session or cuts it off: back to working", async (text) => {
 		const { h, lane, rowOf, pass } = await claimed("answers");
-		for (const text of ANSWERS) {
-			if (rowOf()?.status === "working") h.store.transitionLane(lane.name, "done-claimed", { event: "claimed" }, {});
-			h.store.patchLane(lane.name, undefined, { ownerQuestion: { recommend: "A", askedAt: 1 } });
-			say(h, lane.name, text);
-			expect({ text, status: rowOf()?.status }).toEqual({ text, status: "working" });
-			expect(rowOf()?.meta.ownerQuestion).toBeUndefined();
-		}
+		say(h, lane.name, text);
+		expect(rowOf()?.status).toBe("working");
+		expect(rowOf()?.meta.ownerQuestion).toBeUndefined();
 		await pass();
+		expect(rowOf()?.status).toBe("working");
 		h.close();
 	});
 

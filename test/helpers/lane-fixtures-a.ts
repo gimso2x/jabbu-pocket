@@ -4,7 +4,8 @@ import type { DiscordChannelConfig, JabbuConfig } from "../../src/config";
 import { parseThreadRef } from "../../src/core/normalize";
 import type { Daemon } from "../../src/daemon/daemon";
 import { createLaneHostOps } from "../../src/lanes/host";
-import { createLaneLander, type LandLane, type LandRequest } from "../../src/lanes/land";
+import type { LandRequest } from "../../src/lanes/land";
+import { createGatedLander, type GatedLand } from "../../src/lanes/land-gate";
 import type { GitRunner } from "../../src/lanes/verify";
 import type { LaneRow } from "../../src/store/lane-rows";
 import { CHANNEL, makeHome, type TestHome, type WaitingDiscordTransport } from "./bot-home";
@@ -70,8 +71,8 @@ export function laneConfig(home: TestHome): JabbuConfig {
  * The real landing over `git` (the lander's own defaults, push timeout included, when none is given); every worktree
  * removal is appended to `removals` (the last step of a landing).
  */
-export function realLander(git?: GitRunner, removals: string[][] = []): LandLane {
-	return createLaneLander({
+export function realLander(git?: GitRunner, removals: string[][] = []): GatedLand {
+	return createGatedLander({
 		...(git === undefined ? {} : { git, pushGit: git }),
 		removeWorktree: (input) => {
 			removals.push(["removeWorktree", input.branch]);
@@ -81,7 +82,7 @@ export function realLander(git?: GitRunner, removals: string[][] = []): LandLane
 }
 
 /** The real landing with every call counted. */
-export function countingLand(git?: GitRunner): { land: LandLane; calls: LandRequest[] } {
+export function countingLand(git?: GitRunner): { land: GatedLand; calls: LandRequest[] } {
 	const real = realLander(git);
 	const calls: LandRequest[] = [];
 	return {

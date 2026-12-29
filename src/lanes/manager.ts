@@ -44,16 +44,8 @@ import {
 	refusalRemedies,
 	unansweredStands,
 } from "./integrity-approval";
-import {
-	confidentBand,
-	coreRebase,
-	createLaneLander,
-	type LandLane,
-	type LandResult,
-	laneLandBlockers,
-	receiptNowOf,
-	receiptStaleOf,
-} from "./land";
+import { confidentBand, coreRebase, type LandResult, laneLandBlockers, receiptNowOf, receiptStaleOf } from "./land";
+import { createGatedLander, type GatedLand } from "./land-gate";
 import { LandProbeCache } from "./land-outside";
 import { confirmLaneForce } from "./lane-force";
 import type { LaneTree } from "./lane-tree";
@@ -94,6 +86,7 @@ import { heldByFreeze, holdReworkWhileFrozen, showLaneResult } from "./manager-r
 import { discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
 import { editCard, ownerOf, postCard, postInThread, retireStaleCards, threadLink } from "./manager-thread-io";
 import type {
+	LandRun,
 	LaneAttachOutcome,
 	LaneCoreRebase,
 	LaneManagerDeps,
@@ -114,7 +107,7 @@ import { openLanesOfRepo, type RepoMatcher } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
 import { sendToLane } from "./send-fence";
 import { parseStartArgs } from "./start-args";
-import { landWithdrawn, OWNER_ACCEPTED } from "./status";
+import { landWithdrawn, OWNER_ACCEPTED, OWNER_PAUSE_HELD } from "./status";
 import { syncLane } from "./sync";
 import { tickLanes } from "./tick-lanes";
 import { buildLanePrompt, buildNotDonePrompt, buildRebasePrompt } from "./trigger";
@@ -126,6 +119,8 @@ import { laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./
 
 /** The owner's `머지해` while the run a `멈춰` held is still ending (the tick goes on after it). */
 const LAND_AGAIN_TEXT = "⏳ 머지를 다시 걸었습니다 — 지금 도는 확인이 끝나는 대로 이어 갑니다.";
+const LAND_HELD_TEXT =
+	"⏸ 오너가 멈춰 머지를 보류했습니다. 바뀐 것은 없습니다 — `머지해`나 `머지` 버튼으로 다시 시작합니다.";
 const LAND_WITHDRAWN_FAILED_TEXT =
 	"⏸ 오너가 멈춰 머지를 보류했습니다. 하던 단계는 git 또는 호스트 오류로 끝나지 않았습니다 — `머지해`라고 하면 이어서 다시 합니다.";
 /** A landing deferred because the lane's turn is running (the tick retries it). */
@@ -165,9 +160,11 @@ export class LaneManager {
 	readonly #checkAborts = new Set<AbortController>();
 	#stopped = false;
 	readonly #ops: LaneHostOps;
-	readonly #land: LandLane;
+	readonly #land: GatedLand;
 	/** Lanes whose merge or discard is running in this process: a second request (a double click) does nothing. */
 	readonly #landing = new Set<string>();
+	/** Of `#landing`, the merges (not a close, discard or publish) and how far each is (`LandRun`; memory only). */
+	readonly #landRuns = new Map<string, LandRun>();
 	/** Landings that would send their lane back to work, held by a freeze (`holdReworkWhileFrozen`; memory only). */
 	readonly #reworkHeld = new Set<string>();
 	/** Lanes being discarded (also in `#landing`): nothing else moves them meanwhile. */
@@ -203,7 +200,7 @@ export class LaneManager {
 		this.#reviewSlot = deps.gateSlot ?? createGateSlot();
 		this.#ops = deps.hostOps ?? createLaneHostOps();
 		const ops = this.#ops;
-		this.#land = deps.land ?? createLaneLander({ removeWorktree: (input) => ops.removeWorktree(input) });
+		this.#land = deps.land ?? createGatedLander({ removeWorktree: (input) => ops.removeWorktree(input) });
 		this.#prWatch = new PrWatchRunner({
 			deps,
 			patchPr: (name, patch, entry) => this.#patchPr(name, patch, entry),
@@ -236,6 +233,7 @@ export class LaneManager {
 		this.#lifecycle = new LifecycleHost({
 			deps,
 			landing: this.#landing,
+			landRuns: this.#landRuns,
 			attaching: this.#attaching,
 			discarding: this.#discarding,
 			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
@@ -990,9 +988,8 @@ export class LaneManager {
 				row.meta.land.requestedBy === undefined;
 			if (!waiting(lane)) return;
 			const repo = lane.meta.repo ?? lane.cwd;
-			const prMode =
-				lane.meta.land?.mode === "pr" ||
-				(lane.meta.externalPr === undefined && (await this.#deps.landMode?.(repo))?.config.mode === "pr");
+			const landConfig = lane.meta.externalPr === undefined ? (await this.#deps.landMode?.(repo))?.config : undefined;
+			const prMode = lane.meta.land?.mode === "pr" || landConfig?.mode === "pr";
 			const policy = this.#deps.autoLandPolicy?.();
 			let skipped: string[] | undefined;
 			if (policy !== undefined) {
@@ -1026,7 +1023,7 @@ export class LaneManager {
 			}
 			const auto = skipped !== undefined && skipped.length === 0;
 			// The card says what the merge does, so a `lanes.land` mode `pr` is recorded before it goes up (see `#runLanding`).
-			const decided = lane.meta.land?.mode !== undefined || !prMode ? lane : this.#patchLand(name, { mode: "pr" });
+			const decided = prMode ? this.#patchLand(name, { mode: "pr", autoMerge: landConfig?.autoMerge !== false }) : lane;
 			// Once per claim commit (a restart keeps it): the row returned by the patch is what the first card shows.
 			const shown = decided.meta.changes?.sha === decided.meta.sha ? decided : await this.#recordChanges(decided);
 			const cardTs = await postCard(
@@ -1186,8 +1183,7 @@ export class LaneManager {
 			if (land.cardTs !== undefined) await editCard(this.#deps, lane, land.cardTs, { kind: "merging", queued: false });
 			return { handled: true, text: LAND_AGAIN_TEXT };
 		}
-		this.#landing.add(name);
-		try {
+		return this.#asLanding(name, async () => {
 			// Recorded before any git runs: a restart finds the landing begun and the tick finishes it.
 			this.#patchLand(
 				name,
@@ -1207,14 +1203,45 @@ export class LaneManager {
 			if (by === "owner" && land.cardTs !== undefined)
 				await editCard(this.#deps, lane, land.cardTs, { kind: "merging", queued });
 			if (queued) {
+				if (landWithdrawn(store.getLane(name)?.meta.land))
+					return { handled: true, text: await this.#endHeldLanding(lane) };
 				// The lane's own turn is still running in the worktree this landing removes: the tick lands it afterwards.
 				this.#deps.log.info("lane_land_deferred", { lane: name, by, reason: "lane_turn_running" });
 				return { handled: true, text: LAND_DEFERRED_TEXT };
 			}
 			return { handled: true, text: unmention(await this.#runLanding(name, false)) };
+		});
+	}
+
+	/** Runs `work` as the one merge of lane `name` in this process: `멈춰` can take it back until it begins. */
+	async #asLanding<T>(name: string, work: () => Promise<T>): Promise<T> {
+		this.#landing.add(name);
+		this.#landRuns.set(name, "waiting");
+		try {
+			return await work();
 		} finally {
+			this.#landRuns.delete(name);
 			this.#landing.delete(name);
 		}
+	}
+
+	/**
+	 * Ends a merge taken back before it changed anything. The hold's record stands; its card goes up once more (this
+	 * run's `머지 중` may have been drawn over it). Asked for again meanwhile: the next tick runs that request.
+	 */
+	async #endHeldLanding(lane: LaneRow): Promise<string> {
+		const row = this.#deps.store.getLane(lane.name) ?? lane;
+		const land = row.meta.land;
+		this.#deps.log.info("lane_land_held", { lane: lane.name });
+		this.#deps.wikiNotes?.laneDropDraft(lane);
+		if (!landWithdrawn(land)) return LAND_AGAIN_TEXT;
+		if (land?.cardTs !== undefined)
+			await editCard(this.#deps, row, land.cardTs, {
+				kind: "ask",
+				ownerUserId: ownerOf(this.#deps, row),
+				skipped: [OWNER_PAUSE_HELD],
+			});
+		return LAND_HELD_TEXT;
 	}
 
 	/**
@@ -1240,6 +1267,12 @@ export class LaneManager {
 		// Only a closed lane whose landing is still open is landed, whatever the caller read before.
 		if (lane.status !== "closed" || (land.state !== "pending" && land.state !== "pr-open"))
 			return "이 레인은 머지 대기 상태가 아닙니다.";
+		/** `멈춰` took back the request this run serves, whether or not the owner asked anew since. */
+		const superseded = (): boolean => {
+			const now = store.getLane(name)?.meta.land;
+			return landWithdrawn(now) || (now?.state === "pending" && now.requestedBy !== land.requestedBy);
+		};
+		if (superseded()) return this.#endHeldLanding(lane);
 		const by = land.requestedBy ?? "owner";
 		const policy = this.#deps.autoLandPolicy?.();
 		const matched = policy !== undefined && (await this.#repoMatches(repo, policy.repos));
@@ -1264,6 +1297,7 @@ export class LaneManager {
 		// open PR is read on whatever they say, and judged right before its merge (`PrLandInput.autoStop`).
 		if (by === "auto" && land.state === "pending") {
 			const blockers = await autoStop(this.#deps.frozen?.() !== undefined);
+			if (superseded()) return this.#endHeldLanding(lane);
 			if (blockers.length > 0) {
 				const row = this.#patchLand(
 					name,
@@ -1289,7 +1323,9 @@ export class LaneManager {
 		if (land.state !== "pr-open") log.info("lane_land_started", { lane: name, by, push, resumed });
 		// Before the landing removes the worktree and branch: the note's content is collected while they exist.
 		await this.#deps.wikiNotes?.laneDraft(lane);
+		if (superseded()) return this.#endHeldLanding(lane);
 		let result: LandResult;
+		let held = false;
 		try {
 			// A turn may have started while the landing was prepared: the tick retries after it, like the entry check.
 			// An idle child stays up until the worktree goes (`beforeCleanup`): a landing sent back to work reuses it.
@@ -1297,17 +1333,28 @@ export class LaneManager {
 				log.info("lane_land_deferred", { lane: name, by, reason: "lane_turn_running" });
 				return LAND_DEFERRED_TEXT;
 			}
-			if (land.mode === "pr" || landMode?.config.mode === "pr") {
+			if (prMode) {
+				this.#landRuns.set(name, "pr");
 				const outcome = await this.#prLand.run(lane, landMode, { repo, worktree, branch, baseBranch, sha }, (merged) =>
 					autoStop(false, merged),
 				);
 				const settled = await this.#prLand.settle(lane, outcome, unattended);
-				if (typeof settled === "string") return settled;
+				if (typeof settled === "string") {
+					// A rework also leaves `pending` without a request, but on a lane that works again.
+					const row = store.getLane(name);
+					if (row?.status === "closed" && landWithdrawn(row.meta.land)) await this.#endHeldLanding(lane);
+					return settled;
+				}
 				result = settled;
 			} else {
 				result = await this.#land(
 					{ repo, baseBranch, branch, worktree, sha, push },
 					{
+						begin: () => {
+							held = superseded();
+							if (!held) this.#landRuns.set(name, "merging");
+							return !held;
+						},
 						onMerged: (preSha) => void this.#patchLand(name, { preSha }),
 						// An idle child of this lane still has the worktree as its cwd.
 						beforeCleanup: async () => {
@@ -1320,6 +1367,7 @@ export class LaneManager {
 				);
 			}
 		} catch (error) {
+			if (held || (!prMode && superseded())) return this.#endHeldLanding(lane);
 			const errors = (store.getLane(name)?.meta.land?.errors ?? 0) + 1;
 			log.warn("lane_land_unavailable", { lane: name, errors, error: String(error) });
 			if (errors < LAND_ERRORS_MAX) {
@@ -1329,6 +1377,8 @@ export class LaneManager {
 			}
 			result = { state: "blocked", reason: `머지를 ${errors}번 끝내지 못함: ${cutCodePointSafe(String(error), 200)}` };
 		}
+		// Read again with no `await` before the ledger is written: a landing taken back keeps waiting for the owner.
+		if ((result.state === "not-ff" || result.state === "blocked") && superseded()) return this.#endHeldLanding(lane);
 		if (result.state === "not-ff") {
 			const attempts = land.attempts + 1;
 			this.#deps.wikiNotes?.laneDropDraft(lane);
@@ -1401,6 +1451,7 @@ export class LaneManager {
 		const held = await holdReworkWhileFrozen(this.#deps, this.#reworkHeld, lane, reason);
 		if (held !== undefined) return held;
 		const { store, clock, log } = this.#deps;
+		if (landWithdrawn(store.getLane(lane.name)?.meta.land)) return this.#endHeldLanding(lane);
 		const now = clock.now();
 		const cardTs = lane.meta.land?.cardTs;
 		const base = lane.meta.baseBranch ?? "";
@@ -1846,12 +1897,7 @@ export class LaneManager {
 		if (this.#reworkHeld.has(lane.name)) return;
 		if (land.requestedBy === "auto" && this.#deps.frozen?.() !== undefined) return;
 		if (land.prLand?.headWaitSince !== undefined && !this.#pollDue(land.prLand)) return;
-		this.#landing.add(lane.name);
-		try {
-			await this.#runLanding(lane.name, true);
-		} finally {
-			this.#landing.delete(lane.name);
-		}
+		await this.#asLanding(lane.name, () => this.#runLanding(lane.name, true));
 	}
 
 	/**
@@ -1864,14 +1910,9 @@ export class LaneManager {
 		if (lane.status !== "closed" || land?.state !== "pr-open" || this.#landing.has(lane.name)) return;
 		if (this.#reworkHeld.has(lane.name)) return;
 		if (!this.#pollDue(land.prLand)) return;
-		this.#landing.add(lane.name);
-		this.#spawn(lane.name, async () => {
-			try {
-				await this.#runLanding(lane.name, true);
-			} finally {
-				this.#landing.delete(lane.name);
-			}
-		});
+		this.#spawn(lane.name, () =>
+			this.#asLanding(lane.name, async () => void (await this.#runLanding(lane.name, true))),
+		);
 	}
 
 	/** Whether the landing's PR was last read `PR_LAND_POLL_MS` ago or earlier. */

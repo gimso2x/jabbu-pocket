@@ -1,9 +1,28 @@
-import { resolveOriginPreset } from "../core/presets";
+import { expectedOriginSettings, resolveOriginPreset } from "../core/presets";
 import { buildDispatchTool } from "../dispatch/tool";
 import type { DispatchApprove, HostToolDef } from "../safety/host-tools";
 import type { WorkerPromptInput } from "../store/db-rows";
 import { diskHeadroom, resolvedCeiling } from "../turn/host-resources";
 import type { DaemonContext } from "./daemon-context";
+
+/** The model and thinking `originKey`'s own child would run on now, for `omp -p`; none for an agy one (its names and levels are not omp's). */
+function modelSettingsOf(ctx: DaemonContext, originKey: string): { model?: string; thinking?: string } {
+	const { config } = ctx.options;
+	const { store } = ctx;
+	if (store === undefined || config.agent === "agy") return {};
+	const { model, thinking } = expectedOriginSettings(
+		{
+			store,
+			originKey,
+			presets: () => config.presets,
+			defaultModel: config.model,
+			defaultThinking: config.thinking,
+		},
+		store.getOrigin(originKey),
+	);
+	if (model?.startsWith("agy/")) return {};
+	return { ...(model === undefined ? {} : { model }), ...(thinking === undefined ? {} : { thinking }) };
+}
 
 /** The dispatch tool builder of `originKey` with the config as it is now (live getters read the last reload). */
 export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve: DispatchApprove) => HostToolDef {
@@ -25,6 +44,7 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): (approve:
 			...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 			...(ompProfile === undefined ? {} : { ompProfile }),
 			...(ompConfigOverlay === undefined ? {} : { ompConfigOverlay }),
+			modelSettings: () => modelSettingsOf(ctx, originKey),
 			dispatchPool: () => ctx.options.config.dispatchPool,
 			dispatchHosts: () => ctx.options.config.dispatchHosts,
 			extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,

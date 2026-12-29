@@ -20,16 +20,17 @@ export const landRequested = (land: LaneLand | undefined): boolean =>
 	land?.state === "pr-open" ||
 	((land?.state === "pending" || land?.state === "blocked") && land.requestedBy !== undefined);
 
-/** Which commands say something to the lane's session or cut it off; `with-arg`: only with an argument. */
-const COMMAND_ANSWERS: Record<CommandKind | "removed", boolean | "with-arg"> = {
+/** Which commands say something to the lane's session or cut it off; a pattern: only with an argument it matches. */
+const COMMAND_ANSWERS: Record<CommandKind | "removed", boolean | RegExp> = {
 	new: true,
 	stop: true,
-	followup: "with-arg",
-	resume: "with-arg",
+	followup: /./,
+	resume: /./,
 	status: false,
 	model: false,
 	compact: false,
-	queue: false,
+	// Sends an uncertain message to the session again; whether that number exists is the queue's to say.
+	queue: /^retry\s+\d+$/,
 	council: false,
 	repair: false,
 	secret: false,
@@ -45,7 +46,7 @@ export function answersLane(text: string): boolean {
 	const command = parseCommand(text);
 	if (command === undefined) return true;
 	const answers = COMMAND_ANSWERS[command.kind];
-	return answers === "with-arg" ? command.arg !== "" : answers;
+	return typeof answers === "boolean" ? answers : answers.test(command.arg);
 }
 
 /**

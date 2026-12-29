@@ -995,6 +995,73 @@ describe("lane-pr-land", () => {
 			h.close();
 		});
 
+		/** What the lane's Outcome card shows now: its last post or edit (text, buttons and note). */
+		const cardNow = (h: LaneHarness, name: string): string => {
+			const cardTs = landOf(h, name)?.cardTs;
+			const shown = h.transport.calls.filter((call) => JSON.stringify(call).includes(`"${cardTs}"`));
+			return JSON.stringify(shown.at(-1));
+		};
+		/** The row's card as a person would read it, whatever the harness recorded. */
+		const askCard = (h: LaneHarness, name: string): string =>
+			JSON.stringify(buildLaneOutcomeCard(requireLane(h, name), { kind: "ask", ownerUserId: undefined }));
+		const CORE_MERGES = "CI 초록이면 코어가 squash 머지합니다";
+		const ALL_STEPS = "누출 검사 → PR → CI → squash 머지 → 로컬 ff";
+
+		test("AC-9 before the PR: the ask card says the first merge stops at the CI and `머지해` merges after it", async () => {
+			const { h, lane } = await closed({ autoMerge: false });
+			const card = askCard(h, lane.name);
+			expect(card).not.toContain(ALL_STEPS);
+			expect(card).toContain("누출 검사 → PR → CI까지");
+			expect(card).toContain("초록 뒤 `머지해`에서 squash 머지");
+			h.close();
+		});
+
+		test("AC-9 the open PR's card waits for `머지해`; once the CI is green the button says the whole merge", async () => {
+			const { fx, h, lane } = await openedWithoutAutomation();
+			expect(cardNow(h, lane.name)).toContain(
+				"자동 머지 꺼짐 · CI가 초록이면 `머지해`를 기다립니다. 빨강이면 레인이 같은 브랜치를 고칩니다.",
+			);
+			expect(cardNow(h, lane.name)).not.toContain(CORE_MERGES);
+			fx.fake.setCi(lane.sha, "success");
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("blocked");
+			// The next `머지해` really merges, so its button says every step.
+			expect(cardNow(h, lane.name)).toContain(ALL_STEPS);
+			h.close();
+		});
+
+		test("AC-9 an owner-approved landing waiting on a freeze says the core merges it", async () => {
+			const fx = fixture({ autoMerge: false });
+			let frozen = false;
+			const h = prHarness(fx, {
+				frozen: () => (frozen ? { since: "2027-01-15T00:00:00.000Z", reason: "", by: "test" } : undefined),
+			});
+			const lane = await openLane(fx, h);
+			expect(cardNow(h, lane.name)).toContain("자동 머지 꺼짐");
+			fx.fake.setCi(lane.sha, "success");
+			await poll(h);
+			frozen = true;
+			await land(h, lane.name);
+			expect(landOf(h, lane.name)?.prLand).toMatchObject({ mergeApproved: true });
+			const card = buildLaneOutcomeCard(requireLane(h, lane.name), { kind: "result" });
+			expect(card.text).toContain("PR · CI 대기");
+			expect(JSON.stringify(card)).toContain(CORE_MERGES);
+			h.close();
+		});
+
+		test("AC-9 a setting changed while the PR waits redraws the card at the next read, both ways", async () => {
+			const { fx, h, lane } = await opened({ autoMerge: true });
+			expect(cardNow(h, lane.name)).toContain(CORE_MERGES);
+			fx.config.autoMerge = false;
+			await poll(h);
+			expect(landOf(h, lane.name)?.state).toBe("pr-open");
+			expect(cardNow(h, lane.name)).toContain("자동 머지 꺼짐 · CI가 초록이면");
+			fx.config.autoMerge = true;
+			await poll(h);
+			expect(cardNow(h, lane.name)).toContain(CORE_MERGES);
+			h.close();
+		});
+
 		test("재개가 동결에 막혀 pr-open으로 남아도 mergeApproved·새 pushedAt이 남고, 풀리면 머지한다", async () => {
 			const fx = fixture({ autoMerge: false });
 			let frozen = false;

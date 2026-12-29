@@ -10,7 +10,7 @@ import type { HostToolDef } from "../safety/host-tools";
 import { headlessFloorsPrompt } from "../safety/prompt";
 import { skillMapNote } from "../safety/prompt-files";
 import type { WorkerPromptInput } from "../store/db-rows";
-import { MAX_TASK_BYTES } from "./omp";
+import { MAX_TASK_BYTES, type OmpPrintOptions } from "./omp";
 import { LOCAL_WORKER_REMOVED, removedDispatchArg } from "./removed-args";
 import { secretsCwdProblem } from "./secrets-cwd";
 import { runSimpleWithOffload, type SimpleOffloadContext } from "./simple-remote";
@@ -25,6 +25,8 @@ export interface DispatchToolDeps {
 	ompProfile?: string;
 	/** Config `ompConfigOverlay`: the simple `omp -p` run's `--config` (absent: none). */
 	ompConfigOverlay?: string;
+	/** The conversation's model and thinking for the simple `omp -p` run, read at every call; a value left out adds no flag. */
+	modelSettings?: () => Pick<OmpPrintOptions, "model" | "thinking">;
 	homeDir: string;
 	workspaceDir: string;
 	/** Config `dispatchPool`, read at every dispatch call (live on reload). */
@@ -314,6 +316,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				ompBin: deps.ompExecutable,
 				...(deps.ompProfile === undefined ? {} : { ompProfile: deps.ompProfile }),
 				...(deps.ompConfigOverlay === undefined ? {} : { overlayConfig: deps.ompConfigOverlay }),
+				...deps.modelSettings?.(),
 				inheritedEnv: process.env,
 				signal,
 			},

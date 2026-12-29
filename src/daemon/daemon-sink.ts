@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { cutCodePointSafe, errorFields } from "../channel/text";
 import type { CoreSink } from "../channel/types";
+import { readQueuedModel } from "../core/mailbox-model-hold";
 import { isCancelledByWatermark, isExemptFromCancelWatermark, readCancelWatermark } from "../core/mailbox-stop";
 import { isAutoFollowupRow } from "../core/mailbox-types";
 import { isThreadOrigin, parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { parseChatOrigin } from "../core/origin-key";
 import { isLaneOrigin } from "../core/origin-prefixes";
-import { COMMAND_TEXT, parseCommand } from "../core/types";
+import { COMMAND_TEXT, isHomeCommand, parseCommand } from "../core/types";
 import { discordSentAt } from "../discord/backfill";
 import { isRemovedTaskButton, TASK_REMOVED_NOTICE } from "../dispatch/removed-args";
 import { borrowThreadOf, chatStartReplyFor } from "../lanes/borrow-thread";
@@ -105,10 +106,11 @@ export class DaemonInbound {
 				// Attachment notes and edit markers break the whole-message match; edits are also rejected by their `#edit:` id.
 				const typed = message.injected !== true && !message.platformMessageId.includes("#edit:");
 				// In an ordinary conversation (not a lane thread) a whole-message stop phrase is `!stop` while the origin has
-				// a running turn; so is any pause phrase that holds a borrowed thread's requested merge. A redelivered
-				// converted row keeps its stored command identity, but only under the same origin.
+				// a running turn, also when it holds a borrowed thread's requested merge; the other pause phrases (`잠깐`)
+				// hold only the merge. A redelivered converted row keeps its stored command identity, but only under the
+				// same origin.
 				const stopPhrase =
-					typed && (holdsLand !== undefined || (routed.lane === undefined && isConversationStopPhrase(message.text)));
+					typed && (holdsLand !== undefined || routed.lane === undefined) && isConversationStopPhrase(message.text);
 				const storedRow = typed ? store.getInbound(message.platformMessageId) : undefined;
 				const stopAsCommand =
 					storedRow === undefined
@@ -275,10 +277,15 @@ export class DaemonInbound {
 				}
 				// Judged and written before anything awaits, so the merge cannot begin in between.
 				if (stopAsCommand && holdsLand !== undefined) void this.#holdBorrowedLand(message.threadRef, holdsLand.name);
+				// Judged before the dispatch, which may close the question card or take the queued `!model` at once.
+				const waits = !stopAsCommand && this.#waitsForQuota(originKey, message.text);
 				// Recorded durably first; dispatch (which may start omp) must not delay the 👀 acknowledgement.
 				dispatchPending(ctx, originKey);
 				// A paused lane keeps the row for `계속`: no turn runs, so no ⏳ status that nothing would finish.
-				return lane?.status === "paused" ? { held: true } : {};
+				if (lane?.status === "paused") return { held: true };
+				if (!waits) return {};
+				if (!auto) ctx.onQuotaHeldMessage?.(originKey, message.threadRef);
+				return { held: "quota" };
 			},
 			onPeerArrived: (threadRef) => closeTimersOnPeerReply(ctx, threadRef),
 			onPeerInbound: (message, hop) => {
@@ -395,6 +402,19 @@ export class DaemonInbound {
 			},
 		};
 		return core;
+	}
+
+	/** Whether the mailbox leaves `text` waiting behind a provider limit: a turn's text no open question or `!model` takes. */
+	#waitsForQuota(originKey: string, text: string): boolean {
+		const ctx = this.#ctx;
+		if (ctx.isQuotaHeld?.(originKey) !== true || isHomeCommand(text)) return false;
+		const command = parseCommand(text);
+		if (command !== undefined && (command.kind !== "followup" || command.arg === "")) return false;
+		// The one open question takes a plain message ahead of the hold; with more the message stays a turn's text.
+		if (command === undefined && approvalOf(ctx).openDialogs(originKey) === 1) return false;
+		// A queued `!model` is judged by the next turn, not by this hold (`OriginMailbox`).
+		const store = startedStore(ctx);
+		return ctx.router?.hasRunningTurn(originKey) === true || readQueuedModel(store, originKey) === undefined;
 	}
 
 	/** Whether the lane branches of `onInbound` would settle `message` themselves (a control or command, not conversation). */
