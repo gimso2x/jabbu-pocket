@@ -227,9 +227,7 @@ describe("parseDiff paths", () => {
 		const section = (line: string) =>
 			`diff --git a/log.txt b/log.txt\n--- a/log.txt\n+++ b/log.txt\n@@ -0,0 +1 @@\n+${line}\n`;
 		const patch =
-			section("100%\rdiff --git a/x b/x") +
-			section("a\u2028diff --git a/y b/y") +
-			section("b\u2029diff --git a/z b/z");
+			section("100%\rdiff --git a/x b/x") + section("a\u2028diff --git a/y b/y") + section("b\u2029diff --git a/z b/z");
 		const parsed = parseDiff(patch);
 		expect(parsed.files.map((file) => file.path)).toEqual(["log.txt", "log.txt", "log.txt"]);
 		expect(parsed.files[0]?.hunks).toContain("100%\rdiff --git a/x b/x");

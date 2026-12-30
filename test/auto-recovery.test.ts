@@ -670,7 +670,11 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		expect(live.holdForProvider("zai", BASE_NOW)).toBeDefined();
 		expect(live.takeRebased()).toBe(true);
 		expect(
-			live.evaluateUsageRecovery({ reports: [percentReport("zai", 0.2, undefined, BASE_NOW + 1_000)] }, 95, BASE_NOW + 2_000),
+			live.evaluateUsageRecovery(
+				{ reports: [percentReport("zai", 0.2, undefined, BASE_NOW + 1_000)] },
+				95,
+				BASE_NOW + 2_000,
+			),
 		).toEqual([{ provider: "zai", origins: ["discord/dm/1"], reason: "headroom_recovered" }]);
 
 		// Unmetered hold releases after UNMETERED_QUOTA_HOLD_MS once rebased.

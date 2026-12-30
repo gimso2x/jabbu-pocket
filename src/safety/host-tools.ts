@@ -188,8 +188,7 @@ export function readUploadable(
 	const refuseProtected = (real: string): string => {
 		if (forbidden.some((dir) => isInside(real, dir)))
 			throw new Error("upload refused: path is in a protected directory");
-		if (isForbiddenEnvBasename(basename(real)))
-			throw new Error("upload refused: environment file may contain secrets");
+		if (isForbiddenEnvBasename(basename(real))) throw new Error("upload refused: environment file may contain secrets");
 		return real;
 	};
 	const allowedRealPath = (): string => {

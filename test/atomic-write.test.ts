@@ -192,7 +192,9 @@ describe("writeFileAtomic rename retry and cleanup error preservation", () => {
 			}
 			expect(writeErr).toBeInstanceOf(Error);
 			expect((writeErr as NodeJS.ErrnoException).code).toBe("ENOSPC");
-			expect((writeErr as Error).message).toBe("ENOSPC: no space left; temporary file cleanup failed: EACCES: cannot unlink");
+			expect((writeErr as Error).message).toBe(
+				"ENOSPC: no space left; temporary file cleanup failed: EACCES: cannot unlink",
+			);
 		} finally {
 			await mock.module("node:fs", () => originalFs);
 			for (const tmp of trackedTmps) rmSync(tmp, { force: true });
@@ -218,7 +220,9 @@ describe("writeFileAtomic rename retry and cleanup error preservation", () => {
 			}
 			expect(renameErr).toBeInstanceOf(Error);
 			expect((renameErr as NodeJS.ErrnoException).code).toBe("EIO");
-			expect((renameErr as Error).message).toBe("EIO: rename failed; temporary file cleanup failed: EACCES: cleanup denied");
+			expect((renameErr as Error).message).toBe(
+				"EIO: rename failed; temporary file cleanup failed: EACCES: cleanup denied",
+			);
 		} finally {
 			await mock.module("node:fs", () => originalFs);
 			for (const tmp of trackedRenameTmps) rmSync(tmp, { force: true });
