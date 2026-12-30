@@ -1,9 +1,18 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { type DeliveryRow, type DeliverySql, toDelivery } from "./db-rows";
+import { DELIVERIES, type DeliveryRow } from "./db-rows";
 
 /** First 12 hex characters of the SHA-256 digest of `text`. */
 export const sha12 = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 12);
+
+/** Runs an observer hook: a failing one (e.g. a full disk under the logger) must never abort or roll back a ledger write. */
+export function observe(hook: () => void): void {
+	try {
+		hook();
+	} catch {
+		// observers only; what they are told about is already recorded
+	}
+}
 
 /** Details emitted when `insertDelivery` hits an existing `(originKey, opRef, part)` with differing obligation or part count. */
 export interface DeliveryConflict {
@@ -47,68 +56,43 @@ export class DeliveryConflictTracker {
 		redactedBody: string,
 		now: number,
 	): { row: DeliveryRow; inserted: boolean } {
-		const inserted = this.db
-			.query(
-				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, next_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(origin_key, op_ref, part) DO NOTHING",
-			)
-			.run(input.originKey, input.opRef, part, input.threadRef, redactedBody, now, now);
-		const row = toDelivery(
-			this.db
-				.query("SELECT * FROM deliveries WHERE origin_key = ? AND op_ref = ? AND part = ?")
-				.get(input.originKey, input.opRef, part) as DeliverySql,
-		);
-		if (inserted.changes === 1) return { row, inserted: true };
+		const { originKey, opRef, threadRef } = input;
+		const deliveries = DELIVERIES.on(this.db);
+		const first = "ON CONFLICT(origin_key, op_ref, part) DO NOTHING";
+		const values = { originKey, opRef, part, threadRef, body: redactedBody, nextAt: now, createdAt: now };
+		const inserted = deliveries.insertOr(first, values);
+		if (inserted !== undefined) return { row: inserted, inserted: true };
+		const row = deliveries.get({ originKey, opRef, part }) as DeliveryRow;
 		const bodyDiff = row.body !== redactedBody;
-		const threadDiff = row.threadRef !== input.threadRef;
-		if (bodyDiff || threadDiff) {
-			this.conflicts += 1;
+		const threadDiff = row.threadRef !== threadRef;
+		if (bodyDiff || threadDiff)
 			this.emit({
-				originKey: input.originKey,
-				opRef: input.opRef,
+				originKey,
+				opRef,
 				part,
 				bodyDiff,
 				threadDiff,
 				partsDiff: false,
-				count: this.conflicts,
-				...(bodyDiff
-					? {
-							storedSha: sha12(row.body),
-							newSha: sha12(redactedBody),
-							storedLength: row.body.length,
-							newLength: redactedBody.length,
-						}
-					: {}),
-				...(threadDiff ? { storedThreadRef: row.threadRef, newThreadRef: input.threadRef } : {}),
+				...(bodyDiff && {
+					storedSha: sha12(row.body),
+					newSha: sha12(redactedBody),
+					storedLength: row.body.length,
+					newLength: redactedBody.length,
+				}),
+				...(threadDiff && { storedThreadRef: row.threadRef, newThreadRef: threadRef }),
 			});
-		}
 		return { row, inserted: false };
 	}
 
 	checkParts(originKey: string, opRef: string, newParts: number): void {
-		const row = this.db
-			.query("SELECT COUNT(*) AS n FROM deliveries WHERE origin_key = ? AND op_ref = ?")
-			.get(originKey, opRef) as { n: number };
-		if (row.n > 0 && row.n !== newParts) {
-			this.conflicts += 1;
-			this.emit({
-				originKey,
-				opRef,
-				part: -1,
-				bodyDiff: false,
-				threadDiff: false,
-				partsDiff: true,
-				count: this.conflicts,
-				storedParts: row.n,
-				newParts,
-			});
-		}
+		const storedParts = DELIVERIES.on(this.db).count({ originKey, opRef });
+		if (storedParts === 0 || storedParts === newParts) return;
+		const same = { bodyDiff: false, threadDiff: false, partsDiff: true };
+		this.emit({ originKey, opRef, part: -1, ...same, storedParts, newParts });
 	}
 
-	private emit(conflict: DeliveryConflict): void {
-		try {
-			this.onConflict?.(conflict);
-		} catch {
-			return;
-		}
+	private emit(conflict: Omit<DeliveryConflict, "count">): void {
+		this.conflicts += 1;
+		observe(() => this.onConflict?.({ ...conflict, count: this.conflicts }));
 	}
 }

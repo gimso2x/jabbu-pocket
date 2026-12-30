@@ -1,4 +1,5 @@
 import type { LaneMeta } from "./lane-meta";
+import { col, json, type RowOf, Table } from "./table";
 import { StoreError } from "./transitions";
 
 /** Work lane states: `closed` only via a verified done claim; `paused` is the owner's hold, or the code's after an unanswered integrity card (`pausedBy`); turn aborted, autonomous actions wait. */
@@ -19,19 +20,21 @@ export interface LaneHistoryEntry {
  */
 export type LaneLandState = "pending" | "pr-open" | "landed" | "merged-not-pushed" | "blocked" | "discarded";
 
-export interface LaneRow {
-	name: string;
-	title: string;
-	threadRef: string;
-	originKey: string;
-	cwd: string;
-	sessionDir: string;
-	status: LaneStatus;
-	history: LaneHistoryEntry[];
-	meta: LaneMeta;
-	createdAt: number;
-	updatedAt: number;
-}
+export const LANES = new Table("lanes", {
+	name: col<string>("TEXT PRIMARY KEY"),
+	title: col<string>("TEXT NOT NULL"),
+	threadRef: col<string>("TEXT NOT NULL UNIQUE"),
+	originKey: col<string>("TEXT NOT NULL UNIQUE"),
+	cwd: col<string>("TEXT NOT NULL"),
+	sessionDir: col<string>("TEXT NOT NULL"),
+	status: col<LaneStatus>(`TEXT NOT NULL DEFAULT 'working'
+		CHECK (status IN ('working','done-claimed','not-done','paused','closed'))`),
+	history: json<LaneHistoryEntry[]>("history", "TEXT NOT NULL DEFAULT '[]'"),
+	meta: json<LaneMeta>("meta", "TEXT NOT NULL DEFAULT '{}'"),
+	createdAt: col<number>("INTEGER NOT NULL"),
+	updatedAt: col<number>("INTEGER NOT NULL"),
+});
+export type LaneRow = RowOf<typeof LANES>;
 
 const ALLOWED: Record<LaneStatus, readonly LaneStatus[]> = {
 	// An open lane whose worktree vanished goes `not-done` without a claim: it can neither continue nor be verified.
@@ -49,20 +52,22 @@ export function assertLaneTransition(from: LaneStatus, to: LaneStatus): void {
 
 export type ReservationState = "waiting" | "ready" | "started" | "cancelled" | "expired";
 
-export interface LaneReservation {
-	id: number;
-	originKey: string;
+export const LANE_RESERVATIONS = new Table("lane_reservations", {
+	id: col<number>("INTEGER PRIMARY KEY"),
+	originKey: col<string>("TEXT NOT NULL"),
 	/** The conversation the reservation was made in: where its cards and notices go. */
-	threadRef: string;
-	repo: string;
-	after: string[];
+	threadRef: col<string>("TEXT NOT NULL"),
+	repo: col<string>("TEXT NOT NULL"),
+	after: json<string[]>("after_json"),
 	/** The `jabbu_work_start` arguments frozen at reservation time (`manager.start` input without `parentOrigin`). */
-	startArgs: Record<string, unknown>;
-	state: ReservationState;
+	startArgs: json<Record<string, unknown>>("start_args_json"),
+	state: col<ReservationState>(`TEXT NOT NULL DEFAULT 'waiting'
+		CHECK (state IN ('waiting','ready','started','cancelled','expired'))`),
 	/** Signature of the last blocker notice posted, so one blocker is announced once; null when none stands. */
-	notice: string | null;
+	notice: col<string | null>("TEXT"),
 	/** The lane a `started` reservation opened. */
-	laneName: string | null;
-	createdAt: number;
-	expiresAt: number;
-}
+	laneName: col<string | null>("TEXT"),
+	createdAt: col<number>("INTEGER NOT NULL"),
+	expiresAt: col<number>("INTEGER NOT NULL"),
+});
+export type LaneReservation = RowOf<typeof LANE_RESERVATIONS>;

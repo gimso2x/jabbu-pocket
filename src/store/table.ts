@@ -26,6 +26,13 @@ export const flag: Col<boolean> = {
 	read: (cell) => cell === 1,
 	write: (value) => (value ? 1 : 0),
 };
+/** A JSON text column, stored under `name` when the key is not its SQL name. */
+export const json = <T>(name?: string, ddl = "TEXT NOT NULL"): Col<T> => ({
+	name,
+	ddl,
+	read: (cell) => JSON.parse(cell as string) as T,
+	write: (value) => JSON.stringify(value),
+});
 /** A JSON list column whose empty list is NULL. */
 export const jsonList: Col<string[]> = {
 	ddl: "TEXT",
@@ -79,6 +86,13 @@ export function insertInto(
 	return db
 		.query(`INSERT INTO ${table} (${names}) VALUES (${marks}) ${conflict} RETURNING *`)
 		.get(...set.map(([, value]) => value)) as Raw | null;
+}
+
+/** `insertInto` that replaces every other column of the row already stored under `keys`. */
+export function upsertInto(db: Database, table: string, keys: string[], values: Record<string, Cell>): void {
+	const rest = Object.keys(values).filter((key) => !keys.includes(key));
+	const set = rest.map((key) => `${snake(key)} = excluded.${snake(key)}`).join(", ");
+	insertInto(db, table, values, `ON CONFLICT(${keys.map(snake).join(", ")}) DO UPDATE SET ${set}`);
 }
 
 /**

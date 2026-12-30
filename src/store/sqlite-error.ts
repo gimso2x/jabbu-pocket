@@ -1,82 +1,63 @@
 /** Coarse storage failure categories shared across store, channel, daemon, and ops callers. */
 export type StorageErrorKind = "locked" | "disk_full" | "readonly" | "corrupt" | "io" | "unknown";
 
-const CORRUPT_CODES = new Set(["SQLITE_CORRUPT", "SQLITE_NOTADB"]);
-const LOCKED_CODES = new Set(["SQLITE_BUSY", "SQLITE_LOCKED"]);
-const DISK_FULL_CODES = new Set(["SQLITE_FULL", "ENOSPC"]);
-const READONLY_CODES = new Set(["SQLITE_READONLY", "EROFS", "EACCES", "EPERM"]);
-
 // Strict database-corruption phrases checked even when SQLite reports SQLITE_ERROR (e.g. malformed schema).
 const STRICT_CORRUPT_PHRASES = [
 	"malformed database schema",
 	"database disk image is malformed",
 	"file is not a database",
-] as const;
+];
 
-const CORRUPT_PHRASES = [...STRICT_CORRUPT_PHRASES, "database corruption"] as const;
-const LOCKED_PHRASES = [
-	"database is locked",
-	"database table is locked",
-	"database schema is locked",
-	"database is busy",
-] as const;
-const DISK_FULL_PHRASES = [
-	"database or disk is full",
-	"no space left on device",
-	"not enough space",
-	"disk full",
-] as const;
-const READONLY_PHRASES = [
-	"attempt to write a readonly database",
-	"read-only file system",
-	"readonly database",
-] as const;
+/**
+ * What names each kind: its string codes (`SQLITE_*` with any extended suffix, or a POSIX errno name), SQLite's primary
+ * result codes, and the phrases of wrapped or stringified errors. Corrupt precedes disk_full ("disk image is malformed").
+ */
+const FAILURES: ReadonlyArray<{ kind: StorageErrorKind; codes: string; errnos: number[]; phrases: string[] }> = [
+	{
+		kind: "corrupt",
+		codes: "SQLITE_CORRUPT(?:_[A-Z0-9_]+)?|SQLITE_NOTADB",
+		errnos: [11, 26],
+		phrases: [...STRICT_CORRUPT_PHRASES, "database corruption"],
+	},
+	{
+		kind: "locked",
+		codes: "SQLITE_(?:BUSY|LOCKED)(?:_[A-Z0-9_]+)?",
+		errnos: [5, 6],
+		phrases: ["database is locked", "database table is locked", "database schema is locked", "database is busy"],
+	},
+	{
+		kind: "disk_full",
+		codes: "SQLITE_FULL(?:_[A-Z0-9_]+)?|ENOSPC",
+		errnos: [13],
+		phrases: ["database or disk is full", "no space left on device", "not enough space", "disk full"],
+	},
+	{
+		kind: "readonly",
+		codes: "SQLITE_READONLY(?:_[A-Z0-9_]+)?|EROFS",
+		errnos: [8],
+		phrases: ["attempt to write a readonly database", "read-only file system", "readonly database"],
+	},
+	{ kind: "io", codes: "SQLITE_IOERR(?:_[A-Z0-9_]+)?", errnos: [10], phrases: ["disk i/o error"] },
+];
 
-const CORRUPT_CODE_RE = /\bSQLITE_(?:CORRUPT(?:_[A-Z0-9_]+)?|NOTADB)\b/;
-const LOCKED_CODE_RE = /\bSQLITE_(?:BUSY|LOCKED)(?:_[A-Z0-9_]+)?\b/;
-const DISK_FULL_CODE_RE = /\b(?:SQLITE_FULL(?:_[A-Z0-9_]+)?|ENOSPC)\b/;
-const READONLY_CODE_RE = /\b(?:SQLITE_READONLY(?:_[A-Z0-9_]+)?|EROFS)\b/;
-const IO_CODE_RE = /\bSQLITE_IOERR(?:_[A-Z0-9_]+)?\b/;
-
-/** Classify a known string error code (`SQLITE_*` or POSIX storage errno name). */
+/** Classify a known string error code; the permission errnos count only as a code, not inside a message. */
 function kindFromCode(code: string): StorageErrorKind | undefined {
-	if (CORRUPT_CODES.has(code) || code.startsWith("SQLITE_CORRUPT_")) return "corrupt";
-	if (LOCKED_CODES.has(code) || code.startsWith("SQLITE_BUSY_") || code.startsWith("SQLITE_LOCKED_")) return "locked";
-	if (DISK_FULL_CODES.has(code) || code.startsWith("SQLITE_FULL_")) return "disk_full";
-	if (READONLY_CODES.has(code) || code.startsWith("SQLITE_READONLY_")) return "readonly";
-	if (code === "SQLITE_IOERR" || code.startsWith("SQLITE_IOERR_")) return "io";
-	return undefined;
+	if (code === "EACCES" || code === "EPERM") return "readonly";
+	return FAILURES.find(({ codes }) => new RegExp(`^(?:${codes})$`).test(code))?.kind;
 }
 
 /** Map SQLite's primary result code (low 8 bits of extended result codes) to a storage category. */
 function kindFromSqliteErrno(errno: number): StorageErrorKind | undefined {
-	switch (errno & 0xff) {
-		case 11: // SQLITE_CORRUPT
-		case 26: // SQLITE_NOTADB
-			return "corrupt";
-		case 5: // SQLITE_BUSY
-		case 6: // SQLITE_LOCKED
-			return "locked";
-		case 13: // SQLITE_FULL
-			return "disk_full";
-		case 8: // SQLITE_READONLY
-			return "readonly";
-		case 10: // SQLITE_IOERR
-			return "io";
-		default:
-			return undefined;
-	}
+	return FAILURES.find(({ errnos }) => errnos.includes(errno & 0xff))?.kind;
 }
 
-/** Text fallback for wrapped or stringified SQLite errors; corrupt precedes disk_full ("disk image is malformed"). */
+/** Text fallback for wrapped or stringified SQLite errors. */
 function kindFromMessage(message: string): StorageErrorKind | undefined {
 	const lower = message.toLowerCase();
-	if (CORRUPT_CODE_RE.test(message) || CORRUPT_PHRASES.some((phrase) => lower.includes(phrase))) return "corrupt";
-	if (LOCKED_CODE_RE.test(message) || LOCKED_PHRASES.some((phrase) => lower.includes(phrase))) return "locked";
-	if (DISK_FULL_CODE_RE.test(message) || DISK_FULL_PHRASES.some((phrase) => lower.includes(phrase))) return "disk_full";
-	if (READONLY_CODE_RE.test(message) || READONLY_PHRASES.some((phrase) => lower.includes(phrase))) return "readonly";
-	if (IO_CODE_RE.test(message) || lower.includes("disk i/o error")) return "io";
-	return undefined;
+	return FAILURES.find(
+		({ codes, phrases }) =>
+			new RegExp(`\\b(?:${codes})\\b`).test(message) || phrases.some((phrase) => lower.includes(phrase)),
+	)?.kind;
 }
 
 /** Read `.message` on an Error or plain error-like record for provenance-checked SQLite errors. */

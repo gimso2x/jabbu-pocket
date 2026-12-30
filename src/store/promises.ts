@@ -1,34 +1,6 @@
 import type { Database } from "bun:sqlite";
-import type { InboundState } from "./transitions";
-
-/**
- * Promises a confirmed answer made to the owner ("30분 뒤에 알려드릴게요"): one row per promised deadline, keyed by the
- * answer's delivery and the sentence's ordinal in it, so reading the same answer twice (a re-confirm after a restart)
- * stores it once, and one turn's interim and final answers saying the same sentence store it once (`turn_op`).
- * `open` → `waking` (the wake turn is being put into the conversation, since `claimed_at`) → `woken`; `closed` ends a
- * promise that needed no wake (`close_reason`). The row keeps the promising sentence's redacted summary and no other
- * text of the answer.
- */
-export const PROMISES_DDL = `CREATE TABLE IF NOT EXISTS promises (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	origin_key TEXT NOT NULL,
-	delivery_id INTEGER NOT NULL,
-	sentence INTEGER NOT NULL,
-	turn_op TEXT NOT NULL,
-	epoch INTEGER NOT NULL,
-	said TEXT NOT NULL,
-	due_at INTEGER NOT NULL,
-	since INTEGER NOT NULL,
-	created_at INTEGER NOT NULL,
-	state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','waking','woken','closed')),
-	attempts INTEGER NOT NULL DEFAULT 0,
-	claimed_at INTEGER,
-	marker_ts TEXT,
-	closed_at INTEGER,
-	close_reason TEXT,
-	UNIQUE (delivery_id, sentence)
-);
-CREATE INDEX IF NOT EXISTS promises_open_due ON promises(due_at) WHERE state = 'open';`;
+import { DELIVERIES, INBOUND_COLUMNS } from "./db-rows";
+import { type Cell, col, expr, hidden, type RowOf, Table } from "./table";
 
 export type PromiseCloseReason =
 	| "followed"
@@ -38,33 +10,47 @@ export type PromiseCloseReason =
 	| "thread_gone"
 	| "wake_failed";
 
-export interface PromiseRow {
-	id: number;
-	originKey: string;
-	deliveryId: number;
-	turnOp: string;
-	epoch: number;
-	said: string;
-	dueAt: number;
-	/** When the promising turn began: a timer, wait row or monitor created from here on is the model keeping its word another way. */
-	since: number;
-	attempts: number;
-	/** When the wake was claimed (`waking` rows); `null` while it was never claimed. */
-	claimedAt: number | null;
-	markerTs: string | null;
-}
+type PromiseState = "open" | "waking" | "woken" | "closed";
 
-/** One promise to store. */
-export interface NewPromise {
-	originKey: string;
-	deliveryId: number;
+/**
+ * Promises a confirmed answer made to the owner ("30분 뒤에 알려드릴게요"): one row per promised deadline, keyed by the
+ * answer's delivery and the sentence's ordinal in it, so reading the same answer twice (a re-confirm after a restart)
+ * stores it once, and one turn's interim and final answers saying the same sentence store it once (`turn_op`).
+ * `open` → `waking` (the wake turn is being put into the conversation, since `claimed_at`) → `woken`; `closed` ends a
+ * promise that needed no wake (`close_reason`). The row keeps the promising sentence's redacted summary and no other
+ * text of the answer.
+ */
+const PROMISES = new Table("promises", {
+	id: col<number>("INTEGER PRIMARY KEY AUTOINCREMENT"),
+	originKey: col<string>("TEXT NOT NULL"),
+	deliveryId: col<number>("INTEGER NOT NULL"),
+	sentence: hidden(col<number>("INTEGER NOT NULL")),
+	turnOp: col<string>("TEXT NOT NULL"),
+	epoch: col<number>("INTEGER NOT NULL"),
+	said: col<string>("TEXT NOT NULL"),
+	dueAt: col<number>("INTEGER NOT NULL"),
+	/** When the promising turn began: a timer, wait row or monitor created from here on is the model keeping its word another way. */
+	since: col<number>("INTEGER NOT NULL"),
+	createdAt: hidden(col<number>("INTEGER NOT NULL")),
+	state: hidden(col<PromiseState>("TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','waking','woken','closed'))")),
+	attempts: col<number>("INTEGER NOT NULL DEFAULT 0"),
+	/** When the wake was claimed (`waking` rows); `null` while it was never claimed. */
+	claimedAt: col<number | null>("INTEGER"),
+	markerTs: col<string | null>("TEXT"),
+	closedAt: hidden(col<number>("INTEGER")),
+	closeReason: hidden(col<PromiseCloseReason>("TEXT")),
+});
+export const PROMISES_DDL = `${PROMISES.create([], "UNIQUE (delivery_id, sentence)")}
+CREATE INDEX IF NOT EXISTS promises_open_due ON promises(due_at) WHERE state = 'open';`;
+export type PromiseRow = RowOf<typeof PROMISES>;
+
+const UNFINISHED = ["open", "waking"] as const;
+const closed = (closeReason: PromiseCloseReason, now: number) =>
+	({ state: "closed", closedAt: now, closeReason }) as const;
+
+/** One promise to store; `turnOp` is the op ref of the turn that answered (an interim delivery's `:interim:<n>` stripped). */
+export interface NewPromise extends Omit<PromiseRow, "id" | "attempts" | "claimedAt" | "markerTs"> {
 	sentence: number;
-	/** The op ref of the turn that answered (an interim delivery's `:interim:<n>` stripped). */
-	turnOp: string;
-	epoch: number;
-	said: string;
-	dueAt: number;
-	since: number;
 	now: number;
 }
 
@@ -74,46 +60,14 @@ export interface PromiseScope {
 	conversationId: string;
 }
 
-interface RawPromise {
-	id: number;
-	origin_key: string;
-	delivery_id: number;
-	turn_op: string;
-	epoch: number;
-	said: string;
-	due_at: number;
-	since: number;
-	attempts: number;
-	claimed_at: number | null;
-	marker_ts: string | null;
-}
-
-const COLUMNS = "id, origin_key, delivery_id, turn_op, epoch, said, due_at, since, attempts, claimed_at, marker_ts";
-
-const toRow = (raw: RawPromise): PromiseRow => ({
-	id: raw.id,
-	originKey: raw.origin_key,
-	deliveryId: raw.delivery_id,
-	turnOp: raw.turn_op,
-	epoch: raw.epoch,
-	said: raw.said,
-	dueAt: raw.due_at,
-	since: raw.since,
-	attempts: raw.attempts,
-	claimedAt: raw.claimed_at,
-	markerTs: raw.marker_ts,
-});
-
 /** What the watch needs of an inbound row to tell an owner's turn from one the bot started itself. */
-export interface TurnInboundRow {
-	inboundId: number;
-	state: InboundState;
-	platformMessageId: string;
-	peerUserId: string | null;
-	injected: boolean;
-	textRef: string;
-	dispatchedAt: number | null;
-}
+const { inboundId, state, platformMessageId, peerUserId, injected, textRef, dispatchedAt } = INBOUND_COLUMNS;
+const TURN_INBOUND = new Table("inbound", {
+	...{ inboundId, state, platformMessageId, peerUserId, injected, textRef, dispatchedAt },
+	originKey: hidden(INBOUND_COLUMNS.originKey),
+	opRef: hidden(INBOUND_COLUMNS.opRef),
+});
+export type TurnInboundRow = RowOf<typeof TURN_INBOUND>;
 
 /**
  * The `promises` table, and the few reads of the other ledgers (`inbound`, `deliveries`, `followups`, `monitors`) a
@@ -133,81 +87,40 @@ export class PromiseLedger {
 	 * said it, the final answer says it again): that one open promise moves to the later deadline instead.
 	 */
 	insertAll(inputs: readonly NewPromise[]): number[] {
-		const twin = this.#db.query(
-			"SELECT id, delivery_id, state FROM promises WHERE origin_key = ? AND turn_op = ? AND epoch = ? AND said = ? ORDER BY id LIMIT 1",
-		);
-		const extend = this.#db.query("UPDATE promises SET due_at = MAX(due_at, ?) WHERE id = ? AND state = 'open'");
-		const insert = this.#db.query(
-			"INSERT INTO promises (origin_key, delivery_id, sentence, turn_op, epoch, said, due_at, since, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (delivery_id, sentence) DO NOTHING RETURNING id",
-		);
-		return this.#db.transaction((): number[] => {
-			const ids: number[] = [];
-			for (const input of inputs) {
-				const same = twin.get(input.originKey, input.turnOp, input.epoch, input.said) as {
-					id: number;
-					delivery_id: number;
-				} | null;
-				if (same !== null) {
-					if (same.delivery_id !== input.deliveryId) extend.run(input.dueAt, same.id);
-					continue;
+		const promises = PROMISES.on(this.#db);
+		return this.#db.transaction((): number[] =>
+			inputs.flatMap(({ now, ...input }) => {
+				const { originKey, turnOp, epoch, said, deliveryId, dueAt } = input;
+				const twin = promises.get({ originKey, turnOp, epoch, said }, "ORDER BY id");
+				if (twin === undefined) {
+					const once = "ON CONFLICT (delivery_id, sentence) DO NOTHING";
+					return promises.insertOr(once, { ...input, createdAt: now })?.id ?? [];
 				}
-				const raw = insert.get(
-					...[input.originKey, input.deliveryId, input.sentence, input.turnOp, input.epoch],
-					...[input.said, input.dueAt, input.since, input.now],
-				) as { id: number } | null;
-				if (raw !== null) ids.push(raw.id);
-			}
-			return ids;
-		})();
+				if (twin.deliveryId !== deliveryId)
+					promises.update({ id: twin.id, state: "open" }, { dueAt: Math.max(twin.dueAt, dueAt) });
+				return [];
+			}),
+		)();
 	}
 
 	/** The inbound rows a turn of the origin answered (`op_ref` is the turn's op): empty for a command, a notice or a row the ledger never dispatched. */
 	turnInbound(originKey: string, opRef: string): TurnInboundRow[] {
-		const raws = this.#db
-			.query(
-				"SELECT inbound_id, state, platform_message_id, peer_user_id, injected, text_ref, dispatched_at FROM inbound WHERE origin_key = ? AND op_ref = ?",
-			)
-			.all(originKey, opRef) as Array<{
-			inbound_id: number;
-			state: InboundState;
-			platform_message_id: string;
-			peer_user_id: string | null;
-			injected: number;
-			text_ref: string;
-			dispatched_at: number | null;
-		}>;
-		return raws.map((raw) => ({
-			inboundId: raw.inbound_id,
-			state: raw.state,
-			platformMessageId: raw.platform_message_id,
-			peerUserId: raw.peer_user_id,
-			injected: raw.injected === 1,
-			textRef: raw.text_ref,
-			dispatchedAt: raw.dispatched_at,
-		}));
+		return TURN_INBOUND.on(this.#db).list({ originKey, opRef });
 	}
 
 	/**
 	 * Owner rows of the origin recorded after `inboundId`, at or after `from`, and not thrown away unrun: where a
 	 * `!stop` or `/new` that ended an earlier turn shows.
 	 */
-	ownerRowsAfter(originKey: string, inboundId: number, from: number): { platformMessageId: string; textRef: string }[] {
-		const raws = this.#db
-			.query(
-				"SELECT platform_message_id, text_ref FROM inbound WHERE origin_key = ? AND inbound_id > ? AND created_at >= ? AND peer_user_id IS NULL AND (state <> 'discarded' OR op_ref IS NOT NULL)",
-			)
-			.all(originKey, inboundId, from) as Array<{ platform_message_id: string; text_ref: string }>;
-		return raws.map((raw) => ({ platformMessageId: raw.platform_message_id, textRef: raw.text_ref }));
+	ownerRowsAfter(originKey: string, inboundId: number, from: number): TurnInboundRow[] {
+		const later = "AND inbound_id > ? AND created_at >= ? AND (state <> 'discarded' OR op_ref IS NOT NULL)";
+		return TURN_INBOUND.on(this.#db).list({ originKey, peerUserId: null }, later, inboundId, from);
 	}
 
 	/** Op refs of the origin's confirmed deliveries made after `deliveryId`, each once. */
 	laterConfirmedOps(originKey: string, deliveryId: number): string[] {
-		const raws = this.#db
-			.query(
-				"SELECT DISTINCT op_ref FROM deliveries WHERE origin_key = ? AND delivery_id > ? AND state = 'confirmed' ORDER BY delivery_id",
-			)
-			.all(originKey, deliveryId) as Array<{ op_ref: string }>;
-		return raws.map((raw) => raw.op_ref);
+		const later = "AND delivery_id > ? ORDER BY delivery_id";
+		return DELIVERIES.on(this.#db).pluck("DISTINCT op_ref", { originKey, state: "confirmed" }, later, deliveryId);
 	}
 
 	/**
@@ -218,8 +131,7 @@ export class PromiseLedger {
 	 * another conversation never counts.
 	 */
 	coveredSince(scope: PromiseScope, since: number): boolean {
-		const row = (sql: string, ...params: Array<string | number>): boolean =>
-			this.#db.query(sql).get(...params) !== null;
+		const row = (sql: string, ...params: Cell[]): boolean => this.#db.query(sql).get(...params) !== null;
 		return (
 			(scope.threadRef !== undefined &&
 				row(
@@ -237,53 +149,34 @@ export class PromiseLedger {
 
 	/** Open promises whose deadline plus `graceMs` is up, earliest first. */
 	due(now: number, graceMs: number): PromiseRow[] {
-		const raws = this.#db
-			.query(`SELECT ${COLUMNS} FROM promises WHERE state = 'open' AND due_at <= ? ORDER BY due_at, id`)
-			.all(now - graceMs) as RawPromise[];
-		return raws.map(toRow);
+		return PROMISES.on(this.#db).list({ state: "open" }, "AND due_at <= ? ORDER BY due_at, id", now - graceMs);
 	}
 
 	/** Promises a wake was started for that never finished (the daemon stopped mid-wake). */
 	waking(): PromiseRow[] {
-		return (
-			this.#db.query(`SELECT ${COLUMNS} FROM promises WHERE state = 'waking' ORDER BY id`).all() as RawPromise[]
-		).map(toRow);
+		return PROMISES.on(this.#db).list({ state: "waking" }, "ORDER BY id");
 	}
 
 	/** Takes the wake of an open promise at `now` and counts the attempt; `true` only for the caller whose compare-and-set changed the row. */
 	claim(id: number, now: number): boolean {
-		return (
-			this.#db
-				.query(
-					"UPDATE promises SET state = 'waking', attempts = attempts + 1, claimed_at = ? WHERE id = ? AND state = 'open'",
-				)
-				.run(now, id).changes === 1
-		);
+		const claim = { state: "waking", attempts: expr("attempts + 1"), claimedAt: now } as const;
+		return PROMISES.on(this.#db).update({ id, state: "open" }, claim) === 1;
 	}
 
 	/** Links the claimed wake to the inbound id of the marker post it opens, so a restart can tell a delivered wake from one that never posted. */
 	recordMarker(id: number, markerTs: string): void {
-		this.#db.query("UPDATE promises SET marker_ts = ? WHERE id = ? AND state = 'waking'").run(markerTs, id);
+		PROMISES.on(this.#db).update({ id, state: "waking" }, { markerTs });
 	}
 
 	/** The wake reached the conversation. `true` only for the call that moved the row. */
 	markWoken(id: number, now: number): boolean {
-		return (
-			this.#db
-				.query("UPDATE promises SET state = 'woken', closed_at = ? WHERE id = ? AND state = 'waking'")
-				.run(now, id).changes === 1
-		);
+		return PROMISES.on(this.#db).update({ id, state: "waking" }, { state: "woken", closedAt: now }) === 1;
 	}
 
 	/** A wake that did not reach the conversation goes back to waiting for the next sweep. */
 	release(id: number): boolean {
-		return (
-			this.#db
-				.query(
-					"UPDATE promises SET state = 'open', claimed_at = NULL, marker_ts = NULL WHERE id = ? AND state = 'waking'",
-				)
-				.run(id).changes === 1
-		);
+		const reopened = { state: "open", claimedAt: null, markerTs: null } as const;
+		return PROMISES.on(this.#db).update({ id, state: "waking" }, reopened) === 1;
 	}
 
 	/**
@@ -296,20 +189,16 @@ export class PromiseLedger {
 		now: number,
 		createdBy = Number.MAX_SAFE_INTEGER,
 	): { id: number; origin: string }[] {
-		const close = this.#db.query(
-			"UPDATE promises SET state = 'closed', closed_at = ?, close_reason = ? WHERE origin_key = ? AND created_at <= ? AND state IN ('open', 'waking') RETURNING id, origin_key AS origin",
+		const promises = PROMISES.on(this.#db);
+		return originKeys.flatMap((originKey) =>
+			promises
+				.patch({ originKey, state: UNFINISHED }, closed(reason, now), "AND created_at <= ?", createdBy)
+				.map(({ id }) => ({ id, origin: originKey })),
 		);
-		return originKeys.flatMap((key) => close.all(now, reason, key, createdBy) as { id: number; origin: string }[]);
 	}
 
 	/** Ends a promise that needs no wake. `true` only for the call that closed it. */
 	close(id: number, reason: PromiseCloseReason, now: number): boolean {
-		return (
-			this.#db
-				.query(
-					"UPDATE promises SET state = 'closed', closed_at = ?, close_reason = ? WHERE id = ? AND state IN ('open', 'waking')",
-				)
-				.run(now, reason, id).changes === 1
-		);
+		return PROMISES.on(this.#db).update({ id, state: UNFINISHED }, closed(reason, now)) === 1;
 	}
 }
