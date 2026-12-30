@@ -1,6 +1,6 @@
 // A plain owner message that arrives while exactly one owner dialog waits becomes that dialog's answer (never a steer
 // or a new turn); extracted from `OriginMailbox` so the mailbox keeps its size ratchet.
-import { isCancelWord } from "../safety/form-notice";
+import { isCancelWord } from "../safety/choice-common";
 import type { InboundRow } from "../store/db-rows";
 import { type MailboxHost, mayAnswerCard, type OpenDialogs } from "./mailbox-types";
 import { splitOwnerText } from "./normalize";

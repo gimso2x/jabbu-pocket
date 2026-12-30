@@ -1,25 +1,18 @@
 import { cutCodePointSafe } from "../channel/text";
 import type { OmpDialogRequest, OmpDialogResponse } from "../omp/driver";
 import { type FormField, isArrayChoice } from "../omp/form";
-import type { ChoiceCardHandle } from "./choice-types";
 
 /** Max characters of a choice card body before windowing to unanswered items. */
-export const CARD_TEXT_LIMIT = 2850;
+const CARD_TEXT_LIMIT = 2850;
 /** More options than this: a numbered list and "번호로 답장" instead of buttons. */
 export const MAX_CHOICE_BUTTONS = 5;
-/** A card allows at most 25 elements in one actions block; an `ask` question past it is answered by number. */
-export const MAX_CARD_BUTTONS = 25;
 /**
  * omp times a dialog out by itself at its `timeout`; the card's own deadline comes this much earlier so a partly
  * answered `ask` reaches omp with the owner's answers (omp's own timeout would overwrite them with its defaults).
  */
 const DEADLINE_LEAD_MS = 1_000;
-const TIMEOUT_LINE = (fallback: string) => `⌛ 시간 초과: ${fallback}로 처리됨`;
-export const CANCELLED_LINE = "🚫 취소됨";
-/** What the deadline does to a card of a turn the owner did not start (`ApprovalOrigin.noAutoPick`). */
-export const HOLD_FALLBACK = "보류";
-export const HOLD_TIMEOUT_LINE = "⌛ 시간 초과: 보류 — 자동으로 고르지 않았습니다";
-/** The free-text answer of a question such a card got no answer to: omp hands it to the model and the turn goes on. */
+export const OPTION_ONLY_HINT = "↪ 번호나 선택지 이름으로 답해 주세요";
+/** The free-text answer of a `noAutoPick` question the card got no answer to: omp hands it to the model and the turn goes on. */
 export const HOLD_NOTICE =
 	"[jabbu] 시간 안에 오너의 답이 없었습니다. 빠진 칸도 오너가 고른 것이 아닙니다. 아무 선택지도 고르지 말고, 이 질문은 최종 답변 끝에 글로 적은 뒤 턴을 끝내세요.";
 
@@ -65,9 +58,11 @@ export function withElapsed(request: OmpDialogRequest, elapsedMs: number): OmpDi
 export function noticeAnswer(request: OmpDialogRequest, notice: string): OmpDialogResponse | undefined {
 	if (request.method === "ask")
 		return { answers: request.questions.map(({ id }) => ({ id, selectedOptions: [], customInput: notice })) };
-	if (request.method === "form") return { data: noticeData(request.form.fields, notice) };
-	return undefined;
+	return request.method === "form" ? { data: noticeData(request.form.fields, notice) } : undefined;
 }
+
+/** True when the whole reply is the cancel word (`취소`/`cancel`). */
+export const isCancelWord = (raw: string): boolean => /^(취소|cancel)$/i.test(raw.trim());
 
 /** A reply of nothing but option numbers: `1`, `1.`, `1, 3`. */
 export const NUMBERS_ONLY = /^[\s,]*\d+\.?(?:[\s,]+\d+\.?)*[\s,]*$/;
@@ -83,84 +78,64 @@ export function optionOf(labels: readonly string[], text: string): number | unde
 	return /^\d+\.$/.test(trimmed) ? optionOf(labels, trimmed.slice(0, -1)) : undefined;
 }
 
-/** Ends the card for a non-answer: the timeout or the withdrawal line, and the matching omp response. */
-export async function endUnanswered(
-	card: ChoiceCardHandle,
-	kind: "timeout" | "cancelled",
-	fallback: string,
-): Promise<OmpDialogResponse> {
-	await card.close(kind === "timeout" ? TIMEOUT_LINE(fallback) : CANCELLED_LINE);
-	return kind === "timeout" ? { cancelled: true, timedOut: true } : { cancelled: true };
+/** `1. label` lines of a numbered option list; a recommended one is marked unless its label already says so. */
+export function numbered(labels: readonly string[], recommended: (index: number) => boolean = () => false): string {
+	const mark = (label: string, i: number) =>
+		recommended(i) && !/\((?:추천|recommended)\)/i.test(label) ? " (추천)" : "";
+	return labels.map((label, i) => `${i + 1}. ${label}${mark(label, i)}`).join("\n");
 }
 
-/** `Q1. ` prefix for multi-question headings, and non-duplicating ` (추천)` option suffix. */
-export const questionPrefix = (index: number, many: boolean): string => (many ? `Q${index + 1}. ` : "");
-export const recommendSuffix = (s: string, on: boolean) =>
-	on && !/\((?:추천|recommended)\)/i.test(s) ? " (추천)" : "";
-
-export interface CardBlockPart {
+/** One item of a card: its heading, the numbered options (none: undefined) and how to answer it. */
+export interface CardPart {
 	head: string;
-	block: string;
 	options?: string | undefined;
-	how?: string | undefined;
+	how: string;
 }
 
-/** Fits choice-card blocks within `limit`, sliding to `firstOpen` and trimming prose before options/hints. */
+const blockOf = ({ head, options, how }: CardPart): string =>
+	options === undefined ? `${head}\n${how}` : `${head}\n${options}\n${how}`;
+
+/** A block too tall for `room` is trimmed in its prose, keeping the numbered options and the reply hint. */
+function squeeze(part: CardPart, room: number): string {
+	const { head, options, how } = part;
+	if (options === undefined || blockOf(part).length <= room) return cutCodePointSafe(blockOf(part), room);
+	const headRoom = room - options.length - how.length - 2;
+	if (headRoom >= 20) return `${cutCodePointSafe(head, headRoom - 1)}…\n${options}\n${how}`;
+	const budget = room - how.length - 2;
+	if (budget <= 0) return cutCodePointSafe(how, room);
+	const headLen = Math.max(1, Math.floor(budget / 4));
+	const cutHead = headLen >= head.length ? head : `${cutCodePointSafe(head, headLen - 1)}…`;
+	const rest = budget - cutHead.length;
+	return rest <= 1 ? `${cutHead}\n${how}` : `${cutHead}\n${cutCodePointSafe(options, rest - 1)}…\n${how}`;
+}
+
+/**
+ * The card body: header and one block per item. When all blocks exceed `limit`, keeps whole blocks in a sliding window
+ * anchored on the first open item and reports the remaining count.
+ */
 export function fitCardWindow(
 	header: string,
-	parts: readonly CardBlockPart[],
+	parts: readonly CardPart[],
 	firstOpen: number,
 	itemWord: string,
 	limit = CARD_TEXT_LIMIT,
 ): string {
-	const blocks = parts.map((part) => part.block);
+	const blocks = parts.map(blockOf);
 	const full = `${header}\n${blocks.join("\n\n")}`;
 	if (full.length <= limit || blocks.length === 0) return full;
-
-	const compact = (part: CardBlockPart | undefined, avail: number): string => {
-		const block = part?.block ?? "";
-		const head = part?.head ?? "";
-		const options = part?.options ?? "";
-		const how = part?.how ?? "";
-		if (part?.options === undefined || how === "") return cutCodePointSafe(block, avail);
-		const whole = `${head}\n${options}\n${how}`;
-		if (whole.length <= avail) return whole;
-		const headBudget = avail - options.length - how.length - 2;
-		if (headBudget >= 20) return `${cutCodePointSafe(head, headBudget - 1)}…\n${options}\n${how}`;
-		if (avail <= how.length + 2) return cutCodePointSafe(how, avail);
-		const budget = Math.max(1, avail - how.length - 2);
-		const headLen = Math.min(head.length, Math.max(1, Math.floor(budget / 4)));
-		const trimmedHead = headLen >= head.length ? head : `${cutCodePointSafe(head, headLen - 1)}…`;
-		const rest = budget - trimmedHead.length;
-		if (rest <= 1) return `${trimmedHead}\n${how}`;
-		return `${trimmedHead}\n${cutCodePointSafe(options, rest - 1)}…\n${how}`;
-	};
-
-	const fitWindow = (start: number): { end: number; text: string } => {
+	const windowFrom = (start: number): { end: number; text: string } => {
 		const prefix = start > 0 ? `${header}\n✅ 1~${start}번 답변 완료` : header;
-		const footer = (endIdx: number) =>
-			endIdx < blocks.length - 1
-				? `\n\n… 외 ${itemWord} ${blocks.length - 1 - endIdx}개 (앞 ${itemWord}에 답하면 이어서 표시됩니다)`
-				: "";
-		let out = prefix;
-		let end = start - 1;
-		for (let i = start; i < blocks.length; i++) {
-			const sep = i === start ? "\n" : "\n\n";
-			const candidate = `${out}${sep}${blocks[i]}`;
-			if (candidate.length + footer(i).length > limit) break;
-			out = candidate;
-			end = i;
-		}
-		if (end < start) {
-			const tail = footer(start);
-			const avail = Math.max(1, limit - prefix.length - 1 - tail.length);
-			out = `${prefix}\n${compact(parts[start], avail)}`;
-			end = start;
-		}
-		return { end, text: `${out}${footer(end)}` };
+		const through = (end: number, body: string): string => {
+			const left = blocks.length - end;
+			const more = `\n\n… 외 ${itemWord} ${left}개 (앞 ${itemWord}에 답하면 이어서 표시됩니다)`;
+			return `${prefix}\n${body}${left > 0 ? more : ""}`;
+		};
+		let end = start;
+		while (end < blocks.length && through(end + 1, blocks.slice(start, end + 1).join("\n\n")).length <= limit) end++;
+		if (end > start) return { end, text: through(end, blocks.slice(start, end).join("\n\n")) };
+		const room = Math.max(1, limit - through(start + 1, "").length);
+		return { end: start + 1, text: through(start + 1, squeeze(parts[start] as CardPart, room)) };
 	};
-
-	const win = fitWindow(0);
-	if (firstOpen > 0 && win.end < firstOpen) return fitWindow(firstOpen).text;
-	return win.text;
+	const first = windowFrom(0);
+	return firstOpen >= first.end ? windowFrom(firstOpen).text : first.text;
 }
