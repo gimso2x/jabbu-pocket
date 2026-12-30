@@ -1973,3 +1973,85 @@ describe("omp cost warning through the mailbox", () => {
 		expect(warnings).toHaveLength(0);
 	});
 });
+
+describe("omp cost_cap prompt_result through RpcOmpDriver and mailbox", () => {
+	let dir: string;
+	let clock: FakeClock;
+	let store: Store;
+	let router: OriginRouter | undefined;
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-omp-cost-cap-rpc-"));
+		clock = new FakeClock(T0);
+		store = openStore({ path: join(dir, "jabbu.db"), clock, redact });
+	});
+
+	afterEach(async () => {
+		await router?.close();
+		router = undefined;
+		store.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("surfaces cost_cap guidance without counting toward failure escalation", async () => {
+		const peer = new FakeOmpPeer();
+		const settled = Promise.withResolvers<void>();
+		const escalations: unknown[] = [];
+		const logLines: string[] = [];
+		const ompBin = fakeOmpExecutable(dir);
+		router = new OriginRouter({
+			timezone: "Asia/Seoul",
+			store,
+			clock,
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			sessionsRoot: join(dir, "sessions"),
+			statusProvider: () => "status: ok",
+			escalateAfter: 1,
+			onEscalate: (info) => escalations.push(info),
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new RpcOmpDriver({
+					ompExecutable: ompBin,
+					cwd: dir,
+					sessionDir,
+					spawn: peer.spawn,
+					settlementRetryDelaysMs: [],
+					tailWaitMs: 600_000,
+					tailPollMs: 600_000,
+				});
+				const off = driver.onFinal(() => {
+					off();
+					settled.resolve();
+				});
+				return driver;
+			},
+		});
+
+		await router.route({
+			platformMessageId: "cap-1",
+			originKey: ORIGIN,
+			ownerVerified: true,
+			text: "비용 상한 테스트",
+			threadRef: "cap-1",
+		});
+		const promptCmd = await peer.command((cmd) => cmd.type === "prompt");
+		const message = "Cost cap reached: this session spent $3.00 of its $2.00 cap (--max-cost / session.maxCost).";
+		peer.push({
+			type: "prompt_result",
+			id: promptCmd.id,
+			agentInvoked: true,
+			status: "error",
+			sessionSettled: true,
+			error: { message, code: "cost_cap", retryable: false },
+		});
+		await settled.promise;
+		await router.mailbox(ORIGIN).sweepIdle();
+
+		const deliveries = store.listDeliveries({ originKey: ORIGIN });
+		expect(deliveries).toHaveLength(1);
+		expect(deliveries[0]?.body).toContain(`cost_cap: ${message}`);
+		expect(deliveries[0]?.body).toContain("비용 상한");
+		expect(deliveries[0]?.body).toContain("!new");
+		expect(escalations).toHaveLength(0);
+		expect(logLines.some((line) => line.includes("event=turn_failures_escalated"))).toBe(false);
+	});
+});

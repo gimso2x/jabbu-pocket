@@ -113,7 +113,7 @@ export class RpcCommandError extends Error {
 export interface PromptResultFrame {
 	id?: string;
 	status: "completed" | "aborted" | "error";
-	error?: { message: string };
+	error?: { message: string; code?: string };
 	/** omp's settle predicate when the agent yielded: `false` means background work may still open runs (`session_settled` follows). */
 	sessionSettled?: boolean;
 }

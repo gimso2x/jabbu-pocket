@@ -1,4 +1,5 @@
 import { REPETITION_ABORT_PREFIX, REPETITION_LOOP_NOTICE } from "../omp/repetition-guard";
+import { COST_CAP_STOP_PREFIX } from "../turn/turn-cap";
 import { classifyFailure, type FailureKind, formatResetHint } from "./failure-kind";
 
 /**
@@ -40,6 +41,9 @@ function fillReset(template: string, resetAt: string | undefined, fallback = "")
 /** Shared tail body for `reason`, without leading space or trailing `.`. */
 function failureTailBody(reason: string): string {
 	if (reason.startsWith(REPETITION_ABORT_PREFIX)) return REPETITION_LOOP_NOTICE.replace(/\.$/, "");
+	if (reason.startsWith(COST_CAP_STOP_PREFIX)) {
+		return "비용 상한에 닿아 멈췄습니다. 계속하려면 `!new`로 새 세션을 열거나 비용 상한을 확인한 뒤 다시 보내 주세요";
+	}
 	const { kind, limitScope, resetAt } = classifyFailure(reason);
 	if (kind === "provider_limit" && limitScope === "rate_limited") {
 		return fillReset(RATE_LIMITED_TAIL, resetAt, "잠시 뒤 ");

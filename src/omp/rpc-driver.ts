@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { headTailReason } from "../core/mailbox-log-text";
 import { redact } from "../redact";
+import { COST_CAP_STOP_PREFIX } from "../turn/turn-cap";
 import { writeOmpLastAnswer } from "./agy-last-answer";
 import {
 	hasWorkLeft,
@@ -405,7 +406,13 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		const { opRef } = turn;
 		const client = this.#client;
 		const { log, settlementRetryDelaysMs: retryDelaysMs, settlementWait: wait } = this.#options;
-		const final: OmpFinal = { opRef, status, text: "", ...(error && { error: error.message }) };
+		const errorMessage =
+			error === undefined
+				? undefined
+				: error.code === "cost_cap" && !error.message.startsWith(COST_CAP_STOP_PREFIX)
+					? `${COST_CAP_STOP_PREFIX}${error.message}`
+					: error.message;
+		const final: OmpFinal = { opRef, status, text: "", ...(errorMessage !== undefined && { error: errorMessage }) };
 		turn.stage = "reading";
 		let fatal = false;
 		if (status === "completed" && client !== undefined) {

@@ -185,6 +185,12 @@ export function promptResultOf(frame: Frame): PromptResultFrame {
 		const error = { message: "omp sent a prompt_result without a valid status" };
 		return { ...pick(frame, {}, { id: isString }), status: "error", error };
 	}
-	if (frame.error !== undefined && frame.error !== null) end.error = { message: errorReason(frame.error, end.status) };
+	if (frame.error !== undefined && frame.error !== null) {
+		const code =
+			isRecord(frame.error) && typeof frame.error.code === "string" && frame.error.code.trim() !== ""
+				? frame.error.code.trim()
+				: undefined;
+		end.error = { message: errorReason(frame.error, end.status), ...(code === undefined ? {} : { code }) };
+	}
 	return { ...frame, ...end };
 }
