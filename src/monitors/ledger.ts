@@ -331,7 +331,7 @@ export class MonitorLedger implements MonitorSettlement {
 
 	/** Runs `fn` in one transaction: a throw rolls back every monitor write it made. */
 	transaction<T>(fn: () => T): T {
-		return this.#db.transaction(fn)();
+		return this.#db.transaction(fn).immediate();
 	}
 
 	addMonitor(spec: MonitorSpec): MonitorRow {

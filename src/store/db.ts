@@ -255,6 +255,11 @@ export function registerStoreLedgers(make: LedgerMaker): void {
 }
 
 export class Store {
+	/**
+	 * A transaction that reads before it writes starts with `.immediate()`: a deferred one that meets another process's
+	 * write lock at its first write fails at once, whatever `busy_timeout` says. The wait stops the whole daemon, so a
+	 * sweep with nothing to write reads outside first and takes no lock.
+	 */
 	private readonly db: Database;
 	private readonly origins: RowsOf<typeof ORIGINS>;
 	private readonly inbound: RowsOf<typeof INBOUND>;
@@ -882,7 +887,7 @@ export class Store {
 	}): DeliveryRow[] {
 		if (input.parts.length === 0) throw new StoreError("invalid_argument", "recordAnswer needs at least one part");
 		if (input.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return this.recordMonitorAnswer(input);
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const steered = this.steeredThreads(input);
 			this.closeDispatched(input.originKey, input.opRef, "answered");
 			this.hooks.afterInboundAnswered?.();
@@ -892,7 +897,8 @@ export class Store {
 			this.notifySteeredThreads(input, steered, input.answer ?? input.parts.join("\n"));
 			this.copyCompletion(input, input.answer ?? input.parts.join("\n"));
 			return rows;
-		})();
+		});
+		return write.immediate();
 	}
 
 	/**
@@ -992,13 +998,14 @@ export class Store {
 	 */
 	recordTurnFailure(input: FailureInput, reason?: string): DeliveryRow | undefined {
 		if (input.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return this.recordMonitorFailure(input, reason);
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const steered = this.steeredThreads(input);
 			this.closeDispatched(input.originKey, input.opRef, "failed_notified", reason);
 			const row = isTaskOrigin(input.originKey) ? undefined : this.insertDelivery(input, 0, input.notice);
 			this.notifySteeredThreads(input, steered, input.notice);
 			return row;
-		})();
+		});
+		return write.immediate();
 	}
 
 	/**
@@ -1017,12 +1024,13 @@ export class Store {
 		peerUserId: string | null;
 		injected: boolean;
 	}): { inserted: boolean } {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			// recordInbound reads only the resume-row fields of this input (opRef/notice are for the failure below).
 			const { inserted } = this.recordInbound(input);
 			this.recordTurnFailure(input, "restart_continued");
 			return { inserted };
-		})();
+		});
+		return write.immediate();
 	}
 
 	// ---- monitors ----
@@ -1092,7 +1100,7 @@ export class Store {
 		parts: readonly string[];
 		toolsMayHaveRun?: boolean;
 	}): DeliveryRow[] {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const eventIds = this.monitorEventsOfOp(input.originKey, input.opRef);
 			this.closeDispatched(input.originKey, input.opRef, "answered");
 			this.hooks.afterInboundAnswered?.();
@@ -1120,7 +1128,8 @@ export class Store {
 				if (report !== undefined) delivered.push(report);
 			}
 			return delivered;
-		})();
+		});
+		return write.immediate();
 	}
 
 	/**
@@ -1130,7 +1139,7 @@ export class Store {
 	 * Returns false when the event was not waiting to run.
 	 */
 	deliverMonitorVerbatim(eventId: number, opRef: string, output?: string): boolean {
-		return this.db.transaction((): boolean => {
+		const write = this.db.transaction((): boolean => {
 			const settled = this.settlement.settleVerbatim(eventId, opRef, output);
 			if (settled === undefined) return false;
 			this.settlement.resolveMonitorIncidents(settled.event.monitorId);
@@ -1139,7 +1148,8 @@ export class Store {
 			const input = { originKey: monitorOrigin(settled.event.monitorId), opRef };
 			this.postMonitorReport(input, 0, eventId, settled.monitorName, monitor, settled.event.answer ?? "");
 			return true;
-		})();
+		});
+		return write.immediate();
 	}
 
 	/**
@@ -1189,14 +1199,15 @@ export class Store {
 	}
 
 	private recordMonitorFailure(input: FailureInput, reason?: string): DeliveryRow | undefined {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const eventIds = this.monitorEventsOfOp(input.originKey, input.opRef);
 			this.closeDispatched(input.originKey, input.opRef, "failed_notified", reason);
 			let notice: DeliveryRow | undefined;
 			const failOpts = input.toolsMayHaveRun ? { toolsMayHaveRun: true } : {};
 			for (const eventId of eventIds) notice = this.failMonitorEvent(eventId, input.notice, failOpts) ?? notice;
 			return notice;
-		})();
+		});
+		return write.immediate();
 	}
 
 	/** The pending notice on `threadRef` for the same normalized error (its op ref carries `:<aggregateKey>`), still inside the aggregation window — unless `alreadyFolded` says this monitor is already in it. */
@@ -1236,7 +1247,7 @@ export class Store {
 		error: string,
 		options: { retry?: boolean; toolsMayHaveRun?: boolean } = {},
 	): DeliveryRow | undefined {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const settled = this.settlement.settleFailed(eventId, error, options);
 			if (!settled?.terminal) return undefined;
 			// Without an owner destination the incident is not consumed: a later failure must still alert.
@@ -1271,7 +1282,8 @@ export class Store {
 				0,
 				`⏰ ${settled.monitorName}\n⚠️ 모니터 실행이 ${settled.event.attempts}번 실패해 재시도를 멈췄습니다 (failed_no_retry${repeat}): ${reason}${toolNote}`,
 			);
-		})();
+		});
+		return write.immediate();
 	}
 
 	/** Reports a check-error alert that has no owner destination; always false so `canAlert` can chain it. */
@@ -1525,9 +1537,10 @@ export class Store {
 	/** Claimed rows a pump did not get to attempt, back as they were: nothing was tried, so `redelivered` stays off. */
 	releaseClaimed(ids: readonly number[]): void {
 		const now = this.clock.now();
-		this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			for (const id of ids) this.applyEvent(this.requireDelivery(id), "release", now);
-		})();
+		});
+		write.immediate();
 	}
 
 	/**
@@ -1538,12 +1551,13 @@ export class Store {
 		const now = this.clock.now();
 		const stale = "AND created_at <= ?";
 		if (!this.deliveries.has({ state: "pending" }, stale, now - FRESHNESS_MS)) return 0;
-		const expired = this.db.transaction(() =>
+		const expire = this.db.transaction(() =>
 			this.deliveries
 				.list({ state: "pending" }, stale, now - FRESHNESS_MS)
 				.map((row) => this.applyEvent(row, "expire_check", now))
 				.filter((row) => row.state === "expired"),
-		)();
+		);
+		const expired = expire.immediate();
 		// Rows of a platform no adapter takes would wait forever: only the newest are kept; the trimmed ones are reported.
 		this.expiredUnfinished.push(...expired);
 		const dropped = this.expiredUnfinished.splice(0, Math.max(0, this.expiredUnfinished.length - EXPIRED_HANDOFF_MAX));
@@ -1565,11 +1579,14 @@ export class Store {
 	/** Expires pending deliveries of removed platforms at boot: no adapter will ever take them. */
 	closeRemovedPlatformDeliveries(prefixes: readonly string[]): DeliveryRow[] {
 		const removed = `AND (${prefixes.map(() => "origin_key LIKE ?").join(" OR ")})`;
-		return this.db.transaction(() =>
+		const likes = prefixes.map((prefix) => `${prefix}%`);
+		if (!this.deliveries.has({ state: "pending" }, removed, ...likes)) return [];
+		const write = this.db.transaction(() =>
 			this.deliveries
-				.list({ state: "pending" }, removed, ...prefixes.map((prefix) => `${prefix}%`))
+				.list({ state: "pending" }, removed, ...likes)
 				.map((row) => this.writeDelivery(row, { ...row, state: "expired" }, "platform removed")),
-		)();
+		);
+		return write.immediate();
 	}
 
 	/**
@@ -1584,18 +1601,20 @@ export class Store {
 		const due: [string, ...Cell[]] = [duePendingTail(platform), now, limit];
 		if (!this.deliveries.has(pending, ...due)) return [];
 		const claim = (row: DeliveryRow): DeliveryRow => this.applyEvent(row, "claim", now);
-		return this.db.transaction(() => this.deliveries.list(pending, ...due).map(claim))();
+		const write = this.db.transaction(() => this.deliveries.list(pending, ...due).map(claim));
+		return write.immediate();
 	}
 
 	/** The send went out; in the same transaction the peer bots it mentions become calls (`recordPeerCalls`). */
 	confirmDelivery(deliveryId: number): DeliveryRow {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const now = this.clock.now();
 			const row = this.requireDelivery(deliveryId);
 			const confirmed = this.applyEvent(row, "confirmed", now);
 			if (row.state !== "confirmed" && confirmed.state === "confirmed") this.recordPeerCalls(confirmed, now);
 			return confirmed;
-		})();
+		});
+		return write.immediate();
 	}
 
 	// ---- peer calls ----
@@ -1711,10 +1730,11 @@ export class Store {
 		error: string,
 		retry: { at: number; sentParts: number; replyTs?: string | undefined },
 	): DeliveryRow {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const row = this.applyEvent(this.requireDelivery(deliveryId), "rate_limited", this.clock.now(), error, retry.at);
 			return row.state === "pending" ? this.setResumePoint(deliveryId, retry.sentParts, retry.replyTs) : row;
-		})();
+		});
+		return write.immediate();
 	}
 
 	/**
@@ -1723,12 +1743,13 @@ export class Store {
 	 * row no longer in flight throws `invalid_transition`.
 	 */
 	markAutoResend(deliveryId: number, sentParts = 0, replyTs?: string): DeliveryRow {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const row = this.requireDelivery(deliveryId);
 			if (row.state !== "inflight") throw new StoreError("invalid_transition", `delivery ${row.state} on auto_resend`);
 			this.applyEvent(row, "auto_resend", this.clock.now());
 			return this.setResumePoint(deliveryId, sentParts, replyTs);
-		})();
+		});
+		return write.immediate();
 	}
 
 	/**
@@ -1738,13 +1759,14 @@ export class Store {
 	 * one, throws `invalid_transition`.
 	 */
 	markDeliveryProgress(deliveryId: number, sentParts: number, replyTs?: string): DeliveryRow {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const row = this.requireDelivery(deliveryId);
 			if (row.state !== "inflight") throw new StoreError("invalid_transition", `delivery ${row.state} on progress`);
 			if (!Number.isInteger(sentParts) || sentParts <= row.sentParts)
 				throw new StoreError("invalid_transition", "delivery progress must move forward");
 			return this.setResumePoint(deliveryId, sentParts, replyTs);
-		})();
+		});
+		return write.immediate();
 	}
 
 	/**
@@ -1754,11 +1776,12 @@ export class Store {
 	 * answer) is kept so the resent parts reply under it.
 	 */
 	markAmbiguous(deliveryId: number, error: string, sentParts = 0, replyTs?: string): DeliveryRow {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const row = this.applyEvent(this.requireDelivery(deliveryId), "ambiguous", this.clock.now(), error);
 			if (row.state !== "failed_ambiguous" || sentParts === 0) return row;
 			return this.setResumePoint(deliveryId, sentParts, replyTs);
-		})();
+		});
+		return write.immediate();
 	}
 
 	/** Hold + owner notice in one transaction (nested calls run as savepoints): a notice failure leaves the row `inflight`. */
@@ -1769,10 +1792,11 @@ export class Store {
 		replyTs?: string,
 		ownerUserId?: string,
 	): boolean {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			this.markAmbiguous(deliveryId, error, sentParts, replyTs);
 			return this.noticeAmbiguous(deliveryId, ownerUserId);
-		})();
+		});
+		return write.immediate();
 	}
 
 	// ---- owner resolution of held deliveries (`jabbu-pocket deliveries`) ----
@@ -1801,7 +1825,8 @@ export class Store {
 	 * keeps `sentParts`/`replyTs`, so the resend posts only what never went out. Anything else throws `invalid_transition`.
 	 */
 	resolveAmbiguous(deliveryId: number, how: "ack" | "resend"): DeliveryRow {
-		return this.db.transaction(() => this.applyEvent(this.requireDelivery(deliveryId), how, this.clock.now()))();
+		const write = this.db.transaction(() => this.applyEvent(this.requireDelivery(deliveryId), how, this.clock.now()));
+		return write.immediate();
 	}
 
 	/**
@@ -1810,7 +1835,7 @@ export class Store {
 	 * already knows — and a repeated call inserts nothing. Returns whether a notice was inserted.
 	 */
 	noticeAmbiguous(deliveryId: number, ownerUserId: string | undefined): boolean {
-		return this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			const held = this.requireDelivery(deliveryId);
 			if (held.state !== "failed_ambiguous" || held.opRef.startsWith(AMBIGUOUS_NOTICE_OP_PREFIX)) return false;
 			const opRef = `${AMBIGUOUS_NOTICE_OP_PREFIX}${deliveryId}`;
@@ -1823,7 +1848,8 @@ export class Store {
 				`${at}⚠️ 전달 불확실 — 답장이 나갔는지 확인할 수 없습니다. 이미 도착했다면 \`jabbu-pocket deliveries ack ${deliveryId}\`, 다시 보내려면 \`jabbu-pocket deliveries resend ${deliveryId}\``,
 			);
 			return true;
-		})();
+		});
+		return write.immediate();
 	}
 
 	// ---- lanes (work lane registry) ----
@@ -1839,7 +1865,7 @@ export class Store {
 		meta: LaneMeta;
 	}): LaneRow {
 		const now = this.clock.now();
-		this.db.transaction(() => {
+		const write = this.db.transaction(() => {
 			this.ensureOrigin(input.originKey, input.sessionDir);
 			this.lanes.insert({
 				...input,
@@ -1848,7 +1874,8 @@ export class Store {
 				createdAt: now,
 				updatedAt: now,
 			});
-		})();
+		});
+		write.immediate();
 		return this.requireLane(input.name);
 	}
 
