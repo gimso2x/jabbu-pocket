@@ -57,10 +57,19 @@ function errorReason(error: unknown, fallback: string): string {
 export function promptResultOf(frame: Record<string, unknown>): PromptResultFrame {
 	const id = typeof frame.id === "string" ? { id: frame.id } : {};
 	if (frame.status === "completed" || frame.status === "aborted" || frame.status === "error") {
+		const code =
+			isRecord(frame.error) && typeof frame.error.code === "string" && frame.error.code.trim() !== ""
+				? frame.error.code.trim()
+				: undefined;
 		const err =
 			frame.error === undefined || frame.error === null
 				? {}
-				: { error: { message: errorReason(frame.error, frame.status) } };
+				: {
+						error: {
+							message: errorReason(frame.error, frame.status),
+							...(code === undefined ? {} : { code }),
+						},
+					};
 		const settled = typeof frame.sessionSettled === "boolean" ? { sessionSettled: frame.sessionSettled } : {};
 		return { ...frame, ...id, status: frame.status, ...err, ...settled };
 	}

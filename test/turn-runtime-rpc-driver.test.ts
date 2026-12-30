@@ -91,6 +91,19 @@ describe("rpc driver turn runtime", () => {
 			expect(promptResultOf({ ...base, status: "completed" })).not.toHaveProperty("error");
 		});
 
+		test("a non-empty string error.code is preserved while blank or non-string codes are dropped", () => {
+			expect(
+				promptResultOf({ ...base, error: { message: "Cost cap reached: $3 / $2", code: "cost_cap" } }).error,
+			).toEqual({ message: "Cost cap reached: $3 / $2", code: "cost_cap" });
+			expect(promptResultOf({ ...base, error: { message: "trimmed", code: "  cost_cap  " } }).error).toEqual({
+				message: "trimmed",
+				code: "cost_cap",
+			});
+			for (const code of ["", "   ", 7, null, true]) {
+				expect(promptResultOf({ ...base, error: { message: "plain", code } }).error).toEqual({ message: "plain" });
+			}
+		});
+
 		test("the turn's final carries the string reason", async () => {
 			const peer = new FakeOmpPeer();
 			const { driver, finals } = await startDriver(peer);
@@ -98,6 +111,25 @@ describe("rpc driver turn runtime", () => {
 			peer.push({ ...base, id: opRef, error: "model exploded" });
 			await until(() => finals.length === 1, "the final");
 			expect(finals[0]?.error).toBe("model exploded");
+		});
+
+		test("a cost_cap error code adds the cost_cap prefix once", async () => {
+			const peer = new FakeOmpPeer();
+			const { driver, finals } = await startDriver(peer);
+			const opRef1 = await driver.prompt("first");
+			const msg = "Cost cap reached: this session spent $3.00 of its $2.00 cap.";
+			peer.push({ ...base, id: opRef1, error: { message: msg, code: "cost_cap", retryable: false } });
+			await until(() => finals.length === 1, "first final");
+			expect(finals[0]?.error).toBe(`cost_cap: ${msg}`);
+
+			const opRef2 = await driver.prompt("second");
+			peer.push({
+				...base,
+				id: opRef2,
+				error: { message: `cost_cap: ${msg}`, code: "cost_cap", retryable: false },
+			});
+			await until(() => finals.length === 2, "second final");
+			expect(finals[1]?.error).toBe(`cost_cap: ${msg}`);
 		});
 	});
 

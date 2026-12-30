@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { headTailReason } from "../core/mailbox-log-text";
 import { redact } from "../redact";
+import { COST_CAP_STOP_PREFIX } from "../turn/turn-cap";
 import { writeOmpLastAnswer } from "./agy-last-answer";
 import {
 	type OmpCommand,
@@ -385,7 +386,12 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		this.#finalizing.add(opRef);
 		let final: OmpFinal = { opRef, status: frame.status, text: "" };
 		let fatalSettlement = false;
-		if (frame.error) final.error = frame.error.message;
+		if (frame.error) {
+			final.error =
+				frame.error.code === "cost_cap" && !frame.error.message.startsWith(COST_CAP_STOP_PREFIX)
+					? `${COST_CAP_STOP_PREFIX}${frame.error.message}`
+					: frame.error.message;
+		}
 		try {
 			this.#admitted.delete(opRef);
 			if (frame.status === "completed" && this.#client) {
