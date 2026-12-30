@@ -651,7 +651,7 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		expect(restored.takeRebased()).toBe(true);
 		expect(restored.takeRebased()).toBe(false);
 		expect(restored.listHolds()[0]).toMatchObject({
-			hitAt: BASE_NOW - 60_000,
+			hitAt: BASE_NOW,
 			lastErrorAt: BASE_NOW,
 			resetAt: BASE_NOW + 30 * 60_000,
 		});

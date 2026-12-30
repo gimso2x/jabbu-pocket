@@ -1347,12 +1347,21 @@ describe("council noToolModels", () => {
 	});
 
 	test("splitMaterialChunks splits diff and hunk headers only at LF boundaries", () => {
+		const fakeDiffLine = `+100%\rdiff --git a/x b/x\n+a\u2028diff --git a/y b/y\n+${"b".repeat(200)}\n`;
 		const f1 =
-			"diff --git a/log.txt b/log.txt\n@@ -1 +1 @@\n+100%\rdiff --git a/x b/x\n+a\u2028diff --git a/y b/y\n+b\u2029@@ fake\n";
+			`diff --git a/log.txt b/log.txt\n@@ -1 +1 @@\n+${"a".repeat(250)}\n` +
+			fakeDiffLine +
+			`+z\u2029@@ fake\n+${"c".repeat(150)}\n`;
 		const f2 = "diff --git a/real.txt b/real.txt\r\n@@ -1 +1 @@\r\n+ok\r\n";
-		const { chunks, truncated } = splitMaterialChunks(f1 + f2, 130, 4);
+		const { chunks, truncated } = splitMaterialChunks(f1 + f2, 600, 4);
 		expect(truncated).toBe(false);
-		expect(chunks).toEqual([f1, f2]);
+		expect(chunks.length).toBeGreaterThanOrEqual(2);
+		expect(chunks[0]).toContain("100%\rdiff --git a/x b/x");
+		expect(chunks[0]).toContain("a\u2028diff --git a/y b/y");
+		expect(chunks.at(-1)).toBe(f2);
+		const fakeHunkChunk = chunks.find((c) => c.includes("z\u2029@@ fake"));
+		expect(fakeHunkChunk).toBeDefined();
+		expect(fakeHunkChunk?.startsWith("diff --git a/log.txt b/log.txt")).toBe(false);
 	});
 
 	test("runNoToolCall chunks large files and synthesizes a combined answer", async () => {

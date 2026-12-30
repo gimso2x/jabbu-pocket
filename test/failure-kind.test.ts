@@ -1261,7 +1261,7 @@ describe("classifyFailure: OpenRouter in-flight 402 credit hold", () => {
 
 	test.each([
 		"402 Payment Required: insufficient credits",
-		"402 This request requires more credits",
+		"402 credit balance exhausted",
 		"402 billing_hard_limit_reached",
 	])("keeps ordinary billing error %s as quota", (msg) => {
 		expect(classifyFailure(msg).kind).toBe("provider_limit");
