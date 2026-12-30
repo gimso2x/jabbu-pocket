@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { closeSync, mkdtempSync, openSync, readSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { monitorOrigin } from "../src/core/origin-prefixes";
 import "../src/monitors/store-ledgers";
 import { openStore, type Store } from "../src/store/db";
 import type { DeliveryRow } from "../src/store/db-rows";
@@ -144,6 +145,19 @@ function heldRow(store: Store): number {
 function dispatchedTurn(store: Store): void {
 	store.recordInbound({ originKey: ORIGIN, platformMessageId: "100.1", textRef: "hi", threadRef: THREAD });
 	store.markDispatched("100.1", { opRef: "op1", entryCursor: null });
+}
+
+/** A monitor event whose turn runs. */
+function monitorTurn(store: Store): { originKey: string; opRef: string; threadRef: string; messageId: string } {
+	const { id } = store.monitors.addMonitor(MONITOR);
+	store.monitors.claimSlot({ monitorId: id, slotAt: T0 });
+	const messageId = `monitor:${id}:1:1`;
+	const originKey = monitorOrigin(id);
+	store.ensureOrigin(originKey, "/s/m");
+	store.recordInbound({ originKey, platformMessageId: messageId, textRef: "x", threadRef: THREAD });
+	store.markDispatched(messageId, { opRef: "op1", entryCursor: null });
+	store.monitors.markDispatched(1, messageId);
+	return { originKey, opRef: "op1", threadRef: THREAD, messageId };
 }
 
 const states = (store: Store): string[] => store.listDeliveries().map((row) => row.state);
@@ -303,6 +317,25 @@ const cases: Record<string, (store: Store) => () => unknown> = {
 		s.monitors.markDispatched(1, "monitor:x:1:1");
 		return () => {
 			s.failMonitorEvent(1, "[turn failed] x");
+			return s.monitors.getEvent(1)?.stage === "failed";
+		};
+	},
+	deliverMonitorVerbatim: (s) => {
+		const { id } = s.monitors.addMonitor(MONITOR);
+		s.monitors.claimSlot({ monitorId: id, slotAt: T0 });
+		return () => s.deliverMonitorVerbatim(1, `monitor:${id}:1:1`);
+	},
+	"recordAnswer of a monitor": (s) => {
+		const turn = monitorTurn(s);
+		return () => {
+			s.recordAnswer({ ...turn, parts: ["answer"] });
+			return s.getInbound(turn.messageId)?.state === "answered";
+		};
+	},
+	"recordTurnFailure of a monitor": (s) => {
+		const turn = monitorTurn(s);
+		return () => {
+			s.recordTurnFailure({ ...turn, notice: "failed" });
 			return s.monitors.getEvent(1)?.stage === "failed";
 		};
 	},
