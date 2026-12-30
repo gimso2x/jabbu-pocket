@@ -1,1 +1,0 @@
-- omp의 물음(`select`·`confirm`·`input`·`editor`·`ask`·`form`)을 `src/safety/dialog.ts`의 `Dialog` 하나로 적고 `runDialog` 하나가 답을 받는다. 카드 모양, 답의 처리, omp가 받는 값, 장부 내용은 그대로다.
