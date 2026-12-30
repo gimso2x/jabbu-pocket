@@ -22,6 +22,32 @@ export const PROTECTED_HOME_DIRS = [
 	".claude.json",
 ] as const;
 
+const FORBIDDEN_ENV_BASENAMES: ReadonlySet<string> = new Set([
+	".env",
+	".env.local",
+	".env.development",
+	".env.development.local",
+	".env.production",
+	".env.production.local",
+	".env.test",
+	".env.test.local",
+	".env.staging",
+	".env.staging.local",
+	".envrc",
+]);
+const FORBIDDEN_ENV_BACKUP_RE =
+	/^\.env(?:\.(?:local|development|production|test|staging))?\.(?:bak.*|backup.*|pre-docker-migrate\..+)$/;
+
+/**
+ * True when `name` is a secret-bearing project `.env` file or backup copy (`.env.bak*`, `.env.pre-docker-migrate.*`).
+ * NFKC + lowercase folds Unicode case-fold lookalikes (e.g. APFS `ſ` → `s`). Templates (`.env.example`, `.env.sample`,
+ * `.env.template`) and lookalikes (`env.bak`) stay allowed.
+ */
+export function isForbiddenEnvBasename(name: string): boolean {
+	const folded = name.normalize("NFKC").toLowerCase();
+	return FORBIDDEN_ENV_BASENAMES.has(folded) || FORBIDDEN_ENV_BACKUP_RE.test(folded);
+}
+
 /** The real path of `path`; a path that is not there stays as given. */
 export function realOrSelf(path: string): string {
 	try {
