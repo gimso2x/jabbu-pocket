@@ -43,7 +43,7 @@ import {
 	runsOutInMs,
 	withTold,
 } from "../src/ops/quota-pace";
-import { QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker } from "../src/ops/quota-recovery";
+import { providerHeadroomStatus, QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker } from "../src/ops/quota-recovery";
 import { redact } from "../src/redact";
 import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
@@ -1442,5 +1442,138 @@ describe("QuotaRecoveryTracker headerDerived reports", () => {
 		expect(mixed).toBeDefined();
 		expect(tracker.evaluateUsageRecovery(mixed as UsageResponse, 95, now)).toEqual([]);
 		expect(tracker.hasHolds).toBe(true);
+	});
+});
+
+describe("Stencil media-only usage limits", () => {
+	const NOW = Date.parse("2026-12-30T00:00:00Z");
+	const HOUR_MS = 3_600_000;
+	const DAY_MS = 86_400_000;
+
+	const mediaLimit = {
+		label: "omp pass media",
+		amount: { unit: "percent", usedFraction: 1 },
+		window: { id: "30d", label: "30 Day", durationMs: 30 * DAY_MS, resetsAt: NOW + 10 * DAY_MS },
+		status: "exhausted",
+		scope: { provider: "stencil", windowId: "30d", tier: "media" },
+	};
+
+	test("ignores exhausted media-tier limits in evaluateUsageResponse and does not let a media-only report mark healthy or clear holds", () => {
+		const mixed = parseUsageResponse({
+			reports: [
+				{
+					provider: "stencil",
+					limits: [
+						{
+							label: "omp pass",
+							amount: { unit: "percent", usedFraction: 0.1 },
+							window: { id: "5h", label: "5 Hour", resetsAt: NOW + HOUR_MS },
+						},
+						{
+							label: "omp pass",
+							amount: { unit: "percent", usedFraction: 0.2 },
+							window: { id: "7d", label: "Weekly", resetsAt: NOW + DAY_MS },
+						},
+						mediaLimit,
+					],
+				},
+			],
+		});
+		expect(mixed).toBeDefined();
+		expect(evaluateUsageResponse(mixed as UsageResponse, { holdPct: 95 }, NOW).size).toBe(0);
+
+		const gate = new ProviderQuotaGate();
+		gate.updateFromUsage(mixed as UsageResponse, { holdPct: 95 }, NOW);
+		expect(gate.checkModel("stencil/claude-opus-5-6", NOW)).toBeUndefined();
+
+		const chatExhausted = parseUsageResponse({
+			reports: [
+				{
+					provider: "stencil",
+					limits: [
+						{
+							label: "omp pass",
+							amount: { unit: "percent", usedFraction: 0.99 },
+							window: { id: "5h", label: "5 Hour", resetsAt: NOW + HOUR_MS },
+						},
+					],
+				},
+			],
+		});
+		gate.updateFromUsage(chatExhausted as UsageResponse, { holdPct: 95 }, NOW + 1000);
+		expect(gate.checkModel("stencil/claude-opus-5-6", NOW + 1000)).toBeDefined();
+
+		const mediaOnly = parseUsageResponse({
+			reports: [{ provider: "stencil", limits: [mediaLimit] }],
+		});
+		expect(evaluateUsageResponse(mediaOnly as UsageResponse, { holdPct: 95 }, NOW + 2000).size).toBe(0);
+		gate.updateFromUsage(mediaOnly as UsageResponse, { holdPct: 95 }, NOW + 2000);
+		expect(gate.checkModel("stencil/claude-opus-5-6", NOW + 2000)).toBeDefined();
+	});
+
+	test("recovers chat holds when only media-tier limits are exhausted and stays exhausted on media-only reports", () => {
+		const failedAt = NOW - 60_000;
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({ provider: "stencil", originKey: "discord/dm/1", reason: "429", now: failedAt });
+
+		const mediaOnly = parseUsageResponse({
+			reports: [{ provider: "stencil", fetchedAt: NOW, limits: [mediaLimit] }],
+		});
+		expect(providerHeadroomStatus(mediaOnly as UsageResponse, "stencil", 95, () => true)).toBe("exhausted");
+		expect(tracker.evaluateUsageRecovery(mediaOnly as UsageResponse, 95, NOW)).toEqual([]);
+		expect(tracker.hasHolds).toBe(true);
+
+		const chatHealthy = parseUsageResponse({
+			reports: [
+				{
+					provider: "stencil",
+					fetchedAt: NOW + 10_000,
+					limits: [
+						{
+							label: "omp pass",
+							amount: { unit: "percent", usedFraction: 0.1 },
+							window: { id: "5h", label: "5 Hour" },
+						},
+						{
+							label: "omp pass",
+							amount: { unit: "percent", usedFraction: 0.2 },
+							window: { id: "7d", label: "Weekly" },
+						},
+						mediaLimit,
+					],
+				},
+			],
+		});
+		expect(providerHeadroomStatus(chatHealthy as UsageResponse, "stencil", 95, () => true)).toBe("recovered");
+		expect(tracker.evaluateUsageRecovery(chatHealthy as UsageResponse, 95, NOW + 10_000)).toEqual([
+			{ provider: "stencil", origins: ["discord/dm/1"], reason: "headroom_recovered" },
+		]);
+		expect(tracker.hasHolds).toBe(false);
+	});
+
+	test("skips fast-burning media-tier limits in evaluatePace while still warning on chat limits", () => {
+		const parsed = parseUsageResponse({
+			reports: [
+				{
+					provider: "stencil",
+					limits: [
+						{
+							label: "omp pass media",
+							amount: { unit: "percent", usedFraction: 0.8 },
+							window: { id: "30d", label: "30 Day", durationMs: 30 * DAY_MS, resetsAt: NOW + 20 * DAY_MS },
+							scope: { provider: "stencil", windowId: "30d", tier: "media" },
+						},
+						{
+							label: "omp pass",
+							amount: { unit: "percent", usedFraction: 0.6 },
+							window: { id: "5h", label: "5 Hour", durationMs: 5 * HOUR_MS, resetsAt: NOW + 3 * HOUR_MS },
+						},
+					],
+				},
+			],
+		});
+		const { warnings } = evaluatePace(parsed as UsageResponse, {}, { now: NOW, holdPct: 95, first: false });
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.key).toBe("stencil:5h:omp pass");
 	});
 });

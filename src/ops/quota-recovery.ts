@@ -2,7 +2,7 @@
 
 import { attempt } from "../attempt";
 import { defined, list, num, rec, str } from "../omp/type-guards";
-import type { UsageReport, UsageResponse } from "../omp/usage-json";
+import { chatUsageLimits, type UsageReport, type UsageResponse } from "../omp/usage-json";
 import {
 	FALLBACK_QUOTA_RELEASE_MS,
 	holdResetFormat,
@@ -190,7 +190,7 @@ export function providerHeadroomStatus(
 	// pct. An uncomputable limit is no evidence either way; a report with no computable limit stays exhausted.
 	const hasHeadroom = (report: UsageReport): boolean => {
 		if (!counts(report)) return false;
-		const usable = report.limits
+		const usable = chatUsageLimits(report.limits)
 			.map((limit) => (limit.status === "exhausted" ? Number.POSITIVE_INFINITY : usedPercentOfLimit(limit)))
 			.filter((used): used is number => used !== undefined);
 		return usable.length > 0 && usable.every((used) => used < holdPct);

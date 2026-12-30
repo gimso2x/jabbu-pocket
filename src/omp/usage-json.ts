@@ -26,6 +26,13 @@ export interface UsageLimit {
 		resetLabel?: string;
 	};
 	status?: string;
+	/** Normalized `scope.tier` (e.g. `"media"` for media-only budgets that never gate chat). */
+	scopeTier?: string;
+}
+
+/** Filters out media-only usage limits (`scope.tier === "media"`) so they never affect chat quota checks. */
+export function chatUsageLimits(limits: readonly UsageLimit[]): UsageLimit[] {
+	return limits.filter((limit) => limit.scopeTier?.trim().toLowerCase() !== "media");
 }
 
 /** Saved rate-limit reset credit inventory of one provider report (counts and soonest expiry only, no PII or text). */
@@ -166,7 +173,19 @@ function limitOf(value: unknown): UsageLimit | undefined {
 	if (label === undefined || amount === undefined) return undefined;
 	const window = limitWindow(record.window);
 	const status = str(record.status);
-	return { label, amount, ...(window === undefined ? {} : { window }), ...(status === undefined ? {} : { status }) };
+	const scope =
+		typeof record.scope === "object" && record.scope !== null && !Array.isArray(record.scope)
+			? (record.scope as Record<string, unknown>)
+			: undefined;
+	const rawTier = scope === undefined ? undefined : str(scope.tier)?.trim().toLowerCase();
+	const scopeTier = rawTier === undefined || rawTier === "" ? undefined : rawTier;
+	return {
+		label,
+		amount,
+		...(window === undefined ? {} : { window }),
+		...(status === undefined ? {} : { status }),
+		...(scopeTier === undefined ? {} : { scopeTier }),
+	};
 }
 
 function reportOf(value: unknown): UsageReport | undefined {

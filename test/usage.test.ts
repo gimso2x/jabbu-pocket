@@ -182,6 +182,43 @@ describe("usage", () => {
 			expect(JSON.stringify(parsed)).not.toContain("metadata");
 		});
 
+		test("normalizes scope.tier into scopeTier and omits empty, non-string, or absent tiers", () => {
+			const parsed = parseUsageResponse({
+				reports: [
+					{
+						provider: "stencil",
+						limits: [
+							{
+								label: "omp pass media",
+								amount: { unit: "percent", usedFraction: 1 },
+								scope: { provider: "stencil", windowId: "30d", tier: "  MeDiA " },
+							},
+							{
+								label: "blank tier",
+								amount: { unit: "percent", usedFraction: 0.1 },
+								scope: { tier: "   " },
+							},
+							{
+								label: "non-string tier",
+								amount: { unit: "percent", usedFraction: 0.2 },
+								scope: { tier: 123 },
+							},
+							{
+								label: "no scope",
+								amount: { unit: "percent", usedFraction: 0.3 },
+							},
+						],
+					},
+				],
+			});
+			expect(parsed?.reports[0]?.limits).toEqual([
+				{ label: "omp pass media", amount: { unit: "percent", usedFraction: 1 }, scopeTier: "media" },
+				{ label: "blank tier", amount: { unit: "percent", usedFraction: 0.1 } },
+				{ label: "non-string tier", amount: { unit: "percent", usedFraction: 0.2 } },
+				{ label: "no scope", amount: { unit: "percent", usedFraction: 0.3 } },
+			]);
+		});
+
 		test("preserves numeric usageAuthRejected in accountsWithoutUsage and ignores non-numeric values", () => {
 			const parsed = parseUsageResponse({
 				reports: [],
