@@ -630,6 +630,78 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		expect(tracker.evaluateUsageRecovery(oneStale, 95, BASE_NOW + 2 * 60_000)).toEqual([]);
 		expect(tracker.hasHolds).toBe(true);
 	});
+
+	test("rebases a fast-clock hold on rollback so safety windows and resets stay bounded", () => {
+		const fastNow = BASE_NOW + 24 * 3_600_000;
+		const serialized = JSON.stringify({
+			version: 1,
+			holds: [
+				{
+					provider: "anthropic",
+					reason: "quota exceeded",
+					hitAt: fastNow - 60_000,
+					lastErrorAt: fastNow,
+					resetAt: fastNow + 30 * 60_000,
+					origins: ["discord/dm/1"],
+				},
+			],
+		});
+		const restored = new QuotaRecoveryTracker();
+		expect(restored.restore(serialized, BASE_NOW)).toEqual({ kind: "ok", value: 1 });
+		expect(restored.takeRebased()).toBe(true);
+		expect(restored.takeRebased()).toBe(false);
+		expect(restored.listHolds()[0]).toMatchObject({
+			hitAt: BASE_NOW - 60_000,
+			lastErrorAt: BASE_NOW,
+			resetAt: BASE_NOW + 30 * 60_000,
+		});
+		// Repeated checks within the rebased 5h window must not push it forward.
+		expect(restored.checkLiftsAndExpiry(BASE_NOW + 3_600_000)).toEqual([]);
+		expect(restored.takeRebased()).toBe(false);
+		expect(restored.checkLiftsAndExpiry(BASE_NOW + 4 * 3_600_000)).toEqual([]);
+		expect(restored.takeRebased()).toBe(false);
+		expect(restored.checkLiftsAndExpiry(BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toEqual([
+			{ provider: "anthropic", origins: ["discord/dm/1"], reason: "safety_timeout" },
+		]);
+
+		// In-memory rollback rebases on holdForProvider / evaluateUsageRecovery and accepts post-correction reports.
+		const live = new QuotaRecoveryTracker();
+		quotaError(live, { provider: "zai", now: fastNow });
+		expect(live.holdForProvider("zai", BASE_NOW)).toBeDefined();
+		expect(live.takeRebased()).toBe(true);
+		expect(
+			live.evaluateUsageRecovery({ reports: [percentReport("zai", 0.2, undefined, BASE_NOW + 1_000)] }, 95, BASE_NOW + 2_000),
+		).toEqual([{ provider: "zai", origins: ["discord/dm/1"], reason: "headroom_recovered" }]);
+
+		// Unmetered hold releases after UNMETERED_QUOTA_HOLD_MS once rebased.
+		const unmetered = new QuotaRecoveryTracker();
+		quotaError(unmetered, { provider: "custom", now: fastNow });
+		expect(unmetered.evaluateUsageRecovery({ reports: [] }, 95, BASE_NOW)).toEqual([]);
+		expect(unmetered.takeRebased()).toBe(true);
+		expect(unmetered.evaluateUsageRecovery({ reports: [] }, 95, BASE_NOW + UNMETERED_QUOTA_HOLD_MS)).toEqual([
+			{ provider: "custom", origins: ["discord/dm/1"], reason: "unmetered_elapsed" },
+		]);
+	});
+
+	test("keeps absolute past resets intact and clamps far-future resets to 30 days", () => {
+		const fastNow = BASE_NOW + 24 * 3_600_000;
+		const absoluteReset = BASE_NOW + 2 * 3_600_000;
+		const tracker = new QuotaRecoveryTracker();
+		quotaError(tracker, { provider: "anthropic", now: fastNow, resetAt: absoluteReset });
+		quotaError(tracker, { provider: "openai", now: BASE_NOW, resetAt: BASE_NOW + 90 * 86_400_000 });
+		expect(tracker.checkLiftsAndExpiry(BASE_NOW)).toEqual([]);
+		expect(tracker.takeRebased()).toBe(true);
+		const holds = new Map(tracker.listHolds().map((h) => [h.provider, h]));
+		expect(holds.get("anthropic")?.resetAt).toBe(absoluteReset);
+		expect(holds.get("openai")?.resetAt).toBe(BASE_NOW + 30 * 86_400_000);
+	});
+
+	test("shouldProbeNow probes immediately when wall clock steps backwards", () => {
+		const tracker = new QuotaRecoveryTracker();
+		expect(tracker.shouldProbeNow(BASE_NOW - 1_000, BASE_NOW, 300_000)).toBe(false);
+		quotaError(tracker, { provider: "anthropic", now: BASE_NOW });
+		expect(tracker.shouldProbeNow(BASE_NOW - 1_000, BASE_NOW, 300_000)).toBe(true);
+	});
 });
 
 describe("mailbox & recovery tool-free auto-closure", () => {

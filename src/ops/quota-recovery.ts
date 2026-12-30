@@ -211,12 +211,50 @@ function holdBlocks(hold: InternalHold, now: number): boolean {
 	return sinceLastError < FALLBACK_QUOTA_RELEASE_MS || (hold.resetAt !== undefined && now < hold.resetAt);
 }
 
+/**
+ * Re-anchors a hold stamped while the host clock ran fast so no safety window or reset exceeds one budget window
+ * after a backward clock correction. Relative resets (`resetAt > failedAt`) shift back with the skew; absolute
+ * server UTC resets (`<= failedAt`) stay intact, and far-future resets clamp to `now + MAX_FUTURE_RESET_MS`.
+ */
+function rebaseHold(hold: InternalHold, now: number): boolean {
+	const failedAt = hold.lastErrorAt ?? hold.hitAt;
+	let changed = false;
+	if (failedAt > now) {
+		const skew = failedAt - now;
+		if (hold.resetAt !== undefined && hold.resetAt > failedAt) hold.resetAt -= skew;
+		if (hold.lastErrorAt !== undefined && hold.lastErrorAt > now) hold.lastErrorAt = now;
+		if (hold.hitAt > now) hold.hitAt = now;
+		changed = true;
+	} else if (hold.hitAt > now) {
+		hold.hitAt = now;
+		changed = true;
+	}
+	const maxReset = now + MAX_FUTURE_RESET_MS;
+	if (hold.resetAt !== undefined && hold.resetAt > maxReset) {
+		hold.resetAt = maxReset;
+		changed = true;
+	}
+	return changed;
+}
+
 /** 공급자 한도 오류로 보류된 대화방과 복구 감시 상태를 추적한다. */
 export class QuotaRecoveryTracker {
 	readonly #holds = new Map<string, InternalHold>();
+	#rebased = false;
 
 	get hasHolds(): boolean {
 		return this.#holds.size > 0;
+	}
+
+	/** Returns true once when a hold was rebased by a backward clock correction since the last call. */
+	takeRebased(): boolean {
+		const dirty = this.#rebased;
+		this.#rebased = false;
+		return dirty;
+	}
+
+	#rebase(hold: InternalHold, now: number): void {
+		if (rebaseHold(hold, now)) this.#rebased = true;
 	}
 
 	listHolds(): RuntimeQuotaHold[] {
@@ -253,8 +291,11 @@ export class QuotaRecoveryTracker {
 		lifts?: ReadonlyMap<string, QuotaLiftEntry>,
 		originKey?: string,
 	): RuntimeQuotaHold | undefined {
-		const waits = (hold: InternalHold | undefined): hold is InternalHold =>
-			hold !== undefined && !isLifted(hold.provider, now, lifts) && holdBlocks(hold, now);
+		const waits = (hold: InternalHold | undefined): hold is InternalHold => {
+			if (hold === undefined) return false;
+			this.#rebase(hold, now);
+			return !isLifted(hold.provider, now, lifts) && holdBlocks(hold, now);
+		};
 		const exact = this.#holds.get(providerKey(provider ?? ""));
 		if (waits(exact)) return toSnapshot(exact);
 		const wild = this.#holds.get("*");
@@ -281,6 +322,7 @@ export class QuotaRecoveryTracker {
 
 	evaluateUsageRecovery(response: UsageResponse, holdPct: number, now: number): QuotaReleaseEvent[] {
 		return this.#release((hold) => {
+			this.#rebase(hold, now);
 			const failedAt = hold.lastErrorAt ?? hold.hitAt;
 			const status = providerHeadroomStatus(response, hold.provider, holdPct, freshAfterFailure(failedAt, now));
 			if (status === "recovered") return "headroom_recovered";
@@ -291,6 +333,7 @@ export class QuotaRecoveryTracker {
 
 	checkLiftsAndExpiry(now: number, lifts?: ReadonlyMap<string, QuotaLiftEntry>): QuotaReleaseEvent[] {
 		return this.#release((hold) => {
+			this.#rebase(hold, now);
 			if (isLifted(hold.provider, now, lifts)) return "manual_lift";
 			return holdBlocks(hold, now) ? undefined : "safety_timeout";
 		});
@@ -298,6 +341,7 @@ export class QuotaRecoveryTracker {
 
 	shouldProbeNow(now: number, lastPollAt: number, pollMs: number): boolean {
 		if (!this.hasHolds) return false;
+		if (now < lastPollAt) return true;
 		for (const hold of this.#holds.values()) {
 			if (hold.resetAt !== undefined && hold.resetAt <= now && lastPollAt < hold.resetAt) return true;
 		}
@@ -310,6 +354,7 @@ export class QuotaRecoveryTracker {
 
 	restore(raw: string | undefined, now: number = Date.now()): StateLoadResult<number> {
 		this.#holds.clear();
+		this.#rebased = false;
 		const loaded = loadJsonTextState(raw, (value) => {
 			const { version, holds } = rec(value);
 			return version === 1 && Array.isArray(holds) ? holds : undefined;
@@ -336,14 +381,16 @@ export class QuotaRecoveryTracker {
 			const origins = list(saved.origins).filter(
 				(origin): origin is string => typeof origin === "string" && origin !== "",
 			);
-			this.#holds.set(key, {
+			const hold: InternalHold = {
 				provider: key,
 				reason,
 				hitAt,
 				lastErrorAt: num(saved.lastErrorAt),
 				resetAt,
 				origins: new Set(origins),
-			});
+			};
+			this.#rebase(hold, now);
+			this.#holds.set(key, hold);
 		}
 		return { kind: "ok", value: this.#holds.size };
 	}
