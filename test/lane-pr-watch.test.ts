@@ -2,20 +2,20 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { DiscordChannel } from "../src/discord/channel";
+import { type Api as CiApi, ghApiOf } from "../src/lanes/gh-read";
 import { type PrWatchCtx, PrWatchRunner } from "../src/lanes/manager-pr-watch";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { ProcResult, ProcRunner, PrTools } from "../src/lanes/pr";
-import { type CiApi, type CiVerdict, GITHUB_ACTIONS_APP_ID, readCi } from "../src/lanes/pr-ci";
+import { type CiVerdict, GITHUB_ACTIONS_APP_ID, readCi } from "../src/lanes/pr-ci";
 import {
 	diffPr,
 	excerpt,
-	ghApiOf,
 	PR_WATCH_IGNORE,
 	PR_WATCH_INTERVAL_MS,
 	parsePrRef,
+	prWatchLine,
 	prWatchPass,
 } from "../src/lanes/pr-watch";
-import { prWatchLine } from "../src/lanes/pr-watch-line";
 import { parsePrWatchCommand } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";

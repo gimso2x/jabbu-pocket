@@ -47,4 +47,4 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 
 ## 덮인 파일 게이트
 
-`covered.blobs`는 `scripts/tla-covered.ts`의 `LAND_COVERED` 목록에 있는 파일 5개(위 네 반영 소스와 `src/lanes/pr-ci.ts`)의 `git hash-object` 값이다. `bun run check`의 `bun scripts/tla-covered.ts`가 작업 트리와 대조해, 하나라도 바뀌면 바뀐 파일 이름을 출력하고 실패한다. 바뀐 동작이 모델과 맞는지 다시 보고 `bun scripts/tla-check.ts`로 확인한 뒤 `--record`로 다시 기록한다.
+`covered.blobs`는 `scripts/tla-covered.ts`의 `LAND_COVERED` 목록에 있는 파일 6개(위 네 반영 소스와 `src/lanes/pr-ci.ts`·`src/lanes/gh-read.ts`)의 `git hash-object` 값이다. `bun run check`의 `bun scripts/tla-covered.ts`가 작업 트리와 대조해, 하나라도 바뀌면 바뀐 파일 이름을 출력하고 실패한다. 바뀐 동작이 모델과 맞는지 다시 보고 `bun scripts/tla-check.ts`로 확인한 뒤 `--record`로 다시 기록한다.

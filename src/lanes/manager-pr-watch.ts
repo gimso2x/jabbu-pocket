@@ -1,19 +1,10 @@
 import type { LanePr } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { unmention } from "./chat-text";
+import { ghApiOf, ghGraphqlOf, ghLoginOf } from "./gh-read";
 import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
 import { defaultPrTools } from "./pr";
-import {
-	excerpt,
-	ghApiOf,
-	ghLoginOf,
-	PR_WATCH_IGNORE,
-	PR_WATCH_INTERVAL_MS,
-	parsePrRef,
-	prWatchPass,
-} from "./pr-watch";
-import { prWatchLine } from "./pr-watch-line";
-import { ghGraphqlOf } from "./pr-watch-probe";
+import { excerpt, PR_WATCH_IGNORE, PR_WATCH_INTERVAL_MS, parsePrRef, prWatchLine, prWatchPass } from "./pr-watch";
 
 /** What the watcher needs of its lane manager. */
 export interface PrWatchCtx {
@@ -92,7 +83,7 @@ export class PrWatchRunner {
 	 * One pr-watch pass: reads the PR through `gh api --method GET`, posts what is new into the
 	 * lane thread — each line first, the cursor after, so a crash repeats a line rather than losing it — and saves the
 	 * cursor to `meta.pr.watch`. A failed read changes nothing for that PR and warns once per distinct reason. The
-	 * GraphQL probe runs first: a PR it saw unchanged skips the detailed read (`pr-watch-probe.ts`).
+	 * GraphQL probe runs first: a PR it saw unchanged skips the detailed read (`probePass`).
 	 */
 	async #pass(name: string): Promise<void> {
 		const { store, log, clock } = this.#ctx.deps;
