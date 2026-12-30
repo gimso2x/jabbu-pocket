@@ -104,7 +104,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령은 `index.ts`의 `COMMANDS` 표에 있고 모듈은 실행할 때 읽는다(§8 콜드 스타트). 실패 글과 종료 코드로 끝맺는 일은 `command.ts`, 데몬에 묻고 기다리는 일은 `ask-daemon.ts`가 맡는다. 사용법 줄은 잎 모듈 `usage.ts`에만 있어 도움말이 명령 모듈을 읽지 않는다 (파일: `src/cli/index.ts`, `command.ts`, `ask-daemon.ts`, `help.ts`, `usage.ts`) |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머, 시작 시 복구·종료 시 drain, 대화별 호스트 도구 선택, 드라이버 팩토리 (파일: `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts`, `daemon-promises.ts`) |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)·origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 트리 종료, 파일 감시 (파일: `mailbox.ts`, `origin.ts`, `recall.ts`, `terminate-tree.ts`, `promise-parse.ts`) |
-| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다. 새 대화용으로 미리 띄운 omp 하나도 여기서 쥔다. 모양을 모르는 값은 `type-guards.ts`의 함수(`rec`·`str`·`num`·`list`·`entriesOf`)로 읽는다 (파일: `driver.ts`, `rpc-client.ts`, `rpc-child.ts`, `standby.ts`, `agy-driver.ts`, `type-guards.ts`) |
+| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다. 새 대화용으로 미리 띄운 omp 하나도 여기서 쥔다. 모양을 모르는 값은 `type-guards.ts`의 함수(`rec`·`str`·`num`·`list`·`entriesOf`)로 읽는다. omp가 보낸 글의 모양은 `rpc-frames.ts`의 표로 읽고, 자식 하나(`Life`)와 턴 하나(`Turn`)의 상태는 `rpc-driver.ts`만 쥔다 (파일: `driver.ts`, `rpc-driver.ts`, `rpc-client.ts`, `rpc-frames.ts`, `rpc-tools.ts`, `rpc-child.ts`, `standby.ts`, `agy-driver.ts`, `type-guards.ts`) |
 | `src/channel/` | 플랫폼 무관 어댑터 계약과 공용 전달 펌프 (파일: `adapter.ts`, `port.ts`, `pump.ts`) |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필) (파일: `adapter.ts`) |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 (파일: `db.ts`, `table.ts`, `transitions.ts`, `schema-version.ts`) |
@@ -228,7 +228,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 스키마 정의 파일: `src/store/db-schema.ts`, `src/store/table.ts`, `src/store/db-rows.ts`, `src/store/lane-rows.ts`, `src/store/followup-timers.ts`, `src/store/card-answers.ts`, `src/store/db-sending.ts`, `src/store/rename-migration.ts`, `src/store/removed-tables.ts`, `src/store/schema-version.ts`, `src/store/followups.ts`, `src/store/promises.ts`, `src/monitors/ledger.ts` | I6의 버전 올림과 이전 시험(§9) |
 | `src/release/leak-check.ts` | 누출 검사를 느슨하게 하는 변경(패턴 삭제·건너뛰기 조건 추가)은 이유와 대체 검사를 PR 본문에 적는다 |
 | `src/dashboard/server.ts`, `src/safety/host-guard.ts`, `src/allowed-hosts.ts`, `src/daemon/ipc.ts`, `src/daemon/host-mcp-server.ts`, `src/lock.ts` | I10. 바인드 주소·권한·Host 검사·잠금을 느슨하게 하지 않는다. 바꾸면 거부 경우의 시험을 같이 넣는다 |
-| `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 omp RPC 계약 확인 |
+| `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/rpc-frames.ts`, `src/omp/rpc-tools.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 omp RPC 계약 확인 |
 | `src/redact.ts`, `src/safety/**`, `src/prompt-language.ts` | 비밀이 새는 길·승인 우회 길이 생기지 않는지 적대 시험 추가 |
 | `src/channel/adapter.ts`, `src/channel/port.ts`, `src/channel/types.ts` | 어댑터 계약: Discord 어댑터와 테스트 전송(`src/discord/test-transport.ts`)을 같은 PR에서 맞춘다 |
 | `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`, `src/lanes/pr-ci.ts`, `src/lanes/land.ts`, `src/lanes/land-outside.ts` | I19. `Land.tla`가 덮는 파일(`LAND_COVERED`). 첫 행과 같은 절차로 모델을 확인하고, 머지가 두 번 일어나거나 빨간 기준에 머지되는 경우의 시험을 같이 넣는다 |

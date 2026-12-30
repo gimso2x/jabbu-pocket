@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -972,6 +972,21 @@ for await (const chunk of Bun.stdin.stream()) {
 			await client.start();
 			await client.stop();
 			expect(peer.signals).toEqual(["SIGTERM"]);
+		});
+
+		test("stop() never signals the group of a protected pid (this process's own)", async () => {
+			const kill = spyOn(process, "kill").mockImplementation(() => true);
+			try {
+				const peer = new FakeOmpPeer();
+				const spawn: typeof peer.spawn = (argv, options) => ({ ...peer.spawn(argv, options), pid: process.pid });
+				const client = clientOf(peer, { spawn });
+				await client.start();
+				await client.stop();
+				expect(peer.signals).toEqual(["SIGTERM"]);
+				expect(kill.mock.calls).toEqual([]);
+			} finally {
+				kill.mockRestore();
+			}
 		});
 
 		test("stop() clears the SIGKILL timer #onExit armed when the child died on its own", async () => {
