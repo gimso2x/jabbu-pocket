@@ -1,6 +1,55 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fchmodSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 
+const RENAME_RETRY_TIMEOUT_MS = 1_500;
+const RENAME_RETRY_INTERVAL_MS = 20;
+
+interface AtomicRenameWait {
+	now(): number;
+	sleep(ms: number): void;
+	platform?: NodeJS.Platform;
+}
+
+const REAL_RENAME_WAIT: AtomicRenameWait = {
+	now: () => performance.now(),
+	sleep: (ms) => Bun.sleepSync(ms),
+};
+
+function isRetryableRenameError(error: unknown, platform: NodeJS.Platform): boolean {
+	const code =
+		typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+			? error.code
+			: undefined;
+	if (code === "EBUSY") return true;
+	return platform === "win32" && (code === "EPERM" || code === "EACCES");
+}
+
+function cleanupPreserving(tmp: string, original: unknown): never {
+	try {
+		rmSync(tmp, { force: true });
+	} catch (cleanupError) {
+		if (original instanceof Error) {
+			const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+			original.message += `; temporary file cleanup failed: ${detail}`;
+		}
+	}
+	throw original;
+}
+
+function renameWithRetry(tmp: string, path: string, wait: AtomicRenameWait): void {
+	const platform = wait.platform ?? process.platform;
+	const deadline = wait.now() + RENAME_RETRY_TIMEOUT_MS;
+	for (;;) {
+		try {
+			renameSync(tmp, path);
+			return;
+		} catch (error) {
+			if (!isRetryableRenameError(error, platform) || wait.now() >= deadline) throw error;
+		}
+		wait.sleep(RENAME_RETRY_INTERVAL_MS);
+	}
+}
+
 /**
  * Creates a new regular file strictly without following symlinks (`O_CREAT | O_EXCL | O_NOFOLLOW`). A given `mode`
  * is set exactly (`fchmod`, so the umask cannot narrow it); without one the file gets `0o666` minus the umask. With
@@ -29,8 +78,7 @@ export function writeExclusiveNoFollow(
 			closeSync(fd);
 		}
 	} catch (error) {
-		rmSync(path, { force: true });
-		throw error;
+		cleanupPreserving(path, error);
 	}
 }
 
@@ -47,16 +95,15 @@ export function writeExclusiveNoFollow(
 export function writeFileAtomic(
 	path: string,
 	data: string | Uint8Array,
-	options: { mode?: number; fsync?: boolean; beforeRename?: () => void } = {},
+	options: { mode?: number; fsync?: boolean; beforeRename?: () => void; renameWait?: AtomicRenameWait } = {},
 ): string {
 	const tmp = `${path}.tmp-${randomUUID()}`;
 	writeExclusiveNoFollow(tmp, data, options);
 	try {
 		options.beforeRename?.();
-		renameSync(tmp, path);
+		renameWithRetry(tmp, path, options.renameWait ?? REAL_RENAME_WAIT);
 	} catch (error) {
-		rmSync(tmp, { force: true });
-		throw error;
+		cleanupPreserving(tmp, error);
 	}
 	return path;
 }
