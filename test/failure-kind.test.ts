@@ -13,6 +13,7 @@ import {
 	extractResetDurationOrTime,
 	HTTP_402,
 	isAuthError,
+	isBillingExhausted,
 	SERVER_UNAVAILABLE,
 } from "../src/core/failure-patterns";
 import {
@@ -1224,5 +1225,47 @@ describe("classifyFailure: provider_refusal", () => {
 		["429 rate limit exceeded", "provider_limit"],
 	] as const)("keeps %s as %s", (msg, expected) => {
 		expect(classifyFailure(msg).kind).toBe(expected);
+	});
+});
+
+describe("classifyFailure: OpenRouter in-flight 402 credit hold", () => {
+	test("classifies full OpenRouter in-flight 402 JSON as rate_limited with Retry-After", () => {
+		const payload = JSON.stringify({
+			error: {
+				code: 402,
+				message:
+					"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.",
+				metadata: {
+					reason: "in_flight_budget_exhausted",
+					limit_source: "openrouter_in_flight_budget",
+					headers: { "Retry-After": "5" },
+				},
+			},
+		});
+		expect(classifyFailure(payload)).toEqual({
+			kind: "provider_limit",
+			limitScope: "rate_limited",
+			resetAt: "5s 뒤",
+		});
+		expect(isBillingExhausted(payload)).toBe(false);
+	});
+
+	test.each([
+		"402 This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.",
+		"in_flight_budget_exhausted",
+		"openrouter_in_flight_budget",
+	])("classifies %s as rate_limited and not billing exhausted", (msg) => {
+		expect(classifyFailure(msg)).toEqual({ kind: "provider_limit", limitScope: "rate_limited" });
+		expect(isBillingExhausted(msg)).toBe(false);
+	});
+
+	test.each([
+		"402 Payment Required: insufficient credits",
+		"402 This request requires more credits",
+		"402 billing_hard_limit_reached",
+	])("keeps ordinary billing error %s as quota", (msg) => {
+		expect(classifyFailure(msg).kind).toBe("provider_limit");
+		expect(classifyFailure(msg).limitScope).toBe("quota");
+		expect(isBillingExhausted(msg)).toBe(true);
 	});
 });
