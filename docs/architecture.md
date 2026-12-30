@@ -108,7 +108,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/channel/` | 플랫폼 무관 어댑터 계약과 공용 전달 펌프 (파일: `adapter.ts`, `port.ts`, `pump.ts`) |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필) (파일: `adapter.ts`) |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 (파일: `db.ts`, `table.ts`, `transitions.ts`, `schema-version.ts`) |
-| `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 (파일: `approval.ts`, `host-tools.ts`, `prompt.ts`) |
+| `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 (파일: `approval.ts`(카드의 생애), `open-ask.ts`(열린 물음 하나), `approval-card.ts`(카드 글·버튼), `host-tools.ts`, `prompt.ts`) |
 | `src/redact.ts`, `src/redact-json.ts` | 비밀 마스킹(로그·DB·전송 전부). 도구 인자는 `redact-json.ts`가 JSON으로 바꾸기 전에 가린다 |
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
 | `src/attempt.ts` | 던진 오류를 값으로 바꾸기(`attempt`), 오류의 글과 코드 읽기(`errorMessage`·`errorCode`) |
@@ -190,7 +190,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I8 | 사람은 오너 한 명만 받는다(`src/core/normalize.ts`의 `isOwner`). 오너가 아닌 사용자의 메시지·버튼·파일은 무시하거나 거절한다. 예외는 설정한 피어 봇(`channels.discord.peerBots`)의 서버 채널 멘션뿐이고, 그 글은 명령·끼어들기가 아니며, 피어 봇이 쓴 대화에서 새로 뜨는 자식은 줄어든 호스트 도구(파일 올리기·승인 요청·위임)만 받는다(재시작 뒤에도). 이미 떠 있던 자식은 제한 도구를 부르는 순간 거절된다. 등록 피어의 `wakeCommand`는 오너·이 봇·등록 피어의 멘션으로만 실행된다 (지키는 곳: 표 아래 I8 각주) | `test/discord-adapter.test.ts`, `test/peer-inbound.test.ts`. 오너가 아닌 사람의 첨부를 받지 않는 것을 직접 보는 시험은 없다 |
 | I9 | 비밀값은 로그·DB·채팅 전송에 원문으로 나가지 않는다(omp 자식 환경은 `buildChildEnv`가 예약 접두 변수를 지운다). 마스킹은 끄는 스위치가 없다(`readUploadable` 포함). 공개로 나가는 diff는 머지 직전 누출 검사를 거친다 (지키는 곳: `src/redact.ts`, `src/safety/secret-index.ts`, `src/safety/host-tools.ts`(`readUploadable`), `src/release/leak-check.ts`) | `test/redact.test.ts`, `test/secret-index.test.ts` |
 | I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용한다(설정과 명령줄에서 거른다). 모든 요청의 `Host`를 먼저 보고, 현황판 라우트는 GET·HEAD만 받고 쓰기는 405다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(`src/lock.ts` 잠금) (지키는 곳: `src/dashboard/server.ts`, `src/safety/host-guard.ts`, `src/config-keys.ts`, `src/cli/dashboard.ts`, `src/daemon/ipc.ts`) | `test/config.test.ts`, `test/dashboard.test.ts` |
-| I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이고 두 번 눌러도 한 번만 반영한다 (지키는 곳: `src/safety/approval.ts`, `src/safety/answer-ledger.ts`) | `test/approval-durable.test.ts`. "모두 카드를 거친다"는 쪽은 게이트 없음(리뷰) |
+| I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이고 두 번 눌러도 한 번만 반영한다 (지키는 곳: `src/safety/approval.ts`) | `test/approval-durable.test.ts`. "모두 카드를 거친다"는 쪽은 게이트 없음(리뷰) |
 | I12 | 새 설정 키는 `LIVE`·`RESTART`·`CLI`(`src/config-keys.ts`) 중 하나에 선언한다. 지운 키는 조용히 무시하지 않는다. `removed`로 적은 키는 거부하고 `ignored`로 적은 키는 경고한다(`REMOVED`). `config.json` 저장(파일 감시)·SIGHUP·`reload`는 같은 `reloadConfig` 규칙으로 반영한다 (지키는 곳: `src/config-keys.ts`, `src/daemon/reload.ts`) | 컴파일(`JabbuConfig`가 선언에서 나온다), `test/reload.test.ts` |
 | I13 | 모듈 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 (지키는 곳: `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts`) | `bun run check`, `bun run knip` |
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep·동기 계산의 벽시계 상한 금지) (지키는 곳: `src/dev/test-sleeps.ts`) | `src/dev/test-sleeps.ts`, `test/test-sleeps.test.ts` |
