@@ -40,6 +40,8 @@ const ZONES: ReadonlyArray<{ floor: LaneRisk; globs: readonly string[] }> = [
 			"src/lock.ts",
 			"src/omp/rpc-client.ts",
 			"src/omp/rpc-driver.ts",
+			"src/omp/rpc-frames.ts",
+			"src/omp/rpc-tools.ts",
 			"src/omp/driver.ts",
 			"src/redact.ts",
 			"src/safety/**",

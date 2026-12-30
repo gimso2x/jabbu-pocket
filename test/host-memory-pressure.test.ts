@@ -9,7 +9,7 @@ import { IDLE_STOP_MS, type InboundRecord, MONITOR_IDLE_STOP_MS } from "../src/c
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { createLogger } from "../src/log";
 import type { OmpState } from "../src/omp/driver";
-import { TAIL_HOLD_MAX_MS } from "../src/omp/rpc-unsettled-tail";
+import { TAIL_HOLD_MAX_MS } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { sampleCgroupMemory } from "../src/turn/cgroup-memory";
