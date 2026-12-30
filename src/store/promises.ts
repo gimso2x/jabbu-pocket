@@ -88,7 +88,7 @@ export class PromiseLedger {
 	 */
 	insertAll(inputs: readonly NewPromise[]): number[] {
 		const promises = PROMISES.on(this.#db);
-		return this.#db.transaction((): number[] =>
+		const write = this.#db.transaction((): number[] =>
 			inputs.flatMap(({ now, ...input }) => {
 				const { originKey, turnOp, epoch, said, deliveryId, dueAt } = input;
 				const twin = promises.get({ originKey, turnOp, epoch, said }, "ORDER BY id");
@@ -100,7 +100,8 @@ export class PromiseLedger {
 					promises.update({ id: twin.id, state: "open" }, { dueAt: Math.max(twin.dueAt, dueAt) });
 				return [];
 			}),
-		)();
+		);
+		return write.immediate();
 	}
 
 	/** The inbound rows a turn of the origin answered (`op_ref` is the turn's op): empty for a command, a notice or a row the ledger never dispatched. */

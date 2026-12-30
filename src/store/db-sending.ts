@@ -19,9 +19,10 @@ export function addMissingColumns(
 /**
  * A CHECK constraint cannot be ALTERed in SQLite, so a table whose constraint lacks the status `added` is rebuilt
  * (rename, `create`, copy, drop) in one transaction: every column both tables have is copied as is, columns the old
- * table lacks stay NULL or default.
+ * table lacks stay NULL or default. Every open calls it, so a table already in shape takes no write lock.
  */
 export function rebuildWithoutStatus(db: Database, table: string, added: string, create: () => void): void {
+	if (!lacksStatus(db, table, added)) return;
 	db.transaction(() => {
 		if (!lacksStatus(db, table, added)) return;
 		db.run(`ALTER TABLE ${table} RENAME TO ${table}_old`);
@@ -30,7 +31,7 @@ export function rebuildWithoutStatus(db: Database, table: string, added: string,
 		const kept = columnsOf(db, `${table}_old`).filter((name) => fresh.has(name));
 		db.run(`INSERT INTO ${table} (${kept}) SELECT ${kept} FROM ${table}_old`);
 		db.run(`DROP TABLE ${table}_old`);
-	})();
+	}).immediate();
 }
 
 function lacksStatus(db: Database, table: string, status: string): boolean {
