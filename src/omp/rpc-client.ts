@@ -187,7 +187,7 @@ export class OmpRpcClient {
 	#child: RpcChild | undefined;
 	#ready: PromiseWithResolvers<Frame> | undefined;
 	#stopping: Promise<void> | undefined;
-	/** The SIGKILL that follows a SIGTERM; stop() replaces the one #onExit arms when a child dies on its own. */
+	/** The SIGKILL #onExit arms when a child dies on its own; stop() clears it and arms its own. */
 	#kill: ReturnType<typeof setTimeout> | undefined;
 	#protocol2 = false;
 	/** Set once the child has exited: later requests fail with it instead of waiting for an answer that cannot come. */
@@ -292,9 +292,9 @@ export class OmpRpcClient {
 	async #end(child: RpcChild): Promise<void> {
 		clearTimeout(this.#kill);
 		this.#rejectAll(new Error("rpc client stopped"));
-		this.#terminate(child);
+		const kill = this.#terminate(child);
 		await child.exited.catch(() => null);
-		clearTimeout(this.#kill);
+		clearTimeout(kill);
 		if (isProtectedPgid(child.pid)) return;
 		// The group may be gone (pgid reused): only signal stragglers while it is still there.
 		try {
@@ -305,9 +305,9 @@ export class OmpRpcClient {
 		}
 	}
 
-	#terminate(child: RpcChild): void {
+	#terminate(child: RpcChild): ReturnType<typeof setTimeout> {
 		child.signal("SIGTERM");
-		this.#kill = setTimeout(() => child.signal("SIGKILL"), this.#options.terminationGraceMs ?? TERMINATION_GRACE_MS);
+		return setTimeout(() => child.signal("SIGKILL"), this.#options.terminationGraceMs ?? TERMINATION_GRACE_MS);
 	}
 
 	#onExit(child: RpcChild, code: number | null): void {
@@ -328,7 +328,7 @@ export class OmpRpcClient {
 		this.#exitError = new OmpDriverError("not_started", message);
 		this.#rejectAll(new Error(message));
 		// Died on its own: what it started would outlive it, so the group is ended the way stop() ends it.
-		if (this.#stopping === undefined) this.#terminate(child);
+		if (this.#stopping === undefined) this.#kill = this.#terminate(child);
 		this.#exits.emit(exit);
 	}
 

@@ -989,6 +989,42 @@ for await (const chunk of Bun.stdin.stream()) {
 			}
 		});
 
+		test("stop() called again by a tool it aborts leaves no SIGKILL timer behind", async () => {
+			const terminationGraceMs = 123_456;
+			const armed = new Set<unknown>();
+			const { setTimeout: set, clearTimeout: clear } = globalThis;
+			const timers = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) => {
+				const timer = set(run, ms);
+				if (ms === terminationGraceMs) armed.add(timer);
+				return timer;
+			}) as typeof setTimeout);
+			const clears = spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+				armed.delete(timer);
+				clear(timer as Timer);
+			});
+			try {
+				const peer = new FakeOmpPeer();
+				const client = clientOf(peer, { terminationGraceMs, spawn: goneGroupSpawn(peer) });
+				await client.start();
+				const running = Promise.withResolvers<void>();
+				const execute = (_args: unknown, { signal }: { signal: AbortSignal }): Promise<string> => {
+					signal.addEventListener("abort", () => void client.stop());
+					running.resolve();
+					return new Promise(() => {});
+				};
+				await client.registerHostTools([{ name: "q", description: "q", parameters: { type: "object" }, execute }]);
+				peer.push({ type: "host_tool_call", id: "h1", toolCallId: "t1", toolName: "q", arguments: {} });
+				await running.promise;
+				await client.stop();
+				expect(peer.signals).toEqual(["SIGTERM", "SIGTERM"]);
+				expect(armed.size).toBe(0);
+			} finally {
+				timers.mockRestore();
+				clears.mockRestore();
+				for (const timer of armed) clear(timer as Timer);
+			}
+		});
+
 		test("stop() clears the SIGKILL timer #onExit armed when the child died on its own", async () => {
 			const peer = new FakeOmpPeer();
 			const client = clientOf(peer, { terminationGraceMs: 20, spawn: goneGroupSpawn(peer) });

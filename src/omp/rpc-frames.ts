@@ -34,15 +34,15 @@ export const errorText = (error: unknown): string => (error instanceof Error ? e
 
 /** One kind of news and who hears it. */
 export class Channel<T> {
-	readonly #listeners = new Set<(value: T) => void>();
+	readonly listeners = new Set<(value: T) => void>();
 
 	readonly on = (listener: (value: T) => void): (() => void) => {
-		this.#listeners.add(listener);
-		return () => this.#listeners.delete(listener);
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
 	};
 
 	emit(value: T): void {
-		for (const listener of this.#listeners) listener(value);
+		for (const listener of this.listeners) listener(value);
 	}
 }
 

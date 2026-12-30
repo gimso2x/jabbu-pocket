@@ -301,7 +301,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	#emitExit(life: Life, exit: RpcExit): void {
 		life.exited = true;
-		this.#exits.emit({ ...exit, expected: this.#stopping });
+		// A listener may stop the driver: the ones after it hear of an expected exit.
+		for (const listener of this.#exits.listeners) listener({ ...exit, expected: this.#stopping });
 	}
 
 	#emitFinal(final: OmpFinal): void {

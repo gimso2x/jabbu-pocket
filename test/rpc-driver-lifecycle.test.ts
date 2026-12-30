@@ -130,6 +130,19 @@ describe("rpc driver: child and turn lifetimes", () => {
 		await stopped;
 	});
 
+	test("an exit listener that stops the driver: the listener after it hears of an expected exit", async () => {
+		const peer = new FakeOmpPeer();
+		const { driver, exits } = driverOf([peer]);
+		await driver.start();
+		driver.onExit(() => void driver.stop());
+		const later: OmpExitInfo[] = [];
+		driver.onExit((exit) => later.push(exit));
+		peer.exit(1);
+		await until(() => later.length === 1, "the later listener's exit");
+		expect(exits.map(({ code, expected }) => ({ code, expected }))).toEqual([{ code: 1, expected: false }]);
+		expect(later.map(({ code, expected }) => ({ code, expected }))).toEqual([{ code: 1, expected: true }]);
+	});
+
 	test("stopped while the final text is read: the next child takes no prompt until that final is out", async () => {
 		const peers = [new FakeOmpPeer(), new FakeOmpPeer()] as const;
 		peers[0].replies.set("get_last_assistant_text", () => ({ error: "model busy" }));
