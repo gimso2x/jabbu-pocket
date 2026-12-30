@@ -5,6 +5,7 @@ import { redact } from "../redact";
 import { COST_CAP_STOP_PREFIX } from "../turn/turn-cap";
 import { writeOmpLastAnswer } from "./agy-last-answer";
 import {
+	hasWorkLeft,
 	type OmpCommand,
 	type OmpCompactResult,
 	OmpDriverError,
@@ -20,26 +21,20 @@ import {
 import { buildChildEnv } from "./env";
 import { IdleVersion } from "./idle-version";
 import type { RpcExit } from "./rpc-child";
-import { OmpRpcClient, type PromptResultFrame, type RpcProtocolError } from "./rpc-client";
+import { OmpRpcClient, type PromptResultFrame, RpcCommandError, type RpcProtocolError } from "./rpc-client";
+import { Channel, errorText, type Frame, isString, listOf } from "./rpc-frames";
 import {
-	askDialogFrame,
 	buildRpcArgs,
 	cachedAvailableModels,
 	leafIdViaCursor,
-	listen,
 	persistFreshRpcSession,
 	type RpcOmpDriverOptions,
+	runFailure,
 	setRpcModel,
-	singleFlight,
 	stateOf,
-	stateWithIdleVersion,
-	type TurnEnd,
-	toDriverError,
 } from "./rpc-helpers";
 import { applySettlementTextRead } from "./rpc-settle";
-import { TurnEndWaiters } from "./rpc-turn-end";
 import { ExtensionUiTap } from "./rpc-ui-tap";
-import { type UnsettledHooks, UnsettledTurnCoordinator } from "./rpc-unsettled-tail";
 import { checkOmpRuntime } from "./runtime-check";
 
 export type { RpcOmpDriverOptions } from "./rpc-helpers";
@@ -49,11 +44,17 @@ export type { RpcOmpDriverOptions } from "./rpc-helpers";
  * still raises no stall, since the mailbox does not judge stalls during the wait. */
 export const TAIL_WAIT_MS = 15 * 60 * 1000;
 
+/** Longest a wait or an idle child is kept for work omp still has, counted from the last event or activity. */
+export const TAIL_HOLD_MAX_MS = 90 * 60 * 1000;
+
+/** How old the last answered `get_state` may be when the silence cap is judged; older means omp stopped answering. */
+export const TAIL_STATE_FRESH_MS = 2 * 60 * 1000;
+
 /** How often the wait asks `get_state` whether the session settled, for an omp that sends no `session_settled`. */
 export const TAIL_POLL_MS = 10_000;
 
 /** How long an accepted abort waits for the turn's end before the child counts as wedged. */
-export const ABORT_END_GRACE_MS = 5_000;
+const ABORT_END_GRACE_MS = 5_000;
 
 /** Driver events (not omp's) around that wait: its silence is no stall (`checkStall`); the end comes before the final. */
 export const TAIL_WAIT_START_EVENT = "tail_wait_start";
@@ -70,45 +71,99 @@ const FORWARDED_SESSION_EVENTS: ReadonlySet<string> = new Set(
 	),
 );
 
+const BLANK_EXIT: RpcExit = {
+	code: null,
+	signal: null,
+	stderr: "",
+	uptimeMs: 0,
+	readBytes: 0,
+	maxFrame: 0,
+	sinceLastMs: 0,
+};
+
+function toDriverError(error: unknown): unknown {
+	if (!(error instanceof RpcCommandError)) return error;
+	const code = error.code === "unknown_since" ? "unknown_since" : "rpc_error";
+	return new OmpDriverError(code, error.message, { rpcCode: error.code, cause: error });
+}
+
+/** One more promise step than the bare request: which of an answer and the event right behind it is seen first hangs on it. */
+const readState = async (client: OmpRpcClient): Promise<OmpState> => stateOf(await client.getState());
+
+/** One child. The driver keeps the last one until the next starts: what a final still being read asks of it stays true. */
+interface Life {
+	readonly client: OmpRpcClient;
+	readonly tap: ExtensionUiTap;
+	/** Commands go to an `open` one; of a `closed` one (being stopped) only the exit is still heard. */
+	phase: "starting" | "open" | "closed";
+	/** It was stopped to the end: it has no pid anymore, and nothing of it is heard. */
+	gone: boolean;
+	/** Its exit was reported: a final read that fails then is a dead session, not a slow one. */
+	exited: boolean;
+	/** Set when the stream broke the RPC protocol; a settlement read then fails at once instead of waiting. */
+	broken?: string;
+	/** The real exit of a broken child seen while a final was still being read: the report to send instead of a blank one. */
+	heldExit?: RpcExit;
+}
+
+/** What ends a turn: omp's `prompt_result`, or the end of its tail wait. */
+type TurnEnd = Pick<PromptResultFrame, "status" | "error">;
+
+/** The wait for a session that was not settled when the turn's `prompt_result(completed)` came. */
+interface Tail {
+	readonly life: Life;
+	/** The start event went out, so the end event must follow. */
+	announced: boolean;
+	silence?: NodeJS.Timeout;
+	poll?: NodeJS.Timeout;
+	/** The last event, or the last time an open question or host tool was seen: the hold cap counts from here. */
+	quietSince: number;
+	/** Events seen so far: a `get_state` answer that crossed one is out of date. */
+	events: number;
+	/** The last answered `get_state` and when. */
+	read?: { at: number; workLeft: boolean };
+}
+
+/** The admitted prompt; there is at most one, and none is admitted while it is there. */
+interface Turn {
+	readonly opRef: string;
+	/**
+	 * `running` until its end comes, `reading` while its final text is read (a steer in that window would start a run no
+	 * turn owns). `over`: its final went out or never will; only a tail wait still keeps it.
+	 */
+	stage: "running" | "reading" | "over";
+	tail?: Tail | undefined;
+}
+
 export class RpcOmpDriver implements OmpSessionDriver {
 	readonly #options: RpcOmpDriverOptions;
-	/** The started client: commands go here. */
-	#client: OmpRpcClient | undefined;
+	#life: Life | undefined;
+	#turn: Turn | undefined;
+	/**
+	 * What to do with the turn of a prompt not admitted yet, held so onFinal never precedes `prompt()`. There only while
+	 * a prompt is in flight: a late frame after a rejection is dropped.
+	 */
+	#early: Map<string, (turn: Turn) => void> | undefined;
+	/** Accepted aborts waiting for the turn's end: told true once it came, false when the child went first. */
+	readonly #aborting = new Set<(ended: boolean) => void>();
 	/** A start() in flight: stop() awaits it, and a second start() refuses while it runs. */
 	#starting: Promise<void> | undefined;
-	/** The client whose child is (or was last) running: its exit and stream reports count until `stop()` ends. */
-	#active: OmpRpcClient | undefined;
 	#stopping = false;
-	#adopted = false;
 	/** The stop() in flight: a re-entering stop() awaits it instead of returning. */
 	#stopPromise: Promise<void> | undefined;
-	/** The live child exited: a `#finalize` read that fails then is a dead session, not a slow one. */
-	#exited = false;
-	/** Set when the stream broke the RPC protocol; a settlement read then fails at once instead of waiting. */
-	#protocolError: string | undefined;
-	/** The real exit of a broken child seen while a final was still being read: the report to send instead of a blank one. */
-	#heldExit: RpcExit | undefined;
+	#adopted = false;
 	/** True after a fresh `openSession()` (`resumed: false`) until materialized on disk or replaced. */
 	#freshUnpersisted = false;
-	readonly #finalListeners = new Set<(final: OmpFinal) => void>();
-	readonly #eventListeners = new Set<(event: OmpEvent) => void>();
-	readonly #exitListeners = new Set<(info: OmpExitInfo) => void>();
-	readonly #admitted = new Set<string>();
-	/** Ends of prompts whose `prompt()` has not resolved yet, delivered on admission so onFinal never precedes it. */
-	readonly #early = new Map<string, () => void>();
-	/** Prompts in flight: only while one runs may an end be buffered in #early (a late frame after a rejection is dropped). */
-	#prompting = 0;
-	/** opRefs whose final is being read: a steer in that window would start an orphan omp run. */
-	readonly #finalizing = new Set<string>();
 	/** Last leafId this driver saw from a `leafId()` read; seed for the delta read in `leafIdViaCursor`. */
 	readonly #leafCursor: { since?: string } = {};
-	/** Unsettled completion coordinator: optional early foreground reply probe or tail wait polling. */
-	readonly #unsettled = new UnsettledTurnCoordinator();
+	#compacting: Promise<OmpCompactResult> | undefined;
 	readonly #idle = new IdleVersion();
-	readonly #abortedEnd = new TurnEndWaiters();
-	#tap: ExtensionUiTap | undefined;
-	readonly #compacting: { current?: Promise<OmpCompactResult> } = {};
-	#unsubscribers: Array<() => void> = [];
+	readonly #finals = new Channel<OmpFinal>();
+	readonly #events = new Channel<OmpEvent>();
+	readonly #exits = new Channel<OmpExitInfo>();
+	readonly onFinal = this.#finals.on;
+	readonly onEvent = this.#events.on;
+	readonly onExit = this.#exits.on;
 
 	constructor(options: RpcOmpDriverOptions) {
 		this.#options = options;
@@ -116,7 +171,12 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	/** Pid of the live child (for leftover-process checks); undefined when not running. */
 	get pid(): number | undefined {
-		return this.#active?.pid;
+		return this.#life?.gone ? undefined : this.#life?.client.pid;
+	}
+
+	/** The child commands go to. */
+	get #client(): OmpRpcClient | undefined {
+		return this.#life?.phase === "open" ? this.#life.client : undefined;
 	}
 
 	/** The last start took over a child that was already up (`claimStandby`) instead of starting one. */
@@ -127,9 +187,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	async start(): Promise<void> {
 		if (this.#client || this.#starting) throw new OmpDriverError("already_started", "driver already started");
 		this.#stopping = false;
-		const starting = this.#startInner();
-		this.#starting = starting;
-		await starting.finally(() => (this.#starting = undefined));
+		this.#starting = this.#startInner();
+		await this.#starting.finally(() => (this.#starting = undefined));
 	}
 
 	async #startInner(): Promise<void> {
@@ -138,98 +197,102 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		const problem = await checkOmpRuntime(options.ompExecutable, env);
 		if (problem) throw new OmpDriverError(problem.code, problem.message);
 		for (const dir of [options.cwd, options.sessionDir]) mkdirSync(resolve(dir), { recursive: true });
+		// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
 		const dialogs = options.answerDialog !== undefined;
 
 		// No `#stopping = false` here: start() cleared it, and a stop() issued during the runtime check above must survive.
-		this.#exited = false;
-		this.#protocolError = undefined;
-		this.#heldExit = undefined;
 		// No await from here to `onExit`: a claimed child that dies in between would go unnoticed.
 		const claimed = options.claimStandby?.();
 		this.#adopted = claimed !== undefined;
-		const client: OmpRpcClient =
-			claimed ??
-			new OmpRpcClient({
-				executable: options.ompExecutable,
-				// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
-				args: buildRpcArgs(options, dialogs),
-				cwd: options.cwd,
-				env,
-				...(options.spawn === undefined ? {} : { spawn: options.spawn }),
-			});
-		client.observe({
-			onExtensionError: options.onExtensionError,
-			// A stdout line that is not one JSON object is skipped by the client; it is only logged.
-			onUnreadable: (line) => {
-				if (this.#active === client)
-					this.#options.log?.warn("omp_stream_unreadable", { line: line.slice(0, 120), prompts: this.#admitted.size });
-			},
-			onMalformedToolCall: (frame) => {
-				if (this.#active === client) this.#options.log?.warn("omp_tool_call_malformed", { frame });
-			},
-		});
-		const tap = new ExtensionUiTap(
-			(event) => this.#emit(event),
-			(frame) => this.#writeRaw(client, frame),
-			options.answerDialog,
-			(id, output) => this.#onLocalCommand(client, id, output),
-		);
-		this.#tap = tap;
-		this.#active = client;
-		// Not in #unsubscribers: the exit of a child being stopped is still reported (expected: true).
-		client.onExit((exit) => {
-			tap.close();
-			if (this.#active !== client || this.#exited) return;
-			this.#abortedEnd.release(false);
-			this.#unsettled.clear();
-			if (this.#protocolError !== undefined && this.#finalizing.size > 0) this.#heldExit = exit;
-			else this.#emitExit(exit);
-		});
-		this.#unsubscribers = [
-			client.onFrame((frame) => tap.frame(frame)),
-			client.onEvent((event) => this.#emit(event)),
-			// Session events also include the agent events `onEvent` delivers, so only the session-only types pass.
-			client.onSessionEvent((event) => {
-				if (event.type === "goal_updated" || event.type === "loop_updated") this.#idle.note(event);
-				if (FORWARDED_SESSION_EVENTS.has(event.type)) this.#emit(event);
-				this.#unsettled.onEvent(event);
-			}),
-			client.onPromptResult((frame) => this.#onPromptResult(frame)),
-			client.onProtocolError((error) => {
-				if (this.#active === client) this.#onProtocolError(error);
-			}),
-		];
+		const { ompExecutable: executable, cwd, spawn } = options;
+		const client = claimed ?? new OmpRpcClient({ executable, args: buildRpcArgs(options, dialogs), cwd, env, spawn });
+		const life = this.#adopt(client);
 		try {
 			if (claimed === undefined) await client.start();
 			else if (claimed.exitError !== undefined) throw claimed.exitError;
 			await client.registerHostTools(options.hostTools ?? []);
 		} catch (error) {
 			await client.stop();
-			for (const off of this.#unsubscribers) off();
-			this.#unsubscribers = [];
-			if (this.#active === client) this.#active = undefined;
+			life.phase = "closed";
+			life.gone = true;
 			throw toDriverError(error);
 		}
 		if (this.#stopping) {
 			// stop() was called during start: tear the child down instead of publishing it.
-			for (const off of this.#unsubscribers) off();
-			this.#unsubscribers = [];
-			if (this.#active === client) this.#active = undefined;
+			life.phase = "closed";
+			life.gone = true;
 			await client.stop();
 			return;
 		}
-		this.#client = client;
+		life.phase = "open";
 		// `ask` is a dialog only when someone answers it; else explicit false, so a default change cannot enable one.
-		this.#writeRaw(client, askDialogFrame(dialogs));
+		this.#write(client, {
+			type: "set_ask_dialog",
+			id: `jabbu-ask-dialog-${dialogs ? "on" : "off"}`,
+			enabled: dialogs,
+		});
+	}
+
+	/** Makes `client` this driver's child and listens to it. */
+	#adopt(client: OmpRpcClient): Life {
+		const { log, answerDialog, onExtensionError } = this.#options;
+		const tap = new ExtensionUiTap(
+			(event) => this.#emit(event),
+			(frame) => this.#write(client, frame),
+			answerDialog,
+			(id, output) => this.#onLocalCommand(id, output),
+		);
+		const life: Life = { client, tap, phase: "starting", gone: false, exited: false };
+		this.#life = life;
+		const current = () => (this.#life?.client === client && !this.#life.gone ? this.#life : undefined);
+		client.observe({
+			onExtensionError,
+			// A stdout line that is not one JSON object is skipped by the client; it is only logged.
+			onUnreadable: (line) => {
+				const prompts = this.#turn?.stage === "running" ? 1 : 0;
+				if (current()) log?.warn("omp_stream_unreadable", { line: line.slice(0, 120), prompts });
+			},
+			onMalformedToolCall: (frame) => {
+				if (current()) log?.warn("omp_tool_call_malformed", { frame });
+			},
+		});
+		client.onExit((exit) => {
+			tap.close();
+			const mine = current();
+			if (mine === undefined || mine.exited) return;
+			this.#releaseAborts(false);
+			this.#endTail();
+			if (mine.broken !== undefined && this.#turn?.stage === "reading") mine.heldExit = exit;
+			else this.#emitExit(mine, exit);
+		});
+		/** What a child being stopped still says is not heard, its exit aside. */
+		const whileUp =
+			<T>(hear: (value: T) => void) =>
+			(value: T): void => {
+				if (life.phase !== "closed") hear(value);
+			};
+		client.onFrame(whileUp((frame) => tap.frame(frame)));
+		client.onEvent(whileUp((event) => this.#emit(event)));
+		// Session events also include the agent events `onEvent` delivers, so only the session-only types pass.
+		client.onSessionEvent(
+			whileUp((event) => {
+				if (event.type === "goal_updated" || event.type === "loop_updated") this.#idle.note(event);
+				if (FORWARDED_SESSION_EVENTS.has(event.type)) this.#emit(event);
+				this.#onTailEvent(event);
+			}),
+		);
+		client.onPromptResult(whileUp((frame) => this.#onPromptResult(frame)));
+		client.onProtocolError(whileUp((error) => this.#onProtocolError(life, error)));
+		return life;
 	}
 
 	#emit(event: OmpEvent): void {
 		this.#idle.note(event);
-		for (const listener of this.#eventListeners) listener(event);
+		this.#events.emit(event);
 	}
 
 	/** One frame to the child outside request tracking (dialog answers, `set_ask_dialog`). */
-	#writeRaw(client: OmpRpcClient, frame: Record<string, unknown>): void {
+	#write(client: OmpRpcClient, frame: Frame): void {
 		try {
 			client.write(frame);
 		} catch {
@@ -237,35 +300,43 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	#emitExit(exit: RpcExit): void {
-		this.#exited = true;
-		for (const listener of this.#exitListeners) listener({ ...exit, expected: this.#stopping });
+	#emitExit(life: Life, exit: RpcExit): void {
+		life.exited = true;
+		// A listener may stop the driver: the ones after it hear of an expected exit.
+		for (const listener of this.#exits.listeners) listener({ ...exit, expected: this.#stopping });
 	}
 
 	#emitFinal(final: OmpFinal): void {
-		writeOmpLastAnswer(this.#options, final); // durable before emit: all final paths, not just #finalize
-		for (const listener of this.#finalListeners) listener(final);
+		writeOmpLastAnswer(this.#options, final); // durable before emit: every final path goes through here
+		this.#finals.emit(final);
 	}
 
 	/**
 	 * The stream broke the RPC protocol (a bad `rpc_chunk` sequence) and the client is stopping the child: the running
-	 * prompts can no longer get a result, so they end now with an error final and the next message starts a fresh one.
+	 * prompt can no longer get a result, so it ends now with an error final and the next message starts a fresh one.
 	 */
-	#onProtocolError(error: RpcProtocolError): void {
-		this.#protocolError = `omp stream broken: ${error.message}`;
-		this.#unsettled.clear();
-		const opRefs = [...this.#admitted];
-		this.#options.log?.warn("omp_stream_protocol_error", { error: error.message, prompts: opRefs.length });
-		this.#admitted.clear();
-		this.#early.clear();
-		this.#abortedEnd.release(false);
-		for (const opRef of opRefs)
-			this.#emitFinal({ opRef, status: "error", text: "", error: `omp stream broken: ${error.message}` });
-		if (this.#finalizing.size > 0) {
-			void this.stop().catch((e: unknown) => this.#options.log?.warn("omp_stop_failed", { error: String(e) }));
-		} else {
-			this.#stopBrokenChild();
+	#onProtocolError(life: Life, { message }: RpcProtocolError): void {
+		const error = `omp stream broken: ${message}`;
+		life.broken = error;
+		this.#endTail();
+		const turn = this.#turn;
+		const running = turn?.stage === "running";
+		this.#options.log?.warn("omp_stream_protocol_error", { error: message, prompts: running ? 1 : 0 });
+		this.#early?.clear();
+		this.#releaseAborts(false);
+		if (turn?.stage === "reading") {
+			this.#stopQuietly();
+			return;
 		}
+		if (running) {
+			this.#retire(turn);
+			this.#emitFinal({ opRef: turn.opRef, status: "error", text: "", error });
+		}
+		this.#stopBrokenChild();
+	}
+
+	#stopQuietly(): void {
+		void this.stop().catch((e: unknown) => this.#options.log?.warn("omp_stop_failed", { error: String(e) }));
 	}
 
 	/**
@@ -273,200 +344,288 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	 * A child still alive is reported at once with blank figures; its real exit is logged when it comes.
 	 */
 	#stopBrokenChild(): void {
-		const client = this.#active;
-		void this.stop().catch((e: unknown) => this.#options.log?.warn("omp_stop_failed", { error: String(e) }));
-		if (this.#exited) return;
-		if (this.#heldExit !== undefined) {
-			this.#emitExit(this.#heldExit);
-			return;
-		}
+		const life = this.#life;
+		this.#stopQuietly();
+		if (life === undefined || life.exited) return;
 		// The listeners have detached by the time the child ends, so the driver writes that report itself.
-		client?.onExit((exit) => {
-			const { stderr, ...figures } = exit;
-			this.#options.log?.warn("omp_exit", {
-				...figures,
-				expected: true,
-				...(stderr === "" ? {} : { stderr: headTailReason(redact(stderr)) }),
-			});
-		});
-		this.#emitExit({
-			code: null,
-			signal: null,
-			stderr: "",
-			uptimeMs: 0,
-			readBytes: 0,
-			maxFrame: 0,
-			sinceLastMs: 0,
-		});
+		if (life.heldExit === undefined)
+			life.client.onExit(({ stderr, ...figures }) =>
+				this.#options.log?.warn("omp_exit", {
+					...figures,
+					expected: true,
+					...(stderr === "" ? {} : { stderr: headTailReason(redact(stderr)) }),
+				}),
+			);
+		this.#emitExit(life, life.heldExit ?? BLANK_EXIT);
+	}
+
+	/** `act` on the running turn `opRef` now, or on admission when `prompt()` has not resolved yet. */
+	#onTurn(opRef: string, act: (turn: Turn) => void): void {
+		const turn = this.#turn;
+		if (turn?.opRef === opRef && turn.stage === "running") act(turn);
+		else this.#early?.set(opRef, act);
 	}
 
 	#onPromptResult(frame: PromptResultFrame): void {
-		const id = frame.id;
-		if (id === undefined) return;
-		const tailDue = frame.status === "completed" && frame.sessionSettled === false && !this.#abortedEnd.waiting;
-		if (tailDue && !this.#unsettled.active) {
-			if (this.#admitted.has(id)) this.#onUnsettledComplete(id);
-			else if (this.#prompting > 0) {
-				this.#options.log?.warn("prompt_result_unadmitted", { opRef: id });
-				this.#early.set(id, () => this.#onUnsettledComplete(id, true));
-			}
+		const { id: opRef, status, sessionSettled } = frame;
+		if (opRef === undefined) return;
+		// An abort waiting for the end takes a completed turn as that end, settled or not.
+		const unsettled = status === "completed" && sessionSettled === false && this.#aborting.size === 0;
+		if (!unsettled || this.#turn?.tail !== undefined) {
+			this.#endTurn(opRef, frame);
 			return;
 		}
-		this.#endTurn(id, frame);
+		if (this.#early !== undefined) this.#options.log?.warn("prompt_result_unadmitted", { opRef });
+		this.#onTurn(opRef, (turn) => this.#startTail(turn));
 	}
-
-	/** `early`: the caller of `prompt()` does not hold the turn yet. */
-	#onUnsettledComplete(opRef: string, early = false): void {
-		const client = this.#client;
-		if (client === undefined) return;
-		const hooks: UnsettledHooks = {
-			isStopped: () => this.#stopping || this.#client !== client,
-			log: this.#options.log,
-			getState: async () => stateOf(await client.getState()),
-			isHoldOpen: () =>
-				this.#tap?.open === true
-					? "tail_wait_dialog_open"
-					: this.#client?.hasActiveToolCall === true
-						? "tail_wait_host_tool_open"
-						: undefined,
-			holdForWork: this.#options.tailHold ?? true,
-			now: this.#options.now ?? Date.now,
-			tailWaitMs: this.#options.tailWaitMs ?? TAIL_WAIT_MS,
-			tailPollMs: this.#options.tailPollMs ?? TAIL_POLL_MS,
-			startEvent: TAIL_WAIT_START_EVENT,
-			endEvent: TAIL_WAIT_END_EVENT,
-			emitEvent: (event) => this.#emit(event),
-			endTurn: (id, end) => this.#endTurn(id, end),
-		};
-		this.#unsettled.start(opRef, hooks, early);
-	}
-
-	/** The final of `opRef` now, or on admission when `prompt()` has not resolved yet. */
-	#endTurn(opRef: string, end: TurnEnd): void {
-		if (this.#unsettled.has(opRef)) this.#unsettled.clear();
-		const deliver = () => void this.#finalize(opRef, end);
-		if (this.#admitted.has(opRef)) deliver();
-		else if (this.#prompting > 0) this.#early.set(opRef, deliver);
-	}
-
-	/** Drops a wait from active admission/early maps on abort. */
-	#dropWait = (opRef: string): void => {
-		this.#admitted.delete(opRef);
-		this.#early.delete(opRef);
-	};
 
 	/**
 	 * A prompt omp ran as a local slash command: no `prompt_result` will come, so it ends here, completed with the
 	 * command's output. The last assistant text is not read — it is the previous turn's answer.
 	 */
-	#onLocalCommand(client: OmpRpcClient, id: string, output: string): void {
-		if (this.#active !== client) return; // a stale tap's command belongs to a previous child
-		const deliver = () => {
-			this.#admitted.delete(id);
-			this.#deliverFinal({ opRef: id, status: "completed", text: output });
-		};
-		if (this.#admitted.has(id)) deliver();
-		else if (this.#prompting > 0) this.#early.set(id, deliver);
+	#onLocalCommand(opRef: string, text: string): void {
+		this.#onTurn(opRef, (turn) => {
+			this.#retire(turn);
+			this.#deliver({ opRef, status: "completed", text });
+		});
 	}
 
-	#settlementReadOpts(opRef: string, client: OmpRpcClient) {
-		return {
-			opRef,
-			readText: (timeoutMs?: number) => client.getLastAssistantText(timeoutMs),
-			protocolError: () => this.#protocolError,
-			isExited: () => this.#exited,
-			isStopped: () => this.#stopping || this.#client !== client,
-			retryDelaysMs: this.#options.settlementRetryDelaysMs,
-			wait: this.#options.settlementWait,
-			log: this.#options.log,
-		};
+	/** The final of `opRef` now, or on admission; its tail wait is over. */
+	#endTurn(opRef: string, end: TurnEnd): void {
+		if (this.#turn?.opRef === opRef) this.#endTail();
+		this.#onTurn(opRef, (turn) => void this.#finish(turn, end));
 	}
 
-	async #finalize(opRef: string, frame: TurnEnd): Promise<void> {
-		this.#finalizing.add(opRef);
-		let final: OmpFinal = { opRef, status: frame.status, text: "" };
-		let fatalSettlement = false;
-		if (frame.error) {
-			final.error =
-				frame.error.code === "cost_cap" && !frame.error.message.startsWith(COST_CAP_STOP_PREFIX)
-					? `${COST_CAP_STOP_PREFIX}${frame.error.message}`
-					: frame.error.message;
-		}
-		try {
-			this.#admitted.delete(opRef);
-			if (frame.status === "completed" && this.#client) {
-				fatalSettlement = await applySettlementTextRead(final, this.#settlementReadOpts(opRef, this.#client));
+	/** No end of `turn` counts anymore; a tail wait still running keeps it, and so the next prompt out, until it ends. */
+	#retire(turn: Turn): void {
+		turn.stage = "over";
+		if (this.#turn === turn && turn.tail === undefined) this.#turn = undefined;
+	}
+
+	async #finish(turn: Turn, { status, error }: TurnEnd): Promise<void> {
+		const { opRef } = turn;
+		const client = this.#client;
+		const { log, settlementRetryDelaysMs: retryDelaysMs, settlementWait: wait } = this.#options;
+		const errorMessage =
+			error === undefined
+				? undefined
+				: error.code === "cost_cap" && !error.message.startsWith(COST_CAP_STOP_PREFIX)
+					? `${COST_CAP_STOP_PREFIX}${error.message}`
+					: error.message;
+		const final: OmpFinal = { opRef, status, text: "", ...(errorMessage !== undefined && { error: errorMessage }) };
+		turn.stage = "reading";
+		let fatal = false;
+		if (status === "completed" && client !== undefined) {
+			try {
+				fatal = await applySettlementTextRead(final, {
+					opRef,
+					readText: client.getLastAssistantText,
+					// Of the child there is now: a restart during a retry wait has already replaced the one that was read.
+					protocolError: () => this.#life?.broken,
+					isExited: () => this.#life?.exited === true,
+					isStopped: () => this.#stopping || this.#client !== client,
+					retryDelaysMs,
+					wait,
+					log,
+				});
+			} catch (failure) {
+				Object.assign(final, { status: "error", text: "", error: errorText(failure) });
 			}
-		} catch (error) {
-			final = { opRef, status: "error", text: "", error: error instanceof Error ? error.message : String(error) };
-		} finally {
-			this.#finalizing.delete(opRef);
 		}
-		this.#deliverFinal(final, fatalSettlement);
+		this.#retire(turn);
+		this.#deliver(final, fatal);
 	}
 
-	#deliverFinal(final: OmpFinal, fatalSettlement = false): void {
+	#deliver(final: OmpFinal, fatal = false): void {
 		const deliver = () => {
 			this.#emitFinal(final);
-			if (fatalSettlement) this.#stopBrokenChild();
+			if (fatal) this.#stopBrokenChild();
 		};
-		const ended = this.#admitted.size === 0 && this.#finalizing.size === 0;
 		// The aborting caller settles the turn itself once `abort` resolves: it goes first, as when the end came later.
-		if (ended && this.#abortedEnd.release(true)) setImmediate(deliver);
+		if (this.#releaseAborts(true)) setImmediate(deliver);
 		else deliver();
 	}
 
-	#sessionPath = (f: string): string => resolve(f);
-	#require(): OmpRpcClient {
-		if (!this.#client) throw new OmpDriverError("not_started", "driver not started");
-		return this.#client;
+	/**
+	 * Keeps the turn open after `prompt_result(completed, sessionSettled:false)` until the session settles. While the
+	 * caller of `prompt()` does not hold the turn yet, the wait runs but its start event goes out a macrotask later (an
+	 * event about a turn it does not know is dropped). A wait over by then sends neither.
+	 */
+	#startTail(turn: Turn): void {
+		const life = this.#life;
+		if (life?.phase !== "open") return;
+		const { opRef } = turn;
+		const tail: Tail = { life, announced: false, quietSince: this.#now(), events: 0 };
+		turn.tail = tail;
+		this.#options.log?.info("tail_wait_start", { opRef });
+		const announce = (): void => {
+			if (turn.tail !== tail) return;
+			tail.announced = true;
+			this.#emit({ type: TAIL_WAIT_START_EVENT, opRef });
+		};
+		if (this.#early !== undefined) setImmediate(announce);
+		else announce();
+		this.#armSilence(turn, tail);
+		this.#armPoll(turn, tail);
+	}
+
+	#now(): number {
+		return (this.#options.now ?? Date.now)();
+	}
+
+	/** What the child waits for this process to answer, as the log event that says so; undefined for nothing. */
+	#holdOpen({ tap, client }: Life): string | undefined {
+		if (tap.open) return "tail_wait_dialog_open";
+		return client.hasActiveToolCall ? "tail_wait_host_tool_open" : undefined;
+	}
+
+	/** Judges the wait after `tailWaitMs` of silence, or when the hold cap is reached if that comes first. */
+	#armSilence(turn: Turn, tail: Tail): void {
+		const { tailWaitMs = TAIL_WAIT_MS, tailHold = true, log } = this.#options;
+		const { opRef } = turn;
+		clearTimeout(tail.silence);
+		const holdLeftMs = tail.quietSince + TAIL_HOLD_MAX_MS - this.#now();
+		tail.silence = setTimeout(
+			() => {
+				if (turn.tail !== tail) return;
+				const open = this.#holdOpen(tail.life);
+				if (open !== undefined) {
+					log?.info(open, { opRef });
+					tail.quietSince = this.#now();
+					this.#armSilence(turn, tail);
+					return;
+				}
+				const silentMs = this.#now() - tail.quietSince;
+				// By the last state the poll read; one too old means omp stopped answering, so nothing is known to be left.
+				const { workLeft = false, at = 0 } = tail.read ?? {};
+				const held = tailHold && workLeft && this.#now() - at <= TAIL_STATE_FRESH_MS;
+				if (held && silentMs < TAIL_HOLD_MAX_MS) {
+					log?.info("tail_wait_pending", { opRef, silentMs });
+					this.#armSilence(turn, tail);
+					return;
+				}
+				log?.warn("tail_wait_timeout", { opRef, silentMs });
+				this.#endTurn(opRef, { status: "completed" });
+			},
+			Math.min(tailWaitMs, Math.max(holdLeftMs, 0)),
+		);
+	}
+
+	#armPoll(turn: Turn, tail: Tail): void {
+		const { tailPollMs = TAIL_POLL_MS, log } = this.#options;
+		const { opRef } = turn;
+		const { life } = tail;
+		const isOver = () => turn.tail !== tail || this.#stopping || this.#client !== life.client;
+		tail.poll = setTimeout(async () => {
+			if (isOver()) return;
+			if (this.#holdOpen(life) !== undefined) tail.quietSince = this.#now();
+			const { events } = tail;
+			try {
+				const state = await readState(life.client);
+				if (isOver()) return;
+				if (tail.events === events) {
+					if (state.settled && state.queuedMessageCount === 0) {
+						log?.info("tail_wait_settled", { opRef, by: "get_state" });
+						this.#endTurn(opRef, { status: "completed" });
+						return;
+					}
+					tail.read = { at: this.#now(), workLeft: hasWorkLeft(state) };
+				}
+			} catch (error) {
+				log?.warn("tail_poll_failed", { opRef, error: String(error) });
+			}
+			if (turn.tail === tail) this.#armPoll(turn, tail);
+		}, tailPollMs);
+	}
+
+	/** Any event breaks the silence; a settled session or a failed late run ends the wait. */
+	#onTailEvent(event: OmpEvent): void {
+		const turn = this.#turn;
+		if (turn?.tail === undefined) return;
+		const { opRef, tail } = turn;
+		const failure = event.type === "agent_end" ? runFailure(event.messages) : undefined;
+		if (event.type === "session_settled") {
+			this.#options.log?.info("tail_wait_settled", { opRef, by: "session_settled" });
+			this.#endTurn(opRef, { status: "completed" });
+		} else if (failure !== undefined) {
+			this.#options.log?.warn("tail_run_failed", { opRef, status: failure.status });
+			this.#endTurn(opRef, failure);
+		} else {
+			tail.events += 1;
+			tail.quietSince = this.#now();
+			this.#armSilence(turn, tail);
+		}
+	}
+
+	/** Ends the tail wait and returns the turn it was for. */
+	#endTail(): Turn | undefined {
+		const turn = this.#turn;
+		const tail = turn?.tail;
+		if (turn === undefined || tail === undefined) return undefined;
+		turn.tail = undefined;
+		if (turn.stage === "over") this.#turn = undefined;
+		clearTimeout(tail.silence);
+		clearTimeout(tail.poll);
+		if (tail.announced) this.#emit({ type: TAIL_WAIT_END_EVENT, opRef: turn.opRef });
+		return turn;
+	}
+
+	/** Tells the accepted aborts whether the turn ended; returns whether one was waiting. */
+	#releaseAborts(ended: boolean): boolean {
+		const waiting = [...this.#aborting];
+		for (const settle of waiting) settle(ended);
+		return waiting.length > 0;
 	}
 
 	async #call<T>(run: (client: OmpRpcClient) => Promise<T>): Promise<T> {
+		const client = this.#client;
+		if (client === undefined) throw new OmpDriverError("not_started", "driver not started");
 		try {
-			return await run(this.#require());
+			return await run(client);
 		} catch (error) {
 			throw toDriverError(error);
 		}
 	}
 
 	async prompt(text: string): Promise<string> {
-		// One turn at a time (ACP driver, fake): a second prompt's finally would wipe the first turn's buffered end.
-		// Admission alone is not the turn: an admitted turn still runs until its final (or tail wait) ends.
-		const busy = this.#prompting > 0 || this.#admitted.size > 0 || this.#finalizing.size > 0;
-		if (busy || this.#unsettled.active) throw new OmpDriverError("rpc_error", "a turn is already running");
-		this.#prompting += 1;
-		this.#tap?.beginPrompt();
+		// One turn at a time (ACP driver, fake). Admission alone is not the turn: an admitted turn still runs until its
+		// final (or tail wait) ends.
+		if (this.#early || this.#turn) throw new OmpDriverError("rpc_error", "a turn is already running");
+		const early = new Map<string, (turn: Turn) => void>();
+		this.#early = early;
+		this.#life?.tap.beginPrompt();
 		try {
 			const opRef = await this.#call((client) => client.prompt(text));
-			this.#admitted.add(opRef);
-			const early = this.#early.get(opRef);
-			this.#early.delete(opRef);
-			early?.();
+			const turn: Turn = { opRef, stage: "running" };
+			this.#turn = turn;
+			early.get(opRef)?.(turn);
 			return opRef;
 		} finally {
-			this.#tap?.endPrompt();
-			this.#prompting -= 1;
-			this.#early.clear(); // Never admitted, or a stale entry for an ended turn: no admission will ever consume it.
+			this.#life?.tap.endPrompt();
+			this.#early = undefined;
 		}
 	}
 
 	steer = async (text: string): Promise<void> => {
-		if (this.#finalizing.size > 0) throw new OmpDriverError("rpc_error", "steer rejected: final pending");
-		await this.#call((c) => c.steer(text));
+		if (this.#turn?.stage === "reading") throw new OmpDriverError("rpc_error", "steer rejected: final pending");
+		await this.#call((client) => client.steer(text));
 	};
 
-	async abort(): Promise<void> {
-		this.#unsettled.clear(this.#dropWait);
-		await this.#call((client) => client.abort());
+	abort = (): Promise<void> => this.#abortWith((client) => client.abort());
+
+	/** The withdrawn queue is dropped: those messages are ledger rows of the stopped turn, settled with it. */
+	abortAndClearQueue = (): Promise<void> => this.#abortWith((client) => client.abortAndRestoreQueue());
+
+	async #abortWith(command: (client: OmpRpcClient) => Promise<unknown>): Promise<void> {
+		this.#dropTail();
+		await this.#call(command);
 		await this.#awaitAbortedEnd();
 	}
 
-	async abortAndClearQueue(): Promise<void> {
-		this.#unsettled.clear(this.#dropWait);
-		// The withdrawn queue is dropped: those messages are ledger rows of the stopped turn, settled with it.
-		await this.#call((client) => client.abortAndRestoreQueue());
-		await this.#awaitAbortedEnd();
+	/** An abort ends a tail wait at once and without a final: no `prompt_result` would come for it. */
+	#dropTail(): void {
+		const turn = this.#endTail();
+		if (turn !== undefined) this.#retire(turn);
 	}
 
 	/**
@@ -475,97 +634,111 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	 */
 	async #awaitAbortedEnd(): Promise<void> {
 		// A result that raced the abort may have started a tail wait: the abort ends that too.
-		this.#unsettled.clear(this.#dropWait);
-		if (this.#admitted.size === 0 && this.#finalizing.size === 0) return;
-		const graceMs = this.#options.abortGraceMs ?? ABORT_END_GRACE_MS;
-		if (this.#exited || this.#stopping || !(await this.#abortedEnd.wait(graceMs)))
+		this.#dropTail();
+		if (this.#turn === undefined) return;
+		if (this.#life?.exited || this.#stopping || !(await this.#turnEnded()))
 			throw new OmpDriverError("request_timeout", "omp accepted the abort but the turn did not end");
 	}
 
-	async #resetSession<T extends { cancelled: boolean }>(run: (client: OmpRpcClient) => Promise<T>): Promise<T> {
+	/** `true` once the turn ended; `false` when the grace passed or the child went first. */
+	#turnEnded(): Promise<boolean> {
+		const { promise, resolve: tell } = Promise.withResolvers<boolean>();
+		const settle = (ended: boolean): void => {
+			clearTimeout(timer);
+			this.#aborting.delete(settle);
+			tell(ended);
+		};
+		const timer = setTimeout(settle, this.#options.abortGraceMs ?? ABORT_END_GRACE_MS, false);
+		this.#aborting.add(settle);
+		return promise;
+	}
+
+	async #resetSession(run: (client: OmpRpcClient) => Promise<{ cancelled: boolean }>): Promise<{ cancelled: boolean }> {
 		const result = await this.#call(run);
 		if (!result.cancelled) this.#freshUnpersisted = false;
 		return result;
 	}
 
-	newSession = (): Promise<{ cancelled: boolean }> => this.#resetSession((c) => c.newSession());
+	newSession = () => this.#resetSession((client) => client.newSession());
+	switchSession = (file: string) => this.#resetSession((client) => client.switchSession(resolve(file)));
 
 	async openSession(): Promise<OmpOpenResult> {
-		const result = await this.#call((client) => client.openSession(this.#sessionPath(this.#options.sessionDir)));
-		this.#freshUnpersisted = !result.resumed;
-		return { resumed: result.resumed, sessionId: result.sessionId };
+		const opened = await this.#call((client) => client.openSession(resolve(this.#options.sessionDir)));
+		this.#freshUnpersisted = !opened.resumed;
+		return { resumed: opened.resumed, sessionId: opened.sessionId };
 	}
 
 	async ensureSessionOnDisk(): Promise<string | undefined> {
 		if (!this.#freshUnpersisted) return undefined;
 		this.#freshUnpersisted = false;
-		const file = await this.#call((c) => persistFreshRpcSession(c));
+		const file = await this.#call(persistFreshRpcSession);
 		if (file !== undefined) this.#leafCursor.since = undefined;
 		return file;
 	}
 
-	state = (): Promise<OmpState> =>
-		stateWithIdleVersion(() => this.#call((client) => client.getState()), this.#idle.value);
-
-	switchSession = (f: string) => this.#resetSession((c) => c.switchSession(this.#sessionPath(f)));
+	/** Stamped with the activity count of before the read: a goal/dialog arriving during it shows in the next sample. */
+	state = async (): Promise<OmpState> => {
+		const idleVersion = this.#idle.value;
+		return { ...stateOf(await this.#call((client) => client.getState())), idleVersion };
+	};
 
 	availableModels = (): Promise<string[]> =>
-		cachedAvailableModels(this.#options, () => this.#call((c) => c.getAvailableModels()));
+		cachedAvailableModels(this.#options, () => this.#call((client) => client.getAvailableModels()));
 
-	setModel = (model: string): Promise<string> => this.#call((c) => setRpcModel(c, model, this.#options));
+	setModel = (model: string): Promise<string> => this.#call((client) => setRpcModel(client, model, this.#options));
 
 	/** omp 19.1+ lists the selectors (with `auto`) in `get_state`; older omp only through its separate query. */
 	thinkingLevels = async (): Promise<string[]> => {
 		const { thinkingLevels } = await this.#call((client) => client.getState());
-		return Array.isArray(thinkingLevels) && thinkingLevels.every((level) => typeof level === "string")
-			? thinkingLevels
-			: this.#call((client) => client.getAvailableThinkingLevels());
+		if (listOf(isString)(thinkingLevels)) return thinkingLevels as string[];
+		return this.#call((client) => client.getAvailableThinkingLevels());
 	};
 
-	availableCommands = (): Promise<OmpCommand[]> => this.#call((c) => c.getAvailableCommands());
+	availableCommands = (): Promise<OmpCommand[]> => this.#call((client) => client.getAvailableCommands());
 
-	setThinking = (level: string): Promise<void> => this.#call((c) => c.setThinkingLevel(level));
+	setThinking = (level: string): Promise<void> => this.#call((client) => client.setThinkingLevel(level));
 
-	setTodos = (phases: TodoPhase[]): Promise<void> => this.#call((c) => c.setTodos(phases)).then(() => undefined);
+	setTodos = async (phases: TodoPhase[]): Promise<void> => {
+		await this.#call((client) => client.setTodos(phases));
+	};
 
-	compact = (instructions?: string): Promise<OmpCompactResult> =>
-		singleFlight(this.#compacting, () => this.#call((client) => client.compact(instructions)));
+	/** Concurrent calls share the one in flight. */
+	compact = (instructions?: string): Promise<OmpCompactResult> => {
+		if (this.#compacting) return this.#compacting;
+		const run = this.#call((client) => client.compact(instructions)).finally(() => {
+			if (this.#compacting === run) this.#compacting = undefined;
+		});
+		this.#compacting = run;
+		return run;
+	};
 
 	// mailbox.ts reads the cursor per message/per steer; keep it a delta read instead of a whole-session one.
 	leafId = (): Promise<string | null> => leafIdViaCursor((since) => this.entriesSince(since), this.#leafCursor);
 
-	entriesSince = (since?: string): Promise<OmpEntries> => this.#call((c) => c.getEntries(since));
-
-	onFinal = (fn: (final: OmpFinal) => void): (() => void) => listen(this.#finalListeners, fn);
-	onEvent = (fn: (event: OmpEvent) => void): (() => void) => listen(this.#eventListeners, fn);
-	onExit = (fn: (info: OmpExitInfo) => void): (() => void) => listen(this.#exitListeners, fn);
+	entriesSince = (since?: string): Promise<OmpEntries> => this.#call((client) => client.getEntries(since));
 
 	/** Ends the child. Single-flighted: a re-entering stop() awaits the in-flight one instead of returning while it runs. */
 	stop(): Promise<void> {
-		this.#stopPromise ??= this.#stopInner().finally(() => {
-			this.#stopPromise = undefined;
-		});
+		this.#stopPromise ??= this.#stopInner().finally(() => (this.#stopPromise = undefined));
 		return this.#stopPromise;
 	}
 
 	async #stopInner(): Promise<void> {
 		this.#stopping = true;
 		this.#freshUnpersisted = false;
-		this.#compacting.current = undefined;
-		this.#abortedEnd.release(false);
+		this.#compacting = undefined;
+		this.#releaseAborts(false);
 		await this.#starting?.catch(() => undefined);
-		const client = this.#client;
-		if (!client) return;
-		this.#client = undefined;
+		const life = this.#life;
+		if (life?.phase !== "open") return;
+		life.phase = "closed";
 		try {
-			this.#unsettled.clear();
-			for (const off of this.#unsubscribers) off();
-			this.#unsubscribers = [];
-			await client.stop();
+			this.#endTail();
+			await life.client.stop();
 		} finally {
-			this.#admitted.clear();
-			this.#early.clear();
-			if (this.#active === client) this.#active = undefined;
+			if (this.#turn?.stage === "running") this.#retire(this.#turn);
+			this.#early?.clear();
+			if (this.#life?.client === life.client) this.#life.gone = true;
 		}
 	}
 }

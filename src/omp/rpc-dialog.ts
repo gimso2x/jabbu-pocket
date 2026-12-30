@@ -1,107 +1,67 @@
 import type { OmpAskQuestion, OmpDialogRequest } from "./driver";
 import { parseForm } from "./form";
+import { type Frame, hasText, isNumber, isString, listOf, oneOf, pick } from "./rpc-frames";
 import { isRecord } from "./type-guards";
 
-const optionalString = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+type Select = Extract<OmpDialogRequest, { method: "select" }>;
+
+const TITLE = { title: isString };
+const TIMED = { timeout: isNumber };
+const isOption = (value: unknown): boolean => isRecord(value) && isString(value.label);
 
 /** One `ask` question from the wire, or undefined when its shape is not omp's. */
-function parseAskQuestion(value: unknown): OmpAskQuestion | undefined {
-	if (!isRecord(value) || typeof value.id !== "string" || typeof value.question !== "string") return undefined;
-	if (!Array.isArray(value.options) || value.options.length === 0) return undefined;
-	const options: OmpAskQuestion["options"] = [];
-	for (const option of value.options) {
-		if (!isRecord(option) || typeof option.label !== "string") return undefined;
-		const description = optionalString(option.description);
-		options.push(description === undefined ? { label: option.label } : { label: option.label, description });
-	}
-	const header = optionalString(value.header);
-	const recommended = typeof value.recommended === "number" ? value.recommended : undefined;
-	return {
-		id: value.id,
-		question: value.question,
-		options,
-		...(header === undefined ? {} : { header }),
-		...(value.multi === true ? { multi: true } : {}),
-		...(recommended === undefined ? {} : { recommended }),
-	};
+function askQuestion(value: unknown): OmpAskQuestion | undefined {
+	const need = { id: isString, question: isString, options: listOf(isOption, 1) };
+	const may = { header: isString, multi: oneOf(true), recommended: isNumber };
+	const question = pick<OmpAskQuestion>(value, need, may);
+	const optionOf = (option: unknown) => pick(option, { label: isString }, { description: isString });
+	return question && { ...question, options: question.options.map(optionOf) as OmpAskQuestion["options"] };
 }
 
-/** The optional row descriptions and checkbox state of a select frame with `rowCount` rows; malformed parts are left out. */
-function selectExtras(
-	frame: Record<string, unknown>,
-	rowCount: number,
-): Pick<Extract<OmpDialogRequest, { method: "select" }>, "descriptions" | "checkedIndices" | "markableCount"> {
-	const extras: ReturnType<typeof selectExtras> = {};
-	const { optionDetails, checkedIndices, markableCount } = frame;
-	if (Array.isArray(optionDetails)) {
-		const descriptions = optionDetails.slice(0, rowCount).map((detail) => {
-			const text = isRecord(detail) ? optionalString(detail.description) : undefined;
-			return text === undefined || text.trim() === "" ? undefined : text;
-		});
-		if (descriptions.some((text) => text !== undefined)) extras.descriptions = descriptions;
+/** A select with its optional row descriptions and checkbox state; malformed parts are left out. */
+function select(frame: Frame): object | undefined {
+	const need = { ...TITLE, options: listOf(isString, 1) };
+	const request = pick<Select>(frame, need, { ...TIMED, selectionMarker: isString });
+	if (request === undefined) return undefined;
+	const rows = request.options.length;
+	const isCount = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
+	if (Array.isArray(frame.optionDetails)) {
+		const descriptionOf = (detail: unknown) =>
+			pick<{ description: string }>(detail, { description: hasText })?.description;
+		const descriptions = frame.optionDetails.slice(0, rows).map(descriptionOf);
+		if (descriptions.some((text) => text !== undefined)) request.descriptions = descriptions;
 	}
-	if (Array.isArray(checkedIndices)) {
-		extras.checkedIndices = checkedIndices.filter(
-			(index): index is number => Number.isInteger(index) && index >= 0 && index < rowCount,
-		);
-	}
-	if (typeof markableCount === "number" && Number.isInteger(markableCount) && markableCount >= 0) {
-		extras.markableCount = Math.min(markableCount, rowCount);
-	}
-	return extras;
+	if (Array.isArray(frame.checkedIndices))
+		request.checkedIndices = frame.checkedIndices.filter((index) => isCount(index) && index < rows);
+	if (isCount(frame.markableCount)) request.markableCount = Math.min(frame.markableCount, rows);
+	return request;
 }
+
+/** Each dialog's own fields; undefined when a required one is missing. */
+const DIALOGS: Record<string, (frame: Frame) => object | undefined> = {
+	select,
+	confirm: (frame) => pick(frame, { ...TITLE, message: isString }, TIMED),
+	input: (frame) => pick(frame, TITLE, { placeholder: isString, ...TIMED, secret: oneOf(true) }),
+	editor: (frame) => pick(frame, TITLE, { prefill: isString }),
+	ask(frame) {
+		const questions = Array.isArray(frame.questions) ? frame.questions.map(askQuestion) : [];
+		const whole = questions.length > 0 && !questions.includes(undefined);
+		return whole ? { questions, ...pick(frame, {}, TIMED) } : undefined;
+	},
+	form(frame) {
+		// A form the card cannot take (secret/file input, no named control) stays undefined and is cancelled.
+		const form = typeof frame.html === "string" ? parseForm(frame.html) : undefined;
+		return form && { form, ...pick(frame, {}, TIMED) };
+	},
+};
+
+/** Dialogs only a person can answer: the owner through `answerDialog`, else cancelled at once instead of hanging the turn. */
+export const DIALOG_METHODS: ReadonlySet<string> = new Set(Object.keys(DIALOGS));
 
 /** A dialog frame as an `OmpDialogRequest`; undefined when a required field is missing (it is then cancelled). */
-export function parseDialogRequest(frame: Record<string, unknown>): OmpDialogRequest | undefined {
-	const { id, title } = frame;
-	if (typeof id !== "string") return undefined;
-	const timeout = typeof frame.timeout === "number" ? frame.timeout : undefined;
-	const withTimeout = timeout === undefined ? {} : { timeout };
-	switch (frame.method) {
-		case "select":
-			if (typeof title !== "string" || !Array.isArray(frame.options) || frame.options.length === 0) return undefined;
-			if (!frame.options.every((option) => typeof option === "string")) return undefined;
-			return {
-				method: "select",
-				id,
-				title,
-				options: frame.options as string[],
-				...withTimeout,
-				...(typeof frame.selectionMarker === "string" ? { selectionMarker: frame.selectionMarker } : {}),
-				...selectExtras(frame, frame.options.length),
-			};
-		case "confirm":
-			if (typeof title !== "string" || typeof frame.message !== "string") return undefined;
-			return { method: "confirm", id, title, message: frame.message, ...withTimeout };
-		case "input": {
-			if (typeof title !== "string") return undefined;
-			const placeholder = optionalString(frame.placeholder);
-			return {
-				method: "input",
-				id,
-				title,
-				...(placeholder === undefined ? {} : { placeholder }),
-				...withTimeout,
-				...(frame.secret === true ? { secret: true } : {}),
-			};
-		}
-		case "editor": {
-			if (typeof title !== "string") return undefined;
-			const prefill = optionalString(frame.prefill);
-			return { method: "editor", id, title, ...(prefill === undefined ? {} : { prefill }) };
-		}
-		case "ask": {
-			if (!Array.isArray(frame.questions) || frame.questions.length === 0) return undefined;
-			const questions = frame.questions.map(parseAskQuestion);
-			if (questions.some((question) => question === undefined)) return undefined;
-			return { method: "ask", id, questions: questions as OmpAskQuestion[], ...withTimeout };
-		}
-		case "form": {
-			// A form the card cannot take (secret/file input, no named control) stays undefined and is cancelled.
-			const form = typeof frame.html === "string" ? parseForm(frame.html) : undefined;
-			return form === undefined ? undefined : { method: "form", id, form, ...withTimeout };
-		}
-		default:
-			return undefined;
-	}
+export function parseDialogRequest(frame: Frame): OmpDialogRequest | undefined {
+	const { id, method } = frame;
+	if (typeof id !== "string" || typeof method !== "string" || !DIALOG_METHODS.has(method)) return undefined;
+	const fields = DIALOGS[method]?.(frame);
+	return fields && ({ method, id, ...fields } as OmpDialogRequest);
 }

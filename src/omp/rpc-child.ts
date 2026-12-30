@@ -1,6 +1,6 @@
 import { captureTree, type ProcessTree, type ProcStat, signalTree } from "../core/terminate-tree";
 import { redact, truncateUtf8 } from "../redact";
-import { parseObject } from "./rpc-stream";
+import { parseObject } from "./rpc-frames";
 import { isRecord } from "./type-guards";
 
 // The omp child the RPC client drives, and what the exit report keeps of it (`omp_exit` log, `rejectAll` message).

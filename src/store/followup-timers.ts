@@ -101,13 +101,14 @@ export class FollowupTimerLedger {
 		now: number,
 		whileAdvanced: (row: TimerRow, nextAt: number) => void,
 	): TimerRow | undefined {
-		return this.#db.transaction((): TimerRow | undefined => {
+		const write = this.#db.transaction((): TimerRow | undefined => {
 			const row = this.#timers.get({ id, ...OPEN }, `${TIMER} AND cron IS NOT NULL AND expires_at <= ?`, now);
 			if (row === undefined) return undefined;
 			this.#timers.update({ id }, { dueAt, expiresAt });
 			whileAdvanced(row, dueAt);
 			return { ...row, dueAt, expiresAt };
-		})();
+		});
+		return write.immediate();
 	}
 
 	/** Open timers, optionally of one origin, by next occurrence (none left last), then id. */
@@ -181,7 +182,7 @@ export class FollowupTimerLedger {
 		const missed = (id: number): TimerRow | undefined => this.#timers.get({ id, ...OPEN }, UNSETTLED);
 		for (const id of this.#timers.pluck<number>("id", OPEN, `${UNSETTLED} ORDER BY id`)) {
 			try {
-				const one = this.#db.transaction((): MissedOccurrence | undefined => {
+				const settle = this.#db.transaction((): MissedOccurrence | undefined => {
 					const row = missed(id);
 					if (row === undefined) return undefined;
 					const closed = row.cron === null;
@@ -190,7 +191,8 @@ export class FollowupTimerLedger {
 					const done = { row, n: row.fired, closed };
 					whileSettled(done);
 					return done;
-				})();
+				});
+				const one = settle.immediate();
 				if (one !== undefined) settled.push(one);
 			} catch (error) {
 				// The warning failed, so the row's transaction rolled back: report the still-open row and leave it

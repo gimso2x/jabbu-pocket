@@ -1,5 +1,3 @@
-import type { MessageRef } from "../channel/port";
-
 /** A choice card (`ApprovalBroker.choose`): an omp dialog put to the owner in the asking conversation. */
 export interface ChoiceCard {
 	/** Card body; redacted and cut by the broker. */
@@ -47,24 +45,6 @@ export interface ChoiceSource {
 	replyTs?: string;
 	/** Called once: true when the card read the input, false when the card closed with it still unread. */
 	onRead?: (read: boolean) => void;
-}
-
-export interface ChoicePending {
-	originKey: string;
-	/** Running turn's opRef when the choice card was opened (absent for standalone callers). */
-	opRef?: string | undefined;
-	buttons: number;
-	buttonLabels: readonly string[];
-	recommended?: readonly number[] | undefined;
-	/** The posted card, so a restart cut can withdraw it like an approval card. */
-	card: MessageRef;
-	/** Queues one owner input; false once the card is closed or ended. */
-	push: (event: ChoiceEvent, source?: ChoiceSource) => boolean;
-	isOpen: () => boolean;
-	/** Ends the wait as `timeout`/`cancelled` (a cut choice woken by `settleCutWaits`); no-op once ended or closed. */
-	end: (result: { kind: "timeout" } | { kind: "cancelled" }) => void;
-	/** Card-thread reply ts already taken (a backfill replay is a duplicate). */
-	replies: Set<string>;
 }
 
 /** What omp does with an unanswered `ask` (`timedOutAskDialogResult`): each question's recommended option, else its first. */

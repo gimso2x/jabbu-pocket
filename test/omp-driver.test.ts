@@ -21,10 +21,15 @@ import {
 } from "../src/omp/driver";
 import { buildChildEnv, buildScrubbedChildEnv } from "../src/omp/env";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
-import { RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
+import {
+	RpcOmpDriver,
+	type RpcOmpDriverOptions,
+	TAIL_HOLD_MAX_MS,
+	TAIL_STATE_FRESH_MS,
+	TAIL_WAIT_MS,
+} from "../src/omp/rpc-driver";
 import { buildRpcArgs, leafIdViaCursor } from "../src/omp/rpc-helpers";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
-import { TAIL_HOLD_MAX_MS, TAIL_STATE_FRESH_MS } from "../src/omp/rpc-unsettled-tail";
 import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { openStore, type Store } from "../src/store/db";

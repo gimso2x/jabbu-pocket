@@ -1,14 +1,15 @@
-// Pure helpers of `rpc-driver.ts` (kept apart so that file stays under its LOC baseline).
+// What a child is started with (`buildRpcArgs`) and what its answers mean (`stateOf`, `runFailure`, the model cache).
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Logger } from "../log";
 import type { HostToolDef } from "../safety/host-tools";
 import { type OmpDialogAnswerer, OmpDriverError, type OmpEntries, type OmpState } from "./driver";
 import type { RpcChild, RpcSpawnOptions } from "./rpc-child";
-import { type OmpRpcClient, type PromptResultFrame, RpcCommandError, type RpcState } from "./rpc-client";
-import { isRecord } from "./type-guards";
+import type { OmpRpcClient, PromptResultFrame, RpcState } from "./rpc-client";
+import { fits, hasText, isBoolean, isString, oneOf, pick } from "./rpc-frames";
+import { defined, isRecord } from "./type-guards";
 
-/** Options of `RpcOmpDriver` (kept here so `rpc-driver.ts` stays under its LOC baseline). */
+/** Options of `RpcOmpDriver`. */
 export interface RpcOmpDriverOptions {
 	/** The omp executable (`JABBU_OMP_EXECUTABLE`): the package's `dist/cli.js` or the standalone binary. */
 	ompExecutable: string;
@@ -63,6 +64,23 @@ export interface RpcOmpDriverOptions {
 	settlementWait?: (ms: number) => Promise<void>;
 }
 
+/** Builds CLI arguments for spawning `omp --mode rpc` / `rpc-ui` (`dialogs`: the child's dialogs reach the owner). */
+export function buildRpcArgs(options: Omit<RpcOmpDriverOptions, "answerDialog">, dialogs: boolean): string[] {
+	const flags: Array<[string, string | undefined]> = [
+		["--provider", options.provider],
+		["--model", options.model],
+		["--session-dir", options.sessionDir],
+		["--config", options.baseOverlayConfig],
+		["--config", options.overlayConfig],
+		["--thinking", options.thinking],
+	];
+	const given = flags.flatMap(([flag, value]) => (value || flag === "--session-dir" ? [flag, value ?? ""] : []));
+	return ["--mode", dialogs ? "rpc-ui" : "rpc", "--no-title", ...given, ...(options.extraArgs ?? [])];
+}
+
+/** The arguments that append the system prompt in `file` (`writeSystemPromptFile`). */
+export const systemPromptArgs = (file: string): string[] => ["--append-system-prompt", file];
+
 /**
  * `leafId()` without moving the whole session through the pipe: reads `get_entries(since=cache.since)` so only the
  * entries after the last-seen cursor are serialized, and remembers the returned `leafId`. An `unknown_since` error
@@ -73,135 +91,97 @@ export async function leafIdViaCursor(
 	getEntries: (since?: string) => Promise<OmpEntries>,
 	cache: { since?: string },
 ): Promise<string | null> {
+	let slice: OmpEntries;
 	try {
-		const slice = await getEntries(cache.since);
-		cache.since = slice.leafId ?? undefined;
-		return slice.leafId;
+		slice = await getEntries(cache.since);
 	} catch (error) {
 		if (!(error instanceof OmpDriverError) || error.code !== "unknown_since") throw error;
-		const full = await getEntries(undefined);
-		cache.since = full.leafId ?? undefined;
-		return full.leafId;
+		slice = await getEntries(undefined);
 	}
+	cache.since = slice.leafId ?? undefined;
+	return slice.leafId;
 }
 
-export function listen<T>(s: Set<T>, f: T): () => void {
-	s.add(f);
-	return () => s.delete(f);
-}
-
-/** Coalesces concurrent async calls onto one in-flight promise and clears the slot once settled (or reset). */
-export function singleFlight<T>(slot: { current?: Promise<T> }, start: () => Promise<T>): Promise<T> {
-	if (slot.current !== undefined) return slot.current;
-	const run = start().finally(() => {
-		if (slot.current === run) slot.current = undefined;
-	});
-	slot.current = run;
-	return run;
-}
-
-/** A finite number of at least `min`, else undefined. */
-export function countOf(value: unknown, min: number): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) && value >= min ? value : undefined;
-}
+const atLeast =
+	(min: number) =>
+	(value: unknown): boolean =>
+		Number.isFinite(value) && (value as number) >= min;
+const isCount = atLeast(0);
 
 /**
  * `OmpState.context` from omp's `contextUsage`: nothing without a positive window (an unknown model), `tokens`/`percent`
  * null when omp sends no number (right after a compaction it does not know them yet).
  */
-export function contextOf(usage: unknown): Pick<OmpState, "context"> {
-	if (!isRecord(usage)) return {};
-	const window = countOf(usage.contextWindow, 1);
-	if (window === undefined) return {};
-	const tokens = countOf(usage.tokens, 0) ?? null;
-	return { context: { tokens, window, percent: tokens === null ? null : (countOf(usage.percent, 0) ?? null) } };
+function contextOf(usage: unknown): OmpState["context"] {
+	type Usage = { contextWindow: number; tokens?: number; percent?: number };
+	const known = pick<Usage>(usage, { contextWindow: atLeast(1) }, { tokens: isCount, percent: isCount });
+	if (known === undefined) return undefined;
+	const { contextWindow: window, tokens = null, percent = null } = known;
+	return { tokens, window, percent: tokens === null ? null : percent };
 }
 
 /**
  * `OmpState.todos` from omp's `todoPhases` (`TodoPhase[]`: phases of `{ content, status }` tasks): nothing for no list
  * or a list holding no task, so the status line stays silent instead of claiming 0/0.
  */
-export function todosOf(phases: unknown): Pick<OmpState, "todos"> {
-	if (!Array.isArray(phases)) return {};
-	let done = 0;
-	let total = 0;
-	let current: string | undefined;
-	for (const phase of phases) {
-		if (!isRecord(phase) || !Array.isArray(phase.tasks)) continue;
-		for (const task of phase.tasks) {
-			if (!isRecord(task) || typeof task.content !== "string") continue;
-			total += 1;
-			if (task.status === "completed") done += 1;
-			else if (current === undefined && task.status === "in_progress") current = task.content;
-		}
-	}
-	if (total === 0) return {};
-	return { todos: { done, total, ...(current === undefined ? {} : { current }) } };
+function todosOf(phases: unknown): OmpState["todos"] {
+	const tasks = (Array.isArray(phases) ? phases : [])
+		.flatMap((phase) => (isRecord(phase) && Array.isArray(phase.tasks) ? phase.tasks : []))
+		.filter((task) => fits(task, { content: isString })) as Array<{ content: string; status: unknown }>;
+	if (tasks.length === 0) return undefined;
+	const done = tasks.filter(({ status }) => status === "completed").length;
+	const current = tasks.find(({ status }) => status === "in_progress")?.content;
+	return { done, total: tasks.length, ...(current === undefined ? {} : { current }) };
 }
 
-function goalOf(raw: unknown): Pick<OmpState, "goal"> {
-	if (!isRecord(raw) || raw.enabled === false) return {};
-	if (!isRecord(raw.goal) || typeof raw.goal.status !== "string") return {};
-	const mode = typeof raw.mode === "string" ? raw.mode : undefined;
-	const objective =
-		typeof raw.goal.objective === "string" && raw.goal.objective.trim() !== "" ? raw.goal.objective.trim() : undefined;
+function goalOf(raw: unknown): OmpState["goal"] {
+	const active = pick<{ goal: unknown; mode?: string }>(raw, { goal: isRecord }, { mode: isString });
+	if (active === undefined || !isRecord(raw) || raw.enabled === false) return undefined;
+	const { goal, ...mode } = active;
+	const named = pick<{ status: string; objective?: string }>(goal, { status: isString }, { objective: hasText });
+	if (named === undefined) return undefined;
+	const { status, objective } = named;
+	return { status, ...mode, ...(objective && { objective: objective.trim() }) };
+}
+
+type Loop = NonNullable<OmpState["loop"]>;
+
+function loopOf(raw: unknown): OmpState["loop"] {
+	const loop = pick<Loop>(raw, { state: oneOf("waiting", "running", "paused") });
+	if (loop === undefined || !isRecord(raw)) return undefined;
+	const limit =
+		pick<Loop["limit"]>(raw.limit, { kind: oneOf("iterations"), initial: isCount, remaining: isCount }) ??
+		pick<Loop["limit"]>(raw.limit, { kind: oneOf("duration"), durationMs: isCount, deadlineMs: isCount });
+	const condition = pick<Loop["condition"]>(raw.condition, { command: hasText, until: isBoolean });
+	return { ...loop, ...(limit && { limit }), ...(condition && { condition }) };
+}
+
+/** Maps raw `get_state` RPC data into normalized `OmpState`. */
+export function stateOf(raw: RpcState): OmpState {
+	const { configuredThinkingLevel: configured, thinkingLevel: thinking } = raw;
+	const pendingWork = typeof raw.hasPendingAsyncWork === "boolean" ? raw.hasPendingAsyncWork : undefined;
+	const optional = {
+		thinking,
+		configuredThinking: typeof configured === "string" && configured !== thinking ? configured : undefined,
+		context: contextOf(raw.contextUsage),
+		todos: todosOf(raw.todoPhases),
+		goal: goalOf(raw.goal),
+		loop: loopOf(raw.loop),
+		fastModeEnabled: typeof raw.fastModeEnabled === "boolean" ? raw.fastModeEnabled : undefined,
+	};
 	return {
-		goal: {
-			status: raw.goal.status,
-			...(mode === undefined ? {} : { mode }),
-			...(objective === undefined ? {} : { objective }),
-		},
+		sessionId: raw.sessionId,
+		sessionFile: raw.sessionFile,
+		idle: !raw.isStreaming && !raw.isCompacting,
+		settled: raw.isSettled,
+		...defined({ pendingWork }),
+		queuedMessageCount: raw.queuedMessageCount,
+		messageCount: raw.messageCount,
+		model: raw.model?.id === undefined ? undefined : `${raw.model.provider ?? "?"}/${raw.model.id}`,
+		...defined(optional),
 	};
 }
 
-function loopOf(raw: unknown): Pick<OmpState, "loop"> {
-	if (!isRecord(raw)) return {};
-	if (raw.state !== "waiting" && raw.state !== "running" && raw.state !== "paused") return {};
-	let limit: NonNullable<OmpState["loop"]>["limit"];
-	if (isRecord(raw.limit)) {
-		if (raw.limit.kind === "iterations") {
-			const initial = countOf(raw.limit.initial, 0);
-			const remaining = countOf(raw.limit.remaining, 0);
-			if (initial !== undefined && remaining !== undefined) limit = { kind: "iterations", initial, remaining };
-		} else if (raw.limit.kind === "duration") {
-			const durationMs = countOf(raw.limit.durationMs, 0);
-			const deadlineMs = countOf(raw.limit.deadlineMs, 0);
-			if (durationMs !== undefined && deadlineMs !== undefined) limit = { kind: "duration", durationMs, deadlineMs };
-		}
-	}
-	const condition =
-		isRecord(raw.condition) &&
-		typeof raw.condition.command === "string" &&
-		raw.condition.command.trim() !== "" &&
-		typeof raw.condition.until === "boolean"
-			? { command: raw.condition.command, until: raw.condition.until }
-			: undefined;
-	return {
-		loop: {
-			state: raw.state,
-			...(limit === undefined ? {} : { limit }),
-			...(condition === undefined ? {} : { condition }),
-		},
-	};
-}
-
-/** Builds CLI arguments for spawning `omp --mode rpc` / `rpc-ui` (`dialogs`: the child's dialogs reach the owner). */
-export function buildRpcArgs(options: Omit<RpcOmpDriverOptions, "answerDialog">, dialogs: boolean): string[] {
-	const args = ["--mode", dialogs ? "rpc-ui" : "rpc", "--no-title"];
-	if (options.provider) args.push("--provider", options.provider);
-	if (options.model) args.push("--model", options.model);
-	args.push("--session-dir", options.sessionDir);
-	if (options.baseOverlayConfig) args.push("--config", options.baseOverlayConfig);
-	if (options.overlayConfig) args.push("--config", options.overlayConfig);
-	if (options.thinking) args.push("--thinking", options.thinking);
-	args.push(...(options.extraArgs ?? []));
-	return args;
-}
-
-/** The arguments that append the system prompt in `file` (`writeSystemPromptFile`). */
-export const systemPromptArgs = (file: string): string[] => ["--append-system-prompt", file];
-
-/** Switches the active RPC session's model (`provider/id`) and returns the applied `provider/id`. */
 const MODELS_CACHE_TTL_MS = 5 * 60_000;
 const modelsCache = new Map<string, { models: string[]; expiresAt: number }>();
 
@@ -216,14 +196,6 @@ const fileStamp = (path: string | undefined): string => {
 	}
 };
 
-export type ModelsCacheOptions = Pick<
-	RpcOmpDriverOptions,
-	"ompExecutable" | "overlayConfig" | "env" | "baseEnv" | "spawn"
->;
-
-const envOf = (options: ModelsCacheOptions, key: string): string =>
-	options.env?.[key] ?? options.baseEnv?.[key] ?? process.env[key] ?? "";
-
 /** The `agent/` directory of the omp profile a child under this environment uses; "" when it names none. */
 export function ompAgentDir(env: (key: string) => string | undefined): string {
 	const agentDir = env("PI_CODING_AGENT_DIR") || env("OMP_CODING_AGENT_DIR");
@@ -233,17 +205,14 @@ export function ompAgentDir(env: (key: string) => string | undefined): string {
 	return home ? join(home, ".omp", ...(profile ? ["profiles", profile] : []), "agent") : "";
 }
 
+type ModelsCacheOptions = Pick<RpcOmpDriverOptions, "ompExecutable" | "overlayConfig" | "env" | "baseEnv" | "spawn">;
+
+/** What the model list depends on; undefined (no caching) for injected test spawns. */
 const modelsCacheKey = (options: ModelsCacheOptions): string | undefined => {
 	if (options.spawn !== undefined) return undefined;
-	const agentDir = ompAgentDir((key) => envOf(options, key));
-	return JSON.stringify([
-		options.ompExecutable,
-		fileStamp(options.ompExecutable),
-		options.overlayConfig ?? "",
-		fileStamp(options.overlayConfig),
-		agentDir,
-		fileStamp(agentDir && join(agentDir, "models.yml")),
-	]);
+	const agentDir = ompAgentDir((key) => options.env?.[key] ?? options.baseEnv?.[key] ?? process.env[key]);
+	const files = [options.ompExecutable, options.overlayConfig, agentDir && join(agentDir, "models.yml")];
+	return JSON.stringify(files.flatMap((file) => [file ?? "", fileStamp(file)]));
 };
 
 /** Caches real omp get_available_models across spawns for 5m (skipped for injected test spawns). */
@@ -266,99 +235,46 @@ export function clearAvailableModelsCache(): void {
 	modelsCache.clear();
 }
 
+/** Switches the active RPC session's model (`provider/id`) and returns the applied `provider/id`. */
 export async function setRpcModel(
 	client: Pick<OmpRpcClient, "setModel">,
 	model: string,
 	cacheOptions?: ModelsCacheOptions,
 ): Promise<string> {
-	const slash = model.indexOf("/");
-	if (slash <= 0 || slash === model.length - 1)
+	const [, provider, id] = /^([^/]+)\/(.+)$/s.exec(model) ?? [];
+	if (provider === undefined || id === undefined)
 		throw new OmpDriverError("rpc_error", `model must be provider/id: ${model}`);
 	try {
-		const set = await client.setModel(model.slice(0, slash), model.slice(slash + 1));
+		const set = await client.setModel(provider, id);
 		return `${set.provider}/${set.id}`;
 	} catch (error) {
-		const key = cacheOptions ? modelsCacheKey(cacheOptions) : undefined;
-		if (key !== undefined) modelsCache.delete(key);
+		modelsCache.delete((cacheOptions && modelsCacheKey(cacheOptions)) ?? "");
 		throw error;
 	}
 }
-
-type FreshSessionClient = Pick<
-	OmpRpcClient,
-	"getState" | "newSession" | "setModel" | "setThinkingLevel" | "setFastMode"
->;
 
 /**
  * Materializes an unpersisted RPC session onto disk via `new_session` (`ensureOnDisk()` in stock omp) while
  * restoring any model, thinking level, or fast-mode setting that `new_session` reset.
  */
-export async function persistFreshRpcSession(client: FreshSessionClient): Promise<string | undefined> {
+export async function persistFreshRpcSession(client: OmpRpcClient): Promise<string | undefined> {
 	const before = stateOf(await client.getState());
 	if (before.sessionFile !== undefined && existsSync(before.sessionFile)) return before.sessionFile;
-	const { cancelled } = await client.newSession();
-	if (cancelled) return undefined;
+	if ((await client.newSession()).cancelled) return undefined;
 	let after = stateOf(await client.getState());
 	if (before.model !== undefined && after.model !== before.model && !before.model.startsWith("?/")) {
 		await setRpcModel(client, before.model);
 		after = stateOf(await client.getState());
 	}
-	const wantThinking = before.configuredThinking ?? before.thinking;
-	const gotThinking = after.configuredThinking ?? after.thinking;
-	if (wantThinking !== undefined && gotThinking !== wantThinking) {
-		await client.setThinkingLevel(wantThinking);
-	}
-	if (before.fastModeEnabled !== undefined && after.fastModeEnabled !== before.fastModeEnabled) {
+	const thinking = before.configuredThinking ?? before.thinking;
+	if (thinking !== undefined && (after.configuredThinking ?? after.thinking) !== thinking)
+		await client.setThinkingLevel(thinking);
+	if (before.fastModeEnabled !== undefined && after.fastModeEnabled !== before.fastModeEnabled)
 		await client.setFastMode(before.fastModeEnabled);
-	}
 	return after.sessionFile;
 }
 
-/** Builds the initial `set_ask_dialog` control frame sent right after RPC startup. */
-export function askDialogFrame(enabled: boolean): Record<string, unknown> {
-	return { type: "set_ask_dialog", id: `jabbu-ask-dialog-${enabled ? "on" : "off"}`, enabled };
-}
-
-/**
- * `stateOf`, stamped with the native activity count sampled before the read: the caller passes the count as an
- * argument, so it is taken before `read()` runs and a goal/dialog arriving during the read shows in the next sample.
- */
-export async function stateWithIdleVersion(read: () => Promise<RpcState>, idleVersion: number): Promise<OmpState> {
-	return { ...stateOf(await read()), idleVersion };
-}
-
-/** Maps raw `get_state` RPC data into normalized `OmpState`. */
-export function stateOf(raw: RpcState): OmpState {
-	const configured = raw.configuredThinkingLevel;
-	return {
-		sessionId: raw.sessionId,
-		sessionFile: raw.sessionFile,
-		idle: !raw.isStreaming && !raw.isCompacting,
-		settled: raw.isSettled,
-		...(typeof raw.hasPendingAsyncWork === "boolean" ? { pendingWork: raw.hasPendingAsyncWork } : {}),
-		queuedMessageCount: raw.queuedMessageCount,
-		messageCount: raw.messageCount,
-		model: raw.model?.id === undefined ? undefined : `${raw.model.provider ?? "?"}/${raw.model.id}`,
-		...(raw.thinkingLevel === undefined ? {} : { thinking: raw.thinkingLevel }),
-		...(typeof configured === "string" && configured !== raw.thinkingLevel ? { configuredThinking: configured } : {}),
-		...contextOf(raw.contextUsage),
-		...todosOf(raw.todoPhases),
-		...goalOf(raw.goal),
-		...loopOf(raw.loop),
-		...(typeof raw.fastModeEnabled === "boolean" ? { fastModeEnabled: raw.fastModeEnabled } : {}),
-	};
-}
-
-export function toDriverError(error: unknown): unknown {
-	if (!(error instanceof RpcCommandError)) return error;
-	const code = error.code === "unknown_since" ? "unknown_since" : "rpc_error";
-	return new OmpDriverError(code, error.message, { rpcCode: error.code, cause: error });
-}
-
-/** A turn's end as `#finalize` reads it (a `prompt_result`, or the end of the wait for an unsettled session). */
-export type TurnEnd = Pick<PromptResultFrame, "status" | "error">;
-
-const INCOMPLETE_STOP_REASONS: ReadonlySet<string> = new Set([
+const INCOMPLETE_STOP_REASONS: ReadonlySet<unknown> = new Set([
 	"refusal",
 	"content_filter",
 	"length",
@@ -371,22 +287,14 @@ const INCOMPLETE_STOP_REASONS: ReadonlySet<string> = new Set([
  * outcome (`error`, `aborted`/`cancelled`, or incomplete `stopReason` such as `refusal`/`content_filter`/`length`/
  * `max_tokens`/`schema_enforcement_failed`); undefined when it completed normally.
  */
-export function runFailure(messages: unknown): TurnEnd | undefined {
+export function runFailure(messages: unknown): PromptResultFrame | undefined {
 	if (!Array.isArray(messages)) return undefined;
-	const last = messages.findLast((message) => isRecord(message) && message.role === "assistant");
+	const last: unknown = messages.findLast((message) => isRecord(message) && message.role === "assistant");
 	if (!isRecord(last)) return undefined;
-	if (last.stopReason === "aborted" || last.stopReason === "cancelled") return { status: "aborted" };
-	if (last.stopReason === "error") {
-		const message =
-			typeof last.errorMessage === "string" && last.errorMessage !== "" ? last.errorMessage : "omp run failed";
-		return { status: "error", error: { message } };
-	}
-	if (typeof last.stopReason === "string" && INCOMPLETE_STOP_REASONS.has(last.stopReason)) {
-		const message =
-			typeof last.errorMessage === "string" && last.errorMessage !== ""
-				? last.errorMessage
-				: `omp run ended with stopReason ${last.stopReason}`;
-		return { status: "error", error: { message } };
-	}
-	return undefined;
+	const { stopReason, errorMessage } = last;
+	if (stopReason === "aborted" || stopReason === "cancelled") return { status: "aborted" };
+	if (stopReason !== "error" && !INCOMPLETE_STOP_REASONS.has(stopReason)) return undefined;
+	const fallback = stopReason === "error" ? "omp run failed" : `omp run ended with stopReason ${stopReason}`;
+	const message = typeof errorMessage === "string" && errorMessage !== "" ? errorMessage : fallback;
+	return { status: "error", error: { message } };
 }
