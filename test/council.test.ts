@@ -1346,6 +1346,15 @@ describe("council noToolModels", () => {
 		expect(clipUtf8("가나다라", 7)).toBe("가나");
 	});
 
+	test("splitMaterialChunks splits diff and hunk headers only at LF boundaries", () => {
+		const f1 =
+			"diff --git a/log.txt b/log.txt\n@@ -1 +1 @@\n+100%\rdiff --git a/x b/x\n+a\u2028diff --git a/y b/y\n+b\u2029@@ fake\n";
+		const f2 = "diff --git a/real.txt b/real.txt\r\n@@ -1 +1 @@\r\n+ok\r\n";
+		const { chunks, truncated } = splitMaterialChunks(f1 + f2, 130, 4);
+		expect(truncated).toBe(false);
+		expect(chunks).toEqual([f1, f2]);
+	});
+
 	test("runNoToolCall chunks large files and synthesizes a combined answer", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "council-chunk-"));
 		try {

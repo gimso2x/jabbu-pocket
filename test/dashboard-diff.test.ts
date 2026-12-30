@@ -222,4 +222,23 @@ describe("parseDiff paths", () => {
 		expect(unquoteGitPath("a/plain b/plain")).toBeUndefined();
 		expect(unquoteGitPath('"a/unterminated')).toBeUndefined();
 	});
+
+	test("diff headers only split at LF boundaries, never after bare CR, U+2028, or U+2029", () => {
+		const section = (line: string) =>
+			`diff --git a/log.txt b/log.txt\n--- a/log.txt\n+++ b/log.txt\n@@ -0,0 +1 @@\n+${line}\n`;
+		const patch =
+			section("100%\rdiff --git a/x b/x") +
+			section("a\u2028diff --git a/y b/y") +
+			section("b\u2029diff --git a/z b/z");
+		const parsed = parseDiff(patch);
+		expect(parsed.files.map((file) => file.path)).toEqual(["log.txt", "log.txt", "log.txt"]);
+		expect(parsed.files[0]?.hunks).toContain("100%\rdiff --git a/x b/x");
+		expect(parsed.files[1]?.hunks).toContain("a\u2028diff --git a/y b/y");
+		expect(parsed.files[2]?.hunks).toContain("b\u2029diff --git a/z b/z");
+
+		const crlf =
+			"diff --git a/one.txt b/one.txt\r\n--- a/one.txt\r\n+++ b/one.txt\r\n@@ -0,0 +1 @@\r\n+a\r\n" +
+			"diff --git a/two.txt b/two.txt\r\n--- a/two.txt\r\n+++ b/two.txt\r\n@@ -0,0 +1 @@\r\n+b\r\n";
+		expect(parseDiff(crlf).files.map((file) => file.path)).toEqual(["one.txt", "two.txt"]);
+	});
 });
