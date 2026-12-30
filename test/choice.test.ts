@@ -1193,6 +1193,42 @@ describe("choice", () => {
 			expect((await h.finalEdit(shown.ts)).msg.text).toContain("Name: 필수 항목입니다");
 		});
 
+		test("a required field without a default refuses `-`: it is asked again, and omp gets only what the owner answered", async () => {
+			form(
+				"f10",
+				`<form><p>DB</p><label><input type="radio" name="db" value="a" required> A</label><label><input type="radio" name="db" value="b"> B</label><label>Name <input name="n" required></label></form>`,
+			);
+			const shown = await h.card(true);
+			expect(await h.answer("-")).toBe(true);
+			const choice = await h.edited(shown.ts, "⚠️ DB: ");
+			expect(choice.msg.text).not.toContain("→");
+			expect(await h.answer("2")).toBe(true);
+			await h.edited(shown.ts, "→ B");
+			expect(await h.answer("-")).toBe(true);
+			await h.edited(shown.ts, "⚠️ Name: 필수 항목입니다");
+			expect(h.replies.items).toHaveLength(0);
+			expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(1);
+			expect(await h.answer("web")).toBe(true);
+			await h.expectReply("f10", { data: { db: "b", n: "web" } });
+		});
+
+		test("ask refuses a list of numbers when one names no option: nothing is picked and the card stays open", async () => {
+			h.ask("a10", [q(1, "A?", ["x", "y"], { multi: true }), q(2, "B?", ["m", "n"])]);
+			await h.card(true);
+			for (const reply of ["1, 9", "0", "3"]) expect(await h.answer(reply)).toBe(false);
+			expect(h.replies.items).toHaveLength(0);
+			expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(1);
+			expect(await h.answer("1, 2")).toBe(true);
+			expect(await h.answer("9")).toBe(false);
+			expect(await h.answer("n")).toBe(true);
+			await h.expectReply("a10", {
+				answers: [
+					{ id: "q1", selectedOptions: ["x", "y"] },
+					{ id: "q2", selectedOptions: ["n"] },
+				],
+			});
+		});
+
 		test("a form the card cannot take (secret input, no named control) is cancelled at once, without a card", async () => {
 			form("p1", `<form><input type="password" name="pw"></form>`);
 			form("p2", `<form><p>nothing to fill</p></form>`);
