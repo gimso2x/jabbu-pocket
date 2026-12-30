@@ -143,6 +143,22 @@ describe("rpc driver: child and turn lifetimes", () => {
 		expect(later.map(({ code, expected }) => ({ code, expected }))).toEqual([{ code: 1, expected: true }]);
 	});
 
+	test("a wait that stop() ends: a listener of its end finds the driver stopped, and omp gets nothing more", async () => {
+		const peer = new FakeOmpPeer();
+		const { driver, events } = driverOf([peer]);
+		await driver.start();
+		const opRef = await driver.prompt("go");
+		const refused: unknown[] = [];
+		driver.onEvent((event) => {
+			if (event.type === "tail_wait_end") driver.steer("more").catch((error) => refused.push(error.code));
+		});
+		peer.push({ ...promptResult(opRef, "completed"), sessionSettled: false });
+		await until(() => events.some((event) => event.type === "tail_wait_start"), "the wait");
+		await driver.stop();
+		expect(refused).toEqual(["not_started"]);
+		expect(peer.commands.filter((command) => command.type === "steer")).toEqual([]);
+	});
+
 	test("stopped while the final text is read: the next child takes no prompt until that final is out", async () => {
 		const peers = [new FakeOmpPeer(), new FakeOmpPeer()] as const;
 		peers[0].replies.set("get_last_assistant_text", () => ({ error: "model busy" }));
