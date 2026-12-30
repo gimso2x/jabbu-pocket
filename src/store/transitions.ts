@@ -87,12 +87,12 @@ function requireState(f: DeliveryFacts, event: DeliveryEvent, expected: Delivery
  * `rate_limited` (a 429, or the method still blocked by one) is the platform saying "later", not a failed send: it keeps
  * `attempts` and waits until `retryAt`, so a long block cannot expire an answer — only the freshness window can.
  */
-export function transitionDelivery(
-	f: DeliveryFacts,
+export function transitionDelivery<F extends DeliveryFacts>(
+	f: F,
 	event: DeliveryEvent,
 	now: number,
 	retryAt: number = now,
-): DeliveryFacts {
+): F {
 	// Sticky to the automatic events only: `ack`/`resend` are the owner's manual way out of the held state.
 	if (f.state === "failed_ambiguous" && event !== "ack" && event !== "resend") return f;
 	const stale = now - f.createdAt >= FRESHNESS_MS;

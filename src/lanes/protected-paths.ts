@@ -22,6 +22,8 @@ const ZONES: ReadonlyArray<{ floor: LaneRisk; globs: readonly string[] }> = [
 			"src/store/db-schema.ts",
 			// The column declarations the schema text is generated from.
 			"src/store/table.ts",
+			"src/store/db-rows.ts",
+			"src/store/lane-rows.ts",
 			"src/store/followup-timers.ts",
 			"src/store/card-answers.ts",
 			"src/store/db-sending.ts",

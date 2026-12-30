@@ -29,8 +29,7 @@ import { acquireLock, currentBootId, LockHeldError } from "../src/lock";
 import { createLogger, type LogFields } from "../src/log";
 import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { redact } from "../src/redact";
-import type { Store } from "../src/store/db";
-import type { DispatchInput } from "../src/store/db-claim";
+import type { DispatchInput, Store } from "../src/store/db";
 import {
 	CHANNEL,
 	discordBinding,
