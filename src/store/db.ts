@@ -258,7 +258,7 @@ export class Store {
 	/**
 	 * A transaction that reads before it writes starts with `.immediate()`: a deferred one that meets another process's
 	 * write lock at its first write fails at once, whatever `busy_timeout` says. The wait stops the whole daemon, so a
-	 * sweep with nothing to write reads outside first and takes no lock.
+	 * sweep that reads first does so outside and takes no lock when nothing is due (`alertSilentPeers` starts with a delete).
 	 */
 	private readonly db: Database;
 	private readonly origins: RowsOf<typeof ORIGINS>;
