@@ -47,10 +47,6 @@ export interface ChoiceSource {
 	onRead?: (read: boolean) => void;
 }
 
-/** What omp does with an unanswered `ask` (`timedOutAskDialogResult`): each question's recommended option, else its first. */
-export const ASK_FALLBACK = "추천(없으면 1번) 선택지";
-export const ASK_TIMEOUT_LINE = `⌛ 시간 초과: ${ASK_FALLBACK}로 자동 선택`;
-
 /** The conversation an approval request comes from; lets the card point back and a reply find its way home. */
 export interface ApprovalOrigin {
 	originKey: string;

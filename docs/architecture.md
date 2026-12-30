@@ -108,7 +108,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/channel/` | 플랫폼 무관 어댑터 계약과 공용 전달 펌프 (파일: `adapter.ts`, `port.ts`, `pump.ts`) |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필) (파일: `adapter.ts`) |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 (파일: `db.ts`, `table.ts`, `transitions.ts`, `schema-version.ts`) |
-| `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 (파일: `approval.ts`(카드의 생애), `open-ask.ts`(열린 물음 하나), `approval-card.ts`(카드 글·버튼), `host-tools.ts`, `prompt.ts`) |
+| `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 (파일: `approval.ts`(카드의 생애), `open-ask.ts`(열린 물음 하나), `approval-card.ts`(카드 글·버튼), `dialog.ts`(omp 물음 하나를 카드로 묻고 답을 돌려주는 순서), `choice.ts`(물음 종류별 카드. `ask`는 `choice-ask.ts`, `form`은 `form-choice.ts`), `host-tools.ts`, `prompt.ts`) |
 | `src/redact.ts`, `src/redact-json.ts` | 비밀 마스킹(로그·DB·전송 전부). 도구 인자는 `redact-json.ts`가 JSON으로 바꾸기 전에 가린다 |
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
 | `src/attempt.ts` | 던진 오류를 값으로 바꾸기(`attempt`), 오류의 글과 코드 읽기(`errorMessage`·`errorCode`) |
