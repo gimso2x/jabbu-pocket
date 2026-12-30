@@ -1,6 +1,7 @@
 import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config";
 import type { PrLandOutcome, PrStep } from "../lane-meta-deps";
 import type { LandingPr } from "../store/lane-meta";
+import { ghApiOf } from "./gh-read";
 import { AUTO_MERGE_HELD, AUTO_MERGE_OFF, cleanUp, worktreeDrift } from "./land";
 import { githubRepoOfUrl } from "./pr";
 import { type CiRead, readCi } from "./pr-ci";
@@ -38,7 +39,6 @@ import {
 	tryViewPr,
 	viewPr,
 } from "./pr-land-steps";
-import { ghApiOf } from "./pr-watch";
 
 /** Own-repository landing: leak check, push, PR, pinned squash merge after CI, base sync, cleanup; steps persist via deps.save and resume without duplicates. */
 export const BOUNCES_MAX = 3;

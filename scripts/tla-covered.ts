@@ -25,6 +25,7 @@ export const LAND_COVERED = [
 	"src/lanes/pr-land.ts",
 	"src/lanes/pr-land-steps.ts",
 	"src/lanes/pr-ci.ts",
+	"src/lanes/gh-read.ts",
 	"src/lanes/land.ts",
 	"src/lanes/land-outside.ts",
 ] as const;
