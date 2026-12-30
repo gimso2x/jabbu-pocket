@@ -1,1 +1,0 @@
-- 승인·질문·비밀값 카드의 열린 물음을 `src/safety/open-ask.ts` 하나로 모으고, 카드 글과 버튼은 `src/safety/approval-card.ts`에 둔다. 답의 처리, 카드 모양, 장부 내용은 그대로다.
