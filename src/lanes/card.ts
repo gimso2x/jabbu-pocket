@@ -356,6 +356,8 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 
 	// The receipt of the independent review (`taskAutoLand.review`) for this claim commit, if there is one.
 	const review = meta.review !== undefined && meta.review.sha === meta.sha ? meta.review : undefined;
+	const reviewModelLine =
+		review?.modelWarning === undefined ? [] : [`⚠️ 리뷰 모델 주의: ${chatText(review.modelWarning)}`];
 	if (view.kind === "ask") {
 		const skipped =
 			view.skipped === undefined || view.skipped.length === 0
@@ -371,7 +373,16 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 							.map((line) => `> ${line}`),
 					]
 				: [];
-		const common = [...summary, ...skipped, ...findings, ...integrity, ...checkLine, ...changeLines, ...scopeLines];
+		const common = [
+			...summary,
+			...skipped,
+			...findings,
+			...reviewModelLine,
+			...integrity,
+			...checkLine,
+			...changeLines,
+			...scopeLines,
+		];
 		// Blocking leftovers: no merge button; the owner's "머지해" stays (an explicit decision in words).
 		if (blockingItems.length > 0) {
 			return card(
@@ -404,6 +415,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 						`🔎 독립 리뷰 CLEAR${review.confidence === undefined ? "" : ` ${formatConfidence(review.confidence)}`} · ${review.model}`,
 					]
 				: []),
+			...reviewModelLine,
 			...summary,
 		]);
 	}

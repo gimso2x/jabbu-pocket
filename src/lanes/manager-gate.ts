@@ -5,7 +5,7 @@ import { noReviewerReceipt } from "./gate-receipts";
 import type { GateSlot } from "./gate-slot";
 import type { LaneHostOps } from "./host";
 import type { LaneManagerDeps } from "./manager-types";
-import { formatConfidence, reviewLane } from "./review";
+import { formatConfidence, reviewLane, reviewModelWarning } from "./review";
 
 /** What the review gate needs of its lane manager. */
 export interface GateCtx {
@@ -71,6 +71,14 @@ export class GateHost {
 				if (current !== undefined) this.#ctx.dropReviewFiles(current);
 				return;
 			}
+			const { workerModel, tier, parentOrigin } = current.meta;
+			const modelWarning = reviewModelWarning({
+				workerModel,
+				workerTier: tier,
+				reviewModel: receipt.model,
+				// Without the conversation that started the lane, the tiers it chose from are unknown.
+				tierModels: parentOrigin === undefined ? undefined : this.#ctx.deps.laneModels?.(parentOrigin),
+			});
 			const label = receipt.verdict === "inconclusive" ? "확인 불가" : receipt.verdict;
 			const row = store.patchLane(
 				name,
@@ -79,7 +87,13 @@ export class GateHost {
 					detail: `${receipt.confidence === undefined ? label : `${label} ${formatConfidence(receipt.confidence)}`} · ${receipt.model}${staleReason === undefined ? "" : ` · 재검사(${staleReason})`}`,
 					sha: receipt.sha,
 				},
-				{ review: { ...receipt, attempts: current?.meta.review?.sha === receipt.sha ? 2 : 1 } },
+				{
+					review: {
+						...receipt,
+						...(modelWarning === undefined ? {} : { modelWarning }),
+						attempts: current.meta.review?.sha === receipt.sha ? 2 : 1,
+					},
+				},
 			);
 			log.info("lane_reviewed", {
 				lane: name,
@@ -87,6 +101,7 @@ export class GateHost {
 				verdict: receipt.verdict,
 				reason: receipt.reason ?? "",
 				...(receipt.confidence === undefined ? {} : { confidence: receipt.confidence }),
+				...(modelWarning === undefined ? {} : { modelWarning }),
 			});
 			// The owner merged or discarded it while the review ran: that landing's cleanup may have come first.
 			const state = row.meta.land?.state;
