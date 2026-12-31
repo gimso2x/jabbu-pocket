@@ -6,6 +6,7 @@ import { buildRecallBlock } from "../src/core/recall";
 import {
 	byteLength,
 	clearSecretIndex,
+	indexEphemeralSecretValue,
 	indexSecretValue,
 	maskPersonal,
 	REDACTED,
@@ -958,5 +959,115 @@ describe("masking repeated quotes and names stays proportional", () => {
 		redact(text);
 		redact(text + text);
 		expect(cpuNow() - started).toBeLessThan(2_000);
+	});
+});
+
+describe("Authorization schemes, arrays, and HAR/Postman header objects", () => {
+	const SECRET = "9f8e7d6c5b4a39281706f5e4d3c2b1a0";
+
+	const nested = (value: unknown, depth: number): string => {
+		let text = JSON.stringify(value);
+		for (let i = 0; i < depth; i++) text = JSON.stringify({ output: text });
+		return text;
+	};
+
+	test.each(["Token", "Bot", "ApiKey", "OAuth", "Hawk"])("bare Authorization %s is masked", (scheme) => {
+		expect(redact(`Authorization: ${scheme} ${SECRET}`)).toBe(`Authorization: ${REDACTED}`);
+		expect(redact(`Proxy-Authorization: ${scheme} ${SECRET}`)).toBe(`Proxy-Authorization: ${REDACTED}`);
+		// Values under the 16-char floor after stripping the scheme stay unmasked.
+		expect(redact(`Authorization: ${scheme} short1234567890`)).toBe(`Authorization: ${scheme} short1234567890`);
+	});
+
+	test.each(["Bearer ", "Token ", "Basic ", 'Digest username="al\\ice", response="', ""])(
+		"quoted, array, and HAR/Postman Authorization values (%j) mask at every depth",
+		(scheme) => {
+			const value = scheme + SECRET + (scheme.startsWith("Digest") ? '"' : "");
+			const dump = {
+				headersObj: { Authorization: value },
+				model: "example",
+				headers: [
+					{ name: "Host", value: "api.example.com" },
+					{ name: "Authorization", value },
+					{ value, comment: "a } b", name: "proxy-authorization" },
+					{ key: "Authorization", description: { name: "x" }, value },
+				],
+				vary: ["Authorization"],
+				multiValueHeaders: [
+					{ name: "Authorization", value: [`Bearer ${SECRET}`, `Token ${SECRET}`] },
+					{ Authorization: [`Bearer ${SECRET}`, `Token ${SECRET}`] },
+				],
+			};
+			for (const depth of [0, 1, 2]) {
+				const masked = redact(nested(dump, depth));
+				expect(masked).not.toContain(SECRET);
+				expect(redact(masked)).toBe(masked);
+				let parsed: unknown = JSON.parse(masked);
+				for (let i = 0; i < depth; i++) parsed = JSON.parse((parsed as { output: string }).output);
+				const restored = parsed as typeof dump;
+				expect(restored.headersObj.Authorization).toBe(REDACTED);
+				expect(restored.headers[0]).toEqual(dump.headers[0]);
+				expect(restored.headers[1]?.value).toBe(REDACTED);
+				expect(restored.headers[2]?.value).toBe(REDACTED);
+				expect(restored.headers[3]?.value).toBe(REDACTED);
+				expect(restored.multiValueHeaders[0]?.value).toEqual([REDACTED, REDACTED]);
+				expect(restored.multiValueHeaders[1]?.Authorization).toEqual([REDACTED, REDACTED]);
+				expect(restored.model).toBe("example");
+				expect(restored.vary).toEqual(["Authorization"]);
+			}
+			const viaReplacer = JSON.parse(JSON.stringify(dump, maskingReplacer())) as typeof dump;
+			expect(viaReplacer.headers[0]).toEqual(dump.headers[0]);
+			expect(viaReplacer.headers[1]?.value).toBe(REDACTED);
+			expect(viaReplacer.headers[2]?.value).toBe(REDACTED);
+			expect(viaReplacer.headers[3]?.value).toBe(REDACTED);
+			expect(viaReplacer.multiValueHeaders[0]?.value).toEqual([REDACTED, REDACTED]);
+			expect(viaReplacer.multiValueHeaders[1]?.Authorization).toEqual([REDACTED, REDACTED]);
+		},
+	);
+
+	test.each([
+		`{"name": "Host", "value": "${SECRET}"}, {"name": "Authorization"}`,
+		`{"name": "Authorization", "description": "Send ${SECRET}"}`,
+		`{"name": "Authorization", "value": "Bearer \${API_TOKEN}"}`,
+		'{"vary": ["Authorization"]}',
+		"refresh_token: token invalidated",
+	])("non-credential Authorization/token text stays: %s", (text) => {
+		expect(redact(text)).toBe(text);
+	});
+
+	test("repeated HAR Authorization objects stay linear", () => {
+		const crafted = '{"name":"Authorization","x":"'.repeat(5000);
+		const started = cpuNow();
+		redact(crafted);
+		redact(`${"{".repeat(5000)}{"name":"Authorization"`);
+		expect(cpuNow() - started).toBeLessThan(1_000);
+	});
+});
+
+describe("indexEphemeralSecretValue ring eviction and permanence", () => {
+	beforeEach(() => clearSecretIndex());
+	afterEach(() => clearSecretIndex());
+
+	test("evicts oldest ephemeral entry past limit while keeping shared windows and permanent secrets", () => {
+		const shared = "SHARED_PREFIX_01234567";
+		const perm = "PERM_SECRET_0000111122223333";
+		const e1 = `${shared}_ONE_AAAA`;
+		const e2 = `${shared}_TWO_BBBB`;
+		const e3 = "THIRD_UNIQUE_999988887777";
+		expect(indexSecretValue(perm)).toBe(true);
+		expect(indexEphemeralSecretValue(e1, 2)).toBe(true);
+		expect(indexEphemeralSecretValue(e2, 2)).toBe(true);
+		expect(redact(e1)).toBe(REDACTED);
+		expect(redact(e2)).toBe(REDACTED);
+		expect(redact(perm)).toBe(REDACTED);
+
+		// Adding e3 evicts e1; shared window stays because e2 still holds a ref, perm never evicts.
+		expect(indexEphemeralSecretValue(e3, 2)).toBe(true);
+		expect(redact("ONE_AAAA")).toBe("ONE_AAAA");
+		expect(redact(e1)).not.toContain(shared);
+		expect(redact(e2)).toBe(REDACTED);
+		expect(redact(e3)).toBe(REDACTED);
+		expect(redact(perm)).toBe(REDACTED);
+		expect(indexEphemeralSecretValue("short", 2)).toBe(false);
+		expect(indexEphemeralSecretValue(e3, 0)).toBe(false);
 	});
 });

@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { Logger } from "../log";
+import { indexEphemeralSecretValue } from "../redact";
 import { guardRequest, hostAllowlist } from "../safety/host-guard";
 import type { HostToolDef } from "../safety/host-tools";
 
@@ -208,6 +209,7 @@ export function startHostMcpServer(log: Logger): HostMcpServer {
 		url,
 		register(originKey: string, tools: readonly HostToolDef[]): McpServerRegistration {
 			const token = randomBytes(32).toString("hex");
+			indexEphemeralSecretValue(token);
 			const entry: RegisteredSession = {
 				tokenBuf: Buffer.from(token),
 				originKey,

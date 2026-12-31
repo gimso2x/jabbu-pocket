@@ -1,4 +1,5 @@
 // Secret masking (byte budgets apply AFTER masking, since redaction can grow strings).
+import { maskHarAuthorization } from "./redact-har";
 import { maskHomePath } from "./redact-home";
 
 export const REDACTED = "[REDACTED]";
@@ -69,7 +70,11 @@ const MIN_SECRET_LENGTH = 16;
 const IGNORED = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/gu;
 const IGNORED_CHAR = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/;
 
+const EPHEMERAL_SECRET_LIMIT = 256;
 const secretWindows = new Set<string>();
+const permanentSecretWindows = new Set<string>();
+const ephemeralWindowCounts = new Map<string, number>();
+const ephemeralRing: string[][] = [];
 export let secretIndexGeneration = 0; // moves on every index change: `previewMemo` drops results of an older index
 
 function normalize(text: string): string {
@@ -110,11 +115,29 @@ function urlEncodedForms(text: string): string[] {
 	return [...new Set([...forms, ...lower])];
 }
 
-function addWindows(form: string): void {
+function collectWindows(target: Set<string>, form: string): void {
 	const normalized = normalize(form);
-	for (let start = 0; start + WINDOW <= normalized.length; start++)
-		secretWindows.add(normalized.slice(start, start + WINDOW));
-	secretIndexGeneration += 1;
+	for (let start = 0; start + WINDOW <= normalized.length; start++) {
+		target.add(normalized.slice(start, start + WINDOW));
+	}
+}
+
+function collectSecretWindows(raw: string): Set<string> | undefined {
+	const value = normalize(raw);
+	if (value.length < MIN_SECRET_LENGTH) return undefined;
+	const windows = new Set<string>();
+	// Windows come from the normalized value; byte encodings come from BOTH the raw and the normalized bytes —
+	// a leaked copy is the encoding of the original bytes, which may include the ignored characters.
+	for (const variant of [raw.trim(), value]) {
+		collectWindows(windows, normalize(variant));
+		collectWindows(windows, normalize([...variant].reverse().join("")));
+		collectWindows(windows, normalize(hexEncode(variant, false)));
+		collectWindows(windows, normalize(hexEncode(variant, true)));
+		for (const prefix of base64Forms(variant)) collectWindows(windows, prefix);
+	}
+	for (const form of htmlEntityForms(raw)) collectWindows(windows, form);
+	for (const form of urlEncodedForms(raw)) collectWindows(windows, form);
+	return windows.size > 0 ? windows : undefined;
 }
 
 /**
@@ -123,25 +146,53 @@ function addWindows(form: string): void {
  * Returns false when the value was not indexed.
  */
 export function indexSecretValue(raw: string): boolean {
-	const value = normalize(raw);
-	if (value.length < MIN_SECRET_LENGTH) return false;
-	// Windows come from the normalized value; byte encodings come from BOTH the raw and the normalized bytes —
-	// a leaked copy is the encoding of the original bytes, which may include the ignored characters.
-	for (const variant of [raw.trim(), value]) {
-		addWindows(normalize(variant));
-		addWindows(normalize([...variant].reverse().join("")));
-		addWindows(normalize(hexEncode(variant, false)));
-		addWindows(normalize(hexEncode(variant, true)));
-		for (const prefix of base64Forms(variant)) addWindows(prefix);
+	const windows = collectSecretWindows(raw);
+	if (windows === undefined) return false;
+	for (const w of windows) {
+		permanentSecretWindows.add(w);
+		secretWindows.add(w);
 	}
-	for (const form of htmlEntityForms(raw)) addWindows(form);
-	for (const form of urlEncodedForms(raw)) addWindows(form);
+	secretIndexGeneration += 1;
+	return true;
+}
+
+/**
+ * Indexes a short-lived secret value (such as a per-session host MCP bearer token) into the same O(1) lookup set,
+ * bounded by a FIFO ring of `limit` entries. Permanent entries added via `indexSecretValue` are never evicted.
+ */
+export function indexEphemeralSecretValue(raw: string, limit = EPHEMERAL_SECRET_LIMIT): boolean {
+	if (limit <= 0) return false;
+	const windows = collectSecretWindows(raw);
+	if (windows === undefined) return false;
+	const list = [...windows];
+	ephemeralRing.push(list);
+	for (const w of list) {
+		ephemeralWindowCounts.set(w, (ephemeralWindowCounts.get(w) ?? 0) + 1);
+		secretWindows.add(w);
+	}
+	while (ephemeralRing.length > limit) {
+		const evicted = ephemeralRing.shift();
+		if (evicted === undefined) break;
+		for (const w of evicted) {
+			const next = (ephemeralWindowCounts.get(w) ?? 1) - 1;
+			if (next <= 0) {
+				ephemeralWindowCounts.delete(w);
+				if (!permanentSecretWindows.has(w)) secretWindows.delete(w);
+			} else {
+				ephemeralWindowCounts.set(w, next);
+			}
+		}
+	}
+	secretIndexGeneration += 1;
 	return true;
 }
 
 /** Test seam: the indexed secret windows are module-level state shared by every test, so tests drop them to start empty. */
 export function clearSecretIndex(): void {
 	secretWindows.clear();
+	permanentSecretWindows.clear();
+	ephemeralWindowCounts.clear();
+	ephemeralRing.length = 0;
 	secretIndexGeneration += 1;
 }
 
@@ -233,6 +284,10 @@ const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]
  * readable. A camelCase name (`dbPassword`) is mostly source code, where a bare value is an expression: it masks only
  * a quoted value or one under a quoted name.
  */
+/** A scheme word in front of a credential: masked with it, not counted for the floor. */
+export const CREDENTIAL_SCHEME = /^(?:Basic|Bearer)\s+/i;
+/** Authorization header schemes: broader than general fields so `Token`, `Bot`, `Digest`, etc. mask cleanly. */
+export const AUTH_SCHEME = /^(?:Basic|Bearer|Token|Bot|Digest|ApiKey|OAuth|Hawk|Negotiate|NTLM|AWS4-HMAC-SHA256)\s+/i;
 export const CREDENTIAL_FIELDS = [
 	{
 		names: "(?:(?:access|refresh|id)_token|client[_-]?secret|api[_-]?key|password|passwd|secret(?:[_-]?key)?)",
@@ -251,8 +306,13 @@ export const CREDENTIAL_FIELDS = [
 		reference: true,
 		camel: true,
 	},
-	{ names: "(?:[a-z0-9_]*_)?authorization", floor: 16, reference: false },
-].map((field) => ({ camel: false, ...field, flags: "camel" in field ? "" : "i" }));
+	{ names: "(?:[a-z0-9_]*_)?authorization", floor: 16, reference: false, scheme: AUTH_SCHEME },
+].map((field) => ({
+	camel: false,
+	scheme: CREDENTIAL_SCHEME,
+	...field,
+	flags: "camel" in field ? "" : "i",
+}));
 const SHELL_VARIABLE = /\$(?:[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])|\{[A-Z_][A-Z0-9_]*\})/y;
 /** A longer `$(command)` counts as a value, and a value or statement is followed no further: masking stays linear. */
 const COMMAND_MAX_CHARS = 500;
@@ -271,13 +331,11 @@ const CLOSER_AHEAD = /(?=[\s;,.:)\]}|&+<>!?`"'\\\u0080-\uffff]|$)/y;
 /** The end of a credential name and its `=` or `:` right before a quote: that quote opens the name's value. */
 const NAME_BEFORE =
 	/(?:password|passwd|secret|token|cookie|authorization|(?:api|access|private|secret)[_-]?key)\\*["']?\s*[:=]\s*$/i;
-/** A scheme word in front of a credential: masked with it, not counted for the floor. */
-export const CREDENTIAL_SCHEME = /^(?:Basic|Bearer)\s+/i;
-const SCHEME_AT = new RegExp(CREDENTIAL_SCHEME.source.slice(1), "iy");
-const FIELD_RULES = CREDENTIAL_FIELDS.map(({ names, floor, reference, camel, flags }) => ({
+const FIELD_RULES = CREDENTIAL_FIELDS.map(({ names, floor, reference, camel, scheme, flags }) => ({
 	// `name:` / `"name": "` / `\"name\":\"`: group 1 closes the quoted name, group 2 opens the quoted value.
 	head: new RegExp(`\\b${names}(\\\\*["'])?\\s*[:=]\\s*(\\\\*["'])?`, `g${flags}`),
-	bare: new RegExp(`(?:(?:Basic|Bearer)\\s+)?[^"'&\\s,}]{${floor},}`, "iy"),
+	bare: new RegExp(`(?:${scheme.source.slice(1)})?[^"'&\\s,}]{${floor},}`, "iy"),
+	schemeAt: new RegExp(scheme.source.slice(1), "iy"),
 	floor,
 	reference,
 	camel,
@@ -425,7 +483,7 @@ const fieldWithValue = fieldAhead(() => `(?:\\\\*["'])?\\s*(?:[:=](?=\\\\*["'])|
 /** A key on a line below, when its own rule masks its value: any with a quoted one, or a name that masks bare ones. */
 const bareKeyAhead = fieldAhead(
 	// (an already masked value counts, so that a second pass leaves the key as it is)
-	(floor) => `\\s*[:=]\\s*(?:\\$|\\[REDACTED\\]|(?:(?:Basic|Bearer)\\s+)?[^"'&\\s,}]{${floor}})`,
+	(floor) => `\\s*[:=]\\s*(?:\\$|\\[REDACTED\\]|(?:${AUTH_SCHEME.source.slice(1)})?[^"'&\\s,}]{${floor}})`,
 	CREDENTIAL_FIELDS.filter((field) => !field.camel),
 );
 const quotingKeyAhead = fieldAhead(() => `(?:\\\\*["'])?\\s*[:=]\\s*\\\\*["']`);
@@ -497,7 +555,7 @@ export const isShellReference = (value: string): boolean => shellReferenceEnd(va
 /** Masks each credential-named field's value: a quoted one up to its closing quote, a bare one up to a delimiter. */
 function maskCredentialFields(
 	text: string,
-	{ head, bare, floor, reference, camel }: (typeof FIELD_RULES)[number],
+	{ head, bare, schemeAt, floor, reference, camel }: (typeof FIELD_RULES)[number],
 ): string {
 	let masked = "";
 	let copiedTo = 0;
@@ -537,7 +595,7 @@ function maskCredentialFields(
 		const referenceEnd = shellReferenceEnd(text, from);
 		let end = from;
 		if (opensValue && opener !== undefined) {
-			const value = matchEnd(SCHEME_AT, text, from) ?? from;
+			const value = matchEnd(schemeAt, text, from) ?? from;
 			if (referenceEnd !== undefined && text.startsWith(opener, referenceEnd)) {
 				const closed = referenceEnd + opener.length;
 				const whole =
@@ -593,9 +651,14 @@ const URL_SIGNED_QUERY_PATTERN =
 
 export const redactSecrets: Redactor = (text) =>
 	maskKnownFragments(
-		FIELD_RULES.reduce(
-			maskCredentialFields,
-			maskWrappedShapes(text).replace(SECRET_PATTERN, REDACTED).replace(JWT_PATTERN, REDACTED),
+		maskHarAuthorization(
+			FIELD_RULES.reduce(
+				maskCredentialFields,
+				maskWrappedShapes(text).replace(SECRET_PATTERN, REDACTED).replace(JWT_PATTERN, REDACTED),
+			),
+			REDACTED,
+			AUTH_SCHEME,
+			isShellReference,
 		)
 			.replace(URL_USERINFO_PATTERN, `$1${REDACTED}`)
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
