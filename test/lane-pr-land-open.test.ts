@@ -219,6 +219,14 @@ describe("lane-pr-land", () => {
 			expectReworked(fx, h, lane);
 			h.close();
 		});
+
+		test("기준에서 pull_request가 빠졌으면 되돌린다: 합친 결과의 워크플로는 PR에서 돌지 않는다", async () => {
+			const { fx, h, lane } = await closedWith(checks);
+			pushMain(fx, { [CI]: PR_YML.replace("[push, pull_request]", "push") });
+			await land(h, lane.name);
+			expectReworked(fx, h, lane);
+			h.close();
+		});
 	});
 
 	describe("AC-6 PR 생성", () => {
