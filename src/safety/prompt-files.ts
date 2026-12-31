@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, type
 import { join, sep } from "node:path";
 import { chatPlatformOf } from "../core/origin-key";
 import { isLaneOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
+import { redactSecrets } from "../redact";
 import { inodesUnder } from "./secret-inodes";
 
 /** `souls/<role>.md`: per-role identity files, one per session role. */
@@ -172,7 +173,7 @@ function readInjected(
 			}
 			return "";
 		}
-		return `\n\n${heading}\n${raw}`;
+		return `\n\n${heading}\n${redactSecrets(raw)}`;
 	} catch (error) {
 		// The floors text alone is the whole appendix. A missing file is normal; anything else is reported.
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") onError?.(error, path);

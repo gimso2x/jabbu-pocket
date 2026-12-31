@@ -20,6 +20,7 @@ import { reviewSubject } from "../src/lanes/review";
 import type { LogFields, Logger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { newestSessionFile } from "../src/omp/session-heal";
+import { clearSecretIndex, indexSecretValue, REDACTED } from "../src/redact";
 import { CARD_SKELETONS } from "../src/safety/floors-text";
 import {
 	backgroundResumeLine,
@@ -1653,6 +1654,67 @@ describe("role-souls", () => {
 			expect(promptFor(DM, files())).toContain("[정체성(soul)]");
 			for (const role of shipped)
 				expect(roleSoulPrompt(role, soulFilesOf(home), undefined)).toContain(`[역할 정체성(${role})]`);
+		});
+	});
+
+	describe("credential masking in injected owner docs", () => {
+		afterEach(() => {
+			clearSecretIndex();
+		});
+
+		test("masks tokens, DB passwords, URL credentials, query secrets, and indexed values while keeping files and paths intact", () => {
+			const ghToken = ["ghp", "A".repeat(36)].join("_");
+			const indexedSecret = "CustomOpaqueNoPrefixSecretValue987654";
+			indexSecretValue(indexedSecret);
+			const workspace = join(home, "workspace");
+			mkdirSync(workspace, { recursive: true });
+			const soulPath = join(workspace, "soul.md");
+			const ownerPath = join(workspace, "owner.md");
+			const mapPath = join(workspace, "context-map.md");
+			const lanePath = join(workspace, "souls", "lane.md");
+			mkdirSync(join(workspace, "souls"), { recursive: true });
+
+			const soulBody = `deploy key ${ghToken}\npath /home/ubuntu/work/repo`;
+			const ownerBody = `DB_PASSWORD=supersecretpw123\nDB_PASSWORD=$DB_PASSWORD`;
+			const mapBody = `https://user:urlpass123@example.com/app?api_key=querysecret987\nssh://deploy@host`;
+			const laneBody = `note ${indexedSecret}`;
+			writeFileSync(soulPath, soulBody);
+			writeFileSync(ownerPath, ownerBody);
+			writeFileSync(mapPath, mapBody);
+			writeFileSync(lanePath, laneBody);
+
+			const docFiles: PersonaFilesFromPromptFiles = {
+				soul: soulPath,
+				owner: ownerPath,
+				contextMap: mapPath,
+				souls: join(workspace, "souls"),
+			};
+			const docs = ownerDocsPrompt(DM, docFiles, undefined) ?? "";
+			expect(docs).not.toContain(ghToken);
+			expect(docs).not.toContain("supersecretpw123");
+			expect(docs).not.toContain("urlpass123");
+			expect(docs).not.toContain("querysecret987");
+			expect(docs).toContain(REDACTED);
+			expect(docs).toContain("/home/ubuntu/work/repo");
+			expect(docs).toContain("ssh://deploy@host");
+			expect(docs).toContain("DB_PASSWORD=$DB_PASSWORD");
+
+			const spawned = childPrompt(home, join(home, "secrets"), DM, docFiles);
+			expect(spawned).not.toContain(ghToken);
+			expect(spawned).not.toContain("supersecretpw123");
+			expect(spawned).not.toContain("urlpass123");
+			expect(spawned).not.toContain("querysecret987");
+			expect(spawned).toContain("/home/ubuntu/work/repo");
+
+			const laneDocs = ownerDocsPrompt(LANE, docFiles, undefined) ?? "";
+			expect(laneDocs).not.toContain(indexedSecret);
+			expect(laneDocs).toContain(REDACTED);
+
+			// Files on disk stay untouched.
+			expect(readFileSync(soulPath, "utf8")).toBe(soulBody);
+			expect(readFileSync(ownerPath, "utf8")).toBe(ownerBody);
+			expect(readFileSync(mapPath, "utf8")).toBe(mapBody);
+			expect(readFileSync(lanePath, "utf8")).toBe(laneBody);
 		});
 	});
 });
