@@ -4,7 +4,7 @@
 // follows Cataly's `src/relay/promise.rs` (MIT, https://github.com/vntrevx/Cataly): watch confirmed posts only, close
 // when a later turn of the same conversation answered, wake once.
 import { randomBytes } from "node:crypto";
-import { DiscordCallError } from "../channel/discord-errors";
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { cutCodePointSafe, errorFields } from "../channel/text";
 import { sentAfterOf } from "../core/mailbox-stop";
 import { AUTO_FOLLOWUP_PREFIX, isAutoFollowupRow, isAutonomousRow, originalIdOf } from "../core/mailbox-types";
@@ -159,6 +159,16 @@ const unreadOf = (store: Store): Map<number, { at: number; tries: number }> => {
 	return made;
 };
 
+/** Rate-limited promise wakes waiting out Discord's `retryAfterMs` before retrying (in-memory; a restart retries sooner). */
+const wakeRetryAfter = new WeakMap<Store, Map<number, number>>();
+const wakeRetryAfterOf = (store: Store): Map<number, number> => {
+	const known = wakeRetryAfter.get(store);
+	if (known !== undefined) return known;
+	const made = new Map<number, number>();
+	wakeRetryAfter.set(store, made);
+	return made;
+};
+
 /**
  * The read at confirm time. A read is bookkeeping beside the ledger's confirm, which must not fail for it, so a
  * failure is logged and the answer is queued for the sweep to read again (the deadline still counts from `now`).
@@ -283,7 +293,17 @@ async function settleOne(ctx: DaemonContext, row: PromiseRow): Promise<void> {
 			ctx.log.warn("promise_thread_gone", { id: row.id, ...errorFields(error) });
 			return close("thread_gone");
 		}
-		ctx.log.warn("promise_wake_failed", { id: row.id, ...errorFields(error) });
+		if (!markerPosted && error instanceof DiscordRateLimitedError) {
+			const retryAfterMs = Math.max(0, error.retryAfterMs);
+			wakeRetryAfterOf(store).set(row.id, ctx.clock.now() + retryAfterMs);
+			ctx.log.warn("promise_wake_rate_limited", {
+				id: row.id,
+				retry_after_ms: retryAfterMs,
+				global: error.global,
+			});
+		} else {
+			ctx.log.warn("promise_wake_failed", { id: row.id, ...errorFields(error) });
+		}
 	}
 	// The marker is up but the wake did not get in: it stays claimed, and the reconcile of a later sweep decides (it
 	// may still become an inbound row; waking again now would wake twice).
@@ -319,9 +339,13 @@ export async function sweepPromises(ctx: DaemonContext): Promise<void> {
 	if (store === undefined || draining()) return;
 	retryUnread(ctx, store);
 	reconcileWaking(ctx, store);
-	for (const row of store.promises.due(ctx.clock.now(), PROMISE_GRACE_MS)) {
+	const now = ctx.clock.now();
+	const deferred = wakeRetryAfterOf(store);
+	for (const [id, until] of deferred) if (until <= now) deferred.delete(id);
+	for (const row of store.promises.due(now, PROMISE_GRACE_MS)) {
 		// Checked per row: a drain or freeze that began during the previous row's post must leave this one unclaimed.
 		if (draining() || ctx.frozen() !== undefined) return;
+		if ((deferred.get(row.id) ?? 0) > now) continue;
 		await settleOne(ctx, row);
 	}
 }
