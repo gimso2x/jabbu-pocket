@@ -118,6 +118,17 @@ function renderConfigLine(report: StatusReport): string | undefined {
 	return parts.length === 0 ? undefined : `설정 ${parts.join(" · ")}`;
 }
 
+/** `내 차례: …`: what waits for the owner, items at zero left out; no line when nothing does. */
+function renderOwnerLine(attention: StatusReport["ownerAttention"]): string[] {
+	const items: Array<[string, number | undefined]> = [
+		["승인 대기", attention?.approvals],
+		["다시 볼 레인", attention?.notDoneLanes],
+		["머지 기다리는 레인", attention?.mergeLanes],
+	];
+	const waiting = items.flatMap(([label, n]) => (n === undefined || n === 0 ? [] : [`${label} ${n}건`]));
+	return waiting.length === 0 ? [] : [`내 차례: ${waiting.join(" · ")}`];
+}
+
 /** Short text for `/status-jabbu` and the human `jabbu-pocket status` output. */
 export function renderStatusText(report: StatusReport & { readiness?: ReadinessReport }): string {
 	const { ledger, inbound } = report;
@@ -125,6 +136,7 @@ export function renderStatusText(report: StatusReport & { readiness?: ReadinessR
 	const lines = [
 		`jabbu · omp ${report.ompVersion} · 데몬 ${report.daemonRunning ? "실행 중" : "중지"}${report.phase === "boot_backup" ? " · 초기 백업 중" : ""}${report.version === undefined ? "" : ` · 데몬 버전 ${report.version}`} · origin ${report.origins.length}개`,
 		...renderOriginLines(report.origins),
+		...renderOwnerLine(report.ownerAttention),
 		`장부 대기/진행/확정/모호/만료: ${ledger.pending}/${ledger.inflight}/${ledger.confirmed}/${ledger.ambiguous}/${ledger.expired}`,
 		`입수 pending=${inbound.pending} dispatched=${inbound.dispatched} answered=${inbound.answered} failed=${inbound.failed_notified} discarded=${inbound.discarded} uncertain=${inbound.uncertain}`,
 		renderMonitorsLine(report.monitors, report.timezone),

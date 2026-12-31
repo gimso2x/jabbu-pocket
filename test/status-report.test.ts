@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,105 @@ import { renderStatusText } from "../src/daemon/status-render";
 import type { Logger } from "../src/log";
 import { SloRecorder } from "../src/ops/slo-recorder";
 import { failureCauseOf } from "../src/ops/slo-store";
-import { readStatusFromDb } from "../src/ops/status";
+import { buildStatus, readStatusFromDb } from "../src/ops/status";
+import type { LaneLand } from "../src/store/lane-meta";
+import type { LaneStatus } from "../src/store/lane-rows";
+
+describe("status-owner-attention", () => {
+	const NOW = Date.now();
+	const HOUR = 3_600_000;
+	let dir: string;
+	let dbPath: string;
+	let store: ReturnType<typeof openBotStore>;
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-status-owner-"));
+		dbPath = join(dir, "jabbu.db");
+		store = openBotStore(dbPath, { now: () => NOW });
+	});
+	afterEach(() => {
+		store.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	function approval(id: string, expiresAt: number): void {
+		const card = { approvalId: id, channel: "1", messageTs: id, summary: "s" };
+		store.createApproval({ ...card, createdAt: NOW - HOUR, expiresAt });
+	}
+
+	/** A lane in `status`; `land`: where a closed one's landing stands. */
+	function lane(name: string, status: LaneStatus, land?: Omit<LaneLand, "attempts">): void {
+		store.insertLane({
+			name,
+			title: name,
+			threadRef: `1:${name}`,
+			originKey: `discord/ch/1/${name}`,
+			cwd: dir,
+			sessionDir: join(dir, name),
+			meta: { startedAt: NOW, lastProgressAt: NOW, steerSeq: 0, ...(land && { land: { attempts: 0, ...land } }) },
+		});
+		if (status === "working") return;
+		store.transitionLane(name, "done-claimed", { event: "claim" });
+		if (status !== "done-claimed") store.transitionLane(name, status, { event: "verdict" });
+	}
+
+	/** The owner's line of the status text, from the running daemon's report and from the ledger alone. */
+	function ownerLines(): Array<string | undefined> {
+		const live = buildStatus(store, "omp-test 0", "Asia/Seoul", () => ({ ompPid: null, busy: false }));
+		return [live, readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul")].map((report) =>
+			renderStatusText(report)
+				.split("\n")
+				.find((line) => line.startsWith("내 차례")),
+		);
+	}
+
+	test("the status text counts live approvals, not-done lanes and lanes waiting for a merge", () => {
+		approval("live", NOW + HOUR);
+		approval("expired", NOW - 1);
+		lane("again", "not-done");
+		lane("merge", "closed", { state: "pending" });
+		lane("asked", "closed", { state: "pending", requestedBy: "owner" });
+		lane("judging", "done-claimed");
+		const line = "내 차례: 승인 대기 1건 · 다시 볼 레인 1건 · 머지 기다리는 레인 1건";
+		expect(ownerLines()).toEqual([line, line]);
+	});
+
+	test("a blocked or unpushed landing waits for the owner even when it was requested; CI, landed and discarded do not", () => {
+		lane("blocked", "closed", { state: "blocked", requestedBy: "auto" });
+		lane("unpushed", "closed", { state: "merged-not-pushed", requestedBy: "owner" });
+		for (const state of ["pr-open", "landed", "discarded"] as const) lane(state, "closed", { state });
+		lane("no-land", "closed");
+		const line = "내 차례: 머지 기다리는 레인 2건";
+		expect(ownerLines()).toEqual([line, line]);
+	});
+
+	test("nothing for the owner: no line", () => {
+		approval("expired", NOW - 1);
+		lane("working", "working");
+		lane("done", "closed", { state: "landed" });
+		expect(ownerLines()).toEqual([undefined, undefined]);
+	});
+
+	test("a ledger without the approvals table keeps the lanes' counts and the rest of the status", () => {
+		lane("again", "not-done");
+		store.ensureOrigin("discord/ch/9", join(dir, "s9"));
+		store.recordInbound({ originKey: "discord/ch/9", platformMessageId: "m1", textRef: "t", threadRef: "1:1" });
+		const db = new Database(dbPath);
+		db.exec("DROP TABLE approvals");
+		db.close();
+		const report = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul");
+		expect(report.inbound.pending).toBe(1);
+		expect(renderStatusText(report)).toContain("\n내 차례: 다시 볼 레인 1건");
+	});
+
+	test("a lane row that cannot be read is reported, not counted as none", () => {
+		lane("broken", "closed", { state: "pending" });
+		const db = new Database(dbPath);
+		db.exec("UPDATE lanes SET meta = '{broken'");
+		db.close();
+		const report = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul");
+		expect(report.openGates.map((gate) => gate.name)).toContain("ledger_unreadable");
+	});
+});
 
 describe("status-host-sessions", () => {
 	let dir: string;
