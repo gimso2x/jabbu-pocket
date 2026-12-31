@@ -135,8 +135,8 @@ export function renderStatusText(report: StatusReport & { readiness?: ReadinessR
 	const configLine = renderConfigLine(report);
 	const lines = [
 		`jabbu · omp ${report.ompVersion} · 데몬 ${report.daemonRunning ? "실행 중" : "중지"}${report.phase === "boot_backup" ? " · 초기 백업 중" : ""}${report.version === undefined ? "" : ` · 데몬 버전 ${report.version}`} · origin ${report.origins.length}개`,
+		...renderOwnerLine(report.ownerAttention), // above the origins, which run to hundreds of lines
 		...renderOriginLines(report.origins),
-		...renderOwnerLine(report.ownerAttention),
 		`장부 대기/진행/확정/모호/만료: ${ledger.pending}/${ledger.inflight}/${ledger.confirmed}/${ledger.ambiguous}/${ledger.expired}`,
 		`입수 pending=${inbound.pending} dispatched=${inbound.dispatched} answered=${inbound.answered} failed=${inbound.failed_notified} discarded=${inbound.discarded} uncertain=${inbound.uncertain}`,
 		renderMonitorsLine(report.monitors, report.timezone),

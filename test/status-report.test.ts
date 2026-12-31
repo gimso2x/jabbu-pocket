@@ -87,6 +87,13 @@ describe("status-owner-attention", () => {
 		expect(ownerLines()).toEqual([undefined, undefined]);
 	});
 
+	test("the owner's line comes before the conversations, however many there are", () => {
+		lane("again", "not-done");
+		const lines = renderStatusText(readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul")).split("\n");
+		expect(lines[1]).toBe("내 차례: 다시 볼 레인 1건");
+		expect(lines[2]).toStartWith("• discord/ch/1/again");
+	});
+
 	test("a ledger without the approvals table keeps the lanes' counts and the rest of the status", () => {
 		lane("again", "not-done");
 		store.ensureOrigin("discord/ch/9", join(dir, "s9"));
