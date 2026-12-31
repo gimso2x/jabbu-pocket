@@ -1,4 +1,5 @@
 import { cutCodePointSafe } from "../channel/text";
+import { LANE_RISKS, type LaneRisk } from "../lane-meta-deps";
 import { LANE_MODEL_TIERS, type LaneModelTier, type LaneModelTiers } from "../model-tiers";
 import { redact } from "../redact";
 import { parseTierConfidence } from "./docs";
@@ -7,6 +8,14 @@ import { parseExternalPrInput } from "./pr";
 import { parseLaneScope } from "./scope";
 import { workflowChoice } from "./workflow";
 import { parseLaneAcceptance, parseLaneRisk } from "./worktree";
+
+/** The start reply's line for a lane `expectsCheck` asks a `[check: …]` of and that has none. */
+export const NO_CHECK_NOTE =
+	"⚠️ 봇이 다시 돌릴 검사([check: …])가 없습니다. 자동으로 머지되지 않으니 직접 확인하고 머지해야 합니다.";
+
+/** A lane recorded at L2 or above is warned about when no criterion can be re-run; an unrated one is not. */
+export const expectsCheck = (risk: LaneRisk | undefined): boolean =>
+	risk !== undefined && LANE_RISKS.indexOf(risk) >= LANE_RISKS.indexOf("L2");
 
 /**
  * `LaneManager.start`'s arguments, validated (`LaneInputError` on the first bad one); a reservation runs it too, so it

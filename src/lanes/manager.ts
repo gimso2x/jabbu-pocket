@@ -28,6 +28,7 @@ import {
 } from "./borrow-thread";
 import { computeLaneChanges } from "./changes";
 import { chatText, unmention } from "./chat-text";
+import { laneChecksOf } from "./checker";
 import { resolveClaimSha } from "./claim-sha";
 import { planLocations } from "./declared";
 import { oneLine, worktreePathOf } from "./docs";
@@ -106,7 +107,7 @@ import { primeGateChanges } from "./runtime";
 import { openLanesOfRepo, type RepoMatcher } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
 import { sendToLane } from "./send-fence";
-import { parseStartArgs } from "./start-args";
+import { expectsCheck, NO_CHECK_NOTE, parseStartArgs } from "./start-args";
 import { landWithdrawn, OWNER_ACCEPTED, OWNER_PAUSE_HELD } from "./status";
 import { syncLane } from "./sync";
 import { tickLanes } from "./tick-lanes";
@@ -648,6 +649,9 @@ export class LaneManager {
 					? [
 							`브리프 ${fullBrief.length}자 중 앞 ${MAX_BRIEF_CHARS}자만 독립 리뷰에 남겼습니다. 긴 스펙은 파일로 두고 브리프에는 경로를 적으세요.`,
 						]
+					: []),
+				...(expectsCheck(lane.meta.risk) && laneChecksOf(lane.meta.acceptance ?? []).length === 0
+					? [NO_CHECK_NOTE]
 					: []),
 			];
 			return notes.length === 0 ? lane : { ...lane, startNote: notes.join("\n") };

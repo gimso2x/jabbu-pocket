@@ -12,6 +12,7 @@ import { shownHits } from "./protected-paths";
 import { formatConfidence } from "./review";
 import { uncertainLine } from "./send-fence";
 import { CHECK_TIMEOUT_MS } from "./signals";
+import { expectsCheck } from "./start-args";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
 import { workerLine } from "./worker-tier";
 
@@ -211,7 +212,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	const summary = [...claimed, ...(worker === undefined ? [] : [chatText(worker)]), ...costLine, ...proofLine];
 	const checkLine =
 		checks.length === 0
-			? ["재실행 검사 없음 — 봇이 직접 확인한 수락기준이 없습니다."]
+			? [`${expectsCheck(meta.risk) ? "⚠️ " : ""}재실행 검사 없음 — 봇이 직접 확인한 수락기준이 없습니다.`]
 			: [`✅ check ${passed}/${checks.length} 통과${pending} — 봇이 레인 worktree에서 직접 다시 실행했습니다.`];
 	// What the claim commit changed (`computeLaneChanges`): only the record of this very commit is shown.
 	const changes = meta.changes !== undefined && meta.changes.sha === meta.sha ? meta.changes : undefined;
