@@ -34,7 +34,13 @@ import {
 	type WorkerPromptInput,
 } from "./db-rows";
 import { PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
-import { countInboundFailuresSince, listFailedTurnNoticesSince, listInboundOriginsWithEpoch } from "./db-status";
+import {
+	countInboundFailuresSince,
+	countOwnerAttention,
+	listFailedTurnNoticesSince,
+	listInboundOriginsWithEpoch,
+	type OwnerAttention,
+} from "./db-status";
 import { duePendingTail } from "./delivery-claim";
 import { FollowupLedger } from "./followups";
 import { inboundDifference } from "./inbound-conflict";
@@ -664,6 +670,9 @@ export class Store {
 	}
 	inboundFailuresSince(since: number): Record<string, number> {
 		return countInboundFailuresSince(this.db, since);
+	}
+	ownerAttention(now: number): OwnerAttention {
+		return countOwnerAttention(this.db, now);
 	}
 
 	/**

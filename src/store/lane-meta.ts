@@ -89,6 +89,8 @@ export interface LaneReview {
 	reason?: string;
 	/** The reviewer's `CONFIDENCE` (0–1) in its verdict; absent when it wrote none or a malformed one (older receipts). */
 	confidence?: number;
+	/** Why the review model is a weak second opinion on the worker's (`reviewModelWarning`); absent when it is not. */
+	modelWarning?: string;
 	/** What the review ran on; absent on receipts made before it was recorded (they count as current). */
 	runtime?: ReceiptRuntime;
 	/** Which run on this `sha` wrote the receipt (absent = 1): the format-violation retry is the second, never a third. */
