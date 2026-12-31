@@ -61,6 +61,21 @@ describe("a gh call", () => {
 		);
 	});
 
+	test("hands gh the caller's directory and stop signal", async () => {
+		const seen: unknown[] = [];
+		const tools: PrTools = {
+			git: () => Promise.reject(new Error("no git here")),
+			gh: async (_argv, options) => {
+				seen.push(options);
+				return { code: 0, stdout: "{}", stderr: "" };
+			},
+		};
+		await ghApiOf(tools, run)("user");
+		await ghGraphqlOf(tools, run)("query", {});
+		expect(seen).toHaveLength(2);
+		for (const options of seen) expect(options).toMatchObject({ cwd: run.cwd, signal: run.signal });
+	});
+
 	test("rejects an answer that is no JSON", async () => {
 		await expect(ghApiOf(toolsOf(0, "<html>"), run)("user")).rejects.toThrow("gh api user: invalid JSON");
 		await expect(ghGraphqlOf(toolsOf(0, ""), run)("query", {})).rejects.toThrow("gh api graphql: invalid JSON");

@@ -1,6 +1,8 @@
+import { join } from "node:path";
 import type { JabbuConfig } from "../config";
 import type { LanePrLand, PrLandOutcome } from "../lane-meta-deps";
 import { redact } from "../redact";
+import { checkLeaks, findGitleaks } from "../release/leak-check";
 import type { LaneLand } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import type { LaneCardView } from "./card";
@@ -8,10 +10,9 @@ import { unmention } from "./chat-text";
 import type { LandResult } from "./land";
 import type { ProgressArchiveResult } from "./lane-artifacts";
 import type { LaneManagerDeps } from "./manager-types";
+import { defaultPrTools } from "./pr";
 import { isPollStep, runPrLanding } from "./pr-land";
-import { prLandDeps } from "./pr-land-deps";
 import { runPrLandSerialized } from "./pr-land-queue";
-import { denylistOf } from "./pr-land-remote";
 import {
 	allowMergeOf,
 	type LaneLandMode,
@@ -22,6 +23,7 @@ import {
 } from "./pr-land-steps";
 import { repoMatchesCommonDir } from "./repo-match";
 import { landWithdrawn, laneStartOf } from "./status";
+import { defaultGit } from "./verify";
 
 /** `lanes.land` entry of the repository `repo` (live config), matched like `taskAutoLand.repos`; `undefined` = none. */
 export async function landModeOf(
@@ -29,9 +31,11 @@ export async function landModeOf(
 	repo: string,
 	matches: typeof repoMatchesCommonDir = repoMatchesCommonDir,
 ): Promise<LaneLandMode | undefined> {
+	const { recordsRepo } = config;
 	for (const [path, entry] of Object.entries(config.lanes?.land ?? {})) {
 		if (!(await matches(repo, [path]))) continue;
-		return { config: entry, ...denylistOf(config.recordsRepo) };
+		if (recordsRepo === undefined) return { config: entry };
+		return { config: entry, denylistFile: join(recordsRepo, "release", "denylist.txt") };
 	}
 	return undefined;
 }
@@ -123,6 +127,7 @@ export class PrLandHost {
 			if (row.meta.land?.state === "pr-open" && autoMerge !== (land?.autoMerge !== false))
 				await this.#ctx.showResult(row, false);
 		}
+		const seams = deps.prLandSeams ?? {};
 		return runPrLandSerialized(at.repo, () =>
 			runPrLanding(
 				{
@@ -139,10 +144,13 @@ export class PrLandHost {
 					allowMerge: resumed ? "owner" : allowMergeOf({ prLand, config: mode.config }),
 					prLand,
 				},
-				prLandDeps({
-					seams: deps.prLandSeams,
-					tools: deps.prTools,
+				{
+					git: seams.git ?? defaultGit,
+					tools: deps.prTools ?? defaultPrTools,
 					signal: this.#abort.signal,
+					checkLeaks: seams.checkLeaks ?? checkLeaks,
+					gitleaks: "gitleaks" in seams ? seams.gitleaks : findGitleaks(),
+					crash: seams.crash,
 					removeWorktree: this.#ctx.removeWorktree,
 					// An idle child of this lane still has the worktree as its cwd: it stops only now, so a PR sent
 					// back to work (CI failure, base conflict) resumes on the same child and its warm prompt cache.
@@ -153,7 +161,7 @@ export class PrLandHost {
 					archiveProgress: () => this.#ctx.archiveProgress(name, at.worktree),
 					now: () => deps.clock.now(),
 					save: (saved) => void this.#ctx.patchLand(name, { prLand: saved }),
-				}),
+				},
 			),
 		);
 	}

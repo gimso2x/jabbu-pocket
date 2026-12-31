@@ -159,6 +159,17 @@ const CASES: Case[] = [
 		landed: false,
 	},
 	{
+		name: "both commits reset away, then a Fast-forward to somebody's copy of them that lost the second change",
+		rewrite(scene) {
+			moveBase(scene);
+			git(scene.repo, "cherry-pick", scene.first, scene.second);
+			edit(scene.repo, "bottom LANE-2", "bottom theirs", 2_000, "--amend");
+			git(scene.cwd, "reset", "-q", "--hard", scene.start);
+			git(scene.cwd, "merge", "--ff-only", "main");
+		},
+		landed: false,
+	},
+	{
 		name: "the first commit dropped by a rebase, then merged",
 		rewrite(scene) {
 			git(scene.cwd, "rebase", "-q", "--onto", scene.start, scene.first);
