@@ -9,6 +9,7 @@ import { posix } from "node:path";
 import { defaultHomeDir } from "../config";
 import { BOT_HOME_NAME, botHomeReader } from "./bot-home";
 import { type CompiledCommandGlob, compileCommandGlob, matchCommandGlobInText } from "./command-glob";
+import { diskEraseHits } from "./handoff-disk";
 import { FIND_HIGH_RISK_RULES, findTreeHits } from "./handoff-find";
 import { escapeRegExp, pushesProtected, REMOTE_WRITE_HIGH_RISK_RULES, remoteWriteHits } from "./handoff-remote-vcs";
 import { SQL_NAME, sqlStatementHits } from "./handoff-sql";
@@ -407,29 +408,141 @@ function removesAbsoluteTree(line: string, cwd: Cwd, cds: readonly CdEvent[]): H
 }
 
 /**
- * A shell word as a `cd` target: escapes (`\ `), `${…}` and `{…}` expansions, and quoted parts stay inside the word
- * (`~/.jabbu${u:+\ }`, `"$JABBU_HOME"${x}`), which `botHomePath` folds. A `{…}` never spans an unescaped blank or
- * a command separator (else `cd {; cat secrets; }` would hide the next command inside the target).
+ * Per-line barriers so unclosed `${`, `{`, `"`, or `'` inside `cd` target words never cause quadratic re-scanning.
  */
-const CD_WORD = `(?:\\\\.|\\$\\{[^}]*\\}|\\{(?:\\\\.|[^}\\s;&|\`\\\\])*\\}|"[^"\`]*"|'[^']*'|[^\\s;&|\`'"\\\\]|["'])*`;
+interface CdWordScanState {
+	lastBrace: number;
+	braceFailBefore: number;
+	dqFailBefore: number;
+	sqFailBefore: number;
+}
+
+function createCdWordScanState(line: string): CdWordScanState {
+	return {
+		lastBrace: line.lastIndexOf("}"),
+		braceFailBefore: -1,
+		dqFailBefore: -1,
+		sqFailBefore: -1,
+	};
+}
+
 /**
- * `cd` / `pushd` (past options and `--`) or `env -C` / `--chdir` and its target word, quotes and all (`botHomePath`
- * judges it). The words after `env` are capped: every `env` of a line starts a run of them.
+ * Deterministic linear equivalent of the former `CD_WORD` regex: keeps escapes (`\ `), `${…}` and `{…}` expansions
+ * (without spanning unescaped blanks or separators), and quoted parts inside the word.
  */
-const CD_TARGET = new RegExp(
-	`(?:\\b(?:cd|pushd)\\s+(?:(?:-[A-Za-z@]+|--)\\s+)*|\\benv\\s+(?:[^\\s;&|\`]+\\s+){0,32}?(?:-[A-Za-z]*C\\s*|--chdir(?:=|\\s+)))(${CD_WORD})(?=[\\s;&|\`\\\\]|$)`,
-	"gi",
-);
+function readCdWordEnd(line: string, from: number, state: CdWordScanState): number {
+	let i = from;
+	while (i < line.length) {
+		const ch = line.charAt(i);
+		if (ch === "\\") {
+			if (i + 1 >= line.length) break;
+			i += 2;
+			continue;
+		}
+		if (ch === "$" && line.charAt(i + 1) === "{") {
+			if (i < state.lastBrace) {
+				const close = line.indexOf("}", i + 2);
+				if (close >= 0) {
+					i = close + 1;
+					continue;
+				}
+			}
+			i += 1;
+			continue;
+		}
+		if (ch === "{") {
+			if (i < state.lastBrace && i >= state.braceFailBefore) {
+				let j = i + 1;
+				let closed = false;
+				while (j < line.length) {
+					const inner = line.charAt(j);
+					if (inner === "\\") {
+						if (j + 1 >= line.length) {
+							state.braceFailBefore = j;
+							break;
+						}
+						j += 2;
+						continue;
+					}
+					if (inner === "}") {
+						i = j + 1;
+						closed = true;
+						break;
+					}
+					if (/[\s;&|`]/.test(inner)) {
+						state.braceFailBefore = j;
+						break;
+					}
+					j += 1;
+				}
+				if (closed) continue;
+			}
+			i += 1;
+			continue;
+		}
+		if (ch === '"') {
+			if (i >= state.dqFailBefore) {
+				let j = i + 1;
+				let closed = false;
+				while (j < line.length) {
+					const inner = line.charAt(j);
+					if (inner === '"') {
+						i = j + 1;
+						closed = true;
+						break;
+					}
+					if (inner === "`") {
+						state.dqFailBefore = j;
+						break;
+					}
+					j += 1;
+				}
+				if (!closed && j >= line.length) state.dqFailBefore = line.length;
+				if (closed) continue;
+			}
+			i += 1;
+			continue;
+		}
+		if (ch === "'") {
+			if (i >= state.sqFailBefore) {
+				const close = line.indexOf("'", i + 1);
+				if (close >= 0) {
+					i = close + 1;
+					continue;
+				}
+				state.sqFailBefore = line.length;
+			}
+			i += 1;
+			continue;
+		}
+		if (/[\s;&|`]/.test(ch)) break;
+		i += 1;
+	}
+	return i;
+}
+
+/**
+ * `cd` / `pushd` (past options and `--`) or `env -C` / `--chdir` prefix before its target word (`readCdWordEnd` reads
+ * the word itself in linear time).
+ */
+const CD_TARGET_PREFIX =
+	/(?:\b(?:cd|pushd)\s+(?:(?:-[A-Za-z@]+|--)\s+)*|\benv\s+(?:[^\s;&|`]+\s+){0,32}?(?:-[A-Za-z]*C\s*|--chdir(?:=|\s+)))/gi;
 /** The bot home in a path word, with what follows it (`rest` is empty or starts with `/`). */
 const BOT_HOME_WORD = new RegExp(`^(.*?)${BOT_HOME}((?:/.*)?)$`, "is");
 /** A parameter expansion other than the bot home variable: folded away, as if it were empty. */
 const PARAMETER_EXPANSION = /\$\{(?!JABBU_HOME\})[^}]*\}/gi;
 
+function stripParameterExpansions(word: string): string {
+	const lastClose = word.lastIndexOf("}");
+	if (lastClose < 0) return word;
+	return word.slice(0, lastClose + 1).replace(PARAMETER_EXPANSION, "") + word.slice(lastClose + 1);
+}
+
 /**
  * A cd target word without quotes, escapes and parameter expansions (still holding its brace expansions).
  */
 function foldedWord(word: string): string {
-	return word.replace(/["']/g, "").replace(PARAMETER_EXPANSION, "").replace(/\\\s/g, "").replace(/\\(.)/gs, "$1");
+	return stripParameterExpansions(word.replace(/["']/g, "")).replace(/\\\s/g, "").replace(/\\(.)/gs, "$1");
 }
 
 /**
@@ -480,10 +593,17 @@ function entersBotHome(line: string): Hit[] {
 	const secrets = Array.from(line.matchAll(RELATIVE_SECRETS), (m) => [m.index, m.index + m[0].length] as const);
 	if (secrets.length === 0) return [];
 	const hits: Hit[] = [];
+	const scanState = createCdWordScanState(line);
 	let next = 0;
-	for (const cd of line.matchAll(CD_TARGET)) {
-		if (botHomePath(cd[1] ?? "") !== "home") continue;
-		while (next < secrets.length && (secrets[next] as readonly [number, number])[0] < cd.index + cd[0].length) next++;
+	let minIndex = 0;
+	CD_TARGET_PREFIX.lastIndex = 0;
+	for (let cd = CD_TARGET_PREFIX.exec(line); cd !== null; cd = CD_TARGET_PREFIX.exec(line)) {
+		if (cd.index < minIndex) continue;
+		const wordStart = cd.index + cd[0].length;
+		const wordEnd = readCdWordEnd(line, wordStart, scanState);
+		minIndex = wordEnd;
+		if (botHomePath(line.slice(wordStart, wordEnd)) !== "home") continue;
+		while (next < secrets.length && (secrets[next] as readonly [number, number])[0] < wordEnd) next++;
 		const after = secrets[next];
 		if (after === undefined) break;
 		if (hits.at(-1)?.end === after[1]) hits.pop();
@@ -599,8 +719,8 @@ interface CdEvent {
 /** What a `cd` may stand behind and still move this shell: `builtin`, `command`, `time`, `eval`, `VAR=x` (`env` and `sudo` run it elsewhere). Capped: a wrapper's own text (`X=do `) can start a command too. */
 const CD_WRAPPERS =
 	"(?:(?:builtin|eval|(?:command|time)(?:\\s+-p)?|[A-Za-z_]\\w*=(?:\"[^\"]*\"|'[^']*'|[^\\s;&|`'\"(){}!])*)\\s+(?:--\\s+)?){0,16}";
-const CD_COMMAND = new RegExp(
-	`(${COMMAND_START})(${CD_WRAPPERS})(cd|pushd|popd)(?=\\s|[;&|]|$)((?:\\s+(?:-[A-Za-z@]+|--))*)[ \\t]*(${CD_WORD})`,
+const CD_COMMAND_PREFIX = new RegExp(
+	`(${COMMAND_START})(${CD_WRAPPERS})(cd|pushd|popd)(?=\\s|[;&|]|$)((?:\\s+(?:-[A-Za-z@]+|--))*)[ \\t]*`,
 	"gi",
 );
 
@@ -618,14 +738,21 @@ function cdEvents(source: string): CdEvent[] {
 	const label = RULE_DEFINITION.exec(source)?.[0] ?? "";
 	const line = " ".repeat(label.length) + source.slice(label.length);
 	const { groups } = parenGroups(line);
+	const scanState = createCdWordScanState(line);
 	const events: CdEvent[] = [];
-	for (const m of line.matchAll(CD_COMMAND)) {
+	let minIndex = 0;
+	CD_COMMAND_PREFIX.lastIndex = 0;
+	for (let m = CD_COMMAND_PREFIX.exec(line); m !== null; m = CD_COMMAND_PREFIX.exec(line)) {
+		if (m.index < minIndex) continue;
 		const at = m.index + (m[1] ?? "").length + (m[2] ?? "").length;
+		const wordStart = m.index + m[0].length;
+		const wordEnd = readCdWordEnd(line, wordStart, scanState);
+		minIndex = wordEnd;
 		if (groups.some((g) => g.open < at && at <= g.close)) continue;
 		if ((line.slice(0, at).match(/`/g)?.length ?? 0) % 2 === 1) continue;
-		const target = (m[5] ?? "").replace(/^["']|["']$/g, "");
+		const target = line.slice(wordStart, wordEnd).replace(/^["']|["']$/g, "");
 		const popd = (m[3] ?? "").toLowerCase() === "popd";
-		events.push({ at, end: m.index + m[0].length, popd, target, wrapped: m[2] !== "" });
+		events.push({ at, end: wordEnd, popd, target, wrapped: m[2] !== "" });
 	}
 	return events;
 }
@@ -1330,6 +1457,7 @@ function scanSpelling(
 		...pushesProtected(blanked, branches, SEGMENT),
 		...remoteWriteHits(text, blanked, SEGMENT),
 		...sqlStatementHits(spelling, written),
+		...diskEraseHits(text),
 		...removesAbsoluteTree(text, cwd, cds),
 		...findTreeHits(text, cwd !== null && (cwd === "home" || cwd.startsWith("home/"))),
 		...entersBotHome(text),
