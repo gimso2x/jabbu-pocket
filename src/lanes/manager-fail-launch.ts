@@ -2,37 +2,26 @@
 // the public `failLaunch` wrapper, the body lives here.
 import { parseThreadRef } from "../core/normalize";
 import type { LaneLand } from "../store/lane-meta";
-import type { LaneRow } from "../store/lane-rows";
 import { unmention } from "./chat-text";
-import { type LaneTree, leftoverCleanup } from "./lane-tree";
+import type { LaneCore } from "./core";
+import { leftoverCleanup } from "./lane-tree";
 import { archiveThreadOf, postInThread } from "./manager-thread-io";
-import type { LaneManagerDeps } from "./manager-types";
 import { closedDrawn } from "./sync";
-
-/** What `failLaneLaunch` needs beyond the manager deps: the worktree removal and the status sync. */
-export interface FailLaunchSeams {
-	removeWorktree: (name: string, input: LaneTree) => Promise<string[]>;
-	sync: (lane: LaneRow, reason: "transition" | "milestone" | "tick") => Promise<LaneRow>;
-}
 
 /**
  * The first prompt was refused (`launchRefusal`) and its child stopped: the lane closes as failed — ❌ root, the
  * reason in the thread, its worktree and branch removed. The registry has no direct working → closed edge, so the
  * row goes through `done-claimed` with the failure on both history entries; no claim, review or landing follows.
  */
-export async function failLaneLaunch(
-	deps: LaneManagerDeps,
-	seams: FailLaunchSeams,
-	originKey: string,
-	reason: string,
-): Promise<void> {
+export async function failLaneLaunch(core: LaneCore, originKey: string, reason: string): Promise<void> {
+	const { deps } = core;
 	const { store, log } = deps;
 	const lane = store.getLaneByOrigin(originKey);
 	if (lane === undefined || lane.status !== "working") return;
 	const { repo, worktree, branch } = lane.meta;
 	let left: string[] = [];
 	if (repo !== undefined && worktree !== undefined && branch !== undefined)
-		left = await seams.removeWorktree(lane.name, { repo, worktree, branch });
+		left = await core.removeWorktree(lane.name, { repo, worktree, branch });
 	const land: LaneLand = { state: "discarded", attempts: 0, reason };
 	if (left.length > 0) land.cleanup = leftoverCleanup(left);
 	store.transitionLane(lane.name, "done-claimed", { event: "launch_failed", detail: reason });
@@ -46,7 +35,7 @@ export async function failLaneLaunch(
 	if (left.length > 0) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: left.join(", ") });
 	const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${left.length === 0 ? "고 worktree와 브랜치를 지웠습니다." : `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`}`;
 	await postInThread(deps, closed, unmention(notice));
-	const synced = await seams.sync(closed, "transition");
+	const synced = await core.sync(closed, "transition");
 	// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open.
 	const parsed = parseThreadRef(synced.threadRef);
 	if (parsed !== undefined && synced.meta.borrowedThread !== true && closedDrawn(synced)) {
