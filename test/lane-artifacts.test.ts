@@ -129,12 +129,12 @@ describe("lane-artifacts", () => {
 			h.close();
 		});
 
-		test("a refused launch (failLaunch) goes through the same keep-then-remove step", async () => {
+		test("a refused launch (failLaunch) keeps the evidence, and the worktree that holds it uncommitted", async () => {
 			const repo = makeRepo(repos);
 			const h = laneHarness(home.dir, { lanesDir: lanesDir() });
 			const { lane, worktree } = await laneWithEvidence(h, repo, "four\n");
 			await h.manager.failLaunch(lane.originKey, "refused");
-			expect(existsSync(worktree)).toBe(false);
+			expect(readFileSync(join(worktree, "report.txt"), "utf8")).toBe("four\n");
 			expect(readFileSync(join(artifactsOf(lane.name), sha256("four\n")), "utf8")).toBe("four\n");
 			h.close();
 		});

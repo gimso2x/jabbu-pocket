@@ -123,6 +123,11 @@ export async function archiveLaneProgress(
 		if (archived === undefined) return failed(kept.problems[0]?.detail ?? "PROGRESS.md 보관본을 확인하지 못했습니다");
 		const entry: LaneFileEvidence = { file: "PROGRESS.md", sha256, preserved: true };
 		const evidence = lane.meta.evidence ?? [];
+		// A cleanup asks twice; the same file archived once already is recorded.
+		if (
+			evidence.some((item) => "file" in item && item.file === "PROGRESS.md" && item.sha256 === sha256 && item.preserved)
+		)
+			return { ok: true, sha256 };
 		const updated = evidence.some((item) => "file" in item && item.file === "PROGRESS.md")
 			? evidence.map((item) => ("file" in item && item.file === "PROGRESS.md" ? entry : item))
 			: [...evidence, entry];

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
 	copyFileSync,
 	existsSync,
@@ -54,6 +54,7 @@ import type { RunResult } from "../src/ops/run-types";
 import { SCHEMA_VERSION } from "../src/store/schema-version";
 import { discordConfig } from "./helpers/core-fixtures-c";
 import { copyRepo, fixtureTemplate, git, makeRepo } from "./helpers/git-fixtures";
+import { until } from "./helpers/process-wait";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { treeSnapshot } from "./helpers/tree-snapshot";
 import { within } from "./helpers/within";
@@ -2957,10 +2958,32 @@ describe("apply", () => {
 		return false;
 	}
 
+	/**
+	 * `spawnRunner` whose time limit passes once `file` is written: the limit's own timer is held back and fired then, so
+	 * a slow host cannot run out the limit before the command has started what the test looks at.
+	 */
+	async function spawnPastLimit(
+		file: string,
+		cmd: string[],
+		options: Parameters<typeof spawnRunner>[1] & { timeoutMs: number },
+	): ReturnType<typeof spawnRunner> {
+		let pass: (() => void) | undefined;
+		// The runner arms its limit before its first await, so the real timer is back before anything else runs.
+		const armed = spyOn(globalThis, "setTimeout").mockImplementation(((fire: () => void, ms: number) => {
+			if (ms === options.timeoutMs) pass = fire;
+		}) as unknown as typeof setTimeout);
+		const run = spawnRunner(cmd, options);
+		armed.mockRestore();
+		await until(() => existsSync(file) && readFileSync(file, "utf8").trim() !== "", `${file} written`);
+		if (pass === undefined) throw new Error("spawnRunner armed no time limit");
+		pass();
+		return run;
+	}
+
 	describe("spawnRunner time limit", () => {
 		test("past the limit the whole process group is killed and the run fails as timed out", async () => {
 			const pidFile = join(root, "grandchild.pid");
-			const result = await spawnRunner(["sh", "-c", `sleep 30 & echo $! > ${pidFile}; wait`], {
+			const result = await spawnPastLimit(pidFile, ["sh", "-c", `sleep 30 & echo $! > ${pidFile}; wait`], {
 				timeoutMs: 200,
 				killGraceMs: 5_000,
 			});
@@ -2971,10 +2994,14 @@ describe("apply", () => {
 
 		test("a group that ignores SIGTERM gets SIGKILL after the grace", async () => {
 			const pidFile = join(root, "grandchild.pid");
-			const result = await spawnRunner(["sh", "-c", `trap "" TERM; sleep 30 & echo $! > ${pidFile}; wait`], {
-				timeoutMs: 200,
-				killGraceMs: 200,
-			});
+			const result = await spawnPastLimit(
+				pidFile,
+				["sh", "-c", `trap "" TERM; sleep 30 & echo $! > ${pidFile}; wait`],
+				{
+					timeoutMs: 200,
+					killGraceMs: 200,
+				},
+			);
 			expect(result.timedOut).toBe(true);
 			expect(result.stderr).toContain("process tree killed (SIGKILL)");
 			expect(await processGone(Number(readFileSync(pidFile, "utf8")))).toBe(true);
@@ -2986,10 +3013,14 @@ describe("apply", () => {
 			// it: a leader that dies on SIGTERM reparents the setsid child to init, and a fresh capture from the dead
 			// leader finds nothing (the run still ends promptly then, via the cancelled readers).
 			const result = await within(
-				spawnRunner(["sh", "-c", `trap "" TERM; setsid sh -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 30' & wait`], {
-					timeoutMs: 200,
-					killGraceMs: 200,
-				}),
+				spawnPastLimit(
+					pidFile,
+					["sh", "-c", `trap "" TERM; setsid sh -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 30' & wait`],
+					{
+						timeoutMs: 200,
+						killGraceMs: 200,
+					},
+				),
 				5_000,
 				"setsid descendant holding stdout",
 			);
@@ -3017,7 +3048,7 @@ describe("apply", () => {
 				if (cmd[0] === "systemctl" && cmd[2] === "restart" && limits.length === 0) {
 					limits.push(opts?.timeoutMs);
 					// The limit apply asked for, shortened so the test does not wait two minutes.
-					return spawnRunner(["sh", "-c", `sleep 30 & echo $! > ${pidFile}; wait`], {
+					return spawnPastLimit(pidFile, ["sh", "-c", `sleep 30 & echo $! > ${pidFile}; wait`], {
 						...opts,
 						timeoutMs: 200,
 						killGraceMs: 200,
