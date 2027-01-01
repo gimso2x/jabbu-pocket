@@ -38,7 +38,8 @@ export function refMismatch(event: DiscordMessageEvent): boolean {
 	return ref != null && id !== undefined && ref.id !== id;
 }
 
-function embedText(embed: DiscordInboundEmbed): string {
+/** An embed's title, description, fields and footer as plain lines; empty when it carries no text. */
+export function embedText(embed: DiscordInboundEmbed): string {
 	const fields = (embed.fields ?? [])
 		.map((field) => [field.name?.trim() ?? "", field.value?.trim() ?? ""].filter((s) => s !== "").join(": "))
 		.filter((line) => line !== "");
