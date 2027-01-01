@@ -102,8 +102,8 @@ export class PrLandHost {
 		let prLand = land?.prLand;
 		// The owner's resume of a held landing starts its CI wait afresh — once: the resumed landing joins the
 		// `pr-open` polling regime, so the next ticks poll it on the 60 s throttle instead of re-running (and
-		// re-resetting) it from `#tickLanding`. Clearing `requestedBy` without `pr-open` would strand it instead:
-		// `#tickLanding` needs `requestedBy`, `#tickPrLand` needs `pr-open`. The resume also resets the CI failure
+		// re-resetting) it from `tickLanding`. Clearing `requestedBy` without `pr-open` would strand it instead:
+		// `tickLanding` needs `requestedBy`, `tickPrLand` needs `pr-open`. The resume also resets the CI failure
 		// budgets: the clock and the failure budgets start over.
 		const resumed = land?.requestedBy === "owner" && prLand !== undefined && isPollStep(prLand);
 		if (resumed && prLand !== undefined)

@@ -11,7 +11,7 @@ import { laneCost } from "./cost";
 import { unansweredRemedies } from "./integrity-approval";
 import type { LaneAttachOutcome } from "./manager-session";
 import { detachSummary } from "./manager-text";
-import { editCard, ownerOf, postInThread, postInThreadWith } from "./manager-thread-io";
+import { postInThread, postInThreadWith } from "./manager-thread-io";
 import type { LaneRequestOutcome } from "./manager-types";
 import { nextGuardOnResume } from "./proof-card-guard";
 import { answersLane, isCoreSteerId, landRequested, OWNER_PAUSE_HELD, resumesAfterTerminal } from "./status";
@@ -93,7 +93,6 @@ export async function pauseLane(
  * PR stays open, and `머지해` or the button goes on from the saved step. A merge that has begun is only reported.
  */
 async function holdLanding(core: LaneCore, lane: LaneRow): Promise<LaneRequestOutcome> {
-	const { deps } = core;
 	const { name } = lane;
 	const land = lane.meta.land;
 	if (land === undefined || (land.state !== "pending" && land.state !== "blocked" && land.state !== "pr-open"))
@@ -118,14 +117,7 @@ async function holdLanding(core: LaneCore, lane: LaneRow): Promise<LaneRequestOu
 			{ event: "auto_land_held", detail: OWNER_PAUSE_HELD },
 		);
 		const shown = prOpen ? await core.sync(held, "transition") : held;
-		const cardTs = held.meta.land?.cardTs;
-		if (withdrawn && cardTs !== undefined) {
-			await editCard(deps, shown, cardTs, {
-				kind: "ask",
-				ownerUserId: ownerOf(deps, held),
-				skipped: [OWNER_PAUSE_HELD],
-			});
-		}
+		if (withdrawn) await core.redrawCard(shown, [OWNER_PAUSE_HELD], held);
 	}
 	if (prOpen)
 		return {

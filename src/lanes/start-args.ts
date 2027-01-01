@@ -1,3 +1,5 @@
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
 import { LANE_RISKS, type LaneRisk } from "../lane-meta-deps";
 import { LANE_MODEL_TIERS, type LaneModelTier, type LaneModelTiers } from "../model-tiers";
@@ -16,6 +18,18 @@ export const NO_CHECK_NOTE =
 /** A lane recorded at L2 or above is warned about when no criterion can be re-run; an unrated one is not. */
 export const expectsCheck = (risk: LaneRisk | undefined): boolean =>
 	risk !== undefined && LANE_RISKS.indexOf(risk) >= LANE_RISKS.indexOf("L2");
+
+/** The real path of the project directory a start or a reservation names; `LaneInputError` when it is none. */
+export function startDir(given: string): string {
+	if (!isAbsolute(given)) throw new LaneInputError(`프로젝트 경로는 절대경로여야 합니다: ${given}`);
+	try {
+		const cwd = realpathSync(given);
+		if (!statSync(cwd).isDirectory()) throw new Error("not a directory");
+		return cwd;
+	} catch {
+		throw new LaneInputError(`프로젝트 경로가 디렉터리가 아니거나 없습니다: ${given}`);
+	}
+}
 
 /**
  * `LaneManager.start`'s arguments, validated (`LaneInputError` on the first bad one); a reservation runs it too, so it

@@ -112,7 +112,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/redact.ts`, `src/redact-json.ts` | 비밀 마스킹(로그·DB·전송 전부). 도구 인자는 `redact-json.ts`가 JSON으로 바꾸기 전에 가린다 |
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
 | `src/attempt.ts` | 던진 오류를 값으로 바꾸기(`attempt`), 오류의 글과 코드 읽기(`errorMessage`·`errorCode`) |
-| `src/lanes/`, `src/dispatch/` | 작업 위임: 작업 레인(worktree·검사 판정·PR·머지), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: `manager.ts`, 레인 관리자의 잠금과 상태가 모두 사는 `core.ts`, `checker.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
+| `src/lanes/`, `src/dispatch/` | 작업 위임: 작업 레인(worktree·검사 판정·PR·머지), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: 공개 함수만 단계로 잇는 `manager.ts`, 레인 관리자의 잠금과 상태가 모두 사는 `core.ts`, 단계 함수 `manager-start.ts`(시작)·`manager-settle.ts`(완료 판정과 닫기)·`manager-announce.ts`(리뷰와 카드)·`manager-landing.ts`(반영·폐기)·`manager-tick.ts`(주기 작업), 반영의 끝 `finishLanding`이 있는 `manager-result.ts`, `checker.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용·턴 상한, 캐시 감시, 시작 여유, 사용량 읽기 (파일: `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`) |
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트와 한도 회복. 건강 게이트는 하나마다 판정 함수 하나이고 `gates.ts`가 모은다. `key=value` 표지 파일은 `stamp.ts`가 읽는다 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts`, `quota-recovery.ts`, `stamp.ts`) |
@@ -213,9 +213,9 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 지키는 곳 보충(위 표에서 줄인 행):
 
 - I8: `src/discord/adapter.ts`(`handleMessage`가 `observe`를 부르고 판정은 `src/discord/peer-wake.ts`가 진다), `src/daemon/daemon-host-tools.ts`(`peerTouched`·`hostToolsFor`)
-- I19: `src/lanes/pr-land.ts`(단계표 `OPEN`·`POLL`), `src/lanes/pr-land-steps.ts`(`meetBase`·`mergedRiskRise`), `src/lanes/pr-ci.ts`(`readCi`, `requiredOnPullRequest`), `src/lanes/gh-read.ts`(`shaped`, `pagesOf`), `src/lanes/land-outside.ts`(`workLanded`, `standingProofs`), `src/lanes/manager.ts`(자동 머지 재확인), `src/lanes/protected-paths.ts`
+- I19: `src/lanes/pr-land.ts`(단계표 `OPEN`·`POLL`), `src/lanes/pr-land-steps.ts`(`meetBase`·`mergedRiskRise`), `src/lanes/pr-ci.ts`(`readCi`, `requiredOnPullRequest`), `src/lanes/gh-read.ts`(`shaped`, `pagesOf`), `src/lanes/land-outside.ts`(`workLanded`, `standingProofs`), `src/lanes/manager-landing.ts`(자동 머지 재확인), `src/lanes/protected-paths.ts`
 - I27: `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/daemon/daemon-release-notice.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/lanes/checker.ts`
-- I28: `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts`
+- I28: `src/safety/approval.ts`, `src/lanes/manager-settle.ts`, `src/lanes/integrity-approval.ts`
 
 ## 4. 보호 구역
 
