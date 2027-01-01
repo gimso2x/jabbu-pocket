@@ -212,7 +212,13 @@ export async function runDaemon(
 		configWatch?.stop();
 		return daemon.stop();
 	};
-	const shutdown = createShutdown({ stop: stopAll, log, env, exited });
+	const shutdown = createShutdown({
+		stop: stopAll,
+		log,
+		env,
+		exited,
+		pending: () => daemon.pendingShutdown(),
+	});
 	const hostLoad = testHostLoad(env);
 	const statfs = testStatfs(env);
 	const agentRuntime = getRuntime(config.agent);
@@ -330,7 +336,12 @@ export async function runDaemon(
 			log.error("daemon_start_failed", { ...errorFields(error) });
 		}
 		// Bounded like the signal path's stop: a hung stop must not wedge the process with the lock held; the watchdog stays alive until it settles.
-		await stopBounded(() => daemon.stop(), shutdownTimeoutMs(env, 60_000), log);
+		await stopBounded(
+			() => daemon.stop(),
+			shutdownTimeoutMs(env, 60_000),
+			log,
+			() => daemon.pendingShutdown(),
+		);
 		watchdog.stop();
 		log.stop();
 		lock.release();
