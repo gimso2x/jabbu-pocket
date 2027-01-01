@@ -1,5 +1,5 @@
 // 한도 소진 예고: 창이 시작된 뒤 평균 속도로 남은 양을 다 쓰는 시각이 초기화보다 이르면 창마다 한 번 알린다(순수 함수만).
-import { PROVIDER_NAMES, type UsageResponse } from "../omp/usage-json";
+import { chatUsageLimits, PROVIDER_NAMES, type UsageResponse } from "../omp/usage-json";
 import { causeLabel, holdResetFormat, usedPercentOfLimit } from "./quota-gate";
 
 export const QUOTA_PACE_CURSOR = "quota_pace";
@@ -89,7 +89,7 @@ export function evaluatePace(
 	for (const report of response.reports) {
 		const provider = report.provider.trim().toLowerCase();
 		if (provider === "" || (allowed !== undefined && !allowed.has(provider))) continue;
-		for (const limit of report.limits) {
+		for (const limit of chatUsageLimits(report.limits)) {
 			const { window } = limit;
 			const usedPct = usedPercentOfLimit(limit);
 			if (window?.resetsAt === undefined || window.durationMs === undefined || usedPct === undefined) continue;

@@ -5,7 +5,13 @@ import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { attempt } from "../attempt";
 import type { QuotaGateConfig, QuotaGateMode } from "../config";
 import { defined, entriesOf, num, rec, str } from "../omp/type-guards";
-import { mergeResetCredits, type UsageLimit, type UsageResetCredits, type UsageResponse } from "../omp/usage-json";
+import {
+	chatUsageLimits,
+	mergeResetCredits,
+	type UsageLimit,
+	type UsageResetCredits,
+	type UsageResponse,
+} from "../omp/usage-json";
 import { type FileLockWait, withFileLock } from "./file-lock";
 import type { ProviderHold, ProviderHoldCause, QuotaGateSnapshot } from "./quota-gate-snapshot";
 import { readRegularText } from "./stamp";
@@ -104,14 +110,15 @@ export function evaluateUsageResponse(
 	for (const report of response.reports) {
 		const provider = providerKey(report.provider);
 		if (provider === "" || !isAllowed(provider)) continue;
-		const causes = report.limits.flatMap((limit): ProviderHoldCause[] => {
+		const limits = chatUsageLimits(report.limits);
+		const causes = limits.flatMap((limit): ProviderHoldCause[] => {
 			const usedPct = usedPercentOfLimit(limit);
 			const releaseAt = num(limit.window?.resetsAt) ?? now + FALLBACK_QUOTA_RELEASE_MS;
 			if (usedPct === undefined || usedPct < holdPct || releaseAt <= now) return [];
 			return [defined({ provider, label: causeLabel(limit), windowId: limit.window?.id, usedPct, releaseAt })];
 		});
 		if (causes.length > 0) holds.set(provider, [...(holds.get(provider) ?? []), ...causes]);
-		else if (report.limits.length > 0) healthyProviders.add(provider);
+		else if (limits.length > 0) healthyProviders.add(provider);
 	}
 	for (const provider of healthyProviders) holds.delete(provider);
 	return holds;
@@ -308,7 +315,7 @@ export class ProviderQuotaGate {
 			if (provider === "" || !isAllowed(provider)) continue;
 			const next = evaluated.get(provider);
 			if (next !== undefined) this.#holds.set(provider, next);
-			else if (report.limits.length > 0) this.#holds.delete(provider);
+			else if (chatUsageLimits(report.limits).length > 0) this.#holds.delete(provider);
 			credits.set(provider, [
 				...(credits.get(provider) ?? []),
 				...(report.resetCredits === undefined ? [] : [report.resetCredits]),
