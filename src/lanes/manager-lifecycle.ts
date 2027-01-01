@@ -117,7 +117,7 @@ async function holdLanding(core: LaneCore, lane: LaneRow): Promise<LaneRequestOu
 			{ event: "auto_land_held", detail: OWNER_PAUSE_HELD },
 		);
 		const shown = prOpen ? await core.sync(held, "transition") : held;
-		if (withdrawn) await core.redrawCard(shown, [OWNER_PAUSE_HELD]);
+		if (withdrawn) await core.redrawCard(shown, [OWNER_PAUSE_HELD], held);
 	}
 	if (prOpen)
 		return {

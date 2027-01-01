@@ -469,12 +469,12 @@ async function notDone(core: LaneCore, lane: LaneRow, reasons: string[], fromTic
 	return { text: `[not-done] 완료 주장이 검증을 통과하지 못했습니다:\n${listed}`, row: synced };
 }
 
-/** Why the owner's `닫아` cannot close the lane as it now is, its checks read at `sha`; `undefined`: it can. */
-function acceptRefusal(core: LaneCore, lane: LaneRow | undefined, sha: string): string | undefined {
+/** Why the owner's `닫아` cannot close the lane as it now is, its checks read at `sha`; `undefined`: it can. `held`: a verdict or a rebase has it. */
+function acceptRefusal(core: LaneCore, lane: LaneRow | undefined, sha: string, held = false): string | undefined {
 	if (lane?.status !== "not-done") return `닫을 상태가 아닙니다 (${lane?.status ?? "레인 없음"}).`;
 	if (lane.meta.checks?.head !== sha || failedChecksOf(lane).length === 0)
 		return "그사이 검사 상태가 바뀌어 닫지 않았습니다.";
-	if (core.held("settling", lane) || core.held("turnsHeld", lane) || core.deps.laneBusy?.(lane.originKey) === true)
+	if (held || core.deps.laneBusy?.(lane.originKey) === true)
 		return '레인이 아직 작업 중입니다. 끝난 뒤 다시 "닫아"라고 해 주세요.';
 	return undefined;
 }
@@ -520,7 +520,8 @@ export async function acceptByOwner(core: LaneCore, name: string): Promise<LaneR
 				text: "worktree에 커밋하지 않은 변경이 있습니다 — 모두 커밋한 뒤 다시 시도해 주세요.",
 			};
 		const current = store.getLane(name);
-		const refusal = acceptRefusal(core, current, checksHead);
+		const held = core.held("settling", lane) || core.held("turnsHeld", lane);
+		const refusal = acceptRefusal(core, current, checksHead, held);
 		if (current === undefined || refusal !== undefined) return { handled: false, text: refusal ?? "" };
 		const failedIds = failedChecksOf(current)
 			.map((check) => check.id)

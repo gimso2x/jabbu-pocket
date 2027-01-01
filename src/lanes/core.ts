@@ -227,9 +227,9 @@ export class LaneCore {
 		return sendToLane(this.deps, name, kind, text);
 	}
 
-	/** Redraws a closed lane's Outcome card, asking the owner, where it is (an external PR lane's follows `meta.pr`); `skipped`: why it is not merged unasked. None posted: nothing. */
-	async redrawCard(lane: LaneRow, skipped?: string[]): Promise<void> {
-		const cardTs = lane.meta.land?.cardTs;
+	/** Redraws a closed lane's Outcome card, asking the owner, where it is (an external PR lane's follows `meta.pr`); `skipped`: why it is not merged unasked; `at`: the row its number is read from. None posted: nothing. */
+	async redrawCard(lane: LaneRow, skipped?: string[], at = lane): Promise<void> {
+		const cardTs = at.meta.land?.cardTs;
 		if (cardTs !== undefined)
 			await editCard(this.deps, lane, cardTs, { kind: "ask", ownerUserId: ownerOf(this.deps, lane), skipped });
 	}
