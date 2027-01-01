@@ -31,6 +31,7 @@ type FakeGraphql = { readonly queries: string[]; readonly graphql: Graphql };
 function fakeRest(pr: {
 	head: string;
 	state?: "open" | "closed";
+	draft?: boolean;
 	merged?: boolean;
 	comments?: unknown[];
 	checks?: { id: number; name: string; conclusion: string }[];
@@ -44,6 +45,7 @@ function fakeRest(pr: {
 		if (path === pull) {
 			return {
 				state: pr.state ?? "open",
+				...(pr.draft === undefined ? {} : { draft: pr.draft }),
 				merged: pr.merged ?? false,
 				merge_commit_sha: null,
 				head: { sha: pr.head },
@@ -77,7 +79,13 @@ function fakeRest(pr: {
 }
 
 /** `gh api graphql`의 가짜: PR 하나의 head·상태·갱신 시각·CI 롤업만 돌려준다. */
-function fakeGraphql(pr: { head: string; state?: string; updatedAt: string; checks?: string | null }): FakeGraphql {
+function fakeGraphql(pr: {
+	head: string;
+	state?: string;
+	draft?: boolean;
+	updatedAt: string;
+	checks?: string | null;
+}): FakeGraphql {
 	const queries: string[] = [];
 	const graphql = async (query: string): Promise<unknown> => {
 		queries.push(query);
@@ -87,6 +95,7 @@ function fakeGraphql(pr: { head: string; state?: string; updatedAt: string; chec
 					pullRequest: {
 						headRefOid: pr.head,
 						state: pr.state ?? "OPEN",
+						...(pr.draft === undefined ? {} : { isDraft: pr.draft }),
 						updatedAt: pr.updatedAt,
 						commits: { nodes: [{ commit: { statusCheckRollup: { state: pr.checks ?? null } } }] },
 					},
@@ -256,6 +265,41 @@ test("질의와 변수를 gh api graphql 인자로 싣고 PR 번호는 정수로
 	const at = argv[0]?.indexOf("-F") ?? -1;
 	expect(at).toBeGreaterThan(0);
 	expect(argv[0]?.slice(at, at + 2)).toEqual(["-F", "number=7"]);
+});
+
+test("프로브의 updatedAt·checks가 같아도 isDraft가 true→false로 바뀌면 상세 읽기로 ready 이벤트를 낸다", async () => {
+	const rest = fakeRest({ head: HEAD, draft: false });
+	const gql = fakeGraphql({ head: HEAD, draft: false, updatedAt: T0, checks: "SUCCESS" });
+	const prev = cursor({ draft: true, probe: { updatedAt: T0, checks: "SUCCESS", draft: true } });
+	const pass = await okPass({ rest, graphql: gql.graphql, prev, now: after(10 * 60_000) });
+	expect(kinds(pass.events)).toEqual(["ready"]);
+	expect(pass.entry.draft).toBe(false);
+	expect(pass.entry.probe).toEqual({ updatedAt: T0, checks: "SUCCESS", draft: false });
+});
+
+test("fetchPr 도중 draft 상태가 바뀌면 스냅샷을 폐기한다", async () => {
+	let reads = 0;
+	const api = async (endpoint: string): Promise<unknown> => {
+		const [path = ""] = endpoint.split("?");
+		if (path === `repos/${REPO}/pulls/7`) {
+			reads += 1;
+			return {
+				state: "open",
+				draft: reads === 1,
+				merged: false,
+				merge_commit_sha: null,
+				head: { sha: HEAD },
+				html_url: PR_URL,
+			};
+		}
+		if (path.endsWith("/comments") || path.endsWith("/reviews") || path.endsWith("/timeline")) return [];
+		if (path.endsWith("/check-runs")) return { total_count: 0, check_runs: [] };
+		if (path.endsWith("/statuses")) return [];
+		throw new Error(`unexpected endpoint ${endpoint}`);
+	};
+	const pass = await prWatchPass({ api, ref: REF, prev: cursor({ draft: true }), who: WHO, now: after(10 * 60_000) });
+	expect(pass.ok).toBe(false);
+	if (!pass.ok) expect(pass.reason).toContain("changed while it was read");
 });
 
 test("gh가 실패하면 stderr의 앞부분을 실은 오류를 던진다", async () => {
