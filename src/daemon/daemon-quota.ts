@@ -276,7 +276,7 @@ export class DaemonQuotaGate {
 		const effective = model ?? config.model;
 		if (config.quotaGate.mode !== "warn") {
 			const hold = this.#gate.checkModel(effective, now, lifts);
-			if (hold !== undefined) return formatHoldRefusal(hold, config.timezone);
+			if (hold !== undefined) return formatHoldRefusal(hold, config.timezone, this.#gate.staleMinutes(now));
 		}
 		const runtimeHold = this.#recovery.holdForProvider(providerOfModel(effective), now, lifts, originKey);
 		return runtimeHold === undefined ? undefined : this.#recovery.formatOriginHold(runtimeHold, config.timezone);

@@ -213,7 +213,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 지키는 곳 보충(위 표에서 줄인 행):
 
 - I8: `src/discord/adapter.ts`(`handleMessage`가 `observe`를 부르고 판정은 `src/discord/peer-wake.ts`가 진다), `src/daemon/daemon-host-tools.ts`(`peerTouched`·`hostToolsFor`)
-- I19: `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`(`meetBase`·`mergedRiskRise`), `src/lanes/pr-ci.ts`(`readCi`, `requiredOnPullRequest`), `src/lanes/gh-read.ts`(`shaped`, `pagesOf`), `src/lanes/land-outside.ts`(`workLanded`), `src/lanes/manager.ts`(자동 머지 재확인), `src/lanes/protected-paths.ts`
+- I19: `src/lanes/pr-land.ts`(단계표 `OPEN`·`POLL`), `src/lanes/pr-land-steps.ts`(`meetBase`·`mergedRiskRise`), `src/lanes/pr-ci.ts`(`readCi`, `requiredOnPullRequest`), `src/lanes/gh-read.ts`(`shaped`, `pagesOf`), `src/lanes/land-outside.ts`(`workLanded`, `standingProofs`), `src/lanes/manager.ts`(자동 머지 재확인), `src/lanes/protected-paths.ts`
 - I27: `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/daemon/daemon-release-notice.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/lanes/checker.ts`
 - I28: `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts`
 

@@ -769,6 +769,52 @@ describe("lane start and registry", () => {
 		expect(lane.startNote).toBeUndefined();
 	});
 
+	const NO_CHECK_NOTE =
+		"⚠️ 봇이 다시 돌릴 검사([check: …])가 없습니다. 자동으로 머지되지 않으니 직접 확인하고 머지해야 합니다.";
+	const NO_CHECK_CARD = "재실행 검사 없음 — 봇이 직접 확인한 수락기준이 없습니다.";
+
+	test("a lane of L2 or above without a re-run check starts, and its start reply warns; a repeated start does not", async () => {
+		const h = harness();
+		const args = { title: "readme", cwd: makeRepo(repos), risk: "L2", acceptance: ["문서가 읽기 쉽다"] };
+		const started = await workStart(h, args);
+		await h.settle();
+		expect(started.split("\n").slice(1)).toEqual([NO_CHECK_NOTE]);
+		expect(h.store.listLanes().map((lane) => lane.status)).toEqual(["working"]);
+		const again = await workStart(h, args);
+		expect(again).toContain("already open for this request");
+		expect(again).not.toContain(NO_CHECK_NOTE);
+		expect(h.store.listLanes()).toHaveLength(1);
+	});
+
+	test("the missing-check warning follows the risk after the floor and keeps the lines before it", async () => {
+		const h = harness();
+		const reply = await workStart(h, { title: "결제 웹훅", cwd: makeRepo(repos), risk: "L1" });
+		await h.settle();
+		expect(reply.split("\n").slice(1)).toEqual(["위험등급을 L1→L3으로 올렸습니다(키워드: 결제).", NO_CHECK_NOTE]);
+	});
+
+	test.each([
+		["L2 with a check", { risk: "L2", acceptance: ["파일이 있다", 'README가 있다 [check: file "README.md"]'] }],
+		["L1", { risk: "L1", acceptance: ["문서가 읽기 쉽다"] }],
+		["L0", { risk: "L0" }],
+		["unrated", { acceptance: ["문서가 읽기 쉽다"] }],
+	])("no missing-check warning at the start of a lane: %s", async (_name, more) => {
+		const { lane } = await startedLane("readme", {}, more);
+		expect(lane.startNote).toBeUndefined();
+	});
+
+	test("the card's missing-check line is marked only for a lane rated L2 or above", async () => {
+		const h = harness();
+		const lineOf = async (risk: string | undefined) => {
+			const lane = await startLane(h, `readme ${risk}`, { risk });
+			const text = buildLaneOutcomeCard(lane, { kind: "ask" }).text;
+			return text.split("\n").find((line) => line.includes(NO_CHECK_CARD));
+		};
+		const lines = [await lineOf("L2"), await lineOf("L3"), await lineOf("L1"), await lineOf(undefined)];
+		await h.settle();
+		expect(lines).toEqual([`⚠️ ${NO_CHECK_CARD}`, `⚠️ ${NO_CHECK_CARD}`, NO_CHECK_CARD, NO_CHECK_CARD]);
+	});
+
 	test("a brief over the cap is cut with a marker for the review and the start reply says so", async () => {
 		const h = harness();
 		const brief = `${"가".repeat(16_000)}끝부분`;

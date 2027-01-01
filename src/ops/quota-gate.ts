@@ -25,6 +25,7 @@ export const DEFAULT_QUOTA_POLL_MINUTES = 5;
 /** `resetsAt`이 없는 한도가 영구 잠금되지 않도록 두는 최대 보류 시간(5시간). */
 export const FALLBACK_QUOTA_RELEASE_MS = 5 * 3_600_000;
 export const QUOTA_LIFT_CACHE_MS = 2_000;
+const STALE_QUOTA_MIN = 60;
 
 export interface QuotaLiftEntry {
 	provider: string;
@@ -127,6 +128,12 @@ export const holdResetFormat = (timezone: string): Intl.DateTimeFormat =>
 		hourCycle: "h23",
 	});
 
+/** 마지막으로 읽은 한도 정보가 60분을 넘겼으면 지난 분(내림); 읽은 적이 없거나 시계가 뒤로 갔으면 `undefined`. */
+export function staleQuotaMinutes(updatedAt: number | null, now: number): number | undefined {
+	const minutes = updatedAt === null ? 0 : (now - updatedAt) / 60_000;
+	return minutes > STALE_QUOTA_MIN ? Math.floor(minutes) : undefined;
+}
+
 function formatResetCreditsHint(credits: UsageResetCredits, timezone: string): string {
 	const base =
 		credits.redeemableCount > 0
@@ -138,15 +145,16 @@ function formatResetCreditsHint(credits: UsageResetCredits, timezone: string): s
 	return `${base} · ${holdResetFormat(timezone).format(new Date(credits.soonestExpiryAt))} 만료`;
 }
 
-/** 보류 사유를 한국어 1줄 거절 문구로 포맷한다. */
-export function formatHoldRefusal(hold: ProviderHold, timezone: string): string {
+/** 보류 사유를 한국어 1줄 거절 문구로 포맷한다. `staleMin`은 묵은 한도 정보의 나이(`staleQuotaMinutes`). */
+export function formatHoldRefusal(hold: ProviderHold, timezone: string, staleMin?: number): string {
 	const fmt = holdResetFormat(timezone);
 	const details = hold.causes.map(
 		(cause) =>
 			`${cause.label} ${Math.round(cause.usedPct)}% 사용 · ${fmt.format(new Date(cause.releaseAt))} 초기화 예정`,
 	);
 	const creditHint = hold.resetCredits === undefined ? "" : ` · ${formatResetCreditsHint(hold.resetCredits, timezone)}`;
-	return `프로바이더 쿼터 보류(${hold.provider}: ${details.join(", ")}${creditHint} — 해제: jabbu-pocket quota lift ${hold.provider})`;
+	const stale = staleMin === undefined ? "" : ` · ⚠️ 한도 정보 ${staleMin}분 전 것`;
+	return `프로바이더 쿼터 보류(${hold.provider}: ${details.join(", ")}${creditHint} — 해제: jabbu-pocket quota lift ${hold.provider})${stale}`;
 }
 
 function parseLiftRecord(raw: unknown): Map<string, QuotaLiftEntry> {
@@ -252,6 +260,11 @@ export class ProviderQuotaGate {
 
 	get hasHolds(): boolean {
 		return this.#holds.size > 0 || this.#unreadable !== undefined;
+	}
+
+	/** 보류의 근거가 된 한도 정보의 나이(`staleQuotaMinutes`). */
+	staleMinutes(now: number): number | undefined {
+		return staleQuotaMinutes(this.#updatedAt, now);
 	}
 
 	/** 부팅 시 스냅샷 파일이 손상·읽기 불가면 다음 정상 폴링·수동 해제 전까지 보수적으로 차단한다. */

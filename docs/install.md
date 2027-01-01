@@ -247,7 +247,7 @@ chmod 600 ~/.jabbu/secrets/*
 
 - `holdPct` 1~100(기본 95), `pollMinutes` 1~60(기본 5), `providers` 공급자 이름 배열(비면 안 됨, 생략하면 모든 공급자), `mode` `"hold"`(기본)·`"warn"`(경보·스냅샷 기록 전용, 차단 안 함). 범위 밖은 `config_invalid field=quotaGate.<키>`.
 - `omp usage --json`을 주기 조회해 기준치 이상인 공급자의 **새 작업 레인 시작만** 보류합니다. 다른 공급자·기존 세션 재개는 통과.
-- 사용량이 내려가거나 초기화 시각이 지나면 자동 해제(실패 시 fail-open, `resetsAt` 없으면 최대 5시간). 수동 해제 `jabbu-pocket quota lift [provider] [--minutes N]`(=`jb quota lift`, 기본 60분 동안 임시 해제, `quota clear [provider]`로 해제 취소).
+- 사용량이 내려가거나 초기화 시각이 지나면 자동 해제(실패 시 fail-open, `resetsAt` 없으면 최대 5시간). 수동 해제 `jabbu-pocket quota lift [provider] [--minutes N]`(=`jb quota lift`, 기본 60분 동안 임시 해제, `quota clear [provider]`로 해제 취소). 마지막으로 읽은 한도 정보가 60분 넘게 묵었으면 거절 문구 끝에 `⚠️ 한도 정보 N분 전 것`이 붙습니다(보류는 풀지 않음).
 - 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 그 공급자 대기열을 보류하고 `omp usage --json`으로 여유 회복이 확인되면 자동 재개합니다. `!model`로 다른 공급자 모델로 바꾸거나 `quota lift`를 써도 즉시 풀립니다. 공급자 없이 적은 모델은 그 대화가 한 턴 돈 뒤 omp가 알려 준 공급자로 판정하고, 레인 스레드는 `!model`로 고정한 모델을 레인 등급의 모델보다 먼저 봅니다.
 - `holdPct` 아래여도 창 평균 속도로 초기화 전에 바닥날 한도는 창마다 한 번 알립니다(`mode: "warn"`이면 막지 않고 알림만). 같은 조회의 `disabledCredentials`(OAuth 자격증명 비활성)도 공급자당 한 번 알립니다. reload.
 

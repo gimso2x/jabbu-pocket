@@ -81,18 +81,29 @@ export interface LanderDeps {
 
 const blocked = (reason: string): LandResult => ({ state: "blocked", reason: reason.slice(0, REASON_MAX) });
 
+const short = (sha: string): string => sha.slice(0, 12);
+const HIDDEN_MARK = " (status가 숨긴 변경)";
+
 /** The `git status --porcelain` lines of `dir` plus edits the index flags hide from it, or why git could not tell. */
 export async function statusOf(git: GitRunner, dir: string): Promise<{ dirty: string[] } | { failed: string }> {
 	// `--untracked-files=all`: a repository's `status.showUntrackedFiles=no` must not hide what the cleanup would delete.
 	const status = await git(["-C", dir, "status", "--porcelain", "--untracked-files=all"]);
 	if (status.code !== 0) return { failed: `git status 실패(${dir}): ${failureLine(status)}` };
-	const dirty = status.stdout
-		.split("\n")
-		.map((line) => line.trim())
-		.filter((line) => line !== "");
+	const lines = status.stdout.split("\n").map((line) => line.trim());
 	const hidden = await hiddenChanges(git, dir);
 	if ("failed" in hidden) return { failed: hidden.failed };
-	return { dirty: [...dirty, ...hidden.map((path) => `${path} (status가 숨긴 변경)`)] };
+	return { dirty: [...lines.filter((line) => line !== ""), ...hidden.map((path) => `${path}${HIDDEN_MARK}`)] };
+}
+
+/** Why `dir` is not clean (`told` words its changes), or `undefined`: it is. */
+export async function dirtyReason(
+	git: GitRunner,
+	dir: string,
+	told: (files: string[]) => string,
+): Promise<string | undefined> {
+	const status = await statusOf(git, dir);
+	if ("failed" in status) return status.failed;
+	return status.dirty.length > 0 ? told(status.dirty) : undefined;
 }
 
 const shownOf = (dirty: string[]): string =>
@@ -109,22 +120,29 @@ export function overwriteRefusal(result: GitResult): string | undefined {
 	return `체크아웃의 추적 안 되는(무시된) 파일을 덮어쓰게 됩니다: ${shownOf(files)} — 옮기거나 지운 뒤 다시 하세요`;
 }
 
+type Drift = { dirty: string[] } | { head: string } | { failed: string };
+
 /**
  * What in the lane's worktree is not the claim: uncommitted changes, or a HEAD that moved (a commit on a detached
  * HEAD leaves the branch tip alone). `undefined` = clean at the claim, or no worktree at that path.
  */
-export async function worktreeDrift(
-	git: GitRunner,
-	worktree: string,
-	sha: string,
-): Promise<{ dirty: string[] } | { head: string } | { failed: string } | undefined> {
+export async function worktreeDrift(git: GitRunner, worktree: string, sha: string): Promise<Drift | undefined> {
 	if (!existsSync(worktree)) return undefined;
 	const status = await statusOf(git, worktree);
 	if ("failed" in status || status.dirty.length > 0) return status;
 	const head = await git(["-C", worktree, "rev-parse", "HEAD"]);
 	if (head.code !== 0) return { failed: `git rev-parse HEAD 실패(${worktree}): ${failureLine(head)}` };
-	const headSha = head.stdout.trim();
-	return headSha === sha ? undefined : { head: headSha };
+	return head.stdout.trim() === sha ? undefined : { head: head.stdout.trim() };
+}
+
+/** `drift` as the caller words it (`head` gets the short commit id); a git failure tells itself. */
+export function driftText(
+	drift: Drift | undefined,
+	told: { dirty(files: string[]): string; head(sha: string): string },
+): string | undefined {
+	if (drift === undefined) return undefined;
+	if ("failed" in drift) return drift.failed;
+	return "dirty" in drift ? told.dirty(drift.dirty) : told.head(short(drift.head));
 }
 
 /**
@@ -133,17 +151,16 @@ export async function worktreeDrift(
  */
 export async function cleanUp(
 	git: GitRunner,
-	request: LandRequest,
-	deps: LanderDeps,
+	{ repo, worktree, branch, sha }: LandRequest,
+	deps: Pick<LanderDeps, "removeWorktree">,
 	hooks: LandHooks,
 ): Promise<string | undefined> {
-	const { repo, worktree, branch, sha } = request;
 	const drift = await worktreeDrift(git, worktree, sha);
 	if (drift !== undefined) {
 		await hooks.preserveEvidence?.();
 		if ("failed" in drift)
 			return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
-		const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${drift.head.slice(0, 12)}`;
+		const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${short(drift.head)}`;
 		return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
 	}
 	const refused = await keptIgnoredRefusal(git, worktree, hooks);
@@ -166,6 +183,15 @@ export async function checkoutOf(git: GitRunner, repo: string, baseBranch: strin
 	return undefined;
 }
 
+/** Fast-forwards the base branch to `to`: one checked out follows with its index and working tree, any other is moved as a bare ref from `old`. */
+export const moveBase = (
+	git: GitRunner,
+	at: { repo: string; baseBranch: string; checkout: string | undefined; to: string; old: string },
+): Promise<GitResult> =>
+	at.checkout === undefined
+		? git(["-C", at.repo, "update-ref", `refs/heads/${at.baseBranch}`, at.to, at.old])
+		: git(["-C", at.checkout, "merge", "--ff-only", "--no-overwrite-ignore", at.to]);
+
 /**
  * Whether `sha` is an ancestor of `remoteSha`: a 128 from `merge-base` means an object is missing locally (the remote
  * moved since the last fetch), so the base ref is fetched once and the check is asked again. 128 is "unknown", never
@@ -178,10 +204,11 @@ export async function ancestorOf(
 	sha: string,
 	remoteSha: string,
 ): Promise<boolean> {
-	const first = await git(["-C", repo, "merge-base", "--is-ancestor", sha, remoteSha]);
-	if (first.code === 0) return true;
-	if (first.code !== 128 || (await git(["-C", repo, "fetch", "origin", baseBranch])).code !== 0) return false;
-	return (await git(["-C", repo, "merge-base", "--is-ancestor", sha, `refs/remotes/origin/${baseBranch}`])).code === 0;
+	const isIn = async (ref: string) => (await git(["-C", repo, "merge-base", "--is-ancestor", sha, ref])).code;
+	const first = await isIn(remoteSha);
+	if (first !== 128) return first === 0;
+	if ((await git(["-C", repo, "fetch", "origin", baseBranch])).code !== 0) return false;
+	return (await isIn(`refs/remotes/origin/${baseBranch}`)) === 0;
 }
 
 /**
@@ -191,17 +218,16 @@ export async function ancestorOf(
 async function pushOnce(
 	git: GitRunner,
 	pushGit: GitRunner,
-	request: LandRequest,
+	{ repo, baseBranch, sha }: LandRequest,
 ): Promise<{ pushed: string } | { refused: string } | undefined> {
-	const { repo, baseBranch, sha } = request;
 	if ((await git(["-C", repo, "remote", "get-url", "origin"])).code !== 0) return undefined;
 	const pushed = `origin/${baseBranch}`;
 	const listed = await pushGit(["-C", repo, "ls-remote", "origin", `refs/heads/${baseBranch}`]);
 	if (listed.code !== 0) return { refused: `origin을 읽지 못함: ${failureLine(listed)}` };
 	const remoteSha = listed.stdout.trim().split(/\s+/)[0] ?? "";
-	if (remoteSha === sha) return { pushed };
 	// `origin` already past the claim (a landing that pushed and was cut off, then more work landed): nothing to push.
-	if (remoteSha !== "" && (await ancestorOf(pushGit, repo, baseBranch, sha, remoteSha))) return { pushed };
+	if (remoteSha === sha || (remoteSha !== "" && (await ancestorOf(pushGit, repo, baseBranch, sha, remoteSha))))
+		return { pushed };
 	const result = await pushGit(["-C", repo, "push", "origin", `${sha}:refs/heads/${baseBranch}`]);
 	return result.code === 0 ? { pushed } : { refused: failureLine(result) };
 }
@@ -214,90 +240,74 @@ export async function landLane(request: LandRequest, deps: LanderDeps, hooks: La
 	const git = deps.git ?? defaultGit;
 	// `JABBU_TEST_HOOKS=1` + `JABBU_TEST_CRASH_AT` kill this process at a point; production never sets them.
 	const crash = deps.crash ?? crashHook();
-	const { repo, baseBranch, sha } = request;
+	const { repo, baseBranch, sha, branch, worktree } = request;
 	const baseRef = `refs/heads/${baseBranch}`;
-	const baseRev = `${baseRef}^{commit}`;
-	const branchRev = `refs/heads/${request.branch}^{commit}`;
+	const isIn = (commit: string, ref: string) => git(["-C", repo, "merge-base", "--is-ancestor", commit, ref]);
+	const untouched = `${baseBranch}는 바뀌지 않았습니다. `;
+	const reclaim = "클레임 뒤 커밋을 살리려면 `!reopen`으로 다시 클레임하게 하세요";
+
+	const [baseRev, branchRev] = [`${baseRef}^{commit}`, `refs/heads/${branch}^{commit}`];
 	// The claim, the base tip and the lane branch tip in one call when all three resolve; else each alone as below.
 	const batch = await revParseBatch(git, repo, [`${sha}^{commit}`, baseRev, branchRev], false);
+	const tipOf = (rev: string) => batchedOr(batch, rev, git, ["-C", repo, "rev-parse", "--verify", "-q", rev]);
 	if (batch === undefined && (await git(["-C", repo, "cat-file", "-e", sha])).code !== 0)
-		return blocked(`클레임 커밋 ${sha.slice(0, 12)}이 ${repo}에 없습니다`);
-	const base = await batchedOr(batch, baseRev, git, ["-C", repo, "rev-parse", "--verify", "-q", baseRev]);
+		return blocked(`클레임 커밋 ${short(sha)}이 ${repo}에 없습니다`);
+	const base = await tipOf(baseRev);
 	if (base.code !== 0) return blocked(`기준 브랜치 ${baseBranch}가 ${repo}에 없습니다`);
 	const oldSha = base.stdout.trim();
 	const live = request.push ? await liveCheckoutRefusal(git, repo, baseBranch) : undefined;
 	if (live !== undefined) return blocked(live);
 
 	// The cleanup force-deletes the lane branch: commits made on it after the claim would be lost with it.
-	const tip = await batchedOr(batch, branchRev, git, ["-C", repo, "rev-parse", "--verify", "--quiet", branchRev]);
+	const tip = await tipOf(branchRev);
 	const tipSha = tip.stdout.trim();
 	if (tip.code === 0 && tipSha !== sha) {
 		// A landing cut off after its merge may find the branch moved: say that the claim is already in.
-		const merged = (await git(["-C", repo, "merge-base", "--is-ancestor", sha, baseRef])).code === 0;
+		const merged = (await isIn(sha, baseRef)).code === 0;
 		return blocked(
-			`레인 브랜치 ${request.branch}(${tipSha.slice(0, 12)})가 클레임 커밋 ${sha.slice(0, 12)}과 다릅니다 — ${
-				merged
-					? `클레임 커밋은 이미 ${baseBranch}에 머지됐고 push·정리만 멈췄습니다. `
-					: `${baseBranch}는 바뀌지 않았습니다. `
-			}클레임 뒤 커밋을 살리려면 \`!reopen\`으로 다시 클레임하게 하세요`,
+			`레인 브랜치 ${branch}(${short(tipSha)})가 클레임 커밋 ${short(sha)}과 다릅니다 — ${
+				merged ? `클레임 커밋은 이미 ${baseBranch}에 머지됐고 push·정리만 멈췄습니다. ` : untouched
+			}${reclaim}`,
 		);
 	}
 
 	let preSha = "unknown";
-	const already = await git(["-C", repo, "merge-base", "--is-ancestor", sha, baseRef]);
+	const already = await isIn(sha, baseRef);
 	if (already.code !== 0 && already.code !== 1) return blocked(`머지 여부를 확인하지 못함: ${failureLine(already)}`);
 	// Already an ancestor: an earlier run of this landing merged and was cut off — go on with the push.
 	if (already.code === 1) {
 		const checkout = await checkoutOf(git, repo, baseBranch);
-		if (checkout !== undefined) {
-			const status = await statusOf(git, checkout);
-			if ("failed" in status) return blocked(status.failed);
-			if (status.dirty.length > 0) {
-				return blocked(
-					`${baseBranch}가 체크아웃된 ${checkout}에 커밋되지 않은 변경 ${status.dirty.length}건: ${shownOf(status.dirty)}`,
-				);
-			}
-		}
-		// The cleanup removes the worktree: changes not in the claim (uncommitted, or a commit on a detached HEAD) would go with it while the merge never had them.
-		const drift = await worktreeDrift(git, request.worktree, sha);
-		if (drift !== undefined) {
-			if ("failed" in drift) return blocked(drift.failed);
-			if ("dirty" in drift) {
-				return blocked(
-					`레인 worktree ${request.worktree}에 커밋되지 않은 변경 ${drift.dirty.length}건: ${shownOf(drift.dirty)} — ${baseBranch}는 바뀌지 않았습니다. 커밋해 다시 클레임하거나 지운 뒤 다시 머지하세요`,
-				);
-			}
-			return blocked(
-				`레인 worktree HEAD(${drift.head.slice(0, 12)})가 클레임 커밋 ${sha.slice(0, 12)}과 다릅니다 — ${baseBranch}는 바뀌지 않았습니다. 클레임 뒤 커밋을 살리려면 \`!reopen\`으로 다시 클레임하게 하세요`,
-			);
-		}
-		const ff = await git(["-C", repo, "merge-base", "--is-ancestor", baseRef, sha]);
-		if (ff.code === 1) {
-			return { state: "not-ff", reason: `${baseBranch}(${oldSha.slice(0, 12)})가 레인 커밋보다 앞서 있어 ff 불가` };
-		}
+		const changes = (files: string[]): string => `커밋되지 않은 변경 ${files.length}건: ${shownOf(files)}`;
+		const unsafe =
+			(checkout !== undefined &&
+				(await dirtyReason(git, checkout, (files) => `${baseBranch}가 체크아웃된 ${checkout}에 ${changes(files)}`))) ||
+			// The cleanup removes the worktree: changes not in the claim (uncommitted, or a commit on a detached HEAD) would go with it while the merge never had them.
+			driftText(await worktreeDrift(git, worktree, sha), {
+				dirty: (files) =>
+					`레인 worktree ${worktree}에 ${changes(files)} — ${untouched}커밋해 다시 클레임하거나 지운 뒤 다시 머지하세요`,
+				head: (at) => `레인 worktree HEAD(${at})가 클레임 커밋 ${short(sha)}과 다릅니다 — ${untouched}${reclaim}`,
+			});
+		if (unsafe) return blocked(unsafe);
+		const ff = await isIn(baseRef, sha);
+		if (ff.code === 1)
+			return { state: "not-ff", reason: `${baseBranch}(${short(oldSha)})가 레인 커밋보다 앞서 있어 ff 불가` };
 		if (ff.code !== 0) return blocked(`ff 가능 여부를 확인하지 못함: ${failureLine(ff)}`);
-		// A checked-out base branch follows with its index and working tree; any other is moved as a bare ref.
-		const moved =
-			checkout !== undefined
-				? await git(["-C", checkout, "merge", "--ff-only", "--no-overwrite-ignore", sha])
-				: await git(["-C", repo, "update-ref", baseRef, sha, oldSha]);
+		const moved = await moveBase(git, { repo, baseBranch, checkout, to: sha, old: oldSha });
 		if (moved.code !== 0) return blocked(`머지 실패: ${overwriteRefusal(moved) ?? failureLine(moved)}`);
 		preSha = oldSha;
 		hooks.onMerged?.(preSha);
 	}
 	// Nothing is pushed or removed unless the claim is in the base branch now.
-	if ((await git(["-C", repo, "merge-base", "--is-ancestor", sha, baseRef])).code !== 0)
-		return blocked(`머지 뒤 ${baseBranch}에 ${sha.slice(0, 12)}이 없습니다`);
+	if ((await isIn(sha, baseRef)).code !== 0) return blocked(`머지 뒤 ${baseBranch}에 ${short(sha)}이 없습니다`);
 	// The merge is durable from here (main moved); the push and the cleanup still have to happen.
 	crash("land_after_merge_before_push");
 	const push = request.push ? await pushOnce(git, deps.pushGit ?? gitRunner(PUSH_TIMEOUT_MS), request) : undefined;
 	crash("land_after_push_before_cleanup");
 	const cleanup = await cleanUp(git, request, deps, hooks);
 	const left = cleanup === undefined ? {} : { cleanup: cleanup.slice(0, REASON_MAX) };
-	if (push !== undefined && "refused" in push) {
+	if (push !== undefined && "refused" in push)
 		return { state: "merged-not-pushed", preSha, reason: push.refused.slice(0, REASON_MAX), ...left };
-	}
-	return { state: "landed", preSha, ...(push === undefined ? {} : { pushed: push.pushed }), ...left };
+	return { state: "landed", preSha, ...push, ...left };
 }
 
 export interface CoreRebaseRequest {
@@ -328,47 +338,45 @@ const gitError = (error: unknown): string => String(error).slice(0, 200);
 export async function coreRebase(git: GitRunner, request: CoreRebaseRequest): Promise<CoreRebaseResult> {
 	const { worktree, branch, baseBranch } = request;
 	const baseRef = `refs/heads/${baseBranch}`;
-	let oldSha: string;
+	const at = async (...args: string[]): Promise<GitResult> => git(["-C", worktree, ...args]);
+	const missed = (why: CoreRebaseMiss, detail: string, more = {}): CoreRebaseResult => ({
+		state: "missed",
+		why,
+		detail,
+		...more,
+	});
+	/** Set once the worktree is known to be ours to rebase: a failure after that is undone. */
+	let oldSha: string | undefined;
+	let miss: [CoreRebaseMiss, string];
 	try {
-		const ref = await git(["-C", worktree, "symbolic-ref", "-q", "HEAD"]);
-		if (ref.code !== 0 || ref.stdout.trim() !== `refs/heads/${branch}`) {
-			return {
-				state: "missed",
-				why: "detached HEAD",
-				detail: `HEAD가 ${branch}가 아님(${ref.stdout.trim() || "detached"})`,
-			};
-		}
-		const head = await git(["-C", worktree, "rev-parse", "--verify", "HEAD^{commit}"]);
-		if (head.code !== 0) return { state: "missed", why: "git 오류", detail: `rev-parse HEAD: ${failureLine(head)}` };
-		oldSha = head.stdout.trim();
-	} catch (error) {
-		return { state: "missed", why: "git 오류", detail: gitError(error) };
-	}
-	let miss: { why: CoreRebaseMiss; detail: string };
-	try {
-		const rebased = await git(["-C", worktree, "-c", "commit.gpgsign=false", "rebase", baseRef, branch]);
-		miss = { why: "충돌", detail: failureLine(rebased) };
+		const ref = await at("symbolic-ref", "-q", "HEAD");
+		if (ref.code !== 0 || ref.stdout.trim() !== `refs/heads/${branch}`)
+			return missed("detached HEAD", `HEAD가 ${branch}가 아님(${ref.stdout.trim() || "detached"})`);
+		const before = await at("rev-parse", "--verify", "HEAD^{commit}");
+		if (before.code !== 0) return missed("git 오류", `rev-parse HEAD: ${failureLine(before)}`);
+		oldSha = before.stdout.trim();
+		const rebased = await at("-c", "commit.gpgsign=false", "rebase", baseRef, branch);
+		miss = ["충돌", failureLine(rebased)];
 		if (rebased.code === 0) {
-			const head = await git(["-C", worktree, "rev-parse", "--verify", "HEAD^{commit}"]);
+			const head = await at("rev-parse", "--verify", "HEAD^{commit}");
 			const newSha = head.stdout.trim();
-			const onBase = await git(["-C", worktree, "merge-base", "--is-ancestor", newSha, baseRef]);
+			const onBase = await at("merge-base", "--is-ancestor", newSha, baseRef);
 			if (head.code === 0 && onBase.code === 1) return { state: "rebased", oldSha, newSha };
 			// Every lane commit was already in the base branch (or git could not tell): the lane's work is the judge's.
-			miss =
-				head.code === 0 && onBase.code === 0
-					? { why: "빈 rebase", detail: `rebase 뒤 HEAD ${newSha.slice(0, 12)}가 ${baseBranch}의 조상` }
-					: { why: "git 오류", detail: `rebase 뒤 확인 실패: ${failureLine(head.code === 0 ? onBase : head)}` };
-			const note = miss.why === "빈 rebase" ? await hiddenResetNote(git, worktree) : undefined;
-			if (note !== undefined) return { state: "missed", ...miss, note };
-			const reset = await git(["-C", worktree, "reset", "-q", "--hard", oldSha]);
-			if (reset.code !== 0) return { state: "missed", ...miss, abortFailed: `reset --hard: ${failureLine(reset)}` };
-			return { state: "missed", ...miss };
+			const empty = head.code === 0 && onBase.code === 0;
+			miss = empty
+				? ["빈 rebase", `rebase 뒤 HEAD ${short(newSha)}가 ${baseBranch}의 조상`]
+				: ["git 오류", `rebase 뒤 확인 실패: ${failureLine(head.code === 0 ? onBase : head)}`];
+			const note = empty ? await hiddenResetNote(git, worktree) : undefined;
+			if (note !== undefined) return missed(...miss, { note });
+			const reset = await at("reset", "-q", "--hard", oldSha);
+			return missed(...miss, reset.code === 0 ? {} : { abortFailed: `reset --hard: ${failureLine(reset)}` });
 		}
 	} catch (error) {
-		miss = { why: "git 오류", detail: gitError(error) };
+		miss = ["git 오류", gitError(error)];
 	}
-	const abortFailed = await abortRebase(git, worktree, branch, oldSha);
-	return { state: "missed", ...miss, ...(abortFailed === undefined ? {} : { abortFailed }) };
+	const abortFailed = oldSha === undefined ? undefined : await abortRebase(git, worktree, branch, oldSha);
+	return missed(...miss, abortFailed === undefined ? {} : { abortFailed });
 }
 
 /**
@@ -381,28 +389,20 @@ async function abortRebase(
 	branch: string,
 	oldSha: string,
 ): Promise<string | undefined> {
-	let aborted: string | undefined;
-	try {
-		const abort = await git(["-C", worktree, "rebase", "--abort"]);
-		if (abort.code !== 0) aborted = failureLine(abort);
-	} catch (error) {
-		aborted = gitError(error);
-	}
+	const at = async (...args: string[]): Promise<GitResult> => git(["-C", worktree, ...args]);
+	const aborted = await at("rebase", "--abort").then(
+		(abort) => (abort.code === 0 ? undefined : failureLine(abort)),
+		gitError,
+	);
 	if (aborted === undefined) return undefined;
-	try {
-		const ref = await git(["-C", worktree, "symbolic-ref", "-q", "HEAD"]);
-		const head = await git(["-C", worktree, "rev-parse", "HEAD"]);
+	const restored = async (): Promise<boolean> => {
+		if ((await at("symbolic-ref", "-q", "HEAD")).stdout.trim() !== `refs/heads/${branch}`) return false;
+		if ((await at("rev-parse", "HEAD")).stdout.trim() !== oldSha) return false;
 		const status = await statusOf(git, worktree);
-		// statusOf marks hidden edits (assume-unchanged/skip-worktree); those predate the rebase, so they are fine.
-		const restored =
-			ref.stdout.trim() === `refs/heads/${branch}` &&
-			head.stdout.trim() === oldSha &&
-			"dirty" in status &&
-			status.dirty.every((line) => line.endsWith(" (status가 숨긴 변경)"));
-		return restored ? undefined : `rebase --abort: ${aborted}`;
-	} catch {
-		return `rebase --abort: ${aborted}`;
-	}
+		// Hidden edits (assume-unchanged/skip-worktree) predate the rebase, so they are fine.
+		return "dirty" in status && status.dirty.every((line) => line.endsWith(HIDDEN_MARK));
+	};
+	return (await restored().catch(() => false)) ? undefined : `rebase --abort: ${aborted}`;
 }
 
 /**
@@ -495,19 +495,15 @@ export function receiptBlockers(
 	policy: AutoLandPolicy,
 	now: ReceiptNow = receiptNowOf(policy),
 ): string[] {
-	const blockers: string[] = [];
-	const band = confidentBand(risk, policy);
-	if (policy.review !== undefined) {
-		const stale = receiptStaleOf(review, now);
-		if (review === undefined || review.sha !== sha) blockers.push(REVIEW_MISSING);
-		else if (stale !== undefined) blockers.push(`${REVIEW_STALE}(${stale})`);
-		else if (review.verdict === "BLOCK") blockers.push(REVIEW_BLOCK);
-		else if (review.verdict === "inconclusive") blockers.push(`${REVIEW_INCONCLUSIVE}(${cardReason(review.reason)})`);
-		else if (band !== undefined && !(review.confidence !== undefined && review.confidence >= band.minConfidence)) {
-			blockers.push(reviewUnsure(review.confidence, band.minConfidence, risk));
-		}
-	}
-	return blockers;
+	if (policy.review === undefined) return [];
+	if (review === undefined || review.sha !== sha) return [REVIEW_MISSING];
+	const stale = receiptStaleOf(review, now);
+	if (stale !== undefined) return [`${REVIEW_STALE}(${stale})`];
+	if (review.verdict === "BLOCK") return [REVIEW_BLOCK];
+	if (review.verdict === "inconclusive") return [`${REVIEW_INCONCLUSIVE}(${cardReason(review.reason)})`];
+	const least = confidentBand(risk, policy)?.minConfidence;
+	if (least === undefined || (review.confidence !== undefined && review.confidence >= least)) return [];
+	return [reviewUnsure(review.confidence, least, risk)];
 }
 
 /**

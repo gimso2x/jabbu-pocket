@@ -154,6 +154,36 @@ describe("lane-pr-land: the PR has not shown the pushed commit yet", () => {
 		again.close();
 	});
 
+	test("AC-7 a second fix still knows the first red commit: the PR showing it again is a wait, not a hold", async () => {
+		const { fx, h, lane, red, fixed } = await pushedAgain();
+		fx.fake.shownHead = undefined;
+		fx.fake.setCi(fixed, "failure", ["lint", "test"]);
+		await poll(h);
+		await poll(h);
+		const again = await lane.claim(["c.txt"]);
+		fx.fake.shownHead = red;
+		await land(h, lane.name);
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { pushedSha: again } });
+		noFailure(h, lane.name);
+		expect(merges(fx)).toHaveLength(0);
+		h.close();
+	});
+
+	test("AC-8 the open PR is gone when the wait is over: held, and no new PR is opened", async () => {
+		const { fx, h, lane } = await closed();
+		fx.fake.shownHead = ownPr(fx, lane.branch);
+		await land(h, lane.name);
+		await poll(h);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("pending");
+		for (const pr of fx.fake.prs) pr.state = "CLOSED";
+		await poll(h);
+		expectHeld(h, lane.name, lane.sha, "이어 쓸 열린 PR을 보지 못함");
+		expect(creates(fx)).toHaveLength(0);
+		h.close();
+	});
+
 	test("AC-8 a kept PR that never shows the fix is held too, and the owner's request counts anew", async () => {
 		const { fx, h, lane, red, fixed } = await pushedAgain();
 		await poll(h);

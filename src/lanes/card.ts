@@ -12,6 +12,7 @@ import { shownHits } from "./protected-paths";
 import { formatConfidence } from "./review";
 import { uncertainLine } from "./send-fence";
 import { CHECK_TIMEOUT_MS } from "./signals";
+import { expectsCheck } from "./start-args";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
 import { workerLine } from "./worker-tier";
 
@@ -211,7 +212,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	const summary = [...claimed, ...(worker === undefined ? [] : [chatText(worker)]), ...costLine, ...proofLine];
 	const checkLine =
 		checks.length === 0
-			? ["재실행 검사 없음 — 봇이 직접 확인한 수락기준이 없습니다."]
+			? [`${expectsCheck(meta.risk) ? "⚠️ " : ""}재실행 검사 없음 — 봇이 직접 확인한 수락기준이 없습니다.`]
 			: [`✅ check ${passed}/${checks.length} 통과${pending} — 봇이 레인 worktree에서 직접 다시 실행했습니다.`];
 	// What the claim commit changed (`computeLaneChanges`): only the record of this very commit is shown.
 	const changes = meta.changes !== undefined && meta.changes.sha === meta.sha ? meta.changes : undefined;
@@ -355,6 +356,8 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 
 	// The receipt of the independent review (`taskAutoLand.review`) for this claim commit, if there is one.
 	const review = meta.review !== undefined && meta.review.sha === meta.sha ? meta.review : undefined;
+	const reviewModelLine =
+		review?.modelWarning === undefined ? [] : [`⚠️ 리뷰 모델 주의: ${chatText(review.modelWarning)}`];
 	if (view.kind === "ask") {
 		const skipped =
 			view.skipped === undefined || view.skipped.length === 0
@@ -370,7 +373,16 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 							.map((line) => `> ${line}`),
 					]
 				: [];
-		const common = [...summary, ...skipped, ...findings, ...integrity, ...checkLine, ...changeLines, ...scopeLines];
+		const common = [
+			...summary,
+			...skipped,
+			...findings,
+			...reviewModelLine,
+			...integrity,
+			...checkLine,
+			...changeLines,
+			...scopeLines,
+		];
 		// Blocking leftovers: no merge button; the owner's "머지해" stays (an explicit decision in words).
 		if (blockingItems.length > 0) {
 			return card(
@@ -403,6 +415,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 						`🔎 독립 리뷰 CLEAR${review.confidence === undefined ? "" : ` ${formatConfidence(review.confidence)}`} · ${review.model}`,
 					]
 				: []),
+			...reviewModelLine,
 			...summary,
 		]);
 	}

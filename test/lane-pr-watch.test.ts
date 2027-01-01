@@ -999,6 +999,17 @@ describe("readCi verdicts", () => {
 		expect((await readCi(apiOf([run(1, "test", "success"), run(2, "e2e", null)]), REPO, SHA)).verdict).toBe("pending");
 	});
 
+	test("a conclusion it does not know passes nothing: the read waits, whatever else is green", async () => {
+		const unknown = run(2, "lint", "brand_new_conclusion");
+		const read = await readCi(apiOf([run(1, "test", "success"), unknown]), REPO, SHA);
+		expect(read.verdict).toBe("pending");
+		expect(read.jobs.map((job) => [job.name, job.state])).toEqual([
+			["test", "success"],
+			["lint", "pending"],
+		]);
+		expect((await readCi(apiOf([unknown]), REPO, SHA, { required: ["lint"] })).verdict).toBe("pending");
+	});
+
 	test("none when there is no run", async () => {
 		expect((await readCi(apiOf([]), REPO, SHA)).verdict).toBe("none");
 	});

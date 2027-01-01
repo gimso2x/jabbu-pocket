@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { type OmpPrintOptions, ompPrintArgs, runOmpPrint } from "../dispatch/omp";
 import type { AcceptanceItem, LaneCheckResult } from "../lane-meta-deps";
 import type { Logger } from "../log";
+import { LANE_MODEL_TIERS, type LaneModelTier, type LaneModelTiers } from "../model-tiers";
 import type { ProcessRunner } from "../omp/process-runner-types";
 import { byteLength, redact } from "../redact";
 import type { LaneReview, ReceiptRuntime } from "../store/lane-meta";
@@ -258,6 +259,40 @@ export function parseReviewVerdict(
 
 /** A review confidence as cards and events show it: two decimals (`0.80`). */
 export const formatConfidence = (confidence: number): string => confidence.toFixed(2);
+
+/** What stands before the last `/` of a model name, its `:effort` dropped; behind a proxy that names the real provider. */
+function providerPart(model: string): string | undefined {
+	const name = model.replace(/:[^:/]*$/, "");
+	const slash = name.lastIndexOf("/");
+	return slash <= 0 ? undefined : name.slice(0, slash);
+}
+
+/**
+ * Why the review model is a weak second opinion on the worker's: the same provider, a lower lane tier, or both;
+ * `undefined` when neither is known to hold. `tierModels`: the tiers the lane was started with. A model on several
+ * tiers counts as the highest of them. Shown on the receipt and the card only, never read by the auto-merge.
+ */
+export function reviewModelWarning(input: {
+	workerModel: string | undefined;
+	workerTier: LaneModelTier | undefined;
+	reviewModel: string;
+	tierModels: LaneModelTiers | undefined;
+}): string | undefined {
+	const { workerModel, workerTier, reviewModel, tierModels } = input;
+	const provider = providerPart(reviewModel);
+	const tier = LANE_MODEL_TIERS.find((name) => tierModels?.[name] === reviewModel);
+	const warnings = [
+		...(provider !== undefined && workerModel !== undefined && providerPart(workerModel) === provider
+			? [`작업 모델과 같은 공급자(${provider})`]
+			: []),
+		...(tier !== undefined &&
+		workerTier !== undefined &&
+		LANE_MODEL_TIERS.indexOf(tier) > LANE_MODEL_TIERS.indexOf(workerTier)
+			? [`작업 모델보다 낮은 등급(${tier} < ${workerTier})`]
+			: []),
+	];
+	return warnings.length === 0 ? undefined : warnings.join(" · ");
+}
 
 /** Reviews the lane's claim commit once; resolves with its receipt and never throws. */
 export function reviewLane(input: LaneReviewInput, deps: LaneReviewDeps): Promise<LaneReview> {
