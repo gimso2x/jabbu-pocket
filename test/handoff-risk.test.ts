@@ -1413,4 +1413,126 @@ describe("safety-regressions", () => {
 			expect(details[0]?.impact).not.toContain(secret);
 		});
 	});
+
+	describe("expanded disk_destructive tools (handoff-disk)", () => {
+		const POSITIVES = [
+			"wipefs -a /dev/sdb",
+			"wipefs --all /dev/nvme0n1",
+			"wipefs -a /dev/mapper/vg-root",
+			"wipefs -a /dev/vg0/lv0",
+			"sgdisk -Z /dev/sdb",
+			"sgdisk --zap-all /dev/nvme0n1",
+			"blkdiscard /dev/nvme0n1",
+			"shred /dev/sdb",
+			"mke2fs /dev/sdb1",
+			"mkswap /dev/sdb2",
+			"newfs_apfs /dev/disk2s1",
+			"diskutil eraseDisk APFS Data disk2",
+			"sudo /sbin/wipefs -a /dev/sdb",
+		];
+		const NEGATIVES = [
+			"wipefs /dev/sdb",
+			"wipefs -a -n /dev/sdb",
+			"wipefs -a --no-act /dev/sdb",
+			"wipefs -a /dev/loop0",
+			"wipefs -a /tmp/disk.img",
+			"sgdisk -p /dev/sdb",
+			"sgdisk -Z -P /dev/sdb",
+			"mke2fs -n /dev/sdb1",
+			"newfs -N /dev/rdisk2",
+			"shred /tmp/secret.txt",
+			"shred --random-source /dev/urandom /tmp/secret.txt",
+			"mkswap /swapfile",
+			"blkdiscard --help",
+			"diskutil list disk2",
+		];
+
+		test("raw block device wipe/format commands are high_risk disk_destructive", () => {
+			for (const cmd of POSITIVES) {
+				const scan = scanHandoffBrief(cmd);
+				expect({ cmd, verdict: scan.verdict }).toEqual({ cmd, verdict: "high_risk" });
+				expect(scan.findings).toContainEqual(
+					expect.objectContaining({ rule: "disk_destructive", severity: "high_risk" }),
+				);
+			}
+		});
+
+		test("rehearsals, help runs, loop devices, image files, and plain files stay clear", () => {
+			for (const cmd of NEGATIVES) {
+				expect({ cmd, verdict: scanHandoffBrief(cmd).verdict }).toEqual({ cmd, verdict: "clear" });
+			}
+		});
+
+		test("forbidding clause downgrades disk wipe to advisory", () => {
+			const scan = scanHandoffBrief("wipefs -a /dev/sdb 는 하지 않는다");
+			expect(scan.findings).toContainEqual(expect.objectContaining({ rule: "disk_destructive", severity: "advisory" }));
+			expect(scan.verdict).toBe("advisory");
+		});
+
+		test("repeated wipefs words stay linear", () => {
+			const brief = "wipefs ".repeat(4000);
+			const t0 = cpuNow();
+			expect(scanHandoffBrief(brief).verdict).toBe("clear");
+			expect(cpuNow() - t0).toBeLessThan(1_000);
+		});
+	});
+
+	describe("find -exec multi-action, wrappers, and absolute paths", () => {
+		const POSITIVES = [
+			"find / -exec sudo -u root rm -rf {} +",
+			"find / -exec sudo -nu root rm -rf {} \\;",
+			"find / -exec /bin/rm -rf {} +",
+			"find / -exec /usr/bin/shred -u {} +",
+			"find / -exec echo {} + -exec rm -rf {} +",
+			"find / -exec chmod +w {} \\; -execdir doas /bin/rm -rf {} +",
+			"find / -exec timeout 5 rm -rf {} +",
+			"find / -exec env 'MSG=a b' rm -rf {} +",
+			"find / -exec env -S 'rm -rf' {} \\;",
+			"find / -exec env - rm -rf {} \\;",
+			"find / -exec nice -n 10 rm -rf {} +",
+			"find / -exec flock /tmp/lock rm -rf {} \\;",
+		];
+		const NEGATIVES = [
+			"find /var/lib -exec rm -f {} +",
+			"find / -exec grep rm {} + -exec sudo ls {} \\;",
+			"find / -exec sudo -u rm cat {} +",
+			"find / -exec echo sudo rm -rf {} \\;",
+			"find / -exec rm -- -rf {} +",
+		];
+
+		test("wrapped and later-action destructive find calls are high_risk find_tree_delete", () => {
+			for (const cmd of POSITIVES) {
+				const scan = scanHandoffBrief(cmd);
+				expect({ cmd, verdict: scan.verdict }).toEqual({ cmd, verdict: "high_risk" });
+				expect(scan.findings).toContainEqual(
+					expect.objectContaining({ rule: "find_tree_delete", severity: "high_risk" }),
+				);
+			}
+		});
+
+		test("non-destructive, option-arg rm, and bare rm -f calls stay clear", () => {
+			for (const cmd of NEGATIVES) {
+				expect({ cmd, verdict: scanHandoffBrief(cmd).verdict }).toEqual({ cmd, verdict: "clear" });
+			}
+		});
+	});
+
+	describe("cd target word and parameter expansion stay linear", () => {
+		test.each([
+			["unclosed ${", `cd ${"${".repeat(15000)}`],
+			["unclosed {", `cd ${"{".repeat(15000)}`],
+			["unclosed { with trailing }", `cd ${"{".repeat(15000)} }`],
+			["unclosed { with an escaped trailing }", `cd ${"{".repeat(60000)}\\}`],
+			["bot-home prefix with unclosed ${", `cd ~/.jabbu/${"${".repeat(15000)}`],
+		])("%s finishes well under 1s", (_label, brief) => {
+			const t0 = cpuNow();
+			scanHandoffBrief(brief);
+			expect(cpuNow() - t0).toBeLessThan(1_000);
+		});
+
+		test("preserves bot-home detection with trailing unclosed ${ and stops { at separators", () => {
+			expect(rulesOf(`cd ~/.jabbu/\${x}${"${".repeat(1000)} && cat secrets/x`)).toContain("secret_path");
+			expect(rulesOf("cd {; cat ~/.jabbu/secrets/discord.json; }")).toContain("secret_path");
+		});
+	});
 });

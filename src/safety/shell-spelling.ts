@@ -143,7 +143,7 @@ const KEPT = { "{": "\ue000", "}": "\ue001", ",": "\ue002" } as const;
 const KEPT_BACK: Readonly<Record<string, string>> = { "\ue000": "{", "\ue001": "}", "\ue002": "," };
 /** Commands this scanner judges: a word of theirs with too many alternatives is not read, so it counts as a risk. */
 const JUDGED_COMMAND =
-	/(?:^|[/'"\\])(?:rm|git|gh|find|dd|(?:docker|podman)(?:-compose)?|systemctl|pm2|crontab|cat|ls|cp|mv|head|tail|less|more|grep|rg|sed|awk|tar|zip|rsync|scp|source|base64|strings|xxd)$/;
+	/(?:^|[/'"\\])(?:rm|git|gh|find|dd|wipefs|sgdisk|blkdiscard|shred|mke2fs|mkswap|newfs(?:_\w+)?|diskutil|(?:docker|podman)(?:-compose)?|systemctl|pm2|crontab|cat|ls|cp|mv|head|tail|less|more|grep|rg|sed|awk|tar|zip|rsync|scp|source|base64|strings|xxd)$/;
 
 /** Whether a word is prose, where a command's own words end: Korean outside a path, or the end of a sentence. */
 function endsCommand(word: string): boolean {

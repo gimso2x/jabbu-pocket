@@ -10,7 +10,7 @@ import { type HostMcpServer, startHostMcpServer } from "../src/daemon/host-mcp-s
 import { wrapHostTools } from "../src/daemon/host-tool-run";
 import { createLogger } from "../src/log";
 import { acpSessionParams } from "../src/omp/agy-acp-client";
-import { redact } from "../src/redact";
+import { clearSecretIndex, REDACTED, redact } from "../src/redact";
 import { type HostToolDef, PEER_TOOL_DENIED } from "../src/safety/host-tools";
 import {
 	CHANNEL,
@@ -67,6 +67,7 @@ describe("HostMcpServer", () => {
 		while (servers.length > 0) {
 			await servers.pop()?.stop();
 		}
+		clearSecretIndex();
 	});
 
 	test("rejects missing/wrong auth, bad Host, cross-site fetch, bad path/method, and >1MiB body", async () => {
@@ -299,6 +300,22 @@ describe("HostMcpServer", () => {
 		expect(withMcp.mcpServers).toEqual([reg.descriptor]);
 		const withoutMcp = acpSessionParams({ cwd: "." });
 		expect(withoutMcp.mcpServers).toEqual([]);
+	});
+
+	test("registers host MCP session token in ephemeral secret index and keeps masking after revoke", () => {
+		const srv = start();
+		const reg = srv.register("discord:dm:redact", [makeTool("jabbu_ping")]);
+		const token = (reg.descriptor.headers[0]?.value ?? "").replace(/^Bearer /, "");
+		expect(token).toMatch(/^[0-9a-f]{64}$/);
+		const reversed = [...token].reverse().join("");
+		const b64 = Buffer.from(token, "utf8").toString("base64").replaceAll("=", "");
+
+		expect(redact(`leak ${token}`)).toBe(`leak ${REDACTED}`);
+		expect(redact(`rev ${reversed}`)).toBe(`rev ${REDACTED}`);
+		expect(redact(`b64 ${b64}`)).toBe(`b64 ${REDACTED}`);
+
+		reg.revoke();
+		expect(redact(`post-revoke ${token}`)).toBe(`post-revoke ${REDACTED}`);
 	});
 });
 
