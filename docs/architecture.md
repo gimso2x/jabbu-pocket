@@ -64,7 +64,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | 시스템 프롬프트(자식 띄울 때 한 번) | 오너 문서(soul·owner·컨텍스트맵·persona) | 위와 같다 | 상한 없음 | `src/safety/prompt-files.ts` |
 | 시스템 프롬프트(자식 띄울 때 한 번) | 동적 바닥글(`## 이 대화`) | 위와 같다 | 상한 없음 | `src/safety/prompt.ts`(`FloorsDynamicLine`) |
 | 도구 정의 | 대화 종류에 맞는 호스트 도구 스키마 | 자식 수명 동안 고정 | 상한 없음 | `src/daemon/daemon-host-tools.ts`(`hostToolsFor`) |
-| 턴 글(새 턴) | `[inject 대상]` 줄(Discord 대화만. 이 대화·스레드로 글을 끼워 넣을 주소) | 조각마다 조건이 다르다. `[현재 요청]` 표지는 앞에 조각이 하나라도 붙을 때만 넣는다. 끼어든 글(steer)에는 `[inject 대상]` 줄·"앞의 답을 보기 전에 쓴 글" 안내·스레드 맥락만 붙고 회상·자리·게시판은 붙지 않는다. `/`로 시작하는 글에는 아무것도 붙이지 않는다(omp가 명령으로 읽는다) | 고정 문구 | `src/safety/inject-target.ts` |
+| 턴 글(새 턴) | `[inject 대상]` 줄(Discord 대화만. 이 대화·스레드로 글을 끼워 넣을 주소) | 조각마다 조건이 다르다. `[현재 요청]` 표지는 앞에 조각이 하나라도 붙을 때만 넣는다. 끼어든 글(steer)에는 `[inject 대상]` 줄·"앞의 답을 보기 전에 쓴 글" 안내·스레드 맥락·"마지막 답에 답을 넣으라"는 안내만 붙고 회상·자리·게시판은 붙지 않는다. `/`로 시작하는 글에는 아무것도 붙이지 않는다(omp가 명령으로 읽는다) | 고정 문구 | `src/safety/inject-target.ts` |
 | 턴 글(새 턴) | 피어 안내 | 피어 봇 글이 들어온 뒤의 첫 턴 | 고정 문구 | `src/safety/prompt.ts`(`peerTouchedTurnNotice`) |
 | 턴 글(새 턴) | 세션 맥락(새 세션·회전·콜드 재개의 첫 글만. 회전과 콜드 재개는 떠나는 세션의 문답을 `sessionExchanges` 하나로 고른다) | 위와 같다 | 상한 없음 | `src/core/mailbox-cold-resume.ts` |
 | 턴 글(새 턴) | 플랫폼 스레드 맥락 | 위와 같다 | `MAX_THREAD_ROOT_CHARS`·`MAX_THREAD_ANSWERS` | `src/core/mailbox-thread-context.ts` |

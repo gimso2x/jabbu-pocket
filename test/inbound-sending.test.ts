@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { STEER_ANSWER_NOTE } from "../src/core/mailbox-notices";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
@@ -253,7 +254,7 @@ describe("inbound-uncertain", () => {
 			expect(reply).toContain("두 번 나올 수 있습니다");
 			expect(store.getInbound(row.platformMessageId)?.state).toBe("dispatched");
 			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([
-				`steer:${injectTargetLine(ORIGIN, "이미 읽었을지 모르는 지시")}\n\n[현재 요청]\n이미 읽었을지 모르는 지시`,
+				`steer:${injectTargetLine(ORIGIN, "이미 읽었을지 모르는 지시")}\n\n${STEER_ANSWER_NOTE}\n\n[현재 요청]\n이미 읽었을지 모르는 지시`,
 			]);
 		});
 
