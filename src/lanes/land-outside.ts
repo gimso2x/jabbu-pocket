@@ -125,7 +125,8 @@ export interface ExternalLandInput {
 
 /**
  * The outside-merge probe of one lane: whether its claim's work reached the base branch outside the lane (`sha`: the
- * claim), and whether `origin/<baseBranch>` has it too. A gone tree asks only for the work itself (`workLanded`: the
+ * claim; `shipped`: the commits judged to be there, the only ones a cleanup may drop), and whether
+ * `origin/<baseBranch>` has it too. A gone tree asks only for the work itself (`workLanded`: the
  * branch is not read, so this still works after it is gone); a standing tree is asked by the proofs of
  * `standingProofs`, and its worktree must be clean. Throws when git fails (nothing may change then).
  */
@@ -133,7 +134,7 @@ export async function probeLandedOutside(
 	git: GitRunner,
 	input: ExternalLandInput,
 	treeGone: boolean,
-): Promise<{ sha: string; pushed: boolean } | undefined> {
+): Promise<{ sha: string; shipped: string[]; pushed: boolean } | undefined> {
 	const { repo, worktree, baseBranch, start, claim } = input;
 	const ask = new Repo(git, repo, gitSaid);
 	const sha = CLAIM_SHA.test(claim) ? await ask.commit(claim) : undefined;
@@ -141,24 +142,31 @@ export async function probeLandedOutside(
 	const base = `refs/heads/${baseBranch}`;
 	if (treeGone) {
 		if (!(await workLanded(git, { repo, ref: base, sha, start }))) return undefined;
-		return { sha, pushed: await pushedOutside(git, { repo, baseBranch, sha, start }) };
+		return { sha, shipped: [sha], pushed: await pushedOutside(git, { repo, baseBranch, sha, start }) };
 	}
-	for await (const provenIn of standingProofs(ask, input, sha)) {
+	for await (const { tip, provenIn } of standingProofs(ask, input, sha)) {
 		if (!(await provenIn(base))) continue;
+		const shipped = [sha, tip];
 		// A worktree removed by hand has no status to read.
 		if (existsSync(worktree)) {
 			const status = await statusOf(git, worktree);
 			if ("failed" in status) throw new Error(status.failed);
 			if (status.dirty.length > 0) continue;
+			// A detached HEAD may be past the claim: its commits are shipped only when their content is in the base too.
+			const head = await new Repo(git, worktree, gitSaid).commit("HEAD");
+			if (head !== undefined && !shipped.includes(head)) {
+				const from = start ?? (await ask.fork(base, head));
+				if (await contentIn(ask, base, head, from)) shipped.push(head);
+			}
 		}
 		const origin = `refs/remotes/origin/${baseBranch}`;
-		return { sha, pushed: (await ask.commit(origin)) !== undefined && (await provenIn(origin)) };
+		return { sha, shipped, pushed: (await ask.commit(origin)) !== undefined && (await provenIn(origin)) };
 	}
 	return undefined;
 }
 
 /**
- * The proofs that a ref has the work of a standing lane tree, the strong one first:
+ * The proofs that a ref has the work of a standing lane tree, each with the branch `tip` it judged, the strong one first:
  * ① the claim carries work (commits beyond `baseSha`, made on the lane branch per its reflog — or, for a claim on a
  * detached HEAD, in the base branch as it is or by an equal patch), nothing on the branch is missing from the ref, and
  * the claim is in it as it is or by an equal patch (A), or the branch tip, made on the branch, touching the claim's files
@@ -175,7 +183,7 @@ async function* standingProofs(
 	ask: Repo,
 	{ repo, branch, baseBranch, baseSha, start }: ExternalLandInput,
 	sha: string,
-): AsyncGenerator<(ref: string) => Promise<boolean>> {
+): AsyncGenerator<{ tip: string; provenIn: (ref: string) => Promise<boolean> }> {
 	const { git } = ask;
 	const tip = String(await ask.line(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`]));
 	const reflog = (await ask.run(["reflog", "show", "--format=%H %gs", `refs/heads/${branch}`])).stdout.split("\n");
@@ -192,17 +200,19 @@ async function* standingProofs(
 	if (ours && Number(await ask.line(["rev-list", "--count", `${baseSha}..${sha}`])) >= 1) {
 		const from = start ?? baseSha;
 		const tipMayStandIn = madeOnBranch(tip) && (await claimCoveredByTip(git, repo, from, sha, tip));
-		yield async (ref) =>
+		const provenIn = async (ref: string) =>
 			(await workLanded(git, { repo, ref, sha: tip, start })) &&
 			((tipMayStandIn && (await claimPairedInTip(git, { repo, ref, sha, tip, start: from }))) ||
 				(await workLanded(git, { repo, ref, sha, start })));
+		yield { tip, provenIn };
 	}
 	// The branch may have moved while ① was asked: its tip is read again, and a branch gone by now proves nothing.
 	const head = await ask.commit(`refs/heads/${branch}`);
 	if (head === undefined) return;
-	if (await ask.isIn(sha, head)) yield async (ref) => squashedIn(ask, ref, head, await ask.fork(ref, head));
+	if (await ask.isIn(sha, head))
+		yield { tip: head, provenIn: async (ref) => squashedIn(ask, ref, head, await ask.fork(ref, head)) };
 	else if (await ask.isIn(head, sha))
-		yield async (ref) => contentIn(ask, ref, sha, start ?? (await ask.fork(ref, sha)));
+		yield { tip: head, provenIn: async (ref) => contentIn(ask, ref, sha, start ?? (await ask.fork(ref, sha))) };
 }
 
 /**

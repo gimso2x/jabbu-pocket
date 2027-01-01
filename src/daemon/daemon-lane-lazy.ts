@@ -40,7 +40,7 @@ export class LazyLaneRuntime {
 	get #hostOps(): LaneHostOps {
 		if (this.#localOps === undefined) {
 			const { createLaneHostOps } = require("../lanes/host") as typeof HostModule;
-			this.#localOps = createLaneHostOps();
+			this.#localOps = createLaneHostOps({ warn: (event, fields) => this.#deps.log.warn(event, fields) });
 		}
 		return this.#localOps;
 	}

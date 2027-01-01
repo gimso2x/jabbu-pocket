@@ -78,8 +78,8 @@ export interface PrLandDeps {
 	checkLeaks(input: LeakCheckInput): Promise<LeakCheckResult>;
 	gitleaks: string | undefined;
 	removeWorktree: LanderDeps["removeWorktree"];
-	/** Awaited right before the lane's worktree is removed. */
-	beforeCleanup?: () => Promise<void>;
+	/** Awaited right before the lane's worktree is removed; `false` leaves it (`LandHooks.beforeCleanup`). */
+	beforeCleanup?: () => Promise<boolean | undefined>;
 	/** Lane PR landings keep a lone root `PROGRESS.md` before the worktree goes (see `LandHooks`). */
 	archiveProgress?: LandHooks["archiveProgress"];
 	now(): number;

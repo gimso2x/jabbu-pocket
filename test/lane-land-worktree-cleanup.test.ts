@@ -50,7 +50,11 @@ describe("lane-land", () => {
 	describe("landLane: the lane worktree is checked before the merge and the cleanup is reported (qa-fixes 1·2)", () => {
 		/** A lander over real git whose worktree removal is `remove` (a fake that may leave things behind). */
 		const landerWith = (remove: (input: { repo: string; worktree: string; branch: string }) => Promise<void>) =>
-			createLaneLander({ git: defaultGit, pushGit: defaultGit, removeWorktree: remove });
+			createLaneLander({
+				git: defaultGit,
+				pushGit: defaultGit,
+				removeWorktree: (input) => remove(input).then(() => undefined),
+			});
 
 		test("(a) uncommitted changes in the lane worktree after the claim: blocked naming both files; base, origin and worktree untouched", async () => {
 			const { repo, bare, base, h, lane, sha } = await closedLane();
@@ -295,7 +299,7 @@ describe("lane-land", () => {
 			const removeWorktree = async (input: LaneRemoval) => {
 				removals.push(input.worktree);
 				late.removing?.();
-				await createLaneHostOps().removeWorktree(input);
+				return createLaneHostOps().removeWorktree(input);
 			};
 			return {
 				late,

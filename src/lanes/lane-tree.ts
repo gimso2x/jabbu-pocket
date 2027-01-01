@@ -7,11 +7,18 @@ import type { GitRunner } from "./verify";
 /** A lane's repository, worktree and branch — the three paths a lane-tree operation needs. */
 export type LaneTree = { repo: string; worktree: string; branch: string };
 
+/** What a removal may drop without losing work: these commits, and whatever `refs/heads/<baseBranch>` already has. */
+export type ShippedWork = { commits: readonly string[]; baseBranch: string | undefined };
+
 /**
  * A lane tree to remove. `keepChanges`: git itself refuses when an uncommitted or untracked file turned up since the
- * caller looked; absent (a discard the owner asked for), the worktree goes with whatever is in it.
+ * caller looked, and a commit it does not name keeps the branch (and the worktree that has it); absent (a discard the
+ * owner asked for), the worktree and the branch go with whatever is in them.
  */
-export type LaneRemoval = LaneTree & { keepChanges?: true };
+export type LaneRemoval = LaneTree & { keepChanges?: ShippedWork };
+
+/** What a removal left on disk, and why (`kept`) when it was left on purpose. */
+export type LaneRemoved = { left: string[]; kept: string | undefined };
 
 /** Where the lane's work is; `undefined` for a lane without a worktree of its own (an older row). */
 export function treeOf(lane: LaneRow | undefined): LaneTree | undefined {
@@ -40,9 +47,9 @@ export async function laneTreeLeft(git: GitRunner, tree: LaneTree): Promise<stri
 	return left;
 }
 
-/** `land.cleanup` for a worktree/branch removal that left things behind. */
-export function leftoverCleanup(left: readonly string[]): string {
-	return `worktree·브랜치 정리 실패: ${left.join(", ")} — 손으로 지우세요`;
+/** `land.cleanup` for a worktree/branch removal that left things behind; what was `kept` on purpose is not to be deleted by hand. */
+export function leftoverCleanup(left: readonly string[], kept?: string): string {
+	return kept ?? `worktree·브랜치 정리 실패: ${left.join(", ")} — 손으로 지우세요`;
 }
 
 /**

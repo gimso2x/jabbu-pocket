@@ -5,7 +5,7 @@ import type { LaneCore } from "./core";
 import { neverRejects, removalRefusal } from "./land";
 import { CLAIM_SHA, probeLandedOutside, pushedOutside } from "./land-outside";
 import { archiveLaneProgress, preserveLaneArtifacts } from "./lane-artifacts";
-import { closeLaneTreeGone, laneTreeLeft, leftoverCleanup, treeOf } from "./lane-tree";
+import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup, treeOf } from "./lane-tree";
 import { finishLanding, showLaneResult } from "./manager-result";
 import { laneStartOf } from "./status";
 import { defaultGit } from "./verify";
@@ -43,7 +43,7 @@ export async function closeIfLandedOutside(core: LaneCore, name: string, now: nu
 	const { worktree, branch } = tree;
 	// Both reads are inside the try: a failed check is a warn-and-skip - the tick tries again later - never a failed tick.
 	let standing: string[] = [];
-	let found: { sha: string; pushed: boolean } | undefined;
+	let found: { sha: string; shipped: string[]; pushed: boolean } | undefined;
 	try {
 		standing = await laneTreeLeft(defaultGit, tree);
 		// Branch gone: the claim-vs-base check still runs first, so work merged outside counts as shipped — a
@@ -77,13 +77,42 @@ export async function closeIfLandedOutside(core: LaneCore, name: string, now: nu
 	)
 		return;
 	if (core.deps.laneBusy?.(lane.originKey) === true) return;
-	const { sha, pushed } = found;
-	const land: LaneLand = { state: "landed", attempts: 0, ...(pushed ? { pushed: `origin/${baseBranch}` } : {}) };
+	// Nothing is awaited since the checks above. No turn starts in the worktree until the landing is recorded and told.
+	core.take("landing", lane);
+	core.take("turnsHeld", lane);
+	try {
+		await closeLandedOutside(core, lane, tree, baseBranch, found);
+	} finally {
+		core.release("landing", lane);
+		await core.resumeTurns(lane);
+	}
+}
+
+/** Closes `lane`, found merged outside, as landed and removes its worktree and branch. The caller holds its turns. */
+async function closeLandedOutside(
+	core: LaneCore,
+	lane: LaneRow,
+	tree: LaneTree,
+	baseBranch: string,
+	{ sha, shipped, pushed }: { sha: string; shipped: string[]; pushed: boolean },
+): Promise<void> {
+	const { store, log } = core.deps;
+	const { name } = lane;
+	const { worktree } = tree;
+	// The card that asked for the merge stays the lane's until the result card takes its place.
+	const cardTs = lane.status === "closed" ? store.getLane(name)?.meta.land?.cardTs : undefined;
+	const land: LaneLand = {
+		state: "landed",
+		attempts: 0,
+		cardTs,
+		...(pushed ? { pushed: `origin/${baseBranch}` } : {}),
+	};
 	const landedEntry = { event: "landed", sha, detail: `레인 밖에서 머지됨 · claim ${sha.slice(0, 12)}` };
 	const landedMeta = { sha, milestone: undefined, milestoneEvidence: undefined, land };
-	const landed = wasClosed
-		? store.patchLane(name, landedEntry, landedMeta)
-		: store.transitionLane(name, "closed", landedEntry, landedMeta);
+	const landed =
+		lane.status === "closed"
+			? store.patchLane(name, landedEntry, landedMeta)
+			: store.transitionLane(name, "closed", landedEntry, landedMeta);
 	log.info("lane_landed_outside", { lane: name, sha, pushed: pushed ? `origin/${baseBranch}` : "none" });
 	const cleanUp = async (note: () => Promise<void> | undefined): Promise<LaneRow | undefined> => {
 		// Before the worktree and branch go. A failure here must not orphan the worktree: the lane is already
@@ -108,13 +137,14 @@ export async function closeIfLandedOutside(core: LaneCore, name: string, now: nu
 				});
 		// Read again: the check above takes a while.
 		const busy = running || core.deps.laneBusy?.(lane.originKey) === true;
-		const left =
+		const keepChanges = { commits: shipped, baseBranch };
+		const { left, kept } =
 			refused !== undefined
-				? []
+				? { left: [], kept: undefined }
 				: busy
-					? await laneTreeLeft(defaultGit, tree)
-					: await core.removeWorktree(name, { ...tree, keepChanges: true });
-		const leftover = refused ?? (left.length > 0 ? leftoverCleanup(left) : undefined);
+					? { left: await laneTreeLeft(defaultGit, tree), kept: undefined }
+					: await core.removeWorktree(name, { ...tree, keepChanges });
+		const leftover = refused ?? (left.length > 0 ? leftoverCleanup(left, kept) : undefined);
 		const cleanup =
 			settleError === undefined
 				? leftover
@@ -129,7 +159,7 @@ export async function closeIfLandedOutside(core: LaneCore, name: string, now: nu
 			});
 		return row;
 	};
-	await finishLanding(core, landed, { cleanUp, reviewFiles: true, followups: true });
+	await finishLanding(core, landed, { cleanUp, reviewFiles: true, followups: true, fresh: true });
 }
 
 /**
