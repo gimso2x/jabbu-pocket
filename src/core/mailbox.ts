@@ -773,8 +773,12 @@ export class OriginMailbox {
 		});
 	}
 
-	/** The session was compacted: earlier recall blocks may be shown again and the last call's size says nothing now. */
+	/**
+	 * The session was compacted: earlier recall blocks may be shown again, the last call's size says nothing now, and
+	 * files read before it have to be read again (no repeat loop).
+	 */
 	#markCompacted(): void {
+		this.#turn?.stuck.compacted();
 		this.#cache.markCompacted();
 		this.#compactedBaseline = this.#cache.baseline;
 		this.#seenRecallBlocks.clear();
