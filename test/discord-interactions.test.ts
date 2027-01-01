@@ -67,7 +67,7 @@ describe("discord-interactions", () => {
 	}
 
 	/** A port wired to the ledger and an adapter over it, the way the binding builds them. */
-	async function boot(): Promise<{ port: DiscordChannel; adapter: DiscordAdapter }> {
+	async function boot(guildIds?: string[]): Promise<{ port: DiscordChannel; adapter: DiscordAdapter }> {
 		const port = new DiscordChannel(transport, { ownerUserId: OWNER });
 		port.useButtonValues(store);
 		const adapter = new DiscordAdapter({
@@ -75,6 +75,7 @@ describe("discord-interactions", () => {
 			core: core(),
 			deliveries: noDeliveries,
 			ownerUserId: OWNER,
+			...(guildIds === undefined ? {} : { guildIds }),
 			clock: { now: () => NOW },
 			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => 0 }, redact }),
 		});
@@ -85,7 +86,7 @@ describe("discord-interactions", () => {
 	function click(
 		customId: string,
 		message: { id: string; channelId: string },
-		options: { user?: string; guild?: boolean; id?: string } = {},
+		options: { user?: string; guild?: boolean | string; id?: string } = {},
 	): DiscordInteraction {
 		seq += 1n;
 		const user = { id: options.user ?? OWNER };
@@ -98,7 +99,11 @@ describe("discord-interactions", () => {
 			type: 3,
 			token: `token-${seq}`,
 			channel_id: message.channelId,
-			...(guild ? { guild_id: GUILD, member: { user } } : { user }),
+			...(typeof options.guild === "string"
+				? { guild_id: options.guild, member: { user } }
+				: guild
+					? { guild_id: GUILD, member: { user } }
+					: { user }),
 			data: { custom_id: customId, component_type: 2 },
 			message: { id: message.id, channel_id: message.channelId },
 		};
@@ -406,6 +411,62 @@ describe("discord-interactions", () => {
 				},
 			]);
 			expect(logs.some((line) => line.includes("event=action_denied"))).toBe(true);
+		});
+	});
+
+	describe("guildIds scope", () => {
+		const OTHER_GUILD = "300000000000000002";
+
+		test("a server outside guildIds is refused ephemerally without running onAction or sending type 6", async () => {
+			const { port } = await boot([GUILD]);
+			const card = await threadCard(port);
+			const interaction = click(RECOMMEND_ID, { id: card, channelId: THREAD }, { guild: OTHER_GUILD });
+			await transport.emitInteraction(interaction);
+			expect(actions).toHaveLength(0);
+			expect(responses()).toEqual([
+				{
+					method: "respondInteraction",
+					interactionId: interaction.id,
+					token: interaction.token,
+					response: { type: 4, data: { content: "이 서버에서는 버튼 요청을 받지 않습니다", flags: 64 } },
+				},
+			]);
+			expect(logs.some((line) => line.includes("event=action_guild_denied"))).toBe(true);
+		});
+
+		test("an allowed server and DM clicks still run under guildIds", async () => {
+			transport.setChannel({ id: DM, type: 1 });
+			const { port } = await boot([GUILD]);
+			const card = await threadCard(port);
+			await transport.emitInteraction(click(RECOMMEND_ID, { id: card, channelId: THREAD }, { guild: GUILD }));
+			expect(actions).toHaveLength(1);
+			const dmCard = (
+				await port.post(
+					{ conversationId: DM },
+					{ text: "DM 카드", buttons: [{ actionId: RECOMMEND_ID, label: "추천대로", value: RECOMMEND }] },
+				)
+			).messageId;
+			await transport.emitInteraction(click(RECOMMEND_ID, { id: dmCard, channelId: DM }, { guild: false }));
+			expect(actions).toHaveLength(2);
+		});
+
+		test("reloading guildIds via setChannelPolicy immediately blocks and restores clicks on existing cards", async () => {
+			const { port, adapter } = await boot([GUILD]);
+			const card = await threadCard(port);
+			adapter.setChannelPolicy({ guildIds: [OTHER_GUILD] });
+			const blocked = click(RECOMMEND_ID, { id: card, channelId: THREAD }, { guild: GUILD });
+			await transport.emitInteraction(blocked);
+			expect(actions).toHaveLength(0);
+			expect(
+				responses()
+					.filter((call) => call.interactionId === blocked.id)
+					.map((call) => call.response),
+			).toEqual([{ type: 4, data: { content: "이 서버에서는 버튼 요청을 받지 않습니다", flags: 64 } }]);
+
+			adapter.setChannelPolicy({ guildIds: [GUILD] });
+			const allowed = click(RECOMMEND_ID, { id: card, channelId: THREAD }, { guild: GUILD });
+			await transport.emitInteraction(allowed);
+			expect(actions).toHaveLength(1);
 		});
 	});
 

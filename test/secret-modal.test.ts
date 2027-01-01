@@ -95,25 +95,33 @@ describe("secret-modal", () => {
 		return handle;
 	}
 
-	function buttonInteraction(customId: string, userId = OWNER, id = nextId()): DiscordInteraction {
+	function buttonInteraction(customId: string, userId = OWNER, id = nextId(), guildId?: string): DiscordInteraction {
 		return {
 			id,
 			application_id: APP,
 			type: 3,
 			token: `tok-${id}`,
 			channel_id: CH,
+			...(guildId === undefined ? {} : { guild_id: guildId }),
 			data: { custom_id: customId, component_type: 2 },
 			member: { user: { id: userId } },
 		};
 	}
 
-	function submitInteraction(customId: string, value: string, userId = OWNER, id = nextId()): DiscordInteraction {
+	function submitInteraction(
+		customId: string,
+		value: string,
+		userId = OWNER,
+		id = nextId(),
+		guildId?: string,
+	): DiscordInteraction {
 		return {
 			id,
 			application_id: APP,
 			type: 5,
 			token: `tok-${id}`,
 			channel_id: CH,
+			...(guildId === undefined ? {} : { guild_id: guildId }),
 			data: {
 				custom_id: customId,
 				components: [{ type: 1, components: [{ type: 4, custom_id: SECRET_MODAL_FIELD_ID, value }] }],
@@ -326,6 +334,50 @@ describe("secret-modal", () => {
 		stoppedAdapter = adapter;
 		await adapter.stop();
 		expect(await handle.promise).toEqual({ ok: false, reason: "disposed" });
+	});
+
+	test("servers outside live guildIds are denied ephemerally without opening or consuming the modal", async () => {
+		const OTHER_GUILD = "300000000000000002";
+		const handle = register();
+		let resolutions = 0;
+		handle.promise.then(() => {
+			resolutions += 1;
+		});
+		adapter.setChannelPolicy({ guildIds: [GUILD] });
+
+		const deniedButton = buttonInteraction(handle.customId, OWNER, nextId(), OTHER_GUILD);
+		await transport.emitInteraction(deniedButton);
+		expect(ephemeralText(responsesFor(deniedButton.id)[0])).toBe("이 서버에서는 비밀 입력을 받지 않습니다");
+		expect(respondCalls().some((call) => call.response.type === 9)).toBe(false);
+
+		const deniedSubmit = submitInteraction(handle.customId, "blocked-secret", OWNER, nextId(), OTHER_GUILD);
+		await transport.emitInteraction(deniedSubmit);
+		expect(ephemeralText(responsesFor(deniedSubmit.id)[0])).toBe("이 서버에서는 비밀 입력을 받지 않습니다");
+		expect(logs.filter((line) => line.includes("event=secret_modal_guild_denied"))).toHaveLength(2);
+		await Promise.resolve();
+		expect(resolutions).toBe(0);
+
+		adapter.setChannelPolicy({ guildIds: [OTHER_GUILD] });
+		const revokedSubmit = submitInteraction(handle.customId, "revoked-secret", OWNER, nextId(), GUILD);
+		await transport.emitInteraction(revokedSubmit);
+		expect(ephemeralText(responsesFor(revokedSubmit.id)[0])).toBe("이 서버에서는 비밀 입력을 받지 않습니다");
+		await Promise.resolve();
+		expect(resolutions).toBe(0);
+
+		const allowedSubmit = submitInteraction(handle.customId, "allowed-secret", OWNER, nextId(), OTHER_GUILD);
+		await transport.emitInteraction(allowedSubmit);
+		expect(ephemeralText(responsesFor(allowedSubmit.id)[0])).toBe(ACK_TEXT);
+		expect(await handle.promise).toEqual({ ok: true, value: "allowed-secret" });
+		expect(resolutions).toBe(1);
+	});
+
+	test("DM secret modal submit stays allowed when guildIds is set", async () => {
+		const handle = register();
+		adapter.setChannelPolicy({ guildIds: [GUILD] });
+		const dmSubmit = submitInteraction(handle.customId, "dm-secret", OWNER, nextId(), undefined);
+		await transport.emitInteraction(dmSubmit);
+		expect(ephemeralText(responsesFor(dmSubmit.id)[0])).toBe(ACK_TEXT);
+		expect(await handle.promise).toEqual({ ok: true, value: "dm-secret" });
 	});
 
 	test("helper checks: custom id detection, value extraction and modal response limits", async () => {

@@ -1,0 +1,1 @@
+- Discord 버튼·비밀 모달 상호작용에서도 실시간 `channels.discord.guildIds` 허용 서버 목록을 검사해 허용 밖 서버의 요청을 차단합니다.
