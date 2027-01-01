@@ -1,14 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config";
 import type { LanePrLand } from "../src/lane-meta-deps";
+import { landModeOf } from "../src/lanes/manager-pr-land";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
 import { defaultGit } from "../src/lanes/verify";
+import { checkLeaks } from "../src/release/leak-check";
 import { CHANNEL } from "./helpers/bot-home";
 import { git } from "./helpers/git-fixtures";
 import type { LaneHarness } from "./helpers/lane-harness";
 import { type Fixture, usePrLandWorld } from "./helpers/lane-pr-land-world";
+import { within } from "./helpers/within";
 
 describe("lane-pr-land", () => {
 	const {
@@ -225,6 +228,90 @@ describe("lane-pr-land", () => {
 			pushMain(fx, { [CI]: PR_YML.replace("[push, pull_request]", "push") });
 			await land(h, lane.name);
 			expectReworked(fx, h, lane);
+			h.close();
+		});
+	});
+
+	describe("관리자가 PR 반영에 넘기는 것", () => {
+		test("기록 저장소의 release/denylist.txt가 적용돼 금지 문구가 든 커밋은 push·gh 없이 멈춘다", async () => {
+			const fx = fixture();
+			const records = tempDir("jabbu-pr-land-records-");
+			mkdirSync(join(records, "release"));
+			writeFileSync(join(records, "release", "denylist.txt"), `${PLANTED}\n`);
+			const h = prHarness(fx, {
+				landMode: (repo) => landModeOf({ recordsRepo: records, lanes: { land: { [fx.repo]: fx.config } } }, repo),
+			});
+			const lane = await startLane(h, fx.repo);
+			await lane.claim(["a.txt"], `${PLANTED}\n`);
+			await land(h, lane.name);
+			expect(landOf(h, lane.name)?.state).toBe("blocked");
+			expect(reasonOf(h, lane.name)).toContain("a.txt:1 (denylist)");
+			expect(pushes(fx)).toHaveLength(0);
+			expect(ghCalls(fx)).toHaveLength(0);
+			h.close();
+		});
+
+		test("같은 저장소의 PR 반영 둘은 한 줄로 돈다: 첫째가 끝나기 전에 둘째는 시작하지 않는다", async () => {
+			const fx = fixture();
+			const held = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			const queued = Promise.withResolvers<void>();
+			const gitCalls: string[][] = [];
+			let first = true;
+			let secondKey: string | undefined;
+			let drafted = false;
+			const h = prHarness(fx, {
+				prTools: {
+					...fx.fake.tools,
+					gh: async (argv, options) => {
+						if (first) {
+							first = false;
+							held.resolve();
+							await gate.promise;
+						}
+						return fx.fake.tools.gh(argv, options);
+					},
+				},
+				prLandSeams: {
+					gitleaks: fx.gitleaks,
+					checkLeaks,
+					git: (args) => {
+						gitCalls.push(args);
+						return defaultGit(args);
+					},
+				},
+				wikiNotes: {
+					laneDraft: async (row) => {
+						if (row.originKey === secondKey) drafted = true;
+					},
+					laneDropDraft: () => undefined,
+					laneLanded: async () => undefined,
+				},
+				// Read last before the manager hands the landing to the PR path, in the same synchronous step.
+				laneBusy: (originKey) => {
+					if (drafted && originKey === secondKey) queued.resolve();
+					return false;
+				},
+			});
+			const one = await closeLane(h, fx.repo);
+			const two = await closeLane(h, fx.repo);
+			const landingOne = h.manager.requestLand(one.name, "owner");
+			await within(held.promise, 10_000, "the first landing's gh call");
+			secondKey = two.originKey;
+			const landingTwo = h.manager.requestLand(two.name, "owner");
+			await within(queued.promise, 10_000, "the second landing");
+			expect(gitCalls.filter((args) => args.includes(two.cwd))).toEqual([]);
+			expect(pushes(fx)).toHaveLength(1);
+			expect(ghCalls(fx)).toHaveLength(0);
+			gate.resolve();
+			await Promise.all([landingOne, landingTwo]);
+			await h.settle();
+			const calls = fx.fake.calls.map((call) => call.argv.join(" "));
+			const firstCreated = calls.findIndex((call) => call.startsWith("pr create"));
+			const secondPushed = calls.findIndex((call) => call.includes(`${two.sha}:refs/heads/${two.branch}`));
+			expect(firstCreated).toBeGreaterThanOrEqual(0);
+			expect(secondPushed).toBeGreaterThan(firstCreated);
+			expect(fx.fake.prs).toHaveLength(2);
 			h.close();
 		});
 	});

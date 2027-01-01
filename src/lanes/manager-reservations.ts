@@ -7,12 +7,13 @@ import { redact } from "../redact";
 import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { BorrowThreadRequest } from "./borrow-thread";
 import { unmention } from "./chat-text";
+import type { LaneCore } from "./core";
 import { redactCriterion } from "./docs";
 import { EXPIRY_UNANNOUNCED, LaneInputError, STATE_TEXT } from "./manager-constants";
 import { type LaneReservationMessage, postLaneReservation } from "./manager-result";
 import { slugify } from "./manager-text";
 import { ownerOfThread } from "./manager-thread-io";
-import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
+import type { LaneRequestOutcome } from "./manager-types";
 import { claimRecoveryLane } from "./recovery-match";
 import {
 	blockerMessage,
@@ -23,7 +24,7 @@ import {
 	RESERVATION_AFTER_MAX,
 	RESERVATION_TTL_MS,
 } from "./reservations";
-import { type RepoMatcher, sameRepo } from "./same-repo";
+import { sameRepo } from "./same-repo";
 import { parseStartArgs } from "./start-args";
 import { normalizeLaneTitle } from "./trigger-format";
 import { resolveLaneRepo } from "./worktree";
@@ -92,229 +93,215 @@ export interface LaneReserveInput {
 	threadRef: string | undefined;
 }
 
-/** What the reservations need of their lane manager. */
-export interface ReservationCtx {
-	deps: LaneManagerDeps;
-	/** Whether two worktrees belong to the same repository (`#repoMatches`). */
-	matcher: RepoMatcher;
-	/** Starts the frozen lane (nothing borrowed, nothing forced). */
-	start(input: LaneStartInput): Promise<LaneRow>;
+/**
+ * `jabbu_work_start` with `after`: stores the start arguments instead of starting a lane. Refused (`LaneInputError`, nothing stored) for an argument `start` would refuse, for a
+ * prerequisite that is missing, in another repository, without a worktree (made before lanes had one) or already
+ * discarded, for a repeated one, one named like the lane itself, or more than
+ * `RESERVATION_AFTER_MAX`. `args` is `start`'s input without `parentOrigin` (that is `originKey`) or `force`
+ * (a reservation never freezes an override: ▶ is judged by the host at click time).
+ */
+export async function reserve(core: LaneCore, input: LaneReserveInput): Promise<LaneReservation> {
+	const { store, clock } = core.deps;
+	const { args } = input;
+	const names = Array.isArray(input.after)
+		? input.after.map((name) => (typeof name === "string" ? name.trim() : ""))
+		: [];
+	if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === ""))
+		throw new LaneInputError(`after는 선행 레인 이름 1~${RESERVATION_AFTER_MAX}개여야 합니다.`);
+	if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
+	const { title, titleHash } = normalizeLaneTitle(args.title);
+	if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
+	parseStartArgs(args, core.deps.laneModels?.(input.originKey));
+	if (names.includes(slugify(title)))
+		throw new LaneInputError(`선행 레인 ${slugify(title)}은 이 예약의 레인과 같은 이름입니다 (순환): 제목을 바꾸세요.`);
+	if (!isAbsolute(args.cwd)) throw new LaneInputError(`프로젝트 경로는 절대경로여야 합니다: ${args.cwd}`);
+	let cwd: string;
+	try {
+		cwd = realpathSync(args.cwd);
+		if (!statSync(cwd).isDirectory()) throw new Error("not a directory");
+	} catch {
+		throw new LaneInputError(`프로젝트 경로가 디렉터리가 아니거나 없습니다: ${args.cwd}`);
+	}
+	const found = await resolveLaneRepo(cwd);
+	if (!found.ok) throw new LaneInputError(found.problem);
+	const { repo } = found.value;
+	for (const name of names) {
+		const lane = store.getLane(name);
+		if (lane === undefined) throw new LaneInputError(`선행 레인을 찾을 수 없습니다: ${name}`);
+		if (lane.meta.repo === undefined)
+			throw new LaneInputError(`선행 레인 ${name}은 worktree 도입 전 레인이라 선행으로 쓸 수 없습니다.`);
+		if (!(await sameRepo(lane.meta.repo, repo, core.matcher)))
+			throw new LaneInputError(`선행 레인 ${name}은 다른 저장소의 레인입니다.`);
+		if (lane.meta.land?.state === "discarded") throw new LaneInputError(`선행 레인 ${name}은 이미 폐기됐습니다.`);
+	}
+	if (input.threadRef === undefined) throw new LaneInputError("예약을 올릴 대화를 찾지 못했습니다.");
+	const frozen = core.deps.frozen?.();
+	if (frozen !== undefined) throw new LaneInputError(frozenMessage(frozen));
+	const reservation = store.insertLaneReservation({
+		originKey: input.originKey,
+		threadRef: input.threadRef,
+		repo,
+		after: names,
+		startArgs: {
+			...args,
+			title,
+			...(titleHash === undefined ? {} : { titleHash }),
+			...(args.brief === undefined ? {} : { brief: redact(args.brief) }),
+			...(typeof args.tierReason === "string" ? { tierReason: redact(args.tierReason) } : {}),
+			// Masked before `stripAcPrefix` so a bare "AC-1:" or "AC-1: AC-2: foo" survives the later reparse.
+			...(args.acceptance === undefined
+				? {}
+				: { acceptance: (args.acceptance as string[]).map((text, index) => redactCriterion(text, index)) }),
+		},
+		expiresAt: clock.now() + RESERVATION_TTL_MS,
+	});
+	core.deps.log.info("lane_reserved", { reservation: reservation.id, after: names.join(","), title });
+	return reservation;
 }
 
-/** Stores, starts, cancels and expires lanes that wait for other lanes (`after`). */
-export class ReservationHost {
-	readonly #ctx: ReservationCtx;
-	/** Reservations whose ▶ is inside `start` in this process: a `started` row without a lane is not an orphan yet. */
-	readonly #starting = new Set<number>();
-
-	constructor(ctx: ReservationCtx) {
-		this.#ctx = ctx;
+/** ▶ 시작: the prerequisites and the expiry are read again, then the frozen arguments go to `start`. */
+export async function startReservation(
+	core: LaneCore,
+	start: (input: LaneStartInput) => Promise<LaneRow>,
+	id: number,
+): Promise<LaneRequestOutcome> {
+	const { store, clock, log } = core.deps;
+	const reservation = store.getLaneReservation(id);
+	if (reservation === undefined) return { handled: false, text: `예약 #${id}을 찾을 수 없습니다.` };
+	if (reservation.state !== "ready") {
+		return {
+			handled: false,
+			text:
+				reservation.state === "waiting"
+					? `예약 #${id}은 아직 선행이 반영되지 않았습니다.`
+					: `예약 #${id}은 이미 ${STATE_TEXT[reservation.state]} 상태입니다.`,
+		};
 	}
-
-	/**
-	 * `jabbu_work_start` with `after`: stores the start arguments instead of starting a lane. Refused (`LaneInputError`, nothing stored) for an argument `start` would refuse, for a
-	 * prerequisite that is missing, in another repository, without a worktree (made before lanes had one) or already
-	 * discarded, for a repeated one, one named like the lane itself, or more than
-	 * `RESERVATION_AFTER_MAX`. `args` is `start`'s input without `parentOrigin` (that is `originKey`) or `force`
-	 * (a reservation never freezes an override: ▶ is judged by the host at click time).
-	 */
-	async reserve(input: LaneReserveInput): Promise<LaneReservation> {
-		const { store, clock } = this.#ctx.deps;
-		const { args } = input;
-		const names = Array.isArray(input.after)
-			? input.after.map((name) => (typeof name === "string" ? name.trim() : ""))
-			: [];
-		if (names.length < 1 || names.length > RESERVATION_AFTER_MAX || names.some((name) => name === ""))
-			throw new LaneInputError(`after는 선행 레인 이름 1~${RESERVATION_AFTER_MAX}개여야 합니다.`);
-		if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
-		const { title, titleHash } = normalizeLaneTitle(args.title);
-		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
-		parseStartArgs(args, this.#ctx.deps.laneModels?.(input.originKey));
-		if (names.includes(slugify(title)))
-			throw new LaneInputError(
-				`선행 레인 ${slugify(title)}은 이 예약의 레인과 같은 이름입니다 (순환): 제목을 바꾸세요.`,
-			);
-		if (!isAbsolute(args.cwd)) throw new LaneInputError(`프로젝트 경로는 절대경로여야 합니다: ${args.cwd}`);
-		let cwd: string;
-		try {
-			cwd = realpathSync(args.cwd);
-			if (!statSync(cwd).isDirectory()) throw new Error("not a directory");
-		} catch {
-			throw new LaneInputError(`프로젝트 경로가 디렉터리가 아니거나 없습니다: ${args.cwd}`);
-		}
-		const found = await resolveLaneRepo(cwd);
-		if (!found.ok) throw new LaneInputError(found.problem);
-		const { repo } = found.value;
-		for (const name of names) {
-			const lane = store.getLane(name);
-			if (lane === undefined) throw new LaneInputError(`선행 레인을 찾을 수 없습니다: ${name}`);
-			if (lane.meta.repo === undefined)
-				throw new LaneInputError(`선행 레인 ${name}은 worktree 도입 전 레인이라 선행으로 쓸 수 없습니다.`);
-			if (!(await sameRepo(lane.meta.repo, repo, this.#ctx.matcher)))
-				throw new LaneInputError(`선행 레인 ${name}은 다른 저장소의 레인입니다.`);
-			if (lane.meta.land?.state === "discarded") throw new LaneInputError(`선행 레인 ${name}은 이미 폐기됐습니다.`);
-		}
-		if (input.threadRef === undefined) throw new LaneInputError("예약을 올릴 대화를 찾지 못했습니다.");
-		const frozen = this.#ctx.deps.frozen?.();
-		if (frozen !== undefined) throw new LaneInputError(frozenMessage(frozen));
-		const reservation = store.insertLaneReservation({
-			originKey: input.originKey,
-			threadRef: input.threadRef,
-			repo,
-			after: names,
-			startArgs: {
-				...args,
-				title,
-				...(titleHash === undefined ? {} : { titleHash }),
-				...(args.brief === undefined ? {} : { brief: redact(args.brief) }),
-				...(typeof args.tierReason === "string" ? { tierReason: redact(args.tierReason) } : {}),
-				// Masked before `stripAcPrefix` so a bare "AC-1:" or "AC-1: AC-2: foo" survives the later reparse.
-				...(args.acceptance === undefined
-					? {}
-					: { acceptance: (args.acceptance as string[]).map((text, index) => redactCriterion(text, index)) }),
-			},
-			expiresAt: clock.now() + RESERVATION_TTL_MS,
+	if (clock.now() >= reservation.expiresAt) {
+		await expireReservation(core, reservation);
+		return { handled: false, text: `예약 #${id}은 만료됐습니다.` };
+	}
+	if (!judgeAfter(reservation.after, (name) => store.getLane(name)).ready) {
+		store.moveLaneReservation(id, ["ready"], "waiting");
+		return {
+			handled: false,
+			text: `예약 #${id}의 선행 ${reservation.after.join(", ")}이 더는 반영 상태가 아닙니다. 다시 기다립니다.`,
+		};
+	}
+	// One click wins: a second one finds the reservation already `started`.
+	if (!store.moveLaneReservation(id, ["ready"], "started"))
+		return { handled: false, text: `예약 #${id}은 이미 시작 중입니다.` };
+	core.starts.reservations.add(id);
+	try {
+		const lane = await start({
+			...startInputOf(reservation.startArgs),
+			parentOrigin: reservation.originKey,
 		});
-		this.#ctx.deps.log.info("lane_reserved", { reservation: reservation.id, after: names.join(","), title });
-		return reservation;
+		store.moveLaneReservation(id, ["started"], "started", { laneName: lane.name });
+		return { handled: true, text: `▶ 예약 #${id} 시작: 레인 \`${lane.name}\`` };
+	} catch (error) {
+		store.moveLaneReservation(id, ["started"], "ready");
+		log.warn("lane_reservation_start_failed", { reservation: id, error: String(error) });
+		return {
+			handled: false,
+			text: `예약 #${id}을 시작하지 못했습니다: ${unmention(error instanceof Error ? error.message : String(error))}`,
+		};
+	} finally {
+		core.starts.reservations.delete(id);
 	}
+}
 
-	/** ▶ 시작: the prerequisites and the expiry are read again, then the frozen arguments go to `start`. */
-	async startReservation(id: number): Promise<LaneRequestOutcome> {
-		const { store, clock, log } = this.#ctx.deps;
-		const reservation = store.getLaneReservation(id);
-		if (reservation === undefined) return { handled: false, text: `예약 #${id}을 찾을 수 없습니다.` };
-		if (reservation.state !== "ready") {
-			return {
-				handled: false,
-				text:
-					reservation.state === "waiting"
-						? `예약 #${id}은 아직 선행이 반영되지 않았습니다.`
-						: `예약 #${id}은 이미 ${STATE_TEXT[reservation.state]} 상태입니다.`,
-			};
-		}
+/** ✖ 취소: a `waiting` or `ready` reservation is dropped. */
+export function cancelReservation(core: LaneCore, id: number): LaneRequestOutcome {
+	const { store } = core.deps;
+	const reservation = store.getLaneReservation(id);
+	if (reservation === undefined) return { handled: false, text: `예약 #${id}을 찾을 수 없습니다.` };
+	if (!store.moveLaneReservation(id, ["waiting", "ready"], "cancelled"))
+		return { handled: false, text: `예약 #${id}은 이미 ${STATE_TEXT[reservation.state]} 상태입니다.` };
+	return { handled: true, text: `✖ 예약 #${id} 취소됨` };
+}
+
+/**
+ * Closes a `waiting` or `ready` reservation as `expired` and announces it. The notice stays owed (`notice`) until a
+ * post succeeds, so a failed post or an unresolved thread is tried again by the next tick (qa-x #71).
+ */
+async function expireReservation(core: LaneCore, reservation: LaneReservation): Promise<void> {
+	const { store } = core.deps;
+	if (!store.moveLaneReservation(reservation.id, ["waiting", "ready"], "expired", { notice: EXPIRY_UNANNOUNCED }))
+		return;
+	await announceExpiry(core, reservation);
+}
+
+async function announceExpiry(core: LaneCore, reservation: LaneReservation): Promise<void> {
+	if (await postReservation(core, reservation, { text: expiredNotice(reservation) }))
+		core.deps.store.moveLaneReservation(reservation.id, ["expired"], "expired", { notice: null });
+}
+
+/**
+ * A `started` reservation without its lane and not starting in this process was left by a process that died inside
+ * `start` (qa-x #70): the lane it opened, if its registry row exists, is recorded; otherwise it goes back to `ready`
+ * so the owner can click ▶ again or cancel. A start that died before its row leaves no lane the owner could use.
+ * The match is the frozen start args (brief, scope, acceptance) on top of title, repository and origin, and a lane
+ * already named by another `started` reservation is never handed out twice (r47 L-F6).
+ */
+function recoverStartedReservations(core: LaneCore): void {
+	const { store, log } = core.deps;
+	const started = store.listLaneReservations(["started"]);
+	// A lane already named by another `started` reservation is taken: without this, the first matching row is
+	// handed to every reservation with the same title (r47 L-F6).
+	const claimed = new Set(started.flatMap((row) => (row.laneName === null ? [] : [row.laneName])));
+	const lanes = store.listLanes();
+	for (const reservation of started) {
+		if (reservation.laneName !== null || core.starts.reservations.has(reservation.id)) continue;
+		const lane = claimRecoveryLane(reservation, lanes, claimed);
+		const moved =
+			lane === undefined
+				? store.moveLaneReservation(reservation.id, ["started"], "ready")
+				: store.moveLaneReservation(reservation.id, ["started"], "started", { laneName: lane.name });
+		if (moved) log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: lane?.name ?? "none" });
+	}
+}
+
+/** Posts into the reservation's thread; false when the post failed (logged), so the caller tries again next tick. */
+async function postReservation(
+	core: LaneCore,
+	reservation: LaneReservation,
+	message: LaneReservationMessage,
+): Promise<boolean> {
+	return postLaneReservation(core.deps, reservation, message);
+}
+
+/**
+ * The tick's pass over `waiting` and `ready` reservations. Each one reads its prerequisites' registry rows again, so a
+ * landing, an outside merge and a lane without a worktree are judged by the same rule. Expired ones are closed and
+ * announced; `ready` ones wait for the owner's click.
+ */
+export async function tickReservations(core: LaneCore): Promise<void> {
+	const { store, clock } = core.deps;
+	recoverStartedReservations(core);
+	for (const reservation of store.listLaneReservations(["expired"]))
+		if (reservation.notice === EXPIRY_UNANNOUNCED) await announceExpiry(core, reservation);
+	for (const reservation of store.listLaneReservations(["waiting", "ready"])) {
 		if (clock.now() >= reservation.expiresAt) {
-			await this.#expireReservation(reservation);
-			return { handled: false, text: `예약 #${id}은 만료됐습니다.` };
+			await expireReservation(core, reservation);
+			continue;
 		}
-		if (!judgeAfter(reservation.after, (name) => store.getLane(name)).ready) {
-			store.moveLaneReservation(id, ["ready"], "waiting");
-			return {
-				handled: false,
-				text: `예약 #${id}의 선행 ${reservation.after.join(", ")}이 더는 반영 상태가 아닙니다. 다시 기다립니다.`,
-			};
+		if (reservation.state !== "waiting") continue;
+		const verdict = judgeAfter(reservation.after, (name) => store.getLane(name));
+		if (verdict.ready) {
+			// `ready` before the post: a click on the card must find the reservation startable; a failed post undoes it.
+			if (!store.moveLaneReservation(reservation.id, ["waiting"], "ready", { notice: null })) continue;
+			const card = buildReservationReadyMessage(reservation, ownerOfThread(core.deps, reservation.threadRef));
+			if (!(await postReservation(core, reservation, card)))
+				store.moveLaneReservation(reservation.id, ["ready"], "waiting");
+			continue;
 		}
-		// One click wins: a second one finds the reservation already `started`.
-		if (!store.moveLaneReservation(id, ["ready"], "started"))
-			return { handled: false, text: `예약 #${id}은 이미 시작 중입니다.` };
-		this.#starting.add(id);
-		try {
-			const lane = await this.#ctx.start({
-				...startInputOf(reservation.startArgs),
-				parentOrigin: reservation.originKey,
-			});
-			store.moveLaneReservation(id, ["started"], "started", { laneName: lane.name });
-			return { handled: true, text: `▶ 예약 #${id} 시작: 레인 \`${lane.name}\`` };
-		} catch (error) {
-			store.moveLaneReservation(id, ["started"], "ready");
-			log.warn("lane_reservation_start_failed", { reservation: id, error: String(error) });
-			return {
-				handled: false,
-				text: `예약 #${id}을 시작하지 못했습니다: ${unmention(error instanceof Error ? error.message : String(error))}`,
-			};
-		} finally {
-			this.#starting.delete(id);
-		}
-	}
-
-	/** ✖ 취소: a `waiting` or `ready` reservation is dropped. */
-	cancelReservation(id: number): LaneRequestOutcome {
-		const { store } = this.#ctx.deps;
-		const reservation = store.getLaneReservation(id);
-		if (reservation === undefined) return { handled: false, text: `예약 #${id}을 찾을 수 없습니다.` };
-		if (!store.moveLaneReservation(id, ["waiting", "ready"], "cancelled"))
-			return { handled: false, text: `예약 #${id}은 이미 ${STATE_TEXT[reservation.state]} 상태입니다.` };
-		return { handled: true, text: `✖ 예약 #${id} 취소됨` };
-	}
-
-	/**
-	 * Closes a `waiting` or `ready` reservation as `expired` and announces it. The notice stays owed (`notice`) until a
-	 * post succeeds, so a failed post or an unresolved thread is tried again by the next tick (qa-x #71).
-	 */
-	async #expireReservation(reservation: LaneReservation): Promise<void> {
-		const { store } = this.#ctx.deps;
-		if (!store.moveLaneReservation(reservation.id, ["waiting", "ready"], "expired", { notice: EXPIRY_UNANNOUNCED }))
-			return;
-		await this.#announceExpiry(reservation);
-	}
-
-	async #announceExpiry(reservation: LaneReservation): Promise<void> {
-		if (await this.#postReservation(reservation, { text: expiredNotice(reservation) }))
-			this.#ctx.deps.store.moveLaneReservation(reservation.id, ["expired"], "expired", { notice: null });
-	}
-
-	/**
-	 * A `started` reservation without its lane and not starting in this process was left by a process that died inside
-	 * `start` (qa-x #70): the lane it opened, if its registry row exists, is recorded; otherwise it goes back to `ready`
-	 * so the owner can click ▶ again or cancel. A start that died before its row leaves no lane the owner could use.
-	 * The match is the frozen start args (brief, scope, acceptance) on top of title, repository and origin, and a lane
-	 * already named by another `started` reservation is never handed out twice (r47 L-F6).
-	 */
-	#recoverStartedReservations(): void {
-		const { store, log } = this.#ctx.deps;
-		const started = store.listLaneReservations(["started"]);
-		// A lane already named by another `started` reservation is taken: without this, the first matching row is
-		// handed to every reservation with the same title (r47 L-F6).
-		const claimed = new Set(started.flatMap((row) => (row.laneName === null ? [] : [row.laneName])));
-		const lanes = store.listLanes();
-		for (const reservation of started) {
-			if (reservation.laneName !== null || this.#starting.has(reservation.id)) continue;
-			const lane = claimRecoveryLane(reservation, lanes, claimed);
-			const moved =
-				lane === undefined
-					? store.moveLaneReservation(reservation.id, ["started"], "ready")
-					: store.moveLaneReservation(reservation.id, ["started"], "started", { laneName: lane.name });
-			if (moved) log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: lane?.name ?? "none" });
-		}
-	}
-
-	/** Posts into the reservation's thread; false when the post failed (logged), so the caller tries again next tick. */
-	async #postReservation(reservation: LaneReservation, message: LaneReservationMessage): Promise<boolean> {
-		return postLaneReservation(this.#ctx.deps, reservation, message);
-	}
-
-	/**
-	 * The tick's pass over `waiting` and `ready` reservations. Each one reads its prerequisites' registry rows again, so a
-	 * landing, an outside merge and a lane without a worktree are judged by the same rule. Expired ones are closed and
-	 * announced; `ready` ones wait for the owner's click.
-	 */
-	async tick(): Promise<void> {
-		const { store, clock } = this.#ctx.deps;
-		this.#recoverStartedReservations();
-		for (const reservation of store.listLaneReservations(["expired"]))
-			if (reservation.notice === EXPIRY_UNANNOUNCED) await this.#announceExpiry(reservation);
-		for (const reservation of store.listLaneReservations(["waiting", "ready"])) {
-			if (clock.now() >= reservation.expiresAt) {
-				await this.#expireReservation(reservation);
-				continue;
-			}
-			if (reservation.state !== "waiting") continue;
-			const verdict = judgeAfter(reservation.after, (name) => store.getLane(name));
-			if (verdict.ready) {
-				// `ready` before the post: a click on the card must find the reservation startable; a failed post undoes it.
-				if (!store.moveLaneReservation(reservation.id, ["waiting"], "ready", { notice: null })) continue;
-				const card = buildReservationReadyMessage(reservation, ownerOfThread(this.#ctx.deps, reservation.threadRef));
-				if (!(await this.#postReservation(reservation, card)))
-					store.moveLaneReservation(reservation.id, ["ready"], "waiting");
-				continue;
-			}
-			const signature = blockerSignature(verdict.blockers);
-			if (signature === (reservation.notice ?? "")) continue;
-			if (signature === "") {
-				store.moveLaneReservation(reservation.id, ["waiting"], "waiting", { notice: null });
-			} else if (await this.#postReservation(reservation, blockerMessage(reservation, verdict.blockers))) {
-				store.moveLaneReservation(reservation.id, ["waiting"], "waiting", { notice: signature });
-			}
+		const signature = blockerSignature(verdict.blockers);
+		if (signature === (reservation.notice ?? "")) continue;
+		if (signature === "") {
+			store.moveLaneReservation(reservation.id, ["waiting"], "waiting", { notice: null });
+		} else if (await postReservation(core, reservation, blockerMessage(reservation, verdict.blockers))) {
+			store.moveLaneReservation(reservation.id, ["waiting"], "waiting", { notice: signature });
 		}
 	}
 }

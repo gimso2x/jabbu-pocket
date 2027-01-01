@@ -31,7 +31,7 @@ export function uncertainLine(count: number): string {
 /**
  * Holds a core send of `kind` into `lane` while its origin has parked rows, and logs `lane_send_fenced_uncertain` with
  * their count; false when the send may go. A paused lane never gets here: its own hold (`lane_send_held_paused`) comes
- * first, in `#send`.
+ * first, in `LaneCore.send`.
  */
 export function fenceUncertain(
 	deps: { store: FenceStore; log: LaneManagerDeps["log"] },

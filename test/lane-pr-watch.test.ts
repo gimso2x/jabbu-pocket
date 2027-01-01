@@ -617,12 +617,12 @@ describe("레인 매니저 통합(가짜 gh)", () => {
 	}
 
 	/** 게시된 외부 PR 레인: 레인을 띄운 뒤 registry에 published 상태를 직접 심는다(실제 publish는 lane-external-pr이 본다). */
-	async function publishedLane(): Promise<Setup> {
+	async function publishedLane(wrap: (gh: FakeGitHub, pr: FakePr) => ProcRunner = (gh) => gh.gh): Promise<Setup> {
 		const repo = makeRepo(repos);
 		const pr = openPr();
 		const gh = fakeGitHub(pr);
 		const h = laneHarness(home.dir, {
-			prTools: { git: async () => ({ code: 1, stdout: "", stderr: "unused" }), gh: gh.gh },
+			prTools: { git: async () => ({ code: 1, stdout: "", stderr: "unused" }), gh: wrap(gh, pr) },
 		});
 		const started = await h.manager.start({ title: "watch", cwd: repo, channel: CHANNEL });
 		await h.settle();
@@ -658,6 +658,22 @@ describe("레인 매니저 통합(가짜 gh)", () => {
 		// 같은 소식은 다음 패스에도 반복되지 않는다.
 		await tick(s, PR_WATCH_INTERVAL_MS);
 		expect(lines(s)).toHaveLength(2);
+	});
+
+	test("바뀌지 않은 PR은 graphql 탐침만 하고 상세 읽기를 하지 않는다", async () => {
+		const s = await publishedLane((gh, pr) => async (argv, options) => {
+			if (argv[0] !== "api" || argv[1] !== "graphql") return gh.gh(argv, options);
+			gh.calls.push("graphql");
+			const commits = { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] };
+			const pullRequest = { headRefOid: pr.head, state: "OPEN", updatedAt: "2026-11-17T00:00:00Z", commits };
+			return { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequest } } }), stderr: "" };
+		});
+		await tick(s, PR_WATCH_INTERVAL_MS);
+		expect(s.gh.calls).toContain("graphql");
+		expect(s.gh.calls.some((call) => call.startsWith("repos/"))).toBe(true);
+		const before = s.gh.calls.length;
+		await tick(s, PR_WATCH_INTERVAL_MS);
+		expect(s.gh.calls.slice(before)).toEqual(["graphql"]);
 	});
 
 	test("머지가 확인되면 한 번 알리고 추적을 끝낸다: 그 뒤 tick은 gh를 부르지 않는다", async () => {

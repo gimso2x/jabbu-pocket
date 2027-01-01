@@ -71,7 +71,7 @@ export function nextRetiredCardTs(meta: Pick<LaneMeta, "land" | "guard">): strin
 /**
  * Moves the lane's card pointer to `cardTs`, first recording the displaced card in the retire retry list (the same
  * append + cap-5 rule as reopen/rework), so a supersede edit that fails is retried by `retireStaleCards` on the next
- * announce. One silent patch (no history event), merging `land` the way the manager's `#patchLand` does; the pointer
+ * announce. One silent patch (no history event), merging `land` the way `LaneCore.patchLand` does; the pointer
  * move is the same whether or not a card was displaced.
  */
 export function moveCardPointer(

@@ -1,6 +1,7 @@
 // Manager-owned owner-facing posts the result card, the freeze guard and reservation posts share: they only need
 // `LaneManagerDeps`, so they live here and keep `manager.ts` inside its LOC limit (r66 F4).
 import { renderMentions } from "../channel/port";
+import { cutCodePointSafe } from "../channel/text";
 import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { LaneCardView } from "./card";
 import { unmention } from "./chat-text";
@@ -9,6 +10,7 @@ import type { LaneManagerDeps, SettleOutcome } from "./manager-types";
 import { tellParent } from "./parent-followup";
 import { moveCardPointer } from "./proof-card-guard";
 import type { buildReservationReadyMessage } from "./reservations";
+import { appendFollowups } from "./scope";
 
 /**
  * Shows how the landing ended (`meta.land`). In place on the lane's card when somebody is watching it; as a new
@@ -77,4 +79,24 @@ export async function postLaneReservation(
 		deps.log.warn("lane_reservation_post_failed", { reservation: reservation.id, error: String(error) });
 		return false;
 	}
+}
+
+/**
+ * A merged lane's non-blocking leftovers go to the follow-up ledger (`followupsFile`), each once per lane, commit and
+ * text (a landing run again adds none), and the thread gets one line when any was written. A write that fails is
+ * logged: the merge stands.
+ */
+export async function recordFollowups(deps: LaneManagerDeps, lane: LaneRow): Promise<void> {
+	const file = deps.followupsFile;
+	if (file === undefined) return;
+	let written: number;
+	try {
+		written = appendFollowups(file, lane, deps.clock.now());
+	} catch (error) {
+		deps.log.warn("lane_followups_failed", { lane: lane.name, error: cutCodePointSafe(String(error), 200) });
+		return;
+	}
+	if (written === 0) return;
+	deps.log.info("lane_followups_recorded", { lane: lane.name, count: written });
+	await postInThread(deps, lane, `후속 ${written}건을 장부에 남김`);
 }
