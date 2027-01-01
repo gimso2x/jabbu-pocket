@@ -31,7 +31,7 @@ export function isUnlanded(lane: LaneRow): boolean {
 }
 
 /**
- * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed (both left when the worktree holds ignored files worth keeping). Only when its last claim's work (made on the lane branch) is in the base branch, merged or squash-merged (`landedOutside`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
+ * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed (both left when the worktree holds ignored files worth keeping). Only when its last claim's work (made on the lane branch) is in the base branch, merged or squash-merged (`standingProofs`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
  */
 export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string, now: number): Promise<void> {
 	const { store, log } = ctx.deps;

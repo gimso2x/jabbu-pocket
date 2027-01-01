@@ -138,7 +138,7 @@ export function migrateOldNames(db: Database): void {
 			renameLaneOrigins(db);
 			renameWikiSources(db);
 			renameReceiptRuntimes(db);
-		})();
+		}).immediate();
 	} finally {
 		db.run("PRAGMA foreign_keys = ON");
 	}

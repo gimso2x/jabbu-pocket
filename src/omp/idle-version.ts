@@ -2,7 +2,7 @@
 // 도착하면 방금 받은 settled 스냅샷은 이미 낡았다. 이 카운터는 그런 네이티브 활동마다 올라가고, 읽기 전에 잰 값과
 // 확인 시점의 값을 비교하면 낡은 스냅샷을 버릴 수 있다 (SA #99 `modelIdleVersion`의 jabbu 판).
 import type { OmpEvent } from "./driver";
-import { DIALOG_METHODS } from "./rpc-ui-tap";
+import { DIALOG_METHODS } from "./rpc-dialog";
 
 /** 세션을 다시 바쁘게 만들 수 있는 이벤트: 목표·루프가 갱신되거나 에이전트/도구 실행이 시작된 순간. */
 const STALE_IDLE_EVENTS: ReadonlySet<string> = new Set([

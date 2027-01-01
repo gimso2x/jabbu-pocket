@@ -1,63 +1,15 @@
 import { CARD_ANSWERS_DDL } from "./card-answers";
+import { APPROVALS, BOARD_POSTS, DELIVERIES, INBOUND, ORIGINS } from "./db-rows";
 import { FOLLOWUPS_DDL } from "./followups";
+import { LANE_RESERVATIONS, LANES } from "./lane-rows";
 import { PROMISES_DDL } from "./promises";
 
-/**
- * Approval card ledger. `origin_key`/`origin_thread_ref` map a card back to the conversation that asked (NULL on rows
- * from before the mapping existed), `reply_ts`/`reply_text` hold the owner's thread reply that settled it as `replied`.
- * `detail_json` holds the card's redacted, cut structured sections and `card_url`/`origin_url` the card and asking-thread
- * permalinks, for the dashboard (all NULL on older rows, when absent or when the permalink lookup failed).
- * `mirror_ref` (`<channel>:<ts>`, added by `migrate`) is the card's copy in the asking thread, NULL without one.
- */
-export const APPROVALS_DDL = `CREATE TABLE IF NOT EXISTS approvals (
-	approval_id TEXT PRIMARY KEY,
-	channel TEXT NOT NULL,
-	message_ts TEXT NOT NULL,
-	summary TEXT NOT NULL,
-	status TEXT NOT NULL DEFAULT 'pending'
-		CHECK (status IN ('pending','approved','denied','expired','replied')),
-	created_at INTEGER NOT NULL,
-	expires_at INTEGER NOT NULL,
-	decided_at INTEGER,
-	origin_key TEXT,
-	origin_thread_ref TEXT,
-	reply_ts TEXT,
-	reply_text TEXT,
-	detail_json TEXT,
-	card_url TEXT,
-	origin_url TEXT
-);`;
+export const APPROVALS_DDL = APPROVALS.create(["mirror_ref"]);
 
-export const LANES_DDL = `CREATE TABLE IF NOT EXISTS lanes (
-	name TEXT PRIMARY KEY,
-	title TEXT NOT NULL,
-	thread_ref TEXT NOT NULL UNIQUE,
-	origin_key TEXT NOT NULL UNIQUE,
-	cwd TEXT NOT NULL,
-	session_dir TEXT NOT NULL,
-	status TEXT NOT NULL DEFAULT 'working'
-		CHECK (status IN ('working','done-claimed','not-done','paused','closed')),
-	history TEXT NOT NULL DEFAULT '[]',
-	meta TEXT NOT NULL DEFAULT '{}',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);`;
+export const LANES_DDL = LANES.create();
 
 /** Lane start reservations; `notice` and `lane_name` are the ledger's own bookkeeping. */
-const LANE_RESERVATIONS_DDL = `CREATE TABLE IF NOT EXISTS lane_reservations (
-	id INTEGER PRIMARY KEY,
-	origin_key TEXT NOT NULL,
-	thread_ref TEXT NOT NULL,
-	repo TEXT NOT NULL,
-	after_json TEXT NOT NULL,
-	start_args_json TEXT NOT NULL,
-	state TEXT NOT NULL DEFAULT 'waiting'
-		CHECK (state IN ('waiting','ready','started','cancelled','expired')),
-	notice TEXT,
-	lane_name TEXT,
-	created_at INTEGER NOT NULL,
-	expires_at INTEGER NOT NULL
-);
+const LANE_RESERVATIONS_DDL = `${LANE_RESERVATIONS.create()}
 CREATE INDEX IF NOT EXISTS lane_reservations_state ON lane_reservations(state);`;
 
 /**
@@ -135,16 +87,7 @@ const INBOUND_CONFLICTS_DDL = `CREATE TABLE IF NOT EXISTS inbound_conflicts (
 );
 CREATE INDEX IF NOT EXISTS inbound_conflicts_at ON inbound_conflicts(created_at);`;
 
-const LANE_BOARD_DDL = `CREATE TABLE IF NOT EXISTS board_posts (
-	id INTEGER PRIMARY KEY,
-	channel TEXT NOT NULL,
-	author_origin TEXT NOT NULL,
-	author_label TEXT NOT NULL,
-	text TEXT NOT NULL,
-	reply_to INTEGER,
-	mentions TEXT,
-	created_at INTEGER NOT NULL
-);
+const LANE_BOARD_DDL = `${BOARD_POSTS.create()}
 CREATE INDEX IF NOT EXISTS board_posts_channel_id ON board_posts(channel, id);
 CREATE TABLE IF NOT EXISTS board_reads (
 	origin_key TEXT NOT NULL,
@@ -156,31 +99,7 @@ CREATE TABLE IF NOT EXISTS board_reads (
 /** Longest stored board post (UTF-16 units), cut after redaction. */
 export const LANE_BOARD_TEXT_MAX = 2_000;
 
-/**
- * The inbound ledger. `sending` is written right before a prompt or steer; `uncertain` parks an input that may already
- * have reached the omp child (`uncertain_reason`, `uncertain_at`). A ledger without either is rebuilt (`db-sending.ts`).
- * `injected` is 1 for a row `jabbu-pocket inject` put in (`OwnerIngest.injected`): it may not answer an ask card.
- */
-export const INBOUND_DDL = `CREATE TABLE IF NOT EXISTS inbound (
-	inbound_id INTEGER PRIMARY KEY AUTOINCREMENT,
-	platform_message_id TEXT NOT NULL UNIQUE,
-	origin_key TEXT NOT NULL REFERENCES origins(origin_key),
-	epoch INTEGER NOT NULL,
-	text_ref TEXT NOT NULL,
-	state TEXT NOT NULL DEFAULT 'pending'
-		CHECK (state IN ('pending','sending','dispatched','answered','failed_notified','discarded','uncertain')),
-	created_at INTEGER NOT NULL,
-	dispatched_at INTEGER,
-	op_ref TEXT,
-	entry_cursor TEXT,
-	thread_ref TEXT,
-	last_event_at INTEGER,
-	peer_user_id TEXT,
-	uncertain_reason TEXT,
-	uncertain_at INTEGER,
-	injected INTEGER NOT NULL DEFAULT 0,
-	fail_reason TEXT
-);`;
+export const INBOUND_DDL = INBOUND.create();
 
 export const INBOUND_INDEXES_DDL = `CREATE INDEX IF NOT EXISTS inbound_origin_state ON inbound(origin_key, state);
 CREATE INDEX IF NOT EXISTS inbound_state ON inbound(state);
@@ -203,34 +122,10 @@ export const INBOUND_INDEX_NAMES = [
 ] as const;
 
 export const SCHEMA = `
-CREATE TABLE IF NOT EXISTS origins (
-	origin_key TEXT PRIMARY KEY,
-	epoch INTEGER NOT NULL,
-	session_dir TEXT NOT NULL,
-	updated_at INTEGER NOT NULL
-);
+${ORIGINS.create(["session_file", "model", "thinking"])}
 ${INBOUND_DDL}
 ${INBOUND_INDEXES_DDL}
-CREATE TABLE IF NOT EXISTS deliveries (
-	delivery_id INTEGER PRIMARY KEY AUTOINCREMENT,
-	origin_key TEXT NOT NULL,
-	op_ref TEXT NOT NULL,
-	part INTEGER NOT NULL,
-	thread_ref TEXT NOT NULL,
-	body TEXT NOT NULL,
-	state TEXT NOT NULL DEFAULT 'pending'
-		CHECK (state IN ('pending','inflight','confirmed','failed_ambiguous','expired')),
-	attempts INTEGER NOT NULL DEFAULT 0,
-	next_at INTEGER NOT NULL,
-	redelivered INTEGER NOT NULL DEFAULT 0,
-	created_at INTEGER NOT NULL,
-	last_error TEXT,
-	sent_parts INTEGER,
-	reply_ts TEXT,
-	auto_resent INTEGER NOT NULL DEFAULT 0,
-	expired_handed_at INTEGER,
-	UNIQUE (origin_key, op_ref, part)
-);
+${DELIVERIES.create([], "UNIQUE (origin_key, op_ref, part)")}
 CREATE INDEX IF NOT EXISTS deliveries_state_next ON deliveries(state, next_at);
 CREATE INDEX IF NOT EXISTS deliveries_created ON deliveries(created_at);
 CREATE INDEX IF NOT EXISTS deliveries_thread ON deliveries(thread_ref);

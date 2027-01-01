@@ -1,40 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { cutCodePointSafe } from "../channel/text";
+import { BOARD_POSTS } from "./db-rows";
 import { LANE_BOARD_TEXT_MAX } from "./db-schema";
+import { insertInto, type RowOf } from "./table";
 
-export interface LaneBoardPost {
-	id: number;
-	channel: string;
-	authorOrigin: string;
-	authorLabel: string;
-	text: string;
-	replyTo: number | null;
-	/** Lane names the author called (empty = none); stored as a JSON array, NULL when empty. */
-	mentions: string[];
-	createdAt: number;
-}
-
-interface LaneBoardPostSql {
-	id: number;
-	channel: string;
-	author_origin: string;
-	author_label: string;
-	text: string;
-	reply_to: number | null;
-	mentions: string | null;
-	created_at: number;
-}
-
-const toLaneBoardPost = (r: LaneBoardPostSql): LaneBoardPost => ({
-	id: r.id,
-	channel: r.channel,
-	authorOrigin: r.author_origin,
-	authorLabel: r.author_label,
-	text: r.text,
-	replyTo: r.reply_to,
-	mentions: r.mentions === null ? [] : (JSON.parse(r.mentions) as string[]),
-	createdAt: r.created_at,
-});
+export type LaneBoardPost = RowOf<typeof BOARD_POSTS>;
 
 /** Where one reader stands in one channel: the last post read and the last one a turn prompt announced (0 = none). */
 interface LaneBoardCursor {
@@ -67,59 +37,41 @@ export class LaneBoardStore {
 		mentions?: readonly string[] | undefined;
 	}): LaneBoardPost {
 		const text = cutCodePointSafe(this.#redact(input.text), LANE_BOARD_TEXT_MAX);
-		const row = this.#db
-			.query(
-				"INSERT INTO board_posts (channel, author_origin, author_label, text, reply_to, mentions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
-			)
-			.get(
-				input.channel,
-				input.authorOrigin,
-				input.authorLabel,
-				text,
-				input.replyTo ?? null,
-				input.mentions === undefined || input.mentions.length === 0 ? null : JSON.stringify(input.mentions),
-				this.#clock.now(),
-			) as LaneBoardPostSql;
-		return toLaneBoardPost(row);
+		const mentions = [...(input.mentions ?? [])];
+		return BOARD_POSTS.on(this.#db).insert({ ...input, text, mentions, createdAt: this.#clock.now() });
 	}
 
 	getPost(id: number): LaneBoardPost | undefined {
-		const row = this.#db.query("SELECT * FROM board_posts WHERE id = ?").get(id) as LaneBoardPostSql | null;
-		return row === null ? undefined : toLaneBoardPost(row);
+		return BOARD_POSTS.on(this.#db).get({ id });
 	}
 
 	/** Posts of `channel` after id `after`, oldest first, at most `limit`; `excludeAuthor`'s own posts left out. */
 	listPosts(channel: string, after: number, limit: number, excludeAuthor?: string): LaneBoardPost[] {
-		const rows = this.#db
-			.query(
-				"SELECT * FROM board_posts WHERE channel = ?1 AND id > ?2 AND (?3 IS NULL OR author_origin != ?3) ORDER BY id LIMIT ?4",
-			)
-			.all(channel, after, excludeAuthor ?? null, limit) as LaneBoardPostSql[];
-		return rows.map(toLaneBoardPost);
+		const others = "AND id > ? AND author_origin IS NOT ? ORDER BY id LIMIT ?";
+		return BOARD_POSTS.on(this.#db).list({ channel }, others, after, excludeAuthor ?? null, limit);
 	}
 
 	cursor(originKey: string, channel: string): LaneBoardCursor {
 		const row = this.#db
-			.query("SELECT last_read, last_noticed FROM board_reads WHERE origin_key = ? AND channel = ?")
-			.get(originKey, channel) as { last_read: number; last_noticed: number } | null;
-		return { lastRead: row?.last_read ?? 0, lastNoticed: row?.last_noticed ?? 0 };
+			.query(
+				"SELECT last_read AS lastRead, last_noticed AS lastNoticed FROM board_reads WHERE origin_key = ? AND channel = ?",
+			)
+			.get(originKey, channel) as LaneBoardCursor | null;
+		return row ?? { lastRead: 0, lastNoticed: 0 };
 	}
 
 	/** Moves `originKey`'s read cursor of `channel` up to `id` (never back). */
 	markRead(originKey: string, channel: string, id: number): void {
-		this.#db
-			.query(
-				"INSERT INTO board_reads (origin_key, channel, last_read) VALUES (?, ?, ?) ON CONFLICT (origin_key, channel) DO UPDATE SET last_read = MAX(last_read, excluded.last_read)",
-			)
-			.run(originKey, channel, id);
+		this.#advance("last_read", { originKey, channel, lastRead: id });
 	}
 
 	/** Moves `originKey`'s announced cursor of `channel` up to `id` (never back). */
 	markNoticed(originKey: string, channel: string, id: number): void {
-		this.#db
-			.query(
-				"INSERT INTO board_reads (origin_key, channel, last_noticed) VALUES (?, ?, ?) ON CONFLICT (origin_key, channel) DO UPDATE SET last_noticed = MAX(last_noticed, excluded.last_noticed)",
-			)
-			.run(originKey, channel, id);
+		this.#advance("last_noticed", { originKey, channel, lastNoticed: id });
+	}
+
+	#advance(cursor: "last_read" | "last_noticed", values: Record<string, string | number>): void {
+		const forward = `ON CONFLICT (origin_key, channel) DO UPDATE SET ${cursor} = MAX(${cursor}, excluded.${cursor})`;
+		insertInto(this.#db, "board_reads", values, forward);
 	}
 }

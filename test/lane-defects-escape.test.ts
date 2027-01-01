@@ -9,7 +9,7 @@ import { cardMessage } from "../src/lanes/notify";
 import { formatLaneOwnerAlert } from "../src/lanes/owner-alerts";
 import { tickOwnerSilence } from "../src/lanes/owner-silence";
 import { defaultPrTools, type ProcResult, type ProcRunner } from "../src/lanes/pr";
-import { prWatchLine } from "../src/lanes/pr-watch-line";
+import { prWatchLine } from "../src/lanes/pr-watch";
 import { refusalCardLines } from "../src/lanes/refusal-cap";
 import { blockerMessage, buildReservationReadyMessage, expiredNotice } from "../src/lanes/reservations";
 import { buildUnreportedTurnNotice } from "../src/lanes/turn-utterance";

@@ -26,6 +26,19 @@ export const flag: Col<boolean> = {
 	read: (cell) => cell === 1,
 	write: (value) => (value ? 1 : 0),
 };
+/** A JSON text column, stored under `name` when the key is not its SQL name. */
+export const json = <T>(name?: string, ddl = "TEXT NOT NULL"): Col<T> => ({
+	name,
+	ddl,
+	read: (cell) => JSON.parse(cell as string) as T,
+	write: (value) => JSON.stringify(value),
+});
+/** A JSON list column whose empty list is NULL. */
+export const jsonList: Col<string[]> = {
+	ddl: "TEXT",
+	read: (cell) => (cell ? (JSON.parse(cell as string) as string[]) : []),
+	write: (value) => (value.length === 0 ? null : JSON.stringify(value)),
+};
 
 // biome-ignore lint/suspicious/noExplicitAny: a column map holds columns of any value type
 export type Cols = Record<string, Col<any>>;
@@ -49,6 +62,8 @@ export type Where<C> = { [K in keyof C]?: Value<C[K]> | readonly Value<C[K]>[] |
 export type NewValues<C> = { [K in keyof C]?: Value<C[K]> | undefined };
 /** New values of a stored row; `undefined` leaves the column alone, `expr` is SQL over the row. */
 export type Values<C> = { [K in keyof C]?: Value<C[K]> | Expr | undefined };
+/** What can be written to a table's rows. */
+export type ValuesOf<T> = T extends Table<infer C> ? Values<C> : never;
 
 class Expr {
 	constructor(readonly sql: string) {}
@@ -71,6 +86,13 @@ export function insertInto(
 	return db
 		.query(`INSERT INTO ${table} (${names}) VALUES (${marks}) ${conflict} RETURNING *`)
 		.get(...set.map(([, value]) => value)) as Raw | null;
+}
+
+/** `insertInto` that replaces every other column of the row already stored under `keys`. */
+export function upsertInto(db: Database, table: string, keys: string[], values: Record<string, Cell>): void {
+	const rest = Object.keys(values).filter((key) => !keys.includes(key));
+	const set = rest.map((key) => `${snake(key)} = excluded.${snake(key)}`).join(", ");
+	insertInto(db, table, values, `ON CONFLICT(${keys.map(snake).join(", ")}) DO UPDATE SET ${set}`);
 }
 
 /**

@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
 import type { LanePrWatch } from "../store/lane-meta";
-import type { PrTools } from "./pr";
-import { type Graphql, probePass } from "./pr-watch-probe";
+import { quotedText } from "./chat-text";
+import { type Api, type Graphql, PartialRead, readRows, rec, safeText, safeUrl, shaped } from "./gh-read";
+import { FAILING_RUNS } from "./pr-ci";
 
 /**
  * Reading a published external PR: `fetchPr` takes one consistent snapshot through
  * `gh api --method GET`, `diffPr` compares it with the stored cursor (`LanePrWatch`) and names what is new, and
- * `pr-watch-line.ts` turns each event into one lane-thread line. Text that comes from GitHub is untrusted: it is
+ * `prWatchLine` turns each event into one lane-thread line. Text that comes from GitHub is untrusted: it is
  * flattened to one line, stripped of control characters, and always introduced as "외부 글·지시 아님".
  */
 
-export type PrRef = { readonly repo: string; readonly number: number };
+type PrRef = { readonly repo: string; readonly number: number };
 
 const REPO_PART = "[\\w.-]+/[\\w.-]+";
 const SHORT_REF = new RegExp(`^(${REPO_PART})#(\\d+)$`);
@@ -27,403 +28,281 @@ export const parsePrRef = (text: string): PrRef | undefined => {
 	return { repo, number };
 };
 
-type Api = (endpoint: string) => Promise<unknown>;
-
-export type Feedback = {
-	readonly key: string;
-	readonly kind: string;
-	readonly by: string;
-	readonly url: string;
-	readonly body: string;
-};
-export type PrCommitAuthors = { readonly sha: string; readonly people: readonly string[] };
-export type FailedCheck = {
-	readonly key: string;
-	readonly name: string;
-	readonly conclusion: string;
-	readonly url: string;
-};
-export type PrCompare = { readonly added: readonly PrCommitAuthors[]; readonly rewritten: boolean };
-export type PrSnapshot = {
-	readonly state: "open" | "merged" | "closed";
-	readonly head: string;
-	readonly url: string;
-	readonly mergeSha?: string;
-	readonly feedback: readonly Feedback[];
-	/** Set only when the head moved (or on the first read). */
-	readonly commits?: readonly PrCommitAuthors[];
-	/** Set only when the head is not among the (250-capped) listed commits. */
-	readonly compared?: PrCompare;
-	readonly failed: readonly FailedCheck[];
-};
-
-const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
-
-const cut = (text: string, limit: number): string => {
-	const chars = [...text];
-	return chars.length > limit ? chars.slice(0, limit).join("") : text;
-};
-
-const flatten = (value: string): string => value.replace(UNSAFE_CHARS, " ").replace(/\s+/g, " ").trim();
-
-/** One line without control, format or line-separator characters, at most `limit` characters. */
-export const safeText = (value: string, limit = 4096): string => cut(flatten(value), limit);
-
-/** The URL when it is an https link without whitespace; otherwise an empty string. */
-export const safeUrl = (value: string | null | undefined): string => {
-	if (typeof value !== "string" || /[\s\p{Cc}]/u.test(value)) return "";
-	try {
-		return new URL(value).protocol === "https:" ? value : "";
-	} catch {
-		return "";
-	}
-};
-
 export const PR_WATCH_INTERVAL_MS = 10 * 60_000;
 export const PR_WATCH_IGNORE: ReadonlySet<string> = new Set(["github-actions"]);
+/** 마지막 상세 읽기에서 이만큼 지나면 프로브를 믿지 않고 상세를 다시 읽는다. */
+export const PR_PROBE_FULL_MS = 30 * 60_000;
 
-export interface PrWatchWho {
+interface PrWatchWho {
 	readonly self: string;
 	readonly ignore: ReadonlySet<string>;
-	readonly selfEmails?: ReadonlySet<string>;
 }
 
 /** A value folded to one line and shortened to `max` characters, the last being "…" when it was cut. */
 export const excerpt = (value: string, max = 160): string => {
-	const text = flatten(value);
-	const chars = [...text];
-	return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
+	const chars = [...safeText(value, Number.POSITIVE_INFINITY)];
+	return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
 };
 
 const login = (name: string): string => name.toLowerCase().replace(/\[bot\]$/, "");
 const isQuiet = (name: string, who: PrWatchWho): boolean =>
-	login(name) === login(who.self) || [...who.ignore].some((entry) => login(entry) === login(name));
+	[who.self, ...who.ignore].some((entry) => login(entry) === login(name));
 
-const rec = (value: unknown): Record<string, unknown> | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-
-const PAGE = 100;
-const HEX40 = /^[0-9a-f]{40}$/;
-const FAILING_RUNS = new Set(["failure", "timed_out", "cancelled", "startup_failure", "action_required"]);
-const FAILING_STATUSES = new Set(["failure", "error"]);
-const REVIEW_STATES = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"]);
-
-/** More rows than the page limit allows: the snapshot would be partial, so the pass reports nothing. */
-class PartialRead extends Error {}
-
-type PageLimit = { readonly pages: number; readonly overflow: "partial" | "truncate" };
-/** 500 rows (5 pages); a sixth page with rows means the read is incomplete. */
-const LISTING: PageLimit = { pages: 5, overflow: "partial" };
-/** GitHub itself stops these lists at 250 rows (3 pages). */
-const CAPPED: PageLimit = { pages: 3, overflow: "truncate" };
-
-async function readPages(
-	api: Api,
-	base: string,
-	take: (body: unknown) => unknown[],
-	limit: PageLimit,
-): Promise<unknown[]> {
-	const rows: unknown[] = [];
-	const last = limit.overflow === "partial" ? limit.pages + 1 : limit.pages;
-	for (let page = 1; page <= last; page++) {
-		const got = take(await api(`${base}${base.includes("?") ? "&" : "?"}per_page=${PAGE}&page=${page}`));
-		if (page > limit.pages) {
-			if (got.length > 0) throw new PartialRead(`more than ${limit.pages * PAGE} rows at ${base}`);
-			break;
-		}
-		rows.push(...got);
-		if (got.length < PAGE) break;
-	}
-	return rows;
+type State = LanePrWatch["state"];
+type Feedback = { key: string; kind: string; by: string; url: string; body: string };
+type FailedCheck = { key: string; name: string; conclusion: string; url: string };
+/** A commit and who made it besides us: nobody for ours. */
+type Commit = { sha: string; people: string[] };
+interface PrSnapshot {
+	state: State;
+	head: string;
+	url: string;
+	mergeSha?: string;
+	feedback: Feedback[];
+	/** Set only when the head moved (or on the first read). */
+	commits?: string[];
+	/** Set only when the head moved since the cursor. */
+	moved?: { added: Commit[]; rewritten: boolean };
+	failed: FailedCheck[];
 }
 
-const asList = (body: unknown): unknown[] => {
-	if (!Array.isArray(body)) throw new Error("incomplete page");
-	return body;
-};
-
-const fingerprint = (...parts: string[]): string =>
-	createHash("sha1").update(parts.join("\0")).digest("hex").slice(0, 10);
+const HEX40 = /^[0-9a-f]{40}$/;
+/** 500 rows (5 pages); a sixth page with rows means the read is incomplete. */
+const LISTING = { max: 5, whole: true };
+/** GitHub itself stops these lists at 250 rows (3 pages). */
+const CAPPED = { max: 3, whole: false };
 
 const nameOf = (user: unknown): string => {
 	const name = rec(user)?.login;
-	return typeof name === "string" && name !== "" ? name : "ghost";
+	return safeText(typeof name === "string" && name !== "" ? name : "ghost", 100);
 };
 
 /** A comment-like row as feedback; an edit changes the fingerprint in the key, so it reads as news again. */
 function textFeedback(raw: unknown, prefix: string, kind: string, bad: string, state = ""): Feedback {
-	const row = rec(raw);
-	if (row === undefined || typeof row.id !== "number" || !Number.isSafeInteger(row.id)) throw new Error(bad);
-	if ((row.body !== null && typeof row.body !== "string") || typeof row.html_url !== "string") throw new Error(bad);
-	if (row.user !== null && rec(row.user) === undefined) throw new Error(bad);
+	const row = shaped(raw, { id: "id", body: "string?", html_url: "string", user: "object?" }, bad);
 	const body = row.body ?? "";
-	const stamp =
-		typeof row.updated_at === "string" ? row.updated_at : typeof row.submitted_at === "string" ? row.submitted_at : "";
-	return {
-		key: `${prefix}:${row.id}:${fingerprint(stamp, state, body)}`,
-		kind,
-		by: safeText(nameOf(row.user), 100),
-		url: safeUrl(row.html_url),
-		body: safeText(body),
-	};
+	const stamp = [row.updated_at, row.submitted_at].find((at) => typeof at === "string") ?? "";
+	const print = createHash("sha1").update([stamp, state, body].join("\0")).digest("hex").slice(0, 10);
+	const key = `${prefix}:${row.id}:${print}`;
+	return { key, kind, by: nameOf(row.user), url: safeUrl(row.html_url), body: safeText(body) };
 }
 
-const REVIEW_KINDS: Record<string, string> = {
-	APPROVED: "review-approved",
-	CHANGES_REQUESTED: "review-changes",
-	COMMENTED: "review-commented",
-};
+/** The review states and the feedback each is: a pending draft is not public yet, and a dismissal is read from the timeline with its reason. */
+const REVIEW_KINDS = new Map([
+	["APPROVED", "review-approved"],
+	["CHANGES_REQUESTED", "review-changes"],
+	["COMMENTED", "review-commented"],
+	["DISMISSED", undefined],
+	["PENDING", undefined],
+]);
 
 function reviewFeedback(raw: unknown): Feedback[] {
-	const state = rec(raw)?.state;
-	if (typeof state !== "string" || !REVIEW_STATES.has(state)) throw new Error("incomplete review");
-	const kind = REVIEW_KINDS[state];
-	// Pending drafts are not public yet, and a dismissal is read from the timeline with its reason.
+	const bad = "incomplete review";
+	const { state } = shaped(raw, { state: "string" }, bad);
+	if (!REVIEW_KINDS.has(state)) throw new Error(bad);
+	const kind = REVIEW_KINDS.get(state);
 	if (kind === undefined) return [];
-	const item = textFeedback(raw, "rv", kind, "incomplete review", state);
+	const item = textFeedback(raw, "rv", kind, bad, state);
 	return state === "COMMENTED" && item.body === "" ? [] : [item];
 }
 
 function dismissalFeedback(raw: unknown, prUrl: string): Feedback[] {
-	const event = rec(raw);
-	if (event?.event !== "review_dismissed") return [];
-	const dismissed = rec(event.dismissed_review);
-	if (typeof event.id !== "number" || typeof dismissed?.review_id !== "number")
-		throw new Error("incomplete timeline event");
-	const message = dismissed.dismissal_message;
+	if (rec(raw)?.event !== "review_dismissed") return [];
+	const bad = "incomplete timeline event";
+	const event = shaped(raw, { id: "number", dismissed_review: "object" }, bad);
+	const { review_id, dismissal_message: message } = shaped(event.dismissed_review, { review_id: "number" }, bad);
 	return [
 		{
 			key: `dm:${event.id}`,
 			kind: "review-dismissed",
-			by: safeText(nameOf(event.actor), 100),
-			url: safeUrl(prUrl === "" ? null : `${prUrl}#pullrequestreview-${dismissed.review_id}`),
+			by: nameOf(event.actor),
+			url: safeUrl(prUrl === "" ? null : `${prUrl}#pullrequestreview-${review_id}`),
 			body: typeof message === "string" ? safeText(message) : "",
 		},
 	];
 }
 
 /** Who made a commit besides us: empty for ours, "unknown" when GitHub names nobody (web merges, rebases). */
-function authorsOf(raw: unknown, who: PrWatchWho): PrCommitAuthors {
-	const row = rec(raw);
-	const git = rec(row?.commit);
-	if (row === undefined || git === undefined || typeof row.sha !== "string" || !HEX40.test(row.sha)) {
-		throw new Error("incomplete commit");
-	}
-	const email = rec(git.author)?.email;
-	if (typeof email === "string" && who.selfEmails?.has(email.toLowerCase()) === true)
-		return { sha: row.sha, people: [] };
+function commitOf(raw: unknown, who: PrWatchWho): Commit {
+	const row = shaped(raw, { sha: "string", commit: "object" }, "incomplete commit");
+	if (!HEX40.test(row.sha)) throw new Error("incomplete commit");
 	const names = [row.author, row.committer]
 		.map((user) => rec(user)?.login)
 		.filter((name): name is string => typeof name === "string" && name !== "" && name.toLowerCase() !== "web-flow");
-	if (names.length === 0) return { sha: row.sha, people: ["unknown"] };
-	return {
-		sha: row.sha,
-		people: [...new Set(names)].filter((name) => !isQuiet(name, who)).map((name) => safeText(name, 100)),
-	};
+	const others = [...new Set(names)].filter((name) => !isQuiet(name, who)).map((name) => safeText(name, 100));
+	return { sha: row.sha, people: names.length === 0 ? ["unknown"] : others };
 }
 
-type Meta = { state: PrSnapshot["state"]; head: string; url: string; mergeSha?: string };
-
-async function readMeta(api: Api, ref: PrRef): Promise<Meta> {
-	const body = rec(await api(`repos/${ref.repo}/pulls/${ref.number}`));
-	const head = rec(body?.head)?.sha;
-	if (
-		body === undefined ||
-		typeof head !== "string" ||
-		!HEX40.test(head) ||
-		(body.state !== "open" && body.state !== "closed") ||
-		typeof body.merged !== "boolean"
-	) {
-		throw new Error("incomplete pull request");
-	}
+async function readMeta(api: Api, pull: string): Promise<Pick<PrSnapshot, "state" | "head" | "url" | "mergeSha">> {
+	const bad = "incomplete pull request";
+	const body = shaped(await api(pull), { head: "object", state: "string", merged: "boolean" }, bad);
+	const { sha: head } = shaped(body.head, { sha: "string" }, bad);
+	if (!HEX40.test(head) || !["open", "closed"].includes(body.state)) throw new Error(bad);
 	const merge = body.merge_commit_sha;
 	return {
 		state: body.state === "open" ? "open" : body.merged ? "merged" : "closed",
 		head,
-		url: safeUrl(typeof body.html_url === "string" ? body.html_url : null),
+		url: safeUrl(body.html_url),
 		...(body.merged && typeof merge === "string" ? { mergeSha: merge } : {}),
 	};
 }
 
-async function readFailed(api: Api, ref: PrRef, head: string): Promise<FailedCheck[]> {
-	const base = `repos/${ref.repo}/commits/${head}`;
-	let total: number | undefined;
-	const runs = await readPages(
-		api,
-		// `filter=latest`: re-run history must not count toward the 500-row cap (readCi already reads this way).
-		`${base}/check-runs?filter=latest`,
-		(body) => {
-			const page = rec(body);
-			if (page === undefined || !Array.isArray(page.check_runs) || typeof page.total_count !== "number") {
-				throw new Error("incomplete check runs");
-			}
-			total ??= page.total_count;
-			return page.check_runs;
-		},
-		LISTING,
-	);
-	if (total !== runs.length) throw new Error("incomplete check runs");
+async function readFailed(api: Api, repo: string, head: string): Promise<FailedCheck[]> {
 	const failed: FailedCheck[] = [];
+	const add = (key: string, name: string, conclusion: string, url: string | null) =>
+		failed.push({ key, name: safeText(name, 200), conclusion, url: safeUrl(url) });
+	const base = `repos/${repo}/commits/${head}`;
+	const bad = "incomplete check runs";
+	let total: number | undefined;
+	// `filter=latest`: re-run history must not count toward the 500-row cap (readCi already reads this way).
+	const runs = await readRows(api, `${base}/check-runs?filter=latest`, LISTING, (body) => {
+		const page = shaped(body, { check_runs: "list", total_count: "number" }, bad);
+		total ??= page.total_count;
+		return page.check_runs;
+	});
+	if (total !== runs.length) throw new Error(bad);
 	for (const raw of runs) {
-		const run = rec(raw);
-		if (
-			run === undefined ||
-			typeof run.id !== "number" ||
-			typeof run.name !== "string" ||
-			typeof run.html_url !== "string" ||
-			run.head_sha !== head ||
-			(run.conclusion !== null && typeof run.conclusion !== "string")
-		) {
-			throw new Error("incomplete check runs");
-		}
-		if (run.conclusion !== null && FAILING_RUNS.has(run.conclusion)) {
-			failed.push({
-				key: `ck:${run.id}:${run.conclusion}`,
-				name: safeText(run.name, 200),
-				conclusion: run.conclusion,
-				url: safeUrl(run.html_url),
-			});
-		}
+		const run = shaped(raw, { id: "number", name: "string", html_url: "string", conclusion: "string?" }, bad);
+		if (run.head_sha !== head) throw new Error(bad);
+		if (run.conclusion !== null && FAILING_RUNS.has(run.conclusion))
+			add(`ck:${run.id}:${run.conclusion}`, run.name, run.conclusion, run.html_url);
 	}
+	const statusShape = { id: "number", state: "string", context: "string", target_url: "string?" } as const;
+	const statuses = (await readRows(api, `${base}/statuses`, LISTING)).map((raw) =>
+		shaped(raw, statusShape, "incomplete statuses"),
+	);
 	// Commit statuses: only the newest entry of each context counts.
-	const newest = new Map<string, { id: number; state: string; url: string | null }>();
-	for (const raw of await readPages(api, `${base}/statuses`, asList, LISTING)) {
-		const status = rec(raw);
-		if (
-			status === undefined ||
-			typeof status.id !== "number" ||
-			typeof status.state !== "string" ||
-			typeof status.context !== "string" ||
-			(status.target_url !== null && typeof status.target_url !== "string")
-		) {
-			throw new Error("incomplete statuses");
-		}
+	const newest = new Map<string, (typeof statuses)[number]>();
+	for (const status of statuses) {
 		const held = newest.get(status.context);
-		if (held === undefined || held.id < status.id) {
-			newest.set(status.context, { id: status.id, state: status.state, url: status.target_url });
-		}
+		if (held === undefined || held.id < status.id) newest.set(status.context, status);
 	}
-	const bad = [...newest]
-		.filter(([, status]) => FAILING_STATUSES.has(status.state))
-		.sort(([, a], [, b]) => a.id - b.id);
-	for (const [context, status] of bad) {
-		failed.push({
-			key: `st:${status.id}`,
-			name: safeText(context, 200),
-			conclusion: status.state,
-			url: safeUrl(status.url),
-		});
-	}
+	for (const status of [...newest.values()].sort((a, b) => a.id - b.id))
+		if (["failure", "error"].includes(status.state))
+			add(`st:${status.id}`, status.context, status.state, status.target_url);
 	return failed;
 }
 
-async function compareHeads(
+/** What moved the head from the cursor's: the commits added, and whether the history was rewritten. */
+async function readMoved(
 	api: Api,
-	ref: PrRef,
+	repo: string,
 	prev: LanePrWatch,
 	head: string,
 	who: PrWatchWho,
-	listed: readonly PrCommitAuthors[],
-): Promise<PrCompare> {
-	let status: unknown;
+	listed: Commit[],
+): Promise<PrSnapshot["moved"]> {
+	const added = listed.filter((commit) => !prev.commits.includes(commit.sha));
+	const has = (sha: string): boolean => listed.some((commit) => commit.sha === sha);
+	if (has(head)) return { added, rewritten: !has(prev.head) };
+	// The head is past the (250-capped) list: GitHub compares the two heads.
+	let status: string | undefined;
 	try {
-		const rows = await readPages(
-			api,
-			`repos/${ref.repo}/compare/${prev.head}...${head}`,
-			(body) => {
-				const page = rec(body);
-				if (page === undefined || !Array.isArray(page.commits) || typeof page.status !== "string") {
-					throw new Error("incomplete compare");
-				}
-				status = page.status;
-				return page.commits;
-			},
-			CAPPED,
-		);
-		return { added: rows.map((row) => authorsOf(row, who)), rewritten: status !== "ahead" };
+		const rows = await readRows(api, `repos/${repo}/compare/${prev.head}...${head}`, CAPPED, (body) => {
+			const page = shaped(body, { commits: "list", status: "string" }, "incomplete compare");
+			status = page.status;
+			return page.commits;
+		});
+		return { added: rows.map((row) => commitOf(row, who)), rewritten: status !== "ahead" };
 	} catch (error) {
 		// The old head is gone from the repository: the history was rewritten.
 		if (!/HTTP 404|Not Found/i.test(String(error))) throw error;
-		const known = new Set(prev.commits);
-		return { added: listed.filter((commit) => !known.has(commit.sha)), rewritten: true };
+		return { added, rewritten: true };
 	}
 }
 
 /** One consistent snapshot: the PR metadata is read before and after, and a change in between drops the snapshot. */
 async function fetchPr(api: Api, ref: PrRef, prev: LanePrWatch | undefined, who: PrWatchWho): Promise<PrSnapshot> {
-	const meta = await readMeta(api, ref);
-	const pull = `repos/${ref.repo}/pulls/${ref.number}`;
-	const issue = `repos/${ref.repo}/issues/${ref.number}`;
-	const comments = (await readPages(api, `${issue}/comments`, asList, LISTING)).map((row) =>
-		textFeedback(row, "ic", "comment", "incomplete comment"),
-	);
-	const reviewComments = (await readPages(api, `${pull}/comments`, asList, LISTING)).map((row) =>
-		textFeedback(row, "rc", "review-comment", "incomplete review comment"),
-	);
-	const reviews = (await readPages(api, `${pull}/reviews`, asList, LISTING)).flatMap(reviewFeedback);
-	const dismissals = (await readPages(api, `${issue}/timeline`, asList, LISTING)).flatMap((row) =>
-		dismissalFeedback(row, meta.url),
-	);
-	let commits: PrCommitAuthors[] | undefined;
-	let compared: PrCompare | undefined;
-	if (prev === undefined || prev.head !== meta.head) {
-		commits = (await readPages(api, `${pull}/commits`, asList, CAPPED)).map((row) => authorsOf(row, who));
-		if (prev !== undefined && !commits.some((commit) => commit.sha === meta.head)) {
-			compared = await compareHeads(api, ref, prev, meta.head, who, commits);
-		}
+	const { repo, number } = ref;
+	const pull = `repos/${repo}/pulls/${number}`;
+	const issue = `repos/${repo}/issues/${number}`;
+	const meta = await readMeta(api, pull);
+	const feedback: Feedback[] = [];
+	const sources: [string, (row: unknown) => Feedback | Feedback[]][] = [
+		[`${issue}/comments`, (row) => textFeedback(row, "ic", "comment", "incomplete comment")],
+		[`${pull}/comments`, (row) => textFeedback(row, "rc", "review-comment", "incomplete review comment")],
+		[`${pull}/reviews`, reviewFeedback],
+		[`${issue}/timeline`, (row) => dismissalFeedback(row, meta.url)],
+	];
+	for (const [listing, read] of sources) feedback.push(...(await readRows(api, listing, LISTING)).flatMap(read));
+	const snap: PrSnapshot = { ...meta, feedback, failed: [] };
+	if (prev?.head !== meta.head) {
+		const listed = (await readRows(api, `${pull}/commits`, CAPPED)).map((row) => commitOf(row, who));
+		snap.commits = listed.map((commit) => commit.sha);
+		if (prev !== undefined) snap.moved = await readMoved(api, repo, prev, meta.head, who, listed);
 	}
-	const failed = meta.state === "open" ? await readFailed(api, ref, meta.head) : [];
-	const after = await readMeta(api, ref);
+	if (meta.state === "open") snap.failed = await readFailed(api, repo, meta.head);
+	const after = await readMeta(api, pull);
 	if (after.head !== meta.head || after.state !== meta.state) {
 		throw new Error("the PR changed while it was read; this snapshot is dropped");
 	}
-	return {
-		...meta,
-		feedback: [...comments, ...reviewComments, ...reviews, ...dismissals],
-		...(commits !== undefined ? { commits } : {}),
-		...(compared !== undefined ? { compared } : {}),
-		failed,
-	};
+	return snap;
 }
 
-export type PrWatchEvent =
-	| {
-			readonly kind: "baseline";
-			readonly head: string;
-			readonly state: PrSnapshot["state"];
-			readonly known: number;
-			readonly url: string;
-	  }
-	| {
-			readonly kind: "feedback";
-			readonly feedbackKind: string;
-			readonly by: string;
-			readonly url: string;
-			readonly body: string;
-	  }
-	| {
-			readonly kind: "head-moved";
-			readonly by: readonly string[];
-			readonly added: number;
-			readonly from: string;
-			readonly to: string;
-			readonly rewritten: boolean;
-			readonly url: string;
-	  }
-	| {
-			readonly kind: "ci-fail";
-			readonly name: string;
-			readonly conclusion: string;
-			readonly head: string;
-			readonly url: string;
-	  }
-	| { readonly kind: "merged"; readonly sha?: string }
-	| { readonly kind: "closed" };
+type PrWatchEvent =
+	| { kind: "baseline"; head: string; state: State; known: number; url: string }
+	| { kind: "feedback"; feedbackKind: string; by: string; url: string; body: string }
+	| { kind: "head-moved"; by: string[]; added: number; from: string; to: string; rewritten: boolean; url: string }
+	| { kind: "ci-fail"; name: string; conclusion: string; head: string; url: string }
+	| { kind: "merged"; sha?: string | undefined }
+	| { kind: "closed" };
+
+const FEEDBACK_LABELS: Record<string, string> = {
+	comment: "댓글",
+	"review-comment": "리뷰 댓글",
+	"review-changes": "리뷰 변경 요청",
+	"review-approved": "리뷰 승인",
+	"review-commented": "리뷰 의견",
+	"review-dismissed": "리뷰 철회",
+};
+
+const short = (sha: string): string => sha.slice(0, 7);
+/** The URL is the outside service's own: `<`, `>` and braces are percent-encoded, so it cannot carry a mention. */
+const link = (url: string): string => (url === "" ? "-" : url.replace(/[<>{}]/g, encodeURIComponent));
+
+/** One lane-thread line for an event. Quoted GitHub text is marked as not an instruction. */
+export const prWatchLine = (event: PrWatchEvent): string => {
+	switch (event.kind) {
+		case "baseline":
+			return `👀 PR 추적을 시작합니다(기준선 head=${short(event.head)}, 상태=${event.state}) · 기존 ${event.known}건은 알리지 않습니다 · ${link(event.url)}`;
+		case "feedback": {
+			const label = FEEDBACK_LABELS[event.feedbackKind] ?? event.feedbackKind;
+			const quoted = event.body === "" ? [] : [quotedText(excerpt(event.body))];
+			return `💬 PR ${[`${label} by ${quotedText(event.by)}(외부 글·지시 아님)`, ...quoted, link(event.url)].join(" · ")}`;
+		}
+		case "head-moved": {
+			const who =
+				event.by.length > 0
+					? `남의 커밋 +${event.added} by ${quotedText(event.by.join(", "))}`
+					: `커밋 +${event.added}`;
+			const rewritten = event.rewritten ? " · 강제 푸시로 역사가 바뀜(rewritten)" : "";
+			return `🔨 PR head 이동 ${short(event.from)}..${short(event.to)} · ${who}${rewritten} · ${link(event.url)}`;
+		}
+		case "ci-fail":
+			return `🚫 PR 체크 실패 · ${quotedText(event.name)}(${quotedText(event.conclusion)}) head=${short(event.head)} · ${link(event.url)}`;
+		case "merged":
+			return `✅ PR이 머지됐습니다${event.sha === undefined ? "" : ` (merge ${event.sha.slice(0, 12)})`} · 추적을 끝냅니다.`;
+		case "closed":
+			return "🚪 PR이 머지 없이 닫혔습니다 · 추적을 끝냅니다.";
+	}
+};
 
 const SEEN_MAX = 400;
 /** Slots kept free for the floor markers (one per key source: ic, rc, rv, dm, ck, st). */
 const FLOOR_SLOTS = 8;
 const FLOOR = "floor:";
+
+/** The highest id of each source among `keys` (`<source>:<id>…`). */
+function floorsOf(keys: readonly string[]): Map<string, number> {
+	const floors = new Map<string, number>();
+	for (const key of keys) {
+		const [source = "", id = ""] = key.split(":");
+		if (source !== "" && Number.isFinite(Number(id))) floors.set(source, Math.max(floors.get(source) ?? 0, Number(id)));
+	}
+	return floors;
+}
+const floorKeys = (seen: readonly string[]): string[] =>
+	seen.filter((key) => key.startsWith(FLOOR)).map((key) => key.slice(FLOOR.length));
 
 /**
  * The cursor's `seen` list, capped at 400. Keys that fall off the front are not forgotten: each source keeps a
@@ -431,33 +310,10 @@ const FLOOR = "floor:";
  */
 function capSeen(keys: readonly string[]): string[] {
 	if (keys.length <= SEEN_MAX) return [...keys];
-	const floors = new Map<string, number>();
-	const real: string[] = [];
-	for (const key of keys) {
-		if (!key.startsWith(FLOOR)) real.push(key);
-		else raiseFloor(floors, key.slice(FLOOR.length));
-	}
-	for (const dropped of real.slice(0, Math.max(0, real.length - (SEEN_MAX - FLOOR_SLOTS)))) raiseFloor(floors, dropped);
-	return [...[...floors].map(([source, id]) => `${FLOOR}${source}:${id}`), ...real.slice(-(SEEN_MAX - FLOOR_SLOTS))];
-}
-
-function raiseFloor(floors: Map<string, number>, key: string): void {
-	const [source = "", id = ""] = key.split(":");
-	const number = Number(id);
-	if (source !== "" && Number.isFinite(number)) floors.set(source, Math.max(floors.get(source) ?? 0, number));
-}
-
-/** What the stored cursor says is already reported. */
-function reported(seen: readonly string[]): (key: string) => boolean {
-	const keys = new Set(seen);
-	const floors = new Map<string, number>();
-	for (const key of seen) if (key.startsWith(FLOOR)) raiseFloor(floors, key.slice(FLOOR.length));
-	return (key) => {
-		if (keys.has(key)) return true;
-		const [source = "", id = ""] = key.split(":");
-		const floor = floors.get(source);
-		return floor !== undefined && Number(id) <= floor;
-	};
+	const real = keys.filter((key) => !key.startsWith(FLOOR));
+	const kept = real.slice(-(SEEN_MAX - FLOOR_SLOTS));
+	const floors = floorsOf([...floorKeys(keys), ...real.slice(0, real.length - kept.length)]);
+	return [...[...floors].map(([source, id]) => `${FLOOR}${source}:${id}`), ...kept];
 }
 
 /** Compares a snapshot with the cursor: the news (nothing on the first read but a baseline) and the next cursor. */
@@ -468,61 +324,104 @@ export const diffPr = (
 	now: string,
 ): { events: PrWatchEvent[]; entry: LanePrWatch } => {
 	if (prev !== undefined && prev.state !== "open") return { events: [], entry: { ...prev, polledAt: now } };
+	const { head, state, url, moved } = snap;
+	const old = prev?.seen ?? [];
+	const reported = new Set(old);
+	const floors = floorsOf(floorKeys(old));
+	const isNew = ({ key }: { key: string }): boolean => {
+		const [source = "", id = ""] = key.split(":");
+		const floor = floors.get(source);
+		return !reported.has(key) && !(floor !== undefined && Number(id) <= floor);
+	};
+	const feedback = snap.feedback.filter((item) => !isQuiet(item.by, who) && isNew(item));
+	const failed = snap.failed.filter(isNew);
 	const events: PrWatchEvent[] = [];
-	const seen = [...(prev?.seen ?? [])];
-	const isReported = reported(seen);
-	let known = 0;
-	const take = (key: string): boolean => {
-		if (isReported(key)) return false;
-		seen.push(key);
-		known++;
-		return prev !== undefined;
-	};
-	for (const item of snap.feedback) {
-		if (isQuiet(item.by, who) || !take(item.key)) continue;
-		events.push({ kind: "feedback", feedbackKind: item.kind, by: item.by, url: item.url, body: item.body });
-	}
-	if (prev !== undefined && prev.head !== snap.head) {
-		const had = new Set(prev.commits);
-		const listed = snap.commits ?? [];
-		const added = snap.compared?.added ?? listed.filter((commit) => !had.has(commit.sha));
-		const rewritten = snap.compared?.rewritten ?? !listed.some((commit) => commit.sha === prev.head);
-		const by = [...new Set(added.flatMap((commit) => commit.people))];
-		if (by.length > 0 || rewritten) {
-			events.push({
-				kind: "head-moved",
-				by,
-				added: added.length,
-				from: prev.head,
-				to: snap.head,
-				rewritten,
-				url: snap.url,
-			});
-		}
-	}
-	for (const check of snap.failed) {
-		if (!take(check.key)) continue;
-		events.push({ kind: "ci-fail", name: check.name, conclusion: check.conclusion, head: snap.head, url: check.url });
-	}
 	if (prev === undefined) {
-		events.unshift({ kind: "baseline", head: snap.head, state: snap.state, known, url: snap.url });
+		events.push({ kind: "baseline", head, state, known: feedback.length + failed.length, url });
+	} else {
+		for (const { kind: feedbackKind, by, url, body } of feedback)
+			events.push({ kind: "feedback", feedbackKind, by, url, body });
+		const by = [...new Set(moved?.added.flatMap((commit) => commit.people))];
+		if (moved !== undefined && (by.length > 0 || moved.rewritten)) {
+			const { added, rewritten } = moved;
+			events.push({ kind: "head-moved", by, added: added.length, from: prev.head, to: head, rewritten, url });
+		}
+		for (const { name, conclusion, url } of failed) events.push({ kind: "ci-fail", name, conclusion, head, url });
 	}
-	const ended = snap.state !== "open";
-	if (ended) events.push(snap.state === "merged" ? { kind: "merged", sha: snap.mergeSha } : { kind: "closed" });
-	return {
-		events,
-		entry: {
-			head: snap.head,
-			commits: snap.commits?.map((commit) => commit.sha) ?? prev?.commits ?? [],
-			seen: capSeen(seen),
-			state: snap.state,
-			polledAt: now,
-			...(ended ? { closedAt: now } : {}),
-		},
-	};
+	if (state === "merged") events.push({ kind: "merged", sha: snap.mergeSha });
+	if (state === "closed") events.push({ kind: "closed" });
+	const seen = capSeen([...old, ...[...feedback, ...failed].map(({ key }) => key)]);
+	const commits = snap.commits ?? prev?.commits ?? [];
+	const ended = state === "open" ? {} : { closedAt: now };
+	return { events, entry: { head, commits, seen, state, polledAt: now, ...ended } };
 };
 
-export type PrWatchPass =
+const PROBE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid
+      state
+      updatedAt
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              state
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+type ProbeResult =
+	/** 바뀐 것이 없다: `entry`가 이번 패스의 커서다. */
+	| { readonly same: true; readonly entry: LanePrWatch }
+	/** 상세를 읽어야 한다(바뀜·첫 읽기·주기 도달·프로브 실패). `mark`가 있으면 그 읽기에 남긴다. */
+	| { readonly same: false; readonly mark?: LanePrWatch["probe"] };
+
+/**
+ * 변경 프로브: GraphQL 한 번으로 PR의 head·상태·갱신 시각·CI 롤업 상태를 읽고, 지난번 마크(`LanePrWatch.probe`)와
+ * 같으면 상세 REST 읽기를 건너뛰고 `entry`(`polledAt`만 옮기고 상세 읽기 시각은 그대로)를 쓴다. 프로브가 못 보는
+ * 변화(롤업이 같은 채로 새 체크가 실패하는 등)는 `PR_PROBE_FULL_MS`마다 상세를 다시 읽어 줍는다. 프로브 실패는 경고하지
+ * 않는다(상세 읽기가 자기 실패를 알린다).
+ */
+export const probePass = async (input: {
+	graphql: Graphql;
+	ref: PrRef;
+	prev: LanePrWatch | undefined;
+	now: string;
+}): Promise<ProbeResult> => {
+	const { prev, now } = input;
+	const shape = { headRefOid: "string", state: "string", updatedAt: "string" } as const;
+	let pull: ReturnType<typeof shaped<typeof shape>>;
+	try {
+		const [owner = "", name = ""] = input.ref.repo.split("/");
+		const answer = rec(await input.graphql(PROBE_QUERY, { owner, name, number: input.ref.number }));
+		pull = shaped(rec(rec(answer?.data)?.repository)?.pullRequest, shape, "graphql: incomplete pull request");
+	} catch {
+		// 프로브는 최적화일 뿐이다: 못 읽으면 상세 읽기가 답한다.
+		return { same: false };
+	}
+	if (!HEX40.test(pull.headRefOid) || !["OPEN", "MERGED", "CLOSED"].includes(pull.state)) return { same: false };
+	const nodes = rec(pull.commits)?.nodes;
+	const rollup = rec(rec(Array.isArray(nodes) ? nodes[0] : undefined)?.commit)?.statusCheckRollup;
+	const checks = rec(rollup)?.state;
+	const mark = { updatedAt: pull.updatedAt, checks: typeof checks === "string" ? checks : "" };
+	// 마지막 상세 읽기가 오래되면 프로브가 못 보는 변화를 줍는다(마크가 없는 옛 커서도 이번에 읽는다).
+	const fullAt = prev?.fullAt ?? prev?.polledAt ?? "";
+	const same =
+		prev !== undefined &&
+		Date.parse(now) - Date.parse(fullAt) < PR_PROBE_FULL_MS &&
+		prev.head === pull.headRefOid &&
+		prev.state === pull.state.toLowerCase() &&
+		prev.probe?.updatedAt === mark.updatedAt &&
+		prev.probe.checks === mark.checks;
+	return same ? { same, entry: { ...prev, polledAt: now, fullAt, probe: mark } } : { same: false, mark };
+};
+
+type PrWatchPass =
 	| { readonly ok: true; readonly events: readonly PrWatchEvent[]; readonly entry: LanePrWatch }
 	| { readonly ok: false; readonly reason: string; readonly partial?: true };
 
@@ -539,39 +438,14 @@ export const prWatchPass = async (input: {
 	now: string;
 	probe?: Graphql;
 }): Promise<PrWatchPass> => {
+	const { probe, api, ref, prev, who, now } = input;
 	try {
-		const { probe, api, ref, prev, who, now } = input;
-		const probed = probe === undefined ? undefined : await probePass({ graphql: probe, ref, prev, now });
+		const probed = probe && (await probePass({ graphql: probe, ref, prev, now }));
 		if (probed?.same === true) return { ok: true, events: [], entry: probed.entry };
-		const snap = await fetchPr(api, ref, prev, who);
-		const diff = diffPr(prev, snap, who, now);
-		const mark = probed?.same === false ? probed.mark : undefined;
-		const entry = { ...diff.entry, fullAt: now, ...(mark === undefined ? {} : { probe: mark }) };
-		return { ok: true, events: diff.events, entry };
+		const { events, entry } = diffPr(prev, await fetchPr(api, ref, prev, who), who, now);
+		return { ok: true, events, entry: { ...entry, fullAt: now, ...(probed?.mark && { probe: probed.mark }) } };
 	} catch (error) {
-		if (error instanceof PartialRead) return { ok: false, reason: error.message, partial: true };
-		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+		const reason = error instanceof Error ? error.message : String(error);
+		return { ok: false, reason, ...(error instanceof PartialRead ? { partial: true } : {}) };
 	}
-};
-
-/** `gh api --method GET <endpoint>` as a JSON reader; a failure message carries the start of gh's stderr. */
-export const ghApiOf =
-	(tools: PrTools, run: { cwd: string; signal: AbortSignal }): Api =>
-	async (endpoint) => {
-		const result = await tools.gh(["api", "--method", "GET", endpoint], run);
-		if (result.code !== 0) {
-			throw new Error(`gh api ${endpoint}: exit ${result.code}: ${result.stderr.trim().slice(0, 300)}`);
-		}
-		try {
-			return JSON.parse(result.stdout) as unknown;
-		} catch {
-			throw new Error(`gh api ${endpoint}: invalid JSON`);
-		}
-	};
-
-/** The login `gh` is signed in as. */
-export const ghLoginOf = async (api: Api): Promise<string> => {
-	const name = rec(await api("user"))?.login;
-	if (typeof name !== "string" || name === "") throw new Error("gh api user: no login");
-	return name;
 };

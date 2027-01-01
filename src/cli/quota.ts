@@ -10,6 +10,7 @@ import {
 	type QuotaLiftEntry,
 	readQuotaGateSnapshot,
 	readQuotaLifts,
+	staleQuotaMinutes,
 	writeQuotaLift,
 } from "../ops/quota-gate";
 import { QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker, type RuntimeQuotaHold } from "../ops/quota-recovery";
@@ -104,8 +105,10 @@ function status(args: string[], homeDir: string, now: () => number): void {
 	const updated = snapshot.updatedAt === null ? "never" : iso(snapshot.updatedAt);
 	const mode = snapshot.mode === "warn" ? " mode=warn" : "";
 	const err = snapshot.lastError === undefined ? "" : ` last_error=${JSON.stringify(snapshot.lastError)}`;
+	const staleMin = staleQuotaMinutes(snapshot.updatedAt, at);
+	const stale = staleMin === undefined ? "" : ` stale_min=${staleMin}`;
 	out(
-		`quota_status held=${snapshot.held.length} runtime_held=${runtimeHolds.length} lifts=${lifts.length} updated=${updated}${mode}${err}`,
+		`quota_status held=${snapshot.held.length} runtime_held=${runtimeHolds.length} lifts=${lifts.length} updated=${updated}${mode}${err}${stale}`,
 	);
 	for (const hold of snapshot.held) {
 		const causes = hold.causes.map((c) => `${c.label}:${Math.round(c.usedPct)}%->${iso(c.releaseAt)}`).join(",");

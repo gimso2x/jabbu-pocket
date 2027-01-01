@@ -693,6 +693,41 @@ describe("disabled-credential ledger", () => {
 		expect(text).toContain("Claude(anthropic)");
 		expect(text).toContain("someone-else");
 		expect(text).not.toContain("@");
+		expect(text).toContain("`omp login`");
+		expect(text).not.toContain("/mcp reauth");
+	});
+
+	test("an MCP login names its host once and points at /mcp reauth, not omp login", () => {
+		const text = formatDisabledNotice([
+			"mcp_oauth:https://wiki.example.com/mcp",
+			"mcp_oauth:profile:default:https://wiki.example.com/mcp",
+			"mcp_oauth:profile:work:https://me:TEST-pw@tools.example.com:8443/TEST-path?key=TEST-key#TEST-frag",
+		]);
+		expect(text.split("\n")[0]).toEndWith(": wiki.example.com, tools.example.com:8443");
+		expect(text).toContain("`/mcp reauth <서버 이름>`");
+		expect(text).not.toContain("omp login");
+		expect(text).not.toContain("TEST-");
+	});
+
+	test("model accounts and MCP logins that arrive together get separate blocks", () => {
+		const mcp = "mcp_oauth:profile:default:https://wiki.example.com/mcp";
+		expect(formatDisabledNotice(["anthropic", mcp, "zai"])).toBe(
+			`${formatDisabledNotice(["anthropic", "zai"])}\n\n${formatDisabledNotice([mcp])}`,
+		);
+	});
+
+	test.each([
+		["mcp_oauth_1a2b3c", "mcp_oauth_1a2b3c"],
+		["mcp_oauth:profile:default", "mcp_oauth:profile:default"],
+		["mcp_oauth:team:x:https://wiki.example.com/mcp", "mcp_oauth:team:x:https://wiki.example.com/mcp"],
+		[
+			"mcp_oauth:team:x:https://me:TEST-pw@wiki.example.com/mcp?key=TEST-key",
+			"mcp_oauth:team:x:https://wiki.example.com/mcp",
+		],
+	])("an MCP key of another shape is shown as is, minus account and query: %s", (key, shown) => {
+		const text = formatDisabledNotice([key]);
+		expect(text.split("\n")[0]).toEndWith(`: ${shown}`);
+		expect(text).not.toContain("omp login");
 	});
 });
 

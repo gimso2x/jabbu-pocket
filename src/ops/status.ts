@@ -5,7 +5,7 @@ import { type MonitorSql, nextFireOf, toMonitor } from "../monitors/ledger";
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
 import { redact } from "../redact";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
-import { countInboundFailuresSince } from "../store/db-status";
+import { countInboundFailuresSince, countOwnerAttention, type OwnerAttention } from "../store/db-status";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
 import { type HostSessionsInfo, hostSessionsInfo } from "../turn/host-sessions";
@@ -50,6 +50,7 @@ export interface StatusReport {
 	monitors: MonitorsStatus;
 	/** `failed_notified` inbound rows of the last 24h by `fail_reason` (`unknown` = none recorded); empty when none or the ledger is unreadable. */
 	inboundFailures24h?: Record<string, number>;
+	ownerAttention?: OwnerAttention; // approvals and lanes that wait for the owner; absent when the ledger is unreadable
 	/** Open health gates (the same projection as `jabbu-pocket gates`; the daemon reuses its last gate evaluation for up to a minute, `GateSummaryCache`); empty when every gate is closed. */
 	openGates: OpenGateSummary[];
 	/** Present while `<home>/FROZEN` exists: no autonomous action runs, owner conversation continues. */
@@ -173,6 +174,7 @@ export function buildStatus(
 		inbound,
 		monitors: summarizeMonitorRows(store.monitors.listMonitorRows()),
 		inboundFailures24h: store.inboundFailuresSince(Date.now() - DAY_MS),
+		ownerAttention: store.ownerAttention(Date.now()),
 		openGates,
 	};
 	if (version !== undefined) report.version = version;
@@ -191,7 +193,10 @@ export function readStatusFromDb(
 ): StatusReport {
 	const openGates = (): OpenGateSummary[] => openGateSummary(dbPath, Date.now(), gateOptions, hostLoad, statfs);
 	let db: Database | undefined;
-	let counts: Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "inboundFailures24h" | "slo">;
+	let counts: Pick<
+		StatusReport,
+		"inbound" | "ledger" | "origins" | "monitors" | "inboundFailures24h" | "ownerAttention" | "slo"
+	>;
 	try {
 		assertRegularLedger(dbPath);
 		db = new Database(dbPath, { readonly: true, strict: true });
@@ -262,7 +267,7 @@ export function readSloQuietly(homeDir: string, now: number, sources: QuietSloSo
 /** Inbound and delivery counts, origins and monitors of a read-only handle; throws on an unreadable ledger. */
 function readCoreCounts(
 	db: Database,
-): Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "inboundFailures24h" | "slo"> {
+): Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "inboundFailures24h" | "ownerAttention" | "slo"> {
 	// No prototype: a stored state named `__proto__` is counted like any other, not swallowed by the setter (qa-l #11).
 	const inbound = Object.assign(Object.create(null) as Record<InboundState, number>, emptyInbound());
 	for (const row of db.query(INBOUND_COUNT_SQL).all() as StateCount<InboundState>[]) inbound[row.state] = row.n;
@@ -278,6 +283,7 @@ function readCoreCounts(
 		origins,
 		monitors: readMonitorsStatus(db),
 		inboundFailures24h: countInboundFailuresSince(db, Date.now() - DAY_MS),
+		ownerAttention: countOwnerAttention(db, Date.now()),
 		slo: readSloQuietly(dirname(db.filename), Date.now()),
 	};
 }

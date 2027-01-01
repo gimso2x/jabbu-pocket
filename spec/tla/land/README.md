@@ -36,7 +36,18 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 
 ## 모델 범위와 줄인 것
 
-- 단계는 `gate → leak → push → pr → ci → merge → sync`이고, 각 단계의 결과는 다음 실행을 위해 저장된다(`pr-land-types.ts`의 `PrStep`).
+- 단계는 `gate → leak → push → pr → ci → merge → sync`이고, 각 단계의 결과는 다음 실행을 위해 저장된다(`src/lane-meta-deps.ts`의 `PrStep`). 코드의 단계표(`pr-land.ts`의 `OPEN`·`POLL`)와는 이렇게 짝짓는다.
+
+  | 저장된 단계 | 다음 실행이 부르는 함수 | 모델의 단계 |
+  | --- | --- | --- |
+  | (없음) | `gate`(기준 확인 `checkBase`, 누출 검사 `checkLeaks`) | `gate`, `leak` |
+  | `leak-checked` | `pushBranch` | `push` |
+  | `pushed` | `ensurePr` | `pr` |
+  | `pr-created` | `watchCi`(판정 `judgeCi`) | `ci` |
+  | `ci-green`, `merging` | `mergePr` | `merge` |
+  | `merged` | `syncBase` | `sync` |
+  | `synced` | `finish` | `done` |
+
 - 모델이 보는 경합: 게이트 전·CI 대기 중에 기준 브랜치가 (여러 번, 충돌 없이 또는 충돌하며) 앞서는 경우, CI가 `push` 실행만 초록/초록/빨강/멈춤으로 갈리는 경우, 빨강을 다시 돌려(`RerunRed`) 대기로 돌아가는 경우, 머지와 기록 사이의 끊김, 다시 시작한 실행이 같은 단계에서 도는 경우.
 - 게이트 뒤: CI 판정을 기다리는 중에 기준이 다시 앞서 충돌하면 워커에게 되돌린다(`ReworkConflict`, GitHub는 충돌한 PR에서 CI를 시작하지 않는다). CI가 초록이 된 뒤에는 충돌과 CI를 다시 보지 않는다. 자동 머지만 머지 직전에 정책과 합친 결과의 위험 하한을 다시 보고(`autoStop`·`mergedRiskRise`) 걸리면 `held`로 멈춘다. 머지를 줄일 뿐 새 머지 경로를 만들지 않아 모델에는 두지 않으며, `test/lane-landing-holds.test.ts`와 `test/lane-land-judge-merged.test.ts`가 덮는다.
 - 저장소가 `pull_request`에서 필수 검사를 돈다고 확인되는지(`prCi`)는 실행마다 처음에 정해지고 바뀌지 않는다.
@@ -47,4 +58,4 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 
 ## 덮인 파일 게이트
 
-`covered.blobs`는 `scripts/tla-covered.ts`의 `LAND_COVERED` 목록에 있는 파일 5개(위 네 반영 소스와 `src/lanes/pr-ci.ts`)의 `git hash-object` 값이다. `bun run check`의 `bun scripts/tla-covered.ts`가 작업 트리와 대조해, 하나라도 바뀌면 바뀐 파일 이름을 출력하고 실패한다. 바뀐 동작이 모델과 맞는지 다시 보고 `bun scripts/tla-check.ts`로 확인한 뒤 `--record`로 다시 기록한다.
+`covered.blobs`는 `scripts/tla-covered.ts`의 `LAND_COVERED` 목록에 있는 파일 6개(위 네 반영 소스와 `src/lanes/pr-ci.ts`·`src/lanes/gh-read.ts`)의 `git hash-object` 값이다. `bun run check`의 `bun scripts/tla-covered.ts`가 작업 트리와 대조해, 하나라도 바뀌면 바뀐 파일 이름을 출력하고 실패한다. 바뀐 동작이 모델과 맞는지 다시 보고 `bun scripts/tla-check.ts`로 확인한 뒤 `--record`로 다시 기록한다.
