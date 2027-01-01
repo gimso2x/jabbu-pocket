@@ -1,0 +1,3 @@
+- `doctor`가 기존 `omp config list --json` 응답을 한 번만 읽어 `mnemopi` 활성 설치본의 임베딩 설정·커버리지 누락·구형 모델 잔존을 경고합니다(읽기 전용 헬퍼를 `src/omp/mnemopi-embeddings.ts`로 이동해 계층 경계를 지키고, `scoping: "global"`이면 메인 DB만 검사).
+- 회상 로그 `recall_injected`·`recall_deduped`에 `candidates`와 `elapsedMs`를 추가하고, `RECALL_SLOW_MS`(200ms) 이상 걸린 회상은 미스 턴 포함 `recall_slow` 경고로 남깁니다.
+- 원장 회상(`listRecallCandidates`)에서 편집(`#edit:`) 뒤 덮인 원본 행을 제외하고 `EDIT_MARKER`를 `src/core/normalize.ts`로 모아 회상 스캐폴드로 제거합니다.

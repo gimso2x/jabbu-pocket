@@ -41,6 +41,8 @@ export interface NormalizedInbound {
 
 export type NormalizeResult = { accept: false; reason: RejectReason } | { accept: true; inbound: NormalizedInbound };
 
+/** Marker prepended to an edited owner message so the agent knows it replaces an earlier post. */
+export const EDIT_MARKER = "[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]";
 /** Between the owner's request and the memo `jabbu_open_thread` adds when it moves the request to a thread. */
 export const HANDOFF_MEMO_HEAD = "\n\n[메인 채널에서 스레드로 넘긴 작업 메모]\n";
 export const QUOTED_HEADER =
