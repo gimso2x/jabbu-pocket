@@ -2,7 +2,7 @@
 // file within its size ratchet. A probe runs `omp` with the env the RPC driver gives it, under a time limit.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { killTree } from "../core/terminate-tree";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { embeddingCounts, expandMnemopiHome, mnemopiDbs } from "../omp/mnemopi-embeddings";
@@ -300,7 +300,15 @@ export async function checkOmpEmbeddingCoverage(input: {
 		}
 		mainDb = join(dir, "memories", "mnemopi", "mnemopi.db");
 	}
-	const all = mnemopiDbs(mainDb);
+	let all: string[];
+	try {
+		all = mnemopiDbs(mainDb);
+	} catch (error) {
+		// The bank folder can be unreadable or vanish between the check and the listing; later doctor checks must still run.
+		const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+		warn("omp embedding", `mnemopi banks unreadable: ${code}`);
+		return;
+	}
 	const globalOnly = embedding.scoping === "global";
 	const dbs = globalOnly ? all.filter((db) => db === mainDb) : all;
 	if (dbs.length === 0) return;
@@ -318,7 +326,7 @@ export async function checkOmpEmbeddingCoverage(input: {
 			totalCurrent += counts.current;
 			for (const count of Object.values(counts.other)) totalOther += count;
 		} catch (error) {
-			errors.push(`${db}: ${error instanceof Error ? error.message : String(error)}`);
+			errors.push(`${relative(dirname(mainDb), db)}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 	if (checked === 0 && errors.length === 0) return;

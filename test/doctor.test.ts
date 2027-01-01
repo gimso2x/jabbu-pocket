@@ -863,7 +863,24 @@ fi`);
 				warn,
 			});
 			expect(lines).toHaveLength(1);
-			expect(lines[0]).toStartWith("warn omp embedding: mnemopi db unreadable:");
+			expect(lines[0]).toStartWith("warn omp embedding: mnemopi db unreadable: corrupt.db:");
+			expect(lines[0]).not.toContain(home.dir);
+		});
+
+		test("a bank folder that cannot be listed warns without its path instead of stopping doctor", async () => {
+			writeFileSync(join(home.dir, "banks"), "not a folder");
+			await checkOmpEmbeddingCoverage({
+				embedding: {
+					backend: "mnemopi",
+					model: "m1",
+					url: "http://127.0.0.1:8080/v1",
+					dbPath: join(home.dir, "mnemopi.db"),
+				},
+				ompExecutable: "/bin/false",
+				report,
+				warn,
+			});
+			expect(lines).toEqual(["warn omp embedding: mnemopi banks unreadable: ENOTDIR"]);
 		});
 
 		test("readOmpDoctorConfig reads overlay fallback and omits embeddingApiKey", async () => {
