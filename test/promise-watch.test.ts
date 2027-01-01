@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { DiscordCallError } from "../src/channel/discord-errors";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import type { Daemon } from "../src/daemon/daemon";
 import { PROMISE_GRACE_MS, registerPromises, WAKE_RECONCILE_GRACE_MS } from "../src/daemon/daemon-promises";
 import type { CreateMessageArgs } from "../src/discord/transport";
@@ -538,6 +538,73 @@ describe("promise watch", () => {
 			await sweepPastGrace(T0 + 30 * MIN);
 			for (let i = 1; i < 5; i += 1) await daemon.sweep();
 			expect(promises()[0]).toMatchObject({ state: "open", attempts: 5 });
+			await daemon.sweep();
+			expect(promises()[0]).toMatchObject({ state: "closed", close_reason: "wake_failed", attempts: 5 });
+			expect(wakes()).toEqual([]);
+		});
+
+		test("a rate-limited wake waits out retryAfterMs without blocking another promise, then wakes once", async () => {
+			const OTHER_THREAD = "333333333333333333"; // gitleaks:allow (fake snowflake)
+			const OTHER_ORIGIN = `discord/ch/${CHANNEL}/t/${OTHER_THREAD}`;
+			const OTHER_REF = `${CHANNEL}:${OTHER_THREAD}`;
+			transport.setChannel({ id: OTHER_THREAD, type: 11, parentId: CHANNEL, guildId: GUILD, name: "✅ 작업2" });
+			daemon.store.ensureOrigin(OTHER_ORIGIN, join(home.dir, "sessions", "thread2"));
+
+			await turn(PROMISE_TEXT);
+			seq += 1;
+			const otherMsgId = `${CHANNEL}:${(500_000_000_000_000_000n + BigInt(seq)).toString()}`;
+			daemon.store.recordInbound({
+				originKey: OTHER_ORIGIN,
+				platformMessageId: otherMsgId,
+				textRef: "다른 확인",
+				threadRef: OTHER_REF,
+			});
+			daemon.store.markDispatched(otherMsgId, { opRef: `op-${seq}`, entryCursor: null });
+			daemon.store.recordAnswer({
+				originKey: OTHER_ORIGIN,
+				opRef: `op-${seq}`,
+				threadRef: OTHER_REF,
+				parts: [PROMISE_TEXT],
+			});
+			await daemon.pump();
+
+			const original = transport.createMessage.bind(transport);
+			let limited = true;
+			transport.createMessage = async (args) => {
+				if (limited && args.channelId === THREAD) throw new DiscordRateLimitedError(60_000);
+				return original(args);
+			};
+
+			await sweepPastGrace(T0 + 30 * MIN);
+			expect(promises()[0]).toMatchObject({ state: "open", attempts: 1 });
+			expect(promises()[1]).toMatchObject({ state: "woken", attempts: 1 });
+			expect(logs.filter((line) => line.includes("promise_wake_rate_limited"))).toHaveLength(1);
+			expect(wakes()).toHaveLength(1);
+
+			clock.t += 59_999;
+			await daemon.sweep();
+			expect(promises()[0]).toMatchObject({ state: "open", attempts: 1 });
+			expect(logs.filter((line) => line.includes("promise_wake_rate_limited"))).toHaveLength(1);
+
+			limited = false;
+			clock.t += 1;
+			await daemon.sweep();
+			expect(promises()[0]).toMatchObject({ state: "woken", attempts: 2 });
+			expect(wakes()).toHaveLength(2);
+		});
+
+		test("persistent 429s across five separate waits still close the promise as wake_failed", async () => {
+			await turn(PROMISE_TEXT);
+			transport.createMessage = async () => {
+				throw new DiscordRateLimitedError(60_000);
+			};
+			await sweepPastGrace(T0 + 30 * MIN);
+			for (let i = 1; i < 5; i += 1) {
+				clock.t += 60_000;
+				await daemon.sweep();
+			}
+			expect(promises()[0]).toMatchObject({ state: "open", attempts: 5 });
+			clock.t += 60_000;
 			await daemon.sweep();
 			expect(promises()[0]).toMatchObject({ state: "closed", close_reason: "wake_failed", attempts: 5 });
 			expect(wakes()).toEqual([]);

@@ -141,6 +141,22 @@ export class FollowupTimerLedger {
 		return this.#timers.update({ id, ...OPEN, fired: expectedFired }, claim) === 1;
 	}
 
+	/**
+	 * Undoes a claimed occurrence that definitively never posted (e.g. Discord 429): puts `fired`, `due_at` and
+	 * `expires_at` back so a later sweep retries it within its original expiry window. `true` only while the row is
+	 * still open on that exact unsettled claim with no marker recorded.
+	 */
+	releaseOccurrence(id: number, claimedFired: number, previous: { dueAt: number | null; expiresAt: number }): boolean {
+		if (claimedFired <= 0) return false;
+		return (
+			this.#timers.update(
+				{ id, ...OPEN, fired: claimedFired, firedMarkerTs: null },
+				{ fired: claimedFired - 1, dueAt: previous.dueAt, expiresAt: previous.expiresAt },
+				UNSETTLED,
+			) === 1
+		);
+	}
+
 	/** Records that occurrence `n` reached the thread; `true` only when it raised `injected`. */
 	markInjected(id: number, n: number): boolean {
 		return this.#timers.update({ id }, { injected: n, firedMarkerTs: null }, "AND injected < ?", n) === 1;

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { DiscordCallError } from "../channel/discord-errors";
+import { DiscordCallError, DiscordRateLimitedError } from "../channel/discord-errors";
 import { cutCodePointSafe, errorFields } from "../channel/text";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { parseThreadRef } from "../core/normalize";
@@ -7,6 +7,7 @@ import { assertTimezone, nextFire, parseCron } from "../cron";
 import { escapeDiscordMarkdown } from "../discord/format";
 import { parseAt } from "../monitors/spec";
 import { redact } from "../redact";
+import type { Store } from "../store/db";
 import type { TimerRow } from "../store/followup-timers";
 import type { FollowupRow } from "../store/followups";
 import { formatLocal } from "../time";
@@ -212,6 +213,16 @@ export async function settleMissedTimers(ctx: DaemonContext, io: TimerSweepIo): 
 	await io.settle(ctx, closedThreads);
 }
 
+/** Rate-limited timers waiting out Discord's `retryAfterMs` before retrying (in-memory; a restart retries sooner). */
+const rateLimitedTimers = new WeakMap<Store, Map<number, number>>();
+const rateLimitedOf = (store: Store): Map<number, number> => {
+	const known = rateLimitedTimers.get(store);
+	if (known !== undefined) return known;
+	const made = new Map<number, number>();
+	rateLimitedTimers.set(store, made);
+	return made;
+};
+
 /** Lateness of one minute and up as `N분` or `N시간 M분`. */
 function lateText(lateMs: number): string {
 	const minutes = Math.floor(lateMs / MINUTE_MS);
@@ -259,6 +270,21 @@ async function fireOne(ctx: DaemonContext, io: TimerSweepIo, row: TimerRow): Pro
 			}
 			return;
 		}
+		if (
+			posted.ts === undefined &&
+			error instanceof DiscordRateLimitedError &&
+			timers.releaseOccurrence(row.id, n, { dueAt: row.dueAt, expiresAt: row.expiresAt })
+		) {
+			const retryAfterMs = Math.max(0, error.retryAfterMs);
+			rateLimitedOf(store).set(row.id, ctx.clock.now() + retryAfterMs);
+			ctx.log.warn("timer_fire_rate_limited", {
+				id: row.id,
+				n,
+				retry_after_ms: retryAfterMs,
+				global: error.global,
+			});
+			return;
+		}
 		// The thread is gone (or the bot lost access to it): the timer can never fire there again, so it closes
 		// on the first definitive failure instead of warning once per occurrence forever. A definitive 404 covers
 		// both the transport-level 10003 and the port's own codeless `destination()` throw for a thread the gateway
@@ -289,9 +315,12 @@ export async function fireDueTimers(ctx: DaemonContext, io: TimerSweepIo): Promi
 	const draining = (): boolean => ctx.router?.draining === true;
 	if (store === undefined || draining()) return;
 	const now = ctx.clock.now();
+	const deferred = rateLimitedOf(store);
+	for (const [id, until] of deferred) if (until <= now) deferred.delete(id);
 	for (const row of store.followups.timers.due(now)) {
 		// A drain that began during the previous row's post must not claim (and so lose) this one.
 		if (draining()) return;
+		if ((deferred.get(row.id) ?? 0) > now) continue;
 		await fireOne(ctx, io, row);
 	}
 }

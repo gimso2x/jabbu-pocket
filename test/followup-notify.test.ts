@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DiscordCallError } from "../src/channel/discord-errors";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/channel/discord-errors";
 import { type ThreadWord, withThreadWord } from "../src/channel/thread-word";
 import { followupCommand, notifyCommand } from "../src/cli/notify";
 import type { Daemon } from "../src/daemon/daemon";
@@ -102,14 +102,17 @@ describe("followup-timer", () => {
 	class HookTransport extends WaitingDiscordTransport {
 		onPost: ((text: string) => void) | undefined;
 		readonly unreachable = new Set<string>();
-		postError: DiscordCallError | undefined;
+		postError: Error | undefined;
 		/** Throw `postError` only for posts whose text starts with this prefix; the rest post normally. */
 		postErrorPrefix: string | undefined;
+		/** Throw `postError` only for posts to this channel or thread id; the rest post normally. */
+		postErrorChannel: string | undefined;
 
 		override async createMessage(args: CreateMessageArgs): Promise<{ id: string }> {
 			if (
 				this.postError !== undefined &&
-				(this.postErrorPrefix === undefined || (args.content ?? "").startsWith(this.postErrorPrefix))
+				(this.postErrorPrefix === undefined || (args.content ?? "").startsWith(this.postErrorPrefix)) &&
+				(this.postErrorChannel === undefined || args.channelId === this.postErrorChannel)
 			)
 				throw this.postError;
 			this.onPost?.(args.content ?? "");
@@ -958,6 +961,105 @@ describe("followup-timer", () => {
 				await expectNoticeFailsDefinitively("자동 후속이 1분 안에 안 왔습니다");
 			});
 		});
+
+		describe("case 16: rate-limited timer fire retries after retryAfterMs", () => {
+			const events = (event: string) => logs.filter((line) => line.includes(`event=${event}`));
+
+			test("a one-shot hitting 429 releases its claim, does not block another timer, and fires once after retryAfterMs", async () => {
+				const first = await armIn("2m", { label: "제한" });
+				const second = (await ipc({
+					op: "followup_arm",
+					origin: `discord/ch/${OTHER}`,
+					thread: FOREIGN_THREAD,
+					label: "정상",
+					in: "2m",
+					text: NOTE,
+				})) as ArmAnswer;
+				clock.t += 2 * MIN;
+				transport.postError = new DiscordRateLimitedError(10_000);
+				transport.postErrorChannel = THREAD;
+				await daemon.sweep();
+				expect(rawRow(first.id)).toMatchObject({ fired: 0, injected: 0, close_reason: null });
+				expect(rawRow(second.id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
+				expect(events("timer_fire_rate_limited")).toHaveLength(1);
+				expect(events("timer_fire_failed")).toHaveLength(0);
+				expect(wakes()).toHaveLength(1);
+				expect(wakes()[0]).toContain("정상");
+
+				clock.t += 9_999;
+				await daemon.sweep();
+				expect(rawRow(first.id)).toMatchObject({ fired: 0, injected: 0, close_reason: null });
+				expect(events("timer_fire_rate_limited")).toHaveLength(1);
+				expect(warnings(MISSED)).toEqual([]);
+
+				transport.postError = undefined;
+				transport.postErrorChannel = undefined;
+				clock.t += 1;
+				await daemon.sweep();
+				expect(rawRow(first.id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
+				expect(wakes()).toHaveLength(2);
+				expect(wakes()[1]).toContain("제한");
+				expect(warnings(MISSED)).toEqual([]);
+			});
+
+			test("a cron timer hitting 429 restores its due window, fires #1 after retryAfterMs, and still fires #2", async () => {
+				const { id } = await armCron();
+				const slot1 = openTimers()[0]?.dueAt ?? 0;
+				const slot1Expires = openTimers()[0]?.expiresAt ?? 0;
+				clock.t = slot1;
+				transport.postError = new DiscordRateLimitedError(10_000);
+				await daemon.sweep();
+				expect(openTimers()[0]).toMatchObject({
+					id,
+					fired: 0,
+					injected: 0,
+					dueAt: slot1,
+					expiresAt: slot1Expires,
+				});
+				expect(events("timer_fire_rate_limited")).toHaveLength(1);
+				expect(wakes()).toEqual([]);
+
+				transport.postError = undefined;
+				clock.t += 10_000;
+				await daemon.sweep();
+				expect(openTimers()[0]).toMatchObject({ id, fired: 1, injected: 1 });
+				expect(wakes()).toHaveLength(1);
+				expect(wakes()[0]).toStartWith("[자동 후속] 타이머 반복 #1");
+				expect(warnings(MISSED)).toEqual([]);
+
+				await fireNextSlot(2);
+			});
+
+			test("a restart while waiting out retryAfterMs fires once with no missed warning", async () => {
+				const { id } = await armIn("2m");
+				clock.t += 2 * MIN;
+				transport.postError = new DiscordRateLimitedError(60_000);
+				await daemon.sweep();
+				expect(rawRow(id)).toMatchObject({ fired: 0, injected: 0, close_reason: null });
+
+				await restart();
+				await daemon.sweep();
+				expect(rawRow(id)).toMatchObject({ fired: 1, injected: 1, close_reason: "fired" });
+				expect(wakes()).toHaveLength(1);
+				expect(warnings(MISSED)).toEqual([]);
+			});
+
+			test("a persistent 429 past the 24h expiry window expires cleanly instead of looping forever", async () => {
+				const { id } = await armIn("2m");
+				clock.t += 2 * MIN;
+				transport.postError = new DiscordRateLimitedError(10_000);
+				await daemon.sweep();
+				expect(rawRow(id)).toMatchObject({ fired: 0, injected: 0, close_reason: null });
+
+				clock.t += DAY + 1000;
+				transport.postError = undefined;
+				await daemon.sweep();
+				await transport.waitForPosts((text) => text.includes("24시간 넘게 늦어 발사하지 않고 닫았습니다"));
+				expect(rawRow(id)).toMatchObject({ fired: 0, injected: 0, close_reason: "expired" });
+				expect(warnings("24시간 넘게 늦어")).toHaveLength(1);
+				expect(wakes()).toEqual([]);
+			});
+		});
 	});
 
 	describe("ledger", () => {
@@ -1004,6 +1106,37 @@ describe("followup-timer", () => {
 			const closed = timers.arm(input("둘"));
 			expect(store?.followups.close(closed, "disarmed", T0)).toBeDefined();
 			expect(timers.claimOccurrence(closed, 0, null)).toBe(false);
+		});
+
+		test("case 16: releaseOccurrence is a CAS that refuses marked or closed rows", () => {
+			const { timers } = open().followups;
+			const id = timers.arm(input("하나"));
+			const origDue = T0 + 10 * MIN;
+			const origExpires = origDue + DAY;
+			const next = { dueAt: T0 + 20 * MIN, expiresAt: T0 + 20 * MIN + DAY };
+			expect(timers.claimOccurrence(id, 0, next)).toBe(true);
+			expect(timers.releaseOccurrence(id, 2, { dueAt: origDue, expiresAt: origExpires })).toBe(false);
+			expect(timers.releaseOccurrence(id, 0, { dueAt: origDue, expiresAt: origExpires })).toBe(false);
+			expect(timers.releaseOccurrence(id, 1, { dueAt: origDue, expiresAt: origExpires })).toBe(true);
+			expect(timers.open()[0]).toMatchObject({
+				id,
+				fired: 0,
+				injected: 0,
+				dueAt: origDue,
+				expiresAt: origExpires,
+			});
+
+			// A row whose marker was already recorded may have posted and must never be released.
+			expect(timers.claimOccurrence(id, 0, next)).toBe(true);
+			expect(timers.recordFiredMarker(id, 1, `${CHANNEL}:${THREAD}`)).toBe(true);
+			expect(timers.releaseOccurrence(id, 1, { dueAt: origDue, expiresAt: origExpires })).toBe(false);
+			expect(timers.open()[0]).toMatchObject({ id, fired: 1, injected: 0 });
+
+			// A closed row cannot be released.
+			const closed = timers.arm(input("둘"));
+			expect(timers.claimOccurrence(closed, 0, null)).toBe(true);
+			expect(store?.followups.close(closed, "disarmed", T0)).toBeDefined();
+			expect(timers.releaseOccurrence(closed, 1, { dueAt: origDue, expiresAt: origExpires })).toBe(false);
 		});
 
 		test("case 2b: recordFiredMarker links an occurrence to its marker; markInjected clears it", () => {
