@@ -7,6 +7,12 @@ import type { GitRunner } from "./verify";
 /** A lane's repository, worktree and branch — the three paths a lane-tree operation needs. */
 export type LaneTree = { repo: string; worktree: string; branch: string };
 
+/**
+ * A lane tree to remove. `keepChanges`: git itself refuses when an uncommitted or untracked file turned up since the
+ * caller looked; absent (a discard the owner asked for), the worktree goes with whatever is in it.
+ */
+export type LaneRemoval = LaneTree & { keepChanges?: true };
+
 /** Where the lane's work is; `undefined` for a lane without a worktree of its own (an older row). */
 export function treeOf(lane: LaneRow | undefined): LaneTree | undefined {
 	const { repo, worktree, branch } = lane?.meta ?? {};

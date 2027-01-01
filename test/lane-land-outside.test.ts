@@ -477,6 +477,23 @@ describe("lane-land", () => {
 			expect(readFileSync(join(lanes, lane.name, "artifacts", sha256(content)), "utf8")).toBe(content);
 		});
 
+		test.each([
+			["late.txt", "미커밋 변경 1건"],
+			[".env", "git이 무시하는 파일 1건(.env)"],
+		])("`%s` written while the child stops keeps the worktree and branch", async (file, told) => {
+			let worktree = "";
+			const made = await mergedWithIgnored([".env"], {
+				stopWhenIdle: async () => {
+					if (worktree !== "") writeFileSync(join(worktree, file), "late\n");
+				},
+			});
+			worktree = made.worktree;
+			await tick(made.h);
+			await tick(made.h);
+			expect(expectLandedKept(made.h, made.lane)).toStartWith(told);
+			expect(readFileSync(join(worktree, file), "utf8")).toBe("late\n");
+		});
+
 		test("a lone ignored `PROGRESS.md` is archived, then the worktree and branch go", async () => {
 			const { h, lane, sha, lanes, worktree } = await mergedWithIgnored(["/PROGRESS.md"]);
 			writeFileSync(join(worktree, "PROGRESS.md"), "진행 기록\n");
@@ -491,27 +508,25 @@ describe("lane-land", () => {
 			await tickLandedOutside(h, lane, sha);
 		});
 
+		const exits = async (): Promise<GitResult> => ({ code: 128, stdout: "", stderr: "fatal: index broken\n" });
+		const rejects = async (): Promise<GitResult> => {
+			throw new Error("fatal: index broken");
+		};
 		test.each([
-			["exits non-zero", async () => ({ code: 128, stdout: "", stderr: "fatal: index broken\n" })],
-			[
-				"rejects",
-				async () => {
-					throw new Error("fatal: index broken");
-				},
-			],
-		] satisfies [string, () => Promise<GitResult>][])(
-			"the ignored-file listing %s: nothing is removed",
-			async (_how, broken) => {
-				const { h, lane, worktree } = await mergedWithIgnored([".env"], {
-					landGit: (args) => (args.includes("ls-files") ? broken() : defaultGit(args)),
-				});
-				await tick(h);
-				const cleanup = expectLandedKept(h, lane);
-				expect(cleanup).toContain("git ls-files 실패");
-				expect(cleanup).toContain("fatal: index broken");
-				expect(existsSync(worktree)).toBe(true);
-			},
-		);
+			["the change listing exits non-zero", "status", exits, "git status 실패"],
+			["the change listing rejects", "status", rejects, "git status 실패"],
+			["the ignored-file listing exits non-zero", "--directory", exits, "git ls-files 실패"],
+			["the ignored-file listing rejects", "--directory", rejects, "git ls-files 실패"],
+		])("%s: nothing is removed", async (_what, asked, broken, told) => {
+			const { h, lane, worktree } = await mergedWithIgnored([".env"], {
+				landGit: (args) => (args.includes(asked) ? broken() : defaultGit(args)),
+			});
+			await tick(h);
+			const cleanup = expectLandedKept(h, lane);
+			expect(cleanup).toContain(told);
+			expect(cleanup).toContain("fatal: index broken");
+			expect(existsSync(worktree)).toBe(true);
+		});
 
 		test("a `PROGRESS.md` that cannot be archived keeps the worktree and branch, with the reason", async () => {
 			const { h, lane, worktree } = await mergedWithIgnored(["/PROGRESS.md"]);

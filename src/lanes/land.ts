@@ -8,7 +8,7 @@ import { type AutoLandPolicy, checkBlockers } from "./auto-land-policy";
 import { hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
 import { keptIgnoredRefusal } from "./host-sync";
 import type { ProgressArchiveResult } from "./lane-artifacts";
-import { laneTreeLeft, leftoverCleanup } from "./lane-tree";
+import { type LaneRemoval, laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
@@ -71,7 +71,7 @@ export interface LanderDeps {
 	/** Runs `ls-remote` and `push` (default: git with a longer timeout). */
 	pushGit?: GitRunner;
 	/** Removes the lane's worktree and branch; one that is already gone is not an error. */
-	removeWorktree(input: { repo: string; worktree: string; branch: string }): Promise<void>;
+	removeWorktree(input: LaneRemoval): Promise<void>;
 	/**
 	 * Test-only crash points between steps (default: `crashHook()` over the environment, inert unless
 	 * `JABBU_TEST_HOOKS=1`): a test kills the process mid-landing and proves the re-run finishes it.
@@ -124,12 +124,13 @@ type Drift = { dirty: string[] } | { head: string } | { failed: string };
 
 /**
  * What in the lane's worktree is not the claim: uncommitted changes, or a HEAD that moved (a commit on a detached
- * HEAD leaves the branch tip alone). `undefined` = clean at the claim, or no worktree at that path.
+ * HEAD leaves the branch tip alone; not asked without a `sha`). `undefined` = clean at the claim, or no worktree at that path.
  */
-export async function worktreeDrift(git: GitRunner, worktree: string, sha: string): Promise<Drift | undefined> {
+export async function worktreeDrift(git: GitRunner, worktree: string, sha?: string): Promise<Drift | undefined> {
 	if (!existsSync(worktree)) return undefined;
 	const status = await statusOf(git, worktree);
 	if ("failed" in status || status.dirty.length > 0) return status;
+	if (sha === undefined) return undefined;
 	const head = await git(["-C", worktree, "rev-parse", "HEAD"]);
 	if (head.code !== 0) return { failed: `git rev-parse HEAD 실패(${worktree}): ${failureLine(head)}` };
 	return head.stdout.trim() === sha ? undefined : { head: head.stdout.trim() };
@@ -145,9 +146,33 @@ export function driftText(
 	return "dirty" in drift ? told.dirty(drift.dirty) : told.head(short(drift.head));
 }
 
+/** `git` whose rejection is a failed result: a cleanup no later tick retries must record why it stopped. */
+export const neverRejects =
+	(git: GitRunner): GitRunner =>
+	(args) =>
+		git(args).catch((error: unknown) => ({ code: -1, stdout: "", stderr: String(error) }));
+
 /**
- * Removes the merged lane's worktree and branch unless the worktree holds work the claim does not (only a landing
- * cut off after its merge can find that: the merge refuses it). `undefined` = both are gone; else what is left.
+ * Why a cleanup must leave `worktree`: work that is not in `sha` (uncommitted files only, without one) or ignored
+ * files worth keeping. `undefined` = nothing is lost with it. A refusal preserves the lane's evidence first.
+ */
+export async function removalRefusal(
+	git: GitRunner,
+	worktree: string,
+	sha: string | undefined,
+	hooks: Pick<LandHooks, "preserveEvidence" | "archiveProgress">,
+): Promise<string | undefined> {
+	const drift = await worktreeDrift(git, worktree, sha);
+	if (drift === undefined) return keptIgnoredRefusal(git, worktree, hooks);
+	await hooks.preserveEvidence?.();
+	if ("failed" in drift) return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
+	const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${short(drift.head)}`;
+	return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
+}
+
+/**
+ * Removes the merged lane's worktree and branch unless the worktree holds work the claim does not.
+ * `undefined` = both are gone; else what is left.
  */
 export async function cleanUp(
 	git: GitRunner,
@@ -155,18 +180,13 @@ export async function cleanUp(
 	deps: Pick<LanderDeps, "removeWorktree">,
 	hooks: LandHooks,
 ): Promise<string | undefined> {
-	const drift = await worktreeDrift(git, worktree, sha);
-	if (drift !== undefined) {
-		await hooks.preserveEvidence?.();
-		if ("failed" in drift)
-			return `${drift.failed} — worktree를 지우지 않았습니다: ${worktree}. 확인 뒤 손으로 지우세요`;
-		const what = "dirty" in drift ? `미커밋 변경 ${drift.dirty.length}건` : `HEAD ${short(drift.head)}`;
-		return `${what}이 있어 worktree를 지우지 않았습니다: ${worktree} — 확인 뒤 손으로 지우세요`;
-	}
-	const refused = await keptIgnoredRefusal(git, worktree, hooks);
+	const refused = await removalRefusal(git, worktree, sha, hooks);
 	if (refused !== undefined) return refused;
 	await hooks.beforeCleanup?.();
-	await deps.removeWorktree({ repo, worktree, branch });
+	// Asked again: the lane's child ran until `beforeCleanup` stopped it and may have written since.
+	const late = await removalRefusal(git, worktree, sha, hooks);
+	if (late !== undefined) return late;
+	await deps.removeWorktree({ repo, worktree, branch, keepChanges: true });
 	const left = await laneTreeLeft(git, { repo, worktree, branch });
 	return left.length === 0 ? undefined : leftoverCleanup(left);
 }

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { worktreePathOf } from "./docs";
 import type { LaneHostOps } from "./host";
 import { type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
-import { type LaneTree, laneTreeLeft } from "./lane-tree";
+import { type LaneRemoval, laneTreeLeft } from "./lane-tree";
 import { defaultGit } from "./verify";
 
 export { archiveLaneProgress, type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
@@ -23,7 +23,7 @@ export async function removeLaneWorktreeOf(
 	deps: LaneArtifactDeps,
 	ops: LaneHostOps,
 	name: string,
-	input: LaneTree,
+	input: LaneRemoval,
 	preserve = true,
 ): Promise<string[]> {
 	const warn = (e: unknown) =>

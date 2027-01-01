@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Daemon } from "../src/daemon/daemon";
@@ -119,6 +119,41 @@ describe("lane-land", () => {
 			);
 			expect(notice?.content).toContain(started.meta.branch ?? "");
 			expect(notice?.content).not.toContain("지웠습니다");
+		});
+
+		test.each([
+			["an uncommitted file", "late.txt", "미커밋 변경 1건"],
+			["an ignored file worth keeping", ".env", "git이 무시하는 파일 1건(.env)"],
+		])("failLaunch leaves a worktree that holds %s, and says so", async (_what, file, told) => {
+			const { repo } = repoWithOrigin();
+			writeFileSync(join(repo, ".git", "info", "exclude"), ".env\n");
+			const h = harness();
+			const started = await startLandLane(h, repo);
+			const worktree = started.meta.worktree ?? "";
+			writeFileSync(join(worktree, file), "mine\n");
+			await h.manager.failLaunch(started.originKey, "refused");
+			await h.settle();
+			const closed = requireLane(h, started.name);
+			expect(closed.status).toBe("closed");
+			expect(closed.meta.land?.cleanup).toStartWith(told);
+			expect(readFileSync(join(worktree, file), "utf8")).toBe("mine\n");
+			expect(git(repo, "branch", "--list", started.meta.branch ?? "")).not.toBe("");
+			const notice = cardPosts(h.transport, started).find((post) =>
+				(post.content ?? "").startsWith("❌ 레인을 시작하지 못했습니다"),
+			);
+			expect(notice?.content).toContain(told);
+			expect(notice?.content).not.toContain("브랜치를 지웠습니다");
+		});
+
+		test("failLaunch removes a clean worktree and its branch", async () => {
+			const { repo } = repoWithOrigin();
+			const h = harness();
+			const started = await startLandLane(h, repo);
+			await h.manager.failLaunch(started.originKey, "refused");
+			await h.settle();
+			expect(requireLane(h, started.name).meta.land?.cleanup).toBeUndefined();
+			expect(existsSync(started.meta.worktree ?? "")).toBe(false);
+			expect(git(repo, "branch", "--list", started.meta.branch ?? "")).toBe("");
 		});
 
 		test("(r55 F1) a start that fails after the worktree is made logs the surviving branch with the lane id", async () => {

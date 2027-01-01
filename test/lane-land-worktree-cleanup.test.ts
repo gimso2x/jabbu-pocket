@@ -15,6 +15,7 @@ import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { createLaneHostOps } from "../src/lanes/host";
 import { cleanUp, createLaneLander, type LandHooks, type LandRequest } from "../src/lanes/land";
 import { archiveLaneProgress } from "../src/lanes/lane-artifacts";
+import type { LaneRemoval } from "../src/lanes/lane-tree";
 import { MAX_EVIDENCE_FILE_BYTES } from "../src/lanes/manager-constants";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import { createLogger, type Logger } from "../src/log";
@@ -280,25 +281,30 @@ describe("lane-land", () => {
 			const request: LandRequest = { repo, worktree, branch, sha: headOf(worktree), baseBranch: "main", push: false };
 			const removals: string[] = [];
 			const calls: string[] = [];
+			/** What a late writer does at each point of a cleanup that began on a clean worktree. */
+			const late: { stopping?: () => void; removing?: () => void } = {};
 			const hooks: LandHooks = {
 				beforeCleanup: async () => {
 					calls.push("beforeCleanup");
+					late.stopping?.();
 				},
 				preserveEvidence: async () => {
 					calls.push("preserveEvidence");
 				},
 			};
-			const removeWorktree = async (input: { repo: string; worktree: string; branch: string }) => {
+			const removeWorktree = async (input: LaneRemoval) => {
 				removals.push(input.worktree);
+				late.removing?.();
 				await createLaneHostOps().removeWorktree(input);
 			};
 			return {
+				late,
 				repo,
 				worktree,
 				branch,
 				removals,
 				calls,
-				run: () => cleanUp(defaultGit, request, { removeWorktree }, hooks),
+				run: (sha = request.sha) => cleanUp(defaultGit, { ...request, sha }, { removeWorktree }, hooks),
 			};
 		}
 
@@ -328,6 +334,63 @@ describe("lane-land", () => {
 			expect(s.removals).toHaveLength(0);
 			expect(existsSync(join(s.worktree, ".env"))).toBe(true);
 			expect(git(s.repo, "branch", "--list", s.branch)).not.toBe("");
+		});
+
+		test.each([
+			["an uncommitted file", "late.txt", "미커밋 변경 1건"],
+			["an ignored file worth keeping", ".env", "git이 무시하는 파일 1건(.env)"],
+		])("%s written while the child stops keeps the worktree and branch", async (_what, file, told) => {
+			const s = setup();
+			writeFileSync(join(s.repo, ".git", "info", "exclude"), ".env\n");
+			s.late.stopping = () => writeFileSync(join(s.worktree, file), "late\n");
+
+			const note = await s.run();
+
+			expect(note).toContain(told);
+			expect(s.calls).toEqual(["beforeCleanup", "preserveEvidence"]);
+			expect(s.removals).toHaveLength(0);
+			expect(readFileSync(join(s.worktree, file), "utf8")).toBe("late\n");
+			expect(git(s.repo, "branch", "--list", s.branch)).not.toBe("");
+		});
+
+		test("a commit made while the child stops keeps the worktree and branch", async () => {
+			const s = setup();
+			s.late.stopping = () => void commitIn(s.worktree, "late.txt");
+
+			expect(await s.run()).toContain("HEAD ");
+			expect(s.removals).toHaveLength(0);
+			expect(existsSync(join(s.worktree, "late.txt"))).toBe(true);
+		});
+
+		test("a file written after the last look stops git's own removal, whatever the repository hides from status", async () => {
+			const s = setup();
+			git(s.repo, "config", "status.showUntrackedFiles", "no");
+			s.late.removing = () => writeFileSync(join(s.worktree, "late.txt"), "late\n");
+
+			// The removal error ends this run; the landing's retry then finds the file.
+			await expect(s.run()).rejects.toThrow("제거 실패");
+			expect(readFileSync(join(s.worktree, "late.txt"), "utf8")).toBe("late\n");
+			expect(git(s.repo, "branch", "--list", s.branch)).not.toBe("");
+			s.late.removing = undefined;
+			expect(await s.run()).toContain("미커밋 변경 1건");
+		});
+
+		test.each([
+			["with a submodule", false],
+			["whose submodule was taken out again", true],
+		])("a clean worktree %s still goes", async (_what, takenOut) => {
+			const s = setup();
+			const module = makeRepo(repos);
+			git(s.worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", module, "sub");
+			git(s.worktree, "commit", "-q", "-m", "submodule");
+			if (takenOut) {
+				git(s.worktree, "rm", "-q", "-f", "sub", ".gitmodules");
+				git(s.worktree, "commit", "-q", "-m", "no submodule");
+				expect(existsSync(join(s.worktree, ".gitmodules"))).toBe(false);
+			}
+
+			expect(await s.run(headOf(s.worktree))).toBeUndefined();
+			expect(existsSync(s.worktree)).toBe(false);
 		});
 
 		test("only harness state is ignored: cleanUp returns undefined and the worktree and branch go", async () => {

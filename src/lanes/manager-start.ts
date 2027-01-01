@@ -22,6 +22,8 @@ import { laneChecksOf } from "./checker";
 import type { LaneCore } from "./core";
 import { planLocations } from "./declared";
 import { oneLine, worktreePathOf } from "./docs";
+import { neverRejects, removalRefusal } from "./land";
+import { archiveLaneProgress, preserveLaneArtifacts } from "./lane-artifacts";
 import { confirmLaneForce } from "./lane-force";
 import { leftoverCleanup, treeOf } from "./lane-tree";
 import { laneHeadOf, makeLaneWorktree } from "./lane-worktree";
@@ -39,6 +41,7 @@ import { expectsCheck, NO_CHECK_NOTE, parseStartArgs, startDir } from "./start-a
 import { closedDrawn } from "./sync";
 import { buildLanePrompt } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
+import { defaultGit } from "./verify";
 import { resolveWorkerTier } from "./worker-tier";
 import { skipExhaustedWorkerTier } from "./worker-tier-quota";
 import { laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
@@ -291,7 +294,7 @@ export async function startLane(
 
 /**
  * The first prompt was refused (`launchRefusal`) and its child stopped: the lane closes as failed — ❌ root, the
- * reason in the thread, its worktree and branch removed. The registry has no direct working → closed edge, so the
+ * reason in the thread, its worktree and branch removed (both left when files turned up in the worktree). The registry has no direct working → closed edge, so the
  * row goes through `done-claimed` with the failure on both history entries; no claim, review or landing follows.
  */
 async function failLaneLaunch(core: LaneCore, originKey: string, reason: string): Promise<void> {
@@ -300,9 +303,19 @@ async function failLaneLaunch(core: LaneCore, originKey: string, reason: string)
 	const lane = store.getLaneByOrigin(originKey);
 	if (lane === undefined || lane.status !== "working") return;
 	const tree = treeOf(lane);
-	const left = tree === undefined ? [] : await core.removeWorktree(lane.name, tree);
-	const land: LaneLand = { state: "discarded", attempts: 0, reason };
-	if (left.length > 0) land.cleanup = leftoverCleanup(left);
+	const refused =
+		tree === undefined
+			? undefined
+			: await removalRefusal(neverRejects(deps.landGit ?? defaultGit), tree.worktree, lane.meta.baseSha, {
+					preserveEvidence: () => preserveLaneArtifacts(deps, lane.name, tree.worktree),
+					archiveProgress: () => archiveLaneProgress(deps, lane.name, tree.worktree),
+				});
+	const left =
+		tree === undefined || refused !== undefined
+			? []
+			: await core.removeWorktree(lane.name, { ...tree, keepChanges: true });
+	const cleanup = refused ?? (left.length > 0 ? leftoverCleanup(left) : undefined);
+	const land: LaneLand = { state: "discarded", attempts: 0, reason, ...(cleanup === undefined ? {} : { cleanup }) };
 	store.transitionLane(lane.name, "done-claimed", { event: "launch_failed", detail: reason });
 	const closed = store.transitionLane(
 		lane.name,
@@ -311,8 +324,14 @@ async function failLaneLaunch(core: LaneCore, originKey: string, reason: string)
 		{ launchFailed: reason, land },
 	);
 	log.warn("lane_launch_failed", { lane: lane.name, reason });
-	if (left.length > 0) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: left.join(", ") });
-	const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${left.length === 0 ? "고 worktree와 브랜치를 지웠습니다." : `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`}`;
+	if (cleanup !== undefined) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: cleanup });
+	const tidied =
+		cleanup === undefined
+			? "고 worktree와 브랜치를 지웠습니다."
+			: refused === undefined
+				? `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`
+				: `습니다. ${refused}.`;
+	const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${tidied}`;
 	await postInThread(deps, closed, unmention(notice));
 	const synced = await core.sync(closed, "transition");
 	// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open.

@@ -8,6 +8,7 @@ import { createBasedWorktree } from "./base-ref";
 import { assertBranchSafe } from "./branch";
 import { isFullTestArgv } from "./full-test";
 import { hiddenOnHost } from "./host-hidden";
+import type { LaneRemoval } from "./lane-tree";
 import { hashRegularFile, isFileGuardRejection, readRegularFile } from "./read-regular-file";
 
 /** `deterministic`: a file guard refused the path for good (`isFileGuardRejection`), as opposed to a transient I/O failure. */
@@ -24,7 +25,7 @@ export interface LaneHostOps {
 	/** Forks `branch` into `worktree` from the repository's `HEAD`, `--no-track`; fails when the branch or path is unusable. */
 	createWorktree(input: { repo: string; worktree: string; branch: string }): Promise<HostResult<null>>;
 	/** Removal of a worktree and its branch (a failed registration, a landed or discarded lane); throws when a step fails, so the caller can say what survived. */
-	removeWorktree(input: { repo: string; worktree: string; branch: string }): Promise<void>;
+	removeWorktree(input: LaneRemoval): Promise<void>;
 	/**
 	 * `readFile` as the file's bytes (a `sha256` file check hashes them). Only a regular file is read (a symlink, FIFO
 	 * or device is a failure, never a wait) and `within` keeps the read inside that directory.
@@ -106,7 +107,7 @@ export function createLaneHostOps(options: LaneHostOptions = {}): LaneHostOps {
 			return createBasedWorktree((argv) => exec(argv, GIT_TIMEOUT_MS), input);
 		},
 
-		async removeWorktree({ repo, worktree, branch }) {
+		async removeWorktree({ repo, worktree, branch, keepChanges }) {
 			assertPath(repo, worktree);
 			assertBranchSafe(branch);
 			// A read-only dir inside stops `worktree remove` halfway (`.git` gone, tree left): restore u+w first — best-effort, since a worktree already gone fails chmod and the git steps below report the real outcome.
@@ -115,7 +116,15 @@ export function createLaneHostOps(options: LaneHostOptions = {}): LaneHostOps {
 			const listed = async () =>
 				(await git("worktree", "list", "--porcelain")).stdout.includes(`worktree ${worktree}\n`);
 			const branched = async () => (await git("rev-parse", "--verify", "-q", `refs/heads/${branch}`)).code === 0;
-			await mustRemove(["git", "-C", repo, "worktree", "remove", "--force", worktree], worktree, listed);
+			const force = ["git", "-C", repo, "worktree", "remove", "--force", worktree];
+			// `LC_ALL=C` for the refusal read below; a repository's `status.showUntrackedFiles=no` must not hide a new file.
+			const asking = ["env", "LC_ALL=C", "git", "-C", repo, "-c", "status.showUntrackedFiles=all"];
+			const asked = keepChanges ? await exec([...asking, "worktree", "remove", worktree], GIT_TIMEOUT_MS) : undefined;
+			// Git removes a worktree with submodules only by force, clean or not.
+			if (asked === undefined || asked.stdout.includes("containing submodules"))
+				await mustRemove(force, worktree, listed);
+			else if (asked.code !== 0 && (await listed()))
+				throw new Error(`${worktree} 제거 실패: ${unreachableReason(asked)}`);
 			await mustRemove(["git", "-C", repo, "branch", "-D", branch], branch, branched);
 		},
 

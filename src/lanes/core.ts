@@ -7,7 +7,7 @@ import { createGateSlot, type GateSlot } from "./gate-slot";
 import { createLaneHostOps, type LaneHostOps } from "./host";
 import { createGatedLander, type GatedLand } from "./land-gate";
 import { LandProbeCache } from "./land-outside";
-import type { LaneTree } from "./lane-tree";
+import type { LaneRemoval } from "./lane-tree";
 import { archiveLaneProgress, preserveLaneArtifacts, removeLaneWorktreeOf } from "./manager-host";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
@@ -235,7 +235,7 @@ export class LaneCore {
 	}
 
 	/** The one way a lane's worktree goes: see `removeLaneWorktreeOf`. */
-	removeWorktree(name: string, input: LaneTree): Promise<string[]> {
+	removeWorktree(name: string, input: LaneRemoval): Promise<string[]> {
 		return removeLaneWorktreeOf(this.deps, this.ops, name, input);
 	}
 }
