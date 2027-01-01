@@ -21,7 +21,7 @@ bun src/main.ts check-backup-migrates <백업 db 경로> [--home <dir>]   # 이 
 bun src/main.ts freeze [--reason <이유>]  # 킬스위치: ~/.jabbu/FROZEN 작성
 bun src/main.ts unfreeze          # FROZEN 삭제, 해제 시각을 ~/.jabbu/unfrozen-at에 기록. 홈이 없으면 freeze처럼 1
 bun src/main.ts reload            # 실행 중인 데몬이 config.json을 다시 읽음(SIGHUP과 같음)
-bun src/main.ts quota status [--json]            # 프로바이더별 쿼터 보류·수동 해제 상태 조회
+bun src/main.ts quota status [--json]            # 프로바이더별 쿼터 보류·수동 해제 상태 조회(한도 정보가 60분 넘게 묵었으면 줄 끝에 stale_min=<분>)
 bun src/main.ts quota lift [provider] [--minutes N] # 지정 프로바이더(생략 시 전체) 쿼터 보류 한시 해제(기본 60분, 최대 1440분). agy 봇이면 막힌 계정도 푼다(이름을 주면 그 계정만)
 bun src/main.ts quota clear [provider]           # 수동 쿼터 해제 삭제
 bun src/main.ts daemon            # 데몬 본체(systemd 서비스가 실행)

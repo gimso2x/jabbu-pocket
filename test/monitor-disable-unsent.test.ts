@@ -15,6 +15,8 @@ import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const HOUR = 60 * 60_000;
+/** The daemon's clock starts here: the monitors fire on January 1, and `liftQuota` jumps two days ahead. */
+const START = Date.UTC(2026, 5, 15);
 
 /** Turns the event loop until `done` holds; fails after a bounded wait. */
 async function until(done: () => boolean, what: string): Promise<void> {
@@ -65,7 +67,7 @@ describe("turning a monitor off drops its unsent prompt", () => {
 
 	beforeEach(async () => {
 		home = makeHome("jabbu-monitor-off-");
-		offset = 0;
+		offset = START - Date.now();
 		prompts = [];
 		drivers = [];
 		holdTurns = false;

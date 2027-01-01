@@ -2,20 +2,20 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { DiscordChannel } from "../src/discord/channel";
+import { type Api as CiApi, ghApiOf } from "../src/lanes/gh-read";
 import { type PrWatchCtx, PrWatchRunner } from "../src/lanes/manager-pr-watch";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { ProcResult, ProcRunner, PrTools } from "../src/lanes/pr";
-import { type CiApi, type CiVerdict, GITHUB_ACTIONS_APP_ID, readCi } from "../src/lanes/pr-ci";
+import { type CiVerdict, GITHUB_ACTIONS_APP_ID, readCi } from "../src/lanes/pr-ci";
 import {
 	diffPr,
 	excerpt,
-	ghApiOf,
 	PR_WATCH_IGNORE,
 	PR_WATCH_INTERVAL_MS,
 	parsePrRef,
+	prWatchLine,
 	prWatchPass,
 } from "../src/lanes/pr-watch";
-import { prWatchLine } from "../src/lanes/pr-watch-line";
 import { parsePrWatchCommand } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
@@ -997,6 +997,17 @@ describe("readCi verdicts", () => {
 
 	test("pending while one runs", async () => {
 		expect((await readCi(apiOf([run(1, "test", "success"), run(2, "e2e", null)]), REPO, SHA)).verdict).toBe("pending");
+	});
+
+	test("a conclusion it does not know passes nothing: the read waits, whatever else is green", async () => {
+		const unknown = run(2, "lint", "brand_new_conclusion");
+		const read = await readCi(apiOf([run(1, "test", "success"), unknown]), REPO, SHA);
+		expect(read.verdict).toBe("pending");
+		expect(read.jobs.map((job) => [job.name, job.state])).toEqual([
+			["test", "success"],
+			["lint", "pending"],
+		]);
+		expect((await readCi(apiOf([unknown]), REPO, SHA, { required: ["lint"] })).verdict).toBe("pending");
 	});
 
 	test("none when there is no run", async () => {

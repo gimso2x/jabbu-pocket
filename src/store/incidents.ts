@@ -61,7 +61,7 @@ export function countIncident(
 ): IncidentDecision {
 	const keyCol = KEY_COLUMN[table];
 	const signature = incidentSignature(key, sign);
-	return db.transaction((): IncidentDecision => {
+	const write = db.transaction((): IncidentDecision => {
 		const known = db
 			.query(
 				`SELECT status, count, first_at AS firstAt, alerted_at AS alertedAt FROM ${table} WHERE ${keyCol} = ? AND signature = ?`,
@@ -80,7 +80,8 @@ export function countIncident(
 				`UPDATE ${table} SET status = 'alerted', count = ?, first_at = ?, last_at = ?, alerted_at = ? WHERE ${keyCol} = ? AND signature = ?`,
 			).run(count, firstAt, now, alertedAt, key, signature);
 		return { notify, count, firstAt, standing: open !== null };
-	})();
+	});
+	return write.immediate();
 }
 
 /**

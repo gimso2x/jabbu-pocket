@@ -29,8 +29,7 @@ import { acquireLock, currentBootId, LockHeldError } from "../src/lock";
 import { createLogger, type LogFields } from "../src/log";
 import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE } from "../src/ops/heartbeat";
 import { redact } from "../src/redact";
-import type { Store } from "../src/store/db";
-import type { DispatchInput } from "../src/store/db-claim";
+import type { DispatchInput, Store } from "../src/store/db";
 import {
 	CHANNEL,
 	discordBinding,
@@ -524,6 +523,7 @@ describe("daemon", () => {
 					inbound: { pending: 0, dispatched: 0, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
 					monitors: { count: 0, next: null },
 					inboundFailures24h: {}, // no turn failed in this home
+					ownerAttention: { approvals: 0, notDoneLanes: 0, mergeLanes: 0 },
 					openGates: [], // makeHome writes no backup stamp; the boot backup writes the first one
 					hostSessions: { count: expect.any(Number), ceiling: 8 },
 				},

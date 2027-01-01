@@ -483,6 +483,31 @@ describe("monitorRetryDelayMs: toolsMayHaveRun and provider_refusal", () => {
 			monitorRetryDelayMs({ error, attempts: 1, baseBackoffs: BASE_BACKOFFS, now: NOW, timezone: "UTC" }),
 		).toBeUndefined();
 	});
+
+	test("treats cost_cap as permanent on attempt 1 unless retry=true", () => {
+		const error = "[turn failed] cost_cap: Cost cap reached: this session spent $3.00 of its $2.00 cap.";
+		expect(
+			monitorRetryDelayMs({
+				error,
+				attempts: 1,
+				baseBackoffs: BASE_BACKOFFS,
+				now: NOW,
+				timezone: "UTC",
+				toolsMayHaveRun: false,
+			}),
+		).toBeUndefined();
+		expect(
+			monitorRetryDelayMs({
+				error,
+				attempts: 1,
+				baseBackoffs: BASE_BACKOFFS,
+				now: NOW,
+				timezone: "UTC",
+				toolsMayHaveRun: false,
+				retry: true,
+			}),
+		).toBe(BASE_BACKOFFS[0]);
+	});
 });
 
 describe("OriginMailbox monitor failure with tool execution", () => {

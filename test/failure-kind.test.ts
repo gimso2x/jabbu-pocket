@@ -1226,3 +1226,18 @@ describe("classifyFailure: provider_refusal", () => {
 		expect(classifyFailure(msg).kind).toBe(expected);
 	});
 });
+
+describe("failure-notice: cost_cap", () => {
+	test.each([
+		"cost_cap: Cost cap reached: this session spent $3.00 of its $2.00 cap.",
+		"cost_cap: 비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다(이번 턴 $3.20)",
+	])("guides the owner with cost cap and !new guidance instead of retry (%s)", (msg) => {
+		const ownerTail = ownerFailureTail(msg);
+		const toolFreeTail = toolFreeFailureTail(msg);
+		expect(ownerTail).toContain("비용 상한");
+		expect(ownerTail).toContain("!new");
+		expect(ownerTail).not.toBe("다시 보내 주세요");
+		expect(toolFreeTail).toContain("비용 상한");
+		expect(toolFreeTail).toContain("!new");
+	});
+});

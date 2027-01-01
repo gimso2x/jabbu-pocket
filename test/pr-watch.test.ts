@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { type Graphql, ghGraphqlOf } from "../src/lanes/gh-read";
 import type { ProcResult, PrTools } from "../src/lanes/pr";
-import { PR_WATCH_IGNORE, prWatchPass } from "../src/lanes/pr-watch";
-import { type Graphql, ghGraphqlOf, PR_PROBE_FULL_MS, probePass } from "../src/lanes/pr-watch-probe";
+import { PR_PROBE_FULL_MS, PR_WATCH_IGNORE, probePass, prWatchPass } from "../src/lanes/pr-watch";
 import type { LanePrWatch } from "../src/store/lane-meta";
 
 // PR 감시의 GraphQL 변경 프로브: 바뀐 것이 없으면 상세 REST 읽기(`fetchPr`)를 건너뛰고, 프로브가 실패하거나 마지막
