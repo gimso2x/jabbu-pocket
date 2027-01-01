@@ -206,20 +206,41 @@ describe("realProcessRunner signal", () => {
 });
 
 describe("dispatchEnv", () => {
-	test("drops Slack/bot/git prefixes, keeps the rest", () => {
+	test("drops Slack/bot/git prefixes, forces non-interactive git, keeps the rest", () => {
 		const env = dispatchEnv({
 			PATH: "/usr/bin",
 			SLACK_BOT_TOKEN: "x",
 			JABBU_HOME: "/x",
 			GIT_DIR: "/x",
+			GIT_EDITOR: "vim",
+			GIT_SEQUENCE_EDITOR: "nano",
+			GIT_TERMINAL_PROMPT: "1",
+			GCM_INTERACTIVE: "Always",
 			HOME: "/home/u",
 		});
-		expect(env).toEqual({ PATH: "/usr/bin", HOME: "/home/u", LC_ALL: "C.UTF-8", OMP_NONINTERACTIVE: "1" });
+		expect(env).toEqual({
+			PATH: "/usr/bin",
+			HOME: "/home/u",
+			GIT_EDITOR: "false",
+			GIT_SEQUENCE_EDITOR: "false",
+			GIT_TERMINAL_PROMPT: "0",
+			GCM_INTERACTIVE: "Never",
+			LC_ALL: "C.UTF-8",
+			OMP_NONINTERACTIVE: "1",
+		});
 	});
 
 	test("drops the loader injection keys", () => {
 		const env = dispatchEnv({ PATH: "/usr/bin", LD_PRELOAD: "/x.so", DYLD_INSERT_LIBRARIES: "/y", LD_AUDIT: "/z" });
-		expect(env).toEqual({ PATH: "/usr/bin", LC_ALL: "C.UTF-8", OMP_NONINTERACTIVE: "1" });
+		expect(env).toEqual({
+			PATH: "/usr/bin",
+			GIT_EDITOR: "false",
+			GIT_SEQUENCE_EDITOR: "false",
+			GIT_TERMINAL_PROMPT: "0",
+			GCM_INTERACTIVE: "Never",
+			LC_ALL: "C.UTF-8",
+			OMP_NONINTERACTIVE: "1",
+		});
 	});
 });
 

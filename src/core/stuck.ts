@@ -33,7 +33,7 @@ export const STUCK_MAX_STEERS = 3;
 // Timeouts, rate limits, 5xx, dropped connections: waiting may fix them, so the same error a few more times is not
 // necessarily a loop — the thresholds double.
 export const TRANSIENT =
-	/timed?\s*out|timeout|rate[\s_-]?limit|too many requests|\b429\b|\b50[234]\b|\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?[\s:=]+|error\s+)5\d{2}\b|internal server error|gateway timeout|overloaded|bad gateway|service unavailable|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|socket hang up|temporarily unavailable/i;
+	/timed?\s*out|timeout|rate[\s_-]?limit|too many requests|\b429\b|\b50[234]\b|\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?[\s:=]+|error\s+)5\d{2}\b|internal server error|gateway timeout|overloaded|bad gateway|service unavailable|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|socket hang up|temporarily unavailable|websocket closed \((?:1001|1006|1012|1013)\)|(?:stream|websocket) closed before response\.completed|tunnel (?:closed before the response ended|response was cut short)|stream disconnected before completion/i;
 
 /** An error result whose text looks like a transient failure (timeout, rate limit, 5xx, connection reset). */
 function isTransientError(result: unknown, isError: boolean): boolean {

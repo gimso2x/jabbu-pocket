@@ -438,10 +438,30 @@ test("many counter marks on one line without newlines fingerprint in linear time
 	expect(fingerprintOf(`head ${mark} 3 times. again]`)).not.toBe(fingerprintOf("head"));
 });
 
-test("TRANSIENT matches HTTP-context 5xx but not bare numbers", () => {
-	for (const text of ["HTTP 500 Internal Server Error", "HTTP 529 Overloaded", "gateway timeout 504"])
+test("TRANSIENT matches HTTP-context 5xx and dropped omp pass streams, not bare numbers or clean closes", () => {
+	for (const text of [
+		"HTTP 500 Internal Server Error",
+		"HTTP 529 Overloaded",
+		"gateway timeout 504",
+		"websocket closed (1006)",
+		"websocket closed (1001)",
+		"websocket closed (1012)",
+		"websocket closed (1013)",
+		"websocket closed before response.completed",
+		"stream closed before response.completed",
+		"tunnel response was cut short",
+		"tunnel closed before the response ended",
+		"stream disconnected before completion",
+	])
 		expect(TRANSIENT.test(text)).toBe(true);
-	for (const text of ["processed 500 items", "line 500", "500ms elapsed"]) expect(TRANSIENT.test(text)).toBe(false);
+	for (const text of [
+		"processed 500 items",
+		"line 500",
+		"500ms elapsed",
+		"websocket closed (released)",
+		"websocket closed (1000)",
+	])
+		expect(TRANSIENT.test(text)).toBe(false);
 });
 
 test("an error result with HTTP 500 doubles thresholds: steer at 6, cancel at 12", () => {

@@ -19,7 +19,7 @@ import {
 	type OmpEvent,
 	type OmpFinal,
 } from "../src/omp/driver";
-import { buildChildEnv, buildScrubbedChildEnv } from "../src/omp/env";
+import { buildChildEnv, buildScrubbedChildEnv, NONINTERACTIVE_GIT_ENV } from "../src/omp/env";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import {
 	RpcOmpDriver,
@@ -87,13 +87,27 @@ describe("omp-driver", () => {
 				JABBU_HOME: "y",
 				JABBU: "keep-not-prefixed",
 				HOME: "/h",
+				GIT_EDITOR: "vim",
+				GIT_SEQUENCE_EDITOR: "nano",
+				GIT_TERMINAL_PROMPT: "1",
+				GCM_INTERACTIVE: "Always",
 				GONE: undefined,
 			},
 		);
-		expect(env).toEqual({ PATH: "/bin", JABBU: "keep-not-prefixed", HOME: "/h", OMP_WIKI_NOTE_DISABLE: "1" });
+		expect(env).toEqual({
+			PATH: "/bin",
+			JABBU: "keep-not-prefixed",
+			HOME: "/h",
+			...NONINTERACTIVE_GIT_ENV,
+			OMP_WIKI_NOTE_DISABLE: "1",
+		});
+		expect(buildChildEnv({ GIT_EDITOR: "ed" }, { GIT_EDITOR: "vim" }).GIT_EDITOR).toBe("ed");
 		expect(() => buildChildEnv({ SLACK_X: "1" }, {})).toThrow(OmpDriverError);
 		expect(() => buildChildEnv({ DISCORD_BOT_TOKEN: "1" }, {})).toThrow(OmpDriverError);
-		expect(buildChildEnv({}, { LD_PRELOAD: "/x.so", DYLD_INSERT_LIBRARIES: "/y", KEEP: "1" })).toEqual({ KEEP: "1" });
+		expect(buildChildEnv({}, { LD_PRELOAD: "/x.so", DYLD_INSERT_LIBRARIES: "/y", KEEP: "1" })).toEqual({
+			KEEP: "1",
+			...NONINTERACTIVE_GIT_ENV,
+		});
 		expect(() => buildChildEnv({ LD_PRELOAD: "/x.so" }, {})).toThrow(OmpDriverError);
 	});
 
@@ -164,7 +178,7 @@ describe("omp-driver", () => {
 		]);
 		expect(peer.spawned[0]?.options).toEqual({
 			cwd: join(dir, "ws"),
-			env: { PATH: process.env.PATH ?? "", OMP_WIKI_NOTE_DISABLE: "1" },
+			env: { PATH: process.env.PATH ?? "", ...NONINTERACTIVE_GIT_ENV, OMP_WIKI_NOTE_DISABLE: "1" },
 		});
 	});
 

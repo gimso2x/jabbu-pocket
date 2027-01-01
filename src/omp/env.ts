@@ -2,6 +2,18 @@ import { OmpDriverError } from "./driver";
 
 export const RESERVED_ENV_PREFIXES = ["SLACK_", "DISCORD_", "JABBU_", "LD_", "DYLD_"] as const;
 
+/**
+ * Forced (not defaulted) for omp children without a tty: an inherited `GIT_EDITOR=vim` or HTTPS password prompt
+ * hangs a headless turn. `false` (never `true`) makes git refuse with its own message instead of approving an
+ * unread rebase plan or reusing a commit message; explicit caller `extras` still win.
+ */
+export const NONINTERACTIVE_GIT_ENV: Readonly<Record<string, string>> = {
+	GIT_EDITOR: "false",
+	GIT_SEQUENCE_EDITOR: "false",
+	GIT_TERMINAL_PROMPT: "0",
+	GCM_INTERACTIVE: "Never",
+};
+
 const CREDENTIAL_ENV_MARKERS = [
 	"_API_KEY",
 	"_TOKEN",
@@ -44,6 +56,7 @@ function buildFilteredChildEnv(
 		if (scrubCredentials && isCredentialEnvKey(key)) continue;
 		env[key] = value;
 	}
+	if (!scrubCredentials) Object.assign(env, NONINTERACTIVE_GIT_ENV);
 	for (const [key, value] of Object.entries(extras)) {
 		if (RESERVED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) {
 			throw new OmpDriverError("invalid_env", `child env extra "${key}" uses a reserved prefix`);
@@ -55,7 +68,8 @@ function buildFilteredChildEnv(
 
 /**
  * Environment for the omp child: parent env minus keys starting with `SLACK_`, `DISCORD_`,
- * `JABBU_`, `LD_` or `DYLD_` (loader injection), plus caller extras (e.g. `OMP_WIKI_NOTE_DISABLE=1`).
+ * `JABBU_`, `LD_` or `DYLD_` (loader injection), non-interactive git defaults (`NONINTERACTIVE_GIT_ENV`, overriding
+ * inherited values so editors/prompts cannot hang headless runs), plus caller extras (e.g. `OMP_WIKI_NOTE_DISABLE=1`).
  * Extras with a stripped prefix are rejected so the invariant cannot be bypassed.
  */
 export function buildChildEnv(
