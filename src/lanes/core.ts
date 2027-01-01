@@ -5,10 +5,14 @@ import type { LaneLand, LanePr } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { createGateSlot, type GateSlot } from "./gate-slot";
 import { createLaneHostOps, type LaneHostOps } from "./host";
+import { createGatedLander, type GatedLand } from "./land-gate";
 import { LandProbeCache } from "./land-outside";
 import type { LaneTree } from "./lane-tree";
-import { removeLaneWorktreeOf } from "./manager-host";
-import { editCard, ownerOf } from "./manager-thread-io";
+import { archiveLaneProgress, preserveLaneArtifacts, removeLaneWorktreeOf } from "./manager-host";
+import { PrLandHost } from "./manager-pr-land";
+import { PrWatchRunner } from "./manager-pr-watch";
+import { holdReworkWhileFrozen, showLaneResult } from "./manager-result";
+import { editCard, ownerOf, postInThread } from "./manager-thread-io";
 import type { LandRun, LaneManagerDeps, SettleOutcome } from "./manager-types";
 import { repoMatchesCommonDir } from "./repo-match";
 import type { RepoMatcher } from "./same-repo";
@@ -45,6 +49,12 @@ export class LaneCore {
 	/** The review slot (the daemon gives two at once). */
 	readonly reviewSlot: GateSlot;
 	readonly landProbes = new LandProbeCache();
+	readonly land: GatedLand;
+	/** Reads the published external PRs (pr-watch) and the PRs of `land: "pr"` lanes: both run in the background. */
+	readonly prWatch: PrWatchRunner;
+	readonly prLand: PrLandHost;
+	/** Puts up a closed lane's Outcome card (`announceLane`): handed in, as its module is above the verdict that calls it. */
+	readonly announce: (name: string) => Promise<void>;
 	readonly #holds: Record<keyof Holds, Set<string>> = {
 		landing: new Set(),
 		discarding: new Set(),
@@ -91,9 +101,28 @@ export class LaneCore {
 	/** Lanes whose channel was found unregistered by a draw: the skip is logged once per lane per process. */
 	readonly #unroutableWarned = new Set<string>();
 
-	constructor(readonly deps: LaneManagerDeps) {
+	constructor(
+		readonly deps: LaneManagerDeps,
+		announce: (core: LaneCore, name: string) => Promise<void>,
+	) {
+		this.announce = (name) => announce(this, name);
 		this.reviewSlot = deps.gateSlot ?? createGateSlot();
 		this.ops = deps.hostOps ?? createLaneHostOps();
+		this.land = deps.land ?? createGatedLander({ removeWorktree: (input) => this.ops.removeWorktree(input) });
+		this.prWatch = new PrWatchRunner(this);
+		this.prLand = new PrLandHost({
+			deps,
+			removeWorktree: (input) => this.ops.removeWorktree(input),
+			patchLand: (name, patch, entry) => this.patchLand(name, patch, entry),
+			preserve: (name, worktree) => preserveLaneArtifacts(deps, name, worktree),
+			archiveProgress: (name, worktree) => archiveLaneProgress(deps, name, worktree),
+			sync: (row) => this.sync(row, "transition"),
+			showResult: (row, fresh) => showLaneResult(deps, row, fresh),
+			editCard: (row, cardTs, view) => editCard(deps, row, cardTs, view),
+			post: (lane, text) => postInThread(deps, lane, text),
+			send: (name, kind, text) => this.send(name, kind, text),
+			holdRework: (lane, reason) => holdReworkWhileFrozen(deps, this.reworkHeld, lane, reason),
+		});
 	}
 
 	/** Whether the lock is taken; reading it never takes it. */
@@ -198,11 +227,11 @@ export class LaneCore {
 		return sendToLane(this.deps, name, kind, text);
 	}
 
-	/** Redraws a closed lane's Outcome card where it is (an external PR lane's follows `meta.pr`); none posted: nothing. */
-	async redrawCard(lane: LaneRow): Promise<void> {
+	/** Redraws a closed lane's Outcome card, asking the owner, where it is (an external PR lane's follows `meta.pr`); `skipped`: why it is not merged unasked. None posted: nothing. */
+	async redrawCard(lane: LaneRow, skipped?: string[]): Promise<void> {
 		const cardTs = lane.meta.land?.cardTs;
 		if (cardTs !== undefined)
-			await editCard(this.deps, lane, cardTs, { kind: "ask", ownerUserId: ownerOf(this.deps, lane) });
+			await editCard(this.deps, lane, cardTs, { kind: "ask", ownerUserId: ownerOf(this.deps, lane), skipped });
 	}
 
 	/** The one way a lane's worktree goes: see `removeLaneWorktreeOf`. */

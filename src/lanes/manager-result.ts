@@ -1,10 +1,13 @@
-// Manager-owned owner-facing posts the result card, the freeze guard and reservation posts share: they only need
-// `LaneManagerDeps`, so they live here and keep `manager.ts` inside its LOC limit (r66 F4).
+// 결과 카드와 반영의 끝(`finishLanding`), 동결 중 보류, 예약 글처럼 여러 단계가 함께 쓰는 마무리 동작.
+import { readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { renderMentions } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import type { LaneReservation, LaneRow } from "../store/lane-rows";
 import type { LaneCardView } from "./card";
 import { unmention } from "./chat-text";
+import type { LaneCore } from "./core";
+import { REVIEW_FILE_SUFFIXES } from "./manager-constants";
 import { editCard, ownerOf, postCard, postInThread } from "./manager-thread-io";
 import type { LaneManagerDeps, SettleOutcome } from "./manager-types";
 import { tellParent } from "./parent-followup";
@@ -86,7 +89,7 @@ export async function postLaneReservation(
  * text (a landing run again adds none), and the thread gets one line when any was written. A write that fails is
  * logged: the merge stands.
  */
-export async function recordFollowups(deps: LaneManagerDeps, lane: LaneRow): Promise<void> {
+async function recordFollowups(deps: LaneManagerDeps, lane: LaneRow): Promise<void> {
 	const file = deps.followupsFile;
 	if (file === undefined) return;
 	let written: number;
@@ -99,4 +102,61 @@ export async function recordFollowups(deps: LaneManagerDeps, lane: LaneRow): Pro
 	if (written === 0) return;
 	deps.log.info("lane_followups_recorded", { lane: lane.name, count: written });
 	await postInThread(deps, lane, `후속 ${written}건을 장부에 남김`);
+}
+
+/** `text` with every RegExp metacharacter escaped, so a lane id is matched literally. */
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Removes the lane's review files (`<reviewsDir>/<laneId>-<12 hex>.diff`, `.omp.yml` and the
+ * `.cwd` directories); the match is anchored to the file shape, so dropping `foo` never takes `foo-bar`'s
+ * files. A missing one is no error, a failure is logged.
+ */
+export function dropReviewFiles(core: LaneCore, lane: LaneRow): void {
+	const dir = core.deps.reviewer?.reviewsDir;
+	if (dir === undefined) return;
+	const suffix = REVIEW_FILE_SUFFIXES.map((suffix) => escapeRegExp(suffix.slice(1))).join("|");
+	const reviewFile = new RegExp(`^${escapeRegExp(lane.meta.laneId ?? lane.name)}-[0-9a-f]{12}\\.(?:${suffix})$`);
+	let entries: string[];
+	try {
+		entries = readdirSync(dir);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+			core.deps.log.warn("lane_review_files_unreadable", { lane: lane.name, error: String(error) });
+		return;
+	}
+	for (const entry of entries) {
+		if (!reviewFile.test(entry)) continue;
+		try {
+			rmSync(join(dir, entry), { force: true, recursive: true });
+		} catch (error) {
+			core.deps.log.warn("lane_review_file_remove_failed", { lane: lane.name, file: entry, error: String(error) });
+		}
+	}
+}
+
+/**
+ * The one end of a landing: wiki note, review files, thread messages, result card, leftovers. `end` names what differs
+ * between the ways there: a merge not pushed yet and a discard write no `note`, only merged work has `followups`, a push
+ * seen later had its review files dropped by its merge, and `fresh` posts a new card. `cleanUp` is the worktree removal of
+ * a merge made outside: it writes the note itself, before the worktree goes, and returns the row as it then is.
+ */
+export async function finishLanding(
+	core: LaneCore,
+	lane: LaneRow,
+	end: {
+		note?: boolean;
+		cleanUp?: (note: () => Promise<void> | undefined) => Promise<LaneRow | undefined>;
+		reviewFiles?: boolean;
+		followups?: boolean;
+		fresh?: boolean;
+	},
+): Promise<void> {
+	const note = () => core.deps.wikiNotes?.laneLanded(lane);
+	if (end.note) await note();
+	const row = end.cleanUp === undefined ? lane : await end.cleanUp(note);
+	if (end.reviewFiles) dropReviewFiles(core, row ?? lane);
+	if (row === undefined) return;
+	await showLaneResult(core.deps, await core.sync(row, "transition"), end.fresh === true);
+	if (end.followups) await recordFollowups(core.deps, row);
 }

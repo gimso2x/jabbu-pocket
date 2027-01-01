@@ -7,6 +7,13 @@ import type { GitRunner } from "./verify";
 /** A lane's repository, worktree and branch — the three paths a lane-tree operation needs. */
 export type LaneTree = { repo: string; worktree: string; branch: string };
 
+/** Where the lane's work is; `undefined` for a lane without a worktree of its own (an older row). */
+export function treeOf(lane: LaneRow | undefined): LaneTree | undefined {
+	const { repo, worktree, branch } = lane?.meta ?? {};
+	if (repo === undefined || worktree === undefined || branch === undefined) return undefined;
+	return { repo, worktree, branch };
+}
+
 /** Whether the lane's worktree directory and branch ref still exist (each checked once). */
 export async function laneTreeState(
 	git: GitRunner,

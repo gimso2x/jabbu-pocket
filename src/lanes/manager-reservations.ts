@@ -1,16 +1,15 @@
 // 예약(`jabbu_work_start`의 `after`)의 등록·시작·취소·만료와 tick의 예약 처리를 맡는다. manager.ts의 줄 수 래칫 안에서
 // 이 주제를 나눠 둔다.
-import { realpathSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
 import { frozenMessage } from "../ops/freeze";
 import { redact } from "../redact";
-import type { LaneReservation, LaneRow } from "../store/lane-rows";
+import type { LaneReservation } from "../store/lane-rows";
 import type { BorrowThreadRequest } from "./borrow-thread";
 import { unmention } from "./chat-text";
 import type { LaneCore } from "./core";
 import { redactCriterion } from "./docs";
 import { EXPIRY_UNANNOUNCED, LaneInputError, STATE_TEXT } from "./manager-constants";
 import { type LaneReservationMessage, postLaneReservation } from "./manager-result";
+import { startLane } from "./manager-start";
 import { slugify } from "./manager-text";
 import { ownerOfThread } from "./manager-thread-io";
 import type { LaneRequestOutcome } from "./manager-types";
@@ -25,7 +24,7 @@ import {
 	RESERVATION_TTL_MS,
 } from "./reservations";
 import { sameRepo } from "./same-repo";
-import { parseStartArgs } from "./start-args";
+import { parseStartArgs, startDir } from "./start-args";
 import { normalizeLaneTitle } from "./trigger-format";
 import { resolveLaneRepo } from "./worktree";
 
@@ -114,14 +113,7 @@ export async function reserve(core: LaneCore, input: LaneReserveInput): Promise<
 	parseStartArgs(args, core.deps.laneModels?.(input.originKey));
 	if (names.includes(slugify(title)))
 		throw new LaneInputError(`선행 레인 ${slugify(title)}은 이 예약의 레인과 같은 이름입니다 (순환): 제목을 바꾸세요.`);
-	if (!isAbsolute(args.cwd)) throw new LaneInputError(`프로젝트 경로는 절대경로여야 합니다: ${args.cwd}`);
-	let cwd: string;
-	try {
-		cwd = realpathSync(args.cwd);
-		if (!statSync(cwd).isDirectory()) throw new Error("not a directory");
-	} catch {
-		throw new LaneInputError(`프로젝트 경로가 디렉터리가 아니거나 없습니다: ${args.cwd}`);
-	}
+	const cwd = startDir(args.cwd);
 	const found = await resolveLaneRepo(cwd);
 	if (!found.ok) throw new LaneInputError(found.problem);
 	const { repo } = found.value;
@@ -160,11 +152,7 @@ export async function reserve(core: LaneCore, input: LaneReserveInput): Promise<
 }
 
 /** ▶ 시작: the prerequisites and the expiry are read again, then the frozen arguments go to `start`. */
-export async function startReservation(
-	core: LaneCore,
-	start: (input: LaneStartInput) => Promise<LaneRow>,
-	id: number,
-): Promise<LaneRequestOutcome> {
+export async function startReservation(core: LaneCore, id: number): Promise<LaneRequestOutcome> {
 	const { store, clock, log } = core.deps;
 	const reservation = store.getLaneReservation(id);
 	if (reservation === undefined) return { handled: false, text: `예약 #${id}을 찾을 수 없습니다.` };
@@ -193,7 +181,7 @@ export async function startReservation(
 		return { handled: false, text: `예약 #${id}은 이미 시작 중입니다.` };
 	core.starts.reservations.add(id);
 	try {
-		const lane = await start({
+		const lane = await startLane(core, {
 			...startInputOf(reservation.startArgs),
 			parentOrigin: reservation.originKey,
 		});
