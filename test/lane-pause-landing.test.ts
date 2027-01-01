@@ -633,7 +633,9 @@ describe("a landing that has to go back to work while frozen", () => {
 
 	test("red CI: the lane stays closed with one notice, and the first check after the unfreeze steers it once", async () => {
 		const { fx, h, lane } = await opened();
-		const prompts = () => [...h.prompts(lane.originKey), ...h.steers(lane.originKey)].filter((p) => p.includes("CI"));
+		// Not a bare "CI": the lane's first prompt carries random temp folder names, which can spell it.
+		const prompts = () =>
+			[...h.prompts(lane.originKey), ...h.steers(lane.originKey)].filter((p) => p.includes("CI 실패"));
 		h.freeze(true);
 		fx.fake.setCi(lane.sha, "failure");
 		await poll(h);
