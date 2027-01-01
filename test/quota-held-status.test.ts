@@ -180,7 +180,8 @@ describe("AC-2 a message in a conversation its provider's limit holds", () => {
 		const failing = PromptedDriver.turnOf("한도 오류");
 		await started.inject({ origin: `discord/ch/${CHANNEL}`, asOwner: true, text: "한도 오류" });
 		(await failing).release();
-		await transport.waitForPosts((text) => text.includes("429"), 1, 3_000);
+		// Not a bare "429": the inject post before it carries a random hex id, which can spell it.
+		await transport.waitForPosts((text) => text.startsWith("[turn failed]"), 1, 3_000);
 		const before = transport.posts(isRunning).length;
 		await say(2, "끼워 넣는 글");
 		await transport.waitForPosts(isHoldNotice, 1, 3_000);
