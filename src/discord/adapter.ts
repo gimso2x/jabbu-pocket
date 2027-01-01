@@ -137,6 +137,8 @@ const DEFERRED_UPDATE_MESSAGE = 6;
 const EPHEMERAL = 64;
 /** The ephemeral line after a click that was acknowledged but could not be carried out. */
 const ACTION_FAILURE_TEXT = "버튼을 처리하지 못했습니다 — 다시 눌러 주세요";
+/** Ephemeral answer when a button click comes from a server outside `channels.discord.guildIds`. */
+const ACTION_GUILD_DENIED_TEXT = "이 서버에서는 버튼 요청을 받지 않습니다";
 /** Messages whose refused-thread notice was posted; the set is emptied past this. */
 const THREAD_NOTICE_MEMORY = 1000;
 /** Characters of the replied-to post put in the prompt's context line. */
@@ -601,6 +603,7 @@ export class DiscordAdapter implements ChannelAdapter {
 					clock: this.#clock,
 					log: this.#log,
 					ownerUserId: this.#owner,
+					guildIds: () => this.#guildIds,
 				},
 				interaction,
 			);
@@ -621,6 +624,15 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (!isOwner(userId, this.#owner)) {
 				this.#log.warn("action_denied", { user: userId });
 				await respond({ type: CHANNEL_MESSAGE, data: { content: DENIED_TEXT, flags: EPHEMERAL } });
+				return;
+			}
+			if (
+				interaction.guild_id !== undefined &&
+				this.#guildIds !== undefined &&
+				!this.#guildIds.has(interaction.guild_id)
+			) {
+				this.#log.warn("action_guild_denied", { guild: interaction.guild_id, id: interaction.id });
+				await respond({ type: CHANNEL_MESSAGE, data: { content: ACTION_GUILD_DENIED_TEXT, flags: EPHEMERAL } });
 				return;
 			}
 			const customId = interaction.data?.custom_id;

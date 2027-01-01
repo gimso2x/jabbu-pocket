@@ -26,6 +26,8 @@ export interface SecretModalDeps {
 	clock: AdapterClock;
 	log: Logger;
 	ownerUserId: string;
+	/** Servers whose secret modals are taken (`channels.discord.guildIds`), read per interaction: a reload changes it. */
+	guildIds?: (() => ReadonlySet<string> | undefined) | undefined;
 }
 
 interface NormalizedSecretModalOptions {
@@ -54,6 +56,7 @@ const CHANNEL_MESSAGE = 4;
 const MODAL_RESPONSE = 9;
 const EPHEMERAL = 64;
 const EXPIRED_TEXT = "만료되었거나 이미 처리된 요청입니다.";
+const GUILD_DENIED_TEXT = "이 서버에서는 비밀 입력을 받지 않습니다";
 const INVALID_INPUT_TEXT = "입력 형식이 올바르지 않습니다. 다시 시도해 주세요.";
 const ACK_TEXT = "✅ 입력을 안전하게 전달했습니다.";
 
@@ -238,6 +241,11 @@ export async function handleSecretModalInteraction(
 		if (!isOwner(userId, deps.ownerUserId)) {
 			deps.log.warn("secret_modal_denied", { user: userId });
 			return await respond(ephemeralResponse(DENIED_TEXT));
+		}
+		const guildIds = deps.guildIds?.();
+		if (interaction.guild_id !== undefined && guildIds !== undefined && !guildIds.has(interaction.guild_id)) {
+			deps.log.warn("secret_modal_guild_denied", { guild: interaction.guild_id, id: interaction.id });
+			return await respond(ephemeralResponse(GUILD_DENIED_TEXT));
 		}
 		if (interaction.type === BUTTON) {
 			const options = deps.broker.peek(customId);
