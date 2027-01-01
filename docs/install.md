@@ -310,7 +310,7 @@ jb doctor
 [`packaging/`](../packaging)의 `jabbu.service`·`jabbu-backup.service`·`.timer`·`jabbu-gc.service`·`.timer`·`jabbu-dashboard.service`는 템플릿이며, `units render`가 `@BUN@`·`@REPO_DIR@`를 지금 실행한 bun(`process.execPath`)·이 체크아웃으로, `@PATH@`를 그 bun 폴더·`~/.local/bin`·`~/.bun/bin`(`HOME` 기준)과 `/usr/local/bin:/usr/bin:/bin`으로 채워 씁니다.
 `jabbu-dashboard.service`(`ExecStart=… src/main.ts dashboard`, `Restart=on-failure`)는 config에 `dashboard.port`를 넣은 뒤 `systemctl --user enable --now jabbu-dashboard`로 켭니다(데몬 재시작 불필요).
 
-- 서비스 `ExecStart`는 bun에 `--no-env-file`을 붙입니다(bun이 작업 디렉터리·`~/.env`를 읽어 자식에게 물려주면 omp 자식 환경에 그 키가 한 번 더 섞임. omp는 자기 `~/.env`를 스스로 읽음).
+- 서비스 `ExecStart`는 bun에 `--no-env-file --config=/dev/null`을 붙입니다. `--no-env-file`은 bun이 작업 디렉터리·`~/.env`를 읽어 자식에게 물려주지 않게 하고(omp 자식 환경에 그 키가 한 번 더 섞임. omp는 자기 `~/.env`를 스스로 읽음), `--config=/dev/null`은 작업 디렉터리 `bunfig.toml`의 `preload`가 실행되지 않게 합니다. `jb`(`src/main.ts`의 shebang)에도 같은 두 플래그가 붙습니다.
 - `JABBU_HOME`을 지정했으면 서비스마다 `Environment=JABBU_HOME=<경로>`가 들어갑니다.
 - `jabbu-gc.service`는 `gc --after-backup`으로 돌아, 04:30 백업이 있으면 그대로 쓰고 없거나 1시간이 지났으면 백업부터 만듭니다([백업](operations.md#백업)). `Requires=jabbu-backup.service`가 든 예전 유닛은 매일 백업을 두 번 돌리니, 그 파일을 옮겨 두고 `jb units render`와 `systemctl --user daemon-reload`를 다시 실행합니다.
 
@@ -362,9 +362,9 @@ systemctl --user enable --now jabbu-<이름> jabbu-<이름>-backup.timer jabbu-<
 ```sh
 # 재기동 루프: 데몬이 끝나면 5초 뒤 다시 띄운다(jabbu.lock 잠금이 있어 데몬이 둘 뜨지 않음)
 mkdir -p ~/.jabbu/logs
-setsid nohup sh -c 'cd ~/opt/jabbu && while :; do bun --no-env-file src/main.ts daemon; sleep 5; done' >> ~/.jabbu/logs/daemon-loop.log 2>&1 &
+setsid nohup sh -c 'cd ~/opt/jabbu && while :; do bun --no-env-file --config=/dev/null src/main.ts daemon; sleep 5; done' >> ~/.jabbu/logs/daemon-loop.log 2>&1 &
 # cron이 있으면 타이머 대신
-( crontab -l 2>/dev/null; echo '30 4 * * * cd ~/opt/jabbu && bun --no-env-file src/main.ts backup'; echo '45 4 * * * cd ~/opt/jabbu && bun --no-env-file src/main.ts gc' ) | crontab -
+( crontab -l 2>/dev/null; echo '30 4 * * * cd ~/opt/jabbu && bun --no-env-file --config=/dev/null src/main.ts backup'; echo '45 4 * * * cd ~/opt/jabbu && bun --no-env-file --config=/dev/null src/main.ts gc' ) | crontab -
 # 새 버전 반영: drain 뒤 잠금 파일의 pid로 SIGTERM — 루프가 새 코드로 다시 띄운다
 jb update --no-restart && jb drain --wait --timeout 60 \
   && kill -TERM "$(bun -e 'console.log(JSON.parse(await Bun.file(process.env.HOME + "/.jabbu/jabbu.lock").text()).pid)')"

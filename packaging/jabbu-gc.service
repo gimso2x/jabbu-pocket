@@ -10,6 +10,6 @@ After=jabbu-backup.service
 [Service]
 Type=oneshot
 Environment=PATH=@PATH@
-ExecStart=@BUN@ --no-env-file @REPO_DIR@/src/main.ts gc --after-backup
+ExecStart=@BUN@ --no-env-file --config=/dev/null @REPO_DIR@/src/main.ts gc --after-backup
 # Room for a backup and its off-site copy when gc makes them itself.
 TimeoutStartSec=20min

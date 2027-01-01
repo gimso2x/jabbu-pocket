@@ -191,10 +191,12 @@ describe("units (qa-j #7 #8)", () => {
 			repoDir: "/srv/my repo",
 			home: "/home/a b",
 		});
-		expect(text).toContain('ExecStart="/opt/my bun/bin/bun" --no-env-file "/srv/my repo/src/main.ts" daemon');
+		expect(text).toContain(
+			'ExecStart="/opt/my bun/bin/bun" --no-env-file --config=/dev/null "/srv/my repo/src/main.ts" daemon',
+		);
 		expect(text).toMatch(/^Environment="PATH=\/opt\/my bun\/bin:\/home\/a b\/\.local\/bin:/m);
 		const plain = renderUnit("jabbu.service", template, { bun: "/opt/bun", repoDir: "/srv/repo", home: "/home/a" });
-		expect(plain).toContain("ExecStart=/opt/bun --no-env-file /srv/repo/src/main.ts daemon");
+		expect(plain).toContain("ExecStart=/opt/bun --no-env-file --config=/dev/null /srv/repo/src/main.ts daemon");
 	});
 
 	test("#8 a dangling symlink above --out is a usage error, not a raw ENOENT", () => {

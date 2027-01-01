@@ -47,8 +47,8 @@ import {
 	buildFloorsPrompt,
 	headlessFloorsPrompt,
 	JABBU_BUN,
+	JABBU_BUN_FLAGS,
 	JABBU_MAIN,
-	JABBU_NO_ENV_FILE,
 	jabbuCli,
 	spawnSystemPrompt,
 } from "../src/safety/prompt";
@@ -303,7 +303,7 @@ describe("floors prompt answer format", () => {
 		for (const originKey of ["discord/ch/1/t/2"]) {
 			const line = backgroundResumeLine(originKey, {});
 			expect(line).toContain(
-				`\`${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject <이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로> --as-owner --followup-id <id> --text '[자동 후속]`,
+				`\`${JABBU_BUN} ${JABBU_BUN_FLAGS.join(" ")} ${JABBU_MAIN} inject <이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로> --as-owner --followup-id <id> --text '[자동 후속]`,
 			);
 			expect(line).toContain("followup arm --label");
 			expect(line).toContain("followup disarm <id>");
@@ -313,16 +313,16 @@ describe("floors prompt answer format", () => {
 			expect(buildFloorsPrompt("/s", originKey)).toContain(backgroundResumeLine(originKey) as string);
 			// A second install (JABBU_HOME set) names its own home, else the inject reaches the default ~/.jabbu socket.
 			expect(backgroundResumeLine(originKey, { JABBU_HOME: "/h/.jabbu-x" })).toContain(
-				`\`env JABBU_HOME=/h/.jabbu-x ${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject <이 턴 머리의`,
+				`\`env JABBU_HOME=/h/.jabbu-x ${JABBU_BUN} ${JABBU_BUN_FLAGS.join(" ")} ${JABBU_MAIN} inject <이 턴 머리의`,
 			);
 		}
 		// Two threads of one channel share the same system prompt text.
 		expect(backgroundResumeLine("discord/ch/1/t/2", {})).toBe(backgroundResumeLine("discord/ch/1/t/9", {}));
-		expect(jabbuCli({ JABBU_HOME: "" })).toBe(`${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN}`);
+		expect(jabbuCli({ JABBU_HOME: "" })).toBe(`${JABBU_BUN} ${JABBU_BUN_FLAGS.join(" ")} ${JABBU_MAIN}`);
 		expect(jabbuCli({ JABBU_HOME: "/h/a b" })).toBe(
-			`env 'JABBU_HOME=/h/a b' ${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN}`,
+			`env 'JABBU_HOME=/h/a b' ${JABBU_BUN} ${JABBU_BUN_FLAGS.join(" ")} ${JABBU_MAIN}`,
 		);
-		expect(JABBU_NO_ENV_FILE).toBe("--no-env-file");
+		expect(JABBU_BUN_FLAGS).toEqual(["--no-env-file", "--config=/dev/null"]);
 		expect(JABBU_MAIN).toBe(join(import.meta.dir, "..", "src", "main.ts"));
 		// A detached systemd unit has no ~/.bun/bin on PATH: the line names this bun by absolute path (11-11 exit 127).
 		expect(JABBU_BUN).toBe(process.execPath);

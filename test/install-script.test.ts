@@ -110,7 +110,7 @@ describe("install-script", () => {
 			const r = run(f, { JABBU_MEMORY_EMBEDDING: "local" });
 			expect(r.code).toBe(0);
 			expect(readFileSync(f.log, "utf8")).toBe(
-				"install --frozen-lockfile\nlink\n--no-env-file src/main.ts omp embedding setup --local\n",
+				"install --frozen-lockfile\nlink\n--no-env-file --config=/dev/null src/main.ts omp embedding setup --local\n",
 			);
 			const url = run(f, {
 				JABBU_DIR: join(f.root, "u"),
@@ -119,7 +119,7 @@ describe("install-script", () => {
 			});
 			expect(url.code).toBe(0);
 			expect(readFileSync(f.log, "utf8")).toEndWith(
-				"--no-env-file src/main.ts omp embedding setup --url http://127.0.0.1:8318/v1 --key-file /k\n",
+				"--no-env-file --config=/dev/null src/main.ts omp embedding setup --url http://127.0.0.1:8318/v1 --key-file /k\n",
 			);
 			const off = run(f, { JABBU_DIR: join(f.root, "o") });
 			expect(off.out).toContain("메모리 임베딩: 건너뜀");

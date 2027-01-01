@@ -93,7 +93,7 @@ off) echo "메모리 임베딩: 건너뜀(나중에: jb omp embedding setup --lo
 		[ -z "${JABBU_MEMORY_EMBEDDING_KEY_FILE:-}" ] || set -- "$@" --key-file "$JABBU_MEMORY_EMBEDDING_KEY_FILE"
 	fi
 	echo "메모리 임베딩 설정: jb omp embedding setup $*"
-	bun --no-env-file src/main.ts omp embedding setup "$@" ||
+	bun --no-env-file --config=/dev/null src/main.ts omp embedding setup "$@" ||
 		fail "메모리 임베딩 설정 실패(설치는 끝났습니다). 원인을 고친 뒤: jb omp embedding setup $*"
 	;;
 esac

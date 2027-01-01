@@ -152,7 +152,8 @@ describe("test-infra", () => {
 	});
 
 	describe("a rendered systemd unit carries a hostile path as one quoted word", () => {
-		const template = "[Service]\nExecStart=@BUN@ --no-env-file @REPO_DIR@/src/main.ts\nEnvironment=PATH=@PATH@\n";
+		const template =
+			"[Service]\nExecStart=@BUN@ --no-env-file --config=/dev/null @REPO_DIR@/src/main.ts\nEnvironment=PATH=@PATH@\n";
 
 		test("a path with spaces, quotes or substitutions is one double-quoted ExecStart= word", () => {
 			const dir = scratch();
@@ -165,9 +166,9 @@ describe("test-infra", () => {
 			// the characters systemd itself reads inside double quotes (`\`, `"` and `$`) are escaped — `$` is doubled, so
 			// a `${VAR}` in the path reaches the program literally instead of expanding.
 			const escaped = `${repoDir}/src/main.ts`.replace(/[\\"]/g, "\\$&").replace(/\$/g, () => "$$");
-			expect(execLine).toBe(`ExecStart=${bun} --no-env-file "${escaped}"`);
+			expect(execLine).toBe(`ExecStart=${bun} --no-env-file --config=/dev/null "${escaped}"`);
 			// systemd splits a directive at unquoted whitespace: every space of the line is inside the quoted word or
-			// between the three words, and the quoted word comes back whole.
+			// between the four words, and the quoted word comes back whole.
 			const words: string[] = [];
 			let current = "";
 			let quoted = false;
@@ -191,7 +192,12 @@ describe("test-infra", () => {
 			if (current !== "") words.push(current);
 			expect(quoted).toBe(false);
 			// The word comes back whole; the `$$` in it is systemd's literal-dollar escape, collapsed back to `$` on read.
-			expect(words).toEqual([`ExecStart=${bun}`, "--no-env-file", `${repoDir.replace(/\$/g, () => "$$")}/src/main.ts`]);
+			expect(words).toEqual([
+				`ExecStart=${bun}`,
+				"--no-env-file",
+				"--config=/dev/null",
+				`${repoDir.replace(/\$/g, () => "$$")}/src/main.ts`,
+			]);
 			// The name is carried whole, not interpreted: nothing in it ran in this directory.
 			expect(shellSideEffects(dir)).toEqual([]);
 		});

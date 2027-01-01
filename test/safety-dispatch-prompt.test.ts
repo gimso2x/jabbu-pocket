@@ -10,8 +10,8 @@ import {
 	buildFloorsPrompt,
 	headlessFloorsPrompt,
 	JABBU_BUN,
+	JABBU_BUN_FLAGS,
 	JABBU_MAIN,
-	JABBU_NO_ENV_FILE,
 	jabbuCli,
 	type PersonaFiles,
 	PINNED_OWNER_DOCS_FILE,
@@ -220,20 +220,20 @@ describe("jabbuCli paths", () => {
 	test("a bun or checkout path with a blank or a quote stays one word", () => {
 		const bun = "/opt/my tools/bun";
 		const main = "/srv/o'neil; touch x/src/main.ts";
-		expect(words(jabbuCli({}, bun, main))).toEqual([bun, JABBU_NO_ENV_FILE, main]);
+		expect(words(jabbuCli({}, bun, main))).toEqual([bun, ...JABBU_BUN_FLAGS, main]);
 		expect(words(jabbuCli({ JABBU_HOME: "/h/a b" }, bun, main))).toEqual([
 			"env",
 			"JABBU_HOME=/h/a b",
 			bun,
-			JABBU_NO_ENV_FILE,
+			...JABBU_BUN_FLAGS,
 			main,
 		]);
 	});
 
 	test("ordinary paths are written without quotes, as before", () => {
 		expect(jabbuCli({}, "/usr/bin/bun", "/srv/jabbu/src/main.ts")).toBe(
-			`/usr/bin/bun ${JABBU_NO_ENV_FILE} /srv/jabbu/src/main.ts`,
+			`/usr/bin/bun ${JABBU_BUN_FLAGS.join(" ")} /srv/jabbu/src/main.ts`,
 		);
-		expect(words(jabbuCli({}))).toEqual([JABBU_BUN, JABBU_NO_ENV_FILE, JABBU_MAIN]);
+		expect(words(jabbuCli({}))).toEqual([JABBU_BUN, ...JABBU_BUN_FLAGS, JABBU_MAIN]);
 	});
 });

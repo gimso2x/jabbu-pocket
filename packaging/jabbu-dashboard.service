@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=PATH=@PATH@
-ExecStart=@BUN@ --no-env-file @REPO_DIR@/src/main.ts dashboard
+ExecStart=@BUN@ --no-env-file --config=/dev/null @REPO_DIR@/src/main.ts dashboard
 Restart=on-failure
 RestartSec=5
 

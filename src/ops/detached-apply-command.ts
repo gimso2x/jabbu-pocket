@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { JABBU_BUN_FLAGS } from "../safety/prompt";
 
 /** Prefix of every unit `apply --detach` (and `!restart`) starts; `jabbu-apply-<stamp>-<4 hex>`. */
 export const APPLY_UNIT_PREFIX = "jabbu-apply-";
@@ -29,8 +30,8 @@ export function detachedApplyCommand(input: {
 			`--working-directory=${input.repoDir}`,
 			...setenv,
 			input.bun,
-			// As the rendered units: no `.env` of the working directory swept up by Bun and handed on to the omp child.
-			"--no-env-file",
+			// As the rendered units: neither the working directory's `.env` nor its `bunfig.toml` is taken in by Bun.
+			...JABBU_BUN_FLAGS,
 			join(input.repoDir, "src", "main.ts"),
 			...input.childArgs,
 		],
