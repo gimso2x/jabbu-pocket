@@ -17,7 +17,7 @@ import { type ChatPlatform, parseChatOrigin, platformOfConversationId } from "..
 import type { Logger } from "../log";
 import { maskKnownFragments, redact, secretShapes } from "../redact";
 import type { ApprovalBroker, ApprovalDetail, ApprovalResult } from "./approval";
-import { protectedDirs } from "./forbidden-paths";
+import { isForbiddenEnvBasename, protectedDirs } from "./forbidden-paths";
 import { isInside } from "./inside";
 import { sendFileToolName } from "./prompt";
 
@@ -188,6 +188,7 @@ export function readUploadable(
 	const refuseProtected = (real: string): string => {
 		if (forbidden.some((dir) => isInside(real, dir)))
 			throw new Error("upload refused: path is in a protected directory");
+		if (isForbiddenEnvBasename(basename(real))) throw new Error("upload refused: environment file may contain secrets");
 		return real;
 	};
 	const allowedRealPath = (): string => {

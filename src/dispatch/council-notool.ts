@@ -117,9 +117,25 @@ function packUnits(units: string[], maxBytes: number, prefix = ""): string[] {
 	return out;
 }
 
+/** Splits `text` before `prefix` only at offset 0 or right after LF (never after bare `\r`, `\u2028`, or `\u2029`). */
+function splitAtLfPrefix(text: string, prefix: string): string[] {
+	const needle = `\n${prefix}`;
+	const starts: number[] = [];
+	for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+		starts.push(at + 1);
+	}
+	if (starts.length === 0) return text === "" ? [] : [text];
+	const parts: string[] = [];
+	if (starts[0] !== 0) parts.push(text.slice(0, starts[0]));
+	for (let i = 0; i < starts.length; i++) {
+		parts.push(text.slice(starts[i], starts[i + 1]));
+	}
+	return parts;
+}
+
 function splitDiffSection(section: string, maxBytes: number): string[] {
 	if (byteLength(section) <= maxBytes) return [section];
-	const hunks = section.split(/(?=^@@ )/m);
+	const hunks = splitAtLfPrefix(section, "@@ ");
 	const header = hunks[0] ?? "";
 	if (hunks.length <= 1 || byteLength(header) >= maxBytes - 512) return packUnits(section.split(/(?<=\n)/), maxBytes);
 	return hunks
@@ -138,8 +154,7 @@ export function splitMaterialChunks(
 	maxChunks = NO_TOOL_MAX_CHUNKS,
 ): { chunks: string[]; truncated: boolean } {
 	if (byteLength(material) <= maxBytes) return { chunks: [material], truncated: false };
-	const atomic = material
-		.split(/(?=^diff --git )/m)
+	const atomic = splitAtLfPrefix(material, "diff --git ")
 		.filter(Boolean)
 		.flatMap((s) => splitDiffSection(s, maxBytes));
 	const chunks = packUnits(atomic, maxBytes);

@@ -11,6 +11,10 @@ export const HTTP_402 =
 const BILLING_WORDING =
 	/insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required|billing[\s_-]?hard[\s_-]?limit(?:[\s_-]?reached)?/i;
 
+/** OpenRouter's transient 402 credit hold for in-flight requests: clears by waiting, unlike empty-balance billing 402s. */
+export const IN_FLIGHT_CREDIT_HOLD =
+	/\bin_flight_budget_exhausted\b|\bopenrouter_in_flight_budget\b|\bexceed\s+your\s+available\s+credits\s+given\s+your\s+current\s+in-flight\s+requests\b/i;
+
 const DAILY_LIMIT =
 	/\b(?:requests?|tokens?)[\s_-]+per[\s_-]+day\b|\bfree-models-per-day\b|\bdaily[\s_-]+(?:limit|quota|cap)\b|\b[rt]pd\b/i;
 
@@ -180,6 +184,7 @@ const RETRY_IN_PATTERN = new RegExp(`\\b(?:retry(?:\\s+again)?|try\\s+again)\\s+
 
 /** Whether `reason` indicates exhausted billing/credits or HTTP 402. */
 export function isBillingExhausted(reason: string): boolean {
+	if (IN_FLIGHT_CREDIT_HOLD.test(reason)) return false;
 	return HTTP_402.test(reason) || BILLING_WORDING.test(reason);
 }
 
@@ -212,6 +217,7 @@ export function isPayloadTooLarge(reason: string): boolean {
 
 /** Splits `provider_limit` into durable `quota` vs short-window `rate_limited`; defaults conservatively to `quota`. */
 export function classifyLimitScope(reason: string): ProviderLimitScope {
+	if (IN_FLIGHT_CREDIT_HOLD.test(reason)) return "rate_limited";
 	if (isBillingExhausted(reason) || DAILY_LIMIT.test(reason)) return "quota";
 	if (SHORT_WINDOW_RATE_LIMIT.test(reason)) return "rate_limited";
 	if (THROTTLED.test(reason) && !USAGE_CAPPED.test(reason)) return "rate_limited";

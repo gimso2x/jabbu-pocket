@@ -55,12 +55,23 @@ function headerPath(rest: string): string {
 	return unquoteGitPath(rest)?.replace(/^a\//, "") ?? rest.slice(3);
 }
 
+/** Splits `git diff` output only at LF boundaries before `diff --git ` (never after bare `\r`, `\u2028`, or `\u2029`). */
+function splitDiffChunks(text: string): string[] {
+	const header = "diff --git ";
+	const needle = `\n${header}`;
+	const starts = text.startsWith(header) ? [0] : [];
+	for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+		starts.push(at + 1);
+	}
+	return starts.map((start, index) => text.slice(start + header.length, starts[index + 1]));
+}
+
 /** Splits `git diff` output into files; counts come from the whole text, the hunks are masked and capped. */
 export function parseDiff(text: string): { files: DiffFile[]; truncated: boolean } {
 	const files: DiffFile[] = [];
 	let truncated = false;
 	let budget = DIFF_TOTAL_MAX;
-	for (const chunk of text.split(/^diff --git /m).slice(1)) {
+	for (const chunk of splitDiffChunks(text)) {
 		const lines = chunk.split("\n");
 		const first = lines.shift() ?? "";
 		const binary = lines.some((line) => line.startsWith("Binary files ") || line === "GIT binary patch");

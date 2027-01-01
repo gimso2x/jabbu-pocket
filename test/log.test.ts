@@ -171,6 +171,64 @@ describe("log", () => {
 			}
 		});
 
+		test("tokens behind escapes inside nested objects and keys are redacted before serializing", () => {
+			const body = ["TEST", "0123456789abcdefghij"].join("");
+			const sk = ["sk", "ant", "api03", body].join("-");
+			const hf = ["hf", body].join("_");
+			const aiza = ["AI", "za", "0123456789abcdefghijABCDEFGHIJKLMNO"].join("");
+			const ya29 = ["ya29", body].join(".");
+			const { lines, log } = capture();
+			log.info("evt", {
+				nested: {
+					nl: `line1\n${sk}`,
+					tab: `col1\t${hf}`,
+					slash: `dir\\${aiza}`,
+					list: [{ v: `x\n${ya29}` }],
+				},
+			});
+			const line = lines[0] ?? "";
+			expect(line).toContain("[REDACTED]");
+			expect(line).not.toContain(body);
+			expect(line).not.toContain("0123456789abcdefghijABCDEFGHIJKLMNO");
+
+			const cyclic: Record<string, unknown> = { [`k\n${hf}`]: "ok" };
+			cyclic.self = cyclic;
+			log.info("cyclic_key", { obj: cyclic });
+			const cyclicLine = lines[1] ?? "";
+			expect(cyclicLine).toContain("[REDACTED]");
+			expect(cyclicLine).toContain("[circular]");
+			expect(cyclicLine).not.toContain(body);
+		});
+
+		test("an indexed secret split by a newline inside a nested object leaves no 16-char fragment", () => {
+			const secret = "Mp4Kx8Vr2Tn6Qw9Yb5Hd1Jc7Lf3"; // gitleaks:allow (fake secret)
+			indexSecretValue(secret);
+			try {
+				const { lines, log } = capture();
+				log.info("evt", { nested: { arr: [`pre ${secret.slice(0, 12)}\n${secret.slice(12)} post`] } });
+				const line = lines[0] ?? "";
+				expect(line).toContain("[REDACTED]");
+				for (let start = 0; start + 16 <= secret.length; start++)
+					expect(line).not.toContain(secret.slice(start, start + 16));
+			} finally {
+				clearSecretIndex();
+			}
+		});
+
+		test("a redactor that throws only on a nested string still emits log_redact_failed", () => {
+			const lines: string[] = [];
+			const log = createLogger({
+				sink: (l) => lines.push(l),
+				clock,
+				redact: (text) => {
+					if (text === "boom") throw new Error("nested fail");
+					return text;
+				},
+			});
+			log.info("evt", { nested: { value: "boom" } });
+			expect(lines).toEqual(["ts=2026-10-19T12:00:00.000Z level=error event=log_redact_failed"]);
+		});
+
 		test("errorFields keeps the message and the first 5 stack frames, skipping the message line", () => {
 			const err = new Error("boom");
 			err.stack = [

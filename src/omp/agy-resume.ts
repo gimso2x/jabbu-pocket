@@ -121,7 +121,7 @@ const trimLowHalf = (text: string): string => (/^[\uDC00-\uDFFF]/.test(text) ? t
 function formatToolArgs(args: unknown): string {
 	if (args === undefined || args === null) return "";
 	if (isRecord(args) && Object.keys(args).length === 0) return "";
-	const raw = typeof args === "string" ? args : safeStringify(args);
+	const raw = typeof args === "string" ? args : safeStringify(args, redact);
 	const masked = collapseLine(redact(raw));
 	if (masked.length <= MAX_ARGS_CHARS) return masked;
 	return `${trimHighHalf(masked.slice(0, MAX_ARGS_CHARS - 1))}…`;

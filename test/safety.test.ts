@@ -1049,6 +1049,42 @@ describe("host tools", () => {
 		});
 	});
 
+	describe("readUploadable: .env and backup copies", () => {
+		const deps = () => ({ homeDir, workspaceDir, userHome });
+
+		test.each([
+			".env",
+			".ENV",
+			".env.local",
+			".env.production.local",
+			".env.\u017ftaging",
+			".envrc",
+			".env.bak",
+			".ENV.BAK-20261230",
+			".env.bak-20261230.1",
+			".env.local.bak-20261230",
+			".env.pre-docker-migrate.20261230-120000",
+		])("refuses %s even without prefixed token shapes", (name) => {
+			const target = join(workspaceDir, name);
+			writeFileSync(target, "DB_PASSWORD=plain-value\n");
+			expect(() => readUploadable(target, deps())).toThrow(/environment file may contain secrets/);
+		});
+
+		test("refuses a symlink whose target is an .env backup copy", () => {
+			const backup = join(workspaceDir, ".env.bak-20261230");
+			writeFileSync(backup, "DB_PASSWORD=plain-value\n");
+			const link = join(workspaceDir, "harmless.txt");
+			symlinkSync(backup, link);
+			expect(() => readUploadable(link, deps())).toThrow(/environment file may contain secrets/);
+		});
+
+		test.each([".env.example", ".env.sample", ".env.template", "env.bak", "notes.env.bak.md"])("allows %s", (name) => {
+			const target = join(workspaceDir, name);
+			writeFileSync(target, "DB_PASSWORD=placeholder\n");
+			expect(readUploadable(target, deps()).path).toBe(target);
+		});
+	});
+
 	test("readUploadable refuses a hard link to a file 3 directories deep under secrets (r24 safety F6)", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const deep = join(homeDir, "secrets", "a", "b", "c");

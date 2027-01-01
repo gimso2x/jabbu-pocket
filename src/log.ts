@@ -54,7 +54,7 @@ export function parseLogLevel(value: string | undefined): LogLevel | undefined {
 export function createLogger(options: LoggerOptions): Logger {
 	const maxBytes = options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
 	const masked = (value: Exclude<LogValue, undefined>): Exclude<LogValue, undefined> => {
-		if (typeof value === "object" && value !== null) return options.redact(safeStringify(value));
+		if (typeof value === "object" && value !== null) return options.redact(safeStringify(value, options.redact));
 		return typeof value === "string" ? options.redact(value) : value;
 	};
 	const emit = (level: LogLevel, event: string, fields: LogFields = {}): void => {

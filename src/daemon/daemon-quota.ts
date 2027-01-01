@@ -72,6 +72,7 @@ export class DaemonQuotaGate {
 		}
 		const now = this.#ctx.clock.now();
 		this.#releaseEvents(this.#recovery.checkLiftsAndExpiry(now, this.#currentLifts(now)));
+		if (this.#recovery.takeRebased()) this.#saveRecovery();
 
 		if (cfg === undefined || config.agent === "agy") {
 			if (this.#wasEnabled || this.#gate.hasHolds) {
@@ -103,7 +104,10 @@ export class DaemonQuotaGate {
 			this.#saveSnapshot(config.homeDir, now);
 		}
 		const pollMs = (cfg.pollMinutes ?? DEFAULT_QUOTA_POLL_MINUTES) * 60_000;
-		const due = now - this.#lastPollAt >= pollMs || this.#recovery.shouldProbeNow(now, this.#lastPollAt, pollMs);
+		const due =
+			now < this.#lastPollAt ||
+			now - this.#lastPollAt >= pollMs ||
+			this.#recovery.shouldProbeNow(now, this.#lastPollAt, pollMs);
 		if (this.#polling || !due) return;
 		this.#lastPollAt = now;
 		void this.pollNow();
@@ -167,6 +171,7 @@ export class DaemonQuotaGate {
 			const holdPct = afterCfg?.holdPct ?? DEFAULT_QUOTA_HOLD_PCT;
 			const recovered = this.#recovery.evaluateUsageRecovery(response, holdPct, now);
 			const lifted = this.#recovery.checkLiftsAndExpiry(now, this.#currentLifts(now));
+			if (this.#recovery.takeRebased()) this.#saveRecovery();
 			this.#releaseEvents([...recovered, ...lifted]);
 			await noteDisabledCredentials(this.#ctx, response);
 			if (afterCfg !== undefined) await notePace(this.#ctx, response, { holdPct, providers: afterCfg.providers }, now);
@@ -182,6 +187,7 @@ export class DaemonQuotaGate {
 				this.#ctx.log.warn("quota_recovery_poll_failed", { error: message });
 			}
 			this.#releaseEvents(this.#recovery.checkLiftsAndExpiry(now, this.#currentLifts(now)));
+			if (this.#recovery.takeRebased()) this.#saveRecovery();
 		} finally {
 			this.#polling = false;
 		}
@@ -262,7 +268,9 @@ export class DaemonQuotaGate {
 		if (this.#ctx.options.config.agent === "agy") return undefined;
 		this.#ensureLoaded();
 		const provider = effectiveProviderOfOrigin(this.#ctx, originKey);
-		return this.#recovery.holdForProvider(provider, now, this.#currentLifts(now), originKey);
+		const hold = this.#recovery.holdForProvider(provider, now, this.#currentLifts(now), originKey);
+		if (this.#recovery.takeRebased()) this.#saveRecovery();
+		return hold;
 	}
 
 	/** `model`의 프로바이더가 보류 중이고 수동 해제가 없으면 거절 문구를 반환한다.
@@ -279,6 +287,7 @@ export class DaemonQuotaGate {
 			if (hold !== undefined) return formatHoldRefusal(hold, config.timezone, this.#gate.staleMinutes(now));
 		}
 		const runtimeHold = this.#recovery.holdForProvider(providerOfModel(effective), now, lifts, originKey);
+		if (this.#recovery.takeRebased()) this.#saveRecovery();
 		return runtimeHold === undefined ? undefined : this.#recovery.formatOriginHold(runtimeHold, config.timezone);
 	}
 
@@ -305,6 +314,7 @@ export class DaemonQuotaGate {
 		const store = this.#ctx.store;
 		if (store === undefined) return;
 		const rec = this.#recovery.restore(store.getCursor(QUOTA_RECOVERY_CURSOR), now);
+		if (this.#recovery.takeRebased()) this.#saveRecovery();
 		if (rec.kind === "unreadable") {
 			this.#ctx.log.warn("quota_recovery_cursor_unreadable", { reason: rec.reason, error: rec.detail });
 		}

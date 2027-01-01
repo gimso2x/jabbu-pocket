@@ -58,7 +58,7 @@ export function classifyFailure(reason: string): FailureClassification {
 	) {
 		return { kind: "payload_too_large" };
 	}
-	if (p.isBillingExhausted(reason) || p.PROVIDER_LIMIT.test(reason)) {
+	if (p.isBillingExhausted(reason) || p.IN_FLIGHT_CREDIT_HOLD.test(reason) || p.PROVIDER_LIMIT.test(reason)) {
 		const limitScope = p.classifyLimitScope(reason);
 		const resetAt = extractResetAt(reason);
 		return { kind: "provider_limit", limitScope, ...(resetAt === undefined ? {} : { resetAt }) };
