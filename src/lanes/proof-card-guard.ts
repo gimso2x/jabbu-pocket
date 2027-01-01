@@ -68,25 +68,29 @@ export function nextRetiredCardTs(meta: Pick<LaneMeta, "land" | "guard">): strin
 	return [...(prior ?? []).filter((ts) => ts !== prev), prev].slice(-5);
 }
 
+type CardStore = {
+	getLane(name: string): LaneRow | undefined;
+	patchLane(name: string, event: { event: string; detail?: string } | undefined, patch: Partial<LaneMeta>): LaneRow;
+};
+
+/** Records `cardTs`, a card that never became the lane's, in the retire retry list (`lane`: the row as it is now). */
+export function retireCard(store: CardStore, lane: LaneRow, cardTs: string): void {
+	const retiredCardTs = [...(lane.meta.guard?.retiredCardTs ?? []), cardTs].slice(-5);
+	store.patchLane(lane.name, undefined, { guard: { ...(lane.meta.guard ?? { runSeq: 1 }), retiredCardTs } });
+}
+
 /**
  * Moves the lane's card pointer to `cardTs`, first recording the displaced card in the retire retry list (the same
  * append + cap-5 rule as reopen/rework), so a supersede edit that fails is retried by `retireStaleCards` on the next
- * announce. One silent patch (no history event), merging `land` the way `LaneCore.patchLand` does; the pointer
- * move is the same whether or not a card was displaced.
+ * announce. Both are read from the ledger now, not from the row the caller holds: another card may have gone up since.
+ * One silent patch (no history event); the row as written.
  */
-export function moveCardPointer(
-	store: {
-		getLane(name: string): LaneRow | undefined;
-		patchLane(name: string, event: { event: string; detail?: string } | undefined, patch: Partial<LaneMeta>): LaneRow;
-	},
-	lane: LaneRow,
-	cardTs: string,
-): void {
-	const retiredCardTs = lane.meta.land?.cardTs === undefined ? undefined : nextRetiredCardTs(lane.meta);
-	const current = store.getLane(lane.name)?.meta.land ?? { state: "pending", attempts: 0 };
-	store.patchLane(lane.name, undefined, {
-		...(retiredCardTs === undefined ? {} : { guard: { ...(lane.meta.guard ?? { runSeq: 1 }), retiredCardTs } }),
-		land: { ...current, cardTs },
+export function moveCardPointer(store: CardStore, lane: LaneRow, cardTs: string): LaneRow {
+	const { meta } = store.getLane(lane.name) ?? lane;
+	const retiredCardTs = nextRetiredCardTs(meta);
+	return store.patchLane(lane.name, undefined, {
+		...(retiredCardTs === undefined ? {} : { guard: { ...(meta.guard ?? { runSeq: 1 }), retiredCardTs } }),
+		land: { ...(meta.land ?? { state: "pending", attempts: 0 }), cardTs },
 	});
 }
 

@@ -149,13 +149,28 @@ export async function requestPublish(core: LaneCore, name: string): Promise<Lane
 		const abort = new AbortController();
 		core.publishing.set(name, abort);
 		started = true;
-		const row = core.patchPr(name, { state: "asking" }, { event: "pr_requested", sha });
-		log.info("lane_pr_requested", { lane: name, repo: externalPr.repo });
-		await core.redrawCard(row);
-		await core.sync(row, "transition");
-		core.spawn(name, () =>
-			publish(core, name, abort, { firstLine, approve, channel: thread.channel, threadTs: thread.threadTs }),
-		);
+		let asking = false;
+		try {
+			const row = core.patchPr(name, { state: "asking" }, { event: "pr_requested", sha });
+			asking = true;
+			log.info("lane_pr_requested", { lane: name, repo: externalPr.repo });
+			try {
+				await core.redrawCard(row);
+				await core.sync(row, "transition");
+			} catch (error) {
+				// The approval card goes up on its own: a drawing that failed does not take the owner's publish back.
+				log.warn("lane_pr_draw_failed", { lane: name, error: String(error) });
+			}
+			core.spawn(name, () =>
+				publish(core, name, abort, { firstLine, approve, channel: thread.channel, threadTs: thread.threadTs }),
+			);
+		} catch (error) {
+			// Nothing was started: the lane can be published again. A `stop()` meanwhile already recorded its own `held`.
+			const undo = asking && core.publishing.get(name) === abort;
+			core.endPublish(name, abort);
+			if (undo) store.patchLane(name, undefined, { pr: lane.meta.pr });
+			throw error;
+		}
 		return { handled: true, text: "📤 PR 게시 승인 카드를 올립니다. 결과는 이 스레드의 카드에 표시됩니다." };
 	} finally {
 		if (!started) core.release("landing", lane);

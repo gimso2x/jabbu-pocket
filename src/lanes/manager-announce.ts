@@ -7,8 +7,9 @@ import type { LaneCore } from "./core";
 import { noReviewerReceipt } from "./gate-receipts";
 import { confidentBand, laneLandBlockers, receiptNowOf, receiptStaleOf } from "./land";
 import { autoLandHeld, requestLand } from "./manager-landing";
-import { dropReviewFiles } from "./manager-result";
+import { drawLandingCard, dropReviewFiles } from "./manager-result";
 import { editCard, ownerOf, postCard, retireStaleCards } from "./manager-thread-io";
+import { retireCard } from "./proof-card-guard";
 import { formatConfidence, reviewLane, reviewModelWarning } from "./review";
 import { primeGateChanges } from "./runtime";
 
@@ -76,20 +77,25 @@ export async function announceLane(core: LaneCore, name: string): Promise<void> 
 			auto ? { kind: "auto" } : { kind: "ask", ownerUserId: ownerOf(core.deps, lane), skipped },
 		);
 		if (cardTs === undefined) return;
+		// Read and written with no `await` between: the lane may have moved on while the card went up.
 		const current = store.getLane(name);
-		if (!waiting(current)) return; // The owner may have reopened the lane while the card went up: then the card is already stale.
+		const land = current?.meta.land;
+		if (
+			current?.status !== "closed" ||
+			current.meta.claim?.claimedAt !== lane.meta.claim?.claimedAt ||
+			land?.state !== "pending" ||
+			land.cardTs !== undefined
+		) {
+			// Reopened, claimed again or merged meanwhile: nobody follows this card. Recorded first, so a failed edit is retried.
+			if (current !== undefined) retireCard(store, current, cardTs);
+			return await editCard(core.deps, current ?? shown, cardTs, { kind: "superseded" });
+		}
 		await retireStaleCards(core.deps, core.patchLand(name, { cardTs }), cardTs);
 		if (skipped !== undefined && !auto) log.info("lane_autoland_skipped", { lane: name, reasons: skipped.join(" | ") });
-		if (!auto) return;
-		// A `멈춰` that landed while the card went up keeps the merge with the owner: the card asks instead.
-		const held = current.meta.land?.autoLandHeld;
-		if (held === undefined) await requestLand(core, name, "auto");
-		else
-			await editCard(core.deps, current, cardTs, {
-				kind: "ask",
-				ownerUserId: ownerOf(core.deps, current),
-				skipped: [held],
-			});
+		// The owner asked for the merge while the card went up, or a `멈춰` then keeps it with the owner: the card says so.
+		if (land.requestedBy !== undefined || (auto && land.autoLandHeld !== undefined))
+			await drawLandingCard(core, name, cardTs);
+		else if (auto) await requestLand(core, name, "auto");
 	} finally {
 		// In the same step as the return: the `announce` a review ends with finds `announcing` free.
 		core.release("announcing", { name });

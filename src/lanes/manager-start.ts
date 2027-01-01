@@ -25,7 +25,7 @@ import { oneLine, worktreePathOf } from "./docs";
 import { neverRejects, removalRefusal } from "./land";
 import { archiveLaneProgress, preserveLaneArtifacts } from "./lane-artifacts";
 import { confirmLaneForce } from "./lane-force";
-import { leftoverCleanup, treeOf } from "./lane-tree";
+import { laneTreeLeft, leftoverCleanup, treeOf } from "./lane-tree";
 import { laneHeadOf, makeLaneWorktree } from "./lane-worktree";
 import { DEFAULT_MAX_LANES, LaneCapError, LaneInputError, MAX_BRIEF_CHARS } from "./manager-constants";
 import { cleanupStartLeftovers, laneWorktreeDirTaken } from "./manager-host";
@@ -38,6 +38,7 @@ import { supersedeLaneReservations } from "./reservation-supersede";
 import { applyRiskFloor } from "./risk-floor";
 import { openLanesOfRepo } from "./same-repo";
 import { expectsCheck, NO_CHECK_NOTE, parseStartArgs, startDir } from "./start-args";
+import { isCoreSteerId } from "./status";
 import { closedDrawn } from "./sync";
 import { buildLanePrompt } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
@@ -258,7 +259,7 @@ export async function startLane(
 			if (lane !== undefined) {
 				const { originKey } = lane;
 				// Through a promise of its own, as the manager's `failLaunch`: one hop less answers before the parent's log line.
-				const close = async () => failLaunch(core, originKey, cutCodePointSafe(oneLine(String(error)), 200));
+				const close = async () => failLaunch(core, originKey, cutCodePointSafe(oneLine(String(error)), 200), false);
 				await close().catch(() => undefined);
 				throw error;
 			}
@@ -293,28 +294,32 @@ export async function startLane(
 }
 
 /**
- * The first prompt was refused (`launchRefusal`) and its child stopped: the lane closes as failed — ❌ root, the
- * reason in the thread, its worktree and branch removed (both left when files turned up in the worktree). The registry has no direct working → closed edge, so the
- * row goes through `done-claimed` with the failure on both history entries; no claim, review or landing follows.
+ * Closes a lane that never started: its worktree and branch go (left when files or commits turned up in them, or a
+ * turn runs there). The registry has no direct working → closed edge, so the row goes through `done-claimed` with the
+ * failure on both history entries; no claim, review or landing follows. The caller holds the lane's turns.
  */
-async function failLaneLaunch(core: LaneCore, originKey: string, reason: string): Promise<void> {
+async function closeFailedLaunch(core: LaneCore, lane: LaneRow, reason: string, byMailbox: boolean) {
 	const { deps } = core;
 	const { store, log } = deps;
-	const lane = store.getLaneByOrigin(originKey);
-	if (lane === undefined || lane.status !== "working") return;
 	const tree = treeOf(lane);
+	const { baseBranch, baseSha } = lane.meta;
+	// The mailbox that refused the launch is still inside that turn, its child stopped: no other turn is running.
+	const running = (): boolean => !byMailbox && deps.laneBusy?.(lane.originKey) === true;
 	const refused =
-		tree === undefined
+		tree === undefined || running()
 			? undefined
-			: await removalRefusal(neverRejects(deps.landGit ?? defaultGit), tree.worktree, lane.meta.baseSha, {
+			: await removalRefusal(neverRejects(deps.landGit ?? defaultGit), tree.worktree, baseSha, {
 					preserveEvidence: () => preserveLaneArtifacts(deps, lane.name, tree.worktree),
 					archiveProgress: () => archiveLaneProgress(deps, lane.name, tree.worktree),
 				});
-	const left =
+	const keepChanges = { commits: baseSha === undefined ? [] : [baseSha], baseBranch };
+	const { left, kept } =
 		tree === undefined || refused !== undefined
-			? []
-			: await core.removeWorktree(lane.name, { ...tree, keepChanges: true });
-	const cleanup = refused ?? (left.length > 0 ? leftoverCleanup(left) : undefined);
+			? { left: [], kept: undefined }
+			: running()
+				? { left: await laneTreeLeft(defaultGit, tree), kept: undefined }
+				: await core.removeWorktree(lane.name, { ...tree, keepChanges });
+	const cleanup = refused ?? (left.length > 0 ? leftoverCleanup(left, kept) : undefined);
 	const land: LaneLand = { state: "discarded", attempts: 0, reason, ...(cleanup === undefined ? {} : { cleanup }) };
 	store.transitionLane(lane.name, "done-claimed", { event: "launch_failed", detail: reason });
 	const closed = store.transitionLane(
@@ -323,15 +328,33 @@ async function failLaneLaunch(core: LaneCore, originKey: string, reason: string)
 		{ event: "closed", detail: `시작 실패: ${reason}` },
 		{ launchFailed: reason, land },
 	);
+	// Recorded while the lane was still open, so the sweep would run them in a worktree that is gone. The mailbox ends
+	// (and tells) its own backlog.
+	const stranded = byMailbox ? [] : store.listInbound({ originKey: lane.originKey, state: "pending" });
+	for (const { platformMessageId } of stranded) store.discard(platformMessageId);
+	const unsent = stranded.filter(({ platformMessageId }) => !isCoreSteerId(platformMessageId)).length;
 	log.warn("lane_launch_failed", { lane: lane.name, reason });
 	if (cleanup !== undefined) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: cleanup });
 	const tidied =
 		cleanup === undefined
 			? "고 worktree와 브랜치를 지웠습니다."
-			: refused === undefined
+			: (refused ?? kept) === undefined
 				? `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`
-				: `습니다. ${refused}.`;
-	const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${tidied}`;
+				: `습니다. ${cleanup}.`;
+	const told = unsent === 0 ? "" : `\n그사이 온 메시지 ${unsent}건은 보내지 않았습니다.`;
+	return { closed, notice: `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${tidied}${told}` };
+}
+
+/**
+ * The first prompt was refused (`launchRefusal`, `byMailbox`: the lane's mailbox calls) or could not be built: the lane
+ * closes as failed — ❌ root, the reason in the thread, its worktree and branch removed.
+ */
+export async function failLaunch(core: LaneCore, originKey: string, reason: string, byMailbox = true): Promise<void> {
+	const { deps } = core;
+	const lane = deps.store.getLaneByOrigin(originKey);
+	if (lane === undefined || lane.status !== "working" || core.held("turnsHeld", lane)) return;
+	const close = () => closeFailedLaunch(core, lane, reason, byMailbox);
+	const { closed, notice } = await core.holding("turnsHeld", lane, close);
 	await postInThread(deps, closed, unmention(notice));
 	const synced = await core.sync(closed, "transition");
 	// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open.
@@ -340,9 +363,4 @@ async function failLaneLaunch(core: LaneCore, originKey: string, reason: string)
 		const platform = deps.channels.portFor(parsed.channel).platform;
 		await archiveThreadOf(deps, { platform, conversationId: parsed.channel, messageId: parsed.threadTs }, lane.name);
 	}
-}
-
-/** The step the manager and a failed start call: a refused launch closes the lane as failed. */
-export async function failLaunch(core: LaneCore, originKey: string, reason: string): Promise<void> {
-	return failLaneLaunch(core, originKey, reason);
 }

@@ -38,7 +38,7 @@ export class LaneManager {
 		while (this.#core.background.size > 0) await Promise.all([...this.#core.background]);
 	}
 
-	/** Whether the core is rebasing the worktree of this origin's lane right now, or a discard is removing it:
+	/** Whether the core is rebasing the worktree of this origin's lane right now, or a cleanup is removing it:
 	 * the origin's mailbox holds its rows so no lane turn runs in the worktree meanwhile (the daemon's `isHeld`). */
 	isCoreRebasing(originKey: string): boolean {
 		return this.#core.held("turnsHeld", { originKey });

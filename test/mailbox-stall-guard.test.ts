@@ -165,7 +165,7 @@ describe("mailbox-stall-guard", () => {
 			stallEscalated: false,
 			tailWaiting: false,
 			providerLimitSeen: false,
-			stuck: { receipts: createToolReceiptLedger(), observe: () => null },
+			stuck: { receipts: createToolReceiptLedger(), observe: () => null, compacted: () => undefined },
 			progress: { tools: 0, recentTools: [], steers: 0, retries: 0 },
 			live: { feed: () => undefined, view: () => null } as unknown as ActiveTurn["live"],
 			interim: [],

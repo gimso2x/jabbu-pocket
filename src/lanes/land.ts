@@ -54,8 +54,8 @@ export type LandResult =
 export interface LandHooks {
 	/** Called right after the base branch moved, with what it pointed to before (durable undo information). */
 	onMerged?(preSha: string): void;
-	/** Awaited right before the worktree is removed (not when the cleanup is refused); must not throw. `preserveEvidence` is the refused-cleanup twin: awaited before a refused cleanup returns (drift, kept ignored files), so the lane's recorded evidence is preserved even when the worktree is left. */
-	beforeCleanup?(): Promise<void>;
+	/** Awaited right before the worktree is removed (not when the cleanup is refused); must not throw. `false`: a lane turn runs in the worktree, so it stays. `preserveEvidence` is the refused-cleanup twin: awaited before a refused cleanup returns (drift, kept ignored files), so the lane's recorded evidence is preserved even when the worktree is left. */
+	beforeCleanup?(): Promise<boolean | undefined>;
 	preserveEvidence?(): Promise<void>;
 	/**
 	 * Keeps a lone root `PROGRESS.md` before the worktree goes; a failure refuses the cleanup with its reason. Absent:
@@ -70,8 +70,8 @@ export interface LanderDeps {
 	git?: GitRunner;
 	/** Runs `ls-remote` and `push` (default: git with a longer timeout). */
 	pushGit?: GitRunner;
-	/** Removes the lane's worktree and branch; one that is already gone is not an error. */
-	removeWorktree(input: LaneRemoval): Promise<void>;
+	/** Removes the lane's worktree and branch; one that is already gone is not an error. Resolves to why something was kept. */
+	removeWorktree(input: LaneRemoval): Promise<string | undefined>;
 	/**
 	 * Test-only crash points between steps (default: `crashHook()` over the environment, inert unless
 	 * `JABBU_TEST_HOOKS=1`): a test kills the process mid-landing and proves the re-run finishes it.
@@ -176,19 +176,23 @@ export async function removalRefusal(
  */
 export async function cleanUp(
 	git: GitRunner,
-	{ repo, worktree, branch, sha }: LandRequest,
+	{ repo, worktree, branch, baseBranch, sha }: LandRequest,
 	deps: Pick<LanderDeps, "removeWorktree">,
 	hooks: LandHooks,
 ): Promise<string | undefined> {
 	const refused = await removalRefusal(git, worktree, sha, hooks);
 	if (refused !== undefined) return refused;
-	await hooks.beforeCleanup?.();
+	if ((await hooks.beforeCleanup?.()) === false) {
+		const standing = await laneTreeLeft(git, { repo, worktree, branch });
+		return standing.length === 0 ? undefined : leftoverCleanup(standing);
+	}
 	// Asked again: the lane's child ran until `beforeCleanup` stopped it and may have written since.
 	const late = await removalRefusal(git, worktree, sha, hooks);
 	if (late !== undefined) return late;
-	await deps.removeWorktree({ repo, worktree, branch, keepChanges: true });
+	const keepChanges = { commits: [sha], baseBranch };
+	const kept = await deps.removeWorktree({ repo, worktree, branch, keepChanges });
 	const left = await laneTreeLeft(git, { repo, worktree, branch });
-	return left.length === 0 ? undefined : leftoverCleanup(left);
+	return left.length === 0 ? undefined : leftoverCleanup(left, kept);
 }
 
 /** The worktree of `repo` (itself included) that has `baseBranch` checked out; `undefined` when none has. */

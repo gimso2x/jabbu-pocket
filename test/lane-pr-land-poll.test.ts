@@ -104,6 +104,7 @@ describe("lane-pr-land", () => {
 					if (patch.prLand !== undefined) saves.push(patch.prLand);
 					return lane;
 				},
+				holdTurns: async () => true,
 				preserve: async () => {},
 				archiveProgress: async () => ({ ok: false, reason: "unused" }),
 				sync: async (row) => row,

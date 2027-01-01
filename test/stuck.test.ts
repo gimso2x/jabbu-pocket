@@ -287,6 +287,37 @@ test("caps distinct steers per turn at STUCK_MAX_STEERS (3) and cancels on the 4
 	expect(feed(detector, call("grep", { pattern: "x" }, "same-d"))).toEqual([]);
 });
 
+test("calls repeated for the first time after a compaction are not a loop; repeats after it are counted from zero", () => {
+	const detector = createStuckDetector();
+	const files = ["a", "b", "c", "d"];
+	const readAll = () => files.flatMap((path) => call("read", { path }, `same-${path}`));
+	for (let round = 0; round < 4; round++) {
+		expect(feed(detector, readAll())).toEqual([]);
+		detector.compacted();
+	}
+	const hits = run(detector, 3, readAll);
+	expect(hits.map(({ i, action }) => ({ i, action }))).toEqual([
+		{ i: 3, action: "steer" },
+		{ i: 3, action: "steer" },
+		{ i: 3, action: "steer" },
+		{ i: 3, action: "cancel" },
+	]);
+});
+
+test("a batch that was already running when the steers went out is not cancelled for them; the next repeat is", () => {
+	const detector = createStuckDetector();
+	const batch = () => {
+		const calls = ["a", "b", "c", "d", "e"].map((path) => call("read", { path }, `same-${path}`));
+		return [...calls.map(([start]) => start), ...calls.map(([, end]) => end)].filter((event) => event !== undefined);
+	};
+	expect(run(detector, 3, batch).map(({ i, action }) => ({ i, action }))).toEqual([
+		{ i: 3, action: "steer" },
+		{ i: 3, action: "steer" },
+		{ i: 3, action: "steer" },
+	]);
+	expect(feed(detector, batch())).toEqual([{ action: "cancel", toolName: "read", count: 4, steeredCount: 3 }]);
+});
+
 test("maxSteers option configures the cap and clamps or falls back on invalid values", () => {
 	const summary = (hits: (StuckHit & { i: number })[]) =>
 		hits.map(({ action, steeredCount }) => ({ action, steeredCount }));

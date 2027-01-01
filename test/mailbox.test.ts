@@ -3090,6 +3090,38 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
 	});
 
+	test("files read again after an auto-compaction that compacted are no loop; a skipped one changes nothing", async () => {
+		const reads = (round: string): OmpEvent[] =>
+			["a.ts", "b.ts", "c.ts", "d.ts"].flatMap((path) => [
+				{ type: "tool_execution_start", toolCallId: `${round}-${path}`, toolName: "read", args: { path } },
+				{
+					type: "tool_execution_end",
+					toolCallId: `${round}-${path}`,
+					toolName: "read",
+					result: { content: [{ type: "text", text: `same-${path}` }] },
+				},
+			]);
+		const compacted: OmpEvent = { type: "auto_compaction_end", aborted: false, result: { tokensBefore: 210_000 } };
+		const skipped: OmpEvent = { type: "auto_compaction_end", aborted: false, skipped: true };
+		const fifth = reads("5").slice(0, 2);
+		const events = [
+			...reads("1"),
+			compacted,
+			...reads("2"),
+			compacted,
+			...reads("3"),
+			skipped,
+			...reads("4"),
+			...fifth,
+		];
+		const { mailbox, row, driver } = await loopTurn({ holdTurns: true, events }, "압축 뒤 다시 읽기");
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+		// Only the third read since the last real compaction is a repeat.
+		expect(logLines.filter((line) => line.includes("stuck_loop"))).toHaveLength(1);
+		expect(logLines.some((line) => line.includes("stuck_loop_steer"))).toBe(true);
+	});
+
 	test("aborts on 4th distinct repeated loop after 3 steers and logs steeredCount", async () => {
 		const fourLoops = [
 			{ toolName: "read", args: { path: "a.ts" }, text: "same-a" },

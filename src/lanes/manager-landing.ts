@@ -1,6 +1,6 @@
 // 닫힌 레인의 반영과 폐기, 반영하지 못했을 때의 되돌림(코어 rebase)을 맡는다.
 
-import { cutCodePointSafe, errorFields } from "../channel/text";
+import { cutCodePointSafe } from "../channel/text";
 import type { LaneClaim, LaneLand } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { unmention } from "./chat-text";
@@ -9,7 +9,7 @@ import { coreRebase, type LandResult, laneLandBlockers } from "./land";
 import { archiveLaneProgress, preserveLaneArtifacts } from "./lane-artifacts";
 import { treeOf } from "./lane-tree";
 import { AUTO_LAND_OFF, LAND_ATTEMPTS_MAX, LAND_ERRORS_MAX } from "./manager-constants";
-import { finishLanding, holdReworkWhileFrozen, showLaneResult } from "./manager-result";
+import { drawLandingCard, finishLanding, holdReworkWhileFrozen, showLaneResult } from "./manager-result";
 import { settleInBackground } from "./manager-settle";
 import { discardText } from "./manager-text";
 import { editCard, postInThread } from "./manager-thread-io";
@@ -63,7 +63,7 @@ export async function requestLand(core: LaneCore, name: string, by: "owner" | "a
 		if (by !== "owner" || !landWithdrawn(land)) return { handled: false, text: "이미 머지가 진행 중입니다." };
 		// `멈춰` took this run's request back and the owner asks again before it ended: recorded, the tick goes on.
 		core.patchLand(name, { requestedBy: by, reason: undefined }, { event: "land_requested", detail: by });
-		if (land.cardTs !== undefined) await editCard(core.deps, lane, land.cardTs, { kind: "merging", queued: false });
+		if (land.cardTs !== undefined) await drawLandingCard(core, name, land.cardTs);
 		return { handled: true, text: LAND_AGAIN_TEXT };
 	}
 	return asLanding(core, name, async () => {
@@ -98,6 +98,7 @@ export async function requestLand(core: LaneCore, name: string, by: "owner" | "a
 
 /** Runs `work` as the one merge of lane `name` in this process: `멈춰` can take it back until it begins. */
 async function asLanding<T>(core: LaneCore, name: string, work: () => Promise<T>): Promise<T> {
+	const lane = core.deps.store.getLane(name);
 	core.take("landing", { name });
 	core.landRuns.set(name, "waiting");
 	try {
@@ -105,6 +106,8 @@ async function asLanding<T>(core: LaneCore, name: string, work: () => Promise<T>
 	} finally {
 		core.landRuns.delete(name);
 		core.release("landing", { name });
+		// The cleanup held them (a rebase lets them go itself): sent now that the landing's outcome is in the ledger.
+		if (lane !== undefined && core.held("turnsHeld", lane)) await core.resumeTurns(lane);
 	}
 }
 
@@ -223,8 +226,9 @@ async function runLanding(core: LaneCore, name: string, resumed: boolean): Promi
 					onMerged: (preSha) => void core.patchLand(name, { preSha }),
 					// An idle child of this lane still has the worktree as its cwd.
 					beforeCleanup: async () => {
-						await core.deps.stopWhenIdle(lane.originKey);
+						const empty = await core.holdTurns(lane);
 						await preserveLaneArtifacts(core.deps, name, worktree);
+						return empty;
 					},
 					preserveEvidence: () => preserveLaneArtifacts(core.deps, name, worktree),
 					archiveProgress: () => archiveLaneProgress(core.deps, name, worktree),
@@ -313,7 +317,9 @@ async function backToWork(core: LaneCore, lane: LaneRow, attempts: number, reaso
 	const { store, clock, log } = core.deps;
 	if (landWithdrawn(store.getLane(lane.name)?.meta.land)) return endHeldLanding(core, lane);
 	const now = clock.now();
-	const cardTs = lane.meta.land?.cardTs;
+	// As the ledger has it now: the card may have gone up while the landing ran.
+	const { land, guard } = (store.getLane(lane.name) ?? lane).meta;
+	const cardTs = land?.cardTs;
 	const base = lane.meta.baseBranch ?? "";
 	const redraw = (row: LaneRow, why: string) =>
 		cardTs === undefined
@@ -323,7 +329,7 @@ async function backToWork(core: LaneCore, lane: LaneRow, attempts: number, reaso
 		lane.name,
 		"working",
 		{ event: "land_not_ff", detail: reason },
-		{ ...resetRunMeta(lane.meta, now), land: { state: "pending", attempts } },
+		{ ...resetRunMeta({ land, guard }, now), land: { state: "pending", attempts } },
 	);
 	log.info("lane_land_not_ff", { lane: lane.name, attempts });
 	const rebase = await rebaseLane(core, lane);
@@ -404,9 +410,7 @@ async function rebaseLane(core: LaneCore, lane: LaneRow): Promise<LaneCoreRebase
 	try {
 		return await core.holding("turnsHeld", lane, rebase);
 	} finally {
-		await core.deps
-			.resumePending(lane.originKey)
-			.catch((error: unknown) => log.error("lane_resume_failed", { lane: lane.name, ...errorFields(error) }));
+		await core.resumeTurns(lane);
 	}
 }
 
@@ -478,7 +482,7 @@ export async function discardLane(core: LaneCore, name: string): Promise<LaneReq
 		if (busy()) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 		if (store.getLane(name)?.status !== lane.status)
 			return { handled: false, text: "그사이 레인 상태가 바뀌어 폐기하지 않았습니다. 다시 시도해 주세요." };
-		const left = await core.removeWorktree(name, tree);
+		const { left } = await core.removeWorktree(name, tree);
 		// The branch too: a surviving `lane/*` branch burns the lane id and nothing else would report it.
 		if (left.length > 0) {
 			log.warn("lane_discard_failed", { lane: name, left: left.join(", ") });

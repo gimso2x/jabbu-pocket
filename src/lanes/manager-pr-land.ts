@@ -21,6 +21,7 @@ import {
 	prOpenedText,
 	reworkedPrLand,
 } from "./pr-land-steps";
+import { nextRetiredCardTs } from "./proof-card-guard";
 import { repoMatchesCommonDir } from "./repo-match";
 import { landWithdrawn, laneStartOf } from "./status";
 import { defaultGit } from "./verify";
@@ -45,6 +46,8 @@ export interface PrLandCtx {
 	deps: LaneManagerDeps;
 	removeWorktree: PrLandDeps["removeWorktree"];
 	patchLand(name: string, patch: Partial<LaneLand>, entry?: { event: string; detail?: string }): LaneRow;
+	/** `LaneCore.holdTurns`. */
+	holdTurns(lane: LaneRow): Promise<boolean>;
 	preserve(name: string, worktree: string): Promise<void>;
 	archiveProgress(name: string, worktree: string): Promise<ProgressArchiveResult>;
 	sync(row: LaneRow): Promise<LaneRow>;
@@ -155,8 +158,9 @@ export class PrLandHost {
 					// An idle child of this lane still has the worktree as its cwd: it stops only now, so a PR sent
 					// back to work (CI failure, base conflict) resumes on the same child and its warm prompt cache.
 					beforeCleanup: async () => {
-						await deps.stopWhenIdle(lane.originKey);
+						const empty = await this.#ctx.holdTurns(lane);
 						await this.#ctx.preserve(name, at.worktree);
+						return empty;
 					},
 					archiveProgress: () => this.#ctx.archiveProgress(name, at.worktree),
 					now: () => deps.clock.now(),
@@ -235,7 +239,10 @@ export class PrLandHost {
 		const { store, clock, log } = this.#ctx.deps;
 		const name = lane.name;
 		const now = clock.now();
-		const cardTs = lane.meta.land?.cardTs;
+		// As the ledger has it now: the card may have gone up while the landing ran.
+		const { land, guard } = (store.getLane(name) ?? lane).meta;
+		const cardTs = land?.cardTs;
+		const retiredCardTs = nextRetiredCardTs({ land, guard });
 		const branch = lane.meta.branch ?? "";
 		const working = store.transitionLane(
 			name,
@@ -249,6 +256,8 @@ export class PrLandHost {
 				claim: undefined,
 				sha: undefined,
 				changes: undefined,
+				// With the card listed here, an edit below that fails is tried again with the lane's next card.
+				...(retiredCardTs === undefined ? {} : { guard: { ...(guard ?? { runSeq: 1 }), retiredCardTs } }),
 				land: { state: "pending", attempts: lane.meta.land?.attempts ?? 0, mode: "pr", prLand: reworkedPrLand(saved) },
 			},
 		);

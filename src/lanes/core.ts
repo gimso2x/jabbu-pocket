@@ -7,7 +7,7 @@ import { createGateSlot, type GateSlot } from "./gate-slot";
 import { createLaneHostOps, type LaneHostOps } from "./host";
 import { createGatedLander, type GatedLand } from "./land-gate";
 import { LandProbeCache } from "./land-outside";
-import type { LaneRemoval } from "./lane-tree";
+import type { LaneRemoval, LaneRemoved } from "./lane-tree";
 import { archiveLaneProgress, preserveLaneArtifacts, removeLaneWorktreeOf } from "./manager-host";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
@@ -36,7 +36,7 @@ interface Holds {
 	announcing: OfLane;
 	/** The lane's independent review runs (in the background: a tick never waits for one). */
 	reviewing: OfLane;
-	/** The origin's lane worktree is under an operation that forbids turns — a core rebase, or a discard removing it (the two never overlap: both hold `landing`, and `discard` refuses under it). Its mailbox holds its rows (`isCoreRebasing`). */
+	/** The origin's lane worktree is under an operation that forbids turns — a core rebase, or a landing, a discard or a failed start removing it (they never overlap: all but the failed start hold `landing`, and that one's lane is not closed yet). Its mailbox holds its rows (`isCoreRebasing`). */
 	turnsHeld: Pick<LaneRow, "originKey">;
 }
 
@@ -107,13 +107,14 @@ export class LaneCore {
 	) {
 		this.announce = (name) => announce(this, name);
 		this.reviewSlot = deps.gateSlot ?? createGateSlot();
-		this.ops = deps.hostOps ?? createLaneHostOps();
+		this.ops = deps.hostOps ?? createLaneHostOps({ warn: (event, fields) => deps.log.warn(event, fields) });
 		this.land = deps.land ?? createGatedLander({ removeWorktree: (input) => this.ops.removeWorktree(input) });
 		this.prWatch = new PrWatchRunner(this);
 		this.prLand = new PrLandHost({
 			deps,
 			removeWorktree: (input) => this.ops.removeWorktree(input),
 			patchLand: (name, patch, entry) => this.patchLand(name, patch, entry),
+			holdTurns: (lane) => this.holdTurns(lane),
 			preserve: (name, worktree) => preserveLaneArtifacts(deps, name, worktree),
 			archiveProgress: (name, worktree) => archiveLaneProgress(deps, name, worktree),
 			sync: (row) => this.sync(row, "transition"),
@@ -150,6 +151,28 @@ export class LaneCore {
 			return await work();
 		} finally {
 			this.release(hold, of);
+		}
+	}
+
+	/**
+	 * Before a cleanup removes the worktree of `lane`: no turn starts there until `resumeTurns`, and its idle child (which
+	 * has the worktree as its cwd) stops. `false`: a turn already runs there, so the worktree has to stay.
+	 */
+	async holdTurns(lane: LaneRow): Promise<boolean> {
+		if (!this.held("turnsHeld", lane)) this.take("turnsHeld", lane);
+		const running = (): boolean => this.deps.laneBusy?.(lane.originKey) === true;
+		const ran = running();
+		await this.deps.stopWhenIdle(lane.originKey);
+		return !ran && !running();
+	}
+
+	/** Lets the turns of `lane` start again and sends what came in meanwhile. A failure is logged: the pending sweep retries it. */
+	async resumeTurns(lane: LaneRow): Promise<void> {
+		this.release("turnsHeld", lane);
+		try {
+			await this.deps.resumePending(lane.originKey);
+		} catch (error) {
+			this.deps.log.error("lane_resume_failed", { lane: lane.name, ...errorFields(error) });
 		}
 	}
 
@@ -235,7 +258,7 @@ export class LaneCore {
 	}
 
 	/** The one way a lane's worktree goes: see `removeLaneWorktreeOf`. */
-	removeWorktree(name: string, input: LaneRemoval): Promise<string[]> {
+	removeWorktree(name: string, input: LaneRemoval): Promise<LaneRemoved> {
 		return removeLaneWorktreeOf(this.deps, this.ops, name, input);
 	}
 }
